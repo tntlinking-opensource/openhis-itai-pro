@@ -1,11 +1,10 @@
-# OpenHIS 一键部署：PostgreSQL 16 + 后端(Spring Boot) + 可选前端(Nginx)
+# OpenHIS 后端一键部署：PostgreSQL 16 + 后端(Spring Boot)
 #
 # 常用命令（在 deploy/ 目录执行）：
 #   cp .env.example .env
-#   docker compose up -d --build                 # 数据库 + 后端
-#   docker compose --profile ui up -d --build    # 追加前端（需先放入 frontend/dist）
-#   docker compose logs -f backend               # 查看后端日志
-#   docker compose down                          # 停止（保留数据卷）
+#   docker compose up -d --build    # 数据库 + 后端
+#   docker compose logs -f backend  # 查看后端日志
+#   docker compose down             # 停止（保留数据卷）
 #
 # 说明：数据库表结构与种子数据由后端首次启动时的 Flyway 自动创建，无需手工导入 SQL。
 
@@ -64,19 +63,6 @@ services:
       retries: 20
       start_period: 90s
     stop_grace_period: 30s
-
-  frontend:
-    profiles: ["ui"]
-    build:
-      context: ./frontend
-    image: openhis-frontend:2.0.0
-    container_name: openhis-frontend
-    restart: unless-stopped
-    depends_on:
-      backend:
-        condition: service_started
-    ports:
-      - "${FRONTEND_PORT:-80}:80"
 
 volumes:
   postgres-data:
