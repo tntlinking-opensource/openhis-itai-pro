@@ -1,0 +1,83 @@
+# OpenHIS 一键部署：PostgreSQL 16 + 后端(Spring Boot) + 可选前端(Nginx)
+#
+# 常用命令（在 deploy/ 目录执行）：
+#   cp .env.example .env
+#   docker compose up -d --build                 # 数据库 + 后端
+#   docker compose --profile ui up -d --build    # 追加前端（需先放入 frontend/dist）
+#   docker compose logs -f backend               # 查看后端日志
+#   docker compose down                          # 停止（保留数据卷）
+#
+# 说明：数据库表结构与种子数据由后端首次启动时的 Flyway 自动创建，无需手工导入 SQL。
+
+name: openhis
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: openhis-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-whale}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-Openhis@2024}
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  backend:
+    build:
+      context: ..
+      dockerfile: deploy/backend/Dockerfile
+    image: openhis-backend:2.0.0
+    container_name: openhis-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # application.yml 中 datasource.url 写死为 localhost，必须用环境变量覆盖
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-whale}
+      DB_USERNAME: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-Openhis@2024}
+      JWT_SECRET: ${JWT_SECRET:-whale-health-secret-key-32-characters-long}
+      # 默认 dev：prod 会强制启用 CA/BJCA DSVS 验签（ca.signature.verify-mode=dsvs）并要求外部服务
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      JAVA_OPTS: ${JAVA_OPTS:--Xms512m -Xmx2g -XX:MaxRAMPercentage=75}
+      TZ: Asia/Shanghai
+    volumes:
+      - backend-logs:/app/logs
+    ports:
+      - "${BACKEND_PORT:-8081}:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 3 bash -c '</dev/tcp/127.0.0.1/8081' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 90s
+    stop_grace_period: 30s
+
+  frontend:
+    profiles: ["ui"]
+    build:
+      context: ./frontend
+    image: openhis-frontend:2.0.0
+    container_name: openhis-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+
+volumes:
+  postgres-data:
+  backend-logs:

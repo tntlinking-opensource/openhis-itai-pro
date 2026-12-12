@@ -1,0 +1,1 @@
+# 把 pnpm build:ele 产物（apps/web-ele/dist/*）复制到本目录后再构建前端镜像

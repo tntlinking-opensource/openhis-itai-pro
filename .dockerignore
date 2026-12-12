@@ -1,0 +1,11 @@
+.git
+.gitignore
+.uploads
+**/node_modules
+**/target
+**/logs
+*.log
+*.iml
+.idea
+.vscode
+deploy/frontend/dist
