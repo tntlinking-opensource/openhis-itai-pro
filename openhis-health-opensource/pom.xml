@@ -55,6 +55,31 @@
         <module>whale-mrms</module>
     </modules>
         </profile>
+
+        <!--
+          开源仓无 whale-framework 源码时使用：从 dist/framework-maven-repo 解析预编译 Framework JAR
+          定义在根 pom 中，确保 whale-health / whale-emr / whale-mrms 全部模块都能解析 com.openhis 依赖
+          mvn -Pbinary-framework ...
+        -->
+        <profile>
+            <id>binary-framework</id>
+            <properties>
+                <openhis.framework.maven.repo>file://${maven.multiModuleProjectDirectory}/dist/framework-maven-repo</openhis.framework.maven.repo>
+            </properties>
+            <repositories>
+                <repository>
+                    <id>openhis-framework-binary</id>
+                    <name>OpenHIS Framework (prebuilt binaries)</name>
+                    <url>${openhis.framework.maven.repo}</url>
+                    <releases>
+                        <enabled>true</enabled>
+                    </releases>
+                    <snapshots>
+                        <enabled>true</enabled>
+                    </snapshots>
+                </repository>
+            </repositories>
+        </profile>
     </profiles>
 
     <build>

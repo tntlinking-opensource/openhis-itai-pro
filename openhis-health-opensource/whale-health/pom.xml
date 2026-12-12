@@ -147,32 +147,5 @@
       </plugins>
     </pluginManagement>
   </build>
-  <profiles>
-    <!--
-          开源仓无 whale-framework 源码时使用：从 ../dist/framework-maven-repo 解析预编译 Framework JAR
-          mvn -Pbinary-framework ...
-        -->
-    <profile>
-      <id>binary-framework</id>
-      <properties>
-        <openhis.framework.maven.repo>
-                    file://${maven.multiModuleProjectDirectory}/dist/framework-maven-repo
-                </openhis.framework.maven.repo>
-      </properties>
-      <repositories>
-        <repository>
-          <id>openhis-framework-binary</id>
-          <name>OpenHIS Framework (prebuilt binaries)</name>
-          <url>${openhis.framework.maven.repo}</url>
-          <releases>
-            <enabled>true</enabled>
-          </releases>
-          <snapshots>
-            <enabled>true</enabled>
-          </snapshots>
-        </repository>
-      </repositories>
-    </profile>
-    <!-- 扩展模块：与 health-app 的 with-* Profile 默认启用保持一致 -->
-  </profiles>
+  <!-- binary-framework Profile 已上移至根 pom.xml，供 whale-health / whale-emr / whale-mrms 共用 -->
 </project>
