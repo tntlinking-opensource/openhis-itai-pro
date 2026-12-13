@@ -1,0 +1,25 @@
+# OpenHIS 后端镜像：使用已构建好的 JAR（无需在镜像内编译）
+# 使用前把 health-app-*.jar 重命名为 health-app.jar 放到本目录：
+#   deploy/backend/health-app.jar
+# 然后执行：
+#   docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml up -d --build
+
+FROM eclipse-temurin:17-jre-jammy
+
+ENV TZ=Asia/Shanghai \
+    JAVA_OPTS="-Xms512m -Xmx2g -XX:MaxRAMPercentage=75"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl tzdata \
+    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
+    && echo $TZ > /etc/timezone \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+RUN mkdir -p /app/logs
+
+COPY health-app.jar /app/app.jar
+
+EXPOSE 8081
+
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai -jar /app/app.jar"]

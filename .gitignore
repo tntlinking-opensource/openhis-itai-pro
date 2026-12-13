@@ -21,3 +21,6 @@
 
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
+
+# Whale Framework 预编译 JAR（构建必需，随仓库保留）
+!openhis-health-opensource/dist/framework-maven-repo/**/*.jar

@@ -1,0 +1,9 @@
+# 使用预构建 JAR 启动后端（不在镜像内执行 Maven 构建）
+# 前置：把 health-app-*.jar 复制为 deploy/backend/health-app.jar
+# 执行：docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml up -d --build
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.prebuilt
