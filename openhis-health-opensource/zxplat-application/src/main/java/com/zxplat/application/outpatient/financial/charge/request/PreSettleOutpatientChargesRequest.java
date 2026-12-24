@@ -67,9 +67,17 @@ public class PreSettleOutpatientChargesRequest {
     private String gfChargeMode;
 
     /**
-     * 款员所选折扣率 (0,1]；仅已配置有效折扣（{@code discountFeatureEnabled=true}）时可传（BR-OPC-027～030）。
-     *
-     * <p>未配置有效折扣时传值 → 拒绝；无命中可打折行时传值 → 拒绝。</p>
+     * 款员所选折扣率 (0,1]；折率类套餐时传；与 {@link #cashierDiscountAmount} 互斥。
      */
     private BigDecimal cashierDiscountRate;
+
+    /**
+     * 所选折扣套餐业务编号；有折率或优惠额时必填。
+     */
+    private String discountPackageBusNo;
+
+    /**
+     * 款员优惠额（元）；金额类套餐时传；与 {@link #cashierDiscountRate} 互斥；超额拒绝。
+     */
+    private BigDecimal cashierDiscountAmount;
 }

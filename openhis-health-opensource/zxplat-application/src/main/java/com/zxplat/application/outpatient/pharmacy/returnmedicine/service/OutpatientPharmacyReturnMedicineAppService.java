@@ -58,6 +58,7 @@ import com.zxplat.domain.workflow.inventoryitem.support.MedicationProductQuantit
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.domain.infrastructure.integration.insurance.inventory.InventoryThirdPartyUploadExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.inventory.ExtensionIn.InventoryUploadAfterReturnExtensionIn;
+import com.zxplat.domain.infrastructure.integration.msfx.MsfxTraceUploadExtension;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.zxplat.framework.core.application.util.StringUtils;
@@ -88,6 +89,8 @@ import java.util.Map;
 public class OutpatientPharmacyReturnMedicineAppService {
 
     private final InventoryThirdPartyUploadExtension inventoryUploadExtension;
+    /** 码上放心 116：退药确认后自动上传。 */
+    private final MsfxTraceUploadExtension msfxTraceUploadExtension;
 
     private final CurrentPractitionerResolver currentPractitionerResolver;
     private final CurrentManagedLocationIdsResolver managedLocationIdsResolver;
@@ -358,6 +361,10 @@ public class OutpatientPharmacyReturnMedicineAppService {
         if (confirm) {
             resp.setMessage(MedicationCommonConstants.OUTPATIENT_PHARMACY_RETURN_CONFIRM_SUCCESS_MESSAGE);
             tryUploadMedicareInventoryAfterReturn(request, encounterIdForUpload, confirmedDispenseIds);
+            // Cmd：码上放心 116（afterCommit + 异步；失败不回滚退药）
+            msfxTraceUploadExtension.runUploadIfEnabled(() ->
+                msfxTraceUploadExtension.uploadAfterOutpatientReturn(
+                    this.collectMsfxReturnBusNos(confirmedDispenses)));
         } else {
             resp.setMessage(MedicationCommonConstants.OUTPATIENT_PHARMACY_RETURN_DECLINE_SUCCESS_MESSAGE);
         }
@@ -366,12 +373,17 @@ public class OutpatientPharmacyReturnMedicineAppService {
 
     /**
      * 退药本地事实提交后触发 3506（afterCommit + 异步）；失败不回滚退药。
+     *
+     * @param request     退药确认请求（本方法不读其字段，仅保持与调用点签名一致）
+     * @param encounterId 就诊主键
+     * @param dispenseIds 已确认发放行 id
      */
     private void tryUploadMedicareInventoryAfterReturn(
         ConfirmMedicineReturnRequest request,
         Long encounterId,
         List<Long> dispenseIds
     ) {
+        // 无就诊或无发放行：医保 3506 无法组包
         if (encounterId == null || dispenseIds == null || dispenseIds.isEmpty()) {
             return;
         }
@@ -381,6 +393,28 @@ public class OutpatientPharmacyReturnMedicineAppService {
                 .setDispenseIds(dispenseIds);
             inventoryUploadExtension.uploadAfterReturn(uploadCommand);
         });
+    }
+
+    /**
+     * 从本次确认退药发放行收集码上放心 116 用单号（退药对冲行自带 bus_no）。
+     *
+     * @param dispenses 已确认退药行
+     * @return 非空白 busNo 列表
+     */
+    private List<String> collectMsfxReturnBusNos(List<MedicationDispense> dispenses) {
+        LinkedHashSet<String> nos = new LinkedHashSet<>();
+        if (dispenses == null) {
+            // 无退药行：无可上报单号
+            return new ArrayList<>();
+        }
+        for (MedicationDispense row : dispenses) {
+            // 空行或无退药单号：跳过
+            if (row == null || StringUtils.isBlank(row.getBusNo())) {
+                continue;
+            }
+            nos.add(row.getBusNo().trim());
+        }
+        return new ArrayList<>(nos);
     }
 
     /**

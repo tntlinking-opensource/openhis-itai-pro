@@ -2,6 +2,8 @@ import type { NurseStationModulePatient } from './nurse-station-module-patient.t
 
 import dayjs from 'dayjs';
 
+import { calcInpatientStayDays } from '#/utils/inpatient/calc-inpatient-stay-days';
+
 /** 护士站模块顶部患者信息条入参（对齐 InpatientPatientInfoHeader）。 */
 export interface NurseStationStickyPatientInfo {
   age?: number | string;
@@ -13,6 +15,8 @@ export interface NurseStationStickyPatientInfo {
   inpatientNo?: string;
   inWardAt?: string;
   insuranceType?: string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: string;
   name?: string;
 }
 
@@ -29,40 +33,6 @@ function formatNurseStationPatientDateTime(value?: string): string | undefined {
   return text;
 }
 
-/**
- * 住院天数：即进不计出（入院日计、出院日不计）；在院未出院含当日。
- *
- * @param admissionAt 入院时间
- * @param dischargeAt 出院时间；空则按在院含当日
- */
-function calcNurseStationInpatientDays(
-  admissionAt?: string,
-  dischargeAt?: string,
-): number | undefined {
-  const admissionRaw = (admissionAt ?? '').trim();
-  if (!admissionRaw) {
-    return undefined;
-  }
-  const admission = dayjs(admissionRaw);
-  if (!admission.isValid()) {
-    return undefined;
-  }
-  const dischargeRaw = (dischargeAt ?? '').trim();
-  let hasDischarge = false;
-  let end = dayjs();
-  if (dischargeRaw && dayjs(dischargeRaw).isValid()) {
-    hasDischarge = true;
-    end = dayjs(dischargeRaw);
-  }
-  const diff = end.startOf('day').diff(admission.startOf('day'), 'day');
-  // 已出院：即进不计出（11→13=2）
-  if (hasDischarge) {
-    return Math.max(1, diff);
-  }
-  // 在院：含当日
-  return Math.max(1, diff + 1);
-}
-
 /** 由护士站模块患者入参构造顶部信息条数据。 */
 export function buildNurseStationStickyPatientInfoFromModulePatient(
   patient: NurseStationModulePatient,
@@ -75,10 +45,11 @@ export function buildNurseStationStickyPatientInfoFromModulePatient(
     bedNo: patient.bedNo,
     diagnosis: patient.diagnosis ?? '—',
     gender: patient.gender,
-    inpatientDays: calcNurseStationInpatientDays(patient.admissionAt, patient.dischargeAt),
+    inpatientDays: calcInpatientStayDays(patient.admissionAt, patient.dischargeAt),
     inpatientNo: patient.encounterBusNo,
     inWardAt,
     insuranceType: patient.feeType ?? '—',
+    insutype: patient.insutype,
     name: patient.name,
   };
 }

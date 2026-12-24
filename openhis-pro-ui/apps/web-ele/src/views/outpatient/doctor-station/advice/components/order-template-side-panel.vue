@@ -3,10 +3,14 @@ import type { OrderTemplateTreeNode } from '../services/order-template.service';
 
 import type { OrderTemplateHeaderItem } from '#/api/basic/order-template';
 
-import { computed, onActivated, onDeactivated, ref, watch } from 'vue';
+import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue';
 
+import { Document, MoreFilled } from '@element-plus/icons-vue';
 import {
-  ElButton,
+  ElDropdown,
+  ElDropdownItem,
+  ElDropdownMenu,
+  ElIcon,
   ElInput,
   ElMessage,
   ElMessageBox,
@@ -72,6 +76,8 @@ const selectedNodeId = ref('');
 const listLoading = ref(false);
 /** 正在删除的个人组套 id，避免重复提交 */
 const deletingTemplateId = ref('');
+/** 行尾 ⋯ 菜单当前打开的节点，便于 hover 态保持可见 */
+const openActionMenuNodeId = ref('');
 /** 编辑弹窗 */
 const editDialogOpen = ref(false);
 const editingTemplate = ref<null | OrderTemplateHeaderItem>(null);
@@ -117,12 +123,24 @@ async function reloadTemplateList() {
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** 父级 KeepAlive 激活时才拉组套，避免非当前 Tab 换患者重复请求 */
+/**
+ * 父级 KeepAlive 激活时才拉组套，避免非当前 Tab 换患者重复请求。
+ * 同时 onMounted：HMR / 首次挂载时 KeepAlive 不一定再触发 onActivated，否则会一直空树。
+ */
 const isPanelActive = ref(false);
 
-onActivated(() => {
+/** 标记侧栏可用并拉取组套树 */
+function activateAndReload() {
   isPanelActive.value = true;
   void reloadTemplateList();
+}
+
+onMounted(() => {
+  activateAndReload();
+});
+
+onActivated(() => {
+  activateAndReload();
 });
 
 onDeactivated(() => {
@@ -197,6 +215,47 @@ function showTemplateDelete(data: OrderTemplateTreeNode) {
     (data.bindingScope === 'PERSONAL' || data.bindingScope === 'DEPARTMENT') &&
     isAdviceSavedTemplate(data)
   );
+}
+
+/** 叶子节点是否有行尾操作 */
+function hasTemplateActions(data: OrderTemplateTreeNode) {
+  return showTemplateEdit(data) || showTemplateDelete(data);
+}
+
+/** 分类节点下叶子数量 */
+function resolveGroupCount(data: OrderTemplateTreeNode) {
+  return data.children?.length ?? 0;
+}
+
+/**
+ * 悬停 Tooltip：优先完整名称（窄栏截断时可读），说明有则附后。
+ */
+function resolveNodeTooltip(data: OrderTemplateTreeNode) {
+  const name = String(data.label ?? '').trim();
+  const tip = String(data.tooltip ?? '').trim();
+  if (!name) {
+    return tip || '暂无说明';
+  }
+  if (!tip || tip === '暂无说明' || tip === name) {
+    return name;
+  }
+  return `${name} · ${tip}`;
+}
+
+/** 行尾 ⋯ 菜单显隐：打开时保持按钮可见 */
+function handleActionMenuVisibleChange(visible: boolean, data: OrderTemplateTreeNode) {
+  openActionMenuNodeId.value = visible ? data.id : '';
+}
+
+/** ⋯ 菜单命令：编辑 / 删除 */
+function handleTemplateActionCommand(command: string, data: OrderTemplateTreeNode) {
+  if (command === 'edit') {
+    handleEditTemplate(data);
+    return;
+  }
+  if (command === 'delete') {
+    void handleDeleteTemplate(data);
+  }
 }
 
 /** 打开组套编辑弹窗（阻止冒泡以免触发套用） */
@@ -286,59 +345,84 @@ defineExpose({ clearSelection, reloadTemplateList });
           :data="templateTreeData"
           node-key="id"
           default-expand-all
+          highlight-current
           :expand-on-click-node="false"
           :current-node-key="selectedNodeId"
           class="order-template-tree"
           @node-click="handleTemplateTreeNodeClick"
         >
           <template #default="{ data }">
-            <div class="order-template-tree-node flex min-w-0 items-center gap-1 py-0.5">
-              <div class="min-w-0 flex-1">
+            <div
+              class="order-template-tree-node"
+              :class="{
+                'is-group': data.nodeType === 'group',
+                'is-template': data.nodeType === 'template',
+                'has-actions': hasTemplateActions(data),
+              }"
+            >
+              <!-- 分类：加粗名 + 右侧数量 -->
+              <template v-if="data.nodeType === 'group'">
+                <span class="order-template-tree-node__label is-group-label">
+                  {{ data.label }}
+                </span>
+                <span class="order-template-tree-node__count">
+                  {{ resolveGroupCount(data) }}
+                </span>
+              </template>
+
+              <!-- 叶子：文档图标 + 截断名 + hover ⋯ -->
+              <template v-else>
+                <ElIcon class="order-template-tree-node__ico" :size="14">
+                  <Document />
+                </ElIcon>
                 <ElTooltip
-                  v-if="data.nodeType === 'template'"
-                  :content="data.tooltip || '暂无说明'"
+                  :content="resolveNodeTooltip(data)"
                   placement="right"
                   effect="dark"
                   :show-after="400"
                   :hide-after="100"
                 >
-                  <span class="block truncate text-sm text-[var(--el-text-color-regular)]">
+                  <span class="order-template-tree-node__label">
                     {{ data.label }}
                   </span>
                 </ElTooltip>
                 <span
-                  v-else
-                  class="block truncate text-sm font-medium text-[var(--el-text-color-primary)]"
+                  v-if="hasTemplateActions(data)"
+                  class="order-template-tree-node__actions"
+                  :class="{ 'is-open': openActionMenuNodeId === data.id }"
+                  @mousedown.stop
+                  @click.stop
                 >
-                  {{ data.label }}
+                  <ElDropdown
+                    trigger="click"
+                    @command="(cmd) => handleTemplateActionCommand(String(cmd), data)"
+                    @visible-change="(v) => handleActionMenuVisibleChange(Boolean(v), data)"
+                  >
+                    <button
+                      type="button"
+                      class="order-template-tree-node__more"
+                      :aria-label="`组套操作：${data.label}`"
+                    >
+                      <ElIcon :size="14"><MoreFilled /></ElIcon>
+                    </button>
+                    <template #dropdown>
+                      <ElDropdownMenu>
+                        <ElDropdownItem v-if="showTemplateEdit(data)" command="edit">
+                          编辑
+                        </ElDropdownItem>
+                        <ElDropdownItem
+                          v-if="showTemplateDelete(data)"
+                          command="delete"
+                          :disabled="deletingTemplateId === data.templateId"
+                          class="order-template-tree-node__danger-item"
+                        >
+                          删除
+                        </ElDropdownItem>
+                      </ElDropdownMenu>
+                    </template>
+                  </ElDropdown>
                 </span>
-              </div>
-              <span
-                v-if="showTemplateEdit(data) || showTemplateDelete(data)"
-                class="order-template-tree-node__actions shrink-0"
-                @mousedown.stop
-                @click.stop
-              >
-                <ElButton
-                  v-if="showTemplateEdit(data)"
-                  link
-                  type="primary"
-                  class="order-template-tree-node__action-btn"
-                  @click="handleEditTemplate(data)"
-                >
-                  编辑
-                </ElButton>
-                <ElButton
-                  v-if="showTemplateDelete(data)"
-                  link
-                  type="danger"
-                  class="order-template-tree-node__action-btn"
-                  :loading="deletingTemplateId === data.templateId"
-                  @click="handleDeleteTemplate(data)"
-                >
-                  删除
-                </ElButton>
-              </span>
+              </template>
             </div>
           </template>
         </ElTree>
@@ -389,9 +473,22 @@ defineExpose({ clearSelection, reloadTemplateList });
   box-sizing: border-box;
 }
 
+/* 搜索框：表单基线边框 #b0b5bf，高度默认；!important 防 EP 默认浅边盖掉 */
 .order-template-side-panel__search {
   flex-shrink: 0;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
+}
+
+.order-template-side-panel__search :deep(.el-input__wrapper) {
+  box-shadow: 0 0 0 1px #b0b5bf inset !important;
+}
+
+.order-template-side-panel__search :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.order-template-side-panel__search :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 
 .order-template-side-panel__tree-wrap {
@@ -399,27 +496,113 @@ defineExpose({ clearSelection, reloadTemplateList });
   min-height: 0;
 }
 
+.order-template-tree {
+  background: transparent;
+}
+
 .order-template-tree :deep(.el-tree-node__content) {
-  height: 32px;
+  height: 30px;
+  padding-right: 4px;
+  border-radius: 4px;
+}
+
+/* 分类行与其下叶子之间略拉开 */
+.order-template-tree :deep(.el-tree-node.is-expanded > .el-tree-node__content) {
+  margin-bottom: 2px;
+}
+
+.order-template-tree :deep(.el-tree-node__children .el-tree-node__content) {
+  margin-bottom: 0;
+}
+
+.order-template-tree :deep(.el-tree-node__content:hover) {
+  background: var(--el-fill-color-light);
+}
+
+.order-template-tree :deep(.el-tree-node.is-current > .el-tree-node__content) {
+  background: var(--el-color-primary-light-9);
+}
+
+.order-template-tree :deep(.el-tree-node.is-current > .el-tree-node__content:hover) {
+  background: var(--el-color-primary-light-8);
 }
 
 .order-template-tree-node {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.order-template-tree-node__ico {
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+}
+
+.order-template-tree-node__label {
   flex: 1;
   min-width: 0;
   overflow: hidden;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.order-template-tree-node__label.is-group-label {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.order-template-tree-node__count {
+  flex-shrink: 0;
+  min-width: 1.25em;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .order-template-tree-node__actions {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  gap: 0;
+  opacity: 0;
+  transition: opacity 0.12s ease;
 }
 
-.order-template-tree-node__action-btn {
-  height: 24px;
-  padding: 0 4px;
-  margin-left: 0;
+.order-template-tree :deep(.el-tree-node__content:hover) .order-template-tree-node__actions,
+.order-template-tree-node__actions.is-open {
+  opacity: 1;
+}
+
+.order-template-tree-node__more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.order-template-tree-node__more:hover {
+  background: var(--el-fill-color);
+  color: var(--el-color-primary);
+}
+
+.order-template-tree-node__danger-item {
+  color: var(--el-color-danger);
 }
 
 .order-template-side-panel__edge {
@@ -432,6 +615,8 @@ defineExpose({ clearSelection, reloadTemplateList });
   justify-content: flex-end;
   width: 28px;
   height: 100%;
+  /* 热区仅定位把手，不拦截树节点右侧操作点击 */
+  pointer-events: none;
 }
 
 .order-template-side-panel-root:hover

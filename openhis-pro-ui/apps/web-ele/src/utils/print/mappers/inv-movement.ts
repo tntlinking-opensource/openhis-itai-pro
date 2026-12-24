@@ -19,7 +19,9 @@ export interface InvMovementPrintLineRow {
   unitPriceText: string;
   amountText: string;
   lotNumber: string;
-  /** 有效期（YYYY-MM-DD），不含生产日 */
+  /** 生产日期（YYYY-MM-DD） */
+  productionText: string;
+  /** 有效期（YYYY-MM-DD） */
   expiryText: string;
 }
 
@@ -76,7 +78,7 @@ export interface InvMovementPrintLineSource {
   unitPrice?: null | number | string;
   amount?: null | number | string;
   lotNumber?: string;
-  /** @deprecated 打印不再展示生产日；仅兼容旧入参 */
+  /** 生产日期（YYYY-MM-DD） */
   productionDate?: string;
   expiryDate?: string;
   /** 已拼好的有效期；若含 `生产~效期` 则 mapper 只取效期段 */
@@ -114,6 +116,7 @@ export interface InvMovementPrintSource {
 
 function mapLine(row: InvMovementPrintLineSource, index: number): InvMovementPrintLineRow {
   const qtyUnitText = invPrintStr(row.qtyUnitText) || invPrintQtyUnitText(row.qty, row.unitLabel);
+  const productionText = invPrintStr(row.productionDate).slice(0, 10);
   const expiryText = invPrintExpiryDateText(row.expiryDate, row.expiryText);
   return {
     seqNo: String(index + 1),
@@ -125,6 +128,7 @@ function mapLine(row: InvMovementPrintLineSource, index: number): InvMovementPri
     unitPriceText: invPrintPurchaseUnitPriceText(row.unitPrice),
     amountText: invPrintAmountText(row.amount),
     lotNumber: invPrintStr(row.lotNumber),
+    productionText,
     expiryText,
   };
 }

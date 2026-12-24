@@ -130,7 +130,7 @@ public interface InpatientChargeInsuranceExtension {
     }
 
     /**
-     * 支付单关联的已 SETTLED 预结算（查单/退费用）。
+     * 支付单关联的 SETTLED 或 REVOKED 预结算（查单/历史票面；反结后仍可读金额）。
      *
      * @param paymentId 支付单 id
      * @return 预结算摘要；无则 null

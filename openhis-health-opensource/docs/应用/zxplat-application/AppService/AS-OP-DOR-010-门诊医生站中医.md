@@ -115,6 +115,7 @@
 | **BR-TCM-RX-012** | **IF-DOR-34** 行须下发 **`doseUnitName`/`unitName`**（对齐 **BR-ORD-022**）及 **`retailUnitPrice`**（元/剂量单位）：已挂费优先 **`ChargeItem.unit_price`**，否则目录 **DOSE 槽**单价（与 IF-DOR-11 开立目录口径一致） | IF-DOR-34 |
 | **BR-TCM-RX-013** | **IF-DOR-34** 读侧**排除**退费逆向复制饮片行（`refund_medicine_id` 非空）；与 **AS-OP-DOR-003 · BR-ORD-030** 同口径 | IF-DOR-34 |
 | **BR-TCM-RX-014** | **IF-DOR-35** 选品下拉**不做同名合并**：与西药 **IF-DOR-11** 同构，同名多厂家/多目录各行展示；`availableQuantity`=该目录各批净可用合计。暂存仍绑所选目录 id；**签发**写路径仍按库存 **FIFO 跨批**分段发放与挂费（**BR-TCM-RX-007**）。**禁止**读侧假合并 id / 自动换厂家 | IF-DOR-35 |
+| **BR-TCM-RX-015** | 中药饮片行目录医保等级=自费时，保存/签发强制方内该行合同为自费并挂自费户（**AS-OP-FIN-002 · BR-OPC-040**）；与代煎专项（BR-TCM-RX-009）并存 | 相关写入口 |
 | **BR-TCM-TPL-001** | 组套套用：模板 **`group_key` → 新 `prescriptionGroupKey`**；付数/代煎优先取模板头/行默认（**AS-BAS-MST-017 · BR-OTL-023～025**） | IF-DOR-36（套用入口） |
 
 
@@ -387,6 +388,7 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.21 | 2026-12-01 | **BR-TCM-RX-015**：中药目录自费等级强制自费合同；代码先行回写 |
 | v1.20 | 2026-09-16 | **IF-DOR-37**：签发前 pending 调价互斥（同 **BR-ORD-037** / **BR-PRC-LOCK-007**）；对齐 **AS-FIN-PRC-001 v0.10** |
 | v1.19 | 2026-09-06 | **BR-TCM-RX-009**：单独取消代煎须按收费态（待结/已结/退费中）拦截，经 based_on 反查方号，不依赖 live companion SR |
 | v1.18 | 2026-09-06 | **BR-TCM-RX-009**：代煎费收银退款终态须同步医生站清 `suffering_flag` 并收口停嘱 companion；对齐 **AS-OP-FIN-003 · BR-REF-025** |

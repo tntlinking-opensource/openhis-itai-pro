@@ -1,7 +1,7 @@
 # 住院预交金 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-FIN-002-SDD  
-> 版本：v1.21 | 日期：2026-10-13 | 作者：（待填）
+> 版本：v1.22 | 日期：2026-10-21 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -178,6 +178,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | IF-IP-PREP-02 | `listPrepayPaymentRecords` | 预交金流水查询 | `POST /api/app/inpatientPrepay/listPrepayPaymentRecords` |
 | IF-IP-PREP-03 | `collectPrepayAdvanceDeposit` | 收取预交金（续收） | `POST /api/app/inpatientPrepay/collectPrepayAdvanceDeposit` |
 | IF-IP-PREP-04 | `refundPrepayAdvanceDeposit` | 退预交金 | `POST /api/app/inpatientPrepay/refundPrepayAdvanceDeposit` |
+| IF-IP-PREP-05 | （共享）`listRevisableSelfPayChannels` / `reviseSelfPayChannelCodes` | 按支付明细自付行改渠道（单渠道整单 / 多渠道分行） | `POST /api/app/paymentChannelRevise/{method}` |
 
 ### 3.1.1 编排约定（应用层如何实现 AS §4）
 
@@ -637,6 +638,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.23 | 2026-10-21 | **IF-IP-PREP-05**：补齐粒度口径（单渠道整单 / 多渠道分行）；对齐 **AS v2.9** |
+| v1.22 | 2026-10-21 | **IF-IP-PREP-05**：落账后改自付渠道（共享 `paymentChannelRevise`；**BR-IP-PREP-012** / **BR-PMR-018**）；对齐 **AS v2.8** |
 | v1.21 | 2026-10-13 | **BR-IP-PREP-001**：`applyPrepayEligibleStatus` 不在院三态须 EXISTS 已收口预交金流水；对齐 **AS v2.7** |
 | v1.20 | 2026-10-13 | **代码先行回写**：IF-IP-PREP-01 Request 以 `stayScope` 替代 `prepayQueueTab`；`NOT_IN_HOSPITAL` 含 `COMPLETED`+`DISCHARGED`+**`CANCELLED`（退院）**；`applyPrepayEligibleStatus` 资格态同步含 `CANCELLED`；对齐 **AS v2.6** |
 | v1.19 | 2026-08-17 | **IF-IP-PREP-01**：Request 增 `prepayQueueTab`；`InpatientEncounterPageQuery#prepayQueueTab` → `applyPrepayEligibleStatus` 在院/出院二分；对齐 **AS v2.2** |

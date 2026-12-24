@@ -48,7 +48,7 @@ export function formatCostDetailQuantity(row: NurseStationCostDetailLineDto): st
   return unit ? `${value} ${unit}` : String(value);
 }
 
-/** 汇总数量展示：满包装整数 + 不足一包小单位 */
+/** 汇总数量展示：满包装整数 + 不足一包小单位；同槽数量一致时缀「(×N)」。 */
 export function formatCostSummaryQuantity(row: NurseStationCostSummaryLineDto): string {
   const parts: string[] = [];
   const packageQuantity = row.packageQuantity;
@@ -61,7 +61,16 @@ export function formatCostSummaryQuantity(row: NurseStationCostSummaryLineDto): 
     const unit = row.splitUnitDisplay ?? row.splitUnitCode ?? '';
     parts.push(`${splitQuantity}${unit}`);
   }
-  return parts.length > 0 ? parts.join(' + ') : '—';
+  if (parts.length <= 0) {
+    return '—';
+  }
+  let text = parts.join(' + ');
+  // 后端仅在同槽数量一致时回填 packageRepeatCount；不等则已是合计，勿缀 (×N)
+  const repeatCount = Number(row.packageRepeatCount);
+  if (Number.isFinite(repeatCount) && repeatCount > 1) {
+    text = `${text}(×${repeatCount})`;
+  }
+  return text;
 }
 
 /** 汇总展开明细数量展示 */

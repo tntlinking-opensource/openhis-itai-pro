@@ -30,10 +30,17 @@ export interface LoadWardTreeResponse {
 /** 在院患者队列分页请求 */
 export interface PagePatientQueueRequest extends PageParams {
   houseId?: string;
-  /** 强制计算待执行计数（全部任务默认不算；页签气泡/静默轮询可传 true） */
+  /**
+   * 强制对本页计算待执行计数（全部任务默认不算；勾待执行/已处理或静默轮询可传 true）。
+   * 任务收窄（BR-IP-NUR-007）由侧栏本地过滤，勿再依赖 nurseStationTaskFilter 服务端预扫。
+   */
   includePendingExecuteCount?: boolean;
   keyword?: string;
   nurseStationExecutionDate?: string;
+  /**
+   * 任务筛选 code（白名单）。服务端不再全员预收窄；侧栏应本地过滤，通常勿传。
+   * 若仍传 pending-execute/processed，仅影响是否对本页展待执行槽。
+   */
   nurseStationTaskFilter?: string;
   /** @deprecated 列表状态筛选已废止，勿传 */
   nurseStationStatusFilter?: string;
@@ -81,6 +88,10 @@ export interface PatientQueueItemDto {
   diagnosisSummary?: string;
   /** 诊断展示列表 */
   diagnosisList?: string[];
+  /** 西医诊断展示列表（不含中医） */
+  westernDiagnosisList?: string[];
+  /** 中医诊断展示列表（病证组合并） */
+  tcmDiagnosisList?: string[];
   encounterBusNo?: string;
   encounterId: string;
   endTime?: string;
@@ -91,6 +102,8 @@ export interface PatientQueueItemDto {
   organizationId?: string;
   organizationName?: string;
   paidAmount?: number | string;
+  /** 预交金净值（库内账户余额口径） */
+  prepayNetBalance?: number | string;
   patientId: string;
   patientName: string;
   pendingAuditCount?: number;
@@ -144,6 +157,7 @@ export interface AdmissionVitalSignSubmitDto {
   heartRate?: string;
   heightCm?: string;
   pulse?: string;
+  respiratory?: string;
   temperature?: string;
   weightKg?: string;
 }

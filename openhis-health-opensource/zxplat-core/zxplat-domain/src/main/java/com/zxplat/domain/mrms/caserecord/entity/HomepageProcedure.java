@@ -79,7 +79,11 @@ public class HomepageProcedure extends AuditedEntityBase {
     @Column(name = "oper_dr_name", length = 50)
     private String operDrName;
 
-    /** 术者医保医师代码（4101A）。 */
+    /**
+     * 术者医保医师代码（4101A {@code oper_dr_code}）。
+     *
+     * <p>首页可只落 {@link #operDrName}；上传组装空则按姓名回落 {@code Practitioner.ybNo}。</p>
+     */
     @Column(name = "oper_dr_code", length = 32)
     private String operDrCode;
 
@@ -91,7 +95,7 @@ public class HomepageProcedure extends AuditedEntityBase {
     @Column(name = "asit_2_name", length = 50)
     private String asit2Name;
 
-    /** 配合护士姓名。 */
+    /** 巡回护士姓名（病案手术行下拉池=ROLE_CIRCULATING_NURSE）。 */
     @Column(name = "nurse_name", length = 50)
     private String nurseName;
 
@@ -99,7 +103,11 @@ public class HomepageProcedure extends AuditedEntityBase {
     @Column(name = "anst_dr_name", length = 50)
     private String anstDrName;
 
-    /** 麻醉医师医保医师代码（4101A）。 */
+    /**
+     * 麻醉医师医保医师代码（4101A {@code anst_dr_code}）。
+     *
+     * <p>回落口径同 {@link #operDrCode}。</p>
+     */
     @Column(name = "anst_dr_code", length = 32)
     private String anstDrCode;
 

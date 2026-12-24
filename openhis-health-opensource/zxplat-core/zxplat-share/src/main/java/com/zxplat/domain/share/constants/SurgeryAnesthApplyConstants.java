@@ -74,6 +74,14 @@ public interface SurgeryAnesthApplyConstants {
     /** 拟手术横表加载：麻醉申请单。 */
     String FORM_KIND_ANESTHESIA = "ANESTHESIA";
 
+    /** 手术列表来源：申请单术式（类目 24）。 */
+    String SURGERY_SOURCE_APPLY_FORM = "APPLY_FORM";
+
+    /**
+     * 手术列表来源：医嘱手术嘱托（类目 52 + entrust_type=SURGERY）；关联键用 bus_no。
+     */
+    String SURGERY_SOURCE_ENTRUST = "SURGERY_ENTRUST";
+
     /** 嵌套麻醉壳行默认单位（无行单位时回落）。 */
     String NEST_SHELL_DEFAULT_UNIT_CODE = "次";
 
@@ -116,6 +124,9 @@ public interface SurgeryAnesthApplyConstants {
     /** 术前嘱托正文为空。 */
     String MSG_ENTRUST_CONTENT_REQUIRED = "请填写术前嘱托内容";
 
+    /** 术前嘱托长/临非法（仅 LONG_TERM / TEMPORARY，空表示默认临时）。 */
+    String MSG_ENTRUST_THERAPY_INVALID = "术前嘱托长临仅允许长期或临时";
+
     /** 术前嘱托未指定挂靠术式。 */
     String MSG_ENTRUST_PARENT_REQUIRED = "术前嘱托须挂靠一条术式";
 
@@ -151,6 +162,16 @@ public interface SurgeryAnesthApplyConstants {
 
     /** 术式默认频次展示名（临时立即）。 */
     String DEFAULT_PROCEDURE_RATE_LABEL = "立即";
+
+    /**
+     * 术前嘱托长期默认频次展示名（每日一次 / QD）。
+     *
+     * <p>临时仍用 {@link #DEFAULT_PROCEDURE_RATE_LABEL}；长期禁止默认「立即」。</p>
+     */
+    String DEFAULT_ENTRUST_LONG_TERM_RATE_LABEL = "每日一次";
+
+    /** 术前嘱托长期默认频次码（术语未配「每日一次」label 时硬回落）。 */
+    String DEFAULT_ENTRUST_LONG_TERM_RATE_CODE = "QD";
 
     /**
      * 麻醉药品默认用法展示名（静脉注射）。
@@ -203,8 +224,26 @@ public interface SurgeryAnesthApplyConstants {
     /** 嵌套麻醉：enabled 为空。 */
     String MSG_NEST_ENABLED_REQUIRED = "是否勾选嵌套麻醉不能为空";
 
+    /**
+     * 手术侧禁止再嵌套/勾选生成麻醉申请。
+     *
+     * <p>关联仅麻醉→手术：麻醉保存写手术行 {@code nestedAnesthesiaPrescriptionNo}；手术横表可填麻醉方法/医师供带回。</p>
+     */
+    String MSG_SURGERY_NEST_ANESTHESIA_DEPRECATED =
+        "手术申请不再关联或嵌套生成麻醉；请在麻醉申请中选择关联手术";
+
     /** 关联手术 AR 不存在。 */
     String MSG_LINKED_SURGERY_NOT_FOUND = "关联的手术申请单不存在";
+
+    /**
+     * 关联手术行均不可写嵌套麻醉号（已取消等）。
+     *
+     * <p>已签发/已校对手术仍允许回写 {@code nestedAnesthesiaPrescriptionNo}；仅取消态拒绝。</p>
+     */
+    String MSG_LINKED_SURGERY_NOT_STAMPABLE = "关联的手术申请单当前状态不可写入麻醉关联";
+
+    /** 手术申请须填写拟手术时间。 */
+    String MSG_PLANNED_TIME_REQUIRED = "请选择拟手术时间";
 
     /** 拟手术/麻醉计划时间早于入院（BR-IP-SUR-TIME-001）。 */
     String MSG_PLANNED_TIME_BEFORE_ADMISSION = "拟手术时间不能早于入院时间";
@@ -212,6 +251,38 @@ public interface SurgeryAnesthApplyConstants {
     /** 拟手术/麻醉计划时间晚于出院（BR-IP-SUR-TIME-001）。 */
     String MSG_PLANNED_TIME_AFTER_DISCHARGE = "拟手术时间不能晚于出院时间";
 
-    /** 麻醉申请（含手术嵌套麻醉）须指定麻醉医师。 */
+    /** 麻醉申请须指定麻醉医师（手术横表可选填，不走本门禁）。 */
     String MSG_ANESTHETIST_REQUIRED = "请选择麻醉医师";
+
+    /**
+     * 删除已关联麻醉的手术时前端确认文案前缀（后接 AA 单号）。
+     *
+     * <p>删手术不级联删麻醉；须线下告知麻醉室。</p>
+     */
+    String MSG_DELETE_SURGERY_WITH_NEST_REMINDER =
+        "该手术已关联麻醉申请，删除后请线下告知麻醉室；关联麻醉申请不会一并删除。关联单号：";
+
+    /**
+     * BR-IP-SUR-REVOKE-001：关联麻醉已开立项目/药品，医生撤回或删除手术前须先撤回麻醉。
+     */
+    String MSG_SURGERY_REVOKE_NEED_ANESTHESIA_WITHDRAW =
+        "麻醉室已开立麻醉药品或项目，请先撤回麻醉后再删除或撤回手术";
+
+    /**
+     * BR-IP-SUR-REVOKE-001：手术室已校对或执行，医生撤回或删除手术前须先取消执行。
+     *
+     * <p>手术站「取消执行」语义为取消执行 + 校对退回草稿（对称一键校对并执行）。</p>
+     */
+    String MSG_SURGERY_REVOKE_NEED_CANCEL_EXECUTE =
+        "手术室已校对或执行，请先取消执行后再删除或撤回手术";
+
+    /**
+     * 手术工作站取消执行写 CANCEL 对冲原因（对称麻醉撤回逆流文案）。
+     */
+    String SURGERY_WS_CANCEL_EXECUTE_REASON = "手术工作站取消执行";
+
+    /**
+     * 手术工作站取消执行后校对退回草稿原因（VERIFIED/ACTIVE → DRAFT）。
+     */
+    String SURGERY_WS_CANCEL_EXECUTE_REJECT_REASON = "手术工作站取消执行自动退回草稿";
 }

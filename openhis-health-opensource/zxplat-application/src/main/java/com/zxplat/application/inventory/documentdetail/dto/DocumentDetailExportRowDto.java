@@ -39,9 +39,17 @@ public class DocumentDetailExportRowDto {
     @Schema(description = "源库位")
     private String sourceLocationName;
 
+    /** 源货位。 */
+    @Schema(description = "源货位")
+    private String sourceLocationStoreName;
+
     /** 目的库位。 */
     @Schema(description = "目的库位")
     private String purposeLocationName;
+
+    /** 目的货位。 */
+    @Schema(description = "目的货位")
+    private String purposeLocationStoreName;
 
     /** 领用科室（行政 Organization 名称；领用/退领有值）。 */
     @Schema(description = "领用科室")

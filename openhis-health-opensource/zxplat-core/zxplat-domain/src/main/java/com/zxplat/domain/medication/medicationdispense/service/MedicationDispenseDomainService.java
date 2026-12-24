@@ -61,6 +61,8 @@ public class MedicationDispenseDomainService {
             if (item.getLocationId() != null) {
                 dispense.setLocationId(item.getLocationId());
             }
+            // Cmd：货位与批号同级回写；住院 Mapper 须从实体带回执行 FIFO 货位，禁止命令缺字段把已落库货位冲空
+            dispense.setLocationStoreId(item.getLocationStoreId());
             if (item.getQuantity() != null) {
                 dispense.setQuantity(item.getQuantity());
             }
@@ -81,9 +83,13 @@ public class MedicationDispenseDomainService {
     /**
      * 核发前覆盖待发行追溯码（不改状态）。
      *
-     * <p>供已配药重试：界面改扫后须在扣主档前写回 {@code trace_no}，避免仍按首次配药旧码 OUT。</p>
+     * <p>供已配药重试：界面改扫或清码后须在扣主档前写回 {@code trace_no}，避免仍按首次配药旧码 OUT。</p>
      *
-     * @param traceNoByDispenseId 发放行 id → 逗号串；空串/空 map 跳过
+     * <p>取值语义按「是否传值」区分，而非「是否为空」：{@code null} 表示本次不对该行追溯码表态
+     * （沿用已落库码）；空串表示界面已清除，须把落库旧码清空；非空则覆盖为新码。
+     * 否则已配药重试时用户清掉的码会被旧值顶回，再次撞同一条剩余不足校验。</p>
+     *
+     * @param traceNoByDispenseId 发放行 id → 逗号串（null=不改，空串=清空，非空=覆盖）；空 map 跳过
      */
     public void applyTraceNoBeforeDispense(Map<Long, String> traceNoByDispenseId) {
         // 无待覆盖码：直接返回
@@ -92,17 +98,46 @@ public class MedicationDispenseDomainService {
         }
         List<MedicationDispense> toSave = new ArrayList<>();
         for (Map.Entry<Long, String> entry : traceNoByDispenseId.entrySet()) {
-            // 无主键或空码：本行不改
-            if (entry.getKey() == null || StringUtils.isEmpty(entry.getValue())) {
+            // 无主键或 null（未表态）：本行追溯码保持原样
+            if (entry.getKey() == null || entry.getValue() == null) {
                 continue;
             }
             MedicationDispense dispense = this.mustGet(entry.getKey());
             // Pre：仅待发/已配/已汇总可在核发前改码
             dispense.ensureStatusForDispense();
+            // Cmd：空串清除旧码（按未扫处理），非空覆盖为界面最新扫码
             dispense.applyTraceNoOnly(entry.getValue());
             toSave.add(dispense);
         }
         // 无有效变更：不落库
+        if (toSave.isEmpty()) {
+            return;
+        }
+        this.saveAllMedicationDispenses(toSave);
+    }
+
+    /**
+     * 将 FIFO/FEFO 分配结果中的货位写回发放行并持久化（DD-库存货位）。
+     *
+     * <p>仅更新 {@code location_store_id}，不改变发放状态；调用方须在扣库成功后、同事务内调用。</p>
+     *
+     * @param locationStoreIdByDispenseId 发放行 id → 货位主键（值可空，表示明确无货位）
+     */
+    public void applyLocationStoreIdsFromAllocation(Map<Long, Long> locationStoreIdByDispenseId) {
+        // Gate：无映射则跳过，避免空 save
+        if (locationStoreIdByDispenseId == null || locationStoreIdByDispenseId.isEmpty()) {
+            return;
+        }
+        List<MedicationDispense> toSave = new ArrayList<>();
+        for (Map.Entry<Long, Long> entry : locationStoreIdByDispenseId.entrySet()) {
+            if (entry.getKey() == null) {
+                continue;
+            }
+            MedicationDispense dispense = this.mustGet(entry.getKey());
+            // Cmd：FIFO 命中行货位回写发放事实
+            dispense.setLocationStoreId(entry.getValue());
+            toSave.add(dispense);
+        }
         if (toSave.isEmpty()) {
             return;
         }
@@ -175,6 +210,10 @@ public class MedicationDispenseDomainService {
                 practitionerId = item.getOperatorId();
             }
             dispense.pendingRefundToRefundedWithAudit(item.getRefundQuantity(), practitionerId, item.getReasonText());
+            // 退药扫码覆盖待退行码，供追溯 IN 按实扫码回冲
+            if (item.getTraceNo() != null && !item.getTraceNo().isBlank()) {
+                dispense.applyTraceNoOnly(item.getTraceNo());
+            }
             toSave.add(dispense);
         }
         medicationDispenseRepository.saveAll(toSave);
@@ -355,8 +394,9 @@ public class MedicationDispenseDomainService {
             MedicationDispense dispense = this.buildFromGenerateInput(
                 command.getMedReqId(), command.getMedicationId(), command.getEncounterId(), command.getPatientId(),
                 segment.getLocationId(), segment.getQuantity(), command.getUnitCode(), command.getDispenseEnum());
-            // Cmd：落库签发批号（已 trim）
+            // Cmd：落库签发批号与货位（FIFO 命中行；货位可空=库房级）
             dispense.setLotNumber(signedLot.trim());
+            dispense.setLocationStoreId(segment.getLocationStoreId());
             dispense.initDraft();
             created.add(dispense);
         }
@@ -415,7 +455,9 @@ public class MedicationDispenseDomainService {
             command.getLocationId(), command.getQuantity(), command.getUnitCode(), MedicationDispenseType.INPATIENT);
         dispense.setProcedureId(command.getProcedureId());
         dispense.setPlannedDispenseTime(command.getPlannedDispenseTime());
+        // Cmd：执行 FIFO 定批/定货位同期落库
         dispense.setLotNumber(command.getLotNumber());
+        dispense.setLocationStoreId(command.getLocationStoreId());
         dispense.initPreparation();
         MedicationDispense saved = medicationDispenseRepository.save(dispense);
         MedicationDispenseCreatedEvent event = new MedicationDispenseCreatedEvent(
@@ -459,26 +501,41 @@ public class MedicationDispenseDomainService {
     }
 
     /**
-     * 基于原发放单创建待退药记录。
-     * <p>
-     * 住院取消执行（{@code AS-IP-NUR-012}）须传入 {@code procedureId} 挂接新 CANCEL 行；
-     * 门诊退药申请（{@code AS-OP-DOR-004}）可不传 {@code procedureId}。
+     * 基于原已发正向行生成待退药对冲行。
      *
-     * @param command 待退药创建命令
-     * @return 新建待退药记录标识
+     * <p>不改原正向行态。可挂原 {@code summary_no} 表示来源汇总申请单；原汇总单列表可见性由读侧忽略 REFUND 保证。
+     * 住院取消执行（{@code AS-IP-NUR-012}）须传 {@code procedureId} 挂接新 CANCEL 行；
+     * 门诊退药申请（{@code AS-OP-DOR-004}）可不传。</p>
+     *
+     * @param command 原发放行、退药数量/请求主键、可选 procedureId、操作人
+     * @return 新待退药发放行主键
      */
     public Long createPendingRefundDispense(CreatePendingRefundDispenseCommand command) {
+        // 前置：原正向行须可退
         MedicationDispense origin = this.mustGet(command.getOriginDispenseId());
         origin.ensureRefundable();
         if (command.getRefundRequestId() == null) {
             throw new BusinessException(ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_ARGUMENT, "退药请求标识不能为空");
         }
+        // Gate：拟退数量须为正，且不得超过原发放数量（数量半退 / 整行退共用）。
+        BigDecimal refundQuantity = command.getRefundQuantity();
+        if (refundQuantity == null || refundQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_ARGUMENT, "退药数量必须大于 0");
+        }
+        BigDecimal originQty = origin.getQuantity();
+        if (originQty != null && refundQuantity.compareTo(originQty) > 0) {
+            throw new BusinessException(ErrorCodeConstants.MEDICATION_DISPENSE_RULE_CONFLICT, "退药数量不得超过原发放数量");
+        }
+        // 组装：新建 REFUND 行，不改原 COMPLETED 正向行
         MedicationDispense pending = this.buildFromGenerateInput(
             command.getRefundRequestId(), origin.getMedicationId(), origin.getEncounterId(), origin.getPatientId(),
-            origin.getLocationId(), command.getRefundQuantity(), origin.getUnitCode(), MedicationDispenseType.REFUND);
+            origin.getLocationId(), refundQuantity, origin.getUnitCode(), MedicationDispenseType.REFUND);
         pending.toPendingRefund();
         pending.setLotNumber(origin.getLotNumber());
         pending.setTraceNo(origin.getTraceNo());
+        // Cmd：退药对冲行继承原发放事实货位（可空=库房级），与批号同期
+        pending.setLocationStoreId(origin.getLocationStoreId());
+        // 展示/来源：含 summary_no 锚点；原汇总列表可见性由读侧忽略 REFUND 保证
         this.copyRefundDispensePresentationFieldsFromOrigin(pending, origin);
         if (command.getProcedureId() != null) {
             pending.setProcedureId(command.getProcedureId());
@@ -527,6 +584,42 @@ public class MedicationDispenseDomainService {
     }
 
     /**
+     * 待发/已汇总发放行批号重绑（汇总领药 / 汇总核发前同批净可用对账；不改状态）。
+     *
+     * <p>应用层按「物理同批 − 他单同批预占」FEFO 算出目标批号后调用本方法落库；
+     * 禁止对已核发终态改批。</p>
+     *
+     * @param command 操作人与重绑明细
+     */
+    public void rebindPendingDispenseLotNumbers(RebindPendingDispenseLotNumbersCommand command) {
+        // 前置：命令与明细非空
+        if (command == null || command.getItems() == null || command.getItems().isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_ARGUMENT,
+                "批号重绑明细不能为空");
+        }
+        List<MedicationDispense> toSave = new ArrayList<>();
+        for (RebindPendingDispenseLotNumbersCommand.Item item : command.getItems()) {
+            // 跳过空项，避免 NPE
+            if (item == null || item.getDispenseId() == null) {
+                continue;
+            }
+            MedicationDispense dispense = this.mustGet(item.getDispenseId());
+            // 组装：实体门禁 + 写批号（状态不变）
+            dispense.rebindLotNumber(item.getLotNumber());
+            toSave.add(dispense);
+        }
+        // Gate：无有效行则视为入参非法
+        if (toSave.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_ARGUMENT,
+                "批号重绑明细不能为空");
+        }
+        // 持久化：先于事件；本方法不发领域事件（批号对账属编排纠偏）
+        medicationDispenseRepository.saveAll(toSave);
+    }
+
+    /**
      * 汇总多条发放单并生成汇总号。
      *
      * @param command 汇总命令
@@ -569,17 +662,33 @@ public class MedicationDispenseDomainService {
     /**
      * 取消汇总并回退到待配药。
      *
+     * <p>仅处理正向汇总行；同号上的 {@link MedicationDispenseType#REFUND} 对冲行保留
+     * {@code summary_no} 来源锚点，不参与撤汇总清号。</p>
+     *
      * @param command 取消汇总命令
      */
     public void cancelMedicationDispenseSummary(CancelMedicationDispenseSummaryCommand command) {
         List<MedicationDispense> dispenses = medicationDispenseRepository.findBySummaryNo(command.getSummaryNo());
+        List<MedicationDispense> forwardRows = new ArrayList<>();
+        // 仅回退正向汇总行；退药对冲行可挂同 summary_no 作来源，不得被撤汇总清号/改态
         for (MedicationDispense dispense : dispenses) {
+            if (dispense == null) {
+                continue;
+            }
+            if (MedicationDispenseType.REFUND.equals(dispense.getDispenseEnum())) {
+                continue;
+            }
+            forwardRows.add(dispense);
+        }
+        for (MedicationDispense dispense : forwardRows) {
+            // 前置：正向行须仍可撤汇总（通常 SUMMARIZED）
             dispense.ensureSummaryCancellable();
             dispense.setSummaryNo(null);
             dispense.initPreparation();
         }
-        medicationDispenseRepository.saveAll(dispenses);
-        for (MedicationDispense dispense : dispenses) {
+        // 持久化：先落库再发事件
+        medicationDispenseRepository.saveAll(forwardRows);
+        for (MedicationDispense dispense : forwardRows) {
             MedicationDispenseSummaryCancelledEvent cancelledEvent =
                 new MedicationDispenseSummaryCancelledEvent(dispense.getId(), command.getSummaryNo(), command.getOperatorId());
             cancelledEvent.setSlipStatusEnumCode(dispense.getStatusEnum().getCode());
@@ -785,12 +894,17 @@ public class MedicationDispenseDomainService {
     }
 
     /**
-     * 负向待退发放拷贝原正向发放展示字段（批号/追溯码由调用方单独处理）。
+     * 自原正向发放行拷贝退药展示字段（批号/追溯码/货位由调用方单独处理）。
      *
-     * @param pending 待退发放行
-     * @param origin  原正向发放行
+     * <p>允许拷贝 {@code summary_no}：表示该退药对冲行来自哪张汇总申请单。
+     * 原汇总单可见性由读侧门控<strong>忽略</strong>{@link MedicationDispenseType#REFUND} 行保证，
+     * 不得因挂号导致原单在汇总发药列表/详情中消失。</p>
+     *
+     * @param pending 新建待退药行
+     * @param origin  原已发正向行
      */
     private void copyRefundDispensePresentationFieldsFromOrigin(MedicationDispense pending, MedicationDispense origin) {
+        // 来源锚点：挂原汇总单号，便于对账「哪次申请单中退的」
         pending.setSummaryNo(origin.getSummaryNo());
         pending.setDosageInstruction(origin.getDosageInstruction());
         pending.setMethodCode(origin.getMethodCode());

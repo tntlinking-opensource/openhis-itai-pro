@@ -67,9 +67,13 @@ public class NurseStationCancelExecuteReturnLineDto implements Serializable {
     @Schema(description = "退药状态 code")
     private String refundStatusEnum;
 
-    /** 退药状态展示（待退药 / 已退药）。 */
+    /** 退药状态展示（待退药 / 已退药 / 已驳回）。 */
     @Schema(description = "退药状态展示")
     private String refundStatusEnumText;
+
+    /** 驳回原因。仅已驳回行有值，来自退药发放行。 */
+    @Schema(description = "驳回原因")
+    private String rejectReasonText;
 
     /** 发放药房主键。 */
     @Schema(description = "发放药房主键")
@@ -106,7 +110,7 @@ public class NurseStationCancelExecuteReturnLineDto implements Serializable {
     private LocalDateTime cancelOccurrenceTime;
 
     /**
-     * 退药总价（原 COMPLETED 槽位执行账单 total_price 绝对值之和；含取消后已软删行）。
+     * 退药总价（原 COMPLETED 槽位执行账单 total_price 绝对值之和；仅正向活账，不含冲销负向）。
      */
     @Schema(description = "退药总价")
     private BigDecimal totalPrice;

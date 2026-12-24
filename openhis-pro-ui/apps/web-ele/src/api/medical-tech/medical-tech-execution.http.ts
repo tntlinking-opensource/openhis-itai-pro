@@ -18,11 +18,16 @@ import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 
 const BASE = '/medicalTechExecution';
 
-/** 分页加载医技患者队列 */
+/**
+ * 分页加载医技患者队列。
+ * PENDING Spec（诊疗净次 EXISTS 等）偏重，对齐护士站队列单独放宽超时，避免默认 10s 误杀。
+ */
 export async function httpPageMedicalTechPatientQueue(
   body: PageMedicalTechPatientQueueRequest,
 ): Promise<PageMedicalTechPatientQueueResponse> {
-  const data = await publicRequestClient.post<unknown>(`${BASE}/pageMedicalTechPatientQueue`, body);
+  const data = await publicRequestClient.post<unknown>(`${BASE}/pageMedicalTechPatientQueue`, body, {
+    timeout: 60_000,
+  });
   const parsed =
     parsePagedRowsFromApiData<PageMedicalTechPatientQueueResponse['content'][number]>(data);
   return {

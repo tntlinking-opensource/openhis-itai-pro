@@ -39,9 +39,14 @@ public interface DoctorStationTcmConstants {
     String SCOPE_LINE = "LINE";
 
     /**
-     * 代煎中药诊疗项目名称（产品内置；{@code ActivityDefinition.name} 精确匹配）。
+     * 代煎中药诊疗项目业务编码（产品内置身份；{@code wkf_activity_definition.bus_no} 精确匹配）。
      *
-     * <p>见 {@link BuiltInActivityDefinitionConstants}：禁止删/改名/改类型与类目。</p>
+     * <p>高位保留号，正常采番难碰撞。见 {@link BuiltInActivityDefinitionConstants}。</p>
+     */
+    String DECOCTION_ACTIVITY_BUS_NO = "AD99000002";
+
+    /**
+     * 代煎中药默认展示名（运维/UI 文案对照；<strong>不作</strong>运行时身份，改名不影响链路）。
      */
     String DECOCTION_ACTIVITY_NAME = "代煎中药";
     /** IF-DOR-31 病名 source 集合。 */

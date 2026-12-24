@@ -30,6 +30,7 @@ import {
   resolveTcmDiagnosisHttp,
 } from '#/components/doctor-station/diagnosis/services/tcm-diagnosis-groups.service';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
+import { GENERAL_OUTPATIENT_MEDICAL_TYPE_CODE } from '#/utils/chronic-medical-type';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { mapCatalogRowToOption } from '#/views/outpatient/doctor-station/advice/services/advice-list';
 
@@ -154,7 +155,7 @@ function isSameRxDiagnosisBinding(
 function toHistoryDiagnosisPair(group: TcmDiagnosisGroupRowDto): null | TcmHistoryDiagnosisPair {
   const diseaseDefinitionId = preserveApiIdForRequest(group.diseaseDefinitionId) ?? '';
   const syndromeDefinitionId = preserveApiIdForRequest(group.syndromeDefinitionId) ?? '';
-  // 主线历史一般为病+证；院点允许仅病或仅证
+  // 产品允许仅病、仅证或两者；两侧皆空才丢弃
   if (!diseaseDefinitionId && !syndromeDefinitionId) {
     return null;
   }
@@ -321,7 +322,8 @@ function buildNewGroupSaveItemFromPair(
     syndromeDefinitionId: pair.syndromeDefinitionId || undefined,
     primaryFlag: options.primaryFlag,
     rank: options.rank,
-    medicalTypeCode: pair.medicalTypeCode,
+    // 落到本次就诊：不沿用历史医保医疗类别，统一普通门诊
+    medicalTypeCode: GENERAL_OUTPATIENT_MEDICAL_TYPE_CODE,
     diagnosisDesc,
   };
 }

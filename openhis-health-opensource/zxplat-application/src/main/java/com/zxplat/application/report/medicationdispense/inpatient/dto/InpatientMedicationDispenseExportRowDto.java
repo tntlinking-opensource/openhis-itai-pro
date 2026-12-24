@@ -133,7 +133,12 @@ public class InpatientMedicationDispenseExportRowDto {
         roundingMode = RoundingMode.DOWN)
     private BigDecimal purchaseAmount;
 
-    /** 售价总价（明细）。 */
+    /**
+     * 售价总价（明细·展示 2 位）。
+     *
+     * <p>导出前经 {@code ReportExportSaleAmountAlignSupport} 与 {@code sumThenSettle} 对齐，
+     * Excel 对本列 SUM 等于汇总权威合计；禁止为对账改写 6 位。</p>
+     */
     @Excel(name = "售价总价", sort = 26, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
     private BigDecimal saleAmount;
 
@@ -161,4 +166,4 @@ public class InpatientMedicationDispenseExportRowDto {
     @Excel(name = "处方号", sort = 32)
     private String prescriptionNo;
 }
-
+

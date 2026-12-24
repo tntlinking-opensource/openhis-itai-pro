@@ -32,6 +32,11 @@ public class SaveVitalSignCommand {
     /** 单据类型 {@code type_enum} code。 */
     private String typeEnum;
 
+    /**
+     * 护理子单据种类 {@code doc_kind}（仅 {@code NURSING_RECORD}；可空视为 RECORD）。
+     */
+    private String docKind;
+
     /** 业务单号；新增时必填（或由领域层生成）。 */
     private String busNo;
 
@@ -50,6 +55,13 @@ public class SaveVitalSignCommand {
     /** 操作人 id。 */
     private Long operatorId;
 
-    /** 明细项（可空列表）。 */
+    /**
+     * 护理记录整单 JSON（仅 {@code NURSING_RECORD}；体温单勿用）。
+     *
+     * <p>与 {@link #items} 互斥：护理走本字段 1:1 落库；体温单仍走 {@link #items} EAV。</p>
+     */
+    private String itemJson;
+
+    /** 明细项（体温单 EAV；护理记录可空）。 */
     private List<SaveVitalSignDetailItemCommand> items;
 }

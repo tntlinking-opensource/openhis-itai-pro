@@ -72,6 +72,8 @@ export interface OutpatientDailySettlementPrintSource {
   rows?: DailySettlementChannelRowDto[];
   summary?: DailySettlementSummaryDto & {
     depositAmount?: string;
+    /** 出院人员预交金（住院日结合计） */
+    dischargedPatientDepositAmount?: string;
     depositRefundAmount?: string;
     settleSupplementAmount?: string;
     medicationTotalAmount?: string;
@@ -292,20 +294,27 @@ function mapChannelItems(
   );
   if (summary.depositAmount !== undefined) {
     items.push({
-      labelText: '预交金',
+      labelText: '期间预交费',
       valueText: formatMoneyText(summary.depositAmount),
     });
   }
-  // 住院多退少补拆列：与页面 summary 同字段，打印一并带出
+  // 出院结算就诊的本就诊原交合计；与页面 summary 同字段
+  if (summary.dischargedPatientDepositAmount !== undefined) {
+    items.push({
+      labelText: '出院人员预交金',
+      valueText: formatMoneyText(summary.dischargedPatientDepositAmount),
+    });
+  }
+  // 住院多退少补拆列：与页面 summary 同字段；展示名对齐院端台账
   if (summary.depositRefundAmount !== undefined) {
     items.push({
-      labelText: '退预交金',
+      labelText: '退款金额',
       valueText: formatMoneyText(summary.depositRefundAmount),
     });
   }
   if (summary.settleSupplementAmount !== undefined) {
     items.push({
-      labelText: '结算补收',
+      labelText: '补交金额',
       valueText: formatMoneyText(summary.settleSupplementAmount),
     });
   }

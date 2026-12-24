@@ -42,9 +42,9 @@ public class ExportInpatientConsumableUsageReportRequest {
     private List<ExcelExportColumnDto> exportColumns;
 
     /**
-     * 汇总维（仅 SUMMARY Tab）：LOCATION / ITEM / CATEGORY / DEPARTMENT。
+     * 汇总维（仅 SUMMARY Tab）：LOCATION / ITEM / CATEGORY / DEPARTMENT / PATIENT。
      */
-    @Schema(description = "汇总维度 LOCATION/ITEM/CATEGORY/DEPARTMENT")
+    @Schema(description = "汇总维度 LOCATION/ITEM/CATEGORY/DEPARTMENT/PATIENT")
     private String summaryDimension;
 
     /**
@@ -57,6 +57,11 @@ public class ExportInpatientConsumableUsageReportRequest {
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "库位主键")
     private Long locationId;
+
+    /** 货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "货位主键 locationStoreId")
+    private Long locationStoreId;
 
     /** 费用性质合同业务号（{@code fin_contract.bus_no}）；空则不筛选。 */
     @Schema(description = "费用性质合同业务号")
@@ -91,10 +96,11 @@ public class ExportInpatientConsumableUsageReportRequest {
     private Long organizationId;
 
     /**
-     * 明细行合并模式：{@code LINE}（默认）/ {@code BY_DEFINITION}（仅 DETAIL Tab 患者源生效）。
+     * 明细行合并模式：空/不传默认 {@code BY_DEFINITION}（仅 DETAIL Tab 患者源生效）；
+     * 显式 {@code LINE} 不合并。
      *
      * <p>科室领用源传 {@code BY_DEFINITION} 时仍按 LINE 平铺，不抛错。</p>
      */
-    @Schema(description = "行合并模式 LINE/BY_DEFINITION")
+    @Schema(description = "行合并模式 LINE/BY_DEFINITION；空默认 BY_DEFINITION")
     private String lineMergeMode;
 }

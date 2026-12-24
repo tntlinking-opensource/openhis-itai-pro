@@ -12,6 +12,7 @@ import {
   filterWorkbenchListRowsByKeyword,
   INV_ALL_DEPT_PHARMACIES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryDepartmentReturnToWarehouse';
@@ -63,6 +64,9 @@ export interface DeptReturnListRowDto {
 
 export interface PageDeptReturnsRequest {
   sourceLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  sourceLocationStoreId?: number | string;
   statusEnum?: number;
   keyword?: string;
   applyTimeFrom?: string;
@@ -95,6 +99,8 @@ export interface DeptReturnDetailLineDto {
   occurrenceTime?: string;
   reason?: string;
   remake?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
   /** 行单价（供应请求落库价） */
   price?: number;
   /** 行金额 */
@@ -117,6 +123,8 @@ export interface GetDeptReturnDetailResponse {
   supplierId?: number;
   sourceLocationId?: number;
   purposeLocationId?: number;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
   categoryEnum?: number;
@@ -136,6 +144,7 @@ export interface DeptReturnLineDto {
   occurrenceTime?: string;
   reason?: string;
   remake?: string;
+  sourceLocationStoreId?: number | string;
 }
 
 export interface CreateDeptReturnRequest {
@@ -143,6 +152,10 @@ export interface CreateDeptReturnRequest {
   originalBusNo?: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 行级为准 */
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
@@ -155,6 +168,10 @@ export interface UpdateDeptReturnRequest {
   busNo: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 行级为准 */
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
@@ -357,6 +374,8 @@ export interface GetLinkableStockInDetailResponse {
   stockInBusNo?: string;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   supplierId?: number | string;
   categoryEnum?: string;
   practitionerId?: number | string;
@@ -386,6 +405,9 @@ export function mapDeptReturnInitToCabinetRows(
 /** 工作站左侧列表：sourceLocationId=0 表示全部；日期/关键字在前端筛。 */
 export async function pageDeptReturnWorkbenchListApi(params: {
   sourceLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  sourceLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
@@ -393,7 +415,12 @@ export async function pageDeptReturnWorkbenchListApi(params: {
   pageSize?: number;
 }): Promise<{ records: DeptReturnListRowDto[]; total: number }> {
   const sid = coerceWorkbenchListLocationIdForApi(params.sourceLocationId);
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.sourceLocationStoreId);
   const res = await pageDeptReturnsApi({
+    locationStoreId: unifiedStore,
+    sourceLocationStoreId: unifiedStore,
     sourceLocationId: sid,
     typeEnum: DEP_RT_TYPE_ENUM,
     keyword: params.keyword?.trim() || undefined,

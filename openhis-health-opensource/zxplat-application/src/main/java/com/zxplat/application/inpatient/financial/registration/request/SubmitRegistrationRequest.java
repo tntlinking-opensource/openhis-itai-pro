@@ -113,6 +113,34 @@ public class SubmitRegistrationRequest {
     @Schema(description = "联系人电话")
     private String linkTelcom;
 
+    /** 联系人地址（紧急联系人住址；→ 病案 {@code coner_addr}）。 */
+    @Schema(description = "联系人地址")
+    private String linkAddr;
+
+    /** 出生地省市区 codes（斜杠；写入患者 address_extend，供病案 birplc）。 */
+    @Schema(description = "出生地省市区 codes")
+    private String birplcCodes;
+
+    /** 出生地中文地名。 */
+    @Schema(description = "出生地中文地名")
+    private String birplcName;
+
+    /** 户口地址省市区 codes。 */
+    @Schema(description = "户口地址省市区 codes")
+    private String resdAddrCodes;
+
+    /** 户口详细地址。 */
+    @Schema(description = "户口详细地址")
+    private String resdAddrDetail;
+
+    /** 户口邮编。 */
+    @Schema(description = "户口邮编")
+    private String resdAddrPoscode;
+
+    /** 现住址邮编（写入患者 address_extend，供病案 curr_addr_poscode）。 */
+    @Schema(description = "现住址邮编")
+    private String currAddrPoscode;
+
     /** 同身份证是否更新主档。 */
     @Schema(description = "同身份证是否更新主档")
     private Boolean updatePatientFromIdCard;
@@ -134,6 +162,12 @@ public class SubmitRegistrationRequest {
     /** 入院途径 code。 */
     @Schema(description = "入院途径 code")
     private String inWayCode;
+
+    /**
+     * 治疗类别字典码（医保 {@code trt_type}：1 西医 / 2.1 中医 / 2.2 民族医 / 3 中西医）。
+     */
+    @Schema(description = "治疗类别 code")
+    private String trtTypeCode;
 
     /** 入院时间。 */
     @Schema(description = "入院时间", requiredMode = Schema.RequiredMode.REQUIRED)

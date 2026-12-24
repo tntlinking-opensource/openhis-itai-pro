@@ -8,12 +8,15 @@ const loadDispenseSummaryModule = () => import('./dispense-summary/index.vue');
 const loadCostDetailsModule = () => import('./cost-details/index.vue');
 const loadInOutTransferModule = () => import('./in-out-transfer/index.vue');
 const loadInpatientBillingModule = () => import('./inpatient-billing/index.vue');
-const loadNursingRecordModule = () => import('./nursing-record/index.vue');
+/** 须走 #/：院点可整页 override（博德评估单/血糖表）；相对路径不会进 override 插件 */
+const loadNursingRecordModule = () =>
+  import('#/views/inpatient/nurse-station/nursing-record/index.vue');
 const loadOrderAuditModule = () => import('./order-audit/index.vue');
 const loadOrderExecuteModule = () => import('./order-execute/index.vue');
 const loadOrderViewModule = () => import('./order-view/index.vue');
 const loadMedicalRecordReviewModule = () => import('./medical-record-review/index.vue');
-const loadPrintCenterModule = () => import('./print-center/index.vue');
+const loadPrintCenterModule = () =>
+  import('#/views/inpatient/nurse-station/print-center/index.vue');
 const loadSkinTestModule = () => import('./skin-test/index.vue');
 const loadTemperatureSheetModule = () => import('./temperature-sheet/index.vue');
 

@@ -353,6 +353,8 @@ public class InventoryDepartmentRequisitionMapperImpl implements InventoryDepart
         res.setStatusEnum(head.getStatusEnum());
         res.setSourceLocationId(head.getSourceLocationId());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setSourceLocationStoreId(head.getSourceLocationStoreId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setSourceTypeEnum(head.getSourceTypeEnum());
         res.setPurposeTypeEnum(head.getPurposeTypeEnum());
         res.setCategoryEnum(head.getCategoryEnum());
@@ -400,6 +402,8 @@ public class InventoryDepartmentRequisitionMapperImpl implements InventoryDepart
         dto.setPrice(line.getPrice());
         dto.setTotalPrice(line.getTotalPrice());
         dto.setOccurrenceTime(line.getOccurrenceTime());
+        dto.setSourceLocationStoreId(line.getSourceLocationStoreId());
+        dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
         // 展示类字段由应用层后续富化或保持空；此处不猜测产品主数据以免与读模型分叉。
         dto.setProductName(null);
         dto.setSpecification(null);
@@ -429,7 +433,9 @@ public class InventoryDepartmentRequisitionMapperImpl implements InventoryDepart
         return this.buildCreateRequisitionCommand(
             request.getLines(),
             request.getSourceLocationId(),
+            request.getSourceLocationStoreId(),
             request.getPurposeLocationId(),
+            request.getPurposeLocationStoreId(),
             request.getCategoryEnum(),
             request.getBusNo(),
             null,
@@ -459,7 +465,9 @@ public class InventoryDepartmentRequisitionMapperImpl implements InventoryDepart
         return this.buildCreateRequisitionCommand(
             request.getLines(),
             request.getSourceLocationId(),
+            request.getSourceLocationStoreId(),
             request.getPurposeLocationId(),
+            request.getPurposeLocationStoreId(),
             request.getCategoryEnum(),
             null,
             request.getBusNo(),
@@ -487,7 +495,9 @@ public class InventoryDepartmentRequisitionMapperImpl implements InventoryDepart
     private CreateRequisitionCommand buildCreateRequisitionCommand(
         List<DepartmentRequisitionLineDto> lineDtos,
         Long sourceLocationId,
+        Long sourceLocationStoreId,
         Long purposeLocationId,
+        Long purposeLocationStoreId,
         String categoryEnumRaw,
         String explicitBusNoRaw,
         String revisionBusNo,
@@ -544,8 +554,10 @@ public class InventoryDepartmentRequisitionMapperImpl implements InventoryDepart
             item.setCategoryEnum(categoryCode);
             item.setSourceTypeEnum(sourceTypeCode);
             item.setSourceLocationId(sourceLocationId);
+            item.setSourceLocationStoreId(line.getSourceLocationStoreId());
             item.setPurposeTypeEnum(purposeTypeCode);
             item.setPurposeLocationId(purposeLocationId);
+            item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
             LocalDateTime occ = line.getOccurrenceTime();
             if (occ == null) {
                 // 明细未填效期时回落为申请时刻，避免 occurrence_time 空导致展示与下游对账分叉。
@@ -778,6 +790,7 @@ public class InventoryDepartmentRequisitionMapperImpl implements InventoryDepart
     public ProductDefinitionItemDto toProductDefinitionItemDtoFromInventory(InventoryItemModel inv, ProductDefinitionDisplayDto pr) {
         ProductDefinitionItemDto dto = new ProductDefinitionItemDto();
         dto.setInventoryItemId(inv.getId());
+        dto.setSourceLocationStoreId(inv.getLocationStoreId());
         dto.setProductTableName(inv.getItemTable());
         dto.setProductDefinitionId(inv.getItemId());
         dto.setAvailableQuantity(inv.getQuantity());
@@ -789,6 +802,7 @@ public class InventoryDepartmentRequisitionMapperImpl implements InventoryDepart
             dto.setProductName(pr.getProductName());
             dto.setSpecification(pr.getTotalVolume());
             dto.setManufacturer(pr.getManufacturer());
+            dto.setApprovalNumber(pr.getApprovalNumber());
         } else {
             // 无读模型：保持空展示字段，由上层决定是否二次批量加载。
             dto.setProductName(null);

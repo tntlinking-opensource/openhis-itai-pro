@@ -2,7 +2,7 @@
 
 > **限界上下文**：患者管理 · 就诊管理  
 > **聚合类型**：实体聚合  
-> **版本**：v1.55
+> **版本**：v1.73
 
 ## 1. 概述
 
@@ -299,9 +299,13 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 | 就诊结束时间   | `end_time`            | `DateTime`               | 否   | 完诊/出院时设置                           |
 | 机构科室标识   | `organization_id`     | `DepartmentId`           | 是   | 机构、院区或科室 ID                        |
 | 显示顺序     | `display_order`       | `Integer`                | 否   | 当日序号                               |
-| 初复诊标识    | `first_enum`          | `String`                | 否   | 初诊/复诊标识                            |
+| 初复诊标识    | `first_enum`          | `String`                | 否   | 初诊/复诊标识（术语 `fstdiag`：`1`=初诊，`0`=复诊）；门诊日志落库优先，已有值禁止自动重判覆盖 |
+| 发病日期文本   | `onset_text`          | `String`                 | 否   | 门诊日志发病日期：可为规范日期串或手写文本（如「3天前」） |
+| 治疗方法     | `treatment_method`    | `String`                 | 否   | 门诊日志治疗方法（纯文本） |
+| 健康指导     | `health_guidance`     | `String`                 | 否   | 门诊日志健康指导（纯文本） |
 | 入院来源编码   | `admit_source_code`   | `String`                 | 否   | 入院类型编码（术语 `admit_source`；如 **6**=常规）；**与** `in_way_code` **独立** |
 | 入院途径编码   | `in_way_code`         | `String`                 | 否   | 入院途径（术语 `in_way_code`）；与医保 **adm_way** / 病案 **adm_way_code** 同口径：**1** 急诊、**2** 门诊、**3** 其他医疗机构转入、**9** 其他 |
+| 治疗类别编码   | `trt_type_code`       | `String`                 | 否   | 治疗类别（医保 **trt_type**：1 西医 / 2.1 中医 / 2.2 民族医 / 3 中西医）；住院登记采集 → 病案首页 `trt_type_code` |
 | 接诊时间     | `reception_time`      | `DateTime`               | 否   | 正式接诊时间                             |
 | 登记员标识    | `registrar_id`        | `Long`                   | 否   | 登记员 ID                             |
 | 关联门诊就诊标识 | `amb_encounter_id`    | `EncounterId`            | 否   | 门诊转住院场景下的原门诊就诊 ID；无申请直登可为空          |
@@ -570,8 +574,8 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 | IMP + PLANNED / PREADMISSION | 住院登记（有申请） | IMP + REGISTERED   | `InpatientAdmissionCompletedEvent`     |
 | —                            | 无申请直登登记   | IMP + REGISTERED   | `InpatientAdmissionCompletedEvent`     |
 | IMP + REGISTERED             | 分床        | IMP + IN_PROGRESS  | `InpatientBedAssignedEvent`            |
-| IMP + INPROGRESS             | 转床        | IMP + INPROGRESS   | `BedTransferredEvent`                  |
-| IMP + IN_PROGRESS（双方）    | 互换床      | IMP + IN_PROGRESS  | `BedTransferredEvent`（各一条）        |
+| IMP + IN_PROGRESS / ON_HOLD / PENDING | 转床 | 保持原状态 | `BedTransferredEvent`                  |
+| IMP + IN_PROGRESS / ON_HOLD / PENDING（双方） | 互换床 | 双方保持原状态 | `BedTransferredEvent`（各一条）        |
 | IMP + INPROGRESS             | 发起转科      | IMP + ONHOLD       | `DepartmentTransferInitiatedEvent`     |
 | IMP + ONHOLD                 | 确认转科      | IMP + REGISTERED   | `DepartmentTransferConfirmedEvent`     |
 | IMP + INPROGRESS             | 出院        | IMP + DISCHARGED   | `HospitalDischargedEvent`              |
@@ -632,9 +636,9 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 
 #### 6.1.6a 取消门诊接诊（`cancelOutpatientReception`）
 
-- **业务意义**：医生同意退号——将已接诊（含暂离、完诊）回退为已挂号待诊，供收费窗口执行退号；**与账单无关**。
-- **边界说明**：本聚合**只**更新就诊状态与接诊参与者。本诊病历/诊断/医嘱须已删净的门禁由应用层 **AS-OP-DOR-001 IF-DOR-06 Pre（BR-DOR-011）** 跨聚合校验；领域方法**不**自动删临床数据、**不**跨聚合读药嘱/文书。
-- **前置条件**：`AMB + IN_PROGRESS/ON_HOLD/DISCHARGED`（`assertCancelReceptionAllowed`）；完诊为业务终态时豁免终止态拦截（对齐重新接诊路径）。应用层另要求临床痕迹已空。
+- **业务意义**：医生同意退号——将已接诊（含暂离、完诊）回退为已挂号待诊，供收费窗口执行退号（退挂号费）。
+- **边界说明**：本聚合**只**更新就诊状态与接诊参与者。本诊**非挂号**费用须净清零的门禁由应用层 **AS-OP-DOR-001 IF-DOR-06 Pre（BR-DOR-011）** 跨聚合校验（与退号 **BR-REG-015** 同口径）；**不**因病历/诊断/医嘱拦截；领域方法**不**自动删临床数据、**不**读收费明细。
+- **前置条件**：`AMB + IN_PROGRESS/ON_HOLD/DISCHARGED`（`assertCancelReceptionAllowed`）；完诊为业务终态时豁免终止态拦截（对齐重新接诊路径）。应用层另要求非挂号费用三态已空。
 - **状态变化**：`IN_PROGRESS/ON_HOLD/DISCHARGED -> REGISTERED`；清空 `receptionTime`/`endTime`。
 - **聚合内影响**：收口活动 `ADMITTER` 参与者。
 - **事件输出**：`OutpatientReceptionCancelledEvent`。
@@ -659,15 +663,15 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 - **事件输出**：`OutpatientRegistrationCancelledEvent`（`statusEnum=ENTERED_IN_ERROR`）。
 - **列表约定**：IF-REG-08 **排除** `ENTERED_IN_ERROR`，收费窗不展示未收费取消行。
 
-#### 6.1.7b 更正门诊挂号科室（`correctOutpatientRegistrationDepartment`）
+#### 6.1.7b 更正门诊挂号科室/医生（`correctOutpatientRegistrationDepartment`）
 
-- **业务意义**：挂号窗口把已生成的门诊就诊改到另一挂号科室（**AS-OP-FIN-001** IF-REG-15 / **BR-REG-023**）。
-- **边界说明**：只写就诊 `organization_id`。不改状态、不改参与者、不重占号源、不发领域事件。挂号费归属科室由收费明细聚合另写。
-- **前置条件**：`AMB`，且状态为 `PLANNED`/`REGISTERED`/`TRIAGED`/`IN_PROGRESS`/`ON_HOLD`。目标科室与当前不同。命令未置 `skipSameDaySameDeptDuplicateCheck` 时，按挂号日对目标科室执行 **BR-ENC-011**。
+- **业务意义**：挂号窗口更正已生成门诊就诊的挂号科室与/或挂号医生（**AS-OP-FIN-001** IF-REG-15 / **BR-REG-023**）。
+- **边界说明**：科室变化时写 `organization_id`；医生变化时收口/重写活动 `REGISTRATION_DOCTOR`（`practitionerId` 空则仅清空）。不改状态、不重占号源、不改接诊医生、不发领域事件。挂号费归属科室由收费明细聚合另写（仅科室变时由应用层编排）。
+- **前置条件**：`AMB`，且状态为 `PLANNED`/`REGISTERED`/`TRIAGED`/`IN_PROGRESS`/`ON_HOLD`。科室或医生至少一项有变化。科室变化且命令未置 `skipSameDaySameDeptDuplicateCheck` 时，按挂号日对目标科室执行 **BR-ENC-011**。
 - **状态变化**：`N/A`。
-- **聚合内影响**：更新 `organization_id`。
+- **聚合内影响**：条件更新 `organization_id`；条件替换活动 `REGISTRATION_DOCTOR`。
 - **事件输出**：无。
-- **失败语义**：缺参、状态不允许、科室未变化、同日同科已占名额时拒绝。
+- **失败语义**：缺参、状态不允许、科室与医生均未变化、同日同科已占名额时拒绝。
 
 #### 6.1.8 维护就诊诊断关联（`upsertEncounterDiagnosisAssociation`）
 
@@ -770,10 +774,10 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 
 #### 6.1.15 确认转床（`confirmBedTransfer`）
 
-- **业务意义**：已入科患者迁至**空床**，收敛当前床位位置轨迹。
-- **边界说明**：只维护 Encounter 内位置；**不**新建参与者；床运营态由 Location 域与应用层编排。
-- **前置条件**：就诊须为 `IMP + IN_PROGRESS`；`fromLocationId` 须与当前活动床位一致。
-- **状态变化**：`N/A`（保持 `IN_PROGRESS`）。
+- **业务意义**：结算前仍占床的患者迁至**空床**，收敛当前床位位置轨迹。
+- **边界说明**：只维护 Encounter 内位置；**不**新建参与者；**不**改就诊状态；床运营态由 Location 域与应用层编排。
+- **前置条件**：就诊须为 `IMP`，且 `status_enum` ∈ `IN_PROGRESS` / `ON_HOLD` / `PENDING`（**BR-ENC-023**）；`fromLocationId` 须与当前活动床位一致。已结算 `COMPLETED`、清床后 `DISCHARGED`、未分床 `REGISTERED` 等拒绝。
+- **状态变化**：`N/A`（保持原状态，含待出院/待结算）。
 - **聚合内影响**：仅收口活动 `HOUSE`/`BED` 后 INSERT 新 `HOUSE` + `BED`（**WARD** 不动）。
 - **事件输出**：`BedTransferredEvent`。
 - **命令**：`ConfirmBedTransferCommand`（子项：`encounterId`、`fromLocationId`、**`toHouseLocationId`**、`toLocationId`、`effectiveAt`、可选 `toFormEnum`、`toBedCode`）。
@@ -788,12 +792,22 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 - **事件输出**：仅换床时 `BedTransferredEvent`。
 - **命令**：`CorrectInpatientAdmissionDepartmentCommand`（`encounterId`、`departmentId`、`wardId`、已入科换床时 `houseId`/`bedId`）。
 
+#### 6.1.15c 登记后补录就诊补充项（`updateInpatientRegistrationSupplement`）
+
+- **业务意义**：款员已登记后继续补录入院途径、治疗类别、病情优先级、主治医生（**AS-IP-FIN-001** IF-IP-REG-10）；与病案首页人口学同步编排在应用层。
+- **边界说明**：不改科室病区床、不迁就诊状态、不写转科里程碑；人口学写患者主档不在本方法；**病案归档禁补录由应用层 IF-IP-REG-10 门禁**，本方法只管就诊状态。
+- **前置条件**：就诊为 `IMP`，且状态 ∈ `REGISTERED` / `IN_PROGRESS` / `ON_HOLD` / `PENDING` / `COMPLETED` / `DISCHARGED`（`assertRegistrationProfileEditable`；较护士站保存患者更宽，便于出院后补齐首页）。
+- **状态变化**：`N/A`。
+- **聚合内影响**：按需更新 `in_way_code`、`trt_type_code`、`priority_enum`；主治有值时收口旧活动 `ATTENDING_DOCTOR` 并 INSERT 新活动行。
+- **事件输出**：无。
+- **命令**：`UpdateInpatientRegistrationSupplementCommand`（含 `trtTypeCode`）。
+
 #### 6.1.15a 互换床（`swapInpatientBeds`）
 
-- **业务意义**：两名已入科患者**对调**当前活动床位（**AS-IP-NUR-002** BR-IP-ATD-005）。
+- **业务意义**：两名结算前仍占床的患者**对调**当前活动床位（**AS-IP-NUR-002** BR-IP-ATD-005；**BR-ENC-023**）。
 - **边界说明**：原子收口双方活动位置并互写对方床位；**不**改参与者、**不**改就诊状态；发布**两条** `BedTransferredEvent`（消费方与单患者转床相同）。
-- **前置条件**：双方均为 `IMP + IN_PROGRESS`；双方均存在唯一活动 `BED` 级位置。
-- **状态变化**：`N/A`（双方保持 `IN_PROGRESS`）。
+- **前置条件**：双方均为 `IMP`，且各自 `status_enum` ∈ `IN_PROGRESS` / `ON_HOLD` / `PENDING`；双方均存在唯一活动 `BED` 级位置。
+- **状态变化**：`N/A`（双方保持原状态）。
 - **聚合内影响**：双方仅收口活动 `HOUSE`/`BED` 后交叉 INSERT 对方病房+床位（**WARD** 不动）。
 - **事件输出**：`BedTransferredEvent` ×2。
 - **命令**：`SwapInpatientBedsCommand`（`operatorId`；子项：`encounterIdA`、`encounterIdB`、**`toHouseLocationIdA`**、**`toHouseLocationIdB`**、`effectiveAt`）。
@@ -895,18 +909,18 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 
 #### 6.1.22 取消住院登记（`cancelInpatientAdmission`）
 
-- **业务意义**：终止尚未进入在院执行阶段的住院就诊（含医生申请后未登记、以及住院处已登记待入科但未分床）。
-- **边界说明**：只终止 Encounter 记录；账户余额校验依赖应用层编排查询 Account 域；**已分床**（活动床位级位置）不可取消。
-- **前置条件**：就诊须为 `IMP`，且状态为 **`PLANNED` 或 `REGISTERED`（未分床）**；预交金余额为 0（应用层传入余额快照校验）。
-- **状态变化**：`PLANNED` 或 `REGISTERED` → `CANCELLED`；取消后释放 `ambEncounterId` 关联以便同一门诊可再申请。
-- **聚合内影响**：更新主档状态并记录取消原因；清空门诊关联锚点。
+- **业务意义**：终止住院就诊登记线（含医生申请后未登记、住院处已登记待入科、以及**已入科但无临床占用**的误入科纠错）。
+- **边界说明**：终止 Encounter 主档并收口活动位置/参与者；账户余额、**收费明细/医嘱门禁**与物理床 **`releaseBed`** 由应用层编排（**AS-IP-FIN-001** IF-IP-REG-04 / **BR-IP-REG-008**）；本方法**不因**活动床拒绝取消。
+- **前置条件**：就诊须为 `IMP`，且状态为 **`PLANNED` / `REGISTERED` / `IN_PROGRESS`**；应用层传入余额快照须为 0（**可已有预交金流水，须退清**）。**费用占用净额为 0**、**无未撤销临床医嘱**由应用层断言（预交金流水不计入费用占用；划价冲销留痕净额 0 不挡；**划价族 / 床位 `auto-roll-fees` Request 留痕不计入医嘱门禁**，见 **AS-IP-FIN-001 BR-IP-REG-008**）。
+- **状态变化**：`PLANNED` / `REGISTERED` / `IN_PROGRESS` → `CANCELLED`；取消后释放 `ambEncounterId` 关联以便同一门诊可再申请。
+- **聚合内影响**：活动 `adm_encounter_location`、`adm_encounter_participant` 标 **COMPLETED**；更新主档状态；清空门诊关联锚点。
 - **事件输出**：`InpatientAdmissionCancelledEvent`。
 
 #### 6.1.23 护士站保存患者信息（`saveNurseStationPatient`）
 
 - **业务意义**：住院护士站在不换床、不迁移就诊状态的前提下，修正病情优先级与责任医护参与者（**AS-IP-NUR-001** IF-IP-NUR-04）。
 - **边界说明**：只维护 `adm_encounter.priority_enum` 与 `adm_encounter_participant` 活动轨迹；**禁止**改 `status_enum`、**禁止**写 `adm_encounter_location`（分床/转床走 `assignInpatientBed` 等独立命令）。
-- **前置条件**：就诊须为 `IMP`；`status_enum` 为 **`REGISTERED` 或 `IN_PROGRESS`**（对齐 **AS-IP-NUR-001** **BR-IP-NUR-010**）；同一请求内参与者 `roleCode` 不重复。
+- **前置条件**：就诊须为 `IMP`；`status_enum` 为 **`REGISTERED` / `IN_PROGRESS` / `ON_HOLD`**（`ON_HOLD` 供 **AS-IP-FIN-001** 转医保写主治，对齐 **BR-IP-REG-019**；护士站应用层 **BR-IP-NUR-010** 仍可收窄为仅待入科/在院）；同一请求内参与者 `roleCode` 不重复。
 - **状态变化**：`N/A`（不迁移主档状态）。
 - **聚合内影响**：可选更新 `priority_enum`；对每个提交的 `roleCode` 将活动参与者行标为 **COMPLETED** 后 **INSERT** 新 **ACTIVE** 行（禁止原地 UPDATE；与分床「全量收口」策略不同）。
 - **事件输出**：`NurseStationPatientSavedEvent`。
@@ -914,15 +928,39 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 
 #### 6.1.25 出院召回（`recallInpatientDischarge`）
 
-- **业务意义**：**已清床离院**（`DISCHARGED`）患者经 **AS-IP-FIN-004** **IF-IP-RCL-01** 拉回**已入科**态；**应用层须先**经 **`InpatientSettleAppService#executeReverseInpatientSettle(..., allowDischarged=true)`**（对称反结；含撤销出院医嘱）**成功**，再调用本方法恢复就诊位置。
-- **边界说明**：本方法**只**迁移就诊主档与活动病区轨迹；**不**执行反结、**不**撤销出院嘱、**不** INSERT 活动床、**不**恢复参与者。
+- **业务意义**：**已清床离院**（`DISCHARGED`）患者经 **AS-IP-FIN-004** **IF-IP-RCL-01** 拉回**已入科**态；**应用层须先**经 **`InpatientSettleAppService#executeReverseInpatientSettle(..., allowDischarged=true)`**（对称反结；含撤销出院医嘱）**成功**，再调用本方法恢复就诊位置与责任医护。
+- **边界说明**：本方法迁移就诊主档、活动病区轨迹，并**按清床收口最近 COMPLETED 批次恢复活动参与者**（含 **`ADMITTER`**，对齐 **BR-ENC-004**）；**不**执行反结、**不**撤销出院嘱、**不** INSERT 活动床。
 - **前置条件**：就诊须为 `IMP`；**`status_enum = DISCHARGED`**；应用层已保证内嵌反结成功。
 - **并发（GAP-ATD-005）**：反结完成后 `PESSIMISTIC_WRITE` 加载就诊行，锁内断言 `DISCHARGED` 后 `recallFromDischargedToInProgress`。
 - **状态变化**：`DISCHARGED → IN_PROGRESS` + **INSERT** 末次 `COMPLETED` **WARD** 对应之新 **ACTIVE** **WARD** 行（**不**占物理床）。
-- **聚合内影响**：清空 `out_way_code`、`end_time`；调用 `upsertActiveWard`（INSERT 语义）。
+- **聚合内影响**：清空 `out_way_code`、`end_time`；调用 `upsertActiveWard`（INSERT 语义）；调用 `restoreParticipantsFromLatestCompletedBatch`（同角色已有 ACTIVE 则跳过，防双 ACTIVE）。
 - **事件输出**：`InpatientDischargeRecalledEvent`（`previousStatusEnum`、`statusEnum`、`requiresBedAssignment=false`、`wardLocationId`）。
 - **命令**：`RecallInpatientDischargeCommand`（`operatorId`；子项：`encounterId`、`wardLocationId`（必填）、`recalledAt`）。
 - **读侧辅助**：`EncounterQueryService#findLastCompletedWardLocationIdByEncounterId`（应用 Pre 解析末次病区）。
+
+#### 6.1.26 门诊日志空初复诊一次性写入（`ensureOutpatientFirstEnum`）
+
+- **业务意义**：门诊医生站「日志」首次加载时，若本就诊 `first_enum` 为空，按复诊资格判断结果写一次初复诊，避免每次进入重算（**AS-OP-DOR-012 · BR-DOR-LOG-006**）。
+- **边界说明**：仅写 `adm_encounter.first_enum`；**已有非空值时幂等跳过、禁止覆盖**；不改患者、不改诊断、不改状态。
+- **入参**：`EnsureOutpatientFirstEnumCommand`（`encounterId`、`firstEnum`（`1`/`0`）、`operatorId`）。
+- **出参**：—。
+- **前置条件**：就诊存在且未软删；`class_enum=AMB`；`firstEnum` 仅为术语 `fstdiag` 的 `1`（初诊）或 `0`（复诊）。
+- **状态变化**：`N/A`。
+- **聚合内影响**：仅当库中 `first_enum` 为空（null/空白）时写入命令给定值。
+- **事件输出**：无。
+- **失败语义**：就诊不存在/非门诊/非法初复诊码 → 业务异常。
+
+#### 6.1.27 保存门诊日志就诊扩展（`saveOutpatientLog`）
+
+- **业务意义**：医生站「日志」保存时落库发病日期文本、治疗方法、健康指导及医生显式选择的初复诊（**AS-OP-DOR-012 · IF-DOR-41**）。
+- **边界说明**：只维护本聚合主档扩展列与 `first_enum`；**不**写患者主档、**不**写诊断关联（诊断互带由应用层编排既有诊断写能力）；**不**改就诊状态。
+- **入参**：`SaveOutpatientLogCommand`（`encounterId`、`onsetText`、`treatmentMethod`、`healthGuidance`、`firstEnum`、`operatorId`）。
+- **出参**：—。
+- **前置条件**：就诊存在且未软删；`class_enum=AMB`；若传 `firstEnum` 则须为 `1`/`0`。
+- **状态变化**：`N/A`。
+- **聚合内影响**：叠写 `onset_text` / `treatment_method` / `health_guidance`；若命令携带 `firstEnum` 则覆盖写入（医生显式选择优先于自动判定）。
+- **事件输出**：无。
+- **失败语义**：就诊不存在/非门诊/非法初复诊码 → 业务异常。
 
 ### 6.2 读侧查询服务（EncounterQueryService）
 
@@ -945,13 +983,13 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 #### 6.2.3 查询活动参与者（`listActiveEncounterParticipants`）
 
 - **业务意义**：提供**当前仍在岗**责任团队视图，供写前门禁与「须有活动责任人」判定。
-- **边界说明**：只读查询，不替代历史审计查询；**禁止**用于结算/护士站/病案等卡片展示（清床收口或召回未恢复后会空）。
+- **边界说明**：只读查询，不替代历史审计查询；**禁止**用于结算/护士站/病案等卡片展示（清床收口后至召回恢复前会空；§6.1.25 召回后应再有 ACTIVE，含 `ADMITTER`）。
 - **查询范围（读库，无写入）**：`adm_encounter_participant` 且 `status_enum=ACTIVE`。
 - **返回约束**：仅返回活动态参与者。
 
 #### 6.2.3a 查询展示参与者（`listDisplayEncounterParticipants` / `listDisplayParticipantEntitiesByEncounterIds`）
 
-- **业务意义**：列表/卡片/病案自动取值等**展示**场景解析主治/责任护士/接诊医生等；在院有活动行时与活动口径一致，不在院（清床离院收口参与者、召回不恢复参与者）时仍能回显末次责任人。
+- **业务意义**：列表/卡片/病案自动取值等**展示**场景解析主治/责任护士/接诊医生等；在院有活动行时与活动口径一致，不在院（清床离院收口参与者后、或召回前）时仍能回显末次责任人；§6.1.25 召回后活动行应再齐（含 `ADMITTER`）。
 - **边界说明**：只读；**不得**替代 `listActive*` 做写前门禁或滚费责任判定。
 - **查询范围（读库，无写入）**：`adm_encounter_participant`。
 - **过滤口径**：
@@ -960,6 +998,13 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
   - 批量方法对入参就诊集合一次性装载，禁止按就诊循环单查。
 - **返回约束**：每就诊每角色至多一条；可同时含 ACTIVE 与（其它角色的）COMPLETED 行。
 - **单角色变体**：`listDisplayEncounterParticipantsByType(encounterId, roleCode)`。
+
+#### 6.2.3b 按角色优先级映射展示医生（`mapDisplayPractitionerIdByEncounterIdsPreferringRoles`）
+
+- **业务意义**：**AS-RPT-018** 等报表批量取就诊展示医生：调用方传入角色 code 优先级列表，返回 `encounterId → practitionerId`。
+- **边界说明**：只读；底层复用 **§6.2.3a** 展示参与者（ACTIVE 优先 / 末次 COMPLETED）；不替代写前门禁用的 `listActive*`。
+- **过滤口径**：对每个就诊按入参角色顺序取首个命中角色的医务人员；角色列表空或无命中则不含该键。
+- **实现锚点**：`EncounterQueryService#mapDisplayPractitionerIdByEncounterIdsPreferringRoles`。
 
 #### 6.2.4 按角色查询参与者（`listActiveEncounterParticipantsByType`）
 
@@ -1052,6 +1097,13 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 - **查询范围（读库，无写入）**：`adm_encounter_location`，条件为 `location_id IN (...)` 且 `form_enum=BED` 且 `status_enum=ACTIVE`（仓储 `findAllByLocationIdInAndFormEnumAndStatusEnum`）。
 - **返回约束**：`Map<bedLocationId, encounterId>`；同一床位若命中多条活动占床轨迹则抛 `ENCOUNTER_RULE_CONFLICT`。
 
+#### 6.2.12a 批量反查末次原床无活动床就诊（`mapBedlessEncounterIdByLastCompletedBedLocationIds`）
+
+- **业务意义**：护士站**出 Tab**（AS-IP-NUR-002 ATD-01 `panel=discharge` / **BR-IP-ATD-010a**）按床位反查「当前无活动 BED、末次 COMPLETED BED 落在该床」的住院就诊，使召回后仍展示「原房-床」的待出院/待结算/已结算患者可见；**不**强制召回占床。
+- **边界说明**：只读；不写库；已有活动 BED 的就诊不入映射（仍走 §6.2.12）；入科 Tab 不得用本方法挂患者块。
+- **查询范围（读库，无写入）**：`adm_encounter_location` COMPLETED BED（`location_id IN`）→ 排除仍有 ACTIVE BED 者 → 主档 `IMP` 且态 ∈ `ON_HOLD`/`PENDING`/`COMPLETED` → 以 `mapLastCompletedBedLocationIdByEncounterIds` 确认末次床 ∈ 入参；同床多候选取末次 COMPLETED BED `end_time` 最大者。
+- **返回约束**：`Map<bedLocationId, encounterId>`；无命中则缺键。
+
 #### 6.2.13 解析活动位置（`requireActiveLocationId`）
 
 - **业务意义**：按就诊与位置形态解析当前唯一活动 `location_id`；供护士站入出转 Pre（`form_enum=BED`/`HOUSE`）及写侧 `EncounterDomainService#requireActiveBedId`（委托本读方法，`form_enum=BED`）共用。
@@ -1124,7 +1176,7 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 | Facade 方法 | 典型消费方 |
 | --- | --- |
 | `pageOutpatientEncounterContexts` | 门诊医生站 IF-DOR-01（**Q-OPI-001**） |
-| `pageNurseStationOutpatientQueue` | 门诊护士站队列（入参 `NurseStationOutpatientQueueQuery`：可选 `orgId` 等值匹配就诊 `organization_id`，空=全部开立科室；`startDate`/`endDate` 按就诊开始时间闭区间；**`pendingDeviceOnly=true`** 时叠加待发耗材 EXISTS——已完成非退单 `DeviceRequest` 且发放单缺失或仍为 `DRAFT`/`PREPARATION`/`IN_PROGRESS`，**分页在过滤后生效**；**AS-OP-NUR-001 BR-NUR-017**） |
+| `pageNurseStationOutpatientQueue` | 门诊护士站队列（入参 `NurseStationOutpatientQueueQuery`：可选 `orgId` 等值匹配就诊 `organization_id`，空=全部开立科室；`startDate`/`endDate` 按已结算收费 `entered_date` EXISTS（结算时间；前端默认近一周）；**`pendingDeviceOnly=true`** 时叠加待发耗材 EXISTS——已完成非退单 `DeviceRequest` 且发放单缺失或仍为 `DRAFT`/`PREPARATION`/`IN_PROGRESS`，**分页在过滤后生效**；**AS-OP-NUR-001 BR-NUR-017**） |
 | `getOutpatientContextByEncounterId` / `mustGetOutpatientContextByEncounterId` | 单就诊上下文回显 |
 | `listOutpatientContextsByEncounterIdsOrdered` | 批量按序组装 |
 
@@ -1138,7 +1190,7 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 
 | 项 | 口径 |
 | --- | --- |
-| **入参** | `MedicalTechWorkstationQueueQuery`：`loginTechOrgId`（登录 TECH 科，必填）；`encounterScope`=`OUTPATIENT`\|`INPATIENT`（→`AMB`/`IMP`）；`keyword`（患者姓名/拼音/五笔）；`startDate`/`endDate`（就诊开始闭区间，**仅门诊**）；`pendingDeviceOnly`（可选）；`executionQueueFilter`=`PENDING`\|`EXECUTED`（可选，BR-MT-EXE-023）；`inpatientStayFilter`（仅住院） |
+| **入参** | `MedicalTechWorkstationQueueQuery`：`loginTechOrgId`（登录 TECH 科，必填）；`encounterScope`=`OUTPATIENT`\|`INPATIENT`（→`AMB`/`IMP`）；`keyword`（患者姓名/拼音/五笔）；`startDate`/`endDate`（门诊=结算 `entered_date` EXISTS，住院=入院 `start_time`；前端门诊默认近一周、住院默认近一个月）；`pendingDeviceOnly`（可选）；`executionQueueFilter`=`PENDING`\|`EXECUTED`（可选，BR-MT-EXE-023）；`inpatientStayFilter`（仅住院） |
 | **有活（硬门槛）** | 同就诊须存在本站可见诊疗：`ServiceRequest` 未删、退费关联空、`org_id` ∈ 共看可见 TECH，且状态——门诊 **`COMPLETED`**、住院 **`VERIFIED`**。仅耗材待发、无本站诊疗**不进队** |
 | **仅待发** | `pendingDeviceOnly=true` 时在诊疗有活之上再叠加本科耗材房待发 EXISTS |
 | **待执行/已执行** | `PENDING`：仍有尚可执行诊疗（净完成&lt;计划）；门诊另含待发耗材。`EXECUTED`：诊疗均已做满；门诊另无待发耗材；**住院不看耗材**。空/非法码不按执行态收窄 |
@@ -1156,12 +1208,12 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 | `pageInpatientNurseStationQueue` | 护士站患者管理（**Q-IPN-001**）；支持 `nurseStationStatusFilter` / `statusEnumIn`（**SETTLED_DISCHARGED**=`COMPLETED`∪`DISCHARGED`；`DISCHARGED` 按末次已完成 WARD 地理收窄） |
 | `pageInpatientDoctorStationQueue` | 医生站在院队列（**Q-IPI-006**） |
 | `pageInpatientSettleQueue` | 住院结算队列 |
-| `pageInpatientEncounterContexts` / `listInpatientEncounterContexts` | 通用住院上下文分页/列表 |
+| `pageInpatientEncounterContexts` / `listInpatientEncounterContexts` | 通用住院上下文分页/列表；非护士/预交金/结算路径时若 `statusEnumIn` 非空则 **IN 下推**（手麻工作站 stayScope 依赖此口径，禁止忽略） |
 | `getInpatientContextByEncounterId` / `mustGetInpatientContextByEncounterId` | 单就诊上下文 |
 | `listInpatientContextsByEncounterIdsOrdered` | 批量按序组装 |
 
 - **边界说明**：只读；联查床位/病房/科室/参与者等；过滤口径与各 AS IF 对齐（在院、待结算等）。
-- **参与者展示**：`EncounterContextQueryService` 经 `listDisplayParticipantEntitiesByEncounterIds` 装配主治/责任护士——**活动优先**，同角色无活动行回落末次 `COMPLETED`（清床收口、召回不恢复参与者后仍可展示）。
+- **参与者展示**：`EncounterContextQueryService` 经 `listDisplayParticipantEntitiesByEncounterIds` 装配主治/责任护士——**活动优先**，同角色无活动行回落末次 `COMPLETED`（清床收口后至召回前仍可展示；召回后以 ACTIVE 为准）。
 - **位置展示**：活动 WARD/BED 优先；无活动床回落末次已完成床，展示「原{房名}-{床名}（未占床）」（无房名则「原{床名}（未占床）」）；`DISCHARGED` 无活动病区时回落末次已完成 WARD。占床判定仍仅认 `ACTIVE`。
 - **ON_HOLD 分流**：`InpatientEncounterContextLoader#applyInpatientHoldRoutingFields` 在 `ON_HOLD` 时：主档 `out_way_code` 非空**优先**判为待出院（`discharge_type_enum`）；否则再查转科里程碑设 `transfer_org_id`（避免校对出院后误分流为待转科，**BR-IP-ATD-010**）。
 - **返回约束**：`InpatientEncounterContextQueryModel`；列表 `statusEnumText` 可由 `InpatientInfoQueueDisplayAssembler` 覆盖（**§2.3.2**）。
@@ -1242,17 +1294,50 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 #### 6.2.36 住院患者入出明细报表明细分页（`pageInpatientInOutDetailReport`）
 
 - **业务意义**：**AS-RPT-010**：IMP 入出就诊分页；一行一 Encounter；投影入院日/出院日、最早入院病区、当前/末次病区病房床、转科后病区 id 序列。
-- **边界说明**：只读；**仅本聚合** Encounter + EncounterLocation；**禁止** join `adm_location`。入院科室筛：应用层经 Location QS 预写 **`resolvedAdmissionWardLocationIds`**（该科下病区），本方法按**最早 WARD** ∈ 集合命中；未分床另以主档 `organization_id` 命中。排除 `PLANNED`/`CANCELLED`。
-- **入参**：`InpatientInOutDetailReportPageQuery`（`dateFrom`/`dateTo`、`movementStatus=ALL|ADMISSION|DISCHARGE`、`organizationId`、`wardLocationId`、`resolvedAdmissionWardLocationIds`、可选 `resolvedEncounterIds`）。
+- **边界说明**：只读；**仅本聚合** Encounter + EncounterLocation；**禁止** join `adm_location`/`adm_patient`。入院科室筛：应用层经 Location QS 预写 **`resolvedAdmissionWardLocationIds`**（该科下病区），本方法按**最早 WARD** ∈ 集合命中；未分床另以主档 `organization_id` 命中。排除 `PLANNED`/`CANCELLED`。死亡筛：应用层经 Patient QS 预写 **`resolvedPatientIds`**（主档已故）；`excludeResolvedPatientIds=true` 时 `patient_id` NOT IN，否则 IN。
+- **入参**：`InpatientInOutDetailReportPageQuery`（`dateFrom`/`dateTo`、`movementStatus=ALL|ADMISSION|DISCHARGE`、`organizationId`、`wardLocationId`、`resolvedAdmissionWardLocationIds`、可选 `resolvedPatientIds`/`excludeResolvedPatientIds`/`resolvedEncounterIds`）。
 - **出参**：`Page<InpatientInOutDetailReportLineQueryModel>`。
 - **实现锚点**：`EncounterQueryService#pageInpatientInOutDetailReport`。
 
 #### 6.2.37 住院患者入出明细报表人次计数（`countInpatientInOutDetailPersonTimes`）
 
-- **业务意义**：**AS-RPT-010** 页脚：入院人次（`start_time∈窗`）与出院人次（`end_time∈窗`）；按 Encounter 计；**忽略** `movementStatus`；两侧可重叠。
-- **边界说明**：过滤口径与 §6.2.36 同科室/病区/排除态；只读。
+- **业务意义**：**AS-RPT-010** 页脚：入院人次（`start_time∈窗`）与出院人次（`end_time∈窗`）；按 Encounter 计；**忽略** `movementStatus`；保留 `resolvedPatientIds`；两侧可重叠。
+- **边界说明**：过滤口径与 §6.2.36 同科室/病区/排除态/患者收窄；只读。
 - **出参**：`InpatientInOutDetailPersonTimesQueryModel`。
 - **实现锚点**：`EncounterQueryService#countInpatientInOutDetailPersonTimes`。
+
+#### 6.2.37a 住院患者入出明细报表住院天数源行（`listInpatientInOutDetailStayDaySources`）
+
+- **业务意义**：**AS-RPT-010** 页脚住院总天数源：与 §6.2.36 **同筛选**（含 `movementStatus`/`resolvedPatientIds`），不分页，投影 `encounterId`/`startTime`/`endTime`；应用层按业务出院日重算天数后求和。
+- **边界说明**：只读；**仅本聚合** Encounter；不装配位置链。
+- **出参**：`List<InpatientInOutDetailStayDaySourceQueryModel>`。
+- **实现锚点**：`EncounterQueryService#listInpatientInOutDetailStayDaySources`。
+
+#### 6.2.38 门诊日志详情（`getOutpatientLogByEncounterId`）
+
+- **业务意义**：按就诊加载门诊日志读模型（初复诊、发病日期/治疗/指导、主诊摘要、活动接诊医生主键），供 **AS-OP-DOR-012 · IF-DOR-40**。
+- **边界说明**：只读；仅本聚合 Encounter / Participant / Diagnosis；**禁止**跨聚合装患者人口学/险种文案（应用层 enrich）。
+- **查询范围**：`adm_encounter` + 活动 `ADMITTER` + 主诊关联（优先 `primary_flag`）。
+- **过滤口径**：`encounter_id` 精确；未软删；宜断言 `AMB`（非门诊可抛业务异常或返回空，以实现与 AS 一致）。
+- **返回约束**：`OutpatientLogQueryModel`（含 `firstEnum`、`onsetText`、`treatmentMethod`、`healthGuidance`、`admitterPractitionerId`、主诊 `conditionDefinitionId`/`description` 等）。
+- **实现锚点**：`EncounterQueryService#getOutpatientLogByEncounterId`。
+
+#### 6.2.39 门诊日志报表明细分页（`pageOutpatientLogReport`）
+
+- **业务意义**：报表中心「门诊日志」明细分页（**AS-RPT-016 · IF-RPT-OPL-02/03**）。
+- **边界说明**：只读；仅 AMB；**不**写 `first_enum`；跨聚合患者/险种/医生姓名由应用层 enrich。
+- **入参**：`OutpatientLogReportPageQuery`（业务日窗、可选科室、`resolvedEncounterIds` 接诊医生预解析、分页）。
+- **过滤口径**：`class_enum=AMB`；业务日 `coalesce(start_time, created_at)` 落窗；可选 `organization_id`；非 null 空 `resolvedEncounterIds` 拒查；未软删。
+- **返回约束**：`Page<OutpatientLogReportLineQueryModel>`（本聚合字段 + 主诊摘要 + 活动接诊医生主键）；挂号时间倒序。
+- **实现锚点**：`EncounterQueryService#pageOutpatientLogReport`。
+
+#### 6.2.40 住院入出明细入院/出院主诊断批量投影（`mapAdmissionDischargePrimaryDiagnosisByEncounterIds`）
+
+- **业务意义**：**AS-RPT-010** 诊断列**回落源**：按就诊批量给出入院/出院主诊（目录主键 + 行描述）。应用层应**优先**病案首页名称（`CaseRecordQueryService#mapHomepageAdmissionDischargeDiagnosisByEncounterIds`），本方法仅在首页缺侧时补齐。
+- **边界说明**：只读；仅本聚合 `EncounterDiagnosis`；**禁止**读病案首页；**禁止**跨聚合装目录名。显式分型：入院=`ADMISSION`/`ADMISSION_PRELIMINARY`（`31`/`3`）；出院=`DISCHARGE`及中医出院类。**禁止**缺分型时用任意主诊互抄凑列（没有就空）。各侧优先 `primary_flag`，否则 `rank`/id 首条。
+- **入参**：`Collection<Long> encounterIds`。
+- **出参**：`Map<Long, InpatientAdmissionDischargeDiagnosisQueryModel>`（两侧皆空则不含该键）。
+- **实现锚点**：`EncounterQueryService#mapAdmissionDischargePrimaryDiagnosisByEncounterIds`。
 
 ### 6.3 领域边界说明
 
@@ -1286,6 +1371,8 @@ Encounter 聚合根的属性定义，对应 `adm_encounter` 表。
 | BR-ENC-018 | 同一 `amb_encounter_id` 下不得存在第二条未取消（`status_enum ≠ CANCELLED`）的 `IMP` 住院就诊 | 住院申请防重（读 `findOpenInpatientLine` / 写 `assertNoOpenInpatientForAmb`） |
 | BR-ENC-019 | 住院 `bus_no` 与门诊 `bus_no` 须分序列发号，前缀不得共用（如住院 `ZY`、门诊 `EN`） | 业务号分域 |
 | BR-ENC-021 | 经 `saveAdmissionDx` 落入院诊断关联时，`adm_encounter_diagnosis.diag_type_code` 固定为 `IptPatientDiseaseDiagType.ADMISSION`（code **`31`**）；命令项 `AdmissionConditionItem` 与应用层入院诊断 DTO **不得**携带该字段 | 入院诊断类型落库（`newAdmissionDiagnosisAssocItem`） |
+| BR-ENC-022 | 门诊日志初复诊：`first_enum` 取值仅允许术语 `fstdiag` 的 `1`（初诊）/`0`（复诊）。**已有非空值禁止被 `ensureOutpatientFirstEnum` 覆盖**；医生显式保存（`saveOutpatientLog`）可改写 | 门诊日志初复诊落库优先（**AS-OP-DOR-012 · BR-DOR-LOG-006**） |
+| BR-ENC-023 | 住院转床/互换：`IMP` 且 `status_enum` ∈ `IN_PROGRESS` / `ON_HOLD` / `PENDING`（结算前在床态，`EncounterStatus#inpatientBedTransferAllowedStatusCodes`）；**禁止**已结算 `COMPLETED`、清床后 `DISCHARGED`、未分床 `REGISTERED` 等；**不**改就诊状态 | 结算前可转/换床（§6.1.15 / §6.1.15a；**AS-IP-NUR-002** ATD-02） |
 
 
 ## 8. 上下文映射
@@ -1449,6 +1536,24 @@ Reason        │ [追加] ──> [不可删除，只可新增更正记录]
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.76 | 2026-11-20 | §6.2.17b：医技门诊日期轴改结算 `entered_date`、默认近一周（对齐 **AS-MT-EXE-001 v1.5.20**）；护士站队列同轴见 Spec；代码先行回写 |
+| v1.75 | 2026-11-20 | §6.2.17b：医技门诊默认窗恢复当天（对齐 **AS-MT-EXE-001 v1.5.19**）；代码先行回写 |
+| v1.74 | 2026-11-20 | §6.2.17b：曾试门诊默认近一个月；已由 v1.75 撤回 |
+| v1.73 | 2026-11-11 | §5.2 / §6.1.15 / §6.1.15a / **BR-ENC-023**：转床/互换允许窗放宽为结算前 `IN_PROGRESS`/`ON_HOLD`/`PENDING`，保持原状态；代码先行回写，对齐 **AS-IP-NUR-002** ATD-02 |
+| v1.72 | 2026-11-10 | §6.2.3b `mapDisplayPractitionerIdByEncounterIdsPreferringRoles`（**AS-RPT-018** 展示医生）；代码先行回写 |
+| v1.71 | 2026-11-05 | §6.2.40 `mapAdmissionDischargePrimaryDiagnosisByEncounterIds`（**AS-RPT-010** 入院/出院诊断列）；代码先行回写 |
+| v1.70 | 2026-11-04 | §6.1.22：应用层取消入院按费用占用净额 + 豁免划价/滚费医嘱留痕；对齐 **AS-IP-FIN-001 v1.33**（代码先行回写） |
+| v1.69 | 2026-11-03 | §6.1.15c：登记补录门禁放宽至待结算/已结算/已出院（`assertRegistrationProfileEditable`）；归档禁补录在应用层；对齐 **AS-IP-FIN-001 v1.31**（代码先行回写） |
+| v1.68 | 2026-10-30 | §6.2.17b：医技队列 `startDate`/`endDate` 门诊/住院均生效；前端门诊默认当天、住院默认近一个月（对齐 **AS-MT-EXE-001 v1.5.14**）；代码先行回写 |
+| v1.67 | 2026-10-29 | §6.2.18：通用 `pageInpatientEncounterContexts` 在 `statusEnumIn` 非空时 IN 下推（手麻 stayScope）；代码先行回写，对齐 **AS-IP-SUR-WS-001 BR-IP-SUR-WS-008** |
+| v1.66 | 2026-10-26 | §3.1 增 `onset_text`/`treatment_method`/`health_guidance`；§6.1.26/27 门诊日志写；§6.2.38/39 读/报表；**BR-ENC-022**。对齐 **AS-OP-DOR-012 / AS-RPT-016**（文档先行关 Gap） |
+| v1.65 | 2026-10-26 | §3.1 增 `trt_type_code`；§6.1.15c / 登记写路径支持治疗类别；代码先行回写，对齐 **AS-IP-FIN-001** 联系地址+治疗类别 |
+| v1.64 | 2026-10-21 | §6.1.7b：`correctOutpatientRegistrationDepartment` 支持改/清空挂号医生，允许科室不变只改医生。代码先行回写，对齐 **AS-OP-FIN-001 v2.46 / BR-REG-023** |
+| v1.63 | 2026-10-21 | §6.1.23 `saveNurseStationPatient` 门禁含 `ON_HOLD`（转医保写主治复用，**BR-IP-REG-019**）；护士站 App 仍可按 **BR-IP-NUR-010** 收窄；代码先行回写 |
+| v1.62 | 2026-10-20 | §6.2.12a `mapBedlessEncounterIdByLastCompletedBedLocationIds`：出 Tab 按末次原床挂无活动床出院轨患者（**AS-IP-NUR-002 BR-IP-ATD-010a**）；代码先行回写 |
+| v1.61 | 2026-10-20 | §6.1.25 出院召回：恢复清床收口最近批次活动参与者（含 `ADMITTER`，**BR-ENC-004**）；代码先行回写 |
+| v1.60 | 2026-10-19 | §6.1.22：应用层医嘱门禁豁免 `auto-roll-fees`（费用以 `ChargeItem` 为准）；对齐 **AS-IP-FIN-001 v1.27**（代码先行回写） |
+| v1.59 | 2026-10-19 | §6.1.22 `cancelInpatientAdmission`：允许 `IN_PROGRESS`；收口活动位置/参与者；费用/医嘱门禁与释床归应用层（代码先行回写，对齐 **AS-IP-FIN-001 v1.26**） |
 | v1.58 | 2026-10-17 | §6.1.19a `cancelInpatientNurseDischarge`：取消护士办理出院 `PENDING→ON_HOLD/IN_PROGRESS`；对齐 **AS-IP-NUR-002** IF-IP-NUR-ATD-08（代码先行回写） |
 | v1.57 | 2026-10-14 | §3.1 / §6.1.11：`charge_intent` 供登记未开户预填费用性质（医保默认市医保）；对齐 **AS-IP-FIN-001 v1.24** / **BR-IP-REG-024**（代码先行回写） |
 | v1.56 | 2026-10-14 | §3.1 / §6.1.11：`charge_intent`（入院办理意向 `INSURANCE`/`SELF_PAY`）；医生提示款台，非真实费用性质。代码先行回写，对齐 **AS-OP-DOR-005** / **AS-IP-FIN-001** |
@@ -1459,6 +1564,7 @@ Reason        │ [追加] ──> [不可删除，只可新增更正记录]
 | v1.51 | 2026-10-13 | §6.2.11a：`findPatientIdsWithActiveInpatientStay`（批量判定在院 IMP；排除取消/错误录入/完诊/已完成）。代码先行回写，对齐 **AS-OP-FIN-004 / BR-OP-DCL-032** |
 | v1.50 | 2026-10-12 | §6.1.15b：`correctInpatientAdmissionDepartment`（登记窗口更正入院科室/病区/已入科床；不走转科）。代码先行回写，对齐 **AS-IP-FIN-001** IF-IP-REG-08 |
 | v1.50 | 2026-10-14 | §6.2.17b：`executionQueueFilter` 待执行/已执行整单分桶（门诊项目+耗材，住院仅项目；对齐 **AS-MT-EXE-001 BR-MT-EXE-023**）；代码先行回写 |
+| v1.50 | 2026-10-30 | §6.1.6a：**BR-DOR-011** 取消接诊应用层门禁改为非挂号费用净清零（对齐 **AS-OP-DOR-001 v1.20** / **BR-REG-015**）；不再要求临床痕迹已空。 |
 | v1.49 | 2026-10-12 | §6.1.1 / **BR-ENC-011**：命令 `skipSameDaySameDeptDuplicateCheck` 可跳过同日同科防重（院点策略；代码先行回写）。对齐 **AS-OP-FIN-001 v2.43**。 |
 | v1.48 | 2026-09-19 | §6.2.17b：`pageMedicalTechWorkstationQueue` + `MedicalTechWorkstationQueueQuery`（TECH 有活 / 待发耗材；关闭 **GAP-MT-EXE-001**） |
 | v1.47 | 2026-09-07 | §6.2.9a：号源更名「复诊0元号」；应用层按 **`name`** 识别（种子默认 `bus_no=HS00000004`）。对齐 **AS-OP-FIN-001 v2.40 / BR-REG-020**。 |
@@ -1471,6 +1577,8 @@ Reason        │ [追加] ──> [不可删除，只可新增更正记录]
 | v1.40 | 2026-08-01 | §6.2.17：`pageNurseStationOutpatientQueue` 入参 `NurseStationOutpatientQueueQuery`（可选 `orgId`→就诊 `organization_id`，空=全部开立科室；**AS-OP-NUR-001** IF-NUR-01） |
 | v1.40 | 2026-08-13 | §6.2.21 滚费读模型增补 **`endTime`**；应用层记进不计出 Gate（对齐 **AS-IP-NUR-013 v1.5.0 BR-IP-ARG-008**） |
 | v1.40 | 2026-08-13 | §3.1：`in_way_code` 对齐医保 **adm_way**（1/2/3/9）；`admit_source_code` 明确为入院类型，与入院途径分列 |
+| v1.52 | 2026-11-16 | §6.2.36/37 死亡筛改 `resolvedPatientIds`（主档已故，禁 join Patient）；对齐 **AS-RPT-010** v1.16 |
+| v1.51 | 2026-11-16 | §6.2.36/37 增死亡相关筛；新增 §6.2.37a `listInpatientInOutDetailStayDaySources`（**AS-RPT-010** 住院总天数）。代码先行回写 |
 | v1.39 | 2026-07-27 | §6.2.36～37 住院患者入出明细报表分页/人次（**AS-RPT-010**；入院病区=最早 WARD；科室筛经 `resolvedAdmissionWardLocationIds`） |
 | v1.38 | 2026-07-26 | 新增 §6.1.9b `switchPrimaryEncounterDiagnosis`（西医单行/中医病证组切换主诊；消费方 **AS-OP-DOR-002 IF-DOR-09A**、**AS-IP-DOR-002 IF-IP-DOR-07**） |
 | v1.38 | 2026-07-29 | §6.2.30/32 工作量/护士就诊 scope 增补业务日窗重载（相交口径）；§6.2.31 注明 context 仅对 payment 命中就诊批量加载（报表性能） |
@@ -1533,6 +1641,8 @@ Reason        │ [追加] ──> [不可删除，只可新增更正记录]
 | `voidPhysicalExamEncounter` |
 | `finishEncounter` |
 | `startOutpatientReception` |
+| `ensureOutpatientFirstEnum` |
+| `saveOutpatientLog` |
 | `cancelOutpatientReception` |
 | `markOutpatientLeave` |
 | `completeOutpatientEncounter` |
@@ -1600,6 +1710,7 @@ Reason        │ [追加] ──> [不可删除，只可新增更正记录]
 | `listEncounterIdsByWardLocationIds` |
 | `listEncounterIdsByActiveAdmitterPractitionerIds` |
 | `mapActiveAdmitterPractitionerIdByEncounterIds` |
+| `mapDisplayPractitionerIdByEncounterIdsPreferringRoles` |
 | `listOutpatientAmbEncounterIdsForCashierScope` |
 | `listOutpatientAmbEncounterIdsByOrganization` |
 | `listInpatientImpEncounterIdsByOrganization` |
@@ -1642,6 +1753,7 @@ Reason        │ [追加] ──> [不可删除，只可新增更正记录]
 | `mapPatientIdByEncounterIds` |
 | `mapPriorityEnumByEncounterIds` |
 | `mapActiveBedEncounterIdByLocationIds` |
+| `mapBedlessEncounterIdByLastCompletedBedLocationIds` |
 | `requireActiveLocationId` |
 | `pageEncounterEntities` |
 | `pageMedicalTechWorkstationQueue` |
@@ -1667,10 +1779,14 @@ Reason        │ [追加] ──> [不可删除，只可新增更正记录]
 | `mapActiveRegistrationDoctorByEncounterIds` |
 | `filterEncounterIdsByActiveAdmitterDoctor` |
 | `pageOutpatientRegistrationDetailReport` |
+| `getOutpatientLogByEncounterId` |
+| `pageOutpatientLogReport` |
 | `countOutpatientRegistrationDetailReportStats` |
 | `summarizePractitionerWorkloadRegistrationByOrgAndServiceType` |
 | `listEncounterIdsForRegistrationBusinessWindow` |
 | `summarizeOutpatientRegistrationByOrgOrDoctorAndServiceType` |
 | `pageInpatientInOutDetailReport` |
 | `countInpatientInOutDetailPersonTimes` |
+| `listInpatientInOutDetailStayDaySources` |
+| `mapAdmissionDischargePrimaryDiagnosisByEncounterIds` |
 

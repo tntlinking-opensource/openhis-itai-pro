@@ -16,7 +16,7 @@
 | 目标模块 | 满足 | `zxplat-domain`（实体/服务）+ `zxplat-domain`（枚举/事件/常量）+ Flyway `zxplat-domain` |
 | 包规则 `com.zxplat.domain.custom.prescriptionreview` | 满足 | `yyy` 全小写 |
 | 固定技术口径（ID Long、时间 LocalDateTime、软删、beforeCommit、分页等） | 满足 | 见 §3、§9 |
-| DM 第 6 章写/读白名单 | 满足 | §5 覆盖写方法 3 个、读方法 4 个 |
+| DM 第 6 章写/读白名单 | 满足 | §5 覆盖写方法 3 个、读方法 6 个 |
 | DM 第 7 章 BR | 满足 | §6 映射 BR-PRV-001～005 |
 | DM 第 5 章事件 | 满足 | §7 覆盖 2 个事件 |
 
@@ -33,7 +33,7 @@
 ### 1.2 边界
 
 - **在内**：点评实体、有效一对一约束、原因必填、软删撤销、本聚合读查询与事件。
-- **在外**：是否已发药 Gate、发药页开关、门诊处方查看拼装、导出 Excel、人员姓名字典回填。
+- **在外**：可评方存在性 Gate（应用层；与发药/收费态无关）、发药页自动点评开关、门诊处方查看拼装、导出 Excel、人员姓名字典回填。
 - **跨域仅端口声明**：以 `prescription_no` / `bus_no` / `reviewer_id` 引用外域，不落库外域实体、不注入外域 Repository。
 
 ---
@@ -231,11 +231,13 @@
 | 方法 | 入参 | 出参（类名，字段见 §4.6） | 关键实现 | `unitTestCaseId` |
 | ---- | ---- | ------------------------- | -------- | ---------------- |
 | `findActiveByPrescriptionNo` | `String prescriptionNo` | `Optional<PrescriptionReviewQueryModel>` | 按处方号查有效行 | `TC-DM-CUS-015-R-001` |
+| `listActivePrescriptionNos` | `Boolean reasonableFlag` | `List<String>` | 有效点评处方号；reasonableFlag 空则不限 | `TC-DM-CUS-015-R-005` |
 | `mapActiveByPrescriptionNos` | `List<String> prescriptionNos` | `Map<String, PrescriptionReviewQueryModel>` | IN 查询后按处方号建 Map；空入参返回空 Map | `TC-DM-CUS-015-R-002` |
 | `getById` | `Long id` | `PrescriptionReviewQueryModel` | 无有效行抛业务异常 | `TC-DM-CUS-015-R-003` |
-| `pageReviews` | `PrescriptionReviewPageQuery` + `Pageable` | `Page<PrescriptionReviewQueryModel>` | 动态条件：statusEnum、reviewedAt 闭区间、reasonableFlag、reviewerId、prescriptionNo/busNo 关键字 | `TC-DM-CUS-015-R-004` |
+| `pageReviews` | `PrescriptionReviewPageQuery` + `Pageable` | `Page<PrescriptionReviewQueryModel>` | 动态条件：statusEnum、reviewedAt 闭区间、reasonableFlag、reviewerId、keyword（方号/业务号 OR）、prescriptionNosIn | `TC-DM-CUS-015-R-004` |
+| `listMatchingPrescriptionNos` | `PrescriptionReviewPageQuery` | `List<String>` | 与 `pageReviews` 同源谓词列出去重处方号（不分页）；PENDING→空列表；供应用层随机抽样本 | `TC-DM-CUS-015-R-006` |
 
-**`PrescriptionReviewPageQuery` 字段**：`statusEnum`、`reviewedAtFrom`、`reviewedAtTo`、`reasonableFlag`、`reviewerId`、`prescriptionNoKeyword`、`busNoKeyword`。
+**`PrescriptionReviewPageQuery` 字段**：`statusEnum`、`reviewedAtFrom`、`reviewedAtTo`、`reasonableFlag`、`reviewerId`、`keyword`、`prescriptionNosIn`。
 
 **读方法注释锚点（统一）**：构建查询条件（含软删过滤）→ 单次仓储调用并完成分页统计 → 组装 QueryModel（无写库）。
 
@@ -321,7 +323,7 @@
 
 - [x] 章节骨架与金母版同构
 - [x] 写方法 3 = DM §6.1
-- [x] 读方法 4 = DM §6.2
+- [x] 读方法 6 = DM §6.2
 - [x] 事件 2 = DM §5
 - [x] BR 5 条均有实现策略
 - [x] §4.2 / §4.6 字段表完整

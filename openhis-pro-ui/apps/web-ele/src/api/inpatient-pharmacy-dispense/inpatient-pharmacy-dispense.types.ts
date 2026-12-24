@@ -4,6 +4,19 @@
 
 import type { ApiOptionItem, PageParams } from '#/types/api-response';
 
+/** 住院发药只读库存明细（与门诊候选同构；含货位） */
+export interface MedicationDispenseInventoryDetailDto {
+  pharmacyOrganizationId: string;
+  pharmacyDisplayName?: null | string;
+  locationStoreId?: null | string;
+  locationStoreName?: null | string;
+  lotNumber?: null | string;
+  remainingQuantity?: null | number | string;
+  availableQuantity: number | string;
+  unitCode: string;
+  unitText?: null | string;
+}
+
 /** Spring Data 风格分页块 */
 export interface SpringPage<T> {
   content?: T[];
@@ -61,6 +74,8 @@ export interface PendingDispenseInpatientEncounterQueueRowDto {
   startTime?: null | string;
   /** 费用性质展示名（就诊优先合同名；空则前端回落自费） */
   contractDisplay?: null | string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: null | string;
 }
 
 export interface PagePendingDispenseInpatientEncounterQueueResponse {
@@ -93,6 +108,10 @@ export interface EncounterMedicationDispenseSlipRowDto {
   medicationId: string;
   dispenseLocationId: string;
   dispenseLocationName?: null | string;
+  /** 发放事实货位；FIFO 回写；可空=库房级 */
+  locationStoreId?: null | string;
+  /** 发放货位名；空 id 为「库房级」 */
+  locationStoreName?: null | string;
   lotNumber?: null | string;
   traceNo?: null | string;
   orderingDepartmentId?: null | string;
@@ -140,10 +159,14 @@ export interface EncounterMedicationDispenseSlipRowDto {
   /** 主表该品批是否已有追溯码（有码批） */
   lotHasTraceMaster?: boolean | null;
   /**
-   * 发放库房×批号当前剩余数量（最小单位，现查）。
+   * 发放库房×批号（可选货位）当前剩余数量（最小单位，现查）。
    * 住院笺面「剩余库存」回显用。
    */
   remainingQuantity?: null | number | string;
+  /**
+   * 只读库存明细（品×批×货位）；供剩余库存弹窗展示扣减来源，不可手调。
+   */
+  inventoryDetailList?: null | MedicationDispenseInventoryDetailDto[];
   dispensePerQuantity?: null | number;
   dispensePerSupplyDays?: null | number;
   requestQuantity?: null | number | string;

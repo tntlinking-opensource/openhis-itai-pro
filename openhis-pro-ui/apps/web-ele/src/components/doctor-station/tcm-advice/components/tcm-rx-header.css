@@ -1,14 +1,21 @@
 /**
  * 中药方头（信息栏）布局。
  * 不走 SFC scoped：关键栅格走外挂 css，避免生产抽 CSS 时标签竖排、控件拉满整行。
- * label 颜色/字号不覆盖，沿用 Element Plus 表单默认样式。
+ * 控件边 / 标签色对齐 09-表单 §2.2～2.4（默认高、边 #b0b5bf、禁 small）。
  */
+.tcm-rx-header {
+  --tcm-form-line: #b0b5bf;
+  --tcm-control-border: #b0b5bf;
+  width: 100%;
+  min-width: 0;
+}
+
 .tcm-rx-header__row {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-start;
-  gap: 6px 12px;
+  gap: 8px 12px;
   width: 100%;
   min-width: 0;
 }
@@ -18,6 +25,7 @@
 }
 
 .tcm-rx-header .el-form-item__label {
+  color: var(--el-text-color-regular);
   white-space: nowrap;
 }
 
@@ -58,7 +66,7 @@
   flex: 0 1 auto;
   flex-wrap: nowrap;
   overflow: hidden;
-  min-height: 32px;
+  min-height: var(--el-component-size, 32px);
   padding: 0;
 }
 
@@ -76,7 +84,7 @@
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
-  height: 32px;
+  height: var(--el-component-size, 32px);
   gap: 0;
 }
 
@@ -84,12 +92,13 @@
   display: inline-flex;
   flex-wrap: nowrap;
   align-items: center;
-  height: 32px;
+  height: var(--el-component-size, 32px);
 }
 
 .tcm-rx-header__therapy .el-radio {
   margin-right: 8px;
-  height: 32px;
+  height: var(--el-component-size, 32px);
+  color: var(--el-text-color-primary);
 }
 
 .tcm-rx-header__therapy .el-radio:last-child {
@@ -121,17 +130,41 @@
 }
 
 .tcm-rx-header__item--check .el-form-item__content {
-  line-height: 32px;
+  line-height: var(--el-component-size, 32px);
 }
 
-/* 代煎：胶囊强调样式，勾选后高亮 */
+/* 录入控件默认边 #b0b5bf；hover → 主色 light-5；focus → 主色（09 §2.4） */
+.tcm-rx-header .el-input__wrapper,
+.tcm-rx-header .el-select__wrapper {
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--tcm-control-border) inset !important;
+}
+
+.tcm-rx-header .el-input__wrapper:hover,
+.tcm-rx-header .el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.tcm-rx-header .el-input__wrapper.is-focus,
+.tcm-rx-header .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
+}
+
+.tcm-rx-header .el-input__inner,
+.tcm-rx-header .el-select__placeholder,
+.tcm-rx-header .el-select__selected-item {
+  color: var(--el-text-color-primary);
+}
+
+/* 代煎：默认高度；勾选主色浅底强调（不压成 28） */
 .tcm-rx-header__suffering {
-  height: 28px;
+  height: var(--el-component-size, 32px);
   margin: 0;
   padding: 0 12px;
-  border: 1px solid var(--el-border-color);
-  border-radius: 14px;
-  background: var(--el-fill-color-blank);
+  border: 1px solid var(--tcm-form-line);
+  border-radius: 4px;
+  background: #fff;
   transition:
     border-color 0.15s ease,
     background-color 0.15s ease,
@@ -140,21 +173,21 @@
 
 .tcm-rx-header__suffering .el-checkbox__label {
   padding-left: 6px;
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 500;
 }
 
 .tcm-rx-header__suffering.is-checked {
-  border-color: var(--el-color-warning);
-  background: var(--el-color-warning-light-9);
+  border-color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 8%, #fff);
 }
 
 .tcm-rx-header__suffering.is-checked .el-checkbox__label {
-  color: var(--el-color-warning-dark-2);
+  color: var(--el-color-primary);
 }
 
 .tcm-rx-header__suffering.is-checked .el-checkbox__inner {
-  border-color: var(--el-color-warning);
-  background-color: var(--el-color-warning);
+  border-color: var(--el-color-primary);
+  background-color: var(--el-color-primary);
 }

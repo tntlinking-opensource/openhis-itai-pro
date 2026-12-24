@@ -13,6 +13,7 @@ import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.shared.pharmacy.MedicationDispenseSlipQueryLoader;
 import com.zxplat.application.inpatient.pharmacy.dispense.dto.EncounterMedicationDispenseSlipRowDto;
+import com.zxplat.application.inpatient.pharmacy.dispense.dto.MedicationDispenseInventoryDetailDto;
 import com.zxplat.application.inpatient.pharmacy.dispense.dto.MedicationDispenseSlipPageResult;
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
 import com.zxplat.domain.share.constants.OutpatientPharmacyPrescriptionQueryConstants;
@@ -213,6 +214,17 @@ public class InpatientEncounterMedicationDispenseSlipPageLoader {
         this.enrichTraceUnitSnapshotFromMaster(result.getContent());
         // Asm：护士执行 recorded_time → 住院按日虚拟发药单日键（与汇总 planned 轴无关）
         this.enrichRecordedTimeFromProcedures(result.getContent(), dispenseEntitiesForTrace);
+        // Asm：领域表货位覆盖 slip 投影（与批号回补同构）
+        this.applyLocationStoreIdFromDispenseEntities(result.getContent(), dispenseEntitiesForTrace);
+        // Asm：只读候选库存（品×批×货位），供「药品剩余库存」展示扣减来源；禁止手调
+        if (!patientHistoryScope) {
+            Map<Long, List<MedicationDispenseInventoryDetailDto>> inventoryDetailListByDispenseId =
+                this.buildInpatientInventoryDetails(slipPage.getContent(), productByMedicationId);
+            this.enrichInventoryDisplayNames(inventoryDetailListByDispenseId, unitLabelByCode);
+            this.attachInventoryDetailsToRows(result.getContent(), inventoryDetailListByDispenseId);
+        }
+        // Asm：发放事实货位名（空 id→库房级）
+        this.enrichSlipLocationStoreNames(result.getContent());
         // Asm：笺面患者/开单侧回显 + 调配人 + 诊断兜底 + 锚定批号剩余库存
         this.enrichInpatientSheetDisplayFields(
             result.getContent(),
@@ -300,7 +312,8 @@ public class InpatientEncounterMedicationDispenseSlipPageLoader {
     /**
      * 住院发药笺面回显字段补齐（患者摘要、调配人、诊断兜底、锚定批号剩余）。
      *
-     * <p>不装配候选 {@code inventoryDetailList}（BR-IPP-002）；剩余库存仅认行上库房×批号账面。</p>
+     * <p>候选 {@code inventoryDetailList} 由调用方在本方法前按货位装配（只读展示，仍禁止手调批号/货位）。
+     * 剩余库存认行上库房×批号（及已锚定货位）账面。</p>
      *
      * @param rows                 已装配 slip 行
      * @param encounterId          当前就诊；历史医嘱 scope 时可为 null（按行 encounter 跳过整诊兜底）
@@ -471,9 +484,9 @@ public class InpatientEncounterMedicationDispenseSlipPageLoader {
     }
 
     /**
-     * 按发放行已锚定的库房×药品×批号现查账面剩余数量并回填 {@code remainingQuantity}。
+     * 按发放行已锚定的库房×药品×批号（及可选货位）现查账面剩余并回填 {@code remainingQuantity}。
      *
-     * <p>与门诊同构；不返回候选库存改选列表。</p>
+     * <p>已锚定货位按货位收窄；未锚定按库房×批号跨货位合计。候选明细另见 {@code inventoryDetailList}。</p>
      *
      * @param rows 已装配发药 slip 行
      */
@@ -502,7 +515,7 @@ public class InpatientEncounterMedicationDispenseSlipPageLoader {
                 TableNameConstants.MED_MEDICATION_DEFINITION,
                 new ArrayList<>(medicationIds),
                 new ArrayList<>(locationIds));
-        Map<String, BigDecimal> remainingByMedicationLocationLot = new HashMap<>();
+        Map<String, BigDecimal> remainingByKey = new HashMap<>();
         for (InventoryCatalogAvailabilityRowModel physicalRow : physicalRows) {
             if (physicalRow == null || physicalRow.getItemId() == null || physicalRow.getLocationId() == null) {
                 continue;
@@ -510,13 +523,16 @@ public class InpatientEncounterMedicationDispenseSlipPageLoader {
             if (StringUtils.isEmpty(physicalRow.getLotNumber()) || physicalRow.getQuantity() == null) {
                 continue;
             }
-            String key = buildMedicationLocationLotKey(
-                physicalRow.getItemId(), physicalRow.getLocationId(), physicalRow.getLotNumber());
-            BigDecimal current = remainingByMedicationLocationLot.get(key);
+            String key = buildMedicationLocationLotStoreKey(
+                physicalRow.getItemId(),
+                physicalRow.getLocationId(),
+                physicalRow.getLotNumber(),
+                physicalRow.getLocationStoreId());
+            BigDecimal current = remainingByKey.get(key);
             if (current == null) {
-                remainingByMedicationLocationLot.put(key, physicalRow.getQuantity());
+                remainingByKey.put(key, physicalRow.getQuantity());
             } else {
-                remainingByMedicationLocationLot.put(key, current.add(physicalRow.getQuantity()));
+                remainingByKey.put(key, current.add(physicalRow.getQuantity()));
             }
         }
         for (EncounterMedicationDispenseSlipRowDto row : rows) {
@@ -527,9 +543,20 @@ public class InpatientEncounterMedicationDispenseSlipPageLoader {
                 || StringUtils.isEmpty(row.getLotNumber())) {
                 continue;
             }
-            String key = buildMedicationLocationLotKey(
-                row.getMedicationId(), row.getDispenseLocationId(), row.getLotNumber());
-            BigDecimal remaining = remainingByMedicationLocationLot.get(key);
+            BigDecimal remaining;
+            if (row.getLocationStoreId() != null) {
+                remaining = remainingByKey.get(buildMedicationLocationLotStoreKey(
+                    row.getMedicationId(),
+                    row.getDispenseLocationId(),
+                    row.getLotNumber(),
+                    row.getLocationStoreId()));
+            } else {
+                remaining = sumRemainingAcrossStores(
+                    remainingByKey,
+                    row.getMedicationId(),
+                    row.getDispenseLocationId(),
+                    row.getLotNumber());
+            }
             if (remaining == null) {
                 row.setRemainingQuantity(BigDecimal.ZERO);
             } else {
@@ -539,16 +566,378 @@ public class InpatientEncounterMedicationDispenseSlipPageLoader {
     }
 
     /**
-     * 组装「药品+库房+批号」内存匹配键（批号 trim，与行上取值口径一致）。
+     * 住院只读：按发放行已锚定库房装配品×批×货位库存明细（DD §6.2 展示扣减来源）。
      *
-     * @param medicationId 药品定义主键
-     * @param locationId   库房主键
-     * @param lotNumber    批号
+     * @param slipRows               slip 读模型
+     * @param productByMedicationId  药品目录投影
+     * @return dispenseId → 库存明细
+     */
+    private Map<Long, List<MedicationDispenseInventoryDetailDto>> buildInpatientInventoryDetails(
+            List<MedicationDispenseSlipQueryModel> slipRows,
+            Map<Long, ProductDefinitionDisplayDto> productByMedicationId) {
+        Map<Long, List<MedicationDispenseInventoryDetailDto>> inventoryDetailListByDispenseId = new HashMap<>();
+        if (slipRows == null || slipRows.isEmpty()) {
+            return inventoryDetailListByDispenseId;
+        }
+        LinkedHashSet<Long> unionMedicationIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> unionLocationIds = new LinkedHashSet<>();
+        for (MedicationDispenseSlipQueryModel slipRow : slipRows) {
+            if (slipRow == null || slipRow.getDispenseId() == null) {
+                continue;
+            }
+            if (slipRow.getMedicationId() != null) {
+                unionMedicationIds.add(slipRow.getMedicationId());
+            }
+            if (slipRow.getLocationId() != null) {
+                unionLocationIds.add(slipRow.getLocationId());
+            }
+        }
+        List<InventoryCatalogAvailabilityRowModel> allPhysicalRows;
+        if (unionMedicationIds.isEmpty() || unionLocationIds.isEmpty()) {
+            allPhysicalRows = List.of();
+        } else {
+            allPhysicalRows = inventoryItemQueryService.findAvailableCatalogRowsForOrder(
+                TableNameConstants.MED_MEDICATION_DEFINITION,
+                new ArrayList<>(unionMedicationIds),
+                new ArrayList<>(unionLocationIds));
+        }
+        for (MedicationDispenseSlipQueryModel slipRow : slipRows) {
+            if (slipRow == null || slipRow.getDispenseId() == null) {
+                continue;
+            }
+            ProductDefinitionDisplayDto productRow = null;
+            if (productByMedicationId != null) {
+                productRow = productByMedicationId.get(slipRow.getMedicationId());
+            }
+            List<MedicationDispenseInventoryDetailDto> inventoryDetailDtos = new ArrayList<>();
+            for (InventoryCatalogAvailabilityRowModel inventoryPhysicalRow : allPhysicalRows) {
+                if (inventoryPhysicalRow == null) {
+                    continue;
+                }
+                if (slipRow.getMedicationId() == null
+                    || !slipRow.getMedicationId().equals(inventoryPhysicalRow.getItemId())) {
+                    continue;
+                }
+                if (slipRow.getLocationId() == null
+                    || !slipRow.getLocationId().equals(inventoryPhysicalRow.getLocationId())) {
+                    continue;
+                }
+                MedicationDispenseInventoryDetailDto inventoryDetailDto = new MedicationDispenseInventoryDetailDto();
+                inventoryDetailDto.setPharmacyOrganizationId(inventoryPhysicalRow.getLocationId());
+                inventoryDetailDto.setLocationStoreId(inventoryPhysicalRow.getLocationStoreId());
+                inventoryDetailDto.setLotNumber(inventoryPhysicalRow.getLotNumber());
+                BigDecimal availableQuantity = BigDecimal.ZERO;
+                if (inventoryPhysicalRow.getQuantity() != null) {
+                    availableQuantity = inventoryPhysicalRow.getQuantity();
+                }
+                inventoryDetailDto.setAvailableQuantity(availableQuantity);
+                String inventoryUnitCode = slipRow.getUnitCode();
+                if (StringUtils.isEmpty(inventoryUnitCode) && productRow != null) {
+                    inventoryUnitCode = productRow.getPurchaseUnitCode();
+                }
+                if (StringUtils.isEmpty(inventoryUnitCode) && productRow != null) {
+                    inventoryUnitCode = productRow.getStockUnitCode();
+                }
+                if (inventoryUnitCode != null) {
+                    inventoryDetailDto.setUnitCode(inventoryUnitCode);
+                } else {
+                    inventoryDetailDto.setUnitCode("");
+                }
+                inventoryDetailDtos.add(inventoryDetailDto);
+            }
+            inventoryDetailListByDispenseId.put(slipRow.getDispenseId(), inventoryDetailDtos);
+        }
+        return inventoryDetailListByDispenseId;
+    }
+
+    /**
+     * 库存明细回补药房名、货位名与单位文案。
+     *
+     * @param inventoryDetailListByDispenseId dispenseId → 明细
+     * @param unitLabelByCode                 单位术语
+     */
+    private void enrichInventoryDisplayNames(
+            Map<Long, List<MedicationDispenseInventoryDetailDto>> inventoryDetailListByDispenseId,
+            Map<String, String> unitLabelByCode) {
+        if (inventoryDetailListByDispenseId == null || inventoryDetailListByDispenseId.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> inventoryLocationIdSet = new LinkedHashSet<>();
+        LinkedHashSet<Long> inventoryStoreIdSet = new LinkedHashSet<>();
+        for (List<MedicationDispenseInventoryDetailDto> invList : inventoryDetailListByDispenseId.values()) {
+            if (invList == null) {
+                continue;
+            }
+            for (MedicationDispenseInventoryDetailDto invDto : invList) {
+                if (invDto == null) {
+                    continue;
+                }
+                if (invDto.getPharmacyOrganizationId() != null) {
+                    inventoryLocationIdSet.add(invDto.getPharmacyOrganizationId());
+                }
+                if (invDto.getLocationStoreId() != null) {
+                    inventoryStoreIdSet.add(invDto.getLocationStoreId());
+                }
+            }
+        }
+        Map<Long, String> inventoryLocationNameById = locationQueryService.mapNamesByIds(inventoryLocationIdSet);
+        Map<Long, String> inventoryStoreNameById = locationQueryService.mapNamesByIds(inventoryStoreIdSet);
+        Map<String, String> unitLabels = unitLabelByCode;
+        if (unitLabels == null) {
+            unitLabels = Map.of();
+        }
+        for (List<MedicationDispenseInventoryDetailDto> invList : inventoryDetailListByDispenseId.values()) {
+            if (invList == null) {
+                continue;
+            }
+            for (MedicationDispenseInventoryDetailDto invDto : invList) {
+                if (invDto == null) {
+                    continue;
+                }
+                if (invDto.getPharmacyOrganizationId() != null) {
+                    invDto.setPharmacyDisplayName(inventoryLocationNameById.get(invDto.getPharmacyOrganizationId()));
+                }
+                // 空货位：名称空着，禁止「库房级」占位
+                if (invDto.getLocationStoreId() == null) {
+                    invDto.setLocationStoreName("");
+                } else {
+                    String storeName = inventoryStoreNameById.get(invDto.getLocationStoreId());
+                    if (StringUtils.isEmpty(storeName)) {
+                        invDto.setLocationStoreName(String.valueOf(invDto.getLocationStoreId()));
+                    } else {
+                        invDto.setLocationStoreName(storeName);
+                    }
+                }
+                String unitText = unitLabels.get(invDto.getUnitCode());
+                if (unitText != null) {
+                    invDto.setUnitText(unitText);
+                }
+            }
+        }
+    }
+
+    /**
+     * 把只读库存明细挂到已装配 slip 行。
+     *
+     * @param rows                            slip 行
+     * @param inventoryDetailListByDispenseId dispenseId → 明细
+     */
+    private void attachInventoryDetailsToRows(
+            List<EncounterMedicationDispenseSlipRowDto> rows,
+            Map<Long, List<MedicationDispenseInventoryDetailDto>> inventoryDetailListByDispenseId) {
+        if (rows == null || rows.isEmpty() || inventoryDetailListByDispenseId == null) {
+            return;
+        }
+        for (EncounterMedicationDispenseSlipRowDto row : rows) {
+            if (row == null || row.getDispenseId() == null) {
+                continue;
+            }
+            List<MedicationDispenseInventoryDetailDto> invList =
+                inventoryDetailListByDispenseId.get(row.getDispenseId());
+            if (invList != null) {
+                row.setInventoryDetailList(invList);
+            }
+        }
+    }
+
+    /**
+     * 领域发放聚合上的货位覆盖 slip 投影（核发 FIFO 回写后优先认领域表）。
+     *
+     * @param rows             slip 行
+     * @param dispenseEntities 本页发放聚合
+     */
+    private void applyLocationStoreIdFromDispenseEntities(
+            List<EncounterMedicationDispenseSlipRowDto> rows,
+            List<MedicationDispense> dispenseEntities) {
+        if (rows == null || rows.isEmpty() || dispenseEntities == null || dispenseEntities.isEmpty()) {
+            return;
+        }
+        Map<Long, Long> storeByDispenseId = new HashMap<>();
+        for (MedicationDispense dispenseEntity : dispenseEntities) {
+            if (dispenseEntity == null || dispenseEntity.getId() == null) {
+                continue;
+            }
+            storeByDispenseId.put(dispenseEntity.getId(), dispenseEntity.getLocationStoreId());
+        }
+        for (EncounterMedicationDispenseSlipRowDto row : rows) {
+            if (row == null || row.getDispenseId() == null) {
+                continue;
+            }
+            if (!storeByDispenseId.containsKey(row.getDispenseId())) {
+                continue;
+            }
+            row.setLocationStoreId(storeByDispenseId.get(row.getDispenseId()));
+        }
+    }
+
+    /**
+     * 回填发放行货位展示名。
+     *
+     * <p>已有 {@code locationStoreId} 时按 Location 名；未回写货位时按锚定批号从
+     * {@code inventoryDetailList} 反查——同批仅落在单一货位则展示该货位名（如「1柜」），
+     * 同批全是空货位行则「库房级」，同批跨多货位则不写假「库房级」（留空由前端用候选分行）。</p>
+     *
+     * @param rows slip 行（须已挂 inventoryDetailList）
+     */
+    private void enrichSlipLocationStoreNames(List<EncounterMedicationDispenseSlipRowDto> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> storeIds = new LinkedHashSet<>();
+        for (EncounterMedicationDispenseSlipRowDto row : rows) {
+            if (row != null && row.getLocationStoreId() != null) {
+                storeIds.add(row.getLocationStoreId());
+            }
+        }
+        Map<Long, String> storeNameById = locationQueryService.mapNamesByIds(storeIds);
+        for (EncounterMedicationDispenseSlipRowDto row : rows) {
+            if (row == null) {
+                continue;
+            }
+            if (row.getLocationStoreId() != null) {
+                String name = storeNameById.get(row.getLocationStoreId());
+                if (StringUtils.isEmpty(name)) {
+                    row.setLocationStoreName(String.valueOf(row.getLocationStoreId()));
+                } else {
+                    row.setLocationStoreName(name);
+                }
+                continue;
+            }
+            // 核发前未落货位：用锚定批号从只读候选反查真实货位，禁止一律糊成「库房级」
+            this.applyInferredStoreNameFromInventory(row);
+        }
+    }
+
+    /**
+     * 按行上批号从 inventoryDetailList 推断货位展示名（只改名称，不改写 locationStoreId）。
+     *
+     * @param row 发放行
+     */
+    private void applyInferredStoreNameFromInventory(EncounterMedicationDispenseSlipRowDto row) {
+        if (row == null) {
+            return;
+        }
+        List<MedicationDispenseInventoryDetailDto> invList = row.getInventoryDetailList();
+        // 无候选：名称空着
+        if (invList == null || invList.isEmpty()) {
+            row.setLocationStoreName("");
+            return;
+        }
+        String anchoredLot = "";
+        if (row.getLotNumber() != null) {
+            anchoredLot = row.getLotNumber().trim();
+        }
+        LinkedHashSet<Long> storeIdSet = new LinkedHashSet<>();
+        boolean sawNullStore = false;
+        String singleStoreName = null;
+        for (MedicationDispenseInventoryDetailDto inv : invList) {
+            if (inv == null) {
+                continue;
+            }
+            String invLot = "";
+            if (inv.getLotNumber() != null) {
+                invLot = inv.getLotNumber().trim();
+            }
+            // 有锚定批号时只认同批；无批号则看全品账面
+            if (StringUtils.isNotEmpty(anchoredLot) && !anchoredLot.equals(invLot)) {
+                continue;
+            }
+            if (inv.getLocationStoreId() == null) {
+                sawNullStore = true;
+                continue;
+            }
+            storeIdSet.add(inv.getLocationStoreId());
+            if (singleStoreName == null && StringUtils.isNotEmpty(inv.getLocationStoreName())) {
+                singleStoreName = inv.getLocationStoreName().trim();
+            }
+        }
+        // 同批仅一个货位 → 展示该货位（与弹窗/库存明细一致，如 1柜）
+        if (storeIdSet.size() == 1 && !sawNullStore) {
+            if (StringUtils.isNotEmpty(singleStoreName)) {
+                row.setLocationStoreName(singleStoreName);
+            } else {
+                Long onlyId = storeIdSet.iterator().next();
+                Map<Long, String> nameById = locationQueryService.mapNamesByIds(Set.of(onlyId));
+                String resolved = nameById.get(onlyId);
+                if (StringUtils.isEmpty(resolved)) {
+                    row.setLocationStoreName(String.valueOf(onlyId));
+                } else {
+                    row.setLocationStoreName(resolved);
+                }
+            }
+            return;
+        }
+        // 同批全是空货位行：不展示占位文案
+        if (storeIdSet.isEmpty() && sawNullStore) {
+            row.setLocationStoreName("");
+            return;
+        }
+        // 同批跨货位或无匹配：留空，避免笺面与弹窗打架
+        row.setLocationStoreName("");
+    }
+
+    /**
+     * 未锚定货位时同库同批各货位剩余加总。
+     *
+     * @param remainingByKey 货位级索引
+     * @param medicationId   药品
+     * @param locationId     库房
+     * @param lotNumber      批号
+     * @return 合计；无匹配 null
+     */
+    private static BigDecimal sumRemainingAcrossStores(
+            Map<String, BigDecimal> remainingByKey,
+            Long medicationId,
+            Long locationId,
+            String lotNumber) {
+        if (remainingByKey == null || remainingByKey.isEmpty()) {
+            return null;
+        }
+        String lotPart = "";
+        if (lotNumber != null) {
+            lotPart = lotNumber.trim();
+        }
+        String prefix = medicationId + "|" + locationId + "|" + lotPart + "|";
+        BigDecimal sum = null;
+        for (Map.Entry<String, BigDecimal> entry : remainingByKey.entrySet()) {
+            if (entry == null || entry.getKey() == null || entry.getValue() == null) {
+                continue;
+            }
+            if (!entry.getKey().startsWith(prefix)) {
+                continue;
+            }
+            if (sum == null) {
+                sum = entry.getValue();
+            } else {
+                sum = sum.add(entry.getValue());
+            }
+        }
+        return sum;
+    }
+
+    /**
+     * 组装「药品+库房+批号+货位」匹配键；货位空用哨兵。
+     *
+     * @param medicationId    药品
+     * @param locationId      库房
+     * @param lotNumber       批号
+     * @param locationStoreId 货位可空
      * @return 匹配键
      */
-    private static String buildMedicationLocationLotKey(Long medicationId, Long locationId, String lotNumber) {
-        String lot = lotNumber == null ? "" : lotNumber.trim();
-        return medicationId + "|" + locationId + "|" + lot;
+    private static String buildMedicationLocationLotStoreKey(
+            Long medicationId,
+            Long locationId,
+            String lotNumber,
+            Long locationStoreId) {
+        String lot = "";
+        if (lotNumber != null) {
+            lot = lotNumber.trim();
+        }
+        String storePart = "_";
+        if (locationStoreId != null) {
+            storePart = String.valueOf(locationStoreId);
+        }
+        return medicationId + "|" + locationId + "|" + lot + "|" + storePart;
     }
 
     /**
@@ -626,7 +1015,7 @@ public class InpatientEncounterMedicationDispenseSlipPageLoader {
             feeNatureTextByContractId = Map.of();
         } else {
             feeNatureTextByContractId =
-                this.contractExpenseNatureAssembler.mapCategoryTextByContractIdIn(contractIds);
+                this.contractExpenseNatureAssembler.mapContractNameByContractIdIn(contractIds);
         }
         // Loop：逐行写回费用性质；优先级与门诊 EncounterMedicationDispenseSlipPrintEnricher 一致
         for (EncounterMedicationDispenseSlipRowDto row : rows) {

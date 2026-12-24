@@ -277,6 +277,8 @@ export function buildWesternProductSelectPatch(
   if (rc) patch.frequency = rc;
   // 选品时同步目录注射/输液标志，供追加/成组校验
   patch.injectFlag = row.injectFlag === true;
+  // 皮试纯医生手选：选品/换品不跟药典预勾，默认不选
+  patch.skinTest = false;
   const bands = row.unitBands;
   patch.unitBands = bands;
   const catalogRaw = row.catalogUnitPrice ?? row.price;
@@ -316,7 +318,7 @@ export function buildWesternProductSelectPatch(
     patch.dosePresetKind = 'default';
   } else if (ratioK !== undefined && Number.isFinite(ratioK) && ratioK > 0) {
     patch.doseBandConvertK = ratioK;
-    // 剂量单位是落库真源：两侧都有时优先保留剂量，再反算两位最小单位
+    // 剂量单位是落库真源：两侧都有时优先保留剂量，再反算 6 位最小单位
     if (Number.isFinite(curDq) && curDq > 0) {
       patch.singleDose = roundMedicationSplitQty(curDq / ratioK);
       patch.doseConvertRatio = roundMedicationQty(curDq);
@@ -350,8 +352,21 @@ export function buildWesternProductSelectPatch(
   if (partAttr) patch.partAttributeEnum = partAttr;
   const defaultKind =
     opts?.totalUnitDefaultKind ?? preferredTotalUnitBandKindFromOrderCalcRule(partAttr);
-  const totalUnit = defaultTotalAmountUnitCode(bands, defaultKind);
+  // 与耗材一致：计量带缺目标单位时回落目录默认单位，避免总量单位空串导致保存校验失败
+  const fallbackUnitCode = String(row.defaultUnitCode ?? '').trim();
+  const totalUnit =
+    defaultTotalAmountUnitCode(bands, defaultKind) ||
+    fallbackUnitCode ||
+    splitCode ||
+    salesCode ||
+    packageCode ||
+    '';
   patch.totalAmountUnit = totalUnit;
+  if (!splitCode && !salesCode && !packageCode && fallbackUnitCode) {
+    const fallbackName = String(row.defaultUnitName ?? '').trim() || fallbackUnitCode;
+    patch.totalUnitSalesCode = fallbackUnitCode;
+    patch.totalUnitSalesName = fallbackName;
+  }
   const linePrice = resolveAdviceLineUnitPrice({
     bands,
     catalogUnitPrice: patch.catalogUnitPrice,
@@ -399,19 +414,30 @@ export {
   resolveEncounterDiagnosisIdFromEncounterRows,
 };
 
+/** 开立行诊断回落选项：是否使用会话上次 / 唯一诊断。 */
+export type ResolveDefaultDrugRowDiagnosisOptions = {
+  /**
+   * 行上无绑定时是否回落「会话上次 → 唯一诊断」。
+   * false：仅保留行上已有 ids/展示名（院点新增开药诊断留空）。
+   */
+  useSessionDefault?: boolean;
+};
+
 /**
  * 医嘱行诊断绑定优先级：
  * 1) 行上已有 ids / 展示名可匹配
- * 2) 会话内上次选择且仍有效
- * 3) 就诊诊断恰好 1 条 → 默认该条
- * 4) 多诊断且无上次选择 → 空（不默认主诊）
+ * 2) 会话内上次选择且仍有效（可关）
+ * 3) 就诊诊断恰好 1 条 → 默认该条（可关）
+ * 4) 多诊断且无上次选择 / 已关闭会话默认 → 空（不默认主诊）
  */
 export function resolveDefaultDrugRowDiagnosisBinding(
   currentIds: string[] | undefined,
   currentName: string | undefined,
   encounterRows: EncounterDiagnosisRowDto[],
   lastSelectedIds?: string[] | undefined,
+  options?: ResolveDefaultDrugRowDiagnosisOptions,
 ): { diagnosis: string; encounterDiagnosisIds: string[] } {
+  const useSessionDefault = options?.useSessionDefault !== false;
   const existing = filterValidEncounterDiagnosisIds(currentIds, encounterRows);
   if (existing.length > 0) {
     return buildEncounterDiagnosisBindingPatch(existing, encounterRows);
@@ -423,6 +449,9 @@ export function resolveDefaultDrugRowDiagnosisBinding(
       return buildEncounterDiagnosisBindingPatch([fromName], encounterRows);
     }
     return { encounterDiagnosisIds: [], diagnosis: name };
+  }
+  if (!useSessionDefault) {
+    return { encounterDiagnosisIds: [], diagnosis: '' };
   }
   const lastValid = filterValidEncounterDiagnosisIds(lastSelectedIds, encounterRows);
   if (lastValid.length > 0) {
@@ -440,9 +469,15 @@ export function resolveDefaultDrugRowDiagnosisName(
   current: string | undefined,
   encounterRows: EncounterDiagnosisRowDto[],
   lastSelectedIds?: string[] | undefined,
+  options?: ResolveDefaultDrugRowDiagnosisOptions,
 ): string {
-  return resolveDefaultDrugRowDiagnosisBinding(undefined, current, encounterRows, lastSelectedIds)
-    .diagnosis;
+  return resolveDefaultDrugRowDiagnosisBinding(
+    undefined,
+    current,
+    encounterRows,
+    lastSelectedIds,
+    options,
+  ).diagnosis;
 }
 
 /** 组包药品草稿：按行诊断名匹配；无名称时仅唯一诊断可回落（不默认主诊）。 */

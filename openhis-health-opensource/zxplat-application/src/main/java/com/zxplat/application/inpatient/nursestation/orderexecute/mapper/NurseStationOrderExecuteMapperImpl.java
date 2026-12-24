@@ -13,6 +13,7 @@ import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseS
 import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseStationOrderExecuteListResult;
 import com.zxplat.application.inpatient.nursestation.orderexecute.dto.NurseStationOrderExecuteRowDto;
 import com.zxplat.application.inpatient.nursestation.orderexecute.dto.NurseStationOrderExecuteWriteSlotDto;
+import com.zxplat.application.inpatient.nursestation.orderexecute.response.CancelSkippedNurseStationOrderSlotsResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.ExecuteNurseStationOrdersResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.ListNurseStationOrderExecuteResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.SkipNurseStationOrderSlotsResponse;
@@ -23,16 +24,19 @@ import com.zxplat.domain.administration.chargeitemdefinition.entity.ChargeItemDe
 import com.zxplat.domain.share.constants.DoctorStationAdviceConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.framework.core.application.exception.BusinessException;
+import com.zxplat.domain.clinical.procedure.command.CancelProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.command.CompleteProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.command.CreateProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.command.SkipProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.command.StartProcedureExecutionCommand;
+import com.zxplat.domain.clinical.procedure.queries.model.ProcedureRecordQueryModel;
 import com.zxplat.domain.medication.medicationdispense.command.GenerateDispenseFromExecutionCommand;
 import com.zxplat.domain.administration.encounter.queries.InpatientEncounterPageQuery;
 import com.zxplat.application.shared.advice.InpatientOrderListSkeleton;
 import com.zxplat.domain.share.constants.ChargeItemDmConstants;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.ReadModelOrderTypeConstants;
+import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.workflow.devicedispense.command.GenerateDeviceDispenseFromTemporaryPathCommand;
@@ -78,6 +82,8 @@ public class NurseStationOrderExecuteMapperImpl implements NurseStationOrderExec
             .setExecutionDeadline(request.getExecutionDeadline())
             .setMedicineCategoryTab(request.getMedicineCategoryTab())
             .setAnesthesiaApplyOnly(request.getAnesthesiaApplyOnly())
+            .setSurgeryApplyOnly(request.getSurgeryApplyOnly())
+            .setSurgeryWorkstationList(request.getSurgeryWorkstationList())
             .setIncludePrintDetails(Boolean.FALSE);
     }
 
@@ -161,6 +167,87 @@ public class NurseStationOrderExecuteMapperImpl implements NurseStationOrderExec
         SkipNurseStationOrderSlotsResponse response = new SkipNurseStationOrderSlotsResponse();
         response.setProcessedCount(processedCount);
         return response;
+    }
+
+    /**
+     * 批量取消不执行成功响应（IF-IP-EXE-05）。
+     *
+     * @param cancelledSkippedProcedureIds 成功对冲的原 STOPPED 主键
+     * @return 响应 DTO
+     */
+    @Override
+    public CancelSkippedNurseStationOrderSlotsResponse toCancelSkippedResponse(
+        List<Long> cancelledSkippedProcedureIds) {
+        CancelSkippedNurseStationOrderSlotsResponse response = new CancelSkippedNurseStationOrderSlotsResponse();
+        // 空列表时仍回空集合，避免前端判 null
+        if (cancelledSkippedProcedureIds == null) {
+            response.setCancelledSkippedProcedureIds(Collections.emptyList());
+            response.setProcessedCount(0);
+        } else {
+            response.setCancelledSkippedProcedureIds(cancelledSkippedProcedureIds);
+            response.setProcessedCount(cancelledSkippedProcedureIds.size());
+        }
+        return response;
+    }
+
+    /**
+     * 净 STOPPED 行 → 创建 CANCEL 对冲 Procedure 命令（IF-IP-EXE-05）。
+     *
+     * @param skippedRow 净 STOPPED 行
+     * @param operatorId 操作人
+     * @param now        操作时刻
+     * @return 创建命令
+     */
+    @Override
+    public CreateProcedureRecordCommand toCreateCancelOffsetProcedureRecordCommand(
+        ProcedureRecordQueryModel skippedRow,
+        Long operatorId,
+        LocalDateTime now) {
+        if (skippedRow == null) {
+            return null;
+        }
+        CreateProcedureRecordCommand command = new CreateProcedureRecordCommand();
+        command.setRequestId(skippedRow.getRequestId());
+        command.setRequestTable(skippedRow.getRequestTable());
+        command.setEncounterId(skippedRow.getEncounterId());
+        command.setPatientId(skippedRow.getPatientId());
+        command.setCategoryEnum(skippedRow.getCategoryEnum());
+        LocalDateTime occurrenceTime = skippedRow.getOccurrenceTime();
+        // occurrence 缺失时回落操作时刻，保证 CANCEL 行可落库
+        if (occurrenceTime == null) {
+            occurrenceTime = now;
+        }
+        command.setOccurrenceTime(occurrenceTime);
+        command.setOperatorId(operatorId);
+        command.setSkipDuplicateRequestAnchorCheck(Boolean.TRUE);
+        // CANCEL 对冲须继承 STOPPED occurrence；被对冲行仍占槽，建单阶段跳过占用 Gate
+        command.setSkipOccurrenceSlotCheck(Boolean.TRUE);
+        // CANCEL 对冲须同侧：继承被对冲 STOPPED 的执行科室
+        command.setOrgId(skippedRow.getOrgId());
+        return command;
+    }
+
+    /**
+     * 构造取消命令（refund_id 指向被对冲终态行）。
+     *
+     * @param newProcedureId            新 CANCEL 行主键
+     * @param statusReasonText          取消原因
+     * @param offsetTerminalProcedureId 被对冲终态行主键
+     * @param operatorId                操作人
+     * @return 取消命令
+     */
+    @Override
+    public CancelProcedureRecordCommand toCancelProcedureRecordCommand(
+        Long newProcedureId,
+        String statusReasonText,
+        Long offsetTerminalProcedureId,
+        Long operatorId) {
+        CancelProcedureRecordCommand command = new CancelProcedureRecordCommand();
+        command.setProcedureId(newProcedureId);
+        command.setStatusReasonText(statusReasonText);
+        command.setRefundId(offsetTerminalProcedureId);
+        command.setOperatorId(operatorId);
+        return command;
     }
 
     /**
@@ -281,6 +368,7 @@ public class NurseStationOrderExecuteMapperImpl implements NurseStationOrderExec
         Long procedureId,
         LocalDateTime planTime,
         Long locationId,
+        Long locationStoreId,
         String lotNumber,
         BigDecimal quantity,
         String unitCode,
@@ -293,6 +381,8 @@ public class NurseStationOrderExecuteMapperImpl implements NurseStationOrderExec
         command.setPlannedDispenseTime(planTime);
         // 参数语义：频次计划槽位（汇总领药勾选时间点）；实际执行时分在 Procedure.recorded，不写本字段
         command.setLocationId(locationId);
+        // Cmd：执行 FIFO 货位与批号同期写入发放事实
+        command.setLocationStoreId(locationStoreId);
         command.setLotNumber(lotNumber);
         command.setQuantity(quantity);
         command.setUnitCode(unitCode);
@@ -303,9 +393,11 @@ public class NurseStationOrderExecuteMapperImpl implements NurseStationOrderExec
     }
 
     /**
-     * 药/诊嘱执行 → 新建待结算收费明细（generate_source=ORDER_EXECUTE）。
+     * 药/诊嘱执行 → 新建待结算收费明细（执行族 generate_source）。
      *
-     * <p>药/诊 {@code productId} 取自医嘱锚点；模板仅可覆盖 definitionId/机构等，不得覆盖 product（BR-IP-EXE-041）。</p>
+     * <p>普通医嘱 → {@code order-execute}；麻醉申请 → {@code anesthesia-execute}；
+     * 手术申请（类目 24）→ {@code surgery-execute}。药/诊 {@code productId} 取自医嘱锚点；
+     * 模板仅可覆盖 definitionId/机构等，不得覆盖 product（BR-IP-EXE-041）。</p>
      */
     @Override
     public CreateChargeItemCommand toCreatePlannedChargeItemFromOrderExecutionCommand(
@@ -421,19 +513,43 @@ public class NurseStationOrderExecuteMapperImpl implements NurseStationOrderExec
         item.setProcedureId(procedureId);
         item.setDispenseId(dispenseId);
         item.setDispenseTable(dispenseTable);
-        // 麻醉申请（AA）执行入账落「麻醉执行」，其余仍为医嘱执行
-        if (order != null
-            && ServiceApplyFormOrchestrationSupport.isAnesthesiaApplicationPrescriptionNo(
-                order.getPrescriptionNo())) {
-            item.setGenerateSourceEnum(GenerateSource.ANESTHESIA_EXECUTE.getCode());
-        } else {
-            item.setGenerateSourceEnum(GenerateSource.ORDER_EXECUTE.getCode());
-        }
+        // 手麻执行分码：麻醉申请→麻醉执行；手术申请→手术执行；其余仍医嘱执行
+        item.setGenerateSourceEnum(this.resolveOrderExecuteGenerateSource(order));
         if (item.getContextEnum() == null) {
             item.setContextEnum(this.resolveChargeContext(item.getServiceTable()));
         }
         command.setItems(List.of(item));
         return command;
+    }
+
+    /**
+     * 解析执行入账 Charge 的 generate_source（手麻与普通医嘱分码）。
+     *
+     * <p>麻醉申请（方号 AA）→ {@code anesthesia-execute}；手术申请（类目 24）→
+     * {@code surgery-execute}；其余 → {@code order-execute}。术前嘱托（类目 52）
+     * 不进手术分码，仍落普通医嘱执行。</p>
+     *
+     * @param order 执行医嘱骨架；可空
+     * @return 非空 generate_source code
+     */
+    private String resolveOrderExecuteGenerateSource(InpatientOrderListSkeleton order) {
+        // 无骨架：回落普通医嘱执行，避免空指针阻断落账
+        if (order == null) {
+            return GenerateSource.ORDER_EXECUTE.getCode();
+        }
+        // 麻醉申请（药/诊方号 AA）执行入账一律「麻醉执行」
+        if (ServiceApplyFormOrchestrationSupport.isAnesthesiaApplicationPrescriptionNo(
+            order.getPrescriptionNo())) {
+            return GenerateSource.ANESTHESIA_EXECUTE.getCode();
+        }
+        // 手术申请本体（类目 24）执行入账「手术执行」；术前嘱托不进本分支
+        if (ReadModelOrderTypeConstants.SERVICE_REQUEST.equals(order.getOrderType())) {
+            String category = StringUtils.trimToNull(order.getCategoryEnum());
+            if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(category)) {
+                return GenerateSource.SURGERY_EXECUTE.getCode();
+            }
+        }
+        return GenerateSource.ORDER_EXECUTE.getCode();
     }
 
     /**

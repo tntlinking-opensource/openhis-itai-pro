@@ -180,6 +180,7 @@ public class InventoryItemQueryService {
             model.setId(row.getId());
             // 调价子表按库房拆行依赖本字段；其它调用方可忽略
             model.setLocationId(row.getLocationId());
+            model.setLocationStoreId(row.getLocationStoreId());
             model.setLotNumber(row.getLotNumber());
             model.setExpirationDate(row.getExpirationDate());
             model.setQuantity(row.getQuantity());
@@ -599,9 +600,11 @@ public class InventoryItemQueryService {
             model.setItemTable(row.getItemTable());
             model.setItemId(row.getItemId());
             model.setLocationId(row.getLocationId());
+            model.setLocationStoreId(row.getLocationStoreId());
             model.setLotNumber(row.getLotNumber());
             model.setExpirationDate(row.getExpirationDate());
             model.setCreatedAt(row.getCreatedAt());
+            model.setUpdatedAt(row.getUpdatedAt());
             model.setQuantity(row.getQuantity());
             result.add(model);
         }
@@ -702,6 +705,7 @@ public class InventoryItemQueryService {
             model.setItemTable(row.getItemTable());
             model.setItemId(row.getItemId());
             model.setLocationId(row.getLocationId());
+            model.setLocationStoreId(row.getLocationStoreId());
             model.setLotNumber(row.getLotNumber());
             model.setExpirationDate(row.getExpirationDate());
             model.setCreatedAt(row.getCreatedAt());
@@ -796,6 +800,22 @@ public class InventoryItemQueryService {
      * @return 读模型列表
      */
     public List<InventoryItemModel> getBatchInventoryByWarehouse(Long warehouseId, String itemTable) {
+        return this.getBatchInventoryByWarehouse(warehouseId, itemTable, null);
+    }
+
+    /**
+     * 按库房（与可选货位）批量读现库明细行。
+     *
+     * @param warehouseId     库房主键
+     * @param itemTable       物品表；空则不限
+     * @param locationStoreId   货位主键；空则该维不过滤
+     * @return 现库读模型列表
+     */
+    public List<InventoryItemModel> getBatchInventoryByWarehouse(
+        Long warehouseId,
+        String itemTable,
+        Long locationStoreId
+    ) {
         Specification<InventoryItem> specification = (root, cq, cb) -> {
             List<jakarta.persistence.criteria.Predicate> predicates = new ArrayList<>();
             predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
@@ -804,6 +824,9 @@ public class InventoryItemQueryService {
             }
             if (StringUtils.isNotEmpty(itemTable)) {
                 predicates.add(cb.equal(root.get(FieldNameConstants.ITEM_TABLE), itemTable.trim()));
+            }
+            if (locationStoreId != null) {
+                predicates.add(cb.equal(root.get(FieldNameConstants.LOCATION_STORE_ID), locationStoreId));
             }
             return cb.and(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
         };
@@ -1034,6 +1057,7 @@ public class InventoryItemQueryService {
         model.setExpirationDate(entity.getExpirationDate());
         model.setProductionDate(entity.getProductionDate());
         model.setLocationId(entity.getLocationId());
+        model.setLocationStoreId(entity.getLocationStoreId());
         return model;
     }
 
@@ -1061,6 +1085,8 @@ public class InventoryItemQueryService {
         model.setQuantity(entity.getQuantity());
         model.setUnitCode(entity.getUnitCode());
         model.setWarehouseId(entity.getLocationId());
+        // 货位：明细/快照写路径需要原样带出 location_store_id
+        model.setLocationStoreId(entity.getLocationStoreId());
         model.setSupplierId(entity.getSupplierId());
         model.setExpirationDate(entity.getExpirationDate());
         model.setProductionDate(entity.getProductionDate());
@@ -1155,6 +1181,10 @@ public class InventoryItemQueryService {
             }
             if (query.getEffectiveWarehouseIds() != null && !query.getEffectiveWarehouseIds().isEmpty()) {
                 predicates.add(root.get(FieldNameConstants.LOCATION_ID).in(query.getEffectiveWarehouseIds()));
+            }
+            if (query.getLocationStoreIds() != null && !query.getLocationStoreIds().isEmpty()) {
+                // 货位多选：仅命中指定货位行（无货位行不在结果内）
+                predicates.add(root.get(FieldNameConstants.LOCATION_STORE_ID).in(query.getLocationStoreIds()));
             }
             if (query.getSupplierIds() != null && !query.getSupplierIds().isEmpty()) {
                 predicates.add(root.get(FieldNameConstants.SUPPLIER_ID).in(query.getSupplierIds()));
@@ -1511,11 +1541,12 @@ public class InventoryItemQueryService {
     }
 
     /**
-     * 按五元组匹配既有可扣减库存项主键：
-     * {@code location_id + item_table + item_id + lot_number + supplier_id}（批号为持久化字面值）；
+     * 按匹配键定位既有可扣减库存项主键：
+     * {@code location_id + item_table + item_id + lot_number + supplier_id}，
+     * 并按 {@code location_store_id} 区分货位行（非空精确匹配；空则只匹配无货位行）。
      * 仅返回正常供应、未删除且未锁定的首条。
      *
-     * <p>{@code supplierId} 为空时：数量已清零的历史行不参与择行；同批仍有多条有量行时按 FEFO 取首条，不再拒绝自动定位。
+     * <p>{@code supplierId} 为空时：数量已清零的历史行不参与择行；同批仍有多条有量行时按 FEFO 取首条。
      * 整笔扣减不得只依赖本方法，库房出库须走 {@code allocateAndDecrease} 拆分。</p>
      *
      * @param key 匹配键
@@ -1532,21 +1563,32 @@ public class InventoryItemQueryService {
             lot = key.getLotNumber();
         }
         return this.findFirstActiveUnlockedIdByInventoryMatch(
-            key.getSupplierId(), key.getLocationId(), key.getItemTable(), key.getItemId(), lot);
+            key.getSupplierId(),
+            key.getLocationId(),
+            key.getLocationStoreId(),
+            key.getItemTable(),
+            key.getItemId(),
+            lot);
     }
 
     /**
-     * 内部：五元组（供应商非空）或同批号 FEFO 首条有量行，定位可参与增减的库存主键（ACTIVE、未删除、未锁定）。
+     * 内部：供应商非空时按匹配键（含货位）定位；供应商空时同批按 FEFO 择首条有量行（ACTIVE、未删除、未锁定）。
      *
-     * @param supplierId 供应商；可空（空则同批多行按 FEFO 择首条有量行，数量为 0 的历史行不参与）
-     * @param locationId 库位
-     * @param itemTable  物品表
-     * @param itemId     物品主键
-     * @param lotNumber  批号字面值
+     * @param supplierId      供应商；可空（空则同批多行按 FEFO 择首条有量行，数量为 0 的历史行不参与）
+     * @param locationId      库房
+     * @param locationStoreId 货位；null 表示只匹配无货位行
+     * @param itemTable       物品表
+     * @param itemId          物品主键
+     * @param lotNumber       批号字面值
      * @return 命中主键
      */
-    private Optional<Long> findFirstActiveUnlockedIdByInventoryMatch(Long supplierId, Long locationId, String itemTable,
-        Long itemId, String lotNumber) {
+    private Optional<Long> findFirstActiveUnlockedIdByInventoryMatch(
+        Long supplierId,
+        Long locationId,
+        Long locationStoreId,
+        String itemTable,
+        Long itemId,
+        String lotNumber) {
         if (locationId == null || itemId == null || StringUtils.isEmpty(itemTable)) {
             return Optional.empty();
         }
@@ -1557,7 +1599,7 @@ public class InventoryItemQueryService {
             lot = lotNumber;
         }
         List<InventoryItem> rows;
-        // 供应商非空：五元组精确候选
+        // 供应商非空：先按库房+品+批+供应商取候选，再按货位收窄
         if (supplierId != null) {
             rows = inventoryItemRepository.findBySupplierIdAndLotNumberAndLocationIdAndItemTableAndItemIdOrderByIdAsc(
                 supplierId, lot, locationId, itemTable.trim(), itemId);
@@ -1571,6 +1613,10 @@ public class InventoryItemQueryService {
                 continue;
             }
             if (!PublicationStatus.ACTIVE.getCode().equals(row.getInventoryStatusEnum())) {
+                continue;
+            }
+            // 货位维度与匹配键对齐：有货位精确比，无货位只认 null 行
+            if (!this.sameLocationStoreId(row.getLocationStoreId(), locationStoreId)) {
                 continue;
             }
             activeRows.add(row);
@@ -1604,6 +1650,23 @@ public class InventoryItemQueryService {
             return Optional.empty();
         }
         return Optional.of(first.getId());
+    }
+
+    /**
+     * 比较两行货位主键是否同属一个匹配键维度（均 null 或数值相等）。
+     *
+     * @param left  行上货位
+     * @param right 匹配键货位
+     * @return 相同则为 true
+     */
+    private boolean sameLocationStoreId(Long left, Long right) {
+        if (left == null && right == null) {
+            return true;
+        }
+        if (left == null || right == null) {
+            return false;
+        }
+        return left.equals(right);
     }
 
     /**
@@ -1769,6 +1832,35 @@ public class InventoryItemQueryService {
         MedicationProductUnitConversionSource productDefinition,
         BigDecimal reserveInSplitUnit,
         String productDisplayName) {
+        this.assertSufficientForMedicationDispenseGivenReserve(
+            itemTableName,
+            medicationId,
+            pharmacyLocationId,
+            lotNumber,
+            requiredQuantityInBusinessUnit,
+            businessUnitCode,
+            productDefinition,
+            reserveInSplitUnit,
+            productDisplayName,
+            null);
+    }
+
+    /**
+     * 发药库存充足断言（物理 − 预占）；可选按货位收窄物理量汇总。
+     *
+     * @param locationStoreId                货位主键；非空则只累计该货位行
+     */
+    public void assertSufficientForMedicationDispenseGivenReserve(
+        String itemTableName,
+        Long medicationId,
+        Long pharmacyLocationId,
+        String lotNumber,
+        BigDecimal requiredQuantityInBusinessUnit,
+        String businessUnitCode,
+        MedicationProductUnitConversionSource productDefinition,
+        BigDecimal reserveInSplitUnit,
+        String productDisplayName,
+        Long locationStoreId) {
         if (medicationId == null || pharmacyLocationId == null) {
             throw new BusinessException(ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_ARGUMENT, "库存断言缺少药品或库房标识");
         }
@@ -1791,6 +1883,12 @@ public class InventoryItemQueryService {
         for (AvailableInventoryModel row : rows) {
             if (row.getQuantity() == null) {
                 continue;
+            }
+            // 指定货位时只累计该货位行
+            if (locationStoreId != null) {
+                if (!locationStoreId.equals(row.getLocationStoreId())) {
+                    continue;
+                }
             }
             // 有批号时只累计匹配批次，与预占同批口径对齐
             if (StringUtils.isNotEmpty(lotNumber)) {

@@ -6,6 +6,7 @@ import type { ApiOptionItem, ApiResponse } from '#/types/api-response';
 
 import { requestClient } from '#/api/request';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
+import { resolveOptionalWorkbenchLocationStoreId } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryWarehousePurchaseOrder';
 
@@ -13,6 +14,10 @@ export interface PurchaseOrderFormInitOptionDto {
   sort?: string;
   value?: string;
   label?: string;
+  /** 拼音检索码（供应商等 filterable 下拉） */
+  pyStr?: string;
+  /** 五笔检索码 */
+  wbStr?: string;
 }
 
 export interface LoadPurchaseOrderFormInitRequest {}
@@ -30,6 +35,10 @@ export interface LoadPurchaseOrderFormInitResponse {
 export interface PagePurchaseOrdersRequest {
   /** 目的药库；{@link WHS_PO_ALL_WAREHOUSES_PURPOSE_LOCATION_ID}（0）表示全部 */
   purposeLocationId: number | string;
+  /** 侧栏货位筛选；未选/无货位时不传，不影响历史单据 */
+  locationStoreId?: number | string;
+  /** @deprecated 与 locationStoreId 同义过渡字段 */
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   keyword?: string;
   applyTimeFrom?: string;
@@ -79,6 +88,8 @@ export interface PurchaseOrderDetailLineDto {
   specification?: string;
   manufacturer?: string;
   productCatalog?: unknown;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string | null;
 }
 
 export interface GetPurchaseOrderDetailResponse {
@@ -90,6 +101,7 @@ export interface GetPurchaseOrderDetailResponse {
   supplierId?: number | string;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum?: string;
@@ -107,10 +119,13 @@ export interface PurchaseOrderLineDto {
   totalPrice?: number;
   occurrenceTime: string;
   remake?: string;
+  purposeLocationStoreId?: number | string;
 }
 
 export interface CreatePurchaseOrderRequest {
   purposeLocationId: number | string;
+  /** @deprecated 货位已下沉明细行 */
+  purposeLocationStoreId?: number | string;
   /** 可选：已同意科室采购申请单号；空=手工直建 */
   originalBusNo?: string;
   categoryEnum?: string;
@@ -122,6 +137,8 @@ export interface CreatePurchaseOrderRequest {
 export interface UpdatePurchaseOrderRequest {
   busNo: string;
   purposeLocationId: number | string;
+  /** @deprecated 货位已下沉明细行 */
+  purposeLocationStoreId?: number | string;
   categoryEnum?: string;
   supplierId?: number | string;
   practitionerId: number | string;
@@ -314,13 +331,22 @@ function filterPurchaseOrderListRowsByDateRange(
 /** 工作站左侧列表：未选药库 → purposeLocationId=0（全部）；日期在前端按 occurrence/apply 筛。 */
 export async function pagePurchaseOrderWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  /** 侧栏货位；空则不筛，历史无货位单据仍可见 */
+  locationStoreId?: number | string;
+  /** @deprecated 与 locationStoreId 同义 */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
   pageNo?: number;
   pageSize?: number;
 }): Promise<{ records: PurchaseOrderListRowDto[]; total: number }> {
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pagePurchaseOrdersApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: resolvePurchaseOrderListPurposeLocationId(params?.purposeLocationId),
     keyword: params?.keyword?.trim() || undefined,
     pageNo: params?.pageNo ?? 1,
@@ -442,6 +468,7 @@ export interface GetLinkableDeptPurchaseRequestDetailRequest {
 export interface GetLinkableDeptPurchaseRequestDetailResponse {
   originalBusNo?: string;
   deptPurchaseRequestBusNo?: string;
+  /** 申请科室药房摘要；不得写入订货单头药库/货位 */
   purposeLocationId?: number | string;
   purposeLocationName?: string;
   categoryEnum?: string;
@@ -485,18 +512,25 @@ export function mapPurchaseOrderInitToCabinetRows(
   });
 }
 
-/** init OptionDto → ApiOptionItem（库管员/项目类型等） */
+/** init OptionDto → ApiOptionItem（库管员/项目类型/供应商等；保留拼音五笔） */
 export function mapPurchaseOrderInitToApiOptions(
   opts?: PurchaseOrderFormInitOptionDto[],
 ): ApiOptionItem[] {
-  return (opts ?? []).map((o) => ({
-    label: String(o.label ?? ''),
-    value: String(o.value ?? ''),
-    sort:
-      o.sort !== undefined && o.sort !== '' && Number.isFinite(Number(o.sort))
-        ? Number(o.sort)
-        : undefined,
-  }));
+  return (opts ?? []).map((o) => {
+    const item: ApiOptionItem = {
+      label: String(o.label ?? ''),
+      value: String(o.value ?? ''),
+      sort:
+        o.sort !== undefined && o.sort !== '' && Number.isFinite(Number(o.sort))
+          ? Number(o.sort)
+          : undefined,
+    };
+    const py = String(o.pyStr ?? '').trim();
+    const wb = String(o.wbStr ?? '').trim();
+    if (py) item.pyStr = py;
+    if (wb) item.wbStr = wb;
+    return item;
+  });
 }
 
 /** 排除「全部」占位后的真实药库选项 */

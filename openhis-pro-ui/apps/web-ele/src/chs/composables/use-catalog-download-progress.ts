@@ -11,6 +11,24 @@ import { reactive, ref } from 'vue';
 import { getCatalogDownloadJobProgressApi, startCatalogDownloadApi } from '#/chs/api';
 import { CATALOG_DOWNLOAD_PHASES } from '#/chs/constants/catalog-download';
 
+/** 从 axios / requestClient 抛出的异常中取出后端 message（避免弹窗只显示「目录下载失败」）。 */
+function resolveCatalogDownloadErrorMessage(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const err = error as {
+      message?: string;
+      response?: { data?: { message?: string; error?: string } };
+    };
+    const fromBody = err.response?.data?.message ?? err.response?.data?.error;
+    if (fromBody && String(fromBody).trim()) {
+      return String(fromBody).trim();
+    }
+    if (err.message && String(err.message).trim()) {
+      return String(err.message).trim();
+    }
+  }
+  return '目录下载失败';
+}
+
 export type CatalogDownloadRunStatus = 'idle' | 'running' | 'success' | 'error';
 
 export interface CatalogDownloadSummary {
@@ -335,7 +353,7 @@ export function useCatalogDownloadProgress() {
       stopCollectTickerSafe();
       markPhasesException(batchPhases, currentPhaseKey.value);
       status.value = 'error';
-      errorMessage.value = error instanceof Error ? error.message : '目录下载失败';
+      errorMessage.value = resolveCatalogDownloadErrorMessage(error);
       overallPercent.value = Math.max(overallPercent.value, 5);
       detailLine.value = errorMessage.value;
     } finally {

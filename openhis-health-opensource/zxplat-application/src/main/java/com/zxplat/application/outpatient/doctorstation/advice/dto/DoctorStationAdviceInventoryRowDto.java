@@ -82,15 +82,15 @@ public class DoctorStationAdviceInventoryRowDto {
     private String locationName;
 
     /**
-     * 该库存行批号对应的批号售价（元），来源 {@code adm_charge_item_definition.price_value}，
-     * 价型 {@code LOT_NUMBER_PRICE} 且 {@code lot_no} 与本行 {@link #lotNumber} 匹配。
+     * 该库存行展示单价（元）。策略 {@code 0}：批号 {@code LOT_NUMBER_PRICE}；
+     * 策略 {@code 1}：目录 {@code SALE}（各库存行同价，批号仅库存）。
      */
-    @Schema(description = "批号售价（LOT_NUMBER_PRICE，随批号变化）")
+    @Schema(description = "库存行展示单价（策略0=批号售价，策略1=目录SALE）")
     private BigDecimal price;
 
-    /** 批号售价定价行主键。 */
+    /** 展示单价对应定价行主键。 */
     @JsonSerialize(using = ToStringSerializer.class)
-    @Schema(description = "批号售价定价行主键")
+    @Schema(description = "展示单价定价行主键")
     private Long chargeItemDefinitionId;
 
     @Schema(description = "展示顺序")

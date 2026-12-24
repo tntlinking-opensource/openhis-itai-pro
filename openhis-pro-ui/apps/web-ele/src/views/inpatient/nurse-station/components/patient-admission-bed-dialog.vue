@@ -19,7 +19,6 @@ import {
   ElMessage,
   ElOption,
   ElSelect,
-  ElTag,
 } from 'element-plus';
 
 import {
@@ -31,13 +30,13 @@ import { httpExecuteBedOperation } from '#/api/inpatient/nurse-station/inpatient
 import AppDialog from '#/components/app-dialog.vue';
 import PatientAllergyHistoryPanel from '#/components/clinical/patient-allergy-history-panel.vue';
 import { useRequest } from '#/hooks/use-request';
-import { formatMoneyYuan } from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { isStaleCrossRoleError } from '#/utils/http/stale-cross-role-error';
 import { isEncounterClinicalOrderMutationBlocked } from '#/utils/inpatient/encounter-clinical-order-gate';
 import { normalizeAdmCondTermCode } from '#/utils/terminology/resolve-adm-cond-code-label';
 import { normalizeTerminologyOptions } from '#/utils/terminology/resolve-terminology-option-label';
 import { DEFAULT_ADM_COND_CODE_GENERAL } from '#/views/inpatient/charge/register/inpatient-register.constants';
+import { SHOW_ADMISSION_RESPIRATORY } from '#/views/inpatient/nurse-station/components/admission-vitals.config';
 
 import {
   admissionBedConfirmLabel,
@@ -55,10 +54,7 @@ import {
 } from '../services/map-patient-detail-participants';
 import { loadPrintPendingRows } from '../print-center/load-print-pending';
 import { printInpatientPrintCenter } from '../print-center/print-center-print';
-import {
-  formatNurseStationAccountBalance,
-  resolveInpatientAccountBalanceLabel,
-} from './nurse-station-module-patient.types';
+import PatientInfoCard from './patient-info-card.vue';
 
 defineOptions({
   name: 'InpatientNurseStationPatientAdmissionBedDialog',
@@ -99,6 +95,7 @@ const vitalForm = reactive({
   temperature: '',
   heartRate: '',
   pulse: '',
+  respiratory: '',
   bloodPressureHigh: '',
   bloodPressureLow: '',
 });
@@ -159,248 +156,10 @@ async function persistAllergyHistory() {
   await allergyHistoryPanelRef.value?.persist(true);
 }
 
-/** 患者姓名 */
+/** 患者姓名（打印/成功提示） */
 const patientName = computed(
   () => (detail.value?.patientName ?? props.patient?.name ?? '—').trim() || '—',
 );
-
-/** 头像占位字（姓名首字） */
-const patientAvatarText = computed(() => {
-  const name = patientName.value;
-  if (!name || name === '—') {
-    return '?';
-  }
-  return name.slice(0, 1);
-});
-
-/** 性别展示 */
-const genderDisplay = computed(
-  () => (detail.value?.genderEnumText ?? props.patient?.gender ?? '—').trim() || '—',
-);
-
-/** 年龄展示 */
-const ageDisplay = computed(() => {
-  const ageText = (detail.value?.ageText ?? '').trim();
-  if (ageText) {
-    return ageText.includes('岁') ? ageText : `${ageText}岁`;
-  }
-  const age = props.patient?.age;
-  return age != null && age > 0 ? `${age}岁` : '—';
-});
-
-/** 联系电话 */
-const phoneDisplay = computed(
-  () => (detail.value?.patientPhone ?? props.patient?.patientPhone ?? '').trim() || '—',
-);
-
-/** 住院号 */
-const inpatientNoDisplay = computed(
-  () => (detail.value?.encounterBusNo ?? props.patient?.encounterBusNo ?? '').trim() || '—',
-);
-
-/** 病人院内编码 */
-const patientBusNoDisplay = computed(
-  () => (detail.value?.patientBusNo ?? props.patient?.patientBusNo ?? '').trim() || '—',
-);
-
-/** 入院途径 */
-const inWayDisplay = computed(
-  () => (detail.value?.inWayCodeText ?? props.patient?.inWayCodeText ?? '').trim() || '—',
-);
-
-/** 身份证号 */
-const idCardNoDisplay = computed(
-  () => (detail.value?.idCardNo ?? props.patient?.idCardNo ?? '').trim() || '—',
-);
-
-/** 住址 */
-const addressDisplay = computed(
-  () => (detail.value?.address ?? props.patient?.address ?? '').trim() || '—',
-);
-
-/** 入院状态（病情展示） */
-const admissionStatusDisplay = computed(
-  () => (detail.value?.priorityEnumText ?? props.patient?.priorityEnumText ?? '').trim() || '—',
-);
-
-/** 入院科室（机构名） */
-const organizationNameDisplay = computed(
-  () => (detail.value?.organizationName ?? props.patient?.organizationName ?? '').trim() || '—',
-);
-
-/** 入院病区名称 */
-const wardNameDisplay = computed(() => {
-  const op = props.bedOperation;
-  if (op) {
-    return op.targetRegionName;
-  }
-  return (
-    (detail.value?.wardName ?? props.regionNameById[props.patient?.regionId ?? ''] ?? '').trim() ||
-    '—'
-  );
-});
-
-/** 主治医生 */
-const attendingDoctorDisplay = computed(
-  () =>
-    (detail.value?.attendingDoctorName ?? props.patient?.attendingDoctorName ?? '').trim() || '—',
-);
-
-/** 医保人员编号 */
-const insuranceNoDisplay = computed(
-  () => (detail.value?.insuranceNo ?? props.patient?.insuranceNo ?? '').trim() || '—',
-);
-
-/** 医保类型（费用性质） */
-const feeTypeLabel = computed(
-  () => (detail.value?.contractDisplay ?? props.patient?.feeType ?? '—').trim() || '—',
-);
-
-/** 居民医疗类型 */
-const medTypeDisplay = computed(
-  () => (detail.value?.medTypeDisplay ?? props.patient?.medTypeDisplay ?? '').trim() || '—',
-);
-
-/** 险种类别展示（与大屏同口径） */
-const insutypeDisplay = computed(() => {
-  const code = (detail.value?.insutype ?? props.patient?.insutype ?? '').trim();
-  if (!code) {
-    return '—';
-  }
-  if (code === '1') {
-    return '1-医疗保险';
-  }
-  return code;
-});
-
-/** 入院时间展示 */
-const admissionAtDisplay = computed(() => {
-  const raw = (
-    detail.value?.admissionTime ??
-    detail.value?.startTime ??
-    props.patient?.admissionTime ??
-    props.patient?.startTime ??
-    ''
-  ).trim();
-  if (!raw) {
-    return '—';
-  }
-  const parsed = dayjs(raw);
-  return parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm') : raw;
-});
-
-/** 住院天数：即进不计出（入院日计、出院日不计）；在院含当日 */
-const inpatientDaysDisplay = computed(() => {
-  const admissionRaw = (
-    detail.value?.admissionTime ??
-    detail.value?.startTime ??
-    props.patient?.admissionTime ??
-    props.patient?.startTime ??
-    ''
-  ).trim();
-  if (!admissionRaw) {
-    return '—';
-  }
-  const admission = dayjs(admissionRaw);
-  if (!admission.isValid()) {
-    return '—';
-  }
-  const endRaw = (detail.value?.endTime ?? props.patient?.endTime ?? '').trim();
-  let hasDischarge = false;
-  let end = dayjs();
-  if (endRaw && dayjs(endRaw).isValid()) {
-    hasDischarge = true;
-    end = dayjs(endRaw);
-  }
-  const diff = end.startOf('day').diff(admission.startOf('day'), 'day');
-  // 已出院：即进不计出
-  if (hasDischarge) {
-    return `${Math.max(1, diff)}天`;
-  }
-  // 在院：含当日
-  return `${Math.max(1, diff + 1)}天`;
-});
-
-/** 预缴额 */
-const paidAmountDisplay = computed(() => {
-  const paid = detail.value?.paidAmount ?? props.patient?.paidAmount;
-  if (paid == null || paid === '') {
-    return '—';
-  }
-  const num = Number(paid);
-  if (Number.isFinite(num)) {
-    return formatMoneyYuan(num);
-  }
-  return String(paid);
-});
-
-/** 账户余额标签（可用余额/账户余额） */
-const balanceFieldLabel = computed(() =>
-  resolveInpatientAccountBalanceLabel({
-    accountBalanceDisplayMode:
-      detail.value?.accountBalanceDisplayMode ?? props.patient?.accountBalanceDisplayMode,
-  }),
-);
-
-/** 账户余额金额 */
-const balanceAmountDisplay = computed(() =>
-  formatNurseStationAccountBalance({
-    accountBalance: detail.value?.accountBalance ?? props.patient?.accountBalance,
-    accountBalanceSummaryText:
-      detail.value?.accountBalanceSummaryText ?? props.patient?.accountBalanceSummaryText,
-    availableBalance: detail.value?.availableBalance ?? props.patient?.availableBalance,
-  }),
-);
-
-/** 住院诊断 */
-const diagnosisDisplay = computed(() => {
-  const list = detail.value?.diagnosisList ?? props.patient?.diagnosisList;
-  if (list?.length) {
-    return list.join('；');
-  }
-  return (detail.value?.diagnosisSummary ?? props.patient?.diagnosis ?? '—').trim() || '—';
-});
-
-/** 护理级别（读模型 nursingLevelName） */
-const nursingLevelLabel = computed(
-  () => (detail.value?.nursingLevelName ?? props.patient?.level ?? '').trim() || '',
-);
-
-/** 是否已分床 */
-const hasAssignedBed = computed(() => {
-  const bed = (detail.value?.bedName ?? props.patient?.bedNo ?? '').trim();
-  return Boolean(bed);
-});
-
-/** 床位标签文案 */
-const bedBadgeText = computed(() => {
-  const bed = (detail.value?.bedName ?? props.patient?.bedNo ?? '').trim();
-  if (!bed) {
-    return '未分床';
-  }
-  const ward = (
-    detail.value?.wardName ??
-    props.regionNameById[props.patient?.regionId ?? ''] ??
-    ''
-  ).trim();
-  return ward ? `${ward} · ${bed}` : bed;
-});
-
-/** 所在位置：病区 | 病房 | 床位 */
-const locationDisplay = computed(() => {
-  const op = props.bedOperation;
-  if (op) {
-    return `${op.targetRegionName} | ${op.targetHouseName} | ${op.targetBedName}`;
-  }
-  const ward =
-    (detail.value?.wardName ?? props.regionNameById[props.patient?.regionId ?? ''] ?? '').trim() ||
-    '—';
-  const house =
-    (detail.value?.houseName ?? props.wardNameById[props.patient?.wardId ?? ''] ?? '').trim() ||
-    '—';
-  const bed = (detail.value?.bedName ?? props.patient?.bedNo ?? '').trim() || '未分床';
-  return `${ward} | ${house} | ${bed}`;
-});
 
 /** 互换时展示对手信息 */
 const swapPartnerHint = computed(() => {
@@ -410,31 +169,6 @@ const swapPartnerHint = computed(() => {
   }
   return `将与「${op.swapPartnerName}」（床位 ${op.targetBedName}）互换`;
 });
-
-/** 患者信息区展示字段（字段口径对齐大屏患者卡） */
-const patientInfoFields = computed(() => [
-  { label: '住院号', value: inpatientNoDisplay.value },
-  { label: '入院途径', value: inWayDisplay.value },
-  { label: '病人ID', value: patientBusNoDisplay.value },
-  { label: '电话', value: phoneDisplay.value },
-  { label: '身份证号', value: idCardNoDisplay.value },
-  { label: '护理级别', value: nursingLevelLabel.value || '—' },
-  { label: '入院状态', value: admissionStatusDisplay.value },
-  { label: '入院科室', value: organizationNameDisplay.value },
-  { label: '入院病区', value: wardNameDisplay.value },
-  { label: '主治医生', value: attendingDoctorDisplay.value },
-  { label: '医保号', value: insuranceNoDisplay.value },
-  { label: '医保类型', value: feeTypeLabel.value },
-  { label: '居民医疗类型', value: medTypeDisplay.value },
-  { label: '险种类别', value: insutypeDisplay.value },
-  { label: '入院时间', value: admissionAtDisplay.value },
-  { label: '住院天数', value: inpatientDaysDisplay.value },
-  { label: balanceFieldLabel.value, value: balanceAmountDisplay.value },
-  { label: '预缴', value: paidAmountDisplay.value },
-  { label: '所在位置', value: locationDisplay.value, span: 3 },
-  { label: '地址', value: addressDisplay.value, span: 3 },
-  { label: '入院诊断', value: diagnosisDisplay.value, span: 3 },
-]);
 
 /** 入院科室（病区）只读 */
 const admissionDepartment = computed(() => {
@@ -490,6 +224,7 @@ function resetForms() {
   vitalForm.temperature = '';
   vitalForm.heartRate = '';
   vitalForm.pulse = '';
+  vitalForm.respiratory = '';
   vitalForm.bloodPressureHigh = '';
   vitalForm.bloodPressureLow = '';
   loadedAdmissionVitals.value = undefined;
@@ -512,6 +247,7 @@ function normalizeAdmissionVitalSigns(
     | 'temperature'
     | 'heartRate'
     | 'pulse'
+    | 'respiratory'
     | 'bloodPressureHigh'
     | 'bloodPressureLow'
   >
@@ -523,6 +259,7 @@ function normalizeAdmissionVitalSigns(
     temperature: (vitals?.temperature ?? '').trim(),
     heartRate: pulseOrHeartRate,
     pulse: pulseOrHeartRate,
+    respiratory: (vitals?.respiratory ?? '').trim(),
     bloodPressureHigh: (vitals?.bloodPressureHigh ?? '').trim(),
     bloodPressureLow: (vitals?.bloodPressureLow ?? '').trim(),
   };
@@ -543,6 +280,7 @@ function isAdmissionVitalsChangedFromLoaded(current?: AdmissionVitalSignSubmitDt
     next.weightKg !== prev.weightKg ||
     next.temperature !== prev.temperature ||
     next.pulse !== prev.pulse ||
+    next.respiratory !== prev.respiratory ||
     next.bloodPressureHigh !== prev.bloodPressureHigh ||
     next.bloodPressureLow !== prev.bloodPressureLow
   );
@@ -556,6 +294,7 @@ function buildAdmissionVitalSignsFromForm(): AdmissionVitalSignSubmitDto | undef
     temperature: vitalForm.temperature,
     heartRate: vitalForm.pulse,
     pulse: vitalForm.pulse,
+    respiratory: vitalForm.respiratory,
     bloodPressureHigh: vitalForm.bloodPressureHigh,
     bloodPressureLow: vitalForm.bloodPressureLow,
   });
@@ -568,6 +307,7 @@ function buildAdmissionVitalSignsFromForm(): AdmissionVitalSignSubmitDto | undef
     temperature: normalized.temperature || undefined,
     heartRate: normalized.heartRate || undefined,
     pulse: normalized.pulse || undefined,
+    respiratory: normalized.respiratory || undefined,
     bloodPressureHigh: normalized.bloodPressureHigh || undefined,
     bloodPressureLow: normalized.bloodPressureLow || undefined,
   };
@@ -600,6 +340,7 @@ function applyAdmissionVitalSignsToForm(vitals?: AdmissionVitalSignSubmitDto) {
   vitalForm.temperature = normalized.temperature;
   vitalForm.pulse = normalized.pulse;
   vitalForm.heartRate = normalized.heartRate;
+  vitalForm.respiratory = normalized.respiratory;
   vitalForm.bloodPressureHigh = normalized.bloodPressureHigh;
   vitalForm.bloodPressureLow = normalized.bloodPressureLow;
   // 快照用归一化结果，比较时与表单口径一致
@@ -610,6 +351,7 @@ function applyAdmissionVitalSignsToForm(vitals?: AdmissionVitalSignSubmitDto) {
         temperature: normalized.temperature || undefined,
         heartRate: normalized.heartRate || undefined,
         pulse: normalized.pulse || undefined,
+        respiratory: normalized.respiratory || undefined,
         bloodPressureHigh: normalized.bloodPressureHigh || undefined,
         bloodPressureLow: normalized.bloodPressureLow || undefined,
       }
@@ -780,7 +522,7 @@ async function loadParticipantOptions() {
 }
 
 /**
- * 院点默认医护带入患者体征卡/入科弹窗：有默认主键则覆盖回显（国基固定三角色），
+ * 院点默认医护带入患者体征卡/入科弹窗：有默认主键则覆盖回显（院点固定三角色），
  * 且须已在医生下拉中（后端会把默认医生并入 options）。
  *
  * @param defaults init 响应上的默认主任/主治/住院医生主键
@@ -820,12 +562,20 @@ async function loadDetailAndForm() {
   if (!id) {
     return;
   }
+  const sameEncounter = (detail.value?.encounterId ?? props.patient?.id ?? '') === id;
+  const keepVitals =
+    sameEncounter && hasAnyAdmissionVitalValue(buildAdmissionVitalSignsFromForm())
+      ? buildAdmissionVitalSignsFromForm()
+      : undefined;
   resetForms();
   detail.value = null;
   const res = await detailRequest.run({ encounterId: id });
   const row = res.detail;
   if (!row) {
     ElMessage.warning('未获取到患者详情');
+    if (keepVitals) {
+      applyAdmissionVitalSignsToForm(keepVitals);
+    }
     return;
   }
   detail.value = row;
@@ -842,9 +592,12 @@ async function loadDetailAndForm() {
   admissionForm.priorityEnum =
     normalizeAdmCondTermCode(row.priorityEnum) || DEFAULT_ADM_COND_CODE_GENERAL;
   applyAdmissionVitalSignsToForm(row.admissionVitalSigns);
+  if (keepVitals && !hasAnyAdmissionVitalValue(row.admissionVitalSigns)) {
+    applyAdmissionVitalSignsToForm(keepVitals);
+  }
   admissionForm.admissionTimeDisplay = resolveAdmissionTimeDisplay(row);
   const initRes = await loadParticipantOptions();
-  // 患者体征卡/入科：命中国基科室映射时强制带出默认主任/主治/住院医生
+  // 患者体征卡/入科：命中院点科室映射时强制带出默认主任/主治/住院医生
   applyDefaultDoctorIds(initRes ?? {});
 }
 
@@ -907,8 +660,11 @@ async function handleSaveVitals() {
       ElMessage.success('入院信息已保存');
     }
     emit('saved');
-    // 回读详情，保证医护与体征以服务端为准
+    // 回读详情，保证医护与体征以服务端为准；读空时保留刚保存的体征
     await loadDetailAndForm();
+    if (vitalPayload && !hasAnyAdmissionVitalValue(buildAdmissionVitalSignsFromForm())) {
+      applyAdmissionVitalSignsToForm(vitalPayload);
+    }
   } catch (error) {
     if (isStaleCrossRoleError(error)) {
       emit('saved');
@@ -990,48 +746,14 @@ watch(visible, (open) => {
     class="patient-admission-bed-dialog"
   >
     <div v-loading="dialogLoading" class="admission-dialog">
-      <section class="patient-info-card">
-        <div class="patient-info-card__accent" aria-hidden="true"></div>
-        <div class="patient-info-card__body">
-          <div class="patient-info-card__hero">
-            <div class="patient-info-card__avatar">{{ patientAvatarText }}</div>
-            <div class="patient-info-card__identity">
-              <div class="patient-info-card__name-row">
-                <span class="patient-info-card__name">{{ patientName }}</span>
-                <span class="patient-info-card__demographics">
-                  {{ genderDisplay }} · {{ ageDisplay }}
-                </span>
-              </div>
-              <div class="patient-info-card__tags">
-                <ElTag size="small" :type="hasAssignedBed ? 'primary' : 'warning'" effect="light">
-                  {{ bedBadgeText }}
-                </ElTag>
-                <ElTag size="small" type="info" effect="plain">{{ feeTypeLabel }}</ElTag>
-                <ElTag v-if="nursingLevelLabel" size="small" type="success" effect="plain">
-                  {{ nursingLevelLabel }}
-                </ElTag>
-              </div>
-            </div>
-          </div>
-          <div v-if="swapPartnerHint" class="patient-info-card__swap-hint">
-            {{ swapPartnerHint }}
-          </div>
-          <div class="patient-info-card__grid">
-            <div
-              v-for="item in patientInfoFields"
-              :key="item.label"
-              class="patient-info-card__field"
-              :class="{
-                'patient-info-card__field--span2': item.span === 2,
-                'patient-info-card__field--span3': item.span === 3,
-              }"
-            >
-              <span class="patient-info-card__label">{{ item.label }}</span>
-              <span class="patient-info-card__value" :title="item.value">{{ item.value }}</span>
-            </div>
-          </div>
-        </div>
-      </section>
+      <PatientInfoCard
+        :detail="detail"
+        :summary="patient"
+        :region-name-by-id="regionNameById"
+        :ward-name-by-id="wardNameById"
+        :bed-operation="bedOperation"
+        :swap-partner-hint="swapPartnerHint"
+      />
 
       <section class="admission-dialog__section">
         <div class="admission-dialog__section-title">入院体征</div>
@@ -1056,6 +778,11 @@ watch(visible, (open) => {
           <div class="admission-dialog__row">
             <ElFormItem label="脉搏">
               <ElInput v-model="vitalForm.pulse" placeholder="请输入">
+                <template #suffix>次/分</template>
+              </ElInput>
+            </ElFormItem>
+            <ElFormItem v-if="SHOW_ADMISSION_RESPIRATORY" label="呼吸">
+              <ElInput v-model="vitalForm.respiratory" placeholder="请输入">
                 <template #suffix>次/分</template>
               </ElInput>
             </ElFormItem>
@@ -1214,125 +941,6 @@ watch(visible, (open) => {
 </template>
 
 <style scoped>
-.patient-info-card {
-  background: #fff;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  display: flex;
-  margin-bottom: 10px;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 6%);
-}
-.patient-info-card__accent {
-  background: var(--el-color-primary);
-  flex-shrink: 0;
-  width: 3px;
-}
-.patient-info-card__body {
-  flex: 1;
-  min-width: 0;
-  padding: 8px 12px;
-}
-.patient-info-card__hero {
-  align-items: center;
-  display: flex;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-.patient-info-card__avatar {
-  align-items: center;
-  background: linear-gradient(145deg, var(--el-color-primary-light-3), var(--el-color-primary));
-  border-radius: 50%;
-  color: #fff;
-  display: flex;
-  flex-shrink: 0;
-  font-size: 14px;
-  font-weight: 600;
-  height: 32px;
-  justify-content: center;
-  width: 32px;
-}
-.patient-info-card__identity {
-  flex: 1;
-  min-width: 0;
-}
-.patient-info-card__name-row {
-  align-items: baseline;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 2px;
-}
-.patient-info-card__name {
-  color: var(--el-text-color-primary);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.2;
-}
-.patient-info-card__demographics {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-.patient-info-card__tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.patient-info-card__tags :deep(.el-tag) {
-  height: 20px;
-  line-height: 18px;
-  padding: 0 6px;
-}
-.patient-info-card__swap-hint {
-  background: var(--el-color-warning-light-9);
-  border-radius: 4px;
-  color: var(--el-color-warning-dark-2);
-  font-size: 12px;
-  line-height: 1.35;
-  margin-bottom: 6px;
-  padding: 4px 8px;
-}
-.patient-info-card__grid {
-  border-top: 1px dashed var(--el-border-color-lighter);
-  display: grid;
-  gap: 2px 12px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding-top: 6px;
-}
-.patient-info-card__field {
-  align-items: baseline;
-  display: flex;
-  gap: 4px;
-  min-width: 0;
-  line-height: 1.35;
-}
-.patient-info-card__field--span2 {
-  grid-column: span 2;
-}
-.patient-info-card__field--span3 {
-  grid-column: span 3;
-}
-.patient-info-card__label {
-  color: var(--el-text-color-secondary);
-  flex-shrink: 0;
-  font-size: 12px;
-}
-.patient-info-card__label::after {
-  content: '：';
-}
-.patient-info-card__value {
-  color: var(--el-text-color-primary);
-  flex: 1;
-  font-size: 12px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.patient-info-card__field--span2 .patient-info-card__value,
-.patient-info-card__field--span3 .patient-info-card__value {
-  white-space: normal;
-}
 .admission-dialog__section + .admission-dialog__section {
   margin-top: 8px;
 }

@@ -30,11 +30,11 @@ public class OutpatientConsumableUsageSummaryRowDto
     @Schema(description = "汇总维度码")
     private String summaryDimension;
 
-    /** 维度展示名（耗材房名/品规名/类型文案/科室名）。 */
+    /** 维度展示名（耗材房名/品规名/类型文案/科室名/患者姓名）。 */
     @Schema(description = "维度名称")
     private String dimensionName;
 
-    /** 患者主键；非患者维可空（遗留 PATIENT 维兼容）。 */
+    /** 患者主键；非患者维可空。 */
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "患者主键")
     private Long patientId;

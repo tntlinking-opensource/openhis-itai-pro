@@ -39,9 +39,9 @@ import com.zxplat.domain.custom.prescriptionreview.queries.model.PrescriptionRev
 import com.zxplat.domain.custom.prescriptionreview.service.PrescriptionReviewQueryService;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.OutpatientPharmacyPrescriptionQueryConstants;
+import com.zxplat.domain.share.constants.PrescriptionSplitConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
-import com.zxplat.domain.share.enums.DispenseStatus;
 import com.zxplat.domain.share.enums.PrescriptionReviewStatus;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.exception.BusinessException;
@@ -134,9 +134,9 @@ public class OutpatientPharmacyPrescriptionQueryAppService {
             List<OptionDto> chargeStatusOptions = this.prescriptionQuerySupport.buildChargeStatusOptions();
             // Pre：发药状态下拉（覆盖未发与已发）
             List<OptionDto> dispenseStatusOptions = this.prescriptionQuerySupport.buildDispenseStatusOptions();
-            // Pre：术语 355 处方类别
-            List<OptionDto> rxTypeOptions =
-                this.terminologyOptionLoader.loadOptions(TerminologyCodeSystemNameConstants.RX_TYPE_CODE);
+            // Pre：术语 355 处方类别（本院去掉急诊/儿科与饮片冗余码 9）
+            List<OptionDto> rxTypeOptions = this.filterProductRxTypeOptions(
+                this.terminologyOptionLoader.loadOptions(TerminologyCodeSystemNameConstants.RX_TYPE_CODE));
             // Pre：医保类别（门诊向 YbMedType）
             List<OptionDto> medTypeOptions = this.prescriptionQuerySupport.buildMedTypeOptions();
             // Pre：费用性质分类三档（自费/省医保/市医保）
@@ -185,13 +185,14 @@ public class OutpatientPharmacyPrescriptionQueryAppService {
         }
     }
     /**
-     * IF-OPQ-02：分页查询门诊已签发处方药品平铺明细。
+     * IF-OPQ-02：按处方号分页查询门诊已签发处方（展开本页各方药品明细供前端聚合成「一张方一行」）。
      *
-     * <p>主事实为 {@code med_medication_request} 已签发行；正方与退方均纳入；不做服务端按方小计。
-     * 可选 {@code prescriptionNo} 精确匹配供详情整方重载；行内含用药明细字段供前端抽屉展示。</p>
+     * <p>主事实为 {@code med_medication_request} 已签发行；正方与退方均纳入。
+     * {@code pageSize}/{@code totalCount} 按<strong>处方号去重（张数）</strong>；content 为本页各方全部明细行。
+     * 可选 {@code prescriptionNo} 精确匹配供详情整方重载。</p>
      *
      * @param request 筛选与分页参数（开方时间窗必填）
-     * @return 平铺分页明细（{@code totalCount} 对应 AS-SDD 字段 {@code total}）
+     * @return 本页各方明细 + 方级 totalCount + 页脚去重汇总
      * @throws BusinessException EX-OPQ-101 未登录；EX-OPQ-102 时间窗非法；EX-OPQ-103 查询失败
      */
     public PageOutpatientPharmacyPrescriptionQueryResponse pageOutpatientPharmacyPrescriptionQuery(
@@ -301,12 +302,12 @@ public class OutpatientPharmacyPrescriptionQueryAppService {
                     this.medicationRequestQueryService.listSignedPrescriptionNosByMedicationIdsInOpenedWindow(
                         categoryMedicationIds, query.getStartDate(), query.getEndDate()));
             }
-            // Pre：点评状态 / 是否合理 → 开立窗内 INCLUDE 方号（禁止租户全量点评/COMPLETED 扫描）
+            // Pre：点评状态 / 是否合理 → 开立窗内 INCLUDE 方号（禁止租户全量点评扫描）
             this.applyReviewFilterToPageQuery(request, query, windowMedReqIds);
-            // Pre：主事实分页（已签发、正方+退方、BR-OPQ-001～019）
+            // Pre：按方分页并展开本页各方明细（已签发、正方+退方；total=方数）
             Page<MedicationRequestListQueryModel> page =
-                this.medicationRequestQueryService.pageOutpatientSignedPrescriptionDrugLines(query);
-            // Pre：同规约轻量 COUNT DISTINCT（页脚总处方量 / 就诊人数；禁止二次拉明细）
+                this.medicationRequestQueryService.pageOutpatientSignedPrescriptionsAsDrugLines(query);
+            // Pre：同规约轻量 COUNT DISTINCT（页脚总处方量 / 就诊人数；与分页 total 同口径）
             OutpatientSignedPrescriptionSummaryCountQueryModel summary =
                 this.medicationRequestQueryService.countOutpatientSignedPrescriptionSummary(query);
             // Pre+Asm：页内批量装关联后装配平铺行
@@ -330,8 +331,8 @@ public class OutpatientPharmacyPrescriptionQueryAppService {
     /**
      * 将点评状态 / 是否合理筛预写到领域分页 Query（开立窗内 INCLUDE，B.6.4）。
      *
-     * <p>待点评=窗口已发药 COMPLETED 方号减去有效点评；已点评=窗口方号与有效点评交集（可再按合理）。
-     * 禁止租户全量 listActive / COMPLETED 扫描。</p>
+     * <p>待点评=开立窗内已签发方号减去有效点评（与发药态无关）；已点评=窗口方号与有效点评交集（可再按合理）。
+     * 禁止租户全量 listActive 扫描。</p>
      *
      * @param request         分页请求
      * @param query           领域分页入参（就地写入）
@@ -381,7 +382,7 @@ public class OutpatientPharmacyPrescriptionQueryAppService {
     }
 
     /**
-     * 解析开立窗内「已发药待点评」处方号：窗口 med_req ∩ COMPLETED − 有效点评。
+     * 解析开立窗内「待点评」处方号：窗口已签发方号 − 有效点评（与发药/收费态无关）。
      *
      * @param windowMedReqIds 开立窗已签发药品申请 id
      * @return 待点评处方号；无命中为空列表
@@ -390,23 +391,20 @@ public class OutpatientPharmacyPrescriptionQueryAppService {
         if (windowMedReqIds == null || windowMedReqIds.isEmpty()) {
             return List.of();
         }
-        List<Long> completedIds =
-            this.medicationDispenseQueryService.listDistinctMedicationRequestIdsByStatusEnumAndMedReqIdIn(
-                DispenseStatus.COMPLETED.getCode(),
-                windowMedReqIds);
-        if (completedIds.isEmpty()) {
-            return List.of();
-        }
-        List<String> completedNos =
-            this.medicationRequestQueryService.listDistinctPrescriptionNosByMedicationRequestIds(completedIds);
-        if (completedNos.isEmpty()) {
+        List<String> windowNos =
+            this.medicationRequestQueryService.listDistinctPrescriptionNosByMedicationRequestIds(windowMedReqIds);
+        if (windowNos.isEmpty()) {
             return List.of();
         }
         Map<String, PrescriptionReviewQueryModel> activeMap =
-            this.prescriptionReviewQueryService.mapActiveByPrescriptionNos(completedNos);
+            this.prescriptionReviewQueryService.mapActiveByPrescriptionNos(windowNos);
+        // 读侧约定非 null；防御空引用后按「全窗待点评」处理
+        if (activeMap == null || activeMap.isEmpty()) {
+            return windowNos;
+        }
         List<String> pendingNos = new ArrayList<>();
-        // 已发药方号中去掉已有有效点评 → 待点评
-        for (String no : completedNos) {
+        // 开立窗已签发方号中去掉已有有效点评 → 待点评（待收费/待配药/已发药均可）
+        for (String no : windowNos) {
             if (!activeMap.containsKey(no)) {
                 pendingNos.add(no);
             }
@@ -568,6 +566,31 @@ public class OutpatientPharmacyPrescriptionQueryAppService {
             this.prescriptionQueryReadAssembler.indexEncounterContextById(encounterContexts),
             this.prescriptionQueryReadAssembler.indexPractitionerNames(practitioners),
             organizationNameById);
+    }
+
+    /**
+     * 过滤产品可用的处方类别下拉：去掉急诊/儿科及历史饮片冗余码 {@code 9}。
+     *
+     * @param rawOptions 术语 355 全量选项；可空视为空列表
+     * @return 过滤后的新列表（不修改入参）
+     */
+    private List<OptionDto> filterProductRxTypeOptions(List<OptionDto> rawOptions) {
+        List<OptionDto> filtered = new ArrayList<>();
+        if (rawOptions == null || rawOptions.isEmpty()) {
+            return filtered;
+        }
+        for (OptionDto option : rawOptions) {
+            // 空选项跳过
+            if (option == null) {
+                continue;
+            }
+            // 本院无急诊/儿科处方类别；饮片冗余码 9 不下发
+            if (!PrescriptionSplitConstants.isProductSelectableRxTypeCode(option.getValue())) {
+                continue;
+            }
+            filtered.add(option);
+        }
+        return filtered;
     }
 
     /**

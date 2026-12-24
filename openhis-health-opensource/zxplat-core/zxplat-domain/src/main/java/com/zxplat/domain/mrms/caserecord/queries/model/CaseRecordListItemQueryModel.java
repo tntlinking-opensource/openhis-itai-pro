@@ -24,6 +24,13 @@ public class CaseRecordListItemQueryModel {
     /** 住院就诊主键 {@code mrms_case_record.encounter_id}（列表 enrich 业务出院时间用）。 */
     private Long encounterId;
 
+    /**
+     * 患者主键 {@code mrms_case_record.patient_id}。
+     *
+     * <p>主档分页路径须带回，供病案首页「更多」打开病历/医嘱/费用清单等临床入口。</p>
+     */
+    private Long patientId;
+
     /** 院内病案号 {@code medcasno}，租户内唯一。 */
     private String medcasno;
 
@@ -54,7 +61,11 @@ public class CaseRecordListItemQueryModel {
     /** 主任/副主任医师姓名冗余 {@code chfdr_name}。 */
     private String chfdrName;
 
-    /** 主诊断名称摘要冗余 {@code main_diag_name}。 */
+    /**
+     * 出院主诊断名称摘要冗余 {@code main_diag_name}（来自首页 {@code discharge_main}）。
+     *
+     * <p>列表「出院诊断」优先首页诊断子表投影，本字段作回落；禁止入院诊断。</p>
+     */
     private String mainDiagName;
 
     /** 病案工作流状态 code {@code status_code}。 */
@@ -72,4 +83,5 @@ public class CaseRecordListItemQueryModel {
 
     /** 结算清单上传状态 {@code settle_upload_status_code}（0/1/2）。 */
     private String settleUploadStatusCode;
+
 }

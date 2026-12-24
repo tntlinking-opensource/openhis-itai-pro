@@ -35,7 +35,6 @@ import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.PublicationStatus;
 import com.zxplat.domain.share.enums.SupplierType;
 import com.zxplat.domain.share.utils.OptionDtoLegacyRowUtil;
-import com.zxplat.domain.share.utils.SearchCodeUtil;
 import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.dto.PagedResult;
@@ -389,26 +388,10 @@ public class LabDeviceAppService {
      * @return 生产厂家下拉行；无数据时为空列表
      */
     private List<Map<String, Object>> loadManufacturerLegacyRows() {
-        List<SupplierListItemQueryModel> manufacturers =
-            supplierQueryService.listSuppliersByTypeAndActive(SupplierType.MANUFACTURER.getCode());
-        List<OptionDto> options = new ArrayList<>();
-        if (manufacturers == null || manufacturers.isEmpty()) {
-            return OptionDtoLegacyRowUtil.toSearchableLabelValueRows(options);
-        }
-        for (SupplierListItemQueryModel item : manufacturers) {
-            if (item == null || item.getId() == null) {
-                continue;
-            }
-            OptionDto option = new OptionDto();
-            option.setValue(String.valueOf(item.getId()));
-            option.setLabel(item.getName());
-            option.setBusNo(item.getBusNo());
-            if (StringUtils.isNotEmpty(item.getName())) {
-                option.setPyStr(SearchCodeUtil.toPyStr(item.getName()));
-                option.setWbStr(SearchCodeUtil.toWbStr(item.getName()));
-            }
-            options.add(option);
-        }
+        // 透出拼音/五笔（含 MFG 占位重算），供检验设备厂家下拉按拼音检索
+        List<OptionDto> options =
+            com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.toNameOptions(
+                supplierQueryService.listSuppliersByTypeAndActive(SupplierType.MANUFACTURER.getCode()));
         return OptionDtoLegacyRowUtil.toSearchableLabelValueRows(options);
     }
 }

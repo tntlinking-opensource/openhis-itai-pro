@@ -61,6 +61,14 @@ public interface InpatientDoctorStationDiagnosisMapper {
     void validateIptDiseaseTypeCodesInBatch(SaveEncounterDiagnosisRequest request);
 
     /**
+     * Gate：校验批次内必须有一条入院主诊断（诊断类型为入院诊断/入院初步诊断，且带主诊标记，BR-IP-DOD-013）。
+     *
+     * @param request 保存诊断批次请求
+     * @throws com.zxplat.framework.core.application.exception.BusinessException 批次内没有入院类型的主诊行时抛出
+     */
+    void validateAdmissionPrimaryDiagnosisInBatch(SaveEncounterDiagnosisRequest request);
+
+    /**
      * 将读模型中的诊断快照 JSON 反序列化为列表。
      *
      * @param diagnosisJson 快照 JSON，允许 null 或空白

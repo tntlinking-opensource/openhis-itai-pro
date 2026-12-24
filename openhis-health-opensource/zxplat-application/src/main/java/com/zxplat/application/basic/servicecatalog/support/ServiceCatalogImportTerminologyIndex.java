@@ -6,6 +6,7 @@ package com.zxplat.application.basic.servicecatalog.support;
 
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
+import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
@@ -53,6 +54,9 @@ public class ServiceCatalogImportTerminologyIndex {
     /** 术语下拉加载器。 */
     private final TerminologyOptionLoader terminologyOptionLoader;
 
+    /** 术语概念读侧（字典缓存失效，避免库改后模板仍吐旧码）。 */
+    private final CodeSystemQueryService codeSystemQueryService;
+
     /** label → code（同 label 多码时保留稳定顺序第一条）。 */
     private final Map<String, Map<String, String>> labelToCodeByDict = new HashMap<>();
 
@@ -64,13 +68,17 @@ public class ServiceCatalogImportTerminologyIndex {
 
     /**
      * 从术语源构建索引（模板生成与导入校验前各调用一次即可）。
+     *
+     * <p>先失效领域字典缓存与选项短窗缓存，再现取库，保证下载模板 / 导入解析与编码管理最新口径一致
+     * （目录分类大类收口、业务类型细类增删后不必等「刷新缓存」或进程重启）。</p>
      */
     public void load() {
         // Gate：清空旧索引
         labelToCodeByDict.clear();
         codeToCodeByDict.clear();
         labelsByDict.clear();
-        // Pre：按码表来源灌入各字典
+        // Pre：失效缓存后再现取，避免概念缓存把已停用码继续喂给模板下拉
+        this.evictTerminologyCachesForImport();
         this.registerDict(
             DICT_CATEGORY,
             terminologyOptionLoader.loadOptions(TerminologyCodeSystemNameConstants.ACTIVITY_CATEGORY_CODE),
@@ -100,6 +108,26 @@ public class ServiceCatalogImportTerminologyIndex {
             terminologyOptionLoader.loadOptions(TerminologyCodeSystemNameConstants.MED_CHRGITM_TYPE),
             false);
         this.registerYesNoDict();
+    }
+
+    /**
+     * 失效导入相关术语的领域字典缓存与选项短窗缓存。
+     */
+    private void evictTerminologyCachesForImport() {
+        String[] names = {
+            TerminologyCodeSystemNameConstants.ACTIVITY_CATEGORY_CODE,
+            TerminologyCodeSystemNameConstants.ACTIVITY_TYPE_CODE,
+            TerminologyCodeSystemNameConstants.UNIT_CODE,
+            TerminologyCodeSystemNameConstants.FIN_TYPE_CODE,
+            TerminologyCodeSystemNameConstants.CHRGITM_LV,
+            TerminologyCodeSystemNameConstants.MR_SETTLEMENT_TYPE_CODE,
+            TerminologyCodeSystemNameConstants.MED_CHRGITM_TYPE,
+            TerminologyCodeSystemNameConstants.YES_NO_FLAG
+        };
+        for (String name : names) {
+            codeSystemQueryService.evictDictByCodeSystemName(name);
+            terminologyOptionLoader.evict(name);
+        }
     }
 
     /**

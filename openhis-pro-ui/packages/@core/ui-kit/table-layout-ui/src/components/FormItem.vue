@@ -43,7 +43,7 @@ const daterangeStyle = computed(() => {
     ) {
       return props.item.style;
     }
-    return { width: props.item.width || 'calc(316px + 7em)' };
+    return { width: props.item.width || '260px' };
   }
   return {};
 });
@@ -85,7 +85,7 @@ const handleClear = () => {
       :model-value="modelValue"
       :placeholder="item.placeholder || `请输入${item.label}`"
       :clearable="item.clearable !== false"
-      :style="item.style || { width: item.width || '200px' }"
+      :style="item.style || { width: item.width || '100%' }"
       v-bind="item.extraprops || {}"
       @update:model-value="handleUpdate"
       @keyup.enter="handleEnter"
@@ -96,7 +96,7 @@ const handleClear = () => {
       :model-value="modelValue"
       :placeholder="item.placeholder || `请选择${item.label}`"
       :clearable="item.clearable !== false"
-      :style="item.style || { width: item.width || '200px' }"
+      :style="item.style || { width: item.width || '100%' }"
       :disabled="item.disabled"
       v-bind="item.extraprops || {}"
       :multiple="item.multiple !== false"
@@ -131,7 +131,7 @@ const handleClear = () => {
       :placeholder="item.placeholder || `请选择${item.label}`"
       :clearable="item.clearable !== false"
       :value-format="item.valueFormat || 'YYYY-MM-DD HH:mm:ss'"
-      :style="item.style || { width: item.width || '200px' }"
+      :style="item.style || { width: item.width || '100%' }"
       :disabled="item.disabled"
       v-bind="item.extraprops || {}"
       @change="handleChange"
@@ -151,7 +151,7 @@ const handleClear = () => {
       @update:model-value="handleUpdate"
     />
     <!-- 纯文本展示 -->
-    <span v-else-if="item.type === 'text'" :style="item.style || { width: item.width || '200px' }">
+    <span v-else-if="item.type === 'text'" :style="item.style || { width: item.width || '100%' }">
       {{ item.formatter ? item.formatter(modelValue) : (modelValue ?? '') }}
     </span>
     <slot
@@ -165,30 +165,32 @@ const handleClear = () => {
 </template>
 
 <style scoped lang="scss">
-:deep(.el-form-item) {
+/* 根节点即 .el-form-item，勿用 :deep(.el-form-item)（那只匹配子孙） */
+.el-form-item {
   display: inline-flex;
-  align-items: flex-start;
-  margin-right: 1rem;
-  margin-bottom: 1rem;
-  vertical-align: top;
+  align-items: center;
+  vertical-align: middle;
 
-  .el-form-item__label {
-    display: flex;
+  :deep(.el-form-item__label) {
+    display: inline-flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: flex-end;
-    width: 7em !important;
-    min-width: 7em;
-    padding-top: 0;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
     padding-right: 0.5rem;
-    line-height: 1.5;
+    line-height: var(--form-control-height, 32px);
+    height: var(--form-control-height, 32px);
     text-align: right;
-    word-break: break-all;
-    white-space: normal;
+    white-space: nowrap;
   }
 
-  .el-form-item__content {
+  :deep(.el-form-item__content) {
     display: flex;
+    flex: 1;
     align-items: center;
+    min-width: 0;
+    line-height: var(--form-control-height, 32px);
   }
 }
 </style>

@@ -4,6 +4,8 @@
  */
 package com.zxplat.application.inventory.pharmacy.returntowarehouse.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
@@ -76,6 +78,24 @@ public class ReturnToWarehouseDetailLineDto {
     /** 生产厂家名称（读模型富化）。 */
     @Schema(description = "厂家 manufacturer")
     private String manufacturer;
+    /** 源货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 源货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    private String sourceLocationStoreName;
+
+    /** 目的货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
+    /** 目的货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    private String purposeLocationStoreName;
+
     /** 产品目录（含 unitBands，详情单位回显与计量带切换用）。 */
     @Schema(description = "产品目录 productCatalog")
     private ProductDefinitionCatalogEditorHintsDto productCatalog;

@@ -20,7 +20,13 @@ public enum SettleDiscountSource implements EnumInterface {
     CONFIG(0L, "CONFIG", "配置固定率", "", 2L),
 
     /** 命中「款员定率」配置，本笔采用款员所选率。 */
-    CASHIER(0L, "CASHIER", "款员定率", "", 3L);
+    CASHIER(0L, "CASHIER", "款员定率", "", 3L),
+
+    /**
+     * 命中金额/抹零套餐：行折后价保持原价，整单优惠在支付头与 DISCOUNT 旁证；
+     * {@code settle_discount_rate} 必须为空。
+     */
+    AMOUNT(0L, "AMOUNT", "整单金额优惠", "", 4L);
 
     private final Long codeSystemId;
     private final String code;

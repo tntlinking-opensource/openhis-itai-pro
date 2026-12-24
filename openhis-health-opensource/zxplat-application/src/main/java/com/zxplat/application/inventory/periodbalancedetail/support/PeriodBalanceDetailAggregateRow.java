@@ -10,7 +10,7 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * 库房期初期末明细品种级期间业务累加器（内部模型）。
+ * 库房期初期末明细品种+货位级期间业务累加器（内部模型）。
  */
 @Getter
 @Setter
@@ -18,6 +18,9 @@ public class PeriodBalanceDetailAggregateRow {
 
     /** 品种主键。 */
     private Long itemId;
+
+    /** 货位主键；与累加器键一致，未启用货位时为 null。 */
+    private Long locationStoreId;
 
     /** 进货数量。 */
     private BigDecimal purchaseQuantity = BigDecimal.ZERO;

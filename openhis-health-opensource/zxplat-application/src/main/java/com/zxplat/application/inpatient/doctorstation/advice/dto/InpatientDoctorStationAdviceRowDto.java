@@ -66,6 +66,14 @@ public class InpatientDoctorStationAdviceRowDto {
     @Schema(description = "产品定义表名：med_medication_definition / wkf_activity_definition")
     private String productTableName;
 
+    /**
+     * 产品业务编码（药品/诊疗目录 {@code bus_no}）。
+     *
+     * <p>诊疗内置项（皮试/代煎/采血费）前端按本字段识别，勿再依赖展示名。</p>
+     */
+    @Schema(description = "产品业务编码 bus_no")
+    private String productBusNo;
+
     @Schema(description = "医嘱展示名")
     /** 规格或大小展示。 */
     private String adviceDisplayName;
@@ -252,6 +260,12 @@ public class InpatientDoctorStationAdviceRowDto {
     @Schema(description = "皮试标志展示文案")
     private String skinTestFlagText;
 
+    /**
+     * 基药标识（药典 {@code basic_flag}；列表/编辑卡只读提示）。
+     */
+    @Schema(description = "是否基药（目录维护；开立只读提示）")
+    private Boolean basicFlag;
+
     /** 是否注射或输液相关。 */
     @Schema(description = "是否注射或输液相关")
     private Boolean injectionFlag;
@@ -341,11 +355,38 @@ public class InpatientDoctorStationAdviceRowDto {
     private String remark;
 
     /**
+     * 医嘱优先级 code（检验/检查加急为 {@code EM}；与门诊 {@code DoctorStationAdviceRowDto#priorityEnum} 同口径）。
+     * <p>来源 {@code wkf_service_request.priority_enum}；护士站急采筛选与采血贴「急」依赖本字段（BR-IP-ORD-040）。</p>
+     */
+    @Schema(description = "医嘱优先级 code（加急=EM）")
+    private String priorityEnum;
+
+    /**
      * 嘱托医嘱正文（{@code wkf_service_request.entrust_content}）。
      * 嘱托行必填回显；前端医嘱内容列优先本字段（AS-IP-DOR-003 · BR-IP-ORD-028④）。
      */
     @Schema(description = "嘱托正文（嘱托行内容列优先）")
     private String entrustContent;
+
+    /**
+     * 嘱托细分类型（{@code wkf_service_request.entrust_type_enum}；
+     * {@code SURGERY}/{@code SELF_BROUGHT_MED}；空=普通嘱托）。
+     */
+    @Schema(description = "嘱托细分类型")
+    private String entrustTypeEnum;
+
+    /**
+     * 麻醉方法字典码（手术嘱托回显）。
+     */
+    @Schema(description = "麻醉方法字典码（手术嘱托）")
+    private String anesthesiaMethodCode;
+
+    /**
+     * 麻醉医师主键（手术嘱托回显）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "麻醉医师主键（手术嘱托）")
+    private Long anesthetistId;
 
     /** 诊疗套餐子项列表。 */
     @Schema(description = "诊疗套餐子项列表")
@@ -538,8 +579,10 @@ public class InpatientDoctorStationAdviceRowDto {
     @Schema(description = "是否命中单位领用剩余规则（一盒一点/拆零下限）")
     private Boolean oralPackageBatchInventoryApplied;
 
-    /** 已吃拆零量。 */
-    @Schema(description = "已吃拆零量")
+    /**
+     * 已吃拆零量（当前领用单位口径；与护士站 BR-IP-EXE-038 同源）。
+     */
+    @Schema(description = "已吃拆零量（当前领用单位）")
     private BigDecimal oralPackageConsumedSplitQuantity;
 
     /** 剩余拆零量。 */

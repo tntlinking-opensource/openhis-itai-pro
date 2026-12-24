@@ -8,6 +8,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 /**
  * 药品目录分页查询模型。
@@ -31,6 +32,20 @@ public class MedicationDefinitionPageQueryModel {
     private Boolean ybMatchFlag;
     /** 医保号。 */
     private String ybNo;
+    /** 民族药类型 code（ZI01/ZI02/ZI03；可空）。 */
+    private String ethnicMedicineTypeCode;
+    /** 创建人（{@code zxplat_users.id}）。 */
+    private Long createdBy;
+    /** 创建时间。 */
+    private LocalDateTime createdAt;
+    /** 更新人（{@code zxplat_users.id}）。 */
+    private Long updatedBy;
+    /** 更新时间。 */
+    private LocalDateTime updatedAt;
+    /** 停用人（{@code adm_practitioner.id}）。 */
+    private Long stoppedBy;
+    /** 停用时间。 */
+    private LocalDateTime stoppedAt;
     /** totalvolume。 */
     private String totalVolume;
     /** 单次最小剂量。 */

@@ -26,6 +26,11 @@ public class PageInventoryOpeningsRequest extends AbstractHealthPageRequest {
     @Schema(description = "库房主键；0=全部库房")
     private Long locationId;
 
+    /** 目的货位 purposeLocationStoreId；空则该维不过滤。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 供应状态码（SupplyStatus.getCode）。 */
     @Schema(description = "状态码")
     private String statusEnum;

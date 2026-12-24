@@ -13,6 +13,7 @@ import {
   mapLocationOptionsToCabinetRows,
   pickInitOptionDtoList,
   prependAllLocationsCabinetOption,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 import {
   stocktakeStatusLabel,
@@ -93,6 +94,10 @@ export interface PharmacyStocktakeDetailLineDto {
   remake?: string;
   occurrenceTime?: string;
   productCatalog?: unknown;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 export interface GetPharmacyStocktakeDetailResponse {
@@ -100,6 +105,7 @@ export interface GetPharmacyStocktakeDetailResponse {
   statusEnum?: string | number;
   purposeLocationId?: number | string;
   purposeLocationName?: string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   applicantId?: number | string;
   applyTime?: string;
@@ -120,10 +126,15 @@ export interface PharmacyStocktakeLineDto {
   price?: number;
   remake?: string;
   occurrenceTime?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 export interface CreatePharmacyStocktakeRequest {
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: string;
   categoryEnum?: string;
   lines: PharmacyStocktakeLineDto[];
@@ -137,6 +148,7 @@ export interface CreatePharmacyStocktakeResponse {
 export interface UpdatePharmacyStocktakeRequest {
   busNo: string;
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: string;
   categoryEnum?: string;
   lines: PharmacyStocktakeLineDto[];
@@ -353,6 +365,9 @@ export async function pageProductsForPharmacyStocktakeApi(
 /** 工作站左侧列表。 */
 export async function pagePharmacyStocktakeWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
@@ -361,7 +376,12 @@ export async function pagePharmacyStocktakeWorkbenchListApi(params?: {
   const purposeLocationId =
     pid === undefined || pid === null || String(pid).trim() === '' ? '0' : String(pid).trim();
 
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pagePharmacyStocktakesApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId,
     pageNo: 1,
     pageSize: 200,

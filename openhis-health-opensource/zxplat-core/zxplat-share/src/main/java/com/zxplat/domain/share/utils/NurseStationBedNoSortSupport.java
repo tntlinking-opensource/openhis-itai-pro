@@ -9,13 +9,19 @@ import com.zxplat.framework.core.application.util.StringUtils;
 /**
  * 护士站床号自然序（按展示名，不按 busNo/id）。
  *
- * <p>例：504-4 &lt; 504-5 &lt; 505-4；505-5 &lt; 505-5（加床） &lt; 505-6；未分床垫底。
+ * <p>例：504-4 &lt; 504-5 &lt; 505-4；505-5 &lt; 505-5（加床） &lt; 505-6；
+ * 505-15 &lt; 505-17 &lt; 505-加床（同房文字床排在数字床之后）；未分床垫底。
  * （比较符在 JavaDoc 中写作 &lt;。）</p>
  */
 public final class NurseStationBedNoSortSupport {
 
     /** 未分床垫底键。 */
     public static final int UNASSIGNED = Integer.MAX_VALUE;
+
+    /**
+     * 同房「文字床」排序键（如 505-加床）：大于任意数字床号，小于未分床。
+     */
+    public static final int TEXT_BED = Integer.MAX_VALUE - 1;
 
     private NurseStationBedNoSortSupport() {
     }
@@ -24,8 +30,8 @@ public final class NurseStationBedNoSortSupport {
      * 床号排序键。
      *
      * @param room  房号
-     * @param bed   床位号
-     * @param extra 0=普通，1=加床
+     * @param bed   床位号；文字床为 {@link #TEXT_BED}
+     * @param extra 0=普通，1=加床（同数字床号时普通在前）
      */
     public record BedNoSortKey(int room, int bed, int extra) {
     }
@@ -59,9 +65,14 @@ public final class NurseStationBedNoSortSupport {
         int dash = cleaned.indexOf('-');
         if (dash > 0) {
             int room = parseLeadingInt(cleaned.substring(0, dash));
-            int bed = parseLeadingInt(cleaned.substring(dash + 1));
-            if (room >= 0 && bed >= 0) {
-                return new BedNoSortKey(room, bed, extra);
+            if (room >= 0) {
+                String bedPart = cleaned.substring(dash + 1).trim();
+                int bed = parseLeadingInt(bedPart);
+                if (bed >= 0) {
+                    return new BedNoSortKey(room, bed, extra);
+                }
+                // 房号有、床位段无数字（505-加床 清标记后为「505-」）：文字床排在同房数字床之后
+                return new BedNoSortKey(room, TEXT_BED, extra);
             }
         }
         int single = parseLeadingInt(cleaned);

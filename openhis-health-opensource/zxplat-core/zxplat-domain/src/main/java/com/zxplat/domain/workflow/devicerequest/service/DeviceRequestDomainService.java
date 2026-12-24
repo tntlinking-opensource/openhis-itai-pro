@@ -26,6 +26,7 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -713,28 +714,102 @@ public class DeviceRequestDomainService {
     /**
      * 半退保留链：按源耗材请求事实在本聚合内正向克隆新请求（DM-WKF-003 §6.1.11）。
      *
-     * <p>复刻可对齐的业务字段；签发与退费链字段清空；状态回落草稿；{@code based_on_table}/{@code based_on_id} 指向源行；
-     * 新 {@code bus_no} 按日取号；先 {@code save} 后发布 {@link DeviceOrderDraftCreatedEvent}（B.14）。</p>
+     * <p>业务等同医生重开：新行落 {@link RequestStatus#ACTIVE}、来源
+     * {@link GenerateSource#HALF_REFUND_REOPEN}，清空批号/追溯；
+     * <strong>不</strong>继承源 {@code package_id}/{@code group_no}；{@code based_on_*} 仅血缘；不发草稿事件（B.14）。</p>
      *
      * @param command 克隆入参，须含源主键与操作人
      * @return 新耗材请求主键
      * @throws BusinessException 入参非法或源不可克隆时
      */
     public Long cloneDeviceRequestForPreservedChargeRegeneration(CloneDeviceRequestForPreservedChargeRegenerationCommand command) {
+        // Gate：源主键与操作人缺一不可。
         if (command == null || command.getSourceDeviceRequestId() == null) {
             throw new BusinessException(ErrorCodeConstants.DEVICE_REQUEST_INVALID_ARGUMENT, "半退保留链克隆入参不能为空");
         }
         if (command.getOperatorId() == null) {
             throw new BusinessException(ErrorCodeConstants.DEVICE_REQUEST_INVALID_ARGUMENT, "半退保留链克隆操作人不能为空");
         }
+        // Pre：加载源行并校验可克隆。
         DeviceRequest source = this.requireDeviceRequest(command.getSourceDeviceRequestId());
         this.assertDeviceRequestCloneableForPreservedChargeRegeneration(source);
+        // Asm：业务事实复刻；ACTIVE + half-refund-reopen；清空批号/追溯。
         DeviceRequest cloned = this.buildDeviceRequestCloneFromSourceForPreservedChargeRegeneration(source, command.getOperatorId());
+        // Pre：数量半退时覆盖为保留量。
+        this.applyPreservedQuantityToClonedDeviceRequest(cloned, source, command.getPreservedQuantity());
         cloned.assertRequiredForCreate();
+        // 持久化：系统自动重开等同已签发可收费，不发草稿事件（B.14）。
         DeviceRequest saved = deviceRequestRepository.save(cloned);
-        domainEventPublisher.publish(new DeviceOrderDraftCreatedEvent(
-            saved.getId(), saved.getDeviceDefId(), saved.getEncounterId(), saved.getQuantity()));
         return saved.getId();
+    }
+
+    /**
+     * 作废半退保留链误克隆耗材请求（申请侧脏数据清理；须 {@code based_on} 指向正向耗材请求）。
+     *
+     * @param cloneRequestIds 克隆耗材请求主键集合
+     * @param operatorId      操作人
+     */
+    public void voidPreservedChargeRegenerationCloneRequests(Collection<Long> cloneRequestIds, Long operatorId) {
+        // Gate：空批或无操作人则跳过。
+        if (cloneRequestIds == null || cloneRequestIds.isEmpty() || operatorId == null) {
+            return;
+        }
+        List<DeviceRequest> toSave = new ArrayList<>();
+        for (Long cloneId : cloneRequestIds) {
+            if (cloneId == null) {
+                continue;
+            }
+            DeviceRequest request = deviceRequestRepository.findById(cloneId).orElse(null);
+            if (request == null || Boolean.TRUE.equals(request.getIsDeleted())) {
+                continue;
+            }
+            // Gate：仅半退保留克隆。
+            if (request.getBasedOnId() == null) {
+                continue;
+            }
+            if (!TableNameConstants.WKF_DEVICE_REQUEST.equals(request.getBasedOnTable())) {
+                continue;
+            }
+            request.markDeleted(operatorId);
+            toSave.add(request);
+        }
+        if (!toSave.isEmpty()) {
+            deviceRequestRepository.saveAll(toSave);
+        }
+    }
+
+    /**
+     * 数量半退：将克隆耗材请求 quantity 改为保留量；空保留量则保持整行复刻。
+     *
+     * @param cloned             未落库克隆行
+     * @param source             源请求
+     * @param preservedQuantity  保留量；空=不改
+     */
+    private void applyPreservedQuantityToClonedDeviceRequest(
+        DeviceRequest cloned,
+        DeviceRequest source,
+        BigDecimal preservedQuantity
+    ) {
+        // Gate：空保留量=项目半退整行复刻。
+        if (preservedQuantity == null) {
+            return;
+        }
+        BigDecimal sourceQty = source.getQuantity();
+        // Gate：保留量须 >0。
+        if (preservedQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.DEVICE_REQUEST_INVALID_ARGUMENT, "数量半退保留量必须大于 0");
+        }
+        // Gate：源量无效则无法按保留量克隆。
+        if (sourceQty == null || sourceQty.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.DEVICE_REQUEST_RULE_CONFLICT, "源耗材请求数量无效，无法按保留量克隆");
+        }
+        // Gate：保留量 ≥ 源量不是数量半退。
+        if (preservedQuantity.compareTo(sourceQty) >= 0) {
+            throw new BusinessException(ErrorCodeConstants.DEVICE_REQUEST_INVALID_ARGUMENT,
+                "数量半退保留量须小于源请求数量；整行保留请勿传 preservedQuantity");
+        }
+        // Asm：仅覆盖数量。
+        cloned.setQuantity(preservedQuantity);
     }
 
     /**
@@ -760,9 +835,11 @@ public class DeviceRequestDomainService {
     }
 
     /**
-     * 由源耗材请求组装半退保留链用的新实体：字段复刻、草稿初始化、追溯锚点与新业务号。
+     * 由源耗材请求组装半退自动重开新实体：业务事实复刻，签发态等同医生重开，来源分码可辨认。
      *
-     * @param source     源行
+     * <p>组套号/分组号不继承源单，避免与仍展示的已退费源行串组。</p>
+     *
+     * @param source     源行（历史终态不改写）
      * @param operatorId 操作人，写入 requester
      * @return 未持久化的新实体
      */
@@ -770,16 +847,18 @@ public class DeviceRequestDomainService {
         DeviceRequest out = new DeviceRequest();
         out.setBusNo(businessSequenceService.getSeqByDay(AggregateTypeConstants.DEVICE_REQUEST, BusinessSequenceConstants.BUS_NO_SEQ_LENGTH));
         out.setActivityId(source.getActivityId());
-        out.setPackageId(source.getPackageId());
+        // Asm：半退重开是新逻辑请求，禁止继承源组套/分组，避免与已退费源行串组。
+        out.setPackageId(null);
         out.setIntentCode(source.getIntentCode());
         out.setCategoryEnum(source.getCategoryEnum());
         out.setPriorityEnum(source.getPriorityEnum());
         out.setPerformFlag(source.getPerformFlag());
-        out.setGroupNo(source.getGroupNo());
+        out.setGroupNo(null);
         out.setDeviceTypeCode(source.getDeviceTypeCode());
         out.setQuantity(source.getQuantity());
         out.setUnitCode(source.getUnitCode());
-        out.setLotNumber(source.getLotNumber());
+        // 旧发放痕迹清空：新开单不得沿用源批号冒充已发放。
+        out.setLotNumber(null);
         out.setDeviceDefId(source.getDeviceDefId());
         out.setDeviceSpecifications(source.getDeviceSpecifications());
         out.setOrgId(source.getOrgId());
@@ -799,26 +878,34 @@ public class DeviceRequestDomainService {
         out.setAsNeedReason(source.getAsNeedReason());
         out.setContractCode(source.getContractCode());
         out.setYbClassEnum(source.getYbClassEnum());
-        out.setTraceNo(source.getTraceNo());
+        out.setTraceNo(null);
         out.setEncounterDiagnosisIds(source.getEncounterDiagnosisIds());
         out.setObservationIdJson(source.getObservationIdJson());
         out.setSupportInfo(source.getSupportInfo());
-        out.setGenerateSourceEnum(source.getGenerateSourceEnum());
+        // Asm：系统半退自动重开分码，禁止继承源单来源冒充手开。
+        out.setGenerateSourceEnum(GenerateSource.HALF_REFUND_REOPEN.getCode());
         out.setSortNumber(source.getSortNumber());
         out.setRemark(source.getRemark());
         out.setPrescriptionNo(null);
         out.setRefundDeviceId(null);
         out.setBasedOnTable(TableNameConstants.WKF_DEVICE_REQUEST);
         out.setBasedOnId(source.getId());
-        out.setRequesterId(operatorId);
-        // 复制新草稿：开立取当前；签发列待正式签发再写；停嘱列清空。
-        out.setReqOpenedTime(LocalDateTime.now());
-        out.setReqAuthoredTime(null);
+        // Asm：开单医生复刻源单 requester；源空时用操作人兜底（费用明细开单医生回填）。
+        Long orderingDoctorId = source.getRequesterId();
+        if (orderingDoctorId == null) {
+            orderingDoctorId = operatorId;
+        }
+        out.setRequesterId(orderingDoctorId);
+        LocalDateTime reopenAt = LocalDateTime.now();
+        // 半退自动重开：开立/签发时刻取当前，语义等同医生重开后已签发。
+        out.setReqOpenedTime(reopenAt);
+        out.setReqAuthoredTime(reopenAt);
         out.setStopTime(null);
         // 复制/重开新行不得继承源行停嘱人。
         out.setStopperId(null);
         out.setIsDeleted(Boolean.FALSE);
-        out.initDraft();
+        // 可收费签发态 ACTIVE：禁止拷贝源 COMPLETED，否则正式结算 EX-OPC-411。
+        out.setStatusEnum(RequestStatus.ACTIVE.getCode());
         return out;
     }
 

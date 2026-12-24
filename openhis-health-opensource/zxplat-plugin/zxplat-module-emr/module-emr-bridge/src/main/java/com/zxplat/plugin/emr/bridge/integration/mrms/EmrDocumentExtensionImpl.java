@@ -12,11 +12,6 @@ import com.zxplat.domain.infrastructure.integration.emr.ExtensionIn.EmrOutpatien
 import com.zxplat.domain.infrastructure.integration.emr.ExtensionOut.EmrDocumentQueryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.emr.ExtensionOut.EmrOutpatientDocumentItemExtensionOut;
 import com.zxplat.domain.infrastructure.integration.emr.ExtensionOut.EmrOutpatientDocumentPageExtensionOut;
-import com.zxplat.framework.core.application.exception.BusinessException;
-import com.zxplat.framework.core.application.exception.EntityNotFoundException;
-import com.zxplat.plugin.emr.domain.document.access.EmrPdfRenderCommand;
-import com.zxplat.plugin.emr.domain.document.access.EmrPdfRenderResult;
-import com.zxplat.plugin.emr.domain.document.access.EmrPdfRenderer;
 import com.zxplat.plugin.emr.domain.document.entity.Document;
 import com.zxplat.plugin.emr.domain.document.entity.DocumentType;
 import com.zxplat.plugin.emr.domain.document.repository.DocumentRepository;
@@ -24,7 +19,6 @@ import com.zxplat.plugin.emr.domain.document.repository.DocumentTypeRepository;
 import com.zxplat.plugin.emr.domain.document.service.DocumentManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Primary;
@@ -52,9 +46,8 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 /**
  * {@link EmrDocumentExtension} MRMS 侧实现。
  *
- * <p>需 EMR classpath 且 {@code zxplat.modules.emr.enabled=true}；PDF 导出经 domain
- * {@link EmrPdfRenderer} 端口（application 装配实现）。读就诊 patientId 经
- * {@link EncounterQueryService}（B.6.4）。</p>
+ * <p>需 EMR classpath 且 {@code zxplat.modules.emr.enabled=true}。读就诊 patientId 经
+ * {@link EncounterQueryService}（B.6.4）。文书纸面打印改由前端 Canvas，不再提供服务端 PDF 导出。</p>
  */
 @Slf4j
 @Component
@@ -68,9 +61,6 @@ public class EmrDocumentExtensionImpl implements EmrDocumentExtension {
     private final DocumentTypeRepository documentTypeRepository;
     private final DocumentManager documentManager;
     private final EncounterQueryService encounterQueryService;
-
-    @Autowired(required = false)
-    private EmrPdfRenderer emrPdfRenderer;
 
     /**
      * EMR 模块已启用且本 Bean 已注册。
@@ -148,35 +138,6 @@ public class EmrDocumentExtensionImpl implements EmrDocumentExtension {
             }
         }
         return codes;
-    }
-
-    /**
-     * 导出单份文书 PDF 字节流（预览模式）。
-     *
-     * @param documentId 文书主键
-     * @return PDF 字节流
-     */
-    @Override
-    public byte[] exportPdf(Long documentId) {
-        Document document = documentManager.findById(documentId)
-                .orElseThrow(() -> new EntityNotFoundException("文书", documentId));
-        if (emrPdfRenderer == null) {
-            // 渲染器未装配阻断导出
-            throw new BusinessException("MRMS_EMR_PDF_UNAVAILABLE", "EMR PDF 渲染器未启用，请使用 with-emr 启动");
-        }
-        EmrPdfRenderCommand command = new EmrPdfRenderCommand();
-        command.setDocumentId(String.valueOf(documentId));
-        command.setPreviewMode(Boolean.TRUE);
-        command.setPatientId(document.getPatientId());
-        command.setEncounterId(document.getEncounterId());
-        command.setDocumentTitle(document.getTitle());
-        String content = document.getContent();
-        if (trimToNull(content) == null) {
-            // 空内容不可生成 PDF
-            throw new BusinessException("EMR_PDF_EMPTY", "文书内容为空");
-        }
-        EmrPdfRenderResult result = emrPdfRenderer.render(content, command);
-        return result.getPdfBytes();
     }
 
     /**

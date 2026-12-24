@@ -14,25 +14,26 @@
 
     <groupId>com.zxplat</groupId>
     <artifactId>zxplat-dependencies</artifactId>
-    <version>2.0.9</version>
+    <version>2.1.1</version>
     <packaging>pom</packaging>
 
     <name>ZXPlat Dependencies BOM</name>
     <description>ZXPlat 统一 dependencyManagement</description>
 
     <properties>
-        <zxplat.version>2.0.9</zxplat.version>
-        <zxplat.emr.version>2.0.9</zxplat.emr.version>
-        <zxplat.chs.version>2.0.9</zxplat.chs.version>
-        <zxplat.elep.version>2.0.9</zxplat.elep.version>
-        <zxplat.booking.version>2.0.9</zxplat.booking.version>
-        <zxplat.campus.version>2.0.9</zxplat.campus.version>
-        <zxplat.peis.version>2.0.9</zxplat.peis.version>
-        <zxplat.pacs.version>2.0.9</zxplat.pacs.version>
-        <zxplat.lis.version>2.0.9</zxplat.lis.version>
-        <zxplat.miniapp.version>2.0.9</zxplat.miniapp.version>
-        <zxplat.einvoice.boss.version>2.0.9</zxplat.einvoice.boss.version>
-        <zxplat.unionpay.bpc.version>2.0.9</zxplat.unionpay.bpc.version>
+        <zxplat.version>2.1.1</zxplat.version>
+        <zxplat.emr.version>2.1.1</zxplat.emr.version>
+        <zxplat.chs.version>2.1.1</zxplat.chs.version>
+        <zxplat.elep.version>2.1.1</zxplat.elep.version>
+        <zxplat.booking.version>2.1.1</zxplat.booking.version>
+        <zxplat.campus.version>2.1.1</zxplat.campus.version>
+        <zxplat.peis.version>2.1.1</zxplat.peis.version>
+        <zxplat.pacs.version>2.1.1</zxplat.pacs.version>
+        <zxplat.lis.version>2.1.1</zxplat.lis.version>
+        <zxplat.cqs.version>2.1.1</zxplat.cqs.version>
+        <zxplat.miniapp.version>2.1.1</zxplat.miniapp.version>
+        <zxplat.einvoice.boss.version>2.1.1</zxplat.einvoice.boss.version>
+        <zxplat.unionpay.bpc.version>2.1.1</zxplat.unionpay.bpc.version>
         <mapstruct.version>1.5.5.Final</mapstruct.version>
         <bouncycastle.version>1.80</bouncycastle.version>
         <jjwt.version>0.12.5</jjwt.version>
@@ -189,6 +190,18 @@
                 <groupId>com.zxplat</groupId>
                 <artifactId>module-lis-starter</artifactId>
                 <version>${zxplat.lis.version}</version>
+            </dependency>
+
+            <!-- CQS L4 Hook -->
+            <dependency>
+                <groupId>com.zxplat</groupId>
+                <artifactId>module-cqs-bridge</artifactId>
+                <version>${zxplat.cqs.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.zxplat</groupId>
+                <artifactId>module-cqs-starter</artifactId>
+                <version>${zxplat.cqs.version}</version>
             </dependency>
 
             <!-- Miniapp -->
@@ -359,32 +372,32 @@
             <!-- ELEP -->
             <dependency>
                 <groupId>com.zxplat</groupId>
-                <artifactId>module-elep-jilin-domain</artifactId>
+                <artifactId>module-elep-domain</artifactId>
                 <version>${zxplat.elep.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.zxplat</groupId>
-                <artifactId>module-elep-jilin-gateway</artifactId>
+                <artifactId>module-elep-gateway</artifactId>
                 <version>${zxplat.elep.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.zxplat</groupId>
-                <artifactId>module-elep-jilin-bridge</artifactId>
+                <artifactId>module-elep-bridge</artifactId>
                 <version>${zxplat.elep.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.zxplat</groupId>
-                <artifactId>module-elep-jilin-application</artifactId>
+                <artifactId>module-elep-application</artifactId>
                 <version>${zxplat.elep.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.zxplat</groupId>
-                <artifactId>module-elep-jilin-host</artifactId>
+                <artifactId>module-elep-host</artifactId>
                 <version>${zxplat.elep.version}</version>
             </dependency>
             <dependency>
                 <groupId>com.zxplat</groupId>
-                <artifactId>module-elep-jilin-starter</artifactId>
+                <artifactId>module-elep-starter</artifactId>
                 <version>${zxplat.elep.version}</version>
             </dependency>
 

@@ -11,12 +11,16 @@ import com.zxplat.plugin.chs.domain.catalog.entity.YbNationalCatalogItem;
 import com.zxplat.plugin.chs.domain.catalog.repository.YbNationalCatalogItemRepository;
 import com.zxplat.plugin.chs.domain.notice.command.RunComplianceCommand;
 import com.zxplat.plugin.chs.domain.notice.entity.YbCatalogNoticeComplianceReport;
+import com.zxplat.plugin.chs.domain.notice.entity.YbCatalogNoticeLine;
 import com.zxplat.plugin.chs.domain.notice.entity.YbNationalCatalogNoticeOverlay;
 import com.zxplat.plugin.chs.domain.notice.model.ComplianceIssueView;
 import com.zxplat.plugin.chs.domain.notice.model.RunComplianceResult;
+import com.zxplat.plugin.chs.domain.notice.model.HisMappedProduct;
 import com.zxplat.plugin.chs.domain.notice.port.CatalogNoticeHisProductPort;
 import com.zxplat.plugin.chs.domain.notice.repository.YbCatalogNoticeComplianceReportRepository;
+import com.zxplat.plugin.chs.domain.notice.repository.YbCatalogNoticeLineRepository;
 import com.zxplat.plugin.chs.domain.notice.repository.YbNationalCatalogNoticeOverlayRepository;
+import com.zxplat.plugin.chs.domain.notice.support.NoticeTodoHisProductMatcher;
 import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import jakarta.persistence.criteria.Predicate;
@@ -29,9 +33,11 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 合规校验写服务：生成/覆盖最新报告，并重算 OPEN 待办。
@@ -55,6 +61,7 @@ public class CatalogNoticeComplianceDomainService {
     private final YbNationalCatalogItemRepository nationalCatalogItemRepository;
     private final CatalogNoticeHisProductPort hisProductPort;
     private final CatalogNoticeTodoDomainService todoDomainService;
+    private final YbCatalogNoticeLineRepository lineRepository;
 
     /**
      * 跑一遍下载侧/全量合规，覆盖写入最新报告（W-05）。
@@ -102,20 +109,18 @@ public class CatalogNoticeComplianceDomainService {
         report.setIsDeleted(false);
         reportRepository.save(report);
 
-        // 重算 OPEN 待办：停用类 / 甲乙类
+        // 停用待办：仅「已应用 STOP 且本院有对码」落 OPEN；先清同 line 重复
+        todoDomainService.closeDuplicateOpenStopTodos(tenantId);
+        List<YbCatalogNoticeLine> stopLines = lineRepository.findAppliedStopLinesForTodos(tenantId);
+        Set<Long> stopLineIds = syncStopTodosFromAppliedStopLines(tenantId, asOf, stopLines);
+        int legacyClosed = todoDomainService.closeLegacyOpenStopTodosWithoutLine(tenantId);
+        // orphan：无对码或不在本轮集合的 OPEN STOP 一律关闭
+        todoDomainService.closeOrphanOpenStopTodos(tenantId, stopLineIds);
+        long stopOpen = todoDomainService.countOpenStopTodos(tenantId);
+
+        // 重算 OPEN 待办：支付类别（合规命中）
         for (ComplianceIssueView issue : issues) {
-            if (CatalogNoticeComplianceGate.C_STOP_LAG.equals(issue.getCode())
-                || CatalogNoticeComplianceGate.C_STOP_ACTIVE.equals(issue.getCode())) {
-                todoDomainService.upsertOpenTodo(
-                    tenantId,
-                    TODO_STOP,
-                    issue.getHilistCode(),
-                    issue.getProjectCode(),
-                    issue.getMessage(),
-                    asOf,
-                    null,
-                    null);
-            } else if (CatalogNoticeComplianceGate.C_PAY_CLASS.equals(issue.getCode())) {
+            if (CatalogNoticeComplianceGate.C_PAY_CLASS.equals(issue.getCode())) {
                 todoDomainService.upsertOpenTodo(
                     tenantId,
                     TODO_PAY_CLASS,
@@ -132,7 +137,94 @@ public class CatalogNoticeComplianceDomainService {
         result.setReportId(report.getId());
         result.setIssueCount(issues.size());
         result.setRanAt(ranAt);
+        result.setAppliedStopLineCount(stopLines.size());
+        result.setStopOpenCount(stopOpen);
+        result.setLegacyStopTodosClosed(legacyClosed);
         return result;
+    }
+
+    /**
+     * 将已应用 STOP 明细同步为催办：仅当目录/物价码命中院内已启用医保项时 upsert（BR-13）。
+     *
+     * @param tenantId 租户
+     * @param asOf     缺省生效日
+     * @param lines    已应用 STOP 明细
+     * @return 本轮应保留 OPEN 的 line_id 集合（供 orphan 关闭）
+     */
+    private Set<Long> syncStopTodosFromAppliedStopLines(
+            Long tenantId, LocalDate asOf, List<YbCatalogNoticeLine> lines) {
+        Set<Long> lineIds = new HashSet<>();
+        if (lines == null || lines.isEmpty()) {
+            return lineIds;
+        }
+        // 院内目录建倒排一次，避免明细×院内项嵌套全扫
+        List<HisMappedProduct> products = hisProductPort.listActiveInsuranceProducts();
+        NoticeTodoHisProductMatcher.ProductMatchIndex index =
+            NoticeTodoHisProductMatcher.buildIndex(products);
+        for (YbCatalogNoticeLine line : lines) {
+            if (line == null || line.getId() == null) {
+                continue;
+            }
+            String hilist = trimToNull(line.getHilistCode());
+            String project = trimToNull(line.getProjectCode());
+            // 本院无对码：不落催办（历史脏 OPEN 由 orphan 关闭）
+            List<HisMappedProduct> hits = index.match(hilist, project);
+            if (hits == null || hits.isEmpty()) {
+                continue;
+            }
+            lineIds.add(line.getId());
+            String name = trimToNull(line.getHilistName());
+            if (name == null) {
+                if (hilist != null) {
+                    name = hilist;
+                } else {
+                    name = project;
+                }
+            }
+            LocalDate ref = line.getEndDate();
+            if (ref == null) {
+                ref = asOf;
+            }
+            todoDomainService.upsertOpenTodo(
+                tenantId,
+                TODO_STOP,
+                hilist,
+                project,
+                name,
+                ref,
+                line.getDocId(),
+                line.getId());
+        }
+        return lineIds;
+    }
+
+    private YbCatalogNoticeLine resolveNoticeLine(Long docId, String hilistCode) {
+        if (docId == null || hilistCode == null || hilistCode.isBlank()) {
+            return null;
+        }
+        return lineRepository
+            .findFirstByDocIdAndHilistCodeAndIsDeletedFalseOrderByIdDesc(docId, hilistCode)
+            .orElse(null);
+    }
+
+    private String resolveStopDisplayName(
+            Long tenantId, Long contractId, String hilistCode, String fallback) {
+        if (tenantId == null || hilistCode == null || hilistCode.isBlank()) {
+            return fallback;
+        }
+        List<YbNationalCatalogItem> items = nationalCatalogItemRepository
+            .findByTenantIdAndHilistCodeInAndIsDeletedFalse(tenantId, List.of(hilistCode));
+        for (YbNationalCatalogItem item : items) {
+            if (contractId != null && item.getContractId() != null
+                && !contractId.equals(item.getContractId())) {
+                continue;
+            }
+            String n = trimToNull(item.getHilistName());
+            if (n != null) {
+                return n;
+            }
+        }
+        return fallback;
     }
 
     private void collectStopLag(

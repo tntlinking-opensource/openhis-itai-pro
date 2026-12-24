@@ -35,6 +35,9 @@ public class ConsumableUsageReportQueryFilter {
     /** 耗材房库位主键。 */
     private Long locationId;
 
+    /** 耗材房货位主键。 */
+    private Long locationStoreId;
+
     /** 费用性质合同业务号。 */
     private String feeNatureContractNo;
 
@@ -60,9 +63,11 @@ public class ConsumableUsageReportQueryFilter {
     private Long organizationId;
 
     /**
-     * 明细行合并模式：{@code LINE}（默认平铺）/ {@code BY_DEFINITION}（按就诊+品规[+单位]合并）。
+     * 明细行合并模式：空默认 {@code BY_DEFINITION}（按就诊+品规[+单位]合并）；
+     * 显式 {@code LINE} 不合并。
      *
-     * <p>仅患者发放源生效；科室领用源传 {@code BY_DEFINITION} 时按 LINE 处理。</p>
+     * <p>仅患者发放源生效；科室领用源传 {@code BY_DEFINITION} 时按 LINE 处理。
+     * 使用事实=库存消耗，不看账单结未结。</p>
      */
     private String lineMergeMode;
 }

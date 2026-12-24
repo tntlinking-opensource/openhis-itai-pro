@@ -325,7 +325,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 | 字段                     | 类型         | 说明                                                                        |
 | ---------------------- | ---------- | ------------------------------------------------------------------------- |
-| `encounterId`          | Long       | 就诊                                                                        |
+| `encounterId`          | Long       | 就诊（**采血贴合管必带**：前端 `mapTreatmentLineToExecuteRow` 须映入执行行；缺则有合管设备仍逐条打贴，见 **AS-BAS-CFG-001 §7.4**） |
 | `requestId`            | Long       | 请求主键                                                                      |
 | `dispenseId`           | Long       | 发放锚点；诊疗可空                                                                 |
 | `requestTable`         | String     | `SERVICE` / `MEDICATION` / `DEVICE`（持久化 code）                             |
@@ -370,6 +370,9 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `lastPerformerDisplay` | String     | 最近主执行人展示名（读侧装配） |
 | `remark` | String | **申请单诊疗行**：`wkf_service_request.remark` 纯备注；非申请单可空 |
 | `serviceRequestDetails` | List\<`ServiceRequestDetailSummaryDto`\> | **申请单诊疗行**：部位/样本 Detail 摘要（`targetTable`/`targetId`/`targetDisplayName`/`remark`）；对齐 IF-DOR-10；非申请单可 null/空 |
+| `specimenTubeMergeDeviceId` | Long | **仅检验合管**：合管设备主键（`SpecimenTubeMergeBindResolveSupport#mapMergeGroupRefByActivityIds`）；未合管 null |
+| `specimenTubeMergeGroupNo` | Integer | **仅检验合管**：同设备多组序号；与 deviceId 组成采血贴合管键（**AS-BAS-CFG-001 §7.4**） |
+| `priorityEnum` | String | 医嘱优先级（`EM`=急；采血贴印「急」；院点拆急时 EM 单独成贴） |
 
 
 **关键校验**：**BR-NUR-002～003**、**BR-NUR-009～010**、**BR-NUR-015**、**BR-NUR-016**、**BR-NUR-018**；药品/耗材行 `**plannedPerformCount` / `performCount` / `cancelCount` 置 null**（与 **Q-ORD-006** 一致）。**药品列表**须额外回显规格（`specText`）、单次剂量/总量（`dose*` / `quantity` + `unitName`）、用法/频次/天数（`method*` / `rate*` / `dispensePerDuration`），展示口径与 IF-DOR-10 **BR-ORD-022** 一致；诊疗/耗材行上述槽位置 **null**。**诊疗/药品行**在存在净剩 **COMPLETED** Procedure 时回填 `lastPerformer*`（**BR-NUR-013** 对冲后）。**诊疗列表**须在 Asm 前按 **BR-NUR-015** 对 `prescriptionNo`（`AR` 前缀申请单）聚邻排序；**申请单诊疗行**须在 Asm 前批量回填 `remark` + `serviceRequestDetails`（**BR-NUR-016**）。
@@ -1010,6 +1013,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 | 版本     | 日期         | 变更                                                                                                                                                                                      |
 | ------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| v1.3.16 | 2026-10-20 | IF-NUR-02 DTO：补齐 `specimenTubeMergeDeviceId`/`groupNo`/`priorityEnum`；明确 `encounterId` 须映入采血贴执行行（**AS-BAS-CFG-001 §7.4**）；代码先行回写 |
 | v1.3.15 | 2026-09-14 | **BR-NUR-018**：退费中/已退费耗材侧栏仍返回并展示待退费/已退费；执行与待发红点仍排除 |
 | v1.3.14 | 2026-09-14 | **BR-NUR-017/018**：侧栏/队列待发须 PLANNED/SETTLED；IF-NUR-04 执行前剔除已退费耗材；分页前 EXISTS 叠加有效计费 |
 | v1.3.13 | 2026-08-21 | **BR-NUR-018**：IF-NUR-02 `deviceLines` 排除 REFUNDING/REFUNDED 与 DECLINED 等作废发放；队列待发判定对齐 |

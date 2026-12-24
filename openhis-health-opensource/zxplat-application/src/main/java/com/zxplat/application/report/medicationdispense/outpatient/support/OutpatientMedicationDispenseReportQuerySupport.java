@@ -25,6 +25,7 @@ import com.zxplat.domain.administration.encounter.queries.model.OutpatientEncoun
 import com.zxplat.domain.administration.location.entity.Location;
 import com.zxplat.domain.administration.location.service.LocationQueryService;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
+import com.zxplat.domain.administration.patient.service.PatientQueryService;
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefinition;
@@ -111,6 +112,9 @@ public class OutpatientMedicationDispenseReportQuerySupport {
 
     /** 科室组织名称批量映射。 */
     private final OrganizationQueryService organizationQueryService;
+
+    /** 患者姓名批量映射（PATIENT 汇总维）。 */
+    private final PatientQueryService patientQueryService;
 
     /** 发药人姓名批量映射。 */
     private final PractitionerQueryService practitionerQueryService;
@@ -225,6 +229,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
      * @param dispenseDateTo          日止
      * @param recordTypeCode          记录类型
      * @param pharmacyLocationId      药房
+     * @param locationStoreId         药房货位
      * @param dispenserPractitionerId 发药人
      * @param medicationCategoryCodes 类型多选
      * @param drugKeyword             药品关键字
@@ -241,6 +246,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
         String dispenseDateTo,
         String recordTypeCode,
         Long pharmacyLocationId,
+        Long locationStoreId,
         Long dispenserPractitionerId,
         List<String> medicationCategoryCodes,
         String drugKeyword,
@@ -261,6 +267,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
         }
         query.setRecordTypeCode(normalizedRecordType);
         query.setLocationId(pharmacyLocationId);
+        query.setLocationStoreId(locationStoreId);
         query.setPractitionerId(dispenserPractitionerId);
         this.pharmacyDispenseRecordLoader.enrichOutpatientRecordFilters(
             query, medicationCategoryCodes, drugKeyword, patientKeyword);
@@ -295,6 +302,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
         summaryQuery.setOutpatientMedicationOnly(recordQuery.getOutpatientMedicationOnly());
         summaryQuery.setInpatientMedicationOnly(recordQuery.getInpatientMedicationOnly());
         summaryQuery.setLocationId(recordQuery.getLocationId());
+        summaryQuery.setLocationStoreId(recordQuery.getLocationStoreId());
         summaryQuery.setPractitionerId(recordQuery.getPractitionerId());
         summaryQuery.setResolvedEncounterIdsForScene(recordQuery.getResolvedEncounterIdsForScene());
         summaryQuery.setResolvedMedicationIdsForDrugKeyword(recordQuery.getResolvedMedicationIdsForDrugKeyword());
@@ -467,6 +475,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
                     dto.setLocationId(row.getLocationId());
                     dto.setMedicationId(row.getMedicationId());
                     dto.setCategoryCode(row.getCategoryCode());
+                    dto.setPatientId(row.getPatientId());
                     dto.setNetQuantity(BigDecimal.ZERO);
                     bucket.put(row.getDimensionKey(), dto);
                 }
@@ -628,6 +637,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
         this.medicationDispenseReportPricingEnricher.enrichPatientDetailPurchaseSale(
             rows, slipRows, productByMedicationId, false);
         this.enrichPatientDetailRowsWithSettlementContext(rows);
+        this.enrichDetailLocationStoreNames(rows);
         return rows;
     }
 
@@ -861,6 +871,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
             return List.of();
         }
         LinkedHashSet<Long> locationIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> locationStoreIds = new LinkedHashSet<>();
         LinkedHashSet<Long> itemIds = new LinkedHashSet<>();
         LinkedHashSet<Long> consumingOrgIds = new LinkedHashSet<>();
         for (DeptIssueReportLineQueryModel line : lines) {
@@ -869,6 +880,9 @@ public class OutpatientMedicationDispenseReportQuerySupport {
             }
             if (line.getPurposeLocationId() != null) {
                 locationIds.add(line.getPurposeLocationId());
+            }
+            if (line.getPurposeLocationStoreId() != null) {
+                locationStoreIds.add(line.getPurposeLocationStoreId());
             }
             if (line.getItemId() != null) {
                 itemIds.add(line.getItemId());
@@ -879,6 +893,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
             }
         }
         Map<Long, String> locationNameById = this.locationQueryService.mapNamesByIds(locationIds);
+        Map<Long, String> locationStoreNameById = this.locationQueryService.mapNamesByIds(locationStoreIds);
         Map<Long, Long> orgByLocation = new HashMap<>();
         List<Location> locations = this.locationQueryService.listAllActiveDepartmentPharmacies();
         for (Location location : locations) {
@@ -895,7 +910,8 @@ public class OutpatientMedicationDispenseReportQuerySupport {
             if (line == null) {
                 continue;
             }
-            rows.add(this.toDeptDetailRow(line, locationNameById, orgByLocation, orgNameById, productById));
+            rows.add(this.toDeptDetailRow(
+                line, locationNameById, locationStoreNameById, orgByLocation, orgNameById, productById));
         }
         return rows;
     }
@@ -1176,6 +1192,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
         LinkedHashSet<Long> locationIds = new LinkedHashSet<>();
         LinkedHashSet<Long> medicationIds = new LinkedHashSet<>();
         LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> patientIds = new LinkedHashSet<>();
         // 收集维度主键批量读名称
         for (OutpatientMedicationDispenseSummaryRowDto row : rows) {
             if (row.getLocationId() != null) {
@@ -1187,10 +1204,22 @@ public class OutpatientMedicationDispenseReportQuerySupport {
             if (row.getOrganizationId() != null) {
                 orgIds.add(row.getOrganizationId());
             }
+            if (row.getPatientId() != null) {
+                patientIds.add(row.getPatientId());
+            }
         }
         Map<Long, String> locationNameById = this.locationQueryService.mapNamesByIds(locationIds);
         Map<Long, String> orgNameById = this.organizationQueryService.mapNamesByIds(orgIds);
         Map<Long, ProductDefinitionDisplayDto> productById = this.loadProductByItemIds(medicationIds);
+        Map<Long, String> patientNameById = Map.of();
+        // 患者维：批量预取姓名
+        if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)
+            && !patientIds.isEmpty()) {
+            patientNameById = this.patientQueryService.findPatientNamesByIds(patientIds);
+            if (patientNameById == null) {
+                patientNameById = Map.of();
+            }
+        }
         // 类型维：术语码→展示名（禁止把 categoryCode 原样当 dimensionName）
         Map<String, String> categoryLabelByCode = Map.of();
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(dimension)) {
@@ -1223,6 +1252,19 @@ public class OutpatientMedicationDispenseReportQuerySupport {
                 || DeptIssueReportConstants.SUMMARY_DIMENSION_DEPARTMENT.equals(dimension)) {
                 // 科室维：组织名称
                 row.setDimensionName(orgNameById.get(row.getOrganizationId()));
+            } else if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)) {
+                // 患者维：患者姓名；缺名回落 patientId 键
+                String patientName = null;
+                if (row.getPatientId() != null) {
+                    patientName = patientNameById.get(row.getPatientId());
+                }
+                if (StringUtils.isNotEmpty(patientName)) {
+                    row.setDimensionName(patientName);
+                } else if (row.getPatientId() != null) {
+                    row.setDimensionName(String.valueOf(row.getPatientId()));
+                } else {
+                    row.setDimensionName("未指定患者");
+                }
             } else {
                 // 默认药房维
                 row.setDimensionName(locationNameById.get(row.getLocationId()));
@@ -1304,6 +1346,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
         row.setRecordTypeText(source.getRecordTypeText());
         row.setPharmacyLocationId(source.getPharmacyLocationId());
         row.setPharmacyLocationName(source.getPharmacyLocationName());
+        row.setLocationStoreId(source.getLocationStoreId());
         row.setDispenserPractitionerId(source.getDispenserPractitionerId());
         row.setDispenserName(source.getDispenserName());
         row.setPatientId(source.getPatientId());
@@ -1334,6 +1377,7 @@ public class OutpatientMedicationDispenseReportQuerySupport {
     private OutpatientMedicationDispenseDetailRowDto toDeptDetailRow(
         DeptIssueReportLineQueryModel line,
         Map<Long, String> locationNameById,
+        Map<Long, String> locationStoreNameById,
         Map<Long, Long> orgByLocation,
         Map<Long, String> orgNameById,
         Map<Long, ProductDefinitionDisplayDto> productById) {
@@ -1353,6 +1397,10 @@ public class OutpatientMedicationDispenseReportQuerySupport {
         }
         row.setPharmacyLocationId(line.getPurposeLocationId());
         row.setPharmacyLocationName(locationNameById.get(line.getPurposeLocationId()));
+        row.setLocationStoreId(line.getPurposeLocationStoreId());
+        if (line.getPurposeLocationStoreId() != null && locationStoreNameById != null) {
+            row.setLocationStoreName(locationStoreNameById.get(line.getPurposeLocationStoreId()));
+        }
         // 领用科室：优先落库 consumingOrganizationId，历史单回落药房上级科室
         Long orgId = line.getConsumingOrganizationId();
         if (orgId == null) {
@@ -1378,6 +1426,33 @@ public class OutpatientMedicationDispenseReportQuerySupport {
         this.medicationDispenseReportPricingEnricher.enrichDeptDetailPurchaseSale(
             row, line, quantity, signedPurchaseTotal);
         return row;
+    }
+
+    /**
+     * 明细行批量回填发放货位名称。
+     *
+     * @param rows 报表明细行
+     */
+    private void enrichDetailLocationStoreNames(List<OutpatientMedicationDispenseDetailRowDto> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> storeIds = new LinkedHashSet<>();
+        for (OutpatientMedicationDispenseDetailRowDto row : rows) {
+            if (row != null && row.getLocationStoreId() != null) {
+                storeIds.add(row.getLocationStoreId());
+            }
+        }
+        if (storeIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> storeNameById = this.locationQueryService.mapNamesByIds(storeIds);
+        for (OutpatientMedicationDispenseDetailRowDto row : rows) {
+            if (row == null || row.getLocationStoreId() == null) {
+                continue;
+            }
+            row.setLocationStoreName(storeNameById.get(row.getLocationStoreId()));
+        }
     }
 
     private Map<Long, ProductDefinitionDisplayDto> loadProductByMedicationId(

@@ -43,4 +43,10 @@ public interface InpatientPharmacySummaryDispenseConstants {
 
 /** InpatientPharmacySummaryDispense 共享常量：success message，值 {@code 汇总驳回成功}。 */
     String REJECT_SUCCESS_MESSAGE = "汇总驳回成功";
+
+    /** 已发药汇总补扫成功提示（IF-IPS-07）。 */
+    String SUPPLEMENT_TRACE_SUCCESS_MESSAGE = "补扫追溯码成功";
+
+    /** 已发药汇总补扫：提交行均为已扫或空码，无新增落库。 */
+    String SUPPLEMENT_TRACE_NO_CHANGE_MESSAGE = "没有需要补扫的行（已扫或未填码）";
 }

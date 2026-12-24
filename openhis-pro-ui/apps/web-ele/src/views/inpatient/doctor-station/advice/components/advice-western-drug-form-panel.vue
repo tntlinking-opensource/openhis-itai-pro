@@ -15,10 +15,13 @@ import { parseOptionalNumberInput } from '../services/advice-edit';
 import {
   contractSelectionFromValue,
   filterFeeNatureOptionsByChrgitmLv,
+  filterMedicationRateOptionsForTherapy,
   formatMoneyStrYuan,
   formatUnitPriceYuan,
   type FeeNatureOption,
 } from '../services/advice-format';
+import { resolveMedicationSplitQtyInputPrecision } from '#/utils/doctor-station/medication-unit-band-query';
+
 import {
   roundMedicationDoseDisplayQty,
   totalUnitSelectOptions,
@@ -92,6 +95,14 @@ const props = defineProps<{
 /** 医保等级=自费时仅保留自费合同下拉 */
 const itemFeeNatureOptions = computed(() =>
   filterFeeNatureOptionsByChrgitmLv(props.feeNatureOptions, props.item.chrgitmLv),
+);
+
+/** 长期医嘱频次下拉隐藏「立即」 */
+const visibleMedicationRateOptions = computed(() =>
+  filterMedicationRateOptionsForTherapy(
+    props.medicationRateOptions,
+    props.hideTotalAmount ? 'LONG_TERM' : props.item.therapyEnum,
+  ),
 );
 
 /** 当前频次日内时刻段数（展开框数；无则 0） */
@@ -294,7 +305,7 @@ const showSpeedField = computed(
               :disabled="Boolean(item.unevenDoseEnabled)"
               :model-value="item.singleDose ?? undefined"
               :min="0"
-              :precision="2"
+              :precision="resolveMedicationSplitQtyInputPrecision(item.singleDose)"
               :controls="false"
               @update:model-value="
                 (value: unknown) => {
@@ -399,7 +410,7 @@ const showSpeedField = computed(
           "
         >
           <ElOption
-            v-for="opt in medicationRateOptions"
+            v-for="opt in visibleMedicationRateOptions"
             :key="String(opt.value ?? '')"
             :label="String(opt.label ?? opt.value ?? '')"
             :value="String(opt.value ?? '')"

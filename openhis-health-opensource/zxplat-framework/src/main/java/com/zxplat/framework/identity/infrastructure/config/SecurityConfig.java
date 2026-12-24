@@ -56,6 +56,11 @@ public class SecurityConfig {
                 auth.requestMatchers("/api/auth/logout").permitAll();
                 auth.requestMatchers("/api/app/frameworkRuntime/ingest").permitAll();
                 auth.requestMatchers("/api/integration/pacs-imaging/**").permitAll();
+                // CQS 完诊合规：confirm/decline=WPF 环回令牌；awaitDecision=医生站 awaitToken
+                // （DeferredResult ASYNC 派发时常无 JWT，故均 permitAll，靠高熵令牌）
+                auth.requestMatchers("/api/app/cqsHookCompleteDecision/confirm").permitAll();
+                auth.requestMatchers("/api/app/cqsHookCompleteDecision/decline").permitAll();
+                auth.requestMatchers("/api/app/cqsHookCompleteDecision/awaitDecision").permitAll();
                 auth.requestMatchers("/api/health").permitAll();
                 auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
                 auth.requestMatchers(

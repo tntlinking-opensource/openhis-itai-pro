@@ -1,4 +1,4 @@
-<!-- 药库订货单：工作站 + 侧栏卡片队列 + 明细；布局与操作同构药库进货单。 -->
+<!-- 鑽簱璁㈣揣鍗曪細宸ヤ綔绔?+ 渚ф爮鍗＄墖闃熷垪 + 鏄庣粏锛涘竷灞€涓庢搷浣滃悓鏋勮嵂搴撹繘璐у崟銆?-->
 <script lang="ts" setup>
 import type {
   GetPurchaseOrderDetailResponse,
@@ -62,8 +62,9 @@ const listKeywordModel = computed({
 const tableForm = ref<{
   locationId?: number | string;
   applyTime?: string;
+  locationStoreId?: number | string;
 }>({
-  /** 左侧药库默认「全部库房」，与 init 首项 value=0 对齐 */
+  /** 宸︿晶鑽簱榛樿銆屽叏閮ㄥ簱鎴裤€嶏紝涓?init 棣栭」 value=0 瀵归綈 */
   locationId: WHS_PO_ALL_WAREHOUSES_PURPOSE_LOCATION_ID,
 });
 
@@ -160,7 +161,7 @@ async function init() {
     itemTableTypeOptions.value = mapPurchaseOrderInitToApiOptions(
       data?.purchaseItemTableTypeOptions,
     );
-    // 与 init 首项 OptionDto.value（"0"/全部）类型对齐，避免下拉显示裸数字 0
+    // 涓?init 棣栭」 OptionDto.value锛?0"/鍏ㄩ儴锛夌被鍨嬪榻愶紝閬垮厤涓嬫媺鏄剧ず瑁告暟瀛?0
     const allValue = cabinetListOptions.value[0]?.value ?? cabinetListOptions.value[0]?.id;
     if (
       tableForm.value.locationId === undefined ||
@@ -192,6 +193,7 @@ async function getList() {
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
       applyTimeEnd: dr?.[1],
+      locationStoreId: tableForm.value.locationStoreId,
       pageNo: 1,
       pageSize: 100,
     });
@@ -217,7 +219,7 @@ function handleAdd() {
   });
 }
 
-/** 选用申请单且当前非草稿：插入草稿并带入明细。 */
+/** 閫夌敤鐢宠鍗曚笖褰撳墠闈炶崏绋匡細鎻掑叆鑽夌骞跺甫鍏ユ槑缁嗐€?*/
 async function handleCreateFromUpstream(row: LinkableDeptPurchaseRequestListRowDto) {
   resetDetailState();
   const draft = createDraftOrderRow();
@@ -245,7 +247,7 @@ async function handleEdit(order?: null | Record<string, unknown>) {
     const res = await getPurchaseOrderDetailApi({ busNo });
     orderDetail.value = res.data ?? null;
   } catch {
-    ElMessage.error('加载订货单详情失败');
+    ElMessage.error('请选择要编辑的单据');
     return;
   }
 
@@ -255,7 +257,7 @@ async function handleEdit(order?: null | Record<string, unknown>) {
 function handleOrderClick(order: Record<string, unknown>) {
   selectedOrder.value = order;
   if (isDraftOrderRow(order)) {
-    // 切回草稿由主区 sync 恢复缓存；勿 bump resetKey，否则会冲掉恢复内容
+    // 鍒囧洖鑽夌鐢变富鍖?sync 鎭㈠缂撳瓨锛涘嬁 bump resetKey锛屽惁鍒欎細鍐叉帀鎭㈠鍐呭
     return;
   }
   void handleEdit(order);
@@ -336,6 +338,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:location-id="tableForm.locationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :add-disabled="isAddDisabled"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"

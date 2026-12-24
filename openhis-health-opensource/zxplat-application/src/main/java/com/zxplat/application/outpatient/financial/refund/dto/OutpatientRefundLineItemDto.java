@@ -27,7 +27,6 @@ public class OutpatientRefundLineItemDto {
 
     /** 原支付主单主键。 */
     @JsonSerialize(using = ToStringSerializer.class)
-    /** 原支付主单主键。 */
     @Schema(description = "原支付主单主键")
     private Long paymentId;
 
@@ -43,7 +42,25 @@ public class OutpatientRefundLineItemDto {
     @Schema(description = "项目名称展示")
     private String itemDisplayName;
 
-    /** 行金额。 */
-    @Schema(description = "行金额")
+    /** 行金额（拟退行为拟退额；待重收行为重收额；数量半退已按量拆开）。 */
+    @Schema(description = "行金额（角色语义：拟退额或重收额）")
     private BigDecimal lineTotalAmount;
+
+    /**
+     * 行角色：{@code REFUNDING}=拟退；{@code RECHARGE}=半退保留待重收（执行侧再生后再结）。
+     */
+    @Schema(description = "行角色：REFUNDING 拟退 / RECHARGE 待重收")
+    private String lineRoleEnum;
+
+    /**
+     * 本行展示数量（拟退=拟退量；待重收=保留量；项目半退整行时等于源数量）。
+     */
+    @Schema(description = "本行展示数量")
+    private BigDecimal quantityValue;
+
+    /**
+     * 数量单位展示文案（目录单位槽优先，否则回落收费行 quantity_unit 原码；与医生站可退行同口径）。
+     */
+    @Schema(description = "数量单位展示文案")
+    private String quantityUnit;
 }

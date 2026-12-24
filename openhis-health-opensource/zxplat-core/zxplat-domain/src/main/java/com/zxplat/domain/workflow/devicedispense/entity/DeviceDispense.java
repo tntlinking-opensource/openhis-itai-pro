@@ -9,6 +9,7 @@ import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.enums.DispenseStatus;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -24,12 +25,14 @@ import java.time.LocalDateTime;
  * <p>对应表：wkf_device_dispense。</p>
  *
  * <p>边界：本聚合只维护发放事实与状态迁移；库存扣减/回补、追溯轨迹、收费联动由应用层编排。</p>
+ *
+ * <p>实现 {@link IExcludeFromAudit}：发放状态迁移高频，不写入 {@code zxplat_audit_logs}。</p>
  */
 @Getter
 @Setter
 @Entity
 @Table(name = "wkf_device_dispense")
-public class DeviceDispense extends BaseAuditedEntity {
+public class DeviceDispense extends BaseAuditedEntity implements IExcludeFromAudit {
 
     @Column(name = "bus_no", nullable = false)
     private String busNo;
@@ -75,6 +78,13 @@ public class DeviceDispense extends BaseAuditedEntity {
 
     @Column(name = "location_id")
     private Long locationId;
+
+    /**
+     * 发放货位（{@code adm_location.id}，形态 STORE）。
+     * <p>器材房已启用货位时由 FIFO/手选写入；未启用则可空。见 DD-库存货位。</p>
+     */
+    @Column(name = "location_store_id")
+    private Long locationStoreId;
 
     @Column(name = "part_type_code")
     private String partTypeCode;
@@ -140,7 +150,8 @@ public class DeviceDispense extends BaseAuditedEntity {
     }
 
     /**
-     * 草稿初始化；预减窗口 {@link DoctorStationOrderCatalogConstants#DISPENSE_RESERVE_DRAFT_LIMIT_HOURS} 小时。
+     * 草稿初始化；预减窗口 {@link DoctorStationOrderCatalogConstants#DISPENSE_RESERVE_DRAFT_LIMIT_HOURS} 小时
+     * （目录预减读侧：草稿须 {@code now &lt; limitTime}，见 BR-DD-QRY-003）。
      */
     public void initDraft() {
         LocalDateTime now = LocalDateTime.now();
@@ -167,7 +178,9 @@ public class DeviceDispense extends BaseAuditedEntity {
     }
 
     /**
-     * 草稿 → 待发；刷新预减窗口为 {@link DoctorStationOrderCatalogConstants#DISPENSE_RESERVE_PREPARATION_LIMIT_HOURS} 小时。
+     * 草稿 → 待发；落库刷新 {@code limit_time} 为待发偏移小时（审计/兼容）。
+     *
+     * <p>目录预减对 {@code PREPARATION} 不按该窗过期（BR-DD-QRY-003），仍一直占至执行或取消。</p>
      */
     public void draftToPreparation() {
         assertPromotable();
@@ -184,7 +197,10 @@ public class DeviceDispense extends BaseAuditedEntity {
     }
 
     /**
-     * 执行路径初始化（待发）；预减窗口 {@link DoctorStationOrderCatalogConstants#DISPENSE_RESERVE_PREPARATION_LIMIT_HOURS} 小时。
+     * 执行路径初始化（待发）；落库 {@code limit_time} 取
+     * {@link DoctorStationOrderCatalogConstants#DISPENSE_RESERVE_PREPARATION_LIMIT_HOURS} 小时偏移（审计/兼容）。
+     *
+     * <p>目录预减对 {@code PREPARATION} 不按该窗过期（BR-DD-QRY-003）。</p>
      */
     public void initPreparation() {
         LocalDateTime now = LocalDateTime.now();

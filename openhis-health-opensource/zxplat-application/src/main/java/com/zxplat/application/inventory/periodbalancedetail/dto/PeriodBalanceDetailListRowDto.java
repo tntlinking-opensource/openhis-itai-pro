@@ -27,6 +27,15 @@ public class PeriodBalanceDetailListRowDto {
     @Schema(description = "品种主键")
     private Long itemId;
 
+    /** 货位主键；未启用货位或未指定货位行为 null。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "货位主键 locationStoreId")
+    private Long locationStoreId;
+
+    /** 货位名称展示。 */
+    @Schema(description = "货位名称")
+    private String locationStoreName;
+
     /** 院内编码。 */
     @Schema(description = "院内编码")
     private String itemNo;

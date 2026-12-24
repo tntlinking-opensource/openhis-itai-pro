@@ -14,6 +14,7 @@ import lombok.experimental.Accessors;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 已结算支付单摘要 DTO（IF-IP-STL-07；AS-IP-FIN-004 读侧增量）。
@@ -66,6 +67,23 @@ public class SettledPaymentBriefDto {
     /** 本单用户渠道实收合计 C（现金/微信等；不含冲抵与医保基金）。 */
     @Schema(description = "渠道实收合计 C")
     private BigDecimal channelPayable;
+
+    /**
+     * 出院全结同秒现金退预交金合计（HOSPITAL_DEPOSIT / UN_PAY / SUCCESS，按 bill_date 对齐本结单）。
+     *
+     * <p>无多退为 0；逆向/已反结历史条为 0。已结页「应付个人现金」须据此展示「退现金」，
+     * 禁止仅凭冲抵额大于 0 且渠道实收为 0 写「无需收退」。</p>
+     */
+    @Schema(description = "应退预交金金额（已结回填）")
+    private BigDecimal prepayRefundAmount;
+
+    /**
+     * 是否全额退清预交金（R6：个人现金应付 P 为 0 且应退大于 0）。
+     *
+     * <p>仅影响已结页文案「全额退现金」；无退或冲抵后盈余退为 false。</p>
+     */
+    @Schema(description = "是否全额退预交金")
+    private Boolean prepayFullRefund;
 
     /** 支付流水状态 code（SUCCESS/REFUNDED 等）。 */
     @Schema(description = "支付流水状态 code")
@@ -212,4 +230,8 @@ public class SettledPaymentBriefDto {
     /** 账户余额。 */
     @Schema(description = "账户余额")
     private BigDecimal ybBalc;
+
+    /** setldetail 基金分项；用于把其他支出显示成具体基金名称。 */
+    @Schema(description = "医保基金分项")
+    private List<SettledInsuranceFundLineDto> ybFundDetails;
 }

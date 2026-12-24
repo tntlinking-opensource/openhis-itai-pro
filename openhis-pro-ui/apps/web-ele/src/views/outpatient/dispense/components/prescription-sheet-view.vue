@@ -18,6 +18,8 @@ import { splitTraceNoCommaString } from '#/utils/trace';
 
 import {
   resolveBatchNoByPick,
+  resolveInventoryPickSelectValue,
+  resolveLotPickOptionsForDispenseLine,
   resolveRemainingStockTextByPick,
 } from '../services/dispense-lot-pick';
 
@@ -80,6 +82,11 @@ const inventoryPickByLineId = defineModel<Record<string, string>>('inventoryPick
   default: () => ({}),
 });
 
+/** 行级货位选择（库房启用货位时） */
+const storePickByLineId = defineModel<Record<string, string>>('storePickByLineId', {
+  default: () => ({}),
+});
+
 /** 追溯码弹窗 */
 const traceDialogVisible = ref(false);
 const traceDialogTitle = ref('追溯码');
@@ -91,23 +98,16 @@ const stockDialogVisible = ref(false);
 /** 是否医生站处方单版式（无药房/追溯码/批号/厂家） */
 const isDoctorRx = computed(() => props.variant === 'doctorRx');
 
-/** 库存弹窗行：批号/剩余随当前选中覆盖 */
-const stockDialogRows = computed(() => {
-  const rows = props.data.stockLines ?? [];
-  return rows.map((row) => {
-    const id = row.dispenseId;
-    const pick = id ? inventoryPickByLineId.value[id] : undefined;
-    return {
-      ...row,
-      batchNo: resolveBatchNoByPick(row.lotPickOptions, pick, row.batchNo),
-      remainingStockText: resolveRemainingStockTextByPick(
-        row.lotPickOptions,
-        pick,
-        row.remainingStockText,
-      ),
-    };
-  });
-});
+/** 库存弹窗：只读行（改批号在笺面单框，不在此弹窗下拉） */
+const stockDialogRows = computed(() => props.data.stockLines ?? []);
+
+/**
+ * 货位列显隐：跟笺面数据口径一致——库房有启用货位且行上确有货位名才显示。
+ * 药房无货位能力时整列不出现（禁止空货位列占位）。
+ */
+const stockDialogShowStoreColumn = computed(
+  () => props.data.stockShowLocationStoreColumn === true,
+);
 
 /** 印章色：按状态区分 */
 const statusSealTone = computed(() => {
@@ -148,12 +148,34 @@ function openStockDialog() {
   stockDialogVisible.value = true;
 }
 
-/** 西药行是否可在笺面改批号 */
+/** 西药行是否可在笺面改批号（单框：批号×货位） */
 function canChangeLotOnLine(line: PrescriptionSheetLine): boolean {
-  return Boolean(line.canChangeLot && line.dispenseId && line.lotPickOptions?.length);
+  if (!line.canChangeLot || !line.dispenseId) return false;
+  return lotPickOptionsOnLine(line).length > 0;
 }
 
-/** 更新发放行批号选择 */
+/**
+ * 笺面行批号选项：本库全部批号×货位（无货位不拼名）。
+ * 笺面字段是 lotPickOptions，共用解析器读 inventoryPickOptions，这里做别名映射。
+ */
+function lotPickOptionsOnLine(line: PrescriptionSheetLine) {
+  return resolveLotPickOptionsForDispenseLine({
+    ...line,
+    inventoryPickOptions: line.lotPickOptions,
+  });
+}
+
+/** 笺面批号下拉绑定值：失配时不绑编码，禁止把 JSON 搂到界面 */
+function lotPickSelectValueOnLine(line: PrescriptionSheetLine): string | undefined {
+  const id = line.dispenseId?.trim();
+  if (!id) return undefined;
+  return resolveInventoryPickSelectValue(
+    lotPickOptionsOnLine(line),
+    inventoryPickByLineId.value[id],
+  );
+}
+
+/** 更新发放行批号选择（编码内已含货位） */
 function setLineLotPick(dispenseId: string, value: string) {
   inventoryPickByLineId.value = { ...inventoryPickByLineId.value, [dispenseId]: value };
 }
@@ -165,23 +187,26 @@ function onWesternLotPick(line: PrescriptionSheetLine, value: unknown) {
   setLineLotPick(id, String(value ?? ''));
 }
 
-/** 库存弹窗行改批号 */
-function onStockLotPick(row: { dispenseId?: string }, value: unknown) {
-  const id = row.dispenseId?.trim();
-  if (!id) return;
-  setLineLotPick(id, String(value ?? ''));
-}
-
-/** 笺面西药行当前批号展示（含剩余） */
+/**
+ * 笺面西药行批号展示：批号 + 真实货位 + 剩余。
+ * 有货位名（非「库房级」）时显式带出，与剩余库存弹窗同行一致。
+ */
 function westernLotDisplay(line: PrescriptionSheetLine): string {
   const id = line.dispenseId;
   const pick = id ? inventoryPickByLineId.value[id] : undefined;
-  const batch = resolveBatchNoByPick(line.lotPickOptions, pick, line.batchNo);
-  const remaining = resolveRemainingStockTextByPick(
-    line.lotPickOptions,
-    pick,
-    line.remainingStockText,
-  );
+  const opts = lotPickOptionsOnLine(line);
+  let batch = resolveBatchNoByPick(opts, pick, line.batchNo);
+  const remaining = resolveRemainingStockTextByPick(opts, pick, line.remainingStockText);
+  const store = String(line.locationStoreName ?? '').trim();
+  // 批号文案尚未带货位、且货位不是糊成的「库房级」时补上
+  if (
+    store &&
+    store !== '—' &&
+    store !== '库房级' &&
+    !batch.includes(store)
+  ) {
+    batch = `${batch} / ${store}`;
+  }
   if (!remaining || remaining === '—') {
     return batch;
   }
@@ -480,17 +505,15 @@ function formatDoctorRxUsage(usage: string | undefined): string {
                 >
                   批号：
                   <ElSelect
-                    :model-value="
-                      line.dispenseId ? inventoryPickByLineId[line.dispenseId] : undefined
-                    "
+                    :model-value="lotPickSelectValueOnLine(line)"
                     filterable
                     size="small"
                     placeholder="选择批号"
-                    class="medicine-line__lot-select"
+                    class="medicine-line__lot-select medicine-line__lot-select--wide"
                     @update:model-value="(v) => onWesternLotPick(line, v)"
                   >
                     <ElOption
-                      v-for="opt in line.lotPickOptions"
+                      v-for="opt in lotPickOptionsOnLine(line)"
                       :key="opt.value"
                       :label="opt.label"
                       :value="opt.value"
@@ -543,9 +566,11 @@ function formatDoctorRxUsage(usage: string | undefined): string {
     <div v-else class="sheet-trace-dialog-empty">暂无追溯码</div>
   </AppDialog>
 
-  <AppDialog v-model="stockDialogVisible" title="药品剩余库存" width="640px" destroy-on-close>
+  <AppDialog v-model="stockDialogVisible" title="药品剩余库存" width="720px" destroy-on-close>
+    <!-- key 强制按是否有货位列重建，避免 ElTableColumn v-if 残留空列 -->
     <ElTable
       v-if="stockDialogRows.length > 0"
+      :key="stockDialogShowStoreColumn ? 'stock-with-store' : 'stock-no-store'"
       :data="stockDialogRows"
       size="small"
       max-height="360"
@@ -554,33 +579,36 @@ function formatDoctorRxUsage(usage: string | undefined): string {
       <ElTableColumn
         prop="itemName"
         label="药品名称"
-        min-width="160"
+        min-width="140"
         align="center"
         header-align="center"
         show-overflow-tooltip
       />
-      <ElTableColumn label="批号" min-width="220" align="center" header-align="center">
+      <ElTableColumn
+        v-if="stockDialogShowStoreColumn"
+        key="stock-store-col"
+        label="货位"
+        min-width="100"
+        align="center"
+        header-align="center"
+      >
         <template #default="{ row }">
-          <ElSelect
-            v-if="row.canChangeLot && row.dispenseId && row.lotPickOptions?.length"
-            :model-value="inventoryPickByLineId[row.dispenseId]"
-            filterable
-            size="small"
-            placeholder="选择批号"
-            class="!w-full"
-            @update:model-value="(v) => onStockLotPick(row, v)"
-          >
-            <ElOption
-              v-for="opt in row.lotPickOptions"
-              :key="opt.value"
-              :label="opt.label"
-              :value="opt.value"
-            />
-          </ElSelect>
-          <span v-else>{{ row.batchNo || '—' }}</span>
+          <span>{{ row.locationStoreName || '' }}</span>
         </template>
       </ElTableColumn>
       <ElTableColumn
+        key="stock-lot-col"
+        label="批号"
+        min-width="140"
+        align="center"
+        header-align="center"
+      >
+        <template #default="{ row }">
+          <span>{{ row.batchNo || '—' }}</span>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn
+        key="stock-remain-col"
         prop="remainingStockText"
         label="剩余库存"
         width="140"
@@ -1142,6 +1170,11 @@ function formatDoctorRxUsage(usage: string | undefined): string {
 .medicine-line__lot-select {
   width: 200px;
   max-width: min(220px, 55vw);
+}
+
+.medicine-line__lot-select--wide {
+  width: 280px;
+  max-width: min(320px, 70vw);
 }
 
 .medicine-line__main--doctor-rx {

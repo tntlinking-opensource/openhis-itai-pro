@@ -181,7 +181,10 @@ async function handleSubmit() {
       activityDefinitionId,
       rateCode,
       unitCode,
-      performOrgId: preserveApiIdForRequest(selected?.defaultPerformOrgId),
+      // 目录剔除医院根后可能无默认；回落患者就诊开立科室
+      performOrgId:
+        preserveApiIdForRequest(selected?.defaultPerformOrgId) ||
+        preserveApiIdForRequest(patient.organizationId),
     });
     if (res.success === false) {
       ElMessage.error(String(res.message ?? '').trim() || '开立护理级别失败');

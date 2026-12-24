@@ -28,7 +28,6 @@ import {
 import {
   isPatientAdmittedToday,
   mapQueueItemToPatientItem,
-  mapTaskFiltersToApiFilter,
   matchPatientTaskFilters,
   shouldRequestPendingExecuteCount,
   mapWardTreeToRegionOptions,
@@ -66,6 +65,10 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
   /** 病区/病房筛选区是否展开。 */
   const filterPanelExpanded = ref(true);
   const queueLoading = ref(false);
+  /**
+   * 队列拉取世代号：搜索防抖与静默轮询交错时，丢弃过期响应，避免整表被旧结果盖掉闪一下。
+   */
+  let queueFetchGeneration = 0;
   const statusOptions: Array<{ label: string; value: PatientTaskFilter }> = [
     { label: '待校对', value: 'pending-audit' },
     { label: '待执行', value: 'pending-execute' },
@@ -124,10 +127,10 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
       if (!matchRegion || !matchWard) {
         return false;
       }
-      // 任务多选：空=全部；多项 OR（单选时后端已收窄，再滤一次无害）
+      // 任务筛选：与「全部」同路径拉齐后本地 OR 过滤（BR-IP-NUR-007；不再下传 nurseStationTaskFilter）
       return matchPatientTaskFilters(item, taskFilters);
     });
-    // 展示层按预计算床号键排序；不改 patients 源序，静默轮询 sameMembership 不变
+    // 展示层按预计算床号键排序；不改 patients 源序（静默轮询按 id 集合原地 patch）
     list.sort(comparePatientItemsByBedNo);
     return list;
   });
@@ -178,9 +181,9 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
     const silentPoll = options?.silentPoll === true;
     const locationParams = resolveQueueLocationParams();
     const taskFilters = statusFilters.value;
-    const taskFilter = mapTaskFiltersToApiFilter(taskFilters);
-    // 首屏/手动刷新：仅在勾了待执行等筛选时算「执」（与后端默认一致，极轻）
-    // 静默轮询：国基开启时带执计数，回填气泡；不挡首屏
+    // 与「全部」同路径：不下传 nurseStationTaskFilter（避免服务端全员预扫）；待校对/待执行拉齐后本地过滤
+    // 首屏/手动刷新：仅勾了待执行等筛选时对本页算「执」
+    // 静默轮询：院点开启时带执计数，原地 patch，不置 queueLoading、不 toast
     const needExecuteCount = silentPoll
       ? NURSE_STATION_QUEUE_POLL.enabled || shouldRequestPendingExecuteCount(taskFilters)
       : shouldRequestPendingExecuteCount(taskFilters);
@@ -188,7 +191,6 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
       ...locationParams,
       includePendingExecuteCount: needExecuteCount ? true : undefined,
       keyword: keyword.value.trim() || undefined,
-      nurseStationTaskFilter: taskFilter,
       pageSize: QUEUE_PAGE_SIZE,
     };
     const pollOpts = silentPoll ? { silentPoll: true } : undefined;
@@ -235,17 +237,29 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
 
   /** 加载在院患者队列（带 loading；多页时首页回写后继续拉）。 */
   async function loadPatientQueue() {
+    const generation = ++queueFetchGeneration;
     queueLoading.value = true;
     try {
       const rows = await fetchAllPatientQueueRows((accumulated) => {
+        // 过期请求不渐进回写，避免搜索切换时旧页把列表闪空/闪旧
+        if (generation !== queueFetchGeneration) {
+          return;
+        }
         patients.value = accumulated;
       });
+      if (generation !== queueFetchGeneration) {
+        return;
+      }
       patients.value = rows;
       onPatientsSettled?.();
     } catch {
-      ElMessage.error('加载患者队列失败，请稍后重试');
+      if (generation === queueFetchGeneration) {
+        ElMessage.error('加载患者队列失败，请稍后重试');
+      }
     } finally {
-      queueLoading.value = false;
+      if (generation === queueFetchGeneration) {
+        queueLoading.value = false;
+      }
     }
   }
 
@@ -277,8 +291,42 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
     return hints;
   }
 
+  /** 静默轮询：把下一帧字段写回已有患者对象（不碰 selected）。 */
+  function patchPatientItemFromQueueRow(target: PatientItem, source: PatientItem) {
+    target.pendingAudit = source.pendingAudit;
+    target.pendingExecute = source.pendingExecute;
+    target.taskTag = source.taskTag;
+    target.riskText = source.riskText;
+    target.accountBalance = source.accountBalance;
+    target.accountBalanceDisplayMode = source.accountBalanceDisplayMode;
+    target.accountBalanceSummaryText = source.accountBalanceSummaryText;
+    target.accountBalanceSubText = source.accountBalanceSubText;
+    target.availableBalance = source.availableBalance;
+    target.pendingSettlementTotal = source.pendingSettlementTotal;
+    target.paidAmount = source.paidAmount;
+    target.prepayNetBalance = source.prepayNetBalance;
+    target.lowBalanceWarning = source.lowBalanceWarning;
+    target.statusEnum = source.statusEnum;
+    target.statusEnumText = source.statusEnumText;
+    if (target.bedNo !== source.bedNo) {
+      target.bedNo = source.bedNo;
+      applyNurseStationBedSortKeys(target);
+    }
+    target.bedLocationId = source.bedLocationId;
+    target.level = source.level;
+    target.admissionTime = source.admissionTime;
+    target.startTime = source.startTime;
+    target.name = source.name;
+    target.diagnosis = source.diagnosis;
+    target.wardId = source.wardId;
+    target.regionId = source.regionId;
+    target.houseName = source.houseName;
+    target.wardName = source.wardName;
+  }
+
   /**
    * 将静默轮询结果合并进现有队列：优先原地改「校/执」，避免右侧业务区因 patients 换引用误重拉。
+   * 人选集合相同（与接口返回顺序无关）时保持数组引用，避免搜索态下顺序抖动导致整表闪烁。
    * 人选集合变化时重建列表，但复用已有患者对象引用。
    *
    * @returns 待校/待执数量上升的患者，供浮层提示
@@ -286,40 +334,20 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
   function applySilentPatientQueuePatch(nextRows: PatientItem[]): NurseStationTaskIncreaseHint[] {
     const prevList = patients.value;
     const prevById = new Map(prevList.map((item) => [item.id, item]));
+    const nextById = new Map(nextRows.map((item) => [item.id, item]));
     const increases = collectTaskIncreases(prevById, nextRows);
+    // 按 id 集合比较，不要求与接口顺序一致（模糊搜索返回序常抖）
     const sameMembership =
       prevList.length === nextRows.length &&
-      prevList.every((item, index) => item.id === nextRows[index]?.id);
+      prevList.every((item) => nextById.has(item.id));
 
     if (sameMembership) {
-      for (let i = 0; i < nextRows.length; i += 1) {
-        const prev = prevList[i];
-        const next = nextRows[i];
-        if (!prev || !next) {
+      for (const prev of prevList) {
+        const next = nextById.get(prev.id);
+        if (!next) {
           continue;
         }
-        // 左侧气泡/卡片任务数；不碰 selected（由 selection 维护）
-        prev.pendingAudit = next.pendingAudit;
-        prev.pendingExecute = next.pendingExecute;
-        prev.taskTag = next.taskTag;
-        prev.riskText = next.riskText;
-        prev.accountBalance = next.accountBalance;
-        prev.accountBalanceDisplayMode = next.accountBalanceDisplayMode;
-        prev.accountBalanceSummaryText = next.accountBalanceSummaryText;
-        prev.accountBalanceSubText = next.accountBalanceSubText;
-        prev.availableBalance = next.availableBalance;
-        prev.pendingSettlementTotal = next.pendingSettlementTotal;
-        prev.lowBalanceWarning = next.lowBalanceWarning;
-        prev.statusEnum = next.statusEnum;
-        prev.statusEnumText = next.statusEnumText;
-        if (prev.bedNo !== next.bedNo) {
-          prev.bedNo = next.bedNo;
-          applyNurseStationBedSortKeys(prev);
-        }
-        prev.bedLocationId = next.bedLocationId;
-        prev.level = next.level;
-        prev.admissionTime = next.admissionTime;
-        prev.startTime = next.startTime;
+        patchPatientItemFromQueueRow(prev, next);
       }
       return increases;
     }
@@ -329,33 +357,7 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
       if (!existing) {
         return row;
       }
-      existing.pendingAudit = row.pendingAudit;
-      existing.pendingExecute = row.pendingExecute;
-      existing.taskTag = row.taskTag;
-      existing.riskText = row.riskText;
-      existing.accountBalance = row.accountBalance;
-      existing.accountBalanceDisplayMode = row.accountBalanceDisplayMode;
-      existing.accountBalanceSummaryText = row.accountBalanceSummaryText;
-      existing.accountBalanceSubText = row.accountBalanceSubText;
-      existing.availableBalance = row.availableBalance;
-      existing.pendingSettlementTotal = row.pendingSettlementTotal;
-      existing.lowBalanceWarning = row.lowBalanceWarning;
-      existing.statusEnum = row.statusEnum;
-      existing.statusEnumText = row.statusEnumText;
-      if (existing.bedNo !== row.bedNo) {
-        existing.bedNo = row.bedNo;
-        applyNurseStationBedSortKeys(existing);
-      }
-      existing.bedLocationId = row.bedLocationId;
-      existing.level = row.level;
-      existing.admissionTime = row.admissionTime;
-      existing.startTime = row.startTime;
-      existing.name = row.name;
-      existing.diagnosis = row.diagnosis;
-      existing.wardId = row.wardId;
-      existing.regionId = row.regionId;
-      existing.houseName = row.houseName;
-      existing.wardName = row.wardName;
+      patchPatientItemFromQueueRow(existing, row);
       return existing;
     });
     return increases;
@@ -371,8 +373,13 @@ export function useNurseStationPatientData(options: UseNurseStationPatientDataOp
     if (queueLoading.value) {
       return [];
     }
+    // 只快照、不递增：搜索/筛选 bump 世代后，本轮结果作废，避免盖回闪一下
+    const generationAtStart = queueFetchGeneration;
     try {
       const rows = await fetchAllPatientQueueRows(undefined, { silentPoll: true });
+      if (generationAtStart !== queueFetchGeneration || queueLoading.value) {
+        return [];
+      }
       const increases = applySilentPatientQueuePatch(rows);
       onPatientsSettled?.();
       return increases;

@@ -32,6 +32,12 @@ public class UserDto {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
+    /**
+     * 角色展示名摘要（顿号拼接）；列表 getList 批量回填，避免前端逐用户 getRoles。
+     * 可空：未 enrich 或无角色时为空。
+     */
+    private String roleNames;
+
     /** {@code adm_practitioner.id} */
     @JsonSerialize(using = ToStringSerializer.class)
     private Long practitionerId;

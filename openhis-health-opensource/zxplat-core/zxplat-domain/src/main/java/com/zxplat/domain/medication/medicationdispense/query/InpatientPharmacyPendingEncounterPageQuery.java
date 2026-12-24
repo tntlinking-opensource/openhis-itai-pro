@@ -13,8 +13,9 @@ import java.util.List;
 /**
  * 住院发药就诊队列分页查询（存在药品发放事实且队列可见就诊的主键分页）。
  *
- * <p>对齐 AS-IP-PHA-001 IF-IPP-02：库房集合、发放状态子集、可选病区与关键字；
- * 可见态含在院与出院轨（PENDING/COMPLETED/DISCHARGED）；不按 {@code status_changed_time} 时间窗筛选。</p>
+ * <p>对齐 AS-IP-PHA-001 IF-IPP-02：库房集合、发放状态子集、可选病区/关键字/入院日窗
+ *（父类 {@code startDate}/{@code endDate} → {@code Encounter.start_time}）；
+ * 可见态含在院与出院轨（PENDING/COMPLETED/DISCHARGED）；不按 {@code status_changed_time} 筛选。</p>
  */
 @Getter
 @Setter

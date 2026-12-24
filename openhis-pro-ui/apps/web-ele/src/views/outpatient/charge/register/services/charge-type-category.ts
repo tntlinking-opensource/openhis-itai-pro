@@ -90,20 +90,25 @@ export function normalizeInsuplcAdmdvs(admdvs?: string): string {
   return String(admdvs ?? '').replaceAll(/\D/g, '');
 }
 
-/** 吉林省级医保区划前缀（前两位）。 */
+/** 缺省就医地省级前缀（未配置合同就医地时回退，兼容吉林院点）。 */
 export const JILIN_INSUPLC_PROVINCE_PREFIX = '22';
 
 /**
- * 是否跨省参保（相对吉林就医地）。
- * 口径：参保地去非数字后长度≥2 且前两位 ≠ {@link JILIN_INSUPLC_PROVINCE_PREFIX}。
- * 无法判定（空/过短）时返回 false，不强制挂号费自费。
+ * 是否跨省参保（相对当前院点就医地）。
+ * 口径：参保地与就医地去非数字后，前两位不同即为跨省。
+ * `mdtrtareaAdmdvs` 缺省时回退 {@link JILIN_INSUPLC_PROVINCE_PREFIX}；参保地空/过短返回 false。
  */
-export function isCrossProvinceInsuplc(insuplcAdmdvs?: string | null): boolean {
+export function isCrossProvinceInsuplc(
+  insuplcAdmdvs?: string | null,
+  mdtrtareaAdmdvs?: string | null,
+): boolean {
   const digits = normalizeInsuplcAdmdvs(insuplcAdmdvs ?? '');
   if (digits.length < 2) {
     return false;
   }
-  return !digits.startsWith(JILIN_INSUPLC_PROVINCE_PREFIX);
+  const mdtrt = normalizeInsuplcAdmdvs(mdtrtareaAdmdvs ?? '');
+  const homePrefix = mdtrt.length >= 2 ? mdtrt.slice(0, 2) : JILIN_INSUPLC_PROVINCE_PREFIX;
+  return !digits.startsWith(homePrefix);
 }
 
 /** 吉林院点常用参保地医保区划 → 展示地名（未知码保留原值） */

@@ -14,10 +14,13 @@ import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.enums.SupplierStatus;
 import com.zxplat.domain.share.enums.SupplierType;
 import com.zxplat.framework.core.application.exception.BusinessException;
+import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -201,14 +204,19 @@ public class SupplierQueryService {
     }
 
     /**
-     * 按名称模糊匹配分页查询供应商，支持管理端检索；分页由数据库完成。
+     * 按名称 / 拼音 / 五笔模糊匹配分页查询供应商，支持管理端与选择类检索；分页由数据库完成。
      *
-     * @param name 名称关键字，null 视为空串即不按名称收窄
+     * @param name 关键字，null 视为空串即不收窄（名称/拼音/五笔任一命中）
+     * @param typeEnums 类型 code 列表（与 {@link SupplierType#getCode()} 一致）；空或 null 不按类型过滤
      * @param pageNo 页码（0 基），null 时默认首页
      * @param pageSize 每页条数，null 时使用批量上限常量
      * @return 分页列表项
      */
-    public Page<SupplierListItemQueryModel> pageSuppliers(String name, Integer pageNo, Integer pageSize) {
+    public Page<SupplierListItemQueryModel> pageSuppliers(
+        String name,
+        List<String> typeEnums,
+        Integer pageNo,
+        Integer pageSize) {
         int normalizedPageNo;
         // 未传页码时从第一页查起，避免调用方 NPE
         if (pageNo == null) {
@@ -225,14 +233,60 @@ public class SupplierQueryService {
         }
         Pageable pageable = PageRequest.of(normalizedPageNo, normalizedPageSize, Sort.by(Sort.Direction.DESC, FieldNameConstants.CREATED_AT));
         String normalizedName;
-        // null 名称按空串处理，语义为「不按名称过滤」由仓储 like 实现
+        // null 关键字按空串处理，语义为「不按关键字过滤」
         if (name == null) {
             normalizedName = "";
         } else {
             normalizedName = name;
         }
-        Page<Supplier> page = repository.findAllByNameContaining(normalizedName, pageable);
+        List<String> normalizedTypes = normalizePageTypeEnums(typeEnums);
+        Specification<Supplier> specification = buildPageSpecification(normalizedName, normalizedTypes);
+        Page<Supplier> page = repository.findAll(specification, pageable);
         return page.map(this::toListItemModel);
+    }
+
+    /**
+     * 规范化分页类型筛选：去空白、去重；全无效时返回空列表表示「不按类型过滤」。
+     */
+    private List<String> normalizePageTypeEnums(List<String> typeEnums) {
+        if (typeEnums == null || typeEnums.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<String> distinct = new LinkedHashSet<>();
+        for (String raw : typeEnums) {
+            if (raw == null) {
+                continue;
+            }
+            String trimmed = raw.trim();
+            if (!trimmed.isEmpty()) {
+                distinct.add(trimmed);
+            }
+        }
+        return distinct.isEmpty() ? List.of() : new ArrayList<>(distinct);
+    }
+
+    /**
+     * 管理端分页：可选类型 IN + 名称/拼音/五笔 OR 模糊（空关键字不收窄）。
+     */
+    private Specification<Supplier> buildPageSpecification(String keyword, List<String> typeEnums) {
+        return (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (typeEnums != null && !typeEnums.isEmpty()) {
+                predicates.add(root.get(FieldNameConstants.TYPE_ENUM).in(typeEnums));
+            }
+            String normalizedKeyword = keyword == null ? "" : keyword.trim();
+            if (StringUtils.isNotBlank(normalizedKeyword)) {
+                String likePattern = "%" + normalizedKeyword.toLowerCase() + "%";
+                Predicate nameLike = cb.like(cb.lower(root.get(FieldNameConstants.NAME)), likePattern);
+                Predicate pyLike = cb.like(cb.lower(root.get(FieldNameConstants.PY_STR)), likePattern);
+                Predicate wbLike = cb.like(cb.lower(root.get(FieldNameConstants.WB_STR)), likePattern);
+                predicates.add(cb.or(nameLike, pyLike, wbLike));
+            }
+            if (predicates.isEmpty()) {
+                return cb.conjunction();
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
     }
 
     /**

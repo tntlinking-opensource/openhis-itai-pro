@@ -54,7 +54,7 @@ public class ProcedureLineSnapshot {
     /** 二助姓名。 */
     private String asit2Name;
 
-    /** 配合护士姓名。 */
+    /** 巡回护士姓名（病案手术行；下拉池=ROLE_CIRCULATING_NURSE）。 */
     private String nurseName;
 
     /** 麻醉医师姓名。 */

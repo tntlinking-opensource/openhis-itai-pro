@@ -1,4 +1,4 @@
-﻿<script lang="ts" setup>
+<script lang="ts" setup>
 import type {
   CreateDeviceCatalogParams,
   DeviceCatalogInitResponse,
@@ -55,6 +55,11 @@ import {
 } from '#/chs/utils/apply-national-catalog-fields';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { matchSelectOptionKeyword } from '#/utils/select-option-keyword';
+import {
+  resolveHvcmFlagByYbNo,
+  stripYbNoSpaces,
+} from '#/views/basic/devicecatalog/device-catalog-chargeable-yb';
+import { deviceCatalogFormConfig } from '#/views/basic/devicecatalog/device-catalog-form.config';
 
 interface Props {
   modelValue: boolean;
@@ -122,6 +127,8 @@ const { handleFormKeydown: handleDeviceFormKeydown } = useFormKeyboardNavigation
 const initOptions = ref<DeviceCatalogInitResponse>({} as DeviceCatalogInitResponse);
 const originalData = ref<Partial<DeviceCatalogItem>>({});
 const editabilityCode = ref(CATALOG_EDITABILITY_OK);
+/** 目录售价策略下放开零售价 */
+const salePriceEditable = ref(false);
 const editabilityMessage = ref('');
 
 const catalogStructureLocked = computed(() => isCatalogStructureLocked(editabilityCode.value));
@@ -134,10 +141,12 @@ const BOOLEAN_FLAG_FIELDS = [
   'chargeableFlag',
 ] as const;
 
-/** 业务信息内联复选组 */
+/**
+ * 业务信息内联复选组。
+ * <p>医保标记 ybFlag 产品级已隐藏（结算不看该位；CHS 仍可由选码写入表单值）。</p>
+ */
 const CHECKBOX_INLINE_GROUP_FIELDS = [
   'allergenFlag',
-  'ybFlag',
   'hvcmFlag',
   'chargeableFlag',
 ] as const;
@@ -340,7 +349,11 @@ function canApplyDeviceCatalogField(fieldName: string, catalogHasValue: boolean)
   if (!catalogHasValue) {
     return false;
   }
-  return !isDeviceCatalogFieldLocked(editabilityCode.value, fieldName);
+  return !isDeviceCatalogFieldLocked(
+    editabilityCode.value,
+    fieldName,
+    salePriceEditable.value,
+  );
 }
 
 /**
@@ -348,7 +361,7 @@ function canApplyDeviceCatalogField(fieldName: string, catalogHasValue: boolean)
  */
 async function applyCatalogSelection(row: NationalCatalogItem) {
   const patch: Record<string, unknown> = {
-    ybNo: row.hilistCode ?? '',
+    ybNo: stripYbNoSpaces(String(row.hilistCode ?? '')),
     ybMatchFlag: false,
     ybFlag: true,
   };
@@ -445,15 +458,8 @@ async function applyCatalogSelection(row: NationalCatalogItem) {
   for (const [field, value] of Object.entries(patch)) {
     await formApi.setFieldValue(field, value);
   }
-  // 业务信息内联复选组需同步 ybFlag
-  if (patch.ybFlag === true) {
-    const group = ((await formApi.getValues()) as Record<string, unknown>)
-      .__checkbox_inline_group as Record<string, unknown> | undefined;
-    await formApi.setFieldValue('__checkbox_inline_group', {
-      ...(group && typeof group === 'object' ? group : {}),
-      ybFlag: true,
-    });
-  }
+  // 21 位高值码：院点打开开关时同步勾选高值耗材
+  await maybeAutoMarkHvcmByYbNo(String(patch.ybNo ?? ''));
 
   formData.value = {
     ...formData.value,
@@ -461,6 +467,70 @@ async function applyCatalogSelection(row: NationalCatalogItem) {
   } as Partial<DeviceCatalogItem>;
 
   ElMessage.success(`已选用医保编码 ${row.hilistCode}，保存耗材后可上传 3301`);
+}
+
+/**
+ * 院点：仅医保码 21 位勾选高值，其它位数（含输入中间态）取消。
+ *
+ * @param ybNo 当前医保编码（可含空白）
+ */
+async function maybeAutoMarkHvcmByYbNo(ybNo: string) {
+  if (!deviceCatalogFormConfig.autoMarkHvcmByYbNo) {
+    return;
+  }
+  const hvcm = resolveHvcmFlagByYbNo(ybNo);
+  const group = ((await formApi.getValues()) as Record<string, unknown>)
+    .__checkbox_inline_group as Record<string, unknown> | undefined;
+  await formApi.setFieldValue('__checkbox_inline_group', {
+    ...(group && typeof group === 'object' ? group : {}),
+    hvcmFlag: hvcm,
+  });
+  formData.value = { ...formData.value, hvcmFlag: hvcm };
+}
+
+/**
+ * 解析医保编码 onInput 入参（ElInput 字符串或原生 input 事件）。
+ *
+ * @param value onInput 原始参数
+ */
+function resolveYbNoInputRaw(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (value && typeof value === 'object' && 'target' in value) {
+    return String((value as { target?: { value?: unknown } }).target?.value ?? '');
+  }
+  return String(value ?? '');
+}
+
+/**
+ * 医保编码输入后立刻去空白回写 UI，再按去空格后的位数同步高值。
+ *
+ * @param value 输入框当前值（可含空白）
+ */
+async function handleYbNoInput(value: unknown) {
+  const cleaned = stripYbNoSpaces(resolveYbNoInputRaw(value));
+  // 必须回写，否则粘贴带空格时 UI 仍显示空格，21 位判断会偏
+  await formApi.setFieldValue('ybNo', cleaned);
+  formData.value = { ...formData.value, ybNo: cleaned };
+  await maybeAutoMarkHvcmByYbNo(cleaned);
+}
+
+/**
+ * 粘贴拦截：先拼出粘贴后文本再去空白写入，避免 UI 先闪带空格码。
+ *
+ * @param e 剪贴板事件
+ */
+function handleYbNoPaste(e: ClipboardEvent) {
+  e.preventDefault();
+  e.stopPropagation();
+  const el = e.target as HTMLInputElement | null;
+  const paste = e.clipboardData?.getData('text') ?? '';
+  const current = String(el?.value ?? formData.value?.ybNo ?? '');
+  const start = el?.selectionStart ?? current.length;
+  const end = el?.selectionEnd ?? current.length;
+  const merged = `${current.slice(0, start)}${paste}${current.slice(end)}`;
+  void handleYbNoInput(merged);
 }
 
 async function handleUpload3301() {
@@ -615,9 +685,11 @@ async function resetFormState() {
   originalData.value = {};
   editabilityCode.value = CATALOG_EDITABILITY_OK;
   editabilityMessage.value = '';
+  salePriceEditable.value = false;
   await formApi.resetForm();
   // 新建默认：勾选「收费耗材」↔ chargeableFlag=true
-  await formApi.setFieldValue('__checkbox_inline_group', { chargeableFlag: true });
+  const defaultGroup = { chargeableFlag: true };
+  await formApi.setFieldValue('__checkbox_inline_group', defaultGroup);
 }
 
 /** 按 editabilityCode 同步表单字段 disabled */
@@ -625,7 +697,45 @@ function syncDeviceEditabilitySchema() {
   if (!formApi?.isMounted) {
     return;
   }
-  formApi.updateSchema(buildCatalogEditabilitySchemaPatches('device', editabilityCode.value));
+  formApi.updateSchema(
+    buildCatalogEditabilitySchemaPatches(
+      'device',
+      editabilityCode.value,
+      salePriceEditable.value,
+    ),
+  );
+}
+
+/**
+ * ElSelect：医保等级/病案结算在 options 或 editability schema 刷新后重写 modelValue，
+ * 避免入库锁定态「选了保存再打开空白」被误判为未落库。
+ */
+async function reapplyUnlockedCatalogSelectCodes(
+  source: Record<string, unknown> = formData.value as Record<string, unknown>,
+) {
+  if (!formApi?.isMounted) {
+    return;
+  }
+  for (const field of ['chrgitmLv', 'mrSettlementTypeCode'] as const) {
+    const code = source?.[field];
+    // 空值不写，避免把已选手动清空
+    if (code === undefined || code === null || code === '') {
+      continue;
+    }
+    await formApi.setFieldValue(field, String(code));
+  }
+}
+
+/** 目录整型下拉 code（医保等级等）提交前转为 number，空则跳过 */
+function coerceCatalogIntegerCode(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) {
+    return undefined;
+  }
+  return n;
 }
 
 function handleDialogClosed() {
@@ -752,6 +862,8 @@ async function loadDetailData() {
     const editability = applyCatalogEditabilityFromDetail(detail);
     editabilityCode.value = editability.code;
     editabilityMessage.value = editability.message;
+    // 目录售价：策略1 放开录入；待签发/pending 仅在改售价保存时由后端拦截
+    salePriceEditable.value = (detail as { salePriceEditable?: boolean }).salePriceEditable === true;
     const normalizedData = normalizeFormSelectValues(detail as Record<string, unknown>);
     normalizeBooleanFields(normalizedData);
     formData.value = { ...normalizedData };
@@ -779,6 +891,8 @@ async function loadDetailData() {
       }
     }
     syncDeviceEditabilitySchema();
+    // 医保等级/病案结算：schema/options 刷新后再写，避免有值不显示（入库后易误判未保存）
+    await reapplyUnlockedCatalogSelectCodes(normalizedData);
   } catch (error) {
     if (loadSeq !== deviceDetailLoadSeq) {
       return;
@@ -842,12 +956,33 @@ function buildSubmitData(formValues: Record<string, unknown>): Partial<DeviceCat
       submitData[key] = value;
     }
   });
+  // 医保等级：表单 Select 为 string，写库 Integer，提交前归一为 number
+  const chrgitmLvNum = coerceCatalogIntegerCode(mergedData.chrgitmLv);
+  if (chrgitmLvNum !== undefined) {
+    submitData.chrgitmLv = chrgitmLvNum;
+  }
   return submitData;
 }
 
+/**
+ * 组装耗材目录更新载荷。
+ * <p>无业务（OK）保留维护态价供后端 rebuild；锁定态策略0整段剥离；
+ * 策略1（salePriceEditable）保留 retailPrice 供后端 sync SALE。</p>
+ *
+ * @param submitData 表单归一后的提交快照
+ * @returns 更新接口请求体
+ */
 function buildUpdatePayload(submitData: Partial<DeviceCatalogItem>): UpdateDeviceCatalogParams {
   const updateData = { ...submitData } as Record<string, unknown>;
+  // OK：可改维护态价，须带参；锁定+策略1：仅保留零售价；锁定+策略0：不落价
+  const pricesUnlocked = !isCatalogStructureLocked(editabilityCode.value);
   DEVICE_CATALOG_PRICE_FIELD_NAMES.forEach((field) => {
+    if (pricesUnlocked) {
+      return;
+    }
+    if (field === 'retailPrice' && salePriceEditable.value === true) {
+      return;
+    }
     delete updateData[field];
   });
   updateData.packageUnitCode =
@@ -889,6 +1024,13 @@ async function handleSubmit() {
     const formValues = (await formApi.getValues()) as Record<string, unknown>;
     const submitData = buildSubmitData(formValues);
 
+    // 粘贴/残留空白统一去掉；院点再按位数兜底同步高值
+    const ybNo = stripYbNoSpaces(String(submitData.ybNo ?? ''));
+    submitData.ybNo = ybNo;
+    if (deviceCatalogFormConfig.autoMarkHvcmByYbNo) {
+      submitData.hvcmFlag = resolveHvcmFlagByYbNo(ybNo);
+    }
+
     // 耗材追溯：单位与倍数均可空，但任一侧有值则须成对且倍数 > 0（对齐后端 DeviceCatalogAppService）
     const traceUnitCode = String(submitData.traceUnitCode ?? '').trim();
     const traceRatioRaw = submitData.traceUnitRatio;
@@ -918,7 +1060,9 @@ async function handleSubmit() {
       const updateData = buildUpdatePayload(submitData);
       await updateDeviceCatalogApi(updateData);
       ElMessage.success('更新成功');
+      // 保存后同步本地快照，避免同会话再保存/回显仍用打开时的旧值
       formData.value = { ...submitData };
+      originalData.value = { ...originalData.value, ...submitData };
     } else {
       const createData = buildCreatePayload(submitData);
       await createDeviceCatalogApi(createData);
@@ -949,6 +1093,20 @@ const [Form, formApi] = useVbenForm(
         validateEvent: false,
         class: 'w-full',
       },
+    },
+    // 表单值变更兜底：ybNo 带空格则立刻回写去空格结果，再按位数勾高值
+    handleValuesChange: (values: Record<string, unknown>, fieldsChanged: string[]) => {
+      if (!fieldsChanged.includes('ybNo')) {
+        return;
+      }
+      const raw = String(values.ybNo ?? '');
+      const cleaned = stripYbNoSpaces(raw);
+      if (cleaned !== raw) {
+        formData.value = { ...formData.value, ybNo: cleaned };
+        void formApi.setFieldValue('ybNo', cleaned);
+        return;
+      }
+      void maybeAutoMarkHvcmByYbNo(cleaned);
     },
     // lg 起固定四列，避免「库存与单位」栅格在 lg:3 列时第四格换行导致前三行只有三列（与药品目录一致）
     wrapperClass: 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4',
@@ -1047,8 +1205,11 @@ const [Form, formApi] = useVbenForm(
         fieldName: 'ybNo',
         label: '医保编码',
         componentProps: {
-          onInput: (value: string) => {
-            formData.value = { ...formData.value, ybNo: value };
+          onInput: (value: unknown) => {
+            void handleYbNoInput(value);
+          },
+          onPaste: (e: ClipboardEvent) => {
+            handleYbNoPaste(e);
           },
         },
       },
@@ -1159,12 +1320,13 @@ const [Form, formApi] = useVbenForm(
         fieldName: 'purchasePrice',
         label: '采购参考价（包装单位）',
         rules: isEditMode.value ? undefined : 'required',
-        componentProps: {
+        // 新建可填；编辑仅无业务（OK）可改，入库/开立后锁定
+        componentProps: () => ({
           min: 0,
           precision: 2,
           placeholder: '请输入采购参考价',
-          disabled: isEditMode.value,
-        },
+          disabled: isEditMode.value && catalogStructureLocked.value,
+        }),
       },
       buildInvGridPadField('__inv_grid_pad_r1c4'),
       {
@@ -1191,12 +1353,16 @@ const [Form, formApi] = useVbenForm(
         fieldName: 'retailPrice',
         label: '销售参考价（包装单位）',
         rules: isEditMode.value ? undefined : 'required',
-        componentProps: {
+        // 新建 / 无业务 OK / 策略1 salePriceEditable 可改；锁定+策略0 禁用
+        componentProps: () => ({
           min: 0,
           precision: 2,
           placeholder: '请输入销售参考价',
-          disabled: isEditMode.value,
-        },
+          disabled:
+            isEditMode.value &&
+            catalogStructureLocked.value &&
+            salePriceEditable.value !== true,
+        }),
       },
       buildInvGridPadField('__inv_grid_pad_r2c4'),
       {
@@ -1222,12 +1388,13 @@ const [Form, formApi] = useVbenForm(
         component: 'InputNumber',
         fieldName: 'maximumRetailPrice',
         label: '最高零售价（包装单位）',
-        componentProps: {
+        // 新建 / 无业务 OK 可改；入库/开立后锁定
+        componentProps: () => ({
           min: 0,
           precision: 2,
           placeholder: '请输入最高零售价',
-          disabled: isEditMode.value,
-        },
+          disabled: isEditMode.value && catalogStructureLocked.value,
+        }),
       },
       buildInvGridPadField('__inv_grid_pad_r3c4'),
       {
@@ -1309,7 +1476,6 @@ const [Form, formApi] = useVbenForm(
         componentProps: {
           fields: [
             { fieldName: 'allergenFlag', label: '过敏标记' },
-            { fieldName: 'ybFlag', label: '医保标记' },
             { fieldName: 'hvcmFlag', label: '高值耗材标志' },
             { fieldName: 'chargeableFlag', label: '收费耗材' },
           ],

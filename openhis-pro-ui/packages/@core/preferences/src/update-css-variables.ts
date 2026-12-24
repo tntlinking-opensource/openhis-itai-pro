@@ -34,6 +34,12 @@ function updateCSSVariables(preferences: Preferences) {
     }
   }
 
+  // html 设置 data-chrome-shell=[mint|graphite|mist]（缺省 mint）
+  const shell = theme.chromeShell || 'mist';
+  if (root.dataset.chromeShell !== shell) {
+    root.dataset.chromeShell = shell;
+  }
+
   // 获取当前的内置主题
   const currentBuiltType = [...BUILT_IN_THEME_PRESETS].find((item) => item.type === builtinType);
 

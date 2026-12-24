@@ -52,6 +52,33 @@ public class MedicationDispenseInventoryAvailabilityGate {
         String businessUnitCode,
         ProductDefinitionDisplayDto productDefinition,
         Long excludeDispenseId) {
+        this.assertSufficientForMedicationDispenseWithReserve(
+            itemTableName,
+            medicationId,
+            pharmacyLocationId,
+            lotNumber,
+            requiredQuantityInBusinessUnit,
+            businessUnitCode,
+            productDefinition,
+            excludeDispenseId,
+            null);
+    }
+
+    /**
+     * 发药前库存充足断言（物理库存 − 待发预占；可选按货位收窄物理量）。
+     *
+     * @param locationStoreId                货位主键；非空则仅统计该货位账面
+     */
+    public void assertSufficientForMedicationDispenseWithReserve(
+        String itemTableName,
+        Long medicationId,
+        Long pharmacyLocationId,
+        String lotNumber,
+        BigDecimal requiredQuantityInBusinessUnit,
+        String businessUnitCode,
+        ProductDefinitionDisplayDto productDefinition,
+        Long excludeDispenseId,
+        Long locationStoreId) {
         // Pre：目录投影 → 换算源与展示名，供拆零换算与不足文案
         MedicationProductUnitConversionSource conversionSource =
             ProductDefinitionDisplaySupport.toUnitConversionSource(productDefinition);
@@ -70,6 +97,7 @@ public class MedicationDispenseInventoryAvailabilityGate {
             businessUnitCode,
             conversionSource,
             reserveInSplitUnit,
-            productDisplayName);
+            productDisplayName,
+            locationStoreId);
     }
 }

@@ -4,7 +4,11 @@
   background-color: hsl(var(--bg-card)) !important;
 }
 
-/* 全局表单控件：在 element-plus/dist/index.css 之后加载，同步 EP 边框变量 */
+/*
+ * 全局表单控件（09 §2.4 / 01 §4.4）：
+ * 默认边 #b0b5bf（--form-control-border）；hover → 主色 light-5；focus → 主色。
+ * 在 element-plus/dist/index.css 之后加载。
+ */
 .el-input,
 .el-textarea,
 .el-date-editor,
@@ -13,8 +17,8 @@
 .el-cascader,
 .el-autocomplete,
 .el-mention,
-.el-checkbox,
 .el-radio,
+.el-tree-select,
 .el-color-picker {
   --el-border-color: hsl(var(--form-control-border));
   --el-border-color-dark: hsl(var(--form-control-border));
@@ -22,16 +26,28 @@
   --el-border-color-light: hsl(var(--form-control-border));
   --el-border-color-lighter: hsl(var(--form-control-border));
   --el-input-border-color: hsl(var(--form-control-border));
-  --el-input-hover-border-color: hsl(var(--form-control-border));
+  --el-input-hover-border-color: var(--el-color-primary-light-5);
+  --el-input-focus-border-color: var(--el-color-primary);
   --el-input-height: var(--form-control-height);
   --el-input-border-radius: var(--form-control-radius);
+}
+
+/* 全局勾选框边框加深（对齐医生站皮试），不跟中性 form-control-border */
+.el-checkbox__input:not(.is-disabled) .el-checkbox__inner {
+  border-color: var(--el-text-color-regular);
+}
+
+.el-checkbox__input.is-checked .el-checkbox__inner,
+.el-checkbox__input.is-indeterminate .el-checkbox__inner,
+.el-checkbox__input:not(.is-disabled):hover .el-checkbox__inner {
+  border-color: var(--el-color-primary);
 }
 
 .el-select {
   --el-border-radius-base: var(--form-control-radius);
 }
 
-/* wrapper 兜底样式（含单日期、范围、时间选择） */
+/* wrapper 兜底：高度/圆角 + 默认边框（EP 用 inset box-shadow 画边） */
 .el-input .el-input__wrapper,
 .el-select .el-select__wrapper,
 .el-date-editor.el-input__wrapper,
@@ -40,13 +56,41 @@
 .el-input-number .el-input__wrapper,
 .el-cascader .el-input .el-input__wrapper,
 .el-autocomplete .el-input .el-input__wrapper,
-.el-mention .el-input .el-input__wrapper {
+.el-mention .el-input .el-input__wrapper,
+.el-tree-select .el-select__wrapper {
   box-sizing: border-box;
   min-height: var(--form-control-height);
   height: var(--form-control-height);
   padding-top: 0;
   padding-bottom: 0;
   border-radius: var(--form-control-radius);
+  box-shadow: 0 0 0 1px hsl(var(--form-control-border)) inset !important;
+}
+
+.el-input:not(.is-disabled) .el-input__wrapper:hover,
+.el-select:not(.is-disabled) .el-select__wrapper:hover,
+.el-date-editor.el-input__wrapper:not(.is-disabled):hover,
+.el-date-editor:not(.is-disabled) .el-input__wrapper:hover,
+.el-range-editor.el-input__wrapper:not(.is-disabled):hover,
+.el-input-number:not(.is-disabled) .el-input__wrapper:hover,
+.el-cascader:not(.is-disabled) .el-input .el-input__wrapper:hover,
+.el-autocomplete:not(.is-disabled) .el-input .el-input__wrapper:hover,
+.el-mention:not(.is-disabled) .el-input .el-input__wrapper:hover,
+.el-tree-select:not(.is-disabled) .el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.el-input:not(.is-disabled) .el-input__wrapper.is-focus,
+.el-select:not(.is-disabled) .el-select__wrapper.is-focused,
+.el-date-editor.el-input__wrapper.is-active:not(.is-disabled),
+.el-date-editor:not(.is-disabled) .el-input__wrapper.is-focus,
+.el-range-editor.el-input__wrapper.is-active:not(.is-disabled),
+.el-input-number:not(.is-disabled) .el-input__wrapper.is-focus,
+.el-cascader:not(.is-disabled) .el-input .el-input__wrapper.is-focus,
+.el-autocomplete:not(.is-disabled) .el-input .el-input__wrapper.is-focus,
+.el-mention:not(.is-disabled) .el-input .el-input__wrapper.is-focus,
+.el-tree-select:not(.is-disabled) .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 
 .el-select .el-select__wrapper {
@@ -65,10 +109,30 @@
 
 .el-textarea .el-textarea__inner {
   border-radius: var(--form-control-radius);
+  box-shadow: 0 0 0 1px hsl(var(--form-control-border)) inset !important;
+}
+
+.el-textarea .el-textarea__inner:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.el-textarea .el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 
 .el-form-item .el-form-item__label {
   line-height: var(--form-control-height);
+}
+
+/* 默认按钮边与表单控件同档中性线（01 §4.4）；语义色按钮不套 */
+.el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning):not(.is-link):not(.is-text):not(.el-button--text) {
+  border-color: hsl(var(--form-control-border));
+}
+
+.el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning):not(.is-link):not(.is-text):not(.el-button--text):hover {
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
+  background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff);
 }
 
 /* 移除 ElButton 的默认 margin-right，使用 flex gap 时不需要 */
@@ -79,13 +143,13 @@
 .form-valid-error {
   /** select 选择器的样式 */
   .el-select .el-select__wrapper {
-    box-shadow: 0 0 0 1px var(--el-color-danger) inset;
+    box-shadow: 0 0 0 1px var(--el-color-danger) inset !important;
   }
 
   /** input 选择器的样式 */
   .el-input .el-input__wrapper,
   .el-date-editor.el-input__wrapper {
-    box-shadow: 0 0 0 1px var(--el-color-danger) inset;
+    box-shadow: 0 0 0 1px var(--el-color-danger) inset !important;
   }
 
   /** radio和checkbox 选择器的样式 */
@@ -110,7 +174,7 @@
   }
 
   .el-textarea .el-textarea__inner {
-    border: 1px solid var(--el-color-danger);
+    box-shadow: 0 0 0 1px var(--el-color-danger) inset !important;
   }
 }
 
@@ -125,4 +189,88 @@ html .el-loading-mask {
 
 .el-table .row-selected:hover {
   background-color: hsl(var(--accent-hover)) !important;
+}
+
+/*
+ * 全站 Tag 统一为 plain 观感（浅底 + 实色描边 + 加深字）。
+ * 不用 --el-color-success/warning（主题偏浅）；primary 用系统 --primary；
+ * 语义色用 --tag-*。color/border/background 必须写死色值 + !important：
+ * 若写成 var(--el-tag-*)，后续 EP 再改自定义变量仍会算回浅色。
+ */
+.el-tag,
+.el-tag.el-tag--primary,
+.el-tag--dark,
+.el-tag--dark.el-tag--primary,
+.el-tag--plain,
+.el-tag--plain.el-tag--primary {
+  --el-tag-bg-color: color-mix(in srgb, hsl(var(--primary)) 10%, #fff);
+  --el-tag-border-color: hsl(var(--primary));
+  --el-tag-hover-color: hsl(var(--primary));
+  --el-tag-text-color: hsl(var(--primary));
+  background-color: color-mix(in srgb, hsl(var(--primary)) 10%, #fff) !important;
+  border-color: hsl(var(--primary)) !important;
+  color: hsl(var(--primary)) !important;
+}
+
+.el-tag.el-tag--success,
+.el-tag--dark.el-tag--success,
+.el-tag--plain.el-tag--success {
+  --el-tag-bg-color: color-mix(in srgb, hsl(var(--tag-success)) 10%, #fff);
+  --el-tag-border-color: hsl(var(--tag-success));
+  --el-tag-hover-color: hsl(var(--tag-success));
+  --el-tag-text-color: hsl(var(--tag-success));
+  background-color: color-mix(in srgb, hsl(var(--tag-success)) 10%, #fff) !important;
+  border-color: hsl(var(--tag-success)) !important;
+  color: hsl(var(--tag-success)) !important;
+}
+
+.el-tag.el-tag--warning,
+.el-tag--dark.el-tag--warning,
+.el-tag--plain.el-tag--warning {
+  --el-tag-bg-color: color-mix(in srgb, hsl(var(--tag-warn)) 10%, #fff);
+  --el-tag-border-color: hsl(var(--tag-warn));
+  --el-tag-hover-color: hsl(var(--tag-warn));
+  --el-tag-text-color: hsl(var(--tag-warn));
+  background-color: color-mix(in srgb, hsl(var(--tag-warn)) 10%, #fff) !important;
+  border-color: hsl(var(--tag-warn)) !important;
+  color: hsl(var(--tag-warn)) !important;
+}
+
+.el-tag.el-tag--danger,
+.el-tag.el-tag--error,
+.el-tag--dark.el-tag--danger,
+.el-tag--dark.el-tag--error,
+.el-tag--plain.el-tag--danger,
+.el-tag--plain.el-tag--error {
+  --el-tag-bg-color: color-mix(in srgb, hsl(var(--tag-error)) 10%, #fff);
+  --el-tag-border-color: hsl(var(--tag-error));
+  --el-tag-hover-color: hsl(var(--tag-error));
+  --el-tag-text-color: hsl(var(--tag-error));
+  background-color: color-mix(in srgb, hsl(var(--tag-error)) 10%, #fff) !important;
+  border-color: hsl(var(--tag-error)) !important;
+  color: hsl(var(--tag-error)) !important;
+}
+
+.el-tag.el-tag--info,
+.el-tag--dark.el-tag--info,
+.el-tag--plain.el-tag--info {
+  --el-tag-bg-color: color-mix(in srgb, hsl(var(--tag-info)) 10%, #fff);
+  --el-tag-border-color: hsl(var(--tag-info));
+  --el-tag-hover-color: hsl(var(--tag-info));
+  --el-tag-text-color: hsl(var(--tag-info));
+  background-color: color-mix(in srgb, hsl(var(--tag-info)) 10%, #fff) !important;
+  border-color: hsl(var(--tag-info)) !important;
+  color: hsl(var(--tag-info)) !important;
+}
+
+/* 医嘱签发态 COMPLETED：黑白灰（与待签发蓝、已发送绿区分） */
+.el-tag.advice-status-tag--completed,
+.el-tag.el-tag--light.advice-status-tag--completed,
+.el-tag.el-tag--plain.advice-status-tag--completed {
+  --el-tag-bg-color: #f4f4f5 !important;
+  --el-tag-border-color: #c8c9cc !important;
+  --el-tag-text-color: #303133 !important;
+  background-color: #f4f4f5 !important;
+  border-color: #c8c9cc !important;
+  color: #303133 !important;
 }

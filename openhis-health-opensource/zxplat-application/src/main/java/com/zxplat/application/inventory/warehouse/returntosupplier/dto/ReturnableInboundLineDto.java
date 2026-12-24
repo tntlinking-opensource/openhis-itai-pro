@@ -4,6 +4,8 @@
  */
 package com.zxplat.application.inventory.warehouse.returntosupplier.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
@@ -76,6 +78,15 @@ public class ReturnableInboundLineDto {
     /** 备注 remake。 */
     @Schema(description = "备注 remake")
     private String remake;
+
+    /** 源药库货位主键 sourceLocationStoreId（取自进货行目的货位）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 源货位名称 sourceLocationStoreName（详情 enrich）。 */
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    private String sourceLocationStoreName;
 
     /** 产品名称 productName。 */
     @Schema(description = "产品名称 productName")

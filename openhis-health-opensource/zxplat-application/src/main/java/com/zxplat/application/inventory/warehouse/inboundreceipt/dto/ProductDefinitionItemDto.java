@@ -5,6 +5,8 @@
 package com.zxplat.application.inventory.warehouse.inboundreceipt.dto;
 
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
@@ -69,6 +71,12 @@ public class ProductDefinitionItemDto {
     @Schema(description = "采购进价")
     private BigDecimal purchasePrice;
 
+    /**
+     * 默认加价倍率（药品）；空或 1=不加价。同意后批号售价=进价×本值（院点规则可覆盖）。
+     */
+    @Schema(description = "默认加价倍率")
+    private BigDecimal defaultMarkupRate;
+
     /** 可用库存量。 */
     @Schema(description = "可用库存量")
     private BigDecimal availableQuantity;
@@ -124,4 +132,14 @@ public class ProductDefinitionItemDto {
      */
     @Schema(description = "采购最小单位换算比展示，如 1箱/3桶")
     private String purchaseSplitRatioText;
+    /** 源货位（库存行只读）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 目的货位默认/手选。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
 }

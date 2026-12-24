@@ -35,10 +35,22 @@ public class SupplyRequestModel {
     private String sourceTypeEnum;
     /** 来源位置标识。 */
     private Long sourceLocationId;
+    /**
+     * 来源货位标识（{@code location_store_id}；库房未启用货位时为空）。
+     *
+     * <p>对应实体 {@code wkf_supply_request.source_location_store_id}（DD-库存货位）。</p>
+     */
+    private Long sourceLocationStoreId;
     /** 目标位置类型持久化码（{@link com.zxplat.domain.share.enums.SupplyRequestType#getCode()}）。 */
     private String purposeTypeEnum;
     /** 目标位置标识。 */
     private Long purposeLocationId;
+    /**
+     * 目标货位标识（{@code location_store_id}；库房未启用货位时为空）。
+     *
+     * <p>对应实体 {@code wkf_supply_request.purpose_location_store_id}（DD-库存货位）。</p>
+     */
+    private Long purposeLocationStoreId;
     /**
      * 领用科室（行政 Organization 主键；库列 {@code consuming_organization_id}）。
      *

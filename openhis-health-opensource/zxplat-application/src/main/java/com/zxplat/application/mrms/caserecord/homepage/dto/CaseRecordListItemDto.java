@@ -91,6 +91,20 @@ public class CaseRecordListItemDto {
      */
     private String setlId;
 
+    /**
+     * 医保契约业务编号（已结算时从医保账户 {@code contractNo} 解析；未结算可空）。
+     *
+     * <p>供列表行直调 3604–07 / 4104 等平台查询时带出契约，无需前端再选合同。</p>
+     */
+    private String contractBusNo;
+
+    /**
+     * 结算年月 {@code yyyyMM}（优先医保上下文 {@code setlEndDate}，缺则回落出院日）。
+     *
+     * <p>供 3605/3606/3607/4104 等必填 {@code setl_ym} 的查询入口。</p>
+     */
+    private String setlYm;
+
     /** 入院时间。 */
     private LocalDateTime admTime;
 
@@ -113,7 +127,23 @@ public class CaseRecordListItemDto {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long organizationId;
 
-    /** 主诊断摘要。 */
+    /**
+     * 入院主诊断名称（列表「入院诊断」列）。
+     *
+     * <p>真源：病案首页诊断子表 {@code admission_main}（无则领域可回落 {@code admission_other}），经
+     * {@code CaseRecordQueryService#mapHomepageAdmissionDischargeDiagnosisByEncounterIds}；
+     * 无则空。<strong>禁止</strong>用出院诊断凑列（与入出院明细报表同口径）。</p>
+     */
+    private String admissionDiagName;
+
+    /**
+     * 出院主诊断名称（列表「出院诊断」列）。
+     *
+     * <p>真源：病案首页诊断子表 {@code discharge_main}（经
+     * {@code CaseRecordQueryService#mapHomepageAdmissionDischargeDiagnosisByEncounterIds}）；
+     * 无首页出院主诊时可回落主档冗余 {@code main_diag_name}；皆无则空。
+     * <strong>禁止</strong>用入院诊断快照凑列。</p>
+     */
     private String mainDiagName;
 
     /**
@@ -146,7 +176,7 @@ public class CaseRecordListItemDto {
     private String settleUploadStatusCode;
 
     /**
-     * 医嘱/清单上传状态（本期不 join，默认 null）。
+     * 4402 医嘱上传状态：由 {@code mrms_upload_log}（infno=4402）最新一条派生，非主档列。
      */
     private String orderUploadStatusCode;
 

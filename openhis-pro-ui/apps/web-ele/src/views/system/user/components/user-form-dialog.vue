@@ -640,6 +640,13 @@ function buildSaveStaffParams(
       : [];
     params.doctorServiceIds = serviceIds;
   }
+  // 手麻科室：与出诊科室同树，仅管辖不进登录
+  if (
+    roleScopeLinked(STAFF_SCOPE.SURGERY_ANESTH_ORG) &&
+    scopeWritable(STAFF_SCOPE.SURGERY_ANESTH_ORG)
+  ) {
+    params.surgeryAnesthOrgList = orgListFromIds(formValues.surgeryAnesthDeptIds);
+  }
   if (
     roleScopeLinked(STAFF_SCOPE.WAREHOUSE_LOCATION) &&
     scopeWritable(STAFF_SCOPE.WAREHOUSE_LOCATION)
@@ -702,6 +709,7 @@ function mergeStaffDetailIntoForm(
       mapOrgIdsFromList(detail.doctorVisitOrgList).length > 0
         ? mapOrgIdsFromList(detail.doctorVisitOrgList)
         : (extra.consultDeptIds ?? []),
+    surgeryAnesthDeptIds: mapOrgIdsFromList(detail.surgeryAnesthOrgList),
     manageWarehouseIds:
       mapLocationIdsFromList(detail.warehouseLocationList).length > 0
         ? mapLocationIdsFromList(detail.warehouseLocationList)
@@ -798,6 +806,7 @@ async function loadUserAssignedRoles(userId: string): Promise<RoleInfo[]> {
 
 const POSITION_FIELD_NAMES = [
   'consultDeptIds',
+  'surgeryAnesthDeptIds',
   'doctorServiceIds',
   'manageWarehouseIds',
   'managePharmacyIds',
@@ -822,6 +831,7 @@ async function applyPositionFieldsToForm(formData: Record<string, unknown>) {
 /** 为编辑回显补齐下拉/树选项；默认登录/出诊科室仅允许 org 表真实科室 */
 async function ensureEchoOptionsForStaffForm(formData: Record<string, unknown>) {
   const consultDeptIds = normalizeIdArray(formData.consultDeptIds);
+  const surgeryAnesthDeptIds = normalizeIdArray(formData.surgeryAnesthDeptIds);
   const defaultLoginOrgIds =
     formData.defaultLoginOrgId !== undefined &&
     formData.defaultLoginOrgId !== null &&
@@ -835,7 +845,7 @@ async function ensureEchoOptionsForStaffForm(formData: Record<string, unknown>) 
 
   const { tree, invalidIds } = await mergeValidDepartmentOrphansIntoTree(
     departmentTreeOptions.value,
-    [...consultDeptIds, ...defaultLoginOrgIds],
+    [...consultDeptIds, ...surgeryAnesthDeptIds, ...defaultLoginOrgIds],
   );
   departmentTreeOptions.value = tree;
 
@@ -844,10 +854,15 @@ async function ensureEchoOptionsForStaffForm(formData: Record<string, unknown>) 
   if (defaultLoginOrgId && invalidIds.includes(defaultLoginOrgId)) {
     formData.defaultLoginOrgId = '';
   }
-  // 出诊科室去掉非法 id，只保留可在树中展示的项
-  if (invalidIds.length > 0 && consultDeptIds.length > 0) {
+  // 出诊/手麻科室去掉非法 id，只保留可在树中展示的项
+  if (invalidIds.length > 0) {
     const invalidSet = new Set(invalidIds);
-    formData.consultDeptIds = consultDeptIds.filter((id) => !invalidSet.has(id));
+    if (consultDeptIds.length > 0) {
+      formData.consultDeptIds = consultDeptIds.filter((id) => !invalidSet.has(id));
+    }
+    if (surgeryAnesthDeptIds.length > 0) {
+      formData.surgeryAnesthDeptIds = surgeryAnesthDeptIds.filter((id) => !invalidSet.has(id));
+    }
   }
 
   warehouseOptions.value = mergeSelectOptionsWithMissingValues(
@@ -885,6 +900,7 @@ function normalizeStaffFormEcho(formData: Record<string, unknown>) {
         ? String(formData.defaultLoginOrgId)
         : '',
     consultDeptIds: dedupeIds(normalizeIdArray(formData.consultDeptIds)),
+    surgeryAnesthDeptIds: dedupeIds(normalizeIdArray(formData.surgeryAnesthDeptIds)),
     manageWarehouseIds: dedupeIds(normalizeIdArray(formData.manageWarehouseIds)),
     managePharmacyIds: dedupeIds(normalizeIdArray(formData.managePharmacyIds)),
     manageWardIds: dedupeIds(normalizeIdArray(formData.manageWardIds)),
@@ -1247,6 +1263,7 @@ function buildDefaultFormValues(extra: UserExtraProfile, roleIds: string[] = [])
     signatureImage: extra.signatureImage ?? '',
     pharPracCertNo: extra.pharPracCertNo ?? '',
     consultDeptIds: extra.consultDeptIds ?? [],
+    surgeryAnesthDeptIds: [],
     manageWarehouseIds: extra.manageWarehouseIds ?? [],
     managePharmacyIds: extra.managePharmacyIds ?? [],
     manageWardIds: extra.manageWardIds ?? [],
@@ -1497,6 +1514,27 @@ const formConfig = reactive({
           clearable: true,
           filterable: true,
           disabled: !scopeWritable(STAFF_SCOPE.DOCTOR_VISIT_ORG),
+          style: fullWidthStyle,
+        },
+      });
+    }
+
+    // 手麻科室：下拉数据源与出诊科室相同，仅语义为管辖患者范围
+    if (roleScopeLinked(STAFF_SCOPE.SURGERY_ANESTH_ORG)) {
+      positionFields.push({
+        component: 'ApiTreeSelect',
+        fieldName: 'surgeryAnesthDeptIds',
+        label: '手麻科室',
+        formItemClass: 'col-span-2',
+        componentProps: {
+          data: departmentTreeOptions.value,
+          multiple: true,
+          checkStrictly: true,
+          filterable: true,
+          clearable: true,
+          ...USER_FORM_MULTI_SELECT_COLLAPSE_PROPS,
+          disabled: !scopeWritable(STAFF_SCOPE.SURGERY_ANESTH_ORG),
+          placeholder: '请选择手麻科室',
           style: fullWidthStyle,
         },
       });

@@ -36,6 +36,7 @@ import {
   type DoctorStationDiagnosisScope,
 } from './services/encounter-diagnosis.service';
 import { appendTcmDiagnosisGroupBatch } from '#/components/doctor-station/diagnosis/services/tcm-diagnosis-groups.service';
+import { resolveTcmPicksFromEncounterRow } from '#/components/doctor-station/diagnosis/services/tcm-diagnosis-display';
 import { isTcmDiagnosisRow } from './services/merge-encounter-diagnosis-display';
 
 defineOptions({ name: 'DoctorStationDiagnosisList' });
@@ -156,6 +157,11 @@ async function persistMergedRows(rows: EncounterDiagnosisRowDto[]) {
   }
   if (rows.length === 0) {
     ElMessage.warning('诊断列表不能为空');
+    return;
+  }
+  // 住院：全量批次缺「入院诊断/入院初步诊断 + 主诊断」会被后端直接拒绝，此处先给可操作提示
+  if (props.stationScope === 'inpatient' && !hasAdmissionPrimaryInBatch(rows)) {
+    ElMessage.warning('住院诊断须有一条入院诊断（或入院初步诊断）并设为主诊断；请在「新增诊断」弹窗选择诊断类型');
     return;
   }
   const encounterId = props.encounterId.trim();
@@ -294,31 +300,21 @@ async function handleQuickAppend(append: EncounterDiagnosisRowDto) {
   }
   const encounterId = props.encounterId?.trim();
   const patientId = props.patientId?.trim();
-  const diseaseId = append.conditionDefinitionId?.trim();
-  const syndromeId = append.syndromeDefinitionId?.trim();
-  const isTcmPair = Boolean(diseaseId && syndromeId);
+  const tcmPicks = isTcmDiagnosisRow(append) ? resolveTcmPicksFromEncounterRow(append) : null;
 
-  if (isTcmPair && encounterId && patientId) {
+  if (tcmPicks && encounterId && patientId && (tcmPicks.disease || tcmPicks.syndrome)) {
     quickSaveLoading.value = true;
     try {
       const result = await appendTcmDiagnosisGroupBatch(
         encounterId,
         patientId,
-        {
-          conditionDefinitionId: diseaseId!,
-          conditionCode: append.conditionCode ?? '',
-          conditionName: append.conditionDefinitionName ?? '',
-        },
-        {
-          conditionDefinitionId: syndromeId!,
-          conditionCode: '',
-          conditionName: '',
-        },
+        tcmPicks.disease,
+        tcmPicks.syndrome,
         diagnosisRows.value.length === 0,
         props.stationScope,
       );
       if (result === 'duplicate') {
-        ElMessage.info('该中医病证组已在当前列表中');
+        ElMessage.info('该中医诊断已在当前列表中');
         return;
       }
       ElMessage.success('诊断已保存');
@@ -330,6 +326,17 @@ async function handleQuickAppend(append: EncounterDiagnosisRowDto) {
   }
 
   await persistMergedRows([...diagnosisRows.value, append]);
+}
+
+/** 住院批次里是否已有「入院诊断/入院初步诊断 + 主诊断」行（与后端 BR-IP-DOD-013 同口径） */
+function hasAdmissionPrimaryInBatch(rows: EncounterDiagnosisRowDto[]): boolean {
+  // 入院侧类型码：31 入院诊断、3 入院初步诊断
+  const admissionTypeCodes = new Set(['31', '3']);
+  return rows.some((row) => {
+    const typeCode = String(row.iptDiseaseTypeCode ?? '').trim();
+    // 只有带主诊断标记且类型属入院侧才算入院主诊
+    return Number(row.mainDiagnosisFlag) === 1 && admissionTypeCodes.has(typeCode);
+  });
 }
 
 function isSameDiagnosisRow(a: EncounterDiagnosisRowDto, b: EncounterDiagnosisRowDto): boolean {
@@ -609,6 +616,7 @@ async function handleMove(row: EncounterDiagnosisRowDto, direction: 'down' | 'up
           :station-scope="props.stationScope"
           :ipt-disease-type-options="businessClass?.iptDiseaseTypeOptions ?? []"
           :medical-type-options="businessClass?.medicalTypeOptions ?? []"
+          :opsp-filing-list="opspFiling?.filingList ?? []"
           :switching-main-id="switchingMainId"
           @add-click="handleAddDiagnosisClick"
           @remove="handleRemove"
@@ -624,6 +632,7 @@ async function handleMove(row: EncounterDiagnosisRowDto, direction: 'down' | 'up
         :patient-id="props.patientId.trim()"
         :station-scope="props.stationScope"
         :existing-diagnosis-list="diagnosisRows"
+        :ipt-disease-type-options="businessClass?.iptDiseaseTypeOptions ?? []"
         @saved="reload"
       />
     </template>
@@ -637,8 +646,8 @@ async function handleMove(row: EncounterDiagnosisRowDto, direction: 'down' | 'up
 }
 
 .diagnosis-list-body {
-  /* default：DOCTOR_STATION_SIDEBAR_WIDTH_PX.diagnosisQuickTree */
-  --diagnosis-quick-tree-width: 260px;
+  /* default：同医嘱组套侧栏 DOCTOR_STATION_TEMPLATE_SIDEBAR_WIDTH_PX */
+  --diagnosis-quick-tree-width: 240px;
   display: grid;
   grid-template-columns: var(--diagnosis-quick-tree-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -646,5 +655,12 @@ async function handleMove(row: EncounterDiagnosisRowDto, direction: 'down' | 'up
   flex: 1;
   min-height: 0;
   align-items: stretch;
+  overflow: hidden;
+}
+
+/* grid 子项默认 min-height:auto 会按内容撑开整行，左右列表一起被拖高 */
+.diagnosis-list-body > :deep(*) {
+  min-height: 0;
+  min-width: 0;
 }
 </style>

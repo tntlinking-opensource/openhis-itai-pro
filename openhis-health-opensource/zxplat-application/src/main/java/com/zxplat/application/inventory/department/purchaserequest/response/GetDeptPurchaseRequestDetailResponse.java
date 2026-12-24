@@ -41,6 +41,9 @@ public class GetDeptPurchaseRequestDetailResponse {
     /** 目的科室药房主键（单端点 {@code purpose_location_id}；无 source/supplier）。 */
     private Long purposeLocationId;
 
+    /** 目的货位主键 purposeLocationStoreId。 */
+    private Long purposeLocationStoreId;
+
     /**
      * 目的位置类型持久化码：由科室药房 {@code form_enum} 推导的
      * {@link com.zxplat.domain.share.enums.SupplyRequestType#getCode()}。

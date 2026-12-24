@@ -51,6 +51,13 @@ public class ReplaceFifoDeviceDispenseDraftsCommand {
         /** 发放库房库位主键。 */
         private Long locationId;
 
+        /**
+         * 发放货位主键（FIFO 命中行；可空=库房级）。
+         *
+         * <p>签发时与批号同期写入 {@code wf_device_dispense.location_store_id}。</p>
+         */
+        private Long locationStoreId;
+
         /** 批次批号。 */
         private String lotNumber;
 

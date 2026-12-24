@@ -1,7 +1,7 @@
 # DM-ADM-006 PractitionerRole 岗位角色 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-ADM-006-PractitionerRole-岗位角色.md`（**v1.2.5**，本 SDD 假定该 DM 为当期锁定版本）  
-> **SDD 版本**：v1.3 · **日期**：2026-08-19  
+> **对应 DM**：`docs/领域/DomainModel/DM-ADM-006-PractitionerRole-岗位角色.md`（**v1.2.12**）  
+> **SDD 版本**：v1.4 · **日期**：2026-11-03  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：Administration（管理域 · 岗位角色管理）  
 > **聚合**：PractitionerRole（子实体见 §4）
@@ -405,6 +405,7 @@
 | `findPractitionerIdByAssignmentId` | `Long assignmentId` | `Long` | 岗位变更后反查医务人员 | `TC-PRL-R-006` |
 | `listPractitionerIdsWithActiveRoleId` | `Long roleId`, `Long orgId`（可 null） | `Set<Long>` | `adm_pr_assign` 按 `role_id`+可选 `org_id`+`active_flag`；供 **`PractitionerRoleScopeLoader`**、用户管理出诊科室检索 | `TC-PRL-R-007` |
 | `listPractitionerIdsWithActiveRoleIdInOrganizations` | `Long roleId`, `Collection<Long> orgIds` | `Set<Long>` | `adm_pr_assign` 按 `role_id`+`org_id IN (...)`+`active_flag`；门诊挂号未选科室时限定门诊科室集合 | `TC-PRL-R-008` |
+| `mapPractitionerIdsByOrgIdForActiveRole` | `Long roleId`, `Collection<Long> orgIds` | `Map<Long, Set<Long>>` | 同上仓储入口，按 `org_id` 分组人员；护士工作量站卡批量归属（**AS-RPT-002**） | `TC-PRL-R-008a` |
 
 #### 5.2.1 `locationId` 下游消费（本聚合只出 id；App 层经 Resolver）
 
@@ -516,6 +517,7 @@
 
 | SDD 版本 | 日期 | 摘要 |
 | -------- | ---- | ---- |
+| v1.4 | 2026-11-03 | §5.2 增 `mapPractitionerIdsByOrgIdForActiveRole`（护士工作量站卡批量；代码先行回写） |
 | v1.3 | 2026-08-19 | §5.2 用户管理出诊科室检索复用 `listPractitionerIdsWithActiveRoleId` |
 | v1.2 | 2026-07-02 | **`managedLocationIds`** 药房族含 **`DEPARTMENT_PHARMACY`**；`PractitionerManagedScopeLoader` 形态归类 |
 | v1.0 | — | 首版 |

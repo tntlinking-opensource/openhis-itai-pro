@@ -1,10 +1,10 @@
 # 住院日结交账 · 应用服务详细设计（SDD）
 
 > **编码**：AS-IP-FIN-005-SDD  
-> **版本**：v4.15 | **日期**：2026-10-14  
-> **编排权威**：`AS-IP-FIN-005-住院收费住院日结.md`（**v4.19**）  
-> **领域权威**：`DM-FIN-003`（**v3.0**）、`DM-FIN-002`（**v1.4.4**）、`DM-ADM-002`（Encounter 读）  
-> **共用**：交账领域层、漏交栏、`mountedVoucher`、历史/撤回、**费用性质混结分桶（BR-IP-DCL-027）** 与 **AS-OP-FIN-004-SDD v4.5** 同构；本文仅展开住院差异（`IP_PAYMENT`、kind、病区、预交金、多退少补拆列、**患者分项 BR-IP-DCL-030**）  
+> **版本**：v4.26 | **日期**：2026-11-25  
+> **编排权威**：`AS-IP-FIN-005-住院收费住院日结.md`（**v4.31**）  
+> **领域权威**：`DM-FIN-003`（**v3.0**）、`DM-FIN-002`（**v1.4.30**）、`DM-ADM-002`（Encounter 读）  
+> **共用**：交账领域层、漏交栏、`mountedVoucher`、历史/撤回、**费用性质混结分桶（BR-IP-DCL-027）** 与 **AS-OP-FIN-004-SDD v4.5** 同构；本文仅展开住院差异（`IP_PAYMENT`、kind、病区、预交金、出院人员预交金、多退少补拆列、**患者分项 BR-IP-DCL-030**、**IF-IP-DCL-07 台账列导出**、**IF-IP-DCL-08 日结合计表单导出**）  
 > **说明**：本 SDD **不维护 Gap 表**。
 
 ---
@@ -15,14 +15,14 @@
 
 | 项 | 内容 |
 | --- | --- |
-| **模块** | 住院日结（IF-IP-DCL-01～06） |
-| **与门诊差异** | `typeEnum=IP_PAYMENT`；kind=`INPATIENT_CLINIC`+`HOSPITAL_DEPOSIT`（含历史 `PRE_DEPOSIT`）；rows 为 **仅 INPATIENT_CLINIC** 的 fin_type 上半区（**排除**废止挂号费 `1011` 与体检，**保留诊察费 `1012`**）；预交金在 **summary.depositAmount** 独立列示；多退少补拆列 **`depositRefundAmount`/`settleSupplementAmount`**（**BR-IP-DCL-029**）；`totalIncome` 不含预交金及该两列；items 含 `wardName`/预交金标签；preview/submit **不下推** `locationIds`；**`patientSummaries` 患者分项只读块**（**BR-IP-DCL-030**；FE 双 Tab/分别打印 + Excel 一行一患者导出） |
-| **与门诊相同** | `orgId` 必填；`cashierIds` 多选软筛；IF-02 返回 **`practitionerOptions`**（前端合并收款人）；漏交硬 **EX-IP-DCL-106**（FE 不灰确认入口）；撤回 **EX-IP-DCL-107**；历史 **`statusEnumText`**；IF-05 **`mountedVoucher`**；提交态 **`SUBMITTED`**；审批在 **AS-FIN-CS-001**；FE 侧栏嵌 CHS 日对账、不展示体检人次、收款人多选不折叠；**日结展示折后** + **折扣合计**（**BR-IP-DCL-031**，对称 **BR-OP-DCL-031**） |
+| **模块** | 住院日结（IF-IP-DCL-01～07） |
+| **与门诊差异** | `typeEnum=IP_PAYMENT`；kind=`INPATIENT_CLINIC`+`HOSPITAL_DEPOSIT`（含历史 `PRE_DEPOSIT`）；rows 为 **仅 INPATIENT_CLINIC** 的 fin_type 上半区（**排除**废止挂号费 `1011` 与体检，**保留诊察费 `1012`**）；预交金在 **summary.depositAmount** 独立列示；出院人员预交金 **`dischargedPatientDepositAmount`**（**BR-IP-DCL-034**）；多退少补拆列 **`depositRefundAmount`/`settleSupplementAmount`**（**BR-IP-DCL-029**）；`totalIncome` 不含预交金及上述独立列；items 含 `wardName`/预交金标签；preview/submit **不下推** `locationIds`；**`patientSummaries` 患者分项只读块**（**BR-IP-DCL-030**；FE 双 Tab/分别打印 + **IF-IP-DCL-07** Excel 一行一患者，列头对齐出院结算台账；**IF-IP-DCL-08** 日结合计表单导出） |
+| **与门诊相同** | `orgId` 必填；`cashierIds` 多选软筛（含国基「全部」**BR-IP-DCL-033**）；IF-02 返回 **`practitionerOptions`**（前端合并收款人）；漏交硬 **EX-IP-DCL-106**（FE 不灰确认入口）；撤回 **EX-IP-DCL-107**；历史 **`statusEnumText`**；IF-05 **`mountedVoucher`**；提交态 **`SUBMITTED`**；审批在 **AS-FIN-CS-001**；不展示体检人次、收款人多选不折叠；**日结展示折后** + **折扣合计**（**BR-IP-DCL-031**，对称 **BR-OP-DCL-031**）；**本页不嵌**医保对账侧栏 |
 | **边界** | 编排 **CashierSettlement** + **PaymentReconciliation** + **Encounter** 读；**不**含护士站日费用清单 |
 | **编排权威** | `AS-IP-FIN-005` §2 / §4 |
 | **方法权威** | `DM-FIN-003` §5；`DM-FIN-002` §6.2 |
-| **严格对齐** | IF **IF-IP-DCL-01～06** |
-| **实现阶段口径** | 后端与前端 **已成码**；药品收入 TAB 后端保留、前端移除（非目标）；侧栏对账复用 CHS（**非**本 AS IF） |
+| **严格对齐** | IF **IF-IP-DCL-01～07** |
+| **实现阶段口径** | 后端与前端 **已成码**；药品收入 TAB 后端保留、前端移除（非目标）；医保对账走 `/chs/reconciliation`（**非**本 AS IF；本页不嵌侧栏） |
 | **HTTP 前缀** | `POST /api/app/inpatientDailySettlement/{methodName}` |
 
 ### 1.2 术语口径
@@ -34,9 +34,9 @@
 | **wardName** | `InpatientEncounterContextQueryModel.wardName`；`HOSPITAL_DEPOSIT` → 「预交金」 |
 | **operatorId** | `CurrentOperatorResolver#requireOperatorId`（用户主键，审计） |
 | **submitterId** | `CurrentPractitionerResolver#requirePractitionerId`（提交 IF-03 Gate） |
-| **cashierIds** | 多选 Practitioner 主键；经 `DailySettlementCashierScopeResolver` → `entererMatchIds`；空=不过滤 |
-| **practitionerOptions** | IF-02 由窗内 enterer 解析；**不含** init 的 `listActiveCashiers`/`defaultCashierIds`；FE 多选 **不** collapse-tags |
-| **FE 侧栏医保对账** | `DailySettlementChsReconPanel`（`clrType=21`）；复用 `DailyLedgerList` compact；月清算等跳转 `/chs/reconciliation` |
+| **cashierIds** | 多选 Practitioner 主键；经 `DailySettlementCashierScopeResolver` → `entererMatchIds`；空/国基「全部」再经 **BR-IP-DCL-033** 收窄窗内收费人 |
+| **practitionerOptions** | IF-02 由窗内 enterer 解析；**不含** init 的 `listActiveCashiers`/`defaultCashierIds`；FE 多选 **不** collapse-tags；国基「全部」后下拉改为该列表 |
+| **FE 医保对账** | **本页不嵌**侧栏；完整能力跳转 `/chs/reconciliation` |
 | **FE 体检人次** | `summary.physicalExamCount` 可有值；日结单 UI **不渲染** |
 | **混结分桶 / 医保现金** | 同 **AS-OP-FIN-004-SDD v4.5** §1.2 / **BR-IP-DCL-027**（共享 `DailySettlementExpenseNatureDetailAccumulator`） |
 | **其余** | 同 **AS-OP-FIN-004-SDD v4.5** §1.2（费用性质筛选、交账明细弹窗、`paymentIds`、handover*、事务、publicRequestClient） |
@@ -97,14 +97,13 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 apps/web-ele/src/views/inpatient/charge/daily-settlement/index.vue
 apps/web-ele/src/components/charge/
   daily-settlement-summary-panel.vue      # 共用；不展示体检人次
-  daily-settlement-chs-recon-panel.vue    # 右栏：CHS 日对账（住院 clrType=21）
 ```
 
 | 约定 | 说明 |
 | --- | --- |
-| 布局 | 与门诊对称：左主区 + 右栏对账；`auto-content-height` |
-| 对账日 | 默认跟日结窗起点；业务类型住院 `clrType=21` |
-| 完整能力 | 「打开完整对账」→ `/chs/reconciliation` |
+| 布局 | 单栏主区（**无**右栏对账）；`auto-content-height` |
+| 国基款员 | 下拉含「全部」哨兵（`FILTER_ALL_VALUE`）；与人互斥；请求不传 id |
+| 对账 | 本页不嵌；完整能力 → `/chs/reconciliation` |
 
 ### 2.2 依赖注入表
 
@@ -197,6 +196,8 @@ apps/web-ele/src/components/charge/
 | IF-IP-DCL-04 | `pageInpatientCashierSettlementHistory` | 住院交账历史分页 | `POST .../pageInpatientCashierSettlementHistory` |
 | IF-IP-DCL-05 | `loadInpatientCashierSettlementVoucher` | 住院交账原单重打 | `POST .../loadInpatientCashierSettlementVoucher` |
 | IF-IP-DCL-06 | `withdrawInpatientDailySettlement` | 撤回住院待审交账 | `POST .../withdrawInpatientDailySettlement` |
+| IF-IP-DCL-07 | `exportInpatientDailySettlementPatientSummaries` | 导出住院日结患者分项 Excel | `POST .../exportInpatientDailySettlementPatientSummaries` |
+| IF-IP-DCL-08 | `exportInpatientDailySettlementSummary` | 日结合计表单 Excel 导出 | `POST .../exportInpatientDailySettlementSummary` |
 
 > **非 IF**（非目标 FE TAB）：`previewInpatientDailySettlementMedicationRevenue` — 与日结查询同筛选项，**不在** IF 白名单。
 
@@ -234,6 +235,7 @@ apps/web-ele/src/components/charge/
 | `orgId` | `Long` | Y | 交账科室 |
 | `cashierIds` | `List<Long>` | N | 多选收款人软筛 |
 | `expenseProperty` | `String` | N | 自费/医保/`fin_contract.bus_no`；仅展示 |
+| `includePatientSummaries` | `Boolean` | N | 是否装配 `patientSummaries`；空/false=跳过（月窗默认）；切患者分项 Tab / 导出 / 打印须 true |
 
 **Response `PreviewInpatientDailySettlementResponse`**
 
@@ -241,7 +243,7 @@ apps/web-ele/src/components/charge/
 | --- | --- | --- |
 | `paymentCount` | `Integer` | 未交账候选条数 |
 | `items` | `List<InpatientDailySettlementPaymentItemDto>` | 含 chargeLines、payMethods、**wardName** |
-| `rows` / `summary` | — | 上半区 fin_type + 下半区固定项（含 **`depositAmount`**） |
+| `rows` / `summary` | — | 上半区 fin_type + 下半区固定项（含 **`depositAmount`** / **`dischargedPatientDepositAmount`**） |
 | `patientSummaries` | — | 患者分项块列表（**BR-IP-DCL-030**；与 summary 同源按就诊拆；不含上传差额；summary 含 `medicationTotalAmount` 药品合计金额；不影响交账） |
 | `handoverRows` / `handoverSummary` | — | 本次待交账合计（**BR-IP-DCL-017**） |
 | `gapHardBlockEarliestAt` | `LocalDateTime` | 漏交硬栏时刻 |
@@ -252,9 +254,9 @@ apps/web-ele/src/components/charge/
 
 **DTO `InpatientDailySettlementPaymentItemDto`**：同 v4.0 + `wardName`/`categoryLabel`/`kindEnum`（`INPATIENT_CLINIC`/`HOSPITAL_DEPOSIT`）。
 
-**DTO `InpatientDailySettlementSummaryDto`**：下半区固定项 + **`depositAmount`**（独立，不参与 `totalIncome`）+ **`depositRefundAmount`/`settleSupplementAmount`**（**BR-IP-DCL-029**，多退少补拆列）。
+**DTO `InpatientDailySettlementSummaryDto`**：下半区固定项 + **`depositAmount`**（期间预交费；窗内正向预交金原交；独立，不参与 `totalIncome`）+ **`dischargedPatientDepositAmount`**（出院人员预交金；窗内出院结算就诊的本就诊原交合计；**BR-IP-DCL-034**；独立，不参与 `totalIncome`）+ **`depositRefundAmount`/`settleSupplementAmount`**（**BR-IP-DCL-029**，多退少补拆列）。
 
-**DTO `InpatientDailySettlementPatientSummaryDto`**：患者身份（姓名/住院号/病区床）+ 嵌套 `summary`（与合计同源；患者分项剔除上传差额，**BR-IP-DCL-030**）。
+**DTO `InpatientDailySettlementPatientSummaryDto`**：患者身份（姓名/住院号/病区床/科室/人员/入院·结算时间/来源）+ 导出扩展（病种主诊断/手术费/麻醉/输血/实收自费/是否手术/备注等）+ 嵌套 `summary`（与合计同源；患者分项剔除上传差额与出院人员预交金，**BR-IP-DCL-030**）。
 
 **领域编排序列**
 
@@ -264,11 +266,13 @@ apps/web-ele/src/components/charge/
 | 2 | Pre | `toPreviewCashierSettlementQuery(IP_PAYMENT, locationIds=null)` | 住院不下推 location |
 | 3 | Pre | `DailySettlementCashierScopeResolver` → `entererMatchIds` | cashierIds 软筛 |
 | 4 | Pre | 漏交扫描 | gapHard* / gapSoftWarnCount |
-| 5 | Pre | `listDistinctEntererIds...` + `PaymentEntererMatchResolver` | practitionerOptions |
-| 6 | Pre | `previewUnsettled...` + `previewPaymentsForCashierSettlementSummary` | 未交账 + 展示汇总 |
-| 7 | Pre | 子明细、Encounter、fin_type（**仅 INPATIENT_CLINIC**；剔除 1011/体检、保留 1012）、预交金 deposit + 多退少补拆列 | **BR-IP-DCL-002/007/029** |
-| 8 | Pre | `DailySettlementPaymentDetailLoader` | items enrichment |
-| 9 | Asm | `toPreviewInpatientDailySettlementResponse` | handover*；**`patientSummaries`**（与合计共用收窄行/fin_type 快照；账户·险种全窗一次预载后按就诊拆块，**BR-IP-DCL-030**） |
+| 5 | Pre | `listDistinctEntererIds...`（Specification + 内存去重）+ `PaymentEntererMatchResolver` | practitionerOptions（禁 Criteria DISTINCT+EXISTS） |
+| 6 | Pre | `applyAllCashiersWindowScopeIfNeeded` | 空选「全部」收窄 entererMatchIds（**BR-IP-DCL-033**） |
+| 7 | Pre | `loadPaymentsForCashierSettlementSummary` + `toUnsettledPreviewModelFromSummaryBundle` | 展示窗一次装载；未交账内存切分（禁双扫） |
+| 8 | Pre | 子明细、Encounter（病区回填）、fin_type（**仅 INPATIENT_CLINIC**；剔除 1011/体检、保留 1012）、预交金 deposit + 出院人员预交金 + 多退少补拆列 | **BR-IP-DCL-002/007/029/034** |
+| 9 | Pre | `DailySettlementPaymentDetailLoader`；Mapper 全窗一次预解析 fin_type | items enrichment；交账弹窗跳过产品目录 |
+| 10 | Pre | `includePatientSummaries=true` 时才装患者分项 | 默认 false（月窗）；导出/重打强制 true（**BR-IP-DCL-030**） |
+| 11 | Asm | `toPreviewInpatientDailySettlementResponse` | handover*；患者分项按需 |
 
 **失败码**：EX-IP-DCL-102、103
 
@@ -340,7 +344,7 @@ apps/web-ele/src/components/charge/
 | `schemaVersion` | 固定 1 |
 | `settlementPeriodText` | 业务窗文案 |
 | `rows` | 上半区（住院 fin_type 口径，含 deposit 排除逻辑） |
-| `summary` | 下半区（含 `depositAmount`） |
+| `summary` | 下半区（含 `depositAmount` / `dischargedPatientDepositAmount`） |
 | `patientSummaries` | 患者分项块（挂载现算；**BR-IP-DCL-030**） |
 | `paymentIds` | 挂载 payment 主键（string） |
 
@@ -365,6 +369,62 @@ apps/web-ele/src/components/charge/
 | 3 | Cmd | `withdrawCashierSettlement` → **WITHDRAWN** + 清挂载 + `CashierSettlementWithdrawnEvent` |
 
 **失败码**：EX-IP-DCL-102、103、107
+
+---
+
+### 3.8 IF-IP-DCL-07 `exportInpatientDailySettlementPatientSummaries`
+
+**Request**：同 IF-IP-DCL-02 `PreviewInpatientDailySettlementRequest`
+
+**Response `ExportInpatientDailySettlementPatientResponse`**
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `fileName` | `String` | `住院日结患者分项_{timestamp}.xlsx` |
+| `contentType` | `String` | xlsx MIME |
+| `body` | `byte[]` | 真 xlsx |
+| `rowCount` | `Integer` | 数据行数（不含标题/列头） |
+
+**DTO `InpatientDailySettlementPatientExportRowDto`（`@Excel` 列序）**
+
+序号、科室、姓名、人员、入院时间、结算时间、病种、输血、麻醉、手术费、费用合计、医保负担、实收自费、期间预交费、补交金额、退款金额、应收未收、应退未退、打折多退、账户支付、单间费、是否手术、来源、备注。
+
+**病种/来源预载（IF-02 拆块同轮）**：`EncounterQueryService#mapPrimaryDiagnosisByEncounterIds` + `ConditionDefinitionQueryService#getConditionDefinitionListByIds`；`admit_source_code` 经 Encounter 上下文 + `TerminologyOptionLoader`。
+
+**编排序列**
+
+| 序号 | 阶段 | 说明 |
+| --- | --- | --- |
+| 1 | Pre | 复用 `previewInpatientDailySettlement`（**请求体 dateFrom/dateTo 原样入窗**，禁止回落当日） |
+| 2 | Asm | `toPatientExportRows(patientSummaries)`（含麻醉 `2001`、主诊断病种、入院来源） |
+| 3 | Asm | `AnnotatedExcelExporter.exportToXlsxBytes(..., title)`：首行合并标题（自 `dateFrom`/`dateTo`）+ 列头 + 数据 |
+
+**失败码**：EX-IP-DCL-102、103、108
+
+---
+
+### 3.9 IF-IP-DCL-08 `exportInpatientDailySettlementSummary`
+
+**Request**：同 IF-IP-DCL-02 `PreviewInpatientDailySettlementRequest`
+
+**Response `ExportInpatientDailySettlementSummaryResponse`**
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `fileName` | `String` | 含「住院收费日结单」时间戳的 xlsx 名 |
+| `contentType` | `String` | xlsx MIME |
+| `body` | `byte[]` | 真 xlsx（四列网格版式） |
+| `rowCount` | `Integer` | 导出行数（表单网格计行） |
+
+**编排序列**
+
+| 序号 | 阶段 | 说明 |
+| --- | --- | --- |
+| 1 | Pre | 复用 `previewInpatientDailySettlement`（**请求体 dateFrom/dateTo 原样入窗**，禁止回落当日） |
+| 2 | Asm | `ChargeDailySettlementFormExportAssembler#toInpatientFormModel`（标题「住院收费日结单」；表头时间窗取 `summary.dateRange`） |
+| 3 | Asm | `ChargeDailySettlementFormExcelExporter.exportToXlsxBytes` |
+
+**失败码**：EX-IP-DCL-102、103、**109**
 
 ---
 
@@ -417,6 +477,7 @@ apps/web-ele/src/components/charge/
 | 预交金 + 结算同批 → depositAmount 独立、totalIncome 不含预交金 → 交账 SUBMITTED | P0 |
 | 历史 statusEnumText；重打合计/患者分项 mountedVoucher；撤回 WITHDRAWN | P0 |
 | 患者分项加总勾回合计；不含上传差额；不改交账提交 | P0 |
+| IF-07 导出行 23 列与标题行；手术/输血/人员/时间可映射列有值；空列固定 0 | P0 |
 | practitionerOptions 窗内合并；无 listActiveCashiers | P1 |
 | paymentIds 非法 EX-IP-DCL-105；撤回权限 EX-IP-DCL-107 | P0 |
 | wardName / 「预交金」分类 | P0 |
@@ -436,6 +497,14 @@ apps/web-ele/src/components/charge/
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v4.27 | 2026-12-04 | **BR-IP-DCL-031**：折扣合计=DISCOUNT→支付头→行差额；对齐 AS-IP v4.33；代码先行回写 |
+| v4.26 | 2026-11-25 | **BR-IP-DCL-031**：抹零上半区分摊末行负向尾差必须回写；对齐 AS-IP v4.32 / 门诊 AS-OP v4.30；代码先行回写 |
+| v4.25 | 2026-11-17 | **BR-IP-DCL-034**：summary 增 `dischargedPatientDepositAmount`（出院人员预交金）；患者分项剔除；对齐 AS v4.31；代码先行回写 |
+| v4.20 | 2026-11-12 | **IF-IP-DCL-07/08**：导出数据域=请求 `dateFrom`/`dateTo`（禁止回落当日）；对齐 AS v4.30；FE 文件名带窗起止、已查询即可导出患者分项；代码先行回写 |
+| v4.19 | 2026-10-26 | 增 **IF-IP-DCL-08** `exportInpatientDailySettlementSummary`；合并保留 IF-07 台账列；对齐 AS v4.24 |
+| v4.18 | 2026-10-26 | 下半区/打印/导出示名：期间预交费、补交金额、退款金额；对齐 AS v4.23 |
+| v4.17 | 2026-10-26 | **IF-IP-DCL-07**：补麻醉/病种(主诊断)/来源；对齐 AS v4.22；代码先行回写 |
+| v4.16 | 2026-10-26 | **IF-IP-DCL-07**：导出行对齐出院结算台账 23 列 + 标题行；PatientSummary 扩装身份/手术输血；对齐 AS v4.21；代码先行回写 |
 | v4.15 | 2026-10-14 | 岗池 **ROLE_CASHIER** + 日结 `excludePlatformAdmin=false`；对齐 AS v4.19 / **B.6.3.1**；代码先行回写 |
 | v4.14 | 2026-10-13 | **BR-IP-DCL-030**：FE 患者分项 Excel 导出（一行一患者）；对齐 AS v4.17；代码先行回写 |
 | v4.13 | 2026-10-13 | **BR-IP-DCL-030**：summary/`patientSummaries` 增 `medicationTotalAmount`（药品合计金额）；对齐 AS v4.16；代码先行回写 |
@@ -444,6 +513,11 @@ apps/web-ele/src/components/charge/
 | v4.8 | 2026-09-09 | **BR-IP-DCL-030**：`patientSummaries` + mountedVoucher 同出；FE 双 Tab/分别打印；对齐 AS v4.11；装配约束：fin_type 快照与账户/险种预载全窗一次，禁按患者 N 次 Extension IO |
 | v4.7 | 2026-08-21 | **BR-IP-DCL-005**：渠道勾稽前提对齐结算 **BR-IP-STL-006a**（SUCCESS 禁 `CASHIER`）；对齐 AS v4.10 |
 | v4.6 | 2026-08-21 | **BR-IP-DCL-029**：summary 增多退少补列；结算补收=结算自付渠道实付（非补预交金、不强制冲抵门控）；对齐 AS v4.9 / DD |
+| v4.24 | 2026-11-11 | **BR-IP-DCL-033** 全部≡Σ窗内收费人；FE 国基「全部」哨兵；移除侧栏 CHS 日对账；对齐 AS-IP v4.29；代码先行回写 |
+| v4.23 | 2026-11-11 | Request 补 `includePatientSummaries`；enterer/漏交改为 Specification+内存口径；对齐 AS-IP v4.28；代码先行回写 |
+| v4.22 | 2026-11-11 | IF-02 增 `includePatientSummaries`（默认 false）；对齐 AS-IP v4.27；代码先行回写 |
+| v4.21 | 2026-11-11 | IF-02 月窗性能：展示窗一次装载切未交账、患者分项复用 fin_type 预解析；对齐 AS-IP v4.26；代码先行回写 |
+| v4.20 | 2026-11-10 | **BR-IP-DCL-027** 对齐门诊 **BR-OP-DCL-034**：合同未命中凭明细计医保；患者分项收窄索引；对齐 AS-IP v4.25；代码先行回写 |
 | v4.5 | 2026-08-02 | **BR-IP-DCL-027**：费用性质混结分桶对齐 AS-OP-FIN-004-SDD v4.5 / AS v4.6 |
 | v4.4 | 2026-07-30 | **FE**：侧栏嵌 CHS 日对账（`clrType=21`）；不展示体检人次；收款人多选不折叠；对齐 AS v4.5 / AS-OP-FIN-004-SDD v4.4 |
 | v4.3 | 2026-07-30 | **BR-IP-DCL-026**：交账弹窗行净额按带符号 charge 行额回写；对齐 AS v4.4 / AS-OP-FIN-004-SDD v4.3 |

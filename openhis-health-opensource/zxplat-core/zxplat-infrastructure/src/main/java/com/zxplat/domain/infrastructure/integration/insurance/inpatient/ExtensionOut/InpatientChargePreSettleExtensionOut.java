@@ -8,6 +8,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 /** 住院预结算结果（2303 setlinfo 摘要）。 */
 @Data
@@ -28,8 +29,20 @@ public class InpatientChargePreSettleExtensionOut {
     private BigDecimal medfeeSumamt;
     /** 基金支付总额。 */
     private BigDecimal fundPaySumamt;
-    /** 个人账户支出。 */
+    /** 个人账户支出（含共济；规范上已含 {@link #acctMulaidPay}）。 */
     private BigDecimal acctPay;
+    /**
+     * 个人账户共济支付（2303 {@code acct_mulaid_pay}）。
+     *
+     * <p>只读展示；是 {@link #acctPay} 中的共济分项，不参与本地应收重算。</p>
+     */
+    private BigDecimal acctMulaidPay;
+    /**
+     * 试算后本人个账余额（2303 {@code balc}）。
+     *
+     * <p>只读展示。内蒙古实测为扣本笔后剩余；支付前余额由应用层加回本人本次支出。</p>
+     */
+    private BigDecimal balc;
     /** 个人现金支出。 */
     private BigDecimal psnCashPay;
     /**
@@ -63,15 +76,71 @@ public class InpatientChargePreSettleExtensionOut {
      */
     private BigDecimal othPay;
 
-    /** 全自费金额（setlinfo.fulamt_ownpay_amt）。 */
+    /**
+     * 企业补充医疗保险基金支出（2303 {@code hifes_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hifesPay;
+
+    /**
+     * 居民大病保险资金支出（2303 {@code hifmi_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hifmiPay;
+
+    /**
+     * 职工大额医疗费用补助基金支出（2303 {@code hifob_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hifobPay;
+
+    /**
+     * 医疗救助基金支出（2303 {@code maf_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal mafPay;
+
+    /**
+     * 伤残人员医疗保障基金支出（2303 {@code hifdm_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hifdmPay;
+
+    /** 全自费金额（setlinfo.fulamt_ownpay_amt，只读展示）。 */
     private BigDecimal fulamtOwnpayAmt;
 
-    /** 先行自付（setlinfo.preselfpay_amt）。 */
+    /** 先行自付（setlinfo.preselfpay_amt，只读展示）。 */
     private BigDecimal preselfpayAmt;
 
-    /** 符合政策范围金额（setlinfo.inscp_scp_amt）。 */
+    /** 符合政策范围金额（setlinfo.inscp_scp_amt，只读展示）。 */
     private BigDecimal inscpScpAmt;
 
-    /** 超限价自费（setlinfo.overlmt_selfpay）。 */
+    /** 超限价自费（setlinfo.overlmt_selfpay，只读展示）。 */
     private BigDecimal overlmtSelfpay;
+
+    /**
+     * 个人负担总金额（2303 {@code psn_part_amt}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal psnPartAmt;
+
+    /**
+     * 医院负担金额（2303 {@code hosp_part_amt}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hospPartAmt;
+
+    /**
+     * 2301 行级费用分割（按 chargeItemId 聚合；供行级报销估算权重）。
+     *
+     * <p>只读；缺行时收银侧回落按金额比例。</p>
+     */
+    private List<InpatientChargeFeeLineCutExtensionOut> feeLineCuts;
 }

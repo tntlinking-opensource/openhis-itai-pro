@@ -26,6 +26,7 @@ import com.zxplat.application.outpatient.pharmacy.prescriptionreview.response.Re
 import com.zxplat.application.outpatient.pharmacy.prescriptionreview.support.OutpatientPharmacyPrescriptionReviewDispenseGate;
 import com.zxplat.application.outpatient.pharmacy.prescriptionreview.support.OutpatientPharmacyPrescriptionReviewListEnricher;
 import com.zxplat.application.outpatient.pharmacy.prescriptionreview.support.OutpatientPharmacyPrescriptionReviewSupport;
+import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
@@ -41,6 +42,8 @@ import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestQ
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.OutpatientPharmacyPrescriptionReviewConstants;
+import com.zxplat.domain.share.constants.PrescriptionSplitConstants;
+import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.KeyDrugType;
 import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.framework.core.application.dto.OptionDto;
@@ -50,6 +53,7 @@ import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
@@ -69,7 +73,7 @@ import java.util.Optional;
  * <p>职责边界：</p>
  * <ul>
  *   <li>Gate：登录、分页窗口、点评日窗、批量/撤销/自动点评入参。</li>
- *   <li>Pre：已发药 Gate、已点评冲突过滤、点评人姓名批量；业务号由领域 PRV 日序自生成。</li>
+ *   <li>Pre：可评方存在性 Gate（与发药/收费态无关）、已点评冲突过滤、点评人姓名批量；业务号由领域 PRV 日序自生成。</li>
  *   <li>Cmd：领域 createReviews / revokeReview（写 IF 依赖 AppServiceAspect UoW，禁止 @Transactional）。</li>
  *   <li>Asm：Mapper + AnnotatedExcelExporter 装配响应。</li>
  * </ul>
@@ -100,11 +104,16 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
     /** 开方日窗 → 处方号预解析（仅本聚合读）。 */
     private final MedicationRequestQueryService medicationRequestQueryService;
 
-    /** 特殊药品类型 → 药典主键预解析（B.6.4）。 */
+    /** 特殊药品类型 / 药品类型 → 药典主键预解析（B.6.4）。 */
     private final MedicationDefinitionQueryService medicationDefinitionQueryService;
 
-    /** 已发药判定（只读药嘱/发放；不生成业务号）。 */
-    private final OutpatientPharmacyPrescriptionReviewDispenseGate dispenseGate;
+    /** 处方类别术语下拉（rx_type_code / 355）。 */
+    private final TerminologyOptionLoader terminologyOptionLoader;
+
+    /**
+     * 可评方存在性判定（类名历史含 Dispense；只读药嘱，不校验发药/收费态；不生成业务号）。
+     */
+    private final OutpatientPharmacyPrescriptionReviewDispenseGate reviewabilityGate;
 
     /** 选项装配与入参校验。 */
     private final OutpatientPharmacyPrescriptionReviewSupport reviewSupport;
@@ -119,7 +128,7 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
      * IF-PRV-01：点评记录页初始化。
      *
      * @param request 空体占位请求
-     * @return 状态下拉、是否合理下拉与默认本月点评日
+     * @return 是否合理/重点药/处方类别下拉与默认本月点评日
      * @throws BusinessException EX-PRV-101 未登录或初始化失败
      */
     public LoadPageInitResponse loadPageInit(LoadPageInitRequest request) {
@@ -132,9 +141,12 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
             List<OptionDto> statusOptions = this.reviewSupport.buildStatusOptions();
             // Pre：是否合理下拉
             List<OptionDto> reasonableOptions = this.reviewSupport.buildReasonableOptions();
-            // Pre：重点药类型 + 药品性质下拉（分框）
+            // Pre：重点药类型下拉（基药/监控/集采/抗生素/一退两抗）
             List<OptionDto> keyDrugTypeOptions = this.reviewSupport.buildKeyDrugTypeOptions();
-            List<OptionDto> medicinePropertyOptions = this.reviewSupport.buildMedicinePropertyOptions();
+            // Pre：被点评处方类别（术语 355；去掉急诊/儿科与饮片冗余码 9）
+            List<OptionDto> rxTypeOptions = this.reviewSupport.filterProductRxTypeOptions(
+                this.terminologyOptionLoader.loadOptions(
+                    TerminologyCodeSystemNameConstants.RX_TYPE_CODE));
             // Pre：默认本月点评日起止
             OutpatientPharmacyPrescriptionReviewSupport.ReviewedDateWindow window =
                 this.reviewSupport.defaultReviewedDateWindow();
@@ -144,7 +156,7 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
                 statusOptions,
                 reasonableOptions,
                 keyDrugTypeOptions,
-                medicinePropertyOptions,
+                rxTypeOptions,
                 window.getFrom(),
                 window.getTo());
         } catch (BusinessException ex) {
@@ -183,13 +195,16 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
             PrescriptionReviewPageQuery query = this.reviewMapper.toPageQuery(request);
             // Pre：开方日窗 → 处方号 IN（B.6.4 应用层编排）
             this.applyOpenedDateFilter(query, request.getOpenedDateFrom(), request.getOpenedDateTo());
-            // Pre：特殊药品类型 → 处方号 IN 与开方日窗求交
+            // Pre：重点药类型 → 处方号 IN 与开方日窗求交
             this.applySpecialDrugTypeFilter(query, request.getKeyDrugType());
-            this.applySpecialDrugTypeFilter(query, request.getMedicinePropertyCode());
-            PageRequest pageable = PageRequest.of(request.springPageIndex(), request.getBoundedPageSize());
-            // Pre：有效点评分页（PENDING → 空页由领域处理）
-            Page<PrescriptionReviewQueryModel> page =
-                this.prescriptionReviewQueryService.pageReviews(query, pageable);
+            // Pre：被点评处方类别 → 处方号 IN 与已有 IN 求交（非药品性质/药典类型）
+            this.applyRxTypeCodeFilter(query, request.getRxTypeCode());
+            // Pre：随机抽取样本（哈希序）；null=未开启
+            List<String> randomSample = this.buildRandomSample(
+                query, request.getRandomSampleFlag(), request.getRandomSampleSeed());
+            // Pre：有效点评分页；随机开启时按哈希序切片，避免 reviewed_at 盖掉随机观感
+            Page<PrescriptionReviewQueryModel> page = this.pageReviewsRespectingRandomOrder(
+                query, randomSample, request.springPageIndex(), request.getBoundedPageSize());
             // Cmd：本 IF 只读，无领域写
             // Pre+Asm：映射点评字段后补齐工作表方级指标
             List<PrescriptionReviewListRowDto> rows = this.mapListRows(page.getContent());
@@ -237,13 +252,16 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
             PrescriptionReviewPageQuery query = this.reviewMapper.toPageQuery(request);
             // Pre：开方日窗 → 处方号 IN
             this.applyOpenedDateFilter(query, request.getOpenedDateFrom(), request.getOpenedDateTo());
-            // Pre：特殊药品类型 → 处方号 IN 与开方日窗求交
+            // Pre：重点药类型 → 处方号 IN 与开方日窗求交
             this.applySpecialDrugTypeFilter(query, request.getKeyDrugType());
-            this.applySpecialDrugTypeFilter(query, request.getMedicinePropertyCode());
-            PageRequest pageable = PageRequest.of(request.springPageIndex(), request.getBoundedPageSize());
-            // Pre：当前页点评分页（非全量上限窗）
-            Page<PrescriptionReviewQueryModel> page =
-                this.prescriptionReviewQueryService.pageReviews(query, pageable);
+            // Pre：被点评处方类别 → 处方号 IN 与已有 IN 求交
+            this.applyRxTypeCodeFilter(query, request.getRxTypeCode());
+            // Pre：随机抽取与列表同源（同 seed → 同批同序）
+            List<String> randomSample = this.buildRandomSample(
+                query, request.getRandomSampleFlag(), request.getRandomSampleSeed());
+            // Pre：当前页点评分页（随机时按哈希序切片）
+            Page<PrescriptionReviewQueryModel> page = this.pageReviewsRespectingRandomOrder(
+                query, randomSample, request.springPageIndex(), request.getBoundedPageSize());
             // Cmd：本 IF 只读；仍有未导出页时 truncated=true 提示
             long exportedThrough =
                 (long) (request.getPageNo() - 1) * request.getPageSize() + page.getNumberOfElements();
@@ -299,8 +317,8 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
                 OutpatientPharmacyPrescriptionReviewConstants.EX_PRV_202,
                 "该处方已点评，请先撤销再评");
         }
-        // Pre：已发药 Gate（任一方未发药 → EX-PRV-201）
-        this.dispenseGate.assertDispensedOutpatientPrescriptions(prescriptionNos);
+        // Pre：可评方存在性 Gate（无已签发行 → EX-PRV-201；与发药/收费态无关）
+        this.reviewabilityGate.assertReviewableOutpatientPrescriptions(prescriptionNos);
         // Pre：仅组处方号子项；业务号由领域 PRV 日序自生成，不取 MR/EN 快照
         List<CreatePrescriptionReviewItemCommand> itemCommands = new ArrayList<>();
         for (BatchCreateReviewItemDto item : request.getItems()) {
@@ -522,6 +540,168 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
     }
 
     /**
+     * Pre：在命中集上按「处方号×种子」哈希打分排序并截取固定张数。
+     *
+     * <p>返回有序样本（展示/分页须保持该序，禁止再按 {@code reviewed_at} 盖掉）。
+     * 未开启返回 {@code null}；开启但无命中返回空列表。</p>
+     *
+     * @param query            已套开方日/重点药等预筛的 PageQuery
+     * @param randomSampleFlag true=开启随机抽取
+     * @param randomSampleSeed 打分种子；同筛选同种子 → 同批同序
+     * @return {@code null}=未开启；否则为哈希序样本（长度≤RANDOM_SAMPLE_SIZE）
+     */
+    private List<String> buildRandomSample(
+        PrescriptionReviewPageQuery query,
+        Boolean randomSampleFlag,
+        Long randomSampleSeed) {
+        // 未勾选：调用方走普通 reviewed_at 分页
+        if (!Boolean.TRUE.equals(randomSampleFlag)) {
+            return null;
+        }
+        // Pre：列当前条件下全部命中方号（与 pageReviews 谓词同源）
+        List<String> matched = this.prescriptionReviewQueryService.listMatchingPrescriptionNos(query);
+        // 无命中：空样本 → 空页
+        if (matched == null || matched.isEmpty()) {
+            return List.of();
+        }
+        // 种子缺失时兜底纳秒；翻页应由前端固定 seed
+        long seed;
+        if (randomSampleSeed != null) {
+            seed = randomSampleSeed.longValue();
+        } else {
+            seed = System.nanoTime();
+        }
+        long mixedSeed = this.splitMix64(seed ^ 0x9E3779B97F4A7C15L);
+        List<String> working = new ArrayList<>(matched);
+        // 按处方号内容×种子打分升序：换种子则全序重排，首页观感明显不同
+        working.sort((left, right) -> {
+            long leftScore = this.scorePrescriptionNo(left, mixedSeed);
+            long rightScore = this.scorePrescriptionNo(right, mixedSeed);
+            int byScore = Long.compare(leftScore, rightScore);
+            // 分数碰撞时用方号字典序稳住同种子结果
+            if (byScore != 0) {
+                return byScore;
+            }
+            return left.compareTo(right);
+        });
+        int sampleSize = OutpatientPharmacyPrescriptionReviewConstants.RANDOM_SAMPLE_SIZE;
+        // 命中不超过样本量：整集按哈希序返回
+        if (working.size() <= sampleSize) {
+            return working;
+        }
+        // 取哈希序前 N 张作为本批样本
+        return new ArrayList<>(working.subList(0, sampleSize));
+    }
+
+    /**
+     * 按是否开启随机抽取决定分页策略：随机时按样本哈希序内存切片后再查库并对齐行序。
+     *
+     * @param query              领域筛选（随机路径下会被写入本页方号 IN）
+     * @param randomSampleOrNull {@code null}=普通分页；非 null=哈希序全样本
+     * @param springPageIndex    0-based 页码
+     * @param pageSize           页大小
+     * @return 点评分页读模型
+     */
+    private Page<PrescriptionReviewQueryModel> pageReviewsRespectingRandomOrder(
+        PrescriptionReviewPageQuery query,
+        List<String> randomSampleOrNull,
+        int springPageIndex,
+        int pageSize) {
+        // 未开启随机：库侧 reviewed_at 倒序 + offset/limit
+        if (randomSampleOrNull == null) {
+            return this.prescriptionReviewQueryService.pageReviews(
+                query, PageRequest.of(springPageIndex, pageSize));
+        }
+        PageRequest clientPageable = PageRequest.of(springPageIndex, pageSize);
+        // 样本为空：直接空页，total=0
+        if (randomSampleOrNull.isEmpty()) {
+            return new PageImpl<>(List.of(), clientPageable, 0L);
+        }
+        int fromIndex = springPageIndex * pageSize;
+        // 页码越界：空内容但 total 仍为样本量
+        if (fromIndex >= randomSampleOrNull.size()) {
+            return new PageImpl<>(List.of(), clientPageable, randomSampleOrNull.size());
+        }
+        int toIndex = Math.min(fromIndex + pageSize, randomSampleOrNull.size());
+        List<String> pageNos = new ArrayList<>(randomSampleOrNull.subList(fromIndex, toIndex));
+        // 本页方号 IN；查库条数=本页切片长度
+        query.setPrescriptionNosIn(pageNos);
+        PageRequest slicePageable = PageRequest.of(0, pageNos.size());
+        Page<PrescriptionReviewQueryModel> raw =
+            this.prescriptionReviewQueryService.pageReviews(query, slicePageable);
+        // Asm：按哈希切片序重排，丢掉库侧 reviewed_at 序
+        List<PrescriptionReviewQueryModel> ordered =
+            this.reorderModelsByPrescriptionNos(raw.getContent(), pageNos);
+        return new PageImpl<>(ordered, clientPageable, randomSampleOrNull.size());
+    }
+
+    /**
+     * 将本页读模型按给定处方号顺序重排（IN 查询无序返回时对齐随机展示序）。
+     *
+     * @param models         本页查询结果
+     * @param prescriptionNos 期望顺序（本页切片）
+     * @return 按方号序排列的读模型；缺行跳过
+     */
+    private List<PrescriptionReviewQueryModel> reorderModelsByPrescriptionNos(
+        List<PrescriptionReviewQueryModel> models,
+        List<String> prescriptionNos) {
+        // 无序或空：原样返回，避免无意义重排
+        if (models == null || models.isEmpty() || prescriptionNos == null || prescriptionNos.isEmpty()) {
+            if (models == null) {
+                return List.of();
+            }
+            return models;
+        }
+        Map<String, PrescriptionReviewQueryModel> byNo = new HashMap<>(models.size() * 2);
+        for (PrescriptionReviewQueryModel model : models) {
+            // 跳过空方号，避免 map 脏键
+            if (model == null || StringUtils.isBlank(model.getPrescriptionNo())) {
+                continue;
+            }
+            byNo.put(model.getPrescriptionNo().trim(), model);
+        }
+        List<PrescriptionReviewQueryModel> ordered = new ArrayList<>(prescriptionNos.size());
+        for (String prescriptionNo : prescriptionNos) {
+            PrescriptionReviewQueryModel hit = byNo.get(prescriptionNo);
+            // 切片方号在库中偶发缺失则跳过，不插空行
+            if (hit == null) {
+                continue;
+            }
+            ordered.add(hit);
+        }
+        return ordered;
+    }
+
+    /**
+     * 处方号×种子打分（逐字符混入 SplitMix64），用于随机排序与抽样。
+     *
+     * @param prescriptionNo 处方号
+     * @param seed           已搅动种子
+     * @return 64 位打分
+     */
+    private long scorePrescriptionNo(String prescriptionNo, long seed) {
+        long hash = seed;
+        // 逐字符混入，避免仅用 String.hashCode 碰撞导致「看起来差不多」
+        for (int index = 0; index < prescriptionNo.length(); index++) {
+            hash = this.splitMix64(hash ^ prescriptionNo.charAt(index));
+        }
+        return this.splitMix64(hash);
+    }
+
+    /**
+     * SplitMix64 搅动：拉开相近种子/字符差的输出分布。
+     *
+     * @param value 输入
+     * @return 搅动后的 64 位值
+     */
+    private long splitMix64(long value) {
+        long z = value + 0x9E3779B97F4A7C15L;
+        z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+        z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+        return z ^ (z >>> 31);
+    }
+
+    /**
      * Pre：开方日窗预解析处方号并写入点评 PageQuery（两侧皆空则跳过）。
      *
      * @param query          点评分页查询
@@ -550,13 +730,12 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
     }
 
     /**
-     * Pre：重点药类型或药品性质预解析药典主键 → 命中处方号，与已有 {@code prescriptionNosIn} 求交。
+     * Pre：重点药类型预解析药典主键 → 命中处方号，与已有 {@code prescriptionNosIn} 求交。
      *
-     * <p>重点药框认四旗；性质框认麻醉/精一/精二；未知码视为无命中（空 IN → 空页）。空筛选跳过。
-     * 两框均选时先后求交，等价 AND。</p>
+     * <p>仅认五旗（基药/监控/集采/抗生素/一退两抗）；未知码视为无命中（空 IN → 空页）。空筛选跳过。</p>
      *
      * @param query       点评分页查询
-     * @param keyDrugType {@link KeyDrugType} code（四旗或麻/精之一）
+     * @param keyDrugType {@link KeyDrugType} code（五旗之一）
      */
     private void applySpecialDrugTypeFilter(PrescriptionReviewPageQuery query, String keyDrugType) {
         // 空筛选：不按该框收窄
@@ -564,14 +743,12 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
             return;
         }
         KeyDrugType type = EnumUtil.fromCode(KeyDrugType.class, keyDrugType.trim());
-        // 点评页开放七类（四旗 + 麻/精）；其余码 → 空结果
+        // 点评页仅开放五旗；其余码 → 空结果
         if (type != KeyDrugType.BASIC
             && type != KeyDrugType.NATIONAL_MONITOR
             && type != KeyDrugType.CENTRAL_PURCHASE
             && type != KeyDrugType.ANTIBIOTIC
-            && type != KeyDrugType.NARCOTIC
-            && type != KeyDrugType.PSYCH_ONE
-            && type != KeyDrugType.PSYCH_TWO) {
+            && type != KeyDrugType.ONE_RETREAT_TWO_ANTI) {
             query.setPrescriptionNosIn(List.of());
             return;
         }
@@ -589,6 +766,31 @@ public class OutpatientPharmacyPrescriptionReviewAppService {
                 null,
                 null);
         this.intersectPrescriptionNosIn(query, bySpecialDrug);
+    }
+
+    /**
+     * Pre：被点评处方类别（方头 {@code rx_type_code}）→ 命中处方号，与已有 {@code prescriptionNosIn} 求交。
+     *
+     * <p>空筛选跳过；急诊/儿科码本院不用 → 空 IN → 空页。与重点药/开方日窗同时选时先后求交 AND。</p>
+     *
+     * @param query      点评分页查询
+     * @param rxTypeCode 术语 355 处方类别码；空=不限
+     */
+    private void applyRxTypeCodeFilter(PrescriptionReviewPageQuery query, String rxTypeCode) {
+        // 空筛选：不按处方类别收窄
+        if (StringUtils.isBlank(rxTypeCode)) {
+            return;
+        }
+        String trimmed = rxTypeCode.trim();
+        // 急诊/儿科或不可选码：空结果，避免误筛到本院未启用轨
+        if (!PrescriptionSplitConstants.isProductSelectableRxTypeCode(trimmed)) {
+            query.setPrescriptionNosIn(List.of());
+            return;
+        }
+        // Pre：药嘱侧按方头类别投影已签发方号（B.6.4）
+        List<String> byRxType =
+            this.medicationRequestQueryService.listSignedPrescriptionNosByRxTypeCode(trimmed);
+        this.intersectPrescriptionNosIn(query, byRxType);
     }
 
     /**

@@ -131,6 +131,7 @@ const patientHeaderText = computed(() => {
         <ElDatePicker
           v-model="queryTime"
           type="datetimerange"
+          unlink-panels
           start-placeholder="开始时间"
           end-placeholder="结束时间"
           value-format="YYYY-MM-DD HH:mm"

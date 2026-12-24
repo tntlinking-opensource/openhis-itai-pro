@@ -14,6 +14,7 @@ import com.zxplat.plugin.chs.bridge.catalog.invoker.Cat13xxInvoker;
 import com.zxplat.plugin.chs.bridge.catalog.support.CatalogDownloadZipCache;
 import com.zxplat.plugin.chs.bridge.catalog.support.CatalogFileParser;
 import com.zxplat.plugin.chs.bridge.catalog.support.CatalogFileParserRegistry;
+import com.zxplat.plugin.chs.domain.catalog.support.CatalogDownloadPlatformSupport;
 import com.zxplat.plugin.chs.domain.catalog.support.CatalogDownloadVersionSupport;
 import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.plugin.chs.domain.share.support.ChsTextSupport;
@@ -68,6 +69,7 @@ public class CatalogDownloadPhase1Workflow {
         String requestVer = CatalogDownloadVersionSupport.normalizeForPlatformRequest(context.startVer());
         int round = 0;
         boolean stoppedByPreviewRoundCap = false;
+        boolean platformAlreadyLatest = false;
 
         while (true) {
             round++;
@@ -93,6 +95,14 @@ public class CatalogDownloadPhase1Workflow {
                 contractBusNo, infno, requestVer, context.invokeContext());
 
             if (!isPlatformSuccess(body)) {
+                if (CatalogDownloadPlatformSupport.isAlreadyLatestCatalog(body)) {
+                    platformAlreadyLatest = true;
+                    log.info(
+                        "[catalog-dl][phase1] 平台 {} 已无新版本: {}",
+                        infno,
+                        ChsTextSupport.platformErrMsg(body, null));
+                    break;
+                }
                 if (bundles.isEmpty()) {
                     assertPlatformDownloadSuccess(body, infno);
                 }
@@ -136,7 +146,7 @@ public class CatalogDownloadPhase1Workflow {
         }
 
         log.info("[catalog-dl][phase1] 版本链结束，共 {} 个 ZIP（平台驱动停链）", bundles.size());
-        return new CatalogDownloadPhase1Result(bundles, stoppedByPreviewRoundCap);
+        return new CatalogDownloadPhase1Result(bundles, stoppedByPreviewRoundCap, platformAlreadyLatest);
     }
 
     private boolean tryCollectFullyCachedBundle(

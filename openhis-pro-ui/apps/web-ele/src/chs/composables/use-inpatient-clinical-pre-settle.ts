@@ -3,9 +3,14 @@
  * 有事前提醒时并入预结算弹窗页签，不等待 3103 处置。
  * 不读卡：人员编号与险种由后端按入院资料回填，2303 不传就诊凭证号。
  * 未护士出院传 MID_SETTLE（跳过 2402、放宽就诊态）；平台 mid_setl_flag 由后端写死为 0。
+ * 待结费用主键与弹窗行：复用护士站费用明细查询（父行口径、嘱托排除、客户可见日轴），
+ * 禁止再走结算页「待结勾选」旁路，避免与费用明细总合计不一致。
  */
 import type { Ref } from 'vue';
 
+import type {
+  NurseStationCostDetailLineDto,
+} from '#/api/inpatient/nurse-station/inpatient-nurse-station-cost-detail.types';
 import type {
   InpatientSettleChargeLineDto,
   InpatientSettleQueueItemDto,
@@ -17,17 +22,20 @@ import type { InsuranceProgressReporter } from '#/chs/composables/use-insurance-
 
 import { nextTick } from 'vue';
 
+import dayjs from 'dayjs';
 import { ElMessage } from 'element-plus';
 
+import { httpQueryNurseStationInpatientCostDetail } from '#/api/inpatient/nurse-station/inpatient-nurse-station-cost-detail.http';
 import {
   httpPageInpatientSettleQueue,
   httpPreSettleInpatientCharges,
-  httpQueryInpatientSettleCharges,
   httpUploadInpatientFeeDetailsBatch,
 } from '#/api/inpatient-settle';
 import { analyzeIpGateApi, gateHasViolations } from '#/chs/api/detail-audit-gate';
 import { type DetailAuditRemindDialogExpose } from '#/chs/composables/use-detail-audit-gate';
+import { ensureInsuranceSignIn } from '#/chs/utils/ensure-insurance-sign-in';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
+import { scaleMoneySettle } from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import {
   getInpatientContractBusNo,
@@ -37,7 +45,6 @@ import { loadRegisterFormInit } from '#/views/outpatient/charge/register/service
 import {
   ENCOUNTER_STATUS_PENDING,
   INPATIENT_SETTLE_MODE,
-  SETTLE_PRESENTATION_MODE,
   SETTLE_QUEUE_TAB,
 } from '#/views/inpatient/charge/settle/inpatient-settle.constants';
 import {
@@ -45,9 +52,21 @@ import {
   isZeroAmountDischargeFullSettle,
 } from '#/views/inpatient/charge/settle/use-inpatient-settle-insurance';
 
+/** 完整预结算费用日窗止日外延年数：盖住次日/预约已落账待结行 */
+const CLINICAL_PRE_SETTLE_DATE_TO_YEARS_AHEAD = 2;
+
 export interface InpatientClinicalPreSettleParams {
   /** 费用性质展示名（登记账户合同名），用于未入待结队列时反查 contractId */
   contractDisplay?: string;
+  /**
+   * 费用明细日窗起（yyyy-MM-dd）；不传则入院日或队列 startTime，再回落远起点。
+   * 完整预结算默认拉宽日窗盖住全部待结，避免与页面截断区间总合计不一致。
+   */
+  costDateFrom?: string;
+  /**
+   * 费用明细日窗止（yyyy-MM-dd）；不传则今日 + {@link CLINICAL_PRE_SETTLE_DATE_TO_YEARS_AHEAD} 年。
+   */
+  costDateTo?: string;
   encounterBusNo?: string;
   encounterId: string;
   /** 入院险种（310 职工 / 390 居民）；有值则必须走 2303 看报销 */
@@ -110,6 +129,104 @@ async function resolveContractIdByDisplayName(
     (opt) => String(opt.label ?? '').trim() === display,
   );
   return preserveApiIdForRequest(matched?.value) || undefined;
+}
+
+/**
+ * 解析完整预结算费用日窗：优先入参，否则入院/队列日起 → 今日外延，盖住次日已落账待结。
+ *
+ * @param params 完整预结算入参
+ * @param queueRow 待结队列行（可空；用 startTime 作日起）
+ */
+function resolveClinicalPreSettleCostDateWindow(
+  params: InpatientClinicalPreSettleParams,
+  queueRow: InpatientSettleQueueItemDto | null,
+): { dateFrom: string; dateTo: string } {
+  const explicitFrom = String(params.costDateFrom ?? '').trim().slice(0, 10);
+  const explicitTo = String(params.costDateTo ?? '').trim().slice(0, 10);
+  const queueStart = String(queueRow?.startTime ?? '').trim().slice(0, 10);
+  let dateFrom = explicitFrom;
+  if (!dateFrom && queueStart) {
+    dateFrom = queueStart;
+  }
+  if (!dateFrom) {
+    dateFrom = '2000-01-01';
+  }
+  let dateTo = explicitTo;
+  if (!dateTo) {
+    dateTo = dayjs().add(CLINICAL_PRE_SETTLE_DATE_TO_YEARS_AHEAD, 'year').format('YYYY-MM-DD');
+  }
+  // 日起晚于日止时拉齐，避免费用明细接口拒查
+  if (dayjs(dateFrom).isAfter(dayjs(dateTo), 'day')) {
+    dateFrom = dateTo;
+  }
+  return { dateFrom, dateTo };
+}
+
+/**
+ * 护士站费用明细行 → 预结算弹窗结算费用行（主键/金额/展示字段对齐）。
+ *
+ * @param line 费用明细 DETAIL 行
+ */
+function mapCostDetailLineToSettleChargeLine(
+  line: NurseStationCostDetailLineDto,
+): InpatientSettleChargeLineDto | null {
+  const chargeItemId = preserveApiIdForRequest(line.chargeItemId);
+  if (!chargeItemId) {
+    return null;
+  }
+  return {
+    chargeItemId,
+    categoryCode: line.categoryCode,
+    categoryDisplay: line.categoryDisplay,
+    chrgitmLv: line.chrgitmLv,
+    chrgitmLvText: line.chrgitmLvText,
+    itemName: line.itemName,
+    lineAmount: line.totalPrice ?? 0,
+    occurrenceTime: line.displayDateTime ?? line.businessDateTime,
+    quantityUnit: line.quantityUnitDisplay ?? line.quantityUnit,
+    quantityValue: line.quantityValue,
+    selected: true,
+    sourceText: line.generateSourceDisplay,
+    specText: line.itemSpec,
+    statusEnum: String(line.statusEnum ?? ''),
+    statusEnumText: line.statusDisplay,
+    unitPrice: line.unitPrice,
+  };
+}
+
+/**
+ * 按护士站费用明细口径拉取待结收费行（完整预结算上传/弹窗同源）。
+ *
+ * @param encounterId 就诊主键
+ * @param patientId 患者主键
+ * @param dateFrom 业务日起（含）
+ * @param dateTo 业务日止（含）
+ */
+async function loadClinicalPreSettleChargesFromCostDetail(options: {
+  dateFrom: string;
+  dateTo: string;
+  encounterId: string;
+  patientId: string;
+}): Promise<{ chargeItemIds: string[]; chargeLines: InpatientSettleChargeLineDto[] }> {
+  const costDetail = await httpQueryNurseStationInpatientCostDetail({
+    encounterId: options.encounterId,
+    patientId: options.patientId,
+    dateFrom: options.dateFrom,
+    dateTo: options.dateTo,
+    presentationMode: 'DETAIL',
+    statusEnum: 'PENDING_SETTLEMENT',
+  });
+  const chargeLines: InpatientSettleChargeLineDto[] = [];
+  const chargeItemIds: string[] = [];
+  for (const line of costDetail.detailLines ?? []) {
+    const mapped = mapCostDetailLineToSettleChargeLine(line);
+    if (!mapped) {
+      continue;
+    }
+    chargeLines.push(mapped);
+    chargeItemIds.push(mapped.chargeItemId);
+  }
+  return { chargeItemIds, chargeLines };
 }
 
 /**
@@ -196,20 +313,22 @@ export async function runInpatientClinicalPreSettle(options: {
     return null;
   }
 
-  const queueRow = await resolvePendingSettleQueueRow(encounterId, options.params.encounterBusNo);
+  // Pre：队列行与合同元数据并行，缩短完整预结算首屏等待
+  const [queueRow, contractMeta] = await Promise.all([
+    resolvePendingSettleQueueRow(encounterId, options.params.encounterBusNo),
+    loadInpatientRegisterContractMeta(),
+  ]);
   const statusEnum =
     String(options.params.statusEnum ?? '').trim() || String(queueRow?.statusEnum ?? '').trim();
 
-  const charges = await httpQueryInpatientSettleCharges({
+  // Pre：费用主键与弹窗行走护士站费用明细（与页面总合计同一套过滤），日窗默认拉宽盖住次日待结
+  const costDateWindow = resolveClinicalPreSettleCostDateWindow(options.params, queueRow);
+  const { chargeItemIds, chargeLines } = await loadClinicalPreSettleChargesFromCostDetail({
     encounterId,
     patientId,
-    presentationMode: SETTLE_PRESENTATION_MODE.DETAIL,
+    dateFrom: costDateWindow.dateFrom,
+    dateTo: costDateWindow.dateTo,
   });
-  const chargeItemIds = (charges.lines ?? [])
-    .map((line) => preserveApiIdForRequest(line.chargeItemId))
-    .filter(Boolean) as string[];
-  // 弹窗展示用：保留本批费用行快照（与 chargeItemIds 同序口径）
-  const chargeLines = charges.lines ?? [];
 
   const zeroAmount = isZeroAmountDischargeFullSettle(statusEnum, chargeItemIds, chargeItemIds);
   if (chargeItemIds.length === 0 && !zeroAmount) {
@@ -223,7 +342,6 @@ export async function runInpatientClinicalPreSettle(options: {
     return null;
   }
 
-  const contractMeta = await loadInpatientRegisterContractMeta();
   let contractId = preserveApiIdForRequest(queueRow?.contractId);
   if (!contractId) {
     contractId = await resolveContractIdByDisplayName(options.params.contractDisplay);
@@ -269,10 +387,32 @@ export async function runInpatientClinicalPreSettle(options: {
       progressOpened = true;
       await nextTick();
 
-      if (insuranceContractId) {
+      // 与住院门禁同构：3101/2301 前先 9001；本机 Win 取 MAC，失败再走服务端 sign_mac
+      const contractBusNo = insuranceContractId
+        ? getInpatientContractBusNo(insuranceContractId, contractMeta)
+        : undefined;
+      if (contractBusNo) {
+        try {
+          progress?.setStep(0, '医保签到中（9001），请稍候…');
+          await ensureInsuranceSignIn(contractBusNo, { warnOnServerFallback: false });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '医保签到失败';
+          ElMessage.error(message);
+          return null;
+        }
+      }
+
+      // Pre：3101 不阻断预结算 → 与 2301 分批上传并行，墙钟取二者较长者
+      const auditPromise = (async (): Promise<{
+        note: string;
+        violations: AuditViolation[];
+      }> => {
+        if (!insuranceContractId) {
+          progress?.setStep(0, '入院险种已确认，按医保账户继续预结算…');
+          return { note: '', violations: [] };
+        }
         try {
           progress?.setStep(0, '医保事前提醒分析中（3101），请稍候…');
-          const contractBusNo = getInpatientContractBusNo(insuranceContractId, contractMeta);
           const gate = await analyzeIpGateApi({
             encounterId,
             chargeItemIds,
@@ -281,22 +421,22 @@ export async function runInpatientClinicalPreSettle(options: {
             contractBusNo,
             trigScen: '9',
           });
-          if (gateHasViolations(gate)) {
-            auditViolations = gate.analyzeResult?.violations ?? [];
-          }
+          const violations = gateHasViolations(gate)
+            ? (gate.analyzeResult?.violations ?? [])
+            : [];
           progress?.setStep(
             0,
-            auditViolations.length > 0
-              ? `事前提醒 ${auditViolations.length} 条，继续预结算…`
+            violations.length > 0
+              ? `事前提醒 ${violations.length} 条，继续预结算…`
               : '事前提醒无违规，继续预结算…',
           );
+          return { note: '', violations };
         } catch (error) {
-          auditRemindNote = error instanceof Error ? error.message : '事前提醒失败';
+          const note = error instanceof Error ? error.message : '事前提醒失败';
           progress?.setStep(0, '事前提醒未完成，继续预结算…');
+          return { note, violations: [] };
         }
-      } else {
-        progress?.setStep(0, '入院险种已确认，按医保账户继续预结算…');
-      }
+      })();
 
       try {
         await uploadInpatientFeeDetailsWithProgress({
@@ -315,6 +455,10 @@ export async function runInpatientClinicalPreSettle(options: {
         ElMessage.error(message);
         return null;
       }
+
+      const auditResult = await auditPromise;
+      auditViolations = auditResult.violations;
+      auditRemindNote = auditResult.note;
 
       progress?.clearCount();
       progress?.setStep(2, '医保预结算通信中（2303），请稍候…');
@@ -408,6 +552,72 @@ export function resolveClinicalPreSettlePersonalCashPayable(
 }
 
 /**
+ * 结算两位金额；非法当 0。
+ */
+function toSettleAmount(raw: null | number | string | undefined): number {
+  if (raw === null || raw === undefined || raw === '') {
+    return 0;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n)) {
+    return 0;
+  }
+  const scaled = scaleMoneySettle(n);
+  if (scaled < 0) {
+    return 0;
+  }
+  return scaled;
+}
+
+/**
+ * 本人个账支出：2303 {@code acct_pay} 含共济，展示时拆出本人部分。
+ */
+export function resolveClinicalPreSettleOwnAcctPay(
+  snap: PreSettleInpatientChargesResponse | null | undefined,
+): number {
+  const acct = toSettleAmount(snap?.ybAcctPay);
+  const mulaid = toSettleAmount(snap?.ybAcctMulaidPay);
+  const own = scaleMoneySettle(acct - mulaid);
+  if (own < 0) {
+    return 0;
+  }
+  return own;
+}
+
+/**
+ * 医保个人现金（勾稽）：费用合计 − 基金 − 本人个账。
+ * 共济另列，不在此扣；窗口应付再减共济和预交金。
+ */
+export function resolveClinicalPreSettleComputedPsnCash(
+  snap: PreSettleInpatientChargesResponse | null | undefined,
+): number {
+  const fee = toSettleAmount(snap?.receivableTotal);
+  const fund = toSettleAmount(snap?.ybFundPaySumamt);
+  const ownAcct = resolveClinicalPreSettleOwnAcctPay(snap);
+  const cash = scaleMoneySettle(fee - fund - ownAcct);
+  if (cash < 0) {
+    return 0;
+  }
+  return cash;
+}
+
+/**
+ * 窗口应付现金：医保个人现金 − 家庭共济 − 预交金冲抵。
+ */
+export function resolveClinicalPreSettleHeroPayable(
+  snap: PreSettleInpatientChargesResponse | null | undefined,
+): number {
+  const cash = resolveClinicalPreSettleComputedPsnCash(snap);
+  const mulaid = toSettleAmount(snap?.ybAcctMulaidPay);
+  const offset = resolveClinicalPreSettlePrepayOffset(snap);
+  const windowPay = scaleMoneySettle(cash - mulaid - offset);
+  if (windowPay < 0) {
+    return 0;
+  }
+  return windowPay;
+}
+
+/**
  * 从预结算快照组装费用明细（对齐门诊确认收费弹窗基金分项 key）。
  * 冲抵 O / 应退 / 渠道实付 C 与款台同一套 R1～R7。
  */
@@ -421,17 +631,36 @@ export function buildClinicalPreSettleInsuranceBreakdown(
   const offset = resolveClinicalPreSettlePrepayOffset(snap);
   const refundRaw = Number(snap.prepayRefundAmount ?? 0);
   const refund = Number.isFinite(refundRaw) ? Math.max(0, refundRaw) : 0;
-  const personal =
-    resolveClinicalPreSettlePersonalCashPayable(snap) ?? Number(snap.ybPsnCashPay ?? 0);
-  const channel = resolveClinicalPreSettleChannelPayable(snap);
+  const ownAcct = resolveClinicalPreSettleOwnAcctPay(snap);
+  const personal = resolveClinicalPreSettleComputedPsnCash(snap);
+  const channel = resolveClinicalPreSettleHeroPayable(snap);
   const refundLabel = snap.prepayFullRefund ? '预交金全额退现金' : '结算后退现金';
-  return [
+  const rows: Array<{ key: string; label: string; value: number }> = [
     { key: 'fundPay', label: '基金支付合计', value: Number(snap.ybFundPaySumamt ?? 0) },
     { key: 'poolingPay', label: '基本医保统筹', value: Number(snap.ybHifpPay ?? 0) },
-    { key: 'otherPay', label: '其他支出', value: Number(snap.ybOthPay ?? 0) },
-    { key: 'accountPay', label: '个人账户支付', value: Number(snap.ybAcctPay ?? 0) },
+  ];
+  const pushFundIf = (key: string, label: string, raw: null | number | string | undefined) => {
+    const n = Number(raw ?? 0);
+    if (!Number.isFinite(n) || Math.abs(n) < 0.000_001) {
+      return;
+    }
+    rows.push({ key, label, value: n });
+  };
+  // 与门诊确认收费一致：大病/救助等有金额才展开，禁止只留「其他支出」
+  pushFundIf('cvlservPay', '公务员医疗补助', snap.ybCvlservPay);
+  pushFundIf('hifesPay', '企业补充医保', snap.ybHifesPay);
+  pushFundIf('hifmiPay', '居民大病保险', snap.ybHifmiPay);
+  pushFundIf('hifobPay', '职工大额补助', snap.ybHifobPay);
+  pushFundIf('mafPay', '医疗救助基金', snap.ybMafPay);
+  pushFundIf('hifdmPay', '伤残人员医疗保障', snap.ybHifdmPay);
+  pushFundIf('otherPay', '医保基金分项', snap.ybOthPay);
+  rows.push(
+    { key: 'accountPay', label: '本人个账支出', value: ownAcct },
+  );
+  pushFundIf('mulaidPay', '其中家庭共济', snap.ybAcctMulaidPay);
+  rows.push(
+    { key: 'acctBalc', label: '医保个账余额（支付前）', value: Number(snap.ybBalc ?? 0) },
     { key: 'deductibleLine', label: '起付线', value: Number(snap.ybActPayDedc ?? 0) },
-    { key: 'cvlservPay', label: '公务员医疗补助', value: Number(snap.ybCvlservPay ?? 0) },
     { key: 'cashPay', label: '医保个人现金', value: personal },
     {
       key: 'prepayBalance',
@@ -441,5 +670,6 @@ export function buildClinicalPreSettleInsuranceBreakdown(
     { key: 'prepayOffset', label: '预交金冲抵', value: offset },
     { key: 'prepayRefund', label: refundLabel, value: refund },
     { key: 'finalReceivable', label: '应付个人现金', value: channel },
-  ];
+  );
+  return rows;
 }

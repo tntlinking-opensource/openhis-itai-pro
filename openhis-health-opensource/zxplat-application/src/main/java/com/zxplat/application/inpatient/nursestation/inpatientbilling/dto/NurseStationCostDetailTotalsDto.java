@@ -20,10 +20,10 @@ import java.util.List;
 public class NurseStationCostDetailTotalsDto {
 
     /**
-     * 预交金合计（登记个人现金户库内余额；未开户按 0）。
+     * 预交金合计（本就诊原交预交金：SUCCESS 正向 HOSPITAL_DEPOSIT 绝对值；不含退款；无流水按 0）。
      * <p>与费用大类合计并列展示，便于与总合计对照；不参与 grandTotal 累加。</p>
      */
-    @Schema(description = "预交金合计（库内账户余额）")
+    @Schema(description = "预交金合计（原交预交金，非账户余额）")
     private BigDecimal prepayNetBalance;
 
     /** 药品类净额。 */

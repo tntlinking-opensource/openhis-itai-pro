@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>06-二次开发指南</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="openhis-二次开发指南">OpenHIS 二次开发指南</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>扩展点、插件接入、院点定制的入口说明</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>二开工程师、合作伙伴</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>05-数据库设计说明</td>
+</tr>
+</tbody>
+</table>
+<p>本文是产品级入口。类级细节以源码为准，功能入口以 功能详解 为准。</p>
+<hr />
+<h2 id="开始之前">1. 开始之前</h2>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td>仓 <code>zxplat</code>。JDK 17+，Maven 3.9+，PostgreSQL</td>
+</tr>
+<tr>
+<td>前端</td>
+<td>仓 <code>zxplat-ui</code>。pnpm。主应用
+<code>apps/web-ele</code></td>
+</tr>
+<tr>
+<td>许可证</td>
+<td>LGPL-3.0-or-later。再分发前自行评估合规</td>
+</tr>
+<tr>
+<td>文档</td>
+<td>本目录。改完表或应用服务后，在本目录执行
+<code>python _gen_from_code.py</code> 更新详解和表设计</td>
+</tr>
+</tbody>
+</table>
+<p>先按 <code>zxplat</code> 根 README 把 <code>zxplat-app</code> 或
+<code>project-openhis</code> 跑起来，再改业务。</p>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-f</span> zxplat-dependencies/pom.xml install <span class="at">-N</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-pl</span> zxplat-app <span class="at">-am</span> package <span class="at">-DskipTests</span></span></code></pre></div>
+<hr />
+<h2 id="三条路径">2. 三条路径</h2>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 23%" />
+<col style="width: 30%" />
+<col style="width: 23%" />
+<col style="width: 23%" />
+</colgroup>
+<thead>
+<tr>
+<th>路径</th>
+<th>何时用</th>
+<th>落点</th>
+<th>不要</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A. 院点</strong></td>
+<td>只有一家机构的流程、报表、参数、页面</td>
+<td>后端 <code>zxplat-projects/project-*</code>；前端
+<code>zxplat-ui</code> 的 <code>projects/</code></td>
+<td>把这家机构的规则写进 <code>zxplat-application</code></td>
+</tr>
+<tr>
+<td><strong>B. 插件</strong></td>
+<td>多院可复用的能力：渠道、区域接口、独立业务包</td>
+<td>新建或修改 <code>zxplat-plugin/zxplat-module-*</code></td>
+<td>让核心 Maven 依赖插件 bridge</td>
+</tr>
+<tr>
+<td><strong>C. 核心</strong></td>
+<td>所有医院都需要的 HIS 行为</td>
+<td><code>zxplat-domain</code> / <code>zxplat-application</code> /
+<code>zxplat-framework</code></td>
+<td>用核心实现单院特例</td>
+</tr>
+</tbody>
+</table>
+<p>优先 A，其次 B。确认多院稳定复用后，再走 C。</p>
+<p>产品演示工程 <code>project-openhis</code>
+用来验证主线，不放单院逻辑。</p>
+<hr />
+<h2 id="扩展机制">3. 扩展机制</h2>
+<p>核心通过 infrastructure 中的 Extension / Port 调用外部能力。插件
+bridge 在 starter 进入 classpath 且
+<code>zxplat.modules.{id}.enabled=true</code> 时生效。否则走 NoOp
+或核心缺省实现。</p>
+<pre class="text"><code>AppService
+  → Extension / Port
+      → {模块}-bridge
+          → 模块 domain / gateway</code></pre>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>规则</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>依赖</td>
+<td><code>zxplat-application</code> 不依赖 <code>*-bridge</code></td>
+</tr>
+<tr>
+<td>已知编译依赖</td>
+<td><code>module-peis-domain</code>、<code>module-pacs-domain</code>
+的契约。实现仍在各自 starter</td>
+</tr>
+<tr>
+<td>装配</td>
+<td>在 <code>zxplat-app</code> 或 <code>project-openhis</code> 增加
+Profile，引用 <code>module-*-starter</code></td>
+</tr>
+<tr>
+<td>开关</td>
+<td><code>zxplat.modules.{id}.enabled</code></td>
+</tr>
+<tr>
+<td>形态</td>
+<td>构建期打进同一个可执行包，不是运行时丢一个 jar</td>
+</tr>
+</tbody>
+</table>
+<p>这是构建期装配。</p>
+<hr />
+<h2 id="新建插件路径-b">4. 新建插件（路径 B）</h2>
+<ol type="1">
+<li>在 <code>zxplat-plugin</code> 下建立
+<code>zxplat-module-{短名}</code>，至少包含
+domain、application、starter。需要接核心扩展点时增加
+bridge；需要外部协议时增加 gateway；需要分机时增加 host。</li>
+<li>父 POM 挂到 <code>zxplat-plugin</code>，版本走 BOM。</li>
+<li>在启动工程增加 Profile，例如 <code>with-{短名}</code>，依赖
+starter。默认为关闭，除非产品决定默认启用。</li>
+<li>Flyway：<code>src/main/resources/db/migration/{短名}/V1__....sql</code>，并提供
+<code>META-INF/zxplat/flyway-module.json</code>：</li>
+</ol>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode json"><code class="sourceCode json"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;moduleId&quot;</span><span class="fu">:</span> <span class="st">&quot;{短名}&quot;</span><span class="fu">,</span></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;enabledProperty&quot;</span><span class="fu">:</span> <span class="st">&quot;zxplat.modules.{短名}.enabled&quot;</span><span class="fu">,</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;locations&quot;</span><span class="fu">:</span> <span class="st">&quot;classpath:db/migration/{短名}&quot;</span><span class="fu">,</span></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;historyTable&quot;</span><span class="fu">:</span> <span class="st">&quot;flyway_schema_history_{短名}&quot;</span></span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div>
+<ol start="5" type="1">
+<li>表名使用新前缀，避免占用
+<code>adm_</code>、<code>fin_</code>、<code>zxplat_</code>
+等已有前缀。</li>
+<li>应用服务类以 <code>AppService</code> 结尾，并在本目录
+<code>feature_titles.py</code> 写上中文名，然后再生开源详解。</li>
+<li>验收：先编插件模块，再带 Profile 编启动工程。</li>
+</ol>
+<p>bridge 不依赖本插件的 application。核心不依赖 bridge。</p>
+<hr />
+<h2 id="院点定制路径-a">5. 院点定制（路径 A）</h2>
+<h3 id="后端">5.1 后端</h3>
+<p>工程在 <code>zxplat-projects/project-*</code>，依赖
+<code>zxplat-starter</code>，按需叠加 Profile。</p>
+<p>院点自己的表放在该工程的 <code>db/migration</code>，并登记
+<code>flyway-module.json</code>。这些表<strong>不要</strong>写进本开源目录的生成范围（生成脚本会跳过
+<code>zxplat-projects</code>）。</p>
+<h3 id="前端">5.2 前端</h3>
+<p>在 <code>zxplat-ui</code> 的 <code>projects/</code> 放置该院点的 env
+与 overrides。构建时设置 <code>ZXPLAT_PROJECT</code>。</p>
+<p>产品主线页面改 <code>apps/web-ele</code>。只有一家医院看到的差异留在
+<code>projects/</code>。</p>
+<hr />
+<h2 id="改核心时的约束路径-c">6. 改核心时的约束（路径 C）</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>主题</th>
+<th>约定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>应用服务</td>
+<td>一个用例一个 <code>*AppService</code>。公开方法会被注册成 HTTP</td>
+</tr>
+<tr>
+<td>领域</td>
+<td>写在
+<code>com.zxplat.domain.{子域}</code>。应用层编排，不把规则散落到
+Controller</td>
+</tr>
+<tr>
+<td>表</td>
+<td>加列写在所属 Flyway
+脚本。已发布库的变更要用新的版本脚本，不要改已经执行过的脚本却不处理
+checksum</td>
+</tr>
+<tr>
+<td>枚举</td>
+<td>库存 code 字符串</td>
+</tr>
+<tr>
+<td>主键</td>
+<td>生成 64 位整数。JSON 与前端使用字符串</td>
+</tr>
+<tr>
+<td>查询</td>
+<td>批量读取，避免在循环里按标识逐条查库</td>
+</tr>
+<tr>
+<td>注释</td>
+<td>改公共方法时同步 JavaDoc 首句。功能详解的「说明」列取的就是这句</td>
+</tr>
+</tbody>
+</table>
+<p>改完核心表或应用服务后执行：</p>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> _gen_from_code.py</span></code></pre></div>
+<p>新的应用服务若没有出现在详解目录，先补
+<code>feature_titles.py</code>。</p>
+<hr />
+<h2 id="本地运行注意">7. 本地运行注意</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端端口</td>
+<td>8081</td>
+</tr>
+<tr>
+<td>OpenAPI</td>
+<td><code>/v3/api-docs</code></td>
+</tr>
+<tr>
+<td>Swagger UI</td>
+<td><code>/swagger-ui.html</code></td>
+</tr>
+<tr>
+<td>前端</td>
+<td><code>zxplat-ui</code> 根目录 <code>pnpm run dev:ele</code>，端口
+5778</td>
+</tr>
+<tr>
+<td>数据源</td>
+<td><code>zxplat-app</code> 的 <code>application.yml</code> 指向本机
+PostgreSQL 库
+<code>zxplat</code>。账号用环境变量，不要把生产口令写进仓库</td>
+</tr>
+<tr>
+<td>演示种子</td>
+<td><code>zxplat.flyway.dev-seed.enabled=true</code> 时才跑
+<code>health-dev</code>。生产关掉</td>
+</tr>
+</tbody>
+</table>
+<p>Hibernate <code>ddl-auto</code> 在开发配置里是
+<code>validate</code>。缺表要补 Flyway，而不是靠启动时自动建表。</p>
+<hr />
+<h2 id="提交前自检">8. 提交前自检</h2>
+<ol type="1">
+<li>单院逻辑是否仍在 <code>project-*</code>。</li>
+<li>核心是否新依赖了某个 bridge。</li>
+<li>新表是否有独立 history，且本目录表说明已再生。</li>
+<li>新应用服务是否有中文名，功能详解是否列出公开方法。</li>
+<li>主键是否仍按字符串流出接口。</li>
+</ol>
+</body></html>

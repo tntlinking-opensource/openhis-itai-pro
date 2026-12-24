@@ -60,6 +60,9 @@ public class InventoryPeriodBalanceDetailMapperImpl implements InventoryPeriodBa
         if (warehouseId != null) {
             query.setWarehouseIds(Collections.singletonList(warehouseId));
         }
+        if (request.getLocationStoreId() != null) {
+            query.setLocationStoreId(request.getLocationStoreId());
+        }
         return query;
     }
 
@@ -84,6 +87,9 @@ public class InventoryPeriodBalanceDetailMapperImpl implements InventoryPeriodBa
             query.setApprovalWindowStartInclusive(windowContext.getApprovalWindowStartInclusive());
             query.setApprovalWindowEndInclusive(windowContext.getApprovalWindowEndInclusive());
         }
+        if (request.getLocationStoreId() != null) {
+            query.setLocationStoreId(request.getLocationStoreId());
+        }
         return query;
     }
 
@@ -100,6 +106,7 @@ public class InventoryPeriodBalanceDetailMapperImpl implements InventoryPeriodBa
         PeriodBalanceDetailWindowContext windowContext, boolean outpatientOnly) {
         MedicationDispenseRecordPageQuery query = new MedicationDispenseRecordPageQuery();
         query.setLocationId(request.getLocationId());
+        query.setLocationStoreId(request.getLocationStoreId());
         query.setPageSize(Integer.valueOf(PharmacyDispenseRecordExportConstants.EXPORT_MAX_ROWS));
         query.setRecordTypeCode(PharmacyDispenseRecordConstants.RECORD_TYPE_DISPENSE);
         if (outpatientOnly) {
@@ -128,6 +135,7 @@ public class InventoryPeriodBalanceDetailMapperImpl implements InventoryPeriodBa
     ) {
         MedicationDispenseRecordPageQuery query = new MedicationDispenseRecordPageQuery();
         query.setLocationId(request.getLocationId());
+        query.setLocationStoreId(request.getLocationStoreId());
         query.setPageSize(Integer.valueOf(PharmacyDispenseRecordExportConstants.EXPORT_MAX_ROWS));
         query.setRecordTypeCode(PharmacyDispenseRecordConstants.RECORD_TYPE_REFUND);
         if (windowContext != null) {
@@ -149,6 +157,7 @@ public class InventoryPeriodBalanceDetailMapperImpl implements InventoryPeriodBa
         PeriodBalanceDetailWindowContext windowContext) {
         DeviceDispenseSettlementWindowQuery query = new DeviceDispenseSettlementWindowQuery();
         query.setLocationId(request.getLocationId());
+        query.setLocationStoreId(request.getLocationStoreId());
         List<String> statuses = new ArrayList<>();
         statuses.add(DispenseStatus.COMPLETED.getCode());
         statuses.add(DispenseStatus.REFUNDED.getCode());
@@ -266,6 +275,9 @@ public class InventoryPeriodBalanceDetailMapperImpl implements InventoryPeriodBa
             InventoryPeriodBalanceDetailExportConstants.LABEL_SPEC_TEXT));
         tabularColumns.add(new TabularColumnDef(InventoryPeriodBalanceDetailExportConstants.FIELD_MANUFACTURER_TEXT,
                 InventoryPeriodBalanceDetailExportConstants.LABEL_MANUFACTURER_TEXT));
+        tabularColumns.add(new TabularColumnDef(
+            InventoryPeriodBalanceDetailExportConstants.FIELD_LOCATION_STORE_NAME,
+            InventoryPeriodBalanceDetailExportConstants.LABEL_LOCATION_STORE_NAME));
         tabularColumns.add(this.purchaseMoneyColumn(
             InventoryPeriodBalanceDetailExportConstants.FIELD_BEGIN_COST_PACKAGE_UNIT_PRICE,
             InventoryPeriodBalanceDetailExportConstants.LABEL_BEGIN_COST_PACKAGE_UNIT_PRICE));

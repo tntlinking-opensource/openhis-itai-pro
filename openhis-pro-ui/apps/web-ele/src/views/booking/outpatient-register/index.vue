@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 门诊预约登记（L2 右栏列表） */
 import type {
   BookableSlotDto,
   BookingDetailDto,
@@ -10,8 +9,6 @@ import type {
 import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import {
   cancelBookingApi,
@@ -33,9 +30,36 @@ import {
   ElDrawer,
   ElMessage,
   ElMessageBox,
+  ElInput,
+  ElTable,
+  ElTableColumn,
 } from 'element-plus';
 
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
+
 defineOptions({ name: 'BookingOutpatientRegister' });
+
+const L2_TABLE_HEADER = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+
+const L2_TABLE_CELL = { borderColor: '#b0b5bf' } as const;
+
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
 
 const { organizationId } = useBookingOrganization();
 const list = ref<BookingListItemDto[]>([]);
@@ -54,25 +78,6 @@ const query = reactive({
   pageSize: 20,
   keyword: '',
 });
-
-const formItems: FormItemConfig[] = [
-  {
-    prop: 'keyword',
-    label: '预约单号',
-    type: 'input',
-    placeholder: '业务单号关键字',
-  },
-];
-
-const columns: TableColumn[] = [
-  { prop: 'busNo', label: '预约单号', minWidth: 140 },
-  { prop: 'patientName', label: '患者', minWidth: 100 },
-  { prop: 'startInstant', label: '开始', minWidth: 160 },
-  { prop: 'endInstant', label: '结束', minWidth: 160 },
-  { prop: 'statusView', label: '状态', width: 100 },
-  { prop: 'slotId', label: '号源', width: 100 },
-  { prop: 'actions', label: '操作', width: 160, slot: 'actions' },
-];
 
 const { run: runRescheduleSlots, loading: rescheduleSlotsLoading } = useRequest(
   listBookableSlotsApi,
@@ -126,6 +131,13 @@ async function loadData() {
 
 function handleSearch() {
   query.pageNo = 1;
+  void loadData();
+}
+
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
   void loadData();
 }
 
@@ -189,30 +201,74 @@ onMounted(loadData);
         <BookingRegisterPanel @booked="loadData" />
       </div>
       <div class="booking-register-page__right">
-        <TableLayout
-          v-model:query-params="query"
-          :form-items="formItems"
-          :table-columns="columns"
-          :table-data="list"
+        <L2ListShell
+          class="h-full min-h-0"
           :total="total"
-          :loading="loading"
-          @search="handleSearch"
+          :page-no="query.pageNo"
+          :page-size="query.pageSize"
+          :page-sizes="[10, 20, 50]"
           @pagination="handlePagination"
         >
-          <template #actions="{ row }">
-            <ElButton
-              link
-              type="primary"
-              @click="row.appointmentId && runDetail({ appointmentId: row.appointmentId })"
-            >
-              详情
-            </ElButton>
-            <ElButton link type="primary" @click="openReschedule(row)">改约</ElButton>
-            <ElButton link type="danger" :loading="cancelSubmitting" @click="handleCancel(row)">
-              取消
-            </ElButton>
+          <template #query>
+            <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+              <L2QueryField label="预约单号">
+                <ElInput
+                  v-model="query.keyword"
+                  clearable
+                  placeholder="业务单号关键字"
+                  @keyup.enter="handleSearch"
+                  @clear="handleSearch"
+                />
+              </L2QueryField>
+            </L2QueryBar>
           </template>
-        </TableLayout>
+          <ElTable
+            v-loading="loading"
+            class="h-full"
+            height="100%"
+            :data="list"
+            border
+            stripe
+            row-key="appointmentId"
+            :header-cell-style="L2_TABLE_HEADER"
+            :cell-style="L2_TABLE_CELL"
+          >
+            <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+            <ElTableColumn prop="busNo" label="预约单号" min-width="140" align="center" header-align="center" show-overflow-tooltip>
+              <template #default="{ row }">{{ cellText(row.busNo) }}</template>
+            </ElTableColumn>
+            <ElTableColumn prop="patientName" label="患者" min-width="100" align="center" header-align="center">
+              <template #default="{ row }">{{ cellText(row.patientName) }}</template>
+            </ElTableColumn>
+            <ElTableColumn prop="startInstant" label="开始" min-width="160" align="center" header-align="center">
+              <template #default="{ row }">{{ cellText(row.startInstant) }}</template>
+            </ElTableColumn>
+            <ElTableColumn prop="endInstant" label="结束" min-width="160" align="center" header-align="center">
+              <template #default="{ row }">{{ cellText(row.endInstant) }}</template>
+            </ElTableColumn>
+            <ElTableColumn prop="statusView" label="状态" width="100" align="center" header-align="center">
+              <template #default="{ row }">{{ cellText(row.statusView) }}</template>
+            </ElTableColumn>
+            <ElTableColumn prop="slotId" label="号源" width="100" align="center" header-align="center">
+              <template #default="{ row }">{{ row.slotId ?? '--' }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="操作" width="200" align="center" header-align="center" fixed="right">
+              <template #default="{ row }">
+                <ElButton
+                  link
+                  type="primary"
+                  @click="row.appointmentId && runDetail({ appointmentId: row.appointmentId })"
+                >
+                  详情
+                </ElButton>
+                <ElButton link type="primary" @click="openReschedule(row)">改约</ElButton>
+                <ElButton link type="danger" :loading="cancelSubmitting" @click="handleCancel(row)">
+                  取消
+                </ElButton>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+        </L2ListShell>
       </div>
 
       <ElDrawer v-model="detailVisible" title="预约详情" size="420px">

@@ -450,8 +450,7 @@ defineExpose({ bumpAddFocus, focusDoseByLineKey });
                 <ElInputNumber
                   :ref="(el) => setDoseInputRef(line.clientLineKey, el)"
                   :model-value="doseEditValue(line)"
-                  class="tcm-herb-strip__dose-input !w-[58px]"
-                  size="small"
+                  class="tcm-herb-strip__dose-input !w-[72px]"
                   :min="0"
                   :precision="0"
                   :step="1"
@@ -476,7 +475,6 @@ defineExpose({ bumpAddFocus, focusDoseByLineKey });
                 v-else
                 :model-value="line.dosageInstructionCode ?? ''"
                 class="tcm-herb-strip__decoction-select"
-                size="small"
                 placeholder="正常"
                 clearable
                 @update:model-value="handleRowDosageChange(line.clientLineKey, $event)"

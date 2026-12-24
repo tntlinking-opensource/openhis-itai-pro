@@ -13,9 +13,11 @@ import com.zxplat.application.outpatient.doctorstation.advice.support.ServiceApp
 import com.zxplat.application.outpatient.financial.charge.support.OutpatientPaymentDraftLifecycleOrchestrator;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
+import com.zxplat.application.shared.validator.OutpatientEncounterClinicalWriteGate;
 import com.zxplat.application.shared.advice.InpatientEntrustOrderGateSupport;
 import com.zxplat.application.shared.advice.MedicationAdviceUnitConversionGate;
 import com.zxplat.application.shared.product.ClinicalCatalogPriceResolver;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.application.outpatient.doctorstation.advice.support.OutpatientMedicationSignChargeOrchestrator;
 import com.zxplat.application.outpatient.doctorstation.advice.support.OutpatientSkinTestFifoDraftGateSupport;
 import com.zxplat.application.shared.advice.AdviceSignTargetSpec;
@@ -35,6 +37,7 @@ import com.zxplat.application.outpatient.doctorstation.advice.dto.DoctorStationA
 import com.zxplat.application.outpatient.doctorstation.advice.dto.DoctorStationAdviceResourceKeyDto;
 import com.zxplat.application.outpatient.doctorstation.advice.dto.SaveMedicationAdviceDraftLinePayload;
 import com.zxplat.application.outpatient.doctorstation.advice.dto.DoctorStationAdviceRowDto;
+import com.zxplat.application.outpatient.doctorstation.advice.dto.ServiceApplyFormLineRequest;
 import com.zxplat.application.outpatient.doctorstation.advice.dto.ServiceRequestDetailSummaryDto;
 import com.zxplat.application.outpatient.doctorstation.advice.mapper.DoctorStationAdviceMapper;
 import com.zxplat.domain.infrastructure.integration.lis.LisAdviceApplyExtension;
@@ -76,6 +79,7 @@ import com.zxplat.application.outpatient.doctorstation.advice.response.SignDocto
 import com.zxplat.application.outpatient.doctorstation.advice.response.UpdateDoctorStationMedicationAdviceGroupsResponse;
 import com.zxplat.application.outpatient.doctorstation.advice.response.WithdrawDoctorStationAdviceBatchResponse;
 import com.zxplat.application.shared.financial.EncounterChargeAccountOpener;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
 import com.zxplat.domain.administration.account.service.AccountQueryService;
 import com.zxplat.domain.financial.contract.queries.model.ContractDetailQueryModel;
 import com.zxplat.domain.financial.contract.service.ContractQueryService;
@@ -167,6 +171,8 @@ public class DoctorStationAdviceAppService {
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     private final ClinicalCatalogPriceResolver clinicalCatalogPriceResolver;
+    /** 全院药耗售价策略：决定无价异常文案（批号 vs 目录）。 */
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
     private final ChargeItemDomainService chargeItemDomainService;
     /** 带子项诊疗：父草稿落库后冻价写子项账单。 */
     private final ActivityDefinitionPackageChargePersistSupport activityDefinitionPackageChargePersistSupport;
@@ -175,6 +181,8 @@ public class DoctorStationAdviceAppService {
     private final AccountQueryService accountQueryService;
     /** 就诊挂账账户解析（按费用性质合同 → account_id）。 */
     private final EncounterChargeAccountOpener encounterChargeAccountOpener;
+    /** 目录医保等级=自费时强制自费费用性质合同（不得改选医保）。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
     /** 合同读侧：行级 contractId → bus_no。 */
     private final ContractQueryService contractQueryService;
     private final MedicationRequestDomainService medicationRequestDomainService;
@@ -215,6 +223,8 @@ public class DoctorStationAdviceAppService {
     private final OutpatientPaymentDraftLifecycleOrchestrator outpatientPaymentDraftLifecycleOrchestrator;
     /** IF-DOR-14 皮试药 FIFO 跨批确认门控（BR-ORD-034）。 */
     private final OutpatientSkinTestFifoDraftGateSupport outpatientSkinTestFifoDraftGateSupport;
+    /** 接诊自然日起 2 天收费开立有效期（BR-DOR-012；退费/签退/删草稿不经此 Gate）。 */
+    private final OutpatientEncounterClinicalWriteGate outpatientEncounterClinicalWriteGate;
 
     /**
      * 医嘱开立页初始化：用药频次、用法（给药途径）与费用性质（合同）下拉。
@@ -241,11 +251,12 @@ public class DoctorStationAdviceAppService {
     /**
      * 按诊疗定义查询可执行科室规则（IF-DOR-19 / DM-CUS-001 BR-ACT-EXEC-005）。
      *
-     * <p>有配置规则时返回单品、匹配业务类型层与大类默认；无命中时回落一条「执行科室=就诊开立科室」，
-     * 保证开立必填且不再展开全院科室。</p>
+     * <p>有配置且<strong>当前时刻落在规则时段内</strong>时返回单品、匹配业务类型层与大类默认；
+     * 时段外或无配置时回落一条「执行科室=就诊开立科室」，保证开立必填且不再展开全院科室。
+     * 时段评核与取药科室一致，使用服务器当前 {@code LocalTime}。</p>
      *
      * @param request 就诊、患者与诊疗定义门控
-     * @return 规则列表（含展示名）
+     * @return 当前时刻生效的规则列表（含展示名）；时段外仅含开立科回落行
      * @throws BusinessException 就诊不存在或患者与就诊不一致
      */
     public ListActivityExecutionLocationsResponse listActivityExecutionLocations(ListActivityExecutionLocationsRequest request) {
@@ -253,7 +264,7 @@ public class DoctorStationAdviceAppService {
         OutpatientEncounterContextQueryModel snapshot =
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         doctorStationAdviceMapper.validatePatientEncounter(request.getPatientId(), snapshot.getPatientId());
-        // Pre：解析诊疗大类与业务类型，按开立科室拉取单品 + 类型层 + 大类默认可执行科室规则
+        // Pre：解析诊疗大类与业务类型；按开立科室 + 当前时刻拉取时段内生效的执行科室规则
         ProductDefinitionDisplayDto activityProduct =
             loadSingleProduct(TableNameConstants.WKF_ACTIVITY_DEFINITION, request.getActivityDefinitionId());
         List<ExecutionRuleListQueryModel> ruleModels = new ArrayList<>(
@@ -262,7 +273,7 @@ public class DoctorStationAdviceAppService {
                 request.getActivityDefinitionId(),
                 activityProduct.getCategoryCode(),
                 activityProduct.getActivityTypeCode()));
-        // 三层皆无配置时回落开立科室，保证申请单/医嘱执行科室仍必填
+        // 时段外或三层皆无配置：回落开立科室，保证申请单/医嘱执行科室仍必填
         if (ruleModels.isEmpty() && snapshot.getOrganizationId() != null) {
             ExecutionRuleListQueryModel orderingFallback = new ExecutionRuleListQueryModel();
             orderingFallback.setOrganizationId(snapshot.getOrganizationId());
@@ -417,11 +428,17 @@ public class DoctorStationAdviceAppService {
         OutpatientEncounterContextQueryModel snapshot =
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         doctorStationAdviceMapper.validatePatientEncounter(request.getPatientId(), snapshot.getPatientId());
+        // Gate（BR-DOR-012）：接诊自然日起满 2 天禁止开立申请单
+        outpatientEncounterClinicalWriteGate.assertClinicalWriteAllowed(snapshot);
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         Long orgId = snapshot.getOrganizationId();
-        // Pre：申请单默认挂账——双账户优先医保户，单户个人现金；行级合同可在 Spec 中覆盖时仍走本默认
-        Long accountId = this.resolveAdviceChargeAccountId(request.getEncounterId(), null);
+        // Pre：行未传费用性质时按就诊下拉首项（医保优先）补齐，保证 SR.contract_id 与列表「费用性质」可回显
+        Long defaultContractId = contractFeeNatureOptionLoader.resolvePreferredContractId(
+            request.getPatientId(), request.getEncounterId());
+        this.fillMissingServiceApplyLineContractIds(request.getLines(), defaultContractId);
+        // Pre：申请单默认挂账与默认费别同口径；行级合同已写入 Spec 后仍用默认账户挂本批草稿
+        Long accountId = this.resolveAdviceChargeAccountId(request.getEncounterId(), defaultContractId);
         SaveDoctorStationAdviceDraftBatchRequest chargeContext = new SaveDoctorStationAdviceDraftBatchRequest();
         chargeContext.setEncounterId(request.getEncounterId());
         chargeContext.setPatientId(request.getPatientId());
@@ -437,6 +454,7 @@ public class DoctorStationAdviceAppService {
             serviceApplyFormAssembler.toLineSpecs(request.getLines()),
             request.getExecutionCount(),
             operatorId,
+            false,
             (encounterId, patientId, serviceRequestId, activityDefinitionId, quantity, unitCode, productRow) ->
                 createChargeIfPossible(
                     chargeContext, serviceRequestId, TableNameConstants.WKF_SERVICE_REQUEST,
@@ -532,6 +550,10 @@ public class DoctorStationAdviceAppService {
         // 门控：加载门诊快照并校验患者上下文一致
         OutpatientEncounterContextQueryModel snapshot = EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         doctorStationAdviceMapper.validatePatientEncounter(request.getPatientId(), snapshot.getPatientId());
+        // Gate（BR-DOR-012）：过期禁止产生正向收费的暂存；整批仅 DELETE 删草稿放行
+        if (!this.isAdviceDraftBatchDeleteOnly(request.getLines())) {
+            outpatientEncounterClinicalWriteGate.assertClinicalWriteAllowed(snapshot);
+        }
         // 解析当前操作人主键
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         Long orgId = snapshot.getOrganizationId();
@@ -546,9 +568,15 @@ public class DoctorStationAdviceAppService {
         boolean confirmCrossLotSkinTest = Boolean.TRUE.equals(request.getConfirmCrossLotSkinTest());
         outpatientSkinTestFifoDraftGateSupport.assertDraftBatchSkinTestFifoGate(
             orgId, request.getEncounterId(), request.getLines(), confirmCrossLotSkinTest);
+        // Pre：整批目录行一次预取，供「医保等级=自费」强制费用性质（避免逐行 N+1）
+        Map<String, ProductDefinitionDisplayDto> lineProductByKey = this.loadLineProductsByKey(request.getLines());
         // 命令：按行操作码分发 CREATE/UPDATE/DELETE；单行失败则整批随 AppService UoW 回滚。
         for (DoctorStationAdviceDraftLineRequest line : request.getLines()) {
             String op = trimToEmpty(line.getLineOp()).toUpperCase(java.util.Locale.ROOT);
+            // Cmd：目录医保等级=自费时，行合同强制改写为自费合同（删除行不涉及）
+            if (!DoctorStationAdviceConstants.LINE_OP_DELETE.equals(op)) {
+                this.applySelfPayCatalogContract(line, lineProductByKey);
+            }
             // Pre：行级合同 → 挂账账户（双账户默认医保；选自费合同则挂个人现金）
             Long lineAccountId = this.resolveAdviceChargeAccountId(
                 request.getEncounterId(), this.extractLineContractId(line));
@@ -568,6 +596,30 @@ public class DoctorStationAdviceAppService {
         resp.setNewMedicationRequestIds(newMedIds);
         resp.setMessage(DoctorStationAdviceConstants.RESPONSE_MESSAGE_OK);
         return resp;
+    }
+
+    /**
+     * 判定暂存批次是否整批仅为 DELETE（删草稿不产生正向收费，过期可放行）。
+     *
+     * @param lines 暂存行；空或含 CREATE/UPDATE 则 false
+     * @return true 表示仅删除草稿
+     */
+    private boolean isAdviceDraftBatchDeleteOnly(List<DoctorStationAdviceDraftLineRequest> lines) {
+        // Gate：空批次不当作纯删除，仍走上游其它校验
+        if (lines == null || lines.isEmpty()) {
+            return false;
+        }
+        for (DoctorStationAdviceDraftLineRequest line : lines) {
+            // Pre：行空或操作码非 DELETE → 含开立/改开，须过收费有效期
+            if (line == null) {
+                return false;
+            }
+            String op = trimToEmpty(line.getLineOp()).toUpperCase(java.util.Locale.ROOT);
+            if (!DoctorStationAdviceConstants.LINE_OP_DELETE.equals(op)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -801,8 +853,9 @@ public class DoctorStationAdviceAppService {
      *
      * <p>定义主键为空时不生成费用（历史兼容）；定义主键非空时经
      * {@link ClinicalCatalogPriceResolver#resolveDraftChargePriceLine} 定价（诊疗 {@code SALE} 择优；
-     * 药耗 {@code LOT_NUMBER_PRICE}，{@code clientResolvedDispenseLocationId} 非空时 FIFO 直接在该库位取批号、
-     * 不再 match 取药科室模板），无命中则抛出 {@link BusinessException}，避免无锚点费用默默落库。</p>
+     * 药耗按全院策略取批号 {@code LOT_NUMBER_PRICE} 或目录 {@code SALE}；
+     * {@code clientResolvedDispenseLocationId} 非空时 FIFO 直接在该库位取批号、不再 match 取药科室模板），
+     * 无命中则抛出 {@link BusinessException}，避免无锚点费用默默落库。</p>
      *
      * @param request        就诊与患者，写入费用项
      * @param requestId      医嘱申请主键，作为收费 service_id
@@ -838,7 +891,7 @@ public class DoctorStationAdviceAppService {
             // 历史兼容：未重选定义时不挂费（UPDATE 行可能仅改数量/用法）
             return;
         }
-        // Pre：按定义 + 目录已解析库位（clientResolvedDispenseLocationId）解析 LOT_NUMBER_PRICE / SALE
+        // Pre：按定义 + 目录已解析库位解析开立口径价（策略0=批号售价；策略1=目录 SALE）
         ChargeItemDefinition priceLine = clinicalCatalogPriceResolver.resolveDraftChargePriceLine(
             definitionTable,
             definitionId,
@@ -849,9 +902,10 @@ public class DoctorStationAdviceAppService {
             methodCode
         );
         if (priceLine == null) {
+            // Gate：无定价行阻断草稿挂费；文案随全院药耗售价策略区分批号/目录
             throw new BusinessException(
                 ErrorCodeConstants.CHARGE_ITEM_DEFINITION_INVALID_ARGUMENT,
-                "未配置符合开立规则的收费定价（诊疗须零售价 SALE，药品/耗材须批号售价 LOT_NUMBER_PRICE）。请先维护收费项定价后再保存医嘱。");
+                this.buildMissingClinicalPriceMessage());
         }
         // Cmd：落一笔未计费费用草稿，锚定当前医嘱 requestId
         Long parentChargeId = chargeItemDomainService.createDraftChargeItemFromOrder(
@@ -863,6 +917,19 @@ public class DoctorStationAdviceAppService {
             activityDefinitionPackageChargePersistSupport.persistPackageChildChargeItemsAfterParent(
                 parentChargeId, definitionId, operatorId);
         }
+    }
+
+    /**
+     * 开立无定价行时的业务文案（随全院药耗售价策略区分批号/目录）。
+     *
+     * @return 非空提示语
+     */
+    private String buildMissingClinicalPriceMessage() {
+        // 策略1：药耗开立只认目录 SALE
+        if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+            return "未配置符合开立规则的收费定价（诊疗须零售价 SALE，药品/耗材须目录售价 SALE）。请先维护收费项定价后再保存医嘱。";
+        }
+        return "未配置符合开立规则的收费定价（诊疗须零售价 SALE，药品/耗材须批号售价 LOT_NUMBER_PRICE）。请先维护收费项定价后再保存医嘱。";
     }
 
     /**
@@ -933,6 +1000,8 @@ public class DoctorStationAdviceAppService {
         // 门控：加载门诊快照并校验患者上下文一致
         OutpatientEncounterContextQueryModel snapshot = EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         doctorStationAdviceMapper.validatePatientEncounter(request.getPatientId(), snapshot.getPatientId());
+        // Gate（BR-DOR-012）：接诊自然日起满 2 天禁止签发医嘱
+        outpatientEncounterClinicalWriteGate.assertClinicalWriteAllowed(snapshot);
         // 解析当前操作人主键与机构上下文
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         Long orgId = snapshot.getOrganizationId();
@@ -989,9 +1058,13 @@ public class DoctorStationAdviceAppService {
         }
         this.outpatientMedicationSignChargeOrchestrator.prefetchMedicationCatalogReads(
             signChargeReadCache, medicationDefinitionIdsForCharge);
+        // Pre：本批药品目录医保等级一次预取，历史草稿合同仍为医保时签发挂账也强制自费
+        Map<Long, Integer> chrgitmLvByMedicationDefinitionId =
+            selfPayCatalogChargePolicy.loadMedicationChrgitmLvByDefinitionId(medicationDefinitionIdsForCharge);
         // Pre：本批耗材 FIFO 上下文一次装载，供挂费预取与循环复用（避免双查）
         Map<Long, DeviceRequestFifoSignContext> deviceFifoById = new HashMap<>();
         Set<Long> deviceDefinitionIdsForCharge = new LinkedHashSet<>();
+        List<ProductDefinitionBatchLookup> deviceChrgitmLookups = new ArrayList<>();
         for (DoctorStationAdviceResourceKeyDto signTarget : signTargets) {
             String productTable = ProductTableNameHelper.normalize(signTarget.getProductTableName());
             if (!ProductTableNameHelper.isDevice(productTable) || signTarget.getRequestId() == null) {
@@ -1002,8 +1075,15 @@ public class DoctorStationAdviceAppService {
             deviceFifoById.put(signTarget.getRequestId(), fifoDevCtx);
             if (fifoDevCtx.getDeviceDefId() != null) {
                 deviceDefinitionIdsForCharge.add(fifoDevCtx.getDeviceDefId());
+                ProductDefinitionBatchLookup deviceLookup = new ProductDefinitionBatchLookup();
+                deviceLookup.setProductTableName(TableNameConstants.ADM_DEVICE_DEFINITION);
+                deviceLookup.setProductDefinitionId(fifoDevCtx.getDeviceDefId());
+                deviceChrgitmLookups.add(deviceLookup);
             }
         }
+        // Pre：本批耗材目录医保等级一次预取，历史草稿账户仍为医保时签发挂账也强制自费
+        Map<String, Integer> chrgitmLvByDeviceKey =
+            selfPayCatalogChargePolicy.loadChrgitmLvByProductKey(deviceChrgitmLookups);
         this.outpatientMedicationSignChargeOrchestrator.prefetchDeviceCatalogReads(
             signChargeReadCache, deviceDefinitionIdsForCharge);
         // Gate（BR-PRC-LOCK-007）：pending 调价窗口禁止对本批药/耗签发，避免审批夹心价
@@ -1042,6 +1122,9 @@ public class DoctorStationAdviceAppService {
                 if (medRow != null) {
                     medicationContractId = medRow.getContractId();
                 }
+                // Cmd：目录医保等级=自费则挂账合同强制自费（兜底历史草稿；暂存阶段已强制改写）
+                medicationContractId = selfPayCatalogChargePolicy.enforceContractId(
+                    chrgitmLvByMedicationDefinitionId.get(fifoMedCtx.getMedicationId()), medicationContractId);
                 Long medicationAccountId = this.resolveAdviceChargeAccountId(
                     request.getEncounterId(), medicationContractId);
                 // Cmd：FIFO 发放 + 分段挂费 + PLANNED（皮试单批优先 / 跨批金额确认见 BR-ORD-034/035）
@@ -1068,6 +1151,14 @@ public class DoctorStationAdviceAppService {
                 DeviceRequestFifoSignContext fifoDevCtx = deviceFifoById.get(t.getRequestId());
                 if (fifoDevCtx == null) {
                     fifoDevCtx = this.orderRequestFifoSignContextLoader.loadDeviceFifoSignContextOrThrow(t.getRequestId());
+                }
+                Integer deviceChrgitmLv = chrgitmLvByDeviceKey.get(ProductDefinitionKeyUtil.buildCompositeKey(
+                    TableNameConstants.ADM_DEVICE_DEFINITION, fifoDevCtx.getDeviceDefId()));
+                // Cmd：耗材目录医保等级=自费则挂账改为自费户（兜底历史草稿；暂存阶段已强制改写）
+                if (selfPayCatalogChargePolicy.isSelfPayLevel(deviceChrgitmLv)) {
+                    deviceAccountId = this.resolveAdviceChargeAccountId(
+                        request.getEncounterId(),
+                        selfPayCatalogChargePolicy.enforceContractId(deviceChrgitmLv, null));
                 }
                 // Pre：发材库位取请求已落的默认配置；空则再解析模板默认（禁止签发后 location_id 仍空）
                 Long deviceSignDispenseLocationId =
@@ -1162,6 +1253,7 @@ public class DoctorStationAdviceAppService {
     public WithdrawDoctorStationAdviceBatchResponse withdrawDoctorStationAdviceBatch(WithdrawDoctorStationAdviceBatchRequest request) {
         OutpatientEncounterContextQueryModel snapshot = EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         doctorStationAdviceMapper.validatePatientEncounter(request.getPatientId(), snapshot.getPatientId());
+        // BR-DOR-012：签退不产生正向收费项，过期不经收费开立 Gate
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         // Pre（BR-ORD-025）：同批勾选皮试药时 companion 将联动签退，显式诊疗目标去重避免二次签退
         List<Long> medicationRequestIds = new ArrayList<>();
@@ -1250,6 +1342,7 @@ public class DoctorStationAdviceAppService {
     public UpdateDoctorStationMedicationAdviceGroupsResponse updateDoctorStationMedicationAdviceGroups(UpdateDoctorStationMedicationAdviceGroupsRequest request) {
         OutpatientEncounterContextQueryModel snapshot = EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         doctorStationAdviceMapper.validatePatientEncounter(request.getPatientId(), snapshot.getPatientId());
+        // BR-DOR-012：并组/拆组不产生正向收费项，过期不经收费开立 Gate
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         // 命令：先清空组号再按请求成组（两段独立域调用）
         if (request.getClearGroupIds() != null && !request.getClearGroupIds().isEmpty()) {
@@ -1498,6 +1591,142 @@ public class DoctorStationAdviceAppService {
     }
 
     /**
+     * 整批草稿行的目录产品读模型一次预取（药/诊疗/耗材），键为表名+定义主键复合键。
+     *
+     * <p>仅取非删除行；载荷缺定义主键的行跳过（由后续校验报错）。</p>
+     *
+     * @param lines 暂存批次行；可空
+     * @return 复合键 → 产品读模型；无可查行时为空 Map
+     */
+    private Map<String, ProductDefinitionDisplayDto> loadLineProductsByKey(
+        List<DoctorStationAdviceDraftLineRequest> lines
+    ) {
+        // Gate：空批次无需预取
+        if (lines == null || lines.isEmpty()) {
+            return Map.of();
+        }
+        List<ProductDefinitionBatchLookup> lookups = new ArrayList<>();
+        // Pre：遍历暂存行，收集需判定医保等级的目录键（删除行不挂费，跳过）
+        for (DoctorStationAdviceDraftLineRequest line : lines) {
+            // 空行或删除行不产生正向收费，不参与等级判定
+            if (line == null || DoctorStationAdviceConstants.LINE_OP_DELETE.equals(
+                trimToEmpty(line.getLineOp()).toUpperCase(java.util.Locale.ROOT))) {
+                continue;
+            }
+            String table = this.resolveLineCatalogTable(line);
+            Long definitionId = this.resolveLineCatalogDefinitionId(line);
+            // 载荷缺失无法定位目录，交由后续原校验链报错
+            if (table == null || definitionId == null) {
+                continue;
+            }
+            ProductDefinitionBatchLookup lookup = new ProductDefinitionBatchLookup();
+            lookup.setProductTableName(table);
+            lookup.setProductDefinitionId(definitionId);
+            lookups.add(lookup);
+        }
+        // Gate：无可查目录行则不读库
+        if (lookups.isEmpty()) {
+            return Map.of();
+        }
+        return productDefinitionDisplayTerminologyAssembler.loadAsMap(lookups);
+    }
+
+    /**
+     * 目录医保等级=自费时，把草稿行载荷的费用性质合同强制改写为自费合同（不得改选医保）。
+     *
+     * <p>后续按 {@link #extractLineContractId} 解析挂账账户，自费合同挂个人现金户，
+     * 门诊医保预结算拆组时该行归自费组、不进 2204/2206。</p>
+     *
+     * @param line             草稿行（就地改写载荷 contractId）
+     * @param lineProductByKey 目录产品预取结果
+     */
+    private void applySelfPayCatalogContract(
+        DoctorStationAdviceDraftLineRequest line,
+        Map<String, ProductDefinitionDisplayDto> lineProductByKey
+    ) {
+        String table = this.resolveLineCatalogTable(line);
+        Long definitionId = this.resolveLineCatalogDefinitionId(line);
+        // Gate：缺表名或定义主键无法判定等级，交由原校验链处理
+        if (table == null || definitionId == null) {
+            return;
+        }
+        ProductDefinitionDisplayDto product =
+            lineProductByKey.get(ProductDefinitionKeyUtil.buildCompositeKey(table, definitionId));
+        // Gate：非自费等级保持医生所选费用性质
+        if (!selfPayCatalogChargePolicy.isSelfPayLevel(product)) {
+            return;
+        }
+        Long selfPayContractId = selfPayCatalogChargePolicy.enforceContractId(product, this.extractLineContractId(line));
+        // Cmd：回写到当前行实际携带的载荷，保证落库 contract_id / contract_code 与挂账一致
+        // 药品行：落药品申请 contract_id，签发挂费按它解析个人现金户
+        if (line.getMedicationPayload() != null) {
+            line.getMedicationPayload().setContractId(selfPayContractId);
+        }
+        // 诊疗行：落服务申请 contract_id
+        if (line.getServicePayload() != null) {
+            line.getServicePayload().setContractId(selfPayContractId);
+        }
+        // 耗材行：后续经 applyDeviceContractCode 落 contract_code
+        if (line.getDevicePayload() != null) {
+            line.getDevicePayload().setContractId(selfPayContractId);
+        }
+    }
+
+    /**
+     * 解析草稿行对应的三大目录表名。
+     *
+     * @param line 草稿行
+     * @return 目录定义表名；载荷缺失或资源类型不支持时 null
+     */
+    private String resolveLineCatalogTable(DoctorStationAdviceDraftLineRequest line) {
+        // Gate：空行无法定位目录
+        if (line == null) {
+            return null;
+        }
+        String pt = ProductTableNameHelper.normalize(line.getProductTableName());
+        // 药品行落药品定义表
+        if (ProductTableNameHelper.isMedication(pt) && line.getMedicationPayload() != null) {
+            return TableNameConstants.MED_MEDICATION_DEFINITION;
+        }
+        // 耗材行落器材定义表
+        if (ProductTableNameHelper.isDevice(pt) && line.getDevicePayload() != null) {
+            return TableNameConstants.ADM_DEVICE_DEFINITION;
+        }
+        // 诊疗行落诊疗活动定义表
+        if (ProductTableNameHelper.isActivity(pt) && line.getServicePayload() != null) {
+            return TableNameConstants.WKF_ACTIVITY_DEFINITION;
+        }
+        return null;
+    }
+
+    /**
+     * 解析草稿行对应的目录定义主键。
+     *
+     * @param line 草稿行
+     * @return 目录定义主键；载荷缺失或资源类型不支持时 null
+     */
+    private Long resolveLineCatalogDefinitionId(DoctorStationAdviceDraftLineRequest line) {
+        // Gate：空行无法定位目录
+        if (line == null) {
+            return null;
+        }
+        String pt = ProductTableNameHelper.normalize(line.getProductTableName());
+        // 药品行取药品定义主键
+        if (ProductTableNameHelper.isMedication(pt) && line.getMedicationPayload() != null) {
+            return line.getMedicationPayload().getMedicationDefinitionId();
+        }
+        // 耗材行取器材定义主键
+        if (ProductTableNameHelper.isDevice(pt) && line.getDevicePayload() != null) {
+            return line.getDevicePayload().getDeviceDefinitionId();
+        }
+        // 诊疗行取活动定义主键
+        if (ProductTableNameHelper.isActivity(pt) && line.getServicePayload() != null) {
+            return line.getServicePayload().getActivityDefinitionId();
+        }
+        return null;
+    }
+
+    /**
      * 将费用性质合同主键解析为 bus_no，写入耗材草稿命令的 {@code contractCode}。
      *
      * @param item       创建或修改耗材草稿项（可空则忽略）
@@ -1566,6 +1795,32 @@ public class DoctorStationAdviceAppService {
             }
         }
         return defaultChargeAccountId;
+    }
+
+    /**
+     * 申请单行缺费用性质时回填就诊默认合同（医保优先）。
+     *
+     * @param lines             申请单行；可空
+     * @param defaultContractId 就诊默认合同主键；空则不改写
+     */
+    private void fillMissingServiceApplyLineContractIds(
+        List<ServiceApplyFormLineRequest> lines,
+        Long defaultContractId
+    ) {
+        // 无行或无默认合同时不改写，避免空就诊账户误写 contract_id
+        if (lines == null || lines.isEmpty() || defaultContractId == null) {
+            return;
+        }
+        for (ServiceApplyFormLineRequest line : lines) {
+            // 跳过空行占位，防止 NPE
+            if (line == null) {
+                continue;
+            }
+            // 行未传费别时落就诊默认合同，保证 SR.contract_id 与列表费用性质可回显
+            if (line.getContractId() == null) {
+                line.setContractId(defaultContractId);
+            }
+        }
     }
 
     /**

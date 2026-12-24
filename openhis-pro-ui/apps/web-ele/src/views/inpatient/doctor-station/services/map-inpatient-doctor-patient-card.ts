@@ -6,6 +6,7 @@ import {
   formatInpatientAccountBalancePrimaryText,
   formatInpatientAccountBalanceSecondaryText,
 } from '#/utils/inpatient/account-balance-display';
+import { formatInpatientEncounterStatusLabel } from '#/utils/inpatient/encounter-status-display';
 import { isPatientAdmittedToday } from '#/utils/inpatient/is-patient-admitted-today';
 
 import type { InpatientDoctorStationPatient } from '../doctorPatientStore';
@@ -40,11 +41,14 @@ export function mapInpatientDoctorStationPatientToCardPayload(
     id: row.encounterId,
     name: row.patientName ?? '',
     gender,
+    genderEnum: row.genderEnum ?? null,
+    genderEnumText: (row.genderEnumText ?? '').trim() || gender,
     age,
     hospitalizationNo: (row.encounterBusNo ?? '').trim() || undefined,
     admissionTime,
     visitNo: (row.encounterBusNo ?? '').trim() || undefined,
-    status: (row.statusEnumText ?? '').trim() || '在院',
+    statusEnum: (row.statusEnum ?? '').trim() || undefined,
+    status: formatInpatientEncounterStatusLabel(row.statusEnum, row.statusEnumText),
     paymentType,
     insutype: (row.insutype ?? '').trim() || undefined,
     priority: bedLabel,

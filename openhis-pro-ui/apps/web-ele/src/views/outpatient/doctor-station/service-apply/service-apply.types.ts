@@ -15,6 +15,8 @@ export interface ServiceApplyBoundConsumable {
   key: string;
   targetItemId: string;
   targetItemName: string;
+  /** 目标业务编码（采血费按保留 bus_no 识别） */
+  targetItemBusNo?: string;
   quantity: number;
   unitCode: string;
   unitName?: string;
@@ -30,11 +32,29 @@ export interface ServiceApplySelectedItem {
   catalogRowKey: string;
   activityDefinitionId: string;
   activityName: string;
+  /** 目录业务编码；采血费等内置项按此识别（组套主项与合管带出去重） */
+  activityBusNo?: string;
   /** UI：单次执行数量；保存时 × 本行 executionCount 写入账单 quantity */
   quantity: number;
   /** UI：本行执行次数（默认 1）；落库 ServiceRequest.execution_count */
   executionCount: number;
+  /**
+   * 住院申请单行治疗类型：LONG_TERM / TEMPORARY；默认临时。
+   * 门诊不展示、不提交。
+   */
+  therapyTypeCode?: string;
+  /**
+   * 住院申请单行频次 code（长期必填）。
+   * 门诊不展示、不提交。
+   */
+  rateCode?: string;
   unitCode: string;
+  /** 单位展示名（耗材打印优先于 unitCode） */
+  unitName?: string;
+  /**
+   * 打印数量用目录单位（耗材「1支」）；缺省诊疗固定「次」（院点开关打开时）。
+   */
+  printQuantityUseCatalogUnit?: boolean;
   /** 展示单价，来自目录 `unitPrice` */
   unitPrice: number;
   /** 医保等级展示（甲类/乙类/丙类）；仅展示，不参与分支 */
@@ -48,7 +68,12 @@ export interface ServiceApplySelectedItem {
   /** 医嘱优先级 code（按项目加急=EM；空=非急） */
   priorityEnum?: string;
   /**
-   * 带子项诊疗的目录子项（列表不展示；国基**检验**申请单打印展开用）。
+   * 费用性质（合同）主键；保存写入 service_request.contract_id。
+   * 空则后端按就诊默认费别回填；复制/编辑回填源行时带上。
+   */
+  contractId?: string;
+  /**
+   * 带子项诊疗的目录子项（列表不展示；院点**检验**申请单打印展开用）。
    */
   packageChildren?: AdvicePackageChildItemDto[];
   /**

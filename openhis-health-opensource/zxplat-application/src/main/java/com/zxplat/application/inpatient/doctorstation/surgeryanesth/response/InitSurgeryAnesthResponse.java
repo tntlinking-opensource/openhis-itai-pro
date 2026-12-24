@@ -52,8 +52,17 @@ public class InitSurgeryAnesthResponse {
     private List<OptionDto> doseUnitOptions;
 
     /**
-     * 麻醉医师下拉（配置麻醉室等科室上激活医师出诊岗；未配置时为空）。
+     * 麻醉医师下拉（激活 {@code ROLE_ANESTHETIST} ∪ 有住院出诊科室的 {@code ROLE_DOCTOR}；
+     * 排除平台 admin；含 {@code pyStr}/{@code wbStr} 供拼音检索）。
      */
-    @Schema(description = "麻醉医师下拉")
+    @Schema(description = "麻醉医师下拉（麻醉师+住院出诊医生，含拼音）")
     private List<OptionDto> anesthetistOptions;
+
+    /**
+     * 巡回护士下拉（激活 {@code ROLE_CIRCULATING_NURSE}；排除平台 admin）。
+     *
+     * <p>病案首页手术行护士列与手麻场景同池；无巡回护士岗时为空。</p>
+     */
+    @Schema(description = "巡回护士下拉")
+    private List<OptionDto> circulatingNurseOptions;
 }

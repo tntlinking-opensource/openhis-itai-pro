@@ -16,24 +16,20 @@ import type { HomepageListRow } from './homepage-list.types';
 import dayjs from 'dayjs';
 import rawRegionData from 'province-city-china/dist/level.json';
 
+import {
+  normalizeAboCode,
+  normalizeConerRltsCode,
+  normalizeDieAutpCode,
+  normalizeDrugDicmCode,
+  normalizeMrgStasCode,
+  normalizePayWayCode,
+  normalizeRhCode,
+} from '#/chs/constants/demographics-dict';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import { calcInpatientStayDays } from '#/utils/inpatient/calc-inpatient-stay-days';
 
 import { HOMEPAGE_FEE_AMOUNT_KEYS } from './homepage-form.types';
 import { HOMEPAGE_EMPTY_DISPLAY } from './homepage.constants';
-
-/**
- * 医保 patn_rlts 码规范化：单位数码补零（1→01），已是两位及以上保持原样。
- */
-function normalizePatnRltsCode(code?: null | string): string {
-  const raw = code?.trim() ?? '';
-  if (!raw) {
-    return '';
-  }
-  if (/^\d$/.test(raw)) {
-    return `0${raw}`;
-  }
-  return raw;
-}
 
 /** province-city-china level 节点 */
 interface RegionLevelItem {
@@ -41,7 +37,15 @@ interface RegionLevelItem {
   name: string;
   children?: RegionLevelItem[];
 }
-/** 空表单骨架 */
+/**
+ * 空表单骨架（新建/回填基底）。
+ *
+ * <p>护理四天默认 {@code 0}（BR-MRMS-HP-INP-001：0 合法、空拒；与自动取值同口径）。</p>
+ *
+ * @param caseRecordId 病案主键；可空
+ * @param encounterId 就诊主键；可空
+ * @returns 空首页表单
+ */
 export function createEmptyHomepageForm(
   caseRecordId?: string,
   encounterId?: string,
@@ -103,10 +107,11 @@ export function createEmptyHomepageForm(
     dscgTime: '',
     iptDays: undefined,
     transferDeptSummary: '',
-    spgaNurscareDays: undefined,
-    lv1NurscareDays: undefined,
-    scdNurscareDays: undefined,
-    lv3NurscareDays: undefined,
+    // 护理四天：0 合法；空会拦保存，新建默认 0
+    spgaNurscareDays: 0,
+    lv1NurscareDays: 0,
+    scdNurscareDays: 0,
+    lv3NurscareDays: 0,
     otpWmDise: '',
     wmDiseCode: '',
     otpTcmDise: '',
@@ -166,18 +171,15 @@ export function calcAgeYear(brdy?: string, admTime?: string): number | undefined
   return Math.max(0, base.diff(birth, 'year'));
 }
 
-/** 计算住院天数（即进不计出：入院日计、出院日不计；同日至少 1） */
+/**
+ * 计算病案首页住院天数（即进不计出；须同时具备入出院时间）。
+ * 委托全站 calcInpatientStayDays，与后端计算器同口径。
+ */
 export function calcIptDays(admTime?: string, dscgTime?: string): number | undefined {
   if (!admTime || !dscgTime) {
     return undefined;
   }
-  const start = dayjs(admTime).startOf('day');
-  const end = dayjs(dscgTime).startOf('day');
-  if (!start.isValid() || !end.isValid()) {
-    return undefined;
-  }
-  const days = end.diff(start, 'day');
-  return days < 1 ? 1 : days;
+  return calcInpatientStayDays(admTime, dscgTime);
 }
 
 /** 将现住址详址写入 currAddr 全文列（与详址字段保持一致） */
@@ -294,7 +296,7 @@ function parseRegionCodes(raw: unknown): string[] {
  */
 function pickPromotedScalarFields(homepage: HomepageDto): Partial<HomepageFormModel> {
   return {
-    payWayCode: homepage.payWayCode,
+    payWayCode: normalizePayWayCode(homepage.payWayCode),
     healthCardNo: homepage.healthCardNo,
     ageYear: homepage.ageYear,
     ageMonth: homepage.ageMonth,
@@ -315,23 +317,24 @@ function pickPromotedScalarFields(homepage: HomepageDto): Partial<HomepageFormMo
     admBed: homepage.admBed,
     dscgWard: homepage.dscgWard,
     dscgBed: homepage.dscgBed,
-    drugAllergyCode: homepage.drugAllergyCode,
+    drugAllergyCode: normalizeDrugDicmCode(homepage.drugAllergyCode),
     allergyDrugName: homepage.allergyDrugName,
     pathologyNo: homepage.pathologyNo,
     mainDiagCureCode: homepage.mainDiagCureCode,
     rescueCount: homepage.rescueCount,
     rescueSuccessCount: homepage.rescueSuccessCount,
     clinicPathManageCode: homepage.clinicPathManageCode,
-    diagMatchOpDscg: homepage.diagMatchOpDscg,
-    diagMatchAdmDscg: homepage.diagMatchAdmDscg,
-    diagMatchPrePost: homepage.diagMatchPrePost,
-    diagMatchClinicPath: homepage.diagMatchClinicPath,
-    diagMatchRadioPath: homepage.diagMatchRadioPath,
-    autopsyCode: homepage.autopsyCode,
-    aboCode: homepage.aboCode,
-    rhCode: homepage.rhCode,
+    diagMatchOpDscg: sanitizeDiagMatchCode(homepage.diagMatchOpDscg),
+    diagMatchAdmDscg: sanitizeDiagMatchCode(homepage.diagMatchAdmDscg),
+    diagMatchPrePost: sanitizeDiagMatchCode(homepage.diagMatchPrePost),
+    diagMatchClinicPath: sanitizeDiagMatchCode(homepage.diagMatchClinicPath),
+    diagMatchRadioPath: sanitizeDiagMatchCode(homepage.diagMatchRadioPath),
+    autopsyCode: normalizeDieAutpCode(homepage.autopsyCode),
+    aboCode: normalizeAboCode(homepage.aboCode),
+    rhCode: normalizeRhCode(homepage.rhCode),
     trainDrName: homepage.trainDrName,
     intnDrName: homepage.intnDrName,
+    // 编码员：空位默认由院点后端按参与者主键回填姓名，前端不写死中文
     codrName: homepage.codrName,
     medcasQltCode: homepage.medcasQltCode,
     qltctrlDate: homepage.qltctrlDate,
@@ -386,6 +389,7 @@ function cloneDiagnoses(rows?: DiagnosisLineDto[]): DiagnosisLineDto[] {
       confirmDrId:
         r.confirmDrId != null && r.confirmDrId !== '' ? String(r.confirmDrId) : r.confirmDrId,
       needYbUp: isDischarge ? needYb || '1' : needYb,
+      outIllStatusCode: sanitizeDscgTrtRsltCode(r.outIllStatusCode),
     };
   });
 }
@@ -428,7 +432,56 @@ function sanitizeAdmWayCode(code?: string): string {
   return '';
 }
 
-/** HomepageDto → 表单模型 */
+/**
+ * 诊断符合：遗留 0未做 → 医保 9无对照；3不确定保持 3（扩充内容）。
+ */
+function sanitizeDiagMatchCode(code?: string): string {
+  const v = (code ?? '').trim();
+  if (!v) {
+    return '';
+  }
+  if (v === '0') {
+    return '9';
+  }
+  return v;
+}
+
+/**
+ * 出院治疗结果码：遗留 outIll 4死亡 → 医保 dscg_trt_rslt 5。
+ * （旧下拉无「无效」，故存量 4 一律按死亡迁 5。）
+ */
+function sanitizeDscgTrtRsltCode(code?: string): string {
+  const v = (code ?? '').trim();
+  if (!v) {
+    return '';
+  }
+  if (v === '4') {
+    return '5';
+  }
+  return v;
+}
+
+/** 治疗类别：遗留笼统「2中医」→ 医保 2.1。 */
+function sanitizeTrtTypeCode(code?: string): string {
+  const v = (code ?? '').trim();
+  if (!v) {
+    return '';
+  }
+  if (v === '2') {
+    return '2.1';
+  }
+  return v;
+}
+
+/**
+ * HomepageDto → 表单模型（loadPage / 回填）。
+ *
+ * <p>护理四天库空时默认 {@code 0}，有汇总天数照带（BR-MRMS-HP-INP-001）。</p>
+ *
+ * @param homepage 首页 DTO
+ * @param encounterId 就诊主键；可空
+ * @returns 可编辑表单模型
+ */
 export function homepageToFormModel(
   homepage: HomepageDto,
   encounterId?: string,
@@ -447,25 +500,26 @@ export function homepageToFormModel(
     ntlyCode: homepage.ntlyCode ?? base.ntlyCode,
     natyCode: homepage.natyCode ?? base.natyCode,
     prfsCode: homepage.prfsCode,
-    mrgStasCode: homepage.mrgStasCode,
+    mrgStasCode: normalizeMrgStasCode(homepage.mrgStasCode),
     currAddr: homepage.currAddr,
     psnTel: homepage.psnTel,
     conerName: homepage.conerName,
     conerTel: homepage.conerTel,
-    // 医保 patn_rlts：01/02；兼容主档 Integer 回填的单位数码
-    conerRltsCode: normalizePatnRltsCode(homepage.conerRltsCode),
+    // 医保 patn_rlts：01/02；兼容英文枚举 / 单位数码
+    conerRltsCode: normalizeConerRltsCode(homepage.conerRltsCode),
     conerAddr: homepage.conerAddr,
-    trtTypeCode: homepage.trtTypeCode,
+    trtTypeCode: sanitizeTrtTypeCode(homepage.trtTypeCode),
     // 中医信息：只认正式列
     clinicalPathCode: emptyToUndef(homepage.clinicalPathCode),
     tcmPrepCode: emptyToUndef(homepage.tcmPrepCode),
     tcmDeviceCode: emptyToUndef(homepage.tcmDeviceCode),
     tcmTechCode: emptyToUndef(homepage.tcmTechCode),
     syndromeNurseCode: emptyToUndef(homepage.syndromeNurseCode),
-    spgaNurscareDays: homepage.spgaNurscareDays,
-    lv1NurscareDays: homepage.lv1NurscareDays,
-    scdNurscareDays: homepage.scdNurscareDays,
-    lv3NurscareDays: homepage.lv3NurscareDays,
+    // 有汇总天数照带；库空/未填默认 0（避免占位「-」过不了保存）
+    spgaNurscareDays: homepage.spgaNurscareDays ?? 0,
+    lv1NurscareDays: homepage.lv1NurscareDays ?? 0,
+    scdNurscareDays: homepage.scdNurscareDays ?? 0,
+    lv3NurscareDays: homepage.lv3NurscareDays ?? 0,
     otpWmDise: homepage.otpWmDise,
     wmDiseCode: homepage.wmDiseCode,
     otpTcmDise: homepage.otpTcmDise,
@@ -503,7 +557,39 @@ export function homepageToFormModel(
   if (form.ageYear == null) {
     form.ageYear = calcAgeYear(form.brdy, form.admTime);
   }
+  // 门急诊西医空时默认带入入院主诊断（进页即展示；已有值不覆盖）
+  seedOtpWmFromAdmissionMain(form);
   return form;
+}
+
+/**
+ * 门（急）诊诊断（西医）为空时，用入院主诊断名称/编码默认带入。
+ *
+ * <p>与后端 {@code resolveOutpatientEmergencyDiagnosis} 同口径：门急诊取自入院诊断池；
+ * 前端仅补空（后端未带入或旧数据），不覆盖已落库或人工已选值。</p>
+ *
+ * @param form 首页表单
+ */
+export function seedOtpWmFromAdmissionMain(form: HomepageFormModel): void {
+  const hasOtp =
+    String(form.otpWmDise ?? '').trim() !== '' ||
+    String(form.wmDiseCode ?? '').trim() !== '';
+  // 已有门急诊西医：不覆盖
+  if (hasOtp) {
+    return;
+  }
+  const main = (form.diagnoses ?? []).find((row) => row.diagTypeCode === 'admission_main');
+  if (!main) {
+    return;
+  }
+  const name = String(main.diagName ?? '').trim();
+  const code = String(main.diagCode ?? '').trim();
+  // 入院主诊无名无码：无可带入
+  if (!name && !code) {
+    return;
+  }
+  form.otpWmDise = name;
+  form.wmDiseCode = code;
 }
 
 /**
@@ -610,6 +696,11 @@ export function mergeCaseRecordIntoFormModel(
     preserveApiIdForRequest(form.organizationId) ||
     preserveApiIdForRequest(detail.organizationId) ||
     '';
+  // 就诊主键：按 caseRecordId 打开时路由常无 encounterId，须从主档回填，供麻醉室医师下拉
+  const encounterId =
+    preserveApiIdForRequest(form.encounterId) ||
+    preserveApiIdForRequest(detail.encounterId) ||
+    '';
   return {
     ...form,
     caseRecordId: form.caseRecordId || String(detail.caseRecordId ?? ''),
@@ -617,6 +708,9 @@ export function mergeCaseRecordIntoFormModel(
     visitTimes: form.visitTimes ?? detail.patnIptCnt,
     patientId: form.patientId || (detail.patientId ? String(detail.patientId) : undefined),
     organizationId,
+    encounterId,
+    // 就诊态：待出院轨预检出院主诊 + 出院时间/离院方式（开立未校对不拦）
+    encounterStatusCode: form.encounterStatusCode || detail.encounterStatusCode || '',
   };
 }
 
@@ -652,113 +746,255 @@ export function cloneHomepageForm(form: HomepageFormModel): HomepageFormModel {
   };
 }
 
-/** 组装保存请求体（正式列标量直传；费用不提交） */
-export function toSaveHomepageParams(form: HomepageFormModel): SaveHomepageParams {
+/**
+ * 可清空字符串：Select 叉掉后常为 undefined/null，须落空串才能让后端清空列。
+ * （null/缺省键会被后端跳过，出现「页面已空、库里仍是旧值」。）
+ */
+function clearableStr(value?: null | string): string {
+  const text = value == null ? '' : String(value).trim();
+  return text;
+}
+
+/**
+ * 回写主档的人口学字段（与 HomepagePatientDemographicsSyncSupport 对齐）。
+ * 未相对 baseline 变更的字段传 undefined（后端跳过），避免空壳保存挤掉款台已填。
+ */
+const DEMOGRAPHICS_DIRTY_KEYS = [
+  'psnName',
+  'gendCode',
+  'brdy',
+  'certno',
+  'ntlyCode',
+  'natyCode',
+  'prfsCode',
+  'mrgStasCode',
+  'currAddr',
+  'currAddrCodes',
+  'currAddrDetail',
+  'currAddrPoscode',
+  'psnTel',
+  'conerName',
+  'conerTel',
+  'conerRltsCode',
+  'conerAddr',
+  'birplcCodes',
+  'birplcName',
+  'naplCodes',
+  'resdAddrCodes',
+  'resdAddrDetail',
+  'resdAddrPoscode',
+  'emprAddr',
+] as const;
+
+/**
+ * 比较标量是否相对基线变更（数组按 JSON 序列化）。
+ *
+ * @param current 当前值
+ * @param baseline 基线值
+ * @returns true 表示脏
+ */
+function isScalarDirty(current: unknown, baseline: unknown): boolean {
+  const norm = (v: unknown): string => {
+    if (v == null) {
+      return '';
+    }
+    if (Array.isArray(v)) {
+      return JSON.stringify(v);
+    }
+    return String(v).trim();
+  };
+  return norm(current) !== norm(baseline);
+}
+
+/**
+ * 人口学字段：有基线且未变更 → undefined（跳过）；否则 clearableStr / 原值并记脏。
+ *
+ * @param form 表单
+ * @param baseline 打开页基线；空则全量 clearable（旧行为）并 dirtyFields 不传
+ * @param key 字段名
+ * @param dirtyFields 脏字段收集
+ * @returns 提交值；undefined=不传/后端跳过
+ */
+function demographicsFieldValue(
+  form: HomepageFormModel,
+  baseline: HomepageFormModel | null | undefined,
+  key: (typeof DEMOGRAPHICS_DIRTY_KEYS)[number],
+  dirtyFields: string[],
+): string | string[] | undefined {
+  const current = (form as Record<string, unknown>)[key];
+  // 无基线：兼容旧调用，仍提交可清空串
+  if (!baseline) {
+    if (key === 'birplcCodes' || key === 'naplCodes' || key === 'currAddrCodes' || key === 'resdAddrCodes') {
+      return current as string[] | undefined;
+    }
+    if (key === 'brdy') {
+      return current as string | undefined;
+    }
+    return clearableStr(current as string | null | undefined);
+  }
+  const baseVal = (baseline as Record<string, unknown>)[key];
+  // 未变更：不提交，避免空串清空库列/回写主档
+  if (!isScalarDirty(current, baseVal)) {
+    return undefined;
+  }
+  dirtyFields.push(key);
+  if (key === 'birplcCodes' || key === 'naplCodes' || key === 'currAddrCodes' || key === 'resdAddrCodes') {
+    return (current as string[] | undefined) ?? [];
+  }
+  if (key === 'brdy') {
+    return (current as string | undefined) ?? undefined;
+  }
+  return clearableStr(current as string | null | undefined);
+}
+
+/**
+ * 组装保存请求体（正式列标量直传；费用不提交）。
+ *
+ * <p>分章：诊断/手术等章人口学未改仍省略（不碰主档回写）。
+ * 住院信息章/顶栏 all：人口学一律传当前表单回显值，避免省略后后端必填探针误报空。</p>
+ *
+ * @param form 表单
+ * @param saveSection 保存章；默认 all（顶栏保存）
+ * @param baseline 打开页后的表单快照；有则只把变更人口学记入 dirtyFields
+ */
+export function toSaveHomepageParams(
+  form: HomepageFormModel,
+  saveSection: string = 'all',
+  baseline?: HomepageFormModel | null,
+): SaveHomepageParams {
   syncCurrAddrText(form);
   syncBirthNativePlaceNames(form);
-  return {
+  const dirtyFields: string[] = [];
+  const section = String(saveSection || 'all').trim() || 'all';
+  // 住院信息章/顶栏：人口学须带当前表单值，否则 dirty 省略后后端探针误报「姓名不能为空」
+  const inpatientSync = section === 'all' || section === 'inpatient';
+  const demographicsValue = (key: (typeof DEMOGRAPHICS_DIRTY_KEYS)[number]) => {
+    const omitted = demographicsFieldValue(form, baseline, key, dirtyFields);
+    if (!inpatientSync) {
+      return omitted;
+    }
+    // 仍走 demographicsFieldValue 记脏；值本身一律取当前表单（与页面所见一致）
+    if (
+      key === 'birplcCodes' ||
+      key === 'naplCodes' ||
+      key === 'currAddrCodes' ||
+      key === 'resdAddrCodes'
+    ) {
+      return (form as Record<string, unknown>)[key] as string[] | undefined;
+    }
+    if (key === 'brdy') {
+      return form.brdy || undefined;
+    }
+    return clearableStr((form as Record<string, unknown>)[key] as string | null | undefined);
+  };
+  const params: SaveHomepageParams = {
     caseRecordId: form.caseRecordId || undefined,
     encounterId: form.encounterId || undefined,
-    psnName: form.psnName,
-    gendCode: form.gendCode,
-    brdy: form.brdy,
-    certno: form.certno,
-    ntlyCode: form.ntlyCode,
-    natyCode: form.natyCode,
-    prfsCode: form.prfsCode,
-    mrgStasCode: form.mrgStasCode,
-    currAddr: form.currAddr,
-    psnTel: form.psnTel,
-    conerName: form.conerName,
-    conerTel: form.conerTel,
-    conerRltsCode: form.conerRltsCode,
-    conerAddr: form.conerAddr,
-    trtTypeCode: form.trtTypeCode,
-    // 中医信息无默认值；空串让后端清空列（null 会跳过写入导致清不掉）
-    clinicalPathCode: form.clinicalPathCode?.trim() ? form.clinicalPathCode.trim() : '',
-    tcmPrepCode: form.tcmPrepCode?.trim() ? form.tcmPrepCode.trim() : '',
-    tcmDeviceCode: form.tcmDeviceCode?.trim() ? form.tcmDeviceCode.trim() : '',
-    tcmTechCode: form.tcmTechCode?.trim() ? form.tcmTechCode.trim() : '',
-    syndromeNurseCode: form.syndromeNurseCode?.trim() ? form.syndromeNurseCode.trim() : '',
+    saveSection: saveSection || 'all',
+    psnName: demographicsValue('psnName') as string | undefined,
+    gendCode: demographicsValue('gendCode') as string | undefined,
+    brdy: demographicsValue('brdy') as string | undefined,
+    certno: demographicsValue('certno') as string | undefined,
+    ntlyCode: demographicsValue('ntlyCode') as string | undefined,
+    natyCode: demographicsValue('natyCode') as string | undefined,
+    prfsCode: demographicsValue('prfsCode') as string | undefined,
+    mrgStasCode: demographicsValue('mrgStasCode') as string | undefined,
+    currAddr: demographicsValue('currAddr') as string | undefined,
+    psnTel: demographicsValue('psnTel') as string | undefined,
+    conerName: demographicsValue('conerName') as string | undefined,
+    conerTel: demographicsValue('conerTel') as string | undefined,
+    conerRltsCode: demographicsValue('conerRltsCode') as string | undefined,
+    conerAddr: demographicsValue('conerAddr') as string | undefined,
+    trtTypeCode: clearableStr(form.trtTypeCode),
+    clinicalPathCode: clearableStr(form.clinicalPathCode),
+    tcmPrepCode: clearableStr(form.tcmPrepCode),
+    tcmDeviceCode: clearableStr(form.tcmDeviceCode),
+    tcmTechCode: clearableStr(form.tcmTechCode),
+    syndromeNurseCode: clearableStr(form.syndromeNurseCode),
     spgaNurscareDays: form.spgaNurscareDays,
     lv1NurscareDays: form.lv1NurscareDays,
     scdNurscareDays: form.scdNurscareDays,
     lv3NurscareDays: form.lv3NurscareDays,
-    otpWmDise: form.otpWmDise,
-    wmDiseCode: form.wmDiseCode,
-    otpTcmDise: form.otpTcmDise,
-    tcmDiseCode: form.tcmDiseCode,
-    brnDamgBfadmComaDura: form.brnDamgBfadmComaDura,
-    brnDamgAfadmComaDura: form.brnDamgAfadmComaDura,
-    ventUsedDura: form.ventUsedDura,
-    iptNo: form.iptNo,
-    admWayCode: form.admWayCode,
-    admCatyCode: form.admCatyCode,
-    admCatyName: form.admCatyName,
+    otpWmDise: clearableStr(form.otpWmDise),
+    wmDiseCode: clearableStr(form.wmDiseCode),
+    otpTcmDise: clearableStr(form.otpTcmDise),
+    tcmDiseCode: clearableStr(form.tcmDiseCode),
+    brnDamgBfadmComaDura: clearableStr(form.brnDamgBfadmComaDura),
+    brnDamgAfadmComaDura: clearableStr(form.brnDamgAfadmComaDura),
+    ventUsedDura: clearableStr(form.ventUsedDura),
+    iptNo: clearableStr(form.iptNo),
+    admWayCode: clearableStr(form.admWayCode),
+    admCatyCode: clearableStr(form.admCatyCode),
+    admCatyName: clearableStr(form.admCatyName),
     admTime: form.admTime,
-    dscgCatyCode: form.dscgCatyCode,
-    dscgCatyName: form.dscgCatyName,
+    dscgCatyCode: clearableStr(form.dscgCatyCode),
+    dscgCatyName: clearableStr(form.dscgCatyName),
     dscgTime: form.dscgTime,
     iptDays: form.iptDays,
-    transferDeptSummary: form.transferDeptSummary,
-    dscgWayCode: form.dscgWayCode,
-    deptDirectorName: form.deptDirectorName,
-    chfdrName: form.chfdrName,
-    atddrName: form.atddrName,
-    iptDrName: form.iptDrName,
-    respNursName: form.respNursName,
-    payWayCode: form.payWayCode,
-    healthCardNo: form.healthCardNo,
+    transferDeptSummary: clearableStr(form.transferDeptSummary),
+    dscgWayCode: clearableStr(form.dscgWayCode),
+    deptDirectorName: clearableStr(form.deptDirectorName),
+    chfdrName: clearableStr(form.chfdrName),
+    atddrName: clearableStr(form.atddrName),
+    iptDrName: clearableStr(form.iptDrName),
+    respNursName: clearableStr(form.respNursName),
+    payWayCode: clearableStr(form.payWayCode),
+    healthCardNo: clearableStr(form.healthCardNo),
     ageYear: form.ageYear,
     ageMonth: form.ageMonth,
-    birplcCodes: form.birplcCodes,
-    birplcName: form.birplcName,
-    naplCodes: form.naplCodes,
-    naplName: form.naplName,
-    currAddrCodes: form.currAddrCodes,
-    currAddrDetail: form.currAddrDetail,
-    currAddrPoscode: form.currAddrPoscode,
-    resdAddrCodes: form.resdAddrCodes,
-    resdAddrDetail: form.resdAddrDetail,
-    resdAddrPoscode: form.resdAddrPoscode,
-    emprAddr: form.emprAddr,
-    emprTel: form.emprTel,
-    emprPoscode: form.emprPoscode,
-    admWard: form.admWard,
-    admBed: form.admBed,
-    dscgWard: form.dscgWard,
-    dscgBed: form.dscgBed,
-    drugAllergyCode: form.drugAllergyCode,
-    allergyDrugName: form.allergyDrugName,
-    pathologyNo: form.pathologyNo,
-    mainDiagCureCode: form.mainDiagCureCode,
+    birplcCodes: demographicsValue('birplcCodes') as string[] | undefined,
+    birplcName: demographicsValue('birplcName') as string | undefined,
+    naplCodes: demographicsValue('naplCodes') as string[] | undefined,
+    naplName: clearableStr(form.naplName),
+    currAddrCodes: demographicsValue('currAddrCodes') as string[] | undefined,
+    currAddrDetail: demographicsValue('currAddrDetail') as string | undefined,
+    currAddrPoscode: demographicsValue('currAddrPoscode') as string | undefined,
+    resdAddrCodes: demographicsValue('resdAddrCodes') as string[] | undefined,
+    resdAddrDetail: demographicsValue('resdAddrDetail') as string | undefined,
+    resdAddrPoscode: demographicsValue('resdAddrPoscode') as string | undefined,
+    emprAddr: demographicsValue('emprAddr') as string | undefined,
+    emprTel: clearableStr(form.emprTel),
+    emprPoscode: clearableStr(form.emprPoscode),
+    admWard: clearableStr(form.admWard),
+    admBed: clearableStr(form.admBed),
+    dscgWard: clearableStr(form.dscgWard),
+    dscgBed: clearableStr(form.dscgBed),
+    drugAllergyCode: clearableStr(form.drugAllergyCode),
+    allergyDrugName: clearableStr(form.allergyDrugName),
+    pathologyNo: clearableStr(form.pathologyNo),
+    mainDiagCureCode: clearableStr(form.mainDiagCureCode),
     rescueCount: form.rescueCount,
     rescueSuccessCount: form.rescueSuccessCount,
-    clinicPathManageCode: form.clinicPathManageCode,
-    diagMatchOpDscg: form.diagMatchOpDscg,
-    diagMatchAdmDscg: form.diagMatchAdmDscg,
-    diagMatchPrePost: form.diagMatchPrePost,
-    diagMatchClinicPath: form.diagMatchClinicPath,
-    diagMatchRadioPath: form.diagMatchRadioPath,
-    autopsyCode: form.autopsyCode,
-    aboCode: form.aboCode,
-    rhCode: form.rhCode,
-    trainDrName: form.trainDrName,
-    intnDrName: form.intnDrName,
-    codrName: form.codrName,
-    medcasQltCode: form.medcasQltCode,
+    clinicPathManageCode: clearableStr(form.clinicPathManageCode),
+    diagMatchOpDscg: clearableStr(form.diagMatchOpDscg),
+    diagMatchAdmDscg: clearableStr(form.diagMatchAdmDscg),
+    diagMatchPrePost: clearableStr(form.diagMatchPrePost),
+    diagMatchClinicPath: clearableStr(form.diagMatchClinicPath),
+    diagMatchRadioPath: clearableStr(form.diagMatchRadioPath),
+    autopsyCode: clearableStr(form.autopsyCode),
+    aboCode: clearableStr(form.aboCode),
+    rhCode: clearableStr(form.rhCode),
+    trainDrName: clearableStr(form.trainDrName),
+    intnDrName: clearableStr(form.intnDrName),
+    codrName: clearableStr(form.codrName),
+    medcasQltCode: clearableStr(form.medcasQltCode),
     qltctrlDate: form.qltctrlDate,
-    qltctrlDrName: form.qltctrlDrName,
-    qltctrlNursName: form.qltctrlNursName,
-    acpMedinsName: form.acpMedinsName,
-    acpCommunityName: form.acpCommunityName,
-    rinp31Flag: form.rinp31Flag,
-    rinp31Purpose: form.rinp31Purpose,
+    qltctrlDrName: clearableStr(form.qltctrlDrName),
+    qltctrlNursName: clearableStr(form.qltctrlNursName),
+    acpMedinsName: clearableStr(form.acpMedinsName),
+    acpCommunityName: clearableStr(form.acpCommunityName),
+    rinp31Flag: clearableStr(form.rinp31Flag),
+    rinp31Purpose: clearableStr(form.rinp31Purpose),
     diagnoses: form.diagnoses,
     procedures: form.procedures,
     icus: form.icus,
     blds: form.blds,
   };
+  // 仅住院信息章/顶栏 all 才带 dirtyFields 回写主档；其它章不碰人口学同步
+  if (baseline && inpatientSync) {
+    params.dirtyFields = dirtyFields;
+  }
+  return params;
 }
 
 /** 后端 chs_upload_status_code → 列表展示 code（空=none；其余对齐 ChsUploadStatus） */
@@ -795,7 +1031,7 @@ export function mapListItemToRow(item: CaseRecordListItemDto): HomepageListRow {
     id: caseRecordId || encounterId,
     encounterId,
     caseRecordId,
-    patientId: item.patientId ? String(item.patientId) : undefined,
+    patientId: preserveApiIdForRequest(item.patientId),
     patientName: item.psnName ?? '',
     genderEnum: item.gendCode?.trim() || undefined,
     ageText: item.ageText?.trim() || undefined,
@@ -807,11 +1043,15 @@ export function mapListItemToRow(item: CaseRecordListItemDto): HomepageListRow {
     certno: item.certno,
     psnNo: item.psnNo?.trim() || undefined,
     setlId: item.setlId?.trim() || undefined,
+    contractBusNo: item.contractBusNo?.trim() || undefined,
+    setlYm: item.setlYm?.trim() || undefined,
     admDeptName: item.admCatyName || item.dscgCatyName,
     organizationId: preserveApiIdForRequest(item.organizationId),
     insuranceTypeText: item.insuranceTypeText?.trim() || undefined,
     admTime: item.admTime,
     dscgTime: item.dscgTime,
+    // 入院/出院诊断分列：与入出院明细报表同口径，禁止互抄
+    admissionDiagnosisText: item.admissionDiagName,
     dischargeDiagnosisText: item.mainDiagName,
     dischargedCode: discharged,
     settledCode: item.settledCode === '1' ? '1' : '0',

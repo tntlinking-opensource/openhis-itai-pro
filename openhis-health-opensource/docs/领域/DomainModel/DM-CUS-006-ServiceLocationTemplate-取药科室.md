@@ -2,7 +2,7 @@
 
 > **限界上下文**：本地扩展 · 取药科室管理  
 > **聚合类型**：实体聚合（单表配置型）  
-> **版本**：v1.3.9 · **日期**：2026-10-11
+> **版本**：v1.3.11 · **日期**：2026-11-11
 
 ---
 
@@ -294,7 +294,7 @@ ServiceLocationTemplate 聚合根的属性定义，对应 `cus_service_location_
 
 | 方法 | 说明 | 领域调用 |
 |---|---|---|
-| `init` | 返回科室树（**仅门诊/住院科室**，上级医院节点保留成树）、药房/药库、物品表类型、药品/耗材分类（分码表）、**西药给药途径（`method_code`）与中药用法（`tcm_method_code`）**、耗材种类下拉 | 术语 + Organization/Location QueryService |
+| `init` | 返回科室树（**门诊/住院/护士站**，上级医院节点保留成树）、药房/药库、物品表类型、药品/耗材分类（分码表）、**西药给药途径（`method_code`）与中药用法（`tcm_method_code`）**、耗材种类下拉 | 术语 + Organization/Location QueryService |
 | `listByOrganization` | 按 `organizationId` 加载有效规则并 enrich 展示名；开立科室须为门诊/住院；**具体项仅批量取品名**（`ProductDefinitionQueryService#batchLoadByKeys`），不走选品全套术语预热 | `ServiceLocationTemplateQueryService#listDistributionRulesByOrganization` |
 | `saveDistributionConfig` | 整科覆盖保存；`items` 空列表表示清空该科规则；写操作人经 `CurrentPractitionerResolver` | `ServiceLocationTemplateDomainService#saveDistributionConfig` |
 
@@ -304,7 +304,7 @@ ServiceLocationTemplate 聚合根的属性定义，对应 `cus_service_location_
 
 | 编号 | 不变式 | 约束/落地要点 |
 |---|---|---|
-| `BR-SLT-001` | 保存/列表前须已选择有效开立科室（`organizationId` 非空且 Organization 存在），且须为**门诊或住院科室**（`type=DEPARTMENT` 且 `class∈{CLINIC,INPATIENT}`） | 左树裁剪与 `assertOrderingDepartment` 一致；护士站/医技/财务等不得作配置锚点；未选或不存在或不合法分类时拒绝 |
+| `BR-SLT-001` | 保存/列表前须已选择有效开立科室（`organizationId` 非空且 Organization 存在），且须为**门诊、住院或护士站科室**（`type=DEPARTMENT` 且 `class∈{CLINIC,INPATIENT,NS}`） | 左树裁剪与 `assertOrderingDepartment` 一致；医技/财务/药房等不得作配置锚点；未选或不存在或不合法分类时拒绝 |
 | `BR-SLT-002` | 每条配置行必填：物品表名 | 仅允许 `med_medication_definition` / `adm_device_definition` |
 | `BR-SLT-003` | 每条配置行必填：发放类别编码、默认发药位置标识、优先级 | 核心匹配字段与结果字段的完整性保障 |
 | `BR-SLT-004` | 同一开立科室下「物品表名 + 发放类别 + 具体项 + **种类** + 用法 + 生效时段（`start_time`/`end_time`，双空=全天）+ 默认发药位置」配置键不重复 | 同匹配条件可指向多个药房，由 `priority` 排候选序；仅条件与库位全同则拒绝（领域层 `assertNoDuplicateKey`） |
@@ -399,6 +399,8 @@ WH-DPL001：选科室 → `ServiceLocationTemplateAppService#listByOrganization`
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.3.11 | 2026-11-11 | **代码先行回写**：**BR-SLT-001** / 左树锚点扩至 **护士站（`NS`）**（`class∈{CLINIC,INPATIENT,NS}`）；医技/财务/药房仍禁；手术划价取房逻辑不变 |
+| v1.3.10 | 2026-10-27 | **代码先行回写**：应用层 `ClinicalCatalogDispenseLocationResolver` 模板库位汇总（目录/耗材 EXISTS）亦按当前时刻 `isEffectiveAt` 过滤，与领域 match/listApplicable（`atTime=null`→now）及执行科室时段口径对齐；全天模板行为不变 |
 | v1.3.9 | 2026-10-11 | **代码先行回写**：§6.2.3 耗材软回落（未绑单品、种类可放宽）；§6.4 `listByOrganization` 轻量品名 enrich + 开立科室门诊/住院门禁；**BR-SLT-001** 与 `assertOrderingDepartment` 对齐；写操作人口径改为 `CurrentPractitionerResolver`；WH-DPL001 配置页客户端分页与轻控件（性能，不改契约） |
 | v1.3.8 | 2026-10-11 | **代码先行回写**：明确药品主路径=用法、耗材主路径=种类、仅发放类别为双方兜底；**BR-SLT-005** 正库存下探落应用层 `pickFirstLocationWithPositiveStock`（目录 `defaultDispenseLocationId` / 绑定耗材 `performLocation` 与药对称）；领域 `matchDefault…` 不查库存 |
 | v1.3.7 | 2026-08-25 | **BR-SLT-005 纠偏**：优先级按匹配竞争组（同条件多药房）1..N，非整科全局序号；不同品类/种类各自为 1 |

@@ -19,7 +19,9 @@ import java.util.List;
 /**
  * IF-IP-PRC-05：已划价列表请求（BR-IP-PRC-015）。
  *
- * <p>仅 nurse-pricing 来源的护士划价 OrderInfo；可按时间窗与父医嘱 id 收窄补费子行。</p>
+ * <p>Request 骨架仍为护士划价族写表；列表按 Charge {@code generate_source} 三方分轨：
+ * 护士站默认仅 {@code nurse-pricing}；手术/麻醉工作站分别传 {@code surgery-pricing}/
+ * {@code anesthesia-pricing}。</p>
  */
 @Data
 @Accessors(chain = true)
@@ -48,4 +50,13 @@ public class ListNurseStationPricedOrdersRequest {
     /** 父医嘱 id 过滤（补费子行）。 */
     @Schema(description = "父医嘱 id 过滤（补费子行）")
     private Long parentRequestId;
+
+    /**
+     * 已划价 Charge 来源分轨（**BR-IP-PRC-015** / **037**）。
+     *
+     * <p>允许：{@code nurse-pricing}（默认）、{@code surgery-pricing}、{@code anesthesia-pricing}。
+     * 空则按护士站默认 {@code nurse-pricing}，禁止三方串页。</p>
+     */
+    @Schema(description = "Charge generate_source 分轨：nurse-pricing/surgery-pricing/anesthesia-pricing；空=护士站默认")
+    private String pricingChargeSourceEnum;
 }

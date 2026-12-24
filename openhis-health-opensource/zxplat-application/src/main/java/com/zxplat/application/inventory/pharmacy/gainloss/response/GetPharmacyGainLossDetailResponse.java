@@ -41,6 +41,13 @@ public class GetPharmacyGainLossDetailResponse {
     @Schema(description = "损益药房名称 purposeLocationName")
     private String purposeLocationName;
 
+    /**
+     * 损益货位主键 purposeLocationStoreId。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "损益货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 经手人 practitionerId。 */
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "经手人 practitionerId")

@@ -9,8 +9,8 @@ package com.zxplat.domain.share.constants;
  */
 public interface PharmacyDispenseRecordExportConstants {
 
-    /** 导出行数上限（AS §7 建议 5000）。 */
-    int EXPORT_MAX_ROWS = 5000;
+    /** 导出行数上限（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** Office Open XML 电子表格 MIME。 */
     String XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

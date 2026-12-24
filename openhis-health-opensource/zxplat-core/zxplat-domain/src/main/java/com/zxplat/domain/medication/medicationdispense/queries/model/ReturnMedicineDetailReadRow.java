@@ -8,6 +8,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 /**
  * 门诊药房退药明细行（待退/已退发放事实 + 药嘱装配，供 AS-OP-PHA-002 明细映射）。
@@ -26,6 +27,8 @@ public class ReturnMedicineDetailReadRow {
     private Long refundOriginRequestId;
     /** 药品定义主键。 */
     private Long itemId;
+    /** 药品业务编号（{@code MedicationDefinition.bus_no}）。 */
+    private String itemBusNo;
     /** 药品名称。 */
     private String itemName;
     /** 批号。 */
@@ -36,14 +39,28 @@ public class ReturnMedicineDetailReadRow {
     private String unitCode;
     /** 计量单位展示文案。 */
     private String unitCodeText;
-    /** 应退/已退金额。 */
+    /** 账单单价（应用层经原正向 ChargeItem 回落；住院退药展示）。 */
+    private BigDecimal unitPrice;
+    /** 应退/已退金额（单价×应退数量，或收费锚点总价）。 */
     private BigDecimal totalPrice;
     /** 开单医生姓名。 */
     private String doctorName;
+    /**
+     * 申请退药人姓名（待退发放行 {@code created_by} 对应用户绑定的医务人员；
+     * 护士站取消执行写出 {@code PENDING_REFUND} 时的操作人）。
+     */
+    private String applicantName;
+    /**
+     * 申请退药时间（退药单生成时刻 {@code med_medication_dispense.created_at}）；
+     * 前端按自然日分块展示。
+     */
+    private LocalDateTime applyTime;
     /** 退药状态持久化码。 */
     private String refundEnum;
-    /** 退药状态展示文案。 */
+    /** 退药状态展示文案。已驳回退药单展示「已驳回」。 */
     private String refundEnumText;
+    /** 驳回原因。仅已驳回退药单有值，来自发放行未执行原因。 */
+    private String rejectReasonText;
     /** 药嘱状态持久化码。 */
     private String reqStatus;
     /** 药嘱状态展示文案。 */

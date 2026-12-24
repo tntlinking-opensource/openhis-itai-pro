@@ -23,6 +23,18 @@ const AUTO_ROLL_EXCLUDED_CATEGORY_CODES = new Set([
 
 export type AutoRollConfigStatus = 'ACTIVE' | 'INACTIVE';
 
+/** 数量 + 单位展示（仅拼接已翻译展示名，禁止拼字典码）。 */
+function formatAutoRollQuantityText(
+  quantity: number | string | undefined | null,
+  unitDisplay?: string | null,
+): string {
+  if (quantity === undefined || quantity === null || String(quantity) === '') {
+    return '—';
+  }
+  const unit = String(unitDisplay ?? '').trim();
+  return unit ? `${quantity}${unit}` : String(quantity);
+}
+
 /** 配置表格展示行 */
 export interface AutoRollConfigTableRow {
   id: string;
@@ -34,6 +46,8 @@ export interface AutoRollConfigTableRow {
   chargeDefinitionName: string;
   unitPrice?: number | string;
   quantityValue: number;
+  /** 数量+单位展示（如「2组」） */
+  quantityText: string;
   performingOrgText: string;
   priority: number;
   remark: string;
@@ -87,6 +101,7 @@ export function mapAutoRollConfigRowToTableRow(
     row.statusEnum === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE'
   ) as AutoRollConfigStatus;
   const quantity = Number(row.quantityValue ?? 1);
+  const quantityValue = Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
   const performingOrgId = preserveApiIdForRequest(row.performingOrgId);
   const businessTime = String(row.businessTime ?? '').trim() || AUTO_ROLL_DEFAULT_BUSINESS_TIME;
   return {
@@ -98,7 +113,9 @@ export function mapAutoRollConfigRowToTableRow(
     activityName: row.activityName?.trim() || '—',
     chargeDefinitionName: row.chargeDefinitionName?.trim() || '—',
     unitPrice: row.unitPrice,
-    quantityValue: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+    quantityValue,
+    // 仅拼 unitName（已翻译）；禁止拼 unitCode 字典码
+    quantityText: formatAutoRollQuantityText(quantityValue, row.unitName),
     performingOrgText: performingOrgId ? performingOrgId : '全院',
     priority: row.priority ?? 0,
     remark: row.remark?.trim() || '',
@@ -126,13 +143,11 @@ export function mapAutoRollPostedChargeRow(
   if (!chargeItemId) {
     return null;
   }
-  const quantity = row.quantityValue;
-  const unit = row.quantityUnit?.trim() || '';
-  let quantityText = '—';
-  // 数量+单位拼展示；缺数量时占位
-  if (quantity !== undefined && quantity !== null && String(quantity) !== '') {
-    quantityText = unit ? `${quantity}${unit}` : String(quantity);
-  }
+  // 优先 quantityUnitDisplay（术语翻译）；禁止直接拼 quantityUnit 字典码
+  const quantityText = formatAutoRollQuantityText(
+    row.quantityValue,
+    row.quantityUnitDisplay || undefined,
+  );
   return {
     id: chargeItemId,
     chargeItemId,
@@ -253,12 +268,8 @@ export function mapAutoRollNursingRowToTableRow(
   if (!serviceRequestId) {
     return null;
   }
-  // 数量=护理医嘱 quantity（滚费按此计次，通常 1）；禁止拼接 unitCode（字典码如 14 会显示成「114」）
-  const quantity = row.quantity;
-  let quantityText = '—';
-  if (quantity !== undefined && quantity !== null && String(quantity) !== '') {
-    quantityText = String(quantity);
-  }
+  // 数量=护理医嘱 quantity；仅拼 unitName（后端 UNIT_CODE 已翻译），禁止拼 unitCode
+  const quantityText = formatAutoRollQuantityText(row.quantity, row.unitName);
   const statusEnum = String(row.statusEnum ?? '').trim().toUpperCase();
   return {
     id: serviceRequestId,

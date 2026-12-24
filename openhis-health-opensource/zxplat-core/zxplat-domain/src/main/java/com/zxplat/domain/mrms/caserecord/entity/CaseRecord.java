@@ -42,7 +42,7 @@ public class CaseRecord extends BaseAuditedEntity {
     /**
      * 院内病案号 {@code medcasno}，租户内唯一（非空时）；格式 {@code CR}{@code yy}{@code MM}{@code ####}。
      *
-     * <p>主档可提前建档时为空；医生首次保存首页时由发号器写入。</p>
+     * <p>建档（入院 bootstrap）即发号；取消入院（已过登记侧费用/医嘱门禁）时清号软删并回收流水尖端。</p>
      */
     @Column(name = "medcasno", length = 32)
     private String medcasno;
@@ -129,7 +129,7 @@ public class CaseRecord extends BaseAuditedEntity {
     private LocalDateTime chsUploadAt;
 
     /** 最近 4401 上传错误摘要。 */
-    @Column(name = "chs_upload_error", length = 500)
+    @Column(name = "chs_upload_error", columnDefinition = "TEXT")
     private String chsUploadError;
 
     /**
@@ -148,7 +148,7 @@ public class CaseRecord extends BaseAuditedEntity {
     private LocalDateTime settleUploadAt;
 
     /** 最近结算清单上传错误摘要。 */
-    @Column(name = "settle_upload_error", length = 500)
+    @Column(name = "settle_upload_error", columnDefinition = "TEXT")
     private String settleUploadError;
 
     /** 解档原因（UNARCHIVE 迁移写入，高权限审计留痕）。 */
@@ -168,12 +168,12 @@ public class CaseRecord extends BaseAuditedEntity {
     }
 
     /**
-     * 初始化新建主档默认值（状态 draft；病案号可空，待首次保存首页发号）。
+     * 初始化新建主档默认值（状态 draft；病案号可空，建档后由发号器立即写入）。
      *
      * @param tenantId 租户
      * @param patientId 患者
      * @param encounterId 就诊
-     * @param medcasno 病案号（bootstrap 传 null；已有号时传入）
+     * @param medcasno 病案号（新建传 null，随后 {@link #assignMedcasnoIfAbsent}；已有号时传入）
      * @param patnIptCnt 住院次
      * @param operatorId 操作人
      */
@@ -211,6 +211,24 @@ public class CaseRecord extends BaseAuditedEntity {
             throw new BusinessException(MrmsErrorCodes.MEDCASNO_GENERATE_FAILED, "病案号不能为空");
         }
         this.medcasno = no;
+        this.setUpdatedAt(LocalDateTime.now());
+        this.setUpdatedBy(operatorId);
+    }
+
+    /**
+     * 取消入院：清空病案号并软删主档，供流水尖端回收。
+     *
+     * <p>调用前提：登记侧已通过取消入院门禁（余额、费用净额、未撤销医嘱等）；
+     * 不区分是否保存过首页——能取消则号可回收。</p>
+     *
+     * @param operatorId 取消操作人
+     */
+    public void clearMedcasnoAndSoftDeleteForUnusedCancel(Long operatorId) {
+        // Cmd：清号 + 软删，释放 uk_mrms_case_medcasno / uk_mrms_case_encounter
+        this.medcasno = null;
+        this.setIsDeleted(true);
+        this.setDeletedAt(LocalDateTime.now());
+        this.setDeletedBy(operatorId);
         this.setUpdatedAt(LocalDateTime.now());
         this.setUpdatedBy(operatorId);
     }

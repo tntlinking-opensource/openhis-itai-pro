@@ -129,3 +129,8 @@ export async function enableFrequencyApi(id: number | string): Promise<ApiRespon
 export async function disableFrequencyApi(id: number | string): Promise<ApiResponse<null>> {
   return requestClient.post<ApiResponse<null>>('/frequency/disable', preserveApiIdForRequest(id));
 }
+
+/** 清空频次展开缓存与启用频次下拉软缓存（SQL 直改后无需重启） */
+export async function refreshFrequencyCacheApi(): Promise<void> {
+  await requestClient.post('/frequency/refreshFrequencyCache');
+}

@@ -114,8 +114,14 @@ public interface InpatientRegistrationConstants {
     /** 取消时预交金余额大于 0。 */
     String EX_IP_REG_005 = "EX-IP-REG-005";
 
-    /** 已分床或重复取消。 */
+    /** 状态不允许取消或重复取消。 */
     String EX_IP_REG_006 = "EX-IP-REG-006";
+
+    /** 已产生费用，不可取消住院登记。 */
+    String EX_IP_REG_212 = "EX-IP-REG-212";
+
+    /** 已开立医嘱，不可取消住院登记。 */
+    String EX_IP_REG_213 = "EX-IP-REG-213";
 
     /** 列表查询参数无效。 */
     String EX_IP_REG_101 = "EX-IP-REG-101";

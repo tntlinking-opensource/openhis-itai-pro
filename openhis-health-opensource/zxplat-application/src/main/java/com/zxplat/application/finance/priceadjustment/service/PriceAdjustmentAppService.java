@@ -5,6 +5,8 @@
 package com.zxplat.application.finance.priceadjustment.service;
 
 import com.zxplat.application.finance.priceadjustment.dto.AdjustableItemRowDto;
+import com.zxplat.application.finance.priceadjustment.dto.PriceAdjustmentDetailDto;
+import com.zxplat.application.finance.priceadjustment.dto.PriceAdjustmentLineDto;
 import com.zxplat.application.finance.priceadjustment.dto.FreshUnsignedDraftTipDto;
 import com.zxplat.application.finance.priceadjustment.dto.InTransitCheckDto;
 import com.zxplat.application.finance.priceadjustment.dto.LockPreviewRowDto;
@@ -14,6 +16,7 @@ import com.zxplat.application.finance.priceadjustment.support.PriceAdjustmentDra
 import com.zxplat.application.finance.priceadjustment.support.PriceAdjustmentLogisticsDetailLocationExpandSupport;
 import com.zxplat.application.finance.priceadjustment.support.PriceAdjustmentUnsignedDraftPolicySupport;
 import com.zxplat.domain.share.constants.CustomConstants;
+import com.zxplat.application.finance.priceadjustment.request.AbandonClinicalUnsignedDraftsRequest;
 import com.zxplat.application.finance.priceadjustment.request.ApprovePriceAdjustmentRequest;
 import com.zxplat.application.finance.priceadjustment.request.CheckInTransitForSubmitRequest;
 import com.zxplat.application.finance.priceadjustment.request.ExistsPendingByItemRequest;
@@ -28,6 +31,7 @@ import com.zxplat.application.finance.priceadjustment.request.SavePriceAdjustmen
 import com.zxplat.application.finance.priceadjustment.request.SearchAdjustableItemRequest;
 import com.zxplat.application.finance.priceadjustment.request.SubmitPriceAdjustmentRequest;
 import com.zxplat.application.finance.priceadjustment.request.WithdrawPriceAdjustmentDraftRequest;
+import com.zxplat.application.finance.priceadjustment.response.AbandonClinicalUnsignedDraftsResponse;
 import com.zxplat.application.finance.priceadjustment.response.ApprovePriceAdjustmentResponse;
 import com.zxplat.application.finance.priceadjustment.response.CheckInTransitForSubmitResponse;
 import com.zxplat.application.finance.priceadjustment.response.ExistsPendingByItemResponse;
@@ -43,6 +47,7 @@ import com.zxplat.application.finance.priceadjustment.response.SearchAdjustableI
 import com.zxplat.application.finance.priceadjustment.response.SubmitPriceAdjustmentResponse;
 import com.zxplat.application.finance.priceadjustment.response.WithdrawPriceAdjustmentDraftResponse;
 import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemDefinitionQueryService;
+import com.zxplat.domain.administration.location.service.LocationQueryService;
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
@@ -77,6 +82,7 @@ import com.zxplat.application.finance.priceadjustment.support.PriceAdjustmentApp
 import com.zxplat.application.finance.priceadjustment.support.PriceAdjustmentInTransitChecker;
 import com.zxplat.application.finance.priceadjustment.support.PriceAdjustmentLockPreviewLoader;
 import com.zxplat.application.finance.priceadjustment.support.PriceAdjustmentLogisticsSnapshotAssembler;
+import com.zxplat.application.finance.priceadjustment.support.PriceAdjustmentPackageQuantitySupport;
 import com.zxplat.application.finance.priceadjustment.support.dto.LogisticsDetailSnapshotRowDto;
 import com.zxplat.application.finance.priceadjustment.support.dto.PriceAdjustmentInTransitCheckDto;
 import com.zxplat.application.finance.priceadjustment.support.dto.PriceAdjustmentLockPreviewRowDto;
@@ -147,6 +153,9 @@ public class PriceAdjustmentAppService {
     /** 医务人员读侧（列表/详情展示名 enrich）。 */
     private final PractitionerQueryService practitionerQueryService;
 
+    /** 库位读侧（详情/快照库房展示名）。 */
+    private final LocationQueryService locationQueryService;
+
     /** 产品目录分页加载（药/耗/诊疗选品）。 */
     private final ProductDefinitionCatalogPageLoader productDefinitionCatalogPageLoader;
 
@@ -155,6 +164,9 @@ public class PriceAdjustmentAppService {
 
     /** 物流批号快照组装。 */
     private final PriceAdjustmentLogisticsSnapshotAssembler logisticsSnapshotAssembler;
+
+    /** 物流调价拆零→包装数量换算。 */
+    private final PriceAdjustmentPackageQuantitySupport packageQuantitySupport;
 
     /** 提交前在途预检。 */
     private final PriceAdjustmentInTransitChecker inTransitChecker;
@@ -221,6 +233,10 @@ public class PriceAdjustmentAppService {
         );
         // Pre：组装列表 Query（orgId=null → 全院；statusEnum 仅 Request 显式传入时才过滤）
         PriceAdjustmentDocumentListQuery listQuery = this.priceAdjustmentMapper.toDocumentListQuery(request, null);
+        // Pre：未指定单状态时默认排除已废弃（撤销后不再占历史队列）
+        if (StringUtils.isEmpty(listQuery.getStatusEnum())) {
+            listQuery.setExcludeStatusEnums(List.of(PriceAdjustmentStatus.DEPRECATED.getCode()));
+        }
         // Cmd：领域分页统计与拉取
         long mergedTotal = this.priceAdjustmentQueryService.countDistinctBusNo(listQuery);
         List<String> busNos = this.priceAdjustmentQueryService.listDistinctBusNoPage(listQuery);
@@ -270,13 +286,16 @@ public class PriceAdjustmentAppService {
         Map<String, ProductDefinitionDisplayDto> productByKey = this.loadProductDisplayMap(document);
         PriceAdjustmentDocumentResponse response =
             this.priceAdjustmentMapper.toPriceAdjustmentDocumentResponse(document, impact, productByKey);
-        // Asm：批量 enrich 人员展示名
+        // Asm：批量 enrich 人员展示名与库房名称（展开按药房分列）
         this.enrichDocumentDetailPractitionerNames(response);
+        this.enrichDocumentDetailLocationNames(response);
         return response;
     }
 
     /**
      * 可选调价项目搜索（IF-PRC-04）。
+     *
+     * <p>诊疗 Tab 下推含套餐子项、仅叶子（禁调父项口径）；药/耗仍按启用目录检索。</p>
      *
      * @param request 项目表、关键字与分页
      * @return 选品分页结果
@@ -334,7 +353,7 @@ public class PriceAdjustmentAppService {
         if (!PriceAdjustmentItemTableSupport.isLogisticsItemTable(itemTable)) {
             throw new BusinessException(ErrorCodeConstants.PRICE_ADJUSTMENT_INVALID_ARGUMENT, "仅物流项目支持批号快照");
         }
-        // Cmd：querysupport 组装全院库存批号 × 调前价
+        // Cmd：support 组装全院库存批号 × 包装量 × 调前价
         List<LogisticsDetailSnapshotRowDto> rows =
             this.logisticsSnapshotAssembler.assemble(itemTable, request.getItemIds());
         // Asm：映射快照响应
@@ -397,23 +416,71 @@ public class PriceAdjustmentAppService {
             throw new BusinessException(ErrorCodeConstants.PRICE_ADJUSTMENT_INVALID_ARGUMENT, "调价单号不能为空");
         }
         String busNo = request.getBusNo().trim();
-        // Pre：硬在途预检
+        // Pre：硬在途预检（物流已签发/发放）
         PriceAdjustmentInTransitCheckDto checkResult = this.inTransitChecker.checkByBusNo(busNo);
         InTransitCheckDto check = this.priceAdjustmentMapper.toInTransitCheckDto(checkResult);
-        // 业务分支：硬在途已阻断则直接返回
+        // 业务分支：硬在途已阻断则直接返回（不可确认绕过）
         if (checkResult.isBlocked()) {
+            check.setConfirmAbandonAllowed(Boolean.FALSE);
             return this.priceAdjustmentMapper.toCheckInTransitForSubmitResponse(check);
         }
-        // Pre：48h 内未签发草稿提示（不自动废弃）
+        // Pre：48h 内未签发药/耗草稿提示（须医生自删，不可确认绕过）
         List<FreshUnsignedDraftTipDto> freshTips = this.unsignedDraftPolicySupport.listFreshTipsByBusNo(busNo);
         if (!freshTips.isEmpty()) {
             check.setBlocked(Boolean.TRUE);
             check.setReasonCode(CustomConstants.PriceAdjustment.IN_TRANSIT_REASON_FRESH_UNSIGNED_DRAFT);
             check.setReasonMessage(this.unsignedDraftPolicySupport.buildFreshDraftBlockMessage(freshTips));
             check.setFreshUnsignedDraftTips(freshTips);
+            check.setConfirmAbandonAllowed(Boolean.FALSE);
+            return this.priceAdjustmentMapper.toCheckInTransitForSubmitResponse(check);
+        }
+        // Pre：诊疗待签发草稿 tip（可确认废弃后继续提交）
+        List<FreshUnsignedDraftTipDto> clinicalTips = this.unsignedDraftPolicySupport.listClinicalTipsByBusNo(busNo);
+        if (!clinicalTips.isEmpty()) {
+            check.setBlocked(Boolean.TRUE);
+            check.setReasonCode(CustomConstants.PriceAdjustment.IN_TRANSIT_REASON_ACTIVITY_DRAFT);
+            check.setReasonMessage(this.unsignedDraftPolicySupport.buildClinicalDraftBlockMessage(clinicalTips));
+            check.setFreshUnsignedDraftTips(clinicalTips);
+            check.setConfirmAbandonAllowed(Boolean.TRUE);
+            FreshUnsignedDraftTipDto firstTip = clinicalTips.get(0);
+            if (firstTip != null) {
+                check.setItemTable(firstTip.getItemTable());
+                check.setItemId(firstTip.getItemId());
+            }
         }
         // Asm：映射在途预检响应
         return this.priceAdjustmentMapper.toCheckInTransitForSubmitResponse(check);
+    }
+
+    /**
+     * 确认废弃本单调价项目上的诊疗待签发草稿（IF-PRC-08 配套写口）。
+     *
+     * <p>仅软删本单 {@code wkf_activity_definition} 行对应的未软删 DRAFT；已签发跳过。</p>
+     *
+     * @param request 调价单号
+     * @return 单号与废弃条数
+     * @throws BusinessException 单号为空或操作人无法解析时
+     */
+    public AbandonClinicalUnsignedDraftsResponse abandonClinicalUnsignedDrafts(
+        AbandonClinicalUnsignedDraftsRequest request
+    ) {
+        // Gate：单号非空
+        if (request == null || StringUtils.isEmpty(request.getBusNo())) {
+            throw new BusinessException(ErrorCodeConstants.PRICE_ADJUSTMENT_INVALID_ARGUMENT, "调价单号不能为空");
+        }
+        String busNo = request.getBusNo().trim();
+        // Pre：解析操作人（废弃写路径）
+        Long operatorId = this.currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.PRICE_ADJUSTMENT_INVALID_ARGUMENT,
+            "操作人不能为空"
+        );
+        // Cmd：本单诊疗项目上待签发草稿作废费用并软删
+        int abandoned = this.unsignedDraftPolicySupport.abandonClinicalDraftsByBusNo(busNo, operatorId);
+        // Asm：返回废弃条数
+        AbandonClinicalUnsignedDraftsResponse response = new AbandonClinicalUnsignedDraftsResponse();
+        response.setBusNo(busNo);
+        response.setAbandonedCount(abandoned);
+        return response;
     }
 
     /**
@@ -445,7 +512,7 @@ public class PriceAdjustmentAppService {
         this.applyUnsignedDraftPolicyForSaveCommand(command, operatorId);
         // Pre：调前价由读侧定价回填，目标价仅刻度（禁止信任请求体 old*）
         this.draftPricingSupport.applyAuthoritativeDraftPricing(command);
-        // Pre：物流批号按当前可用库存拆成库房+批号行（无库存则 loc 空）；不改盈亏公式
+        // Pre：物流批号按当前可用库存拆成库房+批号行（拆零→包装量；无库存则 loc 空）
         this.logisticsDetailLocationExpandSupport.expandLogisticsDetailsByLocation(command);
         // Cmd：领域保存草稿（整单覆盖主从表，不加锁）
         String busNo = this.priceAdjustmentDomainService.savePriceAdjustmentDraft(command);
@@ -485,7 +552,7 @@ public class PriceAdjustmentAppService {
             // Cmd：逐库存行加锁（遇冲突整单失败回滚）
             lockedInventoryCount = this.lockInventoriesForSubmit(busNo, submitterId);
         } else {
-            // Gate：诊疗单同样走硬在途（待签发草稿）；已落账单不拦
+            // Gate：诊疗单须无待签发草稿（已落账单不拦；草稿先确认废弃）
             this.assertClinicalInTransitClearForSubmit(busNo);
         }
         // Cmd：领域 submit 或 resubmit
@@ -666,20 +733,20 @@ public class PriceAdjustmentAppService {
     }
 
     /**
-     * Gate：诊疗提交前硬在途（待签发草稿）；已落账单不阻断。
+     * Gate：诊疗提交前须无待签发草稿（已落账单不阻断；草稿须先确认废弃）。
      *
      * @param busNo 调价单号
      */
     private void assertClinicalInTransitClearForSubmit(String busNo) {
-        PriceAdjustmentInTransitCheckDto inTransit = this.inTransitChecker.checkHardByBusNo(busNo);
-        if (!inTransit.isBlocked()) {
+        // Gate：仍有本单诊疗待签发草稿则阻断（详细 tip；须先 abandonClinicalUnsignedDrafts）
+        List<FreshUnsignedDraftTipDto> clinicalTips =
+            this.unsignedDraftPolicySupport.listClinicalTipsByBusNo(busNo);
+        if (clinicalTips.isEmpty()) {
             return;
         }
-        String message = inTransit.getReasonMessage();
-        if (StringUtils.isEmpty(message)) {
-            message = "存在待签发的诊疗医嘱草稿，无法提交调价";
-        }
-        throw new BusinessException(ErrorCodeConstants.PRICE_ADJUSTMENT_ITEM_IN_TRANSIT, message);
+        throw new BusinessException(
+            ErrorCodeConstants.PRICE_ADJUSTMENT_ITEM_IN_TRANSIT,
+            this.unsignedDraftPolicySupport.buildClinicalDraftBlockMessage(clinicalTips));
     }
 
     /**
@@ -860,37 +927,54 @@ public class PriceAdjustmentAppService {
     /**
      * 选品列表回填全院可用库存数量总和（仅物流 {@code itemTable}，与 IF-PRC-05 可用口径一致）。
      *
+     * <p>库存汇总为拆零；回填前换算包装量，与选品行包装单位、每包装价同阶。</p>
+     *
      * @param rows      当前页选品行
      * @param itemTable 请求 Tab 对应项目物理表
      */
     private void enrichAdjustableItemAvailableQuantities(List<AdjustableItemRowDto> rows, String itemTable) {
+        // Pre：空页无需回填
         if (rows == null || rows.isEmpty()) {
             return;
         }
+        // Gate：诊疗/服务选品不展示库存可用量
         if (!PriceAdjustmentItemTableSupport.isLogisticsItemTable(itemTable)) {
             return;
         }
         Set<Long> itemIds = new LinkedHashSet<>();
+        // Pre：收集本页有效项目主键，供批量库存汇总
         for (AdjustableItemRowDto row : rows) {
+            // 空行或缺主键：跳过
             if (row != null && row.getItemId() != null) {
                 itemIds.add(row.getItemId());
             }
         }
+        // 本页无有效项目：无需打库存读路径
         if (itemIds.isEmpty()) {
             return;
         }
-        // Pre：批量汇总全院可用量，避免逐行打库存读路径
-        Map<Long, BigDecimal> quantityByItemId =
+        // Pre：批量汇总全院可用拆零量，并取包装→拆零倍数
+        Map<Long, BigDecimal> splitQuantityByItemId =
             this.inventoryItemQueryService.sumTotalAvailableInventoryByItemIds(itemTable, itemIds);
+        Map<Long, BigDecimal> packageRatioByItemId =
+            this.packageQuantitySupport.loadPackageUnitRatioByItemId(itemTable, itemIds);
+        // Asm：逐行写入包装量（与选品 unitName / 每包装价同阶）
         for (AdjustableItemRowDto row : rows) {
+            // 空行或缺主键：跳过
             if (row == null || row.getItemId() == null) {
                 continue;
             }
-            BigDecimal quantity = quantityByItemId.get(row.getItemId());
-            if (quantity == null) {
-                quantity = BigDecimal.ZERO;
+            BigDecimal splitQuantity = splitQuantityByItemId.get(row.getItemId());
+            // 无库存命中：可用量按 0 包装展示
+            if (splitQuantity == null) {
+                splitQuantity = BigDecimal.ZERO;
             }
-            row.setQuantity(quantity);
+            row.setQuantity(
+                PriceAdjustmentPackageQuantitySupport.toPackageQuantity(
+                    splitQuantity,
+                    packageRatioByItemId.get(row.getItemId())
+                )
+            );
         }
     }
 
@@ -962,6 +1046,56 @@ public class PriceAdjustmentAppService {
         }
         response.setSubmitterName(this.resolvePractitionerName(response.getSubmitterId()));
         response.setApproverName(this.resolvePractitionerName(response.getApproverId()));
+    }
+
+    /**
+     * 详情子表 enrich 库房/药房展示名（仅物流药/耗；诊疗无 {@code locationId}）。
+     *
+     * @param response 详情响应；可空
+     */
+    private void enrichDocumentDetailLocationNames(PriceAdjustmentDocumentResponse response) {
+        // 空响应：无明细可 enrich
+        if (response == null || response.getLines() == null || response.getLines().isEmpty()) {
+            return;
+        }
+        Set<Long> locationIds = new LinkedHashSet<>();
+        for (PriceAdjustmentLineDto line : response.getLines()) {
+            // 空行、无子表、或非物流（诊疗）：不采集库位
+            if (line == null || line.getDetails() == null) {
+                continue;
+            }
+            if (!PriceAdjustmentItemTableSupport.isLogisticsItemTable(line.getItemTable())) {
+                continue;
+            }
+            for (PriceAdjustmentDetailDto detail : line.getDetails()) {
+                // 空明细或缺库位：跳过
+                if (detail == null || detail.getLocationId() == null) {
+                    continue;
+                }
+                locationIds.add(detail.getLocationId());
+            }
+        }
+        // 全单无库位：纯诊疗单或物流未入库，无需查位置表
+        if (locationIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> nameById = this.locationQueryService.mapNamesByIds(locationIds);
+        for (PriceAdjustmentLineDto line : response.getLines()) {
+            // 空行、无子表、或非物流：跳过
+            if (line == null || line.getDetails() == null) {
+                continue;
+            }
+            if (!PriceAdjustmentItemTableSupport.isLogisticsItemTable(line.getItemTable())) {
+                continue;
+            }
+            for (PriceAdjustmentDetailDto detail : line.getDetails()) {
+                // 空明细或缺库位：跳过
+                if (detail == null || detail.getLocationId() == null) {
+                    continue;
+                }
+                detail.setLocationName(nameById.get(detail.getLocationId()));
+            }
+        }
     }
 
     /**

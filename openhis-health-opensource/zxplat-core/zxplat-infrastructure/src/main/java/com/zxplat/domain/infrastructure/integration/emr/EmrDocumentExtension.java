@@ -13,7 +13,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
-/** EMR 文书读侧、PDF 导出与归档锁定（EMR Module 提供能力）。 */
+/** EMR 文书读侧与归档锁定（EMR Module 提供能力）。纸面打印由前端 Canvas，不再服务端导出 PDF。 */
 public interface EmrDocumentExtension {
 
     default boolean isEnabled() {
@@ -30,10 +30,6 @@ public interface EmrDocumentExtension {
 
     default Set<String> listSubmittedDocumentTypeCodes(Long patientId, Long encounterId) {
         return Collections.emptySet();
-    }
-
-    default byte[] exportPdf(Long documentId) {
-        return new byte[0];
     }
 
     default void lockAllByEncounter(Long encounterId) {

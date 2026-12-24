@@ -41,6 +41,11 @@ export interface PreviewInpatientDailySettlementRequest {
   /** 多选收款人（展示软筛；空表示不按人过滤） */
   cashierIds?: string[];
   expenseProperty?: string;
+  /**
+   * 是否装配患者分项；默认 false（月窗只出日结合计）。
+   * 切「患者分项」Tab / 打印患者分项时传 true。
+   */
+  includePatientSummaries?: boolean;
 }
 
 /** 上半区：fin_type_code 字典驱动的财务类别行。 */
@@ -72,6 +77,11 @@ export interface InpatientDailySettlementSummaryDto {
   /** 医保上传差额合计（零售−上传；勾稽项，不入总收入） */
   chsRetailUploadDiffAmount?: string;
   depositAmount?: string;
+  /**
+   * 出院人员预交金合计：窗内有出院结算的就诊之本就诊原交预交金之和
+   * （不限日结窗、不与退款轧差；不入总收入；与期间预交费语义不同）
+   */
+  dischargedPatientDepositAmount?: string;
   /** 退预交金合计（多退；不入总收入） */
   depositRefundAmount?: string;
   /** 结算补收合计（结算渠道实付；非补预交金；不入总收入） */
@@ -92,6 +102,8 @@ export interface InpatientDailySettlementPatientSummaryDto {
   encounterBusNo?: string;
   wardName?: string;
   bedName?: string;
+  /** 本就诊原交预交金合计（不限日结窗；页面/导出「期间预交费」） */
+  stayDepositCollectedAmount?: string;
   summary?: InpatientDailySettlementSummaryDto;
 }
 
@@ -185,6 +197,24 @@ export async function exportInpatientDailySettlementPatientSummariesApi(
 ) {
   return publicRequestClient.post<ExportInpatientDailySettlementPatientResponse>(
     `${BASE}/exportInpatientDailySettlementPatientSummaries`,
+    body,
+    dailySettlementLongRequestConfig(),
+  );
+}
+
+/** 导出住院日结合计 Excel（后端 POI 真 xlsx；四列网格版式；与预览同筛）。 */
+export interface ExportInpatientDailySettlementSummaryResponse {
+  fileName?: string;
+  contentType?: string;
+  body?: string;
+  rowCount?: number;
+}
+
+export async function exportInpatientDailySettlementSummaryApi(
+  body: PreviewInpatientDailySettlementRequest,
+) {
+  return publicRequestClient.post<ExportInpatientDailySettlementSummaryResponse>(
+    `${BASE}/exportInpatientDailySettlementSummary`,
     body,
     dailySettlementLongRequestConfig(),
   );

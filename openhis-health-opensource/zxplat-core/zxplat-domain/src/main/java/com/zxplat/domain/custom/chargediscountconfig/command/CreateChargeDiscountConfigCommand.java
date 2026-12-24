@@ -10,11 +10,26 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * 创建收费折扣配置命令（DM-CUS-016 §6.1.1 / SDD §5.1.1）。
+ * 创建收费折扣配置命令（DM-CUS-016 §6.1.1）：套餐 + 方案 + 命中键。
  */
 @Getter
 @Setter
 public class CreateChargeDiscountConfigCommand {
+
+    /**
+     * 折扣套餐业务编号（必填；同套餐多行共用）。
+     */
+    private String busNo;
+
+    /**
+     * 折扣套餐名称（必填）。
+     */
+    private String packageName;
+
+    /**
+     * 套餐方案 code（固定折扣/自由折扣/固定金额/自由金额）。
+     */
+    private String schemeEnum;
 
     /**
      * 产品定义表名（三大目录之一）。
@@ -32,9 +47,14 @@ public class CreateChargeDiscountConfigCommand {
     private Long productId;
 
     /**
-     * 折扣率 (0,1]；空表示款员定率。
+     * 折扣率 (0,1]；仅固定折扣必填。
      */
     private BigDecimal discountRate;
+
+    /**
+     * 优惠金额；仅固定金额必填且 &gt;0。
+     */
+    private BigDecimal discountAmount;
 
     /**
      * 备注。

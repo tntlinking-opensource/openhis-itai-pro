@@ -145,6 +145,9 @@ public class ServiceRequestQueryService {
     /**
      * 护士工作量：按就诊集合批量解析 {@code category_enum}（DM-WKF-004 §6.2.26；AS-RPT-002）。
      *
+     * <p>住院月窗全就诊 SR 体量大；护士工作量主路径改用
+     * {@link #mapCategoryEnumByServiceRequestIds}（按净执行事实 requestId）。</p>
+     *
      * @param encounterIds 就诊主键集合
      * @return serviceRequestId → categoryEnum；无命中时返回空 Map
      */
@@ -167,6 +170,34 @@ public class ServiceRequestQueryService {
         Map<Long, String> categoryByServiceRequestId = new HashMap<>();
         for (ServiceRequest request : rows) {
             if (request == null || request.getId() == null) {
+                continue;
+            }
+            categoryByServiceRequestId.put(request.getId(), request.getCategoryEnum());
+        }
+        return categoryByServiceRequestId;
+    }
+
+    /**
+     * 护士工作量：按服务申请主键批量解析 {@code category_enum}（AS-RPT-002；禁月窗全就诊扫 SR）。
+     *
+     * @param serviceRequestIds 净执行事实上的 requestId 集合
+     * @return serviceRequestId → categoryEnum；无命中时返回空 Map
+     */
+    public Map<Long, String> mapCategoryEnumByServiceRequestIds(Collection<Long> serviceRequestIds) {
+        List<Long> idList = IdInQueryChunkSupport.distinctNonNullIds(serviceRequestIds);
+        if (idList.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // Pre：按事实 requestId 分批 findAllById，禁止按住院月窗全部就诊拉 SR
+        List<ServiceRequest> rows = IdInQueryChunkSupport.loadByIdInChunks(
+            idList,
+            chunkIds -> this.serviceRequestRepository.findAllById(chunkIds));
+        Map<Long, String> categoryByServiceRequestId = new HashMap<>();
+        for (ServiceRequest request : rows) {
+            if (request == null || request.getId() == null) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(request.getIsDeleted())) {
                 continue;
             }
             categoryByServiceRequestId.put(request.getId(), request.getCategoryEnum());
@@ -305,6 +336,38 @@ public class ServiceRequestQueryService {
             }
             // 签发后生效态才算有效出院嘱
             if (this.isEffectiveDischargeRequestStatusForBusinessTime(row.getStatusEnum())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 就诊下是否存在未软删且已校对（含完成后）的出院类服务申请。
+     *
+     * <p>仅 {@code VERIFIED}/{@code COMPLETED}：开立签发 {@code ACTIVE} 未校对不算。
+     * 供病案首页保存期决定是否强制出院时间/离院方式（**BR-MRMS-HP-INP-001**）。</p>
+     *
+     * @param encounterId 就诊主键
+     * @return 存在已校对出院嘱时为 true
+     */
+    public boolean hasVerifiedDischargeAdvice(Long encounterId) {
+        if (encounterId == null) {
+            return false;
+        }
+        List<ServiceRequest> rows = this.listByEncounterIds(List.of(encounterId));
+        for (ServiceRequest row : rows) {
+            if (row == null) {
+                continue;
+            }
+            // 非出院类跳过
+            if (!ServiceRequestCategoryConstants.SERVICE_CATEGORY_DISCHARGE.equals(row.getCategoryEnum())) {
+                continue;
+            }
+            String statusEnum = row.getStatusEnum();
+            // 开立未校对（ACTIVE）不触发首页出院过程字段必填
+            if (RequestStatus.VERIFIED.getCode().equals(statusEnum)
+                    || RequestStatus.COMPLETED.getCode().equals(statusEnum)) {
                 return true;
             }
         }
@@ -520,6 +583,13 @@ public class ServiceRequestQueryService {
         List<ServiceRequest> requests = serviceRequestRepository.findByEncounterIdAndGenerateSourceEnum(encounterId, sourceEnum);
         List<ServiceRequestListModel> models = new ArrayList<>();
         for (ServiceRequest request : requests) {
+            // 软删与改错旧嘱不进明细装配，避免打印/列表漏出被替换行
+            if (request == null || Boolean.TRUE.equals(request.getIsDeleted())) {
+                continue;
+            }
+            if (request.getCorrectionOfId() != null) {
+                continue;
+            }
             models.add(this.toListModel(request));
         }
         return models;
@@ -551,6 +621,10 @@ public class ServiceRequestQueryService {
             chunkIds -> serviceRequestRepository.findByEncounterIdInAndGenerateSourceEnum(chunkIds, sourceEnum));
         for (ServiceRequest request : requests) {
             if (request == null || request.getEncounterId() == null) {
+                continue;
+            }
+            // 软删与改错旧嘱不进护士站按就诊分组明细
+            if (Boolean.TRUE.equals(request.getIsDeleted()) || request.getCorrectionOfId() != null) {
                 continue;
             }
             List<ServiceRequestListModel> bucket = result.get(request.getEncounterId());
@@ -597,6 +671,38 @@ public class ServiceRequestQueryService {
         List<ServiceRequest> requests = serviceRequestRepository.findByActivityId(activityId);
         List<ServiceRequestListModel> models = new ArrayList<>();
         for (ServiceRequest request : requests) {
+            models.add(this.toListModel(request));
+        }
+        return models;
+    }
+
+    /**
+     * 按诊疗定义列出未软删的待签发（{@code DRAFT}）服务申请（调价在途配套）。
+     *
+     * <p>供应用层组装「谁给谁开了什么」提示，以及确认废弃本单调价项目上的诊疗草稿。</p>
+     *
+     * @param activityId 诊疗定义主键
+     * @return 未软删 DRAFT 列表；空入参返回空列表
+     */
+    public List<ServiceRequestListModel> listUnsignedDraftsByActivityId(Long activityId) {
+        // 业务分支：空主键无法定位诊疗定义，返回空避免误拦
+        if (activityId == null) {
+            return new ArrayList<>();
+        }
+        List<ServiceRequest> requests = serviceRequestRepository.findByActivityId(activityId);
+        List<ServiceRequestListModel> models = new ArrayList<>();
+        if (requests == null || requests.isEmpty()) {
+            return models;
+        }
+        for (ServiceRequest request : requests) {
+            // 业务分支：软删行不占「待签发」门禁（调价废弃后仍可能 status=DRAFT）
+            if (request == null || Boolean.TRUE.equals(request.getIsDeleted())) {
+                continue;
+            }
+            // 业务分支：仅未签发 DRAFT 参与调价互斥；已签发不拦诊疗改价
+            if (!RequestStatus.DRAFT.getCode().equals(request.getStatusEnum())) {
+                continue;
+            }
             models.add(this.toListModel(request));
         }
         return models;
@@ -805,8 +911,8 @@ public class ServiceRequestQueryService {
     /**
      * 住院医生站诊疗医嘱列表（替代 OrderInfo RM Q-ORD-007 诊疗子集）。
      *
-     * <p>排除手术（24）/麻醉（25）类目，以及<strong>挂靠术式</strong>的术前嘱托（52 + basedOn 术式 SR）；
-     * 普通嘱托（无 basedOn 术式）仍在医嘱 Tab 展示；手术相关一律在手术/麻醉专用页查看。</p>
+     * <p>与检验/检查等申请单同轨：<strong>展示</strong>术式（24）与挂靠术式的术前嘱托（52 + basedOn）；
+     * <strong>仅排除麻醉（25）</strong>（麻醉仍只在专用页）。同一 SR 真源，手麻页与医嘱 Tab 双向可见、改时同源。</p>
      */
     public List<ServiceRequestListModel> listInpatientDoctorStationOrders(Long encounterId, String therapyEnum) {
         if (encounterId == null) {
@@ -814,12 +920,11 @@ public class ServiceRequestQueryService {
                 ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
                 "住院医生站诊疗医嘱列表查询时 encounterId 不能为空");
         }
-        // Pre：排除手术/麻醉类目；另排除挂靠术式的术前嘱托（见 find 内 excludeSurgeryLinkedEntrust）
+        // Pre：仅排除麻醉；术式与术前嘱托进医嘱 Tab（与申请单同轨，禁止再排 24/术前嘱托）
         List<String> excludeCategories = List.of(
-            ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE,
             ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
         return this.mapListModels(this.findInpatientDoctorPrescriptionOrders(
-            encounterId, List.of(encounterId), null, therapyEnum, excludeCategories, true));
+            encounterId, List.of(encounterId), null, therapyEnum, excludeCategories, false));
     }
 
     /**
@@ -1340,6 +1445,8 @@ public class ServiceRequestQueryService {
         Specification<ServiceRequest> specification = (root, criteriaQuery, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+            // 结算后嘱托改错：已被替换的旧嘱 correction_of_id 有值，默认不进列表/打印
+            predicates.add(cb.isNull(root.get(FieldNameConstants.CORRECTION_OF_ID)));
             predicates.add(cb.equal(
                 root.get(FieldNameConstants.GENERATE_SOURCE_ENUM),
                 GenerateSource.DOCTOR_PRESCRIPTION.getCode()));
@@ -1373,7 +1480,13 @@ public class ServiceRequestQueryService {
     /**
      * 构造「非术前嘱托」谓词：排除 category=52 且 basedOn 指向本就诊术式 SR（24）的行。
      *
-     * <p>普通嘱托（52 且未挂术式）不命中本谓词的否定分支，仍会查出。</p>
+     * <p>普通嘱托（52 且 {@code based_on_id} 为空）必须保留。SQL 三值逻辑下
+     * {@code NOT (… AND based_on_id IN …)} 在 based_on 为 null 时结果为 UNKNOWN，会误剔除；
+     * 故显式要求 {@code based_on_id IS NOT NULL} 后再判挂靠术式。</p>
+     *
+     * <p>子查询<strong>含已软删术式</strong>：删手术若未级联清挂靠嘱托，父行
+     * {@code is_deleted=true} 时若排除未删术式，孤儿术前嘱托会漏进医嘱 Tab；
+     * 按 basedOn 挂术式身份持续排除，直至嘱托自身软删。</p>
      *
      * @param root              主查询 root
      * @param criteriaQuery     查询对象（建子查询）
@@ -1392,7 +1505,7 @@ public class ServiceRequestQueryService {
         Root<ServiceRequest> surgeryRoot = surgerySrIds.from(ServiceRequest.class);
         surgerySrIds.select(surgeryRoot.get(FieldNameConstants.ID));
         List<Predicate> surgeryPreds = new ArrayList<>();
-        surgeryPreds.add(cb.isFalse(surgeryRoot.get(FieldNameConstants.IS_DELETED)));
+        // 含软删术式：孤儿术前嘱托仍按挂靠身份排除，禁止漏进医嘱 Tab
         surgeryPreds.add(cb.equal(
             surgeryRoot.get(FieldNameConstants.CATEGORY_ENUM),
             ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE));
@@ -1403,6 +1516,7 @@ public class ServiceRequestQueryService {
             surgeryPreds.add(surgeryRoot.get(FieldNameConstants.ENCOUNTER_ID).in(encounterIds));
         }
         surgerySrIds.where(cb.and(surgeryPreds.toArray(new Predicate[0])));
+        // 须同时具备 basedOn 表名与非空 id，才可能是挂靠术式的术前嘱托（空 basedOn 的普通嘱托放行）
         Predicate isSurgeryLinkedEntrust = cb.and(
             cb.equal(
                 root.get(FieldNameConstants.CATEGORY_ENUM),
@@ -1410,6 +1524,7 @@ public class ServiceRequestQueryService {
             cb.equal(
                 root.get(FieldNameConstants.BASED_ON_TABLE),
                 TableNameConstants.WKF_SERVICE_REQUEST),
+            cb.isNotNull(root.get(FieldNameConstants.BASED_ON_ID)),
             root.get(FieldNameConstants.BASED_ON_ID).in(surgerySrIds));
         return cb.not(isSurgeryLinkedEntrust);
     }
@@ -1662,12 +1777,14 @@ public class ServiceRequestQueryService {
         model.setContentJson(request.getContentJson());
         model.setRemark(request.getRemark());
         model.setEntrustContent(request.getEntrustContent());
+        model.setEntrustTypeEnum(request.getEntrustTypeEnum());
         model.setLocationId(request.getLocationId());
         model.setOrgId(request.getOrgId());
         model.setContractId(request.getContractId());
         model.setRateCode(request.getRateCode());
         model.setBasedOnTable(request.getBasedOnTable());
         model.setBasedOnId(request.getBasedOnId());
+        model.setCorrectionOfId(request.getCorrectionOfId());
         model.setParentId(request.getParentId());
         model.setOccurrenceEndTime(request.getOccurrenceEndTime());
         model.setStopTime(request.getStopTime());

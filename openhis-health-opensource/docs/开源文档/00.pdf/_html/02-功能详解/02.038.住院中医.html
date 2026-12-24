@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>02.038.住院中医</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="住院中医">02.038 住院中医</h1>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>编号</td>
+<td><code>02.038</code></td>
+</tr>
+<tr>
+<td>功能</td>
+<td>住院中医</td>
+</tr>
+<tr>
+<td>应用服务</td>
+<td><code>InpatientDoctorStationTcmAppService</code></td>
+</tr>
+<tr>
+<td>包</td>
+<td><code>com.zxplat.application.inpatient.doctorstation.chinesemedicine.service</code></td>
+</tr>
+<tr>
+<td>源码位置</td>
+<td><code>zxplat-application/src/main/java/com/zxplat/application/inpatient/doctorstation/chinesemedicine/service/InpatientDoctorStationTcmAppService.java</code></td>
+</tr>
+<tr>
+<td>交付形态</td>
+<td>核心（<code>zxplat-application</code>）</td>
+</tr>
+<tr>
+<td>状态</td>
+<td>已有代码</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>02-功能清单 · 功能详解目录</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="功能概述">1. 功能概述</h2>
+<p><strong>住院中医</strong> 由应用服务
+<code>InpatientDoctorStationTcmAppService</code> 编排。
+框架按应用服务的公开方法注册 HTTP
+接口；本页列出这些入口，不展开请求字段。</p>
+<h2 id="公开方法">2. 公开方法</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>方法</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>initInpatientDoctorStationTcm</code></td>
+<td>IF-IP-TCM-29：中医 Tab 页初始化</td>
+</tr>
+<tr>
+<td><code>listTcmDiagnosisGroups</code></td>
+<td>IF-IP-TCM-30：加载中医病证组列表</td>
+</tr>
+<tr>
+<td><code>pageTcmConditionDefinitionCatalog</code></td>
+<td>IF-IP-TCM-31：分页检索中医病名/证候目录</td>
+</tr>
+<tr>
+<td><code>saveTcmDiagnosisGroupsBatch</code></td>
+<td>IF-IP-TCM-32：全量保存中医病证组</td>
+</tr>
+<tr>
+<td><code>deleteTcmDiagnosisGroup</code></td>
+<td>IF-IP-TCM-33：删除中医病证组</td>
+</tr>
+<tr>
+<td><code>listTcmHerbalPrescriptions</code></td>
+<td>IF-IP-TCM-34：加载中药处方列表</td>
+</tr>
+<tr>
+<td><code>pageTcmHerbalMedicationCatalog</code></td>
+<td>IF-IP-TCM-35：分页检索中药饮片目录（强制中草药；库存预减与
+IF-IP-DOR-11 同构）</td>
+</tr>
+<tr>
+<td><code>saveTcmHerbalPrescriptionDraftBatch</code></td>
+<td>IF-IP-TCM-36：暂存中药处方</td>
+</tr>
+<tr>
+<td><code>signTcmHerbalPrescriptionBatch</code></td>
+<td>IF-IP-TCM-37：签发中药处方</td>
+</tr>
+<tr>
+<td><code>withdrawOrDeleteTcmHerbalPrescription</code></td>
+<td>IF-IP-TCM-38：签退/删除中药处方</td>
+</tr>
+<tr>
+<td><code>listPatientTcmHerbalPrescriptionHistory</code></td>
+<td>IF-IP-TCM-39：查询患者历史中药处方（含当前就诊已签方）</td>
+</tr>
+<tr>
+<td><code>stopLongTermTcmHerbalPrescription</code></td>
+<td>IF-IP-TCM-40：停嘱长期中药方</td>
+</tr>
+<tr>
+<td><code>cancelStopLongTermTcmHerbalPrescription</code></td>
+<td>IF-IP-TCM-41：取消停嘱长期中药方</td>
+</tr>
+<tr>
+<td><code>changeTcmHerbalPrescriptionOpenedTime</code></td>
+<td>IF-IP-TCM-42：按方改中药开立时间</td>
+</tr>
+</tbody>
+</table>
+<h2 id="说明">3. 说明</h2>
+<ul>
+<li>方法说明取自源码 JavaDoc 首句；没有 JavaDoc
+的方法只保留方法名。</li>
+<li>未启用对应插件时，插件页中的能力不会进入运行进程。</li>
+<li>本页不链到本目录以外的文档。</li>
+</ul>
+</body></html>

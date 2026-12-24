@@ -42,9 +42,21 @@ public class NursingRecordPaperHeaderDto {
     @Schema(description = "性别")
     private String gender;
 
-    /** 住院号。 */
+    /** 住院号（就诊 busNo）。 */
     @Schema(description = "住院号")
     private String inpatientNo;
+
+    /**
+     * 患者病历号（主档 {@code busNo}；身份证命中患者时带回；评估单「病历号」取此值）。
+     */
+    @Schema(description = "患者病历号")
+    private String patientBusNo;
+
+    /**
+     * 病案号（病案主档 {@code medcasno}，如 CR*；可空）。
+     */
+    @Schema(description = "病案号")
+    private String medcasno;
 
     /** 患者姓名。 */
     @Schema(description = "患者姓名")

@@ -239,9 +239,6 @@ function formatGender(row: PhysicalExamChargeQueueRowDto | null | undefined) {
 
 function mapToBillingPatientCard(row: PhysicalExamChargeQueueRowDto): BillingPatientCardPatient {
   const settled = row.queueLabelCode === QUEUE_TAB.COMPLETE;
-  const amountText = settled
-    ? `已收 ¥${formatMoney(row.settledAmount)}`
-    : `待收 ¥${formatMoney(row.plannedAmount)}`;
   return {
     id: String(row.encounterId),
     patientName: row.patientName || '—',
@@ -253,7 +250,13 @@ function mapToBillingPatientCard(row: PhysicalExamChargeQueueRowDto): BillingPat
     visitDepartment: row.packageName || '体检套餐',
     visitTime: formatStartTime(row.startTime),
     visitType: 'outpatient',
-    insuranceType: amountText,
+    feeLines: [
+      {
+        label: settled ? '已收' : '待收',
+        amountText: `¥${formatMoney(settled ? row.settledAmount : row.plannedAmount)}`,
+        tone: settled ? 'settled' : 'pending',
+      },
+    ],
   };
 }
 
@@ -606,39 +609,41 @@ onMounted(async () => {
       :show-right="false"
       :show-footer="false"
       class="charge-outpatient-workbench !h-full min-h-0 flex-1"
-      left-track="minmax(280px, 0.36fr)"
-      left-track-lg="minmax(300px, 0.34fr)"
+      left-track="minmax(300px, 320px)"
+      left-track-lg="minmax(312px, 328px)"
       center-track="minmax(0, 1fr)"
     >
       <template #left>
         <div
-          class="flex h-full min-h-0 flex-col gap-2 overflow-hidden p-2"
+          class="charge-queue-pane flex h-full min-h-0 flex-col overflow-hidden"
           v-loading="queueLoading"
         >
-          <div class="shrink-0 px-0.5 pt-0.5">
+          <div class="charge-queue-head shrink-0">
             <SectionTitle title="体检收费队列" />
-            <div class="charge-filter-toolbar mt-2">
-              <div class="charge-filter-toolbar__main-col flex flex-col gap-2">
-                <SelectFuzzyInput v-model="keyword" placeholder="流水号 / 姓名" full-width />
-                <ElRadioGroup v-model="queueTabCode" class="charge-filter-toolbar__status">
-                  <ElRadio :value="QUEUE_TAB.WAITING">待收费</ElRadio>
-                  <ElRadio :value="QUEUE_TAB.COMPLETE">已收费</ElRadio>
-                </ElRadioGroup>
-              </div>
-              <div class="charge-filter-toolbar__date-row flex min-w-0 items-center gap-1.5">
+            <div class="charge-queue-query">
+              <SelectFuzzyInput
+                v-model="keyword"
+                placeholder="流水号 / 姓名"
+                full-width
+              />
+              <ElRadioGroup v-model="queueTabCode" class="charge-queue-query__status">
+                <ElRadio :value="QUEUE_TAB.WAITING">待收费</ElRadio>
+                <ElRadio :value="QUEUE_TAB.COMPLETE">已收费</ElRadio>
+              </ElRadioGroup>
+              <div class="charge-queue-query__date-row">
                 <ElDatePicker
                   v-model="dateRange"
                   type="daterange"
                   value-format="YYYY-MM-DD"
-                  start-placeholder="开始日期"
-                  end-placeholder="结束日期"
+                  format="MM-DD"
+                  start-placeholder="开始"
+                  end-placeholder="结束"
                   unlink-panels
                   clearable
-                  class="charge-filter-toolbar__date min-w-0 flex-1"
+                  class="charge-queue-query__date"
                 />
                 <ElButton
                   type="default"
-                  class="!shrink-0 !px-2"
                   title="刷新队列"
                   :loading="queueLoading"
                   @click="loadQueue"
@@ -649,7 +654,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <div class="charge-patient-scroll min-h-0 flex-1 space-y-2 overflow-y-auto px-0.5 pb-1">
+          <div class="charge-patient-scroll min-h-0 flex-1 overflow-y-auto">
             <template v-if="(queueRecords ?? []).length === 0">
               <div class="py-8 text-center text-sm text-[var(--el-text-color-placeholder)]">
                 暂无收费记录
@@ -664,7 +669,7 @@ onMounted(async () => {
             />
           </div>
 
-          <div class="shrink-0 pt-1">
+          <div class="charge-queue-pager shrink-0">
             <ElPagination
               v-model:current-page="queuePager.pageNo"
               v-model:page-size="queuePager.pageSize"
@@ -673,7 +678,6 @@ onMounted(async () => {
               :total="queueTotal"
               background
               layout="total, sizes, prev, pager, next"
-              small
               @current-change="loadQueue"
               @size-change="loadQueue"
             />

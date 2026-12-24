@@ -13,7 +13,8 @@ import java.math.BigDecimal;
  * 医嘱开立目录用：耗材发放预占行（候选库位 ∩ 目录耗材定义）。
  *
  * <p>供 {@code DeviceDispenseQueryService#listDeviceDispensesForOrderCatalogOccupancy} 返回；
- * 候选库房全局、不限就诊；耗材预占不过期（与药品 {@code limitTime} 窗不同），直至执行或取消释放。</p>
+ * 候选库房全局、不限就诊。草稿须未过 {@code limitTime}（约 2h）；待发一直占至执行或取消释放
+ * （与药品「待发约 24h」不同，见 BR-DD-QRY-003）。</p>
  */
 @Getter
 @Setter

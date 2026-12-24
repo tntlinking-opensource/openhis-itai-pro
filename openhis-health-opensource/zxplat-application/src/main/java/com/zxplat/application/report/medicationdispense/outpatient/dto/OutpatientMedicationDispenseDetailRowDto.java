@@ -63,6 +63,15 @@ public class OutpatientMedicationDispenseDetailRowDto
     @Schema(description = "药房名称")
     private String pharmacyLocationName;
 
+    /** 发放事实货位主键。 */
+    @Schema(description = "发放货位主键")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long locationStoreId;
+
+    /** 发放事实货位名称。 */
+    @Schema(description = "发放货位名称")
+    private String locationStoreName;
+
     /** 发药人主键。 */
     @Schema(description = "发药人主键")
     @JsonSerialize(using = ToStringSerializer.class)

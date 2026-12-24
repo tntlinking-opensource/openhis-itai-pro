@@ -363,6 +363,7 @@ public class InventoryDepartmentPurchaseRequestMapperImpl implements InventoryDe
         res.setTypeEnum(head.getTypeEnum());
         res.setStatusEnum(head.getStatusEnum());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setPurposeTypeEnum(head.getPurposeTypeEnum());
         res.setCategoryEnum(head.getCategoryEnum());
         res.setPractitionerId(head.getPractitionerId());
@@ -396,6 +397,7 @@ public class InventoryDepartmentPurchaseRequestMapperImpl implements InventoryDe
         dto.setPrice(line.getPrice());
         dto.setTotalPrice(line.getTotalPrice());
         dto.setRemake(line.getRemake());
+        dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
         // —— 有读模型命中时补齐产品名称/规格/厂家；无映射则保持 null，由 AppService 二次 enrich
         if (productByKey != null && line.getItemTable() != null && line.getItemId() != null) {
             String key = ProductDefinitionKeyUtil.buildCompositeKey(line.getItemTable(), line.getItemId());
@@ -450,6 +452,7 @@ public class InventoryDepartmentPurchaseRequestMapperImpl implements InventoryDe
             item.setCategoryEnum(categoryCode);
             item.setPurposeTypeEnum(purposeTypeCode);
             item.setPurposeLocationId(request.getPurposeLocationId());
+            item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
             item.setOccurrenceTime(occurrenceTime);
             item.setPractitionerId(request.getPractitionerId());
             item.setReason(null);
@@ -514,6 +517,7 @@ public class InventoryDepartmentPurchaseRequestMapperImpl implements InventoryDe
             item.setCategoryEnum(categoryCode);
             item.setPurposeTypeEnum(purposeTypeCode);
             item.setPurposeLocationId(request.getPurposeLocationId());
+            item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
             item.setOccurrenceTime(occurrenceTime);
             item.setPractitionerId(request.getPractitionerId());
             item.setReason(null);

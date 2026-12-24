@@ -27,10 +27,12 @@ import {
   ORAL_METHOD_CODES,
   normalizeMedicationMethodCode,
 } from '#/utils/print/constants/medication-method-codes';
+import { resolveSpecimenBarcodeUrgencyText } from '#/utils/print/constants/service-request-priority';
 import {
   SERVICE_CATEGORY_NURSING,
   SERVICE_CATEGORY_PROOF,
   SERVICE_CATEGORY_TEST,
+  SERVICE_CATEGORY_TREATMENT,
 } from '#/utils/print/constants/service-request-category-codes';
 import {
   formatOrderDispenseTotalQuantityText,
@@ -58,10 +60,9 @@ export interface LoadPrintPendingQuery {
   costStatusEnum?: NurseStationCostDetailStatusFilter;
   /** 费用清单/明细：与费用明细页「麻醉统计」一致；未传则不过滤 */
   anesthesiaStatisticsOnly?: boolean;
-  /**
-   * 临时医嘱手麻筛选：anesthesia 时按 anesthesiaApplyOnly 拉麻醉申请；
-   * 其余口径排除麻醉（与后端默认一致）。
-   */
+  /** 费用清单/明细：与费用明细页「手术统计」一致；未传则不过滤 */
+  surgeryStatisticsOnly?: boolean;
+  /** 临时医嘱筛选：surgery → surgeryApplyOnly；其余排除手术（后端默认），麻醉永不拉取 */
   tempOrderSurgeryAnesthFilter?: TempOrderSurgeryAnesthFilter;
 }
 
@@ -445,6 +446,7 @@ async function loadFeeListPending(
   dateTo: string,
   statusEnum: NurseStationCostDetailStatusFilter = 'PENDING_SETTLEMENT',
   anesthesiaStatisticsOnly?: boolean,
+  surgeryStatisticsOnly?: boolean,
 ): Promise<PrintPendingRow[]> {
   const patient = patients[0];
   if (!patient) {
@@ -464,6 +466,7 @@ async function loadFeeListPending(
     presentationMode: 'SUMMARY',
     statusEnum,
     anesthesiaStatisticsOnly: anesthesiaStatisticsOnly === true ? true : undefined,
+    surgeryStatisticsOnly: surgeryStatisticsOnly === true ? true : undefined,
   });
   const meta = bedNameOf(patient);
   const rows: PrintPendingRow[] = [];
@@ -507,6 +510,7 @@ async function loadFeeDetailPending(
   dateTo: string,
   statusEnum: NurseStationCostDetailStatusFilter = 'PENDING_SETTLEMENT',
   anesthesiaStatisticsOnly?: boolean,
+  surgeryStatisticsOnly?: boolean,
 ): Promise<PrintPendingRow[]> {
   const patient = patients[0];
   if (!patient) {
@@ -525,6 +529,7 @@ async function loadFeeDetailPending(
     presentationMode: 'DETAIL',
     statusEnum,
     anesthesiaStatisticsOnly: anesthesiaStatisticsOnly === true ? true : undefined,
+    surgeryStatisticsOnly: surgeryStatisticsOnly === true ? true : undefined,
   });
   const meta = bedNameOf(patient);
   const rows: PrintPendingRow[] = [];
@@ -756,7 +761,8 @@ async function loadExecutedMedSheetPending(
  * 加载临嘱/长嘱待打：已校对 + 已停止（可按开嘱日区间收窄）。
  *
  * @param therapyType 长/临
- * @param anesthesiaApplyOnly true=仅麻醉申请（AA）；不传/false=排除麻醉（与校对列表默认口径一致）
+ * @param surgeryApplyOnly true=仅手术本体（类目 24 / PD / 手术嘱托）；不传/false=排除手术
+ * @param anesthesiaApplyOnly true=仅麻醉 AA；与 surgery 互斥；护士站打印中心默认不传
  */
 async function loadOrderPending(
   patients: NurseStationModulePatient[],
@@ -764,6 +770,7 @@ async function loadOrderPending(
   executionDeadline: string,
   dateFrom?: string,
   dateTo?: string,
+  surgeryApplyOnly?: boolean,
   anesthesiaApplyOnly?: boolean,
 ): Promise<PrintPendingRow[]> {
   const encounterIds = patients
@@ -772,16 +779,19 @@ async function loadOrderPending(
   if (encounterIds.length === 0) {
     return [];
   }
-  // 仅勾选麻醉时显式传 true；否则不传，后端默认排除 AA
+  let surgeryApplyOnlyParam: boolean | undefined;
   let anesthesiaApplyOnlyParam: boolean | undefined;
   if (anesthesiaApplyOnly === true) {
     anesthesiaApplyOnlyParam = true;
+  } else if (surgeryApplyOnly === true) {
+    surgeryApplyOnlyParam = true;
   }
   // 已校对 Tab 已含已停嘱校对行（同一条只一行）
   const passedRes = await httpListNurseStationOrderAudit({
     encounterIds,
     auditTab: 'passed',
     therapyType,
+    surgeryApplyOnly: surgeryApplyOnlyParam,
     anesthesiaApplyOnly: anesthesiaApplyOnlyParam,
   });
   const seen = new Set<string>();
@@ -1230,8 +1240,8 @@ function isServiceApplyOrder(order: NurseStationOrderExecuteRowDto, categoryCode
 }
 
 /**
- * 检查/检验申请单待打：已校对诊疗医嘱（待执行+已执行）中匹配类目的申请行。
- * categoryEnum：检查=23，检验=22；开嘱日区间交后端 reqOpenedTimeFrom/To 过滤。
+ * 检查/检验/治疗申请单待打：已校对诊疗医嘱（待执行+已执行）中匹配类目的申请行。
+ * categoryEnum：检查=23，检验=22，治疗=21；开嘱日区间交后端 reqOpenedTimeFrom/To 过滤。
  */
 async function loadServiceApplyPending(
   patients: NurseStationModulePatient[],
@@ -1315,7 +1325,12 @@ async function loadServiceApplyPending(
       bedNo: meta.bedNo,
       patientName: meta.patientName,
       title: str(order.adviceDisplayName) || '—',
-      subtitle: str(order.performerCheckOrgDisplay) || str(order.requesterName),
+      subtitle:
+        str(order.executionOrgName) ||
+        str(order.performerCheckOrgDisplay) ||
+        str(order.requesterName),
+      executeDeptId: preserveApiIdForRequest(order.executionOrgId) ?? undefined,
+      executeDeptDisplay: str(order.executionOrgName) || undefined,
       timeText: openedAt ? dayjs(openedAt).format('MM-DD HH:mm') : '',
       statusCode: hasPending ? 'pending' : 'executable',
       statusText: hasPending ? '待执行' : '已执行',
@@ -1326,6 +1341,8 @@ async function loadServiceApplyPending(
       orderId: str(order.orderId),
       // 采血贴/LIS applyNo 同源
       busNo: str(order.busNo) || undefined,
+      // 目录 bus_no：采血费等内置项识别（勿与申请 busNo 混淆）
+      catalogBusNo: str(order.catalogBusNo) || undefined,
       // 检验开立数量展示（如「2次」）；采血贴按数量打对应张数
       dosageDisplay: str(order.dosageDisplay) || undefined,
       specimenTubeMergeDeviceId:
@@ -1335,6 +1352,8 @@ async function loadServiceApplyPending(
           ? undefined
           : order.specimenTubeMergeGroupNo,
       priorityEnum: str(order.priorityEnum) || undefined,
+      urgencyText: resolveSpecimenBarcodeUrgencyText(order.priorityEnum) || undefined,
+      tubeColorText: str(order.tubeColorText) || undefined,
     });
   }
   return rows;
@@ -1465,10 +1484,12 @@ export async function loadPrintPendingRows(
     executionDeadline,
     costStatusEnum,
     anesthesiaStatisticsOnly,
+    surgeryStatisticsOnly,
     tempOrderSurgeryAnesthFilter,
   } = query;
   const feeStatusEnum = costStatusEnum ?? 'PENDING_SETTLEMENT';
   const feeAnesthStatsOnly = anesthesiaStatisticsOnly === true;
+  const feeSurgeryStatsOnly = surgeryStatisticsOnly === true;
 
   try {
     let rows: PrintPendingRow[] = [];
@@ -1485,6 +1506,7 @@ export async function loadPrintPendingRows(
         dateTo,
         feeStatusEnum,
         feeAnesthStatsOnly,
+        feeSurgeryStatsOnly,
       );
     } else if (docType === 'fee_detail') {
       rows = await loadFeeDetailPending(
@@ -1493,20 +1515,33 @@ export async function loadPrintPendingRows(
         dateTo,
         feeStatusEnum,
         feeAnesthStatsOnly,
+        feeSurgeryStatsOnly,
       );
     } else if (docType === 'temp_order') {
-      // 选「麻醉」拉麻醉申请；全部/手术排除麻醉（正常临嘱）
-      const anesthOnly = tempOrderSurgeryAnesthFilter === 'anesthesia';
-      rows = await loadOrderPending(
-        patients,
-        'temp',
-        executionDeadline,
-        dateFrom,
-        dateTo,
-        anesthOnly,
-      );
-      if (!anesthOnly) {
-        rows = excludeAnesthesiaApplyPendingRows(rows);
+      const surgeryOnly = tempOrderSurgeryAnesthFilter === 'surgery';
+      const anesthesiaOnly = tempOrderSurgeryAnesthFilter === 'anesthesia';
+      // 麻醉轨：仅 AA，禁止再走 excludeAnesthesia（否则待打恒空）
+      if (anesthesiaOnly) {
+        rows = await loadOrderPending(
+          patients,
+          'temp',
+          executionDeadline,
+          dateFrom,
+          dateTo,
+          false,
+          true,
+        );
+      } else {
+        rows = excludeAnesthesiaApplyPendingRows(
+          await loadOrderPending(
+            patients,
+            'temp',
+            executionDeadline,
+            dateFrom,
+            dateTo,
+            surgeryOnly,
+          ),
+        );
       }
     } else if (docType === 'long_order') {
       rows = excludeAnesthesiaApplyPendingRows(
@@ -1535,6 +1570,15 @@ export async function loadPrintPendingRows(
         dateFrom,
         dateTo,
       );
+    } else if (docType === 'treatment_apply') {
+      rows = await loadServiceApplyPending(
+        patients,
+        SERVICE_CATEGORY_TREATMENT,
+        executionDeadline,
+        '治疗',
+        dateFrom,
+        dateTo,
+      );
     } else if (docType === 'specimen_barcode') {
       // 采血贴与检验单同源（categoryEnum=22），每张贴对应一条检验申请；排除合管派生采血费
       rows = await loadServiceApplyPending(
@@ -1545,7 +1589,7 @@ export async function loadPrintPendingRows(
         dateFrom,
         dateTo,
       );
-      rows = rows.filter((row) => !isBloodCollectionFeePrintItem(row.title));
+      rows = rows.filter((row) => !isBloodCollectionFeePrintItem(row.catalogBusNo));
     } else if (docType === 'dispense_summary') {
       rows = await loadSummarySlipPending('dispense_summary', dateFrom, dateTo);
     } else if (docType === 'dispense_sheet') {

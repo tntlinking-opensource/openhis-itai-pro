@@ -200,7 +200,7 @@ export function resolveMedicationDraftDosePayload(item: {
   };
 }
 
-/** 后端 dose（DOSE 带）→ 编辑行单次剂量双字段（剂量存 6 位，最小单位 2 位）。 */
+/** 后端 dose（DOSE 带）→ 编辑行单次剂量双字段（计量 6 位；拆零换算最高 6 位）。 */
 export function hydrateAdviceRowDoseFromBackend(params: {
   dose?: null | number | string;
   doseUnitCode?: null | string;

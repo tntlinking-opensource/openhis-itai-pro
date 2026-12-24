@@ -6,7 +6,8 @@ import { computed, reactive, ref } from 'vue';
 
 import { Plus, Refresh } from '@element-plus/icons-vue';
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import L2SchemaElTable from '#/components/l2/l2-schema-el-table.vue';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
 import {
   ElButton,
   ElForm,
@@ -649,42 +650,36 @@ refreshTableData();
 
     <section class="section-card mt-3">
       <SectionTitle title="结果列表" />
-      <TableLayout
-        :table-data="tableData"
-        :loading="loading"
+      <L2ListShell
         :total="total"
-        :query-params="pageQueryParams"
-        :table-columns="tableColumns"
-        :show-top-query="false"
-        :show-pagination="true"
-        border
-        stripe
+        :page-no="pageQueryParams.pageNo"
+        :page-size="pageQueryParams.pageSize"
         @pagination="handlePagination"
       >
-        <template #toolbar-actions>
-          <div class="mb-2 flex w-full items-center gap-1">
-            <ElButton type="primary" :icon="Plus" @click="handleAdd">新增</ElButton>
-            <ElButton plain :icon="Refresh" @click="handleRefresh">刷新</ElButton>
-            <ElButton type="warning" plain @click="handleWithdrawTop">撤回</ElButton>
-            <ElButton type="danger" plain @click="handleDeleteTop">删除</ElButton>
-          </div>
+        <template #toolbar>
+          <ElButton type="primary" :icon="Plus" @click="handleAdd">新增</ElButton>
+          <ElButton plain :icon="Refresh" @click="handleRefresh">刷新</ElButton>
+          <ElButton type="warning" plain @click="handleWithdrawTop">撤回</ElButton>
+          <ElButton type="danger" plain @click="handleDeleteTop">删除</ElButton>
         </template>
-        <template #status="{ row }">
-          <ElTag :type="getStatusTagType(row.status)" effect="light">{{ row.status }}</ElTag>
-        </template>
-        <template #action="{ row }">
-          <div
-            class="flex items-center justify-center gap-2"
-            @mouseenter="hoveredTaskId = row.id"
-            @mouseleave="hoveredTaskId = ''"
-          >
-            <ElButton link type="primary" @click="handleView(row)">查看</ElButton>
-            <ElButton link type="primary" @click="handleEdit(row)">编辑</ElButton>
-            <ElButton link type="warning" @click="handleWithdrawRow(row)">撤回</ElButton>
-            <ElButton link type="danger" @click="handleDeleteRow(row)">删除</ElButton>
-          </div>
-        </template>
-      </TableLayout>
+        <L2SchemaElTable :data="tableData" :loading="loading" :columns="tableColumns">
+          <template #status="{ row }">
+            <ElTag :type="getStatusTagType(row.status)" effect="light">{{ row.status }}</ElTag>
+          </template>
+          <template #action="{ row }">
+            <div
+              class="flex items-center justify-center gap-2"
+              @mouseenter="hoveredTaskId = row.id"
+              @mouseleave="hoveredTaskId = ''"
+            >
+              <ElButton link type="primary" @click="handleView(row)">查看</ElButton>
+              <ElButton link type="primary" @click="handleEdit(row)">编辑</ElButton>
+              <ElButton link type="warning" @click="handleWithdrawRow(row)">撤回</ElButton>
+              <ElButton link type="danger" @click="handleDeleteRow(row)">删除</ElButton>
+            </div>
+          </template>
+        </L2SchemaElTable>
+      </L2ListShell>
     </section>
   </Page>
 </template>

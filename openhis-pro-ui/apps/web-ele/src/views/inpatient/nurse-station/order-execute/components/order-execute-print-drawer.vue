@@ -36,7 +36,8 @@ export type OrderExecutePrintDocType =
   | 'order_dispense_sheet'
   | 'patrol_card'
   | 'specimen_barcode'
-  | 'temp_order';
+  | 'temp_order'
+  | 'treatment_apply';
 
 defineOptions({
   name: 'OrderExecutePrintDrawer',
@@ -108,6 +109,12 @@ const DOC_TYPE_OPTIONS: Array<{
     description: '按患者合并打印检验申请单',
   },
   {
+    value: 'treatment_apply',
+    label: '治疗申请单',
+    singlePatient: false,
+    description: '按患者合并打印治疗申请单',
+  },
+  {
     value: 'specimen_barcode',
     label: '采血贴',
     singlePatient: false,
@@ -143,7 +150,7 @@ const orderExecDateRange = ref<[string, string]>([
 const dayQueryDate = ref(dayjs().format('YYYY-MM-DD'));
 /** 患者用药单筛选：all 全部 / infusion 输液药 / non_infusion 非输液药 */
 const oralMedInfusionFilter = ref<'all' | 'infusion' | 'non_infusion'>('all');
-/** 临时医嘱筛选：all 全部 / surgery 手术 / anesthesia 麻醉 / entrust 嘱托（互斥） */
+/** 临时医嘱筛选：all 全部 / surgery 手术 / entrust 嘱托（互斥） */
 const tempOrderSurgeryAnesthFilter = ref<TempOrderSurgeryAnesthFilter>('all');
 /** 长期/临时医嘱筛选：all 全部 / entrust 嘱托 */
 const orderEntrustFilter = ref<OrderEntrustFilter>('all');
@@ -387,12 +394,6 @@ const emptyPendingDescription = computed(() => {
   if (showTempOrderSurgeryAnesthFilter.value && tempOrderSurgeryAnesthFilter.value === 'surgery') {
     return '暂无「临时医嘱」可打印的手术';
   }
-  if (
-    showTempOrderSurgeryAnesthFilter.value &&
-    tempOrderSurgeryAnesthFilter.value === 'anesthesia'
-  ) {
-    return '暂无「临时医嘱」可打印的麻醉';
-  }
   if (showTempOrderSurgeryAnesthFilter.value && tempOrderSurgeryAnesthFilter.value === 'entrust') {
     return '暂无「临时医嘱」可打印的嘱托医嘱';
   }
@@ -627,7 +628,7 @@ watch(tempOrderSurgeryAnesthFilter, () => {
       <div class="print-drawer__head">
         <div class="print-drawer__head-main">
           <span class="print-drawer__title">打印</span>
-          <ElTag size="small" effect="plain" type="primary" round>
+          <ElTag effect="plain" type="primary" round>
             {{ activeDocOption?.label ?? '单据' }}
           </ElTag>
           <span class="print-drawer__meta-chip">{{ dateMetaText }}</span>
@@ -675,7 +676,6 @@ watch(tempOrderSurgeryAnesthFilter, () => {
         <ElRadioGroup
           v-model="activeDocType"
           class="print-drawer__doc-segment"
-          size="small"
           @change="handleDocTypeChange"
         >
           <ElRadioButton v-for="opt in visibleDocTypeOptions" :key="opt.value" :label="opt.value">
@@ -689,6 +689,7 @@ watch(tempOrderSurgeryAnesthFilter, () => {
           <ElDatePicker
             v-model="orderExecDateRange"
             type="daterange"
+            unlink-panels
             size="default"
             value-format="YYYY-MM-DD"
             start-placeholder="开始日期"
@@ -714,7 +715,7 @@ watch(tempOrderSurgeryAnesthFilter, () => {
         </div>
 
         <div v-if="isOralMedSheetDoc" class="print-drawer__range">
-          <ElRadioGroup v-model="oralMedInfusionFilter" size="small">
+          <ElRadioGroup v-model="oralMedInfusionFilter">
             <ElRadio value="all">全部</ElRadio>
             <ElRadio value="infusion">输液药</ElRadio>
             <ElRadio value="non_infusion">非输液药</ElRadio>
@@ -722,23 +723,22 @@ watch(tempOrderSurgeryAnesthFilter, () => {
         </div>
 
         <div v-if="showTempOrderSurgeryAnesthFilter" class="print-drawer__range">
-          <ElRadioGroup v-model="tempOrderSurgeryAnesthFilter" size="small">
+          <ElRadioGroup v-model="tempOrderSurgeryAnesthFilter">
             <ElRadio value="all">全部</ElRadio>
             <ElRadio value="surgery">手术</ElRadio>
-            <ElRadio value="anesthesia">麻醉</ElRadio>
             <ElRadio value="entrust">嘱托</ElRadio>
           </ElRadioGroup>
         </div>
 
         <div v-if="showOrderEntrustFilter" class="print-drawer__range">
-          <ElRadioGroup v-model="orderEntrustFilter" size="small">
+          <ElRadioGroup v-model="orderEntrustFilter">
             <ElRadio value="all">全部</ElRadio>
             <ElRadio value="entrust">嘱托</ElRadio>
           </ElRadioGroup>
         </div>
 
         <div v-if="showPatrolTherapyFilter" class="print-drawer__range">
-          <ElRadioGroup v-model="infusionTherapyFilter" size="small">
+          <ElRadioGroup v-model="infusionTherapyFilter">
             <ElRadio value="all">全部</ElRadio>
             <ElRadio value="long">长期</ElRadio>
             <ElRadio value="temp">临时</ElRadio>

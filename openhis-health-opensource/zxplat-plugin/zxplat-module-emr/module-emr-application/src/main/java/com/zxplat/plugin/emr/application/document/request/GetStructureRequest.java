@@ -15,7 +15,7 @@ public class GetStructureRequest {
 
     /** 文书主键 id */
     private Long documentId;
-    /** Tiptap/ProseMirror 正文 JSON */
+    /** 正文 JSON（Canvas 信封） */
     private String content;
     private List<String> nodeTypes;     // region / section / dataElement
     /** 是否只解析第一层结构节点 */

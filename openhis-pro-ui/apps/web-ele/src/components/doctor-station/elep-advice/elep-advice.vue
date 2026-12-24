@@ -49,7 +49,8 @@ import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
 import './elep-advice-layout.css';
 
-import ElepCatalogSelect from './components/elep-catalog-select.vue';
+import ElepDiagnosisPickerDialog from './components/elep-diagnosis-picker-dialog.vue';
+import ElepDrugPickerDialog from './components/elep-drug-picker-dialog.vue';
 import {
   appendDrugLine,
   applyDiagnosis,
@@ -94,7 +95,7 @@ const props = withDefaults(defineProps<Props>(), {
   patientId: '',
 });
 
-const { ensureReceptionBeforeClinicalWork } = useEnsureClinicalReception();
+const { ensureBeforeChargeProducingWrite } = useEnsureClinicalReception();
 
 const contractBusNo = ref<string>();
 const contractId = ref<string>();
@@ -105,6 +106,11 @@ const activePrescriptionId = ref<string>('');
 const detail = ref<ElepHistoryDetailDto | null>(null);
 const form = ref<ElepOpenForm>(createEmptyElepOpenForm());
 const editorAreaRef = ref<HTMLElement | null>(null);
+const diagnosisPickerVisible = ref(false);
+const diseasePickerVisible = ref(false);
+const drugPickerVisible = ref(false);
+const drugPickerKeyword = ref('');
+const drugQuickKeyword = ref('');
 
 const { handleFormKeydown } = useFormKeyboardNavigation(editorAreaRef, {
   selectPolicy: true,
@@ -380,7 +386,7 @@ async function withClinicalGuard(action: () => Promise<void>) {
     ElMessage.warning('请先选择就诊患者');
     return;
   }
-  const ok = await ensureReceptionBeforeClinicalWork();
+  const ok = await ensureBeforeChargeProducingWrite();
   if (!ok) return;
   await action();
 }
@@ -659,7 +665,7 @@ async function handleGeneratePdf() {
 }
 
 /**
- * 方头点选医保诊断。
+ * 方头点选医保诊断（本诊带入或国家目录弹窗）。
  *
  * @param item 1307 目录行
  */
@@ -676,13 +682,40 @@ function handleDiseaseSelect(item: ElepCatalogItemDto) {
   form.value = applyDisease(form.value, item);
 }
 
+function openDiagnosisPicker() {
+  diagnosisPickerVisible.value = true;
+}
+
+function openDiseasePicker() {
+  diseasePickerVisible.value = true;
+}
+
+function clearDiagnosis() {
+  form.value = { ...form.value, diagnosis: {} };
+}
+
+function clearDisease() {
+  form.value = applyDisease(form.value, null);
+}
+
 /**
  * 检索点选药品：立即加入明细并清空检索，方便连续加药。
  *
- * @param item 1301 目录行
+ * @param item 1301/1312 目录行
  */
 function handleDrugSelect(item: ElepCatalogItemDto) {
   form.value = appendDrugLine(form.value, item);
+  drugQuickKeyword.value = '';
+  drugPickerKeyword.value = '';
+}
+
+function openDrugPicker(presetKeyword?: string) {
+  drugPickerKeyword.value = String(presetKeyword ?? drugQuickKeyword.value ?? '').trim();
+  drugPickerVisible.value = true;
+}
+
+function handleDrugQuickEnter() {
+  openDrugPicker(drugQuickKeyword.value);
 }
 
 /**
@@ -858,15 +891,28 @@ onActivated(() => {
                     class="elep-rx-header__item elep-rx-header__item--diagnosis min-w-0"
                   >
                     <div class="elep-rx-header__diagnosis">
-                      <ElepCatalogSelect
-                        v-if="isDraftEditing"
-                        v-model="diagnosisCode"
-                        kind="diagnosis"
-                        class="elep-rx-header__diag-select"
-                        :selected-label="diagnosisName"
-                        placeholder="诊断名称 / 拼音"
-                        @select="handleDiagnosisSelect"
-                      />
+                      <template v-if="isDraftEditing">
+                        <button
+                          type="button"
+                          class="elep-rx-header__diag-trigger"
+                          @click="openDiagnosisPicker"
+                        >
+                          <span
+                            class="elep-rx-header__diag-name"
+                            :class="{ 'is-empty': !diagnosisName }"
+                          >
+                            {{ diagnosisName || '点选：本诊诊断 / 国家目录' }}
+                          </span>
+                        </button>
+                        <ElButton
+                          v-if="diagnosisCode"
+                          link
+                          type="info"
+                          @click="clearDiagnosis"
+                        >
+                          清除
+                        </ElButton>
+                      </template>
                       <span
                         v-else
                         class="elep-rx-header__diag-name"
@@ -881,15 +927,23 @@ onActivated(() => {
                     label="病种"
                     class="elep-rx-header__item elep-rx-header__item--disease min-w-0"
                   >
-                    <ElepCatalogSelect
-                      v-if="isDraftEditing"
-                      v-model="diseaseCode"
-                      kind="diagnosis"
-                      class="elep-rx-header__disease-select"
-                      :selected-label="diseaseName"
-                      placeholder="慢病时选，可不填"
-                      @select="handleDiseaseSelect"
-                    />
+                    <div v-if="isDraftEditing" class="elep-rx-header__diagnosis">
+                      <button
+                        type="button"
+                        class="elep-rx-header__diag-trigger elep-rx-header__disease-select"
+                        @click="openDiseasePicker"
+                      >
+                        <span
+                          class="elep-rx-header__diag-name"
+                          :class="{ 'is-empty': !diseaseName }"
+                        >
+                          {{ diseaseName || '慢病时选，可不填' }}
+                        </span>
+                      </button>
+                      <ElButton v-if="diseaseCode" link type="info" @click="clearDisease">
+                        清除
+                      </ElButton>
+                    </div>
                     <span
                       v-else
                       class="elep-rx-header__diag-name"
@@ -911,12 +965,14 @@ onActivated(() => {
             </div>
 
             <div v-if="isDraftEditing" class="elep-rx-panel__search">
-              <div class="elep-rx-panel__search-input">
-                <ElepCatalogSelect
-                  kind="drug"
-                  placeholder="输入药名 / 厂家 / 首字母后搜索"
-                  @select="handleDrugSelect"
+              <div class="elep-rx-panel__search-input elep-rx-panel__drug-search">
+                <ElInput
+                  v-model="drugQuickKeyword"
+                  clearable
+                  placeholder="输入药名回车，或点选药打开多条件检索"
+                  @keyup.enter="handleDrugQuickEnter"
                 />
+                <ElButton type="primary" @click="openDrugPicker()">选药</ElButton>
               </div>
             </div>
 
@@ -1069,5 +1125,25 @@ onActivated(() => {
         </div>
       </template>
     </div>
+
+    <ElepDiagnosisPickerDialog
+      v-model="diagnosisPickerVisible"
+      purpose="diagnosis"
+      :encounter-id="encounterId"
+      :patient-id="patientId"
+      @select="handleDiagnosisSelect"
+    />
+    <ElepDiagnosisPickerDialog
+      v-model="diseasePickerVisible"
+      purpose="disease"
+      :encounter-id="encounterId"
+      :patient-id="patientId"
+      @select="handleDiseaseSelect"
+    />
+    <ElepDrugPickerDialog
+      v-model="drugPickerVisible"
+      :initial-keyword="drugPickerKeyword"
+      @select="handleDrugSelect"
+    />
   </div>
 </template>

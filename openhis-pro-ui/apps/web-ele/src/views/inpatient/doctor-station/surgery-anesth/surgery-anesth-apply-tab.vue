@@ -14,6 +14,7 @@ import type {
   AdviceProductOption,
   ProductQueryParams,
 } from '#/views/inpatient/doctor-station/advice/services/advice.types';
+import type { NurseStationModulePatient } from '#/views/inpatient/nurse-station/components/nurse-station-module-patient.types';
 
 import { computed, nextTick, ref, watch } from 'vue';
 
@@ -24,6 +25,7 @@ import {
   httpDeleteAnesthesiaApplyForm,
   httpDeleteSurgeryApplyForm,
   httpGetAnesthesiaApplyFormDetail,
+  httpGetPlannedSurgeryFields,
   httpGetSurgeryApplyFormDetail,
   httpInitSurgeryAnesth,
   httpListAnesthesiaApplyForms,
@@ -42,6 +44,7 @@ import SectionTitle from '#/components/layouts/section-title.vue';
 import StationTriPaneLayout from '#/components/layouts/station-tri-pane-layout.vue';
 import SelectTable from '#/components/select-table.vue';
 import { useAuthStore } from '#/store';
+import { useSelectOptionKeywordFilter } from '#/composables/use-select-option-keyword-filter';
 import { excludePlatformAdminOptions } from '#/utils/auth/platform-admin';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { preferredTotalUnitBandKindFromOrderCalcRule } from '#/utils/doctor-station/medication-order-total-calc';
@@ -62,6 +65,7 @@ import {
   unitCodeByBandKind,
   unitNameByBandKind,
 } from '#/views/inpatient/doctor-station/advice/services/medication-unit-bands';
+import { printAnesthesiaTempOrder } from '#/views/inpatient/surgery-anesth-workstation/print-surgery-anesth-temp-order';
 
 defineOptions({ name: 'InpatientSurgeryAnesthApplyTab' });
 
@@ -75,6 +79,11 @@ interface Props {
   admissionTime?: string;
   /** 出院时间（拟手术时间上界；未出院可空） */
   dischargeTime?: string;
+  /**
+   * 打印用患者上下文（麻醉工作站 / 医生站传入）。
+   * 麻醉右下角打印临时医嘱单依赖床号姓名等头信息。
+   */
+  modulePatient?: NurseStationModulePatient | null;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -84,10 +93,13 @@ const props = withDefaults(defineProps<Props>(), {
   writeDisabled: false,
   admissionTime: '',
   dischargeTime: '',
+  modulePatient: null,
 });
 
 const STATUS_DRAFT = 'DRAFT';
 const STATUS_ACTIVE = 'ACTIVE';
+const STATUS_VERIFIED = 'VERIFIED';
+const STATUS_MIXED = 'MIXED';
 const ROLE_SURGEON = 'SURGEON';
 const ROLE_FIRST = 'FIRST_ASSISTANT';
 const ROLE_SECOND = 'SECOND_ASSISTANT';
@@ -113,6 +125,10 @@ const STATUS_LABEL: Record<string, string> = {
 const authStore = useAuthStore();
 const loading = ref(false);
 const saving = ref(false);
+/** 麻醉明细表勾选行 */
+const selectedAnesthLines = ref<AnesthesiaApplyFormLineRequest[]>([]);
+/** 麻醉明细表实例（清空勾选） */
+const anesthTableRef = ref<{ clearSelection?: () => void } | null>(null);
 const levelOptions = ref<ApiOptionItem[]>([]);
 const incisionOptions = ref<ApiOptionItem[]>([]);
 /** 麻醉方法（安排区） */
@@ -134,23 +150,24 @@ const surgeryHeaders = ref<SurgeryApplyFormHeaderDto[]>([]);
 const anesthesiaHeaders = ref<AnesthesiaApplyFormHeaderDto[]>([]);
 const activePrescriptionNo = ref('');
 const headerStatus = ref('');
-/** 麻醉页可选关联的手术申请号 */
+/** 麻醉页可选关联的手术申请号（仅麻醉→手术；手术不反向关联） */
 const linkedSurgeryNo = ref('');
-/** 手术页：勾选需要麻醉后展开完整麻醉申请并一并生成 */
-const nestChecked = ref(false);
-/** 已生成的嵌套麻醉申请号（回显） */
+/**
+ * 手术行上由麻醉侧回写的 AA 号（只读回显，删手术提醒用）。
+ * 手术页不再勾选/嵌套生成麻醉。
+ */
 const nestedAnesthesiaNo = ref('');
 const procedureTime = ref('');
 const procedureLevelCode = ref('');
 const incisionTypeCode = ref('');
-/** 麻醉方法：独立麻醉页，或手术页勾选需要麻醉后填写 */
+/** 麻醉方法：手术申请与麻醉申请均可填；麻醉选关联手术时可带回 */
 const anesthesiaMethodCode = ref('');
 const plannedNote = ref('');
 const surgeonId = ref('');
 const firstAssistantId = ref('');
 const secondAssistantId = ref('');
 const nurseId = ref('');
-/** 麻醉医师：独立麻醉页，或手术页勾选需要麻醉后填写 */
+/** 麻醉医师：手术申请可填（非必填）；麻醉申请必填；选关联手术时可带回 */
 const anesthetistId = ref('');
 const surgeryLines = ref<SurgeryApplyFormLineRequest[]>([]);
 const anesthesiaLines = ref<AnesthesiaApplyFormLineRequest[]>([]);
@@ -158,15 +175,14 @@ const anesthesiaLines = ref<AnesthesiaApplyFormLineRequest[]>([]);
 const pickKind = ref<'main' | 'medication'>('main');
 /** 选中后立刻入明细并清空，不回写长期值 */
 const pickSelectValue = ref('');
-/** 手术页嵌套麻醉区的选品种类（仅麻醉项目/药品，禁止附加） */
-const nestPickKind = ref<'main' | 'medication'>('main');
-const nestPickSelectValue = ref('');
 /** 术前嘱托快捷短语（点选追加到编辑区） */
 const ENTRUST_QUICK_TAGS = ['禁食水', '备皮', '皮试', '留置导尿', '禁食8h'] as const;
 /** 正在编辑嘱托的术式 sortNumber；空表示收起 */
 const editingEntrustParentSort = ref<number | null>(null);
 /** 嘱托编辑草稿正文 */
 const draftEntrustContent = ref('');
+/** 嘱托编辑草稿长临；默认临时 */
+const draftEntrustTherapy = ref<'LONG_TERM' | 'TEMPORARY'>('TEMPORARY');
 /** 嘱托编辑草稿挂靠术式 */
 const draftEntrustBasedOn = ref<number | undefined>(undefined);
 /** 术式下拉列（国临 PD，对齐临嘱多列信息密度） */
@@ -181,22 +197,102 @@ const procedurePickColumns = [
 const adviceProductColumns = ADVICE_PRODUCT_COLUMNS;
 
 const isSurgery = computed(() => props.formKind === 'SURGERY');
-/** 手术页勾选需要麻醉后展示完整麻醉填写区 */
-const showNestAnesthesia = computed(() => isSurgery.value && nestChecked.value);
+/** 麻醉开立：概念图排版（顶栏申请 Tab + 方案/用药区）；手术仍用左队列 */
+const isAnesthLayout = computed(() => !isSurgery.value);
 const encounterReady = computed(() => Boolean(props.encounterId?.trim()));
-const editable = computed(
-  () => !props.writeDisabled && (!headerStatus.value || headerStatus.value === STATUS_DRAFT),
-);
-const canSign = computed(() => editable.value && Boolean(activePrescriptionNo.value));
-/** 草稿态且有单号时可删除整单 */
-const canDelete = computed(() => editable.value && Boolean(activePrescriptionNo.value));
-const canWithdraw = computed(
-  () =>
-    !props.writeDisabled &&
-    headerStatus.value === STATUS_ACTIVE &&
-    Boolean(activePrescriptionNo.value),
-);
+/**
+ * 可改存：手术仅草稿；麻醉草稿/混合（部分撤回后）可改，便于删草稿、加项再签。
+ */
+const editable = computed(() => {
+  if (props.writeDisabled) {
+    return false;
+  }
+  const st = String(headerStatus.value ?? '').trim();
+  if (!st || st === STATUS_DRAFT) {
+    return true;
+  }
+  if (isAnesthLayout.value && st === STATUS_MIXED) {
+    return true;
+  }
+  return false;
+});
+/** 麻醉搜索/选品：已签发也不禁用，便于继续加项 */
+const anesthPickEnabled = computed(() => !props.writeDisabled && encounterReady.value);
+/**
+ * 麻醉可保存：草稿/混合可整单改存；已签发单上有新开/草稿行时可追加保存。
+ */
+const canSaveAnesth = computed(() => {
+  if (props.writeDisabled || !encounterReady.value || !isAnesthLayout.value) {
+    return false;
+  }
+  if (editable.value) {
+    return true;
+  }
+  return anesthesiaLines.value.some((line) => lineLooksDeletable(line));
+});
+const canSign = computed(() => {
+  if (!activePrescriptionNo.value || props.writeDisabled) {
+    return false;
+  }
+  if (!isAnesthLayout.value) {
+    return editable.value;
+  }
+  // 麻醉：有草稿行即可签发（含 MIXED / 已签发单上新开后已保存的草稿）
+  return (
+    editable.value ||
+    anesthesiaLines.value.some((line) => {
+      const st = String(line.statusEnum ?? '').trim();
+      return st === STATUS_DRAFT;
+    })
+  );
+});
+
+/** 麻醉明细字段：仅草稿/未保存可改，已签发行只读 */
+function anesthLineFieldDisabled(row: AnesthesiaApplyFormLineRequest) {
+  if (props.writeDisabled) {
+    return true;
+  }
+  return !lineLooksDeletable(row);
+}
+/** 手术：草稿整单可删；麻醉：勾选中有可删草稿/未保存行（混合态也可） */
+const canDelete = computed(() => {
+  if (isAnesthLayout.value) {
+    return (
+      !props.writeDisabled &&
+      selectedAnesthLines.value.some((line) => lineLooksDeletable(line))
+    );
+  }
+  return editable.value && Boolean(activePrescriptionNo.value);
+});
+/**
+ * 头状态是否可撤回。
+ * 麻醉签发后自动校执，头状态多为 VERIFIED；与后端 beforeAnesthesiaWithdraw 一致认 ACTIVE/VERIFIED/MIXED。
+ */
+function headerLooksWithdrawable(status?: string) {
+  const st = String(status ?? '').trim();
+  return st === STATUS_ACTIVE || st === STATUS_VERIFIED || st === STATUS_MIXED;
+}
+
+/** 手术：整单 ACTIVE/VERIFIED 可撤；麻醉：须勾选可撤明细（仅撤勾选行） */
+const canWithdraw = computed(() => {
+  if (props.writeDisabled || !activePrescriptionNo.value) {
+    return false;
+  }
+  if (isAnesthLayout.value) {
+    return (
+      headerLooksWithdrawable(headerStatus.value) &&
+      selectedAnesthLines.value.some((line) => lineLooksWithdrawable(line))
+    );
+  }
+  return headerLooksWithdrawable(headerStatus.value);
+});
 const activeLines = computed(() => (isSurgery.value ? surgeryLines.value : anesthesiaLines.value));
+/** 麻醉方案区：方法展示名 */
+const anesthesiaMethodLabel = computed(() =>
+  optionLabel(methodOptions.value, anesthesiaMethodCode.value),
+);
+/** 明细已选条数（底部摘要） */
+const activeLineCount = computed(() => activeLines.value.length);
 
 /** 手术明细表仅展示术式行（嘱托嵌套在术式下方） */
 const surgeryProcedureRows = computed(() =>
@@ -213,10 +309,16 @@ const surgeryExpandRowKeys = computed(() =>
     .filter((n): n is number => n != null),
 );
 
+/** 手术 Tab 队列仅申请单术式（排除医嘱手术嘱托） */
+function isApplyFormSurgeryHeader(item: SurgeryApplyFormHeaderDto) {
+  const kind = String(item.surgerySourceKind ?? '').trim();
+  return !kind || kind === 'APPLY_FORM';
+}
+
 /** 左侧队列卡片：主术式或麻醉方法作标题，单号和时间作辅文 */
 const queueCards = computed(() => {
   if (isSurgery.value) {
-    return surgeryHeaders.value.map((item) => ({
+    return surgeryHeaders.value.filter(isApplyFormSurgeryHeader).map((item) => ({
       prescriptionNo: item.prescriptionNo ?? '',
       statusEnum: item.statusEnum,
       title: item.mainProcedureName || '未填术式',
@@ -235,7 +337,42 @@ const queueCards = computed(() => {
   }));
 });
 
-/** 麻醉侧下拉：关联手术展示「术式名 + 申请号」；已关联但不在列表里时补一条 */
+/**
+ * 麻醉开立顶栏：按患者手术一单一 Tab（非麻醉申请列表）。
+ * 已关联麻醉申请时带状态；未开立显示「未开立」。
+ */
+const surgeryTabs = computed(() => {
+  return surgeryHeaders.value
+    .map((item) => {
+      const surgeryNo = String(item.prescriptionNo ?? '').trim();
+      if (!surgeryNo) {
+        return null;
+      }
+      const linkedAa = anesthesiaHeaders.value.find(
+        (aa) => String(aa.linkedSurgeryPrescriptionNo ?? '').trim() === surgeryNo,
+      );
+      const aaNo = String(linkedAa?.prescriptionNo ?? '').trim();
+      const statusEnum = String(linkedAa?.statusEnum ?? '').trim();
+      return {
+        surgeryNo,
+        title: String(item.mainProcedureName ?? '').trim() || '未填术式',
+        aaNo,
+        statusEnum,
+        statusLabel: aaNo ? statusText(statusEnum) : '未开立',
+        timeText: formatQueueTime(item.plannedProcedureTime),
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item != null);
+});
+
+/** 当前手术 Tab 标题（方案区只读回显） */
+const activeSurgeryTabTitle = computed(() => {
+  const no = linkedSurgeryNo.value.trim();
+  const hit = surgeryTabs.value.find((item) => item.surgeryNo === no);
+  return hit?.title || '';
+});
+
+/** 麻醉侧下拉：关联手术含申请单 + 手术嘱托；已关联但不在列表里时补一条 */
 const linkedSurgeryOptions = computed(() => {
   const options = surgeryHeaders.value
     .filter((item) => String(item.prescriptionNo ?? '').trim())
@@ -294,6 +431,40 @@ function immediateRateCode() {
   return hit ? String(hit.value) : '';
 }
 
+/** 长期默认频次「每日一次」码；无 label 时回落 QD */
+function longTermRateCode() {
+  const byLabel = rateOptions.value.find(
+    (item) => String(item.label ?? '').trim() === '每日一次',
+  );
+  if (byLabel) {
+    return String(byLabel.value ?? '').trim();
+  }
+  const byCode = rateOptions.value.find((item) => String(item.value ?? '').trim() === 'QD');
+  return byCode ? String(byCode.value).trim() : 'QD';
+}
+
+/**
+ * 术前嘱托频次随长临：临时→立即，长期→每日一次。
+ * 频次仅展示、不驱动执行计划（同普通嘱托）。
+ */
+function entrustRateCodeForTherapy(therapy?: string) {
+  if (String(therapy ?? '').trim() === 'LONG_TERM') {
+    return longTermRateCode();
+  }
+  return immediateRateCode();
+}
+
+/** 术前嘱托频次展示名（随长临） */
+function entrustRateLabelForTherapy(therapy?: string) {
+  if (String(therapy ?? '').trim() === 'LONG_TERM') {
+    const code = longTermRateCode();
+    const hit = rateOptions.value.find((item) => String(item.value ?? '').trim() === code);
+    const label = String(hit?.label ?? '').trim();
+    return label || '每日一次';
+  }
+  return '立即';
+}
+
 /**
  * 麻醉药品默认用法「静脉注射」码；术语未配时回落 404。
  * 不用药品目录 methodCode（注射类常为静脉滴注 405）。
@@ -311,14 +482,16 @@ function defaultAnesthMethodCode() {
   return METHOD_CODE_IV_INJECTION;
 }
 
-/** 麻醉医师下拉：优先 Init 麻醉室池，未配置时回落全量出诊医生；剔除平台 admin */
+/** 麻醉医师下拉：Init 麻醉师∪住院出诊医生；池空不回落全量医生；再剔平台 admin */
 const anesthetistSelectOptions = computed(() => {
-  let source = practitionerOptions.value;
-  if (anesthetistOptions.value.length > 0) {
-    source = anesthetistOptions.value;
-  }
-  return excludePlatformAdminOptions(source);
+  return excludePlatformAdminOptions(anesthetistOptions.value);
 });
+/** 麻醉医师：按姓名/拼音/五笔过滤（局麻可选临床住院医生） */
+const {
+  displayedOptions: displayedAnesthetistSelectOptions,
+  filterMethod: filterAnesthetistSelectOptions,
+  onVisibleChange: onAnesthetistSelectVisibleChange,
+} = useSelectOptionKeywordFilter(anesthetistSelectOptions);
 
 /** 配合护士下拉：护士岗；空则回落出诊医生（兼容历史）；剔除平台 admin */
 const nurseSelectOptions = computed(() => {
@@ -346,7 +519,7 @@ function practitionerName(id?: string) {
 
 /** 左侧队列状态徽章 class */
 function queueStatusClass(code?: string) {
-  if (code === STATUS_ACTIVE || code === 'VERIFIED' || code === 'COMPLETED') {
+  if (code === STATUS_ACTIVE || code === STATUS_VERIFIED || code === 'COMPLETED') {
     return 'queue-status--ok';
   }
   if (code === STATUS_DRAFT) {
@@ -366,7 +539,7 @@ function lineKindText(code?: string) {
     return '手术';
   }
   if (code === 'ENTRUST') {
-    return '嘱托';
+    return '术前嘱托';
   }
   if (code === 'SURCHARGE') {
     return '附加';
@@ -386,6 +559,94 @@ function statusText(code?: string) {
   return STATUS_LABEL[key] ?? (key || '—');
 }
 
+/** 麻醉明细行稳定键（勾选 / 删行） */
+function anesthLineRowKey(row: AnesthesiaApplyFormLineRequest, index?: number) {
+  const existing = String(row.rowKey ?? '').trim();
+  if (existing) {
+    return existing;
+  }
+  const sid = String(row.serviceRequestId ?? '').trim();
+  if (sid) {
+    return `sr-${sid}`;
+  }
+  const sort = row.sortNumber != null ? String(row.sortNumber) : '';
+  const kind = String(row.lineKindCode ?? '');
+  const def =
+    String(row.medicationDefinitionId ?? '').trim() ||
+    String(row.activityDefinitionId ?? '').trim();
+  if (sort || def) {
+    return `tmp-${kind}-${sort}-${def}`;
+  }
+  return `tmp-idx-${index ?? 0}-${Date.now()}`;
+}
+
+/** 行是否草稿/未保存（可删） */
+function lineLooksDeletable(row: AnesthesiaApplyFormLineRequest) {
+  const st = String(row.statusEnum ?? '').trim();
+  return !st || st === STATUS_DRAFT;
+}
+
+/** 行是否已签发可撤回（ACTIVE/VERIFIED） */
+function lineLooksWithdrawable(row: AnesthesiaApplyFormLineRequest) {
+  const st = String(row.statusEnum ?? '').trim();
+  return st === STATUS_ACTIVE || st === STATUS_VERIFIED;
+}
+
+/**
+ * 从勾选行拆出 SR / MR id（供撤回、部分删除）。
+ *
+ * @param lines 勾选行
+ */
+function collectAnesthLineIds(lines: AnesthesiaApplyFormLineRequest[]) {
+  const serviceRequestIds: string[] = [];
+  const medicationRequestIds: string[] = [];
+  for (const line of lines) {
+    if (line.lineKindCode === 'MEDICATION') {
+      const mid =
+        preserveApiIdForRequest(line.medicationRequestId) ||
+        preserveApiIdForRequest(line.serviceRequestId);
+      if (mid) {
+        medicationRequestIds.push(mid);
+      }
+      continue;
+    }
+    const sid = preserveApiIdForRequest(line.serviceRequestId);
+    if (sid) {
+      serviceRequestIds.push(sid);
+    }
+  }
+  return { serviceRequestIds, medicationRequestIds };
+}
+
+/** 明细状态展示（无码：未保存；有码：术语） */
+function lineStatusText(row: AnesthesiaApplyFormLineRequest) {
+  const st = String(row.statusEnum ?? '').trim();
+  if (!st) {
+    return '未保存';
+  }
+  return statusText(st);
+}
+
+/** 明细状态徽章 class */
+function lineStatusClass(row: AnesthesiaApplyFormLineRequest) {
+  const st = String(row.statusEnum ?? '').trim();
+  if (!st) {
+    return 'line-status--new';
+  }
+  return queueStatusClass(st);
+}
+
+/** 麻醉表明细勾选变化 */
+function onAnesthSelectionChange(selection: AnesthesiaApplyFormLineRequest[]) {
+  selectedAnesthLines.value = selection;
+}
+
+/** 清空麻醉表勾选 */
+function clearAnesthSelection() {
+  selectedAnesthLines.value = [];
+  anesthTableRef.value?.clearSelection?.();
+}
+
 /** 签发接口只校验非空，本地生成占位码 */
 function buildSignCode() {
   return `SA-${Date.now()}`;
@@ -397,7 +658,10 @@ function performerId(list: PlannedPerformerDto[] | undefined, role: string) {
   return preserveApiIdForRequest(hit?.practitionerId) ?? '';
 }
 
-/** 组装拟手术 / 拟麻醉横表（手术勾选需要麻醉时一并带麻醉方法与医师） */
+/**
+ * 组装拟手术 / 拟麻醉横表。
+ * 手术与麻醉均可带麻醉方法与麻醉医师（手术侧供麻醉选关联时带回）。
+ */
 function buildPlanned(): PlannedSurgeryFieldsDto {
   const performers: PlannedPerformerDto[] = [];
   const push = (roleCode: string, raw?: string) => {
@@ -411,16 +675,12 @@ function buildPlanned(): PlannedSurgeryFieldsDto {
     push(ROLE_FIRST, firstAssistantId.value);
     push(ROLE_SECOND, secondAssistantId.value);
     push(ROLE_NURSE, nurseId.value);
-    if (nestChecked.value) {
-      push(ROLE_ANESTHETIST, anesthetistId.value);
-    }
+    push(ROLE_ANESTHETIST, anesthetistId.value);
     return {
       procedureTime: procedureTime.value || undefined,
       procedureLevelCode: procedureLevelCode.value || undefined,
       incisionTypeCode: incisionTypeCode.value || undefined,
-      anesthesiaMethodCode: nestChecked.value
-        ? anesthesiaMethodCode.value || undefined
-        : undefined,
+      anesthesiaMethodCode: anesthesiaMethodCode.value || undefined,
       note: plannedNote.value || undefined,
       performers,
     };
@@ -439,7 +699,6 @@ function resetEditor() {
   activePrescriptionNo.value = '';
   headerStatus.value = '';
   linkedSurgeryNo.value = '';
-  nestChecked.value = false;
   nestedAnesthesiaNo.value = '';
   procedureTime.value = '';
   procedureLevelCode.value = '';
@@ -453,10 +712,9 @@ function resetEditor() {
   anesthetistId.value = '';
   surgeryLines.value = [];
   anesthesiaLines.value = [];
+  clearAnesthSelection();
   pickSelectValue.value = '';
   pickKind.value = 'main';
-  nestPickSelectValue.value = '';
-  nestPickKind.value = 'main';
   editingEntrustParentSort.value = null;
   draftEntrustContent.value = '';
   draftEntrustBasedOn.value = undefined;
@@ -516,6 +774,54 @@ async function reload() {
   } finally {
     loading.value = false;
   }
+  if (isAnesthLayout.value) {
+    await ensureSurgeryTabSelected();
+  }
+}
+
+/**
+ * 麻醉开立：按手术 Tab 打开已有 AA，或新建草稿并绑定该手术、带回方法/医师。
+ *
+ * @param surgeryNo 手术申请单号
+ */
+async function selectSurgeryTab(surgeryNo: string) {
+  const no = String(surgeryNo ?? '').trim();
+  if (!encounterReady.value || !no) {
+    return;
+  }
+  const linkedAa = anesthesiaHeaders.value.find(
+    (item) => String(item.linkedSurgeryPrescriptionNo ?? '').trim() === no,
+  );
+  const aaNo = String(linkedAa?.prescriptionNo ?? '').trim();
+  if (aaNo) {
+    await openForm(aaNo);
+    linkedSurgeryNo.value = no;
+    // 历史单缺方法/医师时再从手术横表补一次（有值才覆盖）
+    if (!String(anesthesiaMethodCode.value ?? '').trim() || !String(anesthetistId.value ?? '').trim()) {
+      await carryAnesthesiaFieldsFromLinkedSurgery(no);
+    }
+    return;
+  }
+  resetEditor();
+  linkedSurgeryNo.value = no;
+  await carryAnesthesiaFieldsFromLinkedSurgery(no);
+}
+
+/**
+ * 列表刷新后：仍停在当前手术 Tab；无效则落到第一台手术。
+ */
+async function ensureSurgeryTabSelected() {
+  const tabs = surgeryTabs.value;
+  if (tabs.length === 0) {
+    resetEditor();
+    return;
+  }
+  const current = linkedSurgeryNo.value.trim();
+  const pick =
+    current && tabs.some((item) => item.surgeryNo === current)
+      ? current
+      : tabs[0]!.surgeryNo;
+  await selectSurgeryTab(pick);
 }
 
 /** 打开一张已有申请单 */
@@ -531,20 +837,26 @@ async function openForm(prescriptionNo: string) {
       const detail = await httpGetSurgeryApplyFormDetail({ encounterId, prescriptionNo: no });
       activePrescriptionNo.value = detail.header?.prescriptionNo ?? no;
       headerStatus.value = String(detail.header?.statusEnum ?? '');
+      // 仅回显麻醉侧已回写的 AA 号（删手术提醒）；手术页不再编辑麻醉明细
       nestedAnesthesiaNo.value = detail.header?.nestedAnesthesiaPrescriptionNo ?? '';
-      nestChecked.value = Boolean(nestedAnesthesiaNo.value);
       applyPlanned(detail.planned);
       // 开立仅术式+术前嘱托；过滤历史附加行
       surgeryLines.value = (detail.lines ?? [])
         .filter((line) => line.lineKindCode !== 'SURCHARGE')
         .map((line, index) => {
           if (line.lineKindCode === 'ENTRUST') {
+            const therapyRaw = String(line.therapyEnum ?? '').trim();
+            const therapyEnum =
+              therapyRaw === 'LONG_TERM' ? ('LONG_TERM' as const) : ('TEMPORARY' as const);
             return {
               lineKindCode: 'ENTRUST' as const,
               entrustContent: line.entrustContent || '',
+              therapyEnum,
               basedOnProcedureSortNumber: line.basedOnProcedureSortNumber,
               quantity: Number(line.quantity ?? 1) || 1,
               unitCode: line.unitCode || '次',
+              // 回显：频次随长临（长期不得落立即）
+              rateCode: entrustRateCodeForTherapy(therapyEnum) || undefined,
               sortNumber: line.sortNumber ?? index + 1,
               displayName: line.entrustContent || '术前嘱托',
             };
@@ -560,12 +872,7 @@ async function openForm(prescriptionNo: string) {
             displayName: line.procedureName || line.activityName || '',
           };
         });
-      // 已嵌套：把麻醉申请单内容拉回本页一并编辑
-      if (nestedAnesthesiaNo.value) {
-        await loadNestedAnesthesiaIntoEditor(encounterId, nestedAnesthesiaNo.value);
-      } else {
-        anesthesiaLines.value = [];
-      }
+      anesthesiaLines.value = [];
       return;
     }
     const detail = await httpGetAnesthesiaApplyFormDetail({ encounterId, prescriptionNo: no });
@@ -595,6 +902,8 @@ function mapAnesthesiaDetailLines(
     medicationDefinitionId?: string;
     medicationName?: string;
     activityName?: string;
+    medicationRequestId?: string;
+    serviceRequestId?: string;
     quantity?: number | string;
     unitCode?: string;
     unitName?: string;
@@ -604,6 +913,7 @@ function mapAnesthesiaDetailLines(
     dose?: number;
     doseUnitCode?: string;
     doseUnitName?: string;
+    statusEnum?: string;
   }>,
 ) {
   return lines
@@ -619,8 +929,11 @@ function mapAnesthesiaDetailLines(
     .map((line, index) => {
       // 回显空频次时补「立即」，与开立默认一致
       const rateCode = String(line.rateCode ?? '').trim() || immediateRateCode() || undefined;
+      const statusEnum = String(line.statusEnum ?? '').trim() || undefined;
+      const serviceRequestId = preserveApiIdForRequest(line.serviceRequestId) || undefined;
+      const medicationRequestId = preserveApiIdForRequest(line.medicationRequestId) || undefined;
       if (line.lineKindCode === 'MEDICATION') {
-        return {
+        const row: AnesthesiaApplyFormLineRequest = {
           lineKindCode: 'MEDICATION' as const,
           medicationDefinitionId: preserveApiIdForRequest(line.medicationDefinitionId) ?? '',
           quantity: Number(line.quantity ?? 1) || 1,
@@ -633,9 +946,15 @@ function mapAnesthesiaDetailLines(
           doseUnitName: line.doseUnitName || line.doseUnitCode || line.unitName || '',
           sortNumber: line.sortNumber ?? index + 1,
           displayName: line.medicationName || line.activityName || '',
+          medicationRequestId,
+          // 兼容旧行键：无 MR 时回落 SR
+          serviceRequestId: medicationRequestId || serviceRequestId,
+          statusEnum,
         };
+        row.rowKey = anesthLineRowKey(row, index);
+        return row;
       }
-      return {
+      const row: AnesthesiaApplyFormLineRequest = {
         lineKindCode: 'ANESTHESIA' as const,
         activityDefinitionId: preserveApiIdForRequest(line.activityDefinitionId) ?? '',
         quantity: Number(line.quantity ?? 1) || 1,
@@ -644,11 +963,15 @@ function mapAnesthesiaDetailLines(
         rateCode,
         sortNumber: line.sortNumber ?? index + 1,
         displayName: line.activityName || '',
+        serviceRequestId,
+        statusEnum,
       };
+      row.rowKey = anesthLineRowKey(row, index);
+      return row;
     });
 }
 
-/** 回填横表与人员 */
+/** 回填横表与人员（手术含麻醉方法/医师） */
 function applyPlanned(planned?: PlannedSurgeryFieldsDto) {
   plannedNote.value = planned?.note ?? '';
   const performers = planned?.performers;
@@ -660,7 +983,6 @@ function applyPlanned(planned?: PlannedSurgeryFieldsDto) {
     firstAssistantId.value = performerId(performers, ROLE_FIRST);
     secondAssistantId.value = performerId(performers, ROLE_SECOND);
     nurseId.value = performerId(performers, ROLE_NURSE);
-    // 嵌套麻醉时横表也带方法/医师
     anesthesiaMethodCode.value = planned?.anesthesiaMethodCode ?? '';
     anesthetistId.value = performerId(performers, ROLE_ANESTHETIST);
     return;
@@ -669,36 +991,50 @@ function applyPlanned(planned?: PlannedSurgeryFieldsDto) {
   anesthetistId.value = performerId(performers, ROLE_ANESTHETIST);
 }
 
-/** 打开手术单时把嵌套麻醉申请内容填进本页麻醉区 */
-async function loadNestedAnesthesiaIntoEditor(encounterId: string, anesthesiaNo: string) {
-  const detail = await httpGetAnesthesiaApplyFormDetail({
-    encounterId,
-    prescriptionNo: anesthesiaNo,
-  });
-  if (detail.planned?.anesthesiaMethodCode) {
-    anesthesiaMethodCode.value = detail.planned.anesthesiaMethodCode;
-  } else if (detail.header?.anesthesiaMethodCode) {
-    anesthesiaMethodCode.value = detail.header.anesthesiaMethodCode;
+/**
+ * 麻醉页选「关联手术」：从手术横表带回麻醉方法与麻醉医师（可改）。
+ *
+ * @param surgeryPrescriptionNo 手术 AR；空则不拉数
+ */
+async function carryAnesthesiaFieldsFromLinkedSurgery(surgeryPrescriptionNo: string) {
+  const encounterId = props.encounterId.trim();
+  const no = surgeryPrescriptionNo.trim();
+  if (!encounterId || !no) {
+    return;
   }
-  const anesthFromPlanned = performerId(detail.planned?.performers, ROLE_ANESTHETIST);
-  if (anesthFromPlanned) {
-    anesthetistId.value = anesthFromPlanned;
+  try {
+    const res = await httpGetPlannedSurgeryFields({
+      encounterId,
+      prescriptionNo: no,
+      formKindCode: 'SURGERY',
+    });
+    const planned = res.planned;
+    // 有值才覆盖，避免清空用户已改内容
+    if (planned?.anesthesiaMethodCode) {
+      anesthesiaMethodCode.value = planned.anesthesiaMethodCode;
+    }
+    const fromSurgery = performerId(planned?.performers, ROLE_ANESTHETIST);
+    if (fromSurgery) {
+      anesthetistId.value = fromSurgery;
+    }
+  } catch {
+    // 手术单不可读时不打断麻醉编辑；用户可手填
+    ElMessage.warning('未能从关联手术带回麻醉方法/医师，请手工填写');
   }
-  anesthesiaLines.value = mapAnesthesiaDetailLines(detail.lines ?? []);
 }
 
-/** 勾选/取消需要麻醉 */
-function onNestCheckedChange(checked: boolean | string | number) {
-  const on = checked === true;
-  nestChecked.value = on;
-  if (!on) {
-    // 取消勾选：清本页麻醉填写区（已生成单号仍保留，保存时后端删旧嵌套草稿）
-    anesthesiaMethodCode.value = '';
-    anesthetistId.value = '';
-    anesthesiaLines.value = [];
-    nestPickSelectValue.value = '';
-    nestPickKind.value = 'main';
+/**
+ * 关联手术下拉变更：带回手术上的麻醉方法与医师。
+ *
+ * @param value 选中的手术 AR
+ */
+function onLinkedSurgeryChange(value: string | number | undefined | null) {
+  const no = String(value ?? '').trim();
+  linkedSurgeryNo.value = no;
+  if (!no) {
+    return;
   }
+  void carryAnesthesiaFieldsFromLinkedSurgery(no);
 }
 
 const adviceLockCategory = computed<'MEDICATION' | 'SERVICE'>(() =>
@@ -712,27 +1048,12 @@ const adviceCategoryEnum = computed(() => {
   return isSurgery.value ? CATEGORY_SURGERY : CATEGORY_ANESTHESIA;
 });
 
-const nestAdviceLockCategory = computed<'MEDICATION' | 'SERVICE'>(() =>
-  nestPickKind.value === 'medication' ? 'MEDICATION' : 'SERVICE',
-);
-
-const nestAdviceCategoryEnum = computed(() =>
-  nestPickKind.value === 'medication' ? '' : CATEGORY_ANESTHESIA,
-);
-
 /** 搜索框提示（手术仅术式；麻醉仅项目/药品） */
 const pickPlaceholder = computed(() => {
   if (pickKind.value === 'medication') {
     return '请选择药品';
   }
   return isSurgery.value ? '搜索术式（编码/名称/拼音）' : '请选择麻醉项目';
-});
-
-const nestPickPlaceholder = computed(() => {
-  if (nestPickKind.value === 'medication') {
-    return '请选择药品';
-  }
-  return '请选择麻醉项目';
 });
 
 /** 换了要添加的种类后清空选品，避免麻醉项目与药品串选 */
@@ -742,15 +1063,6 @@ function setPickKind(kind: 'main' | 'medication') {
   }
   pickKind.value = kind;
   pickSelectValue.value = '';
-}
-
-/** 嵌套麻醉区换选品种类后清空检索，避免麻醉项目与药品串选 */
-function setNestPickKind(kind: 'main' | 'medication') {
-  if (nestPickKind.value === kind) {
-    return;
-  }
-  nestPickKind.value = kind;
-  nestPickSelectValue.value = '';
 }
 
 type PickHit = {
@@ -1100,16 +1412,6 @@ async function onAdviceProductSelect(row: AdviceProductOption) {
   pickSelectValue.value = '';
 }
 
-/** 嵌套麻醉区：临嘱选品点选后入麻醉明细并清空 */
-async function onNestAdviceProductSelect(row: AdviceProductOption) {
-  addAnesthHit(
-    catalogRowToHit(row, nestPickKind.value === 'medication'),
-    nestPickKind.value === 'medication',
-  );
-  await nextTick();
-  nestPickSelectValue.value = '';
-}
-
 /** SelectTable 会回写选中值，选完立刻清空以继续加项 */
 async function onProcedurePickChange() {
   await nextTick();
@@ -1187,7 +1489,7 @@ function addAnesthHit(hit: PickHit, asMedication: boolean) {
       ElMessage.warning('请选择麻醉药品');
       return;
     }
-    anesthesiaLines.value.push({
+    const medRow: AnesthesiaApplyFormLineRequest = {
       lineKindCode: 'MEDICATION',
       medicationDefinitionId: hit.medicationDefinitionId,
       quantity: 1,
@@ -1205,14 +1507,16 @@ function addAnesthHit(hit: PickHit, asMedication: boolean) {
       displayName: hit.name,
       displaySpec: hit.displaySpec,
       unitPrice: hit.unitPrice,
-    });
+    };
+    medRow.rowKey = anesthLineRowKey(medRow, anesthesiaLines.value.length);
+    anesthesiaLines.value.push(medRow);
     return;
   }
   if (!hit.activityDefinitionId) {
     ElMessage.warning('请选择麻醉项目');
     return;
   }
-  anesthesiaLines.value.push({
+  const anesthRow: AnesthesiaApplyFormLineRequest = {
     lineKindCode: 'ANESTHESIA',
     activityDefinitionId: hit.activityDefinitionId,
     quantity: 1,
@@ -1224,7 +1528,9 @@ function addAnesthHit(hit: PickHit, asMedication: boolean) {
     displayName: hit.name,
     displaySpec: hit.displaySpec,
     unitPrice: hit.unitPrice,
-  });
+  };
+  anesthRow.rowKey = anesthLineRowKey(anesthRow, anesthesiaLines.value.length);
+  anesthesiaLines.value.push(anesthRow);
 }
 
 /** 药品行切换总量单位时同步展示名 */
@@ -1312,9 +1618,93 @@ function markMainProcedure(proc: SurgeryApplyFormLineRequest) {
   }));
 }
 
-/** 麻醉明细删行 */
+/** 麻醉明细删行（行内快捷；与勾选删除同源） */
 function removeLine(index: number) {
   anesthesiaLines.value.splice(index, 1);
+  clearAnesthSelection();
+}
+
+/**
+ * 按勾选删除麻醉明细：仅草稿/未保存行。
+ * 已落库：有已签发行时走部分删草稿接口；全草稿则改存或整单删。
+ */
+async function deleteSelectedAnesthLines() {
+  if (props.writeDisabled) {
+    return;
+  }
+  const selected = selectedAnesthLines.value;
+  if (selected.length === 0) {
+    ElMessage.warning('请先勾选要删除的明细');
+    return;
+  }
+  const removable = selected.filter((line) => lineLooksDeletable(line));
+  const removableKeys = new Set(removable.map((line) => anesthLineRowKey(line)));
+  if (removableKeys.size === 0) {
+    ElMessage.warning('仅草稿/未保存行可删除，已签发请先撤回');
+    return;
+  }
+  if (removableKeys.size < selected.length) {
+    ElMessage.warning('已跳过不可删除行（仅草稿/未保存可删）');
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确定删除勾选的 ${removableKeys.size} 条明细？`,
+      '删除明细',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+      },
+    );
+  } catch {
+    return;
+  }
+  const prescriptionNo = activePrescriptionNo.value;
+  const persistedRemovable = removable.filter((line) => {
+    if (line.lineKindCode === 'MEDICATION') {
+      return Boolean(
+        preserveApiIdForRequest(line.medicationRequestId) ||
+          preserveApiIdForRequest(line.serviceRequestId),
+      );
+    }
+    return Boolean(preserveApiIdForRequest(line.serviceRequestId));
+  });
+  const hasSignedLeft = anesthesiaLines.value.some(
+    (line) => !removableKeys.has(anesthLineRowKey(line)) && lineLooksWithdrawable(line),
+  );
+  // 混合态或部分删已落库草稿：走按 id 删除，避免整单改存碰已签发行
+  if (prescriptionNo && persistedRemovable.length > 0 && hasSignedLeft) {
+    const ids = collectAnesthLineIds(persistedRemovable);
+    saving.value = true;
+    try {
+      await httpDeleteAnesthesiaApplyForm({
+        encounterId: props.encounterId.trim(),
+        prescriptionNo,
+        serviceRequestIds: ids.serviceRequestIds,
+        medicationRequestIds: ids.medicationRequestIds,
+      });
+      ElMessage.success('已删除勾选明细');
+      clearAnesthSelection();
+      await reload();
+      await openForm(prescriptionNo);
+    } finally {
+      saving.value = false;
+    }
+    return;
+  }
+  anesthesiaLines.value = anesthesiaLines.value.filter(
+    (line) => !removableKeys.has(anesthLineRowKey(line)),
+  );
+  clearAnesthSelection();
+  if (!prescriptionNo) {
+    ElMessage.success('已移除勾选明细');
+    return;
+  }
+  if (anesthesiaLines.value.length === 0) {
+    await deleteFormInternal();
+    return;
+  }
+  await saveForm();
 }
 
 /** 删除术式及其挂靠的术前嘱托 */
@@ -1351,6 +1741,12 @@ function resolveEntrustDisplay(parentSort?: number) {
   return text;
 }
 
+/** 术式下嘱托摘要频次文案（随该行长临，禁长期仍显「立即」） */
+function resolveEntrustRateLabel(parentSort?: number) {
+  const therapy = String(findEntrustForProcedure(parentSort)?.therapyEnum ?? '').trim();
+  return entrustRateLabelForTherapy(therapy === 'LONG_TERM' ? 'LONG_TERM' : 'TEMPORARY');
+}
+
 /** 打开术式下的术前嘱托编辑面板 */
 function openEntrustEditor(proc: SurgeryApplyFormLineRequest) {
   const sort = proc.sortNumber;
@@ -1360,6 +1756,8 @@ function openEntrustEditor(proc: SurgeryApplyFormLineRequest) {
   editingEntrustParentSort.value = sort;
   const existing = findEntrustForProcedure(sort);
   draftEntrustContent.value = String(existing?.entrustContent ?? '').trim();
+  const therapyRaw = String(existing?.therapyEnum ?? '').trim();
+  draftEntrustTherapy.value = therapyRaw === 'LONG_TERM' ? 'LONG_TERM' : 'TEMPORARY';
   draftEntrustBasedOn.value =
     existing?.basedOnProcedureSortNumber != null
       ? existing.basedOnProcedureSortNumber
@@ -1387,6 +1785,7 @@ function appendEntrustQuickTag(tag: string) {
 function cancelEntrustEditor() {
   editingEntrustParentSort.value = null;
   draftEntrustContent.value = '';
+  draftEntrustTherapy.value = 'TEMPORARY';
   draftEntrustBasedOn.value = undefined;
 }
 
@@ -1406,19 +1805,24 @@ function saveEntrustEditor() {
     ElMessage.warning('请选择挂靠术式');
     return;
   }
+  const therapy = draftEntrustTherapy.value === 'LONG_TERM' ? 'LONG_TERM' : 'TEMPORARY';
+  const rateCode = entrustRateCodeForTherapy(therapy) || undefined;
   const existing = findEntrustForProcedure(parentSort);
   if (existing) {
     existing.entrustContent = content;
+    existing.therapyEnum = therapy;
     existing.basedOnProcedureSortNumber = basedOn;
     existing.displayName = content;
+    existing.rateCode = rateCode;
   } else {
     surgeryLines.value.push({
       lineKindCode: 'ENTRUST',
       entrustContent: content,
+      therapyEnum: therapy,
       basedOnProcedureSortNumber: basedOn,
       quantity: 1,
       unitCode: '次',
-      rateCode: immediateRateCode() || undefined,
+      rateCode,
       sortNumber: nextSurgerySortNumber(),
       displayName: content,
     });
@@ -1426,29 +1830,31 @@ function saveEntrustEditor() {
   cancelEntrustEditor();
 }
 
-function removeNestAnesthLine(index: number) {
-  anesthesiaLines.value.splice(index, 1);
-}
-
 /** 麻醉明细保存门禁文案；通过返回空串（频次已默认立即，不再校验手选） */
 function validateAnesthesiaLinesForSave(rows: AnesthesiaApplyFormLineRequest[]) {
   for (const line of rows) {
-    if (line.lineKindCode === 'MEDICATION') {
-      if (!line.medicationDefinitionId) {
-        continue;
-      }
-      if (!String(line.methodCode ?? '').trim()) {
-        return '麻醉药品请选择用法';
-      }
-      if (line.dose == null || Number(line.dose) <= 0) {
-        return '麻醉药品请填写剂量';
-      }
-      if (!String(line.doseUnitCode ?? '').trim()) {
-        return '麻醉药品请选择剂量单位';
-      }
+    if (line.lineKindCode !== 'MEDICATION') {
+      continue;
+    }
+    if (!line.medicationDefinitionId) {
+      continue;
+    }
+    if (!String(line.methodCode ?? '').trim()) {
+      return '麻醉药品请选择用法';
+    }
+    if (line.dose == null || Number(line.dose) <= 0) {
+      return '麻醉药品请填写剂量';
+    }
+    if (!String(line.doseUnitCode ?? '').trim()) {
+      return '麻醉药品请选择剂量单位';
     }
   }
   return '';
+}
+
+/** 明细行是否展示剂量/用法行编（仅麻醉药品；麻醉项目无剂量用法） */
+function lineShowsDoseUsage(row: { lineKindCode?: string }) {
+  return lineIsMedication(row);
 }
 
 /**
@@ -1485,10 +1891,21 @@ function lineIsMedication(row: { lineKindCode?: string }) {
 
 /** 保存草稿。已有单号时带旧号，成功后换成返回的新号 */
 async function saveForm() {
-  if (!editable.value || !encounterReady.value) {
+  if (!encounterReady.value) {
     return;
   }
-  // 开立第一关：拟手术时间不得越出入院～出院窗
+  if (isAnesthLayout.value) {
+    if (!canSaveAnesth.value) {
+      return;
+    }
+  } else if (!editable.value) {
+    return;
+  }
+  // 手术：拟手术时间必填，且不得越出入院～出院窗
+  if (isSurgery.value && !String(procedureTime.value ?? '').trim()) {
+    ElMessage.warning('请选择拟手术时间');
+    return;
+  }
   const plannedTimeError = validatePlannedProcedureTime(procedureTime.value, {
     admissionTime: props.admissionTime,
     dischargeTime: props.dischargeTime,
@@ -1504,17 +1921,6 @@ async function saveForm() {
       if (!String(surgeonId.value ?? '').trim()) {
         ElMessage.warning('请选择主刀');
         return;
-      }
-      if (nestChecked.value) {
-        if (!String(anesthetistId.value ?? '').trim()) {
-          ElMessage.warning('请选择麻醉医师');
-          return;
-        }
-        const nestGate = validateAnesthesiaLinesForSave(anesthesiaLines.value);
-        if (nestGate) {
-          ElMessage.warning(nestGate);
-          return;
-        }
       }
       // 先重排术式 sortNumber，再映射嘱托 basedOn；附加加收由护士划价
       const procedureSource = surgeryLines.value.filter(
@@ -1544,6 +1950,7 @@ async function saveForm() {
       const entrustPayload: Array<{
         lineKindCode: 'ENTRUST';
         entrustContent: string;
+        therapyEnum: 'LONG_TERM' | 'TEMPORARY';
         basedOnProcedureSortNumber: number;
         quantity: number;
         unitCode: string;
@@ -1569,58 +1976,63 @@ async function saveForm() {
           ElMessage.warning('术前嘱托须挂靠一条术式');
           return;
         }
+        const therapyRaw = String(line.therapyEnum ?? '').trim();
+        const therapyEnum = therapyRaw === 'LONG_TERM' ? ('LONG_TERM' as const) : ('TEMPORARY' as const);
         entrustSort = entrustSort + 1;
         entrustPayload.push({
           lineKindCode: 'ENTRUST',
           entrustContent: content,
+          therapyEnum,
           basedOnProcedureSortNumber: parentSort,
           quantity: line.quantity || 1,
           unitCode: line.unitCode || '次',
-          // 提交时补默认「立即」
-          rateCode: String(line.rateCode ?? '').trim() || immediateRateCode() || undefined,
+          // 提交：嘱托频次随长临（临时立即 / 长期每日一次）
+          rateCode:
+            entrustRateCodeForTherapy(therapyEnum) ||
+            String(line.rateCode ?? '').trim() ||
+            undefined,
           sortNumber: entrustSort,
         });
       }
       const lines = [...procedurePayload, ...entrustPayload];
-      let nestLines: AnesthesiaApplyFormLineRequest[] | undefined;
-      if (nestChecked.value) {
-        nestLines = mapAnesthesiaLinesForSave(anesthesiaLines.value);
-        if (!nestLines.length) {
-          ElMessage.warning('已勾选需要麻醉，请添加至少一项麻醉项目或药品');
-          return;
-        }
-      }
       const res = await httpSaveSurgeryApplyForm({
         encounterId,
         previousPrescriptionNo: activePrescriptionNo.value || undefined,
         lines,
         planned: buildPlanned(),
-        nestAnesthesia: nestChecked.value || undefined,
-        anesthesiaLines: nestLines,
       });
       const nextNo = res.prescriptionNo ?? '';
       nestedAnesthesiaNo.value = res.nestedAnesthesiaPrescriptionNo ?? '';
-      ElMessage.success(
-        nestedAnesthesiaNo.value ? '手术申请已保存，并已生成麻醉申请' : '手术申请已保存',
-      );
+      ElMessage.success('手术申请已保存');
       await reload();
       if (nextNo) {
         await openForm(nextNo);
       }
       return;
     }
+    if (isAnesthLayout.value && !linkedSurgeryNo.value.trim()) {
+      ElMessage.warning('请先选择手术 Tab');
+      return;
+    }
     if (!String(anesthetistId.value ?? '').trim()) {
       ElMessage.warning('请选择麻醉医师');
       return;
     }
-    const anesthGate = validateAnesthesiaLinesForSave(anesthesiaLines.value);
+    // 含已签发行时只提交草稿/新开行，已签发行由后端保号保留
+    const hasSignedLines = anesthesiaLines.value.some((line) => lineLooksWithdrawable(line));
+    const linesSource = hasSignedLines
+      ? anesthesiaLines.value.filter((line) => lineLooksDeletable(line))
+      : anesthesiaLines.value;
+    const anesthGate = validateAnesthesiaLinesForSave(linesSource);
     if (anesthGate) {
       ElMessage.warning(anesthGate);
       return;
     }
-    const lines = mapAnesthesiaLinesForSave(anesthesiaLines.value);
+    const lines = mapAnesthesiaLinesForSave(linesSource);
     if (lines.length === 0) {
-      ElMessage.warning('麻醉申请至少需要一行');
+      ElMessage.warning(
+        hasSignedLines ? '请先新增或修改草稿明细后再保存' : '麻醉申请至少需要一行',
+      );
       return;
     }
     const res = await httpSaveAnesthesiaApplyForm({
@@ -1662,13 +2074,47 @@ async function signForm() {
   }
 }
 
-/** 撤回已发送且未执行的申请 */
+/** 麻醉临时医嘱打印中（防连点） */
+const anesthTempOrderPrinting = ref(false);
+
+/**
+ * 麻醉右下角「打印」：不勾选明细，直接打本患者全部已签发麻醉临嘱（含已校对）。
+ * 仅 AA 麻醉轨，禁止串入手术/普通临嘱。
+ */
+async function printAnesthTempOrders() {
+  if (!isAnesthLayout.value || anesthTempOrderPrinting.value) {
+    return;
+  }
+  const patient = props.modulePatient;
+  if (!patient || !preserveApiIdForRequest(patient.id)) {
+    ElMessage.warning('缺少患者上下文，无法打印麻醉医嘱');
+    return;
+  }
+  anesthTempOrderPrinting.value = true;
+  try {
+    await printAnesthesiaTempOrder({ patient });
+  } finally {
+    anesthTempOrderPrinting.value = false;
+  }
+}
+
+/** 撤回已发送且未执行的申请（麻醉：仅撤回勾选明细） */
 async function withdrawForm() {
   if (!canWithdraw.value) {
     return;
   }
+  const withdrawTargets = isAnesthLayout.value
+    ? selectedAnesthLines.value.filter((line) => lineLooksWithdrawable(line))
+    : [];
+  if (isAnesthLayout.value && withdrawTargets.length === 0) {
+    ElMessage.warning('请先勾选要撤回的已签发明细');
+    return;
+  }
   try {
-    await ElMessageBox.confirm('撤回后申请回到待签发，已执行的不能撤回。', '撤回申请', {
+    const tip = isAnesthLayout.value
+      ? `将撤回勾选的 ${withdrawTargets.length} 条明细（未勾选行保留），撤回后可改存或删除。已执行的不能撤回。`
+      : '撤回后申请回到待签发，已执行的不能撤回。';
+    await ElMessageBox.confirm(tip, '撤回申请', {
       type: 'warning',
       confirmButtonText: '撤回',
       cancelButtonText: '取消',
@@ -1680,10 +2126,23 @@ async function withdrawForm() {
   const prescriptionNo = activePrescriptionNo.value;
   saving.value = true;
   try {
-    await (isSurgery.value
-      ? httpWithdrawSurgeryApplyForm({ encounterId, prescriptionNo })
-      : httpWithdrawAnesthesiaApplyForm({ encounterId, prescriptionNo }));
+    if (isSurgery.value) {
+      await httpWithdrawSurgeryApplyForm({ encounterId, prescriptionNo });
+    } else {
+      const ids = collectAnesthLineIds(withdrawTargets);
+      if (ids.serviceRequestIds.length === 0 && ids.medicationRequestIds.length === 0) {
+        ElMessage.warning('勾选行缺少主键，无法单条撤回，请刷新后重试');
+        return;
+      }
+      await httpWithdrawAnesthesiaApplyForm({
+        encounterId,
+        prescriptionNo,
+        serviceRequestIds: ids.serviceRequestIds,
+        medicationRequestIds: ids.medicationRequestIds,
+      });
+    }
     ElMessage.success('已撤回');
+    clearAnesthSelection();
     await reload();
     await openForm(prescriptionNo);
   } finally {
@@ -1691,24 +2150,42 @@ async function withdrawForm() {
   }
 }
 
-/** 删除草稿申请单（手术单会一并清理嵌套麻醉草稿） */
+/**
+ * 删除草稿申请单入口。
+ * 麻醉：按勾选删明细；手术：整单删除。
+ */
 async function deleteForm() {
+  if (isAnesthLayout.value) {
+    await deleteSelectedAnesthLines();
+    return;
+  }
   if (!canDelete.value) {
     return;
   }
   try {
-    await ElMessageBox.confirm(
-      isSurgery.value
-        ? '删除后不可恢复；若已关联麻醉申请草稿将一并删除。'
-        : '删除后不可恢复，确定删除该麻醉申请单？',
-      '删除申请单',
-      {
-        type: 'warning',
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
-      },
-    );
+    let confirmText = '删除后不可恢复，确定删除该手术申请单？';
+    const nestNo = nestedAnesthesiaNo.value.trim();
+    if (nestNo) {
+      confirmText =
+        `该手术已关联麻醉申请 ${nestNo}，删除后请线下告知麻醉室；关联麻醉申请不会一并删除。确定删除手术申请？`;
+    }
+    await ElMessageBox.confirm(confirmText, '删除申请单', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    });
   } catch {
+    return;
+  }
+  await deleteFormInternal();
+}
+
+/**
+ * 删除草稿申请单（已确认）。
+ * 删麻醉不影响手术；删手术若已关联麻醉则提醒线下告知麻醉室（不级联删麻醉）。
+ */
+async function deleteFormInternal() {
+  if (!activePrescriptionNo.value) {
     return;
   }
   const encounterId = props.encounterId.trim();
@@ -1719,7 +2196,12 @@ async function deleteForm() {
       ? httpDeleteSurgeryApplyForm({ encounterId, prescriptionNo })
       : httpDeleteAnesthesiaApplyForm({ encounterId, prescriptionNo }));
     ElMessage.success('已删除');
+    clearAnesthSelection();
+    const keepSurgery = linkedSurgeryNo.value.trim();
     resetEditor();
+    if (!isSurgery.value && keepSurgery) {
+      linkedSurgeryNo.value = keepSurgery;
+    }
     await reload();
   } finally {
     saving.value = false;
@@ -1741,6 +2223,7 @@ defineExpose({ reload });
 <template>
   <StationTriPaneLayout
     class="h-full min-h-0"
+    :show-left="isSurgery"
     :show-right="false"
     left-track="280px"
     left-track-lg="280px"
@@ -1792,23 +2275,66 @@ defineExpose({ reload });
     <template #center>
       <div v-loading="loading" class="flex h-full min-h-0 flex-col bg-[var(--el-bg-color)]">
         <div class="min-h-0 flex-1 overflow-auto px-3 py-2">
-          <article class="sheet">
-            <header class="sheet-head">
-              <h2 class="sheet-title">{{ isSurgery ? '手术申请单' : '麻醉申请单' }}</h2>
+          <!-- 麻醉：手术 Tab（患者信息条由外层住院医生站 / 手麻工作台提供） -->
+          <template v-if="isAnesthLayout">
+            <div class="anesth-tabs" role="tablist" aria-label="手术列表">
+              <button
+                v-for="(item, idx) in surgeryTabs"
+                :key="item.surgeryNo"
+                type="button"
+                role="tab"
+                class="anesth-tab"
+                :class="{
+                  'is-active': item.surgeryNo === linkedSurgeryNo,
+                  'is-issued':
+                    item.statusEnum === STATUS_ACTIVE ||
+                    item.statusEnum === STATUS_VERIFIED,
+                  'is-draft': item.aaNo && item.statusEnum === STATUS_DRAFT,
+                }"
+                :aria-selected="item.surgeryNo === linkedSurgeryNo"
+                :title="`${item.title} · ${item.statusLabel}`"
+                @click="selectSurgeryTab(item.surgeryNo)"
+              >
+                <span class="anesth-tab__idx">{{ idx + 1 }}</span>
+                <span class="anesth-tab__title">{{ item.title }}</span>
+                <span class="anesth-tab__dot" aria-hidden="true" />
+                <span class="anesth-tab__status">{{ item.statusLabel }}</span>
+              </button>
+              <span v-if="surgeryTabs.length === 0" class="anesth-tabs__empty">
+                {{
+                  encounterReady
+                    ? '暂无手术，请先在手术申请开立术式'
+                    : '请先选择住院患者'
+                }}
+              </span>
+            </div>
+          </template>
+
+          <article
+            v-if="isSurgery || surgeryTabs.length > 0"
+            class="sheet"
+            :class="{ 'sheet--anesth': isAnesthLayout }"
+          >
+            <header v-if="isSurgery" class="sheet-head">
+              <h2 class="sheet-title">手术申请单</h2>
             </header>
 
-            <!-- 安排 -->
-            <section class="sheet-section">
-              <SectionTitle v-if="!isSurgery" title="麻醉安排" />
-              <el-form label-position="top" class="sheet-form mt-2">
-                <div class="field-grid">
-                  <el-form-item v-if="isSurgery" label="拟手术时间">
+            <!-- 安排（手术含麻醉方法/医师；麻醉含关联手术带回） -->
+            <section class="sheet-section" :class="{ 'sheet-section--anesth-fields': isAnesthLayout }">
+              <SectionTitle v-if="isSurgery" title="手术安排" />
+              <el-form
+                label-position="top"
+                class="sheet-form"
+                :class="{ 'mt-2': isSurgery, 'sheet-form--anesth': isAnesthLayout }"
+              >
+                <div class="field-grid" :class="{ 'field-grid--anesth': isAnesthLayout }">
+                  <el-form-item v-if="isSurgery" required label="拟手术时间">
                     <el-date-picker
                       v-model="procedureTime"
                       type="datetime"
                       value-format="YYYY-MM-DD HH:mm:ss"
                       format="YYYY-MM-DD HH:mm"
-                      placeholder="选择时间"
+                      placeholder="请选择拟手术时间"
                       :disabled="!editable"
                       class="!w-full"
                     />
@@ -1845,21 +2371,25 @@ defineExpose({ reload });
                       />
                     </el-select>
                   </el-form-item>
-                  <el-form-item v-if="isSurgery" label="需要麻醉">
-                    <div class="nest-toggle">
-                      <el-checkbox
-                        :model-value="nestChecked"
-                        :disabled="!editable"
-                        @change="onNestCheckedChange"
-                      >
-                        关联麻醉申请
-                      </el-checkbox>
-                      <div v-if="nestedAnesthesiaNo" class="nest-hint">
-                        已关联 {{ nestedAnesthesiaNo }}
-                      </div>
+                  <el-form-item
+                    v-if="isAnesthLayout"
+                    label="当前手术"
+                    class="anesth-field anesth-field--surgery field-span-3"
+                  >
+                    <div class="anesth-linked-surgery">
+                      <span class="anesth-linked-surgery__name">
+                        {{ activeSurgeryTabTitle || '请选择上方手术 Tab' }}
+                      </span>
+                      <span v-if="linkedSurgeryNo" class="anesth-linked-surgery__no">
+                        {{ linkedSurgeryNo }}
+                      </span>
                     </div>
                   </el-form-item>
-                  <el-form-item v-if="!isSurgery" label="麻醉方法">
+                  <el-form-item
+                    v-if="isAnesthLayout"
+                    label="麻醉方法"
+                    class="anesth-field anesth-field--half"
+                  >
                     <el-select
                       v-model="anesthesiaMethodCode"
                       clearable
@@ -1875,45 +2405,75 @@ defineExpose({ reload });
                       />
                     </el-select>
                   </el-form-item>
-                  <el-form-item v-if="!isSurgery" required label="麻醉医师">
+                  <el-form-item
+                    v-if="isAnesthLayout"
+                    required
+                    label="麻醉医师"
+                    class="anesth-field anesth-field--half"
+                  >
                     <el-select
                       v-model="anesthetistId"
                       filterable
                       clearable
-                      placeholder="请选择"
+                      placeholder="请选择（姓名/拼音）"
                       class="w-full"
                       :disabled="!editable"
+                      :filter-method="filterAnesthetistSelectOptions"
+                      @visible-change="onAnesthetistSelectVisibleChange"
                     >
                       <el-option
-                        v-for="opt in anesthetistSelectOptions"
+                        v-for="opt in displayedAnesthetistSelectOptions"
                         :key="'an-' + opt.value"
                         :label="opt.label"
                         :value="String(opt.value)"
                       />
                     </el-select>
                   </el-form-item>
-                  <el-form-item v-if="!isSurgery" label="关联手术" class="field-span-3">
+                  <el-form-item v-if="isSurgery" label="麻醉方法" class="anesth-field">
                     <el-select
-                      v-model="linkedSurgeryNo"
-                      filterable
+                      v-model="anesthesiaMethodCode"
                       clearable
+                      placeholder="请选择"
                       class="w-full"
                       :disabled="!editable"
-                      placeholder="可选；展示术式名 + 申请号"
                     >
                       <el-option
-                        v-for="opt in linkedSurgeryOptions"
-                        :key="opt.value"
+                        v-for="opt in methodOptions"
+                        :key="String(opt.value)"
                         :label="opt.label"
                         :value="opt.value"
                       />
                     </el-select>
                   </el-form-item>
+                  <el-form-item v-if="isSurgery" label="麻醉医师" class="anesth-field">
+                    <el-select
+                      v-model="anesthetistId"
+                      filterable
+                      clearable
+                      placeholder="请选择（姓名/拼音）"
+                      class="w-full"
+                      :disabled="!editable"
+                      :filter-method="filterAnesthetistSelectOptions"
+                      @visible-change="onAnesthetistSelectVisibleChange"
+                    >
+                      <el-option
+                        v-for="opt in displayedAnesthetistSelectOptions"
+                        :key="'an-' + opt.value"
+                        :label="opt.label"
+                        :value="String(opt.value)"
+                      />
+                    </el-select>
+                  </el-form-item>
+                  <el-form-item v-if="isSurgery && nestedAnesthesiaNo" label="关联麻醉" class="field-span-3">
+                    <div class="nest-hint">
+                      麻醉侧已关联 {{ nestedAnesthesiaNo }}（手术侧不可改关联）
+                    </div>
+                  </el-form-item>
                 </div>
               </el-form>
             </section>
 
-            <!-- 手术团队；麻醉医师已并入上方麻醉安排 -->
+            <!-- 手术团队（麻醉医师在上方手术安排） -->
             <section v-if="isSurgery" class="sheet-section">
               <el-form label-position="top" class="sheet-form mt-2">
                 <div class="field-grid">
@@ -1990,11 +2550,15 @@ defineExpose({ reload });
             </section>
 
             <!-- 明细：手术=术式卡片+嵌套嘱托；麻醉=扁平表 -->
-            <section class="sheet-section">
+            <section class="sheet-section" :class="{ 'sheet-section--anesth-detail': isAnesthLayout }">
               <div class="detail-head">
-                <SectionTitle :title="isSurgery ? '手术申请' : '申请明细'" />
+                <SectionTitle v-if="isSurgery" title="手术申请" />
+                <span v-else class="detail-head__plain">麻醉用药</span>
                 <span v-if="isSurgery" class="detail-head__count">
                   共 {{ surgeryProcedureCount }} 项
+                </span>
+                <span v-else class="detail-head__count">
+                  已选 {{ activeLineCount }} 项
                 </span>
               </div>
 
@@ -2055,7 +2619,9 @@ defineExpose({ reload });
                           class="entrust-summary"
                         >
                           <span class="entrust-summary__label">嘱托信息：</span>
-                          <span class="entrust-summary__rate">立即</span>
+                          <span class="entrust-summary__rate">{{
+                            resolveEntrustRateLabel(proc.sortNumber)
+                          }}</span>
                           <span class="entrust-summary__sep">·</span>
                           <span
                             class="entrust-summary__text"
@@ -2109,13 +2675,27 @@ defineExpose({ reload });
                             </el-select>
                           </div>
                           <div class="entrust-card__row">
+                            <span class="entrust-card__label">长临</span>
+                            <el-radio-group
+                              v-model="draftEntrustTherapy"
+                              :disabled="!editable"
+                              class="entrust-card__control"
+                            >
+                              <el-radio value="TEMPORARY">临时</el-radio>
+                              <el-radio value="LONG_TERM">长期</el-radio>
+                            </el-radio-group>
+                          </div>
+                          <div class="entrust-card__row">
                             <span class="entrust-card__label">频次</span>
                             <el-select
-                              model-value="立即"
+                              :model-value="entrustRateLabelForTherapy(draftEntrustTherapy)"
                               disabled
                               class="entrust-card__control entrust-card__control--rate"
                             >
-                              <el-option label="立即" value="立即" />
+                              <el-option
+                                :label="entrustRateLabelForTherapy(draftEntrustTherapy)"
+                                :value="entrustRateLabelForTherapy(draftEntrustTherapy)"
+                              />
                             </el-select>
                           </div>
                           <div class="entrust-card__row entrust-card__row--content">
@@ -2159,9 +2739,7 @@ defineExpose({ reload });
                     </template>
                   </el-table-column>
                   <el-table-column label="类型" width="72" align="center">
-                    <template #default>
-                      <span class="kind-badge kind-badge--main">手术</span>
-                    </template>
+                    <template #default>手术</template>
                   </el-table-column>
                   <el-table-column label="项目" min-width="160" show-overflow-tooltip>
                     <template #default="{ row: proc }">
@@ -2219,14 +2797,14 @@ defineExpose({ reload });
                     :lock-category="adviceLockCategory"
                     :category-enum="adviceCategoryEnum"
                     :remote-method="queryAdviceCatalogOptions"
-                    :disabled="!editable"
+                    :disabled="!anesthPickEnabled"
                     @select="onAdviceProductSelect"
                   >
                     <template #toolbar-leading>
                       <el-button
                         size="small"
                         :type="pickKind === 'main' ? 'primary' : 'default'"
-                        :disabled="!editable"
+                        :disabled="!anesthPickEnabled"
                         @click="setPickKind('main')"
                       >
                         麻醉项目
@@ -2234,7 +2812,7 @@ defineExpose({ reload });
                       <el-button
                         size="small"
                         :type="pickKind === 'medication' ? 'primary' : 'default'"
-                        :disabled="!editable"
+                        :disabled="!anesthPickEnabled"
                         @click="setPickKind('medication')"
                       >
                         麻醉药品
@@ -2243,39 +2821,55 @@ defineExpose({ reload });
                   </AdviceOrderSelect>
                 </div>
                 <el-table
+                  ref="anesthTableRef"
                   :data="activeLines"
                   class="sheet-table"
+                  :class="{ 'sheet-table--anesth-plan': isAnesthLayout }"
                   table-layout="fixed"
+                  row-key="rowKey"
                   empty-text="从上方搜索并点选加入明细"
+                  @selection-change="onAnesthSelectionChange"
                 >
+                  <el-table-column
+                    v-if="isAnesthLayout"
+                    type="selection"
+                    width="42"
+                    align="center"
+                  />
                   <el-table-column label="类型" width="72" align="center">
                     <template #default="{ row }">
-                      <span
-                        class="kind-badge"
-                        :class="
-                          row.lineKindCode === 'SURCHARGE'
-                            ? 'kind-badge--extra'
-                            : row.lineKindCode === 'MEDICATION'
-                              ? 'kind-badge--med'
-                              : 'kind-badge--main'
-                        "
-                      >
-                        {{ lineKindText(row.lineKindCode) }}
+                      {{ lineKindText(row.lineKindCode) }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column
+                    v-if="isAnesthLayout"
+                    label="状态"
+                    width="80"
+                    align="center"
+                  >
+                    <template #default="{ row }">
+                      <span class="line-status" :class="lineStatusClass(row)">
+                        {{ lineStatusText(row) }}
                       </span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="项目" min-width="140" show-overflow-tooltip>
+                  <el-table-column label="药品/项目" min-width="180" show-overflow-tooltip>
                     <template #default="{ row }">
-                      {{
-                        row.displayName ||
-                        row.activityDefinitionId ||
-                        row.medicationDefinitionId
-                      }}
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="规格" min-width="100" show-overflow-tooltip>
-                    <template #default="{ row }">
-                      {{ lineIsMedication(row) ? row.displaySpec || '—' : '—' }}
+                      <div class="anesth-line-name">
+                        <span>
+                          {{
+                            row.displayName ||
+                            row.activityDefinitionId ||
+                            row.medicationDefinitionId
+                          }}
+                        </span>
+                        <span
+                          v-if="lineIsMedication(row) && row.displaySpec"
+                          class="anesth-line-spec"
+                        >
+                          {{ row.displaySpec }}
+                        </span>
+                      </div>
                     </template>
                   </el-table-column>
                   <el-table-column label="数量" width="140" align="center" class-name="qty-col">
@@ -2283,7 +2877,7 @@ defineExpose({ reload });
                       <el-input-number
                         v-model="row.quantity"
                         :min="1"
-                        :disabled="!editable"
+                        :disabled="anesthLineFieldDisabled(row)"
                         size="small"
                         controls-position="right"
                         class="qty-input"
@@ -2297,7 +2891,7 @@ defineExpose({ reload });
                         :model-value="row.unitCode"
                         size="small"
                         class="w-full"
-                        :disabled="!editable"
+                        :disabled="anesthLineFieldDisabled(row)"
                         @change="(v: string) => onMedUnitChange(row, v)"
                       >
                         <el-option
@@ -2310,17 +2904,17 @@ defineExpose({ reload });
                       <span v-else>{{ row.unitName || row.unitCode || '次' }}</span>
                     </template>
                   </el-table-column>
-                  <el-table-column label="用法" min-width="100">
+                  <el-table-column label="用法" min-width="110">
                     <template #default="{ row }">
                       <el-select
-                        v-if="lineIsMedication(row)"
+                        v-if="lineShowsDoseUsage(row)"
                         v-model="row.methodCode"
                         clearable
                         filterable
-                        placeholder="必选"
+                        :placeholder="lineIsMedication(row) ? '必选' : '可选'"
                         size="small"
                         class="w-full"
-                        :disabled="!editable"
+                        :disabled="anesthLineFieldDisabled(row)"
                       >
                         <el-option
                           v-for="opt in medRouteOptions"
@@ -2334,7 +2928,7 @@ defineExpose({ reload });
                   </el-table-column>
                   <el-table-column label="剂量" width="220" align="center" class-name="dose-col">
                     <template #default="{ row }">
-                      <div v-if="lineIsMedication(row)" class="dose-cell">
+                      <div v-if="lineShowsDoseUsage(row)" class="dose-cell">
                         <el-input-number
                           v-model="row.dose"
                           :min="0"
@@ -2342,7 +2936,8 @@ defineExpose({ reload });
                           size="small"
                           controls-position="right"
                           class="dose-qty-input"
-                          :disabled="!editable"
+                          :disabled="anesthLineFieldDisabled(row)"
+                          :placeholder="lineIsMedication(row) ? '必填' : ''"
                         />
                         <el-select
                           :model-value="row.doseUnitCode"
@@ -2351,7 +2946,7 @@ defineExpose({ reload });
                           placeholder="单位"
                           size="small"
                           class="dose-unit-select"
-                          :disabled="!editable"
+                          :disabled="anesthLineFieldDisabled(row)"
                           :filter-method="filterDoseUnitOptions"
                           @visible-change="
                             (open: boolean) => {
@@ -2380,7 +2975,12 @@ defineExpose({ reload });
                       }}
                     </template>
                   </el-table-column>
-                  <el-table-column label="操作" width="72" align="center">
+                  <el-table-column
+                    v-if="!isAnesthLayout"
+                    label="操作"
+                    width="72"
+                    align="center"
+                  >
                     <template #default="{ $index }">
                       <el-button
                         link
@@ -2396,238 +2996,19 @@ defineExpose({ reload });
               </template>
             </section>
 
-            <!-- 手术页勾选需要麻醉：方法/医师/选品同一行，明细表精简列 -->
-            <section v-if="showNestAnesthesia" class="sheet-section">
-              <SectionTitle title="麻醉申请" />
-              <el-form label-position="top" class="sheet-form anesth-bar mt-2">
-                <el-form-item label="麻醉方法">
-                  <el-select
-                    v-model="anesthesiaMethodCode"
-                    clearable
-                    placeholder="请选择"
-                    class="w-full"
-                    :disabled="!editable"
-                  >
-                    <el-option
-                      v-for="opt in methodOptions"
-                      :key="'nest-m-' + String(opt.value)"
-                      :label="opt.label"
-                      :value="opt.value"
-                    />
-                  </el-select>
-                </el-form-item>
-                <el-form-item required label="麻醉医师">
-                  <el-select
-                    v-model="anesthetistId"
-                    filterable
-                    clearable
-                    placeholder="请选择"
-                    class="w-full"
-                    :disabled="!editable"
-                  >
-                    <el-option
-                      v-for="opt in anesthetistSelectOptions"
-                      :key="'nest-an-' + opt.value"
-                      :label="opt.label"
-                      :value="String(opt.value)"
-                    />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="麻醉选品" class="anesth-bar__pick">
-                  <AdviceOrderSelect
-                    v-model="nestPickSelectValue"
-                    class="anesth-bar__search"
-                    :placeholder="nestPickPlaceholder"
-                    :columns="adviceProductColumns"
-                    :lock-category="nestAdviceLockCategory"
-                    :category-enum="nestAdviceCategoryEnum"
-                    :remote-method="queryAdviceCatalogOptions"
-                    :disabled="!editable"
-                    @select="onNestAdviceProductSelect"
-                  >
-                    <template #toolbar-leading>
-                      <el-button
-                        size="small"
-                        :type="nestPickKind === 'main' ? 'primary' : 'default'"
-                        :disabled="!editable"
-                        @click="setNestPickKind('main')"
-                      >
-                        麻醉项目
-                      </el-button>
-                      <el-button
-                        size="small"
-                        :type="nestPickKind === 'medication' ? 'primary' : 'default'"
-                        :disabled="!editable"
-                        @click="setNestPickKind('medication')"
-                      >
-                        麻醉药品
-                      </el-button>
-                    </template>
-                  </AdviceOrderSelect>
-                </el-form-item>
-              </el-form>
-              <el-table
-                :data="anesthesiaLines"
-                class="sheet-table mt-2"
-                table-layout="fixed"
-                empty-text="从上方搜索并点选加入麻醉明细"
-              >
-                <el-table-column label="类型" width="72" align="center">
-                  <template #default="{ row }">
-                    <span
-                      class="kind-badge"
-                      :class="
-                        row.lineKindCode === 'SURCHARGE'
-                          ? 'kind-badge--extra'
-                          : row.lineKindCode === 'MEDICATION'
-                            ? 'kind-badge--med'
-                            : 'kind-badge--main'
-                      "
-                    >
-                      {{ lineKindText(row.lineKindCode) }}
-                    </span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="项目" min-width="160" show-overflow-tooltip>
-                  <template #default="{ row }">
-                    {{ row.displayName || row.activityDefinitionId || row.medicationDefinitionId }}
-                  </template>
-                </el-table-column>
-                <el-table-column label="规格" min-width="100" show-overflow-tooltip>
-                  <template #default="{ row }">
-                    {{ lineIsMedication(row) ? row.displaySpec || '—' : '—' }}
-                  </template>
-                </el-table-column>
-                <el-table-column label="数量" width="140" align="center" class-name="qty-col">
-                  <template #default="{ row }">
-                    <el-input-number
-                      v-model="row.quantity"
-                      :min="1"
-                      :disabled="!editable"
-                      size="small"
-                      controls-position="right"
-                      class="qty-input"
-                    />
-                  </template>
-                </el-table-column>
-                <el-table-column label="单位" width="100" align="center">
-                  <template #default="{ row }">
-                    <el-select
-                      v-if="lineIsMedication(row) && row.unitOptions?.length"
-                      :model-value="row.unitCode"
-                      size="small"
-                      class="w-full"
-                      :disabled="!editable"
-                      @change="(v: string) => onMedUnitChange(row, v)"
-                    >
-                      <el-option
-                        v-for="opt in row.unitOptions"
-                        :key="'nu-' + opt.value"
-                        :label="opt.label"
-                        :value="opt.value"
-                      />
-                    </el-select>
-                    <span v-else>{{ row.unitName || row.unitCode || '次' }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="用法" min-width="100">
-                  <template #default="{ row }">
-                    <el-select
-                      v-if="lineIsMedication(row)"
-                      v-model="row.methodCode"
-                      clearable
-                      filterable
-                      placeholder="必选"
-                      size="small"
-                      class="w-full"
-                      :disabled="!editable"
-                    >
-                      <el-option
-                        v-for="opt in medRouteOptions"
-                        :key="'nm-' + opt.value"
-                        :label="opt.label"
-                        :value="String(opt.value)"
-                      />
-                    </el-select>
-                    <span v-else>—</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="剂量" width="220" align="center" class-name="dose-col">
-                  <template #default="{ row }">
-                    <div v-if="lineIsMedication(row)" class="dose-cell">
-                      <el-input-number
-                        v-model="row.dose"
-                        :min="0"
-                        :step="0.1"
-                        size="small"
-                        controls-position="right"
-                        class="dose-qty-input"
-                        :disabled="!editable"
-                      />
-                      <el-select
-                        :model-value="row.doseUnitCode"
-                        filterable
-                        clearable
-                        placeholder="单位"
-                        size="small"
-                        class="dose-unit-select"
-                        :disabled="!editable"
-                        :filter-method="filterDoseUnitOptions"
-                        @visible-change="
-                          (open: boolean) => {
-                            if (open) filterDoseUnitOptions('');
-                          }
-                        "
-                        @change="(v: string) => onDoseUnitChange(row, v)"
-                      >
-                        <el-option
-                          v-for="opt in doseUnitSelectOptionsForRow(row)"
-                          :key="'ndu-' + opt.value"
-                          :label="String(opt.label ?? opt.value)"
-                          :value="String(opt.value)"
-                        />
-                      </el-select>
-                    </div>
-                    <span v-else>—</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="单价" width="72" align="center">
-                  <template #default="{ row }">
-                    {{
-                      row.unitPrice != null && Number.isFinite(Number(row.unitPrice))
-                        ? Number(row.unitPrice).toFixed(2)
-                        : '—'
-                    }}
-                  </template>
-                </el-table-column>
-                <el-table-column label="操作" width="72" align="center">
-                  <template #default="{ $index }">
-                    <el-button
-                      link
-                      type="danger"
-                      :disabled="!editable"
-                      @click="removeNestAnesthLine($index)"
-                    >
-                      删除
-                    </el-button>
-                  </template>
-                </el-table-column>
-              </el-table>
-            </section>
-
             <!-- 备注 -->
             <section class="sheet-section sheet-section--last">
-              <SectionTitle title="备注" />
-              <div class="mt-2">
+              <SectionTitle v-if="isSurgery" title="备注" />
+              <div :class="isSurgery ? 'mt-2' : 'mt-1'">
                 <el-input
                   v-model="plannedNote"
                   type="textarea"
-                  :rows="3"
+                  :rows="isAnesthLayout ? 2 : 3"
                   :disabled="!editable"
                   :placeholder="
                     isSurgery
                       ? '请输入备注（示例：术中需要超声。）'
-                      : '请输入备注（示例：拟全麻。）'
+                      : '备注（示例：拟全麻。）'
                   "
                 />
               </div>
@@ -2638,9 +3019,27 @@ defineExpose({ reload });
     </template>
 
     <template #footer>
-      <span class="text-xs text-[var(--el-text-color-regular)]">
+      <div v-if="isAnesthLayout" class="anesth-footer-summary">
+        <span>
+          麻醉方法
+          <em>{{ anesthesiaMethodLabel || '未选' }}</em>
+        </span>
+        <span>
+          明细 <em>{{ activeLineCount }} 项</em>
+        </span>
+        <span class="anesth-footer-summary__hint">
+          {{
+            headerLooksWithdrawable(headerStatus)
+              ? '勾选后可单条撤回（未勾选行保留）'
+              : '勾选后可删除明细；保存后签发'
+          }}
+        </span>
+      </div>
+      <span v-else class="text-xs text-[var(--el-text-color-regular)]">
         {{
-          headerStatus === STATUS_ACTIVE ? '已发送，未执行可撤回' : '待签发可修改，签发后发送护士站'
+          headerLooksWithdrawable(headerStatus)
+            ? '已发送/已校对可撤回'
+            : '待签发可修改，签发后发送护士站'
         }}
       </span>
       <div class="flex flex-wrap items-center gap-2">
@@ -2653,15 +3052,50 @@ defineExpose({ reload });
         >
           删除
         </el-button>
-        <el-button :disabled="!canWithdraw" :loading="saving" @click="withdrawForm">
+        <el-button
+          type="warning"
+          plain
+          :disabled="!canWithdraw"
+          :loading="saving"
+          @click="withdrawForm"
+        >
           撤回
         </el-button>
-        <el-button type="primary" :disabled="!canSign" :loading="saving" @click="signForm">
-          签发
-        </el-button>
-        <el-button type="primary" :disabled="!editable" :loading="saving" @click="saveForm">
+        <el-button
+          v-if="isAnesthLayout"
+          type="primary"
+          :disabled="!canSaveAnesth"
+          :loading="saving"
+          @click="saveForm"
+        >
           保存
         </el-button>
+        <el-button
+          v-if="isAnesthLayout"
+          type="primary"
+          :disabled="!canSign"
+          :loading="saving"
+          @click="signForm"
+        >
+          签发处方
+        </el-button>
+        <el-button
+          v-if="isAnesthLayout"
+          plain
+          :loading="anesthTempOrderPrinting"
+          title="打印本患者全部已签发麻醉临时医嘱（含已校对，无需勾选）"
+          @click="printAnesthTempOrders"
+        >
+          打印
+        </el-button>
+        <template v-else>
+          <el-button type="primary" :disabled="!canSign" :loading="saving" @click="signForm">
+            签发
+          </el-button>
+          <el-button type="primary" :disabled="!editable" :loading="saving" @click="saveForm">
+            保存
+          </el-button>
+        </template>
       </div>
     </template>
   </StationTriPaneLayout>
@@ -2774,6 +3208,40 @@ defineExpose({ reload });
   border: 1px solid var(--el-border-color-lighter);
 }
 
+.line-status {
+  display: inline-block;
+  padding: 0 6px;
+  line-height: 20px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.line-status--new {
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color-lighter);
+}
+
+.line-status.queue-status--draft {
+  color: var(--el-color-warning);
+  background: var(--el-color-warning-light-9);
+  border: 1px solid var(--el-color-warning-light-7);
+}
+
+.line-status.queue-status--ok {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+  border: 1px solid var(--el-color-success-light-7);
+}
+
+.line-status.queue-status--other {
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
+  border: 1px solid var(--el-border-color-lighter);
+}
+
 .record__mid {
   display: flex;
   align-items: center;
@@ -2800,6 +3268,232 @@ defineExpose({ reload });
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   color: var(--el-text-color-secondary);
+}
+
+/* —— 麻醉概念排版：手术 Tab + 压缩方案区 —— */
+.anesth-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.anesth-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px 9px 10px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 6px;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-regular);
+  box-shadow: none;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.anesth-tab:hover {
+  border-color: var(--el-color-primary-light-5);
+  background: var(--el-fill-color-blank);
+  color: var(--el-text-color-primary);
+}
+
+.anesth-tab.is-active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-8);
+  color: var(--el-color-primary);
+}
+
+.anesth-tab__idx {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
+}
+
+.anesth-tab.is-active .anesth-tab__idx {
+  color: #fff;
+  background: var(--el-color-primary);
+  border: none;
+}
+
+.anesth-tab__title {
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.anesth-tab.is-active .anesth-tab__title {
+  font-weight: 700;
+}
+
+.anesth-tab__dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--el-text-color-placeholder);
+}
+
+.anesth-tab.is-draft .anesth-tab__dot {
+  background: var(--el-color-warning);
+}
+
+.anesth-tab.is-issued .anesth-tab__dot {
+  background: var(--el-color-success);
+}
+
+.anesth-tab.is-active .anesth-tab__dot {
+  background: var(--el-color-primary);
+}
+
+.anesth-tab__status {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--el-text-color-secondary);
+  white-space: nowrap;
+}
+
+.anesth-tab.is-active .anesth-tab__status {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.anesth-tabs__empty {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.anesth-linked-surgery {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 11px;
+  overflow-x: auto;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
+}
+
+.anesth-linked-surgery__name {
+  flex: 0 1 auto;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--el-text-color-primary);
+}
+
+.anesth-linked-surgery__no {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: var(--el-text-color-secondary);
+}
+
+.sheet--anesth {
+  padding-top: 0;
+}
+
+.sheet-section--anesth-fields {
+  margin-top: 0;
+}
+
+.sheet-section--anesth-detail {
+  margin-top: 10px;
+}
+
+.sheet-form--anesth {
+  margin-top: 0;
+}
+
+.field-grid--anesth {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+
+.sheet-form--anesth :deep(.anesth-field--surgery),
+.field-grid--anesth :deep(.field-span-3) {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.sheet-form--anesth :deep(.el-form-item) {
+  margin-bottom: 0;
+}
+
+.sheet-form--anesth :deep(.anesth-field .el-form-item__label) {
+  margin-bottom: 4px;
+  padding: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--el-text-color-primary);
+}
+
+.detail-head__plain {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.anesth-footer-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  color: var(--el-text-color-regular);
+}
+
+.anesth-footer-summary em {
+  margin-left: 4px;
+  font-style: normal;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.anesth-footer-summary__hint {
+  color: var(--el-text-color-secondary);
+}
+
+.anesth-line-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.35;
+}
+
+.anesth-line-spec {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.sheet-table--anesth-plan :deep(.el-table__header th) {
+  background: var(--el-fill-color-light);
 }
 
 /* —— 右侧单据主区 —— */
@@ -3161,35 +3855,6 @@ defineExpose({ reload });
 .anesth-bar__search {
   min-width: 0;
   width: 100%;
-}
-
-.kind-badge {
-  display: inline-block;
-  min-width: 40px;
-  padding: 1px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  line-height: 20px;
-}
-
-.kind-badge--entrust {
-  color: var(--el-color-warning);
-  background: var(--el-color-warning-light-9);
-}
-
-.kind-badge--main {
-  color: var(--el-color-primary);
-  background: var(--el-color-primary-light-9);
-}
-
-.kind-badge--extra {
-  color: var(--el-color-info);
-  background: var(--el-color-info-light-9);
-}
-
-.kind-badge--med {
-  color: var(--el-color-success);
-  background: var(--el-color-success-light-9);
 }
 
 .dose-cell {

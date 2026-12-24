@@ -480,7 +480,7 @@ public class PriceAdjustmentDomainService {
     }
 
     /**
-     * 诊疗一对一子表：仅存调前售价，数量固定为 1。
+     * 诊疗一对一子表：仅存调前售价，数量固定为 1；{@code locationId} 恒空（无药房维度）。
      *
      * @param row  已持久化主行
      * @param line 命令行
@@ -489,6 +489,8 @@ public class PriceAdjustmentDomainService {
         BigDecimal oldSelling = this.resolveClinicalOldSellingAmount(line);
         PriceAdjustmentDetail detail = new PriceAdjustmentDetail();
         detail.setAdjustmentId(row.getId());
+        // 诊疗无库存库位：强制空，与物流药/耗分库行区分
+        detail.setLocationId(null);
         detail.setLotNumber(CustomConstants.PriceAdjustment.CLINICAL_DETAIL_LOT_PLACEHOLDER);
         detail.setQuantity(BigDecimal.ONE);
         detail.setOldPurchaseAmount(null);

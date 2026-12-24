@@ -173,7 +173,16 @@ watch(searchKeyword, () => {
 
 <template>
   <section v-loading="listLoading" class="service-apply-template-panel">
-    <ElInput v-model="searchKeyword" placeholder="搜索组套名称" clearable :disabled="disabled" />
+    <div class="service-apply-template-panel__query">
+      <span class="service-apply-template-panel__query-label">名称</span>
+      <ElInput
+        v-model="searchKeyword"
+        placeholder="搜索组套名称"
+        clearable
+        :disabled="disabled"
+        class="service-apply-template-panel__search"
+      />
+    </div>
     <div v-if="!listLoading && !hasTemplateNodes" class="service-apply-template-panel__empty">
       <ElEmpty description="暂无申请单组套" :image-size="72" />
     </div>
@@ -191,12 +200,46 @@ watch(searchKeyword, () => {
 
 <style scoped>
 .service-apply-template-panel {
+  --ds-control-border: #b0b5bf;
   display: flex;
   flex: 1;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
   padding: 8px;
+}
+
+.service-apply-template-panel__query {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.service-apply-template-panel__query-label {
+  flex-shrink: 0;
+  width: 36px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 22px;
+  text-align: right;
+}
+
+.service-apply-template-panel__search {
+  flex: 1;
+  min-width: 0;
+}
+
+.service-apply-template-panel__search :deep(.el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--ds-control-border) inset !important;
+}
+
+.service-apply-template-panel__search :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.service-apply-template-panel__search :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 
 .service-apply-template-panel__tree {

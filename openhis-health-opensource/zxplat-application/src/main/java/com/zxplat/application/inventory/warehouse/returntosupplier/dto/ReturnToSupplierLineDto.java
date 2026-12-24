@@ -54,4 +54,8 @@ public class ReturnToSupplierLineDto {
     /** 备注 remake。 */
     @Schema(description = "备注 remake")
     private String remake;
+
+    /** 源货位 sourceLocationStoreId。 */
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
 }

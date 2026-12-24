@@ -24,9 +24,16 @@ import { computed, h, nextTick, onActivated, onDeactivated, reactive, ref, watch
 import { notifyEncounterFeeRefresh } from '#/components/outpatient/encounter-fee-summary';
 
 import {
-  ElButton,
+  CircleCheck,
+  Delete,
+  Document,
+  Plus,
+  RefreshLeft,
+} from '@element-plus/icons-vue';
+import {
   ElDatePicker,
   ElEmpty,
+  ElIcon,
   ElInput,
   ElMessage,
   ElMessageBox,
@@ -123,9 +130,11 @@ import {
   resolveTcmPrescriptionDiagnosisIds,
   resolveTcmRxChargeStatusLabel,
   resolveTcmRxStatusLabel,
+  resolveTcmRxStatusTagClass,
   resolveTcmRxStatusTagType,
   resolveTcmSyndromeGroupFromDiagnosisIds,
   syncHeaderFormToPrescription,
+  TCM_DECOCTION_ACTIVITY_BUS_NO,
   TCM_DECOCTION_ACTIVITY_NAME,
   TCM_THERAPY_LONG_TERM,
   TCM_THERAPY_TEMPORARY,
@@ -173,7 +182,8 @@ const tcmHttp = computed(() => (isInpatientScope.value ? inpatientTcmHttp : outp
 
 const authStore = useAuthStore();
 
-const { ensureReceptionBeforeClinicalWork } = useEnsureClinicalReception();
+const { ensureBeforeChargeProducingWrite, ensureReceptionBeforeClinicalWork } =
+  useEnsureClinicalReception();
 
 const sidebarKeyword = ref('');
 const activePrescriptionKey = ref('');
@@ -303,10 +313,32 @@ const methodCodeOptions = computed(() =>
   buildTcmMethodSelectOptions(tcmMethodCodeOptions.value, prescriptionForm.methodCode),
 );
 
-/** 用药频次下拉选项 */
-const rateCodeOptions = computed(() =>
-  buildTcmRateSelectOptions(medicationRateOptions.value, prescriptionForm.rateCode),
-);
+/** 用药频次下拉选项；住院长期隐藏「立即」 */
+const rateCodeOptions = computed(() => {
+  const therapy = String(prescriptionForm.therapyEnum ?? '')
+    .trim()
+    .toUpperCase();
+  const hideImmediate =
+    isInpatientScope.value && therapy === TCM_THERAPY_LONG_TERM;
+  const source = hideImmediate
+    ? medicationRateOptions.value.filter((opt) => {
+        const value = String(opt.value ?? '')
+          .trim()
+          .toUpperCase();
+        const label = String(opt.label ?? '').trim();
+        return value !== INPATIENT_IMMEDIATE_RATE_CODE && label !== '立即';
+      })
+    : medicationRateOptions.value;
+  // 长期已隐藏立即时，不把当前 STAT 再补回下拉
+  const selected =
+    hideImmediate &&
+    String(prescriptionForm.rateCode ?? '')
+      .trim()
+      .toUpperCase() === INPATIENT_IMMEDIATE_RATE_CODE
+      ? ''
+      : prescriptionForm.rateCode;
+  return buildTcmRateSelectOptions(source, selected);
+});
 
 /** 单味特殊煎法下拉选项 */
 const dosageInstructionSelectOptions = computed(() =>
@@ -373,6 +405,10 @@ const prescriptionStatusTagType = computed(() => {
   }
   return resolveTcmRxStatusTagType(activePrescription.value?.statusEnum);
 });
+
+const prescriptionStatusTagClass = computed(() =>
+  resolveTcmRxStatusTagClass(activePrescription.value?.statusEnum),
+);
 
 const prescriptionStatusLabel = computed(() =>
   resolveTcmRxStatusLabel(activePrescription.value?.statusEnum),
@@ -616,15 +652,15 @@ async function loadDecoctionUnitPrice(encounterId: string, patientId: string) {
       encounterId,
       patientId,
       organizationUnitId,
-      keyword: TCM_DECOCTION_ACTIVITY_NAME,
+      keyword: TCM_DECOCTION_ACTIVITY_BUS_NO,
       pageNo: 1,
       pageSize: 20,
       productTableNames: [ACTIVITY_DEFINITION_TABLE],
     });
     const { content: rawRows } = parsePagedRowsFromApiData<DoctorStationAdviceCatalogRowDto>(res);
     const matched = rawRows.find((row) => {
-      const name = String(row.name ?? '').trim();
-      return name === TCM_DECOCTION_ACTIVITY_NAME;
+      const busNo = String(row.busNo ?? '').trim();
+      return busNo === TCM_DECOCTION_ACTIVITY_BUS_NO;
     });
     if (!matched) {
       decoctionUnitPrice.value = 0;
@@ -925,7 +961,11 @@ async function reload() {
   loadedTcmTabContextKey.value = resolveTcmTabContextKey();
 }
 
-defineExpose({ reload });
+defineExpose({
+  reload,
+  /** 总览快捷开立：新建中药处方并进入开立 */
+  openNewPrescription: () => handleAddPrescription({ focusSearch: true }),
+});
 
 /** KeepAlive 内仅激活页签拉数；换患者时由 watch 刷新当前可见 Tab */
 const isTabActive = ref(false);
@@ -1269,8 +1309,17 @@ function validateActivePrescriptionForSave(): boolean {
   return validatePrescriptionForSave(rx);
 }
 
-/** 写操作前确保已接诊 */
+/** 收费开立写操作前：接诊 + BR-DOR-012（暂存/签发/补代煎） */
 async function ensureReceptionBeforeWrite(): Promise<boolean> {
+  if (!contextReady.value) {
+    ElMessage.warning('请先选择患者');
+    return false;
+  }
+  return ensureBeforeChargeProducingWrite();
+}
+
+/** 非正向收费写操作前：仅接诊（撤回/取消代煎；退费类不算 BR-DOR-012） */
+async function ensureReceptionBeforeNonChargeWrite(): Promise<boolean> {
   if (!contextReady.value) {
     ElMessage.warning('请先选择患者');
     return false;
@@ -1336,7 +1385,7 @@ async function handleRevokePrescription() {
     ElMessage.warning('草稿处方请使用删除');
     return;
   }
-  const ok = await ensureReceptionBeforeWrite();
+  const ok = await ensureReceptionBeforeNonChargeWrite();
   if (!ok) return;
   const body = buildWithdrawRequest(
     props.encounterId.trim(),
@@ -1369,7 +1418,7 @@ async function handleVoidDecoctionCharge() {
   } catch {
     return;
   }
-  const ok = await ensureReceptionBeforeWrite();
+  const ok = await ensureReceptionBeforeNonChargeWrite();
   if (!ok) return;
   await runVoidTcmDecoctionCharge({
     encounterId: props.encounterId.trim(),
@@ -1476,11 +1525,11 @@ async function handleCancelStopLongTermPrescription() {
 }
 
 /**
- * 弹窗选择按方开立时间（默认当前时刻到分钟）。
- * @returns 选中的 YYYY-MM-DD HH:mm；取消为 null
+ * 弹窗选择按方开立时间（默认当前时刻到秒，秒为 00）。
+ * @returns 选中的 YYYY-MM-DD HH:mm:ss；取消为 null
  */
 async function promptTcmOpenedBusinessTime(): Promise<null | string> {
-  let picked = dayjs().format('YYYY-MM-DD HH:mm');
+  let picked = dayjs().second(0).millisecond(0).format('YYYY-MM-DD HH:mm:ss');
   try {
     await ElMessageBox({
       title: '按方改开立时间',
@@ -1502,9 +1551,9 @@ async function promptTcmOpenedBusinessTime(): Promise<null | string> {
                   picked = next;
                 },
                 type: 'datetime',
-                valueFormat: 'YYYY-MM-DD HH:mm',
-                format: 'YYYY-MM-DD HH:mm',
-                timeFormat: 'HH:mm',
+                valueFormat: 'YYYY-MM-DD HH:mm:ss',
+                format: 'YYYY-MM-DD HH:mm:ss',
+                timeFormat: 'HH:mm:ss',
                 clearable: false,
                 teleported: true,
                 style: 'width: 100%',
@@ -1523,8 +1572,8 @@ async function promptTcmOpenedBusinessTime(): Promise<null | string> {
 }
 
 /**
- * 将分钟精度时间规范为后端秒级字符串。
- * @param value DatePicker 值 YYYY-MM-DD HH:mm
+ * 将界面时间规范为后端秒级字符串（缺秒补 00）。
+ * @param value DatePicker 值 YYYY-MM-DD HH:mm 或 HH:mm:ss
  */
 function normalizeTcmOpenedTimeInput(value: string): string {
   const raw = String(value ?? '')
@@ -2284,7 +2333,12 @@ watch(sidebarKeyword, () => {
     <aside
       class="tcm-advice-root__sidebar flex h-full min-h-0 flex-col border-r border-[var(--el-border-color-lighter)] bg-white p-2"
     >
-      <ElInput v-model="sidebarKeyword" placeholder="搜索组套/历史处方" clearable class="mb-1.5" />
+      <ElInput
+        v-model="sidebarKeyword"
+        placeholder="搜索组套/历史处方"
+        clearable
+        class="tcm-advice-root__sidebar-search mb-1.5"
+      />
 
       <ElScrollbar v-loading="sidebarLoading" class="min-h-0 flex-1">
         <ElTree
@@ -2346,7 +2400,7 @@ watch(sidebarKeyword, () => {
       <ElEmpty v-if="!contextReady" class="m-auto" description="请先选择患者" />
 
       <template v-else>
-        <!-- 页签与操作同一行，贴紧下方处方面板 -->
+        <!-- 页签与操作同一行，贴紧下方处方面板；仅按钮皮对齐西医嘱 chrome -->
         <div class="tcm-advice-root__chrome flex min-w-0 flex-nowrap items-center gap-2">
           <ElTabs
             v-model="activePrescriptionKey"
@@ -2370,6 +2424,7 @@ watch(sidebarKeyword, () => {
               class="tcm-rx-panel__status"
               title="医嘱状态"
               :type="prescriptionStatusTagType"
+              :class="prescriptionStatusTagClass"
               size="small"
               effect="light"
               round
@@ -2378,7 +2433,7 @@ watch(sidebarKeyword, () => {
             </ElTag>
           </div>
 
-          <div class="tcm-rx-panel__toolbar shrink-0">
+          <div class="tcm-rx-panel__toolbar shrink-0" role="toolbar" aria-label="处方操作">
             <div class="tcm-rx-panel__charge-group">
               <span class="tcm-rx-panel__charge-label">费用状态</span>
               <ElTag
@@ -2392,55 +2447,80 @@ watch(sidebarKeyword, () => {
                 {{ prescriptionChargeStatusLabel }}
               </ElTag>
             </div>
-            <ElButton type="primary" @click="handleAddPrescription">＋ 新增处方</ElButton>
-            <ElButton type="success" :loading="mutationLoading" @click="handleSaveAllDrafts">
+            <button type="button" class="tcm-chrome-btn" @click="handleAddPrescription">
+              <ElIcon class="tcm-chrome-btn__ico"><Plus /></ElIcon>
+              新增处方
+            </button>
+            <button
+              type="button"
+              class="tcm-chrome-btn tcm-chrome-btn--emphasis"
+              :class="{ 'is-loading': mutationLoading }"
+              :disabled="mutationLoading"
+              @click="handleSaveAllDrafts"
+            >
+              <ElIcon class="tcm-chrome-btn__ico" :class="{ 'is-loading': mutationLoading }">
+                <Document />
+              </ElIcon>
               保存
-            </ElButton>
-            <ElButton
-              type="warning"
-              :loading="mutationLoading"
-              :disabled="isPrescriptionReadonly"
+            </button>
+            <button
+              type="button"
+              class="tcm-chrome-btn tcm-chrome-btn--emphasis"
+              :class="{ 'is-loading': mutationLoading }"
+              :disabled="mutationLoading || isPrescriptionReadonly"
               @click="handleIssuePrescription"
             >
+              <ElIcon class="tcm-chrome-btn__ico" :class="{ 'is-loading': mutationLoading }">
+                <CircleCheck />
+              </ElIcon>
               签发
-            </ElButton>
-            <ElButton :loading="mutationLoading" @click="handleRevokePrescription"> 撤回 </ElButton>
-            <ElButton
+            </button>
+            <button
+              type="button"
+              class="tcm-chrome-btn"
+              :class="{ 'is-loading': mutationLoading }"
+              :disabled="mutationLoading"
+              @click="handleRevokePrescription"
+            >
+              <ElIcon class="tcm-chrome-btn__ico"><RefreshLeft /></ElIcon>
+              撤回
+            </button>
+            <button
               v-if="isInpatientScope"
-              type="warning"
-              plain
-              :loading="mutationLoading"
-              :disabled="!canStopLongTermActivePrescription"
+              type="button"
+              class="tcm-chrome-btn"
+              :disabled="mutationLoading || !canStopLongTermActivePrescription"
               @click="handleStopLongTermPrescription"
             >
               停嘱
-            </ElButton>
-            <ElButton
+            </button>
+            <button
               v-if="isInpatientScope"
-              type="warning"
-              plain
-              :loading="mutationLoading"
-              :disabled="!canCancelStopLongTermActivePrescription"
+              type="button"
+              class="tcm-chrome-btn"
+              :disabled="mutationLoading || !canCancelStopLongTermActivePrescription"
               @click="handleCancelStopLongTermPrescription"
             >
               取消停嘱
-            </ElButton>
-            <ElButton
+            </button>
+            <button
               v-if="isInpatientScope"
-              plain
-              :loading="mutationLoading"
-              :disabled="!canChangeOpenedTimeActivePrescription"
+              type="button"
+              class="tcm-chrome-btn"
+              :disabled="mutationLoading || !canChangeOpenedTimeActivePrescription"
               @click="handleChangeOpenedTimePrescription"
             >
               改开立时间
-            </ElButton>
-            <ElButton
-              type="danger"
-              :loading="mutationLoading"
+            </button>
+            <button
+              type="button"
+              class="tcm-chrome-btn tcm-chrome-btn--danger"
+              :disabled="mutationLoading"
               @click="() => void handleDeletePrescription()"
             >
+              <ElIcon class="tcm-chrome-btn__ico"><Delete /></ElIcon>
               删除
-            </ElButton>
+            </button>
           </div>
         </div>
 

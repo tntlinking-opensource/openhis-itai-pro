@@ -116,6 +116,7 @@
 | `requestingOrgId` | `Long` | 否 | 开立科室 |
 | `costOrgId` | `Long` | 否 | 成本科室 |
 | `quantityValue` | `BigDecimal` | 是 | 数量 |
+| `requestedRefundQuantity` | `BigDecimal` | 否 | 申请退费拟退量（数量半退）；空=整行拟退；保留量=`quantityValue`−本字段；撤销申请清空；再生新行不继承 |
 | `quantityUnit` | `String` | 是 | 数量单位 |
 | `unitPrice` | `BigDecimal` | 是 | 单价 |
 | `totalPrice` | `BigDecimal` | 是 | 总价 |
@@ -274,7 +275,17 @@
 | `mapSettledAncestorToActiveRegenerationLeafId(Long encounterId)` | 祖先 `SETTLED` → 链末端 `PLANNED`/`PENDING_SETTLEMENT` 叶 | 反结 Pre、半退收口 |
 | `collectSupersededSettledAncestorIdsFromRows(List<ChargeItem>)` | 同就诊已装载行的链解析（内存） | 与上同口径 |
 
-**契约**：自链末端有效再生叶沿 `refund_id` **向上递归**；支持多轮「结算→反结→再结算」形成的 `SETTLED→…→PENDING_SETTLEMENT` 多层链；`ChargeItemQueryService` 与 `ChargeItemDomainService` 写侧 Gate 均委托本组件。
+**契约**：自链末端有效再生叶沿 `refund_id` **向上递归**；有效再生叶含 `PLANNED`/`PENDING_SETTLEMENT`，以及**再结后仍带血缘 `refund_id` 的 SETTLED 正向叶**（防费用清单两代翻倍）；并收口 `refund_id` 指向已被替代祖先的冲销负向历史行。支持多轮「结算→反结→再结算」形成的 `SETTLED→…→PENDING_SETTLEMENT→SETTLED` 多层链；`ChargeItemQueryService` 与 `ChargeItemDomainService` 写侧 Gate 均委托本组件。
+
+### 5.0a 冲销链解链 — `ChargeItemOffsetChainSupport`
+
+| 方法 | 用途 | 规则 |
+| --- | --- | --- |
+| `isOffsetChargeLine(ChargeItem)` | 数量或金额为负 → 冲销留痕（再生正向不算） | 与实体 `isPricingOffsetLine` 对齐：`isPricingOffsetLine` 另要求 `refund_id` 非空，且金额为负亦判冲销（防数量漏取反）；费用明细取消类标红用本方法，**禁止**仅凭 `refund_id` |
+| `resolveOffsetNettingTargetId(offset, byId, leafMap)` | 跳过中间负行 → 正向源 → 优先正向再生叶 | **BR-IP-AUD-017** / 医保 init |
+| `resolvePositiveOffsetSource(offset, byId)` | 落到正向源实体（无叶映射） | 医保 `init_feedetl_sn` |
+
+**契约**：出院校对、费用轧差、CHS 2301/2204 退单组包共用；写侧反结须已禁止 refund→refund，本组件兜底历史脏链。
 
 ### 5.1 写侧 — `ChargeItemDomainService`
 
@@ -482,12 +493,27 @@
 
 | 绑定项 | 内容 |
 | ------ | ---- |
-| `repositoryChecks` | `findAllByProcedureIdIn`；结算 Gate；内存筛选执行族 |
-| `statusTransitionMethod` | 逻辑删除 `PENDING_SETTLEMENT` + 执行族（`order-execute` / `anesthesia-execute`，`GenerateSource#isOrderExecuteFamilyCode`） |
+| `repositoryChecks` | `findAllByProcedureIdIn`；`resolveSupersededSettledSourceIds`；内存筛选执行族 |
+| `statusTransitionMethod` | 待结算执行族正向行（含反结再生叶）统一软删；冲销负向跳过；**禁止**改成 `PLANNED` |
 | `eventPublishAnchor` | `ChargeItemExecutionCancelledEvent` |
 | `unitTestCaseId` | `TC-CHG-W-005-IP-CXL` |
 
-**方法契约摘要**：**AS-IP-NUR-012** 取消执行 Charge 回退（长临统一）；按 `procedureId` 定位；**须**覆盖麻醉执行分码，禁止仅删 `ORDER_EXECUTE`。
+**方法契约摘要**：**AS-IP-NUR-012** 取消执行 Charge 回退；源 `SETTLED` 冻结（**BR-IP-RVS-011**）；再生叶与普通待结算同删。
+
+---
+
+#### 5.1.5a3 `voidPendingOffsetChargesAfterReturnReject(Long procedureId, Long operatorId)` → `void`
+
+**命令文件**：无独立 Command。入参为原执行主键与操作人。
+
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `repositoryChecks` | `findAllByProcedureIdIn` |
+| `statusTransitionMethod` | 待结算冲销负向逻辑删除；正向账不改；`SETTLED`/`REFUNDING`/`REFUNDED` 整批拒绝 |
+| `eventPublishAnchor` | 不发布新事件 |
+| `unitTestCaseId` | `TC-CHG-W-005-IPR-REJECT` |
+
+**方法契约摘要**：退药驳回后冲销负向不再作为有效退款账。**消费方**：**AS-IP-PHA-003** IF-IPR-05。
 
 ---
 
@@ -498,11 +524,26 @@
 | 绑定项 | 内容 |
 | ------ | ---- |
 | `repositoryChecks` | `findAllByIdIn` |
-| `statusTransitionMethod` | 逻辑删除命中 `PENDING_SETTLEMENT` + `ORDER_EXECUTE` 行 |
-| `eventPublishAnchor` | `ChargeItemExecutionCancelledEvent`（`deleteAll` 后逐条） |
+| `statusTransitionMethod` | 与 **5.1.5a** 同口径（待结算正向含再生叶统一软删） |
+| `eventPublishAnchor` | `ChargeItemExecutionCancelledEvent` |
 | `unitTestCaseId` | `TC-CHG-W-005-IP-DECOCTION-VOID` |
 
-**方法契约摘要**：**BR-IP-TCM-008** 代煎费刷新前 void；应用层 Pre 已按就诊+方+`occurrence`+产品收窄 id。**消费方**：`InpatientTcmDecoctionExecuteSupport#voidOrderExecuteDecoctionChargeAtPlanTime`（`application.../nursestation/orderexecute/support）。
+**方法契约摘要**：**BR-IP-TCM-008** 代煎费刷新前 void；再生叶与普通待结算同删。**消费方**：`InpatientTcmDecoctionExecuteOrchestrator#voidOrderExecuteDecoctionChargeAtPlanTime`。
+
+---
+
+#### 5.1.5c `createOrReactivateOrderExecuteChargeFromExecution(CreateChargeItemCommand cmd)` → `Long`
+
+**命令文件**：`CreateChargeItemCommand.java`（与执行新建同构）
+
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `repositoryChecks` | `findAllByEncounterIdAndServiceTableAndServiceIdAndStatusEnum(PLANNED)`；`findAllByParentId` |
+| `statusTransitionMethod` | 命中再生父叶：父+子 `PLANNED→PENDING`；否则委托 `createPlannedChargeItemFromOrderExecution` |
+| `eventPublishAnchor` | `ChargeItemActivatedByExecutionEvent` 或新建事件 |
+| `unitTestCaseId` | `TC-CHG-W-005-IP-REACTIVATE-REGEN`（建议） |
+
+**方法契约摘要**：诊疗/代煎再执行复用反结再生叶；带 `dispenseId` 的药耗分段不复用。
 
 ---
 
@@ -575,12 +616,14 @@
 
 **命令文件**：`CreateChargeItemsLinkingRegeneratedAnchorsCommand.java`
 
+**字段全集（Item）**：`sourceChargeItemId`,`newServiceTable`,`newServiceId`,`newDispenseTable`,`newDispenseId`,`preservedQuantity`（可选；数量半退保留量）
+
 | 绑定项 | 内容 |
 | ------ | ---- |
 | `statusTransitionMethod` | 新建 `PLANNED` 行并写 `refund_id` 指向源 `SETTLED` |
 | `unitTestCaseId` | `TC-CHG-W-004-REGEN` |
 
-**方法契约摘要**：门诊半退保留链；与 **AS-OP-DOR-004**、**DM-MED-003/WKF-003** 克隆请求联动。
+**方法契约摘要**：门诊半退保留链（全退+重开）；项目半退整行复刻；数量半退 `preservedQuantity` 按源量比例分摊金额；与 **AS-OP-DOR-004**、**DM-MED-003/WKF-003/WKF-004** 克隆请求联动。
 
 ---
 
@@ -632,6 +675,21 @@
 | `unitTestCaseId` | `TC-CHG-W-006a` |
 
 **方法契约摘要**：结算前盖写 `prescription_no` **快照**（不改状态）；期望号空或已一致则跳过；药品真源 `MedicationRequest`；诊疗侧仅申请单 **`AR`**（代煎 companion 不盖方号；**AS-OP-FIN-002 · BR-OPC-026**）。**注释锚点**：装载 -> 比对 -> saveAll。
+
+---
+
+#### 5.1.6d `attachProcedureIdByServiceAnchors(AttachProcedureIdByServiceAnchorsCommand command)` → `void`
+
+**命令文件**：`AttachProcedureIdByServiceAnchorsCommand.java`
+
+**字段全集**：`items[{serviceTable,serviceId,procedureId}]`
+
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `repositoryChecks` | `ChargeItemRepository.findAllByServiceIdIn` 一次装载 |
+| `unitTestCaseId` | `TC-CHG-W-006d` |
+
+**方法契约摘要**：按 `service_table+service_id` 对仍空的 `procedure_id` 补写本趟执行记录（**不改收费状态**；已挂接跳过；对齐 **DM §6.1.6d** / **AS-MT-EXE-001 BR-MT-EXE-025**）。**注释锚点**：收集 serviceId → 批量装载 → 仅空行赋值 → saveAll。
 
 ---
 
@@ -707,21 +765,21 @@
 
 ---
 
-#### 5.1.10 `requestOutpatientBillRefund(RequestOutpatientBillRefundCommand cmd)` → `List<Long>`
+#### 5.1.10 `requestOutpatientBillRefund(BatchChargeItemIdsCommand cmd)` → `void`
 
-**命令文件**：`RequestOutpatientBillRefundCommand.java`
+**命令文件**：`BatchChargeItemIdsCommand.java`
 
-**字段全集**：`billNo`,`chargeItemIds`,`refundAmount`,`operatorId`,`reason`
+**字段全集**：`operatorId`；`items[]`：`chargeItemId`、可选 `requestedRefundQuantity`（数量半退拟退量，须 `0 < 值 < 源 quantity_value`）
 
 | 绑定项 | 内容 |
 | ------ | ---- |
-| `entityInvariantMethod` | `ChargeItem.assertOutpatientRefundRequestAllowed` |
-| `statusTransitionMethod` | `ChargeItem.transitSettledToRefunding` |
-| `repositoryChecks` | `ChargeItemRepository.findSettledByIds` |
-| `eventPublishAnchor` | `new OutpatientBillRefundRequestedEvent(...); DomainEventPublisher.publish(event)` |
+| `entityInvariantMethod` | （批量）源行可进入 `REFUNDING`；拟退量门禁见领域 `stampRequestedRefundQuantityForQuantityHalf` |
+| `statusTransitionMethod` | `SETTLED → REFUNDING`；盖 `occurrence_time=申请时刻`；数量半退写 `requested_refund_quantity` |
+| `repositoryChecks` | `ChargeItemRepository` 按 id 批量装载 |
+| `eventPublishAnchor` | `OutpatientBillRefundRequestedEvent`（批量） |
 | `unitTestCaseId` | `TC-CHG-W-010` |
 
-**方法契约摘要**：前置条件为账单内目标明细已收费且可退费；持久化影响为批量推进 `REFUNDING`；与 **DM-FIN-002** **BR-PMR-017** / **BR-CHG-015** 协同（半退时未选退行后续重开为 `PLANNED`）；失败语义为重复申请按幂等或拒绝策略处理；事件触发发布 `OutpatientBillRefundRequestedEvent`。**注释锚点**：资格校验 -> 状态推进 -> 持久化 -> 事件。
+**方法契约摘要**：前置条件为目标明细已结算且可退费；持久化影响为批量推进 `REFUNDING` 并可选写入 `requested_refund_quantity`；与 **DM-FIN-002** **BR-PMR-017** / **BR-CHG-015** 协同（半退时保留内容后续重开为 `PLANNED`，保留量由申请拟退量推导）；失败语义为拟退量非法拒绝、重复申请按幂等或拒绝策略处理；事件触发发布 `OutpatientBillRefundRequestedEvent`。**注释锚点**：资格校验 -> 拟退量落库 -> 状态推进 -> 持久化 -> 事件。
 
 ---
 
@@ -770,12 +828,12 @@
 | 绑定项 | 内容 |
 | ------ | ---- |
 | `entityInvariantMethod` | 逐行 `status_enum = SETTLED` |
-| `statusTransitionMethod` | 源行不变；批量 `INSERT` 新行 `PENDING_SETTLEMENT` + `refund_id`；组套子行 `parent_id` 重链 |
+| `statusTransitionMethod` | 源行不变；批量 `INSERT` 新行 `PENDING_SETTLEMENT`；正向 `refund_id→源`；负向保持冲销语义并 remap→同批正向叶；组套 `parent_id` 重链 |
 | `repositoryChecks` | `ChargeItemRepository.findAllByIdIn` |
 | `eventPublishAnchor` | `new InpatientChargeItemsRevertedEvent(...); DomainEventPublisher.publish(event)` |
 | `unitTestCaseId` | `TC-CHG-W-012a` |
 
-**方法契约摘要**：住院反结再生（**AS-IP-FIN-004** IF-IP-RVS-01 / **ATD-07 `RecallReverseSettlesupport`**）；源 `SETTLED` 保持终态，插入 `PENDING_SETTLEMENT` 新行 + `refund_id`（**BR-IP-RVS-011**）；多轮结算/反结可叠多层 `refund_id` 链，读侧/Gate 递归追溯见 **`ChargeItemRegenerationChainSupport`**；支付/就诊/发票由应用层编排。**注释锚点**：SETTLED 门禁 -> 复制落库 -> saveAll -> 事件。
+**方法契约摘要**：住院反结再生（**AS-IP-FIN-004** IF-IP-RVS-01）；源 `SETTLED` 保持终态；**正向**新行血缘 `refund_id`；**冲销负向**新行 remap 到同批正向再生叶（**禁止** refund→refund，**BR-IP-RVS-011**）；多轮「结算→反结→中间改费→再结」读侧见 **`ChargeItemRegenerationChainSupport`** + **`ChargeItemOffsetChainSupport`**。**注释锚点**：SETTLED 门禁 -> 复制落库 -> sourceToNewId remap(parent/refund) -> 事件。
 
 ---
 
@@ -999,7 +1057,16 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-24 | **代码先行回写**：§5.1.6d `attachProcedureIdByServiceAnchors`；对齐 **DM v1.6.49** / **AS-MT-EXE-001 BR-MT-EXE-025** |
+| 2026-11-22 | **代码先行回写**：§4.2 / §5.1.10 增 `requestedRefundQuantity`；`requestOutpatientBillRefund` 命令对齐 `BatchChargeItemIdsCommand`；对齐 **DM v1.6.48** |
+| 2026-11-19 | **代码先行回写**：§5.1.5a/5b 废除再生叶 `PENDING→PLANNED`，统一软删；对齐 **DM v1.6.40** |
+| 2026-10-24 | **代码先行回写**：§5.1.5a/5b 再生叶 `PENDING→PLANNED`；§5.1.5c `createOrReactivateOrderExecuteChargeFromExecution`；对齐 **DM v1.6.33** / **BR-IP-RVS-011** |
+| 2026-10-22 | §5.0a `isOffsetChargeLine` / `isPricingOffsetLine`：金额为负亦判冲销；费用明细取消类标红禁止仅凭 `refund_id`；对齐 **DM v1.6.32** / **AS-IP-NUR-006 BR-IP-CDT-018** |
+| 2026-10-22 | §5.1.5a 执行族 void 含 `surgery-execute`；对齐 **DM v1.6.31** / 手麻手术划价·执行分码 |
+| 2026-10-21 | §5.0 **BR-REF-020**：再结后 SETTLED 正向血缘叶仍替代祖先 + 收口祖先冲销负向历史；对齐 **DM v1.6.30**（费用清单防翻倍） |
+| 2026-10-20 | §5.0a `ChargeItemOffsetChainSupport`；§5.1.12a 负向反结 remap 正向叶（禁止 refund→refund）；对齐 **DM v1.6.29** / **BR-IP-RVS-011** |
 | 2026-10-16 | §5.1.5a 执行族 void（含 `anesthesia-execute`）；对齐 **DM v1.6.27** / **AS-IP-NUR-012 BR-IP-CXL-008** |
+| 2026-11-10 | 费用明细日窗/页脚 `sumFeeDetailSaleTotalPriceByEnteredDateWindow` **`parent_id IS NULL`**；对齐 **DM v1.6.38** / **AS-RPT-009 BR-RPT-IFD-012** |
 | 2026-10-13 | §5.2 待结算聚合 **`parent_id IS NULL`**；对齐 **DM v1.6.25**（院内展示余额不双计子项账单） |
 | 2026-09-06 | §3.1/`prescriptionNo` 结算快照语义；对齐 **DM v1.6.19** / **AS-OP-FIN-002 · BR-OPC-026** |
 | 2026-08-04 | **BR-OPC-016**：实体 `enteredDate`=收费时间；§5.1.7/11/12/14 退费完成与住院结算写 `enterer_*`；命令形态对齐 `BatchChargeItemIdsCommand`；对齐 **DM v1.6.14** |

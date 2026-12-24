@@ -5,6 +5,7 @@ import type {
 } from '#/api/basic/order-template';
 import type {
   NurseStationPricingCatalogRowDto,
+  NurseStationPricingChargeSourceEnum,
   PrepickedProductKeyDto,
 } from '#/api/inpatient/nurse-station/inpatient-nurse-station-inpatient-billing.types';
 import type { PricingCatalogCategory } from './map-nurse-station-inpatient-billing';
@@ -50,12 +51,16 @@ export interface PricingOrderTemplateSelectedItem {
 /** 划价组套套用入参 */
 export interface ApplyPricingOrderTemplateParams {
   orderTemplateId: string;
-  /** 住院科室（取药模板键回落） */
+  /** 取药模板键回落；手麻站传登录麻醉室/手术室 */
   organizationUnitId?: string;
-  /** 就诊主键（耗材目录优先按就诊科室取药模板） */
+  /** 就诊主键（护士站耗材优先按就诊科室取药模板） */
   encounterId?: string;
+  /** 手麻站传 anesthesia/surgery-pricing，组套耗材按登录科室取药模板 */
+  pricingChargeSourceEnum?: NurseStationPricingChargeSourceEnum;
   /** 已选清单：同项目累加数量 */
   existingSelected?: PricingOrderTemplateSelectedItem[];
+  /** 与划价弹窗「只看库存大于0」一致：true 时组套耗材行也按接口过滤零库存 */
+  positiveQuantityOnly?: boolean;
 }
 
 /** 划价组套套用结果 */
@@ -142,11 +147,21 @@ function groupPrepickedKeysByTable(
   return grouped;
 }
 
-/** 按 prepickedProductKeys 批量拉划价目录（IF-IP-PRC-01） */
+/**
+ * 按 prepickedProductKeys 批量拉划价目录（IF-IP-PRC-01）。
+ *
+ * @param keys 组套行预选键
+ * @param organizationUnitId 取药模板回落；手麻站传登录科室
+ * @param encounterId 就诊主键（护士站耗材优先按就诊科室解析库位）
+ * @param positiveQuantityOnly 与弹窗开关一致；true 时耗材零库存行不返回
+ * @param pricingChargeSourceEnum 手麻站传 anesthesia/surgery-pricing 以切换取药模板键
+ */
 async function fetchPricingCatalogRowsByPrepickedKeys(
   keys: PrepickedProductKeyDto[],
   organizationUnitId?: string,
   encounterId?: string,
+  positiveQuantityOnly?: boolean,
+  pricingChargeSourceEnum?: NurseStationPricingChargeSourceEnum,
 ): Promise<NurseStationPricingCatalogRowDto[]> {
   if (keys.length === 0) {
     return [];
@@ -166,6 +181,10 @@ async function fetchPricingCatalogRowsByPrepickedKeys(
         prepickedProductKeys: chunk,
         organizationUnitId,
         encounterId,
+        positiveQuantityOnly,
+        ...(pricingChargeSourceEnum
+          ? { pricingChargeSourceEnum }
+          : {}),
       });
       const { content } = parsePagedRowsFromApiData<NurseStationPricingCatalogRowDto>(res);
       rows.push(...content);
@@ -288,6 +307,8 @@ export async function applyPricingOrderTemplateToSelectedItems(
     lineKeys.map((item) => item.key),
     params.organizationUnitId,
     params.encounterId,
+    params.positiveQuantityOnly,
+    params.pricingChargeSourceEnum,
   );
   // 目录：定义键 → 首条批号/品级行（组套按品匹配，取首批）
   const catalogByDefinitionKey = new Map<string, NurseStationPricingCatalogRowDto>();

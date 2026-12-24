@@ -1,7 +1,7 @@
 # 住院护士站 · 取消执行 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-012-SDD  
-> 版本：v1.9 | 日期：2026-10-16 | 作者：（待填）
+> 版本：v1.11 | 日期：2026-10-22 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -44,9 +44,9 @@
 | `procedureId`（入参） | 前端勾选 **净剩 COMPLETED** 执行记录主键（**非**新 CANCEL 行 id） |
 | CANCEL 对冲 | 新建 Procedure：`create → start → 挂主执行人 PRIMARY（操作人）→ cancel`；新行 `refund_id` = 被对冲 COMPLETED.id（**BR-IP-CXL-003**）；与执行同构，**禁止**终态无执行人 |
 | 绑定项定位 | 主医嘱 **`requestTable + requestId`** → **`based_on_*` 反查**；来源 **`nurse-pricing`（现行）** + 历史 **`order-execute`**（排除皮试 `doctor-prescription`）；本槽收窄：诊疗 Procedure/`Charge.occurrence` 与主槽 **秒级**对齐；耗材 Charge.`procedure_id`=主 Procedure 或 occurrence 秒级对齐（**BR-IP-CXL-013/014**） |
-| 长临分轨（药 Dispense） | **长临**未发：**统一** `removeUndispensedDispense` |
-| 长临分轨（Charge） | **长临**执行新建：**统一** `voidOrderExecuteChargeItemsByProcedureIds` |
-| 汇总 SUMMARIZED | 同事务：**自动撤整单**（Supply 态分支）→ 剔除取消行 → 剩余非空则 **过滤重建**（新 `summaryNo`；定价同 **IF-IP-SUM-04**） |
+| 长临分轨（药 Dispense） | **长临**未发：**统一** `removeUndispensedDispense`；已发 → `PENDING_REFUND` |
+| 长临分轨（Charge） | 执行族待结算：**已核发** → `offsetOrderExecuteChargeItemsByProcedureIds`（冲销留痕）；**未发/无发放** → `voidOrderExecuteChargeItemsByProcedureIds`（**BR-IP-CXL-008**） |
+| 汇总 SUMMARIZED | 同事务：**自动撤整单**（Supply 态分支）→ 剔除取消行 → 剩余非空则 **过滤重建并自动发送**（新 `summaryNo`；`createSummarySupplyRequest`→`submitApproval`→**APPROVAL**；定价同 **IF-IP-SUM-04** / **BR-IP-SUM-011**） |
 | Supply 态分支 | **PENDING_APPROVAL**：`cancelMedicationDispenseSummary` + `removeByBusNo`；**APPROVAL**：`rejectRequest` + `cancelMedicationDispenseSummary` + **`removeByBusNo`（清驳回残单）**；**AGREE** / 发放 **COMPLETED**：**拒绝**（**EX-IP-CXL-204**） |
 | HTTP | 一律 **`POST`**；Bean **`NurseStationOrderCancelExecuteAppService`** → 前缀 **`nurseStationOrderCancelExecute`** |
 | 写事务 | **单批 ≤50** `procedureId`；**同一 `@Transactional`**；任一步失败 **整批回滚**（**BR-IP-CXL-015**） |
@@ -93,7 +93,7 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | `MedicationDispenseQueryService` | Pre：`listMedicationDispensesByProcedureIds` |
 | `MedicationDispenseDomainService` | Cmd：删/回退/退药/撤汇总/重建汇总 |
 | `ChargeItemQueryService` | Pre：`listChargeItemsByProcedureIds`；结算 Gate |
-| `ChargeItemDomainService` | Cmd：`voidOrderExecuteChargeItemsByProcedureIds` |
+| `ChargeItemDomainService` | Cmd：`offsetOrderExecuteChargeItemsByProcedureIds`（已核发）；`voidOrderExecuteChargeItemsByProcedureIds`（未发） |
 | `InpatientNurseStationTcmsupport | Pre：`expandCancelProcedureIdsByTcmPrescription`（**BR-IP-NUR-012-TCM-001**） |
 | `ServiceRequestQueryService` | Pre：`listServiceRequestsByBasedOnAnchors` |
 | `ServiceRequestDomainService` | Cmd：`removeExecutedServiceRequest` |
@@ -104,7 +104,8 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | `DeviceDispenseNurseWorkflowsupport | Cmd：绑定耗材对称回退 + 库存合并回补 |
 | `InventoryItemDomainService` | Cmd：`increaseQuantities`（绑定耗材已发回补） |
 | `SupplyRequestQueryService` | Pre：`getSupplyByBusNo`、Supply 态乐观校验 |
-| `SupplyRequestDomainService` | Cmd：`removeByBusNo`、`rejectRequest`、`createSummarySupplyRequest` |
+| `SupplyRequestDomainService` | Cmd：`removeByBusNo`、`rejectRequest`、`createSummarySupplyRequest`、`submitApproval`（重建自动发送） |
+| `CurrentManagedOrganizationIdsResolver` | 重建建单/发送写入申领科室（与 IF-IP-SUM-04 同口径） |
 | `ChargeItemQueryService` | Pre：结算 Gate 再生链过滤 |
 | `InpatientMedicationDispenseChargePricingLoader` | Cmd：汇总过滤重建单价（**PENDING_SETTLEMENT** + `dispenseId`，同 IF-IP-SUM-04） |
 | `NurseStationOrderCancelExecuteWriteAssembler` | CANCEL 追加、绑定回退编排、汇总重建上下文 |
@@ -135,11 +136,12 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | 写 | `MedicationDispenseDomainService#createPendingRefundDispense` | 01 Cmd |
 | 写 | `MedicationDispenseDomainService#cancelMedicationDispenseSummary` | 01 Cmd |
 | 写 | `MedicationDispenseDomainService#summarizeMedicationDispenses` | 01 Cmd（过滤重建） |
-| 写 | `ChargeItemDomainService#voidOrderExecuteChargeItemsByProcedureIds` | 01 Cmd |
+| 写 | `ChargeItemDomainService#offsetOrderExecuteChargeItemsByProcedureIds` / `#voidOrderExecuteChargeItemsByProcedureIds` | 01 Cmd（已核发冲销 / 未发逻辑删） |
 | 写 | `ChargeItemDomainService#deactivateChargeByExe` | 01 Cmd |
 | 写 | `SupplyRequestDomainService#removeByBusNo` | 01 Cmd |
 | 写 | `SupplyRequestDomainService#rejectRequest` | 01 Cmd |
-| 写 | `SupplyRequestDomainService#createSummarySupplyRequest` | 01 Cmd（过滤重建） |
+| 写 | `SupplyRequestDomainService#createSummarySupplyRequest` | 01 Cmd（过滤重建建单） |
+| 写 | `SupplyRequestDomainService#submitApproval` | 01 Cmd（过滤重建自动发送；对齐 IF-IP-SUM-04） |
 | 写 | `DeviceDispenseDomainService#revertCompletedBatchToPreparation` | 01 Cmd（绑定耗材） |
 | 写 | `DeviceDispenseDomainService#revertPreparedBatchToPreparation` | 01 Cmd（绑定耗材） |
 | 写 | `DeviceDispenseDomainService#rollbackUndispensedDeviceDispense` | 01 Cmd（绑定耗材 PREPARATION） |
@@ -153,7 +155,7 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | Procedure 终态 | `com.zxplat.domain.share.enums.EventStatus#COMPLETED` / `#CANCEL` | `DM-CLN-004` §2 状态机 | Pre Gate：仅 COMPLETED 可取消 |
 | 发放状态 | `com.zxplat.domain.share.enums.DispenseStatus` | `DM-MED-002` §2 | PREPARATION/SUMMARIZED/COMPLETED 分轨 |
 | 收费状态 | `com.zxplat.domain.share.enums.ChargeItemStatus#PENDING_SETTLEMENT` / `#PLANNED` / `#SETTLED` / `#REFUNDING` / `#REFUNDED` | `DM-ADM-011` §2 | Gate 与 Charge 分轨 |
-| 生成来源 | `GenerateSource#isOrderExecuteFamilyCode`（`ORDER_EXECUTE` / `ANESTHESIA_EXECUTE`） | `DM-ADM-011` §4.2 / §6.1.5a | 执行新建 Charge 逻辑删（含麻醉执行） |
+| 生成来源 | `GenerateSource#isOrderExecuteFamilyCode`（`ORDER_EXECUTE` / `ANESTHESIA_EXECUTE` / `SURGERY_EXECUTE`） | `DM-ADM-011` §4.2 / §6.1.5a | 执行新建 Charge 逻辑删（含手麻执行） |
 | 长临嘱 | `com.zxplat.domain.share.enums.TherapyType#LONG_TERM` / `#TEMPORARY` | `DM-MED-003` §3 `therapy_enum` | Dispense/Charge 分轨 |
 | 供应状态 | `com.zxplat.domain.share.enums.SupplyStatus#PENDING_APPROVAL` / `#APPROVAL` / `#AGREE` | `DM-WKF-006` §2.3 | 汇总撤单分支 **BR-IP-CXL-011/012** |
 | 供应类型 | `com.zxplat.domain.share.enums.SupplyType#MEDICATION_SUMMARY_ORDER` | `DM-WKF-006` §4.1.4 | 过滤重建 type 27 |
@@ -210,7 +212,7 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | `success` | `Boolean` | 整批成功为 `true` |
 | `cancelledProcedureIds` | `List<Long>` | 本次成功对冲的 **原 COMPLETED** procedure 主键（与入参顺序一致的去重子集） |
 | `rebuiltSummaryNos` | `List<String>` | 过滤重建生成的新汇总单号；无重建时 `[]` |
-| `message` | `String` | 成功提示；含重建汇总时可提示「已自动重建汇总单」 |
+| `message` | `String` | 成功提示；含重建汇总时可提示「已自动重建并发送汇总单」 |
 
 **关键校验**
 
@@ -298,7 +300,7 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | 14 | Cmd | `InventoryItemDomainService#increaseQuantities(IncreaseQuantityCommand)` | ⑬ 累计 Map | 仅当 ⑬ 产生已发回补量；**saveAll 后再 publish** |
 | 15 | Cmd | **主医嘱 CANCEL 对冲**（逐条 **2a** 扩行结果，按入参稳定顺序） | ③ + `statusReasonText` | **写库点 C**：`createProcedureRecord` → `startProcedureExecution` → `ProcedureExecutionPerformerOrchestrator#registerPrimaryPerformer` → `cancelProcedureRecord`；记录 `newCancelProcedureId` 映射 |
 | 16 | Cmd | **主医嘱 Dispense 分轨**（逐条 ⑤，与 ③ 药嘱关联） | `therapyEnum` + 发放 `status_enum` | 见下方 **分支表**；**写库点 D** |
-| 17 | Cmd | **主医嘱 Charge 回退**（⑥ + ③ 诊疗无 Dispense） | **长临统一** `voidOrderExecuteChargeItemsByProcedureIds`（**BR-IP-CXL-008/009**） |
+| 17 | Cmd | **主医嘱 Charge 回退**（⑥ + ③ 诊疗无 Dispense） | **已核发** → `offsetOrderExecuteChargeItemsByProcedureIds`（冲销负向 `occurrence_time` **继承源正向**）；**未发/无发放** → `voidOrderExecuteChargeItemsByProcedureIds`（**BR-IP-CXL-008/009**） |
 | 18 | Cmd | **汇总过滤重建**（按 `summaryNo` 去重） | `CancelExecutionSummaryRebuildContext` | 见序号 19～25；**写库点 E** |
 | 19 | Asm | `Mapper#toCancelNurseStationOrderExecutionsResponse` | ① 成功对冲集合 + ⑱ 新 summaryNo | — |
 
@@ -321,7 +323,7 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | 18d | Cmd | **若 APPROVAL** | `rejectRequest` + `cancelMedicationDispenseSummary` + **`removeByBusNo`**（驳回残单含取消行，必须删掉再重建） |
 | 18e.1 | Cmd | **剔除行 BR-IP-CXL-007** | 撤汇总后剔除行已回 **PREPARATION**；**长临统一** `removeUndispensedDispense` |
 | 18e | Pre | `listMedicationDispensesBySummaryNo`（**撤单前预读**）+ 内存过滤 | 剔除 `excludedDispenseIds`；剩余为空 → **跳过 18f 重建**（18e.1 仍执行）；撤单后 `summary_no` 已清空，故须在 18c/18d **之前**预读全量 id |
-| 18f | Cmd | **剩余非空** | `InpatientMedicationDispenseChargePricingLoader#mapPendingSettlementChargeByDispenseIds`（**仅 PENDING_SETTLEMENT**，键=`dispenseId`）→ `buildMergeGroupsByLocationAndPrice` → `summarizeMedicationDispenses` → `createSummarySupplyRequest`（初态 **PENDING_APPROVAL**）；合并规则同 **AS-IP-NUR-010 IF-IP-SUM-04**；**禁止**用 `listChargeItemsForMedicationDispensePricing` + `serviceId` |
+| 18f | Cmd | **剩余非空** | `InpatientMedicationDispenseChargePricingLoader#mapPendingSettlementChargeByDispenseIds`（**仅 PENDING_SETTLEMENT**，键=`dispenseId`）→ `buildMergeGroupsByLocationAndPrice` → `summarizeMedicationDispenses` → `createSummarySupplyRequest`（瞬态 **PENDING_APPROVAL**）→ **同事务** `submitApproval`→**APPROVAL**（写 `apply_time`）；合并规则与自动发送同 **AS-IP-NUR-010 IF-IP-SUM-04 / BR-IP-SUM-011**；**禁止**停在草稿导致药房待核对不可见；**禁止**用 `listChargeItemsForMedicationDispensePricing` + `serviceId` |
 
 > **互斥说明**：18c 与 18d **只执行其一**——若快照为 **PENDING_APPROVAL** 走 18c，否则若 **APPROVAL** 走 18d；其他态已在 18b 拒绝。
 
@@ -335,6 +337,7 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | `MedicationDispenseReserveReleasedEvent` / 删除事件 | 16 未发删/回退；**18e.1 剔除行删/回退** | 待发池、**IF-IP-SUM-01** |
 | `MedicationDispenseSummaryCancelledEvent` | 18c/18d | 汇总 Tab |
 | `MedicationDispenseSummarizedEvent` | 18f | 新 summaryNo |
+| `SupplyRequestSubmittedEvent` | 18f `submitApproval` | 药房待核对队列 / 汇总 Tab 审批态 |
 | `MedicationDispensePendingRefundCreatedEvent` | 16 COMPLETED | **AS-IP-PHA-002** 退药队列 |
 | DeviceDispense / InventoryItem 回补事件 | 13～14 | 库存查询 |
 
@@ -377,7 +380,7 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | 承诺 | 代码位置 | 关联步骤 |
 | --- | --- | --- |
 | 汇总 Supply 态乐观校验 | `WriteAssembler#withdrawAndRebuildSummaryIfNeeded` | §3.2 序号 18b |
-| 域层 Charge 结算 Gate | `ChargeItemDomainService#voidOrderExecuteChargeItemsByProcedureIds` | §3.2 序号 17 |
+| 域层 Charge 回退 | `ChargeItemDomainService#offsetOrderExecuteChargeItemsByProcedureIds` / `#voidOrderExecuteChargeItemsByProcedureIds` | §3.2 序号 17 |
 
 ### 6.3 重试与容错
 
@@ -407,8 +410,8 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 | --- | --- | --- | --- |
 | 长期药·未发 | Dispense 删除 + Charge 逻辑删 | 集成 | P0 |
 | 临时药·未发 | Dispense→DRAFT + Charge→PLANNED 无 procedureId | 集成 | P0 |
-| 汇总·待发送 | 自动撤单 + 过滤重建；取消行不在新单 | 集成 | P0 |
-| 汇总·已发送 | reject + removeByBusNo + 重建；驳回残单无取消行；并发 AGREE 拒绝 | 集成 | P0 |
+| 汇总·待发送 | 自动撤单 + 过滤重建并自动发送（新单 APPROVAL）；取消行不在新单 | 集成 | P0 |
+| 汇总·已发送 | reject + removeByBusNo + 重建并自动发送；驳回残单无取消行；并发 AGREE 拒绝 | 集成 | P0 |
 | 已发药 | PENDING_REFUND；原 COMPLETED 保留 | 集成 | P0 |
 | 绑定诊疗 | based_on 反查；派生 SR 软删 + Charge 回退 | 集成 | P0 |
 | 绑定耗材 | based_on 反查；已发回补；DeviceRequest 不变 | 集成 | P0 |
@@ -445,6 +448,11 @@ zxplat/health-application/.../application/shared/nursestation-device-dispense/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.14 | 2026-12-07 | **文档纠偏**：§1 长临 Charge 分轨 / 依赖表与写方法表对齐已核发 `offset` + 未发 `void`（废止「统一 void」旧句）；交叉 **AS v1.22** |
+| v1.13 | 2026-12-02 | **BR-IP-CXL-008**：序号 17 已核发改 `offsetOrderExecute`；冲销负向 `occurrence_time` 继承源正向；对齐 **AS v1.21** / **DM-ADM-011 v1.6.52** |
+| v1.12 | 2026-10-23 | **BR-IP-CXL-011 / 18f**：过滤重建后同事务 `submitApproval`→APPROVAL（对齐 IF-IP-SUM-04）；依赖表补 `submitApproval` / `CurrentManagedOrganizationIdsResolver`；对齐 **AS v1.18** |
+| v1.11 | 2026-10-22 | **BR-IP-CXL-018**：取消 Gate / 整方扩行仅护士侧 Procedure；对齐 **AS v1.17** / **BR-IP-EXE-044** |
+| v1.10 | 2026-10-22 | **BR-IP-CXL-008**：执行族含 `surgery-execute`；对齐 **AS v1.16** / **DM-ADM-011 v1.6.31** |
 | v1.9 | 2026-10-16 | **BR-IP-CXL-008**：`voidOrderExecuteChargeItemsByProcedureIds` 覆盖执行族（含 `anesthesia-execute`）；对齐 **AS v1.15** / **DM-ADM-011 v1.6.27** |
 | v1.8 | 2026-10-12 | **BR-IP-CXL-013/014**：本槽关联秒级 occurrence + Charge.occurrence 回落；`filterBinding*ForSlot` 防纳秒差漏冲；对齐 **AS v1.14** |
 | v1.7 | 2026-10-09 | **BR-IP-CXL-013**：`loadBindingServiceRequests` 仅保留 `order-execute`；排除皮试检查 companion；对齐 **AS v1.12** |

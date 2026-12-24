@@ -32,19 +32,20 @@ interface StaffGroupBucket {
   title: string;
 }
 
-const CUSTOM_SHORTCUT_ACCENT = '#0066e6';
-const CUSTOM_SHORTCUT_ICON_BG = '#eff6ff';
-const CUSTOM_SHORTCUT_ICON_BG_NEXT = '#dbeafe';
+/** 明青主题快捷入口色（对齐产品 primary） */
+const CUSTOM_SHORTCUT_ACCENT = '#006d75';
+const CUSTOM_SHORTCUT_ICON_BG = '#e7f4f5';
+const CUSTOM_SHORTCUT_ICON_BG_NEXT = '#c8e7ea';
 
 const STAFF_GROUP_STYLE: Pick<
   WorkbenchGroupConfig,
   'accentColor' | 'accentGradient' | 'icon' | 'iconBgColors' | 'iconColors' | 'subtitle'
 > = {
-  accentColor: '#0066e6',
-  accentGradient: 'linear-gradient(135deg, #3b82f6 0%, #0066e6 100%)',
+  accentColor: '#006d75',
+  accentGradient: 'linear-gradient(135deg, #3aa8ad 0%, #006d75 100%)',
   icon: 'lucide:layout-grid',
-  iconBgColors: ['#eff6ff', '#e8f0fe', '#dbeafe', '#d6e4ff'],
-  iconColors: ['#0066e6', '#1d5bb8', '#1e4a9e', '#1e3a7a'],
+  iconBgColors: ['#e7f4f5', '#d8eef0', '#c8e7ea', '#b7dfe3'],
+  iconColors: ['#006d75', '#005960', '#004d54', '#004148'],
   subtitle: '',
 };
 

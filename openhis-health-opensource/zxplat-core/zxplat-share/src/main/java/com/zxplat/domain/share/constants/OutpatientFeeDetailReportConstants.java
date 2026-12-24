@@ -27,8 +27,8 @@ public interface OutpatientFeeDetailReportConstants {
     /** 默认分页大小（就诊块数/页）。 */
     int DEFAULT_PAGE_SIZE = 10;
 
-    /** 导出行数上限。 */
-    int EXPORT_MAX_ROWS = 50000;
+    /** 导出行数上限（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** 导出 xlsx MIME 类型。 */
     String EXPORT_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

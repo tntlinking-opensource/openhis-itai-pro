@@ -1,8 +1,9 @@
 /**
- * QuickDateRange 组件的 Props 类型
+ * QuickDateRange 组件的 Props 类型。
+ * 单框日期区间，快捷方式在展开面板内（今天/昨天/本周等）。
  */
 export interface QuickDateRangeProps {
-  /** 透传给日期选择器的其他属性 */
+  /** 透传给日期选择器的其他属性（可覆盖 shortcuts） */
   attrs?: Record<string, any>;
   /** 是否可清空 */
   clearable?: boolean;

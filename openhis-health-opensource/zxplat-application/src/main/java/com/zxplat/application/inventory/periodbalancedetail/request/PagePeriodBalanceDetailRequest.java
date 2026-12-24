@@ -45,4 +45,9 @@ public class PagePeriodBalanceDetailRequest extends AbstractHealthPageRequest {
     /** 账平筛选：true 仅账平，false 仅不平，null 不过滤。 */
     @Schema(description = "账平筛选：true 仅账平，false 仅不平，null 不过滤")
     private Boolean isBalance;
+
+    /** 货位主键；空则该维不过滤。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "货位主键 locationStoreId")
+    private Long locationStoreId;
 }

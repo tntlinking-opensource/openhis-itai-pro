@@ -1,13 +1,16 @@
 <!--
-  药库进货单批量选品弹窗：TableLayout 展示选品列表，点击行加入已选区域。
+  药库进货单批量选品弹窗：L2ListShell + ElTable 选品，点击行加入已选区域。
 -->
 <script setup lang="ts">
 import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
 
 import { computed, ref, watch } from 'vue';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 import { ElButton, ElMessage } from 'element-plus';
+
+import L2FormItemsQuery from '#/components/l2/l2-form-items-query.vue';
+import L2SchemaElTable from '#/components/l2/l2-schema-el-table.vue';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
 
 import { pageProductsForInboundReceiptApi } from '#/api/inventory/warehouse/inbound-receipt';
 import AppDialog from '#/components/app-dialog.vue';
@@ -318,24 +321,22 @@ watch(
           class="purchase-inbound-batch-dialog__pane purchase-inbound-batch-dialog__pane--pick"
         >
           <SectionTitle title="可选项目" />
-          <TableLayout
-            :table-data="tableData"
-            :loading="loading"
+          <L2ListShell
             :total="total"
-            :query-params="queryParams"
-            :form-items="formItems"
-            :table-columns="pickTableColumns"
-            row-key="id"
-            border
-            stripe
-            highlight-current-row
-            :max-height="420"
-            @query="handleQuery"
-            @reset="handleReset"
+            :page-no="queryParams.pageNo"
+            :page-size="queryParams.pageSize"
             @pagination="handlePagination"
-            @row-click="handlePickRowClick"
           >
-            <template #toolbar-actions>
+            <template #query>
+              <L2FormItemsQuery
+                :form-items="formItems"
+                :query-params="queryParams"
+                :searching="loading"
+                @search="() => handleQuery(queryParams)"
+                @reset="handleReset"
+              />
+            </template>
+            <template #toolbar>
               <ElButton
                 type="primary"
                 plain
@@ -345,33 +346,36 @@ watch(
                 全选
               </ElButton>
             </template>
-          </TableLayout>
+            <L2SchemaElTable
+              :data="tableData"
+              :loading="loading"
+              :columns="pickTableColumns"
+              :max-height="420"
+              row-key="id"
+              highlight-current-row
+              @row-click="handlePickRowClick"
+            />
+          </L2ListShell>
         </section>
 
         <section
           class="purchase-inbound-batch-dialog__pane purchase-inbound-batch-dialog__pane--selected"
         >
           <SectionTitle :title="`已选项目（${selectedRows.length}）`" />
-          <TableLayout
-            :table-data="selectedRows"
-            :loading="false"
-            :total="selectedRows.length"
-            :query-params="{ pageNo: 1, pageSize: 20 }"
-            :table-columns="selectedTableColumns"
-            :show-top-query="false"
-            :show-pagination="false"
-            :show-default-buttons="false"
-            row-key="id"
-            border
-            stripe
-            :max-height="420"
-          >
-            <template #rowActions="{ row }">
-              <ElButton link type="danger" @click.stop="removeSelected(row as ProductPickRow)">
-                移除
-              </ElButton>
-            </template>
-          </TableLayout>
+          <L2ListShell :show-pagination="false">
+            <L2SchemaElTable
+              :data="selectedRows"
+              :columns="selectedTableColumns"
+              :max-height="420"
+              row-key="id"
+            >
+              <template #rowActions="{ row }">
+                <ElButton link type="danger" @click.stop="removeSelected(row as ProductPickRow)">
+                  移除
+                </ElButton>
+              </template>
+            </L2SchemaElTable>
+          </L2ListShell>
         </section>
       </div>
     </div>

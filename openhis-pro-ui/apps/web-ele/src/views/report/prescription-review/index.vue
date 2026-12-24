@@ -17,6 +17,7 @@ import { Page } from '@zxplat/common-ui';
 import { Download, Refresh, Search } from '@element-plus/icons-vue';
 import {
   ElButton,
+  ElCheckbox,
   ElDatePicker,
   ElFormItem,
   ElInput,
@@ -65,13 +66,25 @@ interface QueryState {
   reasonableValue?: string;
   /** 重点药类型 KeyDrugType code；空=不限 */
   keyDrugType?: string;
-  /** 药品性质 KeyDrugType code；空=不限 */
-  medicinePropertyCode?: string;
+  /** 被点评处方类别 rx_type_code；空=不限 */
+  rxTypeCode?: string;
   /** 处方号或点评业务号关键字 */
   keyword?: string;
+  /** 是否在当前筛选命中集上随机抽取 100 张 */
+  randomSampleFlag: boolean;
+  /**
+   * 随机抽取种子；勾选后每次点搜索换新；翻页保持不变以稳住同批样本
+   */
+  randomSampleSeed?: number;
 }
 
 const PAGE_TITLE = '处方点评记录';
+
+/** 普通列表默认每页条数。 */
+const DEFAULT_PAGE_SIZE = 50;
+
+/** 随机抽取开启时每页条数（一页看完最多 100 张样本）。 */
+const RANDOM_SAMPLE_PAGE_SIZE = 100;
 
 /**
  * 导出列与工作表数据列一致（无序号；field 落在后端 @Excel 白名单）。
@@ -100,11 +113,12 @@ const total = ref(0);
 
 const reasonableOptions = ref<ApiOptionItem[]>([]);
 const keyDrugTypeOptions = ref<ApiOptionItem[]>([]);
-const medicinePropertyOptions = ref<ApiOptionItem[]>([]);
+const rxTypeOptions = ref<ApiOptionItem[]>([]);
 
 const queryParams = reactive<QueryState>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: DEFAULT_PAGE_SIZE,
+  randomSampleFlag: false,
 });
 
 const tableLoading = computed(() => initLoading.value || pageLoading.value || exportLoading.value);
@@ -188,18 +202,40 @@ function resolveReasonableFlag(): boolean | undefined {
   return undefined;
 }
 
+/**
+ * 生成随机抽取种子（优先 Web Crypto，两次抽取差异更大）。
+ */
+function createRandomSampleSeed(): number {
+  // crypto 可用：两枚 32bit 拼成近 53bit 安全整数，避免 Date.now 位运算截断撞车
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint32Array(2);
+    crypto.getRandomValues(buf);
+    const hi = buf[0] ?? 0;
+    const lo = buf[1] ?? 0;
+    return (hi * 0x1_0000_0000 + lo) % Number.MAX_SAFE_INTEGER;
+  }
+  // 无 crypto 时退回 Math.random 混时间戳
+  return Date.now() ^ Math.floor(Math.random() * 0x7fff_ffff);
+}
+
 /** 组装筛选请求体（不含分页）。 */
 function buildFilterBody(): Omit<PagePrescriptionReviewsRequest, 'pageNo' | 'pageSize'> {
-  return {
+  const body: Omit<PagePrescriptionReviewsRequest, 'pageNo' | 'pageSize'> = {
     reviewedDateFrom: queryParams.reviewedDateFrom || undefined,
     reviewedDateTo: queryParams.reviewedDateTo || undefined,
     openedDateFrom: queryParams.openedDateFrom || undefined,
     openedDateTo: queryParams.openedDateTo || undefined,
     reasonableFlag: resolveReasonableFlag(),
     keyDrugType: queryParams.keyDrugType || undefined,
-    medicinePropertyCode: queryParams.medicinePropertyCode || undefined,
+    rxTypeCode: queryParams.rxTypeCode || undefined,
     keyword: queryParams.keyword?.trim() || undefined,
   };
+  // 仅勾选时带随机参数；种子由搜索入口写入，翻页复用
+  if (queryParams.randomSampleFlag) {
+    body.randomSampleFlag = true;
+    body.randomSampleSeed = queryParams.randomSampleSeed;
+  }
+  return body;
 }
 
 /** 组装分页请求体。 */
@@ -221,7 +257,7 @@ const { run: runInit, loading: initLoading } = useRequest(loadPrescriptionReview
     // 本页仅有效已点评行，不再展示点评状态筛
     reasonableOptions.value = optionDtosToSelectItems(data?.reasonableOptions);
     keyDrugTypeOptions.value = optionDtosToSelectItems(data?.keyDrugTypeOptions);
-    medicinePropertyOptions.value = optionDtosToSelectItems(data?.medicinePropertyOptions);
+    rxTypeOptions.value = optionDtosToSelectItems(data?.rxTypeOptions);
   },
 });
 
@@ -244,22 +280,48 @@ async function getList() {
   tableScrollRef.value?.updateTableHeight();
 }
 
-/** 查询回到第一页。 */
+/** 查询回到第一页；勾选随机时换新种子并固定 100 条/页。 */
 function handleQuery() {
   queryParams.pageNo = 1;
+  // 勾选随机抽取：换种子抽新批，并一页拉满 100 条
+  if (queryParams.randomSampleFlag) {
+    queryParams.randomSampleSeed = createRandomSampleSeed();
+    queryParams.pageSize = RANDOM_SAMPLE_PAGE_SIZE;
+  } else {
+    queryParams.randomSampleSeed = undefined;
+  }
   void getList();
+}
+
+/**
+ * 勾选/取消「随机选择100张」：勾选时改 100 条/页，取消恢复默认页大小。
+ *
+ * @param checked 勾选态（Element Plus change 回调值）
+ */
+function handleRandomSampleChange(checked: boolean | string | number) {
+  const enabled = checked === true;
+  queryParams.randomSampleFlag = enabled;
+  // 勾选：一页看完样本；取消：回到普通默认页大小
+  if (enabled) {
+    queryParams.pageSize = RANDOM_SAMPLE_PAGE_SIZE;
+  } else {
+    queryParams.pageSize = DEFAULT_PAGE_SIZE;
+  }
+  handleQuery();
 }
 
 /** 重置筛选并重新初始化默认日期后查询。 */
 async function handleReset() {
   queryParams.reasonableValue = undefined;
   queryParams.keyDrugType = undefined;
-  queryParams.medicinePropertyCode = undefined;
+  queryParams.rxTypeCode = undefined;
   queryParams.keyword = undefined;
   queryParams.openedDateFrom = undefined;
   queryParams.openedDateTo = undefined;
+  queryParams.randomSampleFlag = false;
+  queryParams.randomSampleSeed = undefined;
   queryParams.pageNo = 1;
-  queryParams.pageSize = 50;
+  queryParams.pageSize = DEFAULT_PAGE_SIZE;
   await runInit();
   await getList();
 }
@@ -354,39 +416,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryParams as Record<string, unknown>">
           <template #fields>
-            <ElFormItem label="点评时间">
-              <ElDatePicker
-                v-model="reviewedDateRange"
-                type="daterange"
-                value-format="YYYY-MM-DD"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                :shortcuts="dateRangeShortcuts"
-                clearable
-                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
-                @change="handleQuery"
-              />
-            </ElFormItem>
-            <ElFormItem label="开方时间">
-              <ElDatePicker
-                v-model="openedDateRange"
-                type="daterange"
-                value-format="YYYY-MM-DD"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                :shortcuts="dateRangeShortcuts"
-                clearable
-                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
-                @change="handleQuery"
-              />
-            </ElFormItem>
             <ElFormItem label="是否合理">
               <ElSelect
                 v-model="queryParams.reasonableValue"
@@ -421,9 +455,9 @@ onMounted(async () => {
                 />
               </ElSelect>
             </ElFormItem>
-            <ElFormItem label="药品性质">
+            <ElFormItem label="处方类别">
               <ElSelect
-                v-model="queryParams.medicinePropertyCode"
+                v-model="queryParams.rxTypeCode"
                 clearable
                 filterable
                 placeholder="全部"
@@ -431,7 +465,7 @@ onMounted(async () => {
                 @change="handleQuery"
               >
                 <ElOption
-                  v-for="item in toSelectOptions(medicinePropertyOptions)"
+                  v-for="item in toSelectOptions(rxTypeOptions)"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
@@ -446,6 +480,45 @@ onMounted(async () => {
                 :class="REPORT_QUERY_CONTROL"
                 @keyup.enter="handleQuery"
                 @clear="handleQuery"
+              />
+            </ElFormItem>
+            <ElFormItem label="随机抽取">
+              <ElCheckbox
+                :model-value="queryParams.randomSampleFlag"
+                @change="handleRandomSampleChange"
+              >
+                随机选择100张
+              </ElCheckbox>
+            </ElFormItem>
+            <!-- 宽日期沉 fields 末尾（08 §5 / §13.2） -->
+            <ElFormItem label="点评时间">
+              <ElDatePicker
+                v-model="reviewedDateRange"
+                type="daterange"
+                unlink-panels
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                :shortcuts="dateRangeShortcuts"
+                clearable
+                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
+                @change="handleQuery"
+              />
+            </ElFormItem>
+            <ElFormItem label="开方时间">
+              <ElDatePicker
+                v-model="openedDateRange"
+                type="daterange"
+                unlink-panels
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                :shortcuts="dateRangeShortcuts"
+                clearable
+                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
+                @change="handleQuery"
               />
             </ElFormItem>
           </template>

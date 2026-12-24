@@ -65,6 +65,7 @@ export interface ConsumableUsageReportFilter {
   dateTo: string;
   sourceCode?: string;
   locationId?: string;
+  locationStoreId?: string;
   feeNatureContractNo?: string;
   recordTypeCode?: string;
   deviceCategoryCodes?: string[];
@@ -75,7 +76,7 @@ export interface ConsumableUsageReportFilter {
   organizationId?: string;
   /**
    * 明细行合并：LINE / BY_DEFINITION；仅住院明细。
-   * BY_DEFINITION = 同就诊+品规净合计（患者使用源）。
+   * 空默认 BY_DEFINITION = 同就诊+品规净合计（患者使用源）。
    */
   lineMergeMode?: ConsumableUsageLineMergeMode | string;
 }
@@ -143,6 +144,8 @@ export interface ConsumableUsageDetailRowDto {
   organizationName?: string;
   locationId?: string;
   locationName?: string;
+  locationStoreId?: string;
+  locationStoreName?: string;
   statusOrTypeEnum?: string;
   statusOrTypeEnum_enumText?: string;
   quantity?: number | string;

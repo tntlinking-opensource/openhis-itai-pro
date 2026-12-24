@@ -26,7 +26,7 @@ public class AdmissionConditionItem {
     /** 诊断说明。 */
     private String description;
 
-    /** 是否中医诊断（中医一病一症成组提交时为 true）。 */
+    /** 是否中医诊断（中医疾病/证候行提交时为 true）。 */
     private Boolean tcmFlag;
 
     /** 中医病证组号（同组病名与证候共用；可空由编排层分配序列号）。 */

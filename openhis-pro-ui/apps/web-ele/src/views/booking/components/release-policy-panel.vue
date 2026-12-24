@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
+/** 放号策略列表面板（L2）。 */
 import type { ReleasePolicyDto } from '#/api/booking/booking-policy';
 
 import { onMounted, reactive, ref } from 'vue';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import {
   deleteReleasePolicyApi,
@@ -23,6 +25,8 @@ import {
   ElInputNumber,
   ElMessage,
   ElMessageBox,
+  ElTable,
+  ElTableColumn,
   ElTooltip,
 } from 'element-plus';
 import { QuestionFilled } from '@element-plus/icons-vue';
@@ -51,18 +55,6 @@ const query = reactive({
   keyword: '',
 });
 
-const formItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '策略编码/名称' },
-];
-
-const columns: TableColumn[] = [
-  { prop: 'policyName', label: '策略名称', minWidth: 160 },
-  { prop: 'advanceDays', label: '提前天数', width: 90 },
-  { prop: 'slotMinutes', label: '时段(分)', width: 90 },
-  { prop: 'capacityPerSlot', label: '单段容量', width: 90 },
-  { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-];
-
 const { run: runPage, loading } = useRequest(pageReleasePoliciesApi, {
   manual: true,
   onSuccess: (res) => {
@@ -83,6 +75,28 @@ function notifyChanged() {
   emit('changed');
 }
 
+/** 序号列（随分页偏移） */
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
+
+/** 空单元格占位 */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+/** 重置筛选并回到第一页 */
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
+  void loadList();
+}
+
+/** 触发查询（回第一页） */
 function handleSearch() {
   query.pageNo = 1;
   void loadList();
@@ -157,24 +171,66 @@ onMounted(() => {
     <p class="release-policy-panel__hint">
       未配置「放号时段」时，自动放号按此处策略的时段粒度与单段容量切分号源；已配置放号时段时以放号时段为准。
     </p>
-    <TableLayout
-      v-model:query-params="query"
-      :form-items="formItems"
-      :table-columns="columns"
-      :table-data="list"
+    <L2ListShell
       :total="total"
-      :loading="loading"
-      @search="handleSearch"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="策略编码/名称"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新建策略</ElButton>
       </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-        <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn prop="policyName" label="策略名称" min-width="160" align="center">
+          <template #default="{ row }">{{ cellText(row.policyName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="advanceDays" label="提前天数" width="100" align="center">
+          <template #default="{ row }">{{ cellText(row.advanceDays) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="slotMinutes" label="时段(分)" width="100" align="center">
+          <template #default="{ row }">{{ cellText(row.slotMinutes) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="capacityPerSlot" label="单段容量" width="100" align="center">
+          <template #default="{ row }">{{ cellText(row.capacityPerSlot) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="140" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+            <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog
       v-model="editVisible"

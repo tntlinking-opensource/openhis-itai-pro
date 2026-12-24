@@ -83,6 +83,63 @@ function packTcmHerbGridRows(
   return gridRows;
 }
 
+function parseSlipNumber(value: null | number | string | undefined): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(String(value).trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+/** 数量展示：去掉多余尾零，保持小数语义 */
+function formatMergedSlipNumber(value: number): string {
+  const fixed = value.toFixed(6).replace(/\.?0+$/, '');
+  return fixed === '-0' ? '0' : fixed;
+}
+
+/**
+ * 同方 FIFO 拆批：相同饮片（优先 medReqId，其次 medicationId，再药名）合并发放数量。
+ * 每付 doseValue 取首行非空（同请求拆批各行剂量相同，禁止相加）。
+ */
+export function mergeTcmSlipRowsBySameHerbLots(
+  rows: EncounterMedicationDispenseSlipRowDto[],
+): EncounterMedicationDispenseSlipRowDto[] {
+  const mergedByKey = new Map<string, EncounterMedicationDispenseSlipRowDto>();
+  const keyOrder: string[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    if (!row) continue;
+    const key =
+      str(row.medReqId) ||
+      str(row.medicationId) ||
+      str(row.medicationName) ||
+      str(row.merchandiseName) ||
+      `row-${index}`;
+    const existing = mergedByKey.get(key);
+    if (!existing) {
+      mergedByKey.set(key, { ...row });
+      keyOrder.push(key);
+      continue;
+    }
+    const qtyA = parseSlipNumber(existing.quantity);
+    const qtyB = parseSlipNumber(row.quantity);
+    if (qtyA !== null || qtyB !== null) {
+      existing.quantity = formatMergedSlipNumber((qtyA ?? 0) + (qtyB ?? 0));
+    }
+    if (!str(existing.doseValue) && str(row.doseValue)) {
+      existing.doseValue = row.doseValue;
+    }
+    if (!str(existing.dosageInstructionText) && str(row.dosageInstructionText)) {
+      existing.dosageInstructionText = row.dosageInstructionText;
+    }
+    if (!str(existing.unitText) && str(row.unitText)) {
+      existing.unitText = row.unitText;
+    }
+    if (!str(existing.doseUnitText) && str(row.doseUnitText)) {
+      existing.doseUnitText = row.doseUnitText;
+    }
+  }
+  return keyOrder.map((key) => mergedByKey.get(key)!);
+}
+
 /** slip 行 → 四列饮片网格（发药笺面：发放总量） */
 export function buildTcmHerbGridRowsFromSlipRows(
   rows: EncounterMedicationDispenseSlipRowDto[],

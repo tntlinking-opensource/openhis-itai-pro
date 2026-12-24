@@ -68,6 +68,28 @@ public class StockOutDetailLineDto {
     @Schema(description = "批号")
     private String lotNumber;
 
+    /**
+     * 源货位主键（供应请求行 {@code source_location_store_id}）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键")
+    private Long sourceLocationStoreId;
+
+    /** 源货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    private String sourceLocationStoreName;
+
+    /**
+     * 目的货位主键（供应请求行 {@code purpose_location_store_id}）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键")
+    private Long purposeLocationStoreId;
+
+    /** 目的货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    private String purposeLocationStoreName;
+
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)
     /** 效期起点。 */
     @Schema(description = "效期起点")

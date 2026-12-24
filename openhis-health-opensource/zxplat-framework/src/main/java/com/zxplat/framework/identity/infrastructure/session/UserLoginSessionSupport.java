@@ -141,6 +141,18 @@ public class UserLoginSessionSupport {
     }
 
     /**
+     * 按 JWT 会话实例删除范围（logout 仅有 Refresh、请求上下文无实例时使用）。
+     *
+     * @param loginSessionId JWT {@code loginSessionId}
+     */
+    public void removeSessionInstance(String loginSessionId) {
+        if (loginSessionId == null || loginSessionId.isBlank() || loginSessionId.startsWith("u:")) {
+            return;
+        }
+        instanceScopeStore.remove(loginSessionId.trim());
+    }
+
+    /**
      * 读取当前请求的医院。
      *
      * @param userId   用户主键

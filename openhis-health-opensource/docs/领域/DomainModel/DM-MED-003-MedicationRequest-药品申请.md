@@ -2,7 +2,7 @@
 
 > **限界上下文**：用药域 · 药品申请管理（药品医嘱）  
 > **聚合类型**：单表聚合（物理表 `med_medication_request`；中药付数、代煎、中医标识及味数/煎法等扩展均在主表字段与 `content_json` 承载）  
-> **版本**：v1.3.38
+> **版本**：v1.3.47
 
 ---
 
@@ -12,7 +12,7 @@
 
 药品申请（MedicationRequest）是 HIS 系统中**最核心的聚合之一**，表达一次药品医嘱/处方从**开立（草稿）→ 签发 → 校对 → 执行 → 终止**的完整生命周期。它承载用药医嘱的核心业务字段（药品、剂量、用法、频次、途径、数量、治疗类型等），是药品发放、费用计费、执行记录等下游领域对象的**稳定引用锚点**。
 
-> **医生站开立（与 `DM-CUS-006` / `DM-MED-002` 对齐，AS-IP-DOR-003 / AS-OP-DOR-003）**：**暂存**时**一条编辑行对应一条** `MedicationRequest`（单请求事实）；**`org_id`** 承载**开立/接诊科室**（**`adm_organization.id`**），**不在请求上固化最终发放药房**（`perform_location` 存 **`adm_location.id`** 库位，医生站草稿可空，见 §3 字段表与 **BR-MRQ-029**）。**暂存费用草稿定价**时，应用层 IF-DOR-14 / IF-IP-DOR-14 可在请求载荷中携带 **`dispenseLocationId`**（目录 IF 已解析库位），经 **`ClinicalCatalogPriceResolveSupport#resolveDraftChargePriceLine`** 取 FIFO 批号售价——**仅**用于 `ChargeItem` 草稿择价，**不**写入本聚合 `perform_location`（**BR-MRQ-030**）。查询/展示/过滤「开立科室」**只读 `org_id`**，**禁止**以 `perform_location` 代替组织主键。**门诊临时**与**住院临时**暂存路径一致：仅持久化请求 + **ChargeItem** 草稿，**不在暂存**调用 `MedicationDispenseDomainService#generateDispenseFromTemporaryOrder`。**签发**后由应用编排按模板候选 + FIFO（`replaceFifoDraftDispensesAfterDoctorStationSign`）生成**一条或多条** `MedicationDispense`，**实际库房只写在发放行**。**住院长期**暂存/签发**不**建 `ChargeItem`、**不**建药品 `Dispense`（BR-IP-ORD-005）。
+> **医生站开立（与 `DM-CUS-006` / `DM-MED-002` 对齐，AS-IP-DOR-003 / AS-OP-DOR-003）**：**暂存**时**一条编辑行对应一条** `MedicationRequest`（单请求事实）；**`org_id`** 承载**开立/接诊科室**（**`adm_organization.id`**），**不在请求上固化最终发放药房**（`perform_location` 存 **`adm_location.id`** 库位，医生站草稿可空，见 §3 字段表与 **BR-MRQ-029**）。**暂存费用草稿定价**时，应用层 IF-DOR-14 / IF-IP-DOR-14 可在请求载荷中携带 **`dispenseLocationId`**（目录 IF 已解析库位），经 **`ClinicalCatalogPriceResolveSupport#resolveDraftChargePriceLine`** 取 FIFO 批号售价——**仅**用于 `ChargeItem` 草稿择价，**不**写入本聚合 `perform_location`（**BR-MRQ-030**）。查询/展示/过滤「开立科室」**只读 `org_id`**，**禁止**以 `perform_location` 代替组织主键。**门诊临时**与**住院临时**暂存路径一致：仅持久化请求 + **ChargeItem** 草稿，**不在暂存**调用 `MedicationDispenseDomainService#generateDispenseFromTemporaryOrder`。**门诊签发**后由应用编排按模板候选 + FIFO（`replaceFifoDraftDispensesAfterDoctorStationSign`）生成**一条或多条** `MedicationDispense`（含 `location_store_id`），**实际库房/货位只写在发放行**。**住院药品**签发**不**建发放（BR-IP-ORD-005 / BR-IP-ORD-018）：FIFO 与货位在**护士执行** `generateDispenseFromExecution` 落库；**住院长期**暂存/签发亦**不**建 `ChargeItem`、**不**建药品 `Dispense`。
 
 在 FHIR R5 中，MedicationRequest 通过 `intent` 字段区分请求意图（`order` = 正式医嘱、`original-order` = 原始医嘱、`reflex-order` = 系统自动派生医嘱），通过 `status` 字段表达医嘱在授权流程中的位置。
 
@@ -167,7 +167,7 @@ MedicationRequest（聚合根，单表）
 | 停嘱人标识       | `stopper_id`                  | `Long`     | 否   | **停嘱操作人**（医务人员主键）；停嘱写入；取消停嘱清空；改停嘱时间**不**改本列；与诊疗同构                                                               |
 | 停嘱校对人标识    | `stop_performer_check_id`     | `Long`     | 否   | **停嘱校对人**（护士 Practitioner）；停嘱校对写入；取消停嘱校对/取消停嘱/新停嘱清空；改停嘱时间**保留**；空=停嘱待校或未停嘱；与诊疗同构 |
 | 停嘱校对时间      | `stop_check_time`             | `DateTime` | 否   | 与 `stop_performer_check_id` 成对；改停嘱时间**不**改本列；与诊疗同构 |
-| 数量          | `quantity`                    | `Decimal`  | 是   | **临时/出院带药**=总量；**长期**=单次用量（拆零/最小单位；同名接参、语义分治，§3.3、BR-MRQ-009）。**用量不一致**时仍可写序列首项作兜底；按槽发药以 `quantity_schedule` 为准（空则仍用本列，**BR-MRQ-035**） |
+| 数量          | `quantity`                    | `Decimal`  | 是   | **临时/出院带药**=总量；**长期**=单次用量（拆零/最小单位；同名接参、语义分治，§3.3、BR-MRQ-009）。**库列最高 6 位**（与 `dose`/`first_dose` 同族）；开立 UI **默认两位观感**，超过两位的有效小数才展开。**用量不一致**时仍可写序列首项作兜底；按槽发药以 `quantity_schedule` 为准（空则仍用本列，**BR-MRQ-035**） |
 | 执行次数        | `execute_num`                 | `Integer`  | 否   | 执行次数                                                                                  |
 | 数量单位编码      | `unit_code`                   | `String`   | 是   | 与 `quantity` 配对：临时为总量单位，长期为单次用量单位                                                     |
 | 用法编码        | `method_code`                 | `String`   | 是   | 用法                                                                                    |
@@ -185,7 +185,7 @@ MedicationRequest（聚合根，单表）
 | 用药天数/配药供应天数 | `dispense_per_duration`       | `Integer`  | 否   | 门诊临时典型配合用药天数等（BR-MRQ-010）                                                             |
 | 产品批号        | `lot_number`                  | `String`   | 否   | 开立/发放环节可写                                                                             |
 | 追溯码         | `trace_no`                    | `String`   | 否   | 追溯码                                                                                   |
-| 皮试标志        | `skin_test_flag`              | `Boolean`  | 否   | `false` 否 / `true` 是（以落库与交互契约为准）                                                           |
+| 皮试标志        | `skin_test_flag`              | `Boolean`  | 否   | `false` 否 / `true` 是；**医生站手勾落库真源**（默认不选、**不**跟药典 `MedicationDefinition.skin_test_flag` 预勾；追加成组行不继承上一行） |
 | 输液标志        | `infusion_flag`               | `Boolean`  | 否   | `false` 否 / `true` 是（以落库与交互契约为准）                                                           |
 | 滴速编码        | `speed_code`                  | `String`   | 否   | 输液滴速编码                                                                                |
 | 费用性质标识      | `contract_id`                 | `Long`     | 否   | 引用费用性质（Contract）主键，与 `DM-FIN-001` 的费用性质标识（ContractId）一致；持久化列名与类型若仍为历史形态，以迁移脚本与本稿 **§3** 为准 |
@@ -312,6 +312,7 @@ MedicationRequest（聚合根，单表）
 | `REGISTRATION_REGISTER` | `registration` | 挂号时自动产生 |
 | `ORDER_EXECUTE` | `order-execute` | 医嘱执行产生 |
 | `AUTO_ROLL_FEES` | `auto-roll-fees` | 住院自动滚费产生 |
+| `HALF_REFUND_REOPEN` | `half-refund-reopen` | 门诊半退系统自动重开（业务等同医生重开，仅分码可辨认） |
 
 > **存储口径**：`generate_source_enum` 存 **`getCode()`** 英文字符串；**禁止**数字串作身份。
 
@@ -598,11 +599,11 @@ MedicationRequest（聚合根，单表）
 
 - **业务意义**：基于原单生成退药/退费用的负向药品申请行，并建立 `refund_medicine_id` 关联（**BR-MRQ-013**）。
 - **边界说明**：退费金额结算、库存回补由他域编排；本方法收口负向请求事实。
-- **入参**：原药品申请标识。
+- **入参**：`CreateRefundMedicationOrderCommand`（`originRequestId`、`operatorId`；**可选** `refundQuantity`——数量半退拟退正数，空=按源 `quantity` 全量取反）。
 - **出参**：新药品申请标识，或已存在的未完结负向单标识（幂等）。
-- **前置条件**：原单为正向单（`refund_medicine_id` 为空）；须幂等防重复新建未完结负向单（**BR-MRQ-013**）。
+- **前置条件**：原单为正向单（`refund_medicine_id` 为空）；须幂等防重复新建未完结负向单（**BR-MRQ-013**）；若传 `refundQuantity` 须 `0 < refundQuantity ≤ 源 quantity`。
 - **状态变化**：新单 `initAsRefundNegativeOrder()` 进入 `CANCELLED`（待退口径，与耗材负向单一致；药房退药闭环后由 **`completeMedicationRequestAfterRefund`** 推进 `COMPLETED`）；幂等命中时不改已有行。
-- **聚合内影响**：新建行；`refund_medicine_id` 指向原单；**全量拷贝**原单临床/展示字段；**新** `bus_no`；`quantity` 取原数量**相反数**；处方号 **`markAsRefundFromPrescription`** → **`T` + 原 `prescription_no`**；**已有未完结负向单（未软删且非 `COMPLETED`）时返回已有主键，不抛错**——支撑门诊同一药嘱多收费行共锚（**BR-CHG-001**）及本批内去重；**仅**当原单本身已是负向单（`refund_medicine_id` 非空）时拒绝（文案「已申请退药，请勿重复申请」）。查询范围**仅** `refund_medicine_id = 本原单 id`，**不**按患者/就诊扫他单。
+- **聚合内影响**：新建行；`refund_medicine_id` 指向原单；**全量拷贝**原单临床/展示字段；**新** `bus_no`；`quantity` 取**拟退量或源量**的**相反数**；处方号 **`markAsRefundFromPrescription`** → **`T` + 原 `prescription_no`**；**已有未完结负向单（未软删且非 `COMPLETED`）时返回已有主键，不抛错**——支撑门诊同一药嘱多收费行共锚（**BR-CHG-001**）及本批内去重；**仅**当原单本身已是负向单（`refund_medicine_id` 非空）时拒绝（文案「已申请退药，请勿重复申请」）。查询范围**仅** `refund_medicine_id = 本原单 id`，**不**按患者/就诊扫他单。
 - **事件输出**：`MedicationOrderRefundRequestedEvent`（幂等命中已有行时不重复发布）。
 - **失败语义**：原单已是负向单时拒绝；原单不存在时拒绝。
 
@@ -689,17 +690,17 @@ MedicationRequest（聚合根，单表）
 - **事件输出**：无（首版）。
 - **失败语义**：待分方行缺失 → `MEDICATION_REQUEST_NOT_FOUND`；违反强制装箱规则（成组被拆散、饮片与西药/中成药同单元、**西药与中成药同单元**、**同目录+同用法重复同方**、单组品种/金额超限等）→ 业务异常拒绝。
 
-#### 6.1.16 半退保留链正向克隆（`cloneMedicationRequestForPreservedChargeRegeneration`）
+#### 6.1.16 半退系统自动重开克隆（`cloneMedicationRequestForPreservedChargeRegeneration`）
 
-- **业务意义**：门诊半退「保留行」账单重生时，按**源药品申请**有效事实在本聚合内插入一条**新主键**医嘱，供后续签发/发放/计费重新锚定；与 **DM-ADM-011 §6.1.9a**、**AS-OP-DOR-004** IF-DRA-03 编排对齐。
-- **边界说明**：**正向克隆**语义，**禁止**复用 `createRefundMedicationOrder` 等退费负向命令充当「再生」；发放、费用行由各自聚合编排。
-- **入参**：`CloneMedicationRequestForPreservedChargeRegenerationCommand`（至少含 `sourceMedicationRequestId`、`operatorId`）。
+- **业务意义**：门诊半退自动化代开：按源药品申请用药事实插入**新主键**医嘱，业务等同医生重开后再收费；与 **DM-ADM-011 §6.1.9a**、**AS-OP-FIN-003** IF-REF-05 对齐（**禁止**申请侧 IF-DRA-03 调用）。
+- **边界说明**：**正向新开**，**禁止**用退费负向命令充当重开；**禁止**改写源单终态。新行落 **`ACTIVE`**、`generate_source=half-refund-reopen`；清空批号/追溯；**复刻**源 `execute_num`（**计划**执行次数）；已完成次数由发放/执行事实统计，**禁止**误清计划次数致「计划 0 次」。数量半退传 `preservedQuantity` 时按保留量/源量比例缩放计划次数（向下取整，至少 1）；**不**继承源 **`group_id`/`package_id`**（源行仍在就诊列表展示已退费，同组成组号会被医生站西药列表并组）；**不** `initDraft`、**不**发草稿事件。
+- **入参**：`CloneMedicationRequestForPreservedChargeRegenerationCommand`（`sourceMedicationRequestId`、`operatorId`；**可选** `preservedQuantity`）。
 - **出参**：新药品申请主键。
-- **前置条件**：源申请可加载且未逻辑删除；`status_enum` **不得**为 `CANCELLED` / `HOLD`；`CloneMedicationRequestForPreservedChargeRegenerationCommand` 之 `sourceMedicationRequestId` 与 `operatorId` 均非空。
-- **状态变化**：新行 `status_enum = DRAFT`（`initDraft`）。
-- **聚合内影响**：按源行复制可对齐之业务字段；签发与退费链字段清空（含 `prescription_no`、`sign_code`、`refund_medicine_id`、`performer_check_id`、`check_time`、`status_reason`、`stop_time` 等）；`based_on_table`=`med_medication_request`、`based_on_id`=源主键；新 `bus_no`（按日序列）；`recorder_id` / `requester_id`=`operatorId`；`req_opened_time`=当前时刻、`req_authored_time`=空；`is_deleted=false`；落库前执行 `validateDosageSemantics`。
-- **事件输出**：**先** `save` **后**发布 **`MedicationOrderDraftCreatedEvent`**（**B.14**）。
-- **失败语义**：`MEDICATION_REQUEST_INVALID_ARGUMENT`（入参或 `operatorId` 为空）；`MEDICATION_REQUEST_NOT_FOUND`（源不存在）；`MEDICATION_REQUEST_RULE_CONFLICT`（源已删、源状态为取消/暂挂、或剂量不变式校验失败等）。
+- **前置条件**：源可加载且未删；`status_enum` **不得**为 `CANCELLED` / `HOLD`；若传 `preservedQuantity` 须 `0 < preservedQuantity < 源 quantity`。
+- **状态变化**：新行 → **`ACTIVE`**（可收费签发态；**禁止**拷贝源 `COMPLETED`）。
+- **聚合内影响**：复刻用药事实；`based_on_*` 仅血缘；新 `bus_no`；**新 `prescription_no`**（`getSeqByDay(COMPOSITE_PRESCRIPTION)`，与门诊签发同口径；**禁止**空号或沿用源方号，避免发药单「处方号 —」）；**`group_id`/`package_id` 置空**；`requester_id`/`recorder_id` 复刻源开立人；`validateDosageSemantics`。
+- **事件输出**：无草稿创建事件（**B.14**）。
+- **失败语义**：`MEDICATION_REQUEST_INVALID_ARGUMENT` / `MEDICATION_REQUEST_NOT_FOUND` / `MEDICATION_REQUEST_RULE_CONFLICT`。
 
 #### 6.1.17 撤销未完结负向退药申请（`voidOpenRefundMedicationOrder`）
 
@@ -716,6 +717,16 @@ MedicationRequest（聚合根，单表）
 - **业务意义**：门诊退费撤销后，清理因退费流程重开产生的无效草稿行。
 - **入参**：相关 Command。
 - **出参**：—。
+
+#### 6.1.18a 作废半退保留误克隆药嘱（`voidPreservedChargeRegenerationCloneRequests`）
+
+- **业务意义**：申请侧误再生清理配套——软删半退保留链克隆药嘱（须 `based_on` 指向正向药嘱），**不限 DRAFT**（可含误复刻的签发态脏单）。
+- **边界说明**：仅软删；发放释占由应用层先调 `MedicationDispenseDomainService#releaseDispenseReserve`。合法执行侧重开克隆勿在收口前误调。
+- **入参**：克隆药嘱主键集合 + `operatorId`。
+- **出参**：无（`void`）。
+- **前置条件**：空批或无操作人则静默跳过；无 `based_on` 或非药嘱表锚点则跳过该行。
+- **状态变化**：逻辑删除。
+- **失败语义**：无硬失败。
 
 #### 6.1.19 代煎作废后清除 suffering 标记（`clearSufferingFlagAfterDecoctionVoided`）
 
@@ -1138,6 +1149,15 @@ Practitioner          MedicationRequest              ChargeItem         Medicati
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.3.47 | 2026-11-22 | **§6.1.16**：半退重开复刻/按保留量缩放 `execute_num`（计划次数）；禁误清致「计划 0 次」；代码先行回写 |
+| v1.3.46 | 2026-11-22 | **§6.1.16**：半退自动重开**不**继承 `group_id`/`package_id`（防与已退费源行医生站并组）；代码先行回写 |
+| v1.3.45 | 2026-11-22 | **§6.1.16**：半退自动重开新开 `prescription_no`（CP 日序）；禁空号/禁沿用源方号；对齐 **AS-OP-FIN-003 v1.1.12**；代码先行回写 |
+| v1.3.44 | 2026-11-22 | **§6.1.16 / §4.5**：半退系统自动重开落 `ACTIVE`+`half-refund-reopen`；禁止拷贝源 `COMPLETED`；代码先行回写 |
+| v1.3.43 | 2026-11-20 | **§6.1.18a** `voidPreservedChargeRegenerationCloneRequests`（误再生克隆清理）；半退克隆归属执行侧 |
+| v1.3.42 | 2026-11-20 | **Gap 关闭**：§6.1.11 `refundQuantity`（数量半退拟退量）；§6.1.16 `preservedQuantity`（保留量克隆）；对齐 **AS-OP-FIN-003 / AS-OP-DOR-004** |
+| v1.3.41 | 2026-11-19 | §1.1 开立口径纠偏：门诊签发 replaceFifo（含货位）；住院药品签发不建发放，执行相位落货位（**DD §6.2 v1.20**） |
+| v1.3.40 | 2026-10-27 | **代码先行回写**：§3 `skin_test_flag` 取消药典预勾口径——默认不选、纯医生手勾；对齐 **AS-OP/IP-DOR-003** / **DM-MED-001 v1.1.19** |
+| v1.3.39 | 2026-10-25 | **代码先行回写**：§3 `quantity` 拆零**最高 6 位**（库 `numeric(18,6)`）；开立 UI 默认两位观感、边际剂量动态抬位；避免 IU→支抹成 0；执行抬整仍见 **BR-IP-EXE-036** |
 | v1.3.38 | 2026-09-23 | **分次用量不一致**：§3 增 `dose_schedule`/`quantity_schedule`；§3.3 长期分述；**BR-MRQ-035**；对齐 **AS-IP-DOR-003 · BR-IP-ORD-037** / **AS-IP-NUR-004 · BR-IP-EXE-040** |
 | v1.3.37 | 2026-09-16 | §6.1.10a：`cancelUnsignedMedicationOrderDraft`（仅未签发 DRAFT，防调价误伤已签发） |
 | v1.3.36 | 2026-09-16 | §6.2.23/24：按药品列未签发草稿 + 硬在途；对齐 **AS-FIN-PRC-001 v0.12**（取消定时/软在途确认） |
@@ -1190,6 +1210,7 @@ Practitioner          MedicationRequest              ChargeItem         Medicati
 | `removeMedicationOrderDraft` |
 | `voidOpenRefundMedicationOrder` |
 | `voidReopenedDraftsAfterOutpatientRefundRevoke` |
+| `voidPreservedChargeRegenerationCloneRequests` |
 | `signMedicationOrder` |
 | `signOffMedicationOrder` |
 | `stopLongTermMedicationOrder` |

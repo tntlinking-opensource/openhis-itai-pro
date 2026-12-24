@@ -351,6 +351,7 @@ public class InventoryDepartmentGainLossMapperImpl implements InventoryDepartmen
         res.setBusNo(head.getBusNo());
         res.setStatusEnum(head.getStatusEnum());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setPractitionerId(head.getPractitionerId());
         res.setApplicantId(head.getApplicantId());
         res.setApplyTime(head.getApplyTime());
@@ -407,6 +408,12 @@ public class InventoryDepartmentGainLossMapperImpl implements InventoryDepartmen
         dto.setReason(line.getReason());
         dto.setRemake(line.getRemake());
         dto.setOccurrenceTime(line.getOccurrenceTime());
+        // 损益落库只写 purpose；详情回填 source 列供 FE source-readonly 回显
+        Long sourceStoreId = line.getSourceLocationStoreId();
+        if (sourceStoreId == null) {
+            sourceStoreId = line.getPurposeLocationStoreId();
+        }
+        dto.setSourceLocationStoreId(sourceStoreId);
         dto.setProductName(null);
         dto.setSpecification(null);
         dto.setManufacturer(null);
@@ -454,6 +461,12 @@ public class InventoryDepartmentGainLossMapperImpl implements InventoryDepartmen
                 item.setCategoryEnum(categoryCode);
                 item.setPurposeTypeEnum(purposeTypeCode);
                 item.setPurposeLocationId(request.getPurposeLocationId());
+                Long purposeStoreId = line.getPurposeLocationStoreId();
+                if (purposeStoreId == null) {
+                    // FE 选品只带回 source：镜像为 purpose 再落库
+                    purposeStoreId = line.getSourceLocationStoreId();
+                }
+                item.setPurposeLocationStoreId(purposeStoreId);
                 item.setOccurrenceTime(line.getOccurrenceTime());
                 item.setPractitionerId(request.getPractitionerId());
                 item.setReason(line.getReason());
@@ -490,6 +503,7 @@ public class InventoryDepartmentGainLossMapperImpl implements InventoryDepartmen
         }
         CreateGainLossRequest synthetic = new CreateGainLossRequest();
         synthetic.setPurposeLocationId(request.getPurposeLocationId());
+        synthetic.setPurposeLocationStoreId(request.getPurposeLocationStoreId());
         synthetic.setPractitionerId(request.getPractitionerId());
         synthetic.setCategoryEnum(request.getCategoryEnum());
         synthetic.setLines(request.getLines());
@@ -806,6 +820,7 @@ public class InventoryDepartmentGainLossMapperImpl implements InventoryDepartmen
         InventoryItemModel inv, ProductDefinitionDisplayDto pr) {
         ProductDefinitionItemDto dto = new ProductDefinitionItemDto();
         dto.setInventoryItemId(inv.getId());
+        dto.setPurposeLocationStoreId(inv.getLocationStoreId());
         dto.setProductTableName(inv.getItemTable());
         dto.setProductDefinitionId(inv.getItemId());
         dto.setAvailableQuantity(inv.getQuantity());
@@ -816,6 +831,7 @@ public class InventoryDepartmentGainLossMapperImpl implements InventoryDepartmen
             dto.setProductName(pr.getProductName());
             dto.setSpecification(pr.getTotalVolume());
             dto.setManufacturer(pr.getManufacturer());
+            dto.setApprovalNumber(pr.getApprovalNumber());
         } else {
             dto.setProductName(null);
             dto.setSpecification(null);

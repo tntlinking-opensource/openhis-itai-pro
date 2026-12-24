@@ -38,6 +38,8 @@ export interface InpatientExamApplyPrintSource {
   performOrgName?: string;
   orderingPractitionerName?: string;
   orderDateText?: string;
+  /** 单据标题；治疗申请单传「住院治疗申请单」，缺省为住院检查单 */
+  documentTitle?: string;
 }
 
 function str(value: null | number | string | undefined): string {
@@ -53,7 +55,7 @@ export function buildInpatientExamApplyPrintData(
 ): InpatientExamApplyPrintData {
   return {
     hospitalName: str(source.hospitalName),
-    documentTitle: '住院检查单',
+    documentTitle: str(source.documentTitle) || '住院检查单',
     inpatientNo: str(source.inpatientNo),
     patientName: str(source.patientName),
     genderEnumText: str(source.genderEnumText),

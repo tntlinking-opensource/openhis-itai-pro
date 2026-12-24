@@ -4,6 +4,8 @@
  */
 package com.zxplat.application.inventory.department.deptissuereturn.response;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.application.inventory.department.deptissuereturn.dto.LinkableIssueReturnLineDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
@@ -28,6 +30,17 @@ public class GetLinkableIssueDetailResponse {
     /** 科室药房 purposeLocationId。 */
     @Schema(description = "科室药房 purposeLocationId")
     private String purposeLocationId;
+
+    /**
+     * 科室药房货位主键；与源领用单 {@code purpose_location_store_id} 一致，未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
+    /** 科室药房货位名称 purposeLocationStoreName（详情 enrich）。 */
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    private String purposeLocationStoreName;
 
     /** 科室药房名称 purposeLocationName。 */
     @Schema(description = "科室药房名称 purposeLocationName")

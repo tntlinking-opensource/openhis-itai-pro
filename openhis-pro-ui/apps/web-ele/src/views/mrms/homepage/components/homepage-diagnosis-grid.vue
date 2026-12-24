@@ -291,8 +291,8 @@ function handleConfirmDoctorChange(row: DiagnosisLineDto, practitionerId: unknow
       </ElButton>
     </div>
     <div class="hp-diag-grid__scroll">
-      <ElTable :data="displayRows" border size="small" empty-text="暂无数据">
-        <ElTableColumn type="index" label="序号" width="52" align="center" />
+      <ElTable :data="displayRows" border empty-text="暂无数据">
+        <ElTableColumn type="index" label="序号" width="72" align="center" class-name="hp-col-index" label-class-name="hp-col-index" />
         <ElTableColumn label="诊断类型" width="132" align="center">
           <template #default="{ row }">
             <ElSelect

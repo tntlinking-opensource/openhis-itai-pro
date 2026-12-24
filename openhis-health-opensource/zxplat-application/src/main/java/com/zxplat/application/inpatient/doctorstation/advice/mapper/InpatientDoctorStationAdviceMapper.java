@@ -9,6 +9,7 @@ import com.zxplat.application.inpatient.doctorstation.advice.dto.InpatientDoctor
 import com.zxplat.application.inpatient.doctorstation.advice.dto.StopLongTermAdviceLineRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.ChangeInpatientDoctorStationAdviceBusinessTimeRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.ChangeLongTermMedicationDoseInpatientDoctorStationAdviceRequest;
+import com.zxplat.application.inpatient.doctorstation.advice.request.CorrectSettledEntrustInpatientDoctorStationAdviceRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.CreateDischargeInpatientDoctorStationAdviceRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.PageInpatientDoctorStationAdviceCatalogRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.SaveInpatientDoctorStationAdviceDraftBatchRequest;
@@ -29,6 +30,7 @@ import com.zxplat.domain.administration.encounter.queries.model.InpatientEncount
 import com.zxplat.application.shared.product.ProductDefinitionPageQuery;
 import com.zxplat.domain.workflow.servicerequest.command.CancelStopServiceRequestCommand;
 import com.zxplat.domain.workflow.servicerequest.command.ChangeServiceRequestBusinessTimeCommand;
+import com.zxplat.domain.workflow.servicerequest.command.CorrectSettledEntrustAdviceCommand;
 import com.zxplat.domain.workflow.servicerequest.command.CreateDischargeRequestCommand;
 import com.zxplat.domain.workflow.servicerequest.command.CreateServiceRequestDraftCommand;
 import com.zxplat.domain.workflow.servicerequest.command.ModifyServiceRequestDraftCommand;
@@ -277,6 +279,20 @@ public interface InpatientDoctorStationAdviceMapper {
     ChangeServiceRequestBusinessTimeCommand toChangeServiceRequestBusinessTimeCommand(
         ChangeInpatientDoctorStationAdviceBusinessTimeRequest request,
         Long operatorId
+    );
+
+    /**
+     * 装配结算后嘱托改错领域命令（IF-IP-DOR-29）。
+     *
+     * @param request    改错请求
+     * @param operatorId 操作人（须为开立人）
+     * @param content    已 trim 的嘱托正文
+     * @return 领域命令
+     */
+    CorrectSettledEntrustAdviceCommand toCorrectSettledEntrustAdviceCommand(
+        CorrectSettledEntrustInpatientDoctorStationAdviceRequest request,
+        Long operatorId,
+        String content
     );
 
     /**

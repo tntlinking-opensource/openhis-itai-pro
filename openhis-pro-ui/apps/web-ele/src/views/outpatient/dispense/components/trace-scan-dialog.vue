@@ -43,6 +43,8 @@ const scanLines = computed((): TraceBatchScanLine[] =>
     return {
       // id/itemId 统一 string，避免锁定行与明细 find 时 === 对不上
       id: String(row.id ?? ''),
+      patientKey: String(row.patientKey ?? '').trim() || undefined,
+      patientName: String(row.patientName ?? '').trim() || undefined,
       itemId: String(row.medicationId ?? '').trim() || undefined,
       locationId: inventory.locationId || props.defaultLocationId || undefined,
       lotNumber: inventory.lotNumber,

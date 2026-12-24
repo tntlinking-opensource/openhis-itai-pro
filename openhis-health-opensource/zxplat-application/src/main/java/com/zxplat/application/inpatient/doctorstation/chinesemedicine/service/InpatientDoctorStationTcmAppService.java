@@ -42,6 +42,10 @@ import com.zxplat.domain.share.enums.YbMedType;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
+import com.zxplat.application.shared.diagnosis.EncounterDiagnosisReferenceSupport;
+import com.zxplat.application.shared.diagnosis.EncounterDiagnosisSnapshotAssembler;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
+import com.zxplat.application.shared.inpatient.AdmissionPrimaryDiagnosisRetentionGate;
 import com.zxplat.application.shared.option.FrequencyOptionLoader;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -51,8 +55,6 @@ import com.zxplat.application.shared.product.ProductDefinitionCatalogPageLoader;
 import com.zxplat.application.shared.product.DoctorStationCatalogPositiveStockLocationBinder;
 import com.zxplat.application.shared.product.ProductDefinitionPageQuery;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
-import com.zxplat.application.shared.diagnosis.EncounterDiagnosisReferenceSupport;
-import com.zxplat.application.shared.diagnosis.EncounterDiagnosisSnapshotAssembler;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.infrastructure.sequence.BusinessSequenceService;
@@ -96,7 +98,7 @@ public class InpatientDoctorStationTcmAppService {
     /** 中医病证组聚合装配。 */
     private final InpatientTcmDiagnosisAssembler diagnosisAssembler;
 
-    /** 病证组成组完整性策略（默认一病一证；院点可 @Primary 放宽）。 */
+    /** 病证组成组完整性策略（产品默认允许单侧；院点可 @Primary 覆盖）。 */
     private final TcmDiagnosisGroupPairingPolicy tcmDiagnosisGroupPairingPolicy;
 
     /** 中药处方列表 enrich 装配。 */
@@ -126,6 +128,8 @@ public class InpatientDoctorStationTcmAppService {
     /** 就诊诊断读（引用门禁）。 */
     private final EncounterQueryService encounterQueryService;
     private final EncounterDiagnosisReferenceSupport encounterDiagnosisReferenceSupport;
+    /** 删除后门禁：禁止删光唯一入院主诊（BR-IP-DOD-013）。 */
+    private final AdmissionPrimaryDiagnosisRetentionGate admissionPrimaryDiagnosisRetentionGate;
 
     /** 药品申请读侧。 */
     private final MedicationRequestQueryService medicationRequestQueryService;
@@ -150,6 +154,9 @@ public class InpatientDoctorStationTcmAppService {
 
     /** 产品定义批量加载。 */
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
+
+    /** 目录医保等级=自费时强制自费合同（全程自费，不上传医保）。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
 
     /** 分页窗口 Gate。 */
     private final PageWindowGate pageWindowGate;
@@ -219,7 +226,7 @@ public class InpatientDoctorStationTcmAppService {
         } else if (DoctorStationTcmConstants.CATALOG_ROLE_SYNDROME.equals(request.getCatalogRole())) {
             sourceIn = DoctorStationTcmConstants.TCM_SYNDROME_SOURCES;
         } else {
-            throw new BusinessException(ErrorCodeConstants.CONDITION_INVALID_ARGUMENT, InpatientDoctorStationTcmConstants.MSG_DIAGNOSIS_GROUP_INCOMPLETE);
+            throw new BusinessException(ErrorCodeConstants.CONDITION_INVALID_ARGUMENT, "请选择病名或证候目录");
         }
         // Pre：ACTIVE 目录分页
         Page<DoctorStationConditionDefinitionRowModel> page = conditionDefinitionQueryService.pageActiveDoctorStationDefinitions(
@@ -363,6 +370,25 @@ public class InpatientDoctorStationTcmAppService {
         headerValidationSupport.validateTherapyAndRateAndHeaderConsistency(request.getPrescriptions());
         // Gate：中草药目录
         assertHerbalProducts(request);
+        Set<Long> batchDefinitionIds = new LinkedHashSet<>();
+        // Pre：收集整批非删除饮片定义，一次读目录医保等级（避免逐行读库）
+        for (TcmRxDraftHeaderRequest header : request.getPrescriptions()) {
+            // 方头无明细行则无饮片需判定
+            if (header.getLines() == null) {
+                continue;
+            }
+            // 遍历方内饮片行，收集需读目录等级的药品定义
+            for (TcmRxDraftLineRequest line : header.getLines()) {
+                // 删除行不再产生费用，不参与等级判定
+                if (!DoctorStationAdviceConstants.LINE_OP_DELETE.equals(
+                    trimToEmpty(line.getLineOp()).toUpperCase(java.util.Locale.ROOT))) {
+                    batchDefinitionIds.add(line.getMedicationDefinitionId());
+                }
+            }
+        }
+        Map<Long, Integer> chrgitmLvByDefinitionId =
+            selfPayCatalogChargePolicy.loadMedicationChrgitmLvByDefinitionId(batchDefinitionIds);
+        Long selfPayContractId = null;
         List<Long> newIds = new ArrayList<>();
         for (TcmRxDraftHeaderRequest header : request.getPrescriptions()) {
             // Gate：绑定病证组
@@ -392,6 +418,15 @@ public class InpatientDoctorStationTcmAppService {
                         ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT, "付数不能为空");
                 }
                 BigDecimal quantity = line.getDose().multiply(header.getChineseHerbsDoseQuantity());
+                Integer lineChrgitmLv = chrgitmLvByDefinitionId.get(line.getMedicationDefinitionId());
+                // Cmd：目录医保等级=自费的饮片强制自费合同（行合同优先于方头，执行挂账按该合同走个人现金户）
+                if (selfPayCatalogChargePolicy.isSelfPayLevel(lineChrgitmLv)) {
+                    // 自费合同全批只解析一次
+                    if (selfPayContractId == null) {
+                        selfPayContractId = selfPayCatalogChargePolicy.enforceContractId(lineChrgitmLv, null);
+                    }
+                    line.setContractId(selfPayContractId);
+                }
                 // Cmd：按 lineOp 执行 CREATE / UPDATE
                 if (DoctorStationAdviceConstants.LINE_OP_CREATE.equals(op)) {
                     CreateHerbalMedicationOrderDraftCommand createCmd = tcmMapper.toCreateHerbalMedicationOrderDraftCommand(
@@ -829,7 +864,7 @@ public class InpatientDoctorStationTcmAppService {
     private void validateTcmDiagnosisBatch(SaveTcmDiagnosisGroupsBatchRequest request) {
         int primaryCount = 0;
         for (TcmDiagnosisGroupItemRequest group : request.getGroups()) {
-            // Gate：默认一病一证；朝阳等院点可通过 @Primary 策略允许单侧
+            // Gate：产品默认允许单侧；院点可通过 @Primary 策略收紧或保持放宽
             tcmDiagnosisGroupPairingPolicy.assertGroupAcceptable(
                 group.getDiseaseDefinitionId(), group.getSyndromeDefinitionId());
             if (group.getPrimaryFlag() != null
@@ -949,16 +984,18 @@ public class InpatientDoctorStationTcmAppService {
         }
         Long[] encounterDiagnosisIds = new Long[] {
             target.getDiseaseEncounterDiagnosisId(), target.getSyndromeEncounterDiagnosisId()};
+        List<Long> removingIds = new ArrayList<>();
         for (Long encounterDiagnosisId : encounterDiagnosisIds) {
+            // Branch：组内缺疾病或证候一侧时跳过空主键
             if (encounterDiagnosisId == null) {
                 continue;
             }
             encounterDiagnosisReferenceSupport.assertNotReferenced(encounterDiagnosisId);
+            removingIds.add(encounterDiagnosisId);
         }
-        for (Long encounterDiagnosisId : encounterDiagnosisIds) {
-            if (encounterDiagnosisId == null) {
-                continue;
-            }
+        // Gate：整组删除后仍须保留入院主诊（BR-IP-DOD-013 / EX-IP-DOD-111）
+        admissionPrimaryDiagnosisRetentionGate.assertDeleteKeepsAdmissionPrimary(encounterId, removingIds);
+        for (Long encounterDiagnosisId : removingIds) {
             RemoveEncounterDiagnosisAssociationCommand rm = new RemoveEncounterDiagnosisAssociationCommand();
             RemoveEncounterDiagnosisAssociationCommand.RemoveEncounterDiagnosisAssociationItemCommand item =
                 new RemoveEncounterDiagnosisAssociationCommand.RemoveEncounterDiagnosisAssociationItemCommand();

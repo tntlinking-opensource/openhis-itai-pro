@@ -47,7 +47,7 @@
 - BR-STM-002：检验项目（`wkf_activity_definition`，不含采血费）跨设备与跨组全局唯一；采血费与耗材允许跨设备、跨组复用；同一合管组内任意目标不可重复（BR-STM-003）  
 - BR-STM-003：保存时同一合管组内目标不可重复  
 - BR-STM-010：开嘱/绑定查询时，activity 已配置合管则优先合管派生绑定，否则回落 `cus_service_device_template`；同批待签发同一合管组采血费/耗材各只带出一份  
-- BR-STM-011（Phase 3，院点 H22010402403 / H22010202493 / H22010200596）：LIS medsync 外发时**同一申请单**（`wkf_service_request.prescription_no`）+ 同一合管组（`deviceId+groupNo`）一组 POST；**不同申请单禁止合管串号**（`prescription_no` 空则本 SR 独占一桶）；`groupCode`/`groupName` 对码字段 `+` 拼接；`applyNo` 取桶内首条 SR 的 `bus_no`（禁止把 `prescription_no` 当 applyNo）  
+- BR-STM-011（Phase 3，院点 H22010402403 / H22010202493）：LIS medsync 外发时**同一申请单**（`wkf_service_request.prescription_no`）+ 同一合管组（`deviceId+groupNo`）一组 POST；**不同申请单禁止合管串号**（`prescription_no` 空则本 SR 独占一桶）；`groupCode`/`groupName` 对码字段 `+` 拼接；`applyNo` 取桶内首条 SR 的 `bus_no`（禁止把 `prescription_no` 当 applyNo）  
 - BR-STM-012（Phase 4，同上院点）：医生站报告查询 LIS 仍逐 SR 列行；打开 PDF 的 `applyNo` 仅在**同一申请单 + 同一合管组**内回落锚点 SR（与外发分桶一致）；跨申请单各用本 SR `bus_no`，禁止整次就诊按合管组串历史报告  
 
 ## 9. 变更记录

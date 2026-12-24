@@ -5,6 +5,7 @@
 package com.zxplat.plugin.chs.domain.share.constants;
 
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 国家医保平台 HTTP 请求头/报文中的 {@code infno}（交易编号）。
@@ -27,6 +28,10 @@ public final class ChsInfNo {
     public static final String PERSON_INFO = "1101";
     /** 【2001】人员待遇享受检查 */
     public static final String PERSON_TREATMENT_CHECK = "2001";
+
+    // —— 药店 ——
+    /** 【2102】药店结算（可被 2601 冲正） */
+    public static final String PHARMACY_SETTLE = "2102";
 
     // —— 门诊结算链 22xx ——
     /** 【2201】门诊挂号 */
@@ -177,22 +182,42 @@ public final class ChsInfNo {
     public static final String PERSON_OPSP_APPROVAL_QUERY = "5302A";
     /** 【2601】冲正交易 */
     public static final String TRANSACTION_CORRECT = "2601";
+
+    /**
+     * 规范可被 【2601】冲正的原交易编号集合：
+     * 2102 / 2207 / 2208 / 2304 / 2305 / 2401。
+     */
+    public static final Set<String> CORRECTABLE_INFNOS = Set.of(
+        PHARMACY_SETTLE,
+        OUTPATIENT_SETTLE,
+        OUTPATIENT_SETTLE_REVOKE,
+        INPATIENT_SETTLE,
+        INPATIENT_SETTLE_REVOKE,
+        INPATIENT_ADMISSION);
+
     /** 【1901】字典表查询/下载 */
     public static final String DICT_QUERY = "1901";
     /** 【4401】住院病案首页信息上传 */
     public static final String MEDCAS_HOMEPAGE = "4401";
+    /** 【4402】住院医嘱记录上传 */
+    public static final String MEDCAS_ORDER = "4402";
+    /** 【4701】电子病历上传 */
+    public static final String EMR_UPLOAD = "4701";
     /** 【4101A】医疗保障基金结算清单信息上传（新） */
     public static final String SETTLE_LIST_UPLOAD = "4101A";
     /** 【4102】医疗保障基金结算清单信息状态修改 */
     public static final String SETTLE_LIST_STATUS = "4102";
     /** 【4103】医疗保障基金结算清单信息查询 */
     public static final String SETTLE_LIST_QUERY = "4103";
+    /** 【4104】医疗保障基金结算清单质控结果查询 */
+    public static final String SETTLE_LIST_QC_QUERY = "4104";
 
     private static final Map<String, String> DISPLAY_NAMES = Map.ofEntries(
         Map.entry(SIGN_IN, "签到"),
         Map.entry(SIGN_OUT, "签退"),
         Map.entry(PERSON_INFO, "人员信息获取"),
         Map.entry(PERSON_TREATMENT_CHECK, "人员待遇享受检查"),
+        Map.entry(PHARMACY_SETTLE, "药店结算"),
         Map.entry(OUTPATIENT_REG, "门诊挂号"),
         Map.entry(OUTPATIENT_REG_REVOKE, "门诊挂号撤销"),
         Map.entry(OUTPATIENT_VISIT_UPLOAD, "门诊就诊信息上传"),
@@ -262,9 +287,12 @@ public final class ChsInfNo {
         Map.entry(TRANSACTION_CORRECT, "冲正交易"),
         Map.entry(DICT_QUERY, "字典表查询"),
         Map.entry(MEDCAS_HOMEPAGE, "住院病案首页信息上传"),
+        Map.entry(MEDCAS_ORDER, "住院医嘱记录"),
+        Map.entry(EMR_UPLOAD, "电子病历上传"),
         Map.entry(SETTLE_LIST_UPLOAD, "医疗保障基金结算清单信息上传"),
         Map.entry(SETTLE_LIST_STATUS, "医疗保障基金结算清单信息状态修改"),
-        Map.entry(SETTLE_LIST_QUERY, "医疗保障基金结算清单信息查询"));
+        Map.entry(SETTLE_LIST_QUERY, "医疗保障基金结算清单信息查询"),
+        Map.entry(SETTLE_LIST_QC_QUERY, "医疗保障基金结算清单质控结果查询"));
 
     /**
      * infno → 中文交易名（运维日志、界面展示）；未知编号原样返回。
@@ -278,6 +306,19 @@ public final class ChsInfNo {
         }
         String key = infno.trim();
         return DISPLAY_NAMES.getOrDefault(key, key);
+    }
+
+    /**
+     * 是否属于规范可冲正交易（可作 2601 的 {@code oinfno}）。
+     *
+     * @param infno 原交易编号
+     * @return 可冲正则 true
+     */
+    public static boolean isCorrectableInfno(String infno) {
+        if (infno == null || infno.isBlank()) {
+            return false;
+        }
+        return CORRECTABLE_INFNOS.contains(infno.trim());
     }
 
     private ChsInfNo() {

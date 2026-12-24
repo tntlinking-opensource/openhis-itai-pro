@@ -13,6 +13,9 @@ import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAs
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
 import com.zxplat.application.inventory.warehouse.returntosupplier.support.ReturnToSupplierInboundLineHelper;
 import com.zxplat.application.inventory.warehouse.returntosupplier.support.ReturnToSupplierRemainingTracePrefiller;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
 import com.zxplat.application.inventory.warehouse.returntosupplier.mapper.InventoryWarehouseReturnToSupplierMapper;
 import com.zxplat.application.inventory.warehouse.returntosupplier.request.*;
 import com.zxplat.application.inventory.warehouse.returntosupplier.response.*;
@@ -55,6 +58,7 @@ import com.zxplat.domain.workflow.supplyrequest.service.SupplyRequestQueryServic
 import com.zxplat.domain.workflow.supplyrequest.support.SupplyPersistedSplitQuantity;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -62,6 +66,7 @@ import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminology
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.infrastructure.integration.insurance.inventory.InventoryThirdPartyUploadExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.inventory.ExtensionIn.InventoryUploadAfterPurchaseReturnExtensionIn;
+import com.zxplat.domain.infrastructure.integration.msfx.MsfxTraceUploadExtension;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -96,6 +101,8 @@ import java.util.Set;
 public class InventoryWarehouseReturnToSupplierAppService {
 
     private final InventoryThirdPartyUploadExtension inventoryUploadExtension;
+    /** 码上放心 202：退供应商同意后自动上传。 */
+    private final MsfxTraceUploadExtension msfxTraceUploadExtension;
 
     private final CurrentManagedOrganizationIdsResolver managedOrganizationIdsResolver;
     private final CurrentPractitionerResolver currentPractitionerResolver;
@@ -112,6 +119,12 @@ public class InventoryWarehouseReturnToSupplierAppService {
     private final SupplierQueryService supplierQueryService;
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
     private final InventoryWarehouseReturnToSupplierMapper returnToSupplierMapper;
+    /** 货位主数据校验与下拉（按库房自适应）。 */
+    private final LocationStoreSupport locationStoreSupport;
+    /** 供应明细行货位写门禁。 */
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    /** 供应明细行货位名称 enrich（详情只读列）。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
     private final TraceNumberSupplyAgreeTraceOrchestrator traceNumberSupplyAgreeTraceOrchestrator;
     private final ReturnToSupplierRemainingTracePrefiller returnToSupplierRemainingTracePrefiller;
 
@@ -190,6 +203,12 @@ public class InventoryWarehouseReturnToSupplierAppService {
         PageQueryBinder.bind(request, listQuery);
         listQuery.setStartDate(request.getApplyTimeFrom());
         listQuery.setEndDate(request.getApplyTimeTo());
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreIdFromSource(
+                request.getLocationStoreId(),
+                request.getSourceLocationStoreId()));
         try {
             // Cmd：按 bus_no 聚合分页查询退货单
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -260,6 +279,11 @@ public class InventoryWarehouseReturnToSupplierAppService {
         this.enrichReturnToSupplierDetailAmountsFromInboundIfMissing(response, lines);
         this.enrichReturnToSupplierDetailCatalogSlotPrices(response.getLines());
         this.refreshReturnToSupplierDetailHeaderTotals(response);
+        // Asm：货位 id→名称，供前端 source 侧只读列回显已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichSourceSideNames(
+            response.getLines(),
+            ReturnToSupplierDetailLineDto::getSourceLocationStoreId,
+            ReturnToSupplierDetailLineDto::setSourceLocationStoreName);
         return response;
     }
 
@@ -289,6 +313,10 @@ public class InventoryWarehouseReturnToSupplierAppService {
         Set<Long> allowed = this.resolveGatedWarehouseLocationIds();
         this.assertLocationAllowed(request.getSourceLocationId(), allowed);
         this.assertLocationAllowed(request.getPurposeLocationId(), allowed);
+        this.supplyLineLocationStoreAssertSupport.assertSourceSideLinesStoresForWriteWhenPresent(
+            request.getSourceLocationId(),
+            request.getLines(),
+            ReturnToSupplierLineDto::getSourceLocationStoreId);
         this.validateSupplierOptional(request.getSupplierId());
         this.assertReturnToSupplierTraceNosWithinWideLimit(request.getLines(), ErrorCodeConstants.WHS_RT_001);
         // Pre：校验明细 ⊆ 进货行、可退余量（BR-SR-009）与源库可用量
@@ -340,6 +368,10 @@ public class InventoryWarehouseReturnToSupplierAppService {
         Set<Long> allowed = this.resolveGatedWarehouseLocationIds();
         this.assertLocationAllowed(request.getSourceLocationId(), allowed);
         this.assertLocationAllowed(request.getPurposeLocationId(), allowed);
+        this.supplyLineLocationStoreAssertSupport.assertSourceSideLinesStoresForWriteWhenPresent(
+            request.getSourceLocationId(),
+            request.getLines(),
+            ReturnToSupplierLineDto::getSourceLocationStoreId);
 
         SupplyByBusNoQuery q = new SupplyByBusNoQuery();
         q.setBusNo(request.getBusNo().trim());
@@ -583,9 +615,16 @@ public class InventoryWarehouseReturnToSupplierAppService {
 
             // 退货与发药同一口径：指定供应商时只扣该供应商；同供应商多行按 FEFO 拆分
             try {
+                // 源侧按供应行已落库货位扣减；未启用货位时 sourceLocationStoreId 为空则同库不收窄
                 this.inventoryItemDomainService.allocateWarehouseMovement(
-                    operatorId, line.getSupplierId(), sourceLocationId, line.getItemTable(), line.getItemId(),
-                    resolvedLot, splitQty);
+                    operatorId,
+                    line.getSupplierId(),
+                    sourceLocationId,
+                    line.getSourceLocationStoreId(),
+                    line.getItemTable(),
+                    line.getItemId(),
+                    resolvedLot,
+                    splitQty);
             } catch (BusinessException ex) {
                 throw new BusinessException(
                     ErrorCodeConstants.WHS_RT_104,
@@ -831,6 +870,11 @@ public class InventoryWarehouseReturnToSupplierAppService {
             this.supplierQueryService.findSupplierNameIfPresent(head.getSupplierId())
                 .ifPresent(res::setSupplierName);
         }
+        // Asm：货位 id→名称，与 getReturnToSupplierDetail 同口径，避免前端下拉未就绪时只显示裸主键
+        this.supplyLineLocationStoreNameEnrichSupport.enrichSourceSideNames(
+            res.getLines(),
+            ReturnableInboundLineDto::getSourceLocationStoreId,
+            ReturnableInboundLineDto::setSourceLocationStoreName);
         return res;
     }
 
@@ -845,6 +889,7 @@ public class InventoryWarehouseReturnToSupplierAppService {
         List<SupplyRequestModel> agreedLines) {
         List<Long> lineIds = new ArrayList<>();
         for (SupplyRequestModel line : agreedLines) {
+            // 无主键行无法组医保/药监出站载荷
             if (line != null && line.getId() != null) {
                 lineIds.add(line.getId());
             }
@@ -860,6 +905,9 @@ public class InventoryWarehouseReturnToSupplierAppService {
                 .setContractBusNo(request.getContractBusNo());
             this.inventoryUploadExtension.uploadAfterPurchaseReturn(command);
         });
+        // Cmd：码上放心 202（同意后自动；失败不回滚退货）
+        this.msfxTraceUploadExtension.runUploadIfEnabled(
+            () -> this.msfxTraceUploadExtension.uploadAfterPurchaseReturn(request.getBusNo()));
     }
 
     /**
@@ -1334,10 +1382,10 @@ public class InventoryWarehouseReturnToSupplierAppService {
     }
 
     /**
-     * 创建/修订前：按行键从来源进货单回填包装单价到命令行（BR-PRICE-SRC-001）。
+     * 创建/修订前：按行键从来源进货单回填行单价到命令行（BR-PRICE-SRC-001）。
      *
-     * <p>领域 {@code SupplyRequestWritePricingSupport#applyReturnToSupplierCommand} 再据此重算
-     * {@code totalPrice}；进货行缺价时由写价门禁回落批号进价（禁止目录药典价）。</p>
+     * <p>回填价与进货 {@code unitCode} 同口径；领域 {@code applyReturnToSupplierCommand} 再带单位码
+     * 归一包装锚后重算 {@code totalPrice}；进货行缺价时回落批号进价（禁止目录药典价）。</p>
      *
      * @param command 待写领域命令
      */

@@ -1,7 +1,7 @@
 # 药房盘点单 · 应用服务详细设计（SDD）
 
 > 编码：AS-INV-PHA-006-SDD  
-> 版本：v0.4 | 日期：2026-05-24 | 作者：（待填）
+> 版本：v0.6 | 日期：2026-11-16 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -20,7 +20,8 @@
 
 | 项 | 约定 |
 | --- | --- |
-| 字段口径 | 同 **WHS-ST-SDD**：**`profitLossQuantity`→`item_quantity`**、**`actualQuantity`→`total_quantity`**、**`actualAmount`→`total_price`**、**`profitLossAmount`→`profit_loss_price`** |
+| 字段口径 | 同 **WHS-ST-SDD**：**`profitLossQuantity`→`item_quantity`**、**`actualQuantity`→`total_quantity`**、**`actualAmount`→`total_price`**、**`profitLossAmount`→`profit_loss_price`**；数量为拆零量，**`unitCode`** 为操作单位（**WHS-ST-SDD-R-006**） |
+| 详情页脚合计 | 同 **WHS-ST-SDD v0.7**：UI 汇总 **实盘总金额 / 盈亏总金额**（共享 `stocktake-main-pane`） |
 | **`bus_no` 生成** | 序号键 **`PST`**（**`SupplyType.busNoSeqPrefixForTypeCode`**）；回退 **`SR`** |
 | 盘点库房 | **`purposeLocationId`** / **`purpose_type_enum`** 真源 |
 | 同意库存 | **WHS-ST-SDD-R-001** 同等适用（**`PHA-ST-SDD-R-001`** 为别名引用） |
@@ -34,6 +35,7 @@
 | **PHA-ST-SDD-R-003** | 同 **WHS-ST-SDD-R-003**：选品 **`LOT_NUMBER_COST`** / 详情 **`PURCHASE`** |
 | **PHA-ST-SDD-R-004** | 同 **WHS-ST-SDD-R-004**：盘点行数量校验例外 |
 | **PHA-ST-SDD-R-005** | 同 **WHS-ST-SDD-R-005**：**`apply_time` / `practitionerId`** |
+| **PHA-ST-SDD-R-006** | 同 **WHS-ST-SDD-R-006**：操作单位与拆零数量分轨；盘盈新建库存项用产品拆零码 |
 
 ## 2. 代码结构
 
@@ -138,6 +140,9 @@ com/openhis/health/application/inventory/pharmacy/stocktake/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v0.6 | 2026-11-16 | 同步母版 **WHS-ST-SDD v0.7**：详情页脚 **实盘总金额 / 盈亏总金额** |
+| v0.5 | 2026-10-28 | 同步母版 **WHS-ST-SDD-R-006**（操作单位 + 拆零数量）；**PHA-ST-SDD-R-006** |
 | v* | 2026-05-28 | **ReadModel 弃用对齐**：§2.1/§2.2 增补 `module.querysupport（`EncounterContextFacade`、`*Loader`）；就诊上下文改 `*EncounterContextQueryModel` + Facade；医嘱列表骨架改 `InpatientOrderListSkeleton` + `InpatientOrderListMergeAssembler`/`InpatientOrderLookupLoader`；§3/§4 序列与 QueryService 口径与 `zxplat` 一致 |（已迁至 application.shared / feature support（见 DISSOLUTION.md））（已迁至 EncounterContextReader / application.shared.encounter）
 | v0.1 | 2026-05-22 | 初稿：药房盘点目标态 SDD；编排互指 **AS-INV-WHS-007-SDD** |
 | v0.2 | 2026-05-22 | 领域 **`createStocktake` 修订** 已落地（与药库共用） |

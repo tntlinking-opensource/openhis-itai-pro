@@ -196,6 +196,15 @@ public class JwtTokenProvider {
     }
 
     /**
+     * Refresh Token 配置过期毫秒（白名单 TTL 对齐用）。
+     *
+     * @return 过期毫秒
+     */
+    public long getRefreshTokenExpirationMs() {
+        return refreshTokenExpiration;
+    }
+
+    /**
      * 从 Token 解析代理上下文；非代理 Token 返回 empty。
      */
     public Optional<ImpersonationInfo> getImpersonationInfoFromToken(String token) {

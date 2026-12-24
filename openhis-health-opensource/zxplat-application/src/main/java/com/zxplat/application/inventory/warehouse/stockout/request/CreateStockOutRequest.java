@@ -24,9 +24,27 @@ public class CreateStockOutRequest {
     @Schema(description = "源药库", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long sourceLocationId;
 
+    /**
+     * 源货位主键（已废弃：货位仅存明细行；保留兼容旧客户端）。
+     *
+     * @deprecated 请使用明细行 {@link com.zxplat.application.inventory.warehouse.stockout.dto.StockOutLineDto#getSourceLocationStoreId()}
+     */
+    @Deprecated
+    @Schema(description = "（已废弃）单头源货位，请改用明细行 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
     /** 目的位置。 */
     @Schema(description = "目的位置", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long purposeLocationId;
+
+    /**
+     * 目的货位主键（已废弃：货位仅存明细行）。
+     *
+     * @deprecated 请使用明细行 {@link com.zxplat.application.inventory.warehouse.stockout.dto.StockOutLineDto#getPurposeLocationStoreId()}
+     */
+    @Deprecated
+    @Schema(description = "（已废弃）单头目的货位，请改用明细行 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
 
     /** 供应类别 SupplyCategory#getCode。 */
     @Schema(description = "供应类别 SupplyCategory#getCode", requiredMode = Schema.RequiredMode.REQUIRED)

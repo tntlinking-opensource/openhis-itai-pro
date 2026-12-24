@@ -431,6 +431,7 @@
 | `AS-INV-DEP-007-科室采购申请单.md`（可选上游） |
 
 
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v0.9.2 | 2026-07-15 | **IF-WHS-PO-01** 增补科室药房下拉 **`departmentPharmacyLocationOptions`**（关联申请弹窗） |
 | v0.9.1 | 2026-07-15 | §3 **GAP-WHS-PO-001** 关闭：领域 **`listProductKeysWhoseLatestLotNearExpiry`** 已落地；返回 **`InventoryProductLatestExpiryNearModel`** |
 | v0.9 | 2026-07-15 | **预警快捷选品**：**IF-WHS-PO-14**；**IF-11** 可选 ids；**BR-WHS-PO-013～016**；§3 **GAP-WHS-PO-001**（最晚效期批读）；对齐 **DM-WKF-008 §6.2.19** |

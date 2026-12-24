@@ -59,7 +59,7 @@ function elementBottom(element: Record<string, unknown>): number {
   return top + height;
 }
 
-/** 库模板尚未含工伤元素时，按红旗日结版式补在内容区下方。 */
+/** 库模板尚未含工伤元素时，按院点日结版式补在内容区下方。 */
 function buildWorkInjuryPrintElements(originTop: number): Record<string, unknown>[] {
   const hlineTop = originTop + 10;
   const titleTop = hlineTop + 10;

@@ -87,4 +87,12 @@ public interface AccountRepository extends JpaRepository<Account, Long>, JpaSpec
      * @return 匹配账户列表（可含停用/软删，调用方过滤）
      */
     List<Account> findAllByContractNo(String contractNo);
+
+    /**
+     * 按险种码批量列出账户（报表职工/居民筛选反查就诊）。
+     *
+     * @param insutypes 平台 {@code insutype} 码集合
+     * @return 匹配账户列表（可含停用/软删，调用方过滤）
+     */
+    List<Account> findByInsutypeIn(Collection<String> insutypes);
 }

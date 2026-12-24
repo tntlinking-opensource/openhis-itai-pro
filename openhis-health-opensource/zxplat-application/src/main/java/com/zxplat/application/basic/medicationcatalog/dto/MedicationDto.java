@@ -12,6 +12,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -123,6 +124,45 @@ public class MedicationDto {
     @Schema(description = "医保是否已对码", example = "true")
     private Boolean ybMatchFlag;
 
+    /** 创建人（{@code zxplat_users.id}）。 */
+    @Schema(description = "创建人用户主键", type = "string")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long createdBy;
+
+    /** 创建人展示名（医务人员姓名优先）。 */
+    @Schema(description = "创建人姓名")
+    private String createdByName;
+
+    /** 创建时间。 */
+    @Schema(description = "创建时间")
+    private LocalDateTime createdAt;
+
+    /** 更新人（{@code zxplat_users.id}）。 */
+    @Schema(description = "更新人用户主键", type = "string")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long updatedBy;
+
+    /** 更新人展示名（医务人员姓名优先）。 */
+    @Schema(description = "更新人姓名")
+    private String updatedByName;
+
+    /** 更新时间。 */
+    @Schema(description = "更新时间")
+    private LocalDateTime updatedAt;
+
+    /** 停用人（{@code adm_practitioner.id}）。 */
+    @Schema(description = "停用人医务人员主键", type = "string")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long stoppedBy;
+
+    /** 停用人展示名。 */
+    @Schema(description = "停用人姓名")
+    private String stoppedByName;
+
+    /** 停用时间。 */
+    @Schema(description = "停用时间")
+    private LocalDateTime stoppedAt;
+
     /** 单次最小用药剂量。 */
     private BigDecimal minUnit;
 
@@ -134,6 +174,14 @@ public class MedicationDto {
 
     /** 医保目录编码或对照码。 */
     private String ybNo;
+
+    /**
+     * 民族药类型 code（ZI01=藏药 / ZI02=蒙药 / ZI03=维药；可空）。
+     *
+     * <p>主档字段；产品药典 UI 可不展示，由院点页控制显隐。</p>
+     */
+    @Schema(description = "民族药类型 code（ZI01/ZI02/ZI03）", example = "ZI02")
+    private String ethnicMedicineTypeCode;
 
     /** 采购单位编码。 */
     @Schema(description = "采购单位编码", example = "DW001")

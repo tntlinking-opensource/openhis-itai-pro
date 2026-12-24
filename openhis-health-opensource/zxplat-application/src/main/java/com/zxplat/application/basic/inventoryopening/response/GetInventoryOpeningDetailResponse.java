@@ -41,6 +41,10 @@ public class GetInventoryOpeningDetailResponse {
     @Schema(description = "库房主键")
     private Long locationId;
 
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 库房名称。 */
     @Schema(description = "库房名称")
     private String locationName;

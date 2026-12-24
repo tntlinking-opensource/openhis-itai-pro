@@ -104,6 +104,12 @@ public class CreateOpeningCommand extends BatchCommand<CreateOpeningCommand.Crea
         private String purposeTypeEnum;
         /** 目标库房位置主键（单端点真源 → {@code purpose_location_id}）。 */
         private Long purposeLocationId;
+        /**
+         * 期初库房货位主键；该库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}；期初入账时写入库存自然键货位维。</p>
+         */
+        private Long purposeLocationStoreId;
         /** 批号。 */
         private String lotNumber;
         /** 生产日期（可选）。 */

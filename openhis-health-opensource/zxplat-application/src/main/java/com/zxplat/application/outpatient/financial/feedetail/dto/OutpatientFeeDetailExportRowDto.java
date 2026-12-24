@@ -109,15 +109,28 @@ public class OutpatientFeeDetailExportRowDto {
     @Excel(name = "售价单价", sort = 20, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
     private BigDecimal saleUnitPrice;
 
-    /** 售价总价（展示 2 位）。 */
+    /**
+     * 售价总价（明细·展示 2 位）。
+     *
+     * <p>导出前经 {@code ReportExportSaleAmountAlignSupport} 长尾对齐并拨到页脚售价合计；
+     * 禁止为对账改写 6 位。</p>
+     */
     @Excel(name = "售价总价", sort = 21, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
     private BigDecimal saleAmount;
 
-    /** 优惠金额（售价总价 − 折后应收；展示 2 位）。 */
+    /**
+     * 优惠金额（折率行差；展示 2 位）。
+     *
+     * <p>支付头抹零/金额差额另有「优惠抹零」独立行，不并入普通项目。</p>
+     */
     @Excel(name = "优惠金额", sort = 22, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
     private BigDecimal discountAmount;
 
-    /** 实收金额（折后应收；展示 2 位）。 */
+    /**
+     * 实收金额（折后应收；展示 2 位）。
+     *
+     * <p>「优惠抹零」行实收为 −差额，使 Σ 实收 = 页脚。</p>
+     */
     @Excel(name = "实收金额", sort = 23, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
     private BigDecimal actualReceivedAmount;
 }

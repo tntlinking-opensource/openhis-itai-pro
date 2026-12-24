@@ -81,10 +81,10 @@ interface QueryFormState {
   workInjuryOnly: boolean;
   insutypeGroup: string;
   organizationId?: string;
-  setlIdKeyword?: string;
-  mdtrtIdKeyword?: string;
-  busNoKeyword?: string;
-  patientNameKeyword?: string;
+  setlIdKeyword: string;
+  mdtrtIdKeyword: string;
+  busNoKeyword: string;
+  patientNameKeyword: string;
 }
 
 const props = defineProps<Props>();
@@ -106,10 +106,10 @@ const queryParams = reactive<QueryFormState>({
   workInjuryOnly: false,
   insutypeGroup: INSUTYPE_GROUP_ALL,
   organizationId: undefined,
-  setlIdKeyword: undefined,
-  mdtrtIdKeyword: undefined,
-  busNoKeyword: undefined,
-  patientNameKeyword: undefined,
+  setlIdKeyword: '',
+  mdtrtIdKeyword: '',
+  busNoKeyword: '',
+  patientNameKeyword: '',
 });
 
 const pageTitle = computed(() =>
@@ -378,10 +378,10 @@ async function handleReset() {
   queryParams.workInjuryOnly = false;
   queryParams.insutypeGroup = INSUTYPE_GROUP_ALL;
   queryParams.organizationId = undefined;
-  queryParams.setlIdKeyword = undefined;
-  queryParams.mdtrtIdKeyword = undefined;
-  queryParams.busNoKeyword = undefined;
-  queryParams.patientNameKeyword = undefined;
+  queryParams.setlIdKeyword = '';
+  queryParams.mdtrtIdKeyword = '';
+  queryParams.busNoKeyword = '';
+  queryParams.patientNameKeyword = '';
   queryParams.pageNo = 1;
   try {
     await runInit();
@@ -483,7 +483,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height>
+  <Page
+    auto-content-height
+    content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0"
+  >
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryBarModel">
@@ -492,6 +495,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="businessDateRange"
                 type="datetimerange"
+                unlink-panels
                 value-format="YYYY-MM-DD HH:mm:ss"
                 :default-time="dateTimeDefaultTime"
                 :shortcuts="dateTimeRangeShortcuts"
@@ -595,14 +599,16 @@ onMounted(async () => {
               />
             </ElFormItem>
           </template>
+          <template #actions>
+            <ElButton :icon="Search" type="primary" @click="handleQuery">查询</ElButton>
+            <ElButton :icon="Refresh" @click="handleReset">重置</ElButton>
+          </template>
         </ReportQueryBar>
       </template>
 
       <template #toolbar>
         <ReportListToolbar :title="pageTitle" :total="total">
           <template #actions>
-            <ElButton :icon="Search" type="primary" @click="handleQuery">查询</ElButton>
-            <ElButton :icon="Refresh" @click="handleReset">重置</ElButton>
             <ElButton :icon="Download" :loading="exportLoading" @click="handleExport">
               导出
             </ElButton>

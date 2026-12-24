@@ -6,8 +6,9 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { getPaymentTypeTagStyles } from '@zxplat/utils';
 import dayjs from 'dayjs';
 
-import { formatInsutype, formatInsutypeShort } from '#/chs/constants/reconciliation';
+import { formatInsutype, formatInsutypeCashierLabel } from '#/chs/constants/reconciliation';
 import { formatInpatientAccountBalancePrimaryText } from '#/utils/inpatient/account-balance-display';
+import { calcInpatientStayDays } from '#/utils/inpatient/calc-inpatient-stay-days';
 import { isPatientAdmittedToday } from '#/utils/inpatient/is-patient-admitted-today';
 import { formatMoneyYuan } from '#/utils/format/money-scale';
 
@@ -42,7 +43,7 @@ interface HouseFilterOption {
 
 const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'] as const;
 
-/** 卡片快捷入口（统一白底描边，不强调开立医嘱；无手术） */
+/** 卡片右键快捷入口（无手术） */
 const SHORTCUTS: LargeScreenShortcut[] = [
   { key: 'order', label: '开立医嘱', tab: '开立医嘱' },
   { key: 'diag', label: '诊断录入', tab: '诊断录入' },
@@ -51,6 +52,12 @@ const SHORTCUTS: LargeScreenShortcut[] = [
   { key: 'temp', label: '体温单', tab: '体温单' },
   { key: 'fee', label: '费用明细', tab: '费用明细' },
 ];
+
+/** 右键菜单：跟随鼠标定位 */
+const contextMenuVisible = ref(false);
+const contextMenuX = ref(0);
+const contextMenuY = ref(0);
+const contextMenuPatient = ref<InpatientDoctorStationPatient | null>(null);
 
 interface Props {
   /** 是否展开大屏 */
@@ -317,6 +324,7 @@ function stopClock() {
 
 /** 收起大屏回到工作台 */
 function handleClose() {
+  closeContextMenu();
   visible.value = false;
 }
 
@@ -335,27 +343,71 @@ function changeBoardFilter(value: BoardFilter) {
   boardFilter.value = value;
 }
 
-/** Esc 收起大屏 */
+/** Esc：有右键菜单先关菜单，否则收起大屏 */
 function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && visible.value) {
-    event.preventDefault();
-    handleClose();
+  if (event.key !== 'Escape' || !visible.value) {
+    return;
   }
+  event.preventDefault();
+  if (contextMenuVisible.value) {
+    closeContextMenu();
+    return;
+  }
+  handleClose();
 }
 
 /** 点击患者卡：选中并进入住院病历 */
 function handleCardClick(row: InpatientDoctorStationPatient) {
+  closeContextMenu();
   emit('select', row);
 }
 
-/** 快捷入口：选中并打开对应页签 */
-function handleShortcutClick(
-  row: InpatientDoctorStationPatient,
-  tab: DoctorStationLargeScreenTab,
-  event: MouseEvent,
-) {
+/** 关闭卡片右键菜单 */
+function closeContextMenu() {
+  contextMenuVisible.value = false;
+  contextMenuPatient.value = null;
+}
+
+/** 定位右键菜单，避免贴边溢出 */
+function positionContextMenu(event: MouseEvent) {
+  const menuWidth = 168;
+  const menuHeight = 28 * SHORTCUTS.length + 16;
+  const pad = 8;
+  const maxX = window.innerWidth - menuWidth - pad;
+  const maxY = window.innerHeight - menuHeight - pad;
+  contextMenuX.value = Math.max(pad, Math.min(event.clientX, maxX));
+  contextMenuY.value = Math.max(pad, Math.min(event.clientY, maxY));
+}
+
+/** 卡片右键：打开快捷入口菜单 */
+function handleCardContextmenu(row: InpatientDoctorStationPatient, event: MouseEvent) {
+  event.preventDefault();
   event.stopPropagation();
-  emit('shortcut', { patient: row, tab });
+  contextMenuPatient.value = row;
+  positionContextMenu(event);
+  contextMenuVisible.value = true;
+}
+
+/** 右键菜单项：先关菜单再跳转页签 */
+function runContextShortcut(tab: DoctorStationLargeScreenTab) {
+  const patient = contextMenuPatient.value;
+  closeContextMenu();
+  if (!patient) {
+    return;
+  }
+  emit('shortcut', { patient, tab });
+}
+
+/** 点击菜单外 / 滚动关闭右键菜单（Esc 由 handleKeydown 统一处理） */
+function onContextMenuGlobalEvent(event: Event) {
+  if (!contextMenuVisible.value || event.type !== 'mousedown') {
+    return;
+  }
+  const target = event.target;
+  if (target instanceof Element && target.closest('.ip-doc-ls-context-menu')) {
+    return;
+  }
+  closeContextMenu();
 }
 
 /** 床号徽章文案 */
@@ -428,6 +480,36 @@ function isBalanceNegative(row: InpatientDoctorStationPatient): boolean {
   return Number.isFinite(num) && num < 0;
 }
 
+/** 在院状态展示文案（优先读模型 statusEnumText） */
+function formatEncounterStatusLabel(row: InpatientDoctorStationPatient): string {
+  const text = (row.statusEnumText ?? '').trim();
+  if (text) {
+    return text;
+  }
+  const code = String(row.statusEnum ?? '').trim();
+  if (code === 'REGISTERED') return '待入科';
+  if (code === 'IN_PROGRESS') return '已入科';
+  if (code === 'ON_HOLD') return '待出院';
+  if (code === 'PENDING') return '待结算';
+  if (code === 'COMPLETED') return '已结算';
+  if (code === 'DISCHARGED') return '已离院';
+  return code || '在院';
+}
+
+/** 在院状态色调：与护士站患者一览同口径 */
+function resolveEncounterStatusTone(
+  row: InpatientDoctorStationPatient,
+): 'completed' | 'default' | 'discharged' | 'in-progress' | 'on-hold' | 'pending' | 'registered' {
+  const code = String(row.statusEnum ?? '').trim();
+  if (code === 'REGISTERED') return 'registered';
+  if (code === 'IN_PROGRESS') return 'in-progress';
+  if (code === 'ON_HOLD') return 'on-hold';
+  if (code === 'PENDING') return 'pending';
+  if (code === 'COMPLETED') return 'completed';
+  if (code === 'DISCHARGED') return 'discharged';
+  return 'default';
+}
+
 /** 主治医生 */
 function formatDoctor(row: InpatientDoctorStationPatient): string {
   return (row.attendingDoctorName ?? '').trim() || '—';
@@ -458,9 +540,9 @@ function feeNatureTagStyle(row: InpatientDoctorStationPatient): Record<string, s
   };
 }
 
-/** 险种短标签：职工 / 居民；未知码不展示 */
+/** 险种类别：职工医保 / 居民医保；未知码不展示 */
 function formatInsutypeChip(row: InpatientDoctorStationPatient): string {
-  return formatInsutypeShort(row.insutype);
+  return formatInsutypeCashierLabel(row.insutype);
 }
 
 /** 险种完整名（悬浮提示） */
@@ -487,32 +569,17 @@ function formatPrepayAmount(row: InpatientDoctorStationPatient): string {
 }
 
 /**
- * 住院天数：即进不计出（入院日计、出院日不计）；在院含当日。
+ * 解析住院天数数值（无入院时间按 0，供排序）。
  */
 function resolveInpatientDays(row: InpatientDoctorStationPatient): number {
-  const admissionRaw = (row.admissionTime ?? row.startTime ?? '').trim();
-  if (!admissionRaw) {
+  const days = calcInpatientStayDays(row.admissionTime ?? row.startTime, row.endTime);
+  if (days == null) {
     return 0;
   }
-  const admission = dayjs(admissionRaw);
-  if (!admission.isValid()) {
-    return 0;
-  }
-  const endRaw = (row.endTime ?? '').trim();
-  let hasDischarge = false;
-  let end = dayjs();
-  if (endRaw && dayjs(endRaw).isValid()) {
-    hasDischarge = true;
-    end = dayjs(endRaw);
-  }
-  const diff = end.startOf('day').diff(admission.startOf('day'), 'day');
-  if (hasDischarge) {
-    return Math.max(1, diff);
-  }
-  return Math.max(1, diff + 1);
+  return days;
 }
 
-/** 住院时长展示 */
+/** 住院时长展示文案（即进不计出；与后端计算器同口径）。 */
 function formatInpatientDays(row: InpatientDoctorStationPatient): string {
   const days = resolveInpatientDays(row);
   if (days <= 0) {
@@ -523,6 +590,8 @@ function formatInpatientDays(row: InpatientDoctorStationPatient): string {
 
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown);
+  document.addEventListener('mousedown', onContextMenuGlobalEvent, true);
+  document.addEventListener('scroll', closeContextMenu, true);
   if (visible.value) {
     startClock();
   }
@@ -530,6 +599,8 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown);
+  document.removeEventListener('mousedown', onContextMenuGlobalEvent, true);
+  document.removeEventListener('scroll', closeContextMenu, true);
   stopClock();
 });
 </script>
@@ -642,8 +713,9 @@ onUnmounted(() => {
             :data-status="resolveCardStatus(row)"
             role="button"
             tabindex="0"
-            :aria-label="`${row.patientName || '患者'} 进入住院病历`"
+            :aria-label="`${row.patientName || '患者'} 进入住院病历，右键打开快捷操作`"
             @click="handleCardClick(row)"
+            @contextmenu="handleCardContextmenu(row, $event)"
             @keydown.enter.prevent="handleCardClick(row)"
           >
               <div class="card-head">
@@ -652,6 +724,13 @@ onUnmounted(() => {
                   {{ formatBedLabel(row) }}
                 </span>
                 <div class="card-tags">
+                  <span
+                    class="tag tag-status"
+                    :class="`is-${resolveEncounterStatusTone(row)}`"
+                    :title="`在院状态：${formatEncounterStatusLabel(row)}`"
+                  >
+                    {{ formatEncounterStatusLabel(row) }}
+                  </span>
                   <span
                     class="tag tag-fee"
                     :style="feeNatureTagStyle(row)"
@@ -776,117 +855,51 @@ onUnmounted(() => {
                   <span class="v">{{ formatPrepayAmount(row) }}</span>
                 </div>
               </div>
-              <div class="actions" @click.stop>
-                <button
-                  v-for="item in SHORTCUTS"
-                  :key="item.key"
-                  type="button"
-                  class="act-btn"
-                  @click="handleShortcutClick(row, item.tab, $event)"
-                >
-                  <svg
-                    v-if="item.key === 'order'"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M9 3h6v4l4 12a2 2 0 0 1-2 3H7a2 2 0 0 1-2-3L9 7V3z" />
-                    <path d="M9 3v4h6V3" />
-                    <path d="M7.5 14h9" />
-                  </svg>
-                  <svg
-                    v-else-if="item.key === 'diag'"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M12 20h9" />
-                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-                  </svg>
-                  <svg
-                    v-else-if="item.key === 'record'"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                    <path d="M14 2v6h6" />
-                    <path d="M8 13h8M8 17h5" />
-                  </svg>
-                  <svg
-                    v-else-if="item.key === 'homepage'"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                    <path d="M9 22V12h6v10" />
-                  </svg>
-                  <svg
-                    v-else-if="item.key === 'temp'"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z" />
-                  </svg>
-                  <svg
-                    v-else
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <rect x="2" y="5" width="20" height="14" rx="2" />
-                    <path d="M2 10h20" />
-                    <path d="M6 15h4" />
-                  </svg>
-                  <span>{{ item.label }}</span>
-                </button>
-              </div>
           </article>
         </div>
       </main>
+
+      <Teleport to="body">
+        <ul
+          v-if="contextMenuVisible"
+          class="ip-doc-ls-context-menu"
+          :style="{ left: `${contextMenuX}px`, top: `${contextMenuY}px` }"
+          @mousedown.stop
+        >
+          <li
+            v-for="item in SHORTCUTS"
+            :key="item.key"
+            class="ip-doc-ls-context-menu__item"
+            :class="{ 'ip-doc-ls-context-menu__item--emphasis': item.key === 'order' }"
+            @click="runContextShortcut(item.tab)"
+          >
+            {{ item.label }}
+          </li>
+        </ul>
+      </Teleport>
     </div>
   </Transition>
 </template>
 
 <style scoped>
 .ip-doc-ls {
-  --bg: #f7f8fa;
-  --surface: #ffffff;
-  --surface-2: #f7f8fa;
-  --line: #eef0f4;
-  --line-2: #e2e5ec;
-  --text: #18181b;
-  --text-2: #52525b;
-  --text-3: #a1a1aa;
-  --accent: #2563eb;
-  --accent-dark: #1d4ed8;
-  --accent-soft: #eff6ff;
-  --danger: #ef4444;
-  --danger-soft: #fef2f2;
-  --warn: #f59e0b;
-  --warn-soft: #fffbeb;
-  --ok: #10b981;
-  --ok-soft: #ecfdf5;
+  --bg: var(--el-bg-color-page, #f7f8fa);
+  --surface: var(--el-bg-color, #ffffff);
+  --surface-2: var(--el-fill-color-light, #f7f8fa);
+  --line: var(--el-border-color-lighter, #eef0f4);
+  --line-2: #b0b5bf;
+  --text: var(--el-text-color-primary);
+  --text-2: var(--el-text-color-regular);
+  --text-3: var(--el-text-color-secondary);
+  --accent: var(--el-color-primary);
+  --accent-dark: var(--el-color-primary-dark-2);
+  --accent-soft: var(--el-color-primary-light-9);
+  --danger: var(--el-color-danger);
+  --danger-soft: var(--el-color-danger-light-9);
+  --warn: var(--el-color-warning);
+  --warn-soft: var(--el-color-warning-light-9);
+  --ok: var(--el-color-success);
+  --ok-soft: var(--el-color-success-light-9);
   --r: 16px;
   --sh: 0 1px 2px rgb(16 24 40 / 4%), 0 1px 3px rgb(16 24 40 / 3%);
   --sh-h: 0 12px 28px rgb(16 24 40 / 8%), 0 2px 6px rgb(16 24 40 / 4%);
@@ -931,9 +944,9 @@ onUnmounted(() => {
 
 .logo {
   align-items: center;
-  background: #1e3a5f;
+  background: var(--el-color-primary);
   border-radius: 8px;
-  color: #fff;
+  color: var(--el-color-white, #fff);
   display: grid;
   flex: none;
   font-size: 14px;
@@ -1152,8 +1165,8 @@ onUnmounted(() => {
 
 .house-check {
   align-items: center;
-  background: #f8fafc;
-  border: 1px solid #d7e3f4;
+  background: var(--el-fill-color-blank, #fff);
+  border: 1px solid var(--line-2);
   border-radius: 8px;
   color: var(--text);
   cursor: pointer;
@@ -1166,13 +1179,13 @@ onUnmounted(() => {
 }
 
 .house-check:hover {
-  background: #f1f6fc;
-  border-color: #c5d6eb;
+  background: var(--accent-soft);
+  border-color: var(--el-color-primary-light-5);
 }
 
 .house-check.checked {
-  background: #eef4fb;
-  border-color: #9eb6d4;
+  background: var(--accent-soft);
+  border-color: var(--el-color-primary-light-3);
   color: var(--text);
 }
 
@@ -1183,8 +1196,8 @@ onUnmounted(() => {
 }
 
 .house-check__box {
-  background: #fff;
-  border: 1.5px solid #7a9cc4;
+  background: var(--surface);
+  border: 1.5px solid var(--el-color-primary-light-3);
   border-radius: 4px;
   flex: none;
   height: 14px;
@@ -1193,12 +1206,12 @@ onUnmounted(() => {
 }
 
 .house-check.checked .house-check__box {
-  background: #5b7fa8;
-  border-color: #5b7fa8;
+  background: var(--accent);
+  border-color: var(--accent);
 }
 
 .house-check.checked .house-check__box::after {
-  border: solid #fff;
+  border: solid var(--el-color-white, #fff);
   border-width: 0 1.5px 1.5px 0;
   content: '';
   height: 7px;
@@ -1215,9 +1228,9 @@ onUnmounted(() => {
 }
 
 .house-check__cnt {
-  background: #e4ecf6;
+  background: var(--el-color-primary-light-8);
   border-radius: 5px;
-  color: #5b7fa8;
+  color: var(--accent);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
@@ -1226,8 +1239,8 @@ onUnmounted(() => {
 }
 
 .house-check.checked .house-check__cnt {
-  background: #d5e2f0;
-  color: #4a6f96;
+  background: var(--el-color-primary-light-7);
+  color: var(--accent-dark);
 }
 
 .select {
@@ -1252,7 +1265,7 @@ onUnmounted(() => {
 
 .select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgb(37 99 235 / 9%);
+  box-shadow: 0 0 0 3px var(--el-color-primary-light-8);
 }
 
 .search-wrap {
@@ -1293,7 +1306,7 @@ onUnmounted(() => {
 
 .search-wrap input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgb(37 99 235 / 9%);
+  box-shadow: 0 0 0 3px var(--el-color-primary-light-8);
 }
 
 .search-wrap input::-webkit-search-cancel-button {
@@ -1315,14 +1328,14 @@ onUnmounted(() => {
 
 .card {
   background: var(--surface);
-  border: 1px solid #d8dde6;
+  border: 1px solid var(--line-2);
   border-radius: var(--r);
   box-shadow:
     0 1px 2px rgb(16 24 40 / 5%),
     0 4px 12px rgb(16 24 40 / 6%);
   cursor: pointer;
   outline: none;
-  padding: 16px 16px 14px;
+  padding: 16px;
   position: relative;
   transition:
     border-color 0.2s,
@@ -1332,7 +1345,7 @@ onUnmounted(() => {
 
 .card:hover,
 .card:focus-visible {
-  border-color: #c5ccd8;
+  border-color: var(--el-color-primary-light-5);
   box-shadow: var(--sh-h);
   transform: translateY(-2px);
 }
@@ -1423,6 +1436,33 @@ onUnmounted(() => {
   color: #334155;
 }
 
+.tag-status.is-registered {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.tag-status.is-in-progress {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.tag-status.is-on-hold,
+.tag-status.is-pending {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.tag-status.is-completed {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.tag-status.is-discharged,
+.tag-status.is-default {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
 .card-person {
   align-items: center;
   display: flex;
@@ -1494,7 +1534,7 @@ onUnmounted(() => {
   display: grid;
   gap: 11px 0;
   grid-template-columns: 1fr 1fr 1fr;
-  margin-bottom: 13px;
+  margin-bottom: 0;
   padding: 11px 4px;
 }
 
@@ -1540,51 +1580,6 @@ onUnmounted(() => {
 
 .card-meta .v.is-nursing {
   color: var(--accent);
-}
-
-.actions {
-  display: grid;
-  gap: 6px;
-  grid-template-columns: 1fr 1fr;
-}
-
-.act-btn {
-  align-items: center;
-  background: #eef4ff;
-  border: 1px solid #dbe6fb;
-  border-radius: 9px;
-  color: #3b5b9a;
-  cursor: pointer;
-  display: flex;
-  font-size: 12.5px;
-  font-weight: 500;
-  gap: 5px;
-  height: 32px;
-  justify-content: center;
-  letter-spacing: -0.1px;
-  transition: 0.16s;
-  white-space: nowrap;
-}
-
-.act-btn svg {
-  flex: none;
-  height: 13px;
-  opacity: 0.75;
-  width: 13px;
-}
-
-.act-btn:hover {
-  background: #e3edff;
-  border-color: #c9d9f8;
-  color: var(--accent-dark);
-}
-
-.act-btn:hover svg {
-  opacity: 1;
-}
-
-.act-btn:active {
-  transform: scale(0.98);
 }
 
 .empty {
@@ -1659,5 +1654,41 @@ onUnmounted(() => {
   .brand-t h1 {
     font-size: 14px;
   }
+}
+</style>
+
+<style>
+/* Teleport 到 body，不可 scoped */
+.ip-doc-ls-context-menu {
+  position: fixed;
+  z-index: 4000;
+  min-width: 148px;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid #b0b5bf;
+  border-radius: 4px;
+  box-shadow: var(--el-box-shadow-light);
+  user-select: none;
+}
+
+.ip-doc-ls-context-menu__item {
+  padding: 8px 16px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ip-doc-ls-context-menu__item:hover {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+
+.ip-doc-ls-context-menu__item--emphasis {
+  color: var(--el-color-primary);
+  font-weight: 600;
 }
 </style>

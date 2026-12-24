@@ -1,4 +1,6 @@
 import type {
+  CancelSkippedNurseStationOrderSlotsRequest,
+  CancelSkippedNurseStationOrderSlotsResponse,
   ExecuteNurseStationOrdersRequest,
   ExecuteNurseStationOrdersResponse,
   ListNurseStationOrderExecuteForPrintRequest,
@@ -53,6 +55,16 @@ export async function httpSkipNurseStationOrderSlots(
 ): Promise<SkipNurseStationOrderSlotsResponse> {
   return publicRequestClient.post<SkipNurseStationOrderSlotsResponse>(
     `${BASE}/skipNurseStationOrderSlots`,
+    body,
+  );
+}
+
+/** 批量取消不执行（单批最多 50 槽位；槽位回待执行） */
+export async function httpCancelSkippedNurseStationOrderSlots(
+  body: CancelSkippedNurseStationOrderSlotsRequest,
+): Promise<CancelSkippedNurseStationOrderSlotsResponse> {
+  return publicRequestClient.post<CancelSkippedNurseStationOrderSlotsResponse>(
+    `${BASE}/cancelSkippedNurseStationOrderSlots`,
     body,
   );
 }

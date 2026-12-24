@@ -2,7 +2,7 @@
 
 > **限界上下文**：管理域 · 位置管理  
 > **聚合类型**：实体聚合  
-> **版本**：v1.6 · **日期**：2026-10-12
+> **版本**：v1.7.1 · **日期**：2026-11-19
 
 ---
 
@@ -157,11 +157,12 @@ Location 聚合根的属性定义，对应 `adm_location` 表。
 | PHARMACY | 药房 | 16 |
 | WAREHOUSE | 仓库（药库/物资库，**非**住院病房） | 17 |
 | DEPARTMENT_PHARMACY | 科室药房（须挂靠 `organization_id` 上级科室） | 18 |
+| STORE | 货位（库房下子节点；`parent_id`=父库房；见 DD-库存货位） | 19 |
 
-> **存储口径**：`form_enum` / `status_enum` / `operational_enum` / `mode_enum` 一律存枚举 **`code` 字符串**（如 `PHARMACY`、`WAREHOUSE`、`DEPARTMENT_PHARMACY`）；前后端接口传 **`getCode()`**，**禁止**数字整型、历史数字串（如 `16`/`17`/`18`）或 sortOrder 互转。  
+> **存储口径**：`form_enum` / `status_enum` / `operational_enum` / `mode_enum` 一律存枚举 **`code` 字符串**（如 `PHARMACY`、`WAREHOUSE`、`DEPARTMENT_PHARMACY`、`STORE`）；前后端接口传 **`getCode()`**，**禁止**数字整型、历史数字串（如 `16`/`17`/`18`）或 sortOrder 互转。  
 > **sortOrder 列**：仅用于下拉排序（`OptionDto.sort`），**不是**持久化身份。  
 > **住院三级树**：病区（`WARD`）→ 病房（`HOUSE`）→ 床位（`BED`）；病房**必须**为 `HOUSE`，**禁止**使用 `WAREHOUSE` 或其它形态冒充病房。  
-> **基础资料维护**：病区/病房/床位由 **FR-BASIC-006**、`WardBedAppService` 维护，登记固定 `registerAsActive=true`；药库/药房/科室药房由 **`WarehouseAppService`**（路由 `/basic/warehouse`）维护，登记固定 `registerAsActive=true`，列表**平铺**（非树），科室药房须选上级科室。  
+> **基础资料维护**：病区/病房/床位由 **FR-BASIC-006**、`WardBedAppService` 维护，登记固定 `registerAsActive=true`；药库/药房/科室药房由 **`WarehouseAppService`**（路由 `/basic/warehouse`）维护，登记固定 `registerAsActive=true`，列表**平铺**（非树），科室药房须选上级科室；**货位**同页「货位」入口维护（`formEnum=STORE` + `parentId`），权限仍认父库房。  
 > FHIR 扩展形态（Site/Building 等）后续按需增补枚举，不与上表混用。
 
 ### 4.2 运营状态（LocationOperational）
@@ -412,7 +413,25 @@ Location 聚合根的属性定义，对应 `adm_location` 表。
 
 #### 6.2.16 查全部库房维护形态（`listAllWarehouseAndPharmacyLocations`）
 - **业务意义**：基础资料「库房药房」维护页平铺列表（**含各启用/停用态**）；取药科室模板保存 Gate（**DM-CUS-006** `BR-SLT-008`）。
-- **查询范围**：`form_enum ∈ {WAREHOUSE, PHARMACY, DEPARTMENT_PHARMACY}`，**不限** `status_enum`。
+- **查询范围**：`form_enum ∈ {WAREHOUSE, PHARMACY, DEPARTMENT_PHARMACY}`，**不限** `status_enum`；**不含**货位（`STORE`）；货位见 **§6.2.16a～c**。
+
+#### 6.2.16a 按父库房列全部货位（`listStoresByParentLocationId`）
+
+- **业务意义**：库房维护页「货位」子列表（含启停各态）。
+- **查询范围**：`parent_id = parentLocationId` 且 `form_enum = STORE`；`parentLocationId` 空则空表。
+- **边界说明**：不限 `status_enum`；业务选货位请用 **§6.2.16b**。
+
+#### 6.2.16b 按父库房列启用货位（`listActiveStoresByParentLocationId`）
+
+- **业务意义**：单据明细「目的货位」下拉、选品带回源货位候选；库存自适应货位控件数据源。
+- **查询范围**：`parent_id = parentLocationId` 且 `form_enum = STORE` 且 `status_enum = ACTIVE`；`parentLocationId` 空则空表。
+- **对齐**：**DD-库存货位**「该库房已启用货位」判定的明细列表侧。
+
+#### 6.2.16c 父库房是否存在启用货位（`hasActiveStoreUnder`）
+
+- **业务意义**：产品自适应能力探测——有启用货位则展示货位列/控件；**货位分配单 init**（**AS-INV-WHS-016** / **PHA-012** / **DEP-015**）过滤「仅含已启用货位的库房」时与 **`listAllActiveWarehouses` / `listAllActivePharmacies` / `listAllActiveDepartmentPharmacies`** 组合使用。
+- **实现口径**：委托 **`listActiveStoresByParentLocationId`**，非空即为 `true`。
+- **对齐**：**DD-库存货位 §4.3**。
 
 #### 6.2.17 按 id 批量查启用药房（`findActivePharmaciesByIds`）
 - **业务意义**：岗位分配收窄、管辖 Resolver 与发药 Gate 共用；**药房族**含 `PHARMACY` 与 `DEPARTMENT_PHARMACY`。
@@ -443,7 +462,7 @@ Location 聚合根的属性定义，对应 `adm_location` 表。
 | `enableWarehouse` / `deactivateWarehouse` / `deleteWarehouse` | 启停与废止；扁平节点无子节点门禁 | activate/deactivate/abolish |
 
 - **挂靠机构**：药库/药房创建时回落机构树首节点；科室药房须请求显式 `organizationId`。
-- **形态校验**：应用层与 `WarehouseMapper` 仅接受 `WAREHOUSE` / `PHARMACY` / `DEPARTMENT_PHARMACY` 三种 code。
+- **形态校验**：应用层与 `WarehouseMapper` 接受 `WAREHOUSE` / `PHARMACY` / `DEPARTMENT_PHARMACY` / **`STORE`**（货位须带 `parentId` 指向父库房）。
 
 #### 6.2.20 按供应类型序号列位置（`listLocationsByType`）
 
@@ -603,7 +622,10 @@ XX医院总院（院区/site）
 | `listAllActiveDepartmentPharmacies` | 科室业务线全院下拉/Gate | 仅 `DEPARTMENT_PHARMACY` |
 | `listAllActivePharmacyPartyLocations` | 药库出库目的、退库入库源侧等 | 药房族显式并集 |
 | `listAllActiveWarehouses` | 全院启用药库下拉 | — |
-| `listAllWarehouseAndPharmacyLocations` | 库房药房维护页 / 取药科室 Gate | 含各状态 |
+| `listAllWarehouseAndPharmacyLocations` | 库房药房维护页 / 取药科室 Gate | 含各状态；**不含** STORE |
+| `listStoresByParentLocationId` | 库房维护页货位子列表 | 各启停态 STORE |
+| `listActiveStoresByParentLocationId` | 单据选货位 / 自适应下拉 | 仅 ACTIVE STORE |
+| `hasActiveStoreUnder` | 自适应探测；货位分配 init 过滤 | 委托 16b |
 | `findActivePharmaciesByIds` | 管辖药房收窄 | 药房族（`PHARMACY`+`DEPARTMENT_PHARMACY`） |
 | `listLocationsByType` | 供应单按 `SupplyRequestType.sortOrder` 列位置 | `16`→`listPharmacyPartyByOrganization` |
 | `listAllActivePharmacyOnlyLocations` | 同 `listAllActivePharmacies` | 仅 `PHARMACY` |
@@ -615,6 +637,8 @@ XX医院总院（院区/site）
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.7.1 | 2026-11-19 | **交叉引用**：应用层货位展示禁「库房级」占位、列显隐=`hasActiveStoreUnder`（**DD v1.21/v1.22**）；本聚合读三件套不变 |
+| v1.7 | 2026-11-19 | **代码先行回写**：§6.2.16a～c 货位读三件套 **`listStoresByParentLocationId`** / **`listActiveStoresByParentLocationId`** / **`hasActiveStoreUnder`**；对齐已实现 `LocationQueryService` 与 **AS-INV-*-货位分配** IF-*-LA-01 |
 | v1.6 | 2026-10-12 | **代码先行回写**：病区多科挂靠——`organization_id` 为主挂靠，`type_json.servedOrganizationIds` 为附加服务科；`listWardsByOrganization` / `listByOrganizationIdAndFormCode(WARD)` / `wardServesOrganization` 按并集判定；不新建关系表 |
 | v1.5 | 2026-07-24 | **库位三分口径**：`listAllActivePharmacies` / `listPharmaciesByOrganization` **仅** `PHARMACY`；科室侧 `listAllActiveDepartmentPharmacies`；确需并集新增 **`listAllActivePharmacyPartyLocations`** / **`listPharmacyPartyByOrganization`**（药库出库目的、`listLocationsByType(16)`、岗位管辖回落）；禁止药房/科室单据互串 |
 | v1.4 | 2026-07-02 | **`listLocationsByType(16)`** 改为药房族并集（`PHARMACY`+`DEPARTMENT_PHARMACY`）；新增 **`listAllActivePharmacyOnlyLocations`**（药房平级调拨专用，不含科室药房） |
@@ -682,6 +706,9 @@ XX医院总院（院区/site）
 | `listAllActiveWarehouses` |
 | `listAllActiveDepartmentPharmacies` |
 | `listAllWarehouseAndPharmacyLocations` |
+| `listStoresByParentLocationId` |
+| `listActiveStoresByParentLocationId` |
+| `hasActiveStoreUnder` |
 | `listActiveLocationsByOrganization` |
 | `findOptionalById` |
 | `requireSupplyRequestTypeForLocationId` |

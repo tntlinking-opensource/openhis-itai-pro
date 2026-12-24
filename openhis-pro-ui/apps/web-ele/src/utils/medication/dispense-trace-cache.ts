@@ -24,6 +24,8 @@ export interface DispenseTraceCacheSnap {
   traceCodeByLineId: Record<string, string>;
   /** 门诊发药：库房×批号选择；住院可缺省 */
   inventoryPickByLineId?: Record<string, string>;
+  /** 门诊发药：行级货位选择；与 inventoryPick 成对恢复，避免批号编码失配露 JSON */
+  storePickByLineId?: Record<string, string>;
 }
 
 export interface DispenseTraceCacheEntry {
@@ -65,6 +67,9 @@ function hasDispenseTraceSnapContent(snap: DispenseTraceCacheSnap): boolean {
   if (snap.inventoryPickByLineId && Object.keys(snap.inventoryPickByLineId).length > 0) {
     return true;
   }
+  if (snap.storePickByLineId && Object.keys(snap.storePickByLineId).length > 0) {
+    return true;
+  }
   return false;
 }
 
@@ -99,6 +104,9 @@ export function writeDispenseTraceCache(params: {
       inventoryPickByLineId: params.snap.inventoryPickByLineId
         ? { ...params.snap.inventoryPickByLineId }
         : undefined,
+      storePickByLineId: params.snap.storePickByLineId
+        ? { ...params.snap.storePickByLineId }
+        : undefined,
     },
   };
   try {
@@ -131,6 +139,9 @@ export function readDispenseTraceCache(
       traceCodeByLineId: { ...(parsed.snap?.traceCodeByLineId ?? {}) },
       inventoryPickByLineId: parsed.snap?.inventoryPickByLineId
         ? { ...parsed.snap.inventoryPickByLineId }
+        : undefined,
+      storePickByLineId: parsed.snap?.storePickByLineId
+        ? { ...parsed.snap.storePickByLineId }
         : undefined,
     };
   } catch {
@@ -173,12 +184,17 @@ export function removeDispenseTraceCacheLines(params: {
   for (const [id, pick] of Object.entries(existing.inventoryPickByLineId ?? {})) {
     if (!idSet.has(id)) nextPick[id] = pick;
   }
+  const nextStore: Record<string, string> = {};
+  for (const [id, store] of Object.entries(existing.storePickByLineId ?? {})) {
+    if (!idSet.has(id)) nextStore[id] = store;
+  }
   writeDispenseTraceCache({
     scene: params.scene,
     encounterId: enc,
     snap: {
       traceCodeByLineId: nextTrace,
       inventoryPickByLineId: Object.keys(nextPick).length > 0 ? nextPick : undefined,
+      storePickByLineId: Object.keys(nextStore).length > 0 ? nextStore : undefined,
     },
     userId: params.userId,
   });

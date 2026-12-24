@@ -1,6 +1,12 @@
-import { initPreferences, updatePreferences } from '@zxplat/preferences/es/preferences-manager';
+import {
+  initPreferences,
+  preferences,
+  updatePreferences,
+} from '@zxplat/preferences/es/preferences-manager';
+import { PRODUCT_THEME_PRESETS } from '@zxplat/preferences';
 import { unmountGlobalLoading } from '@zxplat/utils/es/helpers/unmount-global-loading';
 
+import { applyAppLogoToDocument } from '#/components/brand/resolve-app-logo-source';
 import { overridesPreferences } from '#/preferences';
 
 /**
@@ -18,15 +24,39 @@ async function initApplication() {
     namespace,
     overrides: overridesPreferences,
   });
-  // app.name / logo 以代码配置为准，避免 localStorage 旧缓存盖住院点标题
+  // app.name / logo 以代码配置为准，避免 localStorage 旧缓存盖住院点标题。
+  // 主题：仅当缓存仍是主线默认「拂晓蓝」时迁回优化分支默认「明青」，
+  // 用户主动选过的其它主题（松柏绿等）继续保留。
+  const cachedBuiltin = preferences.theme.builtinType;
+  const productPreset = PRODUCT_THEME_PRESETS.find(
+    (item) => item.type === cachedBuiltin,
+  );
+  const themePatch =
+    cachedBuiltin === 'sky-blue' || cachedBuiltin === 'default'
+      ? {
+          builtinType: overridesPreferences.theme?.builtinType ?? 'ming-cyan',
+          colorPrimary:
+            overridesPreferences.theme?.colorPrimary ?? 'hsl(184 100% 23%)',
+          chromeShell: overridesPreferences.theme?.chromeShell ?? 'mist',
+        }
+      : productPreset
+        ? {
+            // 产品主题锚点变更（如法式洋红抬色号）时同步缓存主色
+            colorPrimary: productPreset.primaryColor || productPreset.color,
+          }
+        : undefined;
   updatePreferences({
     app: {
       defaultHomePath: overridesPreferences.app?.defaultHomePath ?? '/analytics',
+      // 过期重登以代码为准，避免 localStorage 旧缓存 page 导致闪弹窗再硬跳登录
+      loginExpiredMode: overridesPreferences.app?.loginExpiredMode ?? 'modal',
       name: overridesPreferences.app?.name,
     },
     logo: overridesPreferences.logo,
-    theme: overridesPreferences.theme,
+    ...(themePatch ? { theme: themePatch } : {}),
   });
+  // 顶栏 CSS mask + tab favicon：院点用 ZX，主线用闪电
+  applyAppLogoToDocument(preferences.logo.source);
 
   // 预编译路由 chunk，缩短冷启动首次进登录页时间
   void import('./router');

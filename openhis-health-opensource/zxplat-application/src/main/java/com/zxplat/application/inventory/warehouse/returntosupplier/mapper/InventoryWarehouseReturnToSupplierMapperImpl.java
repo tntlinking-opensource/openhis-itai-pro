@@ -109,6 +109,11 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
             } else {
                 dto.setSupplierType(row.getTypeEnum());
             }
+            // 透出拼音/五笔，供退供应商单下拉按拼音检索
+            dto.setPyStr(
+                com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.resolvePyStr(row));
+            dto.setWbStr(
+                com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.resolveWbStr(row));
             list.add(dto);
         }
         return list;
@@ -154,6 +159,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
         res.setStatusEnum(this.toApiSortSupplyStatus(head.getStatusEnum()));
         res.setSupplierId(head.getSupplierId());
         res.setSourceLocationId(head.getSourceLocationId());
+        res.setSourceLocationStoreId(head.getSourceLocationStoreId());
         res.setPurposeLocationId(head.getPurposeLocationId());
         res.setSourceTypeEnum(this.toApiSortSupplyRequestType(head.getSourceTypeEnum()));
         res.setPurposeTypeEnum(this.toApiSortSupplyRequestType(head.getPurposeTypeEnum()));
@@ -195,6 +201,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
         dto.setOccurrenceTime(line.getOccurrenceTime());
         dto.setReason(line.getReason());
         dto.setRemake(line.getRemake());
+        dto.setSourceLocationStoreId(line.getSourceLocationStoreId());
         // —— 行价取供应请求落库快照（BR-PRICE-SRC-001），禁止在此回落当前目录价。——
         dto.setPrice(line.getPrice());
         dto.setTotalPrice(line.getTotalPrice());
@@ -231,6 +238,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
         return this.buildCreateReturnToSupplierCommand(
             request.getOriginalBusNo(),
             request.getSourceLocationId(),
+            request.getSourceLocationStoreId(),
             request.getPurposeLocationId(),
             request.getCategoryEnum(),
             request.getSupplierId(),
@@ -261,6 +269,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
         return this.buildCreateReturnToSupplierCommand(
             originalBusNoSnapshot,
             request.getSourceLocationId(),
+            request.getSourceLocationStoreId(),
             request.getPurposeLocationId(),
             request.getCategoryEnum(),
             request.getSupplierId(),
@@ -278,6 +287,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
      *
      * @param originalBusNo           请求体关联进货单号
      * @param sourceLocationId        源药库库位
+     * @param sourceLocationStoreId   源货位；可空
      * @param purposeLocationId       目的库位（供应商侧占位）
      * @param categoryEnumSort        前端供应类别 sort
      * @param supplierId              供应商
@@ -293,6 +303,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
     private CreateReturnToSupplierCommand buildCreateReturnToSupplierCommand(
         String originalBusNo,
         Long sourceLocationId,
+        Long sourceLocationStoreId,
         Long purposeLocationId,
         Integer categoryEnumSort,
         Long supplierId,
@@ -339,6 +350,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
             item.setCategoryEnum(categoryCode);
             item.setSourceTypeEnum(sourceTypeCode);
             item.setSourceLocationId(sourceLocationId);
+            item.setSourceLocationStoreId(line.getSourceLocationStoreId());
             item.setPurposeTypeEnum(purposeTypeCode);
             item.setPurposeLocationId(purposeLocationId);
             item.setSupplierId(supplierId);
@@ -835,6 +847,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
         Long purposeLocationId = head.getPurposeLocationId();
         res.setPurposeLocationId(purposeLocationId);
         res.setSourceLocationId(purposeLocationId);
+        res.setSourceLocationStoreId(head.getPurposeLocationStoreId());
         res.setSupplierId(head.getSupplierId());
         res.setCategoryEnum(head.getCategoryEnum());
         res.setPractitionerId(head.getPractitionerId());
@@ -880,6 +893,7 @@ public class InventoryWarehouseReturnToSupplierMapperImpl implements InventoryWa
             dto.setTotalPrice(line.getTotalPrice());
             dto.setOccurrenceTime(line.getOccurrenceTime());
             dto.setRemake(line.getRemake());
+            dto.setSourceLocationStoreId(line.getPurposeLocationStoreId());
             String productKey = ProductDefinitionKeyUtil.buildCompositeKey(line.getItemTable(), line.getItemId());
             ProductDefinitionDisplayDto product = safeProducts.get(productKey);
             if (product != null) {

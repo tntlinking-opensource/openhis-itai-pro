@@ -1,3 +1,4 @@
+import type { DispenseLocationStoreOption } from './dispense-store-pick';
 import type { DispensePrescriptionBlock, DispenseQueuePatient } from '../components/types';
 
 import type {
@@ -9,6 +10,7 @@ import { formatDateTime } from '@zxplat/utils';
 
 import { unionDiagnosisDisplayNamesOrDash } from '#/utils/diagnosis/union-diagnosis-display-names';
 import { formatMoneyDisplay } from '#/utils/format/money-scale';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { formatMedicationNameWithMerchandise } from '#/utils/medication/format-medication-name-with-merchandise';
 import {
   resolvePrescriptionPaperTypeLine1,
@@ -30,6 +32,13 @@ import {
 function scalarToTrimmedString(value: null | number | string | undefined): string {
   if (value === null || value === undefined) return '';
   return String(value).trim();
+}
+
+/** 货位展示名：有真实货位才回显；禁「库房级」占位 */
+function sanitizeDispenseStoreDisplayName(name: null | string | undefined): string | undefined {
+  const t = String(name ?? '').trim();
+  if (!t || t === '—' || t === '-' || t === '库房级') return undefined;
+  return t;
 }
 
 /**
@@ -93,6 +102,7 @@ export function mapPendingQueueRowToPatient(
     visitTimeLabel: start || '—',
     patientPhone: row.patientPhone?.trim() || undefined,
     feeNatureLabel: row.contractDisplay?.trim() || undefined,
+    insutype: row.insutype?.trim() || undefined,
     rxCount: 0,
   };
 }
@@ -123,6 +133,7 @@ function resolvePrescriptionBlockNo(row: EncounterMedicationDispenseSlipRowDto):
 /** 将发放行列表聚合成处方块（按 prescription_no 分块；无处方号时按发放行兜底） */
 export function mapSlipRowsToPrescriptionBlocks(
   rows: EncounterMedicationDispenseSlipRowDto[],
+  locationStoreOptionsByPharmacyId: Record<string, DispenseLocationStoreOption[]> = {},
 ): DispensePrescriptionBlock[] {
   const groups = new Map<string, EncounterMedicationDispenseSlipRowDto[]>();
   for (const r of rows) {
@@ -166,8 +177,10 @@ export function mapSlipRowsToPrescriptionBlocks(
         doseUnitCode: line.doseUnitCode,
         doseUnitText: line.doseUnitText,
       };
+      const locationStoreOptions = locationStoreOptionsByPharmacyId[dispenseLocationId] ?? [];
+      const locationStorePickEnabled = locationStoreOptions.length > 0;
       const inventoryPickOptions =
-        dispenseLocationId && lockedInvList.length > 0
+        dispenseLocationId && lockedInvList.length > 0 && !locationStorePickEnabled
           ? buildLockedPharmacyLotPickOptions(lockedInvList, dispenseLocationId, unitCtx)
           : undefined;
       // 剩余库存：优先行上已锚定批号；否则取本库首个候选批
@@ -219,6 +232,14 @@ export function mapSlipRowsToPrescriptionBlocks(
           line.dispenseLocationName?.trim() ||
           (dispenseLocationId ? `库房 ${dispenseLocationId}` : '—'),
         dispenseLocationId: dispenseLocationId || undefined,
+        locationStorePickEnabled,
+        // 开药 FIFO 货位：默认回显；无货位空着（库房无启用货位时不展示货位列）
+        locationStoreId:
+          preserveApiIdForRequest(line.locationStoreId) ??
+          (String(line.locationStoreId ?? '').trim() || undefined),
+        locationStoreName: sanitizeDispenseStoreDisplayName(line.locationStoreName),
+        inventoryCandidates: lockedInvList.length > 0 ? lockedInvList : undefined,
+        locationStoreOptions: locationStorePickEnabled ? locationStoreOptions : undefined,
         inventoryPickOptions,
         factory: line.manufacturerName?.trim() || '—',
         diagnosis: line.conditionSummaryText?.trim() || '—',

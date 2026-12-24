@@ -57,8 +57,7 @@ public class OutpatientTcmDecoctionChargeItemRecognizer {
      */
     private Long resolveDecoctionActivityIdOrNull() {
         try {
-            return activityDefinitionQueryService.requireIdByExactName(
-                DoctorStationTcmConstants.DECOCTION_ACTIVITY_NAME);
+            return activityDefinitionQueryService.requireIdByExactBusNo(DoctorStationTcmConstants.DECOCTION_ACTIVITY_BUS_NO);
         } catch (RuntimeException ex) {
             // 租户未配置代煎诊疗项目时识别器静默不命中，避免阻断转账户/预结算
             return null;

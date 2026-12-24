@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 /**
  * 耗材（器材）目录行 DTO（列表与详情共用扁平形状）。
@@ -143,6 +144,36 @@ public class DeviceCatalogDto {
     private String ybNo;
     /** 医保是否已对码。 */
     private Boolean ybMatchFlag;
+    /** 创建人（{@code zxplat_users.id}）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long createdBy;
+
+    /** 创建人展示名。 */
+    private String createdByName;
+
+    /** 创建时间。 */
+    private LocalDateTime createdAt;
+
+    /** 更新人（{@code zxplat_users.id}）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long updatedBy;
+
+    /** 更新人展示名。 */
+    private String updatedByName;
+
+    /** 更新时间。 */
+    private LocalDateTime updatedAt;
+
+    /** 停用人（{@code adm_practitioner.id}）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long stoppedBy;
+
+    /** 停用人展示名。 */
+    private String stoppedByName;
+
+    /** 停用时间。 */
+    private LocalDateTime stoppedAt;
+
     /** 医保收费等级。 */
     private Integer chrgitmLv;
 
@@ -180,7 +211,10 @@ public class DeviceCatalogDto {
      */
     private BigDecimal purchasePrice;
     /**
-     * 销售参考价（维护态 {@code SALE}，元/包装单位；真正售价见批号 {@code LOT_NUMBER_PRICE}）。
+     * 销售参考价（维护态 {@code SALE}，元/包装单位）。
+     *
+     * <p>策略 {@code 0}：维护参考价；临床真正售卖价见批号 {@code LOT_NUMBER_PRICE}。
+     * 策略 {@code 1}：本字段即收费权威售价；编辑回显/保存只认 {@code SALE}，禁止再取批号价。</p>
      */
     private BigDecimal retailPrice;
     /** 限价（元）。 */
@@ -199,6 +233,15 @@ public class DeviceCatalogDto {
 
     /** 编辑业务码说明（维护页提示）。 */
     private String editabilityMessage;
+
+    /**
+     * 目录售价策略（设置 {@code 1}）下销售参考价是否可编辑；与结构 {@code LOCK_*} 解耦。
+     *
+     * <p>为 true 表示策略={@code 1}、前端可放开录入；待签发/pending 调价门禁仅在
+     * <strong>售价确实变更并保存</strong>时由写侧触发（打开编辑不预拦）。为 true 时
+     * <strong>更新请求必须携带</strong>{@code retailPrice}（不得按策略0习惯整段剥离价字段）。</p>
+     */
+    private Boolean salePriceEditable;
 
     /** 耗材定义生命周期状态（PublicationStatus 编码）。 */
     private String statusEnum;

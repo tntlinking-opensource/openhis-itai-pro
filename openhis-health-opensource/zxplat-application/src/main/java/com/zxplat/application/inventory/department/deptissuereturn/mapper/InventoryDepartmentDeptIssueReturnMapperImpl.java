@@ -7,6 +7,7 @@ package com.zxplat.application.inventory.department.deptissuereturn.mapper;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
+import com.zxplat.application.inventory.shared.support.LinkableSupplyHeadLocationStoreSupport;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.inventory.department.deptissuereturn.dto.DeptIssueReturnDetailLineDto;
 import com.zxplat.application.inventory.department.deptissuereturn.dto.DeptIssueReturnLineDto;
@@ -336,6 +337,7 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
         res.setOriginalBusNo(head.getOriginalBusNo());
         res.setStatusEnum(head.getStatusEnum());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setApplicantId(head.getApplicantId());
         res.setApplyTime(head.getApplyTime());
         res.setApproverId(head.getApproverId());
@@ -392,6 +394,13 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
         // 效期/行备注：供前端「有效期」「备注」列回显
         dto.setEndTime(line.getEndTime());
         dto.setRemake(line.getRemake());
+        // 退领落库只写 purpose；详情双侧回填同一货位 id，供 FE source-readonly 列回显
+        Long purposeStoreId = line.getPurposeLocationStoreId();
+        if (purposeStoreId == null) {
+            purposeStoreId = line.getSourceLocationStoreId();
+        }
+        dto.setPurposeLocationStoreId(purposeStoreId);
+        dto.setSourceLocationStoreId(purposeStoreId);
         dto.setItemName(null);
         dto.setSpec(null);
         dto.setManufacturer(null);
@@ -427,6 +436,7 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
         return this.buildCreateDeptIssueReturnCommand(
             request.getOriginalBusNo(),
             request.getPurposeLocationId(),
+            request.getPurposeLocationStoreId(),
             request.getLines(),
             busNo,
             revisionMode,
@@ -465,6 +475,7 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
         return this.buildCreateDeptIssueReturnCommand(
             originalBusNoSnapshot,
             request.getPurposeLocationId(),
+            request.getPurposeLocationStoreId(),
             request.getLines(),
             revisionBusNo,
             true,
@@ -765,6 +776,7 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
                 res.setPurposeLocationName(location.getName());
             });
         }
+        LinkableSupplyHeadLocationStoreSupport.applyStraight(head, null, res::setPurposeLocationStoreId);
         // 领用科室：优先落库 consumingOrganizationId，历史单回落药房上级科室
         Long orgId = this.resolveConsumingOrganizationId(head);
         if (orgId != null) {
@@ -831,6 +843,8 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
         }
         dto.setEndTime(snapshot.getEndTime());
         dto.setRemake(snapshot.getRemake());
+        dto.setSourceLocationStoreId(snapshot.getSourceLocationStoreId());
+        dto.setPurposeLocationStoreId(snapshot.getPurposeLocationStoreId());
         // —— 产品展示富化：行价仍取源领用落库价，不回落当前目录价。——
         if (product != null) {
             dto.setProductName(product.getProductName());
@@ -868,10 +882,11 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
     /**
      * 将写模型请求明细装配为领域 CreateDeptIssueReturnCommand。
      *
-     * @param originalBusNo     源领用单号
-     * @param purposeLocationId 科室药房位置主键
-     * @param lines             写模型明细
-     * @param revisionBusNo     修订业务单号（仅首行写入）；新建时为 null
+     * @param originalBusNo             源领用单号
+     * @param purposeLocationId         科室药房位置主键
+     * @param purposeLocationStoreId    单头科室药房货位（兼容旧客户端；行级优先）
+     * @param lines                     写模型明细
+     * @param revisionBusNo             修订业务单号（仅首行写入）；新建时为 null
      * @param revisionMode              是否修订模式（首行写入 revisionBusNo）
      * @param operatorId                操作人
      * @param applicantId               制单人员
@@ -881,6 +896,7 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
     private CreateDeptIssueReturnCommand buildCreateDeptIssueReturnCommand(
         String originalBusNo,
         Long purposeLocationId,
+        Long purposeLocationStoreId,
         List<DeptIssueReturnLineDto> lines,
         String revisionBusNo,
         boolean revisionMode,
@@ -928,6 +944,16 @@ public class InventoryDepartmentDeptIssueReturnMapperImpl implements InventoryDe
             item.setCategoryEnum(categoryCode);
             item.setPurposeTypeEnum(purposeTypeCode);
             item.setPurposeLocationId(purposeLocationId);
+            // 行级货位优先：FE pack 打在行上；单头字段仅兼容旧客户端
+            Long resolvedPurposeStoreId = line.getPurposeLocationStoreId();
+            if (resolvedPurposeStoreId == null) {
+                resolvedPurposeStoreId = purposeLocationStoreId;
+            }
+            // purpose 仍空：与选品只带回 source 的镜像口径一致
+            if (resolvedPurposeStoreId == null) {
+                resolvedPurposeStoreId = line.getSourceLocationStoreId();
+            }
+            item.setPurposeLocationStoreId(resolvedPurposeStoreId);
             // 领用科室：自源领用单继承，禁止客户端覆盖
             item.setConsumingOrganizationId(consumingOrganizationId);
             item.setLotNumber(line.getLotNumber());

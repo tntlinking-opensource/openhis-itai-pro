@@ -42,6 +42,9 @@ public class ConsumableUsageDispenseLineQueryModel {
     /** 发放库位主键。 */
     private Long locationId;
 
+    /** 发放事实货位主键（{@code wkf_device_dispense.location_store_id}；可空）。 */
+    private Long locationStoreId;
+
     /** 状态码。 */
     private String statusEnum;
 

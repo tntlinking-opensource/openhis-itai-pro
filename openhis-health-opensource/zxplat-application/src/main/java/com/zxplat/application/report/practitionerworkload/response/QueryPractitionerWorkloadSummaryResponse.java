@@ -6,6 +6,7 @@ package com.zxplat.application.report.practitionerworkload.response;
 
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadDepartmentSettlementRowDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadFinTypeRowDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadRegistrationRowDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadSummaryTotalsDto;
@@ -43,6 +44,12 @@ public class QueryPractitionerWorkloadSummaryResponse {
     /** 挂号号源汇总行。 */
     @Schema(description = "挂号号源汇总行")
     private List<PractitionerWorkloadRegistrationRowDto> registrationRows;
+
+    /**
+     * 各开立科室工作量（对齐费用明细按科室：结算人次 + 售价 + 进价；人次加总=summaryTotals.settlementPersonTimesTotal）。
+     */
+    @Schema(description = "各科室结算人次行")
+    private List<PractitionerWorkloadDepartmentSettlementRowDto> departmentSettlementRows;
 
     /** 汇总合计。 */
     @Schema(description = "汇总合计")

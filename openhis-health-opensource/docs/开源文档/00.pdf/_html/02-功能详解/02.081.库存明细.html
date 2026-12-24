@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>02.081.库存明细</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="库存明细">02.081 库存明细</h1>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>编号</td>
+<td><code>02.081</code></td>
+</tr>
+<tr>
+<td>功能</td>
+<td>库存明细</td>
+</tr>
+<tr>
+<td>应用服务</td>
+<td><code>InventoryWarehouseInventoryDetailAppService</code></td>
+</tr>
+<tr>
+<td>包</td>
+<td><code>com.zxplat.application.inventory.inventorydetail.service</code></td>
+</tr>
+<tr>
+<td>源码位置</td>
+<td><code>zxplat-application/src/main/java/com/zxplat/application/inventory/inventorydetail/service/InventoryWarehouseInventoryDetailAppService.java</code></td>
+</tr>
+<tr>
+<td>交付形态</td>
+<td>核心（<code>zxplat-application</code>）</td>
+</tr>
+<tr>
+<td>状态</td>
+<td>已有代码</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>02-功能清单 · 功能详解目录</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="功能概述">1. 功能概述</h2>
+<p><strong>库存明细</strong> 由应用服务
+<code>InventoryWarehouseInventoryDetailAppService</code> 编排。
+框架按应用服务的公开方法注册 HTTP
+接口；本页列出这些入口，不展开请求字段。</p>
+<h2 id="公开方法">2. 公开方法</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>方法</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>loadInventoryDetailFormInit</code></td>
+<td>现库明细筛选项初始化：医保等级、库存发布状态、药品/耗材分类术语下拉</td>
+</tr>
+<tr>
+<td><code>loadInventoryWarningWorkbenchSummary</code></td>
+<td>工作台库存/效期预警摘要：具备库存明细菜单权限可见；计数范围与列表
+Gate 一致</td>
+</tr>
+<tr>
+<td><code>pageInventoryDetailCurrent</code></td>
+<td>现库明细分页：管辖库房收窄 → 读侧分页 →
+批量装配产品/定价/行总额</td>
+</tr>
+<tr>
+<td><code>sumInventoryDetailCurrent</code></td>
+<td>底部汇总：在相同筛选下累加行成本/售价总额；超上限时
+truncated=true</td>
+</tr>
+<tr>
+<td><code>exportInventoryDetailCurrent</code></td>
+<td>导出当前筛选结果为 xlsx（AnnotatedExcelExporter + 导出行 DTO）</td>
+</tr>
+<tr>
+<td><code>retireInventoryItems</code></td>
+<td>批量停供：将选中库存项发布状态置为 INACTIVE（领域 stopSupply）</td>
+</tr>
+<tr>
+<td><code>resumeInventoryItems</code></td>
+<td>批量恢复供应：将选中库存项发布状态恢复为 ACTIVE（领域
+resumeSupply）</td>
+</tr>
+<tr>
+<td><code>pageInventoryDetailBackup</code></td>
+<td>备份库存明细分页：解析批次单号 → 静表分页 → 冻结列映射
+DTO（禁止联结定价）</td>
+</tr>
+<tr>
+<td><code>sumInventoryDetailBackup</code></td>
+<td>备份底部汇总：同 IF-04 筛选，累加静表冻结行总额</td>
+</tr>
+<tr>
+<td><code>exportInventoryDetailBackup</code></td>
+<td>导出备份库存明细 Excel（静表冻结列，禁止联结定价）</td>
+</tr>
+<tr>
+<td><code>listInventoryDetailBackupBusNo</code></td>
+<td>备份单号下拉：返回本租户历史 bus_no 降序去重列表</td>
+</tr>
+<tr>
+<td><code>listInStockTraceNumbersByInventoryItem</code></td>
+<td>现库行本库仍在库追溯码（IF-INV-DTL-13 · IF-TRC-22）</td>
+</tr>
+<tr>
+<td><code>batchExistsTraceMasterByItemLot</code></td>
+<td>批量判定主表品批是否已有追溯码（BR-TRC-020 · 有码批/无码批）</td>
+</tr>
+<tr>
+<td><code>executeInventoryDetailSnapshot</code></td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<h2 id="说明">3. 说明</h2>
+<ul>
+<li>方法说明取自源码 JavaDoc 首句；没有 JavaDoc
+的方法只保留方法名。</li>
+<li>未启用对应插件时，插件页中的能力不会进入运行进程。</li>
+<li>本页不链到本目录以外的文档。</li>
+</ul>
+</body></html>

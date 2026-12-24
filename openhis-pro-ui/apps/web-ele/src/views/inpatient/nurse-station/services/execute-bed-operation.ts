@@ -18,8 +18,27 @@ import {
 /** 就诊状态：待入科（首次分床） */
 export const ENCOUNTER_STATUS_REGISTERED = 'REGISTERED';
 
-/** 就诊状态：已入科（换床 / 互换） */
+/** 就诊状态：已入科（换床 / 互换允许窗之一） */
 export const ENCOUNTER_STATUS_IN_PROGRESS = 'IN_PROGRESS';
+
+/** 就诊状态：暂离（待出院/待转科；结算前可换床） */
+export const ENCOUNTER_STATUS_ON_HOLD = 'ON_HOLD';
+
+/** 就诊状态：待出院结算（结算前可换床） */
+export const ENCOUNTER_STATUS_PENDING = 'PENDING';
+
+/**
+ * 结算前在床态：允许换空床 / 互换（与后端 BR-ENC-023 同窗）。
+ * 不含已结算 COMPLETED、清床后 DISCHARGED、未分床 REGISTERED。
+ */
+export function isEncounterStatusBedTransferAllowed(statusEnum?: string): boolean {
+  const code = String(statusEnum ?? '').trim();
+  return (
+    code === ENCOUNTER_STATUS_IN_PROGRESS ||
+    code === ENCOUNTER_STATUS_ON_HOLD ||
+    code === ENCOUNTER_STATUS_PENDING
+  );
+}
 
 export type BedDropPayload =
   | {

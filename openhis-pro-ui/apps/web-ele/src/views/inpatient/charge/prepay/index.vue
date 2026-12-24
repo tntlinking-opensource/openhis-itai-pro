@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
-
 import type { PrepayPaymentRecordDto, PrepayQueueItemDto } from '#/api/inpatient-prepay';
 import type { BillingPatientCardPatient } from '#/components/charge/billing-patient-card.types';
 
@@ -20,11 +18,14 @@ import {
   ElRadio,
   ElRadioGroup,
   ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
 
+import InsutypeCashierTag from '#/chs/components/insutype-cashier-tag.vue';
 import AppDialog from '#/components/app-dialog.vue';
-import RegisterStyleTableLayout from '#/components/layouts/register-style-table-layout.vue';
+import ReviseSelfPayChannelsDialog from '#/components/payment/revise-self-pay-channels-dialog.vue';
 import {
   httpCollectPrepayAdvanceDeposit,
   httpListPrepayPaymentRecords,
@@ -67,8 +68,6 @@ import {
   printInpatientPrepayReceipt,
 } from '#/utils/print/print-inpatient-prepay-receipt';
 import { scheduleBackgroundPrint } from '#/utils/print/runtime';
-import { INPATIENT_PREPAY_CHANGE_SLIP_ENABLED } from '#/views/inpatient/charge/prepay/inpatient-prepay-print.config';
-
 
 import InpatientQueuePanel from './components/inpatient-queue-panel.vue';
 import {
@@ -174,13 +173,10 @@ const {
   refreshUnionPayCapabilities,
 } = useUnionPayScanPay(() => payChannelOptions.value);
 
-const recordTableQueryParams = reactive({
-  pageNo: 1,
-  pageSize: 20,
-});
-
 const queueData = ref<PrepayQueueItemDto[]>([]);
 const prepayRecordData = ref<PrepayPaymentRecordDto[]>([]);
+/** 流水查询序号：换人后丢弃过期响应，避免旧患者流水盖住新患者 */
+const prepayRecordsQuerySeq = ref(0);
 const selectedEncounterId = ref('');
 const queueLoading = ref(false);
 const tableLoading = ref(false);
@@ -190,51 +186,15 @@ const refundDialogVisible = ref(false);
 
 const quickAmounts = [100, 200, 500, 1000, 2000];
 
-const recordTableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 60, align: 'center', headerAlign: 'center' },
-  { prop: 'tradeTime', label: '收费时间', minWidth: 170, align: 'center', headerAlign: 'center' },
-  { prop: 'bizTypeText', label: '业务类型', minWidth: 110, align: 'center', headerAlign: 'center' },
-  {
-    prop: 'amount',
-    label: '金额(元)',
-    minWidth: 110,
-    slot: 'amount',
-    align: 'right',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'payMethodText',
-    label: '支付方式',
-    minWidth: 110,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  { prop: 'operatorName', label: '操作员', minWidth: 100, align: 'center', headerAlign: 'center' },
-  { prop: 'ticketNo', label: '票据号', minWidth: 150, align: 'center', headerAlign: 'center' },
-  {
-    prop: 'statusEnumText',
-    label: '状态',
-    minWidth: 90,
-    slot: 'status',
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    width: 200,
-    slot: 'action',
-    align: 'center',
-    headerAlign: 'center',
-    fixed: 'right',
-  },
-];
-
 const draftSettlePaymentId = ref('');
 const reprintPaymentId = ref('');
 const reprintChangePaymentId = ref('');
 const printLatestLoading = ref(false);
 const printLatestChangeLoading = ref(false);
+/** 改支付方式弹窗 */
+const reviseChannelVisible = ref(false);
+/** 当前待改渠道的支付单主键 */
+const reviseChannelPaymentId = ref('');
 
 const currentPatient = computed(
   () => queueData.value.find((item) => item.encounterId === selectedEncounterId.value) ?? null,
@@ -248,6 +208,7 @@ const queueCardList = computed<BillingPatientCardPatient[]>(() =>
     id: row.encounterId,
     inpatientNo: row.encounterBusNo,
     insuranceType: row.contractDisplay ?? '',
+    insutype: row.insutype,
     medicalRecordNo: row.encounterBusNo,
     patientName: row.patientName,
     visitDepartment: [row.organizationName, row.bedName ? `${row.bedName}床` : '']
@@ -372,6 +333,9 @@ function resolveSelectedPatientId(): string | undefined {
 /** 按当前就诊刷新预交金流水 */
 async function queryPrepayRecords() {
   const encounterId = preserveApiIdForRequest(selectedEncounterId.value);
+  // 每次查询占一个序号；返回时若已换人则丢弃结果
+  const querySeq = prepayRecordsQuerySeq.value + 1;
+  prepayRecordsQuerySeq.value = querySeq;
   if (!encounterId) {
     prepayRecordData.value = [];
     return;
@@ -383,14 +347,26 @@ async function queryPrepayRecords() {
       encounterId,
       patientId,
     });
+    // 过期响应或已换人：不回写，避免旧患者流水盖住当前票面
+    if (querySeq !== prepayRecordsQuerySeq.value) {
+      return;
+    }
+    if (preserveApiIdForRequest(selectedEncounterId.value) !== encounterId) {
+      return;
+    }
     prepayRecordData.value = result.records ?? [];
   } finally {
-    tableLoading.value = false;
+    if (querySeq === prepayRecordsQuerySeq.value) {
+      tableLoading.value = false;
+    }
   }
 }
 
 /** 左侧切换患者并触发右侧数据联动 */
 function handleChoosePatient(patient: BillingPatientCardPatient) {
+  // 先清流水并作废在途查询，防止换人瞬间工具栏退补单仍打上一患者
+  prepayRecordData.value = [];
+  prepayRecordsQuerySeq.value += 1;
   selectedEncounterId.value = patient.id;
 }
 
@@ -502,25 +478,43 @@ function canReprintPrepayReceipt(row: PrepayPaymentRecordDto): boolean {
   );
 }
 
-/** 成功收取或退费流水可补打退补单 */
-function canReprintPrepayChange(row: PrepayPaymentRecordDto): boolean {
-  return (
-    INPATIENT_PREPAY_CHANGE_SLIP_ENABLED &&
-    row.statusEnum === 'SUCCESS' &&
-    String(row.paymentId ?? '').trim() !== ''
-  );
+/**
+ * 成功收取流水可改自付渠道（退费流水不改）。
+ */
+function canRevisePrepayChannel(row: PrepayPaymentRecordDto): boolean {
+  return canReprintPrepayReceipt(row);
 }
 
-/** 当前患者是否有可打印的成功收取流水（收据） */
-const canPrintLatestPrepayReceipt = computed(() =>
-  prepayRecordData.value.some((row) => canReprintPrepayReceipt(row)),
-);
+/**
+ * 打开改支付方式弹窗。
+ */
+function handleOpenReviseChannel(row: PrepayPaymentRecordDto) {
+  const paymentId = preserveApiIdForRequest(row.paymentId) ?? '';
+  if (!paymentId) {
+    return;
+  }
+  reviseChannelPaymentId.value = paymentId;
+  reviseChannelVisible.value = true;
+}
+
+/**
+ * 改渠道成功后刷新预交金流水列表。
+ */
+function handleReviseChannelSuccess(_payload: { payMethodText: string }) {
+  void queryPrepayRecords();
+}
+
+/** 成功收取或退费流水可补打退补单 */
+function canReprintPrepayChange(row: PrepayPaymentRecordDto): boolean {
+  return row.statusEnum === 'SUCCESS' && String(row.paymentId ?? '').trim() !== '';
+}
+
+/** 已选患者即可打收据；无流水时打金额 0 */
+const canPrintLatestPrepayReceipt = computed(() => Boolean(currentPatient.value));
 
 /** 当前患者是否有可打印的成功流水（退补单，含退费） */
-const canPrintLatestPrepayChange = computed(
-  () =>
-    INPATIENT_PREPAY_CHANGE_SLIP_ENABLED &&
-    prepayRecordData.value.some((row) => canReprintPrepayChange(row)),
+const canPrintLatestPrepayChange = computed(() =>
+  prepayRecordData.value.some((row) => canReprintPrepayChange(row)),
 );
 
 /** 最近一笔成功收取流水（供工具栏打印预交金收据） */
@@ -552,8 +546,9 @@ function resolveLatestChangeRecord(
 }
 
 /**
- * 交易成功后异步打印：收据与退补单排队依次打，避免并发抢打印机把第二张吞掉。
- * 退费不打收据，只打退补单。
+ * 交易成功后异步打印（每种交易只打一张，避免补押金连打两张票）。
+ * 收取：只打预交金收据；退费：只打退补单。
+ * 患者快照在调度时固化，避免打印排队期间换人导致票面串人。
  */
 function schedulePrepaySlipAfterTrade(params: {
   changeKind: 'collect' | 'refund';
@@ -563,11 +558,12 @@ function schedulePrepaySlipAfterTrade(params: {
   encounterId?: null | string;
   paymentId?: null | string;
 }) {
+  const patientSnapshot = currentPatient.value;
   scheduleBackgroundPrint(async () => {
     if (params.changeKind === 'collect') {
       await printInpatientPrepayReceipt({
         source: buildPrepayReceiptSourceFromCollect({
-          patient: currentPatient.value,
+          patient: patientSnapshot,
           amount: params.amount,
           payChannelCode: params.payChannelCode,
           scanPayType: params.scanPayType,
@@ -577,13 +573,11 @@ function schedulePrepaySlipAfterTrade(params: {
         jobName: '住院预交金收据',
         background: true,
       });
-    }
-    if (!INPATIENT_PREPAY_CHANGE_SLIP_ENABLED) {
       return;
     }
     await printInpatientPrepayChange({
       source: buildPrepayChangeSourceFromCollect({
-        patient: currentPatient.value,
+        patient: patientSnapshot,
         amount: params.amount,
         payChannelCode: params.payChannelCode,
         scanPayType: params.scanPayType,
@@ -713,26 +707,35 @@ async function handleReprintPrepayChange(row: PrepayPaymentRecordDto) {
   }
 }
 
-/** 工具栏：打印最近一笔预交金收据 */
+/** 工具栏：打印最近一笔预交金收据；无流水时打金额 0 */
 async function handlePrintLatestPrepayReceipt() {
   if (!currentPatient.value) {
     ElMessage.warning('请先选择患者');
     return;
   }
   const record = resolveLatestCollectRecord(prepayRecordData.value);
-  if (!record) {
-    ElMessage.warning('暂无成功收取流水，无法打印收据');
-    return;
-  }
   printLatestLoading.value = true;
   try {
+    if (record) {
+      await printInpatientPrepayReceipt({
+        source: buildPrepayReceiptSourceFromRecord({
+          patient: currentPatient.value,
+          record,
+        }),
+        encounterId: selectedEncounterId.value,
+        paymentId: record.paymentId,
+        jobName: '住院预交金收据',
+      });
+      return;
+    }
+    // 无成功收取流水：仍打一张金额为 0 的收据
     await printInpatientPrepayReceipt({
-      source: buildPrepayReceiptSourceFromRecord({
+      source: buildPrepayReceiptSourceFromCollect({
         patient: currentPatient.value,
-        record,
+        amount: 0,
+        payChannelCode: DEFAULT_PAY_CHANNEL_CODE,
       }),
       encounterId: selectedEncounterId.value,
-      paymentId: record.paymentId,
       jobName: '住院预交金收据',
     });
   } finally {
@@ -742,9 +745,6 @@ async function handlePrintLatestPrepayReceipt() {
 
 /** 工具栏：打印最近一笔退补单 */
 async function handlePrintLatestPrepayChange() {
-  if (!INPATIENT_PREPAY_CHANGE_SLIP_ENABLED) {
-    return;
-  }
   if (!currentPatient.value) {
     ElMessage.warning('请先选择患者');
     return;
@@ -939,6 +939,15 @@ async function handleConfirmRefund() {
   }
 }
 
+// 仅就诊切换时立刻清空流水（queue 刷新不闪空表）
+watch(
+  () => selectedEncounterId.value,
+  () => {
+    prepayRecordData.value = [];
+    prepayRecordsQuerySeq.value += 1;
+  },
+);
+
 watch(
   () => [selectedEncounterId.value, queueData.value] as const,
   () => {
@@ -1045,13 +1054,12 @@ onMounted(async () => {
                 </div>
                 <div class="patient-info-item">
                   <span class="patient-info-label">就诊状态</span>
-                  <ElTag :type="currentPatientStatusTagType" size="small">
+                  <ElTag :type="currentPatientStatusTagType">
                     {{ currentPatient?.statusEnumText || '未选择' }}
                   </ElTag>
                   <ElTag
                     v-if="currentPatient?.lowBalanceWarning"
                     type="danger"
-                    size="small"
                     class="ml-1"
                   >
                     欠费预警
@@ -1059,9 +1067,10 @@ onMounted(async () => {
                 </div>
                 <div class="patient-info-item">
                   <span class="patient-info-label">费用性质</span>
-                  <span class="patient-info-value">{{
-                    currentPatient?.contractDisplay || '-'
-                  }}</span>
+                  <span class="patient-info-value">
+                    {{ currentPatient?.contractDisplay || '-' }}
+                    <InsutypeCashierTag :insutype="currentPatient?.insutype" class="ml-1" />
+                  </span>
                 </div>
               </div>
             </div>
@@ -1073,7 +1082,6 @@ onMounted(async () => {
                 <ElButton
                   v-for="item in quickAmounts"
                   :key="item"
-                  size="small"
                   plain
                   :disabled="!canOperatePrepay"
                   @click="handleApplyQuickAmount(item)"
@@ -1102,7 +1110,6 @@ onMounted(async () => {
                   收据
                 </ElButton>
                 <ElButton
-                  v-if="INPATIENT_PREPAY_CHANGE_SLIP_ENABLED"
                   plain
                   :disabled="!canPrintLatestPrepayChange"
                   :loading="printLatestChangeLoading"
@@ -1199,71 +1206,147 @@ onMounted(async () => {
               </ElFormItem>
             </ElForm>
 
-            <div class="min-h-0 flex-1 overflow-hidden">
+            <div class="min-h-0 flex-1 overflow-hidden flex flex-col">
               <SectionTitle class="mb-2" title="预交金流水" />
-              <RegisterStyleTableLayout
-                class="!p-0"
-                :table-data="prepayRecordData"
-                :loading="tableLoading"
-                :total="prepayRecordData.length"
-                :query-params="recordTableQueryParams"
-                :table-columns="recordTableColumns"
-                :show-top-query="false"
-                :show-pagination="false"
+              <ElTable
+                v-loading="tableLoading"
+                class="l2-med-table min-h-0 flex-1"
+                height="100%"
+                :data="prepayRecordData"
+                border
+                stripe
+                :header-cell-style="{
+                  background: '#f5f7fa',
+                  color: '#303133',
+                  fontWeight: '600',
+                  borderColor: '#b0b5bf',
+                }"
+                :cell-style="{ borderColor: '#b0b5bf' }"
               >
-                <template #amount="{ row }">
-                  <span :class="row.paymentEnum === 'UN_PAY' ? 'text-orange-600' : ''">
-                    {{ formatPrepayRecordAmount(row) }}
-                  </span>
-                </template>
-                <template #status="{ row }">
-                  <ElTag :type="row.statusEnum === 'SUCCESS' ? 'success' : 'info'" effect="light">
-                    {{ row.statusEnumText }}
-                  </ElTag>
-                </template>
-                <template #action="{ row }">
-                  <div class="flex flex-wrap items-center justify-center gap-1">
-                    <ElButton
-                      v-if="canCompleteDraftSettlement(row)"
-                      type="primary"
-                      link
-                      :loading="draftSettlePaymentId === String(row.paymentId)"
-                      :disabled="!canOperatePrepay || collectSubmitting"
-                      @click="handleCompleteDraftSettlement(row)"
-                    >
-                      补结算
-                    </ElButton>
-                    <ElButton
-                      v-if="canReprintPrepayReceipt(row)"
-                      type="primary"
-                      link
-                      :loading="reprintPaymentId === String(row.paymentId)"
-                      @click="handleReprintPrepayReceipt(row)"
-                    >
-                      收据
-                    </ElButton>
-                    <ElButton
-                      v-if="canReprintPrepayChange(row)"
-                      type="primary"
-                      link
-                      :loading="reprintChangePaymentId === String(row.paymentId)"
-                      @click="handleReprintPrepayChange(row)"
-                    >
-                      退补单
-                    </ElButton>
-                    <span
-                      v-if="
-                        !canCompleteDraftSettlement(row) &&
-                        !canReprintPrepayReceipt(row) &&
-                        !canReprintPrepayChange(row)
-                      "
-                      class="text-[var(--el-text-color-placeholder)]"
-                    >
-                      —
+                <ElTableColumn type="index" label="序号" width="60" align="center" />
+                <ElTableColumn
+                  prop="tradeTime"
+                  label="收费时间"
+                  min-width="170"
+                  align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">
+                    {{ row.tradeTime || '--' }}
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="bizTypeText"
+                  label="业务类型"
+                  min-width="110"
+                  align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">
+                    {{ row.bizTypeText || '--' }}
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="金额(元)" min-width="110" align="right" header-align="center">
+                  <template #default="{ row }">
+                    <span :class="row.paymentEnum === 'UN_PAY' ? 'text-orange-600' : ''">
+                      {{ formatPrepayRecordAmount(row) }}
                     </span>
-                  </div>
-                </template>
-              </RegisterStyleTableLayout>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="payMethodText"
+                  label="支付方式"
+                  min-width="110"
+                  align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">
+                    {{ row.payMethodText || '--' }}
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="operatorName"
+                  label="操作员"
+                  min-width="100"
+                  align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">
+                    {{ row.operatorName || '--' }}
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="ticketNo"
+                  label="票据号"
+                  min-width="150"
+                  align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">
+                    {{ row.ticketNo || '--' }}
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="状态" min-width="90" align="center">
+                  <template #default="{ row }">
+                    <ElTag :type="row.statusEnum === 'SUCCESS' ? 'success' : 'info'" effect="light">
+                      {{ row.statusEnumText || '--' }}
+                    </ElTag>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="操作" width="280" align="center" fixed="right">
+                  <template #default="{ row }">
+                    <div class="flex flex-wrap items-center justify-center gap-1">
+                      <ElButton
+                        v-if="canCompleteDraftSettlement(row)"
+                        type="primary"
+                        link
+                        :loading="draftSettlePaymentId === String(row.paymentId)"
+                        :disabled="!canOperatePrepay || collectSubmitting"
+                        @click="handleCompleteDraftSettlement(row)"
+                      >
+                        补结算
+                      </ElButton>
+                      <ElButton
+                        v-if="canReprintPrepayReceipt(row)"
+                        type="primary"
+                        link
+                        :loading="reprintPaymentId === String(row.paymentId)"
+                        @click="handleReprintPrepayReceipt(row)"
+                      >
+                        收据
+                      </ElButton>
+                      <ElButton
+                        v-if="canReprintPrepayChange(row)"
+                        type="primary"
+                        link
+                        :loading="reprintChangePaymentId === String(row.paymentId)"
+                        @click="handleReprintPrepayChange(row)"
+                      >
+                        退补单
+                      </ElButton>
+                      <ElButton
+                        v-if="canRevisePrepayChannel(row)"
+                        type="primary"
+                        link
+                        @click="handleOpenReviseChannel(row)"
+                      >
+                        改支付方式
+                      </ElButton>
+                      <span
+                        v-if="
+                          !canCompleteDraftSettlement(row) &&
+                          !canReprintPrepayReceipt(row) &&
+                          !canReprintPrepayChange(row) &&
+                          !canRevisePrepayChannel(row)
+                        "
+                        class="text-[var(--el-text-color-placeholder)]"
+                      >
+                        —
+                      </span>
+                    </div>
+                  </template>
+                </ElTableColumn>
+              </ElTable>
             </div>
           </div>
         </ElCard>
@@ -1316,5 +1399,11 @@ onMounted(async () => {
         </ElButton>
       </template>
     </AppDialog>
+
+    <ReviseSelfPayChannelsDialog
+      v-model="reviseChannelVisible"
+      :payment-id="reviseChannelPaymentId"
+      @success="handleReviseChannelSuccess"
+    />
   </div>
 </template>

@@ -5,29 +5,84 @@
 package com.zxplat.domain.clinical.allergyintolerance.service;
 
 import com.zxplat.domain.clinical.allergyintolerance.entity.AllergyIntolerance;
+import com.zxplat.domain.clinical.allergyintolerance.queries.SkinTestRecordReportPageQuery;
 import com.zxplat.domain.clinical.allergyintolerance.queries.model.AllergyHistoryFlagQueryModel;
 import com.zxplat.domain.clinical.allergyintolerance.queries.model.AllergyIntoleranceRecordQueryModel;
+import com.zxplat.domain.clinical.allergyintolerance.queries.model.SkinTestRecordReportLineQueryModel;
 import com.zxplat.domain.clinical.allergyintolerance.repository.AllergyIntoleranceRepository;
+import com.zxplat.domain.clinical.allergyintolerance.support.SkinTestRecordReportCriteriaSupport;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
+import com.zxplat.domain.share.constants.FieldNameConstants;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import com.zxplat.framework.core.application.util.StringUtils;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
  * 过敏不耐受读侧查询服务。
  *
- * <p>职责：按就诊加载皮试记录；按患者加载过敏史列表与「有过敏 / 无已知过敏 / 未登记」标记。</p>
+ * <p>职责：按就诊加载皮试记录；按患者加载过敏史列表与「有过敏 / 无已知过敏 / 未登记」标记；
+ * 皮试记录报表明细分页（DM-CLN-001 §6.2.3）。</p>
  *
- * <p>边界：只读；仅本聚合 {@link AllergyIntoleranceRepository}。</p>
+ * <p>边界：只读；仅本聚合 {@link AllergyIntoleranceRepository}（报表可选 Encounter.class EXISTS）。</p>
  */
 @Service
 @RequiredArgsConstructor
 public class AllergyIntoleranceQueryService {
     private final AllergyIntoleranceRepository repository;
+
+    /**
+     * 皮试记录报表明细分页（DM-CLN-001 §6.2.3；AS-RPT-017）。
+     *
+     * <p>仅皮试来源未软删记录；时间窗锚 {@code recorded_date}；门诊/住院走 Encounter.class EXISTS；
+     * 关键字 patient/encounter scope 由应用层预解析后写入 Query。</p>
+     *
+     * @param query 筛选与分页；null 或日期缺失返回空页
+     * @return 按开始时间倒序的分页投影
+     */
+    public Page<SkinTestRecordReportLineQueryModel> pageSkinTestRecordReport(
+        SkinTestRecordReportPageQuery query) {
+        SkinTestRecordReportPageQuery effectiveQuery = query;
+        // Gate：入参为空时用空 Query，后续规约恒 false → 空页
+        if (effectiveQuery == null) {
+            effectiveQuery = new SkinTestRecordReportPageQuery();
+        }
+        int pageNo = effectiveQuery.springPageIndex();
+        int pageSize = effectiveQuery.getBoundedPageSize();
+        Pageable pageable = PageRequest.of(
+            pageNo,
+            pageSize,
+            Sort.by(
+                Sort.Order.desc(FieldNameConstants.RECORDED_DATE),
+                Sort.Order.desc(FieldNameConstants.ID)));
+        // Gate：日期窗缺失直接空页，禁止全表扫
+        if (effectiveQuery.getDateFrom() == null || effectiveQuery.getDateTo() == null) {
+            return new PageImpl<>(Collections.emptyList(), pageable, 0L);
+        }
+        // Pre：规约分页（皮试来源 + 窗 + 可选类/阴阳性/关键字）
+        Specification<AllergyIntolerance> specification =
+            SkinTestRecordReportCriteriaSupport.buildSpecification(effectiveQuery);
+        Page<AllergyIntolerance> entityPage = this.repository.findAll(specification, pageable);
+        // Asm：本聚合字段投影；展示名由应用层 Enrich
+        List<SkinTestRecordReportLineQueryModel> lines = new ArrayList<>();
+        for (AllergyIntolerance entity : entityPage.getContent()) {
+            if (entity == null) {
+                continue;
+            }
+            lines.add(this.toSkinTestRecordReportLine(entity));
+        }
+        return new PageImpl<>(lines, pageable, entityPage.getTotalElements());
+    }
 
     /**
      * 按就诊查询过敏记录并映射为读模型（皮试列表用，含阴性）。
@@ -131,6 +186,33 @@ public class AllergyIntoleranceQueryService {
         model.setDescription(entity.getDescription());
         model.setNote(entity.getNote());
         model.setOnsetDateTime(entity.getOnsetDateTime());
+        model.setLastReactionOccurrence(entity.getLastReactionOccurrence());
+        model.setPractitionerId(entity.getPractitionerId());
+        model.setCheckPractitionerId(entity.getCheckPractitionerId());
+        return model;
+    }
+
+    /**
+     * 过敏实体 → 皮试记录报表行投影。
+     *
+     * @param entity 聚合根
+     * @return 报表行读模型
+     */
+    private SkinTestRecordReportLineQueryModel toSkinTestRecordReportLine(AllergyIntolerance entity) {
+        SkinTestRecordReportLineQueryModel model = new SkinTestRecordReportLineQueryModel();
+        model.setId(entity.getId());
+        model.setRequestId(entity.getRequestId());
+        model.setEncounterId(entity.getEncounterId());
+        model.setPatientId(entity.getPatientId());
+        model.setMedicationId(entity.getMedicationId());
+        model.setLotNumber(entity.getLotNumber());
+        model.setClinicalStatusEnum(entity.getClinicalStatusEnum());
+        model.setVerificationStatusEnum(entity.getVerificationStatusEnum());
+        model.setTypeEnum(entity.getTypeEnum());
+        model.setDescription(entity.getDescription());
+        model.setNote(entity.getNote());
+        model.setRecordedDate(entity.getRecordedDate());
+        model.setLastReactionOccurrence(entity.getLastReactionOccurrence());
         model.setPractitionerId(entity.getPractitionerId());
         model.setCheckPractitionerId(entity.getCheckPractitionerId());
         return model;

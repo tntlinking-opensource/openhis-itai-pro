@@ -1,4 +1,4 @@
-<!-- 科室入库单（只读壳单台账）：工作站 + 侧栏卡片队列 + 右侧明细。 -->
+<!-- 绉戝鍏ュ簱鍗曪紙鍙澹冲崟鍙拌处锛夛細宸ヤ綔绔?+ 渚ф爮鍗＄墖闃熷垪 + 鍙充晶鏄庣粏銆?-->
 <script lang="ts" setup>
 import type { ApiOptionItem } from '#/types/api-response';
 
@@ -49,6 +49,7 @@ const listKeywordModel = computed({
 
 const tableForm = ref<{
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
   sourceLocationId?: number | string;
 }>({
   purposeLocationId: INV_ALL_LOCATIONS_FILTER_ID,
@@ -59,13 +60,13 @@ const cabinetListOptions = ref<Record<string, unknown>[]>([]);
 const warehouseCabinetOptions = ref<Record<string, unknown>[]>([]);
 const warehouseOptions = ref<ApiOptionItem[]>([]);
 const pharmacyOptions = ref<ApiOptionItem[]>([]);
-/** 侧栏制单人/审批人解析（药师 + 库管合并） */
+/** 渚ф爮鍒跺崟浜?瀹℃壒浜鸿В鏋愶紙鑽笀 + 搴撶鍚堝苟锛?*/
 const practitionerOption = ref<ApiOptionItem[]>([]);
 const orderList = ref<Record<string, unknown>[]>([]);
 const selectedOrder = ref<null | Record<string, unknown>>(null);
 const mainPaneResetKey = ref(0);
 
-/** 合并 init 药师/库管下拉，供队列卡片按 id 回显姓名 */
+/** 鍚堝苟 init 鑽笀/搴撶涓嬫媺锛屼緵闃熷垪鍗＄墖鎸?id 鍥炴樉濮撳悕 */
 function mergePractitionerOptions(
   pharmacists?: ApiOptionItem[],
   keepers?: ApiOptionItem[],
@@ -138,6 +139,7 @@ async function getList() {
   try {
     const { records } = await pageDepartmentStockInWorkbenchListApi({
       purposeLocationId: normalizeSidebarLocationFilterValue(tableForm.value.purposeLocationId),
+      locationStoreId: tableForm.value.locationStoreId,
       sourceLocationId: normalizeSidebarLocationFilterValue(tableForm.value.sourceLocationId),
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
@@ -185,6 +187,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:purpose-location-id="tableForm.purposeLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         v-model:source-location-id="tableForm.sourceLocationId"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"

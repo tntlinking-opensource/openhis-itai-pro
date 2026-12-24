@@ -17,46 +17,51 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 /**
  * CHS 进销存上报追溯码提取静态辅助（无 IO、无 Spring 依赖）。
  *
- * <p>读取 {@link com.zxplat.domain.custom.tracenumber} 子表流水，
- * 优先使用发放行 {@code traceNo} 逗号串；为空时回落子表流水过滤结果（B.6.6 只读装配）。</p>
+ * <p>3505/3506 的 {@code drugtracinfo} <strong>只认</strong>追溯子表已落库的 OUT/IN 流水
+ * （BR-INV-TRC-005）：禁止用发放行 {@code trace_no} 冒充已出库，避免主档未扣仍上传。</p>
  */
 public final class ChsTraceCodeExtractAssembler {
 
     /**
-     * 禁止实例化 */
+     * 禁止实例化。
+     */
     private ChsTraceCodeExtractAssembler() {
     }
 
     /**
      * 提取 OUT 方向追溯码（3505 销售）。
      *
-     * @param traceNoFromDispense 发放行逗号串（可空）
+     * <p>{@code traceNoFromDispense} 仅保留调用方兼容参数，<strong>不再参与取码</strong>；
+     * 真源为子表 OUT 流水（按方向/单号过滤）。</p>
+     *
+     * @param traceNoFromDispense 发放行逗号串（兼容保留，忽略）
      * @param flowRecords         子表流水读模型
      * @param flowDirectionOut    OUT 方向 code
      * @param busNo               业务单号（可空则不过滤）
-     * @return 追溯码列表 */
+     * @return 已出库流水上的追溯码列表；无流水则空列表
+     */
     public static List<String> extractOutboundCodes(
         String traceNoFromDispense,
         List<TraceNumberRecordQueryModel> flowRecords,
         String flowDirectionOut,
         String busNo
     ) {
-        List<String> fromDispense = splitTraceNoCommaString(traceNoFromDispense);
-        if (!fromDispense.isEmpty()) {
-            return fromDispense;
-        }
+        // traceNoFromDispense 故意忽略：3505 只认子表 OUT，禁止业务行冒充已出库
         return filterFlowRecordTraceNos(flowRecords, flowDirectionOut, null, busNo);
     }
 
     /**
      * 提取退药 IN 方向追溯码（3506 销售退货）。
      *
-     * @param traceNoFromDispense 发放行逗号串
+     * <p>同 3505：只认退药 IN 流水，不用发放行码冒充已回库。</p>
+     *
+     * @param traceNoFromDispense 发放行逗号串（兼容保留，忽略）
      * @param flowRecords         子表流水
      * @param flowDirectionIn     IN 方向 code
      * @param returnOperationType 退药操作类型 code
      * @param busNo               业务单号
-     * @return 追溯码列表 */
+     * @return 已回库流水上的追溯码列表；无流水则空列表
+     */
     public static List<String> extractReturnInCodes(
         String traceNoFromDispense,
         List<TraceNumberRecordQueryModel> flowRecords,
@@ -64,18 +69,16 @@ public final class ChsTraceCodeExtractAssembler {
         String returnOperationType,
         String busNo
     ) {
-        List<String> fromDispense = splitTraceNoCommaString(traceNoFromDispense);
-        if (!fromDispense.isEmpty()) {
-            return fromDispense;
-        }
+        // traceNoFromDispense 故意忽略：3506 只认子表 IN
         return filterFlowRecordTraceNos(flowRecords, flowDirectionIn, returnOperationType, busNo);
     }
 
     /**
-     * 逗号串拆码。
+     * 逗号串拆码（清床合并等仍可能读发放行净码时复用）。
      *
      * @param traceNoCommaString 逗号串
-     * @return 非空码列表 */
+     * @return 非空码列表
+     */
     public static List<String> splitTraceNoCommaString(String traceNoCommaString) {
         List<String> codes = new ArrayList<>();
         if (isEmpty(traceNoCommaString)) {
@@ -98,7 +101,8 @@ public final class ChsTraceCodeExtractAssembler {
      * @param flowDirection 轨迹方向（可空则不过滤）
      * @param operationType 操作类型（可空则不过滤）
      * @param busNo         业务单号（可空则不过滤）
-     * @return 追溯码列表 */
+     * @return 追溯码列表
+     */
     private static List<String> filterFlowRecordTraceNos(
         List<TraceNumberRecordQueryModel> flowRecords,
         String flowDirection,
@@ -113,14 +117,17 @@ public final class ChsTraceCodeExtractAssembler {
             if (row == null || isEmpty(row.getTraceNo())) {
                 continue;
             }
+            // 方向不符：跳过本行流水
             if (isNotEmpty(flowDirection)
                 && !flowDirection.equals(row.getRecordDirectionEnum())) {
                 continue;
             }
+            // 操作类型不符：跳过本行流水
             if (isNotEmpty(operationType)
                 && !operationType.equals(row.getOperationType())) {
                 continue;
             }
+            // 单号不符：跳过本行流水
             if (isNotEmpty(busNo) && !busNo.equals(row.getBusNo())) {
                 continue;
             }

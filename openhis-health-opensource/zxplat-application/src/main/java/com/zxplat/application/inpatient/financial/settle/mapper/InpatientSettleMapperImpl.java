@@ -738,6 +738,9 @@ public class InpatientSettleMapperImpl implements InpatientSettleMapper {
         // 逆向反结单须 UN_PAY，与门诊退费/预交金退还口径一致（DM-FIN-002 §6.1.7）
         command.setPaymentEnum(PaymentType.UN_PAY.getCode());
         command.setContractNo(originalPayment.getContractNo());
+        // 反结逆向头抄原单优惠；领域按 DISCOUNT 旁证优先落头
+        command.setCashierDiscountRate(originalPayment.getCashierDiscountRate());
+        command.setCashierDiscountAmount(originalPayment.getCashierDiscountAmount());
         command.setPaymentDetails(this.toRefundPaymentDetailItemCommands(paymentDetails));
         return command;
     }

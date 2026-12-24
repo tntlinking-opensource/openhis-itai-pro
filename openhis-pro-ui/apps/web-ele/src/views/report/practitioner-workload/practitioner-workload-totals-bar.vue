@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import type { PractitionerWorkloadSummaryTotalsDto } from '#/api/report/practitioner-workload';
+import type {
+  EncounterScope,
+  PractitionerWorkloadSummaryTotalsDto,
+} from '#/api/report/practitioner-workload';
 
 import { computed } from 'vue';
 
 import { IconifyIcon } from '@zxplat/icons';
 
+import { ENCOUNTER_SCOPE_INPATIENT } from '#/api/report/practitioner-workload';
 import { fmtReportNumber, fmtReportPurchaseMoney } from '#/views/report/shared/report-format';
 
 defineOptions({ name: 'PractitionerWorkloadTotalsBar' });
@@ -12,25 +16,50 @@ defineOptions({ name: 'PractitionerWorkloadTotalsBar' });
 interface Props {
   doctorCount?: number;
   discountFeatureEnabled?: boolean;
+  /** 就诊范围：住院侧重结算人次，隐藏挂号人次。 */
+  encounterScope?: EncounterScope;
+  /** 各科室总览层未拉医生卡片时隐藏「医生人数」。 */
+  hideDoctorCount?: boolean;
   summaryTotals?: PractitionerWorkloadSummaryTotalsDto;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   doctorCount: 0,
   discountFeatureEnabled: false,
+  hideDoctorCount: false,
   summaryTotals: () => ({}),
 });
 
 const totals = computed(() => props.summaryTotals ?? {});
 
-/** 已配置有效折扣时展示优惠/实收。 */
-const showDiscount = computed(() => Boolean(props.discountFeatureEnabled));
+/**
+ * 仅门诊且已配置有效折扣时展示优惠/实收。
+ * 住院无行级折让，不展示（避免空优惠列）。
+ */
+const showDiscount = computed(
+  () =>
+    Boolean(props.discountFeatureEnabled) &&
+    props.encounterScope !== ENCOUNTER_SCOPE_INPATIENT,
+);
+
+/** 住院不展示挂号人次（对齐住院费用明细看结算人次）。 */
+const showRegistration = computed(
+  () => props.encounterScope !== ENCOUNTER_SCOPE_INPATIENT,
+);
+
+/** 住院无门诊处方口径，不展示处方数量。 */
+const showPrescription = computed(
+  () => props.encounterScope !== ENCOUNTER_SCOPE_INPATIENT,
+);
 </script>
 
 <template>
   <div class="practitioner-workload-stats">
     <div class="practitioner-workload-stats__row">
-      <div class="practitioner-workload-stats__card practitioner-workload-stats__card--doctor">
+      <div
+        v-if="!hideDoctorCount"
+        class="practitioner-workload-stats__card practitioner-workload-stats__card--doctor"
+      >
         <span class="practitioner-workload-stats__icon">
           <IconifyIcon icon="lucide:users" />
         </span>
@@ -40,7 +69,10 @@ const showDiscount = computed(() => Boolean(props.discountFeatureEnabled));
         </div>
       </div>
 
-      <div class="practitioner-workload-stats__card practitioner-workload-stats__card--encounter">
+      <div
+        v-if="showRegistration"
+        class="practitioner-workload-stats__card practitioner-workload-stats__card--encounter"
+      >
         <span class="practitioner-workload-stats__icon">
           <IconifyIcon icon="lucide:user-check" />
         </span>
@@ -48,6 +80,18 @@ const showDiscount = computed(() => Boolean(props.discountFeatureEnabled));
           <span class="practitioner-workload-stats__label">挂号人次</span>
           <span class="practitioner-workload-stats__value">{{
             totals.registrationNetCountTotal ?? totals.encounterCountTotal ?? 0
+          }}</span>
+        </div>
+      </div>
+
+      <div class="practitioner-workload-stats__card practitioner-workload-stats__card--encounter">
+        <span class="practitioner-workload-stats__icon">
+          <IconifyIcon icon="lucide:badge-check" />
+        </span>
+        <div class="practitioner-workload-stats__content">
+          <span class="practitioner-workload-stats__label">结算人次</span>
+          <span class="practitioner-workload-stats__value">{{
+            totals.settlementPersonTimesTotal ?? 0
           }}</span>
         </div>
       </div>
@@ -62,6 +106,20 @@ const showDiscount = computed(() => Boolean(props.discountFeatureEnabled));
             class="practitioner-workload-stats__value practitioner-workload-stats__value--amount"
           >
             {{ fmtReportNumber(totals.saleAmountTotal) }}
+          </span>
+        </div>
+      </div>
+
+      <div class="practitioner-workload-stats__card practitioner-workload-stats__card--amount">
+        <span class="practitioner-workload-stats__icon">
+          <IconifyIcon icon="lucide:pill" />
+        </span>
+        <div class="practitioner-workload-stats__content">
+          <span class="practitioner-workload-stats__label">药品合计</span>
+          <span
+            class="practitioner-workload-stats__value practitioner-workload-stats__value--amount"
+          >
+            {{ fmtReportNumber(totals.medicationSaleTotal) }}
           </span>
         </div>
       </div>
@@ -99,9 +157,8 @@ const showDiscount = computed(() => Boolean(props.discountFeatureEnabled));
           </span>
         </div>
       </div>
-    </div>
 
-    <div class="practitioner-workload-stats__row practitioner-workload-stats__row--amount">
+      <!-- 与金额卡同一网格流排布，填满上行空位，避免进价单独掉到下一行 -->
       <div class="practitioner-workload-stats__card practitioner-workload-stats__card--activity">
         <span class="practitioner-workload-stats__icon">
           <IconifyIcon icon="lucide:activity" />
@@ -115,6 +172,7 @@ const showDiscount = computed(() => Boolean(props.discountFeatureEnabled));
       </div>
 
       <div
+        v-if="showPrescription"
         class="practitioner-workload-stats__card practitioner-workload-stats__card--prescription"
       >
         <span class="practitioner-workload-stats__icon">

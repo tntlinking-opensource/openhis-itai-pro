@@ -1,11 +1,8 @@
 import type { PrintDocType, PrintNavCategory, PrintPendingRow } from './print-center.types';
 
 import { PRINT_SCENARIO } from '#/utils/print/constants/print-scenario';
-import {
-  SERVICE_CATEGORY_ENTRUST,
-  SERVICE_CATEGORY_PROCEDURE,
-} from '#/utils/print/constants/service-request-category-codes';
-import { INPATIENT_SURGERY_ANESTH_ENABLED } from '#/views/inpatient/surgery-anesth/inpatient-surgery-anesth.config';
+import { SERVICE_CATEGORY_ENTRUST } from '#/utils/print/constants/service-request-category-codes';
+import { SERVICE_REQUEST_PRIORITY_EM } from '#/utils/print/constants/service-request-priority';
 
 import { findPrintDocType, PRINT_DOC_TYPES, PRINT_NAV_CATEGORIES } from './print-center.types';
 
@@ -18,6 +15,8 @@ const PRINT_CENTER_SCENARIO_BY_DOC: Partial<Record<PrintDocType, string>> = {
   oral_med_label: PRINT_SCENARIO.ipOralMedLabelPrint,
   exam_apply: PRINT_SCENARIO.ipExamApplyPrint,
   lab_apply: PRINT_SCENARIO.ipLabApplyPrint,
+  // 治疗申请单暂复用住院检查单模板，不另建 scenario
+  treatment_apply: PRINT_SCENARIO.ipExamApplyPrint,
   specimen_barcode: PRINT_SCENARIO.ipSpecimenBarcodePrint,
   nursing_record: PRINT_SCENARIO.ipNursingRecordPrint,
   long_order: PRINT_SCENARIO.ipLongOrderPrint,
@@ -36,9 +35,9 @@ export function resolvePrintCenterScenarioCode(docType: PrintDocType): string {
 }
 
 /**
- * 临时医嘱内容筛选：全部 / 手术 / 麻醉 / 嘱托（code，禁止用展示文案分支）。
- * 与手麻开关同组展示；手麻关闭时仅用 OrderEntrustFilter。
+ * 临时医嘱内容筛选：全部 / 手术 / 嘱托（code，禁止用展示文案分支）。
  */
+/** 临时医嘱手麻筛：all / surgery / anesthesia（工作站直打） / entrust */
 export type TempOrderSurgeryAnesthFilter = 'all' | 'anesthesia' | 'entrust' | 'surgery';
 
 /** 长期医嘱（及手麻关闭时的临嘱）嘱托筛选：全部 / 嘱托 */
@@ -46,6 +45,15 @@ export type OrderEntrustFilter = 'all' | 'entrust';
 
 /** 输液贴 / 输液巡视卡长临筛选：全部 / 长期 / 临时（code，禁止用展示文案分支） */
 export type InfusionTherapyFilter = 'all' | 'long' | 'temp';
+
+/** 检验单 / 采血贴急采筛选：全部 / 急采（priorityEnum=EM） */
+export type LabApplyUrgentFilter = 'all' | 'urgent';
+
+/** 检查/检验单执行科室筛选项（id 为组织主键或 name:展示名） */
+export interface ServiceApplyExecuteDeptOption {
+  id: string;
+  label: string;
+}
 
 /**
  * 申请单号是否麻醉申请（与后端 ScopeSupport 同口径：仅 AA 前缀）。
@@ -71,6 +79,7 @@ export interface PrintColumnDef {
     | 'statusText'
     | 'printStatusText'
     | 'pageHint'
+    | 'urgencyText'
   >;
   label: string;
   width?: number;
@@ -130,6 +139,12 @@ export interface PrintEmptyHintContext {
   orderEntrustFilter?: OrderEntrustFilter;
   /** 输液贴 / 输液巡视卡：全部 / 长期 / 临时 */
   infusionTherapyFilter?: InfusionTherapyFilter;
+  /** 检查/检验单执行科室筛选：勾选的科室 id；空数组=全部 */
+  serviceApplyExecuteDeptFilter?: readonly string[];
+  /** 检查/检验单当前勾选执行科室展示名（空态文案，顿号拼接） */
+  serviceApplyExecuteDeptLabel?: string;
+  /** 检验单 / 采血贴急采筛选：all / urgent */
+  labApplyUrgentFilter?: LabApplyUrgentFilter;
   patientScopeOk: boolean;
   scope: 'single' | 'multiple' | 'ward' | undefined;
 }
@@ -168,6 +183,18 @@ const DEFAULT_COLUMNS: PrintColumnDef[] = [
   { key: 'pageHint', label: '页/签', width: 80, align: 'center' },
 ];
 
+/** 检验单：在内容后展示加急列，供急采单独打印 */
+const LAB_APPLY_COLUMNS: PrintColumnDef[] = [
+  { key: 'bedNo', label: '床号', width: 80, align: 'center' },
+  { key: 'patientName', label: '患者', width: 96, align: 'center' },
+  { key: 'title', label: '内容', minWidth: 200 },
+  { key: 'urgencyText', label: '急', width: 52, align: 'center' },
+  { key: 'subtitle', label: '说明', width: 110, align: 'center' },
+  { key: 'timeText', label: '时间', width: 160, align: 'center' },
+  { key: 'statusText', label: '状态', width: 96, align: 'center' },
+  { key: 'pageHint', label: '页/签', width: 80, align: 'center' },
+];
+
 /** 长嘱/临嘱：说明=医嘱类型（西药/嘱托/诊疗等），页签=长临 */
 const ORDER_SHEET_COLUMNS: PrintColumnDef[] = [
   { key: 'bedNo', label: '床号', width: 80, align: 'center' },
@@ -193,6 +220,18 @@ const LABEL_COLUMNS: PrintColumnDef[] = [
   { key: 'bedNo', label: '床号', width: 80, align: 'center' },
   { key: 'patientName', label: '患者', width: 96, align: 'center' },
   { key: 'title', label: '贴签内容', minWidth: 200 },
+  { key: 'subtitle', label: '组/规格', width: 120, align: 'center' },
+  { key: 'timeText', label: '时间', width: 160, align: 'center' },
+  { key: 'statusText', label: '状态', width: 96, align: 'center' },
+  { key: 'pageHint', label: '张数', width: 80, align: 'center' },
+];
+
+/** 采血贴：贴签列 + 急采回显（priorityEnum=EM） */
+const SPECIMEN_BARCODE_COLUMNS: PrintColumnDef[] = [
+  { key: 'bedNo', label: '床号', width: 80, align: 'center' },
+  { key: 'patientName', label: '患者', width: 96, align: 'center' },
+  { key: 'title', label: '贴签内容', minWidth: 200 },
+  { key: 'urgencyText', label: '急', width: 52, align: 'center' },
   { key: 'subtitle', label: '组/规格', width: 120, align: 'center' },
   { key: 'timeText', label: '时间', width: 160, align: 'center' },
   { key: 'statusText', label: '状态', width: 96, align: 'center' },
@@ -271,7 +310,7 @@ const COLUMNS_BY_DOC: Partial<Record<PrintDocType, PrintColumnDef[]>> = {
   infusion_label: INFUSION_GROUP_COLUMNS,
   patrol_card: PATROL_COLUMNS,
   oral_med_label: LABEL_COLUMNS,
-  specimen_barcode: LABEL_COLUMNS,
+  specimen_barcode: SPECIMEN_BARCODE_COLUMNS,
   fee_list: FEE_COLUMNS,
   fee_detail: FEE_COLUMNS,
   wristband: WRISTBAND_COLUMNS,
@@ -279,6 +318,7 @@ const COLUMNS_BY_DOC: Partial<Record<PrintDocType, PrintColumnDef[]>> = {
   nursing_record: NURSING_COLUMNS,
   long_order: ORDER_SHEET_COLUMNS,
   temp_order: ORDER_SHEET_COLUMNS,
+  lab_apply: LAB_APPLY_COLUMNS,
 };
 
 /** 需要单日查询的单据（与历史 isDayQueryDocType 对齐，不含体温单） */
@@ -297,6 +337,7 @@ const DAY_QUERY_DOC_TYPES = new Set<PrintDocType>([
   'dispense_sheet',
   'exam_apply',
   'lab_apply',
+  'treatment_apply',
   'specimen_barcode',
 ]);
 
@@ -380,6 +421,96 @@ export function needsOralMedInfusionFilter(docType: PrintDocType): boolean {
   return docType === 'oral_med_sheet';
 }
 
+/** 检查单 / 检验单 / 治疗申请单：按开立执行科室筛选 */
+export function needsServiceApplyExecuteDeptFilter(docType: PrintDocType): boolean {
+  return docType === 'exam_apply' || docType === 'lab_apply' || docType === 'treatment_apply';
+}
+
+/**
+ * 从已开检查/检验待打行收集去重执行科室（按组织主键；无 id 时用展示名）。
+ *
+ * @param rows 当前单据待打行
+ */
+export function collectServiceApplyExecuteDeptOptions(
+  rows: PrintPendingRow[],
+): ServiceApplyExecuteDeptOption[] {
+  const byId = new Map<string, string>();
+  for (const row of rows) {
+    const id = String(row.executeDeptId ?? '').trim();
+    const label = String(row.executeDeptDisplay ?? '').trim();
+    if (!id && !label) {
+      continue;
+    }
+    const key = id || `name:${label}`;
+    if (!byId.has(key)) {
+      byId.set(key, label || id);
+    }
+  }
+  return [...byId.entries()]
+    .map(([id, label]) => ({ id, label }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN'));
+}
+
+/**
+ * 检查/检验待打行按执行科室收窄。
+ *
+ * @param rows 已开申请行
+ * @param selectedIds 勾选的执行科室 id；空数组表示不筛选（全部）
+ */
+export function filterServiceApplyRowsByExecuteDept(
+  rows: PrintPendingRow[],
+  selectedIds: readonly string[],
+): PrintPendingRow[] {
+  const selected = new Set(
+    (selectedIds ?? []).map((id) => String(id ?? '').trim()).filter((id) => id !== ''),
+  );
+  if (selected.size === 0) {
+    return rows;
+  }
+  return rows.filter((row) => {
+    const id = String(row.executeDeptId ?? '').trim();
+    const label = String(row.executeDeptDisplay ?? '').trim();
+    const key = id || (label ? `name:${label}` : '');
+    return selected.has(key);
+  });
+}
+
+/**
+ * 检验单 / 采血贴：展示急采筛选（priorityEnum=EM）。
+ *
+ * @param docType 当前单据
+ */
+export function needsLabApplyUrgentFilter(docType: PrintDocType): boolean {
+  return docType === 'lab_apply' || docType === 'specimen_barcode';
+}
+
+/**
+ * 待打行是否加急（priorityEnum=EM，与医生站「急」勾选同口径）。
+ *
+ * @param row 检验申请 / 采血贴待打行
+ */
+export function isLabApplyUrgentPendingRow(
+  row: Pick<PrintPendingRow, 'priorityEnum'>,
+): boolean {
+  return String(row.priorityEnum ?? '').trim() === SERVICE_REQUEST_PRIORITY_EM;
+}
+
+/**
+ * 检验单 / 采血贴待打行按急采收窄。
+ *
+ * @param rows 已开检验申请行（采血贴在合管折叠前调用）
+ * @param filter all / urgent
+ */
+export function filterLabApplyRowsByUrgent(
+  rows: PrintPendingRow[],
+  filter: LabApplyUrgentFilter,
+): PrintPendingRow[] {
+  if (filter === 'urgent') {
+    return rows.filter((row) => isLabApplyUrgentPendingRow(row));
+  }
+  return rows;
+}
+
 /** 输液贴 / 输液巡视卡：全部 / 长期 / 临时 */
 export function needsInfusionTherapyFilter(docType: PrintDocType): boolean {
   return docType === 'infusion_label' || docType === 'patrol_card';
@@ -405,19 +536,14 @@ export function filterInfusionRowsByTherapy(
   return rows;
 }
 
-/** 临时医嘱：全部/手术/麻醉/嘱托（手麻开关关闭时不展示，改用嘱托组） */
+/** 临时医嘱：全部 / 手术 / 嘱托 */
 export function needsTempOrderSurgeryAnesthFilter(docType: PrintDocType): boolean {
-  return docType === 'temp_order' && INPATIENT_SURGERY_ANESTH_ENABLED;
+  return docType === 'temp_order';
 }
 
-/**
- * 长期医嘱嘱托筛选；临嘱仅在手麻关闭时单独展示（手麻开启时嘱托已并入手麻单选组）。
- */
+/** 长期医嘱嘱托筛选 */
 export function needsOrderEntrustFilter(docType: PrintDocType): boolean {
-  if (docType === 'long_order') {
-    return true;
-  }
-  return docType === 'temp_order' && !INPATIENT_SURGERY_ANESTH_ENABLED;
+  return docType === 'long_order';
 }
 
 /**
@@ -446,8 +572,7 @@ export function filterOrderRowsByEntrust(
 }
 
 /**
- * 临时医嘱待打行按手术/麻醉/嘱托收窄。
- * 全部/手术排除 AA；麻醉仅认申请单号 AA 前缀；嘱托按 categoryEnum=52。
+ * 临时医嘱待打行按手术/麻醉/嘱托收窄（展示兜底；取数由后端 surgeryApplyOnly / anesthesiaApplyOnly 同口径）。
  *
  * @param rows 已校对临时医嘱待打行
  * @param filter all / surgery / anesthesia / entrust
@@ -456,22 +581,17 @@ export function filterTempOrderRowsBySurgeryAnesth(
   rows: PrintPendingRow[],
   filter: TempOrderSurgeryAnesthFilter,
 ): PrintPendingRow[] {
-  if (filter === 'surgery') {
-    return rows.filter(
-      (row) =>
-        row.categoryEnum === SERVICE_CATEGORY_PROCEDURE &&
-        !isAnesthesiaApplyPrescriptionNo(row.prescriptionNo),
-    );
-  }
   if (filter === 'anesthesia') {
     return rows.filter((row) => isAnesthesiaApplyPrescriptionNo(row.prescriptionNo));
+  }
+  if (filter === 'surgery') {
+    return rows.filter((row) => !isAnesthesiaApplyPrescriptionNo(row.prescriptionNo));
   }
   if (filter === 'entrust') {
     return rows.filter(
       (row) => isEntrustPendingRow(row) && !isAnesthesiaApplyPrescriptionNo(row.prescriptionNo),
     );
   }
-  // 全部：排除麻醉申请（正常临嘱）
   return rows.filter((row) => !isAnesthesiaApplyPrescriptionNo(row.prescriptionNo));
 }
 
@@ -488,6 +608,33 @@ export function needsFrequencySplitSwitch(docType: PrintDocType): boolean {
 /** 取表列配置 */
 export function getPrintDocColumns(docType: PrintDocType): PrintColumnDef[] {
   return withPrintStatusColumn(COLUMNS_BY_DOC[docType] ?? DEFAULT_COLUMNS, docType);
+}
+
+/**
+ * 多患者且一人多行的单据：用「患者头 + 项目表」分组视图，
+ * 避免床号/姓名 rowspan 把勾选框与项目拉开。
+ */
+const PATIENT_GROUP_LIST_DOC_TYPES = new Set<PrintDocType>([
+  'infusion_label',
+  'oral_med_label',
+  'patrol_card',
+  'oral_med_sheet',
+  'specimen_barcode',
+  'exam_apply',
+  'lab_apply',
+  'treatment_apply',
+]);
+
+/** 是否走患者分组列表（患者头独立，项目贴近勾选） */
+export function usesPrintCenterPatientGroupList(docType: PrintDocType): boolean {
+  return PATIENT_GROUP_LIST_DOC_TYPES.has(docType);
+}
+
+/** 分组视图项目列：去掉床号/患者（已上提到患者头） */
+export function getPrintDocItemColumns(docType: PrintDocType): PrintColumnDef[] {
+  return getPrintDocColumns(docType).filter(
+    (col) => col.key !== 'bedNo' && col.key !== 'patientName',
+  );
 }
 
 /** 范围不符时的下一步提示 */
@@ -544,12 +691,37 @@ export function resolvePrintEmptyDescription(ctx: PrintEmptyHintContext): string
     return `${when} 没有已执行的药品医嘱`;
   }
   if (ctx.docType === 'exam_apply') {
+    if (ctx.serviceApplyExecuteDeptFilter && ctx.serviceApplyExecuteDeptFilter.length > 0) {
+      const dept = ctx.serviceApplyExecuteDeptLabel || '该执行科室';
+      return `${when} 没有开立到「${dept}」的检查申请`;
+    }
     return `${when} 没有开立的检查申请`;
   }
   if (ctx.docType === 'lab_apply') {
+    const urgentOnly = ctx.labApplyUrgentFilter === 'urgent';
+    if (ctx.serviceApplyExecuteDeptFilter && ctx.serviceApplyExecuteDeptFilter.length > 0) {
+      const dept = ctx.serviceApplyExecuteDeptLabel || '该执行科室';
+      if (urgentOnly) {
+        return `${when} 没有开立到「${dept}」的急采检验申请`;
+      }
+      return `${when} 没有开立到「${dept}」的检验申请`;
+    }
+    if (urgentOnly) {
+      return `${when} 没有急采检验申请`;
+    }
     return `${when} 没有开立的检验申请`;
   }
+  if (ctx.docType === 'treatment_apply') {
+    if (ctx.serviceApplyExecuteDeptFilter && ctx.serviceApplyExecuteDeptFilter.length > 0) {
+      const dept = ctx.serviceApplyExecuteDeptLabel || '该执行科室';
+      return `${when} 没有开立到「${dept}」的治疗申请`;
+    }
+    return `${when} 没有开立的治疗申请`;
+  }
   if (ctx.docType === 'specimen_barcode') {
+    if (ctx.labApplyUrgentFilter === 'urgent') {
+      return `${when} 没有急采采血贴（检验申请）`;
+    }
     return `${when} 没有可打印的采血贴（检验申请）`;
   }
   if (ctx.docType === 'nursing_record') {
@@ -559,7 +731,7 @@ export function resolvePrintEmptyDescription(ctx: PrintEmptyHintContext): string
     return `${when} 没有可打印的手术医嘱`;
   }
   if (ctx.docType === 'temp_order' && ctx.tempOrderSurgeryAnesthFilter === 'anesthesia') {
-    return `${when} 没有可打印的麻醉申请医嘱`;
+    return `${when} 没有可打印的麻醉医嘱`;
   }
   if (ctx.docType === 'temp_order' && ctx.tempOrderSurgeryAnesthFilter === 'entrust') {
     return `${when} 没有可打印的嘱托医嘱`;

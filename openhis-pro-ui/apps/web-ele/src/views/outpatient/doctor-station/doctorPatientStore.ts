@@ -29,6 +29,8 @@ export const useDoctorPatientStore = defineStore('doctorStationPatient', () => {
         idCard: '',
         address: '',
         serviceTypeName: '',
+        contractDisplay: '',
+        insutype: '',
         startTime: '',
         statusEnum: undefined,
       };
@@ -44,6 +46,8 @@ export const useDoctorPatientStore = defineStore('doctorStationPatient', () => {
       idCard: (p.idCard ?? '').trim(),
       address: (p.address ?? '').trim(),
       serviceTypeName: p.serviceTypeName,
+      contractDisplay: (p.contractDisplay ?? '').trim(),
+      insutype: (p.insutype ?? '').trim(),
       startTime: p.startTime,
       statusEnum: p.statusEnum,
     };

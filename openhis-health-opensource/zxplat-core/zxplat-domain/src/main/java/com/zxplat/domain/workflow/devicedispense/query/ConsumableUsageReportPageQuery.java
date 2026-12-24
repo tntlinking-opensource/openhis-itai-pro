@@ -35,6 +35,9 @@ public class ConsumableUsageReportPageQuery extends AbstractPageQuery {
     /** 单库位筛选；与 {@link #resolvedLocationIds} 并存时优先本字段。 */
     private Long locationId;
 
+    /** 发放事实货位；空则该维不过滤。 */
+    private Long locationStoreId;
+
     /**
      * 库位预解析集合；非 null 时 {@code location_id IN}；空列表拒查。
      */

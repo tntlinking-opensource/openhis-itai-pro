@@ -268,6 +268,7 @@ async function getList() {
     const data = await pagePurchaseInboundListApi({
       keyword: queryParams.value.keyword,
       locationId: tableForm.value.locationId,
+      locationStoreId: tableForm.value.locationStoreId,
       ...(dr?.[0] ? { applyTimeBegin: dr[0] } : {}),
       ...(dr?.[1] ? { applyTimeEnd: dr[1] } : {}),
     });
@@ -521,6 +522,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:location-id="tableForm.locationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :add-disabled="isAddDisabled"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"

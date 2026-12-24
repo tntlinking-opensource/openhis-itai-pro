@@ -12,6 +12,8 @@ import com.zxplat.application.inpatient.financial.dailysettlement.request.PageIn
 import com.zxplat.application.inpatient.financial.dailysettlement.request.PreviewInpatientDailySettlementRequest;
 import com.zxplat.application.inpatient.financial.dailysettlement.request.SubmitInpatientDailySettlementRequest;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.ExportInpatientDailySettlementPatientResponse;
+import com.zxplat.application.inpatient.financial.dailysettlement.response.ExportInpatientDailySettlementSummaryResponse;
+import com.zxplat.application.finance.dailysettlement.support.ChargeDailySettlementFormExportAssembler;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.InpatientCashierSettlementHistoryItemDto;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.LoadInpatientCashierSettlementVoucherResponse;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.LoadInpatientDailySettlementPageInitResponse;
@@ -19,6 +21,7 @@ import com.zxplat.application.inpatient.financial.dailysettlement.response.PageI
 import com.zxplat.application.inpatient.financial.dailysettlement.response.PreviewInpatientDailySettlementResponse;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.SubmitInpatientDailySettlementResponse;
 import com.zxplat.framework.core.application.util.AnnotatedExcelExporter;
+import com.zxplat.framework.core.application.util.ChargeDailySettlementFormExcelExporter;
 import com.zxplat.application.inpatient.financial.dailysettlement.request.WithdrawInpatientDailySettlementRequest;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.WithdrawInpatientDailySettlementResponse;
 import com.zxplat.application.outpatient.financial.dailysettlement.support.DailySettlementPaymentDetailLoader;
@@ -219,16 +222,23 @@ public class InpatientDailySettlementAppService {
                         previewQuery));
             List<OptionDto> practitionerOptions =
                 this.buildPractitionerOptions(practitionerIdsInWindow);
-            PreviewCashierSettlementQueryModel previewModel =
-                this.paymentReconciliationQueryService.previewUnsettledPaymentsForCashierSettlement(previewQuery);
-            // Pre：展示汇总须含已交账流水，仅 paymentCount/items 保持未交账口径
+            // Pre：空选「全部」收窄到窗内可归一款员，保证 Σ 个人 = 全部（BR-IP-DCL-033）
+            this.applyAllCashiersWindowScopeIfNeeded(
+                previewQuery,
+                request.getCashierIds(),
+                practitionerIdsInWindow);
+            // Pre：展示窗一次装载（含已交账）；未交账候选由同批内存切分，禁止再扫未交账实体（月窗性能）
             CashierSettlementSummaryPaymentBundle summaryBundle =
                 this.paymentReconciliationQueryService.loadPaymentsForCashierSettlementSummary(previewQuery);
+            PreviewCashierSettlementQueryModel previewModel =
+                this.paymentReconciliationQueryService.toUnsettledPreviewModelFromSummaryBundle(summaryBundle);
+            // Pre：展示汇总须含已交账流水，仅 paymentCount/items 保持未交账口径
             List<UnsettledPaymentPreviewItemQueryModel> summaryPreviewItems = summaryBundle.getPreviewItems();
             List<PaymentReconciliationQueryModel> displayPaymentModels = summaryBundle.getPaymentModels();
             Set<Long> displayPaymentIds = this.collectPaymentIdsFromPreviewItems(summaryPreviewItems);
             Map<Long, List<PaymentRecDetailQueryModel>> recDetailsByPaymentId =
                 this.loadRecDetailsByPaymentIds(displayPaymentIds);
+            // Pre：病区/床回填依赖就诊上下文（与患者分项懒装无关，金额口径不依赖此步）
             List<Long> encounterIdsOrdered = this.collectEncounterIdsOrdered(displayPaymentModels);
             List<InpatientEncounterContextQueryModel> encounterContexts =
                 this.EncounterContextReader.listInpatientContextsByEncounterIdsOrdered(encounterIdsOrdered);
@@ -239,10 +249,9 @@ public class InpatientDailySettlementAppService {
                     this.collectContractBusNosFromPreviewItems(summaryPreviewItems));
             List<OptionDto> finTypeOptions =
                 this.terminologyOptionLoader.loadOptions(TerminologyCodeSystemNameConstants.FIN_TYPE_CODE);
-            // Pre：展示口径 payment 加载收费行（上半区折后扣减 + 弹窗项目行 enrichment）
-            Map<Long, List<ChargeItem>> chargeItemsByPaymentId =
-                this.dailySettlementPaymentDetailLoader.loadChargeItemsByPaymentModels(displayPaymentModels);
-            // Asm：费用性质仅过滤展示，paymentCount 保持全量（按 fin_contract 判定）
+            // 日结单与患者分项都不展开 charge_item_ids；优惠按分类快照占比扣（月窗导出/查询）
+            boolean includePatientSummaries = Boolean.TRUE.equals(request.getIncludePatientSummaries());
+            Map<Long, List<ChargeItem>> chargeItemsByPaymentId = Map.of();
             PreviewInpatientDailySettlementResponse response =
                 this.inpatientDailySettlementMapper.toPreviewInpatientDailySettlementResponse(
                     previewModel,
@@ -253,7 +262,8 @@ public class InpatientDailySettlementAppService {
                     encounterByEncounterId,
                     request.getExpenseProperty(),
                     insuranceByContractBusNo,
-                    finTypeOptions);
+                    finTypeOptions,
+                    includePatientSummaries);
             this.applyDateRangeToSummary(response, request.getDateFrom(), request.getDateTo());
             response.setGapHardBlockEarliestAt(gapHardBlockEarliestAt);
             response.setGapHardBlockMessage(
@@ -275,21 +285,27 @@ public class InpatientDailySettlementAppService {
     /**
      * IF-IP-DCL-07：导出住院日结患者分项 Excel（POI 真 xlsx；与预览同筛选/同口径）。
      *
+     * <p>列头对齐出院结算按患者台账（序号…备注）；首行合并标题为日结时间窗文案。</p>
+     *
      * @param request 与 IF-IP-DCL-02 同筛
      * @return 导出响应（body 为 xlsx 字节）
      */
     public ExportInpatientDailySettlementPatientResponse exportInpatientDailySettlementPatientSummaries(
         PreviewInpatientDailySettlementRequest request) {
         try {
-            // Pre：复用预览管线，保证导出与页面患者分项一致
+            // Pre：导出必须装配患者分项；复用预览管线保证与页面同口径
+            request.setIncludePatientSummaries(Boolean.TRUE);
             PreviewInpatientDailySettlementResponse preview = this.previewInpatientDailySettlement(request);
             List<InpatientDailySettlementPatientExportRowDto> exportRows =
                 this.inpatientDailySettlementMapper.toPatientExportRows(preview.getPatientSummaries());
-            // Asm：AnnotatedExcelExporter 写真 xlsx（与门诊费用明细同栈）
+            // Asm：标题行 + AnnotatedExcelExporter 写真 xlsx（列头对齐台账样例）
+            String title = this.buildPatientExportTitle(request.getDateFrom(), request.getDateTo());
             byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
                 InpatientDailySettlementConstants.EXPORT_SHEET_NAME,
                 exportRows,
-                InpatientDailySettlementPatientExportRowDto.class);
+                InpatientDailySettlementPatientExportRowDto.class,
+                null,
+                title);
             return this.inpatientDailySettlementMapper.toExportPatientResponse(body, exportRows.size());
         } catch (BusinessException businessException) {
             throw businessException;
@@ -299,6 +315,70 @@ public class InpatientDailySettlementAppService {
                 InpatientDailySettlementConstants.EX_IP_DCL_108,
                 "导出失败，请稍后重试");
         }
+    }
+
+    /**
+     * IF-IP-DCL-08：导出住院日结合计 Excel（POI 真 xlsx；四列网格版式；与预览同筛/同口径）。
+     *
+     * @param request 与 IF-IP-DCL-02 同筛
+     * @return 导出响应（body 为 xlsx 字节）
+     */
+    public ExportInpatientDailySettlementSummaryResponse exportInpatientDailySettlementSummary(
+        PreviewInpatientDailySettlementRequest request) {
+        try {
+            // Pre：复用预览管线，保证导出与页面日结合计一致
+            PreviewInpatientDailySettlementResponse preview = this.previewInpatientDailySettlement(request);
+            boolean discountFeatureEnabled = this.chargeDiscountApplySupport.isDiscountFeatureEnabled();
+            String cashierName = this.resolveCashierNamesForExport(request.getCashierIds());
+            String dateRangeText = null;
+            // 合计为空时导出表头仍可出，日期窗文案置空
+            if (preview.getSummary() != null) {
+                dateRangeText = preview.getSummary().getDateRange();
+            }
+            ChargeDailySettlementFormExcelExporter.FormModel formModel =
+                ChargeDailySettlementFormExportAssembler.toInpatientFormModel(
+                    InpatientDailySettlementConstants.SUMMARY_EXPORT_SHEET_NAME,
+                    InpatientDailySettlementConstants.SUMMARY_EXPORT_DOCUMENT_TITLE,
+                    cashierName,
+                    dateRangeText,
+                    preview.getRows(),
+                    preview.getSummary(),
+                    discountFeatureEnabled);
+            // Asm：表单网格 xlsx（与患者分项同 POI 栈，版式对齐日结单）
+            byte[] body = ChargeDailySettlementFormExcelExporter.exportToXlsxBytes(formModel);
+            int rowCount = ChargeDailySettlementFormExportAssembler.countExportRows(formModel);
+            return this.inpatientDailySettlementMapper.toExportSummaryResponse(body, rowCount);
+        } catch (BusinessException businessException) {
+            throw businessException;
+        } catch (RuntimeException runtimeException) {
+            log.error("住院日结合计导出失败", runtimeException);
+            throw new BusinessException(
+                InpatientDailySettlementConstants.EX_IP_DCL_109,
+                "导出失败，请稍后重试");
+        }
+    }
+
+    /**
+     * 组装患者分项导出首行标题：{@code yyyy年M月d日-M月d日（按出院结算日期）}。
+     *
+     * @param dateFrom 日结窗起
+     * @param dateTo   日结窗止
+     * @return 非空标题；任一侧为空时回落仅后缀说明
+     */
+    private String buildPatientExportTitle(LocalDateTime dateFrom, LocalDateTime dateTo) {
+        if (dateFrom == null || dateTo == null) {
+            return InpatientDailySettlementConstants.EXPORT_TITLE_DISCHARGE_SETTLEMENT_SUFFIX;
+        }
+        String fromPart = dateFrom.getYear() + "年" + dateFrom.getMonthValue() + "月" + dateFrom.getDayOfMonth() + "日";
+        String toPart;
+        // 同年省略止侧年份，对齐台账样例「10月1日-10月31日」
+        if (dateFrom.getYear() == dateTo.getYear()) {
+            toPart = dateTo.getMonthValue() + "月" + dateTo.getDayOfMonth() + "日";
+        } else {
+            toPart = dateTo.getYear() + "年" + dateTo.getMonthValue() + "月" + dateTo.getDayOfMonth() + "日";
+        }
+        return fromPart + "-" + toPart
+            + InpatientDailySettlementConstants.EXPORT_TITLE_DISCHARGE_SETTLEMENT_SUFFIX;
     }
 
     /**
@@ -340,6 +420,15 @@ public class InpatientDailySettlementAppService {
         }
         long gapSoftWarnCount =
             this.paymentReconciliationQueryService.countUnsettledPaymentsAfterWindow(previewQuery);
+        // Pre：提交快照 practitioner_ids 与下拉同口径（归一后的 Practitioner 主键）
+        List<Long> practitionerIdsInWindow =
+            this.paymentEntererMatchResolver.resolvePractitionerIdsFromEntererIds(
+                this.paymentReconciliationQueryService.listDistinctEntererIdsInCashierSettlementWindow(previewQuery));
+        // Pre：空选「全部」收窄后再锁候选，与查询同域（BR-IP-DCL-033）
+        this.applyAllCashiersWindowScopeIfNeeded(
+            previewQuery,
+            request.getCashierIds(),
+            practitionerIdsInWindow);
         // Pre：提交前重新锁定候选集，paymentIds 须 ⊆ 未交账候选（BR-IP-DCL-018）
         PreviewCashierSettlementQueryModel locked =
             this.paymentReconciliationQueryService.previewUnsettledPaymentsForCashierSettlement(previewQuery);
@@ -358,10 +447,6 @@ public class InpatientDailySettlementAppService {
             this.inpatientDailySettlementMapper.resolveSelectedSettlementTotalIncome(
                 locked.getItems(),
                 selectedPaymentIds);
-        // Pre：提交快照 practitioner_ids 与下拉同口径（归一后的 Practitioner 主键）
-        List<Long> practitionerIdsInWindow =
-            this.paymentEntererMatchResolver.resolvePractitionerIdsFromEntererIds(
-                this.paymentReconciliationQueryService.listDistinctEntererIdsInCashierSettlementWindow(previewQuery));
         String practitionerIds =
             this.dailySettlementOrgLocationScopeSupport.joinPractitionerIds(practitionerIdsInWindow);
         // Pre：请求转领域命令（不写 print_snapshot_json；收款不下推 locationIds）
@@ -565,7 +650,8 @@ public class InpatientDailySettlementAppService {
                 encounterByEncounterId,
                 null,
                 insuranceByContractBusNo,
-                finTypeOptions);
+                finTypeOptions,
+                true);
         this.applyDateRangeToSummary(preview, settlement.getDateFrom(), settlement.getDateTo());
         CashierSettlementMountedVoucherDto mountedVoucher = new CashierSettlementMountedVoucherDto();
         mountedVoucher.setSchemaVersion(1);
@@ -1119,5 +1205,76 @@ public class InpatientDailySettlementAppService {
             return;
         }
         previewQuery.setEntererMatchIds(entererMatchIds);
+    }
+
+    /**
+     * 导出走款员展示名：按请求 cashierIds 批量查 Practitioner.name，顿号拼接；空选则为空串。
+     *
+     * @param cashierIds 收款人主键；可空
+     * @return 款员展示文案
+     */
+    /**
+     * 空选「全部」时将 entererMatchIds 收窄为窗内可归一收费人（**BR-IP-DCL-033**，对称门诊）。
+     *
+     * <p>已勾选具体款员、窗内无人、或已有 enterer 软筛时不改写。</p>
+     *
+     * @param previewQuery              预览查询（就地写入 entererMatchIds）
+     * @param requestCashierIds         请求收款人；空/null 表示「全部」
+     * @param practitionerIdsInWindow   窗内收费人 Practitioner 主键
+     */
+    private void applyAllCashiersWindowScopeIfNeeded(
+        PreviewCashierSettlementQuery previewQuery,
+        List<Long> requestCashierIds,
+        List<Long> practitionerIdsInWindow) {
+        if (previewQuery == null) {
+            return;
+        }
+        // 已勾选具体款员：沿用软筛，不收窄为「全部」
+        if (requestCashierIds != null && !requestCashierIds.isEmpty()) {
+            return;
+        }
+        // 窗内无收费人：保持不按人过滤（本窗无流水时汇总本就为空）
+        if (practitionerIdsInWindow == null || practitionerIdsInWindow.isEmpty()) {
+            return;
+        }
+        List<Long> existingMatchIds = previewQuery.getEntererMatchIds();
+        // 已有 enterer 软筛时不覆盖（防御：buildPreviewQuery 已写入人选）
+        if (existingMatchIds != null && !existingMatchIds.isEmpty()) {
+            return;
+        }
+        // 全部 ≡ 窗内每个可归一收费人：与逐人查询并集同域，钱不差
+        List<Long> windowEntererMatchIds =
+            this.paymentEntererMatchResolver.resolveEntererMatchIds(practitionerIdsInWindow, null);
+        previewQuery.setEntererMatchIds(windowEntererMatchIds);
+    }
+
+    /**
+     * 导出走款员展示名：按请求 cashierIds 批量查 Practitioner.name，顿号拼接。
+     *
+     * <p>空选（全部款员，**BR-IP-DCL-033**）返回「全部」，与国基 FE 哨兵文案一致。</p>
+     *
+     * @param cashierIds 收款人主键；可空
+     * @return 款员展示文案
+     */
+    private String resolveCashierNamesForExport(List<Long> cashierIds) {
+        // 空选=全部款员：导出抬头写「全部」，避免空白与页面不一致
+        if (cashierIds == null || cashierIds.isEmpty()) {
+            return "全部";
+        }
+        List<Practitioner> practitioners = this.practitionerQueryService.findAllByIds(cashierIds);
+        if (practitioners == null || practitioners.isEmpty()) {
+            return "";
+        }
+        List<String> names = new ArrayList<>();
+        for (Practitioner practitioner : practitioners) {
+            if (practitioner == null || StringUtils.isEmpty(practitioner.getName())) {
+                continue;
+            }
+            names.add(practitioner.getName().trim());
+        }
+        if (names.isEmpty()) {
+            return "";
+        }
+        return String.join("、", names);
     }
 }

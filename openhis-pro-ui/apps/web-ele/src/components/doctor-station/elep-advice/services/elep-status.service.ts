@@ -61,7 +61,7 @@ export function resolveElepContractLabel(
 }
 
 /**
- * 是否像定点/契约编号（如 H22010402403-229900）。
+ * 是否像定点/契约编号（如 H15050200021-229900）。
  *
  * @param text 展示文案
  */

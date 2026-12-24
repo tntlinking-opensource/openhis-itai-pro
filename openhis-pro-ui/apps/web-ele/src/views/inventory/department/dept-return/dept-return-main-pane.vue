@@ -1,4 +1,4 @@
-﻿<!--
+<!--
   科室退库单右侧主区。
 -->
 <script setup lang="ts">
@@ -62,6 +62,15 @@ import {
   withdrawDeptReturnApprovalApi,
 } from '#/api/inventory/department/dept-return';
 import SectionTitle from '#/components/layouts/section-title.vue';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  useInvDocLineWarehouseStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import {
   INV_ALL_DEPT_PHARMACIES_LABEL,
@@ -118,6 +127,7 @@ import {
 } from '#/utils/inventory/inventory-product-pick-list';
 import {
   canConvertDisplayQtyToSplitForBands,
+  inboundResolveDisplayUnitPrice,
   normalizeInboundProductUnitBands,
   persistDisplayQtyAsSplitForBands,
   resolveInboundLinePersistUnitCodeForBands,
@@ -162,6 +172,8 @@ interface ReturnPreviewRow {
   traceNo: string;
   reason: string;
   remake: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 interface Props {
@@ -248,6 +260,18 @@ const headerBusNo = ref<string | undefined>(undefined);
 const originalBusNo = ref<string | undefined>(undefined);
 const sourceLocationId = ref<number | string | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+const purposeWarehouseIdUnused = ref<number | string | undefined>(undefined);
+const {
+  sourceStoreOptions,
+  sourceStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  purposeStoreOptions,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: sourceLocationId,
+  purposeWarehouseId: purposeWarehouseIdUnused,
+});
 /** 科室单据默认耗材（对偶领用/请领；耗材房选「药品」会查空） */
 const headItemTableType = ref(INV_ITEM_TABLE_TYPE_DEVICE);
 const practitionerId = ref<number | string | undefined>(undefined);
@@ -263,12 +287,15 @@ const productPickGateLocationId = computed(() =>
   resolveDocHeadProductPickLocationId(sourceLocationId.value, props.deptOptions),
 );
 
-const headFormRules = computed(() =>
-  buildInventoryLocationHeadFormRules({
-    sourceLocationId: '科室',
-    purposeLocationId: '退入药库',
-  }),
-);
+const headFormRules = computed(() => {
+  const rules = {
+    ...buildInventoryLocationHeadFormRules({
+      sourceLocationId: '科室',
+      purposeLocationId: '退入药库',
+    }),
+  } as Record<string, unknown>;
+  return rules;
+});
 
 const detailStatusEnum = ref<number | undefined>(undefined);
 const headApplyTime = ref(formatDateTime(new Date()));
@@ -460,6 +487,7 @@ function syncRowFromDeptReturnMedicinePick(pick: Record<string, unknown>, row: R
   row.lotNumber = inventoryPickStringField(pick, 'lotNumber');
   const availQty = inventoryPickAvailableQtyAsStockDisplay(pick);
   row.itemQuantity = Number.isFinite(availQty) ? availQty : undefined;
+  applyProductPickToInvDocLineLocationStores(pick, row, { defaultPurposeFromPick: false });
 }
 
 function mapDetailLineToGrid(ln: DeptReturnDetailLineDto, rowIdx: number): ReturnPreviewRow {
@@ -526,7 +554,7 @@ function mapDetailLineToGrid(ln: DeptReturnDetailLineDto, rowIdx: number): Retur
   }
   if (row.price === undefined || row.price === null) {
     const catalogPrice = Number(catalog?.purchasePrice);
-    const fromBands = warehouseNonInboundResolveDisplayUnitPrice({
+    const fromBands = inboundResolveDisplayUnitPrice({
       bands: row.unitBands ?? [],
       displayBandKind: row.selectedBandKind,
       legacyUnitPrice: ln.price ?? (Number.isFinite(catalogPrice) ? catalogPrice : undefined),
@@ -535,6 +563,12 @@ function mapDetailLineToGrid(ln: DeptReturnDetailLineDto, rowIdx: number): Retur
       row.price = fromBands;
     }
   }
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
   return row;
 }
 
@@ -548,7 +582,8 @@ function isDeptReturnRowComplete(row: ReturnPreviewRow): boolean {
 
 let deptReturnGridEdit!: ReturnType<typeof useInventoryDocGridEdit<ReturnPreviewRow>>;
 
-const columns: VxeGridPropTypes.Column[] = [
+function buildDeptReturnColumns(): VxeGridPropTypes.Column[] {
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -607,6 +642,13 @@ const columns: VxeGridPropTypes.Column[] = [
     editRender: { name: 'InventoryPersistElInput', props: { maxlength: 200, clearable: true } },
     showOverflow: true,
   },
+  ...buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: computed(() => false),
+    mode: 'source-readonly-only',
+  }),
   {
     field: 'remake',
     title: '备注',
@@ -622,7 +664,8 @@ const columns: VxeGridPropTypes.Column[] = [
     field: 'action',
     width: 88,
   },
-];
+  ];
+}
 
 const gridOptions: VxeGridProps<ReturnPreviewRow> = reactive({
   autoResize: true,
@@ -641,7 +684,7 @@ const gridOptions: VxeGridProps<ReturnPreviewRow> = reactive({
     autoClear: false,
     beforeEditMethod: () => linesGridEditable.value,
   },
-  columns,
+  columns: buildDeptReturnColumns(),
   pagerConfig: { enabled: false },
 });
 
@@ -685,10 +728,16 @@ const [Grid, gridApi] = useVbenVxeGrid<ReturnPreviewRow>({
   gridClass: '!p-0',
 });
 bindInvDocCompactColumns({
-  baseColumns: columns,
+  getBaseColumns: () => buildDeptReturnColumns(),
   gridOptions,
   getGrid: () =>
     gridApi?.grid as { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void } | null | undefined,
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  const next = buildDeptReturnColumns();
+  gridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
 });
 
 deptReturnGridEdit = useInventoryDocGridEdit<ReturnPreviewRow>({
@@ -788,8 +837,10 @@ async function loadDetail(busNo: string, loadGen?: number) {
     headerBusNo.value = data.busNo;
     originalBusNo.value = data.originalBusNo ?? undefined;
     detailStatusEnum.value = normalizeStockOutStatusSort(data.statusEnum);
-    sourceLocationId.value = data.sourceLocationId ?? undefined;
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    sourceLocationId.value = preserveApiIdForRequest(data.sourceLocationId) ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    await reloadStoreOptionsForWarehouse(sourceLocationId.value, 'source');
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     pinnedPractitionerOptions.value = [];
     const detailPractitionerId = data.practitionerId ?? data.applicantId;
     pinPractitionerOption(detailPractitionerId, data.applicantName);
@@ -819,11 +870,14 @@ async function loadDetail(busNo: string, loadGen?: number) {
       : formatDateTime(new Date());
 
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchDeptReturnGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    const nextCols = buildDeptReturnColumns();
+    gridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchDeptReturnGridEditConfig();
   } catch {
     if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     void nextTick(() => {
@@ -861,6 +915,7 @@ function buildLinesPayload(rows: ReturnPreviewRow[]): DeptReturnLineDto[] {
       occurrenceTime: resolveOccurrenceTimeForApi(),
       reason: String(r.reason ?? '').trim() || undefined,
       remake: String(r.remake ?? '').trim() || undefined,
+      ...packInvDocLineLocationStoresForApi(r),
     };
   });
 }
@@ -897,12 +952,8 @@ async function persistDocument(): Promise<string | undefined> {
     ElMessage.warning('当前状态不允许修改');
     return undefined;
   }
-  if (
-    !(await validateInventoryHeadFormFields(headFormRef.value, [
-      'sourceLocationId',
-      'purposeLocationId',
-    ]))
-  ) {
+  const headFields = ['sourceLocationId', 'purposeLocationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return undefined;
   }
   const handlerId = practitionerId.value;
@@ -1096,12 +1147,8 @@ async function handleReject() {
 
 async function addItem() {
   if (!documentEditable.value) return;
-  if (
-    !(await validateInventoryHeadFormFields(headFormRef.value, [
-      'sourceLocationId',
-      'purposeLocationId',
-    ]))
-  ) {
+  const headFields = ['sourceLocationId', 'purposeLocationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return;
   }
   const $grid = gridApi?.grid;
@@ -1203,6 +1250,9 @@ async function applyLinkableSource(row: DeptReturnListRowDto) {
   await applyLinkableSourceToDraft(row);
 }
 
+/**
+ * 将可关联科室入库单明细写入当前退库草稿（源/目的货位与 getDeptReturnDetail 同序回填）。
+ */
 async function applyLinkableSourceToDraft(row: DeptReturnListRowDto) {
   const busNo = String(row.busNo ?? '').trim();
   if (!busNo) return;
@@ -1226,9 +1276,13 @@ async function applyLinkableSourceToDraft(row: DeptReturnListRowDto) {
       purposeLocationId.value =
         preserveLocationIdForRequest(data.purposeLocationId) ?? String(data.purposeLocationId);
     }
-    const gridRows = (data.lines ?? []).map((ln, i) =>
-      mapReturnableLinkLineToGridRow<ReturnPreviewRow>(ln, i),
-    );
+    const gridRows = (data.lines ?? []).map((ln, i) => {
+      const row = mapReturnableLinkLineToGridRow<ReturnPreviewRow>(ln, i);
+      applyProductPickToInvDocLineLocationStores(ln as Record<string, unknown>, row, {
+        defaultPurposeFromPick: false,
+      });
+      return row;
+    });
     deptReturnGridEdit.resetFormMode();
     void nextTick(() => {
       gridApi?.grid?.loadData(gridRows);
@@ -1522,12 +1576,16 @@ async function handlePrint(payload?: { preview?: boolean }) {
         @mousedown="deptReturnGridEdit.onSurfaceMouseDown"
       >
         <div class="shrink-0">
-          <SectionTitle title="退库单信息" />
-          <div class="mt-1 flex flex-wrap items-center gap-2">
-            <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-            <span class="text-sm" style="color: var(--el-text-color-primary)">{{
-              headerStatusText || '—'
-            }}</span>
+          <div class="inv-doc-head-meta">
+            <SectionTitle title="退库单信息" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText || '—'
+                }}</span>
+              </div>
+            </div>
           </div>
           <ElForm
             ref="headFormRef"
@@ -1537,7 +1595,7 @@ async function handlePrint(payload?: { preview?: boolean }) {
             class="compact-head-form mt-1"
           >
             <div
-              class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+              class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
             >
               <ElFormItem label="单据号">
                 <ElInput :model-value="headerBusNo ?? ''" disabled placeholder="保存后生成" />
@@ -1619,24 +1677,26 @@ async function handlePrint(payload?: { preview?: boolean }) {
                   :disabled="!documentEditable"
                 />
               </ElFormItem>
-              <ElFormItem label="原入库单" class="sm:col-span-2 lg:col-span-2">
-                <div class="flex min-w-0 items-center gap-2">
+              <div class="inv-doc-head-link-wrap">
+                <ElFormItem label="原入库单" class="inv-doc-head-link-field">
                   <ElInput
                     :model-value="originalBusNo ?? ''"
-                    class="min-w-0 flex-1"
+                    class="w-full"
                     readonly
                     disabled
                     placeholder="可选：从入库单带入"
                   />
-                  <ElButton
-                    class="shrink-0"
-                    :disabled="!canEditOriginalBusNo"
-                    @click="openLinkSourceDialog"
-                  >
-                    {{ linkSourceButtonLabel }}
-                  </ElButton>
-                </div>
-              </ElFormItem>
+                </ElFormItem>
+                <ElButton
+                  link
+                  type="primary"
+                  class="inv-doc-head-link-action"
+                  :disabled="!canEditOriginalBusNo"
+                  @click="openLinkSourceDialog"
+                >
+                  {{ linkSourceButtonLabel }}
+                </ElButton>
+              </div>
             </div>
           </ElForm>
         </div>

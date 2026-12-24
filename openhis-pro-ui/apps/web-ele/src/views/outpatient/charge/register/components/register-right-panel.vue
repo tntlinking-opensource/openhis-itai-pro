@@ -12,6 +12,8 @@ import SelectFuzzyInput from '#/components/select-fuzzy-input.vue';
 import { buildDefaultDateRangeShortcuts } from '#/utils/format/date-picker-shortcuts';
 import { getDateRangeQuick } from '#/utils/format/date-range-quick';
 
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
+
 import { loadTodayRegisterSummary } from '../services/register-stats.service';
 import History from './history.vue';
 
@@ -79,6 +81,9 @@ function applyDateRangeQuick(spec: DateRangeQuickSpec) {
   emit('dateRangeChange', range);
 }
 
+/**
+ * 挂号日期变更：同步父级区间并回到第一页查询（History 内 watch dateRange）。
+ */
 function handleDateRangeChange(value: [string, string] | null) {
   if (!value) {
     return;
@@ -120,7 +125,7 @@ void refreshStats();
         :aria-expanded="!collapsed"
         @click="toggleCollapsed"
       >
-        <SectionTitle class="register-history-section__title" title="历史就诊" />
+        <SectionTitle class="register-history-section__title" title="今日已挂号" />
         <ElIcon class="register-history-section__collapse-icon">
           <ArrowDown v-if="collapsed" />
           <ArrowUp v-else />
@@ -128,24 +133,26 @@ void refreshStats();
       </button>
 
       <template v-if="!collapsed">
-        <SelectFuzzyInput
-          v-model="historyKeyword"
-          class="register-history-section__keyword"
-          placeholder="患者姓名/就诊号"
-          @search="handleKeywordSearch"
-        />
-
-        <div class="register-history-section__date-wrap">
-          <ElDatePicker
-            :model-value="dateRange"
-            type="daterange"
-            range-separator="至"
-            start-placeholder="开始"
-            end-placeholder="结束"
-            value-format="YYYY-MM-DD"
-            :shortcuts="dateRangeShortcuts"
-            @update:model-value="handleDateRangeChange"
-          />
+        <div class="register-history-section__query-fields">
+          <L2QueryField label="关键词">
+            <SelectFuzzyInput
+              v-model="historyKeyword"
+              placeholder="姓名 / 就诊号"
+              @search="handleKeywordSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="挂号日期" wide>
+            <ElDatePicker
+              :model-value="dateRange"
+              type="daterange"
+              range-separator="至"
+              start-placeholder="开始"
+              end-placeholder="结束"
+              value-format="YYYY-MM-DD"
+              :shortcuts="dateRangeShortcuts"
+              @update:model-value="handleDateRangeChange"
+            />
+          </L2QueryField>
         </div>
 
         <div class="register-history-section__quick">
@@ -205,12 +212,18 @@ void refreshStats();
 
 <style scoped>
 .register-history-section {
-  padding-top: 8px;
-  border-top: 1px solid var(--el-border-color-lighter);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 8px 16px 0;
+  background: #fff;
+  border: none;
+  border-radius: 0;
 }
 
 .register-history-section.is-collapsed {
-  padding-top: 4px;
+  padding-bottom: 12px;
 }
 
 .register-history-section.is-collapsed .register-history-section__toolbar {
@@ -218,12 +231,35 @@ void refreshStats();
 }
 
 .register-history-section__toolbar {
+  --l2-query-control-width: 168px;
+  --l2-query-label-width: 64px;
+
   display: flex;
   flex-wrap: nowrap;
   gap: 8px;
   align-items: center;
   margin-bottom: 8px;
   overflow-x: auto;
+}
+
+@media (min-width: 1680px) {
+  .register-history-section__toolbar {
+    --l2-query-control-width: 200px;
+  }
+}
+
+@media (max-width: 1366px) {
+  .register-history-section__toolbar {
+    --l2-query-control-width: 148px;
+  }
+}
+
+.register-history-section__query-fields {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  gap: 8px 12px;
+  align-items: center;
 }
 
 .register-history-section__collapse-btn {
@@ -254,84 +290,46 @@ void refreshStats();
   transition: color 0.2s ease;
 }
 
-.register-history-section__date-wrap {
-  flex: 0 0 auto;
-  width: 280px;
-}
-
-.register-history-section__date-wrap :deep(.el-date-editor--daterange) {
-  width: 280px;
-  max-width: 280px;
-  padding-right: 6px;
-  padding-left: 8px;
-}
-
-.register-history-section__date-wrap :deep(.el-range-input) {
-  flex: 1 1 0;
-  width: 0;
-  min-width: 0;
-  font-size: 13px;
-}
-
-.register-history-section__date-wrap :deep(.el-range-separator) {
-  flex: 0 0 auto;
-  padding: 0 2px;
-  font-size: 12px;
-  line-height: 1;
-}
-
 .register-history-section__quick {
   display: flex;
   flex-shrink: 0;
-  gap: 6px;
+  gap: 8px;
 }
 
 .register-history-section__quick-btn {
-  padding: 4px 12px;
-  font-size: 12px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--el-color-primary);
+  color: var(--el-text-color-regular);
   cursor: pointer;
-  background: var(--el-fill-color);
-  border: none;
-  border-radius: 20px;
-  transition: background-color 0.2s ease;
+  background: #fff;
+  border: 1px solid #b0b5bf;
+  border-radius: 4px;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
   white-space: nowrap;
 }
 
-.register-history-section__quick-btn.is-active {
-  color: #fff;
-  background: var(--el-color-primary);
+.register-history-section__quick-btn:hover {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary);
 }
 
-.register-history-section__keyword {
-  flex: 0 0 auto;
-  width: 220px;
-  min-width: 220px;
-  max-width: 220px;
+.register-history-section__quick-btn.is-active {
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, #fff);
+  border-color: var(--el-color-primary);
+  font-weight: 600;
 }
 
 .register-history-section__stats {
   display: flex;
   flex-shrink: 0;
-  gap: 8px;
+  gap: 12px;
   align-items: center;
-  padding: 2px 12px;
   margin-left: auto;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--el-text-color-regular);
   white-space: nowrap;
-  background: var(--el-fill-color);
-  border-radius: 20px;
-}
-
-@media (max-width: 1679px) {
-  .register-history-section {
-    padding-top: 4px;
-  }
-
-  .register-history-section__toolbar {
-    margin-bottom: 6px;
-  }
 }
 </style>

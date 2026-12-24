@@ -22,6 +22,9 @@ import java.util.List;
  *
  * <p>三房期初单（{@code CABINET_OPENING}/{@code PHARMACY_OPENING}/{@code DEPT_OPENING}）按
  * {@code domainScope} 落入对应域白名单；期初仅写 {@code purpose_*}，查筛时用「目的库位」。</p>
+ *
+ * <p>三房货位分配单（{@code CABINET_LOCATION_ALLOCATION}/{@code PHARMACY_LOCATION_ALLOCATION}/
+ * {@code DEPT_LOCATION_ALLOCATION}）按域落入白名单；同库房源货位→目的货位挪移，筛库房可用源/目的库位。</p>
  */
 @Component
 public class DocumentDetailTypeWhitelistHelper {
@@ -117,6 +120,10 @@ public class DocumentDetailTypeWhitelistHelper {
      * <p>含本域 OPENING：药库 {@link SupplyType#CABINET_OPENING}、药房 {@link SupplyType#PHARMACY_OPENING}、
      * 科室 {@link SupplyType#DEPT_OPENING}；与制单侧 Location.form→类型映射一致（AS-BAS-INV-001）。</p>
      *
+     * <p>含本域货位分配：药库 {@link SupplyType#CABINET_LOCATION_ALLOCATION}、药房
+     * {@link SupplyType#PHARMACY_LOCATION_ALLOCATION}、科室 {@link SupplyType#DEPT_LOCATION_ALLOCATION}
+     *（AS-INV-WHS-016 / PHA-012 / DEP-015）。</p>
+     *
      * @param scope 业务域
      * @return 枚举列表
      */
@@ -132,6 +139,8 @@ public class DocumentDetailTypeWhitelistHelper {
             list.add(SupplyType.PHARMACY_TRANSFER_OUT);
             // 药房期初：单端点 purpose，按药房单据详情查询/导出
             list.add(SupplyType.PHARMACY_OPENING);
+            // 药房货位分配：同药房源货位→目的货位，已落地 AS-INV-PHA-012
+            list.add(SupplyType.PHARMACY_LOCATION_ALLOCATION);
             return list;
         }
         if (scope == DocumentDetailDomainScope.DEPARTMENT) {
@@ -146,6 +155,8 @@ public class DocumentDetailTypeWhitelistHelper {
             list.add(SupplyType.DEPT_ISSUE_RETURN);
             // 科室药房期初：单端点 purpose，按科室单据详情查询/导出
             list.add(SupplyType.DEPT_OPENING);
+            // 科室货位分配：同科室药房源货位→目的货位，已落地 AS-INV-DEP-015
+            list.add(SupplyType.DEPT_LOCATION_ALLOCATION);
             return list;
         }
         list.add(SupplyType.CABINET_INBOUND_RECEIPT);
@@ -159,6 +170,8 @@ public class DocumentDetailTypeWhitelistHelper {
         list.add(SupplyType.CABINET_TRANSFER_OUT);
         // 药库期初：单端点 purpose，按药库单据详情查询/导出
         list.add(SupplyType.CABINET_OPENING);
+        // 药库货位分配：同药库源货位→目的货位，已落地 AS-INV-WHS-016
+        list.add(SupplyType.CABINET_LOCATION_ALLOCATION);
         return list;
     }
 }

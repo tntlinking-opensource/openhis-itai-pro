@@ -4,7 +4,10 @@
  */
 package com.zxplat.application.inventory.warehouse.stockout.response;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.application.inventory.warehouse.stockout.dto.StockOutDetailLineDto;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -31,6 +34,20 @@ public class GetLinkablePharmacyRequisitionDetailResponse {
 
     /** 出库目的药房或科室药房（请领 {@code purpose_location_id}）。 */
     private Long purposeLocationId;
+
+    /**
+     * 源货位主键；源库房未启用货位时为空（请领 {@code source_location_store_id}）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /**
+     * 目的货位主键；目的库房未启用货位时为空（请领 {@code purpose_location_store_id}）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
 
     /** 供应类别持久化码。 */
     private String categoryEnum;

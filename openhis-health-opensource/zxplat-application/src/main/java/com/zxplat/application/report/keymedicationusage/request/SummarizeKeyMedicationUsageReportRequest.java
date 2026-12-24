@@ -47,4 +47,11 @@ public class SummarizeKeyMedicationUsageReportRequest {
      */
     @Schema(description = "药品性质多选（麻/精一/精二）")
     private List<String> medicinePropertyCodes;
+
+    /**
+     * 药品目录类型多选（术语 {@code medication_category_code}：西药/中成药/外购/中草药等）；
+     * 空/null 表示不按目录类型收窄；有值时矩阵与组内合计分母均落在命中类型内。
+     */
+    @Schema(description = "药品类型多选（西药/中成药等）")
+    private List<String> medicationCategoryCodes;
 }

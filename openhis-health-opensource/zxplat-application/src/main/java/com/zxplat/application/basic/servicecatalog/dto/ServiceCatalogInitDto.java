@@ -43,4 +43,9 @@ public class ServiceCatalogInitDto {
     private List<OptionDto> medChrgitmTypeOptions;
     /** 计量单位（unit 术语）。 */
     private List<OptionDto> unitCodeOptions;
+
+    /**
+     * 操作人下拉（在职且已绑定系统用户的医务人员；value=practitionerId）。
+     */
+    private List<OptionDto> operatorOptions;
 }

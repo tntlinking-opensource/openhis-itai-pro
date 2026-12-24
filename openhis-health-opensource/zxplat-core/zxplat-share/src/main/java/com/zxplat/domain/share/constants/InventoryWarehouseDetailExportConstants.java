@@ -54,9 +54,9 @@ public interface InventoryWarehouseDetailExportConstants {
     String INVENTORY_DETAIL_EXPORT_DEFAULT_FILENAME = "库存明细.xlsx";
 
     /**
-     * 备份库存导出参与行数上限（AS-SDD IF-INV-DTL-07 · 100000）。
+     * 备份库存导出参与行数上限（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。
      */
-    Integer INVENTORY_DETAIL_BACKUP_EXPORT_MAX_ROWS = 100000;
+    Integer INVENTORY_DETAIL_BACKUP_EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /**
      * 备份库存导出默认文件名（不含路径）。
@@ -64,7 +64,10 @@ public interface InventoryWarehouseDetailExportConstants {
     String INVENTORY_DETAIL_BACKUP_EXPORT_DEFAULT_FILENAME = "库存明细备份.xlsx";
 
     /**
-     * 定时快照分页拉取每页行数（AS-SDD INV-DTL-SDD-R-008）。
+     * 定时快照静表分批 INSERT 每批行数（AS-SDD **INV-DTL-SDD-R-008**）。
+     *
+     * <p>装载侧一次按 IF-02 同序拉取至多 {@link #INVENTORY_DETAIL_SUM_MAX_ROWS}；
+     * 本常量仅控制写入分片大小，不是 OFFSET 翻页页长。</p>
      */
     Integer INVENTORY_DETAIL_SNAPSHOT_PAGE_SIZE = 1000;
 

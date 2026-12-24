@@ -21,6 +21,7 @@ import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.share.constants.RegistrationSlipConstants;
 import com.zxplat.domain.share.enums.AdministrativeGender;
+import com.zxplat.domain.share.enums.EncounterActivityStatus;
 import com.zxplat.domain.share.enums.EncounterClass;
 import com.zxplat.domain.share.enums.EncounterParticipantRole;
 import com.zxplat.domain.share.enums.EncounterStatus;
@@ -167,26 +168,42 @@ public class ClinicRegistrationLoader {
         return models;
     }
 
-    /** 挂号列表医生列：优先接诊/挂号医生，其次主治。 */
+    /**
+     * 挂号列表医生列：优先接诊/挂号医生，其次主治。
+     * <p>同时回填活动 {@code REGISTRATION_DOCTOR} 主键，供 IF-REG-15 改医生回显。</p>
+     */
     private void applyDoctor(ClinicRegisterQueryModel model, EnrichmentBundle bundle, Long encounterId) {
         List<EncounterParticipant> participants = bundle.participantsByEncounterId.get(encounterId);
         if (participants == null || participants.isEmpty()) {
             return;
         }
+        EncounterParticipant registrationDoctor = null;
         EncounterParticipant picked = null;
         for (EncounterParticipant participant : participants) {
             if (participant == null || participant.getPractitionerId() == null) {
                 continue;
             }
             String roleCode = participant.getRoleCode();
+            // 改医生回显仅认活动挂号医生；末次 COMPLETED 不回填，避免清空后仍带出旧医生。
+            if (registrationDoctor == null
+                && EncounterParticipantRole.REGISTRATION_DOCTOR.getCode().equals(roleCode)
+                && EncounterActivityStatus.ACTIVE.getCode().equals(participant.getStatusEnum())) {
+                registrationDoctor = participant;
+            }
+            if (picked != null) {
+                continue;
+            }
             if (EncounterParticipantRole.ADMITTER.getCode().equals(roleCode)
                 || EncounterParticipantRole.REGISTRATION_DOCTOR.getCode().equals(roleCode)) {
                 picked = participant;
-                break;
+                continue;
             }
-            if (picked == null && EncounterParticipantRole.ATTENDING_DOCTOR.getCode().equals(roleCode)) {
+            if (EncounterParticipantRole.ATTENDING_DOCTOR.getCode().equals(roleCode)) {
                 picked = participant;
             }
+        }
+        if (registrationDoctor != null) {
+            model.setPractitionerId(registrationDoctor.getPractitionerId());
         }
         if (picked == null) {
             picked = participants.get(0);

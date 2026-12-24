@@ -30,7 +30,8 @@ export interface GetDocumentTypeParams {
 }
 
 export interface CreateDocumentTypeParams {
-  code: string;
+  /** 可空；空则后端自动生成唯一编码 */
+  code?: string;
   name: string;
   defaultTemplateId?: string;
   isEnabled?: boolean;

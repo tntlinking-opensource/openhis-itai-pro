@@ -28,6 +28,8 @@ import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
 import com.zxplat.domain.administration.encounter.queries.InpatientEncounterPageQuery;
+import com.zxplat.domain.administration.organization.entity.Organization;
+import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.clinical.procedure.entity.Procedure;
 import com.zxplat.domain.clinical.procedure.queries.model.ProcedureRecordQueryModel;
@@ -36,7 +38,10 @@ import com.zxplat.application.shared.advice.InpatientStandingOrderSplittableSett
 import com.zxplat.application.shared.advice.LongTermFirstExecutionSlotSupport;
 import com.zxplat.application.shared.advice.StandingOrderOralPackageInventorySupport;
 import com.zxplat.application.shared.advice.StandingOrderPackageBatchPlanTimeResolver;
+import com.zxplat.application.shared.medicaltech.MedicalTechBilateralHomologySupport;
+import com.zxplat.application.shared.medicaltech.MedicalTechExecutionProgressSupport;
 import com.zxplat.application.shared.nursestation.InpatientNurseStationAnesthesiaApplyScopeSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
 import com.zxplat.domain.medication.medicationrequest.entity.MedicationRequest;
@@ -47,6 +52,7 @@ import com.zxplat.domain.share.constants.DoctorStationAdviceConstants;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.ReadModelOrderTypeConstants;
+import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.EventStatus;
@@ -57,6 +63,7 @@ import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
+import com.zxplat.domain.workflow.activitydefinition.entity.ActivityDefinition;
 import com.zxplat.domain.workflow.activitydefinition.queries.model.ActivityDefinitionChildQueryModel;
 import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
 import com.zxplat.domain.workflow.devicerequest.queries.model.DeviceRequestListModel;
@@ -95,6 +102,8 @@ import java.util.Set;
  *       <strong>嘱托</strong>：无视长临与 {@code rate_code}，整单仅一次（与临嘱同构，BR-IP-EXE-042 / BR-IP-ORD-028⑦）</li>
  *   <li>长期 Procedure 按 occurrence 归并；临时不按 occurrence 与开立时刻并列 pending → pending/executed/skipped/cancelled 四类槽位（BR-IP-EXE-007～009）</li>
  *   <li>净态判定：occurrence 组内 id 最大 + {@code CANCEL.refund_id}；执行-取消对冲净值为 hedged pending，同时展示于待执行/取消 Tab（BR-IP-EXE-008/014）</li>
+ *   <li><strong>护士/医技分侧</strong>：槽位净态仅计 {@code Procedure.org_id} 非 TECH（含历史空 org）；
+ *       医技站 COMPLETED 不得串入护士已执行/写 Gate（协同 DD / 与出院 {@code filterNurseSideProcedures} 同轴）</li>
  *   <li>批量挂载 bindItems：药嘱按用法→耗材，诊嘱按 activity→绑定模板（BR-IP-EXE-013）；
  *       麻醉申请内容（方号 AA 前缀）不挂，不走自动带逻辑</li>
  *   <li>诊嘱批量挂载 packageChildren / serviceRequestDetails：供检查/检验申请单打印（列表页不展示）</li>
@@ -125,6 +134,8 @@ public class NurseStationOrderExecuteListReadAssembler {
     private final MedicationRequestQueryService medicationRequestQueryService;
     /** 医务人员姓名解析（终态槽位操作人展示）。 */
     private final PractitionerQueryService practitionerQueryService;
+    /** 组织名批量解析（诊嘱执行科室）。 */
+    private final OrganizationQueryService organizationQueryService;
     /** 绑定项模板查询。 */
     private final AdviceOrderBindQueryLoader orderBindQueryLoader;
     /** 派生服务申请查询（长期绑定诊疗上次执行数量回显）。 */
@@ -155,6 +166,12 @@ public class NurseStationOrderExecuteListReadAssembler {
     private final SpecimenTubeMergeBindResolveSupport specimenTubeMergeBindResolveSupport;
     /** 麻醉申请范围：命中则跳过 bindItems 自动带。 */
     private final InpatientNurseStationAnesthesiaApplyScopeSupport anesthesiaApplyScopeSupport;
+    /** 手术本体：普通护士站列表只读标记。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
+    /** 护士/医技 Procedure 分侧（列表净态仅护士侧）。 */
+    private final MedicalTechBilateralHomologySupport medicalTechBilateralHomologySupport;
+    /** 医技执行进度：TECH 诊疗行回填 tech*（列表扩展行「医技待执行/已执行」）。 */
+    private final MedicalTechExecutionProgressSupport medicalTechExecutionProgressSupport;
 
     /**
      * OrderInfo 骨架 + 域明细 → 按就诊分组且组内已排序的列表（含槽位与 bindItems）。
@@ -184,6 +201,38 @@ public class NurseStationOrderExecuteListReadAssembler {
         LocalDateTime planTimeFrom,
         boolean executionRecordHistory,
         boolean includePrintDetails) {
+        return this.assemblePatientGroups(
+            skeleton,
+            medByEncounter,
+            svcByEncounter,
+            executionDeadline,
+            executeTab,
+            encounterOrgIds,
+            medicineCategoryTab,
+            planTimeFrom,
+            executionRecordHistory,
+            includePrintDetails,
+            false);
+    }
+
+    /**
+     * 医嘱执行列表装配（可保留手术本体待执槽，供手术工作站）。
+     *
+     * @param keepSurgeryPendingSlots true=手术工作站：不清空手术本体 pending；false=护士站只读清空
+     * @return 患者分组列表
+     */
+    public List<NurseStationOrderExecutePatientGroupDto> assemblePatientGroups(
+        List<InpatientOrderListSkeleton> skeleton,
+        Map<Long, List<MedicationRequestListQueryModel>> medByEncounter,
+        Map<Long, List<ServiceRequestListModel>> svcByEncounter,
+        LocalDateTime executionDeadline,
+        String executeTab,
+        Map<Long, Long> encounterOrgIds,
+        String medicineCategoryTab,
+        LocalDateTime planTimeFrom,
+        boolean executionRecordHistory,
+        boolean includePrintDetails,
+        boolean keepSurgeryPendingSlots) {
         if (skeleton == null || skeleton.isEmpty()) {
             return new ArrayList<>();
         }
@@ -216,6 +265,8 @@ public class NurseStationOrderExecuteListReadAssembler {
         }
         Map<String, List<ProcedureRecordQueryModel>> proceduresByAnchor =
             procedureQueryService.mapProcedureRecordsByRequestAnchorForEncounters(encounterIdsForProcedure);
+        // Pre：护士站净态仅保留非 TECH org（医技站写 TECH 行不得串入已执行 / 写 Gate）
+        proceduresByAnchor = this.retainNurseSideProceduresByAnchor(proceduresByAnchor);
         char procedureAnchorSeparator = GeneralSharedConstants.PRODUCT_DEFINITION_COMPOSITE_KEY_SEPARATOR;
         boolean pendingOnly = InpatientNurseStationConstants.EXECUTE_TAB_PENDING.equals(
             trimToEmpty(executeTab));
@@ -228,6 +279,10 @@ public class NurseStationOrderExecuteListReadAssembler {
         }
         Map<Long, SpecimenTubeMergeGroupQueryModel> mergeGroupRefByActivityId =
             specimenTubeMergeBindResolveSupport.mapMergeGroupRefByActivityIds(activityIdsForMerge);
+        // Pre：合管组 → 采血管颜色（耗材名），禁在装行时逐组打库
+        Map<String, String> tubeColorTextByGroupKey =
+            specimenTubeMergeBindResolveSupport.mapTubeColorTextByGroupRefs(
+                mergeGroupRefByActivityId.values());
         // Pre：本页药嘱实体一次装载，供一盒一点/拆零下限剩余计算复用（禁逐行 findById）
         Map<Long, MedicationRequest> medEntityById = new HashMap<>();
         List<Long> medIdsForEntity = new ArrayList<>(index.getMedDetailById().keySet());
@@ -280,10 +335,12 @@ public class NurseStationOrderExecuteListReadAssembler {
                 pendingOnly,
                 bindRowsCache,
                 mergeGroupRefByActivityId,
+                tubeColorTextByGroupKey,
                 medEntityById,
                 doseChainByDisplayId,
                 proceduresByAnchor,
-                procedureAnchorSeparator);
+                procedureAnchorSeparator,
+                keepSurgeryPendingSlots);
             if (expandOutcome == null || expandOutcome.row == null) {
                 continue;
             }
@@ -305,6 +362,11 @@ public class NurseStationOrderExecuteListReadAssembler {
         }
         // Asm：长期医嘱 bindItems 数量回显上次执行自动带量（护士手改后下次执行沿用）
         this.overlayLongTermBindQuantitiesFromLastExecution(rowsByEncounter);
+        // Asm：诊嘱执行科室组织名（医院根回落就诊开立科；检查/检验单打印筛选同源）
+        this.fillServiceRequestExecutionOrgNames(rowsByEncounter, encounterOrgIds);
+        // Asm：TECH 医技进度（护士站扩展行「医技待执行/已执行」，与医生站 BR-IP-ORD-038 同轴）
+        this.fillServiceRequestTechExecutionProgress(
+            rowsByEncounter, index.getSvcDetailById());
         // Asm：终态槽位批量回填操作人姓名（待执行 Tab 无终态槽，跳过）
         if (!pendingOnly) {
             this.enrichTerminalSlotOperatorNames(rowsByEncounter.values());
@@ -559,9 +621,57 @@ public class NurseStationOrderExecuteListReadAssembler {
             model.setOccurrenceTime(row.getOccurrenceTime());
             model.setRecorderId(row.getRecorderId());
             model.setResultText(row.getResultText());
+            // Asm：保留 org_id，供护士/医技分侧过滤（与 ProcedureQueryService 读模型同轴）
+            model.setOrgId(row.getOrgId());
             models.add(model);
         }
         return models;
+    }
+
+    /**
+     * 按 request 锚点批量收窄为护士侧 Procedure（非 TECH org，含历史空 org）。
+     *
+     * <p>IF-IP-EXE-01 槽位净态入口：医技站 COMPLETED 不得参与护士待执行/已执行；
+     * 与出院 {@link MedicalTechBilateralHomologySupport#filterNurseSideProcedures}、
+     * 写 Gate {@code prepareWriteContext} 同轴（BR-IP-EXE-044）。</p>
+     *
+     * @param proceduresByAnchor 就诊批量装载的锚点 → Procedure 读模型（可含医技行）
+     * @return 仅含护士侧记录的新 Map；入参空则空 Map
+     */
+    private Map<String, List<ProcedureRecordQueryModel>> retainNurseSideProceduresByAnchor(
+        Map<String, List<ProcedureRecordQueryModel>> proceduresByAnchor) {
+        // Pre：无锚点索引则无槽位可装配
+        if (proceduresByAnchor == null || proceduresByAnchor.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // Pre：本页全部 Procedure.org_id 一次装载组织，禁按锚点重复查
+        Set<Long> orgIds = new LinkedHashSet<>();
+        for (List<ProcedureRecordQueryModel> rows : proceduresByAnchor.values()) {
+            // 业务：空桶跳过，避免无意义遍历
+            if (rows == null) {
+                continue;
+            }
+            for (ProcedureRecordQueryModel row : rows) {
+                // 业务：仅收集有 org 的行供 class_enum 分侧；空 org 历史行直接认护士侧
+                if (row != null && row.getOrgId() != null) {
+                    orgIds.add(row.getOrgId());
+                }
+            }
+        }
+        Map<Long, Organization> orgById = organizationQueryService.mapByIds(orgIds);
+        Map<String, List<ProcedureRecordQueryModel>> nurseSideByAnchor = new LinkedHashMap<>();
+        for (Map.Entry<String, List<ProcedureRecordQueryModel>> entry : proceduresByAnchor.entrySet()) {
+            // 业务：缺键的脏条目不写入新索引，避免 null key 污染
+            if (entry == null || entry.getKey() == null) {
+                continue;
+            }
+            // Asm：按锚点过滤出护士侧，医技 TECH 行丢弃（站内不串）
+            List<ProcedureRecordQueryModel> nurseSide =
+                medicalTechBilateralHomologySupport.filterNurseSideProcedureRecords(
+                    entry.getValue(), orgById);
+            nurseSideByAnchor.put(entry.getKey(), nurseSide);
+        }
+        return nurseSideByAnchor;
     }
 
     private static final InpatientNurseStationTcmOrchestrator.TcmPrescriptionRowAccessor<NurseStationOrderExecuteRowDto>
@@ -961,10 +1071,12 @@ public class NurseStationOrderExecuteListReadAssembler {
      * @param pendingOnly                  true=仅待执行 Tab，跳过终态槽 DTO
      * @param bindRowsCache                绑定模板请求内缓存；可空
      * @param mergeGroupRefByActivityId    合管 activity→分组；可空
+     * @param tubeColorTextByGroupKey      合管组键→采血管颜色；可空
      * @param medEntityById                药嘱实体请求内缓存；可空
      * @param doseChainByDisplayId         改量链请求内缓存；可空
      * @param proceduresByAnchor           就诊批量 Procedure 锚点索引；可空
      * @param procedureAnchorSeparator     锚点分隔符
+     * @param keepSurgeryPendingSlots      true=手术站保留手术本体待执槽；false=护士站清空
      * @return 行与是否已按包装一盒一点；不可映射时 null
      */
     private PackageBatchExpandOutcome mapOrderRow(
@@ -982,10 +1094,12 @@ public class NurseStationOrderExecuteListReadAssembler {
         boolean pendingOnly,
         Map<String, List<AdviceOrderBindRowDto>> bindRowsCache,
         Map<Long, SpecimenTubeMergeGroupQueryModel> mergeGroupRefByActivityId,
+        Map<String, String> tubeColorTextByGroupKey,
         Map<Long, MedicationRequest> medEntityById,
         Map<Long, List<MedicationRequest>> doseChainByDisplayId,
         Map<String, List<ProcedureRecordQueryModel>> proceduresByAnchor,
-        char procedureAnchorSeparator) {
+        char procedureAnchorSeparator,
+        boolean keepSurgeryPendingSlots) {
         NurseStationOrderViewDisplayCore core;
         if (ReadModelOrderTypeConstants.MED_REQUEST.equals(order.getOrderType())) {
             core = orderViewListAssembler.buildMedicationDisplayCore(order, medDetail, displayContext);
@@ -1001,6 +1115,12 @@ public class NurseStationOrderExecuteListReadAssembler {
         NurseStationOrderExecuteRowDto line = new NurseStationOrderExecuteRowDto();
         this.applyViewCoreToExecuteRow(core, line);
         if (svcDetail != null) {
+            // Asm：诊疗执行科室=org_id，空则回落 locationId（与医生站申请单同口径）
+            Long executionOrgId = svcDetail.getOrgId();
+            if (executionOrgId == null) {
+                executionOrgId = svcDetail.getLocationId();
+            }
+            line.setExecutionOrgId(executionOrgId);
             // Asm：采血贴/LIS applyNo 同源 bus_no（缺省前端回落 orderId）
             if (StringUtils.isNotEmpty(svcDetail.getBusNo())) {
                 line.setBusNo(svcDetail.getBusNo().trim());
@@ -1009,6 +1129,15 @@ public class NurseStationOrderExecuteListReadAssembler {
             line.setPriorityEnum(svcDetail.getPriorityEnum());
             if (svcDetail.getActivityId() != null) {
                 line.setActivityDefinitionId(svcDetail.getActivityId());
+                // Asm：目录 bus_no 供前端按保留编号识别采血费等内置项（勿与申请 bus_no 混淆）
+                if (displayContext != null
+                    && displayContext.getActivityDefinitionById() != null) {
+                    ActivityDefinition activityDef =
+                        displayContext.getActivityDefinitionById().get(svcDetail.getActivityId());
+                    if (activityDef != null && StringUtils.isNotEmpty(activityDef.getBusNo())) {
+                        line.setCatalogBusNo(activityDef.getBusNo().trim());
+                    }
+                }
                 // Asm：合管分组走批量预热，禁逐行 QS
                 if (mergeGroupRefByActivityId != null) {
                     SpecimenTubeMergeGroupQueryModel mergeGroupRef =
@@ -1016,6 +1145,17 @@ public class NurseStationOrderExecuteListReadAssembler {
                     if (mergeGroupRef != null) {
                         line.setSpecimenTubeMergeDeviceId(mergeGroupRef.getDeviceId());
                         line.setSpecimenTubeMergeGroupNo(mergeGroupRef.getGroupNo());
+                        // Asm：采血贴管色来自合管组耗材名（预热 Map，禁逐行 QS）
+                        if (tubeColorTextByGroupKey != null
+                            && mergeGroupRef.getDeviceId() != null
+                            && mergeGroupRef.getGroupNo() != null) {
+                            String colorKey = specimenTubeMergeBindResolveSupport.buildTubeColorGroupKey(
+                                mergeGroupRef.getDeviceId(), mergeGroupRef.getGroupNo());
+                            String colorText = tubeColorTextByGroupKey.get(colorKey);
+                            if (StringUtils.isNotEmpty(colorText)) {
+                                line.setTubeColorText(colorText);
+                            }
+                        }
                     }
                 }
             }
@@ -1068,6 +1208,15 @@ public class NurseStationOrderExecuteListReadAssembler {
         line.setExecutedSlots(buckets.executedSlots);
         line.setSkippedSlots(buckets.skippedSlots);
         line.setCancelledSlots(buckets.cancelledSlots);
+        // Asm：手术本体——护士站只读清空待执槽；手术工作站保留 pending 供勾选执行
+        if (svcDetail != null && this.surgeryApplyScopeSupport.matchesSurgeryApply(svcDetail)) {
+            if (keepSurgeryPendingSlots) {
+                line.setSurgeryBodyReadOnly(Boolean.FALSE);
+            } else {
+                line.setSurgeryBodyReadOnly(Boolean.TRUE);
+                line.setPendingSlots(List.of());
+            }
+        }
         // 单位领用剩余展示 + 按天抑制下一单位 pending（BR-IP-EXE-038：与医生站 enrich 同源，仅算量用 schedule）
         if (medDetail != null
             && (buckets.packageBatchApplied
@@ -1237,11 +1386,13 @@ public class NurseStationOrderExecuteListReadAssembler {
                 applyStandingOrderPackageBatch,
                 chain);
         }
-        if (!snap.isApplied() || !snap.isDisplayHost()) {
+        if (!snap.isApplied()) {
+            // 未命中一盒一点/拆零下限：保持切批原 pending
             return;
         }
-        // 有净领用才挂剩余展示；未领第一单位不展示 0/0（抑制逻辑仍用 snap）
-        if (snap.getClaimedSplitQuantity() != null
+        // 有净领用且本行为展示宿主才挂剩余数字；多次改量中间条 displayHost=false，仍走下方抑制
+        if (snap.isDisplayHost()
+            && snap.getClaimedSplitQuantity() != null
             && snap.getClaimedSplitQuantity().compareTo(BigDecimal.ZERO) > 0) {
             line.setOralPackageBatchInventoryApplied(Boolean.TRUE);
             line.setOralPackageConsumedSplitQuantity(snap.getConsumedSplitQuantity());
@@ -1249,7 +1400,7 @@ public class NurseStationOrderExecuteListReadAssembler {
             line.setOralPackageSplitUnitDisplay(snap.getSplitUnitDisplay());
             line.setOralPackageNextClaimDate(snap.getNextClaimDate());
         }
-        // 按天抑制过早单位首槽；已领用后若切批锚点被抑制殆尽，须在预计领用日补回首频次点（改量链续算空窗）
+        // 按天抑制过早单位首槽（含改量链非尾历史行开立日假锚）；链尾空窗才补领用日点
         List<NurseStationOrderExecuteSlotDto> kept = new ArrayList<>();
         if (line.getPendingSlots() != null) {
             for (NurseStationOrderExecuteSlotDto slot : line.getPendingSlots()) {
@@ -1264,7 +1415,10 @@ public class NurseStationOrderExecuteListReadAssembler {
                 kept.add(slot);
             }
         }
-        this.ensureNextClaimPendingSlot(display, snap, kept, executionDeadline, currentList);
+        if (snap.isDisplayHost()) {
+            // 领用日补点只挂链尾，禁止在已被改量指走的中间条补出下次领用 pending
+            this.ensureNextClaimPendingSlot(display, snap, kept, executionDeadline, currentList);
+        }
         line.setPendingSlots(kept);
     }
 
@@ -1276,7 +1430,8 @@ public class NurseStationOrderExecuteListReadAssembler {
      * 切批曾因非整除降级日点时，领用日可能残留全日频次——须收成首频次单点，与相同计量盒首形态一致
      *（ceil 封盒后主路径不再因非整降级；本收口仍防残留多点）。
      * 补点前须认 occurrence 终态：不执行（STOPPED）与净已执行同为终态，禁止只认 COMPLETED 再补假 pending
-     *（否则出院门禁 {@code LONG_PENDING_SLOTS} 误拦）。</p>
+     *（否则出院门禁 {@code LONG_PENDING_SLOTS} 误拦）。
+     * <strong>仅展示宿主（链尾）调用</strong>；多次改量中间条只抑制、不补点。</p>
      *
      * @param display           链尾药嘱
      * @param snap              剩余快照
@@ -1442,6 +1597,127 @@ public class NurseStationOrderExecuteListReadAssembler {
     }
 
     /**
+     * Asm：TECH 诊疗行批量回填医技执行进度（列表扩展行展示；禁逐行打库）。
+     *
+     * @param rowsByEncounter 就诊 → 已装配执行行
+     * @param svcDetailById   诊疗明细索引
+     */
+    private void fillServiceRequestTechExecutionProgress(
+        Map<Long, List<NurseStationOrderExecuteRowDto>> rowsByEncounter,
+        Map<Long, ServiceRequestListModel> svcDetailById) {
+        if (rowsByEncounter == null || rowsByEncounter.isEmpty()) {
+            return;
+        }
+        if (svcDetailById == null || svcDetailById.isEmpty()) {
+            return;
+        }
+        Map<Long, MedicalTechExecutionProgressSupport.Progress> progressByRequestId =
+            medicalTechExecutionProgressSupport.mapProgressByServiceRequestId(
+                rowsByEncounter.keySet(), svcDetailById.values());
+        if (progressByRequestId.isEmpty()) {
+            return;
+        }
+        for (List<NurseStationOrderExecuteRowDto> rows : rowsByEncounter.values()) {
+            if (rows == null) {
+                continue;
+            }
+            for (NurseStationOrderExecuteRowDto row : rows) {
+                if (row == null || row.getOrderId() == null) {
+                    continue;
+                }
+                // 诊嘱 orderId = ServiceRequest.id
+                MedicalTechExecutionProgressSupport.Progress progress =
+                    progressByRequestId.get(row.getOrderId());
+                if (progress == null) {
+                    continue;
+                }
+                row.setTechPlannedExecutionCount(Integer.valueOf(progress.planned()));
+                row.setTechCompletedCount(Integer.valueOf(progress.completed()));
+                row.setTechCancelledCount(Integer.valueOf(progress.cancelled()));
+            }
+        }
+    }
+
+    /**
+     * Asm：诊嘱执行科室组织名批量回填（打印中心检查/检验单按科室筛选）。
+     *
+     * <p>主键已在 {@link #mapOrderRow} 写入 {@code executionOrgId}；此处一次拉实体，禁逐行打库。
+     * 目录活动常挂医院根，历史 SR.org_id 亦可能是院名；非科室时回落就诊开立科室（与开嘱
+     * {@code resolveServicePerformOrgOntoPayload} 同口径）。</p>
+     *
+     * @param rowsByEncounter 就诊 → 已装配执行行
+     * @param encounterOrgIds 就诊 → 开立科室组织主键
+     */
+    private void fillServiceRequestExecutionOrgNames(
+        Map<Long, List<NurseStationOrderExecuteRowDto>> rowsByEncounter,
+        Map<Long, Long> encounterOrgIds) {
+        if (rowsByEncounter == null || rowsByEncounter.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
+        for (List<NurseStationOrderExecuteRowDto> rows : rowsByEncounter.values()) {
+            if (rows == null) {
+                continue;
+            }
+            for (NurseStationOrderExecuteRowDto row : rows) {
+                if (row == null || row.getExecutionOrgId() == null) {
+                    continue;
+                }
+                orgIds.add(row.getExecutionOrgId());
+            }
+        }
+        if (encounterOrgIds != null) {
+            for (Long encounterOrgId : encounterOrgIds.values()) {
+                if (encounterOrgId != null) {
+                    orgIds.add(encounterOrgId);
+                }
+            }
+        }
+        if (orgIds.isEmpty()) {
+            return;
+        }
+        Map<Long, Organization> orgById = organizationQueryService.mapByIds(orgIds);
+        for (Map.Entry<Long, List<NurseStationOrderExecuteRowDto>> entry : rowsByEncounter.entrySet()) {
+            List<NurseStationOrderExecuteRowDto> rows = entry.getValue();
+            if (rows == null) {
+                continue;
+            }
+            Long encounterOrgId = null;
+            if (encounterOrgIds != null) {
+                encounterOrgId = encounterOrgIds.get(entry.getKey());
+            }
+            for (NurseStationOrderExecuteRowDto row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                Long displayOrgId = row.getExecutionOrgId();
+                String category = StringUtils.trimToNull(row.getCategoryEnum());
+                boolean entrustOrNursing =
+                    ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(category)
+                        || ServiceRequestCategoryConstants.SERVICE_CATEGORY_NURSING.equals(category);
+                // Asm：嘱托/护理级别一律开立科；其它行医院根/非科室 → 开立科（禁止院名）
+                boolean forceEncounter =
+                    entrustOrNursing
+                        || (displayOrgId != null
+                            && !organizationQueryService.isUsableAsPerformDepartment(
+                                orgById.get(displayOrgId)));
+                if (forceEncounter
+                    && organizationQueryService.isUsableAsPerformDepartment(orgById.get(encounterOrgId))) {
+                    displayOrgId = encounterOrgId;
+                    row.setExecutionOrgId(displayOrgId);
+                }
+                if (displayOrgId == null) {
+                    continue;
+                }
+                Organization org = orgById.get(displayOrgId);
+                if (org != null && StringUtils.isNotEmpty(org.getName())) {
+                    row.setExecutionOrgName(org.getName().trim());
+                }
+            }
+        }
+    }
+
+    /**
      * Asm：诊嘱行挂载套餐子项与申请明细（仅 SERVICE_REQUEST；列表页不展示，供打印映射）。
      *
      * @param line                         执行列表行
@@ -1523,6 +1799,8 @@ public class NurseStationOrderExecuteListReadAssembler {
         line.setPerformerCheckOrgDisplay(core.getPerformerCheckOrgDisplay());
         line.setGroupId(core.getGroupId());
         line.setBasedOnMedicationRequestId(core.getBasedOnMedicationRequestId());
+        line.setBasedOnServiceRequestId(core.getBasedOnServiceRequestId());
+        line.setEntrustTypeEnum(core.getEntrustTypeEnum());
         line.setSkinTestFlag(core.getSkinTestFlag());
         line.setSkinTestOutcomeCode(core.getSkinTestOutcomeCode());
         line.setSkinTestOutcomeText(core.getSkinTestOutcomeText());
@@ -2307,9 +2585,10 @@ public class NurseStationOrderExecuteListReadAssembler {
     }
 
     /**
-     * 长期嘱：单 occurrence 组内净态（BR-IP-EXE-007/008）。
+     * 长期嘱：单 occurrence 组内净态（BR-IP-EXE-007/008/043）。
      *
-     * <p>组内 id 最大为末态；COMPLETED 若存在 CANCEL.refund_id 指向则净态为 hedged pending（执行-取消对冲，BR-NUR-005 净值）。</p>
+     * <p>组内 id 最大为末态。取消执行（对冲 COMPLETED）→ hedged pending 双 Tab；
+     * 取消不执行（对冲 STOPPED）→ 仅 pending，不进 cancelled Tab。</p>
      */
     private OccurrenceNetSlotState resolveOccurrenceNetSlotState(
         List<ProcedureRecordQueryModel> occurrenceGroup,
@@ -2327,11 +2606,19 @@ public class NurseStationOrderExecuteListReadAssembler {
             return OccurrenceNetSlotState.EXECUTED;
         }
         if (EventStatus.STOPPED.getCode().equals(status)) {
+            // 取消不执行后末态偶发仍为 STOPPED：仅回待执行，禁止 cancelled 双 Tab
+            if (this.isProcedureOffsetByCancel(allProceduresAtRequest, finalRecord.getId())) {
+                return OccurrenceNetSlotState.PENDING;
+            }
             return OccurrenceNetSlotState.SKIPPED;
         }
         if (EventStatus.isCancelExecutionStatusCode(status)) {
             if (finalRecord.getRefundId() != null) {
-                // CANCEL 行指向被对冲 COMPLETED → 净值待执行，双 Tab 展示
+                // 取消不执行：refund 指向 STOPPED → 仅 pending（BR-IP-EXE-043）
+                if (this.isRefundTargetStopped(allProceduresAtRequest, finalRecord.getRefundId())) {
+                    return OccurrenceNetSlotState.PENDING;
+                }
+                // 取消执行：refund 指向 COMPLETED → hedged pending 双 Tab
                 return OccurrenceNetSlotState.HEDGED_PENDING;
             }
             return OccurrenceNetSlotState.CANCELLED;
@@ -2356,11 +2643,18 @@ public class NurseStationOrderExecuteListReadAssembler {
         }
         String status = netFinal.getStatusEnum();
         if (EventStatus.STOPPED.getCode().equals(status)) {
+            // 临时：取消不执行对冲后仅回待执行
+            if (this.isProcedureOffsetByCancel(procedures, netFinal.getId())) {
+                return OccurrenceNetSlotState.PENDING;
+            }
             return OccurrenceNetSlotState.SKIPPED;
         }
         if (EventStatus.isCancelExecutionStatusCode(status)) {
             if (netFinal.getRefundId() != null) {
-                // 临时嘱：取消执行已对冲净 COMPLETED → 净值待执行，双 Tab 展示
+                // 临时：取消不执行（refund→STOPPED）仅 pending；取消执行仍 hedged 双 Tab
+                if (this.isRefundTargetStopped(procedures, netFinal.getRefundId())) {
+                    return OccurrenceNetSlotState.PENDING;
+                }
                 return OccurrenceNetSlotState.HEDGED_PENDING;
             }
             return OccurrenceNetSlotState.CANCELLED;
@@ -2376,10 +2670,16 @@ public class NurseStationOrderExecuteListReadAssembler {
     }
 
     /**
-     * COMPLETED 是否已被 CANCEL 对冲（BR-NUR-005）。
+     * COMPLETED/STOPPED 是否已被 CANCEL 对冲（BR-NUR-005 / BR-IP-EXE-043）。
+     *
+     * @param procedures              同 request 下 Procedure
+     * @param terminalProcedureId     被对冲终态行主键（COMPLETED 或 STOPPED）
+     * @return 已对冲时 true
      */
-    private boolean isProcedureOffsetByCancel(List<ProcedureRecordQueryModel> procedures, Long completedProcedureId) {
-        if (procedures == null || completedProcedureId == null) {
+    private boolean isProcedureOffsetByCancel(
+        List<ProcedureRecordQueryModel> procedures,
+        Long terminalProcedureId) {
+        if (procedures == null || terminalProcedureId == null) {
             return false;
         }
         for (ProcedureRecordQueryModel sibling : procedures) {
@@ -2389,10 +2689,39 @@ public class NurseStationOrderExecuteListReadAssembler {
             if (!EventStatus.isCancelExecutionStatusCode(sibling.getStatusEnum())) {
                 continue;
             }
-            if (completedProcedureId.equals(sibling.getRefundId())) {
-                // 存在 CANCEL 记录指向该 COMPLETED → 执行-取消对冲，读侧净值归 pending
+            if (terminalProcedureId.equals(sibling.getRefundId())) {
+                // 存在 CANCEL 记录指向该终态行 → 对冲成立
                 return true;
             }
+        }
+        return false;
+    }
+
+    /**
+     * CANCEL.refund_id 指向的行是否为 STOPPED（取消不执行对冲，BR-IP-EXE-043）。
+     *
+     * <p>用于读侧与取消执行区分：对冲 STOPPED 仅回 pending，不对 cancelled 双写。</p>
+     *
+     * @param procedures 同 request 下 Procedure
+     * @param refundId   CANCEL 行的 refund_id
+     * @return 指向 STOPPED 时 true
+     */
+    private boolean isRefundTargetStopped(List<ProcedureRecordQueryModel> procedures, Long refundId) {
+        if (procedures == null || refundId == null) {
+            return false;
+        }
+        for (ProcedureRecordQueryModel row : procedures) {
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            if (!refundId.equals(row.getId())) {
+                continue;
+            }
+            // 命中被对冲行且为不执行终态
+            if (EventStatus.STOPPED.getCode().equals(row.getStatusEnum())) {
+                return true;
+            }
+            return false;
         }
         return false;
     }
@@ -2972,9 +3301,10 @@ public class NurseStationOrderExecuteListReadAssembler {
         if (serviceIds.isEmpty()) {
             return;
         }
-        // Pre：按绑定 SR 批量拉账单，用账单数量覆盖（纠正历史 SR=1；冲销负向行跳过）
+        // Pre：按绑定 SR 批量拉账单，用账单数量覆盖（纠正历史 SR=1；冲销负向跳过，反结再生正向可回显）
         ChargeItemQueryCommand chargeCmd = new ChargeItemQueryCommand();
         chargeCmd.setServiceIds(serviceIds);
+        chargeCmd.setExcludeSupersededSettledLines(true);
         List<ChargeItem> charges = chargeItemQueryService.listChargeItemsByServiceIds(chargeCmd);
         if (charges == null || charges.isEmpty()) {
             return;
@@ -2987,8 +3317,8 @@ public class NurseStationOrderExecuteListReadAssembler {
             if (charge.getParentId() != null) {
                 continue;
             }
-            // 冲销负向行不参与回显
-            if (charge.getRefundId() != null) {
+            // 仅冲销负向不回显；反结再生正向（refund_id→SETTLED）须参与
+            if (charge.isPricingOffsetLine()) {
                 continue;
             }
             if (!this.isExecuteBindGenerateSource(charge.getGenerateSourceEnum())) {
@@ -3019,7 +3349,7 @@ public class NurseStationOrderExecuteListReadAssembler {
      * 批量装载绑定耗材上次执行数量索引。
      *
      * <p>优先执行自动带账单数量（nurse-pricing / 历史 order-execute）；无则回落 DR.quantity；
-     * 跳过退单/冲销负向行；允许 0。</p>
+     * 跳过冲销负向（{@code isPricingOffsetLine}），反结再生正向可回显；允许 0。</p>
      */
     private void collectLatestBindDeviceQuantities(
         String basedOnTable,
@@ -3070,6 +3400,7 @@ public class NurseStationOrderExecuteListReadAssembler {
         }
         ChargeItemQueryCommand chargeCmd = new ChargeItemQueryCommand();
         chargeCmd.setServiceIds(serviceIds);
+        chargeCmd.setExcludeSupersededSettledLines(true);
         List<ChargeItem> charges = chargeItemQueryService.listChargeItemsByServiceIds(chargeCmd);
         if (charges == null || charges.isEmpty()) {
             return;
@@ -3082,7 +3413,8 @@ public class NurseStationOrderExecuteListReadAssembler {
             if (charge.getParentId() != null) {
                 continue;
             }
-            if (charge.getRefundId() != null) {
+            // 仅冲销负向不回显；反结再生正向须参与
+            if (charge.isPricingOffsetLine()) {
                 continue;
             }
             if (!this.isExecuteBindGenerateSource(charge.getGenerateSourceEnum())) {
@@ -3202,7 +3534,8 @@ public class NurseStationOrderExecuteListReadAssembler {
     }
 
     /**
-     * 组内医嘱行排序：开立时间（{@code reqOpenedTime}，空回落签发）倒序；成组药按组内最晚开立时刻聚邻。
+     * 组内医嘱行排序：开立时间（{@code reqOpenedTime}，空回落签发）倒序；成组药按组内最晚开立时刻聚邻；
+     * 术前嘱托与 based_on 术式同簇（术式在前）。
      *
      * @param rows 待排序医嘱行
      * @return 排序后的新列表
@@ -3214,6 +3547,7 @@ public class NurseStationOrderExecuteListReadAssembler {
         List<NurseStationOrderExecuteRowDto> copy = new ArrayList<>(rows);
         Map<Long, LocalDateTime> groupMaxOpenedTime = new HashMap<>();
         Map<Long, LocalDateTime> medicationOpenedTimeByOrderId = new HashMap<>();
+        Map<Long, LocalDateTime> surgeryOpenedTimeByOrderId = new HashMap<>();
         for (NurseStationOrderExecuteRowDto row : copy) {
             LocalDateTime sortTime = this.resolveRowOpenedTimeForSort(row);
             Long groupId = row.getGroupId();
@@ -3229,36 +3563,53 @@ public class NurseStationOrderExecuteListReadAssembler {
                 && sortTime != null) {
                 medicationOpenedTimeByOrderId.put(row.getOrderId(), sortTime);
             }
+            if (this.isSurgeryExecuteRow(row) && row.getOrderId() != null && sortTime != null) {
+                surgeryOpenedTimeByOrderId.put(row.getOrderId(), sortTime);
+            }
         }
         copy.sort(Comparator
             .comparing((NurseStationOrderExecuteRowDto row) ->
-                    this.resolveExecuteClusterOpenedTime(row, groupMaxOpenedTime, medicationOpenedTimeByOrderId),
+                    this.resolveExecuteClusterOpenedTime(
+                        row, groupMaxOpenedTime, medicationOpenedTimeByOrderId, surgeryOpenedTimeByOrderId),
                 Comparator.nullsLast(Comparator.reverseOrder()))
             .thenComparing(NurseStationOrderExecuteRowDto::getGroupId, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(this::resolveExecuteSkinTestClusterKey, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(this::resolveExecuteSkinTestCompanionRank)
+            .thenComparing(this::resolveExecuteSurgeryClusterKey, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(this::resolveExecuteSurgeryLinkedEntrustRank)
             .thenComparing(NurseStationOrderExecuteRowDto::getOrderId, Comparator.nullsLast(Comparator.naturalOrder())));
         return copy;
     }
 
     /**
-     * 执行列表簇排序键：成组药用组内最晚开立时刻；皮试 companion 用锚定皮试药开立时刻。
+     * 执行列表簇排序键：成组药用组内最晚开立时刻；皮试 companion 用锚定皮试药开立时刻；
+     * 术前嘱托用锚定术式开立时刻。
      *
      * @param row                           执行行
      * @param groupMaxOpenedTime            成组 groupId → 最晚开立时刻
      * @param medicationOpenedTimeByOrderId 药品 orderId → 开立时刻
+     * @param surgeryOpenedTimeByOrderId    术式 orderId → 开立时刻
      * @return 簇排序时刻；无时刻时为 null
      */
     private LocalDateTime resolveExecuteClusterOpenedTime(
         NurseStationOrderExecuteRowDto row,
         Map<Long, LocalDateTime> groupMaxOpenedTime,
-        Map<Long, LocalDateTime> medicationOpenedTimeByOrderId) {
+        Map<Long, LocalDateTime> medicationOpenedTimeByOrderId,
+        Map<Long, LocalDateTime> surgeryOpenedTimeByOrderId) {
         // companion：跟锚皮试药同簇
         if (row != null && row.getBasedOnMedicationRequestId() != null
             && medicationOpenedTimeByOrderId != null) {
             LocalDateTime linked = medicationOpenedTimeByOrderId.get(row.getBasedOnMedicationRequestId());
             if (linked != null) {
                 return linked;
+            }
+        }
+        // 术前嘱托：跟锚术式同簇
+        if (row != null && row.getBasedOnServiceRequestId() != null
+            && surgeryOpenedTimeByOrderId != null) {
+            LocalDateTime linkedSurgery = surgeryOpenedTimeByOrderId.get(row.getBasedOnServiceRequestId());
+            if (linkedSurgery != null) {
+                return linkedSurgery;
             }
         }
         if (row != null && row.getGroupId() != null) {
@@ -3307,6 +3658,61 @@ public class NurseStationOrderExecuteListReadAssembler {
             return 0;
         }
         return 2;
+    }
+
+    /**
+     * 手术聚邻键：术式=自身；术前嘱托=basedOn 术式；其它 null。
+     *
+     * @param row 执行行
+     * @return 聚邻键
+     */
+    private Long resolveExecuteSurgeryClusterKey(NurseStationOrderExecuteRowDto row) {
+        if (row == null) {
+            return null;
+        }
+        if (row.getBasedOnServiceRequestId() != null) {
+            return row.getBasedOnServiceRequestId();
+        }
+        if (this.isSurgeryExecuteRow(row)) {
+            return row.getOrderId();
+        }
+        return null;
+    }
+
+    /**
+     * 同手术簇内次序：术式 0，术前嘱托 1，其它 2。
+     *
+     * @param row 执行行
+     * @return 次序
+     */
+    private int resolveExecuteSurgeryLinkedEntrustRank(NurseStationOrderExecuteRowDto row) {
+        if (row == null) {
+            return 2;
+        }
+        if (this.isSurgeryExecuteRow(row)) {
+            return 0;
+        }
+        if (row.getBasedOnServiceRequestId() != null) {
+            return 1;
+        }
+        return 2;
+    }
+
+    /**
+     * 是否术式/手术申请行（类目 24）。
+     *
+     * @param row 执行行
+     * @return true=手术行
+     */
+    private boolean isSurgeryExecuteRow(NurseStationOrderExecuteRowDto row) {
+        if (row == null || !ReadModelOrderTypeConstants.SERVICE_REQUEST.equals(row.getOrderType())) {
+            return false;
+        }
+        String category = row.getCategoryEnum();
+        if (category == null) {
+            return false;
+        }
+        return ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(category.trim());
     }
 
     /**

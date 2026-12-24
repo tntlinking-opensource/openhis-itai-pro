@@ -13,10 +13,12 @@ import java.util.List;
  *
  * @param bundles                  按版本链顺序收集的版本包列表
  * @param stoppedByPreviewRoundCap 是否因探测轮次上限提前停止
+ * @param platformAlreadyLatest    停链原因为平台提示已无新版本（非失败）
  */
 public record CatalogDownloadPhase1Result(
     List<CatalogDownloadVersionBundle> bundles,
-    boolean stoppedByPreviewRoundCap) {
+    boolean stoppedByPreviewRoundCap,
+    boolean platformAlreadyLatest) {
 
     /** 规范化 bundles 为不可变副本。 */
     public CatalogDownloadPhase1Result {
@@ -29,6 +31,10 @@ public record CatalogDownloadPhase1Result(
 
     /** 构造阶段一结果（非探测截断场景）。 */
     public CatalogDownloadPhase1Result(List<CatalogDownloadVersionBundle> bundles) {
-        this(bundles, false);
+        this(bundles, false, false);
+    }
+
+    public CatalogDownloadPhase1Result(List<CatalogDownloadVersionBundle> bundles, boolean stoppedByPreviewRoundCap) {
+        this(bundles, stoppedByPreviewRoundCap, false);
     }
 }

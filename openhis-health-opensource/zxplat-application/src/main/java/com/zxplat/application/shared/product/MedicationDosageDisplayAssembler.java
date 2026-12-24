@@ -19,12 +19,16 @@ import java.util.Objects;
  * （{@code doseUnitRatio} 表示「1 最小单位对应多少计量单位」，与开立侧 {@code doseBandConvertK} 同源）。
  * 计量单位与最小单位相同（比 code，缺则比展示名）时不拼括号。</p>
  *
- * <p><strong>输液例外</strong>：目录 {@code injectFlag=true} 时一律主显计量单位
- * （如 {@code 250ml/次}、{@code 10ml/次}），禁止列表出现「一次1瓶 / 0.1瓶」；
+ * <p><strong>输液例外</strong>：目录 {@code injectFlag=true} 时一律主显目录剂量单位
+ * （如 {@code 250ml/次}、{@code 80毫克/次}），禁止列表出现「一次1瓶 / 一次4支」。
+ * 开立剂量单位若落在拆零单位（支/瓶）且与目录剂量单位不同，按
+ * {@code doseUnitRatio} 换回剂量单位（1 最小单位 = ratio 个剂量单位）。
+ * 该判断须先于「单位相同则只回最小单位」，否则支/瓶会把输液主显盖掉。
  * 结构化拆零字段仍下发供编辑回填。</p>
  *
- * <p>小数位：计量（剂量单位）展示固定 3 位（主显计量时去尾零）；最小单位展示 2 位（与开立页换算展示对齐）。
- * 计量单位字典名「毫升」在展示串中归一为 {@code ml}。</p>
+ * <p>小数位：计量（剂量单位）展示固定 3 位（主显计量时去尾零）；最小单位换算/展示最多 6 位并去尾零
+ * （与开立页 {@code roundMedicationQty}、库列 numeric(18,6) 同族）。常规 0.75→0.75、1.00→1；
+ * 边际剂量如 0.5ml/150ml·瓶 → 0.003333 瓶，禁止两位抹成「0瓶」。</p>
  *
  * <p>示例：{@code 0.75片(35.625毫克)/次}；单位相同时 {@code 1片/次}；输液 {@code 250ml/次}。</p>
  */
@@ -33,8 +37,11 @@ public final class MedicationDosageDisplayAssembler {
     /** 计量（剂量单位）展示小数位。 */
     private static final int DOSE_DISPLAY_SCALE = 3;
 
-    /** 最小单位（拆零）展示小数位。 */
-    private static final int SPLIT_DISPLAY_SCALE = 2;
+    /**
+     * 最小单位（拆零）换算与展示小数位上限。
+     * <p>禁止再用 2 位半入：小剂量会变成 0，列表出现「0瓶(0.500ml)/次」。</p>
+     */
+    private static final int SPLIT_SCALE = 6;
 
     /** 工具类禁止实例化。 */
     private MedicationDosageDisplayAssembler() {
@@ -74,6 +81,18 @@ public final class MedicationDosageDisplayAssembler {
 
         String splitUnitCode = StringUtils.trimToNull(productRow.getSplitUnitCode());
         String splitUnitName = resolveSplitUnitDisplayName(productRow, splitUnitCode);
+        // 输液/注射先于「单位相同」：开立单位若就是支/瓶，不能在这里收成最小单位
+        if (shouldPreferDoseUnitForInfusion(productRow)) {
+            return buildInfusionDosageDisplay(
+                dose,
+                doseUnitCode,
+                doseUnitName,
+                doseUnitDisplay,
+                doseUnitLabelByCode,
+                productRow,
+                splitUnitCode,
+                splitUnitName);
+        }
         // 计量单位与最小单位一致：只回最小/计量同义段+/次，不拼括号
         if (isSameUnit(doseUnitCode, doseUnitName, splitUnitCode, splitUnitName)) {
             return MedicationDosageDisplayResult.of(
@@ -93,18 +112,8 @@ public final class MedicationDosageDisplayAssembler {
             return MedicationDosageDisplayResult.ofDisplayOnly(appendPerDoseSuffix(dosePart));
         }
 
-        // 开立口径：拆零量 = 剂量 ÷ doseUnitRatio（1 最小单位对应 ratio 个计量单位）
-        BigDecimal splitDose = dose.divide(ratio, SPLIT_DISPLAY_SCALE, RoundingMode.HALF_UP);
-        // 输液/注射：主显计量单位（一次250ml，禁止一次1瓶）
-        if (shouldPreferDoseUnitForInfusion(productRow)) {
-            String friendlyDosePart = formatFriendlyDosePart(dose, doseUnitDisplay);
-            return MedicationDosageDisplayResult.of(
-                appendPerDoseSuffix(friendlyDosePart),
-                splitDose,
-                splitUnitCode,
-                splitUnitName,
-                true);
-        }
+        // 开立口径：拆零量 = 剂量 ÷ doseUnitRatio（1 最小单位对应 ratio 个计量单位）；最多 6 位，避免抹成 0
+        BigDecimal splitDose = dose.divide(ratio, SPLIT_SCALE, RoundingMode.HALF_UP);
         String splitText = formatSplitQuantity(splitDose);
         String splitLabel = normalizeDoseDisplayUnit(splitUnitName);
         if (StringUtils.isEmpty(splitLabel)) {
@@ -118,6 +127,81 @@ public final class MedicationDosageDisplayAssembler {
             splitUnitCode,
             splitUnitName,
             false);
+    }
+
+    /**
+     * 输液/注射主显目录剂量单位。
+     *
+     * <p>开立剂量已是目录剂量单位时原样展示（250ml、80毫克）。
+     * 开立剂量落在拆零单位且与目录剂量单位不同时，按倍数换回剂量单位：
+     * 呋塞米 4 支、倍数 20、剂量单位毫克 → {@code 80毫克/次}，禁止 {@code 4支/次}。</p>
+     *
+     * @param dose                 单次数量（剂量单位或拆零单位，与 doseUnitCode 一致）
+     * @param doseUnitCode         开立剂量单位编码
+     * @param doseUnitName         开立剂量单位展示名
+     * @param doseUnitDisplay      开立剂量单位归一展示名
+     * @param doseUnitLabelByCode  剂量单位术语
+     * @param productRow           药品目录（inject 已为 true）
+     * @param splitUnitCode        拆零单位编码
+     * @param splitUnitName        拆零单位展示名
+     * @return 计量主显结果；日剂量跟同一套数量和单位
+     */
+    private static MedicationDosageDisplayResult buildInfusionDosageDisplay(
+        BigDecimal dose,
+        String doseUnitCode,
+        String doseUnitName,
+        String doseUnitDisplay,
+        Map<String, String> doseUnitLabelByCode,
+        ProductDefinitionDisplayDto productRow,
+        String splitUnitCode,
+        String splitUnitName
+    ) {
+        String catalogDoseUnitCode = StringUtils.trimToNull(productRow.getDoseUnitCode());
+        String catalogDoseUnitName = ProductDefinitionCatalogUnitBandsAssembler.resolveDoseUnitDisplayName(
+            doseUnitLabelByCode, catalogDoseUnitCode, productRow);
+        String catalogDoseUnitDisplay = normalizeDoseDisplayUnit(catalogDoseUnitName);
+        if (StringUtils.isEmpty(catalogDoseUnitDisplay)) {
+            catalogDoseUnitDisplay = catalogDoseUnitCode;
+        }
+
+        BigDecimal ratio = productRow.getDoseUnitRatio();
+        boolean orderUsesSplitUnit = isSameUnit(doseUnitCode, doseUnitName, splitUnitCode, splitUnitName);
+        boolean catalogDoseDiffersFromOrder = !isSameUnit(
+            doseUnitCode, doseUnitName, catalogDoseUnitCode, catalogDoseUnitName);
+
+        BigDecimal displayQty = dose;
+        String displayUnit = doseUnitDisplay;
+        BigDecimal friendlyQty = null;
+        String friendlyUnit = null;
+        // 开成了「支/瓶」，目录剂量单位却是毫克/ml：乘倍数换回剂量单位
+        if (orderUsesSplitUnit
+            && catalogDoseDiffersFromOrder
+            && ratio != null
+            && ratio.compareTo(BigDecimal.ZERO) > 0
+            && StringUtils.isNotEmpty(catalogDoseUnitDisplay)) {
+            displayQty = dose.multiply(ratio);
+            displayUnit = catalogDoseUnitDisplay;
+            friendlyQty = displayQty;
+            friendlyUnit = catalogDoseUnitDisplay;
+        }
+
+        BigDecimal splitDose = null;
+        if (orderUsesSplitUnit) {
+            // 开立已是支/瓶：原样落 6 位，供编辑回填，禁止两位抹零
+            splitDose = dose.setScale(SPLIT_SCALE, RoundingMode.HALF_UP);
+        } else if (ratio != null && ratio.compareTo(BigDecimal.ZERO) > 0) {
+            // 计量开立：换算拆零量同样保留 6 位
+            splitDose = dose.divide(ratio, SPLIT_SCALE, RoundingMode.HALF_UP);
+        }
+
+        String friendlyDosePart = formatFriendlyDosePart(displayQty, displayUnit);
+        return MedicationDosageDisplayResult.ofInfusion(
+            appendPerDoseSuffix(friendlyDosePart),
+            splitDose,
+            splitUnitCode,
+            splitUnitName,
+            friendlyQty,
+            friendlyUnit);
     }
 
     /**
@@ -200,13 +284,13 @@ public final class MedicationDosageDisplayAssembler {
     }
 
     /**
-     * 最小单位数量展示：2 位小数并去尾零（如 1.00→1、0.75→0.75）。
+     * 最小单位数量展示：最多 6 位半入后去尾零（如 1.00→1、0.75→0.75、0.003333→0.003333）。
      *
      * @param qty 数量
-     * @return 纯数字串
+     * @return 纯数字串（禁止科学计数法）
      */
     private static String formatSplitQuantity(BigDecimal qty) {
-        return qty.setScale(SPLIT_DISPLAY_SCALE, RoundingMode.HALF_UP)
+        return qty.setScale(SPLIT_SCALE, RoundingMode.HALF_UP)
             .stripTrailingZeros()
             .toPlainString();
     }
@@ -294,23 +378,37 @@ public final class MedicationDosageDisplayAssembler {
          */
         private final boolean preferDoseUnitDisplay;
 
+        /**
+         * 输液把拆零开立量换回目录剂量单位后的单次数量；未换算时为 null，日剂量回落原始 dose。
+         */
+        private final BigDecimal friendlyPerDoseQty;
+
+        /**
+         * 与 {@link #friendlyPerDoseQty} 成对的目录剂量单位展示名。
+         */
+        private final String friendlyPerDoseUnitName;
+
         private MedicationDosageDisplayResult(
             String dosageDisplay,
             BigDecimal splitDose,
             String splitDoseUnitCode,
             String splitDoseUnitName,
-            boolean preferDoseUnitDisplay
+            boolean preferDoseUnitDisplay,
+            BigDecimal friendlyPerDoseQty,
+            String friendlyPerDoseUnitName
         ) {
             this.dosageDisplay = dosageDisplay;
             this.splitDose = splitDose;
             this.splitDoseUnitCode = splitDoseUnitCode;
             this.splitDoseUnitName = splitDoseUnitName;
             this.preferDoseUnitDisplay = preferDoseUnitDisplay;
+            this.friendlyPerDoseQty = friendlyPerDoseQty;
+            this.friendlyPerDoseUnitName = friendlyPerDoseUnitName;
         }
 
         /** 空结果（无剂量）。 */
         public static MedicationDosageDisplayResult empty() {
-            return new MedicationDosageDisplayResult(null, null, null, null, false);
+            return new MedicationDosageDisplayResult(null, null, null, null, false, null, null);
         }
 
         /**
@@ -320,7 +418,7 @@ public final class MedicationDosageDisplayAssembler {
          * @return 结果
          */
         public static MedicationDosageDisplayResult ofDisplayOnly(String dosageDisplay) {
-            return new MedicationDosageDisplayResult(dosageDisplay, null, null, null, false);
+            return new MedicationDosageDisplayResult(dosageDisplay, null, null, null, false, null, null);
         }
 
         /**
@@ -363,7 +461,38 @@ public final class MedicationDosageDisplayAssembler {
                 splitDose,
                 splitDoseUnitCode,
                 splitDoseUnitName,
-                preferDoseUnitDisplay);
+                preferDoseUnitDisplay,
+                null,
+                null);
+        }
+
+        /**
+         * 输液主显，且单次量已从拆零单位换算到目录剂量单位。
+         *
+         * @param dosageDisplay         展示串
+         * @param splitDose             拆零量
+         * @param splitDoseUnitCode     拆零单位码
+         * @param splitDoseUnitName     拆零单位名
+         * @param friendlyPerDoseQty    换算后的单次剂量；未换算可 null
+         * @param friendlyPerDoseUnitName 换算后的剂量单位展示名；未换算可 null
+         * @return 结果
+         */
+        public static MedicationDosageDisplayResult ofInfusion(
+            String dosageDisplay,
+            BigDecimal splitDose,
+            String splitDoseUnitCode,
+            String splitDoseUnitName,
+            BigDecimal friendlyPerDoseQty,
+            String friendlyPerDoseUnitName
+        ) {
+            return new MedicationDosageDisplayResult(
+                dosageDisplay,
+                splitDose,
+                splitDoseUnitCode,
+                splitDoseUnitName,
+                true,
+                friendlyPerDoseQty,
+                friendlyPerDoseUnitName);
         }
 
         public String getDosageDisplay() {
@@ -398,6 +527,9 @@ public final class MedicationDosageDisplayAssembler {
         public BigDecimal resolveFriendlyPerDoseQty(BigDecimal dose) {
             // 输液/注射：日剂量与 dosageDisplay 同走毫升等计量单位
             if (preferDoseUnitDisplay) {
+                if (friendlyPerDoseQty != null) {
+                    return friendlyPerDoseQty;
+                }
                 return dose;
             }
             if (splitDose != null) {
@@ -415,6 +547,9 @@ public final class MedicationDosageDisplayAssembler {
         public String resolveFriendlyPerDoseUnitName(String doseUnitName) {
             // 日剂量展示串单位：毫升 → ml（与 dosageDisplay 同口径）
             if (preferDoseUnitDisplay) {
+                if (StringUtils.isNotEmpty(friendlyPerDoseUnitName)) {
+                    return normalizeDoseDisplayUnit(friendlyPerDoseUnitName);
+                }
                 return normalizeDoseDisplayUnit(doseUnitName);
             }
             if (StringUtils.isNotEmpty(splitDoseUnitName)) {

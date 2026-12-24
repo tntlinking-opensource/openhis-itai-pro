@@ -37,6 +37,11 @@ public class SummarizeOutpatientMedicationDispenseReportRequest {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long pharmacyLocationId;
 
+    /** 药房货位主键。 */
+    @Schema(description = "药房货位主键 locationStoreId")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long locationStoreId;
+
     /** 项目类型多选（medication_category_code）。 */
     @Schema(description = "项目类型 code 多选")
     private List<String> medicationCategoryCodes;
@@ -54,7 +59,7 @@ public class SummarizeOutpatientMedicationDispenseReportRequest {
     @Schema(description = "患者关键字")
     private String patientKeyword;
 
-    /** 汇总维度：PHARMACY / ITEM / CATEGORY / DEPARTMENT。 */
+    /** 汇总维度：PHARMACY / ITEM / CATEGORY / DEPARTMENT / PATIENT。 */
     @Schema(description = "汇总维度 code")
     private String summaryDimension;
 

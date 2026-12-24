@@ -20,6 +20,8 @@ export interface KeyMedicationUsageQueryFilter {
   keyDrugTypeCodes?: string[];
   /** 药品性质多选（麻/精）；与重点药类型分框 */
   medicinePropertyCodes?: string[];
+  /** 药品目录类型多选（西药/中成药等）；空=不限 */
+  medicationCategoryCodes?: string[];
 }
 
 /** 页初始化响应。 */
@@ -29,6 +31,8 @@ export interface LoadKeyMedicationUsageReportPageInitResponse {
   encounterClassOptions?: ApiOptionItem[];
   keyDrugTypeOptions?: ApiOptionItem[];
   medicinePropertyOptions?: ApiOptionItem[];
+  /** 药品类型下拉（medication_category_code） */
+  categoryOptions?: ApiOptionItem[];
 }
 
 /** 汇总行（就诊类型 × 药品类型；合计行 keyDrugTypeCode=TOTAL）。 */

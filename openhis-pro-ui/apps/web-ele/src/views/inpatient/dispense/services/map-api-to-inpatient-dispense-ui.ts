@@ -31,6 +31,57 @@ function scalarToTrimmedString(value: null | number | string | undefined): strin
   return String(value).trim();
 }
 
+/**
+ * 住院只读批号展示：有真实货位名时附带「批号 / 货位」。
+ * 无货位 / 「库房级」占位不拼进批号文案。
+ *
+ * @param lotNumber 批号
+ * @param locationStoreName 货位名
+ */
+function formatInpatientBatchWithStore(
+  lotNumber: null | number | string | undefined,
+  locationStoreName: null | number | string | undefined,
+): string {
+  const lot = String(lotNumber ?? '').trim() || '—';
+  const store = String(locationStoreName ?? '').trim();
+  if (!store || store === '—' || store === '库房级') return lot;
+  return `${lot} / ${store}`;
+}
+
+/**
+ * 未回写货位时：按锚定批号从只读候选反查货位名（同批唯一真实货位才采纳）。
+ *
+ * @param lotNumber 锚定批号
+ * @param inventoryList 品×批×货位候选
+ */
+function inferStoreNameFromInventory(
+  lotNumber: null | string | undefined,
+  inventoryList:
+    | Array<{ locationStoreId?: null | string; locationStoreName?: null | string; lotNumber?: null | string }>
+    | null
+    | undefined,
+): string | undefined {
+  if (!Array.isArray(inventoryList) || inventoryList.length === 0) return undefined;
+  const lot = String(lotNumber ?? '').trim();
+  const storeNames = new Set<string>();
+  for (const inv of inventoryList) {
+    const invLot = String(inv.lotNumber ?? '').trim();
+    if (lot && invLot !== lot) continue;
+    const name = String(inv.locationStoreName ?? '').trim();
+    const id = String(inv.locationStoreId ?? '').trim();
+    // 无货位行：不参与展示名推断
+    if (!id && (!name || name === '库房级')) {
+      continue;
+    }
+    const display = name === '库房级' ? '' : name || id;
+    if (!display) continue;
+    storeNames.add(display);
+  }
+  if (storeNames.size !== 1) return undefined;
+  const only = [...storeNames][0];
+  return only || undefined;
+}
+
 /** 是否按中药分组/展示 */
 function isHerbalSlipRow(row: EncounterMedicationDispenseSlipRowDto): boolean {
   if (row.tcmFlag === true) return true;
@@ -59,6 +110,7 @@ export function mapInpatientPendingQueueRowToPatient(
     attendingDoctorName: row.attendingDoctorName?.trim() || '—',
     statusText: row.statusEnumText?.trim() || '—',
     feeNatureLabel: feeNature,
+    insutype: row.insutype?.trim() || undefined,
   };
 }
 
@@ -207,7 +259,31 @@ export function mapInpatientSlipRowsToPrescriptionBlocks(
         // 包装↔拆零比例：服务端拼装，规格列后展示（与门诊发药同源）
         packageSplitRatioText: head.packageSplitRatioText?.trim() || undefined,
         traceCode,
-        batchNo: head.lotNumber?.trim() || '—',
+        // 开药 FIFO 货位：有 id/真名才带；禁「库房级」（与门诊/库存弹窗同源）
+        locationStoreId: (() => {
+          const id = String(head.locationStoreId ?? '').trim();
+          return id || undefined;
+        })(),
+        locationStoreName: (() => {
+          const fromHead = String(head.locationStoreName ?? '').trim();
+          const raw =
+            (fromHead && fromHead !== '库房级' ? fromHead : '') ||
+            inferStoreNameFromInventory(head.lotNumber, head.inventoryDetailList) ||
+            '';
+          if (!raw || raw === '—' || raw === '库房级') return undefined;
+          return raw;
+        })(),
+        // 只读批号；真实货位名附带展示（不可手调）
+        batchNo: formatInpatientBatchWithStore(
+          head.lotNumber,
+          String(head.locationStoreName ?? '').trim() ||
+            inferStoreNameFromInventory(head.lotNumber, head.inventoryDetailList),
+        ),
+        // 只读库存候选（品×批×货位），供剩余库存弹窗展示
+        inventoryCandidates:
+          Array.isArray(head.inventoryDetailList) && head.inventoryDetailList.length > 0
+            ? head.inventoryDetailList
+            : undefined,
         amount:
           amountSum !== null && Number.isFinite(amountSum) ? formatMoneyDisplay(amountSum) : '—',
         pharmacy:

@@ -45,10 +45,17 @@ public class BusinessSequenceService {
 
     /**
      * 解析带租户的序号键：有当前租户时返回 {@code tenantId:key}，否则返回原 key。
+     *
+     * @param key 业务序号键
+     * @return 含租户前缀或不含的有效键
      */
     private String resolveKey(String key) {
         Long tenantId = TenantUtils.getCurrentTenantId();
-        return (tenantId != null ? tenantId + ":" : "") + key;
+        // 有租户上下文时按租户隔离序号键
+        if (tenantId != null) {
+            return tenantId + ":" + key;
+        }
+        return key;
     }
 
     /**
@@ -85,19 +92,102 @@ public class BusinessSequenceService {
                             }
                             throw new BusinessException("SEQUENCE_ERROR", "序号对齐失败");
                         });
-        return result != null ? result : 0L;
+        if (result == null) {
+            return 0L;
+        }
+        return result;
+    }
+
+    /**
+     * 将序号对齐到目标最大后缀：当前值更高时强制回落，否则仅抬升。
+     *
+     * <p>{@link #ensureAtLeast} 只会抬升。诊疗目录在 MAX 时排除产品写死内置 {@code bus_no} 后，
+     * 若 {@code zxplat_sequence} 仍被内置三项顶高，必须强制回落到排除后的 MAX，
+     * 否则日常新增会继续从 {@code AD99…} 起号（见 BR-ACTDEF-012）。</p>
+     *
+     * @param key       序号键（租户前缀由框架自动加上）
+     * @param targetMax 排除写死内置项后的库内最大后缀；无行时可 ≤0（回落为 0）
+     * @return 对齐后的当前值
+     */
+    public long reconcileToMax(String key, long targetMax) {
+        String effectiveKey = resolveKey(key);
+        long safeMax = 0L;
+        if (targetMax > 0L) {
+            safeMax = targetMax;
+        }
+        long current = readCurrentValue(effectiveKey);
+        // 当前值高于排除内置后的 MAX：强制回落，避免内置三项把日常采番顶进 AD99…
+        if (current > safeMax) {
+            return forceSetCurrentValue(effectiveKey, safeMax);
+        }
+        // 无普通业务后缀可对齐时保持现状
+        if (safeMax <= 0L) {
+            return current;
+        }
+        return ensureAtLeast(key, safeMax);
+    }
+
+    /**
+     * 强制写入序号当前值（可下调），用于排除写死内置项后的虚高回落。
+     *
+     * @param effectiveKey 已含租户前缀的序号键
+     * @param value        目标当前值（≥0）
+     * @return 写入后的当前值
+     */
+    private long forceSetCurrentValue(String effectiveKey, long value) {
+        // 负值按 0 落库；先算成 effectively final 再进 lambda
+        final long safeValue;
+        if (value > 0L) {
+            safeValue = value;
+        } else {
+            safeValue = 0L;
+        }
+        String sql =
+                "INSERT INTO zxplat_sequence (seq_key, current_value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP) "
+                        + "ON CONFLICT (seq_key) DO UPDATE SET "
+                        + "current_value = EXCLUDED.current_value, "
+                        + "updated_at = CURRENT_TIMESTAMP "
+                        + "RETURNING current_value";
+        Long result =
+                jdbcTemplate.execute(
+                        (Connection conn) -> {
+                            PreparedStatement ps = conn.prepareStatement(sql);
+                            ps.setString(1, effectiveKey);
+                            ps.setLong(2, safeValue);
+                            ps.execute();
+                            ResultSet rs = ps.getResultSet();
+                            if (rs != null && rs.next()) {
+                                return rs.getLong(1);
+                            }
+                            throw new BusinessException("SEQUENCE_ERROR", "序号强制回落失败");
+                        });
+        if (result == null) {
+            return 0L;
+        }
+        return result;
     }
 
     /**
      * 读取序号当前值；无行时返回 0。
+     *
+     * @param effectiveKey 已含租户前缀的序号键
+     * @return 当前值；无行则为 0
      */
     private long readCurrentValue(String effectiveKey) {
         Long value =
                 jdbcTemplate.query(
                         "SELECT current_value FROM zxplat_sequence WHERE seq_key = ?",
-                        rs -> rs.next() ? rs.getLong(1) : null,
+                        rs -> {
+                            if (!rs.next()) {
+                                return null;
+                            }
+                            return rs.getLong(1);
+                        },
                         effectiveKey);
-        return value != null ? value : 0L;
+        if (value == null) {
+            return 0L;
+        }
+        return value;
     }
 
     /**
@@ -134,7 +224,10 @@ public class BusinessSequenceService {
             log.error("序号已达上限: key={}", effectiveKey);
             throw new BusinessException("SEQUENCE_ERROR", "序号已达上限");
         }
-        return result != null ? result : 0L;
+        if (result == null) {
+            return 0L;
+        }
+        return result;
     }
 
     /**

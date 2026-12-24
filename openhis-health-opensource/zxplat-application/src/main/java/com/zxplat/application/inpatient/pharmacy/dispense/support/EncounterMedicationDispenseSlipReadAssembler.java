@@ -299,6 +299,8 @@ public class EncounterMedicationDispenseSlipReadAssembler {
         if (slip.getLocationId() != null) {
             row.setDispenseLocationName(context.locNames().get(slip.getLocationId()));
         }
+        // 发放事实货位：slip/领域回补；名称由 Loader enrich（空 id→库房级）
+        row.setLocationStoreId(slip.getLocationStoreId());
         row.setLotNumber(slip.getLotNumber());
         if (context.lotMap() != null && slip.getDispenseId() != null) {
             String lotEffective = context.lotMap().get(slip.getDispenseId());

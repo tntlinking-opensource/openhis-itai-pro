@@ -392,7 +392,14 @@ function buildExtension(row: NurseStationTreatmentLineDto): string {
   );
 }
 
-/** 将处置单诊疗/药品行映射为护士执行表行 */
+/**
+ * 将处置单诊疗/药品行映射为护士执行表行。
+ *
+ * <p>须回填 `encounterId` 与合管字段，供采血贴 `groupSpecimenBarcodePrintTargets` 同就诊合管。</p>
+ *
+ * @param row IF-NUR-02 处置单行
+ * @returns 中区/医技列表执行行
+ */
 export function mapTreatmentLineToExecuteRow(
   row: NurseStationTreatmentLineDto,
 ): NurseAdviceExecuteRow {
@@ -420,6 +427,8 @@ export function mapTreatmentLineToExecuteRow(
     performerDisplay: String(row.lastPerformerDisplay ?? '').trim() || '—',
     requestId: preserveApiIdForRequest(row.requestId) ?? undefined,
     busNo: String(row.busNo ?? '').trim() || undefined,
+    // 采血贴合管键须带就诊：有 device/group 无 encounterId 时打印会退回逐条（见 groupSpecimenBarcodePrintTargets）
+    encounterId: preserveApiIdForRequest(row.encounterId) ?? undefined,
     requestTable: normalizeNurseStationRequestTableForApi(table) || undefined,
     netPerformCount,
     canCancelExecute: !isMedication && netPerformCount > 0,
@@ -438,6 +447,7 @@ export function mapTreatmentLineToExecuteRow(
       row.specimenTubeMergeGroupNo === null || row.specimenTubeMergeGroupNo === undefined
         ? undefined
         : row.specimenTubeMergeGroupNo,
+    tubeColorText: String(row.tubeColorText ?? '').trim() || undefined,
     priorityEnum: (row.priorityEnum ?? '').trim() || undefined,
   };
 }
@@ -724,6 +734,7 @@ export function mapQueueItemToNursePatient(
     hasPendingSupply: dto.hasPendingDevice === true,
     registrationTime: encounterTime || undefined,
     paymentType: (dto.contractDisplay ?? '').trim() || undefined,
+    insutype: (dto.insutype ?? '').trim() || undefined,
     phone: undefined,
     medicalRecordNo: undefined,
     doctor: undefined,

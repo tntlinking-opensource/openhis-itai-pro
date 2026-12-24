@@ -13,10 +13,10 @@ export const NON_STANDARD_TRACE_DRUG_NAME_KEYWORDS = ['依洛尤单抗', '地舒
 /** 单次批量反查上限（与后端 BR-TRC-015 一致） */
 export const TRACE_BATCH_RESOLVE_MAX = 50;
 
-/** 追溯码是否视为未绑定 */
+/** 追溯码是否视为未绑定（含半角/全角破折号空槽占位） */
 export function isTraceSlotEmpty(value: string | undefined): boolean {
   const t = (value ?? '').trim();
-  return t === '' || t === '—';
+  return t === '' || t === '-' || t === '—';
 }
 
 /** 药品名称是否属于非标追溯码品（按关键字包含匹配） */

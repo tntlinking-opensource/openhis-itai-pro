@@ -1,0 +1,159 @@
+/**
+ * 壳层方案 B · 浅顶栏 + 强选中
+ * 放弃深青顶栏：深色底白字在院内屏上发糊、选中弱、观感土。
+ * 口径：白/浅灰壳 + 炭黑字 + 主色胶囊选中（一眼定位）。
+ */
+
+/* —— 顶栏：浅壳 —— */
+html[data-theme='ming-cyan'] header.bg-header {
+  background-color: #ffffff !important;
+  border-bottom: 1px solid hsl(185 18% 88%);
+  box-shadow: 0 1px 0 hsl(184 20% 92%);
+  --foreground: 220 18% 16%;
+  --muted-foreground: 215 12% 42%;
+  --accent: 184 40% 95%;
+  --accent-foreground: 184 100% 23%;
+  --border: 185 18% 88%;
+  --header: 0 0% 100%;
+}
+
+/* 院名加一点字重，品牌不淹没 */
+html[data-theme='ming-cyan'] header.bg-header .text-foreground {
+  color: hsl(220 18% 16%);
+  font-weight: 600;
+}
+
+html[data-theme='ming-cyan'] header.bg-header .text-muted-foreground {
+  color: hsl(215 12% 42%);
+}
+
+html[data-theme='ming-cyan'] header.bg-header button,
+html[data-theme='ming-cyan'] header.bg-header .lucide,
+html[data-theme='ming-cyan'] header.bg-header svg {
+  color: hsl(220 14% 32%);
+}
+
+/* —— 一级菜单：未选炭黑，选中主色实胶囊 —— */
+html[data-theme='ming-cyan'] header.bg-header .vben-menu.is-horizontal {
+  --menu-item-color: hsl(220 14% 28%);
+  --menu-item-hover-color: hsl(184 100% 23%);
+  --menu-item-hover-background-color: hsl(184 55% 95%);
+  --menu-item-active-color: hsl(184 100% 23%);
+  --menu-item-active-background-color: hsl(184 55% 92%);
+  --menu-submenu-hover-color: hsl(184 100% 23%);
+  --menu-submenu-hover-background-color: hsl(184 55% 95%);
+  --menu-submenu-active-color: hsl(184 100% 23%);
+  --menu-submenu-active-background-color: hsl(184 55% 92%);
+  color: hsl(220 14% 28%);
+  font-weight: 500;
+}
+
+html[data-theme='ming-cyan'] header.bg-header .vben-menu.is-horizontal > .vben-menu-item,
+html[data-theme='ming-cyan'] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu > .vben-sub-menu-content {
+  font-weight: 500;
+}
+
+html[data-theme='ming-cyan'] header.bg-header .vben-menu.is-horizontal > .vben-menu-item.is-active,
+html[data-theme='ming-cyan'] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu.is-active > .vben-sub-menu-content {
+  font-weight: 600;
+  box-shadow: inset 0 -3px 0 hsl(184 100% 23%);
+}
+
+html[data-theme='ming-cyan'] header.bg-header .header-workbench .vben-menu-item.is-active,
+html[data-theme='ming-cyan'] header.bg-header .header-workbench [class*='is-active'] {
+  font-weight: 600;
+  color: hsl(184 100% 23%);
+  background: hsl(184 55% 92%);
+  box-shadow: inset 0 -3px 0 hsl(184 100% 23%);
+}
+
+/* —— 搜索：浅灰胶囊，深字 —— */
+html[data-theme='ming-cyan'] header.bg-header .md\:bg-accent {
+  background-color: hsl(184 20% 96%) !important;
+  color: hsl(220 14% 28%);
+  border: 1px solid hsl(185 18% 88%);
+}
+
+html[data-theme='ming-cyan'] header.bg-header .md\:bg-accent .text-muted-foreground,
+html[data-theme='ming-cyan'] header.bg-header .md\:bg-accent .group-hover\:text-foreground {
+  color: hsl(215 12% 42%);
+}
+
+html[data-theme='ming-cyan'] header.bg-header .md\:bg-accent .bg-background {
+  background-color: #ffffff;
+  border-color: hsl(185 18% 82%);
+  color: hsl(215 12% 42%);
+}
+
+/* —— 下拉：白底浅皮（无论历史 dark 残留） —— */
+html[data-theme='ming-cyan'] .vben-menu__popup-container.is-dark,
+html[data-theme='ming-cyan'] .vben-menu__popup-container.is-light {
+  --menu-background-color: #ffffff;
+  --menu-item-background-color: #ffffff;
+  --menu-item-color: hsl(220 14% 22%);
+  --menu-item-hover-color: hsl(184 100% 23%);
+  --menu-item-hover-background-color: hsl(184 55% 95%);
+  --menu-item-active-color: hsl(184 100% 23%);
+  --menu-item-active-background-color: hsl(184 55% 92%);
+  --menu-submenu-hover-color: hsl(184 100% 23%);
+  --menu-submenu-hover-background-color: hsl(184 55% 95%);
+  --menu-submenu-active-color: hsl(184 100% 23%);
+  --menu-submenu-active-background-color: hsl(184 55% 92%);
+  --menu-submenu-background-color: #ffffff;
+  --foreground: 220 14% 22%;
+  --accent: 184 55% 95%;
+  --accent-foreground: 184 100% 23%;
+  --muted-foreground: 215 12% 42%;
+  --border: 185 18% 88%;
+  background: #ffffff !important;
+  color: hsl(220 14% 22%);
+  border: 1px solid hsl(185 18% 88%);
+  border-radius: 8px;
+  box-shadow:
+    0 4px 6px hsl(220 20% 10% / 5%),
+    0 12px 28px hsl(220 20% 10% / 8%);
+  /* 圆角裁切用 auto 即可；hidden 会盖掉组件 overflow-auto，长菜单无法滚动 */
+  overflow: auto;
+}
+
+html[data-theme='ming-cyan'] .vben-menu__popup-container .vben-menu {
+  background: #ffffff !important;
+  --menu-background-color: #ffffff;
+  --menu-item-background-color: #ffffff;
+  --menu-item-color: hsl(220 14% 22%);
+}
+
+html[data-theme='ming-cyan'] .vben-menu__popup-container .vben-menu-item,
+html[data-theme='ming-cyan'] .vben-menu__popup-container .vben-sub-menu-content {
+  color: hsl(220 14% 22%) !important;
+  border-radius: 6px;
+  font-weight: 500;
+}
+
+html[data-theme='ming-cyan'] .vben-menu__popup-container .vben-menu-item.is-active,
+html[data-theme='ming-cyan'] .vben-menu__popup-container .vben-menu-item:hover,
+html[data-theme='ming-cyan'] .vben-menu__popup-container .vben-sub-menu-content:hover {
+  color: hsl(184 100% 23%) !important;
+  background: hsl(184 55% 95%) !important;
+}
+
+/* —— 页签条：略深于白，激活白底 + 顶边主色 —— */
+html[data-theme='ming-cyan'] header.bg-header + section {
+  background-color: hsl(184 16% 96%);
+  border-bottom-color: hsl(185 16% 88%);
+}
+
+html[data-theme='ming-cyan'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-content {
+  background-color: #ffffff !important;
+  box-shadow: inset 0 2px 0 hsl(var(--primary));
+}
+
+html[data-theme='ming-cyan'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-before,
+html[data-theme='ming-cyan'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-after {
+  fill: #ffffff !important;
+}
+
+html[data-theme='ming-cyan'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__item-main {
+  color: hsl(var(--primary));
+  font-weight: 600;
+}

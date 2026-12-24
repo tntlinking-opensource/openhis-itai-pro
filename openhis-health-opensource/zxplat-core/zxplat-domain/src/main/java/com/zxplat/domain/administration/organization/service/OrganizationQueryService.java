@@ -83,16 +83,28 @@ public class OrganizationQueryService {
     /**
      * 工作科室下拉：启用的护士站（{@code NS}）与医技科室（{@code TECH}）。
      *
-     * <p>护士工作量按岗位 {@code adm_pr_assign.org_id} 统计时使用；与人员主档默认登录科室无关。</p>
+     * <p>历史护士+医技合并下拉；护士工作量（AS-RPT-002）改用 {@link #listOrganizationsForNurseStation}，
+     * 医技工作量（AS-RPT-019）改用 {@link #listOrganizationsForMedicalTech}。</p>
      *
      * @return 工作科室列表（按展示顺序）
      */
     public List<Organization> listOrganizationsForWorkDepartment() {
         List<Organization> merged = new ArrayList<>();
         merged.addAll(this.listOrganizationsForNurseStation());
-        merged.addAll(scopeToCurrentTenant(organizationRepository.findAllByStatusEnumAndClassEnumOrderByDisplayOrderAscIdAsc(
-            PublicationStatus.ACTIVE.getCode(), OrganizationClassification.TECH)));
+        merged.addAll(this.listOrganizationsForMedicalTech());
         return this.sortByDisplayOrder(merged);
+    }
+
+    /**
+     * 医技科室下拉：启用且分类为医技（{@link OrganizationClassification#TECH}）。
+     *
+     * <p>供 AS-RPT-019 医技工作量工作科室筛选；与护士站 NS 互不混入。</p>
+     *
+     * @return 医技机构列表（按展示顺序）
+     */
+    public List<Organization> listOrganizationsForMedicalTech() {
+        return scopeToCurrentTenant(organizationRepository.findAllByStatusEnumAndClassEnumOrderByDisplayOrderAscIdAsc(
+            PublicationStatus.ACTIVE.getCode(), OrganizationClassification.TECH));
     }
 
     /**
@@ -105,6 +117,38 @@ public class OrganizationQueryService {
         Organization organization = organizationRepository.findById(organizationId).orElse(null);
         if (belongsToCurrentTenant(organization)) {
             return organization;
+        }
+        return null;
+    }
+
+    /**
+     * 沿 parentId 向上解析医院根（{@code type=HOSPITAL} 或无父节点视为根）。
+     *
+     * <p>供单据种类等「本科无配置回落医院根」场景（BR-DOC-KIND-006）；禁止用租户医院列表首项冒充上级。</p>
+     *
+     * @param organizationId 起点组织主键；可空
+     * @return 医院根主键；起点不存在或越租户时 {@code null}
+     */
+    public Long resolveHospitalRootOrgId(Long organizationId) {
+        // 业务分支：起点为空无法上溯
+        if (organizationId == null) {
+            return null;
+        }
+        Organization cursor = this.loadOrganizationByIdForDisplay(organizationId);
+        // 业务分支：起点不存在或越租户，不回落其它医院
+        if (cursor == null) {
+            return null;
+        }
+        int guard = 0;
+        // 沿 parent 上溯；guard 防环
+        while (cursor != null && guard < 64) {
+            guard = guard + 1;
+            // 业务分支：医院类型（含 resolveRaw）或无上级，视为本树医院根
+            if (OrganizationType.isHospital(cursor.getTypeEnum()) || cursor.getParentId() == null) {
+                return cursor.getId();
+            }
+            Long parentId = cursor.getParentId();
+            cursor = this.loadOrganizationByIdForDisplay(parentId);
         }
         return null;
     }
@@ -315,6 +359,63 @@ public class OrganizationQueryService {
     }
 
     /**
+     * 是否可作为「执行科室」落库/默认值：须为科室节点，禁止医院根与非科室层级。
+     *
+     * <p>与 {@link #getOrganizationTreeForResponsibilityDept()} 口径一致：
+     * {@code parentId == null} 一律视为医院根；类型须为 {@link OrganizationType#DEPARTMENT}。</p>
+     *
+     * @param organizationId 机构主键；{@code null} 返回 false
+     * @return true=可作执行科室
+     */
+    public boolean isUsableAsPerformDepartment(Long organizationId) {
+        if (organizationId == null) {
+            return false;
+        }
+        Map<Long, Organization> organizationById = this.mapByIds(List.of(organizationId));
+        return this.isUsableAsPerformDepartment(organizationById.get(organizationId));
+    }
+
+    /**
+     * 是否可作为「执行科室」：实体口径见 {@link #isUsableAsPerformDepartment(Long)}。
+     *
+     * @param organization 机构实体；{@code null} 返回 false
+     * @return true=可作执行科室
+     */
+    public boolean isUsableAsPerformDepartment(Organization organization) {
+        if (organization == null) {
+            return false;
+        }
+        // 根节点为医院（选院步骤），不得作执行科室；兼容 type 误标为科室的脏数据
+        if (organization.getParentId() == null) {
+            return false;
+        }
+        OrganizationType type = OrganizationType.resolveRaw(organization.getTypeEnum());
+        return type == OrganizationType.DEPARTMENT;
+    }
+
+    /**
+     * 写执行科室时的统一回落：候选为医院根/非科室时改用就诊开立科室；二者皆不可用则返回 {@code null}（禁止写院名）。
+     *
+     * <p>所有落 {@code wkf_service_request.org_id} 的路径须经此口径，禁止把医院根当执行科。</p>
+     *
+     * @param candidateOrgId  前端/目录候选执行科；可空
+     * @param encounterOrgId  就诊开立科室；可空
+     * @return 可落库的科室主键；无法解析时 {@code null}
+     */
+    public Long resolveUsablePerformOrgId(Long candidateOrgId, Long encounterOrgId) {
+        // 候选已是科室则原样落库
+        if (this.isUsableAsPerformDepartment(candidateOrgId)) {
+            return candidateOrgId;
+        }
+        // 医院根 / 空 / 非科室：回落开立科室
+        if (this.isUsableAsPerformDepartment(encounterOrgId)) {
+            return encounterOrgId;
+        }
+        // 开立科亦不可用时宁可不写，禁止落院名
+        return null;
+    }
+
+    /**
      * 责任科室 / 默认登录科室 / 出诊科室 / 执行科室下拉：仅启用「科室」节点且已维护分类。
      *
      * <p>排除医院根、分类为空的脏数据；名称与类型均以 {@code adm_organization} 为准，
@@ -447,13 +548,14 @@ public class OrganizationQueryService {
     }
 
     /**
-     * 解析卫统 N041 入/出院科别码（机构维护 {@code caty}，对齐国基 inHosDeptype/outDeptype）。
+     * 解析卫统 / HQMS 入出院科别码（优先机构 {@code caty}，对齐国基 inHosDeptype/outDeptype）。
      *
      * <p>首页 {@code adm_caty_code}/{@code dscg_caty_code} 常存医保 {@code yb_no}（如 A03），
-     * 直报要的是卫统科别数字码（如 04）。禁止把医保码原样写入 N041。</p>
+     * 直报要的是卫统科别数字码（如 03）。禁止把带字母的医保码原样写入。</p>
      *
-     * <p>解析顺序：按 yb_no 命中取 caty → 按 bus_no 命中取 caty → 入参已是纯数字卫统码则原样；
-     * 否则空串（宁可缺报，勿导错码表）。</p>
+     * <p>解析顺序：按 yb_no 命中取 caty → 按 bus_no 命中取 caty → 入参已是数字科别则原样
+     * → {@code caty} 未维护时对齐国基 {@code FilterNumeric}：从医保码抽数字（A03→03、A04→04）。
+     * 抽不出合法数字则空串。</p>
      *
      * @param rawHomepageCaty 首页科别码（yb_no / bus_no / 已是卫统数字码）
      * @return 卫统科别码；无法可靠解析则空串
@@ -467,6 +569,7 @@ public class OrganizationQueryService {
         List<Organization> byYb = scopeToCurrentTenant(organizationRepository.findByYbNoIn(List.of(raw)));
         for (Organization organization : byYb) {
             String caty = StringUtils.trimToNull(organization.getCaty());
+            // 科室已维护卫统科别：直接出站
             if (caty != null) {
                 return caty;
             }
@@ -475,38 +578,72 @@ public class OrganizationQueryService {
         List<Organization> byBus = scopeToCurrentTenant(organizationRepository.findByBusNoIn(List.of(raw)));
         for (Organization organization : byBus) {
             String caty = StringUtils.trimToNull(organization.getCaty());
+            // 同：bus_no 命中且已维护 caty
             if (caty != null) {
                 return caty;
             }
         }
-        // 已是卫统数字科别（国基样例 04）
+        // 已是卫统数字科别（国基样例 04 / 03.02）
         if (looksLikeWeistatDeptCaty(raw)) {
             return raw;
         }
-        // 医保码等无法映射时不回落原文，避免 N041 写入 A03 这类错体系码
+        // 国基存量多未填 caty：从医保码抽数字作科别（禁止回落 A03 原文）
+        String numeric = filterNumericDeptCaty(raw);
+        if (looksLikeWeistatDeptCaty(numeric)) {
+            return numeric;
+        }
         return "";
     }
 
     /**
-     * 是否像卫统科别数字码（1～6 位纯数字，如 {@code 04}）。
+     * 从医保科室码抽出数字与小数点（对齐国基 {@code UtilHelper.FilterNumeric}：A03→03）。
+     *
+     * @param raw 首页/科室医保码或杂糅串
+     * @return 仅含 0-9 与 {@code .} 的串；无数字则为空串
+     */
+    private String filterNumericDeptCaty(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        StringBuilder buf = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            // 只保留数字与小数点，去掉 A/D 等字母前缀
+            if ((c >= '0' && c <= '9') || c == '.') {
+                buf.append(c);
+            }
+        }
+        return buf.toString();
+    }
+
+    /**
+     * 是否像卫统科别数字码（纯数字或带点类目码，如 {@code 04}、{@code 03.02}）。
      *
      * @param raw 候选
-     * @return true 表示可作 N041 RYKB/CYKB 原文
+     * @return true 表示可作 N041 RYKB/CYKB、HQMS B13C/B16C 原文
      */
     private boolean looksLikeWeistatDeptCaty(String raw) {
         if (raw == null || raw.isEmpty()) {
             return false;
         }
-        if (raw.length() > 6) {
+        // 卫统科别类目码通常较短；过长多半是误抽
+        if (raw.length() > 8) {
             return false;
         }
+        boolean hasDigit = false;
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
-            if (c < '0' || c > '9') {
-                return false;
+            if (c >= '0' && c <= '9') {
+                hasDigit = true;
+                continue;
             }
+            // 允许类目细分点号（如 03.02）
+            if (c == '.') {
+                continue;
+            }
+            return false;
         }
-        return true;
+        return hasDigit;
     }
 
     /**

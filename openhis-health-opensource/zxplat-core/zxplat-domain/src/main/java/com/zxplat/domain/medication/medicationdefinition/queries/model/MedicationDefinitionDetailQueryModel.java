@@ -23,6 +23,8 @@ public class MedicationDefinitionDetailQueryModel {
     private String name;
     /** 医保号。 */
     private String ybNo;
+    /** 民族药类型 code（ZI01/ZI02/ZI03；可空）。 */
+    private String ethnicMedicineTypeCode;
     /** doseform编码。 */
     private String doseFormCode;
     /** dosageinstruction。 */
@@ -39,6 +41,8 @@ public class MedicationDefinitionDetailQueryModel {
     private Boolean nationalMonitorFlag;
     /** 集采药品标志（勾选=是）。 */
     private Boolean centralPurchaseFlag;
+    /** 一退两抗标志（勾选=是）。 */
+    private Boolean oneRetreatTwoAntiFlag;
     /** 皮肤试验标志。 */
     private Boolean skinTestFlag;
     /** inject标志。 */
@@ -49,6 +53,8 @@ public class MedicationDefinitionDetailQueryModel {
     private Boolean selfFlag;
     /** antibiotic标志。 */
     private Boolean antibioticFlag;
+    /** 默认加价倍率；空或 1 表示不加价。 */
+    private java.math.BigDecimal defaultMarkupRate;
     /** 抗生素分类编码。 */
     private String antibioticCode;
     /** minrate编码。 */

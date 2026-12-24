@@ -12,6 +12,7 @@ import com.zxplat.domain.workflow.supplyrequest.command.CreateDeptIssueReturnCom
 import com.zxplat.domain.workflow.supplyrequest.command.CreateDeptPurchaseRequestCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateGainLossCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateInboundReceiptCommand;
+import com.zxplat.domain.workflow.supplyrequest.command.CreateLocationAllocationCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreatePurchaseOrderCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateRequisitionCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateReturnCommand;
@@ -35,7 +36,7 @@ import java.util.List;
  *
  * <p><strong>订货 / 进货 / 科室采购申请</strong>：接受协商单价（进货选品可用目录 {@code PURCHASE} 作参考默认值），
  * 行额按拆零数量 + 包装价套 BR-INV-DTL-007。
- * <strong>请领 / 出库 / 调拨 / 退库 / 退供应商 / 盘点 / 损益 / 科室发退药</strong>：单价必须存在
+ * <strong>请领 / 出库 / 调拨 / 货位分配 / 退库 / 退供应商 / 盘点 / 损益 / 科室发退药</strong>：单价必须存在
  * {@code LOT_NUMBER_COST}（每包装），缺失直接拒绝落库；目录药典价禁止参与业务流转金额。</p>
  */
 @Component
@@ -118,6 +119,36 @@ public class SupplyRequestWritePricingSupport {
             return;
         }
         for (CreateTransferCommand.CreateTransferItemCommand item : command.resolveItems()) {
+            if (item == null) {
+                continue;
+            }
+            BigDecimal unit = requireLotNumberCostUnitPrice(
+                item.getItemTable(), item.getItemId(), item.getLotNumber());
+            applyAuthoritativeUnitAndLineTotal(
+                item.getItemTable(),
+                item.getItemId(),
+                unit,
+                item.getItemQuantity(),
+                item::setPrice,
+                item::setTotalPrice
+            );
+        }
+    }
+
+    /**
+     * 货位分配：强制批号进价并重算行额（同调拨/出库 · BR-SR-023 / BR-MON-001）。
+     *
+     * <p>同库房货位挪移不改变总量，但仍须落库 {@code price}/{@code total_price}，
+     * 供单据详情报表与列表金额展示；禁止信任前端传价。</p>
+     *
+     * @param command 货位分配领域写命令
+     */
+    public void applyLocationAllocationCommand(CreateLocationAllocationCommand command) {
+        if (command == null) {
+            return;
+        }
+        for (CreateLocationAllocationCommand.CreateLocationAllocationItemCommand item : command.resolveItems()) {
+            // 空行跳过，避免 NPE；正式建单 Gate 已保证明细非空
             if (item == null) {
                 continue;
             }
@@ -317,6 +348,10 @@ public class SupplyRequestWritePricingSupport {
     /**
      * 药库退供应商：优先沿用命令行已带的进货落库单价；缺省强制批号进价（禁止目录药典价）。
      *
+     * <p>进货回填价与进货/退货行 {@code unitCode} 同口径（可能是桶/支等非包装单位），
+     * 算行额时须带上 {@code unitCode} 再归一包装锚；批号进价（{@code LOT_NUMBER_COST}）本身已是每包装价，
+     * 不传单位码。禁止把进货行单价当包装锚直套 BR-MON-PKG（否则 233 桶价×6 桶会误算成 466）。</p>
+     *
      * @param command 领域写命令
      */
     public void applyReturnToSupplierCommand(CreateReturnToSupplierCommand command) {
@@ -328,19 +363,24 @@ public class SupplyRequestWritePricingSupport {
                 continue;
             }
             BigDecimal unit = item.getPrice();
+            // 进货回填：行单价与 unitCode 同口径；批号回落：每包装价，单位码置空
+            String lineUnitCode = null;
             if (unit == null) {
                 // 应用层未从进货行回填单价时，强制批号进价（禁止目录 PURCHASE）
                 unit = requireLotNumberCostUnitPrice(
                     item.getItemTable(), item.getItemId(), item.getLotNumber());
+            } else {
+                lineUnitCode = item.getUnitCode();
             }
-            applyAuthoritativeUnitAndLineTotal(
+            BigDecimal scaledUnit = MonetaryAmountSupport.scaleCalc(requireResolvableUnitPrice(unit));
+            item.setPrice(scaledUnit);
+            item.setTotalPrice(this.warehouseLineAmountSupport.computeWarehouseSplitLineTotal(
                 item.getItemTable(),
                 item.getItemId(),
-                unit,
+                lineUnitCode,
                 item.getItemQuantity(),
-                item::setPrice,
-                item::setTotalPrice
-            );
+                scaledUnit
+            ));
         }
     }
 

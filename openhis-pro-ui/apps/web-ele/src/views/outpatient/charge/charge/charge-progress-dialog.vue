@@ -19,12 +19,15 @@ const props = withDefaults(
     /** 当前进行中的步骤下标（从 0 起） */
     activeIndex?: number;
     detail?: string;
+    /** 顶部提示（退费半退可强调「失败整笔回滚」） */
+    hint?: string;
     steps?: ChargeProgressStep[];
     title?: string;
   }>(),
   {
     activeIndex: 0,
     detail: '',
+    hint: '请勿关闭窗口或重复点击，医保通信可能需要数十秒。',
     steps: () => [],
     title: '收费处理中',
   },
@@ -63,7 +66,7 @@ function stepState(index: number): 'active' | 'done' | 'pending' {
     top="20vh"
   >
     <div class="charge-progress">
-      <p class="charge-progress__hint">请勿关闭窗口或重复点击，医保通信可能需要数十秒。</p>
+      <p class="charge-progress__hint">{{ props.hint }}</p>
       <ElProgress :percentage="percent" :stroke-width="12" striped striped-flow />
       <ol class="charge-progress__steps">
         <li

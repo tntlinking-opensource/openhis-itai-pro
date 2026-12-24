@@ -57,6 +57,16 @@ public class RequestInpatientAdmissionRequest {
     @Schema(description = "申请医师主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long requestDoctorId;
 
+    /**
+     * 意向主治医生主键（可选）。
+     *
+     * <p>有值时写入新建住院线活动 {@code ATTENDING_DOCTOR}，供住院登记回显；
+     * 空则登记处再选。人选须为入院科室下医生角色（前端用护士站责任医护 init 收窄）。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "意向主治医生主键；可空，有值落 ATTENDING_DOCTOR")
+    private Long attendingDoctorId;
+
     /** 入院来源编码。 */
     @Schema(description = "入院来源编码")
     private String admitSourceCode;
@@ -64,6 +74,14 @@ public class RequestInpatientAdmissionRequest {
     /** 入院方式编码。 */
     @Schema(description = "入院方式编码")
     private String inWayCode;
+
+    /**
+     * 治疗类别字典码（医保 {@code trt_type}：1 西医 / 2.1 中医 / 2.2 民族医 / 3 中西医）。
+     *
+     * <p>写入新建住院线；可空。院点默认（如国基西医）由前端 override，后端不强制。</p>
+     */
+    @Schema(description = "治疗类别 code；可空")
+    private String trtTypeCode;
 
     /** 病情优先级编码。 */
     @Schema(description = "病情优先级编码")

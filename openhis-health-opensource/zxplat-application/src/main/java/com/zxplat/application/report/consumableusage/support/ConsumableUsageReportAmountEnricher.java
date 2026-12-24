@@ -41,6 +41,10 @@ import lombok.RequiredArgsConstructor;
  *（批号 {@code LOT_NUMBER_COST}，缺则同批号 {@code LOT_NUMBER_PRICE}）；
  * 行进价合计走包装锚三参；展示进价单价与操作单位对齐（#4M-OP）。
  * 匹配：仅发放精确锚（本发放 / basedOn）；无命中保持 null 禁止假 0.00。禁止请求级兼容回挂。
+ * <strong>退耗共账</strong>：明细按发放时间倒序时退药行可能先于源 COMPLETED 命中同一账单；
+ * {@code basedOn} 回挂<strong>不</strong>占用「跨行消费」集合，保证源已发放与退药行都能展示进售价
+ *（退药总额再由 Support 取负；售价单价用数量绝对值，禁止负数量编成假 0.00）。
+ * <strong>冲销负向行</strong>（划价取消 {@code isPricingOffsetLine}）不参与使用报表金额，避免与退药行双重冲减。
  * 科室领用侧：仅 Supply 落库进价；售价字段一律置空（领用非销售，禁止目录 SALE / 批号售价）。</p>
  *
  * <p><strong>账批质检</strong>（仅明细分页 {@code checkLotMismatch=true}；不改正额）：
@@ -88,6 +92,10 @@ public class ConsumableUsageReportAmountEnricher {
                 continue;
             }
             for (ChargeItem chargeItem : chargeItems) {
+                // Gate：冲销负向不参与费用性质账户解析
+                if (chargeItem == null || chargeItem.isPricingOffsetLine()) {
+                    continue;
+                }
                 if (!this.matches(line, chargeItem)) {
                     continue;
                 }
@@ -106,6 +114,7 @@ public class ConsumableUsageReportAmountEnricher {
      *
      * <p>按发放/basedOn 精确锚匹配账单。无命中时售/进价保持 {@code null}（前端「—」），
      * 禁止 {@code scaleCalc} 编成假 0.00；禁止请求级兼容回挂。
+     * 退药 {@code basedOn} 与源发放共账；冲销负向行跳过；售价单价按数量绝对值。
      * 默认<strong>不做</strong>账批质检（汇总路径）；明细分页须传 {@code checkLotMismatch=true}。</p>
      *
      * @param lines 待 enrich 行；须已填 encounterId / dispenseId / deviceReqId / quantity
@@ -451,13 +460,16 @@ public class ConsumableUsageReportAmountEnricher {
     }
 
     /**
-     * 收集本行命中的收费明细，并记入全局已消费集合。
+     * 收集本行命中的收费明细，并按锚类型更新跨行消费集合。
      *
-     * <p>精确锚（本发放 / basedOn）命中；禁止请求级兼容回挂。</p>
+     * <p>精确锚（本发放 / basedOn）命中；禁止请求级兼容回挂。
+     * 划价冲销负向行不计入（使用事实金额只认正向账单；退药行再取负）。
+     * 仅「本发放」直锚占用 {@code consumedChargeItemIds}，防止两条 COMPLETED 抢同一账单；
+     * {@code basedOn} 退药回挂不占用，以便与源已发放共账展示。</p>
      *
      * @param line                   发放行
      * @param chargeItems            候选账单
-     * @param consumedChargeItemIds  跨行已消费主键
+     * @param consumedChargeItemIds  跨行已消费主键（仅直锚写入）
      * @return 本行命中列表（顺序与候选一致）
      */
     private List<ChargeItem> collectMatchedCharges(
@@ -469,14 +481,28 @@ public class ConsumableUsageReportAmountEnricher {
             if (chargeItem == null || chargeItem.getId() == null) {
                 continue;
             }
-            if (consumedChargeItemIds.contains(chargeItem.getId())) {
+            // Gate：划价取消冲销负向不参与使用报表金额（避免与退药行双重冲减）
+            if (chargeItem.isPricingOffsetLine()) {
                 continue;
             }
-            if (!this.matches(line, chargeItem)) {
+            boolean matchedDirect = this.matchesDeviceDispenseAnchor(line.getDispenseId(), chargeItem);
+            boolean matchedBasedOn = false;
+            if (!matchedDirect) {
+                matchedBasedOn = this.matchesDeviceDispenseAnchor(line.getBasedOnDispenseId(), chargeItem);
+            }
+            // Gate：本行与账单无发放锚则跳过
+            if (!matchedDirect && !matchedBasedOn) {
+                continue;
+            }
+            // Gate：直锚已被其它 COMPLETED 行消费则不可再挂；basedOn 退药可与源行共账
+            if (matchedDirect && consumedChargeItemIds.contains(chargeItem.getId())) {
                 continue;
             }
             matched.add(chargeItem);
-            consumedChargeItemIds.add(chargeItem.getId());
+            // Asm：仅直锚占用消费集合；退药 basedOn 不占用
+            if (matchedDirect) {
+                consumedChargeItemIds.add(chargeItem.getId());
+            }
         }
         return matched;
     }
@@ -581,16 +607,25 @@ public class ConsumableUsageReportAmountEnricher {
     }
 
     /**
-     * 解析患者侧售价单价（行额/数量；无法除时 null）。
+     * 解析患者侧售价单价（行额÷数量绝对值；无法除时 null）。
+     *
+     * <p>退药行映射阶段数量已取负；{@link MonetaryAmountSupport#unitPriceFromLineTotal}
+     * 对 {@code qty≤0} 会返回假 0.00，故此处一律用绝对值求单价（符号只落在行总额）。</p>
+     *
+     * @param line       发放行（退药时 quantity 为负）
+     * @param saleAmount 行售价（enrich 阶段仍为正；Support 随后取负）
+     * @return 售价单价；数量为空或 0 时 null
      */
     private BigDecimal resolveSaleUnitPrice(PatientDispenseAmountLine line, BigDecimal saleAmount) {
         if (saleAmount == null || line.getQuantity() == null) {
             return null;
         }
-        if (line.getQuantity().compareTo(BigDecimal.ZERO) == 0) {
+        BigDecimal absQuantity = line.getQuantity().abs();
+        // Gate：数量为 0 无法反推单价
+        if (absQuantity.compareTo(BigDecimal.ZERO) == 0) {
             return null;
         }
-        return MonetaryAmountSupport.unitPriceFromLineTotal(saleAmount, line.getQuantity());
+        return MonetaryAmountSupport.unitPriceFromLineTotal(saleAmount, absQuantity);
     }
 
     /**
@@ -610,7 +645,14 @@ public class ConsumableUsageReportAmountEnricher {
         Map<Long, BigDecimal> packageUnitRatioByChargeItemId,
         Map<String, ProductDefinitionDisplayDto> productByCompositeKey) {
         for (ChargeItem chargeItem : chargeItems) {
-            if (!this.matches(line, chargeItem) || chargeItem.getId() == null) {
+            if (chargeItem == null || chargeItem.getId() == null) {
+                continue;
+            }
+            // Gate：冲销负向不参与展示进价单价
+            if (chargeItem.isPricingOffsetLine()) {
+                continue;
+            }
+            if (!this.matches(line, chargeItem)) {
                 continue;
             }
             BigDecimal packageUnit = purchaseUnitByChargeItemId.get(chargeItem.getId());

@@ -21,7 +21,8 @@ import {
   parseChineseTimeToHm,
   parseDateTimeYmdHm,
   resolveDefaultEventTimeHm,
-  resolveTemperatureSheetChartTimeSlotFromHm,
+  resolveTemperatureSheetAdmissionChartDateAndSlot,
+  resolveTemperatureSheetChartDateAndSlot,
 } from './temperature-sheet-time-format';
 
 export { formatTemperatureSheetTimeSlotChinese } from './temperature-sheet-time-format';
@@ -438,7 +439,8 @@ function resolveChartMarkerTypeOrder(eventCode: string): number {
 }
 
 /**
- * 有事件时间则按 30 分界就近时次落格，避免手术/回室写在录入行却与入院叠在同一格。
+ * 有事件时间则按时刻落格，避免手术/回室写在录入行却与入院叠在同一格。
+ * 入院：距 02/06/10/14/18/22 就近，中间整点偏前一栏；其它事件仍走原 30 分界落格。
  * 无事件时间时回退到录入槽。
  */
 function resolveTimedEventChartSlot(
@@ -446,16 +448,21 @@ function resolveTimedEventChartSlot(
   fallbackTimeSlot: TemperatureSheetTimeSlot,
   itemValue: string | undefined,
   visiblePoints: TemperatureSheetChartPoint[],
+  eventCode?: string,
 ): { eventHm: string; slotIndex: number } {
   const rawTime = (itemValue ?? '').trim();
   const eventHm = rawTime
     ? parseChineseTimeToHm(rawTime, fallbackTimeSlot)
     : resolveDefaultEventTimeHm(fallbackTimeSlot);
-  const chartTimeSlot = rawTime
-    ? resolveTemperatureSheetChartTimeSlotFromHm(eventHm)
-    : fallbackTimeSlot;
+  const locateByTime =
+    eventCode === SPECIAL_EVENT_ITEM_CODE.ADMISSION
+      ? resolveTemperatureSheetAdmissionChartDateAndSlot
+      : resolveTemperatureSheetChartDateAndSlot;
+  const located = rawTime
+    ? locateByTime(recordDate, eventHm)
+    : { chartDateYmd: recordDate, timeSlot: fallbackTimeSlot };
   const slotIndex = visiblePoints.findIndex(
-    (point) => point.fullDate === recordDate && point.timeSlot === chartTimeSlot,
+    (point) => point.fullDate === located.chartDateYmd && point.timeSlot === located.timeSlot,
   );
   return { eventHm, slotIndex };
 }
@@ -497,7 +504,8 @@ function mergeChartTextMarkersBySlot(
 }
 
 /**
- * 由患者入院/出院时间生成图表竖排标记；落格按 30 分界就近时次。
+ * 由患者入院/出院时间生成图表竖排标记。
+ * 入院按距三测整点就近落栏（中间整点偏前）；出院/死亡仍走原 30 分界落格。
  * 当前窗口没有对应日列时不画（与手录标记同口径，需翻页才可见）。
  */
 function buildPatientDatetimeChartMarker(
@@ -512,19 +520,23 @@ function buildPatientDatetimeChartMarker(
   if (!parsed) {
     return null;
   }
-  const timeSlot = resolveTemperatureSheetChartTimeSlotFromHm(parsed.hm);
+  const located =
+    eventCode === SPECIAL_EVENT_ITEM_CODE.ADMISSION
+      ? resolveTemperatureSheetAdmissionChartDateAndSlot(parsed.dateYmd, parsed.hm)
+      : resolveTemperatureSheetChartDateAndSlot(parsed.dateYmd, parsed.hm);
   const slotIndex = visiblePoints.findIndex(
-    (point) => point.fullDate === parsed.dateYmd && point.timeSlot === timeSlot,
+    (point) =>
+      point.fullDate === located.chartDateYmd && point.timeSlot === located.timeSlot,
   );
   if (slotIndex < 0) {
     return null;
   }
   return {
-    key: `${markerKeyPrefix}-${parsed.dateYmd}|${timeSlot}`,
+    key: `${markerKeyPrefix}-${located.chartDateYmd}|${located.timeSlot}`,
     slotIndex,
     displayText: formatSpecialEventDisplayText(
       eventCode,
-      timeSlot,
+      located.timeSlot,
       parsed.hm,
       labelMap,
       deathDischarge,
@@ -608,6 +620,7 @@ export function buildChartTextMarkers(
         timeSlot,
         itemValue,
         visiblePoints,
+        eventType,
       );
       if (located.slotIndex < 0) {
         continue;
@@ -641,13 +654,20 @@ function parseChartNumber(value?: string): number | undefined {
   return Number.isFinite(num) ? num : undefined;
 }
 
-/** 解析物理降温后复测点在图表横轴的位置 */
-export function resolvePhysicalCoolingCooledChartX(slotIndex: number): number {
+/** 解析物理降温后复测点在图表横轴的位置（相对降温前精确点 +30 分钟） */
+export function resolvePhysicalCoolingCooledChartX(originalChartX: number): number {
   return (
-    slotIndex +
-    0.5 +
+    originalChartX +
     TEMPERATURE_SHEET_PHYSICAL_COOLING_DELAY_MINUTES / TEMPERATURE_SHEET_SLOT_INTERVAL_MINUTES
   );
+}
+
+/** 槽位默认横轴中心（无精确 recordTime 时回退） */
+function resolveSlotCenterChartX(
+  point: TemperatureSheetChartPoint,
+  slotIndex: number,
+): number {
+  return point.chartX ?? slotIndex + 0.5;
 }
 
 /** 解析槽位在体温折线上的有效点位（降温槽取降温前体温） */
@@ -667,7 +687,7 @@ function resolveSlotLineTempPoint(
   if (point?.temp === undefined) {
     return null;
   }
-  return { chartX: slotIndex + 0.5, temp: point.temp };
+  return { chartX: resolveSlotCenterChartX(point, slotIndex), temp: point.temp };
 }
 
 /** 构建物理降温图表数据（原体温 + 30 分钟后降温后体温） */
@@ -689,13 +709,14 @@ export function buildPhysicalCoolingChartPoints(
     }
     const prevSlotIndex = slotIndex - 1;
     const prevPoint = resolveSlotLineTempPoint(visiblePoints, prevSlotIndex, coolingBySlot);
+    const originalChartX = resolveSlotCenterChartX(point, slotIndex);
     const entry: TemperatureSheetPhysicalCoolingChartPoint = {
       slotIndex,
       timeSlot: point.timeSlot,
       originalTemp,
       cooledTemp,
-      originalChartX: slotIndex + 0.5,
-      cooledChartX: resolvePhysicalCoolingCooledChartX(slotIndex),
+      originalChartX,
+      cooledChartX: resolvePhysicalCoolingCooledChartX(originalChartX),
     };
     // 虚线起点仅衔接同日上一时次；跨天则用本槽降温前体温，避免红线横跨日界
     const prevChartPoint = visiblePoints[prevSlotIndex];

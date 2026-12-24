@@ -26,8 +26,11 @@ import com.zxplat.framework.core.infrastructure.sequence.BusinessSequenceService
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -358,6 +361,41 @@ public class MedicationRequestDomainService {
     }
 
     /**
+     * 作废半退保留链误克隆药嘱（申请侧脏数据清理；须 {@code based_on} 指向正向药嘱，不限 DRAFT）。
+     *
+     * @param cloneRequestIds 克隆药嘱主键集合
+     * @param operatorId      操作人
+     */
+    public void voidPreservedChargeRegenerationCloneRequests(Collection<Long> cloneRequestIds, Long operatorId) {
+        // Gate：空批或无操作人则跳过。
+        if (cloneRequestIds == null || cloneRequestIds.isEmpty() || operatorId == null) {
+            return;
+        }
+        List<MedicationRequest> toSave = new ArrayList<>();
+        for (Long cloneId : cloneRequestIds) {
+            if (cloneId == null) {
+                continue;
+            }
+            MedicationRequest request = medicationRequestRepository.findById(cloneId).orElse(null);
+            if (request == null || Boolean.TRUE.equals(request.getIsDeleted())) {
+                continue;
+            }
+            // Gate：仅半退保留克隆（based_on 指向正向药嘱表）。
+            if (request.getBasedOnId() == null) {
+                continue;
+            }
+            if (!TableNameConstants.MED_MEDICATION_REQUEST.equals(request.getBasedOnTable())) {
+                continue;
+            }
+            request.markDeleted(operatorId);
+            toSave.add(request);
+        }
+        if (!toSave.isEmpty()) {
+            medicationRequestRepository.saveAll(toSave);
+        }
+    }
+
+    /**
      * 签发医嘱并生成处方号。
      *
      * @param command 签发命令
@@ -659,13 +697,39 @@ public class MedicationRequestDomainService {
         refund.setRefundMedicineId(origin.getId());
         this.copyRefundMedicationOrderFieldsFromOrigin(refund, origin);
         refund.markAsRefundFromPrescription(origin.getPrescriptionNo());
-        if (refund.getQuantity() != null) {
-            refund.setQuantity(refund.getQuantity().negate());
-        }
+        // Pre：数量半退用拟退量取反；空则按源全量取反（整行退）。
+        BigDecimal negativeQty = this.resolveRefundMedicationNegativeQuantity(origin, command.getRefundQuantity());
+        refund.setQuantity(negativeQty);
         refund.initAsRefundNegativeOrder();
         MedicationRequest saved = medicationRequestRepository.save(refund);
         domainEventPublisher.publish(new MedicationOrderRefundRequestedEvent(saved.getId(), origin.getId(), command.getOperatorId()));
         return saved.getId();
+    }
+
+    /**
+     * 解析负向退药 quantity：数量半退按拟退正数取反；未传则按源 quantity 全量取反。
+     *
+     * @param origin         原正向药嘱
+     * @param refundQuantity 拟退正数；空=全量
+     * @return 写入负向单的负数数量；源量为空且未传拟退量时返回 null
+     */
+    private BigDecimal resolveRefundMedicationNegativeQuantity(MedicationRequest origin, BigDecimal refundQuantity) {
+        BigDecimal sourceQty = origin.getQuantity();
+        // 数量半退：显式拟退量须为正且不超过源量。
+        if (refundQuantity != null) {
+            if (refundQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BusinessException(ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT, "拟退数量必须大于 0");
+            }
+            if (sourceQty != null && refundQuantity.compareTo(sourceQty) > 0) {
+                throw new BusinessException(ErrorCodeConstants.MEDICATION_REQUEST_RULE_CONFLICT, "拟退数量不得超过源药嘱数量");
+            }
+            return refundQuantity.negate();
+        }
+        // 整行退：源量取反；源量为空则保持空。
+        if (sourceQty == null) {
+            return null;
+        }
+        return sourceQty.negate();
     }
 
     /**
@@ -993,30 +1057,86 @@ public class MedicationRequestDomainService {
     /**
      * 半退保留链：按源药品申请事实在本聚合内正向克隆新医嘱（DM-MED-003 §6.1.16）。
      *
-     * <p>复刻可对齐的用药事实与开立上下文字段；签发类字段清空；状态回落草稿；{@code based_on_table}/{@code based_on_id} 指向源申请；
-     * 新 {@code bus_no} 由本服务按日取号；先 {@code save} 后发布 {@link MedicationOrderDraftCreatedEvent}（B.14）。</p>
+     * <p>业务等同医生重开：新行落 {@link RequestStatus#ACTIVE}、来源
+     * {@link GenerateSource#HALF_REFUND_REOPEN}，新开 {@code prescription_no}（CP 日序），
+     * 清空批号/追溯等旧发放痕迹；{@code based_on_*} 仅作血缘；
+     * <strong>不</strong>继承源 {@code group_id}/{@code package_id}（避免与仍展示的已退费源行在医生站并组）；
+     * 不发草稿事件（B.14）。</p>
      *
      * @param command 克隆入参，须含源主键与操作人
      * @return 新药品申请主键
      * @throws BusinessException 入参非法、源不可克隆或剂量不变式失败时
      */
     public Long cloneMedicationRequestForPreservedChargeRegeneration(CloneMedicationRequestForPreservedChargeRegenerationCommand command) {
+        // Gate：源主键与操作人缺一不可，否则无法落血缘与签发人。
         if (command == null || command.getSourceMedicationRequestId() == null) {
             throw new BusinessException(ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT, "半退保留链克隆入参不能为空");
         }
         if (command.getOperatorId() == null) {
             throw new BusinessException(ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT, "半退保留链克隆操作人不能为空");
         }
+        // Pre：加载源行并校验可克隆（软删/类型等）。
         MedicationRequest source = this.mustGet(command.getSourceMedicationRequestId());
         this.assertMedicationRequestCloneableForPreservedChargeRegeneration(source);
+        // Asm：业务事实复刻；签发态 ACTIVE + half-refund-reopen；旧发放痕迹清空。
         MedicationRequest cloned = this.buildMedicationRequestCloneFromSourceForPreservedChargeRegeneration(source, command.getOperatorId());
+        // Pre：数量半退时覆盖为保留量（BR-CHG-015 / 门诊半退唯一口径）。
+        this.applyPreservedQuantityToClonedMedicationRequest(cloned, source, command.getPreservedQuantity());
         // Pre：复刻后仍须满足剂量与数量不变式，避免源数据异常污染新行。
         cloned.validateDosageSemantics();
-        // B.14：先落库再发事件，避免投影侧按主键反查时出现幽灵行。
+        // 持久化：系统自动重开等同已签发可收费，不发草稿事件（B.14），避免医生站「待签发」脏单。
         MedicationRequest saved = medicationRequestRepository.save(cloned);
-        domainEventPublisher.publish(new MedicationOrderDraftCreatedEvent(
-            saved.getId(), saved.getEncounterId(), saved.getPatientId(), command.getOperatorId()));
         return saved.getId();
+    }
+
+    /**
+     * 数量半退：将克隆药嘱 quantity 改为保留量，并按同比例缩放 {@code execute_num}（计划次数）。
+     *
+     * <p>空保留量则保持整行复刻（含已复刻的计划次数）。已完成次数由发放/执行事实计，不在本字段。</p>
+     *
+     * @param cloned             未落库克隆行
+     * @param source             源药嘱
+     * @param preservedQuantity  保留量；空=不改
+     */
+    private void applyPreservedQuantityToClonedMedicationRequest(
+        MedicationRequest cloned,
+        MedicationRequest source,
+        BigDecimal preservedQuantity
+    ) {
+        // Gate：空保留量=项目半退整行复刻，不改 quantity。
+        if (preservedQuantity == null) {
+            return;
+        }
+        BigDecimal sourceQty = source.getQuantity();
+        // Gate：保留量须 >0。
+        if (preservedQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT, "数量半退保留量必须大于 0");
+        }
+        // Gate：源量无效则无法按比例落保留量。
+        if (sourceQty == null || sourceQty.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.MEDICATION_REQUEST_RULE_CONFLICT, "源药嘱数量无效，无法按保留量克隆");
+        }
+        // Gate：保留量 ≥ 源量不是数量半退；整行保留勿传 preservedQuantity。
+        if (preservedQuantity.compareTo(sourceQty) >= 0) {
+            throw new BusinessException(ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT,
+                "数量半退保留量须小于源药嘱数量；整行保留请勿传 preservedQuantity");
+        }
+        // Asm：覆盖数量；金额由后续账单落库按保留量重算。
+        cloned.setQuantity(preservedQuantity);
+        // Asm：计划次数随保留量比例缩放；源未设计划次数则不动。
+        Integer sourceExec = source.getExecuteNum();
+        if (sourceExec == null || sourceExec <= 0) {
+            return;
+        }
+        BigDecimal scaled = BigDecimal.valueOf(sourceExec)
+            .multiply(preservedQuantity)
+            .divide(sourceQty, 0, RoundingMode.DOWN);
+        int newExec = scaled.intValue();
+        // Gate：有保留量时计划次数至少 1，避免护士站「计划 0 次」无法执行。
+        if (newExec < 1) {
+            newExec = 1;
+        }
+        cloned.setExecuteNum(newExec);
     }
 
     /**
@@ -1261,11 +1381,14 @@ public class MedicationRequestDomainService {
     }
 
     /**
-     * 由源药品申请组装半退保留链用的新聚合根：业务字段复刻、技术字段重置、草稿初始化与追溯锚点。
+     * 由源药品申请组装半退自动重开新聚合根：用药事实复刻，签发态等同医生重开，来源分码可辨认。
      *
-     * @param source    源药品申请
-     * @param operatorId 当前操作人，写入 recorder/requester
-     * @return 未持久化的新实体（已含 {@code bus_no}）
+     * <p>处方号按日序列新开（与门诊签发 {@code COMPOSITE_PRESCRIPTION} 同口径），禁止空号或沿用源方号。
+     * 成组号/组套号不继承源单：源行仍在就诊列表（已退费），若同 {@code group_id} 会被医生站西药列表并组成一组。</p>
+     *
+     * @param source    源药品申请（历史终态不改写）
+     * @param operatorId 当前操作人；仅当源开立人空时兜底写入 recorder/requester
+     * @return 未持久化的新实体（已含 {@code bus_no} 与新 {@code prescription_no}）
      */
     private MedicationRequest buildMedicationRequestCloneFromSourceForPreservedChargeRegeneration(MedicationRequest source, Long operatorId) {
         MedicationRequest out = new MedicationRequest();
@@ -1281,15 +1404,18 @@ public class MedicationRequestDomainService {
         out.setPerformerEnum(source.getPerformerEnum());
         out.setPerformerId(source.getPerformerId());
         out.setDeviceDefId(source.getDeviceDefId());
-        out.setGroupId(source.getGroupId());
-        out.setPackageId(source.getPackageId());
+        // Asm：半退重开是新逻辑医嘱，禁止继承源成组/组套号，否则与仍展示的已退费源行在医生站并组。
+        out.setGroupId(null);
+        out.setPackageId(null);
         out.setIntentEnum(source.getIntentEnum());
         out.setCategoryEnum(source.getCategoryEnum());
         out.setPriorityEnum(source.getPriorityEnum());
         out.setPerformFlag(source.getPerformFlag());
-        out.setGenerateSourceEnum(source.getGenerateSourceEnum());
+        // Asm：系统半退自动重开分码，禁止继承源单 doctor-prescription 等历史来源冒充手开。
+        out.setGenerateSourceEnum(GenerateSource.HALF_REFUND_REOPEN.getCode());
         out.setTherapyEnum(source.getTherapyEnum());
         out.setQuantity(source.getQuantity());
+        // Asm：复刻计划执行次数；已完成次数由发放/执行事实统计，禁止误清导致护士站「计划 0 次」。
         out.setExecuteNum(source.getExecuteNum());
         out.setUnitCode(source.getUnitCode());
         out.setMethodCode(source.getMethodCode());
@@ -1305,8 +1431,9 @@ public class MedicationRequestDomainService {
         out.setDispenseInterval(source.getDispenseInterval());
         out.setDispensePerQuantity(source.getDispensePerQuantity());
         out.setDispensePerDuration(source.getDispensePerDuration());
-        out.setLotNumber(source.getLotNumber());
-        out.setTraceNo(source.getTraceNo());
+        // 旧发放痕迹清空：新开单不得沿用源批号/追溯冒充已发药。
+        out.setLotNumber(null);
+        out.setTraceNo(null);
         out.setSkinTestFlag(source.getSkinTestFlag());
         out.setInfusionFlag(source.getInfusionFlag());
         out.setSpeedCode(source.getSpeedCode());
@@ -1326,25 +1453,38 @@ public class MedicationRequestDomainService {
         out.setReportFlag(source.getReportFlag());
         out.setSupportInfo(source.getSupportInfo());
         out.setReasonJson(source.getReasonJson());
-        out.setPrescriptionNo(null);
+        // Asm：半退重开须新开处方号（CP 日序），禁止空号导致发药单「处方号 —」，亦禁止沿用源方号。
+        out.setPrescriptionNo(businessSequenceService.getSeqByDay(
+            AggregateTypeConstants.COMPOSITE_PRESCRIPTION, BusinessSequenceConstants.BUS_NO_SEQ_LENGTH));
         out.setRefundMedicineId(null);
         out.setPerformerCheckId(null);
         out.setCheckTime(null);
         out.setStatusReason(null);
         out.setBasedOnTable(TableNameConstants.MED_MEDICATION_REQUEST);
         out.setBasedOnId(source.getId());
-        out.setRecorderId(operatorId);
-        out.setRequesterId(operatorId);
-        // 复制/退药重开：新行开立时刻取当前；签发列待正式签发再写。
-        out.setReqOpenedTime(LocalDateTime.now());
-        out.setReqAuthoredTime(null);
+        // Asm：开立人/申请方医师复刻源单，费用明细「开单医生」与线下医生重开一致；源空时才用操作人兜底。
+        Long orderingDoctorId = source.getRequesterId();
+        if (orderingDoctorId == null) {
+            orderingDoctorId = source.getRecorderId();
+        }
+        if (orderingDoctorId == null) {
+            orderingDoctorId = operatorId;
+        }
+        out.setRecorderId(orderingDoctorId);
+        out.setRequesterId(orderingDoctorId);
+        LocalDateTime reopenAt = LocalDateTime.now();
+        // 半退自动重开：开立/签发时刻取当前，语义等同医生重开后已签发。
+        out.setReqOpenedTime(reopenAt);
+        out.setReqAuthoredTime(reopenAt);
         out.setStopTime(null);
         // 复制/退药重开新行不得继承源行停嘱人与停嘱校对痕迹。
         out.setStopperId(null);
         out.setStopPerformerCheckId(null);
         out.setStopCheckTime(null);
         out.setIsDeleted(Boolean.FALSE);
-        out.initDraft();
+        // 可收费签发态 ACTIVE：禁止拷贝源 COMPLETED，否则正式结算 EX-OPC-411。
+        out.setStatusEnum(RequestStatus.ACTIVE.getCode());
+        out.setStatusChangedTime(reopenAt);
         return out;
     }
 

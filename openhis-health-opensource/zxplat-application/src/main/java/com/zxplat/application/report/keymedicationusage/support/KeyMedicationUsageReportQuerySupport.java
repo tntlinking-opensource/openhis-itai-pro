@@ -42,8 +42,8 @@ import java.util.Set;
 /**
  * 重点药品使用统计读路径编排（AS-RPT-011 IF-RPT-KDU-02/03）。
  *
- * <p>解析就诊类型/重点药类型；按 AMB/IMP 复用费用明细 scope；对每个就诊类型按重点药类型
- * 拆行输出人次/金额，并以<strong>全部药典药品</strong>（西药/中成药等）为分母回填人次占比与金额占比；
+ * <p>解析就诊类型/重点药类型/可选药品目录类型；按 AMB/IMP 复用费用明细 scope；对每个就诊类型按重点药类型
+ * 拆行输出人次/金额，并以当前药品类型筛选下的<strong>药典药品合计</strong>为分母回填人次占比与金额占比；
  * 块末追加「合计」行。</p>
  */
 @Component
@@ -141,7 +141,7 @@ public class KeyMedicationUsageReportQuerySupport {
      *
      * <p>两框独立：只选重点药不自动带麻/精行；只选药品性质不自动带四旗行；皆选则并集。</p>
      *
-     * @param keyDrugTypeCodes      重点药类型多选（四旗）
+     * @param keyDrugTypeCodes      重点药类型多选（五旗）
      * @param medicinePropertyCodes 药品性质多选（麻/精一/精二 KeyDrugType code）
      * @return 非空有序集合
      */
@@ -158,6 +158,7 @@ public class KeyMedicationUsageReportQuerySupport {
             resolved.add(KeyDrugType.NATIONAL_MONITOR);
             resolved.add(KeyDrugType.CENTRAL_PURCHASE);
             resolved.add(KeyDrugType.ANTIBIOTIC);
+            resolved.add(KeyDrugType.ONE_RETREAT_TWO_ANTI);
             resolved.add(KeyDrugType.NARCOTIC);
             resolved.add(KeyDrugType.PSYCH_ONE);
             resolved.add(KeyDrugType.PSYCH_TWO);
@@ -166,11 +167,11 @@ public class KeyMedicationUsageReportQuerySupport {
     }
 
     /**
-     * 将请求码列表写入集合；{@code flagTypesOnly=true} 仅收四旗，否则仅收麻/精。
+     * 将请求码列表写入集合；{@code flagTypesOnly=true} 仅收五旗，否则仅收麻/精。
      *
      * @param target         目标集合
      * @param rawCodes       请求码
-     * @param flagTypesOnly  true=仅基药/监控/集采/抗生素
+     * @param flagTypesOnly  true=仅基药/监控/集采/抗生素/一退两抗
      * @return 是否至少写入一项有效码
      */
     private boolean appendResolvedKeyDrugTypes(
@@ -192,11 +193,12 @@ public class KeyMedicationUsageReportQuerySupport {
             boolean isFlagType = keyDrugType == KeyDrugType.BASIC
                 || keyDrugType == KeyDrugType.NATIONAL_MONITOR
                 || keyDrugType == KeyDrugType.CENTRAL_PURCHASE
-                || keyDrugType == KeyDrugType.ANTIBIOTIC;
+                || keyDrugType == KeyDrugType.ANTIBIOTIC
+                || keyDrugType == KeyDrugType.ONE_RETREAT_TWO_ANTI;
             boolean isMedicineProperty = keyDrugType == KeyDrugType.NARCOTIC
                 || keyDrugType == KeyDrugType.PSYCH_ONE
                 || keyDrugType == KeyDrugType.PSYCH_TWO;
-            // 重点药框只收四旗；药品性质框只收麻/精
+            // 重点药框只收五旗；药品性质框只收麻/精
             if (flagTypesOnly && isFlagType) {
                 target.add(keyDrugType);
                 any = true;
@@ -210,7 +212,7 @@ public class KeyMedicationUsageReportQuerySupport {
     }
 
     /**
-     * 固定输出序：基药 → 监控 → 集采 → 抗生素 → 麻醉 → 精一 → 精二。
+     * 固定输出序：基药 → 监控 → 集采 → 抗生素 → 一退两抗 → 麻醉 → 精一 → 精二。
      *
      * @param resolved 已解析集合
      * @return 有序列表
@@ -228,6 +230,9 @@ public class KeyMedicationUsageReportQuerySupport {
         }
         if (resolved.contains(KeyDrugType.ANTIBIOTIC)) {
             ordered.add(KeyDrugType.ANTIBIOTIC);
+        }
+        if (resolved.contains(KeyDrugType.ONE_RETREAT_TWO_ANTI)) {
+            ordered.add(KeyDrugType.ONE_RETREAT_TWO_ANTI);
         }
         if (resolved.contains(KeyDrugType.NARCOTIC)) {
             ordered.add(KeyDrugType.NARCOTIC);
@@ -254,7 +259,7 @@ public class KeyMedicationUsageReportQuerySupport {
     }
 
     /**
-     * 构建重点药类型下拉（仅基药/监控/集采/抗生素；麻/精见 {@link #buildMedicinePropertyOptions}）。
+     * 构建重点药类型下拉（仅基药/监控/集采/抗生素/一退两抗；麻/精见 {@link #buildMedicinePropertyOptions}）。
      *
      * @return OptionDto 列表
      */
@@ -266,6 +271,8 @@ public class KeyMedicationUsageReportQuerySupport {
         options.add(this.toOption(
             KeyDrugType.CENTRAL_PURCHASE.getCode(), KeyDrugType.CENTRAL_PURCHASE.getDisplay()));
         options.add(this.toOption(KeyDrugType.ANTIBIOTIC.getCode(), KeyDrugType.ANTIBIOTIC.getDisplay()));
+        options.add(this.toOption(
+            KeyDrugType.ONE_RETREAT_TWO_ANTI.getCode(), KeyDrugType.ONE_RETREAT_TWO_ANTI.getDisplay()));
         return options;
     }
 
@@ -285,21 +292,23 @@ public class KeyMedicationUsageReportQuerySupport {
     /**
      * 按日窗与筛选汇总矩阵行：每个就诊类型下「各重点药类型行 + 全部药品合计行」。
      *
-     * <p>组内合计 = 时间窗内<strong>全部药典药品</strong>（西药/中成药等）净人次/售价净额；
-     * 类型行人次占比 = 该类型净人次 / 全部药品合计人次；金额占比 = 该类型金额 / 全部药品合计金额；
+     * <p>组内合计 = 时间窗内当前药品目录类型筛选下的药典药品净人次/售价净额（空选=全部类型）；
+     * 类型行人次占比 = 该类型净人次 / 组内合计人次；金额占比 = 该类型金额 / 组内合计金额；
      * 分项之和不必等于合计（多旗重叠）；合计行两项占比均为 100%。</p>
      *
-     * @param dateFrom         起日
-     * @param dateTo           止日
-     * @param encounterClasses 就诊类型有序集合
-     * @param keyDrugTypes     重点药类型有序集合
+     * @param dateFrom                 起日
+     * @param dateTo                   止日
+     * @param encounterClasses         就诊类型有序集合
+     * @param keyDrugTypes             重点药类型有序集合
+     * @param medicationCategoryCodes  药品目录类型多选；空/null=不按类型收窄
      * @return 汇总行（含各组合计；无门诊+住院全局合计）
      */
     public List<KeyMedicationUsageSummaryRowDto> summarizeMatrixRows(
         LocalDate dateFrom,
         LocalDate dateTo,
         List<EncounterClass> encounterClasses,
-        List<KeyDrugType> keyDrugTypes) {
+        List<KeyDrugType> keyDrugTypes,
+        List<String> medicationCategoryCodes) {
         List<KeyMedicationUsageSummaryRowDto> rows = new ArrayList<>();
         List<String> bucketKeys = this.buildBucketKeys(keyDrugTypes);
         // Loop：先门诊后住院；同类型下 scope/矩阵只准备一次
@@ -309,6 +318,8 @@ public class KeyMedicationUsageReportQuerySupport {
             // Pre：轻量扫 links，禁止 RowQueryModel 物化与 payment 快照分母 enrich
             List<KeyMedicationUsageLineQueryModel> usageLines =
                 this.chargeItemQueryService.listKeyMedicationUsageLines(feeDetailQuery);
+            // Pre：可选按西药/中成药等目录类型收窄；空选保留全部药典行
+            usageLines = this.filterUsageLinesByMedicationCategory(usageLines, medicationCategoryCodes);
             LinkedHashSet<Long> productIdsInWindow = new LinkedHashSet<>();
             for (KeyMedicationUsageLineQueryModel usageLine : usageLines) {
                 if (usageLine != null && usageLine.getProductId() != null) {
@@ -353,6 +364,60 @@ public class KeyMedicationUsageReportQuerySupport {
                 encounterClass, sectionEncounterNetCount, sectionSaleAmount));
         }
         return rows;
+    }
+
+    /**
+     * 按药品目录类型（西药/中成药等）收窄费用行；空选原样返回。
+     *
+     * <p>命中类型无目录主键时返回空列表，使矩阵与组内合计均为 0。</p>
+     *
+     * @param usageLines               窗内药典费用行
+     * @param medicationCategoryCodes  目录类型多选；空/null=不收窄
+     * @return 过滤后的费用行（非 null）
+     */
+    private List<KeyMedicationUsageLineQueryModel> filterUsageLinesByMedicationCategory(
+        List<KeyMedicationUsageLineQueryModel> usageLines,
+        List<String> medicationCategoryCodes) {
+        if (usageLines == null || usageLines.isEmpty()) {
+            // Gate：无费用行则无需收窄
+            if (usageLines == null) {
+                return new ArrayList<>();
+            }
+            return usageLines;
+        }
+        LinkedHashSet<String> resolvedCodes = new LinkedHashSet<>();
+        if (medicationCategoryCodes != null) {
+            for (String rawCode : medicationCategoryCodes) {
+                // 空白项跳过
+                if (StringUtils.isEmpty(rawCode)) {
+                    continue;
+                }
+                resolvedCodes.add(rawCode.trim());
+            }
+        }
+        // 空选 = 不按目录类型收窄（BR：默认全部西药/中成药等）
+        if (resolvedCodes.isEmpty()) {
+            return usageLines;
+        }
+        List<Long> allowedIds =
+            this.medicationDefinitionQueryService.listIdsByCategoryCodesIn(resolvedCodes);
+        // 所选类型下无目录 → 矩阵/合计全 0
+        if (allowedIds == null || allowedIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<Long> allowedIdSet = new HashSet<>(allowedIds);
+        List<KeyMedicationUsageLineQueryModel> filtered = new ArrayList<>();
+        for (KeyMedicationUsageLineQueryModel usageLine : usageLines) {
+            // 无 productId 的行不计入药品统计
+            if (usageLine == null || usageLine.getProductId() == null) {
+                continue;
+            }
+            // 仅保留命中目录类型的药典行
+            if (allowedIdSet.contains(usageLine.getProductId())) {
+                filtered.add(usageLine);
+            }
+        }
+        return filtered;
     }
 
     /**

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 电子发票列表（L2）：L2ListShell + L2QueryBar。
+ */
 import type {
   BossDocumentDetailDto,
   BossDocumentListItemDto,
@@ -13,20 +14,24 @@ import { useRouter } from 'vue-router';
 import { Page } from '@zxplat/common-ui';
 import { useAccess } from '@zxplat/access';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
 import {
-  ElButton,
   ElAlert,
+  ElButton,
+  ElDatePicker,
   ElDescriptions,
   ElDescriptionsItem,
   ElDrawer,
   ElImage,
   ElMessage,
   ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTag,
   ElTimeline,
   ElTimelineItem,
+  ElInput,
 } from 'element-plus';
 
 import {
@@ -37,6 +42,9 @@ import {
 import { manualWriteOffAndReissueApi } from '#/api/einvoice-boss/writeoff';
 import { useRequest } from '#/hooks/use-request';
 import { formatMoneyDisplay } from '#/utils/format/money-scale';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({
   name: 'EinvoiceList',
@@ -55,9 +63,22 @@ const drawerOpen = ref(false);
 const drawerDetail = ref<BossDocumentDetailDto | null>(null);
 const accountStatus = ref<Awaited<ReturnType<typeof getAccountStatusApi>> | null>(null);
 
-const queryParams = reactive<PageDocumentsRequest>({
+const queryParams = reactive<
+  PageDocumentsRequest & {
+    dateRange?: string[];
+    keyword?: string;
+    billNo?: string;
+    invoiceStatus?: string;
+    issueKind?: string;
+  }
+>({
   pageNo: 1,
   pageSize: 20,
+  keyword: '',
+  billNo: '',
+  invoiceStatus: '',
+  issueKind: '',
+  dateRange: undefined,
 });
 
 const { run: runList, loading: listLoading } = useRequest(pageDocumentsApi, { manual: true });
@@ -70,52 +91,17 @@ const { run: runWriteOffAndReissue, loading: reissueLoading } = useRequest(
   { manual: true },
 );
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    label: '日期',
-    prop: 'dateRange',
-    type: 'daterange',
-    startPlaceholder: '开始日期',
-    endPlaceholder: '结束日期',
-  },
-  { label: '患者', prop: 'keyword', type: 'input', placeholder: '姓名或就诊号' },
-  { label: '票号', prop: 'billNo', type: 'input', placeholder: 'billNo' },
-  {
-    label: '状态',
-    prop: 'invoiceStatus',
-    type: 'select',
-    clearable: true,
-    options: [
-      { label: '草稿', value: 'DRAFT' },
-      { label: '已开具', value: 'ISSUED' },
-      { label: '已作废', value: 'CANCELLED' },
-    ],
-  },
-  {
-    label: '业务线',
-    prop: 'issueKind',
-    type: 'select',
-    clearable: true,
-    options: [
-      { label: '挂号', value: 'REG' },
-      { label: '门诊', value: 'AMB' },
-      { label: '住院', value: 'IMP' },
-      { label: '通用票', value: 'COM' },
-    ],
-  },
-]);
+const listOperating = computed(() => listLoading.value || reissueLoading.value);
 
-const tableColumns: TableColumn[] = [
-  { prop: 'patientName', label: '患者', minWidth: 100, fixed: 'left' },
-  { prop: 'issueKindLabel', label: '业务线', width: 80 },
-  { prop: 'paymentAmt', label: '支付金额', width: 100, slot: 'paymentAmt' },
-  { prop: 'bossBillNo', label: '票号', minWidth: 120, showOverflowTooltip: true },
-  { prop: 'invoiceStatus', label: '发票状态', width: 100, slot: 'invoiceStatus' },
-  { prop: 'writeOffStatus', label: '冲红状态', width: 110, slot: 'writeOffStatus' },
-  { prop: 'issuedAt', label: '开票时间', minWidth: 150, slot: 'issuedAt' },
-  { prop: 'action', label: '操作', fixed: 'right', width: 280, align: 'center', slot: 'action' },
-];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
+/** 发票状态文案 */
 function invoiceStatusLabel(status?: string) {
   switch (status) {
     case 'ISSUED':
@@ -127,13 +113,15 @@ function invoiceStatusLabel(status?: string) {
   }
 }
 
+/** 冲红状态文案 */
 function writeOffStatusLabel(row: BossDocumentListItemDto) {
   if (row.invoiceStatus !== 'CANCELLED') {
-    return '-';
+    return '--';
   }
   return row.writeOffStatusLabel || '待确认';
 }
 
+/** 冲红状态标签类型 */
 function writeOffStatusType(row: { invoiceStatus?: string; writeOffStatus?: string }) {
   switch (row.writeOffStatus) {
     case 'SUCCESS':
@@ -147,6 +135,7 @@ function writeOffStatusType(row: { invoiceStatus?: string; writeOffStatus?: stri
   }
 }
 
+/** 发票状态标签类型 */
 function invoiceStatusType(status?: string) {
   switch (status) {
     case 'ISSUED':
@@ -158,51 +147,66 @@ function invoiceStatusType(status?: string) {
   }
 }
 
+/** 格式化列表时间 */
 function formatDateTime(value?: string) {
   if (!value) {
-    return '-';
+    return '--';
   }
   return value.replace('T', ' ').slice(0, 16);
 }
 
-async function getList(params?: PageDocumentsRequest & { dateRange?: string[] }) {
-  const p = { ...queryParams, ...(params ?? {}) };
+/** 分页拉列表 */
+async function getList() {
   const result = await runList({
-    keyword: p.keyword?.trim() || undefined,
-    billNo: p.billNo?.trim() || undefined,
-    invoiceStatus: p.invoiceStatus || undefined,
-    issueKind: p.issueKind || undefined,
-    dateFrom: p.dateRange?.[0],
-    dateTo: p.dateRange?.[1],
-    pageNo: p.pageNo,
-    pageSize: p.pageSize,
+    keyword: queryParams.keyword?.trim() || undefined,
+    billNo: queryParams.billNo?.trim() || undefined,
+    invoiceStatus: queryParams.invoiceStatus || undefined,
+    issueKind: queryParams.issueKind || undefined,
+    dateFrom: queryParams.dateRange?.[0],
+    dateTo: queryParams.dateRange?.[1],
+    pageNo: queryParams.pageNo,
+    pageSize: queryParams.pageSize,
   });
   tableData.value = result?.rows ?? [];
   total.value = Number(result?.total ?? 0);
   keywordTruncated.value = Boolean(result?.keywordTruncated);
 }
 
-function handleQuery(params: PageDocumentsRequest & { dateRange?: string[] }) {
-  Object.assign(queryParams, params);
-  void getList(params);
+/** 查询回到第一页 */
+function handleSearch() {
+  queryParams.pageNo = 1;
+  void getList();
 }
 
+/** Input 回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 下拉/日期变更即搜 */
+function handleFilterChange() {
+  handleSearch();
+}
+
+/** 重置筛选 */
 function handleReset() {
   queryParams.keyword = '';
   queryParams.billNo = '';
   queryParams.invoiceStatus = '';
   queryParams.issueKind = '';
+  queryParams.dateRange = undefined;
   queryParams.pageNo = 1;
   void getList();
 }
 
-/** 分页变更（TableLayout 契约为 page/limit） */
+/** 底栏分页 */
 function handlePagination(pagination: { page: number; limit: number }) {
   queryParams.pageNo = pagination.page;
   queryParams.pageSize = pagination.limit;
   void getList();
 }
 
+/** 新窗口打开内网票面 */
 async function openIntranetDetail(row: BossDocumentListItemDto) {
   if (!row.documentId) {
     return;
@@ -218,6 +222,7 @@ async function openIntranetDetail(row: BossDocumentListItemDto) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+/** 打开二维码/冲红详情抽屉 */
 async function openQrDrawer(row: BossDocumentListItemDto) {
   if (!row.documentId) {
     return;
@@ -228,6 +233,7 @@ async function openQrDrawer(row: BossDocumentListItemDto) {
   drawerDetail.value = data ?? null;
 }
 
+/** 查询入账状态 */
 async function queryAccountStatus() {
   if (!drawerDetail.value?.documentId) {
     return;
@@ -235,6 +241,7 @@ async function queryAccountStatus() {
   accountStatus.value = await runAccountStatus(drawerDetail.value.documentId);
 }
 
+/** 跳转调额页 */
 function goAdjust(row: BossDocumentListItemDto) {
   if (!row.documentId) {
     return;
@@ -242,6 +249,7 @@ function goAdjust(row: BossDocumentListItemDto) {
   router.push(`/finance/einvoice/document/${row.documentId}/amount`);
 }
 
+/** 冲销重开 */
 async function handleWriteOffAndReissue(row: BossDocumentListItemDto) {
   if (!row.documentId) {
     return;
@@ -295,91 +303,206 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page auto-content-height>
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
     <ElAlert
       v-if="keywordTruncated"
-      class="mb-3"
+      class="mb-2 shrink-0"
       title="关键词匹配结果过多，仅展示部分记录，请缩小筛选范围"
       type="warning"
       show-icon
       :closable="false"
     />
-    <TableLayout
-      v-model:query-params="queryParams"
-      :table-columns="tableColumns"
-      :table-data="tableData"
-      :form-items="formItems"
-      :loading="listLoading || reissueLoading"
+    <L2ListShell
+      class="min-h-0 flex-1"
       :total="total"
-      show-pagination
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #paymentAmt="{ row }">
-        {{ row.paymentAmt != null ? formatMoneyDisplay(row.paymentAmt) : '-' }}
+      <template #query>
+        <L2QueryBar :searching="listOperating" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="日期" wide>
+            <ElDatePicker
+              v-model="queryParams.dateRange"
+              clearable
+              end-placeholder="结束日期"
+              range-separator="至"
+              start-placeholder="开始日期"
+              type="daterange"
+              value-format="YYYY-MM-DD"
+              @change="handleFilterChange"
+            />
+          </L2QueryField>
+          <L2QueryField label="患者">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="姓名或就诊号"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="票号">
+            <ElInput
+              v-model="queryParams.billNo"
+              clearable
+              placeholder="billNo"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="queryParams.invoiceStatus"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption label="草稿" value="DRAFT" />
+              <ElOption label="已开具" value="ISSUED" />
+              <ElOption label="已作废" value="CANCELLED" />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="业务线">
+            <ElSelect
+              v-model="queryParams.issueKind"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption label="挂号" value="REG" />
+              <ElOption label="门诊" value="AMB" />
+              <ElOption label="住院" value="IMP" />
+              <ElOption label="通用票" value="COM" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-      <template #invoiceStatus="{ row }">
-        <ElTag :type="invoiceStatusType(row.invoiceStatus)" size="small">
-          {{ invoiceStatusLabel(row.invoiceStatus) }}
-        </ElTag>
-      </template>
-      <template #writeOffStatus="{ row }">
-        <ElTag
-          v-if="row.invoiceStatus === 'CANCELLED'"
-          :type="writeOffStatusType(row)"
-          size="small"
+
+      <ElTable
+        v-loading="listOperating"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="documentId"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          prop="patientName"
+          label="患者"
+          min-width="100"
+          align="center"
+          fixed="left"
+          show-overflow-tooltip
         >
-          {{ writeOffStatusLabel(row) }}
-        </ElTag>
-        <span v-else class="text-[var(--el-text-color-placeholder)]">-</span>
-      </template>
-      <template #issuedAt="{ row }">
-        {{ formatDateTime(row.issuedAt) }}
-      </template>
-      <template #action="{ row }">
-        <ElButton
-          v-if="row.invoiceStatus === 'ISSUED'"
-          link
-          type="primary"
-          @click="openIntranetDetail(row)"
+          <template #default="{ row }">
+            {{ cellText(row.patientName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="issueKindLabel" label="业务线" width="80" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.issueKindLabel) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="paymentAmt" label="支付金额" width="100" align="right" header-align="right">
+          <template #default="{ row }">
+            {{ row.paymentAmt != null ? formatMoneyDisplay(row.paymentAmt) : '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="bossBillNo"
+          label="票号"
+          min-width="120"
+          align="center"
+          show-overflow-tooltip
         >
-          详情
-        </ElButton>
-        <ElButton
-          v-if="row.invoiceStatus === 'ISSUED'"
-          link
-          type="primary"
-          @click="openQrDrawer(row)"
-        >
-          QR
-        </ElButton>
-        <ElButton
-          v-if="canWriteOff && row.invoiceStatus === 'ISSUED'"
-          link
-          type="warning"
-          @click="handleWriteOffAndReissue(row)"
-        >
-          冲销重开
-        </ElButton>
-        <ElButton
-          v-if="row.invoiceStatus === 'CANCELLED'"
-          link
-          type="primary"
-          @click="openQrDrawer(row)"
-        >
-          冲红详情
-        </ElButton>
-        <ElButton
-          v-if="canAdjust && row.invoiceStatus === 'DRAFT'"
-          link
-          type="warning"
-          @click="goAdjust(row)"
-        >
-          调额
-        </ElButton>
-      </template>
-    </TableLayout>
+          <template #default="{ row }">
+            {{ cellText(row.bossBillNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="invoiceStatus" label="发票状态" width="100" align="center">
+          <template #default="{ row }">
+            <ElTag :type="invoiceStatusType(row.invoiceStatus)" effect="plain">
+              {{ invoiceStatusLabel(row.invoiceStatus) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="writeOffStatus" label="冲红状态" width="110" align="center">
+          <template #default="{ row }">
+            <ElTag
+              v-if="row.invoiceStatus === 'CANCELLED'"
+              :type="writeOffStatusType(row)"
+              effect="plain"
+            >
+              {{ writeOffStatusLabel(row) }}
+            </ElTag>
+            <span v-else class="text-[var(--el-text-color-placeholder)]">--</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="issuedAt" label="开票时间" min-width="150" align="center">
+          <template #default="{ row }">
+            {{ formatDateTime(row.issuedAt) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="280" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton
+              v-if="row.invoiceStatus === 'ISSUED'"
+              link
+              type="primary"
+              @click="openIntranetDetail(row)"
+            >
+              详情
+            </ElButton>
+            <ElButton
+              v-if="row.invoiceStatus === 'ISSUED'"
+              link
+              type="primary"
+              @click="openQrDrawer(row)"
+            >
+              QR
+            </ElButton>
+            <ElButton
+              v-if="canWriteOff && row.invoiceStatus === 'ISSUED'"
+              link
+              type="warning"
+              @click="handleWriteOffAndReissue(row)"
+            >
+              冲销重开
+            </ElButton>
+            <ElButton
+              v-if="row.invoiceStatus === 'CANCELLED'"
+              link
+              type="primary"
+              @click="openQrDrawer(row)"
+            >
+              冲红详情
+            </ElButton>
+            <ElButton
+              v-if="canAdjust && row.invoiceStatus === 'DRAFT'"
+              link
+              type="warning"
+              @click="goAdjust(row)"
+            >
+              调额
+            </ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDrawer
       v-model="drawerOpen"
@@ -388,23 +511,23 @@ onMounted(() => {
     >
       <div v-loading="detailLoading">
         <template v-if="drawerDetail">
-          <ElDescriptions :column="1" border size="small" class="mb-4">
+          <ElDescriptions :column="1" border class="mb-4">
             <ElDescriptionsItem label="患者">{{ drawerDetail.patientName }}</ElDescriptionsItem>
             <ElDescriptionsItem label="就诊号">{{
               drawerDetail.encounterBusNo
             }}</ElDescriptionsItem>
             <ElDescriptionsItem label="busNo">{{ drawerDetail.busNo }}</ElDescriptionsItem>
             <ElDescriptionsItem label="票号">{{
-              drawerDetail.bossBillNo || '-'
+              drawerDetail.bossBillNo || '--'
             }}</ElDescriptionsItem>
             <ElDescriptionsItem label="批次号">{{
-              drawerDetail.bossBatchCode || '-'
+              drawerDetail.bossBatchCode || '--'
             }}</ElDescriptionsItem>
             <ElDescriptionsItem label="开具时间">
               {{ formatDateTime(drawerDetail.issuedAt) }}
             </ElDescriptionsItem>
             <ElDescriptionsItem v-if="drawerDetail.invoiceStatus === 'CANCELLED'" label="冲红状态">
-              <ElTag :type="writeOffStatusType(drawerDetail)" size="small">
+              <ElTag :type="writeOffStatusType(drawerDetail)" effect="plain">
                 {{ drawerDetail.writeOffStatusLabel || '待确认' }}
               </ElTag>
             </ElDescriptionsItem>
@@ -412,7 +535,7 @@ onMounted(() => {
               v-if="drawerDetail.writeOffBillNo || drawerDetail.invoiceStatus === 'CANCELLED'"
               label="红票号"
             >
-              {{ drawerDetail.writeOffBillNo || '-' }}
+              {{ drawerDetail.writeOffBillNo || '--' }}
             </ElDescriptionsItem>
             <ElDescriptionsItem v-if="drawerDetail.writeOffBatchCode" label="红票批次">
               {{ drawerDetail.writeOffBatchCode }}
@@ -471,16 +594,16 @@ onMounted(() => {
           </div>
 
           <div v-if="canAccount && drawerDetail.invoiceStatus === 'ISSUED'" class="mb-4">
-            <ElButton size="small" :loading="accountLoading" @click="queryAccountStatus">
+            <ElButton :loading="accountLoading" @click="queryAccountStatus">
               查询入账状态
             </ElButton>
             <div v-if="accountStatus" class="mt-2 text-sm">
               <div>
                 入账状态：{{
-                  accountStatus.accountStatusLabel || accountStatus.accountStatus || '-'
+                  accountStatus.accountStatusLabel || accountStatus.accountStatus || '--'
                 }}
               </div>
-              <div>入账日期：{{ accountStatus.accountDate || '-' }}</div>
+              <div>入账日期：{{ accountStatus.accountDate || '--' }}</div>
             </div>
           </div>
 

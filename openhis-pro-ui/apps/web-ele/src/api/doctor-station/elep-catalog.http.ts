@@ -12,6 +12,8 @@ function buildSearchBody(body: ElepCatalogSearchRequest) {
     keyword: body.keyword?.trim() || undefined,
     aprvno: body.aprvno?.trim() || undefined,
     spec: body.spec?.trim() || undefined,
+    prodentpName: body.prodentpName?.trim() || undefined,
+    hilistCode: body.hilistCode?.trim() || undefined,
     page: body.page ?? 0,
     pageSize: body.pageSize ?? 20,
   };

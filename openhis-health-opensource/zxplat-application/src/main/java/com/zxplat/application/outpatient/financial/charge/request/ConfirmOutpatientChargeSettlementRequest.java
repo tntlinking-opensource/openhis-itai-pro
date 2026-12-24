@@ -48,7 +48,17 @@ public class ConfirmOutpatientChargeSettlementRequest {
     private ClientScanResultDto clientScanResult;
 
     /**
-     * 款员所选折扣率 (0,1]；须与预结算一致；仅已配置有效折扣时可传（BR-OPC-027～032）。
+     * 款员所选折扣率 (0,1]；须与预结算一致；与优惠额互斥。
      */
     private BigDecimal cashierDiscountRate;
+
+    /**
+     * 折扣套餐编号；须与预结算一致。
+     */
+    private String discountPackageBusNo;
+
+    /**
+     * 款员优惠额（元）；须与预结算一致；超额拒绝。
+     */
+    private BigDecimal cashierDiscountAmount;
 }

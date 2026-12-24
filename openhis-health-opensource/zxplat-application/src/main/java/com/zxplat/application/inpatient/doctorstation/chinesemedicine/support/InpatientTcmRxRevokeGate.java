@@ -6,7 +6,7 @@ package com.zxplat.application.inpatient.doctorstation.chinesemedicine.support;
 
 import com.zxplat.application.shared.advice.InpatientAdviceRevokeGate;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
-import com.zxplat.domain.share.constants.InpatientDoctorStationTcmConstants;
+import com.zxplat.domain.share.constants.InpatientAdviceRevokeConstants;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -28,10 +28,11 @@ public class InpatientTcmRxRevokeGate {
      * @param medReqIds   药品申请主键列表
      */
     public void assertNoNetExecutionOrCompletedDispenseOrLockedCharge(Long encounterId, List<Long> medReqIds) {
+        // 与长临签退同门控；提示按原因拆分（已执行 / 待发 / 已发未退完 / 费用）
         adviceRevokeGate.assertMedicationWithdrawAllowed(
             encounterId,
             medReqIds,
             ErrorCodeConstants.MEDICATION_REQUEST_RULE_CONFLICT,
-            InpatientDoctorStationTcmConstants.MSG_REVOKE_BLOCKED);
+            InpatientAdviceRevokeConstants.ACTION_SIGN_OFF);
     }
 }

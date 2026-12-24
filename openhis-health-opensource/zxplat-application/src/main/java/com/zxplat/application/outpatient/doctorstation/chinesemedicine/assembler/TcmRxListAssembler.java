@@ -114,9 +114,9 @@ public class TcmRxListAssembler {
             }
         }
         Map<Long, String> medicationNameById = this.loadMedicationNames(medicationIds);
-        // Pre：行级费用性质文案（contract_id → 自费/公费/省医保等）
+        // Pre：行级费用性质文案（contract_id → fin_contract.name）
         Map<Long, String> feeNatureTextByContractId =
-            this.contractExpenseNatureAssembler.mapCategoryTextByContractIdIn(contractIds);
+            this.contractExpenseNatureAssembler.mapContractNameByContractIdIn(contractIds);
         TcmLineChargeEnrich chargeEnrich = this.loadLineChargeEnrich(requestIds);
         Long encounterId = this.resolveEncounterIdFromGroups(groups);
         Map<String, String> decoctionChargeByPrescriptionNo =
@@ -475,6 +475,8 @@ public class TcmRxListAssembler {
         }
         ChargeItemQueryCommand cmd = new ChargeItemQueryCommand();
         cmd.setServiceIds(new ArrayList<>(requestIds));
+        // Pre：排除反结/半退源 SETTLED，方头收费态以链末端叶为准（对齐住院 TCM 列表）
+        cmd.setExcludeSupersededSettledLines(true);
         List<ChargeItem> chargeItems = chargeItemQueryService.listChargeItemsByServiceIds(cmd);
         Map<Long, String> rollupStatusByRequestId = new HashMap<>();
         Map<Long, TcmChargePrimaryRow> primaryByRequestId = new HashMap<>();

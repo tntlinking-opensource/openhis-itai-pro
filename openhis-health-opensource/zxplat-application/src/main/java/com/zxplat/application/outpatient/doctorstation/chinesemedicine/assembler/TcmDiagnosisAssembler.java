@@ -48,7 +48,7 @@ import java.util.Map;
 
 /**
 
- * IF-DOR-30：中医病证组读侧聚合（按 {@code tcm_syndrome_group} 一病一证成组）。
+ * IF-DOR-30：中医病证组读侧聚合（按 {@code tcm_syndrome_group} 成组，允许仅病或仅证）。
 
  */
 
@@ -184,7 +184,7 @@ public class TcmDiagnosisAssembler {
 
     /**
 
-     * 装配单个病证组行：必须同时解析出病名（source=05）与证候（source=06）。
+     * 装配单个病证组行：解析病名（source=05）与证候（source=06），允许仅一侧。
 
      */
 
@@ -300,7 +300,7 @@ public class TcmDiagnosisAssembler {
 
         }
 
-        // 允许仅病或仅证成组回显（院点放宽一病一证后读侧须可见）
+        // 允许仅病或仅证成组回显（产品不再强制一病一证）
         if (!hasDisease && !hasSyndrome) {
 
             return null;

@@ -139,6 +139,7 @@ watch(
       <ElDatePicker
         v-model="dateRange"
         type="daterange"
+        unlink-panels
         value-format="YYYY-MM-DD"
         start-placeholder="定稿开始"
         end-placeholder="定稿结束"

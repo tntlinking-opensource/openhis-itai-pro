@@ -10,9 +10,9 @@
 >
 > **覆盖声明**：完整契约以 **§2 IF-IP-DOR-10～24、25、26、27、28** 为准（**IF-IP-DOR-13 废止**，费用性质下拉并入 **AS-IP-DOR-001** 待增补口径，与门诊 **AS-OP-DOR-001** 对齐）；业务能力与 **AS-OP-DOR-003** 同构并叠加住院差异（**TherapyType** 长/临/**出院带药**分轨、医生不开耗材、长期无账单/发放、**住院皮试联动 §1.8**、**嘱托医嘱 §1.9**、**出院带药 §1.10**、**首日用量 §1.11**、**分次用量不一致 §1.14**、**三时间轴与改业务时间 §1.12**、**长嘱改量 §1.13**、停嘱/取消停嘱、出院医嘱 + **EncounterHistory**、**检验/检查/治疗申请单**）；编排规则与 ZXPlat 目标态 DM 对齐。**HTTP/成码细节**见 **AS-IP-DOR-003-SDD**，本文不展开。
 >
-> **UI 说明**：住院医嘱 Tab 已按 **门诊医嘱 Tab 同构** + 长/临/**出院带药**筛选/停嘱/**取消停嘱**/出院入口落地；**出院医嘱**独立对话框（出院方式、计划出院时间、原因；出院方式为死亡时另填死亡时间、可选死亡原因）调用 **IF-IP-DOR-21**；**检验/检查/治疗申请单**同门诊快捷入口（**IF-IP-DOR-23/24**，**仅临嘱**）；列表出院行展示见 **IF-IP-DOR-10 增补**（**不**使用 `contentSummary` 拼接出院明细）；**嘱托医嘱**选目录「嘱托」后录入自由文本（**BR-IP-ORD-028**）；**出院带药** Tab 仅开药品，类型列展示「出院带药」（**BR-IP-ORD-029**）；**长期药品**编辑卡可填**首日用量**（**BR-IP-ORD-030**；习惯称「首日」，语义为**首次**用量）；**长期西药/中成药**可勾选**用量不一致**并按频次展开多剂量框，落库 `doseSchedule`/`quantitySchedule`（**BR-IP-ORD-037**；打印可不改）；列表**展示开立时间+开立人、停嘱时间+停嘱人**（签发时间不展示，**BR-IP-ORD-031**）；**改开立/停嘱时间**（**IF-IP-DOR-26**）已落地；**长期皮试药换批「追加皮试」**（**IF-IP-DOR-27**）已落地；**长嘱「改量」**（**IF-IP-DOR-28**，停旧+同药重开草稿 + `based_on` 链，**新嘱待签发**）已落地；命中院点一盒一点口服时列表展示剩余/已吃（**BR-IP-EXE-038** 同源）已落地；**医技执行进度**（执行科室=TECH 的诊疗行，医嘱内容蓝色扩展行展示「医技已执行」/「医技待执行」**并同段展示执行科室名**，**不**加独立列；`tech*` / `performLocation*` 同 **AS-MT-EXE-001** / **BR-IP-ORD-038**）已落地；**执行记录**（列表行操作「执行记录」只读弹窗：默认**全部**，可筛已执行/不执行/取消执行，**不含待执行**；按该行 `requestId`，成组含成员；**复用 IF-IP-EXE-01 读列表，不新开写 IF**）已落地。
+> **UI 说明**：住院医嘱 Tab 已按 **门诊医嘱 Tab 同构** + 长/临/**出院带药**筛选/停嘱/**取消停嘱**/出院入口落地；**出院医嘱**独立对话框（出院方式、计划出院时间、原因；出院方式为死亡时另填死亡时间、可选死亡原因）调用 **IF-IP-DOR-21**；**检验/检查/治疗申请单**同门诊快捷入口（**IF-IP-DOR-23/24**，**默认临时、行级可选长期**）；列表出院行展示见 **IF-IP-DOR-10 增补**（**不**使用 `contentSummary` 拼接出院明细）；**嘱托医嘱**选目录「嘱托」后录入自由文本（**BR-IP-ORD-028**）；**出院带药** Tab 仅开药品，类型列展示「出院带药」（**BR-IP-ORD-029**）；**长期药品**编辑卡可填**首日用量**（**BR-IP-ORD-030**；习惯称「首日」，语义为**首次**用量）；**长期西药/中成药**可勾选**用量不一致**并按频次展开多剂量框，落库 `doseSchedule`/`quantitySchedule`（**BR-IP-ORD-037**；打印可不改）；列表**展示开立时间+开立人、停嘱时间+停嘱人**（签发时间不展示，**BR-IP-ORD-031**）；**改开立/停嘱时间**（**IF-IP-DOR-26**）已落地；**长期皮试药换批「追加皮试」**（**IF-IP-DOR-27**）已落地；**长嘱「改量」**（**IF-IP-DOR-28**，停旧+同药重开草稿 + `based_on` 链，**新嘱待签发**）已落地；命中院点一盒一点口服时列表展示剩余/已吃（**BR-IP-EXE-038** 同源）已落地；**医技执行进度**（执行科室=TECH 的诊疗行，医嘱内容蓝色扩展行展示「医技已执行」/「医技待执行」**并同段展示执行科室名**，**不**加独立列；`tech*` / `performLocation*` 同 **AS-MT-EXE-001** / **BR-IP-ORD-038**）已落地；**执行记录**（列表行操作「执行记录」只读弹窗：默认**全部**，可筛已执行/不执行/取消执行，**不含待执行**；按该行 `requestId`，成组含成员；**复用 IF-IP-EXE-01 读列表，不新开写 IF**）已落地。
 >
-> **编码**：AS-IP-DOR-003 · **版本**：v1.58 · **日期**：2026-10-15
+> **编码**：AS-IP-DOR-003 · **版本**：v1.77 · **日期**：2026-12-11
 
 ---
 
@@ -23,7 +23,7 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **在内** | **住院皮试入口（§1.8）**：药品行勾选**皮试**（`skinTestFlag`）→ **IF-IP-DOR-14** 后台联动生成「皮试检查」`ServiceRequest`（**不**建 `ChargeItem`，**BR-IP-ORD-024**）；下游护士登记与执行后计费见 **AS-IP-NUR-011**；**嘱托医嘱（§1.9）**：诊疗目录固定项「嘱托」（`category_code=52`）→ 医生录入自由文本写入 `entrust_content`，长/临均可，**BR-IP-ORD-028**；**出院带药（§1.10）**：第三种 `TherapyType.DISCHARGE_MEDICATION`，仅药品、开立同临嘱，**BR-IP-ORD-029**；**首日用量（§1.11）**：仅**长期药品**可选填 `first_dose`/`first_dose_unit_code`（**BR-IP-ORD-030**；语义为**首次**用量）；**三时间轴与改业务时间（§1.12）**：开立/停嘱可改、签发仅追溯且不可改（**BR-IP-ORD-031**，**IF-IP-DOR-26**）；**检验/检查/治疗申请单**（仅**临嘱**，规则同门诊 **AS-OP-DOR-003 · BR-REQ-***，**IF-IP-DOR-23/24**）；载入当前住院就诊下**医生开立**的药品/诊疗医嘱统一列表（IF-IP-DOR-10，含申请单行、**皮试结果**、**`serviceCategoryEnum` 诊疗类目**、**嘱托行 `entrustContent`**、**出院带药行**、**长期药 `firstDose*`**、**开立/停嘱时间与开立人/停嘱人**）；分页查询患者**全类型医嘱**统一列表（IF-IP-DOR-22，单接口分 Tab：**当前医嘱** / **历史医嘱**，读口径与 IF-IP-DOR-10 同构；**是否按处方形式展示由前端处理**）；开立页初始化频次/用法术语（IF-IP-DOR-18）；**ProductDefinition** 目录分页（**仅药品+诊疗**，含**护理级别** category **26**、**嘱托**，IF-IP-DOR-11；**出院带药 Tab 实务仅选药品**）；绑定规则（IF-IP-DOR-12）；按诊疗定义查可执行科室规则（IF-IP-DOR-19）；批次**暂存**（IF-IP-DOR-14）、**签发**（IF-IP-DOR-15）、**签退**（IF-IP-DOR-16）、药品**组号**（IF-IP-DOR-17）；长期医嘱**停嘱**（IF-IP-DOR-20）、**取消停嘱**（IF-IP-DOR-25）、**改开立/停嘱时间**（IF-IP-DOR-26）；**出院医嘱**开立（IF-IP-DOR-21）：`ServiceRequest`（出院类、临时）+ **EncounterHistory** 离院里程碑；**护理级别医嘱**（诊疗目录 category **26**，**仅长期**，**BR-IP-ORD-026**） |
+| **在内** | **住院皮试入口（§1.8）**：药品行勾选**皮试**（`skinTestFlag`）→ **IF-IP-DOR-14** 后台联动生成「皮试检查」`ServiceRequest`（**不**建 `ChargeItem`，**BR-IP-ORD-024**）；下游护士登记与执行后计费见 **AS-IP-NUR-011**；**嘱托医嘱（§1.9）**：诊疗目录固定项「嘱托」（`category_code=52`）→ 医生录入自由文本写入 `entrust_content`，长/临均可，**BR-IP-ORD-028**；**出院带药（§1.10）**：第三种 `TherapyType.DISCHARGE_MEDICATION`，仅药品、开立同临嘱，**BR-IP-ORD-029**；**首日用量（§1.11）**：仅**长期药品**可选填 `first_dose`/`first_dose_unit_code`（**BR-IP-ORD-030**；语义为**首次**用量）；**三时间轴与改业务时间（§1.12）**：开立/停嘱可改、签发仅追溯且不可改（**BR-IP-ORD-031**，**IF-IP-DOR-26**）；**检验/检查/治疗申请单**（**默认临时**、行级可选长期+频次，规则同门诊 **AS-OP-DOR-003 · BR-REQ-*** 叠加住院长临，**IF-IP-DOR-23/24**）；载入当前住院就诊下**医生开立**的药品/诊疗医嘱统一列表（IF-IP-DOR-10，含申请单行、**皮试结果**、**`serviceCategoryEnum` 诊疗类目**、**嘱托行 `entrustContent`**、**出院带药行**、**长期药 `firstDose*`**、**开立/停嘱时间与开立人/停嘱人**）；分页查询患者**全类型医嘱**统一列表（IF-IP-DOR-22，单接口分 Tab：**当前医嘱** / **历史医嘱**，读口径与 IF-IP-DOR-10 同构；**是否按处方形式展示由前端处理**）；开立页初始化频次/用法术语（IF-IP-DOR-18）；**ProductDefinition** 目录分页（**仅药品+诊疗**，含**护理级别** category **26**、**嘱托**，IF-IP-DOR-11；**出院带药 Tab 实务仅选药品**）；绑定规则（IF-IP-DOR-12）；按诊疗定义查可执行科室规则（IF-IP-DOR-19）；批次**暂存**（IF-IP-DOR-14）、**签发**（IF-IP-DOR-15）、**签退**（IF-IP-DOR-16）、药品**组号**（IF-IP-DOR-17）；长期医嘱**停嘱**（IF-IP-DOR-20）、**取消停嘱**（IF-IP-DOR-25）、**改开立/停嘱时间**（IF-IP-DOR-26）；**出院医嘱**开立（IF-IP-DOR-21）：`ServiceRequest`（出院类、临时）+ **EncounterHistory** 离院里程碑；**护理级别医嘱**（诊疗目录 category **26**，**仅长期**，**BR-IP-ORD-026**） |
 | **在外** | 患者列表（**AS-IP-DOR-001**）；诊断（**AS-IP-DOR-002**）；护士划价与护士站校对/执行/不执行/取消执行（**Procedure** 与护士站 AS；**护理级别仅校对、不经执行 Tab**，见 **AS-IP-NUR-004 BR-IP-EXE-027**；**嘱托执行不计费**见 **BR-IP-ORD-028⑤**；**出院带药**执行出账与发放、**不写 `summary_no`/汇总过滤**、逐行发药与出院待发药门禁见 **BR-IP-ORD-029⑥**；**首日用量执行侧**槽位裁剪/`actualTime` 默认与首次槽换量见 **BR-IP-ORD-030⑥** 及 **AS-IP-NUR-004**、**AS-IP-PHA-001**、**AS-IP-NUR-010/PHA-002**、**AS-IP-NUR-002**）；已签发列表合并护士数据、转科/膳食/体位等**其它**特殊医嘱维护；**门诊开立嘱托**（由 **AS-OP-DOR-003** 禁开，本文仅声明住院侧可见可开）；**组套/医嘱模板**见 **AS-BAS-MST-017 · IF-BAS-OTL-07～08、10**；中医处方专页、收费窗口正式结算 |
 | **涉及域** | MedicationRequest / MedicationDispense；ServiceRequest；ActivityDefinition；ProductDefinition（读）；ChargeItem / ChargeItemDefinition；Encounter / Condition；ServiceLocationTemplate；EncounterHistory（`cus_encounter_history`）；Account |
 | **编排权威** | 以本文 **§2、§4** 为准 |
@@ -57,6 +57,7 @@
 | **暂存 / 签发 / 签退** | 语义同 **AS-OP-DOR-003** §1.3；住院长期路径无账单/发放 |
 | **嘱托医嘱** | 诊疗目录固定项，名称精确为 **「嘱托」**；`category_code=52`（术语「嘱托」）→ `ServiceRequest.category_enum=52`；`type_enum` 可用 **其他（5）**；定价 **0 元**、单位 **次**；**仅住院**长/临可开（门诊禁开）；医生自由文本写入 **`ServiceRequest.entrust_content`**；列表类型展示「嘱托 / 长期|临时医嘱」（类目名 + 长临），**医嘱内容**展示 `entrust_content`（**非**目录名）；校对/执行同常规诊疗，**不生成账单**（详 **§1.9** / **BR-IP-ORD-028**） |
 | **首日用量（首次用量）** | 字段 `first_dose` / `first_dose_unit_code`（**DM-MED-003**）；习惯称「首日」，语义为**首次执行**用量，**不是**开立日每个频次点都换量；**仅长期药品**适用；开立 UI 按**计量单位**录入，**落库换算为最小单位**（与长期 `quantity`/`unit_code` 同口径）；临时/出院带药**禁止**；下游护士执行首次槽换量后与常规长嘱执行同路径，见 **§1.11** / **BR-IP-ORD-030**（承接 **AS-IP-NUR-004**） |
+| **拆零数量刻度** | 换算/落库 **最高 6 位**（与计量 `dose` 同族；库列 `numeric(18,6)`），避免高换算比药（如胰岛素 IU→支）两位抹成 0；**界面默认两位观感**，仅当有效小数超过 2 位才动态抬高精度——常规开立对系统无感。执行侧非整拆零抬整仍见 **BR-IP-EXE-036**，与开立刻度正交 |
 | **分次用量不一致** | 仅**住院长期西药/中成药**：医生可选「用量是否不一致」；不一致时按频次**每日执行次数**展开 N 个计量剂量框（顺序=当日执行点**早→晚**，**不存**时刻）；落库 `dose_schedule`（计量串）+ `quantity_schedule`（拆零串，与各剂量按**原换算**对齐）；单位仍用 `dose_unit_code` / `unit_code`。**schedule 皆空** → 完全走原 `dose`/`quantity`（零改动）；有值 → 展示与护士按槽取量走 schedule。与首日量**正交可并存**，首次槽优先首日量。见 **§1.14** / **BR-IP-ORD-037**；执行算量见 **AS-IP-NUR-004 · BR-IP-EXE-040** |
 | **长嘱改量** | **IF-IP-DOR-28**：对长期**药品**停旧（或已停）后同药重开；新嘱 `based_on_table=med_medication_request`、`based_on_id=源嘱`；药品不可换、其余字段可改；多次改量链式；观察期不扣剩余。详 **§1.13** / **BR-IP-ORD-032**；剩余展示与待执行抑制见 **AS-IP-NUR-004 BR-IP-EXE-038** |
 | **口服包装剩余** | 院点一盒一点口服长嘱读路径实时字段（已吃/剩余/预计领盒日）；医生站列表与护士执行列表同源；**不落表**（**BR-IP-EXE-038**） |
@@ -70,12 +71,13 @@
 | --- | --- |
 | **本期（契约）** | IF-IP-DOR-10～12、18～24、14～17、20（停嘱）、**25（取消停嘱）**、**26（改开立/停嘱时间）**、**27（追加皮试检查）**、**28（长嘱改量）**、21（出院医嘱）、22（全类型医嘱查询）；**申请单 IF-IP-DOR-23/24**；**嘱托医嘱（BR-IP-ORD-028）**；**出院带药（BR-IP-ORD-029，`TherapyType.DISCHARGE_MEDICATION`）**；**首日用量（BR-IP-ORD-030）**；**分次用量不一致（BR-IP-ORD-037）**；**医技执行进度展示（BR-IP-ORD-038）**；**三时间轴与人名展示（BR-IP-ORD-031）**；**长嘱改量（BR-IP-ORD-032）**；**同组频次一致（BR-IP-ORD-033）**；列表口服剩余展示（与 **BR-IP-EXE-038** 同源） |
 | **非目标（改时间·门诊）** | 门诊医生站改开立/停嘱时间——本期**不**提供；以后若做可同构扩展，不在本文 IF 收敛 |
-| **非目标（申请单）** | 手术/输血/病理等申请单；**长期医嘱申请单**；**出院带药申请单**；`doc_request_form` 头表 |
+| **非目标（申请单）** | 手术/输血/病理等申请单；**出院带药申请单**；`doc_request_form` 头表 |
 | **本期（UI）** | 住院医嘱 Tab：交互以门诊医嘱 Tab 为基线 + **长期/临时/出院带药** Tab/筛选 + **停嘱 / 取消停嘱** + **改开立/停嘱时间** + 出院医嘱入口 + **嘱托自由文本录入**；列表展示开立时间+开立人、停嘱时间+停嘱人（**不**展示签发时间） |
 | **非目标（老代码有、新 UI/本期不收）** | 已签发列表合并护士划价；转科/膳食/体位等**其它**特殊医嘱（**护理级别**、**嘱托**、**出院带药**已在本期）；`reg-patient-*` 患者查询（归 **AS-IP-DOR-001**） |
 | **非目标（门诊嘱托）** | 门诊医生站目录可见性与写路径禁开嘱托——契约落在 **AS-OP-DOR-003**（本文只约定住院侧） |
 | **非目标（组套/模板）** | 组套抽屉列表/预览/另存**不**在本文 IF 收敛，由 **AS-BAS-MST-017 · IF-BAS-OTL-07～08、10** 提供；选中后仍调本文暂存/签发 IF |
 | **非目标（护士站）** | 护士划价、校对、执行、取消执行、不执行、自动滚费 |
+| **麻醉申请（口径）** | **麻醉申请开立/签发主线**在 **AS-IP-ANES-WS-001**（医生站「麻醉」Tab/快捷已按 **`住院手术-已定业务口径` v0.25+** 关闭）；本文医嘱 Tab **仍不展示麻醉(25)** |
 | **非目标（同站其他 Tab）** | 诊断录入、病历、报告、中医处方 |
 
 
@@ -123,21 +125,24 @@
 | **BR-IP-ORD-015** | 临时医嘱 UI 频次宜为「立即」；**前端约束**，后端住院不以此拒绝保存 | IF-IP-DOR-14 |
 | **BR-IP-ORD-016** | 列表行信息维度对齐门诊 **BR-ORD-019**（含 **therapyType**、**开立时间+开立人**、**停嘱时间+停嘱人**、**皮试标志与皮试结果**、**输液滴速 `speedCode`/`speedName`** 等）；**不**以下发签发时间作主展示列（签发仅追溯，**BR-IP-ORD-031**）；**皮试结果**经 companion doctor-prescription 皮试检查 SR → `AllergyIntolerance` 装配 `skinTestOutcome*`；具体字段名以 SDD §3.2 为准；护士站校对/执行/划价等同构时间与人名展示由护士 AS 承接，数据同源 Request | IF-IP-DOR-10 / 22 |
 | **BR-IP-ORD-038** | **医技执行进度 + 执行科室（列表只读）**：① 仅 **执行科室组织 class=TECH** 的诊疗行（`productTableName=wkf_activity_definition`，`ServiceRequest.org_id`→TECH）下发 `techPlannedExecutionCount` / `techCompletedCount` / `techCancelledCount`；非 TECH / 药品行字段为 null。② **计划次数**与医技站同口径（`ServiceAdviceDraftCommandHelper#resolvePlannedServicePerformCount`：长嘱强制 1）。③ **完成/取消**仅计 `cln_procedure` 且 `org_id=该 TECH 执行科`（护士侧 Procedure **不计入**）；净已执行=`max(0, completed−cancelled)`。④ **不改写** `displayStatus*`（仍为请求态+退费）；**不**新增独立表格列或执行态枚举列。⑤ **执行科室展示**：诊疗行 `performLocationId`/`performLocationName` **优先** `ServiceRequest.org_id`→组织名（与门诊 IF-DOR-10 同口径；**禁止**用 `location_id` 库位名冒充执行科）；无 org 时回落 `location_id`。⑥ 前端在**医嘱内容扩展行**（与出院「医嘱离院；出院时间」同风格蓝色副文案）展示：`净≥计划` → **「医技已执行」**，否则 **「医技待执行」**；**同段拼接执行科室名**（示例「医技已执行；检验科」）；非 TECH 诊疗行仍可只展示执行科室名；明细仍可复用 **IF-IP-EXE-01**。⑦ 与 **AS-MT-EXE-001**、出院门禁 **EX-IP-ATD-309** / `MedicalTechBilateralHomologySupport` TECH 轴同根 | IF-IP-DOR-10 / 22 |
+| **BR-IP-ORD-040** | **检验/检查加急（急采）**：① **入口**：医生站检验/检查勾选「急」→ `servicePayload.priorityEnum=EM`（DM-WKF-004 PriorityLevel）；空/未勾=非急。② **IF-IP-DOR-14**：`SaveInpatientServiceAdviceDraftLinePayload.priorityEnum` **须透传**至 `Create/ModifyServiceRequestDraftCommand` → 落库 `wkf_service_request.priority_enum`（与门诊 IF-DOR-14 同口径；UPDATE 时 null 按空串清空）。③ **IF-IP-DOR-10/22**：诊疗行**须下发** `priorityEnum`。④ **下游**：护士站打印中心急采筛选与采血贴「急」以本字段为准（**AS-IP-NUR-004 · BR-IP-EXE-045**）；**急采高于合管**——`EM` 项单独成贴，禁止与同合管非急项拼一张 | IF-IP-DOR-10/14/22 |
 | **BR-IP-ORD-024** | **住院皮试联动**：① **入口**：药品编辑卡片勾选**皮试**（`skinTestFlag=true`）；前端批次**仅**传药品行标志，**禁止**手工另加「皮试检查」诊疗 `servicePayload` 行。② **IF-IP-DOR-14 暂存**：皮试药 Request 落库后**同一事务**联动创建/维持 companion **`ServiceRequest`**（活动=固定名 **「皮试检查」**；`generate_source_enum=doctor-prescription`；**`therapy_enum=TEMPORARY`（固定临嘱，不继承皮试药长临；对齐门诊 BR-ORD-025；无长期皮试）**；`based_on_table=med_medication_request`，`based_on_id=皮试药 id`；诊断/执行科室/费用性质等**继承皮试药同行**；**首次**勾选幂等至多一条**草稿** companion；已存在**已签发** companion 时暂存**不**自动再建）；**不**创建 `ChargeItem`（遵守 **BR-IP-ORD-005/006**）。③ **换批追加**：**IF-IP-DOR-27** 对**长期**皮试药快捷**追加**新 companion「皮试检查」临嘱（仍 `based_on→该药`，**不**挂费）；同一皮试药允许**多条** companion（旧结果只读，护士 Tab 一行一 SR；医生站 `skinTestOutcome*` **最新覆盖**，见 **AS-IP-NUR-011**）。④ **改 false 或 DELETE 皮试药**：同步软删**全部草稿**联动 SR（**不**涉及费用作废——开立侧未挂费）。⑤ **IF-IP-DOR-15/16**：签发选中皮试药时**自动扩全部草稿**联动 SR；签退 companion **仅 ACTIVE**（草稿/已签退跳过）；同批勾选药+companion **去重**，避免二次签退；**不**挂费、**不** FIFO。⑥ **展示**：列表 companion 行医嘱名追加关联药文案，**可含规格**（示例「皮试检查（关联：氯化钠注射液 0.9%*250ml）」）。⑦ **下游**：护士校对后在 **AS-IP-NUR-004** **执行**皮试检查（操作费）；再在皮试 Tab（**AS-IP-NUR-011**）登记临床结果（**不计费**）；列表可下发 `needAppendSkinTestFlag`（长嘱皮试药发放批号 ≠ 最新皮试登记批号）提示换批重做 | IF-IP-DOR-14 / IF-IP-DOR-15 / IF-IP-DOR-16 / **IF-IP-DOR-27** |
 | **BR-IP-ORD-018** | **废止（住院开立签发达 FIFO）**：签发侧 FIFO/库存拆零分段改由护士执行 **AS-IP-NUR-004**（**BR-IP-EXE-016** + 库存 Gate）；目录 IF-IP-DOR-11 仍可读库存/默认可发点供展示，**占用预减**与门诊 **BR-ORD-011/021** 同构（含**同库位多批**预占在 FIFO 批次遍历中**顺序消耗一次**，**禁止**每批重复扣整库占用；母版 **AS-OP-DOR-003-SDD v3.49** 规则 **D**） | IF-IP-DOR-11 |
 | **BR-IP-ORD-022** | 与门诊 **BR-ORD-022** 同义：列表/目录库存/绑定行 **`unitCode`/`unitName`（及剂量单位）成对**；展示名术语预热 + 产品QueryService回落 | IF-IP-DOR-10 / IF-IP-DOR-11 / IF-IP-DOR-12 |
-| **BR-IP-ORD-023** | 与门诊 **BR-ORD-024** 同义：诊疗行执行科室下拉优先 **IF-IP-DOR-19** 配置，无配置回落 **`executeLocation/init`** 全院科室；选品预填仅用目录 **`defaultPerformOrg*`**；**禁止**「当前登录机构」占位 | IF-IP-DOR-11 / IF-IP-DOR-19 / IF-IP-DOR-14 |
+| **BR-IP-ORD-023** | 与门诊 **BR-ORD-024** 同义：诊疗行执行科室下拉优先 **IF-IP-DOR-19**（**按当前时刻时段过滤**）；时段外/无配置由后端回落开立科室（**BR-ACT-EXEC-005**），**禁止**再拉全院科室；选品预填仅用目录 **`defaultPerformOrg*`**；**禁止**「当前登录机构」占位 | IF-IP-DOR-11 / IF-IP-DOR-19 / IF-IP-DOR-14 |
 | **BR-IP-ORD-026** | **护理级别医嘱**（诊疗目录 `category_code=26` → `ServiceRequest.category_enum=26`）：① **仅长期**（`therapy_enum=LONG_TERM`），禁止临时；② 同就诊**仅一条有效**护理级别（`DRAFT`/`ACTIVE`/`VERIFIED`）；换级须 **IF-IP-DOR-20 停嘱旧单** 后再 **IF-IP-DOR-14/15** 开新单（**不**自动停旧）；③ 列表/分页/护士校对等读接口须下发 **`serviceCategoryEnum`/`categoryEnum`** 供前端识别；④ 护士站**仅校对**（**AS-IP-NUR-003**），**禁止**执行/不执行（**AS-IP-NUR-004 BR-IP-EXE-027**）；⑤ 滚费只读展示见 **AS-IP-NUR-013**；⑥ **开立入口（前端）**：普通医嘱选品下拉**按 `categoryCode=26` 过滤**，搜不到护理级别；仅顶部「护理」快捷弹窗开立；快捷开立**固定长期 + 频次 `QD`（每日一次）**写入请求，后端**透传**前端载荷（不改写频次） | IF-IP-DOR-10/11/14/15/20；IF-IP-AUD-01；IF-IP-ARG-02 |
 | **BR-IP-ORD-027** | **出院结算轨就诊 Gate**：就诊 `status_enum ∈ {PENDING, COMPLETED, DISCHARGED}` 时**禁止** IF-IP-DOR-14/15/16/17/20/21/25/**26**/**27**/**28** 等写路径（暂存/签发/签退/停嘱/取消停嘱/改业务时间/出院医嘱/追加皮试/改量）；**仅** `IN_PROGRESS`/`ON_HOLD` 允许（`ON_HOLD` 待出院仍可开立，见 **SYS-IMP-009 GAP-FLW-002**）；委托 `InpatientPendingSettlementClinicalGateSupport`（**BR-IP-FLW-008**） | 14、15、16、17、20、21、25、26、**27**、**28** |
-| **BR-IP-ORD-031** | **三时间轴与改业务时间（住院）**：① **开立** `req_opened_time`：业务主轴；首次暂存写入；**IF-IP-DOR-26** 可改；改后**不**改开立人 `requester_id`。② **签发** `req_authored_time`：仅追溯；列表**默认不展示**；**禁止修改**。③ **停嘱** `stop_time`：长期停嘱写入；**IF-IP-DOR-26** 可改（须已停嘱）；改后**不**改停嘱人 `stopper_id`，**保留** `stop_performer_check_id`/`stop_check_time`（改停嘱时间不重做停嘱校对）。④ **展示**：开立时间后跟开立人；停嘱时间后跟停嘱人；护士站同步。⑤ **改时入口**：按时间种类写对应列；**不**落「改时人」。⑥ **前端易用性时间窗（仅提示）**：开立/停嘱相对入院出院边界。⑦ **门诊本期不支持**改时间 | IF-IP-DOR-10/20/22/26；护士站读侧 |
+| **BR-IP-ORD-031** | **三时间轴与改业务时间（住院）**：① **开立** `req_opened_time`：业务主轴；首次暂存写入；**IF-IP-DOR-26** 可改；改后**不**改开立人 `requester_id`。② **签发** `req_authored_time`：仅追溯；列表**默认不展示**；**禁止修改**。③ **停嘱** `stop_time`：长期停嘱写入；**IF-IP-DOR-26** 可改（须已停嘱）；改后**不**改停嘱人 `stopper_id`，**保留** `stop_performer_check_id`/`stop_check_time`（改停嘱时间不重做停嘱校对）。④ **展示**：开立时间后跟开立人；停嘱时间后跟停嘱人；护士站同步。⑤ **改时入口**：按时间种类写对应列；**不**落「改时人」。⑥ **前端易用性时间窗（仅提示，后端不双保险）**：开立/停嘱不得早于入院、不得晚于出院；有停嘱时停嘱须严格晚于开立；**IF-IP-DOR-26** 与 **IF-IP-DOR-29** 改错保存同口径（`encounter-order-time-bounds`）。⑦ **门诊本期不支持**改时间 | IF-IP-DOR-10/20/22/26/**29**；护士站读侧 |
 | **BR-IP-ORD-032** | **长期药品改量**（**DD-住院长嘱口服一盒一点剩余计数与改量-2026-08**）：① **入口**：**IF-IP-DOR-28**；带出旧嘱全部信息，**`medication_id` 不可换**，其余字段均可改。② **在用改量**：源嘱须长期药品且 **`VERIFIED`** → 同事务停嘱（`stopTime` 可传，默认当前；停嘱人=操作医生）+ 新建长期药品**草稿**（`based_on_table=med_medication_request`、`based_on_id=源嘱 id`，同就诊、同 `medication_id`）。③ **已停改量**：源嘱 **`STOPPED`** → 不重复停嘱，直接建草稿并 `based_on` 锚源嘱。④ **多次改量**整链可追溯；剩余/领盒续算见 **AS-IP-NUR-004 BR-IP-EXE-038**。⑤ **观察期**：已停且尚无改量子嘱 → 不扣剩余，剩余挂已停条；开出新嘱后从新嘱开立日起按新量续扣，展示改挂链尾。⑥ **未领第一盒即改量** ≡ 新开一条（无结转剩余）。⑦ **无 basedOn 手停再开**不续算。⑧ 新草稿须再走 **IF-IP-DOR-15** 签发（本 IF 不替代签发）；就诊写门禁同 **BR-IP-ORD-027**；**仅药品**，诊疗/出院带药/临时不提供改量。⑨ **组号**：新嘱 **`group_id` 置空**，**禁止**继承源嘱组号（改量≠并组） | IF-IP-DOR-28；IF-IP-DOR-10/22 展示 |
+| **BR-IP-ORD-039** | **结算后嘱托改错（废旧开新）**：① **入口**：**IF-IP-DOR-29**（病案首页「改错」→ 编辑卡改正文+频次+开立/停嘱时间一次保存）；**不**走在科可写 Gate。② **范围**：仅 `COMPLETED`/`DISCHARGED`；类目 `52`（含术前嘱托，`based_on` 原样拷贝）。③ **写模型**：新建嘱托终态行；旧嘱写 `correction_of_id=新嘱 id`（**不**软删旧嘱）；默认读/打印 `correction_of_id IS NULL`；旧执行 **软删**；新执行 COMPLETED（人沿用，`recorded_time`=新开立+**2 分钟**）。④ **时间轴（新嘱）**：`req_opened_time`/`check_time`=新开立；已停嘱则 `stop_time`/`stop_check_time`=新停嘱；开立人/校对人/停嘱人/停嘱校对人沿用旧；**频次可改**；**`entrust_type_enum` 不可改**（自带药/手术/空互不可改）。⑤ **一单一改**：旧嘱已有 `correction_of_id`、或本条已被指向（改错产物）→ 拒绝（禁 A→B→C）。⑥ **权限**：开立本人；`ARCHIVED` 拒绝。⑦ **时间窗**：开立/停嘱不得早于入院、不得晚于出院；有停嘱时须晚于开立；**另**：代执行时刻（开立+2 分钟）**不得晚于出院**（有出院时前后端均拦；缺出院不校） | IF-IP-DOR-29；病案首页 |
 | **BR-IP-ORD-033** | **同组成组药品频次须一致**：① 同一 `group_id` 下各药品行 **`rate_code` 必须相同**（禁止主药 QD、溶媒目录默认 ST 等异频并组）。② **IF-IP-DOR-14** 暂存批次：同组 CREATE/UPDATE 与库内既有成员对齐校验；不一致 → **EX-IP-ORD-308**。③ **IF-IP-DOR-17** 并组赋组：待并入行与目标组既有成员频次须唯一；不一致 → **EX-IP-ORD-308**。④ **前端**：编辑卡改频次须同步同组；选目录品项时若行已成组，**禁止**用目录默认频次覆盖组内已有频次。⑤ **拆组**不校验。⑥ 与 **BR-IP-ORD-010** 组号规则并列，不替代滴速等同组展示字段同步 | IF-IP-DOR-14/17 |
 | **BR-IP-ORD-034** | **pending 调价禁止签发（对齐 BR-PRC-LOCK-007）**：IF-IP-DOR-15 签发前对本批药品定义调用 `PendingPriceAdjustmentSignGate`；任一条存在 `pending` 则整批拒绝（`PRICE_ADJUSTMENT_004`） | IF-IP-DOR-15 |
 | **BR-IP-ORD-028** | **嘱托医嘱**：① **目录**：诊疗目录维护固定项，名称精确 **「嘱托」**；**`category_code=52`**（术语 `activity_category_code`「嘱托」）→ 开嘱写 **`ServiceRequest.category_enum=52`**；`type_enum` 可用 **其他（5）**；定价 **0 元**、单位 **次**；`pricing_flag` 可不参与划价（或等价 0 价）。② **范围**：**仅住院**长/临可开（`therapy_enum=LONG_TERM`/`TEMPORARY` 均可）；**禁止**以出院带药 therapy 开嘱托；**门诊**目录与写路径**禁开**（契约落 **AS-OP-DOR-003**，住院本文不实现门诊过滤）。③ **开立**：医生从 **IF-IP-DOR-11** 检索选中「嘱托」后，**必填**自由文本 → 落库 **`ServiceRequest.entrust_content`**（空/空白 → **EX-IP-ORD-306**）；`generate_source_enum=DOCTOR_PRESCRIPTION`；数量默认 **1**、单位 **次**（与目录一致）；医生可填 **`rate_code`/频次**，**仅展示**（列表/打印），**不**驱动护士执行计划点。④ **展示**：凡显示嘱托医嘱处，**医嘱内容**优先/唯一展示 **`entrust_content`**（医生站列表 `entrustContent`/`contentSummary`；护士站列表经 **OrderView** 写回 **`adviceDisplayName`**，均委托 **`InpatientEntrustOrderGateSupport#resolveServiceAdviceDisplayName`**；**AS-IP-NUR-002** 出院待执行列表 `displayName` 同源）；前端内容列**不得**只显示目录名「嘱托」。⑤ **下游**：护士站**正常校对、正常执行**（写 **Procedure** 执行记录）；执行时**禁止**创建 `ChargeItem`（**不生成账单**；契约由 **AS-IP-NUR-004** 增补执行侧 BR 承接，本文声明产品意图）。⑥ **识别**：以 **`category_enum=52`** 且/或活动定义名称 **「嘱托」** 判定嘱托行（禁止仅靠备注字段或 `ActivityType` 推断）。⑦ **执行次数（产品意图，承接 **AS-IP-NUR-004 · BR-IP-EXE-042**）**：无论长/临、无论医生开立频次为何，护士站**按「立即」整单只执行一次**（与临嘱单槽同构）；**禁止**按 `rate_code` 多日/多点展开 | IF-IP-DOR-10/11/14/15/22；**AS-IP-NUR-003/004/005**；**AS-IP-NUR-002** ATD-03 |
 | **BR-IP-ORD-029** | **出院带药**：① **模型**：第三种 `TherapyType` code **`DISCHARGE_MEDICATION`**（展示「出院带药」），持久化 `therapy_enum`；**仅住院 IMP**；门诊禁开。② **范围**：药品目录（`med_medication_definition`）均可开；**不开**诊疗/申请单/嘱托/耗材；`quantity`/`unit_code` 语义**同临时（总量）**；**无**处方有效期。③ **开立生命周期**：暂存/签发/签退/并组与住院临时同构（**仅 Request**，遵守 **BR-IP-ORD-006**）；**不提供**停嘱/取消停嘱；就诊写门禁同 **BR-IP-ORD-027**（在院 `IN_PROGRESS`/`ON_HOLD` 可开，结算轨禁写）。④ **展示**：类型列 therapy 文案为「出院带药」（对应图中「临时医嘱」位置）。⑤ **软约定（不硬拒）**：实务为盒药带药；**不建议**勾皮试、开输液类用法；系统**不**因皮试/用法硬拒保存。⑥ **下游（产品意图，承接方见关联 AS）**：护士**校对/执行/不执行/取消执行**与临嘱一致；执行生成账单与 `MedicationDispense` 时**强制不写 `summary_no`**，汇总领药/汇总发药查询**一律过滤**该发放；仅走**住院逐行发药（AS-IP-PHA-001）**；护士办理出院待发药门禁（**AS-IP-NUR-002**）将未发完出院带药计入待发药项 | IF-IP-DOR-10/11/14/15/16/17/22；护士/药房 AS |
 | **BR-IP-ORD-030** | **首日用量（首次用量）**：① **模型**：`first_dose` / `first_dose_unit_code`（**DM-MED-003** / **BR-MRQ-010**）；习惯称「首日」，语义为**首次执行**用量，**不是**开立日每个频次点换量。② **范围**：**仅长期药品**（`therapy_enum=LONG_TERM`）可填；**临时 / 出院带药 / 诊疗**禁止（非长期须空）。③ **开立**：编辑卡按**计量单位**可选填（同写剂量展示）；空 = 首次槽用量仍用常规单次量 `quantity`（有 `quantity_schedule` 时见 **BR-IP-ORD-037**）；有值须 **>0**；**落库**将计量数量换算为**最小/拆零单位**数量+单位（与长期 `quantity`/`unit_code` 同口径，禁止把计量单位码直接写入 `first_dose_unit_code`）。④ **与频次**：频次时钟点**可配置**，开立侧**禁止**写死 8/12/18 等时刻；执行侧点集合一律来自频次域展开。⑤ **废止旧补洞**：不再用「开立日 00:00 展开」把开嘱前已过点全部展开当作加量补洞；有/无首日量均以开嘱相对频次点裁剪（见⑥）。⑥ **下游（产品意图，承接 **AS-IP-NUR-004**）**：以**开嘱时间**为锚；对该频次开嘱日有序计划点：有已过点 → 首次 `planTime`=最近已过点，更早点不展示，开嘱后点照常；尚无已过点 → 首次=`当天第一个点`；已过当天最后一个点 → 首次=最后一个点且当日**只显示该槽**；**不新建** occurrence；`planTime` 仍为频次点，默认 `actualTime`=**开嘱时间 + 2 分钟**（双规，等同帮护士改执行时分；跨日钳开立日末）；**仅首次槽**在填了 `first_dose` 时用量/计价用首日量（已是最小单位），其余槽用常规单次量或分次 schedule（**BR-IP-ORD-037** / **BR-IP-EXE-040**）；发药/账单/库存 Gate **与常规长嘱槽同一路径**；防重锚 `planTime` **不变** | IF-IP-DOR-10/14/22；护士 AS |
 | **BR-IP-ORD-037** | **分次用量不一致（长期药品）**：① **模型**：`dose_schedule` / `quantity_schedule`（**DM-MED-003 · BR-MRQ-035**）；对齐现有 `dose`（计量）与 `quantity`（拆零），**加字段加分支、不改原路径**。② **范围**：**仅住院长期西药/中成药**；临时/出院带药/中药/诊疗**禁止**（须空）。③ **开立 UI**：可选「用量是否不一致」；否 → schedule 空，单剂量框走原逻辑；是 → 按当前频次**每日执行次数**展开 N 个计量剂量框，**展开几个必填几个**（禁止缺/多）；顺序=当日频次点**早→晚**；**只存量，不存时刻**；`dose_unit_code` **必填且各次相同**。④ **落库**：前端按原「计量→拆零」换算写出 `quantity_schedule`（与 `dose_schedule` 段数/顺序一致）；`dose`/`quantity` 可写首项作兜底（给未改读路径），有 schedule 时展示与按槽算量**不依赖**单值。⑤ **校验（IF-IP-DOR-14/15）**：两 schedule 同空或同有值；有值时段数=频次日次数、每段正数、单位非空；非长期或中药携带非空 → 拒绝；改频次后段数须重对齐。⑥ **查询（IF-IP-DOR-10/22）**：长期药行**须下发** `doseSchedule`/`quantitySchedule`（及既有 `dose*`/`quantity*`）；有 schedule 时剂量列按序列展示（如 `2mg,1mg`），**打印可不改**。⑦ **与首日量**：正交可同时填；首次执行槽优先 `first_dose`（**BR-IP-ORD-030**）。⑧ **非目标/不波及**：停嘱/取消停嘱/不执行/取消执行/出院校验与办理、成组、改量链、医嘱模板本期**不**因本能力改规则；schedule 为空时护士算量与今日完全一致。⑨ **下游算量意图**：见 **AS-IP-NUR-004 · BR-IP-EXE-040**（有 schedule 则**分槽取量再累加**，禁止再用「单剂量×次数」） | IF-IP-DOR-10/14/15/22；护士 AS |
-| **BR-IP-REQ-001～008** | 与门诊 **AS-OP-DOR-003 · BR-REQ-001～008** 同义（**`AR` 号**、编辑**取新号**、Detail/remark 口径、LIS/PACS 载荷）；绑定 **IF-IP-DOR-23/24/15**；**仅临嘱**，**不含**出院带药 | IF-IP-DOR-23 / 24 / 15 |
+| **BR-IP-ORD-041** | 目录医保等级=自费的药品/诊疗，保存时后端强制 `contract_id` 为自费合同（前端费用性质下拉亦限制为自费），不可改医保；住院无耗材开立入口（**BR-IP-ORD-012**），耗材走划价/医技/执行路径，同样按目录等级落自费户（**AS-OP-FIN-002 · BR-OPC-040**） | 相关写入口 |
+| **BR-IP-REQ-001～009** | 与门诊 **AS-OP-DOR-003 · BR-REQ-001～009** 同义（**`AR` 号**、编辑**取新号**、Detail/remark 口径、LIS/PACS 载荷、**行级费用性质空则回填就诊默认合同**）；绑定 **IF-IP-DOR-23/24/15**。**BR-IP-REQ-007（住院差）**：检验/检查/治疗申请单**行级**可选 `LONG_TERM`/`TEMPORARY`，**默认临时**；长期须行级 `rate_code`、`quantity` 为单次用量、不写 `execution_count`；临时仍写执行次数；**禁止**出院带药。门诊 **BR-REQ-007** 仍仅临嘱 | IF-IP-DOR-23 / 24 / 15 |
 
 
 ### 1.7 住院医生站 · 长/临/出院带药分轨需求真值
@@ -168,8 +173,9 @@
 | 维度 | 口径 |
 | --- | --- |
 | **交互** | 药品编辑卡片「皮试」开关（与 `skinTestFlag` / 列表 `skinTestFlagText` 回显一致）；**不**提供单独检索「皮试检查」诊疗并手工加行的入口；**换批重做**走工具栏「追加皮试」（**IF-IP-DOR-27**），锚定选中**长期**皮试药 |
+| **目录默认** | **不**跟药典 `MedicationDefinition.skin_test_flag` 预勾；选品/换品后皮试**默认不选**，**纯医生手勾**；追加输液/成组行**不**继承上一行皮试；已落库行回填仍以 Request `skin_test_flag` 为准 |
 | **请求载荷** | `SaveInpatientMedicationAdviceDraftLinePayload.skinTestFlag`（Boolean）；**禁止**前端在 `lines` 中额外拼装 `wkf_activity_definition` 的「皮试检查」行；追加接口仅传 `medicationRequestIds` |
-| **持久化** | 皮试标志写入 `med_medication_request.skin_test_flag`；联动 companion SR 由 **BR-IP-ORD-024** 在 **IF-IP-DOR-14** / **IF-IP-DOR-27** 后台完成（**不**建费用；`based_on` 必锚皮试药） |
+| **持久化** | 皮试标志写入 `med_medication_request.skin_test_flag`（医生勾选真源）；联动 companion SR 由 **BR-IP-ORD-024** 在 **IF-IP-DOR-14** / **IF-IP-DOR-27** 后台完成（**不**建费用；`based_on` 必锚皮试药） |
 
 #### 1.8.2 端到端链路（住院）
 
@@ -354,7 +360,8 @@
 | **开立人** | `requester_id`；开立后**永远**跟在开立时间后展示；改开立时间**不**改开立人 |
 | **停嘱人** | `stopper_id`（新列）；停嘱操作人；跟在停嘱时间后展示；取消停嘱清空；改停嘱时间**不**改停嘱人 |
 | **改时人** | **本期不落库** |
-| **入口** | **IF-IP-DOR-26**：前端传时间种类（开立 / 停嘱）+ 新时间；后端只写对应列 |
+| **入口** | **IF-IP-DOR-26**：前端传时间种类（开立 / 停嘱）+ 新时间；后端只写对应列；**IF-IP-DOR-29** 改错同屏改开立/停嘱，时间窗同下 |
+| **时间窗** | 开立/停嘱 ≥ 入院；有出院时 ≤ 出院；停嘱须严格晚于开立（**IF-IP-DOR-26** 前端提示；**IF-IP-DOR-29** 另拦 **开立+2分钟 ≤ 出院**，前后端） |
 | **门诊** | 本期**不支持**改时间 |
 | **护士站** | 读侧同步展示开立/停嘱时间及开立人/停嘱人（数据同源 Request；契约承接护士 AS） |
 
@@ -385,8 +392,10 @@
 
 | 情形 | 当天理论日消耗 |
 | --- | --- |
-| 多→少 | 按**旧（多）** |
+| 多→少 | 按**新（少）** |
 | 少→多 | 按**新（多）** |
+
+同一自然日停旧+开新时取开立最晚段（新嘱）；权威 **DD-住院长嘱口服一盒一点剩余计数与改量-2026-08 §4.4** / **BR-IP-EXE-038⑤**。
 
 ---
 
@@ -395,24 +404,25 @@
 
 | IF 编号 | 用户动作 | 接口语义（业务） | 读/写 | 关键规则 | 关键状态变化 | 涉及领域 | 查询服务 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IF-IP-DOR-10 | 进入医嘱 Tab、切换患者、切换长/临/**出院带药**、刷新 | 加载当前就诊**医生开立**的药品+诊疗统一列表（可选 **therapyType**：`LONG_TERM`/`TEMPORARY`/`DISCHARGE_MEDICATION`）；**`unitCode`/`unitName` 成对**（**BR-IP-ORD-022**）；**嘱托行**下发 `entrustContent`/`activityType*`（**BR-IP-ORD-028**）；出院带药行 `therapyTypeText=出院带药`（**BR-IP-ORD-029**）；**长期药**下发 `firstDose`/`firstDoseUnitCode`（**BR-IP-ORD-030**）及 **`doseSchedule`/`quantitySchedule`（**BR-IP-ORD-037**）**；**开立时间+开立人、停嘱时间+停嘱人**（**BR-IP-ORD-031**；签发时间可下发但不作主展示）；命中一盒一点口服时下发剩余/已吃/预计领盒日（**BR-IP-EXE-038** 同源）；**TECH 执行科诊疗**下发医技净执行进度 `techPlannedExecutionCount`/`techCompletedCount`/`techCancelledCount`（**BR-IP-ORD-038**，同 **AS-MT-EXE-001**）；**诊疗行**下发执行科室 `performLocationId`/`performLocationName`（优先 `org_id` 组织名，**BR-IP-ORD-038⑤**） | 读 | BR-IP-ORD-004/011/016/**022**/**028**/**029**/**030**/**031**/**032**/**037**/**038**；**BR-IP-EXE-038** | 无 | Med/Service Request；临时/出院带药侧 ChargeItem/Dispense 只读；Procedure（TECH 轴只读）；Organization（执行科名） | InpatientOrderLookupLoader · InpatientOrderListSkeleton（目标态）；InpatientEncounterContextQueryModel 门控；过渡期域查询装配 |
+| IF-IP-DOR-10 | 进入医嘱 Tab、切换患者、切换长/临/**出院带药**、刷新 | 加载当前就诊**医生开立**的药品+诊疗统一列表（可选 **therapyType**：`LONG_TERM`/`TEMPORARY`/`DISCHARGE_MEDICATION`）；**含术式(24)与术前嘱托(52+basedOn)**（与手麻页同 SR，聚邻关联展示；**不含麻醉 25**，见住院手术口径 v0.21）；**`unitCode`/`unitName` 成对**（**BR-IP-ORD-022**）；**嘱托行**下发 `entrustContent`/`activityType*`（**BR-IP-ORD-028**；术前嘱托类型列「术前嘱托」）；出院带药行 `therapyTypeText=出院带药`（**BR-IP-ORD-029**）；**长期药**下发 `firstDose`/`firstDoseUnitCode`（**BR-IP-ORD-030**）及 **`doseSchedule`/`quantitySchedule`（**BR-IP-ORD-037**）**；**开立时间+开立人、停嘱时间+停嘱人**（**BR-IP-ORD-031**；签发时间可下发但不作主展示）；命中一盒一点口服时下发剩余/已吃/预计领盒日（**BR-IP-EXE-038** 同源）；**TECH 执行科诊疗**下发医技净执行进度 `techPlannedExecutionCount`/`techCompletedCount`/`techCancelledCount`（**BR-IP-ORD-038**，同 **AS-MT-EXE-001**）；**诊疗行**下发执行科室 `performLocationId`/`performLocationName`（优先 `org_id` 组织名，**BR-IP-ORD-038⑤**） | 读 | BR-IP-ORD-004/011/016/**022**/**028**/**029**/**030**/**031**/**032**/**037**/**038**；**BR-IP-EXE-038** | 无 | Med/Service Request；临时/出院带药侧 ChargeItem/Dispense 只读；Procedure（TECH 轴只读）；Organization（执行科名） | InpatientOrderLookupLoader · InpatientOrderListSkeleton（目标态）；InpatientEncounterContextQueryModel 门控；过渡期域查询装配 |
 | IF-IP-DOR-11 | 编辑卡片检索：全部/药品/诊疗、关键字、翻页 | 分页 **ProductDefinition**（**不含耗材**；**含嘱托**固定项）；库存/定价/单位 bands 同门诊（**占用 `unit_code`→拆零预减**，**BR-IP-ORD-018**）；出院带药 Tab 实务仅选药品（**BR-IP-ORD-029**） | 读 | BR-IP-ORD-001/002/012 / **BR-IP-ORD-018**/**028**/**029** | 无 | ProductDefinition；ServiceLocationTemplate | — |
 | IF-IP-DOR-12 | 选用法或诊疗后加载绑定 | 查询绑定子项/用法绑定的规则 | 读 | — | 无 | ActivityDefinition 等 | — |
 | IF-IP-DOR-13 | — | **已废止**（费用性质下拉并入 **AS-IP-DOR-001**，对齐门诊 **IF-DOR-01** `feeNatureOptions`） | — | — | — | — | — |
 | IF-IP-DOR-18 | 进入 Tab 或切换患者；**申请单弹窗**同接口 | 合并只读：用药频次、给药途径术语下拉；**身体部位树形**下拉（同门诊 **IF-DOR-18**，含拼音/五笔，申请单可模糊过滤）；**样本定义**平面下拉（含拼音/五笔，申请单可模糊过滤） | 读 | — | 无 | 术语；BodyStructure；SpecimenDefinition | — |
-| IF-IP-DOR-19 | 诊疗编辑：按活动定义加载执行科室规则 | 只读可执行科室/地点规则及展示名（**含单品 / 业务类型 / 大类默认**）；**前端下拉回落**同门诊 **BR-ORD-024** | 读 | **BR-IP-ORD-023** | 无 | ActivityExecutionLocation | — |
-| IF-IP-DOR-14 | 保存、删除确认 | **暂存**：**长/临/出院带药均仅 Request**；出院带药行 `therapy_enum=DISCHARGE_MEDICATION`（**BR-IP-ORD-029**）；**长期药品**可透传 `firstDose`/`firstDoseUnitCode`（**BR-IP-ORD-030**；非长期须空）及 **`doseSchedule`/`quantitySchedule`（**BR-IP-ORD-037**；非长期/中药须空；有值须段数=频次日次数）**；**药品行** `skinTestFlag=true` 时**联动**「皮试检查」SR（**不**挂费，**BR-IP-ORD-024**；出院带药软约定不勾）；**嘱托行**必填 `entrustContent`（**BR-IP-ORD-028**）；**同组药品频次一致**（**BR-IP-ORD-033**）；**不**校验库存 | 写 | BR-IP-ORD-003～008、011、012、015、**024**、**028**、**029**、**030**、**033**、**037** | 草稿请求；皮试 companion SR 幂等同步；嘱托正文落库；首日量/分次 schedule 落库 | Med/Service |
-| IF-IP-DOR-15 | 签发 | **签发**：**长/临/出院带药均仅**请求 **ACTIVE**；**选中皮试药**时**自动扩**联动皮试检查 SR（**BR-IP-ORD-024**）；嘱托同行签发；**不**建 Dispense/Charge | 写 | BR-IP-ORD-005～007、**024**、**028**、**029** | 请求 ACTIVE；联动 SR 同步签发 | Med/Service |
-| IF-IP-DOR-16 | 撤回 | **签退**：**长/临/出院带药药品**仅 **signOff**；诊疗 **withdrawSigned**；**TECH 同态已废**（不再过 **BR-IP-ORD-035**）；**签退/删除皮试药**时**对称**处理联动 SR（**BR-IP-ORD-024**） | 写 | BR-IP-ORD-009、**024**、**029** | 请求回草稿；联动 SR 对称签退/软删 | Request |
+| IF-IP-DOR-19 | 诊疗编辑：按活动定义加载执行科室规则 | 只读可执行科室/地点规则及展示名（**含单品 / 业务类型 / 大类默认**，**仅当前时刻时段内**）；无命中补开立科；**前端下拉**同门诊 **BR-ORD-024** | 读 | **BR-IP-ORD-023** | 无 | ActivityExecutionLocation | — |
+| IF-IP-DOR-14 | 保存、删除确认 | **暂存**：**长/临/出院带药均仅 Request**；出院带药行 `therapy_enum=DISCHARGE_MEDICATION`（**BR-IP-ORD-029**）；**长期药品**可透传 `firstDose`/`firstDoseUnitCode`（**BR-IP-ORD-030**；非长期须空）及 **`doseSchedule`/`quantitySchedule`（**BR-IP-ORD-037**；非长期/中药须空；有值须段数=频次日次数）**；**诊疗检验/检查**可透传 `priorityEnum=EM`（**BR-IP-ORD-040**）；**药品行** `skinTestFlag=true` 时**联动**「皮试检查」SR（**不**挂费，**BR-IP-ORD-024**；出院带药软约定不勾）；**嘱托行**必填 `entrustContent`（**BR-IP-ORD-028**）；**删术式草稿**时**级联软删**挂靠术前嘱托草稿（住院手术口径 v0.22）；**同组药品频次一致**（**BR-IP-ORD-033**）；**不**校验库存 | 写 | BR-IP-ORD-003～008、011、012、015、**024**、**028**、**029**、**030**、**033**、**037**、**040** | 草稿请求；皮试 companion SR 幂等同步；嘱托正文落库；首日量/分次 schedule 落库；加急 EM 落库；术式删级联术前嘱托 | Med/Service |
+| IF-IP-DOR-15 | 签发 | **签发**：**长/临/出院带药均仅**请求 **ACTIVE**；**选中皮试药**时**自动扩**联动皮试检查 SR（**BR-IP-ORD-024**）；**选中术式**时**自动扩**挂靠术前嘱托草稿（口径 v0.22）；嘱托同行签发；**不**建 Dispense/Charge | 写 | BR-IP-ORD-005～007、**024**、**028**、**029** | 请求 ACTIVE；联动 SR 同步签发 | Med/Service |
+| IF-IP-DOR-16 | 撤回 | **签退**：**长/临/出院带药药品**仅 **signOff**；诊疗 **withdrawSigned**；**TECH 同态已废**（不再过 **BR-IP-ORD-035**）；**签退/删除皮试药**时**对称**处理联动 SR（**BR-IP-ORD-024**）；**签退术式**时**连带**挂靠术前嘱托 ACTIVE（口径 v0.22） | 写 | BR-IP-ORD-009、**024**、**029** | 请求回草稿；联动 SR 对称签退/软删 | Request |
 | IF-IP-DOR-17 | 并组/拆组 | 批量更新药品**组号**（含出院带药行）；赋组时校验同组频次一致（**BR-IP-ORD-033**） | 写 | BR-IP-ORD-010、**029**、**033** | 组号变更 | MedicationRequest | — |
 | IF-IP-DOR-20 | 停嘱（长期） | 批量**停嘱**所选已开嘱校对的长期药/诊；写 `stop_time` + `stopper_id`；清停嘱校对字段 | 写 | BR-IP-ORD-013/**031** | **STOPPED** + 停嘱轴；进入护士停嘱待校 | Med/Service Request | InpatientOrderLookupLoader · InpatientOrderListSkeleton |
 | IF-IP-DOR-25 | 取消停嘱（长期） | 批量**取消停嘱**所选 **STOPPED** 且**未**停嘱校对的长期行；清停嘱轴与停嘱校对字段 | 写 | BR-IP-ORD-025/**031** | **VERIFIED** 或 **ACTIVE** | Med/Service Request | InpatientOrderLookupLoader · InpatientOrderListSkeleton |
 | IF-IP-DOR-26 | 改开立时间或停嘱时间 | 按行改 Request **开立时间或停嘱时间**之一（前端传时间种类）；**禁止**改签发时间；**不**改开立人/停嘱人 | 写 | BR-IP-ORD-031/**027** | 仅时间列变更；状态不变 | Med/Service Request | — |
 | IF-IP-DOR-27 | 追加皮试检查（长期皮试药） | 对已勾皮试的**长期**药品快捷追加 companion「皮试检查」临嘱；`based_on→该药`；**不**挂费；已有未签发草稿则复用 | 写 | BR-IP-ORD-024/**027** | 新/既有草稿 companion SR | ServiceRequest | DoctorStationSkinTestSyncOrchestrator |
 | IF-IP-DOR-28 | 长期药品**改量** | 停旧（若在用）+ 同药重开草稿；`based_on→源嘱`；药品不可换；可指定停嘱时间；**本 IF 不签发** | 写 | BR-IP-ORD-032/**013**/**027** | 源嘱 STOPPED（若原 VERIFIED）；新药嘱 DRAFT + basedOn | MedicationRequest | `InpatientDoctorStationAdviceAppService#changeLongTermMedicationDoseInpatientDoctorStationAdvice` |
+| IF-IP-DOR-29 | 结算后**嘱托改错** | 废旧开新：新嘱代校代执；旧嘱 `correction_of_id`；旧执行软删；读/打印只出链尾；仅开立人；归档拒绝；**前端时间窗同改时**（入院/出院/开立↔停嘱） | 写 | BR-IP-ORD-039/**028**/**031** | 新嘱主键；旧嘱隐藏；打印认新时间轴与正文 | ServiceRequest + Procedure | `InpatientDoctorStationAdviceAppService#correctSettledEntrustInpatientDoctorStationAdvice` |
 | IF-IP-DOR-21 | 开立出院医嘱 | 创建出院 **ServiceRequest** + **EncounterHistory** 离院里程碑；出院方式为死亡时同事务标记患者死亡 | 写 | BR-IP-ORD-014 | 出院申请已创建；里程碑已记录；死亡出院已回写患者死亡时间 | ServiceRequest；EncounterHistory；Patient | InpatientEncounterContextQueryModel 门控 |
 | IF-IP-DOR-22 | 医嘱查询视图切换 **当前医嘱/历史医嘱** Tab、刷新明细 | 单接口分页加载患者**住院全类型医嘱**统一列表（药品+诊疗；读口径与 **IF-IP-DOR-10** 同构；**是否按处方形式展示由前端处理**；**当前医嘱** Tab 按 `encounterId`；**历史医嘱** Tab 按 `patientId` 查全量并排除当前 `encounterId`；可选 `therapyTypeCode` / `orderingDepartmentId` / `requestStatusEnumIn` 过滤；须与 IF-IP-DOR-10 同一就诊/患者门控） | 读 | BR-IP-ORD-004 | 无 | MedicationRequest + ServiceRequest + ChargeItem（只读聚合） | `InpatientDoctorStationAdviceListAssembler` + `InpatientOrderListMergeAssembler` |
-| IF-IP-DOR-23 | 申请单弹窗「保存」 | 同门诊 **IF-DOR-21**：整张保存；**临嘱** `ServiceRequest` + Detail + 费用草稿；**编辑取新 `AR` 号** | 写 | BR-IP-REQ-001～008 | 新号下 DRAFT 行 | ServiceRequest；Detail；ChargeItem | InpatientEncounterContextQueryModel |
+| IF-IP-DOR-23 | 申请单弹窗「保存」 | 同门诊 **IF-DOR-21**：整张保存；行级长临（默认临时）`ServiceRequest` + Detail；行级 `contractId` 空则回填就诊默认费别（**BR-REQ-009**）；住院**不**挂费用草稿；**编辑取新 `AR` 号** | 写 | BR-IP-REQ-001～009 | 新号下 DRAFT 行 | ServiceRequest；Detail | InpatientEncounterContextQueryModel |
 | IF-IP-DOR-24 | 申请单列表刷新 | 同门诊 **IF-DOR-22**：`encounterId + categoryEnum` | 读 | BR-IP-REQ-003 | 无 | ServiceRequest；Detail | ServiceRequestQueryService |
 
 
@@ -457,7 +467,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 登录科室上下文 |
-| **主路径步骤** | 同 **IF-DOR-11**（**AS-OP-DOR-003**）：**ProductDefinition** 分页（支持 **`prepickedProductKeys`** 组套/历史 ids 收窄）→ **ServiceLocationTemplate** 与库存求交、预减（含**同库位多批**预占顺序消耗，**BR-IP-ORD-018**）、默认可发点 → 返回 **`defaultDispenseLocationId`** → 定价 **SALE**（诊疗）/ **LOT_NUMBER_PRICE**（药品）→ 单位 bands 等；**嘱托**固定项可被关键字/类型检索到（**BR-IP-ORD-028**） |
+| **主路径步骤** | 同 **IF-DOR-11**（**AS-OP-DOR-003**）：**ProductDefinition** 分页（支持 **`prepickedProductKeys`** 组套/历史 ids 收窄）→ **ServiceLocationTemplate** 与库存求交、预减（含**同库位多批**预占顺序消耗，**BR-IP-ORD-018**）、默认可发点 → 返回 **`defaultDispenseLocationId`** → 定价 **SALE**（诊疗）/ 药耗按售价策略（**`0`**=`LOT_NUMBER_PRICE`；**`1`**=`SALE`）→ 单位 bands 等；**嘱托**固定项可被关键字/类型检索到（**BR-IP-ORD-028**） |
 | **关键分支** | 检索范围**仅** `med_medication_definition` + `wkf_activity_definition`（**BR-IP-ORD-012**）；**禁止**返回耗材定义行；**含**名称「嘱托」/`category_code=52` 诊疗行；申请单弹窗同门诊：`categoryEnum` 锚定 21/22/23，可选 **`typeEnum`** 收窄业务类型（术语 `activity_type_code`） |
 | **失败分支** | 检索失败 → EX-IP-ORD-201 |
 | **查询侧说明** | 纯读 |
@@ -507,7 +517,7 @@
 | --- | --- |
 | **触发前提** | 诊疗编辑路径已选 **activityDefinitionId** |
 | **主路径步骤** | 同门诊 **IF-DOR-19**（含开立科室过滤 + 单品/业务类型/大类默认合并，见 **DM-CUS-001 v1.5.0**） |
-| **关键分支（前端，BR-IP-ORD-023）** | 同门诊 **BR-ORD-024**：**IF-IP-DOR-19** 配置优先，无配置 **`executeLocation/init`** 全院科室；**禁止**「当前登录机构」占位 |
+| **关键分支（前端，BR-IP-ORD-023）** | 同门诊 **BR-ORD-024**：**IF-IP-DOR-19** 按时段过滤；时段外/无配置回落开立科；**禁止**「当前登录机构」占位与全院科室回落 |
 | **失败分支** | 门控失败 → EX-IP-ORD-201 |
 | **查询侧说明** | 纯读 |
 
@@ -631,6 +641,20 @@
 
 ---
 
+### IF-IP-DOR-29 结算后嘱托改错
+
+| 项 | 说明 |
+| --- | --- |
+| **方法** | `correctSettledEntrustInpatientDoctorStationAdvice` |
+| **HTTP** | `POST /api/app/inpatientDoctorStationAdvice/correctSettledEntrustInpatientDoctorStationAdvice` |
+| **入参** | `encounterId`、`patientId`、`requestId`（旧嘱）、`entrustContent`、`newOpenedTime`、可选 `newStopTime`/`rateCode`（类型不可改） |
+| **出参** | `success`、`message`、`newRequestId` |
+| **门禁** | 就诊已结算；病案未 `ARCHIVED`；类目 52；开立人=操作人；传停嘱须已停嘱；已改过错/改错产物拒绝；代执行（开立+2min）不得晚于出院；**EX-IP-ORD-312** |
+| **领域** | `correctSettledEntrustAdvice`（废旧开新 + `correction_of_id`）；旧执行 `softDeleteProceduresByRequest`；新执行 create→start→PRIMARY→complete（结果/报告可空，**BR-PRO-004**） |
+| **读/打印** | 列表与打印取数 `correction_of_id IS NULL`；纸面认新嘱正文与开立/校对/停嘱/停嘱校对/执行时刻 |
+| **UI** | 「改错」编辑卡改正文+频次+顶栏开立/停嘱；**自带药/手术勾选只读**；保存前入院/出院窗 + **开立+2分钟 ≤ 出院** |
+| **BR** | **BR-IP-ORD-039** / **BR-IP-ORD-031** / **BR-SRQ-016e** |
+
 ### IF-IP-DOR-28 长期药品改量
 
 
@@ -664,7 +688,7 @@
 
 ### IF-IP-DOR-23 保存申请单（整张）
 
-同门诊 **IF-DOR-21**（**BR-IP-REQ-001～008**）。住院差异：**临嘱**路径建 **`ChargeItem` 草稿**；**长期**申请单无产品入口（**BR-IP-REQ-007** 文档口径）；就诊门控 **IMP** + **`InpatientEncounterContextQueryModel`**。**整单诊断**：请求 **`encounterDiagnosisIds`**（有序 ids 串，主诊 id 第一）与 **`orgId` 同级**（见 **AS-OP-DOR-003-SDD §3.5.4**）。
+同门诊 **IF-DOR-21**（**BR-IP-REQ-001～009**）。住院差异：行级 `therapyTypeCode`（默认 `TEMPORARY`，可选 `LONG_TERM`）与行级 `rateCode`（长期必填）；**不**挂 `ChargeItem`（费用在护士执行）；禁止出院带药；就诊门控 **IMP** + **`InpatientEncounterContextQueryModel`**。**整单诊断**：请求 **`encounterDiagnosisIds`**（有序 ids 串，主诊 id 第一）与 **`orgId` 同级**（见 **AS-OP-DOR-003-SDD §3.5.4**）。**行级费用性质**：同门诊 **BR-REQ-009**（空则回填就诊默认合同）。
 
 **编辑口径（与门诊一致）**：请求传 **`previousPrescriptionNo`**（旧 `AR` 号）→ 校验旧号下**全部为 DRAFT** → **`removeServiceRequestDraft`**（连带 Detail）+ 作废未计费费用 → **`getSeqByDay` 取新 `AR` 号**重建 → 响应返回**新** `prescriptionNo`（**不沿用**旧号，**BR-IP-REQ-002**）。
 
@@ -683,7 +707,7 @@
 | 语义代码 | 场景 | 用户提示方向 | 可重试 |
 | --- | --- | --- | --- |
 | EX-IP-ORD-102 | 删除行存在已收费费用 | 已收费无法删除，请刷新核对 | 否 |
-| EX-IP-ORD-103 | 签退存在已收费费用 | 已收费无法签退 | 否 |
+| EX-IP-ORD-103 | 签退门控未满足（净执行 / 待发或净已发 / 不可回退费用） | 由 `InpatientAdviceRevokeGate` **分因**提示，例：「该医嘱无法签退：已执行（10-24）；待发药（10-25）。请先处理后再签退」（与 **AS-IP-NUR-003 EX-IP-AUD-301 / BR-IP-AUD-013** 同构，动作词为签退；费用：`SETTLED`/`REFUNDING` 硬拦，`PENDING_SETTLEMENT` 按金额轧差） | 否 |
 | EX-IP-ORD-309 | **预留不抛**：历史签退同态码（**BR-IP-ORD-035 已废**） | — | — |
 | EX-IP-ORD-107 | 就诊已待结算/已结算/已离院 | 患者已办理出院或已结算，不可变更医嘱及费用 | 否 |
 | EX-IP-ORD-106 | 签退无关联费用 | 无关联账单数据 | 否 |
@@ -790,6 +814,26 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.77 | 2026-12-11 | **BR-IP-REQ-009 / IF-IP-DOR-23**：申请单行费用性质空则回填就诊默认合同（同门诊 **BR-REQ-009**）；对齐 **AS-SDD v1.73**；代码先行回写 |
+| v1.76 | 2026-12-03 | **BR-IP-REQ-007（住院差）**：检验/检查/治疗申请单行级可选长期/临时（默认临时；长期须行级频次）；去掉「长期无申请单」非目标；对齐 **AS-SDD v1.72**；代码先行回写 |
+| v1.75 | 2026-12-01 | **BR-IP-ORD-041**：住院开嘱目录自费等级强制自费合同；代码先行回写 |
+| v1.74 | 2026-11-28 | **IF-IP-DOR-11**：药耗定价按售价策略 0/1（对齐门诊母版 AS-OP-DOR-003 / 售价策略 DD） |
+| v1.73 | 2026-11-26 | **代码先行回写**：§1.13.3 改量当天一律按**新嘱**（废止多→少按旧）；交叉 **AS-IP-NUR-004 · BR-IP-EXE-038⑤** / 口服 DD §4.4 |
+| v1.73 | 2026-12-07 | **签退费用净额**：`InpatientAdviceRevokeGate` 对 `PENDING_SETTLEMENT` 按 `total_price` 轧差（取消执行冲销留痕正负成对后不误拦）；交叉 **AS-IP-NUR-003 v1.38** / **BR-IP-CXL-008**；**EX-IP-ORD-103** 口径同步；代码先行回写 |
+| v1.72 | 2026-11-18 | **代码先行回写**：**BR-IP-ORD-040**：住院 IF-IP-DOR-14 透传/IF-IP-DOR-10 回显 `priorityEnum=EM`（急采）；对齐门诊 IF-DOR-14；交叉 **AS-IP-NUR-004 · BR-IP-EXE-045**；对齐 **AS-SDD v1.71** |
+| v1.71 | 2026-11-12 | **代码先行回写**：**BR-IP-ORD-039⑦** / **BR-IP-ORD-031⑥**：**IF-IP-DOR-29** 改错保存与改时同口径前端时间窗（入院下界/出院上界/停嘱晚于开立）；对齐 **AS-SDD v1.70** |
+| v1.70 | 2026-11-12 | **代码先行回写**：**IF-IP-DOR-29** 改为废旧开新：`correction_of_id`、旧执行软删、新嘱代校代执、读/打印只出链尾；对齐 **DM-WKF-004 v1.1.50** |
+| v1.69 | 2026-11-12 | **代码先行回写**：**IF-IP-DOR-29**：可选停嘱时间 + 停嘱校对同步；UI 改错进编辑卡、时间走行内改时；对齐 **DM-WKF-004 v1.1.49** |
+| v1.68 | 2026-11-12 | **代码先行回写**：**IF-IP-DOR-29 / BR-IP-ORD-039**：结算后嘱托改错（病案首页）；同步校/停嘱校对；执行展示 +2 分钟；**EX-IP-ORD-312**；对齐 **DM-WKF-004 v1.1.48** / **DM-CLN-004 v1.1.5** / **AS-SDD** |
+| v1.67 | 2026-10-29 | §1.4 **麻醉申请口径**：主线迁 **AS-IP-ANES-WS-001**；对齐 **`住院手术-已定业务口径` v0.28** |
+| v1.66 | 2026-10-29 | **代码先行回写**：**BR-IP-ORD-028 扩**：嘱托 `entrustTypeEnum`（SURGERY/SELF_BROUGHT_MED）；手术嘱托强制临时+立即、落麻醉方法/医师；IF-IP-DOR-14 载荷透传；对齐住院手术口径 **v0.24** / **DM-WKF-004 v1.1.47** |
+| v1.65 | 2026-10-27 | **IF-IP-DOR-19 / BR-IP-ORD-023**：执行科室按当前时刻时段过滤；时段外回落开立科；对齐 **DM-CUS-001 v1.5.2** / **AS-SDD v1.66** |
+| v1.64 | 2026-10-27 | **签退 Gate 提示**：`InpatientAdviceRevokeGate` 按已执行/待发药/已发未退完/费用分因并带业务日；**EX-IP-ORD-103** 文案对齐；交叉 **AS-IP-NUR-003 v1.36**；代码先行回写 |
+| v1.63 | 2026-10-27 | **代码先行回写**：§1.8.1 皮试**取消药典预勾**——选品/换品默认不选，纯医生手勾；对齐 **AS-OP-DOR-003 v1.80** / **DM-MED-001/003** |
+| v1.62 | 2026-10-26 | **代码先行回写**：IF-IP-DOR-14/15/16 **术式连带术前嘱托**（删草稿级联、签发/签退扩目标）；对齐住院手术口径 **v0.22** |
+| v1.61 | 2026-10-26 | **代码先行回写**：IF-IP-DOR-10 医嘱列表**展示术式+术前嘱托**（麻醉仍排除），与手麻同 SR、聚邻关联；对齐住院手术口径 **v0.21** / **DM-WKF-004 v1.1.45** |
+| v1.60 | 2026-10-25 | **代码先行回写**：§1.3 **拆零最高 6 位、界面默认两位观感**（`roundMedicationSplitQty` + 动态 `precision` + 库 `quantity`→`numeric(18,6)`）；对齐 **DM-MED-003 v1.3.39**；常规开立无感，边际剂量不抹零；执行抬整仍 **BR-IP-EXE-036** |
+| v1.59 | 2026-10-21 | **签退门控**：药品签退共用 `InpatientAdviceRevokeGate`；待退是否硬拦受 `InpatientPendingRefundClinicalBindingPolicy`（默认仍硬拦；国基院点可放开）；交叉 **AS-IP-NUR-003 v1.35**；代码先行回写 |
 | v1.58 | 2026-10-15 | **代码先行回写**：**BR-IP-ORD-028③⑦**：嘱托频次仅展示；护士执行整单一次（承接 **AS-IP-NUR-004 · BR-IP-EXE-042**）；§1.9 同步 |
 | v1.57 | 2026-10-12 | **剂量展示**：IF-IP-DOR-10/22 列表 `dosageDisplay`/`dailyDoseDisplay` 经 `MedicationDosageDisplayAssembler`——目录 `injectFlag` 且拆零&lt;1 主显计量单位（与护士站 OrderView 同源）；对齐 **AS-IP-NUR-003 v1.29** |
 | v1.56 | 2026-10-11 | **BR-IP-REQ-005**（随门诊 **BR-REQ-005**）：检查部位 / 检验样本 / 治疗部位均选填；与 **AS-OP-DOR-003 v1.75** / **AS-OP-DOR-003-SDD v3.60** 同口径 |

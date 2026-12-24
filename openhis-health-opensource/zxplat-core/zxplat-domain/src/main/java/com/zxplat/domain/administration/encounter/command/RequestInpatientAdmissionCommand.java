@@ -32,12 +32,24 @@ public class RequestInpatientAdmissionCommand extends BatchCommand<RequestInpati
         private Long targetDepartmentId;
         /** 申请医师主键。 */
         private Long requestDoctorId;
+        /**
+         * 意向主治医生主键（可选）。
+         *
+         * <p>有值时落活动 {@code ATTENDING_DOCTOR}；空则仅申请医生 {@code ADMITTER}。</p>
+         */
+        private Long attendingDoctorId;
         /** 意向病区位置主键（{@code LocationForm.WARD}）。 */
         private Long wardId;
         /** 入院来源编码（转诊等）。 */
         private String admitSourceCode;
         /** 入院途径编码。 */
         private String inWayCode;
+        /**
+         * 治疗类别字典码（医保 {@code trt_type}：1 西医 / 2.1 中医 / 2.2 民族医 / 3 中西医）。
+         *
+         * <p>门诊转住院采集后写入住院线头表，供登记回显与病案首页 autoFill；可空表示未指定。</p>
+         */
+        private String trtTypeCode;
         /** 病情优先级编码。 */
         private String priorityCode;
         /**

@@ -58,4 +58,7 @@ public class ProductDefinitionSelectionTerminologyMaps {
 
     /** 医保等级 {@code CHRGITM_LV}（键为等级码字符串）。 */
     private Map<String, String> chrgitmLvLabelByCode = Collections.emptyMap();
+
+    /** 病案结算类型 {@code mr_settlement_type_code}（三大目录共用）。 */
+    private Map<String, String> mrSettlementTypeLabelByCode = Collections.emptyMap();
 }

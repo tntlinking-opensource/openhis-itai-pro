@@ -29,6 +29,13 @@ public class CreateInventoryOpeningRequest {
     @Schema(description = "库房主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long locationId;
 
+    /**
+     * 目的货位主键；可空（挂库房级）；未启用货位须空，已启用时可空或填该库启用态货位。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 经手人医务人员主键（可选）。 */
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "经手人")

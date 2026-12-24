@@ -236,6 +236,24 @@
   max-width: 100%;
 }
 
+.elep-rx-header__diag-trigger {
+  display: flex;
+  align-items: center;
+  width: 240px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-fill-color-blank);
+  cursor: pointer;
+  text-align: left;
+}
+
+.elep-rx-header__diag-trigger:hover {
+  border-color: var(--el-color-primary);
+}
+
 .elep-rx-header__diag-name {
   min-width: 0;
   overflow: hidden;
@@ -285,6 +303,18 @@
 .elep-rx-panel__search-input {
   width: 320px;
   max-width: 100%;
+  min-width: 0;
+}
+
+.elep-rx-panel__drug-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: min(480px, 100%);
+}
+
+.elep-rx-panel__drug-search .el-input {
+  flex: 1 1 auto;
   min-width: 0;
 }
 

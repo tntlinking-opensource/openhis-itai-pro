@@ -8,6 +8,9 @@ import { SERVICE_APPLY_KIND_LABEL } from '#/views/outpatient/doctor-station/serv
 import { detailTargetIds } from '#/views/outpatient/doctor-station/service-apply/service-apply.service';
 
 import {
+  collectServiceApplyRemarkTexts,
+  resolveServiceApplyPrintItemDetailText,
+  resolveServiceApplyPrintQuantityText,
   type ServiceApplyPrintItemLine,
   toServiceApplyItemLine,
 } from '../service-apply-print-items';
@@ -164,7 +167,8 @@ export function buildTestPrintData(source: TestPrintSource): TestPrintData {
       toServiceApplyItemLine(
         source.applyKind,
         str(line.activityName),
-        buildLineSpecimenTypeText(source, line, index),
+        resolveServiceApplyPrintItemDetailText(buildLineSpecimenTypeText(source, line, index)),
+        resolveServiceApplyPrintQuantityText(line),
       ),
     )
     .filter((line): line is ServiceApplyPrintItemLine => line !== null);
@@ -172,7 +176,7 @@ export function buildTestPrintData(source: TestPrintSource): TestPrintData {
   const detailText = joinUniqueNonEmpty(
     lines.map((line, index) => buildLineSpecimenTypeText(source, line, index)),
   );
-  const precautionText = joinUniqueNonEmpty(lines.map((line) => line.remark));
+  const precautionText = joinUniqueNonEmpty(collectServiceApplyRemarkTexts(lines));
   const performDepartmentName = str(source.performOrgName);
   return {
     documentTitle: `${SERVICE_APPLY_KIND_LABEL.lab}申请单`,

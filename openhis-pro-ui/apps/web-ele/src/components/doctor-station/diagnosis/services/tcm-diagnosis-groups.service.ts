@@ -23,7 +23,7 @@ export function resolveTcmDiagnosisHttp(scope: DoctorStationDiagnosisScope = 'ou
   return tcmHttpByScope[scope];
 }
 
-/** 病证组是否同一对病名+证候目录 */
+/** 病证组是否同一对病名+证候目录（缺侧按空串比较，支持仅病或仅证） */
 export function isSameTcmDiagnosisGroupPair(
   row: Pick<TcmDiagnosisGroupRowDto, 'diseaseDefinitionId' | 'syndromeDefinitionId'>,
   diseaseDefinitionId: string,
@@ -35,18 +35,18 @@ export function isSameTcmDiagnosisGroupPair(
   );
 }
 
-/** 已保存病证组行 → IF-DOR-32 保存子项 */
+/** 已保存病证组行 → IF-DOR-32 保存子项（允许仅病或仅证） */
 export function mapTcmGroupRowToSaveItem(
   row: TcmDiagnosisGroupRowDto,
 ): TcmDiagnosisGroupItemRequest | null {
   const diseaseDefinitionId = preserveApiIdForRequest(row.diseaseDefinitionId);
   const syndromeDefinitionId = preserveApiIdForRequest(row.syndromeDefinitionId);
-  if (!diseaseDefinitionId || !syndromeDefinitionId) return null;
+  if (!diseaseDefinitionId && !syndromeDefinitionId) return null;
   return {
     tcmSyndromeGroup: preserveApiIdForRequest(row.tcmSyndromeGroup) || undefined,
-    diseaseDefinitionId,
+    diseaseDefinitionId: diseaseDefinitionId || undefined,
     diseaseConditionId: preserveApiIdForRequest(row.diseaseConditionId) || undefined,
-    syndromeDefinitionId,
+    syndromeDefinitionId: syndromeDefinitionId || undefined,
     syndromeConditionId: preserveApiIdForRequest(row.syndromeConditionId) || undefined,
     primaryFlag: row.primaryFlag === 1 ? 1 : 0,
     rank: Number(row.rank ?? 0) > 0 ? Number(row.rank) : 1,
@@ -55,38 +55,38 @@ export function mapTcmGroupRowToSaveItem(
   };
 }
 
-/** 新建病证组保存子项（组号由后端分配） */
+/** 新建病证组保存子项（组号由后端分配；疾病/证候可只填一侧） */
 export function buildNewTcmGroupSaveItem(
-  disease: TcmDiagnosisPick,
-  syndrome: TcmDiagnosisPick,
+  disease: null | TcmDiagnosisPick,
+  syndrome: null | TcmDiagnosisPick,
   options: { primaryFlag: number; rank: number },
 ): TcmDiagnosisGroupItemRequest {
   return {
-    diseaseDefinitionId: preserveApiIdForRequest(disease.conditionDefinitionId) ?? '',
-    syndromeDefinitionId: preserveApiIdForRequest(syndrome.conditionDefinitionId) ?? '',
+    diseaseDefinitionId: preserveApiIdForRequest(disease?.conditionDefinitionId) || undefined,
+    syndromeDefinitionId: preserveApiIdForRequest(syndrome?.conditionDefinitionId) || undefined,
     primaryFlag: options.primaryFlag,
     rank: options.rank,
-    diagnosisDesc: formatTcmDiagnosisDisplayName(disease.conditionName, syndrome.conditionName),
+    diagnosisDesc: formatTcmDiagnosisDisplayName(disease?.conditionName, syndrome?.conditionName),
   };
 }
 
 /**
  * 在已有病证组基础上追加一组（全量提交 IF-DOR-32）。
- * 后端会为病、证各写一条事实，并用 {@code tcmSyndromeGroup} 关联。
+ * 允许仅病、仅证或两者；后端会为已选侧写事实，并用 {@code tcmSyndromeGroup} 关联。
  */
 export async function appendTcmDiagnosisGroupBatch(
   encounterId: string,
   patientId: string,
-  disease: TcmDiagnosisPick,
-  syndrome: TcmDiagnosisPick,
+  disease: null | TcmDiagnosisPick,
+  syndrome: null | TcmDiagnosisPick,
   saveAsMainDiagnosis: boolean,
   scope: DoctorStationDiagnosisScope = 'outpatient',
 ): Promise<'duplicate' | 'saved'> {
   const tcmHttp = resolveTcmDiagnosisHttp(scope);
-  const diseaseDefinitionId = preserveApiIdForRequest(disease.conditionDefinitionId) ?? '';
-  const syndromeDefinitionId = preserveApiIdForRequest(syndrome.conditionDefinitionId) ?? '';
-  if (!diseaseDefinitionId || !syndromeDefinitionId) {
-    throw new Error('中医病证目录未选择完整');
+  const diseaseDefinitionId = preserveApiIdForRequest(disease?.conditionDefinitionId) ?? '';
+  const syndromeDefinitionId = preserveApiIdForRequest(syndrome?.conditionDefinitionId) ?? '';
+  if (!diseaseDefinitionId && !syndromeDefinitionId) {
+    throw new Error('请至少选择中医疾病或证候');
   }
 
   const listRes = await tcmHttp.httpListTcmDiagnosisGroups({ encounterId, patientId });
@@ -100,7 +100,7 @@ export async function appendTcmDiagnosisGroupBatch(
     return 'duplicate';
   }
 
-  // 已有组转保存子项，保留组号与事实 id 供全量 upsert
+  // 已有组转保存子项，保留组号与事实 id 供全量 upsert（含历史单侧组）
   let groups = existingRows
     .map(mapTcmGroupRowToSaveItem)
     .filter((item): item is TcmDiagnosisGroupItemRequest => item !== null);

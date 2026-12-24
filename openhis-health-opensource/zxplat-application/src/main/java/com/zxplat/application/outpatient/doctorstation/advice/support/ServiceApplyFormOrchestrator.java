@@ -22,7 +22,7 @@ import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAs
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemDomainService;
 import com.zxplat.domain.administration.location.service.LocationQueryService;
-import com.zxplat.domain.custom.activityexecutionlocation.queries.model.ExecutionRuleListQueryModel;
+import com.zxplat.domain.custom.activityexecutionlocation.queries.model.ExecutionRuleHitQueryModel;
 import com.zxplat.domain.custom.activityexecutionlocation.service.ActivityExecutionLocationQueryService;
 import com.zxplat.domain.share.constants.AggregateTypeConstants;
 import com.zxplat.domain.share.constants.BusinessSequenceConstants;
@@ -35,6 +35,7 @@ import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.share.enums.TherapyType;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
+import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
 import com.zxplat.domain.workflow.activitydefinition.entity.ActivityDefinition;
 import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
@@ -158,9 +159,10 @@ public class ServiceApplyFormOrchestrator {
      * @param encounterDiagnosisIds  整单绑定就诊诊断有序 ids 串；可空
      * @param previousPrescriptionNos 编辑时旧申请单号全集；新建可空/空列表；拆多张再保存须传齐
      * @param lines                   明细行
-     * @param executionCount          整单执行次数回落值；行未传时使用；空或 ≤0 时回落为 1
-     * @param operatorId              操作人
-     * @param chargeDraftCreator      费用草稿创建回调；门诊注入实现，住院传 {@code null}
+     * @param executionCount               整单执行次数回落值；行未传时使用；空或 ≤0 时回落为 1
+     * @param operatorId                   操作人
+     * @param persistInpatientLineTherapy  true=住院按行写入长临与频次；false=门诊固定临时
+     * @param chargeDraftCreator           费用草稿创建回调；门诊注入实现，住院传 {@code null}
      * @return 新号列表与对齐的 requestId 列表
      * @throws BusinessException 旧号校验失败、行/Detail 校验失败或产品定义缺失
      */
@@ -175,6 +177,7 @@ public class ServiceApplyFormOrchestrator {
         List<ServiceApplyFormLineSpec> lines,
         Integer executionCount,
         Long operatorId,
+        boolean persistInpatientLineTherapy,
         ChargeDraftCreator chargeDraftCreator
     ) {
         // Gate：明细与整单执行科室为必填，否则无法形成合法申请单。
@@ -196,14 +199,19 @@ public class ServiceApplyFormOrchestrator {
             ServiceApplyFormLineSpec line = lines.get(i);
             validateApplyFormLine(line);
             ProductDefinitionDisplayDto productRow = loadActivityProduct(line.getActivityDefinitionId());
-            Integer lineExecutionCount =
-                resolveLineExecutionCount(line.getExecutionCount(), resolvedFormExecutionCount);
+            // Pre：住院按行解析长临/频次；门诊固定临时、清空频次
+            String lineTherapyEnum = resolveApplyFormTherapyEnum(line, persistInpatientLineTherapy);
+            String lineRateCode = resolveApplyFormRateCode(line, lineTherapyEnum);
+            Integer lineExecutionCount = resolveApplyFormLineExecutionCountForPersist(
+                line, lineTherapyEnum, resolvedFormExecutionCount);
             Long lineOrgId = this.resolveLineExecutingOrgId(orderingOrgId, formOrgId, productRow);
             PreparedApplyFormLine prepared = new PreparedApplyFormLine();
             prepared.line = line;
             prepared.productRow = productRow;
             prepared.lineOrgId = lineOrgId;
             prepared.lineExecutionCount = lineExecutionCount;
+            prepared.lineTherapyEnum = lineTherapyEnum;
+            prepared.lineRateCode = lineRateCode;
             prepared.originalIndex = i;
             preparedLines.add(prepared);
         }
@@ -241,6 +249,8 @@ public class ServiceApplyFormOrchestrator {
                     resolvedCategory,
                     prepared.line,
                     prepared.lineExecutionCount,
+                    prepared.lineTherapyEnum,
+                    prepared.lineRateCode,
                     operatorId,
                     sortNumber++,
                     prepared.productRow);
@@ -276,17 +286,24 @@ public class ServiceApplyFormOrchestrator {
         return result;
     }
 
-    /** 保存前预解析行：执行科、次数、入参下标。 */
+    /** 保存前预解析行：执行科、次数、长临、频次、入参下标。 */
     private static final class PreparedApplyFormLine {
         private ServiceApplyFormLineSpec line;
         private ProductDefinitionDisplayDto productRow;
         private Long lineOrgId;
         private Integer lineExecutionCount;
+        /** 已解析治疗类型 code（门诊固定临时）。 */
+        private String lineTherapyEnum;
+        /** 长期频次 code；临时为 null。 */
+        private String lineRateCode;
         private int originalIndex;
     }
 
     /**
-     * 按开立科室 + 诊疗定义解析本行执行科室：命中规则取首条（单品优先于类型/大类）；无命中回落整单。
+     * 按开立科室 + 诊疗定义 + 当前时刻解析本行执行科室；无时段命中时回落整单执行科（通常即开立科）。
+     *
+     * <p>与医生站 IF-DOR-19 / 取药科室同口径：评核时刻为服务器 {@code LocalTime.now()}，
+     * 命中顺序单品 → 业务类型层 → 大类默认（{@code findByActivityAndTime}）。</p>
      *
      * @param orderingOrgId 就诊开立科室
      * @param formOrgId     整单执行科室回落
@@ -297,24 +314,23 @@ public class ServiceApplyFormOrchestrator {
         Long orderingOrgId,
         Long formOrgId,
         ProductDefinitionDisplayDto productRow) {
+        // Gate：缺开立科或诊疗锚点时无法按规则解析，沿用整单执行科
         if (orderingOrgId == null || productRow == null || productRow.getProductDefinitionId() == null) {
             return formOrgId;
         }
-        List<ExecutionRuleListQueryModel> rules =
-            this.activityExecutionLocationQueryService.listExecutionRulesForActivityResolution(
+        // Pre：按当前时刻取单条最优先命中（时段外返回 null → 回落开立/整单科）
+        ExecutionRuleHitQueryModel hit =
+            this.activityExecutionLocationQueryService.findByActivityAndTime(
                 orderingOrgId,
                 productRow.getProductDefinitionId(),
                 productRow.getCategoryCode(),
-                productRow.getActivityTypeCode());
-        if (rules == null || rules.isEmpty()) {
-            return formOrgId;
+                productRow.getActivityTypeCode(),
+                null);
+        // 时段内命中且配置了执行科 → 写入该科
+        if (hit != null && hit.getExecutionOrgId() != null) {
+            return hit.getExecutionOrgId();
         }
-        // 业务：排序已由 QueryService 保证单品优先；取首条非空执行科
-        for (ExecutionRuleListQueryModel rule : rules) {
-            if (rule != null && rule.getExecutionOrgId() != null) {
-                return rule.getExecutionOrgId();
-            }
-        }
+        // 无规则或时段外：回落整单执行科（申请单头常等于开立科，对齐 BR-ACT-EXEC-005）
         return formOrgId;
     }
 
@@ -712,7 +728,9 @@ public class ServiceApplyFormOrchestrator {
      * @param prescriptionNo         新 AR 申请单号
      * @param categoryCode           已解析类别 code
      * @param line                   明细行 Spec
-     * @param executionCount         已解析的本行执行次数（≥1）
+     * @param executionCount         已解析的本行执行次数（临嘱 ≥1；长期为 null）
+     * @param therapyEnum            已解析治疗类型 code
+     * @param rateCode               长期频次 code；临时为 null
      * @param operatorId             操作人
      * @param sortNumber             组内排序号
      * @param productRow             活动对应产品定义（单位校验用）
@@ -727,6 +745,8 @@ public class ServiceApplyFormOrchestrator {
         String categoryCode,
         ServiceApplyFormLineSpec line,
         Integer executionCount,
+        String therapyEnum,
+        String rateCode,
         Long operatorId,
         int sortNumber,
         ProductDefinitionDisplayDto productRow
@@ -744,7 +764,8 @@ public class ServiceApplyFormOrchestrator {
         // Cmd：本行执行次数写入 ServiceRequest（护士站可执行次数上限）。
         item.setExecutionCount(executionCount);
         item.setCategoryEnum(categoryCode);
-        item.setTherapyEnum(TherapyType.TEMPORARY.getCode());
+        item.setTherapyEnum(therapyEnum);
+        item.setRateCode(rateCode);
         item.setOrgId(orgId);
         item.setRequesterId(operatorId);
         item.setGenerateSourceEnum(GenerateSource.DOCTOR_PRESCRIPTION.getCode());
@@ -755,6 +776,8 @@ public class ServiceApplyFormOrchestrator {
         item.setEncounterDiagnosisIds(encounterDiagnosisIds);
         // Cmd：按项目加急（EM）；空则非急
         item.setPriorityEnum(line.getPriorityEnum());
+        // Cmd：费用性质合同；空则不写（应用层应已按就诊默认费别补齐）
+        item.setContractId(line.getContractId());
         item.setDetailItems(mapDetailCommands(line.getDetailItems()));
         cmd.setItem(item);
         return cmd;
@@ -785,6 +808,91 @@ public class ServiceApplyFormOrchestrator {
             return lineExecutionCount;
         }
         return formExecutionCount;
+    }
+
+    /**
+     * 解析申请单行治疗类型：门诊固定临时；住院按行 code，空回落临时。
+     *
+     * @param line                         行 Spec
+     * @param persistInpatientLineTherapy  true=住院按行解析
+     * @return {@code LONG_TERM} 或 {@code TEMPORARY}
+     */
+    private static String resolveApplyFormTherapyEnum(
+        ServiceApplyFormLineSpec line,
+        boolean persistInpatientLineTherapy
+    ) {
+        // 门诊申请单无长临入口，固定临时，忽略行上 therapyTypeCode
+        if (!persistInpatientLineTherapy) {
+            return TherapyType.TEMPORARY.getCode();
+        }
+        String raw = "";
+        if (line != null && line.getTherapyTypeCode() != null) {
+            raw = line.getTherapyTypeCode().trim();
+        }
+        // 住院未传或空白：默认临时，兼容旧客户端
+        if (raw.isEmpty()) {
+            return TherapyType.TEMPORARY.getCode();
+        }
+        TherapyType therapyType = EnumUtil.fromCode(TherapyType.class, raw);
+        // 非法 code 直接拒绝，避免落库未知 therapy_enum
+        if (therapyType == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "申请单治疗类型无效");
+        }
+        // 出院带药不开申请单
+        if (therapyType == TherapyType.DISCHARGE_MEDICATION) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "申请单不支持出院带药");
+        }
+        return therapyType.getCode();
+    }
+
+    /**
+     * 解析申请单行频次：仅长期必填；临时清空。
+     *
+     * @param line        行 Spec
+     * @param therapyEnum 已解析治疗类型
+     * @return 长期非空频次；临时 null
+     */
+    private static String resolveApplyFormRateCode(ServiceApplyFormLineSpec line, String therapyEnum) {
+        // 临时行清空频次，与领域「临时不写 rate_code」一致
+        if (!TherapyType.LONG_TERM.getCode().equals(therapyEnum)) {
+            return null;
+        }
+        String rateCode = "";
+        if (line != null && line.getRateCode() != null) {
+            rateCode = line.getRateCode().trim();
+        }
+        // 长期诊疗域不变量：须有频次，否则护士无法展开计划点
+        if (rateCode.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "申请单长期行须指定频次");
+        }
+        return rateCode;
+    }
+
+    /**
+     * 解析落库执行次数：长期不写次数（按频次执行）；临时仍按行/整单回落。
+     *
+     * @param line               行 Spec
+     * @param therapyEnum        已解析治疗类型
+     * @param formExecutionCount 整单回落值（≥1）
+     * @return 临嘱 ≥1；长期 null
+     */
+    private static Integer resolveApplyFormLineExecutionCountForPersist(
+        ServiceApplyFormLineSpec line,
+        String therapyEnum,
+        Integer formExecutionCount
+    ) {
+        // 长期按频次执行，不写临嘱执行次数
+        if (TherapyType.LONG_TERM.getCode().equals(therapyEnum)) {
+            return null;
+        }
+        Integer lineExecutionCount = null;
+        if (line != null) {
+            lineExecutionCount = line.getExecutionCount();
+        }
+        return resolveLineExecutionCount(lineExecutionCount, formExecutionCount);
     }
 
     /**

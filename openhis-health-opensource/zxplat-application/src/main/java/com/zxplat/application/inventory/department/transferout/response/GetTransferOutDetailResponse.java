@@ -45,6 +45,20 @@ public class GetTransferOutDetailResponse {
     @Schema(description = "目的位置主键")
     private Long purposeLocationId;
 
+    /**
+     * 源货位主键；源库房未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /**
+     * 目的货位主键；目的库房未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 源位置类型。 */
     @Schema(description = "源位置类型")
     private String sourceTypeEnum;

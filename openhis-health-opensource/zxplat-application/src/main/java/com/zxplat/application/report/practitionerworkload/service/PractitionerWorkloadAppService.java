@@ -5,6 +5,7 @@
 package com.zxplat.application.report.practitionerworkload.service;
 
 import com.zxplat.application.report.practitionerworkload.assembler.PractitionerWorkloadAssembler;
+import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadDepartmentSettlementRowDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadDetailLineDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadDoctorCardDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadExportRowDto;
@@ -64,6 +65,7 @@ import com.zxplat.application.report.practitionerworkload.support.PractitionerWo
 import com.zxplat.application.report.practitionerworkload.support.PractitionerWorkloadPrescriptionEnricher;
 import com.zxplat.application.shared.chargediscount.ChargeDiscountApplySupport;
 import com.zxplat.application.shared.report.ChargeItemOrderingDoctorFromRequestSupport;
+import com.zxplat.application.shared.report.WorkloadOrganizationIdSupport;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.session.CurrentOperatorResolver;
@@ -162,8 +164,10 @@ public class PractitionerWorkloadAppService {
     /**
      * IF-RPT-WKL-01：工作量统计页初始化。
      *
-     * @param request 可选 encounterScope / organizationId
-     * @return 门诊住院选项、科室/医生下拉与默认日期
+     * <p>查询日期窗以前端入参为准；本接口仅下发占位默认日（当日），近一个月默认由前端组装。</p>
+     *
+     * @param request 可选 encounterScope / organizationIds（刷新医生下拉收窄）
+     * @return 门诊住院选项、科室/医生下拉与默认日期占位
      * @throws BusinessException 未登录或主数据失败
      */
     public LoadPractitionerWorkloadPageInitResponse loadPractitionerWorkloadPageInit(
@@ -179,18 +183,19 @@ public class PractitionerWorkloadAppService {
             }
             // Gate：encounterScope 须为门诊/住院枚举
             this.validateEncounterScope(encounterScope);
-            Long organizationId = null;
+            List<Long> selectedOrganizationIds = List.of();
             if (request != null) {
-                organizationId = request.getOrganizationId();
+                selectedOrganizationIds = WorkloadOrganizationIdSupport.resolveSelectedOrganizationIds(
+                    request.getOrganizationIds(), request.getOrganizationId());
             }
             LocalDate today = LocalDate.now();
             String todayText = today.format(GeneralSharedConstants.DATE_DISPLAY_FORMATTER);
             // Pre：按 encounterScope 加载科室下拉
             List<OptionDto> organizationOptions = this.buildOrganizationOptions(encounterScope);
-            // Pre：医生下拉随科室级联收窄
-            List<OptionDto> practitionerOptions = this.buildPractitionerOptions(organizationId);
+            // Pre：医生下拉随已选科室（可多选并集）级联收窄
+            List<OptionDto> practitionerOptions = this.buildPractitionerOptions(selectedOrganizationIds);
             List<OptionDto> encounterScopeOptions = this.buildEncounterScopeOptions();
-            // Asm：默认日期=当日，默认 Tab=汇总
+            // Asm：默认日期占位=当日（近一个月由前端组装后传查询）；默认 Tab=汇总
             return this.practitionerWorkloadMapper.toLoadPractitionerWorkloadPageInitResponse(
                 encounterScopeOptions,
                 organizationOptions,
@@ -246,10 +251,11 @@ public class PractitionerWorkloadAppService {
             Set<Long> scopedChargeItemIds = this.extractChargeItemIdsFromRows(chargeRows);
             // 无费用行时仍返回挂号净人次，避免与挂号明细对不上被抹零
             if (scopedChargeItemIds.isEmpty()) {
-                String organizationName = this.resolveOrganizationName(
-                    this.resolveSelectedOrgId(request.getRequestingOrgId(), request.getOrganizationId()));
+                Long echoOrgId = this.resolveEchoOrganizationId(request);
+                String organizationName = this.resolveOrganizationName(echoOrgId);
                 PractitionerWorkloadSummaryTotalsDto emptyTotals =
                     this.practitionerWorkloadAssembler.assembleSummaryTotals(List.of(), registrationRows);
+                this.practitionerWorkloadAssembler.applyMedicationSaleTotal(emptyTotals, List.of());
                 this.practitionerWorkloadAssembler.applyOverviewSummary(
                     emptyTotals,
                     new PractitionerWorkloadOverviewSummaryQueryModel());
@@ -258,13 +264,18 @@ public class PractitionerWorkloadAppService {
                     emptyTotals,
                     emptyTotals.getRegistrationNetCountTotal(),
                     PractitionerWorkloadConstants.ENCOUNTER_SCOPE_OUTPATIENT.equals(request.getEncounterScope()));
+                // Asm：无费用行则科室汇总空表/0（不查科室名）
+                List<PractitionerWorkloadDepartmentSettlementRowDto> emptySettlementRows =
+                    this.practitionerWorkloadAssembler.assembleDepartmentSettlementPersonTimes(
+                        List.of(), Map.of(), emptyTotals);
                 return this.practitionerWorkloadMapper.toQueryPractitionerWorkloadSummaryResponse(
                     request.getEncounterScope(),
-                    this.resolveSelectedOrgId(request.getRequestingOrgId(), request.getOrganizationId()),
+                    echoOrgId,
                     organizationName,
                     List.of(),
                     registrationRows,
-                    emptyTotals);
+                    emptyTotals,
+                    emptySettlementRows);
             }
             Set<Long> definitionIds = this.extractDefinitionIdsFromRows(chargeRows);
             // Pre：definition → fin_type_code（BR-RPT-WKL-007）
@@ -290,6 +301,8 @@ public class PractitionerWorkloadAppService {
             // Asm：页脚进售价 = fin_type 行加和（与明细同口径，禁止扫 Payment 另算）
             PractitionerWorkloadSummaryTotalsDto summaryTotals =
                 this.practitionerWorkloadAssembler.assembleSummaryTotals(finTypeRows, registrationRows);
+            // Asm：药品售价独立块（已含于总售价；对照护士站「药品一块」）
+            this.practitionerWorkloadAssembler.applyMedicationSaleTotal(summaryTotals, chargeRows);
             // Pre：收费行无处方号时回落药品请求 prescription_no（同方多味计 1；BR-RPT-WKL-019）
             this.practitionerWorkloadPrescriptionEnricher.enrichMissingPrescriptionNoFromMedicationRequest(chargeRows);
             PractitionerWorkloadOverviewSummaryQueryModel overviewSummary =
@@ -300,16 +313,27 @@ public class PractitionerWorkloadAppService {
                 summaryTotals,
                 summaryTotals.getRegistrationNetCountTotal(),
                 PractitionerWorkloadConstants.ENCOUNTER_SCOPE_OUTPATIENT.equals(request.getEncounterScope()));
-            String organizationName = this.resolveOrganizationName(
-                this.resolveSelectedOrgId(request.getRequestingOrgId(), request.getOrganizationId()));
+            Long echoOrgId = this.resolveEchoOrganizationId(request);
+            String organizationName = this.resolveOrganizationName(echoOrgId);
+            // Asm：各开立科室汇总（人次+售价/进价；BR-RPT-WKL-022；对齐费用明细科室维；禁止另扫库）
+            List<PractitionerWorkloadDepartmentSettlementRowDto> departmentSettlementRows =
+                this.practitionerWorkloadAssembler.assembleDepartmentSettlementPersonTimes(
+                    chargeRows, purchaseByChargeItemId, summaryTotals);
+            // Pre：仅对结果科室批量查名（禁止再扫全量收费行取 orgId）
+            Map<Long, String> settlementOrgNameById =
+                this.loadOrgNamesForDepartmentSettlementRows(departmentSettlementRows);
+            // Asm：回填科室展示名
+            this.practitionerWorkloadAssembler.applyDepartmentSettlementOrgNames(
+                departmentSettlementRows, settlementOrgNameById);
             // Asm：映射汇总响应
             return this.practitionerWorkloadMapper.toQueryPractitionerWorkloadSummaryResponse(
                 request.getEncounterScope(),
-                this.resolveSelectedOrgId(request.getRequestingOrgId(), request.getOrganizationId()),
+                echoOrgId,
                 organizationName,
                 finTypeRows,
                 registrationRows,
-                summaryTotals);
+                summaryTotals,
+                departmentSettlementRows);
         } catch (BusinessException businessException) {
             throw businessException;
         } catch (IllegalArgumentException illegalArgumentException) {
@@ -342,11 +366,13 @@ public class PractitionerWorkloadAppService {
         this.validateEncounterScope(request.getEncounterScope());
         this.validateDateWindow(request.getDateFrom(), request.getDateTo());
         try {
-            // Asm：卡片请求 → 与 IF-02 同构 PageQuery（不含单医生收窄）
+            // Asm：卡片请求 → 与 IF-02 同构 PageQuery（不含单医生收窄；开立科室支持多选）
             PractitionerWorkloadPageQuery query = new PractitionerWorkloadPageQuery();
             query.setEncounterScope(request.getEncounterScope());
             query.setOrganizationId(request.getOrganizationId());
+            query.setOrganizationIds(request.getOrganizationIds());
             query.setRequestingOrgId(request.getRequestingOrgId());
+            query.setRequestingOrgIds(request.getRequestingOrgIds());
             query.setBillDateFrom(LocalDate.parse(
                 request.getDateFrom().trim(), GeneralSharedConstants.DATE_DISPLAY_FORMATTER));
             query.setBillDateTo(LocalDate.parse(
@@ -430,6 +456,7 @@ public class PractitionerWorkloadAppService {
                 // Asm：卡片开单金额/处方/诊疗仍来自收费行；人数改挂号有效
                 PractitionerWorkloadSummaryTotalsDto summaryTotals =
                     this.practitionerWorkloadAssembler.assembleSummaryTotals(finTypeRows, List.of());
+                this.practitionerWorkloadAssembler.applyMedicationSaleTotal(summaryTotals, doctorRows);
                 PractitionerWorkloadOverviewSummaryQueryModel overviewSummary =
                     this.chargeItemQueryService.summarizePractitionerWorkloadOverview(doctorRows);
                 this.practitionerWorkloadAssembler.applyOverviewSummary(summaryTotals, overviewSummary);
@@ -561,13 +588,16 @@ public class PractitionerWorkloadAppService {
             // Asm：仅当前页展示 enrich（医生名等）+ 进售价
             List<PractitionerWorkloadDetailLineDto> lineDtos =
                 this.assembleDetailLines(pageContent, chargeRowByLinkKey, pagePurchaseByChargeItemId);
+            // Asm：明细分页 digest（含 medicationSaleTotal；与 IF-02/卡片同口径，禁止再扫 Payment）
+            PractitionerWorkloadSummaryTotalsDto summaryTotals =
+                this.assembleDetailPageSummaryTotals(query, adviceChargeRows);
             // Asm：映射分页响应
             return this.practitionerWorkloadMapper.toPagePractitionerWorkloadDetailResponse(
                 lineDtos,
                 chargeRowPage.getTotalElements(),
                 chargeRowPage.getNumber() + 1,
                 chargeRowPage.getSize(),
-                null);
+                summaryTotals);
         } catch (BusinessException businessException) {
             throw businessException;
         } catch (IllegalArgumentException illegalArgumentException) {
@@ -843,6 +873,60 @@ public class PractitionerWorkloadAppService {
     }
 
     /**
+     * 装配明细分页 digest（含 {@code medicationSaleTotal}）。
+     *
+     * <p>复用本趟已加载的 advice 收费行：fin_type 合并 + 药品独立块 + 外显计数；
+     * 禁止为 digest 再扫 Payment。挂号净人次本 IF 不回填（弹窗可回落卡片 props）。</p>
+     *
+     * @param query            已预解析查询
+     * @param adviceChargeRows 本趟医嘱收费行
+     * @return summaryTotals；无行时仍含零药品块
+     */
+    private PractitionerWorkloadSummaryTotalsDto assembleDetailPageSummaryTotals(
+        PractitionerWorkloadPageQuery query,
+        List<PractitionerWorkloadChargeRowQueryModel> adviceChargeRows) {
+        List<PractitionerWorkloadChargeRowQueryModel> chargeRows = adviceChargeRows;
+        if (chargeRows == null) {
+            chargeRows = List.of();
+        }
+        Set<Long> scopedChargeItemIds = this.extractChargeItemIdsFromRows(chargeRows);
+        Map<Long, String> finTypeCodeByDefinition = Map.of();
+        Map<String, BigDecimal> purchaseByOrgDefinitionKey = Map.of();
+        // Pre：有收费行才解析 fin_type / 进价分摊键
+        if (!scopedChargeItemIds.isEmpty()) {
+            Set<Long> definitionIds = this.extractDefinitionIdsFromRows(chargeRows);
+            finTypeCodeByDefinition =
+                this.practitionerWorkloadFinTypeEnricher.resolveFinTypeCodeByDefinitionId(
+                    query, definitionIds, scopedChargeItemIds);
+            Map<Long, BigDecimal> purchaseByChargeItemId =
+                this.practitionerWorkloadCostEnricher.computeCostByChargeItemScope(
+                    query, scopedChargeItemIds);
+            purchaseByOrgDefinitionKey =
+                this.buildPurchaseByOrgDefinitionKey(chargeRows, purchaseByChargeItemId);
+        }
+        Map<String, String> finTypeDisplayByCode =
+            this.terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.FIN_TYPE_CODE);
+        List<PractitionerWorkloadFinTypeOrgSummaryQueryModel> finTypeOrgSummaries =
+            this.chargeItemQueryService.summarizePractitionerWorkloadByFinType(chargeRows);
+        List<PractitionerWorkloadFinTypeRowDto> finTypeRows =
+            this.practitionerWorkloadAssembler.mergeFinTypeRowsAcrossOrgs(
+                finTypeOrgSummaries,
+                finTypeCodeByDefinition,
+                purchaseByOrgDefinitionKey,
+                finTypeDisplayByCode);
+        PractitionerWorkloadSummaryTotalsDto summaryTotals =
+            this.practitionerWorkloadAssembler.assembleSummaryTotals(finTypeRows, List.of());
+        // Asm：药品售价独立块（已含于总售价；BR-RPT-WKL-019a）
+        this.practitionerWorkloadAssembler.applyMedicationSaleTotal(summaryTotals, chargeRows);
+        // Pre：处方号回落后再计外显处方数
+        this.practitionerWorkloadPrescriptionEnricher.enrichMissingPrescriptionNoFromMedicationRequest(chargeRows);
+        PractitionerWorkloadOverviewSummaryQueryModel overviewSummary =
+            this.chargeItemQueryService.summarizePractitionerWorkloadOverview(chargeRows);
+        this.practitionerWorkloadAssembler.applyOverviewSummary(summaryTotals, overviewSummary);
+        return summaryTotals;
+    }
+
+    /**
      * 门诊人次外显：用挂号有效人次覆盖收费去重接诊人数，避免与挂号明细两套数。
      *
      * @param summaryTotals             合计 DTO
@@ -977,6 +1061,31 @@ public class PractitionerWorkloadAppService {
             return null;
         }
         return organization.getName();
+    }
+
+    /**
+     * 仅为科室汇总结果行批量查名称（IF-02 性能：IN 集合=结果行数，通常远小于收费行涉及科室）。
+     *
+     * @param departmentSettlementRows 已装配的科室汇总行（人次/售价/进价）
+     * @return 科室 id → 名称；无锚点时为空 Map
+     */
+    private Map<Long, String> loadOrgNamesForDepartmentSettlementRows(
+        List<PractitionerWorkloadDepartmentSettlementRowDto> departmentSettlementRows) {
+        LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
+        if (departmentSettlementRows != null) {
+            for (PractitionerWorkloadDepartmentSettlementRowDto row : departmentSettlementRows) {
+                // 缺行或 UNKNOWN 无 id 跳过
+                if (row == null || row.getOrganizationId() == null) {
+                    continue;
+                }
+                orgIds.add(row.getOrganizationId());
+            }
+        }
+        // 无科室锚点 → 空 Map
+        if (orgIds.isEmpty()) {
+            return Map.of();
+        }
+        return this.organizationQueryService.mapNamesByIds(orgIds);
     }
 
     /**
@@ -1214,17 +1323,22 @@ public class PractitionerWorkloadAppService {
     }
 
     /**
-     * 开立科室优先，遗留 organizationId 回落。
+     * 汇总响应回显科室：仅恰好选中一科时回填 id/名；多选或未选不回显单科。
      *
-     * @param requestingOrgId 开立科室
-     * @param organizationId  遗留科室
-     * @return 已选科室 id；均空为 null
+     * @param request 汇总入参
+     * @return 单科 id；多选/未选为 null
      */
-    private Long resolveSelectedOrgId(Long requestingOrgId, Long organizationId) {
-        if (requestingOrgId != null) {
-            return requestingOrgId;
+    private Long resolveEchoOrganizationId(QueryPractitionerWorkloadSummaryRequest request) {
+        List<Long> selected = WorkloadOrganizationIdSupport.resolveRequestingOrOrganizationIds(
+            request.getRequestingOrgIds(),
+            request.getRequestingOrgId(),
+            request.getOrganizationIds(),
+            request.getOrganizationId());
+        // 多选或未选 → 不回显单科，避免前端误判为钻取单科
+        if (selected.size() != 1) {
+            return null;
         }
-        return organizationId;
+        return selected.get(0);
     }
 
     /**
@@ -1568,15 +1682,26 @@ public class PractitionerWorkloadAppService {
     }
 
     /**
-     * 按科室构建可选医生下拉（平台 ROLE_DOCTOR scope）。
+     * 按已选科室（可多选并集）构建可选医生下拉（平台 ROLE_DOCTOR scope）。
      *
-     * @param organizationId 科室 id；null 表示不限科室
+     * @param organizationIds 科室 id 列表；空表示不限科室
      * @return OptionDto 列表
      */
-    private List<OptionDto> buildPractitionerOptions(Long organizationId) {
-        Set<Long> doctorIds = this.practitionerRoleScopeLoader.resolvePractitionerIdsForActivePlatformRole(
-            PlatformRoleCodeConstants.ROLE_DOCTOR,
-            organizationId);
+    private List<OptionDto> buildPractitionerOptions(List<Long> organizationIds) {
+        LinkedHashSet<Long> doctorIds = new LinkedHashSet<>();
+        // 未选科室 → 域内全部有岗医生
+        if (organizationIds == null || organizationIds.isEmpty()) {
+            doctorIds.addAll(this.practitionerRoleScopeLoader.resolvePractitionerIdsForActivePlatformRole(
+                PlatformRoleCodeConstants.ROLE_DOCTOR,
+                null));
+        } else {
+            // 多选：各科有岗医生并集（科室数通常很少，禁止 N+1 扫岗以外的额外聚合）
+            for (Long organizationId : organizationIds) {
+                doctorIds.addAll(this.practitionerRoleScopeLoader.resolvePractitionerIdsForActivePlatformRole(
+                    PlatformRoleCodeConstants.ROLE_DOCTOR,
+                    organizationId));
+            }
+        }
         Collection<Long> scopeIds = null;
         if (!doctorIds.isEmpty()) {
             scopeIds = doctorIds;

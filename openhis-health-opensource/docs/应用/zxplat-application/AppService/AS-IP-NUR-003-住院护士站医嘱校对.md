@@ -4,7 +4,7 @@
 >
 > **页面边界**：**本 Tab**——校对状态切换、长临嘱筛选、查询刷新、勾选医嘱、校对通过/退回。**患者上下文**在 **AS-IP-NUR-001**；**医嘱执行**在 **AS-IP-NUR-004**。
 >
-> **编码**：AS-IP-NUR-003 · **版本**：v1.30 · **日期**：2026-10-13
+> **编码**：AS-IP-NUR-003 · **版本**：v1.37 · **日期**：2026-10-29
 
 ---
 
@@ -15,7 +15,8 @@
 | 维度 | 说明 |
 | --- | --- |
 | **在内** | IF-IP-AUD-01 医嘱校对列表（读）；IF-IP-AUD-02 校对通过（写，含**开嘱校对**与**停嘱校对**分支）；IF-IP-AUD-03 退回（写，含**开嘱退回**与**取消停嘱校对**分支） |
-| **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；医嘱执行（**AS-IP-NUR-004**）；护士划价医嘱；账户余额/费别展示（列表不返回）；绑定耗材/用法衍生项；医生停嘱/取消停嘱（**AS-IP-DOR-003**） |
+| **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；医嘱执行（**AS-IP-NUR-004**）；护士划价医嘱；账户余额/费别展示（列表不返回）；绑定耗材/用法衍生项；医生停嘱/取消停嘱（**AS-IP-DOR-003**）；**手术本体**校执（**AS-IP-SUR-WS-001**）；**麻醉**开立/校执（**AS-IP-ANES-WS-001**） |
+| **边界（v0.28）** | 护士站**目标态**去掉手麻专用 UI（`anesthesiaApplyOnly`/`surgeryApplyOnly` 专用开关、麻醉申请筛选）；**麻醉**不在护士站做业务；**手术本体**不在护士站校执；**手术**仅作**项目类型**普通过滤（与西药等并列）；**术前嘱托**（52+basedOn 术式）仍在本 Tab 校执。口径 **`住院手术-已定业务口径` v0.28 §12** |
 | **涉及域** | MedicationRequest；ServiceRequest；InpatientOrderLookupLoader（住院医嘱列表骨架）；Encounter（可见性 + 转科/出院校对联动）；MedicationDefinition / ActivityDefinition；Frequency |
 | **编排权威** | 以本文 **§2、§4** 为准；写侧对齐老系统 `adviceVerify` / `adviceReject` 与 **DM-MED-003** / **DM-WKF-004**（停嘱校对字段 `stop_performer_check_id` / `stop_check_time`） |
 
@@ -46,7 +47,8 @@
 | **患者卡片** | 列表按 `encounterId` 分组；人口学/床号等由 **IF-IP-NUR-02/03** 提供，本接口不重复 |
 | **读侧组装** | **方案 A**：InpatientOrderLookupLoader · InpatientOrderListSkeleton 骨架（**Q-IP-AUD-001**）+ 域查询补全明细；行展示字段委托共享 **`NurseStationOrderViewListAssembler`**（`orderview` 包，见 **AS-IP-NUR-003-SDD §2.5**）；**禁止** App 直查QueryService Repository |
 | **中西药 Tab（medicineCategoryTab）** | `west`（默认，`tcm_flag=false`）/ `tcm`（`tcm_flag=true`）；`tcm` Tab **不展示**诊疗行（**BR-IP-NUR-003-TCM-001**）；**出院/转科等诊疗行可在 `west` Tab 出现，类型列须读 `orderKindDisplay`，不得与「西药」Tab 标签混淆** |
-| **麻醉申请范围（anesthesiaApplyOnly）** | `true`=仅麻醉申请（申请单号 **AA 前缀**，诊疗与药品同口径）；`false`/空=**排除**麻醉申请（普通护士默认）。**无**类目 25 / 同单号池兼容。与执行/汇总领药/患者树校执气泡同源（**BR-IP-NUR-003-ANES-001**） |
+| **麻醉申请范围（anesthesiaApplyOnly）** | **过渡期**：`true`=仅 AA 前缀麻醉申请；`false`/空=排除。**目标态（v0.28）**：护士站**移除**该筛选与麻醉校执业务（迁 **AS-IP-ANES-WS-001**）。见 **BR-IP-NUR-003-ANES-001** |
+| **手术申请范围（surgeryApplyOnly）** | **过渡期**：`true`=类目 **24**/PD 术式及 52+basedOn 术前嘱托；`false`/空=排除手术本体。**目标态（v0.28）**：**移除** specialty 开关；**手术本体**不在护士站校执（迁 **AS-IP-SUR-WS-001**）；列表用**项目类型**过滤「手术」；**术前嘱托**仍校执。见 **BR-IP-NUR-003-SUR-001** |
 | **中药方展示（一方一行）** | `tcm` Tab 下同 `prescription_no` 折叠为一行；`lineRequestIds` 承载方内全部 req id；代表行 `requestId` 取方内最小 sort/id；**代表行 `reqOpenedTime` 取方内各味开立轴最晚**（opened 空回落 authored；**不**改库，仅展示；写 Gate 仍按各味自身开立时间）（**BR-IP-NUR-003-TCM-002**） |
 | **整方写扩行** | 校对/退回勾选中药代表行时，App 按 `prescription_no` 扩成方内全部 `requestId` 逐条域写；入参 Gate ≤50 按**扩行前**勾选计（**BR-IP-NUR-003-TCM-003**） |
 | **西药成组（与门诊护士站一致）** | 列表回传 `groupId` 且同组聚邻；前端同 `groupId` 连续行合并括线展示；校对/退回写路径按同就诊同 `group_id` **整组扩行**（**BR-IP-NUR-003-GRP-001～002**） |
@@ -82,10 +84,10 @@
 | **BR-IP-AUD-008** | **校对通过（双分支）**：① **开嘱校对**：须 `ACTIVE` → `VERIFIED` + 写 `performer_check_id`/`check_time`（诊疗住院校对**不落** `COMPLETED`）；② **停嘱校对**：须长期且 `STOPPED` 且 `stop_performer_check_id` 为空 → 仅写 `stop_performer_check_id` + `stop_check_time`，**不改** `status`（仍 `STOPPED`）；成组长期可同批混开嘱/停嘱校对；临时无停嘱校对分支；**不**在校对事务内自动 skip pending | IF-IP-AUD-02 |
 | **BR-IP-AUD-009** | **退回（双分支）**：① **开嘱退回**：须 `ACTIVE` 或 `VERIFIED` → `DRAFT`；写 `performerCheckId`/`checkTime`（**BR-MRQ-007** / **BR-SRQ-022**）；② **取消停嘱校对**：须 `STOPPED` 且 `stop_performer_check_id` 非空 → 清两字段，**不改** `STOPPED`；**本期暂不校验操作人**；取消后行回 `pending` 停嘱待校，医生方可 **IF-IP-DOR-25** | IF-IP-AUD-03 |
 | **BR-IP-AUD-014** | **停嘱校对字段契约**（药/诊同构）：字段对 `stop_performer_check_id` + `stop_check_time`；医生取消停嘱须先取消停嘱校对；取消停嘱（医生）清空本对字段；改停嘱时间**保留**本对字段；再停嘱须重新停嘱校对 | IF-IP-AUD-02、03；**AS-IP-DOR-003** |
-| **BR-IP-AUD-013** | **校对退回门控**（**ACTIVE/VERIFIED 均适用**）：App 校验医生开立/非派生行 + `InpatientAdviceRevokeGate` 断言无净剩 COMPLETED 执行、无在途/待发退/部分退发药、**无净已发**（正向 `COMPLETED` 数量减去 `REFUND+REFUNDED` 数量后仍大于 0 才阻塞；对齐 DM-MED-002 §6.1.4 正向不改态）、无待结算/已结算/退款中费用 | IF-IP-AUD-03 |
+| **BR-IP-AUD-013** | **校对退回门控**（**ACTIVE/VERIFIED 均适用**）：App 校验医生开立/非派生行 + `InpatientAdviceRevokeGate` 断言无净剩 COMPLETED 执行、无在途发药（待取/已汇总等）、**无净已发**（正向 `COMPLETED` − 退药对冲量；默认对冲仅 `REFUND+REFUNDED`，`PENDING_REFUND` 默认硬拦；院点 `InpatientPendingRefundClinicalBindingPolicy#treatPendingRefundAsClosedForRevoke` 为 true 时待退计入对冲且不硬拦）、**无不可回退费用**——`SETTLED`/`REFUNDING` **硬拦**；`PENDING_SETTLEMENT` 按 `total_price` **代数净额**，冲销轧差后净额≤0 **不拦**（对齐取消执行已核发冲销留痕 **AS-IP-NUR-012 BR-IP-CXL-008**，禁止「见待结算行就拦」）。**用户提示按原因分因**（已执行 / 待发药 / 已发药未退完 / 不可回退费用，尽量带业务日 `MM-dd`）；**禁止**再混写「待发/待退」一把梭文案；国基等院点待退不挡退回时提示中**不出现**待退 | IF-IP-AUD-03 |
 | **BR-IP-AUD-010** | 写接口批量：按 `orderType` 分组后逐条调域命令（域层诊疗校对命令一次一条）；**同一事务**提交一批；部分失败策略：整批失败回滚（首期） | IF-IP-AUD-02、03 |
 | **BR-IP-AUD-011** | 诊疗校对通过后，若 `category_enum = TRANSFER` → 编排 `initiateDepartmentTransfer`（就诊 `IN_PROGRESS` → `ON_HOLD`，待转科）；若 `DISCHARGE` → 编排 `dischargeInpatientEncounter`（就诊 `IN_PROGRESS` → `ON_HOLD`，待出院）；**二者均仅改就诊主档，不释床、不收口占床位置**（释床仅 **AS-IP-NUR-002** 清床） | IF-IP-AUD-02 |
-| **BR-IP-AUD-017** | **出院校对费用时间门禁**：开嘱校对出院类（`category_enum=34`、`ACTIVE`）前，须扫描本就诊**净生效**费用（`PLANNED`/`PENDING_SETTLEMENT`/`SETTLED`/`REFUNDING`；排除反结再生链已替代的历史 `SETTLED`；**冲销留痕**按 `refund_id` 轧差，负向行与净额≤0 的正向行**不参与**）；比对轴为**客户可见费用时间**（与费用明细同轴：有 Procedure→净剩 `recorded_time`；护士划价耗材→发放展示；滚费→`occurrence_time`；无法解析再回落 `occurrence_time`）；任一净生效费用业务时间 **严格晚于**计划出院时间（待校出院嘱 `occurrence_start_time`，空则回落开立/签发时刻）→ 整批校对失败（**EX-IP-AUD-205**），提示须列出越界项目名称与费用时间 | IF-IP-AUD-02 |
+| **BR-IP-AUD-017** | **出院校对费用时间门禁**：开嘱校对出院类（`category_enum=34`、`ACTIVE`）前，须扫描本就诊**净生效**费用（`PLANNED`/`PENDING_SETTLEMENT`/`SETTLED`/`REFUNDING`；扫描集排除反结再生链已替代的历史 `SETTLED`；**冲销留痕轧差须反结链感知**：领域 `ChargeItemOffsetChainSupport`——负向行沿 `refund_id` 跳过中间负向冲销留痕定位被冲销正向源，再落到有效**正向**再生叶后累加；与反结写侧 remap / 医保 init 同口径；负向行与净额≤0 的正向行**不参与**）；比对轴为**客户可见费用时间**（与费用明细同轴）；任一净生效费用业务时间 **严格晚于**计划出院时间 → 整批校对失败（**EX-IP-AUD-205**） | IF-IP-AUD-02 |
 | **BR-IP-AUD-012** | 写操作前校验请求所属 `encounterId` 在护士站可见范围内 | IF-IP-AUD-02、03 |
 | **BR-IP-NUR-003-TCM-001** | 列表 `medicineCategoryTab`：`west`→非中药；`tcm`→中药（`tcm_flag=true`）；`tcm` Tab 排除 `SERVICE_REQUEST` | IF-IP-AUD-01 |
 | **BR-IP-NUR-003-TCM-002** | `tcm` Tab 同 `prescription_no` **一方一行**；行内 `tcmFlag`/`prescriptionNo`/`lineRequestIds`/`sufferingFlag`/`chineseHerbsDoseQuantity`；**代表行展示开立时间取方内最晚**（写扩行后仍按各味自身 `req_opened_time` 校验） | IF-IP-AUD-01 |
@@ -93,6 +95,7 @@
 | **BR-IP-NUR-003-GRP-001** | **西药成组展示**：药嘱行回传 `groupId`（`med_medication_request.group_id`）；列表同组聚邻；前端同 `groupId` 连续行**合并为一行括线展示**（对齐门诊护士站 / 住院医生站）；中药方折叠行不参与成组合并 | IF-IP-AUD-01 |
 | **BR-IP-NUR-003-GRP-002** | **西药成组写扩行**：校对/退回勾选组内任一行（或前端合并代表行）→ App 按同就诊同 `group_id`（非中药）**扩全组**逐条域写（含成组**全停**后同批停嘱校对/取消停嘱校对）；与中药整方扩行同事务口径；Gate ≤50 按**扩行前**勾选计 | IF-IP-AUD-02、03 |
 | **BR-IP-NUR-003-ANES-001** | **麻醉申请范围**：IF-IP-AUD-01 入参 `anesthesiaApplyOnly`；`true` 仅保留申请单号 **AA 前缀** 的麻醉申请（诊疗与药品）；`false`/空排除之。**无**类目 25 / 同单号池兼容。实现：`InpatientNurseStationAnesthesiaApplyScopeSupport`；与 **AS-IP-NUR-004 / 010 / 001** 校执气泡默认隐藏对齐 | IF-IP-AUD-01 |
+| **BR-IP-NUR-003-SUR-001** | **手术申请范围**：IF-IP-AUD-01 入参 `surgeryApplyOnly`；`true` 仅保留类目 **24** / 挂靠 PD 的术式及挂靠术式术前嘱托；`false`/空排除之。实现：`InpatientNurseStationSurgeryApplyScopeSupport`；列表内容经 `NurseStationOrderViewListAssembler` 拼横表人员/级别/切口/拟手术/关联麻醉；术前嘱托与主术式聚邻并追加「关联：术式名」；与 **AS-IP-NUR-004 / 001** 校执气泡默认隐藏对齐；**汇总领药不加手术筛选** | IF-IP-AUD-01 |
 
 ---
 
@@ -100,7 +103,7 @@
 
 | IF 编号 | 用户动作 | 接口语义 | 读/写 | 关键规则 | 状态变化 | 涉及领域 | 查询服务 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IF-IP-AUD-01 | 切换 Tab/长临、点查询 | 批量查询医嘱校对列表（含开嘱待校 / 停嘱待校、`stopAuditPending`、中西药 Tab、麻醉申请范围、中药方折叠、西药成组聚邻） | 读 | BR-IP-AUD-001～007、**014**；**BR-IP-NUR-003-TCM-001～002**；**BR-IP-NUR-003-GRP-001**；**BR-IP-NUR-003-ANES-001** | 无 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + Med/Service | InpatientOrderLookupLoader · InpatientOrderListSkeleton + 域查询 |
+| IF-IP-AUD-01 | 切换 Tab/长临、点查询 | 批量查询医嘱校对列表（含开嘱待校 / 停嘱待校、`stopAuditPending`、中西药 Tab、麻醉/手术申请范围、中药方折叠、西药成组聚邻） | 读 | BR-IP-AUD-001～007、**014**；**BR-IP-NUR-003-TCM-001～002**；**BR-IP-NUR-003-GRP-001**；**BR-IP-NUR-003-ANES-001**；**BR-IP-NUR-003-SUR-001** | 无 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + Med/Service | InpatientOrderLookupLoader · InpatientOrderListSkeleton + 域查询 |
 | IF-IP-AUD-02 | 未校对 Tab 勾选 → 校对通过 | 批量校对通过：开嘱校对 **或** 停嘱校对（中药方 / 西药成组扩行；成组全停可同批；出院开嘱前费用时间门禁） | 写 | BR-IP-AUD-008、010～012、**014**、**017**；**BR-IP-NUR-003-TCM-003**；**BR-IP-NUR-003-GRP-002** | 开嘱：`ACTIVE→VERIFIED`；停嘱校对：仍 `STOPPED` + 写停嘱校对两字段；转科/出院诊后 Encounter→待转科/待出院 | Med/Service + Encounter + ChargeItem（读） | — |
 | IF-IP-AUD-03 | 未校对/已校对/已停嘱校对行勾选 → 退回 | 批量退回：开嘱退回 **或** 取消停嘱校对（中药方 / 西药成组扩行；开嘱退回须 **BR-IP-AUD-013**） | 写 | BR-IP-AUD-009、010、012、013、**014**；**BR-IP-NUR-003-TCM-003**；**BR-IP-NUR-003-GRP-002** | 开嘱：`ACTIVE/VERIFIED→DRAFT`；取消停嘱校对：仍 `STOPPED` + 清停嘱校对两字段 | Med/Service | — |
 
@@ -168,7 +171,7 @@
 | EX-IP-AUD-203 | 转科/出院联动失败 | 校对失败：患者流转状态无法更新 | 是 |
 | EX-IP-AUD-204 | 取消停嘱校对失败（尚未停嘱校对、非长期 STOPPED、或域断言失败） | 仅已停嘱校对的医嘱可取消停嘱校对；停嘱待校请先停嘱校对 | 是 |
 | EX-IP-AUD-205 | 出院校对：存在客户可见费用时间晚于计划出院（**BR-IP-AUD-017**） | 校对失败：以下费用发生时间晚于出院时间（…）：项目名（费用时间）；… | 是 |
-| EX-IP-AUD-301 | 开嘱退回状态不允许或门控未满足 | 仅未校对/已校对且执行发药费用已处理完毕的医嘱可退回 | 是 |
+| EX-IP-AUD-301 | 开嘱退回状态不允许或门控未满足 | 状态非法：仅未校对/已校对可退回；门控未满足时由 Gate **分因**提示，例：「该医嘱无法退回：已执行（10-24）；待发药（10-25）。请先处理后再退回」（可含已发药未退完 / 不可回退费用；待退仅在产品默认硬拦时出现） | 是 |
 | EX-IP-AUD-302 | 退回时就诊不可见 | 无权限操作该患者医嘱 | 否 |
 
 ---
@@ -221,6 +224,13 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.38 | 2026-12-07 | **BR-IP-AUD-013 费用净额**：`PENDING_SETTLEMENT` 按 `total_price` 轧差，取消执行冲销留痕正负成对后不误拦退回；`SETTLED`/`REFUNDING` 仍硬拦；交叉 **AS-IP-DOR-003** / **AS-IP-NUR-012 BR-IP-CXL-008**；代码先行回写 |
+| v1.37 | 2026-10-29 | **v0.28 边界**：护士站去手麻专用 UI；麻醉/手术本体校执外迁工作站；手术改项目类型筛选；§1.1 边界句；对齐 **`住院手术-已定业务口径` v0.28** |
+| v1.36 | 2026-10-27 | **BR-IP-AUD-013 / EX-IP-AUD-301**：`InpatientAdviceRevokeGate` 用户提示按已执行/待发药/已发未退完/费用**分因**并带业务日；废止「执行+待发/待退+费用」一把梭；交叉 **AS-IP-DOR-003**；代码先行回写 |
+| v1.35 | 2026-10-21 | **BR-IP-AUD-013**：待退是否硬拦/计入净额对冲改由 `InpatientPendingRefundClinicalBindingPolicy`（默认仍硬拦；国基院点可放开）；代码先行回写 |
+| v1.34 | 2026-10-20 | **BR-IP-AUD-017**：轧差委托领域 `ChargeItemOffsetChainSupport`（与反结写侧/医保 init 同口径）；对齐 **AS-SDD** / **DM-ADM-011 v1.6.29** |
+| v1.33 | 2026-10-20 | **BR-IP-AUD-017**：冲销轧差改为反结链感知（负向 `refund_id` 上溯至正向源再映正向再生叶）；对齐 **AS-SDD v1.3.26** / `DischargeAuditChargeTimeGate` 代码先行回写 |
+| v1.32 | 2026-10-19 | **BR-IP-NUR-003-SUR-001**：IF-IP-AUD-01 `surgeryApplyOnly`（默认排除手术）+ 手术列表内容拼横表/关联麻醉；代码先行回写 |
 | v1.31 | 2026-10-13 | **BR-IP-NUR-003-ANES-001 纠偏**：麻醉识别改为申请单号 **AA 前缀**（废止类目 25 / 同单号池）；对齐 **AS-SDD v1.3.25** / 代码先行 |
 | v1.30 | 2026-10-13 | **BR-IP-NUR-003-ANES-001**：IF-IP-AUD-01 `anesthesiaApplyOnly`（默认排除麻醉申请）；对齐 **AS-SDD v1.3.24** |
 | v1.29 | 2026-10-12 | **BR-IP-AUD-006 剂量展示**：输液（目录 `injectFlag`）且拆零&lt;1 时 `dosageDisplay`/`dailyDoseDisplay` 主显计量单位；对齐 **AS-SDD v1.3.23** / `MedicationDosageDisplayAssembler` |

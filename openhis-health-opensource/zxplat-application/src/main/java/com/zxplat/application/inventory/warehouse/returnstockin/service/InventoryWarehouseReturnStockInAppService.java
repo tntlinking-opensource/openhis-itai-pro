@@ -6,6 +6,8 @@ package com.zxplat.application.inventory.warehouse.returnstockin.service;
 
 import com.zxplat.application.inventory.warehouse.returnstockin.dto.ReturnStockInDetailLineDto;
 import com.zxplat.application.inventory.warehouse.returnstockin.dto.ReturnStockInListRowDto;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
 import com.zxplat.application.inventory.warehouse.returnstockin.mapper.InventoryWarehouseReturnStockInMapper;
 import com.zxplat.application.inventory.warehouse.returnstockin.request.*;
 import com.zxplat.application.inventory.warehouse.returnstockin.response.*;
@@ -68,6 +70,8 @@ public class InventoryWarehouseReturnStockInAppService {
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
     private final InventoryWarehouseReturnStockInMapper returnStockInMapper;
     private final InventoryListPractitionerNameResolver listPractitionerNameResolver;
+    /** 供应明细行货位名称 enrich（详情只读列）。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载退库入库单页主数据（管辖药库、药房、科室与供应商下拉）。
@@ -148,6 +152,12 @@ public class InventoryWarehouseReturnStockInAppService {
         PageQueryBinder.bind(request, listQuery);
         listQuery.setStartDate(request.getApplyTimeFrom());
         listQuery.setEndDate(request.getApplyTimeTo());
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：按 bus_no 聚合分页查询退库入库壳单
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -230,6 +240,13 @@ public class InventoryWarehouseReturnStockInAppService {
             this.returnStockInMapper.toGetReturnStockInDetailResponse(lines, products, hints);
         // Pre：历史壳单 reason 可能为空，按关联退库单同行回填（只读出参，不写库）
         this.fillMissingReasonsFromOriginalReturn(response);
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            response.getLines(),
+            ReturnStockInDetailLineDto::getSourceLocationStoreId,
+            ReturnStockInDetailLineDto::getPurposeLocationStoreId,
+            ReturnStockInDetailLineDto::setSourceLocationStoreName,
+            ReturnStockInDetailLineDto::setPurposeLocationStoreName);
         return response;
     }
 

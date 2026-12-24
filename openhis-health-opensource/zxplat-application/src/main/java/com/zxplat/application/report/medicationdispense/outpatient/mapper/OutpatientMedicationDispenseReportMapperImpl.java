@@ -109,6 +109,9 @@ public class OutpatientMedicationDispenseReportMapperImpl implements OutpatientM
         options.add(this.option(
             MedicationDispenseReportConstants.SUMMARY_DIMENSION_DEPARTMENT,
             MedicationDispenseReportConstants.SUMMARY_DIMENSION_DEPARTMENT_LABEL));
+        options.add(this.option(
+            MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT,
+            MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT_LABEL));
         return options;
     }
 

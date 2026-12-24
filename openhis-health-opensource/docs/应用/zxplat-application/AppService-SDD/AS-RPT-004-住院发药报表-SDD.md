@@ -1,7 +1,7 @@
 # 住院发药报表 · 应用服务详细设计（SDD）
 
-> **编码**：AS-RPT-004-SDD · **版本**：v1.13 · **日期**：2026-09-02
-> **编排权威**：`AS-RPT-004-住院发药报表.md`（v1.14）
+> **编码**：AS-RPT-004-SDD · **版本**：v1.15 · **日期**：2026-11-26
+> **编排权威**：`AS-RPT-004-住院发药报表.md`（v1.17）
 > **说明**：与 AS-RPT-003-SDD 同构；场景 IMP + 住院科室药品领用。原发药管理「住院患者药品使用」页已废止，勿混其计划发药时间/待发口径。
 
 ---
@@ -24,7 +24,8 @@
 | **HTTP** | `POST /api/app/inpatientMedicationDispenseReport/{methodName}` |
 | **场景** | 住院药品；患者发退 + 科室领用（权威见 AS-RPT-004） |
 | **价** | `PharmacyDispenseRecordChargePricingAssembler` + `InpatientMedicationDispenseChargePricingLoader`（待结算补充）；领用侧 Supply 落库价 |
-| **账批质检** | 同 AS-RPT-003-SDD：明细分页 `chargeLotNumber`/`lotMismatch`；汇总不做 |
+| **账批质检** | 同 AS-RPT-003-SDD：明细分页 `chargeLotNumber`/`lotMismatch`；汇总不做；合并态不展示批号列 |
+| **lineMergeMode** | 空/不传默认 `BY_DEFINITION`；显式 `LINE` 不合并。患者源：`MedicationDispenseQueryService#pageMedicationDispenseMergedByEncounterAndMedication`（GROUP BY encounter+medication+unit）；金额对本页键回载后轻量定价（含待结算账单）；**禁止**全窗物化；使用事实=库存发退、不看账单结算 |
 | **时间窗** | 同 AS-RPT-003-SDD：Request `String dateFrom/dateTo`（`yyyy-MM-dd HH:mm:ss`，兼容仅日期）；`ReportDateTimeWindowSupport`；默认当日 `00:00:00～23:59:59` |
 
 ---
@@ -62,7 +63,7 @@
 | 类别 | 代码实现锚点 | DM 追溯锚点 | 说明 |
 | --- | --- | --- | --- |
 | 记录类型 | `PharmacyDispenseRecordConstants.RECORD_TYPE_*` | DM-MED-002 | 发/退 |
-| 汇总维度 | `SummarizeInpatientMedicationDispenseReportRequest.summaryDimension` | AS-RPT-004 §1.3 | 同门诊四维（`MedicationDispenseReportConstants`） |
+| 汇总维度 | `SummarizeInpatientMedicationDispenseReportRequest.summaryDimension` | AS-RPT-004 §1.3 | 同门诊五维（含 `PATIENT`；`MedicationDispenseReportConstants`） |
 | 就诊类别 | `Encounter.class_enum=IMP` | DM-ADM-002 | 场景 |
 
 ### 2.4 领域方法白名单
@@ -121,6 +122,8 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.15 | 2026-11-26 | 明细导出前 `alignSettledLinesToSumThenSettle`；对齐 AS v1.18 BR-RPT-IMD-012 / DD v1.25 |
+| v1.14 | 2026-11-02 | 对齐 AS v1.17：**BR-RPT-IMD-011** 默认 `BY_DEFINITION`；使用=库存发退、不看账单结算；代码先行回写 |
 | v1.13 | 2026-09-02 | 时间窗：`dateFrom`/`dateTo` 支持 `yyyy-MM-dd HH:mm:ss`（兼容仅日期）；默认当日全日；对齐 AS v1.14 |
 | v1.12 | 2026-09-02 | 账批质检对齐 AS-RPT-004 v1.13 / AS-RPT-003-SDD v1.14 |
 | v1.11 | 2026-08-28 | 导出改前端 `exportColumns` + 单 ExportRowDto 白名单；对齐 AS-RPT-003-SDD v1.13 / R-EXCEL-4/6 |

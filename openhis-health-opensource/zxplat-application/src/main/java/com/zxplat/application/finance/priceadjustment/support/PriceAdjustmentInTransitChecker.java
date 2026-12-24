@@ -13,22 +13,17 @@ import com.zxplat.domain.medication.medicationdispense.service.MedicationDispens
 import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestQueryService;
 import com.zxplat.domain.share.constants.CustomConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
-import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.workflow.devicedispense.service.DeviceDispenseQueryService;
 import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestQueryService;
-import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
-import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
 import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
-
 /**
- * 调价提交前硬在途互斥预检（BR-PRC-SUB-003）：物流已签发申请/在途发放；诊疗待签发草稿。
+ * 调价提交前硬在途互斥预检（BR-PRC-SUB-003）：物流已签发申请/在途发放。
  *
- * <p>未签发药耗 DRAFT 由 {@link PriceAdjustmentUnsignedDraftPolicySupport} 按 48h 窗口单独处理。
- * 已落账单的待结算费用<strong>不</strong>阻断调价（结算认账单冻价）。</p>
+ * <p>未签发药耗 DRAFT、诊疗待签发 DRAFT 由 {@link PriceAdjustmentUnsignedDraftPolicySupport}
+ * 组装 tip；诊疗可确认废弃。已落账单的待结算费用<strong>不</strong>阻断调价（结算认账单冻价）。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -39,7 +34,6 @@ public class PriceAdjustmentInTransitChecker {
     private final MedicationDispenseQueryService medicationDispenseQueryService;
     private final DeviceRequestQueryService deviceRequestQueryService;
     private final DeviceDispenseQueryService deviceDispenseQueryService;
-    private final ServiceRequestQueryService serviceRequestQueryService;
 
     /**
      * 按调价单号检查硬在途互斥。
@@ -102,16 +96,8 @@ public class PriceAdjustmentInTransitChecker {
         }
         String itemTable = line.getItemTable().trim();
         Long itemId = line.getItemId();
-        // 业务分支：诊疗活动 → 仅拦待签发草稿（已落账单不拦）
+        // 业务分支：诊疗待签发草稿改由 UnsignedDraftPolicy 返回 tip + 可确认废弃，不在此硬拦
         if (PriceAdjustmentItemTableSupport.isClinicalItemTable(itemTable)) {
-            if (this.existsUnsignedServiceRequestDraft(itemId)) {
-                return this.hardBlocked(
-                    CustomConstants.PriceAdjustment.IN_TRANSIT_REASON_ACTIVITY_DRAFT,
-                    "存在待签发的诊疗医嘱草稿，无法提交调价",
-                    itemTable,
-                    itemId
-                );
-            }
             return pass;
         }
         // 非物流项目表不参与其余在途互斥
@@ -158,29 +144,6 @@ public class PriceAdjustmentInTransitChecker {
             }
         }
         return pass;
-    }
-
-    /**
-     * 诊疗定义是否存在未签发（DRAFT）服务申请。
-     *
-     * @param activityId 诊疗定义主键
-     * @return 存在草稿为 true
-     */
-    private boolean existsUnsignedServiceRequestDraft(Long activityId) {
-        List<ServiceRequestListModel> rows =
-            this.serviceRequestQueryService.getServiceRequestByActivityId(activityId);
-        if (rows == null || rows.isEmpty()) {
-            return false;
-        }
-        for (ServiceRequestListModel row : rows) {
-            if (row == null) {
-                continue;
-            }
-            if (RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     /**

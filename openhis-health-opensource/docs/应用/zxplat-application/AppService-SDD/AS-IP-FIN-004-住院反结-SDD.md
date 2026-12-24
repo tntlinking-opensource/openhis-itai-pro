@@ -1,8 +1,8 @@
 # 住院反结 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-FIN-004-SDD  
-> 版本：v1.11 | 日期：2026-10-09 | 作者：（待填）  
-> 来源契约：`AS-IP-FIN-004-住院反结.md` v1.7；读侧扩展对齐 `AS-IP-FIN-003-住院结算-SDD.md` IF-IP-STL-07
+> 版本：v1.14 | 日期：2026-10-30 | 作者：（待填）  
+> 来源契约：`AS-IP-FIN-004-住院反结.md` v1.9；读侧扩展对齐 `AS-IP-FIN-003-住院结算-SDD.md` IF-IP-STL-07 / **AS v1.33**
 
 ## 1. 实现边界
 
@@ -147,11 +147,11 @@ zxplat/health-module-support/.../querysupport/financial/
 
 | 主题 | 约定 |
 | --- | --- |
-| ChargeItem 再生 | `revertInpatientSettledChargeItems`：对支付单快照内源 `SETTLED` 行**复制插入** `PENDING_SETTLEMENT` 新行（`refund_id` 链回）；**源行保持 SETTLED**；发布 **`InpatientChargeItemsRevertedEvent`**（新行 ID） |
-| 再生链读侧/Gate | **`ChargeItemRegenerationChainSupport`**：链末端 `PLANNED`/`PENDING_SETTLEMENT` 叶沿 `refund_id` **向上递归**；链上全部祖先 `SETTLED` 在 Gate/读侧视为终态历史（**多轮**结算/反结） |
+| ChargeItem 再生 | `revertInpatientSettledChargeItems`：对支付单快照内源 `SETTLED` 行**复制插入** `PENDING_SETTLEMENT` 新行；**正向** `refund_id`→源（血缘）；**冲销负向**保持冲销语义并 remap 到同批正向再生叶（**禁止** refund→refund）；**源行保持 SETTLED**；发布 **`InpatientChargeItemsRevertedEvent`**（新行 ID） |
+| 再生链读侧/Gate | **`ChargeItemRegenerationChainSupport`**：链末端叶沿 `refund_id` **向上递归**；**`ChargeItemOffsetChainSupport`**：冲销轧差/医保 init 跳过中间负行映正向叶（**多轮**结算/反结/中间改费） |
 | 逆向单门禁 | `cancelInpatientSettleAsRefund`：`existsByRelationId(原单.id)` → 拒绝重复反结 |
 | 就诊财务回退 | `revertInpatientFinancialSettlement`：仅 **`COMPLETED→IN_PROGRESS`**（`recallFromCompletedToInProgress`）；**`DISCHARGED` 无操作**（召回路径见 §3.4） |
-| 出院召回 | `recallInpatientDischarge`：**`DISCHARGED→IN_PROGRESS`** + INSERT 活动 **WARD**（**不** INSERT 活动床）；`requiresBedAssignment=false` |
+| 出院召回 | `recallInpatientDischarge`：**`DISCHARGED→IN_PROGRESS`** + INSERT 活动 **WARD**（**不** INSERT 活动床）+ **恢复清床收口参与者**（含 `ADMITTER`）；`requiresBedAssignment=false` |
 
 ### 2.6 文档与代码追溯
 
@@ -196,7 +196,7 @@ zxplat/health-module-support/.../querysupport/financial/
 | --- | --- |
 | 允许只读查历史 | 住院 `IMP` 且 `status_enum ∉ { CANCELLED, PLANNED }`（含反结后 **`IN_PROGRESS`**、召回后 **`REGISTERED`**、已清床 **`DISCHARGED`**、待清床 **`COMPLETED`** 等）；**IF-02 已结算队列**另按流水存在性 + 住院号去重（**FIN-003 BR-IP-STL-017**） |
 | 拒绝 | `CANCELLED` / `PLANNED` → **EX-IP-STL-102** |
-| 无流水 | 过滤后无 `INPATIENT_CLINIC` + SUCCESS/REFUNDED → **EX-IP-STL-110**（待结算首次就诊前端静默为空） |
+| 无流水 | 过滤后无 `INPATIENT_CLINIC` + SUCCESS/REFUNDED → **空视图 200**（`payments`/`lines` 空；**不**抛 EX-IP-STL-110；对齐 **FIN-003 AS v1.33**） |
 | 写侧反结 | 仍须 **已结算 Tab** + **IF-IP-RVS-01**；待结算 Tab **仅展示**历史，不提供反结入口 |
 
 **Response 增量字段（`LoadSettledInpatientPaymentViewResponse`）**
@@ -248,7 +248,7 @@ zxplat/health-module-support/.../querysupport/financial/
 | 排序 | `bill_date` 降序，同秒 `id` 降序（**正向与其逆向相邻展示**） |
 | 禁止仅 SUCCESS | 反结后原单变 **`REFUNDED`**，须与逆向 **`REFUNDED`** 一并展示，否则用户看不到「一正一负」 |
 | 费用快照 | `activePaymentId` 仍指向用户选中行；绑定 `charge_item_ids` 只读快照（含已反结正向单） |
-| 空列表 | 无任何 `INPATIENT_CLINIC` 结算/反结流水 → **EX-IP-STL-110** |
+| 空列表 | 无任何 `INPATIENT_CLINIC` 结算/反结流水 → **空视图 200**（**不**抛 EX-IP-STL-110） |
 
 **领域编排序列（严格顺序，相对 FIN-003 §3.8 变更点）**
 
@@ -391,10 +391,10 @@ zxplat/health-module-support/.../querysupport/financial/
 | 3 | Pre | `findLastCompletedWardLocationIdByEncounterId` | 末次 COMPLETED WARD |
 | 4 | Pre | `resolveLastForwardSuccessInpatientClinicPaymentId` | 无 → **EX-IP-RCL-002** |
 | 5 | Cmd | **`executeReverseInpatientSettle(..., allowDischarged=true)`** | 同 §3.3 对称；**跳过** 步骤 15 `revertInpatientFinancialSettlement` |
-| 6 | Cmd | `EncounterDomainService#recallInpatientDischarge` | **`DISCHARGED→IN_PROGRESS`** + INSERT 活动 WARD |
+| 6 | Cmd | `EncounterDomainService#recallInpatientDischarge` | **`DISCHARGED→IN_PROGRESS`** + INSERT 活动 WARD + 恢复清床收口参与者（含 `ADMITTER`；**BR-IP-RCL-003** / **BR-ENC-004**） |
 | 7 | Asm | `toRecallInpatientDischargeResponse` | `requiresBedAssignment=false` |
 
-**App 事务**：`recallInpatientDischarge` **须**包裹步骤 **5～6**（反结 + 就诊位置恢复同提交）。
+**App 事务**：`recallInpatientDischarge` **须**包裹步骤 **5～6**（反结 + 就诊位置/参与者恢复同提交）。
 
 > **废止**：原 **AS-IP-NUR-002** **IF-IP-NUR-ATD-07** 与 **`RecallReverseSettleSupport`** 已删除；召回写能力统一在本 AppService。
 
@@ -491,6 +491,9 @@ zxplat/health-module-support/.../querysupport/financial/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.14 | 2026-10-30 | **IF-IP-STL-07**：无 SUCCESS/REFUNDED 历史改为空视图 200，废止抛 EX-IP-STL-110；对齐 **FIN-003 AS v1.33 / SDD v1.24**（代码先行） |
+| v1.13 | 2026-10-20 | **BR-IP-RVS-011**：反结再生负向 `refund_id` remap 同批正向叶（禁止 refund→refund）；读侧 `ChargeItemOffsetChainSupport`；对齐 **DM-ADM-011 v1.6.29** / **AS** ChargeItem 再生口径 |
+| v1.12 | 2026-10-20 | **BR-IP-RCL-003**：召回恢复清床收口活动参与者（含 `ADMITTER`）；对齐 **AS v1.9** / **DM-ADM-002 v1.61**（代码先行回写） |
 | v1.11 | 2026-10-09 | **BR-IP-RVS-007**：出院嘱改为 `softDeleteDischargeServiceRequestForReverseSettle`；Pre `resolveRemovableDischargeServiceRequestId`；Mapper `toSoftDeleteDischargeServiceRequestCommand`；对齐 **AS v1.8** |
 | v1.10 | 2026-10-09 | **BR-IP-RVS-007**：出院嘱改为 `cancelServiceRequest`；Pre `resolveCancelableDischargeServiceRequestId`；Mapper `toCancelDischargeServiceRequestCommand`；对齐 **AS v1.7** |
 | v1.9 | 2026-07-19 | **IF-IP-RVS-01**：afterCommit 清床汇总冲销 **3506**；对齐 **AS v1.6** / **09** |

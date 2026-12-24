@@ -11,16 +11,19 @@ import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseS
 import com.zxplat.application.inpatient.nursestation.orderexecute.dto.NurseStationOrderExecuteRowDto;
 import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseStationOrderExecuteListResult;
 import com.zxplat.application.inpatient.nursestation.orderexecute.dto.NurseStationOrderExecuteWriteSlotDto;
+import com.zxplat.application.inpatient.nursestation.orderexecute.response.CancelSkippedNurseStationOrderSlotsResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.ExecuteNurseStationOrdersResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.ListNurseStationOrderExecuteResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.SkipNurseStationOrderSlotsResponse;
 import com.zxplat.domain.administration.chargeitem.command.CreateChargeItemCommand;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitemdefinition.entity.ChargeItemDefinition;
+import com.zxplat.domain.clinical.procedure.command.CancelProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.command.CompleteProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.command.CreateProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.command.SkipProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.command.StartProcedureExecutionCommand;
+import com.zxplat.domain.clinical.procedure.queries.model.ProcedureRecordQueryModel;
 import com.zxplat.domain.medication.medicationdispense.command.GenerateDispenseFromExecutionCommand;
 import com.zxplat.domain.administration.encounter.queries.InpatientEncounterPageQuery;
 import com.zxplat.application.shared.advice.InpatientOrderListSkeleton;
@@ -106,6 +109,45 @@ public interface NurseStationOrderExecuteMapper {
     SkipNurseStationOrderSlotsResponse toSkipResponse(int processedCount);
 
     /**
+     * 批量取消不执行成功响应（IF-IP-EXE-05）。
+     *
+     * @param cancelledSkippedProcedureIds 成功对冲的原 STOPPED 主键
+     * @return 响应 DTO
+     */
+    CancelSkippedNurseStationOrderSlotsResponse toCancelSkippedResponse(
+        List<Long> cancelledSkippedProcedureIds);
+
+    /**
+     * 净 STOPPED 行 → 创建 CANCEL 对冲 Procedure 命令（IF-IP-EXE-05）。
+     *
+     * <p>继承 occurrence / org；{@code skipOccurrenceSlotCheck=true}（STOPPED 仍占槽）。</p>
+     *
+     * @param skippedRow 净 STOPPED 行
+     * @param operatorId 操作人
+     * @param now        操作时刻
+     * @return 创建命令
+     */
+    CreateProcedureRecordCommand toCreateCancelOffsetProcedureRecordCommand(
+        ProcedureRecordQueryModel skippedRow,
+        Long operatorId,
+        LocalDateTime now);
+
+    /**
+     * 构造取消命令（refund_id 指向被对冲 STOPPED/COMPLETED 行）。
+     *
+     * @param newProcedureId             新 CANCEL 行主键
+     * @param statusReasonText           取消原因
+     * @param offsetTerminalProcedureId  被对冲终态行主键
+     * @param operatorId                 操作人
+     * @return 取消命令
+     */
+    CancelProcedureRecordCommand toCancelProcedureRecordCommand(
+        Long newProcedureId,
+        String statusReasonText,
+        Long offsetTerminalProcedureId,
+        Long operatorId);
+
+    /**
      * 写槽位 → 创建 Procedure 命令（BR-IP-EXE-015 skipDuplicate=true）。
      *
      * @param item         写槽位
@@ -177,6 +219,7 @@ public interface NurseStationOrderExecuteMapper {
      * @param procedureId        执行记录主键
      * @param planTime           计划发药时刻（=频次 planTime；汇总领药时间点逻辑字段）
      * @param locationId         FIFO 库位
+     * @param locationStoreId    FIFO 货位（可空=库房级）
      * @param lotNumber          FIFO 批号
      * @param quantity           应发数量（单次量）
      * @param unitCode           单位
@@ -190,6 +233,7 @@ public interface NurseStationOrderExecuteMapper {
         Long procedureId,
         LocalDateTime planTime,
         Long locationId,
+        Long locationStoreId,
         String lotNumber,
         BigDecimal quantity,
         String unitCode,

@@ -5,7 +5,6 @@ import type { TableInstance } from 'element-plus/es/components/table';
 import type {
   OrderBillingCategory,
   OrderBillingTableRow,
-  SurgeryAnesthBillingKind,
 } from '../services/map-nurse-station-inpatient-billing';
 
 import { adviceTherapyTypeClass } from '../../../doctor-station/advice/services/advice-list';
@@ -24,11 +23,7 @@ interface Props {
   deptOptions?: SelectOptionItem[];
   filteredRows?: OrderBillingTableRow[];
   keyword?: string;
-  /** 手麻计费：手术/麻醉筛选值 */
-  kind?: SurgeryAnesthBillingKind;
   loading?: boolean;
-  /** 手麻计费工具栏：手术/麻醉筛选，不展示长临与科室 */
-  surgeryAnesthFilter?: boolean;
 }
 
 defineOptions({
@@ -42,9 +37,7 @@ const props = withDefaults(defineProps<Props>(), {
   deptOptions: () => [],
   filteredRows: () => [],
   keyword: '',
-  kind: 'all',
   loading: false,
-  surgeryAnesthFilter: false,
 });
 
 const emit = defineEmits<{
@@ -55,7 +48,6 @@ const emit = defineEmits<{
   'update:category': [value: OrderBillingCategory];
   'update:dept': [value: string];
   'update:keyword': [value: string];
-  'update:kind': [value: SurgeryAnesthBillingKind];
 }>();
 
 const tableRef = ref<TableInstance>();
@@ -71,10 +63,6 @@ const keywordModel = computed({
 const deptModel = computed({
   get: () => props.dept,
   set: (value: string) => emit('update:dept', value),
-});
-const kindModel = computed({
-  get: () => props.kind,
-  set: (value: SurgeryAnesthBillingKind) => emit('update:kind', value),
 });
 
 const EXPAND_CHILD_SCROLL_THRESHOLD = 6;
@@ -175,12 +163,7 @@ watch(
   <div class="billing-list-card order-billing-page">
     <div class="billing-list-card__toolbar order-billing-toolbar">
       <div class="billing-list-card__query-actions order-billing-toolbar__query-actions">
-        <ElRadioGroup v-if="surgeryAnesthFilter" v-model="kindModel">
-          <ElRadioButton label="all">全部</ElRadioButton>
-          <ElRadioButton label="surgery">手术</ElRadioButton>
-          <ElRadioButton label="anesthesia">麻醉</ElRadioButton>
-        </ElRadioGroup>
-        <ElRadioGroup v-else v-model="categoryModel">
+        <ElRadioGroup v-model="categoryModel">
           <ElRadioButton label="all">全部</ElRadioButton>
           <ElRadioButton label="long">长期</ElRadioButton>
           <ElRadioButton label="temp">临时</ElRadioButton>
@@ -188,13 +171,11 @@ watch(
         <ElInput
           v-model="keywordModel"
           clearable
-          :placeholder="surgeryAnesthFilter ? '术式/麻醉项目名称' : '医嘱名称'"
+          placeholder="医嘱名称"
           class="order-billing-toolbar__input"
-          :class="{ 'order-billing-toolbar__input--wide': surgeryAnesthFilter }"
           @keyup.enter="emit('onQuery')"
         />
         <ElSelect
-          v-if="!surgeryAnesthFilter"
           v-model="deptModel"
           clearable
           placeholder="开方科室"
@@ -387,10 +368,6 @@ watch(
 
 .order-billing-toolbar__input {
   width: 160px;
-}
-
-.order-billing-toolbar__input--wide {
-  width: 220px;
 }
 
 .order-billing-toolbar__select {

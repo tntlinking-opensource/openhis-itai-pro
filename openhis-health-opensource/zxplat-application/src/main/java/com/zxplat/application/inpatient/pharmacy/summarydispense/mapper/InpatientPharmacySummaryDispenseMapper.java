@@ -12,9 +12,11 @@ import com.zxplat.application.inpatient.pharmacy.summarydispense.response.Dispen
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.GetMedicationSummaryDispenseDetailResponse;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.PagePendingMedicationSummarySlipsResponse;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.RejectSummaryDispenseResponse;
+import com.zxplat.application.inpatient.pharmacy.summarydispense.response.SupplementSummaryDispenseTracesResponse;
 import com.zxplat.domain.medication.medicationdispense.entity.MedicationDispense;
 import com.zxplat.domain.medication.medicationdispense.command.CancelMedicationDispenseSummaryCommand;
 import com.zxplat.domain.medication.medicationdispense.command.CompleteSummaryDispenseCommand;
+import com.zxplat.domain.workflow.supplydelivery.command.AssignTraceNoToCompletedSummaryDeliveryCommand;
 import com.zxplat.domain.workflow.supplydelivery.command.CreateSummarySupplyDeliveryCommand;
 import com.zxplat.domain.workflow.supplydelivery.command.UpdateCompletedStatusBatchCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.AgreeRequestCommand;
@@ -176,4 +178,26 @@ public interface InpatientPharmacySummaryDispenseMapper {
      * @return 写响应
      */
     RejectSummaryDispenseResponse toRejectSummaryDispenseResponse(List<String> summaryNos);
+
+    /**
+     * IF-IPS-07：已发药汇总补扫命令（按供应行写空→有 {@code trace_no}）。
+     *
+     * @param operatorId             操作人
+     * @param traceBySupplyRequestId 供应行 id → 追溯码（仅非空）
+     * @return 领域命令
+     */
+    AssignTraceNoToCompletedSummaryDeliveryCommand toAssignTraceNoToCompletedSummaryDeliveryCommand(
+        Long operatorId,
+        Map<Long, String> traceBySupplyRequestId);
+
+    /**
+     * IF-IPS-07：补扫成功响应。
+     *
+     * @param assignedLineCount            本轮空→有行数
+     * @param skippedAlreadyAssignedCount  已扫跳过行数
+     * @return 写响应
+     */
+    SupplementSummaryDispenseTracesResponse toSupplementSummaryDispenseTracesResponse(
+        int assignedLineCount,
+        int skippedAlreadyAssignedCount);
 }

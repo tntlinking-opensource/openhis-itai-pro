@@ -112,6 +112,9 @@ public class ProductDefinitionDisplayTerminologyAssembler {
             terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.THO_PART_ATTRIBUTE_ENUM));
         maps.setChrgitmLvLabelByCode(
             terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.CHRGITM_LV));
+        // 病案结算类型：三大目录共用，费用明细「病案结算项」展示与筛选同源
+        maps.setMrSettlementTypeLabelByCode(
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.MR_SETTLEMENT_TYPE_CODE));
         return maps;
     }
 
@@ -203,6 +206,16 @@ public class ProductDefinitionDisplayTerminologyAssembler {
         } else {
             row.setChrgitmLvText(OrderCatalogDisplayAssembler.resolveCategoryDisplay(
                 maps.getChrgitmLvLabelByCode(), String.valueOf(row.getChrgitmLv())));
+        }
+
+        // 病案结算类型文案：三大目录共用 mr_settlement_type_code，须在按表分流 return 前统一回填
+        if (StringUtils.isEmpty(row.getMrSettlementTypeCode())
+            || maps.getMrSettlementTypeLabelByCode() == null
+            || maps.getMrSettlementTypeLabelByCode().isEmpty()) {
+            row.setMrSettlementTypeCodeDictText(null);
+        } else {
+            row.setMrSettlementTypeCodeDictText(OrderCatalogDisplayAssembler.resolveCategoryDisplay(
+                maps.getMrSettlementTypeLabelByCode(), row.getMrSettlementTypeCode()));
         }
 
         if (!TableNameConstants.MED_MEDICATION_DEFINITION.equals(row.getProductTableName())) {

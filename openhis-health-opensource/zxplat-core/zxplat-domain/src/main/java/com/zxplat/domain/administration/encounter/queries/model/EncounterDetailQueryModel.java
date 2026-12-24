@@ -28,6 +28,14 @@ public class EncounterDetailQueryModel {
     private String statusEnum;
     /** 机构主键。 */
     private Long organizationId;
+
+    /**
+     * 号源类型主键（门诊挂号 {@code service_type_id}；住院等可空）。
+     *
+     * <p>供改科室/医生等写侧 Gate 校验医师可接诊范围，不替代 ClinicRegister 列表展示字段。</p>
+     */
+    private Long serviceTypeId;
+
     /** 就诊开始时间。 */
     private LocalDateTime startTime;
     /** 就诊结束时间。 */

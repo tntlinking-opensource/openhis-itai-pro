@@ -11,13 +11,18 @@ import org.apache.poi.ss.usermodel.Workbook;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Map;
 
 /**
  * Excel 单元格写出：数值写为数字类型（可求和），文本仍写字符串。
  *
  * <p>业务背景：历史导出一律 {@code setCellValue(String)}，Excel 将数量/金额识别为文本，
- * 状态栏只能「计数」、需双击才转成数字。本类统一 NUMERIC 写出。</p>
+ * 状态栏只能「计数」、需双击才转成数字。本类统一 NUMERIC 写出。
+ * {@link LocalDateTime}/{@link LocalDate} 写成 {@code yyyy-MM-dd HH:mm:ss}/{@code yyyy-MM-dd}，
+ * 禁止 {@code toString()} 的 ISO「T」与小数秒。</p>
  *
  * <p>刻度约定（与 health {@code ChargeItemAmountScaleConstants} / BR-MON-001 展示层对齐）：
  * 数量导出常用 {@code scale=0}；金额/单价常用展示 2 位；{@link #SCALE_UNSET} 表示不强制小数位。</p>
@@ -26,6 +31,13 @@ final class ExcelCellWriter {
 
     /** 不强制小数位：仍写数字单元格，不套固定显示格式。 */
     static final int SCALE_UNSET = -1;
+
+    /** 导出日期时间：人类可读，禁止 LocalDateTime#toString 的 {@code T}/纳秒。 */
+    private static final DateTimeFormatter DATE_TIME_TEXT =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    /** 导出日期：yyyy-MM-dd。 */
+    private static final DateTimeFormatter DATE_TEXT = DateTimeFormatter.ISO_LOCAL_DATE;
 
     private ExcelCellWriter() {
     }
@@ -68,6 +80,16 @@ final class ExcelCellWriter {
         // 布尔：保留原生类型，便于筛选
         if (value instanceof Boolean bool) {
             cell.setCellValue(bool.booleanValue());
+            return;
+        }
+        // 日期时间：写成 yyyy-MM-dd HH:mm:ss，避免 ISO「T」与小数秒
+        if (value instanceof LocalDateTime dateTime) {
+            cell.setCellValue(dateTime.format(DATE_TIME_TEXT));
+            return;
+        }
+        // 日期：写成 yyyy-MM-dd
+        if (value instanceof LocalDate date) {
+            cell.setCellValue(date.format(DATE_TEXT));
             return;
         }
         // 其余一律文本（编码、姓名、带单位合并文案等）

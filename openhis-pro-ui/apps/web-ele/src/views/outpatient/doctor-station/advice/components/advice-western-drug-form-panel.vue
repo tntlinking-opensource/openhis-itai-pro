@@ -20,6 +20,7 @@ import {
 import { AdviceDiagnosisBindPanel } from '#/components/doctor-station/diagnosis';
 import { formatAdviceDrugInfoStockText } from '#/utils/doctor-station/advice-catalog-stock-display';
 import { formatPackagePerMinUnitText } from '#/utils/doctor-station/medication-package-min-unit-display';
+import { resolveMedicationSplitQtyInputPrecision } from '#/utils/doctor-station/medication-unit-band-query';
 import { calcMoneyLineTotal, formatMoneyDisplay } from '#/utils/format/money-scale';
 
 import {
@@ -136,6 +137,19 @@ watch(
     if (cur && opts.some((o) => String(o.value ?? '').trim() === cur)) return;
     const first = String(opts[0]?.value ?? '').trim();
     if (first) patchContract(first);
+  },
+  { immediate: true },
+);
+
+/** 总量单位空时自动落到计量带首项，避免只显示剂量侧「支」而 totalAmountUnit 仍空 */
+watch(
+  () => totalUnitSelectOptions(props.item),
+  (opts) => {
+    const cur = String(props.item.totalAmountUnit ?? '').trim();
+    if (cur && opts.some((o) => o.value === cur)) return;
+    const first = String(opts[0]?.value ?? '').trim();
+    if (!first) return;
+    props.formHandlers.handleTotalAmountUnitManualSelect(first);
   },
   { immediate: true },
 );
@@ -305,7 +319,7 @@ function clearDosePresetKind() {
                 :class="item.selectedId ? 'western-single-dose-primary' : ''"
                 :model-value="item.singleDose ?? undefined"
                 :min="0"
-                :precision="2"
+                :precision="resolveMedicationSplitQtyInputPrecision(item.singleDose)"
                 :controls="false"
                 @update:model-value="
                   (value: unknown) => {
@@ -486,7 +500,7 @@ function clearDosePresetKind() {
   display: flex;
   align-items: center;
   gap: 12px;
-  border-bottom: 1px dashed #dbeafe;
+  border-bottom: 1px dashed #b0b5bf;
   padding-bottom: 8px;
   width: 100%;
   min-width: 0;

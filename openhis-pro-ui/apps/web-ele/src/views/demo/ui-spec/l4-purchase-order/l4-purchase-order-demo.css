@@ -1,0 +1,62 @@
+/**
+ * L4 demo：真实订货单页上，只改明细表皮肤，不再外包一层白卡（避免双框）。
+ * 左队列 / 单头 / 审批底栏不改。
+ */
+.demo-ui-spec-l4-po {
+  --l4-line: #b0b5bf;
+  --l4-control-border: var(--l4-line);
+  --l4-table-header-bg: #f5f7fa;
+  --l4-table-header-color: #303133;
+  height: 100%;
+  min-height: 0;
+}
+
+/* 不给 .inv-doc-detail-grid-shell 加外框/圆角 */
+
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-grid,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-table {
+  --vxe-ui-table-border-color: var(--l4-line);
+  --vxe-ui-table-header-background-color: var(--l4-table-header-bg);
+  --vxe-ui-table-header-font-color: var(--l4-table-header-color);
+  --vxe-ui-table-body-background-color: #fff;
+  --vxe-table-border-color: var(--l4-line);
+  --vxe-table-header-background-color: var(--l4-table-header-bg);
+  --vxe-table-header-font-color: var(--l4-table-header-color);
+  --vxe-table-body-background-color: #fff;
+}
+
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-header--column,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-table--header-wrapper,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-table--header th {
+  background-color: var(--l4-table-header-bg) !important;
+  color: var(--l4-table-header-color) !important;
+  font-weight: 600 !important;
+}
+
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-body--column,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-header--column {
+  border-color: var(--l4-line) !important;
+}
+
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-table--border-line,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-table--border .vxe-table--header-wrapper,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .vxe-table--border .vxe-table--body-wrapper {
+  border-color: var(--l4-line) !important;
+}
+
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .el-input__wrapper,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .el-select__wrapper,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .el-textarea__inner {
+  box-shadow: 0 0 0 1px var(--l4-control-border) inset !important;
+}
+
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .el-input__wrapper.is-focus,
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
+}
+
+.demo-ui-spec-l4-po .inv-doc-detail-grid-shell .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning),
+.demo-ui-spec-l4-po .purchase-order-main-pane__body .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning) {
+  border-color: var(--l4-control-border) !important;
+}

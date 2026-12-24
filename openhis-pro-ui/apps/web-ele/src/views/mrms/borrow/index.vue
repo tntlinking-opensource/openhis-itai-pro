@@ -1,12 +1,13 @@
 <script setup lang="ts">
+/**
+ * 病案借阅列表（L2）。
+ */
 import type { BorrowRequestItemDto, QueryBorrowPageParams } from '#/api/mrms/types';
 
 import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 import { formatDateTime } from '@zxplat/utils';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import {
   ElButton,
@@ -18,6 +19,8 @@ import {
   ElMessageBox,
   ElOption,
   ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
 
@@ -28,6 +31,10 @@ import {
   queryBorrowPageApi,
   rejectBorrowApi,
 } from '#/api/mrms';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'MrmsBorrowWorkbench' });
 
@@ -52,6 +59,17 @@ const actionType = ref<'approve' | 'reject'>('approve');
 const actionRow = ref<BorrowRequestItemDto | null>(null);
 const actionComment = ref('');
 
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
+
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
 async function loadPage() {
   loading.value = true;
   try {
@@ -61,6 +79,24 @@ async function loadPage() {
   } finally {
     loading.value = false;
   }
+}
+
+function handleSearch() {
+  queryParams.pageNo = 1;
+  void loadPage();
+}
+
+function handleReset() {
+  queryParams.pageNo = 1;
+  queryParams.pageSize = 20;
+  queryParams.statusCode = undefined;
+  void loadPage();
+}
+
+function handlePagination(pagination: { limit: number; page: number }) {
+  queryParams.pageNo = pagination.page;
+  queryParams.pageSize = pagination.limit;
+  void loadPage();
 }
 
 function openAction(row: BorrowRequestItemDto, type: 'approve' | 'reject') {
@@ -108,47 +144,84 @@ onMounted(loadPage);
 </script>
 
 <template>
-  <Page auto-content-height>
-    <TableLayout
-      v-model:page-no="queryParams.pageNo"
-      v-model:page-size="queryParams.pageSize"
-      :data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      @page-change="loadPage"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
+      @pagination="handlePagination"
     >
-      <template #toolbar>
-        <ElSelect
-          v-model="queryParams.statusCode"
-          clearable
-          placeholder="状态"
-          style="width: 140px"
-          @change="loadPage"
-        >
-          <ElOption
-            v-for="(label, code) in BORROW_STATUS_LABEL"
-            :key="code"
-            :label="label"
-            :value="code"
-          />
-        </ElSelect>
-        <ElButton type="primary" @click="loadPage">查询</ElButton>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="queryParams.statusCode"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption
+                v-for="(label, code) in BORROW_STATUS_LABEL"
+                :key="code"
+                :label="label"
+                :value="code"
+              />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-      <template #columns>
-        <el-table-column label="病案号" prop="medcasno" width="120" />
-        <el-table-column label="患者" prop="psnName" width="100" />
-        <el-table-column label="申请人" prop="applicantName" width="100" />
-        <el-table-column label="科室" prop="applicantDeptName" width="120" />
-        <el-table-column label="用途" prop="purpose" min-width="160" show-overflow-tooltip />
-        <el-table-column label="状态" width="90">
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn prop="medcasno" label="病案号" width="120" align="center">
+          <template #default="{ row }">{{ cellText(row.medcasno) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="psnName" label="患者" width="100" align="center">
+          <template #default="{ row }">{{ cellText(row.psnName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="applicantName" label="申请人" width="100" align="center">
+          <template #default="{ row }">{{ cellText(row.applicantName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="applicantDeptName" label="科室" width="120" align="center">
+          <template #default="{ row }">{{ cellText(row.applicantDeptName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="purpose"
+          label="用途"
+          min-width="160"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.purpose) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="状态" width="90" align="center">
           <template #default="{ row }">
             <ElTag>{{ BORROW_STATUS_LABEL[row.statusCode] ?? row.statusCode }}</ElTag>
           </template>
-        </el-table-column>
-        <el-table-column label="申请时间" width="170">
+        </ElTableColumn>
+        <ElTableColumn label="申请时间" width="170" align="center">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="260" align="center" fixed="right">
           <template #default="{ row }">
             <ElButton
               v-if="row.statusCode === 'pending'"
@@ -183,9 +256,9 @@ onMounted(loadPage);
               归还
             </ElButton>
           </template>
-        </el-table-column>
-      </template>
-    </TableLayout>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog
       v-model="actionDialogVisible"

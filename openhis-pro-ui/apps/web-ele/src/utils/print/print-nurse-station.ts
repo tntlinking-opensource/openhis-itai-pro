@@ -148,7 +148,7 @@ export async function printInfusionLabel(options: PrintInfusionLabelOptions) {
             executeTimeText: buildExecuteTimeTextForInfusionDay(baseExecuteTimeText, dayIndex),
             quantitySplitCount,
           },
-          // 住院：国基才收紧贴面，红旗沿用库模板；门诊只把剂量列改成医生开的计量单位
+          // 住院：院点才收紧贴面，院点沿用库模板；门诊只把剂量列改成医生开的计量单位
           transformPrintJson:
             scenarioCode === PRINT_SCENARIO.ipInfusionLabelPrint
               ? normalizeIpInfusionLabelPrintJson
@@ -198,6 +198,8 @@ export interface PrintSpecimenBarcodeItem {
   labelCount?: number;
   /** 医嘱优先级 code（EM=急） */
   priorityEnum?: string;
+  /** 合管耗材采血管颜色文案（如「紫」） */
+  tubeColorText?: string;
   /**
    * 合管组内全部申请主键；有值时写入 bizRef.serviceRequestIds，
    * 避免只记锚点导致组内其余行仍显示未打。
@@ -268,6 +270,7 @@ export async function printSpecimenBarcode(options: PrintSpecimenBarcodeOptions)
       itemName: strId(raw.itemName),
       labelCount: resolveSpecimenBarcodeLabelCount(raw.labelCount),
       priorityEnum: strId(raw.priorityEnum) || undefined,
+      tubeColorText: strId(raw.tubeColorText) || undefined,
       memberServiceRequestIds,
     });
   }
@@ -304,6 +307,7 @@ export async function printSpecimenBarcode(options: PrintSpecimenBarcodeOptions)
         barcode: item.barcode || item.serviceRequestId,
         priorityEnum: item.priorityEnum,
         urgencyText: resolveSpecimenBarcodeUrgencyText(item.priorityEnum),
+        tubeColorText: item.tubeColorText,
       },
       copies: labelCount,
       bizRef: {
@@ -313,7 +317,7 @@ export async function printSpecimenBarcode(options: PrintSpecimenBarcodeOptions)
         serviceRequestIds,
       },
       jobName: `${options.jobName ?? '采血贴'}${suffix}`,
-      // 国基才改采血贴 JSON；红旗沿用库模板
+      // 院点才改采血贴 JSON；院点沿用库模板
       transformPrintJson: (printJson) => {
         const next = normalizeSpecimenBarcodePrintJson(printJson);
         const extra = resolveSpecimenBarcodePrintJson(scenarioCode);

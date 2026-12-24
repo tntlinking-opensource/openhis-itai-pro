@@ -349,8 +349,8 @@ watch(
       <div class="execute-batch-panel__head">
         <div class="execute-batch-panel__head-left">
           <span class="execute-batch-panel__title">项目列表</span>
-          <ElTag size="small" type="info">可选 {{ selectableItemOptions.length }}</ElTag>
-          <ElTag size="small" type="success">已选 {{ selectedRows.length }}</ElTag>
+          <ElTag type="info" effect="plain">可选 {{ selectableItemOptions.length }}</ElTag>
+          <ElTag type="success" effect="plain">已选 {{ selectedRows.length }}</ElTag>
         </div>
         <div class="execute-batch-panel__tools">
           <ElInput
@@ -374,7 +374,6 @@ watch(
         class="execute-batch-table"
         :data="filteredItems"
         row-key="value"
-        size="small"
         border
         max-height="320"
         :empty-text="activityCategoryCode ? '暂无可用项目' : '请先选择诊疗大类'"

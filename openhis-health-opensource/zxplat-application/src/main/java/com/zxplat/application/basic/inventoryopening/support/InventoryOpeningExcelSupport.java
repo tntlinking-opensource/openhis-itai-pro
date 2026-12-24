@@ -40,22 +40,22 @@ import java.util.List;
 public class InventoryOpeningExcelSupport {
 
     /** 模板文件名。 */
-    public static final String TEMPLATE_FILE_NAME = "库存期初导入模板.xlsx";
+    public static final String TEMPLATE_FILE_NAME = "库存期初导入模板_v2.xlsx";
     /** MIME。 */
     public static final String XLSX_CONTENT_TYPE =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
     /**
-     * 明细表头（业务编码口径，不含主键列）。
+     * 明细表头（业务编码口径，不含主键列；v2 已去掉废弃「售价」列）。
      *
      * <pre>
      * 0物品类型 1物品编码 2批号 3效期 4生产日期 5数量 6单位编码
-     * 7进价 8售价 9行金额 10追溯码 11供应商编码 12供应商名称
+     * 7进价 8行金额 9追溯码 10供应商编码 11供应商名称
      * </pre>
      */
     private static final String[] HEADERS = {
         "物品类型", "物品编码", "批号", "效期", "生产日期", "数量", "单位编码",
-        "进价", "售价", "行金额", "追溯码", "供应商编码", "供应商名称"
+        "进价", "行金额", "追溯码", "供应商编码", "供应商名称"
     };
 
     private final DataFormatter dataFormatter = new DataFormatter();
@@ -82,7 +82,7 @@ public class InventoryOpeningExcelSupport {
             sample.createCell(3).setCellValue("2027-12-31");
             sample.createCell(5).setCellValue("10");
             sample.createCell(7).setCellValue("1.00");
-            sample.createCell(11).setCellValue("示例供应商编码");
+            sample.createCell(10).setCellValue("示例供应商编码");
 
             Sheet guide = workbook.createSheet("填写说明");
             String[] tips = {
@@ -91,11 +91,12 @@ public class InventoryOpeningExcelSupport {
                 "3. 物品编码：药品/耗材目录中的业务编码（busNo），必填。",
                 "4. 批号、效期、数量必填；生产日期可选；效期格式 yyyy-MM-dd。",
                 "5. 数量与单位编码：数量按您填写的「单位编码」理解；空单位按期初页默认库存单位（STOCK）理解；系统按该单位换算为拆零小数量入账。单位仅用于数量，不是计价单位。",
-                "6. 进价：一律填「包装单位」价格（与数量单位无关）。药库期初必填；药房/耗材房可空。行金额可选。「售价」列已废弃，填写将被忽略（同意时批号售价=进价；中药另由产品自动加价）。",
+                "6. 进价：一律填「包装单位」价格（与数量单位无关）。药库期初必填；药房/耗材房可空。行金额可选。同意时批号售价=进价；中药另由产品自动加价（模板不再含「售价」列）。",
                 "7. 追溯码：多个用英文逗号分隔；西药/中成药允许不扫码（无码批）；有码时贴码单位取目录（trace_unit），应扫码数=ceil(行拆零/每码拆零)，半盒允许。",
                 "8. 供应商：优先填「供应商编码」；无编码时可填「供应商名称」（须唯一精确匹配）。",
                 "9. 任一行校验失败则整单失败、不生成草稿（与页面保存同一套业务闸门）。",
-                "10. 目标库房在系统导入弹窗中选择，无需在 Excel 中填写。"
+                "10. 目标库房在系统导入弹窗中选择，无需在 Excel 中填写。",
+                "11. 旧模板若仍含「售价」列亦可导入：该列忽略，后续列按旧列位解析。"
             };
             for (int i = 0; i < tips.length; i++) {
                 guide.createRow(i).createCell(0).setCellValue(tips[i]);
@@ -137,6 +138,7 @@ public class InventoryOpeningExcelSupport {
                 result.getErrors().add(err);
                 return result;
             }
+            boolean legacySalePriceLayout = this.isLegacySalePriceLayout(sheet.getRow(0));
             int lastRow = sheet.getLastRowNum();
             for (int r = 1; r <= lastRow; r++) {
                 Row row = sheet.getRow(r);
@@ -147,7 +149,12 @@ public class InventoryOpeningExcelSupport {
                 try {
                     String itemTypeRaw = this.cellString(row, 0);
                     String itemBusNo = this.cellString(row, 1);
-                    String supplierBusNo = this.cellString(row, 11);
+                    // 供应商编码列：新模板=10；旧模板含售价=11
+                    int supplierBusNoCol = legacySalePriceLayout ? 11 : 10;
+                    int supplierNameCol = legacySalePriceLayout ? 12 : 11;
+                    int totalPriceCol = legacySalePriceLayout ? 9 : 8;
+                    int traceNoCol = legacySalePriceLayout ? 10 : 9;
+                    String supplierBusNo = this.cellString(row, supplierBusNoCol);
                     // 跳过未改的示例行
                     if ("示例物品编码".equals(itemBusNo)
                         || "示例供应商编码".equals(supplierBusNo)) {
@@ -167,16 +174,16 @@ public class InventoryOpeningExcelSupport {
                     line.setItemQuantity(this.cellDecimal(row, 5, excelRowNum, "数量", result));
                     line.setUnitCode(this.cellString(row, 6));
                     line.setPrice(this.cellDecimalOptional(row, 7));
-                    // 第 8 列「售价」已废弃：兼容旧模板列位，不落库
-                    line.setTotalPrice(this.cellDecimalOptional(row, 9));
-                    line.setTraceNo(this.cellString(row, 10));
+                    // 旧模板第 8 列「售价」忽略；新模板无此列
+                    line.setTotalPrice(this.cellDecimalOptional(row, totalPriceCol));
+                    line.setTraceNo(this.cellString(row, traceNoCol));
                     // 贴码单位已改由药典维护，导入不再读取行上追溯码单位
 
                     RawImportLine raw = new RawImportLine();
                     raw.setExcelRowNum(excelRowNum);
                     raw.setItemBusNo(itemBusNo);
                     raw.setSupplierBusNo(supplierBusNo);
-                    raw.setSupplierName(this.cellString(row, 12));
+                    raw.setSupplierName(this.cellString(row, supplierNameCol));
                     raw.setLine(line);
                     if (StringUtils.isEmpty(raw.getSupplierBusNo()) && StringUtils.isEmpty(raw.getSupplierName())) {
                         this.addError(result, excelRowNum, "供应商", "请填写供应商编码或供应商名称");
@@ -209,6 +216,23 @@ public class InventoryOpeningExcelSupport {
             result.getErrors().add(err);
             return result;
         }
+    }
+
+    /**
+     * 表头第 8 列为「售价」时按旧 13 列布局解析；否则按当前 12 列布局。
+     *
+     * @param headerRow 表头行；可空
+     * @return true=旧模板（含售价）
+     */
+    private boolean isLegacySalePriceLayout(Row headerRow) {
+        if (headerRow == null) {
+            return false;
+        }
+        String col8 = this.cellString(headerRow, 8);
+        if (StringUtils.isEmpty(col8)) {
+            return false;
+        }
+        return "售价".equals(col8.trim());
     }
 
     /**

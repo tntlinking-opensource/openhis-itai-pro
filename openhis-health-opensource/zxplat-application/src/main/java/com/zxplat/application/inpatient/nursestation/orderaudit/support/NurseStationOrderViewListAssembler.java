@@ -9,9 +9,11 @@ import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.advice.SkinTestCompanionDisplaySupport;
 import com.zxplat.application.shared.advice.SkinTestOutcomeByMedicationRequestLoader;
 import com.zxplat.application.shared.advice.SkinTestOutcomeSnapshot;
+import com.zxplat.application.shared.advice.SurgeryAdviceDisplayNameSupport;
 import com.zxplat.application.shared.advice.InpatientEntrustOrderGateSupport;
 import com.zxplat.application.shared.advice.OrderCatalogDisplayAssembler;
 import com.zxplat.application.shared.advice.OrderRequestCatalogWarmAssembler;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
 import com.zxplat.application.shared.product.MedicationDailyDoseDisplayAssembler;
 import com.zxplat.application.shared.product.MedicationDosageDisplayAssembler;
 import com.zxplat.application.shared.product.MedicationPackageSplitQuantityDisplayAssembler;
@@ -105,6 +107,9 @@ public class NurseStationOrderViewListAssembler {
     /** 皮试药 → 最新登记结果（companion SR → AllergyIntolerance）。 */
     private final SkinTestOutcomeByMedicationRequestLoader skinTestOutcomeByMedicationRequestLoader;
 
+    /** 手术申请范围：识别挂靠术式术前嘱托并解析 basedOn 父 SR。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
+
     /**
      * 第一遍扫描：建立明细 id 索引并收集批量预热 id 集合。
      *
@@ -173,6 +178,8 @@ public class NurseStationOrderViewListAssembler {
                     if (row.getStopPerformerCheckId() != null) {
                         index.getPractitionerIds().add(row.getStopPerformerCheckId());
                     }
+                    // 手术横表人员：主刀/一助/二助/配合护士/麻醉医生（列表医嘱内容展示）
+                    SurgeryAdviceDisplayNameSupport.collectSurgeryPerformerIds(row, index.getPractitionerIds());
                 }
             }
         }
@@ -232,6 +239,13 @@ public class NurseStationOrderViewListAssembler {
             terminologyOptionLoader.buildLabelMap(DoctorStationAdviceConstants.TERMINOLOGY_SPEED_CODE_SYSTEM_NAME));
         ctx.setDoseUnitLabelByCode(
             terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.DOSE_UNIT));
+        // Pre：手术级别 / 切口 / 麻醉方法术语（术式行医嘱内容拼装）
+        ctx.setProcedureLevelLabelByCode(
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.OPRN_OPRT_LV_CODE));
+        ctx.setIncisionTypeLabelByCode(
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.SINC_HEAL_LV_CODE));
+        ctx.setAnesthesiaMethodLabelByCode(
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.ANST_MTD_CODE));
         ctx.setPractitionerNameById(this.loadPractitionerNames(index.getPractitionerIds()));
         ctx.setLocationNameById(locationQueryService.mapNamesByIds(index.getLocationIds()));
         // Pre：校对人绑定病区 → 上级科室展示名（医嘱执行「执行科室」等消费方使用）
@@ -246,7 +260,49 @@ public class NurseStationOrderViewListAssembler {
         // Pre：出院方式 code（死亡出院 →「死亡出院」展示名，与医生站列表/打印同源）
         ctx.setDischargeOutWayCodeByServiceRequestId(
             this.indexDischargeOutWayCodes(index.getSvcDetailById()));
+        // Pre：嵌套麻醉单号 → 麻醉申请内容行（仅方法/医师，不含明细项目）
+        ctx.setAnesthesiaApplyByPrescriptionNo(
+            SurgeryAdviceDisplayNameSupport.indexAnesthesiaApplyByPrescriptionNo(index.getSvcDetailById()));
+        // Pre：术式 SR → 术式名（术前嘱托追加「关联：术式名」）
+        ctx.setSurgeryAdviceNameByRequestId(this.buildSurgeryAdviceNameByRequestId(
+            index.getSvcDetailById(),
+            ctx.getProcedureDefinitionNameById()));
         return ctx;
+    }
+
+    /**
+     * 术式申请主键 → 术式展示名（PD 名优先），供术前嘱托追加「（关联：…）」。
+     *
+     * @param svcDetailById                诊疗明细
+     * @param procedureDefinitionNameById  国临术式 id → 名称
+     * @return 术式 SR id → 展示名
+     */
+    private Map<Long, String> buildSurgeryAdviceNameByRequestId(
+        Map<Long, ServiceRequestListModel> svcDetailById,
+        Map<Long, String> procedureDefinitionNameById) {
+        Map<Long, String> nameByRequestId = new HashMap<>();
+        if (svcDetailById == null || svcDetailById.isEmpty()) {
+            return nameByRequestId;
+        }
+        for (ServiceRequestListModel row : svcDetailById.values()) {
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            if (!surgeryApplyScopeSupport.matchesSurgeryApply(
+                row.getCategoryEnum(), row.getProcedureDefinitionId())) {
+                continue;
+            }
+            String name = null;
+            if (row.getProcedureDefinitionId() != null && procedureDefinitionNameById != null) {
+                name = procedureDefinitionNameById.get(row.getProcedureDefinitionId());
+            }
+            if (StringUtils.isEmpty(name)) {
+                // 回落：无 PD 名时用「手术」占位，避免关联后缀空白
+                name = InpatientNurseStationConstants.ORDER_KIND_DISPLAY_PROCEDURE;
+            }
+            nameByRequestId.put(row.getId(), name.trim());
+        }
+        return nameByRequestId;
     }
 
     /**
@@ -421,6 +477,15 @@ public class NurseStationOrderViewListAssembler {
         ProductDefinitionDisplayDto medProduct = ctx.getProductByKey().get(
             ProductDefinitionKeyUtil.buildCompositeKey(
                 TableNameConstants.MED_MEDICATION_DEFINITION, medDefId));
+        // 药品目录分类：西药/中成药打印筛选用；优先药典定义，缺码再回落产品展示 DTO
+        String medicationCategoryCode = null;
+        if (def != null) {
+            medicationCategoryCode = trimToNull(def.getCategoryCode());
+        }
+        if (medicationCategoryCode == null && medProduct != null) {
+            medicationCategoryCode = trimToNull(medProduct.getCategoryCode());
+        }
+        core.setCatalogCategoryCode(medicationCategoryCode);
         // 包装装量后缀：1片x100（前端与规格拼成 5mg1片x100）；包装单位展示供摆药总量
         if (medProduct != null) {
             core.setPartPercent(medProduct.getPackageUnitRatio());
@@ -594,13 +659,6 @@ public class NurseStationOrderViewListAssembler {
             }
             core.setAdviceDisplayName(
                 this.resolveSpecialServiceAdviceDisplayName(serviceCategory, outWayCode));
-        } else if (procedureDefinitionId != null
-            && ctx.getProcedureDefinitionNameById() != null) {
-            // 手术术式行：展示国临术式名（非 AD）
-            String procedureName = ctx.getProcedureDefinitionNameById().get(procedureDefinitionId);
-            if (StringUtils.isNotEmpty(procedureName)) {
-                core.setAdviceDisplayName(procedureName);
-            }
         } else if (activityId != null) {
             ActivityDefinition activityDef = ctx.getActivityDefinitionById().get(activityId);
             if (activityDef != null) {
@@ -655,6 +713,8 @@ public class NurseStationOrderViewListAssembler {
             core.setSortNumber(svcDetail.getSortNumber());
             // 医嘱备注（过滤套餐覆盖 JSON 误入）
             core.setRemark(this.resolveOrderRemarkForDisplay(svcDetail.getRemark()));
+            // Asm：加急 EM 回显（校对/执行/打印急采同源，BR-IP-ORD-040）
+            core.setPriorityEnum(svcDetail.getPriorityEnum());
             // 出院/转科专用字段：计划出院时间与原因（BR-IP-ORD-017 / BR-IP-AUD-006）
             this.fillSpecialServiceDischargeFields(core, serviceCategory, svcDetail);
         } else {
@@ -679,6 +739,37 @@ public class NurseStationOrderViewListAssembler {
         }
         core.setAdviceDisplayName(inpatientEntrustOrderGateSupport.resolveServiceAdviceDisplayName(
             serviceCategory, core.getAdviceDisplayName(), entrustContent));
+        // Asm：仅术式本体（类目 24 / 挂 PD）拼「拟于…下行…」；
+        // 嘱托（含 52+SURGERY / 术前嘱托）正文已在上方落定，禁止再套「在…下行」把开立原文拧成重复句
+        String surgeryEntrustType = null;
+        if (svcDetail != null) {
+            surgeryEntrustType = svcDetail.getEntrustTypeEnum();
+        }
+        boolean entrustCategory = InpatientNurseStationConstants.SERVICE_CATEGORY_ENTRUST.equals(
+            StringUtils.trimToEmpty(serviceCategory));
+        if (svcDetail != null
+            && !entrustCategory
+            && surgeryApplyScopeSupport.matchesSurgeryApply(
+                serviceCategory, procedureDefinitionId, surgeryEntrustType)) {
+            String surgeryBaseName = null;
+            if (procedureDefinitionId != null && ctx.getProcedureDefinitionNameById() != null) {
+                surgeryBaseName = ctx.getProcedureDefinitionNameById().get(procedureDefinitionId);
+            }
+            if (StringUtils.isEmpty(surgeryBaseName)) {
+                surgeryBaseName = core.getAdviceDisplayName();
+            }
+            if (StringUtils.isNotEmpty(surgeryBaseName)) {
+                core.setAdviceDisplayName(
+                    SurgeryAdviceDisplayNameSupport.build(
+                        surgeryBaseName,
+                        svcDetail,
+                        ctx.getPractitionerNameById(),
+                        ctx.getProcedureLevelLabelByCode(),
+                        ctx.getIncisionTypeLabelByCode(),
+                        ctx.getAnesthesiaMethodLabelByCode(),
+                        ctx.getAnesthesiaApplyByPrescriptionNo()));
+            }
+        }
         // Asm：皮试检查 companion 挂 based_on 皮试药，展示名追加「（关联：药名 规格）」
         if (svcDetail != null) {
             Long basedOnMedReqId = SkinTestCompanionDisplaySupport.resolveBasedOnMedicationRequestId(
@@ -692,6 +783,36 @@ public class NurseStationOrderViewListAssembler {
                 core.setSkinTestLinkedMedicationName(linkedName);
                 core.setAdviceDisplayName(SkinTestCompanionDisplaySupport.appendLinkedMedicationHint(
                     core.getAdviceDisplayName(), linkedName));
+            }
+            // Asm：嘱托细分类型透出（手术嘱托→前端「手术」筛选；禁止仅靠展示文案）
+            core.setEntrustTypeEnum(trimToNull(svcDetail.getEntrustTypeEnum()));
+            // Asm：手术嘱托——类型列「手术」（与申请单术式同文）
+            if (surgeryApplyScopeSupport.matchesSurgeryApply(
+                serviceCategory,
+                svcDetail.getProcedureDefinitionId(),
+                svcDetail.getEntrustTypeEnum())
+                && InpatientNurseStationConstants.SERVICE_CATEGORY_ENTRUST.equals(serviceCategory)) {
+                core.setOrderKindDisplay(InpatientNurseStationConstants.ORDER_KIND_DISPLAY_PROCEDURE);
+            }
+            // Asm：手术申请术前嘱托（非普通嘱托）——类型列改「术前嘱托」、关联术式名、透出父 SR 供聚邻
+            Long basedOnSrId = surgeryApplyScopeSupport.resolveBasedOnServiceRequestId(
+                svcDetail.getBasedOnTable(), svcDetail.getBasedOnId());
+            if (basedOnSrId != null
+                && surgeryApplyScopeSupport.matchesSurgeryLinkedEntrust(
+                    serviceCategory,
+                    svcDetail.getBasedOnTable(),
+                    svcDetail.getBasedOnId(),
+                    null)) {
+                // 类型列与普通「嘱托」分轨，禁止护士把两者看成同一类
+                core.setOrderKindDisplay(
+                    InpatientNurseStationConstants.ORDER_KIND_DISPLAY_SURGERY_LINKED_ENTRUST);
+                core.setBasedOnServiceRequestId(basedOnSrId);
+                String linkedSurgeryName = null;
+                if (ctx.getSurgeryAdviceNameByRequestId() != null) {
+                    linkedSurgeryName = ctx.getSurgeryAdviceNameByRequestId().get(basedOnSrId);
+                }
+                core.setAdviceDisplayName(SkinTestCompanionDisplaySupport.appendLinkedMedicationHint(
+                    core.getAdviceDisplayName(), linkedSurgeryName));
             }
         }
         return core;
@@ -1013,6 +1134,19 @@ public class NurseStationOrderViewListAssembler {
             return status.getDisplay();
         }
         return null;
+    }
+
+    /**
+     * 是否手术类目（category=24）。
+     *
+     * @param categoryEnum 诊疗类目
+     * @return true=手术类目
+     */
+    private boolean isSurgeryServiceCategory(String categoryEnum) {
+        if (categoryEnum == null) {
+            return false;
+        }
+        return ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(categoryEnum.trim());
     }
 
     /**

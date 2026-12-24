@@ -34,7 +34,7 @@ public class FreshUnsignedDraftTipDto {
     @Schema(description = "项目定义主键")
     private Long itemId;
 
-    /** 项目名称（药品/耗材定义名）。 */
+    /** 项目名称（药品/耗材/诊疗定义名）。 */
     @Schema(description = "项目名称")
     private String itemName;
 

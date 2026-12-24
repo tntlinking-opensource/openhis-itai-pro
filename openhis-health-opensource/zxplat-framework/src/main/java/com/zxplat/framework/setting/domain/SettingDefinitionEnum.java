@@ -82,7 +82,51 @@ public enum SettingDefinitionEnum {
 
     DOCTOR_STATION_WESTERN_DIAGNOSIS_SOURCES(
 
-        "doctorStationWesternDiagnosisSources", "医生站西医诊断检索目录来源");
+        "doctorStationWesternDiagnosisSources", "医生站西医诊断检索目录来源"),
+
+
+
+    /**
+
+     * 门诊病例（文书）是否在接诊后自动提交归档审批；值约定：{@code 1} 开 / {@code 0} 关。
+
+     * <p>开启后由定时任务在接诊满 24 小时将仍为草稿的门诊文书提交为待归档审批；种子默认关。</p>
+
+     */
+
+    OUTPATIENT_CASE_AUTO_SUBMIT_ARCHIVE_SWITCH(
+
+        "outpatientCaseAutoSubmitArchiveSwitch", "门诊病例是否自动提交归档"),
+
+
+
+    /**
+
+     * 住院病例（文书）与病案首页是否在结算后自动提交归档审批；值约定：{@code 1} 开 / {@code 0} 关。
+
+     * <p>开启后由定时任务在住院结算满 72 小时将仍为草稿的住院文书与病案主档提交为待归档审批；种子默认关。</p>
+
+     */
+
+    INPATIENT_CASE_AUTO_SUBMIT_ARCHIVE_SWITCH(
+
+        "inpatientCaseAutoSubmitArchiveSwitch", "住院病例是否自动提交归档"),
+
+
+
+    /**
+
+     * 药耗新挂费售价取源策略；值约定：{@code 0}=批号售价（ACTIVE {@code LOT_NUMBER_PRICE}），
+
+     * {@code 1}=目录售价（ACTIVE {@code SALE}），二者互斥。只影响之后新挂费售价，已落库账单认行额；
+
+     * 不管进价；策略 {@code 1} 时批号仅库存，缺售价账单须报错、禁止回落批号价。
+
+     */
+
+    MEDICATION_DEVICE_SALE_PRICING_STRATEGY(
+
+        "medicationDeviceSalePricingStrategy", "药耗售价策略");
 
 
 

@@ -139,7 +139,7 @@ public class EncounterInpatientAdmissionOrchestrator {
             if (dx.getConditionDefinitionId() == null) {
                 throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "入院诊断须指定诊断目录");
             }
-            // 业务分支：中医一病一症走批量关联；西医走单行 upsert
+            // 业务分支：中医走批量关联；西医走单行 upsert
             if (Boolean.TRUE.equals(dx.getTcmFlag())) {
                 tcmAssocItems.add(this.newAdmissionTcmAssocItem(dx, rank));
             } else {
@@ -403,7 +403,7 @@ public class EncounterInpatientAdmissionOrchestrator {
     }
 
     /**
-     * 为未携带组号的中医一病一症行分配 {@code tcm_syndrome_group} 序列号。
+     * 为未携带组号的中医入院诊断行分配 {@code tcm_syndrome_group} 序列号。
      *
      * @param dxItems 原始入院诊断项
      * @return 已补全组号的副本列表
@@ -529,7 +529,8 @@ public class EncounterInpatientAdmissionOrchestrator {
         assoc.setRank(rank);
         assoc.setDescription(dx.getDescription());
         assoc.setDiagTypeCode(IptPatientDiseaseDiagType.ADMISSION.getCode());
-        assoc.setMedType(YbMedType.GENERAL_OUTPATIENT.getCode());
+        // 入院诊断挂普通住院 med_type=21，禁止写成普通门诊 11
+        assoc.setMedType(YbMedType.GENERAL_HOSPITALIZATION.getCode());
         assoc.setTcmFlag(Boolean.FALSE);
         return assoc;
     }
@@ -552,7 +553,8 @@ public class EncounterInpatientAdmissionOrchestrator {
         assoc.setRank(rank);
         assoc.setDescription(dx.getDescription());
         assoc.setDiagTypeCode(IptPatientDiseaseDiagType.ADMISSION.getCode());
-        assoc.setMedType(YbMedType.GENERAL_OUTPATIENT.getCode());
+        // 入院诊断挂普通住院 med_type=21，禁止写成普通门诊 11
+        assoc.setMedType(YbMedType.GENERAL_HOSPITALIZATION.getCode());
         assoc.setTcmSyndromeGroup(StringUtils.trimToNull(dx.getTcmSyndromeGroup()));
         assoc.setTcmFlag(Boolean.TRUE);
         return assoc;

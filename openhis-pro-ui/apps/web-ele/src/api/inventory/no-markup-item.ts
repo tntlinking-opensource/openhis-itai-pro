@@ -26,8 +26,8 @@ export interface SaveNoMarkupItemParams {
   itemId?: string;
 }
 
-const SITE =
-  String(import.meta.env.VITE_ZXPLAT_PROJECT ?? 'H22010202493').trim() || 'H22010202493';
+/** 须由院点构建注入 VITE_ZXPLAT_PROJECT；产品默认不写死定点码 */
+const SITE = String(import.meta.env.VITE_ZXPLAT_PROJECT ?? '').trim();
 const BASE = `/${SITE.toLowerCase()}NoMarkupItem`;
 
 /** 已维护的不加价清单 */

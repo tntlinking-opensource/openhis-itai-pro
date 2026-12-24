@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>02.237.医保对账</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="医保对账">02.237 医保对账</h1>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>编号</td>
+<td><code>02.237</code></td>
+</tr>
+<tr>
+<td>功能</td>
+<td>医保对账</td>
+</tr>
+<tr>
+<td>应用服务</td>
+<td><code>InsuranceReconciliationAppService</code></td>
+</tr>
+<tr>
+<td>包</td>
+<td><code>com.zxplat.plugin.chs.application.reconciliation.service</code></td>
+</tr>
+<tr>
+<td>源码位置</td>
+<td><code>zxplat-plugin/zxplat-module-chs-jilin/module-chs-jilin-application/src/main/java/com/zxplat/plugin/chs/application/reconciliation/service/InsuranceReconciliationAppService.java</code></td>
+</tr>
+<tr>
+<td>交付形态</td>
+<td>可选插件（<code>zxplat-module-chs-jilin</code>）</td>
+</tr>
+<tr>
+<td>状态</td>
+<td>已有代码</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>02-功能清单 · 功能详解目录</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="功能概述">1. 功能概述</h2>
+<p><strong>医保对账</strong> 由应用服务
+<code>InsuranceReconciliationAppService</code> 编排。
+框架按应用服务的公开方法注册 HTTP
+接口；本页列出这些入口，不展开请求字段。</p>
+<h2 id="公开方法">2. 公开方法</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>方法</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>queryClearOrganizations</code></td>
+<td>【3206A】清算经办机构分页查询</td>
+</tr>
+<tr>
+<td><code>summarizeClearAmounts</code></td>
+<td>本地查询：按险种 + 清算类别汇总 HIS
+结算金额列表（IF-CHS-REC-R-02）</td>
+</tr>
+<tr>
+<td><code>reconcileDailyLedger</code></td>
+<td>【3201】日对账：携带本地金额出站医保平台对总账，并落本地日账结果</td>
+</tr>
+<tr>
+<td><code>applyJilinClear</code></td>
+<td>【3203A】吉林清算申请提交</td>
+</tr>
+<tr>
+<td><code>queryClearApplyStatus</code></td>
+<td>【3205A】清算申请状态查询</td>
+</tr>
+<tr>
+<td><code>revokeJilinClear</code></td>
+<td>【3204A】吉林清算申请撤销</td>
+</tr>
+<tr>
+<td><code>previewReconDetailRows</code></td>
+<td>本地查询：预览明细对账行（本地汇总）</td>
+</tr>
+<tr>
+<td><code>reconcileDetailLedger</code></td>
+<td>【3202】明细对账（9101+3202+9102）</td>
+</tr>
+<tr>
+<td><code>listLocalReconDetailRecords</code></td>
+<td>本地查询：明细对账流水列表</td>
+</tr>
+<tr>
+<td><code>listLocalClearApplies</code></td>
+<td>本地查询：清算申请流水列表</td>
+</tr>
+<tr>
+<td><code>listLocalReconDailyRecords</code></td>
+<td>本地查询：日对账流水列表</td>
+</tr>
+<tr>
+<td><code>queryCrossProvinceReconFailures</code></td>
+<td>【3209A】跨省异地对账失败查询</td>
+</tr>
+</tbody>
+</table>
+<h2 id="说明">3. 说明</h2>
+<ul>
+<li>方法说明取自源码 JavaDoc 首句；没有 JavaDoc
+的方法只保留方法名。</li>
+<li>未启用对应插件时，插件页中的能力不会进入运行进程。</li>
+<li>本页不链到本目录以外的文档。</li>
+</ul>
+</body></html>

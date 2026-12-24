@@ -16,7 +16,7 @@ const props = defineProps<Props>();
 <template>
   <div
     :ref="(el) => props.bindGridWrap(el as HTMLElement | null)"
-    class="inv-doc-detail-grid-shell mt-2 flex min-h-0 min-w-0 flex-1 flex-col"
+    class="inv-doc-detail-grid-shell flex min-h-0 min-w-0 flex-1 flex-col"
     @keydown.capture="props.onGridKeydown"
   >
     <slot />

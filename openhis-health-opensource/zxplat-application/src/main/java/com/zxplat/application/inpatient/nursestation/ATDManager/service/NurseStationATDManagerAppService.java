@@ -39,6 +39,8 @@ import com.zxplat.domain.infrastructure.integration.insurance.inventory.Extensio
 import com.zxplat.domain.infrastructure.integration.noop.IntegrationAfterCommitSupport;
 import com.zxplat.domain.administration.account.service.AccountQueryService;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
+import com.zxplat.domain.clinical.proceduredefinition.queries.model.ProcedureDefinitionSearchItemQueryModel;
+import com.zxplat.domain.clinical.proceduredefinition.service.ProcedureDefinitionQueryService;
 import com.zxplat.domain.administration.encounter.command.AssignInpatientBedCommand;
 import com.zxplat.domain.administration.encounter.command.ClearDischargedBedCommand;
 import com.zxplat.domain.administration.encounter.command.ConfirmBedTransferCommand;
@@ -50,6 +52,9 @@ import com.zxplat.domain.administration.encounter.service.EncounterDomainService
 import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.inpatient.nursestation.ATDManager.support.InpatientDischargeClinicalGate;
+import com.zxplat.application.inpatient.nursestation.ATDManager.support.InpatientPatientQueueNursingLevelEnrichAssembler;
+import com.zxplat.application.inpatient.nursestation.ATDManager.support.dto.InpatientPatientQueueNursingLevelDisplayRow;
+import com.zxplat.application.shared.tracenumber.InpatientSummaryTraceAutoAssignSupport;
 import com.zxplat.domain.administration.location.command.OccupyBedCommand;
 import com.zxplat.domain.administration.location.command.ReleaseBedCommand;
 import com.zxplat.domain.administration.location.entity.Location;
@@ -153,6 +158,9 @@ public class NurseStationATDManagerAppService {
     /** 占床患者展示回填（与 001 列表同源）。 */
     private final InpatientInfoQueueDisplayAssembler inpatientInfoQueueDisplayAssembler;
 
+    /** 床位图占床块护理级别 enrich（与 001 列表同源，BR-IP-NUR-015）。 */
+    private final InpatientPatientQueueNursingLevelEnrichAssembler inpatientPatientQueueNursingLevelEnrichAssembler;
+
     /** 诊疗请求读侧（出院时刻解析）。 */
     private final ServiceRequestQueryService serviceRequestQueryService;
 
@@ -167,6 +175,9 @@ public class NurseStationATDManagerAppService {
 
     /** 诊疗定义读侧（待办展示名）。 */
     private final ActivityDefinitionQueryService activityDefinitionQueryService;
+
+    /** 术式定义读侧（手术行 activity_id 为 0 时，待执行医嘱内容用术式名）。 */
+    private final ProcedureDefinitionQueryService procedureDefinitionQueryService;
 
     /** 术语 code → 展示名（剂量/数量单位）。 */
     private final TerminologyOptionLoader terminologyOptionLoader;
@@ -185,6 +196,9 @@ public class NurseStationATDManagerAppService {
 
     /** 医保进销存上报（清床汇总径 3505 / 未冲销轻门禁）。 */
     private final InventoryThirdPartyUploadExtension inventoryUploadExtension;
+
+    /** 清床前汇总码池→患者行归因（对齐门诊剩余先出；护士分配页暂弃用）。 */
+    private final InpatientSummaryTraceAutoAssignSupport inpatientSummaryTraceAutoAssignSupport;
 
     /** 首次分床/入科后幂等建病案主档（登记主触发失败时的兜底）。 */
     private final CaseRecordDomainService caseRecordDomainService;
@@ -278,7 +292,13 @@ public class NurseStationATDManagerAppService {
                     bedById.put(bed.getId(), bed);
                 }
             }
-            // Pre：仅 IN_USE 床位的占床就诊进入批量读模型，空床不得仅凭活动位置行加载患者块（BR-IP-ATD-001）。
+            // Pre：出 Tab 另挂「无活动床、末次原床」就诊——召回后物理床可为空，但原床可追溯，不得漏显（BR-IP-ATD-010a）。
+            Map<Long, Long> bedlessEncounterIdByBedId = Collections.emptyMap();
+            if (InpatientNurseStationConstants.ATD_PANEL_DISCHARGE.equals(resolvedPanel)) {
+                bedlessEncounterIdByBedId =
+                    encounterQueryService.mapBedlessEncounterIdByLastCompletedBedLocationIds(bedIds);
+            }
+            // Pre：IN_USE 活动占床 + 出 Tab 原床无活动床就诊一并进入批量读模型（入科 Tab 仍仅 IN_USE，BR-IP-ATD-001）。
             Set<Long> occupiedEncounterIds = new LinkedHashSet<>();
             for (Map.Entry<Long, Long> bedEncounterEntry : encounterIdByBedId.entrySet()) {
                 Long bedId = bedEncounterEntry.getKey();
@@ -290,6 +310,23 @@ public class NurseStationATDManagerAppService {
                 if (mappedBed != null && this.isLocationBedInUse(mappedBed)) {
                     occupiedEncounterIds.add(encounterId);
                 }
+            }
+            for (Map.Entry<Long, Long> historicalEntry : bedlessEncounterIdByBedId.entrySet()) {
+                Long bedId = historicalEntry.getKey();
+                Long encounterId = historicalEntry.getValue();
+                if (bedId == null || encounterId == null) {
+                    continue;
+                }
+                Location mappedBed = bedById.get(bedId);
+                // 物理床已被他人 IN_USE 占着：活动占床优先，原床患者不抢格
+                if (mappedBed != null && this.isLocationBedInUse(mappedBed)) {
+                    continue;
+                }
+                // 活动位置残留占坑时也不挂原床块，避免双人同格
+                if (encounterIdByBedId.containsKey(bedId)) {
+                    continue;
+                }
+                occupiedEncounterIds.add(encounterId);
             }
             Map<Long, InpatientEncounterContextQueryModel> contextByEncounterId = new HashMap<>();
             if (!occupiedEncounterIds.isEmpty()) {
@@ -313,7 +350,11 @@ public class NurseStationATDManagerAppService {
                 encounterQueryService.mapPriorityEnumByEncounterIds(occupiedEncounterIds);
             Map<Long, BigDecimal> pendingByEncounterId =
                 chargeItemQueryService.mapPendingSettlementTotalPriceByEncounterIds(occupiedEncounterIds);
-            // Asm：逐床合并位置块与占床块；空床/占床以 location.operational_enum 为准（BR-IP-ATD-001）。
+            // Pre：占床就诊批量护理级别（与 001 列表同源，供床位卡展示）
+            Map<Long, InpatientPatientQueueNursingLevelDisplayRow> nursingLevelByEncounterId =
+                inpatientPatientQueueNursingLevelEnrichAssembler.enrichByEncounterIds(
+                    occupiedEncounterIds, LocalDate.now());
+            // Asm：逐床合并位置块与占床块；入科空床/占床以 operational_enum 为准；出 Tab 原床无活动床可挂患者块（BR-IP-ATD-001/010a）。
             List<BedBoardItemDto> items = new ArrayList<>();
             for (Location bed : beds) {
                 if (bed == null || bed.getId() == null) {
@@ -328,40 +369,23 @@ public class NurseStationATDManagerAppService {
                 BedBoardOccupantDto occupant = null;
                 Long encounterId = encounterIdByBedId.get(bed.getId());
                 if (this.isLocationBedInUse(bed)) {
-                    // Asm：IN_USE 床才允许挂载占床患者块；反查 encounter 仅作一床一患组装输入。
+                    // Asm：IN_USE 床才允许挂载活动占床患者块；反查 encounter 仅作一床一患组装输入。
                     if (encounterId == null) {
                         // BR-IP-ATD-009：床态占床但无活动位置时告警，仍返回位置块且 occupant 为空。
                         log.warn(
                             "床位 operational=IN_USE 但无活动 adm_encounter_location，bedId={}",
                             bed.getId());
                     } else {
-                        InpatientEncounterContextQueryModel row = contextByEncounterId.get(encounterId);
-                        if (row != null) {
-                            Account account = accountByEncounterId.get(encounterId);
-                            BigDecimal pending = BigDecimal.ZERO;
-                            BigDecimal pendingTotal = pendingByEncounterId.get(encounterId);
-                            if (pendingTotal != null) {
-                                pending = pendingTotal;
-                            }
-                            BigDecimal displayBalance =
-                                InpatientAccountBalanceDisplayAssembler.computeDisplayAccountBalance(
-                                    account, pending);
-                            boolean lowBalance = false;
-                            if (displayBalance != null
-                                && displayBalance.compareTo(
-                                    InpatientNurseStationConstants.LOW_BALANCE_WARNING_THRESHOLD) < 0) {
-                                lowBalance = true;
-                            }
-                            InpatientInfoQueueDisplayAssembler.InpatientQueueDisplayOverlay overlay =
-                                overlayByEncounterId.get(encounterId);
-                            String priorityEnum = priorityByEncounterId.get(encounterId);
-                            occupant = nurseStationATDManagerMapper.toBedBoardOccupantDto(
-                                row, overlay, displayBalance, lowBalance, priorityEnum);
-                            // Asm：出 Tab 仅展示待出院/待结算/已结算占床患者（BR-IP-ATD-010）。
-                            if (!this.isOccupantVisibleForPanel(resolvedPanel, row)) {
-                                occupant = null;
-                            }
-                        } else {
+                        occupant = this.buildBedBoardOccupantIfVisible(
+                            resolvedPanel,
+                            encounterId,
+                            contextByEncounterId,
+                            accountByEncounterId,
+                            pendingByEncounterId,
+                            overlayByEncounterId,
+                            priorityByEncounterId,
+                            nursingLevelByEncounterId);
+                        if (occupant == null && contextByEncounterId.get(encounterId) == null) {
                             // BR-IP-ATD-009：活动占床轨迹存在但上下文缺失时告警，仍返回位置块且 occupant 为空。
                             log.warn(
                                 "床位 IN_USE 且存在活动 adm_encounter_location 但住院上下文未装载，bedId={} encounterId={}",
@@ -370,11 +394,25 @@ public class NurseStationATDManagerAppService {
                         }
                     }
                 } else if (encounterId != null) {
-                    // BR-IP-ATD-001/009：空床以 operational 为准；活动位置残留须告警且 occupant 强制为空。
+                    // BR-IP-ATD-001/009：空床以 operational 为准；活动位置残留须告警且不得当活动占床展示。
                     log.warn(
                         "床位 operational=NOT_IN_USE 但仍有活动 adm_encounter_location，bedId={} encounterId={}",
                         bed.getId(),
                         encounterId);
+                } else if (InpatientNurseStationConstants.ATD_PANEL_DISCHARGE.equals(resolvedPanel)) {
+                    // Asm：出 Tab 在空床格挂末次原床无活动床患者（召回轨）；入科 Tab 不挂，空床仍可分床。
+                    Long historicalEncounterId = bedlessEncounterIdByBedId.get(bed.getId());
+                    if (historicalEncounterId != null) {
+                        occupant = this.buildBedBoardOccupantIfVisible(
+                            resolvedPanel,
+                            historicalEncounterId,
+                            contextByEncounterId,
+                            accountByEncounterId,
+                            pendingByEncounterId,
+                            overlayByEncounterId,
+                            priorityByEncounterId,
+                            nursingLevelByEncounterId);
+                    }
                 }
                 BedBoardItemDto item = new BedBoardItemDto();
                 item.setLocation(locationBlock);
@@ -523,9 +561,9 @@ public class NurseStationATDManagerAppService {
     }
 
     /**
-     * 首次分床事务提交后幂等建病案主档与首页（病案号仍可空，首次保存首页再发号）。
+     * 首次分床事务提交后幂等建病案主档与首页（建档即发号；登记提交为主触发）。
      *
-     * <p>登记提交为主触发；入科分床为兜底，失败不回滚分床。</p>
+     * <p>入科分床为兜底（登记建档失败或历史未建档），失败不回滚分床。</p>
      *
      * @param encounterId 住院就诊主键
      * @param operatorId  分床操作人（可为 null）
@@ -564,7 +602,7 @@ public class NurseStationATDManagerAppService {
     }
 
     /**
-     * 换空床：保持 IN_PROGRESS，迁移 HOUSE+BED 并切换床态。
+     * 换空床：结算前在床态保持原就诊状态，迁移 HOUSE+BED 并切换床态（**BR-IP-ATD-004** / **BR-ENC-023**）。
      *
      * @param request    写请求
      * @param operatorId 操作人
@@ -581,12 +619,8 @@ public class NurseStationATDManagerAppService {
             EncounterClass.IMP.getCode(),
             InpatientNurseStationConstants.EX_IP_ATD_201,
             "请选择空床或互换");
-        // Pre：仅已入科允许换床。
-        if (!EncounterStatus.IN_PROGRESS.getCode().equals(encounter.getStatusEnum())) {
-            throw new BusinessException(
-                InpatientNurseStationConstants.EX_IP_ATD_201,
-                "请选择空床或互换");
-        }
+        // Pre：结算前在床态允许换床；已结算 COMPLETED 等拒绝。
+        this.assertBedTransferStatusAllowed(encounter.getStatusEnum());
         Long fromBedId = encounterQueryService.requireActiveLocationId(
             request.getEncounterId(),
             LocationForm.BED.getCode(),
@@ -614,7 +648,7 @@ public class NurseStationATDManagerAppService {
     }
 
     /**
-     * 互换床：双方 IN_PROGRESS，交叉迁移 HOUSE+BED 并对调床态。
+     * 互换床：双方结算前在床态，交叉迁移 HOUSE+BED 并对调床态（**BR-IP-ATD-005** / **BR-ENC-023**）。
      *
      * @param request    写请求
      * @param operatorId 操作人
@@ -641,12 +675,9 @@ public class NurseStationATDManagerAppService {
             EncounterClass.IMP.getCode(),
             InpatientNurseStationConstants.EX_IP_ATD_201,
             "请选择空床或互换");
-        if (!EncounterStatus.IN_PROGRESS.getCode().equals(encounterA.getStatusEnum())
-            || !EncounterStatus.IN_PROGRESS.getCode().equals(encounterB.getStatusEnum())) {
-            throw new BusinessException(
-                InpatientNurseStationConstants.EX_IP_ATD_201,
-                "请选择空床或互换");
-        }
+        // Pre：双方均须结算前在床态；任一方已结算则拒绝互换。
+        this.assertBedTransferStatusAllowed(encounterA.getStatusEnum());
+        this.assertBedTransferStatusAllowed(encounterB.getStatusEnum());
         Long bedIdA = encounterQueryService.requireActiveLocationId(
             request.getEncounterId(),
             LocationForm.BED.getCode(),
@@ -748,6 +779,21 @@ public class NurseStationATDManagerAppService {
     }
 
     /**
+     * 转床/互换就诊状态门禁：须为结算前在床态（与领域 {@code assertInpatientBedTransferAllowed} / **BR-ENC-023** 同窗）。
+     *
+     * @param statusEnum 就诊 {@code status_enum}
+     * @throws BusinessException 不在允许窗时 EX-IP-ATD-201
+     */
+    private void assertBedTransferStatusAllowed(String statusEnum) {
+        // 已结算 COMPLETED、清床 DISCHARGED、未分床 REGISTERED 等不得经 ATD-02 换床
+        if (!EncounterStatus.inpatientBedTransferAllowedStatusCodes().contains(statusEnum)) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_ATD_201,
+                "请选择空床或互换");
+        }
+    }
+
+    /**
      * 床位须为 IN_USE（互换语义）。
      *
      * @param bedLocationId 床位 id
@@ -796,18 +842,27 @@ public class NurseStationATDManagerAppService {
                 inpatientDischargeClinicalGate.loadDischargePendingExecutionScan(encounterId);
             Set<Long> medicationIds = new LinkedHashSet<>();
             Set<Long> activityIds = new LinkedHashSet<>();
+            Set<Long> procedureDefinitionIds = new LinkedHashSet<>();
             for (MedicationRequestListQueryModel row : scan.getMedicationRequests()) {
                 if (row != null && row.getMedicationId() != null) {
                     medicationIds.add(row.getMedicationId());
                 }
             }
             for (ServiceRequestListModel row : scan.getServiceRequests()) {
-                if (row != null && row.getActivityId() != null) {
+                if (row == null) {
+                    continue;
+                }
+                if (row.getActivityId() != null) {
                     activityIds.add(row.getActivityId());
+                }
+                // 手术行不挂活动定义（activity_id=0），名称在术式定义上
+                if (row.getProcedureDefinitionId() != null) {
+                    procedureDefinitionIds.add(row.getProcedureDefinitionId());
                 }
             }
             Map<Long, String> medicationNameById = this.mapMedicationNamesByIds(medicationIds);
             Map<Long, String> activityNameById = this.mapActivityNamesByIds(activityIds);
+            Map<Long, String> procedureNameById = this.mapProcedureDefinitionNamesByIds(procedureDefinitionIds);
             Map<String, String> doseUnitLabelByCode =
                 terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.DOSE_UNIT);
             Map<String, String> unitLabelByCode =
@@ -870,6 +925,10 @@ public class NurseStationATDManagerAppService {
                 // Asm：嘱托行展示名优先正文（BR-IP-ORD-028④）
                 activityName = inpatientEntrustOrderGateSupport.resolveServiceAdviceDisplayName(
                     row.getCategoryEnum(), activityName, row.getEntrustContent());
+                // 手术：目录名为空时用术式名，避免待执行医嘱内容空白
+                if (StringUtils.isBlank(activityName) && row.getProcedureDefinitionId() != null) {
+                    activityName = procedureNameById.get(row.getProcedureDefinitionId());
+                }
                 String doseText = this.formatDoseText(
                     null,
                     null,
@@ -1185,6 +1244,8 @@ public class NurseStationATDManagerAppService {
             InpatientNurseStationConstants.EX_IP_ATD_402,
             "清床失败，请检查病床状态");
         try {
+            // Pre：清床合并 3505 前按门诊同族规则从汇总 OUT 码池归因到患者行（失败不拦清床）
+            inpatientSummaryTraceAutoAssignSupport.autoAssignFromSummaryPoolBestEffort(encounterId);
             // Pre 步骤 3：住院类就诊。
             EncounterDetailQueryModel encounter = encounterQueryService.mustGetEncounterOfClass(
                 encounterId,
@@ -1392,6 +1453,71 @@ public class NurseStationATDManagerAppService {
     }
 
     /**
+     * 组装床位板占床患者块；不满足 panel 可见性时返回 null（BR-IP-ATD-010）。
+     *
+     * <p>活动占床与出 Tab「末次原床无活动床」共用，避免两处余额/护理等级组装漂移。</p>
+     *
+     * @param panel                      面板 code
+     * @param encounterId                就诊主键
+     * @param contextByEncounterId       已批量装载的住院上下文
+     * @param accountByEncounterId       登记账户
+     * @param pendingByEncounterId       待结算金额
+     * @param overlayByEncounterId       队列展示叠加
+     * @param priorityByEncounterId      优先级
+     * @param nursingLevelByEncounterId  护理级别展示（可 empty）
+     * @return 可见时的占床块；上下文缺失或不满足 panel 过滤时 null
+     */
+    private BedBoardOccupantDto buildBedBoardOccupantIfVisible(
+        String panel,
+        Long encounterId,
+        Map<Long, InpatientEncounterContextQueryModel> contextByEncounterId,
+        Map<Long, Account> accountByEncounterId,
+        Map<Long, BigDecimal> pendingByEncounterId,
+        Map<Long, InpatientInfoQueueDisplayAssembler.InpatientQueueDisplayOverlay> overlayByEncounterId,
+        Map<Long, String> priorityByEncounterId,
+        Map<Long, InpatientPatientQueueNursingLevelDisplayRow> nursingLevelByEncounterId) {
+        if (encounterId == null) {
+            return null;
+        }
+        InpatientEncounterContextQueryModel row = contextByEncounterId.get(encounterId);
+        // 上下文未装载：调用方按 BR-IP-ATD-009 告警，本处不拼块
+        if (row == null) {
+            return null;
+        }
+        Account account = accountByEncounterId.get(encounterId);
+        BigDecimal pending = BigDecimal.ZERO;
+        BigDecimal pendingTotal = pendingByEncounterId.get(encounterId);
+        if (pendingTotal != null) {
+            pending = pendingTotal;
+        }
+        BigDecimal displayBalance =
+            InpatientAccountBalanceDisplayAssembler.computeDisplayAccountBalance(account, pending);
+        boolean lowBalance = false;
+        if (displayBalance != null
+            && displayBalance.compareTo(InpatientNurseStationConstants.LOW_BALANCE_WARNING_THRESHOLD) < 0) {
+            lowBalance = true;
+        }
+        InpatientInfoQueueDisplayAssembler.InpatientQueueDisplayOverlay overlay =
+            overlayByEncounterId.get(encounterId);
+        String priorityEnum = priorityByEncounterId.get(encounterId);
+        BedBoardOccupantDto occupant = nurseStationATDManagerMapper.toBedBoardOccupantDto(
+            row, overlay, displayBalance, lowBalance, priorityEnum);
+        InpatientPatientQueueNursingLevelDisplayRow nursing = null;
+        if (nursingLevelByEncounterId != null) {
+            nursing = nursingLevelByEncounterId.get(encounterId);
+        }
+        // Asm：写入护理级别展示名（床位卡第二行用；无护理医嘱时保持空）
+        if (nursing != null && StringUtils.isNotEmpty(nursing.getActivityName())) {
+            occupant.setNursingLevelName(nursing.getActivityName().trim());
+        }
+        // 出 Tab 仅待出院/待结算/已结算；入科不过滤
+        if (!this.isOccupantVisibleForPanel(panel, row)) {
+            return null;
+        }
+        return occupant;
+    }
+
+    /**
      * 按 panel 判断占床患者块是否展示（BR-IP-ATD-010）。
      *
      * @param panel 面板 code
@@ -1582,6 +1708,28 @@ public class NurseStationATDManagerAppService {
         for (ActivityDefinition definition : definitions) {
             if (definition != null && definition.getId() != null) {
                 nameById.put(definition.getId(), definition.getName());
+            }
+        }
+        return nameById;
+    }
+
+    /**
+     * 批量解析术式展示名。
+     *
+     * @param procedureDefinitionIds 术式定义 id 集合
+     * @return id → 术式名
+     */
+    private Map<Long, String> mapProcedureDefinitionNamesByIds(Set<Long> procedureDefinitionIds) {
+        Map<Long, String> nameById = new HashMap<>();
+        if (procedureDefinitionIds == null || procedureDefinitionIds.isEmpty()) {
+            return nameById;
+        }
+        Map<Long, ProcedureDefinitionSearchItemQueryModel> items =
+            procedureDefinitionQueryService.mapSearchItemsByIds(procedureDefinitionIds);
+        for (Map.Entry<Long, ProcedureDefinitionSearchItemQueryModel> entry : items.entrySet()) {
+            ProcedureDefinitionSearchItemQueryModel item = entry.getValue();
+            if (entry.getKey() != null && item != null && StringUtils.isNotBlank(item.getName())) {
+                nameById.put(entry.getKey(), item.getName());
             }
         }
         return nameById;

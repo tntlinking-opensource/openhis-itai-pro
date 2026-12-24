@@ -417,6 +417,7 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| **2026-11-19** | 对齐 **DD-库存货位 v1.21/v1.22** / **DM v1.0.14**：应用层行级货位落库与展示禁「库房级」占位（领域六元组不变） |
 | **2026-07-15** | **§5.2** 增补 **`listProductKeysWhoseLatestLotNearExpiry`**（返回 **`InventoryProductLatestExpiryNearModel`**）；对齐 **DM-WKF-008 v1.0.7** / **AS-INV-WHS-001**；领域代码已落地 |
 | **2026-07-15** | 交叉引用 **AS-INV-WHS-004 v0.28**：**BR-INV-DTL-024** 库存预警目录警戒线优先于全局包装阈值（判定仍在应用层 Filter） |
 | **2026-07-03** | **§5.2** 增补 **`listHospitalWideProductQuantityAggregates`** / **`countExpireWarningInventoryRows`** 与预警 QueryModel；对齐 **AS-INV-WHS-004 v0.25**（全院库存预警、默认阈值 30） |

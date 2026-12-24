@@ -7,12 +7,26 @@ import type { OptionDto } from '#/api/outpatient-registration';
 /** 队列 Tab：`ALL` / `PENDING` / `SETTLED` */
 export type OutpatientChargeQueueTabCode = 'ALL' | 'PENDING' | 'SETTLED';
 
+/** 收银台折扣套餐选项（折率类 + 金额类） */
+export interface ChargeDiscountCashierPackageOption {
+  busNo?: string;
+  packageName?: string;
+  schemeEnum?: string;
+  schemeEnumText?: string;
+  /** 固定折扣 (0,1]；自由折扣为空 */
+  discountRate?: null | number | string;
+  /** 固定优惠额（元）；仅 FIXED_AMOUNT 有值 */
+  discountAmount?: null | number | string;
+}
+
 /** IF-OPC-01 初始化返回 */
 export interface LoadChargePageInitResponse {
   chargeItemStatusOptions: OptionDto[];
   paymentChannelOptions?: OptionDto[];
   /** 是否已配置 ACTIVE 打折内容；false 时收银台不展示折扣控件 */
   discountFeatureEnabled?: boolean;
+  /** ACTIVE 折扣套餐（折率+金额） */
+  discountPackages?: ChargeDiscountCashierPackageOption[];
 }
 
 /** IF-OPC-01 初始化请求 */
@@ -37,6 +51,10 @@ export interface ChargeQueueRowDto {
   paidAmount?: null | number | string;
   /** 最近一次成功支付流水（补打收费小票） */
   paymentId?: null | string;
+  /** 费用性质展示名（优先医保账户合同） */
+  contractDisplay?: null | string;
+  /** 医保险种码（310 职工 / 390 居民 / 340 离休） */
+  insutype?: null | string;
   queueLabelCode: string;
   startTime?: null | string;
   totalAmount?: null | number | string;
@@ -78,6 +96,8 @@ export interface PendingChargeItemRowDto {
   discountRateDisplay?: null | string;
   /** 费用性质展示（后端补齐后展示） */
   feeNatureDisplay?: null | string;
+  /** 本行账户险种码（310/390/340）；自费行空 */
+  insutype?: null | string;
   itemName?: null | string;
   /** 医保编码（后端补齐后展示） */
   medicalInsuranceCode?: null | string;
@@ -91,6 +111,10 @@ export interface PendingChargeItemRowDto {
   medTypeDisplay?: null | string;
   /** 病种展示名（绑定诊断首位；供收费列表「病种」列） */
   diseName?: null | string;
+  /** 慢特病备案开始日期（yyyy-MM-dd；收费列表展示，非持久化） */
+  diseBeginDate?: null | string;
+  /** 慢特病备案结束日期（yyyy-MM-dd；收费列表展示，非持久化） */
+  diseEndDate?: null | string;
   /** 绑定就诊诊断主键有序串（首位为主诊断） */
   encounterDiagnosisIds?: null | string;
   quantityDisplay?: null | string;
@@ -104,11 +128,19 @@ export interface PendingChargeItemRowDto {
   /**
    * 折后应收（ChargeItem.discount_amount）。
    * 结算后为实收刻度；未打折可与 totalPrice 相同。患者信息栏「已收/折扣」用本字段，勿用 Number 转主键。
+   * 金额/抹零时库内行价不改，读侧按支付头优惠回填展示用折后应收。
    */
   discountAmount?: null | number | string;
+  /** 结算折扣来源（AMOUNT=整单金额/抹零） */
+  settleDiscountSourceEnum?: null | string;
   unitPrice?: null | number | string;
   /** 折后价（列表试算回填；未试算时页面回落金额） */
   discountedAmount?: null | number | string;
+  /**
+   * 申请单/处方号快照（ChargeItem.prescription_no）。
+   * 诊疗申请单为 AR 前缀；院点导诊检查合单按本字段（CT↔DR 同号一张）。
+   */
+  prescriptionNo?: null | string;
   /**
    * 执行科室主键（诊疗申请 org_id，缺省 location_id）。
    * Long 以字符串传输，禁止 Number()。
@@ -160,6 +192,13 @@ export interface ChargeSettlementSetlinfoDto {
   setlId?: null | string;
 }
 
+/** 已结支付 setldetail 基金分项（报销详情细拆） */
+export interface ChargeSettlementFundDetailLineDto {
+  fundPayamt?: null | number | string;
+  fundPayType?: null | string;
+  fundPayTypeName?: null | string;
+}
+
 /** 已结算支付医保分摊摘要（与收费小票结算单口径一致） */
 export interface ChargeSettlementInsuranceSummaryDto {
   acctPay?: null | number | string;
@@ -171,8 +210,16 @@ export interface ChargeSettlementInsuranceSummaryDto {
   /** 本支付关联收费明细（只读；可含收银台列表外的挂号费/已退费项） */
   chargeLines?: null | ChargeSettlementPaymentLineDto[];
   displayAmount?: null | number | string;
+  /** 本笔优惠合计（支付头 cashier_discount_amount） */
+  cashierDiscountAmount?: null | number | string;
+  /** 2207 setldetail 基金分项；慢病常见基本/大病/救助多行 */
+  fundDetails?: ChargeSettlementFundDetailLineDto[] | null;
   fundPaySumamt?: null | number | string;
+  /** 病种名称；可空 */
+  diseName?: null | string;
   insuranceSettled?: boolean;
+  /** 医疗类别 med_type（如 140104）；供 oth_pay 具名 */
+  medType?: null | string;
   medfeeSumamt?: null | number | string;
   paymentId?: null | string;
   paymentNo?: null | string;
@@ -187,11 +234,17 @@ export interface ChargeSettlementInsuranceSummaryDto {
 export interface ChargeSettlementPaymentLineDto {
   busNo?: null | string;
   chargeItemId?: null | string;
+  /**
+   * 折后应收（ChargeItem.discount_amount）。
+   * 未打折可与 totalPrice 相同；支付记录「折后价」列用本字段。
+   */
+  discountAmount?: null | number | string;
   itemName?: null | string;
   quantityDisplay?: null | string;
   quantityUnit?: null | string;
   statusCode?: null | string;
   statusText?: null | string;
+  /** 行金额（原价） */
   totalPrice?: null | number | string;
 }
 
@@ -205,6 +258,11 @@ export interface LoadPendingChargeItemsResponse {
   settlementInsuranceOptions?: ChargeSettlementInsuranceSummaryDto[] | null;
   /** 当前选中支付的结算摘要；无成功支付时为空 */
   settlementInsuranceSummary?: ChargeSettlementInsuranceSummaryDto | null;
+  /**
+   * 是否存在银联补收机会（医保 2207 已确认、支付草稿/已取消且收费项仍待收）。
+   * 有问题时收银台才显示「银联补收」。
+   */
+  unionPayMakeupCollectEligible?: boolean;
 }
 
 /** IF-OPC-04 / 05 切换账户响应 */
@@ -227,6 +285,8 @@ export interface PreSettleChargeLinePreviewDto {
   discountRate?: null | number | string;
   /** 费用性质展示（账户 contract_no → fin_contract 名称，与 IF-OPC-03 同口径） */
   feeNatureDisplay?: null | string;
+  /** 本行账户险种码（310/390/340）；自费行空 */
+  insutype?: null | string;
   itemLabel?: null | string;
   lineAmount: number | string;
   /** 行原价合计（结算窗「金额」列） */
@@ -239,14 +299,34 @@ export interface PreSettleChargeLinePreviewDto {
   quantityUnit?: null | string;
   /** 费用分类展示 */
   chargeCategoryDisplay?: null | string;
+  /** 2204 自付比例（0～1；只读） */
+  ybSelfpayProp?: null | number | string;
+  /** 2204 符合政策范围金额（只读） */
+  ybInscpScpAmt?: null | number | string;
+  /** 2204 全自费金额（只读） */
+  ybFulamtOwnpayAmt?: null | number | string;
+  /** 2204 先行自付金额（只读） */
+  ybPreselfpayAmt?: null | number | string;
+  /** 2204 超限价金额（只读） */
+  ybOverlmtAmt?: null | number | string;
+  /** 2204 收费项目等级（只读） */
+  ybChrgitmLv?: null | string;
+  /** 行级基金报销估算金额（后端按分割权重分摊；参考） */
+  estimatedFundPay?: null | number | string;
+  /** 行级基金报销估算比例（参考） */
+  estimatedFundRatio?: null | number | string;
 }
 
 /** 医保预结算分组 */
 export interface OpInsurancePreSettleGroupDto {
   accountId?: null | string;
   acctPay?: null | number | string;
-  /** 家庭共济（2206 acct_mulaid_pay；含于 acctPay） */
+  /** 家庭共济（2206 acct_mulaid_pay；含于 acctPay；内蒙古含跨省共济） */
   acctMulaidPay?: null | number | string;
+  /** 医保钱包支出（exp_content.wltPay） */
+  wltPay?: null | number | string;
+  /** 跨省共济支出（exp_content.wltAcctMulaidPay） */
+  wltAcctMulaidPay?: null | number | string;
   chargeItemIds?: string[];
   chrgBchno?: null | string;
   contractId?: null | string;
@@ -275,8 +355,12 @@ export interface OpSelfPayRollupDto {
 
 /** IF-OPC-06 请求 */
 export interface PreSettleOutpatientChargesRequest {
-  /** 款员所选折扣率 (0,1]；仅已配置有效折扣时可传；含款员定率项目时必传 */
+  /** 款员所选折扣率 (0,1]；折率类时传；与优惠额互斥 */
   cashierDiscountRate?: null | number;
+  /** 折扣套餐编号；有折率或优惠额时必填 */
+  discountPackageBusNo?: null | string;
+  /** 款员优惠额（元）；金额类时传；超额拒绝 */
+  cashierDiscountAmount?: null | number;
   chargeItemIds: string[];
   contractId?: null | string;
   encounterId: string;
@@ -320,6 +404,10 @@ export interface PreSettleOutpatientChargesResponse {
   ybAcctPay?: null | number | string;
   /** 家庭共济（2206 acct_mulaid_pay；含于 ybAcctPay，仅展示） */
   ybAcctMulaidPay?: null | number | string;
+  /** 医保钱包支出（exp_content.wltPay） */
+  ybWltPay?: null | number | string;
+  /** 跨省共济支出（exp_content.wltAcctMulaidPay） */
+  ybWltAcctMulaidPay?: null | number | string;
   /** 实际支付起付线（2206 act_pay_dedc；仅展示） */
   ybActPayDedc?: null | number | string;
   ybChrgBchno?: null | string;
@@ -335,14 +423,40 @@ export interface PreSettleOutpatientChargesResponse {
   /** 其他支出（oth_pay，含电子钱包等） */
   ybOthPay?: null | number | string;
   ybPsnCashPay?: null | number | string;
+  /** 企业补充（hifes_pay；只读报销详情） */
+  ybHifesPay?: null | number | string;
+  /** 居民大病（hifmi_pay；只读报销详情） */
+  ybHifmiPay?: null | number | string;
+  /** 职工大额（hifob_pay；只读报销详情） */
+  ybHifobPay?: null | number | string;
+  /** 医疗救助（maf_pay；只读报销详情） */
+  ybMafPay?: null | number | string;
+  /** 伤残保障（hifdm_pay；只读报销详情） */
+  ybHifdmPay?: null | number | string;
+  /** 全自费金额（只读报销详情） */
+  ybFulamtOwnpayAmt?: null | number | string;
+  /** 超限价自费（只读报销详情） */
+  ybOverlmtSelfpay?: null | number | string;
+  /** 先行自付（只读报销详情） */
+  ybPreselfpayAmt?: null | number | string;
+  /** 符合政策范围金额（只读报销详情） */
+  ybInscpScpAmt?: null | number | string;
+  /** 个人负担总金额（只读报销详情） */
+  ybPsnPartAmt?: null | number | string;
+  /** 医院负担金额（只读报销详情） */
+  ybHospPartAmt?: null | number | string;
 }
 
 /** 列表折后价试算请求 */
 export interface PreviewOutpatientChargeDiscountsRequest {
   encounterId: string;
   chargeItemIds: string[];
-  /** 款员所选折扣率 (0,1]；空=不传手动折扣 */
+  /** 款员所选折扣率 (0,1]；折率类时传 */
   cashierDiscountRate?: null | number;
+  /** 折扣套餐编号 */
+  discountPackageBusNo?: null | string;
+  /** 款员优惠额（元）；金额类时传 */
+  cashierDiscountAmount?: null | number;
 }
 
 /** 列表折后价试算行 */
@@ -388,8 +502,12 @@ export interface PrepareUnionPayMakeupCollectRequest {
 /** IF-OPC-07 正式结算请求 */
 export interface ConfirmOutpatientChargeSettlementRequest {
   billDate: string;
-  /** 款员所选折扣率；须与预结算一致；仅已配置有效折扣时可传 */
+  /** 款员所选折扣率；须与预结算一致 */
   cashierDiscountRate?: null | number;
+  /** 折扣套餐编号；须与预结算一致 */
+  discountPackageBusNo?: null | string;
+  /** 款员优惠额；须与预结算一致 */
+  cashierDiscountAmount?: null | number;
   chargeItemIds: string[];
   encounterId: string;
   outcomeEnum: string;

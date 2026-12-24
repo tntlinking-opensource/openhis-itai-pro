@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 import { ElMessage } from 'element-plus';
 
@@ -21,10 +21,17 @@ const props = withDefaults(defineProps<Props>(), {
 const modelValue = defineModel<string>({ default: '' });
 
 const visible = ref(false);
+const inputText = ref('');
+const inputRef = ref<null | { focus: () => void }>(null);
+const fieldRef = ref<HTMLElement | null>(null);
 const draftHour = ref(0);
 const draftMinute = ref(0);
 const hourListRef = ref<HTMLElement | null>(null);
 const minuteListRef = ref<HTMLElement | null>(null);
+/** 避免 model 回写打断正在输入 */
+const isEditing = ref(false);
+/** 输完主动关面板时，忽略「输入框仍聚焦则保持打开」 */
+const forceClosing = ref(false);
 
 const hourOptions = Array.from({ length: 24 }, (_, hour) => hour);
 const minuteOptions = Array.from({ length: 60 }, (_, minute) => minute);
@@ -34,34 +41,113 @@ const minParsed = computed(() => {
   if (!text) {
     return null;
   }
-  return parseHm(text);
-});
-
-const displayText = computed(() => {
-  const text = modelValue.value?.trim();
-  return text || '选择时间';
+  return parseHmParts(text);
 });
 
 const draftTimeText = computed(
   () => `${String(draftHour.value).padStart(2, '0')}:${String(draftMinute.value).padStart(2, '0')}`,
 );
 
-/** 解析 HH:mm 为时、分 */
-function parseHm(value: string): { hour: number; minute: number } {
+watch(
+  modelValue,
+  (value) => {
+    if (isEditing.value) {
+      return;
+    }
+    inputText.value = (value ?? '').trim();
+  },
+  { immediate: true },
+);
+
+/** 解析完整 HH:mm */
+function parseHmParts(value: string): { hour: number; minute: number } | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec((value ?? '').trim());
   if (!match) {
-    const now = new Date();
-    return { hour: now.getHours(), minute: now.getMinutes() };
+    return null;
   }
   const hour = Number(match[1]);
   const minute = Number(match[2]);
-  return {
-    hour: Number.isFinite(hour) && hour >= 0 && hour <= 23 ? hour : 0,
-    minute: Number.isFinite(minute) && minute >= 0 && minute <= 59 ? minute : 0,
-  };
+  if (!Number.isFinite(hour) || hour < 0 || hour > 23) {
+    return null;
+  }
+  if (!Number.isFinite(minute) || minute < 0 || minute > 59) {
+    return null;
+  }
+  return { hour, minute };
 }
 
-/** 时是否早于下限 */
+/**
+ * 输入掩码：只收数字；写完两位小时立刻带出冒号。
+ * 例：1 → 14 → 14: → 14:0 → 14:05
+ */
+function maskTimeInput(raw: string): string {
+  const digits = (raw ?? '').replace(/\D/g, '').slice(0, 4);
+  if (!digits) {
+    return '';
+  }
+
+  let hourDigits = digits.slice(0, 2);
+  let minuteDigits = digits.slice(2);
+
+  if (hourDigits.length >= 1 && Number(hourDigits[0]) > 2) {
+    hourDigits = '2';
+  }
+  if (hourDigits.length === 2) {
+    const hour = Number(hourDigits);
+    if (hour > 23) {
+      hourDigits = '23';
+    }
+  }
+
+  if (minuteDigits.length >= 1 && Number(minuteDigits[0]) > 5) {
+    minuteDigits = `5${minuteDigits.slice(1)}`.slice(0, 2);
+  }
+  if (minuteDigits.length === 2) {
+    const minute = Number(minuteDigits);
+    if (minute > 59) {
+      minuteDigits = '59';
+    }
+  }
+
+  // 两位小时写完立刻出冒号
+  if (hourDigits.length < 2) {
+    return hourDigits;
+  }
+  return `${hourDigits}:${minuteDigits}`;
+}
+
+/** 规范化为 HH:mm */
+function normalizeTypedHm(raw: string): null | string {
+  const masked = maskTimeInput(raw);
+  const parsed = parseHmParts(masked);
+  if (parsed) {
+    return `${String(parsed.hour).padStart(2, '0')}:${String(parsed.minute).padStart(2, '0')}`;
+  }
+  // 仅小时或「14:」：补 :00
+  const hourOnly = /^(\d{1,2}):?$/.exec(masked);
+  if (hourOnly) {
+    const hour = Number(hourOnly[1]);
+    if (hour >= 0 && hour <= 23) {
+      return `${String(hour).padStart(2, '0')}:00`;
+    }
+  }
+  return null;
+}
+
+/** 当前 model 或现在的时分 */
+function resolveFallbackHm(): { hour: number; minute: number } {
+  const fromModel = parseHmParts(modelValue.value);
+  if (fromModel) {
+    return fromModel;
+  }
+  const fromInput = parseHmParts(maskTimeInput(inputText.value));
+  if (fromInput) {
+    return fromInput;
+  }
+  const now = new Date();
+  return { hour: now.getHours(), minute: now.getMinutes() };
+}
+
 function isHourDisabled(hour: number): boolean {
   const min = minParsed.value;
   if (!min) {
@@ -70,7 +156,6 @@ function isHourDisabled(hour: number): boolean {
   return hour < min.hour;
 }
 
-/** 分是否早于下限（仅当前草稿小时等于下限小时时） */
 function isMinuteDisabled(minute: number): boolean {
   const min = minParsed.value;
   if (!min) {
@@ -82,15 +167,6 @@ function isMinuteDisabled(minute: number): boolean {
   return minute < min.minute;
 }
 
-/** 打开时同步草稿时分；若低于下限则抬到下限 */
-function syncDraftFromModel(): void {
-  const parsed = parseHm(modelValue.value);
-  draftHour.value = parsed.hour;
-  draftMinute.value = parsed.minute;
-  clampDraftToMin();
-}
-
-/** 将草稿抬到不低于 minHm */
 function clampDraftToMin(): void {
   const min = minParsed.value;
   if (!min) {
@@ -106,67 +182,232 @@ function clampDraftToMin(): void {
   }
 }
 
-/** 选择小时；禁用项忽略，并按需抬升分钟 */
+function syncDraftFromModel(): void {
+  const parsed = resolveFallbackHm();
+  draftHour.value = parsed.hour;
+  draftMinute.value = parsed.minute;
+  clampDraftToMin();
+}
+
+function syncDraftFromInputText(): void {
+  const masked = maskTimeInput(inputText.value);
+  const digits = masked.replace(/\D/g, '');
+  if (digits.length >= 1 && digits.length < 2) {
+    const hourHint = Number(digits[0]) * 10;
+    if (hourHint >= 0 && hourHint <= 23) {
+      draftHour.value = hourHint;
+    }
+  }
+  if (digits.length >= 2) {
+    const hour = Number(digits.slice(0, 2));
+    if (hour >= 0 && hour <= 23) {
+      draftHour.value = hour;
+    }
+  }
+  if (digits.length === 3) {
+    // 只敲了分钟十位时，先跳到 00/10/…/50
+    const minuteHint = Number(digits[2]) * 10;
+    if (minuteHint >= 0 && minuteHint <= 50) {
+      draftMinute.value = minuteHint;
+    }
+  }
+  if (digits.length === 4) {
+    const minute = Number(digits.slice(2));
+    if (minute >= 0 && minute <= 59) {
+      draftMinute.value = minute;
+    }
+  }
+  clampDraftToMin();
+}
+
 function handleSelectHour(hour: number): void {
   if (isHourDisabled(hour)) {
     return;
   }
   draftHour.value = hour;
   clampDraftToMin();
+  inputText.value = draftTimeText.value;
 }
 
-/** 选择分钟；禁用项忽略 */
 function handleSelectMinute(minute: number): void {
   if (isMinuteDisabled(minute)) {
     return;
   }
   draftMinute.value = minute;
+  inputText.value = draftTimeText.value;
 }
 
-/** 滚动列表使当前项居中 */
+/** 列表滚到指定时/分（用 scrollTop，比 scrollIntoView 更稳） */
 async function scrollOptionIntoView(listEl: HTMLElement | null, value: number): Promise<void> {
   await nextTick();
   if (!listEl) {
     return;
   }
   const target = listEl.querySelector<HTMLElement>(`[data-value="${value}"]`);
-  target?.scrollIntoView({ block: 'center', behavior: 'auto' });
-}
-
-/** 面板显隐变化：打开时定位到当前时分 */
-async function handleVisibleChange(open: boolean): Promise<void> {
-  visible.value = open;
-  if (!open) {
+  if (!target) {
     return;
   }
-  syncDraftFromModel();
+  const top = target.offsetTop - listEl.clientHeight / 2 + target.offsetHeight / 2;
+  listEl.scrollTop = Math.max(0, top);
+}
+
+/** 下拉时分滚到当前草稿位置 */
+async function scrollDraftIntoView(): Promise<void> {
   await scrollOptionIntoView(hourListRef.value, draftHour.value);
   await scrollOptionIntoView(minuteListRef.value, draftMinute.value);
 }
 
-/** 确认并写回；低于下限时拦截 */
-function handleConfirm(): void {
+/** 提交成功后关掉下拉并失焦 */
+function closeAfterCommit(): void {
+  forceClosing.value = true;
+  isEditing.value = false;
+  visible.value = false;
+  resolveNativeInput()?.blur();
+}
+
+function commitHm(hm: string): boolean {
   const minHm = props.minHm?.trim();
-  if (minHm && compareHm(draftTimeText.value, minHm) < 0) {
+  if (minHm && compareHm(hm, minHm) < 0) {
     ElMessage.warning(`测量时间不能早于入院时间 ${minHm}`);
+    inputText.value = (modelValue.value ?? '').trim();
+    return false;
+  }
+  modelValue.value = hm;
+  inputText.value = hm;
+  return true;
+}
+
+function resolveNativeInput(): HTMLInputElement | null {
+  return fieldRef.value?.querySelector('input') ?? null;
+}
+
+async function openPanel(): Promise<void> {
+  syncDraftFromModel();
+  visible.value = true;
+  await scrollDraftIntoView();
+}
+
+/** 点输入框本身不关；输完/点外面/确定/取消才关 */
+async function handleVisibleChange(open: boolean): Promise<void> {
+  if (!open) {
+    if (forceClosing.value) {
+      visible.value = false;
+      forceClosing.value = false;
+      return;
+    }
+    const active = document.activeElement;
+    if (active && fieldRef.value?.contains(active)) {
+      visible.value = true;
+      return;
+    }
+    visible.value = false;
+    return;
+  }
+  await openPanel();
+}
+
+function focusInputAndSelect(): void {
+  inputRef.value?.focus?.();
+  resolveNativeInput()?.select?.();
+}
+
+async function handleFieldMouseDown(event: MouseEvent): Promise<void> {
+  event.preventDefault();
+  isEditing.value = true;
+  focusInputAndSelect();
+  if (!visible.value) {
+    await openPanel();
+  }
+}
+
+/** 仅标记编辑中；不在 focus 时自动打开（抽屉打开程序聚焦会误弹出到左下角） */
+function handleInputFocus(): void {
+  isEditing.value = true;
+}
+
+/** 输入时：两位小时立刻出冒号；下拉跟跳；输满 4 位提交并关面板 */
+function handleInput(value: string): void {
+  const masked = maskTimeInput(value);
+  inputText.value = masked;
+  syncDraftFromInputText();
+  void scrollDraftIntoView();
+  if (masked.replace(/\D/g, '').length === 4) {
+    const normalized = normalizeTypedHm(masked);
+    if (normalized && commitHm(normalized)) {
+      closeAfterCommit();
+    }
+  }
+}
+
+function handleInputCommit(): boolean {
+  const normalized = normalizeTypedHm(inputText.value);
+  if (!normalized) {
+    if (inputText.value.trim()) {
+      ElMessage.warning('请输入正确时间，如 14:00');
+    }
+    inputText.value = (modelValue.value ?? '').trim();
+    return false;
+  }
+  return commitHm(normalized);
+}
+
+function handleInputBlur(): void {
+  window.setTimeout(() => {
+    const active = document.activeElement;
+    if (active?.closest?.('.temperature-sheet-time-field-popper')) {
+      return;
+    }
+    if (active && fieldRef.value?.contains(active)) {
+      return;
+    }
+    isEditing.value = false;
+    handleInputCommit();
+  }, 0);
+}
+
+function handleInputKeydown(event: Event | KeyboardEvent): void {
+  const keyEvent = event as KeyboardEvent;
+  if (keyEvent.key === 'Escape') {
+    forceClosing.value = true;
+    visible.value = false;
+    isEditing.value = false;
+    inputText.value = (modelValue.value ?? '').trim();
+    resolveNativeInput()?.blur();
+    return;
+  }
+  if (keyEvent.key !== 'Enter') {
+    return;
+  }
+  keyEvent.preventDefault();
+  if (handleInputCommit()) {
+    closeAfterCommit();
+  }
+}
+
+function handleConfirm(): void {
+  if (!commitHm(draftTimeText.value)) {
     clampDraftToMin();
     return;
   }
-  modelValue.value = draftTimeText.value;
-  visible.value = false;
+  closeAfterCommit();
 }
 
-/** 取消关闭 */
 function handleCancel(): void {
+  forceClosing.value = true;
   visible.value = false;
+  isEditing.value = false;
+  inputText.value = (modelValue.value ?? '').trim();
 }
 
 watch(visible, async (open) => {
   if (!open) {
     return;
   }
-  await scrollOptionIntoView(hourListRef.value, draftHour.value);
-  await scrollOptionIntoView(minuteListRef.value, draftMinute.value);
+  await scrollDraftIntoView();
+});
+
+onBeforeUnmount(() => {
+  visible.value = false;
 });
 </script>
 
@@ -186,14 +427,20 @@ watch(visible, async (open) => {
     @update:visible="handleVisibleChange"
   >
     <template #reference>
-      <button class="bottom-time-trigger" type="button" @click.stop>
-        <span class="bottom-time-trigger-text" :class="{ 'is-placeholder': !modelValue?.trim() }">
-          {{ displayText }}
-        </span>
-      </button>
+      <div ref="fieldRef" class="bottom-time-trigger" @mousedown="handleFieldMouseDown">
+        <ElInput
+          ref="inputRef"
+          :model-value="inputText"
+          placeholder="HH:mm"
+          @blur="handleInputBlur"
+          @focus="handleInputFocus"
+          @input="handleInput"
+          @keydown="handleInputKeydown"
+        />
+      </div>
     </template>
 
-    <div class="time-field-panel" @click.stop>
+    <div class="time-field-panel" @mousedown.prevent>
       <div class="time-field-columns">
         <div ref="hourListRef" class="time-field-column">
           <button
@@ -239,30 +486,11 @@ watch(visible, async (open) => {
 
 <style scoped>
 .bottom-time-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: center;
   width: 100%;
-  min-height: 32px;
-  margin: 0;
-  padding: 0 8px;
-  border: 1px solid var(--el-border-color);
-  border-radius: var(--el-border-radius-base);
-  background: var(--el-fill-color-blank);
-  cursor: pointer;
   box-sizing: border-box;
 }
-.bottom-time-trigger:hover {
-  border-color: var(--el-color-primary);
-}
-.bottom-time-trigger-text {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-.bottom-time-trigger-text.is-placeholder {
-  font-weight: 400;
-  color: var(--el-text-color-placeholder);
+.bottom-time-trigger :deep(.el-input) {
+  width: 100%;
 }
 .time-field-panel {
   display: flex;

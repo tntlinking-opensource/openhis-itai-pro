@@ -17,6 +17,8 @@ export interface ConfirmDetailSection {
 /** 挂号核对弹窗：展示用汇总（由左侧提交预结算后写入） */
 export interface RegisterConfirmDetail {
   contractLabel: string;
+  /** 本次挂号选中的险种码；自费/工伤不传 */
+  insutype?: string;
   departmentLabel: string;
   doctorLabel: string;
   medicalRecordNo: string;
@@ -144,6 +146,10 @@ export interface RegisterFormAreaExpose {
   clearPatientFields: () => void;
   /** 焦点落到表单区内第一个可聚焦控件，便于选完患者后继续键盘录入 */
   focusFirstField: () => Promise<void>;
+  /**
+   * 读卡/选患者后聚焦待补全字段（优先联系电话），避免焦点落在已填姓名上被外设楔入数字。
+   */
+  focusAfterIdentityFill: () => Promise<void>;
   /** 按科室 id 解析下拉展示名，供确认框等使用 */
   getDepartmentLabel: (departmentId: unknown) => string | undefined;
   /** 按医生 id 解析下拉展示名 */
@@ -160,6 +166,8 @@ export interface RegisterFormAreaExpose {
   findDefaultSelfPayContractId: () => string | undefined;
   /** 费用性质 → chs-contract bus_no（9001 签到） */
   getContractBusNo: (contractId: unknown) => string | undefined;
+  /** 费用性质 → 合同就医地医保区划（跨省挂号费门禁） */
+  getContractTreatmentAreaCode: (contractId: unknown) => string | undefined;
   /** 切换费用性质；emitChange=false 时仅回填字段，由调用方继续拉待遇（保留 autoApplyRecommend） */
   applyContractId: (contractId: string, options?: { emitChange?: boolean }) => Promise<void>;
   /** 写入参保地匹配结果 */

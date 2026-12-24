@@ -60,7 +60,9 @@ const columns = computed(() => {
 
 const resolvedPlaceholder = computed(() => {
   if (props.placeholder.trim()) return props.placeholder;
-  return props.kind === 'drug' ? '输入药名 / 厂家 / 首字母后搜索' : '诊断名称 / 拼音';
+  return props.kind === 'drug'
+    ? '输入药名 / 厂家 / 首字母（须已下载医保 1301/1312 目录）'
+    : '输入诊断名称 / 拼音后搜索';
 });
 
 const resolvedPanelWidth = computed(() => {
@@ -70,13 +72,13 @@ const resolvedPanelWidth = computed(() => {
 
 /**
  * 远程检索医保国家目录。按租户共享，不带挂号契约，避免市医保挂号把省医保灌入的目录滤空。
- * 药品必须先输入关键字：空搜会对 28 万摘要做去重全扫，请求超时后下拉是空的。
+ * 药品/诊断都必须先输入关键字：空搜会对国家目录做 COUNT/分页全扫，开方下拉会卡住。
  *
  * @param params SelectTable 分页检索参数
  */
 async function handleRemoteMethod(params: { keyword?: string; pageNo: number; pageSize: number }) {
   const keyword = String(params.keyword ?? '').trim();
-  if (props.kind === 'drug' && !keyword) {
+  if (!keyword) {
     return { content: [], totalCount: 0 };
   }
   const request = {

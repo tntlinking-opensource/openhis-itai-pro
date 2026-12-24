@@ -1,4 +1,4 @@
-<!-- 药库出库单：工作站 + 侧栏卡片队列 + 右侧明细；布局对齐进货单。 -->
+<!-- 鑽簱鍑哄簱鍗曪細宸ヤ綔绔?+ 渚ф爮鍗＄墖闃熷垪 + 鍙充晶鏄庣粏锛涘竷灞€瀵归綈杩涜揣鍗曘€?-->
 <script lang="ts" setup>
 import type {
   StockOutFormInitOptionDto,
@@ -40,9 +40,7 @@ defineOptions({
 
 const STOCK_OUT_DRAFT_SCENE = INV_DOC_DRAFT_SCENE.warehouseStockOut;
 /**
- * createStockOut / updateStockOut 必填经手人 {@code practitionerId}（医务人员主键）。
- * TODO: 改为单头选项绑定；当前为联调占位（与进货单同口径）。
- */
+ * createStockOut / updateStockOut 蹇呭～缁忔墜浜?{@code practitionerId}锛堝尰鍔′汉鍛樹富閿級銆? * TODO: 鏀逛负鍗曞ご閫夐」缁戝畾锛涘綋鍓嶄负鑱旇皟鍗犱綅锛堜笌杩涜揣鍗曞悓鍙ｅ緞锛夈€? */
 const STOCK_OUT_PRACTITIONER_ID_STUB = '1';
 
 const route = useRoute();
@@ -74,6 +72,8 @@ const listKeywordModel = computed({
 
 const tableForm = ref<{
   applyTime?: string;
+  /** 侧栏货位筛：行上源或目的任一匹配 */
+  locationStoreId?: number | string;
   purposeLocationId?: number | string;
   sourceLocationId?: number | string;
 }>({
@@ -103,7 +103,7 @@ const selectedOrder = ref<null | Record<string, unknown>>(null);
 const mainPaneResetKey = ref(0);
 const mainPaneRef = ref<InstanceType<typeof StockOutMainPane> | null>(null);
 
-/** 与进货单 init 的「项目类型」同构，传入主区选品 productTableName */
+/** 涓庤繘璐у崟 init 鐨勩€岄」鐩被鍨嬨€嶅悓鏋勶紝浼犲叆涓诲尯閫夊搧 productTableName */
 const itemTableTypeOptions = ref<ApiOptionItem[]>([]);
 
 const isAddDisabled = ref(false);
@@ -112,7 +112,7 @@ function isDraftOrderRow(row?: null | Record<string, unknown>): boolean {
   return Boolean(row?._draft);
 }
 
-/** 新建或按已有 clientDraftId 恢复草稿卡片 */
+/** 鏂板缓鎴栨寜宸叉湁 clientDraftId 鎭㈠鑽夌鍗＄墖 */
 function createDraftOrderRow(
   clientDraftId?: string,
   cardMeta?: Record<string, unknown>,
@@ -132,7 +132,7 @@ function createDraftOrderRow(
   };
 }
 
-/** 丢弃侧栏上现有草稿卡片时同步清 session 缓存 */
+/** 涓㈠純渚ф爮涓婄幇鏈夎崏绋垮崱鐗囨椂鍚屾娓?session 缂撳瓨 */
 function discardSidebarDraftCaches(): void {
   for (const row of orderList.value.filter((r) => r._draft)) {
     const id = String(row._clientDraftId ?? '').trim();
@@ -141,7 +141,7 @@ function discardSidebarDraftCaches(): void {
   clearInvDocClientDraftCachesForScene(STOCK_OUT_DRAFT_SCENE);
 }
 
-/** 进入页时把 session 草稿卡片合并进队列，并选中最近一条 */
+/** 杩涘叆椤垫椂鎶?session 鑽夌鍗＄墖鍚堝苟杩涢槦鍒楋紝骞堕€変腑鏈€杩戜竴鏉?*/
 function rehydrateDraftCardsFromSession(): void {
   const merged = mergeInvDocDraftCardsIntoQueue({
     scene: STOCK_OUT_DRAFT_SCENE,
@@ -155,7 +155,7 @@ function rehydrateDraftCardsFromSession(): void {
   }
 }
 
-/** 侧栏卡片库房一行：草稿用当前筛选的源药库→目的药房名称（与进货单卡片「库房」展示对齐）。 */
+/** 渚ф爮鍗＄墖搴撴埧涓€琛岋細鑽夌鐢ㄥ綋鍓嶇瓫閫夌殑婧愯嵂搴撯啋鐩殑鑽埧鍚嶇О锛堜笌杩涜揣鍗曞崱鐗囥€屽簱鎴裤€嶅睍绀哄榻愶級銆?*/
 function resolveStockOutQueueWarehouseLine(row: Record<string, unknown>): string | undefined {
   if (!row._draft) {
     return undefined;
@@ -177,13 +177,13 @@ function resolveStockOutQueueWarehouseLine(row: Record<string, unknown>): string
   };
   const sn = labelOf(sid, [wh]);
   const pn = labelOf(pid, [ph]);
-  if (sn && pn && sn !== pn) return `${sn} → ${pn}`;
+  if (sn && pn && sn !== pn) return `${sn} 鈫?${pn}`;
   if (sn) return sn;
   if (pn) return pn;
   return undefined;
 }
 
-/** 从队列行解析出库单号。 */
+/** 浠庨槦鍒楄瑙ｆ瀽鍑哄簱鍗曞彿銆?*/
 function resolveStockOutBusNo(row?: null | Record<string, unknown>): string | undefined {
   if (!row) return undefined;
   for (const k of ['busNo', 'supplyBusNo', 'orderBusNo']) {
@@ -203,14 +203,14 @@ const selectedBusNo = computed(() => {
 
 const isDraftOrder = computed(() => Boolean(selectedOrder.value?._draft));
 
-/** 当前侧栏草稿的稳定客户端 id */
+/** 褰撳墠渚ф爮鑽夌鐨勭ǔ瀹氬鎴风 id */
 const selectedClientDraftId = computed(() => {
   const o = selectedOrder.value;
   if (!o?._draft) return '';
   return String(o._clientDraftId ?? '').trim();
 });
 
-/** 初始化：药库出库 init 同时返回药库位、药房位及项目类型/状态等下拉。 */
+/** 鍒濆鍖栵細鑽簱鍑哄簱 init 鍚屾椂杩斿洖鑽簱浣嶃€佽嵂鎴夸綅鍙婇」鐩被鍨?鐘舵€佺瓑涓嬫媺銆?*/
 async function init() {
   try {
     const wh = await initWarehouseStockOutApi();
@@ -234,13 +234,14 @@ async function init() {
   }
 }
 
-/** 拉取左侧出库单列表并与本地草稿合并。 */
+/** 鎷夊彇宸︿晶鍑哄簱鍗曞垪琛ㄥ苟涓庢湰鍦拌崏绋垮悎骞躲€?*/
 async function getList() {
   const dr = listDateRange.value;
   const draftRows = orderList.value.filter((r) => r._draft);
   try {
     const data = await pageWarehouseStockOutListApi({
       keyword: queryParams.value.keyword,
+      locationStoreId: tableForm.value.locationStoreId,
       purposeLocationId: normalizeSidebarLocationFilterValue(tableForm.value.purposeLocationId),
       sourceLocationId: normalizeSidebarLocationFilterValue(tableForm.value.sourceLocationId),
       ...(dr?.[0] ? { applyTimeBegin: dr[0] } : {}),
@@ -268,7 +269,7 @@ async function getList() {
   }
 }
 
-/** 新增草稿：插入队列并清空右侧待录入。 */
+/** 鏂板鑽夌锛氭彃鍏ラ槦鍒楀苟娓呯┖鍙充晶寰呭綍鍏ャ€?*/
 function handleAdd() {
   discardSidebarDraftCaches();
   const draft = createDraftOrderRow();
@@ -281,17 +282,21 @@ function handleAdd() {
   });
 }
 
-/** 点击队列卡片：草稿仅切状态；已存单据拉详情。 */
+/** 鐐瑰嚮闃熷垪鍗＄墖锛氳崏绋夸粎鍒囩姸鎬侊紱宸插瓨鍗曟嵁鎷夎鎯呫€?*/
 function handleOrderClick(order: Record<string, unknown>) {
   selectedOrder.value = order;
   if (isDraftOrderRow(order)) {
-    // 切回草稿由主区 sync 恢复缓存；勿 bump resetKey，否则会冲掉恢复内容
+    // 鍒囧洖鑽夌鐢变富鍖?sync 鎭㈠缂撳瓨锛涘嬁 bump resetKey锛屽惁鍒欎細鍐叉帀鎭㈠鍐呭
     return;
   }
   isAddDisabled.value = false;
 }
 
-/** 同步草稿卡片与侧栏筛选项上的源/目的库位（关联请领带入后刷新左侧展示）。 */
+/** 鍚屾鑽夌鍗＄墖涓庝晶鏍忕瓫閫夐」涓婄殑婧?鐩殑搴撲綅鍙婅揣浣嶏紙鍏宠仈璇烽甯﹀叆鍚庡埛鏂板乏渚у睍绀猴級銆?*/
+/**
+ * 同步草稿卡片与侧栏筛的源/目的库房（关联请领带入后刷新左侧）。
+ * 货位已下沉到明细行，侧栏 locationStoreId 不由草稿头刷写。
+ */
 function syncDraftHeadContext(payload: {
   originalBusNo?: string;
   purposeLocationId?: number | string;
@@ -312,7 +317,7 @@ function syncDraftHeadContext(payload: {
   }
 }
 
-/** 从请领单新建：左侧插入草稿并带入明细。 */
+/** 浠庤棰嗗崟鏂板缓锛氬乏渚ф彃鍏ヨ崏绋垮苟甯﹀叆鏄庣粏銆?*/
 async function handleCreateFromRequisition(row: StockOutListRowDto) {
   discardSidebarDraftCaches();
   const draft = createDraftOrderRow();
@@ -333,7 +338,7 @@ function handleDraftHeadSynced(payload: {
   syncDraftHeadContext(payload);
 }
 
-/** 保存成功：清草稿、刷新并回选当前单号。 */
+/** 淇濆瓨鎴愬姛锛氭竻鑽夌銆佸埛鏂板苟鍥為€夊綋鍓嶅崟鍙枫€?*/
 async function handleDocumentSaved(payload: { busNo?: string }) {
   orderList.value = orderList.value.filter((r) => !r._draft);
   await getList();
@@ -343,7 +348,7 @@ async function handleDocumentSaved(payload: { busNo?: string }) {
   isAddDisabled.value = false;
 }
 
-/** 删除成功：回到空选并刷新列表。 */
+/** 鍒犻櫎鎴愬姛锛氬洖鍒扮┖閫夊苟鍒锋柊鍒楄〃銆?*/
 async function handleDocumentRemoved() {
   if (selectedOrder.value?._draft) {
     const id = String(selectedOrder.value._clientDraftId ?? '').trim();
@@ -402,6 +407,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:purpose-location-id="tableForm.purposeLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         v-model:source-location-id="tableForm.sourceLocationId"
         :add-disabled="isAddDisabled"
         :cabinet-list-options="cabinetListOptions"

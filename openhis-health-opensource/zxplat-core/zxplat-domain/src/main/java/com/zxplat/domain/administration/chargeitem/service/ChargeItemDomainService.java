@@ -11,6 +11,7 @@ import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.administration.chargeitem.command.ActivateChargeByExeCommand;
 import com.zxplat.domain.administration.chargeitem.command.ApplySettleDiscountLinesCommand;
+import com.zxplat.domain.administration.chargeitem.command.AttachProcedureIdByServiceAnchorsCommand;
 import com.zxplat.domain.administration.chargeitem.command.BatchChargeItemIdsCommand;
 import com.zxplat.domain.administration.chargeitem.command.CreateChargeItemsLinkingRegeneratedAnchorsCommand;
 import com.zxplat.domain.administration.chargeitem.command.CreateChargeItemCommand;
@@ -21,6 +22,7 @@ import com.zxplat.domain.administration.chargeitem.command.DeactivateChargeByExe
 import com.zxplat.domain.administration.chargeitem.command.ManualOverridePlannedChargeItemPricesCommand;
 import com.zxplat.domain.administration.chargeitem.command.OffsetNursePricingChargeItemsByServiceAnchorsCommand;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
+import com.zxplat.domain.administration.chargeitem.command.OffsetOrderExecuteChargeItemsByProcedureIdsCommand;
 import com.zxplat.domain.administration.chargeitem.command.VoidOrderExecuteChargeItemsByProcedureIdsCommand;
 import com.zxplat.domain.administration.chargeitem.command.VoidUnbilledDraftChargeItemsByServiceAnchorCommand;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
@@ -240,6 +242,128 @@ public class ChargeItemDomainService {
      */
     public Long createPlannedChargeItemFromOrderExecution(CreateChargeItemCommand cmd) {
         return this.createByCommand(cmd, ChargeItemStatus.PENDING_SETTLEMENT, ChargeItemEventType.ACTIVATED_BY_EXECUTION);
+    }
+
+    /**
+     * 执行计费：优先复用同锚点仍残留的反结再生 {@code PLANNED} 父叶（及子叶）再激活，否则新建执行族待结算行。
+     *
+     * <p>取消执行对执行族/反结再生待结算叶已<strong>统一逻辑删</strong>（不再逆激活为待收费）；
+     * 本方法仅兼容历史残留 {@code PLANNED} 再生叶。药耗分段发药（命令项带 {@code dispenseId}）不复用，仍走新建。</p>
+     *
+     * @param cmd 创建收费明细命令（与 {@link #createPlannedChargeItemFromOrderExecution} 同构）
+     * @return 父收费明细主键（复用或新建）
+     */
+    public Long createOrReactivateOrderExecuteChargeFromExecution(CreateChargeItemCommand cmd) {
+        CreateChargeItemCommand.Item anchor = this.resolveFirstCreateItem(cmd);
+        // 药耗 FIFO 分段发药：再生叶无法一对一对齐分段，禁止复用
+        if (anchor != null && anchor.getDispenseId() != null) {
+            return this.createPlannedChargeItemFromOrderExecution(cmd);
+        }
+        ChargeItem plannedParent = this.findPlannedReverseSettleParentLeaf(anchor);
+        // 无再生待收费父叶：走原新建路径
+        if (plannedParent == null) {
+            return this.createPlannedChargeItemFromOrderExecution(cmd);
+        }
+        Long procedureId = null;
+        LocalDateTime performedAt = null;
+        if (anchor != null) {
+            procedureId = anchor.getProcedureId();
+            performedAt = anchor.getOccurrenceTime();
+        }
+        // Cmd：父叶 + 同父 PLANNED 再生子叶一并激活为待结算
+        List<ChargeItem> toActivate = new ArrayList<>();
+        toActivate.add(plannedParent);
+        List<ChargeItem> children = repository.findAllByParentId(plannedParent.getId());
+        if (children != null) {
+            for (ChargeItem child : children) {
+                if (child == null) {
+                    continue;
+                }
+                if (!ChargeItemStatus.PLANNED.getCode().equals(child.getStatusEnum())) {
+                    continue;
+                }
+                if (!child.isReverseSettleWorkingLeaf()) {
+                    continue;
+                }
+                toActivate.add(child);
+            }
+        }
+        for (ChargeItem row : toActivate) {
+            row.setProcedureId(procedureId);
+            if (performedAt != null) {
+                row.setOccurrenceTime(performedAt);
+            }
+            row.setStatusEnum(ChargeItemStatus.PENDING_SETTLEMENT.getCode());
+        }
+        repository.saveAll(toActivate);
+        for (ChargeItem row : toActivate) {
+            ChargeItemDomainEvents.ChargeItemActivatedByExecutionEvent event =
+                new ChargeItemDomainEvents.ChargeItemActivatedByExecutionEvent(row.getId());
+            event.setProcedureId(row.getProcedureId());
+            domainEventPublisher.publish(event);
+        }
+        return plannedParent.getId();
+    }
+
+    /**
+     * 解析创建命令首条有效项（再执行复用锚点）。
+     *
+     * @param cmd 创建命令
+     * @return 首条非空项；无则 null
+     */
+    private CreateChargeItemCommand.Item resolveFirstCreateItem(CreateChargeItemCommand cmd) {
+        if (cmd == null) {
+            return null;
+        }
+        List<CreateChargeItemCommand.Item> items = cmd.resolveItems();
+        for (CreateChargeItemCommand.Item item : items) {
+            if (item != null) {
+                return item;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 查找同就诊同服务锚点、同发生时刻的反结再生 {@code PLANNED} 父叶。
+     *
+     * @param anchor 创建命令锚点项
+     * @return 可复用父叶；无则 null
+     */
+    private ChargeItem findPlannedReverseSettleParentLeaf(CreateChargeItemCommand.Item anchor) {
+        if (anchor == null
+            || anchor.getEncounterId() == null
+            || anchor.getServiceId() == null
+            || StringUtils.isEmpty(anchor.getServiceTable())
+            || anchor.getOccurrenceTime() == null) {
+            return null;
+        }
+        List<ChargeItem> plannedRows = repository.findAllByEncounterIdAndServiceTableAndServiceIdAndStatusEnum(
+            anchor.getEncounterId(),
+            anchor.getServiceTable().trim(),
+            anchor.getServiceId(),
+            ChargeItemStatus.PLANNED.getCode());
+        if (plannedRows == null || plannedRows.isEmpty()) {
+            return null;
+        }
+        for (ChargeItem row : plannedRows) {
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            // 仅父叶可作再执行复用根
+            if (row.getParentId() != null) {
+                continue;
+            }
+            if (!row.isReverseSettleWorkingLeaf()) {
+                continue;
+            }
+            // 计划槽位须一致，避免跨日/跨点误挂
+            if (!anchor.getOccurrenceTime().equals(row.getOccurrenceTime())) {
+                continue;
+            }
+            return row;
+        }
+        return null;
     }
 
     /**
@@ -510,23 +634,196 @@ public class ChargeItemDomainService {
     }
 
     /**
-     * 按执行记录主键逻辑删除执行新建的待结算收费明细（AS-IP-NUR-012 BR-IP-CXL-008）。
+     * 未发/无核发：按执行记录主键逻辑删除执行族待结算收费明细（AS-IP-NUR-012 BR-IP-CXL-008）。
      *
      * <p>命中 {@code PENDING_SETTLEMENT} 且生成来源属于<strong>执行族</strong>
-     *（{@link GenerateSource#isOrderExecuteFamilyCode}：{@code order-execute} /
-     * {@code anesthesia-execute}）的行；同 procedureId 下若存在已结算/退费链路行则拒绝（BR-CHG-002）。
-     * 麻醉申请（AA）执行入账分码后，取消执行须与普通医嘱执行同轨 void，否则会出现
-     * Procedure 已 CANCEL、费用仍待结算的账实不一致。</p>
+     *（{@link GenerateSource#isOrderExecuteFamilyCode}）。同 procedureId 下若存在
+     * <strong>未被反结再生替代</strong>的已结算/退费链路行则拒绝（BR-CHG-002 / BR-IP-RVS-011）。
+     * 源 {@code SETTLED} 冻结不动。冲销负向留痕不删。</p>
+     *
+     * <p><strong>禁止</strong>用于已核发取消执行（须 {@link #offsetOrderExecuteChargeItemsByProcedureIds}）。
+     * <strong>禁止</strong>改成 {@code PLANNED}（待收费）。</p>
      *
      * @param cmd 执行记录主键集合
      */
     public void voidOrderExecuteChargeItemsByProcedureIds(VoidOrderExecuteChargeItemsByProcedureIdsCommand cmd) {
-        Collection<Long> procedureIds = this.distinctNonNullProcedureIds(cmd.getProcedureIds());
-        // 无有效 procedureId 时静默跳过，取消执行入参可能为空集合。
-        if (procedureIds.isEmpty()) {
+        List<ChargeItem> toDelete = this.collectPendingOrderExecuteFamilyPositivesForCancel(cmd.getProcedureIds());
+        // 无命中待结算执行族正向行时静默跳过
+        if (toDelete.isEmpty()) {
             return;
         }
-        // Pre：加载各执行记录关联的全部收费明细，用于结算 Gate 与执行族目标行筛选。
+        // Cmd：未发路径统一软删（含再生叶）
+        repository.deleteAll(toDelete);
+        for (ChargeItem row : toDelete) {
+            domainEventPublisher.publish(new ChargeItemDomainEvents.ChargeItemExecutionCancelledEvent(row.getId()));
+        }
+    }
+
+    /**
+     * 退药驳回：把某次执行上尚未结算的冲销负向账逻辑删除，使原正向账重新有效。
+     *
+     * <p>不新建账单，不改正向账金额。已结算、退款中、已退款则整批拒绝。</p>
+     *
+     * @param procedureId 被对冲的原执行记录主键
+     * @param operatorId  操作人
+     * @throws BusinessException 该执行上的费用已进入结算或退款时
+     */
+    public void voidPendingOffsetChargesAfterReturnReject(Long procedureId, Long operatorId) {
+        // 没有原执行就无法定位冲销负向账
+        if (procedureId == null) {
+            throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT, "执行记录不能为空");
+        }
+        List<ChargeItem> rows = repository.findAllByProcedureIdIn(List.of(procedureId));
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<ChargeItem> offsets = new ArrayList<>();
+        for (ChargeItem row : rows) {
+            if (row == null || Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            String status = row.getStatusEnum();
+            // 已结算或退款链路不允许再驳回退药，避免账和结算快照分叉
+            if (ChargeItemStatus.SETTLED.getCode().equals(status)
+                || ChargeItemStatus.REFUNDING.getCode().equals(status)
+                || ChargeItemStatus.REFUNDED.getCode().equals(status)) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_ITEM_INVALID_STATUS,
+                    "费用已结算或退款，不能驳回退药");
+            }
+            // 只拿掉冲销负向；正向待结算账继续挂在原执行上
+            if (row.isPricingOffsetLine()
+                && ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(status)) {
+                offsets.add(row);
+            }
+        }
+        for (ChargeItem offset : offsets) {
+            offset.setIsDeleted(Boolean.TRUE);
+            offset.setDeletedBy(operatorId);
+            offset.setDeletedAt(LocalDateTime.now());
+        }
+        if (!offsets.isEmpty()) {
+            repository.saveAll(offsets);
+        }
+    }
+
+    /**
+     * 已核发取消执行：按执行记录主键对执行族待结算正向行做冲销留痕（AS-IP-NUR-012 BR-IP-CXL-008）。
+     *
+     * <p>原 {@code PENDING_SETTLEMENT} 执行族正向行<strong>保留</strong>；再落数量/金额取反的冲销行
+     *（{@code refund_id} 链回原行，同划价 IF-IP-PRC-06）。冲销行 {@code occurrence_time} <strong>继承源正向行</strong>，
+     * 与执行业务日成对进窗（禁止写取消操作墙钟导致按日筛只露正数）。结算占用代数轧净为 0；发放计价读径只认正向账，
+     * 退药行再取负，避免与冲销行双重扣减。Gate 同 {@link #voidOrderExecuteChargeItemsByProcedureIds}。</p>
+     *
+     * @param cmd 被对冲 COMPLETED 执行记录主键集合
+     */
+    public void offsetOrderExecuteChargeItemsByProcedureIds(OffsetOrderExecuteChargeItemsByProcedureIdsCommand cmd) {
+        if (cmd == null) {
+            throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT, "执行族冲销命令不能为空");
+        }
+        List<ChargeItem> sourcesToOffset =
+            this.collectPendingOrderExecuteFamilyPositivesForCancel(cmd.getProcedureIds());
+        // 无待冲销正向行时静默跳过（可能已冲销）
+        if (sourcesToOffset.isEmpty()) {
+            return;
+        }
+        // Pre：同锚点已存在冲销负向则幂等跳过对应源
+        Set<Long> alreadyOffsetSourceIds = new HashSet<>();
+        Collection<Long> procedureIds = this.distinctNonNullProcedureIds(cmd.getProcedureIds());
+        List<ChargeItem> linkedRows = repository.findAllByProcedureIdIn(procedureIds);
+        for (ChargeItem row : linkedRows) {
+            if (row == null || !row.isPricingOffsetLine()) {
+                continue;
+            }
+            if (!ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
+            if (!GenerateSource.isOrderExecuteFamilyCode(row.getGenerateSourceEnum())) {
+                continue;
+            }
+            alreadyOffsetSourceIds.add(row.getRefundId());
+        }
+        List<ChargeItem> pendingSources = new ArrayList<>();
+        for (ChargeItem source : sourcesToOffset) {
+            // Gate：已被冲销负向对冲过的正向源跳过
+            if (source.getId() != null && alreadyOffsetSourceIds.contains(source.getId())) {
+                continue;
+            }
+            pendingSources.add(source);
+        }
+        if (pendingSources.isEmpty()) {
+            return;
+        }
+        List<ChargeItem> parentSources = new ArrayList<>();
+        List<ChargeItem> childSources = new ArrayList<>();
+        for (ChargeItem source : pendingSources) {
+            // 子账单后落，便于挂冲销父
+            if (source.getParentId() != null) {
+                childSources.add(source);
+                continue;
+            }
+            parentSources.add(source);
+        }
+        List<String> busNos = businessSequenceService.getSeqByDay(
+            AggregateTypeConstants.CHARGE_ITEM,
+            BusinessSequenceConstants.BUS_NO_SEQ_LENGTH,
+            pendingSources.size());
+        LocalDateTime now = LocalDateTime.now();
+        int busNoIndex = 0;
+        Map<Long, Long> sourceParentIdToOffsetParentId = new HashMap<>();
+        List<ChargeItem> parentOffsetRows = new ArrayList<>(parentSources.size());
+        for (ChargeItem parentSource : parentSources) {
+            parentOffsetRows.add(this.cloneChargeItemForNursePricingOffset(
+                parentSource, busNos.get(busNoIndex++), cmd.getOperatorId(), now, null));
+        }
+        // Cmd：先落父冲销行
+        if (!parentOffsetRows.isEmpty()) {
+            List<ChargeItem> savedParents = repository.saveAll(parentOffsetRows);
+            for (ChargeItem savedParent : savedParents) {
+                if (savedParent == null || savedParent.getId() == null || savedParent.getRefundId() == null) {
+                    continue;
+                }
+                sourceParentIdToOffsetParentId.put(savedParent.getRefundId(), savedParent.getId());
+                domainEventPublisher.publish(
+                    new ChargeItemDomainEvents.NursePricingChargeItemOffsetEvent(
+                        savedParent.getId(), savedParent.getRefundId(), savedParent.getEncounterId()));
+            }
+        }
+        List<ChargeItem> childOffsetRows = new ArrayList<>(childSources.size());
+        for (ChargeItem childSource : childSources) {
+            Long offsetParentId = sourceParentIdToOffsetParentId.get(childSource.getParentId());
+            Long parentIdForOffset = offsetParentId;
+            if (parentIdForOffset == null) {
+                parentIdForOffset = childSource.getParentId();
+            }
+            childOffsetRows.add(this.cloneChargeItemForNursePricingOffset(
+                childSource, busNos.get(busNoIndex++), cmd.getOperatorId(), now, parentIdForOffset));
+        }
+        // Cmd：再落子冲销行
+        if (!childOffsetRows.isEmpty()) {
+            List<ChargeItem> savedChildren = repository.saveAll(childOffsetRows);
+            for (ChargeItem savedChild : savedChildren) {
+                domainEventPublisher.publish(
+                    new ChargeItemDomainEvents.NursePricingChargeItemOffsetEvent(
+                        savedChild.getId(), savedChild.getRefundId(), savedChild.getEncounterId()));
+            }
+        }
+    }
+
+    /**
+     * 取消执行费用分流共用：装载并 Gate 后收集待处理的执行族待结算正向行。
+     *
+     * @param rawProcedureIds 执行记录主键集合
+     * @return 待逻辑删或待冲销的正向行；无命中时为空表
+     */
+    private List<ChargeItem> collectPendingOrderExecuteFamilyPositivesForCancel(
+        Collection<Long> rawProcedureIds) {
+        Collection<Long> procedureIds = this.distinctNonNullProcedureIds(rawProcedureIds);
+        // 无有效 procedureId 时静默跳过
+        if (procedureIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        // Pre：加载各执行记录关联收费明细，用于结算 Gate 与执行族筛选
         List<ChargeItem> linkedRows = repository.findAllByProcedureIdIn(procedureIds);
         Long encounterId = null;
         for (ChargeItem row : linkedRows) {
@@ -537,9 +834,9 @@ public class ChargeItemDomainService {
         }
         Set<Long> supersededSettledSourceIds =
             this.resolveSupersededSettledSourceIds(encounterId, linkedRows);
-        // 任一关联行已进入结算/退费链路则整批拒绝，避免部分回退造成账实不一致。
         for (ChargeItem row : linkedRows) {
             if (this.isNonRollbackableChargeStatus(row.getStatusEnum())) {
+                // 反结再生已替代的源 SETTLED：冻结终态，不参与 Gate
                 if (row.getId() != null && supersededSettledSourceIds.contains(row.getId())) {
                     continue;
                 }
@@ -548,33 +845,37 @@ public class ChargeItemDomainService {
                     "执行记录 " + row.getProcedureId() + " 关联费用已结算或退费中，不允许取消执行回退");
             }
         }
-        List<ChargeItem> toDelete = new ArrayList<>();
+        List<ChargeItem> positives = new ArrayList<>();
         for (ChargeItem row : linkedRows) {
             if (row == null) {
                 continue;
             }
-            // 非待结算：不进逻辑删集合（已结算行已在上方 Gate 拒绝）
+            // 非待结算：跳过
             if (!ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(row.getStatusEnum())) {
                 continue;
             }
-            // 划价/滚费等非执行族来源不随取消执行 void，避免误删
+            // 非执行族：不随取消执行回退
             if (!GenerateSource.isOrderExecuteFamilyCode(row.getGenerateSourceEnum())) {
                 continue;
             }
-            toDelete.add(row);
+            // 冲销负向留痕：保留，不作为源
+            if (row.isPricingOffsetLine()) {
+                continue;
+            }
+            // 数量非正：不作为冲销/删除源
+            if (row.getQuantityValue() == null || row.getQuantityValue().signum() <= 0) {
+                continue;
+            }
+            positives.add(row);
         }
-        // 无执行新建待结算行时静默跳过（例如已手工冲销）
-        if (toDelete.isEmpty()) {
-            return;
-        }
-        repository.deleteAll(toDelete);
-        for (ChargeItem row : toDelete) {
-            domainEventPublisher.publish(new ChargeItemDomainEvents.ChargeItemExecutionCancelledEvent(row.getId()));
-        }
+        return positives;
     }
 
     /**
-     * 按主键集合逻辑删除仍为待结算的 {@code ORDER_EXECUTE} 费用行（代煎费刷新等，仅删命中行）。
+     * 按主键集合回退仍为待结算的 {@code ORDER_EXECUTE} 费用行（代煎费刷新等）。
+     *
+     * <p>与 {@link #voidOrderExecuteChargeItemsByProcedureIds} 同口径：待结算正向行（含反结再生叶）
+     * <strong>统一逻辑删</strong>；冲销负向跳过；<strong>禁止</strong>改成待收费。</p>
      *
      * @param chargeItemIds 收费明细主键集合
      */
@@ -597,7 +898,7 @@ public class ChargeItemDomainService {
             if (row == null) {
                 continue;
             }
-            // 仅删仍为待结算的 ORDER_EXECUTE 行
+            // 仅处理仍为待结算的 ORDER_EXECUTE 行
             if (!ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(row.getStatusEnum())) {
                 continue;
             }
@@ -605,11 +906,17 @@ public class ChargeItemDomainService {
                 || !GenerateSource.ORDER_EXECUTE.getCode().equals(row.getGenerateSourceEnum())) {
                 continue;
             }
+            // 冲销负向留痕：保留对冲事实
+            if (row.isPricingOffsetLine()) {
+                continue;
+            }
+            // 含反结再生叶：与普通待结算同删，禁止改成待收费
             toDelete.add(row);
         }
         if (toDelete.isEmpty()) {
             return;
         }
+        // Cmd：统一软删
         repository.deleteAll(toDelete);
         for (ChargeItem row : toDelete) {
             domainEventPublisher.publish(new ChargeItemDomainEvents.ChargeItemExecutionCancelledEvent(row.getId()));
@@ -622,6 +929,9 @@ public class ChargeItemDomainService {
      *
      * <p>保留原正向 {@code PENDING_SETTLEMENT} 行；对尚未冲销的正向行插入数量/金额取反的冲销行，
      * {@code refund_id} 链回原行（冲销行继承原 {@code generate_source}）。同锚点下若存在已结算/退费链路行则整批拒绝（BR-CHG-002）；无待冲销行时静默跳过。</p>
+     *
+     * <p>带子项诊疗：先落父冲销行 {@code -A}，再落子冲销行并把 {@code parent_id} 挂到 {@code -A}
+     *（镜像 {@code A→A1/A2} 为 {@code -A→-A1/-A2}），禁止子冲销仍挂在原正向父下。</p>
      *
      * <p>{@code refund_id} 双义：冲销负向行（数量非正）与反结/半退再生正向行（数量为正）均可能非空。
      * 本方法仅将 {@link ChargeItem#isPricingOffsetLine()} 为真的行视为已冲销留痕；再生正向行仍可作冲销源。</p>
@@ -702,37 +1012,89 @@ public class ChargeItemDomainService {
         if (sourcesToOffset.isEmpty()) {
             return;
         }
-        List<String> busNos = businessSequenceService.getSeqByDay(
-            AggregateTypeConstants.CHARGE_ITEM, BusinessSequenceConstants.BUS_NO_SEQ_LENGTH, sourcesToOffset.size());
-        LocalDateTime now = LocalDateTime.now();
-        List<ChargeItem> offsetRows = new ArrayList<>();
-        for (int index = 0; index < sourcesToOffset.size(); index++) {
-            offsetRows.add(this.cloneChargeItemForNursePricingOffset(
-                sourcesToOffset.get(index), busNos.get(index), cmd.getOperatorId(), now));
+        // Pre：父行先于子行冲销，便于子冲销 parent_id 挂到新的 -A
+        List<ChargeItem> parentSources = new ArrayList<>();
+        List<ChargeItem> childSources = new ArrayList<>();
+        for (ChargeItem source : sourcesToOffset) {
+            // 子账单（有 parent_id）后落，父/普通行先落
+            if (source.getParentId() != null) {
+                childSources.add(source);
+                continue;
+            }
+            parentSources.add(source);
         }
-        // 持久化：先落库冲销行，再发事件（B.14）。
-        List<ChargeItem> saved = repository.saveAll(offsetRows);
-        for (ChargeItem savedRow : saved) {
-            domainEventPublisher.publish(
-                new ChargeItemDomainEvents.NursePricingChargeItemOffsetEvent(
-                    savedRow.getId(), savedRow.getRefundId(), savedRow.getEncounterId()));
+        List<String> busNos = businessSequenceService.getSeqByDay(
+            AggregateTypeConstants.CHARGE_ITEM,
+            BusinessSequenceConstants.BUS_NO_SEQ_LENGTH,
+            sourcesToOffset.size());
+        LocalDateTime now = LocalDateTime.now();
+        int busNoIndex = 0;
+        // 源正向父 id → 本批新落的冲销父 id（-A）
+        Map<Long, Long> sourceParentIdToOffsetParentId = new HashMap<>();
+        List<ChargeItem> parentOffsetRows = new ArrayList<>(parentSources.size());
+        for (ChargeItem parentSource : parentSources) {
+            parentOffsetRows.add(this.cloneChargeItemForNursePricingOffset(
+                parentSource, busNos.get(busNoIndex++), cmd.getOperatorId(), now, null));
+        }
+        // 持久化：先落父冲销行拿到主键，再挂子冲销（B.14：save 先于 publish）。
+        if (!parentOffsetRows.isEmpty()) {
+            List<ChargeItem> savedParents = repository.saveAll(parentOffsetRows);
+            for (ChargeItem savedParent : savedParents) {
+                // Gate：冲销父必须链回源正向，否则无法给子行重挂 parent_id
+                if (savedParent == null || savedParent.getId() == null || savedParent.getRefundId() == null) {
+                    continue;
+                }
+                sourceParentIdToOffsetParentId.put(savedParent.getRefundId(), savedParent.getId());
+                domainEventPublisher.publish(
+                    new ChargeItemDomainEvents.NursePricingChargeItemOffsetEvent(
+                        savedParent.getId(), savedParent.getRefundId(), savedParent.getEncounterId()));
+            }
+        }
+        List<ChargeItem> childOffsetRows = new ArrayList<>(childSources.size());
+        for (ChargeItem childSource : childSources) {
+            Long offsetParentId = sourceParentIdToOffsetParentId.get(childSource.getParentId());
+            // 同批父已冲销：子冲销挂 -A；否则回落原 parent_id（极端仅子行场景）
+            Long parentIdForOffset = offsetParentId;
+            if (parentIdForOffset == null) {
+                parentIdForOffset = childSource.getParentId();
+            }
+            childOffsetRows.add(this.cloneChargeItemForNursePricingOffset(
+                childSource, busNos.get(busNoIndex++), cmd.getOperatorId(), now, parentIdForOffset));
+        }
+        // 持久化：子冲销行；事件在 save 之后发布。
+        if (!childOffsetRows.isEmpty()) {
+            List<ChargeItem> savedChildren = repository.saveAll(childOffsetRows);
+            for (ChargeItem savedChild : savedChildren) {
+                domainEventPublisher.publish(
+                    new ChargeItemDomainEvents.NursePricingChargeItemOffsetEvent(
+                        savedChild.getId(), savedChild.getRefundId(), savedChild.getEncounterId()));
+            }
         }
     }
 
     /**
-     * 组装护士划价冲销行：复刻锚点与单价，数量/金额取反，{@code refund_id} 链回原正向行。
+     * 组装冲销负向行（划价 IF-IP-PRC-06 与已核发取消执行 §6.1.5a2 共用）：复刻锚点与单价，
+     * 数量/金额取反，{@code refund_id} 链回原正向行。
      *
-     * @param src        原正向待结算护士划价行
-     * @param busNo      冲销行业务流水号
-     * @param operatorId 冲销操作人（编排审计用；不落收费行操作人列）
-     * @param now        冲销发生时刻（写入 occurrence）
+     * <p>带子项子账单冲销时 {@code parentIdOverride} 传入本批新落的 {@code -A} 主键，
+     * 使 {@code -A1/-A2} 挂在冲销父下，禁止继续指向原正向父。</p>
+     *
+     * <p>{@code occurrence_time} 分轨：执行族（§6.1.5a2）继承源行业务日，与正向成对进窗；
+     * 划价族仍写 {@code now}，便于费用明细按取消日可见。</p>
+     *
+     * @param src              原正向待结算行（划价或执行族）
+     * @param busNo            冲销行业务流水号
+     * @param operatorId       冲销操作人（编排审计用；不落收费行操作人列）
+     * @param now              冲销操作时刻（划价冲销写入 occurrence；执行族仅作源 occurrence 空时回落）
+     * @param parentIdOverride 子冲销挂靠的父冲销主键；父/普通行传 null 表示沿用源 {@code parent_id}
      * @return 可落库的冲销行实体
      */
     private ChargeItem cloneChargeItemForNursePricingOffset(
         ChargeItem src,
         String busNo,
         Long operatorId,
-        LocalDateTime now) {
+        LocalDateTime now,
+        Long parentIdOverride) {
         ChargeItem row = new ChargeItem();
         row.setPatientId(src.getPatientId());
         row.setEncounterId(src.getEncounterId());
@@ -755,8 +1117,18 @@ public class ChargeItemDomainService {
         }
         row.setOverrideReasonCode(src.getOverrideReasonCode());
         row.setOverrideReasonText(src.getOverrideReasonText());
-        // 冲销业务时刻取当前，便于费用明细按取消日可见。
-        row.setOccurrenceTime(now);
+        // 执行族冲销：继承源 occurrence，避免取消日与执行业务日拆窗只露正数
+        if (GenerateSource.isOrderExecuteFamilyCode(src.getGenerateSourceEnum())) {
+            LocalDateTime sourceOccurrence = src.getOccurrenceTime();
+            // 源行缺业务时刻时回落操作时刻，保证冲销行可落库
+            if (sourceOccurrence == null) {
+                sourceOccurrence = now;
+            }
+            row.setOccurrenceTime(sourceOccurrence);
+        } else {
+            // 划价冲销：业务时刻取当前，便于费用明细按取消日可见
+            row.setOccurrenceTime(now);
+        }
         row.setServiceTable(src.getServiceTable());
         row.setServiceId(src.getServiceId());
         row.setProductTable(src.getProductTable());
@@ -765,7 +1137,12 @@ public class ChargeItemDomainService {
         row.setDispenseTable(src.getDispenseTable());
         row.setDispenseId(src.getDispenseId());
         row.setPrescriptionNo(src.getPrescriptionNo());
-        row.setParentId(src.getParentId());
+        // 子冲销显式挂 -A；父冲销保持 parent_id 空
+        if (parentIdOverride != null) {
+            row.setParentId(parentIdOverride);
+        } else {
+            row.setParentId(src.getParentId());
+        }
         // 冲销负向行不拷贝/不写确费态；操作人展示跟 Procedure/Dispense 真源（operatorId 仅编排审计）
         row.setCostOrgId(src.getCostOrgId());
         row.setOrgId(src.getOrgId());
@@ -824,12 +1201,13 @@ public class ChargeItemDomainService {
     }
 
     /**
-     * 批量写入收费折扣结算快照（不改状态；BR-OPC-032 / BR-IP-STL-025）。
+     * 批量写入收费折扣结算快照或金额参与审计（不改状态；BR-OPC-029/032 / BR-IP-STL-025）。
      *
-     * <p>是否已配置有效折扣与命中解析由应用层完成；本方法仅持久化折后应收、优惠额与快照列。</p>
+     * <p>折率行：写折后应收、行优惠、折率、套餐编号。金额行（{@code amountParticipationOnly}）：
+     * 仅写来源 AMOUNT + 套餐编号，**不改**行折后价（防抹零分摊差额）。</p>
      *
      * @param command 折扣行清单
-     * @throws BusinessException 入参为空、行不存在或状态不可结算时
+     * @throws BusinessException 入参为空、行不存在、状态不可结算或金额审计缺套餐编号时
      */
     public void applySettleDiscountLines(ApplySettleDiscountLinesCommand command) {
         // 前置校验：空批直接返回（门控关闭或本批无打折时应用层可不调）
@@ -863,11 +1241,23 @@ public class ChargeItemDomainService {
                     ErrorCodeConstants.CHARGE_ITEM_INVALID_STATUS,
                     "收费明细 " + item.getChargeItemId() + " 状态不允许写入折扣快照");
             }
-            row.applySettleDiscountSnapshot(
-                item.getDiscountedReceivable(),
-                item.getDiscountGap(),
-                item.getSettleDiscountRate(),
-                item.getSettleDiscountSourceEnum());
+            // 金额路径：只打参与标记，禁止改行价（防分摊差额）
+            if (item.isAmountParticipationOnly()) {
+                if (StringUtils.isEmpty(item.getSettleDiscountPackageBusNo())) {
+                    throw new BusinessException(
+                        ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
+                        "金额优惠参与审计缺少套餐编号");
+                }
+                row.applySettleAmountParticipationAudit(item.getSettleDiscountPackageBusNo().trim());
+            } else {
+                // 折率路径：写折后应收、行优惠、折率与套餐编号
+                row.applySettleDiscountSnapshot(
+                    item.getDiscountedReceivable(),
+                    item.getDiscountGap(),
+                    item.getSettleDiscountRate(),
+                    item.getSettleDiscountSourceEnum(),
+                    item.getSettleDiscountPackageBusNo());
+            }
             toSave.add(row);
         }
         // 持久化
@@ -976,6 +1366,78 @@ public class ChargeItemDomainService {
     }
 
     /**
+     * 按服务申请锚点补写 {@code procedure_id}（不改收费状态、不发事件）。
+     *
+     * <p>仅写 {@code procedure_id} 仍为空的正向行；已挂接（含护士执行已写）跳过，保证幂等且不覆盖。</p>
+     *
+     * @param command 服务表 + 申请 id + 本趟 procedureId 批次
+     */
+    public void attachProcedureIdByServiceAnchors(AttachProcedureIdByServiceAnchorsCommand command) {
+        if (command == null || command.getItems() == null || command.getItems().isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> serviceIds = new LinkedHashSet<>();
+        for (AttachProcedureIdByServiceAnchorsCommand.Item item : command.getItems()) {
+            if (item == null || item.getServiceId() == null || item.getProcedureId() == null) {
+                continue;
+            }
+            if (StringUtils.isEmpty(item.getServiceTable())) {
+                continue;
+            }
+            serviceIds.add(item.getServiceId());
+        }
+        if (serviceIds.isEmpty()) {
+            return;
+        }
+        // Pre：按 service_id 一次装候选行，禁止按申请 N+1
+        List<ChargeItem> candidates = this.repository.findAllByServiceIdIn(serviceIds);
+        if (candidates == null || candidates.isEmpty()) {
+            return;
+        }
+        Map<String, List<ChargeItem>> byTableAndServiceId = new HashMap<>();
+        for (ChargeItem row : candidates) {
+            if (row == null || row.getId() == null || Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            if (row.getServiceId() == null || StringUtils.isEmpty(row.getServiceTable())) {
+                continue;
+            }
+            String key = row.getServiceTable() + "#" + row.getServiceId();
+            List<ChargeItem> bucket = byTableAndServiceId.get(key);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                byTableAndServiceId.put(key, bucket);
+            }
+            bucket.add(row);
+        }
+        List<ChargeItem> toSave = new ArrayList<>();
+        for (AttachProcedureIdByServiceAnchorsCommand.Item item : command.getItems()) {
+            if (item == null || item.getServiceId() == null || item.getProcedureId() == null) {
+                continue;
+            }
+            if (StringUtils.isEmpty(item.getServiceTable())) {
+                continue;
+            }
+            String key = item.getServiceTable() + "#" + item.getServiceId();
+            List<ChargeItem> rows = byTableAndServiceId.get(key);
+            if (rows == null || rows.isEmpty()) {
+                continue;
+            }
+            for (ChargeItem row : rows) {
+                // 已挂接则跳过（幂等；禁止覆盖护士侧 procedure）
+                if (row.getProcedureId() != null) {
+                    continue;
+                }
+                row.setProcedureId(item.getProcedureId());
+                toSave.add(row);
+            }
+        }
+        if (!toSave.isEmpty()) {
+            this.repository.saveAll(toSave);
+        }
+    }
+
+    /**
      * 医技费用清单一键确费：批量写入 {@code fee_confirmer_id}/{@code fee_confirmed_at}（不改收费状态）。
      *
      * <p>应用层仅住院可调（门诊无确费业务）。已确费行（确费人非空）跳过，保证幂等。
@@ -1065,9 +1527,10 @@ public class ChargeItemDomainService {
     /**
      * 半退保留链：在各上游聚合已完成正向克隆并取得新 service/dispense 锚点后，本聚合批量落库新 {@code adm_charge_item} 行（初始 PLANNED），并写 {@code refund_id} 链回源 SETTLED 行（DM-ADM-011 §6.1.9a，BR-CHG-015）。
      *
-     * <p>禁止在本方法内跨聚合写药品/耗材/服务请求或发放表；仅组装 {@link CreateChargeItemCommand} 并复用既有「先落库后发事件」路径（B.14）。应用层 IF-DRA-03 编排本期不落码，由调用方事务内显式编排。</p>
+     * <p>项目半退整行复刻；数量半退时 Item.{@code preservedQuantity} 非空则按保留量重算数量/金额。
+     * 禁止在本方法内跨聚合写药品/耗材/服务请求或发放表；仅组装 {@link CreateChargeItemCommand} 并复用既有「先落库后发事件」路径（B.14）。</p>
      *
-     * @param cmd 源结算行主键与再生后锚点
+     * @param cmd 源结算行主键与再生后锚点（可含保留数量）
      * @return 本批首条新行主键
      */
     public Long createChargeItemsLinkingRegeneratedAnchors(CreateChargeItemsLinkingRegeneratedAnchorsCommand cmd) {
@@ -1081,9 +1544,19 @@ public class ChargeItemDomainService {
             }
             orderedSourceIds.add(entry.getSourceChargeItemId());
         }
-        LinkedHashSet<Long> uniqueSourceIds = new LinkedHashSet<>(orderedSourceIds);
-        if (uniqueSourceIds.size() != orderedSourceIds.size()) {
-            throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT, "同一批次存在重复 sourceChargeItemId");
+        // Pre：同一源可对应多条 FIFO 发放分段（各 newDispenseId 不同）；禁止同批完全重复锚点。
+        LinkedHashSet<String> uniqueAnchorKeys = new LinkedHashSet<>();
+        for (CreateChargeItemsLinkingRegeneratedAnchorsCommand.Item entry : entries) {
+            String dispenseKey = "";
+            if (entry.getNewDispenseId() != null) {
+                dispenseKey = String.valueOf(entry.getNewDispenseId());
+            }
+            String anchorKey = entry.getSourceChargeItemId() + "|" + dispenseKey;
+            if (!uniqueAnchorKeys.add(anchorKey)) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
+                    "同一批次存在重复 sourceChargeItemId+dispense 锚点");
+            }
         }
         // Pre：批量加载源收费明细实体。
         Map<Long, ChargeItem> sourceMap = this.loadMap(orderedSourceIds);
@@ -1094,9 +1567,14 @@ public class ChargeItemDomainService {
         // Loop：逐条校验源行状态并组装新行。
         for (CreateChargeItemsLinkingRegeneratedAnchorsCommand.Item anchor : entries) {
             ChargeItem src = this.require(sourceMap, anchor.getSourceChargeItemId());
-            if (!ChargeItemStatus.SETTLED.getCode().equals(src.getStatusEnum())) {
+            // 项目半退源行多为 SETTLED；数量半退源行在执行前已为 REFUNDING（拟退量过程态）；
+            // 医保半退第一步已收口源为 REFUNDED 后，第二步重收再生仍须允许（AS-OP-FIN-003 医保两步）。
+            boolean sourceSettled = ChargeItemStatus.SETTLED.getCode().equals(src.getStatusEnum());
+            boolean sourceRefunding = ChargeItemStatus.REFUNDING.getCode().equals(src.getStatusEnum());
+            boolean sourceRefunded = ChargeItemStatus.REFUNDED.getCode().equals(src.getStatusEnum());
+            if (!sourceSettled && !sourceRefunding && !sourceRefunded) {
                 throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_RULE_CONFLICT,
-                    "保留链新行落库要求源行为 SETTLED，chargeItemId=" + src.getId());
+                    "保留链新行落库要求源行为 SETTLED、REFUNDING 或 REFUNDED，chargeItemId=" + src.getId());
             }
             if (StringUtils.isEmpty(anchor.getNewServiceTable()) || anchor.getNewServiceId() == null) {
                 throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT, "再生后 service_table/service_id 不能为空");
@@ -1241,17 +1719,22 @@ public class ChargeItemDomainService {
     /**
      * 申请门诊账单退款，状态迁移至退款中（statusEnum=REFUNDING），并发布 OUTPATIENT_BILL_REFUND_REQUESTED 事件。
      *
-     * @param cmd 批量收费明细主键命令
+     * <p>同步将 {@code occurrence_time} 覆盖为申请时刻（产生退），供退费/退药队列日窗（BR-REF-001）；
+     * 存量未盖戳行不回填。Item.{@code requestedRefundQuantity} 非空时写入数量半退拟退量
+     * （{@code requested_refund_quantity}），供执行/展示推保留量（BR-CHG-015）。</p>
+     *
+     * @param cmd 批量收费明细主键命令（可含数量半退拟退量）
      */
     public void requestOutpatientBillRefund(BatchChargeItemIdsCommand cmd) {
-        this.batchUpdateStatus(cmd, ChargeItemStatus.REFUNDING, ChargeItemEventType.OUTPATIENT_BILL_REFUND_REQUESTED);
+        this.batchUpdateStatusToRefunding(cmd, ChargeItemEventType.OUTPATIENT_BILL_REFUND_REQUESTED);
     }
 
     /**
      * 撤销门诊账单退款申请：退费中（{@code REFUNDING}）回已结算（{@code SETTLED}），并发布
      * {@link ChargeItemEventType#OUTPATIENT_BILL_REFUND_CANCELLED} 批量事件。
      *
-     * <p>医生站整笔支付撤销口径；任一行非退费中则整批拒绝（应用层已先做药/耗已退门禁）。</p>
+     * <p>医生站整笔支付撤销口径；任一行非退费中则整批拒绝（应用层已先做药/耗已退门禁）。
+     * 同步清空 {@code requested_refund_quantity}，避免再次申请误读旧拟退量。</p>
      *
      * @param cmd 批量收费明细主键命令（拟撤销的退费中明细）
      * @throws BusinessException 入参为空、明细不存在或状态已非退费中
@@ -1275,12 +1758,80 @@ public class ChargeItemDomainService {
             }
             // Cmd：退费中回已结算，恢复可再次申请或继续收费闭环。
             row.setStatusEnum(ChargeItemStatus.SETTLED.getCode());
+            // Cmd：清空数量半退拟退量，防止撤销后再申请串用旧意图。
+            row.setRequestedRefundQuantity(null);
             toSave.add(row);
         }
         // 持久化：先落库再发事件，避免投影读到旧态。
         repository.saveAll(toSave);
         // 发布事件：门诊账单退款申请撤销（批量，首条代表批次）。
         this.publishByType(ChargeItemEventType.OUTPATIENT_BILL_REFUND_CANCELLED, ids.get(0), ids);
+    }
+
+    /**
+     * 作废申请侧误再生的半退保留 {@code PLANNED} 叶（源仍为 {@code SETTLED}/{@code REFUNDING}）。
+     *
+     * <p>残留时 {@code filterOutSupersededSettledLines} 会挡住源 SETTLED，导致撤销后再开申请「项目消失」。
+     * 调用窗口：医生站列表/撤销后、执行再生<strong>之前</strong>。账单收口前短暂「源 {@code REFUNDING} + 合法
+     * {@code PLANNED}」窗口<strong>禁止</strong>再调；收口后源为 {@code REFUNDED} 时本方法不触碰合法叶。</p>
+     *
+     * @param encounterId 就诊主键
+     * @return 已软删的误再生叶；无命中时为空列表
+     */
+    public List<ChargeItem> voidOrphanPreservedRegenerationPlannedLines(Long encounterId) {
+        // Gate：无就诊则跳过。
+        if (encounterId == null) {
+            return Collections.emptyList();
+        }
+        // Pre：装载本就诊全部待收费行，筛带 refund_id 的正向再生叶。
+        List<ChargeItem> plannedRows =
+            repository.findAllByEncounterIdAndStatusEnum(encounterId, ChargeItemStatus.PLANNED.getCode());
+        if (plannedRows == null || plannedRows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<ChargeItem> candidateLeaves = new ArrayList<>();
+        LinkedHashSet<Long> sourceIds = new LinkedHashSet<>();
+        for (ChargeItem row : plannedRows) {
+            if (row == null || row.getRefundId() == null) {
+                continue;
+            }
+            // Gate：冲销负向不是保留再生叶。
+            if (row.isPricingOffsetLine()) {
+                continue;
+            }
+            candidateLeaves.add(row);
+            sourceIds.add(row.getRefundId());
+        }
+        if (candidateLeaves.isEmpty()) {
+            return Collections.emptyList();
+        }
+        // Pre：批量装载源行，判定是否仍处于申请前/申请中（未资金冲退）。
+        Map<Long, ChargeItem> sourceById = this.loadMap(new ArrayList<>(sourceIds));
+        List<ChargeItem> toDelete = new ArrayList<>();
+        for (ChargeItem leaf : candidateLeaves) {
+            ChargeItem source = sourceById.get(leaf.getRefundId());
+            if (source == null) {
+                continue;
+            }
+            String sourceStatus = source.getStatusEnum();
+            // 源仍 SETTLED/REFUNDING：叶为申请侧脏数据，作废以恢复可退列表可见性。
+            if (ChargeItemStatus.SETTLED.getCode().equals(sourceStatus)
+                || ChargeItemStatus.REFUNDING.getCode().equals(sourceStatus)) {
+                toDelete.add(leaf);
+            }
+        }
+        if (toDelete.isEmpty()) {
+            return Collections.emptyList();
+        }
+        // Cmd：软删误再生叶并发执行取消事件（与执行族 void 同口径读侧过滤）。
+        repository.deleteAll(toDelete);
+        for (ChargeItem row : toDelete) {
+            if (row.getId() != null) {
+                domainEventPublisher.publish(
+                    new ChargeItemDomainEvents.ChargeItemExecutionCancelledEvent(row.getId()));
+            }
+        }
+        return toDelete;
     }
 
     /**
@@ -1335,9 +1886,11 @@ public class ChargeItemDomainService {
     }
 
     /**
-     * 住院反结再生收费明细：源 {@code SETTLED} 行保持终态不动，批量插入 {@code PENDING_SETTLEMENT} 新行并写 {@code refund_id} 链回源行（DM-ADM-011 §6.1.12a，AS-IP-FIN-004）。
+     * 住院反结再生收费明细：源 {@code SETTLED} 行保持终态不动，批量插入 {@code PENDING_SETTLEMENT} 新行（DM-ADM-011 §6.1.12a，AS-IP-FIN-004）。
      *
-     * <p>与门诊半退 {@link #createChargeItemsLinkingRegeneratedAnchors} 对称：禁止改写历史已结算行，保证支付快照绑定的明细在结算历史中可查。</p>
+     * <p>{@code refund_id} 双义须按行类型落库：正向再生行写血缘（→源 SETTLED）；冲销负向再生行保持冲销语义
+     * （→被冲正向源），并在同批有正向再生叶时 remap 到新正行（禁止 refund→refund，BR-IP-RVS-011）。
+     * 与门诊半退 {@link #createChargeItemsLinkingRegeneratedAnchors} 对称：禁止改写历史已结算行。</p>
      *
      * @param cmd 源已结算收费明细主键命令（通常为支付单 {@code charge_item_ids} 快照子集）
      */
@@ -1364,33 +1917,58 @@ public class ChargeItemDomainService {
             toSave.add(this.cloneChargeItemForInpatientReverseSettle(sourceRow, busNos.get(index), cmd.getOperatorId()));
         }
         List<ChargeItem> saved = repository.saveAll(toSave);
+        // Pre：按源主键顺序建「源 SETTLED → 新行」映射（勿用 refund_id 反查——负行与正行可能同指一源）
         Map<Long, Long> sourceToNewId = new HashMap<>();
-        for (ChargeItem savedRow : saved) {
-            if (savedRow.getRefundId() != null) {
-                sourceToNewId.put(savedRow.getRefundId(), savedRow.getId());
-            }
-        }
-        List<ChargeItem> parentRemapBatch = new ArrayList<>();
-        for (ChargeItem savedRow : saved) {
-            ChargeItem sourceRow = sourceMap.get(savedRow.getRefundId());
-            if (sourceRow == null || sourceRow.getParentId() == null) {
+        for (int index = 0; index < sourceIds.size(); index++) {
+            ChargeItem savedRow = saved.get(index);
+            if (savedRow == null || savedRow.getId() == null) {
                 continue;
             }
+            sourceToNewId.put(sourceIds.get(index), savedRow.getId());
+        }
+        List<ChargeItem> remapBatch = new ArrayList<>();
+        for (int index = 0; index < sourceIds.size(); index++) {
+            ChargeItem sourceRow = sourceMap.get(sourceIds.get(index));
+            ChargeItem savedRow = saved.get(index);
+            // 源或新行缺失则跳过本行 remap
+            if (sourceRow == null || savedRow == null) {
+                continue;
+            }
+            boolean remapped = false;
             // 子项账单：仅当父行亦在本批再生时，将 parent_id 链到新父行主键。
-            if (!sourceIdSet.contains(sourceRow.getParentId())) {
-                continue;
+            if (sourceRow.getParentId() != null && sourceIdSet.contains(sourceRow.getParentId())) {
+                Long newParentId = sourceToNewId.get(sourceRow.getParentId());
+                if (newParentId != null && !newParentId.equals(savedRow.getParentId())) {
+                    savedRow.setParentId(newParentId);
+                    remapped = true;
+                }
             }
-            Long newParentId = sourceToNewId.get(sourceRow.getParentId());
-            if (newParentId == null) {
-                continue;
+            // 冲销负向再生：refund_id 重挂到同批正向再生叶（冲销语义，禁止挂源负行）
+            if (sourceRow.isPricingOffsetLine()) {
+                Long offsetTargetId = sourceRow.getRefundId();
+                // Gate：冲销源缺 refund_id 则无法保持冲销语义
+                if (offsetTargetId == null) {
+                    throw new BusinessException(
+                        ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
+                        "冲销明细 " + sourceRow.getId() + " 缺少原正向行，无法反结再生");
+                }
+                Long newOffsetTargetId = sourceToNewId.get(offsetTargetId);
+                Long resolvedTargetId = offsetTargetId;
+                // 同批已再生被冲正向：挂新正行；否则仍挂原正向 SETTLED（读侧可再映叶）
+                if (newOffsetTargetId != null) {
+                    resolvedTargetId = newOffsetTargetId;
+                }
+                if (!resolvedTargetId.equals(savedRow.getRefundId())) {
+                    savedRow.setRefundId(resolvedTargetId);
+                    remapped = true;
+                }
             }
-            if (!newParentId.equals(savedRow.getParentId())) {
-                savedRow.setParentId(newParentId);
-                parentRemapBatch.add(savedRow);
+            if (remapped) {
+                remapBatch.add(savedRow);
             }
         }
-        if (!parentRemapBatch.isEmpty()) {
-            repository.saveAll(parentRemapBatch);
+        if (!remapBatch.isEmpty()) {
+            repository.saveAll(remapBatch);
         }
         List<Long> newIds = new ArrayList<>();
         for (ChargeItem savedRow : saved) {
@@ -1405,10 +1983,12 @@ public class ChargeItemDomainService {
     /**
      * 申请住院账单退款，状态迁移至退款中（statusEnum=REFUNDING），并发布 INPATIENT_BILL_REFUND_REQUESTED 事件。
      *
+     * <p>同步将 {@code occurrence_time} 覆盖为申请时刻（产生退）；存量未盖戳行不回填。</p>
+     *
      * @param cmd 批量收费明细主键命令
      */
     public void requestInpatientBillRefund(BatchChargeItemIdsCommand cmd) {
-        this.batchUpdateStatus(cmd, ChargeItemStatus.REFUNDING, ChargeItemEventType.INPATIENT_BILL_REFUND_REQUESTED);
+        this.batchUpdateStatusToRefunding(cmd, ChargeItemEventType.INPATIENT_BILL_REFUND_REQUESTED);
     }
 
     /**
@@ -1749,6 +2329,106 @@ public class ChargeItemDomainService {
         }
     }
 
+    /**
+     * 批量推进至退款中：改状态并盖 {@code occurrence_time=now}（产生退日窗真源）。
+     *
+     * @param cmd       批量收费明细主键
+     * @param eventType 拟退申请事件（门诊/住院）
+     */
+    /**
+     * 批量推进拟退行至退费中，并按命令项落数量半退拟退量。
+     *
+     * @param cmd       批量命令（Item 可带 {@code requestedRefundQuantity}）
+     * @param eventType 申请退费事件类型（门诊/住院）
+     */
+    private void batchUpdateStatusToRefunding(BatchChargeItemIdsCommand cmd, ChargeItemEventType eventType) {
+        List<Long> ids = this.extractIds(cmd);
+        if (ids.isEmpty()) {
+            throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT, "收费明细批量入参不能为空");
+        }
+        // Pre：命令项按收费行主键索引，供数量半退拟退量落库。
+        Map<Long, BatchChargeItemIdsCommand.Item> itemByChargeId = this.indexBatchItemsByChargeId(cmd);
+        Map<Long, ChargeItem> map = this.loadMap(ids);
+        LocalDateTime refundRequestedAt = LocalDateTime.now();
+        List<ChargeItem> toSave = new ArrayList<>();
+        for (Long id : ids) {
+            ChargeItem row = require(map, id);
+            // Cmd：SETTLED→REFUNDING，occurrence 改写为产生退时刻
+            row.setStatusEnum(ChargeItemStatus.REFUNDING.getCode());
+            row.setOccurrenceTime(refundRequestedAt);
+            // Cmd：数量半退写拟退量；整行拟退显式清空，避免残留。
+            BatchChargeItemIdsCommand.Item item = itemByChargeId.get(id);
+            if (item != null && item.getRequestedRefundQuantity() != null) {
+                this.stampRequestedRefundQuantityForQuantityHalf(row, item.getRequestedRefundQuantity());
+            } else {
+                row.setRequestedRefundQuantity(null);
+            }
+            toSave.add(row);
+        }
+        repository.saveAll(toSave);
+        for (ChargeItem row : toSave) {
+            if (!eventType.isBatchEvent()) {
+                this.publishByType(eventType, row.getId(), ids);
+            }
+        }
+        if (eventType.isBatchEvent() && !ids.isEmpty()) {
+            this.publishByType(eventType, ids.get(0), ids);
+        }
+    }
+
+    /**
+     * 将批量命令项按收费明细主键建索引（同批重复主键以后者为准）。
+     *
+     * @param cmd 批量命令
+     * @return 收费明细主键 → 命令项；无 items 时为空 Map
+     */
+    private Map<Long, BatchChargeItemIdsCommand.Item> indexBatchItemsByChargeId(BatchChargeItemIdsCommand cmd) {
+        Map<Long, BatchChargeItemIdsCommand.Item> indexed = new LinkedHashMap<>();
+        if (cmd == null || cmd.getItems() == null) {
+            return indexed;
+        }
+        for (BatchChargeItemIdsCommand.Item item : cmd.getItems()) {
+            if (item == null || item.getChargeItemId() == null) {
+                continue;
+            }
+            indexed.put(item.getChargeItemId(), item);
+        }
+        return indexed;
+    }
+
+    /**
+     * 数量半退：校验并写入申请拟退量（须严格小于源行数量）。
+     *
+     * @param row                      拟退收费行
+     * @param requestedRefundQuantity  UI/申请拟退量
+     * @throws BusinessException 拟退量非法或不少于源量
+     */
+    private void stampRequestedRefundQuantityForQuantityHalf(
+        ChargeItem row,
+        BigDecimal requestedRefundQuantity
+    ) {
+        // Gate：拟退量须为正。
+        if (requestedRefundQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
+                "数量半退拟退量必须大于 0");
+        }
+        BigDecimal sourceQty = row.getQuantityValue();
+        // Gate：源行数量无效则无法切分拟退/保留。
+        if (sourceQty == null || sourceQty.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_ITEM_RULE_CONFLICT,
+                "源收费行数量无效，无法写入数量半退拟退量");
+        }
+        // Gate：拟退量须严格小于源量；等于源量应省略本字段走整行拟退。
+        if (requestedRefundQuantity.compareTo(sourceQty) >= 0) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
+                "数量半退拟退量须小于源行数量；整行拟退请勿传 requestedRefundQuantity");
+        }
+        row.setRequestedRefundQuantity(requestedRefundQuantity);
+    }
+
     private void batchUpdateStatus(BatchChargeItemIdsCommand cmd, ChargeItemStatus status, ChargeItemEventType eventType) {
         // Pre：从批量命令中提取收费明细 ID 列表。
         List<Long> ids = this.extractIds(cmd);
@@ -1945,6 +2625,9 @@ public class ChargeItemDomainService {
     /**
      * 自源 {@code SETTLED} 行完整复刻业务事实并落为反结再生行（{@code PENDING_SETTLEMENT} + {@code refund_id}）。
      *
+     * <p>正向行：{@code refund_id=源.id}（血缘）。冲销负向行：{@code refund_id=源.refund_id}（冲销目标），
+     * 落库后由 {@link #revertInpatientSettledChargeItems} 再 remap 到同批正向再生叶。</p>
+     *
      * @param src        源已结算收费明细
      * @param busNo      新业务流水号
      * @param operatorId 操作员主键
@@ -1988,7 +2671,12 @@ public class ChargeItemDomainService {
         row.setTcmFlag(src.getTcmFlag());
         row.setClaimStateEnum(src.getClaimStateEnum());
         row.setPrintCount(src.getPrintCount());
-        row.setRefundId(src.getId());
+        // 冲销负向：保持冲销语义（指向被冲正向）；正向：血缘指向源 SETTLED
+        if (src.isPricingOffsetLine()) {
+            row.setRefundId(src.getRefundId());
+        } else {
+            row.setRefundId(src.getId());
+        }
         row.setStatusEnum(ChargeItemStatus.PENDING_SETTLEMENT.getCode());
         row.setBusNo(busNo);
         // 反结再生行待再结算：enterer_* 留空，待 settleInpatientChargeItems 写入
@@ -1999,8 +2687,10 @@ public class ChargeItemDomainService {
     /**
      * 组装半退保留链单条创建项：可对齐金额与生成上下文自源 SETTLED 行复刻；service/dispense 取再生锚点；{@code refundRootChargeItemId} 链回源行。
      *
+     * <p>数量半退：{@code preservedQuantity} 非空时按保留量改写数量，并对总价/基础/折扣/附加额按源量比例分摊后落结算刻度（BR-CHG-015）。</p>
+     *
      * @param src    源结算行
-     * @param anchor 再生后上游与发放锚点
+     * @param anchor 再生后上游与发放锚点（可含保留数量）
      * @return 创建命令条目
      */
     private CreateChargeItemCommand.Item buildCreateItemForPreservedRegeneration(
@@ -2014,15 +2704,11 @@ public class ChargeItemDomainService {
         out.setEncounterId(src.getEncounterId());
         out.setAccountId(src.getAccountId());
         out.setDefinitionId(src.getDefinitionId());
-        // 金额信息复刻：总价、单价、数量、单位、基础金额、折扣金额、附加金额。
-        out.setTotalPrice(src.getTotalPrice());
+        // 金额信息：默认整行复刻；数量半退则按保留量改写。
         out.setUnitPrice(src.getUnitPrice());
-        out.setQuantityValue(src.getQuantityValue());
         out.setQuantityUnit(src.getQuantityUnit());
-        out.setBaseAmount(src.getBaseAmount());
-        out.setDiscountAmount(src.getDiscountAmount());
-        out.setSurchargeAmount(src.getSurchargeAmount());
         out.setOccurrenceTime(src.getOccurrenceTime());
+        this.applyPreservedQuantityOrFullCopyAmounts(out, src, anchor.getPreservedQuantity());
         // 上游锚点更新：使用再生后的 service 锚点。
         out.setServiceTable(anchor.getNewServiceTable());
         out.setServiceId(anchor.getNewServiceId());
@@ -2040,12 +2726,56 @@ public class ChargeItemDomainService {
         // 组织机构信息复刻。
         out.setOrgId(src.getOrgId());
         out.setRequestingOrgId(src.getRequestingOrgId());
-        // 生成来源与收费上下文复刻。
-        out.setGenerateSourceEnum(src.getGenerateSourceEnum());
+        // Asm：半退自动重开账单分码，禁止继承源单 generate_source 冒充医生手开。
+        out.setGenerateSourceEnum(GenerateSource.HALF_REFUND_REOPEN.getCode());
         out.setContextEnum(src.getContextEnum());
-        // 建立保留链：记录源收费明细 ID。
+        // 建立保留链血缘：新行 refund_id 指向源 SETTLED（不参与再收费业务）。
         out.setRefundRootChargeItemId(src.getId());
         return out;
+    }
+
+    /**
+     * 半退保留行金额落点：空保留量=整行复刻；非空=校验后按源量比例分摊金额并写保留数量。
+     *
+     * @param out                待写入创建项
+     * @param src                源 SETTLED 行
+     * @param preservedQuantity  数量半退保留量；空表示项目半退整行复刻
+     */
+    private void applyPreservedQuantityOrFullCopyAmounts(
+        CreateChargeItemCommand.Item out,
+        ChargeItem src,
+        BigDecimal preservedQuantity
+    ) {
+        BigDecimal sourceQty = MonetaryAmountSupport.nullToZero(src.getQuantityValue());
+        // 项目半退：整行复刻数量与金额。
+        if (preservedQuantity == null) {
+            out.setQuantityValue(src.getQuantityValue());
+            out.setTotalPrice(src.getTotalPrice());
+            out.setBaseAmount(src.getBaseAmount());
+            out.setDiscountAmount(src.getDiscountAmount());
+            out.setSurchargeAmount(src.getSurchargeAmount());
+            return;
+        }
+        // Gate：保留量须严格介于 0 与源量之间（等于源量应走整行复刻）。
+        if (preservedQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT, "数量半退保留量必须大于 0");
+        }
+        if (sourceQty.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_RULE_CONFLICT, "源收费行数量无效，无法按保留量重开");
+        }
+        if (preservedQuantity.compareTo(sourceQty) >= 0) {
+            throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
+                "数量半退保留量须小于源行数量；整行保留请勿传 preservedQuantity");
+        }
+        out.setQuantityValue(preservedQuantity);
+        out.setTotalPrice(MonetaryAmountSupport.scaleSettle(
+            MonetaryAmountSupport.proportionAtCalcScale(src.getTotalPrice(), preservedQuantity, sourceQty)));
+        out.setBaseAmount(MonetaryAmountSupport.scaleSettle(
+            MonetaryAmountSupport.proportionAtCalcScale(src.getBaseAmount(), preservedQuantity, sourceQty)));
+        out.setDiscountAmount(MonetaryAmountSupport.scaleSettle(
+            MonetaryAmountSupport.proportionAtCalcScale(src.getDiscountAmount(), preservedQuantity, sourceQty)));
+        out.setSurchargeAmount(MonetaryAmountSupport.scaleSettle(
+            MonetaryAmountSupport.proportionAtCalcScale(src.getSurchargeAmount(), preservedQuantity, sourceQty)));
     }
 
     /**
@@ -2093,7 +2823,7 @@ public class ChargeItemDomainService {
         if (generateSourceEnum == null) {
             return false;
         }
-        // 护士划价 / 麻醉划价同属站内划价冲销锚点
+        // 护士划价 / 手术划价 / 麻醉划价同属站内划价冲销锚点
         if (GenerateSource.isNurseStationPricingFamilyCode(generateSourceEnum)) {
             return true;
         }

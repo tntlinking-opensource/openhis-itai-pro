@@ -114,6 +114,8 @@ CREATE TABLE IF NOT EXISTS "public"."adm_charge_item" (
     "tcm_flag" bool,
     "settle_discount_rate" numeric(8, 4),
     "settle_discount_source_enum" varchar(32),
+    "settle_discount_package_bus_no" varchar(32),
+    "requested_refund_quantity" numeric(18, 4),
     CONSTRAINT "adm_charge_item_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE adm_charge_item IS '管理域 charge item';
@@ -171,6 +173,10 @@ COMMENT ON COLUMN adm_charge_item.encounter_diagnosis_ids IS '绑定就诊诊断
 COMMENT ON COLUMN adm_charge_item.tcm_flag IS '是否中医相关标记（DM tcm_flag）';
 COMMENT ON COLUMN adm_charge_item.settle_discount_rate IS '结算折扣率快照：折后占原价 (0,1]；未打折为空';
 COMMENT ON COLUMN adm_charge_item.settle_discount_source_enum IS '结算折扣来源：NONE/CONFIG/CASHIER；未参与打折为空或 NONE';
+COMMENT ON COLUMN adm_charge_item.settle_discount_package_bus_no IS
+    '结算时命中的折扣套餐 bus_no；空=本行未参与折扣。折率路径有值且通常有 settle_discount_rate；金额/抹零路径有值、settle_discount_rate 为空且行折后价保持原价';
+COMMENT ON COLUMN adm_charge_item.requested_refund_quantity IS
+    '申请退费拟退量（数量半退）；空=整行拟退；保留量=quantity_value−本字段；与退药/退耗临床量无关';
 
 -- from V4__adm_charge_item_definition.sql
 -- adm_charge_item_definition（建表 + 种子数据）
@@ -308,6 +314,8 @@ CREATE TABLE IF NOT EXISTS "public"."adm_device_definition" (
     "package_unit_ratio" numeric(18,6),
     "trace_unit_code" varchar(64),
     "trace_unit_ratio" numeric(18,6),
+    "stopped_by" int8,
+    "stopped_at" timestamptz(6),
     CONSTRAINT "adm_device_definition_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE adm_device_definition IS '管理域 device definition';
@@ -368,6 +376,8 @@ COMMENT ON COLUMN adm_device_definition.stock_unit_ratio IS '库存单位→拆�
 COMMENT ON COLUMN adm_device_definition.package_unit_ratio IS '销售单位→拆零单位换算倍数（拆零单位为1）';
 COMMENT ON COLUMN adm_device_definition.trace_unit_code IS '追溯码所贴包装单位（可空；有码时须与 ratio 同时维护）';
 COMMENT ON COLUMN adm_device_definition.trace_unit_ratio IS '1 个追溯码单位对应的拆零数量；可空；有码时须 > 0';
+COMMENT ON COLUMN adm_device_definition.stopped_by IS '停用人（adm_practitioner.id）';
+COMMENT ON COLUMN adm_device_definition.stopped_at IS '停用时间';
 
 -- seed: adm_device_definition
 -- ----- seed sync from DB (adm_device_definition, 1 rows) -----
@@ -411,6 +421,10 @@ CREATE TABLE IF NOT EXISTS "public"."adm_encounter" (
     "amb_encounter_id" int8,
     "out_way_code" varchar(255),
     "charge_intent" varchar(32),
+    "onset_text" varchar(255),
+    "treatment_method" varchar(500),
+    "health_guidance" varchar(500),
+    "trt_type_code" varchar(16),
     CONSTRAINT "adm_encounter_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE adm_encounter IS '管理域 encounter';
@@ -448,6 +462,14 @@ COMMENT ON COLUMN adm_encounter.registrar_id IS 'registrar 标识';
 COMMENT ON COLUMN adm_encounter.amb_encounter_id IS 'ambEncounter 标识';
 COMMENT ON COLUMN adm_encounter.out_way_code IS 'outWay 代码';
 COMMENT ON COLUMN adm_encounter.charge_intent IS '费用性质意向：INSURANCE=医保 / SELF_PAY=自费；医生提示款台，登记时仍以费用性质合同为准';
+COMMENT ON COLUMN adm_encounter.onset_text IS
+    '门诊日志发病日期文本（可为 yyyy-MM-dd 或手写如「3天前」）';
+COMMENT ON COLUMN adm_encounter.treatment_method IS
+    '门诊日志治疗方法（纯文本）';
+COMMENT ON COLUMN adm_encounter.health_guidance IS
+    '门诊日志健康指导（纯文本）';
+COMMENT ON COLUMN adm_encounter.trt_type_code IS
+    '治疗类别字典码（医保 trt_type：1 西医 / 2.1 中医 / 2.2 民族医 / 3 中西医；→ 病案首页 trt_type_code）';
 
 -- from V7__adm_encounter_diagnosis.sql
 -- adm_encounter_diagnosis（建表）
@@ -1005,6 +1027,7 @@ CREATE TABLE IF NOT EXISTS "public"."adm_patient" (
     "link_relation_code" int4,
     "link_telcom" varchar(255),
     "link_jsons" varchar(255),
+    "link_addr" varchar(500),
     "deceased_date" timestamptz(6),
     "deceased_reason" varchar(255),
     "organization_id" int8 NOT NULL,
@@ -1054,6 +1077,8 @@ COMMENT ON COLUMN adm_patient.link_name IS 'link名称';
 COMMENT ON COLUMN adm_patient.link_relation_code IS 'linkrelation编码';
 COMMENT ON COLUMN adm_patient.link_telcom IS '联系电话';
 COMMENT ON COLUMN adm_patient.link_jsons IS '主要联系人';
+COMMENT ON COLUMN adm_patient.link_addr IS
+    '联系人地址（紧急联系人住址；→ 病案首页 coner_addr）';
 COMMENT ON COLUMN adm_patient.deceased_date IS '死亡时间';
 COMMENT ON COLUMN adm_patient.deceased_reason IS '死亡原因';
 COMMENT ON COLUMN adm_patient.organization_id IS '建档机构标识';
@@ -1548,6 +1573,9 @@ CREATE INDEX IF NOT EXISTS idx_adm_enc_loc_tenant_enc_form_status
 CREATE INDEX IF NOT EXISTS idx_adm_enc_tenant_class_status
     ON adm_encounter (tenant_id, class_enum, status_enum, id)
     WHERE is_deleted = FALSE;
+
+CREATE INDEX IF NOT EXISTS idx_adm_enc_tenant_class_status_start
+    ON adm_encounter (tenant_id, class_enum, status_enum, start_time DESC);
 
 CREATE INDEX IF NOT EXISTS idx_adm_account_tenant_enc_type
     ON adm_account (tenant_id, encounter_id, type_code)

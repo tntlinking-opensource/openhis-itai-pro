@@ -53,9 +53,9 @@ public class NurseStationDispenseSummarySlipHeaderDto {
     private Long consumingOrganizationId;
 
     /**
-     * 申领科室展示名（申领人登录科室）。详情打印用，列表不填。
+     * 申领人登录科室展示名（与 {@link #applicantDepartmentName} 同源；详情可并存）。
      */
-    @Schema(description = "申领科室")
+    @Schema(description = "申领人登录科室名")
     private String requestingDepartmentName;
 
     /** 申请人主键。 */
@@ -68,12 +68,12 @@ public class NurseStationDispenseSummarySlipHeaderDto {
     private String applicantName;
 
     /**
-     * 申领科室名称（病区主挂靠科室；打印/详情展示）。
+     * 申领科室名称（列表/详情/打印主展示字段，BR-IP-SUM-020）。
      *
-     * <p>口径：汇总单发放行就诊所属病区 {@code Location.organizationId} 对应科室名；
-     * 病区未挂科室时回落就诊当前科室名；多病区多科室顿号拼接。</p>
+     * <p>口径：点汇总/发送时写入的登录科室 {@code consumingOrganizationId} 对应机构名；
+     * 历史单无登录科室时回落申领人默认登录科室，再回落病区主挂靠科室名。</p>
      */
-    @Schema(description = "申领科室名称（病区所属科室）")
+    @Schema(description = "申领科室名称（申请方登录科室）")
     private String applicantDepartmentName;
 
     /** 领药人主键。 */

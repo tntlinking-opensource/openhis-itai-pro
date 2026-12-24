@@ -51,8 +51,10 @@ export interface InitSurgeryAnesthResponse {
    * 麻醉不按剂量单位换算总量，开立可按名称/码检索改选。
    */
   doseUnitOptions?: ApiOptionItem[];
-  /** 麻醉医师（麻醉室等配置科室上激活医师出诊岗） */
+  /** 麻醉医师（ROLE_ANESTHETIST ∪ 住院出诊 ROLE_DOCTOR，排除 admin；含 pyStr） */
   anesthetistOptions?: ApiOptionItem[];
+  /** 巡回护士（激活 ROLE_CIRCULATING_NURSE，排除 admin；病案首页手术行同池） */
+  circulatingNurseOptions?: ApiOptionItem[];
 }
 
 export interface SurgeryApplyFormHeaderDto {
@@ -63,6 +65,8 @@ export interface SurgeryApplyFormHeaderDto {
   lineCount?: number;
   nestedAnesthesiaPrescriptionNo?: string;
   requesterName?: string;
+  /** APPLY_FORM=申请单术式；SURGERY_ENTRUST=医嘱手术嘱托（麻醉关联可选） */
+  surgerySourceKind?: string;
 }
 
 export interface SurgeryApplyFormLineDto {
@@ -80,6 +84,8 @@ export interface SurgeryApplyFormLineDto {
   mainProcedureFlag?: boolean;
   /** 术前嘱托正文 */
   entrustContent?: string;
+  /** 术前嘱托长临 LONG_TERM/TEMPORARY */
+  therapyEnum?: string;
   /** 挂靠术式 SR */
   basedOnProcedureServiceRequestId?: string;
   /** 挂靠术式 sortNumber（编辑回填） */
@@ -149,6 +155,8 @@ export interface SurgeryApplyFormLineRequest {
   activityDefinitionId?: string;
   /** 术前嘱托正文（ENTRUST 必填） */
   entrustContent?: string;
+  /** 术前嘱托长临；空默认临时 */
+  therapyEnum?: 'LONG_TERM' | 'TEMPORARY' | string;
   /** 挂靠术式行的 sortNumber（ENTRUST 必填） */
   basedOnProcedureSortNumber?: number;
   quantity: number;
@@ -189,4 +197,12 @@ export interface AnesthesiaApplyFormLineRequest {
   doseUnitName?: string;
   unitPrice?: number;
   unitOptions?: Array<{ value: string; label: string }>;
+  /** 仅前端回显：麻醉项目 SR 主键 */
+  serviceRequestId?: string;
+  /** 仅前端回显：麻醉药品 MR 主键（MEDICATION 行） */
+  medicationRequestId?: string;
+  /** 仅前端回显：行状态（DRAFT/ACTIVE/…）；新开未保存可空 */
+  statusEnum?: string;
+  /** 仅前端：表格勾选行键 */
+  rowKey?: string;
 }

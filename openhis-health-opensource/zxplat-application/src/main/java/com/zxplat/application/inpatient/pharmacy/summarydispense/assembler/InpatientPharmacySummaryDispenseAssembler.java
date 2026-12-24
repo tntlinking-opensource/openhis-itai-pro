@@ -190,6 +190,7 @@ public class InpatientPharmacySummaryDispenseAssembler {
             dto.setQuantity(row.getQuantity());
             dto.setUnitCode(row.getUnitCode());
             dto.setEncounterId(row.getEncounterId());
+            dto.setMedReqId(row.getMedReqId());
             dto.setPatientId(row.getPatientId());
             if (row.getPatientId() != null && patientNameById != null) {
                 dto.setPatientName(patientNameById.get(row.getPatientId()));

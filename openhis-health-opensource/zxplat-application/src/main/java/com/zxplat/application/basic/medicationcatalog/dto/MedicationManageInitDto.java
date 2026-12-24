@@ -166,4 +166,10 @@ public class MedicationManageInitDto {
     @Schema(description = "库房信息")
     private List<OptionDto> locationOptions;
 
+    /**
+     * 操作人下拉（在职且已绑定系统用户的医务人员；value=practitionerId）。
+     */
+    @Schema(description = "操作人下拉选项")
+    private List<OptionDto> operatorOptions;
+
 }

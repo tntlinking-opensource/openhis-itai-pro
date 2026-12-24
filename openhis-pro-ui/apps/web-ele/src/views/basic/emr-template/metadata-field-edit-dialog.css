@@ -1,0 +1,175 @@
+/**
+ * 元数据字段新增/编辑弹窗。
+ * 09-表单：左 label、右控件；同区 label 宽统一；禁止顶置 label。
+ */
+
+.metadata-field-edit-dialog.el-dialog {
+  --mfe-control-border: #b0b5bf;
+  width: 860px !important;
+  height: auto !important;
+  margin-top: 4vh !important;
+}
+
+.metadata-field-edit-dialog .el-dialog__header {
+  padding: 12px 20px 8px;
+}
+
+.metadata-field-edit-dialog .el-dialog__body {
+  padding: 4px 20px 0;
+  overflow: visible;
+}
+
+.metadata-field-edit-dialog .el-dialog__footer {
+  padding: 8px 20px 14px;
+}
+
+.metadata-field-edit-dialog__form {
+  margin: 0;
+}
+
+.metadata-field-edit-dialog__section {
+  margin: 0 0 4px;
+}
+
+.metadata-field-edit-dialog__section-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--el-text-color-primary);
+}
+
+.metadata-field-edit-dialog__row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 16px;
+}
+
+.metadata-field-edit-dialog .el-form-item {
+  margin-bottom: 10px;
+}
+
+.metadata-field-edit-dialog .el-form-item__label {
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
+}
+
+.metadata-field-edit-dialog .el-form-item__label > span {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.metadata-field-edit-dialog .el-form-item__content {
+  min-width: 0;
+}
+
+.metadata-field-edit-dialog .el-input,
+.metadata-field-edit-dialog .el-select,
+.metadata-field-edit-dialog .el-input-number {
+  width: 100%;
+}
+
+.metadata-field-edit-dialog .el-input__wrapper,
+.metadata-field-edit-dialog .el-select__wrapper,
+.metadata-field-edit-dialog .el-textarea__inner {
+  box-shadow: 0 0 0 1px var(--mfe-control-border) inset;
+}
+
+.metadata-field-edit-dialog .el-input__wrapper:hover,
+.metadata-field-edit-dialog .el-select__wrapper:hover,
+.metadata-field-edit-dialog .el-textarea__inner:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset;
+}
+
+.metadata-field-edit-dialog .el-input__wrapper.is-focus,
+.metadata-field-edit-dialog .el-select__wrapper.is-focused,
+.metadata-field-edit-dialog .el-textarea__inner:focus {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset;
+}
+
+.metadata-field-edit-dialog__help {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--el-text-color-secondary);
+  cursor: help;
+}
+
+.metadata-field-edit-dialog__stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.metadata-field-edit-dialog__options-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.metadata-field-edit-dialog__opt-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr) 28px;
+  column-gap: 8px;
+  align-items: center;
+}
+
+.metadata-field-edit-dialog__chs-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 120px 28px;
+  column-gap: 8px;
+  align-items: center;
+}
+
+.metadata-field-edit-dialog__icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--el-color-danger);
+}
+
+.metadata-field-edit-dialog__link-add {
+  align-self: flex-start;
+  height: 28px;
+  padding: 0;
+}
+
+.metadata-field-edit-dialog__switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+}
+
+.metadata-field-edit-dialog__switch {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--el-text-color-primary);
+}
+
+.metadata-field-edit-dialog__footer {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}

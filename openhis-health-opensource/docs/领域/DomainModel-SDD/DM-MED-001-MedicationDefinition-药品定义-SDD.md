@@ -1,6 +1,6 @@
 # DM-MED-001 MedicationDefinition 药品定义 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-MED-001-MedicationDefinition-药品定义.md`（**v1.1.12**，结余留用批次号）  
+> **对应 DM**：`docs/领域/DomainModel/DM-MED-001-MedicationDefinition-药品定义.md`（**v1.1.23**，一退两抗重点药旗；国基 UI 隐藏）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：medication  
 > **聚合**：MedicationDefinition（子实体见 §4）
@@ -93,7 +93,7 @@
 | `id` | `Long` | 系统 | 主键（雪花 ID） |
 | `busNo` | `String` | 是 | 业务编码，机构内唯一（BR-MDF-001） |
 | `name` | `String` | 是 | 药品名称（BR-MDF-002） |
-| `domainEnum` | `String` | 否 | 适用范围编码 |
+| `domainEnum` | `String` | 否 | 适用范围编码；创建/编辑写路径不落库；产品维护页 UI 隐藏 |
 | `version` | `String` | 否 | 药品版本 |
 | `nameEn` | `String` | 否 | 英文药名 |
 | `pyStr` | `String` | 否 | 药品名称拼音码（BR-MDF-004：名称变更时重算） |
@@ -112,8 +112,9 @@
 | `approvalNumber` | `String` | 否 | 批准文号 |
 | `ybMatchFlag` | `Boolean` | 否 | 医保是否对码 |
 | `ybNo` | `String` | 否 | 医保编码 |
+| `ethnicMedicineTypeCode` | `String` | 否 | 民族药类型：`ZI01`/`ZI02`/`ZI03`（藏/蒙/维）；可空；列 `ethnic_medicine_type_code`（health Flyway V11）；产品 UI 默认不展示，院点 override 打开 |
 | `pharmacologyCategoryCode` | `String` | 否 | 药理作用分类（字典码） |
-| `skinTestFlag` | `Boolean` | 否 | 是否皮试 |
+| `skinTestFlag` | `Boolean` | 否 | 药典皮试标记（目录维护字段；医生站开立默认不选、须手勾，不跟本字段预勾；落库以 Request 为准） |
 | `injectFlag` | `Boolean` | 否 | 是否注射药物 |
 | `manufacturerId` | `Long` | 否 | 生产厂家 ID |
 | `manufacturerText` | `String` | 否 | 生产厂商文本 |
@@ -136,6 +137,7 @@
 | `basicFlag` | `Boolean` | 否 | 基药标识 |
 | `nationalMonitorFlag` | `Boolean` | 否 | 国家重点监控药品（勾选=是） |
 | `centralPurchaseFlag` | `Boolean` | 否 | 集采药品（勾选=是） |
+| `oneRetreatTwoAntiFlag` | `Boolean` | 否 | 一退两抗（勾选=是；口径对齐基药） |
 | `keyDrugType`（筛选入参，非持久化） | `String` | 否 | 列表筛：`KeyDrugType` code；选中=对应 flag true |
 | `thoPartAttributeEnum` | `String` | 否 | 住院临时医嘱拆分属性编码 |
 | `doseUnitRatio` | `BigDecimal` | 否 | 剂量→拆零换算比 |
@@ -210,6 +212,10 @@
 | `categoryCode` | `String` | `med_medication_definition.category_code` | 分类 |
 | `statusEnum` | `Integer` | `med_medication_definition.status_enum` | 状态 |
 | `activeFlag` | `Boolean` | `med_medication_definition.active_flag` | 启用标志 |
+| `ethnicMedicineTypeCode` | `String` | `med_medication_definition.ethnic_medicine_type_code` | 民族药类型（`ZI01`/`ZI02`/`ZI03`） |
+| `ybNo` | `String` | `med_medication_definition.yb_no` | 医保编码 |
+
+> **分页入参**：`MedicationDefinitionCatalogPageQuery` 含可选 `ethnicMedicineTypeCode`（精确等值）。
 
 #### 4.6.2 `MedicationDefinitionDetailQueryModel`（对应 `getMedicationCatalog`）
 
@@ -219,6 +225,7 @@
 | `busNo` | `String` | `med_medication_definition.bus_no` | 业务编码 |
 | `name` | `String` | `med_medication_definition.name` | 名称 |
 | `ybNo` | `String` | `med_medication_definition.yb_no` | 医保编码 |
+| `ethnicMedicineTypeCode` | `String` | `med_medication_definition.ethnic_medicine_type_code` | 民族药类型 |
 | `doseFormCode` | `String` | `med_medication_definition.dose_form_code` | 剂型 |
 | `dosageInstruction` | `String` | `med_medication_definition.dosage_instruction` | 用药说明 |
 | `editabilityCode` | `String` | 应用层规则计算 | 编辑业务码（**AS-BAS-CAT-001**） |
@@ -277,6 +284,9 @@
 | `doseFormCode` | `String` | 剂型 |
 | `methodCode` | `String` | 默认用法 |
 | `rateCode` | `String` | 默认频次 |
+| `ybNo` | `String` | 医保编码 |
+| `ethnicMedicineTypeCode` | `String` | 民族药类型（`ZI01`/`ZI02`/`ZI03`；可空） |
+| （其余 Item 字段以 `CreateMedicationDefinitionCommand` 为准） | | |
 | 绑定项 | 内容 |
 | ------ | ---- |
 | `entityInvariantMethod` | `validateRequiredForCreate` |
@@ -290,7 +300,7 @@
 
 #### 5.1.2 `editMedicationDefinition(EditMedicationDefinitionCommand cmd)` → `void`
 **命令文件**：`EditMedicationDefinitionCommand.java`
-**字段全集**：`id`、`name`、`merchandiseName`、`doseFormCode`、`methodCode`、`rateCode`、`dosageInstruction`、`mrSettlementTypeCode`、`surplusRetentionBatchCode`（其余 Item 字段以 `EditMedicationDefinitionCommand` 为准）。  
+**字段全集**：`id`、`name`、`merchandiseName`、`doseFormCode`、`methodCode`、`rateCode`、`dosageInstruction`、`ybNo`、`ethnicMedicineTypeCode`、`mrSettlementTypeCode`、`surplusRetentionBatchCode`（其余 Item 字段以 `EditMedicationDefinitionCommand` 为准）。  
 | 绑定项 | 内容 |
 | ------ | ---- |
 | `entityInvariantMethod` | `ensureEditableStatus` |
@@ -574,6 +584,9 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-12-03 | **代码先行回写**：§4 增补 `oneRetreatTwoAntiFlag`；`KeyDrugType.ONE_RETREAT_TWO_ANTI`；对齐 DM **v1.1.23** |
+| 2026-11-14 | **代码先行回写**：§4.2 / §4.6 / §5.1.2 增补 `ethnicMedicineTypeCode`；`domainEnum` 标明写路径不落库、产品 UI 隐藏；对齐 DM **v1.1.20** |
+| 2026-10-27 | **代码先行回写**：§4 `skinTestFlag` 取消「选品默认勾选」口径；对齐 DM **v1.1.19** / **AS-OP/IP-DOR-003** |
 | 2026-09-10 | **结余留用批次号**：§4.2 / §4.6.3 / §5.1.2 增补 `surplusRetentionBatchCode` 与 Init 选项；对齐 DM **v1.1.12** |
 | 2026-07-14 | **病案结算类型**：§4.2 / §4.6.3 增补 `mrSettlementTypeCode` 与 Init 选项；对齐 DM **v1.1.5** |
 | 2026-07-11 | **CHS 3301 写回**：§5.1.7 `syncInsuranceCatalogMapping` 增补跨模块消费（`zxplat-module-chs-jilin` · `InsuranceCatalogMappingAppService`）；对齐 DM **v1.1.4** |

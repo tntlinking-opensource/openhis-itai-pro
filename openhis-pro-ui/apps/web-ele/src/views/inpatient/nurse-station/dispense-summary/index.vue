@@ -26,7 +26,6 @@ import {
   httpListCancelExecuteReturnMedicineLines,
   httpPageMedicationSummarySlipHeaders,
   httpPagePendingDispenseSummaryLines,
-  httpSubmitMedicationSummary,
 } from '#/api/inpatient/nurse-station/inpatient-nurse-station-dispense-summary.http';
 import AdviceOrderDisplayCell from '#/components/outpatient/advice-order-display-cell.vue';
 import { useRequest } from '#/hooks/use-request';
@@ -36,8 +35,8 @@ import { printInpatientPrintCenter } from '#/views/inpatient/nurse-station/print
 import DispenseSummaryDetailDialog from './components/dispense-summary-detail-dialog.vue';
 import DispenseSummaryPatientPickupDialog from './components/dispense-summary-patient-pickup-dialog.vue';
 import { DEFAULT_AUTO_PRINT_PICKUP_AFTER_SUBMIT } from '#/views/inpatient/nurse-station/dispense-summary/dispense-summary-auto-print.config';
+import { NURSE_STATION_ORDER_LIST_DEEP_BORDER } from '#/views/inpatient/nurse-station/nurse-station-order-list-border.config';
 import { NURSE_STATION_DEFAULT_SELECT_ALL_PLAN_SLOTS } from '#/views/inpatient/nurse-station/nurse-station-plan-slot-select.config';
-import { INPATIENT_SURGERY_ANESTH_ENABLED } from '#/views/inpatient/surgery-anesth/inpatient-surgery-anesth.config';
 import {
   buildDispenseSummaryVisibleCards,
   collectSelectableSlotsFromOrderRows,
@@ -46,7 +45,7 @@ import {
   formatSummarySlipDateTime,
   groupTimePointsForDisplay,
   indexPatientGroupsByEncounterId,
-  isPendingSummarySlip,
+  isCancellableSummarySlip,
   mapSelectedSlotsToCreateItems,
   resolveOrderRowKey,
   resolveSlipStatusText,
@@ -55,11 +54,16 @@ import {
 type DispenseDisplayMode = 'detail' | 'return' | 'summary';
 type DispensePrintDocType = 'dispense_sheet' | 'dispense_summary';
 
-/** 发送后自动打印领药单偏好（本机记住） */
+/** 汇总后自动打印领药单偏好存储键（本机记住） */
 const AUTO_PRINT_PICKUP_STORAGE_KEY = 'nurse-station.dispense-summary.auto-print-pickup';
 
 interface Props {
   patients?: NurseStationModulePatient[];
+  /**
+   * 麻醉工作站模式：仅麻醉申请药品发退药；手麻科室可见性；默认打开「汇总单」。
+   * 工具栏隐藏西药/中药、待汇总与时段，默认查该患者全部麻醉药汇总单。
+   */
+  anesthesiaWorkstationMode?: boolean;
 }
 
 defineOptions({
@@ -68,6 +72,7 @@ defineOptions({
 
 const props = withDefaults(defineProps<Props>(), {
   patients: () => [],
+  anesthesiaWorkstationMode: false,
 });
 
 const WRITE_BATCH_LIMIT = 500;
@@ -83,19 +88,50 @@ const drugCategoryTabs: Array<{
   { label: '中药', value: 'tcm' },
 ];
 
-const displayModeTabs: Array<{ label: string; value: DispenseDisplayMode }> = [
+const displayModeTabsAll: Array<{ label: string; value: DispenseDisplayMode }> = [
   { label: '待汇总', value: 'detail' },
   { label: '汇总单', value: 'summary' },
   { label: '退药', value: 'return' },
 ];
 
-const activeDrugCategoryTab = ref<NurseStationDispenseSummaryMedicineCategoryTab>('west');
-const activeDisplayMode = ref<DispenseDisplayMode>('detail');
-const activeOrderType = ref<NurseStationDispenseSummaryTherapyFilter>('all');
+/** 麻醉站不展示「待汇总」（签发后已自动汇总） */
+const displayModeTabs = computed(() =>
+  props.anesthesiaWorkstationMode
+    ? displayModeTabsAll.filter((tab) => tab.value !== 'detail')
+    : displayModeTabsAll,
+);
+
+/** 麻醉站不展示中西药切换 */
+const showDrugCategoryTabs = computed(() => !props.anesthesiaWorkstationMode);
+
+/** 麻醉站不展示制单/退药时段（默认查患者全部） */
+const showTimeRangeFilters = computed(() => !props.anesthesiaWorkstationMode);
+
 /**
- * 麻醉申请：默认关（普通护士看不到麻醉药品）；勾选后仅看麻醉申请药品。
+ * 麻醉站查「患者全部」用宽时段（后端两端皆空会回填当天，故须显式传界）。
  */
-const anesthesiaApplyOnly = ref(false);
+const ANESTHESIA_ALL_TIME_RANGE: [string, string] = [
+  '2000-01-01 00:00:00',
+  '2099-12-31 23:59:59',
+];
+
+const activeDrugCategoryTab = ref<NurseStationDispenseSummaryMedicineCategoryTab>('west');
+/** 麻醉站默认看汇总单（签发后已自动汇总）；护士站仍默认待汇总 */
+const activeDisplayMode = ref<DispenseDisplayMode>(
+  props.anesthesiaWorkstationMode ? 'summary' : 'detail',
+);
+const activeOrderType = ref<NurseStationDispenseSummaryTherapyFilter>('all');
+
+/** 麻醉站请求公共字段：仅 AA 麻醉药 + 手麻可见性 */
+function anesthesiaScopeBody() {
+  if (!props.anesthesiaWorkstationMode) {
+    return {};
+  }
+  return {
+    anesthesiaApplyOnly: true,
+    surgeryAnesthWorkstationScope: true,
+  };
+}
 const selectedAll = ref(false);
 const selectedSlotKeys = ref<Set<string>>(new Set());
 const selectedSummarySlips = ref<NurseStationDispenseSummarySlipHeaderDto[]>([]);
@@ -103,12 +139,30 @@ const selectedSummarySlips = ref<NurseStationDispenseSummarySlipHeaderDto[]>([])
 /** 汇总领药查询截止时间 */
 const queryDeadline = ref(dayjs().endOf('day').format('YYYY-MM-DD HH:mm:ss'));
 
+/**
+ * 汇总单 Tab 制单时段（occurrence_time）；默认当天 00:00:00～23:59:59。
+ * 与后端 IF-IP-SUM-02 startDate/endDate 对齐。
+ */
+const summaryQueryRange = ref<[string, string]>([
+  dayjs().startOf('day').format('YYYY-MM-DD HH:mm:ss'),
+  dayjs().endOf('day').format('YYYY-MM-DD HH:mm:ss'),
+]);
+
+/**
+ * 退药 Tab 取消执行时段（CANCEL recorded_time）；默认当天。
+ * 与后端 IF-IP-SUM-10 startDate/endDate 对齐。
+ */
+const returnQueryRange = ref<[string, string]>([
+  dayjs().startOf('day').format('YYYY-MM-DD HH:mm:ss'),
+  dayjs().endOf('day').format('YYYY-MM-DD HH:mm:ss'),
+]);
+
 const ordersByEncounterId = ref(new Map<string, NurseStationDispenseSummaryOrderRowDto[]>());
 const summarySlipRows = ref<NurseStationDispenseSummarySlipHeaderDto[]>([]);
 const summaryTotalCount = ref(0);
 /** 取消执行退药：按就诊分组（单患者维度） */
 const returnPatientGroups = ref<NurseStationCancelExecuteReturnPatientGroupDto[]>([]);
-/** 发送后自动打印汇总领药单（本机偏好） */
+/** 汇总（自动发送）成功后自动打印领药单（本机偏好） */
 const autoPrintPickupAfterSubmit = ref(readAutoPrintPickupPreference());
 /** 正在打印的单据键 docType:summaryNo */
 const printingSummaryKey = ref<null | string>(null);
@@ -134,10 +188,6 @@ const staleSummaryRefresh = async () => {
   }
 };
 const createSummaryRequest = useRequest(httpCreateMedicationSummary, {
-  manual: true,
-  refreshOnStale: staleSummaryRefresh,
-});
-const submitSummaryRequest = useRequest(httpSubmitMedicationSummary, {
   manual: true,
   refreshOnStale: staleSummaryRefresh,
 });
@@ -180,16 +230,13 @@ const detailActionsEnabled = computed(() => activeDisplayMode.value === 'detail'
 const summaryActionsEnabled = computed(() => activeDisplayMode.value === 'summary');
 const returnViewEnabled = computed(() => activeDisplayMode.value === 'return');
 
-/** 汇总 Tab 已选且待发送的单号 */
-const selectedSubmittableBusNos = computed(() =>
+/** 汇总 Tab 已选且可撤回的单号（待发送草稿或待核发） */
+const selectedCancellableBusNos = computed(() =>
   selectedSummarySlips.value
-    .filter(isPendingSummarySlip)
+    .filter(isCancellableSummarySlip)
     .map((row) => String(row.busNo ?? '').trim())
     .filter(Boolean),
 );
-
-/** 汇总 Tab 已选且可撤销的单号 */
-const selectedCancellableBusNos = computed(() => selectedSubmittableBusNos.value);
 
 /** 槽位勾选变化时回写全选状态 */
 watch(
@@ -226,7 +273,8 @@ watch(
     activeOrderType,
     queryDeadline,
     activeDisplayMode,
-    anesthesiaApplyOnly,
+    summaryQueryRange,
+    returnQueryRange,
   ],
   () => {
     if (activeDisplayMode.value === 'detail') {
@@ -333,30 +381,48 @@ async function loadPendingLines() {
     medicineCategoryTab: activeDrugCategoryTab.value,
     therapyFilter: activeOrderType.value,
     queryDeadline: deadline,
-    anesthesiaApplyOnly: anesthesiaApplyOnly.value === true,
     pageNo: 1,
     pageSize: PENDING_PAGE_SIZE,
+    ...anesthesiaScopeBody(),
   });
   ordersByEncounterId.value = indexPatientGroupsByEncounterId(res.patientGroups);
   const total = res.totalCount ?? res.total ?? 0;
   if (total > PENDING_PAGE_SIZE) {
     ElMessage.warning(`待汇总明细共 ${total} 条，当前仅展示前 ${PENDING_PAGE_SIZE} 条`);
   }
-  // 红旗默认全选可操作时点；国基 override 为加载后不勾选
+  // 院点默认全选可操作时点；院点 override 为加载后不勾选
   if (NURSE_STATION_DEFAULT_SELECT_ALL_PLAN_SLOTS === true) {
     selectAllVisiblePlanSlots();
   }
 }
 
-/** 加载已生成汇总单头列表 */
+/** 加载已生成汇总单头列表（护士站默认当天；麻醉站宽时段查患者全部） */
 async function loadSummaryHeaders() {
   selectedSummarySlips.value = [];
   summarySlipRows.value = [];
   summaryTotalCount.value = 0;
 
+  let startDate: string;
+  let endDate: string;
+  if (props.anesthesiaWorkstationMode) {
+    [startDate, endDate] = ANESTHESIA_ALL_TIME_RANGE;
+  } else {
+    const range = summaryQueryRange.value;
+    startDate = String(range?.[0] ?? '').trim();
+    endDate = String(range?.[1] ?? '').trim();
+    if (!startDate || !endDate) {
+      ElMessage.warning('请选择汇总时段');
+      return;
+    }
+  }
+
   const res = await summaryHeadersRequest.run({
     pageNo: 1,
     pageSize: SUMMARY_PAGE_SIZE,
+    startDate,
+    endDate,
+    encounterIds: encounterIds.value,
+    ...anesthesiaScopeBody(),
   });
   summarySlipRows.value = res.rows ?? [];
   summaryTotalCount.value = res.totalCount ?? res.total ?? summarySlipRows.value.length;
@@ -365,15 +431,33 @@ async function loadSummaryHeaders() {
 /**
  * 加载取消执行产生的退药清单（按已选患者分组）。
  * 仅展示 REFUND + CANCEL Procedure 路径；药房确认不在本 Tab。
+ * 护士站按时段收窄（默认当天）；麻醉站宽时段查患者全部。
  */
 async function loadReturnMedicineLines() {
   returnPatientGroups.value = [];
   if (encounterIds.value.length === 0) {
     return;
   }
+  let startDate: string;
+  let endDate: string;
+  if (props.anesthesiaWorkstationMode) {
+    [startDate, endDate] = ANESTHESIA_ALL_TIME_RANGE;
+  } else {
+    const range = returnQueryRange.value;
+    startDate = String(range?.[0] ?? '').trim();
+    endDate = String(range?.[1] ?? '').trim();
+    if (!startDate || !endDate) {
+      ElMessage.warning('请选择退药时段');
+      return;
+    }
+  }
   const res = await returnLinesRequest.run({
     encounterIds: encounterIds.value,
+    // 麻醉站无中西药 Tab：麻醉药按西药口径（非 tcmFlag）
     medicineCategoryTab: activeDrugCategoryTab.value,
+    startDate,
+    endDate,
+    ...anesthesiaScopeBody(),
   });
   returnPatientGroups.value = res.patientGroups ?? [];
   const nextIds = returnPatientGroups.value
@@ -438,8 +522,13 @@ function assertBatchWithinLimit(count: number): boolean {
   return true;
 }
 
-/** 汇总保存成功后刷新明细与汇总 Tab */
-async function afterCreateSummarySuccess(message: string) {
+/**
+ * 汇总（含自动发送）成功后：刷新列表，并按偏好自动打印领药单。
+ *
+ * @param message 成功提示
+ * @param summaryNos 已生成并发送的汇总单号
+ */
+async function afterCreateSummarySuccess(message: string, summaryNos: string[]) {
   ElMessage.success(message);
   selectedSlotKeys.value = new Set();
   selectedAll.value = false;
@@ -447,36 +536,64 @@ async function afterCreateSummarySuccess(message: string) {
   if (activeDisplayMode.value === 'summary') {
     await loadSummaryHeaders();
   }
+  // 汇总后已自动发送：沿用「成功后自动打印」偏好
+  if (autoPrintPickupAfterSubmit.value && summaryNos.length > 0) {
+    const ok = await printDispenseBySummaryNos(summaryNos, 'dispense_summary', {
+      showSuccess: false,
+    });
+    if (ok) {
+      ElMessage.success(`已自动打印领药单 ${summaryNos.length} 张`);
+    }
+  }
 }
 
-/** 批量汇总保存 */
+/** 批量汇总领药（后端同事务自动发送至药房） */
 async function handleCreateSummaryPickup() {
   if (!detailActionsEnabled.value) return;
   const items = mapSelectedSlotsToCreateItems(selectedSlotKeys.value);
   if (!assertBatchWithinLimit(items.length)) return;
 
   try {
-    await ElMessageBox.confirm(`确认汇总已选 ${items.length} 条待发药明细？`, '汇总领药', {
-      type: 'warning',
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-    });
+    await ElMessageBox.confirm(
+      `确认汇总已选 ${items.length} 条待发药明细？汇总后将自动发送至药房。`,
+      '汇总领药',
+      {
+        type: 'warning',
+        confirmButtonText: '确定',
+        cancelButtonText: '取消',
+      },
+    );
   } catch {
     return;
   }
 
-  const res = await createSummaryRequest.run({ dispenseItems: items });
+  const res = await createSummaryRequest.run({
+    dispenseItems: items,
+    ...anesthesiaScopeBody(),
+  });
+  const nos = (res.summaryNos ?? []).map((n) => String(n ?? '').trim()).filter(Boolean);
   const msg =
     res.message?.trim() ||
-    (res.summaryNos?.length
-      ? `已生成 ${res.summaryNos.length} 张汇总单，请在汇总单页发送`
-      : '汇总保存成功');
-  await afterCreateSummarySuccess(msg);
+    (nos.length > 0 ? `已汇总并发送 ${nos.length} 张，等待药房核发` : '汇总保存成功');
+  await afterCreateSummarySuccess(msg, nos);
 }
 
 /** 汇总 Tab 表格多选变化 */
 function handleSummarySelectionChange(rows: NurseStationDispenseSummarySlipHeaderDto[]) {
   selectedSummarySlips.value = rows;
+}
+
+/**
+ * 麻醉站详情/摆药查询旁路体：后端按当前登录科室门控（制单 consuming_organization_id）。
+ * 护士站返回空对象，仍走管辖病区门控。
+ */
+function anesthesiaDetailScopeBody() {
+  if (!props.anesthesiaWorkstationMode) {
+    return {};
+  }
+  return {
+    surgeryAnesthWorkstationScope: true as const,
+  };
 }
 
 /** 打开汇总单详情弹窗 */
@@ -488,7 +605,11 @@ async function handleViewSummarySheet(row: NurseStationDispenseSummarySlipHeader
   detailDialogLines.value = [];
   detailDialogLoading.value = true;
   try {
-    const res = await httpGetMedicationSummarySlipDetail({ summaryNo });
+    // 麻醉站须带手麻旁路，否则会因无管辖病区误报单不存在（详情用登录科室门控，不带 anesthesiaApplyOnly）
+    const res = await httpGetMedicationSummarySlipDetail({
+      summaryNo,
+      ...anesthesiaDetailScopeBody(),
+    });
     detailDialogLines.value = res.lines ?? [];
     if (res.header) {
       detailDialogHeader.value = res.header;
@@ -507,7 +628,10 @@ async function handleViewPatientPickup(row: NurseStationDispenseSummarySlipHeade
   pickupDialogGroups.value = [];
   pickupDialogLoading.value = true;
   try {
-    const res = await httpGetMedicationSummarySlipPatientDetail({ summaryNo });
+    const res = await httpGetMedicationSummarySlipPatientDetail({
+      summaryNo,
+      ...anesthesiaDetailScopeBody(),
+    });
     pickupDialogGroups.value = res.patientGroups ?? [];
     if (res.header) {
       pickupDialogHeader.value = res.header;
@@ -518,9 +642,9 @@ async function handleViewPatientPickup(row: NurseStationDispenseSummarySlipHeade
 }
 
 /**
- * 读取发送后自动打印偏好。
+ * 读取汇总成功后自动打印偏好。
  * 本机已有显式值（`1`/`0`）时以本机为准；从未设置时回落产品/院点默认
- *（主线默认开；国基等经 `#/` override `dispense-summary-auto-print.config` 可默认关）。
+ *（主线默认开；院点经 `#/` override `dispense-summary-auto-print.config` 可默认关）。
  */
 function readAutoPrintPickupPreference(): boolean {
   try {
@@ -538,7 +662,7 @@ function readAutoPrintPickupPreference(): boolean {
   return DEFAULT_AUTO_PRINT_PICKUP_AFTER_SUBMIT;
 }
 
-/** 切换并持久化「发送后自动打印领药单」 */
+/** 切换并持久化「汇总后自动打印领药单」 */
 function handleAutoPrintPickupChange(value: boolean | string | number) {
   const enabled = value === true || value === 'true' || value === 1;
   autoPrintPickupAfterSubmit.value = enabled;
@@ -598,6 +722,9 @@ async function printDispenseBySummaryNos(
     dateFrom: today,
     dateTo: today,
     executionDeadline: `${today} 23:59:59`,
+    ...(props.anesthesiaWorkstationMode
+      ? { surgeryAnesthWorkstationScope: true }
+      : {}),
   });
   if (result.ok && options?.showSuccess !== false) {
     ElMessage.success(`已发送打印：${label}，共 ${result.count} 份`);
@@ -636,80 +763,22 @@ function isPrintingDispenseDoc(
   return printingSummaryKey.value === `${docType}:${summaryNo}`;
 }
 
-/** 发送汇总单至药房 */
-async function submitSummaryNos(busNos: string[], confirmMessage: string) {
-  if (busNos.length === 0) {
-    return;
-  }
-  if (busNos.length > SUBMIT_BATCH_LIMIT) {
-    ElMessage.warning(`单次最多发送 ${SUBMIT_BATCH_LIMIT} 张汇总单`);
-    return;
-  }
-
-  try {
-    await ElMessageBox.confirm(confirmMessage, '发送汇总单', {
-      type: 'warning',
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-    });
-  } catch {
-    return;
-  }
-
-  const res = await submitSummaryRequest.run({ summaryNos: busNos });
-  ElMessage.success(res.message?.trim() || `已成功发送 ${busNos.length} 张汇总单`);
-  await loadSummaryHeaders();
-
-  // 开关开启：发送成功后自动打汇总领药单
-  if (autoPrintPickupAfterSubmit.value) {
-    const ok = await printDispenseBySummaryNos(busNos, 'dispense_summary', {
-      showSuccess: false,
-    });
-    if (ok) {
-      ElMessage.success(`已自动打印领药单 ${busNos.length} 张`);
-    }
-  }
-}
-
-/** 发送已选待发送汇总单 */
-async function handleSubmitSummarySheets() {
-  const busNos = selectedSubmittableBusNos.value;
-  if (busNos.length === 0) {
-    ElMessage.warning('请勾选待发送状态的汇总单');
-    return;
-  }
-  await submitSummaryNos(busNos, `确认发送已选 ${busNos.length} 张汇总单至药房？`);
-}
-
-/** 发送单行待发送汇总单 */
-async function handleSubmitSingleSummarySheet(row: NurseStationDispenseSummarySlipHeaderDto) {
-  if (!isPendingSummarySlip(row)) {
-    ElMessage.warning('仅待发送状态的汇总单可发送');
-    return;
-  }
-  const summaryNo = String(row.busNo ?? '').trim();
-  if (!summaryNo) {
-    return;
-  }
-  await submitSummaryNos([summaryNo], `确认发送汇总单 ${summaryNo} 至药房？`);
-}
-
-/** 撤销已选待发送汇总单 */
+/** 撤回已选汇总单（待发送草稿或待核发；与药房驳回同效后可重汇总） */
 async function handleCancelSummarySheets() {
   const busNos = selectedCancellableBusNos.value;
   if (busNos.length === 0) {
-    ElMessage.warning('请勾选待发送状态的汇总单');
+    ElMessage.warning('请勾选待核发或待发送状态的汇总单');
     return;
   }
   if (busNos.length > SUBMIT_BATCH_LIMIT) {
-    ElMessage.warning(`单次最多撤销 ${SUBMIT_BATCH_LIMIT} 张汇总单`);
+    ElMessage.warning(`单次最多撤回 ${SUBMIT_BATCH_LIMIT} 张汇总单`);
     return;
   }
 
   try {
     await ElMessageBox.confirm(
-      `确认撤销已选 ${busNos.length} 张汇总单？撤销后对应明细将恢复为待汇总。`,
-      '撤销汇总单',
+      `确认撤回已选 ${busNos.length} 张汇总单？撤回后对应明细将恢复为待汇总，可重新汇总。`,
+      '撤回汇总单',
       {
         type: 'warning',
         confirmButtonText: '确定',
@@ -721,7 +790,7 @@ async function handleCancelSummarySheets() {
   }
 
   const res = await cancelSummaryRequest.run({ summaryNos: busNos });
-  ElMessage.success(res.message?.trim() || `已成功撤销 ${busNos.length} 张汇总单`);
+  ElMessage.success(res.message?.trim() || `已成功撤回 ${busNos.length} 张汇总单`);
   await loadSummaryHeaders();
   if (encounterIds.value.length > 0) {
     await loadPendingLines();
@@ -744,7 +813,6 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
       summaryHeadersRequest.loading.value ||
       returnLinesRequest.loading.value ||
       createSummaryRequest.loading.value ||
-      submitSummaryRequest.loading.value ||
       cancelSummaryRequest.loading.value
     "
     class="dispense-module flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden rounded-md bg-[#eef9fd]"
@@ -753,7 +821,11 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
       class="flex w-full flex-wrap items-center justify-between gap-2 border-b border-solid border-[var(--el-border-color-lighter)] bg-[var(--el-bg-color)] px-2 py-1.5"
     >
       <div class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-        <ElRadioGroup v-model="activeDrugCategoryTab" class="dispense-view-radio shrink-0">
+        <ElRadioGroup
+          v-if="showDrugCategoryTabs"
+          v-model="activeDrugCategoryTab"
+          class="dispense-view-radio shrink-0"
+        >
           <ElRadioButton v-for="tab in drugCategoryTabs" :key="tab.value" :label="tab.value">
             {{ tab.label }}
           </ElRadioButton>
@@ -775,14 +847,7 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
           <ElRadio label="long">长期</ElRadio>
           <ElRadio label="temp">临时</ElRadio>
         </ElRadioGroup>
-        <ElCheckbox
-          v-if="INPATIENT_SURGERY_ANESTH_ENABLED && detailActionsEnabled"
-          v-model="anesthesiaApplyOnly"
-          class="shrink-0"
-        >
-          麻醉申请
-        </ElCheckbox>
-        <template v-if="detailActionsEnabled">
+        <template v-if="showTimeRangeFilters && detailActionsEnabled">
           <span class="shrink-0 text-sm text-[var(--el-text-color-regular)]">截止时间</span>
           <ElDatePicker
             v-model="queryDeadline"
@@ -791,6 +856,34 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
             format="YYYY-MM-DD HH:mm:ss"
             placeholder="请选择截止时间"
             class="dispense-datetime"
+          />
+        </template>
+        <template v-else-if="showTimeRangeFilters && summaryActionsEnabled">
+          <span class="shrink-0 text-sm text-[var(--el-text-color-regular)]">汇总时段</span>
+          <ElDatePicker
+            v-model="summaryQueryRange"
+            type="datetimerange"
+            unlink-panels
+            value-format="YYYY-MM-DD HH:mm:ss"
+            format="YYYY-MM-DD HH:mm:ss"
+            range-separator="至"
+            start-placeholder="开始"
+            end-placeholder="结束"
+            class="dispense-summary-range"
+          />
+        </template>
+        <template v-else-if="showTimeRangeFilters && returnViewEnabled">
+          <span class="shrink-0 text-sm text-[var(--el-text-color-regular)]">退药时段</span>
+          <ElDatePicker
+            v-model="returnQueryRange"
+            type="datetimerange"
+            unlink-panels
+            value-format="YYYY-MM-DD HH:mm:ss"
+            format="YYYY-MM-DD HH:mm:ss"
+            range-separator="至"
+            start-placeholder="开始"
+            end-placeholder="结束"
+            class="dispense-summary-range"
           />
         </template>
         <ElButton plain @click="handleRunFilterQuery">查询</ElButton>
@@ -816,35 +909,29 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
           <ElButton type="primary" @click="handleCreateSummaryPickup">汇总领药</ElButton>
         </template>
         <template v-else-if="summaryActionsEnabled">
-          <label
-            class="mr-1 flex shrink-0 items-center gap-1 text-xs text-[var(--el-text-color-regular)]"
-            title="开启后，发送汇总单成功会自动打印汇总领药单（未设置时的默认值可由院点配置）"
-          >
-            发送后自动打印领药单
-            <ElSwitch
-              :model-value="autoPrintPickupAfterSubmit"
-              inline-prompt
-              active-text="开"
-              inactive-text="关"
-              @update:model-value="handleAutoPrintPickupChange"
-            />
-          </label>
-          <ElButton
-            type="primary"
-            :disabled="selectedSubmittableBusNos.length === 0"
-            @click="handleSubmitSummarySheets"
-          >
-            发送
-          </ElButton>
           <ElButton
             type="danger"
             plain
             :disabled="selectedCancellableBusNos.length === 0"
             @click="handleCancelSummarySheets"
           >
-            撤销
+            撤回
           </ElButton>
         </template>
+        <label
+          v-if="detailActionsEnabled || summaryActionsEnabled"
+          class="ml-1 flex shrink-0 items-center gap-1 text-xs text-[var(--el-text-color-regular)]"
+          title="开启后，汇总领药成功（已自动发送）会自动打印汇总领药单（未设置时的默认值可由院点配置）"
+        >
+          汇总后自动打印领药单
+          <ElSwitch
+            :model-value="autoPrintPickupAfterSubmit"
+            inline-prompt
+            active-text="开"
+            inactive-text="关"
+            @update:model-value="handleAutoPrintPickupChange"
+          />
+        </label>
       </div>
     </section>
 
@@ -868,6 +955,7 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
               v-if="card.orderRows.length > 0"
               :data="card.orderRows"
               class="order-table order-table--horizontal-only"
+              :class="{ 'order-table--soft-border': !NURSE_STATION_ORDER_LIST_DEEP_BORDER }"
               stripe
               :row-key="(row) => resolveOrderRowKey(row, card.encounterId)"
             >
@@ -876,13 +964,14 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
                   {{ resolveTherapyTypeLabel(row) }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="医嘱内容" min-width="360">
+              <ElTableColumn label="医嘱内容" min-width="400">
                 <template #default="{ row }">
                   <AdviceOrderDisplayCell
                     :row-key="resolveOrderRowKey(row, card.encounterId)"
                     :content="buildOrderContentTitle(row)"
                     :dosage-text="resolveOrderDosageText(row)"
                     :extension="buildOrderExtensionLine(row) || undefined"
+                    wrap-title
                   />
                 </template>
               </ElTableColumn>
@@ -905,7 +994,6 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
                           :key="slot.slotKey"
                           :model-value="isSlotSelected(slot)"
                           border
-                          size="small"
                           @update:model-value="(v: boolean) => toggleSlotSelection(slot, v)"
                         >
                           <span>{{ formatDispenseSlotLabel(slot) }}</span>
@@ -952,6 +1040,7 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
               v-if="(group.returnLines?.length ?? 0) > 0"
               :data="group.returnLines"
               class="order-table order-table--horizontal-only"
+              :class="{ 'order-table--soft-border': !NURSE_STATION_ORDER_LIST_DEEP_BORDER }"
               stripe
               :row-key="(row: NurseStationCancelExecuteReturnLineDto) => String(row.dispenseId ?? '')"
             >
@@ -968,6 +1057,11 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
               <ElTableColumn label="状态" min-width="100" align="center">
                 <template #default="{ row }">
                   {{ resolveReturnStatusText(row) }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn label="驳回原因" min-width="160" show-overflow-tooltip>
+                <template #default="{ row }">
+                  {{ row.rejectReasonText?.trim() || '—' }}
                 </template>
               </ElTableColumn>
               <ElTableColumn prop="locationName" label="药房" min-width="110" show-overflow-tooltip>
@@ -1019,6 +1113,7 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
           <ElTable
             :data="summarySlipRows"
             class="order-table order-table--horizontal-only w-full"
+            :class="{ 'order-table--soft-border': !NURSE_STATION_ORDER_LIST_DEEP_BORDER }"
             stripe
             row-key="busNo"
             @selection-change="handleSummarySelectionChange"
@@ -1026,7 +1121,7 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
             <ElTableColumn
               type="selection"
               width="48"
-              :selectable="(row) => isPendingSummarySlip(row)"
+              :selectable="(row) => isCancellableSummarySlip(row)"
             />
             <ElTableColumn prop="busNo" label="单据号" min-width="170" show-overflow-tooltip />
             <ElTableColumn
@@ -1096,14 +1191,6 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
                 >
                   打摆药单
                 </ElButton>
-                <ElButton
-                  link
-                  type="primary"
-                  :disabled="!isPendingSummarySlip(row)"
-                  @click="handleSubmitSingleSummarySheet(row)"
-                >
-                  发送
-                </ElButton>
               </template>
             </ElTableColumn>
           </ElTable>
@@ -1137,6 +1224,11 @@ function formatDispenseSlotLabel(slot: DispenseSummarySelectableSlot): string {
 
 .dispense-datetime {
   width: 220px;
+  max-width: 100%;
+}
+
+.dispense-summary-range {
+  width: 360px;
   max-width: 100%;
 }
 

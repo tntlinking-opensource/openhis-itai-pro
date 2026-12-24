@@ -32,10 +32,14 @@ public class ChargeDiscountConfigMapperImpl implements ChargeDiscountConfigMappe
         }
         ChargeDiscountConfigDto dto = new ChargeDiscountConfigDto();
         dto.setId(model.getId());
+        dto.setBusNo(model.getBusNo());
+        dto.setPackageName(model.getPackageName());
+        dto.setSchemeEnum(model.getSchemeEnum());
         dto.setProductTable(model.getProductTable());
         dto.setCategoryCode(model.getCategoryCode());
         dto.setProductId(model.getProductId());
         dto.setDiscountRate(model.getDiscountRate());
+        dto.setDiscountAmount(model.getDiscountAmount());
         dto.setStatusEnum(model.getStatusEnum());
         dto.setRemark(model.getRemark());
         dto.setOrgId(model.getOrgId());
@@ -58,10 +62,14 @@ public class ChargeDiscountConfigMapperImpl implements ChargeDiscountConfigMappe
             throw new ValidationException("新增收费折扣配置失败：请求体不能为空");
         }
         CreateChargeDiscountConfigCommand command = new CreateChargeDiscountConfigCommand();
+        command.setBusNo(request.getBusNo());
+        command.setPackageName(request.getPackageName());
+        command.setSchemeEnum(request.getSchemeEnum());
         command.setProductTable(request.getProductTable());
         command.setCategoryCode(request.getCategoryCode());
         command.setProductId(request.getProductId());
         command.setDiscountRate(request.getDiscountRate());
+        command.setDiscountAmount(request.getDiscountAmount());
         command.setRemark(request.getRemark());
         command.setOrgId(request.getOrgId());
         command.setOperatorId(operatorId);
@@ -69,7 +77,7 @@ public class ChargeDiscountConfigMapperImpl implements ChargeDiscountConfigMappe
     }
 
     /**
-     * 修改请求 → 领域修改命令（含操作人；折扣率 null=款员定率）。
+     * 修改请求 → 领域修改命令（含操作人；编辑=停用后新建）。
      *
      * @param request    修改请求
      * @param operatorId 操作人主键
@@ -85,10 +93,14 @@ public class ChargeDiscountConfigMapperImpl implements ChargeDiscountConfigMappe
         }
         ModifyChargeDiscountConfigCommand command = new ModifyChargeDiscountConfigCommand();
         command.setId(request.getId());
+        command.setBusNo(request.getBusNo());
+        command.setPackageName(request.getPackageName());
+        command.setSchemeEnum(request.getSchemeEnum());
         command.setProductTable(request.getProductTable());
         command.setCategoryCode(request.getCategoryCode());
         command.setProductId(request.getProductId());
         command.setDiscountRate(request.getDiscountRate());
+        command.setDiscountAmount(request.getDiscountAmount());
         command.setRemark(request.getRemark());
         command.setOrgId(request.getOrgId());
         command.setOperatorId(operatorId);

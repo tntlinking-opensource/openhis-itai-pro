@@ -22,11 +22,11 @@ import java.util.Set;
  *
  * <p>调用方须先按
  * {@link StandingOrderPackageBatchEligibilitySupport#shouldSkipMinSplitReuseForOpenDiscardInfusion}
- * 排除「输液开瓶即弃」（非皮下）；皮下注射（胰岛素等）与非输液半片仍可切批。</p>
+ * 排除「输液开瓶即弃」（非胰岛素药名）；药名含「胰岛素」的输液与非输液半片仍可切批。</p>
  *
- * <p>写路径抬量（Charge/Dispense/库存 Gate）见
+ * <p>写路径拆零<strong>向上取整</strong>（Charge/Dispense/库存 Gate，含非整如 1.5→2）见
  * {@link InpatientMedicationRequestExecutionMeasureHelper#resolveBillableDispenseMeasureForExecutionSlot}，
- * 与本类正交：本类只决定「出哪些锚点」，不改写量；输液写路径仍可抬到 1 拆零（开瓶计整瓶）。</p>
+ * 与本类正交：本类只决定「出哪些锚点」（仍仅 {@code split&lt;1}），不改写量。</p>
  */
 public final class StandingOrderMinSplitUnitBatchExpandSupport {
 
@@ -191,10 +191,12 @@ public final class StandingOrderMinSplitUnitBatchExpandSupport {
     }
 
     /**
-     * 临床拆零量是否触发本规则（严格小于 1 个拆零单位）。
+     * 临床拆零量是否触发<strong>列表切批 / 剩余 MIN_SPLIT</strong>（严格小于 1 个拆零单位）。
+     *
+     * <p>写路径取整已扩大为「非整拆零一律 CEILING」，不再仅依赖本方法。</p>
      *
      * @param clinicalSplitQuantity 临床拆零量
-     * @return true=应切批（列表）/抬量（写路径）
+     * @return true=应切批（列表）或参与剩余续算资格判定
      */
     public static boolean isBelowOneSplitUnit(BigDecimal clinicalSplitQuantity) {
         if (clinicalSplitQuantity == null) {

@@ -27,7 +27,10 @@ defineOptions({ name: 'ServiceApplyFormDocument' });
 interface Props {
   group: ServiceApplyDocumentGroup;
   selected?: boolean;
-  getStatusTagType: (row: AdviceRowItem) => 'danger' | 'info' | 'primary' | 'success' | 'warning';
+  getStatusTagType: (
+    row: AdviceRowItem,
+  ) => 'danger' | 'info' | 'primary' | 'success' | 'warning' | undefined;
+  getStatusTagClass: (row: AdviceRowItem) => string | undefined;
   getChargeStatusTagType: (
     row: AdviceRowItem,
   ) => 'danger' | 'info' | 'primary' | 'success' | 'warning';
@@ -204,6 +207,7 @@ function handleCardClick() {
         <ElTag
           v-if="headLine"
           :type="getStatusTagType(headLine)"
+          :class="getStatusTagClass(headLine)"
           size="small"
           effect="plain"
           round
@@ -215,7 +219,6 @@ function handleCardClick() {
           v-if="canEdit"
           type="primary"
           link
-          size="small"
           class="apply-sheet__edit"
           @click.stop="handleEdit"
         >
@@ -301,10 +304,13 @@ function handleCardClick() {
 
 <style scoped>
 .apply-sheet {
+  --ds-line: #b0b5bf;
+  --ds-table-header-bg: #f5f7fa;
+  --ds-table-header-color: #303133;
   min-height: 320px;
   cursor: pointer;
   background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-lighter);
+  border: 1px solid var(--ds-line);
   border-radius: 8px;
   box-shadow:
     0 1px 2px rgb(15 23 42 / 4%),
@@ -315,7 +321,7 @@ function handleCardClick() {
 }
 
 .apply-sheet:hover {
-  border-color: var(--el-border-color);
+  border-color: var(--el-color-primary-light-5);
   box-shadow:
     0 2px 4px rgb(15 23 42 / 6%),
     0 12px 28px rgb(15 23 42 / 6%);
@@ -467,7 +473,7 @@ function handleCardClick() {
   flex: 1;
   overflow: hidden;
   font-size: 13px;
-  border: 1px solid var(--el-border-color-lighter);
+  border: 1px solid var(--ds-line);
   border-radius: 6px;
 }
 
@@ -484,14 +490,14 @@ function handleCardClick() {
 .items-header {
   font-size: 12px;
   font-weight: 600;
-  color: var(--el-text-color-regular);
-  background: var(--el-fill-color-light);
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  color: var(--ds-table-header-color);
+  background: var(--ds-table-header-bg);
+  border-bottom: 1px solid var(--ds-line);
 }
 
 .items-row {
   color: var(--el-text-color-primary);
-  border-bottom: 1px dashed var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--ds-line);
 }
 
 .items-row:last-child {

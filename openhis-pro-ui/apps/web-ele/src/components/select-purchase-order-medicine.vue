@@ -6,15 +6,18 @@ import { ElSwitch } from 'element-plus';
 import { pageProductsForDepartmentRequisitionApi } from '#/api/inventory/department/requisition';
 import { pageProductsForDeptIssueApi } from '#/api/inventory/department/dept-issue';
 import { pageProductsForDeptGainLossApi } from '#/api/inventory/department/gain-loss';
+import { pageProductsForLocationAllocationApi as pageProductsForDeptLocationAllocationApi } from '#/api/inventory/department/location-allocation';
 import { pageProductsForDeptReturnApi } from '#/api/inventory/department/dept-return';
 import { pageProductsForDeptStocktakeApi } from '#/api/inventory/department/stocktake';
 import { pageProductsForTransferOutApi as pageProductsForDepartmentTransferOutApi } from '#/api/inventory/department/transfer-out';
 import { pageProductsForPharmacyGainLossApi } from '#/api/inventory/pharmacy/gain-loss';
+import { pageProductsForLocationAllocationApi as pageProductsForPharmacyLocationAllocationApi } from '#/api/inventory/pharmacy/location-allocation';
 import { pageProductsForPharmacyRequisitionApi } from '#/api/inventory/pharmacy/requisition';
 import { pageProductsForPharmacyStockInApi } from '#/api/inventory/pharmacy/stock-in';
 import { pageProductsForPharmacyStocktakeApi } from '#/api/inventory/pharmacy/stocktake';
 import { pageProductsForTransferOutApi as pageProductsForPharmacyTransferOutApi } from '#/api/inventory/pharmacy/transfer-out';
 import { pageProductsForGainLossApi } from '#/api/inventory/warehouse/gain-loss';
+import { pageProductsForLocationAllocationApi } from '#/api/inventory/warehouse/location-allocation';
 import { pageProductsForTransferOutApi } from '#/api/inventory/warehouse/transfer-out';
 import { pageProductsForInboundReceiptApi } from '#/api/inventory/warehouse/inbound-receipt';
 import { pageProductsForWarehouseStocktakeApi } from '#/api/inventory/warehouse/stocktake';
@@ -27,9 +30,8 @@ import {
   pageProductsForInventoryOpeningApi,
   type InventoryOpeningProductRowDto,
 } from '#/api/basic/inventory-opening';
-import { pageGainLossMedicationApi } from '#/api/warehouse/gain-loss';
-import { pagePurchaseOrderMedicationApi } from '#/api/warehouse/purchase-request';
 import SelectTable from '#/components/select-table.vue';
+import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import {
   INBOUND_RECEIPT_PRODUCT_PICK_TABLE_COLUMNS,
   mapInboundReceiptProductPickListRow,
@@ -38,8 +40,10 @@ import {
   INVENTORY_PRODUCT_PICK_TABLE_COLUMNS,
   mapInventoryProductPickListRow,
 } from '#/utils/inventory/inventory-product-pick-list';
-import { STOCK_OUT_PRODUCT_PICK_TABLE_COLUMNS } from '#/utils/inventory/stock-out-product-pick-list';
-import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
+import {
+  LOCATION_ALLOCATION_PRODUCT_PICK_TABLE_COLUMNS,
+  mapLocationAllocationProductPickListRow,
+} from '#/utils/inventory/location-allocation-product-pick-list';
 import {
   isSpecificInventoryLocationId,
   preserveLocationIdForRequest,
@@ -52,26 +56,26 @@ type PurchaseOrderMedicationPickRow = Record<string, unknown> & {
 
 type ProductPickListSource =
   | 'dept-gain-loss'
+  | 'dept-location-allocation'
   | 'dept-issue'
   | 'dept-return'
   | 'dept-stocktake'
   | 'dept-transfer-out'
   | 'department-purchase-request'
   | 'department-requisition'
-  | 'gain-loss'
   | 'inbound-receipt'
   | 'inventory-opening'
-  | 'inventory-products'
   | 'pharmacy-gain-loss'
+  | 'pharmacy-location-allocation'
   | 'pharmacy-requisition'
   | 'pharmacy-stock-in'
   | 'pharmacy-stocktake'
   | 'pharmacy-transfer-out'
   | 'purchase-order'
-  | 'purchase-request'
   | 'return-to-warehouse'
   | 'stock-out'
   | 'warehouse-gain-loss'
+  | 'warehouse-location-allocation'
   | 'warehouse-stocktake'
   | 'warehouse-transfer-out';
 
@@ -84,6 +88,9 @@ const POSITIVE_QTY_SUPPORTED_SOURCES = new Set<ProductPickListSource>([
   'warehouse-gain-loss',
   'pharmacy-gain-loss',
   'dept-gain-loss',
+  'warehouse-location-allocation',
+  'pharmacy-location-allocation',
+  'dept-location-allocation',
   'warehouse-stocktake',
   'pharmacy-stocktake',
   'dept-stocktake',
@@ -120,7 +127,7 @@ const props = withDefaults(defineProps<Props>(), {
   pageSize: 20,
   query: () => Promise.resolve({}),
   inputHeight: undefined,
-  listSource: 'purchase-request',
+  listSource: 'purchase-order',
 });
 
 const emit = defineEmits<{
@@ -136,7 +143,7 @@ const selectTableRef = ref<{
 const positiveQuantityOnly = ref(false);
 
 const showPositiveQuantityFilter = computed(() =>
-  POSITIVE_QTY_SUPPORTED_SOURCES.has(props.listSource ?? 'purchase-request'),
+  POSITIVE_QTY_SUPPORTED_SOURCES.has(props.listSource ?? 'purchase-order'),
 );
 
 /** 按选品来源重置「仅库存>0」默认值（盘点除外默认勾选） */
@@ -149,7 +156,7 @@ function resetPositiveQuantityOnlyDefault(listSource: ProductPickListSource) {
 watch(
   () => props.listSource,
   (listSource) => {
-    resetPositiveQuantityOnlyDefault(listSource ?? 'purchase-request');
+    resetPositiveQuantityOnlyDefault(listSource ?? 'purchase-order');
   },
   { immediate: true },
 );
@@ -191,12 +198,16 @@ const tableColumns = computed(() => {
   ) {
     return [...INBOUND_RECEIPT_PRODUCT_PICK_TABLE_COLUMNS];
   }
+  // 库存批号选品（含出库/退库/货位分配/调拨等）：统一货位分配金标准列（货位+进价+零售价+批准文号）
   if (
     props.listSource === 'stock-out' ||
     props.listSource === 'return-to-warehouse' ||
-    props.listSource === 'dept-return'
+    props.listSource === 'dept-return' ||
+    props.listSource === 'warehouse-location-allocation' ||
+    props.listSource === 'pharmacy-location-allocation' ||
+    props.listSource === 'dept-location-allocation'
   ) {
-    return [...STOCK_OUT_PRODUCT_PICK_TABLE_COLUMNS];
+    return [...LOCATION_ALLOCATION_PRODUCT_PICK_TABLE_COLUMNS];
   }
   return [...INVENTORY_PRODUCT_PICK_TABLE_COLUMNS];
 });
@@ -227,10 +238,20 @@ function resolveSourceLocationId(q: Record<string, unknown>): number | string | 
   return preserveLocationIdForRequest(raw) ?? String(raw).trim();
 }
 
+/** 库存批号行选品：含货位列映射（一行=品+批+货位）。 */
 function mapInventoryPickListResponse(data: unknown) {
   const { content: records, totalCount } = parsePagedRowsFromApiData<Record<string, unknown>>(data);
   return {
     content: records.map((r) => mapInventoryProductPickListRow(r)),
+    totalElements: totalCount,
+  };
+}
+
+/** 货位分配选品：与通用库存选品同构（含货位）。 */
+function mapLocationAllocationPickListResponse(data: unknown) {
+  const { content: records, totalCount } = parsePagedRowsFromApiData<Record<string, unknown>>(data);
+  return {
+    content: records.map((r) => mapLocationAllocationProductPickListRow(r)),
     totalElements: totalCount,
   };
 }
@@ -444,6 +465,33 @@ async function handleRemoteMethod(params: { keyword?: string; pageNo: number; pa
   }
 
   if (
+    props.listSource === 'warehouse-location-allocation' ||
+    props.listSource === 'pharmacy-location-allocation' ||
+    props.listSource === 'dept-location-allocation'
+  ) {
+    const productTableName = (q.productTableName as string | undefined)?.trim();
+    const purposeLocationId = resolvePurposeLocationId(q);
+    if (purposeLocationId === undefined || !productTableName) {
+      return { content: [], totalElements: 0 };
+    }
+    const common = {
+      purposeLocationId,
+      productTableName,
+      keyword: params.keyword?.trim() || undefined,
+      pageNo: params.pageNo,
+      pageSize: params.pageSize,
+      positiveQuantityOnly: resolvePositiveQuantityOnly(q),
+    };
+    const res =
+      props.listSource === 'pharmacy-location-allocation'
+        ? await pageProductsForPharmacyLocationAllocationApi(common)
+        : props.listSource === 'dept-location-allocation'
+          ? await pageProductsForDeptLocationAllocationApi(common)
+          : await pageProductsForLocationAllocationApi(common);
+    return mapLocationAllocationPickListResponse(res.data);
+  }
+
+  if (
     props.listSource === 'warehouse-gain-loss' ||
     props.listSource === 'pharmacy-gain-loss' ||
     props.listSource === 'dept-gain-loss'
@@ -511,28 +559,8 @@ async function handleRemoteMethod(params: { keyword?: string; pageNo: number; pa
     return mapInventoryPickListResponse(res.data);
   }
 
-  const payload = {
-    supplierId: q.supplierId as string | undefined,
-    locationId: q.locationId as string | undefined,
-    pageNo: params.pageNo,
-    pageSize: params.pageSize,
-    keyword: params.keyword,
-    typeEnum: (q.typeEnum as number) ?? 13,
-  };
-  const raw =
-    props.listSource === 'gain-loss'
-      ? await pageGainLossMedicationApi(payload)
-      : await pagePurchaseOrderMedicationApi(payload);
-  const { content, totalCount } = parsePagedRowsFromApiData<Record<string, unknown>>(raw);
-  return {
-    content: content.map((r) => {
-      const productBusNo = r.productBusNo ?? r.busNo;
-      return productBusNo === undefined || productBusNo === null
-        ? r
-        : { ...r, productBusNo: String(productBusNo) };
-    }),
-    totalElements: totalCount,
-  };
+  // 未识别的 listSource：旧 api/warehouse 已下线，返回空列表避免误打废弃接口
+  return { content: [], totalElements: 0 };
 }
 
 /** 列表行即明细：选中后直接作为 modelValue（无需再请求详情） */
@@ -595,7 +623,6 @@ function selectedProductName(): string {
         <span class="product-pick-qty-filter__label">只看库存大于0</span>
         <ElSwitch
           v-model="positiveQuantityOnly"
-          size="small"
           @change="handlePositiveQuantityOnlyChange"
         />
       </div>

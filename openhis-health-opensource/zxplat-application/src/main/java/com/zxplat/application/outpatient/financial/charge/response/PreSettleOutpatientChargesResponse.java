@@ -52,10 +52,17 @@ public class PreSettleOutpatientChargesResponse {
     /**
      * 家庭共济支付（2206 {@code acct_mulaid_pay}）。
      *
-     * <p>仅收银展示；是 {@link #ybAcctPay} 中的共济分项，不参与本地应收重算。</p>
+     * <p>仅收银展示；是 {@link #ybAcctPay} 中的共济分项，不参与本地应收重算。
+     * 内蒙古 V1.34：含省内共济 + 跨省共济；跨省分项见 {@link #ybWltAcctMulaidPay}。</p>
      */
     @Schema(description = "家庭共济支付")
     private BigDecimal ybAcctMulaidPay;
+    /** 医保钱包支出（exp_content.wltPay）。 */
+    @Schema(description = "医保钱包支出")
+    private BigDecimal ybWltPay;
+    /** 跨省共济支出（exp_content.wltAcctMulaidPay）。 */
+    @Schema(description = "跨省共济支出")
+    private BigDecimal ybWltAcctMulaidPay;
     /** 医保现金/自付。 */
     @Schema(description = "医保现金自付")
     private BigDecimal ybPsnCashPay;
@@ -80,6 +87,83 @@ public class PreSettleOutpatientChargesResponse {
      */
     @Schema(description = "公务员医疗补助资金支出")
     private BigDecimal ybCvlservPay;
+    /**
+     * 企业补充医疗保险基金支出（2206 {@code hifes_pay}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "企业补充医疗保险基金支出")
+    private BigDecimal ybHifesPay;
+    /**
+     * 居民大病保险资金支出（2206 {@code hifmi_pay}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "居民大病保险资金支出")
+    private BigDecimal ybHifmiPay;
+    /**
+     * 职工大额医疗费用补助基金支出（2206 {@code hifob_pay}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "职工大额医疗费用补助基金支出")
+    private BigDecimal ybHifobPay;
+    /**
+     * 医疗救助基金支出（2206 {@code maf_pay}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "医疗救助基金支出")
+    private BigDecimal ybMafPay;
+    /**
+     * 伤残人员医疗保障基金支出（2206 {@code hifdm_pay}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "伤残人员医疗保障基金支出")
+    private BigDecimal ybHifdmPay;
+    /**
+     * 全自费金额（2206 {@code fulamt_ownpay_amt}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "全自费金额")
+    private BigDecimal ybFulamtOwnpayAmt;
+    /**
+     * 超限价自费费用（2206 {@code overlmt_selfpay}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "超限价自费费用")
+    private BigDecimal ybOverlmtSelfpay;
+    /**
+     * 先行自付金额（2206 {@code preselfpay_amt}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "先行自付金额")
+    private BigDecimal ybPreselfpayAmt;
+    /**
+     * 符合政策范围金额（2206 {@code inscp_scp_amt}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "符合政策范围金额")
+    private BigDecimal ybInscpScpAmt;
+    /**
+     * 个人负担总金额（2206 {@code psn_part_amt}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "个人负担总金额")
+    private BigDecimal ybPsnPartAmt;
+    /**
+     * 医院负担金额（2206 {@code hosp_part_amt}；混合结算多组求和）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "医院负担金额")
+    private BigDecimal ybHospPartAmt;
     /** 是否已完成医保 2206 预结算。 */
     @Schema(description = "是否已完成医保预结算")
     private Boolean insurancePreSettled;

@@ -48,4 +48,25 @@ public class UpsertNationalCatalogRowCommand {
 
     /** 1301 TXT 行号（从 1 起） */
     private Integer sourceLineNo;
+
+    /** 1305 计价单位（规范第 2 列 / raw[1]） */
+    private String medServPricUnit;
+
+    /** 1305 计价单位名称（第 3 列 / raw[2]） */
+    private String medServPricUnitName;
+
+    /** 1305 诊疗项目说明（第 4 列 / raw[3]） */
+    private String medServItemDesc;
+
+    /** 1305 诊疗除外内容（第 5 列 / raw[4]） */
+    private String medServExcluded;
+
+    /** 1305 诊疗项目内涵（第 6 列 / raw[5]） */
+    private String medServConnotation;
+
+    /** 1305 服务项目类别（第 9 列 / raw[8]） */
+    private String medServCategory;
+
+    /** 1305 项目说明（第 11 列 / raw[10]） */
+    private String medServProjNote;
 }

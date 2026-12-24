@@ -34,10 +34,14 @@ public class ExportInpatientFeeDetailReportRequest {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long registrationDepartmentId;
 
-    /** 开立科室主键（账单 requesting_org_id）。 */
-    @Schema(description = "开立科室主键")
+    /** 开立科室主键（遗留单选；报表中心请用 {@link #requestingOrgIds}）。 */
+    @Schema(description = "开立科室主键（遗留单选）")
     @JsonSerialize(using = ToStringSerializer.class)
     private Long requestingOrgId;
+
+    /** 开立科室多选（账单 requesting_org_id）。 */
+    @Schema(description = "开立科室主键多选")
+    private List<Long> requestingOrgIds;
 
     /** 费用大类多选 code。 */
     @Schema(description = "费用大类 code 多选")
@@ -69,9 +73,9 @@ public class ExportInpatientFeeDetailReportRequest {
     private String tradeDirection;
 
     /**
-     * 结算状态筛：ALL / SETTLED / PENDING_SETTLEMENT；空则默认 ALL。
+     * 结算状态筛：{@code ALL} / {@code SETTLED} / {@code PENDING_SETTLEMENT}；空默认已结算。
      */
-    @Schema(description = "结算状态筛 ALL/SETTLED/PENDING_SETTLEMENT")
+    @Schema(description = "结算状态筛 ALL/SETTLED/PENDING_SETTLEMENT；空默认 SETTLED")
     private String settlementStatus;
 
     /** 导出 Tab：SUMMARY 或 DETAIL。 */
@@ -83,9 +87,9 @@ public class ExportInpatientFeeDetailReportRequest {
     private String feeNatureContractNo;
 
     /**
-     * 汇总维度（仅 SUMMARY Tab 生效）：FIN_TYPE / DEPARTMENT / FEE_CATEGORY / ITEM；空则默认 FIN_TYPE。
+     * 汇总维度（仅 SUMMARY Tab 生效）：FIN_TYPE / DEPARTMENT / FEE_CATEGORY / ITEM / PATIENT；空则默认 FIN_TYPE。
      */
-    @Schema(description = "汇总维度 FIN_TYPE/DEPARTMENT/FEE_CATEGORY/ITEM")
+    @Schema(description = "汇总维度 FIN_TYPE/DEPARTMENT/FEE_CATEGORY/ITEM/PATIENT")
     private String summaryDimension;
 
     /**
@@ -95,13 +99,13 @@ public class ExportInpatientFeeDetailReportRequest {
     private List<ExcelExportColumnDto> exportColumns;
 
     /**
-     * 明细行合并模式（仅 DETAIL Tab 生效）：{@code LINE}（或不传/空）= 不合并；
-     * {@code BY_DEFINITION} = 同就诊块内按产品品规（{@code product_table+product_id+quantityUnit}，
-     * 无产品回落定价行 definitionId）合并后再展平行。非法非空值由 AppService Gate 抛
-     * {@code EX-RPT-IFD-102}。
+     * 明细行合并模式（仅 DETAIL Tab 生效）：空/不传默认 {@code BY_DEFINITION}；
+     * 显式 {@code LINE} = 不合并；{@code BY_DEFINITION} = 同就诊块内按产品品规
+     * （{@code product_table+product_id+quantityUnit}，无产品回落定价行 definitionId）合并后再展平行。
+     * 非法非空值由 AppService Gate 抛 {@code EX-RPT-IFD-102}。
      *
      * <p>SUMMARY Tab 忽略本字段；合并仅发生在导出扫描的各批块装配内，不做全窗再并。</p>
      */
-    @Schema(description = "明细行合并模式 LINE/BY_DEFINITION；空或 LINE 不合并（仅 DETAIL）")
+    @Schema(description = "明细行合并模式 LINE/BY_DEFINITION；空默认 BY_DEFINITION（仅 DETAIL）")
     private String lineMergeMode;
 }

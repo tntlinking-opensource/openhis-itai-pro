@@ -1,4 +1,7 @@
+import type { MedicationDispenseInventoryDetailDto } from '#/api/outpatient-pharmacy-dispense/outpatient-pharmacy-dispense.types';
 import type { TcmHerbGridDisplayRow } from '#/utils/tcm-prescription-display';
+
+import type { DispenseLocationStoreOption } from '../services/dispense-store-pick';
 
 /** 中西药 tab 角标：按处方块计数（非明细行数） */
 export interface DispenseRxKindBadgeCounts {
@@ -24,6 +27,8 @@ export interface DispenseQueuePatient {
   patientPhone?: string;
   /** 费用性质展示名（队列 contractDisplay；卡片底栏胶囊） */
   feeNatureLabel?: string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: string;
   rxCount: number;
 }
 
@@ -99,6 +104,10 @@ export interface DispensePrescriptionLine {
   sourceDispenseIds?: string[];
   /** 药品定义主键，批量扫码行级匹配用 */
   medicationId?: string;
+  /** 住院摆药：同一患者的分组键 */
+  patientKey?: string;
+  /** 住院摆药：床号和姓名 */
+  patientName?: string;
   itemName: string;
   /** 发药数量展示：接口 quantity + unitText（不拼单位 code） */
   quantity: string;
@@ -151,6 +160,20 @@ export interface DispensePrescriptionLine {
   pharmacy: string;
   /** 发放库房主键（库取追溯码、提交发药用） */
   dispenseLocationId?: string;
+  /**
+   * 该库房已启用货位时为 true。
+   * 无启用货位：不展示任何货位相关 UI；批号单框不拼货位名。
+   * 有启用货位：批号单框选项可带货位名；库存弹窗有货位名才出货位列。
+   */
+  locationStorePickEnabled?: boolean;
+  /** 开药/FIFO 发放事实货位主键；无货位时为空 */
+  locationStoreId?: string;
+  /** 发放事实货位名（有货位才有名；禁「库房级」占位） */
+  locationStoreName?: string;
+  /** 本库库存候选（货位+批号粒度的只读源） */
+  inventoryCandidates?: MedicationDispenseInventoryDetailDto[];
+  /** 发放库房下启用货位下拉；无货位能力时为空 */
+  locationStoreOptions?: DispenseLocationStoreOption[];
   /** 待发药且本库有批号候选时，按行选择批号（不可换库房） */
   inventoryPickOptions?: DispenseInventoryPickOption[];
   factory: string;

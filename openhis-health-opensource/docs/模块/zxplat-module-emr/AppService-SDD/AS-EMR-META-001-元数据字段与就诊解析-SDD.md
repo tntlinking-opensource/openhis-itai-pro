@@ -125,17 +125,17 @@ com/zxplat/plugin/emr/application/
 
 ### 3.5 IF-EMR-META-04 `create`
 
-**CreateMetadataFieldRequest**：fieldKey*, label*, dataType, editableDefault, valueSource*, sourcePath, sourceConfig, defaultValue, maskRule, formatPattern, sortOrder, isEnabled, remark
+**CreateMetadataFieldRequest**：fieldKey*, label*, dataType, editableDefault, isRequired, allowDelete, controlType, options, chsKeys, valueSource*, sourcePath, sourceConfig, defaultValue, maskRule, formatPattern, sortOrder, isEnabled, remark
 
-**编排序列**：Request → `CreateMetadataFieldDefCommand` → **`MetadataFieldDefDomainService#create`** → toDto
+**编排序列**：Gate 请求非空 → Pre 序列化 options/chsKeys 并校验 chsKeys 租户唯一 → Cmd `MetadataFieldDefDomainService#create` → Asm toDto（options/chsKeys 结构化出参）
 
 > Gap-EMR-META-001 **已关闭**（写侧 DomainService）。
 
 ### 3.6 IF-EMR-META-05 `update`
 
-**UpdateMetadataFieldRequest**：id* + 可选各字段（fieldKey 不可改）
+**UpdateMetadataFieldRequest**：id* + 可选各字段（fieldKey 不可改）；options/chsKeys 传空数组可清空
 
-**编排序列**：load → 增量 set → validateDefinition → save（写库点）
+**编排序列**：Gate id → Pre 增量 Command（chsKeys 唯一）→ Cmd `MetadataFieldDefDomainService#update` → Asm toDto
 
 ### 3.7 IF-EMR-META-06 `delete`
 
@@ -211,3 +211,4 @@ P0：fieldKey 唯一；引用阻止删除；resolveValues patientId 门禁。
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
 | v1.0 | 2026-09-24 | Mode B；metadataField / encounterMetadata 双 serviceName |
+| v1.1 | 2026-12-02 | **代码先行回写**：create/update 增补纸面控件、options、chsKeys；出参结构化 |

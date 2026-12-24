@@ -349,8 +349,16 @@ public interface DoctorStationAdviceConstants {
     /** EX-IP-ORD-103：签退存在已执行/已发药/待结算或已结算费用（IF-IP-DOR-16）。 */
     String EX_IP_ORD_103 = "EX-IP-ORD-103";
 
-    /** EX-IP-ORD-103 用户提示：已发生执行/发药/费用事实时禁止签退。 */
-    String MSG_INPATIENT_WITHDRAW_BLOCKED = "已执行、已发药或费用不可回退，无法签退";
+    /**
+     * EX-IP-ORD-103 兜底提示：已发生执行/发药/费用事实时禁止签退。
+     *
+     * <p>运行时由 {@code InpatientAdviceRevokeGate} 按已执行/待发药/已发未退完/费用分因拼装；
+     * 本常量仅作文档与极端兜底。</p>
+     *
+     * @see InpatientAdviceRevokeConstants
+     */
+    String MSG_INPATIENT_WITHDRAW_BLOCKED =
+        "该医嘱仍有已执行、待发药、已发药未退完或不可回退费用，无法签退";
 
     /** EX-IP-ORD-106：护理级别医嘱长临/并发门控（IF-IP-DOR-14/15 · BR-IP-ORD-026）。 */
     String EX_IP_ORD_106 = "EX-IP-ORD-106";
@@ -383,6 +391,15 @@ public interface DoctorStationAdviceConstants {
 
     /** 嘱托行须填写自由文本正文（entrustContent）。 */
     String MSG_ENTRUST_CONTENT_REQUIRED = "请填写嘱托内容";
+
+    /** 手术嘱托仅允许临时医嘱（BR-IP-ORD-028 扩）。 */
+    String MSG_SURGERY_ENTRUST_TEMPORARY_ONLY = "手术嘱托仅允许开立临时医嘱";
+
+    /** 嘱托细分类型非法（仅允许 SURGERY / SELF_BROUGHT_MED / 空）。 */
+    String MSG_ENTRUST_TYPE_INVALID = "嘱托类型无效";
+
+    /** 非嘱托行禁止写入嘱托细分类型。 */
+    String MSG_ENTRUST_TYPE_ONLY_ON_ENTRUST = "仅嘱托医嘱可设置嘱托类型";
 
     /** EX-ORD-308：门诊禁开嘱托医嘱（IF-DOR-11/14 · BR-ORD-032）。 */
     String EX_ORD_308 = "EX-ORD-308";
@@ -428,4 +445,49 @@ public interface DoctorStationAdviceConstants {
 
     /** IF-IP-DOR-28：源嘱不属于当前就诊。 */
     String MSG_CHANGE_DOSE_ENCOUNTER_MISMATCH = "改量源医嘱不属于当前就诊";
+
+    /**
+     * EX-IP-ORD-312：结算后嘱托改错门禁失败（非已结算 / 非嘱托 / 非开立人 / 病案已归档；IF-IP-DOR-29 · BR-IP-ORD-039）。
+     */
+    String EX_IP_ORD_312 = "EX-IP-ORD-312";
+
+    /** IF-IP-DOR-29：仅已结算（COMPLETED/DISCHARGED）就诊可改错嘱托。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_ENCOUNTER_NOT_SETTLED = "仅已结算患者可改错嘱托医嘱";
+
+    /** IF-IP-DOR-29：病案主档已归档禁止改错。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_CASE_ARCHIVED = "病案已归档，不可改错医嘱";
+
+    /** IF-IP-DOR-29：仅类目 52 嘱托可改错。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_NOT_ENTRUST = "仅嘱托医嘱允许结算后改错";
+
+    /** IF-IP-DOR-29：改错行须属于当前就诊。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_ENCOUNTER_MISMATCH = "嘱托医嘱不属于当前就诊，无法改错";
+
+    /** IF-IP-DOR-29：仅开立本人可改错。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_NOT_AUTHOR = "仅开立本人可改错此条嘱托医嘱";
+
+    /** IF-IP-DOR-29：改错请求主键必填。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_REQUEST_ID_REQUIRED = "嘱托改错时 requestId 不能为空";
+
+    /** IF-IP-DOR-29：改错开立时间必填。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_TIME_REQUIRED = "改错开立时间不能为空";
+
+    /** IF-IP-DOR-29：未停嘱却改停嘱时间。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_STOP_NOT_ALLOWED = "仅已停嘱的嘱托可改停嘱时间";
+
+    /** IF-IP-DOR-29：本条已被改错替换，禁止再改。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_ALREADY_CORRECTED = "该嘱托已改错过，不可再次改错";
+
+    /** IF-IP-DOR-29：本条是改错产物，禁止再改（禁止 A→B→C）。 */
+    String MSG_SETTLED_ENTRUST_CORRECTION_IS_SUCCESSOR = "改错后的嘱托不可再次改错";
+
+    /** IF-IP-DOR-29：改错后执行展示时刻相对开立时间顺延分钟数。 */
+    int SETTLED_ENTRUST_CORRECTION_EXECUTE_DELAY_MINUTES = 2;
+
+    /**
+     * IF-IP-DOR-29：代执行时刻（开立+顺延）不得晚于出院时间。
+     * 占位：%1$s=出院时间，%2$s=代执行时间。
+     */
+    String MSG_SETTLED_ENTRUST_CORRECTION_EXECUTE_AFTER_DISCHARGE =
+        "开立时间过晚：代执行时刻（开立+2分钟）不能晚于出院时间（出院 %1$s，代执行 %2$s）";
 }

@@ -7,7 +7,8 @@ package com.zxplat.domain.share.constants;
 /**
  * 耗材使用报表常量（AS-RPT-005 / AS-RPT-006）。
  *
- * <p>汇总主维对齐发药报表：耗材房 / 品规 / 类型 / 科室；默认 {@link #SUMMARY_DIMENSION_LOCATION}。
+ * <p>汇总主维：耗材房 / 品规 / 类型 / 科室 / 患者；默认 {@link #SUMMARY_DIMENSION_LOCATION}。
+ * {@link #SUMMARY_DIMENSION_PATIENT} 仅患者使用源有意义；科室领用源选此维时应用层不查领用路。
  * 科室领用侧领域仍用 {@link DeptIssueReportConstants#SUMMARY_DIMENSION_PHARMACY}，
  * 应用层在 LOCATION 维下 remap 后统一对外 {@code LOCATION:} 前缀。</p>
  *
@@ -15,12 +16,7 @@ package com.zxplat.domain.share.constants;
  */
 public interface ConsumableUsageReportConstants {
 
-    /**
-     * 汇总维度：按患者（遗留码；不入 init 下拉，默认不再回落此维）。
-     *
-     * @deprecated 产品已收敛为耗材房/品规/类型/科室主维；保留仅兼容旧请求
-     */
-    @Deprecated
+    /** 汇总维度：按患者（{@code patient_id}）；同患者净数量与进售价合计。 */
     String SUMMARY_DIMENSION_PATIENT = "PATIENT";
 
     /** 汇总维度：按开单/就诊科室（应用层预解析 encounter→organization）。 */
@@ -46,6 +42,9 @@ public interface ConsumableUsageReportConstants {
 
     /** 汇总维展示：按科室。 */
     String SUMMARY_DIMENSION_DEPARTMENT_LABEL = "按科室";
+
+    /** 汇总维展示：按患者。 */
+    String SUMMARY_DIMENSION_PATIENT_LABEL = "按患者";
 
     /** 明细来源：患者发放（DeviceDispense）。 */
     String SOURCE_CODE_PATIENT_DISPENSE = "PATIENT_DISPENSE";
@@ -77,16 +76,21 @@ public interface ConsumableUsageReportConstants {
     String RECORD_TYPE_REFUND_LABEL = "退发";
 
     /**
-     * 明细分页行合并模式：按发放行平铺（默认；不合并）。
+     * 明细分页行合并模式：按发放行平铺（须显式传；空默认走 {@link #LINE_MERGE_MODE_BY_DEFINITION}）。
      */
     String LINE_MERGE_MODE_LINE = "LINE";
 
     /**
-     * 明细分页行合并模式：按就诊+耗材定义[+单位]合并净量（仅患者发放源生效）。
+     * 明细分页行合并模式：按就诊+耗材定义[+单位]合并净量（仅患者发放源生效；空/不传默认本模式）。
      *
-     * <p>科室领用源传此模式时应用层按 LINE 平铺，不抛错。</p>
+     * <p>科室领用源传此模式时应用层按 LINE 平铺，不抛错。事实=库存消耗（已发/已退），不看账单结未结。</p>
      */
     String LINE_MERGE_MODE_BY_DEFINITION = "BY_DEFINITION";
+
+    /**
+     * 明细行合并默认模式：患者源按就诊+品规[+单位]净合计。
+     */
+    String DEFAULT_LINE_MERGE_MODE = LINE_MERGE_MODE_BY_DEFINITION;
 
     /** 导出 Tab：汇总。 */
     String EXPORT_TAB_SUMMARY = "SUMMARY";
@@ -100,8 +104,8 @@ public interface ConsumableUsageReportConstants {
     /** 明细分页/导出上限。 */
     int MAX_PAGE_SIZE = 100000;
 
-    /** 导出行数上限（与发退药记录同级防护）。 */
-    int EXPORT_MAX_ROWS = 5000;
+    /** 导出行数上限（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** Office Open XML 电子表格 MIME。 */
     String XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

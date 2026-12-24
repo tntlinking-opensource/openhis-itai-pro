@@ -11,7 +11,7 @@ import type {
 import type { ApiOptionItem } from '#/types/api-response';
 import type { ReportPrintColumnDef } from '#/utils/print/print-report-list';
 
-import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, toRef } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
@@ -44,12 +44,14 @@ import {
   SUMMARY_DIMENSION_ITEM,
   SUMMARY_DIMENSION_PHARMACY,
   summarizeMedicationDispenseReportApi,
+  LINE_MERGE_MODE_BY_DEFINITION,
 } from '#/api/report/medication-dispense';
 import TraceCodeTooltip from '#/components/trace/trace-code-tooltip.vue';
 import { useRequest } from '#/hooks/use-request';
 import { downloadBinaryExportFile } from '#/utils/export/download-binary-export';
 import { buildExcelExportColumns } from '#/utils/export/build-excel-export-columns';
 import { formatMoneyDisplay, formatPurchaseMoneyDisplay } from '#/utils/format/money-scale';
+import { useAdaptiveLocationStoreFilter } from '#/composables/use-adaptive-location-store-filter';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import {
   isReportRefundBySignedFields,
@@ -92,6 +94,7 @@ interface QueryState {
   dateTo: string;
   recordTypeCode?: string;
   pharmacyLocationId?: string;
+  locationStoreId?: string;
   medicationCategoryCodes: string[];
   dispenserPractitionerId?: string;
   drugKeyword: string;
@@ -119,11 +122,19 @@ const organizationOptions = ref<ApiOptionItem[]>([]);
 const feeNatureOptions = ref<ApiOptionItem[]>([]);
 const summaryRows = ref<MedicationDispenseSummaryRowDto[]>([]);
 const detailRows = ref<MedicationDispenseDetailRowDto[]>([]);
-const total = ref(0);
+/** 明细条数（与汇总行数分离，避免切 Tab 后「共 0 条」仍显示旧明细）。 */
+const detailTotal = ref(0);
+/** 汇总行数（仅汇总 Tab 工具条使用）。 */
+const summaryTotal = ref(0);
 const totalQuantity = ref<number | string>('');
 const purchaseTotalAmount = ref<number | string>('');
 const saleTotalAmount = ref<number | string>('');
 const tableScrollRef = ref<InstanceType<typeof ReportTableScroll> | null>(null);
+
+/**
+ * 查询序号：快速改筛/切 Tab 时丢弃过期回包，避免无关键字旧响应覆盖已筛选空结果。
+ */
+let querySeq = 0;
 
 const queryParams = reactive<QueryState>({
   pageNo: 1,
@@ -139,6 +150,19 @@ const queryParams = reactive<QueryState>({
   feeNatureContractNo: undefined,
   organizationId: undefined,
 });
+
+const pharmacyStoreFilter = useAdaptiveLocationStoreFilter({
+  resolveParentLocationIds: () => {
+    const id = String(queryParams.pharmacyLocationId ?? '').trim();
+    return id ? [id] : [];
+  },
+  locationStoreIdRef: toRef(queryParams, 'locationStoreId'),
+});
+
+async function handlePharmacyLocationChange() {
+  await pharmacyStoreFilter.reload();
+  handleQuery();
+}
 
 /** 去掉遗留 SOURCE_ALL，默认患者使用。 */
 function normalizeSourceOptions(items: ApiOptionItem[]): ApiOptionItem[] {
@@ -161,6 +185,13 @@ const defaultExportFileName = computed(() =>
 );
 
 const isSummaryTab = computed(() => queryParams.presentationMode === PRESENTATION_MODE_SUMMARY);
+
+/**
+ * 住院明细默认按患者就诊+品规合并（科室领用源后端按 LINE 忽略；无开关）。
+ */
+const isPatientDefinitionMerge = computed(
+  () => props.scope === 'inpatient' && !isSummaryTab.value,
+);
 
 const encounterNoLabel = computed(() => (props.scope === 'outpatient' ? '门诊号' : '住院号'));
 
@@ -220,7 +251,7 @@ const footerSummaryItems = computed(() => {
       },
     ];
   }
-  return [{ label: '明细行数', value: total.value }];
+  return [{ label: '明细行数', value: detailTotal.value }];
 });
 
 /** 汇总 Tab 仅「品规」维展示进/售单价。 */
@@ -266,13 +297,19 @@ const printColumnCatalog = computed<ReportPrintColumnDef[]>(() => {
   const cols: ReportPrintColumnDef[] = [
     { field: 'sourceText', title: '来源', align: 'center', widthWeight: 0.9 },
     { field: 'recordTypeText', title: '类型', align: 'center', widthWeight: 0.8 },
-    { field: 'businessTime', title: '业务时间', align: 'center', widthWeight: 1.3 },
+  ];
+  // 合并态隐藏业务时间（逐条差异）
+  if (!isPatientDefinitionMerge.value) {
+    cols.push({ field: 'businessTime', title: '业务时间', align: 'center', widthWeight: 1.3 });
+  }
+  cols.push(
     { field: 'pharmacyLocationName', title: '药房', align: 'center', widthWeight: 1 },
+    { field: 'locationStoreName', title: '货位', align: 'center', widthWeight: 0.9 },
     { field: 'patientName', title: '患者', align: 'center', widthWeight: 0.9 },
     { field: 'encounterNo', title: '就诊号', align: 'center', widthWeight: 1.1 },
     { field: 'feeNatureDisplay', title: '费用性质', align: 'center', widthWeight: 0.9 },
     { field: 'medTypeDisplay', title: '医疗类别', align: 'center', widthWeight: 0.9 },
-  ];
+  );
   // 住院才有病区/床号列
   if (props.scope === 'inpatient') {
     cols.push(
@@ -370,7 +407,7 @@ const { printFieldDialogRef, printSubmitting, handleOpenPrintFields, handlePrint
     hasPrintableData: () =>
       isSummaryTab.value
         ? summaryRows.value.length > 0
-        : total.value > 0 || detailRows.value.length > 0,
+        : detailTotal.value > 0 || detailRows.value.length > 0,
   });
 
 /** 跨页打印：汇总已一次返回；明细按当前筛选分页拉全量。 */
@@ -434,30 +471,40 @@ const { run: runInit, loading: initLoading } = useRequest(
 );
 
 const { run: runSummarize, loading: summarizeLoading } = useRequest(
-  (body) => summarizeMedicationDispenseReportApi(props.scope, body),
+  (body: Parameters<typeof summarizeMedicationDispenseReportApi>[1], seq: number) =>
+    summarizeMedicationDispenseReportApi(props.scope, body).then((data) => ({ data, seq })),
   {
     manual: true,
-    onSuccess: (data) => {
-      summaryRows.value = data?.rows ?? [];
-      totalQuantity.value = data?.totalQuantity ?? '';
+    onSuccess: (payload) => {
+      // 过期汇总回包：不改当前表
+      if (payload.seq !== querySeq) {
+        return;
+      }
+      summaryRows.value = payload.data?.rows ?? [];
+      totalQuantity.value = payload.data?.totalQuantity ?? '';
       // Type B：进价列角=当次汇总行净进价加总（与查询同筛选、与表内列一致）
       purchaseTotalAmount.value = sumReportPurchaseCornerFromRows(
         summaryRows.value as Array<Record<string, unknown>>,
         'purchaseNetAmount',
       );
-      saleTotalAmount.value = data?.saleTotalAmount ?? '';
-      total.value = summaryRows.value.length;
+      saleTotalAmount.value = payload.data?.saleTotalAmount ?? '';
+      summaryTotal.value = summaryRows.value.length;
     },
   },
 );
 
 const { run: runPageDetail, loading: detailLoading } = useRequest(
-  (body) => pageMedicationDispenseReportDetailApi(props.scope, body),
+  (body: Parameters<typeof pageMedicationDispenseReportDetailApi>[1], seq: number) =>
+    pageMedicationDispenseReportDetailApi(props.scope, body).then((data) => ({ data, seq })),
   {
     manual: true,
-    onSuccess: (data) => {
-      detailRows.value = data?.content ?? [];
-      total.value = Number(data?.totalCount ?? 0);
+    onSuccess: (payload) => {
+      // 过期明细回包：丢弃，避免无关键字旧页覆盖已筛选空表
+      if (payload.seq !== querySeq) {
+        return;
+      }
+      detailRows.value = payload.data?.content ?? [];
+      detailTotal.value = Number(payload.data?.totalCount ?? 0);
       // 明细分页不返回合计；页脚金额/数量合计置空避免误导
       totalQuantity.value = '';
       purchaseTotalAmount.value = '';
@@ -623,6 +670,14 @@ function resolveEncounterNo(row: MedicationDispenseDetailRowDto) {
   return row.encounterBusNo || '—';
 }
 
+/** 住院明细默认 BY_DEFINITION；门诊/汇总不传。 */
+function resolveLineMergeModeForRequest(): string | undefined {
+  if (props.scope !== 'inpatient' || isSummaryTab.value) {
+    return undefined;
+  }
+  return LINE_MERGE_MODE_BY_DEFINITION;
+}
+
 /** 校验业务时间并组装筛选体。 */
 function buildFilterPayload() {
   const dateRange = toReportApiDateTimeRangePrecise(queryParams.dateFrom, queryParams.dateTo);
@@ -643,6 +698,9 @@ function buildFilterPayload() {
       queryParams.recordTypeCode ||
       (recordTypeOptions.value[0]?.value ? String(recordTypeOptions.value[0].value) : undefined),
     pharmacyLocationId: preserveApiIdForRequest(queryParams.pharmacyLocationId),
+    locationStoreId: pharmacyStoreFilter.visible.value
+      ? pharmacyStoreFilter.preserveForRequest()
+      : undefined,
     medicationCategoryCodes:
       queryParams.medicationCategoryCodes.length > 0
         ? [...queryParams.medicationCategoryCodes]
@@ -653,8 +711,28 @@ function buildFilterPayload() {
     sourceCode: queryParams.sourceCode || SOURCE_CODE_PATIENT_DISPENSE,
     feeNatureContractNo: queryParams.feeNatureContractNo || undefined,
     organizationId: preserveApiIdForRequest(queryParams.organizationId),
+    lineMergeMode: resolveLineMergeModeForRequest(),
     keyDrugType: queryParams.keyDrugType || undefined,
   };
+}
+
+/**
+ * 查询开始时清空当前 Tab 结果，避免加载中仍展示上一筛选项下的旧行。
+ */
+function clearCurrentTabRows() {
+  if (isSummaryTab.value) {
+    summaryRows.value = [];
+    summaryTotal.value = 0;
+    totalQuantity.value = '';
+    purchaseTotalAmount.value = '';
+    saleTotalAmount.value = '';
+    return;
+  }
+  detailRows.value = [];
+  detailTotal.value = 0;
+  totalQuantity.value = '';
+  purchaseTotalAmount.value = '';
+  saleTotalAmount.value = '';
 }
 
 /** 拉取当前 Tab 数据。 */
@@ -663,17 +741,26 @@ async function getList() {
   if (!filters) {
     return;
   }
+  const seq = ++querySeq;
+  // Pre：先清空当前 Tab，保证「无命中」不会残留旧明细
+  clearCurrentTabRows();
   if (isSummaryTab.value) {
-    await runSummarize({
-      ...filters,
-      summaryDimension: queryParams.summaryDimension || SUMMARY_DIMENSION_PHARMACY,
-    });
+    await runSummarize(
+      {
+        ...filters,
+        summaryDimension: queryParams.summaryDimension || SUMMARY_DIMENSION_PHARMACY,
+      },
+      seq,
+    );
   } else {
-    await runPageDetail({
-      ...filters,
-      pageNo: queryParams.pageNo,
-      pageSize: queryParams.pageSize,
-    });
+    await runPageDetail(
+      {
+        ...filters,
+        pageNo: queryParams.pageNo,
+        pageSize: queryParams.pageSize,
+      },
+      seq,
+    );
   }
   await nextTick();
   tableScrollRef.value?.updateTableHeight();
@@ -730,6 +817,7 @@ async function handleReset() {
   queryParams.pageSize = 20;
   queryParams.recordTypeCode = undefined;
   queryParams.pharmacyLocationId = undefined;
+  pharmacyStoreFilter.clear();
   queryParams.medicationCategoryCodes = [];
   queryParams.keyDrugType = undefined;
   queryParams.dispenserPractitionerId = undefined;
@@ -779,6 +867,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="businessDateRange"
                 type="datetimerange"
+                unlink-panels
                 value-format="YYYY-MM-DD HH:mm:ss"
                 format="YYYY-MM-DD HH:mm:ss"
                 range-separator="至"
@@ -845,13 +934,30 @@ onMounted(async () => {
                 filterable
                 placeholder="全部"
                 :class="REPORT_QUERY_CONTROL"
-                @change="handleQuery"
+                @change="handlePharmacyLocationChange"
               >
                 <ElOption
                   v-for="item in toSelectOptions(pharmacyOptions)"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem v-if="pharmacyStoreFilter.visible.value" label="货位">
+              <ElSelect
+                v-model="queryParams.locationStoreId"
+                clearable
+                filterable
+                placeholder="全部"
+                :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+              >
+                <ElOption
+                  v-for="item in pharmacyStoreFilter.locationStoreOptions.value"
+                  :key="String(item.value)"
+                  :label="item.label"
+                  :value="String(item.value)"
                 />
               </ElSelect>
             </ElFormItem>
@@ -973,7 +1079,7 @@ onMounted(async () => {
       <template #toolbar>
         <ReportListToolbar
           :title="`${pageTitle} · ${isSummaryTab ? '汇总' : '明细'}`"
-          :total="isSummaryTab ? summaryRows.length : total"
+          :total="isSummaryTab ? summaryTotal : detailTotal"
         >
           <template #actions>
             <ElRadioGroup v-model="queryParams.presentationMode" @change="handleTabChange">
@@ -1134,6 +1240,7 @@ onMounted(async () => {
                 show-overflow-tooltip
               />
               <ElTableColumn
+                v-if="!isPatientDefinitionMerge"
                 prop="businessTime"
                 label="业务时间"
                 width="170"
@@ -1145,6 +1252,14 @@ onMounted(async () => {
                 prop="pharmacyLocationName"
                 label="药房"
                 width="120"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              />
+              <ElTableColumn
+                prop="locationStoreName"
+                label="货位"
+                width="96"
                 align="center"
                 header-align="center"
                 show-overflow-tooltip
@@ -1341,7 +1456,7 @@ onMounted(async () => {
           :summary-items="footerSummaryItems"
           :current-page="queryParams.pageNo"
           :page-size="isSummaryTab ? Math.max(summaryRows.length, 1) : queryParams.pageSize"
-          :total="isSummaryTab ? summaryRows.length : total"
+          :total="isSummaryTab ? summaryTotal : detailTotal"
           :layout="isSummaryTab ? 'total' : 'sizes, prev, pager, next, jumper'"
           @size-change="handlePageSizeChange"
           @current-change="handleCurrentPageChange"

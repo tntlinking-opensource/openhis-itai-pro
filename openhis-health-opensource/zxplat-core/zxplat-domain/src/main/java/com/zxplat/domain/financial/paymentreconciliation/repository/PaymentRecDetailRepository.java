@@ -30,6 +30,17 @@ public interface PaymentRecDetailRepository extends JpaRepository<PaymentRecDeta
     List<PaymentRecDetail> findAllByReconciliationIdIn(Collection<Long> reconciliationIds);
 
     /**
+     * 按支付头 + 渠道码批量查明细（费用明细/工作量页脚只取 DISCOUNT，避免整窗全渠道明细）。
+     *
+     * @param reconciliationIds 支付头主键
+     * @param payEnum           渠道码
+     * @return 该渠道明细
+     */
+    List<PaymentRecDetail> findAllByReconciliationIdInAndPayEnum(
+        Collection<Long> reconciliationIds,
+        String payEnum);
+
+    /**
      * 按平台结算号查未软删的医保统筹/个账明细（2601 冲正后回滚日结虚增用）。
      *
      * @param payTransNo 平台 {@code setl_id}（落在 {@code pay_trans_no}）

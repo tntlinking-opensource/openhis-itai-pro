@@ -10,7 +10,7 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * 药品目录导入内部行模型（模板 v1.0，56 列）。
+ * 药品目录导入内部行模型（模板 v1.2，60 列）。
  *
  * <p>术语列先存中文/原始文本，校验成功后由 {@link MedicationCatalogImportRowValidator} 回填 code 与数值/布尔。</p>
  */
@@ -84,6 +84,15 @@ public class MedicationCatalogImportRow {
     private String rxFlagText;
     private String nationalMonitorFlagText;
     private String centralPurchaseFlagText;
+    /** 一退两抗原文（是/否）。 */
+    private String oneRetreatTwoAntiFlagText;
+    /** 民族药类型原文（藏药/蒙药/维药 或 ZI01/ZI02/ZI03）。 */
+    private String ethnicMedicineTypeText;
+    /** 结余留用批次号原文（术语 label 或 code）。 */
+    private String surplusRetentionBatchText;
+    /** 是否活性原文（是/否）。 */
+    private String activeFlagText;
+    private String defaultMarkupRateText;
 
     // —— 解析结果 ——
     private String categoryCode;
@@ -131,6 +140,16 @@ public class MedicationCatalogImportRow {
     private Boolean rxFlag;
     private Boolean nationalMonitorFlag;
     private Boolean centralPurchaseFlag;
+    /** 一退两抗；空白默认 false。 */
+    private Boolean oneRetreatTwoAntiFlag;
+    /** 民族药类型 code（ZI01/ZI02/ZI03）；空表示不写。 */
+    private String ethnicMedicineTypeCode;
+    /** 结余留用批次号 code；空表示不写。 */
+    private String surplusRetentionBatchCode;
+    /** 是否活性；空表示走领域默认（新建为 true）。 */
+    private Boolean activeFlag;
+    /** 默认加价倍率；空表示不加价（写库 null）。 */
+    private BigDecimal defaultMarkupRate;
 
     /**
      * 文件内同键的后续行，或库内已有同键：写段跳过，不报错、不更新（支持整文件重导）。

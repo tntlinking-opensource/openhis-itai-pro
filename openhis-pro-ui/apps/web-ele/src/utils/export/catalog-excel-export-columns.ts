@@ -78,6 +78,7 @@ export const MEDICATION_CATALOG_EXPORT_COLUMNS: ExcelExportColumnPayload[] = toE
   '处方药标志',
   '国家重点监控药品',
   '集采药品',
+  '一退两抗',
 ]);
 
 /**

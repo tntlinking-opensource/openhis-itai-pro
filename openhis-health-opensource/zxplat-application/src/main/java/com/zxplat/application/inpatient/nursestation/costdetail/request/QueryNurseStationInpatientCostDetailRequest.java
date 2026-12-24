@@ -14,6 +14,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 import java.time.LocalDate;
+import java.util.List;
 
 /**
  * IF-IP-CDT-02：查询住院费用明细/汇总请求。
@@ -73,6 +74,20 @@ public class QueryNurseStationInpatientCostDetailRequest {
     private String keyword;
 
     /**
+     * 产品实际分类 code 多选（可选）：对应费用明细单分组「类型」（西药/治疗/检验等）；
+     * 空或 null 表示不按类型收窄（BR-IP-CDT-025）。
+     */
+    @Schema(description = "产品实际分类 code 多选（可选；空不过滤）")
+    private List<String> categoryCodes;
+
+    /**
+     * 病案结算类型 code 多选（可选）：目录 {@code mr_settlement_type_code}；
+     * 空或 null 表示不按病案结算项收窄（BR-IP-CDT-026）。
+     */
+    @Schema(description = "病案结算类型 code 多选（可选；空不过滤）")
+    private List<String> mrSettlementTypeCodes;
+
+    /**
      * 费用清单打印：成对剔除冲销留痕（原正向行 + refund_id 冲销行均不进入结果；
      * 冲销行可在查询日期窗外，仍剔除窗内已被冲销的原行）。页面 Tab 不传，保持留痕可见。
      */
@@ -80,10 +95,12 @@ public class QueryNurseStationInpatientCostDetailRequest {
     private Boolean excludeOffsetPairs;
 
     /**
-     * 业务单据打印：为 true 时费用清单/明细单**仅检验**出子账单、隐藏对应父账单。
-     * 检查/治疗仍出父项。页面 Tab 不传（默认 false）。国基打印入口传 true；其它院点勿传。
+     * 住院业务打印：为 true 时费用清单/明细单对**有诊疗子账单**的父行只出子账单、隐藏父账单
+     * （检验/检查/治疗等同；父子不同时出，避免金额双计）。
+     * 落账物理子账单原样出；SUMMARY：仅检查按槽位拆行，检验/治疗等同品归并「(×N)」（BR-IP-CDT-006）。
+     * 页面 Tab 不传（默认 false）。国基住院打印入口传 true；其它院点勿传。
      */
-    @Schema(description = "打印是否展开检验子项账单（默认 false）")
+    @Schema(description = "打印是否只出诊疗子账单、隐藏父账单（默认 false；国基住院打印 true）")
     private Boolean printExpandPackageChildren;
 
     /**
@@ -93,4 +110,12 @@ public class QueryNurseStationInpatientCostDetailRequest {
      */
     @Schema(description = "麻醉统计：true=仅麻醉申请执行费用+挂麻醉申请父项的手麻计费；默认不过滤")
     private Boolean anesthesiaStatisticsOnly;
+
+    /**
+     * 手术统计：为 true 时仅保留手术申请相关费用，以及手麻计费中
+     * based_on 父亲项目属于手术申请的划价费用；明细/汇总/合计同一口径。
+     * 与麻醉统计互斥由前端保证；页面未勾选或不传时不过滤。
+     */
+    @Schema(description = "手术统计：true=仅手术相关费用+挂手术父项的手麻计费；默认不过滤")
+    private Boolean surgeryStatisticsOnly;
 }

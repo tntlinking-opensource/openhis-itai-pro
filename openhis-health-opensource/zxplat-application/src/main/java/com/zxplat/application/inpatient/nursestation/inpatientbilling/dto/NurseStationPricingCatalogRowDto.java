@@ -98,6 +98,20 @@ public class NurseStationPricingCatalogRowDto {
     @Schema(description = "默认划价单位下单价（展示用）")
     private BigDecimal unitPrice;
 
+    /**
+     * 财务类型编码（命中定价行 {@code type_code} / {@code fin_type_code}）。
+     *
+     * <p>仅划价选品展示；写路径不以本字段落账或分支。</p>
+     */
+    @Schema(description = "财务类型编码（fin_type_code）")
+    private String itemTypeCode;
+
+    /**
+     * 财务类型展示名（术语 {@code fin_type_code}；未命中字典时可空）。
+     */
+    @Schema(description = "财务类型展示名")
+    private String itemTypeCodeDictText;
+
     /** 诊疗活动定义 id。 */
     @Schema(description = "诊疗活动定义 id")
     @JsonSerialize(using = ToStringSerializer.class)

@@ -56,9 +56,11 @@ public class InpatientReturnMedicinePatientQueueAssembler {
                     continue;
                 }
             }
-            // 已退 Tab：仅保留仅有 REFUNDED 且无待退的就诊
+            // 已退 Tab：有已退或已驳回就留下，同就诊还有待退也不挡
             if (InpatientPharmacyReturnQueueTab.COMPLETED.equalsIgnoreCase(normalizedTab)) {
-                if (!DispenseStatus.REFUNDED.getCode().equals(agg)) {
+                boolean refunded = DispenseStatus.REFUNDED.getCode().equals(agg);
+                boolean declinedRefund = DispenseStatus.DECLINED.getCode().equals(agg);
+                if (!refunded && !declinedRefund) {
                     continue;
                 }
             }

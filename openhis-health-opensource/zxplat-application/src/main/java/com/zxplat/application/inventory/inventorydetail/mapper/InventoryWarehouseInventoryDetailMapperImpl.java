@@ -67,6 +67,7 @@ public class InventoryWarehouseInventoryDetailMapperImpl implements InventoryWar
             request.getZeroStockOnly(), request.getExpireWithinDays(), request.getInventoryStatusEnums(),
             request.getItemTable());
         q.setEffectiveWarehouseIds(effectiveWarehouseIds);
+        q.setLocationStoreIds(request.getLocationStoreIds());
         return q;
     }
 
@@ -90,6 +91,7 @@ public class InventoryWarehouseInventoryDetailMapperImpl implements InventoryWar
             request.getZeroStockOnly(), request.getExpireWithinDays(), request.getInventoryStatusEnums(),
             request.getItemTable());
         q.setEffectiveWarehouseIds(effectiveWarehouseIds);
+        q.setLocationStoreIds(request.getLocationStoreIds());
         return q;
     }
 
@@ -113,6 +115,7 @@ public class InventoryWarehouseInventoryDetailMapperImpl implements InventoryWar
             request.getZeroStockOnly(), request.getExpireWithinDays(), request.getInventoryStatusEnums(),
             request.getItemTable());
         q.setEffectiveWarehouseIds(effectiveWarehouseIds);
+        q.setLocationStoreIds(request.getLocationStoreIds());
         return q;
     }
 
@@ -224,6 +227,8 @@ public class InventoryWarehouseInventoryDetailMapperImpl implements InventoryWar
         dto.setQuantity(model.getQuantity());
         dto.setUnitCode(model.getUnitCode());
         dto.setWarehouseId(model.getWarehouseId());
+        // 货位：现库列表/快照写路径需要带出
+        dto.setLocationStoreId(model.getLocationStoreId());
         dto.setSupplierId(model.getSupplierId());
         dto.setInventoryStatusEnum(model.getInventoryStatusEnum());
         // BR-INV-DTL-026：列表不展示 InventoryItem.trace_no 逗号串
@@ -253,6 +258,7 @@ public class InventoryWarehouseInventoryDetailMapperImpl implements InventoryWar
             .setMerchandiseName(row.getMerchandiseName())
             .setCategoryLabel(row.getCategoryLabel())
             .setWarehouseName(row.getWarehouseName())
+            .setLocationStoreName(row.getLocationStoreName())
             .setTotalVolume(row.getTotalVolume())
             .setManufacturer(row.getManufacturer())
             .setLotNumber(row.getLotNumber())
@@ -460,6 +466,7 @@ public class InventoryWarehouseInventoryDetailMapperImpl implements InventoryWar
         dto.setWbStr(model.getWbStr());
         dto.setLotNumber(model.getLotNumber());
         dto.setWarehouseId(model.getWarehouseId());
+        dto.setLocationStoreId(model.getLocationStoreId());
         dto.setSupplierId(model.getSupplierId());
         dto.setQuantity(model.getQuantity());
         dto.setPackageUnitRatio(model.getPackageUnitRatio());
@@ -498,6 +505,7 @@ public class InventoryWarehouseInventoryDetailMapperImpl implements InventoryWar
             .setMerchandiseName(row.getMerchandiseName())
             .setCategoryLabel(row.getCategoryLabel())
             .setWarehouseName(row.getWarehouseName())
+            .setLocationStoreName(row.getLocationStoreName())
             .setTotalVolume(row.getTotalVolume())
             .setManufacturer(row.getManufacturer())
             .setLotNumber(row.getLotNumber())
@@ -569,6 +577,8 @@ public class InventoryWarehouseInventoryDetailMapperImpl implements InventoryWar
         cmd.setItemId(row.getItemId());
         cmd.setChargeItemDefinitionId(row.getChargeItemDefinitionId());
         cmd.setWarehouseId(row.getWarehouseId());
+        // 货位：自现库行原样写入快照
+        cmd.setLocationStoreId(row.getLocationStoreId());
         cmd.setSupplierId(row.getSupplierId());
         cmd.setProductBusNo(row.getProductBusNo());
         cmd.setName(row.getName());

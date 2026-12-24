@@ -1,6 +1,6 @@
 # DM-ADM-008 DeviceDefinition 器材定义 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-ADM-008-DeviceDefinition-器材定义.md`（**v1.13**，本 SDD 与 DM 当期锁定版本对齐；含病案结算类型、是否收费耗材、五类计量单位贯通、`unit_code` 术语、耗材目录应用契约）  
+> **对应 DM**：`docs/领域/DomainModel/DM-ADM-008-DeviceDefinition-器材定义.md`（**v1.20**，本 SDD 与 DM 当期锁定版本对齐；含病案结算类型、是否收费耗材、五类计量单位贯通、`unit_code` 术语、耗材目录应用契约；`ybFlag` UI 隐藏；国基前端取消收费必填/位数弹窗、保留 21 位自动高值 + 粘贴去空格）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：Administration（管理域 · 器材目录主数据）  
 > **聚合**：DeviceDefinition（子实体见 §4）
@@ -128,10 +128,10 @@
 | `hvcmFlag` | `Boolean` | 否 | 高值器材标志 |
 | `chargeableFlag` | `Boolean` | 否 | 是否收费耗材（与界面/导入列「收费耗材」同向；导入空白默认 true） |
 | `approvalNumber` | `String` | 否 | 批准文号 |
-| `ybFlag` | `Boolean` | 否 | 医保标记 |
-| `ybNo` | `String` | 否 | 医保编码 |
-| `ybOrgNo` | `String` | 否 | 医药机构目录编码 |
-| `ybMatchFlag` | `Boolean` | 否 | 医保对码标记 |
+| `ybFlag` | `Boolean` | 否 | 医保标记（意图位，非结算门闸；产品维护页不展示勾选，选码/CHS 可静默写） |
+| `ybNo` | `String` | 否 | 医保编码（结算/3301 硬门槛） |
+| `ybOrgNo` | `String` | 否 | 医药机构目录编码（废弃优先口径，对照以 `ybNo` 为准） |
+| `ybMatchFlag` | `Boolean` | 否 | 医保对码标记（3301/3302 状态，非偏好） |
 | `chrgitmLv` | `Integer` | 否 | 医保等级 |
 | `mrSettlementTypeCode` | `String` | 否 | 病案结算类型（术语 `mr_settlement_type_code`） |
 | `statusEnum` | `String` | 是 | 发布状态（存 `PublicationStatus.code`） |
@@ -411,10 +411,10 @@
 | `stockUnitCode` | `String` | 否 | 库存单位（写入 `stock_unit_code`）；**仅空白修剪**：`null`/空串归一为 `null`，不计入 `assertImportItemValid` 必填 |
 | `orgId` | `Long` | 否 | 所属科室 |
 | `locationId` | `Long` | 否 | 所在位置 |
-| `ybFlag` | `Boolean` | 否 | 医保标记 |
+| `ybFlag` | `Boolean` | 否 | 医保标记（意图位；产品 UI 不展示） |
 | `ybNo` | `String` | 否 | 医保编码 |
 | `ybOrgNo` | `String` | 否 | 医药机构目录编码 |
-| `ybMatchFlag` | `Boolean` | 否 | 医保对码标记 |
+| `ybMatchFlag` | `Boolean` | 否 | 医保对码标记（3301/3302 状态） |
 | `chrgitmLv` | `Integer` | 否 | 医保等级 |
 | `description` | `String` | 否 | 器材说明 |
 
@@ -439,10 +439,10 @@
 | 字段 | 类型 | 说明 |
 | ---- | ---- | ---- |
 | `id` | `Long` | 器材定义标识 |
-| `ybFlag` | `Boolean` | 医保标记 |
+| `ybFlag` | `Boolean` | 医保标记（意图位；产品 UI 不展示） |
 | `ybNo` | `String` | 医保编码 |
 | `ybOrgNo` | `String` | 医药机构目录编码 |
-| `ybMatchFlag` | `Boolean` | 对码标记 |
+| `ybMatchFlag` | `Boolean` | 对码标记（3301/3302 状态） |
 | `chrgitmLv` | `Integer` | 医保等级 |
 
 | 绑定项 | 内容 |
@@ -630,6 +630,8 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-17 | **国基耗材前端回更**：与 DM **v1.20** 对齐——取消收费必填/位数弹窗，保留 21 位自动高值 + 粘贴去空格；见院点 README，非领域 BR |
+| 2026-11-14 | **医保字段口径**：§4.2 `ybFlag`/`ybMatchFlag`/`ybNo` 与 DM **v1.19** 对齐（UI 隐藏医保标记；对码=3301 状态）；国基前端行为见院点 README（2026-11-17 已回更），非领域 BR |
 | 2026-10-06 | **WH-BND001 选品消费方**：`getDeviceManageInit` 不再作为绑定页耗材选品主路径；对齐 **DM-CUS-005** v1.0.7 |
 | 2026-08-14 | **收费耗材同向 / 导入 v1.4**：§4.2 `chargeableFlag` 与界面/导入列同向；应用层模板废止「不收费耗材」取反；对齐 DM **v1.13** |
 | 2026-07-15 | **参考价 / 批号真价**：§5.3 增补 `listDeviceLotPrices`；维护态 `purchasePrice`/`retailPrice` 文案对齐采购参考价/零售参考价；对齐 DM **v1.10** |

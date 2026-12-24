@@ -8,15 +8,23 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 
 import com.zxplat.application.basic.chargediscountconfig.dto.ChargeDiscountConfigDto;
 import com.zxplat.application.basic.chargediscountconfig.dto.ChargeDiscountConfigPageInitDto;
+import com.zxplat.application.basic.chargediscountconfig.dto.ChargeDiscountPackageDetailDto;
 import com.zxplat.application.basic.chargediscountconfig.dto.DiscountCatalogOptionDto;
 import com.zxplat.application.basic.chargediscountconfig.mapper.ChargeDiscountConfigMapper;
 import com.zxplat.application.basic.chargediscountconfig.request.ChangeChargeDiscountConfigStatusRequest;
+import com.zxplat.application.basic.chargediscountconfig.request.ChargeDiscountPackageScopeRequest;
 import com.zxplat.application.basic.chargediscountconfig.request.CreateChargeDiscountConfigRequest;
+import com.zxplat.application.basic.chargediscountconfig.request.DeactivateChargeDiscountPackageRequest;
 import com.zxplat.application.basic.chargediscountconfig.request.DeleteChargeDiscountConfigRequest;
+import com.zxplat.application.basic.chargediscountconfig.request.GetChargeDiscountPackageRequest;
 import com.zxplat.application.basic.chargediscountconfig.request.ModifyChargeDiscountConfigRequest;
 import com.zxplat.application.basic.chargediscountconfig.request.PageChargeDiscountConfigsRequest;
+import com.zxplat.application.basic.chargediscountconfig.request.SaveChargeDiscountPackageRequest;
 import com.zxplat.application.basic.chargediscountconfig.request.SearchDiscountCatalogOptionsRequest;
 import com.zxplat.application.basic.chargediscountconfig.response.CreateChargeDiscountConfigResponse;
+import com.zxplat.application.basic.chargediscountconfig.response.SaveChargeDiscountPackageResponse;
+import com.zxplat.domain.custom.chargediscountconfig.command.ChargeDiscountPackageScopeCommand;
+import com.zxplat.domain.custom.chargediscountconfig.command.SaveChargeDiscountPackageCommand;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
@@ -24,7 +32,6 @@ import com.zxplat.framework.core.application.paging.PageWindowGate;
 import com.zxplat.domain.administration.devicedefinition.entity.DeviceDefinition;
 import com.zxplat.domain.administration.devicedefinition.service.DeviceDefinitionQueryService;
 import com.zxplat.domain.custom.chargediscountconfig.command.ChangeChargeDiscountConfigStatusCommand;
-import com.zxplat.domain.custom.chargediscountconfig.command.DeleteChargeDiscountConfigCommand;
 import com.zxplat.domain.custom.chargediscountconfig.queries.ChargeDiscountConfigPageQuery;
 import com.zxplat.domain.custom.chargediscountconfig.queries.model.ChargeDiscountConfigQueryModel;
 import com.zxplat.domain.custom.chargediscountconfig.service.ChargeDiscountConfigDomainService;
@@ -33,12 +40,17 @@ import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefini
 import com.zxplat.domain.medication.medicationdefinition.queries.MedicationDefinitionCatalogPageQuery;
 import com.zxplat.domain.medication.medicationdefinition.queries.model.MedicationDefinitionPageQueryModel;
 import com.zxplat.domain.medication.medicationdefinition.service.MedicationDefinitionQueryService;
+import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemDefinitionQueryService;
+import com.zxplat.domain.share.constants.AggregateTypeConstants;
 import com.zxplat.domain.share.constants.ChargeDiscountConfigConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.ChargeDiscountConfigStatus;
+import com.zxplat.domain.share.enums.ChargeDiscountScheme;
 import com.zxplat.domain.share.utils.EnumUtil;
+import com.zxplat.framework.core.infrastructure.sequence.BusinessSequenceService;
+import org.springframework.jdbc.core.JdbcTemplate;
 import com.zxplat.domain.workflow.activitydefinition.entity.ActivityDefinition;
 import com.zxplat.domain.workflow.activitydefinition.queries.ActivityDefinitionPageQuery;
 import com.zxplat.domain.workflow.activitydefinition.queries.model.ActivityDefinitionPageQueryModel;
@@ -98,18 +110,25 @@ public class ChargeDiscountConfigAppService {
     private final PageWindowGate pageWindowGate;
     /** 写路径操作人门控（B.6.5）。 */
     private final CurrentPractitionerResolver currentPractitionerResolver;
+    /** 套餐 busNo 序号（前缀 {@link AggregateTypeConstants#CHARGE_DISCOUNT_CONFIG}）。 */
+    private final BusinessSequenceService businessSequenceService;
+    /** 目录包装单价（SALE）批量解析。 */
+    private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
+    /** 发号前对齐库内已有 CDC 最大后缀。 */
+    private final JdbcTemplate jdbcTemplate;
 
     /**
-     * 加载配置页初始化数据（IF-CDC-01）：三大目录表选项与状态枚举；不下发 scope/mode。
+     * 加载配置页初始化数据（IF-CDC-01）：三大目录表、状态、套餐方案下拉。
      *
      * @return 初始化 DTO
      */
     public ChargeDiscountConfigPageInitDto loadChargeDiscountConfigPageInit() {
         // Gate：只读初始化，不写库
-        // Asm：组装三大目录 Option + 状态 Option
+        // Asm：组装三大目录 / 状态 / 方案 Option
         ChargeDiscountConfigPageInitDto dto = new ChargeDiscountConfigPageInitDto();
         dto.setProductTableOptions(this.buildProductTableOptions());
         dto.setStatusOptions(EnumUtil.toOptions(ChargeDiscountConfigStatus.class));
+        dto.setSchemeOptions(EnumUtil.toOptions(ChargeDiscountScheme.class));
         return dto;
     }
 
@@ -129,6 +148,8 @@ public class ChargeDiscountConfigAppService {
         ChargeDiscountConfigPageQuery pageQuery = new ChargeDiscountConfigPageQuery();
         pageQuery.setPageNo(request.getPageNo());
         pageQuery.setPageSize(request.getPageSize());
+        pageQuery.setPackageName(trimToNull(request.getPackageName()));
+        pageQuery.setSchemeEnum(trimToNull(request.getSchemeEnum()));
         pageQuery.setProductTable(trimToNull(request.getProductTable()));
         pageQuery.setStatusEnum(trimToNull(request.getStatusEnum()));
         pageQuery.setKeyword(trimToNull(request.getKeyword()));
@@ -147,7 +168,7 @@ public class ChargeDiscountConfigAppService {
     }
 
     /**
-     * 新增收费折扣配置（IF-CDC-03）：大类行或单项行，可选折扣率。
+     * 新增收费折扣配置（IF-CDC-03）：套餐 + 方案 + 大类/单项命中键。
      *
      * @param request 创建请求
      * @return 新行主键
@@ -159,14 +180,24 @@ public class ChargeDiscountConfigAppService {
                 ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
                 "新增失败：请求体不能为空");
         }
-        // Gate：互斥行形态、费率区间、表名白名单
-        this.assertCreateOrModifyShape(request.getProductTable(), request.getCategoryCode(),
-            request.getProductId(), request.getDiscountRate(), "新增");
+        // Gate：套餐/方案/命中键/值域
+        this.assertCreateOrModifyShape(
+            request.getPackageName(),
+            request.getSchemeEnum(),
+            request.getProductTable(),
+            request.getCategoryCode(),
+            request.getProductId(),
+            request.getDiscountRate(),
+            request.getDiscountAmount(),
+            "新增");
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
             "请先登录后再新增收费折扣配置");
-        // Pre：目录大类或产品定义须存在，防止悬空引用
+        // Pre：目录大类或产品定义须存在，防止悬空引用；无编号则生成 CDC 序号
         this.assertCatalogExists(request.getProductTable(), request.getCategoryCode(), request.getProductId());
+        if (StringUtils.isEmpty(request.getBusNo())) {
+            request.setBusNo(this.nextChargeDiscountBusNo());
+        }
         // Cmd：领域创建（唯一键与不变式二次校验）
         Long id = chargeDiscountConfigDomainService.createChargeDiscountConfig(
             chargeDiscountConfigMapper.toCreateCommand(request, operatorId));
@@ -178,29 +209,253 @@ public class ChargeDiscountConfigAppService {
     }
 
     /**
-     * 修改收费折扣配置（IF-CDC-04）：命中键与折扣率全量覆盖。
+     * 修改收费折扣配置（IF-CDC-04）：停用旧行后新建，返回新主键。
      *
-     * @param request 修改请求（含 id）
+     * @param request 修改请求（含旧 id）
+     * @return 新行主键
      */
-    public void modifyChargeDiscountConfig(ModifyChargeDiscountConfigRequest request) {
-        // Gate：主键、互斥行形态与费率
+    public CreateChargeDiscountConfigResponse modifyChargeDiscountConfig(ModifyChargeDiscountConfigRequest request) {
+        // Gate：主键、套餐/方案/命中键与值域
         if (request == null || request.getId() == null) {
             throw new BusinessException(
                 ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
                 "修改失败：配置主键不能为空");
         }
-        this.assertCreateOrModifyShape(request.getProductTable(), request.getCategoryCode(),
-            request.getProductId(), request.getDiscountRate(), "修改");
+        this.assertCreateOrModifyShape(
+            request.getPackageName(),
+            request.getSchemeEnum(),
+            request.getProductTable(),
+            request.getCategoryCode(),
+            request.getProductId(),
+            request.getDiscountRate(),
+            request.getDiscountAmount(),
+            "修改");
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
             "请先登录后再修改收费折扣配置");
-        // Pre：行须存在；目录键须可解析
-        chargeDiscountConfigQueryService.getChargeDiscountConfig(request.getId());
+        // Pre：旧行须存在；目录键须可解析；编号默认沿用旧行
+        ChargeDiscountConfigQueryModel oldRow =
+            chargeDiscountConfigQueryService.getChargeDiscountConfig(request.getId());
         this.assertCatalogExists(request.getProductTable(), request.getCategoryCode(), request.getProductId());
-        // Cmd：领域修改并发布变更事件
-        chargeDiscountConfigDomainService.modifyChargeDiscountConfig(
+        if (StringUtils.isEmpty(request.getBusNo())) {
+            request.setBusNo(oldRow.getBusNo());
+        }
+        // Cmd：领域停用旧行并新建
+        Long newId = chargeDiscountConfigDomainService.modifyChargeDiscountConfig(
             chargeDiscountConfigMapper.toModifyCommand(request, operatorId));
-        log.info("Modified charge discount config: {}", request.getId());
+        log.info("Modified charge discount config: oldId={}, newId={}", request.getId(), newId);
+        // Asm：回传新主键，前端刷新列表
+        CreateChargeDiscountConfigResponse response = new CreateChargeDiscountConfigResponse();
+        response.setId(newId);
+        return response;
+    }
+
+    /**
+     * 整包保存折扣套餐（IF-CDC-08）：一套餐名/方案 + 多选大类/单项；编辑时停用同名 ACTIVE 后重建。
+     *
+     * @param request 整包请求
+     * @return 新建行主键列表
+     */
+    public SaveChargeDiscountPackageResponse saveChargeDiscountPackage(SaveChargeDiscountPackageRequest request) {
+        // Gate：请求与范围
+        if (request == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                "整包保存失败：请求体不能为空");
+        }
+        if (request.getScopes() == null || request.getScopes().isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                "整包保存失败：请至少勾选一个大类或单项");
+        }
+        // Gate：套餐头与方案值域（命中键在循环内逐条校验）
+        this.assertPackageHeader(
+            request.getPackageName(),
+            request.getSchemeEnum(),
+            request.getDiscountRate(),
+            request.getDiscountAmount(),
+            "整包保存");
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+            "请先登录后再保存折扣套餐");
+
+        // Pre：逐条校验目录存在性
+        List<ChargeDiscountPackageScopeCommand> scopeCommands = new ArrayList<>();
+        for (ChargeDiscountPackageScopeRequest scope : request.getScopes()) {
+            if (scope == null) {
+                continue;
+            }
+            this.assertCreateOrModifyShape(
+                request.getPackageName(),
+                request.getSchemeEnum(),
+                scope.getProductTable(),
+                scope.getCategoryCode(),
+                scope.getProductId(),
+                request.getDiscountRate(),
+                request.getDiscountAmount(),
+                "整包保存");
+            this.assertCatalogExists(scope.getProductTable(), scope.getCategoryCode(), scope.getProductId());
+            ChargeDiscountPackageScopeCommand scopeCmd = new ChargeDiscountPackageScopeCommand();
+            scopeCmd.setProductTable(scope.getProductTable());
+            scopeCmd.setCategoryCode(scope.getCategoryCode());
+            scopeCmd.setProductId(scope.getProductId());
+            scopeCommands.add(scopeCmd);
+        }
+        if (scopeCommands.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                "整包保存失败：请至少勾选一个大类或单项");
+        }
+
+        // Pre：编辑带旧号仅用于停用；新建行一律发新号（禁止沿用）
+        boolean replace = Boolean.TRUE.equals(request.getReplaceExisting());
+        String previousBusNo = trimToNull(request.getBusNo());
+        if (replace && previousBusNo == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                "编辑套餐失败：缺少原套餐编号");
+        }
+        String newBusNo = this.nextChargeDiscountBusNo();
+        // Cmd：领域按旧号停用（可选）+ 以新号批量新建
+        SaveChargeDiscountPackageCommand command = new SaveChargeDiscountPackageCommand();
+        command.setBusNo(newBusNo);
+        command.setPreviousBusNo(previousBusNo);
+        command.setPackageName(request.getPackageName());
+        command.setSchemeEnum(request.getSchemeEnum());
+        command.setDiscountRate(request.getDiscountRate());
+        command.setDiscountAmount(request.getDiscountAmount());
+        command.setRemark(request.getRemark());
+        command.setOrgId(request.getOrgId());
+        command.setOperatorId(operatorId);
+        command.setReplaceExisting(request.getReplaceExisting());
+        command.setScopes(scopeCommands);
+        List<Long> ids = chargeDiscountConfigDomainService.saveChargeDiscountPackage(command);
+        log.info(
+            "Saved charge discount package: name={}, newBusNo={}, previousBusNo={}, lines={}",
+            request.getPackageName(),
+            newBusNo,
+            previousBusNo,
+            ids.size());
+
+        // Asm：回传主键列表、套餐名与新编号
+        SaveChargeDiscountPackageResponse response = new SaveChargeDiscountPackageResponse();
+        response.setIds(ids);
+        response.setPackageName(trimToNull(request.getPackageName()));
+        response.setBusNo(newBusNo);
+        return response;
+    }
+
+    /**
+     * 按套餐编号加载整包详情（IF-CDC-09），供编辑回填多选勾选。
+     *
+     * @param request 套餐 busNo 与可选状态
+     * @return 整包详情（含明细行）
+     */
+    public ChargeDiscountPackageDetailDto getChargeDiscountPackage(GetChargeDiscountPackageRequest request) {
+        // Gate：编号必填
+        if (request == null || StringUtils.isEmpty(request.getBusNo())) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                "查询套餐失败：套餐编号不能为空");
+        }
+        String statusEnum = trimToNull(request.getStatusEnum());
+        // Pre：默认只拉 ACTIVE，避免历史停用行干扰勾选回填
+        if (statusEnum == null) {
+            statusEnum = ChargeDiscountConfigStatus.ACTIVE.getCode();
+        }
+        List<ChargeDiscountConfigQueryModel> models =
+            chargeDiscountConfigQueryService.listByBusNo(request.getBusNo().trim(), statusEnum);
+        if (models.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_NOT_FOUND, "套餐不存在或没有对应状态的配置行");
+        }
+        // Asm：投影明细并聚合头信息
+        List<ChargeDiscountConfigDto> lines = new ArrayList<>();
+        for (ChargeDiscountConfigQueryModel model : models) {
+            ChargeDiscountConfigDto dto = chargeDiscountConfigMapper.toDto(model);
+            if (dto != null) {
+                lines.add(dto);
+            }
+        }
+        this.enrichConfigRows(lines);
+        return this.buildPackageDetail(lines);
+    }
+
+    /**
+     * 分页查询折扣套餐（IF-CDC-10）：按 busNo 聚合多行范围为一条列表记录。
+     *
+     * @param request 筛选与分页
+     * @return 套餐分页
+     */
+    public PagedResult<ChargeDiscountPackageDetailDto> pageChargeDiscountPackages(
+        PageChargeDiscountConfigsRequest request
+    ) {
+        // Gate：分页窗口
+        pageWindowGate.requirePositivePageWindow(
+            request,
+            ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+            "分页查询套餐失败：pageNo/pageSize 须为正整数");
+        // Pre：先拉足够多行再内存按编号聚合（配置量可控）
+        ChargeDiscountConfigPageQuery pageQuery = new ChargeDiscountConfigPageQuery();
+        pageQuery.setPageNo(1);
+        pageQuery.setPageSize(500);
+        pageQuery.setPackageName(trimToNull(request.getPackageName()));
+        pageQuery.setSchemeEnum(trimToNull(request.getSchemeEnum()));
+        pageQuery.setProductTable(trimToNull(request.getProductTable()));
+        pageQuery.setStatusEnum(trimToNull(request.getStatusEnum()));
+        pageQuery.setKeyword(trimToNull(request.getKeyword()));
+        Page<ChargeDiscountConfigQueryModel> page =
+            chargeDiscountConfigQueryService.pageChargeDiscountConfigs(pageQuery);
+        List<ChargeDiscountConfigDto> allLines = new ArrayList<>();
+        for (ChargeDiscountConfigQueryModel model : page.getContent()) {
+            ChargeDiscountConfigDto dto = chargeDiscountConfigMapper.toDto(model);
+            if (dto != null) {
+                allLines.add(dto);
+            }
+        }
+        this.enrichConfigRows(allLines);
+
+        // Asm：按 busNo 分组（改名后旧名 INACTIVE 与新名 ACTIVE 共号，只出一行）
+        Map<String, List<ChargeDiscountConfigDto>> grouped = new HashMap<>();
+        for (ChargeDiscountConfigDto line : allLines) {
+            String busNo = line.getBusNo();
+            if (StringUtils.isEmpty(busNo)) {
+                continue;
+            }
+            List<ChargeDiscountConfigDto> bucket = grouped.get(busNo);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                grouped.put(busNo, bucket);
+            }
+            bucket.add(line);
+        }
+        List<ChargeDiscountPackageDetailDto> packages = new ArrayList<>();
+        for (List<ChargeDiscountConfigDto> bucket : grouped.values()) {
+            packages.add(this.buildPackageDetail(bucket));
+        }
+        return PagedResultBuilder.buildFromFullList(
+            new PagedResult<>(), packages, request.getPageNo(), request.getPageSize());
+    }
+
+    /**
+     * 停用整包（IF-CDC-11）：按编号将该包全部 ACTIVE 行置为 INACTIVE。
+     *
+     * @param request 套餐 busNo
+     */
+    public void deactivateChargeDiscountPackage(DeactivateChargeDiscountPackageRequest request) {
+        // Gate：编号与登录
+        if (request == null || StringUtils.isEmpty(request.getBusNo())) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                "停用套餐失败：套餐编号不能为空");
+        }
+        currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+            "请先登录后再停用折扣套餐");
+        // Cmd：领域按编号停用整包 ACTIVE 行
+        String busNo = request.getBusNo().trim();
+        chargeDiscountConfigDomainService.deactivateChargeDiscountPackage(busNo);
+        log.info("Deactivated charge discount package busNo={}", busNo);
     }
 
     /**
@@ -234,26 +489,18 @@ public class ChargeDiscountConfigAppService {
     }
 
     /**
-     * 软删收费折扣配置（IF-CDC-06）。
+     * 软删收费折扣配置（IF-CDC-06）：配置页不提供删除，统一拒绝。
      *
-     * @param request 含 id
+     * @param request 含 id（仅用于审计日志）
      */
     public void deleteChargeDiscountConfig(DeleteChargeDiscountConfigRequest request) {
-        // Gate：主键非空与登录操作人
-        if (request == null || request.getId() == null) {
-            throw new BusinessException(
-                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
-                "删除失败：配置主键不能为空");
+        // Gate：业务不允许删除，请停用后保留历史；编辑走停用+新增
+        if (request != null && request.getId() != null) {
+            log.warn("Rejected delete charge discount config id={}", request.getId());
         }
-        Long operatorId = currentPractitionerResolver.requireOperatorId(
+        throw new BusinessException(
             ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
-            "请先登录后再删除收费折扣配置");
-        // Cmd：领域软删并发布变更事件
-        DeleteChargeDiscountConfigCommand command = new DeleteChargeDiscountConfigCommand();
-        command.setId(request.getId());
-        command.setOperatorId(operatorId);
-        chargeDiscountConfigDomainService.deleteChargeDiscountConfig(command);
-        log.info("Deleted charge discount config: {}", request.getId());
+            "不支持删除折扣配置，请停用后保留；编辑请使用停用后新增");
     }
 
     /**
@@ -299,21 +546,171 @@ public class ChargeDiscountConfigAppService {
     }
 
     /**
-     * 创建/修改共用：行形态互斥、表名白名单、折扣率区间（对齐 BR-CDC-001～003 / EX-CDC-001～002/004）。
+     * 生成折扣套餐业务编号：{@code CDC} + 8 位序号（与药品 MD/诊疗等目录 busNo 同口径，不用年月日）。
      *
-     * @param productTable  产品表
-     * @param categoryCode  大类码
-     * @param productId     产品 id
-     * @param discountRate  折扣率
-     * @param actionLabel   动作文案（新增/修改）
+     * @return 新 busNo，如 {@code CDC00000001}
+     */
+    private String nextChargeDiscountBusNo() {
+        this.syncChargeDiscountBusNoSequence();
+        return businessSequenceService.getSeq(AggregateTypeConstants.CHARGE_DISCOUNT_CONFIG);
+    }
+
+    /**
+     * 将 CDC 序号抬到库内已有最大后缀，避免与存量编号撞号。
+     */
+    private void syncChargeDiscountBusNoSequence() {
+        Long maxSuffix = jdbcTemplate.query(
+            "SELECT MAX(CAST(substring(bus_no FROM '[0-9]+$') AS BIGINT)) "
+                + "FROM cus_charge_discount_config "
+                + "WHERE NOT is_deleted AND bus_no ~ '^CDC[0-9]+$'",
+            rs -> {
+                if (rs.next()) {
+                    return rs.getObject(1, Long.class);
+                }
+                return null;
+            });
+        // 库内无合法 CDC 编号则从 1 起发号，无需抬升
+        if (maxSuffix == null || maxSuffix.longValue() <= 0L) {
+            return;
+        }
+        businessSequenceService.ensureAtLeast(
+            AggregateTypeConstants.CHARGE_DISCOUNT_CONFIG, maxSuffix.longValue());
+    }
+
+    /**
+     * 整包头校验：套餐名、方案与固定类值域（不含命中键）。
+     *
+     * @param packageName    套餐名
+     * @param schemeEnum     方案
+     * @param discountRate   折扣率
+     * @param discountAmount 优惠金额
+     * @param actionLabel    动作文案
+     */
+    private void assertPackageHeader(
+        String packageName,
+        String schemeEnum,
+        BigDecimal discountRate,
+        BigDecimal discountAmount,
+        String actionLabel
+    ) {
+        if (StringUtils.isEmpty(packageName)) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                actionLabel + "失败：套餐名称不能为空");
+        }
+        if (StringUtils.isEmpty(schemeEnum)) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                actionLabel + "失败：套餐方案不能为空");
+        }
+        ChargeDiscountScheme scheme = ChargeDiscountScheme.fromCode(schemeEnum.trim());
+        if (scheme == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                actionLabel + "失败：套餐方案仅允许固定折扣/自由折扣/固定金额/自由金额");
+        }
+        this.assertSchemeValues(scheme, discountRate, discountAmount, actionLabel);
+    }
+
+    /**
+     * 将同编号明细行聚合成列表/详情 DTO；展示优先 ACTIVE（改名后旧名停用行不抢头）。
+     *
+     * @param lines 已 enrich 的同 busNo 明细；不可空
+     * @return 聚合 DTO
+     */
+    private ChargeDiscountPackageDetailDto buildPackageDetail(List<ChargeDiscountConfigDto> lines) {
+        // Pre：有有效行则只展示有效版本，避免改名历史导致一名一号多行错觉
+        List<ChargeDiscountConfigDto> displayLines = new ArrayList<>();
+        for (ChargeDiscountConfigDto line : lines) {
+            if (ChargeDiscountConfigStatus.ACTIVE.getCode().equals(line.getStatusEnum())) {
+                displayLines.add(line);
+            }
+        }
+        if (displayLines.isEmpty()) {
+            displayLines = lines;
+        }
+
+        ChargeDiscountPackageDetailDto detail = new ChargeDiscountPackageDetailDto();
+        ChargeDiscountConfigDto first = displayLines.get(0);
+        detail.setPackageName(first.getPackageName());
+        detail.setBusNo(first.getBusNo());
+        detail.setPackageId(first.getId());
+        detail.setSchemeEnum(first.getSchemeEnum());
+        detail.setSchemeEnumText(first.getSchemeEnumText());
+        detail.setDiscountRate(first.getDiscountRate());
+        detail.setDiscountAmount(first.getDiscountAmount());
+        detail.setStatusEnum(first.getStatusEnum());
+        detail.setStatusEnumText(first.getStatusEnumText());
+        detail.setRemark(first.getRemark());
+        detail.setLineCount(Integer.valueOf(displayLines.size()));
+        detail.setLines(displayLines);
+
+        // 范围摘要：仅用展示行（有效优先）拼目录名/大类或项目名
+        List<String> parts = new ArrayList<>();
+        for (ChargeDiscountConfigDto line : displayLines) {
+            String tableName = line.getProductTableName();
+            if (StringUtils.isEmpty(tableName)) {
+                tableName = line.getProductTable();
+            }
+            String scopeName = line.getCategoryName();
+            if (StringUtils.isEmpty(scopeName)) {
+                scopeName = line.getCategoryCode();
+            }
+            if (StringUtils.isEmpty(scopeName)) {
+                scopeName = line.getProductName();
+            }
+            if (StringUtils.isEmpty(scopeName) && line.getProductId() != null) {
+                scopeName = String.valueOf(line.getProductId());
+            }
+            if (StringUtils.isEmpty(scopeName)) {
+                continue;
+            }
+            parts.add(tableName + "/" + scopeName);
+        }
+        detail.setScopeSummary(String.join("、", parts));
+        return detail;
+    }
+
+    /**
+     * 创建/修改共用：套餐名、方案、行形态互斥、表名白名单、折率/金额与方案匹配。
+     *
+     * @param packageName    套餐名
+     * @param schemeEnum     方案 code
+     * @param productTable   产品表
+     * @param categoryCode   大类码
+     * @param productId      产品 id
+     * @param discountRate   折扣率
+     * @param discountAmount 优惠金额
+     * @param actionLabel    动作文案（新增/修改）
      */
     private void assertCreateOrModifyShape(
+        String packageName,
+        String schemeEnum,
         String productTable,
         String categoryCode,
         Long productId,
         BigDecimal discountRate,
+        BigDecimal discountAmount,
         String actionLabel
     ) {
+        // 套餐名必填，否则收款无法选方案
+        if (StringUtils.isEmpty(packageName)) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                actionLabel + "失败：套餐名称不能为空");
+        }
+        // 方案必填且可解析
+        if (StringUtils.isEmpty(schemeEnum)) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                actionLabel + "失败：套餐方案不能为空");
+        }
+        ChargeDiscountScheme scheme = ChargeDiscountScheme.fromCode(schemeEnum.trim());
+        if (scheme == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                actionLabel + "失败：套餐方案仅允许固定折扣/自由折扣/固定金额/自由金额");
+        }
         this.assertAllowedProductTable(productTable);
         boolean hasCategory = !StringUtils.isEmpty(categoryCode);
         boolean hasProduct = productId != null;
@@ -323,14 +720,59 @@ public class ChargeDiscountConfigAppService {
                 ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
                 actionLabel + "失败：大类编码与产品主键须恰好其一非空");
         }
-        // 有值须 (0,1]；空=款员定率（BR-CDC-003）
-        if (discountRate != null) {
-            if (discountRate.compareTo(BigDecimal.ZERO) <= 0
+        // 按方案校验折率/金额：固定类必填，自由类必须空
+        this.assertSchemeValues(scheme, discountRate, discountAmount, actionLabel);
+    }
+
+    /**
+     * 按套餐方案校验折扣率与优惠金额是否匹配。
+     *
+     * @param scheme         方案枚举
+     * @param discountRate   折扣率
+     * @param discountAmount 优惠金额
+     * @param actionLabel    动作文案
+     */
+    private void assertSchemeValues(
+        ChargeDiscountScheme scheme,
+        BigDecimal discountRate,
+        BigDecimal discountAmount,
+        String actionLabel
+    ) {
+        // 固定折扣：折率必填 (0,1]，金额必须空
+        if (scheme.requiresDiscountRate()) {
+            if (discountRate == null
+                || discountRate.compareTo(BigDecimal.ZERO) <= 0
                 || discountRate.compareTo(BigDecimal.ONE) > 0) {
                 throw new BusinessException(
                     ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
-                    actionLabel + "失败：折扣率须为空或属于 (0,1]");
+                    actionLabel + "失败：固定折扣须填写属于 (0,1] 的折扣率");
             }
+            if (discountAmount != null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                    actionLabel + "失败：固定折扣不得填写优惠金额");
+            }
+            return;
+        }
+        // 固定金额：金额必填 &gt;0，折率必须空
+        if (scheme.requiresDiscountAmount()) {
+            if (discountAmount == null || discountAmount.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                    actionLabel + "失败：固定金额须填写大于 0 的优惠金额");
+            }
+            if (discountRate != null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                    actionLabel + "失败：固定金额不得填写折扣率");
+            }
+            return;
+        }
+        // 自由折扣/自由金额：两值都必须空，留给款员
+        if (discountRate != null || discountAmount != null) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_CONFIG_INVALID_ARGUMENT,
+                actionLabel + "失败：自由方案不得预填折扣率或优惠金额");
         }
     }
 
@@ -468,6 +910,12 @@ public class ChargeDiscountConfigAppService {
                 EnumUtil.fromCode(ChargeDiscountConfigStatus.class, row.getStatusEnum());
             if (status != null) {
                 row.setStatusEnumText(status.getDisplay());
+            }
+            // 方案展示：枚举 display
+            ChargeDiscountScheme scheme =
+                EnumUtil.fromCode(ChargeDiscountScheme.class, row.getSchemeEnum());
+            if (scheme != null) {
+                row.setSchemeEnumText(scheme.getDisplay());
             }
         }
     }
@@ -837,7 +1285,7 @@ public class ChargeDiscountConfigAppService {
     }
 
     /**
-     * 药品目录分页投影为选品 Option。
+     * 药品目录分页投影为选品 Option（含规格、包装单位、包装单价）。
      *
      * @param keyword  关键字
      * @param pageNo   页码
@@ -855,23 +1303,36 @@ public class ChargeDiscountConfigAppService {
         query.setPageSize(pageSize);
         Page<MedicationDefinitionPageQueryModel> page = medicationDefinitionQueryService.pageMedicationCatalog(
             query, PageRequest.of(query.springPageIndex(), query.getBoundedPageSize()));
+        List<Long> ids = new ArrayList<>();
+        for (MedicationDefinitionPageQueryModel item : page.getContent()) {
+            if (item != null && item.getId() != null) {
+                ids.add(item.getId());
+            }
+        }
+        Map<Long, BigDecimal> priceMap = chargeItemDefinitionQueryService.mapFirstSalePriceValueByInstanceIds(
+            TableNameConstants.MED_MEDICATION_DEFINITION, ids);
+        Map<String, String> unitLabels =
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.UNIT_CODE);
         List<DiscountCatalogOptionDto> rows = new ArrayList<>();
         for (MedicationDefinitionPageQueryModel item : page.getContent()) {
             if (item == null || item.getId() == null) {
                 continue;
             }
-            DiscountCatalogOptionDto row = new DiscountCatalogOptionDto();
-            row.setId(item.getId());
-            row.setValue(String.valueOf(item.getId()));
-            row.setBusNo(item.getBusNo());
-            row.setLabel(this.buildItemLabel(item.getBusNo(), item.getName()));
+            DiscountCatalogOptionDto row = this.buildItemOption(
+                item.getId(),
+                item.getBusNo(),
+                item.getName(),
+                item.getTotalVolume(),
+                item.getPackageUnitCode(),
+                unitLabels.get(item.getPackageUnitCode()),
+                priceMap.get(item.getId()));
             rows.add(row);
         }
         return PagedResultBuilder.build(new PagedResult<>(), rows, page);
     }
 
     /**
-     * 诊疗目录分页投影为选品 Option。
+     * 诊疗目录分页投影为选品 Option（含销售单位与包装单价）。
      *
      * @param keyword  关键字
      * @param pageNo   页码
@@ -889,23 +1350,37 @@ public class ChargeDiscountConfigAppService {
         query.setPageSize(pageSize);
         Page<ActivityDefinitionPageQueryModel> page = activityDefinitionQueryService.pageServiceCatalog(
             query, PageRequest.of(query.springPageIndex(), query.getBoundedPageSize()));
+        List<Long> ids = new ArrayList<>();
+        for (ActivityDefinitionPageQueryModel item : page.getContent()) {
+            if (item != null && item.getId() != null) {
+                ids.add(item.getId());
+            }
+        }
+        Map<Long, BigDecimal> priceMap = chargeItemDefinitionQueryService.mapFirstSalePriceValueByInstanceIds(
+            TableNameConstants.WKF_ACTIVITY_DEFINITION, ids);
+        Map<String, String> unitLabels =
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.UNIT_CODE);
         List<DiscountCatalogOptionDto> rows = new ArrayList<>();
         for (ActivityDefinitionPageQueryModel item : page.getContent()) {
             if (item == null || item.getId() == null) {
                 continue;
             }
-            DiscountCatalogOptionDto row = new DiscountCatalogOptionDto();
-            row.setId(item.getId());
-            row.setValue(String.valueOf(item.getId()));
-            row.setBusNo(item.getBusNo());
-            row.setLabel(this.buildItemLabel(item.getBusNo(), item.getName()));
+            // 诊疗无药品规格字段，规格位留空，仍展示单位与包装单价
+            DiscountCatalogOptionDto row = this.buildItemOption(
+                item.getId(),
+                item.getBusNo(),
+                item.getName(),
+                null,
+                item.getPackageUnitCode(),
+                unitLabels.get(item.getPackageUnitCode()),
+                priceMap.get(item.getId()));
             rows.add(row);
         }
         return PagedResultBuilder.build(new PagedResult<>(), rows, page);
     }
 
     /**
-     * 耗材目录分页投影为选品 Option。
+     * 耗材目录分页投影为选品 Option（含规格/型号、包装单位、包装单价）。
      *
      * @param keyword  关键字
      * @param pageNo   页码
@@ -927,35 +1402,108 @@ public class ChargeDiscountConfigAppService {
         }
         Page<DeviceDefinition> page = deviceDefinitionQueryService.pageDeviceDefinition(
             springIndex, size, keyword, null, null, null);
+        List<Long> ids = new ArrayList<>();
+        for (DeviceDefinition item : page.getContent()) {
+            if (item != null && item.getId() != null) {
+                ids.add(item.getId());
+            }
+        }
+        Map<Long, BigDecimal> priceMap = chargeItemDefinitionQueryService.mapFirstSalePriceValueByInstanceIds(
+            TableNameConstants.ADM_DEVICE_DEFINITION, ids);
+        Map<String, String> unitLabels =
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.UNIT_CODE);
         List<DiscountCatalogOptionDto> rows = new ArrayList<>();
         for (DeviceDefinition item : page.getContent()) {
             if (item == null || item.getId() == null) {
                 continue;
             }
-            DiscountCatalogOptionDto row = new DiscountCatalogOptionDto();
-            row.setId(item.getId());
-            row.setValue(String.valueOf(item.getId()));
-            row.setBusNo(item.getBusNo());
-            row.setLabel(this.buildItemLabel(item.getBusNo(), item.getName()));
+            String specText = item.getTotalVolume();
+            // 规格空时回落型号，便于辨认
+            if (StringUtils.isEmpty(specText)) {
+                specText = item.getModelNumber();
+            }
+            DiscountCatalogOptionDto row = this.buildItemOption(
+                item.getId(),
+                item.getBusNo(),
+                item.getName(),
+                specText,
+                item.getPackageUnitCode(),
+                unitLabels.get(item.getPackageUnitCode()),
+                priceMap.get(item.getId()));
             rows.add(row);
         }
         return PagedResultBuilder.build(new PagedResult<>(), rows, page);
     }
 
     /**
-     * 组装选品展示文案：有 busNo 时前缀拼接。
+     * 组装单项下拉 Option：编码、名称、规格、包装单位与包装单价写入字段并拼 label。
      *
-     * @param busNo 业务编码
-     * @param name  名称
+     * @param id               产品主键
+     * @param busNo            目录业务编码
+     * @param name             名称
+     * @param specText         规格/型号
+     * @param packageUnitCode  包装单位 code
+     * @param packageUnitText  包装单位展示名
+     * @param packageUnitPrice 包装单价（SALE）
+     * @return Option DTO
+     */
+    private DiscountCatalogOptionDto buildItemOption(
+        Long id,
+        String busNo,
+        String name,
+        String specText,
+        String packageUnitCode,
+        String packageUnitText,
+        BigDecimal packageUnitPrice
+    ) {
+        DiscountCatalogOptionDto row = new DiscountCatalogOptionDto();
+        row.setId(id);
+        row.setValue(String.valueOf(id));
+        row.setBusNo(busNo);
+        row.setName(name);
+        row.setSpecText(specText);
+        row.setPackageUnitCode(packageUnitCode);
+        row.setPackageUnitText(packageUnitText);
+        row.setPackageUnitPrice(packageUnitPrice);
+        row.setLabel(this.buildRichItemLabel(busNo, name, specText, packageUnitText, packageUnitPrice));
+        return row;
+    }
+
+    /**
+     * 拼单项下拉展示：编码 名称 | 规格 | 包装价/单位。
+     *
+     * @param busNo            编码
+     * @param name             名称
+     * @param specText         规格
+     * @param packageUnitText  包装单位名
+     * @param packageUnitPrice 包装单价
      * @return 展示文案
      */
-    private String buildItemLabel(String busNo, String name) {
-        if (StringUtils.isEmpty(busNo)) {
-            return name;
+    private String buildRichItemLabel(
+        String busNo,
+        String name,
+        String specText,
+        String packageUnitText,
+        BigDecimal packageUnitPrice
+    ) {
+        StringBuilder sb = new StringBuilder();
+        if (!StringUtils.isEmpty(busNo)) {
+            sb.append(busNo).append(' ');
         }
-        if (StringUtils.isEmpty(name)) {
-            return busNo;
+        if (!StringUtils.isEmpty(name)) {
+            sb.append(name);
         }
-        return busNo + " " + name;
+        if (!StringUtils.isEmpty(specText)) {
+            sb.append(" | 规格:").append(specText);
+        }
+        if (packageUnitPrice != null) {
+            sb.append(" | 包装价:¥").append(packageUnitPrice.toPlainString());
+            if (!StringUtils.isEmpty(packageUnitText)) {
+                sb.append('/').append(packageUnitText);
+            }
+        } else if (!StringUtils.isEmpty(packageUnitText)) {
+            sb.append(" | 单位:").append(packageUnitText);
+        }
+        return sb.toString();
     }
 }

@@ -182,6 +182,7 @@ public interface BasicInventoryOpeningMapper {
         Long applicantId,
         String openingTypeCode,
         String purposeTypeCode,
+        Long purposeLocationStoreId,
         String busNo);
 
     /**

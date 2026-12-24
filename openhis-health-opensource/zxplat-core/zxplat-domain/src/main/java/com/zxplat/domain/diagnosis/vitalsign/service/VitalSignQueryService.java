@@ -172,17 +172,7 @@ public class VitalSignQueryService {
             if (header == null) {
                 continue;
             }
-            VitalSignDetailRowQueryModel model = new VitalSignDetailRowQueryModel();
-            model.setId(detail.getId());
-            model.setVitalSignId(detail.getVitalSignId());
-            model.setRecordedAt(header.getRecordedAt());
-            model.setTypeEnum(header.getTypeEnum());
-            model.setTermCode(detail.getTermCode());
-            model.setItemCode(detail.getItemCode());
-            model.setItemValue(detail.getItemValue());
-            model.setUnits(detail.getUnits());
-            model.setRemark(detail.getRemark());
-            result.add(model);
+            result.add(toDetailModel(detail, header.getRecordedAt(), header.getTypeEnum()));
         }
         result.sort(Comparator.comparing(VitalSignDetailRowQueryModel::getRecordedAt)
             .thenComparing(VitalSignDetailRowQueryModel::getItemCode, Comparator.nullsLast(String::compareTo)));
@@ -235,6 +225,11 @@ public class VitalSignQueryService {
         for (VitalSignDetail detail : details) {
             VitalSign header = headerMap.get(detail.getVitalSignId());
             if (header == null) {
+                continue;
+            }
+            // 业务分支：护理 payload 非整项体征摘要，跳过以免污染最新体征
+            if (VitalSignConstants.NURSING_RECORD_PAYLOAD_TERM_CODE.equals(detail.getTermCode())
+                && VitalSignConstants.NURSING_RECORD_PAYLOAD_ITEM_CODE.equals(detail.getItemCode())) {
                 continue;
             }
             VitalSignDetailRowQueryModel candidate = toDetailModel(detail, header);
@@ -306,6 +301,10 @@ public class VitalSignQueryService {
             if (StringUtils.isNotEmpty(query.getTypeEnum())) {
                 preds.add(cb.equal(root.get(FieldNameConstants.TYPE_ENUM), query.getTypeEnum()));
             }
+            // 业务分支：护理子单据种类过滤（空则不过滤，兼容体温单查询）
+            if (StringUtils.isNotEmpty(query.getDocKind())) {
+                preds.add(cb.equal(root.get(FieldNameConstants.DOC_KIND), query.getDocKind()));
+            }
             if (query.getBabyNo() != null) {
                 Integer normalizedBabyNo = VitalSign.normalizeBabyNo(query.getBabyNo());
                 if (normalizedBabyNo == 0) {
@@ -334,6 +333,7 @@ public class VitalSignQueryService {
         model.setEncounterId(row.getEncounterId());
         model.setRecordedAt(row.getRecordedAt());
         model.setTypeEnum(row.getTypeEnum());
+        model.setDocKind(row.getDocKind());
         model.setBusNo(row.getBusNo());
         model.setLocationId(row.getLocationId());
         model.setBabyNo(row.getBabyNo());
@@ -350,16 +350,32 @@ public class VitalSignQueryService {
      * @return 明细行读模型
      */
     private static VitalSignDetailRowQueryModel toDetailModel(VitalSignDetail detail, VitalSign header) {
+        return toDetailModel(detail, header.getRecordedAt(), header.getTypeEnum());
+    }
+
+    /**
+     * 体征明细 → 明细行读模型（主表时点/类型已解析）。
+     *
+     * @param detail     明细实体
+     * @param recordedAt 主表记录时点
+     * @param typeEnum   主表单据类型
+     * @return 明细行读模型
+     */
+    private static VitalSignDetailRowQueryModel toDetailModel(
+        VitalSignDetail detail,
+        LocalDateTime recordedAt,
+        String typeEnum) {
         VitalSignDetailRowQueryModel model = new VitalSignDetailRowQueryModel();
         model.setId(detail.getId());
         model.setVitalSignId(detail.getVitalSignId());
-        model.setRecordedAt(header.getRecordedAt());
-        model.setTypeEnum(header.getTypeEnum());
+        model.setRecordedAt(recordedAt);
+        model.setTypeEnum(typeEnum);
         model.setTermCode(detail.getTermCode());
         model.setItemCode(detail.getItemCode());
         model.setItemValue(detail.getItemValue());
         model.setUnits(detail.getUnits());
         model.setRemark(detail.getRemark());
+        model.setItemJson(detail.getItemJson());
         return model;
     }
 }

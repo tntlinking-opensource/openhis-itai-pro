@@ -62,6 +62,8 @@ interface Props {
   rows: NurseStationSkinTestRowDto[];
   loading: boolean;
   defaultPractitionerId?: string;
+  /** 默认登录护士姓名（与 defaultPractitionerId 配对，避免下拉只显 ID） */
+  defaultPractitionerName?: string;
   /** 正在保存的 companion SR id */
   savingSkinTestServiceRequestId?: string;
   deletingAllergyRecordId?: string;
@@ -139,7 +141,7 @@ function executedTagType(row: NurseStationSkinTestRowDto): 'success' | 'warning'
   return row.executedFlag === true ? 'success' : 'warning';
 }
 
-/** 合并行内已保存护士，避免下拉只显示 ID */
+/** 合并默认登录护士与行内已保存护士，避免下拉只显示 ID */
 function practitionerOptionsForRow(
   row: NurseStationSkinTestRowDto,
 ): { label: string; value: string }[] {
@@ -154,6 +156,8 @@ function practitionerOptionsForRow(
       label: String(name ?? '').trim() || value,
     });
   };
+  const defaultName = String(props.defaultPractitionerName ?? '').trim();
+  append(props.defaultPractitionerId, defaultName === '—' ? '' : defaultName);
   append(row.practitionerId, row.practitionerName);
   append(row.checkPractitionerId, row.checkPractitionerName);
   return merged;

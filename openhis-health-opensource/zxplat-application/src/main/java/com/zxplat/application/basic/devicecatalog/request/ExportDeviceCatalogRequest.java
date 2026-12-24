@@ -37,6 +37,20 @@ public class ExportDeviceCatalogRequest {
     private String statusEnum;
 
     /**
+     * 医保对码筛选。
+     * <p>{@code null} 不限；{@code true} 已对码；{@code false} 未对码（含尚未维护）。</p>
+     */
+    private Boolean ybMatchFlag;
+
+    /** 医保编码模糊；空表示不限。 */
+    private String ybNo;
+
+    /**
+     * 操作人（{@code adm_practitioner.id}）；与列表筛选同口径；空表示不限。
+     */
+    private Long operatorId;
+
+    /**
      * 前端下发的导出列；空则导出全部列（按表头名匹配 field/title）。
      */
     @Schema(description = "导出列清单（页面可见列）")

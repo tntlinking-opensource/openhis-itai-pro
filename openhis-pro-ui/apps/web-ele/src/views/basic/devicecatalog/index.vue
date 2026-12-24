@@ -1,15 +1,28 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 耗材目录列表（L2）：L2ListShell + L2QueryBar，弹窗编辑与导入导出。
+ */
 import type { DeviceCatalogInitResponse, DeviceCatalogItem } from '#/api';
+import type { DeviceCatalogImportProgressResult } from '#/api';
 
-import { computed, nextTick, onActivated, ref } from 'vue';
+import { computed, onActivated, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
+import { formatDateTime } from '@zxplat/utils';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElDialog, ElMessage, ElMessageBox, ElProgress, ElTag } from 'element-plus';
+import {
+  ElButton,
+  ElDialog,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElProgress,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
 import {
   batchStartDeviceCatalogApi,
@@ -23,18 +36,37 @@ import {
   pageDeviceCatalogApi,
   startImportDeviceCatalogApi,
 } from '#/api';
-import type { DeviceCatalogImportProgressResult } from '#/api';
 import { PublicationStatusCode } from '#/constants/domain/publication-status';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { DEVICE_CATALOG_EXPORT_COLUMNS } from '#/utils/export/catalog-excel-export-columns';
 import { downloadBinaryExportFile } from '#/utils/export/download-binary-export';
 import { formatMoneyDisplay } from '#/utils/format/money-scale';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
+
 import CatalogLotPriceDialog from '../catalog/catalog-lot-price-dialog.vue';
 import { resolveCatalogRecordNavigation } from '../catalog/catalog-record-nav';
 import DeviceCatalogEditDialog from './[id]/index.vue';
 
+defineOptions({ name: 'BasicDeviceCatalogIndex' });
+
+interface CategoryOptionItem {
+  children?: CategoryOptionItem[];
+  info?: string;
+  label?: string;
+  name?: string;
+  text?: string;
+  value: number | string;
+}
+
+interface SelectOption {
+  label: string;
+  value: string;
+}
+
+/** 耗材发布态是否视为「已启用」（含历史数值码） */
 function isDevicePublicationActive(row: DeviceCatalogItem): boolean {
   const status = row.statusEnum;
   if (
@@ -56,19 +88,25 @@ function isDevicePublicationActive(row: DeviceCatalogItem): boolean {
 
 const queryParams = ref({
   pageNo: 1,
-  pageSize: 10,
+  pageSize: 20,
   keyword: '',
   /** 耗材分类筛选；空字符串表示「全部」 */
   categoryCode: '',
+  /** 耗材种类（device_type_code）；空字符串表示「全部」 */
+  typeCode: '',
   /** 启用状态；空字符串表示「全部」 */
   statusEnum: '' as string,
+  /** 医保对码；空字符串表示「全部」；'true'/'false' 传布尔 */
+  ybMatchFlag: '' as string,
+  /** 医保编码模糊；空表示不限 */
+  ybNo: '' as string,
 });
 
 const tableData = ref<DeviceCatalogItem[]>([]);
 const loading = ref(false);
 const total = ref(0);
 const selectedRows = ref<DeviceCatalogItem[]>([]);
-const tableLayoutRef = ref<InstanceType<typeof TableLayout> | null>(null);
+const tableRef = ref<InstanceType<typeof ElTable> | null>(null);
 
 const initOptions = ref<DeviceCatalogInitResponse>({} as DeviceCatalogInitResponse);
 const catalogEditOpen = ref(false);
@@ -90,7 +128,20 @@ const importLoading = ref(false);
 const exportLoading = ref(false);
 const importProgressVisible = ref(false);
 const importProgress = ref<DeviceCatalogImportProgressResult | null>(null);
+
 const PROGRESS_POLL_INTERVAL_MS = 500;
+
+const statusOptions: SelectOption[] = [
+  { label: '全部', value: '' },
+  { label: '已启用', value: PublicationStatusCode.ACTIVE },
+  { label: '已停用', value: PublicationStatusCode.INACTIVE },
+];
+
+const ybMatchOptions: SelectOption[] = [
+  { label: '全部', value: '' },
+  { label: '已对码', value: 'true' },
+  { label: '未对码', value: 'false' },
+];
 
 const importProgressPercent = computed(() => {
   const p = importProgress.value?.percent;
@@ -122,6 +173,88 @@ const importProgressBarStatus = computed(() => {
   return undefined;
 });
 
+/** 将树形分类选项展平为下拉框选项（保留层级缩进） */
+function flattenCategorySelectOptions(
+  options: CategoryOptionItem[] | null | undefined,
+  depth = 0,
+): SelectOption[] {
+  if (!options || !Array.isArray(options)) {
+    return [];
+  }
+  const prefix = depth > 0 ? `${'　'.repeat(depth)}` : '';
+  const result: SelectOption[] = [];
+  for (const item of options) {
+    const label = item.label || item.info || item.text || item.name || String(item.value);
+    result.push({ label: `${prefix}${label}`, value: String(item.value) });
+    if (item.children?.length) {
+      result.push(...flattenCategorySelectOptions(item.children, depth + 1));
+    }
+  }
+  return result;
+}
+
+const categoryCodeOptions = computed(() =>
+  flattenCategorySelectOptions(
+    initOptions.value?.deviceCategories as CategoryOptionItem[] | undefined,
+  ),
+);
+
+/** 耗材种类（取药路由 device_type_code） */
+const typeCodeOptions = computed(() =>
+  flattenCategorySelectOptions(
+    initOptions.value?.equipmentTypes as CategoryOptionItem[] | undefined,
+  ),
+);
+
+/** 列表「是否对码」：仅 true/1 视为已对码，空与 false 均为否。 */
+function formatYbMatchedText(flag: unknown): string {
+  if (flag === true || flag === 1 || flag === '1') {
+    return '是';
+  }
+  if (typeof flag === 'string' && flag.trim().toLowerCase() === 'true') {
+    return '是';
+  }
+  return '否';
+}
+
+/** 列表创建时间。 */
+function formatCreatedAt(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return '--';
+  }
+  return formatDateTime(value as string) || '--';
+}
+
+/** 价格列：金额/单位 */
+function formatRetailPriceWithUnit(price: unknown, unitText: unknown): string {
+  if (price === null || price === undefined || price === '') {
+    return '--';
+  }
+  const num = Number(price);
+  const formatted = Number.isFinite(num) ? formatMoneyDisplay(num) : String(price);
+  const unit = typeof unitText === 'string' && unitText.trim() ? unitText.trim() : '';
+  return unit ? `${formatted}/${unit}` : formatted;
+}
+
+/** 与药品目录列表一致：启用绿、停用橙、作废红描边 */
+function getStatusTagType(statusEnum: unknown): 'danger' | 'info' | 'success' | 'warning' {
+  if (statusEnum === PublicationStatusCode.ACTIVE) {
+    return 'success';
+  }
+  if (statusEnum === PublicationStatusCode.INACTIVE) {
+    return 'warning';
+  }
+  if (statusEnum === PublicationStatusCode.DISCARDED) {
+    return 'danger';
+  }
+  return 'info';
+}
+
+/** 序号（跨页连续） */
+function rowIndexMethod(index: number): number {
+  return (queryParams.value.pageNo - 1) * queryParams.value.pageSize + index + 1;
+}
+
 function sleep(ms: number) {
   return new Promise<void>((resolve) => {
     setTimeout(resolve, ms);
@@ -133,6 +266,7 @@ function isTooManyRequestsError(error: unknown): boolean {
   return err?.response?.status === 429 || err?.status === 429;
 }
 
+/** File → 纯 base64 */
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -150,155 +284,6 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-interface CategoryOptionItem {
-  children?: CategoryOptionItem[];
-  info?: string;
-  label?: string;
-  name?: string;
-  text?: string;
-  value: number | string;
-}
-
-/** 将树形分类选项展平为下拉框选项（保留层级缩进） */
-function flattenCategorySelectOptions(
-  options: CategoryOptionItem[] | null | undefined,
-  depth = 0,
-): Array<{ label: string; value: string }> {
-  if (!options || !Array.isArray(options)) {
-    return [];
-  }
-  const prefix = depth > 0 ? `${'　'.repeat(depth)}` : '';
-  const result: Array<{ label: string; value: string }> = [];
-  for (const item of options) {
-    const label = item.label || item.info || item.text || item.name || String(item.value);
-    result.push({ label: `${prefix}${label}`, value: String(item.value) });
-    if (item.children?.length) {
-      result.push(...flattenCategorySelectOptions(item.children, depth + 1));
-    }
-  }
-  return result;
-}
-
-const categoryCodeOptions = computed(() =>
-  flattenCategorySelectOptions(
-    initOptions.value?.deviceCategories as CategoryOptionItem[] | undefined,
-  ),
-);
-
-const tableColumns: TableColumn[] = [
-  {
-    type: 'selection',
-    fixed: 'left',
-    width: 50,
-    align: 'center',
-  },
-  {
-    type: 'index',
-    label: '序号',
-    width: 60,
-    align: 'center',
-  },
-  {
-    prop: 'busNo',
-    label: '编码',
-    width: 150,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'name',
-    label: '项目名',
-    minWidth: 160,
-    showOverflowTooltip: true,
-    slot: 'name',
-  },
-  {
-    prop: 'specification',
-    label: '规格',
-    width: 120,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'statusEnum',
-    label: '状态',
-    width: 90,
-    align: 'center',
-    slot: 'statusEnum',
-  },
-  {
-    prop: 'categoryCode_dictText',
-    label: '分类',
-    width: 120,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'manufacturerText',
-    label: '生产厂家',
-    minWidth: 160,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'retailPrice',
-    label: '价格',
-    width: 120,
-    align: 'right',
-    headerAlign: 'right',
-    slot: 'retailPrice',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 260,
-    align: 'center',
-    headerAlign: 'center',
-  },
-];
-
-function formatRetailPriceWithUnit(price: unknown, unitText: unknown): string {
-  if (price === null || price === undefined || price === '') {
-    return '';
-  }
-  const num = Number(price);
-  const formatted = Number.isFinite(num) ? formatMoneyDisplay(num) : String(price);
-  const unit = typeof unitText === 'string' && unitText.trim() ? unitText.trim() : '';
-  return unit ? `${formatted}/${unit}` : formatted;
-}
-
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '请输入耗材名称或编码',
-    clearable: true,
-  },
-  {
-    type: 'select',
-    prop: 'categoryCode',
-    label: '耗材分类',
-    placeholder: '请选择耗材分类',
-    clearable: true,
-    filterable: true,
-    /** TableLayout FormItem 默认 multiple=true，单选分类须显式关闭 */
-    multiple: false,
-    options: categoryCodeOptions.value,
-  },
-  {
-    type: 'select',
-    prop: 'statusEnum',
-    label: '启用状态',
-    placeholder: '全部',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '全部', value: '' },
-      { label: '已启用', value: PublicationStatusCode.ACTIVE },
-      { label: '已停用', value: PublicationStatusCode.INACTIVE },
-    ],
-  },
-]);
-
 function normalizeCategoryCodeForApi(raw: unknown): string | undefined {
   if (raw === undefined || raw === null) {
     return undefined;
@@ -314,6 +299,41 @@ function normalizeCategoryCodeForApi(raw: unknown): string | undefined {
   return s === '' ? undefined : s;
 }
 
+/** 耗材种类筛选归一（与分类同口径） */
+function normalizeTypeCodeForApi(raw: unknown): string | undefined {
+  return normalizeCategoryCodeForApi(raw);
+}
+
+/** 医保对码筛选归一：空/全部 → undefined；true/false 字符串 → boolean */
+function normalizeYbMatchFlagForApi(raw: unknown): boolean | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (typeof raw === 'boolean') {
+    return raw;
+  }
+  const s = String(raw).trim().toLowerCase();
+  if (s === '' || s === '全部') {
+    return undefined;
+  }
+  if (s === 'true' || s === '1') {
+    return true;
+  }
+  if (s === 'false' || s === '0') {
+    return false;
+  }
+  return undefined;
+}
+
+/** 医保编码筛选归一：空 → undefined */
+function normalizeYbNoForApi(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  const s = String(raw).trim();
+  return s === '' ? undefined : s;
+}
+
 /** 发布状态筛选归一：空/全部 → undefined */
 function normalizeStatusEnumForApi(raw: unknown): string | undefined {
   if (raw === undefined || raw === null) {
@@ -323,11 +343,8 @@ function normalizeStatusEnumForApi(raw: unknown): string | undefined {
   return s === '' ? undefined : s;
 }
 
-const handleQuery = async (params: Record<string, unknown>) => {
-  queryParams.value = {
-    ...queryParams.value,
-    ...params,
-  };
+/** 拉取列表 */
+async function handleQuery() {
   loading.value = true;
   try {
     const response = await pageDeviceCatalogApi({
@@ -335,7 +352,10 @@ const handleQuery = async (params: Record<string, unknown>) => {
       pageSize: queryParams.value.pageSize,
       keyword: queryParams.value.keyword || undefined,
       categoryCode: normalizeCategoryCodeForApi(queryParams.value.categoryCode),
+      typeCode: normalizeTypeCodeForApi(queryParams.value.typeCode),
       statusEnum: normalizeStatusEnumForApi(queryParams.value.statusEnum),
+      ybMatchFlag: normalizeYbMatchFlagForApi(queryParams.value.ybMatchFlag),
+      ybNo: normalizeYbNoForApi(queryParams.value.ybNo),
     });
 
     const parsed = parsePagedRowsFromApiData<DeviceCatalogItem>(response.data);
@@ -349,30 +369,60 @@ const handleQuery = async (params: Record<string, unknown>) => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-const handleReset = () => {
+/** 搜索：回第一页再查 */
+function handleSearch() {
+  queryParams.value.pageNo = 1;
+  void handleQuery();
+}
+
+/** 重置条件并查询 */
+function handleReset() {
+  const pageSize = queryParams.value.pageSize;
   queryParams.value = {
     pageNo: 1,
-    pageSize: 10,
+    pageSize,
     keyword: '',
     categoryCode: '',
+    typeCode: '',
+    statusEnum: '',
+    ybMatchFlag: '',
+    ybNo: '',
   };
-  handleQuery(queryParams.value);
-};
+  void handleQuery();
+}
 
-const handlePagination = (pagination: { limit: number; page: number }) => {
-  queryParams.value.pageNo = pagination.page;
-  queryParams.value.pageSize = pagination.limit;
-  handleQuery(queryParams.value);
-};
+/** 下拉 change 即搜 */
+function handleFilterChange() {
+  queryParams.value.pageNo = 1;
+  void handleQuery();
+}
 
-const handleSelectionChange = (selection: DeviceCatalogItem[]) => {
+/** 关键词/医保编码回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 分页变更 */
+function handlePagination(payload: { page: number; limit: number }) {
+  queryParams.value.pageNo = payload.page;
+  queryParams.value.pageSize = payload.limit;
+  void handleQuery();
+}
+
+/** 勾选变更 */
+function handleSelectionChange(selection: DeviceCatalogItem[]) {
   selectedRows.value = selection;
-};
+}
 
-const handleSortChange = (_sortInfo: { column: unknown; order: string; prop: string }) => {};
+/** 清空表格勾选 */
+function clearSelection() {
+  selectedRows.value = [];
+  tableRef.value?.clearSelection();
+}
 
+/** 打开新增/编辑弹窗 */
 function openCatalogEditor(id: string) {
   catalogEditId.value = id;
   catalogEditOpen.value = true;
@@ -398,7 +448,7 @@ async function handleCatalogNavigate(direction: -1 | 1) {
   catalogNavLoading.value = true;
   try {
     queryParams.value.pageNo = plan.targetPageNo;
-    await handleQuery(queryParams.value);
+    await handleQuery();
     const ids = catalogNavIds.value;
     const targetId = plan.pick === 'first' ? ids[0] : ids[ids.length - 1];
     if (!targetId) {
@@ -411,35 +461,59 @@ async function handleCatalogNavigate(direction: -1 | 1) {
   }
 }
 
-const handleAdd = () => {
+function handleAdd() {
   openCatalogEditor('new');
-};
+}
 
-const handleDownloadImportTemplate = async () => {
+function handleRowClick(row: DeviceCatalogItem) {
+  openCatalogEditor(String(row.id || ''));
+}
+
+/** 编辑弹窗保存成功后刷新列表 */
+function handleCatalogFormSuccess() {
+  void handleQuery();
+}
+
+/** 打开批号价格查看弹窗 */
+function handleViewLotPrices(row: DeviceCatalogItem) {
+  const id = String(row.id || '');
+  if (!id) {
+    ElMessage.warning('缺少耗材ID');
+    return;
+  }
+  lotPriceItemId.value = id;
+  lotPriceItemName.value = typeof row.name === 'string' ? row.name : '';
+  lotPriceOpen.value = true;
+}
+
+async function handleDownloadImportTemplate() {
   try {
     const data = await downloadDeviceCatalogImportTemplateApi();
     if (!data?.fileBytes?.trim()) {
       ElMessage.warning('模板内容为空，请稍后重试');
       return;
     }
-    downloadBinaryExportFile(data, data.fileName ?? '耗材目录导入模板_v1.2.xlsx');
+    downloadBinaryExportFile(data, data.fileName ?? '耗材目录导入模板_v1.1.xlsx');
     ElMessage.success('模板已下载');
   } catch (error) {
     console.error('下载导入模板失败:', error);
     ElMessage.error('下载导入模板失败，请稍后重试');
   }
-};
+}
 
 /**
  * 按当前筛选导出耗材目录（与导入模板同列；超上限时后端 truncated）
  */
-const handleExportCatalog = async () => {
+async function handleExportCatalog() {
   exportLoading.value = true;
   try {
     const result = await exportDeviceCatalogApi({
       keyword: queryParams.value.keyword || undefined,
       categoryCode: normalizeCategoryCodeForApi(queryParams.value.categoryCode),
+      typeCode: normalizeTypeCodeForApi(queryParams.value.typeCode),
       statusEnum: normalizeStatusEnumForApi(queryParams.value.statusEnum),
+      ybMatchFlag: normalizeYbMatchFlagForApi(queryParams.value.ybMatchFlag),
+      ybNo: normalizeYbNoForApi(queryParams.value.ybNo),
       exportColumns: DEVICE_CATALOG_EXPORT_COLUMNS,
     });
     if (!result?.fileBytes?.trim()) {
@@ -460,11 +534,11 @@ const handleExportCatalog = async () => {
   } finally {
     exportLoading.value = false;
   }
-};
+}
 
-const handleImportClick = () => {
+function handleImportClick() {
   importFileInputRef.value?.click();
-};
+}
 
 async function pollImportUntilSettled(jobId: string): Promise<DeviceCatalogImportProgressResult> {
   const maxRounds = 3600;
@@ -518,7 +592,7 @@ async function handleImportFailure(progress: DeviceCatalogImportProgressResult) 
   ElMessage.error(message);
 }
 
-const handleImportFileChange = async (event: Event) => {
+async function handleImportFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
@@ -546,7 +620,7 @@ const handleImportFileChange = async (event: Event) => {
     const progress = await pollImportUntilSettled(String(jobId));
     if (progress.status === 'SUCCEEDED') {
       ElMessage.success(progress.message || `导入成功，共 ${progress.successCount ?? 0} 条`);
-      await handleQuery(queryParams.value);
+      await handleQuery();
       importProgressVisible.value = false;
       return;
     }
@@ -560,21 +634,9 @@ const handleImportFileChange = async (event: Event) => {
       importProgress.value = null;
     }
   }
-};
+}
 
-const clearSelection = async () => {
-  selectedRows.value = [];
-  await nextTick();
-  const gridApi = tableLayoutRef.value?.gridApi;
-  if (gridApi) {
-    const grid = gridApi.grid || gridApi;
-    if (typeof grid.clearCheckboxRow === 'function') {
-      grid.clearCheckboxRow();
-    }
-  }
-};
-
-const doDeleteByIds = async (ids: string[]) => {
+async function doDeleteByIds(ids: string[]) {
   if (ids.length === 0) {
     ElMessage.warning('请先选择要删除的数据');
     return;
@@ -586,26 +648,27 @@ const doDeleteByIds = async (ids: string[]) => {
   });
   await deleteDeviceCatalogApi(ids);
   ElMessage.success('删除成功');
-  await handleQuery(queryParams.value);
-  await clearSelection();
-};
+  await handleQuery();
+  clearSelection();
+}
 
-const handleDelete = async () => {
+async function handleDelete() {
   const ids = selectedRows.value
     .map((item) => item.id)
     .filter(Boolean)
     .map(String);
   try {
     await doDeleteByIds(ids);
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (error !== 'cancel') {
       console.error('删除失败:', error);
-      ElMessage.error(error?.msg || error?.message || '删除失败，请稍后重试');
+      const err = error as { msg?: string; message?: string };
+      ElMessage.error(err.msg || err.message || '删除失败，请稍后重试');
     }
   }
-};
+}
 
-const handleEnable = async () => {
+async function handleEnable() {
   const ids = selectedRows.value.map((item) => item.id).filter(Boolean);
   if (ids.length === 0) {
     ElMessage.warning('请先选择要启用的数据');
@@ -614,15 +677,15 @@ const handleEnable = async () => {
   try {
     await batchStartDeviceCatalogApi(ids.map(String));
     ElMessage.success('启用成功');
-    await handleQuery(queryParams.value);
-    await clearSelection();
+    await handleQuery();
+    clearSelection();
   } catch (error) {
     console.error('启用失败:', error);
     ElMessage.error('启用失败，请稍后重试');
   }
-};
+}
 
-const handleDisable = async () => {
+async function handleDisable() {
   const ids = selectedRows.value.map((item) => item.id).filter(Boolean);
   if (ids.length === 0) {
     ElMessage.warning('请先选择要停用的数据');
@@ -631,15 +694,15 @@ const handleDisable = async () => {
   try {
     await batchStopDeviceCatalogApi(ids.map(String));
     ElMessage.success('停用成功');
-    await handleQuery(queryParams.value);
-    await clearSelection();
+    await handleQuery();
+    clearSelection();
   } catch (error) {
     console.error('停用失败:', error);
     ElMessage.error('停用失败，请稍后重试');
   }
-};
+}
 
-const handleStart = async (row: DeviceCatalogItem) => {
+async function handleStart(row: DeviceCatalogItem) {
   if (!row.id) {
     ElMessage.warning('缺少ID');
     return;
@@ -647,14 +710,14 @@ const handleStart = async (row: DeviceCatalogItem) => {
   try {
     await batchStartDeviceCatalogApi([String(row.id)]);
     ElMessage.success('启用成功');
-    await handleQuery(queryParams.value);
+    void handleQuery();
   } catch (error) {
     console.error('启用失败:', error);
     ElMessage.error('启用失败，请稍后重试');
   }
-};
+}
 
-const handleStop = async (row: DeviceCatalogItem) => {
+async function handleStop(row: DeviceCatalogItem) {
   if (!row.id) {
     ElMessage.warning('缺少ID');
     return;
@@ -662,45 +725,31 @@ const handleStop = async (row: DeviceCatalogItem) => {
   try {
     await batchStopDeviceCatalogApi([String(row.id)]);
     ElMessage.success('停用成功');
-    await handleQuery(queryParams.value);
+    void handleQuery();
   } catch (error) {
     console.error('停用失败:', error);
     ElMessage.error('停用失败，请稍后重试');
   }
-};
-
-const handleRowClick = (row: DeviceCatalogItem) => {
-  openCatalogEditor(String(row.id || ''));
-};
-
-/** 打开批号价格查看弹窗 */
-function handleViewLotPrices(row: DeviceCatalogItem) {
-  const id = String(row.id || '');
-  if (!id) {
-    ElMessage.warning('缺少耗材ID');
-    return;
-  }
-  lotPriceItemId.value = id;
-  lotPriceItemName.value = typeof row.name === 'string' ? row.name : '';
-  lotPriceOpen.value = true;
 }
 
-const handleRowDelete = async (row: DeviceCatalogItem) => {
+async function handleRowDelete(row: DeviceCatalogItem) {
   if (!row.id) {
     ElMessage.warning('缺少ID');
     return;
   }
   try {
     await doDeleteByIds([String(row.id)]);
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (error !== 'cancel') {
       console.error('删除失败:', error);
-      ElMessage.error(error?.msg || error?.message || '删除失败，请稍后重试');
+      const err = error as { msg?: string; message?: string };
+      ElMessage.error(err.msg || err.message || '删除失败，请稍后重试');
     }
   }
-};
+}
 
-const initPage = async () => {
+/** 初始化下拉选项并首查 */
+async function initPage() {
   try {
     const res = await initDeviceCatalogApi();
     const data: DeviceCatalogInitResponse =
@@ -709,62 +758,121 @@ const initPage = async () => {
       (res as unknown as DeviceCatalogInitResponse) ||
       ({} as DeviceCatalogInitResponse);
     initOptions.value = data;
-    await handleQuery(queryParams.value);
   } catch (error) {
     console.error('加载初始化数据失败:', error);
-    await handleQuery(queryParams.value);
   }
-};
+  await handleQuery();
+}
 
 onActivated(() => {
   const needRefresh = sessionStorage.getItem('deviceCatalogRefresh');
   if (needRefresh === 'true') {
     sessionStorage.removeItem('deviceCatalogRefresh');
-    handleQuery(queryParams.value);
+    void handleQuery();
   }
 });
 
-/** 与药品目录列表一致：启用绿、停用橙、作废红描边 */
-const getStatusTagType = (statusEnum: unknown): 'danger' | 'info' | 'success' | 'warning' => {
-  if (statusEnum === PublicationStatusCode.ACTIVE) {
-    return 'success';
-  }
-  if (statusEnum === PublicationStatusCode.INACTIVE) {
-    return 'warning';
-  }
-  if (statusEnum === PublicationStatusCode.DISCARDED) {
-    return 'danger';
-  }
-  return 'info';
-};
-
-initPage();
+void initPage();
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      ref="tableLayoutRef"
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-pagination="true"
-      row-key="id"
-      border
-      stripe
-      size="default"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @selection-change="handleSelectionChange"
-      @sort-change="handleSortChange"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="请输入耗材名称或编码"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="耗材分类">
+            <ElSelect
+              v-model="queryParams.categoryCode"
+              clearable
+              filterable
+              placeholder="请选择耗材分类"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in categoryCodeOptions"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="耗材种类">
+            <ElSelect
+              v-model="queryParams.typeCode"
+              clearable
+              filterable
+              placeholder="请选择耗材种类"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in typeCodeOptions"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="启用状态">
+            <ElSelect
+              v-model="queryParams.statusEnum"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in statusOptions"
+                :key="opt.value || 'all'"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="医保对码">
+            <ElSelect
+              v-model="queryParams.ybMatchFlag"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in ybMatchOptions"
+                :key="opt.value || 'all'"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="医保编码">
+            <ElInput
+              v-model="queryParams.ybNo"
+              clearable
+              placeholder="请输入医保编码"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="handleAdd">新增</ElButton>
         <ElButton :loading="importLoading" @click="handleDownloadImportTemplate">
           下载导入模板
@@ -780,51 +888,157 @@ initPage();
           ref="importFileInputRef"
           type="file"
           accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          class="hidden"
+          class="sr-only"
+          tabindex="-1"
+          aria-hidden="true"
           @change="handleImportFileChange"
         />
       </template>
 
-      <template #name="{ row }">
-        <a
-          href="javascript:void(0)"
-          class="text-primary cursor-pointer hover:underline"
-          @click="handleRowClick(row)"
+      <ElTable
+        ref="tableRef"
+        v-loading="loading"
+        class="l2-med-table h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+        @selection-change="handleSelectionChange"
+      >
+        <ElTableColumn type="selection" width="48" align="center" fixed="left" />
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="busNo"
+          label="编码"
+          width="150"
+          align="center"
+          show-overflow-tooltip
         >
-          {{ row.name }}
-        </a>
-      </template>
-
-      <template #statusEnum="{ row }">
-        <ElTag
-          :type="getStatusTagType(row.statusEnum)"
-          :effect="row.statusEnum === PublicationStatusCode.DISCARDED ? 'plain' : 'dark'"
+          <template #default="{ row }">
+            {{ row.busNo || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="name" label="项目名" min-width="160" align="center">
+          <template #default="{ row }">
+            <a
+              href="javascript:void(0)"
+              class="text-primary cursor-pointer hover:underline"
+              @click="handleRowClick(row)"
+            >
+              {{ row.name || '--' }}
+            </a>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="specification"
+          label="规格"
+          width="120"
+          align="center"
+          show-overflow-tooltip
         >
-          {{ row.statusEnum_enumText || '未知' }}
-        </ElTag>
-      </template>
-
-      <template #retailPrice="{ row }">
-        {{ formatRetailPriceWithUnit(row.retailPrice, row.packageUnitCode_dictText) }}
-      </template>
-
-      <template #action="{ row }">
-        <div class="flex items-center justify-center gap-1">
-          <ElButton type="primary" link @click="handleRowClick(row)">编辑</ElButton>
-          <ElButton type="primary" link @click="handleViewLotPrices(row)">价格</ElButton>
-          <ElButton
-            v-if="!isDevicePublicationActive(row)"
-            type="success"
-            link
-            @click="handleStart(row)"
-          >
-            启用
-          </ElButton>
-          <ElButton v-else type="warning" link @click="handleStop(row)">停用</ElButton>
-          <ElButton type="danger" link @click="handleRowDelete(row)">删除</ElButton>
-        </div>
-      </template>
-    </TableLayout>
+          <template #default="{ row }">
+            {{ row.specification || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="statusEnum" label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag
+              :type="getStatusTagType(row.statusEnum)"
+              :effect="row.statusEnum === PublicationStatusCode.DISCARDED ? 'plain' : 'dark'"
+            >
+              {{ row.statusEnum_enumText || '未知' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="categoryCode_dictText"
+          label="分类"
+          width="120"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ row.categoryCode_dictText || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="typeCode_dictText"
+          label="种类"
+          width="120"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ row.typeCode_dictText || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="manufacturerText"
+          label="生产厂家"
+          min-width="160"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ row.manufacturerText || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="retailPrice"
+          label="价格"
+          width="120"
+          align="right"
+          header-align="right"
+        >
+          <template #default="{ row }">
+            {{ formatRetailPriceWithUnit(row.retailPrice, row.packageUnitCode_dictText) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="ybMatchFlag" label="是否对码" width="90" align="center">
+          <template #default="{ row }">
+            {{ formatYbMatchedText(row.ybMatchFlag) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="createdAt" label="创建时间" width="170" align="center">
+          <template #default="{ row }">
+            {{ formatCreatedAt(row.createdAt) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="260" align="center" fixed="right">
+          <template #default="{ row }">
+            <div class="flex items-center justify-center gap-1">
+              <ElButton type="primary" link @click="handleRowClick(row)">编辑</ElButton>
+              <ElButton type="primary" link @click="handleViewLotPrices(row)">价格</ElButton>
+              <ElButton
+                v-if="!isDevicePublicationActive(row)"
+                type="success"
+                link
+                @click="handleStart(row)"
+              >
+                启用
+              </ElButton>
+              <ElButton v-else type="warning" link @click="handleStop(row)">停用</ElButton>
+              <ElButton type="danger" link @click="handleRowDelete(row)">删除</ElButton>
+            </div>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <DeviceCatalogEditDialog
       v-model="catalogEditOpen"
@@ -836,7 +1050,7 @@ initPage();
       :list-total="total"
       :navigating="catalogNavLoading"
       @navigate="handleCatalogNavigate"
-      @success="handleQuery(queryParams)"
+      @success="handleCatalogFormSuccess"
     />
 
     <CatalogLotPriceDialog
@@ -862,10 +1076,10 @@ initPage();
           striped
           striped-flow
         />
-        <p class="text-sm text-gray-600">{{ importProgressText }}</p>
+        <p class="text-sm text-[var(--el-text-color-regular)]">{{ importProgressText }}</p>
         <ul
           v-if="importProgress?.errorMessages?.length"
-          class="max-h-40 list-disc overflow-y-auto pl-5 text-sm text-red-600"
+          class="max-h-40 list-disc overflow-y-auto pl-5 text-sm text-[var(--el-color-danger)]"
         >
           <li v-for="(line, idx) in importProgress.errorMessages" :key="idx">
             {{ line }}

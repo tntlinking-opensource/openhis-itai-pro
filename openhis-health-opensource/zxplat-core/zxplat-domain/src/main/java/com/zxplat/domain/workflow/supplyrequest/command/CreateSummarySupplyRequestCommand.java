@@ -60,6 +60,12 @@ public class CreateSummarySupplyRequestCommand extends BatchCommand<CreateSummar
         private String purposeTypeEnum;
         /** 发放药房主键（{@code MedicationDispense.location_id}）。 */
         private Long purposeLocationId;
+        /**
+         * 发放药房货位主键；药房已启用货位时由发放事实 {@code location_store_id} 带入，未启用须为空。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}。</p>
+         */
+        private Long purposeLocationStoreId;
         /** 业务发生时间。 */
         private LocalDateTime occurrenceTime;
         /** 申请人主键。 */

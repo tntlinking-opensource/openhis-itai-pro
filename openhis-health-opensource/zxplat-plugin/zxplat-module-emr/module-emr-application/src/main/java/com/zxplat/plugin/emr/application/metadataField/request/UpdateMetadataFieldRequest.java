@@ -7,6 +7,7 @@ package com.zxplat.plugin.emr.application.metadataField.request;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.util.List;
 import java.util.Map;
 
 @Getter
@@ -21,6 +22,16 @@ public class UpdateMetadataFieldRequest {
     private String dataType;
     /** 新建文书时该字段默认可编辑 */
     private Boolean editableDefault;
+    /** 书写是否必填 */
+    private Boolean isRequired;
+    /** 纸面槽是否允许删除 */
+    private Boolean allowDelete;
+    /** 纸面控件类型：text/date/datetime/select/multi_select */
+    private String controlType;
+    /** 静态预设选项 [{code,label}]；传空数组可清空 */
+    private List<Map<String, Object>> options;
+    /** 医保/抽取别名 [{key,from}]；传空数组可清空 */
+    private List<Map<String, Object>> chsKeys;
     /** 取值来源枚举 code（CONST/SYSTEM/PATIENT 等） */
     private String valueSource;
     /** 上下文路径或 API 路径（依 valueSource） */

@@ -1,23 +1,36 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 元数据字段列表（L2） */
 import type { MetadataFieldDto } from '#/api/emr/metadata-field';
 
 import { computed, reactive, ref } from 'vue';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import {
+  ElButton,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
-import { ElButton, ElMessage, ElMessageBox, ElTag } from 'element-plus';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import {
   checkMetadataFieldReferenceApi,
   deleteMetadataFieldApi,
+  getMetadataFieldByIdApi,
   getMetadataFieldListApi,
 } from '#/api/emr/metadata-field';
 import { useRequest } from '#/hooks/use-request';
 
 import MetadataFieldEditDialog from './metadata-field-edit-dialog.vue';
 import {
+  formatMetadataControlType,
   formatMetadataValueSource,
   METADATA_VALUE_SOURCE_OPTIONS,
 } from './metadata-field.constants';
@@ -38,7 +51,8 @@ const queryParams = reactive<{
   isEnabled?: boolean;
 }>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
+  isEnabled: true,
 });
 
 const { run: runList, loading: listLoading } = useRequest(getMetadataFieldListApi, {
@@ -54,88 +68,30 @@ const { run: runDelete, loading: deleteLoading } = useRequest(deleteMetadataFiel
 
 const tableLoading = computed(() => listLoading.value || deleteLoading.value);
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    label: '关键词',
-    prop: 'keyword',
-    type: 'input',
-    placeholder: 'fieldKey / 显示名',
-  },
-  {
-    label: '取值来源',
-    prop: 'valueSource',
-    type: 'select',
-    clearable: true,
-    filterable: true,
-    multiple: false,
-    options: [{ label: '全部', value: '' }, ...METADATA_VALUE_SOURCE_OPTIONS],
-  },
-  {
-    label: '状态',
-    prop: 'isEnabled',
-    type: 'select',
-    multiple: false,
-    options: [
-      { label: '全部', value: undefined },
-      { label: '启用', value: true },
-      { label: '停用', value: false },
-    ],
-    clearable: true,
-  },
-]);
+const L2_TABLE_HEADER = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
 
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 60, align: 'center' },
-  {
-    prop: 'fieldKey',
-    label: 'fieldKey',
-    minWidth: 140,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'label',
-    label: '显示名',
-    minWidth: 120,
-    showOverflowTooltip: true,
-  },
-  {
-    label: '取值来源',
-    width: 120,
-    align: 'center',
-    slot: 'valueSource',
-  },
-  {
-    prop: 'sourcePath',
-    label: 'source_path',
-    minWidth: 160,
-    showOverflowTooltip: true,
-  },
-  {
-    label: '可编辑',
-    width: 88,
-    align: 'center',
-    slot: 'editable',
-  },
-  {
-    label: '脱敏',
-    prop: 'maskRule',
-    width: 88,
-    align: 'center',
-  },
-  {
-    prop: 'sortOrder',
-    label: '排序',
-    width: 72,
-    align: 'center',
-  },
-  {
-    label: '状态',
-    width: 88,
-    align: 'center',
-    slot: 'enabled',
-  },
-  { align: 'left', fixed: 'right', label: '操作', slot: 'actions', width: 140 },
-];
+const L2_TABLE_CELL = { borderColor: '#b0b5bf' } as const;
+
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * queryParams.pageSize + index + 1;
+}
+
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+function handleSearch() {
+  queryParams.pageNo = 1;
+  void getList();
+}
 
 async function getList() {
   try {
@@ -159,9 +115,10 @@ async function getList() {
 function handleReset() {
   queryParams.keyword = undefined;
   queryParams.valueSource = undefined;
-  queryParams.isEnabled = undefined;
+  queryParams.isEnabled = true;
   queryParams.pageNo = 1;
-  getList();
+  queryParams.pageSize = 20;
+  void getList();
 }
 
 function handlePagination(pagination: { limit: number; page: number }) {
@@ -174,8 +131,20 @@ function openCreate() {
   editDialogRef.value?.openCreate();
 }
 
-function openEdit(row: MetadataFieldDto) {
-  editDialogRef.value?.openEdit(row);
+async function openEdit(row: MetadataFieldDto) {
+  const id = row.id;
+  if (id === undefined || id === null) {
+    ElMessage.error('缺少元数据字段 ID');
+    return;
+  }
+  try {
+    // 拉详情，确保带上 chsKeys（列表行可能是旧缓存/未含该列）
+    const detail = await getMetadataFieldByIdApi({ id: String(id) });
+    editDialogRef.value?.openEdit(detail ?? row);
+  } catch (error) {
+    console.error(error);
+    editDialogRef.value?.openEdit(row);
+  }
 }
 
 async function handleDelete(row: MetadataFieldDto) {
@@ -216,40 +185,151 @@ getList();
 
 <template>
   <div class="metadata-field-tab">
-    <TableLayout
-      :form-items="formItems"
-      :loading="tableLoading"
-      :query-params="queryParams"
-      :show-pagination="true"
-      :show-top-query="true"
-      :table-columns="tableColumns"
-      :table-data="list"
+    <L2ListShell
       :total="total"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @query="getList"
-      @reset="handleReset"
     >
-      <template #valueSource="{ row }">
-        {{ formatMetadataValueSource(row.valueSource) }}
+      <template #query>
+        <L2QueryBar :searching="tableLoading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="fieldKey / 显示名"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="取值来源">
+            <ElSelect
+              v-model="queryParams.valueSource"
+              clearable
+              filterable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption label="全部" value="" />
+              <ElOption
+                v-for="opt in METADATA_VALUE_SOURCE_OPTIONS"
+                :key="String(opt.value)"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="queryParams.isEnabled"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption label="启用" :value="true" />
+              <ElOption label="停用" :value="false" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-      <template #editable="{ row }">
-        <ElTag :type="row.editableDefault !== false ? 'success' : 'info'" size="small">
-          {{ row.editableDefault !== false ? '是' : '否' }}
-        </ElTag>
-      </template>
-      <template #enabled="{ row }">
-        <ElTag :type="isRowEnabled(row) ? 'success' : 'warning'" size="small">
-          {{ isRowEnabled(row) ? '启用' : '停用' }}
-        </ElTag>
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-        <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
-      </template>
-      <template #toolbar-actions>
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新增字段</ElButton>
       </template>
-    </TableLayout>
+      <ElTable
+        v-loading="tableLoading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="L2_TABLE_HEADER"
+        :cell-style="L2_TABLE_CELL"
+      >
+        <ElTableColumn type="index" label="序号" width="60" align="center" :index="rowIndexMethod" />
+        <ElTableColumn
+          prop="fieldKey"
+          label="fieldKey"
+          min-width="140"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.fieldKey) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="label"
+          label="显示名"
+          min-width="120"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.label) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="控件类型" width="100" align="center" header-align="center">
+          <template #default="{ row }">
+            {{ formatMetadataControlType(row.controlType) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="取值来源" width="120" align="center" header-align="center">
+          <template #default="{ row }">
+            {{ formatMetadataValueSource(row.valueSource) || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="sourcePath"
+          label="source_path"
+          min-width="160"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.sourcePath) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="可编辑" width="88" align="center" header-align="center">
+          <template #default="{ row }">
+            <ElTag :type="row.editableDefault !== false ? 'success' : 'info'">
+              {{ row.editableDefault !== false ? '是' : '否' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="必填" width="72" align="center" header-align="center">
+          <template #default="{ row }">
+            <ElTag :type="row.isRequired === true ? 'danger' : 'info'">
+              {{ row.isRequired === true ? '是' : '否' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="可删" width="72" align="center" header-align="center">
+          <template #default="{ row }">
+            <ElTag :type="row.allowDelete !== false ? 'success' : 'warning'">
+              {{ row.allowDelete !== false ? '是' : '否' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="maskRule" label="脱敏" width="88" align="center" header-align="center">
+          <template #default="{ row }">{{ cellText(row.maskRule) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="sortOrder" label="排序" width="72" align="center" header-align="center">
+          <template #default="{ row }">{{ row.sortOrder ?? '--' }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="状态" width="88" align="center" header-align="center">
+          <template #default="{ row }">
+            <ElTag :type="isRowEnabled(row) ? 'success' : 'warning'">
+              {{ isRowEnabled(row) ? '启用' : '停用' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="140" align="center" header-align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+            <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
     <MetadataFieldEditDialog ref="editDialogRef" @success="getList" />
   </div>
 </template>

@@ -29,6 +29,11 @@ public class VitalSignEncounterQuery {
     /** 单据类型 {@code type_enum}（可空）。 */
     private String typeEnum;
 
+    /**
+     * 护理子单据种类 {@code doc_kind}（可空；空则不过滤）。
+     */
+    private String docKind;
+
     /** 明细字典项 code 过滤（可空，仅 listDetailsByEncounterId 使用）。 */
     private List<String> itemCodes;
 

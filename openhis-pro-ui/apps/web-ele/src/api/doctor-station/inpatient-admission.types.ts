@@ -5,7 +5,7 @@ export interface AdmissionDiagnosisSubmitDto {
   encounterDiagnosisId?: string;
   description?: string;
   primaryFlag: boolean;
-  /** 是否中医诊断；中医一病一症须两条均为 true */
+  /** 是否中医诊断；中医疾病/证候行均为 true */
   tcmFlag?: boolean;
   /** 中医病证组号（同组病+证共用；可空由后端分配） */
   tcmSyndromeGroup?: string;
@@ -30,8 +30,18 @@ export interface RequestInpatientAdmissionRequest {
   /** 意向病区 */
   wardId?: string;
   requestDoctorId: string;
+  /**
+   * 意向主治医生主键；可空。
+   * 有值时后端落 ATTENDING_DOCTOR，住院登记选患者可回显。
+   */
+  attendingDoctorId?: string;
   admitSourceCode?: string;
   inWayCode?: string;
+  /**
+   * 治疗类别（医保 trt_type：1 西医 / 2.1 中医 / 2.2 民族医 / 3 中西医）。
+   * 空则后端默认西医；写入住院线供登记回显与病案首页。
+   */
+  trtTypeCode?: string;
   priorityCode?: string;
   admissionDiagnoses: AdmissionDiagnosisSubmitDto[];
   operatorId: string;

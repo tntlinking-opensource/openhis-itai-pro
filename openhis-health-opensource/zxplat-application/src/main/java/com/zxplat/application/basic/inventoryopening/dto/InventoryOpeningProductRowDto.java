@@ -63,6 +63,12 @@ public class InventoryOpeningProductRowDto {
     @Schema(description = "采购进价")
     private BigDecimal purchasePrice;
 
+    /**
+     * 默认加价倍率（药品）；空或 1=不加价。供期初界面预估售价。
+     */
+    @Schema(description = "默认加价倍率")
+    private BigDecimal defaultMarkupRate;
+
     /** 生产厂家。 */
     @Schema(description = "厂家")
     private String manufacturer;

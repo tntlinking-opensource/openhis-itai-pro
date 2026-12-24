@@ -12,7 +12,10 @@ import { computed, ref, watch } from 'vue';
 import { Minus } from '@element-plus/icons-vue';
 import { ElButton, ElIcon, ElMessage, ElMessageBox, ElTree } from 'element-plus';
 
-import { resolveOpspMedicalTypeCode } from '#/utils/chronic-medical-type';
+import {
+  formatOpspFilingDateRange,
+  resolveOpspMedicalTypeCode,
+} from '#/utils/chronic-medical-type';
 
 interface TreeNode {
   id: string;
@@ -21,6 +24,8 @@ interface TreeNode {
   deletable?: boolean;
   row?: CommonDiagnosisRowDto;
   opspRow?: OpspFilingDiagnosisRowDto;
+  /** 慢特病备案有效期，如 2020-01-01 ~ 2099-12-31 */
+  dateRange?: string;
   children?: TreeNode[];
 }
 
@@ -96,6 +101,7 @@ const quickTreeData = computed<TreeNode[]>(() => {
       children: filingList.map((r, i) => ({
         id: `opsp-${i}-${r.opspDiseCode ?? i}`,
         label: formatOpspFilingLeafLabel(r),
+        dateRange: formatOpspFilingDateRange(r.beginDate, r.endDate),
         opspRow: r,
       })),
     });
@@ -127,9 +133,10 @@ function isCommonRowAlreadySaved(src: CommonDiagnosisRowDto): boolean {
       (r) => r.conditionDefinitionId === diseaseId && r.syndromeDefinitionId === syndromeId,
     );
   }
-  if (!diseaseId) return false;
+  const onlyId = diseaseId || syndromeId;
+  if (!onlyId) return false;
   return (props.displayRows ?? []).some(
-    (r) => r.conditionDefinitionId === diseaseId || r.syndromeDefinitionId === diseaseId,
+    (r) => r.conditionDefinitionId === onlyId || r.syndromeDefinitionId === onlyId,
   );
 }
 
@@ -241,12 +248,16 @@ watch(
     >
       <template #default="{ data }">
         <div class="quick-tree__node">
-          <span class="quick-tree__label" :title="data.label">{{ data.label }}</span>
+          <span class="quick-tree__text">
+            <span class="quick-tree__label" :title="data.label">{{ data.label }}</span>
+            <span v-if="data.dateRange" class="quick-tree__dates" :title="data.dateRange">
+              {{ data.dateRange }}
+            </span>
+          </span>
           <ElButton
             v-if="data.deletable"
             class="quick-tree__delete"
             link
-            size="small"
             :loading="unbindLoading && pendingDeleteId === data.id"
             title="移除常用"
             @click="(e: MouseEvent) => handleDeleteClick(data, e)"
@@ -271,7 +282,10 @@ watch(
 }
 
 .quick-tree :deep(.el-tree-node__content) {
-  height: 32px;
+  height: auto;
+  min-height: 32px;
+  padding-top: 2px;
+  padding-bottom: 2px;
 }
 
 .quick-tree__node {
@@ -283,11 +297,24 @@ watch(
   padding-right: 4px;
 }
 
-.quick-tree__label {
+.quick-tree__text {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.quick-tree__label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-tree__dates {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 16px;
   white-space: nowrap;
 }
 

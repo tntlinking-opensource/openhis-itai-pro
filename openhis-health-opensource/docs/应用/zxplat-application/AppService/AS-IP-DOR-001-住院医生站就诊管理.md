@@ -10,7 +10,7 @@
 >
 > **覆盖声明**：完整契约以 **§2 IF-IP-DOR-01** 为准；列表展示字段本期**从宽**（对齐护士站富卡片并剔除任务计数），后续产品可裁剪列。
 >
-> **编码**：AS-IP-DOR-001 · **版本**：v1.8 · **日期**：2026-09-09
+> **编码**：AS-IP-DOR-001 · **版本**：v1.9 · **日期**：2026-10-23
 
 ---
 
@@ -128,8 +128,8 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 医生已登录；具备科室上下文（与住院登记科室一致） |
-| **主路径步骤** | 解析当前登录 **`organizationId`** → 组装分页查询（**Q-IPI-006**：内置 IMP + `IN_PROGRESS`/`ON_HOLD` + 科室等值 + 可选 `keyword`）→ **`pageDoctorStationQueue`** 取QueryService 分页骨架（排序 **`encounter_bus_no ASC`**）→ 对**当前页** `encounterId` 批量：账户与**展示余额**（公式同 **AS-IP-FIN-002** / 护士站 **BR-IP-NUR-006**）→ **`InpatientPatientQueueNursingLevelEnrichAssembler#enrichByEncounterIds`** 批量解析护理级别（**BR-IP-DOR-009**）→ QueryService缺列由 App **批量查表/enrichment**（如病房名、费别、拼音五笔等，口径可对齐护士站 `InpatientEncounterContextQueryModelQueueDisplayAssembler`）→ 诊断摘要经 **`AdmissionPrimaryDiagnosisAssembler`**（**BR-IP-DOR-007**）→ 派生 `statusEnumText`（**BR-IP-DOR-008**）、住院天数等展示文案 → 返回分页列表 |
-| **列表宜返回字段（本期从宽，SDD 可删列）** | **就诊**：`encounterId`、`encounterBusNo`（住院号）、`statusEnum`、`statusEnumText`、`priorityEnum`、入院/入科时间、住院天数（派生）；**患者**：`patientId`、`patientName`、`genderEnum`、`ageText`、**`idCard`（完整号，不脱敏，BR-IP-DOR-012）**、`pinyinCode`、`wubiCode`；**位置**：`wardId`/`wardName`、`houseName`、`bedId`/`bedName`；**科室**：`organizationId`/`organizationName`；**费别**（有则返）；**费用**：`totalAmount`、`paidAmount`、`arrearsAmount`、`accountBalance`、`lowBalanceWarning`；**医护摘要**：主治/住院医师/责任护士姓名（有则返）；**诊断**：`diagnosisList`、`diagnosisSummary`；**护理级别**：`nursingLevelName`、`nursingLevelStatusEnum`（及 `nursingLevelServiceRequestId`/`nursingLevelActivityId`，**BR-IP-DOR-009**）；**不含**：`pendingAuditCount`、`pendingExecuteCount` |
+| **主路径步骤** | 解析当前登录 **`organizationId`** → 组装分页查询（**Q-IPI-006**：内置 IMP + `IN_PROGRESS`/`ON_HOLD` + 科室等值 + 可选 `keyword`）→ **`pageDoctorStationQueue`** 取QueryService 分页骨架（排序 **`encounter_bus_no ASC`**）→ 对**当前页** `encounterId` 批量：账户与**展示余额**（公式同 **AS-IP-FIN-002** / 护士站 **BR-IP-NUR-006**）→ **`InpatientPatientQueueNursingLevelEnrichAssembler#enrichByEncounterIds`** 批量解析护理级别（**BR-IP-DOR-009**）→ QueryService缺列由 App **批量查表/enrichment**（如病房名、费别、拼音五笔等，口径可对齐护士站 `InpatientEncounterContextQueryModelQueueDisplayAssembler`）→ 诊断摘要经 **`AdmissionPrimaryDiagnosisAssembler`**（**BR-IP-DOR-007**）→ 派生 `statusEnumText`（**BR-IP-DOR-008**）→ 返回分页列表；**住院天数/时长**由前端大屏按 **即进不计出**（`calcInpatientStayDays` ↔ 后端 `InpatientStayDaysCalculator`）本地派生，**不**依赖本 IF 出参字段 |
+| **列表宜返回字段（本期从宽，SDD 可删列）** | **就诊**：`encounterId`、`encounterBusNo`（住院号）、`statusEnum`、`statusEnumText`、`priorityEnum`、入院/入科时间（供前端算住院天数）；**患者**：`patientId`、`patientName`、`genderEnum`、`ageText`、**`idCard`（完整号，不脱敏，BR-IP-DOR-012）**、`pinyinCode`、`wubiCode`；**位置**：`wardId`/`wardName`、`houseName`、`bedId`/`bedName`；**科室**：`organizationId`/`organizationName`；**费别**（有则返）；**费用**：`totalAmount`、`paidAmount`、`arrearsAmount`、`accountBalance`、`lowBalanceWarning`；**医护摘要**：主治/住院医师/责任护士姓名（有则返）；**诊断**：`diagnosisList`、`diagnosisSummary`；**护理级别**：`nursingLevelName`、`nursingLevelStatusEnum`（及 `nursingLevelServiceRequestId`/`nursingLevelActivityId`，**BR-IP-DOR-009**）；**不含**：`pendingAuditCount`、`pendingExecuteCount` |
 | **关键分支** | 无关键字时返回本科室全部可见状态患者；列表为空显示空状态 |
 | **失败分支** | 查询不可用 → EX-IP-DOR-101 |
 | **查询侧说明** | 纯展示；随登记、分床、转科、出院、诊断等领域事件载荷刷新 |
@@ -213,6 +213,7 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.9 | 2026-10-23 | 大屏「住院时长」口径：**即进不计出**（在院止点=今天不计当日）；前端 `calcInpatientStayDays` 对齐后端 `InpatientStayDaysCalculator`；IF-01 列表不单独出住院天数字段 |
 | v1.8 | 2026-09-09 | **BR-IP-DOR-012**：队列下发完整 `idCard`（不脱敏，与护士站同口径） |
 | v1.7 | 2026-07-18 | **BR-IP-DOR-011**：`contractDisplay` 有医保账户优先医保合同名；与门诊 **BR-DOR-010**、医嘱默认费用性质同口径 |
 | v1.6 | 2026-07-09 | **BR-IP-DOR-010**：住院医生站可见性明确为**出诊科室全员**（不按主治/转科参与者收窄，与门诊 **BR-DOR-009** 不同）；新增 **EX-IP-DOR-103**；诊断/医嘱/中医 Tab 写 Gate 与 Q-IPI-006 同源 |

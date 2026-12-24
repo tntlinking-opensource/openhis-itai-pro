@@ -43,6 +43,7 @@ import com.zxplat.domain.administration.invoice.query.InvoiceQueryCommand;
 import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.patient.command.RegisterPatientCommand;
 import com.zxplat.domain.administration.patient.command.UpdatePatientAddressCommand;
+import com.zxplat.domain.administration.patient.command.UpdatePatientNameCommand;
 import com.zxplat.domain.administration.patient.command.UpdatePatientPhoneCommand;
 import com.zxplat.domain.administration.patient.entity.Patient;
 import com.zxplat.domain.administration.patient.queries.DuplicatePatientCheckQuery;
@@ -333,6 +334,15 @@ public interface OutpatientRegistrationMapper {
     UpdatePatientAddressCommand toUpdatePatientAddressCommand(Long patientId, String address);
 
     /**
+     * 将复用患者主键与表单姓名映射为更新姓名命令。
+     *
+     * @param patientId 既有患者主键
+     * @param name 挂号表单患者姓名（须非空）
+     * @return 更新姓名命令
+     */
+    UpdatePatientNameCommand toUpdatePatientNameCommand(Long patientId, String name);
+
+    /**
      * 将预结算请求映射为收费项创建命令（BR-REG-022：product 锚 AD）。
      *
      * @param request 预结算请求
@@ -506,12 +516,14 @@ public interface OutpatientRegistrationMapper {
      * @param request         退号退费请求
      * @param payment         原支付记录
      * @param paymentDetails  原单渠道明细拷贝（含统筹/个账/自付）；禁止传空导致日结支付方式缺失
+     * @param operatorId      退号操作人（逆向 UN_PAY 经办人；谁退记谁的账，BR-REF-022）
      * @return 退费申请命令
      */
     RequestOutpatientRefundCommand toRequestOutpatientRefundCommand(
         CancelWithRefundRequest request,
         PaymentReconciliationQueryModel payment,
-        List<PaymentDetailItemCommand> paymentDetails);
+        List<PaymentDetailItemCommand> paymentDetails,
+        Long operatorId);
 
     /**
      * 原挂号支付明细 → 退号逆向单渠道明细（整单原路返回，对齐 IF-REF-05 / BR-REF-011 口径）。

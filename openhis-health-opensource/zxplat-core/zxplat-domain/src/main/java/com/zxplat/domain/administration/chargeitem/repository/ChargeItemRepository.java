@@ -5,7 +5,6 @@
 package com.zxplat.domain.administration.chargeitem.repository;
 
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
-import com.zxplat.framework.core.infrastructure.transaction.SkipSoftDeleteFilter;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
@@ -194,22 +193,10 @@ public interface ChargeItemRepository extends JpaRepository<ChargeItem, Long>, J
     List<ChargeItem> findAllByProcedureIdIn(Collection<Long> procedureIds);
 
     /**
-     * 含软删：按执行记录主键批量加载收费明细（取消执行回退后回显原总价，AS-IP-NUR-010 IF-IP-SUM-10）。
-     *
-     * <p>跳过 {@code deletedFilter}，以便读到取消执行已软删的 ORDER_EXECUTE 行。</p>
-     *
-     * @param procedureIds 执行记录主键集合（通常为被对冲 COMPLETED 行）
-     * @return 含软删行的收费明细；空入参时由调用方避免下发
-     */
-    @SkipSoftDeleteFilter
-    List<ChargeItem> findAllByProcedureIdInOrderByIdAsc(Collection<Long> procedureIds);
-
-    /**
      * 按执行记录、收费状态与<strong>单一</strong>生成来源复合查询（DM-ADM-011 §6.1.5a 辅助读）。
      *
-     * <p>取消执行主路径 {@code voidOrderExecuteChargeItemsByProcedureIds} 已改为按执行族
-     *（{@code order-execute}/{@code anesthesia-execute}）在已装载行上筛选；本方法保留供
-     * 仅需单码命中的读/运维场景。</p>
+     * <p>取消执行主路径对未发走 {@code voidOrderExecuteChargeItemsByProcedureIds}、已核发走
+     * {@code offsetOrderExecuteChargeItemsByProcedureIds}；本方法保留供单码命中读/运维。</p>
      *
      * @param procedureIds         执行记录主键集合
      * @param statusEnum           收费状态持久化码

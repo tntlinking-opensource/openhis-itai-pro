@@ -856,6 +856,9 @@ public class EncounterContextReader {
     /**
      * 解析住院就诊位置收窄范围（房间床位 + 病区床位树）。
      *
+     * <p>手麻/预交金等仅科室+状态轴的队列不走护士站地理谓词：跳过病区→房→床树预解析，
+     * 避免每次分页无谓词消耗 Location 往返。</p>
+     *
      * @param query 住院分页查询
      * @param scope 会话收窄范围
      * @return 住院位置收窄范围
@@ -864,6 +867,14 @@ public class EncounterContextReader {
         InpatientEncounterPageQuery query,
         EncounterSessionScope scope) {
         if (query == null) {
+            return InpatientEncounterLocationScope.empty();
+        }
+        // 无护士站队列、无显式病区/病房/管辖病区 → 不需要床位树（手麻组织轴）
+        boolean needsGeographicPrep = Boolean.TRUE.equals(query.getNurseStationQueue())
+            || query.getWardId() != null
+            || query.getHouseId() != null
+            || (query.getManagedWardIds() != null && !query.getManagedWardIds().isEmpty());
+        if (!needsGeographicPrep) {
             return InpatientEncounterLocationScope.empty();
         }
         List<Long> houseBedIds = List.of();

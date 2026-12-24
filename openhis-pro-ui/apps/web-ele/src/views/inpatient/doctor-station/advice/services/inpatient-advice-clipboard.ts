@@ -51,7 +51,10 @@ export interface CollectInpatientAdviceClipboardResult {
   skippedCount: number;
 }
 
-/** 医生站会话剪贴板；换患者不清，离开医生站或再次复制才替换/清空 */
+/**
+ * 跨入口共享剪贴板（医生站 / 病案首页医嘱弹窗同源）。
+ * 换患者不清；只读场景也可写入；离开住院医生站或再次复制才替换/清空。
+ */
 const clipboardLines = ref<InpatientAdviceClipboardLine[]>([]);
 
 /** 当前剪贴板行（供粘贴按钮禁用态） */

@@ -72,6 +72,8 @@ export interface PagePatientsForSelectParams {
 export interface PatientItemDto {
   /** 周岁 */
   age?: null | number;
+  /** 现住址全文（主档；选患者/读卡匹配回显） */
+  address?: null | string;
   birthDate?: string;
   genderCode?: string;
   genderText?: string;
@@ -90,6 +92,8 @@ export interface PagePatientsForSelectResult {
 
 /** 医生下拉查询请求参数 */
 export interface ListPractitionersParams {
+  /** 号源类型 ID；传入时仅返回可接诊该号源的医师（改科室弹窗） */
+  healthcareServiceId?: null | number | string;
   keyword?: string;
   organizationId?: null | number | string;
 }
@@ -169,6 +173,30 @@ export interface YbOpspFilingPreviewDto {
   opspDiseName?: string;
 }
 
+/** 5205 人员慢特病用药记录预览行 */
+export interface YbOpspDrugPreviewDto {
+  /** 明细金额：平台回传或数量×单价推算 */
+  amt?: number | string;
+  chrgitmLv?: string;
+  cnt?: number | string;
+  /** 剂型名称 */
+  dosformName?: string;
+  feeOcurTime?: string;
+  fixmedinsName?: string;
+  hilistCode?: string;
+  hilistName?: string;
+  /** 医药机构目录名称 */
+  medinsListName?: string;
+  medType?: string;
+  /** 厂家（地方扩展，国标可能为空） */
+  prdrName?: string;
+  pric?: number | string;
+  prodname?: string;
+  spec?: string;
+  /** 单位（地方扩展，国标可能为空） */
+  unt?: string;
+}
+
 /** 5206 累计信息预览行 */
 export interface YbCumulativeInfoPreviewDto {
   cum?: number | string;
@@ -199,6 +227,8 @@ export interface YbRegisterBenefitPreviewDto {
   insutype?: string;
   /** 慢特病备案（5301 主查） */
   opspFilingList?: YbOpspFilingPreviewDto[];
+  /** 慢特病用药记录（5205，默认近 90 天） */
+  opspDrugList?: YbOpspDrugPreviewDto[];
   psnName?: string;
   psnNo?: string;
   /**
@@ -256,6 +286,7 @@ export interface LoadRegisterBenefitPreviewParams {
   patientId?: null | number | string;
   psnNo?: string;
   runCumulativeQuery?: boolean;
+  runOpspDrugQuery?: boolean;
   runOpspFilingQuery?: boolean;
   runTreatmentCheck?: boolean;
   studentId?: null | number | string;
@@ -354,9 +385,11 @@ export interface ClinicRegisterItemDto {
   doctorName: string;
   encounterBusNo: string;
   encounterId: string;
-  /** 挂号科室主键（改科室回显） */
+  /** 挂号科室主键（改科室/医生回显） */
   organizationId?: string;
   organizationName: string;
+  /** 活动挂号医生主键（仅 REGISTRATION_DOCTOR；改医生回显） */
+  practitionerId?: string;
   patientGenderCode: string;
   patientGenderText: string;
   patientName: string;
@@ -378,6 +411,8 @@ export interface ClinicRegisterItemDto {
   /** 是否关联预约（供退号提示） */
   hasLinkedAppointment?: boolean;
   contractName?: string;
+  /** 医保险种码（310 职工 / 390 居民 / 340 离休）；空则费用性质列不打标签 */
+  insutype?: string;
   insuplcAdmdvs?: string;
   /** 1901 字典 label；未同步字典时为空 */
   insuplcAdmdvsName?: string;
@@ -720,10 +755,11 @@ export interface RefreshRegisterFeeInsurancePreSettleResult {
   ybCvlservPay?: number | string;
 }
 
-/** 挂号记录修改科室 */
+/** 挂号记录修改科室与/或医生；医生可空表示清空 */
 export interface ChangeRegistrationDepartmentParams {
   departmentId: number | string;
   encounterId: number | string;
+  practitionerId?: null | number | string;
 }
 
 export interface ChangeRegistrationDepartmentResult {
@@ -745,6 +781,28 @@ export async function httpCancelPlannedRegistration(
 ): Promise<CancelPlannedRegistrationResult> {
   return publicRequestClient.post<CancelPlannedRegistrationResult>(
     '/outpatientRegistration/cancelPlannedRegistration',
+    body,
+  );
+}
+
+/** 医保 2207 后银联明确失败：冲正并整单撤销待挂号 */
+export interface AbortRegisterAfterUnionPayFailureParams {
+  cancelReason?: string;
+  encounterId: number | string;
+  paymentDraftId: number | string;
+}
+
+export interface AbortRegisterAfterUnionPayFailureResult {
+  encounterStatus?: string;
+  insurancePlatformRevoked?: boolean;
+  message?: string;
+}
+
+export async function httpAbortRegisterAfterUnionPayFailure(
+  body: AbortRegisterAfterUnionPayFailureParams,
+): Promise<AbortRegisterAfterUnionPayFailureResult> {
+  return publicRequestClient.post<AbortRegisterAfterUnionPayFailureResult>(
+    '/outpatientRegistration/abortRegisterAfterUnionPayFailure',
     body,
   );
 }

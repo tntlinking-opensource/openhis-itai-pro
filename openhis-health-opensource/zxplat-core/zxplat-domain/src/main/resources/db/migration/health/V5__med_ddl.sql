@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS "public"."med_medication_definition" (
     "basic_flag" bool,
     "national_monitor_flag" bool,
     "central_purchase_flag" bool,
+    "one_retreat_two_anti_flag" bool,
     "tho_part_attribute_enum" varchar(255),
     "chrgitm_lv" int4,
     "mr_settlement_type_code" varchar(255),
@@ -90,6 +91,10 @@ CREATE TABLE IF NOT EXISTS "public"."med_medication_definition" (
     "trace_unit_code" varchar(64),
     "trace_unit_ratio" numeric(18,6),
     "surplus_retention_batch_code" varchar(255),
+    "default_markup_rate" numeric(18, 6),
+    "stopped_by" int8,
+    "stopped_at" timestamptz(6),
+    "ethnic_medicine_type_code" varchar(16),
     CONSTRAINT "med_medication_definition_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE med_medication_definition IS '药品 medication definition';
@@ -145,6 +150,7 @@ COMMENT ON COLUMN med_medication_definition.antibiotic_flag IS '是否抗生素'
 COMMENT ON COLUMN med_medication_definition.basic_flag IS '是否基药';
 COMMENT ON COLUMN med_medication_definition.national_monitor_flag IS '是否国家重点监控药品';
 COMMENT ON COLUMN med_medication_definition.central_purchase_flag IS '是否集采药品';
+COMMENT ON COLUMN med_medication_definition.one_retreat_two_anti_flag IS '是否一退两抗';
 COMMENT ON COLUMN med_medication_definition.tho_part_attribute_enum IS '住院临时医嘱拆分属性编码';
 COMMENT ON COLUMN med_medication_definition.chrgitm_lv IS '医保等级';
 COMMENT ON COLUMN med_medication_definition.mr_settlement_type_code IS '病案结算类型（术语 mr_settlement_type_code）';
@@ -179,6 +185,16 @@ COMMENT ON COLUMN med_medication_definition.trace_unit_code IS '追溯码所贴�
 COMMENT ON COLUMN med_medication_definition.trace_unit_ratio IS '1 个追溯码单位对应的拆零数量；须 > 0';
 COMMENT ON COLUMN med_medication_definition.surplus_retention_batch_code IS
     '结余留用批次号（术语 surplus_retention_batch_code；可选）';
+COMMENT ON COLUMN med_medication_definition.default_markup_rate IS
+    '默认加价倍率：进货/期初同意后批号售价=进价×本值；空或≤1不加价；院点切面可覆盖';
+COMMENT ON COLUMN med_medication_definition.stopped_by IS '停用人（adm_practitioner.id）';
+COMMENT ON COLUMN med_medication_definition.stopped_at IS '停用时间';
+COMMENT ON COLUMN med_medication_definition.ethnic_medicine_type_code IS
+    '民族药类型 code：ZI01藏药/ZI02蒙药/ZI03维药；可空；产品药典 UI 可不展示';
+
+CREATE INDEX IF NOT EXISTS idx_med_medication_definition_ethnic_type
+    ON med_medication_definition (ethnic_medicine_type_code)
+    WHERE is_deleted = false AND ethnic_medicine_type_code IS NOT NULL;
 
 -- seed: med_medication_definition
 
@@ -232,6 +248,7 @@ CREATE TABLE IF NOT EXISTS "public"."med_medication_dispense" (
     "part_type_code" varchar(255),
     "dispense_frequency_code" varchar(255),
     "cashier_settlement_id" int8,
+    "location_store_id" int8,
     CONSTRAINT "med_medication_dispense_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE med_medication_dispense IS '药品 medication dispense';
@@ -280,6 +297,7 @@ COMMENT ON COLUMN med_medication_dispense.support_info IS '辅助信息';
 COMMENT ON COLUMN med_medication_dispense.part_type_code IS 'partType 代码';
 COMMENT ON COLUMN med_medication_dispense.dispense_frequency_code IS 'dispenseFrequency 代码';
 COMMENT ON COLUMN med_medication_dispense.cashier_settlement_id IS '交账批次标识（含待审）；空=未交账';
+COMMENT ON COLUMN med_medication_dispense.location_store_id IS '发放货位（adm_location.id，形态 STORE；药房未启用货位时可空）';
 
 CREATE INDEX IF NOT EXISTS idx_med_dispense_cashier_settlement
     ON med_medication_dispense (cashier_settlement_id)
@@ -334,7 +352,7 @@ CREATE TABLE IF NOT EXISTS "public"."med_medication_request" (
     "reason_json" varchar(255),
     "therapy_enum" varchar(255) NOT NULL,
     "effective_dose_start" timestamptz(6),
-    "quantity" numeric(18,2) NOT NULL,
+    "quantity" numeric(18,6) NOT NULL,
     "execute_num" int4,
     "unit_code" varchar(255) NOT NULL,
     "method_code" varchar(255) NOT NULL,
@@ -420,7 +438,8 @@ COMMENT ON COLUMN med_medication_request.support_info IS '辅助信息';
 COMMENT ON COLUMN med_medication_request.reason_json IS '原因JSON';
 COMMENT ON COLUMN med_medication_request.therapy_enum IS 'therapy枚举值';
 COMMENT ON COLUMN med_medication_request.effective_dose_start IS 'effectivedose开始';
-COMMENT ON COLUMN med_medication_request.quantity IS '数量';
+COMMENT ON COLUMN med_medication_request.quantity IS
+    '数量（长期=单次拆零用量，临时/出院带药=总量）；刻度 6 位，与 dose/first_dose 及开立前端 roundMedicationSplitQty 对齐';
 COMMENT ON COLUMN med_medication_request.execute_num IS '执行次数';
 COMMENT ON COLUMN med_medication_request.unit_code IS '单元编码';
 COMMENT ON COLUMN med_medication_request.method_code IS 'method编码';
@@ -497,3 +516,10 @@ CREATE INDEX IF NOT EXISTS idx_rpt_med_req_org
 CREATE INDEX IF NOT EXISTS idx_med_req_tenant_enc_status
     ON med_medication_request (tenant_id, encounter_id, status_enum)
     WHERE is_deleted = FALSE;
+
+-- IF-IP-SUM-02：按 summary_no 反查发放行就诊（管辖病区门控）
+CREATE INDEX IF NOT EXISTS idx_med_dispense_summary_no
+    ON med_medication_dispense (summary_no)
+    WHERE is_deleted = FALSE
+      AND summary_no IS NOT NULL
+      AND btrim(summary_no) <> '';

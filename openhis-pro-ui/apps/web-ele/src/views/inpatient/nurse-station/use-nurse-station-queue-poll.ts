@@ -19,7 +19,7 @@ interface UseNurseStationQueuePollOptions {
 }
 
 /**
- * 国基等院点：进入护士站即静默轮询队列（与是否勾选患者无关）；页隐藏时暂停。
+ * 院点：进入护士站即静默轮询队列（与是否勾选患者无关）；页隐藏时暂停。
  */
 export function useNurseStationQueuePoll(options: UseNurseStationQueuePollOptions) {
   const { onTaskIncreases, patientQueueBootstrapped, queueLoading, silentReloadPatientQueue } =

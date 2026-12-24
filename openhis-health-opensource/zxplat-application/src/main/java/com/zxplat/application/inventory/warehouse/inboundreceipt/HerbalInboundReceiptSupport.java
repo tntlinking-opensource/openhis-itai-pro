@@ -8,6 +8,7 @@ import com.zxplat.application.inventory.warehouse.inboundreceipt.dto.InboundRece
 import com.zxplat.application.inventory.warehouse.inboundreceipt.request.AgreeInboundReceiptRequest;
 import com.zxplat.application.inventory.warehouse.inboundreceipt.support.ChargePricingTypeCodeResolver;
 import com.zxplat.application.shared.pricing.CatalogReferencePriceSyncSupport;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.application.shared.pricing.LotNumberPurchasePriceConsistencyGate;
 import com.zxplat.application.shared.pricing.PackageUnitPriceScaleGate;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
@@ -53,10 +54,12 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 产品药库进货中草药自动加价规则（保存门禁 + 同意后写批号售价与调价审计）。
+ * 产品药库进货/期初药品自动加价（保存门禁 + 同意后按品规倍率写批号售价与调价审计）。
  *
- * <p>对应文档：中草药进货批号自动加价。分类码真源
- * {@link DailySettlementSharedConstants#MEDICATION_CATEGORY_HERBAL_CODE}（{@code "4"}）。</p>
+ * <p>倍率<strong>仅</strong>认品规 {@code default_markup_rate}（空或 ≤1 不加价）；无分类写死回落。
+ * 中草药分类码真源
+ * {@link DailySettlementSharedConstants#MEDICATION_CATEGORY_HERBAL_CODE}（{@code "4"}），
+ * 仅用于同批号进价门禁与审计原因分流。</p>
  *
  * <p>写价只经 {@link ChargeItemDefinitionDomainService}（停用旧 {@code LOT_NUMBER_PRICE} 再新增）；
  * 加价后经 {@link CatalogReferencePriceSyncSupport} 回写实例级 {@code SALE}（不改 {@code PURCHASE}）；
@@ -77,6 +80,8 @@ public class HerbalInboundReceiptSupport {
     private final CurrentPractitionerResolver currentPractitionerResolver;
     private final CurrentManagedOrganizationIdsResolver managedOrganizationIdsResolver;
     private final LotNumberPurchasePriceConsistencyGate lotNumberPurchasePriceConsistencyGate;
+    /** 策略1 跳过中药批号抬售价与目录 SALE 回写。 */
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
 
     /**
      * 保存前门禁（IF-WHS-IN-04/05）：中草药同批号异价走核心 {@link LotNumberPurchasePriceConsistencyGate}（BR-WHS-IN-018）。
@@ -115,7 +120,7 @@ public class HerbalInboundReceiptSupport {
     }
 
     /**
-     * 同意入库后（IF-WHS-IN-08 after）：本单中草药批号售价改为进价 ×1.25（第三位起舍弃），并落「中药自动调价」已通过审计。
+     * 同意入库后（IF-WHS-IN-08 after）：按品规 {@code default_markup_rate} 抬批号售价，并落自动调价审计。
      *
      * <p>改 {@code LOT_NUMBER_PRICE} 与实例级 {@code SALE}（对齐加价后售价，供目录默认）；
      * 不改 {@code LOT_NUMBER_COST} / 实例级 {@code PURCHASE}（核心同意已按进价回写）。
@@ -133,9 +138,9 @@ public class HerbalInboundReceiptSupport {
     }
 
     /**
-     * 按业务单号对中草药行做批号售价 ×1.25（进货同意 / 期初同意共用）。
+     * 按业务单号对需加价药品行抬批号售价（进货同意 / 期初同意共用）。
      *
-     * <p>回读 {@code wkf_supply_request} 同号行后筛中草药；写价与审计规则与进货一致。</p>
+     * <p>倍率仅读品规 {@code default_markup_rate}；空或 ≤1 跳过（不加价）。</p>
      *
      * @param busNo 已同意的进货单或期初单号
      * @throws BusinessException 批号缺失、缺 type_code、写价/审计失败，或同品存在待审批调价单时
@@ -145,9 +150,13 @@ public class HerbalInboundReceiptSupport {
         if (StringUtils.isEmpty(busNo)) {
             return;
         }
+        // Gate：目录售价策略不抬批号售价、不回写 SALE
+        if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+            return;
+        }
         String trimmedBusNo = busNo.trim();
 
-        // Pre：回读同意后供应行，筛中草药并计算目标售价
+        // Pre：回读同意后供应行，筛出有效加价倍率的药品行
         SupplyByBusNoQuery query = new SupplyByBusNoQuery();
         query.setBusNo(trimmedBusNo);
         List<SupplyRequestModel> agreedLines = this.supplyRequestQueryService.getSupplyByBusNo(query);
@@ -156,14 +165,16 @@ public class HerbalInboundReceiptSupport {
             return;
         }
 
-        List<SupplyRequestModel> herbalSupplyLines = this.collectHerbalSupplyLines(agreedLines);
-        // 本单无中草药：不加价
-        if (herbalSupplyLines.isEmpty()) {
+        Map<Long, MedicationDefinition> definitionById = this.loadMedicationDefinitionsFromSupply(agreedLines);
+        List<SupplyRequestModel> markupSupplyLines =
+            this.collectMarkupSupplyLines(agreedLines, definitionById);
+        // 本单无需要加价的药品：跳过
+        if (markupSupplyLines.isEmpty()) {
             return;
         }
 
         Map<String, ProductDefinitionDisplayDto> productByKey =
-            this.loadProductDisplayMapFromSupplyLines(herbalSupplyLines);
+            this.loadProductDisplayMapFromSupplyLines(markupSupplyLines);
         Long operatorId = this.currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.WHS_IN_101, "用户未登录");
         Long orgId = this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(
@@ -172,11 +183,11 @@ public class HerbalInboundReceiptSupport {
         // Pre：按（物品表+物品+批号）去重，与核心同意写价键一致；先收集键再批量读当前批号售价（避免 N+1）
         Map<String, MarkupCandidate> candidatesByLotKey = new LinkedHashMap<>();
         List<ChargeItemDefinitionLotBatchKey> salePriceKeys = new ArrayList<>();
-        for (SupplyRequestModel line : herbalSupplyLines) {
+        for (SupplyRequestModel line : markupSupplyLines) {
             String lotNo = StringUtils.trimToNull(line.getLotNumber());
-            // 中草药无批号：无法按批号写售价，中止同意事务
+            // 需加价行无批号：无法按批号写售价，中止同意事务
             if (lotNo == null) {
-                throw new BusinessException(ErrorCodeConstants.WHS_IN_104, "中草药批号不能为空，无法自动加价");
+                throw new BusinessException(ErrorCodeConstants.WHS_IN_104, "药品批号不能为空，无法自动加价");
             }
             String itemTable = line.getItemTable().trim();
             Long itemId = line.getItemId();
@@ -185,16 +196,21 @@ public class HerbalInboundReceiptSupport {
             if (candidatesByLotKey.containsKey(dedupeKey)) {
                 continue;
             }
+            MedicationDefinition definition = definitionById.get(itemId);
+            BigDecimal markupRate = this.resolveEffectiveMarkupRate(definition);
+            if (markupRate == null) {
+                continue;
+            }
             ProductDefinitionDisplayDto product =
                 productByKey.get(ProductDefinitionKeyUtil.buildCompositeKey(itemTable, itemId));
             BigDecimal purchasePrice =
                 ProductDefinitionCatalogUnitBandsAssembler.resolveLotNumberPackageUnitPriceForInboundAgree(
                     line.getPrice(), line.getUnitCode(), product);
-            BigDecimal targetSale = this.computeHerbalLotSalePrice(purchasePrice);
+            BigDecimal targetSale = this.computeLotSalePrice(purchasePrice, markupRate);
             // Gate：加价后真实售价维护位数（≤2）；除不尽不拒绝
             PackageUnitPriceScaleGate.assertForProductLotWrite(
-                product, purchasePrice, targetSale, "中草药进货加价失败");
-            // 中草药优先用目录分类推 fin_type，避免逐条查同实例历史定价行
+                product, purchasePrice, targetSale, "药品进货加价失败");
+            // 优先用目录分类推 fin_type，避免逐条查同实例历史定价行
             String typeCode = null;
             if (product != null) {
                 typeCode = FinTypeCodeMappingSupport.normalizeCategoryCodeToFinType(product.getCategoryCode());
@@ -207,7 +223,7 @@ public class HerbalInboundReceiptSupport {
             if (StringUtils.isEmpty(typeCode)) {
                 throw new BusinessException(
                     ErrorCodeConstants.CHARGE_ITEM_DEFINITION_INVALID_ARGUMENT,
-                    "中草药批号售价加价缺少财务类型 type_code，itemId=" + itemId);
+                    "药品批号售价加价缺少财务类型 type_code，itemId=" + itemId);
             }
             MarkupCandidate candidate = new MarkupCandidate();
             candidate.itemTable = itemTable;
@@ -217,6 +233,7 @@ public class HerbalInboundReceiptSupport {
             candidate.targetSalePrice = targetSale;
             candidate.typeCode = typeCode.trim();
             candidate.quantity = this.resolveAuditQuantity(line.getItemQuantity());
+            candidate.auditReason = this.resolveAuditReason(definition);
             candidatesByLotKey.put(dedupeKey, candidate);
             ChargeItemDefinitionLotBatchKey saleKey =
                 ChargeItemDefinitionLotBatchKey.maybeOf(itemTable, itemId, lotNo);
@@ -284,8 +301,8 @@ public class HerbalInboundReceiptSupport {
             saleCmd.setItems(saleItems);
             this.chargeItemDefinitionDomainService.addLotSalePrice(saleCmd);
 
-            // Cmd：一张「中药自动调价」多行审计单，迁到 approved（不跑正式审批写价编排）
-            this.persistAutoMarkupAuditDocument(needWrite, operatorId, orgId);
+            // Cmd：按审计原因分组落自动调价单，迁到 approved（不跑正式审批写价编排）
+            this.persistAutoMarkupAuditDocuments(needWrite, operatorId, orgId);
         }
 
         // Cmd：目录销售参考价对齐加价后批号售价（核心已写 PURCHASE=进价；此处只抬 SALE）
@@ -300,19 +317,105 @@ public class HerbalInboundReceiptSupport {
     }
 
     /**
-     * 进价 ×1.25 后保留两位小数，第三位及以后直接舍弃（非四舍五入；产品设计特例）。
+     * 进价 × 倍率后保留两位小数，第三位及以后直接舍弃（非四舍五入；产品设计特例）。
      *
      * @param purchasePrice 每包装单位批号进价；空则按 0 计算
+     * @param markupRate    加价倍率（须 &gt; 1）
      * @return 目标批号售价
      */
-    private BigDecimal computeHerbalLotSalePrice(BigDecimal purchasePrice) {
+    private BigDecimal computeLotSalePrice(BigDecimal purchasePrice, BigDecimal markupRate) {
         BigDecimal base = purchasePrice;
         // 空进价按 0，避免 NPE；业务上进货行通常已有单价
         if (base == null) {
             base = BigDecimal.ZERO;
         }
-        return base.multiply(HerbalInboundReceiptConstants.HERBAL_MARKUP_RATE)
-            .setScale(2, RoundingMode.DOWN);
+        // 调用方已保证 markupRate &gt; 1；此处不再回落分类默认倍率
+        return base.multiply(markupRate).setScale(2, RoundingMode.DOWN);
+    }
+
+    /**
+     * 解析品规有效加价倍率：仅认 {@code default_markup_rate}；空或 ≤1 不加价。
+     *
+     * <p>院点「不加价清单」等切面可用更高优先级 {@code @Order}，在本产品加价之后覆盖批号售价。</p>
+     */
+    private BigDecimal resolveEffectiveMarkupRate(MedicationDefinition definition) {
+        if (definition == null) {
+            return null;
+        }
+        BigDecimal configured = definition.getDefaultMarkupRate();
+        if (configured == null) {
+            return null;
+        }
+        if (configured.compareTo(BigDecimal.ONE) <= 0) {
+            return null;
+        }
+        return configured;
+    }
+
+    /**
+     * 审计原因：中草药走「中药自动调价」，其余走「药品自动加价」。
+     */
+    private String resolveAuditReason(MedicationDefinition definition) {
+        if (definition != null
+            && DailySettlementSharedConstants.MEDICATION_CATEGORY_HERBAL_CODE
+                .equals(definition.getCategoryCode())) {
+            return HerbalInboundReceiptConstants.AUTO_MARKUP_ADJUSTMENT_REASON;
+        }
+        return HerbalInboundReceiptConstants.MEDICATION_AUTO_MARKUP_ADJUSTMENT_REASON;
+    }
+
+    /**
+     * 批量加载本单药品定义（含 default_markup_rate / category_code）。
+     */
+    private Map<Long, MedicationDefinition> loadMedicationDefinitionsFromSupply(
+        List<SupplyRequestModel> lines
+    ) {
+        Set<Long> medicationIds = new HashSet<>();
+        for (SupplyRequestModel line : lines) {
+            if (line == null || line.getItemId() == null || StringUtils.isEmpty(line.getItemTable())) {
+                continue;
+            }
+            if (!TableNameConstants.MED_MEDICATION_DEFINITION.equals(line.getItemTable().trim())) {
+                continue;
+            }
+            medicationIds.add(line.getItemId());
+        }
+        Map<Long, MedicationDefinition> byId = new HashMap<>();
+        if (medicationIds.isEmpty()) {
+            return byId;
+        }
+        List<MedicationDefinition> definitions =
+            this.medicationDefinitionQueryService.findAllByIds(medicationIds);
+        for (MedicationDefinition definition : definitions) {
+            if (definition == null || definition.getId() == null) {
+                continue;
+            }
+            byId.put(definition.getId(), definition);
+        }
+        return byId;
+    }
+
+    /**
+     * 筛出有效加价倍率 &gt; 1 的药品供应行。
+     */
+    private List<SupplyRequestModel> collectMarkupSupplyLines(
+        List<SupplyRequestModel> lines,
+        Map<Long, MedicationDefinition> definitionById
+    ) {
+        List<SupplyRequestModel> markupLines = new ArrayList<>();
+        for (SupplyRequestModel line : lines) {
+            if (line == null || line.getItemId() == null || StringUtils.isEmpty(line.getItemTable())) {
+                continue;
+            }
+            if (!TableNameConstants.MED_MEDICATION_DEFINITION.equals(line.getItemTable().trim())) {
+                continue;
+            }
+            if (this.resolveEffectiveMarkupRate(definitionById.get(line.getItemId())) == null) {
+                continue;
+            }
+            markupLines.add(line);
+        }
+        return markupLines;
     }
 
     /**
@@ -498,6 +601,29 @@ public class HerbalInboundReceiptSupport {
     }
 
     /**
+     * 按审计原因分组落自动调价单（中草药 / 其它药品原因不同）。
+     */
+    private void persistAutoMarkupAuditDocuments(
+        List<MarkupCandidate> candidates,
+        Long operatorId,
+        Long orgId
+    ) {
+        if (candidates == null || candidates.isEmpty()) {
+            return;
+        }
+        Map<String, List<MarkupCandidate>> byReason = new LinkedHashMap<>();
+        for (MarkupCandidate candidate : candidates) {
+            String reason = StringUtils.isEmpty(candidate.auditReason)
+                ? HerbalInboundReceiptConstants.MEDICATION_AUTO_MARKUP_ADJUSTMENT_REASON
+                : candidate.auditReason;
+            byReason.computeIfAbsent(reason, key -> new ArrayList<>()).add(candidate);
+        }
+        for (Map.Entry<String, List<MarkupCandidate>> entry : byReason.entrySet()) {
+            this.persistAutoMarkupAuditDocument(entry.getValue(), operatorId, orgId, entry.getKey());
+        }
+    }
+
+    /**
      * 落调价审计：一张多行单（草稿→提交→已通过）；写价效果已由进货钩子完成。
      *
      * <p>每候选一行主表 + 一批号明细，避免同品多批号目标售价不同时无法共用主行
@@ -507,11 +633,13 @@ public class HerbalInboundReceiptSupport {
      * @param candidates 待审计加价项
      * @param operatorId 操作人
      * @param orgId      机构
+     * @param reason     调价原因全文（须与列表排除精确相等）
      */
     private void persistAutoMarkupAuditDocument(
         List<MarkupCandidate> candidates,
         Long operatorId,
-        Long orgId
+        Long orgId,
+        String reason
     ) {
         if (candidates == null || candidates.isEmpty()) {
             return;
@@ -545,7 +673,7 @@ public class HerbalInboundReceiptSupport {
         SavePriceAdjustmentDraftCommand draftCmd = new SavePriceAdjustmentDraftCommand();
         draftCmd.setOperatorId(operatorId);
         draftCmd.setOrgId(orgId);
-        draftCmd.setAdjustmentReason(HerbalInboundReceiptConstants.AUTO_MARKUP_ADJUSTMENT_REASON);
+        draftCmd.setAdjustmentReason(reason);
         draftCmd.setLines(lines);
 
         // 持久化：草稿 → pending → approved（一次）；写价已在进货钩子完成，禁止再调 ApprovePricingOrchestration
@@ -559,13 +687,13 @@ public class HerbalInboundReceiptSupport {
         ApprovePriceAdjustmentCommand approveCmd = new ApprovePriceAdjustmentCommand();
         approveCmd.setBusNo(padBusNo);
         approveCmd.setApproverId(operatorId);
-        approveCmd.setApproveComment(HerbalInboundReceiptConstants.AUTO_MARKUP_ADJUSTMENT_REASON);
+        approveCmd.setApproveComment(reason);
         approveCmd.setOperatorId(operatorId);
         this.priceAdjustmentDomainService.approvePriceAdjustment(approveCmd);
     }
 
     /**
-     * 同意后待写价/审计的中草药批号候选（内存装配，不落库）。
+     * 同意后待写价/审计的批号候选（内存装配，不落库）。
      */
     private static final class MarkupCandidate {
 
@@ -577,7 +705,7 @@ public class HerbalInboundReceiptSupport {
         private String lotNo;
         /** 归一后每包装单位批号进价。 */
         private BigDecimal purchasePrice;
-        /** 目标批号售价（进价 ×1.25，{@code RoundingMode.DOWN} 两位）。 */
+        /** 目标批号售价（进价 × 倍率，{@code RoundingMode.DOWN} 两位）。 */
         private BigDecimal targetSalePrice;
         /** 写价前当前批号售价；可能为空或等于进价。 */
         private BigDecimal oldSalePrice;
@@ -585,5 +713,7 @@ public class HerbalInboundReceiptSupport {
         private String typeCode;
         /** 审计子表数量（来自供应行数量，非法时回落 1）。 */
         private BigDecimal quantity;
+        /** 调价审计原因全文。 */
+        private String auditReason;
     }
 }

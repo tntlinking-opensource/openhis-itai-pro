@@ -24,6 +24,12 @@ public interface PermissionGrantRepository extends JpaRepository<PermissionGrant
     List<PermissionGrant> findByPermissionName(String permissionName);
 
     /**
+     * 按权限名查询全部授予（含已软删），供菜单重新显示时恢复绑定。
+     */
+    @SkipSoftDeleteFilter
+    List<PermissionGrant> findAllByPermissionName(String permissionName);
+
+    /**
      * 根据提供者查找所有授予记录
      */
     List<PermissionGrant> findByProviderNameAndProviderKey(String providerName, String providerKey);

@@ -112,6 +112,37 @@ public final class AdministrativeGenderOutboundUtil {
     }
 
     /**
+     * 首页 / 4401 {@code gend_code}（1/2）→ 域内 {@code gender_enum}（MALE/FEMALE）。
+     *
+     * <p>已是域内码原样返回；空白或未识别返回 {@code null}（回写主档时保留原性别）。</p>
+     *
+     * @param homepageGend 首页性别码或域内 gender_enum
+     * @return {@link AdministrativeGender#getCode()}；无法映射则为 null
+     */
+    public static String fromHomepageGenderCode(String homepageGend) {
+        if (homepageGend == null || homepageGend.isBlank()) {
+            return null;
+        }
+        String code = homepageGend.trim();
+        // 首页男 → 域内 MALE
+        if (HOMEPAGE_MALE.equals(code)) {
+            return AdministrativeGender.MALE.getCode();
+        }
+        // 首页女 → 域内 FEMALE
+        if (HOMEPAGE_FEMALE.equals(code)) {
+            return AdministrativeGender.FEMALE.getCode();
+        }
+        // 已是域内码：透传
+        if (AdministrativeGender.MALE.getCode().equals(code)
+                || AdministrativeGender.FEMALE.getCode().equals(code)
+                || AdministrativeGender.UNKNOWN.getCode().equals(code)) {
+            return code;
+        }
+        // 未识别：不覆盖主档性别
+        return null;
+    }
+
+    /**
      * 将域内 gender code 解析为枚举；空白或不认识返回 {@code null}。
      *
      * @param genderEnum 持久化 gender_enum

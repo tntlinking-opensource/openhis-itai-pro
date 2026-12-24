@@ -73,6 +73,8 @@ public class PatientCoreQueryModel {
     private Integer linkRelationCode;
     /** 联系人电话。 */
     private String linkTelcom;
+    /** 联系人地址（紧急联系人住址；对齐病案 {@code coner_addr}）。 */
+    private String linkAddr;
     /** 联系人扩展 JSON。 */
     private String linkJsons;
     /** 状态编码。 */

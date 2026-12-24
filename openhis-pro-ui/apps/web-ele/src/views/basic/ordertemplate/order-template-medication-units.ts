@@ -4,6 +4,8 @@ import type { ApiOptionItem } from '#/types/api-response';
 import { ORDER_TEMPLATE_LINE_KIND_MEDICATION } from '#/api/basic/order-template';
 import { getMedicationCatalogApi } from '#/api/core/system/catalog';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import { resolveMedicationSplitQtyInputPrecision } from '#/utils/doctor-station/medication-unit-band-query';
+import { findBandByUnitCode } from '#/utils/doctor-station/medication-unit-band-query';
 import {
   convertTotalAmountWhenUnitChanges,
   defaultTotalAmountUnitCode,
@@ -169,7 +171,7 @@ export function applySplitDoseToDoseSide(line: MedicationLineDraftSlice, singleD
   line._doseConvertRatio = roundMedicationQty(singleDose * k);
 }
 
-/** 剂量侧变更 → 同步拆零侧（最小单位保留 2 位） */
+/** 剂量侧变更 → 同步拆零侧（换算最高 6 位，常规仍两位可表达） */
 export function applyDoseQtyToSplitSide(line: MedicationLineDraftSlice, doseQty: number) {
   const k = line._doseBandConvertK ?? doseConvertRatioSplitToDose(line._unitBands);
   if (k === undefined || !Number.isFinite(k) || k <= 0) {
@@ -211,7 +213,7 @@ export function applyMedicationCatalogSelectionToLine(
   line: MedicationLineDraftSlice,
   item: Record<string, unknown>,
   unitCodeOptions: ApiOptionItem[],
-  options?: { hydrateFromDosageText?: boolean },
+  options?: { hydrateFromDosageText?: boolean; preserveDefaultUnitCode?: boolean },
 ) {
   const bands = enrichBandUnitNames(buildUnitBandsFromMedicationCatalogItem(item), unitCodeOptions);
   line._unitBands = bands;
@@ -236,7 +238,13 @@ export function applyMedicationCatalogSelectionToLine(
     line.routeCode = route;
   }
 
-  const totalUnit = defaultTotalAmountUnitCode(bands, 'PACKAGE');
+  // 回读已存行时保留落库单位（支/瓶等）；新选药品仍默认包装带
+  const existingUnit = String(line.defaultUnitCode ?? '').trim();
+  const preservedUnit =
+    options?.preserveDefaultUnitCode && existingUnit && findBandByUnitCode(bands, existingUnit)
+      ? existingUnit
+      : '';
+  const totalUnit = preservedUnit || defaultTotalAmountUnitCode(bands, 'PACKAGE');
   if (totalUnit) {
     line.defaultUnitCode = totalUnit;
   }
@@ -277,6 +285,8 @@ export async function enrichMedicationLinesUnitBands(
         }
         applyMedicationCatalogSelectionToLine(line, item, unitCodeOptions, {
           hydrateFromDosageText: true,
+          // 禁止把已保存的拆零单位（支/瓶）冲成包装单位（盒/件）
+          preserveDefaultUnitCode: true,
         });
         const priceRaw = Number(item.retailPrice);
         if (Number.isFinite(priceRaw)) {
@@ -424,7 +434,7 @@ export function resolvePricingCatalogUnitDisplayText(
   ).trim();
 }
 
-/** 保存前组装 dosageText（优先剂量侧落库 6 位，回落拆零侧 2 位） */
+/** 保存前组装 dosageText（优先剂量侧落库 6 位，回落拆零侧动态位） */
 export function buildDosageText(line: MedicationLineDraftSlice): string | undefined {
   const doseQtyRaw = Number(line._doseConvertRatio ?? Number.NaN);
   if (Number.isFinite(doseQtyRaw) && doseQtyRaw > 0) {
@@ -468,7 +478,10 @@ export function formatLineDoseDisplayText(line: MedicationLineDraftSlice): strin
   const singleText =
     single === undefined || !Number.isFinite(Number(single))
       ? undefined
-      : String(Number(roundMedicationSplitQty(Number(single)).toFixed(2)));
+      : (() => {
+          const q = roundMedicationSplitQty(Number(single));
+          return String(Number(q.toFixed(resolveMedicationSplitQtyInputPrecision(q))));
+        })();
 
   if (
     singleText !== undefined &&

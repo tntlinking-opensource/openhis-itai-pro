@@ -5,9 +5,20 @@ export const REFUND_LINE_STATUS_LABEL_TAG: Record<
   string,
   { label: string; tagType: NonNullable<TagProps['type']> }
 > = {
-  PLANNED: { label: '待收费', tagType: 'warning' },
+  PLANNED: { label: '待重收', tagType: 'success' },
   REFUNDING: { label: '退款中', tagType: 'warning' },
   REFUNDED: { label: '已退款', tagType: 'info' },
+  /** 半退保留源行（执行前仍 SETTLED）：款台展示为待重收 */
+  SETTLED: { label: '待重收', tagType: 'success' },
+};
+
+/** 办理类型（拟退 / 重收）标签 */
+export const REFUND_LINE_ROLE_LABEL_TAG: Record<
+  string,
+  { label: string; tagType: NonNullable<TagProps['type']> }
+> = {
+  REFUNDING: { label: '拟退', tagType: 'danger' },
+  RECHARGE: { label: '重收', tagType: 'success' },
 };
 
 /** 执行前门禁拒绝码 → 用户提示 */

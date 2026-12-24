@@ -67,6 +67,8 @@ export interface GetPriceAdjustmentDocumentRequest {
 
 export interface PriceAdjustmentDetailDto {
   id?: number | string;
+  locationId?: number | string;
+  locationName?: string;
   lotNumber?: string;
   quantity?: number;
   oldPurchaseAmount?: number;
@@ -156,6 +158,8 @@ export interface LoadLogisticsAdjustmentSnapshotRequest {
 
 export interface LogisticsSnapshotRowDto {
   itemId?: number | string;
+  locationId?: number | string;
+  locationName?: string;
   lotNumber?: string;
   quantity?: number;
   oldPurchaseAmount?: number;
@@ -250,7 +254,7 @@ export interface FreshUnsignedDraftTipDto {
   requestId?: number | string;
   itemTable?: string;
   itemId?: number | string;
-  /** 药品/耗材名称 */
+  /** 药品/耗材/诊疗名称 */
   itemName?: string;
   doctorId?: number | string;
   doctorName?: string;
@@ -265,8 +269,19 @@ export interface InTransitCheckDto {
   reasonMessage?: string;
   itemTable?: string;
   itemId?: number | string;
-  /** 48小时内未签发草稿提示（须开立医生自行删除；含项目名） */
+  /** 未签发草稿提示（药耗 48h 内须医生自删；诊疗可确认废弃） */
   freshUnsignedDraftTips?: FreshUnsignedDraftTipDto[];
+  /** 为 true 时可确认废弃本单 tip 草稿后继续提交（诊疗） */
+  confirmAbandonAllowed?: boolean;
+}
+
+export interface AbandonClinicalUnsignedDraftsRequest {
+  busNo: string;
+}
+
+export interface AbandonClinicalUnsignedDraftsResponse {
+  busNo?: string;
+  abandonedCount?: number;
 }
 
 export interface CheckInTransitForSubmitResponse {
@@ -346,6 +361,16 @@ export async function rejectPriceAdjustmentApi(body: RejectPriceAdjustmentReques
 export async function checkInTransitForSubmitApi(body: CheckInTransitForSubmitRequest) {
   return requestClient.post<ApiResponse<CheckInTransitForSubmitResponse>>(
     `${BASE}/checkInTransitForSubmit`,
+    body,
+  );
+}
+
+/** 确认废弃本单调价项目上的诊疗待签发草稿（提交预检配套） */
+export async function abandonClinicalUnsignedDraftsApi(
+  body: AbandonClinicalUnsignedDraftsRequest,
+) {
+  return requestClient.post<ApiResponse<AbandonClinicalUnsignedDraftsResponse>>(
+    `${BASE}/abandonClinicalUnsignedDrafts`,
     body,
   );
 }

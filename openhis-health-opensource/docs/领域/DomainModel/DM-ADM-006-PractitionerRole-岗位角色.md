@@ -2,7 +2,7 @@
 
 > **限界上下文**：管理域 · 岗位角色管理  
 > **聚合类型**：实体聚合  
-> **版本**：v1.2.8 · **日期**：2026-08-19
+> **版本**：v1.2.11 · **日期**：2026-10-29
 
 ---
 
@@ -361,9 +361,17 @@ PractitionerRole 聚合根主实体，对应主表 `adm_pr_assign`，并由 Repo
 #### 汇总可登录科室（`collectLoginOrganizationUnitIds`）
 
 - **业务意义**：从岗位 `org_id` 汇总登录可选科室（医师出诊科室、护士/医技工作科室），应用层可再并入 `Practitioner.orgId`（默认登录科室）后同步至身份域 `UserOrganizationUnit`。登录时在这些科室中选一个进入会话；**选中的科室即当前执行归属**，后续医技执行与工作量统计记到该科，不把人员默认归属当成唯一护士站。
+- **排除手麻科室**：`specialty_code=SURGERY_ANESTH_ORG` 的岗位 org **不进入**登录候选（麻醉师/巡回护士手麻管辖另见 `collectSurgeryAnesthOrganizationIds`）。
 - **工作科室候选**：由已选平台角色决定，与管理病区无关。只有 `ROLE_NURSE` 时只能选护士站（`class_enum=NS`）；只有 `ROLE_MEDICAL_TECH`（界面「技师」）时只能选医技科室（`class_enum=TECH`）；护士+技师双角色为两类并集。保存时按角色拆到各自 `adm_pr_assign` 行。平台角色声明码为 `StaffScope=WORK_ORG`（历史 `NURSE_ORG` 已废弃，由 Flyway 迁到新码）。
 - **医生+技师（或医生+护士）**：人员维护同时出现「出诊科室」与「工作科室」（及护士时的「管理病区」）；两块独立维护。出诊科室挂医师岗，工作科室挂护士/技师岗。**登录页选科** = 两块岗位 `org_id` 去重并集（出诊科 ∪ 工作科）；未维护岗位且无默认登录科室时不出现选科（医院级）。选中的科室仍是当次会话执行归属。
 - **边界说明**：只读；同步写库由 **身份域** `OrganizationUnitAppService#syncOrganizationUnitsForUser` 编排。
+
+#### 汇总手麻科室（`collectSurgeryAnesthOrganizationIds`）
+
+- **业务意义**：从岗位中筛 `specialty_code=SURGERY_ANESTH_ORG` 的 `org_id`，供麻醉/手术工作站患者范围（不切换登录科室即可看到配置科室下患者）。
+- **入参**：医务人员主键。
+- **出参**：去重后的手麻科室主键列表。
+- **边界说明**：只读；与登录科室列表分轨。
 
 #### 按平台角色解析医务人员主键（`listPractitionerIdsWithActiveRoleId`）
 
@@ -378,6 +386,13 @@ PractitionerRole 聚合根主实体，对应主表 `adm_pr_assign`，并由 Repo
 - **入参**：`roleId`（`whale_roles.id`）；`orgIds` 非空机构主键集合（典型来源：`OrganizationQueryService#listOrganizationsForOutpatientRegistration`）。
 - **出参**：`Set<Long>`；`roleId` 为空或 `orgIds` 为空时返回空集合。
 - **边界说明**：只读；**禁止** `orgId` 为空时退化为全库 `role_id` 查询（否则会带出仅在住院科室挂岗的医师）。
+
+#### 按科室分组解析激活岗位人员（`mapPractitionerIdsByOrgIdForActiveRole`）
+
+- **业务意义**：一次 `role_id + org_id IN` 扫岗，返回 **`orgId → practitionerIds`**；供护士工作量各护士站汇总（**AS-RPT-002 BR-RPT-NWL-024**）等场景经 `PractitionerRoleScopeLoader` 批量归属，**禁止**按科室循环查岗。
+- **入参**：`roleId`；`orgIds` 非空机构主键集合（典型：工作科室护士站+医技）。
+- **出参**：`Map<Long, Set<Long>>`；无命中科室不入键；软删跳过；同人同科多岗去重。
+- **边界说明**：只读；与 `listPractitionerIdsWithActiveRoleIdInOrganizations` 同仓储入口，出参保留科室分组。
 
 ### 6.3 领域边界说明
 
@@ -492,6 +507,8 @@ HIS 系统中岗位分配存在"全量替换"场景——管理员调整某角�
 | `collectLoginOrganizationUnitIds` | 岗位保存后同步可登录科室 |
 | `listPractitionerIdsWithActiveRoleId` | 跨聚合读预解析（`PractitionerRoleScopeLoader` → `PractitionerQueryService` IN 过滤） |
 | `listPractitionerIdsWithActiveRoleIdInOrganizations` | 门诊挂号未选科室：在全部门诊科室 id 集合内批量预解析医师岗 |
+| `mapPractitionerIdsByOrgIdForActiveRole` | 护士工作量各护士站：按科室分组批量归属护士/医技/巡回护士岗 |
+| `listOrgIdsWithActiveRoleId` | 护士工作量：收集巡回护士手麻科室 org（手术室等） |
 
 ### 9.4 与身份域协同（平台能力，非本聚合表）
 
@@ -518,6 +535,9 @@ HIS 系统中岗位分配存在"全量替换"场景——管理员调整某角�
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.2.13 | 2026-11-03 | 增 `listOrgIdsWithActiveRoleId`（巡回护士手麻科室并入护士工作量；代码先行回写） |
+| v1.2.12 | 2026-11-03 | §6.2 新增 `mapPractitionerIdsByOrgIdForActiveRole`（护士工作量站卡批量归属；代码先行回写） |
+| v1.2.11 | 2026-10-29 | **手麻科室** StaffScope `SURGERY_ANESTH_ORG`：`adm_pr_assign.org_id` + `specialty_code=SURGERY_ANESTH_ORG`；不进 `collectLoginOrganizationUnitIds`；内置角色 `ROLE_ANESTHETIST` / `ROLE_CIRCULATING_NURSE`（手麻科室+药房+库房，无工作科室） |
 | v1.2.10 | 2026-09-19 | **工作科室声明码** `NURSE_ORG`→`WORK_ORG`；内置角色显示名「医技」→「技师」 |
 | v1.2.9 | 2026-09-19 | **工作科室**：`WORK_ORG`（当时仍记为 `NURSE_ORG`）界面称工作科室；护士仅 `NS`、技师仅 `TECH`、双角色并集；与管理病区无关；登录选中科室为执行归属 |
 | v1.2.8 | 2026-08-19 | 用户管理按出诊科室检索：复用 `listPractitionerIdsWithActiveRoleId(ROLE_DOCTOR, orgId)` |
@@ -563,6 +583,8 @@ HIS 系统中岗位分配存在"全量替换"场景——管理员调整某角�
 | `listPractitionerIdsWithActiveRoleId` |
 | `listPractitionerIdsWithActiveRoleIdAtLocation` |
 | `listPractitionerIdsWithActiveRoleIdInOrganizations` |
+| `mapPractitionerIdsByOrgIdForActiveRole` |
+| `listOrgIdsWithActiveRoleId` |
 | `listPractitionerIdsWithActiveRoleIdInLocations` |
 | `hasActiveAssignmentForRole` |
 | `findRoleIdByAssignmentId` |
@@ -571,6 +593,7 @@ HIS 系统中岗位分配存在"全量替换"场景——管理员调整某角�
 | `listHealthcareServiceIdsByPractitioner` |
 | `listAllRolesByPractitioner` |
 | `collectLoginOrganizationUnitIds` |
+| `collectSurgeryAnesthOrganizationIds` |
 | `findPractitionerIdByAssignmentId` |
 | `listScheduleItemsByAssignmentIds` |
 

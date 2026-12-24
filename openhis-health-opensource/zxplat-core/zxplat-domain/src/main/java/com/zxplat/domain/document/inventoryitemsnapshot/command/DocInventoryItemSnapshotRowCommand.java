@@ -34,6 +34,13 @@ public class DocInventoryItemSnapshotRowCommand {
     /** 库房主键。 */
     private Long warehouseId;
 
+    /**
+     * 货位主键（快照时刻库存行 {@code location_store_id}；无货位库房为空）。
+     *
+     * <p>与 {@link #warehouseId} 并存；废止「快照不含货位」旧口径（DD-库存货位 / DM-DOC-001）。</p>
+     */
+    private Long locationStoreId;
+
     /** 供应商标识。 */
     private Long supplierId;
 

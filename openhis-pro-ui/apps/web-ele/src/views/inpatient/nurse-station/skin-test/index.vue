@@ -2,6 +2,7 @@
 import type { NurseStationModulePatient } from '../components/nurse-station-module-patient.types';
 
 import type {
+  LoadNurseStationSkinTestInitResponse,
   NurseStationSkinTestEnumOptionDto,
   NurseStationSkinTestRowDto,
 } from '#/api/inpatient/nurse-station/inpatient-nurse-station-skin-test.types';
@@ -99,6 +100,15 @@ const defaultPractitionerId = computed(
   () => resolveLoginPractitionerIdForRequest(userStore.userInfo) ?? '',
 );
 
+/** 当前登录护士姓名（默认双签回显用） */
+const currentNurseName = computed(() => {
+  const u = userStore.userInfo;
+  if (!u) {
+    return '—';
+  }
+  return u.realName || u.name || u.userName || u.username || '—';
+});
+
 /** 顶部吸顶患者信息 */
 const stickyPatientInfo = computed(() => {
   if (props.patients.length === 0) {
@@ -117,6 +127,34 @@ const stickyPatientInfo = computed(() => {
   return buildNurseStationStickyPatientInfoFromModulePatient(patient);
 });
 
+/**
+ * 归一化护士下拉，并补全当前登录护士。
+ * 避免默认双签 practitionerId 不在候选中时 ElSelect 只回显裸 ID。
+ */
+function buildPractitionerOptionsFromInit(
+  nurseOptions: LoadNurseStationSkinTestInitResponse['nurseOptions'],
+): { label: string; value: string }[] {
+  const options = (nurseOptions ?? [])
+    .map((opt) => {
+      const value = preserveApiIdForRequest(opt.value) ?? '';
+      return {
+        value,
+        label: (opt.label ?? '').trim() || value,
+      };
+    })
+    .filter((opt) => opt.value.length > 0);
+
+  const defaultId = defaultPractitionerId.value;
+  if (defaultId && !options.some((opt) => opt.value === defaultId)) {
+    const name = currentNurseName.value;
+    options.unshift({
+      value: defaultId,
+      label: name === '—' ? defaultId : name,
+    });
+  }
+  return options;
+}
+
 /** 加载皮试枚举与护士候选 */
 async function loadPageInit() {
   const initRes = await initRequest.run();
@@ -124,12 +162,7 @@ async function loadPageInit() {
   verificationStatusOptions.value = initRes.verificationStatusOptions ?? [];
   criticalityOptions.value = initRes.criticalityOptions ?? [];
   severityOptions.value = initRes.severityOptions ?? [];
-  practitionerOptions.value = (initRes.nurseOptions ?? [])
-    .map((opt) => ({
-      value: preserveApiIdForRequest(opt.value) ?? '',
-      label: (opt.label ?? '').trim() || String(opt.value ?? ''),
-    }))
-    .filter((opt) => opt.value.length > 0);
+  practitionerOptions.value = buildPractitionerOptionsFromInit(initRes.nurseOptions);
   pageInitialized.value = true;
 }
 
@@ -241,6 +274,7 @@ onMounted(async () => {
       :severity-options="severityOptions"
       :practitioner-options="practitionerOptions"
       :default-practitioner-id="defaultPractitionerId"
+      :default-practitioner-name="currentNurseName"
       :saving-skin-test-service-request-id="savingSkinTestServiceRequestId"
       :deleting-allergy-record-id="deletingAllergyRecordId"
       @refresh="loadSkinTestRows"

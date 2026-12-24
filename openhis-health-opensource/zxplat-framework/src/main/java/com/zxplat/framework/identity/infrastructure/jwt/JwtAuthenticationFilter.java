@@ -7,11 +7,13 @@ package com.zxplat.framework.identity.infrastructure.jwt;
 import com.zxplat.framework.core.infrastructure.security.LoginSessionIdRequestContext;
 import com.zxplat.framework.core.infrastructure.security.LoginSessionStoreKeys;
 import com.zxplat.framework.core.infrastructure.security.UserPrincipal;
+import com.zxplat.framework.identity.infrastructure.session.ActiveLoginSessionStore;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -35,6 +37,16 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     @Autowired
     private JwtTokenProvider tokenProvider;
+
+    @Autowired
+    private ActiveLoginSessionStore activeLoginSessionStore;
+
+    /**
+     * 为 true 时：带 loginSessionId 的 Access 须命中活跃会话白名单（退出后立刻失效）。
+     * 无 claim / 历史 {@code u:{userId}} 键仍仅验签，避免旧票一刀切。
+     */
+    @Value("${app.jwt.active-session-check-enabled:true}")
+    private boolean activeSessionCheckEnabled;
 
     /**
      * 跳过不需要认证的路径
@@ -67,7 +79,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         Optional<ImpersonationInfo> impersonation = tokenProvider.getImpersonationInfoFromToken(token);
                         String loginSessionId = resolveLoginSessionId(token, userId);
 
-                        if (userId != null && username != null) {
+                        // 活跃会话白名单：退出后本端 Access 不得继续进 SecurityContext
+                        if (activeSessionCheckEnabled
+                                && loginSessionId != null
+                                && !loginSessionId.isBlank()
+                                && !loginSessionId.startsWith("u:")
+                                && !activeLoginSessionStore.contains(loginSessionId)) {
+                            logger.warn(
+                                "JWT 会话已失效（不在活跃白名单）: loginSessionId={}, path={}",
+                                loginSessionId,
+                                request.getRequestURI());
+                        } else if (userId != null && username != null) {
                             LoginSessionIdRequestContext.set(loginSessionId);
                             Long impersonatorUserId = null;
                             String impersonatorUserName = null;
@@ -100,7 +122,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                 logger.debug("JWT认证成功: userId={}, username={}, impersonating={}, path={}",
                                         userId, username, impersonation.isPresent(), request.getRequestURI());
                             }
-                        } else {
+                        } else if (userId == null || username == null) {
                             logger.warn("JWT token解析失败: userId或username为空, path={}", request.getRequestURI());
                         }
                     } else {

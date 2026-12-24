@@ -217,10 +217,10 @@ public class EncounterMedicationDispenseSlipPrintEnricher {
     }
 
     /**
-     * 从药嘱索引收集 contract_id，批量解析费用性质分类文案。
+     * 从药嘱索引收集 contract_id，批量解析费用性质合同名。
      *
      * @param medicationRequestByMedReqId 药嘱索引
-     * @return 合同主键 → 分类文案
+     * @return 合同主键 → 合同名
      */
     private Map<Long, String> buildFeeNatureTextByContractId(
         Map<Long, MedicationRequestListQueryModel> medicationRequestByMedReqId) {
@@ -234,16 +234,16 @@ public class EncounterMedicationDispenseSlipPrintEnricher {
                 contractIds.add(requestRow.getContractId());
             }
         }
-        return this.contractExpenseNatureAssembler.mapCategoryTextByContractIdIn(contractIds);
+        return this.contractExpenseNatureAssembler.mapContractNameByContractIdIn(contractIds);
     }
 
     /**
-     * 单行费用性质文案：slip.medReqId → 药嘱 contract_id → 分类文案。
+     * 单行费用性质文案：slip.medReqId → 药嘱 contract_id → 合同名。
      *
      * @param row                         slip 行
      * @param requestById                 药嘱索引
      * @param feeNatureTextByContractId   合同 → 文案
-     * @return 分类文案；无则 null
+     * @return 合同名；无则 null
      */
     private static String resolveFeeNatureText(
         EncounterMedicationDispenseSlipRowDto row,

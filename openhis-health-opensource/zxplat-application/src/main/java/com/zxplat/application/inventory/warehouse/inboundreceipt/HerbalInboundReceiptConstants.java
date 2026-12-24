@@ -4,26 +4,25 @@
  */
 package com.zxplat.application.inventory.warehouse.inboundreceipt;
 
-import java.math.BigDecimal;
-
 /**
- * 产品药库进货中草药自动加价字面量。
+ * 产品药库进货/期初自动加价字面量（审计原因）。
  *
- * <p>中草药分类码真源复用
+ * <p>加价倍率<strong>仅</strong>认品规 {@code default_markup_rate}；本类不提供固定倍率。
+ * 中草药分类码真源复用
  * {@link com.zxplat.domain.share.constants.DailySettlementSharedConstants#MEDICATION_CATEGORY_HERBAL_CODE}
- * （与 {@code DoctorStationTcmConstants.HERBAL_CATEGORY_CODE} 同为 {@code "4"}），本类不重复落码。</p>
+ * （与 {@code DoctorStationTcmConstants.HERBAL_CATEGORY_CODE} 同为 {@code "4"}）。</p>
  */
 public final class HerbalInboundReceiptConstants {
 
     /**
-     * 调价审计原因全文：须与调价/财务审批列表排除条件精确相等，禁止进手工调价原因下拉。
+     * 中草药自动加价审计原因：须与调价列表排除条件精确相等。
      */
     public static final String AUTO_MARKUP_ADJUSTMENT_REASON = "中药自动调价";
 
     /**
-     * 中草药批号售价加价倍率（进价 × 本值后第三位起直接舍弃）。
+     * 按品规 {@code default_markup_rate} 自动加价审计原因（非中草药药品）。
      */
-    public static final BigDecimal HERBAL_MARKUP_RATE = new BigDecimal("1.25");
+    public static final String MEDICATION_AUTO_MARKUP_ADJUSTMENT_REASON = "药品自动加价";
 
     /**
      * 禁止实例化：仅提供产品字面量。

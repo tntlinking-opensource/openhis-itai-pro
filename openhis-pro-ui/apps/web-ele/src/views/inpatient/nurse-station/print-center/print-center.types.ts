@@ -15,6 +15,7 @@ export type PrintDocType =
   | 'oral_med_sheet'
   | 'exam_apply'
   | 'lab_apply'
+  | 'treatment_apply'
   | 'specimen_barcode'
   | 'dispense_summary'
   | 'dispense_sheet'
@@ -78,6 +79,8 @@ export interface PrintPendingRow {
   orderId?: string;
   /** 申请业务号（采血贴/LIS applyNo） */
   busNo?: string;
+  /** 诊疗目录业务编码（采血费等内置项） */
+  catalogBusNo?: string;
   /** 输液成组号 */
   groupId?: string;
   /** 频次 code（拆张用；禁止用 frequencyDisplay 推断） */
@@ -104,12 +107,23 @@ export interface PrintPendingRow {
    * 检验开立数量展示（如「2次」；与申请单数量列同源 dosageDisplay；采血贴张数用）。
    */
   dosageDisplay?: string;
-  /** 医嘱优先级 code（加急=EM；采血贴印「急」） */
+  /** 医嘱优先级 code（加急=EM；采血贴印「急」；检验单急采筛选） */
   priorityEnum?: string;
+  /** 合管耗材采血管颜色文案（如「紫」；采血贴标记） */
+  tubeColorText?: string;
+  /** 加急展示（priorityEnum=EM 为「急」；检验单 / 采血贴列展示） */
+  urgencyText?: string;
   /** 诊疗类目 code（手术=24；临时医嘱手术筛选用，禁止用 subtitle 推断） */
   categoryEnum?: string;
-  /** 申请单号（麻醉申请 AA 前缀；临嘱「麻醉」筛选收口） */
+  /** 申请单号（AA 前缀麻醉申请；护士站打印永久排除） */
   prescriptionNo?: string;
+  /**
+   * 诊疗执行科室组织主键（检查/检验单筛选；禁止用展示名分支）。
+   * 保持字符串，禁止 Number()。
+   */
+  executeDeptId?: string;
+  /** 诊疗执行科室展示名（仅展示 / 筛选项文案） */
+  executeDeptDisplay?: string;
   /** 医嘱类型 code（MED_REQUEST / SERVICE_REQUEST） */
   orderType?: string;
   /**
@@ -207,6 +221,14 @@ export const PRINT_DOC_TYPES: PrintDocTypeOption[] = [
     scope: 'multiple',
     previewKind: 'paper',
     description: '按开嘱日查询；按患者合并打印检验申请单（categoryEnum=22）',
+  },
+  {
+    code: 'treatment_apply',
+    label: '治疗申请单',
+    category: 'order',
+    scope: 'multiple',
+    previewKind: 'paper',
+    description: '按开嘱日查询；按患者合并打印治疗申请单（categoryEnum=21）',
   },
   {
     code: 'specimen_barcode',

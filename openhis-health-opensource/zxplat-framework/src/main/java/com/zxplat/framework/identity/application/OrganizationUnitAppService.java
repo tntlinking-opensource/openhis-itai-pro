@@ -267,15 +267,29 @@ public class OrganizationUnitAppService {
                 .orElseThrow(() -> new EntityNotFoundException("组织单元", request.getOrganizationUnitId()));
 
         Long tenantId = TenantUtils.getCurrentTenantId();
+        Long organizationUnitId = request.getOrganizationUnitId();
 
+        // 软删行仍占 uk_zxplat_uou_user_ou：须含删查询后恢复，禁止 exists(未删)+盲目 insert
         for (Long userId : request.getUserIds()) {
-            if (!userOrganizationUnitRepository.existsByUserIdAndOrganizationUnitId(userId, request.getOrganizationUnitId())) {
-                UserOrganizationUnit uou = new UserOrganizationUnit();
-                uou.setUserId(userId);
-                uou.setOrganizationUnitId(request.getOrganizationUnitId());
-                uou.setTenantId(tenantId);
-                userOrganizationUnitRepository.save(uou);
+            Optional<UserOrganizationUnit> includingDeleted =
+                userOrganizationUnitRepository.findFirstByUserIdAndOrganizationUnitId(userId, organizationUnitId);
+            if (includingDeleted.isPresent()) {
+                UserOrganizationUnit existingRow = includingDeleted.get();
+                if (Boolean.TRUE.equals(existingRow.getIsDeleted())
+                    || (tenantId != null && !tenantId.equals(existingRow.getTenantId()))) {
+                    existingRow.setIsDeleted(false);
+                    existingRow.setDeletedAt(null);
+                    existingRow.setDeletedBy(null);
+                    existingRow.setTenantId(tenantId);
+                    userOrganizationUnitRepository.save(existingRow);
+                }
+                continue;
             }
+            UserOrganizationUnit uou = new UserOrganizationUnit();
+            uou.setUserId(userId);
+            uou.setOrganizationUnitId(organizationUnitId);
+            uou.setTenantId(tenantId);
+            userOrganizationUnitRepository.save(uou);
         }
     }
 

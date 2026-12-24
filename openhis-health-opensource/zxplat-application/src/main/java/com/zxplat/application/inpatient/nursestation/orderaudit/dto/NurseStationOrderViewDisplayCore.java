@@ -49,6 +49,12 @@ public class NurseStationOrderViewDisplayCore {
     /** 诊疗类目 code（仅诊嘱）。 */
     private String categoryEnum;
 
+    /**
+     * 药品目录分类码（{@code med_medication_definition.category_code}；仅药嘱）。
+     * <p>西药=2、中成药=1、外购=3、中草药=4；诊嘱为 null。供打印中心按分类收窄，禁止用类型列文案分支。</p>
+     */
+    private String catalogCategoryCode;
+
     /** 类型列展示：药品/检验/检查/治疗/手术/麻醉/出院/转科/护理/嘱托等（与西药 Tab 无关）。 */
     private String orderKindDisplay;
 
@@ -187,6 +193,12 @@ public class NurseStationOrderViewDisplayCore {
     private Integer sortNumber;
 
     /**
+     * 医嘱优先级 code（检验/检查加急={@code EM}；来自 {@code wkf_service_request.priority_enum}）。
+     * <p>药嘱为 null；供校对/执行/打印中心急采回显（BR-IP-ORD-040 / BR-IP-EXE-045）。</p>
+     */
+    private String priorityEnum;
+
+    /**
      * 是否皮试药（仅药嘱；{@code med_medication_request.skin_test_flag}）。
      * <p>诊疗行恒为 {@code null}；供校对列表提示护士需登记皮试。</p>
      */
@@ -196,6 +208,17 @@ public class NurseStationOrderViewDisplayCore {
      * companion「皮试检查」锚定的皮试药主键；药品行与无关诊疗为 null。
      */
     private Long basedOnMedicationRequestId;
+
+    /**
+     * 术前嘱托锚定的术式 ServiceRequest 主键；非挂靠术式嘱托为 null。
+     */
+    private Long basedOnServiceRequestId;
+
+    /**
+     * 嘱托细分类型（{@code entrust_type_enum}；如 SURGERY / SELF_BROUGHT_MED）。
+     * <p>非嘱托行为 null；供护士站「手术 / 嘱托」项目类型分轨，禁止仅靠展示文案判断。</p>
+     */
+    private String entrustTypeEnum;
 
     /**
      * companion「皮试检查」关联皮试药展示名；已写入 {@link #adviceDisplayName} 后缀时可空。

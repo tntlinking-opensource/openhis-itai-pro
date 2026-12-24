@@ -10,6 +10,7 @@ import com.zxplat.domain.share.enums.PriceType;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Collection;
+import java.util.List;
 
 /**
  * 全局金钱计算与舍入工具（**BR-MON-001**；契约见 monetary-amount-contract.md）。
@@ -23,8 +24,12 @@ import java.util.Collection;
  * 中药饮片进价 → {@link #scaleTcmUnitPriceDisplay(BigDecimal)}（3 位）。</p>
  * <p><strong>行级中间量</strong>：{@link #scaleCalc(BigDecimal)} / {@link #lineTotal(BigDecimal, BigDecimal)} 仍可 6 位，
  * 但一旦落「售价」语义（目录 SALE、批号售价、收费单价/行额、支付）须先 {@link #scaleSettle(BigDecimal)}。
+ * <strong>药耗行额</strong>优先 {@link #computeSplitQuantityLineTotal}（包装锚满包+零头，BR-MON-PKG-001）；
+ * <strong>禁止</strong>拆零单价先舍入再 × 全量主导收费 {@code total_price}。
  * <strong>支付合计</strong>：{@link #sumThenSettle(java.util.Collection)}；
- * <strong>药品进价合计</strong>：{@link #sumThenPurchaseSettle(java.util.Collection)}（3 位）。</p>
+ * <strong>药品进价窗合计</strong>：{@link #sumThenPurchaseSettle(java.util.Collection)}（3 位，西药第三位为 0）。
+ * <strong>明细导出两位可加总列</strong>：{@link #alignSettledLinesToSumThenSettle(java.util.List)}，
+ * 使 Σ(行级 2 位) = {@code sumThenSettle}；<strong>禁止</strong>为对账改写 6 位长尾。</p>
  */
 public final class MonetaryAmountSupport {
 
@@ -378,6 +383,154 @@ public final class MonetaryAmountSupport {
             }
         }
         return scaleSettle(sum);
+    }
+
+    /**
+     * 明细导出售价行额两位对齐：各非空行先 {@link #scaleSettle}，再按最大余数把分位尾差拨回行上，
+     * 使非空行两位之和等于 {@link #sumThenSettle}（权威合计，如 147.04）。
+     *
+     * <p>典型场景：账单残留 6 位长尾（如 3.874997）逐行 HALF_UP→3.87 后 Excel SUM 偏小；
+     * 本方法把与权威合计的差额按「谁被截掉最多谁先补 0.01」分回，行仍是 2 位。
+     * {@code null} 元素保持 {@code null}，不参与加总与分配。
+     * <strong>快路径</strong>：去尾零后小数位均 ≤2 时直接返回（无长尾则与权威合计已一致，避免大导出全量排序）。</p>
+     *
+     * @param amounts 可变行额列表；就地改写非空元素
+     */
+    public static void alignSettledLinesToSumThenSettle(List<BigDecimal> amounts) {
+        if (amounts == null || amounts.isEmpty()) {
+            return;
+        }
+        int size = amounts.size();
+        boolean hasLongTail = false;
+        BigDecimal rawSum = BigDecimal.ZERO;
+        int activeCount = 0;
+        for (int i = 0; i < size; i++) {
+            BigDecimal raw = amounts.get(i);
+            // 空行跳过探测
+            if (raw == null) {
+                continue;
+            }
+            activeCount = activeCount + 1;
+            rawSum = rawSum.add(raw);
+            // 去尾零后仍超过结算位 → 存在长尾，必须对齐
+            if (raw.stripTrailingZeros().scale() > ChargeItemAmountScaleConstants.CHARGE_MONETARY_SETTLE_SCALE) {
+                hasLongTail = true;
+            }
+        }
+        // 无有效行，或全部已是结算位：权威合计与逐行两位 SUM 一致，禁止无意义写回
+        if (activeCount == 0) {
+            return;
+        }
+        if (!hasLongTail) {
+            return;
+        }
+        BigDecimal target = scaleSettle(rawSum);
+        BigDecimal[] settled = new BigDecimal[size];
+        BigDecimal sumSettled = BigDecimal.ZERO;
+        int[] activeIndexes = new int[activeCount];
+        int activePos = 0;
+        for (int i = 0; i < size; i++) {
+            BigDecimal raw = amounts.get(i);
+            // 空行不参与
+            if (raw == null) {
+                settled[i] = null;
+                continue;
+            }
+            BigDecimal lineSettled = scaleSettle(raw);
+            settled[i] = lineSettled;
+            sumSettled = sumSettled.add(lineSettled);
+            activeIndexes[activePos] = i;
+            activePos = activePos + 1;
+        }
+        BigDecimal gap = scaleSettle(target.subtract(sumSettled));
+        BigDecimal step = BigDecimal.valueOf(1L, ChargeItemAmountScaleConstants.CHARGE_MONETARY_SETTLE_SCALE);
+        // 已与权威一致：仅写回确有长尾被收口的行，跳过恒等赋值
+        if (gap.compareTo(BigDecimal.ZERO) == 0) {
+            for (int a = 0; a < activeCount; a++) {
+                int index = activeIndexes[a];
+                BigDecimal raw = amounts.get(index);
+                BigDecimal lineSettled = settled[index];
+                // 已是结算值则不 set，减少大列表写回
+                if (raw.compareTo(lineSettled) != 0) {
+                    amounts.set(index, lineSettled);
+                }
+            }
+            return;
+        }
+        boolean addCents = gap.compareTo(BigDecimal.ZERO) > 0;
+        int adjustCount = gap.abs().divide(step, 0, RoundingMode.HALF_UP).intValue();
+        // 只需前 adjustCount 个最大余数：O(n log k)，k 通常很小（分位尾差个数）
+        if (adjustCount > activeCount) {
+            adjustCount = activeCount;
+        }
+        selectTopRemainderIndexes(amounts, settled, activeIndexes, activeCount, adjustCount, addCents);
+        BigDecimal delta = step;
+        if (!addCents) {
+            delta = step.negate();
+        }
+        for (int a = 0; a < adjustCount; a++) {
+            int index = activeIndexes[a];
+            settled[index] = scaleSettle(settled[index].add(delta));
+        }
+        for (int a = 0; a < activeCount; a++) {
+            int index = activeIndexes[a];
+            BigDecimal raw = amounts.get(index);
+            BigDecimal lineSettled = settled[index];
+            // 恒等跳过写回
+            if (raw.compareTo(lineSettled) != 0) {
+                amounts.set(index, lineSettled);
+            }
+        }
+    }
+
+    /**
+     * 把最大（或最小）余数下标沉到 {@code activeIndexes[0..adjustCount)}（部分选择，避免全量 sort）。
+     *
+     * @param amounts       原始行额
+     * @param settled       已 scaleSettle 的行额
+     * @param activeIndexes 有效下标（前 activeCount 有值；前 adjustCount 将被重排为优先拨尾差者）
+     * @param activeCount   有效个数
+     * @param adjustCount   需拨分的行数
+     * @param addCents      true=补分（余数大优先）；false=减分（过冲优先）
+     */
+    private static void selectTopRemainderIndexes(
+        List<BigDecimal> amounts,
+        BigDecimal[] settled,
+        int[] activeIndexes,
+        int activeCount,
+        int adjustCount,
+        boolean addCents) {
+        if (adjustCount <= 0 || activeCount <= 1) {
+            return;
+        }
+        // 简单部分选择：对前 adjustCount 槽做插入选择，代价 O(n·k)
+        for (int slot = 0; slot < adjustCount; slot++) {
+            int bestPos = slot;
+            BigDecimal bestRemainder = amounts.get(activeIndexes[slot]).subtract(settled[activeIndexes[slot]]);
+            for (int scan = slot + 1; scan < activeCount; scan++) {
+                int candidateIndex = activeIndexes[scan];
+                BigDecimal candidateRemainder =
+                    amounts.get(candidateIndex).subtract(settled[candidateIndex]);
+                boolean better;
+                // 补分：更大正余数更好
+                if (addCents) {
+                    better = candidateRemainder.compareTo(bestRemainder) > 0;
+                } else {
+                    // 减分：更小（更负）余数更好
+                    better = candidateRemainder.compareTo(bestRemainder) < 0;
+                }
+                if (better) {
+                    bestPos = scan;
+                    bestRemainder = candidateRemainder;
+                }
+            }
+            // 交换到当前槽
+            if (bestPos != slot) {
+                int tmp = activeIndexes[slot];
+                activeIndexes[slot] = activeIndexes[bestPos];
+                activeIndexes[bestPos] = tmp;
+            }
+        }
     }
 
     /**

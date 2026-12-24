@@ -37,6 +37,18 @@ export interface DailyFeeRow {
   setlCount: number;
   /** 查询时本地明细/汇总笔数快照，便于对照手工改笔数 */
   localSetlCount: number;
+  /** 正交易笔数（展示） */
+  forwardSetlCount: number;
+  /** 反交易笔数（展示） */
+  reverseSetlCount: number;
+  /** 基本医保统筹（展示净额） */
+  hifpPaySum: number;
+  /** 居民大病（展示净额） */
+  hifmiPaySum: number;
+  /** 公务员补助（展示净额） */
+  cvlservPaySum: number;
+  /** 其他支出（展示净额） */
+  othPaySum: number;
   status: ReconStatusCode;
   resultDesc?: string;
   localRecordId?: number | string;

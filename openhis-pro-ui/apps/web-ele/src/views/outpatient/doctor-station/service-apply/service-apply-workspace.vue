@@ -5,9 +5,9 @@ import type { ServiceApplyPrintMeta } from '#/utils/print/print-service-apply';
 
 import type { ServiceApplyPatientSummary } from './service-apply.types';
 
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 
-import { ElButton, ElEmpty } from 'element-plus';
+import { ElButton, ElCheckbox, ElEmpty, ElTag } from 'element-plus';
 
 import { useEnsureClinicalReception } from '#/components/doctor-station';
 
@@ -36,26 +36,35 @@ const emit = defineEmits<{
   'open-apply': [kind: ServiceApplyKind];
 }>();
 
-const { ensureReceptionBeforeClinicalWork } = useEnsureClinicalReception();
+const { ensureBeforeChargeProducingWrite } = useEnsureClinicalReception();
 
 const detailAuditDialogRef = ref<DetailAuditRemindDialogExpose | null>(null);
 
 const {
   documentGroups,
   getAdviceChargeStatusTagType,
+  getAdviceStatusTagClass,
   getAdviceStatusTagType,
   handleCopy,
   handleDelete,
   handlePrint,
   handleSign,
   handleWithdraw,
+  isBloodCollectionFeeSelected,
   isDocumentGroupSelected,
   mutationLoading,
   printLoading,
   reload,
+  standaloneBloodCollectionFees,
   tableLoading,
+  toggleBloodCollectionFeeSelection,
   toggleDocumentGroupSelection,
 } = useServiceApplyTab(props, { detailAuditDialogRef });
+
+/** 页签是否完全无内容（无单据且无单独采血费） */
+const workspaceIsEmpty = computed(
+  () => documentGroups.value.length === 0 && standaloneBloodCollectionFees.value.length === 0,
+);
 
 const editDialogVisible = ref(false);
 const editTargetGroup = ref<ServiceApplyDocumentGroup | null>(null);
@@ -68,7 +77,7 @@ function handleOpenApply(kind: ServiceApplyKind) {
 
 /** 打开修改申请单弹窗（仅草稿；已签发须先撤回。打开前自动接诊） */
 async function handleEditDocument(group: ServiceApplyDocumentGroup) {
-  const receptionOk = await ensureReceptionBeforeClinicalWork();
+  const receptionOk = await ensureBeforeChargeProducingWrite();
   if (!receptionOk) return;
   const head = group.lines[0];
   const kind = head ? (inferServiceApplyKindFromAdviceRow(head) ?? 'lab') : 'lab';
@@ -103,9 +112,9 @@ defineExpose({ reload });
   <div class="service-apply-workspace flex h-full min-h-0 flex-col">
     <div class="workspace-toolbar">
       <div class="toolbar-actions">
-        <ElButton type="primary" @click="handleOpenApply('lab')">检验申请</ElButton>
-        <ElButton type="primary" @click="handleOpenApply('exam')">检查申请</ElButton>
-        <ElButton type="primary" @click="handleOpenApply('treatment')">治疗申请</ElButton>
+        <ElButton @click="handleOpenApply('lab')">检验申请</ElButton>
+        <ElButton @click="handleOpenApply('exam')">检查申请</ElButton>
+        <ElButton @click="handleOpenApply('treatment')">治疗申请</ElButton>
         <span class="toolbar-divider" />
         <ElButton type="primary" :loading="mutationLoading" @click="handleSign">签发</ElButton>
         <ElButton type="warning" plain :loading="mutationLoading" @click="handleWithdraw">
@@ -123,22 +132,62 @@ defineExpose({ reload });
 
     <div v-loading="tableLoading" class="workspace-body min-h-0 flex-1 overflow-y-auto">
       <ElEmpty
-        v-if="!tableLoading && documentGroups.length === 0"
+        v-if="!tableLoading && workspaceIsEmpty"
         description="暂无检验/检查/治疗申请单"
         class="workspace-empty"
       />
-      <div v-else class="doc-grid">
-        <ServiceApplyFormDocument
-          v-for="group in documentGroups"
-          :key="group.applyFormNo"
-          :group="group"
-          :selected="isDocumentGroupSelected(group)"
-          :get-status-tag-type="getAdviceStatusTagType"
-          :get-charge-status-tag-type="getAdviceChargeStatusTagType"
-          @toggle-select="toggleDocumentGroupSelection(group)"
-          @edit="handleEditDocument(group)"
-        />
-      </div>
+      <template v-else>
+        <div
+          v-if="documentGroups.length > 0 || standaloneBloodCollectionFees.length > 0"
+          class="doc-grid"
+        >
+          <ServiceApplyFormDocument
+            v-for="group in documentGroups"
+            :key="group.applyFormNo"
+            :group="group"
+            :selected="isDocumentGroupSelected(group)"
+            :get-status-tag-type="getAdviceStatusTagType"
+            :get-status-tag-class="getAdviceStatusTagClass"
+            :get-charge-status-tag-type="getAdviceChargeStatusTagType"
+            @toggle-select="toggleDocumentGroupSelection(group)"
+            @edit="handleEditDocument(group)"
+          />
+          <!-- 采血费进同一网格，宽度与申请单卡片对齐 -->
+          <section
+            v-if="standaloneBloodCollectionFees.length > 0"
+            class="blood-fee-standalone"
+            aria-label="采血费"
+          >
+            <div class="blood-fee-standalone__title">采血费</div>
+            <div
+              v-for="feeRow in standaloneBloodCollectionFees"
+              :key="feeRow.key"
+              class="blood-fee-standalone__row"
+              :class="{ 'is-selected': isBloodCollectionFeeSelected(feeRow) }"
+              @click="toggleBloodCollectionFeeSelection(feeRow)"
+            >
+              <ElCheckbox
+                :model-value="isBloodCollectionFeeSelected(feeRow)"
+                @click.stop
+                @change="toggleBloodCollectionFeeSelection(feeRow)"
+              />
+              <span class="blood-fee-standalone__name">{{ feeRow.content || '采血费' }}</span>
+              <ElTag
+                :type="getAdviceStatusTagType(feeRow)"
+                :class="getAdviceStatusTagClass(feeRow)"
+                size="small"
+                effect="plain"
+              >
+                {{ feeRow.status || '—' }}
+              </ElTag>
+              <ElTag :type="getAdviceChargeStatusTagType(feeRow)" size="small" effect="light">
+                {{ feeRow.chargeStatus || '—' }}
+              </ElTag>
+              <strong class="blood-fee-standalone__amount">{{ feeRow.lineTotalAmount }}</strong>
+            </div>
+          </section>
+        </div>
+      </template>
     </div>
 
     <ServiceApplyDialog
@@ -162,6 +211,7 @@ defineExpose({ reload });
 
 <style scoped>
 .service-apply-workspace {
+  --ds-line: #b0b5bf;
   background: var(--el-bg-color);
 }
 
@@ -169,7 +219,11 @@ defineExpose({ reload });
   flex-shrink: 0;
   padding: 10px 12px;
   background: var(--el-bg-color);
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--ds-line);
+}
+
+.workspace-toolbar :deep(.el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning)) {
+  border-color: var(--ds-line);
 }
 
 .toolbar-actions {
@@ -202,5 +256,71 @@ defineExpose({ reload });
 
 .workspace-empty {
   padding: 48px 0;
+}
+
+.blood-fee-standalone {
+  align-self: start;
+  padding: 10px 14px 8px;
+  background: var(--el-bg-color);
+  border: 1px solid var(--ds-line);
+  border-radius: 8px;
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 4%),
+    0 8px 24px rgb(15 23 42 / 4%);
+}
+
+.blood-fee-standalone__title {
+  margin-bottom: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--el-text-color-primary);
+}
+
+.blood-fee-standalone__row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto 72px;
+  gap: 8px;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 2px;
+  font-size: 13px;
+  line-height: 1.3;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.blood-fee-standalone__row + .blood-fee-standalone__row {
+  border-top: 1px solid var(--el-border-color-extra-light);
+}
+
+.blood-fee-standalone__row.is-selected {
+  background: var(--el-color-primary-light-9);
+}
+
+.blood-fee-standalone__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--el-text-color-primary);
+}
+
+.blood-fee-standalone__amount {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.blood-fee-standalone__row :deep(.el-checkbox) {
+  height: auto;
+  margin-right: 0;
+}
+
+.blood-fee-standalone__row :deep(.el-tag) {
+  height: 20px;
+  padding: 0 6px;
+  line-height: 18px;
 }
 </style>

@@ -34,4 +34,10 @@ public class ContactPerson {
      */
     @Column(name = "link_telcom")
     private String telcom;
+
+    /**
+     * 联系人地址（紧急联系人住址；对齐病案 {@code coner_addr}）。
+     */
+    @Column(name = "link_addr", length = 500)
+    private String address;
 }

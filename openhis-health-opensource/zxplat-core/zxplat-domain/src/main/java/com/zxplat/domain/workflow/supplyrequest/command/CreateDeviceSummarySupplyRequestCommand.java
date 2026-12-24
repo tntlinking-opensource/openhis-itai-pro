@@ -47,6 +47,12 @@ public class CreateDeviceSummarySupplyRequestCommand extends BatchCommand<Create
         private String purposeTypeEnum;
         /** 库房主键。 */
         private Long purposeLocationId;
+        /**
+         * 库房货位主键；库房已启用货位时由发放/盘点事实带入，未启用须为空。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}。</p>
+         */
+        private Long purposeLocationStoreId;
         /** 业务发生时间。 */
         private LocalDateTime occurrenceTime;
         /** 申请人主键。 */

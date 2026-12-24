@@ -109,9 +109,9 @@ public class InpatientTcmRxListAssembler {
             }
         }
         Map<Long, String> medicationNameById = loadMedicationNames(medicationIds);
-        // Pre：行级费用性质文案（contract_id → 自费/公费/省医保等）
+        // Pre：行级费用性质文案（contract_id → fin_contract.name）
         Map<Long, String> feeNatureTextByContractId =
-            this.contractExpenseNatureAssembler.mapCategoryTextByContractIdIn(contractIds);
+            this.contractExpenseNatureAssembler.mapContractNameByContractIdIn(contractIds);
         // Pre：批量加载药嘱锚定的 ChargeItem，供已计费行展示账单单价（BR-PRICE-SRC-001）
         TcmLineChargeEnrich chargeEnrich = loadLineChargeEnrich(requestIds);
         Map<String, String> tcmMethodLabelByCode =

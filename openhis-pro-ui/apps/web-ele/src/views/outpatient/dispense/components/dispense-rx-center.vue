@@ -32,6 +32,8 @@ import MsfxUploadStatusBar from '#/msfx/components/msfx-upload-status-bar.vue';
 
 import {
   resolveBatchNoByPick,
+  resolveInventoryPickSelectValue,
+  resolveLotPickOptionsForDispenseLine,
   resolveRemainingStockTextByPick,
 } from '../services/dispense-lot-pick';
 
@@ -135,6 +137,11 @@ const selectedPrescriptionId = defineModel<null | string>('selectedPrescriptionI
 /** 每行发放明细选中的「库房×批号」编码（与 inventoryPickOptions.value 对应） */
 const inventoryPickByLineId = defineModel<Record<string, string>>('inventoryPickByLineId', {
   required: true,
+});
+
+/** 每行选中的发放货位（库房启用货位时必选） */
+const storePickByLineId = defineModel<Record<string, string>>('storePickByLineId', {
+  default: () => ({}),
 });
 
 /** 左侧合并列数：仅前三列（多选、处方号、状态） */
@@ -248,24 +255,40 @@ const prescriptionSheetViewItems = computed(() => {
     (block) => block.rxType === activeRxKind.value,
   );
   if (blocks.length === 0) return [];
-  return blocks.map((block) => ({
-    key: block.id,
-    rxId: block.id,
-    status: block.status,
-    canDispense: isSheetDispensableStatus(block.status),
-    data: buildPrescriptionSheetData(patient, block, {
-      tcmDiagnosisText: props.sheetTcmDiagnosisText,
-      traceCodeByLineId: props.traceCodeByLineId,
-    }),
-    /** 该发药单下发放行主键（批量/单张发药取 id；排除代煎费；合并行展开 sourceDispenseIds） */
-    lineIds: block.items
-      .filter((line) => line.lineKind !== 'decoctionFee')
-      .flatMap((line) =>
-        line.sourceDispenseIds && line.sourceDispenseIds.length > 0
-          ? line.sourceDispenseIds
-          : [line.id],
-      ),
-  }));
+  const items: {
+    key: string;
+    rxId: string;
+    status: DispensePrescriptionBlock['status'];
+    canDispense: boolean;
+    data: ReturnType<typeof buildPrescriptionSheetData>;
+    lineIds: string[];
+  }[] = [];
+  for (const block of blocks) {
+    try {
+      items.push({
+        key: block.id,
+        rxId: block.id,
+        status: block.status,
+        canDispense: isSheetDispensableStatus(block.status),
+        data: buildPrescriptionSheetData(patient, block, {
+          tcmDiagnosisText: props.sheetTcmDiagnosisText,
+          traceCodeByLineId: props.traceCodeByLineId,
+        }),
+        /** 该发药单下发放行主键（批量/单张发药取 id；排除代煎费；合并行展开 sourceDispenseIds） */
+        lineIds: block.items
+          .filter((line) => line.lineKind !== 'decoctionFee')
+          .flatMap((line) =>
+            line.sourceDispenseIds && line.sourceDispenseIds.length > 0
+              ? line.sourceDispenseIds
+              : [line.id],
+          ),
+      });
+    } catch (error) {
+      // 单张笺面组装失败不拖垮整页（住院/门诊共用）
+      console.error('buildPrescriptionSheetData failed', block.id, error);
+    }
+  }
+  return items;
 });
 
 /**
@@ -441,23 +464,37 @@ function rxStatusTagRow(row: DispensePrescriptionItemRow) {
   return { text: '待发', type: 'success' as const };
 }
 
-/** 更新单行批号选择（库房已锁定，选项仅换批号） */
+/** 更新单行批号选择（编码内已含货位；库房已锁定） */
 function setInventoryPick(lineId: string, value: string) {
   inventoryPickByLineId.value = { ...inventoryPickByLineId.value, [lineId]: value };
 }
 
-/** 仅待发（PREPARATION）可改批号；已配药提交会跳过 savePrepare，改了也不会落库 */
-function canChangeLotOnRow(row: DispenseRxTableRow): boolean {
+/** 待发且本库有库存候选时可手选批号（单框含货位） */
+function canChangeInventoryOnRow(row: DispenseRxTableRow): boolean {
   if (isSpacerRow(row) || row.lineKind === 'decoctionFee') return false;
   if (row.status !== 'pending') return false;
-  return Boolean(row.inventoryPickOptions?.length);
+  return lotPickOptionsForRow(row).length > 0;
+}
+
+/** 解析当前行批号下拉：本库全部批号×货位 */
+function lotPickOptionsForRow(row: DispensePrescriptionItemRow): DispensePrescriptionItemRow['inventoryPickOptions'] {
+  return resolveLotPickOptionsForDispenseLine(row);
+}
+
+/** 明细表批号下拉绑定值：失配时不绑编码，禁止把 JSON 搂到界面 */
+function lotPickSelectValueForRow(row: DispensePrescriptionItemRow): string | undefined {
+  return resolveInventoryPickSelectValue(
+    lotPickOptionsForRow(row),
+    inventoryPickByLineId.value[row.id],
+  );
 }
 
 /** 剩余库存随当前选中批号变化 */
 function remainingStockDisplay(row: DispenseRxTableRow): string {
   if (isSpacerRow(row) || row.lineKind === 'decoctionFee') return '—';
+  const opts = lotPickOptionsForRow(row);
   return resolveRemainingStockTextByPick(
-    row.inventoryPickOptions,
+    opts,
     inventoryPickByLineId.value[row.id],
     row.remainingStockText,
   );
@@ -466,8 +503,9 @@ function remainingStockDisplay(row: DispenseRxTableRow): string {
 /** 批次号列展示：有选中项取批号字面量，否则行上默认 */
 function batchNoDisplay(row: DispenseRxTableRow): string {
   if (isSpacerRow(row) || row.lineKind === 'decoctionFee') return '—';
+  const opts = lotPickOptionsForRow(row);
   return resolveBatchNoByPick(
-    row.inventoryPickOptions,
+    opts,
     inventoryPickByLineId.value[row.id],
     row.batchNo,
   );
@@ -633,6 +671,7 @@ const msfxDispenseBusNo = computed(() => {
               :data="item.data"
               :prescription-no-label="props.sheetNoLabel"
               v-model:inventory-pick-by-line-id="inventoryPickByLineId"
+              v-model:store-pick-by-line-id="storePickByLineId"
               comfortable
               workbench-actions
               :selected="isSheetSelected(item.rxId)"
@@ -774,19 +813,19 @@ const msfxDispenseBusNo = computed(() => {
             <template #default="{ row }">
               <template v-if="!isSpacerRow(row)">
                 <div
-                  v-if="canChangeLotOnRow(row)"
-                  class="flex min-h-8 min-w-[160px] items-center justify-center"
+                  v-if="canChangeInventoryOnRow(row)"
+                  class="flex min-h-8 min-w-[220px] items-center justify-center"
                   @click.stop
                 >
                   <ElSelect
-                    :model-value="inventoryPickByLineId[row.id]"
+                    :model-value="lotPickSelectValueForRow(row)"
                     filterable
                     placeholder="选择批号"
                     class="dispense-lot-pick-select !w-full"
                     @update:model-value="(v) => setInventoryPick(row.id, String(v ?? ''))"
                   >
                     <ElOption
-                      v-for="opt in row.inventoryPickOptions"
+                      v-for="opt in lotPickOptionsForRow(row)"
                       :key="opt.value"
                       :label="opt.label"
                       :value="opt.value"

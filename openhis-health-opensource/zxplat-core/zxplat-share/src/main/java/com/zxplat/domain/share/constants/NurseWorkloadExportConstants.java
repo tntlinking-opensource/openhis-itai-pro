@@ -9,8 +9,8 @@ package com.zxplat.domain.share.constants;
  */
 public interface NurseWorkloadExportConstants {
 
-    /** 导出行数上限（AS-RPT-002 §7）。 */
-    int EXPORT_MAX_ROWS = 100000;
+    /** 导出行数上限（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** 导出循环分页步长（禁止单次超大 pageSize）。 */
     int EXPORT_PAGE_SIZE = 500;

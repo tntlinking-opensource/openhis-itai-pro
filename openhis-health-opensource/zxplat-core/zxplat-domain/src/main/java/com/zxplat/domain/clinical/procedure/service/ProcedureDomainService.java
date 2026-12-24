@@ -28,7 +28,7 @@ import lombok.RequiredArgsConstructor;
  * 执行记录（{@code cln_procedure}）聚合写侧领域服务。
  *
  * <p>职责：创建/启动/完成/取消/不执行及执行人轨迹维护；同 request 锚点幂等与 occurrence 占用校验（BR-PRO/BR-NUR）。</p>
- * <p>不变量：完成须具结果语义（BR-PRO-004）；持久化先于 Procedure 领域事件发布。</p>
+ * <p>不变量：完成须为执行中（BR-PRO-004）；结果/报告可选；持久化先于 Procedure 领域事件发布。</p>
  * <p>仅注入本聚合 {@link ProcedureRepository}、{@link ProcedurePerformerRepository}。</p>
  */
 @Service
@@ -166,7 +166,7 @@ public class ProcedureDomainService {
         }
         // 手术执行横表：完成时可补实填字段（非空覆盖）
         this.applySurgeryExecutionFieldsOnComplete(entity, cmd);
-        // Assert：BR-PRO-004 完成动作必须具备结果语义（结果/报告至少一项）。
+        // Assert：BR-PRO-004 完成仅要求执行中；结果/报告可空
         entity.complete();
         // 持久化：状态 COMPLETED 与 recorder/recorded 同事务提交
         procedureRepository.save(entity);
@@ -206,6 +206,39 @@ public class ProcedureDomainService {
         this.releaseOccurrenceSlotIfRefunded(cmd.getRefundId());
         // 发布事件：执行记录已取消
         domainEventPublisher.publish(new ProcedureRecordCancelledEvent(entity.getId(), entity.getStatusEnum(), entity.getStatusReasonText(), entity.getRefundId()));
+    }
+
+    /**
+     * 退药驳回：逻辑删除一条 CANCEL 对冲，并把被对冲的已执行记录计划点占用设回 true。
+     *
+     * <p>不物理删除。原 COMPLETED 行状态不改。占用标记在取消执行时被写成 false，只删 CANCEL 不会自动占回。</p>
+     *
+     * @param cancelProcedureId 取消执行记录主键
+     * @param operatorId        操作人
+     * @return 被对冲的原执行记录主键
+     * @throws BusinessException 记录不存在、不是取消执行、或缺少对冲目标时
+     */
+    public Long revokeCancelOffsetAfterReturnReject(Long cancelProcedureId, Long operatorId) {
+        // 驳回只能撤尚未删除的取消对冲
+        Procedure cancelRow = this.loadProcedure(cancelProcedureId);
+        if (!EventStatus.CANCEL.getCode().equals(cancelRow.getStatusEnum())) {
+            throw new BusinessException(ErrorCodeConstants.PROCEDURE_INVALID_STATUS, "仅取消执行记录允许随退药驳回撤回");
+        }
+        if (cancelRow.getRefundId() == null) {
+            throw new BusinessException(ErrorCodeConstants.PROCEDURE_RULE_CONFLICT, "取消执行缺少对冲目标，无法驳回退药");
+        }
+        Long originalProcedureId = cancelRow.getRefundId();
+        cancelRow.setIsDeleted(Boolean.TRUE);
+        cancelRow.setDeletedBy(operatorId);
+        cancelRow.setDeletedAt(LocalDateTime.now());
+        procedureRepository.save(cancelRow);
+        Procedure original = this.loadProcedure(originalProcedureId);
+        // 只把已执行或不执行的计划点占回去；其它状态保持原标记
+        if (OCCURRENCE_TERMINAL_STATUSES.contains(original.getStatusEnum())) {
+            original.setOccurrenceSlotActive(Boolean.TRUE);
+            procedureRepository.save(original);
+        }
+        return originalProcedureId;
     }
 
     /**
@@ -295,6 +328,39 @@ public class ProcedureDomainService {
         entity.amendRecordedTime(cmd.getRecordedTime());
         // 持久化：展示时刻落库；occurrence 保持不变
         procedureRepository.save(entity);
+    }
+
+    /**
+     * 结算后嘱托改错：按来源申请软删全部执行记录（含不执行/取消对冲行）。
+     *
+     * <p>不走取消执行业务 IF；仅逻辑删除，供新嘱重建净 COMPLETED 执行。</p>
+     *
+     * @param requestId    来源申请主键
+     * @param requestTable 来源表名
+     * @param operatorId   操作人
+     */
+    public void softDeleteProceduresByRequest(Long requestId, String requestTable, Long operatorId) {
+        // Gate：锚点不全则跳过，避免误扫全表
+        if (requestId == null || requestTable == null || requestTable.isBlank()) {
+            return;
+        }
+        List<Procedure> rows = procedureRepository.findByRequestIdAndRequestTable(requestId, requestTable);
+        LocalDateTime deletedAt = LocalDateTime.now();
+        for (Procedure row : rows) {
+            if (row == null) {
+                continue;
+            }
+            // 已软删跳过，保持幂等
+            if (Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            row.setIsDeleted(Boolean.TRUE);
+            row.setDeletedBy(operatorId);
+            row.setDeletedAt(deletedAt);
+            // 释放计划点占用，避免同锚点再建时被旧终态误拦
+            row.setOccurrenceSlotActive(false);
+            procedureRepository.save(row);
+        }
     }
 
     /**

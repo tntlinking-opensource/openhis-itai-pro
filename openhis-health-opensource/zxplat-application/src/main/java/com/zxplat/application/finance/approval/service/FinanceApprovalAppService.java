@@ -347,22 +347,8 @@ public class FinanceApprovalAppService {
      * @return Option 列表
      */
     private List<OptionDto> toSupplierOptions(List<SupplierListItemQueryModel> suppliers) {
-        List<OptionDto> options = new ArrayList<>();
-        if (suppliers == null || suppliers.isEmpty()) {
-            return options;
-        }
-        long sort = 1L;
-        for (SupplierListItemQueryModel supplier : suppliers) {
-            if (supplier == null || supplier.getId() == null) {
-                continue;
-            }
-            String label = supplier.getName();
-            if (StringUtils.isEmpty(label)) {
-                label = String.valueOf(supplier.getId());
-            }
-            options.add(new OptionDto(sort, String.valueOf(supplier.getId()), label));
-            sort = sort + 1L;
-        }
-        return options;
+        // 透出拼音/五笔，供财务审批筛选按拼音检索供应商
+        return com.zxplat.application.shared.supplier.SupplierSearchOptionSupport
+            .toNameOptions(suppliers);
     }
 }

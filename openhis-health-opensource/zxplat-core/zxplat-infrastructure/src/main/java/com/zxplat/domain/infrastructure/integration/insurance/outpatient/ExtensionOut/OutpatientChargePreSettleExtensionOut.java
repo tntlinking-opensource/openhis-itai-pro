@@ -29,9 +29,22 @@ public class OutpatientChargePreSettleExtensionOut {
     /**
      * 个人账户共济支付金额（2206 {@code acct_mulaid_pay}）。
      *
-     * <p>只读展示；是 {@link #acctPay} 中的共济分项，不参与本地应收重算。</p>
+     * <p>只读展示；是 {@link #acctPay} 中的共济分项，不参与本地应收重算。
+     * 内蒙古 V1.34：含省内共济 + 跨省共济；跨省分项见 {@link #wltAcctMulaidPay}。</p>
      */
     private BigDecimal acctMulaidPay;
+    /**
+     * 医保钱包支出（{@code exp_content.wltPay}）。
+     *
+     * <p>只读展示；省模块未回传时为 null。</p>
+     */
+    private BigDecimal wltPay;
+    /**
+     * 跨省共济支出（{@code exp_content.wltAcctMulaidPay}，内蒙古 V1.34）。
+     *
+     * <p>只读展示；是 {@link #acctMulaidPay} 中的跨省分项。</p>
+     */
+    private BigDecimal wltAcctMulaidPay;
     /** 个人现金支出（→ 收银 displayAmount）。 */
     private BigDecimal psnCashPay;
     /**
@@ -64,4 +77,81 @@ public class OutpatientChargePreSettleExtensionOut {
      * <p>只读展示；不参与本地应收重算。</p>
      */
     private BigDecimal othPay;
+
+    /**
+     * 企业补充医疗保险基金支出（2206 {@code hifes_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hifesPay;
+
+    /**
+     * 居民大病保险资金支出（2206 {@code hifmi_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hifmiPay;
+
+    /**
+     * 职工大额医疗费用补助基金支出（2206 {@code hifob_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hifobPay;
+
+    /**
+     * 医疗救助基金支出（2206 {@code maf_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal mafPay;
+
+    /**
+     * 伤残人员医疗保障基金支出（2206 {@code hifdm_pay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hifdmPay;
+
+    /**
+     * 全自费金额（2206 {@code fulamt_ownpay_amt}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal fulamtOwnpayAmt;
+
+    /**
+     * 超限价自费费用（2206 {@code overlmt_selfpay}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal overlmtSelfpay;
+
+    /**
+     * 先行自付金额（2206 {@code preselfpay_amt}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal preselfpayAmt;
+
+    /**
+     * 符合政策范围金额（2206 {@code inscp_scp_amt}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal inscpScpAmt;
+
+    /**
+     * 个人负担总金额（2206 {@code psn_part_amt}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal psnPartAmt;
+
+    /**
+     * 医院负担金额（2206 {@code hosp_part_amt}）。
+     *
+     * <p>只读展示；供收银报销详情；不参与本地应收重算。</p>
+     */
+    private BigDecimal hospPartAmt;
 }

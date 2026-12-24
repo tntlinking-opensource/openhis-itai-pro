@@ -9,13 +9,19 @@ import com.zxplat.application.mrms.caserecord.homepage.dto.DiagnosisLineDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.HomepageDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.HomepagePageDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.ProcedureLineDto;
-import com.zxplat.application.mrms.upload.hqms.HqmsColumns;
-import com.zxplat.application.mrms.upload.hqms.HqmsConstants;
+import com.zxplat.application.mrms.upload.support.HomepageDiagLineJoinSupport;
+import com.zxplat.application.mrms.upload.weistat.support.WeistatN041Constants;
 import com.zxplat.application.mrms.upload.weistat.support.WeistatComaDurationSplitter;
 import com.zxplat.application.mrms.upload.weistat.support.WeistatRegionNameResolver;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
+import com.zxplat.domain.clinical.allergyintolerance.queries.model.AllergyIntoleranceRecordQueryModel;
+import com.zxplat.domain.clinical.allergyintolerance.service.AllergyIntoleranceQueryService;
+import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefinition;
+import com.zxplat.domain.medication.medicationdefinition.service.MedicationDefinitionQueryService;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.MrmsConstants;
+import com.zxplat.domain.share.enums.AllergyRecordType;
+import com.zxplat.domain.share.enums.ClinicalStatus;
 import com.zxplat.domain.share.enums.HomepageDiagType;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.framework.core.application.util.StringUtils;
@@ -28,17 +34,23 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * 病案首页聚合 → HQMS 一行（811 列 Map）。
  *
  * <p>与卫统列 mapper 独立；诊断出站西医国临/ICD；手术操作码出站首页
  * {@code oprnOprtCode}（国临）。本管道不出医保手术码；4401/4101A 才读同一条 PD 的 {@code yb_no}。
+ * 病理 {@code pathology} 允许多行，C09C/C10N 经 {@code HomepageDiagLineJoinSupport} 逗号拼接。
  * 禁止用诊疗目录费用 {@code yb_no}；
  * I助/II助取首页 {@code asit1Name}/{@code asit2Name}，空写 {@code -}。
  * 科别出站机构 {@code caty}；部分必填空位写 {@code -}（对齐国基 HQMS）。
+ * 人口学/过敏/再住院/手术费父项出站对照与卫统同源（见 {@link WeistatN041Constants}）；
+ * 婚姻/关系一位码口径见 {@link HqmsConstants}（异于 N041 两位婚姻）。
  * 文档：12-HQMS导出-字段对照.md。</p>
  */
 @Component
@@ -48,6 +60,10 @@ public class HqmsRowAssembler {
     private final OrganizationQueryService organizationQueryService;
 
     private final WeistatRegionNameResolver weistatRegionNameResolver;
+
+    private final AllergyIntoleranceQueryService allergyIntoleranceQueryService;
+
+    private final MedicationDefinitionQueryService medicationDefinitionQueryService;
 
     /**
      * 组装一行 HQMS。
@@ -99,8 +115,10 @@ public class HqmsRowAssembler {
         row.put("A12C", text(hp.getGendCode()));
         row.put("A13", formatDisplayDate(hp.getBrdy()));
         row.put("A14", intText(hp.getAgeYear()));
-        row.put("A15C", text(hp.getNtlyCode()));
-        row.put("A21C", text(hp.getMrgStasCode()));
+        // 国籍：空/156/中国 → CHN（与卫统同源，避免数字国标拒收）
+        row.put("A15C", WeistatN041Constants.toN041Nationality(hp.getNtlyCode()));
+        // 婚姻：HQMS 一位纸表码（10/20…→1/2…）
+        row.put("A21C", HqmsConstants.toHqmsMarital(hp.getMrgStasCode()));
         row.put("A38C", dashIfBlank(hp.getPrfsCode()));
         row.put("A19C", text(hp.getNatyCode()));
         row.put("A20N", "1");
@@ -117,12 +135,8 @@ public class HqmsRowAssembler {
         row.put("A30", excelTextProtect(dashIfBlank(hp.getEmprTel())));
         row.put("A31C", excelTextProtect(dashIfBlank(hp.getEmprPoscode())));
         row.put("A32", text(hp.getConerName()));
-        // 联系人关系：有码用真值，空则 9=其他（对齐国基默认，避免必填空）
-        String rlts = text(hp.getConerRltsCode());
-        if (rlts.isEmpty()) {
-            rlts = "9";
-        }
-        row.put("A33C", rlts);
+        // 联系人关系：医保两位→一位；空/其他→9
+        row.put("A33C", HqmsConstants.toHqmsContactRelation(hp.getConerRltsCode()));
         row.put("A34", dashIfBlank(hp.getConerAddr()));
         row.put("A35", excelTextProtect(dashIfBlank(hp.getConerTel())));
         row.put("B38", "0");
@@ -138,10 +152,14 @@ public class HqmsRowAssembler {
         // —— 诊断 / 过敏 / 血型 / 医护 ——
         fillDiagnoses(row, hp.getDiagnoses());
         row.put("C11", text(hp.getPathologyNo()));
-        row.put("C24C", mapAllergyFlag(hp.getDrugAllergyCode()));
-        row.put("C25", text(hp.getAllergyDrugName()));
+        // 过敏：首页药名优先，空则皮试/主诉回补；「无」字样清掉；无真药名一律 C24C=1
+        String allergyDrugName =
+                WeistatN041Constants.normalizeN041AllergyDrugName(resolveHqmsAllergyDrugName(hp, cr));
+        row.put("C24C", WeistatN041Constants.toN041DrugAllergyByDrugName(allergyDrugName));
+        row.put("C25", allergyDrugName);
         row.put("C34C", text(hp.getAutopsyCode()));
-        row.put("C26C", text(hp.getAboCode()));
+        // ABO：医保未查 9 → 纸表 6
+        row.put("C26C", WeistatN041Constants.toN041Abo(hp.getAboCode()));
         row.put("C27C", text(hp.getRhCode()));
         row.put("B22", text(hp.getDeptDirectorName()));
         row.put("B23", text(hp.getChfdrName()));
@@ -164,7 +182,8 @@ public class HqmsRowAssembler {
             transferName = text(hp.getAcpCommunityName());
         }
         row.put("B35", transferName);
-        row.put("B36C", text(hp.getRinp31Flag()));
+        // 31 天再住院：空→1；标有但无目的→1（与卫统联锁同口径）
+        row.put("B36C", WeistatN041Constants.toN041Rinp31(hp.getRinp31Flag(), hp.getRinp31Purpose()));
         row.put("B37", text(hp.getRinp31Purpose()));
         WeistatComaDurationSplitter.Parts bf = WeistatComaDurationSplitter.split(hp.getBrnDamgBfadmComaDura());
         row.put("C28", blankToZero(bf.days()));
@@ -228,11 +247,15 @@ public class HqmsRowAssembler {
             row.put("C08x" + nn + "C", text(line.getAdmCondCode()));
             row.put("F06x" + nn, text(line.getOutIllStatusCode()));
         }
-        // 病理：C09C 编码 / C10N 名称；病理号走首页 pathologyNo→C11（见 assemble）
-        DiagnosisLineDto pathology = firstByType(list, HomepageDiagType.PATHOLOGY.getCode());
-        if (pathology != null) {
-            row.put("C09C", text(pathology.getDiagCode()));
-            row.put("C10N", text(pathology.getDiagName()));
+        // 病理：允许多行；C09C/C10N 逗号拼接；病理号走首页 pathologyNo→C11（见 assemble）
+        String pathologyCodes = HomepageDiagLineJoinSupport.joinDiagCodes(
+            list, HomepageDiagType.PATHOLOGY.getCode());
+        String pathologyNames = HomepageDiagLineJoinSupport.joinDiagNames(
+            list, HomepageDiagType.PATHOLOGY.getCode());
+        // 有编码或名称任一非空则写出
+        if (StringUtils.isNotEmpty(pathologyCodes) || StringUtils.isNotEmpty(pathologyNames)) {
+            row.put("C09C", text(pathologyCodes));
+            row.put("C10N", text(pathologyNames));
         }
         // 损伤中毒外因：C12C / C13N
         DiagnosisLineDto injury = firstByType(list, HomepageDiagType.INJURY_POISON.getCode());
@@ -379,13 +402,20 @@ public class HqmsRowAssembler {
         row.put("D18", moneyOrZero(map.get("clnc_dise_fee")));
         row.put("D19", moneyOrZero(map.get("nsrgtrt_item_fee")));
         row.put("D19x01", moneyOrZero(map.get("clnc_phys_trt_fee")));
-        row.put("D20", moneyOrZero(map.get("rgtrt_trt_fee")));
-        row.put("D20x01", moneyOrZero(map.get("anst_fee")));
-        row.put("D20x02", moneyOrZero(map.get("rgtrt_fee")));
+        // 手术治疗费：父项至少盖住麻醉+手术（与快照/卫统同口径；旧快照再兜一层）
+        BigDecimal maf = map.get("anst_fee");
+        BigDecimal ssf = map.get("rgtrt_fee");
+        BigDecimal sszlf = WeistatN041Constants.resolveN041SurgicalTrtFee(map.get("rgtrt_trt_fee"), maf, ssf);
+        row.put("D20", moneyOrZero(sszlf));
+        row.put("D20x01", moneyOrZero(maf));
+        row.put("D20x02", moneyOrZero(ssf));
         row.put("D21", moneyOrZero(map.get("rhab_fee")));
         row.put("D22", moneyOrZero(map.get("tcm_trt_fee")));
-        row.put("D23", moneyOrZero(map.get("wm_fee")));
-        row.put("D23x01", moneyOrZero(map.get("abtl_medn_fee")));
+        // 西药费：父项 = 西药(16)+抗菌(17)（与快照/卫统同口径；旧快照再兜一层）
+        BigDecimal d23x01 = map.get("abtl_medn_fee");
+        BigDecimal d23 = WeistatN041Constants.resolveN041WmFee(map.get("wm_fee"), d23x01);
+        row.put("D23", moneyOrZero(d23));
+        row.put("D23x01", moneyOrZero(d23x01));
         row.put("D24", moneyOrZero(map.get("tcmpat_fee")));
         row.put("D25", moneyOrZero(map.get("tcmherb_fee")));
         row.put("D26", moneyOrZero(map.get("blo_fee")));
@@ -459,17 +489,63 @@ public class HqmsRowAssembler {
     }
 
     /**
-     * 药物过敏：院内码 → HQMS 1无/2有；空默认 1。
+     * 解析 HQMS 过敏药物名：首页有则直出；否则从患者过敏史（阳性皮试/主诉）回补药品名。
      *
-     * @param drugAllergyCode 首页过敏码
-     * @return 1 或 2
+     * <p>与卫统 {@code WeistatN041RowAssembler#resolveN041AllergyDrugName} 同口径，保证两管道一致。</p>
+     *
+     * @param hp 首页；可空
+     * @param cr 病案主档（取 patientId）；可空
+     * @return 过敏药名（多药英文逗号）；无则空串
      */
-    private String mapAllergyFlag(String drugAllergyCode) {
-        String c = text(drugAllergyCode);
-        if (c.isEmpty() || "1".equals(c) || "无".equals(c)) {
-            return "1";
+    private String resolveHqmsAllergyDrugName(HomepageDto hp, CaseRecordDetailDto cr) {
+        // 首页已填过敏药：直出
+        if (hp != null) {
+            String fromHomepage = text(hp.getAllergyDrugName());
+            if (!fromHomepage.isEmpty()) {
+                return fromHomepage;
+            }
         }
-        return "2";
+        // 无患者无法回补
+        if (cr == null || cr.getPatientId() == null) {
+            return "";
+        }
+        List<AllergyIntoleranceRecordQueryModel> history =
+                allergyIntoleranceQueryService.listPatientAllergyHistory(cr.getPatientId());
+        Set<String> names = new LinkedHashSet<>();
+        for (AllergyIntoleranceRecordQueryModel row : history) {
+            // 空记录跳过，避免 NPE
+            if (row == null) {
+                continue;
+            }
+            // NKDA 表示无已知药物过敏，不出药名
+            if (AllergyRecordType.NKDA.getCode().equals(row.getTypeEnum())) {
+                continue;
+            }
+            // 非 active 过敏史不作出站「有过敏」依据
+            if (!ClinicalStatus.ACTIVE.getCode().equals(row.getClinicalStatusEnum())) {
+                continue;
+            }
+            String name = text(row.getDescription());
+            // 皮试阳性常只落 medication_id → 回查药品目录名
+            if (name.isEmpty() && row.getMedicationId() != null) {
+                Optional<MedicationDefinition> med =
+                        medicationDefinitionQueryService.findOptionalMedicationDefinitionEntityById(
+                                row.getMedicationId());
+                // 目录有名则回补
+                if (med.isPresent()) {
+                    name = text(med.get().getName());
+                }
+            }
+            // 仍无名则本条不计入
+            if (!name.isEmpty()) {
+                names.add(name);
+            }
+        }
+        // 无任何可回补药名 → 与无过敏同口径
+        if (names.isEmpty()) {
+            return "";
+        }
+        return String.join(",", names);
     }
 
     /**
@@ -549,22 +625,34 @@ public class HqmsRowAssembler {
     }
 
     /**
-     * 切口与愈合码拼接（HQMS 切口愈合常合并一列）。
+     * 切口愈合等级出站（HQMS 合并列）：组合码双写只出一次；异码时优先愈合列。
+     *
+     * <p>纸表 {@code 0}=无切口等级：出空（与卫统 QKDJ/QKYHLB 双空同口径；HQMS 仍出组合码而非分列）。</p>
      *
      * @param incision 切口
      * @param heal     愈合
-     * @return 拼接或单段
+     * @return 拼接或单段；无等级空串
      */
     private String joinIncisionHeal(String incision, String heal) {
         String a = text(incision);
         String b = text(heal);
+        String combined;
         if (a.isEmpty()) {
-            return b;
+            combined = b;
+        } else if (b.isEmpty()) {
+            combined = a;
+        } else if (a.equals(b)) {
+            // 组合码双写同值（如 11+11）只出一次，禁止拼成 1111
+            combined = a;
+        } else {
+            // 愈合列为 4401 sinc_heal_lv_code 真源时优先愈合
+            combined = b;
         }
-        if (b.isEmpty()) {
-            return a;
+        // 无切口等级：不出 0（平台拒收）
+        if ("0".equals(combined)) {
+            return "";
         }
-        return a + b;
+        return combined;
     }
 
     /**

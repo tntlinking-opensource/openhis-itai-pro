@@ -45,4 +45,12 @@ public class CompleteOutpatientEncounterRequest {
     /** 操作人主键。 */
     @Schema(description = "操作人主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long operatorId;
+
+    /**
+     * WPF「继续完诊」批准后的待确认会话主键。
+     *
+     * <p>非空时跳过 Hook 重算，校验会话为 Continue 且就诊/操作人一致后直接写库并消费令牌。</p>
+     */
+    @Schema(description = "WPF 批准后的待确认会话主键（二次完诊）")
+    private String approvedDecisionRequestId;
 }

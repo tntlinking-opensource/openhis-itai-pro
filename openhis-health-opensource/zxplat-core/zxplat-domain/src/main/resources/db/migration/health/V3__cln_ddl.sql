@@ -380,6 +380,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS uk_cln_procedure_request_occurrence_terminal
 
 COMMENT ON INDEX uk_cln_procedure_request_occurrence_terminal IS '同请求锚点+occurrence 仅允许一条有效终态占用（COMPLETED/STOPPED）';
 
+-- 医技队列 PENDING 分桶：按 request 相关子查询避免 procedure 全表扫
+CREATE INDEX IF NOT EXISTS idx_cln_proc_request_status_org
+    ON cln_procedure (request_id, request_table, status_enum, org_id)
+    WHERE (is_deleted = false);
+
 -- from V28__cln_procedure_performer.sql
 -- cln_procedure_performer（建表）
 -- Flyway V28
@@ -487,6 +492,7 @@ CREATE TABLE IF NOT EXISTS "public"."dia_vital_sign" (
     "baby_no" int4,
     "recorder_id" int8,
     "remark" varchar(500),
+    "doc_kind" varchar(50),
     CONSTRAINT "dia_vital_sign_pkey" PRIMARY KEY ("id")
 );
 
@@ -507,6 +513,7 @@ CREATE TABLE IF NOT EXISTS "public"."dia_vital_sign_detail" (
     "item_value" varchar(500) NOT NULL,
     "units" varchar(100),
     "remark" varchar(500),
+    "item_json" text,
     CONSTRAINT "dia_vital_sign_detail_pkey" PRIMARY KEY ("id")
 );
 
@@ -516,6 +523,10 @@ CREATE INDEX IF NOT EXISTS "idx_dia_vital_sign_encounter_recorded"
 
 CREATE INDEX IF NOT EXISTS "idx_dia_vital_sign_encounter_type_recorded"
     ON "public"."dia_vital_sign" ("encounter_id", "type_enum", "recorded_at")
+    WHERE "is_deleted" = false;
+
+CREATE INDEX IF NOT EXISTS "idx_dia_vital_sign_encounter_type_doc_kind_recorded"
+    ON "public"."dia_vital_sign" ("encounter_id", "type_enum", "doc_kind", "recorded_at")
     WHERE "is_deleted" = false;
 
 CREATE INDEX IF NOT EXISTS "idx_dia_vital_sign_patient_recorded"
@@ -553,6 +564,8 @@ COMMENT ON COLUMN dia_vital_sign.location_id IS '位置/科室标识';
 COMMENT ON COLUMN dia_vital_sign.baby_no IS '婴儿编号';
 COMMENT ON COLUMN dia_vital_sign.recorder_id IS '记录人标识';
 COMMENT ON COLUMN dia_vital_sign.remark IS '备注';
+COMMENT ON COLUMN dia_vital_sign.doc_kind IS
+    '护理子单据种类：RECORD/ASSESSMENT 等；体温单为空；缺省按 RECORD';
 
 COMMENT ON TABLE dia_vital_sign_detail IS '生命体征/护理测量明细（通用字典项行）';
 COMMENT ON COLUMN dia_vital_sign_detail.id IS '主键';
@@ -571,6 +584,8 @@ COMMENT ON COLUMN dia_vital_sign_detail.item_code IS '字典项 code';
 COMMENT ON COLUMN dia_vital_sign_detail.item_value IS '字典项值';
 COMMENT ON COLUMN dia_vital_sign_detail.units IS '单位';
 COMMENT ON COLUMN dia_vital_sign_detail.remark IS '明细备注';
+COMMENT ON COLUMN dia_vital_sign_detail.item_json IS
+    '护理记录整单 JSON（仅 NURSING_RECORD 使用；体温单为空）';
 
 -- from V74__cln_observation_definition.sql
 -- cln_observation_definition（建表）

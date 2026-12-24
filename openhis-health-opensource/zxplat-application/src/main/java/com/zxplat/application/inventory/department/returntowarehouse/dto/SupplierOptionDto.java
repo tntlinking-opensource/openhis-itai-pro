@@ -20,4 +20,8 @@ public class SupplierOptionDto {
     private String supplierName;
     /** 供应商类型展示。 */
     private String supplierType;
+    /** 拼音检索码（前端 filterable）。 */
+    private String pyStr;
+    /** 五笔检索码（前端 filterable）。 */
+    private String wbStr;
 }

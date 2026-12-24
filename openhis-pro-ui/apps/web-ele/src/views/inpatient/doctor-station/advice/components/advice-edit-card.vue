@@ -14,7 +14,7 @@ import type { TerminologyOptionDto } from '#/api/doctor-station/advice.types';
 
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
-import { ElButton, ElDatePicker, ElMessage, ElRadio, ElRadioGroup } from 'element-plus';
+import { ElButton, ElDatePicker, ElMessage } from 'element-plus';
 
 import { naturalTotalAmountUnitCode } from '#/utils/doctor-station/medication-order-total-calc';
 
@@ -39,6 +39,7 @@ import {
   defaultMedicationRateCode,
   formatMoneyStrYuan,
   formatUnitPriceYuan,
+  isImmediateMedicationRateCode,
   resolveContractForChrgitmLv,
 } from '../services/advice-format';
 import { isAdviceCatalogZeroStock } from '../services/advice-list';
@@ -71,11 +72,24 @@ const props = withDefaults(
     changeDoseMode?: boolean;
     /** 改量且源嘱在用：展示可改停嘱时间 */
     doseChangeStopTimeEditable?: boolean;
-    /** 改量停嘱时间（YYYY-MM-DD HH:mm） */
+    /** 改量停嘱时间（YYYY-MM-DD HH:mm:ss） */
     doseChangeStopTime?: string;
+    /** 结算后嘱托改错：锁定长临，顶栏改开立/停嘱时间 */
+    entrustCorrectionMode?: boolean;
+    /** 改错开立时间（YYYY-MM-DD HH:mm:ss） */
+    correctionOpenedTime?: string;
+    /** 改错停嘱时间（YYYY-MM-DD HH:mm:ss；可空） */
+    correctionStopTime?: string;
+    /** 改错源嘱已停嘱：展示停嘱时间 */
+    correctionStopTimeEditable?: boolean;
     /** 新开空白卡时的默认治疗类型（与列表右上角筛选联动；编辑已有行仍以 initialGroup 为准） */
     defaultTherapyType?: InpatientAdviceTherapyType;
     encounterId?: string;
+    /**
+     * 当前开立科室（登录/就诊科室）。
+     * 嘱托不展示执行科室下拉，选品时强制用此值，禁止带入目录医院根。
+     */
+    organizationUnitId?: string;
     feeNatureOptions?: TerminologyOptionDto[];
     initialGroup?: AdviceDrugItem[];
     medicationRateOptions?: TerminologyOptionDto[];
@@ -103,9 +117,14 @@ const props = withDefaults(
     changeDoseMode: false,
     doseChangeStopTimeEditable: false,
     doseChangeStopTime: '',
+    entrustCorrectionMode: false,
+    correctionOpenedTime: '',
+    correctionStopTime: '',
+    correctionStopTimeEditable: false,
     defaultTherapyType: 'LONG_TERM',
     feeNatureOptions: () => [],
     encounterId: '',
+    organizationUnitId: '',
     medicationRateOptions: () => [],
     dayTimesCountByRateCode: () => ({}),
     medicationRouteOptions: () => [],
@@ -121,7 +140,10 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   close: [];
+  deleteDrug: [index: number, item: AdviceDrugItem];
   'update:doseChangeStopTime': [value: string];
+  'update:correctionOpenedTime': [value: string];
+  'update:correctionStopTime': [value: string];
   editorDirtyChange: [value: boolean];
   saveGroup: [value: AdviceDrugItem[]];
 }>();
@@ -130,6 +152,22 @@ const doseChangeStopTimeModel = computed({
   get: () => props.doseChangeStopTime ?? '',
   set: (value: string) => {
     emit('update:doseChangeStopTime', String(value ?? '').trim());
+  },
+});
+
+/** 改错顶栏开立时间 */
+const correctionOpenedTimeModel = computed({
+  get: () => props.correctionOpenedTime ?? '',
+  set: (value: string) => {
+    emit('update:correctionOpenedTime', String(value ?? '').trim());
+  },
+});
+
+/** 改错顶栏停嘱时间 */
+const correctionStopTimeModel = computed({
+  get: () => props.correctionStopTime ?? '',
+  set: (value: string) => {
+    emit('update:correctionStopTime', String(value ?? '').trim());
   },
 });
 
@@ -174,7 +212,7 @@ watch(
 watch(
   () => props.defaultTherapyType,
   () => {
-    if (isTcm.value || props.changeDoseMode) return;
+    if (isTcm.value || props.changeDoseMode || props.entrustCorrectionMode) return;
     // 仅空白开立跟列表筛选；已回填编辑行不覆盖
     if (props.initialGroup?.length) return;
     therapyType.value = resolveDefaultInpatientAdviceTherapyType(props.defaultTherapyType);
@@ -231,11 +269,41 @@ watch(isEntrustEditor, (entrust) => {
   }
 });
 
+/** 顶栏长临选项；嘱托卡不提供出院带药 */
+const therapyTypeOptions = computed(
+  (): Array<{ label: string; value: InpatientAdviceTherapyType }> => {
+    const options: Array<{ label: string; value: InpatientAdviceTherapyType }> = [
+      { label: '长期', value: 'LONG_TERM' },
+      { label: '临时', value: 'TEMPORARY' },
+    ];
+    if (!isEntrustEditor.value) {
+      options.push({ label: '出院带药', value: 'DISCHARGE_MEDICATION' });
+    }
+    return options;
+  },
+);
+
+/** 顶栏切换长期 / 临时 / 出院带药 */
+function selectTherapyType(code: InpatientAdviceTherapyType) {
+  if (therapyType.value === code) {
+    return;
+  }
+  therapyType.value = code;
+}
+
 const setField = <K extends keyof AdviceDrugItem>(
   index: number,
   key: K,
   value: AdviceDrugItem[K],
 ) => {
+  // 子面板改 therapyEnum（如勾选手术嘱托→临时）须同步顶栏长临单选；交给 watch(therapyType) 回写各行
+  if (key === 'therapyEnum') {
+    const code = String(value ?? '').trim();
+    if (THERAPY_TYPE_CODES.has(code as InpatientAdviceTherapyType)) {
+      therapyType.value = code as InpatientAdviceTherapyType;
+      return;
+    }
+  }
   const next = [...drugItems.value];
   const current = next[index];
   if (!current) return;
@@ -310,10 +378,9 @@ const catalogScope = computed(() =>
 );
 
 watch(therapyType, (code) => {
-  if (isInpatientLongTermMedicationTherapy(code)) {
-    autoCalcTotalAmount.value = false;
-  }
   const longTerm = isInpatientLongTermMedicationTherapy(code);
+  // 长期关自动算；临时/出院带药重开（与门诊一致，按住院临时拆分属性推总量）
+  autoCalcTotalAmount.value = !longTerm;
   const isTemporary =
     String(code ?? '')
       .trim()
@@ -344,6 +411,10 @@ watch(therapyType, (code) => {
     const kind = inferAdviceLineEditorKind(item);
     if (kind === 'MEDICATION' || kind === 'SERVICE') {
       const fillTemporaryRate = isTemporary && temporaryRate && !syncingFromLoadedTemporary;
+      // 切长期：已选「立即」须清空（长期不允许立即）
+      const clearImmediateRate =
+        longTerm &&
+        isImmediateMedicationRateCode(item.frequency, props.medicationRateOptions ?? []);
       // 切到临时、总量还没落数：单位跟拆分属性（拆零单次取整 → 支），避免停在包装单位
       let totalAmountUnit = item.totalAmountUnit;
       let selectedDrugPrice = item.selectedDrugPrice;
@@ -365,17 +436,33 @@ watch(therapyType, (code) => {
           if (linePrice !== undefined) selectedDrugPrice = linePrice;
         }
       }
+      const daysRaw = Number(item.medicationDays);
+      // 临时/出院带药：天数未填时默认 1，否则频次执行次数为 0、总量推不出
+      const needDefaultDays =
+        !longTerm && kind === 'MEDICATION' && !(Number.isFinite(daysRaw) && daysRaw > 0);
       return {
         ...item,
         therapyEnum: code,
         totalAmountUnit,
         selectedDrugPrice,
         ...(longTerm && kind === 'MEDICATION' ? { medicationDays: undefined } : {}),
+        ...(needDefaultDays ? { medicationDays: 1 } : {}),
         ...(fillTemporaryRate ? { frequency: temporaryRate } : {}),
+        ...(clearImmediateRate ? { frequency: '' } : {}),
       };
     }
     return item;
   });
+  // 切到临时/出院带药后按住院临时拆分属性重算总量
+  if (!longTerm && !isTcm.value && autoCalcTotalAmount.value) {
+    void nextTick(() => {
+      drugItems.value.forEach((item, index) => {
+        if (inferAdviceLineEditorKind(item) !== 'MEDICATION') return;
+        if (!String(item.selectedId ?? '').trim() || item.totalAmountManualOverride) return;
+        void refreshRowFrequencyExecutionCount(index);
+      });
+    });
+  }
 });
 
 const adviceCardBodyRef = ref<HTMLElement | null>(null);
@@ -402,14 +489,14 @@ function applySplitDoseToDoseSide(index: number, singleDose: number) {
   const k = item?.doseBandConvertK;
   if (k === undefined || !Number.isFinite(k) || k <= 0) return;
   const currentDose = Number(item.doseConvertRatio);
-  // 剂量侧改完会同步左侧片数；若片数只是剂量反算结果，禁止再用两位片数反推剂量（否则 35.625→0.75→35.63）
+  // 剂量侧改完会同步左侧拆零；若拆零只是剂量反算结果，禁止再反推剂量（避免往返抖一位）
   if (Number.isFinite(currentDose) && currentDose > 0) {
     const splitFromDose = roundMedicationSplitQty(currentDose / k);
     if (roundMedicationSplitQty(singleDose) === splitFromDose) {
       return;
     }
   }
-  // 剂量侧落库口径保留 6 位；界面另按 3 位展示
+  // 剂量侧落库/换算 6 位；界面另按 3 位展示
   setField(index, 'doseConvertRatio', roundMedicationQty(singleDose * k));
 }
 
@@ -507,6 +594,10 @@ const handleProductSelect = (index: number, row: AdviceProductOption) => {
     ElMessage.warning('改量不可更换药品');
     return;
   }
+  if (props.entrustCorrectionMode) {
+    ElMessage.warning('改错不可更换医嘱项目');
+    return;
+  }
   if (isAdviceCatalogZeroStock(row)) {
     ElMessage.warning('库存不足');
     return;
@@ -536,13 +627,17 @@ const handleProductSelect = (index: number, row: AdviceProductOption) => {
       ElMessage.warning('出院带药仅允许开立药品医嘱');
       return;
     }
-    const orgId = String(row.defaultPerformOrgId ?? '').trim();
-    const orgName = String(row.defaultPerformOrgName ?? '').trim();
     const catalogRate = String(row.rateCode ?? '').trim();
     const defaultRate = defaultMedicationRateCode(
       props.medicationRateOptions ?? [],
       therapyType.value,
     );
+    // 长期不得带入目录「立即」
+    const rateForTherapy =
+      isInpatientLongTermMedicationTherapy(therapyType.value) &&
+      isImmediateMedicationRateCode(catalogRate, props.medicationRateOptions ?? [])
+        ? defaultRate
+        : catalogRate || defaultRate;
     const uCode = String(row.defaultUnitCode ?? '').trim() || '次';
     const uName = String(row.defaultUnitName ?? '').trim() || uCode;
     const categoryCode = String(row.categoryCode ?? '').trim();
@@ -554,12 +649,19 @@ const handleProductSelect = (index: number, row: AdviceProductOption) => {
     const isEntrust =
       categoryCode === INPATIENT_ENTRUST_CATEGORY_CODE ||
       String(row.name ?? '').trim() === INPATIENT_ENTRUST_ACTIVITY_NAME;
+    // 嘱托：执行科=开立科室（编辑卡不展示执行科，禁止目录医院根静默写入）
+    const orderingOrgId = String(props.organizationUnitId ?? '').trim();
+    const catalogOrgId = String(row.defaultPerformOrgId ?? '').trim();
+    const orgId = isEntrust ? orderingOrgId || catalogOrgId : catalogOrgId;
+    const orgName = isEntrust
+      ? ''
+      : String(row.defaultPerformOrgName ?? '').trim();
     mergeDrugRow(index, {
       ...base,
       selectedDrugPrice: row.price ?? '',
       ...clearMedicationOnlyFields(),
       ...pickCatalogChrgitmLvPatch(row),
-      frequency: catalogRate || defaultRate,
+      frequency: rateForTherapy,
       therapyEnum: therapyType.value,
       performOrgId: orgId || undefined,
       performOrgName: orgName || undefined,
@@ -595,12 +697,24 @@ const handleProductSelect = (index: number, row: AdviceProductOption) => {
     if (gid && groupFreq) {
       catalogPatch.frequency = groupFreq;
     }
-    const nextFreq = String(catalogPatch.frequency ?? prev.frequency ?? '').trim();
+    let nextFreq = String(catalogPatch.frequency ?? prev.frequency ?? '').trim();
+    const longTerm = isInpatientLongTermMedicationTherapy(therapyType.value);
+    // 长期不得保留「立即」（目录/成组带入均拦）
+    if (
+      longTerm &&
+      isImmediateMedicationRateCode(nextFreq, props.medicationRateOptions ?? [])
+    ) {
+      nextFreq = '';
+      catalogPatch.frequency = '';
+    }
+    const daysRaw = Number(catalogPatch.medicationDays ?? prev.medicationDays);
+    // 临时/出院带药：天数未填时默认 1，否则频次执行次数算不出、总量推不出
+    const needDefaultDays = !longTerm && !(Number.isFinite(daysRaw) && daysRaw > 0);
     mergeDrugRow(index, {
       ...base,
       totalAmountManualOverride: false,
       ...catalogPatch,
-      // 临时且目录未带频次：默认「立即」
+      // 临时且目录未带频次：默认「立即」；长期空频次用非立即默认
       ...(!nextFreq
         ? {
             frequency: defaultMedicationRateCode(
@@ -609,8 +723,10 @@ const handleProductSelect = (index: number, row: AdviceProductOption) => {
             ),
           }
         : {}),
+      ...(needDefaultDays ? { medicationDays: 1 } : {}),
     });
-    if (!isTcm.value && autoCalcTotalAmount.value && therapyType.value === 'TEMPORARY') {
+    // 临时/出院带药：按住院临时拆分属性（thoPartAttributeEnum→partAttributeEnum）自动算总量
+    if (!isTcm.value && autoCalcTotalAmount.value && !longTerm) {
       void nextTick(() => refreshRowFrequencyExecutionCount(index));
     }
   }
@@ -694,11 +810,32 @@ const handleEditDrug = (index: number) => {
 };
 
 const handleDeleteDrug = (index: number) => {
+  if (props.changeDoseMode) {
+    ElMessage.warning('改量不可删除药品行');
+    return;
+  }
+  if (props.entrustCorrectionMode) {
+    ElMessage.warning('改错不可删除医嘱行');
+    return;
+  }
+  const item = drugItems.value[index];
+  if (!item) {
+    return;
+  }
+  const requestId = String(item.medicationRequestId ?? '').trim();
+  if (requestId) {
+    // 已落库：交父级立即 DELETE；本地仅删会导致保存不带 DELETE
+    emit('deleteDrug', index, {
+      ...item,
+      therapyEnum: String(item.therapyEnum ?? '').trim() || therapyType.value,
+    });
+    return;
+  }
   if (drugItems.value.length <= 1) {
     ElMessage.warning('至少保留一条药品记录');
     return;
   }
-  const deletedExpanded = drugItems.value[index]?.expanded ?? false;
+  const deletedExpanded = item.expanded ?? false;
   let next = drugItems.value.filter((_, itemIndex) => itemIndex !== index);
   if (deletedExpanded && next.length > 0) {
     next = next.map((it, i) => ({ ...it, expanded: i === 0 }));
@@ -711,6 +848,10 @@ const handleAddDrug = () => {
     ElMessage.warning('改量仅允许调整当前药品剂量与频次等');
     return;
   }
+  if (props.entrustCorrectionMode) {
+    ElMessage.warning('改错仅允许调整当前嘱托正文、频次与时间');
+    return;
+  }
   const lastItem = drugItems.value[drugItems.value.length - 1];
   if (!lastItem) return;
   const lastKind = inferAdviceLineEditorKind(lastItem);
@@ -721,7 +862,7 @@ const handleAddDrug = () => {
   const base: Partial<AdviceEditForm> = {
     orderType: lastItem.orderType,
     feeNature: lastItem.feeNature,
-    skinTest: lastItem.skinTest,
+    // 皮试不继承上一行；默认不选，须医生手勾
     pharmacy: lastItem.pharmacy,
     usage: lastItem.usage,
     frequency: lastItem.frequency,
@@ -828,44 +969,82 @@ onMounted(() => {
 
 <template>
   <div class="advice-card rounded-xl border">
-    <div class="advice-card-header flex items-center justify-between px-3 py-2 text-white">
-      <div class="flex flex-wrap items-center gap-2 text-sm">
-        <ElRadioGroup v-if="!isTcm && !changeDoseMode" v-model="therapyType">
-          <ElRadio label="LONG_TERM">长期</ElRadio>
-          <ElRadio label="TEMPORARY">临时</ElRadio>
-          <ElRadio v-if="!isEntrustEditor" label="DISCHARGE_MEDICATION">出院带药</ElRadio>
-        </ElRadioGroup>
+    <div class="advice-card-header flex items-center justify-between gap-2 px-3 py-2 text-white">
+      <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm">
+        <div
+          v-if="!isTcm && !changeDoseMode && !entrustCorrectionMode"
+          class="advice-card-header__tabs"
+          role="tablist"
+          aria-label="医嘱类型"
+        >
+          <ElButton
+            v-for="opt in therapyTypeOptions"
+            :key="opt.value"
+            link
+            class="card-header-btn advice-card-header__tab"
+            :class="{ 'is-active': therapyType === opt.value }"
+            @click="selectTherapyType(opt.value)"
+          >
+            {{ opt.label }}
+          </ElButton>
+        </div>
         <span v-else-if="changeDoseMode" class="text-sm">改量 · 长期药品</span>
+        <span v-else-if="entrustCorrectionMode" class="text-sm">改错 · 嘱托</span>
         <span v-if="isTcm && tcmGroupNo">组号 {{ tcmGroupNo }}</span>
         <template v-if="doseChangeStopTimeEditable">
           <span class="text-sm opacity-90">原嘱停嘱时间</span>
           <ElDatePicker
             v-model="doseChangeStopTimeModel"
             type="datetime"
-            value-format="YYYY-MM-DD HH:mm"
-            format="YYYY-MM-DD HH:mm"
-            time-format="HH:mm"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            format="YYYY-MM-DD HH:mm:ss"
+            time-format="HH:mm:ss"
             :clearable="false"
             teleported
-            size="small"
             class="change-dose-stop-time-picker"
             popper-class="ip-advice-time-picker-popper"
           />
         </template>
+        <template v-if="entrustCorrectionMode">
+          <span class="text-sm opacity-90">开立时间</span>
+          <ElDatePicker
+            v-model="correctionOpenedTimeModel"
+            type="datetime"
+            value-format="YYYY-MM-DD HH:mm:ss"
+            format="YYYY-MM-DD HH:mm:ss"
+            time-format="HH:mm:ss"
+            :clearable="false"
+            teleported
+            class="change-dose-stop-time-picker"
+            popper-class="ip-advice-time-picker-popper"
+          />
+          <template v-if="correctionStopTimeEditable">
+            <span class="text-sm opacity-90">停嘱时间</span>
+            <ElDatePicker
+              v-model="correctionStopTimeModel"
+              type="datetime"
+              value-format="YYYY-MM-DD HH:mm:ss"
+              format="YYYY-MM-DD HH:mm:ss"
+              time-format="HH:mm:ss"
+              :clearable="false"
+              teleported
+              class="change-dose-stop-time-picker"
+              popper-class="ip-advice-time-picker-popper"
+            />
+          </template>
+        </template>
       </div>
       <div class="flex items-center gap-2">
         <ElButton
-          v-if="!isEntrustEditor && !changeDoseMode"
-          size="small"
+          v-if="!isEntrustEditor && !changeDoseMode && !entrustCorrectionMode"
           link
           class="card-header-btn"
           @click="handleAddDrug"
         >
-          追加输液药品
+          追加药品
         </ElButton>
         <ElButton
           ref="headerSaveButtonRef"
-          size="small"
           link
           class="card-header-btn"
           :loading="saveLoading"
@@ -873,7 +1052,7 @@ onMounted(() => {
         >
           保存
         </ElButton>
-        <ElButton size="small" link class="card-header-btn" @click="emit('close')">关闭</ElButton>
+        <ElButton link class="card-header-btn" @click="emit('close')">关闭</ElButton>
       </div>
     </div>
 
@@ -888,17 +1067,24 @@ onMounted(() => {
           :class="
             item.selectedId && !item.expanded && !isTcm
               ? 'drug-entry-top-row--western-collapsed'
-              : 'drug-entry-top-row--flex-only flex flex-wrap'
+              : 'drug-entry-top-row--search'
           "
         >
           <AdviceOrderSelect
             v-if="!isEntrustEditor"
-            class="advice-order-select-cell min-w-0 shrink-0"
+            class="advice-order-select-cell min-w-0"
+            :class="
+              item.selectedId && !item.expanded && !isTcm
+                ? 'advice-order-select-cell--compact shrink-0'
+                : 'advice-order-select-cell--hero'
+            "
             :expand-nonce="item.expanded && !isTcm ? (props.orderSelectExpandNonce ?? 0) : 0"
             :focus-trigger-nonce="item.expanded && !isTcm ? (props.orderSelectFocusNonce ?? 0) : 0"
             :model-value="item.selectedId"
             :display-label="item.selectedDrugName"
             keep-selected-label-on-open
+            use-dialog
+            :show-category-tabs="true"
             :placeholder="
               isInpatientDischargeMedicationTherapy(therapyType)
                 ? '请选择药品（出院带药）'
@@ -940,7 +1126,6 @@ onMounted(() => {
           <div class="drug-entry-actions shrink-0">
             <ElButton
               v-if="item.selectedId && !item.expanded"
-              size="small"
               link
               class="entry-action-btn"
               @click="handleEditDrug(index)"
@@ -948,8 +1133,11 @@ onMounted(() => {
               编辑
             </ElButton>
             <ElButton
-              v-if="drugItems.length > 1"
-              size="small"
+              v-if="
+                !changeDoseMode &&
+                !entrustCorrectionMode &&
+                (drugItems.length > 1 || item.medicationRequestId)
+              "
               link
               class="entry-action-btn danger"
               @click="handleDeleteDrug(index)"
@@ -996,6 +1184,7 @@ onMounted(() => {
               :patient-id="props.patientId"
               :medication-rate-options="medicationRateOptions"
               :therapy-type="therapyType"
+              :lock-entrust-type="entrustCorrectionMode"
               :item="item"
               :set-field="(k, v) => setField(index, k, v)"
             />
@@ -1011,15 +1200,17 @@ onMounted(() => {
 
 <style scoped>
 .advice-card {
-  border-color: #cfe3f5;
+  --advice-form-line: #b0b5bf;
+  --advice-control-border: #b0b5bf;
+  border-color: var(--advice-form-line);
   border-radius: 14px;
   box-shadow: 0 6px 14px rgb(15 23 42 / 10%);
   overflow: visible;
-  background: #fff;
+  background: var(--el-bg-color);
 }
 
 .advice-card-header {
-  background: linear-gradient(90deg, #5aa9cf 0%, #3a8fbe 55%, #2f74b5 100%);
+  background: var(--el-color-primary-dark-2);
   border-top-left-radius: 14px;
   border-top-right-radius: 14px;
 }
@@ -1027,16 +1218,29 @@ onMounted(() => {
 .advice-card-body {
   border-bottom-left-radius: 14px;
   border-bottom-right-radius: 14px;
-}
-
-.advice-card-header :deep(.el-radio__label) {
-  color: #fff;
-  font-size: 14px;
+  background: var(--el-bg-color);
 }
 
 .card-header-btn {
-  color: rgb(255 255 255 / 95%) !important;
-  font-size: 14px !important;
+  color: var(--el-color-white) !important;
+}
+
+.advice-card-header__tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.advice-card-header__tab {
+  font-weight: 500;
+}
+
+.advice-card-header__tab.is-active {
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: #fff;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
 }
 
 .change-dose-stop-time-picker {
@@ -1054,11 +1258,11 @@ onMounted(() => {
 }
 
 .entry-action-btn {
-  color: #2563eb !important;
+  color: var(--el-color-primary) !important;
 }
 
 .entry-action-btn.danger {
-  color: #dc2626 !important;
+  color: var(--el-color-danger) !important;
 }
 
 .advice-card :deep(.vxe-pulldown--panel) {
@@ -1068,13 +1272,13 @@ onMounted(() => {
 .drug-entry + .drug-entry {
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px dashed #d1e4ff;
+  border-top: 1px dashed var(--advice-form-line);
 }
 
 .drug-form-panel {
-  border: 1px solid #dbeafe;
+  border: 1px solid var(--advice-form-line);
   border-radius: 10px;
-  background: #f8fbff;
+  background: var(--el-color-primary-light-9);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -1085,9 +1289,9 @@ onMounted(() => {
 }
 
 .collapsed-summary {
-  border: 1px dashed #cbd5e1;
+  border: 1px dashed var(--advice-form-line);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--el-fill-color-blank);
   padding: 8px 10px;
 }
 
@@ -1100,7 +1304,7 @@ onMounted(() => {
   overflow: hidden;
   font-size: 13px;
   line-height: 1.35;
-  color: var(--el-text-color-regular);
+  color: var(--el-text-color-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1114,17 +1318,50 @@ onMounted(() => {
   font-weight: 400;
 }
 
+.drug-entry-top-row--search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
 .drug-entry-top-row--western-collapsed {
   display: grid;
   grid-template-columns: 400px minmax(0, 1fr) auto;
   align-items: center;
 }
 
-.drug-entry-top-row--flex-only {
+.drug-entry-top-row {
   min-width: 0;
 }
 
-.drug-entry-top-row {
+.advice-order-select-cell--hero {
+  display: block;
+  flex: 1 1 auto;
   min-width: 0;
+  width: auto;
+  max-width: 100%;
+}
+
+.advice-order-select-cell--compact {
+  width: 400px;
+  max-width: 100%;
+}
+
+.advice-card :deep(.el-input__wrapper),
+.advice-card :deep(.el-select__wrapper),
+.advice-card :deep(.el-textarea__inner) {
+  box-shadow: 0 0 0 1px var(--advice-control-border) inset !important;
+}
+
+.advice-card :deep(.el-input__wrapper:hover),
+.advice-card :deep(.el-select__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.advice-card :deep(.el-input__wrapper.is-focus),
+.advice-card :deep(.el-select__wrapper.is-focused),
+.advice-card :deep(.el-textarea__inner:focus) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 </style>

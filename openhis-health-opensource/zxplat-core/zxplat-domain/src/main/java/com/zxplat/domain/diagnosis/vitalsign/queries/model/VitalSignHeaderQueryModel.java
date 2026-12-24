@@ -31,6 +31,9 @@ public class VitalSignHeaderQueryModel {
     /** 单据类型 code。 */
     private String typeEnum;
 
+    /** 护理子单据种类（可空）。 */
+    private String docKind;
+
     /** 业务单号。 */
     private String busNo;
 

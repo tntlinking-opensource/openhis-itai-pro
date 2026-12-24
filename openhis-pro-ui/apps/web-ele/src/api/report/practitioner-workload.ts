@@ -23,7 +23,11 @@ export interface OptionDto {
 
 export interface LoadPractitionerWorkloadPageInitRequest {
   encounterScope?: EncounterScope;
+  /** 多选开立科室（有值时级联医生下拉）。 */
+  organizationIds?: string[];
+  /** 遗留单科室；与 organizationIds 单元素兼容。 */
   organizationId?: string;
+  requestingOrgIds?: string[];
   requestingOrgId?: string;
 }
 
@@ -43,7 +47,10 @@ export interface PractitionerWorkloadQueryFilter {
   encounterScope: EncounterScope;
   dateFrom: string;
   dateTo: string;
-  /** 开立科室（ChargeItem.requesting_org_id）。 */
+  /** 开立科室多选（ChargeItem.requesting_org_id）。 */
+  requestingOrgIds?: string[];
+  organizationIds?: string[];
+  /** 开立科室（ChargeItem.requesting_org_id）；仅单选时兼容提交。 */
   requestingOrgId?: string;
   /** 遗留字段；与 requestingOrgId 同值提交。 */
   organizationId?: string;
@@ -67,6 +74,8 @@ export interface PractitionerWorkloadRegistrationRowDto {
 
 export interface PractitionerWorkloadSummaryTotalsDto {
   saleAmountTotal?: number | string;
+  /** 药品售价合计（仅药品类目）。 */
+  medicationSaleTotal?: number | string;
   discountAmountTotal?: number | string;
   actualReceivedAmountTotal?: number | string;
   purchaseAmountTotal?: number | string;
@@ -77,6 +86,26 @@ export interface PractitionerWorkloadSummaryTotalsDto {
   prescriptionCountTotal?: number;
   /** 诊疗项目总数量（distinct 诊疗 + 耗材医嘱）。 */
   activityItemCountTotal?: number;
+  /** 结算人次合计（已结患者去重；与各科室行加总一致）。 */
+  settlementPersonTimesTotal?: number;
+}
+
+/**
+ * 各开立科室汇总行（对齐费用明细按科室：结算人次 + 售价/优惠/实收/进价）。
+ */
+export interface PractitionerWorkloadDepartmentSettlementRowDto {
+  organizationId?: string;
+  organizationName?: string;
+  /** 结算人次（一人一科；对齐费用明细科室维数量列）。 */
+  settlementPersonTimes?: number;
+  /** 售价合计（收入；对齐费用明细科室维售价合计）。 */
+  saleAmount?: number | string;
+  /** 优惠合计（行级折让；与页脚同口径；已配置有效折扣时展示）。 */
+  discountAmount?: number | string;
+  /** 实收合计（折后应收；与页脚同口径；已配置有效折扣时展示）。 */
+  actualReceivedAmount?: number | string;
+  /** 进价合计（成本；对齐费用明细科室维进价合计）。 */
+  purchaseAmount?: number | string;
 }
 
 export interface QueryPractitionerWorkloadSummaryResponse {
@@ -85,6 +114,8 @@ export interface QueryPractitionerWorkloadSummaryResponse {
   organizationName?: string;
   finTypeRows?: PractitionerWorkloadFinTypeRowDto[];
   registrationRows?: PractitionerWorkloadRegistrationRowDto[];
+  /** 各科室结算人次（一人一科归属）。 */
+  departmentSettlementRows?: PractitionerWorkloadDepartmentSettlementRowDto[];
   summaryTotals?: PractitionerWorkloadSummaryTotalsDto;
 }
 

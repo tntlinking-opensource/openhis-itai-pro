@@ -675,6 +675,7 @@ com/openhis/health/application/inventory/pharmacy/stockin/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v1.0.8 | 2026-05-29 | **PHA-SDD-R-004**：选品/详情单价与 **`WHS-IN-SDD-R-011`** 最终版对齐 — 维护态 **`PURCHASE`**、批号 **`LOT_NUMBER_COST`** 均为每包装锚 |
 | v1.0.7 | 2026-05-29 | **IF-PHA-IN-03**：补齐 **`enrichPharmacyStockInDetailProductDisplay`**（与 **IF-WHS-SO-03** **`enrichStockOutDetailProductDisplay`** 同构）；**`PharmacyStockInDetailLineDto`** **`productName`/`specification`/`manufacturer`** 脚注；§3.4 编排序列序号 **8～9**；§2.2 白名单补 **`ProductDefinitionSelectionTerminologysupport**；**系统壳单**详情展示与手工单一致；前端 **项目类型** 按首行 **`itemTable`** 回填 |
 | v* | 2026-05-28 | **ReadModel 弃用对齐**：§2.1/§2.2 增补 `module.querysupport（`EncounterContextFacade`、`*Loader`）；就诊上下文改 `*EncounterContextQueryModel` + Facade；医嘱列表骨架改 `InpatientOrderListSkeleton` + `InpatientOrderListMergeAssembler`/`InpatientOrderLookupLoader`；§3/§4 序列与 QueryService 口径与 `zxplat` 一致 |（已迁至 application.shared / feature support（见 DISSOLUTION.md））（已迁至 EncounterContextReader / application.shared.encounter）

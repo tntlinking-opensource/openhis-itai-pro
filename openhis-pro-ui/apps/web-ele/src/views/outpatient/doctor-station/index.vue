@@ -6,20 +6,24 @@ import type {
   ServiceApplyKind,
   ServiceApplyPatientSummary,
 } from './service-apply/service-apply.types';
+import type { ServiceApplyDocumentGroup } from './service-apply/service-apply-doc-groups';
+import { inferServiceApplyKindFromAdviceRow } from './service-apply/service-apply-doc-groups';
 
 import type { EnsureClinicalReceptionFn } from '#/components/doctor-station';
 import type { PatientInfoBarPayload } from '#/components/outpatient/patient-card.types';
 
-import { computed, nextTick, onMounted, provide, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
 
 import { useUserStore } from '@zxplat/stores';
 
 import { ElButton, ElMessage, ElMessageBox } from 'element-plus';
 import { storeToRefs } from 'pinia';
 
+import { formatContractWithInsutype } from '#/chs/constants/reconciliation';
 import PatientAllergyHistoryDialog from '#/components/clinical/patient-allergy-history-dialog.vue';
 
 import {
+  httpAwaitHookCompleteDecision,
   httpCancelOutpatientReception,
   httpCompleteOutpatientEncounter,
   httpPageOutpatientInfoForDoctorStation,
@@ -28,8 +32,8 @@ import {
 import {
   DiagnosisList,
   ElepAdvice,
+  ENSURE_CHARGE_PRODUCING_WRITE_KEY,
   ENSURE_CLINICAL_RECEPTION_KEY,
-  ReportQuery,
   TcmAdvice,
 } from '#/components/doctor-station';
 import CommonDiagnosisMaintainDialog from '#/components/doctor-station/diagnosis/components/common-diagnosis-maintain-dialog.vue';
@@ -37,10 +41,11 @@ import { COMMON_DIAGNOSIS_MAINTAIN_VERSION_KEY } from '#/components/doctor-stati
 import DoctorHeader from '#/components/outpatient/doctor-header.vue';
 import EmrTemplateMaintainDialog from '#/components/outpatient/emr-template-maintain-dialog.vue';
 import MedicalRecordForm from '#/components/outpatient/medical-record-form.vue';
-import PatientInfoBar from '#/components/outpatient/patient-info-bar.vue';
-import { useEncounterFeeSummary } from '#/components/outpatient/use-encounter-fee-summary';
 import { EMR_TEMPLATE_STATION_KIND } from '#/views/basic/emr-template/emr-template-scope.constants';
-import { confirmEmrDiscardUnsaved } from '#/emrEditor';
+import {
+  confirmClinicalDiscardUnsaved,
+  confirmEmrDiscardUnsaved,
+} from '#/utils/emr/unsaved-guard';
 import { clearEncounterDiagnosisSession } from '#/components/doctor-station/diagnosis/services/encounter-diagnosis-session';
 import { useAuthStore } from '#/store';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
@@ -54,17 +59,23 @@ import { printDoctorStationPrescriptions } from '#/utils/print/print-doctor-stat
 import { resolvePrintHospitalName } from '#/utils/print/resolve-print-hospital-name';
 
 import { AdviceList } from './advice';
+import OrderOverviewPanel from './components/order-overview-panel.vue';
 import PrescriptionSheetDialog from './components/prescription-sheet-dialog.vue';
 import DoctorPatientList from './doctor-patient-list.vue';
 import { useDoctorPatientStore } from './doctorPatientStore';
 import InpatientAdmissionDialog from './inpatient-admission/inpatient-admission-dialog.vue';
 import RefundApplicationDialog from './refund/refund-application-dialog.vue';
-import ServiceApplyTab from './service-apply/index.vue';
 import ServiceApplyDialog from './service-apply/service-apply-dialog.vue';
 import {
-  readDoctorOrderTabPreference,
-  writeDoctorOrderTabPreference,
-} from './services/order-tab-preference.service';
+  isOrderHubApplyCommand,
+  type OrderHubFlatCommand,
+  type OverviewDrillTab,
+} from './services/order-panel-tabs';
+import { writeDoctorOrderTabPreference } from './services/order-tab-preference.service';
+import {
+  isOutpatientClinicalWriteExpired,
+  MSG_OUTPATIENT_CLINICAL_WRITE_EXPIRED,
+} from './services/outpatient-clinical-write-validity';
 import { tryCrbSsoOnDoctorStationEnter } from '#/utils/crb/try-crb-sso-on-doctor-station';
 
 defineOptions({
@@ -87,7 +98,7 @@ const IN_PROGRESS_STATUS_CODES = new Set(['IN_PROGRESS', 'ON_HOLD']);
 const COMPLETED_STATUS_CODES = new Set(['COMPLETED', 'DISCHARGED']);
 
 /**
- * 双击需调接诊写接口的状态（与后端契约对齐）。
+ * 单击接诊需调写接口的状态（与后端契约对齐）。
  * 门诊诊毕为 `DISCHARGED`（非财务态 `COMPLETED`）；漏判会导致只切 UI 不写库、状态仍显示完诊。
  */
 const RECEPTION_WRITE_STATUSES = new Set([
@@ -163,13 +174,6 @@ const authStore = useAuthStore();
 const userStore = useUserStore();
 const doctorPatientStore = useDoctorPatientStore();
 const { selectedPatient, currentPatientInfo } = storeToRefs(doctorPatientStore);
-const feeEncounterId = computed(() => String(selectedPatient.value?.encounterId ?? '').trim());
-const feePatientId = computed(() => String(selectedPatient.value?.patientId ?? '').trim());
-const { feeSummary, refreshEncounterFee } = useEncounterFeeSummary({
-  encounterId: feeEncounterId,
-  patientId: feePatientId,
-  scope: 'outpatient',
-});
 
 /** 医生站列表/接诊写库用：当前登录医师主键（须与挂号/接诊参与者 practitionerId 一致，禁用 number 防雪花精度丢失） */
 function resolveStaffPractitionerIdForInProgressQueue(): string | undefined {
@@ -195,15 +199,14 @@ function statusEnumForReceptionDecision(
   return normalizeQueueStatusEnum(raw);
 }
 
-// 标签枚举（不要直接用中文做 key）
+// 标签枚举（顺序即页签展示序）：总览置首（内含日志）；申请单已并入开立医嘱
 const DOCTOR_TABS = {
+  OVERVIEW: '总览',
   MEDICAL_RECORD: '门诊病历',
   DIAGNOSIS: '诊断录入',
   ORDER: '开立医嘱',
-  SERVICE_APPLY: '申请单',
   TCM: '中医处方',
   PRESCRIPTION: '电子处方',
-  REPORT_QUERY: '报告查询',
 } as const;
 
 type DoctorTab = (typeof DOCTOR_TABS)[keyof typeof DOCTOR_TABS];
@@ -213,13 +216,13 @@ const visibleDoctorTabs = computed(() =>
   Object.values(DOCTOR_TABS).filter((tab) => tab !== DOCTOR_TABS.PRESCRIPTION),
 );
 
-// 当前激活的功能标签
-const activeTab = ref<DoctorTab>(DOCTOR_TABS.MEDICAL_RECORD);
+// 当前激活的功能标签：进站默认总览
+const activeTab = ref<DoctorTab>(DOCTOR_TABS.OVERVIEW);
 const patientQueue = ref<'current' | 'waiting'>('waiting');
-/** 患者队列 Tab：待诊 / 在诊 / 完诊筛选，默认待诊 */
-const queueStatusFilter = ref<DoctorWaitingQueueStatusFilter>('waiting');
+/** 患者队列 Tab：全部 / 待诊 / 在诊 / 完诊筛选；进入页默认全部（接口一次拉并集，本地再筛） */
+const queueStatusFilter = ref<DoctorWaitingQueueStatusFilter>('all');
 
-/** 侧栏列表查询日 */
+/** 侧栏列表查询日（默认当天） */
 const listDateStr = ref(formatLocalDateYmd());
 /** 待诊列表关键字（仅患者队列请求携带） */
 const listKeyword = ref('');
@@ -233,17 +236,13 @@ const completingEncounterId = ref<null | string>(null);
 /** 正在提交取消接诊，避免重复触发 */
 const cancellingReceptionEncounterId = ref<null | string>(null);
 
-const filteredPatients = computed(() => {
-  if (patientQueue.value === 'current') return currentPatients.value;
-  return filterWaitingPatientsByStatus(waitingPatients.value, queueStatusFilter.value);
-});
-
-/** 「患者队列」角标：仅统计展示为「待诊」的行（与 encounterQueueStatusDisplayText 的 REGISTERED 一致） */
-const waitingPatientCount = computed(
-  () =>
-    waitingPatients.value.filter((p) => normalizeQueueStatusEnum(p.statusEnum) === 'REGISTERED')
-      .length,
+/** 侧栏只展示统一队列（不再切「当前接诊」子集）；状态筛本地完成 */
+const filteredPatients = computed(() =>
+  filterWaitingPatientsByStatus(waitingPatients.value, queueStatusFilter.value),
 );
+
+/** 「患者队列」角标 / 标题人数：当前日期/关键字结果集全部患者数（不含状态筛选） */
+const waitingPatientCount = computed(() => waitingPatients.value.length);
 
 /** 吸底统计：当前列表结果集内待诊人数 */
 const waitingStatusStatCount = computed(
@@ -277,7 +276,7 @@ const emrPatientInfo = computed(() => {
     gender: (p.genderEnumText ?? '').trim(),
     age,
     phone: p.phone ?? '',
-    insurance: (p.contractDisplay ?? '').trim(),
+    insurance: formatContractWithInsutype(p.contractDisplay, p.insutype),
     medicalRecordNo: resolveOutpatientEmrMedicalRecordNo(p),
     idCard: p.idCard ?? '',
   };
@@ -292,22 +291,42 @@ const doctorDisplayName = computed(() => {
 // 病历表单数据
 const medicalRecordData = ref({});
 
-const tabComponents = computed<Record<DoctorTab, Component>>(() => {
+const tabComponents = computed<Partial<Record<DoctorTab, Component>>>(() => {
   return {
+    [DOCTOR_TABS.OVERVIEW]: OrderOverviewPanel,
     [DOCTOR_TABS.MEDICAL_RECORD]: MedicalRecordForm,
     [DOCTOR_TABS.DIAGNOSIS]: DiagnosisList,
     [DOCTOR_TABS.ORDER]: AdviceList,
-    [DOCTOR_TABS.SERVICE_APPLY]: ServiceApplyTab,
     [DOCTOR_TABS.TCM]: TcmAdvice,
     [DOCTOR_TABS.PRESCRIPTION]: ElepAdvice,
-    [DOCTOR_TABS.REPORT_QUERY]: ReportQuery,
   };
 });
 
-/** 诊断/医嘱/病历等 Tab 注入就诊上下文 */
+/** 诊断/医嘱/病历/日志/总览等 Tab 注入就诊上下文 */
 const doctorStationContextBindings = computed(() => {
-  const encounterId = selectedPatient.value?.encounterId ?? '';
-  const patientId = selectedPatient.value?.patientId ?? '';
+  const patient = selectedPatient.value;
+  const encounterId = patient?.encounterId ?? '';
+  const patientId = patient?.patientId ?? '';
+  if (activeTab.value === DOCTOR_TABS.OVERVIEW) {
+    // 总览简报：把队列行身份/险种/状态带入，避免再拆一层 store
+    return {
+      encounterId,
+      patientId,
+      patientName: patient?.patientName ?? '',
+      genderText: patient?.genderEnumText ?? '',
+      genderEnum: patient?.genderEnum ?? null,
+      ageText: patient?.ageText ?? '',
+      contractDisplay: patient?.contractDisplay ?? '',
+      insutype: patient?.insutype ?? '',
+      firstEnumText: patient?.firstEnumText ?? '',
+      statusEnum: patient?.statusEnum ?? '',
+      totalAmount: patient?.totalAmount ?? null,
+      phone: patient?.phone ?? '',
+      idCard: patient?.idCard ?? '',
+      encounterBusNo: patient?.encounterBusNo ?? '',
+      organizationName: patient?.organizationName ?? '',
+    };
+  }
   if (
     activeTab.value === DOCTOR_TABS.DIAGNOSIS ||
     activeTab.value === DOCTOR_TABS.ORDER ||
@@ -315,17 +334,6 @@ const doctorStationContextBindings = computed(() => {
     activeTab.value === DOCTOR_TABS.PRESCRIPTION
   ) {
     return { encounterId, patientId };
-  }
-  if (activeTab.value === DOCTOR_TABS.REPORT_QUERY) {
-    return { encounterId, patientId, stationScope: 'outpatient' as const };
-  }
-  if (activeTab.value === DOCTOR_TABS.SERVICE_APPLY) {
-    return {
-      encounterId,
-      patientId,
-      serviceApplyPatient: serviceApplyPatientSummary.value,
-      serviceApplyPrintMeta: serviceApplyPrintMeta.value,
-    };
   }
   if (activeTab.value === DOCTOR_TABS.MEDICAL_RECORD) {
     // 门诊提交归档暂不露出；医生站仅书写/保存
@@ -383,26 +391,26 @@ async function loadDoctorStationLists(options?: {
 
     if (options?.skipDefaultSelection) return waitingRows;
 
-    if (patientQueue.value === 'current') {
-      if (currentPatients.value.length > 0) {
-        await applySelectedPatientChange(currentPatients.value[0] ?? null);
-        return waitingRows;
+    // 右侧工作区只跟「当前接诊」：禁止自动预览排队首行，避免看着 A、写落到 B
+    if (currentPatients.value.length > 0) {
+      patientQueue.value = 'current';
+      const cur = currentPatients.value[0] ?? null;
+      const prevId = (selectedPatient.value?.encounterId ?? '').trim();
+      const curId = String(cur?.encounterId ?? '').trim();
+      if (prevId === curId) {
+        doctorPatientStore.setSelectedPatient(cur);
+      } else {
+        await applySelectedPatientChange(cur);
       }
-      // 当前接诊人已失效（完诊/不在队列）→ 退回患者队列
-      patientQueue.value = 'waiting';
+      return waitingRows;
     }
 
-    const selId = (selectedPatient.value?.encounterId ?? '').trim();
-    if (selId) {
-      const visible = filterWaitingPatientsByStatus(waitingRows, queueStatusFilter.value);
-      const fresh = visible.find((p) => String(p.encounterId ?? '').trim() === selId);
-      if (fresh) {
-        await applySelectedPatientChange(fresh);
-        return waitingRows;
-      }
+    patientQueue.value = 'waiting';
+    if ((selectedPatient.value?.encounterId ?? '').trim()) {
+      await applySelectedPatientChange(null);
+    } else {
+      doctorPatientStore.setSelectedPatient(null);
     }
-    const visible = filterWaitingPatientsByStatus(waitingRows, queueStatusFilter.value);
-    await applySelectedPatientChange(visible[0] ?? null);
     return waitingRows;
   } catch {
     waitingPatients.value = [];
@@ -413,65 +421,97 @@ async function loadDoctorStationLists(options?: {
   }
 }
 
-/** 离开病历 Tab 或换患者前确认未保存（病历组件 KeepAlive 内注册守卫） */
+/** 离开病历 Tab 前确认未保存（病历组件 KeepAlive 内注册守卫） */
 async function guardEmrUnsavedBeforeLeaveMedicalRecord(): Promise<boolean> {
   return confirmEmrDiscardUnsaved();
 }
 
-/** 切换选中患者前做 EMR 未保存确认；返回 false 表示取消切换 */
+/** 换患者 / 切当前接诊前：病历 + 医嘱编辑都过闸 */
+async function guardClinicalUnsavedBeforeSwitchPatient(): Promise<boolean> {
+  return confirmClinicalDiscardUnsaved();
+}
+
+/** 切患时右侧主区淡入反馈（约 180ms） */
+const patientSwitchFlash = ref(false);
+let patientSwitchFlashTimer: null | ReturnType<typeof setTimeout> = null;
+
+function triggerPatientSwitchFlash() {
+  if (patientSwitchFlashTimer) clearTimeout(patientSwitchFlashTimer);
+  patientSwitchFlash.value = false;
+  requestAnimationFrame(() => {
+    patientSwitchFlash.value = true;
+    patientSwitchFlashTimer = setTimeout(() => {
+      patientSwitchFlash.value = false;
+      patientSwitchFlashTimer = null;
+    }, 180);
+  });
+}
+
+/** 页签切换：白罩淡出，不碰内容节点 opacity（Transition+KeepAlive 会卡空白） */
+const tabSwitchFlash = ref(false);
+let tabSwitchFlashTimer: null | ReturnType<typeof setTimeout> = null;
+let tabSwitchFlashToken = 0;
+
+function triggerTabSwitchFlash() {
+  if (tabSwitchFlashTimer) {
+    clearTimeout(tabSwitchFlashTimer);
+    tabSwitchFlashTimer = null;
+  }
+  const token = ++tabSwitchFlashToken;
+  tabSwitchFlash.value = false;
+  requestAnimationFrame(() => {
+    if (token !== tabSwitchFlashToken) return;
+    tabSwitchFlash.value = true;
+    tabSwitchFlashTimer = setTimeout(() => {
+      if (token !== tabSwitchFlashToken) return;
+      tabSwitchFlash.value = false;
+      tabSwitchFlashTimer = null;
+    }, 280);
+  });
+}
+
+/** 同步右侧选中患者前做临床未保存确认；返回 false 表示取消切换 */
 async function applySelectedPatientChange(next: DoctorStationPatient | null): Promise<boolean> {
   const prevId = (selectedPatient.value?.encounterId ?? '').trim();
   const nextId = (next?.encounterId ?? '').trim();
   if (prevId && prevId !== nextId) {
-    const ok = await guardEmrUnsavedBeforeLeaveMedicalRecord();
+    const ok = await guardClinicalUnsavedBeforeSwitchPatient();
     if (!ok) return false;
     // 换就诊清空医嘱/申请单共用的诊断会话记忆
     clearEncounterDiagnosisSession();
   }
   doctorPatientStore.setSelectedPatient(next);
+  if (prevId !== nextId && nextId) {
+    triggerPatientSwitchFlash();
+  }
   return true;
 }
 
 // 事件处理
 const handleTabChange = async (tab: string) => {
   const next = tab as DoctorTab;
+  if (activeTab.value === next) return;
   if (activeTab.value === DOCTOR_TABS.MEDICAL_RECORD && next !== DOCTOR_TABS.MEDICAL_RECORD) {
     const ok = await guardEmrUnsavedBeforeLeaveMedicalRecord();
     if (!ok) return;
   }
   activeTab.value = next;
+  triggerTabSwitchFlash();
   // 只记开药相关页签：西药医生常停在开立医嘱，中药医生常停在中医处方
   if (next === DOCTOR_TABS.ORDER || next === DOCTOR_TABS.TCM) {
     writeDoctorOrderTabPreference(next);
   }
 };
 
-const handlePatientSelect = async (patient: DoctorStationPatient) => {
-  await applySelectedPatientChange(patient);
-};
-
 /**
- * 侧栏顶栏切换：仅允许手切回「患者队列」。
- * 「当前接诊」Radio 已 disabled，禁止手点进入；进入仅由接诊流程写 `patientQueue`。
+ * 侧栏单击不再接诊/预览：开立目标只跟「当前接诊」。
+ * 接诊/切换仅双击触发，避免误点把 A 的药开到 B。
  */
-const handleQueueChange = async (queue: 'away' | 'completed' | 'current' | 'waiting') => {
-  if (queue !== 'waiting') return;
-
-  patientQueue.value = 'waiting';
-
-  const selId = (selectedPatient.value?.encounterId ?? '').trim();
-  if (selId) {
-    const visible = filterWaitingPatientsByStatus(waitingPatients.value, queueStatusFilter.value);
-    const stillSelected = visible.some((p) => String(p.encounterId ?? '').trim() === selId);
-    if (stillSelected) return;
-  }
-  const visible = filterWaitingPatientsByStatus(waitingPatients.value, queueStatusFilter.value);
-  if (visible.length > 0) {
-    await applySelectedPatientChange(visible[0] ?? null);
-  }
+const handlePatientSelect = async (_patient: DoctorStationPatient) => {
+  // no-op：保留事件位，防止旧调用误切写目标
 };
 
-// 将关键字写回后重新拉取待诊列表（在诊 Tab 不传搜索）。
+// 将关键字写回后重新拉取待诊列表。
 const handlePatientSearch = (keyword: string) => {
   listKeyword.value = keyword;
   loadDoctorStationLists();
@@ -491,6 +531,12 @@ onMounted(() => {
   void tryCrbSsoOnDoctorStationEnter();
 });
 
+onBeforeUnmount(() => {
+  if (patientSwitchFlashTimer) clearTimeout(patientSwitchFlashTimer);
+  if (tabSwitchFlashTimer) clearTimeout(tabSwitchFlashTimer);
+  tabSwitchFlashToken += 1;
+});
+
 const handleAction = (_action: string) => {
   // TODO: 实现各种操作
 };
@@ -498,6 +544,8 @@ const handleAction = (_action: string) => {
 const serviceApplyDialogVisible = ref(false);
 const allergyDialogVisible = ref(false);
 const serviceApplyKind = ref<ServiceApplyKind>('lab');
+/** 申请单编辑回显组；新建时为空 */
+const serviceApplyEditGroup = ref<ServiceApplyDocumentGroup | null>(null);
 
 /** 检验/检查申请弹窗顶部患者摘要 */
 const serviceApplyPatientSummary = computed<ServiceApplyPatientSummary>(() => {
@@ -521,17 +569,39 @@ const serviceApplyPrintMeta = computed(() => ({
   orderingPractitionerName: doctorDisplayName.value === '—' ? '' : doctorDisplayName.value.trim(),
 }));
 
-/** 打开检验/检查/治疗申请弹窗（打开前自动接诊） */
+/** 打开检验/检查/治疗申请弹窗（收费开立入口，过 BR-DOR-012） */
 async function openServiceApplyDialog(kind: ServiceApplyKind) {
-  const ok = await ensureReceptionForClinicalWork();
+  const ok = await ensureChargeProducingWrite();
   if (!ok) return;
+  serviceApplyEditGroup.value = null;
   serviceApplyKind.value = kind;
   serviceApplyDialogVisible.value = true;
 }
 
-/** 申请单暂存/签发成功后刷新当前「申请单」列表 */
+/** 医嘱列表双击草稿申请单：打开编辑弹窗（收费开立入口，过 BR-DOR-012） */
+async function handleEditServiceApply(group: ServiceApplyDocumentGroup) {
+  const ok = await ensureChargeProducingWrite();
+  if (!ok) return;
+  const head = group.lines[0];
+  serviceApplyKind.value = head
+    ? (inferServiceApplyKindFromAdviceRow(head) ?? 'lab')
+    : 'lab';
+  serviceApplyEditGroup.value = group;
+  serviceApplyDialogVisible.value = true;
+}
+
+/** 申请单弹窗关闭后清空编辑回显，避免下次新建串单 */
+watch(serviceApplyDialogVisible, (open) => {
+  if (!open) {
+    serviceApplyEditGroup.value = null;
+  }
+});
+
+/** 申请单暂存/签发成功后刷新开立医嘱共用列表（申请单已并入医嘱页） */
 async function handleServiceApplyPersisted() {
-  if (activeTab.value !== DOCTOR_TABS.SERVICE_APPLY) return;
+  if (activeTab.value !== DOCTOR_TABS.ORDER && activeTab.value !== DOCTOR_TABS.OVERVIEW) {
+    return;
+  }
   await nextTick();
   const inst = tabPanelRef.value as undefined | { reload?: () => Promise<void> };
   if (inst && typeof inst.reload === 'function') {
@@ -539,48 +609,43 @@ async function handleServiceApplyPersisted() {
   }
 }
 
-const handleQuickAction = async (
-  action:
-    | 'allergy'
-    | 'exam'
-    | 'lab'
-    | 'pathology'
-    | 'report'
-    | 'surgery'
-    | 'transfusion'
-    | 'treatment',
-) => {
-  if (!ensurePatientSelected()) return;
-  if (action === 'report') {
-    if (activeTab.value === DOCTOR_TABS.MEDICAL_RECORD) {
-      const ok = await guardEmrUnsavedBeforeLeaveMedicalRecord();
-      if (!ok) return;
-    }
-    activeTab.value = DOCTOR_TABS.REPORT_QUERY;
+/** 总览下钻到顶栏对应 Tab */
+async function handleOverviewDrill(tab: OverviewDrillTab) {
+  await handleTabChange(tab);
+}
+
+/** 总览「去录入」→ 诊断录入（保留慢病等完整能力） */
+async function handleOverviewEditDiagnosis() {
+  await handleTabChange(DOCTOR_TABS.DIAGNOSIS);
+}
+
+/** 总览快捷入口：跳转后自动打开对应开立面板 */
+async function handleOverviewHub(command: OrderHubFlatCommand) {
+  if (isOrderHubApplyCommand(command)) {
+    await openServiceApplyDialog(command);
     return;
   }
-  if (action === 'lab' || action === 'exam' || action === 'treatment') {
-    activeTab.value = DOCTOR_TABS.SERVICE_APPLY;
-    await openServiceApplyDialog(action);
+  if (command === 'tcm') {
+    await handleTabChange(DOCTOR_TABS.TCM);
+    await nextTick();
+    await nextTick();
+    const tcmPanel = tabPanelRef.value as null | {
+      openNewPrescription?: () => Promise<void> | void;
+    };
+    await tcmPanel?.openNewPrescription?.();
     return;
   }
-  if (action === 'allergy') {
-    allergyDialogVisible.value = true;
-    return;
-  }
-  const actionTextMap: Record<
-    Exclude<typeof action, 'allergy' | 'exam' | 'lab' | 'report' | 'treatment'>,
-    string
-  > = {
-    transfusion: '输血申请',
-    pathology: '病理申请',
-    surgery: '手术申请',
+  await handleTabChange(DOCTOR_TABS.ORDER);
+  await nextTick();
+  await nextTick();
+  const orderPanel = tabPanelRef.value as null | {
+    openAdviceEditor?: (kind?: 'DEVICE' | 'INFUSION' | 'MEDICATION') => Promise<void> | void;
   };
-  ElMessage.info(`${actionTextMap[action]}功能待实现`);
-};
+  await orderPanel?.openAdviceEditor?.(command === 'infusion' ? 'INFUSION' : 'MEDICATION');
+}
 
 /**
- * 接诊或切在诊：与双击卡片同源；返回是否成功（含「已接诊仅切 UI」）。
+ * 接诊或切在诊：与侧栏单击同源；返回是否成功（含「已接诊仅切 UI」）。
  * 临床写操作 / 打开申请单弹窗等通过 `ensureReceptionForClinicalWork` 间接调用。
  */
 async function ensureReceptionForPatient(patient: DoctorStationPatient): Promise<boolean> {
@@ -593,6 +658,14 @@ async function ensureReceptionForPatient(patient: DoctorStationPatient): Promise
 
   // IN_PROGRESS 等不在写接口集合内的状态：不调接诊写接口，但仍须切「当前接诊」并选中（禁止在此处 return 掉切换）。
   if (!RECEPTION_WRITE_STATUSES.has(status)) {
+    patientQueue.value = 'current';
+    currentPatients.value = [patient];
+    doctorPatientStore.setSelectedPatient(patient);
+    return true;
+  }
+
+  // 过期号（BR-DOR-012）：病历等非收费写只切 UI，禁止再调 IF-DOR-02 resume（与双击过期口径一致）
+  if (isOutpatientClinicalWriteExpired(patient.receptionTime)) {
     patientQueue.value = 'current';
     currentPatients.value = [patient];
     doctorPatientStore.setSelectedPatient(patient);
@@ -618,7 +691,8 @@ async function ensureReceptionForPatient(patient: DoctorStationPatient): Promise
       operatorId: doctorPractitionerId,
       directFromPlanned: true,
     });
-    ElMessage.success('接诊成功');
+    const patientName = String(patient.patientName ?? '').trim() || '患者';
+    ElMessage.success(`已接诊 · ${patientName}`);
     const waitingRows = await loadDoctorStationLists({ skipDefaultSelection: true });
     patientQueue.value = 'current';
     const encounterKey = patient.encounterId.trim();
@@ -640,53 +714,125 @@ async function ensureReceptionForPatient(patient: DoctorStationPatient): Promise
   }
 }
 
-/** 接诊前是否已有在诊/暂离患者（决定双击接诊后右侧页签：无 → 病历，有 → 开药偏好页签） */
-function hasInProgressConsultationBeforeAccept(): boolean {
-  if (currentPatients.value.length > 0) return true;
-  return waitingPatients.value.some((p) =>
-    IN_PROGRESS_STATUS_CODES.has(normalizeQueueStatusEnum(p.statusEnum)),
-  );
-}
-
-/** 二次接诊落点：读本机开药偏好（开立医嘱 / 中医处方） */
-function resolvePostAcceptOrderTab(): DoctorTab {
-  const pref = readDoctorOrderTabPreference();
-  if (pref === DOCTOR_TABS.TCM) {
-    return DOCTOR_TABS.TCM;
-  }
-  return DOCTOR_TABS.ORDER;
-}
-
-/** 当前选中患者：临床写操作前自动接诊 / 切在诊（供子页 inject）。 */
-const ensureReceptionForClinicalWork: EnsureClinicalReceptionFn = async () => {
-  const p = selectedPatient.value;
-  if (!p) {
-    ElMessage.warning('请先选择患者');
+/**
+ * 已接诊且超过 2 个自然日：提示不可收费开立/签发并返回 true（表示已提示）。
+ *
+ * @param patient 当前/目标就诊行
+ */
+function notifyClinicalWriteReadonlyIfExpired(
+  patient: DoctorStationPatient | null | undefined,
+): boolean {
+  if (!patient || !isOutpatientClinicalWriteExpired(patient.receptionTime)) {
     return false;
   }
-  return ensureReceptionForPatient(p);
+  ElMessage.warning(MSG_OUTPATIENT_CLINICAL_WRITE_EXPIRED);
+  return true;
+}
+
+/**
+ * 解析当前开立目标患者：优先「当前接诊」，并纠正选中与接诊不一致。
+ *
+ * @returns 目标患者；无当前接诊且无选中时返回 null（已提示）
+ */
+function resolveClinicalWorkTargetPatient(): DoctorStationPatient | null {
+  const current = currentPatients.value[0] ?? null;
+  if (current) {
+    const currentId = String(current.encounterId ?? '').trim();
+    const selectedId = String(selectedPatient.value?.encounterId ?? '').trim();
+    if (selectedId && selectedId !== currentId) {
+      const name = String(current.patientName ?? '').trim() || '当前接诊患者';
+      doctorPatientStore.setSelectedPatient(current);
+      ElMessage.warning(`开立目标已拉回【${name}】，请确认后再操作`);
+      return null;
+    }
+    if (!selectedId) {
+      doctorPatientStore.setSelectedPatient(current);
+    }
+    return current;
+  }
+  const p = selectedPatient.value;
+  if (!p) {
+    ElMessage.warning('请先双击左侧患者接诊');
+    return null;
+  }
+  return p;
+}
+
+/**
+ * 病历/诊断/日志等写操作前：只认「当前接诊」为目标并接诊/切在诊。
+ * **不过** BR-DOR-012（过期仍可改病历等）；完诊/退费亦不经此函数。
+ */
+const ensureReceptionForClinicalWork: EnsureClinicalReceptionFn = async () => {
+  const target = resolveClinicalWorkTargetPatient();
+  if (!target) {
+    return false;
+  }
+  return ensureReceptionForPatient(target);
+};
+
+/**
+ * 医嘱开立/签发/申请单等会产生收费项的写：接诊守卫 + BR-DOR-012 有效期。
+ */
+const ensureChargeProducingWrite: EnsureClinicalReceptionFn = async () => {
+  const target = resolveClinicalWorkTargetPatient();
+  if (!target) {
+    return false;
+  }
+  // Gate（BR-DOR-012）：过期禁止开立/签发等产生收费项的写
+  if (notifyClinicalWriteReadonlyIfExpired(target)) {
+    return false;
+  }
+  return ensureReceptionForPatient(target);
 };
 
 provide(ENSURE_CLINICAL_RECEPTION_KEY, ensureReceptionForClinicalWork);
+provide(ENSURE_CHARGE_PRODUCING_WRITE_KEY, ensureChargeProducingWrite);
 
 /** 常用诊断维护变更计数：诊断 Tab 注入后刷新快捷树 */
 const commonDxMaintainVersion = ref(0);
 provide(COMMON_DIAGNOSIS_MAINTAIN_VERSION_KEY, commonDxMaintainVersion);
 
-// 双击待诊卡片：RECEPTION_WRITE_STATUSES 内调接诊写接口；其余不调接口，仅切在诊并选中。
+/**
+ * 侧栏双击接诊/切换：RECEPTION_WRITE_STATUSES 内调接诊写接口；其余仅切当前接诊。
+ * 从当前接诊 A 切到 B 前必过临床未保存闸门。
+ */
 const handlePatientAccept = async (patient: DoctorStationPatient) => {
   if (acceptingEncounterId.value !== null) return;
-  const prevId = (selectedPatient.value?.encounterId ?? '').trim();
-  const nextId = (patient.encounterId ?? '').trim();
-  if (prevId && nextId && prevId !== nextId) {
-    const ok = await guardEmrUnsavedBeforeLeaveMedicalRecord();
-    if (!ok) return;
+  const leaving = currentPatients.value[0] ?? null;
+  const currentId = String(leaving?.encounterId ?? '').trim();
+  const nextId = String(patient.encounterId ?? '').trim();
+  // 已是当前接诊：只对齐选中，不重复写库、不打断页签；过期号提示仅可查看
+  if (currentId && nextId && currentId === nextId) {
+    doctorPatientStore.setSelectedPatient(currentPatients.value[0] ?? patient);
+    notifyClinicalWriteReadonlyIfExpired(patient);
+    return;
   }
-  const navigateToOrder = hasInProgressConsultationBeforeAccept();
+  if (currentId && nextId && currentId !== nextId) {
+    const ok = await guardClinicalUnsavedBeforeSwitchPatient();
+    if (!ok) return;
+    clearEncounterDiagnosisSession();
+  } else {
+    const prevId = (selectedPatient.value?.encounterId ?? '').trim();
+    if (prevId && nextId && prevId !== nextId) {
+      const ok = await guardClinicalUnsavedBeforeSwitchPatient();
+      if (!ok) return;
+      clearEncounterDiagnosisSession();
+    }
+  }
+  // 已接诊且过期：只切 UI 选中进总览，禁止再调接诊写接口
+  if (isOutpatientClinicalWriteExpired(patient.receptionTime)) {
+    currentPatients.value = [patient];
+    doctorPatientStore.setSelectedPatient(patient);
+    notifyClinicalWriteReadonlyIfExpired(patient);
+    triggerPatientSwitchFlash();
+    activeTab.value = DOCTOR_TABS.OVERVIEW;
+    return;
+  }
   const accepted = await ensureReceptionForPatient(patient);
   if (!accepted) return;
-  // 首诊进病历；后续接诊按该医生上次开药页签（西药/中药）跳转
-  activeTab.value = navigateToOrder ? resolvePostAcceptOrderTab() : DOCTOR_TABS.MEDICAL_RECORD;
+  triggerPatientSwitchFlash();
+  // 接诊后默认进总览，便于一眼看本诊
+  activeTab.value = DOCTOR_TABS.OVERVIEW;
 };
 
 const handleFormUpdate = (data: Record<string, unknown>) => {
@@ -695,7 +841,7 @@ const handleFormUpdate = (data: Record<string, unknown>) => {
 
 const ensurePatientSelected = () => {
   if (!selectedPatient.value) {
-    ElMessage.warning('请先选择患者');
+    ElMessage.warning('请先双击左侧患者接诊');
     return false;
   }
   return true;
@@ -705,16 +851,11 @@ const ensurePatientSelected = () => {
 const tabPanelRef = ref<null | { reload?: () => Promise<void> | void }>(null);
 
 async function handleToolbarRefresh() {
-  void refreshEncounterFee();
   const inst = tabPanelRef.value;
   if (inst && typeof inst.reload === 'function') {
     await inst.reload();
   }
 }
-
-watch(activeTab, () => {
-  void refreshEncounterFee();
-});
 
 /** 完诊：校验状态、确认后调用 IF-DOR-04 并刷新患者队列 */
 async function handleCompleteVisit(): Promise<void> {
@@ -741,7 +882,7 @@ async function handleCompleteVisit(): Promise<void> {
     return;
   }
 
-  const ok = await guardEmrUnsavedBeforeLeaveMedicalRecord();
+  const ok = await guardClinicalUnsavedBeforeSwitchPatient();
   if (!ok) return;
 
   const patientName = (patient.patientName ?? '').trim() || '当前患者';
@@ -769,10 +910,54 @@ async function handleCompleteVisit(): Promise<void> {
 
   completingEncounterId.value = encounterId;
   try {
-    await httpCompleteOutpatientEncounter({
+    const first = await httpCompleteOutpatientEncounter({
       encounterId,
       operatorId,
     });
+    // 业务：有合规问题且 WPF 已弹决策窗 → 单次 await，再按终态二次完诊或提示
+    if (
+      first?.pendingHookDecision &&
+      first.decisionRequestId &&
+      first.decisionAwaitToken
+    ) {
+      ElMessage.info('请在 CQS 客户端选择「继续完诊」或「返回调整」');
+      const expiresAt = Number(first.decisionExpiresAt ?? 0);
+      const remainMs =
+        expiresAt > 0 ? expiresAt - Date.now() + 5_000 : 130_000;
+      const timeoutMs = Math.max(10_000, Math.min(remainMs, 180_000));
+      const awaitResult = await httpAwaitHookCompleteDecision(
+        {
+          decisionRequestId: first.decisionRequestId,
+          awaitToken: first.decisionAwaitToken,
+        },
+        timeoutMs,
+      );
+      const status = (awaitResult?.status ?? '').trim();
+      if (status === 'Continue') {
+        await httpCompleteOutpatientEncounter({
+          encounterId,
+          operatorId,
+          approvedDecisionRequestId: first.decisionRequestId,
+        });
+        ElMessage.success('完诊成功');
+        doctorPatientStore.setSelectedPatient(null);
+        currentPatients.value = [];
+        patientQueue.value = 'waiting';
+        await loadDoctorStationLists();
+        return;
+      }
+      if (status === 'Declined') {
+        ElMessage.warning(
+          awaitResult?.message || '已返回调整，未完诊',
+        );
+        return;
+      }
+      ElMessage.warning(
+        awaitResult?.message || '合规确认超时，未完诊，请重新完诊',
+      );
+      return;
+    }
+
     ElMessage.success('完诊成功');
     doctorPatientStore.setSelectedPatient(null);
     currentPatients.value = [];
@@ -787,7 +972,7 @@ async function handleCompleteVisit(): Promise<void> {
 
 /**
  * 取消接诊：在诊/暂离/完诊回退待诊，表示医生同意窗口退号。
- * 须先删净本诊病历/诊断/医嘱；待诊不可取消；成功后清空当前接诊并刷新队列。
+ * 后端门禁为本诊非挂号费用净清零；病历/诊断不拦截；待诊不可取消；成功后清空当前接诊并刷新队列。
  */
 async function handleCancelReception(): Promise<void> {
   if (!ensurePatientSelected()) return;
@@ -810,13 +995,13 @@ async function handleCancelReception(): Promise<void> {
     return;
   }
 
-  const ok = await guardEmrUnsavedBeforeLeaveMedicalRecord();
+  const ok = await guardClinicalUnsavedBeforeSwitchPatient();
   if (!ok) return;
 
   const patientName = (patient.patientName ?? '').trim() || '当前患者';
   try {
     await ElMessageBox.confirm(
-      `取消接诊前须已删除本诊全部病历、诊断与医嘱；确认后患者将回到「待诊」，收费窗口方可退号。确定取消患者【${patientName}】的接诊？`,
+      `取消接诊前须本诊非挂号费用已全部退清（或无待收）；确认后患者将回到「待诊」，收费窗口方可退挂号费。确定取消患者【${patientName}】的接诊？`,
       '取消接诊确认',
       { type: 'warning', confirmButtonText: '确定取消接诊', cancelButtonText: '取消' },
     );
@@ -890,11 +1075,9 @@ function handleCommonDiagnosisMaintainChanged() {
 }
 const prescriptionPrintSubmitting = ref(false);
 
-/** 打开申请退费弹窗（须已选就诊；打开前自动接诊） */
+/** 打开申请退费弹窗（须已选就诊；退费不经 BR-DOR-012 临床写有效期） */
 const handleRefund = async () => {
   if (!ensurePatientSelected()) return;
-  const ok = await ensureReceptionForClinicalWork();
-  if (!ok) return;
   refundDialogVisible.value = true;
 };
 
@@ -961,21 +1144,20 @@ const handleAdmission = async () => {
 </script>
 
 <template>
-  <div class="flex h-full flex-row">
+  <div class="doctor-station-shell flex h-full w-full min-w-0 flex-row">
     <DoctorPatientList
       v-model:filter-date="listDateStr"
       v-model:queue-status-filter="queueStatusFilter"
       :patients="filteredPatients"
-      :current-queue="patientQueue"
       :waiting-count="waitingPatientCount"
       :waiting-status-stat-count="waitingStatusStatCount"
       :received-status-stat-count="receivedStatusStatCount"
       :loading="listLoading"
       :reception-locked="acceptingEncounterId !== null"
+      :accepting-encounter-id="acceptingEncounterId"
       :selected-patient-id="selectedPatient?.encounterId"
+      :current-reception-patient="currentPatients[0] ?? null"
       @accept="handlePatientAccept"
-      @queue-change="handleQueueChange"
-      @quick-action="handleQuickAction"
       @select="handlePatientSelect"
       @search="handlePatientSearch"
       @date-change="handleDateChange"
@@ -983,12 +1165,10 @@ const handleAdmission = async () => {
     />
 
     <!-- 主内容区 -->
-    <div class="bg-background-page ml-[2px] flex min-h-0 flex-1 flex-col overflow-hidden">
-      <PatientInfoBar
-        :patient="currentPatientInfo"
-        :doctor-name="doctorDisplayName"
-        :fee-total-text="feeSummary?.totalText ?? ''"
-      />
+    <div
+      class="doctor-station-main bg-background-card flex min-h-0 flex-1 flex-col overflow-hidden"
+      :class="{ 'is-patient-switching': patientSwitchFlash }"
+    >
       <div class="flex min-h-0 flex-1 flex-col">
         <DoctorHeader
           :patient="currentPatientInfo"
@@ -1020,25 +1200,27 @@ const handleAdmission = async () => {
             <ElButton type="primary" link @click="handleAdmission">办理住院</ElButton>
           </template>
         </DoctorHeader>
-        <div class="flex min-h-0 flex-1 flex-col gap-0">
-          <div
-            class="border-border-base bg-background-card ml-0 flex min-h-0 flex-1 flex-col overflow-hidden rounded-none border border-t-0 shadow-sm"
-          >
-            <KeepAlive>
-              <component
-                :is="tabComponents[activeTab]"
-                ref="tabPanelRef"
-                :key="activeTab"
-                v-if="tabComponents[activeTab]"
-                class="h-full min-h-0 overflow-hidden"
-                :patient-info="emrPatientInfo"
-                :form-data="medicalRecordData"
-                v-bind="doctorStationContextBindings"
-                @update="handleFormUpdate"
-                @open-apply="openServiceApplyDialog"
-              />
-            </KeepAlive>
-          </div>
+        <div class="doctor-station-main__body flex min-h-0 flex-1 flex-col">
+          <KeepAlive>
+            <component
+              :is="tabComponents[activeTab]"
+              ref="tabPanelRef"
+              :key="activeTab"
+              v-if="tabComponents[activeTab]"
+              class="h-full min-h-0 overflow-hidden"
+              :patient-info="emrPatientInfo"
+              :form-data="medicalRecordData"
+              v-bind="doctorStationContextBindings"
+              @update="handleFormUpdate"
+              @open-apply="openServiceApplyDialog"
+              @edit-apply="handleEditServiceApply"
+              @drill="handleOverviewDrill"
+              @hub="handleOverviewHub"
+              @edit-diagnosis="handleOverviewEditDiagnosis"
+            />
+          </KeepAlive>
+          <!-- 罩层淡出：不改面板 opacity，避免 KeepAlive/Transition 卡空白 -->
+          <div v-if="tabSwitchFlash" class="doctor-station-main__tab-veil" aria-hidden="true" />
         </div>
       </div>
     </div>
@@ -1074,11 +1256,13 @@ const handleAdmission = async () => {
     <ServiceApplyDialog
       v-model="serviceApplyDialogVisible"
       :apply-kind="serviceApplyKind"
+      :edit-document-group="serviceApplyEditGroup"
       :encounter-id="selectedPatient?.encounterId ?? ''"
       :patient-id="selectedPatient?.patientId ?? ''"
       :patient="serviceApplyPatientSummary"
       :print-meta="serviceApplyPrintMeta"
       @saved="handleServiceApplyPersisted"
+      @signed="handleServiceApplyPersisted"
     />
 
     <CommonDiagnosisMaintainDialog
@@ -1094,3 +1278,54 @@ const handleAdmission = async () => {
     />
   </div>
 </template>
+
+<style scoped>
+.doctor-station-shell {
+  /* 左右齐线：页签行 / 患者头带，侧栏与总览共用 */
+  --doctor-align-tab-h: 40px;
+  --doctor-align-brief-h: 88px;
+  width: 100%;
+  min-width: 0;
+}
+
+.doctor-station-main {
+  min-width: 0;
+}
+
+.doctor-station-main__body {
+  position: relative;
+  min-height: 0;
+  background: var(--el-bg-color);
+}
+
+.doctor-station-main__tab-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  background: var(--el-bg-color);
+  animation: doctor-station-tab-veil 0.28s ease-out forwards;
+}
+
+.doctor-station-main.is-patient-switching {
+  animation: doctor-station-patient-switch 0.18s ease-out;
+}
+
+@keyframes doctor-station-tab-veil {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes doctor-station-patient-switch {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+</style>

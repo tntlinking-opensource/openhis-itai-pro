@@ -14,15 +14,15 @@ export function canvasPresetCodeFromTemplateId(id: string): string {
   return id.slice(CANVAS_STATION_TEMPLATE_PREFIX.length);
 }
 
-/** 侧栏「国基病历」下的本地调试模板，不入库（含住院 Word 迁移） */
+/** 侧栏「住院病历」下的本地调试模板，不入库（含住院 Word 迁移） */
 export function getCanvasStationTemplateDtos(): TemplateDto[] {
   return getClinicDocPresets().map((item) => ({
     id: `${CANVAS_STATION_TEMPLATE_PREFIX}${item.code}`,
     name: item.name,
     code: item.code,
-    documentTypeCode: item.typeCode === 'OUTPATIENT_RECORD' ? 'GUOJI_OUTPATIENT' : item.typeCode,
-    documentTypeName: '国基病历',
-    categoryCode: 'GUOJI',
+    documentTypeCode: item.typeCode === 'OUTPATIENT_RECORD' ? 'OUTPATIENT_RECORD' : item.typeCode,
+    documentTypeName: '住院病历',
+    categoryCode: 'DEFAULT',
     scopeLevel: EMR_TEMPLATE_SCOPE_LEVEL.HOSPITAL,
     encounterClassCode: item.code.startsWith('IP_WORD_') ? 'IMP' : 'AMB',
     isEnabled: true,

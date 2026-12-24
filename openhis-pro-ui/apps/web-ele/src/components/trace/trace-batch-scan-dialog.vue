@@ -124,6 +124,8 @@ const rowAlertById = ref<Record<string, boolean>>({});
 const remainingByTraceNo = ref<Record<string, number>>({});
 /** 用户锁定的目标行；空表示自动匹配 */
 const currentLineId = ref('');
+/** 摆药单里当前正在扫的患者；空表示还没点姓名 */
+const activePatientKey = ref('');
 /** 药品展开：全院在院码缓存（按明细行 id；含全部批号） */
 const hospitalTraceByLineId = ref<Record<string, InventoryItemTraceNumberRowDto[]>>({});
 /** 药品展开是否已加载（区分「未拉」与「拉到空」） */
@@ -170,8 +172,28 @@ const totalLineCount = computed(() => effectiveLines.value.length);
 
 const scanLogCount = computed(() => scanLog.value.length);
 
-/** 待绑行优先排序 */
+/** 有患者键时，右边按摆药单患者分，点姓名只扫这个人 */
+const patientMode = computed(() =>
+  effectiveLines.value.some((row) => String(row.patientKey ?? '').trim() !== ''),
+);
+
+/** 当前患者的药；没点患者时不给扫码落到任何人身上 */
+function scopedScanLines(): TraceBatchScanLine[] {
+  if (!patientMode.value) {
+    return effectiveLines.value;
+  }
+  const key = activePatientKey.value;
+  if (!key) {
+    return [];
+  }
+  return effectiveLines.value.filter((row) => row.patientKey === key);
+}
+
+/** 待绑行优先排序。按患者扫时保持患者挨在一起，方便点下一个姓名 */
 const displayLines = computed(() => {
+  if (patientMode.value) {
+    return effectiveLines.value;
+  }
   const rank: Record<LineDisplayStatus, number> = { pending: 0, error: 1, bound: 2 };
   return [...effectiveLines.value].sort(
     (a, b) => rank[lineDisplayStatus(a)] - rank[lineDisplayStatus(b)],
@@ -210,6 +232,7 @@ watch(visible, (open) => {
   rowAlertById.value = {};
   remainingByTraceNo.value = {};
   currentLineId.value = '';
+  activePatientKey.value = '';
   hospitalTraceByLineId.value = {};
   hospitalTraceLoadedByLineId.value = {};
   expandLoadingByLineId.value = {};
@@ -364,15 +387,63 @@ async function copyHospitalTraceCode(raw: string | number | null | undefined): P
 }
 
 /**
+ * 点行：姓名列只选定患者，不锁药品。
+ * 药品列才锁定该行；再点同一行取消锁定，回到自动匹配。
+ */
+function handleLineRowClick(row: TraceBatchScanLine, column?: { label?: string }): void {
+  if (column?.label === '姓名') {
+    selectPatient(String(row.patientKey ?? ''));
+    return;
+  }
+  selectLine(row);
+}
+
+/**
  * 点击明细行：锁定目标；再点同一行取消锁定（回到自动匹配）。
  */
 function selectLine(row: TraceBatchScanLine): void {
+  if (row.patientKey) {
+    activePatientKey.value = row.patientKey;
+  }
   if (currentLineId.value === row.id) {
     currentLineId.value = '';
   } else {
     currentLineId.value = row.id;
   }
   scheduleFocusScanInput();
+}
+
+/** 点摆药单上的姓名：之后扫的码只进这个患者 */
+function selectPatient(patientKey: string) {
+  activePatientKey.value = patientKey;
+  currentLineId.value = '';
+  scheduleFocusScanInput();
+}
+
+/** 姓名列合并 */
+function patientSpanMethod({
+  column,
+  rowIndex,
+}: {
+  column: { label?: string };
+  rowIndex: number;
+}) {
+  if (!patientMode.value || column.label !== '姓名') {
+    return { rowspan: 1, colspan: 1 };
+  }
+  const rows = displayLines.value;
+  const key = rows[rowIndex]?.patientKey;
+  if (rowIndex > 0 && rows[rowIndex - 1]?.patientKey === key) {
+    return { rowspan: 0, colspan: 0 };
+  }
+  let span = 1;
+  for (let i = rowIndex + 1; i < rows.length; i += 1) {
+    if (rows[i]?.patientKey !== key) {
+      break;
+    }
+    span += 1;
+  }
+  return { rowspan: span, colspan: 1 };
 }
 
 /** 按序号锁定目标（键盘 Alt+1～9；禁止裸数字，避免扫码枪改锁定行） */
@@ -473,7 +544,7 @@ function pickFallbackTargetLine(): TraceBatchScanLine | undefined {
     return undefined;
   }
   // 未锁定：仅一行仍需扫时允许软录入自动落到该行
-  const pending = effectiveLines.value.filter((line) => lineStillNeedsScan(line));
+  const pending = scopedScanLines().filter((line) => lineStillNeedsScan(line));
   if (pending.length !== 1) return undefined;
   const only = pending[0]!;
   const cur = effectiveTrace(only);
@@ -497,7 +568,7 @@ function pickNonStandardDrugTargetLine(traceNo: string): TraceBatchScanLine | un
       }
     }
   }
-  const candidates = findNonStandardTraceDrugLines(effectiveLines.value);
+  const candidates = findNonStandardTraceDrugLines(scopedScanLines());
   return pickTraceBindTargetLine(
     candidates,
     traceNo,
@@ -684,6 +755,9 @@ function isLotExpandOpen(lineId: string, lotNumber: string): boolean {
 function lineRowClass(row: TraceBatchScanLine): string {
   const classes: string[] = ['line-row'];
   if (row.id === currentLineId.value) classes.push('line-row--active');
+  if (patientMode.value && row.patientKey && row.patientKey === activePatientKey.value) {
+    classes.push('line-row--patient');
+  }
   if (lineDisplayStatus(row) === 'bound') classes.push('line-row--bound');
   if (lineDisplayStatus(row) === 'error') classes.push('line-row--error');
   return classes.join(' ');
@@ -1041,7 +1115,14 @@ function bindResolvedItem(
     return 'duplicate';
   }
 
-  const candidates = findTraceMatchCandidateLines(effectiveLines.value, itemId, lotNumber);
+  if (patientMode.value && !activePatientKey.value) {
+    stats.notFound += 1;
+    pushLog(trimmed, 'not_found', '请先点一名患者');
+    ElMessage.warning('请先点一名患者');
+    return 'not_found';
+  }
+  const matchPool = patientMode.value ? scopedScanLines() : effectiveLines.value;
+  const candidates = findTraceMatchCandidateLines(matchPool, itemId, lotNumber);
   const pinned = currentLine.value;
   let target: TraceBatchScanLine | undefined;
 
@@ -1865,8 +1946,9 @@ function clearLineTrace(row: TraceBatchScanLine): void {
             class="scan-split__table"
             empty-text="—"
             highlight-current-row
+            :span-method="patientSpanMethod"
             :row-class-name="({ row }: { row: TraceBatchScanLine }) => lineRowClass(row)"
-            @row-click="selectLine"
+            @row-click="handleLineRowClick"
             @expand-change="handleLineExpandChange"
           >
             <ElTableColumn type="expand" width="36">
@@ -1945,6 +2027,18 @@ function clearLineTrace(row: TraceBatchScanLine): void {
                     </div>
                   </div>
                 </div>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn v-if="patientMode" label="姓名" width="140">
+              <template #default="{ row }">
+                <button
+                  type="button"
+                  class="patient-name-btn"
+                  :class="{ 'patient-name-btn--active': activePatientKey === row.patientKey }"
+                  @click.stop="selectPatient(row.patientKey)"
+                >
+                  {{ row.patientName || '—' }}
+                </button>
               </template>
             </ElTableColumn>
             <ElTableColumn label="药品" min-width="200">
@@ -2299,6 +2393,19 @@ function clearLineTrace(row: TraceBatchScanLine): void {
 
 .scanned-scan-cell--active {
   color: var(--el-color-primary);
+}
+
+.patient-name-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--el-color-primary);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.patient-name-btn--active {
+  font-weight: 600;
 }
 
 .line-drug-cell {

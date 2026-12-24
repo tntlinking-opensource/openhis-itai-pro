@@ -5,7 +5,6 @@
 package com.zxplat.application.mrms.caserecord.homepage.mapper;
 
 import com.zxplat.application.mrms.caserecord.homepage.dto.CaseRecordListItemDto;
-import com.zxplat.application.shared.inpatient.AdmissionPrimaryDiagnosisAssembler;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientEncounterContextQueryModel;
 import com.zxplat.domain.administration.patient.entity.Patient;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
@@ -36,6 +35,8 @@ public class CaseRecordListMapper {
         CaseRecordListItemDto dto = new CaseRecordListItemDto();
         dto.setCaseRecordId(row.getId());
         dto.setEncounterId(row.getEncounterId());
+        // 主档冗余患者主键：上传筛选走主档分页时前端「更多」依赖此字段
+        dto.setPatientId(row.getPatientId());
         dto.setMedcasno(row.getMedcasno());
         dto.setPsnName(row.getPsnName());
         dto.setIptNo(row.getIptNo());
@@ -52,6 +53,7 @@ public class CaseRecordListMapper {
         // 主档分页无就诊 status_enum：结算态留空，前端按未结算展示
         dto.setSettledCode(null);
         dto.setSettleUploadStatusCode(row.getSettleUploadStatusCode());
+        // 4402 态由列表 AppService 按 upload_log(infno) 批量回填，此处不读主档列
         dto.setOrderUploadStatusCode(null);
         CaseRecordStatus status = EnumUtil.fromCode(CaseRecordStatus.class, row.getStatusCode());
         // 状态码可解析时填充展示名
@@ -88,6 +90,7 @@ public class CaseRecordListMapper {
         // 无就诊上下文时无法判定结算态
         dto.setSettledCode(null);
         dto.setSettleUploadStatusCode(record.getSettleUploadStatusCode());
+        // 4402 态由列表 AppService 按 upload_log(infno) 批量回填
         dto.setOrderUploadStatusCode(null);
         CaseRecordStatus status = record.getStatusEnum();
         // 状态码可解析时填充展示名
@@ -100,36 +103,48 @@ public class CaseRecordListMapper {
     /**
      * 住院就诊上下文 + 可选主档 + 患者证件 → 列表行 DTO（首页工作台主路径）。
      *
-     * @param context          住院就诊上下文（含诊断快照）
-     * @param caseRecord       已建档主档；未建档时 null
-     * @param patient          患者实体（取证件号）；可 null
-     * @param primaryDiagnosis 主诊断展示（由 {@link AdmissionPrimaryDiagnosisAssembler} 解析）
+     * <p>「入院诊断」「出院诊断」各取首页主诊，与入出院明细报表同口径：
+     * 入院={@code admissionMainDiagName}（{@code admission_main}），
+     * 出院={@code dischargeMainDiagName}（{@code discharge_main}）；
+     * 调用方经 {@code CaseRecordQueryService#mapHomepageAdmissionDischargeDiagnosisByEncounterIds} 解析；
+     * <strong>禁止</strong>两侧互抄凑列。</p>
+     *
+     * @param context               住院就诊上下文
+     * @param caseRecord            已建档主档；未建档时 null
+     * @param patient               患者实体（取证件号）；可 null
+     * @param admissionMainDiagName 入院主诊断名称；无首页入院主诊时可为 null
+     * @param dischargeMainDiagName 出院主诊断名称；无首页出院主诊时可为 null
      * @return 列表行 DTO
      */
     public CaseRecordListItemDto fromInpatientContext(
             InpatientEncounterContextQueryModel context,
             CaseRecord caseRecord,
             Patient patient,
-            AdmissionPrimaryDiagnosisAssembler.PrimaryDiagnosisDisplay primaryDiagnosis) {
-        return this.assembleFromInpatientContext(context, caseRecord, patient, primaryDiagnosis);
+            String admissionMainDiagName,
+            String dischargeMainDiagName) {
+        return this.assembleFromInpatientContext(
+                context, caseRecord, patient, admissionMainDiagName, dischargeMainDiagName);
     }
 
     /**
      * 组装住院就诊列表行：就诊侧字段必填，主档侧可空并 left join 回填。
      *
-     * @param context          住院就诊上下文
-     * @param caseRecord       可选主档
-     * @param patient          可选患者（证件号）
-     * @param primaryDiagnosis 主诊断展示
+     * @param context               住院就诊上下文
+     * @param caseRecord            可选主档
+     * @param patient               可选患者（证件号）
+     * @param admissionMainDiagName 入院主诊断名称（首页真源；可空）
+     * @param dischargeMainDiagName 出院主诊断名称（首页真源；可空）
      * @return 列表行 DTO
      */
     private CaseRecordListItemDto assembleFromInpatientContext(
             InpatientEncounterContextQueryModel context,
             CaseRecord caseRecord,
             Patient patient,
-            AdmissionPrimaryDiagnosisAssembler.PrimaryDiagnosisDisplay primaryDiagnosis) {
+            String admissionMainDiagName,
+            String dischargeMainDiagName) {
         CaseRecordListItemDto dto = new CaseRecordListItemDto();
         dto.setEncounterId(context.getEncounterId());
+        // 患者主键：优先就诊上下文；空时回落主档（避免「更多」临床入口缺 patientId）
         dto.setPatientId(context.getPatientId());
         dto.setPsnName(context.getPatientName());
         dto.setIptNo(context.getEncounterBusNo());
@@ -146,10 +161,10 @@ public class CaseRecordListMapper {
         // 入院科室主键：病历/医嘱「本科室可写」；体温单/护理记录可改走 wardId
         dto.setOrganizationId(context.getOrganizationId());
         dto.setChfdrName(context.getAttendingDoctorName());
-        // 主诊断：入院主诊断快照名称
-        if (primaryDiagnosis != null) {
-            dto.setMainDiagName(primaryDiagnosis.getPrimaryConditionDefinitionName());
-        }
+        // 入院诊断列：仅写入院主诊名；空则前端「—」，禁止出院诊断互抄
+        dto.setAdmissionDiagName(trimToNull(admissionMainDiagName));
+        // 出院诊断列：仅写出院主诊名；空则前端「—」，禁止入院诊断互抄
+        dto.setMainDiagName(trimToNull(dischargeMainDiagName));
         // 证件号：默认取患者档案；主档已有 certno 时优先主档冗余
         if (patient != null) {
             dto.setCertno(patient.getIdCard());
@@ -157,10 +172,16 @@ public class CaseRecordListMapper {
         // 已建档：回填病案号/状态/上传态，证件号优先主档
         if (caseRecord != null) {
             dto.setCaseRecordId(caseRecord.getId());
+            // 就诊上下文缺 patientId 时用主档兜底（列表「更多」病历/费用等依赖）
+            if (dto.getPatientId() == null && caseRecord.getPatientId() != null) {
+                dto.setPatientId(caseRecord.getPatientId());
+            }
             dto.setMedcasno(caseRecord.getMedcasno());
             dto.setStatusCode(caseRecord.getStatusCode());
             dto.setChsUploadStatusCode(caseRecord.getChsUploadStatusCode());
             dto.setSettleUploadStatusCode(caseRecord.getSettleUploadStatusCode());
+            // 4402 态由列表 AppService 按 upload_log(infno) 批量回填
+            dto.setOrderUploadStatusCode(null);
             String recordCertno = trimToNull(caseRecord.getCertno());
             if (recordCertno != null) {
                 dto.setCertno(recordCertno);
@@ -168,6 +189,10 @@ public class CaseRecordListMapper {
             // 主档冗余科室/出院科室有值时补全（就诊上下文无出院科室名）
             if (caseRecord.getDscgCatyName() != null) {
                 dto.setDscgCatyName(caseRecord.getDscgCatyName());
+            }
+            // 首页投影缺出院主诊时，回落主档冗余 main_diag_name（同为 discharge_main 摘要）
+            if (dto.getMainDiagName() == null) {
+                dto.setMainDiagName(trimToNull(caseRecord.getMainDiagName()));
             }
             CaseRecordStatus status = caseRecord.getStatusEnum();
             // 状态枚举可解析时写展示名，避免前端只见 code
@@ -182,8 +207,10 @@ public class CaseRecordListMapper {
         }
         // 结算态：对齐护士站/医生站（COMPLETED=已结算，DISCHARGED=已离院亦已结过）
         dto.setSettledCode(this.resolveSettledCode(context.getStatusEnum()));
-        // 医嘱上传仍无可靠数据源，保持未上传占位
-        dto.setOrderUploadStatusCode(null);
+        // 未建档：医嘱上传态留空
+        if (caseRecord == null) {
+            dto.setOrderUploadStatusCode(null);
+        }
         return dto;
     }
 

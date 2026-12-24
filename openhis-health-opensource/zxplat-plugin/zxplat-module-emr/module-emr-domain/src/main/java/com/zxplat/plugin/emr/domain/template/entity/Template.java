@@ -63,6 +63,19 @@ public class Template extends BaseAuditedEntity implements IMultiTenant {
     private Long organizationId;
 
     /**
+     * 父节点 id（同表自引用）；仅个人/科室一层文件夹。
+     * 模板指向 is_folder=true 的行；文件夹自身 parent_id 为空。
+     */
+    @Column(name = "parent_id")
+    private Long parentId;
+
+    /**
+     * 是否为文件夹节点（同表）；true 时无正文，仅作一层分组容器。
+     */
+    @Column(name = "is_folder", nullable = false)
+    private Boolean folder = Boolean.FALSE;
+
+    /**
      * 适用就诊类别（与 health EncounterClass.code 一致）：AMB / IMP / OBSENC 等。
      */
     @Size(max = 16)
@@ -83,7 +96,7 @@ public class Template extends BaseAuditedEntity implements IMultiTenant {
     private Integer encounterTypeEnum;
 
     /**
-     * 模板内容 JSON（区域/数据组/数据元结构）
+     * 模板内容 JSON（现行 Canvas 信封；含控件 conceptId 等结构）
      */
     @Column(name = "content", columnDefinition = "TEXT")
     private String content;

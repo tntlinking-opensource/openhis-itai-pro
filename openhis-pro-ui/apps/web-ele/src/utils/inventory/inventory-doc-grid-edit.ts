@@ -27,11 +27,18 @@ export interface InventoryDocGridVmLike {
   setEditRow?: (row: unknown) => void | Promise<void>;
 }
 
-/** 当前编辑行/列（优先 getEditCell，兼容旧 getEditRecord） */
+/**
+ * 当前编辑行/列。
+ * 有 getEditCell 时绝不能再调 getEditRecord：后者在 vxe 4.17+ 会打 delFunc 警告；
+ * 且 `getEditCell() ?? getEditRecord()` 会在「当前无编辑行返回 null」时误入废弃 API。
+ */
 function resolveInventoryDocGridEditCell(
   g: InventoryDocGridVmLike,
 ): { column?: { field?: string }; row?: unknown } | null {
-  return g.getEditCell?.() ?? g.getEditRecord?.() ?? null;
+  if (typeof g.getEditCell === 'function') {
+    return g.getEditCell() ?? null;
+  }
+  return g.getEditRecord?.() ?? null;
 }
 
 export interface InventoryDocGridEditConfig<TRow extends object> {
@@ -406,6 +413,10 @@ export async function activateInventoryDocGridCell<TRow extends object>(
   session.lastEditField.value = field;
   session.formModeRegistry.enter(row, config.rowKey);
   void syncInventoryRowFormModeComplete(session, row);
+
+  // __invFormMode 后加标记不会自动重绘；生产包 setEditRow 偶发未激活时，
+  // 不先 reloadRow 会表现为「添加行有序号但无选品下拉」。
+  await refreshInventoryDocGridRow(session.gridApi, row);
 
   if (field !== config.productField) {
     dismissInventoryProductPickDropdown();

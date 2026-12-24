@@ -93,6 +93,16 @@ public class ActivityDefinition extends BaseAuditedEntity {
     @Column(name = "status_enum", nullable = false)
     private String statusEnum;
 
+    /**
+     * 停用人（{@code adm_practitioner.id}）；仅停用态有值，重新启用后清空。
+     */
+    @Column(name = "stopped_by")
+    private Long stoppedBy;
+
+    /** 停用时间；仅停用态有值，重新启用后清空。 */
+    @Column(name = "stopped_at")
+    private LocalDateTime stoppedAt;
+
     /** 说明文本。 */
     @Column(name = "description_text")
     private String descriptionText;
@@ -247,19 +257,22 @@ public class ActivityDefinition extends BaseAuditedEntity {
     }
 
     /**
-     * 执行停用迁移。
+     * 执行停用迁移，并写入停用审计。
      *
+     * @param operatorId 停用人（{@code adm_practitioner.id}）
      * @throws BusinessException 状态不允许
      */
-    public void retire() {
+    public void retire(Long operatorId) {
         if (!PublicationStatus.ACTIVE.getCode().equals(this.statusEnum)) {
             throw new BusinessException(ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "仅已发布状态的诊疗项目允许停用");
         }
         this.statusEnum = PublicationStatus.INACTIVE.getCode();
+        this.stoppedBy = operatorId;
+        this.stoppedAt = LocalDateTime.now();
     }
 
     /**
-     * 执行启用迁移（已停用 → 已发布）。
+     * 执行启用迁移（已停用 → 已发布），并清空停用审计。
      *
      * @throws BusinessException 状态不允许
      */
@@ -268,6 +281,8 @@ public class ActivityDefinition extends BaseAuditedEntity {
             throw new BusinessException(ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "仅已停用状态的诊疗项目允许启用");
         }
         this.statusEnum = PublicationStatus.ACTIVE.getCode();
+        this.stoppedBy = null;
+        this.stoppedAt = null;
     }
 
     /**

@@ -61,4 +61,11 @@ public interface IPermissionGrantService {
      * @param permissionName 权限名称
      */
     void revokeAllGrantsForPermission(String permissionName);
+
+    /**
+     * 恢复某权限名下已软删的授予（菜单重新显示且启用时与权限定义一并恢复）。
+     *
+     * @param permissionName 权限名称
+     */
+    void restoreAllGrantsForPermission(String permissionName);
 }

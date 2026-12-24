@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 排班模板配置（多 Tab 列表区 L2）。 */
 import type {
   CalendarExceptionDto,
   CalendarExceptionMonthDayDto,
@@ -21,7 +20,9 @@ import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import { loadScheduleFormInitApi } from '#/api/booking/outpatient-schedule';
 import {
@@ -74,6 +75,8 @@ import {
   ElSwitch,
   ElTabPane,
   ElTabs,
+  ElTable,
+  ElTableColumn,
 } from 'element-plus';
 
 defineOptions({ name: 'BookingScheduleTemplate' });
@@ -310,49 +313,100 @@ const t1OptionLabelMap = computed(() => {
   return map;
 });
 
-const t1FormItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '名称' },
-];
+/** 空单元格占位 */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
-const t2FormItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '名称' },
-];
+function t1RowIndex(index: number) {
+  return (t1Query.pageNo - 1) * (t1Query.pageSize || 20) + index + 1;
+}
+function t2RowIndex(index: number) {
+  return (t2Query.pageNo - 1) * (t2Query.pageSize || 20) + index + 1;
+}
+function twRowIndex(index: number) {
+  return (twQuery.pageNo - 1) * (twQuery.pageSize || 20) + index + 1;
+}
+function t3RowIndex(index: number) {
+  return (t3Query.pageNo - 1) * (t3Query.pageSize || 20) + index + 1;
+}
 
-const t1Columns: TableColumn[] = [
-  { prop: 'templateName', label: '名称', minWidth: 140 },
-  { prop: 'slotSummary', label: '时段', minWidth: 200, slot: 'slotSummary' },
-  { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-];
+/** 放号时段列表：查询 / 重置 / 分页 */
+function handleT1Search() {
+  t1Query.pageNo = 1;
+  void loadT1List();
+}
+function handleT1Reset() {
+  t1Query.keyword = '';
+  t1Query.pageNo = 1;
+  t1Query.pageSize = 20;
+  void loadT1List();
+}
+function handleT1Pagination(p: { page: number; limit: number }) {
+  t1Query.pageNo = p.page;
+  t1Query.pageSize = p.limit;
+  void loadT1List();
+}
 
-const t2Columns: TableColumn[] = [
-  { prop: 'templateName', label: '名称', minWidth: 140 },
-  { prop: 'scheduleMode', label: '号别类型', width: 90, slot: 'scheduleMode' },
-  { prop: 'slotProvisionTemplateId', label: '放号时段', minWidth: 120, slot: 'slotTemplate' },
-  { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-];
+function handleT2Search() {
+  t2Query.pageNo = 1;
+  void loadT2List();
+}
+function handleT2Reset() {
+  t2Query.keyword = '';
+  t2Query.pageNo = 1;
+  t2Query.pageSize = 20;
+  void loadT2List();
+}
+function handleT2Pagination(p: { page: number; limit: number }) {
+  t2Query.pageNo = p.page;
+  t2Query.pageSize = p.limit;
+  void loadT2List();
+}
 
-const twColumns: TableColumn[] = [
-  { prop: 'templateName', label: '名称', minWidth: 160 },
-  { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-];
+function handleTwSearch() {
+  twQuery.pageNo = 1;
+  void loadTwList();
+}
+function handleTwReset() {
+  twQuery.keyword = '';
+  twQuery.pageNo = 1;
+  twQuery.pageSize = 20;
+  void loadTwList();
+}
+function handleTwPagination(p: { page: number; limit: number }) {
+  twQuery.pageNo = p.page;
+  twQuery.pageSize = p.limit;
+  void loadTwList();
+}
 
-const twFormItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '名称' },
-];
+function handleT3Search() {
+  t3Query.pageNo = 1;
+  void loadT3List();
+}
+function handleT3Reset() {
+  t3Query.keyword = '';
+  t3Query.exceptionType = '';
+  t3Query.pageNo = 1;
+  t3Query.pageSize = 20;
+  void loadT3List();
+}
+function handleT3Pagination(p: { page: number; limit: number }) {
+  t3Query.pageNo = p.page;
+  t3Query.pageSize = p.limit;
+  void loadT3List();
+}
 
-const t3FormItems: FormItemConfig[] = [
-  { prop: 'exceptionType', label: '类型', type: 'select', options: calendarExceptionTypeOptions },
-  { prop: 'keyword', label: '说明', type: 'input', placeholder: '国庆、调休等' },
-];
-
-const t3Columns: TableColumn[] = [
-  { prop: 'exceptionDate', label: '起始日', width: 110 },
-  { prop: 'rangeEnd', label: '结束日', width: 110 },
-  { prop: 'exceptionType', label: '类型', width: 120, slot: 'exceptionType' },
-  { prop: 'reason', label: '说明', minWidth: 140 },
-  { prop: 'autoApplyOnGenerate', label: '参与生成', width: 90, slot: 'autoApply' },
-  { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-];
+const tableHeaderStyle = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+};
+const tableCellStyle = { borderColor: '#b0b5bf' };
 
 const { run: runT1Page, loading: t1Loading } = useRequest(pageSlotProvisionTemplatesApi, {
   manual: true,
@@ -1058,7 +1112,10 @@ const twDaySchedulePlaceholder = computed(() => {
 </script>
 
 <template>
-  <Page auto-content-height>
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
     <div class="schedule-template-page">
       <ScheduleTemplateGuide />
       <ElAlert
@@ -1071,36 +1128,55 @@ const twDaySchedulePlaceholder = computed(() => {
       />
       <ElTabs v-model="activeTab">
         <ElTabPane label="① 放号时段" name="slot">
-          <TableLayout
-            v-model:query-params="t1Query"
-            :form-items="t1FormItems"
-            :table-columns="t1Columns"
-            :table-data="t1List"
+          <L2ListShell
             :total="t1Total"
-            :loading="t1Loading"
-            @search="
-              () => {
-                t1Query.pageNo = 1;
-                loadT1List();
-              }
-            "
-            @pagination="
-              (p) => {
-                t1Query.pageNo = p.page;
-                t1Query.pageSize = p.limit;
-                loadT1List();
-              }
-            "
+            :page-no="t1Query.pageNo"
+            :page-size="t1Query.pageSize"
+            :page-sizes="[10, 20, 50]"
+            @pagination="handleT1Pagination"
           >
-            <template #toolbar-actions>
+            <template #query>
+              <L2QueryBar :searching="t1Loading" @search="handleT1Search" @reset="handleT1Reset">
+                <L2QueryField label="关键词">
+                  <ElInput
+                    v-model="t1Query.keyword"
+                    clearable
+                    placeholder="名称"
+                    @keyup.enter="handleT1Search"
+                    @clear="handleT1Search"
+                  />
+                </L2QueryField>
+              </L2QueryBar>
+            </template>
+            <template #toolbar>
               <ElButton type="primary" @click="openT1Create">新建放号时段</ElButton>
             </template>
-            <template #slotSummary="{ row }">{{ formatSlotSummary(row) }}</template>
-            <template #actions="{ row }">
-              <ElButton link type="primary" @click="openT1Edit(row)">编辑</ElButton>
-              <ElButton link type="danger" @click="handleDeleteT1(row)">删除</ElButton>
-            </template>
-          </TableLayout>
+            <ElTable
+              v-loading="t1Loading"
+              class="h-full"
+              height="100%"
+              :data="t1List"
+              border
+              stripe
+              row-key="id"
+              :header-cell-style="tableHeaderStyle"
+              :cell-style="tableCellStyle"
+            >
+              <ElTableColumn type="index" label="序号" width="56" align="center" :index="t1RowIndex" />
+              <ElTableColumn prop="templateName" label="名称" min-width="140" align="center">
+                <template #default="{ row }">{{ cellText(row.templateName) }}</template>
+              </ElTableColumn>
+              <ElTableColumn prop="slotSummary" label="时段" min-width="200" align="center">
+                <template #default="{ row }">{{ formatSlotSummary(row) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="操作" width="140" align="center" fixed="right">
+                <template #default="{ row }">
+                  <ElButton link type="primary" @click="openT1Edit(row)">编辑</ElButton>
+                  <ElButton link type="danger" @click="handleDeleteT1(row)">删除</ElButton>
+                </template>
+              </ElTableColumn>
+            </ElTable>
+          </L2ListShell>
         </ElTabPane>
 
         <ElTabPane label="② 日排班" name="schedule">
@@ -1112,39 +1188,60 @@ const twDaySchedulePlaceholder = computed(() => {
             title="请先在「① 放号时段」新建至少一套时段，再配置日排班"
             class="schedule-template-page__tab-alert"
           />
-          <TableLayout
-            v-model:query-params="t2Query"
-            :form-items="t2FormItems"
-            :table-columns="t2Columns"
-            :table-data="t2List"
+          <L2ListShell
             :total="t2Total"
-            :loading="t2Loading"
-            @search="
-              () => {
-                t2Query.pageNo = 1;
-                loadT2List();
-              }
-            "
-            @pagination="
-              (p) => {
-                t2Query.pageNo = p.page;
-                t2Query.pageSize = p.limit;
-                loadT2List();
-              }
-            "
+            :page-no="t2Query.pageNo"
+            :page-size="t2Query.pageSize"
+            :page-sizes="[10, 20, 50]"
+            @pagination="handleT2Pagination"
           >
-            <template #toolbar-actions>
+            <template #query>
+              <L2QueryBar :searching="t2Loading" @search="handleT2Search" @reset="handleT2Reset">
+                <L2QueryField label="关键词">
+                  <ElInput
+                    v-model="t2Query.keyword"
+                    clearable
+                    placeholder="名称"
+                    @keyup.enter="handleT2Search"
+                    @clear="handleT2Search"
+                  />
+                </L2QueryField>
+              </L2QueryBar>
+            </template>
+            <template #toolbar>
               <ElButton type="primary" @click="openT2Create">新建日排班</ElButton>
             </template>
-            <template #scheduleMode="{ row }">{{ scheduleModeLabel(row.scheduleMode) }}</template>
-            <template #slotTemplate="{ row }">
-              {{ resolveSlotTemplateLabel(row.slotProvisionTemplateId) }}
-            </template>
-            <template #actions="{ row }">
-              <ElButton link type="primary" @click="openT2Edit(row)">编辑</ElButton>
-              <ElButton link type="danger" @click="handleDeleteT2(row)">删除</ElButton>
-            </template>
-          </TableLayout>
+            <ElTable
+              v-loading="t2Loading"
+              class="h-full"
+              height="100%"
+              :data="t2List"
+              border
+              stripe
+              row-key="id"
+              :header-cell-style="tableHeaderStyle"
+              :cell-style="tableCellStyle"
+            >
+              <ElTableColumn type="index" label="序号" width="56" align="center" :index="t2RowIndex" />
+              <ElTableColumn prop="templateName" label="名称" min-width="140" align="center">
+                <template #default="{ row }">{{ cellText(row.templateName) }}</template>
+              </ElTableColumn>
+              <ElTableColumn prop="scheduleMode" label="号别类型" width="100" align="center">
+                <template #default="{ row }">{{ scheduleModeLabel(row.scheduleMode) }}</template>
+              </ElTableColumn>
+              <ElTableColumn prop="slotProvisionTemplateId" label="放号时段" min-width="120" align="center">
+                <template #default="{ row }">{{
+                  resolveSlotTemplateLabel(row.slotProvisionTemplateId)
+                }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="操作" width="140" align="center" fixed="right">
+                <template #default="{ row }">
+                  <ElButton link type="primary" @click="openT2Edit(row)">编辑</ElButton>
+                  <ElButton link type="danger" @click="handleDeleteT2(row)">删除</ElButton>
+                </template>
+              </ElTableColumn>
+            </ElTable>
+          </L2ListShell>
         </ElTabPane>
 
         <ElTabPane label="③ 周排班" name="week">
@@ -1156,35 +1253,52 @@ const twDaySchedulePlaceholder = computed(() => {
             title="请先在「② 日排班」新建至少一条日排班，再配置周排班"
             class="schedule-template-page__tab-alert"
           />
-          <TableLayout
-            v-model:query-params="twQuery"
-            :form-items="twFormItems"
-            :table-columns="twColumns"
-            :table-data="twList"
+          <L2ListShell
             :total="twTotal"
-            :loading="twLoading"
-            @search="
-              () => {
-                twQuery.pageNo = 1;
-                loadTwList();
-              }
-            "
-            @pagination="
-              (p) => {
-                twQuery.pageNo = p.page;
-                twQuery.pageSize = p.limit;
-                loadTwList();
-              }
-            "
+            :page-no="twQuery.pageNo"
+            :page-size="twQuery.pageSize"
+            :page-sizes="[10, 20, 50]"
+            @pagination="handleTwPagination"
           >
-            <template #toolbar-actions>
+            <template #query>
+              <L2QueryBar :searching="twLoading" @search="handleTwSearch" @reset="handleTwReset">
+                <L2QueryField label="关键词">
+                  <ElInput
+                    v-model="twQuery.keyword"
+                    clearable
+                    placeholder="名称"
+                    @keyup.enter="handleTwSearch"
+                    @clear="handleTwSearch"
+                  />
+                </L2QueryField>
+              </L2QueryBar>
+            </template>
+            <template #toolbar>
               <ElButton type="primary" @click="openTwCreate">新建周排班</ElButton>
             </template>
-            <template #actions="{ row }">
-              <ElButton link type="primary" @click="openTwEdit(row)">编辑</ElButton>
-              <ElButton link type="danger" @click="handleDeleteTw(row)">删除</ElButton>
-            </template>
-          </TableLayout>
+            <ElTable
+              v-loading="twLoading"
+              class="h-full"
+              height="100%"
+              :data="twList"
+              border
+              stripe
+              row-key="id"
+              :header-cell-style="tableHeaderStyle"
+              :cell-style="tableCellStyle"
+            >
+              <ElTableColumn type="index" label="序号" width="56" align="center" :index="twRowIndex" />
+              <ElTableColumn prop="templateName" label="名称" min-width="160" align="center">
+                <template #default="{ row }">{{ cellText(row.templateName) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="操作" width="140" align="center" fixed="right">
+                <template #default="{ row }">
+                  <ElButton link type="primary" @click="openTwEdit(row)">编辑</ElButton>
+                  <ElButton link type="danger" @click="handleDeleteTw(row)">删除</ElButton>
+                </template>
+              </ElTableColumn>
+            </ElTable>
+          </L2ListShell>
         </ElTabPane>
 
         <ElTabPane label="节假日例外（可选）" name="exception">
@@ -1205,41 +1319,81 @@ const twDaySchedulePlaceholder = computed(() => {
               />
             </aside>
             <section class="t3-layout__list">
-              <TableLayout
-                v-model:query-params="t3Query"
-                :form-items="t3FormItems"
-                :table-columns="t3Columns"
-                :table-data="t3List"
+              <L2ListShell
                 :total="t3Total"
-                :loading="t3Loading"
-                @search="
-                  () => {
-                    t3Query.pageNo = 1;
-                    loadT3List();
-                  }
-                "
-                @pagination="
-                  (p) => {
-                    t3Query.pageNo = p.page;
-                    t3Query.pageSize = p.limit;
-                    loadT3List();
-                  }
-                "
+                :page-no="t3Query.pageNo"
+                :page-size="t3Query.pageSize"
+                :page-sizes="[10, 20, 50]"
+                @pagination="handleT3Pagination"
               >
-                <template #toolbar-actions>
+                <template #query>
+                  <L2QueryBar :searching="t3Loading" @search="handleT3Search" @reset="handleT3Reset">
+                    <L2QueryField label="类型">
+                      <ElSelect
+                        v-model="t3Query.exceptionType"
+                        clearable
+                        placeholder="全部"
+                        @change="handleT3Search"
+                      >
+                        <ElOption
+                          v-for="item in calendarExceptionTypeOptions"
+                          :key="item.value"
+                          :label="item.label"
+                          :value="item.value"
+                        />
+                      </ElSelect>
+                    </L2QueryField>
+                    <L2QueryField label="说明">
+                      <ElInput
+                        v-model="t3Query.keyword"
+                        clearable
+                        placeholder="国庆、调休等"
+                        @keyup.enter="handleT3Search"
+                        @clear="handleT3Search"
+                      />
+                    </L2QueryField>
+                  </L2QueryBar>
+                </template>
+                <template #toolbar>
                   <ElButton type="primary" @click="openT3Create()">新建例外</ElButton>
                 </template>
-                <template #exceptionType="{ row }">
-                  {{ calendarExceptionTypeLabel(row.exceptionType) }}
-                </template>
-                <template #autoApply="{ row }">{{
-                  row.autoApplyOnGenerate ? '是' : '否'
-                }}</template>
-                <template #actions="{ row }">
-                  <ElButton link type="primary" @click="openT3Edit(row)">编辑</ElButton>
-                  <ElButton link type="danger" @click="handleDeleteT3(row)">删除</ElButton>
-                </template>
-              </TableLayout>
+                <ElTable
+                  v-loading="t3Loading"
+                  class="h-full"
+                  height="100%"
+                  :data="t3List"
+                  border
+                  stripe
+                  row-key="id"
+                  :header-cell-style="tableHeaderStyle"
+                  :cell-style="tableCellStyle"
+                >
+                  <ElTableColumn type="index" label="序号" width="56" align="center" :index="t3RowIndex" />
+                  <ElTableColumn prop="exceptionDate" label="起始日" width="110" align="center">
+                    <template #default="{ row }">{{ cellText(row.exceptionDate) }}</template>
+                  </ElTableColumn>
+                  <ElTableColumn prop="rangeEnd" label="结束日" width="110" align="center">
+                    <template #default="{ row }">{{ cellText(row.rangeEnd) }}</template>
+                  </ElTableColumn>
+                  <ElTableColumn prop="exceptionType" label="类型" width="120" align="center">
+                    <template #default="{ row }">{{
+                      calendarExceptionTypeLabel(row.exceptionType)
+                    }}</template>
+                  </ElTableColumn>
+                  <ElTableColumn prop="reason" label="说明" min-width="140" align="center">
+                    <template #default="{ row }">{{ cellText(row.reason) }}</template>
+                  </ElTableColumn>
+                  <ElTableColumn prop="autoApplyOnGenerate" label="参与生成" width="100" align="center">
+                    <template #default="{ row }">{{ row.autoApplyOnGenerate ? '是' : '否' }}</template>
+                  </ElTableColumn>
+                  <ElTableColumn label="操作" width="140" align="center" fixed="right">
+                    <template #default="{ row }">
+                      <ElButton link type="primary" @click="openT3Edit(row)">编辑</ElButton>
+                      <ElButton link type="danger" @click="handleDeleteT3(row)">删除</ElButton>
+                    </template>
+                  </ElTableColumn>
+                </ElTable>
+              </L2ListShell>
             </section>
           </div>
         </ElTabPane>

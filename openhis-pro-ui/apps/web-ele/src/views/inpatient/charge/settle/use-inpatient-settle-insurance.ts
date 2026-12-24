@@ -4,8 +4,8 @@ import { ElMessage } from 'element-plus';
 
 import { httpGetInsurancePersonInfo } from '#/chs/api/insurance-person';
 import {
-  DEFAULT_CARD_READER_HOST,
-  DEFAULT_CARD_READER_PORT,
+  getCardReaderHost,
+  getCardReaderPort,
   DEFAULT_SFZ_DRIVER_TYPE,
   formatYbPluginError,
   invokeIdCardRead,
@@ -27,6 +27,11 @@ import {
   isSelfPayContractCategory,
   isWorkInjuryContractCategory,
 } from '#/views/outpatient/charge/register/services/charge-type-category';
+import {
+  formatInsuranceCredentialExpiredHint,
+  isInsuranceCredentialExpiredError,
+  YB_CARD_CIPHER_PLATFORM_TTL_SECONDS,
+} from '#/views/outpatient/charge/register/services/register-insurance-credential';
 import { readYbEcVoucherSnapshot } from '#/views/outpatient/charge/register/services/read-yb-ec-voucher';
 
 import { ENCOUNTER_STATUS_ON_HOLD, ENCOUNTER_STATUS_PENDING } from './inpatient-settle.constants';
@@ -43,6 +48,12 @@ export interface InpatientSettleInsuranceContext {
   /** 本次读卡介质 */
   medium: InpatientSettleInsuranceMedium;
   psnNo: string;
+  ybCardInfo: string;
+  ybMediumType: string;
+}
+
+/** 预结后重读得到的卡密（不重跑 1101；供确认窗 2304）。 */
+export interface InpatientSettleCardCipherRefresh {
   ybCardInfo: string;
   ybMediumType: string;
 }
@@ -152,8 +163,8 @@ export function isZeroAmountDischargeFullSettle(
 async function resolveIdCardCredential(): Promise<null | SocialCard1101Credential> {
   const card = await invokeIdCardRead({
     FunctionId: YB_PLUGIN_FUNCTION_ID.ID_CARD,
-    IP: DEFAULT_CARD_READER_HOST,
-    PORT: DEFAULT_CARD_READER_PORT,
+    IP: getCardReaderHost(),
+    PORT: getCardReaderPort(),
     TIMEOUT: 60,
     LOG_PATH: 'C:/neu_log/',
     SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -184,8 +195,8 @@ async function resolveSocialCardCredential(): Promise<{
 } | null> {
   const card = await invokeSocialCardRead({
     FunctionId: YB_PLUGIN_FUNCTION_ID.SOCIAL_CARD,
-    IP: DEFAULT_CARD_READER_HOST,
-    PORT: DEFAULT_CARD_READER_PORT,
+    IP: getCardReaderHost(),
+    PORT: getCardReaderPort(),
     TIMEOUT: 60,
     LOG_PATH: 'C:/neu_log/',
     SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -225,6 +236,44 @@ async function resolveEcVoucherCredential(): Promise<{
 }
 
 /**
+ * 按介质读出就诊凭证（不调 1101）；供身份核验与 2303 前刷新卡密共用。
+ */
+async function readInpatientSettleCredential(
+  medium: InpatientSettleInsuranceMedium,
+): Promise<{
+  credential: SocialCard1101Credential;
+  insuplcAdmdvs?: string;
+  psnName?: string;
+} | null> {
+  if (medium === 'yb-ec') {
+    const ec = await resolveEcVoucherCredential();
+    if (!ec) {
+      return null;
+    }
+    return {
+      credential: ec.credential,
+      insuplcAdmdvs: ec.insuplcAdmdvs,
+      psnName: ec.psnName,
+    };
+  }
+  if (medium === 'id') {
+    const idCard = await resolveIdCardCredential();
+    if (!idCard) {
+      return null;
+    }
+    return { credential: idCard };
+  }
+  const social = await resolveSocialCardCredential();
+  if (!social) {
+    return null;
+  }
+  return {
+    credential: social.credential,
+    psnName: social.psnName,
+  };
+}
+
+/**
  * 按选定介质读卡/扫码并 1101，返回预结算所需医保上下文；插件离线返回 null。
  */
 export async function resolveInpatientSettleInsuranceContext(
@@ -241,37 +290,19 @@ export async function resolveInpatientSettleInsuranceContext(
   }
   try {
     onPhase?.('read-card');
-    let credential: SocialCard1101Credential;
-    let psnName: string | undefined;
-    let issuingAdmdvs: string | undefined;
-    if (medium === 'yb-ec') {
-      const ec = await resolveEcVoucherCredential();
-      if (!ec) {
-        return null;
-      }
-      credential = ec.credential;
-      psnName = ec.psnName;
-      issuingAdmdvs = ec.insuplcAdmdvs;
-    } else if (medium === 'id') {
-      const idCard = await resolveIdCardCredential();
-      if (!idCard) {
-        return null;
-      }
-      credential = idCard;
-    } else {
-      const social = await resolveSocialCardCredential();
-      if (!social) {
-        return null;
-      }
-      credential = social.credential;
-      psnName = social.psnName;
+    const read = await readInpatientSettleCredential(medium);
+    if (!read) {
+      return null;
     }
+    const { credential, insuplcAdmdvs: issuingAdmdvs, psnName } = read;
 
     onPhase?.('person-1101');
     const person = await httpGetInsurancePersonInfo({
       cardSn: credential.cardSn,
       certno: credential.certno,
       contractId,
+      // 电子凭证参保地/发卡地：省外 1101 报文头路由（空则后端回落就医地）
+      insuplcAdmdvs: issuingAdmdvs,
       mdtrtCertType: credential.mdtrtCertType,
       mdtrtCertNo: credential.mdtrtCertNo,
       psnCertType: credential.psnCertType,
@@ -298,6 +329,62 @@ export async function resolveInpatientSettleInsuranceContext(
     return null;
   }
 }
+
+/**
+ * 仅重读卡密（不调 1101）。
+ * 吉林/通辽短时效卡密：慢活（3101/2301）做完后再读卡供 2303；点确认结算时再读一次，读完立刻 2304。
+ */
+export async function refreshInpatientSettleCardCipher(
+  medium: InpatientSettleInsuranceMedium,
+  options?: {
+    onPhase?: (phase: 'plugin' | 'read-card') => void;
+  },
+): Promise<InpatientSettleCardCipherRefresh | null> {
+  const onPhase = options?.onPhase;
+  onPhase?.('plugin');
+  if (!(await isYbPluginOnline())) {
+    return null;
+  }
+  try {
+    onPhase?.('read-card');
+    const read = await readInpatientSettleCredential(medium);
+    const ybCardInfo = String(read?.credential.mdtrtCertNo ?? '').trim();
+    const ybMediumType = String(read?.credential.mdtrtCertType ?? '').trim();
+    if (!ybCardInfo || !ybMediumType) {
+      return null;
+    }
+    return { ybCardInfo, ybMediumType };
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : formatYbPluginError(error) || '刷新卡密失败';
+    ElMessage.error(message);
+    return null;
+  }
+}
+
+/** 预结算进度：费用上传完成后读卡，供 2303；卡密时效从此刻起算。 */
+export function inpatientSettleRefreshCardCipherStepLabel(
+  medium: InpatientSettleInsuranceMedium,
+): string {
+  const action = outpatientChargeReadCredentialLabel(medium);
+  return `${action}（卡密约 ${YB_CARD_CIPHER_PLATFORM_TTL_SECONDS} 秒，供预结算）`;
+}
+
+/** 住院预结算卡密过期提示（对齐门诊 INS-015 口径）。 */
+export function formatInpatientSettleCredentialExpiredMessage(
+  mediumType?: null | string,
+  rawMessage?: null | string,
+): string {
+  if (isInsuranceCredentialExpiredError(undefined, rawMessage)) {
+    return formatInsuranceCredentialExpiredHint(mediumType).replace(
+      '确认缴费',
+      '预结算',
+    );
+  }
+  return String(rawMessage ?? '').trim() || '医保预结算失败';
+}
+
+export { isInsuranceCredentialExpiredError };
 
 /** 医保读卡校验（工具栏「医保校验」）：先选介质再读卡。 */
 export async function verifyInpatientInsuranceCard(contractId: string): Promise<void> {

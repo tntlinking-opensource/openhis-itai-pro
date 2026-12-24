@@ -11,6 +11,7 @@ import com.zxplat.domain.administration.invoice.query.InvoiceQueryCommand;
 import com.zxplat.domain.administration.invoice.service.InvoiceQueryService;
 import com.zxplat.domain.financial.contract.entity.Contract;
 import com.zxplat.domain.financial.contract.service.ContractQueryService;
+import com.zxplat.domain.financial.paymentreconciliation.PaymentYbSettlementStatus;
 import com.zxplat.domain.financial.paymentreconciliation.queries.model.PaymentReconciliationQueryModel;
 import com.zxplat.domain.financial.paymentreconciliation.queries.model.PaymentYbSettlementQueryModel;
 import com.zxplat.domain.financial.paymentreconciliation.service.PaymentReconciliationQueryService;
@@ -36,10 +37,14 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
  *
  * <p>供 4401/4101A/4102 共用；不经医保网关写交易。
  * {@code bill_code} 优先博思 {@code boss_batch_code}，无批次码回落发票号（老 ifnull 口径）；
- * 住院号兜底由 4101A Mapper 补齐。
+ * 无票号时 {@code bill_no}/{@code bill_code} 的住院号兜底由 4101A Mapper 补齐。
  * {@code fixmedins_code}/{@code fixmedins_name}/{@code adm_vs} 经
  * {@link InsuranceContractTerminalExtension} 读 {@code chs-contract.properties}，
  * <strong>不</strong>读 {@code fin_contract} 历史列。</p>
+ *
+ * <p><strong>结算切片口径</strong>：仅取支付桥表 {@link PaymentYbSettlementStatus#CONFIRMED} 行；
+ * 反结后旧 SUCCESS 支付上残留的 {@code REVOKED} 不得参与上报，否则结算清单会挂到已撤销
+ * {@code setl_id}，医保质控按当前有效结算会报「缺少结算清单」。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -75,7 +80,7 @@ public class InsuranceEncounterLoader {
      *
      * @param encounterId   就诊主键
      * @param contractBusNo 合同业务号
-     * @return 上下文；非医保或无 mdtrt_id/setl_id 时 empty
+     * @return 上下文；非医保或无 {@code CONFIRMED} 的 mdtrt_id/setl_id 时 empty
      */
     public Optional<InsuranceEncounterContext> findContext(long encounterId, String contractBusNo) {
         // contractBusNo 为空无法定位合同
@@ -88,7 +93,7 @@ public class InsuranceEncounterLoader {
             return Optional.empty();
         }
         SettledYbSlice settled = resolveSettledYb(encounterId, contractBusNo);
-        // 支付流水无 mdtrt_id/setl_id 时不返回上下文（未医保结算）
+        // 无 CONFIRMED 结算切片时不返回上下文（未医保结算或仅剩撤销行）
         if (settled == null
                 || trimToNull(settled.mdtrtId) == null
                 || trimToNull(settled.setlId) == null) {
@@ -113,26 +118,45 @@ public class InsuranceEncounterLoader {
     }
 
     /**
-     * 从支付成功/退款中流水解析已结算医保切片（mdtrt_id/setl_id）。
+     * 从支付成功/退款中流水解析<strong>当前有效</strong>医保结算切片（mdtrt_id/setl_id）。
      *
-     * @param encounterId 就诊主键
+     * <p>仅采纳桥表状态为 {@link PaymentYbSettlementStatus#CONFIRMED} 且同时具备
+     * mdtrt_id/setl_id 的行；{@code REVOKED}（反结冲正）一律跳过。多笔 CONFIRMED 时取
+     * 支付主键更大者，对齐再结后的有效结算。</p>
+     *
+     * @param encounterId   就诊主键
      * @param contractBusNo 合同业务号
-     * @return 结算切片；未找到时 null
+     * @return 结算切片；无有效 CONFIRMED 时 null
      */
     private SettledYbSlice resolveSettledYb(long encounterId, String contractBusNo) {
         List<PaymentReconciliationQueryModel> payments =
                 paymentReconciliationQueryService.findPaySuccessOrRefundingByEncounter(encounterId);
+        SettledYbSlice best = null;
+        long bestPaymentId = Long.MIN_VALUE;
         for (PaymentReconciliationQueryModel payment : payments) {
             // 合同号不一致的流水跳过
             if (!contractBusNo.equals(trimToNull(payment.getContractNo()))) {
                 continue;
             }
+            // 无医保结算桥表则本支付单不参与
             if (payment.getYbSettlements() == null) {
                 continue;
             }
+            // 无支付主键无法比较再结先后，跳过以免误挂
+            if (payment.getId() == null) {
+                continue;
+            }
             for (PaymentYbSettlementQueryModel yb : payment.getYbSettlements()) {
-                // 取首个同时具备 mdtrt_id 与 setl_id 的确认结算
+                // 反结残留：旧 SUCCESS 支付上桥表常为 REVOKED，禁止挂结算清单/4401
+                if (!PaymentYbSettlementStatus.CONFIRMED.equals(trimToNull(yb.getStatus()))) {
+                    continue;
+                }
+                // CONFIRMED 但缺平台键：不可上报
                 if (trimToNull(yb.getMdtrtId()) == null || trimToNull(yb.getSetlId()) == null) {
+                    continue;
+                }
+                // 已有更新的 CONFIRMED 支付时保留更大主键（再结单）
+                if (best != null && payment.getId().longValue() <= bestPaymentId) {
                     continue;
                 }
                 SettledYbSlice slice = new SettledYbSlice();
@@ -142,10 +166,11 @@ public class InsuranceEncounterLoader {
                 slice.settlementRecordId = yb.getSettlementRecordId();
                 slice.chrgBchno = trimToNull(yb.getChrgBchno());
                 slice.billDate = payment.getBillDate();
-                return slice;
+                best = slice;
+                bestPaymentId = payment.getId().longValue();
             }
         }
-        return null;
+        return best;
     }
 
     /**
@@ -192,10 +217,11 @@ public class InsuranceEncounterLoader {
     /**
      * 填充 4101A 票据要素（bill_code / bill_no / biz_sn）。
      *
-     * <p>对齐老系统 {@code ifnull(ifnull(billBatchCode, INVOICE_NO), ZY_NO)}：
-     * {@code bill_code} 优先博思 {@code boss_batch_code}；无批次码时回落已解析的
-     * {@code bill_no}（发票号）。住院号兜底由 {@code CaseRecord4101AMapper} 用
-     * {@code ipt_no}/{@code medcasno} 补齐。</p>
+     * <p>对齐老系统 {@code ifnull(INVOICE_NO, ZY_NO)} 与
+     * {@code ifnull(ifnull(billBatchCode, INVOICE_NO), ZY_NO)}：
+     * {@code bill_no} 取已开票号；{@code bill_code} 优先博思批次码，无批次码时回落票号。
+     * 两者仍空时，住院号兜底由 {@code CaseRecord4101AMapper} 用
+     * {@code ipt_no}/{@code medcasno} 补齐（现场无电子票）。</p>
      *
      * @param ctx 上下文
      * @param paymentId 支付单

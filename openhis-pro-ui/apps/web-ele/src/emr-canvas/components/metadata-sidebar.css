@@ -110,12 +110,17 @@
   background: var(--el-fill-color-light);
   border: 1px solid transparent;
   border-radius: 6px;
-  cursor: pointer;
+  cursor: grab;
+  user-select: none;
 }
 
 .meta-chip:hover {
   background: var(--el-color-primary-light-9);
   border-color: var(--el-color-primary-light-7);
+}
+
+.meta-chip:active {
+  cursor: grabbing;
 }
 
 .meta-chip__dot {
@@ -164,4 +169,33 @@
 .meta-side__apply {
   flex-shrink: 0;
   width: 100%;
+}
+
+.meta-side__ctx {
+  position: fixed;
+  z-index: 4000;
+  min-width: 148px;
+  padding: 4px;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  box-shadow: var(--el-box-shadow-light);
+}
+
+.meta-side__ctx-item {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--el-text-color-primary);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.meta-side__ctx-item:hover {
+  background: var(--el-fill-color-light);
 }

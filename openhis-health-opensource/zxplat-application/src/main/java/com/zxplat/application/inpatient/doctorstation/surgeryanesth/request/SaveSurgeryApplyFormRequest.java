@@ -18,8 +18,8 @@ import java.util.List;
 /**
  * AS-IP-DOR-012 请求：SaveSurgeryApplyForm。
  *
- * <p>勾选 {@code nestAnesthesia} 时须带齐麻醉申请内容（{@code anesthesiaLines} + planned 中麻醉方法/医师），
- * 保存时一并生成麻醉申请单，而非仅空壳。</p>
+ * <p>手术横表可带麻醉方法/麻醉医师（供麻醉页选关联手术时带回）；
+ * <strong>禁止</strong>再通过 {@code nestAnesthesia} 从手术侧嵌套生成麻醉申请——关联仅麻醉→手术。</p>
  */
 @Data
 @Accessors(chain = true)
@@ -35,23 +35,37 @@ public class SaveSurgeryApplyFormRequest {
     @Schema(description = "编辑时旧申请单号", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private String previousPrescriptionNo;
 
-    /** 申请行。 */
+    /** 申请行（术式 + 术前嘱托）。 */
     @Schema(description = "申请行", requiredMode = Schema.RequiredMode.REQUIRED)
     private List<SurgeryApplyFormLineRequest> lines;
 
-    /** 计划字段；勾选嵌套麻醉时麻醉医师必填。 */
+    /**
+     * 计划字段（拟手术时间/级别/切口/麻醉方法/拟人员等）。
+     *
+     * <p>麻醉方法与麻醉医师可写在手术行上，供麻醉申请选「关联手术」时带回并可改。</p>
+     */
     @Schema(description = "计划字段", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private PlannedSurgeryFieldsDto planned;
 
-    /** 是否嵌套生成麻醉申请。 */
-    @Schema(description = "是否嵌套生成麻醉申请", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    /**
+     * 已废弃：手术侧嵌套生成麻醉。
+     *
+     * <p>传 {@code true} 时服务端拒绝；请改在麻醉申请中关联手术。</p>
+     *
+     * @deprecated 仅麻醉→手术单向关联
+     */
+    @Deprecated
+    @Schema(description = "已废弃：是否嵌套生成麻醉申请", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private Boolean nestAnesthesia;
 
     /**
-     * 嵌套麻醉明细行（与独立麻醉页同构：ANESTHESIA / MEDICATION；禁止 SURCHARGE）。
+     * 已废弃：嵌套麻醉明细行。
      *
-     * <p>{@code nestAnesthesia=true} 时必填至少一行；false 时忽略。</p>
+     * <p>与 {@code nestAnesthesia} 一并忽略/拒绝。</p>
+     *
+     * @deprecated 仅麻醉→手术单向关联
      */
-    @Schema(description = "嵌套麻醉明细行", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
+    @Deprecated
+    @Schema(description = "已废弃：嵌套麻醉明细行", requiredMode = Schema.RequiredMode.NOT_REQUIRED)
     private List<AnesthesiaApplyFormLineRequest> anesthesiaLines;
 }

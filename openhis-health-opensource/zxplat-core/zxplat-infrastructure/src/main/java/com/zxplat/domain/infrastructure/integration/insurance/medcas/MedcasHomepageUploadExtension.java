@@ -4,14 +4,16 @@
  */
 package com.zxplat.domain.infrastructure.integration.insurance.medcas;
 
+import com.zxplat.domain.infrastructure.integration.insurance.medcas.ExtensionIn.MedcasEmrUploadExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.medcas.ExtensionIn.MedcasHomepageUploadExtensionIn;
+import com.zxplat.domain.infrastructure.integration.insurance.medcas.ExtensionIn.MedcasOrderUploadExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.medcas.ExtensionIn.MedcasSettleListQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.medcas.ExtensionIn.MedcasSettleListStatusExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.medcas.ExtensionIn.MedcasSettleListUploadExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.medcas.ExtensionOut.MedcasUploadExtensionOut;
 
 /**
- * 病案医保上报 SPI（4401 / 4101A / 4102 / 4103）。
+ * 病案医保上报 SPI（4401 / 4402 / 4701 / 4101A / 4102 / 4103）。
  *
  * <p>health 核心 → CHS Module；未装配时默认禁用。</p>
  */
@@ -33,6 +35,32 @@ public interface MedcasHomepageUploadExtension {
      * @return 平台 infcode 与 output 摘要
      */
     default MedcasUploadExtensionOut upload(MedcasHomepageUploadExtensionIn command) {
+        MedcasUploadExtensionOut result = new MedcasUploadExtensionOut();
+        result.setSuccess(false);
+        result.setErrMsg("医保网关未装配，请启用 module-chs-jilin-starter");
+        return result;
+    }
+
+    /**
+     * 上传住院医嘱记录至医保平台（4402）。
+     *
+     * @param command 合同、4402 inputJson 与操作员
+     * @return 平台 infcode 与 output 摘要
+     */
+    default MedcasUploadExtensionOut uploadOrder(MedcasOrderUploadExtensionIn command) {
+        MedcasUploadExtensionOut result = new MedcasUploadExtensionOut();
+        result.setSuccess(false);
+        result.setErrMsg("医保网关未装配，请启用 module-chs-jilin-starter");
+        return result;
+    }
+
+    /**
+     * 上传电子病历至医保平台（4701）。
+     *
+     * @param command 合同、4701 inputJson 与操作员
+     * @return 平台 infcode 与 output 摘要
+     */
+    default MedcasUploadExtensionOut uploadEmr(MedcasEmrUploadExtensionIn command) {
         MedcasUploadExtensionOut result = new MedcasUploadExtensionOut();
         result.setSuccess(false);
         result.setErrMsg("医保网关未装配，请启用 module-chs-jilin-starter");

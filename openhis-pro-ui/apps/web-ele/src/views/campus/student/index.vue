@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 学生档案列表（L2）。 */
 import type {
   ArchiveChangeLogDto,
   ArchiveTransferDto,
@@ -10,10 +9,13 @@ import type { CampusCollegeDto } from '#/api/campus/campus-college';
 import type { CampusSiteDto } from '#/api/campus/campus-site';
 import type { StudentDetailDto } from '#/api/campus/campus-student';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import { listActiveCollegesApi } from '#/api/campus/campus-college';
 import { listActiveCampusSitesApi } from '#/api/campus/campus-site';
@@ -70,63 +72,6 @@ const query = reactive({
   activeFlag: undefined as boolean | undefined,
 });
 
-const formItems = computed<FormItemConfig[]>(() => [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '姓名/学号/身份证' },
-  {
-    prop: 'collegeId',
-    label: '学院',
-    type: 'select',
-    clearable: true,
-    multiple: false,
-    filterable: true,
-    options: colleges.value.map((c) => ({
-      label: c.collegeName || '',
-      value: toIdString(c.id),
-    })),
-  },
-  {
-    prop: 'campusCode',
-    label: '校区',
-    type: 'select',
-    clearable: true,
-    multiple: false,
-    options: campusSites.value.map((s) => ({
-      label: s.campusName || s.campusCode || '',
-      value: s.campusCode || '',
-    })),
-  },
-  {
-    prop: 'enrollTimeRange',
-    label: '入学时间',
-    type: 'daterange',
-    clearable: true,
-    startPlaceholder: '开始',
-    endPlaceholder: '结束',
-    valueFormat: 'YYYY-MM-DD',
-  },
-  {
-    prop: 'activeFlag',
-    label: '状态',
-    type: 'select',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '启用', value: true },
-      { label: '停用', value: false },
-    ],
-  },
-]);
-
-const columns: TableColumn[] = [
-  { prop: 'name', label: '姓名', minWidth: 100 },
-  { prop: 'studentNo', label: '学号', minWidth: 120 },
-  { prop: 'collegeName', label: '学院', minWidth: 120 },
-  { prop: 'campusCode', label: '校区', width: 90 },
-  { prop: 'phone', label: '手机', minWidth: 110 },
-  { prop: 'activeFlag', label: '状态', width: 90, slot: 'activeFlag' },
-  { prop: 'actions', label: '操作', width: 200, slot: 'actions' },
-];
-
 const editVisible = ref(false);
 const transferVisible = ref(false);
 const isCreate = ref(true);
@@ -167,6 +112,32 @@ async function loadList() {
 
 const { run: runLoad, loading } = useRequest(loadList, { manual: true });
 
+/** 序号列（随分页偏移） */
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
+
+/** 空单元格占位 */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+/** 重置筛选并回到第一页 */
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
+  query.collegeId = undefined;
+  query.campusCode = undefined;
+  query.enrollTimeRange = undefined;
+  query.activeFlag = undefined;
+  void runLoad();
+}
+
+/** 触发查询（回第一页） */
 function handleSearch() {
   query.pageNo = 1;
   void runLoad();
@@ -342,35 +313,135 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page title="学生档案" description="学籍与公费资格维护；支持转院登记与变更/调动记录查看。">
-    <TableLayout
-      v-model:query-params="query"
-      :table-columns="columns"
-      :table-data="list"
-      :form-items="formItems"
-      :loading="loading"
+  <Page
+    title="学生档案"
+    description="学籍与公费资格维护；支持转院登记与变更/调动记录查看。"
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @query="handleSearch"
-      @reset="handleSearch"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="姓名/学号/身份证"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="学院">
+            <ElSelect
+              v-model="query.collegeId"
+              clearable
+              filterable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption
+                v-for="c in colleges"
+                :key="toIdString(c.id)"
+                :label="c.collegeName"
+                :value="toIdString(c.id)"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="校区">
+            <ElSelect v-model="query.campusCode" clearable placeholder="全部" @change="handleSearch">
+              <ElOption
+                v-for="s in campusSites"
+                :key="s.campusCode"
+                :label="s.campusName || s.campusCode"
+                :value="s.campusCode"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="入学时间" wide>
+            <ElDatePicker
+              v-model="query.enrollTimeRange"
+              type="daterange"
+              value-format="YYYY-MM-DD"
+              range-separator="至"
+              start-placeholder="开始"
+              end-placeholder="结束"
+              clearable
+              @change="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="query.activeFlag"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption label="启用" :value="true" />
+              <ElOption label="停用" :value="false" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新建</ElButton>
       </template>
-      <template #activeFlag="{ row }">
-        <ElTag :type="row.activeFlag ? 'success' : 'warning'">
-          {{ row.activeFlag ? '启用' : '停用' }}
-        </ElTag>
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openDetail(row)">详情</ElButton>
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-        <ElButton link type="primary" @click="toggleActive(row)">
-          {{ row.activeFlag ? '停用' : '启用' }}
-        </ElButton>
-        <ElButton link type="primary" @click="openTransfer(row)">转院</ElButton>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn prop="name" label="姓名" min-width="100" align="center">
+          <template #default="{ row }">{{ cellText(row.name) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="studentNo" label="学号" min-width="120" align="center">
+          <template #default="{ row }">{{ cellText(row.studentNo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="collegeName" label="学院" min-width="120" align="center">
+          <template #default="{ row }">{{ cellText(row.collegeName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="campusCode" label="校区" width="90" align="center">
+          <template #default="{ row }">{{ cellText(row.campusCode) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="phone" label="手机" min-width="110" align="center">
+          <template #default="{ row }">{{ cellText(row.phone) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag :type="row.activeFlag ? 'success' : 'warning'">
+              {{ row.activeFlag ? '启用' : '停用' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="240" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openDetail(row)">详情</ElButton>
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+            <ElButton link type="primary" @click="toggleActive(row)">
+              {{ row.activeFlag ? '停用' : '启用' }}
+            </ElButton>
+            <ElButton link type="primary" @click="openTransfer(row)">转院</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog
       v-model="editVisible"
@@ -496,7 +567,7 @@ onMounted(async () => {
     <ElDrawer v-model="drawerVisible" title="学生详情" size="720px" destroy-on-close>
       <ElTabs v-model="detailTab">
         <ElTabPane label="基本信息" name="basic">
-          <ElDescriptions v-if="detail?.student" :column="2" border size="small" class="mb-3">
+          <ElDescriptions v-if="detail?.student" :column="2" border class="mb-3">
             <ElDescriptionsItem label="姓名">{{ detail.student.name }}</ElDescriptionsItem>
             <ElDescriptionsItem label="学号">{{ detail.student.studentNo }}</ElDescriptionsItem>
             <ElDescriptionsItem label="性别">{{
@@ -551,7 +622,7 @@ onMounted(async () => {
           </ElForm>
         </ElTabPane>
         <ElTabPane label="变更记录" name="changes">
-          <ElTable :data="changes" size="small" border>
+          <ElTable :data="changes" border>
             <ElTableColumn prop="changeTime" label="时间" width="160" />
             <ElTableColumn prop="fieldName" label="字段" width="100" />
             <ElTableColumn prop="oldValue" label="改前" min-width="100" />
@@ -560,7 +631,7 @@ onMounted(async () => {
           </ElTable>
         </ElTabPane>
         <ElTabPane label="调动记录" name="transfers">
-          <ElTable :data="transfers" size="small" border>
+          <ElTable :data="transfers" border>
             <ElTableColumn prop="effectiveDate" label="生效日" width="110" />
             <ElTableColumn prop="fromCampusCode" label="原校区" width="90" />
             <ElTableColumn prop="toCampusCode" label="新校区" width="90" />

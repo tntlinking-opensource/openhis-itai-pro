@@ -23,8 +23,13 @@ public interface InpatientDoctorStationTcmConstants {
     /** EX-IP-TCM-102：病证组被医嘱引用。 */
     String MSG_CONDITION_REFERENCED = "先撤销或调整相关处方后再删";
 
-    /** EX-IP-TCM-103：已执行/已发药/不可回退费用。 */
-    String MSG_REVOKE_BLOCKED = "已执行、已发药或费用不可回退，无法签退";
+    /**
+     * EX-IP-TCM-103 中药签退门控兜底提示；运行时由 {@code InpatientAdviceRevokeGate} 分因拼装。
+     *
+     * @see InpatientAdviceRevokeConstants
+     */
+    String MSG_REVOKE_BLOCKED =
+        "该医嘱仍有已执行、待发药、已发药未退完或不可回退费用，无法签退";
 
     /** EX-IP-TCM-104：患者与就诊不匹配。 */
     String MSG_PATIENT_ENCOUNTER_MISMATCH = "请先选择患者";
@@ -32,8 +37,8 @@ public interface InpatientDoctorStationTcmConstants {
     /** EX-IP-TCM-105：持久化失败。 */
     String MSG_PERSISTENCE_FAILED = "保存失败，请重试";
 
-    /** EX-IP-TCM-201：病证组缺一病一证。 */
-    String MSG_DIAGNOSIS_GROUP_INCOMPLETE = "每组须同时选择病名与证候";
+    /** 病证组两侧皆空。 */
+    String MSG_DIAGNOSIS_GROUP_INCOMPLETE = "请至少选择病名或证候";
 
     /** EX-IP-TCM-202：主诊组超过 1 个。 */
     String MSG_PRIMARY_GROUP_EXCEEDED = "请只保留一个主诊病证组";

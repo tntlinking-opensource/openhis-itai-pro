@@ -45,6 +45,12 @@ public class VitalSign extends BaseAuditedEntity {
     @Column(name = "type_enum", nullable = false, length = 50)
     private String typeEnum;
 
+    /**
+     * 护理子单据种类（{@code RECORD}/{@code ASSESSMENT} 等）；体温单为空。
+     */
+    @Column(name = "doc_kind", length = 50)
+    private String docKind;
+
     /** 业务单号，租户内唯一（BR-VS-002）。 */
     @Column(name = "bus_no", nullable = false, length = 100)
     private String busNo;

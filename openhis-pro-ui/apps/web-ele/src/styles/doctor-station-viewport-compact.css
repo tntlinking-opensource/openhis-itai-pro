@@ -9,15 +9,40 @@ html.layout-viewport-compact .doctor-patient-list {
   --doctor-queue-width: 228px;
 }
 
-html.layout-viewport-compact .doctor-patient-list__header {
-  gap: 6px;
-  padding: 6px 8px 0;
+html.layout-viewport-compact .doctor-patient-list__filter {
+  gap: 4px;
+  padding: 4px 2px 2px;
 }
 
-html.layout-viewport-compact .doctor-patient-list__scroll {
-  padding-right: 8px;
-  padding-left: 8px;
+html.layout-viewport-compact .doctor-queue-search-row {
+  padding: 4px 2px 6px;
 }
+
+html.layout-viewport-compact .doctor-queue-status-tabs {
+  gap: 2px;
+  padding-right: 2px;
+}
+
+html.layout-viewport-compact .doctor-queue-status-tab {
+  padding: 0 2px;
+  font-size: 14px;
+}
+
+html.layout-viewport-compact .doctor-queue-status-tab em {
+  font-size: 11px;
+}
+
+html.layout-viewport-compact .doctor-queue-day__nav {
+  width: 20px;
+}
+
+html.layout-viewport-compact .doctor-queue-day__date {
+  min-width: 42px;
+  padding: 0;
+  font-size: 14px;
+}
+
+/* 列表满宽：窄屏也不再给 scroll 左右内边距 */
 
 html.layout-viewport-compact
   .doctor-patient-list__card-list.space-y-2
@@ -174,7 +199,8 @@ html.layout-viewport-compact .diagnosis-list-panel {
 }
 
 html.layout-viewport-compact .diagnosis-list-body {
-  --diagnosis-quick-tree-width: 228px;
+  /* compact：同医嘱组套侧栏 DOCTOR_STATION_TEMPLATE_SIDEBAR_WIDTH_PX */
+  --diagnosis-quick-tree-width: 208px;
   gap: 6px;
 }
 
@@ -217,15 +243,19 @@ html.layout-viewport-compact .tcm-herb-grid {
   padding: 8px;
 }
 
-/* ========== 业务 Tab / 区块工具条 ========== */
-html.layout-viewport-compact .doctor-header__tab.h-7 {
-  height: 26px;
-  padding-right: 10px;
-  padding-left: 10px;
+/* ========== 业务 Tab：窄屏页签/当前接诊行一起 36 ========== */
+html.layout-viewport-compact .doctor-station-shell {
+  --doctor-align-tab-h: 36px;
 }
 
 html.layout-viewport-compact .doctor-header__tab-strip {
-  padding-top: 2px;
+  padding-top: 0;
+}
+
+html.layout-viewport-compact .doctor-header__tab {
+  padding-right: 12px;
+  padding-left: 12px;
+  font-size: 14px;
 }
 
 html.layout-viewport-compact .medical-record-form__toolbar {

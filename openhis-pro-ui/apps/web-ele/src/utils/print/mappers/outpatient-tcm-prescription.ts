@@ -8,11 +8,15 @@ import {
   resolvePrescriptionPaperTypeLine1,
   resolvePrescriptionPaperTypeLine2,
 } from '#/utils/print/resolve-prescription-paper-type';
-import { TCM_RX_PRINT_HERB_WEIGHT_PER_DOSE } from '#/utils/print/outpatient-tcm-rx-print.config';
+import {
+  TCM_RX_PRINT_HERB_WEIGHT_PER_DOSE,
+  TCM_RX_PRINT_MERGE_SAME_HERB_LOTS,
+} from '#/utils/print/outpatient-tcm-rx-print.config';
 import {
   buildTcmHerbGridRowsFromSlipRows,
   buildTcmHerbGridRowsFromSlipRowsForRxPrint,
   buildTcmPrescriptionUsageTextFromSlipHead,
+  mergeTcmSlipRowsBySameHerbLots,
   type TcmHerbGridDisplayRow,
 } from '#/utils/tcm-prescription-display';
 
@@ -86,10 +90,12 @@ function resolveConditionSummaryText(
 }
 
 function buildTcmHerbRows(rows: EncounterMedicationDispenseSlipRowDto[]): TcmHerbGridDisplayRow[] {
+  const source =
+    TCM_RX_PRINT_MERGE_SAME_HERB_LOTS === true ? mergeTcmSlipRowsBySameHerbLots(rows) : rows;
   if (TCM_RX_PRINT_HERB_WEIGHT_PER_DOSE === true) {
-    return buildTcmHerbGridRowsFromSlipRowsForRxPrint(rows);
+    return buildTcmHerbGridRowsFromSlipRowsForRxPrint(source);
   }
-  return buildTcmHerbGridRowsFromSlipRows(rows);
+  return buildTcmHerbGridRowsFromSlipRows(source);
 }
 
 function buildTcmUsageText(head: EncounterMedicationDispenseSlipRowDto): string {

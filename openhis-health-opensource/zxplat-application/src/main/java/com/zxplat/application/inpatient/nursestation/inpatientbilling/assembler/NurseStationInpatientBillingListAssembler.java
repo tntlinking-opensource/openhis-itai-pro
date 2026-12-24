@@ -12,6 +12,8 @@ import com.zxplat.application.inpatient.nursestation.orderaudit.support.NurseSta
 import com.zxplat.application.inpatient.nursestation.orderaudit.dto.NurseStationOrderViewDisplayContext;
 import com.zxplat.application.inpatient.nursestation.orderaudit.dto.NurseStationOrderViewDisplayCore;
 import com.zxplat.application.inpatient.nursestation.orderaudit.dto.NurseStationOrderViewListDetailIndex;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationAnesthesiaApplyScopeSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
@@ -24,6 +26,7 @@ import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.ReadModelOrderTypeConstants;
+import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.workflow.devicerequest.queries.model.DeviceRequestListModel;
 import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestQueryService;
@@ -67,6 +70,10 @@ public class NurseStationInpatientBillingListAssembler {
     private final DeviceRequestQueryService deviceRequestQueryService;
     /** 划价/补费操作人姓名批量解析。 */
     private final PractitionerQueryService practitionerQueryService;
+    /** 麻醉申请方号口径（护士站医嘱计费剔除麻醉父项）。 */
+    private final InpatientNurseStationAnesthesiaApplyScopeSupport anesthesiaApplyScopeSupport;
+    /** 手术工作站父项口径（剔除申请单术式 / 手术嘱托；保留临时医嘱裸类目 24）。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
 
     /**
      * 已划价列表行展示事实（产品名、数量、单位、患者、操作人；OrderInfo 缺字段时回源写表）。
@@ -400,6 +407,7 @@ public class NurseStationInpatientBillingListAssembler {
      * @param pricedRowFactsByOrderId orderId → 展示事实
      * @param recordedTimeByServiceRequestId 诊疗请求 id → Procedure.recorded_time（客户可见）
      * @param displayTimeByDeviceRequestId   耗材请求 id → 发放/拣配展示时刻（客户可见）
+     * @param pricingChargeSourceEnum Charge 分轨码（nurse/surgery/anesthesia-pricing）；空则护士站默认
      * @return 按 encounter 分组的已划价行
      */
     public List<NurseStationPricingPatientGroupDto> assemblePricedOrderGroups(
@@ -409,10 +417,13 @@ public class NurseStationInpatientBillingListAssembler {
         Map<Long, String> primaryDispenseStatusByDeviceReqId,
         Map<Long, PricedOrderRowFacts> pricedRowFactsByOrderId,
         Map<Long, LocalDateTime> recordedTimeByServiceRequestId,
-        Map<Long, LocalDateTime> displayTimeByDeviceRequestId) {
+        Map<Long, LocalDateTime> displayTimeByDeviceRequestId,
+        String pricingChargeSourceEnum) {
         if (skeleton == null || skeleton.isEmpty()) {
             return new ArrayList<>();
         }
+        // Pre：空分轨回落护士划价，禁止误用整族串页
+        String chargeSourceScope = this.resolvePricingChargeSourceScope(pricingChargeSourceEnum);
         Map<Long, List<NurseStationPricedOrderRowDto>> byEncounter = new LinkedHashMap<>();
         for (InpatientOrderListSkeleton order : skeleton) {
             if (order == null || order.getEncounterId() == null) {
@@ -420,7 +431,8 @@ public class NurseStationInpatientBillingListAssembler {
             }
             NurseStationPricedOrderRowDto row = this.mapPricedRow(
                 order, chargeByServiceId, dispenseIdsByDeviceReqId, primaryDispenseStatusByDeviceReqId,
-                pricedRowFactsByOrderId, recordedTimeByServiceRequestId, displayTimeByDeviceRequestId);
+                pricedRowFactsByOrderId, recordedTimeByServiceRequestId, displayTimeByDeviceRequestId,
+                chargeSourceScope);
             if (row == null) {
                 continue;
             }
@@ -437,7 +449,32 @@ public class NurseStationInpatientBillingListAssembler {
     }
 
     /**
-     * 补费父医嘱是否排除（转科/出院/护理类与 IF-IP-EXE-01、ATD-03 同源）。
+     * 解析已划价/冲销 Charge 分轨码（三方互斥）。
+     *
+     * @param pricingChargeSourceEnum 请求分轨；可空
+     * @return 非空 nurse-pricing / surgery-pricing / anesthesia-pricing
+     */
+    public String resolvePricingChargeSourceScope(String pricingChargeSourceEnum) {
+        String raw = StringUtils.trimToNull(pricingChargeSourceEnum);
+        // 空：护士站住院记账默认仅护士划价
+        if (raw == null) {
+            return GenerateSource.NURSE_PRICING.getCode();
+        }
+        if (GenerateSource.NURSE_PRICING.getCode().equals(raw)
+            || GenerateSource.SURGERY_PRICING.getCode().equals(raw)
+            || GenerateSource.ANESTHESIA_PRICING.getCode().equals(raw)) {
+            return raw;
+        }
+        // 非法码回落护士站，避免误开整族
+        return GenerateSource.NURSE_PRICING.getCode();
+    }
+
+    /**
+     * 补费父医嘱是否排除（转科/出院/护理 + 手麻父项）。
+     *
+     * <p>转科/出院/护理与 IF-IP-EXE-01、ATD-03 同源。主术式补费迁手术站（**BR-IP-PRC-036**）；
+     * 麻醉诊疗/AA 不作补费父项（麻醉仅工作站直接划价）。护士站「医嘱计费」不再列出上述行，
+     * 已划价列表一律按 Charge {@code generate_source} 分轨，不刷历史。</p>
      *
      * @param order 列表骨架
      * @param index 医嘱明细索引
@@ -452,7 +489,47 @@ public class NurseStationInpatientBillingListAssembler {
         Long requestId = orderViewListAssembler.resolveRequestId(order);
         ServiceRequestListModel svcDetail = index.getSvcDetailById().get(requestId);
         String serviceCategory = orderViewListAssembler.resolveServiceCategoryEnum(order, svcDetail);
-        return orderViewListAssembler.isExcludedFromNurseStationExecuteList(serviceCategory);
+        // 转科/出院/护理：不经医嘱计费 Tab
+        if (orderViewListAssembler.isExcludedFromNurseStationExecuteList(serviceCategory)) {
+            return true;
+        }
+        // 手麻父项：迁工作站，护士站医嘱计费不再挂入口
+        return this.isHandMazuSupplementParent(order, svcDetail, serviceCategory);
+    }
+
+    /**
+     * 是否手术/麻醉补费父项（列表侧；<strong>不含</strong>术前嘱托、临时医嘱裸类目 24）。
+     *
+     * <p>与写核手麻父项口径对齐：国临术式 PD / 手术嘱托 / 麻醉诊疗；术前嘱托与临时医嘱开的
+     * 手术收费项（类目 24 无 PD）仍可走护士站普通补费（{@code nurse-pricing}）。</p>
+     *
+     * @param order           列表骨架
+     * @param svcDetail       诊疗明细；可空
+     * @param serviceCategory 已解析类目 code；可空
+     * @return true=手术工作站父项或麻醉诊疗父项，应从护士站 IF-IP-PRC-03 剔除
+     */
+    private boolean isHandMazuSupplementParent(
+        InpatientOrderListSkeleton order,
+        ServiceRequestListModel svcDetail,
+        String serviceCategory) {
+        String category = StringUtils.trimToNull(serviceCategory);
+        // 麻醉诊疗类目 25
+        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA.equals(category)) {
+            return true;
+        }
+        // 手术工作站父项（PD 术式 / 手术嘱托）；裸类目 24 临时医嘱不剔除
+        if (svcDetail != null && this.surgeryApplyScopeSupport.matchesSurgeryApply(svcDetail)) {
+            return true;
+        }
+        String prescriptionNo = null;
+        if (order != null) {
+            prescriptionNo = order.getPrescriptionNo();
+        }
+        if (svcDetail != null && StringUtils.isEmpty(prescriptionNo)) {
+            prescriptionNo = svcDetail.getPrescriptionNo();
+        }
+        // AA 方号麻醉申请诊疗（无类目 25 时的兼容口径）
+        return anesthesiaApplyScopeSupport.matchesAnesthesiaApply(prescriptionNo);
     }
 
     /**
@@ -518,7 +595,8 @@ public class NurseStationInpatientBillingListAssembler {
      * @param dispenseIdsByDeviceReqId 耗材发放索引
      * @param primaryDispenseStatusByDeviceReqId 主发放状态码
      * @param pricedRowFactsByOrderId   展示事实
-     * @return 已划价行
+     * @param chargeSourceScope         本站允许的 Charge generate_source
+     * @return 已划价行；无本站 Charge 则 null（异域划价不串页）
      */
     private NurseStationPricedOrderRowDto mapPricedRow(
         InpatientOrderListSkeleton order,
@@ -527,18 +605,23 @@ public class NurseStationInpatientBillingListAssembler {
         Map<Long, String> primaryDispenseStatusByDeviceReqId,
         Map<Long, PricedOrderRowFacts> pricedRowFactsByOrderId,
         Map<Long, LocalDateTime> recordedTimeByServiceRequestId,
-        Map<Long, LocalDateTime> displayTimeByDeviceRequestId) {
+        Map<Long, LocalDateTime> displayTimeByDeviceRequestId,
+        String chargeSourceScope) {
         Long serviceId = order.getOrderId();
         if (ReadModelOrderTypeConstants.DEVICE_REQUEST.equals(order.getOrderType())) {
             serviceId = order.getOrderId();
         }
         // Charge 与 service_request / device_request 同 id 关联；读侧已 excludeSupersededSettledLines，此处仅按状态择优
         List<ChargeItem> charges = chargeByServiceId.get(serviceId);
-        // 净额已冲销为 0 的划价行不进已划价列表（BR-IP-PRC-024 冲销后剔除）
-        if (this.isNursePricingFullyOffset(charges)) {
+        // 净额已冲销为 0 的本站划价行不进已划价列表（BR-IP-PRC-024 冲销后剔除）
+        if (this.isScopedPricingFullyOffset(charges, chargeSourceScope)) {
             return null;
         }
-        ChargeItem charge = this.resolvePrimaryLinkedCharge(charges);
+        ChargeItem charge = this.resolvePrimaryLinkedCharge(charges, chargeSourceScope);
+        // 无本站分轨 Charge：异域划价（手术/麻醉/护士）不进本页
+        if (charge == null) {
+            return null;
+        }
         NurseStationPricedOrderRowDto row = new NurseStationPricedOrderRowDto();
         row.setListRowKey(String.valueOf(order.getOrderId()) + GeneralSharedConstants.PRODUCT_DEFINITION_COMPOSITE_KEY_SEPARATOR
             + order.getOrderType());
@@ -643,29 +726,24 @@ public class NurseStationInpatientBillingListAssembler {
     }
 
     /**
-     * 同锚点多条 Charge 取列表展示行：状态不同则优先 {@code PENDING_SETTLEMENT}（反结再生），不比 id。
+     * 择优关联费用：仅本站分轨 Charge；优先未冲销正向待结算，其次同码任意态父账单。
      *
-     * <p>正常路径下 AppService 已 {@code excludeSupersededSettledLines=true}，同锚点应只剩一条有效行；
-     * 若过滤未完全生效，仍按状态兜底避免绑定源 {@code SETTLED}。</p>
-     *
-     * @param charges 同 service_id 关联费用
-     * @return 展示用费用行；无有效行时 null
+     * @param charges           同锚点费用列表
+     * @param chargeSourceScope 本站允许的 generate_source
+     * @return 主展示费用；无本站分轨则 null
      */
-    /**
-     * 择优关联费用：优先未冲销的正向待结算护士划价行（含反结再生正向），其次任意待结算行。
-     *
-     * @param charges 同锚点费用列表
-     * @return 主展示费用；无则 null
-     */
-    private ChargeItem resolvePrimaryLinkedCharge(List<ChargeItem> charges) {
-        if (charges == null || charges.isEmpty()) {
+    private ChargeItem resolvePrimaryLinkedCharge(List<ChargeItem> charges, String chargeSourceScope) {
+        if (charges == null || charges.isEmpty() || StringUtils.isEmpty(chargeSourceScope)) {
             return null;
         }
         String pendingCode = ChargeItemStatus.PENDING_SETTLEMENT.getCode();
         Set<Long> offsetSourceIds = new HashSet<>();
         for (ChargeItem row : charges) {
-            // 仅冲销负向留痕计入已冲销源；反结再生正向的 refund_id 不计入
+            // 仅同码冲销负向留痕计入已冲销源
             if (row == null || !row.isPricingOffsetLine()) {
+                continue;
+            }
+            if (!chargeSourceScope.equals(row.getGenerateSourceEnum())) {
                 continue;
             }
             if (!pendingCode.equals(row.getStatusEnum())) {
@@ -681,8 +759,8 @@ public class NurseStationInpatientBillingListAssembler {
             if (row.getParentId() != null) {
                 continue;
             }
-            // 优先正向未冲销护士站划价族行（含麻醉划价、反结再生正向），避免冲销负行抢占展示
-            if (GenerateSource.isNurseStationPricingFamilyCode(row.getGenerateSourceEnum())
+            // 仅本站分轨正向未冲销行（含反结再生正向）
+            if (chargeSourceScope.equals(row.getGenerateSourceEnum())
                 && !row.isPricingOffsetLine()
                 && row.getQuantityValue() != null
                 && row.getQuantityValue().signum() > 0
@@ -690,15 +768,20 @@ public class NurseStationInpatientBillingListAssembler {
                 return row;
             }
         }
-        // 回落：待结算的父账单（子项账单不展示）
+        // 回落：同码待结算父账单
         for (ChargeItem row : charges) {
-            if (row != null && pendingCode.equals(row.getStatusEnum()) && row.getParentId() == null) {
+            if (row != null
+                && pendingCode.equals(row.getStatusEnum())
+                && row.getParentId() == null
+                && chargeSourceScope.equals(row.getGenerateSourceEnum())) {
                 return row;
             }
         }
-        // 再回落：任意状态的父账单
+        // 再回落：同码任意状态父账单（已结算展示）
         for (ChargeItem row : charges) {
-            if (row != null && row.getParentId() == null) {
+            if (row != null
+                && row.getParentId() == null
+                && chargeSourceScope.equals(row.getGenerateSourceEnum())) {
                 return row;
             }
         }
@@ -706,18 +789,23 @@ public class NurseStationInpatientBillingListAssembler {
     }
 
     /**
-     * 判定护士划价锚点费用是否已整行冲销（待结算 nurse-pricing 净额为 0）。
+     * 判定本站分轨划价是否已整行冲销（同码父账单净额为 0）。
      *
-     * @param charges 同锚点费用列表
+     * <p>轧差须覆盖<strong>待结算与已结算</strong>（含拟退/已退）：冲销后出院结算时正负行均变
+     * {@code SETTLED}，若只轧 {@code PENDING_SETTLEMENT} 会把已对冲的「J型导管」等仍挂回已划价/手术展开
+     * （违反 {@code BR-IP-PRC-024}）。须同时见到冲销负向留痕，避免零价正向被误剔。</p>
+     *
+     * @param charges           同锚点费用列表
+     * @param chargeSourceScope 本站允许的 generate_source
      * @return true 表示已完全冲销，应从已划价列表剔除
      */
-    private boolean isNursePricingFullyOffset(List<ChargeItem> charges) {
-        if (charges == null || charges.isEmpty()) {
+    private boolean isScopedPricingFullyOffset(List<ChargeItem> charges, String chargeSourceScope) {
+        if (charges == null || charges.isEmpty() || StringUtils.isEmpty(chargeSourceScope)) {
             return false;
         }
-        String pendingCode = ChargeItemStatus.PENDING_SETTLEMENT.getCode();
         BigDecimal netTotal = BigDecimal.ZERO;
-        boolean hasNursePricingPending = false;
+        boolean hasScopedCharge = false;
+        boolean hasOffsetLine = false;
         for (ChargeItem row : charges) {
             if (row == null) {
                 continue;
@@ -726,23 +814,49 @@ public class NurseStationInpatientBillingListAssembler {
             if (row.getParentId() != null) {
                 continue;
             }
-            if (!pendingCode.equals(row.getStatusEnum())) {
+            // 仅本站分轨（护士/手术/麻醉互不轧差）
+            if (!chargeSourceScope.equals(row.getGenerateSourceEnum())) {
                 continue;
             }
-            // 护士划价 / 麻醉划价待结算净额
-            if (!GenerateSource.isNurseStationPricingFamilyCode(row.getGenerateSourceEnum())) {
+            // 待结/已结/拟退/已退均参与轧差；冲销后结算正负同为 SETTLED
+            if (!this.isPricingListNetStatus(row.getStatusEnum())) {
                 continue;
             }
-            hasNursePricingPending = true;
+            hasScopedCharge = true;
+            if (row.isPricingOffsetLine()) {
+                hasOffsetLine = true;
+            }
             if (row.getTotalPrice() != null) {
                 netTotal = netTotal.add(row.getTotalPrice());
             }
         }
-        // 无护士站划价族待结算行则不按冲销剔除（可能仅有其他来源）
-        if (!hasNursePricingPending) {
+        // 无本站有效行、或未见冲销负向、或净额非 0：保留展示
+        if (!hasScopedCharge || !hasOffsetLine) {
             return false;
         }
         return netTotal.signum() == 0;
+    }
+
+    /**
+     * 已划价列表冲销轧差纳入的费用状态（待结 + 结算后正负成对）。
+     *
+     * @param statusEnum ChargeItem.status_enum
+     * @return true 时计入净额
+     */
+    private boolean isPricingListNetStatus(String statusEnum) {
+        if (StringUtils.isEmpty(statusEnum)) {
+            return false;
+        }
+        if (ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(statusEnum)) {
+            return true;
+        }
+        if (ChargeItemStatus.SETTLED.getCode().equals(statusEnum)) {
+            return true;
+        }
+        if (ChargeItemStatus.REFUNDING.getCode().equals(statusEnum)) {
+            return true;
+        }
+        return ChargeItemStatus.REFUNDED.getCode().equals(statusEnum);
     }
 
     /**

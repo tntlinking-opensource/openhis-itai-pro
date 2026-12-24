@@ -113,6 +113,8 @@
 | `encounterTypeEnum` | `Integer` | 否 | 子类型；空=全部可见 |
 | `content` | `String` | 否 | 模板 JSON（TEXT） |
 | `enabled` | `Boolean` | 是 | 启用；医生站默认仅见 true；**BR-EMR-TPL-003** |
+| `parentId` | `Long` | 否 | 父文件夹 id；仅非文件夹且个人/科室；**BR-EMR-TPL-005～007** |
+| `folder` | `Boolean` | 是 | 列 `is_folder`；同表一层文件夹；默认 false；**BR-EMR-TPL-005/006/008** |
 | `tenantId` | `Long` | 是 | `BaseAuditedEntity`；租户隔离 |
 | `createdAt` | `LocalDateTime` | 系统 | 审计 |
 | `updatedAt` | `LocalDateTime` | 系统 | 审计 |
@@ -141,6 +143,7 @@
 - `TemplateRepository extends JpaRepository<Template, Long>, JpaSpecificationExecutor<Template>`
 - `Optional<Template> findByIdAndIsDeletedFalse(Long id)`
 - `Optional<Template> findByCodeAndIsDeletedFalse(String code)`
+- `List<Template> findByParentIdAndIsDeletedFalse(Long parentId)`（删文件夹清空子挂载）
 - 列表/站别可见：**Specification** 或命名查询；软删由框架 `deletedFilter` 与显式 `isDeleted=false` 谓词一致
 
 **说明**：框架已统一软删过滤时，禁止冗余堆砌 `…AndIsDeletedFalse` 于所有方法名；编码唯一、按 id 加载等**写路径**须显式查未删行。
@@ -215,27 +218,29 @@
 | 字段 | 类型 | 说明 |
 | ---- | ---- | ---- |
 | `name` | `String` | 名称 |
-| `code` | `String` | 唯一编码；空则实现生成策略须在 App 层拍板 |
+| `code` | `String` | 唯一编码；空则领域 `allocateTemplateCode`（`TPL`+UUID） |
 | `documentTypeCode` | `String` | 文书类型 |
 | `scopeLevel` | `String` | PERSONAL / DEPARTMENT / HOSPITAL |
 | `organizationId` | `Long` | DEPARTMENT 时必填 |
 | `ownerPractitionerId` | `Long` | PERSONAL 时必填 |
 | `encounterClassCode` | `String` | AMB / IMP / OBSENC |
 | `encounterTypeEnum` | `Integer` | 可选子类型 |
-| `content` | `String` | 模板 JSON |
+| `content` | `String` | 模板 JSON；文件夹时强制 null |
 | `enabled` | `Boolean` | 默认 true |
+| `parentId` | `Long` | 父文件夹；全院/文件夹自身禁挂 |
+| `folder` | `Boolean` | true=建文件夹节点 |
 
 | 绑定项 | 内容 |
 | ------ | ---- |
-| `entityInvariantMethod` | `applyScopeFields` + 编码唯一检查 |
+| `entityInvariantMethod` | `applyScopeFields` + 编码唯一检查 + `applyFolderAndParentOnCreate` |
 | `statusTransitionMethod` | N/A |
-| `repositoryChecks` | `findByCodeAndIsDeletedFalse(code)` 不存在 |
+| `repositoryChecks` | `findByCodeAndIsDeletedFalse(code)` 不存在；挂父时 `findByIdAndIsDeletedFalse(parentId)` 且 `folder=true` |
 | `eventPublishAnchor` | N/A（本期无事件） |
 | `unitTestCaseId` | TC-EMR-TPL-W-001 |
 
-**方法契约摘要**：**前置**—`code` 若提供则租户内未占用；`TemplateScopeValidator.validateForSave` 通过；医生站路径由 App 解析会话后写入 Command。**持久化**—insert `Template` 一行。**失败**—编码冲突 `IllegalArgumentException`；范围不合法 `ValidationException`。**事件**—无。
+**方法契约摘要**：**前置**—`code` 空则分配 `TPL`+UUID，非空则租户内未占用；`TemplateScopeValidator.validateForSave` 通过；文件夹/父挂载满足 **BR-EMR-TPL-005～007**；医生站路径由 App 解析会话后写入 Command。**持久化**—insert `Template` 一行。**失败**—编码冲突 / 全院文件夹 / 多层父 / 父非文件夹或范围不一致 → `IllegalArgumentException`；范围不合法 `ValidationException`。**事件**—无。
 
-**注释锚点**：校验编码 → 校验范围 → 组装实体 → `repository.save` → 返回实体。
+**注释锚点**：校验编码 → 校验范围 → 组装实体 → `applyFolderAndParentOnCreate` → `repository.save` → 返回实体。
 
 ---
 
@@ -258,20 +263,22 @@
 | `ownerPractitionerIdSpecified` | `boolean` | 是否覆盖 owner |
 | `encounterClassCode` | `String` | 可选 |
 | `encounterTypeEnum` | `Integer` | 可选 |
-| `content` | `String` | 可选 |
+| `content` | `String` | 可选；文件夹忽略 |
 | `enabled` | `Boolean` | 可选 |
+| `parentId` | `Long` | 可选；可 null 取消分组 |
+| `parentIdSpecified` | `boolean` | 是否覆盖 parentId |
 
 | 绑定项 | 内容 |
 | ------ | ---- |
-| `entityInvariantMethod` | `applyScopeFields`（范围变更时） |
+| `entityInvariantMethod` | `applyScopeFields`（范围变更时）；`applyParentIdOnUpdate`（`parentIdSpecified`） |
 | `statusTransitionMethod` | N/A |
-| `repositoryChecks` | `findByIdAndIsDeletedFalse(id)` 存在；改 code 时 `findByCodeAndIsDeletedFalse` 非他行 |
+| `repositoryChecks` | `findByIdAndIsDeletedFalse(id)` 存在；改 code 时 `findByCodeAndIsDeletedFalse` 非他行；改父同 create |
 | `eventPublishAnchor` | N/A |
 | `unitTestCaseId` | TC-EMR-TPL-W-002 |
 
-**方法契约摘要**：**前置**—记录存在且未软删。**持久化**—增量 update。**失败**—不存在 `IllegalArgumentException`；编码冲突。**事件**—无。
+**方法契约摘要**：**前置**—记录存在且未软删。**持久化**—增量 update；文件夹可改名，不可挂父；模板可改 `parentId`。**失败**—不存在 / 编码冲突 / 文件夹规则 → `IllegalArgumentException`。**事件**—无。
 
-**注释锚点**：loadById → 合并字段 → 范围重验 → save。
+**注释锚点**：loadById → 合并字段 → 范围重验 → `applyParentIdOnUpdate` → save。
 
 ---
 
@@ -293,9 +300,9 @@
 | `eventPublishAnchor` | N/A |
 | `unitTestCaseId` | TC-EMR-TPL-W-003 |
 
-**方法契约摘要**：**前置**—id 有效（空 id 由 App noop）。**持久化**—逻辑删。**失败**—不存在则抛错。**事件**—无。
+**方法契约摘要**：**前置**—id 有效（空 id 由 App noop）。**持久化**—若为文件夹则先 `findByParentIdAndIsDeletedFalse` 清空子模板 `parent_id`，再逻辑删。**失败**—不存在则抛错。**事件**—无。
 
-**注释锚点**：load → markDeleted → save。
+**注释锚点**：load →（文件夹）清子 parent → markDeleted → save。
 
 ---
 
@@ -344,9 +351,9 @@
 | `eventPublishAnchor` | N/A |
 | `unitTestCaseId` | TC-EMR-TPL-W-005 |
 
-**方法契约摘要**：**前置**—源存在；新 code 不冲突。**持久化**—insert 新行，复制 scope/content/enabled 等。**失败**—源不存在或编码冲突。**事件**—无。
+**方法契约摘要**：**前置**—源存在且**非文件夹**（**BR-EMR-TPL-008**）；新 code 空则分配，非空则不冲突。**持久化**—insert 新行，复制 scope/content/enabled；`parentId` 继承源（全院强制 null）。**失败**—源不存在、文件夹、编码冲突。**事件**—无。
 
-**注释锚点**：load 源 → 克隆字段 → 赋新 code/name → save。
+**注释锚点**：load 源 → 拒文件夹 → 克隆字段 → 赋新 code/name → save。
 
 ---
 
@@ -374,7 +381,11 @@
 | BR-EMR-TPL-001 | 创建/改 code/copy 前 `findByCodeAndIsDeletedFalse`；冲突拒绝 |
 | BR-EMR-TPL-002 | `TemplateScopeValidator.validateForSave`：PERSONAL 要 owner；DEPARTMENT 要 organizationId；HOSPITAL 清空 owner/org |
 | BR-EMR-TPL-003 | 读侧 `listForStation` / 医生站：`enabled=true` + 站别 `encounterClassCode` + 范围可见性 OR |
-| BR-EMR-TPL-004 | 软删后读写默认不可见；`deleteTemplate` 仅置 `isDeleted` |
+| BR-EMR-TPL-004 | 软删后读写默认不可见；`deleteTemplate` 置 `isDeleted`（文件夹先清子 `parent_id`） |
+| BR-EMR-TPL-005 | HOSPITAL 拒绝 `folder=true` 与非空 `parentId` |
+| BR-EMR-TPL-006 | 文件夹 `parentId` 必须空；禁止再挂父文件夹 |
+| BR-EMR-TPL-007 | `resolveValidParentId`：父存在、`folder=true`、scope 与模板一致 |
+| BR-EMR-TPL-008 | 文件夹无 content/documentType；`copyTemplate` 拒文件夹 |
 
 ---
 
@@ -415,7 +426,7 @@
 - [ ] `TemplateScopeValidator` 覆盖 BR-EMR-TPL-002
 - [ ] 读侧分页 total 与过滤口径一致（禁止先分页后内存丢行）
 - [ ] 单元测试 TC-EMR-TPL-W-001～005、R-001～004 可映射到不变式
-- [ ] 与 DM-EMR-002 v1.0 无未标注字段/方法漂移
+- [ ] 与 DM-EMR-002 v1.2 无未标注字段/方法漂移（含 `parentId`/`folder`）
 
 ---
 
@@ -442,7 +453,7 @@
 - [ ] §1.4 硬门禁：标题、输入表、§1～§11 顺序、§5.1 五块、定稿节、结束语
 - [ ] §4.2 字段不少于 DM §3.1
 - [ ] §5.1 每块含命令文件、字段全集、绑定项、方法契约摘要
-- [ ] §6 覆盖 BR-EMR-TPL-001～004
+- [ ] §6 覆盖 BR-EMR-TPL-001～008
 - [ ] §7 无事件已显式一行
 - [ ] Mode B 落点（AppService）已标注
 
@@ -461,5 +472,12 @@
 | **总分** | **100** | **98，可进入代码会话** |
 
 ---
+
+### 变更记录
+
+| 日期 | 说明 |
+| ---- | ---- |
+| 2026-12-02 | **代码先行回写**：create/copy 时 `code` 可空，领域分配 `TPL`+UUID |
+| 2026-10-26 | **代码先行回写**：同表一层文件夹（`parentId`/`folder`）、Create/Update/Delete/Copy 契约、**BR-EMR-TPL-005～008**；对齐 DM-EMR-002 v1.2 |
 
 **本 SDD 正文结束。**

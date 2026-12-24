@@ -44,6 +44,7 @@ import {
 } from '#/api/inpatient/pharmacy-daily-settlement';
 import { useRequest } from '#/hooks/use-request';
 import { downloadPharmacyDailySettlementExcel } from '#/utils/export/pharmacy-daily-settlement-excel';
+import { buildDefaultDateTimeRangeShortcuts } from '#/utils/format/date-picker-shortcuts';
 import { formatPurchaseMoneyDisplay } from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { printPharmacyDailySettlement } from '#/utils/print/print-pharmacy-daily-settlement';
@@ -69,6 +70,8 @@ interface QueryFormState {
 
 const todayStart = dayjs().startOf('day').format('YYYY-MM-DD HH:mm:ss');
 const nowEnd = () => dayjs().format('YYYY-MM-DD HH:mm:ss');
+/** 日结时间查询：展开面板默认快捷时间范围（含时分秒；与收费日结同构） */
+const dateTimeRangeShortcuts = buildDefaultDateTimeRangeShortcuts();
 
 const queryForm = reactive<QueryFormState>({
   dateRange: [todayStart, nowEnd()],
@@ -83,10 +86,14 @@ const practitionerOptions = ref<ApiOptionItem[]>([]);
 const keyDrugTypeOptions = ref<ApiOptionItem[]>([]);
 /** 药品性质下拉（麻/精） */
 const medicinePropertyOptions = ref<ApiOptionItem[]>([]);
+/** 药品类型下拉（西药/中成药等） */
+const categoryOptions = ref<ApiOptionItem[]>([]);
 /** 品规销售排名重点药类型筛选；空=不限（仅前端筛选展示） */
 const productKeyDrugTypeCode = ref('');
 /** 品规销售排名药品性质筛选；空=不限 */
 const productMedicinePropertyCode = ref('');
+/** 品规销售排名药品类型多选；空=不限（仅前端筛选展示） */
+const productMedicationCategoryCodes = ref<string[]>([]);
 /** 品规排序列：净数量或售价总额。 */
 const productSortKey = ref<'netQuantity' | 'saleAmount'>('saleAmount');
 /** 品规排序方向：升序 / 降序（点击表头整格切换，无第三态）。 */
@@ -156,16 +163,18 @@ function sortBySaleAmountDesc<T extends { saleAmount?: string | number }>(rows: 
 }
 
 /**
- * 品规行是否命中重点药类型与药品性质（两框均空=全部通过；同时选时 AND）。
+ * 品规行是否命中重点药类型、药品性质与药品类型（各框空=不限；同时选时 AND）。
  *
  * @param row 品规汇总行
  * @param keyDrugTypeCode 重点药类型 KeyDrugType code
  * @param medicinePropertyCode 药品性质 KeyDrugType code
+ * @param medicationCategoryCodes 药品目录类型码多选
  */
 function matchesProductKeyFilters(
   row: PharmacyDailySettlementProductRowDto,
   keyDrugTypeCode: string,
   medicinePropertyCode: string,
+  medicationCategoryCodes: string[],
 ): boolean {
   if (keyDrugTypeCode) {
     // 基药
@@ -184,6 +193,10 @@ function matchesProductKeyFilters(
     if (keyDrugTypeCode === 'ANTIBIOTIC' && row.antibioticFlag !== true) {
       return false;
     }
+    // 一退两抗
+    if (keyDrugTypeCode === 'ONE_RETREAT_TWO_ANTI' && row.oneRetreatTwoAntiFlag !== true) {
+      return false;
+    }
   }
   if (medicinePropertyCode) {
     const prop = String(row.pharmacologyCategoryCode ?? '');
@@ -197,6 +210,13 @@ function matchesProductKeyFilters(
     }
     // 二类精神药品（药品性质码 5）
     if (medicinePropertyCode === 'PSYCH_TWO' && prop !== '5') {
+      return false;
+    }
+  }
+  // 药品类型多选：行 categoryCode 须落在已选集合
+  if (medicationCategoryCodes.length > 0) {
+    const categoryCode = String(row.categoryCode ?? '');
+    if (!medicationCategoryCodes.includes(categoryCode)) {
       return false;
     }
   }
@@ -252,13 +272,18 @@ function isProductSortActive(key: 'netQuantity' | 'saleAmount'): boolean {
 const categoryRows = computed(() => sortBySaleAmountDesc(previewResult.value?.categoryRows ?? []));
 
 /**
- * 品规销售排名：先重点药筛选，再按表头当前列升/降序排序。
+ * 品规销售排名：先重点药/性质/药品类型筛选，再按表头当前列升/降序排序。
  */
 const productRows = computed(() => {
   const source = previewResult.value?.productRows ?? [];
-  // 先筛重点药类型 + 药品性质（空=不限；同时选 AND）
+  // 先筛重点药类型 + 药品性质 + 药品类型（空=不限；同时选 AND）
   const filtered = source.filter((row) =>
-    matchesProductKeyFilters(row, productKeyDrugTypeCode.value, productMedicinePropertyCode.value),
+    matchesProductKeyFilters(
+      row,
+      productKeyDrugTypeCode.value,
+      productMedicinePropertyCode.value,
+      productMedicationCategoryCodes.value,
+    ),
   );
   const sortKey = productSortKey.value;
   const ascending = productSortOrder.value === 'ascending';
@@ -388,11 +413,13 @@ async function loadPageInit() {
   locationOptions.value = data?.pharmacyOptions ?? [];
   // 药师岗池进下拉；人选非必选（空=不按人过滤）
   practitionerOptions.value = data?.practitionerOptions ?? [];
-  // 重点药类型筛选项（与重点药品报表同构）
+  // 重点药类型 / 药品性质 / 药品类型筛选项（品规销售排名仅前端筛选）
   keyDrugTypeOptions.value = data?.keyDrugTypeOptions ?? [];
   medicinePropertyOptions.value = data?.medicinePropertyOptions ?? [];
+  categoryOptions.value = data?.categoryOptions ?? [];
   productKeyDrugTypeCode.value = '';
   productMedicinePropertyCode.value = '';
+  productMedicationCategoryCodes.value = [];
   resetProductSortToSaleAmountDesc();
   queryForm.practitionerIds = [];
   if (data?.defaultDateFrom) {
@@ -726,10 +753,12 @@ onMounted(async () => {
               type="datetimerange"
               value-format="YYYY-MM-DD HH:mm:ss"
               format="YYYY-MM-DD HH:mm:ss"
-              start-placeholder="开始"
-              end-placeholder="结束"
+              start-placeholder="开始时间"
+              end-placeholder="结束时间"
               :clearable="false"
-              class="!w-[360px]"
+              unlink-panels
+              class="!w-[400px]"
+              :shortcuts="dateTimeRangeShortcuts"
               @change="handleSearch"
             />
           </ElFormItem>
@@ -750,6 +779,25 @@ onMounted(async () => {
                 :key="item.value"
                 :label="item.label"
                 :value="item.value"
+              />
+            </ElSelect>
+          </ElFormItem>
+          <ElFormItem label="药品类型">
+            <ElSelect
+              v-model="productMedicationCategoryCodes"
+              multiple
+              clearable
+              collapse-tags
+              collapse-tags-tooltip
+              filterable
+              placeholder="全部"
+              class="!w-[200px]"
+            >
+              <ElOption
+                v-for="item in categoryOptions"
+                :key="String(item.value)"
+                :label="item.label"
+                :value="String(item.value)"
               />
             </ElSelect>
           </ElFormItem>
@@ -1019,7 +1067,6 @@ onMounted(async () => {
         :data="previewResult?.items ?? []"
         border
         stripe
-        size="small"
         max-height="420"
         row-key="dispenseId"
         @selection-change="handleDispenseSelectionChange"

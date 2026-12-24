@@ -15,6 +15,7 @@ export function toPatientCardPatient(p: NursePatient): OutpatientPatientCardPayl
     receptionTime: null,
     statusEnumText: p.status,
     contractDisplay: p.paymentType ?? null,
+    insutype: p.insutype ?? null,
     pendingExecuteCount: p.pendingExecuteCount,
     hasPendingSupply: p.hasPendingSupply === true,
     riskHint: p.riskHint,

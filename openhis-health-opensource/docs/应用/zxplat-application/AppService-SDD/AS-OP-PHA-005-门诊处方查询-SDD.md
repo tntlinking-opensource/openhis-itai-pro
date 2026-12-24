@@ -1,8 +1,8 @@
 # 门诊处方查询 · 应用服务详细设计（SDD）
 
 > **编码**：AS-OP-PHA-005-SDD  
-> **版本**：v1.12 | **日期**：2026-09-14
-> **编排权威**：`AS-OP-PHA-005-门诊处方查询.md`（**v1.8**）
+> **版本**：v1.14 | **日期**：2026-11-28
+> **编排权威**：`AS-OP-PHA-005-门诊处方查询.md`（**v1.10**）
 > **领域权威**：`DM-MED-003` §6.2.21、`DM-MED-001`、`DM-MED-002`、`DM-ADM-011`、`DM-FIN-001`、`DM-CLN-002`、`DM-ADM-002`、`DM-CUS-015`  
 > **说明**：本 SDD **不维护 Gap 表**；**GAP-OPQ-001 已关闭**；应用层 `outpatient/pharmacy/prescriptionquery/**` 已按本文成码。
 
@@ -185,7 +185,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `defaultAuthoredDateTo` | `String` | 默认开方日止（`yyyy-MM-dd`，本年末日） |
 | `chargeStatusOptions` | `List<OptionDto>` | 收费状态 |
 | `dispenseStatusOptions` | `List<OptionDto>` | 发药状态 |
-| `rxTypeOptions` | `List<OptionDto>` | 术语 355 处方类别 |
+| `rxTypeOptions` | `List<OptionDto>` | 术语 355 处方类别（已排除急诊/儿科与饮片冗余码 9） |
 | `medTypeOptions` | `List<OptionDto>` | 门诊向 `YbMedType`（医保类别） |
 | `contractCategoryOptions` | `List<OptionDto>` | 费用性质三档：自费 / 省医保 / 市医保 |
 | `infusionFilterOptions` | `List<OptionDto>` | 全部/是/否 |
@@ -213,7 +213,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 1 | Gate | `CurrentOperatorResolver#requireOperatorId` | — | 未登录 → EX-OPQ-101 |
 | 2 | Pre | `OutpatientPharmacyPrescriptionQuerySupport#buildChargeStatusOptions` | — | 收费状态下拉 |
 | 3 | Pre | `OutpatientPharmacyPrescriptionQuerySupport#buildDispenseStatusOptions` | — | 发药状态下拉 |
-| 4 | Pre | `TerminologyOptionLoader#loadOptions` | `rx_type_code` / 355 | 处方类别 |
+| 4 | Pre | `TerminologyOptionLoader#loadOptions` + `filterProductRxTypeOptions` | `rx_type_code` / 355 | 处方类别（排除急诊/儿科） |
 | 5 | Pre | `OutpatientPharmacyPrescriptionQuerySupport#buildMedTypeOptions` | 门诊向 `YbMedType` | 医保类别 |
 | 6 | Pre | `OutpatientPharmacyPrescriptionQuerySupport#buildContractCategoryOptions` | 三档 `ContractCategory` | 自费/省医保/市医保 |
 | 7 | Pre | `OutpatientPharmacyPrescriptionQuerySupport#buildInfusionFilterOptions` | — | `ALL`/`YES`/`NO` |
@@ -246,7 +246,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `patientKeyword` | `String` | 否 | 患者姓名/身份证/门诊号等模糊（与队列同族；身份证用于重名定位） |
 | `orderingDepartmentId` | `Long` | 否 | 开单科室组织主键（药嘱 `org_id`）；空=不限 |
 | `prescriptionNo` | `String` | 否 | 处方号**精确**匹配（详情整方重载）；空=不限 |
-| `reviewStatusEnum` | `String` | 否 | `PENDING`/`REVIEWED`；空=不限（**BR-OPQ-017**） |
+| `reviewStatusEnum` | `String` | 否 | `PENDING`/`REVIEWED`；空=不限；PENDING=开立窗已签发 − 有效点评（**不**叠加发放 COMPLETED，**BR-OPQ-017**） |
 | `reasonableFlag` | `Boolean` | 否 | 是否合理；空=不限；与待点评叠用→空结果（**BR-OPQ-018**） |
 | `medicationCategoryCode` | `String` | 否 | 药典 `medication_category_code` / 目录 `category_code`；方级（**BR-OPQ-019**） |
 | `pageNo` | `Integer` | 是 | 1-based |
@@ -497,6 +497,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.14 | 2026-11-28 | IF-OPQ-01：`rxTypeOptions` 过滤急诊/儿科与饮片冗余码 9；对齐 AS v1.10 / **BR-OPQ-008** |
+| v1.13 | 2026-11-27 | **BR-OPQ-017**：待点评筛与发药 COMPLETED 解耦；对齐 AS v1.9 / AS-OP-PHA-007 人工可评口径 |
 | v1.12 | 2026-09-14 | IF-OPQ-02 明细 DTO 增 `chineseHerbsDoseQuantity`（中药付数）；详情方头展示付数；费用性质筛 `listIdsByCategoryEnum` **双码并查**（契约枚举名 ↔ ChargeTypeCategory 数字码） |
 | v1.11 | 2026-09-09 | **BR-OPQ-004**：init 默认开方窗改为本年首末日；对齐 AS v1.7 |
 | v1.10 | 2026-08-29 | 筛增点评状态/是否合理/药品类型（药典 category_code）；init 选项；`resolvedMedicationIdsForCategory` / `resolvedPrescriptionNosForReview`；对齐 AS v1.6 |

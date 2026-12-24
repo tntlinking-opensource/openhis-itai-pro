@@ -46,7 +46,7 @@ function resolveTreatmentContractId(
 
 export function useRegisterBenefit() {
   const benefitSyncing = ref(false);
-  /** 2001/5301/5206 异步拉取中（人员与省市匹配已返回） */
+  /** 2001/5301/5205/5206 异步拉取中（人员与省市匹配已返回） */
   const treatmentSyncing = ref(false);
   const lastYbPreview = ref<null | YbRegisterBenefitPreviewDto>(null);
   const lastYbCardInfo = ref('');
@@ -127,6 +127,7 @@ export function useRegisterBenefit() {
       ...base,
       areaHint: treatment.areaHint ?? base.areaHint,
       cumulativeInfoList: treatment.cumulativeInfoList ?? base.cumulativeInfoList,
+      opspDrugList: treatment.opspDrugList ?? base.opspDrugList,
       opspFilingList: treatment.opspFilingList ?? base.opspFilingList,
       treatmentBlocked: treatment.treatmentBlocked,
       treatmentCheckAlert: treatment.treatmentCheckAlert,
@@ -136,7 +137,7 @@ export function useRegisterBenefit() {
   }
 
   /**
-   * 人员+省市匹配已就绪后，异步补齐 2001/5301/5206。
+   * 人员+省市匹配已就绪后，异步补齐 2001/5301/5205/5206。
    * 2001 失败由后端写入 hint，不阻断慢特病列表合并。
    */
   function scheduleTreatmentLoad(params: {
@@ -162,6 +163,7 @@ export function useRegisterBenefit() {
           medType: params.medType,
           psnNo,
           runCumulativeQuery: true,
+          runOpspDrugQuery: true,
           runOpspFilingQuery: true,
           runTreatmentCheck: true,
         });
@@ -227,6 +229,7 @@ export function useRegisterBenefit() {
           insuplcAdmdvs: lastYbIssuingAreaCode.value.trim() || undefined,
           medType: params.medType,
           runCumulativeQuery: false,
+          runOpspDrugQuery: false,
           runOpspFilingQuery: false,
           runTreatmentCheck: false,
           ybCardInfo: lastYbCardInfo.value,
@@ -323,6 +326,8 @@ export function useRegisterBenefit() {
       insutype: params.insutype,
       medType: params.medType,
       psnNo: params.psnNo,
+      runCumulativeQuery: false,
+      runOpspDrugQuery: false,
       runOpspFilingQuery: false,
       runTreatmentCheck: true,
       ybCardInfo: lastYbCardInfo.value || undefined,

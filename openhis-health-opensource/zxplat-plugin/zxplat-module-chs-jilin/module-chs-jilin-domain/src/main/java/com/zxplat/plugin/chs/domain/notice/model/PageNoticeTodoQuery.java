@@ -6,6 +6,9 @@ package com.zxplat.plugin.chs.domain.notice.model;
 
 import lombok.Data;
 
+import java.time.LocalDate;
+import java.util.List;
+
 /**
  * 待办分页查询。
  */
@@ -21,6 +24,8 @@ public class PageNoticeTodoQuery {
     private String todoType;
     /** 待办状态过滤；空时 QueryService 默认 OPEN。 */
     private String status;
+    /** 生效日多选；空表示不限。 */
+    private List<LocalDate> effectiveDates;
 
     /**
      * 转为 Spring Data 0-based 页下标。

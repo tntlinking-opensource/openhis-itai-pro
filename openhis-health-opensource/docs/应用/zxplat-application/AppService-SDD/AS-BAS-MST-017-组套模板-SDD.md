@@ -1,7 +1,7 @@
 # 基础资料 · 组套模板 · 应用服务详细设计（SDD）
 
-> **对应 AS**：`AS-BAS-MST-017-组套模板.md`（v1.7）  
-> **编码**：AS-BAS-MST-017-SDD · **版本**：v1.9 · **日期**：2026-10-13
+> **对应 AS**：`AS-BAS-MST-017-组套模板.md`（v1.8）  
+> **编码**：AS-BAS-MST-017-SDD · **版本**：v1.11 · **日期**：2026-10-20
 
 ---
 
@@ -324,7 +324,7 @@ List<OrderTemplateHeaderRowDto> toHeaderRowDtos(List<OrderTemplateHeaderQueryMod
 | frequencyText | String | 频次展示 |
 | routeCode | String | 用法 code |
 | routeName | String | 用法展示 |
-| dosageText | String | 剂量文本 |
+| dosageText | String | 剂量文本；申请单组套行为部位/样本 DETAIL 串（可空） |
 | defaultPerformOrgId | Long | 执行科室/库房 id |
 | defaultPerformOrgName | String | 执行科室/库房名 |
 | lineRemark | String | 行备注 |
@@ -433,7 +433,7 @@ UpdateOrderTemplateHeaderCommand toUpdateOrderTemplateHeaderCommand(SaveMaintain
 | defaultDays | Integer | 否 | |
 | frequencyId | Long | 否 | |
 | routeCode | String | 否 | |
-| dosageText | String | 否 | |
+| dosageText | String | 否 | 药行：剂量文本；**SERVICE_APPLY** 诊疗行：部位/样本主键串（`DETAIL:id1,id2`），检查部位 / 检验样本 / 治疗部位均可空（**BR-OTL-032**，对齐 **BR-REQ-005**）；**SERVICE_APPLY** 耗材行不落本字段 |
 | defaultPerformOrgId | Long | 否 | |
 | lineRemark | String | 否 | |
 | chineseHerbsDoseQuantity | BigDecimal | 否 | |
@@ -469,7 +469,7 @@ OrderTemplateMapper.LineDiffResult diffLines(List<OrderTemplateLineEditDto> subm
 | 序号 | 阶段 | 调用 | 说明 |
 | --- | --- | --- | --- |
 | 1 | Pre | `OrderTemplateQueryService#getOrderTemplateWithLines(orderTemplateId)` | 断言头可维护行（**BR-OTL-018**） |
-| 2 | Gate | 对全部非 `deleted` 提交行校验 PRICING 禁止 MEDICATION | EX-BAS-OTL-204 |
+| 2 | Gate | 对全部非 `deleted` 提交行校验 PRICING 禁止 MEDICATION；`SERVICE_APPLY` 允许 SERVICE/DEVICE、禁止 MEDICATION，校验类别 `groupKey`，且须 ≥1 条 SERVICE（**BR-OTL-033**；诊疗行 **不**强制 `dosageText` DETAIL 非空，**BR-OTL-032**） | EX-BAS-OTL-204 / 类别非法 / 无诊疗行 |
 | 3 | Gate | `CurrentOperatorResolver#requireOperatorId` | |
 | 4 | Pre | `OrderTemplateMapper#diffLines` | 计算新增/更新/删除集合 |
 | 5 | Cmd | 对每个删除行：`removeOrderTemplateLine(RemoveOrderTemplateLineCommand)` | **写库点**（行软删） |
@@ -805,6 +805,8 @@ OrderTemplateMapper.LineDiffResult diffLines(List<OrderTemplateLineEditDto> subm
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.11 | 2026-10-20 | **BR-OTL-033**：IF-05 申请单组套允许 DEVICE；`assertServiceApplyLineAllowed` 收紧为禁 MEDICATION + 类别 `groupKey`；保存须 ≥1 SERVICE；对齐 **AS v1.9** / **DM-CUS-012 v1.4.6** |
+| v1.10 | 2026-10-19 | **BR-OTL-032**：IF-05 `dosageText` 申请单部位/样本选填；`assertServiceApplyLineAllowed` 不校验 DETAIL 非空；对齐开诊疗 **BR-REQ-005** / **AS v1.8** |
 | v1.9 | 2026-10-13 | **BR-OTL-APY-005**：通用/申请单组套套用后下游签发禁止二次带出；交叉 **AS-OP-DOR-003 · BR-ORD-038** / IF-DOR-23 `skipAutoBind` |
 | v1.8 | 2026-06-20 | **orchestration/querysupport 落点对齐**：`OrderTemplateScopeResolver` → `module.common.validator.ordertemplate`；`OrderTemplateLineCatalogEnrichAssembler` + `OrderTemplateLineEnrichRow` → `module.querysupport.ordertemplate`；AppService enrich 边界 |（已迁至 application.shared.advice）（已迁至 application.shared / feature support（见 DISSOLUTION.md））
 | v1.7 | 2026-06-18 | **`OrderTemplateBinding.AGREEMENT`**；`OrderTemplateBindingGroupDto#agreementList`；IF-07/11 四段列表；`OrderTemplateScopeResolver` 扩展 HOSPITAL/AGREEMENT |

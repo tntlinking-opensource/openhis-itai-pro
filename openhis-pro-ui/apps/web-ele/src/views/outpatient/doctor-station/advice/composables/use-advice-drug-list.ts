@@ -81,6 +81,8 @@ function westernPatchFromCatalogRow(row: ProductOption): Partial<AdviceDrugItem>
   if (mc) patch.usage = mc;
   if (rc) patch.frequency = rc;
   patch.injectFlag = row.injectFlag === true;
+  // 皮试纯医生手选：选品不跟药典预勾，默认不选
+  patch.skinTest = false;
   const categoryCode = String(row.categoryCode ?? '').trim();
   if (categoryCode) {
     patch.catalogCategoryCode = categoryCode;
@@ -139,7 +141,7 @@ function withExpandedIndex(items: AdviceDrugItem[], index: number): AdviceDrugIt
   return items.map((item, i) => ({ ...item, expanded: i === index }));
 }
 
-/** 从上一行复制「成组默认」字段，新开空白药品行（不继承诊断，避免误绑）。 */
+/** 从上一行复制「成组默认」字段，新开空白药品行（不继承诊断/皮试；皮试默认不选，须医生手勾）。 */
 function seedFromLastRow(last: AdviceDrugItem): Partial<AdviceDrugItem> {
   return {
     diagnosis: '',
@@ -150,7 +152,6 @@ function seedFromLastRow(last: AdviceDrugItem): Partial<AdviceDrugItem> {
     medicationDays: last.medicationDays,
     orderType: lastItemField(last, 'orderType'),
     pharmacy: lastItemField(last, 'pharmacy'),
-    skinTest: last.skinTest,
     usage: last.usage,
     groupId: String(last.groupId ?? '').trim() || undefined,
   };

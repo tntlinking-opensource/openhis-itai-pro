@@ -31,7 +31,9 @@ import java.util.Map;
  *
  * <p>仅批量解析历史进价后代数加总，再 {@link MonetaryAmountSupport#scalePurchaseSettle} 到 3 位；
  * <strong>禁止</strong>物化 RowQueryModel、禁止就诊块/产品展示 enrich、禁止对进价套用售价两位。
- * 诊疗/挂号无进价（Map 缺键）按 0 计入，与行小计 {@code nullToZero} 同口径。</p>
+ * 诊疗/挂号无进价（Map 缺键）按 0 计入，与行小计 {@code nullToZero} 同口径。
+ * 住院另须剔 {@code inpatientReverseSettledSourceChargeItemIds}
+ *（与页脚售价/汇总同口径，**AS-RPT-009 BR-RPT-IFD-013** / **BR-IP-RVS-011**）。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -52,24 +54,29 @@ public class FeeDetailMatchedScopePurchaseTotalSupport {
     /**
      * 对明细分页命中 scope 求进价合计（进价结算刻度 3 位）。
      *
-     * <p>装载策略：优先 {@code resolvedChargeItemScope} 若其覆盖命中全集（硬筛路径由调用方写入命中 id）；
-     * 否则按 {@code resolvedFeeDetailMatchedEncounterIds} + 日窗 IN 装载。无命中返回 0。</p>
+     * <p>装载策略：优先 {@code resolvedFeeDetailMatchedChargeItemIds} 若其覆盖命中全集（硬筛路径由调用方写入命中 id）；
+     * 否则按 {@code resolvedFeeDetailMatchedEncounterIds} + 日窗 IN 装载。无命中返回 0。
+     * 住院须再剔 {@code inpatientReverseSettledSourceChargeItemIds}（与页脚售价 / 汇总同口径，
+     * **AS-RPT-009 BR-RPT-IFD-013** / **BR-IP-RVS-011**）。</p>
      *
      * @param query 已 prepare*PageScopes 的读查询
      * @return 进价合计（3 位）；无命中为 0
      */
     public BigDecimal sumPurchaseAmountForMatchedScope(OutpatientFeeDetailPageQuery query) {
         List<ChargeItem> chargeItems = this.loadMatchedScopeChargeItems(query);
+        // Gate：无命中收费行 → 进价列角为 0，禁止空窗再扫批号
         if (chargeItems.isEmpty()) {
             return MonetaryAmountSupport.scalePurchaseSettle(BigDecimal.ZERO);
         }
         LinkedHashSet<ProductDefinitionBatchLookup> productLookups = new LinkedHashSet<>();
         for (ChargeItem chargeItem : chargeItems) {
+            // 空实体跳过，避免 NPE 打断整窗进价列角
             if (chargeItem == null) {
                 continue;
             }
             ProductDefinitionBatchLookup lookup =
                 ChargeItemProductLookupHelper.buildLookupFromChargeItem(chargeItem);
+            // 诊疗/无产品锚点：不参与包装比预取
             if (lookup != null) {
                 productLookups.add(lookup);
             }
@@ -91,6 +98,7 @@ public class FeeDetailMatchedScopePurchaseTotalSupport {
                 productByCompositeKey);
         BigDecimal purchaseSum = BigDecimal.ZERO;
         for (ChargeItem chargeItem : chargeItems) {
+            // 缺主键无法对批号进价 Map，跳过
             if (chargeItem == null || chargeItem.getId() == null) {
                 continue;
             }
@@ -109,12 +117,14 @@ public class FeeDetailMatchedScopePurchaseTotalSupport {
      * 装载命中 scope 内收费行（仅实体，不做展示 enrich）。
      *
      * <p>优先复用 Loader / 域层已写入的 {@code preloadedChargeItemsById}（门诊费用明细同窗已全量预载），
-     * 禁止页脚进价再 {@code loadChargeItemsByIds} 打第二遍库。</p>
+     * 禁止页脚进价再 {@code loadChargeItemsByIds} 打第二遍库。
+     * 返回前统一剔住院反结源（无硬筛时按就诊日窗重装易漏剔，**BR-RPT-IFD-013**）。</p>
      *
      * @param query 明细分页 Query
      * @return 收费行列表；无命中为空列表
      */
     private List<ChargeItem> loadMatchedScopeChargeItems(OutpatientFeeDetailPageQuery query) {
+        // Gate：缺查询或日窗 → 无法定命中集，进价列角按 0
         if (query == null || query.getBillDateFrom() == null || query.getBillDateTo() == null) {
             return List.of();
         }
@@ -123,7 +133,8 @@ public class FeeDetailMatchedScopePurchaseTotalSupport {
         if (matchedChargeItemIds != null && !matchedChargeItemIds.isEmpty()) {
             List<ChargeItem> fromPreload = this.reusePreloadedChargeItems(query, matchedChargeItemIds);
             if (fromPreload != null) {
-                return fromPreload;
+                // Asm：预载命中仍须剔反结源，与售价页脚同口径
+                return this.excludeInpatientReverseSettledSources(fromPreload, query);
             }
             ChargeItemQueryCommand loadCmd = new ChargeItemQueryCommand();
             loadCmd.setIds(new ArrayList<>(matchedChargeItemIds));
@@ -131,15 +142,18 @@ public class FeeDetailMatchedScopePurchaseTotalSupport {
             if (byIds == null) {
                 return List.of();
             }
-            return byIds;
+            // Asm：id IN 装载后剔反结源（硬筛命中集通常已剔，此处防御）
+            return this.excludeInpatientReverseSettledSources(byIds, query);
         }
         List<Long> matchedEncounterIds = query.getResolvedFeeDetailMatchedEncounterIds();
+        // Gate：无命中就诊 → 进价列角空窗
         if (matchedEncounterIds == null || matchedEncounterIds.isEmpty()) {
             return List.of();
         }
         LocalDateTime enteredFrom = query.getBillDateFrom();
         LocalDateTime enteredToExclusive = ReportDateTimeWindowSupport.toExclusiveEnd(query.getBillDateTo());
         List<String> statusCodes = query.getAllowedChargeItemStatusCodes();
+        // Pre：状态白名单空时回落仅已结，与明细分页默认一致
         if (statusCodes == null || statusCodes.isEmpty()) {
             statusCodes = List.of(ChargeItemStatus.SETTLED.getCode());
         }
@@ -150,11 +164,54 @@ public class FeeDetailMatchedScopePurchaseTotalSupport {
                 enteredToExclusive,
                 statusCodes,
                 query.getEntererMatchIds(),
-                query.getRequestingOrgId());
+                query.resolveRequestingOrgIdsForFilter());
+        // Gate：日窗无行 → 空列表
         if (byEncounter == null) {
             return List.of();
         }
-        return byEncounter;
+        // Asm：无硬筛按就诊重装时必须剔反结源，否则进价列角高于汇总 Tab（BR-RPT-IFD-013）
+        return this.excludeInpatientReverseSettledSources(byEncounter, query);
+    }
+
+    /**
+     * 从已装载收费行剔除住院反结源主键（与页脚售价 / 汇总 scope 同口径）。
+     *
+     * <p>源 {@code SETTLED} 在反结后仍终态留存（**BR-IP-RVS-011**）；费用明细售价 SQL SUM 与汇总装载
+     * 已扣这些 id。进价列角若漏剔，会把反结源药耗批号进价再次计入，导致明细页脚进价高于汇总。</p>
+     *
+     * @param chargeItems 已装载收费行；可空
+     * @param query       须已 prepare 写入 {@code inpatientReverseSettledSourceChargeItemIds}；门诊可空列表
+     * @return 剔除后的列表；排除集空则原样返回
+     */
+    private List<ChargeItem> excludeInpatientReverseSettledSources(
+        List<ChargeItem> chargeItems,
+        OutpatientFeeDetailPageQuery query) {
+        // Gate：无行可剔
+        if (chargeItems == null || chargeItems.isEmpty()) {
+            return List.of();
+        }
+        List<Long> reverseSourceIds = null;
+        if (query != null) {
+            reverseSourceIds = query.getInpatientReverseSettledSourceChargeItemIds();
+        }
+        // Pre：窗内无反结 → 禁止复制列表
+        if (reverseSourceIds == null || reverseSourceIds.isEmpty()) {
+            return chargeItems;
+        }
+        LinkedHashSet<Long> excludeIds = new LinkedHashSet<>(reverseSourceIds);
+        List<ChargeItem> kept = new ArrayList<>(chargeItems.size());
+        for (ChargeItem chargeItem : chargeItems) {
+            // 缺主键的脏行不进进价代数和
+            if (chargeItem == null || chargeItem.getId() == null) {
+                continue;
+            }
+            // 命中反结源快照：历史 SETTLED 终态，进价列角不得再累加
+            if (excludeIds.contains(chargeItem.getId())) {
+                continue;
+            }
+            kept.add(chargeItem);
+        }
+        return kept;
     }
 
     /**

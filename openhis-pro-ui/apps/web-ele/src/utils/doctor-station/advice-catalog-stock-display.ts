@@ -89,7 +89,15 @@ export function resolveAdviceCatalogPackageDisplayQty(
 
 export function isAdviceCatalogZeroStock(row: AdviceCatalogStockDisplayRow): boolean {
   const q = resolveAdviceCatalogPackageDisplayQty(row);
-  return q !== undefined && q <= 0;
+  if (q !== undefined) {
+    return q <= 0;
+  }
+  // 仅有展示文案（如「0把」）时也按零库存：避免 qty 字段缺失导致「只看库存>0」漏滤
+  const text = String(row.availableQuantityText ?? '').trim();
+  if (!text) return false;
+  const leading = text.match(/^(\d+(?:\.\d+)?)/);
+  if (!leading) return false;
+  return Number(leading[1]) <= 0;
 }
 
 /**

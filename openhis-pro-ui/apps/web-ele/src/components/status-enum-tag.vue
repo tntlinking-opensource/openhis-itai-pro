@@ -13,7 +13,8 @@ const props = withDefaults(defineProps<Props>(), {
   statusEnum: undefined,
   statusText: undefined,
   size: 'small',
-  effect: 'dark',
+  /** 全站 Tag 统一 plain（白底描边同色字） */
+  effect: 'plain',
 });
 
 interface Props {
@@ -23,7 +24,7 @@ interface Props {
   statusText?: string;
   /** 标签大小 */
   size?: 'default' | 'large' | 'small';
-  /** 标签效果 */
+  /** 标签效果；默认 plain，与全站 Tag 口径一致 */
   effect?: 'dark' | 'light' | 'plain';
 }
 
@@ -58,18 +59,10 @@ const tagType = computed(() => {
   return statusConfig.value.type;
 });
 
-/** 作废用描边，启用和停用用实心 */
-const tagEffect = computed(() => {
-  const raw = props.statusEnum;
-  if (raw === PublicationStatusCode.DISCARDED || raw === 4 || raw === '4') {
-    return 'plain';
-  }
-  return props.effect;
-});
 </script>
 
 <template>
-  <ElTag :type="tagType" :size="size" :effect="tagEffect">
+  <ElTag :type="tagType" :size="size" :effect="effect">
     {{ displayText }}
   </ElTag>
 </template>

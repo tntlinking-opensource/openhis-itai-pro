@@ -48,6 +48,12 @@ public class SaveStaffRequest {
     /** 出诊科室（{@code DOCTOR}）。 */
     private List<StaffOrgLocationItemDto> doctorVisitOrgList;
 
+    /**
+     * 手麻科室（{@code SURGERY_ANESTH_ORG} → {@code adm_pr_assign.org_id}，
+     * {@code specialty_code=SURGERY_ANESTH_ORG}；不进登录切换）。
+     */
+    private List<StaffOrgLocationItemDto> surgeryAnesthOrgList;
+
     /** 可操作药库（{@code WAREHOUSE_ADMIN} → {@code adm_pr_assign.location_id}，{@code adm_location.form_enum=WAREHOUSE}）。 */
     private List<StaffOrgLocationItemDto> warehouseLocationList;
 

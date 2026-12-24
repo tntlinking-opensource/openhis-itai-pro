@@ -522,6 +522,34 @@ public class PermissionAppService implements IPermissionGrantService {
     }
 
     /**
+     * 恢复某权限名下已软删的授予（菜单重新显示时与权限定义一并恢复）。
+     */
+    @Override
+    public void restoreAllGrantsForPermission(String permissionName) {
+        if (permissionName == null || permissionName.isBlank()) {
+            return;
+        }
+        String normalized = permissionName.trim();
+        List<PermissionGrant> grants = permissionGrantRepository.findAllByPermissionName(normalized);
+        if (grants.isEmpty()) {
+            return;
+        }
+        List<PermissionGrant> toSave = new ArrayList<>();
+        for (PermissionGrant grant : grants) {
+            if (!Boolean.TRUE.equals(grant.getIsDeleted())) {
+                continue;
+            }
+            grant.setIsDeleted(false);
+            grant.setDeletedAt(null);
+            grant.setDeletedBy(null);
+            toSave.add(grant);
+        }
+        if (!toSave.isEmpty()) {
+            permissionGrantRepository.saveAll(toSave);
+        }
+    }
+
+    /**
      * 转换为DTO
      */
     private PermissionDto toDto(Permission permission) {

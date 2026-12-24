@@ -38,6 +38,15 @@ public interface DailySettlementSharedConstants {
     /** 医用耗材 fin_type_code（ter_concept 236/2005）。 */
     String MEDICAL_CONSUMABLE_FIN_TYPE_CODE = "2005";
 
+    /** 手术 fin_type_code（ter_concept 236/1005；住院日结按患者导出走手术费列）。 */
+    String SURGERY_FIN_TYPE_CODE = "1005";
+
+    /** 麻醉 fin_type_code（ter_concept 236/2001；住院日结按患者导出走麻醉列）。 */
+    String ANESTHESIA_FIN_TYPE_CODE = "2001";
+
+    /** 输血费 fin_type_code（ter_concept 236/2003；住院日结按患者导出走输血列）。 */
+    String BLOOD_TRANSFUSION_FIN_TYPE_CODE = "2003";
+
     /**
      * 日结工伤独立统计块统一费用性质桶键（多工伤合同并入一行展示）。
      */

@@ -1,0 +1,142 @@
+<style data-app-loading="inject-css">
+  html {
+    line-height: 1.15;
+  }
+
+  .loading {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 9999;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background-color: #f4f7f9;
+  }
+
+  .loading.hidden {
+    pointer-events: none;
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity 0.5s ease-out, visibility 0.5s ease-out;
+  }
+
+  .dark .loading {
+    background: #0d0d10;
+  }
+
+  /* 明青主色 hsl(184 100% 23%) ≈ #006d75 */
+  .top-bar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 3px;
+    overflow: hidden;
+    background: hsl(184 100% 23% / 12%);
+  }
+
+  .top-bar::after {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 40%;
+    height: 100%;
+    content: '';
+    background: linear-gradient(
+      90deg,
+      transparent,
+      hsl(184 100% 23%),
+      transparent
+    );
+    animation: bar-sweep 1.4s ease-in-out infinite;
+  }
+
+  .title {
+    font-size: 22px;
+    font-weight: 600;
+    color: rgb(0 0 0 / 85%);
+  }
+
+  .hint {
+    margin-top: 14px;
+    min-height: 20px;
+    font-size: 13px;
+    line-height: 20px;
+    color: rgb(0 0 0 / 55%);
+    transition: opacity 0.25s ease;
+  }
+
+  .hint.is-fading {
+    opacity: 0;
+  }
+
+  .stage {
+    margin-top: 8px;
+    font-size: 12px;
+    color: rgb(0 0 0 / 38%);
+  }
+
+  .dark .title {
+    color: rgb(255 255 255 / 88%);
+  }
+
+  .dark .hint {
+    color: rgb(255 255 255 / 55%);
+  }
+
+  .dark .stage {
+    color: rgb(255 255 255 / 38%);
+  }
+
+  @keyframes bar-sweep {
+    0% {
+      transform: translateX(-120%);
+    }
+
+    100% {
+      transform: translateX(320%);
+    }
+  }
+</style>
+<div class="loading" id="__app-loading__">
+  <div class="top-bar" aria-hidden="true"></div>
+  <div class="title"><%= VITE_APP_TITLE %></div>
+  <div class="hint" id="__app-loading-hint__">正在加载应用资源…</div>
+  <div class="stage" id="__app-loading-stage__">1 / 4</div>
+</div>
+<script data-app-loading="inject-js">
+  (function () {
+    var steps = [
+      '正在加载应用资源…',
+      '正在初始化系统配置…',
+      '正在准备界面与组件…',
+      '即将进入系统…',
+    ];
+    var hint = document.getElementById('__app-loading-hint__');
+    var stage = document.getElementById('__app-loading-stage__');
+    if (!hint) return;
+
+    var index = 0;
+    var timer = window.setInterval(function () {
+      if (!document.getElementById('__app-loading__')) {
+        window.clearInterval(timer);
+        return;
+      }
+      index = Math.min(index + 1, steps.length - 1);
+      hint.classList.add('is-fading');
+      window.setTimeout(function () {
+        hint.textContent = steps[index];
+        if (stage) stage.textContent = index + 1 + ' / ' + steps.length;
+        hint.classList.remove('is-fading');
+      }, 180);
+      if (index >= steps.length - 1) {
+        window.clearInterval(timer);
+      }
+    }, 1200);
+  })();
+</script>

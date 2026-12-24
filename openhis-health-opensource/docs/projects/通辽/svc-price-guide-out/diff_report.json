@@ -1,0 +1,164 @@
+[
+  {
+    "type": "surcharge_mismatch",
+    "seq": 1,
+    "name": "门诊诊查费（普通门诊）",
+    "map": [
+      "01副主任医师加收",
+      "02主任医师加收",
+      "03知名专家加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 2,
+    "name": "门诊诊查费（中医辨证论治）",
+    "map": [
+      "01副主任医师加收",
+      "02主任医师加收",
+      "03知名专家加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 3,
+    "name": "门诊诊查费（药学门诊）",
+    "map": [
+      "01副主任（中）药师加收",
+      "02主任（中）药师加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 3,
+    "name": "门诊诊查费（便民门诊）",
+    "map": [
+      "01副主任（中）药师加收",
+      "02主任（中）药师加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 6,
+    "name": "急诊诊查费（留观）",
+    "map": [
+      "01急诊抢救室"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 10,
+    "name": "住院诊查费（临床药学）",
+    "map": [
+      "01副主任医师加收",
+      "02正主任医师加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 9,
+    "name": "会诊费（院内）",
+    "map": [
+      "01副主任医师加收",
+      "02正主任医师加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 10,
+    "name": "会诊费（院外）",
+    "map": [
+      "01副主任医师加收",
+      "02正主任医师加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 12,
+    "name": "互联网诊查费（首诊）*",
+    "map": [
+      "01副主任医师加收",
+      "02正主任医师加收",
+      "03知名专家加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 19,
+    "name": "床位费（急诊留观）",
+    "map": [
+      "01急诊抢救室"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 23,
+    "name": "床位费（新生儿）",
+    "map": [
+      "01母婴同室新生儿减收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 32,
+    "name": "救护车转运费",
+    "map": [
+      "01高层人力转运加收"
+    ],
+    "pdf": [],
+    "batch": 10
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 2,
+    "name": "肺通气功能检查费",
+    "map": [
+      "01儿童加收",
+      "11简易肺功能检查减收"
+    ],
+    "pdf": [],
+    "batch": 22
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 11,
+    "name": "睡眠呼吸监测费",
+    "map": [
+      "01便携睡眠呼吸监测减收"
+    ],
+    "pdf": [],
+    "batch": 22
+  },
+  {
+    "type": "surcharge_mismatch",
+    "seq": 13,
+    "name": "支气管镜检查费（常规内镜）",
+    "map": [
+      "01特殊光源检查"
+    ],
+    "pdf": [],
+    "batch": 22
+  }
+]

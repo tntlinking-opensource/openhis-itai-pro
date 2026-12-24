@@ -17,6 +17,7 @@ import com.zxplat.domain.share.constants.VitalSignConstants;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -29,7 +30,7 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
  * 入科入院体征读回填与写编排（AS-IP-NUR-001/002；001/002 AppService 共用）。
  *
  * <p>写侧按 {@code encounter_id + recorded_at(秒级窗) + type_enum} 定位主表后调
- * {@link VitalSignDomainService#saveVitalSign}；体温/心率/脉搏/血压锚定入科 {@code start_time}，
+ * {@link VitalSignDomainService#saveVitalSign}；体温/心率/脉搏/呼吸/血压锚定入科 {@code start_time}，
  * 身高/体重写入入科日 22:00 槽，便于体温单底部汇总与对应时次曲线回显。</p>
  */
 @Component
@@ -56,18 +57,19 @@ public class AdmissionVitalSignOrchestrator {
         }
         // Pre：入科锚点归一到秒，与写侧/时点窗查询一致（规避 timestamptz 微秒漂移）
         LocalDateTime slotRecordedAt = normalizeRecordedAt(recordedAt);
-        // Pre：入科时点槽主表（体温/心率/脉搏/血压）
-        VitalSignHeaderQueryModel slotHeader = findTemperatureSheetHeader(encounterId, slotRecordedAt);
+        // Pre：入科时点槽主表（体温/心率/脉搏/呼吸/血压）；读侧放宽 1 分钟容差
+        VitalSignHeaderQueryModel slotHeader = findTemperatureSheetHeaderForRead(encounterId, slotRecordedAt);
         Map<String, String> slotValues = loadDetailValuesByCode(slotHeader);
         dto.setTemperature(slotValues.get(VitalSignConstants.TEMP));
         dto.setHeartRate(slotValues.get(VitalSignConstants.HR));
         dto.setPulse(slotValues.get(VitalSignConstants.PULSE));
+        dto.setRespiratory(slotValues.get(VitalSignConstants.RESP));
         dto.setBloodPressureHigh(slotValues.get(VitalSignConstants.SBP));
         dto.setBloodPressureLow(slotValues.get(VitalSignConstants.DBP));
 
         // Pre：身高/体重优先读入科日 22:00 补充槽，兼容历史写在入科时点的数据
         LocalDateTime daySupplementAt = toDaySupplementRecordedAt(slotRecordedAt);
-        VitalSignHeaderQueryModel dayHeader = findTemperatureSheetHeader(encounterId, daySupplementAt);
+        VitalSignHeaderQueryModel dayHeader = findTemperatureSheetHeaderForRead(encounterId, daySupplementAt);
         Map<String, String> dayValues = loadDetailValuesByCode(dayHeader);
         String height = firstNonBlank(
             dayValues.get(VitalSignConstants.HEIGHT),
@@ -96,6 +98,7 @@ public class AdmissionVitalSignOrchestrator {
             submitDto.getTemperature(),
             submitDto.getHeartRate(),
             submitDto.getPulse(),
+            submitDto.getRespiratory(),
             submitDto.getBloodPressureHigh(),
             submitDto.getBloodPressureLow()
         };
@@ -110,7 +113,7 @@ public class AdmissionVitalSignOrchestrator {
     /**
      * merge 后写入生命体征；无有效测量项时跳过（BR-IP-ATD-024）。
      *
-     * <p>时点测量项（体温/心率/脉搏/血压）写入秒级归一后的 {@code start_time}；
+     * <p>时点测量项（体温/心率/脉搏/呼吸/血压）写入秒级归一后的 {@code start_time}；
      * 身高/体重写入同日 22:00，带入体温单底部汇总。</p>
      *
      * @param context 写上下文
@@ -126,7 +129,7 @@ public class AdmissionVitalSignOrchestrator {
         }
         // Pre：入科锚点归一到秒，保证同秒重复保存命中同一主表（upsert，避免每次 insert）
         LocalDateTime slotRecordedAt = normalizeRecordedAt(context.getRecordedAt());
-        // Cmd：入科时点槽仅写体温/心率/脉搏/血压 → 体温单对应时次；身高体重只落 22:00
+        // Cmd：入科时点槽仅写体温/心率/脉搏/呼吸/血压 → 体温单对应时次；身高体重只落 22:00
         saveMergedAtRecordedAt(
             context,
             slotRecordedAt,
@@ -192,10 +195,7 @@ public class AdmissionVitalSignOrchestrator {
     }
 
     /**
-     * 定位体温单主表（同就诊+同秒时点窗+类型；多条时取最早一条）。
-     *
-     * <p>时点窗为 {@code [recordedAt, recordedAt+1s)}，兼容历史微秒精度落库与本次秒级归一写。
-     * 入院体征语义为「每就诊每锚点仅一份」：同窗多条时覆盖最早主表，不再新增。</p>
+     * 定位体温单主表（写侧：同秒窗，避免误并邻近时次）。
      *
      * @param encounterId 就诊 id
      * @param recordedAt  记录时点（调用方宜已 {@link #normalizeRecordedAt}）
@@ -204,12 +204,51 @@ public class AdmissionVitalSignOrchestrator {
     private VitalSignHeaderQueryModel findTemperatureSheetHeader(
         Long encounterId,
         LocalDateTime recordedAt) {
+        return this.findTemperatureSheetHeader(encounterId, recordedAt, false);
+    }
+
+    /**
+     * 定位体温单主表（读侧：锚点前后 1 分钟，消化 start_time 秒级漂移）。
+     *
+     * @param encounterId 就诊 id
+     * @param recordedAt  记录时点
+     * @return 主表读模型或 null
+     */
+    private VitalSignHeaderQueryModel findTemperatureSheetHeaderForRead(
+        Long encounterId,
+        LocalDateTime recordedAt) {
+        return this.findTemperatureSheetHeader(encounterId, recordedAt, true);
+    }
+
+    /**
+     * 定位体温单主表（同就诊+时点窗+类型）。
+     *
+     * <p>写侧窗 {@code [recordedAt, recordedAt+1s)}；读侧窗锚点前后各 1 分钟并取最接近锚点的主表。
+     * 入院体征语义为「每就诊每锚点仅一份」：同窗多条时覆盖最早主表，不再新增。</p>
+     *
+     * @param encounterId 就诊 id
+     * @param recordedAt  记录时点
+     * @param widenForRead true 时放宽读窗
+     * @return 主表读模型或 null
+     */
+    private VitalSignHeaderQueryModel findTemperatureSheetHeader(
+        Long encounterId,
+        LocalDateTime recordedAt,
+        boolean widenForRead) {
         if (encounterId == null || recordedAt == null) {
             return null;
         }
-        LocalDateTime windowFrom = normalizeRecordedAt(recordedAt);
-        // Pre：半开窗上界（含微秒历史行，不含下一整秒）
-        LocalDateTime windowTo = windowFrom.plusSeconds(1).minusNanos(1);
+        LocalDateTime windowCenter = normalizeRecordedAt(recordedAt);
+        LocalDateTime windowFrom;
+        LocalDateTime windowTo;
+        // 业务分支：读侧放宽 1 分钟容差；写侧仍锁同秒窗，避免误并邻近体温单时次
+        if (widenForRead) {
+            windowFrom = windowCenter.minusMinutes(1);
+            windowTo = windowCenter.plusMinutes(1);
+        } else {
+            windowFrom = windowCenter;
+            windowTo = windowCenter.plusSeconds(1).minusNanos(1);
+        }
         VitalSignEncounterQuery query = new VitalSignEncounterQuery();
         query.setEncounterId(encounterId);
         query.setRecordedAtFrom(windowFrom);
@@ -219,18 +258,35 @@ public class AdmissionVitalSignOrchestrator {
         if (headers.isEmpty()) {
             return null;
         }
-        // 业务分支：同秒多条时取 id 最小（首次入院落库），后续保存只更新该行
-        VitalSignHeaderQueryModel earliest = headers.get(0);
+        VitalSignHeaderQueryModel chosen = null;
+        long bestDistance = Long.MAX_VALUE;
         for (VitalSignHeaderQueryModel header : headers) {
             if (header == null || header.getId() == null) {
                 continue;
             }
-            if (earliest == null || earliest.getId() == null
-                || header.getId() < earliest.getId()) {
-                earliest = header;
+            if (chosen == null) {
+                chosen = header;
+                if (header.getRecordedAt() != null) {
+                    bestDistance = Math.abs(Duration.between(windowCenter, header.getRecordedAt()).toMillis());
+                }
+                continue;
+            }
+            // 业务分支：读侧取最接近锚点的主表，距离相同则取较早 id
+            if (widenForRead && header.getRecordedAt() != null) {
+                long distance = Math.abs(Duration.between(windowCenter, header.getRecordedAt()).toMillis());
+                if (distance < bestDistance
+                    || (distance == bestDistance && header.getId() < chosen.getId())) {
+                    chosen = header;
+                    bestDistance = distance;
+                }
+                continue;
+            }
+            // 业务分支：写侧同秒多条取 id 最小（首次入院落库）
+            if (header.getId() < chosen.getId()) {
+                chosen = header;
             }
         }
-        return earliest;
+        return chosen;
     }
 
     /**
@@ -366,6 +422,9 @@ public class AdmissionVitalSignOrchestrator {
         }
         if (VitalSignConstants.PULSE.equals(code)) {
             return submitDto.getPulse();
+        }
+        if (VitalSignConstants.RESP.equals(code)) {
+            return submitDto.getRespiratory();
         }
         if (VitalSignConstants.SBP.equals(code)) {
             return submitDto.getBloodPressureHigh();

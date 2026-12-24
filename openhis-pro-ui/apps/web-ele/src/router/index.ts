@@ -2,6 +2,13 @@ import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router
 
 import { resetStaticRoutes, stopProgress } from '@zxplat/utils';
 
+import { ElMessage } from 'element-plus';
+
+import {
+  isChunkLoadError,
+  tryReloadForChunkLoadError,
+} from '#/utils/chunk-load-error';
+
 import { createRouterGuard } from './guard';
 import { routes } from './routes';
 
@@ -34,6 +41,19 @@ router.onError((error, to) => {
   console.error('[router] navigation error', to?.fullPath, error?.message);
   // 导航异常时 afterEach 不会触发，手动停掉进度条防止卡死
   stopProgress();
+
+  // 发版后旧 chunk / SPA 回退 HTML：自动刷新一次；冷却期内提示手动刷新，避免一直转圈
+  if (isChunkLoadError(error)) {
+    const reloaded = tryReloadForChunkLoadError();
+    if (!reloaded) {
+      ElMessage({
+        type: 'error',
+        duration: 0,
+        showClose: true,
+        message: '页面资源已更新或加载失败，请按 Ctrl+F5 强制刷新后重试',
+      });
+    }
+  }
 });
 
 export { resetRoutes, router };

@@ -6,7 +6,9 @@ package com.zxplat.domain.workflow.supplydelivery.entity;
 
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.enums.DispenseStatus;
+import com.zxplat.domain.share.enums.SupplyType;
 import com.zxplat.framework.core.application.exception.BusinessException;
+import com.zxplat.framework.core.application.util.StringUtils;
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -158,5 +160,48 @@ public class SupplyDelivery extends BaseAuditedEntity {
         if (practitionerId != null) {
             this.practitionerId = practitionerId;
         }
+    }
+
+    /**
+     * 已发药汇总 Delivery 才允许补扫追溯码（**AS-IP-PHA-002 · IF-IPS-07**）。
+     *
+     * <p>须 {@link DispenseStatus#COMPLETED} 且 {@code type_enum} 为药品汇总单；
+     * 与核发路径创建的 type 27 Delivery 对齐。</p>
+     *
+     * @throws BusinessException 非已完成或非汇总类型时拒绝
+     */
+    public void ensureTraceAssignableOnCompletedSummary() {
+        // 仅已发药终态可补扫；待发 PREPARATION 须走核发 IF-IPS-03 一并提交
+        if (!DispenseStatus.COMPLETED.sameAs(this.statusEnum)) {
+            throw new BusinessException(
+                ErrorCodeConstants.SUPPLY_DELIVERY_INVALID_ARGUMENT,
+                "仅已发药汇总发放可补扫追溯码");
+        }
+        // 非汇总发放（如进货/调拨）禁止本场景写码
+        if (this.typeEnum == null
+            || !SupplyType.MEDICATION_SUMMARY_ORDER.getCode().equals(this.typeEnum)) {
+            throw new BusinessException(
+                ErrorCodeConstants.SUPPLY_DELIVERY_INVALID_ARGUMENT,
+                "非药品汇总发放不可在本场景补扫追溯码");
+        }
+    }
+
+    /**
+     * 对空 {@code trace_no} 补写追溯码；已有码则跳过（不覆盖，改码另场景）。
+     *
+     * @param nextTraceNo 逗号分隔追溯码；空白不写
+     * @return {@code true} 表示本行由空变为有码；已有码或入参空为 {@code false}
+     */
+    public boolean applyTraceNoOnlyIfEmpty(String nextTraceNo) {
+        // 空串不落库，避免把已扫行清成未扫
+        if (StringUtils.isEmpty(nextTraceNo)) {
+            return false;
+        }
+        // 已扫行禁止本方法覆盖，防止补扫误改已落账码
+        if (StringUtils.isNotEmpty(this.traceNo)) {
+            return false;
+        }
+        this.traceNo = nextTraceNo.trim();
+        return true;
     }
 }

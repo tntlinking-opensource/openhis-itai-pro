@@ -275,6 +275,32 @@ export function mapApiNursingRecordRowToViewRow(
   };
 }
 
+/**
+ * 叙事式一般护理记录单列表：按时点排序已存行，并垫空白骨架行便于续写。
+ *
+ * @param apiRows 接口已存行
+ * @param blankPad 至少展示行数（不足则补空白骨架）
+ */
+export function buildNarrativePaperRows(
+  apiRows: NurseStationNursingRecordRowDto[],
+  blankPad = 10,
+): NursingRecordViewRow[] {
+  const sortedApiRows = [...apiRows].toSorted((a, b) => {
+    const aTime = new Date(`${a.recordDate ?? ''}T${a.recordTime || '00:00'}:00`).getTime();
+    const bTime = new Date(`${b.recordDate ?? ''}T${b.recordTime || '00:00'}:00`).getTime();
+    return aTime - bTime;
+  });
+  const rows = sortedApiRows.map((apiRow) => mapApiNursingRecordRowToViewRow(apiRow));
+  const padCount = Math.max(0, blankPad - rows.length);
+  for (let index = 0; index < padCount; index += 1) {
+    rows.push({
+      ...createEmptyNursingRecordRow(),
+      rowType: 'skeleton',
+    });
+  }
+  return rows;
+}
+
 /** 骨架行与接口已存行合并为纸质单展示列表 */
 export function mergePaperNursingRecordRows(
   skeletonRows: NursingRecordViewRow[],
@@ -369,6 +395,8 @@ export function mapApiPaperHeaderToView(
     // 后端纸质抬头暂回传 genderEnum code，统一解析为展示文案
     gender: resolveAdministrativeGenderLabel(undefined, dto.gender, '') || undefined,
     inpatientNo: (dto.inpatientNo ?? '').trim() || undefined,
+    patientBusNo: (dto.patientBusNo ?? '').trim() || undefined,
+    medcasno: (dto.medcasno ?? '').trim() || undefined,
     name: (dto.name ?? '').trim() || undefined,
     wardName: (dto.wardName ?? '').trim() || undefined,
   };

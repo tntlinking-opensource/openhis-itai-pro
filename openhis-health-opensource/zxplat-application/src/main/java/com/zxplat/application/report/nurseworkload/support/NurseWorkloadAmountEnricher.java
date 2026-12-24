@@ -15,6 +15,7 @@ import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
 import com.zxplat.domain.share.constants.TableNameConstants;
+import com.zxplat.domain.share.enums.ChargeItemStatus;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
@@ -31,11 +32,13 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 护士工作量报表金额 enrich（**BR-RPT-NWL-021**；DD-报表中心-进售价口径）。
+ * 护士/医技工作量报表金额 enrich（**BR-RPT-NWL-021**；**DD-报表中心-进售价口径**）。
  *
- * <p>售价 = 匹配 {@link ChargeItem#getTotalPrice()} 加和；进价仅耗材行经
- * {@link HistoricalChargeItemPurchasePriceSupport} 批号进价包装锚计算；诊疗执行进价恒为 null。
- * 已选开立科室时仅匹配 {@code requesting_org_id} 一致的 ChargeItem。</p>
+ * <p><strong>金额主表 = {@link ChargeItem}</strong>：父行 {@code total_price}；跳过划价冲销负向；同趟收费主键只计一次。
+ * 执行工作量（护士/医技）认 <strong>SETTLED ∪ PENDING_SETTLEMENT</strong>（住院执行后待结须计入；
+ * 不同于医生工作量开立结算仅 SETTLED）。挂接优先 {@code procedure_id}；未挂执行的账单经申请
+ * {@code service_id}（= Procedure.requestId）桥接且<strong>全局只认领一次</strong>。
+ * 耗材对齐 AS-RPT-005（仅发放锚，禁请求级回挂）。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -58,23 +61,72 @@ public class NurseWorkloadAmountEnricher {
     /**
      * 回填诊疗执行明细行售价；进价保持 null（诊疗无进价）。
      *
-     * @param rows             待 enrich 明细行
-     * @param requestingOrgId  开立科室；非空时仅匹配该 requesting_org_id
+     * @param rows            待 enrich 明细行
+     * @param requestingOrgId 开立科室；非空时仅匹配该 requesting_org_id
      */
     public void enrichExecutionDetailAmounts(
         List<NurseExecutionDetailRowDto> rows,
         Long requestingOrgId) {
+        this.enrichExecutionDetailAmounts(rows, requestingOrgId, false, new HashSet<>());
+    }
+
+    /**
+     * 回填诊疗执行明细金额。
+     *
+     * @param rows            待 enrich 明细行
+     * @param requestingOrgId 开立科室；非空时仅匹配该 requesting_org_id
+     * @param saleOnly        {@code true} 时只写售价（护士站总览），跳过优惠/实收以减负
+     */
+    public void enrichExecutionDetailAmounts(
+        List<NurseExecutionDetailRowDto> rows,
+        Long requestingOrgId,
+        boolean saleOnly) {
+        this.enrichExecutionDetailAmounts(rows, requestingOrgId, saleOnly, new HashSet<>());
+    }
+
+    /**
+     * 回填诊疗执行明细金额（可跨分块共用认领集，页脚防重复计费）。
+     *
+     * @param rows                 待 enrich 明细行
+     * @param requestingOrgId      开立科室；非空时仅匹配该 requesting_org_id
+     * @param saleOnly             {@code true} 时只写售价
+     * @param claimedChargeItemIds 全局已计收费主键（就地写入；分块汇总须传同一实例）
+     */
+    public void enrichExecutionDetailAmounts(
+        List<NurseExecutionDetailRowDto> rows,
+        Long requestingOrgId,
+        boolean saleOnly,
+        Set<Long> claimedChargeItemIds) {
         if (rows == null || rows.isEmpty()) {
             return;
         }
+        Set<Long> claimed = claimedChargeItemIds;
+        if (claimed == null) {
+            claimed = new HashSet<>();
+        }
+        // Pre：账单主表——procedure_id + 申请 reqId 双装，再按医生工作量净口径过滤
         List<ChargeItem> chargeItems = this.loadChargeItemsForExecutionRows(rows);
+        Map<Long, List<ChargeItem>> byProcedureId = this.indexChargeItemsByProcedureId(chargeItems);
+        Map<Long, List<ChargeItem>> byServiceRequestId = this.indexChargeItemsByServiceTable(
+            chargeItems, TableNameConstants.WKF_SERVICE_REQUEST);
+        Map<Long, List<ChargeItem>> byMedicationRequestId = this.indexChargeItemsByServiceTable(
+            chargeItems, TableNameConstants.MED_MEDICATION_REQUEST);
         for (NurseExecutionDetailRowDto row : rows) {
             if (row == null) {
                 continue;
             }
-            List<ChargeItem> matched =
-                this.listMatchedExecutionChargeItems(row, chargeItems, requestingOrgId);
+            List<ChargeItem> matched = this.listMatchedExecutionChargeItems(
+                row,
+                byProcedureId,
+                byServiceRequestId,
+                byMedicationRequestId,
+                requestingOrgId,
+                claimed);
             row.setSaleAmount(MonetaryAmountSupport.scaleCalc(this.sumChargeItemSaleAmount(matched)));
+            // 总览站卡不展示优惠/实收 → 跳过
+            if (saleOnly) {
+                continue;
+            }
             row.setDiscountAmount(MonetaryAmountSupport.scaleCalc(this.sumChargeItemDiscountAmount(matched)));
             row.setActualReceivedAmount(MonetaryAmountSupport.scaleCalc(
                 this.chargeItemDiscountDisplaySupport.sumSignedReceivables(matched)));
@@ -84,59 +136,117 @@ public class NurseWorkloadAmountEnricher {
     /**
      * 回填耗材使用明细行售价与进价。
      *
-     * @param rows                   待 enrich 明细行
-     * @param deviceReqIdByDispenseId 发放 id → 耗材请求 id
-     * @param requestingOrgId        开立科室；非空时仅匹配该 requesting_org_id
+     * @param rows                    待 enrich 明细行
+     * @param deviceReqIdByDispenseId 发放 id → 耗材请求 id（保留入参兼容；金额<strong>不</strong>再按请求回挂）
+     * @param requestingOrgId         开立科室；非空时仅匹配该 requesting_org_id
      */
     public void enrichConsumableDetailAmounts(
         List<NurseConsumableDetailRowDto> rows,
         Map<Long, Long> deviceReqIdByDispenseId,
         Long requestingOrgId) {
+        this.enrichConsumableDetailAmounts(rows, deviceReqIdByDispenseId, requestingOrgId, false, new HashSet<>());
+    }
+
+    /**
+     * 回填耗材使用明细金额。
+     *
+     * @param rows                    待 enrich 明细行
+     * @param deviceReqIdByDispenseId 发放 → 请求（金额不按请求回挂）
+     * @param requestingOrgId         开立科室；非空时仅匹配该 requesting_org_id
+     * @param saleAndPurchaseOnly     {@code true} 时只写售价+进价（总览），跳过优惠/实收
+     */
+    public void enrichConsumableDetailAmounts(
+        List<NurseConsumableDetailRowDto> rows,
+        Map<Long, Long> deviceReqIdByDispenseId,
+        Long requestingOrgId,
+        boolean saleAndPurchaseOnly) {
+        this.enrichConsumableDetailAmounts(
+            rows, deviceReqIdByDispenseId, requestingOrgId, saleAndPurchaseOnly, new HashSet<>());
+    }
+
+    /**
+     * 回填耗材使用明细金额（可跨分块共用认领集）。
+     *
+     * @param rows                    待 enrich 明细行
+     * @param deviceReqIdByDispenseId 发放 → 请求（金额不按请求回挂；保留签名兼容调用方）
+     * @param requestingOrgId         开立科室
+     * @param saleAndPurchaseOnly     只写售价+进价
+     * @param claimedChargeItemIds    全局已计收费主键（分块汇总须传同一实例）
+     */
+    public void enrichConsumableDetailAmounts(
+        List<NurseConsumableDetailRowDto> rows,
+        Map<Long, Long> deviceReqIdByDispenseId,
+        Long requestingOrgId,
+        boolean saleAndPurchaseOnly,
+        Set<Long> claimedChargeItemIds) {
         if (rows == null || rows.isEmpty()) {
             return;
         }
-        List<ChargeItem> chargeItems = this.loadChargeItemsForConsumableRows(rows, deviceReqIdByDispenseId);
+        Set<Long> claimed = claimedChargeItemIds;
+        if (claimed == null) {
+            claimed = new HashSet<>();
+        }
+        // Pre：deviceReqIdByDispenseId 仅保留签名兼容；加载/匹配禁止请求级回挂（对齐 AS-RPT-005）
+        List<ChargeItem> chargeItems = this.loadChargeItemsForConsumableRows(rows);
         Map<Long, BigDecimal> purchaseByChargeItemId = this.computePurchaseByChargeItemId(chargeItems);
+        // Pre：仅发放锚索引（禁 device_request 整单）
+        Map<Long, List<ChargeItem>> byDispenseAsServiceId =
+            this.indexChargeItemsByServiceTable(chargeItems, TableNameConstants.WKF_DEVICE_DISPENSE);
+        Map<Long, List<ChargeItem>> byDispenseIdColumn = this.indexChargeItemsByDispenseId(chargeItems);
         for (NurseConsumableDetailRowDto row : rows) {
             if (row == null) {
                 continue;
             }
-            Long deviceReqId = null;
-            if (row.getDispenseId() != null && deviceReqIdByDispenseId != null) {
-                deviceReqId = deviceReqIdByDispenseId.get(row.getDispenseId());
-            }
-            List<ChargeItem> matched = this.listMatchedConsumableChargeItems(
-                row, deviceReqId, chargeItems, requestingOrgId);
+            List<ChargeItem> matched = this.listMatchedConsumableChargeItemsIndexed(
+                row,
+                byDispenseAsServiceId,
+                byDispenseIdColumn,
+                requestingOrgId,
+                claimed);
             row.setSaleAmount(MonetaryAmountSupport.scaleCalc(this.sumChargeItemSaleAmount(matched)));
-            row.setDiscountAmount(MonetaryAmountSupport.scaleCalc(this.sumChargeItemDiscountAmount(matched)));
-            row.setActualReceivedAmount(MonetaryAmountSupport.scaleCalc(
-                this.chargeItemDiscountDisplaySupport.sumSignedReceivables(matched)));
             BigDecimal purchaseTotal = this.sumChargeItemPurchaseAmount(matched, purchaseByChargeItemId);
             if (purchaseTotal != null) {
                 row.setPurchaseAmount(MonetaryAmountSupport.scaleCalc(purchaseTotal));
             }
+            // 总览只要售价/进价
+            if (saleAndPurchaseOnly) {
+                continue;
+            }
+            row.setDiscountAmount(MonetaryAmountSupport.scaleCalc(this.sumChargeItemDiscountAmount(matched)));
+            row.setActualReceivedAmount(MonetaryAmountSupport.scaleCalc(
+                this.chargeItemDiscountDisplaySupport.sumSignedReceivables(matched)));
         }
     }
 
     /**
-     * 汇总明细行金额合计。
+     * 明细金额列表代数和并落结算刻度（页脚）。
      *
-     * @param amounts 明细金额列表
-     * @return 结算刻度合计（先 6 位加总再 2 位）
+     * @param amounts 行金额；可含 null
+     * @return 结算 2 位合计
      */
     public BigDecimal sumDetailAmounts(List<BigDecimal> amounts) {
-        return MonetaryAmountSupport.sumThenSettle(amounts);
+        BigDecimal total = BigDecimal.ZERO;
+        if (amounts == null || amounts.isEmpty()) {
+            return MonetaryAmountSupport.scaleSettle(total);
+        }
+        for (BigDecimal amount : amounts) {
+            total = total.add(MonetaryAmountSupport.nullToZero(amount));
+        }
+        return MonetaryAmountSupport.scaleSettle(total);
     }
 
     /**
-     * 按诊疗执行明细行收集 procedure/service 锚点并批量加载 ChargeItem。
+     * 按执行主键 + 申请 reqId 批量加载 ChargeItem，再收成工作量可计费行（已结∪待结父行）。
      *
-     * @param rows 诊疗执行明细行
+     * <p>账单未挂 {@code procedure_id} 时仍挂申请 {@code service_id}；执行侧 Procedure.requestId
+     * 同值，故可桥接——金额仍按收费主键全局只计一次。</p>
+     *
+     * @param rows 诊疗/药品执行明细行
      * @return 去重后的收费明细列表
      */
     private List<ChargeItem> loadChargeItemsForExecutionRows(List<NurseExecutionDetailRowDto> rows) {
         LinkedHashSet<Long> procedureIds = new LinkedHashSet<>();
-        LinkedHashSet<Long> serviceRequestIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> requestIds = new LinkedHashSet<>();
         for (NurseExecutionDetailRowDto row : rows) {
             if (row == null) {
                 continue;
@@ -145,64 +255,117 @@ public class NurseWorkloadAmountEnricher {
                 procedureIds.add(row.getProcedureId());
             }
             if (row.getServiceRequestId() != null) {
-                serviceRequestIds.add(row.getServiceRequestId());
+                requestIds.add(row.getServiceRequestId());
             }
         }
         Map<Long, ChargeItem> chargeItemById = new HashMap<>();
-        this.mergeChargeItems(chargeItemById, this.chargeItemQueryService.listChargeItemsByProcedureIds(procedureIds));
-        if (!serviceRequestIds.isEmpty()) {
-            ChargeItemQueryCommand serviceCmd = new ChargeItemQueryCommand();
-            serviceCmd.setServiceIds(serviceRequestIds);
-            serviceCmd.setExcludeSupersededSettledLines(true);
-            this.mergeChargeItems(chargeItemById, this.chargeItemQueryService.listChargeItemsByServiceIds(serviceCmd));
+        if (!procedureIds.isEmpty()) {
+            this.mergeChargeItems(
+                chargeItemById, this.chargeItemQueryService.listChargeItemsByProcedureIds(procedureIds));
         }
-        return new ArrayList<>(chargeItemQueryService.filterOutSupersededSettledLinesGroupedByEncounter(
-            new ArrayList<>(chargeItemById.values())));
+        if (!requestIds.isEmpty()) {
+            ChargeItemQueryCommand serviceCmd = new ChargeItemQueryCommand();
+            serviceCmd.setServiceIds(requestIds);
+            serviceCmd.setExcludeSupersededSettledLines(true);
+            this.mergeChargeItems(
+                chargeItemById, this.chargeItemQueryService.listChargeItemsByServiceIds(serviceCmd));
+        }
+        if (chargeItemById.isEmpty()) {
+            return List.of();
+        }
+        List<ChargeItem> withoutSuperseded =
+            this.chargeItemQueryService.filterOutSupersededSettledLinesGroupedByEncounter(
+                new ArrayList<>(chargeItemById.values()));
+        return this.keepWorkloadBillableSaleLines(withoutSuperseded);
     }
 
     /**
-     * 按耗材使用明细行收集 dispense / deviceRequest 锚点并批量加载 ChargeItem。
+     * 按发放锚点加载 ChargeItem（对齐 AS-RPT-005；禁止请求级兼容拉账）。
      *
-     * @param rows                   耗材使用明细行
-     * @param deviceReqIdByDispenseId 发放 → 请求
-     * @return 去重后的收费明细列表
+     * @param rows 耗材使用明细行
+     * @return 去重并收成可计费行后的收费明细
      */
-    private List<ChargeItem> loadChargeItemsForConsumableRows(
-        List<NurseConsumableDetailRowDto> rows,
-        Map<Long, Long> deviceReqIdByDispenseId) {
-        LinkedHashSet<Long> serviceIds = new LinkedHashSet<>();
-        for (NurseConsumableDetailRowDto row : rows) {
-            if (row == null) {
-                continue;
-            }
-            if (row.getDispenseId() != null) {
-                serviceIds.add(row.getDispenseId());
-            }
-            if (row.getDispenseId() != null && deviceReqIdByDispenseId != null) {
-                Long deviceReqId = deviceReqIdByDispenseId.get(row.getDispenseId());
-                if (deviceReqId != null) {
-                    serviceIds.add(deviceReqId);
-                }
-            }
-        }
-        Map<Long, ChargeItem> chargeItemById = new HashMap<>();
-        if (!serviceIds.isEmpty()) {
-            ChargeItemQueryCommand serviceCmd = new ChargeItemQueryCommand();
-            serviceCmd.setServiceIds(serviceIds);
-            serviceCmd.setExcludeSupersededSettledLines(true);
-            this.mergeChargeItems(chargeItemById, this.chargeItemQueryService.listChargeItemsByServiceIds(serviceCmd));
-        }
+    private List<ChargeItem> loadChargeItemsForConsumableRows(List<NurseConsumableDetailRowDto> rows) {
         LinkedHashSet<Long> dispenseIds = new LinkedHashSet<>();
         for (NurseConsumableDetailRowDto row : rows) {
             if (row != null && row.getDispenseId() != null) {
                 dispenseIds.add(row.getDispenseId());
             }
         }
+        if (dispenseIds.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, ChargeItem> chargeItemById = new HashMap<>();
+        // Pre：dispense_table 锚点（与 ConsumableUsageReportAmountEnricher#loadChargeItems 同 API）
         this.mergeChargeItems(
             chargeItemById,
-            this.chargeItemQueryService.listChargeItemsByDeviceDispenseIds(dispenseIds));
-        return new ArrayList<>(chargeItemQueryService.filterOutSupersededSettledLinesGroupedByEncounter(
-            new ArrayList<>(chargeItemById.values())));
+            this.chargeItemQueryService.listChargeItemsForDeviceDispensePricingByDispenseIds(
+                dispenseIds, true));
+        // Pre：service 表锚定发放主键
+        ChargeItemQueryCommand dispenseAsServiceCmd = new ChargeItemQueryCommand();
+        dispenseAsServiceCmd.setServiceIds(dispenseIds);
+        dispenseAsServiceCmd.setExcludeSupersededSettledLines(true);
+        this.mergeChargeItems(
+            chargeItemById,
+            this.chargeItemQueryService.listChargeItemsByServiceIds(dispenseAsServiceCmd));
+        List<ChargeItem> withoutSuperseded =
+            this.chargeItemQueryService.filterOutSupersededSettledLinesGroupedByEncounter(
+                new ArrayList<>(chargeItemById.values()));
+        // Asm：执行工作量售价收口为已结∪待结父行（加载 API 可含宽状态）
+        return this.keepWorkloadBillableSaleLines(withoutSuperseded);
+    }
+
+    /**
+     * 收成护士/医技执行工作量可计费售价行。
+     *
+     * @param chargeItems 候选
+     * @return 仅 SETTLED/PENDING_SETTLEMENT 父行、非冲销、未软删
+     */
+    private List<ChargeItem> keepWorkloadBillableSaleLines(List<ChargeItem> chargeItems) {
+        List<ChargeItem> kept = new ArrayList<>();
+        if (chargeItems == null || chargeItems.isEmpty()) {
+            return kept;
+        }
+        for (ChargeItem chargeItem : chargeItems) {
+            if (this.isWorkloadBillableSaleLine(chargeItem)) {
+                kept.add(chargeItem);
+            }
+        }
+        return kept;
+    }
+
+    /**
+     * 是否计入护士/医技执行工作量售价。
+     *
+     * <p>父行 + 非冲销；状态认已结与待结（住院医技/护士执行后常见 PENDING_SETTLEMENT）。
+     * 禁止草稿/计划/退费态入售价。</p>
+     *
+     * @param chargeItem 收费明细
+     * @return 可计入售价为 true
+     */
+    private boolean isWorkloadBillableSaleLine(ChargeItem chargeItem) {
+        if (chargeItem == null || chargeItem.getId() == null) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(chargeItem.getIsDeleted())) {
+            return false;
+        }
+        // 院内合计只计父行
+        if (chargeItem.getParentId() != null) {
+            return false;
+        }
+        String status = chargeItem.getStatusEnum();
+        boolean settled = ChargeItemStatus.SETTLED.getCode().equals(status);
+        boolean pendingSettlement = ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(status);
+        // 执行工作量：已结 ∪ 待结（禁仅 SETTLED 把住院处置售价滤成 0）
+        if (!settled && !pendingSettlement) {
+            return false;
+        }
+        // 划价冲销负向不参与（与 AS-RPT-005 同门禁）
+        if (chargeItem.isPricingOffsetLine()) {
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -257,65 +420,166 @@ public class NurseWorkloadAmountEnricher {
     }
 
     /**
-     * 汇总与诊疗执行行匹配的 ChargeItem 售价。
+     * 按 {@code procedure_id} 索引收费行。
      *
-     * @param row             执行明细行
-     * @param chargeItems     候选收费明细
-     * @param requestingOrgId 开立科室；非空时过滤
-     * @return 匹配行 total_price 合计（未结算刻度）
+     * @param chargeItems 候选收费明细
+     * @return procedureId → 收费行列表
      */
-    private BigDecimal sumMatchedChargeSaleAmount(
-        NurseExecutionDetailRowDto row,
-        List<ChargeItem> chargeItems,
-        Long requestingOrgId) {
-        return this.sumChargeItemSaleAmount(
-            this.listMatchedExecutionChargeItems(row, chargeItems, requestingOrgId));
+    private Map<Long, List<ChargeItem>> indexChargeItemsByProcedureId(List<ChargeItem> chargeItems) {
+        Map<Long, List<ChargeItem>> index = new HashMap<>();
+        if (chargeItems == null || chargeItems.isEmpty()) {
+            return index;
+        }
+        for (ChargeItem chargeItem : chargeItems) {
+            if (chargeItem == null || chargeItem.getProcedureId() == null) {
+                continue;
+            }
+            this.appendChargeItemToIndex(index, chargeItem.getProcedureId(), chargeItem);
+        }
+        return index;
     }
 
     /**
-     * 列出与诊疗执行行匹配的 ChargeItem（去重 id）。
+     * 按 {@code service_table + service_id} 索引收费行。
      *
-     * @param row             执行明细行
-     * @param chargeItems     候选收费明细
-     * @param requestingOrgId 开立科室；非空时过滤
+     * @param chargeItems 候选
+     * @param serviceTable 服务表名
+     * @return serviceId → 收费行
+     */
+    private Map<Long, List<ChargeItem>> indexChargeItemsByServiceTable(
+        List<ChargeItem> chargeItems,
+        String serviceTable) {
+        Map<Long, List<ChargeItem>> index = new HashMap<>();
+        if (chargeItems == null || chargeItems.isEmpty() || serviceTable == null) {
+            return index;
+        }
+        for (ChargeItem chargeItem : chargeItems) {
+            if (chargeItem == null || chargeItem.getServiceId() == null) {
+                continue;
+            }
+            if (!serviceTable.equals(chargeItem.getServiceTable())) {
+                continue;
+            }
+            this.appendChargeItemToIndex(index, chargeItem.getServiceId(), chargeItem);
+        }
+        return index;
+    }
+
+    /**
+     * 按 {@code dispense_id} 列索引收费行。
+     *
+     * @param chargeItems 候选
+     * @return dispenseId → 收费行
+     */
+    private Map<Long, List<ChargeItem>> indexChargeItemsByDispenseId(List<ChargeItem> chargeItems) {
+        Map<Long, List<ChargeItem>> index = new HashMap<>();
+        if (chargeItems == null || chargeItems.isEmpty()) {
+            return index;
+        }
+        for (ChargeItem chargeItem : chargeItems) {
+            if (chargeItem == null || chargeItem.getDispenseId() == null) {
+                continue;
+            }
+            this.appendChargeItemToIndex(index, chargeItem.getDispenseId(), chargeItem);
+        }
+        return index;
+    }
+
+    /**
+     * 向索引追加一行。
+     *
+     * @param index      索引
+     * @param key        锚点主键
+     * @param chargeItem 收费行
+     */
+    private void appendChargeItemToIndex(
+        Map<Long, List<ChargeItem>> index,
+        Long key,
+        ChargeItem chargeItem) {
+        List<ChargeItem> bucket = index.get(key);
+        if (bucket == null) {
+            bucket = new ArrayList<>();
+            index.put(key, bucket);
+        }
+        bucket.add(chargeItem);
+    }
+
+    /**
+     * 列出本执行可计费 ChargeItem：优先 {@code procedure_id}；未挂执行的账单经申请 reqId 桥接且全局只认一次。
+     *
+     * @param row                    执行明细行
+     * @param byProcedureId          procedureId 索引
+     * @param byServiceRequestId     SR 申请索引
+     * @param byMedicationRequestId  药品申请索引
+     * @param requestingOrgId        开立科室；非空时过滤
+     * @param claimedChargeItemIds   全局认领集
      * @return 匹配收费明细
      */
     private List<ChargeItem> listMatchedExecutionChargeItems(
         NurseExecutionDetailRowDto row,
-        List<ChargeItem> chargeItems,
-        Long requestingOrgId) {
+        Map<Long, List<ChargeItem>> byProcedureId,
+        Map<Long, List<ChargeItem>> byServiceRequestId,
+        Map<Long, List<ChargeItem>> byMedicationRequestId,
+        Long requestingOrgId,
+        Set<Long> claimedChargeItemIds) {
         Set<Long> usedChargeItemIds = new HashSet<>();
         List<ChargeItem> matched = new ArrayList<>();
-        for (ChargeItem chargeItem : chargeItems) {
-            if (!this.matchesExecutionRow(row, chargeItem, requestingOrgId)) {
-                continue;
-            }
-            if (!usedChargeItemIds.add(chargeItem.getId())) {
-                continue;
-            }
-            matched.add(chargeItem);
+        if (row.getProcedureId() != null) {
+            this.collectIndexedChargeItems(
+                matched,
+                usedChargeItemIds,
+                claimedChargeItemIds,
+                byProcedureId.get(row.getProcedureId()),
+                requestingOrgId);
+        }
+        if (row.getServiceRequestId() != null) {
+            // Pre：仅认领尚未挂任何 procedure 的申请账单（已挂其它执行的只能走 procedure_id）
+            this.collectUnattachedRequestChargeItems(
+                matched,
+                usedChargeItemIds,
+                claimedChargeItemIds,
+                byServiceRequestId.get(row.getServiceRequestId()),
+                requestingOrgId);
+            this.collectUnattachedRequestChargeItems(
+                matched,
+                usedChargeItemIds,
+                claimedChargeItemIds,
+                byMedicationRequestId.get(row.getServiceRequestId()),
+                requestingOrgId);
         }
         return matched;
     }
 
     /**
-     * 列出与耗材使用行匹配的 ChargeItem（去重 id）。
+     * 收集申请锚点上「尚未挂 procedure」的可计费行，并跨执行行全局认领一次。
      *
-     * @param row             耗材明细行
-     * @param deviceReqId     发放反查的耗材请求 id；可空
-     * @param chargeItems     候选收费明细
-     * @param requestingOrgId 开立科室；非空时过滤
-     * @return 匹配收费明细
+     * @param matched              本行匹配结果
+     * @param usedChargeItemIds    本行已用收费 id
+     * @param claimedChargeItemIds 全局认领集
+     * @param bucket               申请锚点索引桶
+     * @param requestingOrgId      开立科室
      */
-    private List<ChargeItem> listMatchedConsumableChargeItems(
-        NurseConsumableDetailRowDto row,
-        Long deviceReqId,
-        List<ChargeItem> chargeItems,
+    private void collectUnattachedRequestChargeItems(
+        List<ChargeItem> matched,
+        Set<Long> usedChargeItemIds,
+        Set<Long> claimedChargeItemIds,
+        List<ChargeItem> bucket,
         Long requestingOrgId) {
-        Set<Long> usedChargeItemIds = new HashSet<>();
-        List<ChargeItem> matched = new ArrayList<>();
-        for (ChargeItem chargeItem : chargeItems) {
-            if (!this.matchesConsumableRow(row, deviceReqId, chargeItem, requestingOrgId)) {
+        if (bucket == null || bucket.isEmpty()) {
+            return;
+        }
+        for (ChargeItem chargeItem : bucket) {
+            if (!this.isWorkloadBillableSaleLine(chargeItem)) {
+                continue;
+            }
+            // 已挂任一执行 → 只能走 procedure_id 精确匹配，禁止 reqId 再塞给其它 COMPLETED
+            if (chargeItem.getProcedureId() != null) {
+                continue;
+            }
+            if (!this.matchesRequestingOrg(chargeItem, requestingOrgId)) {
+                continue;
+            }
+            if (claimedChargeItemIds != null && !claimedChargeItemIds.add(chargeItem.getId())) {
                 continue;
             }
             if (!usedChargeItemIds.add(chargeItem.getId())) {
@@ -323,7 +587,80 @@ public class NurseWorkloadAmountEnricher {
             }
             matched.add(chargeItem);
         }
+    }
+
+    /**
+     * 按发放锚点列出耗材匹配 ChargeItem（对齐 AS-RPT-005；禁请求级）。
+     *
+     * @param row                    耗材明细行
+     * @param byDispenseAsServiceId  service=发放 索引
+     * @param byDispenseIdColumn     dispense_id 列索引
+     * @param requestingOrgId        开立科室
+     * @param claimedChargeItemIds   全局认领集
+     * @return 匹配收费明细
+     */
+    private List<ChargeItem> listMatchedConsumableChargeItemsIndexed(
+        NurseConsumableDetailRowDto row,
+        Map<Long, List<ChargeItem>> byDispenseAsServiceId,
+        Map<Long, List<ChargeItem>> byDispenseIdColumn,
+        Long requestingOrgId,
+        Set<Long> claimedChargeItemIds) {
+        Set<Long> usedChargeItemIds = new HashSet<>();
+        List<ChargeItem> matched = new ArrayList<>();
+        if (row.getDispenseId() == null) {
+            return matched;
+        }
+        this.collectIndexedChargeItems(
+            matched,
+            usedChargeItemIds,
+            claimedChargeItemIds,
+            byDispenseAsServiceId.get(row.getDispenseId()),
+            requestingOrgId);
+        this.collectIndexedChargeItems(
+            matched,
+            usedChargeItemIds,
+            claimedChargeItemIds,
+            byDispenseIdColumn.get(row.getDispenseId()),
+            requestingOrgId);
         return matched;
+    }
+
+    /**
+     * 把索引桶中通过开立科室筛的收费行并入匹配集（本行去重 + 全局认领）。
+     *
+     * @param matched               匹配结果（就地追加）
+     * @param usedChargeItemIds     本行已收入的收费主键
+     * @param claimedChargeItemIds  全局认领集；可空
+     * @param bucket                索引桶；可空
+     * @param requestingOrgId       开立科室；可空
+     */
+    private void collectIndexedChargeItems(
+        List<ChargeItem> matched,
+        Set<Long> usedChargeItemIds,
+        Set<Long> claimedChargeItemIds,
+        List<ChargeItem> bucket,
+        Long requestingOrgId) {
+        if (bucket == null || bucket.isEmpty()) {
+            return;
+        }
+        for (ChargeItem chargeItem : bucket) {
+            // Gate：与医生工作量同可计费门禁（加载侧已滤，匹配侧再守一次）
+            if (!this.isWorkloadBillableSaleLine(chargeItem)) {
+                continue;
+            }
+            if (!this.matchesRequestingOrg(chargeItem, requestingOrgId)) {
+                continue;
+            }
+            // 全局已被其它发放/执行行认领 → 跳过（账单只计一次）
+            if (claimedChargeItemIds != null && !claimedChargeItemIds.add(chargeItem.getId())) {
+                continue;
+            }
+            // 同收费行可能挂多锚点，本行只计一次
+            if (!usedChargeItemIds.add(chargeItem.getId())) {
+                continue;
+            }
+            matched.add(chargeItem);
+        }
     }
 
     /**
@@ -368,8 +705,8 @@ public class NurseWorkloadAmountEnricher {
     /**
      * 汇总 chargeItem 列表行进价；全无进价键时返回 null。
      *
-     * @param matched                  匹配收费明细
-     * @param purchaseByChargeItemId   chargeItemId → 行进价
+     * @param matched                匹配收费明细
+     * @param purchaseByChargeItemId chargeItemId → 行进价
      * @return 进价合计；无有效进价时为 null
      */
     private BigDecimal sumChargeItemPurchaseAmount(
@@ -393,68 +730,6 @@ public class NurseWorkloadAmountEnricher {
             total = total.add(purchaseAmount);
         }
         return total;
-    }
-
-    /**
-     * 收费明细是否与诊疗执行行锚点匹配。
-     *
-     * @param row             执行明细行
-     * @param chargeItem      收费明细
-     * @param requestingOrgId 开立科室；非空时须一致
-     * @return 匹配为 true
-     */
-    private boolean matchesExecutionRow(
-        NurseExecutionDetailRowDto row,
-        ChargeItem chargeItem,
-        Long requestingOrgId) {
-        if (!this.matchesRequestingOrg(chargeItem, requestingOrgId)) {
-            return false;
-        }
-        if (row.getProcedureId() != null
-            && row.getProcedureId().equals(chargeItem.getProcedureId())) {
-            return true;
-        }
-        if (row.getServiceRequestId() != null
-            && TableNameConstants.WKF_SERVICE_REQUEST.equals(chargeItem.getServiceTable())
-            && row.getServiceRequestId().equals(chargeItem.getServiceId())) {
-            return true;
-        }
-        return false;
-    }
-
-    /**
-     * 收费明细是否与耗材使用行锚点匹配。
-     *
-     * @param row             耗材明细行
-     * @param deviceReqId     发放反查的耗材请求 id；可空
-     * @param chargeItem      收费明细
-     * @param requestingOrgId 开立科室；非空时须一致
-     * @return 匹配为 true
-     */
-    private boolean matchesConsumableRow(
-        NurseConsumableDetailRowDto row,
-        Long deviceReqId,
-        ChargeItem chargeItem,
-        Long requestingOrgId) {
-        if (!this.matchesRequestingOrg(chargeItem, requestingOrgId)) {
-            return false;
-        }
-        if (row.getDispenseId() != null) {
-            if (TableNameConstants.WKF_DEVICE_DISPENSE.equals(chargeItem.getServiceTable())
-                && row.getDispenseId().equals(chargeItem.getServiceId())) {
-                return true;
-            }
-            if (TableNameConstants.WKF_DEVICE_DISPENSE.equals(chargeItem.getDispenseTable())
-                && row.getDispenseId().equals(chargeItem.getDispenseId())) {
-                return true;
-            }
-        }
-        if (deviceReqId != null
-            && TableNameConstants.WKF_DEVICE_REQUEST.equals(chargeItem.getServiceTable())
-            && deviceReqId.equals(chargeItem.getServiceId())) {
-            return true;
-        }
-        return false;
     }
 
     /**

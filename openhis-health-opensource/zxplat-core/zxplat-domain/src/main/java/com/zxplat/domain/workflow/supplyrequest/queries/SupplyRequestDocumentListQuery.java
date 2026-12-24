@@ -49,8 +49,23 @@ public class SupplyRequestDocumentListQuery extends AbstractPageQuery {
      */
     private List<Long> sourceLocationIds;
 
+    /** 侧栏货位筛选：源货位主键；空则该维不过滤。 */
+    private Long sourceLocationStoreId;
+
     /** 可选目的位置主键；与 {@code purpose_location_id} 对齐。 */
     private Long purposeLocationId;
+
+    /** 侧栏货位筛选：目的货位主键；空则该维不过滤。 */
+    private Long purposeLocationStoreId;
+
+    /**
+     * 侧栏单货位筛选（任一侧）：非空时命中行上 {@code source_location_store_id}
+     * <strong>或</strong> {@code purpose_location_store_id}。
+     * <p>与 {@link #sourceLocationStoreId}、{@link #purposeLocationStoreId} 互斥优先：
+     * 本字段非空时仅用 OR 谓词，不再叠加源/目的货位等值 AND。</p>
+     * <p>遗留双字段仍可传，二者非空时保持源 AND 目的（旧前端兼容）。</p>
+     */
+    private Long locationStoreId;
 
     /**
      * 目的位置主键多选（IN）；与 {@link #purposeLocationId} 互斥，非空时优先于单值等值过滤。

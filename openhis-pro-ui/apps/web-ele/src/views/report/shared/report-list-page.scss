@@ -1,4 +1,23 @@
+/**
+ * L3 报表页壳（权威实现）
+ * 铺满白底、无外框；查询控件边 #b0b5bf（劣质屏可读）；
+ * 搜索/重置钉末行；宽日期沉字段末尾；表：主题浅头 + 极浅横线 + 斑马、无竖线。
+ * 细则见 docs/product/ui-spec/style-baseline/08-数据列表.md §13
+ */
 .report-list-page {
+  --l3-line: #b0b5bf;
+  --l3-divider: var(--el-border-color-lighter);
+  --l3-card-bg: #fff;
+  --l3-control-border: var(--l3-line);
+  /* label 固定 4 字宽，保证各行控件左缘对齐；控件等宽，禁止 content 被 flex 撑开 */
+  --l3-query-control-width: 168px;
+  --l3-query-label-width: 88px;
+  /* 宽日期占「两格」：ctrl + gap + label + ctrl，右缘对齐上一行第二列 */
+  --l3-query-date-span-width: calc(
+    2 * var(--l3-query-control-width) + var(--l3-query-label-width) + 8px
+  );
+
+  box-sizing: border-box;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -7,112 +26,166 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  padding: 0 4px 16px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: var(--l3-card-bg);
+}
+
+@media (min-width: 1680px) {
+  .report-list-page {
+    --l3-query-control-width: 200px;
+  }
+}
+
+@media (max-width: 1366px) {
+  .report-list-page {
+    --l3-query-control-width: 148px;
+  }
 }
 
 .report-list-page__query-bar {
   flex-shrink: 0;
-  padding: 0 0 12px;
-  margin-bottom: 10px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding: 8px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--l3-divider);
+  background: var(--l3-card-bg);
 }
 
 .report-list-page__query-form {
   display: flex;
-  align-items: flex-start;
-  gap: 16px;
-
-  .el-form-item {
-    margin-bottom: 0;
-  }
-
-  .el-form-item__label {
-    padding-right: 8px;
-    color: var(--el-text-color-regular);
-  }
-}
-
-.report-list-page__query-fields {
-  display: grid;
-  flex: 1;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  grid-template-rows: repeat(2, auto);
-  gap: 8px 12px;
-  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
   min-width: 0;
 
   .el-form-item {
-    width: 100%;
-    min-width: 0;
     margin-bottom: 0;
     margin-right: 0;
   }
 
+  .el-form-item__label {
+    flex: 0 0 var(--l3-query-label-width) !important;
+    width: var(--l3-query-label-width) !important;
+    max-width: var(--l3-query-label-width) !important;
+    padding-right: 8px;
+    color: var(--el-text-color-regular);
+    text-align: right;
+    justify-content: flex-end;
+  }
+
+  /* 禁止 content 被撑开，否则同行控件宽会犬牙交错（图一问题） */
   .el-form-item__content {
-    flex: 1;
+    flex: 0 0 auto !important;
+    width: auto !important;
+    max-width: none;
     min-width: 0;
   }
 }
 
-.report-list-page__query-control {
+/** 查询行：字段流式；末行右侧钉搜索/重置 */
+.report-list-page__query-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   width: 100%;
-  max-width: 100%;
   min-width: 0;
+
+  .el-form-item {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: 100%;
+  }
+}
+
+/** 5 个筛选项单行：住院入出明细等（直挂 fields 时可选）。 */
+.report-list-page__query-fields--cols-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-rows: auto;
+}
+
+.report-list-page__query-control {
+  width: var(--l3-query-control-width) !important;
+  max-width: var(--l3-query-control-width);
+  min-width: 0;
+}
+
+.report-list-page__query-control.el-select,
+.report-list-page__query-control.el-input,
+.report-list-page__query-control.el-date-editor {
+  width: var(--l3-query-control-width) !important;
 }
 
 .report-list-page__query-control--daterange,
-.report-list-page__query-control--datetimerange {
-  width: 100%;
-  max-width: 100%;
+.report-list-page__query-control--daterange.el-date-editor,
+.report-list-page__query-control--datetimerange,
+.report-list-page__query-control--datetimerange.el-date-editor {
+  width: var(--l3-query-date-span-width) !important;
+  max-width: min(var(--l3-query-date-span-width), 100%);
   min-width: 0;
 }
 
-// 宽屏（≥1680px，如 1920）：恢复固定控件宽度
-// 断点与 viewport-breakpoints.ts FIXED_QUERY_CONTROL_VIEWPORT_MIN_PX 保持同步
-@media (min-width: 1680px) {
-  .report-list-page__query-fields {
-    grid-template-columns: repeat(4, auto);
-    justify-content: start;
+.daily-settlement-query-control--backup,
+.period-balance-detail-query-control--backup {
+  width: var(--l3-query-control-width);
+  max-width: 100%;
+}
+
+/* 查询控件 / 默认按钮：#b0b5bf（勿用过浅边）；禁改高度 */
+.report-list-page__query-bar {
+  .el-input__wrapper,
+  .el-select__wrapper,
+  .el-textarea__inner,
+  .el-date-editor.el-input__wrapper {
+    box-shadow: 0 0 0 1px var(--l3-control-border) inset !important;
+  }
+
+  .report-list-page__query-fields--cols-5 {
+    grid-template-columns: repeat(5, auto);
   }
 
   .report-list-page__query-fields .el-form-item {
     width: auto;
   }
 
-  .report-list-page__query-control {
-    width: 200px;
-    max-width: 200px;
+  .el-input__wrapper:hover,
+  .el-select__wrapper:hover,
+  .el-date-editor.el-input__wrapper:hover {
+    box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
   }
 
-  .report-list-page__query-control--daterange {
-    width: 360px;
-    max-width: 360px;
+  .el-input__wrapper.is-focus,
+  .el-select__wrapper.is-focused,
+  .el-date-editor.el-input__wrapper.is-focus {
+    box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
   }
 
-  .report-list-page__query-control--datetimerange {
-    width: 400px;
-    max-width: 400px;
+  .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(
+      .el-button--warning
+    ) {
+    border-color: var(--l3-control-border);
+    background-color: #fff;
+    color: var(--el-text-color-primary);
   }
 
-  .daily-settlement-query-control--backup,
-  .period-balance-detail-query-control--backup {
-    width: 200px;
-    max-width: 200px;
+  .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(
+      .el-button--warning
+    ):hover {
+    border-color: var(--el-color-primary-light-5);
+    color: var(--el-color-primary);
+    background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff);
   }
 }
 
-/** 查询区操作侧按钮组。 */
 .report-list-page__query-actions {
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  align-self: center;
   gap: 8px;
+  margin-left: auto;
 }
 
-/**
- * 查询区开关项：占满 4 列栅格空位；文案放 content（禁塞 88px label，否则竖排）。
- */
 .report-list-page__query-switch-item {
   .el-form-item__content {
     justify-content: flex-start;
@@ -133,19 +206,41 @@
   flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
-  padding: 0 0 10px;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--l3-divider);
+  background: var(--l3-card-bg);
 }
 
 .report-list-page__list-toolbar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .report-list-page__list-toolbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+
+  .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(
+      .el-button--warning
+    ) {
+    border-color: var(--l3-control-border);
+    background-color: #fff;
+    color: var(--el-text-color-primary);
+  }
+
+  .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(
+      .el-button--warning
+    ):hover {
+    border-color: var(--el-color-primary-light-5);
+    color: var(--el-color-primary);
+    background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff);
+  }
 }
 
 .report-list-page__list-title {
@@ -171,8 +266,21 @@
 .report-list-page__table-scroll {
   flex: 1;
   min-width: 0;
-  min-height: 280px;
+  min-height: 0;
   overflow: hidden;
+  background: var(--l3-card-bg);
+
+  /* 壳层再锁一层行横线：避免仅靠子组件 scoped 时 EP 变量未吃到 */
+  .report-list-page__table {
+    --l3-row-line: #d0d3da;
+    --el-table-border-color: var(--l3-row-line);
+    --el-table-border: 1px solid var(--l3-row-line);
+  }
+
+  .report-list-page__table .el-table__body td.el-table__cell {
+    border-right: none !important;
+    border-bottom: 1px solid var(--l3-row-line) !important;
+  }
 }
 
 .report-list-page__footer {
@@ -181,15 +289,47 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 0 0;
+  gap: 8px 16px;
+  min-height: 44px;
+  padding: 8px;
   margin-top: 0;
-  border-top: 1px solid var(--el-border-color-lighter);
-  background: transparent;
+  border-top: 1px solid var(--l3-divider);
+  background: var(--l3-card-bg);
 
-  /* 无左侧汇总时，分页仍靠右（space-between 单子项会落左边） */
   .el-pagination {
     margin-left: auto;
+    font-weight: 400;
+  }
+
+  .el-pagination button,
+  .el-pager li {
+    min-width: 28px;
+    height: 28px;
+    margin: 0 2px;
+    border: 1px solid var(--l3-control-border);
+    border-radius: 4px;
+    background: #fff !important;
+    color: var(--el-text-color-regular);
+    font-weight: 400;
+    line-height: 26px;
+  }
+
+  .el-pager li.is-active {
+    border-color: var(--el-color-primary);
+    background: color-mix(in srgb, var(--el-color-primary) 10%, #fff) !important;
+    color: var(--el-color-primary);
+    font-weight: 600;
+  }
+
+  .el-pagination button:hover:not(:disabled),
+  .el-pager li:hover {
+    border-color: var(--el-color-primary);
+    color: var(--el-color-primary);
+  }
+
+  .el-pagination__sizes .el-select__wrapper,
+  .el-pagination__editor .el-input__wrapper {
+    box-shadow: 0 0 0 1px var(--l3-control-border) inset !important;
   }
 }
 
@@ -225,7 +365,7 @@
 .report-list-page__summary-divider {
   width: 1px;
   height: 14px;
-  background: var(--el-border-color-lighter);
+  background: var(--l3-divider);
 }
 
 .report-list-page__extra {

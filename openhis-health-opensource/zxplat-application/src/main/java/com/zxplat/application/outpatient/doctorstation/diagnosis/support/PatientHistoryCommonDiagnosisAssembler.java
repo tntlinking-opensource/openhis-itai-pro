@@ -37,7 +37,7 @@ public class PatientHistoryCommonDiagnosisAssembler {
     private final ConditionDefinitionQueryService conditionDefinitionQueryService;
 
     /**
-     * 装配患者历史常用诊断候选（西医按定义去重；中医按病+证对去重合并展示）。
+     * 装配患者历史常用诊断候选（西医按定义去重；中医按组去重，允许仅病或仅证）。
      *
      * @param patientId 患者主键
      * @return 历史候选行；无历史时返回空列表
@@ -156,11 +156,11 @@ public class PatientHistoryCommonDiagnosisAssembler {
     }
 
     /**
-     * 中医病证合并行：同组内须同时解析病名与证候定义，缺任一则返回 null。
+     * 中医病证合并行：同组内解析病名与证候定义，允许仅病或仅证。
      *
      * @param members          同就诊同组号下的诊断成员
      * @param tcmSyndromeGroup 证候组号（展示用）
-     * @return 合并后的 TCM 行；无法组成病证对时 null
+     * @return 合并后的 TCM 行；两侧目录都解析不到时 null
      */
     private PatientHistoryCommonDiagnosisRow buildTcmGroupRow(
         List<EncounterDiagnosisQueryModel> members,
@@ -199,19 +199,40 @@ public class PatientHistoryCommonDiagnosisAssembler {
                 syndromeDefinition = definition;
             }
         }
-        if (diseaseDefinition == null || syndromeDefinition == null) {
+        if (diseaseDefinition == null && syndromeDefinition == null) {
             return null;
         }
         PatientHistoryCommonDiagnosisRow row = new PatientHistoryCommonDiagnosisRow();
-        row.setConditionDefinitionId(diseaseDefinition.getId());
-        row.setSyndromeDefinitionId(syndromeDefinition.getId());
-        row.setConditionCode(diseaseDefinition.getConditionCode());
+        if (diseaseDefinition != null) {
+            row.setConditionDefinitionId(diseaseDefinition.getId());
+            row.setConditionCode(diseaseDefinition.getConditionCode());
+            row.setSourceEnumCode(diseaseDefinition.getSourceEnum());
+            row.setSourceEnum(this.tryParseInt(diseaseDefinition.getSourceEnum()));
+            row.setYbNo(diseaseDefinition.getYbNo());
+        } else {
+            if (syndromeDefinition == null) {
+                return null;
+            }
+            row.setConditionDefinitionId(syndromeDefinition.getId());
+            row.setConditionCode(syndromeDefinition.getConditionCode());
+            row.setSourceEnumCode(syndromeDefinition.getSourceEnum());
+            row.setSourceEnum(this.tryParseInt(syndromeDefinition.getSourceEnum()));
+            row.setYbNo(syndromeDefinition.getYbNo());
+        }
+        if (diseaseDefinition != null && syndromeDefinition != null) {
+            row.setSyndromeDefinitionId(syndromeDefinition.getId());
+        }
+        String diseaseName = null;
+        if (diseaseDefinition != null) {
+            diseaseName = diseaseDefinition.getName();
+        }
+        String syndromeName = null;
+        if (syndromeDefinition != null) {
+            syndromeName = syndromeDefinition.getName();
+        }
         row.setConditionDefinitionName(TcmDiagnosisPresentationUtil.formatGroupDisplayName(
-            diseaseDefinition.getName(), syndromeDefinition.getName()));
+            diseaseName, syndromeName));
         row.setDiagnosisKind(DoctorStationDiagnosisConstants.DIAGNOSIS_KIND_TAG_TCM);
-        row.setSourceEnumCode(diseaseDefinition.getSourceEnum());
-        row.setSourceEnum(this.tryParseInt(diseaseDefinition.getSourceEnum()));
-        row.setYbNo(diseaseDefinition.getYbNo());
         row.setTcmSyndromeGroup(trimToNull(tcmSyndromeGroup));
         return row;
     }

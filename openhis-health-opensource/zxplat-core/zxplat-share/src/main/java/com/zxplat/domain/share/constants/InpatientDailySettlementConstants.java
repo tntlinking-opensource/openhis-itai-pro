@@ -72,10 +72,13 @@ public interface InpatientDailySettlementConstants {
     /** 下半区扁平行 key：医保上传差额（患者分项剔除用）。 */
     String SUMMARY_ROW_KEY_CHS_RETAIL_UPLOAD_DIFF = "chsRetailUploadDiffAmount";
 
+    /** 下半区扁平行 key：出院人员预交金（日结合计区；患者分项剔除）。 */
+    String SUMMARY_ROW_KEY_DISCHARGED_PATIENT_DEPOSIT = "dischargedPatientDepositAmount";
+
     /** 渠道汇总金额单位。 */
     String AMOUNT_UNIT_YUAN = "元";
 
-/** InpatientDailySettlement 共享常量：display scale，值 {@code 2}。 */
+    /** InpatientDailySettlement 共享常量：display scale，值 {@code 2}。 */
     int AMOUNT_DISPLAY_SCALE = 2;
 
     /** 财务代交账经办人下拉单次加载上限。 */
@@ -83,6 +86,9 @@ public interface InpatientDailySettlementConstants {
 
     /** 患者分项导出失败（EX-IP-DCL-108）。 */
     String EX_IP_DCL_108 = "EX-IP-DCL-108";
+
+    /** 日结合计导出失败（EX-IP-DCL-109）。 */
+    String EX_IP_DCL_109 = "EX-IP-DCL-109";
 
     /** 患者分项导出 xlsx MIME。 */
     String EXPORT_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -92,4 +98,28 @@ public interface InpatientDailySettlementConstants {
 
     /** 患者分项导出文件名前缀。 */
     String EXPORT_FILE_PREFIX = "住院日结患者分项_";
+
+    /** 导出「是否手术」：是。 */
+    String EXPORT_SURGERY_FLAG_YES = "是";
+
+    /** 导出「是否手术」：否。 */
+    String EXPORT_SURGERY_FLAG_NO = "否";
+
+    /** 导出「人员」无险种时的全自费展示。 */
+    String EXPORT_PERSONNEL_SELF_PAY = "全自费";
+
+    /** 导出备注：窗内存在折扣合计。 */
+    String EXPORT_REMARK_HAS_DISCOUNT = "有优惠";
+
+    /** 导出标题后缀（对齐出院结算台账口径说明）。 */
+    String EXPORT_TITLE_DISCHARGE_SETTLEMENT_SUFFIX = "（按出院结算日期）";
+
+    /** 日结合计导出工作表名。 */
+    String SUMMARY_EXPORT_SHEET_NAME = "住院收费日结单";
+
+    /** 日结合计导出文件名前缀。 */
+    String SUMMARY_EXPORT_FILE_PREFIX = "住院收费日结单_";
+
+    /** 日结合计导出单据标题。 */
+    String SUMMARY_EXPORT_DOCUMENT_TITLE = "住院收费日结单";
 }

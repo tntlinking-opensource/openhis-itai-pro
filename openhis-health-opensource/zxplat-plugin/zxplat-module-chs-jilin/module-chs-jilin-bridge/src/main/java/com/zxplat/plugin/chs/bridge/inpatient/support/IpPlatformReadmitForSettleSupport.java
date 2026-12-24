@@ -134,11 +134,13 @@ public class IpPlatformReadmitForSettleSupport {
     }
 
     /**
-     * 由预结算快照重建含收费明细/入院字段的完整上下文（供 2401/2301/2402）。
+     * 由预结算快照重建含收费明细的完整上下文（仅重新入院后的 2401/2301 重传）。
+     *
+     * <p>2402/2405 禁止走本方法，应使用 {@link #buildDischargeContextFromPre}。</p>
      *
      * @param pre        预结算快照
      * @param operatorId 操作人
-     * @return 完整结算上下文
+     * @return 含费用行的结算上下文
      */
     public IpSettleContext buildFullContextFromPre(YbInpatientPreSettle pre, Long operatorId) {
         IpPreSettleCommand command = new IpPreSettleCommand();
@@ -156,6 +158,32 @@ public class IpPlatformReadmitForSettleSupport {
         command.setMedType(pre.getMedType());
         command.setChargeItemIds(ChargeItemIdsSupport.parseIds(pre.getChargeItemIds()));
         IpSettleContext ctx = contextLoader.enrichPreSettle(command);
+        ctx.setOperatorId(operatorId);
+        return ctx;
+    }
+
+    /**
+     * 由预结算快照组装出院办理上下文（2402/2405），不装收费明细。
+     *
+     * @param pre        预结算快照
+     * @param operatorId 操作人；覆盖装载时解析的当前会话操作人
+     * @return 不含费用行的出院上下文
+     */
+    public IpSettleContext buildDischargeContextFromPre(YbInpatientPreSettle pre, Long operatorId) {
+        IpPreSettleCommand command = new IpPreSettleCommand();
+        command.setEncounterId(pre.getEncounterId());
+        command.setContractId(pre.getContractId());
+        command.setPaymentDraftId(pre.getPaymentDraftId());
+        command.setSettleMode(pre.getSettleMode());
+        command.setPsnNo(pre.getPsnNo());
+        command.setMdtrtCertType(pre.getMdtrtCertType());
+        command.setMdtrtCertNo(pre.getMdtrtCertNo());
+        command.setInsuplcAdmdvs(pre.getInsuplcAdmdvs());
+        command.setInsutype(pre.getInsutype());
+        command.setAcctUsedFlag(pre.getAcctUsedFlag());
+        command.setPsnSetlway(pre.getPsnSetlway());
+        command.setMedType(pre.getMedType());
+        IpSettleContext ctx = contextLoader.enrichDischargeForSettle(command);
         ctx.setOperatorId(operatorId);
         return ctx;
     }

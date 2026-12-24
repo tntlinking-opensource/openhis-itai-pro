@@ -9,8 +9,8 @@ import { useUserStore } from '@zxplat/stores';
 import { ElMessage } from 'element-plus';
 
 import {
-  DEFAULT_CARD_READER_HOST,
-  DEFAULT_CARD_READER_PORT,
+  getCardReaderHost,
+  getCardReaderPort,
   formatYbPluginError,
   formatYbPluginOfflineMessage,
   getYbEcOrgId,
@@ -104,8 +104,8 @@ export function useInpatientRegisterPatientIdentity(
     try {
       const card = await invokeIdCardRead({
         FunctionId: YB_PLUGIN_FUNCTION_ID.ID_CARD,
-        IP: DEFAULT_CARD_READER_HOST,
-        PORT: DEFAULT_CARD_READER_PORT,
+        IP: getCardReaderHost(),
+        PORT: getCardReaderPort(),
         TIMEOUT: 60,
         LOG_PATH: 'C:/neu_log/',
         SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -134,8 +134,8 @@ export function useInpatientRegisterPatientIdentity(
     try {
       const card = await invokeSocialCardRead({
         FunctionId: YB_PLUGIN_FUNCTION_ID.SOCIAL_CARD,
-        IP: DEFAULT_CARD_READER_HOST,
-        PORT: DEFAULT_CARD_READER_PORT,
+        IP: getCardReaderHost(),
+        PORT: getCardReaderPort(),
         TIMEOUT: 60,
         LOG_PATH: 'C:/neu_log/',
         SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -193,8 +193,8 @@ export function useInpatientRegisterPatientIdentity(
         officeId,
         officeName,
         deviceType: '',
-        IP: DEFAULT_CARD_READER_HOST,
-        PORT: DEFAULT_CARD_READER_PORT,
+        IP: getCardReaderHost(),
+        PORT: getCardReaderPort(),
         TIMEOUT: 60,
         LOG_PATH: 'C:/neu_log/',
         SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -210,6 +210,66 @@ export function useInpatientRegisterPatientIdentity(
       if (!snapshot) {
         const platformErr = parseEcVoucherPlatformError(trimmed);
         ElMessage.warning(platformErr ? `医保码：${platformErr}` : '医保码未返回有效凭证信息');
+      }
+      return snapshot;
+    } catch (error) {
+      ElMessage.error(formatYbPluginError(error));
+      return null;
+    }
+  }
+
+  async function readFaceAuthSnapshot(): Promise<PatientIdentitySnapshot | null> {
+    const url = getYbEcVoucherUrl();
+    const orgId = getYbEcOrgId();
+    if (!url || !orgId) {
+      ElMessage.warning('请配置 VITE_GLOB_YB_EC_VOUCHER_URL 与 VITE_GLOB_YB_EC_ORG_ID');
+      return null;
+    }
+    if (!(await isYbPluginOnline())) {
+      ElMessage.warning(formatYbPluginOfflineMessage());
+      return null;
+    }
+    const operatorId = String(
+      userStore.userInfo?.userName ?? userStore.userInfo?.username ?? userStore.userInfo?.id ?? '',
+    ).trim();
+    const operatorName = String(
+      userStore.userInfo?.realName ??
+        userStore.userInfo?.name ??
+        userStore.userInfo?.userName ??
+        userStore.userInfo?.username ??
+        '',
+    ).trim();
+    if (!operatorId || !operatorName) {
+      ElMessage.warning('请先登录，并确保操作员账号与姓名可用');
+      return null;
+    }
+
+    const deptId = options.getOrganizationId().trim();
+    const officeId = deptId || String(authStore.getSelectedOrganization() ?? '').trim() || '01';
+    const officeName = (deptId && options.resolveOrganizationLabel(deptId)) || officeId || '住院';
+
+    try {
+      const faceInput: YbEcVoucherQueryInput = {
+        FunctionId: YB_PLUGIN_FUNCTION_ID.EC_FACE,
+        url,
+        orgId,
+        businessType: YB_EC_BUSINESS_TYPE.INPATIENT_ADMISSION,
+        operatorId,
+        operatorName,
+        officeId,
+        officeName,
+      };
+      const payload = await invokeYbPlugin(faceInput, undefined, 120_000);
+      const trimmed = payload.trim();
+      if (!trimmed) {
+        ElMessage.warning('扫脸未返回有效信息');
+        return null;
+      }
+      const ec = parseEcVoucherReadResult(trimmed);
+      const snapshot = buildSnapshotFromEcVoucher(ec, 'yb-face');
+      if (!snapshot) {
+        const platformErr = parseEcVoucherPlatformError(trimmed);
+        ElMessage.warning(platformErr ? `扫脸：${platformErr}` : '扫脸未返回有效凭证信息');
       }
       return snapshot;
     } catch (error) {
@@ -287,6 +347,8 @@ export function useInpatientRegisterPatientIdentity(
         snapshot = await readIdCardSnapshot();
       } else if (source === 'yb-card') {
         snapshot = await readSocialCardSnapshot();
+      } else if (source === 'yb-face') {
+        snapshot = await readFaceAuthSnapshot();
       } else {
         snapshot = await readEcVoucherSnapshot();
       }

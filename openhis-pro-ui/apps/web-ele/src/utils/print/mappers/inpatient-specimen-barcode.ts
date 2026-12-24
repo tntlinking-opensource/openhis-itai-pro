@@ -8,11 +8,13 @@ export interface InpatientSpecimenBarcodePrintData {
   barcode: string;
   /** 加急字样「急」；非急为空串 */
   urgencyText: string;
+  /** 合管耗材采血管颜色（如「紫」）；无合管或无法识别为空串 */
+  tubeColorText: string;
 }
 
 /**
  * 住院采血贴 mapper 入参
- * P：床号 + 患者信息 + 检验项目名 + 条码（与 LIS applyNo=SR.busNo 一致，禁止 Number）+ 优先级
+ * P：床号 + 患者信息 + 检验项目名 + 条码（与 LIS applyNo=SR.busNo 一致，禁止 Number）+ 优先级 + 管色
  */
 export interface InpatientSpecimenBarcodePrintSource {
   bedNo?: null | string;
@@ -27,6 +29,8 @@ export interface InpatientSpecimenBarcodePrintSource {
   /** 医嘱优先级 code（EM=急）；也可直接传展示文案 urgencyText */
   priorityEnum?: null | string;
   urgencyText?: null | string;
+  /** 合管耗材采血管颜色文案（如「紫」） */
+  tubeColorText?: null | string;
 }
 
 function str(value: null | number | string | undefined): string {
@@ -84,5 +88,6 @@ export function buildInpatientSpecimenBarcodePrintData(
     itemName: truncateSpecimenBarcodeItemName(source.itemName),
     barcode: str(source.barcode) || str(source.serviceRequestId),
     urgencyText,
+    tubeColorText: str(source.tubeColorText),
   };
 }

@@ -116,7 +116,7 @@ function handleRemove(index: number) {
     <div v-if="!props.readonly" class="hp-icu-grid__toolbar">
       <ElButton type="primary" size="small" @click="handleAdd">新增重症</ElButton>
     </div>
-    <ElTable :data="rows" border size="small" empty-text="暂无重症监护记录">
+    <ElTable :data="rows" border empty-text="暂无重症监护记录">
       <ElTableColumn label="病房类型" min-width="120">
         <template #default="{ row }">
           <ElSelect

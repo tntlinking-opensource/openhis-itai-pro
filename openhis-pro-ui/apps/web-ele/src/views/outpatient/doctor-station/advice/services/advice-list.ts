@@ -11,6 +11,7 @@ import { formatDateTime } from '@zxplat/utils';
 
 import {
   resolveAdviceChargeStatusTagTypeFromCode,
+  resolveAdviceStatusTagClassFromCode,
   resolveAdviceStatusTagTypeFromCode,
   resolveSkinTestTagTypeFromCode,
 } from '#/utils/advice/advice-status-display';
@@ -26,7 +27,15 @@ import {
   resolveServiceApplyFormSortKey,
 } from '#/utils/service-apply-form-group-display';
 
-import { formatUnitPriceYuan, terminologyLabel } from './advice-format';
+import {
+  buildServiceApplyBoundConsumablesByRequestId,
+  sumServiceApplyDocumentTotalAmount,
+} from '../../service-apply/service-apply-doc-groups';
+import {
+  defaultContractSelection,
+  formatUnitPriceYuan,
+  terminologyLabel,
+} from './advice-format';
 import {
   isAdviceRowBoundConsumableFromService,
   isAdviceRowServiceApplyFormBoundActivity,
@@ -37,8 +46,11 @@ import { resolveServicePerExecutionQuantity } from './service-quantity-calc';
 
 /** 医嘱列表映射、成组合并、目录选品、库存展示、旧行回填 */
 
-/** 与主数据「皮试检查」诊疗项目名称一致 */
-const SKIN_TEST_INSPECTION_ACTIVITY_NAME = '皮试检查';
+import { TCM_DECOCTION_ACTIVITY_BUS_NO } from '#/components/doctor-station/tcm-advice/services/tcm-prescription.service';
+import {
+  BUILT_IN_ACTIVITY_BUS_NO_SKIN_TEST,
+  BUILT_IN_ACTIVITY_DEFAULT_NAME_SKIN_TEST,
+} from '#/constants/domain/built-in-activity-definition';
 
 function resourceTypeToTypeLabel(resourceType: string): string {
   const rt = resourceType.toUpperCase();
@@ -73,13 +85,10 @@ function buildAdviceContentTitle(dto: DoctorStationAdviceRowDto): string {
   return name || spec;
 }
 
-/** 判断是否为后端联动的「皮试检查」诊疗行 */
+/** 判断是否为后端联动的「皮试检查」诊疗行（按保留 bus_no） */
 function isSkinTestInspectionServiceRow(dto: DoctorStationAdviceRowDto): boolean {
   if (inferAdviceRowResourceType(dto) !== 'SERVICE') return false;
-  const name = String(dto.adviceDisplayName ?? dto.contentSummary ?? '').trim();
-  if (!name) return false;
-  if (name === SKIN_TEST_INSPECTION_ACTIVITY_NAME) return true;
-  return name.startsWith(`${SKIN_TEST_INSPECTION_ACTIVITY_NAME}(`);
+  return String(dto.productBusNo ?? '').trim() === BUILT_IN_ACTIVITY_BUS_NO_SKIN_TEST;
 }
 
 /** 解析皮试检查行锚定的皮试药 requestId（优先 API 字段，缺省启发式配对） */
@@ -187,16 +196,17 @@ function enrichSkinTestCompanionDisplayNames(
     const medicationName = medicationNameByRequestId.get(medicationRequestId);
     if (!medicationName) return dto;
 
-    const baseName = String(
-      dto.adviceDisplayName ?? dto.contentSummary ?? SKIN_TEST_INSPECTION_ACTIVITY_NAME,
-    ).trim();
-    const suffix = `${SKIN_TEST_INSPECTION_ACTIVITY_NAME}(${medicationName})`;
-    if (baseName === suffix || baseName.includes(`(${medicationName})`)) return dto;
+    const currentName = String(dto.adviceDisplayName ?? dto.contentSummary ?? '').trim();
+    if (currentName.includes(`(${medicationName})`)) {
+      return dto;
+    }
+    const baseLabel = currentName || BUILT_IN_ACTIVITY_DEFAULT_NAME_SKIN_TEST;
+    const display = `${baseLabel}(${medicationName})`;
 
     return {
       ...dto,
-      adviceDisplayName: suffix,
-      contentSummary: suffix,
+      adviceDisplayName: display,
+      contentSummary: display,
     };
   });
 }
@@ -371,6 +381,7 @@ export function mapAdviceListRowDto(dto: DoctorStationAdviceRowDto): AdviceRowIt
     statusEnum: dto.statusEnum,
     chargeStatusEnum: dto.chargeStatusEnum,
     productDefinitionId: String(dto.productDefinitionId ?? '').trim() || undefined,
+    productBusNo: String(dto.productBusNo ?? '').trim() || undefined,
     adviceDisplayName: String(dto.adviceDisplayName ?? '').trim() || undefined,
     specificationText: String(dto.specificationText ?? '').trim() || undefined,
     conditionDefinitionName: String(dto.conditionDefinitionName ?? '').trim() || undefined,
@@ -507,6 +518,7 @@ export function mapCatalogRowToOption(row: DoctorStationAdviceCatalogRowDto): Ad
       ? { chrgitmLvText: String(row.chrgitmLvText).trim() }
       : {}),
     ...(row.injectFlag === true ? { injectFlag: true } : {}),
+    ...(row.skinTestFlag === true ? { skinTestFlag: true } : {}),
     ...(String(row.categoryCode ?? '').trim()
       ? { categoryCode: String(row.categoryCode).trim() }
       : {}),
@@ -536,8 +548,13 @@ function pickPositiveCatalogDoseField(
 
 export function getAdviceStatusTagType(
   row: AdviceRowItem,
-): 'danger' | 'info' | 'primary' | 'success' | 'warning' {
+): 'danger' | 'info' | 'primary' | 'success' | 'warning' | undefined {
   return resolveAdviceStatusTagTypeFromCode(row.statusEnum);
+}
+
+/** 签发状态列自定义 class：仅 COMPLETED 为黑白灰，其余 undefined */
+export function getAdviceStatusTagClass(row: AdviceRowItem): string | undefined {
+  return resolveAdviceStatusTagClassFromCode(row.statusEnum);
 }
 
 /** 费用状态列 Tag 类型：仅认 chargeStatusEnum */
@@ -580,6 +597,82 @@ export function excludeServiceApplyFormAdviceRows(rows: readonly AdviceRowItem[]
   });
 }
 
+/**
+ * 共用总表：保留申请单主行（AR），仅排除申请单带出的耗材/采血费等派生行。
+ */
+export function excludeServiceApplyFormBoundOnlyRows(
+  rows: readonly AdviceRowItem[],
+): AdviceRowItem[] {
+  return rows.filter((row) => {
+    if (isAdviceRowServiceApplyFormBoundConsumable(row, rows)) {
+      return false;
+    }
+    if (isAdviceRowServiceApplyFormBoundActivity(row, rows)) {
+      return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * 开立医嘱列表：同申请单主行下挂耗材/采血费等辅助行，并从顶层剔除独立派生行。
+ * <p>锚点判定用 flatten 后的全量行，避免同单合并后父诊疗只在 mergedAdviceRows 内导致漏挂。</p>
+ */
+export function prepareAdviceListRowsWithServiceApplyBoundChildren(
+  mergedRows: readonly AdviceRowItem[],
+): AdviceRowItem[] {
+  const flatAll = flattenAdviceRowsForResourceOps([...mergedRows]);
+  const displayRows = mergedRows.filter((row) => {
+    // 合并主行（含申请单成组）保留
+    if (row.mergedAdviceRows !== undefined && row.mergedAdviceRows.length > 0) {
+      return true;
+    }
+    if (isAdviceRowServiceApplyFormBoundConsumable(row, flatAll)) {
+      return false;
+    }
+    if (isAdviceRowServiceApplyFormBoundActivity(row, flatAll)) {
+      return false;
+    }
+    return true;
+  });
+  return displayRows.map((row) => {
+    const members =
+      row.mergedAdviceRows !== undefined && row.mergedAdviceRows.length > 0
+        ? row.mergedAdviceRows
+        : [row];
+    const serviceLines = members.filter((item) => Boolean(String(item.applyFormNo ?? '').trim()));
+    if (serviceLines.length === 0) {
+      return row;
+    }
+    const boundMap = buildServiceApplyBoundConsumablesByRequestId(serviceLines, flatAll);
+    const boundRows: AdviceRowItem[] = [];
+    const seen = new Set<string>();
+    for (const line of serviceLines) {
+      const anchorId =
+        preserveApiIdForRequest(line.requestId) || String(line.requestId ?? '').trim();
+      for (const bound of boundMap.get(anchorId) ?? []) {
+        const boundKey =
+          preserveApiIdForRequest(bound.requestId) ||
+          String(bound.key ?? '').trim() ||
+          `${String(bound.productDefinitionId ?? '').trim()}:${String(bound.startTime ?? '').trim()}`;
+        if (!boundKey || seen.has(boundKey)) {
+          continue;
+        }
+        seen.add(boundKey);
+        boundRows.push(bound);
+      }
+    }
+    if (boundRows.length === 0) {
+      return row;
+    }
+    return {
+      ...row,
+      serviceApplyBoundRows: boundRows,
+      lineTotalAmount: sumServiceApplyDocumentTotalAmount(serviceLines, boundMap),
+    };
+  });
+}
+
 export function flattenAdviceRowsForResourceOps(rows: AdviceRowItem[]): AdviceRowItem[] {
   const out: AdviceRowItem[] = [];
   for (const r of rows) {
@@ -588,6 +681,10 @@ export function flattenAdviceRowsForResourceOps(rows: AdviceRowItem[]): AdviceRo
       out.push(...members);
     } else {
       out.push(r);
+    }
+    const bound = r.serviceApplyBoundRows;
+    if (bound !== undefined && bound.length > 0) {
+      out.push(...bound);
     }
   }
   return out;
@@ -680,6 +777,15 @@ function medicationGroupMergeKey(dto: DoctorStationAdviceRowDto): DrugGroupKey {
   return gid === '' ? '' : gid;
 }
 
+/** 列表合并键：同申请单号成组；药品仍按 groupId */
+function adviceListGroupMergeKey(dto: DoctorStationAdviceRowDto): DrugGroupKey {
+  const formNo = resolveServiceApplyFormNo(dto.prescriptionNo);
+  if (formNo) {
+    return `apply:${formNo}`;
+  }
+  return medicationGroupMergeKey(dto);
+}
+
 function doctorStationAdviceRowDtoToDrugGroupItem(
   dto: DoctorStationAdviceRowDto,
 ): DrugGroupDisplayItem {
@@ -715,7 +821,7 @@ function sumSliceLinePriceY(slice: readonly DoctorStationAdviceRowDto[]): string
 }
 
 /** 解析列表行已格式化的金额文案为数字 */
-function parseAdviceLineAmountYuan(text: string): number {
+export function parseAdviceLineAmountYuan(text: string): number {
   const normalized = String(text ?? '')
     .trim()
     .replaceAll(/[^\d.-]/g, '');
@@ -726,6 +832,7 @@ function parseAdviceLineAmountYuan(text: string): number {
 /**
  * 列表「费用性质」回填：优先接口 feeNatureText；缺省时用 init 下拉按 contractId 取合同名。
  * 后端未识别 category_enum 数字码时仍可先展示合同名，避免列恒为 —。
+ * 诊疗申请单历史行可能未落 contract_id：回落就诊默认费别（下拉首项）仅作展示。
  */
 export function enrichAdviceListFeeNatureText(
   rows: readonly AdviceRowItem[],
@@ -733,23 +840,46 @@ export function enrichAdviceListFeeNatureText(
 ): AdviceRowItem[] {
   if (!rows.length) return [...rows];
   const options = feeNatureOptions ?? [];
+  const defaultSel = defaultContractSelection(options);
   return rows.map((row) => {
     if (row.isEditor) return row;
     const fromApi = String(row.feeNatureText ?? '').trim();
     if (fromApi) return row;
     const contractId = String(row.contractId ?? '').trim();
-    if (!contractId) return row;
-    const label = terminologyLabel(options, contractId);
-    if (!label || label === '—') return row;
-    return { ...row, feeNatureText: label };
+    if (contractId) {
+      const label = terminologyLabel(options, contractId);
+      if (!label || label === '—') return row;
+      return { ...row, feeNatureText: label };
+    }
+    // 申请单旧数据缺 contract_id：诊疗行用就诊默认费别展示（不改写行主键）
+    const rt = String(row.resourceType ?? '')
+      .trim()
+      .toUpperCase();
+    if (rt !== 'SERVICE') return row;
+    if (!defaultSel.feeNature) return row;
+    return { ...row, feeNatureText: defaultSel.feeNature };
   });
 }
 
-/** 汇总医嘱列表各明细行总金额（排除嵌入编辑卡虚拟行；成组行按合并后行金额计一次） */
+/**
+ * 行是否计入医嘱列表费用合计。
+ * 排除嵌入编辑虚拟行、已退费（金额仍展示在行上，合计只计有效费用）。
+ */
+export function shouldIncludeAdviceRowInFeeSum(
+  row: Pick<AdviceRowItem, 'chargeStatusEnum' | 'isEditor'>,
+): boolean {
+  if (row.isEditor) return false;
+  const charge = String(row.chargeStatusEnum ?? '')
+    .trim()
+    .toUpperCase();
+  return charge !== 'REFUNDED';
+}
+
+/** 汇总医嘱列表各明细行总金额（成组行按合并后行金额计一次；已退费不进合计） */
 export function sumAdviceListTotalAmount(rows: readonly AdviceRowItem[]): string {
   let sum = 0;
   for (const row of rows) {
-    if (row.isEditor) continue;
+    if (!shouldIncludeAdviceRowInFeeSum(row)) continue;
     sum = decimalAdd(sum, parseAdviceLineAmountYuan(row.lineTotalAmount));
   }
   return formatUnitPriceYuan(sum);
@@ -758,15 +888,14 @@ export function sumAdviceListTotalAmount(rows: readonly AdviceRowItem[]): string
 export function mergeMedicationAdviceRowsForListDisplay(
   rows: readonly DoctorStationAdviceRowDto[],
 ): AdviceRowItem[] {
-  // 代煎中药为中药方 companion，费用在中药处方页展示，不进开立医嘱列表
+  // 代煎 companion 费用在中药处方页展示，不进开立医嘱列表（按保留 bus_no）
   const withoutDecoction = rows.filter((dto) => {
-    const name = String(dto.adviceDisplayName ?? dto.contentSummary ?? '').trim();
-    return name !== '代煎中药';
+    return String(dto.productBusNo ?? '').trim() !== TCM_DECOCTION_ACTIVITY_BUS_NO;
   });
   const enrichedRows = enrichSkinTestCompanionDisplayNames(withoutDecoction);
   const sorted = sortDoctorStationAdviceRowsStable(enrichedRows);
   return mergeConsecutiveRowsByDrugGroup(sorted, {
-    getGroupKey: medicationGroupMergeKey,
+    getGroupKey: adviceListGroupMergeKey,
     toGroupItem: doctorStationAdviceRowDtoToDrugGroupItem,
     buildMergedRow: ({ slice, groupItems }) => {
       const members = slice.map((d) => mapAdviceListRowDto(d));
@@ -777,11 +906,17 @@ export function mergeMedicationAdviceRowsForListDisplay(
       if (slice.length === 1) {
         return { ...firstMember };
       }
+      const formNo = resolveServiceApplyFormNo(slice[0]?.prescriptionNo);
       const gid = String(slice[0]?.groupId ?? '').trim();
       const idPart = slice.map((d) => String(d.requestId ?? '').trim()).join('&');
+      const key = formNo
+        ? `merged-apply-${formNo}-${idPart}`
+        : gid
+          ? `merged-med-${gid}-${idPart}`
+          : `merged-med-${idPart}`;
       return {
         ...firstMember,
-        key: gid ? `merged-med-${gid}-${idPart}` : `merged-med-${idPart}`,
+        key,
         lineTotalAmount: sumSliceLinePriceY(slice),
         groupItems,
         mergedAdviceRows: members,

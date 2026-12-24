@@ -1,0 +1,388 @@
+/**
+ * 门诊收费「确认收费」弹窗样式。
+ * 定稿：顶部三指标无底色竖线分隔；仅顶部关键金额着色；费用去向两列；全覆盖说明条。
+ */
+
+.charge-settlement-dialog .charge-settle-dialog-body {
+  display: grid;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+/* —— 顶部指标：无底色，竖线分隔 —— */
+.charge-settlement-dialog .charge-settle-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.charge-settlement-dialog .charge-settle-metrics.is-self-pay {
+  grid-template-columns: 1fr 1fr;
+}
+
+.charge-settlement-dialog .charge-settle-metric {
+  padding: 4px 16px;
+  min-width: 0;
+  background: transparent;
+}
+
+.charge-settlement-dialog .charge-settle-metric + .charge-settle-metric {
+  border-left: 1px solid var(--el-border-color);
+}
+
+.charge-settlement-dialog .charge-settle-metric__lab {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+/* 退费：应退/需重收/净退标题加粗加大 */
+.charge-settlement-dialog .charge-settle-metrics.is-refund .charge-settle-metric__lab {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+.charge-settlement-dialog .charge-settle-metric__val {
+  display: block;
+  color: var(--el-text-color-primary);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 32px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 仅顶部关键金额着色 */
+.charge-settlement-dialog .charge-settle-metric__val.is-ins {
+  color: var(--el-color-primary);
+}
+
+.charge-settlement-dialog .charge-settle-metric__val.is-due {
+  color: var(--el-color-danger);
+}
+
+.charge-settlement-dialog .charge-settle-metric__val.is-ok {
+  color: var(--el-color-success);
+}
+
+.charge-settlement-dialog .charge-settle-metric__sub {
+  display: block;
+  margin-top: 4px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+}
+
+.charge-settlement-dialog .charge-settle-cash-hint {
+  margin: 8px 0 0;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 22px;
+}
+
+/* —— 页签 —— */
+.charge-settlement-dialog .charge-settle-tabs {
+  display: flex;
+  gap: 0;
+  margin-top: 4px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+.charge-settlement-dialog .charge-settle-tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  background: transparent;
+  color: var(--el-text-color-primary);
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.charge-settlement-dialog .charge-settle-tab.is-active {
+  color: var(--el-color-primary);
+  border-bottom-color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.charge-settlement-dialog .charge-settle-body {
+  padding: 12px 0;
+  max-height: 360px;
+  overflow: auto;
+  min-width: 0;
+}
+
+.charge-settlement-dialog .charge-settle-pane {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.charge-settlement-dialog .charge-settle-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 分类标签：淡主色底 + 浅描边 */
+.charge-settlement-dialog .charge-settle-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 28%, #ffffff);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--el-color-primary) 8%, #ffffff);
+  color: color-mix(in srgb, var(--el-color-primary) 68%, #1f2329);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 24px;
+}
+
+.charge-settlement-dialog .charge-settle-sec {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* 独立分区标题：与下方内容拉开一点间距 */
+.charge-settlement-dialog .charge-settle-sec--block {
+  margin-top: 12px;
+}
+
+.charge-settlement-dialog .charge-settle-sec--block:first-child {
+  margin-top: 0;
+}
+
+.charge-settlement-dialog .charge-settle-sec__title {
+  position: relative;
+  margin: 0;
+  padding-left: 10px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-settlement-dialog .charge-settle-sec__title::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 3px;
+  height: 14px;
+  background: var(--el-color-primary);
+  border-radius: 2px;
+  content: '';
+  transform: translateY(-50%);
+}
+
+.charge-settlement-dialog .charge-settle-sec__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-settlement-dialog .charge-settle-sec__right strong {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settlement-dialog .charge-settle-sec__right .el-button.is-link {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* —— 报销详情去向：外框包两列 + 个账余额脚 —— */
+.charge-settlement-dialog .charge-settle-dest {
+  border: 1px solid #b0b5bf;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.charge-settlement-dialog .charge-settle-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 28px;
+  padding: 8px 12px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-settlement-dialog .charge-settle-col-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #b0b5bf;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-settlement-dialog .charge-settle-col-title > span:last-child {
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settlement-dialog .charge-settle-lv {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-settlement-dialog .charge-settle-lv strong {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settlement-dialog .charge-settle-lv.is-neg strong {
+  color: var(--el-color-danger);
+}
+
+.charge-settlement-dialog .charge-settle-dest__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: 22px;
+  background: var(--el-bg-color);
+}
+
+.charge-settlement-dialog .charge-settle-groups {
+  min-width: 0;
+}
+
+.charge-settlement-dialog .copy-group-mulaid {
+  display: inline;
+  margin-left: 4px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.charge-settlement-dialog .charge-settle-fund-estimate-hint {
+  margin: 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--el-text-color-primary);
+}
+
+.charge-settlement-dialog .charge-settle-secondary {
+  min-width: 0;
+}
+
+/* —— 全覆盖说明条（浅绿提示，不下大零） —— */
+.charge-settlement-dialog .charge-settle-cover {
+  margin-top: 4px;
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 32%, #ffffff);
+  border-radius: 4px;
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--el-color-primary) 8%, #ffffff);
+}
+
+.charge-settlement-dialog .charge-settle-cover__title {
+  margin: 0 0 6px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-settlement-dialog .charge-settle-cover__body {
+  margin: 0;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+/* —— 支付区 —— */
+.charge-settlement-dialog .charge-settle-pay {
+  margin-top: 4px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 4px;
+  padding: 10px 12px;
+  background: var(--el-bg-color);
+}
+
+.charge-settlement-dialog .charge-settle-pay__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+}
+
+.charge-settlement-dialog .charge-settle-pay__top strong {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--el-text-color-primary);
+}
+
+.charge-settlement-dialog .charge-settle-scan {
+  margin-top: 8px;
+}
+
+/* —— 底栏 —— */
+.charge-settlement-dialog .charge-settle-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.charge-settlement-dialog .charge-settle-footer__amount {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+}
+
+.charge-settlement-dialog .charge-settle-footer__amount strong {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--el-text-color-primary);
+}
+
+/* 已选项目表：表头单行不折 */
+.charge-settlement-dialog .el-table th.el-table__cell > .cell {
+  white-space: nowrap;
+}

@@ -14,6 +14,7 @@ import {
   mapLocationOptionsToCabinetRows,
   prependAllLocationsCabinetOption,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryWarehouseReturnStockIn';
@@ -72,6 +73,9 @@ export type WarehouseDocumentDetailRowDto = ReturnStockInListRowDto;
 export interface PageReturnStockInsRequest {
   /** 目的药库；0 = 全部可见药库 */
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   statusEnum?: number;
   keyword?: string;
   applyTimeFrom?: string;
@@ -118,6 +122,8 @@ export interface ReturnStockInDetailLineDto {
     productName?: string;
     productBusNo?: string;
   };
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
 }
 
 export interface GetReturnStockInDetailResponse {
@@ -126,7 +132,9 @@ export interface GetReturnStockInDetailResponse {
   typeEnum?: number;
   statusEnum?: number;
   sourceLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
   purposeLocationId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
   categoryEnum?: number;
@@ -185,13 +193,21 @@ export function mapReturnStockInInitToCabinetRows(
 /** 工作站左侧列表：默认全部药库；日期在前端筛（待审核 applyTime 可能为空）。 */
 export async function pageReturnStockInWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
   pageNo?: number;
   pageSize?: number;
 }): Promise<{ records: ReturnStockInListRowDto[]; total: number }> {
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageReturnStockInsApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: resolveWorkbenchListPurposeLocationId(params?.purposeLocationId),
     typeEnum: WHS_RSI_TYPE_ENUM,
     keyword: params?.keyword?.trim() || undefined,

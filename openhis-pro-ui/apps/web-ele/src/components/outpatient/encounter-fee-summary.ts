@@ -1,6 +1,7 @@
 import type { DoctorStationAdviceRowDto } from '#/api/doctor-station/advice.types';
 import type { TcmRxHeaderDto } from '#/api/doctor-station/tcm.types';
 
+import { TCM_DECOCTION_ACTIVITY_BUS_NO } from '#/components/doctor-station/tcm-advice/services/tcm-prescription.service';
 import { resolveServiceApplyFormNo } from '#/utils/service-apply-form-group-display';
 import {
   calcMoneyLineTotal,
@@ -102,7 +103,7 @@ function feeLabelOfAdviceRow(
   row: DoctorStationAdviceRowDto,
   applyRequestIds: ReadonlySet<string>,
 ): string {
-  if (adviceDisplayName(row) === '代煎中药') return '中药';
+  if (String(row.productBusNo ?? '').trim() === TCM_DECOCTION_ACTIVITY_BUS_NO) return '中药';
   if (isApplyFormRow(row, applyRequestIds)) return '申请单';
   const category = String(row.catalogCategoryCode ?? '').trim();
   if (category === '2') return '西药';

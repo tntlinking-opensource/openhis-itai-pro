@@ -1,11 +1,76 @@
 import type { BuiltinThemeType, TimezoneOption } from '@zxplat-core/typings';
 
+import type { ChromeShellType } from './types';
+
 interface BuiltinThemePreset {
   color: string;
   darkPrimaryColor?: string;
   primaryColor?: string;
   type: BuiltinThemeType;
 }
+
+/** 产品可选品牌主题（头像菜单 / 院点择一）；锚点见 01-色彩 §2.2 */
+interface ProductThemePreset extends BuiltinThemePreset {
+  /** 展示名（中文产品口径） */
+  label: string;
+}
+
+/** 顶栏横向菜单皮肤（头像菜单试用切换） */
+interface ChromeShellPreset {
+  /** 色块预览色 */
+  color: string;
+  label: string;
+  type: ChromeShellType;
+}
+
+const PRODUCT_CHROME_SHELL_PRESETS: ChromeShellPreset[] = [
+  { color: '#d4e8e9', label: '雾青', type: 'mist' },
+  { color: '#d5ebea', label: '薄荷', type: 'mint' },
+  { color: '#1a222c', label: '石墨', type: 'graphite' },
+];
+
+/**
+ * 产品可选品牌主题（头像菜单 / 院点择一）。
+ * 拂晓蓝复用 sky-blue；其余为独立 builtinType。
+ */
+const PRODUCT_THEME_PRESETS: ProductThemePreset[] = [
+  {
+    // 产品默认 · Ant cyan-7 #006d75
+    color: 'hsl(184 100% 23%)',
+    label: '明青',
+    type: 'ming-cyan',
+  },
+  {
+    // 勿改成 Ant #1890ff
+    color: 'hsl(212 100% 45%)',
+    label: '拂晓蓝',
+    type: 'sky-blue',
+  },
+  {
+    // Ant green-6 #389e0d（避开 success #52c41a）
+    color: 'hsl(102 85% 34%)',
+    label: '松柏绿',
+    type: 'pine-green',
+  },
+  {
+    // Ant geekblue-6 #2F54EB
+    color: 'hsl(228 82% 55%)',
+    label: '极客蓝',
+    type: 'geek-blue',
+  },
+  {
+    // Ant purple-6 #722ED1
+    color: 'hsl(265 64% 50%)',
+    label: '酱紫',
+    type: 'sauce-purple',
+  },
+  {
+    // Ant magenta-7 #C41D7F（6 阶偏粉；抬到 7 更沉稳，对齐明青用 cyan-7 思路）
+    color: 'hsl(325 74% 44%)',
+    label: '法式洋红',
+    type: 'french-magenta',
+  },
+];
 
 const BUILT_IN_THEME_PRESETS: BuiltinThemePreset[] = [
   {
@@ -25,7 +90,8 @@ const BUILT_IN_THEME_PRESETS: BuiltinThemePreset[] = [
     type: 'yellow',
   },
   {
-    color: 'hsl(231 98% 65%)',
+    // 产品「拂晓蓝」：与 preferences 默认、PRODUCT_THEME_PRESETS 对齐
+    color: 'hsl(212 100% 45%)',
     type: 'sky-blue',
   },
   {
@@ -75,6 +141,8 @@ const BUILT_IN_THEME_PRESETS: BuiltinThemePreset[] = [
     primaryColor: 'hsl(240 5.9% 10%)',
     type: 'gray',
   },
+  // 产品主题（拂晓蓝 = sky-blue，已在上方单独声明）
+  ...PRODUCT_THEME_PRESETS.filter((item) => item.type !== 'sky-blue'),
   {
     color: '',
     type: 'custom',
@@ -114,6 +182,11 @@ const DEFAULT_TIME_ZONE_OPTIONS: TimezoneOption[] = [
 
 export const COLOR_PRESETS = [...BUILT_IN_THEME_PRESETS].slice(0, 7);
 
-export { BUILT_IN_THEME_PRESETS, DEFAULT_TIME_ZONE_OPTIONS };
+export {
+  BUILT_IN_THEME_PRESETS,
+  DEFAULT_TIME_ZONE_OPTIONS,
+  PRODUCT_CHROME_SHELL_PRESETS,
+  PRODUCT_THEME_PRESETS,
+};
 
-export type { BuiltinThemePreset };
+export type { BuiltinThemePreset, ChromeShellPreset, ProductThemePreset };

@@ -61,7 +61,7 @@ public class MedicationCatalogImportWorkbookParser {
                     MedicationCatalogImportConstants.ERR_SHEET_MISSING,
                     "导入药品目录失败：缺少必备工作表，请重新下载模板");
             }
-            // Gate：_sys 模板编码与版本（仅 v1.0）
+            // Gate：_sys 模板编码与版本（仅当前 TEMPLATE_VERSION）
             this.assertSysMetadata(sysSheet);
             // Gate：表头与列指纹
             this.assertHeaderAndFingerprint(dataSheet, sysSheet);
@@ -114,7 +114,7 @@ public class MedicationCatalogImportWorkbookParser {
     }
 
     /**
-     * 校验 _sys 元数据：模板编码与版本须为当前 v1.0。
+     * 校验 _sys 元数据：模板编码与版本须为当前 {@link MedicationCatalogImportConstants#TEMPLATE_VERSION}。
      */
     private void assertSysMetadata(Sheet sysSheet) {
         String templateCode = this.readSysValue(sysSheet, SYS_KEY_TEMPLATE_CODE);
@@ -240,7 +240,7 @@ public class MedicationCatalogImportWorkbookParser {
             importRow.setThoPartAttribute(this.readCellAsString(row.getCell(43)));
             importRow.setItemMinQuantityText(this.readCellAsString(row.getCell(44)));
             importRow.setItemMaxQuantityText(this.readCellAsString(row.getCell(45)));
-            // D 业务信息 46～55
+            // D 业务信息 46～56（含一退两抗）
             importRow.setLegacyCode(this.readCellAsString(row.getCell(46)));
             importRow.setDrug69Code(this.readCellAsString(row.getCell(47)));
             importRow.setBasicFlagText(this.readCellAsString(row.getCell(48)));
@@ -251,6 +251,12 @@ public class MedicationCatalogImportWorkbookParser {
             importRow.setRxFlagText(this.readCellAsString(row.getCell(53)));
             importRow.setNationalMonitorFlagText(this.readCellAsString(row.getCell(54)));
             importRow.setCentralPurchaseFlagText(this.readCellAsString(row.getCell(55)));
+            importRow.setOneRetreatTwoAntiFlagText(this.readCellAsString(row.getCell(56)));
+            // D 扩展：民族药 / 结余留用 / 活性 / 默认加价（模板 v1.3）
+            importRow.setEthnicMedicineTypeText(this.readCellAsString(row.getCell(57)));
+            importRow.setSurplusRetentionBatchText(this.readCellAsString(row.getCell(58)));
+            importRow.setActiveFlagText(this.readCellAsString(row.getCell(59)));
+            importRow.setDefaultMarkupRateText(this.readCellAsString(row.getCell(60)));
             rows.add(importRow);
         }
         return rows;

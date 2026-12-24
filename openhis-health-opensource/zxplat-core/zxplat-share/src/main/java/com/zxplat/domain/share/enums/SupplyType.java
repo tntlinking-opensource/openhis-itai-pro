@@ -99,7 +99,26 @@ public enum SupplyType implements EnumInterface {
      *
      * <p>序号键 {@code DOP}；单端点仅 {@code purpose_*}；不走财务审批。</p>
      */
-    DEPT_OPENING(0L, "DEPT_OPENING", "科室药房期初单", "", 34L, "DOP");
+    DEPT_OPENING(0L, "DEPT_OPENING", "科室药房期初单", "", 34L, "DOP"),
+    /**
+     * 药库货位分配单（AS-INV-WHS-016）。
+     *
+     * <p>序号键 {@code CLA}；同库房 {@code source_*}={@code purpose_*}；源/目货位可空且不得相同；
+     * 同意后 {@code createTransferDelivery} + 库存源减目增；无调入壳单；不走财务审批。</p>
+     */
+    CABINET_LOCATION_ALLOCATION(0L, "CABINET_LOCATION_ALLOCATION", "药库货位分配单", "", 35L, "CLA"),
+    /**
+     * 药房货位分配单（AS-INV-PHA-012）。
+     *
+     * <p>序号键 {@code PLA}；语义同药库货位分配，库房形态为药房。</p>
+     */
+    PHARMACY_LOCATION_ALLOCATION(0L, "PHARMACY_LOCATION_ALLOCATION", "药房货位分配单", "", 36L, "PLA"),
+    /**
+     * 科室货位分配单（AS-INV-DEP-015）。
+     *
+     * <p>序号键 {@code DLA}；语义同药库货位分配，库房形态为科室药房。</p>
+     */
+    DEPT_LOCATION_ALLOCATION(0L, "DEPT_LOCATION_ALLOCATION", "科室货位分配单", "", 37L, "DLA");
 
     /** 编码体系占位；当前各常量恒为 {@code 0L}，与术语扩展预留一致。 */
     private final Long codeSystemId;
@@ -316,6 +335,31 @@ public enum SupplyType implements EnumInterface {
             return true;
         }
         if (DEPT_OPENING.code.equals(trimmed)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 是否为货位分配类供应单据（药库/药房/科室货位分配）。
+     *
+     * <p>同库房整理货位；同意后双侧发放 + 库存源减目增；不进 {@link #requiresFinanceApproval(String)}。</p>
+     *
+     * @param typeEnumCode 持久化 {@link #getCode()}；空白视为非货位分配
+     * @return 命中三类 LOCATION_ALLOCATION 时为 {@code true}
+     */
+    public static boolean isLocationAllocationTypeCode(String typeEnumCode) {
+        if (typeEnumCode == null || typeEnumCode.isBlank()) {
+            return false;
+        }
+        String trimmed = typeEnumCode.trim();
+        if (CABINET_LOCATION_ALLOCATION.code.equals(trimmed)) {
+            return true;
+        }
+        if (PHARMACY_LOCATION_ALLOCATION.code.equals(trimmed)) {
+            return true;
+        }
+        if (DEPT_LOCATION_ALLOCATION.code.equals(trimmed)) {
             return true;
         }
         return false;

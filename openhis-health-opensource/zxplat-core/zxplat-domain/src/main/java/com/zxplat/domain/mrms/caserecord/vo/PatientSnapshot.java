@@ -57,13 +57,16 @@ public class PatientSnapshot {
     /** 联系人关系码（4401 coner_rlts）。 */
     private String contactRelationCode;
 
+    /** 联系人地址（4401 coner_addr，来自 {@code adm_patient.link_addr}）。 */
+    private String contactAddress;
+
     /** 国籍字典码（4401 ntly，来自 {@code country_code}）。 */
     private String nationalityCode;
 
     /** 民族字典码（4401 naty，来自 {@code nationality_code}）。 */
     private String natyCode;
 
-    /** 婚姻状况字典码（4401 mrg_stas）。 */
+    /** 婚姻状况字典码（病案首页纸表 1/2/3/4/9）。 */
     private String maritalStatusCode;
 
     /** 职业字典码（4401 prfs）。 */
@@ -77,4 +80,22 @@ public class PatientSnapshot {
 
     /** 籍贯省市区 code（斜杠拼接，对齐首页 napl_codes）。 */
     private String naplCodes;
+
+    /** 出生地省市区 codes（自 address_extend，对齐首页 birplc_codes）。 */
+    private String birplcCodes;
+
+    /** 出生地中文地名（对齐首页 birplc_name）。 */
+    private String birplcName;
+
+    /** 户口地址省市区 codes（对齐首页 resd_addr_codes）。 */
+    private String resdAddrCodes;
+
+    /** 户口详细地址（对齐首页 resd_addr_detail）。 */
+    private String resdAddrDetail;
+
+    /** 户口邮编（对齐首页 resd_addr_poscode）。 */
+    private String resdAddrPoscode;
+
+    /** 现住址邮编（对齐首页 curr_addr_poscode）。 */
+    private String currAddrPoscode;
 }

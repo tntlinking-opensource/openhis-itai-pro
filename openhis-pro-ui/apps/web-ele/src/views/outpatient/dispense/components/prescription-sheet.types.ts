@@ -1,10 +1,13 @@
 import type { TcmHerbGridDisplayRow } from '#/utils/tcm-prescription-display';
 
+import type { MedicationDispenseInventoryDetailDto } from '#/api/outpatient-pharmacy-dispense/outpatient-pharmacy-dispense.types';
+
+import type { DispenseLocationStoreOption } from '../services/dispense-store-pick';
 import type { DispenseInventoryPickOption } from './types';
 
 /** 发药单「查看库存」弹窗一行 */
 export interface PrescriptionSheetStockLine {
-  /** 发放行主键（改批号用） */
+  /** 发放行主键（改批号/货位用） */
   dispenseId?: string;
   /** 药品名称 */
   itemName: string;
@@ -12,10 +15,23 @@ export interface PrescriptionSheetStockLine {
   remainingStockText: string;
   /** 批号（可选） */
   batchNo?: string;
+  /** 货位展示名（只读回显；空/库房级） */
+  locationStoreName?: string;
   /** 本库批号候选；有值且可发时可改批 */
   lotPickOptions?: DispenseInventoryPickOption[];
-  /** 是否允许改批号 */
+  /** 是否允许改批号/货位 */
   canChangeLot?: boolean;
+  /** 须先选货位再选批号（门诊；住院只读不置） */
+  locationStorePickEnabled?: boolean;
+  locationStoreOptions?: DispenseLocationStoreOption[];
+  inventoryCandidates?: MedicationDispenseInventoryDetailDto[];
+  dispenseLocationId?: string;
+  unitCode?: string;
+  unitText?: string;
+  packageUnitCode?: string;
+  packageUnitRatio?: number;
+  packageSplitRatioText?: string;
+  splitUnitCode?: string;
 }
 
 /**
@@ -51,6 +67,21 @@ export interface PrescriptionSheetLine {
   lotPickOptions?: DispenseInventoryPickOption[];
   /** 是否允许改批号 */
   canChangeLot?: boolean;
+  /** 库房有启用货位时展示货位下拉；无则不显示货位 */
+  locationStorePickEnabled?: boolean;
+  locationStoreOptions?: DispenseLocationStoreOption[];
+  inventoryCandidates?: MedicationDispenseInventoryDetailDto[];
+  dispenseLocationId?: string;
+  /** 开药 FIFO 货位主键；默认回显 */
+  locationStoreId?: string;
+  /** 开药 FIFO 货位名；有货位才带 */
+  locationStoreName?: string;
+  unitCode?: string;
+  unitText?: string;
+  packageUnitCode?: string;
+  packageUnitRatio?: number;
+  packageSplitRatioText?: string;
+  splitUnitCode?: string;
   /** 行默认剩余库存（无选中批时回落） */
   remainingStockText?: string;
 }
@@ -100,6 +131,11 @@ export interface PrescriptionSheetData {
    * 当前处方药品剩余库存（供「查看库存」弹窗；中西药均装配，与笺面明细版式解耦）。
    */
   stockLines?: PrescriptionSheetStockLine[];
+  /**
+   * 库存弹窗是否显示货位列：发放库房有启用货位且候选行确有货位名时才为 true。
+   * 药房无货位能力 / 行上无货位名 → 不显示货位相关列。
+   */
+  stockShowLocationStoreColumn?: boolean;
   lines: PrescriptionSheetLine[];
   /** 中药：四列饮片网格（药名+克数，note* 为右上角特殊煎法） */
   tcmHerbGridRows?: TcmHerbGridDisplayRow[];

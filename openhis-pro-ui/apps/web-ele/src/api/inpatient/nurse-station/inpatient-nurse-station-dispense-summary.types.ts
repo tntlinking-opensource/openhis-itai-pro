@@ -18,6 +18,8 @@ export interface PagePendingDispenseSummaryLinesRequest extends PageParams {
    * 无类目 25 / 同单号池兼容。
    */
   anesthesiaApplyOnly?: boolean;
+  /** 麻醉工作站：按手麻科室可见，不依赖护士病区岗 */
+  surgeryAnesthWorkstationScope?: boolean;
 }
 
 /** 待汇总明细 · 可勾选时间点 */
@@ -74,11 +76,21 @@ export interface PagePendingDispenseSummaryLinesResponse {
 /** 分页查询汇总单头 */
 export interface PageMedicationSummarySlipHeadersRequest extends PageParams {
   purposeLocationId?: string;
-  /** 申请时间下界，须 YYYY-MM-DD HH:mm:ss（后端 LocalDateTime） */
+  /**
+   * 制单时段下界（occurrence_time），须 YYYY-MM-DD HH:mm:ss；
+   * 与 endDate 皆空时后端默认当天。
+   */
   startDate?: string;
-  /** 申请时间上界，须 YYYY-MM-DD HH:mm:ss（后端 LocalDateTime） */
+  /**
+   * 制单时段上界（occurrence_time），须 YYYY-MM-DD HH:mm:ss；
+   * 与 startDate 皆空时后端默认当天。
+   */
   endDate?: string;
   keyword?: string;
+  /** 麻醉工作站：按选中就诊收窄汇总单 */
+  encounterIds?: string[];
+  anesthesiaApplyOnly?: boolean;
+  surgeryAnesthWorkstationScope?: boolean;
 }
 
 /** 汇总单头 */
@@ -88,11 +100,11 @@ export interface NurseStationDispenseSummarySlipHeaderDto {
   dispenseTime?: string;
   purposeLocationId?: string;
   purposeLocationName?: string;
-  /** 申领科室（点汇总/发送的人的登录科室） */
+  /** 申领人登录科室名（与 applicantDepartmentName 同源） */
   requestingDepartmentName?: string;
   applicantId?: string;
   applicantName?: string;
-  /** 申领科室（病区所属科室） */
+  /** 申领科室（点汇总/发送的申请方登录科室；历史单可回落病区） */
   applicantDepartmentName?: string;
   receiverId?: string;
   receiverName?: string;
@@ -115,6 +127,10 @@ export interface PageMedicationSummarySlipHeadersResponse {
 /** 查询汇总单合并明细 */
 export interface GetMedicationSummarySlipDetailRequest {
   summaryNo: string;
+  /** 麻醉站列表可选；详情登录科室门控不依赖 */
+  encounterIds?: string[];
+  /** 麻醉站：按当前登录科室（制单科室）旁路病区岗，不依赖护士病区岗 */
+  surgeryAnesthWorkstationScope?: boolean;
 }
 
 /** 汇总单合并明细行 */
@@ -142,6 +158,10 @@ export interface GetMedicationSummarySlipDetailResponse {
 /** 查询汇总单摆药明细（按患者） */
 export interface GetMedicationSummarySlipPatientDetailRequest {
   summaryNo: string;
+  /** 麻醉站列表可选；详情登录科室门控不依赖 */
+  encounterIds?: string[];
+  /** 麻醉站：按当前登录科室旁路病区岗，不依赖护士病区岗 */
+  surgeryAnesthWorkstationScope?: boolean;
 }
 
 /** 摆药单查询 · 同 medReqId 合并后药品行 */
@@ -187,6 +207,7 @@ export interface CreateMedicationSummaryDispenseItemDto {
 /** 汇总保存 */
 export interface CreateMedicationSummaryRequest {
   dispenseItems: CreateMedicationSummaryDispenseItemDto[];
+  surgeryAnesthWorkstationScope?: boolean;
 }
 
 /** 汇总保存响应 */
@@ -221,6 +242,18 @@ export interface CancelMedicationSummaryResponse {
 export interface ListCancelExecuteReturnMedicineLinesRequest {
   encounterIds: string[];
   medicineCategoryTab: NurseStationDispenseSummaryMedicineCategoryTab;
+  /**
+   * 取消执行时段下界（CANCEL recorded_time），须 YYYY-MM-DD HH:mm:ss；
+   * 与 endDate 皆空时后端默认当天。
+   */
+  startDate?: string;
+  /**
+   * 取消执行时段上界（CANCEL recorded_time），须 YYYY-MM-DD HH:mm:ss；
+   * 与 startDate 皆空时后端默认当天。
+   */
+  endDate?: string;
+  anesthesiaApplyOnly?: boolean;
+  surgeryAnesthWorkstationScope?: boolean;
 }
 
 /** 取消执行退药明细行 */
@@ -235,6 +268,8 @@ export interface NurseStationCancelExecuteReturnLineDto {
   unitCodeText?: string;
   refundStatusEnum?: string;
   refundStatusEnumText?: string;
+  /** 已驳回时的驳回原因；待退、已退为空 */
+  rejectReasonText?: string;
   locationId?: string;
   locationName?: string;
   procedureId?: string;

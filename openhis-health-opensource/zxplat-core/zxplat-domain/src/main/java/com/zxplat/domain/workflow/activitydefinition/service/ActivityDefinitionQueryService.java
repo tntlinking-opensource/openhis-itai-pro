@@ -145,9 +145,44 @@ public class ActivityDefinitionQueryService {
     }
 
     /**
+     * 按诊疗项目业务编码精确解析唯一主键。
+     *
+     * <p>用于皮试检查 / 代煎中药 / 采血费等产品内置项（按 {@code bus_no}，改显示名不影响）。</p>
+     *
+     * @param busNo 业务编码（精确匹配 {@code wkf_activity_definition.bus_no}）
+     * @return 唯一主键
+     */
+    public Long requireIdByExactBusNo(String busNo) {
+        if (StringUtils.isEmpty(busNo)) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
+                "诊疗项目业务编码不能为空");
+        }
+        String trimmed = busNo.trim();
+        Specification<ActivityDefinition> specification = (root, cq, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+            predicates.add(cb.equal(root.get(FieldNameConstants.BUS_NO), trimmed));
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        List<ActivityDefinition> definitions = activityDefinitionRepository.findAll(specification);
+        if (definitions.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_NOT_FOUND,
+                "未找到诊疗项目编号：" + trimmed);
+        }
+        if (definitions.size() > 1) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
+                "诊疗项目业务编码不唯一：" + trimmed);
+        }
+        return definitions.get(0).getId();
+    }
+
+    /**
      * 按诊疗项目名称精确解析唯一主键。
      *
-     * <p>用于皮试检查等固定名称场景（{@code GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME}）。</p>
+     * <p>用于嘱托等仍按名称识别的场景（{@code GeneralSharedConstants.ENTRUST_ACTIVITY_NAME}）。</p>
      *
      * @param name 诊疗项目名称（精确匹配 {@code wkf_activity_definition.name}）
      * @return 唯一主键
@@ -415,6 +450,14 @@ public class ActivityDefinitionQueryService {
         model.setTypeEnum(definition.getTypeEnum());
         model.setStatusEnum(definition.getStatusEnum());
         model.setYbFlag(definition.getYbFlag());
+        model.setYbNo(definition.getYbNo());
+        model.setYbMatchFlag(definition.getYbMatchFlag());
+        model.setCreatedBy(definition.getCreatedBy());
+        model.setCreatedAt(definition.getCreatedAt());
+        model.setUpdatedBy(definition.getUpdatedBy());
+        model.setUpdatedAt(definition.getUpdatedAt());
+        model.setStoppedBy(definition.getStoppedBy());
+        model.setStoppedAt(definition.getStoppedAt());
         model.setChildrenFlag(definition.getChildrenFlag());
         model.setPermittedGenderEnum(definition.getPermittedGenderEnum());
         model.setSortOrder(definition.getSortOrder());
@@ -528,6 +571,27 @@ public class ActivityDefinitionQueryService {
                     predicates.add(this.buildHasPackageChildrenPredicate(
                         root, cq, cb, query.getChildrenFlag()));
                 }
+                // 医保对码：null 不限；true=已对码；false=未对码（含 flag 为空）
+                if (query.getYbMatchFlag() != null) {
+                    if (Boolean.TRUE.equals(query.getYbMatchFlag())) {
+                        predicates.add(cb.equal(root.get(FieldNameConstants.YB_MATCH_FLAG), Boolean.TRUE));
+                    } else {
+                        predicates.add(cb.or(
+                            cb.isNull(root.get(FieldNameConstants.YB_MATCH_FLAG)),
+                            cb.equal(root.get(FieldNameConstants.YB_MATCH_FLAG), Boolean.FALSE)));
+                    }
+                }
+                // 医保编码模糊：空不限
+                if (StringUtils.isNotEmpty(query.getYbNo())) {
+                    String ybLike = SearchCodeUtil.toCaseInsensitiveLikePattern(query.getYbNo().trim());
+                    predicates.add(cb.like(cb.lower(root.get(FieldNameConstants.YB_NO)), ybLike));
+                }
+                // 操作人：创建/更新（用户主键）或停用（医务人员主键）任一命中
+                Predicate operatorPredicate = this.buildOperatorPredicate(
+                    root, cb, query.getOperatorId(), query.getOperatorUserId());
+                if (operatorPredicate != null) {
+                    predicates.add(operatorPredicate);
+                }
                 // 关键字同时匹配名称、商品名、业务编号与检索码，提升临床检索命中率
                 if (StringUtils.isNotEmpty(query.getKeyword())) {
                     String trimmed = query.getKeyword().trim();
@@ -558,6 +622,34 @@ public class ActivityDefinitionQueryService {
             }
             return cb.and(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
         };
+    }
+
+    /**
+     * 操作人筛选谓词：命中创建人/更新人（用户主键）或停用人（医务人员主键）。
+     *
+     * @param root             诊疗定义 root
+     * @param cb               CriteriaBuilder
+     * @param operatorId       停用人医务人员主键；可空
+     * @param operatorUserId   绑定系统用户主键；可空
+     * @return 谓词；二者皆空时 null
+     */
+    private Predicate buildOperatorPredicate(
+        Root<ActivityDefinition> root,
+        CriteriaBuilder cb,
+        Long operatorId,
+        Long operatorUserId) {
+        List<Predicate> parts = new ArrayList<>();
+        if (operatorUserId != null) {
+            parts.add(cb.equal(root.get("createdBy"), operatorUserId));
+            parts.add(cb.equal(root.get("updatedBy"), operatorUserId));
+        }
+        if (operatorId != null) {
+            parts.add(cb.equal(root.get("stoppedBy"), operatorId));
+        }
+        if (parts.isEmpty()) {
+            return null;
+        }
+        return cb.or(parts.toArray(Predicate[]::new));
     }
 
     /**
@@ -603,10 +695,11 @@ public class ActivityDefinitionQueryService {
     /**
      * 医嘱开立目录分页（读 {@code wkf_activity_definition}）。
      *
-     * <p>开立/划价选品不返回已被套餐引用为子项的目录行（如「肝功五项」下的五个子项）；
-     * 仅父项可检索。组套/历史行 {@code prepickedProductKeys} 回填仍可按 id 命中子项。
-     * 目录维护 / 体检配置经 {@link #pageServiceCatalog} 且
-     * {@code includeReferencedPackageChildren=true} 时可含明细子项；医保对码走独立查询。
+     * <p>默认（开立/划价）：不返回已被套餐引用为子项的目录行，仅父项/独立项可检索；
+     * 组套/历史行 {@code prepickedProductKeys} 回填仍可按 id 命中子项。
+     * 调用方传 {@code includeReferencedPackageChildren=true}（如调价选品）时可含明细子项；
+     * 可选 {@code childrenFlag} 再按「有/无子表」收窄（调价传 false 只出叶子，避开禁调父项）。
+     * 目录维护 / 体检配置仍优先 {@link #pageServiceCatalog}。
      * 可选 {@code typeEnum} 按 {@code type_enum} 精确过滤（申请单分类 chips；与 {@code categoryCode} 独立）。</p>
      */
     public Page<ActivityDefinition> pageForCatalog(ProductDefinitionCatalogPageQuery query, Pageable pageable) {
@@ -621,7 +714,8 @@ public class ActivityDefinitionQueryService {
     }
 
     /**
-     * 医嘱开立目录 Specification：已发布 + 可选类目/关键字/预选产品键 OR 组合；排除套餐子项引用。
+     * 医嘱开立目录 Specification：已发布 + 可选类目/关键字/预选产品键 OR 组合；
+     * 默认排除套餐子项引用（调价等可显式放开）。
      *
      * @param query 分页查询条件
      * @return JPA Specification
@@ -632,12 +726,16 @@ public class ActivityDefinitionQueryService {
             predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
             // 医嘱开立目录仅暴露已发布项（PublicationStatus.ACTIVE code）。
             predicates.add(cb.equal(root.get(FieldNameConstants.STATUS_ENUM), PublicationStatus.ACTIVE.getCode()));
-            // 开立/划价：子项只能随父套餐展开，禁止单独出现在选品列表
-            Predicate prepickedExemption = null;
-            if (query != null) {
-                prepickedExemption = this.buildActivityPrepickedPredicate(root, cb, query.getPrepickedProductKeys());
+            // 开立/划价默认藏套餐子项；调价传 includeReferencedPackageChildren=true 时跳过
+            boolean includePackageChildren = query != null
+                && Boolean.TRUE.equals(query.getIncludeReferencedPackageChildren());
+            if (!includePackageChildren) {
+                Predicate prepickedExemption = null;
+                if (query != null) {
+                    prepickedExemption = this.buildActivityPrepickedPredicate(root, cb, query.getPrepickedProductKeys());
+                }
+                predicates.add(this.buildNotReferencedPackageChildPredicate(root, cq, cb, prepickedExemption));
             }
-            predicates.add(this.buildNotReferencedPackageChildPredicate(root, cq, cb, prepickedExemption));
             // 医嘱开立目录永不暴露体检类目（PEIS）；体检维护走 pageServiceCatalog + category=PEIS
             predicates.add(cb.notEqual(
                 root.get(FieldNameConstants.CATEGORY_CODE),
@@ -649,6 +747,11 @@ public class ActivityDefinitionQueryService {
                 // 申请单分类 chips：按业务类型 type_enum 精确过滤（术语 activity_type_code）
                 if (StringUtils.isNotEmpty(query.getTypeEnum())) {
                     predicates.add(cb.equal(root.get(FieldNameConstants.TYPE_ENUM), query.getTypeEnum().trim()));
+                }
+                // 调价等：按子表有无收窄（false=仅叶子，避开禁调套餐父项）
+                if (query.getChildrenFlag() != null) {
+                    predicates.add(this.buildHasPackageChildrenPredicate(
+                        root, cq, cb, query.getChildrenFlag()));
                 }
                 // 医技划价诊疗选品：锁定执行科室=登录 TECH
                 if (query.getOrgId() != null) {

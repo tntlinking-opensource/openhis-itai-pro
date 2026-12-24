@@ -28,6 +28,7 @@ import {
   httpRequestInpatientAdmission,
   httpWithdrawInpatientAdmission,
 } from '#/api/doctor-station/inpatient-admission.http';
+import { httpLoadAdmissionParticipantInit } from '#/api/inpatient/nurse-station/inpatient-nurse-station.http';
 import {
   httpListWardsByDepartment,
   httpLoadInpatientRegistrationContext,
@@ -57,7 +58,9 @@ import {
   DEFAULT_ADM_COND_CODE_GENERAL,
   DEFAULT_ADMIT_SOURCE_CODE_ROUTINE,
   DEFAULT_IN_WAY_CODE_OUTPATIENT_TRANSFER,
+  TRT_TYPE_OPTIONS,
 } from '#/views/inpatient/charge/register/inpatient-register.constants';
+import { DEFAULT_TRT_TYPE_CODE } from '#/views/inpatient/charge/register/trt-type-default.config';
 import { normalizeTerminologyOptions } from '#/utils/terminology/resolve-terminology-option-label';
 import { normalizeAdmCondTermCode } from '#/utils/terminology/resolve-adm-cond-code-label';
 
@@ -86,6 +89,8 @@ const userStore = useUserStore();
 
 const organizationOptions = ref<OptionDto[]>([]);
 const wardOptions = ref<Array<{ label: string; value: string }>>([]);
+/** 入院科室下医生角色下拉（复用护士站 loadAdmissionParticipantInit） */
+const attendingDoctorOptions = ref<OptionDto[]>([]);
 const inWayCodeOptions = ref<OptionDto[]>([]);
 const admitSourceCodeOptions = ref<OptionDto[]>([]);
 const admCondCodeOptions = ref<OptionDto[]>([]);
@@ -105,8 +110,12 @@ const printingCertificate = ref(false);
 const form = reactive({
   targetDepartmentId: '',
   wardId: '',
+  /** 意向主治医生；可空，有值落 ATTENDING_DOCTOR 供登记回显 */
+  attendingDoctorId: '',
   admitSourceCode: DEFAULT_ADMIT_SOURCE_CODE_ROUTINE,
   inWayCode: DEFAULT_IN_WAY_CODE_OUTPATIENT_TRANSFER,
+  /** 治疗类别（医保 trt_type；院点默认见 trt-type-default.config，国基=西医） */
+  trtTypeCode: DEFAULT_TRT_TYPE_CODE,
   priorityCode: DEFAULT_ADM_COND_CODE_GENERAL,
   /**
    * 费用性质意向：INSURANCE=医保 / SELF_PAY=自费。
@@ -212,8 +221,10 @@ function onDialogModelValue(value: unknown) {
 function resetFormState() {
   form.targetDepartmentId = '';
   form.wardId = '';
+  form.attendingDoctorId = '';
   form.admitSourceCode = DEFAULT_ADMIT_SOURCE_CODE_ROUTINE;
   form.inWayCode = DEFAULT_IN_WAY_CODE_OUTPATIENT_TRANSFER;
+  form.trtTypeCode = DEFAULT_TRT_TYPE_CODE;
   form.priorityCode = DEFAULT_ADM_COND_CODE_GENERAL;
   form.chargeIntent = '';
   form.advanceDepositAmount = undefined;
@@ -224,6 +235,7 @@ function resetFormState() {
   existingLine.inpatientEncounterBusNo = undefined;
   existingLine.statusEnum = undefined;
   wardOptions.value = [];
+  attendingDoctorOptions.value = [];
   westernDiagnosisOptions.value = [];
 }
 
@@ -332,6 +344,68 @@ async function loadWardOptions(organizationId: string) {
     .filter((item): item is { label: string; value: string } => item !== null);
 }
 
+/**
+ * 按入院科室拉取主治医生下拉（平台角色=医生，与住院登记同源）。
+ *
+ * @param organizationId 入院科室主键
+ * @param options.preserveSelection true=已申请回显时保留已选人；换科传 false
+ */
+async function loadAttendingDoctorOptions(
+  organizationId: string,
+  options: { preserveSelection?: boolean } = {},
+) {
+  const orgId = preserveApiIdForRequest(organizationId);
+  if (!orgId) {
+    attendingDoctorOptions.value = [];
+    // 无科室则清空主治，避免跨科脏值提交
+    if (!options.preserveSelection) {
+      form.attendingDoctorId = '';
+    }
+    return;
+  }
+  let defaultAttendingId = '';
+  try {
+    const result = await httpLoadAdmissionParticipantInit({ organizationId: orgId });
+    attendingDoctorOptions.value = (result.doctorOptions ?? [])
+      .map((item) => ({
+        label: item.label,
+        value: String(item.value),
+      }))
+      .filter((item) => item.label && item.value);
+    defaultAttendingId = preserveApiIdForRequest(result.defaultAttendingDoctorId) ?? '';
+  } catch {
+    attendingDoctorOptions.value = [];
+  }
+  // 换科：若当前选人不在新科列表则清空
+  if (!options.preserveSelection) {
+    const current = preserveApiIdForRequest(form.attendingDoctorId);
+    if (
+      current &&
+      !attendingDoctorOptions.value.some((item) => String(item.value) === current)
+    ) {
+      form.attendingDoctorId = '';
+    }
+  }
+  // 未选手治：优先院点默认，否则带出当前接诊医生（须在本科列表）
+  if (preserveApiIdForRequest(form.attendingDoctorId)) {
+    return;
+  }
+  if (
+    defaultAttendingId &&
+    attendingDoctorOptions.value.some((item) => String(item.value) === defaultAttendingId)
+  ) {
+    form.attendingDoctorId = defaultAttendingId;
+    return;
+  }
+  const loginDoctorId = resolveLoginPractitionerIdForRequest(userStore.userInfo);
+  if (
+    loginDoctorId &&
+    attendingDoctorOptions.value.some((item) => String(item.value) === loginDoctorId)
+  ) {
+    form.attendingDoctorId = loginDoctorId;
+  }
+}
+
 /** 补全科室下拉项（上下文中的科室可能不在 init 列表） */
 function ensureOrganizationOption(organizationId: string, organizationName: string) {
   const value = organizationId.trim();
@@ -350,6 +424,19 @@ function ensureWardOption(wardId: string, wardName: string) {
   wardOptions.value = [{ label, value }, ...wardOptions.value];
 }
 
+/** 补全主治下拉项（回显时列表可能未含该人） */
+function ensureAttendingDoctorOption(doctorId: string, doctorName: string) {
+  const value = doctorId.trim();
+  const label = doctorName.trim();
+  if (!value || !label) {
+    return;
+  }
+  if (attendingDoctorOptions.value.some((item) => String(item.value) === value)) {
+    return;
+  }
+  attendingDoctorOptions.value = [{ label, value }, ...attendingDoctorOptions.value];
+}
+
 /** 将住院登记上下文中的就诊信息写入表单（已申请只读回显） */
 async function applyExistingInpatientEncounterToForm(encounter: RegistrationEncounterDto) {
   const orgId = preserveApiIdForRequest(encounter.organizationId);
@@ -365,8 +452,19 @@ async function applyExistingInpatientEncounterToForm(encounter: RegistrationEnco
     ensureWardOption(wardId, wardName);
     form.wardId = wardId;
   }
+  // 回显已落库主治，并拉本科医生下拉供只读展示/撤回后编辑
+  form.attendingDoctorId = preserveApiIdForRequest(encounter.attendingDoctorId) ?? '';
+  if (orgId) {
+    await loadAttendingDoctorOptions(orgId, { preserveSelection: true });
+  }
+  // 列表未含已存主治时补一项，避免回显空白
+  ensureAttendingDoctorOption(
+    form.attendingDoctorId,
+    encounter.attendingDoctorName?.trim() ?? '',
+  );
   form.admitSourceCode = encounter.admitSourceCode?.trim() || DEFAULT_ADMIT_SOURCE_CODE_ROUTINE;
   form.inWayCode = encounter.inWayCode?.trim() || DEFAULT_IN_WAY_CODE_OUTPATIENT_TRANSFER;
+  form.trtTypeCode = encounter.trtTypeCode?.trim() || DEFAULT_TRT_TYPE_CODE;
   form.priorityCode =
     normalizeAdmCondTermCode(encounter.priorityEnum) || DEFAULT_ADM_COND_CODE_GENERAL;
   // 办理意向回显（登记上下文 encounter.chargeIntent）
@@ -455,11 +553,15 @@ async function onDialogOpen() {
   }
 }
 
-/** 科室变更：清空病区并重新加载 */
+/** 科室变更：清空病区/主治并重新加载下拉 */
 async function handleDepartmentChange(organizationId: string) {
   form.targetDepartmentId = organizationId;
   form.wardId = '';
-  await loadWardOptions(organizationId);
+  form.attendingDoctorId = '';
+  await Promise.all([
+    loadWardOptions(organizationId),
+    loadAttendingDoctorOptions(organizationId, { preserveSelection: false }),
+  ]);
 }
 
 /** 组装提交的入院诊断列表（仅目录定义；不传门诊就诊诊断行主键） */
@@ -552,19 +654,24 @@ async function handleSubmit() {
   }
   // 意向预交金：仅提交正数总额；支付方式由住院登记处填写
   const advanceDepositAmount = resolveAdvanceDepositAmountForSubmit(form.advanceDepositAmount);
+  // 治疗类别：院点默认（国基西医）；空则不传，后端不强制
+  const trtTypeCode = form.trtTypeCode?.trim() || DEFAULT_TRT_TYPE_CODE || undefined;
 
   const patientId = preserveApiIdForRequest(props.patientId);
   const wardId = preserveApiIdForRequest(form.wardId);
+  const attendingDoctorId = preserveApiIdForRequest(form.attendingDoctorId);
   const res = await submitRequest.run({
     ambEncounterId,
     ...(patientId ? { patientId } : {}),
     targetDepartmentId,
     ...(wardId ? { wardId } : {}),
     requestDoctorId,
+    ...(attendingDoctorId ? { attendingDoctorId } : {}),
     operatorId,
     admissionDiagnoses,
     admitSourceCode: form.admitSourceCode || undefined,
     inWayCode: form.inWayCode || undefined,
+    ...(trtTypeCode ? { trtTypeCode } : {}),
     priorityCode: form.priorityCode || undefined,
     chargeIntent: form.chargeIntent,
     ...(advanceDepositAmount != null ? { advanceDepositAmount } : {}),
@@ -661,6 +768,23 @@ watch(
             />
           </ElSelect>
         </ElFormItem>
+        <ElFormItem label="主治医生">
+          <ElSelect
+            v-model="form.attendingDoctorId"
+            filterable
+            clearable
+            placeholder="请先选择入院科室"
+            class="w-full"
+            :disabled="submitBlocked || !form.targetDepartmentId"
+          >
+            <ElOption
+              v-for="item in attendingDoctorOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </ElSelect>
+        </ElFormItem>
         <ElFormItem label="入院主诊断" required class="admission-form__diagnosis-item">
           <AdmissionDiagnosisField
             v-model="form.admissionDiagnosis"
@@ -695,6 +819,22 @@ watch(
           >
             <ElOption
               v-for="item in inWayCodeOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </ElSelect>
+        </ElFormItem>
+        <ElFormItem label="治疗类别">
+          <ElSelect
+            v-model="form.trtTypeCode"
+            clearable
+            placeholder="请选择"
+            class="w-full"
+            :disabled="submitBlocked"
+          >
+            <ElOption
+              v-for="item in TRT_TYPE_OPTIONS"
               :key="item.value"
               :label="item.label"
               :value="item.value"

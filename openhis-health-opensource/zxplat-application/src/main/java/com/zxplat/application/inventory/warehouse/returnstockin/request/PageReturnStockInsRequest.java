@@ -4,6 +4,9 @@
  */
 package com.zxplat.application.inventory.warehouse.returnstockin.request;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.zxplat.application.shared.pagination.PageQueryBinder.AbstractHealthPageRequest;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
@@ -40,4 +43,13 @@ public class PageReturnStockInsRequest extends AbstractHealthPageRequest {
     /** 供应类型 typeEnum，固定为 5（退库入库壳单）。 */
     @Schema(description = "供应类型 typeEnum，固定为 5（退库入库壳单）")
     private Integer typeEnum;
+    /** 侧栏单货位（行源或目的 OR）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位 locationStoreId")
+    private Long locationStoreId;
+
+    /** 侧栏货位筛选：目的货位主键；空表示不限（遗留）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：目的货位主键；空表示不限")
+    private Long purposeLocationStoreId;
 }

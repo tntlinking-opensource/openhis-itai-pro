@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.zxplat</groupId>
+        <artifactId>zxplat-module-cqs</artifactId>
+        <version>2.1.1</version>
+    </parent>
+    <artifactId>module-cqs-starter</artifactId>
+    <packaging>jar</packaging>
+    <name>CQS Starter</name>
+    <dependencies>
+        <dependency>
+            <groupId>com.zxplat</groupId>
+            <artifactId>module-cqs-bridge</artifactId>
+            <!-- 显式版本：安装到本地仓后作为独立 starter 解析时，不能只靠 BOM 隐式管理 -->
+            <version>${project.version}</version>
+        </dependency>
+    </dependencies>
+</project>

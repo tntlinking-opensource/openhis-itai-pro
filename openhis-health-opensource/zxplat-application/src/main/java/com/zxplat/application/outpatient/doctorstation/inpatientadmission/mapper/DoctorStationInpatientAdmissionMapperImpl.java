@@ -17,6 +17,8 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayList;
 import java.util.List;
 
+import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
+
 /**
  * {@link DoctorStationInpatientAdmissionMapper} 的 Spring 装配实现：字段级搬运，不含业务分支。
  */
@@ -47,8 +49,12 @@ public class DoctorStationInpatientAdmissionMapperImpl implements DoctorStationI
         item.setTargetDepartmentId(request.getTargetDepartmentId());
         item.setWardId(request.getWardId());
         item.setRequestDoctorId(request.getRequestDoctorId());
+        // 意向主治：可空；有值供登记回显 ATTENDING_DOCTOR
+        item.setAttendingDoctorId(request.getAttendingDoctorId());
         item.setAdmitSourceCode(request.getAdmitSourceCode());
         item.setInWayCode(request.getInWayCode());
+        // 治疗类别：trim 后透传；空白不落（默认西医由国基院点前端 override，禁止后端全院强默认）
+        item.setTrtTypeCode(trimToNull(request.getTrtTypeCode()));
         item.setPriorityCode(request.getPriorityCode());
         // 办理意向：trim 后透传至住院线 charge_intent，供款台回显（空白视为未指定）
         String chargeIntent = request.getChargeIntent();

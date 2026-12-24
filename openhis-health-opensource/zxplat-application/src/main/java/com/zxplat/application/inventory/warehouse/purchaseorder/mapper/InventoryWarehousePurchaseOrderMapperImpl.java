@@ -44,7 +44,6 @@ import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.enums.SupplyCategory;
 import com.zxplat.domain.share.enums.SupplyStatus;
 import com.zxplat.domain.share.enums.SupplyType;
-import com.zxplat.domain.share.enums.SupplierType;
 import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
 import com.zxplat.domain.workflow.supplyrequest.command.AgreeRequestCommand;
@@ -115,40 +114,18 @@ public class InventoryWarehousePurchaseOrderMapperImpl implements InventoryWareh
     }
 
     /**
-     * 将供应商列表映射为 {@link OptionDto} 下拉。
+     * 将供应商列表映射为 {@link OptionDto} 下拉（标签「名称（类型）」；透出 {@code pyStr}/{@code wbStr}/{@code busNo}）。
+     *
+     * <p>委托 {@code SupplierSearchOptionSupport#toNameWithTypeOptions}，供订货页 filterable 按拼音/五笔检索。</p>
      *
      * @param suppliers 供应商列表项
      * @return 下拉选项；标签格式为「名称（类型展示名）」
      */
     @Override
     public List<OptionDto> toOptionDtoListFromSuppliers(List<SupplierListItemQueryModel> suppliers) {
-        List<OptionDto> list = new ArrayList<>();
-        if (suppliers == null) {
-            return list;
-        }
-        for (SupplierListItemQueryModel row : suppliers) {
-            if (row == null || row.getId() == null) {
-                continue;
-            }
-            Long id = row.getId();
-            SupplierType st = EnumUtil.fromCode(SupplierType.class, row.getTypeEnum());
-            String typeLabel;
-            if (st != null) {
-                typeLabel = st.getDisplay();
-            } else {
-                typeLabel = row.getTypeEnum();
-            }
-            String baseName = row.getName();
-            if (StringUtils.isEmpty(baseName)) {
-                baseName = String.valueOf(id);
-            }
-            String label = baseName;
-            if (StringUtils.isNotEmpty(typeLabel)) {
-                label = baseName + "（" + typeLabel + "）";
-            }
-            list.add(new OptionDto(id, String.valueOf(id), label));
-        }
-        return list;
+        // Asm：透出拼音/五笔，供订货单供应商下拉按拼音检索
+        return com.zxplat.application.shared.supplier.SupplierSearchOptionSupport
+            .toNameWithTypeOptions(suppliers);
     }
 
     /**
@@ -413,6 +390,7 @@ public class InventoryWarehousePurchaseOrderMapperImpl implements InventoryWareh
         res.setSupplierId(head.getSupplierId());
         res.setSourceLocationId(head.getSourceLocationId());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setSourceTypeEnum(head.getSourceTypeEnum());
         res.setPurposeTypeEnum(head.getPurposeTypeEnum());
         res.setCategoryEnum(head.getCategoryEnum());
@@ -447,6 +425,7 @@ public class InventoryWarehousePurchaseOrderMapperImpl implements InventoryWareh
         dto.setTotalPrice(line.getTotalPrice());
         dto.setOccurrenceTime(line.getOccurrenceTime());
         dto.setRemake(line.getRemake());
+        dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
         // —— 有读模型命中时补齐产品名称；无映射则保持 null，由前端降级展示。——
         if (productByKey != null && line.getItemTable() != null && line.getItemId() != null) {
             String key = ProductDefinitionKeyUtil.buildCompositeKey(line.getItemTable(), line.getItemId());
@@ -507,6 +486,7 @@ public class InventoryWarehousePurchaseOrderMapperImpl implements InventoryWareh
             item.setSourceLocationId(null);
             item.setPurposeTypeEnum(purposeTypeCode);
             item.setPurposeLocationId(request.getPurposeLocationId());
+            item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
             item.setOriginalBusNo(originalBusNo);
             item.setSupplierId(request.getSupplierId());
             item.setOccurrenceTime(line.getOccurrenceTime());
@@ -574,6 +554,7 @@ public class InventoryWarehousePurchaseOrderMapperImpl implements InventoryWareh
             item.setSourceLocationId(null);
             item.setPurposeTypeEnum(purposeTypeCode);
             item.setPurposeLocationId(request.getPurposeLocationId());
+            item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
             item.setSupplierId(request.getSupplierId());
             item.setOccurrenceTime(line.getOccurrenceTime());
             item.setPractitionerId(request.getPractitionerId());
@@ -1115,6 +1096,7 @@ public class InventoryWarehousePurchaseOrderMapperImpl implements InventoryWareh
         res.setOriginalBusNo(busNo);
         res.setDeptPurchaseRequestBusNo(busNo);
         res.setPurposeLocationId(head.getPurposeLocationId());
+        // 申请目的位是科室药房货位，与订货单头药库货位父节点不同，禁止同向拷贝到订货 purposeLocationStoreId
         res.setCategoryEnum(head.getCategoryEnum());
         res.setPractitionerId(head.getPractitionerId());
         List<PurchaseOrderDetailLineDto> lines = new ArrayList<>();

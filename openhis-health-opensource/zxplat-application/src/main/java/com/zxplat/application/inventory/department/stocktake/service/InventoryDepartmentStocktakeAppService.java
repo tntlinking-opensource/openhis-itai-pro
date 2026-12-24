@@ -4,10 +4,15 @@
  */
 package com.zxplat.application.inventory.department.stocktake.service;
 
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+
 import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHintsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
@@ -84,6 +89,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -127,6 +133,12 @@ public class InventoryDepartmentStocktakeAppService {
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     /** IF-TRC-14 盘点剩余码差分写追溯。 */
     private final TraceNumberStocktakeGainLossTraceOrchestrator traceNumberStocktakeGainLossTraceOrchestrator;
+
+    private final LocationStoreSupport locationStoreSupport;
+    /** 供应明细行货位写门禁。 */
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    /** 选品分页行库存货位 enrich。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载页主数据（库位、人员、状态等下拉）。
@@ -209,6 +221,12 @@ public class InventoryDepartmentStocktakeAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：按 busNo 去重分页查询供应请求行
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -289,6 +307,13 @@ public class InventoryDepartmentStocktakeAppService {
         }
         this.enrichStocktakeDetailLines(res.getLines(), lines, products);
         this.enrichStocktakeDetailLinesCatalogPricing(res.getLines());
+        // Asm：货位 id→名称，供前端只读列在下拉未就绪时仍回显已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            StocktakeDetailLineDto::getSourceLocationStoreId,
+            StocktakeDetailLineDto::getPurposeLocationStoreId,
+            StocktakeDetailLineDto::setSourceLocationStoreName,
+            StocktakeDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -312,6 +337,12 @@ public class InventoryDepartmentStocktakeAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEP_ST_101, "机构上下文缺失");
         this.assertStocktakePurposeLocationGate(request.getPurposeLocationId());
+        // Gate：有效货位=purpose，空则镜像 source（与 Mapper 落库一致）
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWriteWhenPresentOrMirroredFromSource(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            StocktakeLineDto::getPurposeLocationStoreId,
+            StocktakeLineDto::getSourceLocationStoreId);
         if (request.getPractitionerId() == null) {
             throw new BusinessException(ErrorCodeConstants.DEP_ST_001, "经手人不能为空");
         }
@@ -352,6 +383,12 @@ public class InventoryDepartmentStocktakeAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEP_ST_101, "机构上下文缺失");
         this.assertStocktakePurposeLocationGate(request.getPurposeLocationId());
+        // Gate：有效货位=purpose，空则镜像 source（与 Mapper 落库一致）
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWriteWhenPresentOrMirroredFromSource(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            StocktakeLineDto::getPurposeLocationStoreId,
+            StocktakeLineDto::getSourceLocationStoreId);
         VerifyAbleEditQuery editQuery = new VerifyAbleEditQuery();
         editQuery.setBusNo(request.getBusNo().trim());
         SupplyByBusNoQuery q = new SupplyByBusNoQuery();
@@ -544,11 +581,14 @@ public class InventoryDepartmentStocktakeAppService {
                 continue;
             }
             Long purposeLocationId = line.getPurposeLocationId();
+            locationStoreSupport.assertStoreForWrite(
+                purposeLocationId, line.getPurposeLocationStoreId(), "科室药房");
             String resolvedLot = this.resolveLotNumberForStocktakeInventory(line.getLotNumber());
             InventoryMatchKey matchKey = new InventoryMatchKey();
             matchKey.setSupplierId(line.getSupplierId());
             matchKey.setLotNumber(resolvedLot);
             matchKey.setLocationId(purposeLocationId);
+            matchKey.setLocationStoreId(line.getPurposeLocationStoreId());
             matchKey.setItemTable(line.getItemTable());
             matchKey.setItemId(line.getItemId());
             Long inventoryId = inventoryItemQueryService.findFirstIdByInventoryMatchKey(matchKey).orElse(null);
@@ -564,7 +604,8 @@ public class InventoryDepartmentStocktakeAppService {
                         String key = ProductDefinitionKeyUtil.buildCompositeKey(
                             line.getItemTable(), line.getItemId());
                         ProductDefinitionDisplayDto product = productByKey.get(key);
-                        String splitUnitCode = this.resolveSplitUnitCode(line, product);
+                        // 新建库存项单位须为产品拆零码；行 unit_code 是操作单位，禁止写入库存项
+                        String splitUnitCode = this.resolveSplitUnitCode(product);
                         CreateInventoryItemCommand createCmd = inboundReceiptMapper.toCreateInventoryItemCommand(
                             line,
                             purposeLocationId,
@@ -575,6 +616,9 @@ public class InventoryDepartmentStocktakeAppService {
                             operatorId,
                             product,
                             line.getSupplierId());
+                        if (createCmd.getItem() != null) {
+                            createCmd.getItem().setLocationStoreId(line.getPurposeLocationStoreId());
+                        }
                         inventoryItemDomainService.createInventoryItem(createCmd);
                     }
                 } catch (BusinessException ex) {
@@ -725,29 +769,26 @@ public class InventoryDepartmentStocktakeAppService {
                 }
             }
             String itemTable = request.getProductTableName().trim();
-            List<Long> pageItemIds = new ArrayList<>();
+            LinkedHashSet<Long> pageItemIds = new LinkedHashSet<>();
             for (InventoryItemModel inv : page.getContent()) {
                 if (inv != null && inv.getItemId() != null) {
                     pageItemIds.add(inv.getItemId());
                 }
             }
-            Map<Long, Map<String, BigDecimal>> availableQtyByItemIdAndNormLot = new HashMap<>();
+            Map<Long, BigDecimal> availableQtyByInventoryItemId = new HashMap<>();
             if (!pageItemIds.isEmpty()) {
-                    // Pre：盘点选品回填账面量（不过期、不剔锁定）
+                // Pre：inventoryItemId 行级回填账面量，禁止跨货位按批号汇总
                 List<InventoryCatalogAvailabilityRowModel> availRows =
-                    this.inventoryItemQueryService.findWarehouseBookCatalogRowsForOrder(
-                        itemTable, pageItemIds, List.of(request.getPurposeLocationId()));
+                    this.inventoryItemQueryService.findWarehouseOperableCatalogRowsForOrder(
+                        itemTable, new ArrayList<>(pageItemIds), List.of(request.getPurposeLocationId()));
                 for (InventoryCatalogAvailabilityRowModel ar : availRows) {
-                    if (ar == null || ar.getItemId() == null || ar.getQuantity() == null) {
+                    if (ar == null || ar.getId() == null || ar.getQuantity() == null) {
                         continue;
                     }
                     if (!Objects.equals(ar.getLocationId(), request.getPurposeLocationId())) {
                         continue;
                     }
-                    String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(ar.getLotNumber());
-                    availableQtyByItemIdAndNormLot
-                        .computeIfAbsent(ar.getItemId(), k -> new HashMap<>())
-                        .merge(normLot, ar.getQuantity(), BigDecimal::add);
+                    availableQtyByInventoryItemId.put(ar.getId(), ar.getQuantity());
                 }
             }
             ProductDefinitionSelectionTerminologyMaps terminologyMaps =
@@ -760,15 +801,10 @@ public class InventoryDepartmentStocktakeAppService {
                 String key = ProductDefinitionKeyUtil.buildCompositeKey(inv.getItemTable(), inv.getItemId());
                 ProductDefinitionDisplayDto pr = products.get(key);
                 ProductDefinitionItemDto dto = stocktakeMapper.toProductDefinitionItemDtoFromInventory(inv, pr);
-                if (inv.getItemId() != null) {
-                    String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(inv.getLotNumber());
-                    Map<String, BigDecimal> byLot = availableQtyByItemIdAndNormLot.get(inv.getItemId());
-                    BigDecimal avail = BigDecimal.ZERO;
-                    if (byLot != null) {
-                        BigDecimal v = byLot.get(normLot);
-                        if (v != null) {
-                            avail = v;
-                        }
+                if (inv.getId() != null) {
+                    BigDecimal avail = availableQtyByInventoryItemId.get(inv.getId());
+                    if (avail == null) {
+                        avail = BigDecimal.ZERO;
                     }
                     dto.setAvailableQuantity(avail);
                 } else {
@@ -780,6 +816,12 @@ public class InventoryDepartmentStocktakeAppService {
                         inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
                 }
                 dto.setPurchaseUnitPrice(lotCostUnit);
+                BigDecimal retailUnit = null;
+                if (StringUtils.isNotEmpty(inv.getLotNumber())) {
+                    retailUnit = this.chargeItemDefinitionQueryService.resolveFirstLotNumberPriceValue(
+                        inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
+                }
+                dto.setRetailPrice(retailUnit);
                 ProductDefinitionCatalogEditorHintsDto hints =
                     ProductDefinitionCatalogEditorHintsAssembler.fromDisplayDto(pr, terminologyMaps);
                 if (hints != null) {
@@ -791,6 +833,15 @@ public class InventoryDepartmentStocktakeAppService {
                 }
                 records.add(dto);
             }
+            // Asm：选品分页行货位 id/名称 enrich
+            this.supplyLineLocationStoreNameEnrichSupport.enrichPickRows(
+                records,
+                InventorySupplyLineLocationStoreNameEnrichSupport.pickRowStoreIdGetter(
+                    null,
+                    ProductDefinitionItemDto::getPurposeLocationStoreId,
+                    ProductDefinitionItemDto::getLocationStoreId),
+                ProductDefinitionItemDto::setLocationStoreId,
+                ProductDefinitionItemDto::setLocationStoreName);
             return PagedResultBuilder.build(new PageProductsForStocktakeResponse(), records, page);
         } catch (RuntimeException ex) {
             log.warn("pageProductsForStocktake failed", ex);
@@ -921,7 +972,15 @@ public class InventoryDepartmentStocktakeAppService {
         }
     }
 
-    /** 详情明细回填产品名、规格、账面量（同批号同库位汇总）。 */
+    /**
+     * 详情明细回填产品名、规格与盘时账面 {@code bookQuantity}。
+     *
+     * <p>盘时账面 = 实盘 − 盈亏（与药库盘点 / 单据详情同口径）；禁止再查实时库存，避免提交后回看漂移。</p>
+     *
+     * @param detailLines 详情 DTO 行
+     * @param supplyLines 供应明细
+     * @param products    compositeKey → 产品读模型
+     */
     private void enrichStocktakeDetailLines(
         List<StocktakeDetailLineDto> detailLines,
         List<SupplyRequestModel> supplyLines,
@@ -935,14 +994,6 @@ public class InventoryDepartmentStocktakeAppService {
                 lineById.put(line.getId(), line);
             }
         }
-        Long purposeLocationId = null;
-        if (!supplyLines.isEmpty() && supplyLines.get(0) != null) {
-            purposeLocationId = supplyLines.get(0).getPurposeLocationId();
-        }
-        List<Long> locationIds = new ArrayList<>();
-        if (purposeLocationId != null) {
-            locationIds.add(purposeLocationId);
-        }
         for (StocktakeDetailLineDto dto : detailLines) {
             if (dto == null || dto.getLineId() == null) {
                 continue;
@@ -953,40 +1004,25 @@ public class InventoryDepartmentStocktakeAppService {
             }
             String key = ProductDefinitionKeyUtil.buildCompositeKey(src.getItemTable(), src.getItemId());
             ProductDefinitionDisplayDto pr = products.get(key);
+            // Pre：产品名/规格/厂家展示字段
             if (pr != null) {
                 dto.setProductName(pr.getProductName());
                 dto.setSpecification(pr.getTotalVolume());
                 dto.setManufacturer(pr.getManufacturer());
             }
-            if (purposeLocationId == null || StringUtils.isEmpty(src.getItemTable()) || src.getItemId() == null) {
-                // 缺库位或物品键时账面量无法计算，展示零
+            // Pre：盘时账面由已落库实盘、盈亏反推（非实时 InventoryItem）
+            BigDecimal actual = dto.getActualQuantity();
+            BigDecimal profitLoss = dto.getProfitLossQuantity();
+            // 实盘缺失时盘时账面按 0 展示，避免空值污染前端对照
+            if (actual == null) {
                 dto.setBookQuantity(BigDecimal.ZERO);
-                continue;
+            } else if (profitLoss == null) {
+                // 盈亏缺失视为账实相符：盘时账面 = 实盘
+                dto.setBookQuantity(actual);
+            } else {
+                // 正常行：盘时账面 = 实盘 − 盈亏（与 DocumentDetailEnricher 同公式）
+                dto.setBookQuantity(actual.subtract(profitLoss));
             }
-            String itemTable = src.getItemTable().trim();
-            List<Long> itemIds = List.of(src.getItemId());
-            // Pre：库房账面量回填（不过期、不剔锁定；药库/药房/科室同口径）
-            List<InventoryCatalogAvailabilityRowModel> availRows =
-                this.inventoryItemQueryService.findWarehouseBookCatalogRowsForOrder(itemTable, itemIds, locationIds);
-            String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(src.getLotNumber());
-            BigDecimal bookQty = BigDecimal.ZERO;
-            for (InventoryCatalogAvailabilityRowModel ar : availRows) {
-                if (ar == null || ar.getQuantity() == null) {
-                    continue;
-                }
-                if (!Objects.equals(ar.getLocationId(), purposeLocationId)) {
-                    continue;
-                }
-                if (!Objects.equals(ar.getItemId(), src.getItemId())) {
-                    continue;
-                }
-                String arLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(ar.getLotNumber());
-                if (!normLot.equals(arLot)) {
-                    continue;
-                }
-                bookQty = bookQty.add(ar.getQuantity());
-            }
-            dto.setBookQuantity(bookQty);
         }
     }
 
@@ -1151,13 +1187,19 @@ public class InventoryDepartmentStocktakeAppService {
         return pr.getProductName().trim();
     }
 
-    /** 库存动账拆零单位：优先行单位，否则取产品定义拆零单位。 */
-    private String resolveSplitUnitCode(SupplyRequestModel line, ProductDefinitionDisplayDto product) {
+    /**
+     * 解析盘盈新建库存项的拆零单位码（取产品定义 {@code splitUnitCode}）。
+     *
+     * <p>供应行 {@code unit_code} 仅为操作/展示单位（与 {@link com.zxplat.domain.workflow.supplyrequest.support.SupplyPersistedSplitQuantity}
+     * 一致），不得当作库存项计量单位；账面数量已是拆零量，新建行须挂产品拆零码。</p>
+     *
+     * @param product 产品读模型
+     * @return 拆零单位 code
+     * @throws BusinessException DEP_ST_104 产品缺失或无拆零单位
+     */
+    private String resolveSplitUnitCode(ProductDefinitionDisplayDto product) {
         if (product == null || StringUtils.isEmpty(product.getSplitUnitCode())) {
             throw new BusinessException(ErrorCodeConstants.DEP_ST_104, "产品定义缺失或缺少拆零单位编码");
-        }
-        if (line != null && StringUtils.isNotEmpty(line.getUnitCode())) {
-            return line.getUnitCode().trim();
         }
         return product.getSplitUnitCode().trim();
     }

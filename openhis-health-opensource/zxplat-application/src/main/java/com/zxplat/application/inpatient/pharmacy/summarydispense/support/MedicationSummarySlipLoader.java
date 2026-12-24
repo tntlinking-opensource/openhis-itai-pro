@@ -67,6 +67,50 @@ public class MedicationSummarySlipLoader {
     }
 
     /**
+     * 按已排序的业务单号集合装配汇总单头（护士站 IF-IP-SUM-02 内存分页：免二次 count/distinct）。
+     *
+     * <p>入参 {@code busNos} 顺序即为结果顺序；过滤条件（制单时段等）仍下推到明细加载。</p>
+     *
+     * @param filter 与列表相同的收窄条件（可含时段/药房；勿依赖其分页字段）
+     * @param busNos 当前页业务单号（保序）；空则空列表
+     * @return 与 {@code busNos} 同序的单头；缺明细的单号跳过
+     */
+    public List<MedicationSummarySlipQueryModel> listMedicationSummarySlipsByBusNos(
+        SupplyRequestDocumentListQuery filter,
+        List<String> busNos) {
+        if (busNos == null || busNos.isEmpty()) {
+            return Collections.emptyList();
+        }
+        SupplyRequestDocumentListQuery query = filter;
+        if (query == null) {
+            query = new SupplyRequestDocumentListQuery();
+        }
+        if (query.getTypeEnum() == null || query.getTypeEnum().isBlank()) {
+            query.setTypeEnum(SupplyType.MEDICATION_SUMMARY_ORDER.getCode());
+        }
+        List<SupplyRequestModel> detailRows = supplyRequestQueryService.listByBusNosWithFilter(query, busNos);
+        List<MedicationSummarySlipQueryModel> headers = this.assembleMedicationSummarySlipHeaders(detailRows);
+        Map<String, MedicationSummarySlipQueryModel> byBusNo = new LinkedHashMap<>();
+        for (MedicationSummarySlipQueryModel header : headers) {
+            if (header == null || header.getBusNo() == null) {
+                continue;
+            }
+            byBusNo.put(header.getBusNo(), header);
+        }
+        List<MedicationSummarySlipQueryModel> ordered = new ArrayList<>();
+        for (String busNo : busNos) {
+            if (busNo == null) {
+                continue;
+            }
+            MedicationSummarySlipQueryModel header = byBusNo.get(busNo);
+            if (header != null) {
+                ordered.add(header);
+            }
+        }
+        return ordered;
+    }
+
+    /**
      * 将 SupplyRequest 明细按 busNo 分组并跨聚合合并 SupplyDelivery，产出汇总单头列表。
      *
      * @param detailRows 同一查询条件下的 supply_request 明细

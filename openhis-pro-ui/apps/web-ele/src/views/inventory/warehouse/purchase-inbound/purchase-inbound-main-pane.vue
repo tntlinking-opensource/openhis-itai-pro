@@ -17,7 +17,7 @@ import type {
 
 import type { FormInstance } from 'element-plus';
 
-import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, toRef, watch } from 'vue';
 
 import { Trash2 } from '@zxplat/icons';
 import { formatDateTime } from '@zxplat/utils';
@@ -47,6 +47,7 @@ import { useFinanceApprovalViewSummary } from '#/composables/use-finance-approva
 import { useInvDocDetailGrid } from '#/composables/use-inv-doc-detail-grid';
 import { useInvDocGridRowOps } from '#/composables/use-inv-doc-grid-row-ops';
 import { useInvDocParentSyncSession } from '#/composables/use-inv-doc-parent-sync-session';
+import { useSelectOptionKeywordFilter } from '#/composables/use-select-option-keyword-filter';
 import {
   agreeInboundReceiptApi,
   createInboundReceiptApi,
@@ -77,6 +78,9 @@ import {
   persistDisplayQtyAsSplitForBands,
   resolveInboundLinePersistUnitCodeForBands,
   handleInventoryUnitBandChanged,
+  inboundResolveDisplayUnitPrice,
+  resolvePersistInboundLineUnitPrice,
+  syncInboundPackageUnitPriceAnchor,
   warehouseNonInboundDefaultBandKind,
   warehouseNonInboundResolveDisplayUnitPrice,
 } from '#/utils/inventory/inbound-product-unit-bands';
@@ -92,6 +96,7 @@ import {
 import {
   applyInventoryRowCategoryCode,
   isPresentItemId,
+  loadInventoryGridData,
   scheduleInventoryProductPickFocus,
 } from '#/utils/inventory/inventory-doc-grid-common';
 import {
@@ -111,7 +116,18 @@ import {
   clearInventoryHeadFormValidation,
   validateInventoryHeadFormFields,
 } from '#/utils/inventory/inventory-doc-head-form-validation';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  useInvDocLinePurposeStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import { withInvDocLinkPickerEnrichedColumns } from '#/utils/inventory/inv-doc-link-picker-display';
+import { isTraceSlotEmpty } from '#/utils/trace';
 import {
   clearInvDocDraftCache,
   clearInvDocDraftCacheAfterSave,
@@ -206,6 +222,13 @@ const emit = defineEmits<{
   documentRemoved: [];
   documentSaved: [{ busNo?: string }];
 }>();
+
+/** 供应商下拉：名称 / 拼音 / 五笔过滤 */
+const {
+  displayedOptions: displayedSupplierOptions,
+  filterMethod: filterSupplierOptions,
+  onVisibleChange: onSupplierSelectVisibleChange,
+} = useSelectOptionKeywordFilter(toRef(props, 'supplierOptions'));
 
 /** 财务审批查看：页脚合计与列表金额列同口径 */
 const { showFinanceApprovalSummary, financeApprovalSummaryItems } = useFinanceApprovalViewSummary();
@@ -335,12 +358,32 @@ function validateDocumentItemTableConsistency(rows: InboundPreviewRow[]): boolea
 const headForm = ref<HeadFormModel>(defaultHeadForm());
 const headFormRef = ref<FormInstance>();
 
-const headFormRules = computed(() => ({
-  ...buildInventoryLocationHeadFormRules({
-    warehouseId: '库房',
-  }),
-  // 发票号非必填；空则后端/进销存上报占位 0（09 §4.5e）
-}));
+const purposeWarehouseId = ref<number | string | undefined>(undefined);
+watch(
+  () => headForm.value.warehouseId,
+  (wid) => {
+    purposeWarehouseId.value = wid;
+  },
+  { immediate: true },
+);
+const {
+  purposeStoreOptions,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  sourceStoreOptions,
+  sourceStoreColumnVisible,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLinePurposeStoreOptions(purposeWarehouseId);
+
+const headFormRules = computed(() => {
+  const rules = {
+    ...buildInventoryLocationHeadFormRules({
+      warehouseId: '库房',
+    }),
+  } as Record<string, unknown>;
+  return rules;
+});
 
 const hasLinkedUpstream = computed(() => {
   if (hasNonEmptyBusNo(headForm.value.originalBusNo)) return true;
@@ -491,8 +534,8 @@ function applyEmptyState() {
   headForm.value.applyTime = formatDateTime(new Date());
   headForm.value.itemTableType = firstItemTableTypeValue();
   clearInventoryHeadFormValidation(headFormRef.value);
-  void nextTick(() => {
-    gridApi?.grid?.loadData([]);
+  void nextTick(async () => {
+    await loadInventoryGridData(gridApi, []);
     patchInboundGridEditConfig();
   });
 }
@@ -661,10 +704,14 @@ function mapDetailRowToGrid(r: Record<string, unknown>): InboundPreviewRow {
   const unitPrice = price === undefined || price === null ? 0 : Number(price);
   // 目录游离追溯单位：详情 productCatalog / 选品顶栏字段；保留 categoryCode 供中药进价三位展示
   const productBusNo = String(catalog?.productBusNo ?? '').trim();
+  const markupRaw = Number(catalog?.defaultMarkupRate);
+  const defaultMarkupRate =
+    Number.isFinite(markupRaw) && markupRaw > 0 ? markupRaw : undefined;
   const productCatalog: CatalogTraceUnitHint & {
     unitBands?: InboundProductUnitBand[];
     categoryCode?: string;
     productBusNo?: string;
+    defaultMarkupRate?: number;
   } = {
     unitBands: hasBands ? unitBands : undefined,
     categoryCode: String(catalog?.categoryCode ?? r.categoryCode ?? '').trim() || undefined,
@@ -674,6 +721,7 @@ function mapDetailRowToGrid(r: Record<string, unknown>): InboundPreviewRow {
       const n = Number(catalog?.traceUnitRatio ?? r.traceUnitRatio);
       return Number.isFinite(n) && n > 0 ? n : undefined;
     })(),
+    defaultMarkupRate,
   };
   const mapped: InboundPreviewRow = {
     id: idStr,
@@ -696,6 +744,7 @@ function mapDetailRowToGrid(r: Record<string, unknown>): InboundPreviewRow {
     unitList,
     __prevBandKind: selectedBandKind,
     unitPrice,
+    defaultMarkupRate,
     totalAmount:
       total === undefined || total === null || total === ''
         ? ''
@@ -703,15 +752,53 @@ function mapDetailRowToGrid(r: Record<string, unknown>): InboundPreviewRow {
           ? formatPurchaseMoneyDisplay(total, productCatalog.categoryCode)
           : String(total),
     batchNo: String(r.lotNumber ?? ''),
-    traceNo: String(r.traceNo ?? '').trim(),
+    // 历史脏数据可能落库「-」占位，回显时按空槽处理
+    traceNo: (() => {
+      const raw = String(r.traceNo ?? '').trim();
+      return isTraceSlotEmpty(raw) ? '' : raw;
+    })(),
     prodExpiry: mapStartEndToProdExpiry(r.startTime, r.endTime),
     remark: String(r.remake ?? ''),
   };
+  refreshInboundExpectedSalePrice(mapped);
   applyInventoryRowCategoryCode(mapped as unknown as Record<string, unknown>, {
     productCatalog,
     categoryCode: productCatalog.categoryCode,
   });
+  mapDetailLineLocationStoresToRow(
+    r,
+    mapped,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
+  // 详情回显：用当前展示带价重建包装锚，避免再切带时从脏价往返
+  syncInboundPackageUnitPriceAnchor(mapped, selectedBandKind);
   return mapped;
+}
+
+/**
+ * 预估售价：空/≤1 倍率视为不加价（售=进）；&gt;1 时进价×倍率后第三位起舍弃（与后端一致）。
+ */
+function resolveExpectedSaleUnitPrice(
+  unitPrice: number | undefined,
+  markupRate: number | null | undefined,
+): number | undefined {
+  const price = Number(unitPrice);
+  if (!Number.isFinite(price)) {
+    return undefined;
+  }
+  const rate = markupRate === null || markupRate === undefined ? NaN : Number(markupRate);
+  if (!Number.isFinite(rate) || rate <= 1) {
+    return price;
+  }
+  return Math.floor(price * rate * 100 + 1e-8) / 100;
+}
+
+function refreshInboundExpectedSalePrice(row: InboundPreviewRow) {
+  const sale = resolveExpectedSaleUnitPrice(row.unitPrice, row.defaultMarkupRate);
+  row.saleUnitPrice = sale;
+  row.saleUnitPriceText =
+    sale === undefined ? '' : formatPurchaseMoneyDisplay(sale, row.categoryCode);
 }
 
 /** 编辑态：按数量 × 单价刷新合计（详情回显不调用，总价以后端为准） */
@@ -720,6 +807,7 @@ function recalcInboundLineTotal(row: InboundPreviewRow) {
   const unit = Number(row.unitPrice);
   row.totalAmount =
     Number.isFinite(qty) && Number.isFinite(unit) ? formatInventoryLineTotal(qty, unit) : '';
+  refreshInboundExpectedSalePrice(row);
 }
 
 /** 切换采购单位带：数量按 ratioToSplit 换算到目标带 */
@@ -753,6 +841,11 @@ function syncRowFromInboundMedicinePick(pick: Record<string, unknown>, row: Inbo
   const pickTraceRatio = Number(pick.traceUnitRatio);
   const pickCategoryCode = String(pick.categoryCode ?? '').trim() || undefined;
   const pickProductBusNo = inventoryPickStringField(pick, 'productBusNo');
+  const pickMarkup = inventoryPickNumberField(pick, 'defaultMarkupRate');
+  row.defaultMarkupRate =
+    pickMarkup !== undefined && Number.isFinite(pickMarkup) && pickMarkup > 0
+      ? pickMarkup
+      : undefined;
   row.productCatalog = {
     unitBands: bands.length > 0 ? bands : undefined,
     categoryCode: pickCategoryCode,
@@ -760,6 +853,7 @@ function syncRowFromInboundMedicinePick(pick: Record<string, unknown>, row: Inbo
     traceUnitCode: pickTraceCode || undefined,
     traceUnitRatio:
       Number.isFinite(pickTraceRatio) && pickTraceRatio > 0 ? pickTraceRatio : undefined,
+    defaultMarkupRate: row.defaultMarkupRate,
   };
   if (bands.length > 0) {
     const kind = warehouseNonInboundDefaultBandKind(bands);
@@ -771,19 +865,31 @@ function syncRowFromInboundMedicinePick(pick: Record<string, unknown>, row: Inbo
     if (code !== '') {
       row.purchaseUnit = code;
     }
-    const resolved = warehouseNonInboundResolveDisplayUnitPrice({
+    // 进货选品：用顶栏 purchasePrice（列表进货价）换算到展示带，避免槽价两位舍入（0.396→0.40）
+    const catalogPurchase = inventoryPickNumberField(pick, 'purchasePrice');
+    // 包装进价作会话锚，后续切带只从此派生
+    row.__packageUnitPrice =
+      catalogPurchase !== undefined && Number.isFinite(catalogPurchase)
+        ? catalogPurchase
+        : undefined;
+    const resolved = inboundResolveDisplayUnitPrice({
       bands,
       displayBandKind: kind,
-      legacyUnitPrice: inventoryPickNumberField(pick, 'purchasePrice'),
+      legacyUnitPrice: catalogPurchase,
     });
     row.unitPrice = resolved ?? 0;
+    if (row.__packageUnitPrice === undefined) {
+      syncInboundPackageUnitPriceAnchor(row, kind);
+    }
   } else {
     row.selectedBandKind = 'LEGACY';
     row.unitList = [{ value: 'LEGACY', label: '单位' }];
     row.__prevBandKind = 'LEGACY';
     row.purchaseUnit = inventoryPickStringField(pick, 'unitCode');
     row.unitPrice = inventoryPickNumberField(pick, 'purchasePrice');
+    syncInboundPackageUnitPriceAnchor(row, 'LEGACY');
   }
+  applyProductPickToInvDocLineLocationStores(pick, row);
   recalcInboundLineTotal(row);
 }
 
@@ -817,13 +923,21 @@ interface InboundPreviewRow {
   unitList?: { label?: string; value: string; value_dictText?: string }[];
   /** 上一次计量带，用于切换时换算数量 */
   __prevBandKind?: string;
+  /** 包装进价会话锚；单位切换派生展示价，防拆零往返残差 */
+  __packageUnitPrice?: number;
   unitPrice: number;
+  /** 目录默认加价倍率；空/≤1 表示不加价 */
+  defaultMarkupRate?: number;
+  /** 预估售价（只读展示，与当前进价单位同口径） */
+  saleUnitPrice?: number;
+  saleUnitPriceText?: string;
   totalAmount: string;
   batchNo: string;
   /** 与后端 {@code InboundReceiptLineDto.traceNo} 一致 */
   traceNo: string;
   prodExpiry?: [string, string] | null;
   remark: string;
+  purposeLocationStoreId?: number | string;
 }
 
 /** 明细行必填项是否已齐（与 buildLinesFromGrid 保存校验对齐） */
@@ -851,7 +965,8 @@ function handleInboundProductPick(row: InboundPreviewRow) {
   scheduleInventoryProductPickFocus(inboundGridEdit, row);
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+function buildInboundReceiptColumns(): VxeGridPropTypes.Column[] {
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -908,7 +1023,7 @@ const columns: VxeGridPropTypes.Column[] = [
   },
   {
     field: 'unitPrice',
-    title: '单价',
+    title: '进价',
     width: 120,
     align: 'right',
     headerAlign: 'center',
@@ -919,6 +1034,14 @@ const columns: VxeGridPropTypes.Column[] = [
         unitField: 'selectedBandKind',
       },
     },
+  },
+  {
+    field: 'saleUnitPriceText',
+    title: '售价',
+    width: 112,
+    align: 'right',
+    headerAlign: 'center',
+    showOverflow: true,
   },
   {
     field: 'totalAmount',
@@ -970,6 +1093,13 @@ const columns: VxeGridPropTypes.Column[] = [
       },
     },
   },
+    ...buildInvDocLineLocationStoreColumns({
+      sourceStoreOptions,
+      purposeStoreOptions,
+      sourceVisible: sourceStoreColumnVisible,
+      purposeVisible: purposeStoreColumnVisible,
+      mode: 'purpose-only',
+    }),
   {
     field: 'remark',
     title: '备注',
@@ -988,7 +1118,8 @@ const columns: VxeGridPropTypes.Column[] = [
     field: 'action',
     width: 88,
   },
-];
+  ];
+}
 
 const INBOUND_EDITABLE_COLUMN_FIELDS = new Set([
   'medicinePick',
@@ -998,11 +1129,13 @@ const INBOUND_EDITABLE_COLUMN_FIELDS = new Set([
   'prodExpiry',
   'remark',
   'unitPrice',
+  'purposeLocationStoreId',
 ]);
 
 const INBOUND_EDIT_FIELD_ORDER = [
   'medicinePick',
   '_qtyUnit',
+  'purposeLocationStoreId',
   'unitPrice',
   'batchNo',
   'traceNo',
@@ -1025,12 +1158,13 @@ const INBOUND_VERTICAL_NAV_FIELDS = new Set<InboundEditField>([
 const {
   Grid,
   gridApi,
+  gridOptions,
   bindGridWrap,
   gridEdit: inboundGridEdit,
   collectGridRows,
   patchGridEditConfig: patchInboundGridEditConfig,
 } = useInvDocDetailGrid<InboundPreviewRow>({
-  columns,
+  columns: buildInboundReceiptColumns(),
   documentEditable: () => linesGridEditable.value,
   beforeEditMethod: () => linesGridEditable.value,
   onEditClosed: (row) => recalcInboundLineTotal(row),
@@ -1044,6 +1178,12 @@ const {
     hasProduct: (row) => isPresentItemId(row.itemId),
     isRowComplete: isInboundRowComplete,
   },
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  const next = buildInboundReceiptColumns();
+  gridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
 });
 
 const {
@@ -1126,7 +1266,7 @@ async function syncFromParentContext() {
         };
         inboundGridEdit.resetFormMode();
         await nextTick();
-        gridApi?.grid?.loadData(snap.rows);
+        await loadInventoryGridData(gridApi, snap.rows);
         patchInboundGridEditConfig();
       },
       resetForCreate: () => {
@@ -1135,7 +1275,7 @@ async function syncFromParentContext() {
       },
       loadByBusNo: async (_busNo, gen) => {
         // 追溯码必须在 loadData 前合并进行；勿在 nextTick 后再补，否则会被空码详情冲掉
-        applyPersistedDetailFromParent(gen);
+        await applyPersistedDetailFromParent(gen);
       },
     },
   );
@@ -1153,7 +1293,7 @@ function handleTraceBindingsChanged(): void {
   // bridge 已就地改写行上的 traceNo；再 load 一次保证网格/collect 一致后再落盘
   const rows = collectGridRows();
   if (rows.length > 0) {
-    gridApi?.grid?.loadData(rows);
+    void loadInventoryGridData(gridApi, rows);
   }
   flushInboundDraftPersist();
 }
@@ -1185,7 +1325,7 @@ watch(
 );
 
 /** 将父级已拉详情写入主区（含 loadGen 防异步串扰）；落盘缓存的追溯码在 loadData 前同步补回 */
-function applyPersistedDetailFromParent(loadGen?: number) {
+async function applyPersistedDetailFromParent(loadGen?: number) {
   if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
   if (!props.busNo) {
     inboundGridEdit.resetFormMode();
@@ -1200,27 +1340,35 @@ function applyPersistedDetailFromParent(loadGen?: number) {
     headForm.value.warehouseId = '';
     headForm.value.itemTableType = firstItemTableTypeValue();
     headForm.value.invoiceNo = '';
-    void nextTick(() => {
+    void nextTick(async () => {
       if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData([]);
+      await loadInventoryGridData(gridApi, []);
       patchInboundGridEditConfig();
     });
     return;
   }
   syncHeadFromDetailRows(rows);
+  await reloadStoreOptionsForWarehouse(
+    preserveApiIdForRequest(headForm.value.warehouseId),
+    'purpose',
+  );
+  if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
   const busNo = String(props.busNo ?? '').trim();
   const cachedSnap = busNo ? (parentSync.readPersistByKey(busNo) as InboundDraftSnap | null) : null;
   const gridRows = mergeInvDocTraceIntoRows(
     rows.map((r) => mapDetailRowToGrid(r)),
     cachedSnap?.rows,
   );
+  noteDetailLinesHaveStores(gridRows);
   inboundGridEdit.resetFormMode();
   inboundGridEdit.clearGridEdit();
-  void nextTick(() => {
-    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-    gridApi?.grid?.loadData(gridRows);
-    patchInboundGridEditConfig();
-  });
+  await nextTick();
+  if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+  const nextCols = buildInboundReceiptColumns();
+  gridOptions.columns = nextCols;
+  reloadInvDocGridColumns(gridApi, nextCols);
+  await loadInventoryGridData(gridApi, gridRows);
+  patchInboundGridEditConfig();
 }
 
 function pickApiErrMsg(e: unknown): string {
@@ -1346,10 +1494,23 @@ function buildLinesFromGrid(): InboundReceiptLineDto[] | null {
       return null;
     }
     itemLotSeen.set(dupKey, i);
-    const price = Number(r.unitPrice);
+    // 提交前按包装锚收口：同倍包装带→进价 2/3 位；其它带由锚精确派生再 6 位
+    const price = resolvePersistInboundLineUnitPrice({
+      unitPrice: r.unitPrice,
+      selectedBandKind: r.selectedBandKind,
+      unitBands: r.unitBands,
+      __packageUnitPrice: r.__packageUnitPrice,
+      categoryCode: r.categoryCode ?? r.productCatalog?.categoryCode,
+    });
+    if (price !== undefined) {
+      r.unitPrice = price;
+      syncInboundPackageUnitPriceAnchor(r, r.selectedBandKind);
+      recalcInboundLineTotal(r);
+    }
     const { endTime, startTime } = mapProdExpiryToStartEnd(r.prodExpiry);
-    // 空串也要显式传给后端，不能用 || undefined（否则改空会被当成「未传」落不掉）
-    const traceNo = String(r.traceNo ?? '').trim();
+    // 空串也要显式传给后端，不能用 || undefined（否则改空会被当成「未传」落不掉）；「-」「—」按无码落空串
+    const rawTraceNo = String(r.traceNo ?? '').trim();
+    const traceNo = isTraceSlotEmpty(rawTraceNo) ? '' : rawTraceNo;
     lines.push({
       itemTable,
       itemId: itemId as number | string,
@@ -1357,12 +1518,13 @@ function buildLinesFromGrid(): InboundReceiptLineDto[] | null {
       unitCode,
       lotNumber,
       traceNo,
-      price: Number.isFinite(price) ? price : undefined,
+      price: price !== undefined && Number.isFinite(price) ? price : undefined,
       totalPrice: parseLineTotalPrice(r),
       occurrenceTime,
       endTime,
       startTime,
       remake: String(r.remark ?? '').trim() || undefined,
+      ...packInvDocLineLocationStoresForApi(r),
     });
   }
   return lines;
@@ -1773,9 +1935,9 @@ async function handlePrint(payload?: { preview?: boolean }) {
     queueCardRow: props.queueCardRow as null | Record<string, unknown>,
   });
 
-  // 按当前网格展示值组装 PrintData（非 SPLIT 落库量；效期仅打有效期至）
+  // 按当前网格展示值组装 PrintData（非 SPLIT 落库量；生产日 + 有效期至）
   const lineRows = productRows.map((row) => {
-    const { endTime } = mapProdExpiryToStartEnd(row.prodExpiry);
+    const { endTime, startTime } = mapProdExpiryToStartEnd(row.prodExpiry);
     return {
       productBusNo: resolveInvPrintProductBusNo(row as unknown as Record<string, unknown>),
       productName: resolveInboundRowProductName(row, 0),
@@ -1786,6 +1948,7 @@ async function handlePrint(payload?: { preview?: boolean }) {
       unitPrice: row.unitPrice,
       amount: parseLineTotalPrice(row),
       lotNumber: String(row.batchNo ?? '').trim(),
+      productionDate: startTime,
       expiryDate: endTime,
     };
   });
@@ -1849,7 +2012,7 @@ const batchDialogVisible = ref(false);
 /** 码上放心：供应商企业 ent_id（102 上传必填；可由对照表 / 上游拉单带出） */
 const msfxSupplierEntId = ref('');
 const msfxSupplierEntName = ref('');
-/** 院点 L0：国基等关闭码上放心页内入口 */
+/** 院点 L0：院点关闭码上放心页内入口 */
 const msfxUiEnabled = isMsfxUiEnabled();
 /** 打开拉单时：有明细才硬锁 preferred 上游企业 */
 const msfxLockPreferredSupplier = ref(true);
@@ -2385,7 +2548,7 @@ async function handleMsfxUpstreamApply(payload: {
     );
   }
   const emptyTail = collectGridRows().filter((row) => !isPresentItemId(row.itemId));
-  gridApi?.grid?.loadData([...assignedResult.rows, ...emptyTail]);
+  await loadInventoryGridData(gridApi, [...assignedResult.rows, ...emptyTail]);
   await finishMsfxUpstreamApplyAfterGridChange(payload, {
     generatedCount: 0,
     unmatchedNames: [],
@@ -2862,6 +3025,9 @@ async function applyLinkablePurchaseOrder(row: LinkablePurchaseOrderListRowDto) 
   await applyLinkablePurchaseOrderToDraft(row);
 }
 
+/**
+ * 将可关联订货单明细写入当前进货草稿（目的货位与 getInbound 详情同序回填）。
+ */
 async function applyLinkablePurchaseOrderToDraft(row: LinkablePurchaseOrderListRowDto) {
   const poNo = String(row.busNo ?? row.originalBusNo ?? '').trim();
   if (!poNo) return;
@@ -2889,8 +3055,8 @@ async function applyLinkablePurchaseOrderToDraft(row: LinkablePurchaseOrderListR
       mapDetailRowToGrid(ln as unknown as Record<string, unknown>),
     );
     inboundGridEdit.resetFormMode();
-    void nextTick(() => {
-      gridApi?.grid?.loadData(gridRows);
+    void nextTick(async () => {
+      await loadInventoryGridData(gridApi, gridRows);
       patchInboundGridEditConfig();
     });
     linkPoVisible.value = false;
@@ -3016,23 +3182,27 @@ async function handleBatchConfirm(products: Record<string, unknown>[]) {
         @mousedown="inboundGridEdit.onSurfaceMouseDown"
       >
         <div class="shrink-0">
-          <SectionTitle title="进货单信息" />
-          <div class="mt-1 flex flex-wrap items-start gap-x-4 gap-y-2">
-            <div class="flex items-center gap-2 pt-1.5">
-              <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-              <span class="text-sm" style="color: var(--el-text-color-primary)">{{
-                inboundHeaderStatusText
-              }}</span>
+          <div class="inv-doc-head-meta">
+            <SectionTitle title="进货单信息" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-msfx">
+                <MsfxUploadStatusBar
+                  ref="msfxUploadBarRef"
+                  :bus-no="currentPersistedBusNo()"
+                  :his-scene-enum="MSFX_HIS_SCENE.WAREHOUSE_PURCHASE_IN"
+                  v-model:supplier-ent-id="msfxSupplierEntId"
+                  :supplier-ent-name="msfxSupplierEntName"
+                  :bill-time="headForm.applyTime"
+                  @inbound-codes-expanded="onMsfxInboundCodesExpanded"
+                />
+              </div>
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  inboundHeaderStatusText
+                }}</span>
+              </div>
             </div>
-            <MsfxUploadStatusBar
-              ref="msfxUploadBarRef"
-              :bus-no="currentPersistedBusNo()"
-              :his-scene-enum="MSFX_HIS_SCENE.WAREHOUSE_PURCHASE_IN"
-              v-model:supplier-ent-id="msfxSupplierEntId"
-              :supplier-ent-name="msfxSupplierEntName"
-              :bill-time="headForm.applyTime"
-              @inbound-codes-expanded="onMsfxInboundCodesExpanded"
-            />
           </div>
           <ElForm
             ref="headFormRef"
@@ -3050,14 +3220,16 @@ async function handleBatchConfirm(products: Record<string, unknown>[]) {
               <ElFormItem label="供应商" required>
                 <ElSelect
                   v-model="headForm.supplierId"
-                  placeholder="请选择"
+                  placeholder="请选择（支持拼音）"
                   class="w-full"
                   filterable
                   clearable
                   :disabled="!documentEditable"
+                  :filter-method="filterSupplierOptions"
+                  @visible-change="onSupplierSelectVisibleChange"
                 >
                   <ElOption
-                    v-for="s in supplierOptions"
+                    v-for="s in displayedSupplierOptions"
                     :key="String(s.value)"
                     :label="s.label"
                     :value="String(s.value)"
@@ -3109,24 +3281,6 @@ async function handleBatchConfirm(products: Record<string, unknown>[]) {
                   />
                 </ElSelect>
               </ElFormItem>
-              <ElFormItem label="关联订货" class="sm:col-span-2 lg:col-span-2 xl:col-span-2">
-                <div class="flex min-w-0 items-center gap-2">
-                  <ElInput
-                    :model-value="headForm.originalBusNo"
-                    class="min-w-0 flex-1"
-                    readonly
-                    disabled
-                    placeholder="可选；须为已同意的订货单"
-                  />
-                  <ElButton
-                    class="shrink-0"
-                    :disabled="!canEditOriginalBusNo"
-                    @click="openLinkPoDialog"
-                  >
-                    {{ linkPoButtonLabel }}
-                  </ElButton>
-                </div>
-              </ElFormItem>
               <ElFormItem label="发票号" prop="invoiceNo">
                 <ElInput
                   v-model="headForm.invoiceNo"
@@ -3137,6 +3291,26 @@ async function handleBatchConfirm(products: Record<string, unknown>[]) {
                   :disabled="!documentEditable"
                 />
               </ElFormItem>
+              <div class="inv-doc-head-link-wrap">
+                <ElFormItem label="关联订货" class="inv-doc-head-link-field">
+                  <ElInput
+                    :model-value="headForm.originalBusNo"
+                    class="w-full"
+                    readonly
+                    disabled
+                    placeholder="可选；须为已同意的订货单"
+                  />
+                </ElFormItem>
+                <ElButton
+                  link
+                  type="primary"
+                  class="inv-doc-head-link-action"
+                  :disabled="!canEditOriginalBusNo"
+                  @click="openLinkPoDialog"
+                >
+                  {{ linkPoButtonLabel }}
+                </ElButton>
+              </div>
             </div>
           </ElForm>
         </div>

@@ -9,6 +9,7 @@ import lombok.experimental.Accessors;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 医保结算回执基金分项（博思电子票等只读消费）。
@@ -97,8 +98,11 @@ public class InsuranceSettlementFundLookupExtensionOut {
     /** 伤残人员医疗保障。 */
     private BigDecimal hifdmPay;
 
-    /** 其他支出。 */
+    /** 其他支出（setlinfo.oth_pay 合计；细项见 {@link #fundDetails}）。 */
     private BigDecimal othPay;
+
+    /** setldetail 基金分项（含电子钱包、救助等落在其他支出里的名称）。 */
+    private List<InsuranceSettlementFundDetailLineExtensionOut> fundDetails;
 
     /** 基金支付总额。 */
     private BigDecimal fundPaySumamt;

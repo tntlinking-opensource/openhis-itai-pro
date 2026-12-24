@@ -19,7 +19,7 @@ import {
   medicationCatalogInitApi,
   updateMedicationCatalogApi,
 } from '#/api';
-import { uploadMedicationCatalog3301Api, revokeMedicationCatalog3302Api } from '#/chs/api';
+import { revokeMedicationCatalog3302Api, uploadMedicationCatalog3301Api } from '#/chs/api';
 import MedicationCatalogPickerDialog from '#/chs/components/medication-catalog-picker-dialog.vue';
 import { catalogChrgitmLvToFormValue } from '#/chs/constants/catalog-chrgitm-lv';
 import {
@@ -46,6 +46,11 @@ import {
   resolveCatalogRecordNavState,
   type CatalogRecordNavDirection,
 } from '#/views/basic/catalog/catalog-record-nav';
+import {
+  ETHNIC_MEDICINE_TYPE_OPTIONS,
+  resolveEthnicMedicineTypeFromYbNo,
+} from './ethnic-medicine-type';
+import { medicationCatalogPageConfig } from '#/views/basic/medicationcatalog/medication-catalog-page.config';
 import {
   HERBAL_MEDICATION_CATEGORY_CODE,
   resolveMedicationCatalogPurchasePriceDisplayDp,
@@ -88,16 +93,179 @@ const emit = defineEmits<{
   success: [];
   'update:modelValue': [value: boolean];
 }>();
+
+/** 民族药类型：产品默认关，博得院点 override 打开 */
+const showEthnicMedicineType = medicationCatalogPageConfig.showEthnicMedicineType;
+
+/** 一退两抗：产品默认开，国基院点 override 关闭 */
+const showOneRetreatTwoAntiFlag =
+  medicationCatalogPageConfig.showOneRetreatTwoAntiFlag !== false;
+
+/** 新建默认加价倍率：产品中草药 1.25；院点可追加西药/中成药 */
+const markupRateByCategory: Record<string, number> =
+  medicationCatalogPageConfig.defaultMarkupRateByCategoryCode ?? { '4': 1.25 };
+
+/**
+ * 解析分类对应的新建默认加价倍率；未配置或 ≤1 视为不加价。
+ *
+ * @param categoryCode 药品分类码
+ */
+function resolveDefaultMarkupRateForCategory(categoryCode: unknown): number | undefined {
+  const code = String(categoryCode ?? '').trim();
+  if (!code) {
+    return undefined;
+  }
+  const configured = markupRateByCategory[code];
+  if (configured === undefined || configured === null) {
+    return undefined;
+  }
+  const rate = Number(configured);
+  if (!Number.isFinite(rate) || rate <= 1) {
+    return undefined;
+  }
+  return rate;
+}
+
+/**
+ * 销售参考价预览：进价×倍率后第三位起舍弃（与进货/期初同意一致）；空/≤1 倍率则售=进。
+ *
+ * @param purchasePrice 采购参考价
+ * @param markupRate 默认加价倍率
+ */
+function resolveCatalogExpectedRetailPrice(
+  purchasePrice: unknown,
+  markupRate: unknown,
+): number | undefined {
+  const price = Number(purchasePrice);
+  if (!Number.isFinite(price)) {
+    return undefined;
+  }
+  const rateRaw =
+    markupRate === null || markupRate === undefined || markupRate === ''
+      ? Number.NaN
+      : Number(markupRate);
+  if (!Number.isFinite(rateRaw) || rateRaw <= 1) {
+    return price;
+  }
+  return Math.floor(price * rateRaw * 100 + 1e-8) / 100;
+}
+
+/**
+ * 新建：按分类写入默认倍率，并按当前进价刷新销售参考价（编辑回填不调用）。
+ *
+ * @param categoryCode 药品分类码
+ */
+async function applyNewCatalogMarkupDefaults(categoryCode: unknown) {
+  const code = categoryCode === undefined || categoryCode === null ? '' : String(categoryCode);
+  // 编辑：只同步分类（刷新进价小数位），不覆盖库里已有倍率
+  if (!isNewMedication.value) {
+    formData.value = { ...formData.value, categoryCode: code };
+    return;
+  }
+  const rate = resolveDefaultMarkupRateForCategory(code);
+  const retail = resolveCatalogExpectedRetailPrice(formData.value?.purchasePrice, rate);
+  formData.value = {
+    ...formData.value,
+    categoryCode: code,
+    defaultMarkupRate: rate,
+    ...(retail === undefined ? {} : { retailPrice: retail }),
+  };
+  if (!formApi?.isMounted) {
+    return;
+  }
+  await formApi.setFieldValue('categoryCode', code);
+  await formApi.setFieldValue('defaultMarkupRate', rate);
+  if (retail !== undefined) {
+    await formApi.setFieldValue('retailPrice', retail);
+  }
+}
+
+/**
+ * 新建：进价或倍率变化时重算销售参考价。
+ */
+async function refreshNewCatalogRetailFromMarkup() {
+  if (!isNewMedication.value) {
+    return;
+  }
+  const retail = resolveCatalogExpectedRetailPrice(
+    formData.value?.purchasePrice,
+    formData.value?.defaultMarkupRate,
+  );
+  if (retail === undefined) {
+    return;
+  }
+  formData.value = { ...formData.value, retailPrice: retail };
+  if (formApi?.isMounted) {
+    await formApi.setFieldValue('retailPrice', retail);
+  }
+}
+
+/**
+ * 提交前的有效加价倍率：getValues 空值不得盖掉 formData；新建仍空则按分类预填补回。
+ *
+ * @param merged 已合并的表单快照（含 categoryCode）
+ * @param formValuesRate getValues 中的倍率（可能空）
+ * @param formDataRate formData 中的倍率（选分类预填常在此）
+ * @param isNew 是否新建
+ */
+function resolveSubmitDefaultMarkupRate(
+  merged: Record<string, unknown>,
+  formValuesRate: unknown,
+  formDataRate: unknown,
+  isNew: boolean,
+): number | undefined {
+  // getValues 空、formData 有有效值：保留预填/手改，避免 InputNumber 未绑稳冲掉
+  const valuesEmpty =
+    formValuesRate === null || formValuesRate === undefined || formValuesRate === '';
+  const formRateNum =
+    formDataRate === null || formDataRate === undefined || formDataRate === ''
+      ? Number.NaN
+      : Number(formDataRate);
+  if (valuesEmpty && Number.isFinite(formRateNum) && formRateNum > 1) {
+    return formRateNum;
+  }
+  const mergedRate = merged.defaultMarkupRate;
+  const mergedNum =
+    mergedRate === null || mergedRate === undefined || mergedRate === ''
+      ? Number.NaN
+      : Number(mergedRate);
+  if (Number.isFinite(mergedNum) && mergedNum > 1) {
+    return mergedNum;
+  }
+  // 新建：合并后仍无有效倍率 → 与选分类预填同口径补回（产品/院点 config）
+  if (isNew) {
+    return resolveDefaultMarkupRateForCategory(merged.categoryCode);
+  }
+  // 编辑：允许空/≤1 表示不加价；有有限数字则原样提交
+  if (Number.isFinite(mergedNum)) {
+    return mergedNum;
+  }
+  if (!valuesEmpty) {
+    const valuesNum = Number(formValuesRate);
+    if (Number.isFinite(valuesNum)) {
+      return valuesNum;
+    }
+  }
+  return undefined;
+}
+
 const loading = ref(false);
 const upload3301Loading = ref(false);
 const revoke3302Loading = ref(false);
+const query1312Loading = ref(false);
 const pickerVisible = ref(false);
+/** 选码弹窗检索预填（1312 确认流用医保编码/名称；普通选码清空） */
+const pickerKeywordOverride = ref<string>();
+/** 选码弹窗打开后自动检索：false | 'live1312' | 'page' | 'suggest' */
+const pickerAutoSearch = ref<false | 'live1312' | 'page' | 'suggest'>(false);
 const lotPriceOpen = ref(false);
 const defaultContractBusNo = ref<string>();
 const formData = ref<Partial<MedicationCatalogItem>>({});
 const initOptions = ref<MedicationCatalogInitResponse>({} as MedicationCatalogInitResponse);
 const editabilityCode = ref(CATALOG_EDITABILITY_OK);
 const editabilityMessage = ref('');
+/** 目录售价策略下后端下发：放开零售价（与结构锁解耦） */
+const salePriceEditable = ref(false);
 
 const catalogStructureLocked = computed(() => isCatalogStructureLocked(editabilityCode.value));
 
@@ -419,6 +587,7 @@ async function resetFormState() {
   formData.value = {};
   editabilityCode.value = CATALOG_EDITABILITY_OK;
   editabilityMessage.value = '';
+  salePriceEditable.value = false;
   await formApi.resetForm();
   await formApi.setFieldValue('__checkbox_inline_group', {});
 }
@@ -433,7 +602,11 @@ function syncMedicationEditabilitySchema() {
     return;
   }
   const locked = (fieldName: string) =>
-    isMedicationCatalogFieldLocked(editabilityCode.value, fieldName);
+    isMedicationCatalogFieldLocked(
+      editabilityCode.value,
+      fieldName,
+      salePriceEditable.value,
+    );
   const currentSchema = formApi.getState()?.schema ?? [];
   const patches = MEDICATION_CATALOG_LOCKABLE_FORM_FIELDS.map((fieldName) => {
     const existing = currentSchema.find((item) => item.fieldName === fieldName);
@@ -467,11 +640,12 @@ function handleDialogClosed() {
   lastLoadedDefId.value = null;
 }
 
-/** 业务信息内联复选组（不含临床段的皮试/注射） */
+/** 业务信息内联复选组（不含临床段的皮试/注射）；一退两抗按院点显隐 */
 const CHECKBOX_INLINE_GROUP_FIELDS = [
   'basicFlag',
   'nationalMonitorFlag',
   'centralPurchaseFlag',
+  ...(showOneRetreatTwoAntiFlag ? (['oneRetreatTwoAntiFlag'] as const) : []),
   'childrenFlag',
   'selfFlag',
   'activeFlag',
@@ -596,6 +770,8 @@ async function applyDetailFormValues(raw: Record<string, unknown>) {
   const editability = applyCatalogEditabilityFromDetail(raw);
   editabilityCode.value = editability.code;
   editabilityMessage.value = editability.message;
+  // 目录售价：策略1 放开录入；待签发/pending 仅在改售价保存时由后端拦截
+  salePriceEditable.value = raw?.salePriceEditable === true;
 
   const normalizedData = normalizeFormSelectValues({ ...raw });
   normalizeNumericFormValues(normalizedData);
@@ -644,6 +820,40 @@ async function applyDetailFormValues(raw: Record<string, unknown>) {
     }
   }
   syncMedicationEditabilitySchema();
+  // 医保等级/病案结算：options 或 editability schema 刷新后须二次回写，否则有值不显示文案
+  await reapplyUnlockedCatalogSelectCodes(normalizedData);
+}
+
+/**
+ * ElSelect：医保等级/病案结算在 updateSchema 挂 options 后重写 modelValue，
+ * 避免入库锁定态「选了保存再打开空白」被误判为未落库（对齐诊疗 reapplyMrSettlementTypeCode）。
+ */
+async function reapplyUnlockedCatalogSelectCodes(
+  source: Record<string, unknown> = formData.value as Record<string, unknown>,
+) {
+  if (!formApi?.isMounted) {
+    return;
+  }
+  for (const field of ['chrgitmLv', 'mrSettlementTypeCode'] as const) {
+    const code = source?.[field];
+    // 空值不写，避免把已选手动清空
+    if (code === undefined || code === null || code === '') {
+      continue;
+    }
+    await formApi.setFieldValue(field, String(code));
+  }
+}
+
+/** 目录整型下拉 code（医保等级等）提交前转为 number，空则跳过 */
+function coerceCatalogIntegerCode(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') {
+    return undefined;
+  }
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) {
+    return undefined;
+  }
+  return n;
 }
 
 /** 避免快速上下翻时旧请求回写覆盖新详情 */
@@ -696,9 +906,10 @@ async function loadDetailData() {
   }
 }
 
+/** 选码上下文：用 formData（勿直接调 getValues，其返回 Promise 会导致 name 恒空） */
 const pickerContext = computed(() => {
-  const values = (formApi?.getValues?.() ?? formData.value) as Record<string, unknown>;
-  const categoryCode = String(values.categoryCode ?? formData.value?.categoryCode ?? '').trim();
+  const values = (formData.value ?? {}) as Record<string, unknown>;
+  const categoryCode = String(values.categoryCode ?? '').trim();
   // 中草药 → 中药饮片(102)；其余默认西药/中成药(101)
   const listType = categoryCode === HERBAL_MEDICATION_CATEGORY_CODE ? '102' : '101';
   return {
@@ -707,6 +918,8 @@ const pickerContext = computed(() => {
     nationalDrugCode: String(values.nationalDrugCode ?? ''),
     totalVolume: String(values.totalVolume ?? ''),
     listType,
+    keyword: pickerKeywordOverride.value,
+    autoSearch: pickerAutoSearch.value,
   };
 });
 
@@ -737,7 +950,18 @@ async function loadDefaultContractBusNo() {
   }
 }
 
-function openCatalogPicker() {
+async function openCatalogPicker() {
+  // 打开前把表单当前值同步进 formData，供选码关键字/批准文号预填
+  try {
+    if (formApi?.isMounted) {
+      const values = (await formApi.getValues()) as Record<string, unknown>;
+      formData.value = { ...formData.value, ...values } as Partial<MedicationCatalogItem>;
+    }
+  } catch {
+    // 表单未就绪时仍打开选码弹窗
+  }
+  pickerKeywordOverride.value = undefined;
+  pickerAutoSearch.value = false;
   pickerVisible.value = true;
 }
 
@@ -928,13 +1152,20 @@ function canApplyCatalogField(fieldName: string, catalogHasValue: boolean): bool
   if (!catalogHasValue) {
     return false;
   }
-  return !isMedicationCatalogFieldLocked(editabilityCode.value, fieldName);
+  return !isMedicationCatalogFieldLocked(
+    editabilityCode.value,
+    fieldName,
+    salePriceEditable.value,
+  );
 }
 
 /**
  * 国家医保目录选码回填：医保码/等级必带；分类/财务类型/名称/规格/厂家/剂型/单位等尽量带入（不回填拼音）。
+ *
+ * @param row 国家目录行
+ * @param successMessage 成功提示；不传则用默认「已选用医保编码…」
  */
-async function applyCatalogSelection(row: NationalCatalogItem) {
+async function applyCatalogSelection(row: NationalCatalogItem, successMessage?: string) {
   const patch: Record<string, unknown> = {
     ybNo: row.hilistCode ?? '',
     ybMatchFlag: false,
@@ -959,6 +1190,13 @@ async function applyCatalogSelection(row: NationalCatalogItem) {
   );
   if (canApplyCatalogField('categoryCode', Boolean(categoryCode))) {
     patch.categoryCode = categoryCode;
+  }
+  // 博得：按医保码前缀 ZI01/ZI02/ZI03 快捷带入民族药类型（可手改，以落库为准）
+  if (showEthnicMedicineType) {
+    const ethnicType = resolveEthnicMedicineTypeFromYbNo(row.hilistCode);
+    if (ethnicType) {
+      patch.ethnicMedicineTypeCode = ethnicType;
+    }
   }
   const typeCode = resolveFinTypeCodeFromListType(
     row.listType,
@@ -1027,6 +1265,21 @@ async function applyCatalogSelection(row: NationalCatalogItem) {
   ) {
     patch.purchaseUnitRatio = pacCnt;
   }
+  // 目录拆零比同时尽量写入包装/库存倍数（与采购一致，未锁定才写）
+  if (
+    canApplyCatalogField('packageUnitRatio', Boolean(pacCntRaw)) &&
+    Number.isFinite(pacCnt) &&
+    pacCnt > 0
+  ) {
+    patch.packageUnitRatio = pacCnt;
+  }
+  if (
+    canApplyCatalogField('stockUnitRatio', Boolean(pacCntRaw)) &&
+    Number.isFinite(pacCnt) &&
+    pacCnt > 0
+  ) {
+    patch.stockUnitRatio = pacCnt;
+  }
 
   const maxPrice = parseCatalogPriceUplmt(row.priceUplmtAmt);
   if (canApplyCatalogField('maximumRetailPrice', maxPrice !== undefined)) {
@@ -1039,8 +1292,23 @@ async function applyCatalogSelection(row: NationalCatalogItem) {
     patch.injectFlag = true;
   }
 
-  for (const [field, value] of Object.entries(patch)) {
-    await formApi.setFieldValue(field, value);
+  // 整包写入后再点名回填名称，避免与其它字段批写时丢失（同 loadDetail 金额补写）
+  try {
+    const merged = {
+      ...((await formApi.getValues()) as Record<string, unknown>),
+      ...patch,
+    };
+    await formApi.setValues(merged);
+  } catch {
+    for (const [field, value] of Object.entries(patch)) {
+      await formApi.setFieldValue(field, value);
+    }
+  }
+  if (patch.name !== undefined) {
+    await formApi.setFieldValue('name', patch.name);
+  }
+  if (patch.merchandiseName !== undefined) {
+    await formApi.setFieldValue('merchandiseName', patch.merchandiseName);
   }
 
   formData.value = {
@@ -1048,7 +1316,9 @@ async function applyCatalogSelection(row: NationalCatalogItem) {
     ...patch,
   } as Partial<MedicationCatalogItem>;
 
-  ElMessage.success(`已选用医保编码 ${row.hilistCode}，保存药品后可上传 3301`);
+  ElMessage.success(
+    successMessage ?? `已选用医保编码 ${row.hilistCode}，保存药品后可上传 3301`,
+  );
 }
 
 async function handleUpload3301() {
@@ -1130,6 +1400,60 @@ async function handleRevoke3302() {
   }
 }
 
+/** 名称框是否像医保目录编码（字母数字、长度 6～50） */
+function looksLikeHilistCode(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length < 6 || trimmed.length > 50) {
+    return false;
+  }
+  return /^[0-9A-Za-z]+$/.test(trimmed);
+}
+
+/**
+ * 1312：打开选码弹窗并直连医保查询（不查本地镜像）；用户确认后再回填。
+ */
+async function handleQuery1312() {
+  try {
+    if (formApi?.isMounted) {
+      const values = (await formApi.getValues()) as Record<string, unknown>;
+      formData.value = { ...formData.value, ...values } as Partial<MedicationCatalogItem>;
+    }
+  } catch {
+    // 表单未就绪时仍用已缓存的 formData
+  }
+
+  const ybNo = String(formData.value?.ybNo ?? '').trim();
+  const nationalDrugCode = String(formData.value?.nationalDrugCode ?? '').trim();
+  const name = String(formData.value?.name ?? '').trim();
+  let hilistCode = ybNo || (looksLikeHilistCode(nationalDrugCode) ? nationalDrugCode : '');
+  let hilistName: string | undefined;
+  if (!hilistCode && looksLikeHilistCode(name)) {
+    hilistCode = name;
+  } else if (!hilistCode) {
+    hilistName = name || undefined;
+  }
+  if (!hilistCode && !hilistName) {
+    ElMessage.warning('请先填写医保编码或药品名称，再查询 1312');
+    return;
+  }
+
+  await loadDefaultContractBusNo();
+  if (!defaultContractBusNo.value) {
+    ElMessage.warning('未配置医保契约');
+    return;
+  }
+  query1312Loading.value = true;
+  try {
+    const signedIn = await ensureInsuranceSignIn(defaultContractBusNo.value);
+    if (!signedIn) return;
+    pickerKeywordOverride.value = hilistCode || hilistName || undefined;
+    pickerAutoSearch.value = 'live1312';
+    pickerVisible.value = true;
+  } finally {
+    query1312Loading.value = false;
+  }
+}
+
 async function loadInitOptions() {
   try {
     const response = await medicationCatalogInitApi();
@@ -1173,10 +1497,9 @@ const updateFormOptions = () => {
         fieldName: 'categoryCode',
         componentProps: {
           data: medicationCategoryCodeOptions.value,
-          // 与 schema 同源：切换分类刷新进价小数位
+          // 与 schema 同源：切换分类刷新进价小数位，并预填默认加价倍率
           onChange: (value: unknown) => {
-            const code = value === undefined || value === null ? '' : String(value);
-            formData.value = { ...formData.value, categoryCode: code };
+            void applyNewCatalogMarkupDefaults(value);
           },
         },
       },
@@ -1319,6 +1642,8 @@ const updateFormOptions = () => {
       },
     ]);
     syncMedicationEditabilitySchema();
+    // options 刚挂上时再写医保等级/病案结算，避免仅有 code 无文案
+    void reapplyUnlockedCatalogSelectCodes();
   }
 };
 
@@ -1339,6 +1664,18 @@ async function handleSubmit() {
       ...formData.value,
       ...restFormValues,
     } as Record<string, unknown>;
+    // 加价倍率：防 getValues 空值冲掉预填；新建仍空则按分类补回
+    const submitMarkupRate = resolveSubmitDefaultMarkupRate(
+      mergedData,
+      restFormValues.defaultMarkupRate,
+      formData.value?.defaultMarkupRate,
+      isNew,
+    );
+    if (submitMarkupRate === undefined) {
+      delete mergedData.defaultMarkupRate;
+    } else {
+      mergedData.defaultMarkupRate = submitMarkupRate;
+    }
 
     // 药品目录：追溯码单位与倍数必填（游离于五类业务单位）
     const traceUnitCode = String(mergedData.traceUnitCode ?? '').trim();
@@ -1398,13 +1735,32 @@ async function handleSubmit() {
         submitData[key] = value;
       }
     });
+    // 医保等级：表单 Select 为 string，写库 Integer，提交前归一为 number
+    const chrgitmLvNum = coerceCatalogIntegerCode(mergedData.chrgitmLv);
+    if (chrgitmLvNum !== undefined) {
+      submitData.chrgitmLv = chrgitmLvNum;
+    }
+    // 博得：民族药类型即使清空也显式提交，避免编辑漏传被侧表误删
+    if (showEthnicMedicineType) {
+      const ethnicRaw = mergedData.ethnicMedicineTypeCode;
+      submitData.ethnicMedicineTypeCode =
+        ethnicRaw === null || ethnicRaw === undefined ? '' : String(ethnicRaw).trim();
+    }
 
     if (isNew) {
       await createMedicationCatalogApi(submitData);
       ElMessage.success('创建成功');
       finishSuccess();
     } else {
+      // OK：保留维护态价供后端 rebuild；锁定+策略0 整段剥离；策略1 须带 retailPrice sync SALE
+      const pricesUnlocked = !isCatalogStructureLocked(editabilityCode.value);
       MEDICATION_CATALOG_PRICE_FIELD_NAMES.forEach((field) => {
+        if (pricesUnlocked) {
+          return;
+        }
+        if (field === 'retailPrice' && salePriceEditable.value === true) {
+          return;
+        }
         delete submitData[field];
       });
       submitData.id = String(
@@ -1481,13 +1837,26 @@ const [Form, formApi] = useVbenForm(
         rules: 'required',
         componentProps: {
           data: medicationCategoryCodeOptions.value,
-          // 切换分类后刷新进价小数位（中草药进价 3 / 其余 2；售价恒 2）
+          // 切换分类：刷新进价小数位 + 新建预填默认加价倍率并跟算销售参考价
           onChange: (value: unknown) => {
-            const code = value === undefined || value === null ? '' : String(value);
-            formData.value = { ...formData.value, categoryCode: code };
+            void applyNewCatalogMarkupDefaults(value);
           },
         },
       },
+      ...(showEthnicMedicineType
+        ? [
+            {
+              component: 'Select' as const,
+              fieldName: 'ethnicMedicineTypeCode',
+              label: '民族药类型',
+              componentProps: {
+                options: ETHNIC_MEDICINE_TYPE_OPTIONS,
+                clearable: true,
+                placeholder: '请选择（蒙药/维药/藏药）',
+              },
+            },
+          ]
+        : []),
       {
         component: 'Select',
         fieldName: 'manufacturerId',
@@ -1619,6 +1988,8 @@ const [Form, formApi] = useVbenForm(
         component: 'Checkbox',
         fieldName: 'skinTestFlag',
         label: '皮试判别',
+        // 目录维护标记；医生站开立皮试须手勾，不跟目录自动带
+        help: '目录维护标记；医生站开立时默认不选皮试，须医生手勾',
       },
       {
         component: 'Checkbox',
@@ -1715,7 +2086,7 @@ const [Form, formApi] = useVbenForm(
           title: '库存与单位信息',
         },
       },
-      // 库存与单位：四列 — 列1 单位、列2 倍数聚拢；列3 价格；列4 门诊/住院拆分；
+      // 库存与单位：四列 — 列1 单位、列2 倍数、列3 价格、列4 门诊/住院拆分+加价倍率；
       // 第4 行第3–4 列：警戒线；第5 行：追溯码单位+倍数（游离单位，仍靠左与其它单位对齐）
       {
         component: 'Select',
@@ -1736,12 +2107,18 @@ const [Form, formApi] = useVbenForm(
         fieldName: 'purchasePrice',
         label: '采购参考价（包装单位）',
         rules: isNewMedication.value ? 'required' : undefined,
-        componentProps: {
+        // 新建 / 无业务 OK 可改；入库/开立后锁定
+        componentProps: () => ({
           // 中草药进价允许录入三位小数；西药/中成药仍两位
           precision: catalogPurchasePriceInputDp.value,
           min: 0,
-          disabled: !isNewMedication.value,
-        },
+          disabled: !isNewMedication.value && catalogStructureLocked.value,
+          // 新建：进价变化后按默认加价倍率跟算销售参考价
+          onChange: (value: unknown) => {
+            formData.value = { ...formData.value, purchasePrice: value as number };
+            void refreshNewCatalogRetailFromMarkup();
+          },
+        }),
       },
       {
         component: 'Select',
@@ -1771,12 +2148,15 @@ const [Form, formApi] = useVbenForm(
         fieldName: 'retailPrice',
         label: '销售参考价（包装单位）',
         rules: isNewMedication.value ? 'required' : undefined,
-        componentProps: {
-          // 售价固定两位（与收费/批号售价展示一致；中药也不例外）
+        // 新建 / 无业务 OK / 策略1 salePriceEditable 可改；锁定+策略0 禁用
+        componentProps: () => ({
           precision: 2,
           min: 0,
-          disabled: !isNewMedication.value,
-        },
+          disabled:
+            !isNewMedication.value &&
+            catalogStructureLocked.value &&
+            salePriceEditable.value !== true,
+        }),
       },
       {
         component: 'Select',
@@ -1805,21 +2185,32 @@ const [Form, formApi] = useVbenForm(
         component: 'InputNumber',
         fieldName: 'maximumRetailPrice',
         label: '最高零售价（包装单位）',
-        componentProps: {
+        // 新建 / 无业务 OK 可改；入库/开立后锁定
+        componentProps: () => ({
           precision: 2,
           min: 0,
-          disabled: !isNewMedication.value,
-        },
+          disabled: !isNewMedication.value && catalogStructureLocked.value,
+        }),
       },
       {
-        component: 'Input',
-        fieldName: '__inv_grid_pad_r3c4',
-        hideLabel: true,
-        formItemClass: 'inv-grid-pad !mb-0',
+        component: 'InputNumber',
+        fieldName: 'defaultMarkupRate',
+        label: '默认加价倍率',
+        help: '进货/期初同意后批号售价=进价×倍率；空或1=不加价（售=进）；新建按分类预填，可改',
         componentProps: {
-          disabled: true,
-          class: 'pointer-events-none opacity-0',
-          tabindex: -1,
+          precision: 4,
+          min: 1,
+          step: 0.01,
+          placeholder: '不加价',
+          controls: true,
+          // 新建：改倍率后跟算销售参考价
+          onChange: (value: unknown) => {
+            formData.value = {
+              ...formData.value,
+              defaultMarkupRate: value as number | undefined,
+            };
+            void refreshNewCatalogRetailFromMarkup();
+          },
         },
       },
       {
@@ -1948,6 +2339,8 @@ const [Form, formApi] = useVbenForm(
         component: 'Select',
         fieldName: 'domainEnum',
         label: '领域',
+        /** 产品级无业务用途，隐藏；历史值仍随详情回显/提交 */
+        hide: true,
         componentProps: {
           options: domainFlagOptions.value,
         },
@@ -1972,6 +2365,9 @@ const [Form, formApi] = useVbenForm(
             { fieldName: 'basicFlag', label: '基药标识' },
             { fieldName: 'nationalMonitorFlag', label: '国家重点监控药品' },
             { fieldName: 'centralPurchaseFlag', label: '集采药品' },
+            ...(showOneRetreatTwoAntiFlag
+              ? [{ fieldName: 'oneRetreatTwoAntiFlag', label: '一退两抗' }]
+              : []),
             { fieldName: 'childrenFlag', label: '儿童用药标志' },
             { fieldName: 'selfFlag', label: '自制药标识' },
             { fieldName: 'activeFlag', label: '是否活性' },
@@ -2196,6 +2592,14 @@ watch(
             @click="handleRevoke3302"
           >
             撤销医保对照(3302)
+          </ElButton>
+          <ElButton
+            type="success"
+            plain
+            :loading="query1312Loading"
+            @click="handleQuery1312"
+          >
+            查询医保目录(1312)
           </ElButton>
         </div>
         <div class="flex flex-wrap gap-2">

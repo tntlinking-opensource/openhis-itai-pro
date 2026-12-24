@@ -38,19 +38,25 @@ defineOptions({
 interface Props {
   /** 就诊类别（门诊/住院） */
   encounterScope: MedicalTechEncounterScope;
-  /** 队列执行态（待执行/已执行） */
+  /** 队列执行态（待执行/已执行；按项目分桶） */
   executionQueueFilter: MedicalTechExecutionQueueFilter;
   /** 住院在院态筛选（仅住院展示） */
   inpatientStayFilter: MedicalTechInpatientStayFilter;
   /** 当前日期范围内的全部队列行 */
   patients: MedicalTechPatientQueueItemDto[];
   queueLoading?: boolean;
+  /**
+   * 不在院单页满额截断提示（仅展示前 100 条）。
+   * 由壳层在 NOT_IN_HOSPITAL 且拉满单页时置 true。
+   */
+  queueNotInHospitalCapped?: boolean;
   /** 当前选中就诊主键 */
   selectedPatientId: string;
 }
 
 const props = withDefaults(defineProps<Props>(), {
   queueLoading: false,
+  queueNotInHospitalCapped: false,
 });
 
 const emit = defineEmits<{
@@ -166,16 +172,16 @@ function isRowSelected(row: MedicalTechPatientQueueItemDto): boolean {
         <ElRadioButton value="OUTPATIENT">门诊</ElRadioButton>
         <ElRadioButton value="INPATIENT">住院</ElRadioButton>
       </ElRadioGroup>
-      <!-- 仅门诊按就诊开始日筛；住院在院跨日，不展示日期 -->
-      <div v-if="props.encounterScope === 'OUTPATIENT'" class="mt-daterange-row w-full min-w-0">
+      <!-- 门诊=结算日（默认近一周）、住院=入院日（默认近两个月） -->
+      <div class="mt-daterange-row w-full min-w-0">
         <ElDatePicker
           v-model="queueDateRange"
           class="mt-daterange w-full"
           type="daterange"
           unlink-panels
           range-separator="至"
-          start-placeholder="开始"
-          end-placeholder="结束"
+          :start-placeholder="props.encounterScope === 'INPATIENT' ? '入院起' : '结算起'"
+          :end-placeholder="props.encounterScope === 'INPATIENT' ? '入院止' : '结算止'"
           format="YYYY-MM-DD"
           value-format="YYYY-MM-DD"
           :shortcuts="dateRangeShortcuts"
@@ -234,6 +240,12 @@ function isRowSelected(row: MedicalTechPatientQueueItemDto): boolean {
       </div>
     </div>
 
+    <div
+      v-if="props.queueNotInHospitalCapped"
+      class="text-text-sub px-2 pb-1 text-xs leading-snug"
+    >
+      仅展示前 100 条，请缩小日期或加关键字
+    </div>
     <div class="queue-list min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-1">
       <template v-if="patients.length === 0">
         <div class="text-text-sub py-8 text-center text-sm">暂无匹配患者</div>

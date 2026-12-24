@@ -35,6 +35,15 @@ public class SaveHomepageRequest {
      */
     private Long encounterId;
 
+    /**
+     * 保存章标识（分章校验用；仍整页落库）。
+     *
+     * <p>空/`all`：诊断+手术+住院信息全校（顶栏保存）；`diagnosis` 仅诊断；`procedure` 仅手术；
+     * `inpatient` 仅住院信息章（Wave1+4101A 首页同源，**BR-MRMS-HP-INP-001**）；
+     * `appendix`/`icu`/`bld` 不校诊断手术与住院信息标量。</p>
+     */
+    private String saveSection;
+
     /** 姓名。 */
     private String psnName;
 
@@ -328,4 +337,12 @@ public class SaveHomepageRequest {
 
     /** 输血行全量列表。 */
     private List<BldLineDto> blds = new ArrayList<>();
+
+    /**
+     * 本次相对打开页基线变更的字段名（camelCase，与本请求字段同名）。
+     *
+     * <p>用于人口学回写主档：仅脏字段可清空对端；null=旧客户端走非空保全；
+     * empty=人口学无变更不回写。</p>
+     */
+    private List<String> dirtyFields;
 }

@@ -1,7 +1,7 @@
 # 住院护士站 · 医嘱校对 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-003-SDD  
-> 版本：v1.3.24 | 日期：2026-10-13 | 作者：（待填）
+> 版本：v1.3.28 | 日期：2026-10-27 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -139,7 +139,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `ServiceRequestDomainService` | `cancelVerifyStopServiceRequest` | AUD-03 取消停嘱校对 |
 | `EncounterDomainService` | `initiateDepartmentTransfer` | AUD-02 转科 |
 | `EncounterDomainService` | `dischargeInpatientEncounter` | AUD-02 出院 |
-| `InpatientAdviceRevokeGate` | `assertMedicationWithdrawAllowed` / `assertServiceRequestWithdrawAllowed` | AUD-03 **BR-IP-AUD-013**（发药净额对冲） |
+| `InpatientAdviceRevokeGate` | `assertMedicationWithdrawAllowed` / `assertServiceRequestWithdrawAllowed` | AUD-03 **BR-IP-AUD-013**（发药净额对冲；待结算费用 `total_price` 轧差） |
 | `InpatientTransferDischargeHoldOrchestrationsupport | `tryRevertHoldAfterServiceRequestReverted` | AUD-03 转科/出院逆向 |
 
 ### 2.3 枚举、字典与值集（DM 与代码可追溯）
@@ -244,6 +244,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `therapyType` | `String` | N | `all` / `long` / `temp`；默认 `all` |
 | `medicineCategoryTab` | `String` | N | `west` / `tcm`；默认 `west`（**InpatientNurseStationConstants.MEDICINE_CATEGORY_TAB_***） |
 | `anesthesiaApplyOnly` | `Boolean` | N | `true`=仅麻醉申请（申请单号 AA 前缀）；`false`/空=排除麻醉申请（**BR-IP-NUR-003-ANES-001**；无类目 25 / 同单号池） |
+| `surgeryApplyOnly` | `Boolean` | N | `true`=仅手术（类目 24 / 挂靠 PD）；`false`/空=排除手术（**BR-IP-NUR-003-SUR-001**） |
 
 **Response**
 
@@ -393,7 +394,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | **BR-IP-AUD-011** | 开嘱校对后诊疗 `category_enum` 为 `"32"`/`"34"` 时编排 Encounter（停嘱校对不联动） |
 | **BR-IP-AUD-012** | encounter 须在可见范围 |
 | **BR-IP-AUD-014** | 停嘱校对字段对契约 |
-| **BR-IP-AUD-017** | 出院开嘱校对前：本就诊**净生效**费用（冲销轧差后净额&gt;0）**客户可见业务时间**不得严格晚于计划出院；失败列项目与时间（**EX-IP-AUD-205**） |
+| **BR-IP-AUD-017** | 出院开嘱校对前：本就诊**净生效**费用（冲销轧差后净额&gt;0；轧差须**反结链感知**：`DischargeAuditChargeTimeGate` 委托领域 `ChargeItemOffsetChainSupport`——负向行沿 `refund_id` 上溯至正向源再映正向再生叶；与反结写侧 remap / 医保 init 同口径）**客户可见业务时间**不得严格晚于计划出院；失败列项目与时间（**EX-IP-AUD-205**） |
 
 **失败码**
 
@@ -423,7 +424,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 3 | Gate | `CurrentPractitionerResolver#requirePractitionerId` | — | 开嘱/停嘱校对人；时间=`now()` |
 | 4 | Pre | 可见 encounter 收窄 | 从 items 解析 encounterIds | 不可见 → **EX-IP-AUD-202** |
 | 5 | Pre | App 按行判定分支 | `ACTIVE`→开嘱校对；长期 `STOPPED` 且 `stop_performer_check_id` 空→停嘱校对 | 非法 → **EX-IP-AUD-201** |
-| 5a | Pre | `DischargeAuditChargeTimeGate#assertNoChargesAfterPlannedDischarge` | 勾选含出院 `ACTIVE`：按就诊扫费用并**冲销轧差**（负向行/净额≤0 跳过）；比对净生效行**客户可见业务时间** vs 计划出院 | **BR-IP-AUD-017**；越界 → **EX-IP-AUD-205**（列项目名+费用时间；整批回滚） |
+| 5a | Pre | `DischargeAuditChargeTimeGate#assertNoChargesAfterPlannedDischarge` | 勾选含出院 `ACTIVE`：先装全量有效态费用做**反结链感知冲销轧差**（负向 `refund_id` 上溯正向源→正向再生叶；负向行/净额≤0 跳过），扫描集再排除已替代 SETTLED；比对净生效行**客户可见业务时间** vs 计划出院 | **BR-IP-AUD-017**；越界 → **EX-IP-AUD-205**（列项目名+费用时间；整批回滚） |
 | 6 | Cmd | **for-each 开嘱药品** `verifyMedicationOrder` / **停嘱药品** `verifyStopMedicationOrder` | 逐条 | 开嘱→**VERIFIED**；停嘱校对只写两字段 |
 | 7 | Cmd | **for-each 开嘱诊疗** `verifyServiceRequest` / **停嘱诊疗** `verifyStopServiceRequest` | 一次一条 | 同上 |
 | 8 | Pre | **仅开嘱校对诊疗** reload `categoryEnum` | — | 停嘱校对跳过 |
@@ -464,7 +465,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 规则 | 说明 |
 | --- | --- |
 | **BR-IP-AUD-009** | 双分支：开嘱退回 `ACTIVE/VERIFIED`→`DRAFT`；取消停嘱校对 `STOPPED`+已停嘱校对→清两字段（不改状态；**暂不校验操作人**） |
-| **BR-IP-AUD-013** | **开嘱退回门控**（仅 ACTIVE/VERIFIED）：`InpatientAdviceRevokeGate` + 来源/派生/净执行/发药净额（正向 `COMPLETED` 与 `REFUND+REFUNDED` 数量对冲；DM-MED-002 §6.1.4）/费用；**取消停嘱校对不走本门控** |
+| **BR-IP-AUD-013** | **开嘱退回门控**（仅 ACTIVE/VERIFIED）：`InpatientAdviceRevokeGate` + 来源/派生/净执行/发药净额（正向 `COMPLETED` 与 `REFUND+REFUNDED` 数量对冲；DM-MED-002 §6.1.4；待退是否硬拦/计入对冲受 `InpatientPendingRefundClinicalBindingPolicy`）/费用（`SETTLED`/`REFUNDING` 硬拦；`PENDING_SETTLEMENT` 按 `total_price` 代数净额，冲销轧净后≤0 不拦，对齐 **BR-IP-CXL-008**）；失败提示按已执行/待发药/已发未退完/费用**分因**（带业务日）；**取消停嘱校对不走本门控** |
 | **BR-IP-AUD-010** | 同事务整批回滚 |
 | **BR-IP-AUD-012** | encounter 可见 |
 | **BR-IP-AUD-014** | 停嘱校对字段对契约 |
@@ -474,7 +475,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 码 | 场景 |
 | --- | --- |
 | **EX-IP-AUD-204** | 取消停嘱校对失败：尚未停嘱校对、非长期 STOPPED、或域断言失败 |
-| **EX-IP-AUD-301** | 开嘱退回非 ACTIVE/VERIFIED 或 **BR-IP-AUD-013** 未满足 |
+| **EX-IP-AUD-301** | 开嘱退回非 ACTIVE/VERIFIED 或 **BR-IP-AUD-013** 未满足（Gate 分因提示，见 **AS v1.36**） |
 | **EX-IP-AUD-302** | 不可见 |
 
 **Mapper 接口方法签名**
@@ -629,6 +630,10 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.3.29 | 2026-12-07 | **BR-IP-AUD-013 费用净额**：`PENDING_SETTLEMENT` 按 `total_price` 轧差；对齐 **AS v1.38** / `InpatientAdviceRevokeGate` 代码先行回写 |
+| v1.3.28 | 2026-10-27 | **BR-IP-AUD-013 / EX-IP-AUD-301**：退回 Gate 提示分因（已执行/待发/已发未退完/费用+业务日）；对齐 **AS v1.36** / `InpatientAdviceRevokeGate` 代码先行回写 |
+| v1.3.27 | 2026-10-20 | **BR-IP-AUD-017**：轧差委托 `ChargeItemOffsetChainSupport`；对齐 **AS v1.34** / **DM-ADM-011 v1.6.29** |
+| v1.3.26 | 2026-10-20 | **BR-IP-AUD-017**：`DischargeAuditChargeTimeGate` 冲销轧差反结链感知（负向上溯正向源→正向再生叶）；对齐 **AS v1.33** / 代码先行回写 |
 | v1.3.25 | 2026-10-13 | **BR-IP-NUR-003-ANES-001 纠偏**：麻醉识别改为申请单号 AA 前缀；对齐 **AS v1.31** |
 | v1.3.24 | 2026-10-13 | **BR-IP-NUR-003-ANES-001**：`ListNurseStationOrderAuditRequest.anesthesiaApplyOnly` + `InpatientNurseStationAnesthesiaApplyScopeSupport`；对齐 **AS v1.30** |
 | v1.3.23 | 2026-10-12 | **剂量展示**：`MedicationDosageDisplayAssembler` 输液 `injectFlag` 且拆零&lt;1 主显计量单位；`dailyDoseDisplay` 同源；对齐 **AS v1.29** |

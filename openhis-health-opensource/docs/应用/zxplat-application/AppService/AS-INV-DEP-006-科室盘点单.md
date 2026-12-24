@@ -4,7 +4,7 @@
 >
 > **与药房对偶**：与 **AS-INV-PHA-006-药房盘点单** 同构；差异为 **`type_enum`**、**init 仅科室药房列表**、**经手人下拉为全体在职医务人员（不限药师/库管）**、**`bus_no` 前缀 `DST`**、错误码前缀 **`DEP_ST_*`**。
 >
-> **编码**：AS-INV-DEP-006 · **版本**：v0.2 · **日期**：2026-08-31
+> **编码**：AS-INV-DEP-006 · **版本**：v0.4 · **日期**：2026-11-16
 
 ---
 
@@ -27,7 +27,9 @@
 | **科室盘点单** | `type_enum`=`**DEPT_STOCKTAKE**`（值 24） |
 | **`bus_no` 前缀** | **`DST`** |
 | **init** | **IF-DEP-ST-01**：科室药房 **`pharmacyLocationOptions`** + 项目类型 + **SupplyStatus** + **经手人**（字段名仍为 **`pharmacistOptions`**，语义为全体在职医务人员；**`warehouseKeeperOptions`** 可空） |
-| **行字段** | 同药库/药房盘点：**`profitLossQuantity`→盈亏**、**`actualQuantity`→实盘** |
+| **行字段** | 同药库/药房盘点：**`profitLossQuantity`→盈亏（拆零）**、**`actualQuantity`→实盘（拆零）**；**`unit_code`** 为操作单位（录入/展示单位，详情按此回显） |
+| **详情页脚金额合计** | 同药库盘点：详情页脚 **实盘总金额 / 盈亏总金额**（共享 `stocktake-main-pane`） |
+| **盘时库存（详情）** | 同药库盘点：**`bookQuantity` = 实盘 − 盈亏**（冻结口径，不查实时库存） |
 
 ### 1.3 业务规则（BR）
 
@@ -45,7 +47,7 @@
 | --- | --- | --- | --- |
 | IF-DEP-ST-01 | init | 读 | 科室药房 + 经手人（全体在职，含拼音）等；**BR-DEP-ST-003** |
 | IF-DEP-ST-02 | 列表 | 读 | **`DEPT_STOCKTAKE`** |
-| IF-DEP-ST-03 | 详情 | 读 | 历史槽价 **BR-PRICE-SRC-001**；经手人回显 **BR-DEP-ST-004** |
+| IF-DEP-ST-03 | 详情 | 读 | 历史槽价 **BR-PRICE-SRC-001**；经手人回显 **BR-DEP-ST-004**；页脚实盘/盈亏总金额 |
 | IF-DEP-ST-04 | 新建 | 写 | **`createStocktake`**；**BR-DEP-ST-002** |
 | IF-DEP-ST-05 | 编辑 | 写 | 可编辑态全量对齐；**BR-DEP-ST-002** |
 | IF-DEP-ST-06 | 提交 | 写 | **`submitApproval`** |
@@ -86,6 +88,9 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v0.4 | 2026-11-16 | 同步 **AS-INV-WHS-007 v0.5**：详情页脚 **实盘总金额 / 盈亏总金额** |
+| v0.3 | 2026-10-28 | 同步 **AS-INV-WHS-007 v0.3**：操作单位 **`unit_code` + 拆零数量** 口径 |
 | v0.2 | 2026-08-31 | **经手人**：init 全体在职医务人员 + **`pyStr`/`wbStr`**；建改单 **`practitionerId` 必填落库**；详情回显以库为准（**BR-DEP-ST-002～004**） |
 | v0.1 | 2026-07-01 | 初稿 |
 

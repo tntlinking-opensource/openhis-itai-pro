@@ -1,8 +1,8 @@
 # 住院耗材使用报表 · 应用服务设计（AS）
 
-> **文档职责**：报表中心「住院耗材使用报表」；与 **AS-RPT-005** 对称（住院域）。事实 = **DeviceDispense（患者）∪ 科室耗材领用/退领**；汇总主维 = **耗材房 / 品规 / 类型 / 科室**（默认耗材房），**无**患者主维。
+> **文档职责**：报表中心「住院耗材使用报表」；与 **AS-RPT-005** 对称（住院域）。事实 = **DeviceDispense（患者）∪ 科室耗材领用/退领**；汇总主维 = **耗材房 / 品规 / 类型 / 科室 / 患者**（默认耗材房；`PATIENT` 仅患者使用源）。
 >
-> **编码**：AS-RPT-006 · **版本**：v1.11 · **日期**：2026-09-09  
+> **编码**：AS-RPT-006 · **版本**：v1.15 · **日期**：2026-11-26  
 > **族边界**：`health/设计决策/DD-报表中心-发药耗材挂号费用汇总明细族.md`
 
 ---
@@ -29,7 +29,8 @@
 | 术语 | 口径 |
 | --- | --- |
 | **患者使用 / 科室领用 / 汇总维** | 同 **AS-RPT-005 §1.3**（含 **费用性质**、**记录类型/耗材类型/关键字/患者关键字/科室/执行人** 筛选与明细列；含 **账批质检** `chargeLotNumber`/`lotMismatch`） |
-| **按患者维度合并** | 明细 Tab 可选 `lineMergeMode=BY_DEFINITION`：患者使用源下同就诊+品规（+单位）净合计数量与金额；隐藏业务时间/执行人/批号等；`total`=分组合计数；科室领用源忽略本开关 |
+| **使用口径** | **库存消耗**（已发/已退 DeviceDispense / 科室领退）；**不看**账单结未结；ChargeItem 仅补价且含待结算 |
+| **按患者维度合并** | 明细 Tab **默认** `lineMergeMode=BY_DEFINITION`（空同默认；前端无开关）：患者使用源下同就诊+品规（+单位）净合计数量与金额；隐藏业务时间/执行人/批号等；`total`=分组合计数；科室领用源忽略；显式 `LINE` 才逐条 |
 | **住院上下文字段** | 明细尽量含住院号、床号、病区 |
 | **执行人** | 同 **AS-RPT-005 §1.3**：患者发放 `performer_id`、科室领用 `approver_id`；筛选项仅患者侧 |
 | **患者关键字** | 同 AS-RPT-005；住院侧按姓名/住院号等收窄 IMP encounter |
@@ -40,7 +41,7 @@
 | 类别 | 内容 |
 | --- | --- |
 | **本期** | IF-RPT-ICU-01～04 |
-| **非目标** | 门诊耗材；按护士；患者主维汇总；写路径 |
+| **非目标** | 门诊耗材；按护士；写路径 |
 
 ### 1.5 领域清单（聚合 + 职责 + DM 路径）
 
@@ -52,12 +53,14 @@
 | --- | --- | --- |
 | **BR-RPT-ICU-001** | 时间窗必填且 `dateFrom≤dateTo`；前端 `datetimerange`；Request 仍为 `String dateFrom/dateTo`（`yyyy-MM-dd HH:mm:ss`，兼容仅日期）；仅日期时起补 `00:00:00`、止补 `23:59:59`；默认当日 `00:00:00～23:59:59` | 01～04 |
 | **BR-RPT-ICU-002** | 明细两路并集 + 来源列；住院上下文字段；含 **执行人**（发耗材人） | 03、04 |
-| **BR-RPT-ICU-003** | 汇总主维耗材房/品规/类型/科室；列=数量+进售单价（展示）+进售合计；默认 LOCATION；**不展示行数** | 02 |
-| **BR-RPT-ICU-004** | 金额口径同 AS-RPT-005（进价按操作单位分支 / 售价单价总价，无实收；领用售价空）；Supply 白名单 | 02～04 |
+| **BR-RPT-ICU-003** | 汇总主维耗材房/品规/类型/科室/患者；列=数量+进售单价（展示）+进售合计；默认 LOCATION；`PATIENT` 仅患者使用源；**不展示行数** | 02 |
+| **BR-RPT-ICU-004** | 金额口径同 AS-RPT-005（进价按操作单位分支 / 售价单价总价，无实收；领用售价空；退耗与源发放共账、跳过划价冲销负向、退药售价单价用数量绝对值，见 **BR-RPT-OCU-004**）；Supply 白名单 | 02～04 |
 | **BR-RPT-ICU-005** | 导出仅当前 Tab | 04 |
+| **BR-RPT-ICU-009** | 明细导出「售价总价」仍 2 位；导出前对齐 `sumThenSettle`（同 AS-RPT-005 BR-RPT-OCU-009） | 04 DETAIL |
 | **BR-RPT-ICU-006** | 住院域收窄（异于门诊） | 02～04 |
 | **BR-RPT-ICU-007** | **账批质检**（仅 IF-03）：同 AS-RPT-005 BR-RPT-OCU-008 | 03 |
-| **BR-RPT-ICU-008** | 明细可选 `lineMergeMode`：`LINE`（默认）/ `BY_DEFINITION`；`BY_DEFINITION` 仅 **患者使用**源：按 `encounterId+deviceDefId(+unitCode)` 领域 GROUP BY 真分页净合计；科室领用源忽略合并（按 LINE）；**禁止**全窗物化再截页 | 03、04 DETAIL |
+| **BR-RPT-ICU-008** | 明细 `lineMergeMode`：**空/不传默认 `BY_DEFINITION`**；显式 `LINE` 不合并；`BY_DEFINITION` 仅 **患者使用**源：按 `encounterId+deviceDefId(+unitCode)` 领域 GROUP BY 真分页净合计；科室领用源忽略合并（按 LINE）；**禁止**全窗物化再截页；使用事实不看账单结算态 | 03、04 DETAIL |
+| **BR-RPT-ICU-010** | **耗材关键字/类型空命中拒查**（对齐 **BR-RPT-OCU-010**）：预解析空 `resolvedDeviceDefIds`/`resolvedItemIds` 时合并/LINE/导出均空结果；禁止回落未筛选全量。前端：`detailTotal`/`summaryTotal` 分离 + `querySeq` 丢弃过期回包 + 查询开始清空当前 Tab | 02～04 |
 
 ---
 
@@ -67,7 +70,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-RPT-ICU-01 | 进入页 | 筛选项（对齐 AS-RPT-005：含耗材关键字等） | 读 | BR-RPT-ICU-001 | 无 | 主数据 | 主数据 Query |
 | IF-RPT-ICU-02 | 汇总 | 耗材房/品规/类型/科室净 | 读 | BR-RPT-ICU-001～004、006 | 无 | DeviceDispense / Supply | 目标汇总 Query（Gap） |
-| IF-RPT-ICU-03 | 明细 | 单源分页（可选按患者+品规合并） | 读 | BR-RPT-ICU-001～002、004、006、008 | 无 | 同上 | `pageConsumableUsageDispenseLines` / `pageConsumableUsageDispenseMergedByEncounterAndDevice` |
+| IF-RPT-ICU-03 | 明细 | 单源分页（默认按患者+品规合并） | 读 | BR-RPT-ICU-001～002、004、006、008 | 无 | 同上 | `pageConsumableUsageDispenseLines` / `pageConsumableUsageDispenseMergedByEncounterAndDevice` |
 | IF-RPT-ICU-04 | 导出 | 当前 Tab | 读 | BR-RPT-ICU-005、008 | 无 | 同上 | 同当前 Tab |
 
 ---
@@ -118,7 +121,7 @@
 | 类别 | 要点 |
 | --- | --- |
 | **两路** | 护士划价发放 + 科室领用 |
-| **汇总** | 耗材房/品规/类型/科室；默认耗材房；无患者主维 |
+| **汇总** | 耗材房/品规/类型/科室/患者；默认耗材房；`PATIENT` 仅患者使用源 |
 | **字段** | 住院号/床号；执行人（发耗材人） |
 
 ---
@@ -133,6 +136,11 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.16 | 2026-12-02 | **BR-RPT-ICU-010**：耗材关键字/类型空命中拒查；前端丢弃过期回包 + 汇总/明细条数分离；代码先行回写 |
+| v1.15 | 2026-11-26 | **BR-RPT-ICU-009**：明细导出售价总价仍 2 位，导出前对齐 `sumThenSettle`；对齐 DD v1.25 |
+| v1.14 | 2026-11-22 | **BR-RPT-ICU-004**：对齐 AS-RPT-005 v1.12 退耗共账 / 冲销负向跳过 / 退药单价绝对值（`ConsumableUsageReportAmountEnricher`；代码先行回写） |
+| v1.13 | 2026-11-02 | **BR-RPT-ICU-008**：明细默认 `BY_DEFINITION`（空同默认；前端去掉合并开关）；使用=库存消耗、不看账单结算；代码先行回写 |
+| v1.12 | 2026-10-22 | 汇总维恢复 **按患者**（`PATIENT`）；仅患者使用源；对齐 AS-RPT-005 |
 | v1.11 | 2026-09-09 | 明细可选 **按患者维度合并**（`lineMergeMode=BY_DEFINITION`）：患者源 encounter+deviceDef 领域 GROUP BY 真分页；BR-RPT-ICU-008 |
 | v1.10 | 2026-09-02 | **时间窗**：前端 `datetimerange`；Request 仍为 `String dateFrom/dateTo`（`yyyy-MM-dd HH:mm:ss`，兼容仅日期）；默认当日 `00:00:00～23:59:59`（BR-RPT-ICU-001） |
 | v1.9 | 2026-09-02 | **账批质检**：对齐 AS-RPT-005 v1.9 / BR-RPT-ICU-007 |

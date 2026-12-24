@@ -9,6 +9,7 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToEmpty
 import com.zxplat.application.outpatient.doctorstation.advice.support.ServiceApplyFormOrchestrator;
 import com.zxplat.application.shared.advice.ServiceAdviceDraftCommandHelper;
 import com.zxplat.application.shared.advice.SkinTestCompanionDisplaySupport;
+import com.zxplat.application.shared.advice.SurgeryAdviceDisplayNameSupport;
 import com.zxplat.application.shared.advice.AdviceChargeDisplayStatusAssembler;
 import com.zxplat.application.shared.option.FrequencyOptionLoader;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
@@ -17,6 +18,10 @@ import com.zxplat.application.shared.advice.InpatientStandingOrderSplittableSett
 import com.zxplat.application.shared.advice.OrderCatalogDisplayAssembler;
 import com.zxplat.application.shared.advice.OrderRequestCatalogWarmAssembler;
 import com.zxplat.application.shared.advice.StandingOrderOralPackageInventorySupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
+import com.zxplat.domain.clinical.proceduredefinition.queries.model.ProcedureDefinitionSearchItemQueryModel;
+import com.zxplat.domain.clinical.proceduredefinition.service.ProcedureDefinitionQueryService;
+import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.application.shared.product.MedicationDailyDoseDisplayAssembler;
@@ -32,6 +37,7 @@ import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
 import com.zxplat.domain.administration.encounter.entity.EncounterDiagnosis;
+import com.zxplat.domain.administration.encounter.queries.model.EncounterDetailQueryModel;
 import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
 import com.zxplat.domain.administration.location.service.LocationQueryService;
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
@@ -112,6 +118,11 @@ import java.util.Set;
  * <p><b>住院特规</b>：仅药+诊（禁止耗材行，BR-IP-ORD-012）；开嘱侧不挂费；
  * 列表费用与 {@code fifoDispenseLocation*} 来自护士执行后的 ChargeItem/Dispense。列表主序来自 OrderInfo。</p>
  *
+ * <p>术式（24）与术前嘱托（52+basedOn）与手麻页同 SR 真源进医嘱 Tab；麻醉（25）仍排除。
+ * 列表聚邻：术式在前、挂靠术前嘱托在后，内容追加「（关联：术式名）」。
+ * 术式行 {@code adviceDisplayName}：固定句式「拟于{时间}在{麻醉方式}下行{术式}」；
+ * 不拼主刀/级别等详情（护士站主句同口径，另附详情段）。</p>
+ *
  * <p>目录类目与单位/途径等术语预热复用 {@link OrderRequestCatalogWarmAssembler}、
  * {@link TerminologyOptionLoader}（B.6.1）。</p>
  */
@@ -172,6 +183,12 @@ public class InpatientDoctorStationAdviceListAssembler {
 
     /** 执行科室共看组：医技进度计数与出院门禁 / 医技站可见轴同根（国基 CT/DR）。 */
     private final MedicalTechSharedExecutingOrgSupport medicalTechSharedExecutingOrgSupport;
+
+    /** 国临术式名预热（医嘱 Tab 展示术式 / 术前嘱托关联后缀）。 */
+    private final ProcedureDefinitionQueryService procedureDefinitionQueryService;
+
+    /** 手术申请范围：识别术式与挂靠术前嘱托。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
 
     /**
      * 装配住院医生站医嘱统一列表行。
@@ -410,6 +427,8 @@ public class InpatientDoctorStationAdviceListAssembler {
             if (serviceDetail.getStopperId() != null) {
                 practitionerIds.add(serviceDetail.getStopperId());
             }
+            // Pre：术式横表主刀/助/护士/麻醉医生，供医嘱内容富拼装
+            SurgeryAdviceDisplayNameSupport.collectSurgeryPerformerIds(serviceDetail, practitionerIds);
         }
         Map<Long, String> practitionerNameById = loadPractitionerNames(practitionerIds);
 
@@ -423,6 +442,20 @@ public class InpatientDoctorStationAdviceListAssembler {
         // Pre：皮试药 requestId → 药名+规格，供 companion「皮试检查」挂关联文案
         Map<Long, String> medicationAdviceNameByRequestId =
             this.buildMedicationAdviceNameByRequestId(medicationRows, medicationDefinitionById, productByKey);
+        // Pre：国临术式名 + 术式 SR→展示名，供医嘱 Tab 术式行与术前嘱托关联后缀
+        Map<Long, String> procedureDefinitionNameById =
+            this.mapProcedureDefinitionNames(this.collectProcedureDefinitionIds(serviceDetailById));
+        Map<Long, String> surgeryAdviceNameByRequestId =
+            this.buildSurgeryAdviceNameByRequestId(serviceDetailById, procedureDefinitionNameById);
+        // Pre：手术级别 / 切口 / 麻醉方法 + 嵌套 AA 索引（与护士站医嘱内容同口径）
+        Map<String, String> procedureLevelLabelByCode =
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.OPRN_OPRT_LV_CODE);
+        Map<String, String> incisionTypeLabelByCode =
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.SINC_HEAL_LV_CODE);
+        Map<String, String> anesthesiaMethodLabelByCode =
+            terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.ANST_MTD_CODE);
+        Map<String, ServiceRequestListModel> anesthesiaApplyByPrescriptionNo =
+            SurgeryAdviceDisplayNameSupport.indexAnesthesiaApplyByPrescriptionNo(serviceDetailById);
 
         // Asm：按 OrderInfo 行类型分支映射；非药/诊类型跳过（读模型已过滤，此处防御性 continue）。
         List<InpatientDoctorStationAdviceRowDto> unifiedRows = new ArrayList<>();
@@ -497,7 +530,13 @@ public class InpatientDoctorStationAdviceListAssembler {
                     activityCategoryLabelByCode, activityTypeLabelByCode, conditionDefinitionDisplayById,
                     conditionDefinitionIdByEncounterDiagnosisId, servicePerformOrgNameById,
                     dischargeOutWayCodeByServiceRequestId, outWayLabelByCode,
-                    medicationAdviceNameByRequestId);
+                    medicationAdviceNameByRequestId,
+                    procedureDefinitionNameById,
+                    surgeryAdviceNameByRequestId,
+                    procedureLevelLabelByCode,
+                    incisionTypeLabelByCode,
+                    anesthesiaMethodLabelByCode,
+                    anesthesiaApplyByPrescriptionNo);
             } else {
                 // 非药/诊类型：读模型已过滤，防御性跳过。
                 continue;
@@ -524,9 +563,85 @@ public class InpatientDoctorStationAdviceListAssembler {
         this.enrichOralPackageInventory(unifiedRows, productByKey, methodLabelByCode);
         // 医技执行进度：TECH 执行科诊疗行回填 completed/cancelled/planned（同 AS-MT-EXE-001 净计数口径）
         this.enrichMedicalTechExecutionProgress(encounterId, unifiedRows, serviceDetailById);
+        // Asm：历史 SR.org_id 医院根 → 开立科展示（与护士站 / 写路径同口径，禁止院名）
+        this.sanitizeServicePerformOrgDisplay(encounterId, unifiedRows);
         // 列表默认排序：开立时间（reqOpenedTime，空则回落 reqAuthoredTime）倒序；成组药按组内最晚开立时刻聚邻。
         this.sortUnifiedAdviceRowsByOpenedTimeDesc(unifiedRows);
         return unifiedRows;
+    }
+
+    /**
+     * 列表执行科室展示：医院根/非科室回落就诊开立科室；嘱托/护理级别一律开立科。
+     *
+     * <p>历史脏数据（目录医院根写入 {@code org_id}）读侧纠偏，与写路径
+     * {@code resolveUsablePerformOrgId} 同口径，禁止医嘱内容扩展行出现院名。</p>
+     *
+     * @param encounterId 就诊主键
+     * @param unifiedRows 统一列表行
+     */
+    private void sanitizeServicePerformOrgDisplay(
+        Long encounterId,
+        List<InpatientDoctorStationAdviceRowDto> unifiedRows
+    ) {
+        if (encounterId == null || unifiedRows == null || unifiedRows.isEmpty()) {
+            return;
+        }
+        Long encounterOrgId = null;
+        EncounterDetailQueryModel encounter = encounterQueryService.mustGetEncounter(encounterId);
+        if (encounter != null) {
+            encounterOrgId = encounter.getOrganizationId();
+        }
+        LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
+        if (encounterOrgId != null) {
+            orgIds.add(encounterOrgId);
+        }
+        for (InpatientDoctorStationAdviceRowDto row : unifiedRows) {
+            if (row == null || row.getPerformLocationId() == null) {
+                continue;
+            }
+            orgIds.add(row.getPerformLocationId());
+        }
+        if (orgIds.isEmpty()) {
+            return;
+        }
+        Map<Long, Organization> orgById = organizationQueryService.mapByIds(orgIds);
+        for (InpatientDoctorStationAdviceRowDto row : unifiedRows) {
+            if (row == null) {
+                continue;
+            }
+            // 仅诊疗行有执行科展示
+            if (!TableNameConstants.WKF_ACTIVITY_DEFINITION.equals(
+                StringUtils.trimToNull(row.getProductTableName()))) {
+                continue;
+            }
+            Long displayOrgId = row.getPerformLocationId();
+            String category = StringUtils.trimToNull(row.getServiceCategoryEnum());
+            boolean forceEncounter =
+                ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(category)
+                    || ServiceRequestCategoryConstants.SERVICE_CATEGORY_NURSING.equals(category);
+            if (!forceEncounter
+                && displayOrgId != null
+                && organizationQueryService.isUsableAsPerformDepartment(orgById.get(displayOrgId))) {
+                continue;
+            }
+            Long candidateOrgId = displayOrgId;
+            if (forceEncounter) {
+                candidateOrgId = null;
+            }
+            Long resolved = organizationQueryService.resolveUsablePerformOrgId(
+                candidateOrgId, encounterOrgId);
+            row.setPerformLocationId(resolved);
+            if (resolved == null) {
+                row.setPerformLocationName(null);
+                continue;
+            }
+            Organization org = orgById.get(resolved);
+            if (org != null && StringUtils.isNotEmpty(org.getName())) {
+                row.setPerformLocationName(org.getName().trim());
+            } else {
+                row.setPerformLocationName(null);
+            }
+        }
     }
 
     /**
@@ -734,6 +849,7 @@ public class InpatientDoctorStationAdviceListAssembler {
      *
      * <p>成组药品以组内最晚开立时刻作为簇排序键，保证同组连续便于前端合并展示；
      * 皮试检查 companion 与 based_on 皮试药同簇（药在前、检查在后）；
+     * 术前嘱托与 based_on 术式同簇（术式在前、嘱托在后）；
      * 簇内再按 {@code groupId}、{@code requestId} 稳定次序。</p>
      *
      * @param unifiedRows 待排序统一行（原地排序）
@@ -744,6 +860,7 @@ public class InpatientDoctorStationAdviceListAssembler {
         }
         Map<Long, String> groupMaxOpenedAt = new HashMap<>();
         Map<Long, String> medicationOpenedAtByRequestId = new HashMap<>();
+        Map<Long, String> surgeryOpenedAtByRequestId = new HashMap<>();
         for (InpatientDoctorStationAdviceRowDto row : unifiedRows) {
             String openedAt = this.resolveAdviceOpenedInstantForSort(row);
             Long groupId = this.resolveMedicationGroupIdForSort(row);
@@ -758,34 +875,50 @@ public class InpatientDoctorStationAdviceListAssembler {
             if (this.isMedicationAdviceRow(row) && row.getRequestId() != null && openedAt != null) {
                 medicationOpenedAtByRequestId.put(row.getRequestId(), openedAt);
             }
+            // 手术簇：记录术式开立时刻，供术前嘱托跟簇
+            if (this.isSurgeryProcedureAdviceRow(row) && row.getRequestId() != null && openedAt != null) {
+                surgeryOpenedAtByRequestId.put(row.getRequestId(), openedAt);
+            }
         }
         unifiedRows.sort(Comparator
             .comparing((InpatientDoctorStationAdviceRowDto row) ->
-                    this.resolveAdviceListClusterOpenedAt(row, groupMaxOpenedAt, medicationOpenedAtByRequestId),
+                    this.resolveAdviceListClusterOpenedAt(
+                        row, groupMaxOpenedAt, medicationOpenedAtByRequestId, surgeryOpenedAtByRequestId),
                 Comparator.nullsLast(Comparator.reverseOrder()))
             .thenComparing(this::resolveMedicationGroupIdForSort, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(this::resolveSkinTestClusterKeyForSort, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(this::resolveSkinTestCompanionRankForSort)
+            .thenComparing(this::resolveSurgeryClusterKeyForSort, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(this::resolveSurgeryClusterRankForSort)
             .thenComparing(InpatientDoctorStationAdviceRowDto::getRequestId, Comparator.nullsLast(Comparator.naturalOrder())));
     }
 
     /**
-     * 列表簇排序键：成组药用组内最晚开立时刻；皮试 companion 用锚定皮试药开立时刻；其余用本行开立时刻。
+     * 列表簇排序键：成组药用组内最晚开立时刻；皮试 companion / 术前嘱托用锚定开立时刻；其余用本行开立时刻。
      *
      * @param row                            列表行
      * @param groupMaxOpenedAt               成组 groupId → 最晚开立时刻
      * @param medicationOpenedAtByRequestId  药品 requestId → 开立时刻
+     * @param surgeryOpenedAtByRequestId     术式 requestId → 开立时刻
      * @return ISO 本地时间串；无时刻时为 null（排后）
      */
     private String resolveAdviceListClusterOpenedAt(
         InpatientDoctorStationAdviceRowDto row,
         Map<Long, String> groupMaxOpenedAt,
-        Map<Long, String> medicationOpenedAtByRequestId) {
+        Map<Long, String> medicationOpenedAtByRequestId,
+        Map<Long, String> surgeryOpenedAtByRequestId) {
         // companion：跟锚皮试药同簇，避免追加临嘱开立更晚被拆到列表顶端
         if (row != null && row.getBasedOnMedicationRequestId() != null && medicationOpenedAtByRequestId != null) {
             String linkedOpened = medicationOpenedAtByRequestId.get(row.getBasedOnMedicationRequestId());
             if (linkedOpened != null) {
                 return linkedOpened;
+            }
+        }
+        // 术前嘱托：跟锚术式同簇
+        if (row != null && row.getBasedOnServiceRequestId() != null && surgeryOpenedAtByRequestId != null) {
+            String linkedSurgeryOpened = surgeryOpenedAtByRequestId.get(row.getBasedOnServiceRequestId());
+            if (linkedSurgeryOpened != null) {
+                return linkedSurgeryOpened;
             }
         }
         Long groupId = this.resolveMedicationGroupIdForSort(row);
@@ -835,6 +968,66 @@ public class InpatientDoctorStationAdviceListAssembler {
             return 0;
         }
         return 2;
+    }
+
+    /**
+     * 手术簇聚邻键：术式=自身 id；术前嘱托=basedOn 术式 id；其它 null。
+     *
+     * @param row 列表行
+     * @return 聚邻键
+     */
+    private Long resolveSurgeryClusterKeyForSort(InpatientDoctorStationAdviceRowDto row) {
+        if (row == null) {
+            return null;
+        }
+        if (row.getBasedOnServiceRequestId() != null
+            && ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(
+                trimToEmpty(row.getServiceCategoryEnum()))) {
+            return row.getBasedOnServiceRequestId();
+        }
+        if (this.isSurgeryProcedureAdviceRow(row)) {
+            return row.getRequestId();
+        }
+        return null;
+    }
+
+    /**
+     * 同手术簇内次序：术式 0，术前嘱托 1，其它 2。
+     *
+     * @param row 列表行
+     * @return 次序
+     */
+    private int resolveSurgeryClusterRankForSort(InpatientDoctorStationAdviceRowDto row) {
+        if (row == null) {
+            return 2;
+        }
+        if (row.getBasedOnServiceRequestId() != null
+            && ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(
+                trimToEmpty(row.getServiceCategoryEnum()))) {
+            return 1;
+        }
+        if (this.isSurgeryProcedureAdviceRow(row)) {
+            return 0;
+        }
+        return 2;
+    }
+
+    /**
+     * 是否医嘱列表中的术式行（类目 24 或类型列已标「手术」）。
+     *
+     * @param row 列表行
+     * @return true=术式
+     */
+    private boolean isSurgeryProcedureAdviceRow(InpatientDoctorStationAdviceRowDto row) {
+        if (row == null) {
+            return false;
+        }
+        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(
+            trimToEmpty(row.getServiceCategoryEnum()))) {
+            return true;
+        }
+        return InpatientNurseStationConstants.ORDER_KIND_DISPLAY_PROCEDURE.equals(
+            trimToEmpty(row.getCatalogCategoryName()));
     }
 
     /**
@@ -929,6 +1122,8 @@ public class InpatientDoctorStationAdviceListAssembler {
                 def.getName(), def.getMerchandiseName()));
             line.setSpecificationText(StringUtils.defaultIfBlank(def.getTotalVolume(), def.getComprisedText()));
             fillMedicationCatalogCategory(line, def, medicationCategoryLabelByCode);
+            // 基药：药典只读提示（有定义即可回填，不依赖明细是否齐全）
+            line.setBasicFlag(Boolean.TRUE.equals(def.getBasicFlag()));
         } else {
             ProductDefinitionDisplayDto product = productByKey.get(
                 ProductDefinitionKeyUtil.buildCompositeKey(productTable, medDefId));
@@ -1099,6 +1294,12 @@ public class InpatientDoctorStationAdviceListAssembler {
      *
      * @param activityTypeLabelByCode      业务类型 code → 术语展示名（与目录分类独立）
      * @param servicePerformOrgNameById    执行科室组织主键 → 展示名（批量预热）
+     * @param procedureDefinitionNameById       国临术式 id → 名称
+     * @param surgeryAdviceNameByRequestId      术式 SR id → 展示名（术前嘱托关联后缀）
+     * @param procedureLevelLabelByCode         手术级别术语
+     * @param incisionTypeLabelByCode           切口类别术语
+     * @param anesthesiaMethodLabelByCode       麻醉方法术语
+     * @param anesthesiaApplyByPrescriptionNo   AA 单号 → 麻醉申请代表行
      */
     private void mapServiceOrderLine(
         InpatientOrderListSkeleton order,
@@ -1119,7 +1320,13 @@ public class InpatientDoctorStationAdviceListAssembler {
         Map<Long, String> servicePerformOrgNameById,
         Map<Long, String> dischargeOutWayCodeByServiceRequestId,
         Map<String, String> outWayLabelByCode,
-        Map<Long, String> medicationAdviceNameByRequestId
+        Map<Long, String> medicationAdviceNameByRequestId,
+        Map<Long, String> procedureDefinitionNameById,
+        Map<Long, String> surgeryAdviceNameByRequestId,
+        Map<String, String> procedureLevelLabelByCode,
+        Map<String, String> incisionTypeLabelByCode,
+        Map<String, String> anesthesiaMethodLabelByCode,
+        Map<String, ServiceRequestListModel> anesthesiaApplyByPrescriptionNo
     ) {
         Long requestId = order.getOrderId();
         String productTable = TableNameConstants.WKF_ACTIVITY_DEFINITION;
@@ -1131,10 +1338,42 @@ public class InpatientDoctorStationAdviceListAssembler {
             line.setProductDefinitionId(activityId);
         }
         line.setProductTableName(productTable);
-        if (!isSpecialServiceCategory(serviceCategory)) {
+        Long procedureDefinitionId = null;
+        if (serviceDetail != null) {
+            procedureDefinitionId = serviceDetail.getProcedureDefinitionId();
+        }
+        // Asm：术式行优先国临 PD 名；医生站主句「拟于…在…下行…」
+        boolean surgeryApplyRow = surgeryApplyScopeSupport.matchesSurgeryApply(
+            serviceCategory, procedureDefinitionId);
+        if (surgeryApplyRow) {
+            line.setCatalogCategoryCode(ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE);
+            line.setCatalogCategoryName(InpatientNurseStationConstants.ORDER_KIND_DISPLAY_PROCEDURE);
+            String surgeryName = null;
+            if (procedureDefinitionId != null && procedureDefinitionNameById != null) {
+                surgeryName = procedureDefinitionNameById.get(procedureDefinitionId);
+            }
+            if (StringUtils.isEmpty(surgeryName) && surgeryAdviceNameByRequestId != null && requestId != null) {
+                surgeryName = surgeryAdviceNameByRequestId.get(requestId);
+            }
+            if (StringUtils.isEmpty(surgeryName)) {
+                surgeryName = InpatientNurseStationConstants.ORDER_KIND_DISPLAY_PROCEDURE;
+            }
+            // includeDetailMeta=false：仅固定主句，不拼护士站详情段
+            line.setAdviceDisplayName(
+                SurgeryAdviceDisplayNameSupport.build(
+                    surgeryName.trim(),
+                    serviceDetail,
+                    practitionerNameById,
+                    procedureLevelLabelByCode,
+                    incisionTypeLabelByCode,
+                    anesthesiaMethodLabelByCode,
+                    anesthesiaApplyByPrescriptionNo,
+                    false));
+        } else if (!isSpecialServiceCategory(serviceCategory)) {
             ActivityDefinition def = activityDefinitionById.get(activityId);
             if (def != null) {
                 line.setAdviceDisplayName(def.getName());
+                line.setProductBusNo(def.getBusNo());
                 List<AdvicePackageChildItemDto> packageChildren =
                     AdviceExtensionJsonParser.toPackageChildItems(packageChildrenByActivityId.get(def.getId()));
                 line.setPackageChildren(packageChildren);
@@ -1144,6 +1383,7 @@ public class InpatientDoctorStationAdviceListAssembler {
                     ProductDefinitionKeyUtil.buildCompositeKey(productTable, activityId));
                 if (product != null) {
                     line.setAdviceDisplayName(product.getProductName());
+                    line.setProductBusNo(product.getProductBusNo());
                 }
             }
         }
@@ -1158,7 +1398,12 @@ public class InpatientDoctorStationAdviceListAssembler {
             line.setRateCode(serviceDetail.getRateCode());
             line.setRateName(OrderCatalogDisplayAssembler.resolveCategoryDisplay(rateLabelByCode, serviceDetail.getRateCode()));
             line.setRemark(serviceDetail.getRemark());
+            // Asm：加急 EM 回显；护士站急采筛选/采血贴「急」同源（BR-IP-ORD-040）
+            line.setPriorityEnum(serviceDetail.getPriorityEnum());
             line.setEntrustContent(serviceDetail.getEntrustContent());
+            line.setEntrustTypeEnum(serviceDetail.getEntrustTypeEnum());
+            line.setAnesthesiaMethodCode(serviceDetail.getAnesthesiaMethodCode());
+            line.setAnesthetistId(serviceDetail.getAnesthetistId());
             line.setBasedOnServiceRequestId(resolveBasedOnServiceRequestId(serviceDetail.getBasedOnTable(), serviceDetail.getBasedOnId()));
             // 皮试检查 companion：挂 based_on 皮试药，展示名追加「（关联：药名 规格）」
             Long basedOnMedReqId = SkinTestCompanionDisplaySupport.resolveBasedOnMedicationRequestId(
@@ -1172,6 +1417,36 @@ public class InpatientDoctorStationAdviceListAssembler {
                 line.setSkinTestLinkedMedicationName(linkedName);
                 line.setAdviceDisplayName(SkinTestCompanionDisplaySupport.appendLinkedMedicationHint(
                     line.getAdviceDisplayName(), linkedName));
+            }
+            // Asm：手术嘱托——类型列「手术」，内容仍 entrust_content
+            if (surgeryApplyScopeSupport.matchesSurgeryApply(
+                serviceCategory,
+                serviceDetail.getProcedureDefinitionId(),
+                serviceDetail.getEntrustTypeEnum())
+                && ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(
+                    StringUtils.trimToNull(serviceCategory))) {
+                line.setCatalogCategoryCode(ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST);
+                line.setCatalogCategoryName(InpatientNurseStationConstants.ORDER_KIND_DISPLAY_PROCEDURE);
+            }
+            // Asm：术前嘱托与普通嘱托分轨——类型列「术前嘱托」、正文优先、再挂「关联：术式名」
+            if (surgeryApplyScopeSupport.matchesSurgeryLinkedEntrust(
+                serviceCategory,
+                serviceDetail.getBasedOnTable(),
+                serviceDetail.getBasedOnId(),
+                null)) {
+                line.setCatalogCategoryCode(ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST);
+                line.setCatalogCategoryName(
+                    InpatientNurseStationConstants.ORDER_KIND_DISPLAY_SURGERY_LINKED_ENTRUST);
+                // 内容列先落嘱托正文，避免只显示目录名「嘱托」
+                line.setAdviceDisplayName(inpatientEntrustOrderGateSupport.resolveServiceAdviceDisplayName(
+                    serviceCategory, line.getAdviceDisplayName(), serviceDetail.getEntrustContent()));
+                Long basedOnSrId = line.getBasedOnServiceRequestId();
+                String linkedSurgeryName = null;
+                if (basedOnSrId != null && surgeryAdviceNameByRequestId != null) {
+                    linkedSurgeryName = surgeryAdviceNameByRequestId.get(basedOnSrId);
+                }
+                line.setAdviceDisplayName(SkinTestCompanionDisplaySupport.appendLinkedMedicationHint(
+                    line.getAdviceDisplayName(), linkedSurgeryName));
             }
             line.setEncounterDiagnosisIds(serviceDetail.getEncounterDiagnosisIds());
             line.setConditionDefinitionName(resolveConditionDefinitionDisplayNames(
@@ -1239,7 +1514,21 @@ public class InpatientDoctorStationAdviceListAssembler {
             line, serviceCategory, serviceDetail, requestId, dischargeOutWayCodeByServiceRequestId, outWayLabelByCode);
         // 出院/转科：明细走 outWayCode、reasonText、plannedDischargeTime 等专用列，不写 contentSummary。
         if (!isSpecialServiceCategory(serviceCategory)) {
-            line.setContentSummary(buildServiceSummary(line));
+            // 术式 / 术前嘱托：adviceDisplayName 已含富拼装或关联后缀，直接作窄列摘要
+            if (surgeryApplyRow
+                && StringUtils.isNotEmpty(line.getAdviceDisplayName())) {
+                line.setContentSummary(line.getAdviceDisplayName());
+            } else if (serviceDetail != null
+                && surgeryApplyScopeSupport.matchesSurgeryLinkedEntrust(
+                    serviceCategory,
+                    serviceDetail.getBasedOnTable(),
+                    serviceDetail.getBasedOnId(),
+                    null)
+                && StringUtils.isNotEmpty(line.getAdviceDisplayName())) {
+                line.setContentSummary(line.getAdviceDisplayName());
+            } else {
+                line.setContentSummary(buildServiceSummary(line));
+            }
         }
     }
 
@@ -1717,6 +2006,83 @@ public class InpatientDoctorStationAdviceListAssembler {
     }
 
     /**
+     * 收集本批诊疗明细中的国临术式主键（去重）。
+     *
+     * @param svcDetailById 诊疗明细
+     * @return PD id 集合
+     */
+    private Set<Long> collectProcedureDefinitionIds(Map<Long, ServiceRequestListModel> svcDetailById) {
+        Set<Long> ids = new HashSet<>();
+        if (svcDetailById == null || svcDetailById.isEmpty()) {
+            return ids;
+        }
+        for (ServiceRequestListModel row : svcDetailById.values()) {
+            if (row != null && row.getProcedureDefinitionId() != null) {
+                ids.add(row.getProcedureDefinitionId());
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * 批量预热国临术式名称。
+     *
+     * @param procedureDefinitionIds PD 主键集合
+     * @return id → name
+     */
+    private Map<Long, String> mapProcedureDefinitionNames(Set<Long> procedureDefinitionIds) {
+        Map<Long, String> result = new HashMap<>();
+        if (procedureDefinitionIds == null || procedureDefinitionIds.isEmpty()) {
+            return result;
+        }
+        Map<Long, ProcedureDefinitionSearchItemQueryModel> items =
+            procedureDefinitionQueryService.mapSearchItemsByIds(procedureDefinitionIds);
+        for (Map.Entry<Long, ProcedureDefinitionSearchItemQueryModel> entry : items.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) {
+                continue;
+            }
+            if (StringUtils.isNotEmpty(entry.getValue().getName())) {
+                result.put(entry.getKey(), entry.getValue().getName());
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 术式申请主键 → 术式展示名（PD 名优先），供术前嘱托追加「（关联：…）」。
+     *
+     * @param svcDetailById               诊疗明细
+     * @param procedureDefinitionNameById 国临术式 id → 名称
+     * @return 术式 SR id → 展示名
+     */
+    private Map<Long, String> buildSurgeryAdviceNameByRequestId(
+        Map<Long, ServiceRequestListModel> svcDetailById,
+        Map<Long, String> procedureDefinitionNameById) {
+        Map<Long, String> nameByRequestId = new HashMap<>();
+        if (svcDetailById == null || svcDetailById.isEmpty()) {
+            return nameByRequestId;
+        }
+        for (ServiceRequestListModel row : svcDetailById.values()) {
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            if (!surgeryApplyScopeSupport.matchesSurgeryApply(
+                row.getCategoryEnum(), row.getProcedureDefinitionId())) {
+                continue;
+            }
+            String name = null;
+            if (row.getProcedureDefinitionId() != null && procedureDefinitionNameById != null) {
+                name = procedureDefinitionNameById.get(row.getProcedureDefinitionId());
+            }
+            if (StringUtils.isEmpty(name)) {
+                name = InpatientNurseStationConstants.ORDER_KIND_DISPLAY_PROCEDURE;
+            }
+            nameByRequestId.put(row.getId(), name.trim());
+        }
+        return nameByRequestId;
+    }
+
+    /**
      * 批量加载皮试药 nurse 登记结果：皮试药 id → AllergyIntolerance（经 doctor-prescription 皮试检查 SR 关联）。
      *
      * <p>BR 最新覆盖：同一皮试药可挂多条 companion 皮试检查 SR（换批重做），须索引<strong>全部</strong>
@@ -1743,16 +2109,9 @@ public class InpatientDoctorStationAdviceListAssembler {
         if (skinTestMedicationRequestIds.isEmpty()) {
             return outcomeByMedicationRequestId;
         }
-        Long skinTestActivityId;
-        try {
-            skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-                GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
-        } catch (BusinessException ex) {
-            return outcomeByMedicationRequestId;
-        }
         List<ServiceRequest> companionServiceRequests = serviceRequestQueryService.listServiceRequestsByBasedOnAnchors(
             TableNameConstants.MED_MEDICATION_REQUEST, skinTestMedicationRequestIds);
-        // BR 最新覆盖：索引该皮试药下全部 companion SR id（禁止 putIfAbsent 只留首条）
+        // BR 最新覆盖：索引该皮试药下全部 companion SR id（不绑诊疗项；禁止 putIfAbsent 只留首条）
         Map<Long, Set<Long>> companionSrIdsByMedicationRequestId = new HashMap<>();
         String doctorPrescriptionSource = GenerateSource.DOCTOR_PRESCRIPTION.getCode();
         for (ServiceRequest companion : companionServiceRequests) {
@@ -1760,9 +2119,6 @@ public class InpatientDoctorStationAdviceListAssembler {
                 continue;
             }
             if (!doctorPrescriptionSource.equals(companion.getGenerateSourceEnum())) {
-                continue;
-            }
-            if (!skinTestActivityId.equals(companion.getActivityId())) {
                 continue;
             }
             if (companion.getBasedOnId() == null || companion.getId() == null) {

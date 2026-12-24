@@ -1,13 +1,17 @@
 import dayjs from 'dayjs';
 
 /**
- * 住院改时 / 执行时间窗校验（前端提示，后端不双保险）：
+ * 住院改时 / 执行时间窗校验（前端提示；改错代执行出院上界后端也会拦）：
  * - 开立 ≥ 入院；有出院时开立 ≤ 出院（与 DatePicker 分钟精度对齐）
  * - 停嘱 > 开立（秒级，禁止相等）；停嘱 ≥ 入院；有出院时停嘱 ≤ 出院
  * - 执行 actual：入院 ≤ actual ≤ 出院；有开立/停嘱时 开立 ≤ actual ≤ 停嘱（秒级）
+ * - 结算后嘱托改错：代执行=开立+2分钟，有出院时不得晚于出院
  *
  * 缺边界字段时不校，避免拖垮正常开立/停嘱/执行主路径。
  */
+
+/** IF-IP-DOR-29：改错代执行相对开立顺延分钟数（对齐后端 SETTLED_ENTRUST_CORRECTION_EXECUTE_DELAY_MINUTES） */
+export const SETTLED_ENTRUST_CORRECTION_EXECUTE_DELAY_MINUTES = 2;
 
 /** 归一到分钟：入院/出院与列表 DatePicker 分钟精度对齐 */
 export function toComparableMinute(raw?: null | string): dayjs.Dayjs | null {
@@ -51,7 +55,10 @@ export function validateOpenedTimeNotBeforeAdmission(
     return null;
   }
   if (opened.isBefore(admission)) {
-    return '开嘱时间不能早于入院时间';
+    return (
+      `开嘱时间不能早于入院时间` +
+      `（入院 ${admission.format('YYYY-MM-DD HH:mm:ss')}，当前 ${opened.format('YYYY-MM-DD HH:mm:ss')}）`
+    );
   }
   return null;
 }
@@ -69,7 +76,10 @@ export function validateOpenedTimeNotAfterDischarge(
     return null;
   }
   if (opened.isAfter(discharge)) {
-    return '开嘱时间不能晚于出院时间';
+    return (
+      `开嘱时间不能晚于出院时间` +
+      `（出院 ${discharge.format('YYYY-MM-DD HH:mm:ss')}，当前 ${opened.format('YYYY-MM-DD HH:mm:ss')}）`
+    );
   }
   return null;
 }
@@ -88,7 +98,10 @@ export function validateStopTimeNotAfterDischarge(
     return null;
   }
   if (stop.isAfter(discharge)) {
-    return '停嘱时间不能晚于出院时间';
+    return (
+      `停嘱时间不能晚于出院时间` +
+      `（出院 ${discharge.format('YYYY-MM-DD HH:mm:ss')}，当前 ${stop.format('YYYY-MM-DD HH:mm:ss')}）`
+    );
   }
   return null;
 }
@@ -106,7 +119,10 @@ export function validateStopTimeNotBeforeAdmission(
     return null;
   }
   if (stop.isBefore(admission)) {
-    return '停嘱时间不能早于入院时间';
+    return (
+      `停嘱时间不能早于入院时间` +
+      `（入院 ${admission.format('YYYY-MM-DD HH:mm:ss')}，当前 ${stop.format('YYYY-MM-DD HH:mm:ss')}）`
+    );
   }
   return null;
 }
@@ -124,7 +140,10 @@ export function validateStopTimeAfterOpened(
     return null;
   }
   if (!stop.isAfter(opened)) {
-    return '停嘱时间必须晚于开立时间';
+    return (
+      `停嘱时间必须晚于开立时间` +
+      `（开立 ${opened.format('YYYY-MM-DD HH:mm:ss')}，停嘱 ${stop.format('YYYY-MM-DD HH:mm:ss')}）`
+    );
   }
   return null;
 }
@@ -142,7 +161,10 @@ export function validateOpenedTimeBeforeStop(
     return null;
   }
   if (!opened.isBefore(stop)) {
-    return '开立时间必须早于停嘱时间';
+    return (
+      `开立时间必须早于停嘱时间` +
+      `（开立 ${opened.format('YYYY-MM-DD HH:mm:ss')}，停嘱 ${stop.format('YYYY-MM-DD HH:mm:ss')}）`
+    );
   }
   return null;
 }
@@ -161,6 +183,30 @@ export function validateChangeOpenedBusinessTime(
     validateOpenedTimeNotBeforeAdmission(newOpenedTime, bounds.admissionTime) ||
     validateOpenedTimeNotAfterDischarge(newOpenedTime, bounds.dischargeTime)
   );
+}
+
+/**
+ * 结算后嘱托改错：代执行时刻=开立+顺延，不得晚于出院（缺出院不校）。
+ * @returns 违规文案；通过或缺边界时返回 null
+ */
+export function validateSettledEntrustCorrectionExecuteNotAfterDischarge(
+  newOpenedTime: string,
+  dischargeTime?: null | string,
+  delayMinutes: number = SETTLED_ENTRUST_CORRECTION_EXECUTE_DELAY_MINUTES,
+): null | string {
+  const opened = toComparableMinute(newOpenedTime);
+  const discharge = toComparableMinute(dischargeTime);
+  if (!opened || !discharge) {
+    return null;
+  }
+  const recorded = opened.add(delayMinutes, 'minute');
+  if (recorded.isAfter(discharge)) {
+    return (
+      `开立时间过晚：代执行时刻（开立+${delayMinutes}分钟）不能晚于出院时间` +
+      `（出院 ${discharge.format('YYYY-MM-DD HH:mm:ss')}，代执行 ${recorded.format('YYYY-MM-DD HH:mm:ss')}）`
+    );
+  }
+  return null;
 }
 
 /**

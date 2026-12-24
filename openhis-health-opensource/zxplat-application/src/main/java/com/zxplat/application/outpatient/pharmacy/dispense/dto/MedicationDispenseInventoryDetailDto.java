@@ -29,6 +29,19 @@ public class MedicationDispenseInventoryDetailDto {
     @Schema(description = "库房展示名称")
     private String pharmacyDisplayName;
 
+    /** 货位主键（可空=库房级存量；库房未启用货位时亦为空）。 */
+    @Schema(description = "货位主键")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long locationStoreId;
+
+    /**
+     * 货位展示名；{@link #locationStoreId} 为空时为「库房级」。
+     *
+     * <p>供发药单/剩余库存弹窗展示「从哪一货位扣」；禁止只回 id。</p>
+     */
+    @Schema(description = "货位展示名（空 id 为库房级）")
+    private String locationStoreName;
+
     /** 批号。 */
     @Schema(description = "批号")
     private String lotNumber;

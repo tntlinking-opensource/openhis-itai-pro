@@ -59,6 +59,12 @@ export interface StockOutListRowDto {
 export interface PageStockOutsRequest {
   /** 源药库 Location.id；雪花 Long 与后端一致时用 string */
   sourceLocationId: number | string;
+  /** 侧栏货位：源或目的任一侧匹配（OR） */
+  locationStoreId?: number | string;
+  /** @deprecated 优先 {@link locationStoreId} */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 优先 {@link locationStoreId} */
+  purposeLocationStoreId?: number | string;
   statusEnum?: number | string;
   keyword?: string;
   applyTimeFrom?: string;
@@ -125,6 +131,10 @@ export interface StockOutDetailLineDto {
   startTime?: string | null;
   endTime?: string | null;
   productCatalog?: StockOutProductCatalogDto | null;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string | null;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string | null;
 }
 
 export interface GetStockOutDetailResponse {
@@ -132,8 +142,12 @@ export interface GetStockOutDetailResponse {
   originalBusNo?: string;
   typeEnum?: number;
   statusEnum?: number | string;
-  sourceLocationId?: number;
-  purposeLocationId?: number;
+  sourceLocationId?: number | string;
+  purposeLocationId?: number | string;
+  /** 源货位；库房未启用货位时为空 */
+  sourceLocationStoreId?: number | string;
+  /** 目的货位；库房未启用货位时为空 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
   categoryEnum?: number;
@@ -154,12 +168,18 @@ export interface StockOutLineDto {
   occurrenceTime?: string;
   reason?: string;
   remake?: string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
 }
 
 export interface CreateStockOutRequest {
   originalBusNo?: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 货位已下沉明细行，头级忽略 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 货位已下沉明细行，头级忽略 */
+  purposeLocationStoreId?: number | string;
   /** 经手人：医务人员主键，与后端 {@code CreateStockOutRequest.practitionerId} 一致 */
   practitionerId?: number | string;
   lines: StockOutLineDto[];
@@ -169,6 +189,10 @@ export interface UpdateStockOutRequest {
   busNo: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 货位已下沉明细行，头级忽略 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 货位已下沉明细行，头级忽略 */
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   lines: StockOutLineDto[];
   rowVersion?: number;
@@ -315,6 +339,8 @@ export interface GetLinkablePharmacyRequisitionDetailResponse {
   requisitionBusNo?: string;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   categoryEnum?: string;
   practitionerId?: number | string;
   lines?: StockOutLineDto[];
@@ -394,6 +420,8 @@ export interface GetLinkablePharmacyRequisitionDetailResponse {
   requisitionBusNo?: string;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   categoryEnum?: string;
   practitionerId?: number | string;
   lines?: StockOutDetailLineDto[];

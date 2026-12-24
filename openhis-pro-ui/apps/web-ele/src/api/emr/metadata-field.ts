@@ -4,9 +4,22 @@
 
 import type { PageApiResponse } from '#/types/api-response';
 
-import type { EmrMetadataField } from '#/emrEditor/types';
+import type { EmrMetadataField } from '#/utils/emr/types';
 
 import { publicRequestClient } from '#/api/request';
+
+/** 静态预设选项（select / multi_select）；须含 code + label，落盘可取名码 */
+export interface MetadataFieldOptionItem {
+  code?: string;
+  label?: string;
+  [key: string]: unknown;
+}
+
+/** 医保/抽取别名；key 如 adminfo_mdtrtsn；from = code | label */
+export interface MetadataFieldChsKeyItem {
+  key: string;
+  from: 'code' | 'label';
+}
 
 export interface MetadataFieldDto {
   id?: number | string;
@@ -14,6 +27,13 @@ export interface MetadataFieldDto {
   label?: string;
   dataType?: string;
   editableDefault?: boolean;
+  isRequired?: boolean;
+  allowDelete?: boolean;
+  /** text / date / datetime / select / multi_select */
+  controlType?: string;
+  options?: MetadataFieldOptionItem[] | null;
+  /** 医保/抽取目标；空=不参与上报；改此项不刷病历 */
+  chsKeys?: MetadataFieldChsKeyItem[] | null;
   valueSource?: string;
   sourcePath?: string;
   sourceConfig?: Record<string, unknown> | null;
@@ -46,6 +66,11 @@ export interface CreateMetadataFieldParams {
   label: string;
   dataType?: string;
   editableDefault?: boolean;
+  isRequired?: boolean;
+  allowDelete?: boolean;
+  controlType?: string;
+  options?: MetadataFieldOptionItem[];
+  chsKeys?: MetadataFieldChsKeyItem[];
   valueSource: string;
   sourcePath?: string;
   sourceConfig?: Record<string, unknown>;
@@ -62,6 +87,11 @@ export interface UpdateMetadataFieldParams {
   label?: string;
   dataType?: string;
   editableDefault?: boolean;
+  isRequired?: boolean;
+  allowDelete?: boolean;
+  controlType?: string;
+  options?: MetadataFieldOptionItem[];
+  chsKeys?: MetadataFieldChsKeyItem[];
   valueSource?: string;
   sourcePath?: string;
   sourceConfig?: Record<string, unknown>;
@@ -89,11 +119,17 @@ export interface MetadataFieldReferenceDto {
 export function mapMetadataFieldDtoToEmr(dto: MetadataFieldDto): EmrMetadataField {
   const fieldKey = String(dto.fieldKey ?? '').trim();
   const valueSource = String(dto.valueSource ?? '').trim();
+  const formatPattern = String(dto.formatPattern ?? '').trim();
   return {
     fieldKey,
     label: String(dto.label ?? fieldKey).trim() || fieldKey,
     editable: dto.editableDefault !== false,
     dataType: String(dto.dataType ?? '').trim() || undefined,
+    controlType: String(dto.controlType ?? '').trim() || undefined,
+    required: dto.isRequired === true,
+    allowDelete: dto.allowDelete !== false,
+    options: Array.isArray(dto.options) ? dto.options : undefined,
+    ...(formatPattern ? { formatPattern } : {}),
     ...(valueSource ? { valueSource } : {}),
   };
 }

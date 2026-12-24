@@ -44,6 +44,20 @@ public class StockOutLineDto {
     /** 来源药库库存行主键；有值时按行校验可用量，无值时按品+批号聚合。 */
     private Long inventoryItemId;
 
+    /**
+     * 源货位主键（行级）；选品库存行 {@code locationStoreId} 只读带入。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /**
+     * 目的货位主键（行级）；调拨/出库等须手选或默认解析。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 数量。 */
     @Schema(description = "数量")
     private BigDecimal itemQuantity;

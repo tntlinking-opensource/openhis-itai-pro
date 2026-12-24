@@ -4,6 +4,11 @@
  */
 package com.zxplat.application.inventory.department.requisition.service;
 
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.ProductSelectionPurposeLocationStoreEnrichSupport;
+
 import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHintsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
@@ -12,6 +17,7 @@ import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.shared.inventory.InventoryListPractitionerNameResolver;
 import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemDefinitionQueryService;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
@@ -101,6 +107,11 @@ public class InventoryDepartmentRequisitionAppService {
     private final PractitionerRoleScopeLoader practitionerRoleScopeLoader;
     private final InventoryDepartmentRequisitionMapper requisitionMapper;
     private final InventoryListPractitionerNameResolver inventoryListPractitionerNameResolver;
+    private final LocationStoreSupport locationStoreSupport;
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    private final ProductSelectionPurposeLocationStoreEnrichSupport productSelectionPurposeLocationStoreEnrichSupport;
+    /** 选品分页行库存货位 enrich。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 科室药房请领页初始化（IF-DEP-QL-01）：目的科室药房、来源药库、入库项目类型、单据状态与人员下拉。
@@ -192,6 +203,12 @@ public class InventoryDepartmentRequisitionAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：按 bus_no 去重分页查询供应请求行
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -267,6 +284,13 @@ public class InventoryDepartmentRequisitionAppService {
         // Asm：与 IF-DEP-QL-03 同构，从产品读模型回填品名/规格/厂家与多单位目录提示
         this.enrichDepartmentRequisitionDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichDepartmentRequisitionDetailLines(res.getLines());
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            DepartmentRequisitionDetailLineDto::getSourceLocationStoreId,
+            DepartmentRequisitionDetailLineDto::getPurposeLocationStoreId,
+            DepartmentRequisitionDetailLineDto::setSourceLocationStoreName,
+            DepartmentRequisitionDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -291,6 +315,12 @@ public class InventoryDepartmentRequisitionAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEP_QL_101, "机构上下文缺失");
         this.assertDepartmentRequisitionLocationGate(request.getSourceLocationId(), request.getPurposeLocationId());
+        this.supplyLineLocationStoreAssertSupport.assertDualSideLinesStoresForWrite(
+            request.getSourceLocationId(),
+            request.getPurposeLocationId(),
+            request.getLines(),
+            DepartmentRequisitionLineDto::getSourceLocationStoreId,
+            DepartmentRequisitionLineDto::getPurposeLocationStoreId);
         this.assertDepartmentRequisitionTraceNosWithinWideLimit(request.getLines(), ErrorCodeConstants.DEP_QL_001);
         this.assertAvailableQuantitiesAgainstSourceWarehouse(request.getLines(), request.getSourceLocationId());
         if (request.getPractitionerId() == null) {
@@ -334,6 +364,12 @@ public class InventoryDepartmentRequisitionAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEP_QL_101, "机构上下文缺失");
         this.assertDepartmentRequisitionLocationGate(request.getSourceLocationId(), request.getPurposeLocationId());
+        this.supplyLineLocationStoreAssertSupport.assertDualSideLinesStoresForWrite(
+            request.getSourceLocationId(),
+            request.getPurposeLocationId(),
+            request.getLines(),
+            DepartmentRequisitionLineDto::getSourceLocationStoreId,
+            DepartmentRequisitionLineDto::getPurposeLocationStoreId);
         SupplyByBusNoQuery q = new SupplyByBusNoQuery();
         q.setBusNo(request.getBusNo().trim());
         List<SupplyRequestModel> existing = supplyRequestQueryService.getSupplyByBusNo(q);
@@ -621,6 +657,12 @@ public class InventoryDepartmentRequisitionAppService {
                         inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
                 }
                 dto.setPurchaseUnitPrice(lotCostUnit);
+                BigDecimal retailUnit = null;
+                if (StringUtils.isNotEmpty(inv.getLotNumber())) {
+                    retailUnit = this.chargeItemDefinitionQueryService.resolveFirstLotNumberPriceValue(
+                        inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
+                }
+                dto.setRetailPrice(retailUnit);
                 ProductDefinitionCatalogEditorHintsDto hints =
                     ProductDefinitionCatalogEditorHintsAssembler.fromDisplayDto(pr, terminologyMaps);
                 if (hints != null) {
@@ -630,8 +672,24 @@ public class InventoryDepartmentRequisitionAppService {
                     ProductDefinitionCatalogUnitBandsAssembler.applyInboundWarehouseBandPrices(
                         bands, pr, lotCostUnit);
                 }
+                this.productSelectionPurposeLocationStoreEnrichSupport.enrichDefaultPurposeLocationStoreIdIfAbsent(
+                    request.getPurposeLocationId(),
+                    inv.getItemTable(),
+                    inv.getItemId(),
+                    inv.getLotNumber(),
+                    dto.getPurposeLocationStoreId(),
+                    dto::setPurposeLocationStoreId);
                 records.add(dto);
             }
+            // Asm：选品分页行货位 id/名称 enrich
+            this.supplyLineLocationStoreNameEnrichSupport.enrichPickRows(
+                records,
+                InventorySupplyLineLocationStoreNameEnrichSupport.pickRowStoreIdGetter(
+                    ProductDefinitionItemDto::getSourceLocationStoreId,
+                    ProductDefinitionItemDto::getPurposeLocationStoreId,
+                    ProductDefinitionItemDto::getLocationStoreId),
+                ProductDefinitionItemDto::setLocationStoreId,
+                ProductDefinitionItemDto::setLocationStoreName);
             // Asm：选品行富化后写入分页响应
             return PagedResultBuilder.build(new PageProductsForDepartmentRequisitionResponse(), records, page);
         } catch (RuntimeException ex) {

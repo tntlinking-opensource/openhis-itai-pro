@@ -1,16 +1,22 @@
 <script setup lang="ts">
-import type { PractitionerWorkloadSummaryTotalsDto } from '#/api/report/practitioner-workload';
+import type {
+  EncounterScope,
+  PractitionerWorkloadSummaryTotalsDto,
+} from '#/api/report/practitioner-workload';
 
 import { computed } from 'vue';
 
 import { IconifyIcon } from '@zxplat/icons';
 
+import { ENCOUNTER_SCOPE_INPATIENT } from '#/api/report/practitioner-workload';
 import { fmtReportNumber } from '#/views/report/shared/report-format';
 
 defineOptions({ name: 'PractitionerWorkloadDoctorCard' });
 
 interface Props {
   discountFeatureEnabled?: boolean;
+  /** 就诊范围：住院卡片突出结算人次。 */
+  encounterScope?: EncounterScope;
   loading?: boolean;
   practitionerName: string;
   summaryTotals: PractitionerWorkloadSummaryTotalsDto;
@@ -25,16 +31,40 @@ const emit = defineEmits<{
   click: [];
 }>();
 
-const metrics = computed(() => [
-  {
-    label: '挂号人次',
-    value: String(
-      props.summaryTotals.registrationNetCountTotal ?? props.summaryTotals.encounterCountTotal ?? 0,
-    ),
-  },
-  { label: '处方数量', value: String(props.summaryTotals.prescriptionCountTotal ?? 0) },
-  { label: '诊疗项目', value: String(props.summaryTotals.activityItemCountTotal ?? 0) },
-]);
+/**
+ * 卡片人次指标：门诊挂号人次；住院用接诊人数（卡片 IF-05 无单医生结算人次，结算看科室层）。
+ */
+const metrics = computed(() => {
+  const rows: Array<{ label: string; value: string }> = [];
+  // 住院无挂号口径：展示接诊人数；门诊展示挂号人次
+  if (props.encounterScope === ENCOUNTER_SCOPE_INPATIENT) {
+    rows.push({
+      label: '接诊人数',
+      value: String(props.summaryTotals.encounterCountTotal ?? 0),
+    });
+  } else {
+    rows.push({
+      label: '挂号人次',
+      value: String(
+        props.summaryTotals.registrationNetCountTotal ??
+          props.summaryTotals.encounterCountTotal ??
+          0,
+      ),
+    });
+  }
+  // 门诊才展示处方数量；住院无该口径
+  if (props.encounterScope !== ENCOUNTER_SCOPE_INPATIENT) {
+    rows.push({
+      label: '处方数量',
+      value: String(props.summaryTotals.prescriptionCountTotal ?? 0),
+    });
+  }
+  rows.push({
+    label: '诊疗项目',
+    value: String(props.summaryTotals.activityItemCountTotal ?? 0),
+  });
+  return rows;
+});
 
 const showDiscount = computed(() => Boolean(props.discountFeatureEnabled));
 

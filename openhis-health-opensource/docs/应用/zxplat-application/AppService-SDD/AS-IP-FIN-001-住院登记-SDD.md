@@ -1,7 +1,7 @@
 # 住院登记 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-FIN-001-SDD  
-> 版本：v1.25 | 日期：2026-10-14 | 作者：（待填）
+> 版本：v1.33 | 日期：2026-11-06 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -11,10 +11,10 @@
 | --- | --- |
 | 模块 | 住院登记应用服务（住院收费窗口） |
 | 边界 | 编排 Patient / Encounter / Condition / Location / Contract / Account / PaymentReconciliation；不在应用层实现聚合不变式 |
-| 编排权威 | `AS-IP-FIN-001-住院登记.md`（**v1.16**）§2、§4 |
+| 编排权威 | `AS-IP-FIN-001-住院登记.md`（**v1.34**）§2、§4 |
 | 方法权威 | 对应 DM §6（`*DomainService` / `*QueryService`）与 `DM-ADM-002 §6.2 EncounterQueryService（InpatientEncounterContextQueryModel）` §3 |
-| 严格对齐 | IF 编号严格对齐 AS 的 **IF-IP-REG-00～07** |
-| 实现阶段口径 | **本期全量成码**（IF-01～07 均实现）；应用层包 `com.zxplat.domain.application.inpatient.financial.registration` **已生成**；领域 `cancelInpatientAdmission` 已与 DM §6.1.23 对齐 |
+| 严格对齐 | IF 编号严格对齐 AS 的 **IF-IP-REG-00～10**（含 REG-10 登记后补录） |
+| 实现阶段口径 | **本期全量成码**（IF-01～07 均实现）；应用层包 `com.zxplat.application.inpatient.financial.registration` **已生成**；领域 `cancelInpatientAdmission` 已与 DM §6.1.22 对齐（含已入科费用净额为 0 且无未撤销临床医嘱可取消并释床） |
 
 **Out of scope（重复 AS §1.4，SDD 不得扩写）**
 
@@ -41,9 +41,9 @@
 | 字段口径 | Request/Response 字段基于 AS 语义与 DM 能力；枚举持久化一律 **String code**（`EncounterStatus.getCode()` 等） |
 | DTO 命名 | 去掉 `InpatientRegistration` 叠词、保留 `Registration` 等完整词；见 §2 命名约定 |
 | QueryService口径 | 列表/详情以 `InpatientEncounterContextQueryModel` 为主；**同一列表**由 `registrationListStatus`（登记状态筛选）映射读侧条件，**默认待登记**（见 §4.1） |
-| UI 口径 | **非 Tab 多页**；工具栏「无档登记」；行操作：**待登记**→登记/取消；**待入科**→查看/取消；**已入科**→查看；满足 **BR-IP-REG-019** 时→转医保（**BR-IP-REG-016**）；登记弹窗选病区后**区段标题**展示空床摘要（IF-IP-REG-05），**禁止**表单内「床位数」重复字段；已分床只读展示「入科床位」（**BR-IP-REG-018**）；门诊转住院「门诊医生」只读（**BR-IP-REG-017**） |
+| UI 口径 | **非 Tab 多页**；工具栏「无档登记」；行操作：**待登记**→登记/取消；**待入科**→查看/取消；**已入科**→查看，费用净额为 0 且无未撤销临床医嘱时→取消（**BR-IP-REG-008**）；满足 **BR-IP-REG-019** 时→转医保（**BR-IP-REG-016**）；登记弹窗选病区后**区段标题**展示空床摘要（IF-IP-REG-05），**禁止**表单内「床位数」重复字段；已分床只读展示「入科床位」（**BR-IP-REG-018**）；门诊转住院「门诊医生」只读（**BR-IP-REG-017**） |
 | 预交金口径 | 登记弹窗字段 `advanceDepositAmount`：IF-IP-REG-02 可回显医生意向 DRAFT 总额；收费员可改；有值且 **>0** 则登记同事务按 `paymentDetails` **逐渠道各落一笔**收款；≤0 **软删**意向 DRAFT 且不收款 |
-| 事务口径 | IF-IP-REG-03/04 **产品期望**单事务（§5.2）；**成码口径**见 §5.2 **DOC-CONFLICT**：AppService **不**声明 `@Transactional`，多域 Cmd 事务由各领域写服务承担 |
+| 事务口径 | IF-IP-REG-03/04 **产品期望**单事务（§5.2）；**成码口径**：`cancelInpatientRegistration` **声明** `@Transactional`（取消就诊 + 释床同提交）；登记提交等其余 IF 事务边界见 §5.2 |
 | Encounter 口径 | 门诊/住院为**两条** Encounter；有申请登记 **`PLANNED→REGISTERED`**；无申请直登 **`registerDirectInpatientEncounter`**（`IMP+REGISTERED`，不经 `PLANNED`）；**不修改**门诊就诊；分床 `REGISTERED→IN_PROGRESS` 在 **AS-IP-NUR-002**（`assignInpatientBed`） |
 | `ambEncounterId` 口径 | 列表/弹窗 DTO 的 `ambEncounterId` 来自写侧主档 `adm_encounter.amb_encounter_id`（`EncounterQueryService`），**非**QueryService投影；无申请直登为 **null**（§4.3） |
 | 就诊读侧隔离 | 住院登记 IF 加载就诊主档须 **`encounterId` + `classEnum=IMP`**（`EncounterQueryService#mustGetEncounterOfClass`）；禁止仅用主键 `mustGetEncounter` 后再应用层筛类别；类别不符 → **EX-IP-REG-102/003/006**（§2.2、§3.3～3.5） |
@@ -185,10 +185,12 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | IF-IP-REG-01 | `pageInpatientRegistrationQueue` | 住院登记待办列表查询 | `POST /api/app/inpatientRegistration/pageInpatientRegistrationQueue` |
 | IF-IP-REG-02 | `loadInpatientRegistrationContext` | 登记上下文加载 | `POST /api/app/inpatientRegistration/loadInpatientRegistrationContext` |
 | IF-IP-REG-03 | `submitInpatientRegistration` | 提交住院登记 | `POST /api/app/inpatientRegistration/submitInpatientRegistration` |
+| IF-IP-REG-10 | `updateInpatientRegistrationProfile` | 登记后补录人口学/联系地址/入院途径/治疗类别等；**归档拒绝**；已出院可补录；无病案同事务 `bootstrapIfAbsent`；**force 非空**刷首页 basic/inpatient（显式清空除外，**BR-IP-REG-026** / **BR-MRMS-HP-DEMO-002**）；前端编辑保存走 vben 表单 `required`（首次登记不拦人口学） | `POST /api/app/inpatientRegistration/updateInpatientRegistrationProfile` |
 | IF-IP-REG-04 | `cancelInpatientRegistration` | 取消住院登记 | `POST /api/app/inpatientRegistration/cancelInpatientRegistration` |
 | IF-IP-REG-05 | `listWardsByDepartment` / `loadWardBedCapacity` | 按科室查询病区列表；病区床位余量查询 | `POST .../listWardsByDepartment`；`POST .../loadWardBedCapacity` |
 | IF-IP-REG-06 | `pagePatientsForSelect` | 患者分页检索（登记下拉；**编排落门诊挂号 App**） | `POST /api/app/outpatientRegistration/pagePatientsForSelect` |
 | IF-IP-REG-07 | `switchEncounterToInsurance` | 自费转医保 | `POST /api/app/inpatientRegistration/switchEncounterToInsurance` |
+| IF-IP-REG-09 | `switchEncounterToSelfPay` | 医保转自费 | `POST /api/app/inpatientRegistration/switchEncounterToSelfPay` |
 
 > 说明：AS 将 IF-IP-REG-05 合并为一个业务 IF；SDD 拆为两个 App 方法以便前端分步调用，语义仍属 IF-IP-REG-05。
 
@@ -273,8 +275,10 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | `startTime` | LocalDateTime | N | 申请/入院时间 |
 | `inWayCode` | String | N | 入院途径 code（**1/2/3/9**，对齐 adm_way；UI 标签「入院途径」） |
 | `ambEncounterId` | Long | N | 源门诊就诊 ID；由 App 批量查 `adm_encounter.amb_encounter_id` 回填（§4.3）；无申请直登为 null |
-| `cancelable` | Boolean | Y | 是否可取消（`PLANNED` 或 `REGISTERED`） |
-| `switchToInsuranceEnabled` | Boolean | N | 是否允许自费转医保（**BR-IP-REG-019**；扩展未启用时为 false） |
+| `cancelable` | Boolean | Y | 是否可取消：`PLANNED`/`REGISTERED` 为 true；`IN_PROGRESS` 仅费用占用净额为 0 且无未撤销临床医嘱时为 true（AppService 批量回填；**豁免划价族/`auto-roll-fees` 留痕**） |
+| `switchToInsuranceEnabled` | Boolean | N | 是否允许自费转医保（**BR-IP-REG-019**：待入科/在院/待出院/待结算；扩展未启用时为 false） |
+| `switchToSelfPayEnabled` | Boolean | N | 是否允许医保转自费（**BR-IP-REG-021**：待入科/在院/待出院/待结算；无启用医保户或有已结算则为 false） |
+| `profileEditEnabled` | Boolean | N | 是否允许 IF-IP-REG-10 补录；病案已归档为 false（App 批量 enrich） |
 | `insurancePlatformRegistered` | Boolean | N | 是否已在医保平台完成 2401（待入科医保退入院用） |
 
 **关键校验**
@@ -372,7 +376,9 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | `contractOptions` | `List<OptionDto>` | 费用性质下拉 |
 | `organizationOptions` | `List<OptionDto>` | **入院科室**下拉；`OrganizationQueryService#listOrganizationsForInpatientAdmission`（`type_enum=DEPARTMENT` 且 `class_enum=INPATIENT`）；**禁止**从 `wardBedInit` 全量 org 代替 |
 | `readOnly` | Boolean | Y | **`REGISTERED` 或 `IN_PROGRESS`** 时为 true（查看模式，**BR-IP-REG-016**）；禁止仅 `IN_PROGRESS` 才只读 |
-| `switchToInsuranceEnabled` | Boolean | N | 是否允许自费转医保（**BR-IP-REG-019**；与 IF-IP-REG-01 同口径） |
+| `profileEditEnabled` | Boolean | N | 是否允许 IF-IP-REG-10「编辑信息」；病案已归档为 false |
+| `switchToInsuranceEnabled` | Boolean | N | 是否允许自费转医保（**BR-IP-REG-019**：待入科/在院/待出院/待结算；与 IF-IP-REG-01 同口径） |
+| `switchToSelfPayEnabled` | Boolean | N | 是否允许医保转自费（**BR-IP-REG-021**：待入科/在院/待出院/待结算；与 IF-IP-REG-01 同口径） |
 
 **DTO 字段表：RegistrationPatientDto**
 
@@ -386,13 +392,15 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | `phone` | String | N | 联系电话 |
 | `maritalStatusEnum` | String | N | 婚姻状况 code（→ 病案 `mrg_stas_code`） |
 | `prfsEnum` | String | N | 职业 code（→ 病案 `prfs_code`） |
-| `address` | String | N | 现住址详细地址 |
+| `address` | String | N | 现住址详细地址（登记弹窗与户口详址共用一个输入，提交双写） |
 | `addressProvince` / `addressCity` / `addressDistrict` / `addressStreet` | String | N | 现住址省市区/街道（→ 病案 `curr_addr_codes` / `curr_addr_detail`） |
+| `currAddrPoscode` | String | N | 现住址邮编（`address_extend.currAddrPoscode` → 病案 `curr_addr_poscode`；弹窗一邮编双写户口邮编） |
+| `resdAddrCodes` / `resdAddrDetail` / `resdAddrPoscode` | String | N | 户口省市区/详址/邮编（→ 病案 `resd_addr_*`） |
 | `countryCode` | String | N | 国籍（`adm_patient.country_code` → 病案 `ntly_code`） |
 | `nationalityCode` | String | N | 民族（`adm_patient.nationality_code` → 病案 `naty_code`） |
 | `nativePlace` | String | N | 籍贯；省市区 code 斜杠串时 → 病案 `napl_codes` |
-| `workCompany` | String | N | 工作单位（→ 病案 `empr_addr`） |
-| `linkName` / `linkRelationCode` / `linkTelcom` | String / Integer / String | N | 联系人姓名/关系/电话（→ 病案 `coner_*`） |
+| `workCompany` | String | N | 工作单位（→ 病案 `empr_addr`；**登记弹窗不采**，接口可空叠写） |
+| `linkName` / `linkRelationCode` / `linkTelcom` / `linkAddr` | String / Integer / String / String | N | 联系人姓名/关系/电话/地址（→ 病案 `coner_*` / `coner_addr`） |
 
 **DTO 字段表：RegistrationEncounterDto**
 
@@ -411,6 +419,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | `admitSourceCodeText` | String | N | 入院来源展示文案 |
 | `inWayCode` | String | N | 入院途径（adm_way 同口径：1 急诊 / 2 门诊 / 3 其他医疗机构转入 / 9 其他） |
 | `inWayCodeText` | String | N | 入院途径展示文案 |
+| `trtTypeCode` | String | N | 治疗类别（医保 trt_type：1 西医 / 2.1 中医 / 2.2 民族医 / 3 中西医；→ 病案 `trt_type_code`） |
 | `startTime` | LocalDateTime | N | 入院/申请时间 |
 | `ambEncounterId` | Long | N | 门诊来源就诊；来自 `EncounterDetailQueryModel`（`adm_encounter.amb_encounter_id`） |
 | `outpatientDoctorName` | String | N | 源门诊 **ADMITTER** 姓名；`ambEncounterId` 非空时 App 解析；登记弹窗**只读**（**BR-IP-REG-017**） |
@@ -485,12 +494,13 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | `nationalityCode` | String | N | 民族（→ `nationality_code` / 病案 naty） |
 | `nativePlace` | String | N | 籍贯（code 斜杠串或文本） |
 | `workCompany` | String | N | 工作单位 |
-| `linkName` / `linkRelationCode` / `linkTelcom` | String / Integer / String | N | 联系人 |
-| `updatePatientFromIdCard` | Boolean | N | 为 true 时以既有主档为底叠写上列人口学（**BR-IP-REG-025**）；登记后 bootstrap 病案首页从主档自动取值 |
+| `linkName` / `linkRelationCode` / `linkTelcom` / `linkAddr` | String / Integer / String / String | N | 联系人（含地址 → `coner_addr`） |
+| `updatePatientFromIdCard` | Boolean | N | 为 true 时以既有主档为底叠写上列人口学（**BR-IP-REG-025**）；登记提交同步建病案发号；补录/打开首页/分床仍幂等兜底 |
 | `organizationId` | Long | Y | 住院科室 |
 | `wardLocationId` | Long | Y | 入院病区位置 ID（`LocationForm.WARD`） |
 | `admitSourceCode` | String | N | 入院来源 |
 | `inWayCode` | String | N | 入院途径 |
+| `trtTypeCode` | String | N | 治疗类别（trt_type） |
 | `startTime` | LocalDateTime | Y | 入院时间 |
 | `priorityEnum` | String | N | 病情优先级 |
 | `contractId` | Long | Y | 费用性质（自费/合同） |
@@ -565,7 +575,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | 4 | Pre | `LocationQueryService#wardServesOrganization` | 启用 `WARD`；主挂靠或 `type_json.servedOrganizationIds` 命中所选科 | 未挂靠 → EX-IP-REG-002 |
 | 5 | Cmd | `resolvePatientIdForSubmit` | `patientId`→直用；`idCard`→`findPatientByIdCard`；未命中→`toRegisterPatientCommand` + `registerPatient` | **建档机构**=`CurrentManagedOrganizationIdsResolver#requireSessionOrganizationUnitId`（**非** `organizationId` 住院科室）；**第一写库点** Patient 域 |
 | 6 | Cmd | `PatientDomainService#registerPatient` | 未命中既有患者 | `RegisterPatientCommand.item.organizationId` 为步骤 5 解析之会话机构 |
-| 7 | Cmd | 患者更新 | 若 `updatePatientFromIdCard=true` | `toModifyPatientProfileCommand(request, patientId, existing)` 叠写人口学（**BR-IP-REG-025**）；其后 afterCommit bootstrap 病案 |
+| 7 | Cmd | 患者更新 | 若 `updatePatientFromIdCard=true` | `toModifyPatientProfileCommand(request, patientId, existing)` 叠写人口学（**BR-IP-REG-025**） |
+| 7b | Cmd | 病案建档发号 | 登记成功后 | `CaseRecordDomainService#bootstrapIfAbsent`（与住院号同时机；失败不阻断登记，**BR-IP-REG-025**） |
 | 8a | Cmd | `EncounterDomainService#registerDirectInpatientEncounter(RegisterInpatientEncounterCommand)` | **仅当** `encounterId` 为空 | **INSERT `IMP+REGISTERED`**；开户 + **`saveAdmissionDx`（本路径唯一写诊断点）**；发布 `InpatientAdmissionCompletedEvent`；直登路径 `registerDirectInpatientEncounter` |
 | 8b | Pre | `EncounterQueryService#mustGetEncounterOfClass` | 有 `encounterId`；`classEnum=IMP` | 须 **`PLANNED`**；非 IMP → **EX-IP-REG-003** |
 | 9 | Cmd | `EncounterDomainService#registerInpatientEncounter(RegisterInpatientEncounterCommand)` | 有申请路径 | **`PLANNED→REGISTERED`**；**悲观行锁** + 锁内断言（GAP-ATD-004）；开立 **`adm_account`（余额 0）**；若住院线**已有主诊**则**跳过** `saveAdmissionDx`（申请已落库）；发布 `InpatientAdmissionCompletedEvent` |
@@ -599,15 +610,17 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 
 **关键校验**
 
-- BR-IP-REG-008/009：可取消态 + 余额为 0；取消前作废 `HOSPITAL_DEPOSIT` DRAFT。
-- 已分床（活动 `BED` 位置）→ EX-IP-REG-006。
+- BR-IP-REG-008/009：可取消态（`PLANNED`/`REGISTERED`/`IN_PROGRESS`）+ **余额为 0**（允许已有预交金流水）+ **费用占用净额为 0** + **无未撤销临床医嘱**；划价冲销留痕行可保留；**划价族 / `auto-roll-fees` Request 留痕不计入医嘱门禁**；取消前软删 `HOSPITAL_DEPOSIT` DRAFT。
+- 费用占用净额 ≠ 0 → EX-IP-REG-212（预交金流水不算）；仍有未撤销临床医嘱 → EX-IP-REG-213（不含划价族/`auto-roll-fees`）。
 
 **失败码口径**
 
 | 语义码 | 场景 |
 | --- | --- |
 | EX-IP-REG-005 | 预交金余额>0 |
-| EX-IP-REG-006 | 已分床或重复取消 |
+| EX-IP-REG-006 | 状态不允许或重复取消 |
+| EX-IP-REG-212 | 仍有未冲销费用占用 |
+| EX-IP-REG-213 | 仍有未撤销临床医嘱 |
 
 **Mapper 接口方法签名**
 
@@ -622,9 +635,13 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | 2 | Pre | `EncounterQueryService#mustGetEncounterOfClass` | `encounterId`；`classEnum=IMP` | 非 IMP → **EX-IP-REG-006** |
 | 3 | Pre | `AccountQueryService#getRegistrationAccount` | 默认自费户 | 无户则余额视为 0 |
 | 4 | Pre | 余额门禁 | `balance>0` | → EX-IP-REG-005 |
+| 4b | Gate | 费用/医嘱门禁 | 费用占用净额 / `ServiceRequest` / `MedicationRequest` / `DeviceRequest` | 待结算+已结算父行净额 ≠ 0 → **EX-IP-REG-212**；有未撤销临床医嘱（**豁免划价族/`auto-roll-fees`**）→ **EX-IP-REG-213** |
+| 4c | Pre | 解析活动床 | `listActiveEncounterLocationEntitiesByEncounterIds` | 供步骤 6 释床 |
 | 4a | Cmd | `softDeleteAdvanceDepositDraft`（DRAFT + 历史 CANCELLED） | `listHospitalDepositDraftsByEncounter` / `findPaymentsByEncounter` | 软删意向预交金草稿（**BR-IP-REG-008**） |
-| 5 | Cmd | `EncounterDomainService#cancelInpatientAdmission(CancelInpatientAdmissionCommand)` | 项内 `accountBalance` 为分或元（与账务约定一致） | **写库点**；领域内 `assertInpatientAdmissionCancelable`+清 `ambEncounterId`；发布 `InpatientAdmissionCancelledEvent` |
-| 6 | Asm | `InpatientRegistrationMapper#toCancelRegistrationResponse` | ⑤ | — |
+| 5 | Cmd | `EncounterDomainService#cancelInpatientAdmission(CancelInpatientAdmissionCommand)` | 项内 `accountBalance` 为分或元（与账务约定一致） | **写库点**；`assertInpatientAdmissionCancelable`；收口活动位置/参与者；清 `ambEncounterId`；发布 `InpatientAdmissionCancelledEvent` |
+| 6 | Cmd | `LocationDomainService#releaseBed` | 步骤 4c 活动床 | 有活动床时释床运营态；与步骤 5 同 App 事务 |
+| 6b | Cmd | `CaseRecordDomainService#releaseUnusedOnAdmissionCancelled` | tenantId + encounterId | 一律清号软删 + `releaseIfTip`（不区分是否保存过首页） |
+| 7 | Asm | `InpatientRegistrationMapper#toCancelRegistrationResponse` | ⑤ | — |
 
 ### 3.6 IF-IP-REG-05 `listWardsByDepartment`（按科室查询病区列表）
 
@@ -716,7 +733,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 
 **关键校验**
 
-- **BR-IP-REG-019**：`REGISTERED`/`IN_PROGRESS`/`ON_HOLD`；无双账户；未 2401；无 `SETTLED` 合计 > 0。
+- **BR-IP-REG-019**：`REGISTERED`/`IN_PROGRESS`/`ON_HOLD`（待出院/待转科）/`PENDING`（待结算）；无双账户；未 2401；无 `SETTLED` 合计 > 0。共享门禁 `isSwitchableStatusForInsuranceSwitch`。
 - `contractId` 须为第三方医保合同（`InpatientChargeInsuranceExtension#supportsThirdPartyContract`）。
 - `psnNo` 非空；`attendingDoctorId` 对应 `Practitioner.yb_no` 非空。
 
@@ -754,6 +771,57 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 
 - API：`#/api/inpatient-registration` → `httpSwitchInpatientToInsurance`
 - 页面：`views/inpatient/charge/register/index.vue`；`dialogMode=switchInsurance`；复用 `useRegisterBenefit` 读卡与待遇预览
+
+### 3.8A IF-IP-REG-09 `switchEncounterToSelfPay`（医保转自费）
+
+**HTTP**：`POST /api/app/inpatientRegistration/switchEncounterToSelfPay`
+
+**Request**（`SwitchInpatientToSelfPayRequest`）
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `encounterId` | Long | Y | 住院就诊 ID |
+| `operatorId` | Long | N | 操作人；空则取登录会话 |
+
+**Response**（`SwitchInpatientToSelfPayResponse`）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `success` | Boolean | 是否成功 |
+| `switchedChargeItemCount` | Integer | 本次改挂至个人现金户的收费行数 |
+| `selfPayAccountId` | Long | 个人现金账户 ID |
+
+**关键校验**
+
+- **BR-IP-REG-021**：`REGISTERED`/`IN_PROGRESS`/`ON_HOLD`（待出院/待转科）/`PENDING`（待结算）；仍有启用医保户；无生效 `SETTLED` 合计 > 0；医保扩展已启用。共享门禁 `isSwitchableStatusForInsuranceSwitch`。
+- 须存在个人现金户承接未结费用与预交金。
+
+**失败码口径**
+
+| 语义码 | 场景 |
+| --- | --- |
+| EX-IP-REG-210 | 非医保入院 / 缺少个人现金户 |
+| EX-IP-REG-202 | 状态不允许 |
+| EX-IP-REG-203 | 存在已结算费用 |
+| EX-IP-REG-206 | 扩展未启用 |
+| EX-IP-REG-211 | 平台 2302/2405/2404 撤销失败 |
+
+**领域编排序列（严格顺序）**
+
+| 序号 | 阶段 | 调用 | 输入要点 | 说明 |
+| --- | --- | --- | --- | --- |
+| 1 | Gate | 参数 | `encounterId` | — |
+| 2 | Pre | `EncounterQueryService#mustGetEncounterOfClass` | `IMP` | EX-IP-REG-102 |
+| 3 | Pre | `assertSwitchToSelfPayAllowed` | 状态、医保户、已结算合计、扩展 | EX-IP-REG-210/202/203/206 |
+| 4 | Cmd | `revokePlatformStayForSelfPay`（已 2401） | 2302→2404；平台已出院先 2405 | EX-IP-REG-211；失败不改本地挂账 |
+| 5 | Cmd | `InpatientRegistrationInsuranceSwitchSupport#switchUnsettledChargeItemsToSelfPayAccount` | 未结 ChargeItem → 个人现金户 | — |
+| 6 | Cmd | `AccountDomainService#deactivateMedicalInsuranceAccount` | 停用医保户 | 后续挂账回落现金户 |
+| 7 | Asm | `InpatientRegistrationMapper#toSwitchInpatientToSelfPayResponse` | 行数、现金户 ID | — |
+
+**前端**
+
+- API：`#/api/inpatient-registration` → `httpSwitchInpatientToSelfPay`
+- 页面：`views/inpatient/charge/register/index.vue`；列表/查看弹窗「转自费」受 `switchToSelfPayEnabled` 控制
 
 ## 4. QueryService 与事件刷新
 
@@ -822,6 +890,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | IF-IP-REG-03 | 有申请 | 9 | 已有主诊则跳过诊断写入 | — |
 | IF-IP-REG-03 | 同上 | 11～14 | 预交金收/结/调余额（可选） | PaymentReconciliation、Account |
 | IF-IP-REG-04 | `cancelInpatientRegistration` | 5 | `cancelInpatientAdmission` | Encounter |
+| IF-IP-REG-04 | 同上 | 6b | `releaseUnusedOnAdmissionCancelled` | CaseRecord |
 
 ### 5.2 事务边界与失败回滚
 
@@ -888,7 +957,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | 无档直登、无申请直登 | 患者新建 + 登记；**必选**主诊断并落库 | P0 |
 | 有申请登记误传诊断列表 | 不重复主诊（跳过或拒绝，**BR-ENC-014**） | P0 |
 | 取消 `PLANNED` / 待入科未分床 | `CANCELLED`；释放门诊关联 | P0 |
-| 有余额取消 / 已分床取消 | EX-IP-REG-005 / 006 | P0 |
+| 有余额取消 / 有费用或医嘱取消 / 状态不允许 | EX-IP-REG-005 / 212·213 / 006 | P0 |
 
 ### 7.2 非功能测试
 
@@ -922,6 +991,16 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.36 | 2026-12-11 | **BR-IP-REG-027**：读卡带医保费用性质、提交防冲自费；IF-IP-REG-02 `listContracts` 含院级合同；1101 推荐回退非吉林 `adm_vs`；对齐 **AS v1.38**（代码先行回写） |
+| v1.35 | 2026-11-28 | **BR-IP-REG-025**：登记提交建病案发号；取消登记 `releaseUnusedOnAdmissionCancelled`；对齐 **AS v1.35** / **DM-MRMS-001**（代码先行回写） |
+| v1.33 | 2026-11-06 | **BR-IP-REG-019/021** / **IF-IP-REG-09**：转医保/转自费允许态含 `ON_HOLD`（待出院）、`PENDING`（待结算）；补 §3.8A；对齐 **AS v1.34**（代码先行回写） |
+| v1.32 | 2026-11-04 | **BR-IP-REG-025/026**：首次登记不 afterCommit 建空壳；补录同事务建档+非空 force；对齐 **AS v1.32** / **BR-MRMS-HP-DEMO-002**（代码先行回写） |
+| v1.31 | 2026-11-03 | **IF-IP-REG-10**：一邮编一详址双写、`currAddrPoscode`、归档/`profileEditEnabled`、已出院可补录、表单 `required` 替代 `register-profile-validate`；对齐 **AS v1.31**（代码先行回写） |
+| v1.30 | 2026-11-03 | **IF-IP-REG-10 / BR-IP-REG-026**：编辑补录前端必填（`register-profile-validate`）；首次登记不拦人口学；对齐 **AS v1.30**（已被 v1.31 取代） |
+| v1.30 | 2026-11-04 | **BR-IP-REG-008**：费用按占用净额、医嘱豁免划价/滚费留痕；对齐 **AS v1.33**（代码先行回写） |
+| v1.29 | 2026-10-26 | 登记/补录增 `linkAddr`（联系地址→`coner_addr`）、`trtTypeCode`（治疗类别→就诊头表/病案）；默认西医 `1`；代码先行回写 |
+| v1.28 | 2026-10-19 | **BR-IP-REG-008**：医嘱门禁与 `cancelable` 回填均跳过 `auto-roll-fees`；费用以 `ChargeItem` 为准；对齐 **AS v1.27**（代码先行回写） |
+| v1.27 | 2026-10-19 | **IF-IP-REG-04 / BR-IP-REG-008**：已入科无费用无医嘱可取消并 `releaseBed`；`cancelable` 回填；EX-IP-REG-212/213；对齐 **AS v1.26**（代码先行回写） |
 | v1.26 | 2026-10-15 | **BR-IP-REG-025**：`RegistrationPatientDto`/`SubmitRegistrationRequest` 增人口学（国籍/民族/籍贯/婚姻/职业/现住址/工作单位/联系人）；`toModifyPatientProfileCommand` 三参叠写；登记后病案 bootstrap 自主档回填 `curr_addr_codes`/`napl_codes` 等；对齐 **AS v1.25** |
 | v1.25 | 2026-10-14 | **BR-IP-REG-024**：未开户按 `chargeIntent` 预填费用性质（医保默认市医保）；弹窗不单独展示意向字段；对齐 **AS v1.24** |
 | v1.24 | 2026-10-14 | `RegistrationEncounterDto`/`RegistrationQueueItemDto` 增 `chargeIntent`/`chargeIntentText`；**BR-IP-REG-024**；对齐 **AS v1.23** |

@@ -14,7 +14,7 @@ import { ElButton, ElDatePicker, ElInput, ElRadio, ElRadioGroup } from 'element-
 
 import SectionTitle from '#/components/layouts/section-title.vue';
 import PatientCard from '#/components/outpatient/patient-card.vue';
-import { useSingleDayDatePickerShortcuts } from '#/composables/use-single-day-date-picker-shortcuts';
+import { buildDefaultDateRangeShortcuts } from '#/utils/format/date-picker-shortcuts';
 
 import { toReturnPatientCardModel } from './return-patient-card-map';
 
@@ -34,23 +34,19 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
-  queueDateChange: [date: string | undefined];
+  queueDateRangeChange: [range: [string, string] | null];
   refresh: [];
   selectPatient: [patient: { id: string }];
 }>();
 
 const keyword = defineModel<string>('keyword', { required: true });
-const queueDate = defineModel<string>('queueDate', { required: true });
+/** 拟退 occurrence 日区间（默认近一周由父级组装） */
+const queueDateRange = defineModel<[string, string] | null>('queueDateRange', { required: true });
 /** 与门诊发药 pending/completed 同构，父级映射为 PENDING_REFUND / REFUNDED */
 const queueScope = defineModel<'completed' | 'pending'>('queueScope', { required: true });
 
-const { dateShortcuts, singleDayPopperClass } = useSingleDayDatePickerShortcuts(
-  () => queueDate.value,
-  (ymd) => {
-    queueDate.value = ymd;
-    emit('queueDateChange', ymd);
-  },
-);
+/** 区间快捷：今天 / 近一周 / 近一月等 */
+const dateRangeShortcuts = buildDefaultDateRangeShortcuts();
 
 const isQueueListRefreshing = ref(false);
 
@@ -63,6 +59,12 @@ function handleRefresh() {
   }, 400);
 }
 
+/** 日期区间变更：空值交给父级回退默认近一周 */
+function handleQueueDateRangeChange(value: [string, string] | null | undefined) {
+  emit('queueDateRangeChange', value ?? null);
+}
+
+/** 点选卡片：门诊退药队列一律按就诊主键回传 */
 function onPatientCardSelect(card: PatientCardPatient) {
   if ('patientType' in card && card.patientType === 'inpatient') {
     emit('selectPatient', { id: card.id });
@@ -90,15 +92,17 @@ function onPatientCardSelect(card: PatientCardPatient) {
       </ElInput>
       <div class="flex items-center gap-1.5">
         <ElDatePicker
-          v-model="queueDate"
+          v-model="queueDateRange"
           class="w-full flex-1"
-          type="date"
+          type="daterange"
+          unlink-panels
+          range-separator="至"
+          start-placeholder="产生退起"
+          end-placeholder="产生退止"
           format="YYYY-MM-DD"
           value-format="YYYY-MM-DD"
-          placeholder="请选择日期"
-          :shortcuts="dateShortcuts"
-          :popper-class="singleDayPopperClass"
-          @change="emit('queueDateChange', $event as string | undefined)"
+          :shortcuts="dateRangeShortcuts"
+          @change="handleQueueDateRangeChange"
         />
         <ElButton type="default" class="!px-2" :loading="props.loadingQueue" @click="handleRefresh">
           <RotateCw class="h-4 w-4" :class="{ 'animate-spin': isQueueListRefreshing }" />

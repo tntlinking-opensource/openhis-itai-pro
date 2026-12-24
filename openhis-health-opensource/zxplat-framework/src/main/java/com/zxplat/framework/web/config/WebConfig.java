@@ -93,7 +93,11 @@ public class WebConfig implements WebMvcConfigurer {
                     "/api/app/auth/getAvailableTenants",  // 获取租户列表不需要租户ID
                     "/api/app/auth/selectTenant",       // 选择租户写入会话，本身不依赖已有租户
                     "/api/app/tenant/**",               // 租户管理：列表/创建/更新/删除租户不依赖当前租户上下文
-                    "/api/integration/pacs-imaging/**"  // Orthanc C-STORE 回调：Controller 自行设租户
+                    "/api/integration/pacs-imaging/**", // Orthanc C-STORE 回调：Controller 自行设租户
+                    // CQS 完诊合规：无会话租户，仅令牌校验（含 await ASYNC 派发）
+                    "/api/app/cqsHookCompleteDecision/confirm",
+                    "/api/app/cqsHookCompleteDecision/decline",
+                    "/api/app/cqsHookCompleteDecision/awaitDecision"
                 )
                 .order(3);
 
@@ -112,7 +116,10 @@ public class WebConfig implements WebMvcConfigurer {
                     "/api/app/auth/getAvailableTenants",
                     "/api/app/auth/selectTenant",
                     "/api/app/tenant/**",
-                    "/api/integration/pacs-imaging/**"
+                    "/api/integration/pacs-imaging/**",
+                    "/api/app/cqsHookCompleteDecision/confirm",
+                    "/api/app/cqsHookCompleteDecision/decline",
+                    "/api/app/cqsHookCompleteDecision/awaitDecision"
                 )
                 .order(4);
 
@@ -131,7 +138,10 @@ public class WebConfig implements WebMvcConfigurer {
                     "/api/app/auth/getAvailableTenants",
                     "/api/app/auth/selectTenant",
                     "/api/app/tenant/**",
-                    "/api/integration/pacs-imaging/**"
+                    "/api/integration/pacs-imaging/**",
+                    "/api/app/cqsHookCompleteDecision/confirm",
+                    "/api/app/cqsHookCompleteDecision/decline",
+                    "/api/app/cqsHookCompleteDecision/awaitDecision"
                 )
                 .order(5);
 

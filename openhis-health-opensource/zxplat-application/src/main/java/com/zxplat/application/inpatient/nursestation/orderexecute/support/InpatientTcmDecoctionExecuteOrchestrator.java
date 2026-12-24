@@ -157,7 +157,8 @@ public class InpatientTcmDecoctionExecuteOrchestrator {
         // 代煎费用不写处方号；方关联在 SR.based_on
         item.setGenerateSourceEnum(GenerateSource.ORDER_EXECUTE.getCode());
         command.setItems(List.of(item));
-        Long parentChargeId = chargeItemDomainService.createPlannedChargeItemFromOrderExecution(command);
+        // Cmd：优先复用反结再生 PLANNED 代煎叶；无则新建（与诊疗执行同构）
+        Long parentChargeId = chargeItemDomainService.createOrReactivateOrderExecuteChargeFromExecution(command);
         // Cmd：诊疗账单落库后通用补写；代煎无子项则立即跳过
         activityDefinitionPackageChargePersistSupport.persistPackageChildChargeItemsAfterParent(
             parentChargeId, activityId, operatorId);
@@ -460,8 +461,7 @@ public class InpatientTcmDecoctionExecuteOrchestrator {
      */
     private Long requireDecoctionActivityId() {
         try {
-            return activityDefinitionQueryService.requireIdByExactName(
-                DoctorStationTcmConstants.DECOCTION_ACTIVITY_NAME);
+            return activityDefinitionQueryService.requireIdByExactBusNo(DoctorStationTcmConstants.DECOCTION_ACTIVITY_BUS_NO);
         } catch (RuntimeException ex) {
             throw new BusinessException(
                 ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT,

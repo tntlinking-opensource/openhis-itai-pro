@@ -47,6 +47,11 @@ public class WarehouseInventoryDetailItemModel {
     /** 库房位置主键。 */
     private Long warehouseId;
 
+    /**
+     * 货位主键（库存行 {@code location_store_id}；可空=库房级无货位行）。
+     */
+    private Long locationStoreId;
+
     /** 供应商标识。 */
     private Long supplierId;
 

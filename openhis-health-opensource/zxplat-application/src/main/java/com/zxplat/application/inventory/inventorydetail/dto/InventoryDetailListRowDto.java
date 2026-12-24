@@ -107,6 +107,17 @@ public class InventoryDetailListRowDto {
     @Schema(description = "库房主键")
     private Long warehouseId;
 
+    @JsonSerialize(using = ToStringSerializer.class)
+    /**
+     * 货位主键（库存行 {@code location_store_id}；无货位库房为空）。
+     */
+    @Schema(description = "货位主键")
+    private Long locationStoreId;
+
+    /** 货位名称（由货位主键装配；无货位时为空）。 */
+    @Schema(description = "货位名称")
+    private String locationStoreName;
+
     /** 库房名称。 */
 
     @Schema(description = "库房名称")

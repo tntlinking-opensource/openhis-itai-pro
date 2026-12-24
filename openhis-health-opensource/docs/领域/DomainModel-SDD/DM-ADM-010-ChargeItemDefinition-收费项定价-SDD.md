@@ -1,6 +1,6 @@
 # DM-ADM-010 ChargeItemDefinition 收费项定价 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-ADM-010-ChargeItemDefinition-收费项定价.md`（**v1.1.7**，本 SDD 假定该 DM 为当期锁定版本）  
+> **对应 DM**：`docs/领域/DomainModel/DM-ADM-010-ChargeItemDefinition-收费项定价.md`（**v1.1.13**，本 SDD 假定该 DM 为当期锁定版本）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：Financial（财务域 · 收费项定价管理）  
 > **聚合**：ChargeItemDefinition（子实体见 §4）
@@ -377,17 +377,17 @@
 
 **命令文件**：`RemovePricingByInstanceCommand.java`
 
-**字段全集**：`instanceTable`、`instanceId`、`operatorId`、`reason`
+**字段全集**：`instanceTable`、`instanceId`、`operatorId`
 
 | 绑定项 | 内容 |
 | ------ | ---- |
-| `entityInvariantMethod` | `ChargeItemDefinition.assertRemoveByProjectAllowed` |
-| `statusTransitionMethod` | `N/A` |
-| `repositoryChecks` | `ChargeItemDefinitionRepository.findByProjectKey` |
-| `eventPublishAnchor` | `new ChargeItemDefinitionRemovedByInstanceEvent(...); DomainEventPublisher.publish(event)` |
+| `entityInvariantMethod` | —（空命令/`instanceId` 空则跳过） |
+| `statusTransitionMethod` | `ACTIVE → INACTIVE`（**BR-CHGDEF-WR-003**；已 INACTIVE 跳过） |
+| `repositoryChecks` | `findAllByInstanceTableAndInstanceId` / `findAllByInstanceId`（未软删全集） |
+| `eventPublishAnchor` | `new PriceLineUpdatedEvent(id); DomainEventPublisher.publish(event)`（逐行） |
 | `unitTestCaseId` | `TC-CHGDEF-W-010` |
 
-**方法契约摘要**：前置条件为项目定位键有效且允许清理；持久化影响为按项目移除全部定价行；失败语义为项目不存在或不允许移除时报错；事件触发为发布 `ChargeItemDefinitionRemovedByInstanceEvent`。**注释锚点**：查找 -> 移除 -> 持久化 -> 事件。
+**方法契约摘要**：前置条件为实例主键有效；持久化影响为将该实例下当前 **ACTIVE** 行置 **INACTIVE**（**禁止软删**，保留 `ChargeItem.definition_id` 历史锚点）；失败语义为无（空命令跳过）；事件触发为发布 `PriceLineUpdatedEvent`。**注释锚点**：加载 -> 仅停用 ACTIVE -> 持久化 -> 事件。
 
 ---
 
@@ -400,12 +400,12 @@
 | 绑定项 | 内容 |
 | ------ | ---- |
 | `entityInvariantMethod` | `ChargeItemDefinition.assertBatchOverwriteAllowed` |
-| `statusTransitionMethod` | `N/A` |
+| `statusTransitionMethod` | `N/A`（新行 ACTIVE，**BR-CHGDEF-WR-001**） |
 | `repositoryChecks` | `ChargeItemDefinitionRepository.findByProjectKey` |
 | `eventPublishAnchor` | `new PriceBatchAddedEvent(...); DomainEventPublisher.publish(event)` |
 | `unitTestCaseId` | `TC-CHGDEF-W-011` |
 
-**方法契约摘要**：前置条件为输入行集合法且满足诊疗项目进价限制；持久化影响为项目维度全量覆盖（清旧写新），**新行均 `status_enum=ACTIVE`**；失败语义为任一行不合法整批回滚；事件触发为发布 `PriceBatchAddedEvent`。**注释锚点**：校验 -> 清旧 -> 写新 -> 事件。
+**方法契约摘要**：前置条件为输入行集合法且满足诊疗项目进价限制；持久化影响为批量写入新 ACTIVE 行（目录覆盖场景须先经 `removePricingByInstance` 停用旧 ACTIVE，**BR-CHGDEF-WR-003**）；失败语义为任一行不合法整批回滚；事件触发为发布 `PriceBatchAddedEvent`。**注释锚点**：校验 -> 写新 -> 事件。
 
 ---
 
@@ -468,6 +468,7 @@
 | BR-CHGDEF-QRY-002 | 同类型按 `priority DESC, created_at DESC` 取最新 |
 | BR-CHGDEF-QRY-003 | 全部查询统一在主表执行 |
 | BR-CHGDEF-WR-001 | 新建定价行 insert 须 `status_enum=ACTIVE`；`ensurePublicationStatusForInsert` + 实体 `@PrePersist` 兜底 |
+| BR-CHGDEF-WR-003 | 目录重建 `removePricingByInstance` 须 `ACTIVE→INACTIVE`，禁止软删历史定价行（账单 `definition_id` 锚点） |
 | BR-CHGDEF-QRY-004 | 当前价读路径仅 ACTIVE；`findAllDefinitionsByIdIn` 例外 |
 
 ---
@@ -477,11 +478,11 @@
 | 事件类名 | 事件类包路径 | 最小载荷（字段） | 触发方法 |
 | -------- | ------------ | ---------------- | -------- |
 | `PriceLineAddedEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `id,instanceTable,instanceId,priceType,lotNumber,amount,effectiveStart,effectiveEnd,priority` | `add*Price` |
-| `PriceLineUpdatedEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `id,instanceTable,instanceId,priceType,oldAmount,newAmount,occurredAt` | `update*Price`、`deactivateActivePriceLinesByCommand` |
+| `PriceLineUpdatedEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `id,instanceTable,instanceId,priceType,oldAmount,newAmount,occurredAt` | `update*Price`、`deactivateActivePriceLinesByCommand`、`removePricingByInstance` |
 | `PriceLineRemovedEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `id,instanceTable,instanceId,priceType,lotNumber` | `removePriceLine(内部)` |
 | `PriceBatchAddedEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `instanceTable,instanceId,addedLineIds` | `saveAllChargeItemDefinitions` |
 | `ChargeItemDefinitionInfoBatchUpdatedEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `instanceTable,instanceId,changedCommonFields` | `updatePricingItemInfo` |
-| `ChargeItemDefinitionRemovedByInstanceEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `instanceTable,instanceId,removedCount` | `removePricingByInstance` |
+| `ChargeItemDefinitionRemovedByInstanceEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `instanceTable,instanceId,removedCount` | （遗留；现 `removePricingByInstance` 改发 `PriceLineUpdatedEvent`） |
 | `PriceAdjustmentRecordedEvent` | `com.zxplat.domain.share.events.financial.chargeitemdefinition` | `id,instanceTable,instanceId,priceType,oldAmount,newAmount,adjustmentId` | `recordPriceAdjustment(编排)` |
 
 **发布时机**：全部 **beforeCommit**；载荷为最小业务键 + 关键快照。
@@ -490,11 +491,11 @@
 
 ## 8. 删除与可见性契约
 
-- 删除语义优先逻辑删除，保留历史追溯能力。
-- 按项目移除全量定价行仅在明确下架/重建场景执行。
+- 目录重建/覆盖旧价优先 **`ACTIVE→INACTIVE`**（**BR-CHGDEF-WR-003**），禁止软删历史定价行，保证账单 `definition_id` 可回查。
+- 当前价读路径仅 ACTIVE 且未软删（**BR-CHGDEF-QRY-004**）；`findAllDefinitionsByIdIn` 按主键快照加载不过滤 ACTIVE。
 - 批号价与稳定价共存时，查询侧先批号后回落。
 - 同项目公共字段应批量同步，避免多行展示不一致。
-- 所有查询默认排除 `isDeleted=true` 行。
+- 默认查询排除 `isDeleted=true` 行；历史账单锚点依赖未软删（含 INACTIVE）行。
 
 ---
 
@@ -575,6 +576,7 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-05 | 对齐 DM **v1.1.13**：**BR-CHGDEF-WR-003**；§5.1.10 `removePricingByInstance` 改为 `ACTIVE→INACTIVE` + `PriceLineUpdatedEvent`（代码先行回写） |
 | 2026-06-27 | 对齐 DM **v1.1.7**：**BR-CHGDEF-WR-001** 新建行须 `status_enum=ACTIVE`；§5.1.8/9/11 写契约补充 |
 | 2026-05-28 | **DM-SDD M1**：§5.2 十五读法签名对齐 Java `ChargeItemDefinitionQueryService`；对齐 DM **v1.1.1** |
 | 2026-05-28 | **对账收口**：与 `zxplat-core/zxplat-domain` 现行实现一致；本聚合**无** InpatientInfo/OutpatientInfo/OrderInfo ReadModel 消费（跨聚合读组装见 **DM-ADM-002** §6.2.18～20 · `EncounterContextFacade`）。 |（已迁至 EncounterContextReader / application.shared.encounter）

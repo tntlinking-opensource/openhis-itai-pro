@@ -388,6 +388,8 @@ public class DoctorStationAdviceFifoAllocationAssembler {
             }
             ReplaceFifoMedicationDispenseDraftsCommand.Segment segment = new ReplaceFifoMedicationDispenseDraftsCommand.Segment();
             segment.setLocationId(draft.getLocationId());
+            // 货位与批号同期写入发放命令分段
+            segment.setLocationStoreId(draft.getLocationStoreId());
             segment.setLotNumber(draft.getLotNumber().trim());
             segment.setQuantity(draft.getQuantity());
             segments.add(segment);
@@ -718,6 +720,8 @@ public class DoctorStationAdviceFifoAllocationAssembler {
             }
             ReplaceFifoDeviceDispenseDraftsCommand.Segment segment = new ReplaceFifoDeviceDispenseDraftsCommand.Segment();
             segment.setLocationId(draft.getLocationId());
+            // 货位与批号同期写入耗材发放命令分段
+            segment.setLocationStoreId(draft.getLocationStoreId());
             segment.setLotNumber(draft.getLotNumber().trim());
             segment.setQuantity(draft.getQuantity());
             segments.add(segment);

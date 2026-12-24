@@ -42,6 +42,11 @@ export interface PrintOptions<TSource = unknown> {
   ) => Record<string, unknown>;
   /** true 时打开屏幕预览，不走静默打印与审计 */
   preview?: boolean;
+  /**
+   * 预览弹窗内点「打印」前钩子：返回 false 则中止出纸（预览窗不关）。
+   * 用于病案首页等「预览免校、正式打印仍须保存校验」场景。
+   */
+  beforePreviewPrint?: () => boolean | Promise<boolean>;
   /** 库房单据当前纸张（三联单 / A4） */
   formPaperKind?: InvFormPaperKind;
   /** 库房单据三联单规格（整张 / 二等分 / 三等分） */

@@ -84,6 +84,20 @@ export function resolveWorkbenchListSourceLocationId(
   return resolveWorkbenchListPurposeLocationId(sourceLocationId);
 }
 
+/** 侧栏货位筛选：未选则 undefined（后端空则不限）。 */
+export function resolveOptionalWorkbenchLocationStoreId(
+  locationStoreId?: number | string | null,
+): string | undefined {
+  if (locationStoreId === undefined || locationStoreId === null) {
+    return undefined;
+  }
+  const s = String(locationStoreId).trim();
+  if (s === '') {
+    return undefined;
+  }
+  return preserveApiIdForRequest(locationStoreId) ?? s;
+}
+
 /** 列表行申请/制单时刻：待审核单 applyTime 可能为空，回落 occurrenceTime。 */
 export function resolveWorkbenchListRowTime(row: {
   applyTime?: string | null;

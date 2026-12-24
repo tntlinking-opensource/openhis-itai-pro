@@ -12,7 +12,7 @@
 >
 > **覆盖声明**：本稿以**药库↔药房调拨**场景及当期业务口述为基线，并与 **`apps/web-ele` 药库出库页** 可执行动作对齐；**正式定稿前**须用产品/UI 全量清单与实现对照片修订 **§1.4、§2、§4、§5**。
 >
-> **编码**：AS-INV-WHS-003 · **版本**：v0.14 · **日期**：2026-07-15
+> **编码**：AS-INV-WHS-003 · **版本**：v0.15 · **日期**：2026-12-07
 
 ---
 
@@ -53,6 +53,7 @@
 | **时间与操作者** | 与 **AS-INV-WHS-001/002** 一致：**制单时间**为明细 **`occurrence_time`**（前端传）；**`apply_time`** 仅在提交审批时服务端写入；**`approval_time`** 在同意/驳回时服务端写入；**`applicant_id`** 取会话医务人员；**`approver_id`** 取当前会话操作人；**`practitioner_id`** 须由前端在新建/修订**请求体 `practitionerId`** 传入。 |
 | **源/目的位置**     | **`source_location_id`**：扣减库存之药库；**`purpose_location_id`**：实物接收之药房（或产品允许之其它目的位置类型）；列表须展示 **「到何处」**（目的位置展示名）                                                                  |
 | **选品主表**       | 以 **库存（InventoryItem 及库存QueryService）** 为**主表**，**一行一批号**（不将同一物品多批汇总为一行）；每行须含 **效期** 与 **可用数量**（按请求 **`sourceLocationId`** 计算「可用量」口径，与 **DM-WKF-008** 一致）。**UI 约束（批号级选品）**：选品下拉/列表**必须展示 `lotNumber`（批号）**，以便同品多批区分；**不得**做成订货/进货（**IF-WHS-PO-11** / **IF-WHS-IN-11**）那种按产品定义一行、不显批号的展开方式。                                                                  |
+| **选品可用量展示（非整单位）** | 接口可用量为**拆零**；选品下拉与选中回填：包装/库存单位展示量出现小数时须以**最小单位**显示默认操作量（例：1 盒=8 支、剩 6 支 →「6 支」而非「0.75 盒」）；**禁止**对包装小数四舍五入；**最小单位允许小数，禁止对拆零量自动取整**。与盘点等同构（**AS-INV-WHS-007 BR-WHS-ST-014**） |
 | **库存自然键与可用量** | 与 **DM-WKF-008 §1.1 / §2.1 / §6.2.3**：`wkf_inventory_item` **业务唯一**为 **四元组** `(location_id, item_table, item_id, lot_number)`；**可用量**以 **ACTIVE**、未删、**`quantity > 0`**、无有效锁、未过期为准；选品/目录装配时**按库存行主键 `wkf_inventory_item.id`（`inventoryItemId`）** 回填 **`availableQuantity`**（**禁止**再按 **`item_id + 归一化批号` 聚合** 导致与保存前断言口径不一致）；**IF-WHS-SO-11** 请求可选 **`positiveQuantityOnly`**（非必传）：**`true`** 仅返回源库账面量 **> 0** 批号行，**`false`/未传** 不过滤数量 |
 | **初始化下拉**      | **IF-WHS-SO-01** 返回之药库源、药房目的、入库项目类型、**单据状态（SupplyStatus）** 等，**一律**使用 **OptionDto**（`value` / `label` / `sort`）；**禁止**为本接口自建专用下拉 DTO（与 **IF-PHA-IN-01** 对称，**SDD** 与 **OptionDto** 同源策略） |
 | **枚举口径**       | 凡 **`SupplyType` / `SupplyStatus`** 及库表 **`type_enum` / `status_enum`**，一律 **`getCode()`** 字符串（如 **`CABINET_STOCK_OUT`**、**`PHARMACY_STOCK_IN`**、**`AGREE`**）                                                                  |
@@ -400,6 +401,8 @@
 | `docs/应用/zxplat-application/AppService/AS-INV-PHA-001-药房入库单.md                          |
 
 
+| v0.15 | 2026-12-07 | **选品可用量展示**：§1.3 增「非整包装→最小单位」口径（与 **AS-INV-WHS-007 BR-WHS-ST-014** 同构）；代码先行回写 |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v0.14 | 2026-07-15 | **IF-WHS-SO-11**：请求增可选 **`positiveQuantityOnly`**（非必传；true=源库账面量>0）；与请领/调出/盘点/损益/领用等同构 |
 | v0.13 | 2026-07-14 | **IF-WHS-SO-12**：可关联请领列表 **按 `bus_no` 聚合一行一单**（`totalAmount` 合计）；QueryService 改走 **`countDistinctBusNo` 三件套**，禁止明细分页冒充选单；**`sourceLocationId=0`** 展开为当前用户可见全部药库（**`InventoryWarehouseConstants`**，与进货/INV 功能清单 §10.1 同构） |
 | v0.12 | 2026-07-14 | **选品主表 / IF-WHS-SO-11**：批号级选品 UI **必须展示 `lotNumber`（批号）**；区别于订货/进货产品定义展开；同构页（请领/调出/盘点/损益/领用等）一律遵循 |

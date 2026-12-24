@@ -47,6 +47,9 @@ public class GetPurchaseOrderDetailResponse {
     /** 目的药库主键（{@code purpose_location_id}，列表/门禁锚点）。 */
     private Long purposeLocationId;
 
+    /** 目的货位主键 purposeLocationStoreId。 */
+    private Long purposeLocationStoreId;
+
     /** 源位置类型持久化码（{@link com.zxplat.domain.share.enums.SupplyRequestType#getCode()}），订货场景多为 null。 */
     private String sourceTypeEnum;
 

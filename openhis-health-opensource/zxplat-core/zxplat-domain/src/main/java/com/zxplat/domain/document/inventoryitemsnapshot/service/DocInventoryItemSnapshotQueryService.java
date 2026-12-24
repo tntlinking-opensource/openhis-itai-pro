@@ -278,6 +278,9 @@ public class DocInventoryItemSnapshotQueryService {
             if (query.getWarehouseIds() != null && !query.getWarehouseIds().isEmpty()) {
                 predicates.add(root.get(FieldNameConstants.WAREHOUSE_ID).in(query.getWarehouseIds()));
             }
+            if (query.getLocationStoreId() != null) {
+                predicates.add(cb.equal(root.get(FieldNameConstants.LOCATION_STORE_ID), query.getLocationStoreId()));
+            }
             if (query.getSupplierIds() != null && !query.getSupplierIds().isEmpty()) {
                 predicates.add(root.get(FieldNameConstants.SUPPLIER_ID).in(query.getSupplierIds()));
             }
@@ -392,6 +395,7 @@ public class DocInventoryItemSnapshotQueryService {
         model.setItemId(entity.getItemId());
         model.setChargeItemDefinitionId(entity.getChargeItemDefinitionId());
         model.setWarehouseId(entity.getWarehouseId());
+        model.setLocationStoreId(entity.getLocationStoreId());
         model.setSupplierId(entity.getSupplierId());
         model.setProductBusNo(entity.getProductBusNo());
         model.setName(entity.getName());

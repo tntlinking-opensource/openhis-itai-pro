@@ -2,7 +2,7 @@
 
 > **限界上下文**：系统基础 · 频次管理  
 > **聚合类型**：实体聚合  
-> **版本**：v1.0.1 · **日期**：2026-05-28
+> **版本**：v1.0.2 · **日期**：2026-11-09
 
 ---
 
@@ -200,7 +200,7 @@ Frequency（聚合根）
 #### 6.1.1 新增频次（`createFrequency`）
 
 - **业务意义**：定义可复用的用药/执行频次主数据，供医嘱开立与执行计划展开引用。
-- **边界说明**：不写医嘱执行事实；PRN 等类型不生成固定时点（BR-FRQ-008）。
+- **边界说明**：不写医嘱执行事实；PRN 等类型不生成固定时点（BR-FRQ-008）；落库前按 `cycle_type` 清空他类型专用列（**BR-FRQ-011**）。
 - **入参**：频次名称、可选频次编码、周期类型、日执行时点、执行周期、周期单位、适用场景等。
 - **出参**：频次标识。
 - **前置条件**：BR-FRQ-001 名称非空；BR-FRQ-002 编码若填则全局唯一；日时点格式合法（BR-FRQ-007）。
@@ -212,12 +212,12 @@ Frequency（聚合根）
 #### 6.1.2 修改频次（`modifyFrequency`）
 
 - **业务意义**：调整周期、日时点、适用场景等可变属性，与临床路径变更对齐。
-- **边界说明**：BR-FRQ-003 频次编码不可改；BR-FRQ-010 并发带版本戳。
+- **边界说明**：BR-FRQ-003 频次编码不可改；BR-FRQ-010 并发带版本戳；**BR-FRQ-011** 按最终 `cycle_type` 清空本类型维护页不可编辑的周期专用列（禁止「非空覆盖」残留他类型字段）。
 - **入参**：频次标识、修改字段 Map。
 - **出参**：`—`。
 - **前置条件**：频次存在；命令不含编码变更。
 - **状态变化**：`N/A`（除显式改状态字段外）。
-- **聚合内影响**：部分列更新。
+- **聚合内影响**：部分列更新；切换/保存后他类型专用列置空（如日周期清空 `execution_period` / `execution_period_unit`）。
 - **事件输出**：`FrequencyModifiedEvent`。
 - **失败语义**：版本冲突、非法字段时拒绝。
 
@@ -299,6 +299,7 @@ Frequency（聚合根）
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.0.2 | 2026-11-09 | **模式 B 回写**：`modifyFrequency`/`createFrequency` 按 `cycle_type` 清空他类型列（BR-FRQ-011）；`computeExecutionTimePoints` 短间隔/周展开须认 `cycle_type` |
 | v1.0.1 | 2026-05-28 | **M1**：§6.1/§6.2 与 `FrequencyDomainService`/`FrequencyQueryService` 白名单对齐（5写+4读） |
 | v1.0 | — | 初版 |
 
@@ -318,6 +319,7 @@ Frequency（聚合根）
 | BR-FRQ-008 | 周期类型为"必要时"（PRN）时，不生成固定执行时间点 | PRN 不展开 |
 | BR-FRQ-009 | 删除前须评估是否被在执行中的医嘱引用 | 引用完整性保护（应用层编排） |
 | BR-FRQ-010 | 并发更新须带版本戳（concurrencyStamp） | 并发一致性 |
+| BR-FRQ-011 | 创建/修改落库前，按最终 `cycle_type` 清空本类型维护页不可编辑的周期专用列；读侧短间隔展开仅当 `cycle_type=interval` 且单位为 min/h，周展开仅当 `cycle_type=weekly` | 禁止切换周期类型后残留字段误导列表与执行展开 |
 | BR-FRQ-QRY-001 | 初始化与列表为只读或读多写少 | 与术语缓存策略见本稿 **§6.1** |
 | BR-FRQ-QRY-002 | 分页过滤须带租户（若多租户） | 与仓储约定一致 |
 | BR-FRQ-QRY-003 | `computeExecutionTimePoints` 为纯计算/只读，不修改频次主数据与医嘱聚合 | 与住院护士站 **IF-IP-EXE-01** 事务约定一致；**AS-IP-NUR-004** 长期计划点唯一展开入口 |
@@ -385,10 +387,10 @@ Frequency              MedicationRequest    ServiceRequest    Task(执行)     Q
 #### 处理
 
 1. **加载定义**：按 `rateCode`（或频次标识）读取频次行；须满足启用态及 **BR-FRQ-007**（`day_times` 格式合法）；未命中或已停用则按 **§6.2.3** 失败语义拒绝或返回空集（与实现约定择一，须在服务契约上统一）。
-2. **按周期类型展开**（与 **§4.1** 语义一致；**实现须完全读频次表字段，禁止写死魔法数**）：
-   - **日周期 / 间隔周期的「天」维度**：自 `startTime` 所在日历日起，按 **`day_interval` → `day_count` → `execution_period`（单位 d）** 优先级解析**日历日步进**（缺省 1）；对每个执行日将 `day_times` 时刻与日期组合为候选时点；**隔日 QOD = `day_interval=2`；隔两日 = `day_interval=3`**；
-   - **短间隔周期（min/h）**：当 `execution_period_unit` 为 min/h 时，自 `startTime` 起按 `execution_period` 累加生成候选时点（可与 `day_times` 组合策略以主数据为准）；
-   - **周周期**：按 `execution_period`（单位 wk，缺省 1 周）步进，日内时刻取自 `day_times`；
+2. **按周期类型展开**（与 **§4.1** 语义一致；**实现须完全读频次表字段，禁止写死魔法数**；**BR-FRQ-011** `cycle_type` 为分支权威，禁止仅凭残留单位/标志抢占路径）：
+   - **短间隔周期（min/h）**：仅当 **`cycle_type=interval`** 且 `execution_period_unit` 为 min/h 时，自 `startTime` 起按 `execution_period` 累加生成候选时点；
+   - **周周期**：仅当 **`cycle_type=weekly`** 时，按周步进（优先 `execution_period` 单位 wk，缺省 1 周），日内时刻取自 `day_times`；
+   - **日周期 / 间隔周期的「天」维度**（其余非 PRN）：自 `startTime` 所在日历日起，按 **`day_interval` → `day_count` → `execution_period`（单位 d）** 优先级解析**日历日步进**（缺省 1）；对每个执行日将 `day_times` 时刻与日期组合为候选时点；**隔日 QOD = `day_interval=2`；隔两日 = `day_interval=3`**；
    - **必要时（PRN）**：**不预生成**固定时点，直接得到空候选集（**BR-FRQ-008**）；
    - **固定总次数**：在候选生成过程中累计执行次数，达到 `total_execution_count` 即停止继续生成。
 3. **裁剪**：剔除 **`moment < startTime`** 或 **`moment > endTime`** 的候选时点（**BR-FRQ-004**）。若 **`endTime ≤ startTime`**，跳过展开，**直接返回空集**（**BR-FRQ-005**）。
@@ -436,7 +438,7 @@ Frequency              MedicationRequest    ServiceRequest    Task(执行)     Q
 >
 > - 详细设计以本稿 **§6.1** 与落库实现为准。
 
-*最后更新：2026-05-22 — 文档版本 v1.1：`computeExecutionTimePoints` 字段驱动展开（日/短间隔/周）对齐 **AS-IP-NUR-004**。*
+*最后更新：2026-11-09 — 文档版本 v1.0.2：BR-FRQ-011 周期类型字段互斥与展开认 `cycle_type`（代码先行回写）。*
 
 ---
 
@@ -465,4 +467,7 @@ Frequency              MedicationRequest    ServiceRequest    Task(执行)     Q
 | `listActiveFrequencies` |
 | `findById` |
 | `computeExecutionTimePoints` |
+| `invalidateFrequencyByRateCodeCache` |
+
+> 应用层运维入口：`FrequencyAppService.refreshFrequencyCache`（清空展开缓存 + `FrequencyOptionLoader` 下拉软缓存；对应维护页「刷新缓存」）。
 

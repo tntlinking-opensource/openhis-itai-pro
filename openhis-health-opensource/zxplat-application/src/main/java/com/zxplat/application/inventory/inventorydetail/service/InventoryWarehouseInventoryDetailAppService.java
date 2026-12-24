@@ -321,8 +321,8 @@ public class InventoryWarehouseInventoryDetailAppService {
         this.inventoryCatalogFilter.enrichResolvedDefinitionIds(query);
         this.inventoryCatalogFilter.enrichKeywordDefinitionIds(query);
         this.applyWarningModeToQuery(query, request.getWarningMode(), effectiveWarehouseIds);
-        // 默认按 py_str 升序（NULLS LAST）
-        Sort sort = Sort.by(Sort.Order.asc(FieldNameConstants.PY_STR));
+        // Pre：排序与 IF-10 快照一致（BR-INV-DTL-006：py_str + id）
+        Sort sort = warehouseInventoryDetailListSort();
         Pageable pageable = PageRequest.of(request.springPageIndex(), request.getBoundedPageSize(), sort);
         Page<WarehouseInventoryDetailItemModel> page;
         try {
@@ -337,8 +337,8 @@ public class InventoryWarehouseInventoryDetailAppService {
             InventoryDetailListRowDto dto = this.inventoryWarehouseInventoryDetailMapper.toListRowDto(model);
             rows.add(dto);
         }
+        // Asm：与 IF-10 共用 enrichRows，保证快照可读回与当时列表同装配
         this.enrichRows(rows);
-        // Asm：装配分页响应
         return PagedResultBuilder.build(
             new PageInventoryDetailCurrentResponse(),
             rows,
@@ -560,7 +560,8 @@ public class InventoryWarehouseInventoryDetailAppService {
             request, tenantId, resolvedBusNo, effectiveWarehouseIds);
         // Pre：重点药类型经药典预解析 item_id（静表无药典标识列）
         this.inventoryCatalogFilter.enrichSnapshotKeyDrugTypeDefinitionIds(query);
-        Sort sort = Sort.by(Sort.Order.asc(FieldNameConstants.PY_STR));
+        // Pre：排序与现库 IF-02 / 快照 IF-10 相同（BR-INV-DTL-006）
+        Sort sort = warehouseInventoryDetailListSort();
         Pageable pageable = PageRequest.of(request.springPageIndex(), request.getBoundedPageSize(), sort);
         Page<DocInventoryItemSnapshotRowQueryModel> page;
         try {
@@ -973,16 +974,25 @@ public class InventoryWarehouseInventoryDetailAppService {
     }
 
     /**
-     * 定时库存快照（IF-INV-DTL-10）：全量现库装配后批量写入静表。
+     * 定时库存快照（IF-INV-DTL-10）：按现库列表 IF-02 同口径全量落库。
+     *
+     * <p>契约（**BR-INV-DTL-019**）：当时无筛选打开「药库库存明细」能查出的行，备份单必须同一套——
+     * 同一空筛选查询、同一 {@link #warehouseInventoryDetailListSort}、同一 {@code enrichRows}；
+     * 查到什么写什么，不重排、不防重过滤、不静默截断。</p>
+     *
+     * <p>装载策略（**INV-DTL-SDD-R-008**）：一次按列表同序拉取至多
+     * {@link InventoryWarehouseDetailExportConstants#INVENTORY_DETAIL_SUM_MAX_ROWS} 行；
+     * 超上限抛 {@code WHS_DTL_211} 拒绝截断；落库按
+     * {@link InventoryWarehouseDetailExportConstants#INVENTORY_DETAIL_SNAPSHOT_PAGE_SIZE} 分批 INSERT。</p>
      *
      * <p>处理器 key {@code inventoryWarehouseInventoryDetail/executeInventoryDetailSnapshot}；
-     * cron 固定每日 {@code 0 5 0 * * ?}（00:05，**BR-INV-DTL-028**），与库房期初期末明细零点备份口径一致；
-     * <strong>住院滚费须错开为 {@code 0 10 0 * * ?}（00:10）</strong>，禁止与本任务同秒抢跑，避免备份长事务被拖死或滚费整单回滚；
-     * 启停由 zxplat-job 管理界面配置，并发策略建议 {@code DISALLOW}（BR-INV-DTL-021）。</p>
+     * cron 建议每日 {@code 0 5 0 * * ?}（00:05，**BR-INV-DTL-028**）；
+     * 住院滚费须错开为 {@code 0 10 0 * * ?}（00:10）；
+     * 并发策略 {@code DISALLOW}（**BR-INV-DTL-021**）。</p>
      *
      * <p>单号自然日 {@code D} 表示 {@code D} 日抓拍时刻库存，日结语义为 {@code (D-1)} 自然日日终（**BR-INV-SET-004**）。</p>
      *
-     * @throws BusinessException {@code WHS_DTL_101} 租户缺失；{@code WHS_DTL_211} 落库失败
+     * @throws BusinessException {@code WHS_DTL_101} 租户缺失；{@code WHS_DTL_211} 落库失败或超上限
      */
     @SchedulableJob("库存备份")
     public void executeInventoryDetailSnapshot() {
@@ -992,51 +1002,55 @@ public class InventoryWarehouseInventoryDetailAppService {
             throw new BusinessException(ErrorCodeConstants.WHS_DTL_101, "租户上下文缺失");
         }
         LocalDate today = LocalDate.now();
-        // Pre：日级幂等，当日已有 ABU 批次则跳过（BR-INV-DTL-020）
+        // Pre：日级幂等——当日已有成功 ABU 批次则跳过，避免同日双写（BR-INV-DTL-020）
         if (this.docInventoryItemSnapshotQueryService.existsSuccessfulBackupForDate(tenantId, today)) {
             log.info("库存明细快照跳过：租户 {} 当日 {} 已有成功批次", tenantId, today);
             return;
         }
         LocalDateTime snapshotTime = LocalDateTime.now();
         Long operatorId = this.systemOperatorResolver.getOperatorPractitionerId();
+        // Pre：空筛选查询 = IF-02 清空条件后的全量现库（BR-INV-DTL-019）
         WarehouseInventoryDetailPageQuery inventoryQuery = new WarehouseInventoryDetailPageQuery();
-        int pageSize = InventoryWarehouseDetailExportConstants.INVENTORY_DETAIL_SNAPSHOT_PAGE_SIZE;
-        Sort sort = Sort.by(Sort.Order.asc(FieldNameConstants.PY_STR));
-        Pageable firstPageable = PageRequest.of(0, pageSize, sort);
-        Page<WarehouseInventoryDetailItemModel> firstPage =
-            this.inventoryWarehouseInventoryDetailMapper.selectCurrentDetailPage(inventoryQuery, firstPageable);
-        if (firstPage.getTotalElements() == 0L) {
-            // 现库无明细时不落库、不分配 bus_no（R-012）；日级幂等依赖后续有库存时首次成功快照
+        Sort sort = warehouseInventoryDetailListSort();
+        int loadCap = InventoryWarehouseDetailExportConstants.INVENTORY_DETAIL_SUM_MAX_ROWS;
+        Pageable loadPageable = PageRequest.of(0, loadCap, sort);
+        // Cmd：一次按列表同序拉齐；禁止多页 OFFSET 在同拼音下漂移导致跨页重复 inventory_item_id 撞 UK
+        Page<WarehouseInventoryDetailItemModel> loadedPage =
+            this.inventoryWarehouseInventoryDetailMapper.selectCurrentDetailPage(inventoryQuery, loadPageable);
+        if (loadedPage.getTotalElements() == 0L) {
+            // 现库无明细：不落库、不消耗 bus_no（R-012）；日级幂等仍等后续有库存时首次成功
             log.info("库存明细快照：租户 {} 现库无明细，跳过错落库", tenantId);
             return;
         }
-        // Pre：确认现库有明细后再分配本自然日批次单号（ABU+yyyyMMdd+2位）
+        if (loadedPage.getTotalElements() > loadCap) {
+            // 超上限宁失败不截断，避免备份行集与 IF-02 全量不一致
+            throw new BusinessException(
+                ErrorCodeConstants.WHS_DTL_211,
+                "库存明细快照行数超过上限 " + loadCap + "，拒绝截断落库");
+        }
+        List<WarehouseInventoryDetailItemModel> models = loadedPage.getContent();
+        List<InventoryDetailListRowDto> rows = new ArrayList<>(models.size());
+        for (WarehouseInventoryDetailItemModel model : models) {
+            rows.add(this.inventoryWarehouseInventoryDetailMapper.toListRowDto(model));
+        }
+        // Asm：与 IF-02 同一 enrichRows；查到什么写什么
+        this.enrichRows(rows);
+        // Pre：确认有明细后再分配本自然日批次单号（ABU+yyyy-MM-dd+2 位）
         String busNo = this.businessSequenceService.getSeqByDay(
             AggregateTypeConstants.INVENTORY_DETAIL_SNAPSHOT_BACKUP,
             BusinessSequenceConstants.INVENTORY_DETAIL_SNAPSHOT_BUS_NO_SEQ_LENGTH);
-        int totalPages = firstPage.getTotalPages();
-        int pageNo = 1;
+        int writeChunkSize = InventoryWarehouseDetailExportConstants.INVENTORY_DETAIL_SNAPSHOT_PAGE_SIZE;
         int totalPersisted = 0;
-        while (pageNo <= totalPages) {
-            Page<WarehouseInventoryDetailItemModel> page;
-            if (pageNo == 1) {
-                page = firstPage;
-            } else {
-                Pageable pageable = PageRequest.of(pageNo - 1, pageSize, sort);
-                page = this.inventoryWarehouseInventoryDetailMapper.selectCurrentDetailPage(inventoryQuery, pageable);
-            }
-            List<WarehouseInventoryDetailItemModel> models = page.getContent();
-            List<InventoryDetailListRowDto> rows = new ArrayList<>();
-            for (WarehouseInventoryDetailItemModel model : models) {
-                rows.add(this.inventoryWarehouseInventoryDetailMapper.toListRowDto(model));
-            }
-            // Pre：与 IF-02 同等定价装配后映射冻结列
-            this.enrichRows(rows);
-            List<DocInventoryItemSnapshotRowCommand> snapshotRows = new ArrayList<>();
-            for (int index = 0; index < rows.size(); index++) {
+        int offset = 0;
+        int chunkNo = 1;
+        while (offset < rows.size()) {
+            int end = Math.min(offset + writeChunkSize, rows.size());
+            List<DocInventoryItemSnapshotRowCommand> snapshotRows = new ArrayList<>(end - offset);
+            for (int index = offset; index < end; index++) {
                 InventoryDetailListRowDto row = rows.get(index);
                 WarehouseInventoryDetailItemModel model = models.get(index);
                 if (row == null || model == null) {
+                    // 装配空槽跳过，不改变其余行顺序与内容
                     continue;
                 }
                 snapshotRows.add(this.inventoryWarehouseInventoryDetailMapper.toSnapshotRowCommand(row, model));
@@ -1049,17 +1063,31 @@ public class InventoryWarehouseInventoryDetailAppService {
                 cmd.setCreatedBy(operatorId);
                 cmd.setRows(snapshotRows);
                 try {
-                    // Cmd：批量 append 静表
+                    // Cmd：分批 append 静表（事实列映射见 Mapper#toSnapshotRowCommand）
                     totalPersisted = totalPersisted + this.docInventoryItemSnapshotDomainService.batchAppendSnapshots(cmd);
                 } catch (RuntimeException ex) {
-                    log.error("库存明细快照落库失败 tenantId={} busNo={} pageNo={}", tenantId, busNo, pageNo, ex);
+                    log.error("库存明细快照落库失败 tenantId={} busNo={} chunkNo={}", tenantId, busNo, chunkNo, ex);
                     throw new BusinessException(ErrorCodeConstants.WHS_DTL_211, "库存明细快照落库失败", ex);
                 }
             }
-            pageNo = pageNo + 1;
+            offset = end;
+            chunkNo = chunkNo + 1;
         }
         log.info("库存明细快照完成 tenantId={} busNo={} rows={}", tenantId, busNo, totalPersisted);
-        // Asm：任务成功由 ScheduledJobExecutionLog 记录（框架）
+        // Asm：成败由 ScheduledJobExecutionLog 记录（框架）
+    }
+
+    /**
+     * 现库列表、备份列表与 IF-10 快照共用排序（**BR-INV-DTL-006**）。
+     *
+     * <p>{@code py_str} 升序；同拼音再按主键 {@code id}，避免仅按拼音时 OFFSET 翻页不稳定。</p>
+     *
+     * @return 稳定排序
+     */
+    private static Sort warehouseInventoryDetailListSort() {
+        return Sort.by(
+            Sort.Order.asc(FieldNameConstants.PY_STR),
+            Sort.Order.asc(FieldNameConstants.ID));
     }
 
     /** 会话须具备用户主键，否则无法审计写路径与数据范围。 */
@@ -1249,6 +1277,9 @@ public class InventoryWarehouseInventoryDetailAppService {
             if (row.getWarehouseId() != null) {
                 locationIds.add(row.getWarehouseId());
             }
+            if (row.getLocationStoreId() != null) {
+                locationIds.add(row.getLocationStoreId());
+            }
         }
         Map<String, ProductDefinitionDisplayDto> products =
             this.productDefinitionDisplayTerminologyAssembler.loadAsMap(lookups);
@@ -1274,6 +1305,9 @@ public class InventoryWarehouseInventoryDetailAppService {
             }
             if (row.getWarehouseId() != null) {
                 row.setWarehouseName(locationNames.get(row.getWarehouseId()));
+            }
+            if (row.getLocationStoreId() != null) {
+                row.setLocationStoreName(locationNames.get(row.getLocationStoreId()));
             }
             if (row.getSupplierId() != null) {
                 row.setSupplierName(supplierNames.get(row.getSupplierId()));
@@ -1420,8 +1454,15 @@ public class InventoryWarehouseInventoryDetailAppService {
             this.productDefinitionDisplayTerminologyAssembler.loadSelectionTerminologyMaps();
         List<Long> locationIds = new ArrayList<>();
         for (InventoryDetailListRowDto row : rows) {
-            if (row != null && row.getWarehouseId() != null) {
+            if (row == null) {
+                continue;
+            }
+            if (row.getWarehouseId() != null) {
                 locationIds.add(row.getWarehouseId());
+            }
+            // 货位与库房同属 adm_location，一并批量取名
+            if (row.getLocationStoreId() != null) {
+                locationIds.add(row.getLocationStoreId());
             }
         }
         Map<Long, String> locationNames = this.locationQueryService.mapNamesByIds(locationIds);
@@ -1433,6 +1474,9 @@ public class InventoryWarehouseInventoryDetailAppService {
             }
             if (row.getWarehouseId() != null) {
                 row.setWarehouseName(locationNames.get(row.getWarehouseId()));
+            }
+            if (row.getLocationStoreId() != null) {
+                row.setLocationStoreName(locationNames.get(row.getLocationStoreId()));
             }
             if (row.getSupplierId() != null) {
                 row.setSupplierName(supplierNames.get(row.getSupplierId()));
@@ -1855,17 +1899,8 @@ public class InventoryWarehouseInventoryDetailAppService {
      * @return OptionDto 列表
      */
     private List<OptionDto> buildSupplierOptions() {
-        List<OptionDto> options = new ArrayList<>();
-        List<SupplierListItemQueryModel> suppliers = this.supplierQueryService.listSuppliers();
-        for (SupplierListItemQueryModel supplier : suppliers) {
-            if (supplier == null || supplier.getId() == null) {
-                continue;
-            }
-            OptionDto option = new OptionDto();
-            option.setValue(String.valueOf(supplier.getId()));
-            option.setLabel(supplier.getName());
-            options.add(option);
-        }
-        return options;
+        // 透出拼音/五笔，供库存明细筛选按拼音检索供应商
+        return com.zxplat.application.shared.supplier.SupplierSearchOptionSupport
+            .toNameOptions(this.supplierQueryService.listSuppliers());
     }
 }

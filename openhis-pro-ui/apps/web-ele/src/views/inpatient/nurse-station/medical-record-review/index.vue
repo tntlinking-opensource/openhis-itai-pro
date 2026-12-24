@@ -5,6 +5,7 @@ import { computed } from 'vue';
 
 import { ElEmpty } from 'element-plus';
 
+import { formatContractWithInsutype } from '#/chs/constants/reconciliation';
 import MedicalRecordForm from '#/components/outpatient/medical-record-form.vue';
 import InpatientPatientInfoHeader from '#/components/inpatient/patient-info-header.vue';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
@@ -47,7 +48,7 @@ const emrPatientInfo = computed(() => {
     gender: (patient.gender ?? '').trim(),
     age: patient.age == null ? '' : String(patient.age),
     phone: '',
-    insurance: (patient.feeType ?? '').trim(),
+    insurance: formatContractWithInsutype(patient.feeType, patient.insutype),
     medicalRecordNo: (patient.encounterBusNo ?? '').trim(),
     idCard: '',
     deptName: (patient.organizationName ?? '').trim(),

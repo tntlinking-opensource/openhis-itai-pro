@@ -89,6 +89,7 @@ export function useInventoryDocGridEdit<TRow extends object>(
   /** 新行 / 批量行进入表单模式 */
   async function enterRowFormMode(row: TRow, focusField?: string): Promise<void> {
     formModeRegistry.enter(row, options.config.rowKey);
+    await refreshInventoryDocGridRow(options.getGridApi(), row);
     await activateInventoryDocGridCell(
       buildSession(),
       row,

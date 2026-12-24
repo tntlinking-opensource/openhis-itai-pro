@@ -37,10 +37,14 @@ public class WarehouseDocumentDetailQueryModel {
     private String sourceTypeEnum;
     /** 源位置主键。 */
     private Long sourceLocationId;
+    /** 源货位主键（{@code wkf_supply_request.source_location_store_id}；未启用货位时为空）。 */
+    private Long sourceLocationStoreId;
     /** 目标位置类型持久化码。 */
     private String purposeTypeEnum;
     /** 目标位置主键。 */
     private Long purposeLocationId;
+    /** 目的货位主键（{@code wkf_supply_request.purpose_location_store_id}；未启用货位时为空）。 */
+    private Long purposeLocationStoreId;
     /**
      * 领用科室（行政 Organization 主键；库列 {@code consuming_organization_id}）。
      *

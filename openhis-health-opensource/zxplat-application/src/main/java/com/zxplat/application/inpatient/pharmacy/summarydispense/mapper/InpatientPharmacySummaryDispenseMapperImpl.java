@@ -15,6 +15,7 @@ import com.zxplat.application.inpatient.pharmacy.summarydispense.response.Dispen
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.GetMedicationSummaryDispenseDetailResponse;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.PagePendingMedicationSummarySlipsResponse;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.RejectSummaryDispenseResponse;
+import com.zxplat.application.inpatient.pharmacy.summarydispense.response.SupplementSummaryDispenseTracesResponse;
 import com.zxplat.domain.administration.location.service.LocationQueryService;
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
@@ -24,6 +25,7 @@ import com.zxplat.domain.medication.medicationdispense.command.CompleteSummaryDi
 import com.zxplat.domain.share.constants.InpatientPharmacySummaryDispenseConstants;
 import com.zxplat.domain.share.enums.SupplyStatus;
 import com.zxplat.domain.share.enums.SupplyType;
+import com.zxplat.domain.workflow.supplydelivery.command.AssignTraceNoToCompletedSummaryDeliveryCommand;
 import com.zxplat.domain.workflow.supplydelivery.command.CreateSummarySupplyDeliveryCommand;
 import com.zxplat.domain.workflow.supplydelivery.command.UpdateCompletedStatusBatchCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.AgreeRequestCommand;
@@ -393,6 +395,74 @@ public class InpatientPharmacySummaryDispenseMapperImpl implements InpatientPhar
         } else {
             response.setMessage(InpatientPharmacySummaryDispenseConstants.REJECT_SUCCESS_MESSAGE);
         }
+        return response;
+    }
+
+    /**
+     * IF-IPS-07：已发药汇总补扫命令（供应行 id → 追溯码）。
+     *
+     * @param operatorId             操作人
+     * @param traceBySupplyRequestId 供应行 id → 追溯码
+     * @return 领域命令
+     */
+    @Override
+    public AssignTraceNoToCompletedSummaryDeliveryCommand toAssignTraceNoToCompletedSummaryDeliveryCommand(
+        Long operatorId,
+        Map<Long, String> traceBySupplyRequestId
+    ) {
+        AssignTraceNoToCompletedSummaryDeliveryCommand command =
+            new AssignTraceNoToCompletedSummaryDeliveryCommand();
+        command.setOperatorId(operatorId);
+        List<AssignTraceNoToCompletedSummaryDeliveryCommand.Item> items = new ArrayList<>();
+        if (traceBySupplyRequestId != null) {
+            for (Map.Entry<Long, String> entry : traceBySupplyRequestId.entrySet()) {
+                if (entry == null || entry.getKey() == null) {
+                    continue;
+                }
+                String traceNo = entry.getValue();
+                // 空白码不入命令行
+                if (traceNo == null || traceNo.trim().isEmpty()) {
+                    continue;
+                }
+                AssignTraceNoToCompletedSummaryDeliveryCommand.Item item =
+                    new AssignTraceNoToCompletedSummaryDeliveryCommand.Item();
+                item.setSupplyRequestId(entry.getKey());
+                item.setTraceNo(traceNo.trim());
+                items.add(item);
+            }
+        }
+        command.setItems(items);
+        return command;
+    }
+
+    /**
+     * IF-IPS-07：补扫成功响应（含跳过已扫提示）。
+     *
+     * @param assignedLineCount           本轮空→有行数
+     * @param skippedAlreadyAssignedCount 已扫跳过行数
+     * @return 写响应
+     */
+    @Override
+    public SupplementSummaryDispenseTracesResponse toSupplementSummaryDispenseTracesResponse(
+        int assignedLineCount,
+        int skippedAlreadyAssignedCount
+    ) {
+        SupplementSummaryDispenseTracesResponse response = new SupplementSummaryDispenseTracesResponse();
+        response.setAssignedLineCount(assignedLineCount);
+        response.setSkippedAlreadyAssignedCount(skippedAlreadyAssignedCount);
+        // 无新增落库：提示已扫或未填
+        if (assignedLineCount <= 0) {
+            response.setMessage(InpatientPharmacySummaryDispenseConstants.SUPPLEMENT_TRACE_NO_CHANGE_MESSAGE);
+            return response;
+        }
+        StringBuilder message = new StringBuilder();
+        message.append(InpatientPharmacySummaryDispenseConstants.SUPPLEMENT_TRACE_SUCCESS_MESSAGE);
+        message.append("（").append(assignedLineCount).append(" 行）");
+        // 有跳过行时附带说明，避免误以为全部覆盖
+        if (skippedAlreadyAssignedCount > 0) {
+            message.append("，已扫跳过 ").append(skippedAlreadyAssignedCount).append(" 行");
+        }
+        response.setMessage(message.toString());
         return response;
     }
 

@@ -6,6 +6,7 @@ package com.zxplat.plugin.chs.application.notice.support;
 
 import com.zxplat.plugin.chs.application.notice.support.dto.NoticeApplyJob;
 import com.zxplat.plugin.chs.domain.notice.command.ApplyNoticeDocCommand;
+import com.zxplat.plugin.chs.domain.notice.command.RunComplianceCommand;
 import com.zxplat.plugin.chs.domain.notice.model.ApplyNoticeDocResult;
 import com.zxplat.plugin.chs.domain.notice.model.NoticeDocView;
 import com.zxplat.plugin.chs.domain.notice.queryservice.CatalogNoticeDocQueryService;
@@ -15,7 +16,9 @@ import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.infrastructure.multitenancy.TenantContext;
 import com.zxplat.framework.core.infrastructure.multitenancy.TenantUtils;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -35,21 +38,33 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 异步应用工作流：单文件内分批短事务；支持勾选多文件串行应用并暴露进度。
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class NoticeApplyWorkflow {
 
     private final CatalogNoticeApplyDomainService catalogNoticeApplyDomainService;
     private final CatalogNoticeDocQueryService catalogNoticeDocQueryService;
+    private final NoticeComplianceWorkflow noticeComplianceWorkflow;
     private final TenantContext tenantContext;
     private final ConcurrentHashMap<String, NoticeApplyJob> jobs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, AtomicBoolean> runningFlags = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, String> runningDocJobs = new ConcurrentHashMap<>();
-    private final ExecutorService applyExecutor = Executors.newSingleThreadExecutor(r -> {
+    /** 每任务独立工作线程，避免大文件应用占满单线程导致其它任务长期「排队中」（JDK17 无虚拟线程 API）。 */
+    private final ExecutorService applyExecutor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "chs-notice-apply");
         t.setDaemon(true);
         return t;
     });
+
+    /**
+     * 进程重启后清空内存锁（DB 中 APPLYING 可续跑；此处仅释放误占用的并发标记）。
+     */
+    @PostConstruct
+    void clearStaleInMemoryLocks() {
+        runningDocJobs.clear();
+        runningFlags.clear();
+    }
 
     /**
      * 启动单文件异步应用。
@@ -182,7 +197,7 @@ public class NoticeApplyWorkflow {
             tenantContext.setCurrentTenantId(job.getTenantId());
             try {
                 job.setStatus(NoticeApplyJob.STATUS_RUNNING);
-                job.setMessage("应用中");
+                job.setMessage("应用中（已分配执行线程）");
                 runRemaining(job);
                 if (job.getRemainingDocIds().isEmpty()) {
                     job.setCurrentDocId(null);
@@ -190,6 +205,7 @@ public class NoticeApplyWorkflow {
                     job.setDocProcessed(job.getDocTotal());
                     job.setStatus(NoticeApplyJob.STATUS_SUCCEEDED);
                     job.setMessage("应用完成");
+                    scheduleComplianceRerun(job);
                 } else {
                     job.setStatus(NoticeApplyJob.STATUS_FAILED);
                     if (job.getMessage() == null || job.getMessage().isBlank()) {
@@ -242,6 +258,23 @@ public class NoticeApplyWorkflow {
             job.setDocProcessed(job.getDocProcessed() + 1);
             runningDocJobs.remove(docId, job.getJobId());
         }
+    }
+
+    /** 应用主流程结束后异步重算合规，避免大库同步待办拖住执行线程。 */
+    private void scheduleComplianceRerun(NoticeApplyJob job) {
+        applyExecutor.execute(() -> {
+            try {
+                tenantContext.setCurrentTenantId(job.getTenantId());
+                RunComplianceCommand command = new RunComplianceCommand();
+                command.setTenantId(job.getTenantId());
+                command.setOperatorId(job.getOperatorId());
+                noticeComplianceWorkflow.rerunNoticeCompliance(command);
+            } catch (Exception ex) {
+                log.warn("[notice-apply] compliance rerun after apply failed: {}", ex.getMessage());
+            } finally {
+                tenantContext.clear();
+            }
+        });
     }
 
     private void releaseDocLocks(NoticeApplyJob job) {

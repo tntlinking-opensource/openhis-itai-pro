@@ -2,7 +2,7 @@
 
 > **限界上下文**：财务域 · 收费明细管理  
 > **聚合类型**：实体聚合（单表聚合）  
-> **版本**：v1.6.28
+> **版本**：v1.6.46
 
 ---
 
@@ -201,15 +201,19 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 | 开立科室标识   | `requesting_org_id`      | `Long`                   | 否   | 开立科室 ID                                                                                                                 |
 | 成本科室标识   | `cost_org_id`            | `Long`                   | 否   | 成本科室 ID                                                                                                                 |
 | 数量值      | `quantity_value`         | `BigDecimal`             | 是   | 数量                                                                                                                      |
+| 申请退费拟退量 | `requested_refund_quantity` | `BigDecimal`          | 否   | 门诊**数量半退**申请时写入的 UI 拟退量；空=整行拟退。保留量=`quantity_value`−本字段；与退药/退耗临床量无关（**BR-CHG-015** / **AS-OP-DOR-004 BR-DRA-005**）。仅 `SETTLED→REFUNDING` 落库；撤销申请清空；半退再生新行**不得**继承 |
 | 数量单位     | `quantity_unit`          | `String`                 | 是   | 单位                                                                                                                      |
 | 单价       | `unit_price`             | `BigDecimal`             | 是   | 单价                                                                                                                      |
 | 总价       | `total_price`            | `BigDecimal`             | 是   | 总价（原始金额）                                                                                                                |
 | 项目定义标识   | `definition_id`          | `Long`                   | 是   | 关联收费项定价聚合根的 ID                                                                                                          |
 | 定价明细标识   | `def_detail_id`          | `Long`                   | 否   | 定价明细 ID（组套子项）                                                                                                           |
 | 原价       | `base_amount`            | `BigDecimal`             | 是   | 原价                                                                                                                      |
-| 折后金额     | `discount_amount`        | `BigDecimal`             | 是   | 折后金额                                                                                                                    |
+| 折后金额     | `discount_amount`        | `BigDecimal`             | 是   | 折后应收：折率结算后为折后价；**金额/抹零路径保持原价**（整单优惠不摊行）                                                                 |
 | 附加金额     | `surcharge_amount`       | `BigDecimal`             | 是   | 附加费用                                                                                                                    |
-| 系统优惠金额   | `system_discount_price`  | `BigDecimal`             | 否   | 系统自动优惠的金额                                                                                                               |
+| 系统优惠金额   | `system_discount_price`  | `BigDecimal`             | 否   | 行优惠额（原价−折后）；**仅折率路径有意义**；金额路径不摊行，本字段不写抹零分摊额                                                         |
+| 结算折扣率    | `settle_discount_rate`   | `BigDecimal`             | 否   | 折率路径快照 (0,1]；**金额/抹零路径必须为空**（可用有无本字段区分折率 vs 金额）                                                         |
+| 结算折扣来源   | `settle_discount_source_enum` | `String`            | 否   | `NONE` / `CONFIG` / `CASHIER` / **`AMOUNT`**（整单金额优惠参与行）                                                         |
+| 结算折扣套餐编号 | `settle_discount_package_bus_no` | `String`          | 否   | 本行结算命中的套餐 `bus_no`；空=未参与；与支付头 `discount_package_bus_no` 同笔对齐                                                     |
 | 人工调价金额   | `manual_adjusted_price`  | `BigDecimal`             | 否   | 人工调价的金额                                                                                                                 |
 | 改价原因编码   | `override_reason_code`   | `String`                 | 否   | 改价原因编码                                                                                                                  |
 | 改价原因说明   | `override_reason_text`   | `String`                 | 否   | 改价原因说明                                                                                                                  |
@@ -226,7 +230,7 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 | 打印次数     | `print_count`            | `Integer`                | 否   | 发票/收据打印次数                                                                                                               |
 | 账户标识     | `account_id`             | `Long`                   | 是   | 关联账户聚合根的 ID（自费/医保）                                                                                                      |
 | 机构标识     | `org_id`                 | `Long`                   | 是   | 机构 ID                                                                                                                   |
-| 退费关联标识   | `refund_id`              | `Long`                   | 否   | 退费/冲销/再生关联 ID（**同字段双义，须结合数量符号区分**）。① **冲销负向行**（§6.1.3a）：数量非正，`refund_id`→被冲正向源行；② **反结/半退再生正向行**（§6.1.12a / **BR-CHG-015**）：数量为正，`refund_id`→源 `SETTLED` 行（血缘，**非**已冲销）。判定冲销留痕用实体 `isPricingOffsetLine()`（数量非正且 `refund_id` 非空）；**禁止**仅凭 `refund_id != null` 排除再生正向行。半退重开与 **DM-FIN-002** **BR-PMR-017** 编排一致                                                                                                         |
+| 退费关联标识   | `refund_id`              | `Long`                   | 否   | 退费/冲销/再生关联 ID（**同字段双义，须结合数量/金额符号区分**）。① **冲销负向行**（§6.1.3a / §6.1.12a）：数量非正**或**金额为负，`refund_id`→被冲**正向**源行（反结再生后优先挂同批正向再生叶；**禁止** refund→refund）；② **反结/半退再生正向行**（§6.1.12a / **BR-CHG-015**）：数量与金额均为正，`refund_id`→源 `SETTLED` 行（血缘，**非**已冲销）。判定冲销留痕用实体 `isPricingOffsetLine()`；判定再生正向叶用 `isReverseSettleWorkingLeaf()`（`refund_id` 非空且非冲销负向）。读侧轧差/医保 init / 费用明细取消类标红经 `isOffsetChargeLine` / `isPricingOffsetLine`，**禁止**仅凭 `refund_id != null`。半退重开与 **DM-FIN-002** **BR-PMR-017** 编排一致                                                                                                         |
 | 就诊诊断绑定有序 ids 串 | `encounter_diagnosis_ids` | `String` | 否 | 有序逗号分隔的就诊诊断主键；挂费自请求拷贝；结算 2203 按此多诊上传（首位仅 maindiag/分组代表，不经 Condition） |
 
 | 中医标识     | `tcm_flag`               | `Boolean`                | 否   | 中医项目标识（`true`=中医，`false`=西医）                                                                                            |
@@ -262,10 +266,13 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 | `ORDER_EXECUTE` | `order-execute` | 医嘱执行 |
 | `AUTO_ROLL_FEES` | `auto-roll-fees` | 自动滚费 |
 | `PHYSICAL_EXAM_GROUP` | `physical-exam-group` | 团检套餐 |
-| `ANESTHESIA_EXECUTE` | `anesthesia-execute` | 麻醉执行（与 `ORDER_EXECUTE` 同属**执行族**，`GenerateSource#isOrderExecuteFamilyCode`） |
-| `ANESTHESIA_PRICING` | `anesthesia-pricing` | 麻醉划价（与 `NURSE_PRICING` 同属护士站划价族） |
+| `ANESTHESIA_EXECUTE` | `anesthesia-execute` | 麻醉执行（与 `ORDER_EXECUTE` / `SURGERY_EXECUTE` 同属**执行族**，`GenerateSource#isOrderExecuteFamilyCode`） |
+| `ANESTHESIA_PRICING` | `anesthesia-pricing` | 麻醉划价（与 `NURSE_PRICING` / `SURGERY_PRICING` 同属护士站划价族） |
+| `SURGERY_EXECUTE` | `surgery-execute` | 手术执行（手麻执行分码；费用明细来源/活动类型一律「手术执行」） |
+| `SURGERY_PRICING` | `surgery-pricing` | 手术划价（手麻计费挂手术父项；来源/活动类型一律「手术划价」，冲销「手术冲销」） |
+| `HALF_REFUND_REOPEN` | `half-refund-reopen` | 门诊半退系统自动重开账单行（业务等同医生重开后再收费；仅分码可辨认） |
 
-> **存储口径**：对应主表字段 `generate_source_enum`，与 **`GenerateSource#getCode()`** 一一对应；**禁止**数字串作身份。取消执行账单逻辑删须覆盖**执行族**（`order-execute` + `anesthesia-execute`），见 §6.1.5a。
+> **存储口径**：对应主表字段 `generate_source_enum`，与 **`GenerateSource#getCode()`** 一一对应；**禁止**数字串作身份。取消执行账单逻辑删须覆盖**执行族**（`order-execute` + `anesthesia-execute` + `surgery-execute`），见 §6.1.5a。手麻划价/执行分码后，费用明细「来源」列与汇总「活动类型」须同文，禁止再展示「护士划价 / 医嘱执行」。
 
 ### 4.3 收费上下文（ChargeItemContext）
 
@@ -445,9 +452,10 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 - **出参**：—。
 - **前置条件**：锚点参数完整；同锚点下若存在 **`SETTLED`/`REFUNDING`/`REFUNDED`** 等不可回退状态则整批拒绝（**BR-CHG-002**；反结链上已被再生叶替代的源 `SETTLED` 不参与 Gate，见 **BR-IP-RVS-011**）；仅冲销 **正向**（数量>0、**非** `isPricingOffsetLine()`）且尚未被冲销负向行对冲的 **`PENDING_SETTLEMENT` + 站内划价来源** 行（含反结再生正向，其 `refund_id` 可非空）。
 - **状态变化**：原行保持 `PENDING_SETTLEMENT`；新冲销行 `N/A -> PENDING_SETTLEMENT`（负数量/负金额，`refund_id`→本批正向源）。
-- **聚合内影响**：按 `encounterId` + `serviceTable` + `serviceIds` 批量加载；插入冲销行；无待冲销行静默跳过。
+- **聚合内影响**：按 `encounterId` + `serviceTable` + `serviceIds` 批量加载；**先落父/普通冲销行，再落子冲销行**；带子项诊疗子冲销的 `parent_id` 挂到本批新落的冲销父（镜像 `A→A1/A2` 为 `-A→-A1/-A2`），禁止子冲销仍挂原正向父；无待冲销行静默跳过。
 - **事件输出**：`NursePricingChargeItemOffsetEvent`（逐条，含 `offsetChargeItemId`、`sourceChargeItemId`、`encounterId`）。
 - **失败语义**：锚点参数不完整 → `CHARGE_ITEM_INVALID_ARGUMENT`；已结算/退费中 → `CHARGE_ITEM_INVALID_STATUS`；无待冲销行静默。
+- **医保上传口径（读侧配合）**：未成功上传前已全额冲销的成对费用，2204/2301 展开根须同时排除冲销负向父与被其对冲的正向父（整组不传）；已上传后再冲销走平台撤流水，不在此用负向树重传。
 
 > **历史**：原 `voidNursePricingChargeItemsByServiceAnchors`（物理删除）与 `NursePricingChargeItemRemovedEvent` 已由本方法替代；IF-IP-PRC-06 不再调用物理删。
 
@@ -576,29 +584,59 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 - **事件输出**：`ChargeItemExecutionCancelledEvent`。
 - **失败语义**：禁止回退的前态下拒绝。
 
-#### 6.1.5a 执行新建账单逻辑删除（`voidOrderExecuteChargeItemsByProcedureIds`）
+#### 6.1.5a 执行族待结算回退-未发（`voidOrderExecuteChargeItemsByProcedureIds`）
 
-- **业务意义**：取消执行时，逻辑删除执行新建的 **`PENDING_SETTLEMENT` + 执行族** 行（**`order-execute` / `anesthesia-execute`**，`GenerateSource#isOrderExecuteFamilyCode`；**AS-IP-NUR-012 BR-IP-CXL-008**）。麻醉申请（AA）执行入账分码后须与普通医嘱执行同轨 void，避免 Procedure 已 CANCEL、费用仍待结算。
-- **边界说明**：按 `procedureId` 定位；长临统一走本方法（不替代 **6.1.4l** 历史临时逆激活）；不替代 **6.1.5**（门诊/草稿回退 `DRAFT`）；**不**删划价/滚费等非执行族来源。
-- **入参**：`VoidOrderExecuteChargeItemsByProcedureIdsCommand`（`procedureIds` 集合）。
+- **业务意义**：取消执行时**未发/无核发发放**路径回退执行族 **`PENDING_SETTLEMENT`** 行（**`order-execute` / `anesthesia-execute` / `surgery-execute`**；**AS-IP-NUR-012 BR-IP-CXL-008**）。
+- **边界说明**：按 `procedureId` 定位；**源 `SETTLED` 冻结**。待结算执行族正向行（含反结再生叶）→ **逻辑删**；冲销负向/非执行族跳过。**禁止**用于已核发取消（须 **6.1.5a2**）。**禁止**改成 `PLANNED`。
+- **入参**：`VoidOrderExecuteChargeItemsByProcedureIdsCommand`（`procedureIds`）。
 - **出参**：—。
-- **前置条件**：同 `procedureId` 关联行若含 **`SETTLED/REFUNDING/REFUNDED`** 则整批拒绝（`BR-CHG-002`）。
-- **状态变化**：命中行逻辑删除（软删）。
-- **聚合内影响**：移除执行计费事实，保留审计链。
+- **前置条件**：同 procedure 若含未被再生替代的 **`SETTLED/REFUNDING/REFUNDED`** → 整批拒绝（`BR-CHG-002`）。
+- **状态变化**：命中待结算正向行 → 软删。
 - **事件输出**：`ChargeItemExecutionCancelledEvent`（逐条）。
-- **失败语义**：已结算/退费链路拒绝；无命中行静默跳过。
+- **失败语义**：已结算/退费链路拒绝；无命中静默跳过。
 
-#### 6.1.5b 按主键集合删除待结算 ORDER_EXECUTE 行（`voidPendingOrderExecuteChargeItemsByChargeItemIds`）
+#### 6.1.5a2 执行族待结算冲销-已核发（`offsetOrderExecuteChargeItemsByProcedureIds`）
 
-- **业务意义**：**代煎费刷新**（**BR-IP-TCM-008**）执行前 void 同就诊同方同 `occurrence` 未结算代煎费；亦可供应用层按 id 精确删单条执行费。
-- **边界说明**：仅删 **`PENDING_SETTLEMENT` + `ORDER_EXECUTE`** 命中行；**不**替代 **6.1.5a**（按 `procedureId` 批量逻辑删）。
+- **业务意义**：取消执行时**已核发**（同槽仍有 COMPLETED 正向发放）路径：原待结算执行族正向行**保留**，再落数量/金额取反的冲销行（同划价 IF-IP-PRC-06；**BR-IP-CXL-008**）。
+- **边界说明**：结算占用对父行 `total_price` 代数加总轧净为 0；发放/日结计价 Query **排除** `isPricingOffsetLine`，退药对正向账取负，禁止双重扣减。**禁止**已核发路径软删活账；**禁止**改成 `PLANNED`。冲销负向行 **`occurrence_time` 继承源正向行**（与执行业务日成对进窗）；**禁止**写取消操作墙钟导致费用明细按日筛只露正数。划价冲销（§6.1.3a）仍可写操作时刻。
+- **入参**：`OffsetOrderExecuteChargeItemsByProcedureIdsCommand`（`procedureIds`、`operatorId`）。
+- **出参**：—。
+- **前置条件**：同 **6.1.5a** Gate；已存在冲销负向则幂等跳过对应源。
+- **状态变化**：正向行不变；新增冲销负向 `PENDING_SETTLEMENT`（`refund_id`→原行；`occurrence_time`=源行）。
+- **事件输出**：`NursePricingChargeItemOffsetEvent`（逐条冲销行）。
+- **失败语义**：同 **6.1.5a**。
+
+#### 6.1.5a3 退药驳回作废待结算冲销负向（`voidPendingOffsetChargesAfterReturnReject`）
+
+- **业务意义**：药房驳回待退后，逻辑删除该执行上待结算冲销负向账，原正向账继续有效。不新建账单。
+- **边界说明**：已结算、退款中、已退款整批拒绝。不改正向数量和金额。
+- **入参**：原执行主键、操作人。
+- **出参**：—。
+- **状态变化**：冲销负向行 `is_deleted=true`；正向行不变。
+- **失败语义**：费用已结算或退款时拒绝。
+
+#### 6.1.5b 按主键集合回退待结算 ORDER_EXECUTE 行（`voidPendingOrderExecuteChargeItemsByChargeItemIds`）
+
+- **业务意义**：**代煎费刷新**（**BR-IP-TCM-008**）执行前 void 同就诊同方同 `occurrence` 未结算代煎费；与 **6.1.5a** 同口径（待结算正向含再生叶统一软删）。
+- **边界说明**：仅处理 **`PENDING_SETTLEMENT` + `ORDER_EXECUTE`**；冲销负向跳过；**禁止**改成待收费。
 - **入参**：`Collection<Long> chargeItemIds`（主键集合，去重后批量 `findAllByIdIn`）。
 - **出参**：—。
 - **前置条件**：无结算 Gate（调用方 Pre 已收窄 id）；无命中行静默跳过。
-- **状态变化**：命中行逻辑删除（软删）。
-- **聚合内影响**：移除指定执行计费事实。
-- **事件输出**：`ChargeItemExecutionCancelledEvent`（逐条，`deleteAll` 后发布）。
+- **状态变化**：命中行 → 软删。
+- **聚合内影响**：同 **6.1.5a**。
+- **事件输出**：`ChargeItemExecutionCancelledEvent`（逐条）。
 - **失败语义**：无。
+
+#### 6.1.5c 执行计费新建或复用反结再生叶（`createOrReactivateOrderExecuteChargeFromExecution`）
+
+- **业务意义**：护士站诊疗/代煎执行计费；若同锚点同计划时刻仍存在历史残留反结再生 **`PLANNED`** 父叶，则激活父+子叶为 **`PENDING_SETTLEMENT`** 并挂 `procedureId`；否则委托 **`createPlannedChargeItemFromOrderExecution`** 新建。取消执行已统一逻辑删再生待结算叶，本复用仅兼容残留待收费叶。
+- **边界说明**：命令项带 `dispenseId`（药耗 FIFO 分段）**不**复用再生叶；复用时子叶已存在则包套补写幂等跳过。
+- **入参**：`CreateChargeItemCommand`（与新建执行费同构）。
+- **出参**：父收费明细主键。
+- **前置条件**：复用叶须 `isReverseSettleWorkingLeaf` 且 `parent_id` 空、`occurrence_time` 与命令一致。
+- **状态变化**：复用路径 `PLANNED → PENDING_SETTLEMENT`；新建路径同 **6.1.4** 族执行新建。
+- **事件输出**：`ChargeItemActivatedByExecutionEvent`（复用）或新建事件。
+- **失败语义**：同新建路径。
 
 #### 6.1.6 收费结算（`settleChargeItems`）
 
@@ -626,6 +664,21 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 
 #### 6.1.6b 医技费用确费盖章（`stampMedicalTechFeeConfirmation`）
 
+#### 6.1.6c 结算折扣快照 / 金额参与审计（`applySettleDiscountLines`）
+
+- **业务意义**：正式结算前写入收费行折扣事实，供回查「哪些行参与」与折率折后价；对齐 **AS-OP-FIN-002 · BR-OPC-029/032**。
+- **边界说明**：不改收费状态；命中解析与门禁在应用层 `ChargeDiscountApplySupport`；金额路径**禁止**改行 `discount_amount`。
+- **入参**：`ApplySettleDiscountLinesCommand`（行可含 `amountParticipationOnly`）。
+- **出参**：无（`void`）。
+- **前置条件**：目标行须为 `PLANNED` 或 `PENDING_SETTLEMENT`；金额参与行须带 `settleDiscountPackageBusNo`。
+- **状态变化**：无。
+- **聚合内影响**：
+  - **折率**：`discount_amount`/`system_discount_price`/`settle_discount_rate`/`settle_discount_source_enum`/`settle_discount_package_bus_no`
+  - **金额**：仅 `settle_discount_source_enum=AMOUNT` + `settle_discount_package_bus_no`；`settle_discount_rate` 置空
+- **事件输出**：无。
+- **失败语义**：主键空、行不存在、状态不可写、金额审计缺套餐编号时拒绝。
+
+
 - **业务意义**：**AS-MT-FEE-001 IF-MT-FEE-03** 一键确费——对**住院**本科相关收费行写入 `fee_confirmer_id` / `fee_confirmed_at`（行级确费，无头表）。**门诊无确费业务**（应用层 Gate 拒 `OUTPATIENT`）。
 - **边界说明**：不改收费状态；不写 `enterer_*`；已确费行（`fee_confirmer_id` 非空）跳过（幂等）。**出院门禁不再读本字段**（改读医技执行净态，见协同 DD 2026-09-29 / **BR-IP-ATD-011⑤**）；产品一键确费入口已隐藏，方法保留。
 - **入参**：`StampMedicalTechFeeConfirmationCommand`（确费人、确费时刻、收费明细主键列表）。
@@ -635,6 +688,18 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 - **聚合内影响**：仅更新确费两列。
 - **事件输出**：无。
 - **失败语义**：确费人/时刻空 → `CHARGE_ITEM_INVALID_ARGUMENT`；明细缺失按 `require` 拒绝。
+
+#### 6.1.6d 按服务申请锚点补写执行记录（`attachProcedureIdByServiceAnchors`）
+
+- **业务意义**：**AS-MT-EXE-001 BR-MT-EXE-025**——门诊医技执行完成后，对仍空的收费行挂接本趟 `procedure_id`，供工作量按执行记录对账。
+- **边界说明**：**不改收费状态**；不写 `enterer_*` / 确费戳；**仅** `procedure_id IS NULL` 的正向行写入；已挂接（含护士执行已写）跳过（幂等、禁止覆盖）；按 `service_table + service_id` 定位，一次装载禁止 N+1。
+- **入参**：`AttachProcedureIdByServiceAnchorsCommand`（批量 Item：`serviceTable`、`serviceId`、`procedureId`）。
+- **出参**：—（`void`）。
+- **前置条件**：Item 三字段非空；无候选行则空操作。
+- **状态变化**：主状态不变。
+- **聚合内影响**：仅更新 `procedure_id`。
+- **事件输出**：无。
+- **失败语义**：无强制拒绝（非法 Item 跳过）。
 
 #### 6.1.7 退号联动退费（`returnRegistrationRefundChargeItems`）
 
@@ -684,34 +749,46 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 - **事件输出**：`ChargeItemPreSettledEvent`（批次粒度与门诊一致）。
 - **失败语义**：含非 `PENDING_SETTLEMENT` 明细时拒绝。
 
-#### 6.1.9a 半退保留链新行落库（`createChargeItemsLinkingRegeneratedAnchors`）
+#### 6.1.9a 半退系统自动重开账单落库（`createChargeItemsLinkingRegeneratedAnchors`）
 
-- **业务意义**：在**应用编排**已完成各上游聚合之**正向克隆**并取得新 `service_table`/`service_id`（及可选 `dispense_table`/`dispense_id`）后，由**本聚合**批量插入新 `adm_charge_item` 行，初始 **`PLANNED`**，并将新行 `refund_id` 写回**源已结算行**主键，落实 **BR-CHG-015** 追溯链。
-- **边界说明**：**禁止**在本方法内写 `med_medication_request` / `wkf_device_request` / `wkf_service_request` 或发放表；**禁止**以退费/负向语义 API 代替正向克隆；跨聚合写库仅能通过各自 `*DomainService` 的显式命令由外层编排调用。
-- **入参**：`CreateChargeItemsLinkingRegeneratedAnchorsCommand`（含 `operatorId`；`items` 每条须含 `sourceChargeItemId`、`newServiceTable`、`newServiceId`，发放锚点成对空或成对非空）。
+- **业务意义**：门诊半退自动化代开账单：上游已新开 Request（`ACTIVE` + `half-refund-reopen`）且应用层已**抄医生签发 FIFO 落发放**后，本聚合插入新 `adm_charge_item`（初始 **`PLANNED`**、`generate_source=half-refund-reopen`），`refund_id` 仅血缘指向源行（**BR-CHG-015**）。药/耗行须挂新发放锚点（与手开签发同构）；诊疗可无发放。**有且仅有** `generate_source` 与手开可辨。
+- **边界说明**：**禁止**在本方法内写上游 Request/发放表；**禁止**在源行上改数量/金额冒充保留应收；新行**不得**继承源 `generate_source` 冒充手开。数量半退 / FIFO 分段：`preservedQuantity` 按段量或保留量落金额。
+- **入参**：`CreateChargeItemsLinkingRegeneratedAnchorsCommand`（含 `operatorId`；`items` 含源主键、新 service 锚点、可选发放锚点与 `preservedQuantity`）。
 - **出参**：本批首条新行主键（与既有批量创建返回口径一致）。
-- **前置条件**：每条 `sourceChargeItemId` 对应行须为 **`SETTLED`**；`newServiceTable`/`newServiceId` 非空；同批 `sourceChargeItemId` 不得重复。
+- **前置条件**：源行须为 **`SETTLED` 或 `REFUNDING`**；`newServiceTable`/`newServiceId` 非空；同批 `sourceChargeItemId+dispense` 锚点不重复（同源多段 FIFO 允许）。
 - **状态变化**：新行 **`PLANNED`**；源行状态**不在本动作内**变更。
-- **聚合内影响**：新行金额/生成来源/收费上下文等可对齐字段从源行复刻；锚点取自入参；`refund_id` 指向源行。
-- **事件输出**：`PreservedLineRegeneratedChargeItemCreatedEvent`（单条粒度；事件类型码 **8**，与 `ChargeItemEventType` 对齐）。
-- **失败语义**：源行非 `SETTLED`、锚点非法、入参重复或违反发放锚点成对规则时拒绝。
+- **聚合内影响**：金额/上下文可对齐复刻；`generate_source=half-refund-reopen`；锚点取自入参；`refund_id` 指向源行。
+- **事件输出**：`PreservedLineRegeneratedChargeItemCreatedEvent`（单条粒度；事件类型码 **8**）。
+- **失败语义**：源行非 `SETTLED`/`REFUNDING`、锚点非法、入参重复或违反发放锚点成对规则时拒绝。
+
+#### 6.1.9c 作废误再生半退保留叶（`voidOrphanPreservedRegenerationPlannedLines`）
+
+- **业务意义**：清理申请侧历史脏数据——存在 `PLANNED` 且 `refund_id` 指向仍为 **`SETTLED`/`REFUNDING`** 的源行时，软删该再生叶，避免读侧 **BR-REF-020** 挡掉源 `SETTLED`（撤销后再开申请「项目消失」）。
+- **边界说明**：**禁止**在执行侧「再生后、账单收口前」再调本方法（该窗口源仍为 `REFUNDING`、叶为合法 `PLANNED`）。合法执行侧再生叶在账单收口后源为 `REFUNDED`，本方法不触碰。冲销负向行不纳入。上游药/耗/诊克隆软删由应用层在返回叶后编排。
+- **入参**：`encounterId`（就诊主键）。
+- **出参**：已软删的误再生叶列表（可空）。
+- **前置条件**：无（空就诊或无命中叶时静默返回空列表）。
+- **状态变化**：误再生叶逻辑删除；源行不变。
+- **聚合内影响**：`deleteAll` + `ChargeItemExecutionCancelledEvent`（单条）。
+- **事件输出**：`ChargeItemExecutionCancelledEvent`（每条被删叶）。
+- **失败语义**：无硬失败；装载失败按仓储异常上抛。
 
 #### 6.1.10 门诊按账单申请退费（`requestOutpatientBillRefund`）
 
-- **业务意义**：将账单级退费意图转为可执行明细任务（拟退行进入过程态）；与 **DM-FIN-002** **BR-PMR-017** 协同——**半退**时资金侧整单冲正后，**未选退**行不在本动作内改为 `REFUNDED`，而由后续编排**重开**为 `PLANNED`（**BR-CHG-015**）。
-- **边界说明**：支付/医保/票据动作由应用编排；**全退/半退**按各 `paymentId` 下所选行是否覆盖该支付 `charge_item_ids` 快照全集由**后台判定**，非用户混用语义。
-- **入参**：`RequestOutpatientBillRefundCommand`。
-- **出参**：进入退费流程的明细主键集合。
-- **前置条件**：目标明细为 `SETTLED`；退费金额满足 `BR-CHG-011`。
+- **业务意义**：将账单级退费意图转为可执行明细任务（拟退行进入过程态）；与 **DM-FIN-002** **BR-PMR-017** 协同——**半退**时资金侧整单冲正后，**保留内容**不在本动作内改为 `REFUNDED`，而由后续编排**重开**为 `PLANNED`（**BR-CHG-015**；项目半退整行 / 数量半退保留量）。
+- **边界说明**：支付/医保/票据动作由应用编排；**全退/半退**由后台按支付快照判定（是否存在保留内容），非用户混用语义。成码命令为 `BatchChargeItemIdsCommand`（Item 可带 `requestedRefundQuantity`）。
+- **入参**：`BatchChargeItemIdsCommand`（Item.`chargeItemId`；可选 Item.`requestedRefundQuantity`=数量半退拟退量）。
+- **出参**：无（`void`；事件携带批次 id 列表）。
+- **前置条件**：目标明细为 `SETTLED`；退费金额满足 `BR-CHG-011`；若传 `requestedRefundQuantity` 须 `0 < 拟退量 < quantity_value`。
 - **状态变化**：`SETTLED -> REFUNDING`。
-- **聚合内影响**：批量标记退费中并写退费追溯链路（`BR-CHG-005`）。
+- **聚合内影响**：批量标记退费中并写退费追溯链路（`BR-CHG-005`）；将行 **`occurrence_time` 覆盖为申请时刻**（产生退日窗真源，供 **BR-REF-001** / 退药队列；存量未盖戳不回填）；数量半退时写入 **`requested_refund_quantity`**，整行拟退则清空该字段；**`cancelOutpatientBillRefund`** 回 `SETTLED` 时同步清空。
 - **事件输出**：`OutpatientBillRefundRequestedEvent`。
-- **失败语义**：已处于 `REFUNDING` 的重复申请按幂等策略处理。
+- **失败语义**：已处于 `REFUNDING` 的重复申请按幂等策略处理；拟退量非法拒绝。
 
 #### 6.1.11 门诊按账单退费完成（`completeOutpatientBillRefund`）
 
 - **业务意义**：确认门诊退费结果并收口明细状态；拟退行 `REFUNDING`→`REFUNDED`。**半退**时并行产生**重开**的 `PLANNED` 新行（**BR-CHG-015**），由同一用例或紧随其后的应用编排落库，本动作契约以「拟退集合收口 + 事件发布」为主。
-- **边界说明**：退款到账确认不在本动作展开；支付主单 `REFUNDED` / `PARTIAL_REFUNDED` 语义见 **DM-FIN-002** §2.3，**不得**与产品「半退」混读。
+- **边界说明**：退款到账确认不在本动作展开；支付原单保持 `SUCCESS`、逆向单 `REFUNDED`；`PARTIAL_REFUNDED` 见 **DM-FIN-002** §2.3，**不得**与门诊半退混读。
 - **入参**：`BatchChargeItemIdsCommand`（须含 `operatorId`；`billDate` 可选）。
 - **出参**：终态明细集合与退费结果摘要。
 - **前置条件**：目标明细在 `REFUNDING`。
@@ -734,15 +811,17 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 
 #### 6.1.12a 住院反结再生收费项（`revertInpatientSettledChargeItems`）
 
-- **业务意义**：住院**反结**时，对支付单快照绑定的源 `SETTLED` 行**完整复刻**并插入 `PENDING_SETTLEMENT` 新行，`refund_id` 链回源行；源行**保持 `SETTLED` 终态**供结算历史查阅（**AS-IP-FIN-004** IF-IP-RVS-01 / **ATD-07 `RecallReverseSettlesupport`**，对称 **BR-CHG-015** / **BR-IP-RVS-011**）。
-- **边界说明**：仅在本聚合插入再生行并发布事件；支付逆向、就诊/预交金/发票回退由应用层与 **DM-FIN-002** 编排；**禁止**改写源 `SETTLED` 行状态。再生行 `refund_id` 表示**血缘**（数量为正），**不等于**已冲销；其后护士/医技取消划价仍可按 §6.1.3a 对再生正向行插入冲销负向行。
+- **业务意义**：住院**反结**时，对支付单快照绑定的源 `SETTLED` 行**完整复刻**并插入 `PENDING_SETTLEMENT` 新行；源行**保持 `SETTLED` 终态**供结算历史查阅（**AS-IP-FIN-004** IF-IP-RVS-01 / **ATD-07 `RecallReverseSettlesupport`**，对称 **BR-CHG-015** / **BR-IP-RVS-011**）。支持多轮「结算→反结→中间加费/冲销→再结」。
+- **边界说明**：仅在本聚合插入再生行并发布事件；支付逆向、就诊/预交金/发票回退由应用层与 **DM-FIN-002** 编排；**禁止**改写源 `SETTLED` 行状态。`refund_id` 按行类型：
+  - **正向再生**：`refund_id = 源 SETTLED.id`（血缘，数量为正；**不等于**已冲销）；其后仍可按 §6.1.3a 再冲销。
+  - **冲销负向再生**：保持冲销语义——初写 `refund_id = 源负行.refund_id`（被冲正向），落库后若该正向同批已再生则 **remap 到新正行**；**禁止**写成源负行 id（refund→refund）。读侧/医保经 `ChargeItemOffsetChainSupport` 解链兜底。
 - **入参**：`BatchChargeItemIdsCommand`（源已结算行主键，通常为 `fin_payment_reconciliation.charge_item_ids` 快照子集）。
 - **出参**：无（`void`）。
-- **前置条件**：目标明细均为 `SETTLED`；同就诊**不存在**已指向源行的有效再生行（`PENDING_SETTLEMENT` + `refund_id`）。
-- **状态变化**：源行不变；新行 `N/A → PENDING_SETTLEMENT`，`refund_id = 源行.id`（数量/金额与源同号，为正）。
-- **聚合内影响**：新行业务锚点（`service_table/service_id`、`dispense_*`、`procedure_id` 等）与金额字段自源行复刻。
+- **前置条件**：目标明细均为 `SETTLED`；同就诊**不存在**已指向源行的有效再生行（`PENDING_SETTLEMENT` + `refund_id`）；冲销源负行须已有被冲正向 `refund_id`。
+- **状态变化**：源行不变；新行 `N/A → PENDING_SETTLEMENT`（数量/金额与源同号）；正向新行 `refund_id→源`；负向新行 `refund_id→同批正向再生叶（或原正向）`。
+- **聚合内影响**：新行业务锚点与金额自源复刻；组套 `parent_id` 与负向 `refund_id` 均按「源 SETTLED→新行」映射表重挂。
 - **事件输出**：`InpatientChargeItemsRevertedEvent`（携带**新行**主键列表）。
-- **失败语义**：含非 `SETTLED` 明细或已再生时拒绝。
+- **失败语义**：含非 `SETTLED` 明细、已再生、或冲销源缺正向链时拒绝。
 
 #### 6.1.13 住院退费申请（`requestInpatientBillRefund`）
 
@@ -936,13 +1015,13 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 #### 6.2.17 半退/反结：过滤已被替代的已结行（`filterOutSupersededSettledLines`）
 
 - **业务意义**：**BR-REF-020** / **BR-IP-RVS-011**：读侧排除已被有效再生叶替代的祖先 `SETTLED` 行。
-- **实现**：`ChargeItemRegenerationChainSupport#collectSupersededSettledAncestorIds` — 自链末端 `PLANNED`/`PENDING_SETTLEMENT` 叶沿 `refund_id` **向上递归**收集应忽略的祖先主键；`ChargeItemQueryService#filterOutSupersededSettledLines` 据此过滤入参列表。
+- **实现**：`ChargeItemRegenerationChainSupport#collectSupersededSettledAncestorIds` — 自链末端有效再生叶（`PLANNED`/`PENDING_SETTLEMENT`，或再结后带血缘的 **SETTLED 正向**叶）沿 `refund_id` **向上递归**收集应忽略的祖先主键，并收口挂在这些祖先上的冲销负向历史行；`ChargeItemQueryService#filterOutSupersededSettledLines` 据此过滤入参列表。
 - **入参**：`encounterId`；`List<ChargeItem> rows`。
 - **返回约束**：过滤后的新列表；不改变库。
 
 #### 6.2.18 半退/反结：源行到链末端再生叶映射（`mapPreservedNewChargeItemIdBySourceId`）
 
-- **业务意义**：半退保留链或**多轮**住院反结完成后，按源 `SETTLED` 行 id 解析链末端有效再生叶 id（`PLANNED` 或 `PENDING_SETTLEMENT`）。
+- **业务意义**：半退保留链或**多轮**住院反结/再结完成后，按源 `SETTLED` 行 id 解析链末端有效再生叶 id（`PLANNED`/`PENDING_SETTLEMENT`，或再结后的 SETTLED 正向血缘叶）。
 - **实现**：`ChargeItemRegenerationChainSupport#mapSettledAncestorToActiveRegenerationLeafId`。
 - **入参**：`encounterId`；`sourceChargeItemIds` 集合。
 - **返回约束**：`Map<Long, Long>`（祖先 id → 链末端再生叶 id）；无有效叶时不出现在 Map 中。
@@ -1052,12 +1131,20 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 
 #### 6.2.33 住院费用明细就诊块分页（`pageInpatientFeeDetailEncounterBlocks`）
 
-- **业务意义**：**AS-RPT-009** 明细 Tab：与 **§6.2.25** 同构，由 Support 写入 **IMP** 就诊 scope 与 payment 快照后调用。
+- **业务意义**：**AS-RPT-009** 明细 Tab：与 **§6.2.25** 同构，由 Support 写入 **IMP** 就诊 scope 与账单窗后调用。
+- **过滤口径**：装载/分页所用 `entered_date` / `occurrence_time` 日窗谓词均 **`parent_id IS NULL`**（§9.1；**AS-RPT-009 BR-RPT-IFD-012**）；应用层装配再跳过子项。
 - **实现锚点**：`ChargeItemQueryService#pageInpatientFeeDetailEncounterBlocks`（委托同构门诊分页实现）。
+
+#### 6.2.33a 费用明细日窗售价合计（`sumFeeDetailSaleTotalPriceByEnteredDateWindow`）
+
+- **业务意义**：**AS-RPT-008 / AS-RPT-009** 明细分页页脚售价：对 `entered_date` 左闭右开窗 + 状态白名单做 SQL `SUM(total_price)`（可按就诊白名单分批）。
+- **过滤口径**：未软删；状态 IN；可选 enterer / requestingOrg / encounter / service_table；**且 `parent_id IS NULL`**（带子项子账单金额已含于父行，禁止父子双计；与 §6.2.13～6.2.14a、§9.1 同口径）。
+- **出参**：结算刻度 `BigDecimal`；窗非法或状态空 → 0。
+- **实现锚点**：`ChargeItemQueryService#sumFeeDetailSaleTotalPriceByEnteredDateWindow`（谓词 `buildFeeDetailEnteredDateWindowPredicate`；occurrence 待结对称谓词同排除子项）。
 
 #### 6.2.34 住院费用明细按 fin_type 净汇总（`summarizeInpatientFeeDetailByFinType`）
 
-- **业务意义**：**AS-RPT-009** 汇总 Tab；口径同 **§6.2.32**。
+- **业务意义**：**AS-RPT-009** 汇总 Tab；口径同 **§6.2.32**；分桶只认父行（应用层跳过 `parent_id` 非空）。
 - **实现锚点**：`ChargeItemQueryService#summarizeInpatientFeeDetailByFinType`。
 
 #### 6.2.35 重点药品使用统计汇总（`summarizeKeyMedicationUsage`）
@@ -1108,9 +1195,9 @@ ChargeItem 聚合根的属性定义，对应 `adm_charge_item` 表。
 | `BR-CHG-012` | 同一收费明细在同一时间只能处于一种状态                                             | 状态机确保状态互斥性                                                              |
 | `BR-CHG-013` | `REFUNDING` 仅作为退费过程态                                            | 不应长期滞留；必须被后续动作收口为 `REFUNDED` 或回退策略态                       |
 | `BR-CHG-014` | 金额展示口径优先级遵循业务约定                                                 | 人工调价 > 系统优惠 > 原始总价，明细原始值需保留                                             |
-| `BR-CHG-015` | 门诊**半退**下未选退明细须以**新行**承接后续收费事实                                       | 原 `SETTLED` 行随支付整单冲正进入退费终态后，对保留项插入 `PLANNED` 新行，`refund_id` 链回被替换行；禁止在已冲正行上「部分改金额」冒充仍有效应收；与 **DM-FIN-002** **BR-PMR-017** 一致。**重生成一致（硬）**：凡本规则下**新生成**之 **ChargeItem** 及连带 **请求/发放**（及编排规定的其它替换根），其**业务状态与可对齐的业务属性**须与**源原单**一致（复刻），仅允许新主键、`refund_id`、再结算入口态等**技术性差异**。 |
-| `BR-REF-020` | 读侧排除已被半退/住院反结再生替代的源 `SETTLED` 行                                            | 同就诊**链末端**存在有效再生叶（`PLANNED` 或 `PENDING_SETTLEMENT`）时，须沿 `refund_id` **向上递归**整条链：链上**全部祖先** `SETTLED` 行均视为终态历史，门诊收银待收、住院待结算/划价/取消执行 Gate、医生站可退列表等读侧**不得**再展示或拦截这些祖先行，仅保留链末端有效再生行可操作；执行收口时须将源 `SETTLED` 与拟退 `REFUNDING` 一并纳入 `completeOutpatientBillRefund` |
-| `BR-IP-RVS-011` | 住院反结须复制再生 ChargeItem，源 `SETTLED` 为终态 | 反结仅对支付单 `charge_item_ids` 快照内源行插入 `PENDING_SETTLEMENT` 新行并写 `refund_id`；**禁止**改写源 `SETTLED` 行；新行须完整复刻源行业务锚点与金额；**多轮**「结算→反结→再结算」可形成 `SETTLED→…→PENDING_SETTLEMENT` 多层链，已完成轮次支付单与快照**封存**；读侧/Gate 须按 **BR-REF-020** 递归追溯整条链，避免历史 `SETTLED` 挡当前轮逆流程 |
+| `BR-CHG-015` | 门诊**半退**保留内容须以**新行**承接（全退+重开）                                       | 与 **BR-PMR-017** / **AS-OP-FIN-003 §1.3** 一致：半退本质为支付整单冲正后，对保留内容插入 `PLANNED` 新行，`refund_id` 链回源行；**禁止**在源已冲正行上「部分改金额/改数量」冒充仍有效应收。**项目半退**：保留项整行复刻。**数量半退**：申请时源行落 `requested_refund_quantity`（拟退量），执行侧重开保留量=`quantity_value`−拟退量；新行数量/金额按保留量重算；**不得**用退药/退耗负向单数量反推拟退意图（与 **AS-OP-DOR-004 BR-DRA-005/006** 脱钩）。**重生成一致（硬）**：除新主键、`refund_id`、再结算入口态、以及数量半退允许的数量/金额差异外，业务属性须与源原单一致；连带请求/发放同口径；新行**不得**继承 `requested_refund_quantity`。 |
+| `BR-REF-020` | 读侧排除已被半退/住院反结再生替代的源 `SETTLED` 行                                            | 同就诊**链末端**存在有效再生叶时，须沿 `refund_id` **向上递归**整条链：链上**全部祖先** `SETTLED` 及挂在这些祖先上的冲销负向历史行均视为终态历史。再生叶含：① `PLANNED`/`PENDING_SETTLEMENT`（半退/反结未再结）；② **再结后**仍带血缘 `refund_id` 的 **SETTLED 正向**叶（防费用清单两代 SETTLED 翻倍）。冲销负向不发起替代。门诊收银待收、住院费用清单/划价 Gate 等读侧**不得**再展示这些终态行，仅保留链末端有效再生行可操作；执行收口时须将源 `SETTLED` 与拟退 `REFUNDING` 一并纳入 `completeOutpatientBillRefund` |
+| `BR-IP-RVS-011` | 住院反结须复制再生 ChargeItem，源 `SETTLED` 为终态 | 反结仅对支付单 `charge_item_ids` 快照内源行插入 `PENDING_SETTLEMENT` 新行；**禁止**改写源 `SETTLED` 行；新行须完整复刻源行业务锚点与金额；**正向**新行 `refund_id` 写血缘→源；**冲销负向**新行 `refund_id` 保持冲销语义并 remap 到同批正向再生叶（**禁止** refund→refund）；**多轮**「结算→反结→中间改费→再结」可形成多层链，已完成轮次支付单与快照**封存**；读侧/Gate/医保 init 须按 **BR-REF-020** + `ChargeItemOffsetChainSupport` 递归/解链，避免历史 `SETTLED` 挡当前轮或误传原流水 |
 | `BR-PRICE-SRC-001` | **取价双源**：已发生业务读账单/供应行，当前价读定价表 | **历史/已落库**（`ChargeItem` 或库房 **`SupplyRequest`** 已持久化 `price`/`total_price`）：金额与展示单价以持久化字段为准，**禁止**再查当前 `ChargeItemDefinition` 覆盖详情槽价。**当前价/新建**（开立目录、待收费草稿、调价制单、库房**选品**进价锚等）：读 **`ChargeItemDefinition`**（ACTIVE）。名称/分类等元数据可经 `definition_id` 关联定价行；**库存明细**按现存量×当前批号价为现估值，不属于历史单据。**报表进价/成本**：药耗可经 `HistoricalChargeItemPurchasePriceSupport` 按批号 `LOT_NUMBER_COST` 同批号回放调前进价；**诊疗/挂号无真实进价**，统计进价/成本一律用账单 `unit_price`（**禁止**调价回放与目录 `PURCHASE`/`SALE` 覆盖）。对齐 **DM-ADM-010** |
 
 
@@ -1190,9 +1277,9 @@ ServiceRequest        ChargeItem                    Account                    I
 带子项诊疗（目录 `wkf_activity_definition_children`，**不是**医嘱组套 OrderTemplate）的收费明细以 **多行** 落库，**不再使用 `children_json`**：
 
 - **父账单**：承载父项总价与院内展示/合计锚点，`bus_no` 为组内根键（见 §4.4）；`parent_id` 空；开立/划价/回显**只见父项**
-- **子项账单**：每行一条子项，`bus_no = 父行.bus_no + "." + 子项稳定编码`，`parent_id` 指向父行；金额按**落账当时**子项 SALE 冻死
-- 子项账单金额之和等于父项总价（`BR-CHG-009`）；院内合计只计父行（`parent_id` 空）；结算/医保上传只认子项账单冻价，**禁止**回查现行定价定义；目录有子项但无子项账单时**拒绝**（**禁止**回落 SALE）
-- 退费时父行与子项账单**联动**处理，不支持仅退部分子项行
+- **子项账单**：按目录子项落物理行，`parent_id` 指向父行；金额按**落账当时**子项 SALE 冻死。数量=**父数量**（不把 `children_num` 乘进单行 quantity）。`children_num`（执行次数）&gt;1 时落**多条**子账单（各数量=父数量），`bus_no = 父.子项稳定编码.序号`；次数=1 时 `bus_no = 父.子项稳定编码`
+- 子项账单金额之和等于父项总价（`BR-CHG-009`）；院内合计只计父行（`parent_id` 空）——含住院余额占用、费用明细报表日窗/页脚 SQL SUM（**AS-RPT-009 BR-RPT-IFD-012**）、汇总分桶与明细行装配；结算/医保上传**一行一子账单**（各挂不同 `charge_item_id` / `feedetl_sn`），**禁止**回查现行定价定义；目录有子项但无子项账单时**拒绝**（**禁止**回落 SALE）
+- 退费时父行与子项账单**联动**处理，**不支持仅退组套内部分子项行**（此约束≠数量半退：数量半退是对**同一收费行**切分拟退量/保留量，见 **BR-CHG-015**）
 - 写路径：凡带子项诊疗生成父 Charge 后，均由 `ActivityDefinitionPackageChargePersistSupport` 补写子项账单（门诊开立草稿、住院执行、护士划价、滚费等同构；目录无子项则跳过）。对齐 **AS-IP-NUR-005 BR-IP-PRC-011**
 
 ### 9.2 退费链路说明
@@ -1239,6 +1326,30 @@ ServiceRequest        ChargeItem                    Account                    I
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.6.52 | 2026-12-02 | **代码先行回写**：§6.1.5a2 执行族冲销负向 `occurrence_time` **继承源正向行**（禁止写取消墙钟拆日窗）；划价冲销仍写操作时刻；对齐 **AS-IP-NUR-012 BR-IP-CXL-008 v1.21** |
+| v1.6.51 | 2026-12-01 | **代码先行回写**：§6.1.5a3 `voidPendingOffsetChargesAfterReturnReject`（退药驳回软删待结算冲销负向；已结算/退款拒绝）；对齐 **AS-IP-PHA-003 BR-IPR-010** |
+| v1.6.50 | 2026-11-30 | **代码先行回写**：§6.1.5a 收窄为未发逻辑删；新增 §6.1.5a2 `offsetOrderExecuteChargeItemsByProcedureIds`（已核发冲销留痕）；对齐 **AS-IP-NUR-012 BR-IP-CXL-008 v1.20** |
+| v1.6.49 | 2026-11-24 | **代码先行回写**：§6.1.6d `attachProcedureIdByServiceAnchors`（门诊医技执行补写 `procedure_id`；对齐 **AS-MT-EXE-001 BR-MT-EXE-025**） |
+| v1.6.48 | 2026-11-22 | **代码先行回写**：§3.1 / §6.1.10 / **BR-CHG-015** 增 `requested_refund_quantity`（数量半退申请拟退量真源；Flyway health V15）；与退药量脱钩 |
+| v1.6.47 | 2026-11-22 | **§6.1.9a**：半退新行须挂签发同构发放锚点；同源 FIFO 多段允许；对齐 **AS-OP-FIN-003 v1.1.8** |
+| v1.6.46 | 2026-11-22 | **半退系统自动重开**：§4.2/`§6.1.9a` 增 `half-refund-reopen`；新行不继承源 generate_source；对齐 **AS-OP-FIN-003 v1.1.7** |
+| v1.6.45 | 2026-11-20 | **§6.1.9c** `voidOrphanPreservedRegenerationPlannedLines`；§6.1.9a 源态允许 `SETTLED`/`REFUNDING`；对齐半退执行侧再生时序 |
+| v1.6.44 | 2026-11-20 | §6.1.9a 边界说明：去掉「保留量属契约演进」措辞，标明 **GAP-REF-QTY-001 已关闭** |
+| v1.6.43 | 2026-11-20 | **Gap 关闭**：§6.1.9a 命令项落地 `preservedQuantity`（数量半退保留量+金额比例分摊）；与 Java `CreateChargeItemsLinkingRegeneratedAnchorsCommand` 对齐 |
+| v1.6.42 | 2026-11-20 | **门诊半退唯一口径**：**BR-CHG-015** / §6.1.9a～6.1.11 / §9.1 对齐 **AS-OP-FIN-003 §1.3**（全退+重开；项目半退 + 数量半退；≠组套「只退部分子项」） |
+| v1.6.41 | 2026-11-20 | **代码先行回写**：§6.1.10 拟退申请盖 `occurrence_time=申请时刻`（产生退）；存量不回填；对齐 **AS-OP-FIN-003 BR-REF-001** |
+| v1.6.40 | 2026-11-19 | **代码先行回写**：§6.1.5a/5b — 取消执行/代煎 void **统一逻辑删**待结算正向行（含反结再生叶），**废除**再生叶 `PENDING→PLANNED`；§6.1.5c 复用仅兼容历史残留待收费叶；对齐 **AS-IP-NUR-012 BR-IP-CXL-008** |
+| v1.6.39 | 2026-11-11 | **代码先行回写**：§6.1.3a — 带子项冲销先父后子、`parent_id` 挂冲销父（`-A→-A1/-A2`）；未上传成功的全额冲销成对费用不进 2204/2301 展开根 |
+| v1.6.38 | 2026-11-10 | **代码先行回写**：§6.2.33a `sumFeeDetailSaleTotalPriceByEnteredDateWindow` + §6.2.33/§9.1 — 费用明细日窗/页脚 SQL **`parent_id IS NULL`**（**AS-RPT-009 BR-RPT-IFD-012**），避免带子项诊疗父子双计 |
+| v1.6.37 | 2026-11-05 | **代码先行回写**：§9.1 — 目录 `children_num` 落多条物理子账单（每条数量=父数量；多次 `bus_no` 带序号），供结算/医保一行一子账单上传，避免唯一约束冲突 |
+| v1.6.36 | 2026-11-02 | **代码先行回写**：已实现方法清单增 `listDistinctEncounterIdsByOccurrenceTimeWindow` / `listChargeItemsByEncounterIdsInOccurrenceTimeWindow`（AS-RPT-009 待结两步装载） |
+| v1.6.35 | 2026-10-28 | §6.1.6c 补 `applySettleDiscountLines`（折率快照 / 金额参与审计）；与 **BR-OPC-029** 对齐 |
+| v1.6.34 | 2026-10-28 | §3.1 增 `settle_discount_rate`/`settle_discount_source_enum`/`settle_discount_package_bus_no` 口径；金额路径来源 `AMOUNT`、折率为空、行价不改；代码先行回写（health Flyway V26） |
+| v1.6.33 | 2026-10-24 | **代码先行回写**：§3.1 `isReverseSettleWorkingLeaf()`；§6.1.5a/5b 取消执行/代煎 void 再生叶 `PENDING→PLANNED`（源 SETTLED 冻结）；§6.1.5c `createOrReactivateOrderExecuteChargeFromExecution` 再执行复用再生叶；对齐 **AS-IP-NUR-012 / BR-IP-RVS-011** |
+| v1.6.32 | 2026-10-22 | **代码先行回写**：§3.1 `refund_id` / `isPricingOffsetLine()` — 金额为负亦判冲销（防数量漏取反脏行反结误走血缘）；费用明细取消类标红对齐 `isOffsetChargeLine`（**AS-IP-NUR-006 BR-IP-CDT-018**） |
+| v1.6.31 | 2026-10-22 | **代码先行回写**：§4.2 / §6.1.5a 补 `SURGERY_EXECUTE`/`SURGERY_PRICING`；执行族与护士站划价族纳入手术分码；手麻费用展示「手术*/麻醉*」同文；对齐 **AS-IP-NUR-004/005/006/012** |
+| v1.6.30 | 2026-10-21 | **代码先行回写**：**BR-REF-020** — 再结后 SETTLED 正向血缘叶仍替代祖先；并收口挂在祖先上的冲销负向历史行；费用清单「已结算」防两代翻倍（`ChargeItemRegenerationChainSupport`） |
+| v1.6.29 | 2026-10-20 | **代码先行回写**：§3.1 / §6.1.12a / **BR-IP-RVS-011** — 反结再生负向须保持冲销语义并 remap 到同批正向叶（禁止 refund→refund）；新增 `ChargeItemOffsetChainSupport` 供出院校对/医保 init 解链；支持多轮结算→反结→中间改费→再结 |
 | v1.6.28 | 2026-10-17 | **代码先行回写**：§3.1 / §6.1.3a / §6.1.12a — `refund_id` 双义（冲销负向 vs 反结再生正向）；冲销源判定改 `isPricingOffsetLine()`（数量非正），反结再生正向可再冲销；对齐 **AS-IP-NUR-005 BR-IP-PRC-024** |
 | v1.6.27 | 2026-10-16 | **代码先行回写**：§4.2 补 `ANESTHESIA_EXECUTE`/`ANESTHESIA_PRICING`；§6.1.5a `voidOrderExecuteChargeItemsByProcedureIds` 覆盖执行族（含 `anesthesia-execute`）；对齐 **AS-IP-NUR-012 BR-IP-CXL-008** |
 | v1.6.26 | 2026-10-13 | §6.1.1a：`retargetRegistrationFeeDepartment`（挂号费开单/执行/成本科室跟随挂号科室更正）。代码先行回写，对齐 **AS-OP-FIN-001** IF-REG-15 |
@@ -1307,6 +1418,7 @@ ServiceRequest        ChargeItem                    Account                    I
 | `activateChargeItemAfterExecution` |
 | `activateChargeByExe` |
 | `createPlannedChargeItemFromOrderExecution` |
+| `createOrReactivateOrderExecuteChargeFromExecution` |
 | `planDraftChargeItemsAfterAdviceSigned` |
 | `rollbackPlannedChargeItemsAfterAdviceSignedOff` |
 | `voidUnbilledDraftChargeItemsByServiceAnchors` |
@@ -1317,15 +1429,19 @@ ServiceRequest        ChargeItem                    Account                    I
 | `rollbackPlannedChargeItemsAfterAdviceSignedOffByDispenseAnchors` |
 | `cancelExecutionRollbackChargeItem` |
 | `voidOrderExecuteChargeItemsByProcedureIds` |
+| `offsetOrderExecuteChargeItemsByProcedureIds` |
+| `voidPendingOffsetChargesAfterReturnReject` |
 | `voidPendingOrderExecuteChargeItemsByChargeItemIds` |
 | `offsetNursePricingChargeItemsByServiceAnchors` |
 | `deactivateChargeByExe` |
 | `settleChargeItems` |
 | `stampPrescriptionSnapshots` |
 | `stampMedicalTechFeeConfirmation` |
+| `attachProcedureIdByServiceAnchors` |
 | `returnRegistrationRefundChargeItems` |
 | `switchChargeItemAccount` |
 | `createChargeItemsLinkingRegeneratedAnchors` |
+| `voidOrphanPreservedRegenerationPlannedLines` |
 | `preSettleChargeItems` |
 | `manualOverridePlannedChargeItemPrices` |
 | `preSettleInpatientChargeItems` |
@@ -1392,8 +1508,10 @@ ServiceRequest        ChargeItem                    Account                    I
 | `listSettledOrRefundedChargeItemsByEnteredDateWindow` |
 | `listSettledChargeItemsByEnteredDateWindow` |
 | `listDistinctEncounterIdsByEnteredDateWindow` |
+| `listDistinctEncounterIdsByOccurrenceTimeWindow` |
 | `pageFeeDetailEncounterIdsByEnteredDateWindow` |
 | `listChargeItemsByEncounterIdsInEnteredDateWindow` |
+| `listChargeItemsByEncounterIdsInOccurrenceTimeWindow` |
 | `sumFeeDetailSaleTotalPriceByEnteredDateWindow` |
 | `listFeeDetailChargeItemFilterProjections` |
 | `resolveServiceTablesForFeeCategories` |

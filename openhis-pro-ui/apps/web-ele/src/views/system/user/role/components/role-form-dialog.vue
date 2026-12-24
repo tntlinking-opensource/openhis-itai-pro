@@ -51,6 +51,9 @@ const isSystemAdminRole = computed(() => {
   return props.role.isStatic && (props.role.name === 'admin' || props.role.code === 'ROLE_ADMIN');
 });
 
+/** 内置角色（含系统管理员）：名称/描述/管理能力只读 */
+const isBuiltinRole = computed(() => isEdit.value && !!props.role?.isStatic);
+
 const originalData = ref<Record<string, unknown>>({});
 
 const roleMenuTree = ref<Menu[]>([]);
@@ -59,43 +62,51 @@ const menuTreeRef = ref<InstanceType<typeof ElTree>>();
 
 const selectedStaffScopes = ref<string[]>([]);
 
+/** 按角色 code / 内部 name 解析内置管理能力模板（巡回护士含手麻科室） */
+function resolveBuiltinStaffScopeTemplate(): StaffScopeCode[] | undefined {
+  if (!props.role?.isStatic) {
+    return undefined;
+  }
+  const code = props.role.code?.trim();
+  if (code && BUILTIN_ROLE_STAFF_SCOPES[code] !== undefined) {
+    return BUILTIN_ROLE_STAFF_SCOPES[code];
+  }
+  const name = props.role.name?.trim().toLowerCase();
+  if (name === 'anesthetist') {
+    return BUILTIN_ROLE_STAFF_SCOPES.ROLE_ANESTHETIST;
+  }
+  if (name === 'circulating_nurse') {
+    return BUILTIN_ROLE_STAFF_SCOPES.ROLE_CIRCULATING_NURSE;
+  }
+  return undefined;
+}
+
 /** 内置业务角色仅展示模板内管理能力；新增/自定义角色展示全部（含工作科室） */
 const staffScopeOptionsForForm = computed(() => {
-  if (isEdit.value && props.role?.isStatic && props.role.code) {
-    const allowed = BUILTIN_ROLE_STAFF_SCOPES[props.role.code];
-    if (allowed !== undefined) {
-      return STAFF_SCOPE_OPTIONS.filter((item) => allowed.includes(item.value));
-    }
+  const template = resolveBuiltinStaffScopeTemplate();
+  if (template !== undefined) {
+    return STAFF_SCOPE_OPTIONS.filter((item) => template.includes(item.value));
   }
   return [...STAFF_SCOPE_OPTIONS];
 });
 
 /** 内置业务角色的管理能力由系统固定，禁止在界面改勾选 */
 const isBuiltinStaffScopeLocked = computed(() => {
-  if (!isEdit.value || !props.role?.isStatic || isSystemAdminRole.value) {
-    return false;
-  }
-  return props.role.code != null && BUILTIN_ROLE_STAFF_SCOPES[props.role.code] !== undefined;
+  return isBuiltinRole.value && !isSystemAdminRole.value;
 });
 
 /**
- * 把接口回显的 StaffScope 收敛到当前表单可选项；内置角色若库内旧码对不上则回落模板。
- * @returns selected 为界面勾选；initial 用于判断是否需写回（旧码时与 selected 不同，点确定即纠正）
+ * 把接口回显的 StaffScope 收敛到当前表单可选项；内置角色固定为模板勾选，不写回库。
+ * @returns selected 为界面勾选；initial 与 selected 对齐（内置不触发保存声明）
  */
 function resolveStaffScopesForForm(scopes: string[]): { selected: string[]; initial: string[] } {
+  const template = resolveBuiltinStaffScopeTemplate();
+  if (template !== undefined) {
+    return { selected: [...template], initial: [...template] };
+  }
   const allowedValues = new Set(staffScopeOptionsForForm.value.map((item) => item.value));
   const visible = scopes.filter((scope) => allowedValues.has(scope as StaffScopeCode));
-  if (visible.length > 0) {
-    return { selected: visible, initial: [...visible] };
-  }
-  if (isEdit.value && props.role?.isStatic && props.role.code) {
-    const template = BUILTIN_ROLE_STAFF_SCOPES[props.role.code];
-    if (template !== undefined) {
-      // 库内仍是旧码（如 NURSE_ORG）时：界面按模板勾选，initial 保留原值以便保存时写回
-      return { selected: [...template], initial: [...scopes] };
-    }
-  }
-  return { selected: [], initial: [] };
+  return { selected: visible, initial: [...visible] };
 }
 
 /** 编辑回显时的初始权限名 / 声明，用于提交时跳过未变更的接口 */
@@ -208,7 +219,7 @@ function unwrapStringList(response: unknown): string[] {
   return Array.isArray(data) ? data : [];
 }
 
-/** 非 admin 角色：仅在菜单或声明变更时调用对应接口 */
+/** 非 admin 角色：仅在菜单或声明变更时调用对应接口；内置角色不写管理能力 */
 async function saveRoleMenusAndScopesIfChanged(roleId: string) {
   if (isSystemAdminRole.value) {
     return;
@@ -219,7 +230,9 @@ async function saveRoleMenusAndScopesIfChanged(roleId: string) {
     selectedMenuIds.value,
   );
   const menusChanged = !isSameStringSet(permissionNames, initialPermissionNames.value);
-  const scopesChanged = !isSameStringSet(selectedStaffScopes.value, initialStaffScopes.value);
+  const scopesChanged =
+    !isBuiltinStaffScopeLocked.value &&
+    !isSameStringSet(selectedStaffScopes.value, initialStaffScopes.value);
 
   if (menusChanged) {
     await assignPermissionsApi({
@@ -278,7 +291,8 @@ async function handleSubmit() {
         throw new Error('缺少角色ID');
       }
 
-      if (hasBasicRoleFieldsChanged(mergedData)) {
+      // 内置角色名称/描述只读，不调用 update
+      if (!isBuiltinRole.value && hasBasicRoleFieldsChanged(mergedData)) {
         const updateParams: UpdateRoleParams = {
           id: roleId,
           displayName: String(mergedData.displayName || ''),
@@ -430,6 +444,7 @@ const formConfig = reactive({
   },
   layout: 'horizontal' as const,
   schema: computed((): VbenFormSchema[] => {
+    const builtinLocked = isBuiltinRole.value;
     const schema: VbenFormSchema[] = [
       {
         component: 'Input',
@@ -437,6 +452,7 @@ const formConfig = reactive({
         label: '角色名称',
         componentProps: {
           placeholder: '请输入角色名称',
+          disabled: builtinLocked,
         },
         rules: z.string().min(1, { message: '请输入角色名称' }),
       },
@@ -447,11 +463,12 @@ const formConfig = reactive({
         componentProps: {
           placeholder: '请输入描述',
           rows: 3,
+          disabled: builtinLocked,
         },
       },
     ];
 
-    if (isEdit.value && props.role?.isStatic) {
+    if (builtinLocked) {
       schema.unshift({
         component: 'Input',
         fieldName: 'roleTypeHint',
@@ -543,7 +560,7 @@ watch(
       <div class="border-t pt-4">
         <div class="mb-2 text-sm font-medium">角色管理能力</div>
         <p class="text-muted-foreground mb-2 text-xs">
-          拥有该角色的用户，在人员维护页可编辑的岗位分配区块。内置业务角色的能力由系统固定；自定义角色可按需勾选（含工作科室，候选为护士站与医技科室）。
+          拥有该角色的用户，在人员维护页可编辑的岗位分配区块。内置业务角色的能力由系统固定（如巡回护士为手麻科室 + 管理药房/库房），不可改勾选；自定义角色可按需勾选（含工作科室，候选为护士站与医技科室）。
         </p>
         <ElCheckboxGroup
           v-model="selectedStaffScopes"

@@ -1,6 +1,4 @@
 import type {
-  ComputeMedicationFrequencyExecutionsRequest,
-  ComputeMedicationFrequencyExecutionsResponse,
   CreateDischargeInpatientDoctorStationAdviceRequest,
   CreateDischargeInpatientDoctorStationAdviceResponse,
   GetInpatientDoctorStationAdviceOrderBindInfoRequest,
@@ -27,6 +25,8 @@ import type {
   CancelStopLongTermInpatientDoctorStationAdviceResponse,
   ChangeInpatientDoctorStationAdviceBusinessTimeRequest,
   ChangeInpatientDoctorStationAdviceBusinessTimeResponse,
+  CorrectSettledEntrustInpatientDoctorStationAdviceRequest,
+  CorrectSettledEntrustInpatientDoctorStationAdviceResponse,
   AppendSkinTestCompanionForLongTermMedicationRequest,
   AppendSkinTestCompanionForLongTermMedicationResponse,
   ChangeLongTermMedicationDoseInpatientDoctorStationAdviceRequest,
@@ -78,6 +78,9 @@ export interface InpatientDoctorStationAdviceHttpClient {
   httpChangeInpatientDoctorStationAdviceBusinessTime: (
     body: ChangeInpatientDoctorStationAdviceBusinessTimeRequest,
   ) => Promise<ChangeInpatientDoctorStationAdviceBusinessTimeResponse>;
+  httpCorrectSettledEntrustInpatientDoctorStationAdvice: (
+    body: CorrectSettledEntrustInpatientDoctorStationAdviceRequest,
+  ) => Promise<CorrectSettledEntrustInpatientDoctorStationAdviceResponse>;
   httpAppendSkinTestCompanionForLongTermMedication: (
     body: AppendSkinTestCompanionForLongTermMedicationRequest,
   ) => Promise<AppendSkinTestCompanionForLongTermMedicationResponse>;
@@ -93,10 +96,6 @@ export interface InpatientDoctorStationAdviceHttpClient {
   httpListInpatientDoctorStationServiceApplyForms: (
     body: ListInpatientDoctorStationServiceApplyFormsRequest,
   ) => Promise<ListInpatientDoctorStationServiceApplyFormsResponse>;
-  /** 频次推算总量：SDD 未单列 IF，与门诊同方法名挂住院前缀（联调以 Swagger 为准） */
-  httpComputeMedicationFrequencyExecutions: (
-    body: ComputeMedicationFrequencyExecutionsRequest,
-  ) => Promise<ComputeMedicationFrequencyExecutionsResponse>;
   httpResolveInpatientDoctorStationAdviceDraftBinds: (
     body: ResolveDoctorStationAdviceDraftBindsRequest,
   ) => Promise<ResolveDoctorStationAdviceDraftBindsResponse>;
@@ -132,6 +131,8 @@ export function createInpatientDoctorStationAdviceHttpClient(
       post('cancelStopLongTermInpatientDoctorStationAdvice', body),
     httpChangeInpatientDoctorStationAdviceBusinessTime: (body) =>
       post('changeInpatientDoctorStationAdviceBusinessTime', body),
+    httpCorrectSettledEntrustInpatientDoctorStationAdvice: (body) =>
+      post('correctSettledEntrustInpatientDoctorStationAdvice', body),
     httpAppendSkinTestCompanionForLongTermMedication: (body) =>
       post('appendSkinTestCompanionForLongTermMedication', body),
     httpChangeLongTermMedicationDoseInpatientDoctorStationAdvice: (body) =>
@@ -142,8 +143,6 @@ export function createInpatientDoctorStationAdviceHttpClient(
       post('saveInpatientDoctorStationServiceApplyForm', body),
     httpListInpatientDoctorStationServiceApplyForms: (body) =>
       post('listInpatientDoctorStationServiceApplyForms', body),
-    httpComputeMedicationFrequencyExecutions: (body) =>
-      post('computeMedicationFrequencyExecutions', body),
     httpResolveInpatientDoctorStationAdviceDraftBinds: (body) =>
       post('resolveInpatientDoctorStationAdviceDraftBinds', body),
   };

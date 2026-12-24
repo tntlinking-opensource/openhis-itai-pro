@@ -25,7 +25,9 @@ export interface OptionDto {
 export interface LoadNurseWorkloadFormInitRequest {
   /** 就诊范围；切换门诊/住院时用于刷新默认登录科室下拉。 */
   encounterScope?: EncounterScope;
-  /** 默认登录科室；已选时护士下拉仅返回该科人员。 */
+  /** 工作科室多选；有值时护士下拉仅返回所选科人员。 */
+  organizationIds?: string[];
+  /** 遗留单科室；仅单选时兼容提交。 */
   organizationId?: string;
 }
 
@@ -45,6 +47,11 @@ export interface NurseWorkloadQueryFilter {
   encounterScope: EncounterScope;
   dateFrom: string;
   dateTo: string;
+  /**
+   * 工作科室多选（Practitioner.org_id）。
+   * 有值时统计所选科下护士工作量。
+   */
+  organizationIds?: string[];
   /**
    * 默认登录科室（Practitioner.org_id）。
    * 已选时统计该科下全部护士工作量。
@@ -187,10 +194,27 @@ export interface NurseWorkloadNurseCardDto {
   consumablePurchaseAmountTotal?: number | string | null;
   consumableSummaryRows?: NurseConsumableSummaryRowDto[];
   consumableItemChips?: NurseConsumableItemChipDto[];
+  /** 药品售价合计（已含于总售价，仅拆分展示）。 */
+  medicationSaleTotal?: number | string;
+}
+
+/** 各工作科室（护士站）汇总卡；未选科室时由 IF-07 同趟返回。 */
+export interface NurseWorkloadStationCardDto {
+  organizationId?: string;
+  organizationName?: string;
+  nurseCount?: number;
+  executionTotalCount?: number;
+  consumableTotalQuantity?: number | string;
+  saleAmountTotal?: number | string;
+  /** 药品售价合计（已含于 saleAmountTotal）。 */
+  medicationSaleTotal?: number | string;
+  purchaseAmountTotal?: number | string | null;
 }
 
 export interface ListNurseWorkloadNurseCardsResponse {
   cards?: NurseWorkloadNurseCardDto[];
+  /** 护士站汇总卡（未选工作科室时有值）。 */
+  stationCards?: NurseWorkloadStationCardDto[];
   /** 诊疗执行总次数（与汇总 IF 同口径）。 */
   totalExecutionCount?: number;
   /** 诊疗执行售价合计。 */
@@ -205,6 +229,8 @@ export interface ListNurseWorkloadNurseCardsResponse {
   totalConsumableActualReceivedAmount?: number | string;
   /** 耗材进价合计；全无进价时为 null。 */
   totalConsumablePurchaseAmount?: number | string | null;
+  /** 药品售价合计（已含于总售价，页脚独立块）。 */
+  totalMedicationSaleAmount?: number | string;
 }
 
 /** 页面初始化：就诊范围、默认登录科室、护士下拉与默认日期。 */

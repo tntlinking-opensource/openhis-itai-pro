@@ -265,7 +265,7 @@ public class RegistrationTypeAppService {
         item.setReason(RegistrationTypeConstants.REASON_DELETE_BY_APP);
         command.setItem(item);
         healthcareServiceDomainService.abolishService(command);
-        // Cmd：作废后清空号源实例定价行（存活号源的 SALE 镜像由 BoundSaleSync 维护）
+        // Cmd：作废后停用号源实例 ACTIVE 定价为 INACTIVE（禁止软删，保留历史账单 definition_id 锚点）
         RemovePricingByInstanceCommand removeCommand = new RemovePricingByInstanceCommand();
         removeCommand.setOperatorId(operatorId);
         removeCommand.setInstanceTable(TableNameConstants.ADM_HEALTHCARE_SERVICE);

@@ -80,8 +80,8 @@ public class ExtensionModuleProfileValidator implements ApplicationListener<Appl
                 "zxplat.modules.chs.enabled");
         validateOptionalModule(
                 classLoader,
-                "elep-jilin-adapter",
-                "com.zxplat.plugin.elep.bridge.config.ElepJilinBridgeAutoConfiguration",
+                "elep-bridge",
+                "com.zxplat.plugin.elep.bridge.config.ElepBridgeAutoConfiguration",
                 "zxplat.modules.elep.enabled");
         validateOptionalModule(
                 classLoader,

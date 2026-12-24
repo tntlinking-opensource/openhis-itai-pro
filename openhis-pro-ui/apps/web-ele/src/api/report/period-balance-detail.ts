@@ -24,6 +24,7 @@ export interface LoadPeriodBalanceDetailFormInitResponse {
 
 export interface PagePeriodBalanceDetailRequest extends PageParams {
   locationId: string;
+  locationStoreId?: string;
   startBackupBusNo: string;
   endBackupBusNo?: string;
   /** 可选；不传时服务端按库位现库/期初快照 DISTINCT item_table 解析。 */
@@ -42,6 +43,8 @@ export interface PeriodBalanceDetailColumnDto {
 
 export interface PeriodBalanceDetailListRowDto {
   itemId?: string;
+  locationStoreId?: string;
+  locationStoreName?: string;
   itemNo?: string;
   productName?: string;
   itemName?: string;

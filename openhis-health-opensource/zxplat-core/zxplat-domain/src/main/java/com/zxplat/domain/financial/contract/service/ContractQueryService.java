@@ -97,7 +97,10 @@ public class ContractQueryService {
     /**
      * 按机构分页列出费用性质简项，展示顺序按 displayOrder 升序。
      *
-     * @param orgId 机构标识
+     * <p>{@code orgId} 为空：仅院级（{@code org_id IS NULL}）。
+     * {@code orgId} 有值：院级 + 该机构合同，避免院级「自费/国家医保」被科室过滤漏掉。</p>
+     *
+     * @param orgId 机构标识；可空
      * @param pageable 分页参数
      * @return 分页列表项
      */
@@ -109,7 +112,9 @@ public class ContractQueryService {
     /**
      * 按机构列出全部费用性质简项（不分页；体量由主数据配置约束，供医生站就诊上下文下拉等场景）。
      *
-     * @param orgId 机构标识
+     * <p>有 {@code orgId} 时同样带上院级（{@code org_id IS NULL}）合同，口径同 {@link #listContracts}。</p>
+     *
+     * @param orgId 机构标识；可空
      * @return 列表项，按展示序与主键排序；无配置时返回空列表
      */
     public List<ContractListItemQueryModel> listAllContractsByOrgId(Long orgId) {

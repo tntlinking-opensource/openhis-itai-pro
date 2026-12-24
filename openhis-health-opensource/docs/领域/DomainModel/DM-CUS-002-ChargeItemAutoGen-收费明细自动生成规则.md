@@ -2,7 +2,7 @@
 
 > **限界上下文**：本地扩展 · 计费规则管理\
 > **聚合类型**：实体聚合（单表配置型）\
-> **版本**：v1.0.3 · **日期**：2026-06-19
+> **版本**：v1.0.4 · **日期**：2026-11-14
 
 ## 1. 概述
 
@@ -79,7 +79,7 @@
 | --------- | ---- | ---- | ---- |
 | 2 | `ACTIVE` | 已启用 | 生效中，参与执行路径规则匹配，允许编辑、停用、废弃 |
 | 3 | `INACTIVE` | 已停用 | 暂时停用，不参与匹配但保留数据，允许恢复启用、废弃 |
-| 4 | `DISCARDED` | 已废弃 | 逻辑废弃终态；软删时与 `is_deleted = true` 一并写入 |
+| 4 | `DISCARDED` | 已废弃 | 历史/存量终态（产品**不再提供**软删写路径；退出匹配用 `INACTIVE`） |
 
 > **状态枚举说明**：落库值为 `PublicationStatus.code`（`ACTIVE` / `INACTIVE` / `DISCARDED`），与 ChargeItemDefinition 发布状态同口径。执行路径匹配时**仅** `ACTIVE` 参与。
 
@@ -136,7 +136,7 @@ ChargeItemAutoGen 聚合根的属性定义，对应 `cus_charge_item_auto_gen` �
 | --------- | ---- | ---- | ---- |
 | 2 | `ACTIVE` | 已启用 | 参与规则匹配 |
 | 3 | `INACTIVE` | 已停用 | 不参与匹配，可经 `activateAutoGenRule` 恢复 |
-| 4 | `DISCARDED` | 已废弃 | 终态；`deleteAutoGenRule` 时与 `is_deleted = true` 一并写入 |
+| 4 | `DISCARDED` | 已废弃 | 终态；仅存量数据可能出现；**不再**经写方法写入 |
 
 > 码值须与 **`DM-ADM-010` §4** 及院内 `PublicationStatus` 枚举一致，禁止与 §2.3 状态定义表冲突。若产品支持 `draft` 初态，取值行在 本稿 **§6.1** 中补全后再回写本文。
 
@@ -178,7 +178,7 @@ ChargeItemAutoGen 聚合根的属性定义，对应 `cus_charge_item_auto_gen` �
 
 | 事件名称 | 英文名称 | 触发时机 | 携带数据 / 最小载荷 | 消费方 |
 |---|---|---|---|---|
-| 自动计费规则已变更 | `ChargeItemAutoGenEditedEvent` | 新增/更新/软删/启用或停用成功 | `aggregateId`（= 表 `id`）、`operation`、`triggerSourceTable`、`triggerSourceId`、`chargeDefinitionId`、`operatorId`（可空） | 计费编排、缓存/QueryService（可选） |
+| 自动计费规则已变更 | `ChargeItemAutoGenEditedEvent` | 新增/更新/启用或停用成功 | `aggregateId`（= 表 `id`）、`operation`、`triggerSourceTable`、`triggerSourceId`、`chargeDefinitionId`、`operatorId`（可空） | 计费编排、缓存/QueryService（可选） |
 
 > 事件继承 `DomainEvent`（`eventId`、`eventTime`、`aggregateId`、`aggregateType=ChargeItemAutoGen`）。
 
@@ -190,7 +190,6 @@ ChargeItemAutoGen 聚合根的属性定义，对应 `cus_charge_item_auto_gen` �
 |---|---|
 | 新增规则（`createAutoGenRule`） | `ChargeItemAutoGenEditedEvent`（`OP_CREATE`） |
 | 更新规则（`updateAutoGenRule`） | `ChargeItemAutoGenEditedEvent`（`OP_UPDATE`） |
-| 软删规则（`deleteAutoGenRule`） | `ChargeItemAutoGenEditedEvent`（`OP_DELETE`） |
 | 启用（`activateAutoGenRule`）/ 停用（`suspendAutoGenRule`） | `ChargeItemAutoGenEditedEvent`（`OP_STATUS_CHANGE`） |
 
 **`statusEnum` 迁移与 `operation` 语义（与 §2.2 对齐）**
@@ -200,9 +199,9 @@ ChargeItemAutoGen 聚合根的属性定义，对应 `cus_charge_item_auto_gen` �
 | — | 创建规则 | `ACTIVE`（缺省 `initActiveStatus`） | 见 §6.1.1 |
 | `ACTIVE` | 停用 | `INACTIVE` | 对应 `suspendAutoGenRule` |
 | `INACTIVE` | 启用 | `ACTIVE` | 对应 `activateAutoGenRule` |
-| `ACTIVE` / `INACTIVE` | 废弃/软删 | `DISCARDED` + `is_deleted = true` | 对应 `deleteAutoGenRule`，终态不再变更 |
+| `ACTIVE` / `INACTIVE` | ~~废弃/软删~~ | — | **已移除** `deleteAutoGenRule`；产品以停用（`INACTIVE`）替代删除 |
 
-> 上述迁移的对外通知统一为 **§5.1** 中的 `ChargeItemAutoGenEditedEvent`（`operation` 区分语义），不在本文另造多套事件名。
+> 上述迁移的对外通知统一为 **§5.1** 中的 `ChargeItemAutoGenEditedEvent`（`operation` 区分语义），不在本文另造多套事件名。常量 `OP_DELETE` 仅保留兼容历史事件载荷，**无新发布路径**。
 
 ---
 
@@ -225,7 +224,7 @@ ChargeItemAutoGen 聚合根的属性定义，对应 `cus_charge_item_auto_gen` �
 #### 6.1.2 更新自动计费规则（`updateAutoGenRule`）
 
 - **业务意义**：部分更新规则字段，使触发范围、目标定价或数量口径与业务变更同步。
-- **边界说明**：不级联更新已生成的 `ChargeItem`；仅处理命令非空字段覆盖。
+- **边界说明**：不级联更新已生成的 `ChargeItem`；仅处理命令非空字段覆盖。**住院滚费**场景下，应用层 **AS-IP-NUR-013 IF-IP-ARG-04** 在本方法成功后另调 `ServiceRequestDomainService#ensureAutoRollBedLongTermServiceRequest` 同步长期 SR 选品锚点（**BR-IP-ARG-022**）；该同步属应用编排，**不**在本聚合写方法内完成。
 - **入参**：`UpdateAutoGenRuleCommand`（**`ruleId` 必填** = 已存在行的 `id`；其余业务字段可空，非空则覆盖）。
 - **出参**：`—`。
 - **前置条件**：BR-CAG-003 行存在且未软删；BR-CAG-001 + PR-CAG-001 唯一性排除自身；BR-CAG-004 若涉及目标定价则须有效。
@@ -234,17 +233,11 @@ ChargeItemAutoGen 聚合根的属性定义，对应 `cus_charge_item_auto_gen` �
 - **事件输出**：`ChargeItemAutoGenEditedEvent`（`OP_UPDATE`）。
 - **失败语义**：行不存在、已软删、唯一或外键校验失败时拒绝。
 
-#### 6.1.3 软删自动计费规则（`deleteAutoGenRule`）
+#### 6.1.3 软删自动计费规则（`deleteAutoGenRule`）— **已废弃移除**
 
-- **业务意义**：使规则永久退出匹配集合，保留审计与历史追溯。
-- **边界说明**：软删不物理清理历史；不删除已生成账单。
-- **入参**：`DeleteAutoGenRuleCommand`（**`ruleId`** = 表 `id`，**`operatorId`**）。
-- **出参**：`—`。
-- **前置条件**：BR-CAG-010 行存在；已软删幂等可不重复发事件（以落库与交互契约为准）。
-- **状态变化**：`ACTIVE/INACTIVE -> DISCARDED` 且 `is_deleted = true`（`markDeleted`）。
-- **聚合内影响**：标记 `isDeleted`。
-- **事件输出**：首次成功软删发 `ChargeItemAutoGenEditedEvent`（`OP_DELETE`）。
-- **失败语义**：标识不存在且非幂等策略时拒绝。
+- **状态**：**已废弃**（2026-11-14，模式 B 代码先行回写）。领域服务 **不再提供** `deleteAutoGenRule`；实体 **不再提供** `markDeleted`。
+- **产品替代**：退出匹配请用 **`suspendAutoGenRule`**（`ACTIVE → INACTIVE`）；行仍可查询并 `activateAutoGenRule` 恢复。
+- **存量**：历史 `DISCARDED` + `is_deleted` 行仍不可编辑、不参与匹配（`assertEditable` / 读侧未软删过滤）。
 
 #### 6.1.4 启用自动计费规则（`activateAutoGenRule`）
 
@@ -339,7 +332,7 @@ ChargeItemAutoGen 聚合根的属性定义，对应 `cus_charge_item_auto_gen` �
 | `BR-CAG-007` | 收费项定价标识（`chargeDefinitionId`）不允许为空 | 创建 / 更新时断言 |
 | `BR-CAG-008` | 默认数量须大于零 | 防止生成无效收费明细 |
 | `BR-CAG-009` | **启用与停用分属两个写方法**；不得以「目标状态可空」的隐式通用命令代替；各命令侧须能解析明确的状态迁移意图 | 与 `activateAutoGenRule` / `suspendAutoGenRule` 契约对齐 |
-| `BR-CAG-010` | 更新 / 删除 / 启停操作的 **`ruleId`（Command）须对应已存在且未软删的 `id`（表）** | `findById(ruleId)` 前断言 |
+| `BR-CAG-010` | 更新 / 启停操作的 **`ruleId`（Command）须对应已存在且未软删的 `id`（表）** | `findById(ruleId)` 前断言 |
 | `BR-CAG-011` | 已废弃（`DISCARDED`）状态的规则不允许任何修改操作 | 终态保护；`assertEditable` |
 | `BR-CAG-012` | 同触发键下命中多条规则时，按 `priority` 升序、`id` 升序有序解析 | 防止无序 List 导致不确定行为 |
 | `BR-CAG-013` | `encounterId` 不允许为空 | 住院滚费场景下每条配置必须归属一次住院就诊；创建 / 更新时断言 |
@@ -463,7 +456,7 @@ ActivityDefinition                ChargeItemAutoGen               ChargeItemDefi
 
 - **新增规则**：默认 `ACTIVE`（`initActiveStatus`）；停用后须经 `activateAutoGenRule` 恢复
 - **停用规则**：停用后规则不参与匹配，但历史已生成的 ChargeItem 不受影响
-- **废弃规则**：软删除不可逆，仅在确认规则永久废弃时操作
+- **退出匹配**：产品以 **停用（INACTIVE）** 替代删除；**不提供**软删写路径
 - **优先级调整**：同一触发键下如需插入新规则到特定顺序位，需统筹调整相关规则的 `priority` 值
 - **科室限定规则与全局规则共存**：同一触发键下可同时存在全局规则和科室限定规则，匹配时两者均可命中（应用层按优先级取舍或全部执行，以编排逻辑为准）
 
@@ -476,6 +469,8 @@ ActivityDefinition                ChargeItemAutoGen               ChargeItemDefi
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.0.5 | 2026-11-27 | **§6.1.2 边界**：说明应用层 IF-04 在 update 后 ensure 同步长期 SR（本聚合不写 SR）；对齐 **AS-IP-NUR-013 v1.9.0 BR-IP-ARG-022** |
+| v1.0.4 | 2026-11-14 | **代码先行回写**：移除 `deleteAutoGenRule` / `markDeleted`；写侧四方法；产品以停用替代删除（对齐 **AS-IP-NUR-013 v1.7.0**） |
 | v1.0.3 | 2026-06-19 | **应用层对接**：**AS-IP-NUR-013** 消费本聚合五写五读；`createdAt` 读模型支撑滚费 **BR-IP-ARG-013**（见 **AS-IP-NUR-013-SDD**） |
 | v1.0.2 | 2026-06-19 | **住院滚费**：`encounter_id`、`charge_definition_id`；读侧 encounter 查询；**`id` 自动生成，Command `ruleId`≠表列**；状态码对齐 `PublicationStatus` |
 | v1.0.1 | 2026-05-28 | **M1**：§6.1/§6.2 与 `ChargeItemAutoGenDomainService`/`ChargeItemAutoGenQueryService` 白名单对齐（5写+5读） |
@@ -493,7 +488,6 @@ ActivityDefinition                ChargeItemAutoGen               ChargeItemDefi
 |------|
 | `createAutoGenRule` |
 | `updateAutoGenRule` |
-| `deleteAutoGenRule` |
 | `activateAutoGenRule` |
 | `suspendAutoGenRule` |
 

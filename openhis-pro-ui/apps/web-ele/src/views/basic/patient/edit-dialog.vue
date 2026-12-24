@@ -901,13 +901,13 @@ watch(
         <div class="mt-4">
           <div class="mb-2 flex items-center justify-between">
             <span class="text-sm font-medium text-gray-700">其他证件信息</span>
-            <ElButton type="primary" size="small" @click="addCertRow">新增一行</ElButton>
+            <ElButton type="primary" @click="addCertRow">新增一行</ElButton>
           </div>
-          <ElTable :data="patientIdInfoList" border size="small" max-height="280">
+          <ElTable :data="patientIdInfoList" border max-height="280">
             <ElTableColumn v-for="col in certTableColumns" :key="col.key" v-bind="col.columnProps">
               <template #default="{ row, $index: idx }">
                 <template v-if="col.type === 'action'">
-                  <ElButton type="danger" link size="small" @click="removeCertRow(idx)">
+                  <ElButton type="danger" link @click="removeCertRow(idx)">
                     删除
                   </ElButton>
                 </template>

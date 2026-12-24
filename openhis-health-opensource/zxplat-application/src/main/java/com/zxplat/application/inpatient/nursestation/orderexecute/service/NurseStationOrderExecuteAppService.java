@@ -27,15 +27,18 @@ import com.zxplat.application.inpatient.nursestation.orderexecute.assembler.Nurs
 import com.zxplat.application.inpatient.nursestation.orderexecute.dto.NurseStationOrderExecuteBindItemDto;
 import com.zxplat.application.inpatient.nursestation.orderexecute.dto.NurseStationOrderExecuteWriteSlotDto;
 import com.zxplat.application.inpatient.nursestation.orderexecute.mapper.NurseStationOrderExecuteMapper;
+import com.zxplat.application.inpatient.nursestation.orderexecute.request.CancelSkippedNurseStationOrderSlotsRequest;
 import com.zxplat.application.inpatient.nursestation.orderexecute.request.ExecuteNurseStationOrdersRequest;
 import com.zxplat.application.inpatient.nursestation.orderexecute.request.ListNurseStationOrderExecuteForPrintRequest;
 import com.zxplat.application.inpatient.nursestation.orderexecute.request.ListNurseStationOrderExecuteRequest;
 import com.zxplat.application.inpatient.nursestation.orderexecute.request.SkipNurseStationOrderSlotsRequest;
+import com.zxplat.application.inpatient.nursestation.orderexecute.response.CancelSkippedNurseStationOrderSlotsResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.ExecuteNurseStationOrdersResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.ListNurseStationOrderExecuteResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.response.SkipNurseStationOrderSlotsResponse;
 import com.zxplat.application.inpatient.nursestation.orderexecute.support.InpatientTcmDecoctionExecuteOrchestrator;
 import com.zxplat.application.inpatient.nursestation.orderexecute.support.InpatientNurseStationTcmOrchestrator;
+import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseStationCancelSkippedWriteAssembler;
 import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseStationOrderExecuteBindPricingOrchestrator;
 import com.zxplat.application.shared.advice.InpatientOrderLookupLoader;
 import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseStationOrderExecuteListLoader;
@@ -48,6 +51,10 @@ import com.zxplat.domain.administration.chargeitemdefinition.query.ChargeItemDef
 import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemDefinitionQueryService;
 import com.zxplat.domain.administration.account.entity.Account;
 import com.zxplat.domain.administration.account.service.AccountQueryService;
+import com.zxplat.domain.financial.contract.queries.model.ContractListItemQueryModel;
+import com.zxplat.domain.financial.contract.service.ContractQueryService;
+import com.zxplat.application.shared.financial.EncounterChargeAccountOpener;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
 import com.zxplat.domain.clinical.allergyintolerance.queries.model.AllergyIntoleranceRecordQueryModel;
 import com.zxplat.domain.clinical.allergyintolerance.service.AllergyIntoleranceQueryService;
 import com.zxplat.domain.clinical.procedure.command.CreateProcedureRecordCommand;
@@ -81,10 +88,13 @@ import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.share.enums.TherapyType;
 import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseStationProcedureOccurrenceConcurrencyGate;
+import com.zxplat.application.shared.medicaltech.MedicalTechBilateralHomologySupport;
 import com.zxplat.application.shared.nursestation.InpatientNurseStationAnesthesiaApplyScopeSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
 import com.zxplat.application.shared.nursestation.ProcedureExecutionPerformerOrchestrator;
+import com.zxplat.application.shared.surgeryanesthworkstation.SurgeryAnesthWorkstationOrgScopeSupport;
+import com.zxplat.application.inpatient.surgeryworkstation.constants.InpatientSurgeryWorkstationConstants;
 import com.zxplat.application.shared.activitydefinition.ActivityDefinitionPackageChargePersistSupport;
-import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
 import com.zxplat.domain.workflow.inventoryitem.service.InventoryItemDomainService;
 import com.zxplat.domain.workflow.servicerequest.entity.ServiceRequest;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
@@ -106,7 +116,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 住院护士站医嘱执行应用服务（AS-IP-NUR-004，IF-IP-EXE-01/02/04；打印中心读列表另见
+ * 住院护士站医嘱执行应用服务（AS-IP-NUR-004，IF-IP-EXE-01/02/04/05；打印中心读列表另见
  * {@link #listNurseStationOrderExecuteForPrint}）。
  *
  * <p>职责边界：</p>
@@ -115,6 +125,8 @@ import java.util.Set;
  *   <li><b>写路径 IF-IP-EXE-02</b>：Gate 校验 → <b>仅药嘱</b>库存 FIFO dry-run → Procedure 三态 → 长临分轨发药/账单
  *       → 绑定项按医嘱补费同构落 {@code nurse-pricing}</li>
  *   <li><b>写路径 IF-IP-EXE-04</b>：Gate 校验（不做库存 Gate）→ Procedure STOPPED 登记</li>
+ *   <li><b>写路径 IF-IP-EXE-05</b>：对净 STOPPED 追加 CANCEL 对冲 → 释放 occurrence → 读侧<strong>仅</strong>回待执行
+ *       （不对 cancelled 双 Tab；无发药/账单回退）</li>
  * </ul>
  *
  * <p>接入：{@code AppServiceControllerRegistrar} →
@@ -149,8 +161,6 @@ public class NurseStationOrderExecuteAppService {
     private final MedicationRequestQueryService medicationRequestQueryService;
     /** 诊疗申请读侧。 */
     private final ServiceRequestQueryService serviceRequestQueryService;
-    /** 皮试检查活动定义读侧（BR-IP-EXE-034 companion SR 过滤）。 */
-    private final ActivityDefinitionQueryService activityDefinitionQueryService;
     /** 皮试登记读侧（BR-IP-EXE-034 上次批号）。 */
     private final AllergyIntoleranceQueryService allergyIntoleranceQueryService;
     /** Procedure 读侧。 */
@@ -193,6 +203,9 @@ public class NurseStationOrderExecuteAppService {
     /** 中药整方 / 西药成组写扩行。 */
     private final InpatientNurseStationTcmOrchestrator inpatientNurseStationTcmOrchestrator;
 
+    /** IF-IP-EXE-05：取消不执行写编排（STOPPED → CANCEL 对冲）。 */
+    private final NurseStationCancelSkippedWriteAssembler nurseStationCancelSkippedWriteAssembler;
+
     /** 住院执行代煎费（BR-IP-TCM-008）。 */
     private final InpatientTcmDecoctionExecuteOrchestrator inpatientTcmDecoctionExecuteOrchestrator;
     /** 药品目录批量读侧（执行新建 Charge 比例换算单价）。 */
@@ -203,8 +216,23 @@ public class NurseStationOrderExecuteAppService {
     private final NurseStationOrderExecuteBindPricingOrchestrator nurseStationOrderExecuteBindPricingOrchestrator;
     /** 麻醉申请范围：命中则写路径不落自动带派生。 */
     private final InpatientNurseStationAnesthesiaApplyScopeSupport anesthesiaApplyScopeSupport;
+    /** 手术本体：普通护士站禁止执行（巡回护士工作站负责）。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
+    /** 手术工作站手麻科室管辖（巡回执行可见性）。 */
+    private final SurgeryAnesthWorkstationOrgScopeSupport surgeryAnesthWorkstationOrgScopeSupport;
+    /** 护士/医技 Procedure 分侧：写 Gate 净态仅计护士侧。 */
+    private final MedicalTechBilateralHomologySupport medicalTechBilateralHomologySupport;
     /** 就诊挂账账户：医保入院强制医保户。 */
     private final AccountQueryService accountQueryService;
+
+    /** 医生所开费用性质合同读取（执行挂账按合同匹配账户）。 */
+    private final ContractQueryService contractQueryService;
+
+    /** 按合同 bus_no 解析就诊挂账账户。 */
+    private final EncounterChargeAccountOpener encounterChargeAccountOpener;
+
+    /** 目录医保等级=自费时强制自费合同（全程自费，不上传医保）。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
     /** 住院长嘱是否可拆；不可拆时口服长嘱一盒一点整包装写量。 */
     private final InpatientStandingOrderSplittableSettingResolver standingOrderSplittableSettingResolver;
     /** 用法术语码 → 展示名（口服类判定）。 */
@@ -270,8 +298,9 @@ public class NurseStationOrderExecuteAppService {
         // Pre·药嘱写扩行：同 planTime 扩中药整方 / 西药成组成员（Gate 已按扩行前计）
         List<NurseStationOrderExecuteWriteSlotDto> items =
             this.expandExecuteWriteSlotsByTcmPrescription(request.getItems());
+        boolean surgeryWorkstation = Boolean.TRUE.equals(request.getSurgeryWorkstationExecute());
         // Pre：OrderInfo、可见性、药诊明细、Procedure 历史——避免写循环内单条查库
-        WriteContextBundle context = this.prepareWriteContext(items);
+        WriteContextBundle context = this.prepareWriteContext(items, surgeryWorkstation);
         // Pre：医保入院费用挂医保户（覆盖前端可能回传的个人现金户）
         this.applyAuthoritativeChargeAccounts(items, context);
         // Pre：首次槽 actualTime 默认开立延后；其余回落 planTime（BR-IP-ORD-030⑥ / BR-IP-EXE-030/032）
@@ -284,7 +313,7 @@ public class NurseStationOrderExecuteAppService {
         this.warmWritePathCatalogCaches(items, context);
         // Gate：逐槽位——可见性 + VERIFIED + 停嘱/开立时间边界 + occurrence 净态（EX-IP-EXE-301/303）
         for (NurseStationOrderExecuteWriteSlotDto item : items) {
-            this.assertWriteSlotExecutable(item, context, performerId);
+            this.assertWriteSlotExecutable(item, context, performerId, surgeryWorkstation);
         }
         // === 库存 Gate 阶段（整批 dry-run，任一药品不足则本批全部拒绝）===
         List<NurseStationExecutionInventoryAssembler.InventoryGateDemandLine> gateLines =
@@ -344,7 +373,7 @@ public class NurseStationOrderExecuteAppService {
         // Pre·药嘱写扩行：不执行亦须覆盖中药整方 / 西药成组全部成员行
         List<NurseStationOrderExecuteWriteSlotDto> items =
             this.expandExecuteWriteSlotsByTcmPrescription(request.getItems());
-        WriteContextBundle context = this.prepareWriteContext(items);
+        WriteContextBundle context = this.prepareWriteContext(items, false);
         LocalDateTime recordedTime = LocalDateTime.now();
         // 仅允许该 planTime 尚未被 Procedure 终态占用（EX-IP-EXE-401）
         for (NurseStationOrderExecuteWriteSlotDto item : items) {
@@ -384,6 +413,151 @@ public class NurseStationOrderExecuteAppService {
             }
         }
         return nurseStationOrderExecuteMapper.toSkipResponse(processed);
+    }
+
+    /**
+     * IF-IP-EXE-05：批量取消不执行（STOPPED → CANCEL 对冲，槽位回待执行）。
+     *
+     * <p>不写 Dispense/Charge 回退（不执行本就未落发药/账单）。中药整方按 prescription_no + occurrence
+     * 扩行；读侧净态为 pending（仅回待执行，不进取消执行 Tab，BR-IP-EXE-043）。</p>
+     *
+     * @param request 就诊、净 STOPPED procedureId 与取消原因
+     * @return 成功对冲的原 STOPPED 主键列表
+     */
+    public CancelSkippedNurseStationOrderSlotsResponse cancelSkippedNurseStationOrderSlots(
+        CancelSkippedNurseStationOrderSlotsRequest request) {
+        try {
+            // Gate：入参非空、procedureId 去重、批上限、取消原因（EX-IP-EXE-503）
+            List<Long> rawProcedureIds = null;
+            if (request != null) {
+                rawProcedureIds = request.getProcedureIds();
+            }
+            List<Long> distinctProcedureIds =
+                nurseStationCancelSkippedWriteAssembler.normalizeDistinctProcedureIds(rawProcedureIds);
+            this.assertCancelSkippedGate(request, distinctProcedureIds);
+            List<Long> requestedEncounterIds = this.distinctEncounterIds(request.getEncounterIds());
+            // Gate：就诊须在护士管辖病区可见范围内
+            List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
+            InpatientEncounterPageQuery visibilityQuery =
+                nurseStationOrderExecuteMapper.toInpatientEncounterPageQuery(
+                    requestedEncounterIds, managedWardIds);
+            List<InpatientEncounterContextQueryModel> visibleRows =
+                EncounterContextReader.listInpatientEncounterContexts(visibilityQuery);
+            List<Long> visibleEncounterIdList =
+                this.retainRequestedVisibleEncounterIds(requestedEncounterIds, visibleRows);
+            Set<Long> visibleEncounterIds = new HashSet<>(visibleEncounterIdList);
+            List<InpatientEncounterContextQueryModel> matchedVisibleRows = new ArrayList<>();
+            if (visibleRows != null) {
+                for (InpatientEncounterContextQueryModel row : visibleRows) {
+                    if (row == null || row.getEncounterId() == null) {
+                        continue;
+                    }
+                    // 仅保留本批勾选且可见的就诊行，供结算 Gate
+                    if (visibleEncounterIds.contains(row.getEncounterId())) {
+                        matchedVisibleRows.add(row);
+                    }
+                }
+            }
+            // Gate：待结算就诊禁止取消不执行（EX-IP-EXE-307）
+            inpatientPendingSettlementClinicalGate.assertEncountersAllowOrderClinicalMutation(
+                matchedVisibleRows,
+                InpatientNurseStationConstants.EX_IP_EXE_307,
+                InpatientNurseStationConstants.MSG_ENCOUNTER_PENDING_SETTLEMENT_ORDER_FORBIDDEN);
+            if (visibleEncounterIds.isEmpty()) {
+                throw new BusinessException(
+                    InpatientNurseStationConstants.EX_IP_EXE_501,
+                    "该计划点不可取消不执行，请刷新后重试");
+            }
+            // Pre：中药方按 prescription_no + occurrence 扩全方净 STOPPED（扩行前已 Gate 条数）
+            List<Long> expandedProcedureIds =
+                nurseStationCancelSkippedWriteAssembler.expandSkippedProcedureIdsByTcmPrescription(
+                    distinctProcedureIds, visibleEncounterIds);
+            Long operatorId = currentPractitionerResolver.requireOperatorId(
+                InpatientNurseStationConstants.EX_IP_EXE_502,
+                "未登录或登录已失效，无法取消不执行");
+            String statusReasonText = request.getStatusReasonText().trim();
+            // Pre：批量加载 STOPPED 行并校验可取消不执行（EX-IP-EXE-501）
+            Map<Long, ProcedureRecordQueryModel> skippedRowByProcedureId = new HashMap<>();
+            for (Long procedureId : expandedProcedureIds) {
+                ProcedureRecordQueryModel row =
+                    nurseStationCancelSkippedWriteAssembler.mustResolveCancellableSkippedProcedure(
+                        procedureId, visibleEncounterIds);
+                skippedRowByProcedureId.put(procedureId, row);
+            }
+            List<Long> cancelledSkippedProcedureIds = new ArrayList<>();
+            // Cmd：逐 STOPPED 追加 CANCEL 对冲并释放 occurrence（BR-IP-EXE-043）
+            for (Long skippedProcedureId : expandedProcedureIds) {
+                ProcedureRecordQueryModel skippedRow = skippedRowByProcedureId.get(skippedProcedureId);
+                if (skippedRow == null) {
+                    continue;
+                }
+                nurseStationCancelSkippedWriteAssembler.appendProcedureCancelOffsetAgainstSkipped(
+                    skippedRow, statusReasonText, operatorId, skippedProcedureId);
+                cancelledSkippedProcedureIds.add(skippedProcedureId);
+            }
+            // Asm：回传成功对冲的原 STOPPED 主键
+            return nurseStationOrderExecuteMapper.toCancelSkippedResponse(cancelledSkippedProcedureIds);
+        } catch (BusinessException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("cancelSkippedNurseStationOrderSlots failed", ex);
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_502,
+                "取消不执行失败，请稍后重试");
+        }
+    }
+
+    /**
+     * Gate：取消不执行入参组合校验（EX-IP-EXE-503）。
+     *
+     * @param request              HTTP 请求
+     * @param distinctProcedureIds 去重后的 procedureId
+     */
+    private void assertCancelSkippedGate(
+        CancelSkippedNurseStationOrderSlotsRequest request,
+        List<Long> distinctProcedureIds) {
+        if (request == null) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_503,
+                "请选择已登记不执行的计划点");
+        }
+        if (request.getEncounterIds() == null || request.getEncounterIds().isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_503,
+                "请选择已登记不执行的计划点");
+        }
+        if (request.getProcedureIds() == null || request.getProcedureIds().isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_503,
+                "请选择已登记不执行的计划点");
+        }
+        if (distinctProcedureIds == null || distinctProcedureIds.isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_503,
+                "请选择已登记不执行的计划点");
+        }
+        int nonNullCount = 0;
+        for (Long procedureId : request.getProcedureIds()) {
+            if (procedureId != null) {
+                nonNullCount++;
+            }
+        }
+        // 同批重复 procedureId → 拒绝，防止扩行前重复对冲
+        if (distinctProcedureIds.size() != nonNullCount) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_503,
+                "请选择已登记不执行的计划点");
+        }
+        if (distinctProcedureIds.size() > InpatientNurseStationConstants.EXECUTE_WRITE_BATCH_MAX) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_503,
+                "单批取消不执行不得超过 " + InpatientNurseStationConstants.EXECUTE_WRITE_BATCH_MAX + " 个计划点");
+        }
+        if (StringUtils.isEmpty(request.getStatusReasonText())) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_503,
+                "取消原因不能为空");
+        }
     }
 
     /**
@@ -521,6 +695,7 @@ public class NurseStationOrderExecuteAppService {
                     // 发药 plannedDispenseTime = 频次计划槽位（汇总领药勾选/截止/归组逻辑用）；展示实际时间读 Procedure.recorded
                     item.getPlanTime(),
                     segment.getLocationId(),
+                    segment.getLocationStoreId(),
                     segment.getLotNumber(),
                     segmentQuantity,
                     unitCode,
@@ -610,7 +785,8 @@ public class NurseStationOrderExecuteAppService {
             activityId,
             preferredDefinitionId,
             null);
-        Long parentChargeId = chargeItemDomainService.createPlannedChargeItemFromOrderExecution(
+        // Cmd：优先复用反结再生 PLANNED 叶再激活；无则新建执行族待结算（BR-IP-RVS-011 / BR-IP-CXL-008）
+        Long parentChargeId = chargeItemDomainService.createOrReactivateOrderExecuteChargeFromExecution(
             nurseStationOrderExecuteMapper.toCreatePlannedChargeItemFromOrderExecutionCommand(
                 order,
                 template,
@@ -626,7 +802,7 @@ public class NurseStationOrderExecuteAppService {
                 null,
                 operatorId,
                 orgId));
-        // Cmd：带子项诊疗在父待结算行后补写子项账单
+        // Cmd：带子项诊疗在父待结算行后补写子项账单（复用再生父叶时子叶已一并激活，此处幂等跳过）
         activityDefinitionPackageChargePersistSupport.persistPackageChildChargeItemsAfterParent(
             parentChargeId, activityId, operatorId);
     }
@@ -1014,7 +1190,9 @@ public class NurseStationOrderExecuteAppService {
      * 执行写路径：补齐 actualTime 默认值并校验与 planTime 同自然日。
      *
      * <p>开嘱日首次槽默认开立延后（BR-IP-EXE-032）；已停嘱时停嘱日末槽默认停嘱时刻
-     * （同槽开嘱优先）；其余默认 planTime（BR-IP-EXE-030）。</p>
+     * （同槽开嘱优先）；其余默认 planTime（BR-IP-EXE-030）。
+     * 仅当请求未带 {@code actualTime} 时盖默认；已带值（含等于 planTime）一律保留，
+     * 避免临嘱双轨同值或护士改回计划时分被误盖成开立延后。</p>
      *
      * @param items   写槽位
      * @param context 预加载上下文
@@ -1040,10 +1218,10 @@ public class NurseStationOrderExecuteAppService {
             // Pre：边界默认 actualTime（开嘱优先于停嘱）
             LocalDateTime boundaryOverride = this.resolveBoundaryActualTimeOverride(item, context);
             if (boundaryOverride != null) {
-                // 前端未改时分（空，或仍等于 planTime）才盖边界默认；护士显式改过则保留
-                boolean nurseLeftDefault = actualTime == null
-                    || actualTime.withNano(0).equals(planTime.withNano(0));
-                if (nurseLeftDefault) {
+                // 仅 actualTime 为空才盖边界默认。禁止用「actual==plan」推断未改时分：
+                // 临嘱前端常把 planTime 写成 actualTime（双轨同值），且护士也可能故意改成与 plan 同时刻
+                // 以覆盖开立+2 分钟默认；误判会把改时盖回默认，表现为「修改执行时间不生效」。
+                if (actualTime == null) {
                     item.setActualTime(boundaryOverride);
                 }
             } else if (actualTime == null) {
@@ -1351,6 +1529,10 @@ public class NurseStationOrderExecuteAppService {
             line.setOrgId(context.encounterOrgIds.get(order.getEncounterId()));
             line.setMedicationId(med.getMedicationId());
             line.setMethodCode(med.getMethodCode());
+            // 患者姓名供库存不足 EX-IP-EXE-302 汇总「选中队列开立该药的患者」
+            if (order.getEncounterId() != null && context.encounterPatientNames != null) {
+                line.setPatientName(context.encounterPatientNames.get(order.getEncounterId()));
+            }
             // categoryCode 由库存装配器按产品读模型 category_code 解析（与住院医生站 FIFO 口径一致）
             LocalDateTime firstPlanTime = this.resolveFirstPlanTimeOnOpenedDay(med);
             ProductDefinitionDisplayDto product =
@@ -1826,13 +2008,14 @@ public class NurseStationOrderExecuteAppService {
      * @param items 写槽位列表
      * @return 写上下文 bundle
      */
-    private WriteContextBundle prepareWriteContext(List<NurseStationOrderExecuteWriteSlotDto> items) {
+    private WriteContextBundle prepareWriteContext(
+        List<NurseStationOrderExecuteWriteSlotDto> items,
+        boolean surgeryWorkstation) {
         WriteContextBundle bundle = new WriteContextBundle();
         // Pre：登录工作科室写入本批全部 Procedure.org_id（与医技侧按 class/org 隔离）
         bundle.loginWorkOrgId = this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(
             InpatientNurseStationConstants.EX_IP_EXE_201,
             "未登录或科室上下文缺失，无法执行");
-        List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
         Set<Long> encounterIds = new LinkedHashSet<>();
         Set<String> loadedOrderKeys = new LinkedHashSet<>();
         // 批量解析 OrderInfo 骨架：同一医嘱多计划点只查一次
@@ -1849,11 +2032,24 @@ public class NurseStationOrderExecuteAppService {
                 encounterIds.add(order.getEncounterId());
             }
         }
-        // 可见性二次校验：写路径涉及的 encounter 须在护士管理病区范围内
-        InpatientEncounterPageQuery query = nurseStationOrderExecuteMapper.toInpatientEncounterPageQuery(
-            new ArrayList<>(encounterIds), managedWardIds);
-        List<InpatientEncounterContextQueryModel> visible =
-            EncounterContextReader.listInpatientEncounterContexts(query);
+        List<InpatientEncounterContextQueryModel> visible;
+        // 巡回手术站：按手麻科室收窄；普通护士站：管理病区
+        if (surgeryWorkstation) {
+            Long practitionerId = this.currentPractitionerResolver.requirePractitionerId(
+                InpatientSurgeryWorkstationConstants.EX_IP_SUR_WS_101,
+                "未绑定医务人员，无法操作手术工作站");
+            List<Long> orgIds = this.surgeryAnesthWorkstationOrgScopeSupport.requireSurgeryAnesthOrganizationIds(
+                practitionerId, InpatientSurgeryWorkstationConstants.EX_IP_SUR_WS_102);
+            InpatientEncounterPageQuery orgQuery = new InpatientEncounterPageQuery();
+            orgQuery.setOrganizationIds(orgIds);
+            orgQuery.setEncounterIdsIn(new ArrayList<>(encounterIds));
+            visible = EncounterContextReader.listInpatientEncounterContexts(orgQuery);
+        } else {
+            List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
+            InpatientEncounterPageQuery query = nurseStationOrderExecuteMapper.toInpatientEncounterPageQuery(
+                new ArrayList<>(encounterIds), managedWardIds);
+            visible = EncounterContextReader.listInpatientEncounterContexts(query);
+        }
         List<Long> requestedEncounterIds = new ArrayList<>(encounterIds);
         List<Long> visibleEncounterIds = this.retainRequestedVisibleEncounterIds(requestedEncounterIds, visible);
         bundle.visibleEncounterIds = new HashSet<>(visibleEncounterIds);
@@ -1912,7 +2108,10 @@ public class NurseStationOrderExecuteAppService {
             String requestTable = this.resolveRequestTable(item.getOrderType());
             List<ProcedureRecordQueryModel> procedures =
                 procedureQueryService.getProcedureRecords(item.getOrderId(), requestTable);
-            bundle.proceduresByOrderKey.put(orderKey, procedures);
+            // Pre：写 Gate 净态仅护士侧；医技 TECH COMPLETED 不挡护士计费执行、不串已执行
+            bundle.proceduresByOrderKey.put(
+                orderKey,
+                medicalTechBilateralHomologySupport.filterNurseSideProcedureRecords(procedures));
         }
         // Pre：不可拆开关 + 口服用法术语，供一盒一点整包装写量
         bundle.standingOrderPackageBatchEnabled = !standingOrderSplittableSettingResolver.isSplittable();
@@ -2088,7 +2287,8 @@ public class NurseStationOrderExecuteAppService {
     private void assertWriteSlotExecutable(
         NurseStationOrderExecuteWriteSlotDto item,
         WriteContextBundle context,
-        Long performerId) {
+        Long performerId,
+        boolean surgeryWorkstation) {
         InpatientOrderListSkeleton order = context.orderByKey.get(this.buildOrderKey(item));
         if (order == null) {
             // 预加载阶段应已写入 orderByKey，缺失说明数据异常
@@ -2098,11 +2298,19 @@ public class NurseStationOrderExecuteAppService {
             // 越权防护：患者已转科/不在管理病区时不允许执行
             throw new BusinessException(InpatientNurseStationConstants.EX_IP_EXE_303, "就诊不在护士站可见范围");
         }
+        OrderExecutionContext orderCtx = context.resolveOrderContext(item);
+        // Gate：手术本体仅巡回手术站可执；普通护士站只读
+        if (!surgeryWorkstation
+            && orderCtx.svcDetail != null
+            && surgeryApplyScopeSupport.matchesSurgeryApply(orderCtx.svcDetail)) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_EXE_303,
+                "手术医嘱须由巡回护士在手术工作站执行，普通护士站仅可只读查看");
+        }
         if (item.getActualTime() == null) {
             // IF-IP-EXE-02 必填：护士录入的实际执行时刻
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "实际执行时刻不能为空");
         }
-        OrderExecutionContext orderCtx = context.resolveOrderContext(item);
         if (!nurseStationOrderExecuteListAssembler.isRequestStatusExecutableForWrite(
             order, orderCtx.medDetail, orderCtx.svcDetail)) {
             // 与列表 Q-IP-EXE-001 对齐：已停嘱医嘱仍可在停嘱时刻前的 planTime 执行
@@ -2270,7 +2478,11 @@ public class NurseStationOrderExecuteAppService {
     }
 
     /**
-     * 写路径覆盖挂账账户：医保入院强制医保户，纯自费个人现金户。
+     * 写路径覆盖挂账账户：以医生开立医嘱所选费用性质合同为准，医生开什么户就挂什么户。
+     *
+     * <p>医嘱带合同（药/诊 {@code contract_id}、材 {@code contract_code}）时按合同匹配就诊账户 {@code contract_no}；
+     * 医嘱未带合同（历史数据）才回落就诊默认挂账户（医保入院取医保户，纯自费取个人现金户）。
+     * 护士执行不得改变医生所开账户；前端回传的 accountId 一律以服务端解析结果为准。</p>
      *
      * <p>预交金余额仍读个人现金户；本方法只改 ChargeItem {@code account_id} 真源。</p>
      *
@@ -2284,21 +2496,91 @@ public class NurseStationOrderExecuteAppService {
         if (items == null || items.isEmpty() || context == null) {
             return;
         }
-        // Pre：从已加载 OrderInfo 收集本批就诊，批量解析挂账账户（避免 N+1）
+        // Pre：从已加载 OrderInfo 收集本批就诊与医嘱合同，批量解析（避免 N+1）
         LinkedHashSet<Long> encounterIds = new LinkedHashSet<>();
+        LinkedHashSet<String> deviceContractBusNos = new LinkedHashSet<>();
         for (NurseStationOrderExecuteWriteSlotDto item : items) {
+            // 空槽位无需解析账户
             if (item == null) {
                 continue;
             }
             InpatientOrderListSkeleton order = context.orderByKey.get(this.buildOrderKey(item));
-            if (order != null && order.getEncounterId() != null) {
+            // 扩行/骨架缺失时跳过，后续 Gate 会拦空账户
+            if (order == null) {
+                continue;
+            }
+            // 收集就诊，供无合同医嘱回落默认挂账户
+            if (order.getEncounterId() != null) {
                 encounterIds.add(order.getEncounterId());
+            }
+            // 材嘱仅有合同业务号，需反查合同主键
+            if (order.getContractId() == null && trimToNull(order.getContractBusNo()) != null) {
+                deviceContractBusNos.add(trimToNull(order.getContractBusNo()));
             }
         }
         Map<Long, Account> chargeAccountByEncounterId =
             accountQueryService.mapDefaultChargeAccountsByEncounterIds(encounterIds);
-        // Cmd：覆盖前端回传的 accountId——医保入院强制医保户，纯自费个人现金户
+        Map<String, Long> contractIdByBusNo = Map.of();
+        // 有材嘱合同业务号才批量反查
+        if (!deviceContractBusNos.isEmpty()) {
+            contractIdByBusNo = contractQueryService.mapContractIdByBusNoIn(deviceContractBusNos);
+        }
+        // Pre：批量读本批医嘱目录医保等级，目录自费的医嘱无论开立时选了什么合同，一律按自费合同挂账
+        List<ProductDefinitionBatchLookup> catalogLookups = new ArrayList<>();
+        // 遍历本批槽位，收集各医嘱的目录定位键
         for (NurseStationOrderExecuteWriteSlotDto item : items) {
+            // 空槽位无目录可查
+            if (item == null) {
+                continue;
+            }
+            ProductDefinitionBatchLookup lookup =
+                this.resolveOrderCatalogLookup(context.orderByKey.get(this.buildOrderKey(item)));
+            // 骨架缺目录锚点则不判定等级
+            if (lookup != null) {
+                catalogLookups.add(lookup);
+            }
+        }
+        Map<String, Integer> chrgitmLvByProductKey =
+            selfPayCatalogChargePolicy.loadChrgitmLvByProductKey(catalogLookups);
+        Long selfPayContractId = null;
+        // 本批存在自费等级目录才解析一次自费合同，避免逐行查库
+        for (Integer chrgitmLv : chrgitmLvByProductKey.values()) {
+            // 命中第一个自费等级即可确定自费合同，其余无需再查
+            if (selfPayCatalogChargePolicy.isSelfPayLevel(chrgitmLv)) {
+                selfPayContractId = selfPayCatalogChargePolicy.enforceContractId(chrgitmLv, null);
+                break;
+            }
+        }
+        Set<Long> orderContractIds = new LinkedHashSet<>();
+        // 汇总本批全部医嘱合同主键，供一次性读取合同属性
+        for (NurseStationOrderExecuteWriteSlotDto item : items) {
+            // 空槽位不贡献合同
+            if (item == null) {
+                continue;
+            }
+            InpatientOrderListSkeleton order = context.orderByKey.get(this.buildOrderKey(item));
+            Long contractId = this.resolveOrderContractId(
+                order, contractIdByBusNo, chrgitmLvByProductKey, selfPayContractId);
+            // 医嘱带合同才需要读合同属性
+            if (contractId != null) {
+                orderContractIds.add(contractId);
+            }
+        }
+        Map<Long, ContractListItemQueryModel> contractById = new HashMap<>();
+        // 有合同才读合同属性（busNo/医保标志）
+        if (!orderContractIds.isEmpty()) {
+            // 按合同主键建索引，供后续按医嘱合同匹配账户
+            for (ContractListItemQueryModel contract : contractQueryService.listContractsByIds(orderContractIds)) {
+                // 合同行缺主键无法索引，跳过
+                if (contract != null && contract.getId() != null) {
+                    contractById.put(contract.getId(), contract);
+                }
+            }
+        }
+        Map<String, Long> accountIdByEncounterAndContract = new HashMap<>();
+        // Cmd：覆盖前端回传的 accountId——按医生所开合同挂账，无合同才回落默认户
+        for (NurseStationOrderExecuteWriteSlotDto item : items) {
+            // 空槽位无需覆盖
             if (item == null) {
                 continue;
             }
@@ -2307,6 +2589,26 @@ public class NurseStationOrderExecuteAppService {
             if (order == null || order.getEncounterId() == null) {
                 continue;
             }
+            Long contractId = this.resolveOrderContractId(
+                order, contractIdByBusNo, chrgitmLvByProductKey, selfPayContractId);
+            ContractListItemQueryModel contract = null;
+            // 医嘱带合同才可能命中合同属性
+            if (contractId != null) {
+                contract = contractById.get(contractId);
+            }
+            // 医嘱带合同且合同可读：按合同匹配账户，同就诊同合同只解析一次
+            if (contract != null) {
+                String cacheKey = order.getEncounterId() + "|" + contractId;
+                Long contractAccountId = accountIdByEncounterAndContract.get(cacheKey);
+                // 同就诊同合同首次出现才查账户，后续槽位复用缓存
+                if (contractAccountId == null) {
+                    contractAccountId = this.resolveAccountIdByOrderContract(order.getEncounterId(), contract);
+                    accountIdByEncounterAndContract.put(cacheKey, contractAccountId);
+                }
+                item.setAccountId(contractAccountId);
+                continue;
+            }
+            // 历史医嘱无合同：回落就诊默认挂账户
             Account chargeAccount = chargeAccountByEncounterId.get(order.getEncounterId());
             if (chargeAccount == null || chargeAccount.getId() == null) {
                 throw new BusinessException(
@@ -2315,6 +2617,100 @@ public class NurseStationOrderExecuteAppService {
             }
             item.setAccountId(chargeAccount.getId());
         }
+    }
+
+    /**
+     * 由医嘱骨架解析三大目录定位键（药/诊/材），供批量读医保等级。
+     *
+     * @param order 医嘱骨架；可空
+     * @return 目录定位键；骨架缺失、类型未知或缺目录主键时 null
+     */
+    private ProductDefinitionBatchLookup resolveOrderCatalogLookup(InpatientOrderListSkeleton order) {
+        // 骨架缺失无目录可查
+        if (order == null) {
+            return null;
+        }
+        String tableName = null;
+        Long definitionId = null;
+        // 药嘱：锚定药品定义
+        if (ReadModelOrderTypeConstants.MED_REQUEST.equals(order.getOrderType())) {
+            tableName = TableNameConstants.MED_MEDICATION_DEFINITION;
+            definitionId = order.getMedicationId();
+        }
+        // 诊嘱：锚定诊疗活动定义（与药嘱类型互斥）
+        if (ReadModelOrderTypeConstants.SERVICE_REQUEST.equals(order.getOrderType())) {
+            tableName = TableNameConstants.WKF_ACTIVITY_DEFINITION;
+            definitionId = order.getActivityId();
+        }
+        // 材嘱：锚定器材定义（与药嘱、诊嘱类型互斥）
+        if (ReadModelOrderTypeConstants.DEVICE_REQUEST.equals(order.getOrderType())) {
+            tableName = TableNameConstants.ADM_DEVICE_DEFINITION;
+            definitionId = order.getDeviceDefId();
+        }
+        // 类型未知或缺定义主键无法定位目录
+        if (tableName == null || definitionId == null) {
+            return null;
+        }
+        ProductDefinitionBatchLookup lookup = new ProductDefinitionBatchLookup();
+        lookup.setProductTableName(tableName);
+        lookup.setProductDefinitionId(definitionId);
+        return lookup;
+    }
+
+    /**
+     * 解析医嘱的费用性质合同主键：目录自费等级优先强制自费合同；否则药/诊取 contract_id，材嘱按 contract_code 反查。
+     *
+     * @param order               医嘱骨架；可空
+     * @param contractIdByBusNo   合同业务号 → 合同主键（材嘱反查用）
+     * @param chrgitmLvByProductKey 目录复合键 → 医保等级码
+     * @param selfPayContractId   自费合同主键；本批无自费等级目录时 null
+     * @return 合同主键；医嘱未带合同且目录非自费时 null
+     */
+    private Long resolveOrderContractId(
+        InpatientOrderListSkeleton order,
+        Map<String, Long> contractIdByBusNo,
+        Map<String, Integer> chrgitmLvByProductKey,
+        Long selfPayContractId) {
+        // 骨架缺失无合同可言
+        if (order == null) {
+            return null;
+        }
+        ProductDefinitionBatchLookup catalogLookup = this.resolveOrderCatalogLookup(order);
+        // 目录医保等级=自费：全程自费，不看医生所选合同（不得挂医保户）
+        if (catalogLookup != null && selfPayContractId != null) {
+            Integer chrgitmLv = chrgitmLvByProductKey.get(ProductDefinitionKeyUtil.buildCompositeKey(
+                catalogLookup.getProductTableName(), catalogLookup.getProductDefinitionId()));
+            // 命中自费等级：直接返回自费合同，医生所选合同被忽略
+            if (selfPayCatalogChargePolicy.isSelfPayLevel(chrgitmLv)) {
+                return selfPayContractId;
+            }
+        }
+        // 药嘱/诊嘱已带合同主键，直接使用
+        if (order.getContractId() != null) {
+            return order.getContractId();
+        }
+        String busNo = trimToNull(order.getContractBusNo());
+        // 材嘱无合同业务号则视为未带合同
+        if (busNo == null) {
+            return null;
+        }
+        return contractIdByBusNo.get(busNo);
+    }
+
+    /**
+     * 按医生所开合同解析就诊挂账账户（同门诊医嘱口径）。
+     *
+     * <p>先按账户 {@code contract_no} 精确命中；合同为医保/工伤等并行性质时未命中回落医保户，
+     * 自费合同未命中回落个人现金户，避免自费医嘱被误挂医保户。</p>
+     *
+     * @param encounterId 就诊主键
+     * @param contract    医嘱所选合同
+     * @return 挂账账户主键
+     */
+    private Long resolveAccountIdByOrderContract(Long encounterId, ContractListItemQueryModel contract) {
+        boolean preferInsurance = encounterChargeAccountOpener.needsParallelMedicalInsuranceAccount(
+            contract.getYbFlag(), contract.getCategoryEnum());
+        return encounterChargeAccountOpener.resolveChargeAccountId(encounterId, contract.getBusNo(), preferInsurance);
     }
 
     /**
@@ -2681,18 +3077,10 @@ public class NurseStationOrderExecuteAppService {
         if (medicationRequestIds == null || medicationRequestIds.isEmpty()) {
             return lastLotByMedReqId;
         }
-        Long skinTestActivityId;
-        try {
-            skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-                GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
-        } catch (BusinessException ex) {
-            // 软路径：皮试活动未配置时不加提示
-            return lastLotByMedReqId;
-        }
         List<ServiceRequest> companionServiceRequests =
             serviceRequestQueryService.listServiceRequestsByBasedOnAnchors(
                 TableNameConstants.MED_MEDICATION_REQUEST, medicationRequestIds);
-        // 皮试药 id → 全部 companion 皮试检查 SR id（换批可多条，禁止 putIfAbsent 只留首条）
+        // 皮试药 id → 全部 companion SR id（不绑诊疗项；换批可多条，禁止 putIfAbsent 只留首条）
         Map<Long, Set<Long>> companionSrIdsByMedReqId = new HashMap<>();
         String doctorPrescriptionSource = GenerateSource.DOCTOR_PRESCRIPTION.getCode();
         for (ServiceRequest companion : companionServiceRequests) {
@@ -2700,9 +3088,6 @@ public class NurseStationOrderExecuteAppService {
                 continue;
             }
             if (!doctorPrescriptionSource.equals(companion.getGenerateSourceEnum())) {
-                continue;
-            }
-            if (!skinTestActivityId.equals(companion.getActivityId())) {
                 continue;
             }
             if (companion.getBasedOnId() == null || companion.getId() == null) {
@@ -2943,7 +3328,7 @@ public class NurseStationOrderExecuteAppService {
         private Map<Long, Long> encounterOrgIds = new HashMap<>();
         /** 登录工作科室（Procedure.org_id）。 */
         private Long loginWorkOrgId;
-        /** encounterId → 患者姓名（BR-IP-EXE-034 软提示）。 */
+        /** encounterId → 患者姓名（BR-IP-EXE-034 软提示；EX-IP-EXE-302 缺货患者汇总）。 */
         private Map<Long, String> encounterPatientNames = new HashMap<>();
         /** 绑定耗材自动扣库时按 inventoryItemId 累计待扣数量（批次末合并扣减）。 */
         private final Map<Long, BigDecimal> deviceInventoryDecreaseAccumulator = new HashMap<>();

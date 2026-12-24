@@ -20,12 +20,13 @@ import com.zxplat.application.report.inoutdetail.support.InpatientInOutDetailRep
 import com.zxplat.domain.administration.encounter.queries.InpatientInOutDetailReportPageQuery;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientInOutDetailPersonTimesQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientInOutDetailReportLineQueryModel;
+import com.zxplat.domain.administration.encounter.queries.model.InpatientInOutDetailStayDaySourceQueryModel;
 import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
 import com.zxplat.domain.administration.location.entity.Location;
 import com.zxplat.domain.administration.location.service.LocationQueryService;
+import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
 import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
-import com.zxplat.domain.financial.paymentreconciliation.service.PaymentReconciliationQueryService;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.InpatientInOutDetailReportConstants;
 import com.zxplat.framework.core.application.dto.OptionDto;
@@ -43,10 +44,8 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * 住院患者入出明细报表只读编排（AS-RPT-010 IF-RPT-IOE-01/01a/02/03）。
@@ -55,9 +54,9 @@ import java.util.Set;
  * <ul>
  *   <li>{@link CurrentOperatorResolver}：登录 Gate</li>
  *   <li>{@link InpatientInOutDetailReportQuerySupport}：日期/状态校验与入院病区 scope 预写</li>
- *   <li>{@link EncounterQueryService}：入出明细分页与人次计数</li>
- *   <li>{@link PaymentReconciliationQueryService}：已结净额与待重结</li>
- *   <li>{@link InpatientInOutDetailReportEnricher}：患者/位置/转科/费用空值 Asm</li>
+ *   <li>{@link EncounterQueryService}：入出明细分页与人次计数、入院/出院主诊投影</li>
+ *   <li>{@link ChargeItemQueryService}：住院费用占用（待结算+已结算父行合计）</li>
+ *   <li>{@link InpatientInOutDetailReportEnricher}：患者/位置/转科/诊断/住院费用 Asm</li>
  *   <li>{@link InpatientInOutDetailReportMapper}：Request/Response 映射</li>
  * </ul>
  * <p>接入：AppServiceControllerRegistrar →
@@ -80,8 +79,8 @@ public class InpatientInOutDetailReportAppService {
     /** Encounter 入出报表读侧。 */
     private final EncounterQueryService encounterQueryService;
 
-    /** 出院结算净额 / 待重结。 */
-    private final PaymentReconciliationQueryService paymentReconciliationQueryService;
+    /** 住院费用占用（待结算+已结算父行）。 */
+    private final ChargeItemQueryService chargeItemQueryService;
 
     /** 住院入院科室下拉与名称。 */
     private final OrganizationQueryService organizationQueryService;
@@ -179,7 +178,9 @@ public class InpatientInOutDetailReportAppService {
     }
 
     /**
-     * IF-RPT-IOE-02：入出明细分页 + 人次页脚 + 转科列开关。
+     * IF-RPT-IOE-02：入出明细分页 + 人次/住院总天数页脚 + 转科列开关。
+     *
+     * <p>支持 {@code deceasedOnly} 三态（是/否/未传=全部）；页脚 {@code totalInpatientDays} 与明细列同口径、忽略分页。</p>
      *
      * @param request 筛选与分页
      * @return 分页响应
@@ -205,14 +206,19 @@ public class InpatientInOutDetailReportAppService {
                 request.getDateTo(),
                 request.getMovementStatus(),
                 request.getOrganizationId(),
-                request.getWardLocationId());
+                request.getWardLocationId(),
+                request.getDeceasedOnly());
             // Pre：领域明细分页
             Page<InpatientInOutDetailReportLineQueryModel> page =
                 this.encounterQueryService.pageInpatientInOutDetailReport(query);
-            // Pre：人次页脚（同科室/病区/日期窗，忽略 movementStatus）
+            // Pre：人次页脚（同科室/病区/日期窗/患者收窄，忽略 movementStatus）
             InpatientInOutDetailPersonTimesQueryModel personTimes =
                 this.encounterQueryService.countInpatientInOutDetailPersonTimes(query);
             InpatientInOutDetailFooterDto footer = this.mapper.toFooterDto(personTimes);
+            // Pre：当前筛选全量源行 → 住院总天数（与明细列同口径，忽略分页）
+            List<InpatientInOutDetailStayDaySourceQueryModel> stayDaySources =
+                this.encounterQueryService.listInpatientInOutDetailStayDaySources(query);
+            footer.setTotalInpatientDays(this.enricher.sumTotalInpatientDays(stayDaySources));
             List<InpatientInOutDetailRowDto> rows = this.enrichPageRows(page.getContent());
             boolean showTransferColumn = this.enricher.resolveShowTransferColumn(rows);
             // Asm：分页壳 + 页脚 + 转科列
@@ -256,7 +262,8 @@ public class InpatientInOutDetailReportAppService {
                 request.getDateTo(),
                 request.getMovementStatus(),
                 request.getOrganizationId(),
-                request.getWardLocationId());
+                request.getWardLocationId(),
+                request.getDeceasedOnly());
             List<InpatientInOutDetailRowDto> exportRows = new ArrayList<>();
             boolean truncated = false;
             int pageNo = 1;
@@ -330,35 +337,29 @@ public class InpatientInOutDetailReportAppService {
     }
 
     /**
-     * 对本页领域行做支付净额/待重结装载后 enrich。
+     * 对本页领域行做住院费用占用装载后 enrich（诊断在 Enricher 内批量装配）。
      *
      * @param lines 领域行
      * @return 展示行
      */
     private List<InpatientInOutDetailRowDto> enrichPageRows(
         List<InpatientInOutDetailReportLineQueryModel> lines) {
-        // 空页：无支付批量、直接空列表
+        // 空页：无费用批量、直接空列表
         if (lines == null || lines.isEmpty()) {
             return new ArrayList<>();
         }
         List<Long> encounterIds = new ArrayList<>();
         for (InpatientInOutDetailReportLineQueryModel line : lines) {
-            // 收集本页就诊主键供支付批量读
+            // 收集本页就诊主键供费用占用批量读
             if (line != null && line.getEncounterId() != null) {
                 encounterIds.add(line.getEncounterId());
             }
         }
-        // Pre：已结净额 + 待重结集合（B.6.4 经 Payment QS）
-        Map<Long, BigDecimal> settledNet =
-            this.paymentReconciliationQueryService.mapInpatientClinicSettledNetAmountByEncounterIds(encounterIds);
-        Set<Long> reversedPending =
-            this.paymentReconciliationQueryService.filterReversedPendingResettleEncounterIds(encounterIds);
-        // 待重结空入参按空集，避免 Enricher contains NPE
-        if (reversedPending == null) {
-            reversedPending = new HashSet<>();
-        }
-        // Asm：患者/位置/转科/费用空值
-        return this.enricher.enrichRows(lines, settledNet, reversedPending);
+        // Pre：住院费用占用（待结算+已结算父行合计；B.6.4 经 ChargeItem QS）
+        Map<Long, BigDecimal> inpatientFeeByEncounter =
+            this.chargeItemQueryService.mapInpatientChargedOccupancyTotalPriceByEncounterIds(encounterIds);
+        // Asm：患者/位置/转科/诊断/住院费用
+        return this.enricher.enrichRows(lines, inpatientFeeByEncounter);
     }
 
     /**

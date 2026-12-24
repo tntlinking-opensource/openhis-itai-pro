@@ -4,6 +4,11 @@
  */
 package com.zxplat.application.inventory.pharmacy.transferout.service;
 
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.ProductSelectionPurposeLocationStoreEnrichSupport;
+
 import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHintsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
@@ -19,6 +24,7 @@ import com.zxplat.application.inventory.pharmacy.transferout.dto.TransferOutList
 import com.zxplat.application.inventory.pharmacy.transferout.mapper.InventoryPharmacyTransferOutMapper;
 import com.zxplat.application.inventory.pharmacy.transferout.request.*;
 import com.zxplat.application.inventory.pharmacy.transferout.response.*;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
@@ -126,6 +132,12 @@ public class InventoryPharmacyTransferOutAppService {
     private final InventoryWarehouseInboundReceiptMapper inboundReceiptMapper;
     private final TraceNumberSupplyAgreeTraceOrchestrator traceNumberSupplyAgreeTraceOrchestrator;
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
+    /** 库房货位写前校验（DD-库存货位自适应）。 */
+    private final LocationStoreSupport locationStoreSupport;
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    private final ProductSelectionPurposeLocationStoreEnrichSupport productSelectionPurposeLocationStoreEnrichSupport;
+    /** 选品分页行库存货位 enrich。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载药房调出页主数据（源药房、目的药库、枚举选项、药师/库管等）。
@@ -215,6 +227,13 @@ public class InventoryPharmacyTransferOutAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getSourceLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // —— 聚合路径：先按 bus_no 去重计数与分页取号，再批量拉行交给 Mapper 聚合成列表头。——
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -294,6 +313,13 @@ public class InventoryPharmacyTransferOutAppService {
         this.enrichTransferOutDetailLines(res.getLines());
         this.enrichTransferOutDetailAvailableQuantity(res.getLines(), res.getSourceLocationId());
         this.enrichTransferOutDetailPractitionerName(res);
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            TransferOutDetailLineDto::getSourceLocationStoreId,
+            TransferOutDetailLineDto::getPurposeLocationStoreId,
+            TransferOutDetailLineDto::setSourceLocationStoreName,
+            TransferOutDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -315,7 +341,16 @@ public class InventoryPharmacyTransferOutAppService {
             throw new BusinessException(ErrorCodeConstants.PHA_TR_001, "源位置与目标位置不能为空");
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.PHA_TR_101, "机构上下文缺失");
-        this.assertTransferOutLocationGate(request.getSourceLocationId(), request.getPurposeLocationId());
+        this.assertTransferOutLocationGate(
+            request.getSourceLocationId(),
+            request.getPurposeLocationId(),
+            request.getLines());
+        this.supplyLineLocationStoreAssertSupport.assertDualSideLinesStoresForWrite(
+            request.getSourceLocationId(),
+            request.getPurposeLocationId(),
+            request.getLines(),
+            TransferOutLineDto::getSourceLocationStoreId,
+            TransferOutLineDto::getPurposeLocationStoreId);
         this.assertTransferOutTraceNosWithinWideLimit(request.getLines(), ErrorCodeConstants.PHA_TR_001);
         // —— 源药房可用量与草稿行拆零量汇总比较。——
         this.assertTransferOutDraftLinesWithinSourceAvailableInventory(request.getSourceLocationId(), request.getLines());
@@ -362,7 +397,16 @@ public class InventoryPharmacyTransferOutAppService {
         }
         // —— 机构 + 源/目的库位形态（修订与新建门控同口径）。——
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.PHA_TR_101, "机构上下文缺失");
-        this.assertTransferOutLocationGate(request.getSourceLocationId(), request.getPurposeLocationId());
+        this.assertTransferOutLocationGate(
+            request.getSourceLocationId(),
+            request.getPurposeLocationId(),
+            request.getLines());
+        this.supplyLineLocationStoreAssertSupport.assertDualSideLinesStoresForWrite(
+            request.getSourceLocationId(),
+            request.getPurposeLocationId(),
+            request.getLines(),
+            TransferOutLineDto::getSourceLocationStoreId,
+            TransferOutLineDto::getPurposeLocationStoreId);
         // —— 同号待审核可编辑态（verifyAbleEdit 与域状态机一致）。——
         VerifyAbleEditQuery editQuery = new VerifyAbleEditQuery();
         editQuery.setBusNo(request.getBusNo().trim());
@@ -574,6 +618,11 @@ public class InventoryPharmacyTransferOutAppService {
             }
             Long sourceLocationId = line.getSourceLocationId();
             Long purposeLocationId = line.getPurposeLocationId();
+            Long sourceLocationStoreId = line.getSourceLocationStoreId();
+            Long purposeLocationStoreId = line.getPurposeLocationStoreId();
+            // Gate：源/目的货位自适应校验
+            locationStoreSupport.assertStoreForWrite(sourceLocationId, sourceLocationStoreId, "源库房");
+            locationStoreSupport.assertStoreForWrite(purposeLocationId, purposeLocationStoreId, "目的库房");
             String productName = this.resolveProductName(line, productByKey);
             String key = ProductDefinitionKeyUtil.buildCompositeKey(line.getItemTable(), line.getItemId());
             ProductDefinitionDisplayDto product = productByKey.get(key);
@@ -588,9 +637,16 @@ public class InventoryPharmacyTransferOutAppService {
             // 源库与发药同一口径：同批多供应商按 FEFO 拆分扣，数量为 0 的历史行不占额度
             List<BatchAllocationResult> sourceSlices;
             try {
+                // 源侧按所选货位扣减；未启用货位时 sourceLocationStoreId 为空则同库不收窄
                 sourceSlices = inventoryItemDomainService.allocateWarehouseMovement(
-                    operatorId, line.getSupplierId(), sourceLocationId, line.getItemTable(), line.getItemId(),
-                    resolvedLot, splitQty);
+                    operatorId,
+                    line.getSupplierId(),
+                    sourceLocationId,
+                    sourceLocationStoreId,
+                    line.getItemTable(),
+                    line.getItemId(),
+                    resolvedLot,
+                    splitQty);
             } catch (BusinessException ex) {
                 throw new BusinessException(ErrorCodeConstants.PHA_TR_104, "源库库存扣减失败：" + ex.getMessage());
             }
@@ -598,6 +654,7 @@ public class InventoryPharmacyTransferOutAppService {
                 TransferOutDestIncr op = new TransferOutDestIncr();
                 op.line = line;
                 op.purposeLocationId = purposeLocationId;
+                op.purposeLocationStoreId = purposeLocationStoreId;
                 op.splitQty = slice.getAllocatedQuantity();
                 op.resolvedLot = resolvedLot;
                 op.productName = productName;
@@ -634,6 +691,8 @@ public class InventoryPharmacyTransferOutAppService {
             dstKey.setSupplierId(op.sourceInventorySupplierId);
             dstKey.setLotNumber(op.resolvedLot);
             dstKey.setLocationId(op.purposeLocationId);
+            // 目的货位：与供应行 purposeLocationStoreId 对齐
+            dstKey.setLocationStoreId(op.purposeLocationStoreId);
             dstKey.setItemTable(line.getItemTable());
             dstKey.setItemId(line.getItemId());
             Long destInventoryId = inventoryItemQueryService.findFirstIdByInventoryMatchKey(dstKey).orElse(null);
@@ -658,6 +717,7 @@ public class InventoryPharmacyTransferOutAppService {
                         op.sourceInventorySupplierId);
                     // —— 供应行未带效期时承袭源库库存生产日期/效期（调出行常不落 start_time/end_time）。——
                     if (createCmd.getItem() != null) {
+                        createCmd.getItem().setLocationStoreId(op.purposeLocationStoreId);
                         if (createCmd.getItem().getProductionDate() == null
                             && op.sourceInventoryProductionDate != null) {
                             createCmd.getItem().setProductionDate(op.sourceInventoryProductionDate);
@@ -805,24 +865,21 @@ public class InventoryPharmacyTransferOutAppService {
                     pageItemIds.add(inv.getItemId());
                 }
             }
-            // —— 选品展示可用量须与保存前可用量校验同口径（可用状态、未过期、未锁定），避免账面 quantity 误导。——
-            Map<Long, Map<String, BigDecimal>> availableQtyByItemIdAndNormLot = new HashMap<>();
+            // —— 选品为批号行级展开（inventoryItemId 锚点）：库房账面量（不过期、不剔锁定）按 wkf_inventory_item.id 回填，与 assert 行级键一致。——
+            Map<Long, BigDecimal> availableQtyByInventoryItemId = new HashMap<>();
             if (!pageItemIds.isEmpty()) {
                 // Pre：库房账面量回填（不过期、不剔锁定；药库/药房/科室同口径）
                 List<InventoryCatalogAvailabilityRowModel> availRows =
                     this.inventoryItemQueryService.findWarehouseOperableCatalogRowsForOrder(
-                        itemTable, pageItemIds, List.of(request.getSourceLocationId()));
+                        itemTable, new ArrayList<>(pageItemIds), List.of(request.getSourceLocationId()));
                 for (InventoryCatalogAvailabilityRowModel ar : availRows) {
-                    if (ar == null || ar.getItemId() == null || ar.getQuantity() == null) {
+                    if (ar == null || ar.getId() == null || ar.getQuantity() == null) {
                         continue;
                     }
                     if (!Objects.equals(ar.getLocationId(), request.getSourceLocationId())) {
                         continue;
                     }
-                    String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(ar.getLotNumber());
-                    availableQtyByItemIdAndNormLot
-                        .computeIfAbsent(ar.getItemId(), k -> new HashMap<>())
-                        .merge(normLot, ar.getQuantity(), BigDecimal::add);
+                    availableQtyByInventoryItemId.put(ar.getId(), ar.getQuantity());
                 }
             }
             ProductDefinitionSelectionTerminologyMaps terminologyMaps =
@@ -835,19 +892,16 @@ public class InventoryPharmacyTransferOutAppService {
                 String key = ProductDefinitionKeyUtil.buildCompositeKey(inv.getItemTable(), inv.getItemId());
                 ProductDefinitionDisplayDto pr = products.get(key);
                 ProductDefinitionItemDto dto = transferOutMapper.toProductDefinitionItemDtoFromInventory(inv, pr);
-                if (inv.getItemId() != null) {
-                    // —— 可用量：与 assert 阶段同一归一化批号键聚合，避免分页 quantity 与可用口径不一致。——
-                    String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(inv.getLotNumber());
-                    Map<String, BigDecimal> byLot = availableQtyByItemIdAndNormLot.get(inv.getItemId());
-                    BigDecimal avail = BigDecimal.ZERO;
-                    if (byLot != null) {
-                        BigDecimal v = byLot.get(normLot);
-                        if (v != null) {
-                            avail = v;
-                        }
+                if (inv.getId() != null) {
+                    // —— 账面量：与 assert 同一 inventoryItemId 行级键；过期/锁定均按账面回填。——
+                    BigDecimal avail = availableQtyByInventoryItemId.get(inv.getId());
+                    // 无账面行时展示 0，避免 null 误导前端
+                    if (avail == null) {
+                        avail = BigDecimal.ZERO;
                     }
                     dto.setAvailableQuantity(avail);
                 } else {
+                    // 缺库存行主键时不可回填可用量，统一展示 0
                     dto.setAvailableQuantity(BigDecimal.ZERO);
                 }
                 BigDecimal lotCostUnit = null;
@@ -857,6 +911,12 @@ public class InventoryPharmacyTransferOutAppService {
                         inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
                 }
                 dto.setPurchaseUnitPrice(lotCostUnit);
+                BigDecimal retailUnit = null;
+                if (StringUtils.isNotEmpty(inv.getLotNumber())) {
+                    retailUnit = this.chargeItemDefinitionQueryService.resolveFirstLotNumberPriceValue(
+                        inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
+                }
+                dto.setRetailPrice(retailUnit);
                 ProductDefinitionCatalogEditorHintsDto hints =
                     ProductDefinitionCatalogEditorHintsAssembler.fromDisplayDto(pr, terminologyMaps);
                 if (hints != null) {
@@ -866,8 +926,24 @@ public class InventoryPharmacyTransferOutAppService {
                     ProductDefinitionCatalogUnitBandsAssembler.applyInboundWarehouseBandPrices(
                         bands, pr, lotCostUnit);
                 }
+                this.productSelectionPurposeLocationStoreEnrichSupport.enrichDefaultPurposeLocationStoreIdIfAbsent(
+                    request.getPurposeLocationId(),
+                    inv.getItemTable(),
+                    inv.getItemId(),
+                    inv.getLotNumber(),
+                    dto.getPurposeLocationStoreId(),
+                    dto::setPurposeLocationStoreId);
                 records.add(dto);
             }
+            // Asm：选品分页行货位 id/名称 enrich
+            this.supplyLineLocationStoreNameEnrichSupport.enrichPickRows(
+                records,
+                InventorySupplyLineLocationStoreNameEnrichSupport.pickRowStoreIdGetter(
+                    ProductDefinitionItemDto::getSourceLocationStoreId,
+                    ProductDefinitionItemDto::getPurposeLocationStoreId,
+                    ProductDefinitionItemDto::getLocationStoreId),
+                ProductDefinitionItemDto::setLocationStoreId,
+                ProductDefinitionItemDto::setLocationStoreName);
             // —— B.10.11：行已映射为 DTO，分页元数据仍取自同一 Spring Page（禁止手写 getNumber()+1）。——
             return PagedResultBuilder.build(new PageProductsForTransferOutResponse(), records, page);
         } catch (RuntimeException ex) {
@@ -1143,16 +1219,27 @@ public class InventoryPharmacyTransferOutAppService {
     }
 
     /**
-     * 新建/编辑入口位置门控：源/目的均须为岗位可见且启用中的药房（平级调拨），且源≠目的。
+     * 新建/编辑入口位置门控：源/目的均须为岗位可见且启用中的药房（平级调拨）；
+     * 同库不同货位允许（换货位）；库房与货位皆相同时拒绝。
      *
-     * @param sourceLocationId  源药房主键
-     * @param purposeLocationId 目的药房主键
+     * @param sourceLocationId       源药房主键
+     * @param purposeLocationId      目的药房主键
+     * @param sourceLocationStoreId  源货位；可空
+     * @param purposeLocationStoreId 目的货位；可空
      * @throws BusinessException {@link ErrorCodeConstants#PHA_TR_001} 位置越权或形态非法
      */
-    private void assertTransferOutLocationGate(Long sourceLocationId, Long purposeLocationId) {
-        if (sourceLocationId != null && sourceLocationId.equals(purposeLocationId)) {
-            throw new BusinessException(ErrorCodeConstants.PHA_TR_001, "调出源与目的库位不能相同");
-        }
+    private void assertTransferOutLocationGate(
+        Long sourceLocationId,
+        Long purposeLocationId,
+        List<TransferOutLineDto> lines) {
+        this.supplyLineLocationStoreAssertSupport.assertDualSideLinesNotSameStoreWhenSameLocation(
+            sourceLocationId,
+            purposeLocationId,
+            lines,
+            TransferOutLineDto::getSourceLocationStoreId,
+            TransferOutLineDto::getPurposeLocationStoreId,
+            ErrorCodeConstants.PHA_TR_001,
+            "调出源与目的库位不能相同");
         Set<Long> pharmacies = this.resolveGatedPharmacyOnlyLocationIdsForGate();
         this.assertPharmacyOnlyLocationAllowed(sourceLocationId, pharmacies);
         this.assertPharmacyOnlyLocationAllowed(purposeLocationId, pharmacies);
@@ -1694,13 +1781,15 @@ public class InventoryPharmacyTransferOutAppService {
     private static final class TransferOutDestIncr {
         private SupplyRequestModel line;
         private Long purposeLocationId;
+        /** 目的货位主键（可空；与 purposeLocationId 成对用于六元组匹配）。 */
+        private Long purposeLocationStoreId;
         private BigDecimal splitQty;
         private String resolvedLot;
         private String productName;
         private String splitUnitCode;
     /** 目的侧新建库存行时冗余分类/检索码；与 agree 循环内批量读模型快照一致。 */
         private ProductDefinitionDisplayDto productDefinition;
-    /** 源库命中行上的供应商标识，用于目的库五元组定位与首次建账 {@code supplier_id}。 */
+    /** 源库命中行上的供应商标识，用于目的库六元组定位与首次建账 {@code supplier_id}。 */
         private Long sourceInventorySupplierId;
     /** 源库命中行生产日期，目的库新建时供应行未带 {@code start_time} 则承袭。 */
         private LocalDateTime sourceInventoryProductionDate;

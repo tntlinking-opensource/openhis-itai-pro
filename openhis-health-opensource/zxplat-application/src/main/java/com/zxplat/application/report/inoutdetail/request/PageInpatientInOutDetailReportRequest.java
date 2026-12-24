@@ -45,6 +45,12 @@ public class PageInpatientInOutDetailReportRequest {
     @Schema(description = "入出状态 ALL/ADMISSION/DISCHARGE", requiredMode = Schema.RequiredMode.REQUIRED)
     private String movementStatus;
 
+    /**
+     * 是否死亡三态：{@code true}=仅主档已标记死亡；{@code false}=仅非死亡；{@code null}=不限。
+     */
+    @Schema(description = "true=是；false=否；空=全部")
+    private Boolean deceasedOnly;
+
     /** 入院科室主键；空=不限。 */
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "入院科室主键")

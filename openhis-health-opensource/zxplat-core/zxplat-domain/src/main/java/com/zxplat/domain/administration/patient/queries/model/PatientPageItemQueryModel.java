@@ -30,6 +30,8 @@ public class PatientPageItemQueryModel {
     private String idCard;
     /** 联系电话。 */
     private String phone;
+    /** 现住址全文（主档 {@code Patient.address.text}；可空）。 */
+    private String address;
     /** 状态编码。 */
     private String statusEnum;
     /** 启用标记。 */

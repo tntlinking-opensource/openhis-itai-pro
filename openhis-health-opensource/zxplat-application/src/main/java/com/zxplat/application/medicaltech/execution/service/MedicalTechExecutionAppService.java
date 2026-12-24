@@ -62,8 +62,10 @@ import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.application.shared.validator.InpatientPendingSettlementClinicalGate;
 import com.zxplat.domain.administration.account.entity.Account;
 import com.zxplat.domain.administration.account.service.AccountQueryService;
+import com.zxplat.domain.administration.chargeitem.command.AttachProcedureIdByServiceAnchorsCommand;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
+import com.zxplat.domain.administration.chargeitem.service.ChargeItemDomainService;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
 import com.zxplat.domain.administration.chargeitemdefinition.entity.ChargeItemDefinition;
 import com.zxplat.domain.administration.devicedefinition.entity.DeviceDefinition;
@@ -81,7 +83,6 @@ import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.clinical.procedure.command.CreateProcedureRecordCommand;
 import com.zxplat.domain.clinical.procedure.entity.Procedure;
-import com.zxplat.domain.clinical.procedure.queries.model.ProcedureDetailQueryModel;
 import com.zxplat.domain.clinical.procedure.queries.model.ProcedureRecordQueryModel;
 import com.zxplat.domain.clinical.procedure.service.ProcedureDomainService;
 import com.zxplat.domain.clinical.procedure.service.ProcedureQueryService;
@@ -98,6 +99,7 @@ import com.zxplat.domain.share.enums.EncounterClass;
 import com.zxplat.domain.share.enums.EventStatus;
 import com.zxplat.domain.share.enums.OrganizationClassification;
 import com.zxplat.domain.share.enums.RequestStatus;
+import com.zxplat.domain.share.enums.TherapyType;
 import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.domain.share.utils.InpatientEncounterStatusDisplayUtil;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
@@ -111,7 +113,6 @@ import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestQueryServic
 import com.zxplat.domain.workflow.inventoryitem.service.InventoryItemDomainService;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestDetailListModel;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
-import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestQueryModel;
 import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.util.StringUtils;
@@ -202,6 +203,9 @@ public class MedicalTechExecutionAppService {
     /** 收费只读。 */
     private final ChargeItemQueryService chargeItemQueryService;
 
+    /** 收费写：门诊执行后补写 procedure_id（不改状态）。 */
+    private final ChargeItemDomainService chargeItemDomainService;
+
     /** 账户只读：住院队列余额展示（个人现金户）。 */
     private final AccountQueryService accountQueryService;
 
@@ -276,7 +280,9 @@ public class MedicalTechExecutionAppService {
      * IF-MT-EXE-01：分页查询医技患者队列。
      *
      * <p>支持 {@code executionQueueFilter} 待执行/已执行分桶（BR-MT-EXE-023）：
-     * 门诊按本站诊疗项目+耗材整单；住院仅按诊疗项目。</p>
+     * 按<strong>项目</strong>分桶（门诊看诊疗+耗材，住院仅诊疗）；同一就诊可同时进两桶，右侧再按行收窄。
+     * {@code startDate}/{@code endDate}：门诊按结算 {@code entered_date}，住院按入院 {@code start_time}
+     * （前端门诊默认近一周、住院默认近一个月，BR-MT-EXE-002）。</p>
      *
      * @param request 队列筛选与分页
      * @return 当前页队列（{@code content}/{@code totalCount}，继承 {@code PagedResult}）
@@ -292,14 +298,10 @@ public class MedicalTechExecutionAppService {
             scope = request.getEncounterScope();
         }
         this.assertEncounterScope(scope, MedicalTechExecutionConstants.EX_MT_EXE_101);
-        // Pre：映射队列查询并分页（诊疗有活按共看可见轴；执行态分桶由 Spec 收窄）
+        // Pre：映射队列查询并分页（有活=共看诊疗或本站待发耗材；执行态分桶由 Spec 收窄；
+        // 门诊日期窗=结算 entered_date；住院=入院 start_time）
         MedicalTechWorkstationQueueQuery queueQuery =
             this.medicalTechExecutionMapper.toQueueQuery(request, loginTechOrgId, visibleExecutingOrgIds);
-        // 住院不按就诊开始时间筛（在院跨越多日；仅门诊用 startDate/endDate）
-        if (MedicalTechExecutionConstants.ENCOUNTER_SCOPE_INPATIENT.equals(scope)) {
-            queueQuery.setStartDate(null);
-            queueQuery.setEndDate(null);
-        }
         Page<Encounter> page = this.encounterQueryService.pageMedicalTechWorkstationQueue(queueQuery);
         // Asm：本页人口学 + 费用性质 + 本站待发红点
         List<MedicalTechPatientQueueItemDto> records =
@@ -312,6 +314,9 @@ public class MedicalTechExecutionAppService {
      *
      * <p>支持 {@code executionQueueFilter} 与队列同码分桶（BR-MT-EXE-023）：待执行仅回仍可执行诊疗
      * （门诊另含待发耗材）；已执行仅回已做满诊疗（门诊另含非待发耗材）；住院不按耗材态收窄。</p>
+     *
+     * <p>耗材列表按发放行拆卡（BR-MT-EXE-026，对齐门诊护士站）：签发 FIFO 一请求多发放时，
+     * 各发放行独立状态/数量/批号/金额；禁止只挂 id 最小「主发放」导致待执行桶滤空。</p>
      *
      * @param request 就诊、类目与可选执行态分桶
      * @return 诊疗/耗材两列表
@@ -368,6 +373,10 @@ public class MedicalTechExecutionAppService {
         // Pre：合管分组按诊疗定义批量解析，避免逐行查
         Map<Long, SpecimenTubeMergeGroupQueryModel> mergeGroupRefByActivityId =
             this.specimenTubeMergeBindResolveSupport.mapMergeGroupRefByActivityIds(serviceActivityIds);
+        // Pre：合管组 → 采血管颜色（耗材名），禁在装行时逐组打库
+        Map<String, String> tubeColorTextByGroupKey =
+            this.specimenTubeMergeBindResolveSupport.mapTubeColorTextByGroupRefs(
+                mergeGroupRefByActivityId.values());
         // Pre：开方医生/科室/执行科室批量预取（禁逐行 N+1）；科室优先账单 requestingOrg，回落就诊科室
         LinkedHashSet<Long> requesterIds = new LinkedHashSet<>();
         LinkedHashSet<Long> requestingOrgIds = new LinkedHashSet<>();
@@ -422,6 +431,10 @@ public class MedicalTechExecutionAppService {
         }
         Map<Long, List<ServiceRequestDetailListModel>> applyFormDetailsByRequestId =
             this.serviceRequestDetailListAssembler.mapDetailListModelsByServiceRequestIds(applyFormServiceRequestIds);
+        // Pre：本就诊 Procedure 一次装载按 request 锚点索引，禁 buildServiceLine 逐行 getProcedureRecords（N+1）
+        Map<String, List<ProcedureRecordQueryModel>> proceduresByRequestAnchor =
+            this.procedureQueryService.mapProcedureRecordsByRequestAnchorForEncounters(
+                Collections.singletonList(request.getEncounterId()));
         List<MedicalTechExecutionLineDto> serviceLines = new ArrayList<>();
         for (ServiceRequestListModel row : serviceRequests) {
             // 共看可见轴内诊疗（默认仅登录科；国基 CT/DR 共看）
@@ -436,7 +449,7 @@ public class MedicalTechExecutionAppService {
             }
             String chargeStatus = this.resolveAggregatedChargeStatus(
                 TableNameConstants.WKF_SERVICE_REQUEST, row.getId(), chargeByAnchor);
-            // 执行单行纳入与队列有活同轴：门诊 COMPLETED；住院 VERIFIED（禁止队列有人、明细空单）
+            // 执行单行纳入与队列有活同轴：门诊 COMPLETED；住院 VERIFIED/STOPPED（停嘱仍可见可操作）
             if (!this.shouldIncludeMedicalTechSheetRequestRow(
                 request.getEncounterScope(),
                 row.getStatusEnum(),
@@ -459,29 +472,25 @@ public class MedicalTechExecutionAppService {
                 unitLabelByCode,
                 catalogPriceByProductKey,
                 mergeGroupRefByActivityId,
+                tubeColorTextByGroupKey,
                 requesterNameById,
                 requestingOrgNameById,
                 executingOrgNameById,
                 encounterOrgId,
-                applyFormDetailsByRequestId);
+                applyFormDetailsByRequestId,
+                proceduresByRequestAnchor);
             serviceLines.add(line);
         }
+        // Pre：发放主键→账单，FIFO 拆行后各卡回填本行金额（禁仍用请求合计）
+        Map<Long, ChargeItem> chargeByDeviceDispenseId =
+            this.indexChargeItemsByDeviceDispenseId(chargeItems);
         List<MedicalTechExecutionLineDto> deviceLines = new ArrayList<>();
         for (DeviceRequestListModel row : deviceRequests) {
             if (row == null || row.getId() == null) {
                 continue;
             }
+            // Skip：退费镜像行不进执行单
             if (AdviceChargeDisplayStatusAssembler.isRefundOrderCopyRequest(row.getRefundDeviceId())) {
-                continue;
-            }
-            Long primaryDispenseId = this.resolvePrimaryDispenseId(row.getId(), deviceDispenses);
-            // 仅本登录 TECH 科可见轴耗材（挂靠相等或 TECH 祖先链）
-            if (!this.isDispenseBelongToTechOrg(
-                primaryDispenseId,
-                row.getLocationId(),
-                dispenseOrgByDispenseId,
-                loginTechOrgId,
-                deviceVisibilityOrgById)) {
                 continue;
             }
             String chargeStatus = this.resolveAggregatedChargeStatus(
@@ -495,18 +504,58 @@ public class MedicalTechExecutionAppService {
                 chargeStatus)) {
                 continue;
             }
-            MedicalTechExecutionLineDto line = this.buildDeviceLine(
-                row,
-                chargeByAnchor,
-                catalogContext,
-                deviceDispenses,
-                primaryDispenseId,
-                unitLabelByCode,
-                catalogPriceByProductKey,
-                requesterNameById,
-                requestingOrgNameById,
-                encounterOrgId);
-            deviceLines.add(line);
+            // Pre：同请求正向发放（FIFO 多批）；空则仍出一卡待发（已收费尚未生成发放）
+            List<DeviceDispenseListModel> dispensesForRequest =
+                this.listForwardDispensesForDeviceRequest(row.getId(), deviceDispenses);
+            // 分支：尚无发放单——一卡待发放；可见性回落请求库位
+            if (dispensesForRequest.isEmpty()) {
+                if (!this.isDispenseBelongToTechOrg(
+                    null,
+                    row.getLocationId(),
+                    dispenseOrgByDispenseId,
+                    loginTechOrgId,
+                    deviceVisibilityOrgById)) {
+                    continue;
+                }
+                MedicalTechExecutionLineDto line = this.buildDeviceLine(
+                    row,
+                    chargeByAnchor,
+                    chargeByDeviceDispenseId,
+                    catalogContext,
+                    null,
+                    unitLabelByCode,
+                    catalogPriceByProductKey,
+                    requesterNameById,
+                    requestingOrgNameById,
+                    encounterOrgId);
+                deviceLines.add(line);
+                continue;
+            }
+            // 业务：签发 FIFO 拆多批时按发放行各出一卡（BR-MT-EXE-026），避免只挂主发放
+            // 导致待执行桶滤掉已发主行、剩余 PREPARATION 不可见（对齐护士站侧栏）
+            for (DeviceDispenseListModel dispense : dispensesForRequest) {
+                // 仅本登录 TECH 科可见轴耗材（挂靠相等或 TECH 祖先链）
+                if (!this.isDispenseBelongToTechOrg(
+                    dispense.getId(),
+                    row.getLocationId(),
+                    dispenseOrgByDispenseId,
+                    loginTechOrgId,
+                    deviceVisibilityOrgById)) {
+                    continue;
+                }
+                MedicalTechExecutionLineDto line = this.buildDeviceLine(
+                    row,
+                    chargeByAnchor,
+                    chargeByDeviceDispenseId,
+                    catalogContext,
+                    dispense,
+                    unitLabelByCode,
+                    catalogPriceByProductKey,
+                    requesterNameById,
+                    requestingOrgNameById,
+                    encounterOrgId);
+                deviceLines.add(line);
+            }
         }
         // Pre：住院补充「挂靠本站诊疗」的开立耗材（based_on），只读不执行
         if (MedicalTechExecutionConstants.ENCOUNTER_SCOPE_INPATIENT.equals(request.getEncounterScope())) {
@@ -523,6 +572,9 @@ public class MedicalTechExecutionAppService {
                 requestingOrgNameById,
                 encounterOrgId);
         }
+        // Asm：诊疗行最近净剩 COMPLETED 执行人/执行时间（列表展示；未执行可空；禁 N+1）
+        this.enrichServiceLineLastPerformer(
+            serviceLines, proceduresByRequestAnchor, visibleExecutingOrgIds);
         // Asm：与左侧队列同码收窄右侧项目（BR-MT-EXE-023；空/非法码不收窄）
         this.applyExecutionQueueFilterToSheetLines(
             serviceLines, deviceLines, request.getEncounterScope(), request.getExecutionQueueFilter());
@@ -674,7 +726,8 @@ public class MedicalTechExecutionAppService {
     /**
      * IF-MT-EXE-04：批量医技执行。
      *
-     * <p>门诊：已计费门控（EX-201）。住院：写医技侧 Procedure（{@code org_id}=登录 TECH），不建诊疗 Charge；
+     * <p>门诊：已计费门控（EX-201）；执行完成后对仍空的收费行补写 {@code procedure_id}（不改状态）。
+     * 住院：写医技侧 Procedure（{@code org_id}=登录 TECH），不建/不改诊疗 Charge（费用认护士挂账）；
      * <strong>不</strong>校验护士/医技执行先后（EX-202 预留不抛）。住院待结算/已结算/已离院拒绝写（EX-206，对齐护士站）。</p>
      *
      * @param request 勾选诊疗/耗材
@@ -748,7 +801,15 @@ public class MedicalTechExecutionAppService {
             this.deviceDispenseNurseWorkflowOrchestrator.validateOutpatientAutoDeductInventoryLocation(
                 deviceDispenseIds, request.getDeviceLocationId());
         }
-        // Pre：次数门控（共看组净次合计，避免对等科已做满再执行）
+        int successCount = 0;
+        // Pre：门诊执行后批量补写 procedure_id（收费早于执行；住院费用认护士挂账，禁止医技改 Charge）
+        AttachProcedureIdByServiceAnchorsCommand attachProcedureCmd = null;
+        if (outpatient) {
+            attachProcedureCmd = new AttachProcedureIdByServiceAnchorsCommand();
+            attachProcedureCmd.setItems(new ArrayList<>());
+        }
+        // Cmd：诊疗 create→start→挂主执行人→complete，写 orgId=loginTech（与护士站执行同构；共看不改写库科室）
+        // 次数门控仅写前断言一次（含 FOR UPDATE）；类别取列表读模型，禁逐条 mustGetServiceRequest
         for (Long serviceRequestId : serviceRequestIds) {
             ServiceRequestListModel listRow = serviceById.get(serviceRequestId);
             int planned = ServiceAdviceDraftCommandHelper.resolvePlannedServicePerformCount(listRow);
@@ -761,25 +822,17 @@ public class MedicalTechExecutionAppService {
             } catch (BusinessException ex) {
                 throw new BusinessException(MedicalTechExecutionConstants.EX_MT_EXE_203, "计划执行次数已满，请刷新后重试");
             }
-        }
-        int successCount = 0;
-        // Cmd：诊疗 create→start→挂主执行人→complete，写 orgId=loginTech（与护士站执行同构；共看不改写库科室）
-        for (Long serviceRequestId : serviceRequestIds) {
-            ServiceRequestListModel listRow = serviceById.get(serviceRequestId);
-            ServiceRequestQueryModel sr = this.serviceRequestQueryService.mustGetServiceRequest(serviceRequestId);
-            int planned = ServiceAdviceDraftCommandHelper.resolvePlannedServicePerformCount(listRow);
-            this.procedurePerformCountGate.assertPerformCountBelowPlanned(
-                serviceRequestId,
-                TableNameConstants.WKF_SERVICE_REQUEST,
-                planned,
-                visibleExecutingOrgIds);
             LocalDateTime now = LocalDateTime.now();
+            String categoryEnum = null;
+            if (listRow != null) {
+                categoryEnum = listRow.getCategoryEnum();
+            }
             CreateProcedureRecordCommand createCmd = this.medicalTechExecutionMapper.toCreateProcedureRecordCommand(
                 serviceRequestId,
                 TableNameConstants.WKF_SERVICE_REQUEST,
                 request.getEncounterId(),
                 encounter.getPatientId(),
-                sr.getCategoryEnum(),
+                categoryEnum,
                 now,
                 practitionerId);
             createCmd.setOrgId(loginTechOrgId);
@@ -791,7 +844,21 @@ public class MedicalTechExecutionAppService {
                 procedureId, practitionerId, practitionerId, now);
             this.procedureDomainService.completeProcedureRecord(
                 this.medicalTechExecutionMapper.toCompleteProcedureRecordCommand(procedureId, practitionerId));
+            // Pre：门诊收集挂接项；落库一次批量，禁止按行 save Charge
+            if (attachProcedureCmd != null) {
+                AttachProcedureIdByServiceAnchorsCommand.Item attachItem =
+                    new AttachProcedureIdByServiceAnchorsCommand.Item();
+                attachItem.setServiceTable(TableNameConstants.WKF_SERVICE_REQUEST);
+                attachItem.setServiceId(serviceRequestId);
+                attachItem.setProcedureId(procedureId);
+                attachProcedureCmd.getItems().add(attachItem);
+            }
             successCount++;
+        }
+        // Cmd：门诊账单补写 procedure_id（仅空行；不改状态）
+        if (attachProcedureCmd != null && attachProcedureCmd.getItems() != null
+            && !attachProcedureCmd.getItems().isEmpty()) {
+            this.chargeItemDomainService.attachProcedureIdByServiceAnchors(attachProcedureCmd);
         }
         // Cmd：耗材发放
         if (!deviceDispenseIds.isEmpty()) {
@@ -858,14 +925,24 @@ public class MedicalTechExecutionAppService {
         Long practitionerId = this.currentPractitionerResolver.requirePractitionerId(
             MedicalTechExecutionConstants.EX_MT_EXE_211, "未解析到当前医务人员，无法取消医技执行");
         List<MedicalTechCancelProcedureItemDto> procedureItems = this.safeList(request.getProcedureItems());
+        // Pre：本就诊 Procedure 一次装载，取消勾选/对冲校验走内存（禁逐条 loadProcedureById + getProcedureRecords）
+        Map<String, List<ProcedureRecordQueryModel>> proceduresByRequestAnchor =
+            this.procedureQueryService.mapProcedureRecordsByRequestAnchorForEncounters(
+                Collections.singletonList(request.getEncounterId()));
+        Map<Long, ProcedureRecordQueryModel> procedureById =
+            this.indexProcedureRecordsById(proceduresByRequestAnchor);
         Map<Long, ProcedureRecordQueryModel> completedById = new HashMap<>();
         for (MedicalTechCancelProcedureItemDto item : procedureItems) {
             if (item == null || item.getProcedureId() == null) {
                 continue;
             }
             ProcedureRecordQueryModel row =
-                this.mustResolveCancellableCompletedProcedure(
-                    item.getProcedureId(), request.getEncounterId(), visibleExecutingOrgIds);
+                this.mustResolveCancellableCompletedProcedureFromIndex(
+                    item.getProcedureId(),
+                    request.getEncounterId(),
+                    visibleExecutingOrgIds,
+                    procedureById,
+                    proceduresByRequestAnchor);
             completedById.put(item.getProcedureId(), row);
         }
         // Pre：取消同态已废——空操作（协同 DD 软落地）
@@ -1214,6 +1291,92 @@ public class MedicalTechExecutionAppService {
     }
 
     /**
+     * 同请求下正向发放行（按 id 升序；退费对冲 based_on 行剔除）。
+     *
+     * <p>供执行单 FIFO 拆卡（BR-MT-EXE-026）：一请求多发放时各出一行，避免只取 id 最小主发放。</p>
+     *
+     * @param deviceRequestId 耗材请求主键
+     * @param deviceDispenses 就诊下发放摘要
+     * @return 正向发放行；无则空表
+     */
+    private List<DeviceDispenseListModel> listForwardDispensesForDeviceRequest(
+        Long deviceRequestId,
+        List<DeviceDispenseListModel> deviceDispenses) {
+        List<DeviceDispenseListModel> result = new ArrayList<>();
+        // Gate：无请求或无发放集合则无需拆行
+        if (deviceRequestId == null || deviceDispenses == null || deviceDispenses.isEmpty()) {
+            return result;
+        }
+        for (DeviceDispenseListModel dispense : deviceDispenses) {
+            // Skip：脏行或非本请求
+            if (dispense == null || !deviceRequestId.equals(dispense.getDeviceReqId())) {
+                continue;
+            }
+            // Skip：退费对冲发放不进执行勾选
+            if (dispense.getBasedOnId() != null) {
+                continue;
+            }
+            // Skip：无发放主键无法执行/取消
+            if (dispense.getId() == null) {
+                continue;
+            }
+            result.add(dispense);
+        }
+        // Asm：按发放 id 升序，与签发拆批顺序一致
+        result.sort(Comparator.comparing(DeviceDispenseListModel::getId));
+        return result;
+    }
+
+    /**
+     * 按耗材发放主键索引未删收费行（同发放多账单取 id 最小）。
+     *
+     * @param chargeItems 就诊收费明细
+     * @return dispenseId → ChargeItem
+     */
+    private Map<Long, ChargeItem> indexChargeItemsByDeviceDispenseId(List<ChargeItem> chargeItems) {
+        Map<Long, ChargeItem> byDispenseId = new HashMap<>();
+        // Gate：无收费行则空索引
+        if (chargeItems == null || chargeItems.isEmpty()) {
+            return byDispenseId;
+        }
+        for (ChargeItem chargeItem : chargeItems) {
+            // Skip：软删/子项不参与金额
+            if (chargeItem == null || Boolean.TRUE.equals(chargeItem.getIsDeleted())) {
+                continue;
+            }
+            if (chargeItem.getParentId() != null) {
+                continue;
+            }
+            Long dispenseId = null;
+            // 分支：账单 dispense 锚在耗材发放
+            if (TableNameConstants.WKF_DEVICE_DISPENSE.equals(chargeItem.getDispenseTable())
+                && chargeItem.getDispenseId() != null) {
+                dispenseId = chargeItem.getDispenseId();
+            } else if (TableNameConstants.WKF_DEVICE_DISPENSE.equals(chargeItem.getServiceTable())
+                && chargeItem.getServiceId() != null) {
+                // 分支：少数路径 service 直接锚发放
+                dispenseId = chargeItem.getServiceId();
+            }
+            // Skip：非耗材发放锚点
+            if (dispenseId == null) {
+                continue;
+            }
+            ChargeItem existing = byDispenseId.get(dispenseId);
+            // 分支：同发放多账单取 id 升序首条
+            if (existing == null) {
+                byDispenseId.put(dispenseId, chargeItem);
+                continue;
+            }
+            if (chargeItem.getId() != null
+                && existing.getId() != null
+                && chargeItem.getId() < existing.getId()) {
+                byDispenseId.put(dispenseId, chargeItem);
+            }
+        }
+        return byDispenseId;
+    }
+
+    /**
      * 构建诊疗执行行。
      *
      * <p>单价/总价：有锚点 ChargeItem 用落库价；否则用诊疗目录 SALE 现价预览（住院医技执行不建诊疗费，
@@ -1226,11 +1389,13 @@ public class MedicalTechExecutionAppService {
      * @param unitLabelByCode        单位术语码 → 展示名
      * @param catalogPriceByProductKey 目录现价（表+实例复合键）
      * @param mergeGroupRefByActivityId activity → 合管分组（设备 + 组序号）
+     * @param tubeColorTextByGroupKey 合管组键→采血管颜色；可空
      * @param requesterNameById      开方医生姓名索引
      * @param requestingOrgNameById  开方科室名称索引
      * @param executingOrgNameById   执行科室名称索引
      * @param encounterOrgId         就诊科室（无账单开立科室时回落）
      * @param applyFormDetailsByRequestId 申请单部位/样本明细索引（AR 行透出）
+     * @param proceduresByRequestAnchor   本就诊 Procedure 按 request 锚点索引（禁逐行查库）
      * @return 行 DTO
      */
     private MedicalTechExecutionLineDto buildServiceLine(
@@ -1241,11 +1406,13 @@ public class MedicalTechExecutionAppService {
         Map<String, String> unitLabelByCode,
         Map<String, List<ChargeItemDefinition>> catalogPriceByProductKey,
         Map<Long, SpecimenTubeMergeGroupQueryModel> mergeGroupRefByActivityId,
+        Map<String, String> tubeColorTextByGroupKey,
         Map<Long, String> requesterNameById,
         Map<Long, String> requestingOrgNameById,
         Map<Long, String> executingOrgNameById,
         Long encounterOrgId,
-        Map<Long, List<ServiceRequestDetailListModel>> applyFormDetailsByRequestId) {
+        Map<Long, List<ServiceRequestDetailListModel>> applyFormDetailsByRequestId,
+        Map<String, List<ProcedureRecordQueryModel>> proceduresByRequestAnchor) {
         MedicalTechExecutionLineDto line = new MedicalTechExecutionLineDto();
         line.setRequestId(row.getId());
         line.setRequestTable(TableNameConstants.WKF_SERVICE_REQUEST);
@@ -1270,6 +1437,17 @@ public class MedicalTechExecutionAppService {
             if (mergeGroupRef != null) {
                 line.setSpecimenTubeMergeDeviceId(mergeGroupRef.getDeviceId());
                 line.setSpecimenTubeMergeGroupNo(mergeGroupRef.getGroupNo());
+                // Asm：采血贴管色来自合管组耗材名（预热 Map，禁逐行 QS）
+                if (tubeColorTextByGroupKey != null
+                    && mergeGroupRef.getDeviceId() != null
+                    && mergeGroupRef.getGroupNo() != null) {
+                    String colorKey = this.specimenTubeMergeBindResolveSupport.buildTubeColorGroupKey(
+                        mergeGroupRef.getDeviceId(), mergeGroupRef.getGroupNo());
+                    String colorText = tubeColorTextByGroupKey.get(colorKey);
+                    if (StringUtils.isNotEmpty(colorText)) {
+                        line.setTubeColorText(colorText);
+                    }
+                }
             }
         }
         // Asm：优先级供采血贴「急」
@@ -1279,6 +1457,10 @@ public class MedicalTechExecutionAppService {
             line.setBusNo(row.getBusNo().trim());
         }
         line.setQuantity(row.getQuantity());
+        // Asm：长临 code，供前端区分单次/总数展示（BR-MT-EXE-024）
+        if (StringUtils.isNotEmpty(row.getTherapyEnum())) {
+            line.setTherapyEnum(row.getTherapyEnum().trim());
+        }
         // 单位：术语展示名；未命中时回落码本身（避免空列）
         String unitDisplay = ProductDefinitionCatalogUnitBandsAssembler.resolveUnitDisplayName(
             unitLabelByCode, row.getUnitCode(), null);
@@ -1316,21 +1498,34 @@ public class MedicalTechExecutionAppService {
         }
         line.setPlannedExecutionCount(
             Integer.valueOf(ServiceAdviceDraftCommandHelper.resolvePlannedServicePerformCount(row)));
+        // Asm：临嘱开立总数=单次×计划；长嘱先回落单次，有账单后再用 quantity_value 合计覆盖（BR-MT-EXE-024）
+        line.setTotalQuantity(this.resolveServiceLineOpenTotalQuantity(
+            row.getQuantity(),
+            row.getTherapyEnum(),
+            line.getPlannedExecutionCount()));
         int completed = 0;
         int cancelled = 0;
-        for (ProcedureRecordQueryModel p :
-            this.procedureQueryService.getProcedureRecords(row.getId(), TableNameConstants.WKF_SERVICE_REQUEST)) {
-            // 共看组净次合计可见轴内全部 Procedure
-            if (p == null
-                || !this.medicalTechSharedExecutingOrgSupport.isVisibleExecutingOrg(
-                    visibleExecutingOrgIds, p.getOrgId())) {
-                continue;
-            }
-            if (EventStatus.COMPLETED.getCode().equals(p.getStatusEnum())) {
-                completed++;
-            }
-            if (EventStatus.isCancelExecutionStatusCode(p.getStatusEnum())) {
-                cancelled++;
+        // 内存计次：本就诊一次装载的锚点桶，禁止再打 getProcedureRecords
+        List<ProcedureRecordQueryModel> procedureRows = null;
+        if (proceduresByRequestAnchor != null && row.getId() != null) {
+            procedureRows = proceduresByRequestAnchor.get(
+                ProductDefinitionKeyUtil.buildCompositeKey(
+                    TableNameConstants.WKF_SERVICE_REQUEST, row.getId()));
+        }
+        if (procedureRows != null) {
+            for (ProcedureRecordQueryModel p : procedureRows) {
+                // 共看组净次合计可见轴内全部 Procedure
+                if (p == null
+                    || !this.medicalTechSharedExecutingOrgSupport.isVisibleExecutingOrg(
+                        visibleExecutingOrgIds, p.getOrgId())) {
+                    continue;
+                }
+                if (EventStatus.COMPLETED.getCode().equals(p.getStatusEnum())) {
+                    completed++;
+                }
+                if (EventStatus.isCancelExecutionStatusCode(p.getStatusEnum())) {
+                    cancelled++;
+                }
             }
         }
         line.setCompletedCount(Integer.valueOf(completed));
@@ -1346,10 +1541,12 @@ public class MedicalTechExecutionAppService {
                 AdviceChargeDisplayStatusAssembler.resolveMedicalTechChargeStatusDisplayText(
                     agg.getChargeStatusEnum()));
             line.setUnitPrice(agg.getUnitPrice());
+            // 长嘱总数：按本嘱锚点账单 quantity_value 合计反查（例 单价70×共7=总价490）
+            this.applyLongTermTotalQuantityFromBill(line, row.getTherapyEnum(), agg);
         }
         // Asm：开方科室优先账单 requestingOrg，无则回落就诊科室
         this.applyRequestingOrgDisplay(line, agg, requestingOrgNameById, encounterOrgId);
-        // 无落库单价/总价时：目录 SALE 现价预览（BR-PRICE-SRC-001 当前价合法场景）
+        // 无落库单价/总价时：目录 SALE 现价预览（总数×单价；BR-MT-EXE-024）
         this.applyCatalogPricePreviewIfMissing(
             line,
             TableNameConstants.WKF_ACTIVITY_DEFINITION,
@@ -1372,6 +1569,67 @@ public class MedicalTechExecutionAppService {
     }
 
     /**
+     * 解析诊疗行开立侧总数（账单覆盖前）：临嘱=单次×计划次数；长嘱先回落单次。
+     *
+     * <p>住院开立 {@code quantity} 为单次语义。长嘱真正「一共多少」在有账单后由
+     * {@link #applyLongTermTotalQuantityFromBill} 用 {@code quantity_value} 合计覆盖（BR-MT-EXE-024）。</p>
+     *
+     * @param singleQuantity        单次数量（{@code ServiceRequest.quantity}）
+     * @param therapyEnum           长临 code
+     * @param plannedExecutionCount 计划执行次数（长嘱恒 1）
+     * @return 开立侧总数；单次空时返回 null
+     */
+    private BigDecimal resolveServiceLineOpenTotalQuantity(
+        BigDecimal singleQuantity,
+        String therapyEnum,
+        Integer plannedExecutionCount) {
+        if (singleQuantity == null) {
+            return null;
+        }
+        // 长嘱：开立无固定总数，占位回落单次，待账单反查覆盖
+        if (TherapyType.LONG_TERM.getCode().equals(therapyEnum)) {
+            return singleQuantity;
+        }
+        int planned = 0;
+        if (plannedExecutionCount != null) {
+            planned = plannedExecutionCount.intValue();
+        }
+        // 临嘱计划次数未齐：不能臆造乘积，回落单次
+        if (planned <= 1) {
+            return singleQuantity;
+        }
+        return singleQuantity.multiply(BigDecimal.valueOf(planned));
+    }
+
+    /**
+     * 长嘱总数按本嘱收费锚点账单 {@code quantity_value} 合计覆盖（冲销负向计入净量）。
+     *
+     * <p>无账单或合计≤0 时保留开立侧回落值，避免空账单把总数抹成 0。</p>
+     *
+     * @param line        已填开立侧 totalQuantity 的执行行
+     * @param therapyEnum 长临 code
+     * @param agg         本嘱收费锚点聚合；可空
+     */
+    private void applyLongTermTotalQuantityFromBill(
+        MedicalTechExecutionLineDto line,
+        String therapyEnum,
+        AdviceChargeAnchorRollupHelper.RequestAnchorChargeAggregation agg) {
+        if (line == null || agg == null) {
+            return;
+        }
+        // 仅长嘱走账单反查；临嘱总数认开立×计划
+        if (!TherapyType.LONG_TERM.getCode().equals(therapyEnum)) {
+            return;
+        }
+        BigDecimal billQty = agg.getSumQuantityValue();
+        // 无有效账单数量 → 保持开立回落，不覆盖
+        if (billQty == null || billQty.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        line.setTotalQuantity(billQty);
+    }
+
+    /**
      * 构建耗材执行行。
      *
      * <p>有账单用落库价；无账单用目录参考售价预览（展示用，不冒充批号落账价）。</p>
@@ -1388,12 +1646,29 @@ public class MedicalTechExecutionAppService {
      * @param encounterOrgId           就诊科室（无账单开立科室时回落）
      * @return 行 DTO
      */
+    /**
+     * 构建耗材执行行（一卡锚定一行发放；无发放时待发占位）。
+     *
+     * <p>数量/批号/发放态取本发放行；收费态仍按请求汇总，金额优先本发放账单（BR-MT-EXE-026）。</p>
+     *
+     * @param row                      耗材请求
+     * @param chargeByAnchor           请求锚点收费聚合
+     * @param chargeByDeviceDispenseId 发放主键→账单（FIFO 拆行金额）
+     * @param catalogContext           目录预热
+     * @param dispense                 本卡发放行；空=尚未生成发放
+     * @param unitLabelByCode          单位术语码→名
+     * @param catalogPriceByProductKey 目录现价
+     * @param requesterNameById        开方医生姓名
+     * @param requestingOrgNameById    开方科室名
+     * @param encounterOrgId           就诊科室回落
+     * @return 行 DTO
+     */
     private MedicalTechExecutionLineDto buildDeviceLine(
         DeviceRequestListModel row,
         Map<String, AdviceChargeAnchorRollupHelper.RequestAnchorChargeAggregation> chargeByAnchor,
+        Map<Long, ChargeItem> chargeByDeviceDispenseId,
         OrderRequestCatalogWarmContext catalogContext,
-        List<DeviceDispenseListModel> deviceDispenses,
-        Long primaryDispenseId,
+        DeviceDispenseListModel dispense,
         Map<String, String> unitLabelByCode,
         Map<String, List<ChargeItemDefinition>> catalogPriceByProductKey,
         Map<Long, String> requesterNameById,
@@ -1402,7 +1677,12 @@ public class MedicalTechExecutionAppService {
         MedicalTechExecutionLineDto line = new MedicalTechExecutionLineDto();
         line.setRequestId(row.getId());
         line.setRequestTable(TableNameConstants.WKF_DEVICE_REQUEST);
-        line.setDispenseId(primaryDispenseId);
+        Long dispenseId = null;
+        // 分支：有发放行则本卡锚定该发放主键，供执行/取消勾选
+        if (dispense != null) {
+            dispenseId = dispense.getId();
+        }
+        line.setDispenseId(dispenseId);
         DeviceDefinition deviceDef = null;
         if (row.getDeviceDefId() != null && catalogContext != null) {
             deviceDef = catalogContext.getDeviceDefinitionById().get(row.getDeviceDefId());
@@ -1418,7 +1698,12 @@ public class MedicalTechExecutionAppService {
         if (StringUtils.isNotEmpty(row.getDeviceSpecifications())) {
             line.setSpecification(row.getDeviceSpecifications().trim());
         }
-        line.setQuantity(row.getQuantity());
+        // 分支：有发放行用本行数量；无发放回落请求数量
+        if (dispense != null && dispense.getQuantity() != null) {
+            line.setQuantity(dispense.getQuantity());
+        } else {
+            line.setQuantity(row.getQuantity());
+        }
         // 单位：术语展示名；未命中时回落码本身
         String unitDisplay = ProductDefinitionCatalogUnitBandsAssembler.resolveUnitDisplayName(
             unitLabelByCode, row.getUnitCode(), null);
@@ -1445,6 +1730,18 @@ public class MedicalTechExecutionAppService {
                     agg.getChargeStatusEnum()));
             line.setUnitPrice(agg.getUnitPrice());
         }
+        // Asm：FIFO 拆行后金额优先本发放账单，避免各卡仍显示请求合计
+        if (dispenseId != null && chargeByDeviceDispenseId != null) {
+            ChargeItem dispenseCharge = chargeByDeviceDispenseId.get(dispenseId);
+            if (dispenseCharge != null) {
+                if (dispenseCharge.getTotalPrice() != null) {
+                    line.setChargeAmount(dispenseCharge.getTotalPrice());
+                }
+                if (dispenseCharge.getUnitPrice() != null) {
+                    line.setUnitPrice(dispenseCharge.getUnitPrice());
+                }
+            }
+        }
         // Asm：开方科室优先账单 requestingOrg，无则回落就诊科室
         this.applyRequestingOrgDisplay(line, agg, requestingOrgNameById, encounterOrgId);
         // 无落库价：目录参考售价预览（有账单不覆盖）
@@ -1453,13 +1750,20 @@ public class MedicalTechExecutionAppService {
             TableNameConstants.ADM_DEVICE_DEFINITION,
             row.getDeviceDefId(),
             catalogPriceByProductKey);
-        String dispenseStatus = this.resolveDispenseStatus(row.getId(), deviceDispenses, primaryDispenseId);
+        // 分支：有发放取该行状态；无发放按待发放（空码→isPending=true）
+        String dispenseStatus = null;
+        if (dispense != null) {
+            dispenseStatus = dispense.getStatusEnum();
+        }
         line.setDispenseStatusEnum(dispenseStatus);
         DispenseStatus status = EnumUtil.fromCode(DispenseStatus.class, dispenseStatus);
         if (status != null) {
             line.setDispenseStatusEnumText(status.getDisplay());
         }
-        line.setLotNumber(this.resolveLotNumber(primaryDispenseId, deviceDispenses));
+        // Asm：本卡批号（空白不下发）
+        if (dispense != null && StringUtils.isNotEmpty(dispense.getLotNumber())) {
+            line.setLotNumber(dispense.getLotNumber().trim());
+        }
         // 待发放可随批执行；已配药/已发放可勾选取消，与诊疗行同列语义
         boolean pending = this.isPendingDispenseStatus(dispenseStatus);
         boolean canCancelDispense = this.isCancellableDispenseStatus(dispenseStatus);
@@ -1542,21 +1846,42 @@ public class MedicalTechExecutionAppService {
                 chargeStatus)) {
                 continue;
             }
-            Long primaryDispenseId = this.resolvePrimaryDispenseId(row.getId(), deviceDispenses);
-            MedicalTechExecutionLineDto line = this.buildDeviceLine(
-                row,
-                chargeByAnchor,
-                catalogContext,
-                deviceDispenses,
-                primaryDispenseId,
-                unitLabelByCode,
-                catalogPriceByProductKey,
-                requesterNameById,
-                requestingOrgNameById,
-                encounterOrgId);
-            // 开立挂靠耗材：住院执行页只读，不参与批执行/取消
-            line.setSelectable(Boolean.FALSE);
-            deviceLines.add(line);
+            // Pre：挂靠开立耗材同样按发放拆卡；无发放仍出一卡只读
+            List<DeviceDispenseListModel> dispensesForRequest =
+                this.listForwardDispensesForDeviceRequest(row.getId(), deviceDispenses);
+            if (dispensesForRequest.isEmpty()) {
+                MedicalTechExecutionLineDto line = this.buildDeviceLine(
+                    row,
+                    chargeByAnchor,
+                    Collections.emptyMap(),
+                    catalogContext,
+                    null,
+                    unitLabelByCode,
+                    catalogPriceByProductKey,
+                    requesterNameById,
+                    requestingOrgNameById,
+                    encounterOrgId);
+                // 开立挂靠耗材：住院执行页只读，不参与批执行/取消
+                line.setSelectable(Boolean.FALSE);
+                deviceLines.add(line);
+            } else {
+                for (DeviceDispenseListModel dispense : dispensesForRequest) {
+                    MedicalTechExecutionLineDto line = this.buildDeviceLine(
+                        row,
+                        chargeByAnchor,
+                        Collections.emptyMap(),
+                        catalogContext,
+                        dispense,
+                        unitLabelByCode,
+                        catalogPriceByProductKey,
+                        requesterNameById,
+                        requestingOrgNameById,
+                        encounterOrgId);
+                    // 开立挂靠耗材：住院执行页只读，不参与批执行/取消
+                    line.setSelectable(Boolean.FALSE);
+                    deviceLines.add(line);
+                }
+            }
             includedRequestIds.add(row.getId());
         }
     }
@@ -1807,7 +2132,11 @@ public class MedicalTechExecutionAppService {
             line.setUnitPrice(unitPrice);
         }
         if (needAmount) {
-            BigDecimal qty = line.getQuantity();
+            // 预览总价优先开立总数（临嘱=单次×计划）；缺总数回落单次，再缺则 1
+            BigDecimal qty = line.getTotalQuantity();
+            if (qty == null) {
+                qty = line.getQuantity();
+            }
             if (qty == null) {
                 qty = BigDecimal.ONE;
             }
@@ -1942,7 +2271,9 @@ public class MedicalTechExecutionAppService {
     }
 
     /**
-     * 解析主发放行（id 最小）。
+     * 解析主发放行（id 最小；仅队列待发红点/可见性索引用）。
+     *
+     * <p>执行单耗材列表已按发放行拆卡（BR-MT-EXE-026），不再用本方法挂行态。</p>
      *
      * @param deviceRequestId 耗材请求
      * @param deviceDispenses 发放列表
@@ -1962,47 +2293,6 @@ public class MedicalTechExecutionAppService {
             }
         }
         return primary;
-    }
-
-    /**
-     * 解析发放状态。
-     *
-     * @param deviceRequestId   请求
-     * @param deviceDispenses   发放
-     * @param primaryDispenseId 主发放
-     * @return 状态码
-     */
-    private String resolveDispenseStatus(
-        Long deviceRequestId,
-        List<DeviceDispenseListModel> deviceDispenses,
-        Long primaryDispenseId) {
-        if (primaryDispenseId != null && deviceDispenses != null) {
-            for (DeviceDispenseListModel d : deviceDispenses) {
-                if (d != null && primaryDispenseId.equals(d.getId())) {
-                    return d.getStatusEnum();
-                }
-            }
-        }
-        return DispenseStatus.PREPARATION.getCode();
-    }
-
-    /**
-     * 解析批号。
-     *
-     * @param primaryDispenseId 主发放
-     * @param deviceDispenses   发放
-     * @return 批号
-     */
-    private String resolveLotNumber(Long primaryDispenseId, List<DeviceDispenseListModel> deviceDispenses) {
-        if (primaryDispenseId == null || deviceDispenses == null) {
-            return null;
-        }
-        for (DeviceDispenseListModel d : deviceDispenses) {
-            if (d != null && primaryDispenseId.equals(d.getId()) && StringUtils.isNotEmpty(d.getLotNumber())) {
-                return d.getLotNumber().trim();
-            }
-        }
-        return null;
     }
 
     /**
@@ -2238,7 +2528,7 @@ public class MedicalTechExecutionAppService {
      * 执行单请求行是否纳入列表（与队列「有活」同轴，见可见性 DD §1）。
      *
      * <p>门诊诊疗/耗材：复用护士站处置单 COMPLETED（或退费展示）。
-     * 住院诊疗：{@code VERIFIED}（BR-MT-EXE-002）；
+     * 住院诊疗：{@code VERIFIED}/{@code STOPPED}（BR-MT-EXE-002/004；停嘱后仍可看可执行/取消）；
      * 住院耗材：划价落库 {@code COMPLETED}，亦纳入 {@code VERIFIED}（医生偶发开立）与退费展示。</p>
      *
      * @param encounterScope    OUTPATIENT / INPATIENT
@@ -2260,10 +2550,13 @@ public class MedicalTechExecutionAppService {
             && AdviceChargeDisplayStatusAssembler.isRefundChargeStatus(chargeStatusEnum)) {
             return true;
         }
-        // 住院诊疗：已校对即展示，不得套用门诊 COMPLETED 门控
+        // 住院诊疗：已校对/已停嘱均展示，不得套用门诊 COMPLETED 门控，也不得因停嘱消失
         if (MedicalTechExecutionConstants.ENCOUNTER_SCOPE_INPATIENT.equals(encounterScope)
             && TableNameConstants.WKF_SERVICE_REQUEST.equals(serviceTable)) {
-            return RequestStatus.VERIFIED.getCode().equals(requestStatusEnum);
+            if (RequestStatus.VERIFIED.getCode().equals(requestStatusEnum)) {
+                return true;
+            }
+            return RequestStatus.STOPPED.getCode().equals(requestStatusEnum);
         }
         // 住院耗材：主路径划价 COMPLETED；兼容已校对开立
         if (MedicalTechExecutionConstants.ENCOUNTER_SCOPE_INPATIENT.equals(encounterScope)
@@ -2311,22 +2604,54 @@ public class MedicalTechExecutionAppService {
     }
 
     /**
-     * 校验可取消的共看可见轴 COMPLETED。
+     * 将就诊级 Procedure 锚点索引展平为 procedureId → 行（取消勾选批量解析用）。
      *
-     * @param completedProcedureId   待取消
-     * @param encounterId            就诊
-     * @param visibleExecutingOrgIds 可见执行科室（含登录科）
+     * @param proceduresByRequestAnchor 锚点 → Procedure 列表
+     * @return procedureId 索引；空入参返回空 Map
+     */
+    private Map<Long, ProcedureRecordQueryModel> indexProcedureRecordsById(
+        Map<String, List<ProcedureRecordQueryModel>> proceduresByRequestAnchor) {
+        Map<Long, ProcedureRecordQueryModel> byId = new HashMap<>();
+        if (proceduresByRequestAnchor == null || proceduresByRequestAnchor.isEmpty()) {
+            return byId;
+        }
+        for (List<ProcedureRecordQueryModel> rows : proceduresByRequestAnchor.values()) {
+            if (rows == null) {
+                continue;
+            }
+            for (ProcedureRecordQueryModel row : rows) {
+                if (row == null || row.getId() == null) {
+                    continue;
+                }
+                byId.put(row.getId(), row);
+            }
+        }
+        return byId;
+    }
+
+    /**
+     * 从本就诊内存索引校验可取消的共看可见轴 COMPLETED（禁逐条 loadProcedureById）。
+     *
+     * @param completedProcedureId      待取消
+     * @param encounterId               就诊
+     * @param visibleExecutingOrgIds    可见执行科室（含登录科）
+     * @param procedureById             本就诊 procedureId 索引
+     * @param proceduresByRequestAnchor 本就诊锚点桶（对冲校验）
      * @return COMPLETED 行
      */
-    private ProcedureRecordQueryModel mustResolveCancellableCompletedProcedure(
+    private ProcedureRecordQueryModel mustResolveCancellableCompletedProcedureFromIndex(
         Long completedProcedureId,
         Long encounterId,
-        Set<Long> visibleExecutingOrgIds) {
-        ProcedureDetailQueryModel detail = this.procedureQueryService.loadProcedureById(completedProcedureId);
-        if (detail == null || detail.getProcedure() == null) {
+        Set<Long> visibleExecutingOrgIds,
+        Map<Long, ProcedureRecordQueryModel> procedureById,
+        Map<String, List<ProcedureRecordQueryModel>> proceduresByRequestAnchor) {
+        ProcedureRecordQueryModel row = null;
+        if (procedureById != null) {
+            row = procedureById.get(completedProcedureId);
+        }
+        if (row == null) {
             throw new BusinessException(MedicalTechExecutionConstants.EX_MT_EXE_211, "执行记录不存在");
         }
-        ProcedureRecordQueryModel row = detail.getProcedure();
         if (!EventStatus.COMPLETED.getCode().equals(row.getStatusEnum())) {
             throw new BusinessException(MedicalTechExecutionConstants.EX_MT_EXE_211, "仅已完成的执行记录可取消");
         }
@@ -2337,23 +2662,136 @@ public class MedicalTechExecutionAppService {
             visibleExecutingOrgIds, row.getOrgId())) {
             throw new BusinessException(MedicalTechExecutionConstants.EX_MT_EXE_211, "执行记录不属于本医技科");
         }
-        if (this.isProcedureAlreadyOffset(row.getRequestId(), row.getRequestTable(), completedProcedureId)) {
+        if (this.isProcedureAlreadyOffsetInAnchorIndex(
+            row.getRequestId(), row.getRequestTable(), completedProcedureId, proceduresByRequestAnchor)) {
             throw new BusinessException(MedicalTechExecutionConstants.EX_MT_EXE_212, "该执行记录已被取消对冲");
         }
         return row;
     }
 
     /**
-     * 是否已被 CANCEL 对冲。
+     * 回填诊疗执行单行的最近执行人与执行时间。
      *
-     * @param requestId            请求
-     * @param requestTable         表
-     * @param completedProcedureId COMPLETED
+     * <p>口径对齐费用清单医技执行人：共看可见轴内净剩 {@code COMPLETED}（未被 CANCEL 对冲）
+     * 按 {@code recorded_time} 取最新一条，主执行人来自 {@code cln_procedure_performer}。
+     * 无净剩完成时字段保持空，前端显示 —。</p>
+     *
+     * @param serviceLines              诊疗执行单行（就地回填）
+     * @param proceduresByRequestAnchor 本就诊 Procedure 按 request 锚点索引（装载期已预取）
+     * @param visibleExecutingOrgIds    共看可见执行科
+     */
+    private void enrichServiceLineLastPerformer(
+        List<MedicalTechExecutionLineDto> serviceLines,
+        Map<String, List<ProcedureRecordQueryModel>> proceduresByRequestAnchor,
+        Set<Long> visibleExecutingOrgIds) {
+        if (serviceLines == null || serviceLines.isEmpty() || proceduresByRequestAnchor == null) {
+            return;
+        }
+        // Pre：逐行定位最新净剩 COMPLETED，收集 procedureId 供批量解析主执行人
+        Map<MedicalTechExecutionLineDto, Long> lineToLatestProcedureId = new HashMap<>();
+        for (MedicalTechExecutionLineDto line : serviceLines) {
+            if (line == null || line.getRequestId() == null) {
+                continue;
+            }
+            List<ProcedureRecordQueryModel> procedureRows = proceduresByRequestAnchor.get(
+                ProductDefinitionKeyUtil.buildCompositeKey(
+                    TableNameConstants.WKF_SERVICE_REQUEST, line.getRequestId()));
+            if (procedureRows == null || procedureRows.isEmpty()) {
+                continue;
+            }
+            ProcedureRecordQueryModel latest = null;
+            for (ProcedureRecordQueryModel row : procedureRows) {
+                if (row == null || row.getId() == null) {
+                    continue;
+                }
+                // 仅共看可见医技侧；护士侧 orgId 为空不计入
+                if (!this.medicalTechSharedExecutingOrgSupport.isVisibleExecutingOrg(
+                    visibleExecutingOrgIds, row.getOrgId())) {
+                    continue;
+                }
+                if (!EventStatus.COMPLETED.getCode().equals(row.getStatusEnum())) {
+                    continue;
+                }
+                // 已被 CANCEL 对冲的完成行不展示为「最近执行」
+                if (this.isProcedureAlreadyOffsetInAnchorIndex(
+                    line.getRequestId(),
+                    TableNameConstants.WKF_SERVICE_REQUEST,
+                    row.getId(),
+                    proceduresByRequestAnchor)) {
+                    continue;
+                }
+                if (latest == null) {
+                    latest = row;
+                    continue;
+                }
+                LocalDateTime latestTime = latest.getRecordedTime();
+                LocalDateTime currentTime = row.getRecordedTime();
+                // 同请求多条净剩时取 recordedTime 较新者；无时间则保留先命中
+                if (latestTime == null && currentTime != null) {
+                    latest = row;
+                    continue;
+                }
+                if (latestTime != null && currentTime != null && currentTime.isAfter(latestTime)) {
+                    latest = row;
+                }
+            }
+            if (latest == null) {
+                continue;
+            }
+            line.setLastExecutedTime(latest.getRecordedTime());
+            lineToLatestProcedureId.put(line, latest.getId());
+        }
+        if (lineToLatestProcedureId.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> procedureIds = new LinkedHashSet<>(lineToLatestProcedureId.values());
+        // Pre：主执行人批量解析（禁按行查库）
+        Map<Long, Long> primaryByProcedureId =
+            this.procedureQueryService.mapPrimaryPractitionerIdByProcedureIds(procedureIds);
+        LinkedHashSet<Long> practitionerIds = new LinkedHashSet<>(primaryByProcedureId.values());
+        Map<Long, String> nameByPractitionerId = this.mapPractitionerDisplayNameByIds(practitionerIds);
+        // Asm：逐行回填执行人主键与展示名
+        for (Map.Entry<MedicalTechExecutionLineDto, Long> entry : lineToLatestProcedureId.entrySet()) {
+            MedicalTechExecutionLineDto line = entry.getKey();
+            Long procedureId = entry.getValue();
+            if (line == null || procedureId == null) {
+                continue;
+            }
+            Long practitionerId = primaryByProcedureId.get(procedureId);
+            if (practitionerId == null) {
+                continue;
+            }
+            line.setLastPerformerId(practitionerId);
+            String displayName = nameByPractitionerId.get(practitionerId);
+            if (StringUtils.isNotEmpty(displayName)) {
+                line.setLastPerformerName(displayName);
+            }
+        }
+    }
+
+    /**
+     * 是否已被 CANCEL 对冲（在本就诊锚点索引内判定，禁再查库）。
+     *
+     * @param requestId                 请求
+     * @param requestTable              表
+     * @param completedProcedureId      COMPLETED
+     * @param proceduresByRequestAnchor 本就诊锚点桶
      * @return 已对冲 true
      */
-    private boolean isProcedureAlreadyOffset(Long requestId, String requestTable, Long completedProcedureId) {
-        for (ProcedureRecordQueryModel sibling :
-            this.procedureQueryService.getProcedureRecords(requestId, requestTable)) {
+    private boolean isProcedureAlreadyOffsetInAnchorIndex(
+        Long requestId,
+        String requestTable,
+        Long completedProcedureId,
+        Map<String, List<ProcedureRecordQueryModel>> proceduresByRequestAnchor) {
+        if (requestId == null || StringUtils.isEmpty(requestTable) || proceduresByRequestAnchor == null) {
+            return false;
+        }
+        List<ProcedureRecordQueryModel> siblings = proceduresByRequestAnchor.get(
+            ProductDefinitionKeyUtil.buildCompositeKey(requestTable, requestId));
+        if (siblings == null || siblings.isEmpty()) {
+            return false;
+        }
+        for (ProcedureRecordQueryModel sibling : siblings) {
             if (sibling == null) {
                 continue;
             }

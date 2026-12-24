@@ -61,6 +61,7 @@ public final class ProductDefinitionCatalogEditorHintsAssembler {
         // 追溯贴码：供前端扫码应扫数；建码时服务端另从药典写入主档快照
         dto.setTraceUnitCode(trimToNull(row.getTraceUnitCode()));
         dto.setTraceUnitRatio(row.getTraceUnitRatio());
+        dto.setDefaultMarkupRate(row.getDefaultMarkupRate());
         dto.setPurchasePrice(null);
         return dto;
     }

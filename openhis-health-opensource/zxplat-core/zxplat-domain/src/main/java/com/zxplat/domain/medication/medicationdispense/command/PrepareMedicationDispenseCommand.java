@@ -29,6 +29,8 @@ public class PrepareMedicationDispenseCommand extends BatchCommand<PrepareMedica
         private Long id;
         /** 确认后的发放库房（库位）标识。 */
         private Long locationId;
+        /** 确认后的发放货位（可空）。 */
+        private Long locationStoreId;
         /** 配药人标识。 */
         private Long preparerId;
         /** 追溯码。 */

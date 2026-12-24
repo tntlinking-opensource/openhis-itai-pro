@@ -26,4 +26,11 @@ public class OutpatientChargePreSettleGroupExtensionOut extends OutpatientCharge
     private Long accountId;
     /** 本组 chargeItem id 列表。 */
     private List<Long> chargeItemIds;
+
+    /**
+     * 本组 2204 行级费用分割（按 chargeItemId；供行级报销估算权重）。
+     *
+     * <p>只读；缺行时收银侧回落按金额比例。</p>
+     */
+    private List<OutpatientChargeFeeLineCutExtensionOut> feeLineCuts;
 }

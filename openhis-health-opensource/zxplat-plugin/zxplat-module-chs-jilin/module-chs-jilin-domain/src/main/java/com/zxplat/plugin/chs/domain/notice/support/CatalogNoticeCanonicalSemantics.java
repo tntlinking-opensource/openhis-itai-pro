@@ -82,6 +82,40 @@ public final class CatalogNoticeCanonicalSemantics {
     }
 
     /**
+     * 废止表大类标题名称（如「15.灌肠」），非真实项目行。
+     */
+    public static boolean isSectionHeaderName(String name) {
+        String n = trimToNull(name);
+        if (n == null) {
+            return false;
+        }
+        return n.matches("^\\d+\\..+");
+    }
+
+    /**
+     * 1～4 位纯数字大类码，不能作为国家目录或项目主键。
+     */
+    public static boolean isCategoryStubCode(String code) {
+        String c = trimToNull(code);
+        if (c == null) {
+            return false;
+        }
+        return c.matches("\\d{1,4}");
+    }
+
+    /**
+     * 旧价表项目码：6 位及以上数字，可带 (z)/（z）后缀。
+     */
+    public static boolean isLegacyPriceProjectCode(String code) {
+        String c = trimToNull(code);
+        if (c == null) {
+            return false;
+        }
+        String norm = c.replace('（', '(').replace('）', ')');
+        return norm.matches("\\d{6,15}(\\([a-zA-Z]\\))?");
+    }
+
+    /**
      * 后文 ADD 是否应保持已停（不得把 notice_avali_flag 改回可用）。
      *
      * @param currentFlag 叠加行当前可用标志
@@ -104,6 +138,17 @@ public final class CatalogNoticeCanonicalSemantics {
         String project = trimToNull(line.getProjectCode());
         line.setHilistCode(hilist);
         line.setProjectCode(project);
+        if (hilist == null) {
+            return;
+        }
+        if (isLegacyPriceProjectCode(hilist) && project == null) {
+            line.setProjectCode(hilist);
+            line.setHilistCode(null);
+            appendLineWarning(line, "旧价表项目码已从 hilist_code 挪到 project_code");
+            hilist = null;
+            project = line.getProjectCode();
+        }
+        hilist = trimToNull(line.getHilistCode());
         if (hilist == null) {
             return;
         }
@@ -134,7 +179,13 @@ public final class CatalogNoticeCanonicalSemantics {
         }
         String hilist = trimToNull(line.getHilistCode());
         String project = trimToNull(line.getProjectCode());
+        if (isSectionHeaderName(line.getHilistName())) {
+            return true;
+        }
         if (isDirtyCode(hilist) || isDirtyCode(project)) {
+            return true;
+        }
+        if (hilist != null && isCategoryStubCode(hilist) && project == null) {
             return true;
         }
         if (hilist == null && project == null) {

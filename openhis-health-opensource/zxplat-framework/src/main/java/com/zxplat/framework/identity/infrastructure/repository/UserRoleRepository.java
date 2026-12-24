@@ -9,6 +9,7 @@ import com.zxplat.framework.identity.domain.UserRole;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -22,6 +23,11 @@ public interface UserRoleRepository extends JpaRepository<UserRole, Long> {
      * 根据用户ID查找所有角色关联
      */
     List<UserRole> findByUserId(Long userId);
+
+    /**
+     * 按用户主键批量查角色关联（列表页角色摘要 enrich）。
+     */
+    List<UserRole> findByUserIdIn(Collection<Long> userIds);
 
     /**
      * 根据角色ID查找所有用户关联

@@ -26,6 +26,11 @@ public class InpatientEncounterContextQueryModel {
     /** 住院号/业务号。 */
     private String encounterBusNo;
 
+    /**
+     * 患者病历号（主档 {@code busNo}；身份证命中患者时带回，与住院号区分）。
+     */
+    private String patientBusNo;
+
     /** 住院状态枚举 code。 */
     private String statusEnum;
 
@@ -95,6 +100,16 @@ public class InpatientEncounterContextQueryModel {
 
     /** 入院方式编码。 */
     private String inWayCode;
+
+    /**
+     * 入院来源/入院类型编码（术语 {@code admit_source_code}；导出「来源」列）。
+     */
+    private String admitSourceCode;
+
+    /**
+     * 治疗类别字典码（医保 {@code trt_type}；→ 病案首页 {@code trt_type_code}）。
+     */
+    private String trtTypeCode;
 
     /**
      * 入院办理意向（{@code ChargeIntent} code：{@code INSURANCE}/{@code SELF_PAY}）。

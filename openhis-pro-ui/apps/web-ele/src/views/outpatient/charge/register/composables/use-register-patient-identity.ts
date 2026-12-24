@@ -25,8 +25,8 @@ import { useUserStore } from '@zxplat/stores';
 import { ElMessage } from 'element-plus';
 
 import {
-  DEFAULT_CARD_READER_HOST,
-  DEFAULT_CARD_READER_PORT,
+  getCardReaderHost,
+  getCardReaderPort,
   DEFAULT_SFZ_DRIVER_TYPE,
   formatYbPluginError,
   formatYbPluginOfflineMessage,
@@ -101,8 +101,8 @@ export function useRegisterPatientIdentity(options: UseRegisterPatientIdentityOp
     try {
       const card = await invokeIdCardRead({
         FunctionId: YB_PLUGIN_FUNCTION_ID.ID_CARD,
-        IP: DEFAULT_CARD_READER_HOST,
-        PORT: DEFAULT_CARD_READER_PORT,
+        IP: getCardReaderHost(),
+        PORT: getCardReaderPort(),
         TIMEOUT: 60,
         LOG_PATH: 'C:/neu_log/',
         SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -132,8 +132,8 @@ export function useRegisterPatientIdentity(options: UseRegisterPatientIdentityOp
     try {
       const card = await invokeSocialCardRead({
         FunctionId: YB_PLUGIN_FUNCTION_ID.SOCIAL_CARD,
-        IP: DEFAULT_CARD_READER_HOST,
-        PORT: DEFAULT_CARD_READER_PORT,
+        IP: getCardReaderHost(),
+        PORT: getCardReaderPort(),
         TIMEOUT: 60,
         LOG_PATH: 'C:/neu_log/',
         SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -193,8 +193,8 @@ export function useRegisterPatientIdentity(options: UseRegisterPatientIdentityOp
         officeId,
         officeName,
         deviceType: '',
-        IP: DEFAULT_CARD_READER_HOST,
-        PORT: DEFAULT_CARD_READER_PORT,
+        IP: getCardReaderHost(),
+        PORT: getCardReaderPort(),
         TIMEOUT: 60,
         LOG_PATH: 'C:/neu_log/',
         SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -210,6 +210,68 @@ export function useRegisterPatientIdentity(options: UseRegisterPatientIdentityOp
       if (!snapshot) {
         const platformErr = parseEcVoucherPlatformError(trimmed);
         ElMessage.warning(platformErr ? `医保码：${platformErr}` : '医保码未返回有效凭证信息');
+      }
+      return snapshot;
+    } catch (error) {
+      ElMessage.error(formatYbPluginError(error));
+      return null;
+    }
+  }
+
+  async function readFaceAuthSnapshot(): Promise<null | PatientIdentitySnapshot> {
+    const url = getYbEcVoucherUrl();
+    const orgId = getYbEcOrgId();
+    if (!url || !orgId) {
+      ElMessage.warning('请配置 VITE_GLOB_YB_EC_VOUCHER_URL 与 VITE_GLOB_YB_EC_ORG_ID');
+      return null;
+    }
+    if (!(await isYbPluginOnline())) {
+      ElMessage.warning(formatYbPluginOfflineMessage());
+      return null;
+    }
+    const operatorId = String(
+      userStore.userInfo?.userName ?? userStore.userInfo?.username ?? userStore.userInfo?.id ?? '',
+    ).trim();
+    const operatorName = String(
+      userStore.userInfo?.realName ??
+        userStore.userInfo?.name ??
+        userStore.userInfo?.userName ??
+        userStore.userInfo?.username ??
+        '',
+    ).trim();
+    if (!operatorId || !operatorName) {
+      ElMessage.warning('请先登录，并确保操作员账号与姓名可用');
+      return null;
+    }
+
+    const area = options.registerFormAreaRef.value;
+    const values = area ? await area.getSubmitValues() : {};
+    const deptId = String(values.departmentId ?? '').trim();
+    const officeId = deptId || String(authStore.getSelectedOrganization() ?? '').trim() || '01';
+    const officeName = (deptId && area?.getDepartmentLabel(deptId)) || officeId || '门诊';
+
+    try {
+      const faceInput: YbEcVoucherQueryInput = {
+        FunctionId: YB_PLUGIN_FUNCTION_ID.EC_FACE,
+        url,
+        orgId,
+        businessType: YB_EC_BUSINESS_TYPE.OUTPATIENT_REGISTER,
+        operatorId,
+        operatorName,
+        officeId,
+        officeName,
+      };
+      const payload = await invokeYbPlugin(faceInput, undefined, 120_000);
+      const trimmed = payload.trim();
+      if (!trimmed) {
+        ElMessage.warning('扫脸未返回有效信息');
+        return null;
+      }
+      const ec = parseEcVoucherReadResult(trimmed);
+      const snapshot = buildSnapshotFromEcVoucher(ec, 'yb-face');
+      if (!snapshot) {
+        const platformErr = parseEcVoucherPlatformError(trimmed);
+        ElMessage.warning(platformErr ? `扫脸：${platformErr}` : '扫脸未返回有效凭证信息');
       }
       return snapshot;
     } catch (error) {
@@ -262,23 +324,25 @@ export function useRegisterPatientIdentity(options: UseRegisterPatientIdentityOp
 
     const matched = await selectPatientByKeyword(snapshot.patientMatchKeyword);
     if (matched) {
-      // 已匹配档案：读卡地址作为表单默认值（挂号员可改；空则不动）
+      // 已匹配档案：主档地址已由选患者回填；仅当主档空且读卡有地址时再补默认值
       const addressText = String(snapshot.address ?? '').trim();
       const area = options.registerFormAreaRef.value;
       if (area && addressText) {
         const current = await area.getSubmitValues();
-        area.applyPatientRecord(
-          {
-            patientAge: String(current.medicalInsuranceNo ?? ''),
-            patientAddress: addressText,
-            patientBirthday: String(current.patientBirthday ?? ''),
-            patientGender: String(current.patientGender ?? ''),
-            patientIdCard: String(current.patientIdCard ?? ''),
-            patientName: String(current.patientName ?? ''),
-            patientPhone: String(current.patientPhone ?? ''),
-          },
-          { rebind: false },
-        );
+        if (!String(current.patientAddress ?? '').trim()) {
+          area.applyPatientRecord(
+            {
+              patientAge: String(current.medicalInsuranceNo ?? ''),
+              patientAddress: addressText,
+              patientBirthday: String(current.patientBirthday ?? ''),
+              patientGender: String(current.patientGender ?? ''),
+              patientIdCard: String(current.patientIdCard ?? ''),
+              patientName: String(current.patientName ?? ''),
+              patientPhone: String(current.patientPhone ?? ''),
+            },
+            { rebind: false },
+          );
+        }
       }
       if (snapshotHasInsuranceCredential(snapshot)) {
         await options.onBootstrapBenefit();
@@ -301,7 +365,8 @@ export function useRegisterPatientIdentity(options: UseRegisterPatientIdentityOp
     } else {
       ElMessage.success(`已读${label}，请补全患者信息后挂号`);
     }
-    await area.focusFirstField();
+    // 已有姓名时勿聚焦姓名栏，避免读卡器/扫码枪把卡号电话楔入姓名
+    await area.focusAfterIdentityFill();
 
     if (snapshotHasInsuranceCredential(snapshot)) {
       await options.onBootstrapBenefit();
@@ -316,6 +381,8 @@ export function useRegisterPatientIdentity(options: UseRegisterPatientIdentityOp
         snapshot = await readIdCardSnapshot();
       } else if (source === 'yb-card') {
         snapshot = await readSocialCardSnapshot();
+      } else if (source === 'yb-face') {
+        snapshot = await readFaceAuthSnapshot();
       } else {
         snapshot = await readEcVoucherSnapshot();
       }

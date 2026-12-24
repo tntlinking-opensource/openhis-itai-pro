@@ -45,6 +45,7 @@ public class OutpatientFeeDetailMapperImpl implements OutpatientFeeDetailMapper 
         PageQueryBinder.bind(request, query);
         this.applyFilterFields(query, request.getDateFrom(), request.getDateTo(),
             request.getRegistrationDepartmentId(), request.getRequestingOrgId(),
+            request.getRequestingOrgIds(),
             request.getFeeCategoryCodes(), request.getSubCategoryCodes(),
             request.getPatientKeyword(), request.getProductNameKeyword(), request.getProductCodeKeyword(),
             request.getCashierId(), request.getTradeDirection(), request.getFeeNatureContractNo());
@@ -64,6 +65,7 @@ public class OutpatientFeeDetailMapperImpl implements OutpatientFeeDetailMapper 
         query.setPageSize(OutpatientFeeDetailConstants.EXPORT_MAX_ROWS);
         this.applyFilterFields(query, request.getDateFrom(), request.getDateTo(),
             request.getRegistrationDepartmentId(), request.getRequestingOrgId(),
+            request.getRequestingOrgIds(),
             request.getFeeCategoryCodes(), request.getSubCategoryCodes(),
             request.getPatientKeyword(), request.getProductNameKeyword(), request.getProductCodeKeyword(),
             request.getCashierId(), request.getTradeDirection(), request.getFeeNatureContractNo());
@@ -225,7 +227,8 @@ public class OutpatientFeeDetailMapperImpl implements OutpatientFeeDetailMapper 
      * @param dateFrom                 结算日起（yyyy-MM-dd）
      * @param dateTo                   结算日止（yyyy-MM-dd）
      * @param registrationDepartmentId 挂号科室（遗留）
-     * @param requestingOrgId          开立科室（账单 requesting_org_id）
+     * @param requestingOrgId          开立科室单选（遗留）
+     * @param requestingOrgIds         开立科室多选（账单 requesting_org_id）
      * @param feeCategoryCodes         费用大类多选
      * @param subCategoryCodes         细分类多选
      * @param patientKeyword           患者关键字
@@ -241,6 +244,7 @@ public class OutpatientFeeDetailMapperImpl implements OutpatientFeeDetailMapper 
         String dateTo,
         Long registrationDepartmentId,
         Long requestingOrgId,
+        List<Long> requestingOrgIds,
         List<String> feeCategoryCodes,
         List<String> subCategoryCodes,
         String patientKeyword,
@@ -257,6 +261,7 @@ public class OutpatientFeeDetailMapperImpl implements OutpatientFeeDetailMapper 
         }
         query.setRegistrationDepartmentId(registrationDepartmentId);
         query.setRequestingOrgId(requestingOrgId);
+        query.setRequestingOrgIds(requestingOrgIds);
         query.setFeeCategoryCodes(feeCategoryCodes);
         query.setSubCategoryCodes(subCategoryCodes);
         query.setPatientKeyword(trimToNull(patientKeyword));

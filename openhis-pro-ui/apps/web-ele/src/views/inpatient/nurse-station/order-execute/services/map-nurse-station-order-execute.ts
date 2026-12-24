@@ -17,13 +17,39 @@ import { formatDateTime } from '@zxplat/utils';
 import dayjs from 'dayjs';
 
 import { mergeConsecutiveRowsByDrugGroup } from '#/utils/doctor-station/drug-group-table';
-import { formatLongTermMedicationDoseLine } from '#/utils/doctor-station/medication-dose-display';
+import {
+  formatLongTermMedicationDoseLine,
+  formatMedicationDoseSummaryLine,
+} from '#/utils/doctor-station/medication-dose-display';
 import {
   buildMedicationContentTitleWithPackageSplit,
   mergePackageSplitIntoSpec,
 } from '#/utils/doctor-station/package-split-ratio-display';
+
+/** 从后端「1支」形态的开立总量展示拆出数量与单位，供成组项 totalAmount 字段 */
+function splitQuantityDisplay(quantityDisplay?: string | null): {
+  totalAmount: string;
+  totalAmountUnit: string;
+} {
+  const raw = String(quantityDisplay ?? '').trim();
+  if (!raw) {
+    return { totalAmount: '', totalAmountUnit: '' };
+  }
+  const matched = raw.match(/^([\d.]+)\s*(.*)$/);
+  if (!matched) {
+    return { totalAmount: raw, totalAmountUnit: '' };
+  }
+  return {
+    totalAmount: matched[1] ?? raw,
+    totalAmountUnit: String(matched[2] ?? '').trim(),
+  };
+}
 import { formatMoneyYuanWithSymbol } from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  NURSE_STATION_SHOW_EXECUTION_DEPT,
+  NURSE_STATION_SHOW_TECH_EXECUTION_PROGRESS,
+} from '#/views/inpatient/nurse-station/nurse-station-tech-execution-progress.config';
 import {
   SERVICE_CATEGORY_DISCHARGE,
   SERVICE_CATEGORY_ENTRUST,
@@ -35,6 +61,7 @@ import {
   SERVICE_CATEGORY_TRANSFER,
   SERVICE_CATEGORY_TREATMENT,
 } from '#/utils/print/constants/service-request-category-codes';
+import { ENTRUST_TYPE_SURGERY } from '#/views/inpatient/doctor-station/advice/services/entrust-type.constants';
 
 /** 表格行：医嘱展示 + 当前 Tab 对应槽位分组 */
 export interface NurseStationOrderExecuteTableRow {
@@ -65,11 +92,14 @@ export interface NurseStationOrderExecuteTableRow {
   stopTimeDisplay?: string;
   /** 开立/停嘱合并文案（兼容检索/导出） */
   startStopText: string;
-  /** 请求状态 code */
+  /** 请求状态 code（停嘱判定等；列表状态列不再直接展示） */
   statusEnum?: string;
-  /** 请求状态展示 */
+  /** 执行状态展示：停嘱优先；否则有可选时点=待执行，无=已执行（不展示已校对） */
   statusDisplay: string;
-  /** 校对科室（执行科室）展示 */
+  /**
+   * 执行科室列：诊嘱优先 SR 执行科名（`executionOrgName`），药嘱回落校对病区科室
+   * （`performerCheckOrgDisplay` / BR-IP-EXE-029）；与后端 BR-IP-EXE-012/044 同轴。
+   */
   executeDeptDisplay: string;
   /** 是否已停嘱 */
   halted: boolean;
@@ -113,6 +143,8 @@ export interface NurseStationOrderExecuteTableRow {
   prescriptionNo?: string;
   /** 申请业务号（采血贴/LIS applyNo） */
   busNo?: string;
+  /** 诊疗目录业务编码（采血费等内置项识别；与申请 busNo 不同） */
+  catalogBusNo?: string;
   lineRequestIds?: string[];
   /** 成组括线展示项（同 groupId 合并后） */
   groupItems?: DrugGroupDisplayItem[];
@@ -124,8 +156,21 @@ export interface NurseStationOrderExecuteTableRow {
   skinTestOutcomeCode?: string;
   /** 皮试临床状态展示文案 */
   skinTestOutcomeText?: string;
+  /**
+   * 术前嘱托锚定的术式 requestId；有值=手术申请开立（非普通嘱托）。
+   * 与「嘱托」项目类型分轨，仅手术模式展示。
+   */
+  basedOnServiceRequestId?: string;
+  /**
+   * 嘱托细分类型（SURGERY=手术嘱托→「手术」筛选）。
+   */
+  entrustTypeEnum?: string;
   /** 医嘱优先级 code（加急=EM；采血贴） */
   priorityEnum?: string;
+  /** 合管耗材采血管颜色文案（如「紫」） */
+  tubeColorText?: string;
+  /** 手术本体只读（普通护士站签发后可见不可执行） */
+  surgeryBodyReadOnly?: boolean;
 }
 
 /** 按日期分组的槽位（用于「预计执行时点」列） */
@@ -150,7 +195,7 @@ export interface NurseStationOrderExecutePlanSlot {
   recordedTime?: string;
   /** 操作人展示名（终态 Tab；与汇总领药「时刻+数量」同构拼接） */
   operatorName?: string;
-  /** 已执行 Tab 取消执行写路径主键（净剩 COMPLETED procedureId） */
+  /** 已执行取消执行 / 不执行取消不执行写路径主键（净剩 COMPLETED 或 STOPPED procedureId） */
   procedureId?: string;
   checked: boolean;
 }
@@ -229,6 +274,10 @@ function resolveExecuteOrderKindLabel(dto: NurseStationOrderExecuteRowDto): stri
   if (category === '34') return '出院';
   if (category === '32') return '转科';
   if (category === '26') return '护理';
+  // 术前嘱托（挂靠术式）与普通嘱托分轨
+  if (category === '52' && String(dto.basedOnServiceRequestId ?? '').trim()) {
+    return '术前嘱托';
+  }
   if (category === '52') return '嘱托';
   if (category === SERVICE_CATEGORY_PROOF) return '检验';
   if (category === SERVICE_CATEGORY_TEST) return '检查';
@@ -285,7 +334,7 @@ function buildExecuteContentTitle(dto: NurseStationOrderExecuteRowDto): string {
   return title || '—';
 }
 
-/** 剂量/数量：长期「一次一片，每日三片，首日…」；中药方展示各味单次量 + 付数 */
+/** 剂量/数量：长期「一次一片，每日三片，首日…」；临时/出院带药拼「共总量」；中药方展示各味单次量 + 付数 */
 function buildExecuteDosageDisplay(dto: NurseStationOrderExecuteRowDto): string {
   if (dto.tcmFlag === true) {
     const singleDose = String(dto.dosageDisplay ?? '').trim();
@@ -314,6 +363,18 @@ function buildExecuteDosageDisplay(dto: NurseStationOrderExecuteRowDto): string 
     });
     if (longTermLine) return longTermLine;
   }
+  // 临时/出院带药：单次量 + 开立总量（quantityDisplay 如「1支」）
+  const { totalAmount, totalAmountUnit } = splitQuantityDisplay(dto.quantityDisplay);
+  if (totalAmount) {
+    return (
+      formatMedicationDoseSummaryLine({
+        dosageDisplay: dto.dosageDisplay,
+        quantity: totalAmount,
+        unitName: totalAmountUnit || undefined,
+        includeTotal: true,
+      }) || '—'
+    );
+  }
   return String(dto.dosageDisplay ?? '').trim() || '—';
 }
 
@@ -328,8 +389,62 @@ function mapLineRequestIds(
 }
 
 /** 用法、频次、滴速、备注拼成扩展行 */
+/**
+ * 医技执行进度副文案（与医生站 BR-IP-ORD-038 同口径）。
+ * 非 TECH 行（计数字段空）返回空串；执行科室名由扩展行另段拼接。
+ */
+function buildExecuteTechExecutionProgressText(dto: NurseStationOrderExecuteRowDto): string {
+  if (dto.techPlannedExecutionCount === null || dto.techPlannedExecutionCount === undefined) {
+    return '';
+  }
+  const completed = Number(dto.techCompletedCount ?? 0);
+  const cancelled = Number(dto.techCancelledCount ?? 0);
+  let net = completed - cancelled;
+  if (!Number.isFinite(net) || net < 0) {
+    net = 0;
+  }
+  const planned = Number(dto.techPlannedExecutionCount);
+  if (Number.isFinite(planned) && planned > 0 && net >= planned) {
+    return '医技已执行';
+  }
+  return '医技待执行';
+}
+
+/**
+ * 是否手术主句展示名（拟于…下行… / 在…下行…），扩展行不再拼执行科室。
+ */
+function isSurgeryAdviceDisplayName(raw: string): boolean {
+  const text = String(raw ?? '').trim();
+  if (!text.includes('下行')) {
+    return false;
+  }
+  return text.startsWith('拟于') || text.startsWith('在') || text.includes('｜');
+}
+
 function buildExecuteExtensionLine(dto: NurseStationOrderExecuteRowDto): string {
   const parts: string[] = [];
+  // 医技 TECH 诊疗：副行「医技已执行 / 医技待执行」+ 执行科室名（院点可分别关掉）
+  const techLine = NURSE_STATION_SHOW_TECH_EXECUTION_PROGRESS
+    ? buildExecuteTechExecutionProgressText(dto)
+    : '';
+  if (techLine) {
+    parts.push(techLine);
+  }
+  const orderType = String(dto.orderType ?? '')
+    .trim()
+    .toUpperCase();
+  const surgeryAdvice = isSurgeryAdviceDisplayName(String(dto.adviceDisplayName ?? ''));
+  // 手术医嘱：麻醉方式/医生进附加信息，扩展行不再挂执行科室（如「住院外科」）
+  if (
+    NURSE_STATION_SHOW_EXECUTION_DEPT &&
+    !surgeryAdvice &&
+    (orderType === 'SERVICE_REQUEST' || techLine)
+  ) {
+    const dept = String(dto.executionOrgName ?? '').trim();
+    if (dept) {
+      parts.push(dept);
+    }
+  }
   const usage = String(dto.usageDisplay ?? '').trim();
   const freq = String(dto.frequencyDisplay ?? '').trim();
   const speed = String(dto.speedDisplay ?? '').trim();
@@ -361,6 +476,16 @@ function buildExecuteExtensionLine(dto: NurseStationOrderExecuteRowDto): string 
   return parts.join('；');
 }
 
+/** 执行列表时间展示到秒（YYYY-MM-DD HH:mm:ss；缺秒默认 00） */
+function formatExecuteTimeSecond(raw: string): string {
+  const full = formatDateTime(raw);
+  const matched = String(full ?? '').match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})(?::(\d{2}))?/);
+  if (!matched) {
+    return String(full ?? '').trim();
+  }
+  return `${matched[1]}:${matched[2] || '00'}`;
+}
+
 /** 开立/停嘱时间分行文案（时间后跟人名，BR-IP-ORD-031） */
 function buildStartStopParts(dto: NurseStationOrderExecuteRowDto): {
   start: string;
@@ -370,8 +495,8 @@ function buildStartStopParts(dto: NurseStationOrderExecuteRowDto): {
   const stopRaw = String(dto.stopTime ?? '').trim();
   const requester = String(dto.requesterName ?? '').trim();
   const stopper = String(dto.stopperName ?? '').trim();
-  let start = startRaw ? formatDateTime(startRaw) : '';
-  let stop = stopRaw ? formatDateTime(stopRaw) : '';
+  let start = startRaw ? formatExecuteTimeSecond(startRaw) : '';
+  let stop = stopRaw ? formatExecuteTimeSecond(stopRaw) : '';
   if (start && requester) {
     start = `${start} ${requester}`;
   }
@@ -396,6 +521,39 @@ function resolveSlotsForTab(
     ...(dto.skippedSlots ?? []),
     ...(dto.cancelledSlots ?? []),
   ];
+}
+
+/**
+ * 执行页状态列文案（纯前端，不展示请求态「已校对」）。
+ * 停嘱优先保留「已停嘱」；ACTIVE 待校=待校对；待执行 Tab：有可选时点=待执行，无=已执行。
+ */
+export function resolveExecuteStatusDisplay(
+  executeTab: NurseStationOrderExecuteTab,
+  hasPlanSlots: boolean,
+  options?: { halted?: boolean; statusEnum?: string; statusEnumText?: string },
+): string {
+  // 停嘱态不被待执行/已执行盖掉
+  if (options?.halted === true) {
+    const stoppedText = String(options.statusEnumText ?? '').trim();
+    return stoppedText || '已停嘱';
+  }
+  const statusEnum = String(options?.statusEnum ?? '')
+    .trim()
+    .toUpperCase();
+  // 签发后未校：手术站可执行；普通护士站手术轨只读，状态列仍「待校对」
+  if (executeTab === 'pending' && statusEnum === 'ACTIVE') {
+    return '待校对';
+  }
+  if (executeTab === 'pending') {
+    return hasPlanSlots ? '待执行' : '已执行';
+  }
+  if (executeTab === 'executed') {
+    return '已执行';
+  }
+  if (executeTab === 'skipped') {
+    return '不执行';
+  }
+  return '取消执行';
 }
 
 /** 生成槽位稳定键（orderId + orderType + planTime） */
@@ -660,7 +818,22 @@ export function mapExecuteRowDtoToTableRow(
   const statusEnum = String(dto.statusEnum ?? '')
     .trim()
     .toUpperCase();
-  const statusDisplay = String(dto.statusEnumText ?? '').trim() || '—';
+  const planSchedules = groupSlotsByDate(
+    orderId,
+    orderType,
+    tabSlots,
+    resolveExecuteSlotDisplaySource(executeTab),
+  );
+  // 执行页：ACTIVE=待校对；否则有可选时点=待执行 / 无=已执行；停嘱保留
+  const statusDisplay = resolveExecuteStatusDisplay(
+    executeTab,
+    planSchedules.some((schedule) => (schedule.slots?.length ?? 0) > 0),
+    {
+      halted: statusEnum === 'STOPPED',
+      statusEnum,
+      statusEnumText: String(dto.statusEnumText ?? '').trim() || undefined,
+    },
+  );
   const groupId = String(dto.groupId ?? dto.groupNo ?? '').trim() || undefined;
   // 开立/停嘱分行，供列表醒目展示停嘱行
   const startStopParts = buildStartStopParts(dto);
@@ -691,7 +864,11 @@ export function mapExecuteRowDtoToTableRow(
       : startStopParts.start,
     statusEnum: statusEnum || undefined,
     statusDisplay,
-    executeDeptDisplay: String(dto.performerCheckOrgDisplay ?? '').trim() || '—',
+    // 诊嘱优先 SR 执行科（检验/检查科）；药嘱无 executionOrg 时回落校对病区科室（BR-IP-EXE-029）
+    executeDeptDisplay:
+      String(dto.executionOrgName ?? '').trim() ||
+      String(dto.performerCheckOrgDisplay ?? '').trim() ||
+      '—',
     halted: statusEnum === 'STOPPED',
     reqOpenedTime: String(dto.reqOpenedTime ?? '').trim() || undefined,
     requesterName: String(dto.requesterName ?? '').trim() || undefined,
@@ -705,12 +882,7 @@ export function mapExecuteRowDtoToTableRow(
     perDoseDisplay: String(dto.dosageDisplay ?? '').trim() || undefined,
     speedCode: String(dto.speedCode ?? '').trim() || undefined,
     speedDisplay: String(dto.speedDisplay ?? '').trim() || undefined,
-    planSchedules: groupSlotsByDate(
-      orderId,
-      orderType,
-      tabSlots,
-      resolveExecuteSlotDisplaySource(executeTab),
-    ),
+    planSchedules,
     bindItems: dto.bindItems ?? [],
     // 打印用；页面表格不展示
     packageChildren: dto.packageChildren ?? undefined,
@@ -718,11 +890,17 @@ export function mapExecuteRowDtoToTableRow(
     tcmFlag: dto.tcmFlag === true ? true : undefined,
     prescriptionNo: String(dto.prescriptionNo ?? '').trim() || undefined,
     busNo: String(dto.busNo ?? '').trim() || undefined,
+    catalogBusNo: String(dto.catalogBusNo ?? '').trim() || undefined,
     lineRequestIds: mapLineRequestIds(dto.lineRequestIds),
     skinTestFlag: dto.skinTestFlag === true ? true : undefined,
     skinTestOutcomeCode: String(dto.skinTestOutcomeCode ?? '').trim() || undefined,
     skinTestOutcomeText: String(dto.skinTestOutcomeText ?? '').trim() || undefined,
+    basedOnServiceRequestId:
+      preserveApiIdForRequest(dto.basedOnServiceRequestId) || undefined,
+    entrustTypeEnum: String(dto.entrustTypeEnum ?? '').trim() || undefined,
     priorityEnum: String(dto.priorityEnum ?? '').trim() || undefined,
+    tubeColorText: String(dto.tubeColorText ?? '').trim() || undefined,
+    surgeryBodyReadOnly: dto.surgeryBodyReadOnly === true ? true : undefined,
   };
 }
 
@@ -744,6 +922,11 @@ function executeDtoToDrugGroupItem(dto: NurseStationOrderExecuteRowDto): DrugGro
         })
       : '';
   const doseText = longTermDoseLine || String(dto.dosageDisplay ?? '').trim();
+  // 临时/出院带药成组行：总量进 totalAmount，供 AdviceOrderDisplayCell 拼「共…」
+  const totalParts =
+    therapy === 'LONG_TERM'
+      ? { totalAmount: '', totalAmountUnit: '' }
+      : splitQuantityDisplay(dto.quantityDisplay);
   return {
     selectedDrugName: String(dto.adviceDisplayName ?? '').trim(),
     selectedDrugSpec: mergePackageSplitIntoSpec(
@@ -756,8 +939,8 @@ function executeDtoToDrugGroupItem(dto: NurseStationOrderExecuteRowDto): DrugGro
     pharmacy: '',
     singleDose: doseText,
     doseSubUnit: '',
-    totalAmount: '',
-    totalAmountUnit: '',
+    totalAmount: totalParts.totalAmount,
+    totalAmountUnit: totalParts.totalAmountUnit,
     usage: String(dto.usageDisplay ?? '').trim(),
     frequency: String(dto.frequencyDisplay ?? '').trim(),
     medicationDays: '',
@@ -799,6 +982,19 @@ function pickGroupSpeedFromExecuteSlice(slice: readonly NurseStationOrderExecute
     }
   }
   return {};
+}
+
+/** 成组同备注：取组内首条非空 remark（备注常写在加药行，溶媒首行可能为空） */
+function pickGroupRemarkFromExecuteSlice(
+  slice: readonly NurseStationOrderExecuteRowDto[],
+): string | undefined {
+  for (const dto of slice) {
+    const remark = String(dto.remark ?? '').trim();
+    if (remark) {
+      return remark;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -899,10 +1095,12 @@ function alignExecuteGroupHeadDtoForOpenedBounds(
     throw new Error('alignExecuteGroupHeadDtoForOpenedBounds: empty slice');
   }
   const latestOpenedText = resolveLatestExecuteGroupOpenedTime(slice);
+  const groupRemark = pickGroupRemarkFromExecuteSlice(slice);
   const base: NurseStationOrderExecuteRowDto = {
     ...head,
     speedCode: groupSpeed.speedCode ?? head.speedCode,
     speedDisplay: groupSpeed.speedDisplay ?? head.speedDisplay,
+    remark: groupRemark ?? head.remark,
   };
   if (!latestOpenedText) {
     return base;
@@ -1014,10 +1212,8 @@ export function indexExecuteGroupsByEncounterId(
 
 /**
  * 医嘱执行「项目类型」快捷筛选（UI code；与后端 medicineCategoryTab 不同）。
- * 检验=22、检查=23、治疗=21、嘱托=52、手术=24。
- * 空选=查全部（仅排除护理=26/转科=32/出院=34）；勾选才按快捷类型收窄。
- * 麻醉申请（AA 前缀）不走本多选，见页面「麻醉申请」开关。
- * 会诊等未挂快捷项的医嘱不归类、也不因白名单被抹掉。
+ * 检验=22、检查=23、治疗=21、手术=24 / 手术嘱托(52+SURGERY) / 术前嘱托、嘱托=52（普通/自带药）。
+ * 空选=不过滤；勾选后按类型收窄。麻醉申请（类目 25 / AA）永不展示。
  */
 export type NurseStationOrderExecuteProjectType =
   | 'entrust'
@@ -1039,6 +1235,35 @@ export const NURSE_STATION_ORDER_EXECUTE_PROJECT_TYPES: NurseStationOrderExecute
   'entrust',
 ];
 
+/**
+ * 是否麻醉申请医嘱（护士站列表永久排除）。
+ *
+ * @param row 类目或申请单号
+ * @returns true=麻醉申请
+ */
+export function isNurseStationAnesthesiaOrderRow(
+  row: Pick<NurseStationOrderExecuteTableRow, 'categoryEnum' | 'prescriptionNo'>,
+): boolean {
+  if (String(row.categoryEnum ?? '').trim() === SERVICE_CATEGORY_ANESTHESIA) {
+    return true;
+  }
+  return String(row.prescriptionNo ?? '').trim().startsWith('AA');
+}
+
+/**
+ * 列表拉取是否需合并 surgeryApplyOnly 轨（后端默认列表不含术式时补全）。
+ *
+ * @param selected 项目类型多选；空选=全类型含手术；有勾选则仅当含 surgery
+ */
+export function shouldMergeSurgeryApplyOnlyExecuteList(
+  selected: readonly NurseStationOrderExecuteProjectType[],
+): boolean {
+  if (selected.length === 0) {
+    return true;
+  }
+  return selected.includes('surgery');
+}
+
 /** 执行列表永不展示的诊疗类目（护理级别 / 转科 / 出院） */
 const EXECUTE_LIST_EXCLUDED_SERVICE_CATEGORIES = new Set([
   SERVICE_CATEGORY_NURSING,
@@ -1047,11 +1272,56 @@ const EXECUTE_LIST_EXCLUDED_SERVICE_CATEGORIES = new Set([
 ]);
 
 /**
- * 行是否命中某快捷筛选项（用 orderType / tcmFlag / categoryEnum）。
+ * 是否手术申请开立的术前嘱托（挂靠术式；与普通嘱托分轨）。
+ * basedOnServiceRequestId 非空即术前嘱托；普通嘱托该字段为空。
+ */
+export function isSurgeryLinkedEntrustRow(
+  row: Pick<NurseStationOrderExecuteTableRow, 'basedOnServiceRequestId' | 'categoryEnum'>,
+): boolean {
+  if (!String(row.basedOnServiceRequestId ?? '').trim()) {
+    return false;
+  }
+  return String(row.categoryEnum ?? '').trim() === SERVICE_CATEGORY_ENTRUST;
+}
+
+/**
+ * 是否手术嘱托（类目 52 + entrustType=SURGERY；与普通嘱托分轨）。
+ * entrustType 未回传时回落类型列「手术」（后端 orderKindDisplay 已写 PROCEDURE）。
+ *
+ * @param row 类目与嘱托细分
+ * @returns true=手术嘱托，归「手术」筛选
+ */
+export function isSurgeryEntrustExecuteRow(
+  row: Pick<
+    NurseStationOrderExecuteTableRow,
+    'categoryEnum' | 'entrustTypeEnum' | 'orderKindLabel'
+  >,
+): boolean {
+  if (String(row.categoryEnum ?? '').trim() !== SERVICE_CATEGORY_ENTRUST) {
+    return false;
+  }
+  if (String(row.entrustTypeEnum ?? '').trim().toUpperCase() === ENTRUST_TYPE_SURGERY) {
+    return true;
+  }
+  // 兼容：后端尚未透出 entrustTypeEnum 时，类型列已是「手术」
+  return String(row.orderKindLabel ?? '').trim() === '手术';
+}
+
+/**
+ * 行是否命中某快捷筛选项（用 orderType / tcmFlag / categoryEnum / entrustTypeEnum）。
  * 未挂快捷项的诊疗（如会诊）返回 null，空选时仍展示。
+ * 手术嘱托与术前嘱托归「手术」，禁止混入「嘱托」。
  */
 export function resolveExecuteRowProjectType(
-  row: Pick<NurseStationOrderExecuteTableRow, 'categoryEnum' | 'orderType' | 'tcmFlag'>,
+  row: Pick<
+    NurseStationOrderExecuteTableRow,
+    | 'basedOnServiceRequestId'
+    | 'categoryEnum'
+    | 'entrustTypeEnum'
+    | 'orderKindLabel'
+    | 'orderType'
+    | 'tcmFlag'
+  >,
 ): NurseStationOrderExecuteProjectType | null {
   if (row.tcmFlag === true) {
     return 'tcm';
@@ -1072,37 +1342,43 @@ export function resolveExecuteRowProjectType(
   if (category === SERVICE_CATEGORY_TREATMENT) {
     return 'treatment';
   }
-  if (category === SERVICE_CATEGORY_ENTRUST) {
-    return 'entrust';
-  }
   if (category === SERVICE_CATEGORY_PROCEDURE) {
     return 'surgery';
   }
-  // AA 前缀由后端 anesthesiaApplyOnly 收窄，前端项目类型不再挂「麻醉」
+  // 术前嘱托 / 手术嘱托 → 手术；普通嘱托 → 嘱托
+  if (isSurgeryLinkedEntrustRow(row) || isSurgeryEntrustExecuteRow(row)) {
+    return 'surgery';
+  }
+  if (category === SERVICE_CATEGORY_ENTRUST) {
+    return 'entrust';
+  }
   return null;
 }
 
 /**
- * 项目类型快捷过滤：空选仅排除护理/转科/出院；有勾选再按快捷类型收窄。
+ * 项目类型快捷过滤：空选不过滤；有勾选按类型收窄。
+ * 麻醉申请永久排除。
  */
 export function filterExecuteRowsByProjectTypes(
   rows: NurseStationOrderExecuteTableRow[],
   selected: readonly NurseStationOrderExecuteProjectType[],
 ): NurseStationOrderExecuteTableRow[] {
-  const quickFilterOn = selected.length > 0;
-  const allowed = quickFilterOn ? new Set(selected) : null;
+  const allowed = selected.length > 0 ? new Set(selected) : null;
   return rows.filter((row) => {
+    if (isNurseStationAnesthesiaOrderRow(row)) {
+      return false;
+    }
     const category = String(row.categoryEnum ?? '').trim();
     // 排除法：护理/转科/出院永不展示
     if (EXECUTE_LIST_EXCLUDED_SERVICE_CATEGORIES.has(category)) {
       return false;
     }
-    // 空选：其余医嘱全部保留（含会诊等未挂快捷项）
+    const projectType = resolveExecuteRowProjectType(row);
+    // 空选：不过滤
     if (!allowed) {
       return true;
     }
-    // 快捷勾选：仅保留命中项；未挂快捷项的行不进入勾选结果
-    const projectType = resolveExecuteRowProjectType(row);
+    // 有勾选：仅保留命中项
     return projectType !== null && allowed.has(projectType);
   });
 }
@@ -1228,17 +1504,13 @@ export function mapSelectedSlotsToWriteItems(
           slotAdjustHHmm,
           slot.defaultActualTime,
         );
-        // 临嘱：预计=执行，改不改时分都同值回传（后端亦强制对齐）
-        const planTime =
-          String(row.therapyTypeCode ?? '')
-            .trim()
-            .toUpperCase() === 'TEMPORARY'
-            ? actualTime
-            : slot.planTime;
+        // planTime 始终回传列表逻辑锚（开立/频次点）；临嘱双轨同值由后端
+        // alignTemporaryExecutePlanAndActualTimes 收敛。禁止前端先把 plan 改成 actual：
+        // 否则后端若仍用「actual==plan ⇒ 未改时分」会把护士改时盖回开立+2 分钟。
         const item: NurseStationOrderExecuteWriteSlotDto = {
           orderId,
           orderType: row.orderType,
-          planTime,
+          planTime: slot.planTime,
           actualTime,
         };
         if (accountId) {
@@ -1293,7 +1565,10 @@ export function mapSelectedSlotsToSkipItems(
   );
 }
 
-/** 已执行 Tab 勾选槽位 → 取消执行 procedureId 列表（去重、保序；成组展开各成员同 planTime） */
+/**
+ * 已执行 Tab「取消执行」/ 不执行 Tab「取消不执行」勾选槽位 → procedureId 列表
+ * （去重、保序；成组展开各成员同 planTime）。
+ */
 export function mapSelectedSlotsToCancelProcedureIds(
   rows: NurseStationOrderExecuteTableRow[],
   selectedSlotKeys: Set<string>,
@@ -1332,4 +1607,99 @@ export function mapSelectedSlotsToCancelProcedureIds(
   }
 
   return { procedureIds, missingCount };
+}
+
+/**
+ * 从勾选槽位收集 planTime（保序；供执行/取消确认的计划日汇总）。
+ */
+export function collectSelectedSlotPlanTimes(
+  rows: NurseStationOrderExecuteTableRow[],
+  selectedSlotKeys: Set<string>,
+): string[] {
+  const planTimes: string[] = [];
+  for (const row of rows) {
+    for (const schedule of row.planSchedules ?? []) {
+      for (const slot of schedule.slots ?? []) {
+        if (!selectedSlotKeys.has(slot.slotKey)) {
+          continue;
+        }
+        const planTime = String(slot.planTime ?? '').trim();
+        if (planTime) {
+          planTimes.push(planTime);
+        }
+      }
+    }
+  }
+  return planTimes;
+}
+
+/**
+ * 计划日汇总（如「10-26、10-27」）；无有效日期返回空串。
+ */
+export function formatExecutePlanDateSummary(planTimes: Iterable<string>): string {
+  const dateSet = new Set<string>();
+  for (const raw of planTimes) {
+    const parsed = dayjs(String(raw ?? '').trim());
+    if (!parsed.isValid()) {
+      continue;
+    }
+    dateSet.add(parsed.format('MM-DD'));
+  }
+  return [...dateSet].sort((a, b) => a.localeCompare(b)).join('、');
+}
+
+/** 拼进确认/成功文案的计划日括号段；无日期时返回空串。 */
+export function buildExecutePlanDateHint(planTimes: Iterable<string>): string {
+  const summary = formatExecutePlanDateSummary(planTimes);
+  if (!summary) {
+    return '';
+  }
+  return `（计划日：${summary}）`;
+}
+
+/**
+ * 截止已越过「今天」且列表有未来计划点、但勾选里一个未来点都没有时，返回未勾选的未来点数。
+ * 用于提示：改了截止却只勾了当天。
+ */
+export function countUnselectedFuturePlanSlots(
+  rows: NurseStationOrderExecuteTableRow[],
+  selectedSlotKeys: Set<string>,
+  executionDeadline: string,
+  now: dayjs.ConfigType = dayjs(),
+): number {
+  const deadline = dayjs(String(executionDeadline ?? '').trim());
+  const nowDj = dayjs(now);
+  if (!deadline.isValid() || !nowDj.isValid()) {
+    return 0;
+  }
+  // 截止未晚于今日末 → 次日槽不在列表，无需本提示
+  if (!deadline.isAfter(nowDj.endOf('day'))) {
+    return 0;
+  }
+
+  const todayStart = nowDj.startOf('day');
+  let selectedFuture = 0;
+  let unselectedFuture = 0;
+  for (const row of rows) {
+    for (const schedule of row.planSchedules ?? []) {
+      for (const slot of schedule.slots ?? []) {
+        const plan = dayjs(String(slot.planTime ?? '').trim());
+        if (!plan.isValid()) {
+          continue;
+        }
+        if (!plan.startOf('day').isAfter(todayStart)) {
+          continue;
+        }
+        if (selectedSlotKeys.has(slot.slotKey)) {
+          selectedFuture += 1;
+        } else {
+          unselectedFuture += 1;
+        }
+      }
+    }
+  }
+  if (selectedFuture > 0) {
+    return 0;
+  }
+  return unselectedFuture;
 }

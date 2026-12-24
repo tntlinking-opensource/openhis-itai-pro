@@ -9,6 +9,8 @@ import { getPaymentTypeTagStyles } from '@zxplat/utils';
 import dayjs from 'dayjs';
 import { ElTag } from 'element-plus';
 
+import { formatInsutypeCashierLabel } from '#/chs/constants/reconciliation';
+
 defineOptions({
   name: 'PatientInfoBar',
 });
@@ -50,6 +52,18 @@ const paymentTypeTagConfig = computed(() => {
   if (!label) return null;
   return getPaymentTypeTagStyles(label);
 });
+
+/** 医保类型：合同名，如省医保 / 市医保；自费也展示 */
+const insuranceTypeLabel = computed(() => (props.patient.contractDisplay ?? '').trim());
+
+const insuranceTypeTagConfig = computed(() => {
+  const label = insuranceTypeLabel.value;
+  if (!label) return null;
+  return getPaymentTypeTagStyles(label);
+});
+
+/** 险种类别：职工医保 / 居民医保 / 离休；无码不展示 */
+const insuranceCategoryLabel = computed(() => formatInsutypeCashierLabel(props.patient.insutype));
 
 const patientNameDisplay = computed(() => {
   const n = (props.patient.patientName ?? '').trim();
@@ -134,6 +148,19 @@ const startTimeDisplay = computed(() => {
         }"
       >
         {{ patient.serviceTypeName }}
+      </ElTag>
+      <ElTag
+        v-if="insuranceTypeTagConfig"
+        :style="{
+          backgroundColor: insuranceTypeTagConfig.bgColor,
+          color: insuranceTypeTagConfig.textColor,
+          borderColor: insuranceTypeTagConfig.bgColor,
+        }"
+      >
+        {{ insuranceTypeLabel }}
+      </ElTag>
+      <ElTag v-if="insuranceCategoryLabel" type="info" effect="plain">
+        {{ insuranceCategoryLabel }}
       </ElTag>
     </div>
 

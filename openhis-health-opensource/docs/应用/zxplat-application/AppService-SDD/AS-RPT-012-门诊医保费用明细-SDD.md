@@ -40,6 +40,7 @@
   dto/InsuranceFeeDetailFooterDto.java
   support/InsuranceFeeDetailReportQuerySupport.java
   support/InsuranceFeeDetailReportEnricher.java
+  support/InsuranceFeeDetailSelfPayAmountSupport.java  （个人现金户已结 ROOT → 总额/现金）
   outpatient/
     service/OutpatientInsuranceFeeDetailReportAppService.java
     request|response|mapper/...
@@ -149,3 +150,4 @@ CHS：`YbSettlementRecordQueryService#pageConfirmedInsuranceFeeDetail` / `#summa
 | v1.0 | 2026-09-09 | 首版 SDD |
 | v1.1 | 2026-09-09 | SPI 出参加 PageExtensionOut；姓名模糊落 psn_name；依赖表去掉 PatientQueryService |
 | v1.2 | 2026-09-10 | 省/市合同解析兼认 category_enum 数字码 3/4（ChargeTypeCategory） |
+| v1.3 | 2026-12-06 | 院内全程自费并入总额/现金（`InsuranceFeeDetailSelfPayAmountSupport`）；对齐 AS v1.5；代码先行回写 |

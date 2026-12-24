@@ -8,6 +8,7 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToEmpty
 
 import com.zxplat.application.shared.advice.InpatientOrderListMergeAssembler;
 import com.zxplat.application.shared.nursestation.InpatientNurseStationAnesthesiaApplyScopeSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
 import com.zxplat.application.shared.validator.CurrentManagedWardLocationIdsResolver;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.inpatient.nursestation.orderexecute.dto.NurseStationOrderExecutePatientGroupDto;
@@ -19,6 +20,7 @@ import com.zxplat.application.shared.advice.InpatientOrderListSkeleton;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.enums.GenerateSource;
+import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
 import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
 import com.zxplat.framework.core.application.exception.BusinessException;
@@ -53,6 +55,9 @@ public class NurseStationOrderExecuteListLoader {
 
     /** 麻醉申请范围：默认排除；勾选后仅麻醉申请内容。 */
     private final InpatientNurseStationAnesthesiaApplyScopeSupport anesthesiaApplyScopeSupport;
+
+    /** 手术申请范围：默认排除；勾选后仅手术申请内容。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
 
     /**
      * 加载住院护士站医嘱执行列表（IF-IP-EXE-01）。
@@ -126,6 +131,17 @@ public class NurseStationOrderExecuteListLoader {
             // Pre：麻醉申请范围——仅 AA 前缀；默认排除，勾选后仅保留
             skeleton = anesthesiaApplyScopeSupport.filterSkeletonByAnesthesiaApplyScope(
                 skeleton, medDetailById, query.getAnesthesiaApplyOnly());
+            // Pre：手术申请范围——仅手术本体；术前嘱托不进
+            Map<Long, ServiceRequestListModel> svcDetailById = this.indexSvcDetailById(svcByEncounter);
+            skeleton = surgeryApplyScopeSupport.filterSkeletonBySurgeryApplyScope(
+                skeleton, svcDetailById, query.getSurgeryApplyOnly());
+            boolean surgeryWorkstationList = Boolean.TRUE.equals(query.getSurgeryWorkstationList());
+            boolean surgeryApplyOnly = Boolean.TRUE.equals(query.getSurgeryApplyOnly());
+            // Pre：手术站或普通护士手术轨合并 ACTIVE 手术本体（签发即可见；普通轨 keepPending=false 只读）
+            if (surgeryWorkstationList || surgeryApplyOnly) {
+                skeleton = this.appendActiveSurgeryBodySkeleton(
+                    skeleton, visibleEncounterIds, svcByEncounter, svcDetailById);
+            }
             // Asm：展开执行槽位并按 executeTab 收窄（历史模式供医生站执行记录弹窗）
             List<NurseStationOrderExecutePatientGroupDto> groups =
                 nurseStationOrderExecuteListReadAssembler.assemblePatientGroups(
@@ -138,7 +154,8 @@ public class NurseStationOrderExecuteListLoader {
                     medicineCategoryTab,
                     query.getPlanTimeFrom(),
                     Boolean.TRUE.equals(query.getExecutionRecordHistory()),
-                    Boolean.TRUE.equals(query.getIncludePrintDetails()));
+                    Boolean.TRUE.equals(query.getIncludePrintDetails()),
+                    surgeryWorkstationList);
             // Asm：可选按开嘱日区间收窄行（打印中心检查/检验/采血贴）；两端皆空则原样返回
             groups = this.filterGroupsByReqOpenedTimeRange(
                 groups, query.getReqOpenedTimeFrom(), query.getReqOpenedTimeTo());
@@ -158,6 +175,99 @@ public class NurseStationOrderExecuteListLoader {
      * @param query 列表查询
      * @throws BusinessException 必填项缺失或 Tab/长临/中药分类不合法
      */
+    /**
+     * 按诊疗申请主键索引明细（手术范围收窄回落 PD/类目）。
+     *
+     * @param svcByEncounter 就诊 → 诊疗明细
+     * @return 申请主键 → 明细
+     */
+    private Map<Long, ServiceRequestListModel> indexSvcDetailById(
+        Map<Long, List<ServiceRequestListModel>> svcByEncounter) {
+        Map<Long, ServiceRequestListModel> byId = new HashMap<>();
+        if (svcByEncounter == null || svcByEncounter.isEmpty()) {
+            return byId;
+        }
+        for (List<ServiceRequestListModel> rows : svcByEncounter.values()) {
+            if (rows == null) {
+                continue;
+            }
+            for (ServiceRequestListModel row : rows) {
+                if (row != null && row.getId() != null) {
+                    byId.put(row.getId(), row);
+                }
+            }
+        }
+        return byId;
+    }
+
+    /**
+     * 把 ACTIVE 已签发手术本体并入执行骨架。
+     *
+     * <p>手术站：签发后可见，点执行再校对。普通护士手术轨（surgeryApplyOnly）：签发后只读可见，
+     * 装配时仍清空 pending（{@code keepSurgeryPendingSlots=false}）。</p>
+     *
+     * @param skeleton             已合并的 VERIFIED/STOPPED 骨架
+     * @param visibleEncounterIds  可见就诊
+     * @param svcByEncounter       就诊 → 诊疗明细（含 ACTIVE）
+     * @param svcDetailById        申请主键 → 明细
+     * @return 合并后的骨架（新列表）
+     */
+    private List<InpatientOrderListSkeleton> appendActiveSurgeryBodySkeleton(
+        List<InpatientOrderListSkeleton> skeleton,
+        List<Long> visibleEncounterIds,
+        Map<Long, List<ServiceRequestListModel>> svcByEncounter,
+        Map<Long, ServiceRequestListModel> svcDetailById) {
+        List<InpatientOrderListSkeleton> merged = new ArrayList<>();
+        if (skeleton != null) {
+            merged.addAll(skeleton);
+        }
+        Set<Long> existingOrderIds = new HashSet<>();
+        for (InpatientOrderListSkeleton row : merged) {
+            if (row != null && row.getOrderId() != null) {
+                existingOrderIds.add(row.getOrderId());
+            }
+        }
+        if (visibleEncounterIds == null || visibleEncounterIds.isEmpty() || svcByEncounter == null) {
+            return merged;
+        }
+        String activeCode = RequestStatus.ACTIVE.getCode();
+        for (Long encounterId : visibleEncounterIds) {
+            if (encounterId == null) {
+                continue;
+            }
+            List<ServiceRequestListModel> rows = svcByEncounter.get(encounterId);
+            if (rows == null || rows.isEmpty()) {
+                continue;
+            }
+            for (ServiceRequestListModel svc : rows) {
+                if (svc == null || svc.getId() == null) {
+                    continue;
+                }
+                if (!activeCode.equals(StringUtils.trimToNull(svc.getStatusEnum()))) {
+                    continue;
+                }
+                // Gate：仅手术本体；术前嘱托不并入
+                if (!this.surgeryApplyScopeSupport.matchesSurgeryApply(svc)) {
+                    continue;
+                }
+                if (existingOrderIds.contains(svc.getId())) {
+                    continue;
+                }
+                InpatientOrderListSkeleton added = InpatientOrderListSkeleton.fromServiceListModel(svc);
+                if (added == null) {
+                    continue;
+                }
+                existingOrderIds.add(svc.getId());
+                merged.add(added);
+                // 明细索引已有则跳过；缺则补入供装配
+                if (svcDetailById != null && !svcDetailById.containsKey(svc.getId())) {
+                    svcDetailById.put(svc.getId(), svc);
+                }
+            }
+        }
+        return merged;
+    }
+
     private void assertListExecuteQueryValid(NurseStationOrderExecuteListQuery query) {
         if (query == null || query.getEncounterIds() == null || query.getEncounterIds().isEmpty()) {
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "请选择至少一名患者");

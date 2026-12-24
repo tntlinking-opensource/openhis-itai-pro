@@ -48,7 +48,9 @@ import {
 import {
   BUILT_IN_ACTIVITY_EDIT_HINT,
   BUILT_IN_ACTIVITY_LOCKED_FORM_FIELDS,
-  isBuiltInActivityName,
+  BUILT_IN_ENTRUST_LOCKED_FORM_FIELDS,
+  isBuiltInActivity,
+  isBuiltInEntrustName,
 } from '#/constants/domain/built-in-activity-definition';
 import {
   resolveCatalogRecordNavState,
@@ -114,35 +116,41 @@ const editabilityMessage = ref('');
 
 const catalogStructureLocked = computed(() => isCatalogStructureLocked(editabilityCode.value));
 
-/** 当前编辑行是否为产品内置诊疗（按名称识别） */
-const isBuiltInActivity = computed(() =>
-  isBuiltInActivityName(String(originalData.value?.name ?? props.formData?.name ?? '')),
+/** 当前编辑行是否为产品内置诊疗（皮试/代煎/采血费按 busNo；嘱托按名称） */
+const isBuiltInActivityRow = computed(() =>
+  isBuiltInActivity(
+    String(originalData.value?.busNo ?? props.formData?.busNo ?? ''),
+    String(originalData.value?.name ?? props.formData?.name ?? ''),
+  ),
 );
 
 /** 顶部提示：内置优先，其次业务引用锁定 */
 const structureLockAlertTitle = computed(() => {
-  if (isBuiltInActivity.value) {
+  if (isBuiltInActivityRow.value) {
     return BUILT_IN_ACTIVITY_EDIT_HINT;
   }
-  return editabilityMessage.value || '医生开过该诊疗项目：名称、目录分类、计价单位、财务类别、医保类别、售价不可修改；业务类型仍可改';
+  return editabilityMessage.value || '医生开过该诊疗项目：名称、计价单位、售价不可修改；目录分类、财务类别、医保类别、业务类型仍可改';
 });
 
 /** 是否展示结构锁定提示条 */
 const showStructureLockAlert = computed(
-  () => isBuiltInActivity.value || catalogStructureLocked.value,
+  () => isBuiltInActivityRow.value || catalogStructureLocked.value,
 );
 
 /**
- * 诊疗表单字段是否禁用：业务引用锁名称/目录分类/单位/财务/医保/售价；内置项另锁业务类型。
+ * 诊疗表单字段是否禁用：业务引用锁名称/单位/售价；目录分类/财务/医保/业务类型可改；内置项另锁编号/类型/类目（嘱托还锁名称）。
  *
  * @param fieldName 表单字段名
  */
 function isServiceFormFieldDisabled(fieldName: string): boolean {
-  if (
-    isBuiltInActivity.value &&
-    (BUILT_IN_ACTIVITY_LOCKED_FORM_FIELDS as readonly string[]).includes(fieldName)
-  ) {
-    return true;
+  if (isBuiltInActivityRow.value) {
+    const name = String(originalData.value?.name ?? props.formData?.name ?? '');
+    const locked = isBuiltInEntrustName(name)
+      ? BUILT_IN_ENTRUST_LOCKED_FORM_FIELDS
+      : BUILT_IN_ACTIVITY_LOCKED_FORM_FIELDS;
+    if ((locked as readonly string[]).includes(fieldName)) {
+      return true;
+    }
   }
   return isServiceCatalogFieldLocked(editabilityCode.value, fieldName);
 }
@@ -277,7 +285,8 @@ function handleNavigateNext() {
 const activityDefId = computed(() => originalData.value?.id ?? props.formData?.id);
 
 const pickerContext = computed(() => ({
-  name: String(insuranceFormData.value?.name ?? ''),
+  // 优先表单同步过的保险态名称，避免仅写 formApi 后上下文为空
+  name: String(insuranceFormData.value?.name ?? '').trim(),
   listType: '201',
 }));
 
@@ -340,11 +349,8 @@ function canApplyServiceCatalogField(fieldName: string, catalogHasValue: boolean
   if (!catalogHasValue) {
     return false;
   }
-  // 内置项禁止选码回填改写名称/类目/类型
-  if (
-    isBuiltInActivity.value &&
-    (BUILT_IN_ACTIVITY_LOCKED_FORM_FIELDS as readonly string[]).includes(fieldName)
-  ) {
+  // 内置项禁止选码回填改写锁定字段（编号三项：编号/类目/类型；嘱托另含名称）
+  if (isServiceFormFieldDisabled(fieldName) && isBuiltInActivityRow.value) {
     return false;
   }
   return !isServiceCatalogFieldLocked(editabilityCode.value, fieldName);
@@ -365,6 +371,7 @@ async function applyCatalogSelection(row: NationalCatalogItem) {
   }
 
   const hilistName = String(row.hilistName ?? '').trim();
+  // 未锁定则带回国家目录名称（后续整包 setValues + 点名回写，避免批写丢失）
   if (canApplyServiceCatalogField('name', Boolean(hilistName))) {
     patch.name = hilistName;
   }
@@ -435,8 +442,19 @@ async function applyCatalogSelection(row: NationalCatalogItem) {
     }
   }
 
-  for (const [field, value] of Object.entries(patch)) {
-    await formApi.setFieldValue(field, value);
+  try {
+    const merged = {
+      ...((await formApi.getValues()) as Record<string, unknown>),
+      ...patch,
+    };
+    await formApi.setValues(merged);
+  } catch {
+    for (const [field, value] of Object.entries(patch)) {
+      await formApi.setFieldValue(field, value);
+    }
+  }
+  if (patch.name !== undefined) {
+    await formApi.setFieldValue('name', patch.name);
   }
 
   syncInsuranceFormData({
@@ -745,6 +763,21 @@ async function reapplyMrSettlementTypeCode(source: Record<string, unknown> = ori
   await formApi.setFieldValue('mrSettlementTypeCode', String(code));
 }
 
+/**
+ * 医保等级：与病案结算同属锁定态可改 Select；schema/options 刷新后须二次回写，
+ * 避免「有值无文案」被误判为未保存（对齐药/耗 reapplyUnlockedCatalogSelectCodes）。
+ */
+async function reapplyChrgitmLv(source: Record<string, unknown> = originalData.value) {
+  if (!formApi?.isMounted) {
+    return;
+  }
+  const code = source.chrgitmLv;
+  if (code === undefined || code === null || code === '') {
+    return;
+  }
+  await formApi.setFieldValue('chrgitmLv', String(code));
+}
+
 /** 重置/切换模式后统一恢复字段可编辑态 */
 function syncFormFieldAvailability() {
   syncServiceEditabilitySchema();
@@ -834,6 +867,7 @@ async function applyDetailFormValues(normalizedData: Record<string, unknown>) {
   await nextTick();
   // schema/options 刷新后再写一次，避免 ElSelectV2 / TreeSelect 丢回显
   await reapplyMrSettlementTypeCode(normalizedData);
+  await reapplyChrgitmLv(normalizedData);
   const packageUnit = normalizedData.packageUnitCode;
   if (packageUnit !== undefined && packageUnit !== null && packageUnit !== '') {
     await formApi.setFieldValue('packageUnitCode', String(packageUnit));
@@ -882,9 +916,10 @@ async function loadFormData() {
           return;
         }
         syncRetailPriceFromChildren();
-        // 子项加载会触发 schema 刷新，再补一次病案结算类型回显
+        // 子项加载会触发 schema 刷新，再补一次病案结算/医保等级回显
         await nextTick();
         await reapplyMrSettlementTypeCode(normalizedData);
+        await reapplyChrgitmLv(normalizedData);
       } else {
         ElMessage.warning('未找到服务目录信息');
         modalApi.close();
@@ -1163,11 +1198,13 @@ const [Form, formApi] = useVbenForm(
         component: 'InputNumber',
         fieldName: 'maximumRetailPrice',
         label: '最高零售价',
+        // 无业务 OK 可改；开立锁定后与售价同锁（三目录维护态价一致）
         componentProps: {
           precision: 2,
           min: 0,
           controlsPosition: 'right',
           placeholder: '请输入最高零售价',
+          disabled: isServiceFormFieldDisabled('maximumRetailPrice'),
         },
       },
       {
@@ -1334,6 +1371,7 @@ watch(
     syncMrSettlementTypeOptions();
     await nextTick();
     await reapplyMrSettlementTypeCode();
+    await reapplyChrgitmLv();
   },
 );
 </script>

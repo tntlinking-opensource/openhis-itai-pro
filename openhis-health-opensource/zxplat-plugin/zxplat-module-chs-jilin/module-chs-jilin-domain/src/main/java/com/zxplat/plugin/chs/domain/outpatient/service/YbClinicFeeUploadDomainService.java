@@ -7,9 +7,10 @@ package com.zxplat.plugin.chs.domain.outpatient.service;
 import static com.zxplat.framework.core.application.util.StringUtils.isEmpty;
 
 import com.zxplat.plugin.chs.domain.outpatient.command.OpSettleChargeLine;
-import com.zxplat.plugin.chs.domain.platform.model.ChsFeeUploadResultRow;
 import com.zxplat.plugin.chs.domain.outpatient.entity.YbClinicFeeUpload;
 import com.zxplat.plugin.chs.domain.outpatient.repository.YbClinicFeeUploadRepository;
+import com.zxplat.plugin.chs.domain.outpatient.result.OpFeeLineCutResult;
+import com.zxplat.plugin.chs.domain.platform.model.ChsFeeUploadResultRow;
 import com.zxplat.plugin.chs.domain.settlement.YbFeeUploadStatus;
 import com.zxplat.plugin.chs.domain.settlement.service.ChargeBatchLifecycle;
 import com.zxplat.plugin.chs.domain.settlement.support.FeeUploadResultApplier;
@@ -19,6 +20,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -116,6 +118,41 @@ public class YbClinicFeeUploadDomainService {
             chargeBatchLifecycle.markClinicFeeSettled(row);
             clinicFeeUploadRepository.save(row);
         }
+    }
+
+    /**
+     * 按收费批次读取 2204 行级分割，供预结算组透传收银行级报销估算。
+     *
+     * @param chrgBchno 收费批次号
+     * @param tenantId  租户 ID
+     * @return 行级分割列表；批次空则空列表
+     */
+    public List<OpFeeLineCutResult> listFeeLineCutsByChrgBchno(String chrgBchno, Long tenantId) {
+        if (isEmpty(chrgBchno) || tenantId == null) {
+            return List.of();
+        }
+        List<YbClinicFeeUpload> rows = clinicFeeUploadRepository
+            .findAllByChrgBchnoAndTenantIdAndIsDeletedFalse(chrgBchno.trim(), tenantId);
+        if (rows == null || rows.isEmpty()) {
+            return List.of();
+        }
+        List<OpFeeLineCutResult> cuts = new ArrayList<>(rows.size());
+        // Asm：只透传估算所需分割字段，不改上传行状态
+        for (YbClinicFeeUpload row : rows) {
+            if (row == null || row.getChargeItemId() == null) {
+                continue;
+            }
+            cuts.add(new OpFeeLineCutResult()
+                .setChargeItemId(row.getChargeItemId())
+                .setDetItemFeeSumamt(row.getDetItemFeeSumamt())
+                .setSelfpayProp(row.getSelfpayProp())
+                .setFulamtOwnpayAmt(row.getFulamtOwnpayAmt())
+                .setOverlmtAmt(row.getOverlmtAmt())
+                .setPreselfpayAmt(row.getPreselfpayAmt())
+                .setInscpScpAmt(row.getInscpScpAmt())
+                .setChrgitmLv(row.getChrgitmLv()));
+        }
+        return cuts;
     }
 
     /**

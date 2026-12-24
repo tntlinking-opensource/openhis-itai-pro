@@ -2,8 +2,7 @@
 export type InpatientBillingTab =
   | 'auto-roll'
   | 'order-billing'
-  | 'pricing-confirmation'
-  | 'surgery-anesth-billing';
+  | 'pricing-confirmation';
 
 export interface InpatientBillingTabItem {
   label: string;
@@ -14,7 +13,6 @@ export interface InpatientBillingTabItem {
 export const INPATIENT_BILLING_TABS: InpatientBillingTabItem[] = [
   { label: '医嘱计费', name: 'order-billing' },
   { label: '非医嘱计费', name: 'pricing-confirmation' },
-  { label: '手麻计费', name: 'surgery-anesth-billing' },
   { label: '自动计费', name: 'auto-roll' },
 ];
 

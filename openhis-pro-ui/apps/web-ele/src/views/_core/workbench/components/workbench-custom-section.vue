@@ -139,7 +139,7 @@ function handleRemove(item: WorkbenchShortcutItem): void {
   width: 4px;
   height: 16px;
   border-radius: 2px;
-  background: #0066e6;
+  background: var(--el-color-primary);
 }
 
 .workbench-custom__title {

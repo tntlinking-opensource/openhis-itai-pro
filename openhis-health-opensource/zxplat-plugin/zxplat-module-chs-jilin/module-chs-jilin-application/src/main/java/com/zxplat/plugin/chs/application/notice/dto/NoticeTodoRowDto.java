@@ -23,6 +23,12 @@ public class NoticeTodoRowDto {
     private String projectCode;
     /** 产品/目录展示名（可空）。 */
     private String productName;
+    /** 催办说明（可空）。 */
+    private String todoHint;
+    /** 院内项目编码（可空）。 */
+    private String hisBusNo;
+    /** 院内项目名称（可空）。 */
+    private String hisProductName;
     /** 生效/催办参考日。 */
     private LocalDate effectiveDate;
     /** 关联通知文件头主键（可空）。 */

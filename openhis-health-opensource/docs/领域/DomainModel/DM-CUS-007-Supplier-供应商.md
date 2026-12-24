@@ -280,11 +280,11 @@ Supplier **主档**属性与物理表 `cus_supplier` 一致（列级语义见 **
 
 #### 6.2.4 动态分页（`pageSuppliers`）
 
-- **业务意义**：管理端条件分页检索。
-- **边界说明**：只读；动态 WHERE 与租户隔离（实现可用 `Specification` 或等价方案）。
+- **业务意义**：管理端条件分页检索；关键字同时支持名称 / 拼音（`py_str`）/ 五笔（`wb_str`）模糊命中。
+- **边界说明**：只读；分页与过滤下推仓储（`name`/`pyStr`/`wbStr` OR 模糊）；租户隔离由底座口径保证。
 - **查询范围（读库，无写入）**：主档。
-- **过滤口径**：多字段组合；排序字段以产品为准。
-- **组装规则**：分页 DTO（总行数 + 当前页）。
+- **过滤口径**：同一关键字对名称、拼音、五笔任一字段 `ContainingIgnoreCase`；空关键字不收窄；排序默认 `createdAt` 倒序。
+- **组装规则**：分页列表项（含 `pyStr`/`wbStr` 等展示字段）。
 - **返回约束**：不内嵌导出流；导出由应用层编排。
 
 ### 6.3 领域边界说明
@@ -389,6 +389,7 @@ Organization            Supplier                SupplyRequest        SupplyDeliv
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.0.3 | 2026-10-22 | 代码先行回写：§6.2.4 `pageSuppliers` 关键字扩展为名称/拼音/五笔 OR 模糊（对齐仓储 `…OrPyStr…OrWbStr…`） |
 | v1.0.2 | 2026-10-07 | 代码先行：附录增加 `findManufacturerIdsByExactNames`（药品目录导入按厂家文案批量对齐主键） |
 | v1.0.1 | 2026-05-28 | **M1**：§6.1/§6.2 与 `SupplierDomainService`/`SupplierQueryService` 白名单对齐（5写+5读） |
 | v1.0 | — | 初版 |

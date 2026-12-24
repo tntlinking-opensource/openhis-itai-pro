@@ -80,6 +80,12 @@ public class SurgeryApplyFormLineDto {
     private String entrustContent;
 
     /**
+     * 术前嘱托长/临（{@code ENTRUST} 行回显；{@code therapy_enum}）。
+     */
+    @Schema(description = "术前嘱托长临 LONG_TERM/TEMPORARY")
+    private String therapyEnum;
+
+    /**
      * 挂靠术式 SR 主键（{@code ENTRUST} 的 basedOnId）。
      */
     @JsonSerialize(using = ToStringSerializer.class)

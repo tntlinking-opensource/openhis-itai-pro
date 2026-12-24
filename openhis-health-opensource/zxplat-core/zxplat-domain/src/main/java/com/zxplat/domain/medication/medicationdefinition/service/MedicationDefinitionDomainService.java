@@ -93,7 +93,7 @@ public class MedicationDefinitionDomainService {
         for (RetireMedicationDefinitionsCommand.RetireMedicationDefinitionsItemCommand item : items) {
             MedicationDefinition definition = this.requireDefinition(item.getId());
             definition.ensureRetirable();
-            definition.retire();
+            definition.retire(command.getOperatorId());
             toSave.add(definition);
         }
         medicationDefinitionRepository.saveAll(toSave);
@@ -266,6 +266,8 @@ public class MedicationDefinitionDomainService {
         definition.setMethodCode(item.getMethodCode());
         definition.setRateCode(item.getRateCode());
         definition.setYbNo(item.getYbNo());
+        // 民族药类型：可空；空串由应用层归一为 null 再写入
+        definition.setEthnicMedicineTypeCode(item.getEthnicMedicineTypeCode());
         definition.setYbMatchFlag(item.getYbMatchFlag());
         definition.setChrgitmLv(item.getChrgitmLv());
         definition.setMrSettlementTypeCode(item.getMrSettlementTypeCode());
@@ -293,6 +295,7 @@ public class MedicationDefinitionDomainService {
         definition.setBasicFlag(item.getBasicFlag());
         definition.setNationalMonitorFlag(item.getNationalMonitorFlag());
         definition.setCentralPurchaseFlag(item.getCentralPurchaseFlag());
+        definition.setOneRetreatTwoAntiFlag(item.getOneRetreatTwoAntiFlag());
         definition.setSkinTestFlag(item.getSkinTestFlag());
         definition.setInjectFlag(item.getInjectFlag());
         definition.setChildrenFlag(item.getChildrenFlag());
@@ -300,6 +303,7 @@ public class MedicationDefinitionDomainService {
         definition.setActiveFlag(item.getActiveFlag());
         definition.setRestrictedFlag(item.getRestrictedFlag());
         definition.setAntibioticFlag(item.getAntibioticFlag());
+        definition.setDefaultMarkupRate(item.getDefaultMarkupRate());
         definition.setRxFlag(item.getRxFlag());
         definition.setDrug69Code(item.getDrug69Code());
         definition.setDefinition(item.getDefinition());
@@ -343,6 +347,8 @@ public class MedicationDefinitionDomainService {
         definition.setMethodCode(item.getMethodCode());
         definition.setRateCode(item.getRateCode());
         definition.setYbNo(item.getYbNo());
+        // 民族药类型：可空；空串由应用层归一为 null 再写入
+        definition.setEthnicMedicineTypeCode(item.getEthnicMedicineTypeCode());
         definition.setYbMatchFlag(item.getYbMatchFlag());
         definition.setChrgitmLv(item.getChrgitmLv());
         definition.setMrSettlementTypeCode(item.getMrSettlementTypeCode());
@@ -370,6 +376,7 @@ public class MedicationDefinitionDomainService {
         definition.setBasicFlag(item.getBasicFlag());
         definition.setNationalMonitorFlag(item.getNationalMonitorFlag());
         definition.setCentralPurchaseFlag(item.getCentralPurchaseFlag());
+        definition.setOneRetreatTwoAntiFlag(item.getOneRetreatTwoAntiFlag());
         definition.setSkinTestFlag(item.getSkinTestFlag());
         definition.setInjectFlag(item.getInjectFlag());
         definition.setChildrenFlag(item.getChildrenFlag());
@@ -377,6 +384,7 @@ public class MedicationDefinitionDomainService {
         definition.setActiveFlag(item.getActiveFlag());
         definition.setRestrictedFlag(item.getRestrictedFlag());
         definition.setAntibioticFlag(item.getAntibioticFlag());
+        definition.setDefaultMarkupRate(item.getDefaultMarkupRate());
         definition.setRxFlag(item.getRxFlag());
         definition.setDrug69Code(item.getDrug69Code());
         definition.setDefinition(item.getDefinition());

@@ -15,6 +15,13 @@ import { ElForm, ElFormItem, ElInput, ElMessage, ElOption, ElSelect } from 'elem
 
 import { useVbenVxeGrid } from '#/adapter/vxe-table';
 import { getStockInDetailApi } from '#/api/inventory/department/stock-in';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  useInvDocLineWarehouseStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import SectionTitle from '#/components/layouts/section-title.vue';
 import { INV_DOC_READONLY_SHELL_HINT } from '#/utils/inventory/inventory-doc-restrictions';
 import { formatPurchaseMoneyDisplay } from '#/utils/format/money-scale';
@@ -65,6 +72,10 @@ interface StockInPreviewRow {
   occurrenceTime?: string;
   startTime?: string;
   endTime?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 interface Props {
@@ -88,6 +99,20 @@ const headerBusNo = ref<string | undefined>(undefined);
 const originalBusNo = ref<string | undefined>(undefined);
 const sourceLocationId = ref<number | string | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+
+const {
+  sourceStoreOptions,
+  purposeStoreOptions,
+  sourceStoreColumnVisible,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: sourceLocationId,
+  purposeWarehouseId: purposeLocationId,
+});
+
 const detailStatusEnum = ref<number | string | undefined>(undefined);
 
 const headerStatusText = computed(() =>
@@ -130,7 +155,7 @@ function mapDetailLineToGrid(ln: StockInDetailLineDto, rowIdx: number): StockInP
   const categoryCode =
     String(catalog?.categoryCode ?? (ln as { categoryCode?: string }).categoryCode ?? '').trim() ||
     undefined;
-  return {
+  const row: StockInPreviewRow = {
     id: `ln-${ln.id ?? rowIdx}`,
     itemId: ln.itemId,
     productName: String(ln.productName ?? '').trim(),
@@ -153,9 +178,24 @@ function mapDetailLineToGrid(ln: StockInDetailLineDto, rowIdx: number): StockInP
     startTime: String((ln as { startTime?: string }).startTime ?? '').trim(),
     endTime: String((ln as { endTime?: string }).endTime ?? '').trim(),
   };
+  mapDetailLineLocationStoresToRow(
+    ln as unknown as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
+  return row;
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+function buildDepartmentStockInColumns(): VxeGridPropTypes.Column[] {
+  const locationCols = buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: purposeStoreColumnVisible,
+    mode: 'readonly-both',
+  });
+  return [
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   { field: 'productName', title: '项目名称', minWidth: 160, showOverflow: true },
   { field: 'specification', title: '规格', width: 110, showOverflow: true },
@@ -189,8 +229,10 @@ const columns: VxeGridPropTypes.Column[] = [
   },
   { field: 'lotNumber', title: '批号', width: 110, showOverflow: true },
   { field: 'traceNo', title: '追溯码', width: 130, cellRender: { name: 'TraceCodeTooltipCell' } },
+  ...locationCols,
   { field: 'remark', title: '备注', minWidth: 100, showOverflow: true },
-];
+  ];
+}
 
 const gridOptions: VxeGridProps<StockInPreviewRow> = reactive({
   autoResize: true,
@@ -202,7 +244,7 @@ const gridOptions: VxeGridProps<StockInPreviewRow> = reactive({
   columnConfig: { resizable: true },
   scrollX: { enabled: true },
   data: [],
-  columns,
+  columns: buildDepartmentStockInColumns(),
   pagerConfig: { enabled: false },
 });
 
@@ -212,10 +254,16 @@ const [Grid, gridApi] = useVbenVxeGrid<StockInPreviewRow>({
   gridClass: '!p-0',
 });
 bindInvDocCompactColumns({
-  baseColumns: columns,
+  getBaseColumns: () => buildDepartmentStockInColumns(),
   gridOptions,
   getGrid: () =>
     gridApi?.grid as { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void } | null | undefined,
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  const next = buildDepartmentStockInColumns();
+  gridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
 });
 
 function resetDetail() {
@@ -242,12 +290,19 @@ async function loadDetail(busNo: string) {
     headerBusNo.value = data.busNo;
     originalBusNo.value = data.originalBusNo ?? undefined;
     detailStatusEnum.value = data.statusEnum;
-    sourceLocationId.value = data.sourceLocationId ?? undefined;
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    sourceLocationId.value = preserveApiIdForRequest(data.sourceLocationId) ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    await Promise.all([
+      reloadStoreOptionsForWarehouse(sourceLocationId.value, 'source'),
+      reloadStoreOptionsForWarehouse(purposeLocationId.value, 'purpose'),
+    ]);
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      gridApi?.grid?.loadData(gridRows);
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    const nextCols = buildDepartmentStockInColumns();
+    gridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
   } catch {
     resetDetail();
   }
@@ -354,19 +409,23 @@ async function handlePrint(payload?: { preview?: boolean }) {
       </template>
       <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden px-2 pt-2">
         <div class="shrink-0">
-          <SectionTitle title="科室入库单信息" />
-          <div class="mt-1 flex flex-wrap items-center gap-2">
-            <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-            <span class="text-sm" style="color: var(--el-text-color-primary)">{{
-              headerStatusText || '—'
-            }}</span>
+          <div class="inv-doc-head-meta">
+            <SectionTitle title="科室入库单信息" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText || '—'
+                }}</span>
+              </div>
+            </div>
           </div>
           <p class="mt-1 text-xs" style="color: var(--el-text-color-secondary)">
             {{ INV_DOC_READONLY_SHELL_HINT.stockIn }}
           </p>
           <ElForm label-width="96px" class="compact-head-form mt-1">
             <div
-              class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+              class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
             >
               <ElFormItem label="单据号">
                 <ElInput :model-value="headerBusNo ?? ''" disabled placeholder="—" />

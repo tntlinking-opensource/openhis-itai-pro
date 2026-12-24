@@ -58,6 +58,13 @@ public final class YbNationalCatalogItemRowMapper {
         row.setMinPacunt(rs.getString("min_pacunt"));
         row.setMinPrepunt(rs.getString("min_prepunt"));
         row.setMinPrcunt(rs.getString("min_prcunt"));
+        row.setMedServPricUnit(rs.getString("med_serv_pric_unit"));
+        row.setMedServPricUnitName(rs.getString("med_serv_pric_unit_name"));
+        row.setMedServItemDesc(rs.getString("med_serv_item_desc"));
+        row.setMedServExcluded(rs.getString("med_serv_excluded"));
+        row.setMedServConnotation(rs.getString("med_serv_connotation"));
+        row.setMedServCategory(rs.getString("med_serv_category"));
+        row.setMedServProjNote(rs.getString("med_serv_proj_note"));
         return row;
     }
 

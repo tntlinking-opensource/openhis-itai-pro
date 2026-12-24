@@ -4,9 +4,24 @@
  * 不走 SFC scoped：关键栅格走外挂 css，避免生产抽 CSS 时丢失。
  */
 .tcm-advice-root {
+  /* 同医嘱组套侧栏 DOCTOR_STATION_TEMPLATE_SIDEBAR_WIDTH_PX.default */
   --tcm-sidebar-width: 240px;
+  --ds-control-border: #b0b5bf;
   grid-template-columns: var(--tcm-sidebar-width) minmax(0, 1fr);
   background: var(--el-bg-color-page, #f5f7fa);
+}
+
+/* 侧栏组套/历史搜索：默认高度 + 边 #b0b5bf（09 §2.4） */
+.tcm-advice-root__sidebar-search .el-input__wrapper {
+  box-shadow: 0 0 0 1px var(--ds-control-border) inset !important;
+}
+
+.tcm-advice-root__sidebar-search .el-input__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.tcm-advice-root__sidebar-search .el-input__wrapper.is-focus {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 
 .tcm-template-tree .el-tree-node__content {
@@ -115,13 +130,92 @@
   border-radius: 0;
 }
 
+/* 操作区仍嵌在页签行右侧；仅按钮皮对齐西医嘱 chrome */
 .tcm-rx-panel__toolbar {
   display: flex;
   flex-shrink: 0;
   flex-wrap: nowrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 2px;
+}
+
+.tcm-chrome-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: var(--el-component-size, 32px);
+  padding: 0 10px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--el-text-color-primary);
+  /* 字号加大；高度仍跟默认组件高，不改整体尺寸 */
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.tcm-chrome-btn__ico {
+  flex-shrink: 0;
+  font-size: 16px;
+  color: currentColor;
+}
+
+.tcm-chrome-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--el-color-primary) 8%, #fff);
+  color: var(--el-color-primary);
+}
+
+.tcm-chrome-btn:disabled {
+  color: var(--el-text-color-disabled);
+  cursor: not-allowed;
+  background: transparent;
+}
+
+.tcm-chrome-btn.is-loading,
+.tcm-chrome-btn__ico.is-loading {
+  cursor: wait;
+}
+
+.tcm-chrome-btn__ico.is-loading {
+  animation: tcm-chrome-spin 0.8s linear infinite;
+}
+
+@keyframes tcm-chrome-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 签发/保存：主色字强调，不实心填底 */
+.tcm-chrome-btn--emphasis {
+  color: var(--el-color-primary);
+  font-weight: 600;
+  background: transparent;
+}
+
+.tcm-chrome-btn--emphasis:hover:not(:disabled) {
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 8%, #fff);
+}
+
+.tcm-chrome-btn--emphasis:disabled {
+  color: var(--el-color-primary-light-5);
+  background: transparent;
+  opacity: 0.7;
+}
+
+.tcm-chrome-btn--danger {
+  color: var(--el-color-danger);
+}
+
+.tcm-chrome-btn--danger:hover:not(:disabled) {
+  color: var(--el-color-danger);
+  background: var(--el-color-danger-light-9);
 }
 
 /* 医嘱状态：紧邻页签右侧 */

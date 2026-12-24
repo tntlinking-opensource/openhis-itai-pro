@@ -47,38 +47,35 @@ export const DEFAULT_OUTPATIENT_CHARGE_PAY_CHANNEL_CODE = 'SCAN_PAY';
  */
 export const OUTPATIENT_CHARGE_DEFAULT_SELECT_ALL_PENDING = true;
 
-/** 收银台快捷折扣（折）；null=不传款员折扣率 */
-export const OUTPATIENT_CHARGE_DISCOUNT_QUICK_OPTIONS: readonly {
-  key: string;
-  label: string;
-  zhe: null | number;
-}[] = [
-  { key: 'none', label: '不打折', zhe: null },
-  { key: '9.5', label: '9.5折', zhe: 9.5 },
-  { key: '9', label: '9折', zhe: 9 },
-  { key: '8.5', label: '8.5折', zhe: 8.5 },
-  { key: '8', label: '8折', zhe: 8 },
-  { key: '7', label: '7折', zhe: 7 },
-  { key: '6', label: '6折', zhe: 6 },
-];
-
 /** 结算弹窗可选渠道（API 不可用时的 fallback，不含 SCAN_PAY） */
 export const OUTPATIENT_CHARGE_PAY_CHANNEL_OPTIONS = [...FALLBACK_PAY_CHANNEL_OPTIONS];
 
-/** 确认收费弹窗「费用明细」固定字段（常显；金额由 `insuranceBreakdownItems` 按 key 覆盖，缺省为 0） */
+/**
+ * 确认收费弹窗医保分摊字段定义（仅预结算有分摊时用）。
+ * 费用去向两列：基金分项 / 个账与共济；待收取 displayAmount。
+ * 金额≈0 时隐藏（统筹 poolingPay、个账 accountPay 除外常显）。
+ */
 export const OUTPATIENT_CHARGE_FEE_DETAIL_FIELD_DEFS: readonly { key: string; label: string }[] = [
   { key: 'fundPay', label: '基金支付合计' },
   { key: 'poolingPay', label: '基本医保统筹' },
-  { key: 'otherPay', label: '其他支出' },
-  { key: 'accountPay', label: '医保个人账户' },
-  { key: 'mulaidPay', label: '家庭共济' },
-  { key: 'largeDiseasePay', label: '大病保险支付' },
-  { key: 'deductibleLine', label: '起付线' },
   { key: 'cvlservPay', label: '公务员医疗补助' },
+  { key: 'hifesPay', label: '企业补充医保' },
+  { key: 'hifmiPay', label: '居民大病保险' },
+  { key: 'largeDiseasePay', label: '大病保险支付' },
+  { key: 'hifobPay', label: '职工大额补助' },
+  { key: 'mafPay', label: '医疗救助基金' },
+  { key: 'hifdmPay', label: '伤残人员医疗保障' },
+  { key: 'otherPay', label: '医保基金分项' },
+  { key: 'accountPay', label: '本人个账支出' },
+  { key: 'mulaidPay', label: '其中家庭共济' },
+  { key: 'acctBalc', label: '医保个账余额（支付前）' },
+  { key: 'wltPay', label: '医保钱包' },
+  { key: 'wltAcctMulaidPay', label: '跨省共济' },
+  { key: 'deductibleLine', label: '起付线' },
   { key: 'selfPayInScope', label: '范围内个人自付' },
   { key: 'selfPayOutScope', label: '范围外个人自费' },
   { key: 'policyDiscount', label: '政策性减免' },
-  { key: 'cashPay', label: '个人现金（医保口径）' },
+  { key: 'cashPay', label: '个人现金' },
   { key: 'finalReceivable', label: '个人现金（待收）' },
 ];
 
@@ -110,9 +107,10 @@ export const OUTPATIENT_CHARGE_SETLINFO_FIELD_DEFS: readonly {
   { key: 'fulamtOwnpayAmt', label: '全自费金额', kind: 'money' },
   { key: 'overlmtSelfpay', label: '超限价自费费用', kind: 'money' },
   { key: 'preselfpayAmt', label: '先行自付金额', kind: 'money' },
-  { key: 'acctPay', label: '医保个人账户支出', kind: 'money' },
-  { key: 'acctMulaidPay', label: '医保个人账户共济', kind: 'money' },
-  { key: 'psnCashPay', label: '个人现金（医保口径）', kind: 'money' },
+  { key: 'acctPay', label: '医保个账支出', kind: 'money' },
+  { key: 'acctMulaidPay', label: '医保个账共济', kind: 'money' },
+  // 回执 psn_cash_pay=个人现金自付，≠个账 acct_pay
+  { key: 'psnCashPay', label: '个人现金', kind: 'money' },
   { key: 'balc', label: '医保个账余额', kind: 'money' },
   { key: 'setlId', label: '结算ID', kind: 'text' },
   { key: 'mdtrtId', label: '就诊ID', kind: 'text' },

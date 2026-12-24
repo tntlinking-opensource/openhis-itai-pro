@@ -108,6 +108,15 @@ public class OutpatientConsumableUsageDetailRowDto implements ConsumableUsageRep
     @Schema(description = "库位名称")
     private String locationName;
 
+    /** 发放事实货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "货位主键")
+    private Long locationStoreId;
+
+    /** 发放事实货位名称。 */
+    @Schema(description = "货位名称")
+    private String locationStoreName;
+
     /** 状态码（发放）或类型码（领用/退领）。 */
     @Schema(description = "状态或类型码")
     private String statusOrTypeEnum;

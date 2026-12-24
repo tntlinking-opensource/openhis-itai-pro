@@ -56,12 +56,13 @@ export class VxeGridApi<T extends Record<string, any> = any> {
   }
 
   mount(instance: null | VxeGridInstance, formApi: ExtendedFormApi) {
-    if (!this.isMounted && instance) {
-      this.grid = instance;
-      this.formApi = formApi;
-      this.stateHandler.setConditionTrue();
-      this.isMounted = true;
-    }
+    if (!instance) return;
+    // KeepAlive / v-if 重挂载时必须换上新实例；旧逻辑只认首次 mount，
+    // 卸载后 grid 仍指向已销毁对象 → loadData is not a function。
+    this.grid = instance;
+    this.formApi = formApi;
+    this.stateHandler.setConditionTrue();
+    this.isMounted = true;
   }
 
   async query(params: Record<string, any> = {}) {
@@ -118,6 +119,7 @@ export class VxeGridApi<T extends Record<string, any> = any> {
 
   unmount() {
     this.isMounted = false;
+    this.grid = {} as VxeGridInstance<T>;
     this.stateHandler.reset();
   }
 }

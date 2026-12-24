@@ -5,7 +5,7 @@
 import type { PageApiResponse } from '#/types/api-response';
 
 import { publicRequestClient } from '#/api/request';
-import { stripPatientBoundMetadataFromContentJson } from '#/emrEditor/emr-patient-metadata';
+import { stripAllFillableValuesFromContentJson } from '#/utils/emr/patient-metadata';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
 import type { DocumentTypeDto, QueryDocumentTypeParams } from './document-type';
@@ -22,20 +22,35 @@ export interface TemplateDto {
   organizationId?: number | string;
   organizationName?: string;
   ownerPractitionerId?: number | string;
+  /** 个人模板所有者姓名（列表/弹窗展示；后端暂未回填时由前端解析） */
+  ownerPractitionerName?: string;
+  /** 父文件夹 id（同表）；空=未分组 */
+  parentId?: number | string;
+  /**
+   * 是否为同表文件夹节点。
+   * 兼容后端误序列化成 folder 的情况（Boolean isFolder + Lombok）。
+   */
+  isFolder?: boolean;
+  folder?: boolean;
   encounterClassCode?: string;
   encounterClassName?: string;
-  /** 侧栏目录分类；Canvas 本地/国基模板可用 GUOJI，后端可无此字段 */
-  categoryCode?: string;
   isEnabled?: boolean;
   enabled?: boolean;
   createdAt?: string;
   updatedAt?: string;
 }
 
+/** 判断模板 DTO 是否为文件夹行 */
+export function isEmrTemplateFolder(
+  tpl?: Pick<TemplateDto, 'isFolder' | 'folder'> | null,
+): boolean {
+  return Boolean(tpl?.isFolder || tpl?.folder);
+}
+
 /**
  * 模板正文入库：后端 content 为 JSON 字符串。
- * 入库前清空患者绑定与日期时间上下文元数据（电话/姓名、就诊/签字日期等），
- * 避免「别人的病历存模板」把原患者信息或旧日期带进模板库。
+ * 另存/维护保存时只清空元数据控件值（患者/落款/医护等），保留普通填写框内容；
+ * 元数据例外见 TEMPLATE_SAVE_KEEP_VALUE_FIELD_KEYS（默认空）。
  */
 export function serializeEmrTemplateContent(content: unknown): string {
   if (content === undefined || content === null) return '{}';
@@ -49,7 +64,7 @@ export function serializeEmrTemplateContent(content: unknown): string {
       return content;
     }
   }
-  return JSON.stringify(stripPatientBoundMetadataFromContentJson(doc));
+  return JSON.stringify(stripAllFillableValuesFromContentJson(doc));
 }
 
 export interface TemplateContentDto extends TemplateDto {
@@ -82,12 +97,17 @@ export interface GetTemplateContentParams {
 
 export interface CreateTemplateParams {
   name: string;
-  code: string;
+  /** 可空；空则后端自动生成唯一编码 */
+  code?: string;
   documentTypeCode?: string;
   scopeLevel: string;
   encounterClassCode: string;
   organizationId?: string;
   ownerPractitionerId?: string;
+  /** 父文件夹 id；空表示未分组 */
+  parentId?: string;
+  /** true=同表文件夹节点（无正文） */
+  folder?: boolean;
   /** 医生站存为模版：仅允许 PERSONAL / DEPARTMENT；所有者与科室取当前登录上下文 */
   fromDoctorStation?: boolean;
   content?: unknown;
@@ -103,6 +123,10 @@ export interface UpdateTemplateParams {
   encounterClassCode?: string;
   organizationId?: string;
   ownerPractitionerId?: string;
+  /** 父文件夹 id；配合 parentIdSpecified 覆盖 */
+  parentId?: string;
+  /** 为 true 时应用 parentId（含清空） */
+  parentIdSpecified?: boolean;
   content?: unknown;
   enabled?: boolean;
 }
@@ -152,13 +176,17 @@ function buildScopePayload(params: {
 }
 
 export async function createTemplateApi(params: CreateTemplateParams) {
+  const isFolder = Boolean(params.folder);
   return publicRequestClient.post<TemplateContentDto>('/template/create', {
     name: params.name,
     code: params.code,
-    documentTypeCode: params.documentTypeCode,
-    content: serializeEmrTemplateContent(params.content),
+    documentTypeCode: isFolder ? undefined : params.documentTypeCode,
+    // 文件夹无正文；避免默认序列化成 "{}" 落库
+    content: isFolder ? undefined : serializeEmrTemplateContent(params.content),
     enabled: params.enabled,
     fromDoctorStation: params.fromDoctorStation,
+    parentId: preserveApiIdForRequest(params.parentId),
+    folder: isFolder || undefined,
     ...buildScopePayload(params),
   });
 }
@@ -171,6 +199,8 @@ export async function updateTemplateApi(params: UpdateTemplateParams) {
     documentTypeCode: params.documentTypeCode,
     content: params.content !== undefined ? serializeEmrTemplateContent(params.content) : undefined,
     enabled: params.enabled,
+    parentId: preserveApiIdForRequest(params.parentId),
+    parentIdSpecified: params.parentIdSpecified,
     ...(params.scopeLevel && params.encounterClassCode
       ? buildScopePayload({
           scopeLevel: params.scopeLevel,

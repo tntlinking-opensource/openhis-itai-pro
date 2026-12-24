@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import type { InpatientDoctorStationPatient } from './doctorPatientStore';
 
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 
 import { Fullscreen, RotateCw, Search } from '@zxplat/icons';
 
 import { ElButton, ElInput, ElPopover } from 'element-plus';
 
+import { formatInsutypeCashierLabel } from '#/chs/constants/reconciliation';
 import SidePaneCollapseHandle from '#/components/layouts/side-pane-collapse-handle.vue';
 import { DOCTOR_STATION_SIDEBAR_WIDTH_PX } from '#/constants/layout/viewport-breakpoints';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  formatInpatientEncounterStatusLabel,
+  resolveInpatientEncounterStatusTone,
+} from '#/utils/inpatient/encounter-status-display';
 import { isPatientAdmittedToday } from '#/utils/inpatient/is-patient-admitted-today';
 
 import InpatientDoctorPatientCard from './components/inpatient-doctor-patient-card.vue';
@@ -17,6 +22,30 @@ import InpatientDoctorPatientCard from './components/inpatient-doctor-patient-ca
 defineOptions({
   name: 'InpatientDoctorPatientList',
 });
+
+/** 队列右键快捷入口：与大屏同口径 */
+type QueueShortcutTab =
+  | '住院病历'
+  | '诊断录入'
+  | '开立医嘱'
+  | '体温单'
+  | '费用明细'
+  | '病案首页';
+
+interface QueueShortcut {
+  key: string;
+  label: string;
+  tab: QueueShortcutTab;
+}
+
+const QUEUE_SHORTCUTS: QueueShortcut[] = [
+  { key: 'order', label: '开立医嘱', tab: '开立医嘱' },
+  { key: 'diag', label: '诊断录入', tab: '诊断录入' },
+  { key: 'record', label: '住院病历', tab: '住院病历' },
+  { key: 'homepage', label: '病案首页', tab: '病案首页' },
+  { key: 'temp', label: '体温单', tab: '体温单' },
+  { key: 'fee', label: '费用明细', tab: '费用明细' },
+];
 
 interface Props {
   patients?: InpatientDoctorStationPatient[];
@@ -33,12 +62,13 @@ const emit = defineEmits<{
   search: [keyword: string];
   select: [patient: InpatientDoctorStationPatient];
   openLargeScreen: [];
+  shortcut: [payload: { patient: InpatientDoctorStationPatient; tab: QueueShortcutTab }];
 }>();
 
 /** 展开态宽度（与医生站侧栏常量一致） */
 const EXPANDED_WIDTH = DOCTOR_STATION_SIDEBAR_WIDTH_PX.patientQueue.default;
-/** 收起态宽度：仅留姓名 + 床号/住院号 */
-const COLLAPSED_WIDTH = 120;
+/** 收起态宽度：姓名、床号，以及省/市医保与职工/居民 */
+const COLLAPSED_WIDTH = 156;
 
 const props = withDefaults(defineProps<Props>(), {
   patients: () => [],
@@ -54,6 +84,11 @@ const isCollapsed = ref(props.defaultCollapsed);
 const listBodyRef = ref<HTMLElement | null>(null);
 /** 队列入院日筛选：全部 / 仅今日入院（本地过滤，不重拉） */
 const admissionFilter = ref<'all' | 'today'>('all');
+/** 右键菜单：跟随鼠标定位 */
+const contextMenuVisible = ref(false);
+const contextMenuX = ref(0);
+const contextMenuY = ref(0);
+const contextMenuPatient = ref<InpatientDoctorStationPatient | null>(null);
 
 const displayedPatients = computed(() => {
   if (admissionFilter.value !== 'today') {
@@ -79,7 +114,56 @@ function handleSearch() {
 
 /** 点选队列中的患者 */
 function handleSelect(patient: InpatientDoctorStationPatient) {
+  closeContextMenu();
   emit('select', patient);
+}
+
+/** 关闭队列右键菜单 */
+function closeContextMenu() {
+  contextMenuVisible.value = false;
+  contextMenuPatient.value = null;
+}
+
+/** 定位右键菜单，避免贴边溢出 */
+function positionContextMenu(event: MouseEvent) {
+  const menuWidth = 168;
+  const menuHeight = 28 * QUEUE_SHORTCUTS.length + 16;
+  const pad = 8;
+  const maxX = window.innerWidth - menuWidth - pad;
+  const maxY = window.innerHeight - menuHeight - pad;
+  contextMenuX.value = Math.max(pad, Math.min(event.clientX, maxX));
+  contextMenuY.value = Math.max(pad, Math.min(event.clientY, maxY));
+}
+
+/** 卡片右键：打开与大屏同口径的快捷菜单 */
+function handleCardContextmenu(patient: InpatientDoctorStationPatient, event: MouseEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+  contextMenuPatient.value = patient;
+  positionContextMenu(event);
+  contextMenuVisible.value = true;
+}
+
+/** 右键菜单项：先关菜单再抛快捷入口 */
+function runContextShortcut(tab: QueueShortcutTab) {
+  const patient = contextMenuPatient.value;
+  closeContextMenu();
+  if (!patient) {
+    return;
+  }
+  emit('shortcut', { patient, tab });
+}
+
+/** 点击菜单外 / 滚动关闭右键菜单 */
+function onContextMenuGlobalEvent(event: Event) {
+  if (!contextMenuVisible.value || event.type !== 'mousedown') {
+    return;
+  }
+  const target = event.target;
+  if (target instanceof Element && target.closest('.ip-queue-context-menu')) {
+    return;
+  }
+  closeContextMenu();
 }
 
 /** 切换全部 / 今日入院（本地过滤） */
@@ -113,6 +197,26 @@ function compactSubText(patient: InpatientDoctorStationPatient) {
   return (patient.encounterBusNo ?? patient.encounterId ?? '').trim() || '-';
 }
 
+/** 收起态患者状态展示文案 */
+function compactStatusText(patient: InpatientDoctorStationPatient) {
+  return formatInpatientEncounterStatusLabel(patient.statusEnum, patient.statusEnumText);
+}
+
+/** 收起态患者状态色调 class 后缀 */
+function compactStatusTone(patient: InpatientDoctorStationPatient) {
+  return resolveInpatientEncounterStatusTone(patient.statusEnum);
+}
+
+/** 收起态医保：省医保/市医保 · 职工医保/居民医保 */
+function compactInsuranceText(patient: InpatientDoctorStationPatient) {
+  const nature = (patient.contractDisplay ?? '').trim();
+  const category = formatInsutypeCashierLabel(patient.insutype);
+  if (nature && category) {
+    return `${nature} · ${category}`;
+  }
+  return nature || category;
+}
+
 /** 收起态左边条：今日入院用翡翠绿，与展开卡片同口径 */
 function isTodayAdmission(patient: InpatientDoctorStationPatient) {
   return isPatientAdmittedToday(patient);
@@ -141,6 +245,16 @@ async function locatePatient(encounterId: string) {
     target.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
 }
+
+onMounted(() => {
+  document.addEventListener('mousedown', onContextMenuGlobalEvent, true);
+  document.addEventListener('scroll', closeContextMenu, true);
+});
+
+onUnmounted(() => {
+  document.removeEventListener('mousedown', onContextMenuGlobalEvent, true);
+  document.removeEventListener('scroll', closeContextMenu, true);
+});
 
 defineExpose({
   locatePatient,
@@ -231,7 +345,7 @@ defineExpose({
       <div
         ref="listBodyRef"
         class="flex-1 overflow-y-auto pb-3"
-        :class="isCollapsed ? 'px-0 pt-2' : 'px-3'"
+        :class="isCollapsed ? 'px-0 pt-2' : 'px-0'"
       >
         <div v-if="loading" class="text-text-sub py-8 text-center text-sm">加载中...</div>
         <div
@@ -240,13 +354,14 @@ defineExpose({
         >
           {{ emptyQueueText }}
         </div>
-        <div v-else class="space-y-2">
+        <div v-else :class="isCollapsed ? 'space-y-1.5' : 'ip-patient-queue__list'">
           <template v-if="!isCollapsed">
             <div
               v-for="patient in displayedPatients"
               :key="patient.encounterId"
               class="patient-card-dblclick-wrap"
               :data-encounter-id="patient.encounterId"
+              @contextmenu="handleCardContextmenu(patient, $event)"
             >
               <InpatientDoctorPatientCard
                 :patient="patient"
@@ -269,13 +384,15 @@ defineExpose({
                   class="cursor-pointer border-l-2 px-2 py-2 transition-colors"
                   :data-encounter-id="patient.encounterId"
                   :class="{
-                    'border-primary bg-primary/5': patient.encounterId === selectedPatientId,
+                    'border-l-[4px] border-primary bg-primary/20':
+                      patient.encounterId === selectedPatientId,
                     'is-today-admission':
                       isTodayAdmission(patient) && patient.encounterId !== selectedPatientId,
                     'hover:border-primary/30 border-transparent hover:bg-[var(--el-fill-color-light)]':
                       patient.encounterId !== selectedPatientId && !isTodayAdmission(patient),
                   }"
                   @click="handleSelect(patient)"
+                  @contextmenu="handleCardContextmenu(patient, $event)"
                 >
                   <div
                     class="flex min-w-0 items-center gap-1 text-sm font-medium text-[var(--el-text-color-primary)]"
@@ -289,8 +406,25 @@ defineExpose({
                       今日
                     </span>
                   </div>
-                  <div class="mt-0.5 truncate text-xs text-[var(--el-text-color-secondary)]">
+                  <div class="mt-0.5 truncate text-[13px] text-[var(--el-text-color-secondary)]">
                     {{ compactSubText(patient) }}
+                  </div>
+                  <div class="mt-0.5 flex min-w-0 items-center gap-1">
+                    <span
+                      v-if="compactInsuranceText(patient)"
+                      class="min-w-0 truncate text-xs text-[var(--el-color-primary)]"
+                      :title="compactInsuranceText(patient)"
+                    >
+                      {{ compactInsuranceText(patient) }}
+                    </span>
+                    <span
+                      v-if="compactStatusText(patient)"
+                      class="ip-patient-queue__status shrink-0"
+                      :class="`is-${compactStatusTone(patient)}`"
+                      :title="`患者状态：${compactStatusText(patient)}`"
+                    >
+                      {{ compactStatusText(patient) }}
+                    </span>
                   </div>
                 </div>
               </template>
@@ -311,12 +445,37 @@ defineExpose({
     <div class="ip-patient-queue__edge">
       <SidePaneCollapseHandle :collapsed="isCollapsed" @toggle="toggleCollapsed" />
     </div>
+
+    <Teleport to="body">
+      <ul
+        v-if="contextMenuVisible"
+        class="ip-queue-context-menu"
+        :style="{ left: `${contextMenuX}px`, top: `${contextMenuY}px` }"
+        @mousedown.stop
+      >
+        <li
+          v-for="item in QUEUE_SHORTCUTS"
+          :key="item.key"
+          class="ip-queue-context-menu__item"
+          :class="{ 'ip-queue-context-menu__item--emphasis': item.key === 'order' }"
+          @click="runContextShortcut(item.tab)"
+        >
+          {{ item.label }}
+        </li>
+      </ul>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 .patient-card-dblclick-wrap {
   display: block;
+}
+
+.ip-patient-queue__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
 }
 
 .ip-admission-seg {
@@ -403,6 +562,35 @@ defineExpose({
   padding: 2px 4px;
 }
 
+.ip-patient-queue__status {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ip-patient-queue__status.is-registered {
+  color: var(--el-color-info);
+}
+
+.ip-patient-queue__status.is-in-progress {
+  color: var(--el-color-success);
+}
+
+.ip-patient-queue__status.is-on-hold,
+.ip-patient-queue__status.is-pending {
+  color: var(--el-color-warning);
+}
+
+.ip-patient-queue__status.is-completed {
+  color: var(--el-text-color-regular);
+}
+
+.ip-patient-queue__status.is-discharged,
+.ip-patient-queue__status.is-default {
+  color: var(--el-text-color-secondary);
+}
+
 .ip-patient-queue__edge {
   position: absolute;
   top: 0;
@@ -421,5 +609,41 @@ defineExpose({
 .ip-patient-queue__edge :deep(.side-pane-collapse-handle:focus-visible) {
   opacity: 1;
   pointer-events: auto;
+}
+</style>
+
+<style>
+/* Teleport 到 body，不可 scoped */
+.ip-queue-context-menu {
+  position: fixed;
+  z-index: 4000;
+  min-width: 148px;
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  background: var(--el-bg-color-overlay);
+  border: 1px solid #b0b5bf;
+  border-radius: 4px;
+  box-shadow: var(--el-box-shadow-light);
+  user-select: none;
+}
+
+.ip-queue-context-menu__item {
+  padding: 8px 16px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ip-queue-context-menu__item:hover {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+
+.ip-queue-context-menu__item--emphasis {
+  color: var(--el-color-primary);
+  font-weight: 600;
 }
 </style>

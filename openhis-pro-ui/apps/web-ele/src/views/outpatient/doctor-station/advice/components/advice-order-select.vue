@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import type { VxePagerEvents } from 'vxe-pc-ui';
 import type { VxeGridInstance } from 'vxe-table';
 
 import type { AdviceProductOption, ProductQueryParams } from '../services/advice.types';
 
-import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 
 import { Search } from '@element-plus/icons-vue';
 import { useDebounceFn } from '@vueuse/core';
-import { ElButton, ElIcon, ElMessage, ElSwitch } from 'element-plus';
+import { ElButton, ElIcon, ElMessage, ElPagination, ElSwitch } from 'element-plus';
 import { VxeInput, VxePulldown } from 'vxe-pc-ui';
 import { VxeGrid } from 'vxe-table';
 
@@ -40,6 +39,10 @@ const props = withDefaults(
      */
     expandNonce?: number;
     /**
+     * 父级递增时强制打开下拉（头栏切换目录等）；已开则只重拉，不关。
+     */
+    reopenNonce?: number;
+    /**
      * 父级递增时仅聚焦检索框、不展开下拉（如保存成功后继续录药）；收起态行请传 0。
      */
     focusTriggerNonce?: number;
@@ -67,21 +70,38 @@ const props = withDefaults(
      * 中药处方：下拉左缘与检索输入框（表单）左缘对齐。
      */
     dropdownAlignTriggerLeft?: boolean;
+    /**
+     * true：选品结果嵌在开立卡行内展开（不浮层）；
+     * false：Vxe 下拉（中药等贴边定位）。
+     */
+    useDialog?: boolean;
+    /**
+     * 外部控制目录分类（开立卡头栏 Tab）；
+     * 未传时组件内自管（中药浮层仍展示 Tab）。
+     */
+    category?: AdviceCategory;
+    /** 嵌入态是否自绘分类 Tab；开立卡头栏托管时传 false */
+    showCategoryTabs?: boolean;
   }>(),
   {
     displayLabel: '',
     expandNonce: 0,
+    reopenNonce: 0,
     focusTriggerNonce: 0,
     keepSelectedLabelOnOpen: false,
     dropdownLeftClearance: 0,
     dropdownFillToHostRight: false,
     dropdownAlignTriggerLeft: false,
+    useDialog: false,
+    category: undefined,
+    showCategoryTabs: true,
   },
 );
 
 const emit = defineEmits<{
   select: [row: AdviceProductOption];
   'update:modelValue': [value: string];
+  'update:category': [value: AdviceCategory];
 }>();
 
 const ADVICE_CATEGORY_TABS: Array<{ code: AdviceCategory; label: string }> = [
@@ -91,16 +111,59 @@ const ADVICE_CATEGORY_TABS: Array<{ code: AdviceCategory; label: string }> = [
   { code: 'DEVICE', label: '耗材' },
 ];
 
-const activeCategory = ref<AdviceCategory>('ALL');
+const internalCategory = ref<AdviceCategory>(props.category ?? 'ALL');
+
+const activeCategory = computed({
+  get: () => props.category ?? internalCategory.value,
+  set: (value: AdviceCategory) => {
+    internalCategory.value = value;
+    emit('update:category', value);
+  },
+});
+
+watch(
+  () => props.category,
+  (value) => {
+    if (value == null) return;
+    if (internalCategory.value === value) return;
+    internalCategory.value = value;
+  },
+);
 const showPopup = ref(false);
+/** 嵌入态点击外侧判定用宿主根节点 */
+const rootHostRef = ref<HTMLElement | null>(null);
 const keyword = ref('');
 /** 只看库存>0；默认开=后端分页过滤，关则含零库存 */
 const onlyPositiveStock = ref(true);
 const loading = ref(false);
 const options = ref<AdviceProductOption[]>([]);
 const pageNo = ref(1);
+/** 全站统一：默认 20；选项 10 / 20 / 50（08 §3）；一屏可见行数不改变 pageSize */
 const pageSize = ref(20);
+const pageSizes = [10, 20, 50] as const;
 const total = ref(0);
+/**
+ * 下拉表体固定约 5 行可视高度（表内滚动翻页内数据）；
+ * 分页条在表外。行少时按实际行数收高，避免底下大块空白。
+ */
+const DROPDOWN_VISIBLE_ROWS = 5;
+const DROPDOWN_ROW_HEIGHT = 36;
+const DROPDOWN_HEADER_HEIGHT = 36;
+
+/** 表头 + min(本页行数, 5) 行；无数据时仍占 5 行空位 */
+function resolveDropdownGridHeight(rowCount: number): number {
+  const rows =
+    rowCount > 0
+      ? Math.min(rowCount, DROPDOWN_VISIBLE_ROWS)
+      : DROPDOWN_VISIBLE_ROWS;
+  return DROPDOWN_HEADER_HEIGHT + rows * DROPDOWN_ROW_HEIGHT;
+}
+
+const pageCountText = computed(() => {
+  const size = Math.max(1, pageSize.value || 1);
+  const pages = Math.max(1, Math.ceil((total.value || 0) / size));
+  return `共 ${pages} 页`;
+});
 /** 远程拉取代数：忽略关闭后/连续打开时的过期响应 */
 let loadGeneration = 0;
 
@@ -155,8 +218,6 @@ function resetEphemeralSearchState() {
   options.value = [];
   gridOptions.data = [];
   total.value = 0;
-  gridOptions.pagerConfig.currentPage = 1;
-  gridOptions.pagerConfig.total = 0;
   keyboardRowIndex.value = -1;
 }
 
@@ -378,7 +439,7 @@ function scheduleDropdownHostLayout() {
 /** 中药对齐模式用更窄固定宽；撑满行尾时交给定位脚本 */
 const dropdownPanelClass = computed(() => {
   const base =
-    'advice-order-select-dropdown border border-[#dcdfe6] bg-white p-2 shadow-[0_6px_16px_rgb(0_0_0_/_12%)]';
+    'advice-order-select-dropdown border border-[var(--el-border-color)] bg-[var(--el-bg-color)] px-2 pt-2 pb-1 shadow-[0_6px_16px_rgb(0_0_0_/_12%)]';
   if (props.dropdownAlignTriggerLeft) {
     return `${base} w-[680px] min-w-0 max-w-[min(100vw-48px,680px)]`;
   }
@@ -387,6 +448,12 @@ const dropdownPanelClass = computed(() => {
   }
   return `${base} w-[min(100vw-48px,920px)] min-w-[820px]`;
 });
+
+/** 仅收起选品列表，不关开立面板、不清已选药品 */
+function closePopup() {
+  if (!showPopup.value) return;
+  showPopup.value = false;
+}
 
 /** 点击输入框打开下拉 */
 function openPopup() {
@@ -402,12 +469,44 @@ function openPopup() {
 /** 后缀箭头：关闭则直接关；打开则先准备检索态再展开 */
 function togglePopup() {
   if (showPopup.value) {
-    showPopup.value = false;
+    closePopup();
     return;
   }
   prepareOpenKeyword();
   showPopup.value = true;
 }
+
+/**
+ * 嵌入态：点选品区外收起列表（分页/开关仍在宿主内，不会误关）。
+ * 浮层态由 VxePulldown 自管，不在此处理。
+ */
+function onDocumentPointerDown(event: MouseEvent) {
+  if (!props.useDialog || !showPopup.value) return;
+  const host = rootHostRef.value;
+  if (!host) return;
+  const target = event.target;
+  if (target instanceof Node && host.contains(target)) return;
+  closePopup();
+}
+
+/** 嵌入态：Esc 只关列表 */
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (!props.useDialog || !showPopup.value) return;
+  if (event.key !== 'Escape') return;
+  if (event.isComposing) return;
+  event.preventDefault();
+  closePopup();
+}
+
+onMounted(() => {
+  document.addEventListener('mousedown', onDocumentPointerDown, true);
+  document.addEventListener('keydown', onDocumentKeydown, true);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocumentPointerDown, true);
+  document.removeEventListener('keydown', onDocumentKeydown, true);
+});
 
 /** 下拉打开时绑定检索关键字；收起时回显已选名称（与 `select-table.vue` 同源，否则 `keyword` 不随输入变化、远程搜索不触发） */
 const inputValue = computed({
@@ -435,23 +534,28 @@ const inputValue = computed({
 
 const displayPlaceholder = computed(() => props.placeholder || '请输入编码、项目名称或商品名称');
 
-/** 列宽：有厂家列时全部固定宽（避免名称列 minWidth 吃光空档、挤扁厂家） */
+/**
+ * 列宽：
+ * - 有厂家列（中药）：全部固定宽，避免名称弹性挤扁厂家
+ * - 西药/耗材：项目名称 + 商品名称同档 minWidth 均分剩余宽；规格等短列固定
+ */
+const WESTERN_FLEX_PROPS = new Set(['name', 'merchandiseName']);
+
 const gridColumns = computed(() => {
   const cols = props.columns;
-  const hasName = cols.some((c) => c.prop === 'name');
-  // 中药选品列较多：禁止名称列弹性撑开，否则厂家被压成省略号
+  const hasFlexName = cols.some((c) => WESTERN_FLEX_PROPS.has(c.prop));
   const lockAllWidths = cols.some((c) => c.prop === 'manufacturer');
   return cols.map((column, index) => {
     const base = { field: column.prop, title: column.label, showOverflow: true as const };
-    const flex = !lockAllWidths && (hasName ? column.prop === 'name' : index === cols.length - 1);
-    if (column.prop === 'availableQuantity') {
-      return {
-        ...base,
-        width: column.width,
-        slots: { default: 'availableQuantity' },
-      };
+    const prop = column.prop;
+    // 无厂家：名称与商品名一起弹性；都没有时退回最后一列
+    const flex =
+      !lockAllWidths &&
+      (hasFlexName ? WESTERN_FLEX_PROPS.has(prop) : index === cols.length - 1);
+    if (prop === 'availableQuantity') {
+      return { ...base, width: column.width, slots: { default: 'availableQuantity' } };
     }
-    if (column.prop === 'manufacturer') {
+    if (prop === 'manufacturer') {
       return {
         ...base,
         width: column.width,
@@ -459,16 +563,17 @@ const gridColumns = computed(() => {
         slots: { default: 'manufacturer' },
       };
     }
-    if (column.prop === 'merchandiseName') {
+    if (prop === 'merchandiseName') {
       return {
         ...base,
-        width: column.width,
-        minWidth: column.width,
+        ...(flex
+          ? { minWidth: column.width ?? 180 }
+          : { width: column.width, minWidth: column.width }),
         slots: { default: 'merchandiseName' },
       };
     }
     if (flex) {
-      return { ...base, minWidth: column.width ?? 160 };
+      return { ...base, minWidth: column.width ?? 180 };
     }
     return { ...base, width: column.width };
   });
@@ -476,14 +581,19 @@ const gridColumns = computed(() => {
 
 const gridOptions = reactive({
   autoResize: true,
+  /** L2：border + 斑马（08 §12.4） */
   border: true,
-  height: 420,
-  rowConfig: { keyField: 'id', isHover: true, isCurrent: true },
+  stripe: true,
+  height: resolveDropdownGridHeight(0),
+  rowConfig: {
+    keyField: 'id',
+    isHover: true,
+    isCurrent: true,
+    height: DROPDOWN_ROW_HEIGHT,
+  },
+  /** 分页改用表外 ElPagination（与 L2 / 全站统一），禁用 Vxe 内置条 */
   pagerConfig: {
-    enabled: true,
-    currentPage: pageNo.value,
-    pageSize: pageSize.value,
-    total: total.value,
+    enabled: false,
   },
   data: [] as AdviceProductOption[],
 });
@@ -508,6 +618,7 @@ const syncGridCurrentRow = async () => {
 /** 把 options 同步到表格并重置键盘高亮（库存过滤已在后端分页完成）。 */
 function syncGridDataFromOptions() {
   gridOptions.data = options.value;
+  gridOptions.height = resolveDropdownGridHeight(options.value.length);
   keyboardRowIndex.value = options.value.length > 0 ? 0 : -1;
 }
 
@@ -515,25 +626,26 @@ const loadOptions = async () => {
   const generation = ++loadGeneration;
   loading.value = true;
   try {
+    const positiveOnly = onlyPositiveStock.value === true;
     const result = await props.remoteMethod({
       pageNo: pageNo.value,
       pageSize: pageSize.value,
       keyword: keyword.value.trim(),
       productTableNames: productTableNamesForCategory(activeCategory.value),
-      positiveQuantityOnly: onlyPositiveStock.value,
+      positiveQuantityOnly: positiveOnly,
     });
     // 关闭下拉或连续重开后丢弃过期响应，避免旧关键字结果盖住空白重搜
     if (generation !== loadGeneration) {
       return;
     }
     const parsed = parsePagedRowsFromApiData<AdviceProductOption>(result as unknown);
-    const list = parsed.content;
+    // 后端 EXISTS 与展示口径偶发不一致时，按库存列同口径再滤掉 ≤0，保证开关所见即所得
+    const list = positiveOnly
+      ? parsed.content.filter((row) => !isAdviceCatalogZeroStock(row))
+      : parsed.content;
     options.value = list;
     syncGridDataFromOptions();
     total.value = Math.max(parsed.totalCount, list.length);
-    gridOptions.pagerConfig.currentPage = pageNo.value;
-    gridOptions.pagerConfig.pageSize = pageSize.value;
-    gridOptions.pagerConfig.total = total.value;
   } finally {
     if (generation === loadGeneration) {
       loading.value = false;
@@ -596,6 +708,20 @@ watch(
   },
 );
 
+/** 头栏切换目录：打开下拉；已开则保持并重拉 */
+const lastHandledReopenNonce = ref(0);
+
+watch(
+  () => props.reopenNonce ?? 0,
+  async (n) => {
+    if (n <= 0) return;
+    if (n === lastHandledReopenNonce.value) return;
+    lastHandledReopenNonce.value = n;
+    openPopup();
+    await focusTriggerInput();
+  },
+);
+
 /** 与上一次已响应的 focusTriggerNonce 对齐 */
 const lastHandledFocusTriggerNonce = ref(0);
 
@@ -650,7 +776,6 @@ watch(
       options.value = [];
       gridOptions.data = [];
       total.value = 0;
-      gridOptions.pagerConfig.total = 0;
       activeCategory.value = 'ALL';
     }
     void nextTick(() => gridRef.value?.clearCurrentRow());
@@ -691,6 +816,11 @@ const handleSelect = ({ row }: { row: AdviceProductOption }) => {
 const handleInputKeydown = (params: { $event: KeyboardEvent }) => {
   const e = params.$event;
   if (e.isComposing) return;
+  if (e.key === 'Escape' && showPopup.value) {
+    e.preventDefault();
+    closePopup();
+    return;
+  }
   if (e.key === 'Enter' && !showPopup.value) {
     e.preventDefault();
     // 回车刚展开时同样防抖，避免连按直接选中首行
@@ -729,17 +859,37 @@ const handleInputKeydown = (params: { $event: KeyboardEvent }) => {
   }
 };
 
-const handlePageChange: VxePagerEvents.PageChange = ({ currentPage, pageSize: size }) => {
-  pageNo.value = currentPage;
+/** 翻页（ElPagination，与 L2ListShell 同构） */
+function handlePagerCurrentChange(page: number) {
+  pageNo.value = page;
+  void loadOptions();
+}
+
+/** 改每页条数：回第 1 页（08 §3） */
+function handlePagerSizeChange(size: number) {
   pageSize.value = size;
-  loadOptions();
-};
+  pageNo.value = 1;
+  void loadOptions();
+}
 
 /**
  * 清空按钮：开立编辑卡已选药品时只清检索词，保留 selectedId 与下方明细表单；
  * 其它场景仍清空选中项。
  */
 function handleInputClear() {
+  if (props.useDialog) {
+    if (showPopup.value && props.keepSelectedLabelOnOpen && props.modelValue) {
+      markSearchingToReplaceSelection();
+      keyword.value = '';
+      pageNo.value = 1;
+      loadOptions();
+      return;
+    }
+    keyword.value = '';
+    showPopup.value = false;
+    emit('update:modelValue', '');
+    return;
+  }
   if (props.keepSelectedLabelOnOpen && props.modelValue) {
     markSearchingToReplaceSelection();
     keyword.value = '';
@@ -755,16 +905,110 @@ function handleInputClear() {
 </script>
 
 <template>
-  <!-- 触发区宽度固定 400px（scoped 规则），避免与父级合并的 w-full 在 Tailwind 顺序上覆盖 w-[400px] -->
-  <div class="advice-order-select-trigger-host min-w-0">
-    <!-- Vue 传给 VxePulldown 的 class 未落到根结点；宽度靠下方 :deep + !important 覆盖 vxe 默认 180px / inline-block -->
-    <VxePulldown v-model="showPopup" transfer :z-index="6000">
+  <div
+    ref="rootHostRef"
+    class="advice-order-select-trigger-host min-w-0"
+    :class="{ 'advice-order-select-trigger-host--embedded': useDialog }"
+  >
+    <!-- 行内嵌入：检索行 + 库存；列表可 Esc / 点外侧 / 收起，不关开立面板 -->
+    <template v-if="useDialog">
+      <div class="advice-order-select-toolbar">
+        <div ref="triggerWrapRef" class="advice-order-select-input-wrap relative min-w-0 flex-1">
+          <span class="advice-order-select-search-ico" aria-hidden="true">
+            <ElIcon :size="16">
+              <Search />
+            </ElIcon>
+          </span>
+          <VxeInput
+            v-model="inputValue"
+            clearable
+            class="advice-order-select-vxe-input w-full"
+            :placeholder="displayPlaceholder"
+            @click="openPopup"
+            @clear="handleInputClear"
+            @suffix-click="togglePopup"
+            @keydown="handleInputKeydown"
+          />
+        </div>
+        <div
+          v-if="activeCategory !== 'SERVICE'"
+          class="advice-order-select-dropdown__stock"
+        >
+          <span class="whitespace-nowrap">只看库存&gt;0</span>
+          <ElSwitch v-model="onlyPositiveStock" />
+        </div>
+        <ElButton
+          v-if="showPopup"
+          link
+          type="primary"
+          class="advice-order-select-collapse-btn shrink-0"
+          @click="closePopup"
+        >
+          收起
+        </ElButton>
+        <div class="advice-order-select-toolbar__extra shrink-0">
+          <slot name="after-search" />
+        </div>
+      </div>
+      <div v-show="showPopup" class="advice-order-select-embedded-panel advice-order-select-grid--l2">
+        <div v-if="showCategoryTabs" class="advice-order-select-dropdown__toolbar">
+          <div class="advice-order-select-dropdown__tabs">
+            <ElButton
+              v-for="tab in ADVICE_CATEGORY_TABS"
+              :key="tab.code"
+              :type="activeCategory === tab.code ? 'primary' : 'default'"
+              @click="activeCategory = tab.code"
+            >
+              {{ tab.label }}
+            </ElButton>
+          </div>
+        </div>
+        <VxeGrid
+          ref="gridRef"
+          v-bind="gridOptions"
+          :columns="gridColumns"
+          :loading="loading"
+          @cell-click="handleSelect"
+        >
+          <template #availableQuantity="{ row }">
+            <span
+              :class="{
+                'advice-order-select-stock-zero': isAdviceCatalogZeroStock(row),
+              }"
+            >
+              {{ formatAdviceCatalogStockCellText(row) }}
+            </span>
+          </template>
+          <template #manufacturer="{ row }">
+            <span>{{ String(row.manufacturer ?? '').trim() || '—' }}</span>
+          </template>
+          <template #merchandiseName="{ row }">
+            <span>{{ String(row.merchandiseName ?? '').trim() || '—' }}</span>
+          </template>
+        </VxeGrid>
+        <div class="advice-order-select-pager">
+          <div class="advice-order-select-pager__total">共 {{ total }} 条</div>
+          <div class="advice-order-select-pager__ops">
+            <span class="advice-order-select-pager__pages">{{ pageCountText }}</span>
+            <ElPagination
+              :current-page="pageNo"
+              :page-size="pageSize"
+              :page-sizes="[...pageSizes]"
+              :total="total"
+              layout="sizes, prev, pager, next, jumper"
+              @current-change="handlePagerCurrentChange"
+              @size-change="handlePagerSizeChange"
+            />
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- 浮层下拉：中药等贴边定位 -->
+    <VxePulldown v-else v-model="showPopup" transfer :z-index="6000">
       <template #default>
         <div ref="triggerWrapRef" class="advice-order-select-input-wrap relative w-full">
-          <span
-            class="pointer-events-none absolute left-2.5 top-1/2 z-[1] -translate-y-1/2 text-neutral-500"
-            aria-hidden="true"
-          >
+          <span class="advice-order-select-search-ico" aria-hidden="true">
             <ElIcon :size="16">
               <Search />
             </ElIcon>
@@ -782,24 +1026,21 @@ function handleInputClear() {
         </div>
       </template>
       <template #dropdown>
-        <div :class="dropdownPanelClass">
-          <div
-            class="mb-2 flex items-center gap-1 rounded border border-[#d7e4f2] bg-[#f6fbff] p-1"
-          >
-            <ElButton
-              v-for="tab in ADVICE_CATEGORY_TABS"
-              :key="tab.code"
-              size="small"
-              :type="activeCategory === tab.code ? 'primary' : 'default'"
-              @click="activeCategory = tab.code"
-            >
-              {{ tab.label }}
-            </ElButton>
-            <div
-              class="ml-auto flex shrink-0 items-center gap-2 px-2 text-sm text-[var(--el-text-color-regular)]"
-            >
+        <div :class="[dropdownPanelClass, 'advice-order-select-grid--l2']">
+          <div class="advice-order-select-dropdown__toolbar">
+            <div v-if="showCategoryTabs" class="advice-order-select-dropdown__tabs">
+              <ElButton
+                v-for="tab in ADVICE_CATEGORY_TABS"
+                :key="tab.code"
+                :type="activeCategory === tab.code ? 'primary' : 'default'"
+                @click="activeCategory = tab.code"
+              >
+                {{ tab.label }}
+              </ElButton>
+            </div>
+            <div class="advice-order-select-dropdown__stock">
               <span class="whitespace-nowrap">只看库存&gt;0</span>
-              <ElSwitch v-model="onlyPositiveStock" size="small" />
+              <ElSwitch v-model="onlyPositiveStock" />
             </div>
           </div>
           <VxeGrid
@@ -808,7 +1049,6 @@ function handleInputClear() {
             :columns="gridColumns"
             :loading="loading"
             @cell-click="handleSelect"
-            @page-change="handlePageChange"
           >
             <template #availableQuantity="{ row }">
               <span
@@ -826,6 +1066,21 @@ function handleInputClear() {
               <span>{{ String(row.merchandiseName ?? '').trim() || '—' }}</span>
             </template>
           </VxeGrid>
+          <div class="advice-order-select-pager">
+            <div class="advice-order-select-pager__total">共 {{ total }} 条</div>
+            <div class="advice-order-select-pager__ops">
+              <span class="advice-order-select-pager__pages">{{ pageCountText }}</span>
+              <ElPagination
+                :current-page="pageNo"
+                :page-size="pageSize"
+                :page-sizes="[...pageSizes]"
+                :total="total"
+                layout="sizes, prev, pager, next, jumper"
+                @current-change="handlePagerCurrentChange"
+                @size-change="handlePagerSizeChange"
+              />
+            </div>
+          </div>
         </div>
       </template>
     </VxePulldown>
@@ -833,17 +1088,157 @@ function handleInputClear() {
 </template>
 
 <style scoped>
-/** 固定检索输入占位宽度；max-width 防止窄视口溢出 */
 .advice-order-select-trigger-host {
   width: 400px;
   max-width: 100%;
   box-sizing: border-box;
 }
 
-/**
- * vxe-pc-ui 全局：.vxe-pulldown { display:inline-block }、.vxe-input { width:180px }
- * 不写 !important 时，外层 flex 分配的宽度完全被这两个默认值吃掉，表现成「检索框永远不宽」。
- */
+/* 开立卡行内：通栏，结果表跟在检索行下方 */
+.advice-order-select-trigger-host--embedded {
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.advice-order-select-toolbar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding-bottom: 6px;
+}
+
+.advice-order-select-toolbar__extra {
+  display: inline-flex;
+  align-items: center;
+}
+
+.advice-order-select-embedded-panel {
+  margin-top: 0;
+  padding: 0;
+  border: none;
+  border-top: 1px solid #b0b5bf;
+  background: #fff;
+  color: var(--el-text-color-primary);
+  box-sizing: border-box;
+}
+
+/* 选品表：对齐 L2 细皮（08 §12.4 / §12.5） */
+.advice-order-select-grid--l2 {
+  --l2-line: #b0b5bf;
+  --l2-table-header-bg: #f5f7fa;
+  --l2-table-header-color: #303133;
+  --l2-table-body-bg: #fff;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-grid),
+.advice-order-select-grid--l2 :deep(.vxe-table) {
+  width: 100%;
+  --vxe-ui-table-border-color: var(--l2-line);
+  --vxe-ui-table-header-background-color: var(--l2-table-header-bg);
+  --vxe-ui-table-header-font-color: var(--l2-table-header-color);
+  --vxe-ui-table-body-background-color: var(--l2-table-body-bg);
+  --vxe-table-border-color: var(--l2-line);
+  --vxe-table-header-background-color: var(--l2-table-header-bg);
+  --vxe-table-header-font-color: var(--l2-table-header-color);
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-header--column) {
+  background-color: var(--l2-table-header-bg) !important;
+  color: var(--l2-table-header-color) !important;
+  font-weight: 600 !important;
+  font-size: 13px;
+  border-color: var(--l2-line) !important;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-body--column) {
+  font-size: 13px;
+  color: var(--el-text-color-primary) !important;
+  border-color: var(--l2-line) !important;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-table--border-line) {
+  display: block !important;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-body--row.row--hover .vxe-body--column) {
+  background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff) !important;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-body--row.row--current .vxe-body--column) {
+  background-color: color-mix(in srgb, var(--el-color-primary) 12%, #fff) !important;
+}
+
+/* 分页：与 L2ListShell 同构（左总数 / 右总页数+条数+翻页+前往） */
+.advice-order-select-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 4px 8px;
+  border-top: 1px solid #b0b5bf;
+  background: #fff;
+}
+
+.advice-order-select-pager__total {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.advice-order-select-pager__ops {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.advice-order-select-pager__pages {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+
+.advice-order-select-pager :deep(.el-pagination) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.advice-order-select-pager :deep(.el-pagination button),
+.advice-order-select-pager :deep(.el-pager li) {
+  min-width: 28px;
+  height: 28px;
+  margin: 0 2px;
+  border: 1px solid #b0b5bf;
+  border-radius: 4px;
+  background: #fff !important;
+  color: var(--el-text-color-regular);
+  line-height: 26px;
+}
+
+.advice-order-select-pager :deep(.el-pager li.is-active) {
+  border-color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, #fff) !important;
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.advice-order-select-pager :deep(.el-pagination button:hover:not(:disabled)),
+.advice-order-select-pager :deep(.el-pager li:hover) {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+
+.advice-order-select-pager :deep(.el-pagination__sizes .el-select__wrapper),
+.advice-order-select-pager :deep(.el-pagination__editor .el-input__wrapper) {
+  box-shadow: 0 0 0 1px #b0b5bf inset !important;
+}
+
 .advice-order-select-trigger-host :deep(.vxe-pulldown) {
   display: block !important;
   width: 100% !important;
@@ -862,18 +1257,72 @@ function handleInputClear() {
   max-width: 100%;
   min-width: 0 !important;
   box-sizing: border-box;
+  /* 09 §2.4：检索框默认边与全站控件边同一档 */
+  border-color: #b0b5bf !important;
 }
 
-/* 为左侧搜索图标留出空间（VxeInput 内部为原生 input） */
+.advice-order-select-input-wrap :deep(.vxe-input:not(.is--disabled):hover) {
+  border-color: var(--el-color-primary-light-5) !important;
+}
+
+.advice-order-select-input-wrap :deep(.vxe-input.is--active),
+.advice-order-select-input-wrap :deep(.vxe-input:focus-within) {
+  border-color: var(--el-color-primary) !important;
+}
+
 .advice-order-select-input-wrap :deep(.vxe-input--inner),
 .advice-order-select-input-wrap :deep(input) {
   padding-left: 30px;
+  color: var(--el-text-color-primary);
 }
 
-/* 下拉内表格横向占满面板，避免列宽总和小于容器时出现右侧留白 */
-.advice-order-select-dropdown :deep(.vxe-grid),
-.advice-order-select-dropdown :deep(.vxe-table) {
-  width: 100%;
+.advice-order-select-search-ico {
+  pointer-events: none;
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  z-index: 1;
+  display: inline-flex;
+  color: var(--el-text-color-primary);
+  transform: translateY(-50%);
+}
+
+.advice-order-select-dropdown {
+  border: 1px solid #b0b5bf;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--el-text-color-primary);
+}
+
+.advice-order-select-dropdown__toolbar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  min-width: 0;
+}
+
+.advice-order-select-dropdown__tabs {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.advice-order-select-dropdown__stock {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.advice-order-select-dropdown__toolbar .advice-order-select-dropdown__stock {
+  margin-left: auto;
 }
 
 .advice-order-select-stock-zero {

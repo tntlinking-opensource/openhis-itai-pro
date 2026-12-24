@@ -56,6 +56,11 @@ public class CreateServiceRequestDraftCommand extends BatchCommand<CreateService
          * 住院嘱托行必填，见 AS-IP-DOR-003 · BR-IP-ORD-028）。
          */
         private String entrustContent;
+        /**
+         * 嘱托细分类型（持久化 {@code wkf_service_request.entrust_type_enum}；
+         * 仅类目 52；{@code SURGERY}/{@code SELF_BROUGHT_MED}；空=普通嘱托）。
+         */
+        private String entrustTypeEnum;
         /** 生成来源持久化码（医生站列表与药品/耗材对称过滤）。 */
         private String generateSourceEnum;
         /** 医生站列表展示排序号（可选）。 */

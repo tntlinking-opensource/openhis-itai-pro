@@ -12,7 +12,7 @@
 | --- | --- |
 | **HTTP** | `POST /api/app/inpatientInsuranceFeeDetailReport/{methodName}` |
 | **严格对齐** | IF-RPT-IIF-01～03 |
-| **共享** | `…/report/insurancefeedetail/support` 与 SPI 查询；门诊/住院仅 `encounterClass` 与科室主数据源不同 |
+| **共享** | `…/report/insurancefeedetail/support` 与 SPI 查询；门诊/住院仅 `encounterClass` 与科室主数据源不同；金额并入见 `InsuranceFeeDetailSelfPayAmountSupport`（个人现金户已结 ROOT → 总额/现金） |
 
 ---
 
@@ -44,4 +44,5 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.1 | 2026-12-06 | 院内全程自费并入总额/现金（对齐 AS v1.5）；代码先行回写 |
 | v1.0 | 2026-09-09 | 首版 SDD |

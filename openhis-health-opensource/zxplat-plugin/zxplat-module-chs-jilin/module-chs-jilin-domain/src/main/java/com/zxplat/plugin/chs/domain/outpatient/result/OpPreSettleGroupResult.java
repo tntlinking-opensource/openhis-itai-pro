@@ -21,4 +21,7 @@ public class OpPreSettleGroupResult extends OpPreSettleResult {
     private String diseCodg;
     private Long accountId;
     private List<Long> chargeItemIds;
+
+    /** 本组 2204 行级费用分割（只读透传）。 */
+    private List<OpFeeLineCutResult> feeLineCuts;
 }

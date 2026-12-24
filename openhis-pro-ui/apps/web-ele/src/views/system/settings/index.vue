@@ -1,65 +1,54 @@
 <script setup lang="ts">
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 系统设置定义列表（L2）：init 全量 + 前端关键字分页切片。
+ */
 import type { SettingDefinition } from '#/api/core/system/setting';
 
 import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage } from 'element-plus';
+import { ElButton, ElInput, ElMessage, ElTable, ElTableColumn } from 'element-plus';
 
 import { initSettingDefinitionsApi } from '#/api/core/system/setting';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import ConfigDialog from './config-dialog.vue';
+
+defineOptions({ name: 'SystemSettingsIndex' });
 
 const allDefinitions = ref<SettingDefinition[]>([]);
 const tableData = ref<SettingDefinition[]>([]);
 const loading = ref(false);
 const total = ref(0);
+
 const initQueryParams = {
   pageNo: 1,
-  pageSize: 10,
+  pageSize: 20,
   keyword: '',
 };
 const queryParams = reactive({ ...initQueryParams });
-const formItems = ref([
-  {
-    label: '关键字',
-    prop: 'keyword',
-    type: 'input',
-  },
-]);
-const tableColumns = ref<TableColumn[]>([
-  {
-    type: 'index',
-    label: '序号',
-    width: 60,
-  },
-  {
-    label: '标题',
-    prop: 'title',
-    minWidth: 240,
-    showOverflowTooltip: true,
-  },
-  {
-    label: '名称',
-    prop: 'name',
-    minWidth: 240,
-    showOverflowTooltip: true,
-  },
-  {
-    label: '操作',
-    prop: 'action',
-    fixed: 'right',
-    slot: 'action',
-    width: 120,
-  },
-]);
 
-const handleQuery = async () => {
+const dialogVisible = ref(false);
+const currentDefinition = ref<null | SettingDefinition>(null);
+
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
+
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+/** 按关键字过滤并分页切片 */
+async function handleQuery() {
   loading.value = true;
   try {
     const keyword = (queryParams.keyword || '').trim().toLowerCase();
@@ -81,9 +70,10 @@ const handleQuery = async () => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-const loadInit = async () => {
+/** 初始化拉取全部定义 */
+async function loadInit() {
   loading.value = true;
   try {
     allDefinitions.value = (await initSettingDefinitionsApi()) || [];
@@ -92,52 +82,122 @@ const loadInit = async () => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-const handleReset = () => {
+/** 查询（回到第一页） */
+function handleSearch() {
+  queryParams.pageNo = 1;
+  void handleQuery();
+}
+
+/** 关键字回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 重置筛选 */
+function handleReset() {
   Object.assign(queryParams, initQueryParams);
-  handleQuery();
-};
+  void handleQuery();
+}
 
-const handlePagination = (pagination: { limit: number; page: number }) => {
-  queryParams.pageSize = pagination.limit;
-  queryParams.pageNo = pagination.page;
-  handleQuery();
-};
+/** 底栏分页 */
+function handlePagination(payload: { page: number; limit: number }) {
+  queryParams.pageSize = payload.limit;
+  queryParams.pageNo = payload.page;
+  void handleQuery();
+}
 
-const dialogVisible = ref(false);
-const currentDefinition = ref<null | SettingDefinition>(null);
-
-const handleConfig = (row: SettingDefinition) => {
+/** 打开配置弹窗 */
+function handleConfig(row: SettingDefinition) {
   currentDefinition.value = { ...row };
   dialogVisible.value = true;
-};
+}
 
 onMounted(() => {
-  loadInit().then(handleQuery);
+  void loadInit().then(() => handleQuery());
 });
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :show-top-query="true"
-      :show-pagination="true"
-      row-key="id"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #action="{ row }">
-        <ElButton type="primary" link @click.stop="handleConfig(row)"> 配置 </ElButton>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键字">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="标题或名称"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-    </TableLayout>
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="title"
+          label="标题"
+          min-width="240"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.title) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="name"
+          label="名称"
+          min-width="240"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.name) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="120" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton type="primary" link @click.stop="handleConfig(row)">配置</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ConfigDialog v-model:visible="dialogVisible" :definition="currentDefinition" />
   </Page>

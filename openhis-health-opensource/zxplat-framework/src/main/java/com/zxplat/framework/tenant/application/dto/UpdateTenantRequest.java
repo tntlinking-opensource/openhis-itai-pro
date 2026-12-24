@@ -23,5 +23,8 @@ public class UpdateTenantRequest {
 
     private Boolean isActive;
 
+    /** 非空时更新租户管理员；传 0 或负值表示清空（由服务解析）。 */
+    private Long adminUserId;
+
     private String extraProperties;
 }

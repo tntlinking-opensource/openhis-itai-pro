@@ -56,6 +56,12 @@ public class CreateDeptIssueReturnCommand extends BatchCommand<CreateDeptIssueRe
         /** 科室药房位置主键（单端点真源）。 */
         private Long purposeLocationId;
         /**
+         * 科室药房货位主键；该药房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}；同意退领时按该货位加回库存。</p>
+         */
+        private Long purposeLocationStoreId;
+        /**
          * 领用科室（行政 Organization 主键；落库 {@code consuming_organization_id}）。
          *
          * <p>须与源领用单一致，由应用层自原单头带入。</p>

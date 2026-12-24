@@ -14,7 +14,8 @@ import java.math.BigDecimal;
  * 父项 {@link com.zxplat.domain.administration.chargeitem.entity.ChargeItem} 按诊疗子项展开后的逻辑行。
  *
  * <p>院内落<strong>父账单 + 子项账单</strong>（{@code parent_id}）；开立/划价/回显只见父项。
- * 结算/医保调用 {@link ActivityDefinitionPackageChildResolver#allocateChargeSlices} 时有子项只出子项行，
+ * 目录执行次数落多条物理子账单；结算/医保
+ * {@link ActivityDefinitionPackageChildResolver#allocateChargeSlices} 有子项只出子项行（一行一子账单），
  * 金额取子项账单冻价，各行之和等于父 {@code totalPrice}。与医嘱组套（OrderTemplate）无关。</p>
  */
 @Getter

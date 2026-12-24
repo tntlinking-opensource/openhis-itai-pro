@@ -65,6 +65,7 @@ const listKeywordModel = computed({
 const tableForm = ref<{
   applyTime?: string;
   sourceLocationId?: number | string;
+  locationStoreId?: number | string;
 }>({
   sourceLocationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
@@ -81,10 +82,17 @@ const mainPaneRef = ref<InstanceType<typeof ReturnToSupplierMainPane> | null>(nu
 const showWelcomeEmpty = computed(() => selectedOrder.value === null);
 
 function mapSupplierOptions(list: SupplierOptionDto[]): ApiOptionItem[] {
-  return list.map((s) => ({
-    label: String(s.supplierName ?? s.supplierId ?? ''),
-    value: String(s.supplierId ?? ''),
-  }));
+  return list.map((s) => {
+    const item: ApiOptionItem = {
+      label: String(s.supplierName ?? s.supplierId ?? ''),
+      value: String(s.supplierId ?? ''),
+    };
+    const py = String(s.pyStr ?? '').trim();
+    const wb = String(s.wbStr ?? '').trim();
+    if (py) item.pyStr = py;
+    if (wb) item.wbStr = wb;
+    return item;
+  });
 }
 
 function isDraftOrderRow(row?: null | Record<string, unknown>): boolean {
@@ -189,6 +197,7 @@ async function getList() {
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
       applyTimeEnd: dr?.[1],
+      locationStoreId: tableForm.value.locationStoreId,
     });
     orderList.value = [...draftRows, ...(records as Record<string, unknown>[])];
   } catch {
@@ -278,6 +287,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:source-location-id="tableForm.sourceLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"
         :selected-order="selectedOrder"

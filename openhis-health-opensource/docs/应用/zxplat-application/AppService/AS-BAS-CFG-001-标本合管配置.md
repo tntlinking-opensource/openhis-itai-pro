@@ -79,12 +79,15 @@
 | 门诊医生站绑定弹窗 | IF-DOR-12 / IF-DOR-23 | `DoctorStationAdviceOrderBindQueryService` + `advice-draft-bind.service` |
 | 住院医生站开立绑定 | `resolveInpatientDoctorStationAdviceDraftBinds` | **恒空**（**BR-IP-ORD-036** / **§7.7**） |
 | 住院护士执行 bindItems | IF-IP-EXE-01 | 未合管挂住院模板；已合管空（**BR-IP-EXE-013**） |
-| 门诊护士站采血贴 | IF-NUR-02 enrich | `groupSpecimenBarcodePrintTargets`（按 device+groupNo） |
-| 住院护士站采血贴 | IF-IP-EXE-01 enrich | `groupPrintPendingSpecimenBarcodeRows` |
+| 门诊护士站采血贴 | IF-NUR-02 enrich | `groupSpecimenBarcodePrintTargets`（按 **encounterId** + device + groupNo） |
+| 住院护士站采血贴 | IF-IP-EXE-01 enrich | `groupPrintPendingSpecimenBarcodeRows`（行上须带 encounterId） |
 
 ### 7.4 采血条码/贴
 
-- 前端按 `specimenTubeMergeDeviceId` + `specimenTubeMergeGroupNo` 合管分组打印；不同组不合管。
+- 前端按 **`encounterId` + `specimenTubeMergeDeviceId` + `specimenTubeMergeGroupNo`** 合管分组打印；不同组合并键不合管。
+- **条码值**：组内锚点为最小 `serviceRequestId` 对应 `busNo`（与 LIS `applyNo` 一致）；无 `busNo` 时回落该 SR 主键。
+- **硬约束（门诊）**：IF-NUR-02 行 DTO 已下发 `encounterId`；前端 `mapTreatmentLineToExecuteRow` **必须**映入执行行。有合管设备但执行行缺 `encounterId` 时，`resolveSpecimenBarcodePrintGroupKey` **故意**退回 `sr:{requestId}` 逐条打贴（防打印中心多患者勾选跨人误并）；缺映射会表现为「耗材已合管、采血贴仍一项一码」。
+- **拆急（院点）**：开启「合管组内加急项拆出单独打贴」时，`priorityEnum=EM` 行视为无合管、单独成贴。
 
 ### 7.5 Phase 3 LIS 外发合管
 
@@ -97,4 +100,5 @@
 
 | 日期 | 说明 |
 |------|------|
+| 2026-10-20 | **§7.4**：明确采血贴合管键含 `encounterId`；门诊 `mapTreatmentLineToExecuteRow` 须回填（缺则有合管仍逐条）；代码先行回写 |
 | 2026-09-28 | 设备下多合管组；get/save 契约改为 `groups[]`；开嘱/采血贴/LIS 按组聚组 |

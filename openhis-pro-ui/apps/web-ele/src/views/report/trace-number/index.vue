@@ -10,7 +10,7 @@ import type {
 import type { ApiOptionItem } from '#/types/api-response';
 import type { ReportPrintColumnDef } from '#/utils/print/print-report-list';
 
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, toRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@zxplat/common-ui';
@@ -39,6 +39,7 @@ import TraceCodeTooltip from '#/components/trace/trace-code-tooltip.vue';
 import { useRequest } from '#/hooks/use-request';
 import { buildExcelExportColumns } from '#/utils/export/build-excel-export-columns';
 import { downloadBinaryExportFile } from '#/utils/export/download-binary-export';
+import { useAdaptiveLocationStoreFilter } from '#/composables/use-adaptive-location-store-filter';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import {
   REPORT_QUERY_CONTROL,
@@ -72,6 +73,7 @@ interface QueryState {
   pageSize: number;
   queryScope: TraceNumberReportQueryScope;
   locationId?: string;
+  locationStoreId?: string;
   inHospitalStatusEnum?: string;
   traceNoKeyword?: string;
   medicationKeyword?: string;
@@ -119,6 +121,22 @@ const queryParams = reactive<QueryState>({
 });
 
 const isLocationScope = computed(() => queryParams.queryScope === TRACE_QUERY_SCOPE_LOCATION);
+
+const traceStoreFilter = useAdaptiveLocationStoreFilter({
+  resolveParentLocationIds: () => {
+    if (!isLocationScope.value) {
+      return [];
+    }
+    const id = String(queryParams.locationId ?? '').trim();
+    return id ? [id] : [];
+  },
+  locationStoreIdRef: toRef(queryParams, 'locationStoreId'),
+});
+
+async function handleTraceLocationChange() {
+  await traceStoreFilter.reload();
+  handleQuery();
+}
 
 const dateRangeShortcuts = buildReportDateRangeShortcuts();
 
@@ -181,6 +199,10 @@ function buildPageRequest(): PageTraceNumberReportRequest {
     pageSize: queryParams.pageSize,
     queryScope: queryParams.queryScope,
     locationId: locationId || undefined,
+    locationStoreId:
+      isLocationScope.value && traceStoreFilter.visible.value
+        ? traceStoreFilter.preserveForRequest()
+        : undefined,
     inHospitalStatusEnum: queryParams.inHospitalStatusEnum || undefined,
     traceNoKeyword: queryParams.traceNoKeyword?.trim() || undefined,
     medicationKeyword: queryParams.medicationKeyword?.trim() || undefined,
@@ -330,6 +352,7 @@ function handleQueryScopeChange() {
 /** 重置筛选并回到第一页。 */
 function handleReset() {
   queryParams.locationId = undefined;
+  traceStoreFilter.clear();
   queryParams.inHospitalStatusEnum = undefined;
   queryParams.traceNoKeyword = undefined;
   queryParams.medicationKeyword = undefined;
@@ -403,6 +426,7 @@ watch(
   (scope) => {
     if (scope !== TRACE_QUERY_SCOPE_LOCATION) {
       queryParams.locationId = undefined;
+  traceStoreFilter.clear();
     }
   },
 );
@@ -415,7 +439,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryParams as Record<string, unknown>">
@@ -442,13 +466,33 @@ onMounted(async () => {
                 filterable
                 placeholder="请选择库房"
                 :class="REPORT_QUERY_CONTROL"
-                @change="handleQuery"
+                @change="handleTraceLocationChange"
               >
                 <ElOption
                   v-for="item in toSelectOptions(locationOptions)"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem
+              v-if="isLocationScope && traceStoreFilter.visible.value"
+              label="货位"
+            >
+              <ElSelect
+                v-model="queryParams.locationStoreId"
+                clearable
+                filterable
+                placeholder="请选择货位"
+                :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+              >
+                <ElOption
+                  v-for="item in traceStoreFilter.locationStoreOptions.value"
+                  :key="String(item.value)"
+                  :label="item.label"
+                  :value="String(item.value)"
                 />
               </ElSelect>
             </ElFormItem>
@@ -503,6 +547,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="flowDateRange"
                 type="daterange"
+                unlink-panels
                 value-format="YYYY-MM-DD"
                 range-separator="至"
                 start-placeholder="开始"
@@ -596,6 +641,19 @@ onMounted(async () => {
               >
                 <template #default="{ row }">
                   {{ formatText(row.currentLocationNames) }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                v-if="isLocationScope && traceStoreFilter.visible.value"
+                prop="currentLocationStoreName"
+                label="当前货位"
+                min-width="100"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ formatText(row.currentLocationStoreName) }}
                 </template>
               </ElTableColumn>
               <ElTableColumn

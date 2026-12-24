@@ -6,6 +6,7 @@ package com.zxplat.application.medicaltech.charging.assembler;
 
 import com.zxplat.application.medicaltech.charging.dto.MedicalTechDeviceCatalogRowDto;
 import com.zxplat.application.shared.product.ClinicalCatalogPriceResolver;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
 import com.zxplat.domain.administration.chargeitemdefinition.entity.ChargeItemDefinition;
@@ -40,6 +41,9 @@ public class MedicalTechChargingCatalogAssembler {
 
     /** 产品定义展示读模型批量装载。 */
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
+
+    /** 药耗售价策略。 */
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
 
     /**
      * 按活动定义产品页装配医技诊疗选品行（无批号/库房；单位槽默认包装）。
@@ -162,13 +166,14 @@ public class MedicalTechChargingCatalogAssembler {
                 net = BigDecimal.ZERO;
             }
             dto.setAvailableQty(net);
-            Map<String, ChargeItemDefinition> lotPriceIndex =
-                this.clinicalCatalogPriceResolver.indexLotNumberPriceRows(lines);
-            ChargeItemDefinition lotPrice = this.clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
-                lotPriceIndex, inv.getLotNumber());
-            // 无批号价则回落参考售价，避免空单价进目录
-            if (lotPrice == null) {
+            ChargeItemDefinition lotPrice;
+            if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
                 lotPrice = this.clinicalCatalogPriceResolver.selectReferenceSalePriceLine(lines);
+            } else {
+                Map<String, ChargeItemDefinition> lotPriceIndex =
+                    this.clinicalCatalogPriceResolver.indexLotNumberPriceRows(lines);
+                lotPrice = this.clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
+                    lotPriceIndex, inv.getLotNumber());
             }
             if (lotPrice != null) {
                 dto.setUnitPrice(lotPrice.getPriceValue());
@@ -195,8 +200,10 @@ public class MedicalTechChargingCatalogAssembler {
         if (selected != null) {
             selectedPriceTypeCode = selected.getPriceTypeCode();
         }
+        // 策略1：药耗槽锚目录 SALE，避免无价类时回落批号价型
+        boolean catalogSaleStrategy = this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy();
         String bandPricingUnitCode = ProductDefinitionCatalogUnitBandsAssembler
-            .resolveDoctorStationBandPricingUnitCode(productRow, selectedPriceTypeCode);
+            .resolveDoctorStationBandPricingUnitCode(productRow, selectedPriceTypeCode, catalogSaleStrategy);
         List<ProductDefinitionCatalogUnitBandDto> bands =
             ProductDefinitionCatalogUnitBandsAssembler.buildDoctorStationBands(
                 productRow, bandPricingUnitCode, dto.getUnitPrice());
@@ -229,8 +236,9 @@ public class MedicalTechChargingCatalogAssembler {
         if (selected != null) {
             selectedPriceTypeCode = selected.getPriceTypeCode();
         }
+        boolean catalogSaleStrategy = this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy();
         String bandPricingUnitCode = ProductDefinitionCatalogUnitBandsAssembler
-            .resolveDoctorStationBandPricingUnitCode(productRow, selectedPriceTypeCode);
+            .resolveDoctorStationBandPricingUnitCode(productRow, selectedPriceTypeCode, catalogSaleStrategy);
         List<ProductDefinitionCatalogUnitBandDto> bands =
             ProductDefinitionCatalogUnitBandsAssembler.buildDoctorStationBands(
                 productRow, bandPricingUnitCode, dto.getUnitPrice());

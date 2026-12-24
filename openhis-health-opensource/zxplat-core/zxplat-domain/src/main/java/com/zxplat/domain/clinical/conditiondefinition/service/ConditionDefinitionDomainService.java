@@ -422,11 +422,34 @@ public class ConditionDefinitionDomainService {
             if (code == null || name == null) {
                 continue;
             }
-            YbConditionImportRowCommand normalized = new YbConditionImportRowCommand();
-            normalized.setConditionCode(code);
-            normalized.setName(name);
-            normalized.setPyStr(trimToNull(row.getPyStr()));
-            byCode.put(code, normalized);
+            // 中医病/证「可选词」拆成多条目录：主名保留原码；别名用 原码#短名，yb_no 仍为原码
+            List<String> shortNames =
+                com.zxplat.domain.clinical.conditiondefinition.support.TcmOptionalNameSupport.expand(name);
+            if (shortNames.isEmpty()) {
+                shortNames = List.of(name);
+            }
+            String ybNo = trimToNull(row.getYbNo());
+            if (ybNo == null) {
+                ybNo = code;
+            }
+            String pyStr = trimToNull(row.getPyStr());
+            for (int i = 0; i < shortNames.size(); i++) {
+                String shortName = trimToNull(shortNames.get(i));
+                if (shortName == null) {
+                    continue;
+                }
+                String rowCode = i == 0
+                    ? code
+                    : com.zxplat.domain.clinical.conditiondefinition.support.TcmOptionalNameSupport
+                        .altConditionCode(code, shortName);
+                YbConditionImportRowCommand normalized = new YbConditionImportRowCommand();
+                normalized.setConditionCode(rowCode);
+                normalized.setName(shortName);
+                normalized.setYbNo(ybNo);
+                // 助记码仅挂在主名行；别名行按短名重建
+                normalized.setPyStr(i == 0 ? pyStr : null);
+                byCode.put(rowCode, normalized);
+            }
         }
         if (byCode.isEmpty()) {
             return 0;

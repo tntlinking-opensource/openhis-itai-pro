@@ -2,7 +2,7 @@
 
 > **限界上下文**：基础数据 · 诊疗项目目录\
 > **聚合类型**：实体聚合\
-> **版本**：v1.5.1 · **日期**：2026-10-07
+> **版本**：v1.5.2 · **日期**：2026-10-27
 
 ## 1. 概述
 
@@ -184,12 +184,13 @@
 
 #### 6.2.1a 按诊疗定义解析可命中规则列表（`listExecutionRulesForActivityResolution`）
 
-- **业务意义**：医生站开立诊疗时加载可选执行科室/地点规则：**单品 + 匹配业务类型层 + 同诊疗大类默认**。未维护类型层时与仅「单品 + 大类」一致。
-- **边界说明**：只读；须由应用层先解析诊疗定义的 `categoryCode` 与 `activityTypeCode`（`type_enum`）再调用。
+- **业务意义**：医生站开立诊疗时加载可选执行科室/地点规则：**单品 + 匹配业务类型层 + 同诊疗大类默认**，且仅返回**评核时刻落在生效时段内**的行。未维护类型层时与仅「单品 + 大类」一致。
+- **边界说明**：只读；须由应用层先解析诊疗定义的 `categoryCode` 与 `activityTypeCode`（`type_enum`）再调用。重载可显式传 `atTime`；`null` 时用服务器当前 `LocalTime`（与取药科室同口径）。
 - **查询范围**：本表未软删行。
-- **过滤口径**：`organization_id = 开立科室` **AND**（`activity_definition_id = 入参` **OR**（`activity_definition_id IS NULL` **AND** `activity_category_code = 入参大类` **AND**（`activity_type_code IS NULL` **OR** `activity_type_code = 入参业务类型`）））。其它业务类型行不进入候选。
-- **组装规则**：合并去重后按 **单品 → 类型层 → 大类**，再按优先级升序、`display_order`、`id`。
+- **过滤口径**：`organization_id = 开立科室` **AND**（`activity_definition_id = 入参` **OR**（`activity_definition_id IS NULL` **AND** `activity_category_code = 入参大类` **AND**（`activity_type_code IS NULL` **OR** `activity_type_code = 入参业务类型`）））**AND** 当日 `start_time`/`end_time` 闭区间覆盖评核时刻（双空=全天）。其它业务类型行不进入候选；时段外返回空列表，由应用层按 **BR-ACT-EXEC-005** 回落开立科室。
+- **组装规则**：合并去重且时段命中后按 **单品 → 类型层 → 大类**，再按优先级升序、`display_order`、`id`。
 - **返回约束**：规则列表；未绑单品行 `activityDefinitionId` 为 `null`；大类默认行 `activityTypeCode` 为 `null`。
+- **消费方**：门诊/住院 IF-DOR-19 下拉；申请单落库优先走 **§6.2.2 `findByActivityAndTime`** 取单条命中。
 
 #### 6.2.2 按活动定义与时间窗查询单条命中（`findByActivityAndTime`）
 
@@ -328,6 +329,7 @@ Encounter(就诊) → ServiceRequest(服务申请) → ActivityExecutionLocation
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.5.2 | 2026-10-27 | **代码先行回写**：`listExecutionRulesForActivityResolution` 按评核时刻过滤时段（`atTime` 可空→now）；申请单落库接 `findByActivityAndTime`；与取药科室时段口径对齐 |
 | v1.5.1 | 2026-10-07 | **配置下拉口径**：`listActivityTypeOptionsByCategory` 按大类目录实际 `type_enum` 出选项（检查→CT/DR），排除与大类同名类型 |
 | v1.5.0 | 2026-10-07 | **代码先行回写**：可选业务类型层 `activity_type_code`（术语 `activity_type_code`）；匹配序单品 → 类型 → 大类；BR-ACT-EXEC-001 第三粒度；未配类型层与 v1.4 行为一致 |
 | v1.4.0 | 2026-09-19 | **WH-EXE001 收口**：左树仅门诊/住院，执行科室仅护士站/医技；无规则时医生站回落开立科室（BR-ACT-EXEC-004/005）；误配历史规则软删；急诊/体检单独分类（`EMERGENCY`/`PEIS`）不进配置页 |

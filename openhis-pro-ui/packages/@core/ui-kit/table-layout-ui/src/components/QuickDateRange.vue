@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 通用日期区间：单框 + 面板左侧快捷项（今天/昨天/本周…），不再外挂「自定义时间段」下拉。
+ */
 import type { QuickDateRangeProps } from '../types/QuickDateRange.d';
 
 import { computed, ref, watch } from 'vue';
@@ -25,14 +28,12 @@ const emit = defineEmits<{
 const innerValue = ref<string[]>(
   props.modelValue && props.modelValue.length > 0 ? [...props.modelValue] : [],
 );
-const quickType = ref<string>('custom');
 
 watch(
   () => props.modelValue,
   (val) => {
     if (!val || val.length === 0) {
       innerValue.value = [];
-      quickType.value = 'custom';
     } else {
       innerValue.value = [...val];
     }
@@ -41,125 +42,97 @@ watch(
 );
 
 const datePickerStyle = computed(() => {
-  return Object.assign({ width: '300px' }, props.datePickerStyle || {});
+  return Object.assign({ width: '260px' }, props.datePickerStyle || {});
 });
 
-function formatDate(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  const h = String(date.getHours()).padStart(2, '0');
-  const i = String(date.getMinutes()).padStart(2, '0');
-  const s = String(date.getSeconds()).padStart(2, '0');
-  return `${y}-${m}-${d} ${h}:${i}:${s}`;
+/** 是否需要时分秒（valueFormat 含 HH/mm/ss） */
+const useDateTimeBounds = computed(() => /H{1,2}|m{1,2}|s{1,2}/.test(props.valueFormat || ''));
+
+/** 本地日 0 点 */
+function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0);
 }
 
-function getToday() {
+/** 本地日末或当前时刻：含时分秒格式时取当天 23:59:59；纯日期格式取日起点即可 */
+function endOfDay(d: Date): Date {
+  if (useDateTimeBounds.value) {
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 23, 59, 59);
+  }
+  return startOfDay(d);
+}
+
+/** 今天区间 */
+function rangeToday(): [Date, Date] {
   const today = new Date();
-  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 0, 0, 0);
-  const end = today;
-  return [formatDate(start), formatDate(end)];
+  return [startOfDay(today), endOfDay(today)];
 }
 
-function getYesterday() {
+/** 昨天区间 */
+function rangeYesterday(): [Date, Date] {
   const today = new Date();
-  const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
-  const s = formatDate(d);
-  return [s, s];
+  const y = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  return [startOfDay(y), endOfDay(y)];
 }
 
-function getThisWeek() {
-  const today = new Date();
-  const day = today.getDay() || 7; // 周日返回 7
-  const monday = new Date(today);
-  monday.setDate(today.getDate() - day + 1);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-  return [formatDate(monday), formatDate(sunday)];
-}
-
-function getLastWeek() {
+/** 本周（周一～周日） */
+function rangeThisWeek(): [Date, Date] {
   const today = new Date();
   const day = today.getDay() || 7;
-  const lastMonday = new Date(today);
-  lastMonday.setDate(today.getDate() - day - 6);
-  const lastSunday = new Date(lastMonday);
-  lastSunday.setDate(lastMonday.getDate() + 6);
-  return [formatDate(lastMonday), formatDate(lastSunday)];
+  const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - day + 1);
+  const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+  return [startOfDay(monday), endOfDay(sunday)];
 }
 
-function getLast30Days() {
+/** 上周（周一～周日） */
+function rangeLastWeek(): [Date, Date] {
   const today = new Date();
-  const end = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  const start = new Date(end);
-  start.setDate(end.getDate() - 29);
-  return [formatDate(start), formatDate(end)];
+  const day = today.getDay() || 7;
+  const lastMonday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - day - 6);
+  const lastSunday = new Date(
+    lastMonday.getFullYear(),
+    lastMonday.getMonth(),
+    lastMonday.getDate() + 6,
+  );
+  return [startOfDay(lastMonday), endOfDay(lastSunday)];
 }
 
-function getThisMonth() {
+/** 本月 */
+function rangeThisMonth(): [Date, Date] {
   const today = new Date();
   const start = new Date(today.getFullYear(), today.getMonth(), 1);
   const end = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-  return [formatDate(start), formatDate(end)];
+  return [startOfDay(start), endOfDay(end)];
 }
 
-function getLastMonth() {
+/** 上月 */
+function rangeLastMonth(): [Date, Date] {
   const today = new Date();
   const start = new Date(today.getFullYear(), today.getMonth() - 1, 1);
   const end = new Date(today.getFullYear(), today.getMonth(), 0);
-  return [formatDate(start), formatDate(end)];
+  return [startOfDay(start), endOfDay(end)];
 }
 
-function handleQuickChange(val: string) {
-  if (val === 'custom') {
-    // 自定义时间段，清空日期值
-    innerValue.value = [];
-    emit('update:modelValue', []);
-    emit('change', []);
-    return;
-  }
-  let range: string[] = [];
-  switch (val) {
-    case 'last30Days': {
-      range = getLast30Days();
-      break;
-    }
-    case 'lastMonth': {
-      range = getLastMonth();
-      break;
-    }
-    case 'lastWeek': {
-      range = getLastWeek();
-      break;
-    }
-    case 'thisMonth': {
-      range = getThisMonth();
-      break;
-    }
-    case 'thisWeek': {
-      range = getThisWeek();
-      break;
-    }
-    case 'today': {
-      range = getToday();
-      break;
-    }
-    case 'yesterday': {
-      range = getYesterday();
-      break;
-    }
-    default: {
-      range = [];
-    }
-  }
-  innerValue.value = range;
-  emit('update:modelValue', range);
-  emit('change', range);
+/** 近 N 个自然月：N 个月前 1 号～今天 */
+function rangeRecentMonths(monthCount: number): [Date, Date] {
+  const today = new Date();
+  const start = new Date(today.getFullYear(), today.getMonth() - (monthCount - 1), 1);
+  return [startOfDay(start), endOfDay(today)];
 }
+
+/** 面板快捷项（与业务页 buildDefaultDateRangeShortcuts 口径对齐） */
+const shortcuts = computed(() => [
+  { text: '今天', value: rangeToday },
+  { text: '昨天', value: rangeYesterday },
+  { text: '本周', value: rangeThisWeek },
+  { text: '上周', value: rangeLastWeek },
+  { text: '本月', value: rangeThisMonth },
+  { text: '上月', value: rangeLastMonth },
+  { text: '近三月', value: () => rangeRecentMonths(3) },
+  { text: '近半年', value: () => rangeRecentMonths(6) },
+  { text: '近一年', value: () => rangeRecentMonths(12) },
+]);
 
 function handleDateChange(val: null | string[]) {
-  // 用户手动选择时间段时，将预设切换为自定义
-  quickType.value = 'custom';
   innerValue.value = val || [];
   emit('update:modelValue', innerValue.value);
   emit('change', innerValue.value);
@@ -167,33 +140,18 @@ function handleDateChange(val: null | string[]) {
 </script>
 
 <template>
-  <div class="inline-flex items-center gap-2">
-    <el-select
-      v-model="quickType"
-      class="!w-[130px]"
-      :disabled="(attrs as any)?.disabled"
-      @change="handleQuickChange"
-    >
-      <el-option label="自定义时间段" value="custom" />
-      <el-option label="今天" value="today" />
-      <el-option label="昨天" value="yesterday" />
-      <el-option label="本周" value="thisWeek" />
-      <el-option label="上周" value="lastWeek" />
-      <el-option label="本月" value="thisMonth" />
-      <el-option label="上月" value="lastMonth" />
-      <el-option label="最近30日" value="last30Days" />
-    </el-select>
-    <el-date-picker
-      v-model="innerValue"
-      type="daterange"
-      range-separator="-"
-      :start-placeholder="startPlaceholder || '开始日期'"
-      :end-placeholder="endPlaceholder || '结束日期'"
-      :value-format="valueFormat"
-      :clearable="clearable"
-      :style="datePickerStyle"
-      v-bind="attrs"
-      @change="handleDateChange"
-    />
-  </div>
+  <el-date-picker
+    v-model="innerValue"
+    type="daterange"
+    range-separator="-"
+    :start-placeholder="startPlaceholder || '开始日期'"
+    :end-placeholder="endPlaceholder || '结束日期'"
+    :value-format="valueFormat"
+    :clearable="clearable"
+    :style="datePickerStyle"
+    unlink-panels
+    v-bind="attrs"
+    :shortcuts="shortcuts"
+    @change="handleDateChange"
+  />
 </template>

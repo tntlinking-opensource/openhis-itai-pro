@@ -32,6 +32,16 @@ export interface ListNurseStationOrderExecuteRequest {
    * 无类目 25 / 同单号池兼容。
    */
   anesthesiaApplyOnly?: boolean;
+  /**
+   * 手术申请范围（与后端 BR-IP-SUR-WS-005 对齐）：
+   * true=仅手术本体（类目 24 / 挂靠 PD / 手术嘱托，含已签发 ACTIVE 只读）；false/不传=排除手术。
+   * 术前嘱托不进（普通嘱托）。
+   */
+  surgeryApplyOnly?: boolean;
+  /**
+   * 手术工作站列表：true=保留手术待执槽并含 ACTIVE 待校；普通护士站勿传（靠 surgeryApplyOnly 只读看 ACTIVE）。
+   */
+  surgeryWorkstationList?: boolean;
 }
 
 /**
@@ -168,6 +178,21 @@ export interface NurseStationOrderExecuteRowDto {
   /** 校对科室展示名（执行科室，与后端 performerCheckOrgDisplay 对齐） */
   performerCheckOrgDisplay?: string;
   performerLocationDisplay?: string;
+  /**
+   * 诊疗执行科室组织主键（检查/检验申请单开立科室；打印中心筛选）。
+   * 保持字符串，禁止 Number()。
+   */
+  executionOrgId?: string;
+  /** 诊疗执行科室展示名 */
+  executionOrgName?: string;
+  /**
+   * 医技计划执行次数（仅执行科室=TECH 的诊疗行；非 TECH 可空；BR-IP-ORD-038）
+   */
+  techPlannedExecutionCount?: number | null;
+  /** 医技侧已完成次数 */
+  techCompletedCount?: number | null;
+  /** 医技侧已取消次数 */
+  techCancelledCount?: number | null;
   categoryEnum?: string;
   /** 类型列展示：药品/诊疗/出院/转科/护理/嘱托（与校对同源） */
   orderKindDisplay?: string;
@@ -195,6 +220,8 @@ export interface NurseStationOrderExecuteRowDto {
   prescriptionNo?: string;
   /** 申请业务号（采血贴/LIS applyNo；缺省前端回落 orderId） */
   busNo?: string;
+  /** 诊疗目录业务编码（采血费等内置项；与申请 busNo 不同） */
+  catalogBusNo?: string;
   /** 方内全部药品申请 id（整方执行扩行） */
   lineRequestIds?: string[];
   sufferingFlag?: boolean;
@@ -204,6 +231,8 @@ export interface NurseStationOrderExecuteRowDto {
   /** 合管检验设备主键（采血贴分组） */
   specimenTubeMergeDeviceId?: string;
   specimenTubeMergeGroupNo?: number | string;
+  /** 合管耗材采血管颜色文案（如「紫」） */
+  tubeColorText?: string;
   /** 医嘱优先级 code（加急=EM） */
   priorityEnum?: string;
   /** 是否皮试药（仅药嘱） */
@@ -212,6 +241,19 @@ export interface NurseStationOrderExecuteRowDto {
   skinTestOutcomeCode?: string;
   /** 皮试临床状态展示文案（如 阳性 / 阴性） */
   skinTestOutcomeText?: string;
+  /**
+   * 术前嘱托锚定的术式 requestId；有值=手术申请开立的嘱托（非普通嘱托）。
+   * 仅勾选「手术」可见；禁止计入「嘱托」项目类型筛选。
+   */
+  basedOnServiceRequestId?: string;
+  /**
+   * 嘱托细分类型（SURGERY=手术嘱托→「手术」筛选；SELF_BROUGHT_MED 等仍属「嘱托」）。
+   */
+  entrustTypeEnum?: string;
+  /**
+   * 手术本体只读（普通护士站签发后可见不可执行；手术工作站为 false）。
+   */
+  surgeryBodyReadOnly?: boolean;
 }
 
 /** 按就诊分组的医嘱列表 */
@@ -266,5 +308,21 @@ export interface SkipNurseStationOrderSlotsRequest {
 
 export interface SkipNurseStationOrderSlotsResponse {
   success?: boolean;
+  processedCount?: number;
+}
+
+/** 批量取消不执行（IF-IP-EXE-05）：净 STOPPED → CANCEL 对冲，槽位回待执行 */
+export interface CancelSkippedNurseStationOrderSlotsRequest {
+  encounterIds: string[];
+  /** 不执行 Tab 勾选槽位的净 STOPPED procedureId */
+  procedureIds: string[];
+  /** 取消不执行原因 */
+  statusReasonText: string;
+}
+
+export interface CancelSkippedNurseStationOrderSlotsResponse {
+  success?: boolean;
+  /** 成功对冲的原 STOPPED procedureId */
+  cancelledSkippedProcedureIds?: string[];
   processedCount?: number;
 }

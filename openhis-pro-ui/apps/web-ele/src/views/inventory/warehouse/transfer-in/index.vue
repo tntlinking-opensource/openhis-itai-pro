@@ -1,4 +1,4 @@
-<!-- 药库调拨入库：工作站 + 侧栏 + 右侧明细（只读壳单）。 -->
+<!-- 鑽簱璋冩嫧鍏ュ簱锛氬伐浣滅珯 + 渚ф爮 + 鍙充晶鏄庣粏锛堝彧璇诲３鍗曪級銆?-->
 <script lang="ts" setup>
 import type { ApiOptionItem } from '#/types/api-response';
 
@@ -46,7 +46,7 @@ const listKeywordModel = computed({
   },
 });
 
-const tableForm = ref<{ purposeLocationId?: number | string }>({
+const tableForm = ref<{ purposeLocationId?: number | string; locationStoreId?: number | string; }>({
   purposeLocationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
 const cabinetListOptions = ref<Record<string, unknown>[]>([]);
@@ -105,6 +105,7 @@ async function getList() {
       typeEnum: WHS_TRANSFER_IN_TYPE_ENUM,
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
+      locationStoreId: tableForm.value.locationStoreId,
       applyTimeEnd: dr?.[1],
     });
     orderList.value = records as Record<string, unknown>[];
@@ -154,6 +155,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:filter-location-id="tableForm.purposeLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"
         :selected-order="selectedOrder"

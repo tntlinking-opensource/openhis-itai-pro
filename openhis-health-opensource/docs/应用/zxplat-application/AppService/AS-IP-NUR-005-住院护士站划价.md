@@ -2,9 +2,9 @@
 
 > **文档职责**：工作台右侧「住院记账」模块契约——**划价确费**（直接划价 + 已划价列表 + **取消划价**）与**医嘱计费**（医嘱补费）两个**独立操作区**；选品、确认划价、多患者批量写路径；**诊疗划价写 Procedure**（耗材仍不写）；**不校验库存**；**不做部分数量冲销**。
 >
-> **页面边界**：**本模块**——`划价确费` Tab（已划价列表、批量直接划价）、`医嘱计费` Tab（父医嘱列表、补费弹窗）；选品目录两模式共用。**患者上下文**在 **AS-IP-NUR-001**；**医嘱校对/执行**分别在 **AS-IP-NUR-003** / **AS-IP-NUR-004**。**费用明细** Tab 本期不在本文 IF 范围。
+> **页面边界**：**本模块**——`划价确费` Tab（已划价列表、批量直接划价）、`医嘱计费` Tab（父医嘱列表、补费弹窗）；选品目录两模式共用。**目标态**：**无**「手麻计费」Tab——**手术**挂主术式补费迁 **AS-IP-SUR-WS-001**（**BR-IP-PRC-036/037**）；**麻醉**为工作站**直接划价**迁 **AS-IP-ANES-WS-001**（无父项，`anesthesia-pricing`）。**患者上下文**在 **AS-IP-NUR-001**；**医嘱校对/执行**分别在 **AS-IP-NUR-003** / **AS-IP-NUR-004**。**费用明细** Tab 本期不在本文 IF 范围。
 >
-> **编码**：AS-IP-NUR-005 · **版本**：v2.24 · **日期**：2026-10-17
+> **编码**：AS-IP-NUR-005 · **版本**：v2.38 · **日期**：2026-11-19
 
 ---
 
@@ -15,7 +15,8 @@
 | 维度 | 说明 |
 | --- | --- |
 | **在内** | IF-IP-PRC-01 划价选品目录（诊疗+耗材，**无药品**）；IF-IP-PRC-02 **直接划价**确认（可多患者、多行，**禁止**夹带补费行）；IF-IP-PRC-03 **医嘱补费**父医嘱列表（无时间点；**含停嘱**）；IF-IP-PRC-04 **医嘱补费**确认（可多患者、多行，**禁止**夹带直接划价行）；IF-IP-PRC-05 **已划价列表**（直接+补费统一展示；可多患者）；IF-IP-PRC-06 **取消划价**（已划价列表多选整行还原）；IF-IP-PRC-07 **修改划价客户可见时间**（已划价列表多选批量改展示轴） |
-| **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；医嘱校对（**AS-IP-NUR-003**）；医嘱执行（**AS-IP-NUR-004**）；医生开立/签发/签退（**AS-IP-DOR-003**）；**费用明细** Tab（**AS-IP-NUR-006**）；账户余额/费别展示（列表不返回）；**部分数量冲销**（老系统 `deleteInNurseBilling` 冲销分支）；**耗材划价 Procedure**；划价时**库存校验**；批次 **`signCode`**；药品划价 |
+| **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；医嘱校对（**AS-IP-NUR-003**）；医嘱执行（**AS-IP-NUR-004**）；医生开立/签发/签退（**AS-IP-DOR-003**）；**费用明细** Tab（**AS-IP-NUR-006**）；**手术挂主术式补费**（**AS-IP-SUR-WS-001**）；**麻醉直接划价**（**AS-IP-ANES-WS-001**）；账户余额/费别展示（列表不返回）；**部分数量冲销**；**耗材划价 Procedure**；划价库存 Gate；批次 **`signCode`**；药品划价 |
+| **边界** | 护士站不承载手术/麻醉划价入口；手术站 IF-04 挂主术式；麻醉站 IF-02 直接划价按类型分轨；**历史 Charge 不刷**，列表只认 `generate_source` |
 | **涉及域** | ServiceRequest；DeviceRequest；DeviceDispense；ChargeItem；ChargeItemDefinition；ProductDefinition；ActivityDefinition；InpatientOrderLookupLoader（住院医嘱列表骨架）；Encounter |
 | **编排权威** | 以本文 **§2、§4** 为准；写侧对齐住院护士 `addInNurseBilling` 诊疗语义（**写 Procedure**；去除 signCode、冲销分支）；耗材仍不写 Procedure |
 
@@ -35,13 +36,13 @@
 | **护士划价标识** | 新建请求/费用 `generate_source_enum = nurse-pricing`；**诊疗**执行事实由 Procedure 承载；**耗材**仍仅由 DeviceRequest/Dispense 表达 |
 | **长临** | 护士新建划价行**一律临时**（`therapy_enum = TEMPORARY`）；父医嘱列表可展示长临，但补费产出仍为临时 |
 | **选品范围** | **诊疗**（`wkf_activity_definition`）+ **耗材**（`adm_device_definition`）；**禁止**药品目录行 |
-| **选品目录上下文** | **IF-IP-PRC-01** 为目录检索；耗材库存按就诊**住院科室取药模板**解析候选耗材房（建议传 `encounterId`）；**不**按登录人岗位管辖药房；患者/账户上下文仍在**确认划价**（IF-02/04）与**列表**（IF-03/05）使用 |
+| **选品目录上下文** | **IF-IP-PRC-01** 为目录检索；耗材取药模板键**三轨独立**：护士站=就诊住院科室；麻醉站=`anesthesia-pricing`→登录麻醉室；手术站=`surgery-pricing`→登录手术室（均须住院分类并可配取药科室）；**仅加手麻分支，护士默认不变**；**不**按登录人岗位管辖药房；**不**改医生开药/护士执行 |
 | **确认划价** | 无暂存/签发；一次提交即落库（Request + Charge；耗材另建 Dispense） |
 | **取消划价（UI：冲销）** | 对已划价列表勾选行做**整行冲销留痕**（保留 Request 完成态；原 Charge 保留 + 负向冲销行；`refund_id` 链回原行）；**非**部分数量冲销；仅当费用仍为 **待结算** 且尚未冲销时可操作；**不影响**补费父医嘱；界面按钮文案为 **「冲销」** |
 | **直接划价** | 无 `based_on_*`；在 **划价确费** Tab 发起 |
 | **医嘱补费** | 每条须父医嘱锚点 `orderType ∈ {MED_REQUEST,SERVICE_REQUEST}` + `requestId`；写入 `based_on_table` + `based_on_id`：`med_medication_request` / `wkf_service_request`；在 **医嘱计费** Tab 发起 |
-| **父医嘱列表基线** | `generate_source_enum = doctor-prescription`；`order_type ∈ {MED_REQUEST,SERVICE_REQUEST}`；**含** `VERIFIED`、**含** `STOPPED`、**含**长临；**无**计划时间点/槽位/频次展开；**不含**护士划价来源行作父医嘱 |
-| **已划价列表** | `generate_source_enum = nurse-pricing` 的诊疗/耗材请求 + 关联费用态；`based_on_id` 非空视为**补费**，否则**直接划价** |
+| **父医嘱列表基线** | `generate_source_enum = doctor-prescription`；`order_type ∈ {MED_REQUEST,SERVICE_REQUEST}`；**含** `VERIFIED`、**含** `STOPPED`、**含**长临；**无**计划时间点/槽位/频次展开；**不含**护士划价来源行作父医嘱；**不含**主术式/麻醉诊疗父项（迁 **AS-IP-SUR-WS-001** / **AS-IP-ANES-WS-001** 划价，防与护士划价串入口） |
+| **已划价列表** | Request 骨架仍可为护士划价写表；**列表按 Charge `generate_source` 三方分轨**——护士站默认仅 `nurse-pricing`；手术/麻醉工作站分别传 `surgery-pricing`/`anesthesia-pricing`（**BR-IP-PRC-015**）；`based_on_id` 非空视为**补费**，否则**直接划价** |
 | **划价客户可见时间** | 列表列 `pricedTime` 与时间区间过滤所用的**展示轴**（**非** `created_at`）：**诊疗**=净剩 COMPLETED Procedure.`recorded_time`；**耗材**=主发放 `dispense_time`（无则 `prepare_time`）。**确认划价**（IF-02/04）可选整批 `pricingTime` 直接写入该展示轴（空则当前时刻）；改时（IF-IP-PRC-07）**只动**该展示轴；**不改** Procedure.`occurrence_time`、Charge.`occurrence_time`、Request 创建/开立时间 |
 | **多患者批量** | 列表 IF 支持 `encounterIds` 批量；写 IF 一批可含**多个就诊**多行；**同一 IF 内**整批事务，失败**整批回滚** |
 | **诊断** | **本期不支持**划价绑定诊断（写路径不传 `encounterDiagnosisId`） |
@@ -84,25 +85,26 @@
 | **BR-IP-PRC-002** | 选品目录：仅**有效**目录行；`pricingFlag=1` **排除药品**；`product_table_name` 仅 **诊疗+耗材** 物理表 | 01 |
 | **BR-IP-PRC-003** | **统一目录查价**（同 **BR-ORD-001** / `ClinicalCatalogPriceResolver`）；**废止**租户「医嘱定价来源」及请求字段 `pricingSourceCode` | 01、02、04 |
 | **BR-IP-PRC-004** | 直接划价写：每行**不得**带父医嘱锚点；**不得**与补费行混批 | 02 |
-| **BR-IP-PRC-005** | 补费写：每行**必须**带父锚点 `orderType`+`requestId`；父须为 **doctor-prescription** 药/诊且可加载；写入 `based_on_table`/`based_on_id`；**不得**与直接划价行混批 | 04 |
+| **BR-IP-PRC-005** | 补费写：每行**必须**带父锚点 `orderType`+`requestId`；父须为 **doctor-prescription** 药/诊且可加载；写入 `based_on_table`/`based_on_id`；**不得**与直接划价行混批；普通父项状态 **VERIFIED/STOPPED**；**手术**主术式见 **BR-IP-PRC-036**；**麻醉诊疗/AA 禁止作父项** | 04 |
 | **BR-IP-PRC-006** | 新建划价请求**一律临时**；`generate_source_enum = nurse-pricing` | 02、04 |
 | **BR-IP-PRC-007** | **诊疗**划价：请求 **VERIFIED** → **Procedure create→start→挂主执行人→complete**（`category_enum=TEMPORARY`；**`org_id`=登录工作科室**；**`recorder_id`/主执行人=当前登录医务人员**；主执行人须在 COMPLETED 前挂入，对齐 **DM-CLN-004** `assertPerformerAppendable`）→ 费用 **PENDING_SETTLEMENT** 并挂 `procedure_id`（**不进**校对 Tab） | 02、04 |
 | **BR-IP-PRC-008** | **耗材**划价：请求 **COMPLETED** + 指定库房 → 生成 Dispense → **`finalizeInpatientTemporaryPathDispense`**（**BR-IP-PRC-019**）：**关**→**PREPARED**（操作人=配药人）；**开**→定批+**COMPLETED**+合并扣库 → 费用 **PENDING_SETTLEMENT**（**仅** `device_req_id`）。定批：写项/`DeviceRequest.lotNumber` **有值**须锁该批，**禁止** FIFO 改批；**空**则按库房效期 FIFO；同事务多行待扣预减账面，禁止重复抢同一库存行 | 02、04 |
 | **BR-IP-PRC-019** | **耗材是否自动扣库**（`deviceAutoInventoryDeductSwich`，`SettingDefinitionEnum`）：住院划价/绑定执行/医技划价共用 **`DeviceDispenseNurseWorkflowOrchestrator`**；**开**时按 **BR-IP-PRC-008** 锁批或 FIFO 定批后 COMPLETED+合并扣库；**DeviceRequest** 状态不因护士推进发放而变；**不写 Procedure** | 02、04 |
 | **BR-IP-PRC-009** | 划价**不校验**库存；库房为空（耗材）→ 拒绝 | 02、04 |
 | **BR-IP-PRC-010** | 吸氧/心电监测类诊疗：确认前校验**当日累计时长**上限（**BR-SRQ-018** 同类读侧累计 + 本次 quantity） | 02、04 |
-| **BR-IP-PRC-011** | 带子项诊疗（目录子表，**不是**医嘱组套）：划价写路径落**父 Charge + 子项账单**（`parent_id`=父 id、`bus_no=父.子项id`，金额按落账当时子项 SALE 冻死；SR 仍一条父请求）。**父行**供院内展示/合计（界面不展示子项账单）；**子项账单**供结算/医保。展开只认账单子行（`ActivityDefinitionPackageChildResolver#allocateChargeSlices` / `ChsActivityPackageFeeExpandSupport`），**禁止**回查现行 CID；目录有子项但无子项账单时**拒绝**（**禁止**回落 SALE） | 01（展示）、02、04 |
+| **BR-IP-PRC-011** | 带子项诊疗（目录子表，**不是**医嘱组套）：划价写路径落**父 Charge + 子项账单**（`parent_id`=父 id；金额按落账当时子项 SALE 冻死；SR 仍一条父请求）。目录 `children_num`（执行次数）落**多条**子账单（每条数量=父数量，`bus_no=父.子项id[.序号]`），**禁止**压成「一条 quantity=次数」——否则医保上传无法在 `charge_item_id`/`feedetl_sn` 唯一约束下拆条。**父行**供院内展示/合计（界面不展示子项账单）；**子项账单**供结算/医保（一行一子账单）。展开只认账单子行（`ActivityDefinitionPackageChildResolver#allocateChargeSlices` / `ChsActivityPackageFeeExpandSupport`），**禁止**回查现行 CID；目录有子项但无子项账单时**拒绝**（**禁止**回落 SALE） | 01（展示）、02、04 |
 | **BR-IP-PRC-012** | **废止**：住院划价**不**绑定诊断 | — |
 | **BR-IP-PRC-013** | 写路径须 `accountId`（患者列表回传）；服务端按 **BR-IP-NUR-018** 覆盖为挂账账户；批量**同一事务**，失败**整批回滚** | 02、04 |
 | **BR-IP-PRC-014** | 父医嘱列表：`doctor-prescription` + 药/诊；**含 VERIFIED 与 STOPPED**；**不含**时间点/槽位；可选长临/关键字/科室筛选；药嘱行**须返回 `groupId`**（`med_medication_request.group_id`，与校对/执行/医生站列表同源，未成组可为 null）；**嘱托诊疗行** `adviceDisplayName` **优先** `entrust_content`（**BR-IP-ORD-028④**；**OrderView** 同源） | 03 |
-| **BR-IP-PRC-015** | 已划价列表：仅 `nurse-pricing` 来源诊疗/耗材；可按**划价客户可见时间**区间过滤（展示轴，**非** `created_at`，见 **BR-IP-PRC-030**）；展示费用状态、**`requesterName`（补费/划价操作人）**；区分直接/补费；补费行须返回 **`based_on_table`/`based_on_id`**（与 IF-IP-PRC-03 父行匹配；医嘱计费 Tab 挂父行下并可冲销） | 05 |
+| **BR-IP-PRC-015** | 已划价列表：**Charge 三方分轨**——入参 `pricingChargeSourceEnum`（空=护士站默认 `nurse-pricing`；手术站 `surgery-pricing`；麻醉站 `anesthesia-pricing`）；**禁止**护士站串出手术/麻醉划价，亦禁止工作站串出异域划价。Request 写表可仍为 `nurse-pricing`（手麻补费复用）。可按**划价客户可见时间**区间过滤（**BR-IP-PRC-030**）；展示费用状态、**`requesterName`**；区分直接/补费；补费行须返回 **`based_on_table`/`based_on_id`** | 05 |
 | **BR-IP-PRC-016** | 列表不返回余额、费别 | 03、05 |
-| **BR-IP-PRC-017** | 选品定价/单位 bands 组装口径同 **BR-ORD-001**（`ClinicalCatalogPriceResolver`）；**耗材以住院科室取药模板（`ServiceLocationTemplate`）候选耗材房库存批号分页驱动**（数量可为 0；总量=库存行数；无库存不出现；**不**按登录人岗位管辖药房）；批号价、默认拆零槽价；诊疗仍产品定义分页；药耗包装锚线性写 bands，**禁止**包装价÷ratio 再展示；目录回传 **`totalVolume`（规格）** | 01 |
+| **BR-IP-PRC-017** | 选品定价/单位 bands 组装口径同 **BR-ORD-001**（`ClinicalCatalogPriceResolver`）；**耗材以取药科室模板（`ServiceLocationTemplate`）候选耗材房库存批号分页驱动**（数量可为 0；手工检索总量=库存行数；无库存不出现；**不**按登录人岗位管辖药房）。**模板键三轨互不影响**：护士站（空/`nurse-pricing`）=就诊住院科室；**`anesthesia-pricing`**=登录麻醉室；**`surgery-pricing`**=登录手术室（手麻须先选登录科室，**EX-IP-PRC-205**）。批号价、默认拆零槽价；诊疗仍产品定义分页；药耗包装锚线性写 bands，**禁止**包装价÷ratio 再展示；目录回传 **`totalVolume`（规格）** | 01 |
+| **BR-IP-PRC-038** | **`prepickedProductKeys` 耗材预选**：服务端对候选库房库存批号按 id 升序 **FIFO** 后**每种定义只返回一行**（总量=命中品数），再按请求页窗切片；与手工检索「一品多批号行」分立。组套套用前端可按品数传 `pageSize`，**禁止**再依赖前端事后按品去重补截断 | 01 |
 | **BR-IP-PRC-018** | 护士划价产出请求 `generate_source_enum=nurse-pricing` **不计入** **AS-IP-NUR-001** `pendingAuditCount`/`pendingExecuteCount`（见 **BR-IP-NUR-004/005**） | 02、04 |
 | **BR-IP-PRC-020** | **写路径入账价后端定权威**：IF-02/04 确认划价前须 **`NurseStationInpatientBillingWriteAssembler#reapplyAuthoritativeWritePricing`** 批量重算；耗材有 `lotNumber` 时锁定该批号 `LOT_NUMBER_PRICE` **并**落 `DeviceRequest.lotNumber` 供自动扣库锁批（**BR-IP-PRC-008**），否则预划价 FIFO。**自动扣库开启**时：`finalizeInpatientTemporaryPathDispense` 后再读主发放 `lotNumber`，**二次** `reapplyAuthoritativeWritePricing` 后挂账，保证 `ChargeItem.definitionId` 与实发批号一致（锁批路径实发=选中批；无批号路径实发=FIFO） | 02、04 |
 | **BR-IP-PRC-033** | **确认划价可选整批 `pricingTime`**：写入客户可见展示轴——**诊疗** Procedure 创建时 `recorded_time`（与 create.occurrence 同值）；**耗材**发放单生成后 `amendDeviceDispenseDisplayTime` 回写 `dispense_time`/`prepare_time`；空则服务端当前时刻；**不**因本字段改 Charge.`occurrence_time` / Request 创建开立 | 02、04 |
 | **BR-IP-PRC-021** | 取消划价写：入参 `items[]` 非空且 ≤50；每行须 `orderType`（`SERVICE_REQUEST`/`DEVICE_REQUEST`）+ `requestId`（与 **IF-IP-PRC-05** 列表行一致）；同批**禁止重复** `(orderType, requestId)` | 06 |
-| **BR-IP-PRC-022** | 取消目标须为 **`generate_source_enum=nurse-pricing`** 且可加载的诊疗/耗材请求；非护士划价来源 → 拒绝 | 06 |
+| **BR-IP-PRC-022** | 取消：Request 须为 **`nurse-pricing`** 写表来源且可加载；**Charge 冲销分轨**同 IF-05（`pricingChargeSourceEnum`，空=仅冲 `nurse-pricing`）；异域 Charge 不冲 | 06 |
 | **BR-IP-PRC-023** | **费用 Gate**：按请求锚点关联的 ChargeItem 须全部为 **`PENDING_SETTLEMENT`**；任一 **`SETTLED`/`REFUNDING`/`REFUNDED`** → **整批拒绝**；**但**已被 **BR-REF-020** / **BR-IP-RVS-011** 再生链替代的祖先 `SETTLED`（`ChargeItemRegenerationChainSupport` 递归链）**不参与** Gate | 06 |
 | **BR-IP-PRC-024** | 取消划价为**整行冲销留痕**（原正向 Charge 保留 + 插入负向冲销行，`refund_id`→原行；Request **保持完成态不软删**），**非**部分数量冲销；冲销后该行自已划价列表消失（净额为 0）、待结算占用轧差为 0；费用明细可见活动类型「划价」+「冲销」、来源列「护士划价」+「护士冲销」（**AS-IP-NUR-006 BR-IP-CDT-018**）。**反结再生正向**（数量>0 且 `refund_id`→源 SETTLED，见 **DM-ADM-011** §6.1.12a）仍可冲销；仅数量非正的冲销负向行视为已冲（`ChargeItem#isPricingOffsetLine()`） | 06 |
 | **BR-IP-PRC-025** | **耗材**取消：按 **BR-IP-PRC-019** 两轨处理 Dispense——**开/已发**（`COMPLETED`）→ **`createPendingRefundDeviceDispense` + `refundDispensedDeviceDispense`** 对冲并合并回补库存；**关/未发**（PREPARATION/PREPARED）→ **`removeUndispensedDeviceDispense`** 软删发放单 → **冲销**关联 Charge（**不**软删 **DeviceRequest**） | 06 |
@@ -113,8 +115,11 @@
 | **BR-IP-PRC-030** | **划价客户可见时间（展示轴）**：IF-IP-PRC-05 行字段 `pricedTime`——**诊疗**=净剩 COMPLETED Procedure.`recorded_time`；**耗材**=主发放展示时刻（`dispense_time` 优先，否则 `prepare_time`）；列表时间区间过滤按该展示轴（**禁止**按骨架 `created_at`） | 05、07 |
 | **BR-IP-PRC-031** | **改时只动展示轴**：IF-IP-PRC-07 **诊疗**仅改净剩 COMPLETED Procedure.`recorded_time`（**不改** `occurrence_time`、Charge.`occurrence_time`、Request 创建/开立）；**耗材**仅改主发放 `dispense_time`（无则改 `prepare_time`）；发放时间=recorded 展示轴 | 07 |
 | **BR-IP-PRC-032** | **可改行范围（待结算）**：改时目标须为 `nurse-pricing` 且关联 Charge **全部** `PENDING_SETTLEMENT`（Gate 同冲销 **BR-IP-PRC-022/023**）；`items` 非空且 ≤50、禁止重复键（同 **BR-IP-PRC-021**）；另受可见性与 **BR-IP-PRC-029** 约束 | 07 |
-| **BR-IP-PRC-034** | **禁止划价医技执行科诊疗**：确认划价（IF-02/04）诊疗行若活动定义执行科室 `class_enum=TECH` → 拒绝（须医技工作站执行）；**耗材本期不挡**；前端目录可不限 | 02、04 |
+| **BR-IP-PRC-034** | **（废止 2026-11-19）**原「禁止划价活动定义 `org_id` 为 TECH 的诊疗」已取消：护士站/手术/麻醉划价**不再**按活动定义所属机构禁划；医技工作站仍可按本科选品自行划价（**AS-MT-CHG-001**） | — |
 | **BR-IP-PRC-035** | **划价/改时不得晚于计划出院**：IF-02/04 整批 `pricingTime`、IF-07 `newTime` 相对 `BusinessDischargeTimeResolver`（生效态出院嘱计划时间优先，回落 `Encounter.endTime`）——有计划出院时业务时刻**不得严格晚于**出院时间；无计划出院则放行。后端 `InpatientDischargeBusinessTimeGate` 硬门禁（补前端缺 `dischargeAt` 跳过）；**EX-IP-PRC-206** | 02、04、07 |
+| **BR-IP-PRC-036** | **手术划价父项须已校对执行**：父行仅**主术式**（类目 24 / 挂靠 PD）；麻醉**不作**补费父项（麻醉仅 IF-02 直接划价）。主术式须存在净剩 COMPLETED Procedure 方可 IF-04 补费；未执行 → **EX-IP-PRC-302** | 04（手术） |
+| **BR-IP-PRC-037** | **手麻计费 Charge 分码**：IF-04 挂**手术父项**补费 → `surgery-pricing`；**麻醉**走 IF-02 **直接划价** + `pricingChargeSourceEnum=anesthesia-pricing`（无父项）。Request 仍 `nurse-pricing`。**已划价列表/冲销须带分轨入参**（**BR-IP-PRC-015/022**），禁止护士站页串出/误冲手麻分码。普通医嘱补费/直接划价仍 `nurse-pricing` | 02、04（手麻） |
+| **BR-IP-PRC-039** | 划价写 Charge 前，目录医保等级=自费的项目（药/诊疗/耗材）账户强制落个人现金自费户，不上传医保（**AS-OP-FIN-002 · BR-OPC-040**） | 相关写入口 |
 
 ---
 
@@ -123,9 +128,9 @@
 | IF 编号 | 用户动作 | 接口语义 | 读/写 | 关键规则 | 状态变化 | 涉及领域 | 查询服务 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-IP-PRC-01 | 划价/补费弹窗：切换耗材/诊疗、关键字、翻页 | 分页划价选品目录（**无药品**；**不**绑定就诊/患者） | 读 | BR-IP-PRC-002～003、017 | 无 | ProductDefinition | — |
-| IF-IP-PRC-02 | **划价确费** Tab → 批量划价弹窗 → **确认划价** | 批量**直接划价**确认（可多患者、多行） | 写 | BR-IP-PRC-004、006～011、013、018、019、029、**034**、**035** | 诊 **VERIFIED**；材 COMPLETED；Charge PENDING_SETTLEMENT；Dispense **PREPARED 或 COMPLETED** | Service/Device/Charge/Dispense | — |
+| IF-IP-PRC-02 | **划价确费** Tab → 批量划价弹窗 → **确认划价** | 批量**直接划价**确认（可多患者、多行） | 写 | BR-IP-PRC-004、006～011、013、018、019、029、**035** | 诊 **VERIFIED**；材 COMPLETED；Charge PENDING_SETTLEMENT；Dispense **PREPARED 或 COMPLETED** | Service/Device/Charge/Dispense | — |
 | IF-IP-PRC-03 | **医嘱计费** Tab：切换长临/关键字/科室、点查询 | 批量查询**补费父医嘱**列表（无时间点） | 读 | BR-IP-PRC-001、014、016 | 无 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + Med/Service | InpatientOrderLookupLoader · InpatientOrderListSkeleton + 域查询 |
-| IF-IP-PRC-04 | **医嘱计费** Tab → 选中父医嘱 → **补费**弹窗 → **确认划价** | 批量**医嘱补费**确认（可多患者、多行） | 写 | BR-IP-PRC-005～013、019、029、**034**、**035** | 同上 + `based_on_*` | Service/Device/Charge/Dispense | — |
+| IF-IP-PRC-04 | **医嘱计费** Tab → 选中父医嘱 → **补费**弹窗 → **确认划价** | 批量**医嘱补费**确认（可多患者、多行；**非手麻**父医嘱；手麻父项见工作站 AS） | 写 | BR-IP-PRC-005～013、019、029、**035**（**036/037** 仍适用工作站触发的手麻父项） | 同上 + `based_on_*` | Service/Device/Charge/Dispense | — |
 | IF-IP-PRC-05 | **划价确费** Tab：时间区间、点查询；或选中父医嘱查看子划价 | 批量查询**已划价**列表（直接+补费） | 读 | BR-IP-PRC-001、015、016 | 无 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + Charge/Dispense 只读 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + 域查询 |
 | IF-IP-PRC-06 | **划价确费** Tab → 已划价列表多选 → **冲销** | 批量**取消划价**（整行冲销留痕；UI 文案「冲销」） | 写 | BR-IP-PRC-001、021～029 | Request **保持完成态**；Charge **冲销**（原行保留 + 负向行）；Dispense 回退后软删；补费父医嘱不变 | Service/Device/Charge/Dispense/Inventory | — |
 | IF-IP-PRC-07 | **划价确费** Tab → 已划价列表多选 → **修改时间** | 批量**修改划价客户可见时间**（只动展示轴） | 写 | BR-IP-PRC-001、021～023、029～032、**035** | 诊：净剩 COMPLETED Procedure.`recorded_time`；材：主发放 `dispense_time`/`prepare_time`；**不改** occurrence / Charge / Request 创建开立 | Procedure / DeviceDispense | — |
@@ -188,8 +193,8 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 用户在**直接划价**或**补费**弹窗中检索项目（**无需**左侧已选患者） |
-| **主路径步骤** | 校验分页 → **耗材**：按就诊住院科室取药模板候选耗材房**库存批号**分页（含数量 0；总量与 content 一致；**不**按登录人管辖）后装配批号价/拆零单位/规格；**诊疗**：产品定义分页 + SALE + 规格；单位 bands 包装锚线性换算（**BR-IP-PRC-017**）→ 返回分页结果 |
-| **关键分支** | 切换「耗材/诊疗」仅改变 `product_table_name` 集合；耗材无可用批号仍输出品级一行（**不**做库存 Gate，**BR-IP-PRC-009**）；关键字非空时可做名称/拼音优先重排（与医生站目录同构） |
+| **主路径步骤** | 校验分页 → **耗材**：按取药模板候选耗材房库存驱动（护士=就诊住院科室；麻醉=`anesthesia-pricing`→登录麻醉室；手术=`surgery-pricing`→登录手术室；含数量 0；**不**按登录人管辖）→ 手工检索按**批号行**分页；带 **`prepickedProductKeys`** 时按品 **FIFO 一种一行**后再分页（**BR-IP-PRC-038**）→ 装配批号价/拆零单位/规格/**财务类型**（定价行 `type_code`→`itemTypeCode`/`itemTypeCodeDictText`）；**诊疗**：产品定义分页 + SALE + 规格 + 财务类型；单位 bands 包装锚线性换算（**BR-IP-PRC-017**）→ 返回分页结果 |
+| **关键分支** | 切换「耗材/诊疗」仅改变 `product_table_name` 集合；耗材无可用批号仍输出品级一行（**不**做库存 Gate，**BR-IP-PRC-009**）；关键字非空时可做名称/拼音优先重排（与医生站目录同构）；组套预选无库存命中的品不出现在 content（由套用侧记「未找到」） |
 | **失败分支** | 分页非法 / 目录加载异常 → EX-IP-PRC-101 |
 | **查询侧说明** | 纯读 |
 
@@ -197,9 +202,9 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | **划价确费** Tab 打开批量划价弹窗；用户选品并点**确认划价**；入参一批**仅含直接划价行**（**无**父医嘱锚点） |
+| **触发前提** | **划价确费** Tab 打开批量划价弹窗；用户选品并点**确认划价**；入参一批**仅含直接划价行**（**无**父医嘱锚点）；麻醉站可传 `pricingChargeSourceEnum=anesthesia-pricing` |
 | **主路径步骤** | 校验 **BR-IP-PRC-001、004、013**（可见性、非混批、accountId）→ 校验耗材 **`performLocation`** 已由 IF-IP-PRC-01 回传（**BR-IP-PRC-009**，**不**服务端 match 模板）→ **`reapplyAuthoritativeWritePricing`**（可选 `lotNumber` 锁定批号价，否则 FIFO；包装锚→提交 `unitCode` 线性换算，**BR-IP-PRC-020**）→ 解析整批 **`pricingTime`**（空则当前时刻，**BR-IP-PRC-033**）→ **`InpatientDischargeBusinessTimeGate`**（有计划出院则 `pricingTime` 不得晚于出院，**BR-IP-PRC-035**）→ 按行 `product_table_name` 分轨 → **耗材**：`createExecutedDeviceOrder`（落选中 `lotNumber`）→ 生成 Dispense → **`finalizeInpatientTemporaryPathDispense`**（有批号锁批定批，无则 FIFO；同事务待扣预减，**BR-IP-PRC-008/019**）→ **按主发放批号二次重算入账价** → 发放展示轴回写 `pricingTime` → **priceByNurseStation** → **诊疗**：… Procedure/`recorded` 用 `pricingTime` … |
-| **关键分支** | 一批含**多就诊**多行：每行自带 `encounterId`；任一行失败**整批回滚**；**诊疗**写 Procedure 并挂 Charge；**耗材**不写 Procedure、**不生成** signCode |
+| **关键分支** | 一批含**多就诊**多行：每行自带 `encounterId`；任一行失败**整批回滚**；**诊疗**写 Procedure 并挂 Charge；**耗材**不写 Procedure、**不生成** signCode；`pricingChargeSourceEnum=anesthesia-pricing` → Charge 落麻醉划价（无父项） |
 | **失败分支** | 混有父锚点 → EX-IP-PRC-201；库房空 → EX-IP-PRC-202；时长超限 → EX-IP-PRC-203；定价/目录非法 → EX-IP-PRC-204；域写失败 → EX-IP-PRC-205；划价时间晚于计划出院 → **EX-IP-PRC-206** |
 | **查询侧说明** | 诊疗：`NursePricingServiceRequestCreatedEvent` → InpatientOrderListSkeleton；耗材：`NursePricingDeviceRequestCreatedEvent` → InpatientOrderListSkeleton；费用：`NursePricingChargeItemCreatedEvent` → InpatientChargeDetail；发放：`DeviceDispenseCreatedEvent`（**不**写 InpatientOrderLookupLoader · InpatientOrderListSkeleton） |
 
@@ -209,7 +214,7 @@
 | --- | --- |
 | **触发前提** | **医嘱计费** Tab；左侧已选患者；用户切换长临/关键字/科室或点**查询** |
 | **主路径步骤** | 校验 **BR-IP-PRC-001** → **Q-IP-PRC-002** 批量加载骨架（**BR-IP-PRC-014**）→ 批量补全药品/诊疗明细（含药嘱 **`groupId`**）→ 委托 **`NurseStationOrderViewListAssembler`** 组装父医嘱展示行（**禁止**重复实现展示字段）→ **不**做频次展开/槽位 → 按 encounter 分组返回 |
-| **关键分支** | **STOPPED** 医嘱仍展示；**护士划价**来源不出现；空列表空态 |
+| **关键分支** | **STOPPED** 医嘱仍展示；**护士划价**来源不出现；**主术式/麻醉诊疗父项不出现**（工作站划价入口）；空列表空态 |
 | **失败分支** | EX-IP-PRC-101；EX-IP-PRC-102 |
 | **查询侧说明** | 纯展示；补费成功后子划价行不在此列表，而在 **IF-IP-PRC-05**（可按父锚点过滤） |
 
@@ -264,10 +269,11 @@
 | EX-IP-PRC-201 | 直接划价批次夹带父锚点或补费行 | 直接划价请求格式错误，请使用划价确费入口 | 否 |
 | EX-IP-PRC-202 | 耗材未指定发放库房 | 耗材划价失败：请选择发放库房 | 是 |
 | EX-IP-PRC-203 | 吸氧/心电当日时长超限 | 吸氧/心电监测时长超出当日上限，请核对数量 | 是 |
-| EX-IP-PRC-204 | 目录/定价/数量非法；或诊疗活动执行科室为 TECH（**BR-IP-PRC-034**） | 划价项目无效或价格异常，请重新选品 / 医技执行科室项目请在医技工作站处理 | 是 |
+| EX-IP-PRC-204 | 目录/定价/数量非法 | 划价项目无效或价格异常，请重新选品 | 是 |
 | EX-IP-PRC-205 | 写路径域失败（整批回滚） | 划价失败，请稍后重试 | 是 |
 | EX-IP-PRC-206 | 划价/改时晚于计划出院（**BR-IP-PRC-035**） | 划价时间不能晚于出院时间（yyyy-MM-dd HH:mm） | 否 |
 | EX-IP-PRC-301 | 补费父医嘱缺失/不可补/来源非法 | 关联医嘱无效，请刷新医嘱列表后重试 | 是 |
+| EX-IP-PRC-302 | 手术补费父项尚未校对执行（**BR-IP-PRC-036**） | 对应手术项目须先校对执行后方可划价 | 是 |
 | EX-IP-PRC-401 | 取消划价未选行或同批重复 `(orderType, requestId)` | 请选择要取消的划价行 | 是 |
 | EX-IP-PRC-402 | 目标非 nurse-pricing 或请求不可加载 | 所选划价行无效，请刷新列表后重试 | 是 |
 | EX-IP-PRC-403 | 关联费用已结算或退费中 | 费用已结算，无法取消划价 | 否 |
@@ -335,6 +341,21 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2.39 | 2026-12-01 | **BR-IP-PRC-039**：划价目录自费等级强制自费户；代码先行回写 |
+| v2.38 | 2026-11-19 | **代码先行回写**：**废止 BR-IP-PRC-034**——护士/手术/麻醉划价不再按 `wkf_activity_definition.org_id` 的 TECH 分类禁划；移除 `assertNursePricingActivitiesNotTechOrg`；EX-IP-PRC-204 收回「医技执行科室…」文案；IF-02/04 规则列去掉 034 |
+| v2026.11.19-loc | 2026-11-19 | **交叉引用 DD-库存货位 v1.21/v1.22**：发放/库存展示禁「库房级」占位；本页开立/划价不选手选货位，口径见 AS-OP/IP-PHA 与库存 AS |
+| v2.37 | 2026-11-11 | **代码先行回写**：**BR-IP-PRC-017** 三轨独立：护士=就诊住院科室；麻醉=`anesthesia-pricing`→登录麻醉室；手术=`surgery-pricing`→登录手术室；**仅加分支不改护士默认**；对齐 **SDD v2.33** / **AS-IP-SUR-WS-001** / **AS-IP-ANES-WS-001** |
+| v2.36 | 2026-11-11 | **代码先行回写**：**BR-IP-PRC-017** / **IF-IP-PRC-01**：麻醉站 `pricingChargeSourceEnum=anesthesia-pricing` 时耗材取药模板键改**登录麻醉室**（可配取药科室）；护士仍跟就诊住院科室；目录请求增 `pricingChargeSourceEnum`；对齐 **SDD v2.32** / **AS-IP-ANES-WS-001** |
+| v2.35 | 2026-11-11 | **代码先行回写**：**IF-IP-PRC-01** 目录行增补财务类型 `itemTypeCode`/`itemTypeCodeDictText`（命中定价行 `type_code` / 术语 `fin_type_code`；仅展示）；**UI 仅手术工作站划价弹窗**开「财务类型」列（`showItemTypeColumn`），护士站/麻醉站共用组件但默认关闭；对齐 **SDD v2.31** |
+| v2.34 | 2026-11-05 | **代码先行回写**：**BR-IP-PRC-011** — 目录执行次数落多条物理子账单（每条数量=父数量），结算/医保一行一子账单，避开 `charge_item_id`/`feedetl_sn` 唯一约束；对齐 `ActivityDefinitionPackageChargePersistSupport` / **DM-ADM-011 v1.6.37** |
+| v2.33 | 2026-10-29 | **代码先行回写**：麻醉彻底脱离父项（禁止 AA/类目25 作补费父；Charge 仅显式 `anesthesia-pricing`）；**BR-IP-PRC-036** 收窄为手术主术式；历史不刷、列表按类型 |
+| v2.32 | 2026-10-29 | **代码先行回写**：**IF-IP-PRC-02** 支持 `pricingChargeSourceEnum`——麻醉工作站**直接划价**落 `anesthesia-pricing`（无父项）；手术仍挂主术式补费 |
+| v2.31 | 2026-10-29 | **代码先行回写**：**IF-IP-PRC-03** 父医嘱列表剔除主术式/麻醉诊疗（含 AA），堵住护士站医嘱计费串入 `anesthesia-pricing`/`surgery-pricing` 入口 |
+| v2.30 | 2026-10-29 | **代码先行回写**：**BR-IP-PRC-015/022/037**：已划价列表与冲销按 Charge `pricingChargeSourceEnum` 三方分轨，护士站不再串出手术/麻醉划价 |
+| v2.29 | 2026-10-29 | **v0.28**：移除护士站「手麻计费」Tab 目标态；手术/麻醉补费迁工作站；§1.1 边界 |
+| v2.28 | 2026-10-26 | **代码先行回写**：**BR-IP-PRC-038** / **IF-IP-PRC-01**：`prepickedProductKeys` 耗材按品 FIFO 一种一行后再分页，修复组套套用同品多批号占满 `pageSize` 截断后续品；对齐 **SDD v2.30** |
+| v2.27 | 2026-10-22 | **代码先行回写**：**BR-IP-PRC-037**：手麻计费 Charge 分码 `surgery-pricing`/`anesthesia-pricing`；费用展示与冲销同文；对齐 **DM-ADM-011 v1.6.31** / **AS-IP-NUR-006** |
+| v2.26 | 2026-10-20 | **代码先行回写**：**BR-IP-PRC-036** / **EX-IP-PRC-302**：手麻计费父行与 IF-04 补费挂手术/麻醉父项须已校对执行（净剩 COMPLETED Procedure）；前端列表对齐执行 Tab `executed` 白名单；对齐 **SDD v2.29** |
 | v2.25 | 2026-10-18 | **代码先行回写**：**BR-IP-PRC-008/019/020**：目录选中 `lotNumber` 落 `DeviceRequest` 并自动扣库**锁批定批**（禁止 FIFO 改批）；空批号仍 FIFO；同事务多行待扣预减；对齐 **SDD v2.28** / **DM-WKF-003/007** |
 | v2.23 | 2026-10-11 | **代码先行回写**：**IF-IP-PRC-05** 增补 **`requesterName`**；医嘱计费展开子行展示补费人，待结算子行可 **冲销**（调 IF-IP-PRC-06） |
 | v2.22 | 2026-10-11 | **代码先行回写**：§1.2「与长期执行边界」——**IF-IP-EXE-02** 自动带诊疗/耗材按 **BR-IP-EXE-019** 与医嘱补费同构落 `nurse-pricing`，进已划价并可 **IF-IP-PRC-06** 冲销；主药嘱仍 `order-execute` |

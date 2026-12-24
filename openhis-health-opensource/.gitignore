@@ -35,6 +35,7 @@ dist/
 *.log.*
 logs/
 log/
+tmp/
 
 # ===================================
 # IDE / OS
@@ -61,6 +62,7 @@ local-secrets/**
 **/application-local.yml
 **/application-local.yaml
 **/application-local.properties
+# chs-contract / elep-contract：院点 resources 内提交（与博德对齐）；勿再全局 ignore
 .env
 .env.*
 !.env.example
@@ -83,3 +85,7 @@ zxplat-ui/
 **/*.migrate-ok
 
 /plans
+
+# CHS 医保文件：本地排查 / 一次性洗数备份（见各目录 _release_backup/README.md）
+docs/模块/zxplat-module-chs-jilin/运维/医保文件/_release_backup/
+docs/模块/zxplat-module-chs-jilin/目录更新通知/脚本/_release_backup/

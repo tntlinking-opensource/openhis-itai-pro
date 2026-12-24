@@ -31,13 +31,20 @@ import {
   buildChartPointsFromGridRows,
   buildFooterDayCellsFromGridRows,
   buildPostoperativeDaysByDateForWindow,
+  buildTemperatureCurvePointsFromTemperaturePoints,
   buildTemperatureSheetPeekGridRowFromFillSlots,
   extendDerivedMetaForWindow,
   resolveMergedTemperatureSheetGridRows,
   resolveTemperatureSheetWindowStartDate,
   shiftTemperatureSheetRecordDateYmd,
 } from './services/map-nurse-station-temperature-sheet';
-import { TEMPERATURE_SHEET_FOOTER_SUPPLEMENT_ROWS } from '#/views/inpatient/nurse-station/temperature-sheet/temperature-sheet-footer.config';
+import {
+  TEMPERATURE_SHEET_FOOTER_BP_LABEL,
+  TEMPERATURE_SHEET_FOOTER_OXYGEN_PCT_LABEL,
+  TEMPERATURE_SHEET_FOOTER_RESP_LABEL,
+  TEMPERATURE_SHEET_FOOTER_SUPPLEMENT_ROWS,
+  TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT,
+} from '#/views/inpatient/nurse-station/temperature-sheet/temperature-sheet-footer.config';
 import { printTemperatureSheetPaper } from './services/temperature-sheet-browser-print';
 import {
   buildChartTextMarkers,
@@ -73,8 +80,16 @@ interface Props {
   readonly?: boolean;
 }
 
+interface ChartSeriesDatum {
+  date: string;
+  pulse?: number;
+  recordTime: string;
+  temp?: number;
+  value: [number, number];
+}
+
 interface TooltipParamLike {
-  data?: [number, number] | null;
+  data?: ChartSeriesDatum | [number, number] | null;
   dataIndex?: number;
   marker?: string;
   seriesName?: string;
@@ -93,6 +108,8 @@ const dataRequest = useRequest(httpGetNurseStationTemperatureSheetData, { manual
 const initRequest = useRequest(httpLoadNurseStationTemperatureSheetInit, { manual: true });
 const currentPage = ref(0);
 const chartPoints = ref<TemperatureSheetChartPoint[]>([]);
+/** 体温精确曲线点（来自 temperaturePoints，按实际时分描点） */
+const tempCurvePoints = ref<TemperatureSheetChartPoint[]>([]);
 const sheetGridRows = ref<TemperatureSheetGridRowDto[]>([]);
 /** 窗口末日次日网格（跨页时供底部前一日统计读 S+1） */
 const footerPeekGridRows = ref<TemperatureSheetGridRowDto[]>([]);
@@ -249,6 +266,7 @@ async function loadTemperatureSheetData() {
   const context = selectedPatientContext.value;
   if (!context) {
     chartPoints.value = [];
+    tempCurvePoints.value = [];
     sheetGridRows.value = [];
     footerPeekGridRows.value = [];
     deathDischarge.value = false;
@@ -270,6 +288,13 @@ async function loadTemperatureSheetData() {
   const windowStartDate = resolveTemperatureSheetWindowStartDate(response);
   sheetGridRows.value = resolveMergedTemperatureSheetGridRows(response, windowDayCount);
   chartPoints.value = buildChartPointsFromGridRows(sheetGridRows.value);
+  // 体温曲线：接口 temperaturePoints 逐条精确时分，不按三测槽合并
+  tempCurvePoints.value = buildTemperatureCurvePointsFromTemperaturePoints(
+    response.temperaturePoints,
+    windowStartDate,
+    windowDayCount,
+    chartPoints.value,
+  );
   totalPages.value = Math.max(1, response.pagination?.totalPages ?? 1);
   derivedMeta.value = extendDerivedMetaForWindow(
     response.derivedMeta,
@@ -340,6 +365,7 @@ async function openFillDrawer(): Promise<void> {
       name: patient.name?.trim() || '-',
       gender: patient.gender?.trim(),
       admissionAt: patient.admissionAt,
+      nurseLevel: patient.nurseLevel,
     },
   });
 }
@@ -527,11 +553,29 @@ function pulseToTopPercent(value?: number): null | number {
   return tempToTopPercent(normalized);
 }
 
-function resolveCooledTimeText(timeSlot: string): string {
-  const baseHour = Number(timeSlot);
-  const cooledHour = baseHour + Math.floor(TEMPERATURE_SHEET_PHYSICAL_COOLING_DELAY_MINUTES / 60);
-  const cooledMin = TEMPERATURE_SHEET_PHYSICAL_COOLING_DELAY_MINUTES % 60;
-  return `${String(cooledHour).padStart(2, '0')}:${String(cooledMin).padStart(2, '0')}`;
+/** HH:mm 加分钟（用于物理降温后时间文案） */
+function addMinutesToHm(hm: string, minutes: number): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(hm.trim());
+  if (!match) {
+    return hm;
+  }
+  const total = Number(match[1]) * 60 + Number(match[2]) + minutes;
+  const hour = ((Math.floor(total / 60) % 24) + 24) % 24;
+  const minute = ((total % 60) + 60) % 60;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function resolveCooledTimeText(coolingPoint: TemperatureSheetPhysicalCoolingChartPoint): string {
+  const layoutPoint = visiblePoints.value[coolingPoint.slotIndex];
+  const baseHm = layoutPoint?.recordTime?.trim() || `${coolingPoint.timeSlot}:00`;
+  return addMinutesToHm(baseHm, TEMPERATURE_SHEET_PHYSICAL_COOLING_DELAY_MINUTES);
+}
+
+function resolveSeriesDatum(data: TooltipParamLike['data']): ChartSeriesDatum | null {
+  if (!data || Array.isArray(data)) {
+    return null;
+  }
+  return data;
 }
 
 function buildTooltipText(params: TooltipParamLike | TooltipParamLike[]): string {
@@ -541,40 +585,42 @@ function buildTooltipText(params: TooltipParamLike | TooltipParamLike[]): string
       if (!coolingPoint) {
         return '';
       }
-      const timeText = resolveCooledTimeText(coolingPoint.timeSlot);
-      return `${coolingPoint.timeSlot}:00 物理降温后 ${timeText}<br/>${params.marker ?? ''} 降温后体温：${coolingPoint.cooledTemp} ℃`;
+      const layoutPoint = visiblePoints.value[coolingPoint.slotIndex];
+      const baseHm = layoutPoint?.recordTime?.trim() || `${coolingPoint.timeSlot}:00`;
+      const dateText = layoutPoint?.date ?? '';
+      const timeText = resolveCooledTimeText(coolingPoint);
+      return `${dateText} ${baseHm} 物理降温后 ${timeText}<br/>${params.marker ?? ''} 降温后体温：${coolingPoint.cooledTemp} ℃`;
     }
-    const point = visiblePoints.value[params.dataIndex ?? -1];
-    if (!point) return '';
-    const coolingPoint = physicalCoolingChartPoints.value.find(
-      (item) => item.slotIndex === params.dataIndex,
-    );
+    const datum = resolveSeriesDatum(params.data);
     if (params.seriesName === '体温') {
-      if (coolingPoint) {
-        const timeText = resolveCooledTimeText(coolingPoint.timeSlot);
-        return `${point.date} ${point.timeSlot}:00<br/>${params.marker ?? ''} 体温：${coolingPoint.originalTemp} ℃<br/>${timeText} 降温后：${coolingPoint.cooledTemp} ℃`;
+      if (datum?.temp !== undefined) {
+        return `${datum.date} ${datum.recordTime}<br/>${params.marker ?? ''} 体温：${datum.temp} ℃`;
       }
-      return `${point.date} ${point.timeSlot}:00<br/>${params.marker ?? ''} 体温：${point.temp} ℃`;
+      return '';
     }
     if (params.seriesName === '脉搏') {
-      return `${point.date} ${point.timeSlot}:00<br/>${params.marker ?? ''} 脉搏：${point.pulse} 次/分`;
+      if (datum?.pulse !== undefined) {
+        return `${datum.date} ${datum.recordTime}<br/>${params.marker ?? ''} 脉搏：${datum.pulse} 次/分`;
+      }
+      return '';
     }
     return '';
   }
 
   const items = params;
-  const firstDataIndex = items[0]?.dataIndex;
-  if (firstDataIndex === undefined) return '';
-  const point = visiblePoints.value[firstDataIndex];
-  if (!point) return '';
-  const header = `${point.date} ${point.timeSlot}:00`;
+  const firstDatum = resolveSeriesDatum(items[0]?.data);
+  if (!firstDatum) {
+    return '';
+  }
+  const header = `${firstDatum.date} ${firstDatum.recordTime}`;
   const lines = items
     .map((item) => {
-      if (item.seriesName === '体温' && point.temp !== undefined) {
-        return `${item.marker ?? ''} 体温：${point.temp} ℃`;
+      const datum = resolveSeriesDatum(item.data);
+      if (item.seriesName === '体温' && datum?.temp !== undefined) {
+        return `${item.marker ?? ''} 体温：${datum.temp} ℃`;
       }
-      if (item.seriesName === '脉搏' && point.pulse !== undefined) {
-        return `${item.marker ?? ''} 脉搏：${point.pulse} 次/分`;
+      if (item.seriesName === '脉搏' && datum?.pulse !== undefined) {
+        return `${item.marker ?? ''} 脉搏：${datum.pulse} 次/分`;
       }
       return '';
     })
@@ -588,18 +634,18 @@ function percentToTempValue(percent: number): number {
 }
 
 const chartOption = computed(() => {
-  const coolingPointMap = new Map<number, TemperatureSheetPhysicalCoolingChartPoint>(
-    physicalCoolingChartPoints.value.map((item) => [item.slotIndex, item]),
-  );
-  const tempSeriesData = visiblePoints.value.map((item, index) => {
-    const coolingPoint = coolingPointMap.get(index);
-    if (coolingPoint) {
-      return [index + 0.5, Number(coolingPoint.originalTemp.toFixed(2))];
+  const tempSeriesData: ChartSeriesDatum[] = tempCurvePoints.value.flatMap((item) => {
+    if (item.temp === undefined || item.chartX === undefined) {
+      return [];
     }
-    if (item.temp === undefined) {
-      return null;
-    }
-    return [index + 0.5, Number(item.temp.toFixed(2))];
+    return [
+      {
+        value: [item.chartX, Number(item.temp.toFixed(2))],
+        date: item.date,
+        recordTime: item.recordTime ?? `${item.timeSlot}:00`,
+        temp: item.temp,
+      },
+    ];
   });
   const coolingConnectorData = physicalCoolingChartPoints.value.flatMap((coolingPoint) => {
     const startX = coolingPoint.prevChartX ?? coolingPoint.originalChartX;
@@ -620,10 +666,19 @@ const chartOption = computed(() => {
     }
     return [point];
   });
-  const pulseSeriesData = visiblePoints.value.map((item, index) => {
+  const pulseSeriesData: ChartSeriesDatum[] = visiblePoints.value.flatMap((item) => {
     const top = pulseToTopPercent(item.pulse);
-    if (top === null) return null;
-    return [index + 0.5, Number(percentToTempValue(top).toFixed(2))];
+    if (top === null || item.chartX === undefined || item.pulse === undefined) {
+      return [];
+    }
+    return [
+      {
+        value: [item.chartX, Number(percentToTempValue(top).toFixed(2))],
+        date: item.date,
+        recordTime: item.recordTime ?? `${item.timeSlot}:00`,
+        pulse: item.pulse,
+      },
+    ];
   });
   return {
     animation: false,
@@ -708,6 +763,10 @@ const chartOption = computed(() => {
 });
 
 async function renderTemperatureChart() {
+  // 无患者时 EchartsUI 被 v-if 卸掉，空转会 clear 旧实例导致横线丢失并传染后续患者
+  if (!canOperateSheet.value) {
+    return;
+  }
   await nextTick();
   await renderEcharts(chartOption.value);
 }
@@ -745,7 +804,7 @@ onBeforeUnmount(() => {
   plotResizeObserver = null;
 });
 
-watch(visiblePoints, () => {
+watch([visiblePoints, tempCurvePoints], () => {
   void renderTemperatureChart();
 });
 
@@ -761,6 +820,15 @@ watch(selectedPatientContext, () => {
   currentPage.value = 0;
   specialEventStore.value = createEmptySpecialEventStore();
   void loadTemperatureSheetData();
+});
+
+/** 从空态重新选中患者后，图表 DOM 重建，须主动重绘横线 */
+watch(canOperateSheet, (canOperate) => {
+  if (canOperate) {
+    void nextTick(() => {
+      void renderTemperatureChart();
+    });
+  }
 });
 
 watch(isFullscreen, () => {
@@ -812,7 +880,7 @@ watch(isFullscreen, () => {
                 <span>年龄：{{ selectedPatient?.age || '' }}岁</span>
                 <span>病室：{{ selectedPatient?.wardName || '' }}</span>
                 <span>床号：{{ selectedPatient?.bedNo || '' }}</span>
-                <span>病历号：{{ selectedPatient?.encounterBusNo || '' }}</span>
+                <span>住院号：{{ selectedPatient?.encounterBusNo || '' }}</span>
                 <span>入院日期：{{ formatSheetPatientDate(selectedPatient?.admissionAt) }}</span>
               </div>
 
@@ -913,7 +981,9 @@ watch(isFullscreen, () => {
                 </main>
               </div>
               <div class="sheet-footer-grid">
-                <div class="footer-label footer-resp-label">呼吸(次/分)</div>
+                <div class="footer-label footer-resp-label">
+                  {{ TEMPERATURE_SHEET_FOOTER_RESP_LABEL }}
+                </div>
                 <div class="footer-content time-content resp-content" :style="slotGridStyle">
                   <span
                     v-for="(point, index) in visiblePoints"
@@ -928,7 +998,20 @@ watch(isFullscreen, () => {
                     {{ point.respiratory }}
                   </span>
                 </div>
-                <div class="footer-label">血压(mmHg)</div>
+                <template v-if="TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT">
+                  <div class="footer-label">{{ TEMPERATURE_SHEET_FOOTER_OXYGEN_PCT_LABEL }}</div>
+                  <div class="footer-content time-content" :style="slotGridStyle">
+                    <span
+                      v-for="(point, index) in visiblePoints"
+                      :key="`footer-o2-${point.fullDate}-${point.timeSlot}-${index}`"
+                      class="head-time-cell footer-oxygen-cell"
+                      :class="{ 'is-day-divider': isInnerDayDividerColumn(index) }"
+                    >
+                      {{ point.oxygenPercent }}
+                    </span>
+                  </div>
+                </template>
+                <div class="footer-label">{{ TEMPERATURE_SHEET_FOOTER_BP_LABEL }}</div>
                 <div class="footer-content day-content" :style="slotGridStyle">
                   <template v-for="header in dayHeaders" :key="`footer-bp-${header.fullDate}`">
                     <span
@@ -1367,6 +1450,9 @@ watch(isFullscreen, () => {
 .footer-resp-cell.is-resp-low {
   align-items: flex-end;
   padding-bottom: 4px;
+}
+.footer-oxygen-cell {
+  min-height: 22px;
 }
 .footer-bp-cell {
   border-right: 1px solid #9ca3af;

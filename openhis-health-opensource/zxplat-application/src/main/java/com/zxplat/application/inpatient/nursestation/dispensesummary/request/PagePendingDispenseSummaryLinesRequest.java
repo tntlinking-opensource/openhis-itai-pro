@@ -57,4 +57,12 @@ public class PagePendingDispenseSummaryLinesRequest extends AbstractHealthPageRe
      */
     @Schema(description = "麻醉申请范围：true=仅麻醉申请药品；false/空=排除麻醉申请药品")
     private Boolean anesthesiaApplyOnly;
+
+    /**
+     * 麻醉/手术工作站手麻科室可见性：true=按手麻科室收窄，不依赖护士病区岗。
+     *
+     * <p>普通护士站勿传；仅麻醉工作站发退药读侧与签发后自动汇总置 true。</p>
+     */
+    @Schema(description = "手麻工作站范围：true=按手麻科室可见")
+    private Boolean surgeryAnesthWorkstationScope;
 }

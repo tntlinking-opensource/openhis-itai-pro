@@ -7,6 +7,10 @@ import type { WesternProductSelectPatchOptions } from './advice-edit';
 import { buildWesternProductSelectPatch, pickCatalogChrgitmLvPatch } from './advice-edit';
 import { isInpatientLongTermMedicationTherapy } from './advice-row';
 import {
+  INPATIENT_ENTRUST_ACTIVITY_NAME,
+  INPATIENT_ENTRUST_CATEGORY_CODE,
+} from './advice-tab.constants';
+import {
   hydrateAdviceRowDoseFromBackend,
   hydrateDoseScheduleSlots,
   hydrateFirstDoseDisplayQty,
@@ -86,6 +90,9 @@ export function buildAdviceDrugItemSeedFromListRow(row: AdviceRowItem): AdviceDr
       String(row.catalogCategoryCode ?? row.serviceCategoryEnum ?? '').trim() || undefined,
     priorityEnum: String(row.priorityEnum ?? '').trim() || undefined,
     entrustContent: String(row.entrustContent ?? '').trim() || undefined,
+    entrustTypeEnum: String(row.entrustTypeEnum ?? '').trim() || undefined,
+    anesthesiaMethodCode: String(row.anesthesiaMethodCode ?? '').trim() || undefined,
+    anesthetistId: String(row.anesthetistId ?? '').trim() || undefined,
     remark: String(row.remark ?? '').trim() || undefined,
     listDose: row.listDose,
     listDoseUnitCode: row.listDoseUnitCode,
@@ -163,14 +170,26 @@ export function mergeCatalogIntoAdviceDrugItemForEdit(
     catalogCategoryCode: seed.catalogCategoryCode,
     priorityEnum: seed.priorityEnum,
     entrustContent: seed.entrustContent,
+    entrustTypeEnum: seed.entrustTypeEnum,
+    anesthesiaMethodCode: seed.anesthesiaMethodCode,
+    anesthetistId: seed.anesthetistId,
     remark: seed.remark,
   };
 
   if (tbl === 'wkf_activity_definition') {
-    const performOrgId =
-      String(seed.performOrgId ?? catalog.defaultPerformOrgId ?? '').trim() || undefined;
-    const performOrgName =
-      String(seed.performOrgName ?? catalog.defaultPerformOrgName ?? '').trim() || undefined;
+    const categoryCode = String(
+      catalog.categoryCode ?? seed.catalogCategoryCode ?? '',
+    ).trim();
+    const isEntrust =
+      categoryCode === INPATIENT_ENTRUST_CATEGORY_CODE ||
+      String(catalog.name ?? '').trim() === INPATIENT_ENTRUST_ACTIVITY_NAME;
+    // 嘱托禁止回落目录 defaultPerformOrg（常为医院根）；已有 seed 仍保留待保存时后端强制开立科
+    const performOrgId = isEntrust
+      ? String(seed.performOrgId ?? '').trim() || undefined
+      : String(seed.performOrgId ?? catalog.defaultPerformOrgId ?? '').trim() || undefined;
+    const performOrgName = isEntrust
+      ? String(seed.performOrgName ?? '').trim() || undefined
+      : String(seed.performOrgName ?? catalog.defaultPerformOrgName ?? '').trim() || undefined;
     const uCode = String(seed.totalAmountUnit ?? catalog.defaultUnitCode ?? '').trim();
     const uName = String(seed.totalUnitSalesName ?? catalog.defaultUnitName ?? '').trim();
     return {

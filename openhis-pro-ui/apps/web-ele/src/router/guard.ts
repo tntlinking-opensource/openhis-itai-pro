@@ -5,7 +5,14 @@ import { preferences } from '@zxplat/preferences/es/preferences-manager';
 import { useAccessStore } from '@zxplat/stores';
 import { startProgress, stopProgress } from '@zxplat/utils';
 
-import { DEFAULT_HOME_PATH } from '#/constants/app';
+import {
+  DEFAULT_HOME_PATH,
+  MOBILE_LOGIN_PATH,
+  MOBILE_MEDICAL_TECH_HOME,
+  isMobileAppPath,
+  resolveLoginPathForContext,
+  resolvePostLoginPath,
+} from '#/constants/app';
 import { coreRouteNames } from '#/router/routes';
 
 import {
@@ -16,6 +23,10 @@ import {
 } from './access-init-guard';
 
 const LOGIN_SCOPE_CHECK_TIMEOUT_MS = 3000;
+
+function isAnyLoginPath(path: string): boolean {
+  return path === LOGIN_PATH || path === MOBILE_LOGIN_PATH;
+}
 
 function isLoginScopeNotReadyError(error: unknown): boolean {
   return error instanceof Error && error.name === 'LoginScopeNotReadyError';
@@ -80,16 +91,36 @@ function setupAccessGuard(router: Router) {
       return true;
     }
 
-    // 无 token 快速路径：不加载 auth store / 菜单，直接进登录页
+    // 无 token 快速路径：不加载 auth store / 菜单，直接进登录页（移动业务回 /m/login）
     if (!accessStore.accessToken) {
+      // Token 失效弹窗重登中：留在当前业务页；禁止进登录路由（会卸掉 BasicLayout 导致弹窗消失）
+      if (accessStore.loginExpired) {
+        // 移动端无弹窗：允许去 /m/login，避免卡死
+        if (isMobileAppPath(to.path) && isAnyLoginPath(to.path)) {
+          accessStore.setLoginExpired(false);
+          return true;
+        }
+        if (
+          isAnyLoginPath(to.path) ||
+          to.path.startsWith('/auth') ||
+          to.name === 'Login' ||
+          to.name === 'Authentication'
+        ) {
+          return false;
+        }
+        return true;
+      }
       if (coreRouteNames.includes(to.name as string)) {
         return true;
       }
-      if (to.fullPath !== LOGIN_PATH) {
+      if (!isAnyLoginPath(to.path)) {
+        const loginPath = resolveLoginPathForContext(to.path);
         return {
-          path: LOGIN_PATH,
+          path: loginPath,
           query:
-            to.fullPath === DEFAULT_HOME_PATH ? {} : { redirect: encodeURIComponent(to.fullPath) },
+            to.fullPath === DEFAULT_HOME_PATH || to.fullPath === MOBILE_MEDICAL_TECH_HOME
+              ? {}
+              : { redirect: encodeURIComponent(to.fullPath) },
           replace: true,
         };
       }
@@ -100,15 +131,16 @@ function setupAccessGuard(router: Router) {
     const authStore = useAuthStore();
 
     if (coreRouteNames.includes(to.name as string)) {
-      if (to.path === LOGIN_PATH && accessStore.accessToken) {
+      if (isAnyLoginPath(to.path) && accessStore.accessToken) {
         try {
           const { requireLoginScopeReady } = await import('#/utils/auth/require-login-scope-ready');
-          const { resolvePostLoginPath } = await import('#/constants/app');
           await withAccessInitTimeout(requireLoginScopeReady(), LOGIN_SCOPE_CHECK_TIMEOUT_MS);
           if (!accessStore.isAccessChecked) {
             return true;
           }
-          const rawTarget = resolvePostLoginPath(to.query?.redirect as string | undefined);
+          const rawTarget = resolvePostLoginPath(to.query?.redirect as string | undefined, {
+            mobileDefault: to.path === MOBILE_LOGIN_PATH || isMobileAppPath(to.path),
+          });
           return { ...pickPathQueryHash(router.resolve(rawTarget)), replace: true };
         } catch (error) {
           if (!isLoginScopeNotReadyError(error) && !(error instanceof AccessInitTimeoutError)) {
@@ -143,10 +175,11 @@ function setupAccessGuard(router: Router) {
       const { isAuthFailureError, isTransientRequestError } = await import(
         '#/utils/http/transient-request-error'
       );
+      const loginPath = resolveLoginPathForContext(to.path);
       if (isLoginScopeNotReadyError(error)) {
         authStore.setSelectedOrganization('');
         accessStore.setIsAccessChecked(false);
-        return { path: LOGIN_PATH, replace: true };
+        return { path: loginPath, replace: true };
       }
       if (
         error instanceof AccessInitTimeoutError ||
@@ -155,11 +188,11 @@ function setupAccessGuard(router: Router) {
       ) {
         console.warn('[router-guard] access-init deferred, redirect to login for retry', error);
         clearStaleAccessSession(accessStore);
-        return { path: LOGIN_PATH, replace: true };
+        return { path: loginPath, replace: true };
       }
       console.error('[router-guard] access-init auth failed, redirect to login', error);
       accessStore.setAccessToken(null);
-      return { path: LOGIN_PATH, replace: true };
+      return { path: loginPath, replace: true };
     }
 
     // 动态路由注册完成后重新导航：须用 fullPath 重新匹配（首次可能先命中 404 兜底）

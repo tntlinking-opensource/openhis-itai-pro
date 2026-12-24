@@ -197,6 +197,8 @@ public final class DoctorStationAdviceInventoryUnitQuantityHelper {
             }
             DoctorStationAdviceFifoSegmentDraft draft = new DoctorStationAdviceFifoSegmentDraft();
             draft.setLocationId(row.getLocationId());
+            // Cmd：FIFO 命中行货位随批号一并带出，供发放事实落库
+            draft.setLocationStoreId(row.getLocationStoreId());
             draft.setLotNumber(row.getLotNumber());
             draft.setQuantity(takeBusiness);
             segments.add(draft);
@@ -275,6 +277,8 @@ public final class DoctorStationAdviceInventoryUnitQuantityHelper {
             if (coverableBusiness.compareTo(totalBusinessQuantity) >= 0) {
                 DoctorStationAdviceFifoSegmentDraft draft = new DoctorStationAdviceFifoSegmentDraft();
                 draft.setLocationId(row.getLocationId());
+                // Cmd：单批覆盖同样带回货位
+                draft.setLocationStoreId(row.getLocationStoreId());
                 draft.setLotNumber(rowLot.trim());
                 draft.setQuantity(totalBusinessQuantity);
                 return draft;
@@ -443,6 +447,12 @@ public final class DoctorStationAdviceInventoryUnitQuantityHelper {
 
         /** 发放库位主键。 */
         private Long locationId;
+        /**
+         * 发放货位主键（FIFO 命中库存行 {@code location_store_id}；可空=库房级）。
+         *
+         * <p>签发/执行定批时一并写入发放事实，禁止拖到药房核发才回写。</p>
+         */
+        private Long locationStoreId;
         /** 库存批号。 */
         private String lotNumber;
         /** 本段发放数量（医嘱开立业务单位）。 */

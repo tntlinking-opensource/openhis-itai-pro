@@ -9,10 +9,11 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * 确认转床命令（DM-ADM-002 §6.1.18 / AS-IP-NUR-002 换空床）。
+ * 确认转床命令（DM-ADM-002 §6.1.15 / AS-IP-NUR-002 换空床；**BR-ENC-023**）。
  *
- * <p>已入科患者从 {@code fromBedId} 迁至 {@code toBedId}，保持 {@code IN_PROGRESS}；
- * 不维护参与者；轨迹时刻由领域服务取服务端当前时间。应用层须对原床 {@code releaseBed}、新床 {@code occupyBed}。</p>
+ * <p>结算前在床患者（{@code IN_PROGRESS}/{@code ON_HOLD}/{@code PENDING}）从 {@code fromBedId} 迁至
+ * {@code toBedId}，**保持原就诊状态**；不维护参与者；轨迹时刻由领域服务取服务端当前时间。
+ * 应用层须对原床 {@code releaseBed}、新床 {@code occupyBed}。</p>
  */
 @Getter
 @Setter

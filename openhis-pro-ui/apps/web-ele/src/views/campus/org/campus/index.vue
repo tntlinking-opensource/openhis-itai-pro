@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 校区管理列表（L2）：L2ListShell + L2QueryBar。
+ */
 import type { CampusSiteDto } from '#/api/campus/campus-site';
 
 import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import {
   changeCampusSiteActiveApi,
@@ -28,8 +28,14 @@ import {
   ElMessageBox,
   ElOption,
   ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'CampusSiteManage' });
 
@@ -46,30 +52,26 @@ const query = reactive({
   activeFlag: undefined as boolean | undefined,
 });
 
-const formItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '编码/名称' },
-  {
-    prop: 'activeFlag',
-    label: '状态',
-    type: 'select',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '启用', value: true },
-      { label: '停用', value: false },
-    ],
-  },
-];
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
 
-const columns: TableColumn[] = [
-  { prop: 'campusName', label: '校区名称', minWidth: 140 },
-  { prop: 'campusCode', label: '编码', minWidth: 100 },
-  { prop: 'shortName', label: '简称', minWidth: 90 },
-  { prop: 'address', label: '地址', minWidth: 160, showOverflowTooltip: true },
-  { prop: 'isPrimary', label: '主校区', width: 90, slot: 'isPrimary' },
-  { prop: 'activeFlag', label: '状态', width: 90, slot: 'activeFlag' },
-  { prop: 'actions', label: '操作', width: 200, slot: 'actions' },
-];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
+  query.activeFlag = undefined;
+  void runLoad();
+}
 
 async function loadList() {
   const res = await pageCampusSitesApi({
@@ -180,40 +182,122 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page title="校区管理" description="维护多校区编码、名称与启用状态；可指定主校区。">
-    <TableLayout
-      v-model:query-params="query"
-      :table-columns="columns"
-      :table-data="list"
-      :form-items="formItems"
-      :loading="loading"
+  <Page
+    title="校区管理"
+    description="维护多校区编码、名称与启用状态；可指定主校区。"
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @query="handleSearch"
-      @reset="handleSearch"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="编码/名称"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="query.activeFlag"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption label="启用" :value="true" />
+              <ElOption label="停用" :value="false" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新建</ElButton>
       </template>
-      <template #isPrimary="{ row }">
-        <ElTag v-if="row.isPrimary" type="warning">主校区</ElTag>
-        <span v-else>—</span>
-      </template>
-      <template #activeFlag="{ row }">
-        <ElTag :type="row.activeFlag ? 'success' : 'warning'">
-          {{ row.activeFlag ? '启用' : '停用' }}
-        </ElTag>
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-        <ElButton link type="primary" @click="toggleActive(row)">
-          {{ row.activeFlag ? '停用' : '启用' }}
-        </ElButton>
-        <ElButton v-if="!row.isPrimary" link type="primary" @click="handleSetPrimary(row)">
-          设为主校区
-        </ElButton>
-      </template>
-    </TableLayout>
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="campusName"
+          label="校区名称"
+          min-width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.campusName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="campusCode" label="编码" min-width="100" align="center">
+          <template #default="{ row }">{{ cellText(row.campusCode) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="shortName" label="简称" min-width="90" align="center">
+          <template #default="{ row }">{{ cellText(row.shortName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="address"
+          label="地址"
+          min-width="160"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.address) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="isPrimary" label="主校区" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag v-if="row.isPrimary" type="warning">主校区</ElTag>
+            <span v-else>—</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="activeFlag" label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag :type="row.activeFlag ? 'success' : 'warning'">
+              {{ row.activeFlag ? '启用' : '停用' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="200" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+            <ElButton link type="primary" @click="toggleActive(row)">
+              {{ row.activeFlag ? '停用' : '启用' }}
+            </ElButton>
+            <ElButton v-if="!row.isPrimary" link type="primary" @click="handleSetPrimary(row)">
+              设为主校区
+            </ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog
       v-model="editVisible"

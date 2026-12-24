@@ -268,7 +268,7 @@ async function handleCancelDischarge() {
 
 /**
  * 清床离院确认。
- * 主线可按配置拉缺追溯码 tip；国基等院点 `CLEAR_BED_MISSING_TRACE_TIP.enabled=false` 时仅基础确认，缺码不拦。
+ * 主线可按配置拉缺追溯码 tip；院点 `CLEAR_BED_MISSING_TRACE_TIP.enabled=false` 时仅基础确认，缺码不拦。
  */
 async function handleClearBed() {
   // Gate：无就诊或清床不可用则不弹窗

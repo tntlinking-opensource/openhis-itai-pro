@@ -231,6 +231,34 @@ public class NurseStationOrderExecuteRowDto {
     @Schema(description = "校对科室展示名（执行科室）")
     private String performerCheckOrgDisplay;
 
+    /**
+     * 诊疗执行科室组织主键（{@code wkf_service_request.org_id}；空则回落 locationId；药嘱为空）。
+     * <p>与医生站申请单「执行科室」同口径；打印中心检查/检验单按本字段去重筛选。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "诊疗执行科室组织主键")
+    private Long executionOrgId;
+
+    /**
+     * 诊疗执行科室展示名（组织名；与 {@link #executionOrgId} 成对）。
+     */
+    @Schema(description = "诊疗执行科室展示名")
+    private String executionOrgName;
+
+    /**
+     * 医技计划执行次数（仅执行科室=TECH 的诊疗行；非 TECH 为 null；BR-IP-ORD-038）。
+     */
+    @Schema(description = "医技计划执行次数（仅 TECH 诊疗）")
+    private Integer techPlannedExecutionCount;
+
+    /** 医技侧已完成次数（Procedure.org_id 落 TECH 共看轴）。 */
+    @Schema(description = "医技侧已完成次数")
+    private Integer techCompletedCount;
+
+    /** 医技侧已取消次数（同 TECH 轴）。 */
+    @Schema(description = "医技侧已取消次数")
+    private Integer techCancelledCount;
+
     /** 药品成组号（{@code med_medication_request.group_id}；同组前端相邻展示；仅药嘱行有效，诊嘱为 null）。
      */
     @JsonSerialize(using = ToStringSerializer.class)
@@ -244,6 +272,21 @@ public class NurseStationOrderExecuteRowDto {
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "皮试检查关联的皮试药 requestId")
     private Long basedOnMedicationRequestId;
+
+    /**
+     * 术前嘱托锚定的术式 ServiceRequest 主键；非挂靠术式嘱托为 null。
+     * <p>仅用于列表与主术式聚邻展示；执行仍按本行 orderId 独立操作。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "术前嘱托关联的术式 requestId")
+    private Long basedOnServiceRequestId;
+
+    /**
+     * 嘱托细分类型（{@code entrust_type_enum}；SURGERY=手术嘱托，走「手术」筛选）。
+     * <p>非嘱托行为 null；前端项目类型分轨用，禁止仅靠 orderKindDisplay 判断。</p>
+     */
+    @Schema(description = "嘱托细分类型（SURGERY / SELF_BROUGHT_MED）")
+    private String entrustTypeEnum;
 
     /** 待执行槽位。 */
     @Schema(description = "待执行槽位")
@@ -314,8 +357,10 @@ public class NurseStationOrderExecuteRowDto {
     @Schema(description = "是否命中单位领用剩余规则（一盒一点/拆零下限）")
     private Boolean oralPackageBatchInventoryApplied;
 
-    /** 已吃拆零量（理论频次×剂量）。 */
-    @Schema(description = "已吃拆零量")
+    /**
+     * 已吃拆零量（当前领用单位口径；BR-IP-EXE-038：单次领入 − min(剩余, 单次领入)）。
+     */
+    @Schema(description = "已吃拆零量（当前领用单位）")
     private BigDecimal oralPackageConsumedSplitQuantity;
 
     /** 剩余拆零量。 */
@@ -336,6 +381,14 @@ public class NurseStationOrderExecuteRowDto {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long activityDefinitionId;
 
+    /**
+     * 诊疗目录业务编码（{@code wkf_activity_definition.bus_no}；药嘱为空）。
+     *
+     * <p>采血费等内置项前端按本字段识别，勿与申请 {@link #busNo}（LIS applyNo）混淆。</p>
+     */
+    @Schema(description = "诊疗目录业务编码（与申请 busNo 不同）")
+    private String catalogBusNo;
+
     /** 合管检验设备主键；未配置合管时为 null。 */
     @Schema(description = "合管检验设备主键")
     @JsonSerialize(using = ToStringSerializer.class)
@@ -344,6 +397,12 @@ public class NurseStationOrderExecuteRowDto {
     /** 合管组序号（从1起；未合管为null）。 */
     @Schema(description = "合管组序号（从1起；未合管为null）")
     private Integer specimenTubeMergeGroupNo;
+
+    /**
+     * 合管耗材对应的采血管颜色文案（如「紫」；来自合管配置耗材名，供采血贴标记）。
+     */
+    @Schema(description = "采血管颜色文案（合管耗材）")
+    private String tubeColorText;
 
     /**
      * 医嘱优先级 code（加急为 {@code EM}；采血贴印「急」用）。
@@ -368,4 +427,12 @@ public class NurseStationOrderExecuteRowDto {
      */
     @Schema(description = "皮试临床状态展示文案（仅皮试药）")
     private String skinTestOutcomeText;
+
+    /**
+     * 手术本体只读（巡回护士工作站负责校执；普通护士站签发后即可见但不可执行）。
+     *
+     * <p>true 时前端禁选执行槽；术前嘱托等关联行恒为 false/null。</p>
+     */
+    @Schema(description = "手术本体只读（普通护士站不可执行）")
+    private Boolean surgeryBodyReadOnly;
 }

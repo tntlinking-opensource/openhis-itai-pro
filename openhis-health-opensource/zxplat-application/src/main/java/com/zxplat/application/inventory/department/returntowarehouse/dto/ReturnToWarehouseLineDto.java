@@ -35,4 +35,10 @@ public class ReturnToWarehouseLineDto {
     private String reason;
     /** 备注。 */
     private String remake;
+
+    /** 源货位 sourceLocationStoreId。 */
+    private Long sourceLocationStoreId;
+
+    /** 目的货位 purposeLocationStoreId。 */
+    private Long purposeLocationStoreId;
 }

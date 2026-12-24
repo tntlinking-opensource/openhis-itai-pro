@@ -11,7 +11,7 @@ import type {
 import type { ApiOptionItem } from '#/types/api-response';
 import type { ReportPrintColumnDef } from '#/utils/print/print-report-list';
 
-import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, toRef } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
@@ -37,6 +37,7 @@ import { useRequest } from '#/hooks/use-request';
 import { buildExcelExportColumns } from '#/utils/export/build-excel-export-columns';
 import { downloadBinaryExportFile } from '#/utils/export/download-binary-export';
 import { formatPurchaseMoneyDisplay } from '#/utils/format/money-scale';
+import { useAdaptiveLocationStoreFilter } from '#/composables/use-adaptive-location-store-filter';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import {
   REPORT_QUERY_CONTROL,
@@ -106,6 +107,7 @@ interface QueryState {
   pageNo: number;
   pageSize: number;
   locationId?: string;
+  locationStoreId?: string;
   startBackupBusNo?: string;
   endBackupBusNo?: string;
   keyword?: string;
@@ -144,12 +146,31 @@ const queryParams = reactive<QueryState>({
   isBus: 'true',
 });
 
+const periodBalanceStoreFilter = useAdaptiveLocationStoreFilter({
+  resolveParentLocationIds: () => {
+    const id = String(queryParams.locationId ?? '').trim();
+    return id ? [id] : [];
+  },
+  locationStoreIdRef: toRef(queryParams, 'locationStoreId'),
+});
+
+async function handleLocationChange() {
+  await periodBalanceStoreFilter.reload();
+  handleFilterChange();
+}
+
 /** 主表可打印列目录（调价列始终入目录，无值可空）。 */
-const printColumnCatalog = computed<ReportPrintColumnDef[]>(() => [
+const printColumnCatalog = computed<ReportPrintColumnDef[]>(() => {
+  const cols: ReportPrintColumnDef[] = [
   { field: 'itemNo', title: '编码', align: 'center' },
   { field: 'productName', title: '名称', align: 'center' },
   { field: 'itemName', title: '商品名', align: 'center' },
   { field: 'specText', title: '规格', align: 'center' },
+  ];
+  if (periodBalanceStoreFilter.visible.value) {
+    cols.push({ field: 'locationStoreName', title: '货位', align: 'center' });
+  }
+  cols.push(
   { field: 'periodBusinessSummary', title: '期间业务', align: 'center' },
   { field: 'beginCostPackageUnitPrice', title: '期初单价', align: 'right' },
   { field: 'beginQuantity', title: '期初数量', align: 'right' },
@@ -163,7 +184,9 @@ const printColumnCatalog = computed<ReportPrintColumnDef[]>(() => [
   { field: 'quantityDiff', title: '盈亏数', align: 'right' },
   { field: 'costAmountDiff', title: '盈亏差', align: 'right' },
   { field: 'isBalance', title: '是否账平', align: 'center' },
-]);
+  );
+  return cols;
+});
 
 /** 将主表一行映射为打印单元格（复用页内数量/金额格式化）。 */
 function mapPeriodBalancePrintRow(row: PeriodBalanceDetailListRowDto): Record<string, string> {
@@ -292,6 +315,18 @@ const mainTableColumns = computed<SettlementTableColumn[]>(() => {
       align: 'center',
       headerAlign: 'center',
     },
+  ];
+  if (periodBalanceStoreFilter.visible.value) {
+    columns.push({
+      prop: 'locationStoreName',
+      label: '货位',
+      minWidth: 88,
+      fixed: 'left',
+      align: 'center',
+      headerAlign: 'center',
+    });
+  }
+  columns.push(
     {
       prop: 'periodBusinessSummary',
       label: '期间业务',
@@ -354,7 +389,7 @@ const mainTableColumns = computed<SettlementTableColumn[]>(() => {
       className: REPORT_TABLE_AMOUNT_CELL,
       formatter: (row) => fmtReportPurchaseMoney(row.endCostAmount) || '—',
     },
-  ];
+  );
   if (showPriceAdjustmentColumn) {
     columns.push({
       prop: 'priceAdjustmentCostAmount',
@@ -472,6 +507,9 @@ function buildPageRequest(): PagePeriodBalanceDetailRequest {
     pageNo: queryParams.pageNo,
     pageSize: queryParams.pageSize,
     locationId: preserveApiIdForRequest(queryParams.locationId ?? '') ?? '',
+    locationStoreId: periodBalanceStoreFilter.visible.value
+      ? periodBalanceStoreFilter.preserveForRequest()
+      : undefined,
     startBackupBusNo: queryParams.startBackupBusNo?.trim() ?? '',
     endBackupBusNo: queryParams.endBackupBusNo?.trim() || undefined,
     keyword: queryParams.keyword?.trim() || undefined,
@@ -519,6 +557,7 @@ function handleQuery() {
 function handleReset() {
   queryParams.keyword = undefined;
   queryParams.endBackupBusNo = undefined;
+  periodBalanceStoreFilter.clear();
   queryParams.isBus = 'true';
   queryParams.isBalance = undefined;
   queryParams.pageNo = 1;
@@ -574,7 +613,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar
@@ -590,13 +629,30 @@ onMounted(async () => {
                 filterable
                 placeholder="请选择库房"
                 :class="REPORT_QUERY_CONTROL"
-                @change="handleFilterChange"
+                @change="handleLocationChange"
               >
                 <ElOption
                   v-for="item in toSelectOptions(warehouseOptions)"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem v-if="periodBalanceStoreFilter.visible.value" label="货位">
+              <ElSelect
+                v-model="queryParams.locationStoreId"
+                clearable
+                filterable
+                placeholder="请选择货位"
+                :class="REPORT_QUERY_CONTROL"
+                @change="handleFilterChange"
+              >
+                <ElOption
+                  v-for="item in periodBalanceStoreFilter.locationStoreOptions.value"
+                  :key="String(item.value)"
+                  :label="item.label"
+                  :value="String(item.value)"
                 />
               </ElSelect>
             </ElFormItem>
@@ -728,7 +784,7 @@ onMounted(async () => {
               :loading="tableLoading"
               :data="tableData"
               :height="tableHeight"
-              row-key="itemId"
+              :row-key="(row) => `${row.itemId ?? ''}-${row.locationStoreId ?? ''}`"
             >
               <ElTableColumn type="expand" width="48" align="center">
                 <template #default="{ row }">

@@ -573,6 +573,7 @@ com/openhis/health/application/inventory/pharmacy/requisition/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v0.4 | 2026-07-24 | **目的仅药房**：`listAllActivePharmacies` 口径收敛为仅 `PHARMACY`（对齐 **DM-ADM-003 v1.5** / **AS v0.3**）；科室请领另走 `listAllActiveDepartmentPharmacies` |
 | v0.3 | 2026-07-15 | **IF-PHA-QL-11**：**`positiveQuantityOnly`** 改为请求可选下推（非必传）；废止硬编码 true |
 | v0.2 | 2026-07-02 | **IF-PHA-QL-11**：**`positiveQuantityOnly`** + **`findAvailableCatalogRowsForInventoryItemIds`** 行级可用量；对齐 **4666f46ae** |

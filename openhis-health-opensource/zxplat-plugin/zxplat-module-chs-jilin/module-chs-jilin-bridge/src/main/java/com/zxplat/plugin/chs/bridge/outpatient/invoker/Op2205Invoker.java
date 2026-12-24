@@ -22,6 +22,7 @@ import com.zxplat.plugin.chs.gateway.scheme.outpatient.model.Op2205Input;
 import com.zxplat.plugin.chs.gateway.scheme.outpatient.assembler.Op2205InputAssembler;
 import com.zxplat.plugin.chs.domain.share.constants.ChsPlatformCodes;
 import com.zxplat.plugin.chs.gateway.support.ChsCurrentOperatorResolver;
+import com.zxplat.plugin.chs.gateway.support.ChsFeeRevokeAbsentSemantics;
 import com.zxplat.plugin.chs.gateway.support.ChsPlatformResponseSupport;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.infrastructure.multitenancy.TenantUtils;
@@ -142,21 +143,22 @@ public class Op2205Invoker {
     /**
      * 2205 成功，或平台已无未结算明细（幂等）。
      *
+     * <p>已空判定委托 {@link ChsFeeRevokeAbsentSemantics}，与住院 2302 同语义类。</p>
+     *
      * @param body 平台响应
      * @return true 时可继续本地收口
      */
     private static boolean isPlatformSuccessOrAlreadyCleared(ResultBody body) {
+        // Gate：无响应
         if (body == null) {
             return false;
         }
+        // Pre：平台成功码
         if (ChsPlatformCodes.INFCODE_SUCCESS.equals(body.getInfcode())) {
             return true;
         }
-        String err = body.getErrMsg();
-        if (err == null || err.trim().isEmpty()) {
-            return false;
-        }
-        return err.contains("未查询到任何有效相关的记录");
+        // Asm：已无明细可撤 → 幂等成功
+        return ChsFeeRevokeAbsentSemantics.isAlreadyAbsent(body.getErrMsg());
     }
 
     /**
@@ -167,17 +169,21 @@ public class Op2205Invoker {
      */
     private OpRevokeFeeDetailCommand enrichCommand(OpRevokeFeeDetailCommand command) {
         OpRevokeFeeDetailCommand domain;
+        // Pre：无入参时落空命令，避免 NPE
         if (command != null) {
             domain = command;
         } else {
             domain = new OpRevokeFeeDetailCommand();
         }
+        // Pre：未带操作人 → 当前登录操作员
         if (domain.getOperatorId() == null) {
             domain.setOperatorId(currentOperatorResolver.requireOperatorId("AUTH_REQUIRED", "请先登录"));
         }
+        // Pre：未带租户 → 会话租户
         if (domain.getTenantId() == null) {
             domain.setTenantId(TenantUtils.getCurrentTenantId());
         }
+        // Pre：批次号去首尾空白，避免平台按字面拒收
         if (isNotEmpty(domain.getChrgBchno())) {
             domain.setChrgBchno(domain.getChrgBchno().trim());
         }

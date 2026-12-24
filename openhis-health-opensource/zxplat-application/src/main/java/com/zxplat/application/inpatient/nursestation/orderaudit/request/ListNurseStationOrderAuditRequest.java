@@ -50,4 +50,14 @@ public class ListNurseStationOrderAuditRequest {
      */
     @Schema(description = "麻醉申请范围：true=仅麻醉申请（AA）；false/空=排除麻醉申请")
     private Boolean anesthesiaApplyOnly;
+
+    /**
+     * 手术申请范围（BR-IP-NUR-003-SUR-001 / BR-IP-SUR-WS-005）。
+     *
+     * <p>{@code true}=仅保留手术本体（类目 24 / 挂靠 PD / 手术嘱托），供手术工作站校对，
+     * <strong>不含</strong>挂靠术式的术前嘱托；{@code false}/空=排除<strong>全部手术本体</strong>（含已校），
+     * 保留术前嘱托供病区护士校对。与麻醉申请分轨；普通嘱托（basedOn 空）仍走嘱托筛选。</p>
+     */
+    @Schema(description = "手术申请范围：true=仅手术本体；false/空=排除手术本体、保留术前嘱托")
+    private Boolean surgeryApplyOnly;
 }

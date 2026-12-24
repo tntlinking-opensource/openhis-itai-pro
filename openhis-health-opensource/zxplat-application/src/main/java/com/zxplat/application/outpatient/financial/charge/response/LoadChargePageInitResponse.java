@@ -4,6 +4,7 @@
  */
 package com.zxplat.application.outpatient.financial.charge.response;
 
+import com.zxplat.application.shared.chargediscount.dto.ChargeDiscountCashierPackageOptionDto;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import lombok.Data;
 import lombok.experimental.Accessors;
@@ -28,4 +29,9 @@ public class LoadChargePageInitResponse {
      * 配置本身即开关。false 时 UI 不展示折扣率/折扣列。
      */
     private Boolean discountFeatureEnabled;
+
+    /**
+     * 收银台可选折扣套餐（仅 ACTIVE 折率类）；金额/抹零方案暂不返回。
+     */
+    private List<ChargeDiscountCashierPackageOptionDto> discountPackages;
 }

@@ -4,6 +4,7 @@
  */
 package com.zxplat.application.basic.devicecatalog.dto;
 
+import com.zxplat.framework.core.application.dto.OptionDto;
 import lombok.Data;
 
 import java.util.Collections;
@@ -51,6 +52,11 @@ public class DeviceCatalogInitDto {
     private List<Map<String, Object>> locations;
 
     /**
+     * 操作人下拉（在职且已绑定系统用户的医务人员；value=practitionerId）。
+     */
+    private List<OptionDto> operatorOptions;
+
+    /**
      * 构造各列为空列表的初始化 DTO，避免前端访问 undefined。
      *
      * @return 稳定空集合占位实例
@@ -69,6 +75,7 @@ public class DeviceCatalogInitDto {
         dto.setYbGrades(Collections.emptyList());
         dto.setMrSettlementTypeCodeOptions(Collections.emptyList());
         dto.setLocations(Collections.emptyList());
+        dto.setOperatorOptions(Collections.emptyList());
         return dto;
     }
 }

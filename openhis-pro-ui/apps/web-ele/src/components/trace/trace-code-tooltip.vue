@@ -23,7 +23,7 @@ const codes = computed(() => {
   if (Array.isArray(props.value)) {
     return props.value
       .map((code) => String(code ?? '').trim())
-      .filter((code) => code !== '' && code !== '—');
+      .filter((code) => code !== '' && code !== '-' && code !== '—');
   }
   return splitTraceNoCommaString(String(props.value ?? ''));
 });

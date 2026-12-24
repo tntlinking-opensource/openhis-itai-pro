@@ -11,6 +11,7 @@ import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecordHomepage;
 import com.zxplat.domain.mrms.caserecord.entity.HomepageDiagnosis;
+import com.zxplat.domain.mrms.caserecord.entity.HomepageProcedure;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordDomainService;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordHomepageDomainService;
 import com.zxplat.domain.mrms.qc.entity.QcRule;
@@ -73,13 +74,14 @@ public class DefaultQcRuleExecutor implements QcRuleExecutor {
                 .findOptionalByCaseRecordId(caseRecordId)
                 .orElse(null);
         List<HomepageDiagnosis> diagnoses = caseRecordHomepageDomainService.listDiagnoses(caseRecordId);
+        List<HomepageProcedure> procedures = caseRecordHomepageDomainService.listProcedures(caseRecordId);
 
         // Pre：租户已启用规则（种子 + 覆盖）
         List<QcRule> rules = qcRuleQueryService.listEnabledRules(record.getTenantId());
         LocalDateTime now = LocalDateTime.now();
         // Cmd：逐条评估并同步缺陷 open/close
         for (QcRule rule : rules) {
-            Optional<String> hitMessage = evaluateRule(rule, record, homepage, diagnoses);
+            Optional<String> hitMessage = evaluateRule(rule, record, homepage, diagnoses, procedures);
             // 命中则 upsert 开放缺陷
             if (hitMessage.isPresent()) {
                 qcDefectDomainService.upsertOpenDefectFromRule(
@@ -127,24 +129,26 @@ public class DefaultQcRuleExecutor implements QcRuleExecutor {
     /**
      * 按 {@code rule_code} 分支评估单条规则是否命中。
      *
-     * @param rule 规则元数据
-     * @param record 病案主档
-     * @param homepage 首页，可为 null
-     * @param diagnoses 诊断子表
+     * @param rule       规则元数据
+     * @param record     病案主档
+     * @param homepage   首页，可为 null
+     * @param diagnoses  诊断子表
+     * @param procedures 手术子表（提交必填规则含手术规范字段）
      * @return 命中时返回缺陷描述；未命中 empty
      */
     private Optional<String> evaluateRule(
             QcRule rule,
             CaseRecord record,
             CaseRecordHomepage homepage,
-            List<HomepageDiagnosis> diagnoses) {
+            List<HomepageDiagnosis> diagnoses,
+            List<HomepageProcedure> procedures) {
         String code = rule.getRuleCode();
         if (MrmsQcRuleCodes.HP_SUBMIT_REQUIRED.equals(code)) {
             // 首页不存在则阻断提交类规则直接命中
             if (homepage == null) {
                 return Optional.of("病案首页不存在");
             }
-            List<String> errors = homepage.listSubmitValidationErrors(diagnoses);
+            List<String> errors = homepage.listSubmitValidationErrors(diagnoses, procedures);
             if (errors.isEmpty()) {
                 return Optional.empty();
             }
@@ -168,7 +172,7 @@ public class DefaultQcRuleExecutor implements QcRuleExecutor {
             }
             List<String> errors = new ArrayList<>();
             // 仅收集含「出院主诊断」的校验错误
-            for (String msg : homepage.listSubmitValidationErrors(diagnoses)) {
+            for (String msg : homepage.listSubmitValidationErrors(diagnoses, procedures)) {
                 if (msg.contains("出院主诊断")) {
                     errors.add(msg);
                 }

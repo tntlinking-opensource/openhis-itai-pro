@@ -4,6 +4,9 @@
  */
 package com.zxplat.application.inventory.department.stockin.service;
 
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+
 import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHintsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
@@ -87,6 +90,8 @@ public class InventoryDepartmentStockInAppService {
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
     /** 请求/响应与读模型装配。 */
     private final InventoryDepartmentStockInMapper stockInMapper;
+    /** 供应明细行货位名称 enrich（详情只读列）。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载页主数据（库位、人员、状态等下拉）。
@@ -180,6 +185,12 @@ public class InventoryDepartmentStockInAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
             List<String> busNos = this.supplyRequestQueryService.listDistinctBusNoPage(listQuery);
@@ -257,6 +268,13 @@ public class InventoryDepartmentStockInAppService {
         // —— 与药库出库/进货单详情同构：写模型行仅含 item 引用，展示名/规格/厂家须从产品读模型回填。——
         this.enrichStockInDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichStockInDetailLines(res.getLines());
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            StockInDetailLineDto::getSourceLocationStoreId,
+            StockInDetailLineDto::getPurposeLocationStoreId,
+            StockInDetailLineDto::setSourceLocationStoreName,
+            StockInDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 

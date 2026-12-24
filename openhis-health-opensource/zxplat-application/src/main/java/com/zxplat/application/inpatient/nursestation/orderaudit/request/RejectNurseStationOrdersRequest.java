@@ -30,4 +30,10 @@ public class RejectNurseStationOrdersRequest {
     /** 统一退回原因；写入每条 Command，可空。 */
     @Schema(description = "统一退回原因；写入每条 Command，可空")
     private String reason;
+
+    /**
+     * 麻醉工作站手麻科室可见性旁路（撤回逆流退回草稿）。
+     */
+    @Schema(description = "手麻工作站范围：true=按手麻科室可见")
+    private Boolean surgeryAnesthWorkstationScope;
 }

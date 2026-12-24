@@ -16,6 +16,9 @@ import {
   type PerformOrgOption,
 } from '#/views/doctor-station/advice-shared/perform-org-options.service';
 
+import { httpInitSurgeryAnesth } from '#/api/inpatient/doctor-station/inpatient-doctor-station-surgery-anesth.http';
+import { useSelectOptionKeywordFilter } from '#/composables/use-select-option-keyword-filter';
+import type { ApiOptionItem } from '#/types/api-response';
 import { calcMoneyLineTotal, formatMoneyDisplay } from '#/utils/format/money-scale';
 import {
   SERVICE_CATEGORY_PROOF,
@@ -24,7 +27,12 @@ import {
 import { SERVICE_REQUEST_PRIORITY_EM } from '#/utils/print/constants/service-request-priority';
 
 import { parseOptionalNumberInput } from '../services/advice-edit';
-import { formatMoneyStrYuan, formatUnitPriceYuan } from '../services/advice-format';
+import {
+  defaultMedicationRateCode,
+  filterMedicationRateOptionsForTherapy,
+  formatMoneyStrYuan,
+  formatUnitPriceYuan,
+} from '../services/advice-format';
 import type { AdviceLineEditorKind } from '../services/advice-row';
 import {
   isEntrustAdviceDrugItem,
@@ -32,6 +40,10 @@ import {
   parseColonDefinitionId,
   parseProductTableNameFromSelectedId,
 } from '../services/advice-row';
+import {
+  ENTRUST_TYPE_SELF_BROUGHT_MED,
+  ENTRUST_TYPE_SURGERY,
+} from '../services/entrust-type.constants';
 import { totalAmountUnitDisplayLabel } from '../services/medication-unit-bands';
 
 defineOptions({ name: 'AdviceDeviceServiceFormPanel' });
@@ -47,9 +59,19 @@ const props = defineProps<{
   medicationRateOptions?: TerminologyOptionDto[];
   /** 住院长期诊疗：隐藏执行次数 */
   therapyType?: InpatientAdviceTherapyType | string;
+  /** 结算后嘱托改错：锁定自带药/手术类型，禁止互改或从空勾选 */
+  lockEntrustType?: boolean;
 }>();
 
 const medicationRateOptions = computed(() => props.medicationRateOptions ?? []);
+
+/** 长期医嘱频次下拉隐藏「立即」 */
+const visibleMedicationRateOptions = computed(() =>
+  filterMedicationRateOptionsForTherapy(
+    medicationRateOptions.value,
+    props.therapyType ?? props.item.therapyEnum,
+  ),
+);
 
 /** 嘱托医嘱：展示正文录入（BR-IP-ORD-028） */
 const isEntrustLine = computed(
@@ -215,11 +237,26 @@ function onPerformOrgSelect(value: unknown) {
   props.setField('performOrgName', (opt?.label ?? '') as AdviceDrugItem['performOrgName']);
 }
 
-/** 自带药嘱托正文模板前缀（用于识别是否仍为模板） */
+/** 自带药嘱托正文模板前缀（正文辅助；身份以 entrustTypeEnum 为准） */
 const SELF_BROUGHT_MED_TEMPLATE_PREFIX = '患者自带药：';
 
-/** 自带药勾选态（仅 UI，不落库） */
+/** 自带药勾选态（与手术互斥；落库 entrustTypeEnum=SELF_BROUGHT_MED） */
 const selfBroughtMedication = ref(false);
+
+/** 手术勾选态（与自带药互斥；落库 entrustTypeEnum=SURGERY） */
+const surgeryEntrust = ref(false);
+
+/** 麻醉方法 / 麻醉医师下拉（复用手麻 Init；医师=麻醉师∪住院出诊医生） */
+const anesthesiaMethodOptions = ref<ApiOptionItem[]>([]);
+const anesthetistOptions = ref<ApiOptionItem[]>([]);
+/** 麻醉医师：按姓名/拼音/五笔过滤 */
+const {
+  displayedOptions: displayedAnesthetistOptions,
+  filterMethod: filterAnesthetistOptions,
+  onVisibleChange: onAnesthetistSelectVisibleChange,
+} = useSelectOptionKeywordFilter(anesthetistOptions);
+const anesthOptionsLoading = ref(false);
+let anesthFetchToken = 0;
 
 /** 组装自带药嘱托正文模板，便于医生补全用量/天数等 */
 function buildSelfBroughtMedicationTemplate(): string {
@@ -235,26 +272,134 @@ function buildSelfBroughtMedicationTemplate(): string {
   );
 }
 
-/** 勾选自带药：写入正文模板；取消勾选不清空已填内容 */
+/** 拉取麻醉方法/医师选项（仅手术嘱托勾选后需要） */
+async function refreshAnesthesiaOptions() {
+  const token = ++anesthFetchToken;
+  const encounterId = String(props.encounterId ?? '').trim();
+  if (!encounterId || !surgeryEntrust.value) {
+    return;
+  }
+  anesthOptionsLoading.value = true;
+  try {
+    const res = await httpInitSurgeryAnesth({ encounterId });
+    if (token !== anesthFetchToken) {
+      return;
+    }
+    anesthesiaMethodOptions.value = res.anesthesiaMethodOptions ?? [];
+    anesthetistOptions.value = res.anesthetistOptions ?? [];
+  } catch {
+    if (token === anesthFetchToken) {
+      anesthesiaMethodOptions.value = [];
+      anesthetistOptions.value = [];
+    }
+  } finally {
+    if (token === anesthFetchToken) {
+      anesthOptionsLoading.value = false;
+    }
+  }
+}
+
+/** 勾选自带药：互斥清手术；写类型与正文模板 */
 function onSelfBroughtMedicationChange(checked: boolean | string | number) {
+  // 改错：类型只读，禁止从空勾选或互改
+  if (props.lockEntrustType) {
+    return;
+  }
   const on = Boolean(checked);
   selfBroughtMedication.value = on;
-  if (!on) return;
+  if (!on) {
+    // 取消自带药：若当前类型仍是自带药则清空类型
+    if (String(props.item.entrustTypeEnum ?? '').trim() === ENTRUST_TYPE_SELF_BROUGHT_MED) {
+      props.setField('entrustTypeEnum', undefined);
+    }
+    return;
+  }
+  // 与手术互斥
+  surgeryEntrust.value = false;
+  props.setField('entrustTypeEnum', ENTRUST_TYPE_SELF_BROUGHT_MED);
+  props.setField('anesthesiaMethodCode', undefined);
+  props.setField('anesthetistId', undefined);
   props.setField('entrustContent', buildSelfBroughtMedicationTemplate());
 }
 
-/** 已有自带药正文时，打开编辑卡默认勾上自带药 */
+/** 勾选手术：互斥清自带药；临时+立即；正文不带模板（空着由医生填写） */
+function onSurgeryEntrustChange(checked: boolean | string | number) {
+  // 改错：类型只读，禁止从空勾选或互改
+  if (props.lockEntrustType) {
+    return;
+  }
+  const on = Boolean(checked);
+  surgeryEntrust.value = on;
+  if (!on) {
+    if (String(props.item.entrustTypeEnum ?? '').trim() === ENTRUST_TYPE_SURGERY) {
+      props.setField('entrustTypeEnum', undefined);
+    }
+    props.setField('anesthesiaMethodCode', undefined);
+    props.setField('anesthetistId', undefined);
+    return;
+  }
+  // 与自带药互斥
+  selfBroughtMedication.value = false;
+  props.setField('entrustTypeEnum', ENTRUST_TYPE_SURGERY);
+  // 手术默认临时 + 立即
+  props.setField('therapyEnum', 'TEMPORARY');
+  const immediate = defaultMedicationRateCode(medicationRateOptions.value, 'TEMPORARY');
+  if (immediate) {
+    props.setField('frequency', immediate);
+  }
+  // 正文留空；若刚从自带药模板切过来则清掉
+  const cur = String(props.item.entrustContent ?? '').trim();
+  if (!cur || cur.startsWith(SELF_BROUGHT_MED_TEMPLATE_PREFIX)) {
+    props.setField('entrustContent', undefined);
+  }
+  void refreshAnesthesiaOptions();
+}
+
+/** 麻醉方式变更：仅写字段，不改正文 */
+function onAnesthesiaMethodSelect(value: unknown) {
+  const code = String(value ?? '').trim();
+  props.setField('anesthesiaMethodCode', code || undefined);
+}
+
+/** 麻醉医师变更 */
+function onAnesthetistSelect(value: unknown) {
+  const id = String(value ?? '').trim();
+  props.setField('anesthetistId', id || undefined);
+}
+
+/** 打开编辑卡：按落库类型回勾；无类型时回落正文前缀（兼容旧自带药） */
 watch(
   isEntrustLine,
   (entrust) => {
     if (!entrust) {
       selfBroughtMedication.value = false;
+      surgeryEntrust.value = false;
       return;
     }
-    const cur = String(props.item.entrustContent ?? '').trim();
-    selfBroughtMedication.value = cur.startsWith(SELF_BROUGHT_MED_TEMPLATE_PREFIX);
+    const type = String(props.item.entrustTypeEnum ?? '').trim();
+    surgeryEntrust.value = type === ENTRUST_TYPE_SURGERY;
+    if (type === ENTRUST_TYPE_SELF_BROUGHT_MED) {
+      selfBroughtMedication.value = true;
+    } else if (!type) {
+      const cur = String(props.item.entrustContent ?? '').trim();
+      selfBroughtMedication.value = cur.startsWith(SELF_BROUGHT_MED_TEMPLATE_PREFIX);
+    } else {
+      selfBroughtMedication.value = false;
+    }
+    if (surgeryEntrust.value) {
+      void refreshAnesthesiaOptions();
+    }
   },
   { immediate: true },
+);
+
+watch(
+  () => String(props.encounterId ?? '').trim(),
+  () => {
+    if (surgeryEntrust.value) {
+      void refreshAnesthesiaOptions();
+    }
+  },
 );
 </script>
 
@@ -266,9 +411,19 @@ watch(
         v-if="isEntrustLine"
         class="entrust-self-med-checkbox"
         :model-value="selfBroughtMedication"
+        :disabled="lockEntrustType"
         @update:model-value="onSelfBroughtMedicationChange"
       >
         自带药
+      </ElCheckbox>
+      <ElCheckbox
+        v-if="isEntrustLine"
+        class="entrust-surgery-checkbox"
+        :model-value="surgeryEntrust"
+        :disabled="lockEntrustType"
+        @update:model-value="onSurgeryEntrustChange"
+      >
+        手术
       </ElCheckbox>
       <template v-if="!isEntrustLine">
         <span class="product-text">
@@ -359,7 +514,7 @@ watch(
           @update:model-value="(value: unknown) => setField('frequency', String(value ?? ''))"
         >
           <ElOption
-            v-for="opt in medicationRateOptions"
+            v-for="opt in visibleMedicationRateOptions"
             :key="String(opt.value ?? '')"
             :label="String(opt.label ?? opt.value ?? '')"
             :value="String(opt.value ?? '')"
@@ -413,6 +568,47 @@ watch(
       </div>
     </div>
 
+    <div v-if="isEntrustLine && surgeryEntrust" class="drug-form-row simple-row surgery-anesth-row">
+      <div class="field-item">
+        <span class="meta-label">麻醉医师</span>
+        <ElSelect
+          :model-value="item.anesthetistId || undefined"
+          filterable
+          clearable
+          :loading="anesthOptionsLoading"
+          placeholder="请选择麻醉医师（姓名/拼音）"
+          :filter-method="filterAnesthetistOptions"
+          @visible-change="onAnesthetistSelectVisibleChange"
+          @update:model-value="onAnesthetistSelect"
+        >
+          <ElOption
+            v-for="opt in displayedAnesthetistOptions"
+            :key="String(opt.value ?? '')"
+            :label="String(opt.label ?? opt.value ?? '')"
+            :value="String(opt.value ?? '')"
+          />
+        </ElSelect>
+      </div>
+      <div class="field-item">
+        <span class="meta-label">麻醉方式</span>
+        <ElSelect
+          :model-value="item.anesthesiaMethodCode || undefined"
+          filterable
+          clearable
+          :loading="anesthOptionsLoading"
+          placeholder="请选择麻醉方式"
+          @update:model-value="onAnesthesiaMethodSelect"
+        >
+          <ElOption
+            v-for="opt in anesthesiaMethodOptions"
+            :key="String(opt.value ?? '')"
+            :label="String(opt.label ?? opt.value ?? '')"
+            :value="String(opt.value ?? '')"
+          />
+        </ElSelect>
+      </div>
+    </div>
+
     <div v-if="isEntrustLine" class="entrust-content-row">
       <div class="field-item entrust-content-item">
         <span class="meta-label">嘱托内容</span>
@@ -421,7 +617,7 @@ watch(
           :rows="4"
           maxlength="500"
           show-word-limit
-          placeholder="请输入嘱托内容（必填）；可勾选「自带药」自动带入模板"
+          placeholder="请输入嘱托内容（必填）；勾选「自带药」可带入模板"
           :model-value="item.entrustContent ?? ''"
           @update:model-value="
             (v: string) => setField('entrustContent', String(v ?? '') || undefined)
@@ -494,14 +690,20 @@ watch(
   margin-bottom: 8px;
 }
 
-.entrust-self-med-checkbox {
+.entrust-self-med-checkbox,
+.entrust-surgery-checkbox {
   margin-left: 4px;
 }
 
-.entrust-self-med-checkbox :deep(.el-checkbox__label) {
+.entrust-self-med-checkbox :deep(.el-checkbox__label),
+.entrust-surgery-checkbox :deep(.el-checkbox__label) {
   color: var(--el-text-color-regular);
   font-size: 14px;
   font-weight: 400;
+}
+
+.surgery-anesth-row {
+  margin-top: 8px;
 }
 
 .product-text {

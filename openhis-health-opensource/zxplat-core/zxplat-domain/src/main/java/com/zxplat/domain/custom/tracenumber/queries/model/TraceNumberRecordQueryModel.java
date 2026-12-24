@@ -32,6 +32,9 @@ public class TraceNumberRecordQueryModel {
     /** 库位标识。 */
     private Long locationId;
 
+    /** 货位标识（{@code cus_trace_number_record.location_store_id}；可空）。 */
+    private Long locationStoreId;
+
     /** 业务数量。 */
     private BigDecimal quantity;
 

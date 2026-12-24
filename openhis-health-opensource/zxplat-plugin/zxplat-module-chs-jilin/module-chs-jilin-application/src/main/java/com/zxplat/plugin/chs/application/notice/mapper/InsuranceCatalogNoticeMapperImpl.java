@@ -295,6 +295,7 @@ public class InsuranceCatalogNoticeMapperImpl implements InsuranceCatalogNoticeM
         response.setSkippedCount(view.getSkippedCount());
         response.setWritebackCount(view.getWritebackCount());
         response.setUnchargedSyncCount(view.getUnchargedSyncCount());
+        response.setSampleTotal(view.getSampleTotal());
         List<ApplyPreviewSampleDto> samples = new ArrayList<>();
         if (view.getSamples() != null) {
             for (ApplyPreviewSampleView sample : view.getSamples()) {
@@ -302,6 +303,7 @@ public class InsuranceCatalogNoticeMapperImpl implements InsuranceCatalogNoticeM
                 dto.setAction(sample.getAction());
                 dto.setHilistCode(sample.getHilistCode());
                 dto.setProjectCode(sample.getProjectCode());
+                dto.setHilistName(sample.getHilistName());
                 dto.setEffectSummary(sample.getEffectSummary());
                 samples.add(dto);
             }
@@ -342,6 +344,9 @@ public class InsuranceCatalogNoticeMapperImpl implements InsuranceCatalogNoticeM
         response.setReportId(result.getReportId());
         response.setIssueCount(result.getIssueCount());
         response.setRanAt(result.getRanAt());
+        response.setAppliedStopLineCount(result.getAppliedStopLineCount());
+        response.setStopOpenCount(result.getStopOpenCount());
+        response.setLegacyStopTodosClosed(result.getLegacyStopTodosClosed());
         return response;
     }
 
@@ -409,6 +414,9 @@ public class InsuranceCatalogNoticeMapperImpl implements InsuranceCatalogNoticeM
                 dto.setHilistCode(view.getHilistCode());
                 dto.setProjectCode(view.getProjectCode());
                 dto.setProductName(view.getProductName());
+                dto.setTodoHint(view.getTodoHint());
+                dto.setHisBusNo(view.getHisBusNo());
+                dto.setHisProductName(view.getHisProductName());
                 dto.setEffectiveDate(view.getEffectiveDate());
                 dto.setDocId(view.getDocId());
                 dto.setStatus(view.getStatus());

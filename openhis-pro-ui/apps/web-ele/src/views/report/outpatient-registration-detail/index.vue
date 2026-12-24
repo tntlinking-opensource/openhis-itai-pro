@@ -93,7 +93,10 @@ const practitionerOptions = ref<ApiOptionItem[]>([]);
 const statusOptions = ref<ApiOptionItem[]>([]);
 const summaryRows = ref<OutpatientRegistrationDetailSummaryRowDto[]>([]);
 const detailRows = ref<OutpatientRegistrationDetailRowDto[]>([]);
-const total = ref(0);
+/** 明细条数（与汇总行数分离，避免切 Tab 后「共 0 条」仍显示旧明细）。 */
+const detailTotal = ref(0);
+/** 汇总行数（仅汇总 Tab 工具条使用）。 */
+const summaryTotal = ref(0);
 const totalNetRegistrationCount = ref(0);
 const totalRegistrationFeeAmount = ref<number | string>(0);
 /** 明细页脚：挂号笔数（排除待挂号/未收费取消）。 */
@@ -103,6 +106,11 @@ const cancelledCount = ref(0);
 /** 明细页脚：有效笔数。 */
 const activeCount = ref(0);
 const tableScrollRef = ref<InstanceType<typeof ReportTableScroll> | null>(null);
+
+/**
+ * 查询序号：快速改筛/切 Tab 时丢弃过期回包。
+ */
+let querySeq = 0;
 
 const queryParams = reactive<QueryState>({
   pageNo: 1,
@@ -187,14 +195,19 @@ const { run: runInit, loading: initLoading } = useRequest(
 );
 
 const { run: runSummarize, loading: summarizeLoading } = useRequest(
-  summarizeOutpatientRegistrationDetailReportApi,
+  (body: Parameters<typeof summarizeOutpatientRegistrationDetailReportApi>[0], seq: number) =>
+    summarizeOutpatientRegistrationDetailReportApi(body).then((data) => ({ data, seq })),
   {
     manual: true,
-    onSuccess: (data) => {
-      summaryRows.value = data?.rows ?? [];
-      totalNetRegistrationCount.value = Number(data?.totalNetRegistrationCount ?? 0);
-      totalRegistrationFeeAmount.value = data?.totalRegistrationFeeAmount ?? 0;
-      total.value = summaryRows.value.length;
+    onSuccess: (payload) => {
+      // 过期汇总回包：不改当前表
+      if (payload.seq !== querySeq) {
+        return;
+      }
+      summaryRows.value = payload.data?.rows ?? [];
+      totalNetRegistrationCount.value = Number(payload.data?.totalNetRegistrationCount ?? 0);
+      totalRegistrationFeeAmount.value = payload.data?.totalRegistrationFeeAmount ?? 0;
+      summaryTotal.value = summaryRows.value.length;
       registrationCount.value = 0;
       cancelledCount.value = 0;
       activeCount.value = 0;
@@ -203,15 +216,20 @@ const { run: runSummarize, loading: summarizeLoading } = useRequest(
 );
 
 const { run: runPageDetail, loading: detailLoading } = useRequest(
-  pageOutpatientRegistrationDetailReportDetailApi,
+  (body: Parameters<typeof pageOutpatientRegistrationDetailReportDetailApi>[0], seq: number) =>
+    pageOutpatientRegistrationDetailReportDetailApi(body).then((data) => ({ data, seq })),
   {
     manual: true,
-    onSuccess: (data) => {
-      detailRows.value = data?.content ?? [];
-      total.value = Number(data?.totalCount ?? 0);
+    onSuccess: (payload) => {
+      // 过期明细回包：丢弃，避免关键字无命中时仍显示旧行
+      if (payload.seq !== querySeq) {
+        return;
+      }
+      detailRows.value = payload.data?.content ?? [];
+      detailTotal.value = Number(payload.data?.totalCount ?? 0);
       totalNetRegistrationCount.value = 0;
       totalRegistrationFeeAmount.value = 0;
-      const footer = data?.footer;
+      const footer = payload.data?.footer;
       registrationCount.value = Number(footer?.registrationCount ?? 0);
       cancelledCount.value = Number(footer?.cancelledCount ?? 0);
       activeCount.value = Number(footer?.activeCount ?? 0);
@@ -330,7 +348,7 @@ const { printFieldDialogRef, printSubmitting, handleOpenPrintFields, handlePrint
     hasPrintableData: () =>
       isSummaryTab.value
         ? summaryRows.value.length > 0
-        : total.value > 0 || detailRows.value.length > 0,
+        : detailTotal.value > 0 || detailRows.value.length > 0,
   });
 
 const tableLoading = computed(
@@ -439,23 +457,50 @@ function buildFilterPayload() {
   };
 }
 
+/**
+ * 查询开始时清空当前 Tab 结果，避免加载中仍展示上一筛选项下的旧行。
+ */
+function clearCurrentTabRows() {
+  if (isSummaryTab.value) {
+    summaryRows.value = [];
+    summaryTotal.value = 0;
+    totalNetRegistrationCount.value = 0;
+    totalRegistrationFeeAmount.value = 0;
+    return;
+  }
+  detailRows.value = [];
+  detailTotal.value = 0;
+  registrationCount.value = 0;
+  cancelledCount.value = 0;
+  activeCount.value = 0;
+}
+
 /** 拉取当前 Tab 数据。 */
 async function getList() {
   const filters = buildFilterPayload();
   if (!filters) {
     return;
   }
+  const seq = ++querySeq;
+  // Pre：先清空当前 Tab，保证「无命中」不会残留旧明细
+  clearCurrentTabRows();
   if (isSummaryTab.value) {
-    await runSummarize({
-      ...filters,
-      summaryView: queryParams.summaryView || SUMMARY_VIEW_DEPARTMENT,
-    });
+    await runSummarize(
+      {
+        ...filters,
+        summaryView: queryParams.summaryView || SUMMARY_VIEW_DEPARTMENT,
+      },
+      seq,
+    );
   } else {
-    await runPageDetail({
-      ...filters,
-      pageNo: queryParams.pageNo,
-      pageSize: queryParams.pageSize,
-    });
+    await runPageDetail(
+      {
+        ...filters,
+        pageNo: queryParams.pageNo,
+        pageSize: queryParams.pageSize,
+      },
+      seq,
+    );
   }
   await nextTick();
   tableScrollRef.value?.updateTableHeight();
@@ -526,25 +571,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryBarModel">
           <template #fields>
-            <ElFormItem label="挂号日期">
-              <ElDatePicker
-                v-model="businessDateRange"
-                type="daterange"
-                value-format="YYYY-MM-DD"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                :clearable="false"
-                :shortcuts="dateRangeShortcuts"
-                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
-                @change="handleQuery"
-              />
-            </ElFormItem>
             <ElFormItem label="挂号科室">
               <ElSelect
                 v-model="queryParams.organizationId"
@@ -620,6 +651,22 @@ onMounted(async () => {
                 />
               </ElSelect>
             </ElFormItem>
+            <!-- 宽日期沉 fields 末尾（08 §5 / §13.2） -->
+            <ElFormItem label="挂号日期">
+              <ElDatePicker
+                v-model="businessDateRange"
+                type="daterange"
+                unlink-panels
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                :clearable="false"
+                :shortcuts="dateRangeShortcuts"
+                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
+                @change="handleQuery"
+              />
+            </ElFormItem>
           </template>
           <template #actions>
             <ElButton type="primary" :icon="Search" :loading="tableLoading" @click="handleQuery">
@@ -633,7 +680,7 @@ onMounted(async () => {
       <template #toolbar>
         <ReportListToolbar
           :title="`${PAGE_TITLE} · ${isSummaryTab ? '汇总' : '明细'}`"
-          :total="isSummaryTab ? summaryRows.length : total"
+          :total="isSummaryTab ? summaryTotal : detailTotal"
         >
           <template #actions>
             <ElRadioGroup v-model="queryParams.presentationMode" @change="handleTabChange">
@@ -841,7 +888,7 @@ onMounted(async () => {
           :summary-items="footerSummaryItems"
           :current-page="queryParams.pageNo"
           :page-size="isSummaryTab ? Math.max(summaryRows.length, 1) : queryParams.pageSize"
-          :total="isSummaryTab ? summaryRows.length : total"
+          :total="isSummaryTab ? summaryTotal : detailTotal"
           :layout="isSummaryTab ? 'total' : 'sizes, prev, pager, next, jumper'"
           @size-change="handlePageSizeChange"
           @current-change="handleCurrentPageChange"

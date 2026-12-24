@@ -2,7 +2,8 @@ import type { SaveHomepageParams } from '#/api/mrms/types';
 
 /**
  * 病案首页编辑表单模型。
- * 持久化字段与 SaveHomepageParams / 正式列一对一；费用为首页快照回填，仅「重新统计」覆盖。
+ * 持久化字段与 SaveHomepageParams / 正式列一对一；费用为首页快照回填；
+ * 每次 loadPage 进入与页内「重新统计」均按当前账单覆盖落库。
  */
 export interface HomepageFormModel extends SaveHomepageParams {
   /** 病案号（展示/回填，主档冗余） */
@@ -13,6 +14,10 @@ export interface HomepageFormModel extends SaveHomepageParams {
    * 入院科室主键（诊断医生下拉；列表行带入，不落首页表）。
    */
   organizationId?: string;
+  /**
+   * 住院就诊状态 code（loadPage 回填；待出院/已出院轨保存预检出院主诊与出院时间/离院方式；不落首页表）。
+   */
+  encounterStatusCode?: string;
   /** 住院次数（主档 patnIptCnt 回显，不落首页列） */
   visitTimes?: number;
   /** 医疗费总额（费用快照，只读） */

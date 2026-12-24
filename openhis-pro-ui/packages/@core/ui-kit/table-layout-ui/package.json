@@ -37,27 +37,9 @@
     }
   },
   "dependencies": {
-    "@element-plus/icons-vue": "catalog:",
-    "@zxplat-core/composables": "workspace:*",
-    "@zxplat-core/form-ui": "workspace:*",
     "@zxplat-core/icons": "workspace:*",
-    "@zxplat-core/shadcn-ui": "workspace:*",
-    "@zxplat-core/shared": "workspace:*",
-    "@zxplat-core/typings": "workspace:*",
-    "@zxplat/hooks": "workspace:*",
-    "@zxplat/icons": "workspace:*",
-    "@zxplat/locales": "workspace:*",
-    "@zxplat/plugins": "workspace:*",
-    "@zxplat/preferences": "workspace:*",
-    "@zxplat/utils": "workspace:*",
-    "@vee-validate/zod": "catalog:",
-    "@vueuse/core": "catalog:",
     "element-plus": "catalog:",
-    "lucide-vue-next": "catalog:",
-    "vee-validate": "catalog:",
     "vue": "catalog:",
-    "vue-router": "catalog:",
-    "vxe-table": "catalog:",
-    "zod": "catalog:"
+    "vxe-table": "catalog:"
   }
 }

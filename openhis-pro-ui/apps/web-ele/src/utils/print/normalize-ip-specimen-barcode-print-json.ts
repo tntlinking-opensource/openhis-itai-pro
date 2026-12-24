@@ -1,7 +1,7 @@
 import { PRINT_JSON_REWRITE_ENABLED } from '#/utils/print/print-json-rewrite.config';
 
 /**
- * 住院采血贴：打印前把条码加高加宽。仅国基改 JSON；红旗沿用库模板。
+ * 住院采血贴：打印前把条码加高加宽。仅院点改 JSON；院点沿用库模板。
  */
 
 interface PrintElementLike {
@@ -11,10 +11,11 @@ interface PrintElementLike {
   };
 }
 
-/** 把采血贴 formatter 里的条码尺寸换成可扫的规格 */
+/** 把采血贴 formatter 里的条码尺寸换成可扫的规格（兼容库模板 1.1 / 历史 1.4） */
 function enlargeSpecimenBarcodeFormatter(formatter: string): string {
   return formatter
     .replaceAll('width:1.1,height:28,margin:0', 'width:2,height:64,margin:10')
+    .replaceAll('width:1.4,height:28,margin:2', 'width:2,height:64,margin:10')
     .replaceAll("setAttribute('height','10mm')", "setAttribute('height','16mm')")
     .replaceAll('height="10mm"', 'height="16mm"')
     .replaceAll('min-height:12mm', 'min-height:18mm')

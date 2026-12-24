@@ -86,4 +86,14 @@ public class PharmacyRequisitionLineDto {
     /** 业务发生时间。 */
     @Schema(description = "业务发生时间")
     private LocalDateTime occurrenceTime;
+    /** 源货位主键（行级；选品只读）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 目的货位主键（行级）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
 }

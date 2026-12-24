@@ -54,6 +54,11 @@ public final class PriceAdjustmentDocumentListPredicateSupport {
         if (StringUtils.isNotEmpty(query.getStatusEnum())) {
             predicates.add(cb.equal(root.get(FieldNameConstants.STATUS_ENUM), query.getStatusEnum().trim()));
         }
+        // 排除状态（如历史列表默认藏 deprecated）：与单状态等值过滤可并存（AND）
+        List<String> excludeStatuses = normalizeExcludeStatusEnums(query.getExcludeStatusEnums());
+        if (!excludeStatuses.isEmpty()) {
+            predicates.add(cb.not(root.get(FieldNameConstants.STATUS_ENUM).in(excludeStatuses)));
+        }
         if (StringUtils.isNotEmpty(query.getItemTable())) {
             predicates.add(cb.equal(root.get(FieldNameConstants.ITEM_TABLE), query.getItemTable().trim()));
         }
@@ -125,6 +130,26 @@ public final class PriceAdjustmentDocumentListPredicateSupport {
                 continue;
             }
             normalized.add(reason.trim());
+        }
+        return normalized;
+    }
+
+    /**
+     * 规范化排除状态列表：去空、trim；入参 null 或全空则返回空列表。
+     *
+     * @param raw 原始排除状态 code
+     * @return 非 null 列表（可空）
+     */
+    private static List<String> normalizeExcludeStatusEnums(List<String> raw) {
+        List<String> normalized = new ArrayList<>();
+        if (raw == null || raw.isEmpty()) {
+            return normalized;
+        }
+        for (String status : raw) {
+            if (StringUtils.isEmpty(status)) {
+                continue;
+            }
+            normalized.add(status.trim());
         }
         return normalized;
     }

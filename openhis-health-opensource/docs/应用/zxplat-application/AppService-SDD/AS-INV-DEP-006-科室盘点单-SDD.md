@@ -1,7 +1,7 @@
 # 科室药房盘点单 · 应用服务详细设计（SDD）
 
 > 编码：AS-INV-DEP-006-SDD  
-> 版本：v0.3 | 日期：2026-10-06
+> 版本：v0.5 | 日期：2026-11-16
 
 ## 1. 实现边界
 
@@ -23,6 +23,8 @@
 | **DEP-ST-SDD-R-004** | **IF-DEP-ST-01** 经手人：`PractitionerRoleScopeLoader#listAllActivePractitionersForInventoryDocHandlerSelect`；写入响应 **`pharmacistOptions`**（**`warehouseKeeperOptions`** 空列表）；**OptionDto** 填 **`pyStr`/`wbStr`** |
 | **DEP-ST-SDD-R-005** | **`toCreateStocktakeCommand`** 须 **`item.setPractitionerId(request.getPractitionerId())`**（与药库盘点一致）；不得只写 **`applicantId`** |
 | **DEP-ST-SDD-R-006** | 详情 **`GetStocktakeDetailResponse.practitionerId`** 来自供应行落库；前端已落库单禁止用登录人覆盖经手人下拉值 |
+| **DEP-ST-SDD-R-007** | 同 **WHS-ST-SDD-R-006**：操作单位与拆零数量分轨；盘盈新建库存项用产品拆零码；详情按操作单位回显 |
+| **DEP-ST-SDD-R-008** | 同 **WHS-ST-SDD v0.7**：详情页脚 **实盘总金额 / 盈亏总金额**（共享 `stocktake-main-pane`；不增 IF Response 字段） |
 
 ## 2. 代码结构
 
@@ -100,6 +102,9 @@ DTO：**`StocktakeLineDto`** 含 **`profitLossQuantity` / `actualQuantity` / `ac
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v0.5 | 2026-11-16 | **DEP-ST-SDD-R-008**：详情页脚实盘/盈亏总金额（对齐 **WHS-ST-SDD v0.7**） |
+| v0.4 | 2026-10-28 | **DEP-ST-SDD-R-007**：操作单位 + 拆零数量（对齐 **WHS-ST-SDD-R-006**） |
 | v0.3 | 2026-10-06 | §5：经手人 Loader / AppService FQCN 对齐 `shared.practitioner` 与 `zxplat-application` |
 | v0.2 | 2026-08-31 | **DEP-ST-SDD-R-004～006**：经手人全体在职 + 拼音码；建单写入 `practitionerId`；详情回显不以登录人覆盖 |
 | v0.1 | 2026-07-01 | 初稿：对齐 `InventoryDepartmentStocktakeAppService` 实现 |

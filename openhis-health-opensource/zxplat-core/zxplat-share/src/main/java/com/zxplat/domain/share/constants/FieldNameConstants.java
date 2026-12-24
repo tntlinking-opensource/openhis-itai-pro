@@ -50,6 +50,10 @@ public interface FieldNameConstants {
      * 国家重点监控药品标识（药典勾选=是）。
      */
     String NATIONAL_MONITOR_FLAG = "nationalMonitorFlag";
+    /**
+     * 一退两抗标识（药典勾选=是；口径对齐基药标识）。
+     */
+    String ONE_RETREAT_TWO_ANTI_FLAG = "oneRetreatTwoAntiFlag";
 /** FieldName 共享常量：id，值 {@code bedId}。 */
     String BED_ID = "bedId";
 /** FieldName 共享常量：name，值 {@code bedName}。 */
@@ -136,6 +140,14 @@ public interface FieldNameConstants {
      * 国家临床版诊断编码（国临码，持久化列 {@code clinic_code}）。
      */
     String CLINIC_CODE = "clinicCode";
+    /**
+     * 过敏/皮试临床状态枚举（{@code cln_allergy_intolerance.clinical_status_enum}）。
+     */
+    String CLINICAL_STATUS_ENUM = "clinicalStatusEnum";
+    /**
+     * 核对/断言护士执业者主键（{@code cln_allergy_intolerance.check_practitioner_id}）。
+     */
+    String CHECK_PRACTITIONER_ID = "checkPractitionerId";
     /**
      * 手术操作目录编码（持久化列 {@code procedure_code}）。
      */
@@ -307,6 +319,8 @@ public interface FieldNameConstants {
     String ENTERED_DATE = "enteredDate";
 /** FieldName 共享常量：content，值 {@code entrustContent}。 */
     String ENTRUST_CONTENT = "entrustContent";
+    /** FieldName 共享常量：嘱托细分类型，值 {@code entrustTypeEnum}。 */
+    String ENTRUST_TYPE_ENUM = "entrustTypeEnum";
 /** FieldName 共享常量：date，值 {@code expirationDate}。 */
     String EXPIRATION_DATE = "expirationDate";
 /** FieldName 共享常量：dose，值 {@code firstDose}。 */
@@ -315,6 +329,10 @@ public interface FieldNameConstants {
      * 首次剂量单位编码。
      */
     String FIRST_DOSE_UNIT_CODE = "firstDoseUnitCode";
+    /**
+     * 初复诊枚举（就诊 {@code first_enum}；初诊 1 / 复诊 0）。
+     */
+    String FIRST_ENUM = "firstEnum";
     /**
      * 分次剂量序列（药品申请 {@code dose_schedule}；BR-MRQ-035）。
      */
@@ -389,6 +407,10 @@ public interface FieldNameConstants {
     String LINE_PRICE_TOTAL = "linePriceTotal";
 /** FieldName 共享常量：id，值 {@code locationId}。 */
     String LOCATION_ID = "locationId";
+    /**
+     * 货位主键（库存行 {@code location_store_id} / JPA {@code locationStoreId}）。
+     */
+    String LOCATION_STORE_ID = "locationStoreId";
 /** FieldName 共享常量：number，值 {@code lotNumber}。 */
     String LIMIT_TIME = "limitTime";
 
@@ -493,6 +515,10 @@ public interface FieldNameConstants {
     String NEW_WARD_NAME = "newWardName";
 /** FieldName 共享常量：show reason，值 {@code noShowReason}。 */
     String NO_SHOW_REASON = "noShowReason";
+    /**
+     * 备注正文（如过敏记录 {@code note}）。
+     */
+    String NOTE = "note";
 /** FieldName 共享常量：at，值 {@code occurredAt}。 */
     String OCCURRED_AT = "occurredAt";
     /**
@@ -527,6 +553,10 @@ public interface FieldNameConstants {
      * 出区/出径方式编码。
      */
     String OUT_WAY_CODE = "outWayCode";
+    /**
+     * 患者死亡时间（{@code adm_patient.deceased_date}）。
+     */
+    String DECEASED_DATE = "deceasedDate";
     /**
      * 上级或父节点标识。
      */
@@ -608,6 +638,12 @@ public interface FieldNameConstants {
     String PRODUCT_TABLE = "productTable";
     /** 折扣率字段名（收费折扣配置 {@code discount_rate}）。 */
     String DISCOUNT_RATE = "discountRate";
+    /** 折扣套餐名称（收费折扣配置 {@code package_name}）。 */
+    String PACKAGE_NAME = "packageName";
+    /** 折扣套餐方案 code（收费折扣配置 {@code scheme_enum}）。 */
+    String SCHEME_ENUM = "schemeEnum";
+    /** 固定优惠金额（收费折扣配置 {@code discount_amount}）。 */
+    String DISCOUNT_AMOUNT = "discountAmount";
 
     /** 收费明细产品主键（{@code adm_charge_item.product_id}，JPA {@code productId}）。 */
     String PRODUCT_ID = "productId";
@@ -623,6 +659,10 @@ public interface FieldNameConstants {
     String PURCHASE_UNIT_RATIO = "purchaseUnitRatio";
 /** FieldName 共享常量：location id，值 {@code purposeLocationId}。 */
     String PURPOSE_LOCATION_ID = "purposeLocationId";
+    /**
+     * 目的货位主键（{@code wkf_supply_request.purpose_location_store_id}）。
+     */
+    String PURPOSE_LOCATION_STORE_ID = "purposeLocationStoreId";
 
     /** 领用科室（行政 Organization 主键，JPA 属性名）。 */
     String CONSUMING_ORGANIZATION_ID = "consumingOrganizationId";
@@ -702,6 +742,14 @@ public interface FieldNameConstants {
     String RELATED_DOC_TYPE = "relatedDocType";
 /** FieldName 共享常量：REMAKE，值 {@code remake}。 */
     String REMAKE = "remake";
+    /**
+     * 皮试/过敏记录开始时间（{@code cln_allergy_intolerance.recorded_date}）。
+     */
+    String RECORDED_DATE = "recordedDate";
+    /**
+     * 皮试结束/末次反应时间（{@code cln_allergy_intolerance.last_reaction_occurrence}）。
+     */
+    String LAST_REACTION_OCCURRENCE = "lastReactionOccurrence";
 /** FieldName 共享常量：REMARK，值 {@code remark}。 */
     String REMARK = "remark";
 /** FieldName 共享常量：flag，值 {@code restrictedFlag}。 */
@@ -793,6 +841,10 @@ public interface FieldNameConstants {
     String PERMITTED_GENDER_ENUM = "permittedGenderEnum";
 /** FieldName 共享常量：location id，值 {@code sourceLocationId}。 */
     String SOURCE_LOCATION_ID = "sourceLocationId";
+    /**
+     * 源货位主键（{@code wkf_supply_request.source_location_store_id}）。
+     */
+    String SOURCE_LOCATION_STORE_ID = "sourceLocationStoreId";
 /** FieldName 共享常量：type enum，值 {@code sourceTypeEnum}。 */
     String SOURCE_TYPE_ENUM = "sourceTypeEnum";
 /** FieldName 共享常量：code，值 {@code specialtyCode}。 */
@@ -894,6 +946,10 @@ public interface FieldNameConstants {
      */
     String BASED_ON_ID = "basedOnId";
     /**
+     * 结算后改错指向的新嘱主键（ServiceRequest {@code correction_of_id}；有值=已被改错替换）。
+     */
+    String CORRECTION_OF_ID = "correctionOfId";
+    /**
      * 耗材侧上级来源表（OrderInfo {@code dev_based_on_table}）。
      */
     String DEV_BASED_ON_TABLE = "devBasedOnTable";
@@ -973,6 +1029,8 @@ public interface FieldNameConstants {
     String TYPE_CODE = "typeCode";
 /** FieldName 共享常量：enum，值 {@code typeEnum}。 */
     String TYPE_ENUM = "typeEnum";
+    /** FieldName 共享常量：护理子单据种类，值 {@code docKind}（主表 {@code doc_kind}）。 */
+    String DOC_KIND = "docKind";
     /**
      * 诊疗套餐子项覆盖 JSON 中的执行次数键（前端草稿 {@code childOverridesJson} 约定）。
      */

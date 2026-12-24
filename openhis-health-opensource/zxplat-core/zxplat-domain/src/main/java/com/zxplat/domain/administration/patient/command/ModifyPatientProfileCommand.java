@@ -141,6 +141,11 @@ public class ModifyPatientProfileCommand extends BatchCommand<ModifyPatientProfi
         private String linkTelcom;
 
         /**
+         * 联系人地址（紧急联系人住址；对齐病案 {@code coner_addr}）。
+         */
+        private String linkAddr;
+
+        /**
          * 联系人扩展 JSON。
          */
         private String linkJsons;

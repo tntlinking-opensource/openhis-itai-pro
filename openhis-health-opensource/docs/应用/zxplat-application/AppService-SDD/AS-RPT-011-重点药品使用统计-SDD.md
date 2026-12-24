@@ -1,6 +1,6 @@
 # 重点药品使用统计 · 应用服务详细设计（SDD）
 
-> **编码**：AS-RPT-011-SDD · **版本**：v1.2.3 · **日期**：2026-09-02  
+> **编码**：AS-RPT-011-SDD · **版本**：v1.2.8 · **日期**：2026-12-03  
 > **编排权威**：`AS-RPT-011-重点药品使用统计.md`
 
 ---
@@ -12,7 +12,7 @@
 | 项 | 内容 |
 | --- | --- |
 | **模块** | 重点药品使用统计报表 |
-| **边界** | 就诊类型 × 重点药类型矩阵：净人次 + 售价净额 + 使用占比；每就诊类型块末组内合计（= 全部药典药品）；纯读；可导出；无明细；无门诊+住院全局合计 |
+| **边界** | 就诊类型 × 重点药类型矩阵：净人次 + 售价净额 + 使用占比；可选药品目录类型收窄；每就诊类型块末组内合计（= 当前药品类型筛选下药典合计）；纯读；可导出；无明细；无门诊+住院全局合计 |
 | **严格对齐** | IF-RPT-KDU-01～03 |
 | **实现阶段口径** | **目标态全量契约** |
 
@@ -22,12 +22,13 @@
 | --- | --- |
 | **HTTP** | `POST /api/app/keyMedicationUsageReport/{methodName}` |
 | **就诊类型** | Request `encounterClassCodes`：`AMB` / `IMP`；空=全部 |
-| **重点药类型** | Request `keyDrugTypeCodes`：`BASIC` / `NATIONAL_MONITOR` / `CENTRAL_PURCHASE` / `ANTIBIOTIC`；与药品性质**分框** |
+| **重点药类型** | Request `keyDrugTypeCodes`：`BASIC` / `NATIONAL_MONITOR` / `CENTRAL_PURCHASE` / `ANTIBIOTIC` / `ONE_RETREAT_TWO_ANTI`；与药品性质**分框** |
 | **药品性质** | Request `medicinePropertyCodes`：`NARCOTIC` / `PSYCH_ONE` / `PSYCH_TWO`（`pharmacology_category_code` 2/4/5）；与重点药类型分框；两框皆空=矩阵七行；仅选一框=只出该框类型行 |
+| **药品类型** | Request `medicationCategoryCodes`：术语 `medication_category_code`；空=不限；有值 → `listIdsByCategoryCodesIn` 收窄费用行后再矩阵/合计 |
 | **净人次** | 该类型药净售价 > 0 的 distinct `encounter_id` |
 | **售价** | `ChargeItem.total_price` + 费用明细收退符号；展示结算刻度 |
-| **组内合计** | 时间窗内<strong>全部</strong> `med_medication_definition` 产品行净人次/售价（西药/中成药等）；分项之和不必等于合计 |
-| **使用占比** | 人次占比=类型人次/**全部药品合计人次**；金额占比=类型金额/**全部药品合计金额**；合计行 100%；多旗时分项占比之和可 >100%；scale=`USAGE_RATIO_PERCENT_SCALE` |
+| **组内合计** | 时间窗内当前药品类型筛选下的 `med_medication_definition` 产品行净人次/售价（空选=全部）；分项之和不必等于合计 |
+| **使用占比** | 人次占比=类型人次/**组内合计人次**；金额占比=类型金额/**组内合计金额**；合计行 100%；多旗时分项占比之和可 >100%；scale=`USAGE_RATIO_PERCENT_SCALE` |
 | **组内合计码** | `KeyMedicationUsageReportConstants.SUMMARY_KEY_DRUG_TYPE_TOTAL`（`TOTAL`，写在 `keyDrugTypeCode`） |
 
 ---
@@ -66,9 +67,10 @@
 | 依赖 | 用途 |
 | --- | --- |
 | `CurrentOperatorResolver` | 登录 Gate |
-| `KeyMedicationUsageReportQuerySupport` | 日期校验；AMB/IMP 费用明细 scope；类型矩阵与组内合计占比编排 |
-| `MedicationDefinitionQueryService` | `listIdsByKeyDrugType(code)` |
-| `ChargeItemQueryService` | `summarizeKeyMedicationUsageMatrix`；`summarizeAllMedicationUsage` |
+| `KeyMedicationUsageReportQuerySupport` | 日期校验；AMB/IMP 费用明细 scope；药品类型收窄；类型矩阵与组内合计占比编排 |
+| `MedicationDefinitionQueryService` | `mapKeyDrugFlagsByIds`；`listIdsByCategoryCodesIn` |
+| `ChargeItemQueryService` | `listKeyMedicationUsageLines`；`summarizeKeyMedicationUsageSectionFromLines` |
+| `TerminologyOptionLoader` | init `categoryOptions`（`medication_category_code`） |
 | `OutpatientFeeDetailLoader` | 门诊 Payment `bill_date` scope（Support 内） |
 | `InpatientFeeDetailReportQuerySupport` | 住院 ChargeItem-only scope（Support 内） |
 | `AnnotatedExcelExporter` | 导出 |
@@ -78,7 +80,7 @@
 
 | 类别 | 代码实现锚点 | DM 追溯锚点 | 说明 |
 | --- | --- | --- | --- |
-| 重点药类型 | `com.zxplat.domain.share.enums.KeyDrugType` | `DM-MED-001` §3 四旗 + 药品性质 | BASIC / NATIONAL_MONITOR / CENTRAL_PURCHASE / ANTIBIOTIC / NARCOTIC / PSYCH_ONE / PSYCH_TWO |
+| 重点药类型 | `com.zxplat.domain.share.enums.KeyDrugType` | `DM-MED-001` §3 五旗 + 药品性质 | BASIC / NATIONAL_MONITOR / CENTRAL_PURCHASE / ANTIBIOTIC / ONE_RETREAT_TWO_ANTI / NARCOTIC / PSYCH_ONE / PSYCH_TWO |
 | 就诊类别 | `com.zxplat.domain.share.enums.EncounterClass` | `DM-ADM-002` Encounter.classEnum | AMB / IMP |
 | 目录状态 | `com.zxplat.domain.share.enums.PublicationStatus` | `DM-MED-001` statusEnum | ACTIVE / INACTIVE |
 | 请求就诊类型多选 | `SummarizeKeyMedicationUsageReportRequest.encounterClassCodes` | AS-RPT-011 BR-RPT-KDU-002 | 空=全部 |
@@ -106,8 +108,8 @@
 | --- | --- |
 | **HTTP** | `POST /api/app/keyMedicationUsageReport/loadKeyMedicationUsageReportPageInit` |
 | **Request** | 空体占位 `LoadKeyMedicationUsageReportPageInitRequest` |
-| **Response** | `defaultDateFrom`/`defaultDateTo`（当日 `yyyy-MM-dd`）；`encounterClassOptions`；`keyDrugTypeOptions`；`medicationStatusOptions` |
-| **编排序列** | 1 Gate 登录 → 2 组装 OptionDto（EncounterClass；KeyDrugType 四值；PublicationStatus ACTIVE/INACTIVE）→ 3 Asm |
+| **Response** | `defaultDateFrom`/`defaultDateTo`（近一个月 `yyyy-MM-dd`）；`encounterClassOptions`；`keyDrugTypeOptions`；`medicinePropertyOptions`；`categoryOptions` |
+| **编排序列** | 1 Gate 登录 → 2 组装 OptionDto（EncounterClass；KeyDrugType 五旗/麻精；术语药品类型）→ 3 Asm |
 | **异常** | EX-RPT-KDU-101 |
 
 ### 3.2 IF-RPT-KDU-02 `summarizeKeyMedicationUsageReport`
@@ -115,9 +117,9 @@
 | 项 | 内容 |
 | --- | --- |
 | **HTTP** | `POST /api/app/keyMedicationUsageReport/summarizeKeyMedicationUsageReport` |
-| **Request** | `dateFrom`/`dateTo`（必填）；`encounterClassCodes`（可选）；`keyDrugTypeCodes`（可选，四旗）；`medicinePropertyCodes`（可选，麻/精）；`medicationStatusEnum`（可选） |
+| **Request** | `dateFrom`/`dateTo`（必填）；`encounterClassCodes`（可选）；`keyDrugTypeCodes`（可选，五旗）；`medicinePropertyCodes`（可选，麻/精）；`medicationCategoryCodes`（可选，药品目录类型） |
 | **Response** | `rows[]`：`encounterClassCode`/`encounterClassDisplay`/`keyDrugTypeCode`/`keyDrugTypeDisplay`/`encounterNetCount`/`saleAmountTotal`/`usageRatioPercent`/`saleAmountRatioPercent`；`totalEncounterNetCount`；`totalSaleAmount` |
-| **编排序列** | 1 Gate → 2 日期校验 → 3 解析类型/状态 → 4 各类型 listIds + 并集 → 5 每就诊类型：prepare → matrix + 并集汇总 → 6 装配类型行 → 7 以并集合计回填占比 → 8 TOTAL（100%）→ 9 页脚（仅累加 TOTAL） |
+| **编排序列** | 1 Gate → 2 日期校验 → 3 解析就诊/重点药/性质 → 4 每就诊类型：prepare → list lines → 可选按药品类型收窄 → 矩阵 + 组内合计 → 5 装配类型行与占比 → 6 TOTAL（100%）→ 7 页脚（仅累加 TOTAL） |
 | **异常** | EX-RPT-KDU-102/103 |
 
 **行序**：先门诊（AMB：类型…+合计）再住院（IMP：类型…+合计）。
@@ -184,6 +186,8 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.2.8 | 2026-12-03 | 重点药类型增补一退两抗（`ONE_RETREAT_TWO_ANTI`）；对齐 AS / DM-MED-001 v1.1.23 |
+| v1.2.7 | 2026-11-16 | 增加 `medicationCategoryCodes` / init `categoryOptions`；组内合计与占比分母随药品类型筛选；代码先行回写 |
 | v1.2.2 | 2026-09-01 | 合计=所选类型并集去重；占比分母=并集；页脚只加 TOTAL；承认分项可大于合计 |
 | v1.2.1 | 2026-09-01 | 占比分母改为组内合计；拆分人次占比/金额占比；去掉任意药品人次分母 |
 | v1.2 | 2026-09-01 | 恢复类型矩阵；组内 TOTAL；medicationStatusEnum 保留；去掉全局就诊 TOTAL |

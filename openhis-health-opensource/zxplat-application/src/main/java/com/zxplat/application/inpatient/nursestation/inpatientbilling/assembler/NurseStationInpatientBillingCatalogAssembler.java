@@ -8,8 +8,10 @@ import com.zxplat.application.inpatient.nursestation.inpatientbilling.dto.NurseS
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.dto.NurseStationPricingPackageChildDto;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.dto.NurseStationPricingWriteItemDto;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.PageNurseStationPricingCatalogRequest;
+import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.product.ClinicalCatalogDispenseLocationResolver;
 import com.zxplat.application.shared.product.ClinicalCatalogPriceResolver;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.application.shared.product.ClinicalCatalogUnitPriceQuery;
 import com.zxplat.application.shared.product.MedicationPackageSplitQuantityDisplayAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
@@ -20,6 +22,7 @@ import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemD
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.ProductDefinitionCatalogUnitBandConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
+import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
@@ -57,11 +60,15 @@ public class NurseStationInpatientBillingCatalogAssembler {
     private final ClinicalCatalogPriceResolver clinicalCatalogPriceResolver;
     private final ClinicalCatalogDispenseLocationResolver clinicalCatalogDispenseLocationResolver;
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
+    private final TerminologyOptionLoader terminologyOptionLoader;
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
 
     /**
-     * 解析住院科室取药模板中的耗材候选库位（不按登录人岗位管辖）。
+     * 解析取药科室模板中的耗材候选库位（不按登录人岗位管辖）。
      *
-     * @param organizationId     住院科室
+     * <p>{@code organizationId} 为模板键：护士站=就诊住院科室；麻醉站=登录麻醉室；手术站=登录手术室。</p>
+     *
+     * @param organizationId     取药模板键科室
      * @param pharmacyLocationId 可选指定库房
      * @return 候选库位 id；无模板时为空列表
      */
@@ -96,6 +103,8 @@ public class NurseStationInpatientBillingCatalogAssembler {
             clinicalCatalogPriceResolver.loadPriceLinesGrouped(content);
         Map<Long, List<ActivityDefinitionChildQueryModel>> childrenByActivityId =
             this.loadPackageChildrenForPage(content);
+        // Pre：财务类型字典一次装载，供本页行展示回填
+        Map<String, String> itemTypeLabelByCode = this.loadItemTypeLabelByCode();
         List<NurseStationPricingCatalogRowDto> rows = new ArrayList<>();
         for (ProductDefinitionDisplayDto productRow : content) {
             if (productRow == null) {
@@ -109,7 +118,7 @@ public class NurseStationInpatientBillingCatalogAssembler {
                 productRow.getProductTableName(), productRow.getProductDefinitionId());
             List<ChargeItemDefinition> lines = priceByKey.getOrDefault(compositeKey, List.of());
             rows.add(this.assembleActivityCatalogRow(
-                request, organizationId, productRow, lines, childrenByActivityId));
+                request, organizationId, productRow, lines, childrenByActivityId, itemTypeLabelByCode));
         }
         return rows;
     }
@@ -150,6 +159,8 @@ public class NurseStationInpatientBillingCatalogAssembler {
         List<ProductDefinitionDisplayDto> products = new ArrayList<>(productByKey.values());
         Map<String, List<ChargeItemDefinition>> priceByKey =
             clinicalCatalogPriceResolver.loadPriceLinesGrouped(products);
+        // Pre：财务类型字典一次装载，供本页耗材行展示回填
+        Map<String, String> itemTypeLabelByCode = this.loadItemTypeLabelByCode();
         List<NurseStationPricingCatalogRowDto> rows = new ArrayList<>();
         for (InventoryItemModel inv : inventoryRows) {
             if (inv == null || inv.getItemId() == null) {
@@ -190,17 +201,19 @@ public class NurseStationInpatientBillingCatalogAssembler {
                 dto.setDefaultDispenseLocationId(
                     this.resolveCatalogDispenseLocationId(request, organizationId, productRow));
             }
-            Map<String, ChargeItemDefinition> lotPriceIndex =
-                clinicalCatalogPriceResolver.indexLotNumberPriceRows(lines);
-            ChargeItemDefinition lotPrice = clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
-                lotPriceIndex, inv.getLotNumber());
-            if (lotPrice == null) {
+            ChargeItemDefinition lotPrice;
+            if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
                 lotPrice = clinicalCatalogPriceResolver.selectReferenceSalePriceLine(lines);
+            } else {
+                Map<String, ChargeItemDefinition> lotPriceIndex =
+                    clinicalCatalogPriceResolver.indexLotNumberPriceRows(lines);
+                lotPrice = clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
+                    lotPriceIndex, inv.getLotNumber());
+                if (lotPrice == null) {
+                    lotPrice = clinicalCatalogPriceResolver.selectBestLotNumberPriceLine(lines);
+                }
             }
-            if (lotPrice == null) {
-                lotPrice = clinicalCatalogPriceResolver.selectBestLotNumberPriceLine(lines);
-            }
-            this.applySelectedPriceAndBands(dto, productRow, lotPrice, true);
+            this.applySelectedPriceAndBands(dto, productRow, lotPrice, true, itemTypeLabelByCode);
             rows.add(dto);
         }
         return rows;
@@ -214,6 +227,7 @@ public class NurseStationInpatientBillingCatalogAssembler {
      * @param productRow             产品读模型
      * @param lines                  价目行
      * @param childrenByActivityId   套餐子项索引
+     * @param itemTypeLabelByCode    财务类型码→展示名
      * @return 诊疗目录行
      */
     private NurseStationPricingCatalogRowDto assembleActivityCatalogRow(
@@ -221,7 +235,8 @@ public class NurseStationInpatientBillingCatalogAssembler {
         Long organizationId,
         ProductDefinitionDisplayDto productRow,
         List<ChargeItemDefinition> lines,
-        Map<Long, List<ActivityDefinitionChildQueryModel>> childrenByActivityId
+        Map<Long, List<ActivityDefinitionChildQueryModel>> childrenByActivityId,
+        Map<String, String> itemTypeLabelByCode
     ) {
         NurseStationPricingCatalogRowDto dto = this.baseRow(productRow);
         dto.setActivityId(productRow.getProductDefinitionId());
@@ -243,12 +258,12 @@ public class NurseStationInpatientBillingCatalogAssembler {
             .productRowForOccupancy(productRow)
             .build();
         ChargeItemDefinition selected = clinicalCatalogPriceResolver.resolveCatalogUnitPrice(priceCmd);
-        this.applySelectedPriceAndBands(dto, productRow, selected, false);
+        this.applySelectedPriceAndBands(dto, productRow, selected, false, itemTypeLabelByCode);
         return dto;
     }
 
     /**
-     * 将命中价目写入 chargeItemDefinitionId / unitBands，并按是否默认拆零回填行头 unitCode/unitPrice。
+     * 将命中价目写入 chargeItemDefinitionId / unitBands / 财务类型，并按是否默认拆零回填行头 unitCode/unitPrice。
      *
      * <p>包装锚 {@code price_value} 经 {@link ProductDefinitionCatalogUnitBandsAssembler#buildDoctorStationBands}
      * 线性写入各槽；禁止先除拆零再乘回（BR-MON-PKG-001 / BR-ORD-016）。</p>
@@ -257,16 +272,20 @@ public class NurseStationInpatientBillingCatalogAssembler {
      * @param productRow       产品读模型
      * @param selected         命中定价行；可空
      * @param preferSplitDefault 耗材 true：行头默认拆零槽；诊疗 false：保持包装主单位
+     * @param itemTypeLabelByCode 财务类型码→展示名；可空
      */
     private void applySelectedPriceAndBands(
         NurseStationPricingCatalogRowDto dto,
         ProductDefinitionDisplayDto productRow,
         ChargeItemDefinition selected,
-        boolean preferSplitDefault
+        boolean preferSplitDefault,
+        Map<String, String> itemTypeLabelByCode
     ) {
         if (selected != null) {
             dto.setChargeItemDefinitionId(selected.getId());
             dto.setUnitPrice(selected.getPriceValue());
+            // 财务类型：取命中定价行 type_code，仅供选品展示
+            this.applyItemTypeFromSelectedPrice(dto, selected, itemTypeLabelByCode);
         } else if (productRow.getChargeItemDefinitionId() != null) {
             // 无价目命中时回落读模型上的默认 chargeItemDefinitionId（仅展示）
             dto.setChargeItemDefinitionId(productRow.getChargeItemDefinitionId());
@@ -275,8 +294,10 @@ public class NurseStationInpatientBillingCatalogAssembler {
         if (selected != null) {
             selectedPriceTypeCode = selected.getPriceTypeCode();
         }
+        boolean catalogSaleStrategy = this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy();
         String bandPricingUnitCode = ProductDefinitionCatalogUnitBandsAssembler
-            .resolveDoctorStationBandPricingUnitCode(productRow, selectedPriceTypeCode);
+            .resolveDoctorStationBandPricingUnitCode(
+                productRow, selectedPriceTypeCode, catalogSaleStrategy);
         List<ProductDefinitionCatalogUnitBandDto> bands =
             ProductDefinitionCatalogUnitBandsAssembler.buildDoctorStationBands(
                 productRow, bandPricingUnitCode, dto.getUnitPrice());
@@ -297,6 +318,48 @@ public class NurseStationInpatientBillingCatalogAssembler {
                 dto.setUnitPrice(splitBand.getUnitPrice());
             }
         }
+    }
+
+    /**
+     * 从命中定价行回填财务类型码与展示名（仅选品展示，不参与写路径）。
+     *
+     * @param dto                 目录行
+     * @param selected            命中定价行
+     * @param itemTypeLabelByCode 财务类型码→展示名；可空
+     */
+    private void applyItemTypeFromSelectedPrice(
+        NurseStationPricingCatalogRowDto dto,
+        ChargeItemDefinition selected,
+        Map<String, String> itemTypeLabelByCode
+    ) {
+        if (dto == null || selected == null) {
+            return;
+        }
+        String itemTypeCode = selected.getTypeCode();
+        // 定价行未维护财务类型：目录列展示为空
+        if (StringUtils.isEmpty(itemTypeCode)) {
+            return;
+        }
+        String normalizedCode = itemTypeCode.trim();
+        dto.setItemTypeCode(normalizedCode);
+        if (itemTypeLabelByCode == null || itemTypeLabelByCode.isEmpty()) {
+            return;
+        }
+        String label = itemTypeLabelByCode.get(normalizedCode);
+        // 字典未命中时仅保留 code，前端展示「—」或空由 UI 处理
+        if (StringUtils.isEmpty(label)) {
+            return;
+        }
+        dto.setItemTypeCodeDictText(label.trim());
+    }
+
+    /**
+     * 装载财务类型（{@code fin_type_code}）码→展示名映射。
+     *
+     * @return 不可变语义下的可变 Map（本页内只读使用）
+     */
+    private Map<String, String> loadItemTypeLabelByCode() {
+        return terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.FIN_TYPE_CODE);
     }
 
     /**

@@ -26,4 +26,12 @@ public class VerifyNurseStationOrdersRequest {
     @Valid
     @Schema(description = "待校对医嘱行（1～50 条）", required = true)
     private List<NurseStationOrderAuditWriteItemDto> items;
+
+    /**
+     * 巡回护士手术工作站校对：为 true 时允许校对手术本体。
+     *
+     * <p>普通护士站勿传；仅手术工作站委派写路径置 true。</p>
+     */
+    @Schema(description = "手术工作站校对：true=允许手术本体")
+    private Boolean surgeryWorkstationVerify;
 }

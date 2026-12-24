@@ -60,6 +60,7 @@ const {
   inpatientStayFilter,
   queueRows,
   queueLoading,
+  queueNotInHospitalCapped,
   loadPatientQueue,
   handleSelectPatient,
   handleQueueKeywordSearch,
@@ -177,6 +178,7 @@ onMounted(() => {
           :inpatient-stay-filter="inpatientStayFilter"
           :patients="queueRows"
           :queue-loading="queueLoading"
+          :queue-not-in-hospital-capped="queueNotInHospitalCapped"
           :selected-patient-id="selectedEncounterId"
           @encounter-scope-change="handleEncounterScopeChange"
           @execution-queue-filter-change="handleExecutionQueueFilterChange"

@@ -2,6 +2,7 @@
 import type { TagProps } from 'element-plus';
 
 import type {
+  NurseStationCostDetailFilterOptionDto,
   NurseStationCostDetailLineDto,
   NurseStationCostDetailPresentationMode,
   NurseStationCostDetailPresentationOptionDto,
@@ -12,6 +13,19 @@ import type {
 } from '#/api/inpatient/nurse-station/inpatient-nurse-station-cost-detail.types';
 
 import { computed } from 'vue';
+
+import { QuestionFilled } from '@element-plus/icons-vue';
+
+import {
+  buildDefaultDateRangeShortcuts,
+  DATE_PICKER_SHORTCUTS_BOTTOM_POPPER_CLASS,
+} from '#/utils/format/date-picker-shortcuts';
+import {
+  REPORT_TABLE_AMOUNT_CELL,
+  REPORT_TABLE_NUM_CELL,
+  ReportElTable,
+  resolveReportRefundRowClassName,
+} from '#/views/report/shared';
 
 import {
   buildCostSummaryLineRowKey,
@@ -26,11 +40,17 @@ import {
 type CostDetailQuickDay = '' | 'today' | 'yesterday';
 
 interface Props {
-  /** 麻醉统计：仅麻醉申请执行费用 + 挂麻醉申请父项的手麻计费 */
-  anesthesiaStatisticsOnly?: boolean;
   dateRange?: string[];
   detailLines?: NurseStationCostDetailLineDto[];
   keyword?: string;
+  /** 类型（产品实际分类）多选 */
+  categoryCodes?: string[];
+  /** 病案结算项多选 */
+  mrSettlementTypeCodes?: string[];
+  /** 类型筛选项 */
+  categoryOptions?: NurseStationCostDetailFilterOptionDto[];
+  /** 病案结算项筛选项 */
+  mrSettlementTypeOptions?: NurseStationCostDetailFilterOptionDto[];
   loading?: boolean;
   /** 费用清单打印中 */
   printing?: boolean;
@@ -39,12 +59,24 @@ interface Props {
   presentationMode?: NurseStationCostDetailPresentationMode;
   presentationOptions?: NurseStationCostDetailPresentationOptionDto[];
   quickDay?: CostDetailQuickDay;
-  /** 是否展示「麻醉统计」勾选（手麻功能开关） */
-  showAnesthesiaStatistics?: boolean;
   statusEnum?: NurseStationCostDetailStatusFilter;
   statusFilterOptions?: NurseStationCostDetailPresentationOptionDto[];
   summaryLines?: NurseStationCostSummaryLineDto[];
   totals?: NurseStationCostDetailTotalsDto | null;
+  /**
+   * 住院就诊合计（未做手术/麻醉域过滤）；手术/麻醉费用清单并列展示。
+   */
+  encounterTotals?: NurseStationCostDetailTotalsDto | null;
+  /**
+   * 与行同口径「总合计」文案；手麻场景传「手术合计」「麻醉合计」，默认「总合计」。
+   */
+  domainGrandTotalLabel?: string;
+  /** 展示完整预结算入口（病案只读等场景为 false） */
+  showClinicalPreSettle?: boolean;
+  clinicalPreSettleLoading?: boolean;
+  clinicalPreSettleDisabled?: boolean;
+  /** 预结算说明，挂在按钮旁 Tooltip */
+  clinicalPreSettleHint?: string;
 }
 
 defineOptions({
@@ -52,34 +84,43 @@ defineOptions({
 });
 
 const props = withDefaults(defineProps<Props>(), {
-  anesthesiaStatisticsOnly: false,
   dateRange: () => [],
   detailLines: () => [],
   keyword: '',
+  categoryCodes: () => [],
+  mrSettlementTypeCodes: () => [],
+  categoryOptions: () => [],
+  mrSettlementTypeOptions: () => [],
   loading: false,
   printing: false,
   printingDetail: false,
   presentationMode: 'DETAIL',
   presentationOptions: () => [],
   quickDay: '',
-  showAnesthesiaStatistics: false,
   statusEnum: 'PENDING_SETTLEMENT',
   statusFilterOptions: () => [],
   summaryLines: () => [],
   totals: null,
+  encounterTotals: null,
+  domainGrandTotalLabel: '总合计',
+  showClinicalPreSettle: false,
+  clinicalPreSettleLoading: false,
+  clinicalPreSettleDisabled: false,
+  clinicalPreSettleHint: '',
 });
 
 const emit = defineEmits<{
-  onAnesthesiaStatisticsChange: [value: boolean];
-  onPrint: [];
-  onPrintDetail: [];
+  onClinicalPreSettle: [];
+  onPrint: [payload: { preview?: boolean }];
+  onPrintDetail: [payload: { preview?: boolean }];
   onQuery: [];
   onQuickDayChange: [day: CostDetailQuickDay];
   onPresentationModeChange: [mode: NurseStationCostDetailPresentationMode];
   onReset: [];
-  'update:anesthesiaStatisticsOnly': [value: boolean];
   'update:dateRange': [value: string[]];
   'update:keyword': [value: string];
+  'update:categoryCodes': [value: string[]];
+  'update:mrSettlementTypeCodes': [value: string[]];
   'update:statusEnum': [value: NurseStationCostDetailStatusFilter];
 }>();
 
@@ -93,19 +134,20 @@ const keywordModel = computed({
   set: (value: string) => emit('update:keyword', value),
 });
 
+const categoryCodesModel = computed({
+  get: () => props.categoryCodes,
+  set: (value: string[]) => emit('update:categoryCodes', Array.isArray(value) ? value : []),
+});
+
+const mrSettlementTypeCodesModel = computed({
+  get: () => props.mrSettlementTypeCodes,
+  set: (value: string[]) =>
+    emit('update:mrSettlementTypeCodes', Array.isArray(value) ? value : []),
+});
+
 const statusEnumModel = computed({
   get: () => props.statusEnum,
   set: (value: NurseStationCostDetailStatusFilter) => emit('update:statusEnum', value),
-});
-
-const anesthesiaStatisticsOnlyModel = computed({
-  get: () => props.anesthesiaStatisticsOnly === true,
-  set: (value: boolean) => {
-    const next = value === true;
-    emit('update:anesthesiaStatisticsOnly', next);
-    // 勾选即筛：与医嘱执行「麻醉申请」不同，本页默认全量费用，点选后立刻重查
-    emit('onAnesthesiaStatisticsChange', next);
-  },
 });
 
 const presentationModeModel = computed({
@@ -120,6 +162,12 @@ const activeLineCount = computed(() =>
 );
 
 const showEmptyState = computed(() => !props.loading && activeLineCount.value === 0);
+
+/** 细分类目合计（与主指标条分离展示）。 */
+const categoryTotals = computed(() => props.totals?.categoryTotals ?? []);
+
+/** 日期范围面板快捷项（今天/昨天/本周/本月等）。 */
+const dateRangeShortcuts = buildDefaultDateRangeShortcuts();
 
 /** 适配 RadioGroup change 事件参数并切换快捷日期。 */
 function handleQuickDayChangeEvent(value: boolean | number | string) {
@@ -160,16 +208,10 @@ function isNurseOffsetHighlightRow(row: NurseStationCostDetailLineDto) {
   return isNegativeNumeric(row.quantityValue) || isNegativeNumeric(row.totalPrice);
 }
 
-/** 明细表行 class：退费底色 + 护士冲销标红可叠加。 */
+/** 明细表行 class：退费底色 + 护士冲销走报表退行标红。 */
 function resolveDetailRowClassName(row: NurseStationCostDetailLineDto) {
-  const classes: string[] = [];
-  if (isRefundHighlightRow(row)) {
-    classes.push('cost-detail-row--refund');
-  }
-  if (isNurseOffsetHighlightRow(row)) {
-    classes.push('cost-detail-row--cancel');
-  }
-  return classes.join(' ');
+  const extra = isRefundHighlightRow(row) ? 'cost-detail-row--refund' : '';
+  return resolveReportRefundRowClassName(isNurseOffsetHighlightRow(row), extra);
 }
 
 /** 费用状态 → Tag 类型。 */
@@ -197,199 +239,323 @@ function isSummaryActivityCancelRow(row: NurseStationCostSummaryActivityLineDto)
   return row.cancelHighlight === true;
 }
 
-/** 将展示用业务时间拆分为日期与时间两行。 */
-function splitBusinessDateTime(value: string | undefined) {
-  const text = String(value ?? '').trim();
-  if (!text || text === '—') {
-    return { date: '—', time: '' };
-  }
-  const [date, time] = text.split(' ');
-  return { date: date || text, time: time ?? '' };
-}
-
-/** 明细/汇总展开行：拆分展示时刻（优先 displayDateTime） */
-function splitRowDisplayDateTime(row: {
-  displayDateTime?: string;
-  businessDateTime?: string;
-  activityDateTime?: string;
-}) {
-  return splitBusinessDateTime(resolveCostDetailDisplayDateTime(row));
-}
 </script>
 
 <template>
   <div class="cost-detail-page">
-    <section class="cost-detail-filter">
-      <div class="cost-detail-filter__left">
-        <ElRadioGroup :model-value="quickDay" @change="handleQuickDayChangeEvent">
-          <ElRadioButton label="today">今日</ElRadioButton>
-          <ElRadioButton label="yesterday">昨日</ElRadioButton>
-        </ElRadioGroup>
-        <ElDatePicker
-          v-model="dateRangeModel"
-          type="daterange"
-          value-format="YYYY-MM-DD"
-          format="YYYY-MM-DD"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-          range-separator="至"
-          class="cost-detail-filter__date"
-        />
-        <span class="cost-detail-filter__label">项目查询</span>
-        <ElInput
-          v-model="keywordModel"
-          clearable
-          placeholder="项目名称/编码"
-          class="cost-detail-filter__keyword"
-          @keyup.enter="emit('onQuery')"
-        />
-        <span class="cost-detail-filter__label">费用状态</span>
-        <ElSelect v-model="statusEnumModel" class="cost-detail-filter__status">
-          <ElOption
-            v-for="option in statusFilterOptions"
-            :key="option.code"
-            :label="option.display ?? option.code"
-            :value="option.code"
-          />
-        </ElSelect>
-        <ElCheckbox
-          v-if="showAnesthesiaStatistics"
-          v-model="anesthesiaStatisticsOnlyModel"
-          class="cost-detail-filter__anesth"
-        >
-          麻醉统计
-        </ElCheckbox>
-      </div>
-      <div class="cost-detail-filter__actions">
-        <ElButton @click="emit('onReset')">重置</ElButton>
-        <ElButton type="primary" :loading="loading" @click="emit('onQuery')">查询</ElButton>
-        <ElButton plain :loading="printing" @click="emit('onPrint')">打印费用清单</ElButton>
-        <ElButton plain :loading="printingDetail" @click="emit('onPrintDetail')">
-          打印费用明细单
-        </ElButton>
-      </div>
-    </section>
-
     <section class="cost-detail-card">
-      <header class="cost-detail-card__header">
-        <div class="cost-detail-card__header-top">
-          <ElTabs v-model="presentationModeModel" class="cost-detail-card__tabs">
-            <ElTabPane
-              v-for="option in presentationOptions"
+      <!-- 工具行：与列表同卡，避免上下两块白底割裂 -->
+      <div class="cost-detail-toolbar">
+        <div class="cost-detail-toolbar__left">
+          <div v-if="showClinicalPreSettle" class="cost-detail-toolbar__pre-settle">
+            <ElButton
+              type="primary"
+              :disabled="clinicalPreSettleDisabled"
+              :loading="clinicalPreSettleLoading"
+              @click="emit('onClinicalPreSettle')"
+            >
+              完整预结算
+            </ElButton>
+            <ElTooltip
+              v-if="clinicalPreSettleHint"
+              :content="clinicalPreSettleHint"
+              placement="bottom"
+              :show-after="200"
+            >
+              <ElIcon class="cost-detail-toolbar__hint-icon" :size="16">
+                <QuestionFilled />
+              </ElIcon>
+            </ElTooltip>
+            <span class="cost-detail-toolbar__divider" />
+          </div>
+          <ElRadioGroup :model-value="quickDay" @change="handleQuickDayChangeEvent">
+            <ElRadioButton label="today">今日</ElRadioButton>
+            <ElRadioButton label="yesterday">昨日</ElRadioButton>
+          </ElRadioGroup>
+          <ElDatePicker
+            v-model="dateRangeModel"
+            type="daterange"
+            unlink-panels
+            value-format="YYYY-MM-DD"
+            format="YYYY-MM-DD"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+            range-separator="至"
+            :shortcuts="dateRangeShortcuts"
+            :popper-class="DATE_PICKER_SHORTCUTS_BOTTOM_POPPER_CLASS"
+            class="cost-detail-toolbar__date"
+            style="width: 240px"
+          />
+          <ElInput
+            v-model="keywordModel"
+            clearable
+            placeholder="项目名称/编码"
+            class="cost-detail-toolbar__keyword"
+            @keyup.enter="emit('onQuery')"
+          />
+          <ElSelect
+            v-model="categoryCodesModel"
+            class="cost-detail-toolbar__category"
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            multiple
+            placeholder="类型"
+            :reserve-keyword="false"
+          >
+            <ElOption
+              v-for="option in categoryOptions"
+              v-show="option.value"
+              :key="String(option.value)"
+              :label="option.label ?? option.value"
+              :value="String(option.value)"
+            />
+          </ElSelect>
+          <ElSelect
+            v-model="mrSettlementTypeCodesModel"
+            class="cost-detail-toolbar__mr-settle"
+            clearable
+            collapse-tags
+            collapse-tags-tooltip
+            filterable
+            multiple
+            placeholder="病案结算项"
+            :reserve-keyword="false"
+          >
+            <ElOption
+              v-for="option in mrSettlementTypeOptions"
+              v-show="option.value"
+              :key="String(option.value)"
+              :label="option.label ?? option.value"
+              :value="String(option.value)"
+            />
+          </ElSelect>
+          <ElSelect
+            v-model="statusEnumModel"
+            class="cost-detail-toolbar__status"
+            placeholder="费用状态"
+          >
+            <ElOption
+              v-for="option in statusFilterOptions"
               :key="option.code"
               :label="option.display ?? option.code"
-              :name="option.code"
+              :value="option.code"
             />
-          </ElTabs>
-          <div class="cost-detail-card__header-right">
-            <div v-if="totals" class="cost-detail-card__totals">
-              <span class="cost-detail-total-item cost-detail-total-item--prepay">
-                <span class="cost-detail-total-item__label">预交金合计</span>
-                <span class="cost-detail-total-item__value">{{
-                  formatCostDetailMoney(totals.prepayNetBalance)
-                }}</span>
-              </span>
-              <span class="cost-detail-total-item">
-                <span class="cost-detail-total-item__label">药品合计</span>
-                <span class="cost-detail-total-item__value">{{
-                  formatCostDetailMoney(totals.medicationTotal)
-                }}</span>
-              </span>
-              <span class="cost-detail-total-item">
-                <span class="cost-detail-total-item__label">诊疗合计</span>
-                <span class="cost-detail-total-item__value">{{
-                  formatCostDetailMoney(totals.serviceTotal)
-                }}</span>
-              </span>
-              <span class="cost-detail-total-item">
-                <span class="cost-detail-total-item__label">耗材合计</span>
-                <span class="cost-detail-total-item__value">{{
-                  formatCostDetailMoney(totals.deviceTotal)
-                }}</span>
-              </span>
-              <span
-                v-for="item in totals.categoryTotals ?? []"
-                :key="item.categoryCode ?? item.categoryDisplay"
-                class="cost-detail-total-item"
-              >
-                <span class="cost-detail-total-item__label">{{
-                  item.categoryDisplay ?? item.categoryCode
-                }}</span>
-                <span class="cost-detail-total-item__value">{{
-                  formatCostDetailMoney(item.amount)
-                }}</span>
-              </span>
-              <span class="cost-detail-total-item cost-detail-total-item--grand">
-                <span class="cost-detail-total-item__label">总合计</span>
-                <span class="cost-detail-total-item__value">{{
-                  formatCostDetailMoney(totals.grandTotal)
-                }}</span>
-              </span>
-            </div>
-            <span class="cost-detail-card__count">
-              {{ isDetailMode ? '明细' : '汇总' }}项数：{{ activeLineCount }} 项
+          </ElSelect>
+        </div>
+        <div class="cost-detail-toolbar__actions">
+          <ElButton @click="emit('onReset')">重置</ElButton>
+          <ElButton type="primary" :loading="loading" @click="emit('onQuery')">查询</ElButton>
+        </div>
+      </div>
+
+      <!-- Tab + 打印：与金额分行，页签放大 -->
+      <div class="cost-detail-viewbar">
+        <ElTabs v-model="presentationModeModel" class="cost-detail-viewbar__tabs">
+          <ElTabPane
+            v-for="option in presentationOptions"
+            :key="option.code"
+            :label="option.display ?? option.code"
+            :name="option.code"
+          />
+        </ElTabs>
+        <div class="cost-detail-viewbar__print">
+          <ElButtonGroup>
+            <ElButton
+              plain
+              class="cost-detail-btn--preview"
+              :loading="printing"
+              @click="emit('onPrint', { preview: true })"
+            >
+              预览清单
+            </ElButton>
+            <ElButton plain :loading="printing" @click="emit('onPrint', { preview: false })">
+              打印清单
+            </ElButton>
+          </ElButtonGroup>
+          <ElButtonGroup>
+            <ElButton
+              plain
+              class="cost-detail-btn--preview"
+              :loading="printingDetail"
+              @click="emit('onPrintDetail', { preview: true })"
+            >
+              预览明细
+            </ElButton>
+            <ElButton
+              plain
+              :loading="printingDetail"
+              @click="emit('onPrintDetail', { preview: false })"
+            >
+              打印明细
+            </ElButton>
+          </ElButtonGroup>
+        </div>
+      </div>
+
+      <!-- 金额单独一行：明细可裁切，总合计/项数固定右侧不折行 -->
+      <header v-if="encounterTotals || totals" class="cost-detail-summary">
+        <div class="cost-detail-summary__amounts">
+          <template v-if="encounterTotals">
+            <span class="cost-detail-summary__item">
+              预交金
+              <b>{{ formatCostDetailMoney(encounterTotals.prepayNetBalance) }}</b>
             </span>
-          </div>
+            <span class="cost-detail-summary__item">
+              住院药品
+              <b>{{ formatCostDetailMoney(encounterTotals.medicationTotal) }}</b>
+            </span>
+            <span class="cost-detail-summary__item">
+              住院诊疗
+              <b>{{ formatCostDetailMoney(encounterTotals.serviceTotal) }}</b>
+            </span>
+            <span class="cost-detail-summary__item">
+              住院耗材
+              <b>{{ formatCostDetailMoney(encounterTotals.deviceTotal) }}</b>
+            </span>
+            <span v-if="totals" class="cost-detail-summary__split" />
+          </template>
+
+          <template v-if="totals">
+            <span v-if="!encounterTotals" class="cost-detail-summary__item">
+              预交金
+              <b>{{ formatCostDetailMoney(totals.prepayNetBalance) }}</b>
+            </span>
+            <span class="cost-detail-summary__item">
+              药品
+              <b>{{ formatCostDetailMoney(totals.medicationTotal) }}</b>
+            </span>
+            <span class="cost-detail-summary__item">
+              诊疗
+              <b>{{ formatCostDetailMoney(totals.serviceTotal) }}</b>
+            </span>
+            <span class="cost-detail-summary__item">
+              耗材
+              <b>{{ formatCostDetailMoney(totals.deviceTotal) }}</b>
+            </span>
+            <span
+              v-for="item in categoryTotals"
+              :key="item.categoryCode ?? item.categoryDisplay"
+              class="cost-detail-summary__item cost-detail-summary__item--sub"
+            >
+              {{ item.categoryDisplay ?? item.categoryCode }}
+              <b>{{ formatCostDetailMoney(item.amount) }}</b>
+            </span>
+          </template>
+        </div>
+
+        <div class="cost-detail-summary__tail">
+          <span v-if="encounterTotals" class="cost-detail-summary__grand">
+            住院总合计
+            <b>{{ formatCostDetailMoney(encounterTotals.grandTotal) }}</b>
+          </span>
+          <span v-if="totals" class="cost-detail-summary__grand">
+            {{ domainGrandTotalLabel }}
+            <b>{{ formatCostDetailMoney(totals.grandTotal) }}</b>
+          </span>
+          <span class="cost-detail-summary__count">
+            {{ isDetailMode ? '明细' : '汇总' }} {{ activeLineCount }} 项
+          </span>
         </div>
       </header>
 
       <div class="cost-detail-card__body">
-        <ElTable
+        <ReportElTable
           v-if="isDetailMode"
           v-show="!showEmptyState"
-          v-loading="loading"
+          :loading="loading"
           :data="detailLines"
-          border
-          stripe
           height="100%"
           row-key="chargeItemId"
           class="cost-detail-table"
           :row-class-name="({ row }) => resolveDetailRowClassName(row)"
         >
-          <ElTableColumn prop="itemName" label="项目名称" min-width="168" show-overflow-tooltip />
-          <ElTableColumn prop="itemSpec" label="规格" min-width="96" show-overflow-tooltip>
+          <ElTableColumn
+            prop="itemName"
+            label="项目名称"
+            min-width="240"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          />
+          <ElTableColumn
+            prop="itemSpec"
+            label="规格"
+            min-width="140"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          >
             <template #default="{ row }">
               {{ row.itemSpec || '—' }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="医保等级" min-width="88" align="center">
+          <ElTableColumn
+            label="病案结算项"
+            min-width="120"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              {{ row.mrSettlementTypeDisplay || '—' }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn label="医保等级" min-width="64" align="center" header-align="center">
             <template #default="{ row }">
               {{ row.chrgitmLvText || '—' }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="数量" min-width="88" align="center">
+          <ElTableColumn
+            label="数量"
+            min-width="64"
+            align="right"
+            header-align="right"
+            :class-name="REPORT_TABLE_NUM_CELL"
+          >
             <template #default="{ row }">
               {{ formatCostDetailQuantity(row) }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="单价" min-width="96" align="right">
+          <ElTableColumn
+            label="单价"
+            min-width="72"
+            align="right"
+            header-align="right"
+            :class-name="REPORT_TABLE_NUM_CELL"
+          >
             <template #default="{ row }">
-              <span class="cost-detail-money">{{ formatCostDetailUnitPrice(row.unitPrice) }}</span>
+              {{ formatCostDetailUnitPrice(row.unitPrice) }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="金额" min-width="104" align="right">
+          <ElTableColumn
+            label="金额"
+            min-width="80"
+            align="right"
+            header-align="right"
+            :class-name="`${REPORT_TABLE_NUM_CELL} ${REPORT_TABLE_AMOUNT_CELL}`"
+          >
             <template #default="{ row }">
-              <span class="cost-detail-money cost-detail-money--amount">{{
-                formatCostDetailMoney(row.totalPrice)
-              }}</span>
+              {{ formatCostDetailMoney(row.totalPrice) }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="业务时间" min-width="132">
+          <ElTableColumn
+            label="业务时间"
+            min-width="148"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          >
             <template #default="{ row }">
-              <div class="cost-detail-datetime">
-                <span>{{ splitRowDisplayDateTime(row).date }}</span>
-                <span v-if="splitRowDisplayDateTime(row).time" class="cost-detail-datetime__time">
-                  {{ splitRowDisplayDateTime(row).time }}
-                </span>
-              </div>
+              {{ resolveCostDetailDisplayDateTime(row) }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="费用状态" min-width="96" align="center">
+          <ElTableColumn label="费用状态" min-width="96" align="center" header-align="center">
             <template #default="{ row }">
               <ElTag
                 v-if="row.statusDisplay"
                 effect="light"
-                size="small"
                 :type="resolveStatusTagType(row.statusEnum)"
               >
                 {{ row.statusDisplay }}
@@ -397,48 +563,48 @@ function splitRowDisplayDateTime(row: {
               <span v-else>—</span>
             </template>
           </ElTableColumn>
-          <ElTableColumn prop="generateSourceDisplay" label="来源" min-width="88" align="center">
+          <ElTableColumn
+            prop="generateSourceDisplay"
+            label="来源"
+            min-width="88"
+            align="center"
+            header-align="center"
+          >
             <template #default="{ row }">
               {{ row.generateSourceDisplay || '—' }}
             </template>
           </ElTableColumn>
-        </ElTable>
+        </ReportElTable>
 
-        <ElTable
+        <ReportElTable
           v-else
           v-show="!showEmptyState"
-          v-loading="loading"
+          :loading="loading"
           :data="summaryLines"
-          border
-          stripe
           height="100%"
           class="cost-detail-table"
           :row-key="buildCostSummaryLineRowKey"
         >
-          <ElTableColumn type="expand" width="48" align="center">
+          <ElTableColumn type="expand" width="40" align="center">
             <template #default="{ row }">
               <div class="cost-detail-summary-expand">
-                <ElTable
+                <ReportElTable
                   :data="row.activityLines ?? []"
-                  border
-                  size="small"
                   class="cost-detail-summary-expand__table"
                   :row-class-name="
                     ({ row: activityRow }) =>
-                      isSummaryActivityCancelRow(activityRow) ? 'cost-detail-row--cancel' : ''
+                      resolveReportRefundRowClassName(isSummaryActivityCancelRow(activityRow))
                   "
                 >
-                  <ElTableColumn label="业务时间" min-width="132">
+                  <ElTableColumn
+                    label="业务时间"
+                    min-width="148"
+                    align="center"
+                    header-align="center"
+                    show-overflow-tooltip
+                  >
                     <template #default="{ row: activityRow }">
-                      <div class="cost-detail-datetime">
-                        <span>{{ splitRowDisplayDateTime(activityRow).date }}</span>
-                        <span
-                          v-if="splitRowDisplayDateTime(activityRow).time"
-                          class="cost-detail-datetime__time"
-                        >
-                          {{ splitRowDisplayDateTime(activityRow).time }}
-                        </span>
-                      </div>
+                      {{ resolveCostDetailDisplayDateTime(activityRow) }}
                     </template>
                   </ElTableColumn>
                   <ElTableColumn label="操作" min-width="96" align="center">
@@ -456,50 +622,108 @@ function splitRowDisplayDateTime(row: {
                       {{ activityRow.operatorName || '—' }}
                     </template>
                   </ElTableColumn>
-                  <ElTableColumn label="数量" min-width="96" align="center">
+                  <ElTableColumn
+                    label="数量"
+                    min-width="64"
+                    align="right"
+                    header-align="right"
+                    :class-name="REPORT_TABLE_NUM_CELL"
+                  >
                     <template #default="{ row: activityRow }">
                       {{ formatCostSummaryActivityQuantity(activityRow) }}
                     </template>
                   </ElTableColumn>
-                  <ElTableColumn label="总价" min-width="96" align="right">
+                  <ElTableColumn
+                    label="总价"
+                    min-width="80"
+                    align="right"
+                    header-align="right"
+                    :class-name="`${REPORT_TABLE_NUM_CELL} ${REPORT_TABLE_AMOUNT_CELL}`"
+                  >
                     <template #default="{ row: activityRow }">
-                      <span class="cost-detail-money cost-detail-money--amount">{{
-                        formatCostDetailMoney(activityRow.totalPrice)
-                      }}</span>
+                      {{ formatCostDetailMoney(activityRow.totalPrice) }}
                     </template>
                   </ElTableColumn>
-                </ElTable>
+                </ReportElTable>
                 <div v-if="!row.activityLines?.length" class="cost-detail-summary-expand__empty">
                   暂无执行/划价明细
                 </div>
               </div>
             </template>
           </ElTableColumn>
-          <ElTableColumn prop="itemName" label="项目名称" min-width="168" show-overflow-tooltip />
-          <ElTableColumn prop="itemSpec" label="规格" min-width="96" show-overflow-tooltip>
+          <ElTableColumn
+            prop="itemName"
+            label="项目名称"
+            min-width="240"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          />
+          <ElTableColumn
+            prop="itemSpec"
+            label="规格"
+            min-width="140"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          >
             <template #default="{ row }">
               {{ row.itemSpec || '—' }}
             </template>
           </ElTableColumn>
-          <ElTableColumn prop="categoryDisplay" label="分类" min-width="88" show-overflow-tooltip />
-          <ElTableColumn label="医保等级" min-width="88" align="center">
+          <ElTableColumn
+            prop="categoryDisplay"
+            label="类型"
+            min-width="88"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          />
+          <ElTableColumn
+            label="病案结算项"
+            min-width="120"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              {{ row.mrSettlementTypeDisplay || '—' }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn label="医保等级" min-width="64" align="center" header-align="center">
             <template #default="{ row }">
               {{ row.chrgitmLvText || '—' }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="单价" min-width="96" align="right">
+          <ElTableColumn
+            label="单价"
+            min-width="72"
+            align="right"
+            header-align="right"
+            :class-name="REPORT_TABLE_NUM_CELL"
+          >
             <template #default="{ row }">
-              <span class="cost-detail-money">{{ formatCostDetailUnitPrice(row.unitPrice) }}</span>
+              {{ formatCostDetailUnitPrice(row.unitPrice) }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="行合计" min-width="104" align="right">
+          <ElTableColumn
+            label="行合计"
+            min-width="80"
+            align="right"
+            header-align="right"
+            :class-name="`${REPORT_TABLE_NUM_CELL} ${REPORT_TABLE_AMOUNT_CELL}`"
+          >
             <template #default="{ row }">
-              <span class="cost-detail-money cost-detail-money--amount">{{
-                formatCostDetailMoney(row.lineTotalAmount)
-              }}</span>
+              {{ formatCostDetailMoney(row.lineTotalAmount) }}
             </template>
           </ElTableColumn>
-          <ElTableColumn label="数量" min-width="120" align="center">
+          <ElTableColumn
+            label="数量"
+            min-width="88"
+            align="right"
+            header-align="right"
+            :class-name="REPORT_TABLE_NUM_CELL"
+          >
             <template #default="{ row }">
               {{ formatCostSummaryQuantity(row) }}
             </template>
@@ -510,7 +734,7 @@ function splitRowDisplayDateTime(row: {
             min-width="96"
             align="center"
           />
-        </ElTable>
+        </ReportElTable>
 
         <div v-if="showEmptyState" class="cost-detail-empty">
           <ElEmpty description="当前查询条件下暂无费用数据" :image-size="88" />
@@ -525,48 +749,7 @@ function splitRowDisplayDateTime(row: {
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 10px;
   min-height: 0;
-}
-
-.cost-detail-filter {
-  align-items: center;
-  background: #fff;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 4%);
-  display: flex;
-  flex-shrink: 0;
-  gap: 12px;
-  justify-content: space-between;
-  min-height: 52px;
-  padding: 8px 12px;
-}
-
-.cost-detail-filter__left,
-.cost-detail-filter__actions {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.cost-detail-filter__date {
-  width: 280px;
-}
-
-.cost-detail-filter__label {
-  color: var(--el-text-color-regular);
-  font-size: 14px;
-  white-space: nowrap;
-}
-
-.cost-detail-filter__status {
-  width: 120px;
-}
-
-.cost-detail-filter__keyword {
-  width: 180px;
 }
 
 .cost-detail-card {
@@ -581,95 +764,261 @@ function splitRowDisplayDateTime(row: {
   overflow: hidden;
 }
 
-.cost-detail-card__header {
-  background: #fff;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+.cost-detail-toolbar {
+  align-items: center;
+  border-bottom: 1px solid var(--el-border-color-extra-light);
+  display: flex;
   flex-shrink: 0;
-  padding: 0 12px;
-}
-
-.cost-detail-card__header-top {
-  align-items: center;
-  display: flex;
-  gap: 16px;
-  min-height: 44px;
-}
-
-.cost-detail-card__header-right {
-  align-items: center;
-  display: flex;
-  flex: 1;
   flex-wrap: wrap;
-  gap: 12px 20px;
-  justify-content: flex-end;
+  gap: 8px 12px;
+  justify-content: space-between;
+  padding: 8px 12px;
+}
+
+.cost-detail-toolbar__left {
+  align-items: center;
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
 }
 
-.cost-detail-card__tabs {
+.cost-detail-toolbar__pre-settle {
+  align-items: center;
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.cost-detail-toolbar__hint-icon {
+  color: var(--el-text-color-secondary);
+  cursor: help;
+  outline: none;
+}
+
+.cost-detail-toolbar__hint-icon:hover {
+  color: var(--el-color-primary);
+}
+
+.cost-detail-toolbar__divider {
+  background: var(--el-border-color);
+  flex-shrink: 0;
+  height: 20px;
+  margin: 0 4px 0 2px;
+  width: 1px;
+}
+
+.cost-detail-toolbar__actions {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.cost-detail-toolbar__actions :deep(.el-button),
+.cost-detail-toolbar__pre-settle :deep(.el-button) {
+  height: 32px;
+  margin: 0;
+}
+
+/* ElDatePicker 是子组件，scoped 须 :deep 才能压住 daterange 默认宽度 */
+.cost-detail-toolbar__left :deep(.cost-detail-toolbar__date.el-date-editor) {
+  --el-date-editor-daterange-width: 240px;
+  box-sizing: border-box;
+  flex: 0 0 240px;
+  max-width: 240px;
+  width: 240px;
+}
+
+.cost-detail-toolbar__left :deep(.cost-detail-toolbar__date .el-range-separator) {
+  flex: none;
+  padding: 0 4px;
+  width: auto;
+}
+
+.cost-detail-toolbar__keyword {
+  width: 168px;
+}
+
+.cost-detail-toolbar__category,
+.cost-detail-toolbar__mr-settle {
+  width: 168px;
+}
+
+.cost-detail-toolbar__status {
+  width: 112px;
+}
+
+.cost-detail-viewbar {
+  align-items: center;
+  border-bottom: 1px solid var(--el-border-color-extra-light);
+  display: flex;
+  flex-shrink: 0;
+  gap: 12px;
+  justify-content: space-between;
+  min-height: 40px;
+  padding: 0 12px;
+}
+
+.cost-detail-viewbar__tabs {
   flex-shrink: 0;
 }
 
-.cost-detail-card__tabs :deep(.el-tabs__header) {
+.cost-detail-viewbar__tabs :deep(.el-tabs__header) {
   margin-bottom: 0;
 }
 
-.cost-detail-card__tabs :deep(.el-tabs__nav-wrap::after) {
+.cost-detail-viewbar__tabs :deep(.el-tabs__nav-wrap::after) {
   display: none;
 }
 
-.cost-detail-card__tabs :deep(.el-tabs__item) {
+.cost-detail-viewbar__tabs :deep(.el-tabs__item) {
   font-size: 14px;
   height: 40px;
   line-height: 40px;
-  min-width: 88px;
-  padding: 0 24px;
+  min-width: 72px;
+  padding: 0 16px;
 }
 
-.cost-detail-card__tabs :deep(.el-tabs__active-bar) {
+.cost-detail-viewbar__tabs :deep(.el-tabs__active-bar) {
   height: 2px;
 }
 
-.cost-detail-card__count {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.cost-detail-card__totals {
+.cost-detail-viewbar__print {
   align-items: center;
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  justify-content: flex-end;
+  flex-shrink: 0;
+  gap: 8px;
 }
 
-.cost-detail-total-item {
+.cost-detail-viewbar__print :deep(.el-button),
+.cost-detail-viewbar__print :deep(.el-button-group .el-button) {
+  height: 32px;
+  margin: 0;
+}
+
+/* 预览：蓝色字/边，hover 保持浅底不填实色 */
+.cost-detail-viewbar__print :deep(.cost-detail-btn--preview.el-button) {
+  color: var(--el-color-primary);
+  border-color: var(--el-color-primary-light-5);
+}
+
+.cost-detail-viewbar__print :deep(.cost-detail-btn--preview.el-button:hover),
+.cost-detail-viewbar__print :deep(.cost-detail-btn--preview.el-button:focus) {
+  color: var(--el-color-primary);
+  background-color: var(--el-color-primary-light-9);
+  border-color: var(--el-color-primary-light-3);
+}
+
+.cost-detail-viewbar__print :deep(.cost-detail-btn--preview.el-button:active) {
+  color: var(--el-color-primary);
+  background-color: var(--el-color-primary-light-8);
+  border-color: var(--el-color-primary);
+}
+
+.cost-detail-summary {
+  align-items: center;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  gap: 12px;
+  min-height: 36px;
+  padding: 6px 12px;
+}
+
+.cost-detail-summary__amounts {
+  align-items: center;
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 0;
+  min-width: 0;
+  overflow: visible;
+}
+
+.cost-detail-summary__item {
   align-items: baseline;
+  color: var(--el-text-color-regular);
   display: inline-flex;
-  gap: 6px;
+  flex-shrink: 0;
+  font-size: 13px;
+  gap: 4px;
+  padding: 0 10px;
+  position: relative;
   white-space: nowrap;
 }
 
-.cost-detail-total-item__label {
-  color: var(--el-text-color-secondary);
-  font-size: 14px;
+.cost-detail-summary__item:first-child {
+  padding-left: 0;
 }
 
-.cost-detail-total-item__value {
+.cost-detail-summary__item:not(:first-child)::before {
+  background: var(--el-border-color);
+  content: '';
+  height: 12px;
+  left: 0;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+}
+
+.cost-detail-summary__item b {
   color: var(--el-text-color-primary);
-  font-size: 16px;
+  font-size: 14px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
 
-.cost-detail-total-item--grand .cost-detail-total-item__label {
-  color: var(--el-text-color-regular);
-  font-weight: 500;
+.cost-detail-summary__item--sub {
+  color: var(--el-text-color-secondary);
 }
 
-.cost-detail-total-item--grand .cost-detail-total-item__value {
-  font-size: 18px;
+.cost-detail-summary__item--sub b {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+
+.cost-detail-summary__split {
+  background: var(--el-border-color);
+  flex-shrink: 0;
+  height: 14px;
+  margin: 0 4px;
+  width: 1px;
+}
+
+.cost-detail-summary__tail {
+  align-items: baseline;
+  display: flex;
+  flex-shrink: 0;
+  gap: 12px;
+  white-space: nowrap;
+}
+
+.cost-detail-summary__grand {
+  align-items: baseline;
+  color: var(--el-color-primary);
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.cost-detail-summary__grand b {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
   font-weight: 700;
+}
+
+.cost-detail-summary__count {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .cost-detail-card__body {
@@ -677,7 +1026,8 @@ function splitRowDisplayDateTime(row: {
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 8px 12px 10px;
+  /* 与表头贴齐，减少卡片内边距造成的「浮层感」 */
+  padding: 0;
 }
 
 .cost-detail-table {
@@ -693,54 +1043,11 @@ function splitRowDisplayDateTime(row: {
   min-height: 240px;
 }
 
-.cost-detail-datetime {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  line-height: 1.3;
-}
-
-.cost-detail-datetime__time {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-
-.cost-detail-money {
-  font-variant-numeric: tabular-nums;
-}
-
-.cost-detail-money--amount {
-  color: var(--el-text-color-primary);
-  font-weight: 600;
-}
-
-.cost-detail-page :deep(.el-table__header th.el-table__cell) {
-  background: var(--el-fill-color-light);
-  color: var(--el-text-color-primary);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.cost-detail-page :deep(.el-table__header-wrapper) {
-  border-bottom: 1px solid var(--el-border-color-light);
-}
-
-.cost-detail-page :deep(.el-table__body td.el-table__cell) {
-  font-size: 13px;
-}
-
-.cost-detail-page :deep(.cost-detail-row--refund) {
-  --el-table-tr-bg-color: var(--el-color-warning-light-9);
-}
-
-.cost-detail-page :deep(.cost-detail-row--cancel) {
-  color: var(--el-color-danger);
-}
-
-/* 金额列有独立字色，冲销行需一并继承危险色 */
-.cost-detail-page :deep(.cost-detail-row--cancel .cost-detail-money--amount),
-.cost-detail-page :deep(.cost-detail-row--cancel .cost-detail-datetime__time) {
-  color: var(--el-color-danger);
+/* 退费高亮底色（冲销标红由报表 REPORT_TABLE_REFUND_ROW 统一处理） */
+.cost-detail-page :deep(.cost-detail-row--refund > td.el-table__cell),
+.cost-detail-page :deep(.cost-detail-row--refund > td.el-table-fixed-column--left),
+.cost-detail-page :deep(.cost-detail-row--refund > td.el-table-fixed-column--right) {
+  background-color: var(--el-color-warning-light-9);
 }
 
 .cost-detail-summary-expand {

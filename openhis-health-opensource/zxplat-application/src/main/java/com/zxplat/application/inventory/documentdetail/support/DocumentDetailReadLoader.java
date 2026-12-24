@@ -403,19 +403,9 @@ public class DocumentDetailReadLoader {
      * @return 选项列表；无供应商时为空列表
      */
     private List<OptionDto> buildSupplierOptions() {
-        List<OptionDto> options = new ArrayList<>();
-        List<SupplierListItemQueryModel> suppliers = this.supplierQueryService.listSuppliers();
-        for (SupplierListItemQueryModel supplier : suppliers) {
-            // 跳过无主键的脏行，避免下拉 value 为空
-            if (supplier == null || supplier.getId() == null) {
-                continue;
-            }
-            OptionDto option = new OptionDto();
-            option.setValue(String.valueOf(supplier.getId()));
-            option.setLabel(supplier.getName());
-            options.add(option);
-        }
-        return options;
+        // 透出拼音/五笔，供单据明细报表筛选按拼音检索供应商
+        return com.zxplat.application.shared.supplier.SupplierSearchOptionSupport
+            .toNameOptions(this.supplierQueryService.listSuppliers());
     }
 
     /**

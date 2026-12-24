@@ -12,7 +12,7 @@
 >
 > **覆盖声明**：本稿以 **AS-INV-WHS-007** 与 **DM-WKF-006 §6.1.7** 为基线；正式定稿前须与前端药房盘点页对照片修订 **§1.4、§2、§4、§5**。
 >
-> **编码**：AS-INV-PHA-006 · **版本**：v0.2 · **日期**：2026-05-28
+> **编码**：AS-INV-PHA-006 · **版本**：v0.4 · **日期**：2026-11-16
 
 ---
 
@@ -43,10 +43,12 @@
 | **药房盘点单** | `type_enum`=`**PHARMACY_STOCKTAKE**` |
 | **`bus_no` 前缀** | **`PST`**（**`SupplyType.busNoSeqKey`**），按日流水分桶 |
 | **盘点库房** | **`purpose_location_id` / `purpose_type_enum`** 为唯一业务真源 |
-| **行字段** | 与 **AS-INV-WHS-007 §1.3** 相同：**`item_quantity`** 盈亏（可负可零）、**`total_quantity`** 实盘、**`total_price`** 实盘金额、**`profit_loss_price`** 盈亏金额 |
+| **行字段** | 与 **AS-INV-WHS-007 §1.3** 相同：**`item_quantity`** 盈亏（拆零，可负可零）、**`total_quantity`** 实盘（拆零）、**`total_price`** 实盘金额、**`profit_loss_price`** 盈亏金额；**`unit_code`** 为操作单位（录入/展示单位，详情按此回显） |
+| **详情页脚金额合计** | 同 **AS-INV-WHS-007**：详情页脚 **实盘总金额 / 盈亏总金额**（行金额合计；共享 `stocktake-main-pane`） |
+| **盘时库存（详情）** | 同 **AS-INV-WHS-007** / **BR-WHS-ST-013**：**`bookQuantity` = 实盘 − 盈亏**，禁止详情再查实时库存 |
 | **同意入账** | 库存 **+= `item_quantity`（盈亏）**；**≠** 写实盘 |
 | **init** | **IF-PHA-ST-01** **仅**药房位置列表（**`pharmacyLocationOptions`**）；**不**返回药库列表 |
-| **选品** | **IF-PHA-ST-11**：与 **IF-PHA-IN-11** / **IF-WHS-ST-11** 同构，过滤键为 **`purposeLocationId`**（盘点药房） |
+| **选品** | **IF-PHA-ST-11**：与 **IF-PHA-IN-11** / **IF-WHS-ST-11** 同构，过滤键为 **`purposeLocationId`**（盘点药房）；可用量展示遵循母版 **AS-INV-WHS-007**「非整包装→最小单位」（**BR-WHS-ST-014**） |
 | **枚举口径** | 一律 **`getCode()`** 字符串 |
 | **互指** | 药库盘点全文见 **AS-INV-WHS-007**；本节仅列药房差异项 |
 
@@ -54,7 +56,7 @@
 
 | 类别 | 内容 |
 | --- | --- |
-| **本期** | 药房盘点全生命周期 + 单药房 init + 盈亏/实盘字段 + 同意入账 |
+| **本期** | 药房盘点全生命周期 + 单药房 init + 盈亏/实盘字段 + 详情页脚实盘/盈亏总金额 + 同意入账 |
 | **待评审对齐** | 与 **WhStocktakeOrder / PhWhStocktakeOrder** 菜单路由合并 |
 | **非目标** | 批号维定价补录；药库侧盘点（**AS-INV-WHS-007**） |
 
@@ -180,6 +182,10 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v0.5 | 2026-12-07 | 同步母版 **AS-INV-WHS-007 v0.6**：**BR-WHS-ST-014** 选品非整包装→最小单位 |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v0.4 | 2026-11-16 | 同步母版 **AS-INV-WHS-007 v0.5**：详情页脚 **实盘总金额 / 盈亏总金额** |
+| v0.3 | 2026-10-28 | 同步母版 **AS-INV-WHS-007 v0.3**：**操作单位 `unit_code` + 拆零数量** 口径 |
 | v0.2 | 2026-05-28 | 读模型废止后对齐 zxplat 实现（EncounterContextFacade / querysupport Loader）。 |后对齐 zxplat 实现（EncounterContextFacade / querysupport Loader）。 |（已迁至 EncounterContextReader / application.shared.encounter）
 | v0.1 | 2026-05-22 | 初稿：与药库盘点对偶；**`PHARMACY_STOCKTAKE`** |
 

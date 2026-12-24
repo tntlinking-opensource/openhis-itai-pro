@@ -48,6 +48,10 @@ public class DocumentManager {
     /** 首次病程模板编码，同就诊仅允许一份 */
     public static final String TEMPLATE_CODE_FIRST_PROGRESS = "PN_FIRST";
 
+    /** 空白 Canvas 信封（与前端 emr-content.emptyCanvasData 对齐） */
+    private static final String EMPTY_CANVAS_CONTENT =
+            "{\"engine\":\"canvas-editor\",\"schema\":\"v1\",\"data\":{\"header\":[],\"main\":[],\"footer\":[]}}";
+
     private static final DateTimeFormatter TITLE_TIME_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
@@ -525,14 +529,14 @@ public class DocumentManager {
         if (templateId != null) {
             return templateRepository.findByIdAndIsDeletedFalse(templateId)
                     .map(Template::getContent)
-                    .orElse("{\"type\":\"doc\",\"content\":[]}");
+                    .orElse(EMPTY_CANVAS_CONTENT);
         }
         Optional<DocumentType> typeOpt = documentTypeRepository.findByCodeAndIsDeletedFalse(documentTypeCode);
         if (typeOpt.isPresent() && typeOpt.get().getDefaultTemplateId() != null) {
             return templateRepository.findByIdAndIsDeletedFalse(typeOpt.get().getDefaultTemplateId())
                     .map(Template::getContent)
-                    .orElse("{\"type\":\"doc\",\"content\":[]}");
+                    .orElse(EMPTY_CANVAS_CONTENT);
         }
-        return "{\"type\":\"doc\",\"content\":[]}";
+        return EMPTY_CANVAS_CONTENT;
     }
 }

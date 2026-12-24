@@ -10,21 +10,23 @@ import {
   httpRejectNurseStationOrders,
   httpVerifyNurseStationOrders,
 } from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-audit.http';
+import { httpVerifySurgeryWorkstationOrders } from '#/api/inpatient/surgery-workstation/inpatient-surgery-workstation.http';
 import AdviceOrderDisplayCell from '#/components/outpatient/advice-order-display-cell.vue';
-import { adviceTherapyTypeClass } from '#/views/inpatient/doctor-station/advice/services/advice-list';
 import { useRequest } from '#/hooks/use-request';
+import { resolveSpecimenBarcodeUrgencyText } from '#/utils/print/constants/service-request-priority';
+import { adviceTherapyTypeClass } from '#/views/inpatient/doctor-station/advice/services/advice-list';
+import { NURSE_STATION_ORDER_LIST_DEEP_BORDER } from '#/views/inpatient/nurse-station/nurse-station-order-list-border.config';
 
 import type { NurseStationModulePatient } from '../components/nurse-station-module-patient.types';
 import { nurseStationPatientListPanelContextKey } from '../components/patient-list-panel.context';
 import NurseStationPatientOrderCollapseTitle from '../components/nurse-station-patient-order-collapse-title.vue';
-import { INPATIENT_SURGERY_ANESTH_ENABLED } from '#/views/inpatient/surgery-anesth/inpatient-surgery-anesth.config';
-
 import {
   filterAuditIndexByProjectTypes,
   indexAuditGroupsByEncounterId,
   mapTableRowsToWriteItems,
   mergeAuditPatientGroups,
   NURSE_STATION_ORDER_AUDIT_PROJECT_TYPES,
+  shouldMergeSurgeryApplyOnlyAuditList,
   type NurseStationOrderAuditProjectType,
   type NurseStationOrderAuditTableRow,
 } from './services/map-nurse-station-order-audit';
@@ -39,6 +41,16 @@ interface PatientOrderCard {
 
 interface Props {
   patients?: NurseStationModulePatient[];
+  /**
+   * 手术工作站模式：仅手术项目类型；校对写走手术站旁路 API。
+   * 普通护士站勿传。
+   */
+  surgeryWorkstationMode?: boolean;
+  /**
+   * 麻醉工作站模式：列表强制 anesthesiaApplyOnly；写走护士站校对 API。
+   * 普通护士站勿传。
+   */
+  anesthesiaWorkstationMode?: boolean;
 }
 
 defineOptions({
@@ -47,11 +59,13 @@ defineOptions({
 
 const props = withDefaults(defineProps<Props>(), {
   patients: () => [],
+  surgeryWorkstationMode: false,
+  anesthesiaWorkstationMode: false,
 });
 
 const WRITE_BATCH_LIMIT = 50;
 
-/** 项目类型多选选项（value=code，label 仅展示；含须校对的特殊诊疗；麻醉申请走独立开关） */
+/** 项目类型多选选项（value=code，label 仅展示；含须校对的特殊诊疗） */
 const projectTypeOptions: Array<{ label: string; value: NurseStationOrderAuditProjectType }> = [
   { label: '西药', value: 'west' },
   { label: '中药', value: 'tcm' },
@@ -63,9 +77,7 @@ const projectTypeOptions: Array<{ label: string; value: NurseStationOrderAuditPr
   { label: '护理', value: 'nursing' },
   { label: '转科', value: 'transfer' },
   { label: '出院', value: 'discharge' },
-].filter(
-  (item) => INPATIENT_SURGERY_ANESTH_ENABLED || item.value !== 'surgery',
-);
+];
 
 const listPanelContext = inject(nurseStationPatientListPanelContextKey, null);
 
@@ -75,21 +87,35 @@ const statusTabs: Array<{ label: string; value: AuditStatus }> = [
 ];
 
 const activeStatus = ref<AuditStatus>('pending');
-/** 项目类型多选；默认不选（空选按全选拉取并过滤） */
-const selectedProjectTypes = ref<NurseStationOrderAuditProjectType[]>([]);
-/**
- * 麻醉申请：默认关（普通护士看不到麻醉内容）；勾选后仅看麻醉申请项目与药品。
- */
-const anesthesiaApplyOnly = ref(false);
+/** 项目类型多选；默认不选（空选=不过滤）；手术站锁定「手术」 */
+const selectedProjectTypes = ref<NurseStationOrderAuditProjectType[]>(
+  props.surgeryWorkstationMode === true ? ['surgery'] : [],
+);
 const activeTimeType = ref<TimeTypeFilter>('all');
+/** 手术站/麻醉站隐藏项目类型工具条 */
+const hideProjectTypeFilter = computed(
+  () => props.surgeryWorkstationMode === true || props.anesthesiaWorkstationMode === true,
+);
 const selectedAll = ref(false);
 const selectedRowKeys = ref<Set<string>>(new Set());
 const ordersByEncounterId = ref<Map<string, NurseStationOrderAuditTableRow[]>>(new Map());
 /** 列表拉取 loading（可并行 west/tcm 两次请求） */
 const listFetching = ref(false);
 
+/**
+ * 校对写：手术站走旁路 API，护士站走原接口。
+ *
+ * @param body 校对请求
+ */
+async function runVerifyOrders(body: Parameters<typeof httpVerifyNurseStationOrders>[0]) {
+  if (props.surgeryWorkstationMode === true) {
+    return httpVerifySurgeryWorkstationOrders(body);
+  }
+  return httpVerifyNurseStationOrders(body);
+}
+
 /** 写失败由全局 request 拦截器 toast，禁止 useRequest 再弹一次 */
-const verifyRequest = useRequest(httpVerifyNurseStationOrders, {
+const verifyRequest = useRequest(runVerifyOrders, {
   manual: true,
   showErrorMessage: false,
 });
@@ -202,7 +228,7 @@ watch(
 
 /** 筛选或患者集合（非仅校/执计数）变化时自动拉取列表 */
 watch(
-  [encounterIdsKey, activeStatus, selectedProjectTypes, activeTimeType, anesthesiaApplyOnly],
+  [encounterIdsKey, activeStatus, selectedProjectTypes, activeTimeType],
   () => {
     void loadAuditList();
   },
@@ -248,31 +274,55 @@ async function loadAuditList() {
     return;
   }
 
-  // 麻醉申请模式：只拉 west（含诊疗+西药），不再按项目类型二次过滤
-  const anesthOnly = anesthesiaApplyOnly.value === true;
-  // 空选按全选；决定需打 west（西药+诊疗）/ tcm（中药方）哪个后端 Tab
   const selected =
     selectedProjectTypes.value.length > 0
       ? selectedProjectTypes.value
       : NURSE_STATION_ORDER_AUDIT_PROJECT_TYPES;
-  const needTcm = !anesthOnly && selected.includes('tcm');
-  const needWest = anesthOnly || selected.some((t) => t !== 'tcm');
+  const needTcm = selected.includes('tcm');
+  const needWest = selected.some((t) => t !== 'tcm');
+  // 普通护士站校对不合并手术本体；仅手术工作站校对拉 surgeryApplyOnly 轨
+  const mergeSurgeryTrack =
+    props.anesthesiaWorkstationMode === true
+      ? false
+      : shouldMergeSurgeryApplyOnlyAuditList(
+          selectedProjectTypes.value,
+          props.surgeryWorkstationMode === true,
+        );
 
   const base = {
     encounterIds: encounterIds.value,
     auditTab: activeStatus.value,
     therapyType: activeTimeType.value,
-    anesthesiaApplyOnly: anesthOnly,
   };
 
   listFetching.value = true;
   try {
     const tasks: Array<ReturnType<typeof httpListNurseStationOrderAudit>> = [];
-    if (needWest) {
-      tasks.push(httpListNurseStationOrderAudit({ ...base, medicineCategoryTab: 'west' }));
-    }
-    if (needTcm) {
-      tasks.push(httpListNurseStationOrderAudit({ ...base, medicineCategoryTab: 'tcm' }));
+    const pushListTask = (medicineCategoryTab: 'tcm' | 'west', surgeryApplyOnly?: true) => {
+      tasks.push(
+        httpListNurseStationOrderAudit({
+          ...base,
+          medicineCategoryTab,
+          ...(surgeryApplyOnly === true ? { surgeryApplyOnly: true } : {}),
+          ...(props.anesthesiaWorkstationMode === true
+            ? { anesthesiaApplyOnly: true }
+            : {}),
+        }),
+      );
+    };
+    // 麻醉站：西药轨拉麻醉申请域（含麻醉药品）
+    if (props.anesthesiaWorkstationMode === true) {
+      pushListTask('west');
+    } else {
+      if (needWest) {
+        pushListTask('west');
+        if (mergeSurgeryTrack) {
+          pushListTask('west', true);
+        }
+      }
+      if (needTcm) {
+        pushListTask('tcm');
+      }
     }
     if (tasks.length === 0) {
       return;
@@ -280,9 +330,10 @@ async function loadAuditList() {
     const results = await Promise.all(tasks);
     const mergedGroups = mergeAuditPatientGroups(results.map((res) => res.groups));
     const indexed = indexAuditGroupsByEncounterId(mergedGroups);
-    ordersByEncounterId.value = anesthOnly
-      ? indexed
-      : filterAuditIndexByProjectTypes(indexed, selected);
+    ordersByEncounterId.value =
+      props.anesthesiaWorkstationMode === true
+        ? indexed
+        : filterAuditIndexByProjectTypes(indexed, selectedProjectTypes.value);
     selectAllVisibleOrderRows();
   } finally {
     listFetching.value = false;
@@ -503,33 +554,27 @@ async function handleRejectOrders() {
       </div>
     </section>
 
-    <!-- 第2行：条件筛选（次要，浅底） -->
+    <!-- 第2行：条件筛选（次要，浅底）；手术站隐藏项目类型（固定手术） -->
     <section
       class="audit-toolbar-filter flex w-full flex-wrap items-center gap-x-3 gap-y-2 border-b border-solid border-[var(--el-border-color-lighter)] bg-[var(--el-fill-color-blank)] px-2 py-1.5"
     >
-      <span class="shrink-0 text-sm text-[var(--el-text-color-regular)]">项目类型</span>
-      <ElCheckboxGroup
-        v-model="selectedProjectTypes"
-        class="audit-project-type-checkboxes inline-flex min-w-0 flex-wrap items-center gap-x-3"
-        :disabled="anesthesiaApplyOnly"
-      >
-        <ElCheckbox
-          v-for="opt in projectTypeOptions"
-          :key="opt.value"
-          :value="opt.value"
-          :label="opt.value"
+      <template v-if="!hideProjectTypeFilter">
+        <span class="shrink-0 text-sm text-[var(--el-text-color-regular)]">项目类型</span>
+        <ElCheckboxGroup
+          v-model="selectedProjectTypes"
+          class="audit-project-type-checkboxes inline-flex min-w-0 flex-wrap items-center gap-x-3"
         >
-          {{ opt.label }}
-        </ElCheckbox>
-      </ElCheckboxGroup>
-      <ElCheckbox
-        v-if="INPATIENT_SURGERY_ANESTH_ENABLED"
-        v-model="anesthesiaApplyOnly"
-        class="shrink-0"
-      >
-        麻醉申请
-      </ElCheckbox>
-      <span class="audit-toolbar__divider" aria-hidden="true"></span>
+          <ElCheckbox
+            v-for="opt in projectTypeOptions"
+            :key="opt.value"
+            :value="opt.value"
+            :label="opt.value"
+          >
+            {{ opt.label }}
+          </ElCheckbox>
+        </ElCheckboxGroup>
+        <span class="audit-toolbar__divider" aria-hidden="true"></span>
+      </template>
       <ElRadioGroup
         v-model="activeTimeType"
         class="audit-time-type-radio inline-flex shrink-0 flex-wrap items-center gap-3"
@@ -558,6 +603,7 @@ async function handleRejectOrders() {
               v-if="card.orders.length > 0"
               :data="card.orders"
               class="order-table order-table--horizontal-only"
+              :class="{ 'order-table--soft-border': !NURSE_STATION_ORDER_LIST_DEEP_BORDER }"
               stripe
               row-key="id"
             >
@@ -584,7 +630,7 @@ async function handleRejectOrders() {
                   </template>
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="医嘱内容" min-width="360">
+              <ElTableColumn label="医嘱内容" min-width="420">
                 <template #default="{ row }">
                   <div class="nurse-order-content-wrap">
                     <div class="nurse-order-content-cell">
@@ -597,6 +643,8 @@ async function handleRejectOrders() {
                         :tcm-flag="row.tcmFlag === true"
                         :skin-test-outcome-code="row.skinTestOutcomeCode"
                         :skin-test-outcome-text="row.skinTestOutcomeText"
+                        :urgency-text="resolveSpecimenBarcodeUrgencyText(row.priorityEnum)"
+                        wrap-title
                       />
                     </div>
                     <span
@@ -637,7 +685,7 @@ async function handleRejectOrders() {
                   {{ row.stopCheckerName || '—' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn align="center" label="开立/停嘱" min-width="200">
+              <ElTableColumn align="center" label="开立/停嘱" min-width="230">
                 <template #default="{ row }">
                   <div class="start-stop-cell">
                     <div class="start-stop-line start-stop-line--start">

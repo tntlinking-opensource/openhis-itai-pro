@@ -111,16 +111,18 @@ const logoSrc = computed(() => {
             '-enter-x': authPanelRight,
           }"
         >
-          <template v-if="sloganImage">
-            <img :alt="appName" :src="sloganImage" class="animate-float h-64 w-2/5" />
-          </template>
-          <SloganIcon v-else :alt="appName" class="animate-float h-64 w-2/5" />
-          <div class="text-1xl text-foreground mt-6 font-sans lg:text-2xl">
-            {{ pageTitle }}
-          </div>
-          <div class="dark:text-muted-foreground mt-2">
-            {{ pageDescription }}
-          </div>
+          <slot name="slogan">
+            <template v-if="sloganImage">
+              <img :alt="appName" :src="sloganImage" class="animate-float h-64 w-2/5" />
+            </template>
+            <SloganIcon v-else :alt="appName" class="animate-float h-64 w-2/5" />
+            <div class="text-1xl text-foreground mt-6 font-sans lg:text-2xl">
+              {{ pageTitle }}
+            </div>
+            <div class="dark:text-muted-foreground mt-2">
+              {{ pageDescription }}
+            </div>
+          </slot>
         </div>
       </div>
     </div>
@@ -155,20 +157,24 @@ const logoSrc = computed(() => {
 </template>
 
 <style scoped>
+/* 不用 filter:blur：Qt WebEngine / 部分嵌入 Chromium 上整层离屏模糊易瓦片花屏 */
 .login-background {
-  background: linear-gradient(154deg, #07070915 30%, hsl(var(--primary) / 30%) 48%, #07070915 64%);
-  filter: blur(100px);
+  background: linear-gradient(
+    154deg,
+    hsl(var(--primary) / 8%) 0%,
+    hsl(var(--primary) / 18%) 45%,
+    hsl(var(--primary) / 8%) 100%
+  );
 }
 
 .dark {
   .login-background {
     background: linear-gradient(
       154deg,
-      #07070915 30%,
-      hsl(var(--primary) / 20%) 48%,
-      #07070915 64%
+      hsl(var(--primary) / 10%) 0%,
+      hsl(var(--primary) / 22%) 45%,
+      hsl(var(--primary) / 10%) 100%
     );
-    filter: blur(100px);
   }
 }
 </style>

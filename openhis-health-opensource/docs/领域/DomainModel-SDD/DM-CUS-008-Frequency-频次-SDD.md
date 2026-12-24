@@ -211,7 +211,7 @@
 | `eventPublishAnchor` | `new FrequencyCreatedEvent(...)` + `publishBeforeCommit` |
 | `unitTestCaseId` | `TC-DM-CUS-008-W-002` |
 
-**方法契约摘要**：前置条件完成必填与状态校验；持久化影响限定在本聚合；失败语义为参数非法、状态非法或引用/唯一性冲突时拒绝；事件在 beforeCommit 发布。**注释锚点**：校验 → 状态迁移/装配 → 持久化 → 事件发布。
+**方法契约摘要**：前置条件完成必填与状态校验；按最终 `cycle_type` 清空本类型维护页不可编辑列（**BR-FRQ-011**，如日周期清空 `execution_period`/`execution_period_unit`）；持久化影响限定在本聚合；失败语义为参数非法、状态非法或引用/唯一性冲突时拒绝；事件在 beforeCommit 发布。**注释锚点**：加载 → 字段覆盖 → 按周期类型清无关列 → 校验 → 持久化 → 事件发布。
 
 ---
 
@@ -302,7 +302,10 @@
 | ---- | ---- | ------------------------- | -------- | ---------------- |
 | `initFrequencyConfigPage` | `criteria/pageable` | `Frequency1QueryModel` | 组合条件查询 + 稳定排序 | `TC-DM-CUS-008-R-001` |
 | `pageFrequencies` | `criteria/pageable` | `Frequency2QueryModel` | 组合条件查询 + 稳定排序 | `TC-DM-CUS-008-R-002` |
-| `computeExecutionTimePoints` | `rateCode,startTime,endTime` | `List<FrequencyExecutionTimePointQueryModel>` | **字段驱动**展开：日步进=`day_interval`/`day_count`/`execution_period(d)`；短间隔=min/h；周=wk；PRN 空集；升序去重 | `TC-DM-CUS-008-R-003` |
+| `computeExecutionTimePoints` | `rateCode,startTime,endTime` | `List<FrequencyExecutionTimePointQueryModel>` | **`cycle_type` 权威**展开（BR-FRQ-011）：短间隔仅 `interval`+min/h；周仅 `weekly`；其余按日步进=`day_interval`/`day_count`/`execution_period(d)`；PRN 空集；升序去重 | `TC-DM-CUS-008-R-003` |
+| `invalidateFrequencyByRateCodeCache` | `rateCode` | `void` | 写侧变更后失效按 rateCode 的进程内缓存；空码清空全部 | `TC-DM-CUS-008-R-004` |
+
+应用层运维：`FrequencyAppService.refreshFrequencyCache()` → 全清展开缓存 + `FrequencyOptionLoader.evictAll()`（维护页「刷新缓存」）。
 
 **读方法注释锚点（统一）**：构建查询条件（含软删过滤）→ 单次 SQL/仓储调用并完成分页统计 → 组装 QueryModel（无写库）。
 
@@ -322,6 +325,7 @@
 | BR-FRQ-008 | 周期类型为"必要时"（PRN）时，不生成固定执行时间点；PRN 不展开；落地位置：写侧前置校验 + 读侧默认过滤；测试锚点：`TC-DM-CUS-008-BR-008` |
 | BR-FRQ-009 | 删除前须评估是否被在执行中的医嘱引用；引用完整性保护（应用层编排）；落地位置：写侧前置校验 + 读侧默认过滤；测试锚点：`TC-DM-CUS-008-BR-009` |
 | BR-FRQ-010 | 并发更新须带版本戳（concurrencyStamp）；并发一致性；落地位置：写侧前置校验 + 读侧默认过滤；测试锚点：`TC-DM-CUS-008-BR-010` |
+| BR-FRQ-011 | 创建/修改按最终 `cycle_type` 清空他类型专用列；短间隔展开须 `cycle_type=interval` 且单位 min/h，周展开须 `cycle_type=weekly`；落地位置：`FrequencyDomainService.clearFieldsOutsideCycleType` + `FrequencyQueryService.isShortTimeInterval`/`isWeeklyCycle`；测试锚点：`TC-DM-CUS-008-BR-014` |
 | BR-FRQ-QRY-001 | 初始化与列表为只读或读多写少；与术语缓存策略见本稿 **§6.1**；落地位置：写侧前置校验 + 读侧默认过滤；测试锚点：`TC-DM-CUS-008-BR-011` |
 | BR-FRQ-QRY-002 | 分页过滤须带租户（若多租户）；与仓储约定一致；落地位置：写侧前置校验 + 读侧默认过滤；测试锚点：`TC-DM-CUS-008-BR-012` |
 | BR-FRQ-QRY-003 | `computeExecutionTimePoints` 为纯计算/只读，不修改频次主数据与医嘱聚合；与住院护士站 **IF-IP-EXE-01** 一致；**禁止** App 写死隔日步进 | 落地位置：读侧纯计算；测试锚点：`TC-DM-CUS-008-BR-013` |

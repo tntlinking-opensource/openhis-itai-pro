@@ -20,7 +20,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 耗材目录导入行校验器（模板 v1.0）：收集全量错误，不短路；通过后回填解析字段。
+ * 耗材目录导入行校验器（模板 v1.1）：收集全量错误，不短路；通过后回填解析字段。
  */
 @Service
 @RequiredArgsConstructor
@@ -166,6 +166,19 @@ public class DeviceCatalogImportRowValidator {
         if (packageRatio != null) {
             row.setPackageUnitRatio(packageRatio);
         }
+        // 追溯码/剂量倍数：选填；有文案则须为正数
+        if (StringUtils.isNotEmpty(row.getTraceUnitRatioText())) {
+            BigDecimal traceRatio = this.parsePositiveDecimal(row, row.getTraceUnitRatioText(), "追溯码/拆零倍数", errors);
+            if (traceRatio != null) {
+                row.setTraceUnitRatio(traceRatio);
+            }
+        }
+        if (StringUtils.isNotEmpty(row.getDoseUnitRatioText())) {
+            BigDecimal doseRatio = this.parsePositiveDecimal(row, row.getDoseUnitRatioText(), "剂量/拆零倍数", errors);
+            if (doseRatio != null) {
+                row.setDoseUnitRatio(doseRatio);
+            }
+        }
         BigDecimal stockRatio = this.parsePositiveDecimal(row, row.getStockUnitRatioText(), "库存/拆零倍数", errors);
         if (stockRatio != null) {
             row.setStockUnitRatio(stockRatio);
@@ -220,6 +233,15 @@ public class DeviceCatalogImportRowValidator {
             row.getSplitUnit(), "拆零单位", errors, ResolvedField.SPLIT_UNIT);
         this.resolveTerm(row, index, DeviceCatalogImportTerminologyIndex.DICT_UNIT,
             row.getPackageUnit(), "包装单位", errors, ResolvedField.PACKAGE_UNIT);
+        // 追溯码/剂量单位：选填；有文案则解析
+        if (StringUtils.isNotEmpty(row.getTraceUnit())) {
+            this.resolveTerm(row, index, DeviceCatalogImportTerminologyIndex.DICT_UNIT,
+                row.getTraceUnit(), "追溯码单位", errors, ResolvedField.TRACE_UNIT);
+        }
+        if (StringUtils.isNotEmpty(row.getDoseUnit())) {
+            this.resolveTerm(row, index, DeviceCatalogImportTerminologyIndex.DICT_UNIT,
+                row.getDoseUnit(), "剂量单位", errors, ResolvedField.DOSE_UNIT);
+        }
         this.resolveTerm(row, index, DeviceCatalogImportTerminologyIndex.DICT_UNIT,
             row.getStockUnit(), "库存单位", errors, ResolvedField.STOCK_UNIT);
 
@@ -537,6 +559,14 @@ public class DeviceCatalogImportRowValidator {
             row.setPackageUnitCode(code);
             return;
         }
+        if (field == ResolvedField.TRACE_UNIT) {
+            row.setTraceUnitCode(code);
+            return;
+        }
+        if (field == ResolvedField.DOSE_UNIT) {
+            row.setDoseUnitCode(code);
+            return;
+        }
         if (field == ResolvedField.STOCK_UNIT) {
             row.setStockUnitCode(code);
             return;
@@ -627,6 +657,10 @@ public class DeviceCatalogImportRowValidator {
         SPLIT_UNIT,
         /** 包装单位。 */
         PACKAGE_UNIT,
+        /** 追溯码单位。 */
+        TRACE_UNIT,
+        /** 剂量单位。 */
+        DOSE_UNIT,
         /** 库存单位。 */
         STOCK_UNIT,
         /** 病案结算类型。 */

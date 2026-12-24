@@ -85,12 +85,23 @@ public class MedicationDefinition extends BaseAuditedEntity {
     @Column(name = "yb_no")
     private String ybNo;
     /**
+     * 民族药类型 code（ZI01=藏药 / ZI02=蒙药 / ZI03=维药；可空）。
+     *
+     * <p>落库以本字段为准；医保码前缀自动带入仅为前端快捷。产品药典 UI 可不展示，由院点页控制显隐。</p>
+     */
+    @Column(name = "ethnic_medicine_type_code")
+    private String ethnicMedicineTypeCode;
+    /**
      * 药品性质编码（术语 {@code medicine_properties}：普通/麻醉/毒性/精一/精二等；
      * 门诊分方特殊管理轨道以此为准，勿与 {@link #partAttributeEnum} 门诊拆分属性混淆）。
      */
     @Column(name = "pharmacology_category_code")
     private String pharmacologyCategoryCode;
-    /** 是否皮试药。 */
+    /**
+     * 药典皮试标记（目录维护字段）。
+     *
+     * <p>医生站开立皮试默认不选、须医生手勾，不跟本字段预勾；医嘱是否皮试以 {@code MedicationRequest.skinTestFlag} 为准。</p>
+     */
     @Column(name = "skin_test_flag")
     private Boolean skinTestFlag;
     /** 是否注射药物。 */
@@ -158,6 +169,9 @@ public class MedicationDefinition extends BaseAuditedEntity {
     /** 是否集采药品（勾选=是，口径对齐 {@link #basicFlag}）。 */
     @Column(name = "central_purchase_flag")
     private Boolean centralPurchaseFlag;
+    /** 是否一退两抗（勾选=是，口径对齐 {@link #basicFlag}）。 */
+    @Column(name = "one_retreat_two_anti_flag")
+    private Boolean oneRetreatTwoAntiFlag;
     /** 住院临时医嘱拆分属性编码。 */
     @Column(name = "tho_part_attribute_enum")
     private String thoPartAttributeEnum;
@@ -208,6 +222,14 @@ public class MedicationDefinition extends BaseAuditedEntity {
     @Column(name = "package_unit_ratio")
     private BigDecimal packageUnitRatio;
 
+    /**
+     * 默认加价倍率：进货/期初同意后批号售价 = 进价 × 本值。
+     *
+     * <p>空或 {@code ≤1}：不加价（售=进）。院点加价切面可覆盖本字段结果。</p>
+     */
+    @Column(name = "default_markup_rate")
+    private BigDecimal defaultMarkupRate;
+
     /** 库存单位（5类单位之一）。 */
     @Column(name = "stock_unit_code")
     private String stockUnitCode;
@@ -254,6 +276,14 @@ public class MedicationDefinition extends BaseAuditedEntity {
     /** 生命周期状态编码（DRAFT/ACTIVE/INACTIVE/DISCARDED）。 */
     @Column(name = "status_enum", nullable = false)
     private String statusEnum;
+    /**
+     * 停用人（{@code adm_practitioner.id}）；仅停用态有值，重新启用后清空。
+     */
+    @Column(name = "stopped_by")
+    private Long stoppedBy;
+    /** 停用时间；仅停用态有值，重新启用后清空。 */
+    @Column(name = "stopped_at")
+    private LocalDateTime stoppedAt;
     /** 机构标识。 */
     @Column(name = "org_id", nullable = false)
     private Long orgId;
@@ -331,19 +361,25 @@ public class MedicationDefinition extends BaseAuditedEntity {
     }
 
     /**
-     * 迁移为停用。
+     * 迁移为停用，并写入停用审计。
+     *
+     * @param operatorId 停用人（{@code adm_practitioner.id}）
      */
-    public void retire() {
+    public void retire(Long operatorId) {
         this.statusEnum = PublicationStatus.INACTIVE.getCode();
         this.activeFlag = Boolean.FALSE;
+        this.stoppedBy = operatorId;
+        this.stoppedAt = LocalDateTime.now();
     }
 
     /**
-     * 迁移为启用。
+     * 迁移为启用，并清空停用审计。
      */
     public void activate() {
         this.statusEnum = PublicationStatus.ACTIVE.getCode();
         this.activeFlag = Boolean.TRUE;
+        this.stoppedBy = null;
+        this.stoppedAt = null;
     }
 
     /**

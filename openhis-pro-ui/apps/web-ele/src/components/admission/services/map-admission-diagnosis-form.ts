@@ -30,7 +30,7 @@ export function resolveUserDiagnosisDescription(row: EncounterDiagnosisRowDto): 
 
 /**
  * 门诊/住院就诊诊断行 → 入院诊断表单（预填或编辑）。
- * 中医按 {@code tcmSyndromeGroup} 合并后再映射一病一症；诊断描述仅回显用户填写项。
+ * 中医按 {@code tcmSyndromeGroup} 合并后再映射疾病/证候（允许仅一侧）；诊断描述仅回显用户填写项。
  */
 export function mapEncounterDiagnosisToAdmissionFormState(
   primary: EncounterDiagnosisRowDto,
@@ -49,16 +49,20 @@ export function mapEncounterDiagnosisToAdmissionFormState(
     let diseaseRow = members.find((row) => isTcmDiseaseSource(row.sourceEnum));
     let syndromeRow = members.find((row) => isTcmSyndromeSource(row.sourceEnum));
 
-    if (!diseaseRow && primary.syndromeDefinitionId) {
-      diseaseRow = primary;
-      syndromeRow =
-        members.find(
+    if (!diseaseRow && !syndromeRow) {
+      if (isTcmSyndromeSource(primary.sourceEnum)) {
+        syndromeRow = primary;
+      } else if (primary.syndromeDefinitionId) {
+        diseaseRow = primary;
+        syndromeRow = members.find(
           (row) =>
             preserveApiIdForRequest(row.conditionDefinitionId) ===
             preserveApiIdForRequest(primary.syndromeDefinitionId),
-        ) ?? undefined;
-    }
-    if (!syndromeRow && primary.syndromeDefinitionId) {
+        );
+      } else {
+        diseaseRow = primary;
+      }
+    } else if (!syndromeRow && primary.syndromeDefinitionId) {
       syndromeRow = members.find(
         (row) =>
           preserveApiIdForRequest(row.conditionDefinitionId) ===
@@ -66,15 +70,10 @@ export function mapEncounterDiagnosisToAdmissionFormState(
       );
     }
 
-    diseaseRow = diseaseRow ?? primary;
-
     return {
       ...base,
       medicineType: 'tcm',
-      tcmDiseaseDefinitionId:
-        preserveApiIdForRequest(
-          diseaseRow?.conditionDefinitionId ?? primary.conditionDefinitionId,
-        ) ?? '',
+      tcmDiseaseDefinitionId: preserveApiIdForRequest(diseaseRow?.conditionDefinitionId) ?? '',
       tcmSyndromeDefinitionId:
         preserveApiIdForRequest(
           syndromeRow?.conditionDefinitionId ?? primary.syndromeDefinitionId,

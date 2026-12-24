@@ -39,6 +39,8 @@ public class YbRegisterBenefitPreviewDto {
     private Boolean treatmentCheckAlert;
     /** 慢特病备案列表（5301 主查，5302A 补充慢/特标签）。 */
     private List<YbOpspFilingPreviewDto> opspFilingList = new ArrayList<>();
+    /** 5205 人员慢特病用药记录（默认近 90 天）。 */
+    private List<YbOpspDrugPreviewDto> opspDrugList = new ArrayList<>();
     /** 参保地 vs 就医地对比提示。 */
     private YbRegisterBenefitAreaHintDto areaHint;
     /** 5206 人员累计信息。 */

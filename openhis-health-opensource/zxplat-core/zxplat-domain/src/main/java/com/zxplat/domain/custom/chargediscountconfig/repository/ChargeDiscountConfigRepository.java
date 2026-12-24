@@ -27,46 +27,63 @@ public interface ChargeDiscountConfigRepository
     Optional<ChargeDiscountConfig> findByIdAndIsDeletedFalse(Long id);
 
     /**
-     * 大类唯一性探测（未删、product_id 空）。
+     * 同套餐大类唯一性（仅 ACTIVE 未删、product_id 空）。
      *
+     * @param packageName  套餐名
      * @param productTable 产品表
      * @param categoryCode 大类码
+     * @param statusEnum   状态（通常 ACTIVE）
      * @return 已存在则 true
      */
-    boolean existsByProductTableAndCategoryCodeAndProductIdIsNullAndIsDeletedFalse(
-        String productTable, String categoryCode);
+    boolean existsByPackageNameAndProductTableAndCategoryCodeAndProductIdIsNullAndStatusEnumAndIsDeletedFalse(
+        String packageName, String productTable, String categoryCode, String statusEnum);
 
     /**
-     * 大类唯一性探测（排除自身，修改场景）。
+     * 同套餐单项唯一性（仅 ACTIVE 未删、category_code 空）。
      *
-     * @param productTable 产品表
-     * @param categoryCode 大类码
-     * @param id           排除的主键
-     * @return 冲突则 true
-     */
-    boolean existsByProductTableAndCategoryCodeAndProductIdIsNullAndIdNotAndIsDeletedFalse(
-        String productTable, String categoryCode, Long id);
-
-    /**
-     * 单项唯一性探测（未删、category_code 空）。
-     *
+     * @param packageName  套餐名
      * @param productTable 产品表
      * @param productId    产品主键
+     * @param statusEnum   状态（通常 ACTIVE）
      * @return 已存在则 true
      */
-    boolean existsByProductTableAndProductIdAndCategoryCodeIsNullAndIsDeletedFalse(
-        String productTable, Long productId);
+    boolean existsByPackageNameAndProductTableAndProductIdAndCategoryCodeIsNullAndStatusEnumAndIsDeletedFalse(
+        String packageName, String productTable, Long productId, String statusEnum);
 
     /**
-     * 单项唯一性探测（排除自身）。
+     * 同套餐下指定状态未删行（用于校验方案一致 / 整包编辑回填）。
      *
-     * @param productTable 产品表
-     * @param productId    产品主键
-     * @param id           排除的主键
-     * @return 冲突则 true
+     * @param packageName 套餐名
+     * @param statusEnum  状态
+     * @return 配置列表
      */
-    boolean existsByProductTableAndProductIdAndCategoryCodeIsNullAndIdNotAndIsDeletedFalse(
-        String productTable, Long productId, Long id);
+    List<ChargeDiscountConfig> findByPackageNameAndStatusEnumAndIsDeletedFalse(
+        String packageName, String statusEnum);
+
+    /**
+     * 同套餐下全部未删行（含启停历史）。
+     *
+     * @param packageName 套餐名
+     * @return 配置列表
+     */
+    List<ChargeDiscountConfig> findByPackageNameAndIsDeletedFalse(String packageName);
+
+    /**
+     * 按套餐业务编号加载指定状态未删行（编辑按编号停用，支持改名）。
+     *
+     * @param busNo      套餐 busNo
+     * @param statusEnum 状态
+     * @return 配置列表
+     */
+    List<ChargeDiscountConfig> findByBusNoAndStatusEnumAndIsDeletedFalse(String busNo, String statusEnum);
+
+    /**
+     * 按套餐业务编号加载全部未删行。
+     *
+     * @param busNo 套餐 busNo
+     * @return 配置列表
+     */
+    List<ChargeDiscountConfig> findByBusNoAndIsDeletedFalse(String busNo);
 
     /**
      * 统计未删且指定状态行数（通常传 ACTIVE，供折扣相关显隐判定）。
@@ -87,7 +104,7 @@ public interface ChargeDiscountConfigRepository
         Collection<String> productTables, String statusEnum);
 
     /**
-     * 按表+产品 id 查 ACTIVE 单项行。
+     * 按表+产品 id 查 ACTIVE 单项行（不限套餐；仅维护侧唯一性探测等场景）。
      *
      * @param productTable 产品表
      * @param productId    产品主键
@@ -98,7 +115,7 @@ public interface ChargeDiscountConfigRepository
         String productTable, Long productId, String statusEnum);
 
     /**
-     * 按表+大类码查 ACTIVE 大类行。
+     * 按表+大类码查 ACTIVE 大类行（不限套餐；仅维护侧唯一性探测等场景）。
      *
      * @param productTable 产品表
      * @param categoryCode 大类码
@@ -107,4 +124,28 @@ public interface ChargeDiscountConfigRepository
      */
     Optional<ChargeDiscountConfig> findFirstByProductTableAndCategoryCodeAndProductIdIsNullAndStatusEnumAndIsDeletedFalse(
         String productTable, String categoryCode, String statusEnum);
+
+    /**
+     * 按套餐编号+表+产品 id 查 ACTIVE 单项行（收银命中；BR-CDC-005）。
+     *
+     * @param busNo        套餐 {@code bus_no}
+     * @param productTable 产品表
+     * @param productId    产品主键
+     * @param statusEnum   状态
+     * @return 本套餐单项配置
+     */
+    Optional<ChargeDiscountConfig> findFirstByBusNoAndProductTableAndProductIdAndCategoryCodeIsNullAndStatusEnumAndIsDeletedFalse(
+        String busNo, String productTable, Long productId, String statusEnum);
+
+    /**
+     * 按套餐编号+表+大类码查 ACTIVE 大类行（收银命中；BR-CDC-005）。
+     *
+     * @param busNo        套餐 {@code bus_no}
+     * @param productTable 产品表
+     * @param categoryCode 大类码
+     * @param statusEnum   状态
+     * @return 本套餐大类配置
+     */
+    Optional<ChargeDiscountConfig> findFirstByBusNoAndProductTableAndCategoryCodeAndProductIdIsNullAndStatusEnumAndIsDeletedFalse(
+        String busNo, String productTable, String categoryCode, String statusEnum);
 }

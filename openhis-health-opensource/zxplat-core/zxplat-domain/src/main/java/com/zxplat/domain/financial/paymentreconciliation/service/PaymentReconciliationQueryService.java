@@ -8,6 +8,7 @@ import com.zxplat.domain.financial.paymentreconciliation.entity.PaymentRecDetail
 import com.zxplat.domain.financial.paymentreconciliation.entity.PaymentRecStatic;
 import com.zxplat.domain.financial.paymentreconciliation.entity.PaymentReconciliation;
 import com.zxplat.domain.financial.paymentreconciliation.entity.PaymentYbSettlement;
+import com.zxplat.domain.financial.paymentreconciliation.queries.SettlementRecordLedgerPageQuery;
 import com.zxplat.domain.financial.paymentreconciliation.queries.model.*;
 import com.zxplat.domain.financial.paymentreconciliation.repository.PaymentRecDetailRepository;
 import com.zxplat.domain.financial.paymentreconciliation.repository.PaymentRecStaticRepository;
@@ -20,6 +21,7 @@ import com.zxplat.domain.financial.cashiersettlement.queries.model.PreviewCashie
 import com.zxplat.domain.financial.cashiersettlement.queries.model.UnsettledPaymentPreviewItemQueryModel;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.financial.paymentreconciliation.support.PaymentYbSettlementSupport;
+import com.zxplat.domain.financial.paymentreconciliation.support.SettlementRecordLedgerCriteriaSupport;
 import com.zxplat.domain.administration.chargeitem.query.OutpatientFeeDetailPageQuery;
 import com.zxplat.domain.administration.chargeitem.query.PractitionerWorkloadPageQuery;
 import com.zxplat.domain.administration.encounter.entity.Encounter;
@@ -27,18 +29,27 @@ import com.zxplat.domain.share.constants.PractitionerWorkloadConstants;
 import com.zxplat.domain.share.constants.OutpatientFeeDetailConstants;
 import com.zxplat.domain.share.constants.FieldNameConstants;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
+import com.zxplat.domain.share.constants.SettlementRecordReportConstants;
 import com.zxplat.domain.share.enums.CashierSettlementType;
 import com.zxplat.domain.share.enums.EncounterClass;
+import com.zxplat.domain.share.enums.PaymentChannel;
 import com.zxplat.domain.share.enums.PaymentKind;
 import com.zxplat.domain.share.enums.PaymentStatus;
 import com.zxplat.domain.share.financial.DailySettlementRefundPaymentRules;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.domain.share.utils.IdInQueryChunkSupport;
 import com.zxplat.framework.core.application.exception.BusinessException;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
 import lombok.RequiredArgsConstructor;
 import com.zxplat.framework.core.application.util.StringUtils;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 
@@ -77,6 +88,8 @@ public class PaymentReconciliationQueryService {
     private final PaymentRecDetailRepository detailRepository;
     private final PaymentRecStaticRepository recStaticRepository;
     private final PaymentYbSettlementRepository ybSettlementRepository;
+    /** Criteria 分组分页（台账 encounter GROUP BY）；不写库。 */
+    private final EntityManager entityManager;
 
     /**
      * 按主键强制加载支付流水；不存在则阻断后续退费或打印等动作。
@@ -105,10 +118,87 @@ public class PaymentReconciliationQueryService {
     }
 
     /**
+     * 按主键集合批量加载未软删支付实体（adapter 批量读路径，如补偿角标分类锚点）。
+     *
+     * @param paymentIds 支付主键集合；空或 null 时返回空列表
+     * @return 未软删支付实体；入参中不存在的主键不会出现
+     */
+    public List<PaymentReconciliation> listPaymentEntitiesByIds(Collection<Long> paymentIds) {
+        // 空集合短路，避免无意义的 in () 查询
+        if (paymentIds == null || paymentIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> idList = new ArrayList<>();
+        for (Long paymentId : paymentIds) {
+            // 跳过空主键，防止驱动层 in 含 null
+            if (paymentId != null) {
+                idList.add(paymentId);
+            }
+        }
+        if (idList.isEmpty()) {
+            return List.of();
+        }
+        List<PaymentReconciliation> rows = paymentRepository.findByIdIn(idList);
+        List<PaymentReconciliation> result = new ArrayList<>(rows.size());
+        for (PaymentReconciliation row : rows) {
+            // 软删支付不参与读侧批量装载
+            if (row == null || Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            result.add(row);
+        }
+        return result;
+    }
+
+    /**
      * 按账单日闭区间加载支付实体（adapter 对账读路径）。
      */
     public List<PaymentReconciliation> listPaymentEntitiesByBillDateBetween(LocalDateTime from, LocalDateTime to) {
         return paymentRepository.findByBillDateBetween(from, to);
+    }
+
+    /**
+     * 住院自动提交归档候选：成功住院结算（{@code INPATIENT_CLINIC}+{@code SUCCESS}）且
+     * {@code bill_date} 落在闭区间内的去重就诊主键。
+     *
+     * <p>同一就诊多次结算时，任一笔落在窗口即纳入；上界一般为「当前 − 72h」。</p>
+     *
+     * @param billFromInclusive 结算账单日下界（含）；{@code null} 时不设下界
+     * @param billToInclusive   结算账单日上界（含）；{@code null} 时返回空列表
+     * @return 去重就诊主键；无匹配时空列表
+     */
+    public List<Long> listEncounterIdsWithSuccessfulInpatientSettleBillDateBetween(
+            LocalDateTime billFromInclusive,
+            LocalDateTime billToInclusive) {
+        // 无上界无法判定「结算后已满自动提交时限」
+        if (billToInclusive == null) {
+            return Collections.emptyList();
+        }
+        Specification<PaymentReconciliation> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("isDeleted"), false));
+            predicates.add(cb.equal(root.get("kindEnum"), PaymentKind.INPATIENT_CLINIC));
+            predicates.add(cb.equal(root.get("statusEnum"), PaymentStatus.SUCCESS));
+            predicates.add(cb.isNotNull(root.get("billDate")));
+            predicates.add(cb.lessThanOrEqualTo(root.get("billDate"), billToInclusive));
+            // 回看下界：只扫刚过期窗口
+            if (billFromInclusive != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("billDate"), billFromInclusive));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        List<PaymentReconciliation> payments = paymentRepository.findAll(spec);
+        if (payments == null || payments.isEmpty()) {
+            return Collections.emptyList();
+        }
+        LinkedHashSet<Long> encounterIds = new LinkedHashSet<>();
+        for (PaymentReconciliation payment : payments) {
+            // 跳过空就诊主键
+            if (payment != null && payment.getEncounterId() != null) {
+                encounterIds.add(payment.getEncounterId());
+            }
+        }
+        return new ArrayList<>(encounterIds);
     }
 
     /**
@@ -207,6 +297,95 @@ public class PaymentReconciliationQueryService {
             result.add(this.toQueryModel(payment));
         }
         return result;
+    }
+
+    /**
+     * 汇总就诊「原交预交金」：SUCCESS 正向 {@link PaymentKind#HOSPITAL_DEPOSIT} 绝对值合计。
+     *
+     * <p>不含退款/原路退（{@code UN_PAY}、{@code relation_id} 逆向）；不读账户当前余额。
+     * 供费用清单「预交金合计」等展示本就诊实际缴纳预交金（入院及住院补交均计入）。</p>
+     *
+     * @param encounterId 就诊主键
+     * @return 原交合计；无流水或入参空时 {@code 0}
+     */
+    public BigDecimal sumSuccessfulHospitalDepositCollected(Long encounterId) {
+        if (encounterId == null) {
+            return BigDecimal.ZERO;
+        }
+        Map<Long, BigDecimal> byEncounter =
+            this.mapSuccessfulHospitalDepositCollectedByEncounterIds(List.of(encounterId));
+        BigDecimal total = byEncounter.get(encounterId);
+        if (total == null) {
+            return BigDecimal.ZERO;
+        }
+        return total;
+    }
+
+    /**
+     * 批量汇总各就诊「原交预交金」（与 {@link #sumSuccessfulHospitalDepositCollected} 同口径）。
+     *
+     * <p>SUCCESS 正向 {@link PaymentKind#HOSPITAL_DEPOSIT} 绝对值合计；不含退款/冲正逆向；
+     * 不限结算时间窗（本就诊全部原交）。供 **AS-RPT-018** 住院预缴列与护士站费用清单同源。</p>
+     *
+     * @param encounterIds 就诊主键集合
+     * @return encounterId → 原交合计；无命中就诊不含键
+     */
+    public Map<Long, BigDecimal> mapSuccessfulHospitalDepositCollectedByEncounterIds(
+        Collection<Long> encounterIds) {
+        Map<Long, BigDecimal> result = new HashMap<>();
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return result;
+        }
+        // Pre：轻量头表批量读（不挂医保子表）
+        List<PaymentReconciliationQueryModel> payments = this.findPaymentsByEncounterIds(encounterIds);
+        if (payments == null || payments.isEmpty()) {
+            return result;
+        }
+        for (PaymentReconciliationQueryModel payment : payments) {
+            if (payment == null || payment.getEncounterId() == null) {
+                continue;
+            }
+            // 仅成功落账计入；草稿/作废不参与原交
+            if (!PaymentStatus.SUCCESS.equals(payment.getStatusEnum())) {
+                continue;
+            }
+            // 非预交金 kind（含历史 PRE_DEPOSIT 已转 HOSPITAL_DEPOSIT）跳过
+            if (!PaymentKind.HOSPITAL_DEPOSIT.equals(payment.getKindEnum())) {
+                continue;
+            }
+            // 退款/逆向单不计入原交，避免冲抵后合计变 0
+            if (DailySettlementRefundPaymentRules.isRefundPaymentForSettlement(
+                payment.getPaymentEnum(),
+                payment.getRelationId(),
+                payment.getStatusEnum())) {
+                continue;
+            }
+            BigDecimal amount = payment.getTenderedAmount();
+            if (amount == null) {
+                amount = payment.getDisplayAmount();
+            }
+            if (amount == null) {
+                continue;
+            }
+            Long encounterId = payment.getEncounterId();
+            BigDecimal current = result.get(encounterId);
+            if (current == null) {
+                current = BigDecimal.ZERO;
+            }
+            result.put(encounterId, current.add(amount.abs()));
+        }
+        Map<Long, BigDecimal> scaled = new HashMap<>();
+        for (Map.Entry<Long, BigDecimal> entry : result.entrySet()) {
+            if (entry == null || entry.getKey() == null) {
+                continue;
+            }
+            BigDecimal raw = entry.getValue();
+            if (raw == null) {
+                continue;
+            }
+            scaled.put(entry.getKey(), MonetaryAmountSupport.scaleDisplay(raw));
+        }
+        return scaled;
     }
 
     /**
@@ -681,24 +860,158 @@ public class PaymentReconciliationQueryService {
     }
 
     /**
-     * 一次装载日结展示窗 payment（含已交账预览行 + 读模型），避免展示窗双扫。
+     * 一次装载日结展示窗 payment（含已交账预览行 + 未交账子集 + 读模型），避免展示窗双扫。
+     *
+     * <p>日结查询的 {@code paymentCount/items} 应取 {@link CashierSettlementSummaryPaymentBundle#getUnsettledPreviewItems()}，
+     * 禁止再对本窗调用 {@link #previewUnsettledPaymentsForCashierSettlement} 造成二次实体扫描。</p>
      *
      * @param query 交账类型、科室/location 范围、可选 enterer 软筛与业务日窗
-     * @return 预览行与读模型
+     * @return 展示行、未交账子集与读模型
      * @throws BusinessException 查询条件非法
      */
     public CashierSettlementSummaryPaymentBundle loadPaymentsForCashierSettlementSummary(
         PreviewCashierSettlementQuery query) {
         List<PaymentReconciliation> rows = this.findPaymentsForCashierSettlementSummary(query);
         CashierSettlementSummaryPaymentBundle bundle = new CashierSettlementSummaryPaymentBundle();
-        bundle.setPreviewItems(this.toUnsettledPreviewItems(rows));
+        Map<Long, PaymentReconciliation> originalById = this.loadOriginalPaymentsForReverseNet(rows);
+        List<UnsettledPaymentPreviewItemQueryModel> previewItems = new ArrayList<>();
+        List<UnsettledPaymentPreviewItemQueryModel> unsettledPreviewItems = new ArrayList<>();
+        for (PaymentReconciliation row : rows) {
+            // 跳过空行，避免 NPE
+            if (row == null) {
+                continue;
+            }
+            UnsettledPaymentPreviewItemQueryModel item = this.toUnsettledPreviewItem(row, originalById);
+            previewItems.add(item);
+            // 未挂载交账头的行进入交账候选口径（BR-CS-002）
+            if (row.getCashierSettlementId() == null) {
+                unsettledPreviewItems.add(item);
+            }
+        }
+        bundle.setPreviewItems(previewItems);
+        bundle.setUnsettledPreviewItems(unsettledPreviewItems);
         List<PaymentReconciliationQueryModel> paymentModels = new ArrayList<>();
         for (PaymentReconciliation payment : rows) {
+            // 跳过空行，避免 NPE
+            if (payment == null) {
+                continue;
+            }
             paymentModels.add(this.toQueryModel(payment));
         }
         this.attachYbSettlements(paymentModels);
         bundle.setPaymentModels(paymentModels);
         return bundle;
+    }
+
+    /**
+     * 由展示窗一次装载结果装配未交账候选预览模型（与独立扫未交账表同口径）。
+     *
+     * @param summaryBundle {@link #loadPaymentsForCashierSettlementSummary} 结果；可空
+     * @return 未交账 items 与 paymentCount；bundle 空时返回空候选
+     */
+    public PreviewCashierSettlementQueryModel toUnsettledPreviewModelFromSummaryBundle(
+        CashierSettlementSummaryPaymentBundle summaryBundle) {
+        PreviewCashierSettlementQueryModel model = new PreviewCashierSettlementQueryModel();
+        List<UnsettledPaymentPreviewItemQueryModel> unsettledItems = List.of();
+        // 有一次装载结果时取未交账子集，避免同窗再扫实体
+        if (summaryBundle != null && summaryBundle.getUnsettledPreviewItems() != null) {
+            unsettledItems = summaryBundle.getUnsettledPreviewItems();
+        }
+        model.setItems(unsettledItems);
+        model.setPaymentCount(unsettledItems.size());
+        return model;
+    }
+
+    /**
+     * 从展示窗读模型收集 enterer_id（去重保序；供日结下拉，避免再扫 payment 表）。
+     *
+     * @param paymentModels 展示窗 payment 读模型；可空
+     * @return enterer_id 列表
+     */
+    public List<Long> collectEntererIdsFromPaymentModels(
+        List<PaymentReconciliationQueryModel> paymentModels) {
+        LinkedHashSet<Long> entererIds = new LinkedHashSet<>();
+        if (paymentModels == null || paymentModels.isEmpty()) {
+            return new ArrayList<>();
+        }
+        for (PaymentReconciliationQueryModel paymentModel : paymentModels) {
+            if (paymentModel == null || paymentModel.getEntererId() == null) {
+                continue;
+            }
+            entererIds.add(paymentModel.getEntererId());
+        }
+        return new ArrayList<>(entererIds);
+    }
+
+    /**
+     * 按 enterer 软筛收窄展示窗一次装载结果（内存过滤；禁止为此再扫库）。
+     *
+     * @param summaryBundle   全窗装载结果；可空
+     * @param entererMatchIds 允许的 enterer_id；空/null 表示不收窄
+     * @return 收窄后的 Bundle；入参空时原样返回
+     */
+    public CashierSettlementSummaryPaymentBundle filterSummaryBundleByEntererMatchIds(
+        CashierSettlementSummaryPaymentBundle summaryBundle,
+        List<Long> entererMatchIds) {
+        if (summaryBundle == null) {
+            return summaryBundle;
+        }
+        // 无软筛则保持全窗
+        if (entererMatchIds == null || entererMatchIds.isEmpty()) {
+            return summaryBundle;
+        }
+        Set<Long> allowedEntererIds = new LinkedHashSet<>(entererMatchIds);
+        List<PaymentReconciliationQueryModel> filteredModels = new ArrayList<>();
+        Set<Long> keptPaymentIds = new LinkedHashSet<>();
+        if (summaryBundle.getPaymentModels() != null) {
+            for (PaymentReconciliationQueryModel paymentModel : summaryBundle.getPaymentModels()) {
+                if (paymentModel == null || paymentModel.getId() == null) {
+                    continue;
+                }
+                // enterer 不在软筛域：从合计/候选剔除（BR-OP-DCL-033 / 人选软筛）
+                if (paymentModel.getEntererId() == null
+                    || !allowedEntererIds.contains(paymentModel.getEntererId())) {
+                    continue;
+                }
+                filteredModels.add(paymentModel);
+                keptPaymentIds.add(paymentModel.getId());
+            }
+        }
+        List<UnsettledPaymentPreviewItemQueryModel> filteredPreviewItems =
+            this.filterPreviewItemsByPaymentIds(summaryBundle.getPreviewItems(), keptPaymentIds);
+        List<UnsettledPaymentPreviewItemQueryModel> filteredUnsettledItems =
+            this.filterPreviewItemsByPaymentIds(summaryBundle.getUnsettledPreviewItems(), keptPaymentIds);
+        CashierSettlementSummaryPaymentBundle filtered = new CashierSettlementSummaryPaymentBundle();
+        filtered.setPaymentModels(filteredModels);
+        filtered.setPreviewItems(filteredPreviewItems);
+        filtered.setUnsettledPreviewItems(filteredUnsettledItems);
+        return filtered;
+    }
+
+    /**
+     * 按 paymentId 白名单收窄预览行。
+     *
+     * @param previewItems    预览行；可空
+     * @param keptPaymentIds  保留主键；可空
+     * @return 收窄列表
+     */
+    private List<UnsettledPaymentPreviewItemQueryModel> filterPreviewItemsByPaymentIds(
+        List<UnsettledPaymentPreviewItemQueryModel> previewItems,
+        Set<Long> keptPaymentIds) {
+        List<UnsettledPaymentPreviewItemQueryModel> filtered = new ArrayList<>();
+        if (previewItems == null || previewItems.isEmpty()
+            || keptPaymentIds == null || keptPaymentIds.isEmpty()) {
+            return filtered;
+        }
+        for (UnsettledPaymentPreviewItemQueryModel item : previewItems) {
+            if (item == null || item.getPaymentId() == null) {
+                continue;
+            }
+            if (keptPaymentIds.contains(item.getPaymentId())) {
+                filtered.add(item);
+            }
+        }
+        return filtered;
     }
 
     /**
@@ -752,7 +1065,11 @@ public class PaymentReconciliationQueryService {
     }
 
     /**
-     * 交账业务日窗内出现过流水的 enterer_id 去重列表（不按收款人过滤；用于默认勾选候选）。
+     * 交账业务日窗内出现过流水的 enterer_id 去重列表（<strong>不按</strong>收款人/enterer 软筛）。
+     *
+     * <p>供日结「全部款员」与窗内下拉：先扫全窗收费人，再由应用层收窄汇总域，保证 Σ 个人 = 全部。
+     * 须走与交账候选相同的 Specification（含体检 EXISTS）；禁止对 CriteriaQuery&lt;Long&gt;
+     * 硬拼 DISTINCT——与 EXISTS 联用会在部分 Hibernate 方言下异常/空结果，导致日结「全部」查空。</p>
      *
      * @param query 交账类型、科室/location 范围与业务日窗
      * @return enterer_id 列表（已去重、去空）
@@ -760,14 +1077,17 @@ public class PaymentReconciliationQueryService {
      */
     public List<Long> listDistinctEntererIdsInCashierSettlementWindow(PreviewCashierSettlementQuery query) {
         this.assertCashierSettlementPreviewQueryValid(query);
+        // location 白名单已耗尽：无候选科室则不下拉
         if (this.isLocationScopeExhausted(query.getLocationIds())) {
             return List.of();
         }
+        // Pre：与交账候选同 Specification（含体检 EXISTS），禁止 Criteria DISTINCT 投影
         Specification<PaymentReconciliation> specification =
             this.buildCashierSettlementScopeSpecificationWithoutEnterer(query, false);
         List<PaymentReconciliation> rows = this.paymentRepository.findAll(specification);
         LinkedHashSet<Long> entererIds = new LinkedHashSet<>();
         for (PaymentReconciliation row : rows) {
+            // 空行或未记 enterer 不进入「全部款员」域
             if (row != null && row.getEntererId() != null) {
                 entererIds.add(row.getEntererId());
             }
@@ -778,7 +1098,9 @@ public class PaymentReconciliationQueryService {
     /**
      * 漏交硬栏：截止前（{@code billDate <= dateTo}）且早于当前窗起点（{@code billDate < dateFrom}）的最早未交账业务时刻。
      *
-     * <p>口径与候选相同 kind/location 范围，<strong>不含</strong> enterer 软筛（DD §2.6.5）。</p>
+     * <p>口径与候选相同 kind/location 范围，<strong>不含</strong> enterer 软筛（DD §2.6.5）。
+     * 走 Specification + 内存求最早，与体检 EXISTS 谓词同路径；禁止 Criteria {@code least}
+     * 与 EXISTS 硬拼（易异常，前端表现为「暂无收费汇总」）。</p>
      *
      * @param query 交账类型、org/location 范围与业务日窗
      * @return 最早 effective bill 时刻；无漏交时 {@code null}
@@ -786,6 +1108,7 @@ public class PaymentReconciliationQueryService {
      */
     public LocalDateTime findEarliestUnsettledPaymentBillTimeBeforeWindow(PreviewCashierSettlementQuery query) {
         this.assertCashierSettlementPreviewQueryValid(query);
+        // location 白名单已耗尽：视为无漏交
         if (this.isLocationScopeExhausted(query.getLocationIds())) {
             return null;
         }
@@ -793,6 +1116,7 @@ public class PaymentReconciliationQueryService {
         LocalDateTime dateFrom = query.getDateFrom();
         LocalDateTime dateTo = query.getDateTo();
         List<PaymentStatus> allowedStatuses = Arrays.asList(PaymentStatus.SUCCESS, PaymentStatus.REFUNDED);
+        // Pre：与候选同路径 Specification（含体检 EXISTS）；禁止 Criteria least 与 EXISTS 硬拼
         Specification<PaymentReconciliation> specification = (root, criteriaQuery, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
@@ -811,9 +1135,11 @@ public class PaymentReconciliationQueryService {
         LocalDateTime earliest = null;
         for (PaymentReconciliation row : rows) {
             LocalDateTime billTime = this.resolveEffectiveBillDate(row);
+            // 无有效业务日则不参与漏交硬栏
             if (billTime == null) {
                 continue;
             }
+            // 取窗前最早未交账时刻（硬栏文案用）
             if (earliest == null || billTime.isBefore(earliest)) {
                 earliest = billTime;
             }
@@ -973,7 +1299,11 @@ public class PaymentReconciliationQueryService {
         Map<Long, List<PaymentRecDetailQueryModel>> grouped =
             this.mapPaymentRecDetailsByPaymentIds(List.of(paymentId));
         List<PaymentRecDetailQueryModel> details = grouped.get(paymentId);
-        return details == null ? List.of() : details;
+        // 无渠道明细：返回空列表（禁止调用方 NPE）
+        if (details == null) {
+            return List.of();
+        }
+        return details;
     }
 
     /**
@@ -1113,6 +1443,53 @@ public class PaymentReconciliationQueryService {
             bucket.add(model);
         }
         return result;
+    }
+
+    /**
+     * 住院出院结算：最近一次正向 SUCCESS {@code INPATIENT_CLINIC} 支付单挂载的收费明细主键。
+     *
+     * <p>排除反结逆向单（{@code relation_id} 非空）。同就诊多笔正向 SUCCESS 时取支付主键最大者。
+     * 供病案首页费用快照 / 已结算费用清单只认「最后一次结算」本批，避免反结再结后两代 SETTLED 混计。</p>
+     *
+     * @param encounterId 就诊主键
+     * @return 快照内收费主键（保序去重）；无正向出院成功结算时为空列表
+     */
+    public List<Long> findLatestForwardInpatientClinicSuccessChargeItemIds(Long encounterId) {
+        // Gate：无就诊则无出院结算快照
+        if (encounterId == null) {
+            return Collections.emptyList();
+        }
+        List<PaymentReconciliationQueryModel> payments = this.findPaymentsByEncounter(encounterId);
+        Long latestPaymentId = null;
+        String latestChargeItemIds = null;
+        for (PaymentReconciliationQueryModel payment : payments) {
+            // 空头跳过
+            if (payment == null || payment.getId() == null) {
+                continue;
+            }
+            // Gate：仅住院出院结算正向成功单
+            if (!PaymentKind.INPATIENT_CLINIC.equals(payment.getKindEnum())) {
+                continue;
+            }
+            // Gate：非 SUCCESS（含草稿/逆向收口中）不参与
+            if (!PaymentStatus.SUCCESS.equals(payment.getStatusEnum())) {
+                continue;
+            }
+            // Gate：反结逆向单不参与「最后一次结算」
+            if (payment.getRelationId() != null) {
+                continue;
+            }
+            // 取支付主键更大者作为最近一次
+            if (latestPaymentId == null || payment.getId() > latestPaymentId) {
+                latestPaymentId = payment.getId();
+                latestChargeItemIds = payment.getChargeItemIds();
+            }
+        }
+        // 无正向出院成功单：调用方回落待结算+已结算去链口径
+        if (latestPaymentId == null) {
+            return Collections.emptyList();
+        }
+        return this.parseIds(latestChargeItemIds);
     }
 
     /**
@@ -1280,6 +1657,7 @@ public class PaymentReconciliationQueryService {
         model.setEntererId(payment.getEntererId());
         model.setPatientId(payment.getPatientId());
         model.setPractitionerId(payment.getPractitionerId());
+        model.setIssuerEnum(payment.getIssuerEnum());
         model.setOutcomeEnum(payment.getOutcomeEnum());
         model.setLocationId(payment.getLocationId());
         model.setTenderedAmount(payment.getTenderedAmount());
@@ -1294,6 +1672,11 @@ public class PaymentReconciliationQueryService {
         model.setYbSettlements(toYbSettlementQueryModels(ybRows));
         model.setYbClearFlag(payment.getYbClearFlag());
         model.setPrintCount(payment.getPrintCount());
+        model.setCashierSettlementId(payment.getCashierSettlementId());
+        // 折扣套餐审计：供日结/回查优惠合计与套餐编号，无需再推算配置表
+        model.setDiscountPackageBusNo(payment.getDiscountPackageBusNo());
+        model.setCashierDiscountRate(payment.getCashierDiscountRate());
+        model.setCashierDiscountAmount(payment.getCashierDiscountAmount());
         return model;
     }
 
@@ -1746,6 +2129,60 @@ public class PaymentReconciliationQueryService {
     }
 
     /**
+     * 住院费用明细 ChargeItem-only 读侧：日窗内反结源收费主键（轻量一次查）。
+     *
+     * <p>只读 {@code INPATIENT_CLINIC + REFUNDED + relation_id 非空} 的 {@code charge_item_ids} 快照，
+     * <strong>不</strong>按收费人收窄（反结经办人可与原结不同）。无反结时返回空集合，调用方可短路。
+     * 供剔除仍为 {@code SETTLED} 的反结源账单，避免同日反结再结与日结总收入翻倍
+     * （对齐 BR-IP-RVS-011 / AS-RPT-009；禁止按就诊 N+1 装全量账单）。</p>
+     *
+     * @param billDateFromInclusive 账单日起（含）；与费用明细闭区间同轴
+     * @param billDateToInclusive   账单日止（含）；开区间上界按 {@code plusSeconds(1)}
+     * @return 去重源收费主键；入参非法或无命中时空集合
+     */
+    public Set<Long> listInpatientReverseSettledSourceChargeItemIdsByBillDateWindow(
+        LocalDateTime billDateFromInclusive,
+        LocalDateTime billDateToInclusive) {
+        // Gate：缺日窗或起晚于止 → 空集合，避免误扫全表
+        if (billDateFromInclusive == null || billDateToInclusive == null) {
+            return Collections.emptySet();
+        }
+        if (billDateFromInclusive.isAfter(billDateToInclusive)) {
+            return Collections.emptySet();
+        }
+        LocalDateTime windowEndExclusive = billDateToInclusive.plusSeconds(1);
+        Specification<PaymentReconciliation> specification = (root, criteriaQuery, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+            predicates.add(cb.equal(root.get(FieldNameConstants.KIND_ENUM), PaymentKind.INPATIENT_CLINIC));
+            predicates.add(cb.equal(root.get(FieldNameConstants.STATUS_ENUM), PaymentStatus.REFUNDED));
+            // Pre：仅认挂 relation 的逆向反结单，排除非反结的 REFUNDED 脏态
+            predicates.add(cb.isNotNull(root.get(FieldNameConstants.RELATION_ID)));
+            predicates.add(cb.greaterThanOrEqualTo(root.get(FieldNameConstants.BILL_DATE), billDateFromInclusive));
+            predicates.add(cb.lessThan(root.get(FieldNameConstants.BILL_DATE), windowEndExclusive));
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        List<PaymentReconciliation> refundPayments = paymentRepository.findAll(specification);
+        // 无反结 → 空集，上层零额外过滤成本
+        if (refundPayments.isEmpty()) {
+            return Collections.emptySet();
+        }
+        LinkedHashSet<Long> sourceChargeItemIds = new LinkedHashSet<>();
+        for (PaymentReconciliation payment : refundPayments) {
+            if (payment == null) {
+                continue;
+            }
+            // Asm：展开快照；同日多笔反结并集去重
+            for (Long chargeItemId : this.parseIds(payment.getChargeItemIds())) {
+                if (chargeItemId != null) {
+                    sourceChargeItemIds.add(chargeItemId);
+                }
+            }
+        }
+        return sourceChargeItemIds;
+    }
+
+    /**
      * 门/住院费用明细共用：按 payment kind + bill_date 窗解析 chargeItem 快照并写入读上下文。
      *
      * @param query      须含日期窗
@@ -1786,17 +2223,20 @@ public class PaymentReconciliationQueryService {
             models.add(this.toQueryModel(payment));
         }
         boolean skipYbFund = Boolean.TRUE.equals(query.getSkipYbFundAmountAttach());
-        Map<Long, List<PaymentRecDetail>> detailsByPaymentId = Map.of();
-        // Pre：汇总不读医保分摊列时跳过 YB/明细挂载；明细页批量预取 PaymentRecDetail，禁止按 payment N+1
-        if (!skipYbFund) {
-            this.attachYbSettlements(models);
-            LinkedHashSet<Long> paymentIdsForDetails = new LinkedHashSet<>();
-            for (PaymentReconciliation payment : payments) {
-                if (payment != null && payment.getId() != null) {
-                    paymentIdsForDetails.add(payment.getId());
-                }
+        LinkedHashSet<Long> paymentIdsForDetails = new LinkedHashSet<>();
+        for (PaymentReconciliation payment : payments) {
+            if (payment != null && payment.getId() != null) {
+                paymentIdsForDetails.add(payment.getId());
             }
+        }
+        // Pre：明细页要医保分摊，装全部渠道；汇总只要优惠，只装 DISCOUNT，禁止整窗全渠道
+        Map<Long, List<PaymentRecDetail>> detailsByPaymentId;
+        if (!skipYbFund) {
             detailsByPaymentId = this.loadPaymentRecDetailsGroupedByPaymentId(paymentIdsForDetails);
+            this.attachYbSettlements(models);
+        } else {
+            detailsByPaymentId = this.loadPaymentRecDetailsGroupedByPaymentIdAndPayEnum(
+                paymentIdsForDetails, PaymentChannel.DISCOUNT.getCode());
         }
         Map<Long, PaymentReconciliationQueryModel> modelByPaymentId = new HashMap<>();
         for (PaymentReconciliationQueryModel model : models) {
@@ -1823,6 +2263,10 @@ public class PaymentReconciliationQueryService {
             paymentScope.setRefundPayment(PaymentStatus.REFUNDED.equals(payment.getStatusEnum()));
             paymentScope.setChargeItemIdsSnapshot(payment.getChargeItemIds());
             paymentScope.setYbFundAndAcctTotal(ybFundAndAcctTotal);
+            // Pre：优惠优先 DISCOUNT 旁证再回落头字段（BR-OP-FDT-018 / BR-OP-DCL-031）
+            BigDecimal resolvedDiscount = this.resolvePaymentCashierDiscountAbs(
+                payment, detailsByPaymentId.get(payment.getId()));
+            paymentScope.setCashierDiscountAmount(resolvedDiscount);
             paymentsInScope.add(paymentScope);
             List<Long> snapshotIds = this.parseIds(payment.getChargeItemIds());
             for (Long chargeItemId : snapshotIds) {
@@ -1838,6 +2282,8 @@ public class PaymentReconciliationQueryService {
                 context.setCashierId(payment.getEntererId());
                 context.setRefundPayment(PaymentStatus.REFUNDED.equals(payment.getStatusEnum()));
                 context.setYbFundAndAcctTotal(ybFundAndAcctTotal);
+                // Pre：同行上下文带解析后优惠，供页脚/就诊块按 paymentId 去重加总（禁止摊行）
+                context.setCashierDiscountAmount(resolvedDiscount);
                 // 兼容快照截断补全：保留 chargeItemId 最近一条上下文，明细行以 links 列表为准
                 contextByChargeItemId.put(chargeItemId, context);
                 OutpatientFeeDetailChargePaymentLinkQueryModel link = new OutpatientFeeDetailChargePaymentLinkQueryModel();
@@ -1880,6 +2326,16 @@ public class PaymentReconciliationQueryService {
         LinkedHashSet<Long> chargeItemIds = new LinkedHashSet<>();
         List<OutpatientFeeDetailPaymentScopeQueryModel> paymentsInScope = new ArrayList<>();
         List<OutpatientFeeDetailChargePaymentLinkQueryModel> paymentChargeItemLinks = new ArrayList<>();
+        LinkedHashSet<Long> paymentIdsForDetails = new LinkedHashSet<>();
+        for (PaymentReconciliation payment : payments) {
+            if (payment != null && payment.getId() != null) {
+                paymentIdsForDetails.add(payment.getId());
+            }
+        }
+        // Pre：工作量只解析优惠，只装 DISCOUNT 渠道，不装全部支付明细
+        Map<Long, List<PaymentRecDetail>> detailsByPaymentId =
+            this.loadPaymentRecDetailsGroupedByPaymentIdAndPayEnum(
+                paymentIdsForDetails, PaymentChannel.DISCOUNT.getCode());
         for (PaymentReconciliation payment : payments) {
             if (payment == null || payment.getId() == null) {
                 continue;
@@ -1891,6 +2347,10 @@ public class PaymentReconciliationQueryService {
             paymentScope.setCashierId(payment.getEntererId());
             paymentScope.setRefundPayment(PaymentStatus.REFUNDED.equals(payment.getStatusEnum()));
             paymentScope.setChargeItemIdsSnapshot(payment.getChargeItemIds());
+            // Pre：工作量与费用明细同挂解析后优惠，供合计按 paymentId 去重（BR-OPC-029 禁摊行）
+            BigDecimal resolvedDiscount = this.resolvePaymentCashierDiscountAbs(
+                payment, detailsByPaymentId.get(payment.getId()));
+            paymentScope.setCashierDiscountAmount(resolvedDiscount);
             paymentsInScope.add(paymentScope);
             // 展开 charge_item_ids 快照；与门诊费用明细读侧同构
             for (Long chargeItemId : this.parseIds(payment.getChargeItemIds())) {
@@ -1905,6 +2365,7 @@ public class PaymentReconciliationQueryService {
                 context.setBillDate(payment.getBillDate());
                 context.setCashierId(payment.getEntererId());
                 context.setRefundPayment(PaymentStatus.REFUNDED.equals(payment.getStatusEnum()));
+                context.setCashierDiscountAmount(resolvedDiscount);
                 contextByChargeItemId.put(chargeItemId, context);
                 OutpatientFeeDetailChargePaymentLinkQueryModel link = new OutpatientFeeDetailChargePaymentLinkQueryModel();
                 link.setChargeItemId(chargeItemId);
@@ -2082,21 +2543,54 @@ public class PaymentReconciliationQueryService {
     }
 
     /**
-     * 按 payment 主键集合批量加载 PaymentRecDetail 并按 reconciliationId 分组（费用明细医保分摊）。
+     * 按支付头 + 渠道码批量装明细并分组（页脚优惠只取 DISCOUNT）。
+     *
+     * @param paymentIds 支付头主键
+     * @param payEnum    渠道码
+     * @return paymentId → 该渠道明细；无命中不含键
+     */
+    private Map<Long, List<PaymentRecDetail>> loadPaymentRecDetailsGroupedByPaymentIdAndPayEnum(
+        Collection<Long> paymentIds,
+        String payEnum) {
+        if (paymentIds == null || paymentIds.isEmpty() || payEnum == null || payEnum.isBlank()) {
+            return new HashMap<>();
+        }
+        List<PaymentRecDetail> allDetails = IdInQueryChunkSupport.loadByIdInChunks(
+            paymentIds,
+            chunkIds -> detailRepository.findAllByReconciliationIdInAndPayEnum(chunkIds, payEnum));
+        return this.groupPaymentRecDetailsByReconciliationId(allDetails);
+    }
+
+    /**
+     * 按支付头批量装全部渠道明细并分组（明细页医保分摊要用全渠道）。
      *
      * @param paymentIds 支付头主键
      * @return paymentId → 明细行；无命中不含键
      */
     private Map<Long, List<PaymentRecDetail>> loadPaymentRecDetailsGroupedByPaymentId(
         Collection<Long> paymentIds) {
-        Map<Long, List<PaymentRecDetail>> detailsByPaymentId = new HashMap<>();
         if (paymentIds == null || paymentIds.isEmpty()) {
-            return detailsByPaymentId;
+            return new HashMap<>();
         }
         // Pre：reconciliationId IN 分批，避免费用明细大窗超时
         List<PaymentRecDetail> allDetails = IdInQueryChunkSupport.loadByIdInChunks(
             paymentIds,
             chunkIds -> detailRepository.findAllByReconciliationIdIn(chunkIds));
+        return this.groupPaymentRecDetailsByReconciliationId(allDetails);
+    }
+
+    /**
+     * 渠道明细按支付头分组。
+     *
+     * @param allDetails 明细；可空
+     * @return paymentId → 明细
+     */
+    private Map<Long, List<PaymentRecDetail>> groupPaymentRecDetailsByReconciliationId(
+        List<PaymentRecDetail> allDetails) {
+        Map<Long, List<PaymentRecDetail>> detailsByPaymentId = new HashMap<>();
+        if (allDetails == null || allDetails.isEmpty()) {
+            return detailsByPaymentId;
+        }
         for (PaymentRecDetail detail : allDetails) {
             if (detail == null || detail.getReconciliationId() == null) {
                 continue;
@@ -2106,6 +2600,50 @@ public class PaymentReconciliationQueryService {
                 .add(detail);
         }
         return detailsByPaymentId;
+    }
+
+    /**
+     * 解析支付优惠绝对值：优先 Σ {@link PaymentChannel#DISCOUNT} 旁证净额，否则支付头
+     * {@code cashier_discount_amount}（与日结 {@code BR-OP-DCL-031} / 退费 {@code BR-REF-026} /
+     * 费用明细 {@code BR-OP-FDT-018} 同口径）。
+     *
+     * <p>供费用明细/工作量/日结页脚按 paymentId 去重加总；退费符号由调用方按 {@code refundPayment} 另乘。</p>
+     *
+     * @param payment 支付头；可空则仅看明细
+     * @param details 该支付渠道明细；可空
+     * @return 结算刻度非负优惠；无优惠为 0
+     */
+    public BigDecimal resolvePaymentCashierDiscountAbs(
+        PaymentReconciliation payment,
+        List<PaymentRecDetail> details) {
+        BigDecimal detailDiscountSum = BigDecimal.ZERO;
+        if (details != null) {
+            for (PaymentRecDetail detail : details) {
+                if (detail == null || StringUtils.isEmpty(detail.getPayEnum())) {
+                    continue;
+                }
+                if (!PaymentChannel.DISCOUNT.getCode().equals(detail.getPayEnum().trim())) {
+                    continue;
+                }
+                BigDecimal amount = detail.getAmount();
+                if (amount == null) {
+                    amount = BigDecimal.ZERO;
+                }
+                BigDecimal returnAmount = detail.getReturnAmount();
+                if (returnAmount == null) {
+                    returnAmount = BigDecimal.ZERO;
+                }
+                // 旁证净额取绝对值累加（与日结 resolvePaymentDiscountHeadAbs 同形）
+                detailDiscountSum = detailDiscountSum.add(amount.subtract(returnAmount).abs());
+            }
+        }
+        if (detailDiscountSum.compareTo(BigDecimal.ZERO) > 0) {
+            return MonetaryAmountSupport.scaleSettle(detailDiscountSum);
+        }
+        if (payment != null && payment.getCashierDiscountAmount() != null) {
+            return MonetaryAmountSupport.scaleSettle(payment.getCashierDiscountAmount().abs());
+        }
+        return MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO);
     }
 
     /**
@@ -2288,4 +2826,286 @@ public class PaymentReconciliationQueryService {
         }
         return tendered.subtract(returned);
     }
+
+    /**
+     * 门住结算台账全窗结算行列表（DM-FIN-002 §6.2.21；AS-RPT-018 全窗页脚）。
+     *
+     * <p>与 {@link #pageSettlementRecordLedger} 同筛选谓词；一次装载命中支付投影，
+     * <strong>不做</strong>就诊组分页/GROUP BY，供应用层工伤排除后代数求和。
+     * 行数触顶 {@link SettlementRecordReportConstants#EXPORT_MAX_ROWS} 截断（与导出上限对齐）。</p>
+     *
+     * @param query 筛选（分页字段忽略）；null 或日期/范围非法返回空列表
+     * @return 结算行投影；按 billDate/id 倒序
+     */
+    public List<SettlementRecordLedgerLineQueryModel> listSettlementRecordLedgerLines(
+        SettlementRecordLedgerPageQuery query) {
+        SettlementRecordLedgerPageQuery effectiveQuery = query;
+        // Gate：入参为空时用空 Query，后续恒空
+        if (effectiveQuery == null) {
+            effectiveQuery = new SettlementRecordLedgerPageQuery();
+        }
+        // Gate：日期窗或报表范围非法 → 空列表，禁止全表扫
+        if (effectiveQuery.getDateFrom() == null
+            || effectiveQuery.getDateTo() == null
+            || !SettlementRecordLedgerCriteriaSupport.isValidReportScope(effectiveQuery.getReportScope())) {
+            return Collections.emptyList();
+        }
+        // Gate：关键字两臂皆空 → 空列表
+        if (SettlementRecordLedgerCriteriaSupport.isKeywordScopeEmptyHit(effectiveQuery)) {
+            return Collections.emptyList();
+        }
+        PaymentKind clinicalKind =
+            SettlementRecordLedgerCriteriaSupport.resolveClinicalKind(effectiveQuery.getReportScope());
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<PaymentReconciliation> cq = cb.createQuery(PaymentReconciliation.class);
+        Root<PaymentReconciliation> root = cq.from(PaymentReconciliation.class);
+        Predicate predicate = SettlementRecordLedgerCriteriaSupport.buildLedgerPredicate(
+            root, cq, cb, effectiveQuery, clinicalKind);
+        cq.select(root);
+        cq.where(predicate);
+        cq.orderBy(
+            cb.desc(root.get(FieldNameConstants.BILL_DATE)),
+            cb.desc(root.get(FieldNameConstants.ID)));
+        TypedQuery<PaymentReconciliation> typed = this.entityManager.createQuery(cq);
+        // Pre：触顶截断，避免超大窗一次拖垮 JVM
+        typed.setMaxResults(SettlementRecordReportConstants.EXPORT_MAX_ROWS);
+        List<PaymentReconciliation> paymentRows = typed.getResultList();
+        if (paymentRows == null || paymentRows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<SettlementRecordLedgerLineQueryModel> lines = new ArrayList<>(paymentRows.size());
+        for (PaymentReconciliation payment : paymentRows) {
+            if (payment == null) {
+                continue;
+            }
+            lines.add(this.toSettlementRecordLedgerLine(payment));
+        }
+        return lines;
+    }
+
+    /**
+     * 门住结算台账按就诊组分页（DM-FIN-002 §6.2.21；AS-RPT-018）。
+     *
+     * <p>时间锚 {@code bill_date} 闭窗；{@code SUCCESS}/{@code REFUNDED}；门诊/住院临床 kind；
+     * 与交账无关；排除体检 Encounter；不含预交金。分页 total=就诊组数；组内多结算供应用插小计。</p>
+     *
+     * @param query 筛选与分页；null 或日期/范围非法返回空页
+     * @return 就诊组分页（组内支付按 billDate/id 倒序）
+     */
+    public Page<SettlementRecordLedgerEncounterGroupQueryModel> pageSettlementRecordLedger(
+        SettlementRecordLedgerPageQuery query) {
+        SettlementRecordLedgerPageQuery effectiveQuery = query;
+        // Gate：入参为空时用空 Query，后续恒空页
+        if (effectiveQuery == null) {
+            effectiveQuery = new SettlementRecordLedgerPageQuery();
+        }
+        int pageSize = effectiveQuery.getBoundedPageSize();
+        int pageNoZeroBased = effectiveQuery.springPageIndex();
+        if (pageNoZeroBased < 0) {
+            pageNoZeroBased = 0;
+        }
+        PageRequest pageable = PageRequest.of(pageNoZeroBased, pageSize);
+        // Gate：日期窗或报表范围非法 → 空页，禁止全表扫
+        if (effectiveQuery.getDateFrom() == null
+            || effectiveQuery.getDateTo() == null
+            || !SettlementRecordLedgerCriteriaSupport.isValidReportScope(effectiveQuery.getReportScope())) {
+            return new PageImpl<>(Collections.emptyList(), pageable, 0L);
+        }
+        PaymentKind clinicalKind =
+            SettlementRecordLedgerCriteriaSupport.resolveClinicalKind(effectiveQuery.getReportScope());
+        // Gate：关键字两臂皆空 → 空页
+        if (SettlementRecordLedgerCriteriaSupport.isKeywordScopeEmptyHit(effectiveQuery)) {
+            return new PageImpl<>(Collections.emptyList(), pageable, 0L);
+        }
+        // Pre：DB 按 encounter 分组分页（ORDER BY MAX(bill_date) DESC）
+        Page<Long> encounterIdPage =
+            this.pageSettlementRecordLedgerEncounterIds(effectiveQuery, clinicalKind, pageNoZeroBased, pageSize);
+        List<Long> pageEncounterIds = encounterIdPage.getContent();
+        // 本页无就诊 → 直接回空组
+        if (pageEncounterIds == null || pageEncounterIds.isEmpty()) {
+            return new PageImpl<>(
+                Collections.emptyList(),
+                encounterIdPage.getPageable(),
+                encounterIdPage.getTotalElements());
+        }
+        // Pre：本页就诊 IN 装载命中结算头
+        List<PaymentReconciliation> paymentRows =
+            this.listSettlementRecordLedgerPayments(effectiveQuery, clinicalKind, pageEncounterIds);
+        // Asm：按本页 encounter 顺序组桶；组内 billDate/id 倒序
+        List<SettlementRecordLedgerEncounterGroupQueryModel> groups =
+            this.assembleSettlementRecordLedgerGroups(pageEncounterIds, paymentRows);
+        return new PageImpl<>(groups, encounterIdPage.getPageable(), encounterIdPage.getTotalElements());
+    }
+
+    /**
+     * 台账就诊主键 DB 分页：{@code GROUP BY encounter_id ORDER BY MAX(bill_date) DESC}。
+     *
+     * @param query            筛选
+     * @param clinicalKind     临床 kind
+     * @param pageNoZeroBased  Spring 0-based 页码
+     * @param pageSize         页大小
+     * @return 就诊主键分页
+     */
+    private Page<Long> pageSettlementRecordLedgerEncounterIds(
+        SettlementRecordLedgerPageQuery query,
+        PaymentKind clinicalKind,
+        int pageNoZeroBased,
+        int pageSize) {
+        int safePageSize = pageSize;
+        if (safePageSize <= 0) {
+            safePageSize = SettlementRecordReportConstants.DEFAULT_PAGE_SIZE;
+        }
+        int pageNo = pageNoZeroBased;
+        if (pageNo < 0) {
+            pageNo = 0;
+        }
+        PageRequest pageable = PageRequest.of(pageNo, safePageSize);
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Long> countCq = cb.createQuery(Long.class);
+        Root<PaymentReconciliation> countRoot = countCq.from(PaymentReconciliation.class);
+        Predicate countPredicate = SettlementRecordLedgerCriteriaSupport.buildLedgerPredicate(
+            countRoot, countCq, cb, query, clinicalKind);
+        countCq.select(cb.countDistinct(countRoot.get(FieldNameConstants.ENCOUNTER_ID)));
+        countCq.where(countPredicate);
+        Long totalRow = this.entityManager.createQuery(countCq).getSingleResult();
+        long total = 0L;
+        if (totalRow != null) {
+            total = totalRow.longValue();
+        }
+        // 页码越界钳回末页，避免前端停在空页
+        if (total > 0L && safePageSize > 0) {
+            int maxPageIndex = (int) ((total - 1L) / safePageSize);
+            if (pageNo > maxPageIndex) {
+                pageNo = maxPageIndex;
+            }
+        }
+        pageable = PageRequest.of(pageNo, safePageSize);
+        CriteriaQuery<Long> dataCq = cb.createQuery(Long.class);
+        Root<PaymentReconciliation> dataRoot = dataCq.from(PaymentReconciliation.class);
+        Predicate dataPredicate = SettlementRecordLedgerCriteriaSupport.buildLedgerPredicate(
+            dataRoot, dataCq, cb, query, clinicalKind);
+        dataCq.select(dataRoot.get(FieldNameConstants.ENCOUNTER_ID));
+        dataCq.where(dataPredicate);
+        dataCq.groupBy(dataRoot.get(FieldNameConstants.ENCOUNTER_ID));
+        dataCq.orderBy(cb.desc(cb.max(dataRoot.get(FieldNameConstants.BILL_DATE))));
+        TypedQuery<Long> typed = this.entityManager.createQuery(dataCq);
+        typed.setFirstResult(pageNo * safePageSize);
+        typed.setMaxResults(safePageSize);
+        List<Long> encounterIds = typed.getResultList();
+        return new PageImpl<>(encounterIds, pageable, total);
+    }
+
+    /**
+     * 本页就诊 IN + 台账谓词装载支付头。
+     *
+     * @param query            筛选
+     * @param clinicalKind     临床 kind
+     * @param pageEncounterIds 本页就诊主键
+     * @return 命中实体；无则空列表
+     */
+    private List<PaymentReconciliation> listSettlementRecordLedgerPayments(
+        SettlementRecordLedgerPageQuery query,
+        PaymentKind clinicalKind,
+        Collection<Long> pageEncounterIds) {
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<PaymentReconciliation> cq = cb.createQuery(PaymentReconciliation.class);
+        Root<PaymentReconciliation> root = cq.from(PaymentReconciliation.class);
+        Predicate predicate = SettlementRecordLedgerCriteriaSupport.buildPageEncounterPaymentsPredicate(
+            root, cq, cb, query, clinicalKind, pageEncounterIds);
+        cq.select(root);
+        cq.where(predicate);
+        cq.orderBy(
+            cb.desc(root.get(FieldNameConstants.BILL_DATE)),
+            cb.desc(root.get(FieldNameConstants.ID)));
+        return this.entityManager.createQuery(cq).getResultList();
+    }
+
+    /**
+     * 按本页就诊顺序组装组桶；组内按 billDate/id 倒序（装载 SQL 已排好，按 encounter 切桶保持相对序）。
+     *
+     * @param pageEncounterIds 本页就诊顺序
+     * @param paymentRows      命中支付头
+     * @return 就诊组列表
+     */
+    private List<SettlementRecordLedgerEncounterGroupQueryModel> assembleSettlementRecordLedgerGroups(
+        List<Long> pageEncounterIds,
+        List<PaymentReconciliation> paymentRows) {
+        Map<Long, SettlementRecordLedgerEncounterGroupQueryModel> groupByEncounter = new LinkedHashMap<>();
+        for (Long encounterId : pageEncounterIds) {
+            if (encounterId == null) {
+                continue;
+            }
+            SettlementRecordLedgerEncounterGroupQueryModel group =
+                new SettlementRecordLedgerEncounterGroupQueryModel();
+            group.setEncounterId(encounterId);
+            group.setPayments(new ArrayList<>());
+            groupByEncounter.put(encounterId, group);
+        }
+        for (PaymentReconciliation payment : paymentRows) {
+            if (payment == null || payment.getEncounterId() == null) {
+                continue;
+            }
+            SettlementRecordLedgerEncounterGroupQueryModel group = groupByEncounter.get(payment.getEncounterId());
+            // 非本页就诊（理论上不应出现）跳过
+            if (group == null) {
+                continue;
+            }
+            SettlementRecordLedgerLineQueryModel line = this.toSettlementRecordLedgerLine(payment);
+            group.getPayments().add(line);
+            LocalDateTime billDate = payment.getBillDate();
+            // 刷新组内最晚结算时间
+            if (billDate != null) {
+                LocalDateTime currentMax = group.getMaxBillDate();
+                if (currentMax == null || billDate.isAfter(currentMax)) {
+                    group.setMaxBillDate(billDate);
+                }
+            }
+        }
+        List<SettlementRecordLedgerEncounterGroupQueryModel> groups = new ArrayList<>();
+        for (Long encounterId : pageEncounterIds) {
+            if (encounterId == null) {
+                continue;
+            }
+            SettlementRecordLedgerEncounterGroupQueryModel group = groupByEncounter.get(encounterId);
+            // 组内无结算（极端：并发软删）仍保留空组，避免页空洞；应用层可跳过空组
+            if (group != null) {
+                groups.add(group);
+            }
+        }
+        return groups;
+    }
+
+    /**
+     * 支付头 → 台账行投影。
+     *
+     * @param payment 支付实体
+     * @return 行投影
+     */
+    private SettlementRecordLedgerLineQueryModel toSettlementRecordLedgerLine(PaymentReconciliation payment) {
+        SettlementRecordLedgerLineQueryModel line = new SettlementRecordLedgerLineQueryModel();
+        line.setPaymentId(payment.getId());
+        line.setPaymentNo(payment.getPaymentNo());
+        line.setEncounterId(payment.getEncounterId());
+        line.setPatientId(payment.getPatientId());
+        if (payment.getStatusEnum() != null) {
+            line.setStatusEnumCode(payment.getStatusEnum().getCode());
+        }
+        if (payment.getKindEnum() != null) {
+            line.setKindEnumCode(payment.getKindEnum().getCode());
+        }
+        line.setBillDate(payment.getBillDate());
+        line.setContractNo(payment.getContractNo());
+        line.setEntererId(payment.getEntererId());
+        line.setPractitionerId(payment.getPractitionerId());
+        line.setAccountId(payment.getAccountId());
+        line.setChargeItemIds(payment.getChargeItemIds());
+        line.setTenderedAmount(payment.getTenderedAmount());
+        line.setReturnedAmount(payment.getReturnedAmount());
+        line.setDisplayAmount(payment.getDisplayAmount());
+        line.setCashierDiscountAmount(payment.getCashierDiscountAmount());
+        line.setCashierSettlementId(payment.getCashierSettlementId());
+        line.setRelationId(payment.getRelationId());
+        return line;
+    }
 }
+

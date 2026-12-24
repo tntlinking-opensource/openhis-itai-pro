@@ -49,6 +49,12 @@ public class CreateReturnToSupplierCommand extends BatchCommand<CreateReturnToSu
         private String sourceTypeEnum;
         /** 源位置主键。 */
         private Long sourceLocationId;
+        /**
+         * 源货位主键；源库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+         *
+         * <p>落库 {@code wkf_supply_request.source_location_store_id}；同意退货时按该货位扣减。</p>
+         */
+        private Long sourceLocationStoreId;
         /** 目标位置类型持久化码。 */
         private String purposeTypeEnum;
         /** 目标位置主键。 */

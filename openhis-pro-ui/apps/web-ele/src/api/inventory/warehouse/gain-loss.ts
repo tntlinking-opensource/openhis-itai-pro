@@ -12,6 +12,7 @@ import {
   mapLocationOptionsToCabinetRows,
   prependAllLocationsCabinetOption,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 import {
   normalizeStocktakeStatusSort,
@@ -59,6 +60,9 @@ export interface GainLossListRowDto {
 
 export interface PageGainLosssRequest {
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   keyword?: string;
   applyTimeFrom?: string;
@@ -98,6 +102,8 @@ export interface GainLossDetailLineDto {
   remake?: string;
   occurrenceTime?: string;
   productCatalog?: { unitBands?: unknown };
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 export interface GetGainLossDetailResponse {
@@ -105,6 +111,7 @@ export interface GetGainLossDetailResponse {
   statusEnum?: string | number;
   purposeLocationId?: number | string;
   purposeLocationName?: string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   applicantId?: number | string;
   applyTime?: string;
@@ -123,10 +130,12 @@ export interface GainLossLineDto {
   price?: number;
   gainLossAmount?: number;
   occurrenceTime?: string;
+  sourceLocationStoreId?: number | string;
 }
 
 export interface CreateGainLossRequest {
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: number | string;
   categoryEnum?: string;
   lines: GainLossLineDto[];
@@ -140,6 +149,7 @@ export interface CreateGainLossResponse {
 export interface UpdateGainLossRequest {
   busNo: string;
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: number | string;
   categoryEnum?: string;
   lines: GainLossLineDto[];
@@ -313,13 +323,21 @@ export function mapGainLossListRowToQueueCard(r: {
 /** 工作站左侧列表：purposeLocationId=0 表示全部；日期在前端筛。 */
 export async function pageWarehouseGainLossWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
   pageNo?: number;
   pageSize?: number;
 }): Promise<{ records: Record<string, unknown>[]; total: number }> {
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageGainLosssApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: resolveWorkbenchListPurposeLocationId(params?.purposeLocationId),
     keyword: params?.keyword?.trim() || undefined,
     pageNo: params?.pageNo ?? 1,

@@ -31,6 +31,11 @@ public class InvokeLogPageQuery {
     private String infno;
 
     /**
+     * 交易编号集合（IN）；与 {@link #infno} 同时存在时优先精确 {@code infno}。
+     */
+    private List<String> infnos;
+
+    /**
      * 成功/失败：{@code true}=infcode 为 {@code 0}；{@code false}=非成功；{@code null}=不限。
      */
     private Boolean success;

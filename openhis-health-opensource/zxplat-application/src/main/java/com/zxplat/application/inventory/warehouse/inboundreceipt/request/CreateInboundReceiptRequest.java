@@ -41,6 +41,13 @@ public class CreateInboundReceiptRequest {
     @Schema(description = "目的药库主键 purposeLocationId")
     private Long purposeLocationId;
 
+    @JsonSerialize(using = ToStringSerializer.class)
+    /**
+     * 目的货位主键（目的药库可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+     */
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 源位置类型 sourceTypeEnum。 */
     @Schema(description = "源位置类型 sourceTypeEnum")
     private String sourceTypeEnum;

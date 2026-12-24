@@ -57,25 +57,23 @@ const emit = defineEmits<{
 .workbench-stat-card {
   position: relative;
   display: flex;
-  min-height: 64px;
+  min-height: 60px;
   align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 10px;
+  padding: 10px 12px;
   overflow: hidden;
-  border-radius: 10px;
-  background: linear-gradient(180deg, #fff 0%, color-mix(in srgb, var(--card-tint) 8%, #fff) 100%);
-  box-shadow: 0 1px 6px rgb(15 23 42 / 5%);
+  border: 1px solid color-mix(in srgb, var(--card-accent) 28%, #fff);
+  border-radius: 8px;
+  background: var(--card-tint);
   cursor: pointer;
-  transition:
-    transform 0.15s ease,
-    box-shadow 0.15s ease;
+  transition: filter 0.15s ease;
 }
 
 .workbench-stat-card::before {
   position: absolute;
   top: 0;
   left: 0;
-  width: 3px;
+  width: 4px;
   height: 100%;
   background: var(--card-accent);
   content: '';
@@ -83,8 +81,7 @@ const emit = defineEmits<{
 }
 
 .workbench-stat-card:hover {
-  box-shadow: 0 4px 14px rgb(15 23 42 / 8%);
-  transform: translateY(-1px);
+  filter: brightness(0.97);
 }
 
 .workbench-stat-card__icon {
@@ -94,8 +91,8 @@ const emit = defineEmits<{
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 8px;
 }
 
@@ -112,19 +109,21 @@ const emit = defineEmits<{
   flex: 1;
 }
 
+/* 标题走主文 token；字号 ≥13，不用灰色硬编码 */
 .workbench-stat-card__title {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.3;
+  line-height: 20px;
   color: var(--el-text-color-primary);
 }
 
 .workbench-stat-card__hint {
   margin-top: 2px;
   overflow: hidden;
-  font-size: 12px;
-  line-height: 1.3;
-  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--el-text-color-regular);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -133,9 +132,10 @@ const emit = defineEmits<{
   position: relative;
   z-index: 1;
   flex-shrink: 0;
-  font-size: 20px;
-  font-weight: 700;
+  font-size: 22px;
+  font-weight: 600;
   line-height: 1;
+  letter-spacing: -0.03em;
   color: var(--value-color);
 }
 
@@ -146,6 +146,6 @@ const emit = defineEmits<{
   font-size: 18px;
   font-weight: 400;
   line-height: 1;
-  color: var(--el-text-color-placeholder);
+  color: var(--el-text-color-regular);
 }
 </style>

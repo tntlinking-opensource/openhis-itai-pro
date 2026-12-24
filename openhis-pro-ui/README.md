@@ -48,14 +48,15 @@ pnpm run dev:ele
 pnpm run dev:antd
 
 # 带院点 overlay（env + projects/project-{定点码}/overrides）
-node scripts/zxplat-project/run-web-ele.mjs --project H22010402403 -- pnpm vite --mode development --port 5778
+# main 线示例：通辽博德；红旗/国基请切 legacy-hq-gj
+node scripts/zxplat-project/run-web-ele.mjs --project H15050200021 -- pnpm vite --mode development --port 5778
 ```
 
 日常开发用 `dev:ele`。要对齐院点 env 和 overrides，用第三条，把定点码换成目标院点。
 
 ```bash
-# 院点构建示例
-$env:ZXPLAT_PROJECT = "H22010200596"
+# 院点构建示例（main：博德）
+$env:ZXPLAT_PROJECT = "H15050200021"
 node scripts/zxplat-project/run-web-ele.mjs -- pnpm vite build --mode production
 ```
 

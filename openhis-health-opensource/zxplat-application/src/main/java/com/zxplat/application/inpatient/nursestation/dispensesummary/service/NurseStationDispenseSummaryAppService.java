@@ -38,11 +38,14 @@ import com.zxplat.application.inpatient.nursestation.dispensesummary.response.Pa
 import com.zxplat.application.inpatient.nursestation.dispensesummary.response.SubmitMedicationSummaryResponse;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.shared.nursestation.InpatientNurseStationAnesthesiaApplyScopeSupport;
+import com.zxplat.application.shared.surgeryanesthworkstation.SurgeryAnesthWorkstationOrgScopeSupport;
+import com.zxplat.application.inpatient.surgeryworkstation.constants.InpatientSurgeryWorkstationConstants;
 import com.zxplat.application.inpatient.pharmacy.dispense.support.InpatientMedicationDispenseChargePricingLoader;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.support.MedicationSummaryApplicantDepartmentResolver;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.support.MedicationSummarySlipLoader;
 import com.zxplat.application.shared.option.FrequencyOptionLoader;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
+import com.zxplat.application.shared.pharmacy.MedicationDispenseLotReconcileSupport;
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
@@ -79,6 +82,7 @@ import com.zxplat.domain.share.enums.SupplyType;
 import com.zxplat.domain.share.enums.TherapyType;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
+import com.zxplat.domain.workflow.supplyrequest.queries.SupplyByBusNoBatchQuery;
 import com.zxplat.domain.workflow.supplyrequest.queries.SupplyByBusNoQuery;
 import com.zxplat.domain.workflow.supplyrequest.queries.SupplyRequestDocumentListQuery;
 import com.zxplat.domain.workflow.supplyrequest.queries.model.MedicationSummarySlipLineQueryModel;
@@ -92,6 +96,7 @@ import lombok.extern.slf4j.Slf4j;
 import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -111,14 +116,16 @@ import java.time.LocalDateTime;
  * <ul>
  *   <li><b>IF-IP-SUM-01</b>：待汇总明细分页 + 就诊/医嘱/时间点分组展示（排除出院带药，**BR-IP-SUM-016**；
  *       不可拆口服长嘱执行已整包装落一行，列表按截止过滤即可）</li>
- *   <li><b>IF-IP-SUM-02/03</b>：已生成汇总单头/合并明细查询（列表与详情均按<strong>管辖病区</strong>收窄，
- *       发放行 encounter→WARD 轨迹反查 summaryNo；不改按药房拆单）</li>
+ *   <li><b>IF-IP-SUM-02/03/10</b>：汇总单/退药可见性按<strong>制单科室</strong>对齐——护士站：管辖病区就诊 ∩
+ *       制单科室∈病区上级挂靠科室（或当前登录科室）；麻醉站：登录科室=制单科室；不写死科室名/AA</li>
  *   <li><b>IF-IP-SUM-09</b>：摆药单查询（按患者分组，同 medReqId 合并数量）</li>
  *   <li><b>IF-IP-SUM-10</b>：按患者只读查看<strong>取消执行</strong>产生的退药单（REFUND + CANCEL Procedure；
  *       不含药房确认写；写路径仍在 **AS-IP-NUR-012** / **AS-IP-PHA-003**）</li>
- *   <li><b>IF-IP-SUM-04</b>：按药房拆单、itemId+单价合并、拆零写 SupplyRequest（PENDING_APPROVAL）+ 发放行 SUMMARIZED；拒绝出院带药</li>
- *   <li><b>IF-IP-SUM-05</b>：汇总 Tab 发送 → submitApproval（APPROVAL）</li>
- *   <li><b>IF-IP-SUM-08</b>：待发送汇总单撤销 → 释放发放行 + 逻辑删除 Supply 汇总单</li>
+ *   <li><b>IF-IP-SUM-04</b>：按药房拆单、itemId+单价合并、拆零写 SupplyRequest + 发放行 SUMMARIZED；
+ *       <strong>同事务自动</strong> {@code submitApproval}→{@code APPROVAL}（无需再点发送）；拒绝出院带药</li>
+ *   <li><b>IF-IP-SUM-05</b>：保留补发入口（历史 {@code PENDING_APPROVAL} 草稿）；新品自动发送后一般无需再调</li>
+ *   <li><b>IF-IP-SUM-08</b>：护士撤回——待发送：释放发放行 + 逻辑删除 Supply；已发送（{@code APPROVAL}）：
+ *       与药房驳回同构（{@code rejectRequest} + 释放发放行），可回明细重汇总</li>
  * </ul>
  *
  * <p>接入：{@code AppServiceControllerRegistrar} →
@@ -131,7 +138,8 @@ public class NurseStationDispenseSummaryAppService {
 
     /** 写路径操作人门控（B.6.1）。 */
     private final CurrentPractitionerResolver currentPractitionerResolver;
-    /** 写路径医务人员/applicantId 解析。 */
+    /** 手麻科室管辖（麻醉工作站发退药可见性旁路）。 */
+    private final SurgeryAnesthWorkstationOrgScopeSupport surgeryAnesthWorkstationOrgScopeSupport;
     /** 护士站管辖病区收窄（BR-IP-SUM-001）。 */
     private final CurrentManagedWardLocationIdsResolver managedWardLocationIdsResolver;
     /** 当前登录科室（汇总领药单申领科室）。 */
@@ -156,7 +164,7 @@ public class NurseStationDispenseSummaryAppService {
     private final InpatientMedicationDispenseChargePricingLoader inpatientMedicationDispenseChargePricingLoader;
     /** 汇总单头 SupplyRequest + SupplyDelivery 读编排（B.6.1.3）。 */
     private final MedicationSummarySlipLoader medicationSummarySlipLoader;
-    /** 申领科室：病区主挂靠科室名（打印/详情同源）。 */
+    /** 申领科室历史回落：病区主挂靠科室名（无 consumingOrganizationId 时）。 */
     private final MedicationSummaryApplicantDepartmentResolver medicationSummaryApplicantDepartmentResolver;
     /** Supply 读侧（汇总单头/明细、busNo 回读）。 */
     private final SupplyRequestQueryService supplyRequestQueryService;
@@ -182,6 +190,8 @@ public class NurseStationDispenseSummaryAppService {
     private final NurseStationDispenseSummaryListAssembler nurseStationDispenseSummaryListAssembler;
     /** 写路径分组合并与拆零数量换算。 */
     private final NurseStationDispenseSummaryWriteAssembler nurseStationDispenseSummaryWriteAssembler;
+    /** 汇总前批号同批净可用对账（GAP-EXE-011）。 */
+    private final MedicationDispenseLotReconcileSupport medicationDispenseLotReconcileSupport;
 
     /**
      * IF-IP-SUM-01：分页查询待汇总明细。
@@ -198,14 +208,11 @@ public class NurseStationDispenseSummaryAppService {
                 request,
                 InpatientNurseStationConstants.EX_IP_SUM_101,
                 "请先选择患者或无权访问");
-            // Gate ②：管理病区
-            List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
             List<Long> requestedEncounterIds = this.distinctIds(request.getEncounterIds());
-            // Gate ③：可见 encounter 收窄（BR-IP-SUM-001）
-            InpatientEncounterPageQuery visibilityQuery = nurseStationDispenseSummaryMapper.toInpatientEncounterPageQuery(
-                requestedEncounterIds, managedWardIds);
+            // Gate ②③：护士病区或手麻科室可见 encounter（BR-IP-SUM-001 / 麻醉站旁路）
             List<InpatientEncounterContextQueryModel> visibleRows =
-                EncounterContextReader.listInpatientEncounterContexts(visibilityQuery);
+                this.listVisibleEncounterRowsForDispenseSummary(
+                    requestedEncounterIds, request.getSurgeryAnesthWorkstationScope());
             List<Long> visibleEncounterIds = this.retainRequestedVisibleEncounterIds(requestedEncounterIds, visibleRows);
             if (visibleEncounterIds.isEmpty()) {
                 throw new BusinessException(
@@ -267,21 +274,24 @@ public class NurseStationDispenseSummaryAppService {
      * 且 {@code procedure_id} 挂接 {@link EventStatus#CANCEL} 的发放行——即 **AS-IP-NUR-012**
      * 取消已核发执行写出的退药单。不展示药房确认按钮（确认仍在 **AS-IP-PHA-003**）。</p>
      *
-     * @param request 已选就诊 + 中西药 Tab
+     * <p>时段按 CANCEL Procedure {@code recorded_time}（缺省回落 {@code occurrence_time}）；
+     * 两端空则默认当天。</p>
+     *
+     * @param request 已选就诊 + 中西药 Tab + 可选取消执行时段
      * @return 按就诊分组的退药行
      */
     public ListCancelExecuteReturnMedicineLinesResponse listCancelExecuteReturnMedicineLines(
         ListCancelExecuteReturnMedicineLinesRequest request) {
         try {
-            // Gate ①：须选就诊且中西药 Tab 合法（EX-IP-SUM-101）
+            // Gate：须选就诊且中西药 Tab 合法（EX-IP-SUM-101）
             this.assertCancelExecuteReturnLinesRequestGate(request);
-            // Gate ②：管辖病区可见 encounter（BR-IP-SUM-001）
-            List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
+            // Pre：取消执行时段缺省当天，避免无界拉全量退药行
+            this.applyDefaultCancelExecuteReturnOccurrenceWindow(request);
+            // Gate：管辖病区或手麻科室可见 encounter（BR-IP-SUM-001 / 麻醉站旁路）
             List<Long> requestedEncounterIds = this.distinctIds(request.getEncounterIds());
-            InpatientEncounterPageQuery visibilityQuery = nurseStationDispenseSummaryMapper.toInpatientEncounterPageQuery(
-                requestedEncounterIds, managedWardIds);
             List<InpatientEncounterContextQueryModel> visibleRows =
-                EncounterContextReader.listInpatientEncounterContexts(visibilityQuery);
+                this.listVisibleEncounterRowsForDispenseSummary(
+                    requestedEncounterIds, request.getSurgeryAnesthWorkstationScope());
             List<Long> visibleEncounterIds = this.retainRequestedVisibleEncounterIds(requestedEncounterIds, visibleRows);
             if (visibleEncounterIds.isEmpty()) {
                 throw new BusinessException(
@@ -290,31 +300,40 @@ public class NurseStationDispenseSummaryAppService {
             }
             Map<Long, InpatientEncounterContextQueryModel> encounterById =
                 this.indexEncounters(visibleRows, visibleEncounterIds);
-            // Pre ③：域侧收敛 REFUND + 待退/已退 + procedure_id 非空
+            // Pre：域侧收敛 REFUND + 待退/已退 + procedure_id 非空
             List<MedicationDispense> refundCandidates =
                 medicationDispenseQueryService.listCancelExecuteRefundDispensesByEncounterIds(visibleEncounterIds);
-            // Pre ④：仅保留挂接 CANCEL 执行终态的行（排除非取消执行路径）
+            // Pre：仅保留挂接 CANCEL 执行终态的行（排除非取消执行路径）
             Map<Long, Procedure> cancelProcedureById = new HashMap<>();
             List<MedicationDispense> cancelExecuteRefunds =
                 this.retainCancelProcedureRefundDispenses(refundCandidates, cancelProcedureById);
-            // Pre ⑤：按中西药 Tab 收窄（对齐药嘱 tcmFlag）
+            // Pre：按取消执行时段收窄（recorded_time，缺省 occurrence_time）
+            List<MedicationDispense> timeFiltered = this.filterRefundDispensesByCancelTimeWindow(
+                cancelExecuteRefunds, cancelProcedureById, request.getStartDate(), request.getEndDate());
+            // Pre：按中西药 Tab 收窄（对齐药嘱 tcmFlag）
             List<MedicationDispense> categoryFiltered =
-                this.filterRefundDispensesByMedicineCategory(cancelExecuteRefunds, request.getMedicineCategoryTab());
-            // Pre ⑥：药品目录 + 药房 + 取消执行人姓名 + 原账单总价
+                this.filterRefundDispensesByMedicineCategory(timeFiltered, request.getMedicineCategoryTab());
+            // Pre：退药按执行科室对齐制单门控（CANCEL.orgId；护士站病区上级/登录，麻醉站登录）
+            List<MedicationDispense> scopeFiltered =
+                this.filterRefundDispensesByApplicantOrganizationScope(
+                    categoryFiltered,
+                    cancelProcedureById,
+                    request.getSurgeryAnesthWorkstationScope());
+            // Pre：药品目录 + 药房 + 取消执行人姓名 + 原账单总价
             Map<String, ProductDefinitionDisplayDto> productByKey =
                 productDefinitionDisplayTerminologyAssembler.loadAsMap(
-                    this.collectProductLookupsFromDispenses(categoryFiltered));
-            Set<Long> locationIds = this.collectLocationIdsFromDispenses(categoryFiltered);
+                    this.collectProductLookupsFromDispenses(scopeFiltered));
+            Set<Long> locationIds = this.collectLocationIdsFromDispenses(scopeFiltered);
             Map<Long, Location> locationById = nurseStationDispenseSummaryListAssembler.indexLocations(
                 this.loadLocations(locationIds));
             Map<Long, String> cancelOperatorNameById =
-                this.indexCancelOperatorNames(cancelProcedureById, categoryFiltered);
+                this.indexCancelOperatorNames(cancelProcedureById, scopeFiltered);
             Map<Long, BigDecimal> totalPriceByDispenseId =
-                this.mapCancelExecuteReturnTotalPriceByRefundDispenseId(categoryFiltered, cancelProcedureById);
-            // Asm ⑦：按就诊（单患者）分组
+                this.mapCancelExecuteReturnTotalPriceByRefundDispenseId(scopeFiltered, cancelProcedureById);
+            // Asm：按就诊（单患者）分组
             List<NurseStationCancelExecuteReturnPatientGroupDto> groups =
                 nurseStationDispenseSummaryListAssembler.buildCancelExecuteReturnPatientGroups(
-                    categoryFiltered,
+                    scopeFiltered,
                     encounterById,
                     productByKey,
                     locationById,
@@ -339,45 +358,93 @@ public class NurseStationDispenseSummaryAppService {
      * IF-IP-SUM-02：分页查询汇总单头。
      *
      * <p>仅返回发放行就诊落在当前操作者<strong>管辖病区</strong>内的汇总单（BR-IP-SUM-001）；
-     * 与按药房拆单无关，不混入他病区护士生成的单。</p>
+     * 时段按<strong>制单日</strong>{@code occurrence_time}（含未发送），两端空则默认当天。</p>
      *
-     * @param request 药房、时段、关键字、分页
+     * <p>性能路径：先按时段/药房/关键字取 type 27 候选单号，再与管辖病区求交写入 {@code busNoIn}，
+     * 禁止先扫全病区历史就诊再建全量白名单。</p>
+     *
+     * @param request 药房、制单时段、关键字、分页
      * @return 汇总单头分页
      */
     public PageMedicationSummarySlipHeadersResponse pageMedicationSummarySlipHeaders(
         PageMedicationSummarySlipHeadersRequest request) {
         try {
-            // Gate ①：分页参数
+            // Gate：分页窗口必填，避免无界扫表
             pageWindowGate.requirePositivePageWindow(
                 request,
                 InpatientNurseStationConstants.EX_IP_SUM_102,
                 "加载失败，请稍后重试");
-            // Pre ②：管辖病区 → 就诊 → summaryNo 白名单（无管辖病区则空页）
-            List<String> managedWardSummaryNos = this.resolveManagedWardVisibleSummaryNos();
-            // 岗位无可见病区或病区下无汇总发放行：直接空页，禁止回落全院 type 27
-            if (managedWardSummaryNos.isEmpty()) {
+            // Pre：制单时段缺省当天（00:00:00～23:59:59），含未发送单
+            this.applyDefaultSummaryListOccurrenceWindow(request);
+            // Pre：仅当前端显式指定药房时收窄 purposeLocationIds
+            List<Long> purposeLocationIds = this.resolveSummaryPurposeLocationIds(request);
+            // Pre：时段内 type 27 候选单号（尚无病区门控；有硬上限；已按 apply_time 降序）
+            SupplyRequestDocumentListQuery candidateQuery =
+                nurseStationDispenseSummaryMapper.toSupplyRequestDocumentListQuery(request, purposeLocationIds);
+            List<String> candidatesInWindow = supplyRequestQueryService.listAllDistinctBusNos(
+                candidateQuery, InpatientNurseStationConstants.SUMMARY_LIST_CANDIDATE_BUS_NO_MAX);
+            // 时段内全院无汇总单：直接空页，禁止回落无时段扫全量
+            if (candidatesInWindow.isEmpty()) {
                 return nurseStationDispenseSummaryMapper.toPageMedicationSummarySlipHeadersResponse(
                     Page.empty(), new ArrayList<>());
             }
-            // Pre ③：仅当前端显式指定药房时收窄 purposeLocationIds
-            List<Long> purposeLocationIds = this.resolveSummaryPurposeLocationIds(request);
-            // Pre ④：Supply 列表 Query + 管辖病区 busNoIn 门控
+            // Pre：候选单号 ∩ 制单科室门控（护士站：病区上级挂靠/登录；麻醉站：登录=制单）
+            List<String> visibleSummaryNos;
+            if (Boolean.TRUE.equals(request.getSurgeryAnesthWorkstationScope())) {
+                // 麻醉站：未选患者时禁止回落护士病区（否则无病区岗会空页/误扫）
+                if (request.getEncounterIds() == null || request.getEncounterIds().isEmpty()) {
+                    visibleSummaryNos = List.of();
+                } else {
+                    // 选中患者发放行收窄后，制单科室须等于当前登录科室
+                    visibleSummaryNos = this.retainSummaryNosVisibleUnderEncounterIds(
+                        candidatesInWindow, this.distinctIds(request.getEncounterIds()));
+                    visibleSummaryNos = this.retainSummaryNosVisibleUnderLoginOrganization(visibleSummaryNos);
+                }
+            } else {
+                // 护士站：先按管辖病区就诊收窄，再按病区上级挂靠科室（≠制单则丢，如麻醉室）
+                visibleSummaryNos = this.retainSummaryNosVisibleUnderManagedWards(candidatesInWindow);
+                visibleSummaryNos = this.retainSummaryNosVisibleUnderNurseWardOrganizations(visibleSummaryNos);
+            }
+            // 可见范围无命中：空页，禁止回落全院 type 27
+            if (visibleSummaryNos.isEmpty()) {
+                return nurseStationDispenseSummaryMapper.toPageMedicationSummarySlipHeadersResponse(
+                    Page.empty(), new ArrayList<>());
+            }
+            // Pre：在已过滤单号上内存分页，免二次 countDistinct + 大 IN 扫描
+            int pageNo = request.getPageNo().intValue();
+            int pageSize = request.getPageSize().intValue();
+            int fromIndex = (pageNo - 1) * pageSize;
+            long total = visibleSummaryNos.size();
+            List<String> pageBusNos;
+            if (fromIndex >= visibleSummaryNos.size()) {
+                pageBusNos = List.of();
+            } else {
+                int toIndex = fromIndex + pageSize;
+                if (toIndex > visibleSummaryNos.size()) {
+                    toIndex = visibleSummaryNos.size();
+                }
+                pageBusNos = visibleSummaryNos.subList(fromIndex, toIndex);
+            }
+            // Pre：仅装载当前页单头明细（制单时段仍下推）
             SupplyRequestDocumentListQuery listQuery = nurseStationDispenseSummaryMapper.toSupplyRequestDocumentListQuery(
                 request, purposeLocationIds);
-            listQuery.setBusNoIn(managedWardSummaryNos);
-            // Pre ⑤：域分页汇总单头
-            Page<MedicationSummarySlipQueryModel> page =
-                medicationSummarySlipLoader.pageMedicationSummarySlips(listQuery);
-            // Asm ⑥：单头 DTO + 展示 enrichment
+            List<MedicationSummarySlipQueryModel> pageModels =
+                medicationSummarySlipLoader.listMedicationSummarySlipsByBusNos(listQuery, pageBusNos);
+            Page<MedicationSummarySlipQueryModel> page = new PageImpl<>(
+                pageModels,
+                PageRequest.of(pageNo - 1, pageSize),
+                total);
+            // Asm：单头 DTO + 药房/人员展示名
             List<NurseStationDispenseSummarySlipHeaderDto> rows =
                 nurseStationDispenseSummaryMapper.toSlipHeaderDtos(page);
-            // Asm ⑥b：列表回填申领科室（病区所属科室，BR-IP-SUM-020；当前页规模）
+            // Asm：列表回填申领科室（申请方登录科室，BR-IP-SUM-020；仅当前页）
             this.enrichSlipHeadersApplicantDepartment(rows);
-            // Asm ⑦：分页响应
+            // Asm：分页响应壳
             return nurseStationDispenseSummaryMapper.toPageMedicationSummarySlipHeadersResponse(page, rows);
         } catch (BusinessException ex) {
             throw ex;
         } catch (RuntimeException ex) {
+            // 非业务异常统一包装，避免把堆栈文案抛到护士站
             log.error("pageMedicationSummarySlipHeaders failed", ex);
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_SUM_102,
@@ -401,8 +468,8 @@ public class NurseStationDispenseSummaryAppService {
                     "汇总单不存在或已失效，请刷新");
             }
             String summaryNo = request.getSummaryNo().trim();
-            // Gate ②：须落在管辖病区可见汇总单集合（与 IF-02 同口径，防越权读他病区单）
-            this.assertSummaryNoVisibleUnderManagedWards(summaryNo);
+            // Gate ②：护士站管辖病区（且排除 AA）；麻醉站按当前登录科室旁路（与 IF-02 同口径）
+            this.assertSummaryNoReadable(summaryNo, request.getSurgeryAnesthWorkstationScope());
             // Pre ③：合并明细行
             List<MedicationSummarySlipLineQueryModel> domainLines =
                 supplyRequestQueryService.listMedicationSummarySlipLinesByBusNo(summaryNo);
@@ -413,12 +480,11 @@ public class NurseStationDispenseSummaryAppService {
             }
             // Pre ③b：跨聚合只读累加单价/总价（BR-IP-SUM-009）
             inpatientMedicationDispenseChargePricingLoader.enrichSummarySlipLineChargePricing(summaryNo, domainLines);
-            // Pre ④：单头（复用 IF-02 装配）+ 申领科室（病区所属科室，BR-IP-SUM-020）
+            // Pre ④：单头（复用 IF-02 装配）+ 申领科室（申请方登录科室，BR-IP-SUM-020）
             NurseStationDispenseSummarySlipHeaderDto header = this.loadSlipHeaderBySummaryNo(summaryNo);
             this.enrichSlipHeaderApplicantDepartment(header, summaryNo);
-            // Pre：申领人登录科室（requestingDepartmentName，与病区所属科室并存）
-            header.setRequestingDepartmentName(this.resolveApplicantLoginDepartmentName(
-                header.getApplicantId(), header.getConsumingOrganizationId()));
+            // Pre：登录科室名与申领科室同源回填（打印/详情并存字段）
+            header.setRequestingDepartmentName(header.getApplicantDepartmentName());
             // Pre ④：药品展示批量加载
             Map<String, ProductDefinitionDisplayDto> productByKey =
                 productDefinitionDisplayTerminologyAssembler.loadAsMap(this.collectProductLookupsFromSlipLines(domainLines));
@@ -456,8 +522,8 @@ public class NurseStationDispenseSummaryAppService {
                     "汇总单不存在或已失效，请刷新");
             }
             String summaryNo = request.getSummaryNo().trim();
-            // Gate ②：须落在管辖病区可见汇总单集合（与 IF-02 同口径）
-            this.assertSummaryNoVisibleUnderManagedWards(summaryNo);
+            // Gate ②：护士站管辖病区（且排除 AA）；麻醉站按当前登录科室旁路（与 IF-03 / IF-02 同口径）
+            this.assertSummaryNoReadable(summaryNo, request.getSurgeryAnesthWorkstationScope());
             // Pre ③：汇总单号下发放行（含 medReqId / 剂量用法频次）
             List<MedicationDispenseSummaryItemQueryModel> dispenseRows =
                 medicationDispenseQueryService.listMedicationDispensesBySummaryNo(summaryNo);
@@ -466,12 +532,11 @@ public class NurseStationDispenseSummaryAppService {
                     InpatientNurseStationConstants.EX_IP_SUM_103,
                     "汇总单不存在或已失效，请刷新");
             }
-            // Pre ④：单头（复用 IF-02 装配；顺带校验 type 27 单仍存在）+ 申领科室
+            // Pre ④：单头（复用 IF-02 装配；顺带校验 type 27 单仍存在）+ 申领科室（申请方登录科室）
             NurseStationDispenseSummarySlipHeaderDto header = this.loadSlipHeaderBySummaryNo(summaryNo);
+            this.enrichSlipHeaderApplicantDepartment(header, summaryNo);
             // Pre ④：就诊上下文（床号/姓名）+ 病房（房间）名
             List<Long> encounterIds = this.collectEncounterIdsFromSummaryItems(dispenseRows);
-            header.setApplicantDepartmentName(
-                medicationSummaryApplicantDepartmentResolver.resolveByEncounterIds(encounterIds));
             Map<Long, InpatientEncounterContextQueryModel> encounterById =
                 this.loadEncounterContextByIds(encounterIds);
             Map<Long, String> houseNameByEncounterId = this.resolveHouseNameByEncounterId(encounterById);
@@ -513,17 +578,17 @@ public class NurseStationDispenseSummaryAppService {
     }
 
     /**
-     * IF-IP-SUM-04：汇总保存（唯一写路径之一；同事务整批 BR-IP-SUM-012）。
+     * IF-IP-SUM-04：汇总领药并同事务自动发送（建单 PENDING_APPROVAL → submitApproval → APPROVAL；BR-IP-SUM-012）。
      *
      * @param request 勾选发放行
-     * @return 汇总单号列表
+     * @return 已发送汇总单号列表
      */
     public CreateMedicationSummaryResponse createMedicationSummary(CreateMedicationSummaryRequest request) {
         // Gate ①：dispenseItems 1～500
         this.assertCreateSummaryRequestGate(request);
-        // Gate ②：各 encounterId 可见性
+        // Gate ②：各 encounterId 可见性（护士病区或手麻旁路）
         List<Long> encounterIds = this.collectEncounterIdsFromWriteRequest(request);
-        this.requireVisibleEncounters(encounterIds);
+        this.requireVisibleEncounters(encounterIds, request.getSurgeryAnesthWorkstationScope());
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             InpatientNurseStationConstants.EX_IP_SUM_204,
             "未登录或登录已失效，无法汇总领药");
@@ -543,6 +608,8 @@ public class NurseStationDispenseSummaryAppService {
             this.assertAllDispensesSummarizable(dispenses);
             // Pre ④b：禁止出院带药进汇总（BR-IP-SUM-016 / BR-IP-ORD-029⑥）
             this.assertNoDischargeMedicationDispenses(dispenses);
+            // Pre ④c：执行写批后他单可能已扣同批；汇总前按同批净可用 FEFO 重绑（GAP-EXE-011 / BR-IP-SUM-021）
+            medicationDispenseLotReconcileSupport.reconcileLotNumbersForPendingDispenses(dispenses, operatorId);
             // Pre ⑤：ChargeItem 只读定价
             Map<Long, ChargeItem> chargeByDispenseId = this.loadChargeByDispenseId(request, dispenses);
             // Pre ⑥：药品 unitBands 源
@@ -582,9 +649,16 @@ public class NurseStationDispenseSummaryAppService {
                         applicantId,
                         operatorId,
                         managedOrganizationIdsResolver.resolveOrganizationUnitIdForQuery()));
+                // Cmd 9c：同事务自动发送 → APPROVAL（BR-IP-SUM-011；药房即可核发）
+                supplyRequestDomainService.submitApproval(
+                    nurseStationDispenseSummaryMapper.toSubmitApprovalCommand(
+                        summaryNo,
+                        applicantId,
+                        operatorId,
+                        managedOrganizationIdsResolver.resolveOrganizationUnitIdForQuery()));
                 summaryNos.add(summaryNo);
             }
-            // Asm ⑩：写响应
+            // Asm ⑩：写响应（文案含已发送）
             return nurseStationDispenseSummaryMapper.toCreateMedicationSummaryResponse(summaryNos);
         } catch (BusinessException ex) {
             throw ex;
@@ -636,9 +710,11 @@ public class NurseStationDispenseSummaryAppService {
     }
 
     /**
-     * IF-IP-SUM-08：撤销待发送汇总领药单（释放发放行 + 逻辑删除 Supply 汇总单）。
+     * IF-IP-SUM-08：护士撤回汇总领药单（待发送或已发送未核发）。
      *
-     * <p>仅 {@link SupplyStatus#PENDING_APPROVAL} 可撤销；已发送/已驳回/已核发单拒绝。</p>
+     * <p>{@link SupplyStatus#PENDING_APPROVAL}：释放发放行 + 逻辑删除 Supply（历史草稿）。
+     * {@link SupplyStatus#APPROVAL}：与药房驳回同构——{@code rejectRequest}→{@code REJECT} + 释放发放行，
+     * 明细回待汇总可重汇总。已核发/已驳回拒绝。</p>
      *
      * @param request 汇总单号列表
      * @return 已撤销汇总单号
@@ -648,20 +724,36 @@ public class NurseStationDispenseSummaryAppService {
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             InpatientNurseStationConstants.EX_IP_SUM_206,
             "未登录或登录已失效，无法撤销汇总单");
+        Long practitionerId = currentPractitionerResolver.requirePractitionerId(
+            InpatientNurseStationConstants.EX_IP_SUM_206,
+            "未解析到当前医务人员，无法撤销汇总单");
         List<String> summaryNos = this.distinctSummaryNos(request.getSummaryNos());
         try {
             // Gate：一次解析管辖病区可见单号，批量撤销均须落在集合内
             Set<String> visibleSummaryNos = new HashSet<>(this.resolveManagedWardVisibleSummaryNos());
             for (String summaryNo : summaryNos) {
                 this.assertSummaryNoInVisibleSet(summaryNo, visibleSummaryNos);
-                // Pre：仅待发送（PENDING_APPROVAL）type 27 汇总单允许撤销
-                this.assertMedicationSummarySlipCancellable(summaryNo);
-                // Cmd ①：发放行 SUMMARIZED → PREPARATION，清 summary_no
-                medicationDispenseDomainService.cancelMedicationDispenseSummary(
-                    nurseStationDispenseSummaryMapper.toCancelMedicationDispenseSummaryCommand(summaryNo, operatorId));
-                // Cmd ②：同 bus_no 汇总 Supply 行逻辑删除
-                supplyRequestDomainService.removeByBusNo(
-                    nurseStationDispenseSummaryMapper.toRemoveByBusNoCommand(summaryNo, operatorId));
+                // Pre：解析可撤回态（待发送 / 已发送待核发）
+                String supplyStatusCode = this.resolveCancellableMedicationSummarySupplyStatus(summaryNo);
+                if (SupplyStatus.PENDING_APPROVAL.getCode().equals(supplyStatusCode)) {
+                    // Cmd：待发送草稿——先释放发放行，再逻辑删除 Supply
+                    medicationDispenseDomainService.cancelMedicationDispenseSummary(
+                        nurseStationDispenseSummaryMapper.toCancelMedicationDispenseSummaryCommand(
+                            summaryNo, operatorId));
+                    supplyRequestDomainService.removeByBusNo(
+                        nurseStationDispenseSummaryMapper.toRemoveByBusNoCommand(summaryNo, operatorId));
+                } else {
+                    // Cmd：已发送待核发——与药房驳回同序：先 REJECT，再释放发放行（IF-IPS-04）
+                    supplyRequestDomainService.rejectRequest(
+                        nurseStationDispenseSummaryMapper.toRejectRequestCommand(
+                            summaryNo,
+                            practitionerId,
+                            operatorId,
+                            InpatientNurseStationConstants.IP_SUM_NURSE_WITHDRAW_REASON_CODE));
+                    medicationDispenseDomainService.cancelMedicationDispenseSummary(
+                        nurseStationDispenseSummaryMapper.toCancelMedicationDispenseSummaryCommand(
+                            summaryNo, operatorId));
+                }
             }
             return nurseStationDispenseSummaryMapper.toCancelMedicationSummaryResponse(summaryNos);
         } catch (BusinessException ex) {
@@ -670,7 +762,7 @@ public class NurseStationDispenseSummaryAppService {
             log.error("cancelMedicationSummary failed", ex);
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_SUM_206,
-                "撤销失败，仅待发送汇总单可撤销");
+                "撤销失败，仅待发送或待核发汇总单可撤回");
         }
     }
 
@@ -750,7 +842,7 @@ public class NurseStationDispenseSummaryAppService {
             return retained;
         }
         Map<Long, Procedure> procedureById = new HashMap<>();
-        for (Procedure procedure : procedureQueryService.listByIds(procedureIds)) {
+        for (Procedure procedure : procedureQueryService.listByIdsIncludingDeleted(procedureIds)) {
             if (procedure != null && procedure.getId() != null) {
                 procedureById.put(procedure.getId(), procedure);
             }
@@ -760,11 +852,16 @@ public class NurseStationDispenseSummaryAppService {
                 continue;
             }
             Procedure procedure = procedureById.get(dispense.getProcedureId());
-            // 无 CANCEL 终态 → 不是取消执行写出的退药单，剔除
+            // 已驳回的取消记录允许已软删，仍用它回显取消人、时段和科室
             if (procedure == null) {
                 continue;
             }
             if (!EventStatus.CANCEL.getCode().equals(procedure.getStatusEnum())) {
+                continue;
+            }
+            // 待退、已退必须挂着未删除的取消执行；已驳回与取消记录解耦，软删后仍展示
+            if (Boolean.TRUE.equals(procedure.getIsDeleted())
+                && !DispenseStatus.DECLINED.equals(dispense.getStatusEnum())) {
                 continue;
             }
             retained.add(dispense);
@@ -813,10 +910,10 @@ public class NurseStationDispenseSummaryAppService {
     }
 
     /**
-     * 退药行 → 原 COMPLETED 槽位账单总价（绝对值；含取消后软删 ChargeItem）。
+     * 退药行 → 原 COMPLETED 槽位账单总价（绝对值；仅正向活账，不含冲销负向）。
      *
      * <p>路径：退药.procedureId → CANCEL.refundId（原 COMPLETED）→ 同 medReqId 的原正向发放
-     * → 该发放锚点上的 ChargeItem.total_price 求和。</p>
+     * → 该发放锚点上正向 ChargeItem.total_price 求和。已核发取消执行改为冲销留痕后不再读软删账。</p>
      *
      * @param refundDispenses     取消执行退药行
      * @param cancelProcedureById CANCEL 索引
@@ -858,12 +955,16 @@ public class NurseStationDispenseSummaryAppService {
             String key = origin.getProcedureId() + "#" + origin.getMedReqId();
             originDispenseIdByCompletedProcAndMedReq.put(key, origin.getId());
         }
-        // Pre：含软删账单（取消执行已软删 ORDER_EXECUTE）
+        // Pre：活账正向（已核发取消执行冲销留痕后原账仍在；冲销负向不计入展示总价）
         List<ChargeItem> charges =
-            chargeItemQueryService.listChargeItemsByProcedureIdsIncludingDeleted(completedProcedureIds);
+            chargeItemQueryService.listChargeItemsByProcedureIds(completedProcedureIds);
         Map<Long, BigDecimal> totalByOriginDispenseId = new HashMap<>();
         for (ChargeItem charge : charges) {
             if (charge == null || charge.getDispenseId() == null || charge.getTotalPrice() == null) {
+                continue;
+            }
+            // Gate：冲销负向不参与退药总价回显（只认正向绝对值）
+            if (charge.isPricingOffsetLine()) {
                 continue;
             }
             BigDecimal absTotal = charge.getTotalPrice().abs();
@@ -929,6 +1030,59 @@ public class NurseStationDispenseSummaryAppService {
                 continue;
             }
             filtered.add(dispense);
+        }
+        return filtered;
+    }
+
+    /**
+     * 退药行按制单/执行科室收窄（与汇总单 IF-02 同口径，不写死 AA）。
+     *
+     * <p>锚点：CANCEL Procedure {@code orgId}（继承被对冲 COMPLETED 执行科室）。
+     * 护士站仅保留执行科室∈病区上级挂靠或当前登录科室；麻醉站仅保留执行科室=登录科室。</p>
+     *
+     * @param dispenses                     已按中西药过滤的退药行
+     * @param cancelProcedureById           CANCEL 执行记录索引
+     * @param surgeryAnesthWorkstationScope true=麻醉站按登录科室
+     * @return 过滤后列表
+     */
+    private List<MedicationDispense> filterRefundDispensesByApplicantOrganizationScope(
+        List<MedicationDispense> dispenses,
+        Map<Long, Procedure> cancelProcedureById,
+        Boolean surgeryAnesthWorkstationScope) {
+        List<MedicationDispense> filtered = new ArrayList<>();
+        if (dispenses == null || dispenses.isEmpty()) {
+            return filtered;
+        }
+        Set<Long> allowedOrgIds;
+        if (Boolean.TRUE.equals(surgeryAnesthWorkstationScope)) {
+            // 麻醉站：执行科室必须等于当前登录科室
+            Long loginOrganizationId = managedOrganizationIdsResolver.resolveOrganizationUnitIdForQuery();
+            if (loginOrganizationId == null) {
+                return filtered;
+            }
+            allowedOrgIds = Set.of(loginOrganizationId);
+        } else {
+            // 护士站：病区上级挂靠 ∪ 当前登录（自身制单）；麻醉室等不在集合内
+            allowedOrgIds = this.resolveNurseWardApplicantOrganizationIds();
+            if (allowedOrgIds.isEmpty()) {
+                return filtered;
+            }
+        }
+        for (MedicationDispense dispense : dispenses) {
+            if (dispense == null || dispense.getProcedureId() == null) {
+                continue;
+            }
+            Procedure cancelProcedure = null;
+            if (cancelProcedureById != null) {
+                cancelProcedure = cancelProcedureById.get(dispense.getProcedureId());
+            }
+            // 无 CANCEL 或无执行科室：无法对齐制单门控，剔除
+            if (cancelProcedure == null || cancelProcedure.getOrgId() == null) {
+                continue;
+            }
+            if (allowedOrgIds.contains(cancelProcedure.getOrgId())) {
+                filtered.add(dispense);
+            }
         }
         return filtered;
     }
@@ -1037,12 +1191,13 @@ public class NurseStationDispenseSummaryAppService {
     }
 
     /**
-     * 汇总单须为 type=27 且 Supply 状态为待发送方可撤销（EX-IP-SUM-103/206）。
+     * 汇总单须为 type=27，且 Supply 状态为待发送或已发送待核发方可撤回；返回统一状态 code。
      *
      * @param summaryNo 汇总单 bus_no
-     * @throws BusinessException 单不存在、非汇总类型或状态不可撤销
+     * @return {@link SupplyStatus#PENDING_APPROVAL} 或 {@link SupplyStatus#APPROVAL} 的 code
+     * @throws BusinessException 单不存在、非汇总类型或状态不可撤回
      */
-    private void assertMedicationSummarySlipCancellable(String summaryNo) {
+    private String resolveCancellableMedicationSummarySupplyStatus(String summaryNo) {
         SupplyByBusNoQuery query = new SupplyByBusNoQuery();
         query.setBusNo(summaryNo.trim());
         List<SupplyRequestModel> lines = supplyRequestQueryService.getSupplyByBusNo(query);
@@ -1051,6 +1206,7 @@ public class NurseStationDispenseSummaryAppService {
                 InpatientNurseStationConstants.EX_IP_SUM_103,
                 "汇总单不存在或已失效，请刷新");
         }
+        String resolvedStatus = null;
         boolean hasType27 = false;
         for (SupplyRequestModel line : lines) {
             if (line == null) {
@@ -1060,17 +1216,40 @@ public class NurseStationDispenseSummaryAppService {
                 continue;
             }
             hasType27 = true;
-            if (!SupplyStatus.PENDING_APPROVAL.getCode().equals(line.getStatusEnum())) {
-                throw new BusinessException(
-                    InpatientNurseStationConstants.EX_IP_SUM_206,
-                    "撤销失败，仅待发送汇总单可撤销");
+            String statusCode = line.getStatusEnum();
+            // 待发送草稿：逻辑删除路径
+            if (SupplyStatus.PENDING_APPROVAL.getCode().equals(statusCode)) {
+                if (resolvedStatus != null
+                    && !SupplyStatus.PENDING_APPROVAL.getCode().equals(resolvedStatus)) {
+                    throw new BusinessException(
+                        InpatientNurseStationConstants.EX_IP_SUM_206,
+                        "撤销失败，汇总单状态不一致，请刷新");
+                }
+                resolvedStatus = SupplyStatus.PENDING_APPROVAL.getCode();
+                continue;
             }
+            // 已发送待核发：与药房驳回同路径
+            if (SupplyStatus.APPROVAL.getCode().equals(statusCode)) {
+                if (resolvedStatus != null
+                    && !SupplyStatus.APPROVAL.getCode().equals(resolvedStatus)) {
+                    throw new BusinessException(
+                        InpatientNurseStationConstants.EX_IP_SUM_206,
+                        "撤销失败，汇总单状态不一致，请刷新");
+                }
+                resolvedStatus = SupplyStatus.APPROVAL.getCode();
+                continue;
+            }
+            // 已核发/已驳回等终态：禁止护士撤回
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_SUM_206,
+                "撤销失败，仅待发送或待核发汇总单可撤回");
         }
-        if (!hasType27) {
+        if (!hasType27 || resolvedStatus == null) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_SUM_103,
                 "汇总单不存在或已失效，请刷新");
         }
+        return resolvedStatus;
     }
 
     /**
@@ -1237,10 +1416,166 @@ public class NurseStationDispenseSummaryAppService {
     }
 
     /**
+     * IF-IP-SUM-02：制单时段两端皆空时回填当天 00:00:00～23:59:59（含未发送单）。
+     *
+     * @param request 列表请求；null 时跳过
+     */
+    private void applyDefaultSummaryListOccurrenceWindow(PageMedicationSummarySlipHeadersRequest request) {
+        if (request == null) {
+            return;
+        }
+        // 前端已传任一时段端：尊重调用方，不覆盖
+        if (request.getStartDate() != null || request.getEndDate() != null) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        request.setStartDate(now.toLocalDate().atStartOfDay());
+        request.setEndDate(now.toLocalDate().atTime(23, 59, 59));
+    }
+
+    /**
+     * IF-IP-SUM-10：取消执行时段两端皆空时回填当天 00:00:00～23:59:59。
+     *
+     * @param request 退药清单请求；null 时跳过
+     */
+    private void applyDefaultCancelExecuteReturnOccurrenceWindow(
+        ListCancelExecuteReturnMedicineLinesRequest request) {
+        if (request == null) {
+            return;
+        }
+        // 前端已传任一时段端：尊重调用方，不覆盖
+        if (request.getStartDate() != null || request.getEndDate() != null) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        request.setStartDate(now.toLocalDate().atStartOfDay());
+        request.setEndDate(now.toLocalDate().atTime(23, 59, 59));
+    }
+
+    /**
+     * 按取消执行时段收窄退药行（锚点：CANCEL {@code recorded_time}，缺省 {@code occurrence_time}）。
+     *
+     * @param dispenses             CANCEL 路径退药行
+     * @param cancelProcedureById   CANCEL Procedure 索引
+     * @param startDate             时段下界（含）；null 表示不下界
+     * @param endDate               时段上界（含）；null 表示不上界
+     * @return 落在时段内的退药行；入参空则空列表
+     */
+    private List<MedicationDispense> filterRefundDispensesByCancelTimeWindow(
+        List<MedicationDispense> dispenses,
+        Map<Long, Procedure> cancelProcedureById,
+        LocalDateTime startDate,
+        LocalDateTime endDate) {
+        List<MedicationDispense> retained = new ArrayList<>();
+        if (dispenses == null || dispenses.isEmpty()) {
+            return retained;
+        }
+        // 两端皆空：不做时段收窄（默认窗已在 Pre 写入，正常不会走到）
+        if (startDate == null && endDate == null) {
+            retained.addAll(dispenses);
+            return retained;
+        }
+        for (MedicationDispense dispense : dispenses) {
+            if (dispense == null || dispense.getProcedureId() == null) {
+                continue;
+            }
+            Procedure procedure = null;
+            if (cancelProcedureById != null) {
+                procedure = cancelProcedureById.get(dispense.getProcedureId());
+            }
+            if (procedure == null) {
+                continue;
+            }
+            LocalDateTime anchor = procedure.getRecordedTime();
+            // recorded 未写时回落计划点，避免整行丢失
+            if (anchor == null) {
+                anchor = procedure.getOccurrenceTime();
+            }
+            // 无任何可锚时刻：无法判定时段，剔除
+            if (anchor == null) {
+                continue;
+            }
+            if (startDate != null && anchor.isBefore(startDate)) {
+                continue;
+            }
+            if (endDate != null && anchor.isAfter(endDate)) {
+                continue;
+            }
+            retained.add(dispense);
+        }
+        return retained;
+    }
+
+    /**
+     * 从时段候选汇总单号中保留管辖病区可见者（发放行就诊 ∩ WARD 轨迹）。
+     *
+     * <p>仅投影 {@code summary_no}/{@code encounter_id}，禁止 {@code findBySummaryNoIn} 全实体水合与
+     * {@link #resolveManagedWardVisibleSummaryNos} 全历史扫表。</p>
+     *
+     * @param candidateSummaryNos 制单时段内 type 27 候选单号
+     * @return 管辖病区可见单号（保序）；永不为 null
+     */
+    private List<String> retainSummaryNosVisibleUnderManagedWards(List<String> candidateSummaryNos) {
+        if (candidateSummaryNos == null || candidateSummaryNos.isEmpty()) {
+            return List.of();
+        }
+        List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
+        // 岗位无管辖病区：禁止回落全院
+        if (managedWardIds == null || managedWardIds.isEmpty()) {
+            return List.of();
+        }
+        Map<String, List<Long>> encounterIdsBySummaryNo =
+            medicationDispenseQueryService.indexEncounterIdsBySummaryNos(candidateSummaryNos);
+        LinkedHashSet<Long> allEncounterIds = new LinkedHashSet<>();
+        for (List<Long> encounterIds : encounterIdsBySummaryNo.values()) {
+            if (encounterIds == null) {
+                continue;
+            }
+            allEncounterIds.addAll(encounterIds);
+        }
+        // 候选单均无发放行：无可归属病区
+        if (allEncounterIds.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> visibleEncounterIds = encounterQueryService.retainEncounterIdsBelongingToWardLocations(
+            allEncounterIds, managedWardIds);
+        // 无就诊落在管辖病区
+        if (visibleEncounterIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> retained = new ArrayList<>();
+        for (String summaryNo : candidateSummaryNos) {
+            if (StringUtils.isEmpty(summaryNo)) {
+                continue;
+            }
+            String trimmed = summaryNo.trim();
+            List<Long> encounterIds = encounterIdsBySummaryNo.get(trimmed);
+            if (encounterIds == null || encounterIds.isEmpty()) {
+                continue;
+            }
+            boolean visible = false;
+            for (Long encounterId : encounterIds) {
+                if (visibleEncounterIds.contains(encounterId)) {
+                    visible = true;
+                    break;
+                }
+            }
+            // 同号任一发放行就诊落在管辖病区即纳入
+            if (visible) {
+                retained.add(trimmed);
+            }
+        }
+        return retained;
+    }
+
+    /**
      * 解析当前操作者管辖病区下可见的汇总单号白名单。
      *
      * <p>路径：管辖启用病区 → WARD 轨迹就诊 → 发放行 {@code summary_no} 去重。
      * 无管辖病区或病区下无汇总发放行时返回空列表（调用方须空页/拒绝，禁止回落全院）。</p>
+     *
+     * <p>仅供发送/撤销等写前批量门控复用；列表 IF-02 须走
+     * {@link #retainSummaryNosVisibleUnderManagedWards}（先时段候选）。</p>
      *
      * @return 可见汇总单号；永不为 {@code null}
      */
@@ -1263,17 +1598,318 @@ public class NurseStationDispenseSummaryAppService {
         if (encounterIds.isEmpty()) {
             return List.of();
         }
-        return medicationDispenseQueryService.listDistinctSummaryNosByEncounterIds(encounterIds);
+        List<String> byWard = medicationDispenseQueryService.listDistinctSummaryNosByEncounterIds(encounterIds);
+        // 再按病区上级挂靠/登录科室对齐制单科室（发送/撤销与列表同口径）
+        return this.retainSummaryNosVisibleUnderNurseWardOrganizations(byWard);
     }
 
     /**
-     * 断言汇总单落在管辖病区可见范围（与 IF-IP-SUM-02 同口径；越权视为单不存在）。
+     * 断言汇总单可读：护士站按管辖病区 + 病区上级挂靠/登录科室=制单科室；麻醉站按登录科室=制单科室。
+     *
+     * <p>手麻岗常无护士病区管辖，若详情仍强制 {@link #assertSummaryNoVisibleUnderManagedWards}
+     * 会误报「汇总单不存在或已失效」。详情与列表同口径按制单科室门控，不写死 AA。</p>
+     *
+     * @param summaryNo                     汇总单号
+     * @param surgeryAnesthWorkstationScope true=麻醉站按登录科室校验
+     * @throws BusinessException EX-IP-SUM-103 不可见或不存在
+     */
+    private void assertSummaryNoReadable(String summaryNo, Boolean surgeryAnesthWorkstationScope) {
+        // 麻醉站：登录科室必须等于制单 consuming_organization_id
+        if (Boolean.TRUE.equals(surgeryAnesthWorkstationScope)) {
+            this.assertSummaryNoVisibleUnderLoginOrganization(summaryNo);
+            return;
+        }
+        // 护士站：先管辖病区就诊，再病区上级挂靠/登录与制单一致
+        this.assertSummaryNoVisibleUnderManagedWards(summaryNo);
+        List<String> orgVisible = this.retainSummaryNosVisibleUnderNurseWardOrganizations(
+            List.of(summaryNo.trim()));
+        if (orgVisible.isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_SUM_103,
+                "汇总单不存在或已失效，请刷新");
+        }
+    }
+
+    /**
+     * 断言汇总单落在当前登录科室可见范围（麻醉工作站详情 / 摆药查询）。
+     *
+     * @param summaryNo 汇总单号
+     * @throws BusinessException EX-IP-SUM-103 未解析登录科室、单不存在或科室未命中
+     */
+    private void assertSummaryNoVisibleUnderLoginOrganization(String summaryNo) {
+        if (StringUtils.isEmpty(summaryNo)) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_SUM_103,
+                "汇总单不存在或已失效，请刷新");
+        }
+        List<String> visible = this.retainSummaryNosVisibleUnderLoginOrganization(
+            List.of(summaryNo.trim()));
+        if (visible.isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_SUM_103,
+                "汇总单不存在或已失效，请刷新");
+        }
+    }
+
+    /**
+     * 候选汇总单号 ∩ 当前登录科室（Supply {@code consuming_organization_id}，制单时写入）。
+     *
+     * <p>登录科室无法解析时返回空（禁止无门控放行）。历史单 {@code consuming_organization_id} 为空不纳入。</p>
+     *
+     * @param candidateSummaryNos 候选单号
+     * @return 命中单号（保持候选序）
+     */
+    private List<String> retainSummaryNosVisibleUnderLoginOrganization(List<String> candidateSummaryNos) {
+        Long loginOrganizationId = managedOrganizationIdsResolver.resolveOrganizationUnitIdForQuery();
+        if (loginOrganizationId == null) {
+            return List.of();
+        }
+        return this.retainSummaryNosVisibleUnderOrganizationIds(
+            candidateSummaryNos, Set.of(loginOrganizationId));
+    }
+
+    /**
+     * 护士站：候选汇总单号 ∩ 病区上级挂靠科室（或当前登录科室）。
+     *
+     * <p>口径：管辖病区主挂靠/servedOrganizationIds 为「病区上级科室」；制单科室不在该集合且亦非当前登录科室
+     * （如麻醉室制单）则不展示。当前登录科室纳入是为护士站自身制单仍可见，不写死科室名。</p>
+     *
+     * @param candidateSummaryNos 已按管辖病区就诊收窄的候选单号
+     * @return 制单科室命中单号（保序）
+     */
+    private List<String> retainSummaryNosVisibleUnderNurseWardOrganizations(List<String> candidateSummaryNos) {
+        Set<Long> allowedOrgIds = this.resolveNurseWardApplicantOrganizationIds();
+        if (allowedOrgIds.isEmpty()) {
+            return List.of();
+        }
+        return this.retainSummaryNosVisibleUnderOrganizationIds(candidateSummaryNos, allowedOrgIds);
+    }
+
+    /**
+     * 解析护士站汇总/退药允许的制单科室：管辖病区上级挂靠 ∪ 当前登录科室。
+     *
+     * @return 允许的 {@code adm_organization.id}；无病区且无登录时 empty
+     */
+    private Set<Long> resolveNurseWardApplicantOrganizationIds() {
+        LinkedHashSet<Long> allowed = new LinkedHashSet<>();
+        List<Location> managedWards = managedWardLocationIdsResolver.listManagedActiveWardsOrEmpty();
+        // 病区上级/挂靠科室（主挂靠 + type_json servedOrganizationIds）
+        List<Long> wardOrgIds = locationQueryService.collectOrganizationIdsServedByWards(managedWards);
+        if (wardOrgIds != null) {
+            for (Long organizationId : wardOrgIds) {
+                if (organizationId != null) {
+                    allowed.add(organizationId);
+                }
+            }
+        }
+        // 当前登录科室：护士站自己点的汇总仍可见（制单常写护士站而非病区临床科）
+        Long loginOrganizationId = managedOrganizationIdsResolver.resolveOrganizationUnitIdForQuery();
+        if (loginOrganizationId != null) {
+            allowed.add(loginOrganizationId);
+        }
+        return allowed;
+    }
+
+    /**
+     * 候选汇总单号 ∩ 允许的制单科室集合（{@code consuming_organization_id}）。
+     *
+     * <p>历史单无 {@code consuming_organization_id} 不纳入（禁止无科室放行）。</p>
+     *
+     * @param candidateSummaryNos 候选单号
+     * @param allowedOrganizationIds 允许的制单科室；空则全丢
+     * @return 命中单号（保序）
+     */
+    private List<String> retainSummaryNosVisibleUnderOrganizationIds(
+        List<String> candidateSummaryNos,
+        Set<Long> allowedOrganizationIds) {
+        if (candidateSummaryNos == null || candidateSummaryNos.isEmpty()) {
+            return List.of();
+        }
+        if (allowedOrganizationIds == null || allowedOrganizationIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> trimmedCandidates = new ArrayList<>();
+        for (String summaryNo : candidateSummaryNos) {
+            if (StringUtils.isEmpty(summaryNo)) {
+                continue;
+            }
+            trimmedCandidates.add(summaryNo.trim());
+        }
+        if (trimmedCandidates.isEmpty()) {
+            return List.of();
+        }
+        SupplyByBusNoBatchQuery batchQuery = new SupplyByBusNoBatchQuery();
+        batchQuery.setBusNoList(trimmedCandidates);
+        List<SupplyRequestModel> supplyLines = supplyRequestQueryService.getSupplyByBusNoBatch(batchQuery);
+        Set<String> matchedBusNos = new HashSet<>();
+        if (supplyLines != null) {
+            for (SupplyRequestModel line : supplyLines) {
+                if (line == null || StringUtils.isEmpty(line.getBusNo())) {
+                    continue;
+                }
+                if (!SupplyType.MEDICATION_SUMMARY_ORDER.getCode().equals(line.getTypeEnum())) {
+                    continue;
+                }
+                // 制单科室命中允许集合才保留
+                if (line.getConsumingOrganizationId() != null
+                    && allowedOrganizationIds.contains(line.getConsumingOrganizationId())) {
+                    matchedBusNos.add(line.getBusNo().trim());
+                }
+            }
+        }
+        List<String> retained = new ArrayList<>();
+        for (String summaryNo : trimmedCandidates) {
+            if (matchedBusNos.contains(summaryNo)) {
+                retained.add(summaryNo);
+            }
+        }
+        return retained;
+    }
+
+    /**
+     * 断言汇总单落在管辖病区可见范围（与 IF-IP-SUM-02 护士站同口径；越权视为单不存在）。
+     *
+     * <p>按单号反查发放行就诊，再与管辖病区 WARD 轨迹求交；禁止为单号断言重建全病区 summaryNo 白名单。</p>
      *
      * @param summaryNo 汇总单号
      * @throws BusinessException EX-IP-SUM-103 不可见或不存在
      */
     private void assertSummaryNoVisibleUnderManagedWards(String summaryNo) {
-        this.assertSummaryNoInVisibleSet(summaryNo, new HashSet<>(this.resolveManagedWardVisibleSummaryNos()));
+        if (StringUtils.isEmpty(summaryNo)) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_SUM_103,
+                "汇总单不存在或已失效，请刷新");
+        }
+        List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
+        if (managedWardIds == null || managedWardIds.isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_SUM_103,
+                "汇总单不存在或已失效，请刷新");
+        }
+        List<MedicationDispenseSummaryItemQueryModel> dispenseRows =
+            medicationDispenseQueryService.listMedicationDispensesBySummaryNo(summaryNo.trim());
+        List<Long> encounterIds = this.collectEncounterIdsFromSummaryItems(dispenseRows);
+        if (encounterIds.isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_SUM_103,
+                "汇总单不存在或已失效，请刷新");
+        }
+        if (!encounterQueryService.anyEncounterBelongsToWardLocations(encounterIds, managedWardIds)) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_SUM_103,
+                "汇总单不存在或已失效，请刷新");
+        }
+    }
+
+    /**
+     * 候选汇总单号按麻醉申请范围收窄（BR-IP-SUM-018）：true=仅含 AA 药嘱行的单；false/空=排除含 AA 的单。
+     *
+     * @param candidateSummaryNos 候选单号
+     * @param anesthesiaApplyOnly true=仅麻醉；false/空=排除麻醉
+     * @return 收窄后单号（保序）；永不为 null
+     */
+    private List<String> retainSummaryNosByAnesthesiaApplyScope(
+        List<String> candidateSummaryNos,
+        Boolean anesthesiaApplyOnly) {
+        if (candidateSummaryNos == null || candidateSummaryNos.isEmpty()) {
+            return List.of();
+        }
+        boolean onlyAnesth = Boolean.TRUE.equals(anesthesiaApplyOnly);
+        Map<String, Boolean> anesthBySummaryNo = this.indexAnesthesiaApplyFlagBySummaryNos(candidateSummaryNos);
+        List<String> retained = new ArrayList<>();
+        for (String summaryNo : candidateSummaryNos) {
+            if (StringUtils.isEmpty(summaryNo)) {
+                continue;
+            }
+            String trimmed = summaryNo.trim();
+            boolean isAnesth = Boolean.TRUE.equals(anesthBySummaryNo.get(trimmed));
+            // onlyAnesth=true 保留麻醉汇总；默认保留非麻醉
+            if (isAnesth == onlyAnesth) {
+                retained.add(trimmed);
+            }
+        }
+        return retained;
+    }
+
+    /**
+     * 汇总单是否含麻醉申请药品（任一行药嘱方号 AA 前缀即视为麻醉申请汇总）。
+     *
+     * @param summaryNo 汇总单号
+     * @return true=含麻醉申请药品
+     */
+    private boolean isAnesthesiaApplySummary(String summaryNo) {
+        if (StringUtils.isEmpty(summaryNo)) {
+            return false;
+        }
+        Map<String, Boolean> flagByNo = this.indexAnesthesiaApplyFlagBySummaryNos(List.of(summaryNo.trim()));
+        return Boolean.TRUE.equals(flagByNo.get(summaryNo.trim()));
+    }
+
+    /**
+     * 批量判断汇总单是否含麻醉申请药品（发放行 medReq → prescriptionNo AA 前缀）。
+     *
+     * @param summaryNos 汇总单号
+     * @return 单号 → 是否麻醉申请汇总；缺省 false
+     */
+    private Map<String, Boolean> indexAnesthesiaApplyFlagBySummaryNos(List<String> summaryNos) {
+        Map<String, Boolean> result = new HashMap<>();
+        if (summaryNos == null || summaryNos.isEmpty()) {
+            return result;
+        }
+        for (String summaryNo : summaryNos) {
+            if (StringUtils.isNotEmpty(summaryNo)) {
+                result.put(summaryNo.trim(), Boolean.FALSE);
+            }
+        }
+        List<MedicationDispenseSummaryItemQueryModel> dispenseRows =
+            medicationDispenseQueryService.listMedicationDispensesBySummaryNos(summaryNos);
+        if (dispenseRows == null || dispenseRows.isEmpty()) {
+            return result;
+        }
+        LinkedHashSet<Long> medReqIds = new LinkedHashSet<>();
+        Map<String, LinkedHashSet<Long>> medReqIdsBySummaryNo = new HashMap<>();
+        for (MedicationDispenseSummaryItemQueryModel item : dispenseRows) {
+            if (item == null || StringUtils.isEmpty(item.getSummaryNo()) || item.getMedReqId() == null) {
+                continue;
+            }
+            String summaryNo = item.getSummaryNo().trim();
+            medReqIds.add(item.getMedReqId());
+            LinkedHashSet<Long> bucket = medReqIdsBySummaryNo.get(summaryNo);
+            if (bucket == null) {
+                bucket = new LinkedHashSet<>();
+                medReqIdsBySummaryNo.put(summaryNo, bucket);
+            }
+            bucket.add(item.getMedReqId());
+        }
+        Map<Long, MedicationRequestListQueryModel> medReqById = new HashMap<>();
+        if (!medReqIds.isEmpty()) {
+            List<MedicationRequestListQueryModel> medRows =
+                medicationRequestQueryService.listMedicationRequestListModelsByIds(new ArrayList<>(medReqIds));
+            if (medRows != null) {
+                for (MedicationRequestListQueryModel med : medRows) {
+                    if (med != null && med.getId() != null) {
+                        medReqById.put(med.getId(), med);
+                    }
+                }
+            }
+        }
+        for (Map.Entry<String, LinkedHashSet<Long>> entry : medReqIdsBySummaryNo.entrySet()) {
+            boolean hit = false;
+            for (Long medReqId : entry.getValue()) {
+                MedicationRequestListQueryModel med = medReqById.get(medReqId);
+                String prescriptionNo = null;
+                if (med != null) {
+                    prescriptionNo = med.getPrescriptionNo();
+                }
+                // 任一方号 AA → 整单视为麻醉申请汇总
+                if (anesthesiaApplyScopeSupport.matchesAnesthesiaApply(prescriptionNo)) {
+                    hit = true;
+                    break;
+                }
+            }
+            result.put(entry.getKey(), hit);
+        }
+        return result;
     }
 
     /**
@@ -1298,10 +1934,10 @@ public class NurseStationDispenseSummaryAppService {
     }
 
     /**
-     * 为汇总单头回填申领科室（病区主挂靠科室名；打印 IF-IP-SUM-07 依赖）。
+     * 为汇总单头回填申领科室（申请方登录科室；历史单回落病区；打印 IF-IP-SUM-07 依赖）。
      *
      * @param header    已装配的单头；null 时跳过
-     * @param summaryNo 汇总单号（用于反查发放行就诊）
+     * @param summaryNo 汇总单号（用于历史回落反查发放行就诊）
      */
     private void enrichSlipHeaderApplicantDepartment(
         NurseStationDispenseSummarySlipHeaderDto header,
@@ -1309,6 +1945,14 @@ public class NurseStationDispenseSummaryAppService {
         if (header == null || StringUtils.isEmpty(summaryNo)) {
             return;
         }
+        // Pre：优先单据记下的登录科室（麻醉室申请应显示麻醉室，而非患者病区科室）
+        String loginDeptName = this.resolveApplicantLoginDepartmentName(
+            header.getApplicantId(), header.getConsumingOrganizationId());
+        if (StringUtils.isNotEmpty(loginDeptName)) {
+            header.setApplicantDepartmentName(loginDeptName);
+            return;
+        }
+        // 历史单无 consumingOrganizationId：回落病区主挂靠科室
         List<MedicationDispenseSummaryItemQueryModel> dispenseRows =
             medicationDispenseQueryService.listMedicationDispensesBySummaryNo(summaryNo);
         List<Long> encounterIds = this.collectEncounterIdsFromSummaryItems(dispenseRows);
@@ -1317,7 +1961,9 @@ public class NurseStationDispenseSummaryAppService {
     }
 
     /**
-     * 为当前页汇总单头批量回填申领科室（列表 IF-IP-SUM-02；按页规模逐单解析）。
+     * 为当前页汇总单头批量回填申领科室（列表 IF-IP-SUM-02；申请方登录科室优先）。
+     *
+     * <p>一次按页内单号批量解析登录科室名；仅历史空 consuming 的单再走病区回落，避免逐单 N+1。</p>
      *
      * @param rows 单头列表；null/空跳过
      */
@@ -1325,11 +1971,94 @@ public class NurseStationDispenseSummaryAppService {
         if (rows == null || rows.isEmpty()) {
             return;
         }
+        LinkedHashSet<Long> organizationIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> fallbackApplicantIds = new LinkedHashSet<>();
+        for (NurseStationDispenseSummarySlipHeaderDto row : rows) {
+            if (row == null) {
+                continue;
+            }
+            if (row.getConsumingOrganizationId() != null) {
+                organizationIds.add(row.getConsumingOrganizationId());
+            } else if (row.getApplicantId() != null) {
+                fallbackApplicantIds.add(row.getApplicantId());
+            }
+        }
+        Map<Long, Long> orgIdByApplicantId = new HashMap<>();
+        if (!fallbackApplicantIds.isEmpty()) {
+            for (Long applicantId : fallbackApplicantIds) {
+                Practitioner applicant = practitionerQueryService.findById(applicantId);
+                // 申领人默认登录科室可回落为展示名
+                if (applicant != null && applicant.getOrgId() != null) {
+                    orgIdByApplicantId.put(applicantId, applicant.getOrgId());
+                    organizationIds.add(applicant.getOrgId());
+                }
+            }
+        }
+        Map<Long, String> organizationNameById = Map.of();
+        if (!organizationIds.isEmpty()) {
+            organizationNameById = organizationQueryService.mapNamesByIds(organizationIds);
+        }
+        List<String> needWardFallbackSummaryNos = new ArrayList<>();
         for (NurseStationDispenseSummarySlipHeaderDto row : rows) {
             if (row == null || StringUtils.isEmpty(row.getBusNo())) {
                 continue;
             }
-            this.enrichSlipHeaderApplicantDepartment(row, row.getBusNo());
+            Long organizationId = row.getConsumingOrganizationId();
+            // 单据未记登录科室：尝试申领人默认科室
+            if (organizationId == null && row.getApplicantId() != null) {
+                organizationId = orgIdByApplicantId.get(row.getApplicantId());
+            }
+            String name = null;
+            if (organizationId != null) {
+                name = organizationNameById.get(organizationId);
+            }
+            if (StringUtils.isNotEmpty(name)) {
+                row.setApplicantDepartmentName(name.trim());
+            } else {
+                row.setApplicantDepartmentName("");
+                needWardFallbackSummaryNos.add(row.getBusNo().trim());
+            }
+        }
+        // 仍无法解析：按病区主挂靠科室回落（仅历史脏数据）
+        if (needWardFallbackSummaryNos.isEmpty()) {
+            return;
+        }
+        List<MedicationDispenseSummaryItemQueryModel> dispenseRows =
+            medicationDispenseQueryService.listMedicationDispensesBySummaryNos(needWardFallbackSummaryNos);
+        Map<String, List<Long>> encounterIdsBySummaryNo = new HashMap<>();
+        for (String summaryNo : needWardFallbackSummaryNos) {
+            encounterIdsBySummaryNo.put(summaryNo, new ArrayList<>());
+        }
+        for (MedicationDispenseSummaryItemQueryModel item : dispenseRows) {
+            if (item == null || StringUtils.isEmpty(item.getSummaryNo()) || item.getEncounterId() == null) {
+                continue;
+            }
+            String summaryNo = item.getSummaryNo().trim();
+            List<Long> bucket = encounterIdsBySummaryNo.get(summaryNo);
+            if (bucket == null) {
+                continue;
+            }
+            if (!bucket.contains(item.getEncounterId())) {
+                bucket.add(item.getEncounterId());
+            }
+        }
+        Map<String, String> wardDeptBySummaryNo =
+            medicationSummaryApplicantDepartmentResolver.resolveNamesByEncounterIdGroups(
+                encounterIdsBySummaryNo);
+        for (NurseStationDispenseSummarySlipHeaderDto row : rows) {
+            if (row == null || StringUtils.isEmpty(row.getBusNo())) {
+                continue;
+            }
+            // 已有登录科室名：不覆盖
+            if (StringUtils.isNotEmpty(row.getApplicantDepartmentName())) {
+                continue;
+            }
+            String wardName = wardDeptBySummaryNo.get(row.getBusNo().trim());
+            if (wardName == null) {
+                row.setApplicantDepartmentName("");
+            } else {
+                row.setApplicantDepartmentName(wardName);
+            }
         }
     }
 
@@ -1414,23 +2143,102 @@ public class NurseStationDispenseSummaryAppService {
      * @param encounterIds 待校验就诊 id
      * @throws BusinessException 空列表或含不可见就诊
      */
-    private void requireVisibleEncounters(List<Long> encounterIds) {
+    private void requireVisibleEncounters(List<Long> encounterIds, Boolean surgeryAnesthWorkstationScope) {
         if (encounterIds == null || encounterIds.isEmpty()) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_SUM_101,
                 "请先选择患者或无权访问");
         }
-        List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
-        InpatientEncounterPageQuery query = nurseStationDispenseSummaryMapper.toInpatientEncounterPageQuery(
-            encounterIds, managedWardIds);
         List<InpatientEncounterContextQueryModel> visibleRows =
-            EncounterContextReader.listInpatientEncounterContexts(query);
+            this.listVisibleEncounterRowsForDispenseSummary(encounterIds, surgeryAnesthWorkstationScope);
         List<Long> visibleEncounterIds = this.retainRequestedVisibleEncounterIds(encounterIds, visibleRows);
         if (visibleEncounterIds.size() != encounterIds.size()) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_SUM_101,
                 "请先选择患者或无权访问");
         }
+    }
+
+    /**
+     * 汇总读/写可见就诊：护士病区岗，或麻醉站手麻科室旁路。
+     *
+     * @param requestedEncounterIds          请求就诊
+     * @param surgeryAnesthWorkstationScope  true=手麻科室
+     * @return 可见就诊读模型
+     */
+    private List<InpatientEncounterContextQueryModel> listVisibleEncounterRowsForDispenseSummary(
+        List<Long> requestedEncounterIds,
+        Boolean surgeryAnesthWorkstationScope) {
+        // 麻醉工作站：入院科室 ∈ 手麻配置，不依赖护士病区
+        if (Boolean.TRUE.equals(surgeryAnesthWorkstationScope)) {
+            Long practitionerId = currentPractitionerResolver.requirePractitionerId(
+                InpatientSurgeryWorkstationConstants.EX_IP_SUR_WS_101,
+                "未绑定医务人员，无法查看麻醉发退药");
+            List<Long> orgIds = surgeryAnesthWorkstationOrgScopeSupport.requireSurgeryAnesthOrganizationIds(
+                practitionerId, InpatientSurgeryWorkstationConstants.EX_IP_SUR_WS_102);
+            InpatientEncounterPageQuery orgQuery = new InpatientEncounterPageQuery();
+            orgQuery.setOrganizationIds(orgIds);
+            orgQuery.setEncounterIdsIn(requestedEncounterIds);
+            List<InpatientEncounterContextQueryModel> orgVisible =
+                EncounterContextReader.listInpatientEncounterContexts(orgQuery);
+            if (orgVisible == null) {
+                return new ArrayList<>();
+            }
+            return orgVisible;
+        }
+        List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
+        InpatientEncounterPageQuery query = nurseStationDispenseSummaryMapper.toInpatientEncounterPageQuery(
+            requestedEncounterIds, managedWardIds);
+        List<InpatientEncounterContextQueryModel> visibleRows =
+            EncounterContextReader.listInpatientEncounterContexts(query);
+        if (visibleRows == null) {
+            return new ArrayList<>();
+        }
+        return visibleRows;
+    }
+
+    /**
+     * 候选汇总单号 ∩ 指定就诊（麻醉站选中患者）。
+     *
+     * @param candidateSummaryNos 时段候选单号
+     * @param encounterIds        选中就诊
+     * @return 命中单号（保持候选序）
+     */
+    private List<String> retainSummaryNosVisibleUnderEncounterIds(
+        List<String> candidateSummaryNos,
+        List<Long> encounterIds) {
+        if (candidateSummaryNos == null || candidateSummaryNos.isEmpty()) {
+            return List.of();
+        }
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> encounterIdSet = new HashSet<>(encounterIds);
+        Map<String, List<Long>> encounterIdsBySummaryNo =
+            medicationDispenseQueryService.indexEncounterIdsBySummaryNos(candidateSummaryNos);
+        List<String> retained = new ArrayList<>();
+        for (String summaryNo : candidateSummaryNos) {
+            if (StringUtils.isEmpty(summaryNo)) {
+                continue;
+            }
+            String trimmed = summaryNo.trim();
+            List<Long> slipEncounterIds = encounterIdsBySummaryNo.get(trimmed);
+            if (slipEncounterIds == null || slipEncounterIds.isEmpty()) {
+                continue;
+            }
+            boolean hit = false;
+            for (Long encounterId : slipEncounterIds) {
+                if (encounterIdSet.contains(encounterId)) {
+                    hit = true;
+                    break;
+                }
+            }
+            // 同号任一发放行就诊命中选中患者即纳入
+            if (hit) {
+                retained.add(trimmed);
+            }
+        }
+        return retained;
     }
 
     /**

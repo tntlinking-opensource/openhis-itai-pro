@@ -5,6 +5,7 @@
 package com.zxplat.application.inventory.documentdetail.support;
 
 import com.zxplat.application.inventory.documentdetail.request.DocumentDetailFilterRequest;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
 import com.zxplat.application.shared.inventory.InventoryCatalogFilter;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
@@ -164,6 +165,16 @@ public class DocumentDetailQueryAssembler {
         query.setTenantId(tenantId);
         query.setSourceLocationId(request.getSourceLocationId());
         query.setPurposeLocationId(request.getPurposeLocationId());
+        Long sidebarStore = InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+            request.getLocationStoreId(),
+            request.getSourceLocationStoreId(),
+            request.getPurposeLocationStoreId());
+        if (sidebarStore != null) {
+            query.setLocationStoreId(sidebarStore);
+        } else {
+            query.setSourceLocationStoreId(request.getSourceLocationStoreId());
+            query.setPurposeLocationStoreId(request.getPurposeLocationStoreId());
+        }
         // Asm：供应商等值筛；空则该维不过滤
         query.setSupplierId(request.getSupplierId());
         query.setItemTable(this.normalizeOptionalItemTable(request.getItemTable()));

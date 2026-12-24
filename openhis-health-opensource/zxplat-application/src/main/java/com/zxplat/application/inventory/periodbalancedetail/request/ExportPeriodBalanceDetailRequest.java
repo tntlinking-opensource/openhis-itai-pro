@@ -49,6 +49,11 @@ public class ExportPeriodBalanceDetailRequest extends AbstractPageQuery {
     @Schema(description = "账平筛选：true 仅账平，false 仅不平，null 不过滤")
     private Boolean isBalance;
 
+    /** 货位主键；空则该维不过滤。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "货位主键 locationStoreId")
+    private Long locationStoreId;
+
     /**
      * 前端下发的导出列；空则导出全部动态列。
      */

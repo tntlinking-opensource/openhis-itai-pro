@@ -35,5 +35,7 @@ public class RefundDispensedMedicationCommand extends BatchCommand<RefundDispens
         private Long practitionerId;
         /** 退药原因手写文本（可选；写入 {@code support_info} 承载展示）。 */
         private String reasonText;
+        /** 退药时扫入的追溯码；非空则覆盖待退行 {@code trace_no}。 */
+        private String traceNo;
     }
 }

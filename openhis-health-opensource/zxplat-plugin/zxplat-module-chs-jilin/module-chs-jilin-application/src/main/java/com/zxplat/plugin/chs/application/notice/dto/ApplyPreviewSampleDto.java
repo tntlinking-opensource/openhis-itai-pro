@@ -21,6 +21,9 @@ public class ApplyPreviewSampleDto {
     /** 项目码。 */
     private String projectCode;
 
+    /** 目录/项目名称。 */
+    private String hilistName;
+
     /** 影响摘要。 */
     private String effectSummary;
 }

@@ -4,6 +4,7 @@
  */
 package com.zxplat.framework.audit.infrastructure;
 
+import com.zxplat.framework.audit.config.FrameworkAuditAsyncConfiguration;
 import com.zxplat.framework.audit.domain.AuditLog;
 import com.zxplat.framework.audit.infrastructure.repository.AuditLogRepository;
 import com.zxplat.framework.core.application.util.JsonUtils;
@@ -21,6 +22,8 @@ import java.util.Map;
  * 审计存储实现（{@link IAuditingStore}）。
  * <p>
  * 将 {@link AuditLogInfo} 异步写入 {@code zxplat_audit_logs}，避免阻塞主业务事务。
+ * 必须绑定 {@link FrameworkAuditAsyncConfiguration#EXECUTOR_BEAN_NAME} 有界池：裸 {@code @Async}
+ * 会无界开线程并与业务抢 Hikari，业务高峰可导致整站拿不到连接（含登录）。
  * </p>
  */
 @Service
@@ -40,10 +43,12 @@ public class AuditLogService implements IAuditingStore {
     /**
      * 异步落库一条审计记录；失败只打错误日志，不向外抛以免影响调用方。
      *
+     * <p>队列满时由审计线程池丢弃最旧任务，宁可少记审计，不可拖垮业务连接池。</p>
+     *
      * @param info 框架采集的审计快照
      */
     @Override
-    @Async
+    @Async(FrameworkAuditAsyncConfiguration.EXECUTOR_BEAN_NAME)
     public void save(AuditLogInfo info) {
         try {
             persistAuditLog(info);
@@ -86,8 +91,18 @@ public class AuditLogService implements IAuditingStore {
      */
     private static String buildChangesJson(String oldState, String newState) {
         Map<String, String> map = new HashMap<>();
-        map.put("old", oldState != null ? oldState : "");
-        map.put("new", newState != null ? newState : "");
+        String oldValue = "";
+        // 空快照记为空串，保证 JSON 键齐全便于检索
+        if (oldState != null) {
+            oldValue = oldState;
+        }
+        String newValue = "";
+        if (newState != null) {
+            newValue = newState;
+        }
+        map.put("old", oldValue);
+        map.put("new", newValue);
         return JsonUtils.toJson(map);
     }
 }
+

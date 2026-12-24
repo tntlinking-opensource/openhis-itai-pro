@@ -13,6 +13,6 @@ public class ValidateDocumentRequest {
 
     /** 文书主键 id */
     private Long documentId;
-    /** Tiptap/ProseMirror 正文 JSON */
+    /** 正文 JSON（Canvas 信封） */
     private String content;
 }

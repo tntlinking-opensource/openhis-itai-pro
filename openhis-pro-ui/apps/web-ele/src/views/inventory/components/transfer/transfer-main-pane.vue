@@ -120,7 +120,7 @@ import {
   createInventoryQtyUnitColumn,
   handleWarehouseNonInboundUnitBandChanged,
   hydrateInventoryDetailLineQtyForGrid,
-  INV_DOC_HEAD_FORM_GRID_CLASS,
+  INV_DOC_HEAD_FORM_GRID_CLASS_6,
   INV_DOC_HEAD_SECTION_CLASS,
   isPresentItemId,
   scheduleInventoryProductPickFocus,
@@ -142,7 +142,6 @@ import {
   resolveDefaultInventoryItemTableType,
   resolveDefaultPractitionerIdForSelect,
   resolveDocHeadProductPickLocationId,
-  resolveFirstRealLocationIdFromInitOptions,
   resolveInvDocApprovedByName,
   resolveInvDocPreparedByName,
   resolveInvDocPrintApplyTimeText,
@@ -158,7 +157,17 @@ import {
   resolveInvPrintProductBusNo,
 } from '#/utils/print/print-inv-document';
 import { resolvePrintHospitalName } from '#/utils/print/resolve-print-hospital-name';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { useUserStore } from '@zxplat/stores';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  reloadInvDocGridColumns,
+  useInvDocLineWarehouseStoreOptions,
+} from '#/utils/inventory/inv-doc-line-location-store';
 
 defineOptions({ name: 'InventoryTransferMainPane' });
 
@@ -194,6 +203,9 @@ interface TransferPreviewRow {
   lotNumber: string;
   traceNo: string;
   remake: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
 }
 
 interface Props {
@@ -323,54 +335,40 @@ const purposeLocationLabel = computed(() => {
 /** 科室「调出/调入科室药房」字数更长，加宽 label，避免折行叠字。 */
 const headFormLabelWidth = computed(() => (isDepartmentDomain.value ? '120px' : '96px'));
 
-/** 单头调出库位：科室/药房用药房选项，药库用库房选项（平级调拨）。 */
+/** 单头调出库位：允许同库换货位，故不再互斥排除。 */
 const sourceLocationOptions = computed(() => {
-  const base =
-    isDepartmentDomain.value || isPharmacyDomain.value
-      ? props.pharmacyOptions
-      : props.warehouseOptions;
-  return filterTransferLocationOptionsExcluding(base, purposeLocationId.value);
+  if (isDepartmentDomain.value || isPharmacyDomain.value) {
+    return props.pharmacyOptions;
+  }
+  return props.warehouseOptions;
 });
 
-/** 单头调入库位：与调出同级；排除已选调出库位。 */
+/** 单头调入库位：与调出同级；同库不同货位允许。 */
 const purposeLocationOptions = computed(() => {
-  const base =
-    isDepartmentDomain.value || isPharmacyDomain.value
-      ? props.pharmacyOptions
-      : props.warehouseOptions;
-  return filterTransferLocationOptionsExcluding(base, sourceLocationId.value);
+  if (isDepartmentDomain.value || isPharmacyDomain.value) {
+    return props.pharmacyOptions;
+  }
+  return props.warehouseOptions;
 });
 
-const transferSameLocationWarning = computed(() => {
-  if (isDepartmentDomain.value) return '调出科室药房与调入科室药房不能相同';
-  if (isPharmacyDomain.value) return '调出药房与调入药房不能相同';
-  return '调出药库与调入药库不能相同';
+/** 同库且同货位（或皆无货位）时的拒绝文案。 */
+const transferSameEndpointWarning = computed(() => {
+  if (isDepartmentDomain.value) return '调出与调入不能为同一科室药房同一货位';
+  if (isPharmacyDomain.value) return '调出与调入不能为同一药房同一货位';
+  return '调出与调入不能为同一药库同一货位';
 });
 
+/**
+ * 比较两个主键字符串是否同一业务 id。
+ *
+ * @param a 左侧 id
+ * @param b 右侧 id
+ */
 function isSameTransferLocationId(a?: null | number | string, b?: null | number | string): boolean {
   if (a === undefined || a === null || b === undefined || b === null) return false;
   const sa = String(a).trim();
   const sb = String(b).trim();
   return sa !== '' && sa === sb;
-}
-
-function filterTransferLocationOptionsExcluding(
-  options: ApiOptionItem[],
-  excludeId?: null | number | string,
-): ApiOptionItem[] {
-  if (excludeId === undefined || excludeId === null || String(excludeId).trim() === '') {
-    return options;
-  }
-  return options.filter((o) => !isSameTransferLocationId(o.value, excludeId));
-}
-
-function resolveDistinctLocationIdFromOptions(
-  options: ApiOptionItem[],
-  excludeId?: null | number | string,
-): number | string | undefined {
-  const filtered = filterTransferLocationOptionsExcluding(options, excludeId);
-  const id = resolveFirstRealLocationIdFromInitOptions(filtered);
-  return id === undefined ? undefined : id;
 }
 
 function transferLocationPoolOptions(): ApiOptionItem[] {
@@ -384,6 +382,35 @@ const headerBusNo = ref<string | undefined>(undefined);
 const originalBusNo = ref<string | undefined>(undefined);
 const sourceLocationId = ref<number | string | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+
+const lineStoreOptions = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: sourceLocationId,
+  purposeWarehouseId: purposeLocationId,
+});
+const {
+  sourceStoreOptions,
+  purposeStoreOptions,
+  sourceStoreColumnVisible,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  sourceHasActiveStores,
+  purposeHasActiveStores,
+  reloadStoreOptionsForWarehouse,
+  noteDetailLinesHaveStores,
+} = lineStoreOptions;
+
+/** 源/目的端点是否完全相同（同库且两侧均无启用货位时不可调拨）。 */
+function isSameTransferEndpoint(): boolean {
+  if (!isSameTransferLocationId(sourceLocationId.value, purposeLocationId.value)) {
+    return false;
+  }
+  // 有启用货位则可同库换货位；列常驻不再代表「有货位」
+  if (sourceHasActiveStores.value || purposeHasActiveStores.value) {
+    return false;
+  }
+  return true;
+}
+
 const headFormRef = ref<FormInstance>();
 
 const headFormModel = computed(() => ({
@@ -526,29 +553,42 @@ function syncRowFromProductPick(pick: Record<string, unknown>, row: TransferPrev
   row.lotNumber = inventoryPickStringField(pick, 'lotNumber');
   applyWarehouseNonInboundProductPickUnitsToRow(pick, row);
   row.sourceStockQuantity = resolveTransferSourceStockQtyFromPick(pick);
+  applyProductPickToInvDocLineLocationStores(pick, row);
   recalcTransferLineTotal(row);
 }
 
 function handleTransferUnitBandChanged(row: TransferPreviewRow) {
-  const newK = String(row.selectedBandKind ?? '')
-    .trim()
-    .toUpperCase();
+  // 先记下原带与源库存，等出库数量切带（可能强制 SPLIT）后再同源换算源库存
   const oldK = String(row.__prevBandKind ?? '')
     .trim()
     .toUpperCase();
   const bands = row.unitBands ?? [];
-  if (oldK && newK && oldK !== newK && oldK !== 'LEGACY' && newK !== 'LEGACY' && bands.length > 0) {
-    const nSource = convertInboundQtyBetweenBandKinds(row.sourceStockQuantity, oldK, newK, bands);
-    if (nSource !== undefined) {
-      row.sourceStockQuantity = nSource;
-    }
-  }
+  const prevSource = Number(row.sourceStockQuantity);
   handleWarehouseNonInboundUnitBandChanged(row, {
     getQty: () => Number(row.itemQuantity),
     setQty: (qty) => {
       row.itemQuantity = qty;
     },
-    onAfterChanged: () => recalcTransferLineTotal(row),
+    onAfterChanged: () => {
+      const finalK = String(row.selectedBandKind ?? '')
+        .trim()
+        .toUpperCase();
+      if (
+        oldK &&
+        finalK &&
+        oldK !== finalK &&
+        oldK !== 'LEGACY' &&
+        finalK !== 'LEGACY' &&
+        bands.length > 0 &&
+        Number.isFinite(prevSource)
+      ) {
+        const nSource = convertInboundQtyBetweenBandKinds(prevSource, oldK, finalK, bands);
+        if (nSource !== undefined) {
+          row.sourceStockQuantity = nSource;
+        }
+      }
+      recalcTransferLineTotal(row);
+    },
   });
 }
 
@@ -656,6 +696,12 @@ function mapDetailLineToGrid(
       }
     }
   }
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
   return row;
 }
 
@@ -671,7 +717,23 @@ function handleTransferProductPick(row: TransferPreviewRow) {
   scheduleInventoryProductPickFocus(transferGridEdit, row);
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+function resolveTransferGridColumns(): VxeGridPropTypes.Column[] {
+  const tail: VxeGridPropTypes.Column = {
+    slots: { default: 'action' },
+    title: '操作',
+    align: 'center',
+    fixed: 'right',
+    field: 'action',
+    width: 88,
+  };
+  const locationCols = buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: purposeStoreColumnVisible,
+    mode: 'both',
+  });
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -755,6 +817,7 @@ const columns: VxeGridPropTypes.Column[] = [
     minWidth: 140,
     editRender: { name: 'InventoryTraceNoCell', props: { maxlength: 512, clearable: true } },
   },
+  ...locationCols,
   {
     field: 'remake',
     title: '备注',
@@ -762,20 +825,17 @@ const columns: VxeGridPropTypes.Column[] = [
     editRender: { name: 'InventoryPersistElInput', props: { maxlength: 200, clearable: true } },
     showOverflow: true,
   },
-  {
-    slots: { default: 'action' },
-    title: '操作',
-    align: 'center',
-    fixed: 'right',
-    field: 'action',
-    width: 88,
-  },
-];
+  tail,
+  ];
+}
+
+const columns: VxeGridPropTypes.Column[] = resolveTransferGridColumns();
 
 const TRANSFER_EDITABLE_COLUMN_FIELDS = new Set([
   '_qtyUnit',
   'lotNumber',
   'medicinePick',
+  'purposeLocationStoreId',
   'remake',
   'traceNo',
 ]);
@@ -783,6 +843,7 @@ const TRANSFER_EDITABLE_COLUMN_FIELDS = new Set([
 const TRANSFER_EDIT_FIELD_ORDER = [
   'medicinePick',
   '_qtyUnit',
+  'purposeLocationStoreId',
   'lotNumber',
   'traceNo',
   'remake',
@@ -800,6 +861,7 @@ const TRANSFER_VERTICAL_NAV_FIELDS = new Set<TransferEditField>([
 const {
   Grid,
   gridApi,
+  gridOptions: transferGridOptions,
   bindGridWrap,
   gridEdit: transferGridEdit,
   collectGridRows,
@@ -819,6 +881,12 @@ const {
     hasProduct: (row) => isPresentItemId(row.itemId),
     isRowComplete: isTransferRowComplete,
   },
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  const next = resolveTransferGridColumns();
+  transferGridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
 });
 
 const { addItem: addTransferRow, deleteItem } = useInvDocGridRowOps({
@@ -859,12 +927,8 @@ function resetDetailForCreate() {
 
 async function addItem() {
   if (!documentEditable.value) return;
-  if (
-    !(await validateInventoryHeadFormFields(headFormRef.value, [
-      'sourceLocationId',
-      'purposeLocationId',
-    ]))
-  ) {
+  const headFields = ['sourceLocationId', 'purposeLocationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return;
   }
   await addTransferRow();
@@ -898,8 +962,13 @@ async function loadDetail(busNo: string, loadGen?: number) {
     headerBusNo.value = data.busNo;
     originalBusNo.value = data.originalBusNo ?? undefined;
     detailStatusEnum.value = normalizeStockOutStatusSort(data.statusEnum);
-    sourceLocationId.value = data.sourceLocationId ?? undefined;
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    sourceLocationId.value = preserveApiIdForRequest(data.sourceLocationId) ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    await Promise.all([
+      reloadStoreOptionsForWarehouse(sourceLocationId.value, 'source'),
+      reloadStoreOptionsForWarehouse(purposeLocationId.value, 'purpose'),
+    ]);
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     pinnedPractitionerOptions.value = [];
     pinPractitionerOption(
       data.practitionerId,
@@ -913,11 +982,14 @@ async function loadDetail(busNo: string, loadGen?: number) {
     headItemTableType.value = firstLineTable !== '' ? firstLineTable : firstItemTableTypeValue();
     headApplyTime.value = formatDateTime(new Date());
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchTransferGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    const nextCols = resolveTransferGridColumns();
+    transferGridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchTransferGridEditConfig();
   } catch {
     if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     void nextTick(() => {
@@ -965,6 +1037,7 @@ function buildLinesPayload(rows: TransferPreviewRow[]): TransferInLineDto[] | Tr
       totalPrice,
       remake: String(r.remake ?? '').trim() || undefined,
       occurrenceTime: resolveOccurrenceTimeForApi(),
+      ...packInvDocLineLocationStoresForApi(r),
     };
   });
 }
@@ -980,8 +1053,8 @@ function validateBeforeSave(rows: TransferPreviewRow[]): boolean {
     );
     return false;
   }
-  if (isSameTransferLocationId(sourceLocationId.value, purposeLocationId.value)) {
-    ElMessage.warning(transferSameLocationWarning.value);
+  if (isSameTransferEndpoint()) {
+    ElMessage.warning(transferSameEndpointWarning.value);
     return false;
   }
   if (!practitionerId.value) {
@@ -1415,19 +1488,16 @@ watch(
   { immediate: true },
 );
 
-watch(sourceLocationId, (src) => {
+watch(sourceLocationId, () => {
   if (!documentEditable.value) return;
-  if (!isSameTransferLocationId(src, purposeLocationId.value)) return;
-  const next = resolveDistinctLocationIdFromOptions(transferLocationPoolOptions(), src);
-  purposeLocationId.value = next;
-  ElMessage.warning(transferSameLocationWarning.value);
+  if (!isSameTransferEndpoint()) return;
+  ElMessage.warning(transferSameEndpointWarning.value);
 });
 
-watch(purposeLocationId, (purpose, oldPurpose) => {
+watch(purposeLocationId, () => {
   if (!documentEditable.value) return;
-  if (!isSameTransferLocationId(purpose, sourceLocationId.value)) return;
-  purposeLocationId.value = oldPurpose;
-  ElMessage.warning(transferSameLocationWarning.value);
+  if (!isSameTransferEndpoint()) return;
+  ElMessage.warning(transferSameEndpointWarning.value);
 });
 
 /** 解析下拉选项展示名 */
@@ -1548,12 +1618,16 @@ async function handlePrint(payload?: { preview?: boolean }) {
         @mousedown="transferGridEdit.onSurfaceMouseDown"
       >
         <div :class="INV_DOC_HEAD_SECTION_CLASS">
-          <SectionTitle :title="headSectionTitle" />
-          <div class="mt-1 flex flex-wrap items-center gap-2">
-            <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-            <span class="text-sm" style="color: var(--el-text-color-primary)">{{
-              headerStatusText || '—'
-            }}</span>
+          <div class="inv-doc-head-meta">
+            <SectionTitle :title="headSectionTitle" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText || '—'
+                }}</span>
+              </div>
+            </div>
           </div>
           <p
             v-if="isReadOnlyShell"
@@ -1569,7 +1643,7 @@ async function handlePrint(payload?: { preview?: boolean }) {
             :label-width="headFormLabelWidth"
             class="compact-head-form mt-1"
           >
-            <div :class="INV_DOC_HEAD_FORM_GRID_CLASS">
+            <div :class="INV_DOC_HEAD_FORM_GRID_CLASS_6">
               <ElFormItem label="单据号">
                 <ElInput :model-value="headerBusNo ?? ''" disabled placeholder="保存后生成" />
               </ElFormItem>

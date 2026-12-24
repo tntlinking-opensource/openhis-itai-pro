@@ -81,7 +81,7 @@ function summaryLine(item: AdviceDrugItem) {
 
 <style scoped>
 .collapsed-summary {
-  border: 1px dashed #cbd5e1;
+  border: 1px dashed #b0b5bf;
   border-radius: 8px;
   background: #f8fafc;
   padding: 8px 10px;

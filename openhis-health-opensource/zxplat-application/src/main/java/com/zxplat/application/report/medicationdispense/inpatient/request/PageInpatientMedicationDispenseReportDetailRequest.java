@@ -40,6 +40,11 @@ public class PageInpatientMedicationDispenseReportDetailRequest extends Abstract
     @JsonSerialize(using = ToStringSerializer.class)
     private Long pharmacyLocationId;
 
+    /** 药房货位主键。 */
+    @Schema(description = "药房货位主键 locationStoreId")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long locationStoreId;
+
     /** 项目类型多选。 */
     @Schema(description = "项目类型 code 多选")
     private List<String> medicationCategoryCodes;
@@ -78,4 +83,11 @@ public class PageInpatientMedicationDispenseReportDetailRequest extends Abstract
     @Schema(description = "开立/领用科室组织主键（随来源解释）")
     @JsonSerialize(using = ToStringSerializer.class)
     private Long organizationId;
+
+    /**
+     * 明细行合并模式：空/不传默认 {@code BY_DEFINITION}（患者源按就诊+品规[+单位]净合计）；
+     * 显式 {@code LINE} 不合并。科室领用源忽略。
+     */
+    @Schema(description = "行合并模式 LINE/BY_DEFINITION；空默认 BY_DEFINITION")
+    private String lineMergeMode;
 }

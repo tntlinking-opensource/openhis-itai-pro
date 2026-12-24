@@ -146,6 +146,8 @@ public class DocInventoryItemSnapshotDomainService {
         entity.setItemId(row.getItemId());
         entity.setChargeItemDefinitionId(row.getChargeItemDefinitionId());
         entity.setWarehouseId(row.getWarehouseId());
+        // 货位：自库存行快照时刻原样落库（可空）
+        entity.setLocationStoreId(row.getLocationStoreId());
         entity.setSupplierId(row.getSupplierId());
         entity.setProductBusNo(trimToNull(row.getProductBusNo()));
         entity.setName(row.getName().trim());

@@ -28,6 +28,7 @@ import {
 } from 'element-plus';
 
 import {
+  abandonClinicalUnsignedDraftsApi,
   approvePriceAdjustmentApi,
   checkInTransitForSubmitApi,
   loadClinicalOldPriceApi,
@@ -51,7 +52,11 @@ import { resolvePrintHospitalName } from '#/utils/print/resolve-print-hospital-n
 
 import PriceAdjustmentApproveDialog from './components/price-adjustment-approve-dialog.vue';
 import PriceAdjustmentLineLotExpand from './components/price-adjustment-line-lot-expand.vue';
-import type { PriceAdjustmentHeadForm, PriceAdjustmentLineRow } from './types';
+import type {
+  PriceAdjustmentDetailRow,
+  PriceAdjustmentHeadForm,
+  PriceAdjustmentLineRow,
+} from './types';
 import {
   isClinicalItemTable,
   isLogisticsItemTable,
@@ -98,6 +103,8 @@ const pickItemTable = ref('');
 const approveDialogVisible = ref(false);
 const approveDialogMode = ref<'approve' | 'reject'>('approve');
 const paneFlashActive = ref(false);
+/** 进/售价变更后抬升，驱动底部盈亏合计与展开区刷新（不必先保存） */
+const impactRevision = ref(0);
 /** 明细行数（与网格同步；避免 getFullData 非响应导致汇总「共 0 行」） */
 const displayLineCount = ref(0);
 let paneFlashTimer: ReturnType<typeof setTimeout> | undefined;
@@ -138,15 +145,117 @@ const resolvedPickItemTable = computed(() => {
   return String(props.itemTableTabOptions[0]?.value ?? '');
 });
 
-/** 盈亏汇总（进价 + 售价） */
+/** 可解析数字；空串/非法返回 undefined */
+function toFiniteNumber(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/**
+ * 按主行目标价 × 批号数量本地重算盈亏（与领域 BR-PRC-013 同公式）。
+ * 填完进/售价即可预览，无需先保存。
+ */
+function recalculateLineImpacts(row: PriceAdjustmentLineRow): boolean {
+  const details = row.details;
+  if (!details || details.length === 0) return false;
+  const newPurchase = toFiniteNumber(row.newPurchaseAmount);
+  const newSelling = toFiniteNumber(row.newSellingAmount);
+  let changed = false;
+  for (const detail of details) {
+    const qty = toFiniteNumber(detail.quantity);
+    const oldPurchase = toFiniteNumber(detail.oldPurchaseAmount);
+    const oldSelling = toFiniteNumber(detail.oldSellingAmount);
+    const nextPurchase =
+      newPurchase !== undefined && oldPurchase !== undefined && qty !== undefined
+        ? (newPurchase - oldPurchase) * qty
+        : undefined;
+    const nextSelling =
+      newSelling !== undefined && oldSelling !== undefined && qty !== undefined
+        ? (newSelling - oldSelling) * qty
+        : undefined;
+    if (detail.purchaseImpact !== nextPurchase || detail.sellingImpact !== nextSelling) {
+      changed = true;
+    }
+    detail.purchaseImpact = nextPurchase;
+    detail.sellingImpact = nextSelling;
+  }
+  return changed;
+}
+
+/** 合计当前网格明细盈亏；无可算明细时回落详情 audit 汇总 */
+function sumGridImpacts(): { purchase: number; selling: number; hasLive: boolean } {
+  let purchase = 0;
+  let selling = 0;
+  let hasLive = false;
+  for (const row of collectGridRows()) {
+    for (const detail of row.details ?? []) {
+      const p = toFiniteNumber(detail.purchaseImpact);
+      const s = toFiniteNumber(detail.sellingImpact);
+      if (p !== undefined) {
+        purchase += p;
+        hasLive = true;
+      }
+      if (s !== undefined) {
+        selling += s;
+        hasLive = true;
+      }
+    }
+  }
+  return { purchase, selling, hasLive };
+}
+
+/** 盈亏汇总：编辑中优先本地明细合计，否则用详情 audit */
 const impactSummary = computed(() => {
-  const purchase = Number(props.auditForm?.totalPurchaseImpact ?? 0);
-  const selling = Number(props.auditForm?.totalSellingImpact ?? 0);
+  void impactRevision.value;
+  const live = sumGridImpacts();
+  if (live.hasLive) {
+    return {
+      totalPurchaseImpact: live.purchase,
+      totalSellingImpact: live.selling,
+    };
+  }
   return {
-    totalPurchaseImpact: purchase,
-    totalSellingImpact: selling,
+    totalPurchaseImpact: Number(props.auditForm?.totalPurchaseImpact ?? 0),
+    totalSellingImpact: Number(props.auditForm?.totalSellingImpact ?? 0),
   };
 });
+
+/**
+ * 展开行批号/调前价明细。
+ * 仅药耗默认展开（看批号盈亏）；诊疗不默认展开，需用户手动点开。
+ */
+function expandLineRow(row: PriceAdjustmentLineRow) {
+  // 业务：诊疗行默认收起，避免满屏展开区
+  if (!isLogisticsRow(row)) {
+    return;
+  }
+  const g = gridApi?.grid as
+    | undefined
+    | {
+        setRowExpand?: (rows: PriceAdjustmentLineRow | PriceAdjustmentLineRow[], expanded: boolean) => void;
+      };
+  g?.setRowExpand?.(row, true);
+}
+
+/** 进/售价编辑结束：本地算盈亏 → 刷新合计 → 药耗行自动展开 */
+function handlePriceEditClosed(params: {
+  row?: PriceAdjustmentLineRow;
+  column?: { field?: string };
+}) {
+  const field = params.column?.field;
+  const row = params.row;
+  if (!row || (field !== 'newPurchaseAmount' && field !== 'newSellingAmount')) {
+    return;
+  }
+  recalculateLineImpacts(row);
+  // 替换 details 引用，确保展开槽感知嵌套变更
+  row.details = (row.details ?? []).map((d: PriceAdjustmentDetailRow) => ({ ...d }));
+  impactRevision.value += 1;
+  void nextTick(() => {
+    expandLineRow(row);
+  });
+}
 
 const approveSummaryText = computed(() => {
   return `进价盈亏合计 ${formatPurchaseMoneyDisplay(impactSummary.value.totalPurchaseImpact)} 元 · 售价盈亏合计 ${formatMoneyDisplay(impactSummary.value.totalSellingImpact)} 元`;
@@ -341,12 +450,25 @@ function syncFromParent() {
   } else if (!pickItemTable.value.trim() && props.itemTableTabOptions.length > 0) {
     pickItemTable.value = String(props.itemTableTabOptions[0]?.value ?? '');
   }
+  // 已有目标价时本地补算盈亏，展开区/底部合计不必等再保存
+  for (const line of lines) {
+    recalculateLineImpacts(line);
+  }
   // 先按父级行数回填，避免网格 nextTick 加载前底部显示「共 0 行」
   displayLineCount.value = lines.length;
   void nextTick(() => {
     gridApi?.grid?.loadData(lines);
     patchGridEditConfig();
     refreshDisplayLineCount();
+    impactRevision.value += 1;
+    // 药耗：已有目标价则自动展开看批号盈亏；诊疗保持收起
+    for (const line of lines) {
+      const hasPurchase = toFiniteNumber(line.newPurchaseAmount) !== undefined;
+      const hasSelling = toFiniteNumber(line.newSellingAmount) !== undefined;
+      if (hasPurchase || hasSelling) {
+        expandLineRow(line);
+      }
+    }
   });
 }
 
@@ -487,7 +609,47 @@ async function handleSubmitApproval() {
 }
 
 /**
- * 提交前在途预检；24h 内未签发草稿仅提示开立医生/患者（须自行删除，不可确认绕过）。
+ * 拼装未签发草稿 tip 文案（含开立时刻，供财务判断可否废弃）。
+ *
+ * @param tips 后端 tip 列表
+ * @returns 可读文案；空列表返回空串
+ */
+function formatUnsignedDraftTipText(
+  tips: Array<{
+    doctorName?: string;
+    patientName?: string;
+    itemName?: string;
+    openedAt?: string;
+  }> | undefined,
+): string {
+  if (!tips || tips.length === 0) {
+    return '';
+  }
+  const parts: string[] = [];
+  for (const tip of tips.slice(0, 8)) {
+    if (!tip) {
+      continue;
+    }
+    const doctor = String(tip.doctorName || '').trim() || '未知医生';
+    const patient = String(tip.patientName || '').trim() || '未知患者';
+    const itemName = String(tip.itemName || '').trim() || '未知项目';
+    const openedAtRaw = String(tip.openedAt || '').trim();
+    const openedAt = openedAtRaw ? formatDateTime(openedAtRaw) : '';
+    // 例：李颖楠大夫于2026-11-30 15:51给患者李颖楠开的【静脉输液】
+    if (openedAt) {
+      parts.push(`${doctor}大夫于${openedAt}给患者${patient}开的【${itemName}】`);
+    } else {
+      parts.push(`${doctor}大夫给患者${patient}开的【${itemName}】`);
+    }
+  }
+  if (tips.length > 8) {
+    parts.push('…');
+  }
+  return parts.join('；');
+}
+
+/**
+ * 提交前在途预检：药耗新鲜草稿仅提示自删；诊疗待签发可确认废弃后继续提交。
  *
  * @param busNo 调价单号
  * @returns 是否已成功提交审批
@@ -496,6 +658,30 @@ async function submitApprovalAfterTransitCheck(busNo: string): Promise<boolean> 
   const transit = await checkInTransitForSubmitApi({ busNo });
   const check = transit.data?.check;
   if (check?.blocked) {
+    // 业务：诊疗待签发 — 弹详细 tip（含开立时间），确认后废弃本单草稿再提交
+    if (check.confirmAbandonAllowed) {
+      const tipFromList = formatUnsignedDraftTipText(check.freshUnsignedDraftTips);
+      const tipText =
+        tipFromList
+        || String(check.reasonMessage || '').trim()
+        || '存在待签发的诊疗医嘱草稿';
+      try {
+        await ElMessageBox.confirm(
+          `存在待签发的诊疗医嘱草稿：${tipText}\n\n废弃这些待签发草稿后继续提交调价？`,
+          '存在待签发诊疗草稿',
+          {
+            type: 'warning',
+            confirmButtonText: '废弃并提交',
+            cancelButtonText: '取消',
+          },
+        );
+      } catch {
+        return false;
+      }
+      await abandonClinicalUnsignedDraftsApi({ busNo });
+      await submitPriceAdjustmentForApprovalApi({ busNo });
+      return true;
+    }
     ElMessage.error(check.reasonMessage ?? '存在在途业务，无法提交');
     return false;
   }
@@ -545,7 +731,8 @@ async function handleWithdraw() {
   try {
     await withdrawPriceAdjustmentDraftApi({ busNo });
     ElMessage.success('已撤销');
-    emit('documentChanged', { busNo });
+    // 已废弃不再进历史列表：与删除同路径清空主区
+    emit('documentRemoved');
   } catch (error) {
     ElMessage.error(pickApiErrMsg(error));
   }
@@ -919,6 +1106,9 @@ const gridOptions = reactive<VxeGridProps<PriceAdjustmentLineRow>>({
 
 const [Grid, gridApi] = useVbenVxeGrid<PriceAdjustmentLineRow>({
   gridOptions,
+  gridEvents: {
+    editClosed: handlePriceEditClosed,
+  },
   class: 'min-h-0 flex-1 !rounded-none !bg-transparent shadow-none',
   gridClass: '!p-0',
 });
@@ -1068,7 +1258,7 @@ watch(
               </template>
             </template>
             <template #lotExpand="{ row }">
-              <PriceAdjustmentLineLotExpand :row="row" />
+              <PriceAdjustmentLineLotExpand :key="`${row.id ?? row.itemId ?? ''}-${impactRevision}`" :row="row" />
             </template>
             <template #action="{ row }">
               <ElButton v-if="documentEditable" type="danger" text @click="deleteItem(row)">

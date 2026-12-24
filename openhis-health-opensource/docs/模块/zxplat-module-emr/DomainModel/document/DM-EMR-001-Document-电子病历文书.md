@@ -13,7 +13,7 @@
 
 ### 1.1 业务定义
 
-**电子病历文书（Document）** 是某患者在某次就诊下、按文书类型持久化的病历正文实例。正文为 **Tiptap/ProseMirror JSON**（`content`）。可选绑定创建时所用模板（`sourceTemplateId`）以支撑首次病程唯一等规则。
+**电子病历文书（Document）** 是某患者在某次就诊下、按文书类型持久化的病历正文实例。正文 `content` 为 **Canvas 信封 JSON**（`engine=canvas-editor`，见 `docs/模块/zxplat-module-emr/18-Canvas病历与content契约.md`）。可选绑定创建时所用模板（`sourceTemplateId`）以支撑首次病程唯一等规则。
 
 它回答：**「这份就诊病历现在写到哪、状态如何、能否改、版本如何回滚？」**
 
@@ -25,7 +25,7 @@
 | 版本 | 保存时可快照；可按版本号/ID 回滚（回滚后再快照） |
 | 另存为 | 复制源文书内容为新草稿 |
 | 文书类型 | 启用类型列表、按编码取类型、默认模板初始化正文 |
-| 结构 | 解析区域/节/数据元；按数据项名批量写 `attrs.value` |
+| 结构 | 前端按控件 `conceptId` 读写；服务端 `DocumentStructureManager` 为占位（未实现 Canvas 遍历） |
 
 ### 1.3 适用范围
 
@@ -34,7 +34,7 @@
 | 门诊/住院医生站病历 | 创建、打开、保存、列表；见 AS-OP-DOR-011 / AS-IP-DOR-004 |
 | EMR 文书 API | `DocumentAppService` → `POST /api/app/document/*` |
 | 元数据回填 | `setValuesByNames` 配合 EncounterMetadata |
-| PDF/打印 | 应用层读 content 渲染；本聚合不实现 PDF |
+| 打印 | 前端 Canvas/hiprint；本聚合不实现 PDF（服务端 OpenPDF 已移除） |
 
 ### 1.4 不做的事
 
@@ -90,7 +90,7 @@ EMR 为可选插件：`zxplat.modules.emr.enabled=true`，依赖 `module-emr-sta
 | `encounterId` | `encounter_id` | String(64) | 是 | HIS 就诊标识 |
 | `documentTypeCode` | `document_type_code` | String(32) | 是 | 文书类型编码 |
 | `title` | `title` | String(256) | 否 | 标题 |
-| `content` | `content` | TEXT | 否 | Tiptap JSON |
+| `content` | `content` | TEXT | 否 | Canvas 信封 JSON |
 | `status` | `status` | String(32) | 是 | 状态 code |
 | `sourceTemplateId` | `source_template_id` | Long | 否 | 创建源模板 |
 | 审计/租户/软删 | 基类 | — | — | `BaseAuditedEntity` + `IMultiTenant` |
@@ -99,7 +99,7 @@ EMR 为可选插件：`zxplat.modules.emr.enabled=true`，依赖 `module-emr-sta
 
 | 字段名（Java） | 列 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- | --- |
-| `code` | `code` | String(32) | 是 | 唯一编码 |
+| `code` | `code` | String(32) | 是 | 唯一编码；创建请求可空，空则应用层分配 `DT`+UUID |
 | `name` | `name` | String(64) | 是 | 名称 |
 | `defaultTemplateId` | `default_template_id` | Long | 否 | 默认模板 |
 | `enabled` | `is_enabled` | Boolean | 是 | 是否启用 |
@@ -216,6 +216,7 @@ EMR 为可选插件：`zxplat.modules.emr.enabled=true`，依赖 `module-emr-sta
 
 | 日期 | 版本 | 说明 |
 | --- | --- | --- |
+| 2026-12-02 | v1.1 | **代码先行回写**：§3.2 DocumentType.code 创建时可空，应用层分配 `DT`+UUID |
 | 2026-09-24 | v1.0 | M30 Mode B：自 `module-emr-domain` 回写九章 |
 
 ### 9.2 与模块旧文档对齐

@@ -45,15 +45,15 @@
 }
 
 /**
- * 对齐 mock `.search-box`：胶囊、图标在右；默认白底。
+ * 检索框：默认高度；边 #b0b5bf（09 §2.4）；禁压成 28。
  */
 .tcm-rx-panel__search-host .advice-order-select-input-wrap {
   display: flex;
   align-items: center;
-  height: 32px;
-  padding: 2px 8px 2px 16px;
-  border: 1px solid #e2e8f0;
-  border-radius: 30px;
+  height: var(--el-component-size, 32px);
+  padding: 0 8px 0 12px;
+  border: 1px solid #b0b5bf;
+  border-radius: 4px;
   background: #fff;
   box-shadow: none;
   transition:
@@ -61,20 +61,24 @@
     background-color 0.15s ease;
 }
 
+.tcm-rx-panel__search-host .advice-order-select-input-wrap:hover {
+  border-color: var(--el-color-primary-light-5);
+}
+
 .tcm-rx-panel__search-host .advice-order-select-input-wrap:focus-within {
-  border-color: #a0b8d0;
+  border-color: var(--el-color-primary);
   background: #fff;
 }
 
 .tcm-rx-panel__search-host .advice-order-select-input-wrap > span {
   left: auto !important;
   right: 10px;
-  color: #8a9aaa;
+  color: var(--el-text-color-regular);
   opacity: 1;
 }
 
 .tcm-rx-panel__search-host .advice-order-select-input-wrap .vxe-input {
-  height: 28px !important;
+  height: var(--el-component-size, 32px) !important;
   border: 0 !important;
   border-radius: 0;
   overflow: visible;
@@ -84,20 +88,20 @@
 
 .tcm-rx-panel__search-host .advice-order-select-input-wrap .vxe-input--inner,
 .tcm-rx-panel__search-host .advice-order-select-input-wrap input {
-  height: 28px !important;
-  padding: 4px 28px 4px 0 !important;
+  height: var(--el-component-size, 32px) !important;
+  padding: 0 28px 0 0 !important;
   border: 0 !important;
   border-radius: 0 !important;
   background: transparent !important;
-  color: #1a2b3c;
-  font-size: 13px;
-  line-height: 28px !important;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: var(--el-component-size, 32px) !important;
   box-shadow: none !important;
 }
 
 .tcm-rx-panel__search-host .advice-order-select-input-wrap .vxe-input--inner::placeholder,
 .tcm-rx-panel__search-host .advice-order-select-input-wrap input::placeholder {
-  color: #9aa9b8;
+  color: var(--el-text-color-placeholder);
 }
 
 .tcm-rx-panel__search-host .advice-order-select-input-wrap .vxe-input.is--active .vxe-input--inner,
@@ -128,15 +132,19 @@
   background: transparent;
 }
 
-/* 药表：对齐挂号 register-style-table */
+/* 药表：L2 线框 / 表头 / hover（08 §12.4） */
 .tcm-herb-workspace__strips {
+  --l2-line: #b0b5bf;
+  --l2-table-header-bg: #f5f7fa;
+  --l2-table-header-color: #303133;
+
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 160px;
   min-width: 0;
   overflow: hidden;
-  border: 1px solid #e6edf4;
+  border: 1px solid var(--l2-line);
   border-radius: 0;
   background: #fff;
 }
@@ -148,7 +156,7 @@
   justify-content: center;
   min-height: 120px;
   padding: 24px 12px;
-  color: #4d6278;
+  color: var(--el-text-color-primary);
   font-size: 13px;
   text-align: center;
 }
@@ -179,27 +187,26 @@
   position: sticky;
   top: 0;
   z-index: 2;
-  height: 34px;
-  border-bottom: 2px solid #e6edf4;
-  background: #f7fafc;
-  color: #2c4054;
+  min-height: 36px;
+  border-bottom: 1px solid var(--l2-line);
+  background: var(--l2-table-header-bg);
+  color: var(--l2-table-header-color);
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 20px;
 }
 
 .tcm-herb-workspace__strips-head > * {
-  padding: 6px 10px;
+  padding: 5px 10px;
   line-height: 20px;
   white-space: nowrap;
 }
 
 .tcm-herb-strip {
-  min-height: 34px;
-  height: 34px;
-  border-bottom: 1px solid #f0f4fa;
+  min-height: 40px;
+  border-bottom: 1px solid var(--l2-line);
   background: #fff;
-  color: #1a2b3c;
+  color: var(--el-text-color-primary);
   font-size: 13px;
   line-height: 20px;
 }
@@ -209,11 +216,11 @@
 }
 
 .tcm-herb-strip:hover {
-  background: #fafcff;
+  background: color-mix(in srgb, var(--el-color-primary) 6%, #fff);
 }
 
 .tcm-herb-strip > * {
-  padding: 6px 10px;
+  padding: 5px 10px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -222,7 +229,7 @@
 
 .tcm-herb-strip__idx,
 .tcm-herb-workspace__col-idx {
-  color: #4d6278;
+  color: var(--el-text-color-regular);
   font-size: 13px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
@@ -245,27 +252,31 @@
 }
 
 .tcm-herb-strip__dose-input {
-  width: 58px;
+  width: 72px;
 }
 
 .tcm-herb-strip__dose-input .el-input__wrapper {
-  padding-left: 6px;
-  padding-right: 6px;
+  padding-left: 8px;
+  padding-right: 8px;
   border-radius: 4px;
   background: #fff;
-  box-shadow: 0 0 0 1px #dcdfe6 inset;
+  box-shadow: 0 0 0 1px var(--l2-line, #b0b5bf) inset !important;
 }
 
 .tcm-herb-strip__dose-input .el-input__inner {
-  color: #1a2b3c;
+  color: var(--el-text-color-primary);
   font-size: 13px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
 
+.tcm-herb-strip__dose-input .el-input__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
 .tcm-herb-strip__dose-input .el-input__wrapper.is-focus {
-  box-shadow: 0 0 0 1px var(--el-color-primary) inset;
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 
 .tcm-herb-strip__dose-text {
@@ -273,7 +284,7 @@
 }
 
 .tcm-herb-strip__unit {
-  color: #4d6278;
+  color: var(--el-text-color-regular);
   font-size: 12px;
 }
 
@@ -287,18 +298,21 @@
 
 .tcm-herb-strip__decoction-select {
   width: 100%;
-  max-width: 112px;
+  max-width: 128px;
 }
 
 .tcm-herb-strip__decoction-select .el-select__wrapper {
-  min-height: 26px;
   border-radius: 4px;
   background: #fff;
-  box-shadow: 0 0 0 1px #dcdfe6 inset;
+  box-shadow: 0 0 0 1px var(--l2-line, #b0b5bf) inset !important;
+}
+
+.tcm-herb-strip__decoction-select .el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
 }
 
 .tcm-herb-strip__decoction-select .el-select__wrapper.is-focused {
-  box-shadow: 0 0 0 1px var(--el-color-primary) inset;
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 
 .tcm-herb-strip__decoction-tag {
@@ -308,7 +322,7 @@
   padding: 0 8px;
   border-radius: 4px;
   background: #f5f7fa;
-  color: #4d6278;
+  color: var(--el-text-color-primary);
   font-size: 12px;
   line-height: 22px;
   text-overflow: ellipsis;
@@ -331,19 +345,19 @@
 
 .tcm-herb-strip__price,
 .tcm-herb-workspace__col-price {
-  color: #1a2b3c;
+  color: var(--el-text-color-primary);
   font-weight: 400;
 }
 
 .tcm-herb-strip__total,
 .tcm-herb-workspace__col-total {
-  color: #1a2b3c;
-  font-weight: 500;
+  color: var(--el-color-primary);
+  font-weight: 600;
 }
 
 .tcm-herb-strip__currency {
   margin-right: 1px;
-  color: #4d6278;
+  color: var(--el-text-color-regular);
   font-size: 12px;
   font-weight: 400;
 }
@@ -354,7 +368,7 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  color: #2c4054;
+  color: var(--el-text-color-primary);
   font-size: 13px;
   white-space: nowrap;
   text-overflow: ellipsis;

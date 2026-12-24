@@ -95,7 +95,7 @@ function detectViteModeFromArgv(): string {
 /**
  * 主线 Vite 启动时清除院点脚本残留的本地 env 文件（如 env.development.local）。
  * 这些文件会被 Vite / loadAndConvertEnv 自动加载，若不清除会导致
- * `dev` / `dev:local` 误显示院点品牌名（如「长春市朝阳区中医院」）。
+ * `dev` / `dev:local` 误显示院点品牌名（如「长春市院点医院」）。
  * 院点模式（已设置 ZXPLAT_PROJECT）下不清理。
  * 注意：块注释内禁止出现星号紧挨斜杠的 glob 写法，否则会提前结束注释。
  */
@@ -194,6 +194,8 @@ export function hydrateOpenHisProjectEnv(webEleDir: string): void {
   Object.assign(process.env, merged);
   process.env.ZXPLAT_PROJECT = projectId;
   process.env.VITE_ZXPLAT_PROJECT = projectId;
+  // 院点/非主线：favicon / VITE_APP_LOGO 统一 ZX PNG（主线仍用闪电 ico）
+  process.env.VITE_APP_LOGO = '/zx-logo.png?v=3';
   console.log(
     `[zxplat-project] hydrated env from project-${projectId} (${Object.keys(merged).length} keys, mode=${mode})`,
   );
@@ -295,6 +297,28 @@ export function createOpenHisProjectOverridePlugin(webEleDir: string): Plugin | 
 
         // 主线 importer：不拦截，走 package.json "#/*" → ./src/*，保留生产 CSS 链接
         return null;
+      }
+
+      // 1b) 主线内相对路径：Vite 常直接落到 src，不再以绝对路径二次 resolveId；
+      // 若不在此改道，院点整页 override（如 nursing-record/index.vue）会被相对 import 绕过。
+      if (
+        hasOverrides &&
+        (bareId.startsWith('./') || bareId.startsWith('../')) &&
+        importerPath &&
+        isUnderDir(importerPath, srcDirNormalized)
+      ) {
+        const absFromImporter = path.normalize(
+          path.resolve(path.dirname(importerPath), bareId),
+        );
+        if (isUnderDir(absFromImporter, srcDirNormalized)) {
+          const rel = path.relative(srcDir, absFromImporter).replace(/\\/g, '/');
+          if (rel && !rel.startsWith('..')) {
+            const overrideFile = resolveExistingFile(path.join(overridesDir, rel));
+            if (overrideFile) {
+              return overrideFile + query;
+            }
+          }
+        }
       }
 
       // 2) 已落到主线 src 的绝对路径 → 若有同名 override 则改道（覆盖 imports 抢先映射）

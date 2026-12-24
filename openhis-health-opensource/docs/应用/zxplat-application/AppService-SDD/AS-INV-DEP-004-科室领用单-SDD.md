@@ -404,6 +404,7 @@ com/openhis/health/application/inventory/department/deptissue/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v0.6 | 2026-08-31 | **IF-DEP-IS-01**：经手人下拉改为全体在职医务人员（含拼音）；agree 仍须 **`ROLE_PHARMACIST`** |
 | v0.5 | 2026-07-26 | **领用科室解耦**：init **`organizationOptions`**；建改单必填 **`consumingOrganizationId`** → 落库 **`consuming_organization_id`**；读侧历史回落 **`Location.organization_id`** |
 | v0.4 | 2026-07-26 | 列表聚合增 **`totalPrice`/`totalAmount`**（侧栏总金额） |

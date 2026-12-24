@@ -107,4 +107,22 @@ public class InboundReceiptDetailLineDto {
     /** 产品目录 productCatalog。 */
     @Schema(description = "产品目录 productCatalog")
     private ProductDefinitionCatalogEditorHintsDto productCatalog;
+    /** 源货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 源货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    private String sourceLocationStoreName;
+
+    /** 目的货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
+    /** 目的货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    private String purposeLocationStoreName;
+
 }

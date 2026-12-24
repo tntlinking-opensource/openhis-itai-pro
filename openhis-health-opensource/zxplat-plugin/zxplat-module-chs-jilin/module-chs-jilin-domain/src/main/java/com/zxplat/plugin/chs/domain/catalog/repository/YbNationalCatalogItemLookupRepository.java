@@ -34,7 +34,9 @@ public class YbNationalCatalogItemLookupRepository implements YbNationalCatalogI
         tenant_id, contract_id, list_type, hilist_code, hilist_name, chrgitm_lv, lmt_used_flag,
         begndate, enddate, vali_flag, spec, dosform, aprvno, prodentp_name, pinyin,
         NULL::text AS raw_json, source_infno, updt_time, source_file_qury_no, source_line_no,
-        min_pac_cnt, min_pacunt, min_prepunt, min_prcunt
+        min_pac_cnt, min_pacunt, min_prepunt, min_prcunt,
+        med_serv_pric_unit, med_serv_pric_unit_name, med_serv_item_desc,
+        med_serv_excluded, med_serv_connotation, med_serv_category, med_serv_proj_note
         """;
 
     private final JdbcTemplate jdbcTemplate;
@@ -275,6 +277,53 @@ public class YbNationalCatalogItemLookupRepository implements YbNationalCatalogI
     }
 
     /**
+     * 按医保码批量拉 1301 明细（选码展开；不去重）。
+     */
+    @Override
+    public List<YbNationalCatalogItem> list1301ByHilistCodes(
+        Long contractId,
+        Long tenantId,
+        String listType,
+        Collection<String> hilistCodes,
+        String valiFlag,
+        boolean excludePlatformExpired) {
+        if (contractId == null || tenantId == null || hilistCodes == null || hilistCodes.isEmpty()) {
+            return List.of();
+        }
+        Set<String> codes = new LinkedHashSet<>();
+        for (String code : hilistCodes) {
+            if (code != null && !code.isBlank()) {
+                codes.add(code.trim());
+            }
+        }
+        if (codes.isEmpty()) {
+            return List.of();
+        }
+        FilterBuilder filter = detailSourceFilter(contractId, tenantId, listType, "1301", valiFlag);
+        if (excludePlatformExpired) {
+            filter.andNotPlatformExpired(LocalDate.now());
+        }
+        String placeholders = String.join(",", codes.stream().map(c -> "?").toList());
+        filter.andRaw("hilist_code IN (" + placeholders + ")");
+        filter.args().addAll(codes);
+
+        String sql = """
+            SELECT
+            """
+            + PICKER_COLUMNS
+            + """
+            FROM yb_national_catalog_item
+            WHERE """
+            + " "
+            + filter.whereSql()
+            + "\n"
+            + """
+            ORDER BY hilist_code, updt_time DESC NULLS LAST, id DESC
+            """;
+        return jdbcTemplate.query(sql, YbNationalCatalogItemRowMapper.INSTANCE, filter.args().toArray());
+    }
+
+    /**
      * 按国家码批量取包装/计价单位（DISTINCT ON hilist_code；优先 1301 且已落列有值的行）。
      *
      * <p>读持久化列 {@code min_pac_*} / {@code min_prcunt}，禁止再扫 {@code raw_json}。</p>
@@ -332,6 +381,57 @@ public class YbNationalCatalogItemLookupRepository implements YbNationalCatalogI
                 return;
             }
             out.put(hint.hilistCode(), hint);
+        }, args.toArray());
+        return out;
+    }
+
+    /**
+     * 按国家码批量取收费等级（DISTINCT ON hilist_code；优先 1312 且 chrgitm_lv 非空）。
+     */
+    @Override
+    public Map<String, String> loadChrgitmLvByHilistCodes(
+        Long contractId,
+        Long tenantId,
+        Collection<String> hilistCodes) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (contractId == null || tenantId == null || hilistCodes == null || hilistCodes.isEmpty()) {
+            return out;
+        }
+        Set<String> codes = new LinkedHashSet<>();
+        for (String code : hilistCodes) {
+            if (code != null && !code.isBlank()) {
+                codes.add(code.trim());
+            }
+        }
+        if (codes.isEmpty()) {
+            return out;
+        }
+        String placeholders = String.join(",", codes.stream().map(c -> "?").toList());
+        String sql = """
+            SELECT DISTINCT ON (hilist_code)
+              hilist_code, chrgitm_lv
+            FROM yb_national_catalog_item
+            WHERE contract_id = ?
+              AND tenant_id = ?
+              AND is_deleted = false
+              AND hilist_code IN (%s)
+              AND chrgitm_lv IS NOT NULL
+              AND btrim(chrgitm_lv) <> ''
+            ORDER BY hilist_code,
+              CASE WHEN source_infno = '1312' THEN 0 ELSE 1 END,
+              updated_at DESC NULLS LAST
+            """.formatted(placeholders);
+        List<Object> args = new ArrayList<>(2 + codes.size());
+        args.add(contractId);
+        args.add(tenantId);
+        args.addAll(codes);
+        jdbcTemplate.query(sql, rs -> {
+            String code = rs.getString("hilist_code");
+            String lv = rs.getString("chrgitm_lv");
+            if (code == null || code.isBlank() || lv == null || lv.isBlank()) {
+                return;
+            }
+            out.put(code.trim(), lv.trim());
         }, args.toArray());
         return out;
     }

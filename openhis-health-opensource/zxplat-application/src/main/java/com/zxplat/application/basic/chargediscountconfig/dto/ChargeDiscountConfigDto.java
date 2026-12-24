@@ -12,7 +12,7 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * 收费折扣配置列表/详情行（IF-CDC-02；含目录展示名 enrich）。
+ * 收费折扣配置列表/详情行（IF-CDC-02；含目录与方案展示 enrich）。
  */
 @Getter
 @Setter
@@ -23,6 +23,26 @@ public class ChargeDiscountConfigDto {
      */
     @JsonSerialize(using = ToStringSerializer.class)
     private Long id;
+
+    /**
+     * 折扣套餐业务编号（同套餐多行共用）。
+     */
+    private String busNo;
+
+    /**
+     * 折扣套餐名称。
+     */
+    private String packageName;
+
+    /**
+     * 套餐方案 code。
+     */
+    private String schemeEnum;
+
+    /**
+     * 套餐方案展示名。
+     */
+    private String schemeEnumText;
 
     /**
      * 产品定义表名（三大目录之一）。
@@ -56,9 +76,14 @@ public class ChargeDiscountConfigDto {
     private String productName;
 
     /**
-     * 折扣率；空=款员定率。
+     * 折扣率；固定折扣有值。
      */
     private BigDecimal discountRate;
+
+    /**
+     * 优惠金额；固定金额有值。
+     */
+    private BigDecimal discountAmount;
 
     /**
      * 状态 code（ACTIVE/INACTIVE）。

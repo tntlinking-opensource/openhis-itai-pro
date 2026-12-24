@@ -9,6 +9,9 @@ import { SERVICE_APPLY_KIND_LABEL } from '#/views/outpatient/doctor-station/serv
 import { detailTargetIds } from '#/views/outpatient/doctor-station/service-apply/service-apply.service';
 
 import {
+  collectServiceApplyRemarkTexts,
+  resolveServiceApplyPrintItemDetailText,
+  resolveServiceApplyPrintQuantityText,
   type ServiceApplyPrintItemLine,
   toServiceApplyItemLine,
 } from '../service-apply-print-items';
@@ -169,7 +172,8 @@ export function buildExaminationPrintData(source: ExaminationPrintSource): Exami
       toServiceApplyItemLine(
         source.applyKind,
         str(line.activityName),
-        buildLineExamSiteText(source, line, index),
+        resolveServiceApplyPrintItemDetailText(buildLineExamSiteText(source, line, index)),
+        resolveServiceApplyPrintQuantityText(line),
       ),
     )
     .filter((line): line is ServiceApplyPrintItemLine => line !== null);
@@ -177,7 +181,7 @@ export function buildExaminationPrintData(source: ExaminationPrintSource): Exami
   const detailText = joinUniqueNonEmpty(
     lines.map((line, index) => buildLineExamSiteText(source, line, index)),
   );
-  const lineRemarkText = joinUniqueNonEmpty(lines.map((line) => line.remark));
+  const lineRemarkText = joinUniqueNonEmpty(collectServiceApplyRemarkTexts(lines));
   // 治疗申请单且执行科室展示为康复科时，追加固定疗程说明
   const precautionText = appendRehabTreatmentCourseRemark(
     lineRemarkText,

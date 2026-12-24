@@ -28,14 +28,14 @@ export const ADVICE_ROW_PRODUCT_TABLE_FALLBACK: Record<string, string> = {
 export const ADVICE_ESC_OVERLAY_SELECTOR =
   '.el-overlay-dialog, .el-message-box__wrapper, [aria-modal="true"]';
 
-/** 医嘱目录选药表格列（西药编辑卡） */
+/** 医嘱目录选药表格列（西药编辑卡）；项目名称/商品名称同档弹性，规格略加宽 */
 export const ADVICE_PRODUCT_COLUMNS: ProductColumn[] = [
-  { prop: 'code', label: '项目编码', width: 120 },
-  { prop: 'name', label: '项目名称', width: 160 },
-  { prop: 'merchandiseName', label: '商品名称', width: 140 },
-  { prop: 'category', label: '类别', width: 72 },
-  { prop: 'spec', label: '规格', width: 100 },
+  { prop: 'code', label: '项目编码', width: 100 },
+  { prop: 'name', label: '项目名称', width: 180 },
+  { prop: 'merchandiseName', label: '商品名称', width: 180 },
+  { prop: 'category', label: '类别', width: 64 },
+  { prop: 'spec', label: '规格', width: 160 },
   { prop: 'chrgitmLvText', label: '医保等级', width: 80 },
-  { prop: 'availableQuantity', label: '库存数量', width: 108 },
+  { prop: 'availableQuantity', label: '库存数量', width: 88 },
   { prop: 'price', label: '单价', width: 72 },
 ];

@@ -192,10 +192,14 @@ export function httpSignAnesthesiaApplyForm(body: {
   );
 }
 
-/** 撤回已签发且未执行的麻醉申请 */
+/** 撤回已签发且未执行的麻醉申请（可传勾选明细，仅撤勾选行） */
 export function httpWithdrawAnesthesiaApplyForm(body: {
   encounterId: string;
   prescriptionNo: string;
+  /** 勾选麻醉项目 SR；与药品皆空=整单 */
+  serviceRequestIds?: string[];
+  /** 勾选麻醉药品 MR；与项目皆空=整单 */
+  medicationRequestIds?: string[];
 }) {
   return post<typeof body, { prescriptionNo?: string; withdrawnServiceRequestIds?: string[] }>(
     'withdrawAnesthesiaApplyForm',
@@ -203,10 +207,12 @@ export function httpWithdrawAnesthesiaApplyForm(body: {
   );
 }
 
-/** 删除草稿麻醉申请 */
+/** 删除草稿麻醉申请（可传勾选草稿 id，仅删勾选行） */
 export function httpDeleteAnesthesiaApplyForm(body: {
   encounterId: string;
   prescriptionNo: string;
+  serviceRequestIds?: string[];
+  medicationRequestIds?: string[];
 }) {
   return post<typeof body, { prescriptionNo?: string; deletedServiceRequestIds?: string[] }>(
     'deleteAnesthesiaApplyForm',

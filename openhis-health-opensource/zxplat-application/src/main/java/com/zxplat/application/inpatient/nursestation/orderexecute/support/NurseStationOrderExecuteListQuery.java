@@ -57,6 +57,22 @@ public class NurseStationOrderExecuteListQuery {
     private Boolean anesthesiaApplyOnly;
 
     /**
+     * 手术申请范围：true=仅手术本体（类目 24 / PD / 手术嘱托）；false/空=排除手术。
+     *
+     * <p>与 {@code ListNurseStationOrderExecuteRequest#surgeryApplyOnly} 同口径（BR-IP-SUR-WS-005）；
+     * 不含术前嘱托。true 时合并 ACTIVE 已签发手术本体（普通轨只读）。</p>
+     */
+    private Boolean surgeryApplyOnly;
+
+    /**
+     * 手术工作站列表：true=保留手术本体待执槽，并合并 ACTIVE 待校手术本体。
+     *
+     * <p>与 {@code ListNurseStationOrderExecuteRequest#surgeryWorkstationList} 同口径。
+     * 普通护士手术轨仅靠 surgeryApplyOnly 带出 ACTIVE，本标志仍决定是否保留 pending。</p>
+     */
+    private Boolean surgeryWorkstationList;
+
+    /**
      * 执行记录历史模式：true 时终态槽位按 Procedure 事实行回传（含已被对冲的 COMPLETED）。
      */
     private Boolean executionRecordHistory;

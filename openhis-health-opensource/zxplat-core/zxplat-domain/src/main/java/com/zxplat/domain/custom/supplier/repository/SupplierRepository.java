@@ -8,6 +8,7 @@ import com.zxplat.domain.custom.supplier.entity.Supplier;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 import java.util.Collection;
 import java.util.List;
@@ -16,7 +17,7 @@ import java.util.Optional;
 /**
  * 供应商仓储。
  */
-public interface SupplierRepository extends JpaRepository<Supplier, Long> {
+public interface SupplierRepository extends JpaRepository<Supplier, Long>, JpaSpecificationExecutor<Supplier> {
 
     /**
      * 按主键加载供应商（含已软删，供框架默认对齐）。
@@ -77,6 +78,21 @@ public interface SupplierRepository extends JpaRepository<Supplier, Long> {
     Page<Supplier> findAllByNameContaining(String name, Pageable pageable);
 
     /**
+     * 按名称 / 拼音 / 五笔任一字段模糊分页查询供应商（管理端与选择类检索）。
+     *
+     * @param name   名称关键字（与 pyStr、wbStr 通常传入同一关键字）
+     * @param pyStr  拼音关键字
+     * @param wbStr  五笔关键字
+     * @param pageable 分页参数
+     * @return 分页结果
+     */
+    Page<Supplier> findAllByNameContainingIgnoreCaseOrPyStrContainingIgnoreCaseOrWbStrContainingIgnoreCase(
+        String name,
+        String pyStr,
+        String wbStr,
+        Pageable pageable);
+
+    /**
      * 按主键集合批量加载（展示名解析、目录厂家回填）。
      *
      * @param ids 供应商标识集合
@@ -92,6 +108,25 @@ public interface SupplierRepository extends JpaRepository<Supplier, Long> {
      * @return 命中实体；未命中为空
      */
     Optional<Supplier> findFirstByNameAndTypeEnum(String name, String typeEnum);
+
+    /**
+     * 同类型下名称是否已占用（注册/改名判重）。
+     *
+     * @param name     名称（须已 trim）
+     * @param typeEnum 类型 code
+     * @return true 表示已存在同名同类型记录
+     */
+    boolean existsByNameAndTypeEnum(String name, String typeEnum);
+
+    /**
+     * 同类型下名称是否被其它主键占用（改名判重，排除自身）。
+     *
+     * @param name     名称（须已 trim）
+     * @param typeEnum 类型 code
+     * @param id       排除的主键
+     * @return true 表示冲突
+     */
+    boolean existsByNameAndTypeEnumAndIdNot(String name, String typeEnum, Long id);
 
     /**
      * 按精确名称集合与类型批量加载供应商（导入判重时把厂家文案对齐主键，避免逐名查询）。

@@ -4,9 +4,9 @@
 >
 > **页面边界**：**本 Tab**——中西药 / **待汇总·汇总单·退药** 切换、截止时间、长临嘱筛选、查询、勾选时间点、**汇总领药**、打印。**患者上下文**在 **AS-IP-NUR-001**；**医嘱执行**在 **AS-IP-NUR-004**（执行后产生 `PREPARATION` 发放行）；**取消执行写路径及汇总重建**不在本文（见 **AS-IP-NUR-012**）；**药房汇总核发**在 **AS-IP-PHA-002**；**药房确认退药**在 **AS-IP-PHA-003**。
 >
-> **覆盖声明**：契约以 **§2 IF-IP-SUM-01～10** 为准；汇总分组键为 **`发放药房 location_id + itemId + ChargeItem.unit_price`**（同药房、同药、同价合并；**跨药房拆单**）；Supply 汇总行 **`lot_number` 可空**；写 Supply 时应用层**仅**落 **`source_*`（发放药房）**，`purpose_*` **NULL**；汇总详情**不展示批号**；审批链对齐库房单据（**PENDING_APPROVAL → submitApproval → APPROVAL → 药房 agree/reject**）；**IF-IP-SUM-09** 摆药单查询按患者分组、同 **`medReqId`** 合并数量；**IF-IP-SUM-10** 按就诊（单患者）只读退药清单（仅取消执行产物）。
+> **覆盖声明**：契约以 **§2 IF-IP-SUM-01～10** 为准；汇总分组键为 **`发放药房 location_id + itemId + ChargeItem.unit_price`**（同药房、同药、同价合并；**跨药房拆单**）；Supply 汇总行 **`lot_number` 可空**；写 Supply 时应用层**仅**落 **`source_*`（发放药房）**，`purpose_*` **NULL**；汇总详情**不展示批号**；审批链：**汇总保存同事务自动发送**（`PENDING_APPROVAL`→`submitApproval`→`APPROVAL`）→ 药房 agree / 护士撤回或药房 reject；**IF-IP-SUM-09** 摆药单查询按患者分组、同 **`medReqId`** 合并数量；**IF-IP-SUM-10** 按就诊（单患者）只读退药清单（仅取消执行产物）。
 >
-> **编码**：AS-IP-NUR-010 · **版本**：v1.20 · **日期**：2026-10-16
+> **编码**：AS-IP-NUR-010 · **版本**：v1.28 · **日期**：2026-10-30
 
 ---
 
@@ -16,8 +16,9 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **在内** | IF-IP-SUM-01 待汇总明细列表；IF-IP-SUM-02 汇总单头列表；IF-IP-SUM-03 汇总单详情（药品关键信息 + 单价 + 总价，**无批号**）；IF-IP-SUM-09 **摆药单查询**（按患者分组，同 **medReqId** 合并数量，含剂量/用法/频次与 **displayQuantityText**）；IF-IP-SUM-10 **取消执行退药只读清单**（按就诊/单患者分组；仅 **AS-IP-NUR-012** 已核发取消写出的退药单）；IF-IP-SUM-04 **汇总保存**（按药房拆单 → 按 **itemId+账单单价** 合并 → 写 SupplyRequest 初态 **PENDING_APPROVAL** + 发放行 **SUMMARIZED**，**不创建 SupplyDelivery**）；IF-IP-SUM-05 **发送**（`submitApproval` → **APPROVAL**，写 `apply_time`）；IF-IP-SUM-06/07 打印（读侧/客户端，无写接口）；IF-IP-SUM-08 **撤销汇总**（仅 **PENDING_APPROVAL** 待发送单：`cancelMedicationDispenseSummary` 释放发放行 + `removeByBusNo` 逻辑删除 Supply 汇总单） |
-| **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；医嘱执行（**AS-IP-NUR-004**）；**取消执行写路径**及执行后汇总重建（**AS-IP-NUR-012**）；逐行住院发药（**AS-IP-PHA-001**）；药房汇总核发/驳回（**AS-IP-PHA-002**，含 **SupplyDelivery 创建、receiverId、库存扣减**）；**药房确认退药**（**AS-IP-PHA-003**）；库存扣减、追溯码、医保；**ChargeItem 任何写操作** |
+| **在内** | IF-IP-SUM-01 待汇总明细列表；IF-IP-SUM-02 汇总单头列表；IF-IP-SUM-03 汇总单详情；IF-IP-SUM-09 摆药单查询；IF-IP-SUM-10 取消执行退药只读清单；IF-IP-SUM-04 **汇总领药**（写 Supply + 发放行 SUMMARIZED，**同事务自动** `submitApproval`→**APPROVAL**，**不**另需点发送）；IF-IP-SUM-05 保留补发（历史 `PENDING_APPROVAL` 草稿）；IF-IP-SUM-06/07 打印；IF-IP-SUM-08 **护士撤回**（`PENDING_APPROVAL`：释放发放行+逻辑删除；`APPROVAL`：与药房驳回同构 `rejectRequest`+释放发放行，可重汇总） |
+| **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；医嘱执行（**AS-IP-NUR-004**）；**取消执行写路径**及执行后汇总重建（**AS-IP-NUR-012**）；逐行住院发药（**AS-IP-PHA-001**）；药房汇总核发/驳回（**AS-IP-PHA-002**，含 **SupplyDelivery 创建、receiverId、库存扣减**）；**药房确认退药**（**AS-IP-PHA-003**）；**麻醉申请药品汇总筛选**（**AS-IP-ANES-WS-001**）；库存扣减、追溯码、医保；**ChargeItem 任何写操作** |
+| **边界（v0.28）** | 护士站**目标态**去掉 `anesthesiaApplyOnly` 麻醉申请专用筛选；见 **`住院手术-已定业务口径` v0.28 §12** |
 | **涉及域** | **Encounter**；**MedicationRequest**；**MedicationDispense**；**MedicationDefinition**；**ChargeItem**（只读）；**Procedure**；**SupplyRequest**；**SupplyDelivery** |
 | **编排权威** | 以本文 **§2、§4** 为准；写侧编排 **MedicationDispense 汇总态** 与 **Supply 汇总单（type 27）** 同事务 |
 
@@ -25,8 +26,8 @@
 
 | 角色 | 关键动作 |
 | --- | --- |
-| **病区护士** | 在 **AS-IP-NUR-001** 勾选患者 → 切换中西药 / **待汇总·汇总单·退药**、设截止时间/长临嘱 → **查询** → 明细 Tab 勾选待发时间点 → **汇总保存** → 汇总 Tab **发送**（或对待发送单 **撤销汇总** 后回明细 Tab 重选）→ 查看/打印已生成汇总单；**退药 Tab** 按已选患者核对取消执行产生的退药 |
-| **系统** | 装载已执行且 **PREPARATION** 的发放行 → 只读关联 **ChargeItem** 取价 → 按药房与 **itemId+单价** 合并数量（**拆零单位累加**）→ 保存汇总单（PENDING_APPROVAL）并绑定 `summaryNo`；发送时推进 **APPROVAL**；撤销时释放发放行并逻辑删除待发送 Supply 汇总单；退药 Tab 只读装载 **REFUND + CANCEL Procedure** 发放行 |
+| **病区护士** | 勾选患者 → 明细 Tab 勾选 → **汇总领药**（自动发送至药房）→ 汇总 Tab 查看/打印；待核发单可 **撤回** 后回明细重汇总；**退药 Tab** 核对取消执行退药 |
+| **系统** | 装载 PREPARATION 发放行 → 取价合并 → 写汇总单并**同事务**推进 **APPROVAL**；撤回：待发送逻辑删除 / 待核发驳回态 + 发放行回 PREPARATION；退药 Tab 只读 |
 
 ### 1.3 术语与口径约定
 
@@ -40,22 +41,22 @@
 | **拆零单位（split_unit_code）** | 药品目录拆零计量单位；与 **InventoryItem**、**SupplyRequest.item_quantity** 账面单位一致（对齐 **DM-WKF-006 BR-SR-012**、**AS-INV-WHS-002**） |
 | **汇总数量（写 Supply 行）** | 合并组内各发放行：按该行 **`MedicationDispense.unit_code`** 在单位槽中解析 **ratioToSplit**，贡献量 = `quantity × ratioToSplit`（拆零单位）；组内贡献量**相加**后写入 Supply 行 **`item_quantity`**，**`unit_code = split_unit_code`**（见 **BR-IP-SUM-007～008**）。**禁止**写库后再按 `unit_code` 对 `item_quantity` 二次换算 |
 | **汇总数量（明细 Tab 展示）** | 各发放行按 **MedicationDispense 持久化的原单位、原数量**展示，**不做**合并 |
-| **汇总详情展示** | **不展示批号**；展示药品关键信息（名称、规格等）、**单价**（ChargeItem）、**总价**（见 **BR-IP-SUM-009**）；数量优先 **`displayQuantityText`**（行单位直显，见 **BR-IP-SUM-015**）；同时返回持久化拆零量 **`itemQuantity`/`unitCode`**（供审计/打印数据源，**禁止**前端用其直接拼界面数量）；合并行按药品拼音首字母序（**BR-IP-SUM-020**）；单头回填 **申领科室**（病区所属科室，**BR-IP-SUM-020**） |
+| **汇总详情展示** | **不展示批号**；展示药品关键信息（名称、规格等）、**单价**（ChargeItem）、**总价**（见 **BR-IP-SUM-009**）；数量优先 **`displayQuantityText`**（行单位直显，见 **BR-IP-SUM-015**）；同时返回持久化拆零量 **`itemQuantity`/`unitCode`**（供审计/打印数据源，**禁止**前端用其直接拼界面数量）；合并行按药品拼音首字母序（**BR-IP-SUM-020**）；单头回填 **申领科室**（申请方登录科室，**BR-IP-SUM-020**） |
 | **账单单价 / 总价（只读）** | 执行阶段已生成 **ChargeItem**；本 Tab **只读查询**，**禁止**创建/修改/激活/重算 ChargeItem |
 | **按药房拆单** | 一次「汇总保存」若选中行涉及多个 `location_id`（发放药房），**按药房拆成多张汇总单**（各药房独立 `summaryNo`） |
 | **领药人（receiverId）** | **不在护士站保存**；由 **AS-IP-PHA-002 药房核发** 时写入 **SupplyDelivery.receiver_id** |
-| **审批链** | 对齐库房单据：**保存** → `PENDING_APPROVAL`；**发送** → `submitApproval` → `APPROVAL`（写 `apply_time`）；**撤销汇总**（护士，仅待发送）→ 发放行回 `PREPARATION`（清 `summaryNo`）+ Supply 汇总单逻辑删除；**药房 agree** → `AGREE` + 发放行 `COMPLETED` + 创建 **SupplyDelivery**；**药房 reject** → `REJECT` + 发放行回退 `PREPARATION`（清 `summaryNo`，**护士无需再撤销**，回明细 Tab 重选即可） |
+| **审批链** | **汇总领药（IF-04）** 同事务：建单 `PENDING_APPROVAL` → `submitApproval` → `APPROVAL`。**护士撤回（IF-08）**：`PENDING_APPROVAL` → 释放发放行 + `removeByBusNo`；`APPROVAL` → 与药房驳回同构（`rejectRequest`→`REJECT` + 释放发放行）。**药房 agree** → `AGREE` + 发放 `COMPLETED` + SupplyDelivery；**药房 reject** 同护士已发送撤回路径 |
 | **截止时间（queryDeadline）** | 仅 **IF-IP-SUM-01** 列表过滤：`planned_dispense_time ≤ queryDeadline`。执行侧已对符合 **BR-IP-EXE-035** 的长嘱按整包装落一行，**禁止**再对盒内未执行频次做「整盒补齐」或 bypass 截止（原 **BR-IP-SUM-017** 已**退役**） |
 | **计划发药时间点（勾选）** | 读 `MedicationDispense.planned_dispense_time`；该字段由 **AS-IP-NUR-004** 执行写入，**等于频次计划槽位 planTime**（与 Procedure.`occurrence_time` 同轨）。护士在执行页调整的 **actualTime / recorded_time 不写入本字段**，故改执行时分**不改变**汇总领药勾选时间点与截止过滤（**BR-IP-EXE-023**） |
 | **领药时间列（展示）** | **双轨**：勾选键/截止/归组仍锚 `plannedDispenseTime`；页面「领药时间」优先展示挂接 Procedure 的 **`recorded_time`**（列表回传 `recordedTime`），无则回落 `plannedDispenseTime`（承接 **AS-IP-NUR-004** 展示=执行时间、逻辑=计划时间） |
-| **取消执行退药（只读）** | **IF-IP-SUM-10**：仅展示 **AS-IP-NUR-012** 取消**已核发**执行时 `createPendingRefundDispense` 产物——`dispense_enum=REFUND` + `status_enum ∈ {PENDING_REFUND, REFUNDED}` + `procedure_id` 挂接 **EventStatus.CANCEL**；按就诊（单患者）分组；**不含**未发软删、汇总剔除重建路径；**不含**药房确认写 |
+| **取消执行退药（只读）** | **IF-IP-SUM-10**：展示 **AS-IP-NUR-012** 取消已核发产生的退药。待退、已退仍要求挂未删除的 CANCEL。已驳回（`DECLINED`）与取消记录解耦：取消记录软删后仍展示，原因来自退药发放行，状态文案「已驳回」 |
 
 ### 1.4 本期范围与非目标
 
 | 类别 | 内容 |
 | --- | --- |
 | **本期** | IF-IP-SUM-01～10 |
-| **非目标** | 页面初始化枚举专用接口（老 `summary-init`，新 UI 无）；**西药口服/注射**子筛选；**取消执行写路径**及汇总单自动重建（写在 **AS-IP-NUR-012**）；药房核发/作废/确认退药；库存/追溯/医保；ChargeItem 写路径；修改发放行批号/数量/库房；**已发送/已驳回/已核发**汇总单的护士侧撤销（药房驳回后由系统自动释放发放行，不提供「撤销汇总」按钮） |
+| **非目标** | 页面初始化枚举专用接口；西药口服/注射子筛选；取消执行写路径（**AS-IP-NUR-012**）；药房核发/确认退药；库存/追溯/医保；ChargeItem 写；改发放行批号/数量/库房；**已核发（AGREE）/已驳回**单的护士再撤回 |
 
 ### 1.5 领域清单（聚合 + 职责 + DM 路径）
 
@@ -74,9 +75,9 @@
 
 | 规则 ID | 描述 | 绑定 IF |
 | --- | --- | --- |
-| **BR-IP-SUM-001** | **明细/写路径**：入参就诊须落在 **AS-IP-NUR-001** 已选且当前用户可见的住院就诊集合内。**汇总单头列表/详情/发送/撤销（IF-02/03/05/08/09）**：仅可见发放行 `encounter_id` 曾挂靠当前操作者**管辖病区**（WARD 轨迹，含已收口）的汇总单；反查路径为管辖病区 → 就诊 → `MedicationDispense.summary_no` → Supply `busNoIn`；**不**改按药房拆单 | 01～05、08、09 |
-| **BR-IP-SUM-002** | **IF-IP-SUM-01** 基线：药品发放行 `PREPARATION` + `procedure_id` 非空；药品申请 `status_enum ∈ {VERIFIED, STOPPED}` 且非退药衍生；可按 `encounterIds`、中药标识 `tcmFlag`、长临嘱 `therapyEnum`、`queryDeadline`（`planned ≤ queryDeadline`）过滤；**另见 BR-IP-SUM-016** 排除出院带药；**另见 BR-IP-SUM-018** 麻醉申请范围 | 01 |
-| **BR-IP-SUM-018** | **麻醉申请范围**：IF-IP-SUM-01 入参 `anesthesiaApplyOnly`；`true` 仅保留申请单号 **AA 前缀** 的待汇总药品；`false`/空排除之。**无**类目 25 / 同单号池兼容。实现：`InpatientNurseStationAnesthesiaApplyScopeSupport`；与校对/执行默认隐藏对齐 | 01 |
+| **BR-IP-SUM-001** | **明细/写路径**：入参就诊须落在 **AS-IP-NUR-001** 已选且当前用户可见的住院就诊集合内（麻醉站可传 `surgeryAnesthWorkstationScope` 按手麻科室旁路）。**汇总单头列表（IF-02）/详情发送撤销（IF-03/05/08/09）/退药（IF-10）制单科室门控**：**护士站**=管辖病区就诊 ∩ 制单 `consuming_organization_id`（退药锚 CANCEL.`org_id`）∈**病区上级挂靠科室**（主挂靠∪`servedOrganizationIds`）**或当前登录科室**——病区上级≠制单（如麻醉室制单）不展示；**麻醉站**=登录科室=制单科室。不写死科室名。待汇总明细内容范围另见 **BR-IP-SUM-018** | 01～05、08～10 |
+| **BR-IP-SUM-002** | **IF-IP-SUM-01** 基线：药品发放行 `PREPARATION` + `procedure_id` 非空；药品申请 `status_enum ∈ {VERIFIED, STOPPED}` 且非退药衍生；可按 `encounterIds`、中药标识 `tcmFlag`、长临嘱 `therapyEnum`、`queryDeadline`（`planned ≤ queryDeadline`）过滤；**另见 BR-IP-SUM-016** 排除出院带药；**另见 BR-IP-SUM-018** 待汇总麻醉申请药品范围 | 01 |
+| **BR-IP-SUM-018** | **待汇总麻醉申请药品范围（仅 IF-01）**：入参 `anesthesiaApplyOnly`（药嘱方号 **AA 前缀**）。true=仅麻醉；false/空=排除。实现：`InpatientNurseStationAnesthesiaApplyScopeSupport`。**IF-02/03/09/10 可见性不按 AA**，改走 **BR-IP-SUM-001** 制单科室门控 | 01 |
 | **BR-IP-SUM-003** | **禁止**汇总已 `SUMMARIZED` / `COMPLETED` 等非待汇总态行；重复汇总整批拒绝 | 04 |
 | **BR-IP-SUM-004** | ~~生成汇总须指定领药人~~ **已废弃**：领药人改由 **AS-IP-PHA-002** 核发时指定 | — |
 | **BR-IP-SUM-005** | **跨药房不可混单**：先按 `MedicationDispense.location_id` 分组，每组生成独立 `summaryNo` | 04 |
@@ -85,15 +86,16 @@
 | **BR-IP-SUM-008** | **数量换算（写 Supply，拆零单位）**：对合并组内**每条**发放行，令 `ratioToSplit` = 该行 `unit_code` 在单位槽中的相对拆零倍数，贡献量 = `dispense.quantity × ratioToSplit`（精度与 **AS-IP-NUR-005 / AS-INV-WHS-002** 同族，HALF_UP）；组内贡献量**相加**得 Supply 行 `item_quantity`，`unit_code = split_unit_code`。**必须逐行**按各自 `unit_code` 解析倍数；**禁止**用组内首行单位代替全组；**禁止**写库后再对 `item_quantity` 按 `unit_code` 做二次倍数换算 | 04 |
 | **BR-IP-SUM-009** | **汇总详情价格**：`unit_price` 取组内 ChargeItem（组内须一致）；`total_price` = 组内各发放行关联 **ChargeItem.total_price 之和**（只读累加，**禁止**用单价×汇总数量重算定价） | 03 |
 | **BR-IP-SUM-010** | Supply 汇总行 **`lot_number` 置空**（或不写）；不在汇总详情展示批号 | 03、04 |
-| **BR-IP-SUM-011** | **汇总保存**后：参与行 → `SUMMARIZED` 并写入对应 `summaryNo`；SupplyRequest 初态 **PENDING_APPROVAL**（type 27，**不写 apply_time**）；**不创建 SupplyDelivery**。**发送**后：`submitApproval` → **APPROVAL**（写 `apply_time`）。**撤销汇总**（仅 **PENDING_APPROVAL**）：`cancelMedicationDispenseSummary` + `removeByBusNo`。药房核发见 **AS-IP-PHA-002** | 04、05、08 |
+| **BR-IP-SUM-011** | **汇总领药（IF-04）** 同事务：参与行 → `SUMMARIZED`+`summaryNo`；建 Supply type 27（瞬态 `PENDING_APPROVAL`）→ **立即** `submitApproval`→`APPROVAL`（写 `apply_time`）；**不创建 SupplyDelivery**。IF-05 仅补发历史待发送草稿。**撤回（IF-08）**：见 **BR-IP-SUM-014**。药房核发见 **AS-IP-PHA-002** | 04、05、08 |
 | **BR-IP-SUM-012** | 写操作批量：**同一事务**；任一分组校验失败 **整批回滚** | 04、05、08 |
 | **BR-IP-SUM-013** | 本 AS **不读不写** ChargeItem 写模型；**不处理**取消执行、药房核发、库存扣减 | 01～08 |
-| **BR-IP-SUM-014** | **撤销汇总**仅允许 **PENDING_APPROVAL**（待发送）type **27** 汇总单；**已发送**（`APPROVAL`）、**已驳回**（`REJECT`）、**已核发**（`AGREE`）拒绝；撤销成功后发放行回 **PREPARATION** 且无 `summaryNo`，护士须回 **明细 Tab** 重新勾选后保存 | 08 |
+| **BR-IP-SUM-014** | **护士撤回**允许 type **27** 且状态 ∈ `{PENDING_APPROVAL, APPROVAL}`：① 待发送 → `cancelMedicationDispenseSummary` + `removeByBusNo`；② 已发送待核发 → 与 **AS-IP-PHA-002 IF-IPS-04** 同构（`rejectRequest`→`REJECT`，原因码 `NURSE_WITHDRAW` + 释放发放行）。**REJECT**/`AGREE` 拒绝。成功后发放行回 **PREPARATION**（清 `summaryNo`），可回明细重汇总 | 08 |
 | **BR-IP-SUM-015** | **汇总详情数量展示（读侧）**：`itemQuantity`/`unitCode` 保持 Supply 持久化**拆零**口径不变；界面数量优先展示 **`displayQuantityText`**：**跟着行上单位直显**（数量+单位文案，如 15 支 → `15支`；摆药 IF-09 为发放**操作单位**累加）。**禁止**满包整数+拆零余量拼接（如禁止 `1盒5支`）；无单位文案时仅数字。**禁止**改写 `itemQuantity`；**禁止**用展示量×单价重算 `totalPrice`（仍 **BR-IP-SUM-009** 只读累加；价格合并算、数量显示不合并） | 03、07、09 |
 | **BR-IP-SUM-016** | **出院带药不进汇总**：`MedicationRequest.therapy_enum=DISCHARGE_MEDICATION` 的发放行——**IF-IP-SUM-01** 待汇总列表**一律剔除**；**IF-IP-SUM-04** 勾选含此类行 → **EX-IP-SUM-207**。执行后仅走药房**按患者逐行发药（AS-IP-PHA-001）**（承接 **AS-IP-DOR-003 BR-IP-ORD-029⑥**） | 01、04 |
 | **BR-IP-SUM-017** | **（退役/删除）** 原「住院长嘱不可拆 · 待汇总整盒补齐」：执行写路径已按 **BR-IP-EXE-035** 整包装落一行，IF-IP-SUM-01 **仅** `planned ≤ queryDeadline`，**禁止**再引用本规则 | — |
-| **BR-IP-SUM-019** | **取消执行退药只读口径（IF-IP-SUM-10）**：仅 `MedicationDispense.dispense_enum=REFUND` 且 `status_enum ∈ {PENDING_REFUND, REFUNDED}` 且 `procedure_id` 非空，且挂接 Procedure **`status_enum=CANCEL`**（**BR-IP-CXL-010** 产物）；按入参就诊分组（单患者维度）；中西药 Tab 按原药嘱 `tcmFlag` 收窄；**禁止**本 IF 调用药房确认退药写能力 | 10 |
-| **BR-IP-SUM-020** | **汇总领药单打印/详情/列表展示**：① **申领科室** `applicantDepartmentName` = 发放行就诊所属**病区**主挂靠科室名（`Location.organizationId`）；病区未挂科室时回落就诊当前科室名；多病区多科室顿号拼接。加载须按就诊主键直查（`listInpatientContextsByEncounterIdsOrdered`），**禁止**走会话组织/管辖病区收窄查询（否则药房打印/跨管辖空值）。② **合并明细行序**按药品目录拼音检索码 `pyStr` 首字母升序，缺拼音回落药品名；打印模板 `options.field` 须为 `applicantDepartmentName`（scenario `ip-dispenseSummary-print`） | 02、03、07、09 |
+| **BR-IP-SUM-019** | **取消执行退药只读口径（IF-IP-SUM-10）**：`dispense_enum=REFUND` 且 `procedure_id` 非空。待退、已退要求挂接未删除 Procedure **`status_enum=CANCEL`**。已驳回 `DECLINED` 允许该 CANCEL 已逻辑删除，仍回显取消人、时段和驳回原因；**禁止**本 IF 调用药房确认或驳回写能力 | 10 |
+| **BR-IP-SUM-020** | **汇总领药单打印/详情/列表展示**：① **申领科室** `applicantDepartmentName` = 单据 **`consuming_organization_id`**（点汇总/发送时会话**登录科室**，即申请方如麻醉室）对应机构名；历史单无登录科室时回落申领人默认登录科室，再回落病区主挂靠科室名（病区回落加载须按就诊主键直查，**禁止**会话组织/管辖病区收窄）。② **合并明细行序**按药品目录拼音检索码 `pyStr` 首字母升序，缺拼音回落药品名；打印模板 `options.field` 须为 `applicantDepartmentName`（scenario `ip-dispenseSummary-print`） | 02、03、07、09 |
+| **BR-IP-SUM-021** | **汇总前批号同批净可用对账（GAP-EXE-011）**：IF-IP-SUM-04 在推进 `SUMMARIZED` 前，对勾选 `PREPARATION` 行按「同批物理 − 他单同批预占（排除本批 id）」FEFO 重绑 `lot_number`（原批仍够则保留；全库仍不足则拒绝汇总）。Supply 合并行仍 **BR-IP-SUM-010** 不写批号；批号真源在发放行 | 04 |
 
 ---
 
@@ -102,15 +104,15 @@
 | IF 编号 | 用户动作 | 接口语义（业务） | 读/写 | 关键规则（BR） | 关键状态变化 | 涉及领域 | 查询服务 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-IP-SUM-01 | 明细 Tab：切换中西药/长临嘱/截止时间、点查询 | 分页查询**待汇总**药品发放明细（含可勾选时间点、只读单价；**不含出院带药**；默认排除麻醉申请药品） | 读 | BR-IP-SUM-001、002、**016**、**018**、013 | 无 | MedRequest + MedDispense + ChargeItem + MedDefinition | **MedicationDispenseQueryService#pageMedicationDispensePickupPending** |
-| IF-IP-SUM-02 | 汇总 Tab：点查询 | 分页查询**已生成汇总单头**列表 | 读 | BR-IP-SUM-001、013 | 无 | SupplyRequest + SupplyDelivery | **SupplyRequestQueryService#pageMedicationSummarySlips** |
-| IF-IP-SUM-03 | 汇总 Tab：点详情 | 查询指定汇总单**合并后明细**（无批号；含单价/总价；数量 **displayQuantityText**；**申领科室**；明细拼音序） | 读 | BR-IP-SUM-009、010、013、**015**、**020** | 无 | SupplyRequest + MedDefinition + ChargeItem | **SupplyRequestQueryService#listMedicationSummarySlipLinesByBusNo** |
+| IF-IP-SUM-02 | 汇总 Tab：切 Tab/改时段/点查询 | 分页查询**已生成汇总单头**（制单时段默认当天；含未发送；护士站默认排除麻醉申请汇总） | 读 | BR-IP-SUM-001、**018**、013、**020** | 无 | SupplyRequest + SupplyDelivery + MedDispense | **SupplyRequestQueryService#listAllDistinctBusNos** + **#pageMedicationSummarySlips**（经 `MedicationSummarySlipLoader`） |
+| IF-IP-SUM-03 | 汇总 Tab：点详情 | 查询指定汇总单**合并后明细**（无批号；含单价/总价；数量 **displayQuantityText**；**申领科室**；明细拼音序；麻醉站须手麻旁路） | 读 | BR-IP-SUM-001、009、010、013、**015**、**018**、**020** | 无 | SupplyRequest + MedDefinition + ChargeItem | **SupplyRequestQueryService#listMedicationSummarySlipLinesByBusNo** |
 | IF-IP-SUM-09 | 汇总 Tab：点摆药单查询 | 查询指定汇总单**按患者分组的摆药明细**（同 **medReqId** 合并数量；含剂量/用法/频次；数量 **displayQuantityText**；无批号） | 读 | BR-IP-SUM-010、013、**015** | 无 | MedDispense + MedDefinition + Encounter | **MedicationDispenseQueryService#listMedicationDispensesBySummaryNo** |
-| IF-IP-SUM-10 | 退药 Tab：选患者、切中西药、点查询 | 按就诊查询**取消执行产生的退药清单**（待退/已退；单患者分组） | 读 | BR-IP-SUM-001、**019**、013 | 无 | MedDispense + Procedure + MedRequest + MedDefinition | **MedicationDispenseQueryService#listCancelExecuteRefundDispensesByEncounterIds** + Procedure CANCEL 校验 |
-| IF-IP-SUM-04 | 明细 Tab：勾选时间点 → 汇总保存 | **汇总保存**（按药房拆单、按 itemId+单价合并、**拆零单位**写 SupplyRequest 初态 PENDING_APPROVAL + 发放行 SUMMARIZED；**不创建 SupplyDelivery**；**拒绝出院带药**） | 写 | BR-IP-SUM-003～012、**016**、013 | PREPARATION→SUMMARIZED；新建 Supply 汇总单 **PENDING_APPROVAL** | MedDispense + SupplyRequest | — |
-| IF-IP-SUM-05 | 汇总 Tab：勾选单头 → 发送 | **提交审批**（`submitApproval` → **APPROVAL**，写 `apply_time`） | 写 | BR-IP-SUM-011～012、013 | PENDING_APPROVAL→APPROVAL | SupplyRequest | — |
+| IF-IP-SUM-10 | 退药 Tab：选患者、切中西药/改退药时段、点查询 | 按就诊查询**取消执行产生的退药清单**（待退/已退；单患者分组；**取消执行时段默认当天**） | 读 | BR-IP-SUM-001、**019**、013 | 无 | MedDispense + Procedure + MedRequest + MedDefinition | **MedicationDispenseQueryService#listCancelExecuteRefundDispensesByEncounterIds** + Procedure CANCEL 校验 + 时段收窄 |
+| IF-IP-SUM-04 | 明细 Tab：勾选 → 汇总领药 | **汇总并自动发送**（拆单合并写 Supply + SUMMARIZED，同事务 `submitApproval`→APPROVAL；不建 Delivery；拒出院带药） | 写 | BR-IP-SUM-003～012、**016**、**021**、013 | PREPARATION→SUMMARIZED；Supply→**APPROVAL** | MedDispense + SupplyRequest | — |
+| IF-IP-SUM-05 | （补发）历史待发送单 | **提交审批**（仅残留 `PENDING_APPROVAL`；新品主路径已在 IF-04 完成） | 写 | BR-IP-SUM-011～012、013 | PENDING_APPROVAL→APPROVAL | SupplyRequest | — |
 | IF-IP-SUM-06 | 明细 Tab：打印明细 | **客户端打印**待汇总明细（无独立写接口） | 读 | BR-IP-SUM-013 | 无 | 同 IF-IP-SUM-01 | 同 IF-IP-SUM-01 |
 | IF-IP-SUM-07 | 汇总 Tab：打印 | **客户端打印**汇总单（须走 IF-03；含申领科室与拼音序） | 读 | BR-IP-SUM-013、**020** | 无 | 同 IF-IP-SUM-03 | 同 IF-IP-SUM-03 |
-| IF-IP-SUM-08 | 汇总 Tab：勾选待发送单 → 撤销汇总 | **撤销汇总**（`cancelMedicationDispenseSummary` + `removeByBusNo`） | 写 | BR-IP-SUM-011、012、014 | SUMMARIZED→PREPARATION；Supply 汇总单逻辑删除 | MedDispense + SupplyRequest | — |
+| IF-IP-SUM-08 | 汇总 Tab：勾选待发送/待核发单 → 撤回 | **护士撤回**（待发送删单；待核发驳回同药房 IF-IPS-04） | 写 | BR-IP-SUM-011、012、014 | SUMMARIZED→PREPARATION；Supply 删或 REJECT | MedDispense + SupplyRequest | — |
 
 ---
 
@@ -152,21 +154,21 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | 用户切至**汇总** Tab 并点**查询**（**不**依赖左侧勾选患者；按当前操作者**管辖病区**收窄，**BR-IP-SUM-001**） |
-| **主路径步骤** | ① 解析管辖启用病区 → ② `EncounterQueryService#listEncounterIdsByWardLocationIds` → ③ `MedicationDispenseQueryService#listDistinctSummaryNosByEncounterIds` 得 `busNoIn`（空则空页，禁止回落全院）→ ④ 可选 `purposeLocationId` 显式收窄药房 → ⑤ 分页查询 type **27** 单头（`busNoIn` 门控）→ 展示单据号、**汇总药房**（`purposeLocationName`）、申请时间（发送后）、发药时间（药房核发后）、申请人、领药人（核发后）、**审批态**（`supplyStatusEnum`） |
-| **关键分支** | 待发送：`PENDING_APPROVAL`；待核发：`APPROVAL`；已核发：`AGREE`；已驳回：`REJECT`；无管辖病区或病区下无汇总发放行 → **空列表** |
+| **触发前提** | 用户切至**汇总单** Tab、改**汇总时段**或点**查询**（**不**依赖左侧勾选患者；按当前操作者**管辖病区**收窄，**BR-IP-SUM-001**） |
+| **主路径步骤** | ① 制单时段 `startDate`/`endDate` 映射 `occurrence_time`（两端空则默认**当天** 00:00:00～23:59:59）→ ② 可选 `purposeLocationId` 显式收窄药房 → ③ `SupplyRequestQueryService#listAllDistinctBusNos` 取时段内 type **27** 候选单号（硬上限）→ ④ 护士站：就诊∩管辖病区后再按制单科室∈病区上级挂靠/登录；麻醉站：选中就诊后再按登录科室=制单科室（**BR-IP-SUM-001**）→ ⑤ 分页装载单头 → 展示单据号、**汇总药房**、**申领科室**（登录科室，**BR-IP-SUM-020**）、申请时间（发送后）、发药时间、申请人、领药人、**审批态** |
+| **关键分支** | 待发送：`PENDING_APPROVAL`（制单日口径，**不**依赖 `apply_time`）；待核发：`APPROVAL`；已核发：`AGREE`；已驳回：`REJECT`；无管辖病区或时段内无可见单 → **空列表** |
 | **失败分支** | 查询失败（EX-IP-SUM-102） |
-| **查询侧说明** | **MedicationSummarySlipQueryModel**（`pageMedicationSummarySlips` + 发放表反查 `busNoIn`）；病区门控不改写 Supply 单头字段 |
+| **查询侧说明** | **MedicationSummarySlipQueryModel**（`MedicationSummarySlipLoader#pageMedicationSummarySlips`）；时段用 **`occurrence_time`**（点汇总制单），**禁止**用 `apply_time` 作列表默认窗（否则未发送单被滤掉） |
 
 ### IF-IP-SUM-03 汇总单详情
 
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 用户在汇总 Tab 点击某单**详情** |
-| **主路径步骤** | 按 `summaryNo` 加载汇总单 **合并后明细行** → 装配药品关键信息 → 每行：持久化 **`itemQuantity`（拆零）**、**`displayQuantityText`（行单位直显，BR-IP-SUM-015）**、**unit_price**、**total_price**（BR-IP-SUM-009）→ 合并行按拼音首字母序（**BR-IP-SUM-020**）→ 单头回填 **申领科室**（病区所属科室，**BR-IP-SUM-020**）→ **不返回批号**（BR-IP-SUM-010） |
+| **主路径步骤** | Gate：护士站病区+制单科室门控 / 麻醉站登录=制单（**BR-IP-SUM-001**）→ 按 `summaryNo` 加载汇总单 **合并后明细行** → 装配药品关键信息 → 每行：持久化 **`itemQuantity`（拆零）**、**`displayQuantityText`（行单位直显，BR-IP-SUM-015）**、**unit_price**、**total_price**（BR-IP-SUM-009）→ 合并行按拼音首字母序（**BR-IP-SUM-020**）→ 单头回填 **申领科室**（申请方登录科室，**BR-IP-SUM-020**）→ **不返回批号**（BR-IP-SUM-010） |
 | **关键分支** | 无 |
 | **失败分支** | 单号不存在（EX-IP-SUM-103） |
-| **查询侧说明** | **MedicationSummarySlipLineQueryModel**（`SupplyRequestQueryService#listMedicationSummarySlipLinesByBusNo`）；价格来自 ChargeItem **只读累加**；申领科室经发放行就诊→病区主挂靠科室解析 |
+| **查询侧说明** | **MedicationSummarySlipLineQueryModel**（`SupplyRequestQueryService#listMedicationSummarySlipLinesByBusNo`）；价格来自 ChargeItem **只读累加**；申领科室优先 `consuming_organization_id`（登录科室） |
 
 ### IF-IP-SUM-09 摆药单查询
 
@@ -182,41 +184,41 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | **AS-IP-NUR-001** 已选至少一名患者；用户切到 **退药 Tab**、切换中西药或点**查询** |
-| **主路径步骤** | 校验可见性（BR-IP-SUM-001）→ 域查询 REFUND + 待退/已退 + `procedure_id` 非空 → 批量校验 Procedure 为 **CANCEL**（BR-IP-SUM-019）→ 按中西药 Tab 收窄原药嘱 → 按就诊分组装配药品名/规格/数量/状态/药房/取消执行人/总价/取消执行时间点 |
-| **关键分支** | 多选患者时按就诊各自成组（单患者维度展示）；无取消执行退药时返回空分组；**不**暴露确认退药操作 |
+| **触发前提** | **AS-IP-NUR-001** 已选至少一名患者；用户切到 **退药 Tab**、改**退药时段**/切中西药或点**查询** |
+| **主路径步骤** | 取消执行时段 `startDate`/`endDate` 两端空则默认**当天** → 校验可见性（BR-IP-SUM-001）→ 域查询 REFUND + 待退/已退 + `procedure_id` 非空 → 批量校验 Procedure 为 **CANCEL**（BR-IP-SUM-019）→ **按 CANCEL `recorded_time`（缺省 `occurrence_time`）落在时段内收窄** → 按中西药 Tab 收窄原药嘱 → 按就诊分组装配 |
+| **关键分支** | 多选患者时按就诊各自成组（单患者维度展示）；时段内无取消执行退药时返回空分组；**不**暴露确认退药操作 |
 | **失败分支** | 未选患者或无权（EX-IP-SUM-101）；查询失败（EX-IP-SUM-102） |
-| **查询侧说明** | `MedicationDispenseQueryService#listCancelExecuteRefundDispensesByEncounterIds`；CANCEL 校验 `ProcedureQueryService#listByIds` |
+| **查询侧说明** | `MedicationDispenseQueryService#listCancelExecuteRefundDispensesByEncounterIds`；CANCEL 校验 `ProcedureQueryService#listByIds`；时段锚点优先 **recorded_time** |
 
-### IF-IP-SUM-04 汇总保存
+### IF-IP-SUM-04 汇总领药（自动发送）
 
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 明细 Tab 已勾选至少一个待发时间点 |
-| **主路径步骤** | ① 按入参 `dispenseId` 加载发放行，校验 **PREPARATION** 且未汇总（BR-IP-SUM-003）→ ①b 校验**非出院带药**（BR-IP-SUM-016）→ ② **只读**加载各行关联 **ChargeItem**，取 `unit_price` → ③ 按 **location_id**（发放药房）拆药房组（BR-IP-SUM-005），每组生成新 **summaryNo** → ④ 组内再按 **`location_id + item_id + unit_price`** 合并（BR-IP-SUM-006）→ ⑤ 加载药品 **ProductDefinition** 读模型并装配 **unitBands**，校验 **BR-IP-SUM-007** → ⑥ 对每合并组按 **BR-IP-SUM-008** 逐行解析 `ratioToSplit`、折算拆零数量并累加 → ⑦ 调用 **MedicationDispense** 汇总写能力，批量绑定 **summaryNo** 并推进 **SUMMARIZED** → ⑧ 调用领域创建 **SupplyRequest**（type 27，初态 **PENDING_APPROVAL**，**lot_number 空**，**不写 apply_time**；应用层**仅**写 **`source_*`（发放药房）**，类型由 **`LocationQueryService#requireSupplyRequestTypeForLocationId`** 推导；`purpose_*` **NULL**）→ ⑨ **不创建 SupplyDelivery** → ⑩ 同事务提交（BR-IP-SUM-012） |
-| **关键分支** | 单次操作跨多药房 → 返回多个 `summaryNo`；保存后须用户在汇总 Tab **发送**（IF-IP-SUM-05） |
+| **主路径步骤** | ① 按入参 `dispenseId` 加载发放行，校验 **PREPARATION** 且未汇总（BR-IP-SUM-003）→ ①b 校验**非出院带药**（BR-IP-SUM-016）→ ①c **批号同批净可用对账**（BR-IP-SUM-021 / GAP-EXE-011：`MedicationDispenseLotReconcileSupport` → `rebindPendingDispenseLotNumbers`）→ ② **只读**加载各行关联 **ChargeItem**，取 `unit_price` → ③ 按 **location_id**（发放药房）拆药房组（BR-IP-SUM-005），每组生成新 **summaryNo** → ④ 组内再按 **`location_id + item_id + unit_price`** 合并（BR-IP-SUM-006）→ ⑤ 加载药品 **ProductDefinition** 读模型并装配 **unitBands**，校验 **BR-IP-SUM-007** → ⑥ 对每合并组按 **BR-IP-SUM-008** 逐行解析 `ratioToSplit`、折算拆零数量并累加 → ⑦ 调用 **MedicationDispense** 汇总写能力，批量绑定 **summaryNo** 并推进 **SUMMARIZED** → ⑧ 调用领域创建 **SupplyRequest**（type 27，初态 **PENDING_APPROVAL**，**lot_number 空**；应用层**仅**写 **`source_*`（发放药房）**；`purpose_*` **NULL**）→ ⑨ **同事务** `submitApproval`→**APPROVAL**（写 `apply_time`/`applicant_id`；**不**另需 IF-05）→ ⑩ **不创建 SupplyDelivery** → ⑪ 同事务提交（BR-IP-SUM-012） |
+| **关键分支** | 单次操作跨多药房 → 返回多个 `summaryNo`；成功后药房即可核发；UI 可按偏好自动打印领药单 |
 | **失败分支** | 已汇总（EX-IP-SUM-201）；单位槽不完整或发放行 `unit_code` 无法解析 **ratioToSplit**（EX-IP-SUM-202）；ChargeItem 缺失导致无法取价（EX-IP-SUM-203）；部分行校验失败整批回滚（EX-IP-SUM-204）；勾选含出院带药（EX-IP-SUM-207） |
 | **查询侧说明** | 写前强加载发放行与 ChargeItem（只读） |
 
-### IF-IP-SUM-05 发送汇总单
+### IF-IP-SUM-05 发送汇总单（补发历史草稿）
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | 汇总 Tab 勾选至少一张 **PENDING_APPROVAL** 状态的汇总单 |
+| **触发前提** | 仍存在 **PENDING_APPROVAL** 历史草稿（新品主路径已在 IF-04 完成发送） |
 | **主路径步骤** | 校验单号存在且 type **27** → 循环调用 **SupplyRequestDomainService#submitApproval**（同 `bus_no` 全行 → **APPROVAL**，写 `apply_time` 与 `applicant_id`）→ 同事务提交 |
 | **关键分支** | 支持批量发送多张汇总单（≤50）；已发送/已核发/已驳回单拒绝 |
 | **失败分支** | 单号不存在（EX-IP-SUM-103）；状态不允许（EX-IP-SUM-205） |
 | **查询侧说明** | 写前 `getSupplyByBusNo` 校验 type 27 |
 
-### IF-IP-SUM-08 撤销汇总单
+### IF-IP-SUM-08 护士撤回汇总单
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | 汇总 Tab 勾选至少一张 **PENDING_APPROVAL**（待发送）状态的汇总单 |
-| **主路径步骤** | ① 校验单号存在且 type **27**、状态 **PENDING_APPROVAL**（**BR-IP-SUM-014**）→ ② `cancelMedicationDispenseSummary`（发放行 **SUMMARIZED→PREPARATION**，清 `summary_no`）→ ③ `removeByBusNo`（同 `bus_no` 汇总 Supply 行逻辑删除）→ ④ 同事务提交 |
-| **关键分支** | 支持批量撤销（≤50）；**已发送/已驳回/已核发**单拒绝；撤销后护士须回 **明细 Tab** 重新勾选时间点再保存 |
+| **触发前提** | 汇总 Tab 勾选至少一张 **PENDING_APPROVAL** 或 **APPROVAL** 汇总单 |
+| **主路径步骤** | ① 校验 type **27** 与可撤回态（**BR-IP-SUM-014**）→ ②a 待发送：`cancelMedicationDispenseSummary` + `removeByBusNo`；②b 待核发：`rejectRequest`（原因 `NURSE_WITHDRAW`）+ `cancelMedicationDispenseSummary`（序同 **AS-IP-PHA-002 IF-IPS-04**）→ ③ 同事务提交 |
+| **关键分支** | 批量≤50；撤回后明细回待汇总可重汇总；已核发/已驳回拒绝 |
 | **失败分支** | 单号不存在（EX-IP-SUM-103）；状态不允许（EX-IP-SUM-206） |
-| **查询侧说明** | 写前 `getSupplyByBusNo` 校验 type 27 与 **PENDING_APPROVAL** |
+| **查询侧说明** | 写前 `getSupplyByBusNo` 校验 type 27 与可撤回态 |
 
 ### IF-IP-SUM-06 打印待汇总明细
 
@@ -234,7 +236,7 @@
 | --- | --- |
 | **触发前提** | 用户在汇总 Tab 点击某单**打印**（手动） |
 | **主路径步骤** | 调用 **IF-IP-SUM-03** 取合并明细 + 头信息（须含 **申领科室**；明细已拼音序）→ 客户端打印（PrintData 键 `applicantDepartmentName` / `drugRows`） |
-| **关键分支** | 发送（IF-IP-SUM-05）成功后可按本机「发送后自动打印领药单」开关自动打；**产品默认开启**；本机 localStorage 可改；**院点**可经前端 `#/` override `dispense-summary-auto-print.config` 改未设置时的默认（如国基默认关，见院点 README） |
+| **关键分支** | **汇总领药（IF-04）** 成功后可按本机「汇总后自动打印领药单」开关自动打；产品默认开启；本机 localStorage 可改；院点可 `#/` override `dispense-summary-auto-print.config` |
 | **失败分支** | 单号无效（EX-IP-SUM-103） |
 | **查询侧说明** | 复用 IF-IP-SUM-03（**禁止**仅用 IF-02 列表缓存打印，以免缺申领科室与行序） |
 
@@ -263,9 +265,10 @@
 | --- | --- | --- | --- |
 | **MedicationDispenseSummarizedEvent** | IF-IP-SUM-04 汇总绑定成功 | 发药/汇总读模型刷新；**AS-IP-PHA-002** 待发汇总队列 | 以 `summaryNo` + 发放行 ID |
 | **SupplyRequestCreatedEvent** | IF-IP-SUM-04 创建 type 27 汇总明细成功 | Supply 读侧、汇总单列表 | 以 `bus_no` + 行 ID |
-| **SupplyRequestSubmittedEvent** | IF-IP-SUM-05 发送成功 | 汇总 Tab 审批态刷新；**AS-IP-PHA-002** 待核发队列 | 以 `bus_no` |
-| **MedicationDispenseSummaryCancelledEvent** | IF-IP-SUM-08 撤销成功 | 待汇总明细列表刷新 | 以 `summaryNo` + 发放行 ID |
-| **SupplyRequestDeletedEvent** | IF-IP-SUM-08 撤销成功 | 汇总 Tab 列表刷新 | 以 `bus_no` |
+| **SupplyRequestSubmittedEvent** | IF-IP-SUM-04 自动发送 / IF-IP-SUM-05 补发成功 | 汇总 Tab 审批态刷新；**AS-IP-PHA-002** 待核发队列 | 以 `bus_no` |
+| **MedicationDispenseSummaryCancelledEvent** | IF-IP-SUM-08 护士撤回成功 | 待汇总明细列表刷新 | 以 `summaryNo` + 发放行 ID |
+| **SupplyRequestDeletedEvent** | IF-IP-SUM-08 待发送撤回成功 | 汇总 Tab 列表刷新 | 以 `bus_no` |
+| **SupplyRequestRejectedEvent** | IF-IP-SUM-08 待核发撤回 / 药房驳回 | 汇总 Tab 与待核发队列刷新 | 以 `bus_no` |
 
 > **药房驳回**（**AS-IP-PHA-002** IF-IPS-04）亦发布 **MedicationDispenseSummaryCancelledEvent** / **SupplyRequestRejectedEvent**；护士站**不提供**对已驳回单再次「撤销汇总」，发放行已由药房释放，须回明细 Tab 重选。
 
@@ -275,9 +278,9 @@
 
 | 维度 | 要求 |
 | --- | --- |
-| **一致性** | IF-IP-SUM-04/05/08 与发放行状态、Supply 单据 **同一事务**提交 |
+| **一致性** | IF-IP-SUM-04（含自动发送）/05/08 与发放行状态、Supply 单据 **同一事务**提交 |
 | **幂等** | 同一批 `dispenseId` 重复提交须被 **SUMMARIZED** 门控拒绝；已发送单重复发送须被 **assertSubmittable** 拒绝 |
-| **性能** | 单次汇总支持病区批量勾选（建议 ≤500 发放行）；读列表分页 |
+| **性能** | 单次汇总支持病区批量勾选（建议 ≤500 发放行）；IF-02 先制单时段候选再病区门控（默认当天）→ 内存分页仅装当前页；索引见 Flyway `V11__ip_sum_list_perf_indexes.sql`；禁止全病区历史就诊扫表建白名单 |
 | **审计** | 记录汇总申请人、`apply_time`（发送时）、`summaryNo`；领药人由药房核发写入 |
 | **ChargeItem** | 全 Tab **只读**；禁止本场景触发定价或状态迁移 |
 
@@ -311,7 +314,7 @@
 | --- | --- |
 | `AS-IP-NUR-001-住院护士站患者管理.md` | 上游：患者/就诊上下文 |
 | `AS-IP-NUR-004-住院护士站医嘱执行.md` | 上游：执行产生 PREPARATION 发放行与 ChargeItem |
-| `AS-IP-NUR-012-住院护士站取消执行.md` | 上游写：已核发取消 → 待退药单（**BR-IP-CXL-010**）；本 AS IF-10 只读展示 |
+| `AS-IP-NUR-012-住院护士站取消执行.md` | 上游写：已核发取消 → 待退药单（**BR-IP-CXL-010**）；未发汇总取消 → 过滤重建并同事务自动发送（**BR-IP-CXL-011** 对齐 **BR-IP-SUM-011**）；本 AS IF-10 只读展示 |
 | `AS-IP-PHA-001-住院发药.md` | 下游：出院带药等**无 `summary_no`** 发放行按患者逐行发药（**BR-IP-SUM-016**） |
 | `AS-IP-PHA-002-住院汇总发药.md` | 下游：按 summaryNo 批量核发/驳回 |
 | `AS-IP-PHA-003-住院退药.md` | 下游：药房确认退药（护士站 IF-10 **不**调用） |
@@ -325,11 +328,21 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.28 | 2026-10-30 | **BR-IP-SUM-021 / GAP-EXE-011**：IF-04 汇总前同批净可用批号对账重绑；对齐 **DM-MED-002 §6.1.21**；代码先行回写 |
+| v1.27 | 2026-10-29 | **BR-IP-SUM-001**：IF-02/03/09/10 按制单科室门控（护士站=病区上级挂靠/登录；麻醉站=登录=制单）；**BR-IP-SUM-018** 收回仅 IF-01 待汇总 AA；代码先行回写 |
+| v1.26 | 2026-10-29 | **BR-IP-SUM-020** 申领科室改申请方登录科室（`consuming_organization_id`）；**BR-IP-SUM-018** 扩至 IF-02/03/09（护士站列表排除麻醉汇总；麻醉站详情手麻旁路）；代码先行回写 |
+| v1.25 | 2026-10-23 | 关联 **AS-IP-NUR-012**：取消执行过滤重建须同事务自动发送（对齐本 AS **BR-IP-SUM-011**）；交叉引用回写 |
+| v1.24 | 2026-10-21 | **BR-IP-SUM-011/014**：IF-04 同事务自动发送；IF-08 护士可撤回待核发（对齐药房驳回）并可重汇总；UI 去掉独立发送；代码先行回写 |
+| v1.23 | 2026-10-19 | **IF-IP-SUM-02 性能**：候选门控轻量投影 + 内存分页免二次 count；Flyway `V11` 增 `wkf_supply_request`/`med_medication_dispense.summary_no` 索引 |
+| v1.22 | 2026-10-19 | **IF-IP-SUM-10**：退药清单支持取消执行时段（默认当天；锚点 CANCEL `recorded_time`）；前端「退药时段」；代码先行回写 |
+| v1.21 | 2026-10-19 | **IF-IP-SUM-02**：列表按时段查（`occurrence_time` 制单日，默认当天）；先时段候选再管辖病区求交；前端「汇总时段」选择器；代码先行回写 |
 | v1.20 | 2026-10-16 | **BR-IP-SUM-020**：汇总详情/打印回填 **申领科室**（病区所属科室）；合并明细按药品拼音首字母序；打印模板 `applicantDepartmentName`；代码先行回写 |
 | v1.19 | 2026-10-15 | **IF-IP-SUM-10** / **BR-IP-SUM-019**：汇总领药 Tab 增「退药」只读视图——按患者展示取消执行产生的退药单（REFUND + CANCEL Procedure）；确认写仍在 **AS-IP-PHA-003**；代码先行回写 |
 | v1.18 | 2026-10-13 | **IF-IP-SUM-02/03/05/08/09 + BR-IP-SUM-001**：汇总单列表/详情/发送/撤销按**管辖病区**收窄（发放行 encounter→WARD 轨迹→summaryNo→`busNoIn`）；拆单仍按药房；无管辖病区空页 |
 | v1.17 | 2026-10-13 | **BR-IP-SUM-015**：数量展示改为行/操作单位直显（禁止满包+余量如 `1盒5支`）；金额仍 **BR-IP-SUM-009** 只读累加；对齐药房 **AS-IP-PHA-002** / SDD |
 | v1.16 | 2026-10-13 | **BR-IP-SUM-018 纠偏**：麻醉识别改为申请单号 **AA 前缀**；对齐 **AS-SDD v1.14** / **AS-IP-NUR-003 v1.31** |
+| v1.16 | 2026-10-19 | **BR-IP-SUM-018 澄清**：汇总领药**不加**手术筛选（与校对/执行手术开关分轨）；代码先行回写 |
+| v1.25 | 2026-10-29 | **v0.28**：移除护士站汇总领药「麻醉申请」筛选目标态；§1.1 边界 |
 | v1.15 | 2026-10-13 | **BR-IP-SUM-018**：IF-IP-SUM-01 `anesthesiaApplyOnly`（默认排除麻醉申请）；对齐 **AS-SDD v1.13** / **AS-IP-NUR-003 v1.30** |
 | v1.14 | 2026-10-12 | **UI**：发送后自动打印领药单——产品默认仍开启；默认值可经 `#/` `dispense-summary-auto-print.config` 院点覆盖（国基 L2 默认关，见院点 README）；本机 localStorage 显式偏好优先 |
 | v1.13 | 2026-08-05 | **BR-IP-SUM-017 退役**：废止待汇总「整盒补齐」；IF-IP-SUM-01 仅 `planned ≤ queryDeadline`（执行已按 **BR-IP-EXE-035** 整包装写一行）；对齐 **AS-SDD v1.11** |

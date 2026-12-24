@@ -274,7 +274,7 @@ public class InpatientNurseStationCostDetailLoader {
         if (chargeItem == null) {
             return false;
         }
-        // 护士划价 / 麻醉划价（含冲销负向行）
+        // 护士划价 / 手术划价 / 麻醉划价（含冲销负向行）
         if (GenerateSource.isNurseStationPricingFamilyCode(chargeItem.getGenerateSourceEnum())) {
             return true;
         }

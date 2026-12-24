@@ -5,19 +5,14 @@
 package com.zxplat.application.shared.inpatient;
 
 import com.zxplat.framework.core.application.exception.BusinessException;
-import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.stereotype.Component;
 
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 
 /**
  * 入院诊断提交行结构校验（登记直登、门诊住院申请共用）。
  *
- * <p>西医：单条主诊断；中医：一病一症两条 {@code tcmFlag=true}，且仅疾病行 {@code primaryFlag=true}。</p>
+ * <p>西医：单条主诊断；中医：允许仅疾病、仅证候或两者各一条，且须恰好一条 {@code primaryFlag=true}。</p>
  */
 @Component
 public class AdmissionDiagnosisSubmitGate {
@@ -39,8 +34,6 @@ public class AdmissionDiagnosisSubmitGate {
         }
         boolean hasPrimary = false;
         int tcmRowCount = 0;
-        Map<String, Integer> tcmGroupSizeMap = new HashMap<>();
-        Set<String> pendingTcmRows = new HashSet<>();
         for (AdmissionDiagnosisRowView row : rows) {
             if (row == null) {
                 throw new BusinessException(invalidArgumentCode, "入院诊断行不能为空");
@@ -57,13 +50,6 @@ public class AdmissionDiagnosisSubmitGate {
             }
             if (Boolean.TRUE.equals(row.getTcmFlag())) {
                 tcmRowCount++;
-                String groupKey = StringUtils.trimToNull(row.getTcmSyndromeGroup());
-                if (groupKey == null) {
-                    pendingTcmRows.add(String.valueOf(row.getConditionDefinitionId()));
-                    continue;
-                }
-                Integer count = tcmGroupSizeMap.getOrDefault(groupKey, 0);
-                tcmGroupSizeMap.put(groupKey, count + 1);
             }
         }
         if (!hasPrimary) {
@@ -76,17 +62,12 @@ public class AdmissionDiagnosisSubmitGate {
             }
             return;
         }
-        // 中医：须恰好一病一症两条
-        if (tcmRowCount != 2) {
-            throw new BusinessException(invalidArgumentCode, "中医入院诊断须一病一症两条");
+        // 中医：不再强制一病一症；最多疾病、证候各一条，且不可与西医混提
+        if (tcmRowCount != rows.size()) {
+            throw new BusinessException(invalidArgumentCode, "入院诊断中西医不可混提");
         }
-        if (!pendingTcmRows.isEmpty() && pendingTcmRows.size() != 2) {
-            throw new BusinessException(invalidArgumentCode, "中医入院诊断须一病一症两条");
-        }
-        for (Map.Entry<String, Integer> entry : tcmGroupSizeMap.entrySet()) {
-            if (entry.getValue() != 2) {
-                throw new BusinessException(invalidArgumentCode, "中医入院诊断须一病一症两条");
-            }
+        if (tcmRowCount > 2) {
+            throw new BusinessException(invalidArgumentCode, "中医入院诊断最多疾病、证候各一条");
         }
         int primaryTcmCount = 0;
         for (AdmissionDiagnosisRowView row : rows) {
@@ -95,7 +76,7 @@ public class AdmissionDiagnosisSubmitGate {
             }
         }
         if (primaryTcmCount != 1) {
-            throw new BusinessException(invalidArgumentCode, "中医入院诊断须且仅疾病行为主诊断");
+            throw new BusinessException(invalidArgumentCode, "中医入院诊断须且仅一条主诊断");
         }
     }
 

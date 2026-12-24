@@ -51,7 +51,7 @@ public class InventoryItemPageQuery extends AbstractPageQuery {
     /**
      * true 时返回账面数量 &gt;= 0 的行（含 0；与 {@link #positiveQuantityOnly} 同时为 true 时本字段优先）。
      *
-     * <p>护士划价耗材选品：有库存记录即展示，不因数量 0 隐藏。</p>
+     * <p>护士划价耗材选品：开关关闭或未传时置 true；开关打开时改走 {@link #positiveQuantityOnly}，禁止两字段同时 true。</p>
      */
     private Boolean includeZeroQuantity;
 

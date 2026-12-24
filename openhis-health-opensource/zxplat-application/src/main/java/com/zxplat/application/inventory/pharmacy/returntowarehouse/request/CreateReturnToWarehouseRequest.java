@@ -29,6 +29,14 @@ public class CreateReturnToWarehouseRequest {
     private Long sourceLocationId;
     /** 目的库位主键。 */
     private Long purposeLocationId;
+    /**
+     * 源货位主键；源药房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+     */
+    private Long sourceLocationStoreId;
+    /**
+     * 目的货位主键；目的药库可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+     */
+    private Long purposeLocationStoreId;
     /** 源位置类型持久化码。 */
     private Integer sourceTypeEnum;
     /** 目的位置类型持久化码。 */

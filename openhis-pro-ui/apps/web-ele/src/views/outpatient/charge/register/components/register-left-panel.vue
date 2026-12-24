@@ -25,6 +25,7 @@ import {
   enrichInsuranceBenefitPreview,
   isCrossProvinceInsuplc,
   isInsuranceContractCategory,
+  isSelfPayContractCategory,
   isWorkInjuryContractCategory,
   toInsuranceBenefitDisplay,
   toStudentBenefitDisplay,
@@ -32,7 +33,10 @@ import {
 import { mergeRefreshIntoPreSettlement } from '../services/register-insurance-refresh.utils';
 import { runWorkInjuryRegister9102 } from '#/chs/work-injury/use-work-injury-register';
 import { httpWorkInjuryLoadEncounterContext } from '#/chs/work-injury/work-injury.http';
-import { PATIENT_IDENTITY_SOURCE_LABEL } from '../services/register-patient-identity.service';
+import {
+  hasTrailingDeviceDigitSuffix,
+  PATIENT_IDENTITY_SOURCE_LABEL,
+} from '../services/register-patient-identity.service';
 import {
   pageRegisterPatientsForSelect,
   preRegisterSettlement,
@@ -173,18 +177,44 @@ const isWorkInjuryRegister = computed(() =>
   isWorkInjuryContractCategory(currentContractCategory.value),
 );
 
+/** 当前费用性质 id，供跨省挂号费按合同就医地判定。 */
+const currentContractId = ref('');
+
 /** 读卡/匹配得到的参保地，供跨省挂号费门禁。 */
 const currentInsuplcAdmdvs = computed(
   () => lastYbPreview.value?.insuplcAdmdvs || lastContractMatch.value?.patientInsuplcAdmdvs || '',
 );
 
+/** 当前合同就医地：优先待遇区 areaHint，否则合同 profile。 */
+const currentMdtrtareaAdmdvs = computed(() => {
+  const fromHint = lastYbPreview.value?.areaHint?.mdtrtareaAdmdvs;
+  if (fromHint) {
+    return fromHint;
+  }
+  const contractId = currentContractId.value;
+  if (!contractId) {
+    return '';
+  }
+  return registerFormAreaRef.value?.getContractTreatmentAreaCode(contractId) ?? '';
+});
+
 /**
- * 跨省参保（前两位 ≠ 22）：强制挂号费自费，勾选灰掉。
- * @see docs/zxplat-module-chs-jilin/30-跨省挂号费强制自费与失败改自费.md
+ * 跨省参保（相对合同就医地）：强制挂号费自费，勾选灰掉。
+ * 优先用后端 areaHint.areaKind；无提示时再比参保地/就医地前两位。
  */
-const isCrossProvinceRegisterFee = computed(
-  () => isInsuranceRegister.value && isCrossProvinceInsuplc(currentInsuplcAdmdvs.value),
-);
+const isCrossProvinceRegisterFee = computed(() => {
+  if (!isInsuranceRegister.value) {
+    return false;
+  }
+  const areaKind = lastYbPreview.value?.areaHint?.areaKind;
+  if (areaKind === 'CROSS_PROVINCE') {
+    return true;
+  }
+  if (areaKind === 'LOCAL' || areaKind === 'IN_PROVINCE' || areaKind === 'UNKNOWN') {
+    return false;
+  }
+  return isCrossProvinceInsuplc(currentInsuplcAdmdvs.value, currentMdtrtareaAdmdvs.value);
+});
 
 watch(
   isCrossProvinceRegisterFee,
@@ -221,6 +251,24 @@ function handleContractCategoryChange(category: string) {
   })();
 }
 
+/**
+ * 待遇区改选参保行后，预结算和确认弹窗都用这一条险种，而不是 1101 默认的第一条。
+ */
+function handleInsuSelect(payload: { insuplcAdmdvs?: string; insutype: string }) {
+  const preview = lastYbPreview.value;
+  const insutype = payload.insutype?.trim() ?? '';
+  // 尚未读卡时没有人员预览，不能改险种
+  if (!preview || !insutype) {
+    return;
+  }
+  preview.insutype = insutype;
+  const admdvs = payload.insuplcAdmdvs?.trim() ?? '';
+  // 选中行带了参保地才覆盖，避免空串冲掉 1101 区划
+  if (admdvs) {
+    preview.insuplcAdmdvs = admdvs;
+  }
+}
+
 async function syncBenefitPreview(options?: { autoApplyRecommend?: boolean }) {
   const area = registerFormAreaRef.value;
   if (!area) {
@@ -230,7 +278,7 @@ async function syncBenefitPreview(options?: { autoApplyRecommend?: boolean }) {
   const values = await area.getSubmitValues();
   let contractId = String(values.contractId ?? '').trim();
   let requirement = resolveBenefitRequirement(currentContractCategory.value);
-  // 仅空费用性质时用读卡结果引导省/市医保 1101；勿覆盖已选的工伤/公费
+  // 读卡后：空或自费 → 自动切医保费用性质再 1101；已选工伤/公费不覆盖
   if (!requirement && lastYbCardInfo.value) {
     const bootstrapId = lastYbIssuingAreaCode.value
       ? area.findBootstrapInsuranceContractIdByInsuplc(lastYbIssuingAreaCode.value)
@@ -238,9 +286,15 @@ async function syncBenefitPreview(options?: { autoApplyRecommend?: boolean }) {
     if (bootstrapId) {
       contractId = bootstrapId;
       requirement = 'INSURANCE';
-      if (!String(values.contractId ?? '').trim()) {
+      const formContractId = String(values.contractId ?? '').trim();
+      const canAutoSwitch =
+        !formContractId || isSelfPayContractCategory(currentContractCategory.value);
+      if (canAutoSwitch && formContractId !== bootstrapId) {
         await area.applyContractId(bootstrapId, { emitChange: false });
+        currentContractId.value = bootstrapId;
         currentContractCategory.value = area.getContractCategory(bootstrapId) ?? '';
+        const label = area.getContractLabel(bootstrapId)?.trim();
+        ElMessage.success(label ? `已切换费用性质为：${label}` : '已切换为医保费用性质');
       }
     }
   }
@@ -276,11 +330,12 @@ async function syncBenefitPreview(options?: { autoApplyRecommend?: boolean }) {
     });
     if (result?.preview) {
       await applyInsurancePreview(result.preview, result.contractMatch ?? lastContractMatch.value);
-      // 身份证读卡可能未带回姓名：用 1101 姓名补全表单
+      // 身份证读卡可能未带回姓名，或主档/表单姓名被外设楔入脏后缀：用 1101 干净姓名纠偏
       const psnName = String(result.preview.psnName ?? '').trim();
       if (psnName) {
         const current = await area.getSubmitValues();
-        if (!String(current.patientName ?? '').trim()) {
+        const curName = String(current.patientName ?? '').trim();
+        if (!curName || hasTrailingDeviceDigitSuffix(curName)) {
           area.applyPatientRecord(
             {
               patientAge: String(current.medicalInsuranceNo ?? ''),
@@ -475,9 +530,11 @@ async function refreshContractCategoryFromForm() {
   const area = registerFormAreaRef.value;
   if (!area) {
     currentContractCategory.value = '';
+    currentContractId.value = '';
     return;
   }
   const values = await area.getSubmitValues();
+  currentContractId.value = String(values.contractId ?? '').trim();
   currentContractCategory.value = area.getContractCategory(values.contractId) ?? '';
 }
 
@@ -548,9 +605,10 @@ const handlePatientSelect = async (
   const p = selectedPatient;
   const patientAge =
     p.age === undefined || p.age === null || String(p.age).trim() === '' ? '' : String(p.age);
+  // 现住址与姓名等同理：主档有则回显；空串表示主档无地址
   area?.applyPatientRecord({
     patientAge,
-    patientAddress: '',
+    patientAddress: String(p.address ?? '').trim(),
     patientBirthday: String(p.birthDate ?? ''),
     patientGender: String(p.genderCode ?? ''),
     patientIdCard: String(p.idCardNoMasked ?? ''),
@@ -561,7 +619,8 @@ const handlePatientSelect = async (
   await nextTick();
   patientSearchId.value = '';
   selectedPatientLabel.value = '';
-  await area?.focusFirstField();
+  // 选中档案后聚焦电话等补全项，避免焦点落在姓名被外设追加数字
+  await area?.focusAfterIdentityFill();
   if (!options?.preserveInsuranceRead) {
     void syncBenefitPreview();
   }
@@ -581,7 +640,7 @@ const { cardReadAction, isCardReadDisabled, isCardReadLoading, readPatientIdenti
   });
 
 /** 读卡前清空搜索框，避免残留上次检索文案 */
-async function handleReadIdentity(source: 'id' | 'yb-card' | 'yb-ec') {
+async function handleReadIdentity(source: 'id' | 'yb-card' | 'yb-ec' | 'yb-face') {
   patientSearchId.value = '';
   selectedPatientLabel.value = '';
   await readPatientIdentity(source);
@@ -593,12 +652,14 @@ const cardReadDisabledMap = computed(() => ({
   'yb-card': isCardReadDisabled('yb-card'),
   id: isCardReadDisabled('id'),
   'yb-ec': isCardReadDisabled('yb-ec'),
+  'yb-face': isCardReadDisabled('yb-face'),
 }));
 
 const cardReadLoadingMap = computed(() => ({
   'yb-card': isCardReadLoading('yb-card'),
   id: isCardReadLoading('id'),
   'yb-ec': isCardReadLoading('yb-ec'),
+  'yb-face': isCardReadLoading('yb-face'),
 }));
 
 const benefitLoadingText = computed(() => {
@@ -627,6 +688,7 @@ const handleClear = () => {
   selectedPatientLabel.value = '';
   patientRowById.value = {};
   currentContractCategory.value = '';
+  currentContractId.value = '';
 };
 
 /** 科室变更：同步号源查询并通知外层 */
@@ -671,11 +733,14 @@ async function onRegisterPaidSuccess() {
   patientSearchId.value = '';
   selectedPatientLabel.value = '';
   currentContractCategory.value = '';
+  currentContractId.value = '';
   await slotPanelRef.value?.refresh();
   emit('registerSuccess');
 }
 
-function onRegisterConfirmCancelled() {
+async function onRegisterConfirmCancelled() {
+  // 银联失败整单撤销后号源已释放：刷新号源面板，便于立即重新挂号
+  await slotPanelRef.value?.refresh();
   emit('registerCancelled');
 }
 
@@ -859,6 +924,13 @@ const handleSubmit = async () => {
       ElMessage.error('预结算未返回费用明细，请联系管理员检查接口返回体');
       return;
     }
+    // 勾了医保挂号费但未返回 2206 分摊：多半被后端跨省门禁静默改自费，或模块未装配
+    if (requestedYbRegisterFee && !pre.insurancePreSettled) {
+      useYbRegisterFee.value = false;
+      ElMessage.warning(
+        '医保支付挂号费未生效（未完成 2206 预结算），本次按自费收取挂号费；请确认后端已按就医地判定跨省并已重启',
+      );
+    }
 
     if (isWorkInjuryRegister.value && pre.encounterId) {
       workInjuryPreEncounterId.value = pre.encounterId;
@@ -921,8 +993,18 @@ const handleSubmit = async () => {
         ? patientRowById.value[submitPatientId].patientBusNo
         : '';
 
+    let confirmInsutype: string | undefined;
+    // 自费、工伤确认窗不展示职工/居民
+    if (isInsuranceRegister.value) {
+      const picked = lastYbPreview.value?.insutype?.trim() ?? '';
+      if (picked) {
+        confirmInsutype = picked;
+      }
+    }
+
     const nextDetail: RegisterConfirmDetail = {
       contractLabel,
+      insutype: confirmInsutype,
       departmentLabel: deptLabel,
       doctorLabel,
       medicalRecordNo,
@@ -950,10 +1032,13 @@ const handleSubmit = async () => {
 </script>
 
 <template>
+  <!-- 单根：承接父级 register-page__workspace 的 grid-area / 分隔线 -->
+  <div class="register-left-panel">
   <RegisterFormArea
     ref="registerFormAreaRef"
-    class="h-full min-h-0"
+    class="register-left-panel__form-area"
     layout="split"
+    :slots-enabled="showSlotPanel"
     :active-patient-id="selectedPatientId"
     :benefit-loading="benefitPanelLoading"
     :benefit-loading-text="benefitLoadingText"
@@ -963,11 +1048,12 @@ const handleSubmit = async () => {
     :work-injury-pre-contract-id="workInjuryPreContractId"
     @patient-identity-detach="handlePatientIdentityDetach"
     @contract-change="handleContractCategoryChange"
+    @insu-select="handleInsuSelect"
     @department-change="handleDepartmentChange"
     @doctor-change="handleDoctorChange"
     @service-type-change="handleServiceTypeChange"
   >
-    <template #patient-toolbar>
+    <template #patient-identity>
       <RegisterTopToolbar
         v-model:selected-patient-id="patientSearchId"
         :selected-patient-label="selectedPatientLabel"
@@ -975,17 +1061,25 @@ const handleSubmit = async () => {
         :query-patient-options="queryPatientOptions"
         :card-read-disabled="cardReadDisabledMap"
         :card-read-loading="cardReadLoadingMap"
-        variant="patient"
-        @patient-change="(value) => handlePatientSelect(value)"
-        @clear="handleClear"
+        variant="identity"
         @read-identity="handleReadIdentity"
       />
     </template>
-    <template #slots-toolbar>
+    <template #patient-toolbar>
+      <RegisterTopToolbar
+        v-model:selected-patient-id="patientSearchId"
+        :selected-patient-label="selectedPatientLabel"
+        :patient-select-columns="patientSelectColumns"
+        :query-patient-options="queryPatientOptions"
+        variant="patient"
+        @patient-change="(value) => handlePatientSelect(value)"
+        @clear="handleClear"
+      />
+    </template>
+    <template v-if="showSlotPanel" #slots-toolbar>
       <div class="register-slot-toolbar">
         <span class="register-slot-toolbar__date">{{ slotTodayDateLabel }}</span>
         <ElButton
-          v-if="showSlotPanel"
           class="register-slot-toolbar__refresh ml-auto"
           :icon="Refresh"
           circle
@@ -995,9 +1089,8 @@ const handleSubmit = async () => {
         />
       </div>
     </template>
-    <template #slots>
+    <template v-if="showSlotPanel" #slots>
       <DailySlotPanel
-        v-if="showSlotPanel"
         ref="slotPanelRef"
         variant="horizontal"
         hide-toolbar
@@ -1007,11 +1100,6 @@ const handleSubmit = async () => {
         :healthcare-service-id="slotHealthcareServiceId"
         @slot-selected="applySlotSelection"
       />
-      <div v-else class="register-slot-placeholder">
-        <span class="register-slot-placeholder__text"
-          >当前未启用号源功能，请在上方选择科室与医生</span
-        >
-      </div>
     </template>
     <template #actions>
       <ElCheckbox
@@ -1045,22 +1133,35 @@ const handleSubmit = async () => {
     @success="onRegisterPaidSuccess"
     @cancel="onRegisterConfirmCancelled"
   />
+  </div>
 </template>
 
 <style scoped>
+.register-left-panel {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+}
+
+/* 录入按内容高度，不把上区撑成空白带 */
+.register-left-panel__form-area {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+}
+
 .register-workspace__confirm-btn {
   min-width: 120px;
-  height: 36px;
   padding: 0 24px;
-  font-size: 14px;
 }
 
 .register-slot-toolbar {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
   width: 100%;
-  min-height: 36px;
 }
 
 .register-slot-toolbar__date {
@@ -1070,29 +1171,31 @@ const handleSubmit = async () => {
   color: var(--el-text-color-secondary);
 }
 
-.register-slot-toolbar__refresh.el-button.is-circle {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-}
-
 .register-slot-placeholder {
   display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
   align-items: center;
   justify-content: center;
-  min-height: 120px;
+  min-height: 180px;
   padding: 24px 16px;
-  background: #fff;
-  border: 1px dashed #dce3eb;
-  border-radius: 8px;
+  background: color-mix(in srgb, var(--el-color-primary) 4%, #fff);
+  border: 1px dashed color-mix(in srgb, var(--el-color-primary) 28%, #b0b5bf);
+  border-radius: 6px;
+}
+
+.register-slot-placeholder__title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
 }
 
 .register-slot-placeholder__text {
-  max-width: 240px;
+  max-width: 280px;
   font-size: 13px;
   line-height: 1.6;
-  color: var(--el-text-color-secondary);
+  color: var(--el-text-color-regular);
   text-align: center;
 }
 </style>

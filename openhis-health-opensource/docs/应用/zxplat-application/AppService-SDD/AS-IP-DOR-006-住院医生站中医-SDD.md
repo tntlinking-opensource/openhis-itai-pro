@@ -1,7 +1,7 @@
 # 住院医生站 · 中医 · 应用服务详细设计（SDD）
 
 > **编码**：AS-IP-DOR-006-SDD  
-> **版本**：v1.6 | **日期**：2026-09-09 | **作者**：（待填）
+> **版本**：v1.7 | **日期**：2026-12-07 | **作者**：（待填）
 
 ---
 
@@ -39,6 +39,7 @@
 | EX-IP-TCM-103 | `MEDICATION_REQUEST_RULE_CONFLICT`（已执行/已发药/不可回退费用） |
 | EX-IP-TCM-104 | `ENCOUNTER_NOT_FOUND` / `ENCOUNTER_INVALID_ARGUMENT` |
 | EX-IP-TCM-105 | 持久化失败包装 |
+| EX-IP-TCM-107 | `CONDITION_INVALID_ARGUMENT`（整组删除后无入院主诊，BR-IP-DOD-013） |
 | EX-IP-TCM-201～202 | `CONDITION_INVALID_ARGUMENT` |
 | EX-IP-TCM-203～210 | `MEDICATION_REQUEST_INVALID_ARGUMENT` / `MEDICATION_REQUEST_RULE_CONFLICT` / `MEDICATION_REQUEST_INVALID_STATUS` |
 | EX-IP-TCM-211～213 | `MEDICATION_REQUEST_INVALID_STATUS` / `SERVICE_REQUEST_INVALID_ARGUMENT`（出院门禁） |
@@ -495,6 +496,7 @@ zxplat-domain/.../domain/share/constants/
 | ①～② | Pre/Gate | 住院门控 + `validatePatientEncounter` | **BR-IP-TCM-001** |
 | ③ | Pre | 快照解析组内 2 个 `conditionId` | 组不存在 → 提示刷新 |
 | ④ | Pre | `countAdviceRefByConditionId` ×2 | EX-IP-TCM-102 |
+| ④a | Gate | `AdmissionPrimaryDiagnosisRetentionGate#assertDeleteKeepsAdmissionPrimary` | **BR-IP-DOD-013**：整组删除后就诊不再有入院主诊 → EX-IP-TCM-107 拒绝 |
 | ⑤ | Cmd | `removeEncounterDiagnosisAssociation(RemoveEncounterDiagnosisAssociationCommand)` | **写库点-1** |
 | ⑥ | Cmd | `delEncounterDiagnosis(DelEncounterDiagnosisCommand)` ×2 | **写库点-2** |
 
@@ -1116,6 +1118,7 @@ IF-IP-TCM-34 与 DB `tcm_flag=true` + `therapy_enum` 筛选一致。
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.7 | 2026-12-07 | **IF-IP-TCM-33 增 Gate** `AdmissionPrimaryDiagnosisRetentionGate#assertDeleteKeepsAdmissionPrimary`：整组删除后无入院主诊 → **EX-IP-TCM-107**；对齐 AS **v1.9** |
 | v1.6 | 2026-09-09 | **BR-IP-TCM-005**：临时方不强制 `STAT`；`CreateHerbalMedicationOrderDraftCommand.therapyEnum`；CREATE 后按方头再写长临（含临时）；EX-IP-TCM-208 存量 |
 | v1.5 | 2026-09-07 | **IF-IP-TCM-42 / BR-IP-TCM-011**：`changeTcmHerbalPrescriptionOpenedTime` 按方统一开立时间；扩行方 `resolveAllTcmRequestIdsForOpenedTimeChange`；对齐 **AS v1.6** |
 | v1.4 | 2026-08-01 | **IF-IP-TCM-35 / BR-TCM-RX-014**：废止读侧同名合并与 `TcmHerbalCatalogSameNameMergeAssembler`；选品与 IF-IP-DOR-11 同构 |

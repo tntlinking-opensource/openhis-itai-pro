@@ -10,6 +10,8 @@ import com.zxplat.domain.diagnosis.vitalsign.command.SaveVitalSignCommand;
 import com.zxplat.domain.diagnosis.vitalsign.command.SaveVitalSignDetailItemCommand;
 import com.zxplat.domain.diagnosis.vitalsign.entity.VitalSign;
 import com.zxplat.domain.diagnosis.vitalsign.entity.VitalSignDetail;
+import com.zxplat.domain.diagnosis.vitalsign.enums.NursingDocKindEnum;
+import com.zxplat.domain.diagnosis.vitalsign.enums.VitalSignTypeEnum;
 import com.zxplat.domain.diagnosis.vitalsign.repository.VitalSignDetailRepository;
 import com.zxplat.domain.diagnosis.vitalsign.repository.VitalSignRepository;
 import com.zxplat.domain.diagnosis.vitalsign.support.VitalSignDetailSupport;
@@ -17,6 +19,7 @@ import com.zxplat.domain.share.constants.AggregateTypeConstants;
 import com.zxplat.domain.share.constants.BusinessSequenceConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
+import com.zxplat.domain.share.constants.VitalSignConstants;
 import com.zxplat.domain.share.events.diagnosis.vitalsign.VitalSignDeletedEvent;
 import com.zxplat.domain.share.events.diagnosis.vitalsign.VitalSignSavedEvent;
 import com.zxplat.domain.terminology.entity.Concept;
@@ -59,7 +62,10 @@ public class VitalSignDomainService {
     /**
      * 保存生命体征单据（新增或更新主表及明细，TC-DIA-VS-001）。
      *
-     * @param cmd 主表头 + 明细项
+     * <p>护理记录（{@code NURSING_RECORD}）走 1:1 {@code item_json}；
+     * 体温单仍走明细 EAV 覆盖写，互不影响。</p>
+     *
+     * @param cmd 主表头 + 明细项 / 护理 itemJson
      * @return 主表 id
      */
     public Long saveVitalSign(SaveVitalSignCommand cmd) {
@@ -67,13 +73,20 @@ public class VitalSignDomainService {
         if (cmd == null || cmd.getEncounterId() == null || cmd.getPatientId() == null || cmd.getRecordedAt() == null) {
             throw new BusinessException(ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT, "就诊、患者与记录时点不能为空");
         }
+        // Gate：单据类型必填，区分护理整单 JSON 与体温单 EAV
         if (StringUtils.isEmpty(cmd.getTypeEnum())) {
             throw new BusinessException(ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT, "单据类型不能为空");
         }
         VitalSign.assertPatientEncounterBound(cmd.getPatientId(), cmd.getEncounterId());
         VitalSign.assertTypeEnumValid(cmd.getTypeEnum());
 
+        // 业务分支：护理记录整单 JSON 1:1；体温单走下方 EAV
+        if (VitalSignTypeEnum.NURSING_RECORD.getCode().equals(cmd.getTypeEnum())) {
+            return saveNursingRecordItemJson(cmd);
+        }
+
         List<SaveVitalSignDetailItemCommand> items = cmd.getItems();
+        // 业务分支：体温单无明细列表时按空列表处理，后续由 hasBusinessContent 拒绝
         if (items == null) {
             items = List.of();
         }
@@ -156,6 +169,87 @@ public class VitalSignDomainService {
             savedHeader.getRecordedAt(), savedHeader.getTypeEnum(), savedDetailIds);
         event.setTenantId(savedHeader.getTenantId());
         // 发布事件：须在主表与明细持久化成功后（beforeCommit）
+        domainEventPublisher.publish(event);
+        return savedHeader.getId();
+    }
+
+    /**
+     * 护理记录保存：主表 + 唯一 payload 明细行（{@code item_json} 整单覆盖）。
+     *
+     * @param cmd 须含 {@code typeEnum=NURSING_RECORD} 与 {@code itemJson}/remark
+     * @return 主表 id
+     */
+    private Long saveNursingRecordItemJson(SaveVitalSignCommand cmd) {
+        String itemJson = trimToNull(cmd.getItemJson());
+        // Gate：整单 JSON 或主表病情备注至少一项（BR-VS-008）
+        if (itemJson == null && trimToNull(cmd.getRemark()) == null) {
+            throw new BusinessException(ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT, "请至少填写一项观察内容");
+        }
+        // 业务分支：无字段时落空对象，保证明细行可持久化
+        if (itemJson == null) {
+            itemJson = VitalSignConstants.NURSING_RECORD_PAYLOAD_ITEM_VALUE;
+        }
+
+        // 加载/组装：主表 upsert（与体温单共用主表字段口径）
+        VitalSign header = loadOrCreateHeader(cmd);
+        header.setPatientId(cmd.getPatientId());
+        header.setEncounterId(cmd.getEncounterId());
+        header.setRecordedAt(cmd.getRecordedAt());
+        header.setTypeEnum(cmd.getTypeEnum());
+        // Cmd：护理子单据种类（空白默认 RECORD）
+        header.setDocKind(NursingDocKindEnum.fromCodeOrDefaultRecord(cmd.getDocKind()).getCode());
+        header.setLocationId(cmd.getLocationId());
+        header.setBabyNo(cmd.getBabyNo());
+        header.setRecorderId(cmd.getRecorderId());
+        header.setRemark(cmd.getRemark());
+        header.assertSamePatientEncounter(cmd.getPatientId(), cmd.getEncounterId());
+        header.assertBusNoNotBlank();
+        assertBusNoUnique(header);
+
+        VitalSign savedHeader = headerRepository.save(header);
+
+        List<VitalSignDetail> existingDetails =
+            detailRepository.findAllByVitalSignIdAndIsDeletedFalseOrderByTermCodeAscItemCodeAsc(
+                savedHeader.getId());
+        List<VitalSignDetail> detailsToSave = new ArrayList<>();
+        VitalSignDetail payload = null;
+        for (VitalSignDetail existing : existingDetails) {
+            // 业务分支：命中 payload 自然键则复用；其余旧 EAV/杂行软删
+            if (VitalSignConstants.NURSING_RECORD_PAYLOAD_TERM_CODE.equals(existing.getTermCode())
+                && VitalSignConstants.NURSING_RECORD_PAYLOAD_ITEM_CODE.equals(existing.getItemCode())) {
+                payload = existing;
+            } else {
+                existing.markDeleted(cmd.getOperatorId());
+                detailsToSave.add(existing);
+            }
+        }
+        // 业务分支：无 payload 行则新建
+        if (payload == null) {
+            payload = new VitalSignDetail();
+            payload.setVitalSignId(savedHeader.getId());
+        }
+        payload.setTermCode(VitalSignConstants.NURSING_RECORD_PAYLOAD_TERM_CODE);
+        payload.setItemCode(VitalSignConstants.NURSING_RECORD_PAYLOAD_ITEM_CODE);
+        payload.setItemValue(VitalSignConstants.NURSING_RECORD_PAYLOAD_ITEM_VALUE);
+        payload.setUnits(null);
+        payload.setRemark(null);
+        payload.setItemJson(itemJson);
+        detailsToSave.add(payload);
+
+        List<VitalSignDetail> savedDetails = detailRepository.saveAll(detailsToSave);
+        List<Long> savedDetailIds = new ArrayList<>();
+        for (VitalSignDetail detail : savedDetails) {
+            // 业务分支：事件载荷仅收集仍有效的明细 id，排除本轮软删行
+            if (!Boolean.TRUE.equals(detail.getIsDeleted()) && detail.getId() != null) {
+                savedDetailIds.add(detail.getId());
+            }
+        }
+
+        VitalSignSavedEvent event = new VitalSignSavedEvent(
+            savedHeader.getId(), savedHeader.getEncounterId(), savedHeader.getPatientId(),
+            savedHeader.getRecordedAt(), savedHeader.getTypeEnum(), savedDetailIds);
+        event.setTenantId(savedHeader.getTenantId());
+        // 发布事件：须在主表与 payload 明细持久化成功后（beforeCommit）
         domainEventPublisher.publish(event);
         return savedHeader.getId();
     }

@@ -23,6 +23,13 @@ import com.zxplat.application.inpatient.financial.registration.mapper.InpatientR
 import com.zxplat.domain.administration.account.command.AdjustAdvanceDepositBalanceCommand;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
 import com.zxplat.domain.administration.account.service.AccountDomainService;
+import com.zxplat.domain.administration.encounter.entity.EncounterLocation;
+import com.zxplat.domain.medication.medicationrequest.entity.MedicationRequest;
+import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestQueryService;
+import com.zxplat.domain.workflow.devicerequest.queries.model.DeviceRequestListModel;
+import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestQueryService;
+import com.zxplat.domain.workflow.servicerequest.entity.ServiceRequest;
+import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
 import com.zxplat.application.inpatient.financial.registration.dto.AdmissionDepartmentBedOptionDto;
 import com.zxplat.application.inpatient.financial.registration.dto.WardOptionDto;
 import com.zxplat.application.inpatient.financial.registration.request.CancelRegistrationRequest;
@@ -92,21 +99,29 @@ import com.zxplat.domain.financial.paymentreconciliation.service.PaymentReconcil
 import com.zxplat.domain.financial.paymentreconciliation.service.PaymentReconciliationQueryService;
 import com.zxplat.domain.share.enums.PaymentKind;
 import com.zxplat.domain.share.enums.PaymentStatus;
+import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordDomainService;
+import com.zxplat.domain.mrms.caserecord.service.CaseRecordHomepageDomainService;
+import com.zxplat.application.inpatient.financial.registration.request.UpdateInpatientRegistrationProfileRequest;
+import com.zxplat.application.inpatient.financial.registration.response.UpdateInpatientRegistrationProfileResponse;
+import com.zxplat.domain.administration.encounter.command.UpdateInpatientRegistrationSupplementCommand;
 import com.zxplat.domain.infrastructure.integration.financial.orchestration.PaymentReconciliationSettleOrchestration;
-import com.zxplat.domain.infrastructure.integration.noop.IntegrationAfterCommitSupport;
 import com.zxplat.domain.administration.encounter.queries.InpatientEncounterPageQuery;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientEncounterContextQueryModel;
 import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.domain.share.constants.InpatientRegistrationConstants;
+import com.zxplat.domain.share.constants.MrmsConstants;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.EncounterClass;
 import com.zxplat.domain.share.enums.EncounterParticipantRole;
 import com.zxplat.domain.share.enums.YbMedType;
+import com.zxplat.domain.share.enums.CaseRecordStatus;
 import com.zxplat.domain.share.enums.EncounterStatus;
+import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.enums.LocationForm;
+import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.share.enums.LocationOperational;
 import com.zxplat.domain.share.enums.LocationStatus;
 import com.zxplat.domain.share.enums.OrganizationClassification;
@@ -132,6 +147,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -193,11 +209,23 @@ public class InpatientRegistrationAppService {
     /** 就诊险种（职工/居民）批量装配：登记队列与弹窗回显。 */
     private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
 
-    /** 住院费用读侧（转医保门禁：已结算占用）。 */
+    /** 住院费用读侧（转医保门禁：已结算占用；取消入院门禁：费用占用净额）。 */
     private final ChargeItemQueryService chargeItemQueryService;
+
+    /** 服务医嘱读侧（取消入院门禁：未撤销临床服务医嘱；划价/滚费豁免）。 */
+    private final ServiceRequestQueryService serviceRequestQueryService;
+
+    /** 药品医嘱读侧（取消入院门禁：未撤销药品医嘱）。 */
+    private final MedicationRequestQueryService medicationRequestQueryService;
+
+    /** 耗材医嘱读侧（取消入院门禁：未撤销临床耗材；划价冲销留痕豁免）。 */
+    private final DeviceRequestQueryService deviceRequestQueryService;
 
     /** 入院登记成功后幂等建病案主档（发号 + autoFill）。 */
     private final CaseRecordDomainService caseRecordDomainService;
+
+    /** 登记补录后强制同步病案首页人口学/住院标量。 */
+    private final CaseRecordHomepageDomainService caseRecordHomepageDomainService;
 
     /**
      * IF-IP-REG-00：住院登记页初始化。
@@ -303,6 +331,10 @@ public class InpatientRegistrationAppService {
         this.enrichRegistrationQueueInsurance(rows);
         this.enrichRegistrationQueueSwitchToInsurance(rows);
         this.enrichRegistrationQueueSwitchToSelfPay(rows);
+        // Pre：已入科行仅在无费用且无医嘱时展示「取消」（BR-IP-REG-008）。
+        this.enrichRegistrationQueueCancelable(rows);
+        // Pre：病案已归档则不可补录（与 IF-IP-REG-10 写门禁同口径）。
+        this.enrichRegistrationQueueProfileEditEnabled(rows, encounterIds);
         return inpatientRegistrationMapper.toPageRegistrationQueueResponse(rows, page);
     }
 
@@ -366,6 +398,14 @@ public class InpatientRegistrationAppService {
                 patientDto = inpatientRegistrationMapper.toRegistrationPatientDto(
                     patientDetail.getPatient());
             }
+        } else if (request.getPatientId() != null) {
+            // Pre：无就诊直登选人 — 仅拉主档供住院次数按身份证回填
+            PatientDetailQueryModel patientDetail =
+                patientQueryService.loadPatientDetail(request.getPatientId());
+            if (patientDetail != null && patientDetail.getPatient() != null) {
+                patientDto = inpatientRegistrationMapper.toRegistrationPatientDto(
+                    patientDetail.getPatient());
+            }
         }
         // Pre：加载费用性质与住院科室下拉选项。
         Page<ContractListItemQueryModel> contractPage =
@@ -399,8 +439,13 @@ public class InpatientRegistrationAppService {
                 platformAdmitted,
                 null);
         }
+        // Pre：病案已归档则禁止补录；无主档仍允许（登记后可补）
+        boolean profileEditEnabled = true;
+        if (request.getEncounterId() != null) {
+            profileEditEnabled = !this.isCaseRecordArchivedForEncounter(request.getEncounterId());
+        }
         // Asm：装配登记上下文响应。
-        return inpatientRegistrationMapper.toLoadRegistrationContextResponse(
+        LoadRegistrationContextResponse response = inpatientRegistrationMapper.toLoadRegistrationContextResponse(
             patientDto,
             encounterDto,
             contractOptions,
@@ -409,8 +454,47 @@ public class InpatientRegistrationAppService {
             admitSourceCodeOptions,
             admCondCodeOptions,
             readOnly,
+            profileEditEnabled,
             switchToInsuranceEnabled,
             switchToSelfPayEnabled);
+        // Asm：住院次数按身份证有效历史 +1（取消/删除/未办结不计）
+        response.setAdmissionCount(
+            this.resolveAdmissionCountForRegistration(
+                patientDto, request.getIdCard(), request.getEncounterId()));
+        return response;
+    }
+
+    /**
+     * 登记弹窗本次住院次数：身份证命中患者的有效 IMP 历史 +1；无证则按 patientId；皆无则 1。
+     *
+     * @param patientDto         已装主档；可空
+     * @param requestIdCard      请求手填身份证；主档无证时回落
+     * @param excludeEncounterId 当前就诊（排除自身）；可空
+     * @return 至少为 1
+     */
+    private int resolveAdmissionCountForRegistration(
+        RegistrationPatientDto patientDto, String requestIdCard, Long excludeEncounterId) {
+        String idCard = null;
+        Long patientId = null;
+        if (patientDto != null) {
+            idCard = StringUtils.trimToNull(patientDto.getIdCard());
+            patientId = patientDto.getPatientId();
+        }
+        if (idCard == null) {
+            idCard = StringUtils.trimToNull(requestIdCard);
+        }
+        List<Long> patientIds;
+        if (idCard != null) {
+            patientIds = patientQueryService.listActivePatientIdsByIdCard(idCard);
+        } else if (patientId != null) {
+            patientIds = Collections.singletonList(patientId);
+        } else {
+            return 1;
+        }
+        if (patientIds.isEmpty() && patientId != null) {
+            patientIds = Collections.singletonList(patientId);
+        }
+        return encounterQueryService.resolveNextInpatientAdmissionCount(patientIds, excludeEncounterId);
     }
 
     /**
@@ -523,52 +607,404 @@ public class InpatientRegistrationAppService {
         String busNo = registeredEncounter.getBusNo();
         // Cmd：医保费用性质时衔接入院登记（2401），获取 mdtrtId。
         String ybMdtrtId = this.runInsuranceAdmissionIfNeeded(request, encounterId);
-        // Cmd：登记事务提交后幂等建病案（失败不回滚登记；打开首页仍有 bootstrap 兜底）
-        this.scheduleCaseRecordBootstrapAfterCommit(encounterId, registrarId);
-        // Asm：返回登记结果供前端跳转或打印。
+        // Cmd：入院即建病案并发病案号（与住院号同生命周期；失败不阻断登记，补录/打开首页/分床仍兜底）
+        this.bootstrapCaseRecordAfterAdmission(encounterId, patientId, registrarId);
+        // Asm：返回就诊、住院号、可选预交金与医保就诊 ID
         return inpatientRegistrationMapper.toSubmitRegistrationResponse(
             encounterId, busNo, paymentId, accountOpened, ybMdtrtId);
     }
 
     /**
-     * 住院登记事务提交后幂等建病案主档与首页（病案号留空，首次保存首页再发号）。
+     * 住院登记后补录人口学/入院途径等（IF-IP-REG-10）。
      *
-     * <p>放 afterCommit：建档失败不拖垮登记；同就诊重复调用由 {@code bootstrapIfAbsent} 幂等。</p>
+     * <p>款员非一次填齐：已登记「查看→编辑信息」填齐必填后再保存；写患者主档 + 就诊补充项，
+     * 无病案则同事务建档，再 force 非空刷首页 basic/inpatient（空不挤已填；显式清空除外）。
+     * 首次 IF-IP-REG-03 登记不建病案空壳。</p>
      *
-     * @param encounterId 住院就诊主键
-     * @param operatorId  登记操作人（可为 null）
+     * @param request 补录表单
+     * @return 就诊/患者主键与是否已同步首页
      */
-    private void scheduleCaseRecordBootstrapAfterCommit(Long encounterId, Long operatorId) {
-        // Gate：缺就诊主键则无法建档
-        if (encounterId == null) {
+    @Transactional(rollbackFor = Exception.class)
+    public UpdateInpatientRegistrationProfileResponse updateInpatientRegistrationProfile(
+            UpdateInpatientRegistrationProfileRequest request) {
+        // Gate：须带就诊与操作人
+        if (request == null || request.getEncounterId() == null) {
+            throw new BusinessException(
+                InpatientRegistrationConstants.EX_IP_REG_002,
+                "补录登记信息缺少就诊主键");
+        }
+        Long operatorId = this.resolveRegistrarId(request.getOperatorId());
+        // Pre：仅住院线；可编辑态含待入科/在院/待出院及待结算/已结算/已出院（领域补录门禁）
+        EncounterDetailQueryModel encounter = encounterQueryService.mustGetEncounterOfClass(
+            request.getEncounterId(),
+            EncounterClass.IMP.getCode(),
+            InpatientRegistrationConstants.EX_IP_REG_102,
+            "就诊类别不是住院，不能补录");
+        // Gate：病案已归档后禁止登记侧再改人口学/住院标量（对齐首页冻结口径）
+        if (this.isCaseRecordArchivedForEncounter(request.getEncounterId())) {
+            throw new BusinessException(
+                InpatientRegistrationConstants.EX_IP_REG_003,
+                "病案已归档，不可补录登记信息");
+        }
+        Long patientId = request.getPatientId();
+        // Pre：请求未带患者时从就诊解析
+        if (patientId == null) {
+            patientId = encounter.getPatientId();
+        }
+        if (patientId == null) {
+            throw new BusinessException(
+                InpatientRegistrationConstants.EX_IP_REG_002,
+                "补录登记信息缺少患者主键");
+        }
+        // Pre：加载既有主档为底，避免血型等未展示字段被清空
+        PatientCoreQueryModel existingCore = null;
+        PatientDetailQueryModel detail = patientQueryService.loadPatientDetail(patientId);
+        if (detail != null) {
+            existingCore = detail.getPatient();
+        }
+        // Cmd：人口学叠写患者主档（含出生地/户口 extend）
+        SubmitRegistrationRequest profileAsSubmit = this.toSubmitShapeForProfileUpdate(request);
+        ModifyPatientProfileCommand profileCommand =
+            inpatientRegistrationMapper.toModifyPatientProfileCommand(
+                profileAsSubmit, patientId, existingCore);
+        if (profileCommand != null) {
+            patientDomainService.modifyPatientProfile(profileCommand);
+        }
+        // Cmd：入院途径/治疗类别/病情/主治写入就诊
+        UpdateInpatientRegistrationSupplementCommand supplement =
+            new UpdateInpatientRegistrationSupplementCommand();
+        supplement.setEncounterId(request.getEncounterId());
+        supplement.setInWayCode(request.getInWayCode());
+        supplement.setTrtTypeCode(request.getTrtTypeCode());
+        supplement.setPriorityEnum(request.getPriorityEnum());
+        supplement.setAttendingDoctorId(request.getAttendingDoctorId());
+        supplement.setOperatorId(operatorId);
+        encounterDomainService.updateInpatientRegistrationSupplement(supplement);
+        // Pre：请求里「有键且 trim 后空」= 款台显式清空，允许刷掉首页同名字段
+        Set<String> explicitClearKeys = this.collectExplicitHomepageClearKeys(request);
+        // Cmd：强制刷首页（无主档则同事务建档）；失败抛错回滚本次补录，禁止静默不同步
+        Long tenantId = encounterQueryService
+            .findOptionalEncounterEntityById(request.getEncounterId())
+            .map(enc -> enc.getTenantId())
+            .orElse(null);
+        boolean homepageSynced = this.forceSyncHomepageFromHisAfterProfileUpdate(
+            tenantId, patientId, request.getEncounterId(), operatorId, explicitClearKeys);
+        // Asm：出参
+        UpdateInpatientRegistrationProfileResponse response =
+            new UpdateInpatientRegistrationProfileResponse();
+        response.setEncounterId(request.getEncounterId());
+        response.setPatientId(patientId);
+        response.setHomepageSynced(homepageSynced);
+        return response;
+    }
+
+    /**
+     * 补录请求转登记提交形态，复用 {@code toModifyPatientProfileCommand} 叠写逻辑。
+     *
+     * @param request 补录请求
+     * @return 仅填人口学字段的提交壳
+     */
+    private SubmitRegistrationRequest toSubmitShapeForProfileUpdate(
+            UpdateInpatientRegistrationProfileRequest request) {
+        SubmitRegistrationRequest submit = new SubmitRegistrationRequest();
+        submit.setPatientName(request.getPatientName());
+        submit.setGenderEnum(request.getGenderEnum());
+        submit.setBirthDate(request.getBirthDate());
+        submit.setIdCard(request.getIdCard());
+        submit.setPhone(request.getPhone());
+        submit.setCountryCode(request.getCountryCode());
+        submit.setNationalityCode(request.getNationalityCode());
+        submit.setNativePlace(request.getNativePlace());
+        submit.setMaritalStatusEnum(request.getMaritalStatusEnum());
+        submit.setPrfsEnum(request.getPrfsEnum());
+        submit.setAddress(request.getAddress());
+        submit.setAddressProvince(request.getAddressProvince());
+        submit.setAddressCity(request.getAddressCity());
+        submit.setAddressDistrict(request.getAddressDistrict());
+        submit.setAddressStreet(request.getAddressStreet());
+        submit.setWorkCompany(request.getWorkCompany());
+        submit.setLinkName(request.getLinkName());
+        submit.setLinkRelationCode(request.getLinkRelationCode());
+        submit.setLinkTelcom(request.getLinkTelcom());
+        submit.setLinkAddr(request.getLinkAddr());
+        submit.setBirplcCodes(request.getBirplcCodes());
+        submit.setBirplcName(request.getBirplcName());
+        submit.setResdAddrCodes(request.getResdAddrCodes());
+        submit.setResdAddrDetail(request.getResdAddrDetail());
+        submit.setResdAddrPoscode(request.getResdAddrPoscode());
+        submit.setCurrAddrPoscode(request.getCurrAddrPoscode());
+        return submit;
+    }
+
+    /**
+     * 登记补录后强制同步病案首页 basic+inpatient。
+     *
+     * <p>无主档时同事务 {@code bootstrapIfAbsent} 再建档合并，避免 afterCommit 竞态导致
+     * {@code homepageSynced=false} 却提示成功。HIS 空值不挤首页已填；仅 {@code explicitClearKeys}
+     * 允许清空。</p>
+     *
+     * @param tenantId           租户
+     * @param patientId          患者
+     * @param encounterId        就诊
+     * @param operatorId         操作人
+     * @param explicitClearKeys  首页蛇形键：款台显式清空
+     * @return 是否实际同步
+     */
+    private boolean forceSyncHomepageFromHisAfterProfileUpdate(
+            Long tenantId,
+            Long patientId,
+            Long encounterId,
+            Long operatorId,
+            Set<String> explicitClearKeys) {
+        // Gate：缺租户/就诊无法定位病案
+        if (tenantId == null || encounterId == null) {
+            throw new BusinessException(
+                InpatientRegistrationConstants.EX_IP_REG_002,
+                "补录后同步病案首页失败：缺少租户或就诊");
+        }
+        Long op = operatorId;
+        // 无操作人时用系统占位，保证审计非空
+        if (op == null) {
+            op = MrmsConstants.SYSTEM_OPERATOR_ID;
+        }
+        Optional<CaseRecord> recordOpt = caseRecordDomainService.findByEncounterId(tenantId, encounterId);
+        CaseRecord record;
+        // 尚无主档：补录路径内建档+autoFill，禁止留给打开页才同步
+        if (recordOpt.isEmpty()) {
+            // Gate：建档须患者主键
+            if (patientId == null) {
+                throw new BusinessException(
+                    InpatientRegistrationConstants.EX_IP_REG_002,
+                    "补录后同步病案首页失败：缺少患者主键");
+            }
+            caseRecordDomainService.bootstrapIfAbsent(tenantId, patientId, encounterId, op);
+            record = caseRecordDomainService.findByEncounterId(tenantId, encounterId)
+                .orElseThrow(() -> new BusinessException(
+                    InpatientRegistrationConstants.EX_IP_REG_002,
+                    "补录后建病案主档失败，无法同步首页"));
+        } else {
+            record = recordOpt.get();
+        }
+        // Gate：已归档首页冻结，补录路径不应再 force 刷首页（写门禁已拦；此处双保险）
+        if (record.getStatusEnum() == CaseRecordStatus.ARCHIVED) {
+            return false;
+        }
+        Set<String> clearKeys = Set.of();
+        if (explicitClearKeys != null) {
+            clearKeys = explicitClearKeys;
+        }
+        // Cmd：非空强制盖首页；仅显式清空键可消已填
+        caseRecordHomepageDomainService.mergeAutoFillFromHis(
+            record, List.of("basic", "inpatient"), true, op, clearKeys);
+        return true;
+    }
+
+    /**
+     * 从补录请求收集「显式清空」对应的首页蛇形键（有键且 trim 后空）。
+     *
+     * @param request 补录请求
+     * @return 非 null 集合；无显式清空时 empty
+     */
+    private Set<String> collectExplicitHomepageClearKeys(
+            UpdateInpatientRegistrationProfileRequest request) {
+        Set<String> keys = new LinkedHashSet<>();
+        // 国籍/民族/婚姻/职业/电话/籍贯/单位
+        this.addClearKeyIfBlankPresent(keys, "ntly_code", request.getCountryCode());
+        this.addClearKeyIfBlankPresent(keys, "naty_code", request.getNationalityCode());
+        this.addClearKeyIfBlankPresent(keys, "mrg_stas_code", request.getMaritalStatusEnum());
+        this.addClearKeyIfBlankPresent(keys, "prfs_code", request.getPrfsEnum());
+        this.addClearKeyIfBlankPresent(keys, "psn_tel", request.getPhone());
+        this.addClearKeyIfBlankPresent(keys, "napl_codes", request.getNativePlace());
+        this.addClearKeyIfBlankPresent(keys, "empr_addr", request.getWorkCompany());
+        // 联系人
+        this.addClearKeyIfBlankPresent(keys, "coner_name", request.getLinkName());
+        this.addClearKeyIfBlankPresent(keys, "coner_tel", request.getLinkTelcom());
+        this.addClearKeyIfBlankPresent(keys, "coner_addr", request.getLinkAddr());
+        // 关系码 0=前端清空
+        if (request.getLinkRelationCode() != null && request.getLinkRelationCode().intValue() == 0) {
+            keys.add("coner_rlts_code");
+        }
+        // 现住址任一分量有键且整组可视为清空：省市区+详址皆空串
+        if (this.isPresentBlank(request.getAddress())
+            && this.isPresentBlank(request.getAddressProvince())
+            && this.isPresentBlank(request.getAddressCity())
+            && this.isPresentBlank(request.getAddressDistrict())
+            && this.isPresentBlank(request.getAddressStreet())) {
+            keys.add("curr_addr");
+            keys.add("curr_addr_codes");
+            keys.add("curr_addr_detail");
+        }
+        // 出生地/户口/邮编
+        this.addClearKeyIfBlankPresent(keys, "birplc_codes", request.getBirplcCodes());
+        this.addClearKeyIfBlankPresent(keys, "birplc_name", request.getBirplcName());
+        this.addClearKeyIfBlankPresent(keys, "resd_addr_codes", request.getResdAddrCodes());
+        this.addClearKeyIfBlankPresent(keys, "resd_addr_detail", request.getResdAddrDetail());
+        this.addClearKeyIfBlankPresent(keys, "resd_addr_poscode", request.getResdAddrPoscode());
+        this.addClearKeyIfBlankPresent(keys, "curr_addr_poscode", request.getCurrAddrPoscode());
+        // 入院途径/治疗类别
+        this.addClearKeyIfBlankPresent(keys, "adm_way_code", request.getInWayCode());
+        this.addClearKeyIfBlankPresent(keys, "trt_type_code", request.getTrtTypeCode());
+        return keys;
+    }
+
+    /**
+     * 请求字段非 null 且 trim 后空时加入清空键。
+     *
+     * @param keys     目标集合
+     * @param fieldKey 首页蛇形键
+     * @param raw      请求原值；null=未传不加入
+     */
+    private void addClearKeyIfBlankPresent(Set<String> keys, String fieldKey, String raw) {
+        // 未传：不视为清空
+        if (raw == null) {
             return;
         }
-        IntegrationAfterCommitSupport.runAfterCommit(() -> {
-            encounterQueryService.findOptionalEncounterEntityById(encounterId).ifPresent(encounter -> {
-                // Gate：就诊须带租户与患者，否则无法发病案号
-                if (encounter.getTenantId() == null || encounter.getPatientId() == null) {
-                    log.warn(
-                        "入院登记后跳过病案建档：就诊缺少 tenantId/patientId encounterId={}",
-                        encounterId);
-                    return;
-                }
-                try {
-                    // Cmd：幂等建档 + 新建时 HIS autoFill
-                    caseRecordDomainService.bootstrapIfAbsent(
-                        encounter.getTenantId(),
-                        encounter.getPatientId(),
-                        encounterId,
-                        operatorId);
-                } catch (RuntimeException ex) {
-                    // 建档失败不抛回登记链路；病案首页打开时仍可 bootstrap 兜底
-                    log.warn(
-                        "入院登记后病案建档失败 encounterId={} patientId={}",
-                        encounterId,
-                        encounter.getPatientId(),
-                        ex);
-                }
-            });
-        });
+        // 传了空串：显式清空
+        if (raw.isBlank()) {
+            keys.add(fieldKey);
+        }
+    }
+
+    /**
+     * 字段是否「有键且空白」（用于现住址整组清空判定）。
+     *
+     * @param raw 请求值
+     * @return true=非 null 且 blank
+     */
+    private boolean isPresentBlank(String raw) {
+        return raw != null && raw.isBlank();
+    }
+
+    /**
+     * 住院登记提交后幂等建病案主档并发病案号（与住院号同时机）。
+     *
+     * <p>失败只打 warn，不回滚登记；款台补录、打开首页、入科分床仍可 bootstrap 兜底。</p>
+     *
+     * @param encounterId 住院就诊主键
+     * @param patientId   患者主键
+     * @param operatorId  登记人
+     */
+    private void bootstrapCaseRecordAfterAdmission(Long encounterId, Long patientId, Long operatorId) {
+        // Gate：缺就诊或患者无法建档
+        if (encounterId == null || patientId == null) {
+            return;
+        }
+        Long tenantId = encounterQueryService
+            .findOptionalEncounterEntityById(encounterId)
+            .map(enc -> enc.getTenantId())
+            .orElse(null);
+        // Gate：无租户则跳过，避免跨租户误写
+        if (tenantId == null) {
+            log.warn(
+                "入院登记后跳过病案建档：就诊缺少 tenantId encounterId={}",
+                encounterId);
+            return;
+        }
+        Long op = operatorId;
+        // 无操作人时用系统占位，保证发号审计非空
+        if (op == null) {
+            op = MrmsConstants.SYSTEM_OPERATOR_ID;
+        }
+        try {
+            // Cmd：幂等建档 + 发号 + 新建时 HIS autoFill
+            caseRecordDomainService.bootstrapIfAbsent(tenantId, patientId, encounterId, op);
+        } catch (RuntimeException ex) {
+            // 建档失败不抛回登记链路；后续补录/打开首页/分床仍可兜底
+            log.warn(
+                "入院登记后病案建档失败 encounterId={} patientId={}",
+                encounterId,
+                patientId,
+                ex);
+        }
+    }
+
+    /**
+     * 就诊对应病案是否已归档。
+     *
+     * @param encounterId 住院就诊主键
+     * @return 已归档 true；无主档或非归档 false
+     */
+    private boolean isCaseRecordArchivedForEncounter(Long encounterId) {
+        if (encounterId == null) {
+            return false;
+        }
+        Long tenantId = encounterQueryService
+            .findOptionalEncounterEntityById(encounterId)
+            .map(enc -> enc.getTenantId())
+            .orElse(null);
+        if (tenantId == null) {
+            return false;
+        }
+        Optional<CaseRecord> recordOpt = caseRecordDomainService.findByEncounterId(tenantId, encounterId);
+        if (recordOpt.isEmpty()) {
+            return false;
+        }
+        return recordOpt.get().getStatusEnum() == CaseRecordStatus.ARCHIVED;
+    }
+
+    /**
+     * 队列行回填「是否可补录」：病案已归档则 false，其余默认 true。
+     *
+     * @param rows         队列行
+     * @param encounterIds 本页就诊主键集合
+     */
+    private void enrichRegistrationQueueProfileEditEnabled(
+            List<RegistrationQueueItemDto> rows, Set<Long> encounterIds) {
+        // Gate：无队列行则无需 enrich
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        // 默认允许补录；随后用已归档主档覆盖为 false
+        for (RegistrationQueueItemDto row : rows) {
+            if (row != null) {
+                row.setProfileEditEnabled(Boolean.TRUE);
+            }
+        }
+        // Gate：本页无就诊主键则保持默认 true
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return;
+        }
+        Long tenantId = null;
+        // Pre：从本页任一就诊解析租户（同页同租户）
+        for (Long encounterId : encounterIds) {
+            tenantId = encounterQueryService
+                .findOptionalEncounterEntityById(encounterId)
+                .map(enc -> enc.getTenantId())
+                .orElse(null);
+            if (tenantId != null) {
+                break;
+            }
+        }
+        // Gate：解析不到租户则无法查档，保持默认允许
+        if (tenantId == null) {
+            return;
+        }
+        List<CaseRecord> records = caseRecordDomainService.listByEncounterIds(tenantId, encounterIds);
+        // 无主档：登记后尚未 bootstrap，仍允许补录
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        Set<Long> archivedEncounterIds = new LinkedHashSet<>();
+        for (CaseRecord record : records) {
+            // 仅归档态禁止补录（草稿/待审仍可改）
+            if (record != null
+                && record.getEncounterId() != null
+                && record.getStatusEnum() == CaseRecordStatus.ARCHIVED) {
+                archivedEncounterIds.add(record.getEncounterId());
+            }
+        }
+        if (archivedEncounterIds.isEmpty()) {
+            return;
+        }
+        for (RegistrationQueueItemDto row : rows) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            // Asm：归档就诊关掉「编辑信息」入口
+            if (archivedEncounterIds.contains(row.getEncounterId())) {
+                row.setProfileEditEnabled(Boolean.FALSE);
+            }
+        }
     }
 
     /**
@@ -796,12 +1232,18 @@ public class InpatientRegistrationAppService {
     }
 
     /**
-     * 取消住院登记（IF-IP-REG-05）：预交金须清零，可选撤销医保入院。
+     * 取消住院登记（IF-IP-REG-04）：待登记 / 待入科 / 已入科均可取消。
+     *
+     * <p>门禁：账户<strong>余额为 0</strong>（可已有预交金流水，须先退清）；住院费用占用净额为 0
+     *（划价冲销留痕行可保留）；无未撤销临床医嘱（划价族 / 滚费 SR 留痕不计入）。
+     * 预交金 {@code PaymentReconciliation} 历史流水不计入费用占用。已入科时同事务收口活动轨迹并释放物理床。
+     * 已医保入院时先撤销平台 2404。</p>
      *
      * @param request 取消请求（就诊 ID、操作人）
      * @return 取消结果
-     * @throws BusinessException 余额大于 0 或已分床等不允许取消时抛出
+     * @throws BusinessException 余额大于 0、仍有费用占用/临床医嘱或状态不允许时抛出
      */
+    @Transactional(rollbackFor = Exception.class)
     public CancelRegistrationResponse cancelInpatientRegistration(CancelRegistrationRequest request) {
         // Gate：取消登记须携带就诊与操作人。
         if (request.getEncounterId() == null || request.getOperatorId() == null) {
@@ -827,15 +1269,37 @@ public class InpatientRegistrationAppService {
             }
             balanceSnapshot = account.getBalance().longValue();
         }
+        // Gate：仍有未冲销费用占用或未撤销临床医嘱则不可撤销入院（含已入科；划价冲销净额 0 不挡）。
+        this.assertCancelAdmissionWithoutChargeOrOrder(request.getEncounterId());
+        // Pre：取消前解析活动床，领域收口轨迹后仍须对 Location 释床运营态。
+        Long activeBedId = this.findActiveBedLocationIdOrNull(request.getEncounterId());
+        // Pre：取消前取租户，供病案号回收（就诊取消后仍可读实体）
+        Long tenantIdForCase = encounterQueryService
+            .findOptionalEncounterEntityById(request.getEncounterId())
+            .map(enc -> enc.getTenantId())
+            .orElse(null);
         // Cmd：取消前作废未 settle 的意向/预下单预交金 DRAFT（BR-IP-REG-008）。
         this.abortHospitalDepositDrafts(request.getEncounterId());
-        // Cmd：撤销医保入院（若适用）并取消住院就诊。
+        // Cmd：撤销医保入院（若适用）、取消住院就诊，并释放物理床。
         CancelInpatientAdmissionCommand cancelCommand =
             inpatientRegistrationMapper.toCancelInpatientAdmissionCommand(request, balanceSnapshot);
         try {
             this.runInsuranceRevokeAdmissionIfNeeded(encounter, account);
             encounterDomainService.cancelInpatientAdmission(cancelCommand);
+            // 已入科：领域已收口活动床轨迹，此处释放床位运营态使床可再分
+            if (activeBedId != null) {
+                this.releasePreviousBed(activeBedId, request.getEncounterId(), request.getOperatorId());
+            }
+            // Cmd：取消入院已过门禁 → 清号软删主档并回收流水尖端（不区分是否保存过首页）
+            caseRecordDomainService.releaseUnusedOnAdmissionCancelled(
+                tenantIdForCase, request.getEncounterId(), request.getOperatorId());
         } catch (BusinessException ex) {
+            // 费用/医嘱/余额门禁码原样抛出，避免被统一改写成「状态不允许」
+            if (InpatientRegistrationConstants.EX_IP_REG_005.equals(ex.getErrorCode())
+                || InpatientRegistrationConstants.EX_IP_REG_212.equals(ex.getErrorCode())
+                || InpatientRegistrationConstants.EX_IP_REG_213.equals(ex.getErrorCode())) {
+                throw ex;
+            }
             throw new BusinessException(
                 InpatientRegistrationConstants.EX_IP_REG_006,
                 ex.getMessage());
@@ -889,6 +1353,11 @@ public class InpatientRegistrationAppService {
                 InpatientRegistrationConstants.EX_IP_REG_006,
                 "该记录未在医保平台完成入院登记，请使用取消登记");
         }
+        // Pre：取消前取租户，供病案号回收
+        Long tenantIdForCase = encounterQueryService
+            .findOptionalEncounterEntityById(request.getEncounterId())
+            .map(enc -> enc.getTenantId())
+            .orElse(null);
         // Cmd：取消前作废残留预交金 DRAFT（与普通取消登记同口径）。
         this.abortHospitalDepositDrafts(request.getEncounterId());
         CancelInpatientAdmissionCommand cancelCommand =
@@ -898,6 +1367,9 @@ public class InpatientRegistrationAppService {
             // Cmd：先 2404 撤销医保入院，再本地取消住院登记。
             insuranceRevoked = this.runInsuranceRevokeAdmissionReturningRevoked(encounter, account);
             encounterDomainService.cancelInpatientAdmission(cancelCommand);
+            // Cmd：取消入院已过门禁 → 清号软删并回收尖端（不区分是否保存过首页）
+            caseRecordDomainService.releaseUnusedOnAdmissionCancelled(
+                tenantIdForCase, request.getEncounterId(), request.getOperatorId());
         } catch (BusinessException ex) {
             throw new BusinessException(
                 InpatientRegistrationConstants.EX_IP_REG_006,
@@ -935,12 +1407,12 @@ public class InpatientRegistrationAppService {
             EncounterClass.IMP.getCode(),
             InpatientRegistrationConstants.EX_IP_REG_102,
             "就诊记录不是住院类别，无法转医保");
-        // Gate：仅纯自费在院且未 2401、无已结算占用时允许转医保。
+        // Gate：仅纯自费在院且未 2401、无仍在生效的已结算占用时允许转医保（反结历史行不计）。
         this.assertSwitchToInsuranceAllowed(
             encounterId,
             encounter.getStatusEnum(),
             this.isInsurancePlatformAdmitted(encounterId),
-            chargeItemQueryService.sumSettledTotalPriceByEncounterId(encounterId));
+            chargeItemQueryService.sumEffectiveSettledTotalPriceByEncounterId(encounterId));
         ContractDetailQueryModel contract = contractQueryService.findContractById(request.getContractId());
         if (contract == null || StringUtils.isBlank(contract.getBusNo())) {
             throw new BusinessException(
@@ -1021,8 +1493,9 @@ public class InpatientRegistrationAppService {
             InpatientRegistrationConstants.EX_IP_REG_102,
             "就诊记录不是住院类别，无法转自费");
         boolean platformAdmitted = this.isInsurancePlatformAdmitted(encounterId);
-        BigDecimal settledTotal = chargeItemQueryService.sumSettledTotalPriceByEncounterId(encounterId);
-        // Gate：在院医保入院且无已结费用才允许整单转自费。
+        // Pre：反结留下的历史已结算行不挡住转自费。
+        BigDecimal settledTotal = chargeItemQueryService.sumEffectiveSettledTotalPriceByEncounterId(encounterId);
+        // Gate：待入科/在院/待出院/待结算的医保入院，且无仍在生效的已结费用，才允许整单转自费。
         this.assertSwitchToSelfPayAllowed(
             encounterId, encounter.getStatusEnum(), platformAdmitted, settledTotal);
         Long operatorId = this.resolveRegistrarId(request.getOperatorId());
@@ -1335,8 +1808,9 @@ public class InpatientRegistrationAppService {
                 InpatientRegistrationConstants.EX_IP_REG_207,
                 "仅待入科或已入科可以更正入院科室");
         }
-        BigDecimal settledTotal = chargeItemQueryService.sumSettledTotalPriceByEncounterId(request.getEncounterId());
-        // 已结算费用的入院科室以结算当时为准，登记窗口不再改
+        // Pre：反结历史行不算仍在生效的结算，不挡更正入院科室。
+        BigDecimal settledTotal = chargeItemQueryService.sumEffectiveSettledTotalPriceByEncounterId(request.getEncounterId());
+        // 仍在生效的已结算费用，入院科室以结算当时为准，登记窗口不再改
         if (MonetaryAmountSupport.nullToZero(settledTotal).compareTo(BigDecimal.ZERO) > 0) {
             throw new BusinessException(
                 InpatientRegistrationConstants.EX_IP_REG_207,
@@ -1568,6 +2042,288 @@ public class InpatientRegistrationAppService {
         item.setEncounterId(encounterId);
         releaseCommand.setItem(item);
         locationDomainService.releaseBed(releaseCommand);
+    }
+
+    /**
+     * 取消入院门禁：住院费用占用净额须为 0，且不得存在未撤销的临床医嘱。
+     *
+     * <p>划价冲销后正负 {@code ChargeItem} 可留痕，净额 0 即视为费用逆流程收口（**BR-IP-REG-008**）。
+     * 划价族 / 滚费 Request 冲销后保持完成态，不计入临床医嘱门禁。预交金流水不在此校验；
+     * 余额须为 0 已在调用方单独 Gate。</p>
+     *
+     * @param encounterId 住院就诊主键
+     * @throws BusinessException 仍有费用占用（EX-IP-REG-212）或仍有临床医嘱（EX-IP-REG-213）
+     */
+    private void assertCancelAdmissionWithoutChargeOrOrder(Long encounterId) {
+        // Gate：待结算+已结算父行净额非 0 才视为未冲销完；冲销留痕行不挡取消
+        if (this.hasOutstandingChargeOccupancyForEncounter(encounterId)) {
+            throw new BusinessException(
+                InpatientRegistrationConstants.EX_IP_REG_212,
+                "该住院仍有未冲销费用，不能取消住院登记");
+        }
+        // Gate：医生开立/执行入账等临床医嘱未撤销则禁取消；划价族与滚费留痕豁免
+        if (this.hasClinicalOrdersForEncounter(encounterId)) {
+            throw new BusinessException(
+                InpatientRegistrationConstants.EX_IP_REG_213,
+                "该住院仍有未撤销的临床医嘱，不能取消住院登记");
+        }
+    }
+
+    /**
+     * 就诊是否仍有住院费用占用（待结算 + 已结算父行 {@code total_price} 净额非 0）。
+     *
+     * <p>与护士站余额占用同口径；划价冲销成对后净额为 0 返回 false。不含预交金支付流水。</p>
+     *
+     * @param encounterId 住院就诊主键
+     * @return 净占用非 0 则为 true
+     */
+    private boolean hasOutstandingChargeOccupancyForEncounter(Long encounterId) {
+        if (encounterId == null) {
+            return false;
+        }
+        BigDecimal occupancy =
+            chargeItemQueryService.sumInpatientChargedOccupancyTotalPriceByEncounterId(encounterId);
+        // 冲销对冲后净额为 0：逆流程已收口，不挡取消入院
+        return MonetaryAmountSupport.nullToZero(occupancy).compareTo(BigDecimal.ZERO) != 0;
+    }
+
+    /**
+     * 是否存在就诊下未撤销的临床医嘱（服务/药品/耗材，未软删）。
+     *
+     * <p>取消入院医嘱门禁豁免来源见 {@link #isCancelAdmissionExemptGenerateSource}：
+     * 滚费配置 SR、护士/医技/手麻划价冲销留痕不挡取消。</p>
+     *
+     * @param encounterId 住院就诊主键
+     * @return 有未豁免医嘱则为 true
+     */
+    private boolean hasClinicalOrdersForEncounter(Long encounterId) {
+        if (encounterId == null) {
+            return false;
+        }
+        List<ServiceRequest> serviceRows = serviceRequestQueryService.listByEncounterIds(List.of(encounterId));
+        if (serviceRows != null) {
+            for (ServiceRequest row : serviceRows) {
+                // 划价/滚费留痕不视为未撤销临床医嘱
+                if (row != null && !this.isCancelAdmissionExemptGenerateSource(row.getGenerateSourceEnum())) {
+                    return true;
+                }
+            }
+        }
+        List<MedicationRequest> medicationRows = medicationRequestQueryService.listByEncounterIdsAndStatusEnumIn(
+            List.of(encounterId),
+            this.allRequestStatusCodes());
+        if (medicationRows != null) {
+            for (MedicationRequest row : medicationRows) {
+                // 药品临床留痕即拦；划价族来源豁免（药品侧通常为医生开立）
+                if (row != null && !this.isCancelAdmissionExemptGenerateSource(row.getGenerateSourceEnum())) {
+                    return true;
+                }
+            }
+        }
+        List<DeviceRequestListModel> deviceRows =
+            deviceRequestQueryService.listDeviceRequestsByEncounterIds(List.of(encounterId));
+        if (deviceRows != null) {
+            for (DeviceRequestListModel row : deviceRows) {
+                // 耗材临床留痕即拦；护士划价耗材冲销后 Request 完成态豁免
+                if (row != null && !this.isCancelAdmissionExemptGenerateSource(row.getGenerateSourceEnum())) {
+                    return true;
+                }
+            }
+        }
+        // 仅有豁免来源或无医嘱 → 不挡取消
+        return false;
+    }
+
+    /**
+     * 取消入院医嘱门禁是否豁免该生成来源。
+     *
+     * <p>含：床位 {@link GenerateSource#AUTO_ROLL_FEES}；护士/麻醉/手术划价族；医技划价。
+     * 划价取消写负向费用、Request 保持完成态（IF-IP-PRC-06），不得以留痕挡撤销入院（**BR-IP-REG-008**）。</p>
+     *
+     * @param generateSourceEnum {@link GenerateSource#getCode()}；可空
+     * @return 豁免则为 true；空来源不豁免
+     */
+    private boolean isCancelAdmissionExemptGenerateSource(String generateSourceEnum) {
+        // 空来源按临床医嘱处理，不豁免
+        if (generateSourceEnum == null) {
+            return false;
+        }
+        String code = generateSourceEnum.trim();
+        // 床位自动计费 ensure 的长期 SR：滚费落账前不挡取消
+        if (GenerateSource.AUTO_ROLL_FEES.getCode().equals(code)) {
+            return true;
+        }
+        // 护士/手麻划价冲销后 Request 留完成态，费用净额另判
+        if (GenerateSource.isNurseStationPricingFamilyCode(code)) {
+            return true;
+        }
+        // 医技划价冲销同口径：Request 留痕不挡取消入院
+        return GenerateSource.MEDICAL_TECH_PRICING.getCode().equals(code);
+    }
+
+    /**
+     * 药品申请全状态码（含已取消）：凡留痕即视为开过医嘱。
+     *
+     * @return 状态 code 列表
+     */
+    private List<String> allRequestStatusCodes() {
+        List<String> codes = new ArrayList<>();
+        for (RequestStatus status : RequestStatus.values()) {
+            codes.add(status.getCode());
+        }
+        return codes;
+    }
+
+    /**
+     * 解析就诊当前活动床位主键；无活动床时返回 null。
+     *
+     * @param encounterId 住院就诊主键
+     * @return 活动床 locationId；无则 null
+     */
+    private Long findActiveBedLocationIdOrNull(Long encounterId) {
+        if (encounterId == null) {
+            return null;
+        }
+        List<EncounterLocation> activeLocations =
+            encounterQueryService.listActiveEncounterLocationEntitiesByEncounterIds(List.of(encounterId));
+        Long matchedBedId = null;
+        for (EncounterLocation location : activeLocations) {
+            if (location == null || !LocationForm.BED.getCode().equals(location.getFormEnum())) {
+                continue;
+            }
+            // 多条活动床属于数据异常，取消路径拒绝以免误释错床
+            if (matchedBedId != null) {
+                throw new BusinessException(
+                    InpatientRegistrationConstants.EX_IP_REG_006,
+                    "当前就诊存在多条活动床位，不能取消住院登记");
+            }
+            matchedBedId = location.getLocationId();
+        }
+        return matchedBedId;
+    }
+
+    /**
+     * 队列回填已入科行的 {@code cancelable}：费用占用净额为 0 且无未撤销临床医嘱才可取消。
+     *
+     * <p>与写路径 {@link #assertCancelAdmissionWithoutChargeOrOrder} 同口径：划价冲销净额 0、
+     * 划价/滚费 Request 留痕不挡「取消」按钮（**BR-IP-REG-008**）。</p>
+     *
+     * @param rows 登记队列行
+     */
+    private void enrichRegistrationQueueCancelable(List<RegistrationQueueItemDto> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<Long> inProgressEncounterIds = new ArrayList<>();
+        for (RegistrationQueueItemDto row : rows) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            // 仅已入科需二次判定；待登记/待入科 Mapper 已置 cancelable=true
+            if (EncounterStatus.IN_PROGRESS.getCode().equals(row.getStatusEnum())) {
+                inProgressEncounterIds.add(row.getEncounterId());
+            }
+        }
+        if (inProgressEncounterIds.isEmpty()) {
+            return;
+        }
+        Set<Long> blockedByCharge = this.findEncounterIdsWithOutstandingChargeOccupancy(inProgressEncounterIds);
+        Set<Long> blockedByOrder = this.findEncounterIdsWithClinicalOrders(inProgressEncounterIds);
+        for (RegistrationQueueItemDto row : rows) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            if (!EncounterStatus.IN_PROGRESS.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
+            // 已入科默认不可取消；净费用为 0 且无未撤销临床医嘱才开放取消
+            boolean cancelable = !blockedByCharge.contains(row.getEncounterId())
+                && !blockedByOrder.contains(row.getEncounterId());
+            row.setCancelable(cancelable);
+        }
+    }
+
+    /**
+     * 批量找出住院费用占用净额非 0 的就诊主键集合。
+     *
+     * <p>口径同 {@link ChargeItemQueryService#mapInpatientChargedOccupancyTotalPriceByEncounterIds}：
+     * 待结算+已结算父行合计；冲销对冲后净额 0 不入集合。</p>
+     *
+     * @param encounterIds 候选就诊
+     * @return 仍有费用占用的就诊主键集合
+     */
+    private Set<Long> findEncounterIdsWithOutstandingChargeOccupancy(Collection<Long> encounterIds) {
+        Set<Long> blocked = new LinkedHashSet<>();
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return blocked;
+        }
+        Map<Long, BigDecimal> occupancyByEncounter =
+            chargeItemQueryService.mapInpatientChargedOccupancyTotalPriceByEncounterIds(encounterIds);
+        if (occupancyByEncounter == null || occupancyByEncounter.isEmpty()) {
+            return blocked;
+        }
+        for (Map.Entry<Long, BigDecimal> entry : occupancyByEncounter.entrySet()) {
+            if (entry == null || entry.getKey() == null) {
+                continue;
+            }
+            // 净额非 0：正向未冲完或冲销不平衡，列表不展示取消
+            if (MonetaryAmountSupport.nullToZero(entry.getValue()).compareTo(BigDecimal.ZERO) != 0) {
+                blocked.add(entry.getKey());
+            }
+        }
+        return blocked;
+    }
+
+    /**
+     * 批量找出仍有未撤销临床医嘱（服务/药品/耗材）的就诊主键集合。
+     *
+     * <p>与 {@link #hasClinicalOrdersForEncounter} 同口径：豁免划价族、医技划价与 {@code auto-roll-fees}。</p>
+     *
+     * @param encounterIds 候选就诊
+     * @return 有未豁免临床医嘱的就诊主键集合
+     */
+    private Set<Long> findEncounterIdsWithClinicalOrders(Collection<Long> encounterIds) {
+        Set<Long> blocked = new LinkedHashSet<>();
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return blocked;
+        }
+        List<ServiceRequest> serviceRows = serviceRequestQueryService.listByEncounterIds(encounterIds);
+        if (serviceRows != null) {
+            for (ServiceRequest row : serviceRows) {
+                // 划价/滚费留痕不挡列表「取消」
+                if (row != null
+                    && row.getEncounterId() != null
+                    && !this.isCancelAdmissionExemptGenerateSource(row.getGenerateSourceEnum())) {
+                    blocked.add(row.getEncounterId());
+                }
+            }
+        }
+        List<MedicationRequest> medicationRows = medicationRequestQueryService.listByEncounterIdsAndStatusEnumIn(
+            encounterIds,
+            this.allRequestStatusCodes());
+        if (medicationRows != null) {
+            for (MedicationRequest row : medicationRows) {
+                // 药品临床留痕挡取消；豁免划价族来源
+                if (row != null
+                    && row.getEncounterId() != null
+                    && !this.isCancelAdmissionExemptGenerateSource(row.getGenerateSourceEnum())) {
+                    blocked.add(row.getEncounterId());
+                }
+            }
+        }
+        List<DeviceRequestListModel> deviceRows =
+            deviceRequestQueryService.listDeviceRequestsByEncounterIds(encounterIds);
+        if (deviceRows != null) {
+            for (DeviceRequestListModel row : deviceRows) {
+                // 耗材临床留痕挡取消；护士划价耗材冲销留痕豁免
+                if (row != null
+                    && row.getEncounterId() != null
+                    && !this.isCancelAdmissionExemptGenerateSource(row.getGenerateSourceEnum())) {
+                    blocked.add(row.getEncounterId());
+                }
+            }
+        }
+        return blocked;
     }
 
     /**
@@ -2078,8 +2834,9 @@ public class InpatientRegistrationAppService {
                 encounterIds.add(row.getEncounterId());
             }
         }
+        // Pre：生效已结算合计排除反结/半退再生链上的历史行。
         Map<Long, BigDecimal> settledByEncounter =
-            chargeItemQueryService.mapSettledTotalPriceByEncounterIds(encounterIds);
+            chargeItemQueryService.mapEffectiveSettledTotalPriceByEncounterIds(encounterIds);
         for (RegistrationQueueItemDto row : rows) {
             if (row == null || row.getEncounterId() == null) {
                 continue;
@@ -2108,8 +2865,9 @@ public class InpatientRegistrationAppService {
                 encounterIds.add(row.getEncounterId());
             }
         }
+        // Pre：与转医保同一口径，反结历史已结算行不挡住转自费。
         Map<Long, BigDecimal> settledByEncounter =
-            chargeItemQueryService.mapSettledTotalPriceByEncounterIds(encounterIds);
+            chargeItemQueryService.mapEffectiveSettledTotalPriceByEncounterIds(encounterIds);
         Map<Long, Account> insuranceByEncounter =
             accountQueryService.mapMedicalInsuranceAccountsByEncounterIds(encounterIds);
         for (RegistrationQueueItemDto row : rows) {
@@ -2127,12 +2885,15 @@ public class InpatientRegistrationAppService {
     }
 
     /**
-     * 判断是否允许医保转自费：在院、仍有启用医保户、无已结算费用；已 2401 时医保扩展须可用。
+     * 判断是否允许医保转自费：可切换态、仍有启用医保户、无已结算费用；已 2401 时医保扩展须可用。
+     *
+     * <p>可切换态含待入科/在院/待出院（{@code ON_HOLD}）/待结算（{@code PENDING}），见
+     * {@link #isSwitchableStatusForInsuranceSwitch(String)}。</p>
      *
      * @param encounterId       就诊 ID；仅单条加载时用于补查已结算合计
      * @param statusEnum        就诊状态
      * @param platformAdmitted  是否已 2401
-     * @param settledByEncounter 批量已结算汇总；单条时 null 则现场查
+     * @param settledByEncounter 生效已结算合计（已排除反结历史行）；单条时 null 则现场查
      * @return 允许时为 true
      */
     private boolean computeSwitchToSelfPayEnabled(
@@ -2148,7 +2909,7 @@ public class InpatientRegistrationAppService {
                 settledTotal = cached;
             }
         } else {
-            settledTotal = chargeItemQueryService.sumSettledTotalPriceByEncounterId(encounterId);
+            settledTotal = chargeItemQueryService.sumEffectiveSettledTotalPriceByEncounterId(encounterId);
         }
         return this.computeSwitchToSelfPayEnabled(
             statusEnum, platformAdmitted, hasInsuranceAccount, settledTotal);
@@ -2157,8 +2918,8 @@ public class InpatientRegistrationAppService {
     /**
      * 判断是否允许医保转自费（队列与写路径共用，不再访问数据库）。
      *
-     * @param statusEnum           就诊状态
-     * @param platformAdmitted     是否已 2401
+     * @param statusEnum           就诊状态（须落在 {@link #isSwitchableStatusForInsuranceSwitch(String)}）
+     * @param platformAdmitted     是否已 2401（本方法不单独拦截；写路径撤销依赖扩展）
      * @param hasInsuranceAccount  是否仍有启用中的医保户
      * @param settledTotal         已结算合计
      * @return 允许时为 true
@@ -2168,6 +2929,7 @@ public class InpatientRegistrationAppService {
         boolean platformAdmitted,
         boolean hasInsuranceAccount,
         BigDecimal settledTotal) {
+        // 完诊/已结算等终态不能整单改挂；待出院与待结算仍允许
         if (!this.isSwitchableStatusForInsuranceSwitch(statusEnum)) {
             return false;
         }
@@ -2175,6 +2937,7 @@ public class InpatientRegistrationAppService {
         if (!hasInsuranceAccount) {
             return false;
         }
+        // 反结历史行不计入；仍有生效已结算则不能整单转自费
         if (MonetaryAmountSupport.nullToZero(settledTotal).compareTo(BigDecimal.ZERO) > 0) {
             return false;
         }
@@ -2210,6 +2973,7 @@ public class InpatientRegistrationAppService {
                 InpatientRegistrationConstants.EX_IP_REG_202,
                 "当前就诊状态不允许转自费");
         }
+        // 仍在生效的已结算须先取消；反结历史行已由调用方从合计中排除
         if (MonetaryAmountSupport.nullToZero(settledTotal).compareTo(BigDecimal.ZERO) > 0) {
             throw new BusinessException(
                 InpatientRegistrationConstants.EX_IP_REG_203,
@@ -2352,7 +3116,7 @@ public class InpatientRegistrationAppService {
      * @param encounterId                 就诊 ID
      * @param statusEnum                  就诊状态
      * @param insurancePlatformRegistered 是否已 2401
-     * @param settledByEncounter          批量已结算汇总；单条时可 null 则现场查
+     * @param settledByEncounter          生效已结算合计（已排除反结历史行）；单条时可 null 则现场查
      * @return 允许时为 true
      */
     private boolean computeSwitchToInsuranceEnabled(
@@ -2363,12 +3127,15 @@ public class InpatientRegistrationAppService {
         if (encounterId == null || !inpatientChargeInsuranceExtension.isEnabled()) {
             return false;
         }
+        // 完诊/已结算等终态不能转；待出院与待结算仍允许
         if (!this.isSwitchableStatusForInsuranceSwitch(statusEnum)) {
             return false;
         }
+        // 已 2401 说明已是平台医保入院，不能再走自费转医保
         if (Boolean.TRUE.equals(insurancePlatformRegistered)) {
             return false;
         }
+        // 已有启用医保户（双账户）视为已是医保入院
         if (accountQueryService.hasDualChargeAccounts(encounterId)) {
             return false;
         }
@@ -2379,8 +3146,9 @@ public class InpatientRegistrationAppService {
                 settledTotal = cached;
             }
         } else {
-            settledTotal = chargeItemQueryService.sumSettledTotalPriceByEncounterId(encounterId);
+            settledTotal = chargeItemQueryService.sumEffectiveSettledTotalPriceByEncounterId(encounterId);
         }
+        // 反结已再生为待结算的历史行不计入，只有仍在生效的已结算才关闭转医保
         if (MonetaryAmountSupport.nullToZero(settledTotal).compareTo(BigDecimal.ZERO) > 0) {
             return false;
         }
@@ -2415,6 +3183,7 @@ public class InpatientRegistrationAppService {
                 InpatientRegistrationConstants.EX_IP_REG_202,
                 "当前就诊状态不允许转医保");
         }
+        // 仍在生效的已结算须先取消；反结历史行已由调用方从合计中排除
         if (MonetaryAmountSupport.nullToZero(settledTotalPrice).compareTo(BigDecimal.ZERO) > 0) {
             throw new BusinessException(
                 InpatientRegistrationConstants.EX_IP_REG_203,
@@ -2423,7 +3192,10 @@ public class InpatientRegistrationAppService {
     }
 
     /**
-     * 允许转医保的 IMP 就诊状态：待入科、在院、待出院窗口。
+     * 允许转医保/转自费的 IMP 就诊状态。
+     *
+     * <p>含：待入科 {@code REGISTERED}、在院 {@code IN_PROGRESS}、待出院/待转科过渡 {@code ON_HOLD}、
+     * 待结算 {@code PENDING}。完诊/已结算后不可再整单切换费用性质。</p>
      *
      * @param statusEnum 就诊状态码
      * @return 允许时为 true
@@ -2433,13 +3205,20 @@ public class InpatientRegistrationAppService {
             return false;
         }
         String code = statusEnum.trim();
+        // 待入科：登记后尚未入科，仍可整单改费用性质
         if (EncounterStatus.REGISTERED.getCode().equals(code)) {
             return true;
         }
+        // 在院：日常挂账阶段允许转自费/转医保
         if (EncounterStatus.IN_PROGRESS.getCode().equals(code)) {
             return true;
         }
+        // 待出院（及待转科）过渡态：护士办理出院前仍可切换挂账账户
         if (EncounterStatus.ON_HOLD.getCode().equals(code)) {
+            return true;
+        }
+        // 待结算：护士已办理出院、尚未财务结清，仍须能转自费/转医保
+        if (EncounterStatus.PENDING.getCode().equals(code)) {
             return true;
         }
         return false;
@@ -2473,6 +3252,8 @@ public class InpatientRegistrationAppService {
     /**
      * 转医保时写入或更新主治医生参与者（供 2401 atddr_no）。
      *
+     * <p>复用 {@code saveNurseStationPatient}；领域门禁含 {@code ON_HOLD}，与本 IF **BR-IP-REG-019** 一致。</p>
+     *
      * @param request     转医保请求
      * @param encounterId 就诊 ID
      * @param operatorId  操作人
@@ -2481,6 +3262,7 @@ public class InpatientRegistrationAppService {
         SwitchInpatientToInsuranceRequest request,
         Long encounterId,
         Long operatorId) {
+        // 未选主治则跳过参与者写（前置 assert 已要求转医保必选）
         if (request.getAttendingDoctorId() == null) {
             return;
         }
@@ -2493,6 +3275,7 @@ public class InpatientRegistrationAppService {
         line.setPractitionerId(request.getAttendingDoctorId());
         item.setParticipants(List.of(line));
         command.setItem(item);
+        // Cmd：COMPLETED 旧主治 + INSERT 新 ACTIVE；ON_HOLD 待出院亦允许
         encounterDomainService.saveNurseStationPatient(command);
     }
 

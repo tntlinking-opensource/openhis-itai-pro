@@ -1,7 +1,7 @@
 # 住院护士站 · 划价 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-005-SDD  
-> 版本：v2.27 | 日期：2026-10-17 | 作者：（待填）
+> 版本：v2.31 | 日期：2026-11-11 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -47,7 +47,7 @@
 | 取消划价键 | `NurseStationPricingCancelItemDto.orderType` + `requestId`；与 **IF-IP-PRC-05** 列表行 `orderType`/`orderId` 对齐 |
 | HTTP | 一律 **`POST`** + `AppServiceControllerRegistrar`；Bean **`NurseStationInpatientBillingAppService`** → 前缀 **`nurseStationInpatientBilling`** |
 | 批量上限 | 写接口单批 **≤50** 行（**AS §7**） |
-| 选品目录 | **IF-IP-PRC-01** 耗材建议传 `encounterId`（取住院科室取药模板）；**不**按登录人岗位管辖药房；**不**做可见性 Gate 拒绝（就诊不存在时回落 `organizationUnitId`） |
+| 选品目录 | **IF-IP-PRC-01** 耗材建议传 `encounterId`；取药模板键三轨：护士=住院科室；`anesthesia-pricing`=登录麻醉室；`surgery-pricing`=登录手术室；**不**按登录人岗位管辖药房；**不**做可见性 Gate 拒绝（就诊不存在时回落 `organizationUnitId`） |
 | 事务 | IF-02/04/06/07 App `@Transactional` 整批回滚 |
 | 划价客户可见时间 | 列表字段 `pricedTime` 与过滤 `pricedTimeFrom`/`pricedTimeTo` 按**展示轴**（**BR-IP-PRC-030**）：诊疗=净剩 COMPLETED Procedure.`recorded_time`；耗材=主发放 `dispense_time`（无则 `prepare_time`）；**禁止**按骨架 `created_at` 过滤 |
 
@@ -132,7 +132,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `ProcedureDomainService` | **IF-07** `amendProcedureRecordedTime` |
 | `ActivityDefinitionQueryService` | 诊疗子项读侧：`listChildrenByActivityId` / `listChildrenByActivityIds`（IF-01 选品 `packageChildren` 展示） |
 | `ActivityDefinitionPackageChildResolver` | 子项展开（`listResolvedChildren` / `allocateChargeSlices`；**BR-IP-PRC-011**）。只认子项账单冻价；目录有子项但无子项账单时拒绝（**禁止**回落 SALE）。有子项时只出子项行；子项金额之和须等于父 `totalPrice` |
-| `ActivityDefinitionPackageChargePersistSupport` | 父 Charge 落库后补写子项账单（`parent_id`、冻价；写路径） |
+| `ActivityDefinitionPackageChargePersistSupport` | 父 Charge 落库后补写子项账单（`parent_id`、冻价；写路径）；目录 `children_num` 落多条物理子行（每条数量=父数量，`bus_no` 带序号），供结算/医保一行一子账单 |
 | `ChsActivityPackageFeeExpandSupport`（chs-jilin bridge） | 2204/2301 费用上传同口径展开（bridge 禁止依赖 health-application，故独立实现） |
 | `NurseStationInpatientBillingWriteAssembler` | 写路径吸氧/心电 Gate、权威定价重算（**BR-IP-PRC-010/020**） |
 | `ServiceRequestDomainService` | `createFromNursePricing`；`removeFromNursePricing` |
@@ -261,16 +261,17 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `pageNo` | `Integer` | Y | 页码（继承分页基类） |
 | `pageSize` | `Integer` | Y | 页大小 |
 | `keyword` | `String` | N | 名称/拼音检索 |
-| `encounterId` | `Long` | N | 就诊主键；耗材选品优先取该就诊 `organizationId` 作取药模板键 |
+| `encounterId` | `Long` | N | 就诊主键；护士/手术耗材选品优先取该就诊 `organizationId` 作取药模板键；麻醉划价不据本字段取房 |
 | `patientId` | `Long` | N | 患者主键（可选透传） |
 | `productTableNames` | `List<String>` | N | 空则默认 `[wkf_activity_definition, adm_device_definition]`；**禁止**含药品表 |
 | `categoryCode` | `String` | N | 诊疗目录 **category_code** 精确过滤；自动计费 Tab（**IF-IP-ARG-01**）传 **`51`**（床位服务） |
-| `organizationUnitId` | `Long` | N | 住院科室回落（无 encounter 时）；耗材取药模板键 |
+| `organizationUnitId` | `Long` | N | 住院科室回落（无 encounter 时）；麻醉站宜传登录麻醉室作对照 |
 | `pharmacyLocationId` | `Long` | N | 耗材库房筛选（可选；须落在取药模板候选内） |
+| `pricingChargeSourceEnum` | `String` | N | 空=护士站默认；`anesthesia-pricing`/`surgery-pricing` 时耗材取药模板键改登录科室（**BR-IP-PRC-017** 三轨） |
 | `sortMode` | `String` | N | 关键字重排模式（同医生站目录） |
-| `prepickedProductKeys` | `List<PrepickedProductKeyDto>` | N | 组套/模板/历史行 ids 收窄目录（与 IF-DOR-11 同套路） |
+| `prepickedProductKeys` | `List<PrepickedProductKeyDto>` | N | 组套/模板/历史行 ids 收窄目录（与 IF-DOR-11 同套路）；**耗材**带本字段时服务端 FIFO **一种一行**（**BR-IP-PRC-038**） |
 
-> 耗材建议传 `encounterId`（取就诊住院科室作取药模板键）；无就诊时回落 `organizationUnitId`。**不**做护士站可见性 Gate 拒绝。App 固定设置 `pricingFlag=1`（**BR-IP-PRC-002**），不暴露药品。
+> 耗材建议传 `encounterId`（护士站取就诊住院科室作取药模板键）；无就诊时回落 `organizationUnitId`。麻醉/手术站须传 `pricingChargeSourceEnum=anesthesia-pricing|surgery-pricing`，服务端以登录科室为键。**不**做护士站可见性 Gate 拒绝。App 固定设置 `pricingFlag=1`（**BR-IP-PRC-002**），不暴露药品。
 
 **Response**
 
@@ -298,6 +299,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `unitBands` | `List<ProductDefinitionCatalogUnitBandDto>` | 五槽 DTO（含各槽 `unitPrice`，包装锚线性换算；**禁止**包装价÷ratio 再写拆零） |
 | `chargeItemDefinitionId` | `Long` | 展示用选中定价行定义 id（**非**入账权威） |
 | `unitPrice` | `BigDecimal` | 默认划价单位下单价（耗材对齐拆零槽；**非**入账权威；写路径见 **BR-IP-PRC-020**） |
+| `itemTypeCode` | `String` | 财务类型编码（命中定价行 `type_code` / `fin_type_code`；**仅展示**，写路径不回传） |
+| `itemTypeCodeDictText` | `String` | 财务类型展示名（术语 `fin_type_code`；未命中字典可空） |
 | `activityId` | `Long` | 诊疗：活动定义 id（`product_id`） |
 | `deviceDefId` | `Long` | 耗材：设备定义 id |
 | `defaultDispenseLocationId` | `Long` | 耗材：批号行取库存库位；无库存回落模板默认库；写 IF-02/04 回传 `performLocation` |
@@ -311,7 +314,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `oxygenOrEcgFlag` | `Boolean` | 是否吸氧/心电计时类（Gate 提示用） |
 | `durationGateKind` | `String` | `OXYGEN` / `ECG`（**InpatientNurseStationConstants**；BR-IP-PRC-010） |
 
-> **分页说明**：诊疗 `totalCount` 仍为 **ProductDefinition** 页级条数；**耗材** `totalCount` 为管辖药房库存批号行数（与 `content` 同源，可因批号多于品数）。
+> **分页说明**：诊疗 `totalCount` 仍为 **ProductDefinition** 页级条数；**耗材手工检索** `totalCount` 为取药模板候选库房库存批号行数（与 `content` 同源，可因批号多于品数）；**耗材 `prepickedProductKeys`** `totalCount` 为 FIFO 后命中品数（一种一行，**BR-IP-PRC-038**）。
 
 **关键校验**
 
@@ -319,7 +322,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | --- | --- |
 | **BR-IP-PRC-002** | 仅诊疗+耗材；`pricingFlag=1` |
 | **BR-IP-PRC-003** | 统一查价（**BR-ORD-001**）；**废止** `pricingSourceCode` |
-| **BR-IP-PRC-017** | 定价/单位 bands 同 IF-DOR-11；耗材读侧按**住院科室取药模板**耗材房库存批号分页（含数量 0；`totalCount`=库存行；**不**按登录人岗位管辖）+ 默认拆零槽价；诊疗仍产品定义分页 |
+| **BR-IP-PRC-017** | 定价/单位 bands 同 IF-DOR-11；耗材读侧按**取药科室模板**耗材房库存批号分页（含数量 0；手工检索 `totalCount`=库存行；**不**按登录人岗位管辖）：键三轨——护士=就诊住院科室；`anesthesia-pricing`=登录麻醉室；`surgery-pricing`=登录手术室 + 默认拆零槽价；诊疗仍产品定义分页 |
+| **BR-IP-PRC-038** | `prepickedProductKeys` 耗材：候选库房批号按 id 升序 FIFO 后每种定义只返回一行，再按请求页窗切片；`totalCount`=命中品数 |
 | **BR-IP-PRC-009** | 耗材写路径 `performLocation` 须由 IF-IP-PRC-01 目录回传；写路径 **不**二次 match 模板 |
 
 **失败码**
@@ -420,7 +424,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | **BR-IP-PRC-018** | 护士划价 **`nurse-pricing`** 不计入 **AS-IP-NUR-001** 任务条数 |
 | **BR-IP-PRC-009** | 耗材无库房 → **EX-IP-PRC-202** |
 | **BR-IP-PRC-010** | 吸氧/心电超限 → **EX-IP-PRC-203** |
-| **BR-IP-PRC-011** | 带子项诊疗落**父+子项账单**（子行 `parent_id`、冻价）；SR 仍一条父请求；结算/医保只认账单子行（无子项账单则拒绝，**禁止** SALE 回落） |
+| **BR-IP-PRC-011** | 带子项诊疗落**父+子项账单**（子行 `parent_id`、冻价）；目录 `children_num` 落多条物理子账单（每条数量=父数量，禁止压成一条 quantity=次数）；SR 仍一条父请求；结算/医保一行一子账单（无子项账单则拒绝，**禁止** SALE 回落） |
 | **BR-IP-PRC-012** | 废止（住院划价不绑定诊断） |
 | **BR-IP-PRC-013** | accountId + 同事务 |
 | **BR-IP-PRC-020** | 写路径 **`reapplyAuthoritativeWritePricing`** 批量重算；`lotNumber` 锁价并落请求；finalize（锁批/FIFO）后再按主发放批号二次重算，再落 Charge |
@@ -595,7 +599,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 规则 | 说明 |
 | --- | --- |
-| **BR-IP-PRC-005** | 父须 `doctor-prescription` 药/诊且 `VERIFIED`/`STOPPED`；`based_on_*` 成对 |
+| **BR-IP-PRC-005** | 父须 `doctor-prescription` 药/诊且可加载；普通父 **VERIFIED/STOPPED**；`based_on_*` 成对 |
+| **BR-IP-PRC-036** | 手麻父项仅**主术式**（类目 24 / 挂靠 PD）与**麻醉诊疗项目**（类目 25 / 方号 AA）；**不含麻醉药品**。须存在净剩 COMPLETED Procedure（请求态常仍为 VERIFIED，不以 VERIFIED 单独放行） |
 | 其余 | 同 IF-IP-PRC-02（库房、时长、子项、事务；**不含诊断**） |
 
 **失败码**
@@ -603,6 +608,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 码 | 场景 |
 | --- | --- |
 | **EX-IP-PRC-301** | 缺父锚点/父不可加载/父为护士划价 |
+| **EX-IP-PRC-302** | 手麻父项尚未校对执行（**BR-IP-PRC-036**） |
 | **EX-IP-PRC-202～205** | 同 IF-02 |
 
 **Mapper 接口方法签名**
@@ -619,7 +625,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 1～3 | Gate | 同 §3.3 序号 1～3 | — | |
 | 4 | Gate | `validateSupplementPricingItems` | 每行 `parentRequestAnchor` 非空 | 缺 → **EX-IP-PRC-301** |
 | 5 | Pre | 可见性 | 同 §3.3 序号 5 | **EX-IP-PRC-102** |
-| 6 | Pre | **for-each 行** `assertParentOrderAllowed` | 药：`MedicationRequestQueryService#loadMedicationRequestById`；诊：`ServiceRequestQueryService#mustGetServiceRequest` | 须 `doctor-prescription` + `VERIFIED`/`STOPPED`；护士划价父 → **EX-IP-PRC-301** |
+| 6 | Pre | **for-each 行** `assertParentOrderAllowed` | 药/诊骨架 + `ProcedureQueryService#findNetCompletedProcedureIdByServiceRequest`（手麻） | 普通：`doctor-prescription` + `VERIFIED`/`STOPPED`；手麻父项另须净剩 COMPLETED Procedure（**BR-IP-PRC-036**）→ **EX-IP-PRC-302**；护士划价父 → **EX-IP-PRC-301** |
 | 7 | Pre | `resolveBasedOn` | 药→`med_medication_request`；诊→`wkf_service_request` | 写入 Command Item |
 | 8～17 | Cmd/Asm | **复用 §3.3 序号 6～17** | Command Item 带成对 `basedOnTable`/`basedOnId` | **BR-IP-PRC-005**；同事务 |
 | — | — | — | — | **禁止** 无父锚点行 |
@@ -892,7 +898,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | IF | 事务策略 | 失败回滚 |
 | --- | --- | --- |
 | IF-IP-PRC-02 | `@Transactional` 含 10～16 全部 Cmd | 任一步失败 → 全回滚 → **EX-IP-PRC-205** |
-| IF-IP-PRC-04 | 同 PRC-02 | 父非法 → **EX-IP-PRC-301**；其余同 02 |
+| IF-IP-PRC-04 | 同 PRC-02 | 父非法 → **EX-IP-PRC-301**；手麻父未执行 → **EX-IP-PRC-302**；其余同 02 |
 | IF-IP-PRC-06 | `@Transactional` 含 7～8 全部 Cmd | 任一步失败 → 全回滚 → **EX-IP-PRC-405** |
 | IF-IP-PRC-07 | `@Transactional` 含 8～9 全部 Cmd | 任一步失败 → 全回滚 → **EX-IP-PRC-407** |
 | IF-IP-PRC-01/03/05 | 无写事务 | — |
@@ -942,7 +948,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 用例 | 预期 | 优先级 |
 | --- | --- | --- |
 | 选品仅诊疗+耗材 | 无药品行；`pricingFlag=1` | P0 |
-| 选品耗材库位 | 有 `encounterId` 时按住院科室取药模板耗材房分页；无模板时空页 | P0 |
+| 选品耗材库位 | 护士：就诊住院科室模板；麻醉：`anesthesia-pricing`→登录麻醉室；手术：`surgery-pricing`→登录手术室；无模板时空页 | P0 |
 | 直接划价多患者 | 诊 **VERIFIED** + **Procedure COMPLETED**（登录人 recorder+主执行人）+ Charge 待结算；材 COMPLETED + Dispense 两轨 | P0 |
 | 无 based_on | 直接划价行 `based_on_id` 空 | P0 |
 | 补费父 VERIFIED/STOPPED | `based_on_*` 正确 | P0 |
@@ -997,7 +1003,14 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **交叉引用 DD-库存货位 v1.21/v1.22**：发放/库存展示禁「库房级」占位；本页开立/划价不选手选货位，口径见 AS-OP/IP-PHA 与库存 AS |
+| v2.33 | 2026-11-11 | **代码先行回写**：**BR-IP-PRC-017** 三轨：护士默认不变；`anesthesia-pricing`/`surgery-pricing`→登录科室；对齐 **AS v2.37** |
+| v2.32 | 2026-11-11 | **代码先行回写**：**IF-IP-PRC-01** 请求增 `pricingChargeSourceEnum`；`anesthesia-pricing` 时耗材取药模板键=登录麻醉室（**BR-IP-PRC-017**）；对齐 **AS v2.36** |
+| v2.31 | 2026-11-11 | **代码先行回写**：**IF-IP-PRC-01** `NurseStationPricingCatalogRowDto` 增 `itemTypeCode`/`itemTypeCodeDictText`（定价行 `type_code` + 术语 `fin_type_code`；仅展示）；`CatalogAssembler` 页级装载字典；前端 `BatchPricingDialog.showItemTypeColumn` 默认关，仅手术站划价传 true；对齐 **AS v2.35** |
+| v2.29 | 2026-10-20 | **代码先行回写**：**BR-IP-PRC-036** / **EX-IP-PRC-302**：IF-04 `assertParentOrderAllowed` 手麻父项须净剩 COMPLETED Procedure；对齐 **AS v2.26** |
+| v2.30 | 2026-10-26 | **代码先行回写**：**BR-IP-PRC-038** / **IF-IP-PRC-01**：`prepickedProductKeys` 耗材 FIFO 一种一行后再分页；对齐 **AS v2.28** |
 | v2.28 | 2026-10-18 | **代码先行回写**：**BR-IP-PRC-008/019/020**：目录 `lotNumber` 落请求并自动扣库锁批定批；空批号 FIFO；同事务待扣预减；对齐 **AS v2.25** |
+| v2.28 | 2026-11-05 | **代码先行回写**：**BR-IP-PRC-011** / `ActivityDefinitionPackageChargePersistSupport` — `children_num` 落多条物理子账单；对齐 **AS v2.34** / **DM-ADM-011 v1.6.37** |
 | v2.27 | 2026-10-17 | **代码先行回写**：**BR-IP-PRC-024** 冲销源区分冲销负向 vs 反结再生正向；对齐 **AS v2.24** / **DM-ADM-011 v1.6.28** |
 | v2.26 | 2026-10-09 | **代码先行回写**：**BR-IP-PRC-035** / **EX-IP-PRC-206**：§3.3/§3.8 增 `InpatientDischargeBusinessTimeGate`；对齐 **AS v2.21** |
 | v2.25 | 2026-10-06 | **代码先行回写**：**BR-IP-PRC-011** 禁 SALE 回落；类表口径改为带子项诊疗/子项账单 |

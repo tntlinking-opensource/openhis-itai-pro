@@ -22,8 +22,11 @@ import java.math.RoundingMode;
  */
 public final class MedicationDailyDoseDisplayAssembler {
 
-    /** 拆零量展示小数位（与单次剂量最小单位口径对齐）。 */
-    private static final int SPLIT_DISPLAY_SCALE = 2;
+    /**
+     * 拆零量展示小数位上限（与 {@link MedicationDosageDisplayAssembler} 最小单位 6 位同族）。
+     * <p>禁止 2 位半入：日剂量乘次后仍可能很小，抹成 0 会丢「每日…」文案。</p>
+     */
+    private static final int SPLIT_SCALE = 6;
 
     /** 工具类禁止实例化。 */
     private MedicationDailyDoseDisplayAssembler() {
@@ -156,7 +159,8 @@ public final class MedicationDailyDoseDisplayAssembler {
                 // 超出 int 范围：走小数口径
             }
         }
-        return dailyQty.setScale(SPLIT_DISPLAY_SCALE, RoundingMode.HALF_UP)
+        // 小数日剂量：最多 6 位去尾零，与单次拆零展示同口径
+        return dailyQty.setScale(SPLIT_SCALE, RoundingMode.HALF_UP)
             .stripTrailingZeros()
             .toPlainString();
     }

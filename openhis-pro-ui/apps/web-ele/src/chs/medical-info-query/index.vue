@@ -50,8 +50,8 @@ import { formatInsutype } from '#/chs/constants/reconciliation';
 import { formatChrgitmLv } from '#/chs/constants/catalog-list-type';
 import { ensureInsuranceSignIn } from '#/chs/utils/ensure-insurance-sign-in';
 import {
-  DEFAULT_CARD_READER_HOST,
-  DEFAULT_CARD_READER_PORT,
+  getCardReaderHost,
+  getCardReaderPort,
   DEFAULT_SFZ_DRIVER_TYPE,
   invokeSocialCardRead,
   invokeYbPlugin,
@@ -178,8 +178,8 @@ const { run: readCard, loading: readingCard } = useRequest(async () => {
   await ensureInsuranceSignIn(requireContractBusNo());
   const card = await invokeSocialCardRead({
     FunctionId: YB_PLUGIN_FUNCTION_ID.SOCIAL_CARD,
-    IP: DEFAULT_CARD_READER_HOST,
-    PORT: DEFAULT_CARD_READER_PORT,
+    IP: getCardReaderHost(),
+    PORT: getCardReaderPort(),
     TIMEOUT: 60,
     LOG_PATH: 'C:/neu_log/',
     SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,

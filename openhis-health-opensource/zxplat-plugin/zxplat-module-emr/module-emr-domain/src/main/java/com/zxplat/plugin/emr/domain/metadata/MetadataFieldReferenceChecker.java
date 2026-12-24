@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 检查 fieldKey 是否被模板 content 引用。
+ * 检查 fieldKey 是否被模板 content 引用（Canvas 控件 {@code conceptId}）。
  */
 @Component
 @RequiredArgsConstructor
@@ -64,8 +64,7 @@ public class MetadataFieldReferenceChecker {
             JsonNode root = objectMapper.readTree(contentJson);
             return walk(root, fieldKey);
         } catch (Exception ex) {
-            return contentJson.contains("\"fieldKey\":\"" + fieldKey + "\"")
-                    || contentJson.contains("data-field-key=\"" + fieldKey + "\"");
+            return contentJson.contains("\"conceptId\":\"" + fieldKey + "\"");
         }
     }
 
@@ -74,21 +73,16 @@ public class MetadataFieldReferenceChecker {
             return false;
         }
         if (node.isObject()) {
-            JsonNode type = node.get("type");
-            if (type != null && "emrMetadataChip".equals(type.asText())) {
-                JsonNode fk = node.get("attrs");
-                if (fk != null && fk.has("fieldKey") && fieldKey.equals(fk.get("fieldKey").asText())) {
+            JsonNode control = node.get("control");
+            if (control != null && control.isObject()) {
+                JsonNode conceptId = control.get("conceptId");
+                if (conceptId != null && fieldKey.equals(conceptId.asText())) {
                     return true;
                 }
             }
-            JsonNode attrs = node.get("attrs");
-            if (attrs != null) {
-                if (attrs.has("fieldKey") && fieldKey.equals(attrs.get("fieldKey").asText())) {
-                    return true;
-                }
-                if (attrs.has("elementId") && fieldKey.equals(attrs.get("elementId").asText())) {
-                    return true;
-                }
+            JsonNode conceptId = node.get("conceptId");
+            if (conceptId != null && fieldKey.equals(conceptId.asText())) {
+                return true;
             }
             for (var entry : node.properties()) {
                 if (walk(entry.getValue(), fieldKey)) {

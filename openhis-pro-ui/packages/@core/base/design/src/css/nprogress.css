@@ -4,7 +4,8 @@
 }
 
 #nprogress .bar {
-  @apply bg-primary fixed left-0 top-0 z-[1031] h-[2px] w-full;
+  /* 略加粗，路由切换时顶栏进度更易感知（对齐登录后进系统的顶部反馈） */
+  @apply bg-primary fixed left-0 top-0 z-[1031] h-[3px] w-full;
 }
 
 /* Fancy blur effect */

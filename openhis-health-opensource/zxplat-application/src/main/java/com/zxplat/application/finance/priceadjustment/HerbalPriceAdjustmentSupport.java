@@ -14,13 +14,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 产品调价列表可见性：读侧 Query 注入排除「中药自动调价」。
+ * 产品调价列表可见性：读侧 Query 注入排除自动加价审计。
  *
- * <p>原因字符串必须与
- * {@link HerbalInboundReceiptConstants#AUTO_MARKUP_ADJUSTMENT_REASON} 精确相等。
+ * <p>排除「中药自动调价」与「药品自动加价」（须与
+ * {@link HerbalInboundReceiptConstants} 全文精确相等）。
  * 在 {@link com.zxplat.domain.custom.priceadjustment.service.PriceAdjustmentQueryService}
- * 列表读方法 before 写入 {@code excludeAdjustmentReasons}，使调价工作站、财务审批并集、
- * 调价明细等凡走该 QS 的页面谓词层一致不可见。</p>
+ * 列表读方法 before 写入 {@code excludeAdjustmentReasons}。</p>
  */
 @Component
 public class HerbalPriceAdjustmentSupport {
@@ -57,7 +56,7 @@ public class HerbalPriceAdjustmentSupport {
      * 合并产品自动调价排除原因到已有列表（精确全文，避免重复）。
      *
      * @param existing 调用方已设排除列表；可为 null
-     * @return 含「中药自动调价」的新列表
+     * @return 含「中药自动调价」「药品自动加价」的新列表
      */
     private List<String> mergeExcludeReasons(List<String> existing) {
         List<String> merged = new ArrayList<>();
@@ -69,12 +68,16 @@ public class HerbalPriceAdjustmentSupport {
                 merged.add(reason.trim());
             }
         }
-        String autoReason = HerbalInboundReceiptConstants.AUTO_MARKUP_ADJUSTMENT_REASON;
-        // 已含同一全文：不重复追加
-        if (merged.contains(autoReason)) {
-            return merged;
-        }
-        merged.add(autoReason);
+        this.appendExcludeReason(merged, HerbalInboundReceiptConstants.AUTO_MARKUP_ADJUSTMENT_REASON);
+        this.appendExcludeReason(
+            merged, HerbalInboundReceiptConstants.MEDICATION_AUTO_MARKUP_ADJUSTMENT_REASON);
         return merged;
+    }
+
+    private void appendExcludeReason(List<String> merged, String reason) {
+        if (StringUtils.isEmpty(reason) || merged.contains(reason)) {
+            return;
+        }
+        merged.add(reason);
     }
 }

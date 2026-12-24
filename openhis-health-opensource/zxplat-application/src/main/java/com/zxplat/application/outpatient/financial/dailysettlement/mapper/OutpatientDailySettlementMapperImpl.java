@@ -12,6 +12,7 @@ import com.zxplat.application.outpatient.financial.dailysettlement.dto.Outpatien
 import com.zxplat.application.outpatient.financial.dailysettlement.request.PreviewOutpatientDailySettlementRequest;
 import com.zxplat.application.outpatient.financial.dailysettlement.request.SubmitOutpatientDailySettlementRequest;
 import com.zxplat.application.outpatient.financial.dailysettlement.response.ExportOutpatientDailySettlementPatientResponse;
+import com.zxplat.application.outpatient.financial.dailysettlement.response.ExportOutpatientDailySettlementSummaryResponse;
 import com.zxplat.application.outpatient.financial.dailysettlement.response.LoadOutpatientDailySettlementPageInitResponse;
 import com.zxplat.application.outpatient.financial.dailysettlement.response.PreviewOutpatientDailySettlementResponse;
 import com.zxplat.application.outpatient.financial.dailysettlement.response.SubmitOutpatientDailySettlementResponse;
@@ -53,6 +54,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -169,6 +171,7 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
      * @param expenseProperty          费用性质展示过滤，可空
      * @param insuranceByContractBusNo 合同 bus_no → 是否医保
      * @param finTypeOptions           fin_type_code 字典项（上半区展示顺序）
+     * @param includePatientSummaries  true 才装配患者分项
      * @return 日结查询响应；previewModel 为 null 时返回 null
      */
     @Override
@@ -182,7 +185,9 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         Set<Long> hospitalizedPatientIds,
         String expenseProperty,
         Map<String, Boolean> insuranceByContractBusNo,
-        List<OptionDto> finTypeOptions) {
+        List<OptionDto> finTypeOptions,
+        boolean includePatientSummaries) {
+        // 无预览模型则无法装配日结响应
         if (previewModel == null) {
             return null;
         }
@@ -203,9 +208,12 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         }
         // Pre：展示汇总用全量口径（含已交账）
         boolean sameSource = summaryPreviewItems == previewModel.getItems();
-        List<DailySettlementPaymentItemDto> summarySourceItems = sameSource
-            ? unsettledItems
-            : this.buildPaymentItems(summaryPreviewItems, insuranceByContractBusNo);
+        List<DailySettlementPaymentItemDto> summarySourceItems;
+        if (sameSource) {
+            summarySourceItems = unsettledItems;
+        } else {
+            summarySourceItems = this.buildPaymentItems(summaryPreviewItems, insuranceByContractBusNo);
+        }
         // Pre：合计源行只收窄一次；fin_type 快照一次装载，合计与患者分项共用（BR-OP-DCL-032）
         List<DailySettlementPaymentItemDto> displayItemsWithPayment =
             this.filterDisplayItemsInPaymentScope(
@@ -217,6 +225,9 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             this.excludeWorkInjuryPaymentItems(displayItemsWithPayment);
         Map<Long, List<PaymentStaticSnapshotQueryModel>> mainStaticRowsByPaymentId =
             this.loadStaticRowsForSummaryItems(mainSummaryItems, paymentById);
+        // Pre：全窗 charge_item → fin_type 一次解析；患者分项按单禁止重复打定价 IO（月窗性能）
+        Map<Long, String> finTypeByChargeItemId =
+            this.precomputeFinTypeByChargeItemId(chargeItemsByPaymentId);
         DailySettlementDisplayBundle mainDisplay = this.assembleDisplayFromSummaryItems(
             mainSummaryItems,
             workInjuryItems,
@@ -225,23 +236,37 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             finTypeOptions,
             mainStaticRowsByPaymentId,
             null,
-            chargeItemsByPaymentId);
+            chargeItemsByPaymentId,
+            finTypeByChargeItemId);
         // 挂载现算 / 同源：main 与 handover 同口径，只算一遍
         DailySettlementDisplayBundle handoverDisplay;
         if (sameSource) {
             handoverDisplay = mainDisplay;
         } else {
-            handoverDisplay = this.buildDisplayBundle(
-                unsettledItems,
-                expenseProperty,
+            // 复用合计已装 fin_type 快照，禁止未交账子集再扫 static（月窗性能）
+            List<DailySettlementPaymentItemDto> handoverDisplayItems =
+                this.filterDisplayItemsInPaymentScope(
+                    this.filterItemsByExpenseProperty(unsettledItems, expenseProperty),
+                    paymentById.keySet());
+            List<DailySettlementPaymentItemDto> handoverWorkInjuryItems =
+                this.filterWorkInjuryPaymentItems(handoverDisplayItems);
+            List<DailySettlementPaymentItemDto> handoverSummaryItems =
+                this.excludeWorkInjuryPaymentItems(handoverDisplayItems);
+            handoverDisplay = this.assembleDisplayFromSummaryItems(
+                handoverSummaryItems,
+                handoverWorkInjuryItems,
                 paymentById,
                 recDetailsByPaymentId,
                 finTypeOptions,
-                chargeItemsByPaymentId);
+                mainStaticRowsByPaymentId,
+                null,
+                chargeItemsByPaymentId,
+                finTypeByChargeItemId);
         }
-        // Asm：患者分项复用已收窄行 + 快照；enrichment 全窗一次预载
-        List<OutpatientDailySettlementPatientSummaryDto> patientSummaries =
-            this.buildPatientSummariesFromResolvedItems(
+        // Asm：患者分项仅在显式请求时现算（按结算单 O(N)；月窗默认跳过）
+        List<OutpatientDailySettlementPatientSummaryDto> patientSummaries = List.of();
+        if (includePatientSummaries) {
+            patientSummaries = this.buildPatientSummariesFromResolvedItems(
                 mainSummaryItems,
                 paymentById,
                 recDetailsByPaymentId,
@@ -249,7 +274,9 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
                 mainStaticRowsByPaymentId,
                 encounterByEncounterId,
                 hospitalizedPatientIds,
-                chargeItemsByPaymentId);
+                chargeItemsByPaymentId,
+                finTypeByChargeItemId);
+        }
         PreviewOutpatientDailySettlementResponse response = new PreviewOutpatientDailySettlementResponse();
         response.setPaymentCount(paymentCount);
         response.setItems(unsettledItems);
@@ -270,6 +297,7 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
      * @param recDetailsByPaymentId   自付子明细
      * @param finTypeOptions          fin_type 字典
      * @param chargeItemsByPaymentId  paymentId → 收费行（折扣合计无旁证时回落行差额）
+     * @param finTypeByChargeItemId   全窗预解析 fin_type；可空则本批现算
      * @return rows + summary 组合
      */
     private DailySettlementDisplayBundle buildDisplayBundle(
@@ -278,7 +306,8 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         Map<Long, PaymentReconciliationQueryModel> paymentById,
         Map<Long, List<PaymentRecDetailQueryModel>> recDetailsByPaymentId,
         List<OptionDto> finTypeOptions,
-        Map<Long, List<ChargeItem>> chargeItemsByPaymentId) {
+        Map<Long, List<ChargeItem>> chargeItemsByPaymentId,
+        Map<Long, String> finTypeByChargeItemId) {
         List<DailySettlementPaymentItemDto> displayItemsWithPayment =
             this.filterDisplayItemsInPaymentScope(
                 this.filterItemsByExpenseProperty(sourceItems, expenseProperty),
@@ -297,7 +326,8 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             finTypeOptions,
             staticRowsByPaymentId,
             null,
-            chargeItemsByPaymentId);
+            chargeItemsByPaymentId,
+            finTypeByChargeItemId);
     }
 
     /**
@@ -327,6 +357,7 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
      * @param staticRowsByPaymentIdAll  预加载快照
      * @param enrichment                费用性质/险种等预载；null 时 buildSummary 自行装载
      * @param chargeItemsByPaymentId    paymentId → 收费行
+     * @param finTypeByChargeItemId     全窗预解析 fin_type；可空则本批现算
      * @return rows + summary
      */
     private DailySettlementDisplayBundle assembleDisplayFromSummaryItems(
@@ -337,7 +368,8 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         List<OptionDto> finTypeOptions,
         Map<Long, List<PaymentStaticSnapshotQueryModel>> staticRowsByPaymentIdAll,
         OutpatientSummaryEnrichmentCache enrichment,
-        Map<Long, List<ChargeItem>> chargeItemsByPaymentId) {
+        Map<Long, List<ChargeItem>> chargeItemsByPaymentId,
+        Map<Long, String> finTypeByChargeItemId) {
         List<PaymentReconciliationQueryModel> finTypePaymentModels =
             this.resolveFinTypeAggregationPaymentModels(summaryItems, paymentById);
         Map<Long, List<PaymentStaticSnapshotQueryModel>> staticRowsByPaymentId =
@@ -350,8 +382,14 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
                 staticRowsByPaymentId);
         this.mergeDeprecatedRegistrationIntoConsultation(finTypeAmounts);
         this.removePhysicalExamFinTypeAmount(finTypeAmounts);
-        // Asm：上半区/总收入改为折后（快照为原价，扣减命中折扣配置的行差额，BR-OP-DCL-010）
-        this.applyDiscountedFinTypeAmounts(finTypeAmounts, summaryItems, chargeItemsByPaymentId);
+        // Asm：上半区/总收入改为折后（行差额 + 抹零支付头剩余；BR-OP-DCL-010/031）
+        this.applyDiscountedFinTypeAmounts(
+            finTypeAmounts,
+            summaryItems,
+            chargeItemsByPaymentId,
+            recDetailsByPaymentId,
+            paymentById,
+            finTypeByChargeItemId);
         Map<String, BigDecimal> channelAmounts =
             this.aggregateChannelAmounts(summaryItems, recDetailsByPaymentId);
         List<DailySettlementChannelRowDto> rows =
@@ -402,7 +440,9 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
     }
 
     /**
-     * 对已收窄合计行按患者拆块；enrichment / 快照全窗一次复用（**BR-OP-DCL-032**）。
+     * 对已收窄合计行按结算单（payment）拆块；enrichment / 快照全窗一次复用（**BR-OP-DCL-032**）。
+     *
+     * <p>出参按就诊 busNo 倒序，同就诊内结算单号倒序后重编号。</p>
      *
      * @param summaryItems              已与合计同源过滤的行
      * @param paymentById               payment 读模型
@@ -412,7 +452,8 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
      * @param encounterByEncounterId    就诊上下文
      * @param hospitalizedPatientIds    在院患者主键
      * @param chargeItemsByPaymentId    paymentId → 收费行
-     * @return 患者分项块；无流水时为空列表
+     * @param finTypeByChargeItemId     全窗预解析 fin_type；可空则本批现算
+     * @return 患者分项块（一行一结算单）；无流水时为空列表
      */
     private List<OutpatientDailySettlementPatientSummaryDto> buildPatientSummariesFromResolvedItems(
         List<DailySettlementPaymentItemDto> summaryItems,
@@ -422,7 +463,8 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         Map<Long, List<PaymentStaticSnapshotQueryModel>> staticRowsByPaymentIdAll,
         Map<Long, OutpatientEncounterContextQueryModel> encounterByEncounterId,
         Set<Long> hospitalizedPatientIds,
-        Map<Long, List<ChargeItem>> chargeItemsByPaymentId) {
+        Map<Long, List<ChargeItem>> chargeItemsByPaymentId,
+        Map<Long, String> finTypeByChargeItemId) {
         List<OutpatientDailySettlementPatientSummaryDto> result = new ArrayList<>();
         // 无合计口径流水则不下发患者分项（与合计空窗同构）
         if (summaryItems == null || summaryItems.isEmpty()) {
@@ -432,7 +474,7 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         OutpatientSummaryEnrichmentCache enrichment =
             this.loadSummaryEnrichmentCache(summaryItems, paymentById, recDetailsByPaymentId, true);
         Map<String, List<DailySettlementPaymentItemDto>> grouped =
-            this.groupSummaryItemsByPatient(summaryItems, paymentById);
+            this.groupSummaryItemsByPatient(summaryItems);
         int seqNo = 1;
         for (Map.Entry<String, List<DailySettlementPaymentItemDto>> entry : grouped.entrySet()) {
             List<DailySettlementPaymentItemDto> groupItems = entry.getValue();
@@ -440,15 +482,19 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             if (groupItems == null || groupItems.isEmpty()) {
                 continue;
             }
+            // 患者分项按单笔 payment 现算：索引收窄到本组，避免窗内对冲退费把本行统筹抹成 0
+            Map<Long, PaymentReconciliationQueryModel> scopedPaymentById =
+                this.slicePaymentByIdForPatientGroup(groupItems, paymentById);
             DailySettlementDisplayBundle bundle = this.assembleDisplayFromSummaryItems(
                 groupItems,
                 List.of(),
-                paymentById,
+                scopedPaymentById,
                 recDetailsByPaymentId,
                 finTypeOptions,
                 staticRowsByPaymentIdAll,
                 enrichment,
-                chargeItemsByPaymentId);
+                chargeItemsByPaymentId,
+                finTypeByChargeItemId);
             DailySettlementSummaryDto patientSummary = bundle.summary();
             this.stripRetailUploadDiffForPatientView(patientSummary);
             OutpatientDailySettlementPatientSummaryDto block =
@@ -462,7 +508,93 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             result.add(block);
             seqNo++;
         }
+        // Asm：按就诊 busNo 倒序；同就诊内按结算单号倒序；重排后重编号
+        this.sortPatientSummariesByEncounterBusNoDesc(result);
+        this.renumberPatientSummarySeqNo(result);
         return result;
+    }
+
+    /**
+     * 患者分项按就诊 busNo 倒序；同就诊内按结算单号（paymentBusNo）倒序；空串置后。
+     *
+     * @param blocks 待排序分项块；可空（就地修改）
+     */
+    private void sortPatientSummariesByEncounterBusNoDesc(
+        List<OutpatientDailySettlementPatientSummaryDto> blocks) {
+        // 空列表无需排序
+        if (blocks == null || blocks.size() <= 1) {
+            return;
+        }
+        blocks.sort((left, right) -> {
+            String leftEncounterBusNo = null;
+            String rightEncounterBusNo = null;
+            String leftPaymentBusNo = null;
+            String rightPaymentBusNo = null;
+            // 空块按空单号置后，避免 NPE
+            if (left != null) {
+                leftEncounterBusNo = left.getEncounterBusNo();
+                leftPaymentBusNo = left.getPaymentBusNo();
+            }
+            if (right != null) {
+                rightEncounterBusNo = right.getEncounterBusNo();
+                rightPaymentBusNo = right.getPaymentBusNo();
+            }
+            // 主序：门诊号倒序，同就诊行聚在一起
+            int encounterCmp = this.compareBusNoDescending(leftEncounterBusNo, rightEncounterBusNo);
+            // 门诊号已分出先后则直接返回
+            if (encounterCmp != 0) {
+                return encounterCmp;
+            }
+            // 次序：同就诊多结算按结算单号倒序（新单在前）
+            return this.compareBusNoDescending(leftPaymentBusNo, rightPaymentBusNo);
+        });
+    }
+
+    /**
+     * 业务单号倒序比较：非空按字典序降序；空/空白置后。
+     *
+     * @param leftBusNo  左单号
+     * @param rightBusNo 右单号
+     * @return 负=左在前；正=右在前；0=相等
+     */
+    private int compareBusNoDescending(String leftBusNo, String rightBusNo) {
+        boolean leftEmpty = StringUtils.isEmpty(leftBusNo);
+        boolean rightEmpty = StringUtils.isEmpty(rightBusNo);
+        // 双空视为相等
+        if (leftEmpty && rightEmpty) {
+            return 0;
+        }
+        // 左空置后
+        if (leftEmpty) {
+            return 1;
+        }
+        // 右空置后
+        if (rightEmpty) {
+            return -1;
+        }
+        // 非空：字典序降序（门诊号同前缀时数值越大越靠前）
+        return rightBusNo.trim().compareTo(leftBusNo.trim());
+    }
+
+    /**
+     * 按当前列表顺序重写患者分项 {@code seqNo}（从 1 起）。
+     *
+     * @param blocks 已排序分项块；可空
+     */
+    private void renumberPatientSummarySeqNo(List<OutpatientDailySettlementPatientSummaryDto> blocks) {
+        // 空列表无需编号
+        if (blocks == null || blocks.isEmpty()) {
+            return;
+        }
+        int seqNo = 1;
+        for (OutpatientDailySettlementPatientSummaryDto block : blocks) {
+            // 跳过空块，不占用序号
+            if (block == null) {
+                continue;
+            }
+            block.setSeqNo(seqNo);
+            seqNo++;
+        }
     }
 
     /**
@@ -560,24 +692,22 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
     }
 
     /**
-     * 按首次出现顺序将合计口径行分到患者桶（就诊优先，其次患者，最后单笔 payment）。
+     * 按首次出现顺序将合计口径行分到结算单桶（一行一 payment；同患者多结算多块，**BR-OP-DCL-032**）。
      *
      * @param summaryItems 合计口径行
-     * @param paymentById  payment 读模型
      * @return 保序分组
      */
     private Map<String, List<DailySettlementPaymentItemDto>> groupSummaryItemsByPatient(
-        List<DailySettlementPaymentItemDto> summaryItems,
-        Map<Long, PaymentReconciliationQueryModel> paymentById) {
+        List<DailySettlementPaymentItemDto> summaryItems) {
         Map<String, List<DailySettlementPaymentItemDto>> grouped = new LinkedHashMap<>();
         for (DailySettlementPaymentItemDto item : summaryItems) {
             // 空行不进分项桶
             if (item == null) {
                 continue;
             }
-            String groupKey = this.resolvePatientGroupKey(item, paymentById);
+            String groupKey = this.resolvePatientGroupKey(item);
             List<DailySettlementPaymentItemDto> bucket = grouped.get(groupKey);
-            // 首次出现该患者/就诊时建桶，保序
+            // 首次出现该结算单时建桶，保序
             if (bucket == null) {
                 bucket = new ArrayList<>();
                 grouped.put(groupKey, bucket);
@@ -588,32 +718,17 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
     }
 
     /**
-     * 解析患者分项分组键：优先 encounterId，其次 patientId，最后 paymentId。
+     * 解析患者分项分组键：固定按 paymentId（结算一次一块；导出/展示同口径）。
      *
-     * @param item        候选行
-     * @param paymentById 读模型索引
+     * @param item 候选行
      * @return 非空分组键
      */
-    private String resolvePatientGroupKey(
-        DailySettlementPaymentItemDto item,
-        Map<Long, PaymentReconciliationQueryModel> paymentById) {
-        PaymentReconciliationQueryModel paymentModel = null;
-        // 有 paymentId 才查读模型，避免空键打索引
-        if (paymentById != null && item.getPaymentId() != null) {
-            paymentModel = paymentById.get(item.getPaymentId());
+    private String resolvePatientGroupKey(DailySettlementPaymentItemDto item) {
+        Long paymentId = null;
+        // 取行上 paymentId；缺失占位 0，单笔成块防 NPE
+        if (item != null) {
+            paymentId = item.getPaymentId();
         }
-        // 有就诊则同就诊多笔流水合并为一块
-        if (paymentModel != null && paymentModel.getEncounterId() != null) {
-            return OutpatientDailySettlementConstants.PATIENT_GROUP_KEY_ENCOUNTER_PREFIX
-                + paymentModel.getEncounterId();
-        }
-        // 无就诊回落患者，避免跨人误并
-        if (paymentModel != null && paymentModel.getPatientId() != null) {
-            return OutpatientDailySettlementConstants.PATIENT_GROUP_KEY_PATIENT_PREFIX
-                + paymentModel.getPatientId();
-        }
-        Long paymentId = item.getPaymentId();
-        // 双空时单笔成块，占位 0 防 NPE
         if (paymentId == null) {
             paymentId = 0L;
         }
@@ -621,10 +736,42 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
     }
 
     /**
-     * 装配单患者分项块身份字段 + 汇总。
+     * 患者分项现算用 payment 索引：仅含本块结算单，故意不含窗内对冲退费。
+     *
+     * <p>合计区仍用全窗索引做「窗内成对跳过」净额 0；分项一行一单须展示该 payment 自身统筹/个账，
+     * 否则会出现总收入有值而医保统筹列为 0（**BR-OP-DCL-032** / **BR-OP-DCL-034**）。</p>
+     *
+     * @param groupItems  本块结算行（通常一笔）
+     * @param paymentById 全窗读模型；可空
+     * @return 收窄后的索引；入参空时返回空 Map
+     */
+    private Map<Long, PaymentReconciliationQueryModel> slicePaymentByIdForPatientGroup(
+        List<DailySettlementPaymentItemDto> groupItems,
+        Map<Long, PaymentReconciliationQueryModel> paymentById) {
+        Map<Long, PaymentReconciliationQueryModel> scoped = new LinkedHashMap<>();
+        // 无组或无全窗索引则无法收窄
+        if (groupItems == null || groupItems.isEmpty() || paymentById == null || paymentById.isEmpty()) {
+            return scoped;
+        }
+        for (DailySettlementPaymentItemDto item : groupItems) {
+            if (item == null || item.getPaymentId() == null) {
+                continue;
+            }
+            PaymentReconciliationQueryModel model = paymentById.get(item.getPaymentId());
+            // 本组 payment 读模型缺失则跳过，避免 NPE
+            if (model == null) {
+                continue;
+            }
+            scoped.put(item.getPaymentId(), model);
+        }
+        return scoped;
+    }
+
+    /**
+     * 装配单结算单分项块身份字段 + 汇总（一行一 payment）。
      *
      * @param seqNo                  分块序号
-     * @param groupItems             该患者窗内流水
+     * @param groupItems             该结算单窗内流水（通常仅一笔）
      * @param paymentById            读模型
      * @param encounterByEncounterId 就诊上下文
      * @param hospitalizedPatientIds 在院患者主键
@@ -648,13 +795,23 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         }
         Long encounterId = null;
         Long patientId = null;
-        // 身份字段取该患者桶首笔流水（与分组保序一致）
+        // 身份字段取该结算单流水（与按 payment 分组一致）
         if (paymentModel != null) {
             encounterId = paymentModel.getEncounterId();
             patientId = paymentModel.getPatientId();
         }
         block.setEncounterId(encounterId);
         block.setPatientId(patientId);
+        // 结算单号：优先行上 paymentNo，回落读模型 paymentNo（即 payment busNo）
+        String paymentBusNo = null;
+        if (first != null && StringUtils.isNotEmpty(first.getPaymentNo())) {
+            paymentBusNo = first.getPaymentNo().trim();
+        }
+        if (StringUtils.isEmpty(paymentBusNo) && paymentModel != null
+            && StringUtils.isNotEmpty(paymentModel.getPaymentNo())) {
+            paymentBusNo = paymentModel.getPaymentNo().trim();
+        }
+        block.setPaymentBusNo(paymentBusNo);
         OutpatientEncounterContextQueryModel encounter = null;
         if (encounterByEncounterId != null && encounterId != null) {
             encounter = encounterByEncounterId.get(encounterId);
@@ -671,7 +828,7 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         if (StringUtils.isEmpty(block.getPatientName())) {
             block.setPatientName(OutpatientDailySettlementConstants.PATIENT_NAME_FALLBACK);
         }
-        // 收费日期：桶内首笔有 billDate 的流水，只展示年月日
+        // 收费日期：该结算单 billDate 的年月日
         block.setChargeDate(this.resolvePatientChargeDate(groupItems));
         Long resolvedPatientId = block.getPatientId();
         boolean hospitalized = false;
@@ -821,14 +978,51 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         Map<Long, List<ChargeItem>> chargeItemsByPaymentId =
             this.dailySettlementPaymentDetailLoader.loadChargeItemsByPaymentModels(paymentModels);
         // Pre：expenseProperty=null、finTypeOptions 空列表——总收入不依赖字典行展示，仍走 fin_type 代数和/净额回落
+        Map<Long, String> finTypeByChargeItemId =
+            this.precomputeFinTypeByChargeItemId(chargeItemsByPaymentId);
         DailySettlementDisplayBundle displayBundle = this.buildDisplayBundle(
             selectedItems,
             null,
             paymentById,
             Map.of(),
             List.of(),
-            chargeItemsByPaymentId);
+            chargeItemsByPaymentId,
+            finTypeByChargeItemId);
         return this.parseSummaryTotalIncome(displayBundle.summary().getTotalIncome());
+    }
+
+    /**
+     * 全窗一次解析收费父行 fin_type（供合计与患者分项折后扣减复用）。
+     *
+     * @param chargeItemsByPaymentId paymentId → 收费行；可空
+     * @return chargeItemId → fin_type_code；无可解析行时为空 Map
+     */
+    private Map<Long, String> precomputeFinTypeByChargeItemId(
+        Map<Long, List<ChargeItem>> chargeItemsByPaymentId) {
+        List<ChargeItem> parentChargeItems = new ArrayList<>();
+        // 无收费批则跳过定价解析
+        if (chargeItemsByPaymentId == null || chargeItemsByPaymentId.isEmpty()) {
+            return Map.of();
+        }
+        for (List<ChargeItem> chargeItems : chargeItemsByPaymentId.values()) {
+            if (chargeItems == null || chargeItems.isEmpty()) {
+                continue;
+            }
+            for (ChargeItem chargeItem : chargeItems) {
+                if (chargeItem == null || chargeItem.getId() == null) {
+                    continue;
+                }
+                // 折后扣减只认父行，与 applyDiscountedFinTypeAmounts 同口径
+                if (chargeItem.getParentId() != null) {
+                    continue;
+                }
+                parentChargeItems.add(chargeItem);
+            }
+        }
+        if (parentChargeItems.isEmpty()) {
+            return Map.of();
+        }
+        return this.dailySettlementFinTypeAmountLoader.mapFinTypeCodeByChargeItemId(parentChargeItems);
     }
 
     /**
@@ -873,7 +1067,10 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
     }
 
     /**
-     * {@inheritDoc}
+     * 患者分项展示块 → Excel 导出行（一行一结算单；金额展示串转 BigDecimal）。
+     *
+     * @param patientSummaries 患者分项块（已按 payment 拆）
+     * @return 导出行；空入参返回空列表
      */
     @Override
     public List<OutpatientDailySettlementPatientExportRowDto> toPatientExportRows(
@@ -893,9 +1090,10 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             row.setSeqNo(block.getSeqNo());
             row.setPatientName(block.getPatientName());
             row.setEncounterBusNo(block.getEncounterBusNo());
+            row.setPaymentBusNo(block.getPaymentBusNo());
             row.setChargeDate(block.getChargeDate());
             row.setHospitalizedText(block.getHospitalizedText());
-            // 金额字段：展示字符串 → BigDecimal，供 POI 写 Number 格
+            // 金额字段：展示字符串 → BigDecimal，供 POI 写 Number 格；药品按类型拆三列
             if (summary != null) {
                 row.setTotalIncome(this.parseExportAmount(summary.getTotalIncome()));
                 row.setWechatAmount(this.parseExportAmount(summary.getWechatAmount()));
@@ -907,7 +1105,11 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
                     cashDue = summary.getCashAmount();
                 }
                 row.setCashDueAmount(this.parseExportAmount(cashDue));
-                row.setMedicationTotalAmount(this.parseExportAmount(summary.getMedicationTotalAmount()));
+                row.setWesternMedicineAmount(this.parseExportAmount(summary.getWesternMedicineAmount()));
+                row.setChinesePatentMedicineAmount(
+                    this.parseExportAmount(summary.getChinesePatentMedicineAmount()));
+                row.setChineseHerbalMedicineAmount(
+                    this.parseExportAmount(summary.getChineseHerbalMedicineAmount()));
                 row.setDiscountAmount(this.parseExportAmount(summary.getDiscountAmount()));
                 row.setReceivableAmount(this.parseExportAmount(summary.getReceivableAmount()));
                 row.setInsuranceCompensationAmount(
@@ -920,7 +1122,11 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
     }
 
     /**
-     * {@inheritDoc}
+     * 装配门诊日结患者分项导出响应（文件名+二进制）。
+     *
+     * @param body     Excel 字节
+     * @param rowCount 导出行数
+     * @return 导出响应
      */
     @Override
     public ExportOutpatientDailySettlementPatientResponse toExportPatientResponse(byte[] body, int rowCount) {
@@ -929,6 +1135,27 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         String timestamp =
             LocalDateTime.now().format(GeneralSharedConstants.EXPORT_FILE_TIMESTAMP_FORMATTER);
         response.setFileName(OutpatientDailySettlementConstants.EXPORT_FILE_PREFIX + timestamp + ".xlsx");
+        response.setContentType(OutpatientDailySettlementConstants.EXPORT_CONTENT_TYPE);
+        response.setBody(body);
+        response.setRowCount(rowCount);
+        return response;
+    }
+
+    /**
+     * 装配门诊日结汇总导出响应（文件名+二进制）。
+     *
+     * @param body     Excel 字节
+     * @param rowCount 导出行数
+     * @return 导出响应
+     */
+    @Override
+    public ExportOutpatientDailySettlementSummaryResponse toExportSummaryResponse(byte[] body, int rowCount) {
+        ExportOutpatientDailySettlementSummaryResponse response =
+            new ExportOutpatientDailySettlementSummaryResponse();
+        String timestamp =
+            LocalDateTime.now().format(GeneralSharedConstants.EXPORT_FILE_TIMESTAMP_FORMATTER);
+        response.setFileName(
+            OutpatientDailySettlementConstants.SUMMARY_EXPORT_FILE_PREFIX + timestamp + ".xlsx");
         response.setContentType(OutpatientDailySettlementConstants.EXPORT_CONTENT_TYPE);
         response.setBody(body);
         response.setRowCount(rowCount);
@@ -1208,25 +1435,77 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
     }
 
     /**
-     * 日结折扣合计（**BR-OP-DCL-031**）：优先 Σ DISCOUNT 旁证；旁证为 0 时回落收费行优惠差额。
-     * 行差额仅在 {@code |total_price| &gt; |discount_amount|} 时非 0，即收银时命中折扣配置的行。
+     * 日结折扣合计（**BR-OP-DCL-031**）：优先 Σ DISCOUNT 旁证，否则支付头
+     * {@code cashier_discount_amount}；二者均为 0 时再回落收费行优惠差额（折率旧数）。
+     *
+     * <p>与费用明细页脚 {@code BR-OP-FDT-018} / {@code resolvePaymentCashierDiscountAbs} 同向，
+     * 避免抹零单头有优惠、旁证未落时日结折扣为 0、费用明细实收对不上。</p>
      *
      * @param displayItems           展示过滤后的候选行
      * @param recDetailsByPaymentId  paymentId → 子明细
      * @param chargeItemsByPaymentId paymentId → 收费行
+     * @param paymentById            paymentId → 支付头（头优惠回落）
      * @return 折扣合计（带符号）
      */
     private BigDecimal resolveDiscountTotalAmount(
         List<DailySettlementPaymentItemDto> displayItems,
         Map<Long, List<PaymentRecDetailQueryModel>> recDetailsByPaymentId,
-        Map<Long, List<ChargeItem>> chargeItemsByPaymentId
+        Map<Long, List<ChargeItem>> chargeItemsByPaymentId,
+        Map<Long, PaymentReconciliationQueryModel> paymentById
     ) {
+        // Pre：旁证优先（与改前同路径，不增 IO）
         BigDecimal recTotal = this.sumDiscountChannelAmount(displayItems, recDetailsByPaymentId);
         if (recTotal.compareTo(BigDecimal.ZERO) != 0) {
-            // 旁证已落账：与收银 DISCOUNT 明细同口径
             return recTotal;
         }
+        // Pre：旁证为 0 时仅读已装载支付头（内存），禁止再扫明细/打库
+        BigDecimal headTotal = this.sumPaymentCashierDiscountHeadOnly(displayItems, paymentById);
+        if (headTotal.compareTo(BigDecimal.ZERO) != 0) {
+            return headTotal;
+        }
+        // 历史折率且头/旁证皆空：回落行差额
         return this.sumChargeItemDiscountGapAmount(displayItems, chargeItemsByPaymentId);
+    }
+
+    /**
+     * 按支付去重汇总支付头 {@code cashier_discount_amount}（不读 DISCOUNT 明细；退费取负）。
+     *
+     * @param displayItems 展示过滤后的候选行
+     * @param paymentById  paymentId → 支付头（须已预载）
+     * @return 带符号头优惠合计
+     */
+    private BigDecimal sumPaymentCashierDiscountHeadOnly(
+        List<DailySettlementPaymentItemDto> displayItems,
+        Map<Long, PaymentReconciliationQueryModel> paymentById
+    ) {
+        BigDecimal total = BigDecimal.ZERO;
+        if (displayItems == null || paymentById == null) {
+            return total;
+        }
+        LinkedHashSet<Long> seenPaymentIds = new LinkedHashSet<>();
+        for (DailySettlementPaymentItemDto item : displayItems) {
+            if (item == null || item.getPaymentId() == null) {
+                continue;
+            }
+            if (!seenPaymentIds.add(item.getPaymentId())) {
+                continue;
+            }
+            PaymentReconciliationQueryModel payment = paymentById.get(item.getPaymentId());
+            if (payment == null || payment.getCashierDiscountAmount() == null) {
+                continue;
+            }
+            BigDecimal absDiscount =
+                MonetaryAmountSupport.scaleSettle(payment.getCashierDiscountAmount().abs());
+            if (absDiscount.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            if (this.isReversePayment(item)) {
+                total = total.add(absDiscount.negate());
+            } else {
+                total = total.add(absDiscount);
+            }
+        }
+        return total;
     }
 
     /**
@@ -1299,17 +1578,27 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
     }
 
     /**
-     * 将上半区 fin_type 从快照原价扣成折后：按收费行优惠差额归入对应 fin_type（**BR-OP-DCL-010**）。
-     * 未命中折扣配置的行差额为 0，西药等保持原价。
+     * 将上半区 fin_type 从快照原价扣成折后（**BR-OP-DCL-010 / 031**）。
      *
-     * @param finTypeAmounts         上半区累加器（就地改为折后）
-     * @param displayItems           展示过滤后的候选行
-     * @param chargeItemsByPaymentId paymentId → 收费行
+     * <p>折率路径：按行 {@code |total_price|−|discount_amount|} 扣对应 fin_type。
+     * 金额/抹零：行价不改、行差额为 0，须再按支付头/DISCOUNT 旁证超出行差额的部分扣上半区，
+     * 否则总收入仍为原价却又 {@code 应收=总收入+折扣} 算多（如 220+10=230）。
+     * 支付头剩余按本笔父行 {@code |total_price|} 占比扣到 fin_type（仅日结上半区勾稽，不改账单行）。</p>
+     *
+     * @param finTypeAmounts              上半区累加器（就地改为折后）
+     * @param displayItems                展示过滤后的候选行
+     * @param chargeItemsByPaymentId      paymentId → 收费行
+     * @param recDetailsByPaymentId       paymentId → 子明细（DISCOUNT 旁证）
+     * @param paymentById                 payment 读模型（cashier_discount_amount 回落）
+     * @param finTypeByChargeItemIdShared 全窗预解析 fin_type；空则本批现算定价锚点
      */
     private void applyDiscountedFinTypeAmounts(
         Map<String, BigDecimal> finTypeAmounts,
         List<DailySettlementPaymentItemDto> displayItems,
-        Map<Long, List<ChargeItem>> chargeItemsByPaymentId
+        Map<Long, List<ChargeItem>> chargeItemsByPaymentId,
+        Map<Long, List<PaymentRecDetailQueryModel>> recDetailsByPaymentId,
+        Map<Long, PaymentReconciliationQueryModel> paymentById,
+        Map<Long, String> finTypeByChargeItemIdShared
     ) {
         if (finTypeAmounts == null || finTypeAmounts.isEmpty()) {
             // 无上半区则无需扣减
@@ -1343,8 +1632,16 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             // 窗内无父行收费项：上半区保持快照
             return;
         }
-        Map<Long, String> finTypeByChargeItemId =
-            this.dailySettlementFinTypeAmountLoader.mapFinTypeCodeByChargeItemId(allChargeItems);
+        Map<Long, String> finTypeByChargeItemId;
+        // 有全窗预解析则复用，避免患者分项按单反复打定价表
+        if (finTypeByChargeItemIdShared != null && !finTypeByChargeItemIdShared.isEmpty()) {
+            finTypeByChargeItemId = finTypeByChargeItemIdShared;
+        } else {
+            finTypeByChargeItemId =
+                this.dailySettlementFinTypeAmountLoader.mapFinTypeCodeByChargeItemId(allChargeItems);
+        }
+        // Pre：逐支付累计已按行扣掉的优惠绝对值，供抹零剩余扣减防双重扣
+        Map<Long, BigDecimal> lineGapAbsByPaymentId = new HashMap<>();
         for (DailySettlementPaymentItemDto item : displayItems) {
             if (item == null || item.getPaymentId() == null) {
                 continue;
@@ -1383,8 +1680,183 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
                 }
                 // 原价快照减去优惠差额得到折后分项
                 finTypeAmounts.put(finTypeCode, existing.subtract(signedGap));
+                BigDecimal gapAbsAccumulated = lineGapAbsByPaymentId.get(item.getPaymentId());
+                if (gapAbsAccumulated == null) {
+                    lineGapAbsByPaymentId.put(item.getPaymentId(), gap);
+                } else {
+                    lineGapAbsByPaymentId.put(item.getPaymentId(), gapAbsAccumulated.add(gap));
+                }
             }
         }
+        // Asm：抹零/金额路径行差额为 0，补扣支付头/DISCOUNT 超出行差额的部分
+        this.applyPaymentHeadDiscountRemainderToFinTypes(
+            finTypeAmounts,
+            displayItems,
+            chargeItemsByPaymentId,
+            recDetailsByPaymentId,
+            paymentById,
+            finTypeByChargeItemId,
+            lineGapAbsByPaymentId);
+    }
+
+    /**
+     * 支付头/DISCOUNT 优惠超出行差额的部分扣入上半区 fin_type（金额/抹零勾稽，**BR-OP-DCL-031**）。
+     *
+     * <p>折率单行差额已≈支付头，剩余≈0 不改数。抹零单行差额为 0，剩余=整笔优惠，
+     * 按本笔父行售价占比扣到各 fin_type，使总收入=折后、应收=总收入+折扣=原价。
+     * 此为<strong>日结展示勾稽</strong>分摊：不改收费行价，亦非收费侧「摊行」
+     * （收费金额/抹零仍只落支付头，见 **BR-OPC-029**）；上半区药/耗等分类数字可能被占比扣到。</p>
+     *
+     * <p><strong>末行尾差</strong>：前行 HALF_UP 后已分摊之和可超过 remainder，末行 share 为负；
+     * 负向份额必须回写入账（对对应 fin_type 加回），禁止因 {@code share≤0} 跳过导致上半区多扣、
+     * 总收入少于渠道+医保（现场曾见差 0.02）。仅跳过恰好为 0 的份额。</p>
+     *
+     * @param finTypeAmounts         上半区累加器
+     * @param displayItems           展示行
+     * @param chargeItemsByPaymentId 收费行
+     * @param recDetailsByPaymentId  子明细
+     * @param paymentById            支付头
+     * @param finTypeByChargeItemId  收费行 → fin_type
+     * @param lineGapAbsByPaymentId  本支付已按行扣掉的优惠绝对值
+     */
+    private void applyPaymentHeadDiscountRemainderToFinTypes(
+        Map<String, BigDecimal> finTypeAmounts,
+        List<DailySettlementPaymentItemDto> displayItems,
+        Map<Long, List<ChargeItem>> chargeItemsByPaymentId,
+        Map<Long, List<PaymentRecDetailQueryModel>> recDetailsByPaymentId,
+        Map<Long, PaymentReconciliationQueryModel> paymentById,
+        Map<Long, String> finTypeByChargeItemId,
+        Map<Long, BigDecimal> lineGapAbsByPaymentId
+    ) {
+        if (displayItems == null || displayItems.isEmpty()) {
+            return;
+        }
+        for (DailySettlementPaymentItemDto item : displayItems) {
+            if (item == null || item.getPaymentId() == null) {
+                continue;
+            }
+            Long paymentId = item.getPaymentId();
+            BigDecimal headAbs = this.resolvePaymentDiscountHeadAbs(
+                paymentId, recDetailsByPaymentId, paymentById);
+            // 本支付无支付头/旁证优惠：跳过
+            if (headAbs.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            BigDecimal lineGapAbs = BigDecimal.ZERO;
+            if (lineGapAbsByPaymentId != null && lineGapAbsByPaymentId.get(paymentId) != null) {
+                lineGapAbs = lineGapAbsByPaymentId.get(paymentId);
+            }
+            BigDecimal remainder = MonetaryAmountSupport.scaleSettle(headAbs.subtract(lineGapAbs));
+            // 折率路径行差额已覆盖支付头：无需再扣
+            if (remainder.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            List<ChargeItem> chargeItems = null;
+            if (chargeItemsByPaymentId != null) {
+                chargeItems = chargeItemsByPaymentId.get(paymentId);
+            }
+            if (chargeItems == null || chargeItems.isEmpty()) {
+                continue;
+            }
+            List<ChargeItem> parentRows = new ArrayList<>();
+            BigDecimal originalCap = BigDecimal.ZERO;
+            for (ChargeItem chargeItem : chargeItems) {
+                if (chargeItem == null || chargeItem.getId() == null || chargeItem.getParentId() != null) {
+                    continue;
+                }
+                String finTypeCode = null;
+                if (finTypeByChargeItemId != null) {
+                    finTypeCode = finTypeByChargeItemId.get(chargeItem.getId());
+                }
+                // 无法归 fin_type 的行不参与占比，避免扣到未知桶
+                if (StringUtils.isEmpty(finTypeCode)) {
+                    continue;
+                }
+                parentRows.add(chargeItem);
+                originalCap = originalCap.add(
+                    MonetaryAmountSupport.scaleSettle(
+                        MonetaryAmountSupport.nullToZero(chargeItem.getTotalPrice()).abs()));
+            }
+            if (parentRows.isEmpty() || originalCap.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            // 防御：剩余优惠超过可参与原价时封顶
+            if (remainder.compareTo(originalCap) > 0) {
+                remainder = originalCap;
+            }
+            BigDecimal allocated = BigDecimal.ZERO;
+            for (int i = 0; i < parentRows.size(); i++) {
+                ChargeItem chargeItem = parentRows.get(i);
+                BigDecimal originalAbs = MonetaryAmountSupport.scaleSettle(
+                    MonetaryAmountSupport.nullToZero(chargeItem.getTotalPrice()).abs());
+                BigDecimal share;
+                // 末行吃剩余（可为负）：对冲前行 HALF_UP 溢出，保证 Σshare=remainder
+                if (i == parentRows.size() - 1) {
+                    share = MonetaryAmountSupport.scaleSettle(remainder.subtract(allocated));
+                } else {
+                    share = MonetaryAmountSupport.scaleSettle(
+                        remainder.multiply(originalAbs).divide(originalCap, 6, RoundingMode.HALF_UP));
+                    allocated = allocated.add(share);
+                }
+                // 仅跳过 0；负向末行尾差必须扣入（加回对应 fin_type），否则总收入少分
+                if (share.compareTo(BigDecimal.ZERO) == 0) {
+                    continue;
+                }
+                String finTypeCode = finTypeByChargeItemId.get(chargeItem.getId());
+                BigDecimal signedShare = share;
+                // 逆向 UN_PAY：优惠冲减取负，与快照退费符号同向
+                if (this.isReversePayment(item)) {
+                    signedShare = share.negate();
+                }
+                BigDecimal existing = finTypeAmounts.get(finTypeCode);
+                if (existing == null) {
+                    existing = BigDecimal.ZERO;
+                }
+                finTypeAmounts.put(finTypeCode, existing.subtract(signedShare));
+            }
+        }
+    }
+
+    /**
+     * 解析单笔支付优惠绝对值：优先 Σ DISCOUNT 旁证，否则支付头 {@code cashier_discount_amount}。
+     *
+     * @param paymentId             支付主键
+     * @param recDetailsByPaymentId 子明细
+     * @param paymentById           支付头
+     * @return 非负优惠额；无则为 0
+     */
+    private BigDecimal resolvePaymentDiscountHeadAbs(
+        Long paymentId,
+        Map<Long, List<PaymentRecDetailQueryModel>> recDetailsByPaymentId,
+        Map<Long, PaymentReconciliationQueryModel> paymentById
+    ) {
+        BigDecimal detailSum = BigDecimal.ZERO;
+        if (recDetailsByPaymentId != null && paymentId != null) {
+            List<PaymentRecDetailQueryModel> details = recDetailsByPaymentId.get(paymentId);
+            if (details != null) {
+                for (PaymentRecDetailQueryModel detail : details) {
+                    if (detail == null || StringUtils.isEmpty(detail.getPayEnum())) {
+                        continue;
+                    }
+                    if (!PaymentChannel.DISCOUNT.getCode().equals(detail.getPayEnum().trim())) {
+                        continue;
+                    }
+                    // 旁证净额取绝对值累加（退费符号由上半区扣减时统一处理）
+                    detailSum = detailSum.add(this.resolveDetailNetAmount(detail).abs());
+                }
+            }
+        }
+        if (detailSum.compareTo(BigDecimal.ZERO) > 0) {
+            return MonetaryAmountSupport.scaleSettle(detailSum);
+        }
+        if (paymentById == null || paymentId == null) {
+            return BigDecimal.ZERO;
+        }
+        PaymentReconciliationQueryModel payment = paymentById.get(paymentId);
+        if (payment == null || payment.getCashierDiscountAmount() == null) {
+            return BigDecimal.ZERO;
+        }
+        return MonetaryAmountSupport.scaleSettle(payment.getCashierDiscountAmount().abs());
     }
 
     /**
@@ -1962,6 +2434,16 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             if (item.getHasInsurance() != null) {
                 hasInsurance = item.getHasInsurance();
             }
+            List<PaymentRecDetailQueryModel> paymentDetails = null;
+            if (recDetailsByPaymentId != null && item.getPaymentId() != null) {
+                paymentDetails = recDetailsByPaymentId.get(item.getPaymentId());
+            }
+            // 合同主数据未命中时，凭统筹/个账明细仍按医保计入公共头（BR-OP-DCL-027/034）
+            if (!hasInsurance
+                && DailySettlementExpenseNatureDetailAccumulator.hasInsuranceFundOrAcctDetails(
+                paymentDetails)) {
+                hasInsurance = true;
+            }
             PaymentReconciliationQueryModel paymentModel = null;
             if (paymentById != null && item.getPaymentId() != null) {
                 paymentModel = paymentById.get(item.getPaymentId());
@@ -2023,12 +2505,20 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         String onlineBankText = this.formatAmount(this.resolveChannelAmount(channelAmounts, PaymentChannel.BANK_CARD.getDisplay()));
         String cashText = this.formatAmount(this.resolveChannelAmount(channelAmounts, PaymentChannel.CASH.getDisplay()));
         BigDecimal discountTotal =
-            this.resolveDiscountTotalAmount(displayItems, recDetailsByPaymentId, chargeItemsByPaymentId);
+            this.resolveDiscountTotalAmount(
+                displayItems, recDetailsByPaymentId, chargeItemsByPaymentId, paymentById);
         summary.setTotalIncome(totalIncomeText);
         // Asm：药品合计（西药/外购/中草药/中成药折后代数和；不入 totalIncome 重算）
         String medicationTotalText = this.formatAmount(
             DailySettlementExpenseNatureSummarySupport.sumMedicationFinTypeAmounts(finTypeAmounts));
         summary.setMedicationTotalAmount(medicationTotalText);
+        // Asm：药品按类型拆列（导出行西药/中成药/中草药；外购并入西药）
+        summary.setWesternMedicineAmount(this.formatAmount(
+            DailySettlementExpenseNatureSummarySupport.sumWesternMedicineFinTypeAmounts(finTypeAmounts)));
+        summary.setChinesePatentMedicineAmount(this.formatAmount(
+            DailySettlementExpenseNatureSummarySupport.sumChinesePatentMedicineFinTypeAmounts(finTypeAmounts)));
+        summary.setChineseHerbalMedicineAmount(this.formatAmount(
+            DailySettlementExpenseNatureSummarySupport.sumChineseHerbalMedicineFinTypeAmounts(finTypeAmounts)));
         // 应收 = 折后总收入 + 折扣（BR-OP-DCL-010 / BR-OP-DCL-031）
         summary.setReceivableAmount(this.formatAmount(totalIncome.add(discountTotal)));
         summary.setActualAmount(totalIncomeText);
@@ -2052,6 +2542,7 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
         List<DailySettlementExpenseNatureSummaryDto> expenseNatureSummaries =
             DailySettlementExpenseNatureSummarySupport.toExpenseNatureSummaries(natureByContractNo);
         summary.setExpenseNatureSummaries(expenseNatureSummaries);
+        // 住院专有预交金/出院人员预交金/多退少补：门诊传 null 跳过扁平行
         summary.setSummaryRows(DailySettlementExpenseNatureSummarySupport.buildSummaryRows(
             totalIncomeText,
             wechatText,
@@ -2061,6 +2552,7 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             insuranceCompensationText,
             insuranceAccountText,
             retailUploadDiffText,
+            null,
             null,
             null,
             null,
@@ -2488,7 +2980,10 @@ public class OutpatientDailySettlementMapperImpl implements OutpatientDailySettl
             return Map.of();
         }
         Map<String, String> labels = this.platformDictDisplayExtension.lookupInsutypeLabels(codes);
-        return labels == null ? Map.of() : labels;
+        if (labels == null) {
+            return Map.of();
+        }
+        return labels;
     }
 
     /**

@@ -154,6 +154,8 @@ public class LocationDomainService {
 
     /**
      * 启用位置。
+     *
+     * <p>货位（{@link LocationForm#STORE}）启用时，父库房若非启用态则一并启用（DD-库存货位）。</p>
      */
     public void activateLocation(ActivateLocationCommand command) {
         List<ActivateLocationCommand.ActivateLocationItemCommand> items = command.resolveItems();
@@ -164,6 +166,14 @@ public class LocationDomainService {
             location.assertActivatable();
             location.activate();
             toSave.add(location);
+            // 货位启用 → 父库房自动启用，避免货位可用而库房仍停用
+            if (LocationForm.STORE.getCode().equals(location.getFormEnum()) && location.getParentId() != null) {
+                Location parent = this.loadParentForCascade(location.getParentId());
+                if (parent != null && !LocationStatus.ACTIVE.getCode().equals(parent.getStatusEnum())) {
+                    parent.activate();
+                    toSave.add(parent);
+                }
+            }
         }
         locationRepository.saveAll(toSave);
         for (ActivateLocationCommand.ActivateLocationItemCommand item : items) {
@@ -244,6 +254,8 @@ public class LocationDomainService {
 
     /**
      * 停用位置。
+     *
+     * <p>库房停用 → 级联停用其下货位；货位全部停用后 → 自动停用父库房（DD-库存货位，与库存数量无关）。</p>
      */
     public void deactivateLocation(DeactivateLocationCommand command) {
         List<DeactivateLocationCommand.DeactivateLocationItemCommand> items = command.resolveItems();
@@ -251,13 +263,33 @@ public class LocationDomainService {
         List<Location> toSave = new ArrayList<>();
         for (DeactivateLocationCommand.DeactivateLocationItemCommand item : items) {
             Location location = this.requireLocation(map, item.getLocationId());
-            // 库房/药房为扁平主数据，无层级子节点，跳过树形停用门禁。
-            if (!this.isWarehouseOrPharmacyForm(location.getFormEnum())) {
+            // 病区树仍禁止在存在启用/暂停子节点时停父级；库房/货位走货位级联，不套床位门禁
+            if (!this.isWarehouseOrPharmacyForm(location.getFormEnum())
+                && !LocationForm.STORE.getCode().equals(location.getFormEnum())) {
                 this.assertNoActiveChildren(location.getId());
             }
             location.assertDeactivatable();
             location.deactivate();
             toSave.add(location);
+            // 库房停用 → 旗下货位一并停用
+            if (this.isWarehouseOrPharmacyForm(location.getFormEnum())) {
+                List<Location> childStores = locationRepository.findAllByParentIdAndFormEnum(
+                    location.getId(), LocationForm.STORE.getCode());
+                for (Location store : childStores) {
+                    if (store == null) {
+                        continue;
+                    }
+                    if (LocationStatus.ACTIVE.getCode().equals(store.getStatusEnum())
+                        || LocationStatus.SUSPENDED.getCode().equals(store.getStatusEnum())) {
+                        store.deactivate();
+                        toSave.add(store);
+                    }
+                }
+            }
+            // 货位停用后若同库已无启用/暂停货位 → 自动停父库房（排除本批次已停货位）
+            if (LocationForm.STORE.getCode().equals(location.getFormEnum()) && location.getParentId() != null) {
+                this.deactivateParentWarehouseIfNoActiveStores(location.getParentId(), location.getId(), toSave);
+            }
         }
         locationRepository.saveAll(toSave);
         for (DeactivateLocationCommand.DeactivateLocationItemCommand item : items) {
@@ -439,7 +471,7 @@ public class LocationDomainService {
     }
 
     /**
-     * 判断形态是否为库房或药房（扁平库存节点，无树形子节点约束）。
+     * 判断形态是否为库房或药房（可挂货位子节点；停用时级联货位而非床位树门禁）。
      *
      * @param formCode 形态编码
      * @return 是否库房/药房
@@ -448,6 +480,78 @@ public class LocationDomainService {
         return LocationForm.WAREHOUSE.getCode().equals(formCode)
             || LocationForm.PHARMACY.getCode().equals(formCode)
             || LocationForm.DEPARTMENT_PHARMACY.getCode().equals(formCode);
+    }
+
+    /**
+     * 按主键加载父位置供货位启停级联；不存在则返回 null。
+     *
+     * @param parentId 父库房主键
+     * @return 父位置或 null
+     */
+    private Location loadParentForCascade(Long parentId) {
+        if (parentId == null) {
+            return null;
+        }
+        Optional<Location> optional = locationRepository.findById(parentId);
+        if (optional.isEmpty()) {
+            return null;
+        }
+        return optional.get();
+    }
+
+    /**
+     * 当父库房下已无启用/暂停货位时，将父库房停用并加入待保存集合。
+     *
+     * @param parentId           父库房主键
+     * @param justDeactivatedId  本批次刚停用的货位主键（库表尚未刷写，须排除）
+     * @param toSave             本批次待持久化列表
+     */
+    private void deactivateParentWarehouseIfNoActiveStores(
+        Long parentId, Long justDeactivatedId, List<Location> toSave) {
+        Location parent = this.loadParentForCascade(parentId);
+        if (parent == null || !this.isWarehouseOrPharmacyForm(parent.getFormEnum())) {
+            return;
+        }
+        if (!LocationStatus.ACTIVE.getCode().equals(parent.getStatusEnum())
+            && !LocationStatus.SUSPENDED.getCode().equals(parent.getStatusEnum())) {
+            return;
+        }
+        Set<Long> deactivatedInBatch = new HashSet<>();
+        if (justDeactivatedId != null) {
+            deactivatedInBatch.add(justDeactivatedId);
+        }
+        for (Location pending : toSave) {
+            if (pending == null || pending.getId() == null) {
+                continue;
+            }
+            if (LocationForm.STORE.getCode().equals(pending.getFormEnum())
+                && LocationStatus.INACTIVE.getCode().equals(pending.getStatusEnum())) {
+                deactivatedInBatch.add(pending.getId());
+            }
+        }
+        List<String> activeLike = Arrays.asList(LocationStatus.ACTIVE.getCode(), LocationStatus.SUSPENDED.getCode());
+        List<Location> remaining = locationRepository.findAllByParentIdAndStatusEnumIn(parentId, activeLike);
+        boolean hasActiveOrSuspendedStore = false;
+        for (Location child : remaining) {
+            if (child == null || child.getId() == null) {
+                continue;
+            }
+            if (!LocationForm.STORE.getCode().equals(child.getFormEnum())) {
+                continue;
+            }
+            // 本批次已停用的货位不再计为「仍活跃」
+            if (deactivatedInBatch.contains(child.getId())) {
+                continue;
+            }
+            hasActiveOrSuspendedStore = true;
+            break;
+        }
+        // 仍有启用/暂停货位则父库房保持现状
+        if (hasActiveOrSuspendedStore) {
+            return;
+        }
+        parent.deactivate();
+        toSave.add(parent);
     }
 
     /**

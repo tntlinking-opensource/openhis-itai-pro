@@ -12,6 +12,7 @@ import {
   ElMessage,
   ElMessageBox,
   ElOption,
+  ElPagination,
   ElSelect,
   ElTable,
   ElTableColumn,
@@ -19,7 +20,12 @@ import {
 } from 'element-plus';
 
 import { getChargeTypeListApi } from '#/api/core/common';
-import { pageNationalCatalogApi, suggestMedicationCatalogMappingApi } from '#/chs/api';
+import {
+  pageNationalCatalogApi,
+  refreshFromPlatform1312Api,
+  suggestMedicationCatalogMappingApi,
+} from '#/chs/api';
+import { ensureInsuranceSignIn } from '#/chs/utils/ensure-insurance-sign-in';
 import {
   formatCatalogListType,
   formatChrgitmLv,
@@ -39,6 +45,14 @@ export interface MedicationPickerContext {
   nationalDrugCode?: string;
   totalVolume?: string;
   listType?: string;
+  /** 打开时优先填入检索框（如 1312 后的医保编码）；空则回落 name */
+  keyword?: string;
+  /**
+   * 打开并装载契约后自动查询。
+   * <p>{@code live1312}：直连医保 1312（不查本地镜像）；
+   * {@code page}：本地镜像分页；{@code suggest}：智能推荐；未传则不自动查。</p>
+   */
+  autoSearch?: 'live1312' | 'page' | 'suggest' | boolean;
 }
 
 const props = defineProps<{
@@ -64,10 +78,13 @@ const tableData = ref<CatalogMatchCandidate[]>([]);
 const total = ref(0);
 const pageNo = ref(1);
 const pageSize = ref(20);
-/** suggest=推荐列表（不分页）；page=本地镜像分页浏览 */
-const resultMode = ref<'suggest' | 'page'>('suggest');
+/** suggest=推荐；page=本地镜像；live1312=直连医保本页 */
+const resultMode = ref<'suggest' | 'page' | 'live1312'>('suggest');
 /** page 模式下实际查询的来源：优先 1312，空结果再按目录类型回退 1301/1302/1305/1306 */
 const pageSourceInfno = ref<string>('1312');
+/** live1312：平台是否可能还有下一页 */
+const liveHasMore = ref(false);
+const liveLoading = ref(false);
 const recommendLevel = ref<string>();
 const recommendHint = ref<string>();
 const selectedRow = ref<CatalogMatchCandidate | null>(null);
@@ -83,6 +100,11 @@ const viewportHeight = ref(typeof window === 'undefined' ? 900 : window.innerHei
 
 /** 仅西药中成药(101)有批准文号维度；饮片/诊疗/耗材不展示 */
 const showAprvnoFilter = computed(() => listType.value === '101');
+
+const showDrugColumns = computed(
+  () => listType.value === '101' || listType.value === '102',
+);
+const showServiceColumns = computed(() => listType.value === '201');
 
 /** 按目录类型解析 1312 空结果时的明细回退接口号 */
 function resolveDetailSourceInfno(type: string | undefined): string {
@@ -131,7 +153,10 @@ const levelTagType = computed(() => {
   return 'info';
 });
 
-const showPager = computed(() => resultMode.value === 'page' && total.value > pageSize.value);
+/** 本地 page 模式展示 ElPagination；live1312 用上一页/下一页 */
+const showPager = computed(() => resultMode.value === 'page');
+const showLivePager = computed(() => resultMode.value === 'live1312');
+const isLive1312Mode = computed(() => resultMode.value === 'live1312');
 
 function isRowSelectable(row: CatalogMatchCandidate | null | undefined): boolean {
   if (!row?.hilistCode) return false;
@@ -190,10 +215,74 @@ const { run: runPage, loading: pageLoading } = useRequest(pageNationalCatalogApi
     resultMode.value = 'page';
     tableData.value = page.content ?? [];
     total.value = page.totalCount ?? 0;
+    if (!selectedRow.value) {
+      selectedRow.value = firstSelectable(page.content);
+    }
   },
 });
 
-const loading = computed(() => suggestLoading.value || pageLoading.value);
+const loading = computed(
+  () => suggestLoading.value || pageLoading.value || liveLoading.value,
+);
+
+/**
+ * 直连医保 1312：出站查本页并展示平台行（仍会 upsert 镜像，但 UI 不读本地）。
+ */
+async function runLive1312(page: number) {
+  if (!contractBusNo.value) {
+    ElMessage.warning('请选择医保契约');
+    return;
+  }
+  const signedIn = await ensureInsuranceSignIn(contractBusNo.value);
+  if (!signedIn) return;
+
+  const searchName = trimOrUndef(keyword.value) || trimOrUndef(props.context.keyword);
+  const codeLike =
+    searchName && /^[A-Za-z0-9]{6,50}$/.test(searchName) ? searchName : undefined;
+
+  liveLoading.value = true;
+  try {
+    const result = await refreshFromPlatform1312Api({
+      contractBusNo: contractBusNo.value,
+      listType: listType.value,
+      hilistCode: codeLike,
+      hilistName: codeLike ? undefined : searchName,
+      valiFlag: '1',
+      updtTime: '2020-01-01',
+      platformPageNum: page,
+      platformPageSize: pageSize.value,
+    });
+    resultMode.value = 'live1312';
+    pageNo.value = result.platformPageNum || page;
+    pageSize.value = result.platformPageSize || pageSize.value;
+    tableData.value = (result.items ?? []).map((row) => ({
+      ...row,
+      isSelectable: row.isSelectable !== false,
+    }));
+    total.value = tableData.value.length;
+    liveHasMore.value = Boolean(result.hasMore);
+    selectedRow.value = firstSelectable(tableData.value);
+    recommendLevel.value = undefined;
+    recommendHint.value =
+      tableData.value.length === 0
+        ? '医保 1312 本页无数据，可改关键字或翻页重试'
+        : `直连医保 1312：本页 ${tableData.value.length} 条（已同步本地镜像 ${result.upsertCount} 行）`;
+  } finally {
+    liveLoading.value = false;
+  }
+}
+
+async function handleLivePageChange(p: number) {
+  if (p < 1) return;
+  selectedRow.value = null;
+  await runLive1312(p);
+}
+
+async function handleLivePageSizeChange(size: number) {
+  pageSize.value = Number(size) || 50;
+  selectedRow.value = null;
+  await runLive1312(1);
+}
 
 function trimOrUndef(v: string | undefined | null): string | undefined {
   const t = v?.trim();
@@ -265,6 +354,27 @@ function handlePageChange(p: number) {
   void runPage(buildPageParams(pageNo.value, pageSourceInfno.value));
 }
 
+function handlePageSizeChange(size: number) {
+  pageSize.value = size;
+  pageNo.value = 1;
+  selectedRow.value = null;
+  if (resultMode.value !== 'page') {
+    void runPageBrowse(1);
+    return;
+  }
+  void runPage(buildPageParams(1, pageSourceInfno.value));
+}
+
+/** 从推荐列表切到本地镜像分页浏览 */
+async function handleSwitchToPageBrowse() {
+  if (!contractBusNo.value) {
+    ElMessage.warning('请选择医保契约');
+    return;
+  }
+  selectedRow.value = null;
+  await runPageBrowse(1);
+}
+
 function handleCurrentChange(row: CatalogMatchCandidate | undefined) {
   if (!row) {
     selectedRow.value = null;
@@ -294,6 +404,14 @@ function formatPackHint(row: CatalogMatchCandidate): string {
   return [pack, priceUnit, prep].filter(Boolean).join('；');
 }
 
+function formatServiceHint(row: CatalogMatchCandidate): string {
+  const unit = [row.medServPricUnit, row.medServPricUnitName].filter(Boolean).join('/');
+  const unitText = unit ? `计价：${unit}` : '';
+  const cat = row.medServCategory ? `类别：${row.medServCategory}` : '';
+  const inner = row.medServConnotation ? `内涵：${row.medServConnotation}` : '';
+  return [unitText, cat, inner].filter(Boolean).join('；');
+}
+
 async function handleConfirm() {
   if (!selectedRow.value?.hilistCode) {
     ElMessage.warning('请先选择一条国家目录记录');
@@ -308,7 +426,9 @@ async function handleConfirm() {
   const priceText = selectedRow.value.priceUplmtAmt
     ? `\n限价上限：${selectedRow.value.priceUplmtAmt}`
     : '';
-  const packHint = formatPackHint(selectedRow.value);
+  const packHint = showServiceColumns.value
+    ? formatServiceHint(selectedRow.value)
+    : formatPackHint(selectedRow.value);
   const packText = packHint ? `\n${packHint}` : '';
   const msg =
     level === 'UNIQUE_SUGGEST'
@@ -337,7 +457,7 @@ watch(
   () => props.modelValue,
   async (open) => {
     if (!open) return;
-    keyword.value = props.context.name ?? '';
+    keyword.value = props.context.keyword?.trim() || props.context.name || '';
     listType.value = props.context.listType ?? '101';
     aprvno.value = listType.value === '101' ? (props.context.approvalNumber ?? '') : '';
     selectedRow.value = null;
@@ -351,6 +471,16 @@ watch(
     guideExpanded.value = false;
     syncViewportHeight();
     await loadContracts();
+    const auto = props.context.autoSearch;
+    if (auto === 'live1312') {
+      // 药品编辑 1312：直连医保，不查本地镜像
+      pageSize.value = 50;
+      await runLive1312(1);
+    } else if (auto === 'page' || auto === true) {
+      await runPageBrowse(1);
+    } else if (auto === 'suggest') {
+      await runSearch(true);
+    }
   },
 );
 </script>
@@ -413,19 +543,32 @@ watch(
           clearable
           style="width: 160px"
         />
-        <ElButton type="primary" @click="runSearch(true)">搜索 / 推荐</ElButton>
+        <ElButton
+          v-if="isLive1312Mode || context.autoSearch === 'live1312'"
+          type="primary"
+          @click="runLive1312(1)"
+        >
+          查询医保(1312)
+        </ElButton>
+        <template v-else>
+          <ElButton type="primary" @click="runSearch(true)">搜索 / 推荐</ElButton>
+          <ElButton @click="handleSwitchToPageBrowse">本地分页</ElButton>
+          <ElButton @click="runLive1312(1)">查询医保(1312)</ElButton>
+        </template>
       </div>
       <ElAlert
         v-if="recommendHint"
-        :type="levelTagType"
+        :type="isLive1312Mode ? 'success' : levelTagType"
         :closable="false"
         show-icon
         :title="
-          recommendLevel === 'UNIQUE_SUGGEST'
-            ? '高置信推荐'
-            : recommendLevel === 'NO_MATCH'
-              ? '无匹配'
-              : '需人工选择'
+          isLive1312Mode
+            ? '医保 1312 直连'
+            : recommendLevel === 'UNIQUE_SUGGEST'
+              ? '高置信推荐'
+              : recommendLevel === 'NO_MATCH'
+                ? '无匹配'
+                : '需人工选择'
         "
         :description="recommendHint"
       />
@@ -439,7 +582,7 @@ watch(
         <ElTableColumn prop="matchScore" label="得分" width="56" />
         <ElTableColumn prop="hilistCode" label="医保编码" min-width="200" show-overflow-tooltip />
         <ElTableColumn prop="hilistName" label="名称" min-width="220" show-overflow-tooltip />
-        <ElTableColumn prop="chrgitmLv" label="等级" width="56">
+        <ElTableColumn prop="chrgitmLv" label="医保等级" width="80" align="center">
           <template #default="{ row }">{{ formatChrgitmLv(row.chrgitmLv) }}</template>
         </ElTableColumn>
         <ElTableColumn label="可选" width="72">
@@ -451,17 +594,63 @@ watch(
           </template>
         </ElTableColumn>
         <ElTableColumn prop="priceUplmtAmt" label="限价" width="72" show-overflow-tooltip />
-        <ElTableColumn label="目录包装" width="80" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ [row.minPacCnt, row.minPacunt].filter(Boolean).join('') || '-' }}
-          </template>
-        </ElTableColumn>
-        <ElTableColumn prop="minPrcunt" label="计价单位" width="72" show-overflow-tooltip />
-        <ElTableColumn prop="minPrepunt" label="制剂单位" width="72" show-overflow-tooltip />
-        <ElTableColumn prop="dosform" label="剂型" width="72" show-overflow-tooltip />
-        <ElTableColumn prop="aprvno" label="批准文号" min-width="160" show-overflow-tooltip />
-        <ElTableColumn prop="prodentpName" label="生产企业" min-width="200" show-overflow-tooltip />
-        <ElTableColumn prop="spec" label="规格" min-width="160" show-overflow-tooltip />
+        <template v-if="showDrugColumns">
+          <ElTableColumn label="拆零比" width="72" align="center" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{ row.minPacCnt?.trim() || '-' }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn label="目录包装" width="88" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{ [row.minPacCnt, row.minPacunt].filter(Boolean).join('') || '-' }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn prop="minPrcunt" label="计价单位" width="72" show-overflow-tooltip />
+          <ElTableColumn prop="minPrepunt" label="制剂单位" width="72" show-overflow-tooltip />
+          <ElTableColumn prop="dosform" label="剂型" width="72" show-overflow-tooltip />
+          <ElTableColumn prop="aprvno" label="批准文号" min-width="160" show-overflow-tooltip />
+          <ElTableColumn prop="prodentpName" label="生产企业" min-width="200" show-overflow-tooltip />
+          <ElTableColumn prop="spec" label="规格" min-width="160" show-overflow-tooltip />
+        </template>
+        <template v-if="showServiceColumns">
+          <ElTableColumn label="计价单位" width="88" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{
+                [row.medServPricUnit, row.medServPricUnitName].filter(Boolean).join('/') || '-'
+              }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn
+            prop="medServCategory"
+            label="服务类别"
+            width="88"
+            show-overflow-tooltip
+          />
+          <ElTableColumn
+            prop="medServConnotation"
+            label="项目内涵"
+            min-width="200"
+            show-overflow-tooltip
+          />
+          <ElTableColumn
+            prop="medServItemDesc"
+            label="项目说明"
+            min-width="160"
+            show-overflow-tooltip
+          />
+          <ElTableColumn
+            prop="medServExcluded"
+            label="除外内容"
+            min-width="140"
+            show-overflow-tooltip
+          />
+          <ElTableColumn
+            prop="medServProjNote"
+            label="备注"
+            min-width="120"
+            show-overflow-tooltip
+          />
+        </template>
         <ElTableColumn prop="listType" label="类型" width="64">
           <template #default="{ row }">{{ formatCatalogListType(row.listType) }}</template>
         </ElTableColumn>
@@ -471,10 +660,38 @@ watch(
         <ElTableColumn prop="matchReason" label="命中" min-width="120" show-overflow-tooltip />
         <ElTableColumn prop="sourceInfno" label="来源" width="56" />
       </ElTable>
-      <div v-if="showPager" class="flex justify-end">
-        <ElButton :disabled="pageNo <= 1" @click="handlePageChange(pageNo - 1)"> 上一页 </ElButton>
-        <span class="mx-2 text-sm">{{ pageNo }} / {{ Math.ceil(total / pageSize) }}</span>
-        <ElButton :disabled="pageNo * pageSize >= total" @click="handlePageChange(pageNo + 1)">
+      <div v-if="showPager" class="flex flex-wrap items-center justify-end gap-2">
+        <ElPagination
+          background
+          layout="total, sizes, prev, pager, next"
+          :current-page="pageNo"
+          :page-size="pageSize"
+          :page-sizes="[10, 20, 50, 100]"
+          :total="total"
+          @current-change="handlePageChange"
+          @size-change="handlePageSizeChange"
+        />
+      </div>
+      <div
+        v-else-if="showLivePager"
+        class="flex flex-wrap items-center justify-end gap-2 text-sm"
+      >
+        <span class="text-gray-600">
+          第 {{ pageNo }} 页 · 本页 {{ tableData.length }} 条（直连医保）
+        </span>
+        <ElSelect
+          :model-value="pageSize"
+          style="width: 110px"
+          @change="handleLivePageSizeChange"
+        >
+          <ElOption :value="20" label="20 条/页" />
+          <ElOption :value="50" label="50 条/页" />
+          <ElOption :value="100" label="100 条/页" />
+        </ElSelect>
+        <ElButton :disabled="pageNo <= 1 || liveLoading" @click="handleLivePageChange(pageNo - 1)">
+          上一页
+        </ElButton>
+        <ElButton :disabled="!liveHasMore || liveLoading" @click="handleLivePageChange(pageNo + 1)">
           下一页
         </ElButton>
       </div>

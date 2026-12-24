@@ -274,7 +274,7 @@ public class InpatientPharmacyDispenseMapperImpl implements InpatientPharmacyDis
     }
 
     /**
-     * IF-IPP-04：装配保存配药命令（库房/批号/数量取自聚合，非 Request）。
+     * IF-IPP-04：装配保存配药命令（库房/批号/货位/数量取自聚合实体；住院不可手调货位）。
      *
      * @param operatorId            操作人用户 id
      * @param preparerPractitionerId 调配药师主键
@@ -303,7 +303,9 @@ public class InpatientPharmacyDispenseMapperImpl implements InpatientPharmacyDis
                 item.setPreparerId(preparerPractitionerId);
                 item.setTraceNo(line.getTraceNo());
                 if (dispense != null) {
+                    // Cmd：住院不可手调货位——从执行 FIFO 已落库事实带回，禁止配药把 location_store_id 冲空
                     item.setLocationId(dispense.getLocationId());
+                    item.setLocationStoreId(dispense.getLocationStoreId());
                     item.setLotNumber(dispense.getLotNumber());
                     item.setQuantity(dispense.getQuantity());
                 }

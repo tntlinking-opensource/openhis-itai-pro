@@ -1,12 +1,23 @@
 <script lang="ts" setup>
+/**
+ * 病区病房列表（L2）：树表（病区→病房→床位）+ 病区筛选，无分页。
+ */
 import type { WardBed, WardBedInitResponse } from '#/api/basic/ward-bed';
 
 import { computed, onActivated, onMounted, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { Plus, Refresh } from '@element-plus/icons-vue';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import {
+  ElButton,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
 import {
   deleteWardBedApi,
@@ -20,8 +31,10 @@ import {
 } from '#/api/basic/ward-bed';
 import { unwrapApiList } from '#/utils/api/unwrap-api-list';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
 import EditDialog from './edit-dialog.vue';
 
 defineOptions({
@@ -98,7 +111,7 @@ function formatWardOrganizationNames(ward: WardBedRow): string {
     }
   }
   if (ids.length === 0) {
-    return '—';
+    return '--';
   }
   return ids
     .map((id) => organizationNameById.value.get(id) || id)
@@ -141,18 +154,26 @@ const treeTableData = computed(() => {
         ...room,
         __section: section,
         __subCount: `${getRoomBedCount(room)} 张床`,
-        __orgNames: '—',
+        __orgNames: '--',
         children: ((room.children as WardBedRow[] | undefined) || []).map((bed) => ({
           ...bed,
           __section: section,
-          __subCount: '—',
-          __orgNames: '—',
+          __subCount: '--',
+          __orgNames: '--',
         })),
       })),
     };
     return wardNode;
   });
 });
+
+/** 空单元格统一 `--` */
+function cellText(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return '--';
+  }
+  return String(value);
+}
 
 /** 统计病房下床位数量（由下级床位节点汇总，非手工填报） */
 function getRoomBedCount(room: WardBedRow) {
@@ -165,7 +186,7 @@ function getLevelLabel(formEnum?: string) {
   if (formEnum === WARD_BED_FORM_CODE.WARD) return '病区';
   if (formEnum === WARD_BED_FORM_CODE.HOUSE) return '病房';
   if (formEnum === WARD_BED_FORM_CODE.BED) return '床位';
-  return '—';
+  return '--';
 }
 
 /** 状态标签类型 */
@@ -252,6 +273,22 @@ async function refreshAll() {
   } finally {
     loading.value = false;
   }
+}
+
+/** 查询：病区筛选为本地计算，仅触发视图刷新 */
+function handleSearch() {
+  // filteredSections 已依赖 selectedWardId，此处保留入口供查询条调用
+}
+
+/** 重置病区筛选并刷新 */
+async function handleReset() {
+  selectedWardId.value = '';
+  await refreshAll();
+}
+
+/** 病区下拉变更即筛 */
+function handleWardChange() {
+  handleSearch();
 }
 
 /** 打开新增/编辑弹窗 */
@@ -396,7 +433,7 @@ async function handleDelete(row: WardBedRow) {
 
 /** 床位状态展示文案 */
 function getStatusLabel(statusEnum?: string) {
-  if (!statusEnum) return '未知';
+  if (!statusEnum) return '--';
   return statusLabelMap.value.get(statusEnum) || statusEnum;
 }
 
@@ -406,7 +443,7 @@ async function handleDialogSuccess() {
 }
 
 onMounted(() => {
-  refreshAll();
+  void refreshAll();
 });
 
 onActivated(async () => {
@@ -419,141 +456,153 @@ onActivated(async () => {
 </script>
 
 <template>
-  <Page auto-content-height>
-    <div v-loading="loading" class="wardbed-list">
-      <div class="wardbed-list__toolbar">
-        <span class="wardbed-list__label">病区</span>
-        <el-select
-          v-model="selectedWardId"
-          class="wardbed-list__ward"
-          clearable
-          filterable
-          placeholder="全部病区"
-          @clear="selectedWardId = ''"
-        >
-          <el-option
-            v-for="item in wardSelectOptions"
-            :key="item.value"
-            :label="item.label"
-            :value="item.value"
-          />
-        </el-select>
-        <el-button :icon="Refresh" @click="refreshAll">刷新</el-button>
-        <el-button type="primary" :icon="Plus" @click="handleAddWard">新增病区</el-button>
-      </div>
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell :show-pagination="false">
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="病区">
+            <ElSelect
+              v-model="selectedWardId"
+              clearable
+              filterable
+              placeholder="全部病区"
+              @change="handleWardChange"
+              @clear="selectedWardId = ''"
+            >
+              <ElOption
+                v-for="item in wardSelectOptions"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
 
-      <el-table
-        class="wardbed-list__table"
+      <template #toolbar>
+        <ElButton type="primary" @click="handleAddWard">新增病区</ElButton>
+        <ElButton @click="refreshAll">刷新</ElButton>
+      </template>
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
         :data="treeTableData"
-        row-key="id"
         border
         stripe
-        :max-height="BASIC_TABLE_MAX_HEIGHT"
+        row-key="id"
         :tree-props="{ children: 'children' }"
-        empty-text="暂无数据"
+        highlight-current-row
+        empty-text="--"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
       >
-        <el-table-column label="名称" min-width="220" prop="name" show-overflow-tooltip />
-        <el-table-column
-          label="编号"
+        <ElTableColumn
+          prop="name"
+          label="名称"
+          min-width="220"
+          align="left"
+          header-align="left"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.name) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
           prop="busNo"
+          label="编号"
           min-width="140"
           align="center"
           show-overflow-tooltip
-        />
-        <el-table-column label="类型" width="88" align="center">
+        >
+          <template #default="{ row }">
+            {{ cellText(row.busNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="类型" width="88" align="center">
           <template #default="{ row }">
             {{ getLevelLabel(row.formEnum) }}
           </template>
-        </el-table-column>
-        <el-table-column
-          label="挂靠科室"
-          min-width="180"
-          align="left"
-          show-overflow-tooltip
-        >
+        </ElTableColumn>
+        <ElTableColumn label="挂靠科室" min-width="180" align="center" show-overflow-tooltip>
           <template #default="{ row }">
-            {{ row.__orgNames || '—' }}
+            {{ cellText(row.__orgNames) }}
           </template>
-        </el-table-column>
-        <el-table-column label="下级数量" width="160" align="center">
+        </ElTableColumn>
+        <ElTableColumn label="下级数量" width="180" align="center">
           <template #default="{ row }">
-            {{ row.__subCount || '—' }}
+            {{ cellText(row.__subCount) }}
           </template>
-        </el-table-column>
-        <el-table-column label="状态" width="100" align="center">
+        </ElTableColumn>
+        <ElTableColumn label="状态" width="100" align="center">
           <template #default="{ row }">
-            <el-tag size="small" :type="getStatusTagType(row.statusEnum)" effect="plain">
+            <ElTag :type="getStatusTagType(row.statusEnum)" effect="plain">
               {{ getStatusLabel(row.statusEnum) }}
-            </el-tag>
+            </ElTag>
           </template>
-        </el-table-column>
-        <el-table-column label="操作" width="280" fixed="right" align="center">
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="280" fixed="right" align="center">
           <template #default="{ row }">
             <template v-if="row.formEnum === WARD_BED_FORM_CODE.WARD">
-              <el-button type="primary" link @click="handleAddRoom(row.__section!)">
+              <ElButton type="primary" link @click.stop="handleAddRoom(row.__section!)">
                 新增病房
-              </el-button>
-              <el-button type="primary" link @click="handleEdit(row)">编辑</el-button>
-              <el-button
+              </ElButton>
+              <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+              <ElButton
                 v-if="row.statusEnum !== WARD_BED_STATUS_CODE.ACTIVE"
                 type="success"
                 link
-                @click="toggleStatus(row)"
+                @click.stop="toggleStatus(row)"
               >
                 启用
-              </el-button>
-              <el-button v-else type="warning" link @click="toggleStatus(row)">停用</el-button>
-              <el-button type="danger" link @click="handleDelete(row)">删除</el-button>
+              </ElButton>
+              <ElButton v-else type="warning" link @click.stop="toggleStatus(row)">停用</ElButton>
+              <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
             </template>
             <template v-else-if="row.formEnum === WARD_BED_FORM_CODE.HOUSE">
-              <el-button type="primary" link @click="handleAddBed(row.__section!, row)">
+              <ElButton type="primary" link @click.stop="handleAddBed(row.__section!, row)">
                 新增床位
-              </el-button>
-              <el-button type="primary" link @click="handleEdit(row)">编辑</el-button>
-              <el-button
+              </ElButton>
+              <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+              <ElButton
                 v-if="row.statusEnum !== WARD_BED_STATUS_CODE.ACTIVE"
                 type="success"
                 link
-                @click="toggleStatus(row)"
+                @click.stop="toggleStatus(row)"
               >
                 启用
-              </el-button>
-              <el-button v-else type="warning" link @click="toggleStatus(row)">停用</el-button>
-              <el-button type="danger" link @click="handleDelete(row)">删除</el-button>
+              </ElButton>
+              <ElButton v-else type="warning" link @click.stop="toggleStatus(row)">停用</ElButton>
+              <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
             </template>
             <template v-else>
-              <el-button type="primary" link @click="handleEdit(row)">编辑</el-button>
-              <el-button
+              <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+              <ElButton
                 v-if="row.statusEnum !== WARD_BED_STATUS_CODE.ACTIVE"
                 type="success"
                 link
-                @click="toggleStatus(row)"
+                @click.stop="toggleStatus(row)"
               >
                 启用
-              </el-button>
-              <el-button v-else type="warning" link @click="toggleStatus(row)">停用</el-button>
-              <el-button type="danger" link @click="handleDelete(row)">删除</el-button>
+              </ElButton>
+              <ElButton v-else type="warning" link @click.stop="toggleStatus(row)">停用</ElButton>
+              <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
             </template>
           </template>
-        </el-table-column>
-        <template #empty>
-          <div class="wardbed-list__empty">
-            <span>{{
-              selectedWardId ? '没有匹配的病区' : '暂无病区，请点击「新增病区」'
-            }}</span>
-            <el-button
-              v-if="!selectedWardId"
-              type="primary"
-              link
-              :icon="Plus"
-              @click="handleAddWard"
-            >
-              新增病区
-            </el-button>
-          </div>
-        </template>
-      </el-table>
-    </div>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <EditDialog
       v-model:visible="dialogVisible"
@@ -566,44 +615,3 @@ onActivated(async () => {
     />
   </Page>
 </template>
-
-<style scoped>
-.wardbed-list {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.wardbed-list__toolbar {
-  display: flex;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-
-.wardbed-list__label {
-  font-size: 14px;
-  color: var(--el-text-color-regular);
-}
-
-.wardbed-list__ward {
-  width: 260px;
-}
-
-.wardbed-list__table {
-  flex: 1;
-  min-height: 0;
-}
-
-.wardbed-list__empty {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: center;
-  padding: 24px 0;
-  color: var(--el-text-color-secondary);
-}
-</style>

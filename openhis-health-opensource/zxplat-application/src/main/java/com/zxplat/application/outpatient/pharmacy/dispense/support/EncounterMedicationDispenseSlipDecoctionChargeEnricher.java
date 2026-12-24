@@ -136,8 +136,7 @@ public class EncounterMedicationDispenseSlipDecoctionChargeEnricher {
      */
     private Long resolveDecoctionActivityIdOrNull() {
         try {
-            return activityDefinitionQueryService.requireIdByExactName(
-                DoctorStationTcmConstants.DECOCTION_ACTIVITY_NAME);
+            return activityDefinitionQueryService.requireIdByExactBusNo(DoctorStationTcmConstants.DECOCTION_ACTIVITY_BUS_NO);
         } catch (RuntimeException ex) {
             // 租户未维护代煎项目时发药列表仍可展示药材行
             return null;

@@ -1,7 +1,7 @@
 import { PRINT_JSON_REWRITE_ENABLED } from '#/utils/print/print-json-rewrite.config';
 
 /**
- * 门诊采血贴：合管项目名只留一行。仅国基改 JSON；红旗沿用库模板。
+ * 门诊采血贴：合管项目名只留一行。仅院点改 JSON；院点沿用库模板。
  */
 
 interface PrintElementLike {

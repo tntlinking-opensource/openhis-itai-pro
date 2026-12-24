@@ -93,6 +93,19 @@ public interface EmrDocumentArchiveWorkflowExtension {
     }
 
     /**
+     * 按就诊集合列出仍为草稿、可自动提交归档的文书主键。
+     *
+     * <p>供门诊/住院病例自动提交 Job 使用；未装配 EMR 时返回空列表。</p>
+     *
+     * @param encounterIds 就诊主键集合；可空
+     * @return 草稿文书主键；无命中或未启用时为空列表
+     */
+    default java.util.List<Long> listDraftDocumentIdsByEncounterIds(
+            java.util.Collection<Long> encounterIds) {
+        return java.util.Collections.emptyList();
+    }
+
+    /**
      * EMR 未启用时的写失败信封。
      *
      * @return success=false

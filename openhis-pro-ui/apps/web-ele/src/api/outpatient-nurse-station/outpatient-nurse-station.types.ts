@@ -31,6 +31,8 @@ export interface NurseStationPatientQueueItemDto {
   birthDate?: null | string;
   /** 费用性质展示（有医保账户优先医保合同名） */
   contractDisplay?: null | string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: null | string;
   encounterId: string;
   encounterTime?: null | string;
   genderEnum?: null | string;
@@ -134,10 +136,12 @@ export interface NurseStationTreatmentLineDto {
   /** 合管检验设备主键（采血贴分组） */
   specimenTubeMergeDeviceId?: null | string;
   specimenTubeMergeGroupNo?: null | number | string;
+  /** 合管耗材采血管颜色文案（如「紫」；供采血贴标记） */
+  tubeColorText?: null | string;
   /** 医嘱优先级 code（加急=EM） */
   priorityEnum?: null | string;
   /**
-   * 带子项诊疗目录子项（列表不展示；国基处置单中**检验**行打印展开）。
+   * 带子项诊疗目录子项（列表不展示；院点处置单中**检验**行打印展开）。
    */
   packageChildren?: AdvicePackageChildItemDto[];
 }

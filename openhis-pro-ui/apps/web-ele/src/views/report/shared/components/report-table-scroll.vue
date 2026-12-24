@@ -11,13 +11,22 @@ const props = withDefaults(defineProps<Props>(), {
   initialHeight: 420,
 });
 
-const { tableWrapRef, tableHeight, updateTableHeight, bindTableResizeObserver } =
-  useReportTableHeight(props.initialHeight);
+const {
+  tableWrapRef,
+  tableHeight,
+  updateTableHeight,
+  scheduleUpdateTableHeight,
+  bindTableResizeObserver,
+} = useReportTableHeight(props.initialHeight);
 
 defineExpose({
   tableWrapRef,
   tableHeight,
-  updateTableHeight,
+  /** 列表页 getList 后请调此方法：内部会等布局稳定再量高，避免首屏盖住分页。 */
+  updateTableHeight: scheduleUpdateTableHeight,
+  scheduleUpdateTableHeight,
+  /** 仅同步量一次（ResizeObserver 已用）；一般业务勿直接调。 */
+  updateTableHeightSync: updateTableHeight,
   bindTableResizeObserver,
 });
 </script>

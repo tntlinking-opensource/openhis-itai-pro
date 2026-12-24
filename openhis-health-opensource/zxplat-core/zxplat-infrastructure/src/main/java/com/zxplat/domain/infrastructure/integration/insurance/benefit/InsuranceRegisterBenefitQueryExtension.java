@@ -5,11 +5,13 @@
 package com.zxplat.domain.infrastructure.integration.insurance.benefit;
 
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceCumulativeQueryExtensionIn;
+import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceOpspDrugQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceOpspFilingQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsurancePersonQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceTreatmentCheckExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceCumulativeQueryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceEncounterPsnSnapshot;
+import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspDrugQueryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspFilingEncounterSnapshot;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspFilingQueryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsurancePersonQueryExtensionOut;
@@ -21,10 +23,10 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 门诊挂号待遇确认前的第三方信息查询扩展点（1101/2001/5301/5206 及就医地区划解析）。
+ * 门诊挂号待遇确认前的第三方信息查询扩展点（1101/2001/5301/5205/5206 及就医地区划解析）。
  *
  * <p><b>调用方</b>：{@code OutpatientRegistrationAppService} 待遇预览/确认流程。</p>
- * <p><b>吉林实现</b>：{@code InsuranceRegisterBenefitQueryExtensionImpl}（module-chs-jilin-bridge）；1101 经 {@code Op1101Invoker}。</p>
+ * <p><b>吉林/通辽实现</b>：{@code InsuranceRegisterBenefitQueryExtensionImpl}；1101 经 {@code Op1101Invoker}。</p>
  */
 public interface InsuranceRegisterBenefitQueryExtension {
 
@@ -74,6 +76,13 @@ public interface InsuranceRegisterBenefitQueryExtension {
      */
     default InsuranceOpspFilingEncounterSnapshot resolveOpspFilingEncounter(Long encounterId) {
         return null;
+    }
+
+    /**
+     * 人员慢特病用药记录查询（5205）。
+     */
+    default InsuranceOpspDrugQueryExtensionOut queryOpspDrug(InsuranceOpspDrugQueryExtensionIn command) {
+        throw new UnsupportedOperationException("第三方慢特病用药记录查询未装配");
     }
 
     /**
@@ -141,6 +150,19 @@ public interface InsuranceRegisterBenefitQueryExtension {
      * @return 就诊主键 → insutype；无映射不含键；未启用第三方时返回空 Map
      */
     default Map<Long, String> mapInsutypeByEncounterIds(Collection<Long> encounterIds) {
+        return Collections.emptyMap();
+    }
+
+    /**
+     * 按就诊批量解析参保地医保区划（读卡缓存 → 门诊预结算）。
+     *
+     * <p>实现侧应从本地落库批量读取，禁止按行远程调平台。
+     * 读卡缓存允许含已过期行（与险种回落同源，供门诊日志现住址空时回显）。</p>
+     *
+     * @param encounterIds 就诊主键集合
+     * @return 就诊主键 → {@code insuplcAdmdvs}；无映射不含键；未启用第三方时返回空 Map
+     */
+    default Map<Long, String> mapInsuplcAdmdvsByEncounterIds(Collection<Long> encounterIds) {
         return Collections.emptyMap();
     }
 }

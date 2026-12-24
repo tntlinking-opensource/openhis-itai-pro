@@ -64,8 +64,11 @@ public final class VitalSignConstants {
     /** 小便次数（体温单补充记录）。 */
     public static final String URINE_FREQ = "URINE_FREQ";
 
-    /** 引流量（体温单补充记录，国基纸质体温单底部行）。 */
+    /** 引流量（体温单补充记录，院点纸质体温单底部行）。 */
     public static final String DRAIN_VOL = "DRAIN_VOL";
+
+    /** 摄氧浓度（体温单按时点底部行，博德纸质单）。 */
+    public static final String OXYGEN_PCT = "OXYGEN_PCT";
 
     /** 过敏药物（体温单补充记录，国基纸质体温单底部行）。 */
     public static final String ALLERGY_DRUG = "ALLERGY_DRUG";
@@ -83,6 +86,25 @@ public final class VitalSignConstants {
      * 其他（历史 22:00 槽投影为主表 remark；国基体温单已改为 {@link #DRAIN_VOL}/{@link #ALLERGY_DRUG}/{@link #REMARK}）。
      */
     public static final String OTHER = "OTHER";
+
+    // --- 护理记录 1:1 payload 明细占位（非 vital_signs_code 字典项） ---
+
+    /**
+     * 护理记录整单 JSON 明细的 {@code term_code}。
+     *
+     * <p>与体温单 EAV 自然键隔离；真数据在 {@code item_json}。</p>
+     */
+    public static final String NURSING_RECORD_PAYLOAD_TERM_CODE = "nursing_record_payload";
+
+    /**
+     * 护理记录整单 JSON 明细的 {@code item_code}。
+     */
+    public static final String NURSING_RECORD_PAYLOAD_ITEM_CODE = "PAYLOAD";
+
+    /**
+     * 护理记录 payload 行占位 {@code item_value}（满足列非空；业务值在 {@code item_json}）。
+     */
+    public static final String NURSING_RECORD_PAYLOAD_ITEM_VALUE = "{}";
 
     // --- vital_signs_code：护理记录专用项 ---
 
@@ -132,12 +154,12 @@ public final class VitalSignConstants {
     public static final String TUBE_CARE = "TUBE_CARE";
 
     private static final List<String> ADMISSION_DETAIL_CODES = List.of(
-        HEIGHT, WEIGHT, TEMP, HR, PULSE, SBP, DBP);
+        HEIGHT, WEIGHT, TEMP, HR, PULSE, RESP, SBP, DBP);
 
     /**
      * 入科时点槽测量项：锚定 {@code encounter.start_time}，归入对应三测时次。
      */
-    private static final List<String> ADMISSION_SLOT_CODES = List.of(TEMP, HR, PULSE, SBP, DBP);
+    private static final List<String> ADMISSION_SLOT_CODES = List.of(TEMP, HR, PULSE, RESP, SBP, DBP);
 
     /**
      * 入科日补充项：锚定入科日 22:00 槽（与体温单底部身高/体重展示一致）。
@@ -160,7 +182,7 @@ public final class VitalSignConstants {
     }
 
     /**
-     * 返回入科时点槽测量项编码（体温/心率/脉搏/血压）。
+     * 返回入科时点槽测量项编码（体温/心率/脉搏/呼吸/血压）。
      *
      * @return 不可变列表
      */

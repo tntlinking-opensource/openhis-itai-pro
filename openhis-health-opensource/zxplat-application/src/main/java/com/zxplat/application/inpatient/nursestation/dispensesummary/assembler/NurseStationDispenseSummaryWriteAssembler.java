@@ -73,11 +73,15 @@ public class NurseStationDispenseSummaryWriteAssembler {
             // 合并键用拆零口径单价（总价÷拆零量），与汇总行数量同阶
             BigDecimal splitUnitPrice = this.resolveSplitUnitPriceForMerge(charge, splitQty);
             String mergeKey = this.buildMergeGroupKey(
-                dispense.getLocationId(), dispense.getMedicationId(), splitUnitPrice);
+                dispense.getLocationId(),
+                dispense.getLocationStoreId(),
+                dispense.getMedicationId(),
+                splitUnitPrice);
             SummaryMergeGroup group = groupByKey.get(mergeKey);
             if (group == null) {
                 group = new SummaryMergeGroup();
                 group.setLocationId(dispense.getLocationId());
+                group.setLocationStoreId(dispense.getLocationStoreId());
                 group.setMedicationId(dispense.getMedicationId());
                 group.setChargeUnitPrice(splitUnitPrice);
                 group.setSplitUnitCode(product.getSplitUnitCode());
@@ -172,15 +176,28 @@ public class NurseStationDispenseSummaryWriteAssembler {
     }
 
     /**
-     * 合并组业务键（发放药房 locationId + itemId + chargeUnitPrice）。
+     * 合并组业务键（发放药房 locationId + locationStoreId + itemId + chargeUnitPrice）。
+     *
+     * <p>药房已启用货位时按货位拆组，避免跨货位混并（对齐库存条件六元组）。</p>
      */
-    public String buildMergeGroupKey(Long locationId, Long medicationId, BigDecimal chargeUnitPrice) {
+    public String buildMergeGroupKey(
+        Long locationId, Long locationStoreId, Long medicationId, BigDecimal chargeUnitPrice) {
         String separator = String.valueOf(GeneralSharedConstants.PRODUCT_DEFINITION_COMPOSITE_KEY_SEPARATOR);
         String pricePart = "";
         if (chargeUnitPrice != null) {
             pricePart = chargeUnitPrice.stripTrailingZeros().toPlainString();
         }
-        return String.valueOf(locationId) + separator + String.valueOf(medicationId) + separator + pricePart;
+        String storePart = "";
+        if (locationStoreId != null) {
+            storePart = String.valueOf(locationStoreId);
+        }
+        return String.valueOf(locationId)
+            + separator
+            + storePart
+            + separator
+            + String.valueOf(medicationId)
+            + separator
+            + pricePart;
     }
 
     /**
@@ -192,6 +209,11 @@ public class NurseStationDispenseSummaryWriteAssembler {
 
         /** 发放药房（{@code MedicationDispense.location_id}）。 */
         private Long locationId;
+
+        /**
+         * 发放货位（{@code MedicationDispense.location_store_id}）；药房未启用货位时为空。
+         */
+        private Long locationStoreId;
 
         /** 药品定义。 */
         private Long medicationId;
@@ -220,7 +242,17 @@ public class NurseStationDispenseSummaryWriteAssembler {
             if (this.chargeUnitPrice != null) {
                 pricePart = this.chargeUnitPrice.stripTrailingZeros().toPlainString();
             }
-            return String.valueOf(this.locationId) + separator + String.valueOf(this.medicationId) + separator + pricePart;
+            String storePart = "";
+            if (this.locationStoreId != null) {
+                storePart = String.valueOf(this.locationStoreId);
+            }
+            return String.valueOf(this.locationId)
+                + separator
+                + storePart
+                + separator
+                + String.valueOf(this.medicationId)
+                + separator
+                + pricePart;
         }
     }
 }

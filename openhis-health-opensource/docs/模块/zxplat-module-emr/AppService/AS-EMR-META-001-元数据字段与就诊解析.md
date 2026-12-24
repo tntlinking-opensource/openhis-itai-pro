@@ -21,7 +21,7 @@
 
 | 角色 | 关键动作 |
 | --- | --- |
-| **管理员** | 维护 fieldKey、valueSource、脱敏规则 |
+| **管理员** | 维护 fieldKey、纸面控件/options、chsKeys、valueSource、脱敏规则 |
 | **编辑器** | 打开文书或 PDF 前 resolveValues 填充芯片 |
 
 ### 1.3 术语与口径约定
@@ -50,10 +50,13 @@
 
 | 规则 ID | 描述 | 绑定 IF |
 | --- | --- | --- |
-| **BR-EMR-META-001** | fieldKey 租户内唯一 | IF-EMR-META-04 |
+| **BR-EMR-META-001** | fieldKey 租户内唯一；创建后不可改 | IF-EMR-META-04 / 05 |
 | **BR-EMR-META-002** | valueSource 合法且定义完整 | IF-EMR-META-04 / 05 |
 | **BR-EMR-META-003** | 被模板引用禁止物理删 | IF-EMR-META-06 |
 | **BR-EMR-META-004** | 解析只读外部聚合 | IF-EMR-META-08 / 09 |
+| **BR-EMR-META-005** | controlType 白名单 | IF-EMR-META-04 / 05 |
+| **BR-EMR-META-006** | chsKeys.key 租户内唯一；from 仅 code/label | IF-EMR-META-04 / 05 |
+| **BR-EMR-META-007** | 静态 options 须 code+label | IF-EMR-META-04 / 05 |
 
 ---
 
@@ -64,8 +67,8 @@
 | IF-EMR-META-01 | 字段维护列表 | 分页查询字段定义 | 读 | — | 无 | Metadata | Repository |
 | IF-EMR-META-02 | 下拉/芯片配置 | 启用字段列表 | 读 | — | 无 | Metadata | Repository |
 | IF-EMR-META-03 | 查看详情 | 按 id 查询 | 读 | — | 无 | Metadata | Repository |
-| IF-EMR-META-04 | 新建字段 | 创建定义 | 写 | BR-001/002 | insert | Metadata | — |
-| IF-EMR-META-05 | 编辑字段 | 更新（fieldKey 不可改） | 写 | BR-002 | update | Metadata | — |
+| IF-EMR-META-04 | 新建字段 | 创建定义 | 写 | BR-001/002/005～007 | insert | Metadata | — |
+| IF-EMR-META-05 | 编辑字段 | 更新（fieldKey 不可改） | 写 | BR-002/005～007 | update | Metadata | — |
 | IF-EMR-META-06 | 删除字段 | 物理删；引用检查 | 写 | BR-003 | delete | Metadata | ReferenceChecker |
 | IF-EMR-META-07 | 删前检查 | 是否被模板引用 | 读 | BR-003 | 无 | Metadata | ReferenceChecker |
 | IF-EMR-META-08 | 解析就诊元数据 | patientId 必填 → 键值 Map | 读 | BR-004 | 无 | Metadata / HIS | MetadataValueResolver |
@@ -118,9 +121,9 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | fieldKey、label、valueSource |
-| **主路径步骤** | 格式与唯一校验 → 定义规则校验 → insert |
-| **关键分支** | 默认值 editable/enabled/sortOrder |
-| **失败分支** | 重复 fieldKey |
+| **主路径步骤** | 序列化 options/chsKeys → chsKeys 租户唯一 → 格式与唯一校验 → insert |
+| **关键分支** | 默认值 editable/enabled/sortOrder/controlType=text |
+| **失败分支** | 重复 fieldKey；chsKeys 撞名；options 缺 code/label |
 | **查询侧说明** | — |
 
 ### IF-EMR-META-05 更新
@@ -128,9 +131,9 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | id |
-| **主路径步骤** | 加载 → 增量更新 → 再校验定义 → save |
-| **关键分支** | fieldKey 不可改 |
-| **失败分支** | 不存在 |
+| **主路径步骤** | 加载 → 增量更新（options/chsKeys 传空数组可清空）→ 再校验定义 → save |
+| **关键分支** | fieldKey 不可改；改 chsKeys 不刷病历 |
+| **失败分支** | 不存在；chsKeys 撞名 |
 | **查询侧说明** | — |
 
 ### IF-EMR-META-06 删除
@@ -183,6 +186,8 @@
 | EX-EMR-META-102 | fieldKey 重复/格式 | 字段键不合法或已存在 | 否 |
 | EX-EMR-META-103 | 删除被引用 | 已被模板引用，请禁用 | 否 |
 | EX-EMR-META-104 | 解析 | patientId 不能为空 | 否 |
+| EX-EMR-META-105 | chsKeys 撞名或 from 非法 | 医保别名已被占用或 from 须为 code/label | 否 |
+| EX-EMR-META-106 | options 缺码/名 | 静态选项须同时有编码和名称 | 否 |
 
 ---
 
@@ -225,3 +230,4 @@
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
 | v1.0 | 2026-09-24 | Mode B；serviceName 确认 metadataField / encounterMetadata |
+| v1.1 | 2026-12-02 | **代码先行回写**：IF-04/05 增补纸面控件、options、chsKeys；BR-EMR-META-005～007 |

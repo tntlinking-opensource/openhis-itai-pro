@@ -88,6 +88,19 @@ public class IpPlatformVisitAlignSupport {
             return this.mergeAfterRepair(command, diagnosed);
         }
         if (CODE_LOCAL_DEAD.equals(code) || CODE_PLATFORM_OUT_LOCAL_IN.equals(code)) {
+            // Pre：确认结算半成功常留下「平台已出院、院内未结」；优先 2405 回在院，勿先删 map/费用态
+            if (StringUtils.isNotEmpty(diagnosed.getLocalMdtrtId())
+                && this.tryRevokeMistakenDischarge(ctx, diagnosed.getLocalMdtrtId())) {
+                InpatientPlatformVisitAlignExtensionOut after2405 =
+                    this.mergeAfterRepair(command, diagnosed);
+                // Gate：2405 后本单须重新出现在 5201 在院；否则属真死号，继续软删
+                if (CODE_OK.equals(after2405.getMismatchCode())) {
+                    after2405.setRepaired(true);
+                    after2405.setRepairSummary(
+                        "已 2405 撤销误出院，回到在院（mdtrt=" + diagnosed.getLocalMdtrtId() + "）");
+                    return after2405;
+                }
+            }
             this.softDeleteDeadLocalMap(ctx, diagnosed.getLocalMdtrtId());
             int revokedFees = this.markUploadedFeesRevoked(ctx.encounterId, ctx.tenantId);
             diagnosed.setRepaired(true);
@@ -105,6 +118,13 @@ public class IpPlatformVisitAlignSupport {
         return diagnosed;
     }
 
+    /**
+     * 修复动作后重跑 diagnose，保留上一轮 repaired/summary。
+     *
+     * @param command  对齐入参
+     * @param previous 修复前诊断（取其 repaired/summary）
+     * @return 重诊断结果
+     */
     private InpatientPlatformVisitAlignExtensionOut mergeAfterRepair(
             InpatientPlatformVisitAlignExtensionIn command,
             InpatientPlatformVisitAlignExtensionOut previous) {
@@ -114,6 +134,12 @@ public class IpPlatformVisitAlignSupport {
         return again;
     }
 
+    /**
+     * 根据本地 map 与 5201 在院列表给出不一致码与建议。
+     *
+     * @param ctx 对齐上下文
+     * @return 诊断结果（未执行修复）
+     */
     private InpatientPlatformVisitAlignExtensionOut buildDiagnoseResult(AlignContext ctx) {
         String localMdtrt = ctx.localMdtrtId;
         List<String> platformIn = new ArrayList<>(this.listAllInHospitalMdtrtIds(ctx));
@@ -136,13 +162,41 @@ public class IpPlatformVisitAlignSupport {
                 .setAdvice("同人存在多余在院；可一键撤销其它在院（保留本单），或打开 5201 人工处理");
         }
         if (!localInPlatform) {
-            // 本地有号但不在 5201 在院列表：可能已离院或就诊已废
+            // 本地有号但不在 5201 在院列表：可能误出院半成功，或就诊已废
             return out.setMismatchCode(CODE_LOCAL_DEAD)
-                .setAdvice("本地 mdtrt 不在平台在院列表（可能已离院或死号）；可软删本地映射，下次预结算换新号");
+                .setAdvice("本地 mdtrt 不在平台在院列表（可能误出院或死号）；一键修复将先尝试 2405 回在院，失败再软删映射");
         }
         return out.setMismatchCode(CODE_OK).setAdvice("本地 map 与平台在院一致");
     }
 
+    /**
+     * 尝试 2405 撤销误出院；成功则本单应重新出现在 5201 在院列表。
+     *
+     * @param ctx     对齐上下文
+     * @param mdtrtId 本单平台就诊号
+     * @return true 表示 2405 未抛失败（含平台本就未出院的幂等忽略）
+     */
+    private boolean tryRevokeMistakenDischarge(AlignContext ctx, String mdtrtId) {
+        // Gate：无号无法撤
+        if (ctx == null || StringUtils.isEmpty(mdtrtId)) {
+            return false;
+        }
+        try {
+            IpSettleContext settleCtx = this.buildSettleContext(ctx);
+            // Cmd：不依赖 settleMode 判定，强制走 2405 恢复在院
+            dischargeRevokeSupport.forceRevokeDischargeForSettle(settleCtx, mdtrtId.trim());
+            return true;
+        } catch (RuntimeException ex) {
+            return false;
+        }
+    }
+
+    /**
+     * 软删本地死就诊映射，迫使下次预结算重新 2401。
+     *
+     * @param ctx     对齐上下文
+     * @param mdtrtId 待删平台就诊号
+     */
     private void softDeleteDeadLocalMap(AlignContext ctx, String mdtrtId) {
         platformMapDomainService.softDeleteEncounterMap(
             ctx.encounterId,
@@ -153,6 +207,13 @@ public class IpPlatformVisitAlignSupport {
             ctx.tenantId);
     }
 
+    /**
+     * 将本就诊已上传费用行标为撤销，避免死号下继续拿旧流水预结。
+     *
+     * @param encounterId 就诊 id
+     * @param tenantId    租户 id
+     * @return 标记行数
+     */
     private int markUploadedFeesRevoked(Long encounterId, Long tenantId) {
         List<YbInpatientFeeUpload> uploaded = feeUploadRepository
             .findAllByEncounterIdAndUploadStatusAndTenantIdAndIsDeletedFalse(

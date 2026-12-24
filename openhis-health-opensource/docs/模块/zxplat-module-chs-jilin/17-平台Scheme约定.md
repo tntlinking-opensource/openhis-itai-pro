@@ -49,6 +49,8 @@ chs-jilin-gateway/.../scheme/          # v3 真源落点（旧文 api/scheme 已
 
 - 新增/变更 infno：补充 golden JSON 单测（`ChsSchemeJsonSupport.toJsonObject(dto)` 与迁移前报文树等价）。
 - 公共工具：`ChsSchemeJsonSupportTest`。
+- **反射 getter 夹具须 public**：模拟 `ResultBody` / 经 `ChsTextSupport.platformErrMsg` 取 `err_msg` 时，禁止 `private` 嵌套类型（含 `private record`）；须 `public static` 嵌套类或生产类型。细则见代码生成规范 **A.6** / 反例 §15（曾导致通辽 `CatalogDownloadPlatformSupportTest` 打包失败）。
+- **跨包 golden 辅助须 public**：如 `OutpatientSchemeGoldenSupport.assertInputMatchesFixture` 被 benefit 等包调用时不可包可见（否则 `testCompile` 失败）；数值比较用 `BigDecimal.compareTo`，勿依赖 JSON 字面 scale（`25.5` vs `25.50`）。
 
 ## P0 自检
 

@@ -334,6 +334,7 @@ public class InventoryWarehouseStocktakeMapperImpl implements InventoryWarehouse
         res.setBusNo(head.getBusNo());
         res.setStatusEnum(head.getStatusEnum());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setPractitionerId(head.getPractitionerId());
         res.setApplicantId(head.getApplicantId());
         res.setApplyTime(head.getApplyTime());
@@ -394,6 +395,14 @@ public class InventoryWarehouseStocktakeMapperImpl implements InventoryWarehouse
         dto.setManufacturer(null);
         dto.setBookQuantity(null);
         dto.setProductCatalog(null);
+        // 盘点落库只写 purpose；详情双侧回填同一货位 id，供 FE source-readonly 列回显
+        Long purposeStoreId = line.getPurposeLocationStoreId();
+        if (purposeStoreId == null) {
+            // 兼容历史误写在 source 的行
+            purposeStoreId = line.getSourceLocationStoreId();
+        }
+        dto.setPurposeLocationStoreId(purposeStoreId);
+        dto.setSourceLocationStoreId(purposeStoreId);
         return dto;
     }
 
@@ -435,6 +444,12 @@ public class InventoryWarehouseStocktakeMapperImpl implements InventoryWarehouse
                 item.setCategoryEnum(categoryCode);
                 item.setPurposeTypeEnum(purposeTypeCode);
                 item.setPurposeLocationId(request.getPurposeLocationId());
+                Long purposeStoreId = line.getPurposeLocationStoreId();
+                if (purposeStoreId == null) {
+                    // FE 选品只带回 source：镜像为 purpose 再落库
+                    purposeStoreId = line.getSourceLocationStoreId();
+                }
+                item.setPurposeLocationStoreId(purposeStoreId);
                 item.setOccurrenceTime(line.getOccurrenceTime());
                 item.setPractitionerId(request.getPractitionerId());
                 item.setRemake(line.getRemake());
@@ -470,6 +485,7 @@ public class InventoryWarehouseStocktakeMapperImpl implements InventoryWarehouse
         }
         CreateStocktakeRequest synthetic = new CreateStocktakeRequest();
         synthetic.setPurposeLocationId(request.getPurposeLocationId());
+        synthetic.setPurposeLocationStoreId(request.getPurposeLocationStoreId());
         synthetic.setPractitionerId(request.getPractitionerId());
         synthetic.setCategoryEnum(request.getCategoryEnum());
         synthetic.setLines(request.getLines());
@@ -792,6 +808,7 @@ public class InventoryWarehouseStocktakeMapperImpl implements InventoryWarehouse
         InventoryItemModel inv, ProductDefinitionDisplayDto pr) {
         ProductDefinitionItemDto dto = new ProductDefinitionItemDto();
         dto.setInventoryItemId(inv.getId());
+        dto.setPurposeLocationStoreId(inv.getLocationStoreId());
         dto.setProductTableName(inv.getItemTable());
         dto.setProductDefinitionId(inv.getItemId());
         dto.setAvailableQuantity(inv.getQuantity());
@@ -802,6 +819,7 @@ public class InventoryWarehouseStocktakeMapperImpl implements InventoryWarehouse
             dto.setProductName(pr.getProductName());
             dto.setSpecification(pr.getTotalVolume());
             dto.setManufacturer(pr.getManufacturer());
+            dto.setApprovalNumber(pr.getApprovalNumber());
         } else {
             dto.setProductName(null);
             dto.setSpecification(null);

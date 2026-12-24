@@ -28,6 +28,8 @@ export interface PrepayQueueItemDto {
   ageText?: string;
   bedName?: string;
   contractDisplay?: string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: string;
   encounterBusNo: string;
   encounterId: string;
   genderEnum?: string;

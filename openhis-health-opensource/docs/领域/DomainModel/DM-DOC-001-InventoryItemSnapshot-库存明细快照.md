@@ -15,7 +15,7 @@
 
 **库存明细快照（InventoryItemSnapshot）** 记录某自然日定时任务执行后，租户全量现库 **InventoryItem** 批号级明细的**不可变冻结镜像**，供「备份库存」分页、汇总、导出与备份单号下拉使用。
 
-- **写入**：仅 **AS-INV-WHS-004 IF-10** 批量 INSERT；写入前复用现库 IF-02 同等装配链路（**BR-INV-DTL-019**），落库列见 **§3.1**。
+- **写入**：仅 **AS-INV-WHS-004 IF-10** 批量 INSERT；写入前按现库 IF-02 **同查询/同排序/同装配**一次拉齐全量（**BR-INV-DTL-019**，上限同汇总三万行），再分批 INSERT；落库列见 **§3.1**。
 - **读取**：**IF-04 / 05 / 07 / 11** 只读本表；**禁止**联结 **ChargeItemDefinition** 重算四价（**AS BR-INV-DTL-018**）。
 - **与 WKF InventoryItem 边界**：本表**非** InventoryItem 聚合子实体；不参与 FIFO、停供/恢复、数量变更。
 
@@ -46,7 +46,7 @@
 | 数据 | **InventoryItem** + 定义 + 定价（仅写路径） | 事实列 + code | **InventoryDetailBackupListRowDto** |
 | 引用 | **DM-WKF-008**（源行）、**DM-ADM-010**（写路径定价） | 无 FK | **AS-INV-WHS-004** |
 
-> **边界**：备份读**不**回读现库 **InventoryItem** 补列；**不**持久化货位、**不**持久化 `*_text` 字典翻译列、**不**持久化 `purchase_unit_ratio` 与重复展示单价字段。
+> **边界**：备份读**不**回读现库 **InventoryItem** 补列；**含** `location_store_id`（可空，见 **DD-库存货位**）；**不**持久化 `*_text` 字典翻译列、**不**持久化 `purchase_unit_ratio` 与重复展示单价字段。
 
 ---
 
@@ -106,7 +106,8 @@
 | 物品表 | `item_table` | `String(64)` | 是 | 如 `med_medication_definition` |
 | 物品主键 | `item_id` | `Long` | 是 | |
 | 收费项定义 | `charge_item_definition_id` | `Long` | 否 | 写入时产品读模型 |
-| 库房 | `warehouse_id` | `Long` | 是 | **不含货位** |
+| 库房 | `warehouse_id` | `Long` | 是 | 库房主键 |
+| 货位 | `location_store_id` | `Long` | 否 | 快照时刻库存行货位；无货位库房为空（废止「快照不含货位」旧口径，见 DD-库存货位） |
 | 供应商 | `supplier_id` | `Long` | 是 | |
 
 **C. 产品主数据文本（冻结）**
@@ -160,7 +161,7 @@
 | 耗材分类 | `device_category_code` | `String(64)` | 否 | |
 | 剂型 | `dose_form_code` | `String(64)` | 否 | 字典 code |
 
-**显式不持久化**：`location_store_id`、货位名、`purchase_unit_ratio`、`package_unit_ratio_text`、全部 `*_text` / `*Label` / `*StockText` 列、重复展示单价字段（`display_cost_unit_price` 等）。
+**显式不持久化**：货位名、`purchase_unit_ratio`、`package_unit_ratio_text`、全部 `*_text` / `*Label` / `*StockText` 列、重复展示单价字段（`display_cost_unit_price` 等）。
 
 ---
 
@@ -225,7 +226,7 @@ IF-10 在现库 **`InventoryDetailListRowDto`** 完成 **BR-INV-DTL-005/007** �
 | **BR-DOC-SNAP-003** | append-only；无业务 UPDATE | 镜像不可变 |
 | **BR-DOC-SNAP-004** | 落库列 = **§3.1** 事实全集 | 对齐 **AS BR-INV-DTL-017** |
 | **BR-DOC-SNAP-005** | 字典/枚举列只存 **code** | 对齐 **AS BR-INV-DTL-011** |
-| **BR-DOC-SNAP-006** | **不含货位**相关列 | |
+| **BR-DOC-SNAP-006** | 快照含 `location_store_id`（可空）；废止「不含货位」旧口径（DD-库存货位） | |
 | **BR-DOC-SNAP-007** | 同租户同自然日至多一次成功快照 | **AS BR-INV-DTL-020**；由 Pre + UNIQUE 批次策略保证 |
 | **BR-DOC-SNAP-008** | 备份读四价取自本表冻结列 | **AS BR-INV-DTL-018** |
 
@@ -269,12 +270,14 @@ IF-10 在现库 **`InventoryDetailListRowDto`** 完成 **BR-INV-DTL-005/007** �
 | 表名 | `doc_inventory_item_static` | `doc_inventory_item_snapshot` |
 | 定价 | 多种展示列 | **四价** + code 事实模型 |
 | 翻译列 | 部分 `*_text` | **不持久化**；读侧按需翻译 |
-| 货位 | 视实现 | **明确不含** |
+| 货位 | 视实现 | **含** `location_store_id`（可空） |
 
 ### 9.2 变更历史
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| **v1.1.1** | **2026-11-19** | 交叉引用 **DD-库存货位 v1.21/v1.22**：快照列语义不变（可空）；应用层展示禁「库房级」占位不改变本表 |
+| **v1.1** | **2026-11-16** | **`location_store_id`** 纳入快照事实列（可空）；废止「不含货位」旧口径（**DD-库存货位**；代码先行回写） |
 | **v1.0** | **2026-06-28** | 初版：DOC 域 **`doc_inventory_item_snapshot`**、四价事实列、QueryService/DomainService 白名单、与 **AS-INV-WHS-004** 对齐 |
 
 ---

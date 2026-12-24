@@ -79,4 +79,18 @@ public class OutpatientRefundQueueRowDto {
     /** 已付金额。 */
     @Schema(description = "已付金额")
     private BigDecimal paidAmount;
+
+    /**
+     * 费用性质展示名（优先医保账户合同名，与收费队列同口径）。
+     * <p>自费就诊为自费合同名；无账户时为空。</p>
+     */
+    @Schema(description = "费用性质展示名（优先医保账户合同）")
+    private String contractDisplay;
+
+    /**
+     * 医保险种码（310 职工 / 390 居民 / 340 离休）。
+     * <p>来自就诊医保账户；自费不返回。</p>
+     */
+    @Schema(description = "医保险种码（310 职工 / 390 居民 / 340 离休）")
+    private String insutype;
 }

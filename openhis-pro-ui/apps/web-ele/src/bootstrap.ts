@@ -6,6 +6,10 @@ import { useTitle } from '@vueuse/core';
 import ElementPlus from 'element-plus';
 
 import App from './app.vue';
+import {
+  isChunkLoadError,
+  tryReloadForChunkLoadError,
+} from './utils/chunk-load-error';
 
 // hiprint hidraggable 挂在全局 jQuery 上，须在任何 vue-plugin-hiprint 加载前就绪
 import './hiprint/core/jquery';
@@ -17,9 +21,11 @@ import '@zxplat/styles/ele';
 import './styles/layout-viewport-compact.css';
 import './styles/doctor-station-viewport-compact.css';
 import './styles/inventory-viewport-compact.css';
+import './styles/inv-doc-head-form.css';
 import './styles/pharmacy-dispense-viewport-compact.css';
 import './styles/persistent-error-messagebox.css';
 import './styles/date-picker-shortcuts-bottom.css';
+import './styles/shell-chrome.css';
 
 async function bootstrap(namespace: string) {
   // ElForm 是原生 form。单行输入回车会隐式提交并整页刷新。
@@ -65,7 +71,20 @@ async function bootstrap(namespace: string) {
         error.message.includes('useKeydown')
       ) {
         event.preventDefault(); // 阻止错误传播
+        return;
       }
+
+      // 动态 import chunk 失败（发版后旧 hash）：限次自动刷新，避免菜单卡死
+      if (isChunkLoadError(error)) {
+        event.preventDefault();
+        tryReloadForChunkLoadError();
+      }
+    });
+
+    // Vite 预加载失败（生产发版瞬间）
+    window.addEventListener('vite:preloadError', (event) => {
+      event.preventDefault();
+      tryReloadForChunkLoadError();
     });
   }
 

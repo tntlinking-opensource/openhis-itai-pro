@@ -5,6 +5,7 @@
 package com.zxplat.plugin.chs.domain.inpatient.entity;
 
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -14,12 +15,16 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
-/** 2301 住院费用上传及平台分割结果 */
+/**
+ * 2301 住院费用上传及平台分割结果。
+ *
+ * <p>实现 {@link IExcludeFromAudit}：费用明细上传行高频，平台结果以本表为准，不写入 {@code zxplat_audit_logs}。</p>
+ */
 @Getter
 @Setter
 @Entity
 @Table(name = "yb_inpatient_fee_upload")
-public class YbInpatientFeeUpload extends BaseAuditedEntity {
+public class YbInpatientFeeUpload extends BaseAuditedEntity implements IExcludeFromAudit {
 
     @Column(name = "encounter_id", nullable = false)
     private Long encounterId;

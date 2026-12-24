@@ -7,6 +7,7 @@ package com.zxplat.application.inpatient.financial.prepay.service;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
+import com.zxplat.application.shared.financial.EncounterInsutypeDisplayAssembler;
 import com.zxplat.application.shared.financial.PaymentChannelOptionProvider;
 import com.zxplat.application.shared.validator.PaymentChannelGate;
 import com.zxplat.application.shared.payment.ThirdPartyPaymentSettleOrchestrator;
@@ -139,6 +140,9 @@ public class InpatientPrepayAppService {
     /** 住院队列展示回填。 */
     private final InpatientInfoQueueDisplayAssembler inpatientInfoQueueDisplayAssembler;
 
+    /** 队列险种码：账户优先，读卡缓存/预结算回落（与医生站同口径）。 */
+    private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
+
     /** 支付渠道展示名解析。 */
     private final PaymentChannelDisplayAssembler paymentChannelDisplayAssembler;
 
@@ -253,6 +257,8 @@ public class InpatientPrepayAppService {
                 InpatientAccountBalanceDisplayDtoApplier.apply(item, accountBalanceDisplay);
                 content.add(item);
             }
+            // Asm：回填险种码，供卡片在省/市医保旁展示职工医保/居民医保。
+            this.applyQueueInsutype(content, encounterIds);
             // Asm：装配分页壳与账户余额展示字段。
             return inpatientPrepayMapper.toPagePrepayPatientQueueResponse(content, page);
         } catch (BusinessException ex) {
@@ -261,6 +267,33 @@ public class InpatientPrepayAppService {
             throw new BusinessException(
                 InpatientPrepayConstants.EX_IP_PREP_101,
                 "队列查询失败，请缩小条件或稍后重试");
+        }
+    }
+
+    /**
+     * 预交金队列批量回填医保险种码（职工医保/居民医保）。
+     *
+     * @param rows         当前页队列行
+     * @param encounterIds 本页就诊主键
+     */
+    private void applyQueueInsutype(List<PrepayQueueItemDto> rows, Set<Long> encounterIds) {
+        if (rows == null || rows.isEmpty() || encounterIds == null || encounterIds.isEmpty()) {
+            return;
+        }
+        // Pre：账户优先、读卡缓存/预结算回落。
+        Map<Long, String> insutypeByEncounterId =
+            encounterInsutypeDisplayAssembler.mapInsutypeByEncounterIds(encounterIds);
+        if (insutypeByEncounterId == null || insutypeByEncounterId.isEmpty()) {
+            return;
+        }
+        for (PrepayQueueItemDto row : rows) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            String insutype = insutypeByEncounterId.get(row.getEncounterId());
+            if (StringUtils.isNotEmpty(insutype)) {
+                row.setInsutype(insutype.trim());
+            }
         }
     }
 

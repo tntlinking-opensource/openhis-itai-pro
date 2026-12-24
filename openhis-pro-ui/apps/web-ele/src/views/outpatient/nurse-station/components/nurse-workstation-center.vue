@@ -12,6 +12,8 @@ import { ref } from 'vue';
 
 import { ElTabPane, ElTabs } from 'element-plus';
 
+import PatientInfoBar from '#/components/outpatient/patient-info-bar.vue';
+
 import NurseExecuteCenter from './nurse-execute-center.vue';
 import NurseSkinTestCenter from './nurse-skin-test-center.vue';
 
@@ -65,6 +67,17 @@ defineExpose({
 
 <template>
   <div class="flex h-full min-h-0 min-w-0 flex-col">
+    <!-- 患者信息条置于页签上方，对齐医技工作站 -->
+    <div
+      class="bg-background shrink-0 border-b border-[var(--el-border-color-lighter)] px-3 pb-3 pt-2"
+    >
+      <PatientInfoBar
+        v-if="currentPatient"
+        :patient="patient"
+        :doctor-name="doctorName"
+      />
+      <div v-else class="text-text-sub py-1 text-sm">请选择患者</div>
+    </div>
     <div class="bg-background shrink-0 px-2 pt-1.5">
       <ElTabs v-model="activeTab" class="nurse-workstation-tabs">
         <ElTabPane label="执行" name="execute" />
@@ -79,8 +92,6 @@ defineExpose({
         :execute-items="executeItems"
         :execute-table-loading="executeTableLoading"
         :current-patient="currentPatient"
-        :patient="patient"
-        :doctor-name="doctorName"
         :can-execute-selected="canExecuteSelected"
         @selection-change="emit('selectionChange', $event)"
         @execute="emit('execute')"
@@ -94,8 +105,6 @@ defineExpose({
         :skin-test-rows="skinTestRows"
         :skin-test-table-loading="skinTestTableLoading"
         :current-patient="currentPatient"
-        :patient="patient"
-        :doctor-name="doctorName"
         :clinical-status-options="clinicalStatusOptions"
         :verification-status-options="verificationStatusOptions"
         :criticality-options="criticalityOptions"
@@ -112,13 +121,3 @@ defineExpose({
     </div>
   </div>
 </template>
-
-<style scoped>
-.nurse-workstation-tabs :deep(.el-tabs__header) {
-  margin-bottom: 0;
-}
-
-.nurse-workstation-tabs :deep(.el-tabs__content) {
-  display: none;
-}
-</style>

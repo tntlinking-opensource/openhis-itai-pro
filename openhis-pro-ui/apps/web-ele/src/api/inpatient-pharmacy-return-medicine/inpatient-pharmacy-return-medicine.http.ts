@@ -7,6 +7,8 @@ import type {
   LoadInpatientReturnMedicineInitResponse,
   PageInpatientReturnPatientRequest,
   PageInpatientReturnPatientResponse,
+  RejectInpatientMedicineReturnRequest,
+  RejectInpatientMedicineReturnResponse,
 } from './inpatient-pharmacy-return-medicine.types';
 
 import { publicRequestClient } from '#/api/request';
@@ -49,6 +51,16 @@ export async function httpConfirmInpatientMedicineReturn(
 ): Promise<ConfirmInpatientMedicineReturnResponse> {
   return publicRequestClient.post<ConfirmInpatientMedicineReturnResponse>(
     `${BASE}/confirmInpatientMedicineReturn`,
+    body,
+  );
+}
+
+/** 驳回住院待退药。原因必填，成功后护士站退药列表回显已驳回。 */
+export async function httpRejectInpatientMedicineReturn(
+  body: RejectInpatientMedicineReturnRequest,
+): Promise<RejectInpatientMedicineReturnResponse> {
+  return publicRequestClient.post<RejectInpatientMedicineReturnResponse>(
+    `${BASE}/rejectInpatientMedicineReturn`,
     body,
   );
 }

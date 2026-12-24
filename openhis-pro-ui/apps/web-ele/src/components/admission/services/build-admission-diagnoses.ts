@@ -4,7 +4,7 @@ import type { AdmissionDiagnosisFormState } from '../admission-diagnosis.types';
 
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
-/** 校验入院诊断表单是否已选完整（西医单条 / 中医一病一症）。 */
+/** 校验入院诊断表单是否已选完整（西医单条 / 中医疾病或证候至少一侧）。 */
 export function validateAdmissionDiagnosisFormState(
   state: AdmissionDiagnosisFormState,
 ): string | null {
@@ -17,18 +17,18 @@ export function validateAdmissionDiagnosisFormState(
     }
     return null;
   }
-  if (!preserveApiIdForRequest(state.tcmDiseaseDefinitionId)) {
-    return '请选择中医疾病';
-  }
-  if (!preserveApiIdForRequest(state.tcmSyndromeDefinitionId)) {
-    return '请选择中医证候';
+  const diseaseId = preserveApiIdForRequest(state.tcmDiseaseDefinitionId);
+  const syndromeId = preserveApiIdForRequest(state.tcmSyndromeDefinitionId);
+  if (!diseaseId && !syndromeId) {
+    return '请选择中医疾病或证候';
   }
   return null;
 }
 
 /**
  * 组装入院诊断提交行。
- * 西医：单条主诊断；中医：一病一症两条，共用 {@code tcmFlag=true}，组号由后端分配。
+ * 西医：单条主诊断；中医：已选的疾病/证候各一条，共用 {@code tcmFlag=true}，组号由后端分配。
+ * 仅疾病时疾病行主诊；仅证候时证候行主诊；两者都选时疾病行主诊。
  * 诊断描述仅当用户填写时提交，不回落目录名。
  */
 export function buildAdmissionDiagnosesFromFormState(
@@ -47,24 +47,28 @@ export function buildAdmissionDiagnosesFromFormState(
   if (state.medicineType === 'tcm') {
     const diseaseDefinitionId = preserveApiIdForRequest(state.tcmDiseaseDefinitionId);
     const syndromeDefinitionId = preserveApiIdForRequest(state.tcmSyndromeDefinitionId);
-    if (!diseaseDefinitionId || !syndromeDefinitionId) {
+    if (!diseaseDefinitionId && !syndromeDefinitionId) {
       return [];
     }
     const descriptionPayload = userDescription ? { description: userDescription } : {};
-    return [
-      {
+    const rows: AdmissionDiagnosisSubmitDto[] = [];
+    if (diseaseDefinitionId) {
+      rows.push({
         primaryFlag: true,
         conditionDefinitionId: diseaseDefinitionId,
         tcmFlag: true,
         ...descriptionPayload,
-      },
-      {
-        primaryFlag: false,
+      });
+    }
+    if (syndromeDefinitionId) {
+      rows.push({
+        primaryFlag: !diseaseDefinitionId,
         conditionDefinitionId: syndromeDefinitionId,
         tcmFlag: true,
         ...descriptionPayload,
-      },
-    ];
+      });
+    }
+    return rows;
   }
 
   const conditionDefinitionId = preserveApiIdForRequest(state.westernDefinitionId);

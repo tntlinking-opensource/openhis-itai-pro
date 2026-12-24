@@ -38,6 +38,12 @@ public class PaymentReconciliationQueryModel {
     private Long patientId;
     /** 开单医师主键（可空）。 */
     private Long practitionerId;
+    /**
+     * 发行方/扩展标记（库列 {@code issuer_enum}）。
+     *
+     * <p>医保半退第一步完成后可挂待重收标记（{@code HALF_RCHG:…}），供第二步重收解析。</p>
+     */
+    private String issuerEnum;
     /** 业务结果枚举编码。 */
     private String outcomeEnum;
     /** 收费地点主键。 */
@@ -66,4 +72,21 @@ public class PaymentReconciliationQueryModel {
     private Boolean ybClearFlag;
     /** 票据打印次数。 */
     private Integer printCount;
+    /** 收费员交账头主键；非空表示已挂入交账。 */
+    private Long cashierSettlementId;
+
+    /**
+     * 本笔折扣套餐业务编号；空=未用折扣套餐。
+     */
+    private String discountPackageBusNo;
+
+    /**
+     * 本笔款员折率快照；金额类优惠为空。
+     */
+    private BigDecimal cashierDiscountRate;
+
+    /**
+     * 本笔优惠合计；与 DISCOUNT 旁证一致；两路径结算成功后均应有值。
+     */
+    private BigDecimal cashierDiscountAmount;
 }

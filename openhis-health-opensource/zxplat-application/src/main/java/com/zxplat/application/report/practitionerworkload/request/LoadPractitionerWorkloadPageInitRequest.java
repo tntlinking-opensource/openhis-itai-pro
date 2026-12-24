@@ -11,6 +11,8 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
 
+import java.util.List;
+
 /**
  * 科室/医生工作量统计页初始化入参（IF-RPT-WKL-01）。
  */
@@ -24,8 +26,16 @@ public class LoadPractitionerWorkloadPageInitRequest {
     @Schema(description = "就诊范围 OUTPATIENT/INPATIENT")
     private String encounterScope;
 
-    /** 科室主键（可选）。 */
+    /** 科室主键（遗留单选；报表中心请用 {@link #organizationIds}）。 */
     @JsonSerialize(using = ToStringSerializer.class)
-    @Schema(description = "科室主键（可选）")
+    @Schema(description = "科室主键（遗留单选；请用 organizationIds）")
     private Long organizationId;
+
+    /**
+     * 科室多选；已选时医生下拉收窄为所选科有岗医生并集。
+     *
+     * <p>空/null = 域内全部有岗医生。多选优先于遗留单选。</p>
+     */
+    @Schema(description = "科室主键多选")
+    private List<Long> organizationIds;
 }

@@ -2,7 +2,8 @@
 
 > **限界上下文**：财务域 · 收费项定价管理
 > **聚合类型**：实体聚合（单表多行）
-> **版本**：v1.1.12
+> **版本**：v1.1.13  
+> **药耗售价取源**：全院设置 `medicationDeviceSalePricingStrategy`（`0` 批号售价 / `1` 目录售价）见 `docs/领域/专题/设计决策/DD-药耗售价策略-批号与目录互斥-2026-11.md`；本聚合存多价型行，**临床取哪一类由应用层按设置分支**。
 
 ## 1. 概述
 
@@ -37,7 +38,7 @@
 | 目录类型 | 实例表（`instance_table`） | 目录装配采纳的价型 | 批号维度 |
 | --- | --- | --- | --- |
 | 诊疗 | `wkf_activity_definition` | **零售价 `SALE`**（`PriceType`，持久化码） | 无 |
-| 药品 / 耗材 | `med_medication_definition` / `adm_device_definition` | **批号售价 `LOT_NUMBER_PRICE`**（`PriceType`） | 定价行 **`lot_no`** 须与库存明细 **`lotNumber`** 对齐；目录汇总价与**首条**库存批号命中行一致 |
+| 药品 / 耗材 | `med_medication_definition` / `adm_device_definition` | 策略 **`0`**：**批号售价 `LOT_NUMBER_PRICE`**；策略 **`1`**：**目录 `SALE`**（批号不参与售价，见售价策略 DD） | 策略=`0`：定价行 **`lot_no`** 须与库存 **`lotNumber`** 对齐；策略=`1`：售价无批号维 |
 
 暂存费用草稿择行：诊疗 **`SALE`**（`selectFirstPriceLineForChargeDraft` / 等价）；药耗经 **`ClinicalCatalogPriceResolver#resolveDraftChargePriceLine`**（目录已解析库位 → FIFO 首条批号匹配 **`LOT_NUMBER_PRICE`**；**有批号无该批定价不得跨批号 priority 冒充**；仅无库存/无批号时允许择优兜底）。
 
@@ -262,7 +263,7 @@ ChargeItemDefinition 聚合根的属性定义，对应 `adm_charge_item_definiti
 | 5.1.3 | `PriceLineRemovedEvent`                      | 删除价格行（主表）         | 收费、成本核算、统计 | v6 |
 | 5.1.4 | `PriceBatchAddedEvent`                       | 批量新增价格行（主表）       | 收费、成本核算、统计 | v6 |
 | 5.1.5 | `ChargeItemDefinitionInfoBatchUpdatedEvent`  | 批量更新项目公共列（同一项目多行） | QueryService        | v6 |
-| 5.1.6 | `ChargeItemDefinitionRemovedByInstanceEvent` | 按项目移除全部定价行        | QueryService        | v1 |
+| 5.1.6 | `ChargeItemDefinitionRemovedByInstanceEvent` | （遗留）曾用于按项目软删定价；现 `removePricingByInstance` 改发 `PriceLineUpdatedEvent` | — | v1→停用路径 |
 | 5.1.7 | `PriceAdjustmentRecordedEvent`               | 记录价格调整历史          | 价格追溯       | v6 |
 
 载荷建议：`id`（主表主键）、`instanceTable`、`instanceId`、`priceType`（UNIT/PURCHASE/LIMIT/LOT\_NUMBER\_COST/LOT\_NUMBER\_PRICE）、`lotNumber`、`amount`、`oldAmount`（更新时）、`effectiveStart`、`effectiveEnd`、`priority`、`occurredAt`、租户等。
@@ -284,7 +285,7 @@ ChargeItemDefinition 聚合根的属性定义，对应 `adm_charge_item_definiti
 | 已存在      | 删除价格行（`removePriceLine`）              | 删除主表记录       | `PriceLineRemovedEvent`                      |
 | —        | 批量新增价格行（`batchAddPriceLines`）         | 批量新增主表记录     | `PriceBatchAddedEvent`                       |
 | 已存在同项目多行 | 批量更新项目公共列（`updatePricingItemInfo`）    | 同项目多行公共列同步更新 | `ChargeItemDefinitionInfoBatchUpdatedEvent`  |
-| 任意       | 按项目移除全部定价行（`removePricingByInstance`） | 项目下定价行移除     | `ChargeItemDefinitionRemovedByInstanceEvent` |
+| `ACTIVE`   | 按项目停用当前定价（`removePricingByInstance`） | `ACTIVE → INACTIVE`（禁止软删） | `PriceLineUpdatedEvent`（逐行） |
 | 价格变更     | 记录价格调整历史（`recordPriceAdjustment`）     | 写入调价历史表      | `PriceAdjustmentRecordedEvent`               |
 
 > **单表多行方案触发说明**：
@@ -304,7 +305,7 @@ ChargeItemDefinition 聚合根的属性定义，对应 `adm_charge_item_definiti
 > 写侧由应用服务用例编排事务后调用领域服务完成。详见：
 > `04-架构设计/软件详细设计-本稿 **§6.1**/领域模型详细设计/ChargeItemDefinition收费项定价-详细设计.md`
 
-**新建行发布状态（BR-CHGDEF-WR-001）**：凡 **insert** 定价行（`saveAllChargeItemDefinitions`、`addPriceLineByCommand` 及委派其的 `addItem*` / `addLot*`），`status_enum` 须落 **`PublicationStatus.ACTIVE.getCode()`**；`SavePriceLineCommand.Item.statusEnum` 非空时以命令为准（调价审批新增行）。`ChargeItemDefinitionDomainService#ensurePublicationStatusForInsert` 在落库前赋值；实体 `@PrePersist` 对仍为空的 `status_enum` 兜底写 `ACTIVE`。**更新**已有行（`updatePriceLineByCommand`）不修改 `status_enum`，停用仅经 `deactivateActivePriceLinesByCommand`。
+**新建行发布状态（BR-CHGDEF-WR-001）**：凡 **insert** 定价行（`saveAllChargeItemDefinitions`、`addPriceLineByCommand` 及委派其的 `addItem*` / `addLot*`），`status_enum` 须落 **`PublicationStatus.ACTIVE.getCode()`**；`SavePriceLineCommand.Item.statusEnum` 非空时以命令为准（调价审批新增行）。`ChargeItemDefinitionDomainService#ensurePublicationStatusForInsert` 在落库前赋值；实体 `@PrePersist` 对仍为空的 `status_enum` 兜底写 `ACTIVE`。**更新**已有行（`updatePriceLineByCommand`）不修改 `status_enum`；停用经 `deactivateActivePriceLinesByCommand` 或目录重建 `removePricingByInstance`（均为 `ACTIVE→INACTIVE`，**禁止**软删，见 **BR-CHGDEF-WR-003**）。
 
 **新建行财务类型（BR-CHGDEF-WR-002）**：凡 **insert** 定价行须写入非空 **`type_code`**（对齐 `fin_type_code` 字典）。`saveAllChargeItemDefinitions` 命令项须显式携带；`addPriceLineByCommand` 命令缺省时经 `resolveSiblingTypeCode` 继承同实例历史行（含 INACTIVE）。仍为空则 `ensureTypeCodeForInsert` 抛错。号源（`adm_healthcare_service`）定价 **`type_code=1012`（诊察费）**；批号价写路径须带 fin_type 供日结/费用明细 `definition_id` 锚点汇总。库表 `adm_charge_item_definition.type_code NOT NULL`（Flyway V81 回填后约束）。
 
@@ -404,22 +405,22 @@ ChargeItemDefinition 聚合根的属性定义，对应 `adm_charge_item_definiti
 - **聚合内影响**：新增主表记录（`priceType=LOT_NUMBER_PRICE`，`lotNumber=批次号`）。
 - **事件输出**：`PriceLineAddedEvent`。
 
-#### 6.1.10 按项目移除全部定价（`removePricingByInstance`）
+#### 6.1.10 按项目停用当前定价（`removePricingByInstance`）
 
-- **业务意义**：清理项目全部定价事实，供重建或下架流程使用。
-- **边界说明**：是否允许移除由应用层先判断记账引用风险。
-- **前置条件**：项目定位键有效。
-- **状态变化**：`N/A`。
-- **聚合内影响**：按项目移除主表中全部定价记录。
-- **事件输出**：`ChargeItemDefinitionRemovedByInstanceEvent`。
+- **业务意义**：目录维护重建/覆盖前，将该实例下当前 **ACTIVE** 定价行停为 **INACTIVE**，供随后 `saveAllChargeItemDefinitions` 写入新 ACTIVE 行；号源作废等同场景复用。
+- **边界说明**：与 `deactivateActivePriceLinesByCommand` 同为停用语义；**禁止**软删/物理删（**BR-CHGDEF-WR-003**），以免已挂账 `ChargeItem.definition_id` 无法按主键回查 `type_code`（费用明细/日结 fin_type）。当前价读路径仅认 ACTIVE（**BR-CHGDEF-QRY-004**），INACTIVE 历史行不会被新开单取价。
+- **前置条件**：项目定位键有效；命令或 `instanceId` 空则跳过。
+- **状态变化**：`ACTIVE → INACTIVE`（已是 `INACTIVE` 的历史行跳过）。
+- **聚合内影响**：更新 `status_enum` 与审计字段；不写 `is_deleted`。
+- **事件输出**：`PriceLineUpdatedEvent`（逐行）。
 
 #### 6.1.11 批量保存定价（`saveAllChargeItemDefinitions`）
 
-- **业务意义**：按项目执行定价行全量覆盖。
-- **边界说明**：覆盖前清旧行，覆盖后形成新行集合。
+- **业务意义**：按项目批量写入新定价行（通常紧跟 `removePricingByInstance` 停用旧 ACTIVE）。
+- **边界说明**：覆盖前须先停用旧 ACTIVE（**BR-CHGDEF-WR-003**），再落新行；禁止「软删旧行 + 新建」导致历史锚点断裂。
 - **前置条件**：输入行集合法；诊疗项目跳过 `PURCHASE`（`PR-CHGDEF-003`）。
 - **状态变化**：新建 → `ACTIVE`（**BR-CHGDEF-WR-001**）。
-- **聚合内影响**：旧行逻辑删除/替换，新行批量写入主表。
+- **聚合内影响**：新行批量写入主表；旧行保持 INACTIVE 主键不变。
 - **事件输出**：`PriceBatchAddedEvent`。
 
 #### 6.1.12 批量停用当前启用定价行（`deactivateActivePriceLinesByCommand`）
@@ -638,6 +639,7 @@ ChargeItemDefinition 聚合根的属性定义，对应 `adm_charge_item_definiti
 | BR-CHGDEF-QRY-003 | 所有价格查询都在主表执行，无子表查询                                                               | 单表多行方案统一查询逻辑                  |
 | BR-CHGDEF-WR-001  | 凡 **insert** 定价行须写入 `status_enum=ACTIVE`（命令显式指定时以命令为准）；禁止落库 `status_enum` 为空 | `ChargeItemDefinitionDomainService#ensurePublicationStatusForInsert`；实体 `@PrePersist` 兜底 |
 | BR-CHGDEF-WR-002  | 凡 **insert** 定价行须写入非空 `type_code`（fin_type_code）；批号价/调价可继承同实例历史行；号源定价固定诊察费 `1012`；库表 `type_code NOT NULL` | `ensureTypeCodeForInsert`；`resolveSiblingTypeCode`；Flyway V81 |
+| BR-CHGDEF-WR-003  | 目录重建/覆盖旧价（`removePricingByInstance`）及调价停用须 `ACTIVE→INACTIVE`，**禁止**软删历史定价行；账单 `definition_id` 须能按主键回查 `type_code` | `ChargeItemDefinitionDomainService#removePricingByInstance`；与 **BR-CHGDEF-QRY-004** 配套 |
 | BR-CHGDEF-QRY-004 | 「当前价」读路径仅 `status_enum=ACTIVE` 且未软删；`findAllDefinitionsByIdIn` 例外（历史 `definition_id` 锚点）；单值择优见 **§6.2** | 调价后 INACTIVE 旧行不得参与新开单取价 |
 
 ### 7.1 索引与查询约定
@@ -731,6 +733,7 @@ ActivityDefinition / MedicationDefinition / DeviceDefinition（目录）
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.1.13 | 2026-11-05 | **BR-CHGDEF-WR-003** / §6.1.10：`removePricingByInstance` 改为 `ACTIVE→INACTIVE`（禁止软删）；事件改 `PriceLineUpdatedEvent`；代码先行回写 |
 | v1.1.12 | 2026-10-06 | §6.1：诊疗目录 `itemTypeCode` 维护页必填、后端有价才验（**BR-CAT-016**） |
 | v1.1.11 | 2026-07-31 | **§1.4**：签发 FIFO 分段挂费须 `selectExecutionPriceLineForChargeDraft(lotNumber)`；有批号禁止跨批号 priority；对齐 **AS-OP-DOR-003 v1.56** / **BR-ORD-016** |
 | v1.1.10 | 2026-07-15 | §1.5 / §4.1：药品/耗材维护态 PURCHASE/SALE 目录文案为采购参考价/零售参考价；批号价为真实进价/售价；增补 `list*LotPrices` 辅读锚点 |

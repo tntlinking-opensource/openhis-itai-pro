@@ -12,6 +12,7 @@ import {
   mapLocationOptionsToCabinetRows,
   prependAllLocationsCabinetOption,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 import { mapGainLossListRowToQueueCard } from '#/api/inventory/warehouse/gain-loss';
 
@@ -56,6 +57,9 @@ export interface PharmacyGainLossListRowDto {
 
 export interface PagePharmacyGainLosssRequest {
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   keyword?: string;
   applyTimeFrom?: string;
@@ -95,6 +99,8 @@ export interface PharmacyGainLossDetailLineDto {
   remake?: string;
   occurrenceTime?: string;
   productCatalog?: { unitBands?: unknown };
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 export interface GetPharmacyGainLossDetailResponse {
@@ -102,6 +108,7 @@ export interface GetPharmacyGainLossDetailResponse {
   statusEnum?: string | number;
   purposeLocationId?: number | string;
   purposeLocationName?: string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   applicantId?: number | string;
   applyTime?: string;
@@ -120,10 +127,12 @@ export interface PharmacyGainLossLineDto {
   price?: number;
   gainLossAmount?: number;
   occurrenceTime?: string;
+  sourceLocationStoreId?: number | string;
 }
 
 export interface CreatePharmacyGainLossRequest {
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: number | string;
   categoryEnum?: string;
   lines: PharmacyGainLossLineDto[];
@@ -137,6 +146,7 @@ export interface CreatePharmacyGainLossResponse {
 export interface UpdatePharmacyGainLossRequest {
   busNo: string;
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: number | string;
   categoryEnum?: string;
   lines: PharmacyGainLossLineDto[];
@@ -309,13 +319,21 @@ export function mapPharmacyGainLossInitToCabinetRows(
 
 export async function pagePharmacyGainLossWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
   pageNo?: number;
   pageSize?: number;
 }): Promise<{ records: Record<string, unknown>[]; total: number }> {
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pagePharmacyGainLosssApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: resolveWorkbenchListPurposeLocationId(params?.purposeLocationId),
     keyword: params?.keyword?.trim() || undefined,
     pageNo: params?.pageNo ?? 1,

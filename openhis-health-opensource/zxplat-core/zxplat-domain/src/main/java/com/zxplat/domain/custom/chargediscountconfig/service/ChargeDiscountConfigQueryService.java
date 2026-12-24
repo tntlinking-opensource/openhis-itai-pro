@@ -35,7 +35,8 @@ import java.util.Set;
 /**
  * 收费折扣配置读侧查询服务（DM-CUS-016 §6.2）。
  *
- * <p>职责：分页维护列表、按 id 加载、有效折扣配置探测、单项&gt;大类命中解析（含批量）。</p>
+ * <p>职责：分页维护列表、按 id 加载、有效折扣配置探测、
+ * <strong>按套餐编号限定</strong>的单项&gt;大类命中解析（含批量，BR-CDC-005）。</p>
  * <p>聚合边界：仅本聚合 {@link ChargeDiscountConfigRepository}；不注入外域 Repository。</p>
  */
 @Service
@@ -89,6 +90,67 @@ public class ChargeDiscountConfigQueryService {
     }
 
     /**
+     * 按套餐名加载指定状态未删行（兼容旧调用）。
+     *
+     * @param packageName 套餐名称
+     * @param statusEnum  状态 code；可空则该名下全部未删
+     * @return 读模型列表；无匹配时为空列表
+     */
+    public List<ChargeDiscountConfigQueryModel> listByPackageName(String packageName, String statusEnum) {
+        // 套餐名为空无法定位
+        if (StringUtils.isEmpty(packageName)) {
+            return List.of();
+        }
+        String name = packageName.trim();
+        List<ChargeDiscountConfig> entities;
+        // 指定状态时只拉该态，避免把历史停用行混进编辑回填
+        if (!StringUtils.isEmpty(statusEnum)) {
+            entities = repository.findByPackageNameAndStatusEnumAndIsDeletedFalse(name, statusEnum.trim());
+        } else {
+            entities = repository.findByPackageNameAndIsDeletedFalse(name);
+        }
+        return this.toQueryModels(entities);
+    }
+
+    /**
+     * 按套餐编号加载未删行（列表/编辑真源：一编号一套餐）。
+     *
+     * @param busNo      套餐 busNo
+     * @param statusEnum 状态 code；可空则该编号下全部未删
+     * @return 读模型列表
+     */
+    public List<ChargeDiscountConfigQueryModel> listByBusNo(String busNo, String statusEnum) {
+        if (StringUtils.isEmpty(busNo)) {
+            return List.of();
+        }
+        String no = busNo.trim();
+        List<ChargeDiscountConfig> entities;
+        if (!StringUtils.isEmpty(statusEnum)) {
+            entities = repository.findByBusNoAndStatusEnumAndIsDeletedFalse(no, statusEnum.trim());
+        } else {
+            entities = repository.findByBusNoAndIsDeletedFalse(no);
+        }
+        return this.toQueryModels(entities);
+    }
+
+    /**
+     * 实体列表转读模型列表。
+     *
+     * @param entities 实体
+     * @return 读模型
+     */
+    private List<ChargeDiscountConfigQueryModel> toQueryModels(List<ChargeDiscountConfig> entities) {
+        List<ChargeDiscountConfigQueryModel> rows = new ArrayList<>();
+        if (entities == null || entities.isEmpty()) {
+            return rows;
+        }
+        for (ChargeDiscountConfig entity : entities) {
+            rows.add(this.toQueryModel(entity));
+        }
+        return rows;
+    }
+
+    /**
      * 是否已配置有效折扣内容（BR-CDC-006 真源）：存在 ≥1 条未删 ACTIVE 配置。
      * 配置本身即开关。
      *
@@ -101,27 +163,37 @@ public class ChargeDiscountConfigQueryService {
     }
 
     /**
-     * 解析单品命中配置：先单项、再大类；均未命中返回 empty（BR-CDC-005）。
+     * 解析单品命中配置：须限定套餐编号；先单项、再大类；均未命中返回 empty（BR-CDC-005）。
+     *
+     * <p>多套餐可配置同一大类/单项；命中键必须落在 {@code packageBusNo} 对应 ACTIVE 行内，
+     * 禁止跨套餐抢占索引导致「已配却未命中」。</p>
      *
      * @param productTable 产品表名
      * @param productId    产品主键
      * @param categoryCode 目录大类码；可空则仅试单项
+     * @param packageBusNo 款员所选套餐 {@code bus_no}；空则零命中
      * @return 命中读模型或 empty
      */
     public Optional<ChargeDiscountConfigQueryModel> resolveDiscountConfigForProduct(
         String productTable,
         Long productId,
-        String categoryCode
+        String categoryCode,
+        String packageBusNo
     ) {
         // 缺表名或产品 id 时无法命中，视为不可打折
         if (StringUtils.isEmpty(productTable) || productId == null) {
             return Optional.empty();
         }
+        // 未选套餐：与收银「未选套餐=正常结算」同口径，禁止悄悄命中任意套餐
+        if (StringUtils.isEmpty(packageBusNo)) {
+            return Optional.empty();
+        }
+        String busNo = packageBusNo.trim();
         String active = ChargeDiscountConfigStatus.ACTIVE.getCode();
-        // 单项优先：同表同 product_id 且 ACTIVE
+        // 单项优先：同套餐 + 同表同 product_id 且 ACTIVE
         Optional<ChargeDiscountConfig> productHit =
-            repository.findFirstByProductTableAndProductIdAndCategoryCodeIsNullAndStatusEnumAndIsDeletedFalse(
-                productTable, productId, active);
+            repository.findFirstByBusNoAndProductTableAndProductIdAndCategoryCodeIsNullAndStatusEnumAndIsDeletedFalse(
+                busNo, productTable, productId, active);
         if (productHit.isPresent()) {
             return Optional.of(this.toQueryModel(productHit.get()));
         }
@@ -129,11 +201,11 @@ public class ChargeDiscountConfigQueryService {
         if (StringUtils.isEmpty(categoryCode)) {
             return Optional.empty();
         }
-        // 大类回落：同表同 category_code 且 ACTIVE
+        // 大类回落：同套餐 + 同表同 category_code 且 ACTIVE
         Optional<ChargeDiscountConfig> categoryHit =
-            repository.findFirstByProductTableAndCategoryCodeAndProductIdIsNullAndStatusEnumAndIsDeletedFalse(
-                productTable, categoryCode.trim(), active);
-        // 大类也未配置 → 不可打折
+            repository.findFirstByBusNoAndProductTableAndCategoryCodeAndProductIdIsNullAndStatusEnumAndIsDeletedFalse(
+                busNo, productTable, categoryCode.trim(), active);
+        // 本套餐大类也未配置 → 不可打折
         if (categoryHit.isEmpty()) {
             return Optional.empty();
         }
@@ -141,21 +213,29 @@ public class ChargeDiscountConfigQueryService {
     }
 
     /**
-     * 批量解析命中，避免收银按行 N+1（算法同 §4.1）。
+     * 批量解析命中（限定套餐编号），避免收银按行 N+1（算法同 BR-CDC-005）。
      *
-     * <p>返回 Map 键为 {@code productTable + "#" + productId}；未命中的产品不出现在 Map 中。</p>
+     * <p>返回 Map 键为 {@code productTable + "#" + productId}；未命中的产品不出现在 Map 中。
+     * 建索引前先按 {@code packageBusNo} 过滤 ACTIVE 行，避免多套餐同大类后写覆盖先写。</p>
      *
-     * @param items 产品行（表+id+可选大类）
-     * @return 命中配置映射
+     * @param items        产品行（表+id+可选大类）
+     * @param packageBusNo 款员所选套餐 {@code bus_no}；空则零命中
+     * @return 命中配置映射（均属该套餐）
      */
     public Map<String, ChargeDiscountConfigQueryModel> mapDiscountConfigsForProducts(
-        List<DiscountProductResolveItem> items
+        List<DiscountProductResolveItem> items,
+        String packageBusNo
     ) {
         Map<String, ChargeDiscountConfigQueryModel> result = new HashMap<>();
         // 空入参直接返回，避免无意义打库
         if (items == null || items.isEmpty()) {
             return result;
         }
+        // 未选套餐：零命中，保证未选套餐=正常结算
+        if (StringUtils.isEmpty(packageBusNo)) {
+            return result;
+        }
+        String busNo = packageBusNo.trim();
 
         Set<String> tables = new HashSet<>();
         for (DiscountProductResolveItem item : items) {
@@ -170,18 +250,22 @@ public class ChargeDiscountConfigQueryService {
             return result;
         }
 
-        // 一次拉回相关表下全部 ACTIVE 配置，内存按单项>大类择优
+        // 一次拉回相关表下全部 ACTIVE 配置，再按本套餐过滤后建索引
         List<ChargeDiscountConfig> candidates = repository.findByProductTableInAndStatusEnumAndIsDeletedFalse(
             tables, ChargeDiscountConfigStatus.ACTIVE.getCode());
 
         Map<String, ChargeDiscountConfig> productRowIndex = new HashMap<>();
         Map<String, ChargeDiscountConfig> categoryRowIndex = new HashMap<>();
         for (ChargeDiscountConfig row : candidates) {
-            // 建单项索引
+            // 非本套餐行不进索引，防止「员工六折/自由打折」盖掉「抹零」等同大类配置
+            if (row == null || StringUtils.isEmpty(row.getBusNo()) || !busNo.equals(row.getBusNo().trim())) {
+                continue;
+            }
+            // 建本套餐单项索引
             if (row.isProductRow()) {
                 productRowIndex.put(this.buildProductKey(row.getProductTable(), row.getProductId()), row);
             } else if (row.isCategoryRow()) {
-                // 建大类索引（与单项并存时由调用侧择优）
+                // 建本套餐大类索引（与单项并存时由下方择优）
                 categoryRowIndex.put(this.buildCategoryKey(row.getProductTable(), row.getCategoryCode()), row);
             }
         }
@@ -193,7 +277,7 @@ public class ChargeDiscountConfigQueryService {
             }
             String productKey = this.buildProductKey(item.getProductTable(), item.getProductId());
             ChargeDiscountConfig hit = productRowIndex.get(productKey);
-            // 单项未命中且带大类码时回落大类
+            // 单项未命中且带大类码时回落本套餐大类
             if (hit == null && !StringUtils.isEmpty(item.getCategoryCode())) {
                 hit = categoryRowIndex.get(
                     this.buildCategoryKey(item.getProductTable(), item.getCategoryCode().trim()));
@@ -216,6 +300,15 @@ public class ChargeDiscountConfigQueryService {
         return (root, cq, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+            // 按套餐名模糊过滤
+            if (!StringUtils.isEmpty(query.getPackageName())) {
+                String packagePattern = "%" + query.getPackageName().trim() + "%";
+                predicates.add(cb.like(root.get(FieldNameConstants.PACKAGE_NAME), packagePattern));
+            }
+            // 按方案过滤
+            if (!StringUtils.isEmpty(query.getSchemeEnum())) {
+                predicates.add(cb.equal(root.get(FieldNameConstants.SCHEME_ENUM), query.getSchemeEnum()));
+            }
             // 按产品表过滤（配置页目录 Tab）
             if (!StringUtils.isEmpty(query.getProductTable())) {
                 predicates.add(cb.equal(root.get(FieldNameConstants.PRODUCT_TABLE), query.getProductTable()));
@@ -228,16 +321,17 @@ public class ChargeDiscountConfigQueryService {
             if (query.getOrgId() != null) {
                 predicates.add(cb.equal(root.get(FieldNameConstants.ORG_ID), query.getOrgId()));
             }
-            // 行形态：大类=product_id 空；单项=category_code 空（不依赖 scope 列）
+            // 行形态：大类=product_id 空；单项=category_code 空
             if (ChargeDiscountConfigConstants.ROW_SHAPE_CATEGORY.equals(query.getRowShape())) {
                 predicates.add(cb.isNull(root.get(FieldNameConstants.PRODUCT_ID)));
             } else if (ChargeDiscountConfigConstants.ROW_SHAPE_PRODUCT.equals(query.getRowShape())) {
                 predicates.add(cb.isNull(root.get(FieldNameConstants.CATEGORY_CODE)));
             }
-            // 关键字：匹配大类码或备注
+            // 关键字：匹配大类码、备注或套餐名
             if (!StringUtils.isEmpty(query.getKeyword())) {
                 String pattern = "%" + query.getKeyword().trim() + "%";
                 predicates.add(cb.or(
+                    cb.like(root.get(FieldNameConstants.PACKAGE_NAME), pattern),
                     cb.like(root.get(FieldNameConstants.CATEGORY_CODE), pattern),
                     cb.like(root.get(FieldNameConstants.REMARK), pattern)
                 ));
@@ -255,10 +349,14 @@ public class ChargeDiscountConfigQueryService {
     private ChargeDiscountConfigQueryModel toQueryModel(ChargeDiscountConfig entity) {
         ChargeDiscountConfigQueryModel model = new ChargeDiscountConfigQueryModel();
         model.setId(entity.getId());
+        model.setBusNo(entity.getBusNo());
+        model.setPackageName(entity.getPackageName());
+        model.setSchemeEnum(entity.getSchemeEnum());
         model.setProductTable(entity.getProductTable());
         model.setCategoryCode(entity.getCategoryCode());
         model.setProductId(entity.getProductId());
         model.setDiscountRate(entity.getDiscountRate());
+        model.setDiscountAmount(entity.getDiscountAmount());
         model.setStatusEnum(entity.getStatusEnum());
         model.setRemark(entity.getRemark());
         model.setOrgId(entity.getOrgId());

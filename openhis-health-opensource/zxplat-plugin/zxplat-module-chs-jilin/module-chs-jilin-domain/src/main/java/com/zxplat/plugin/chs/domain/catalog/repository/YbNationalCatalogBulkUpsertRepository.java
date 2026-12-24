@@ -10,6 +10,7 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 
 import com.zxplat.plugin.chs.domain.catalog.command.UpsertNationalCatalogRowCommand;
 import com.zxplat.plugin.chs.domain.catalog.support.CatalogRowFieldNormalizer;
+import com.zxplat.plugin.chs.domain.catalog.support.NationalCatalog1305FieldExtractor;
 import com.zxplat.plugin.chs.domain.catalog.support.NationalCatalogPackFieldExtractor;
 import com.zxplat.framework.core.infrastructure.id.SnowflakeIdGenerator;
 import lombok.RequiredArgsConstructor;
@@ -35,9 +36,11 @@ public class YbNationalCatalogBulkUpsertRepository {
             chrgitm_lv, lmt_used_flag, begndate, enddate, vali_flag,
             spec, dosform, aprvno, prodentp_name, pinyin, raw_json,
             min_pac_cnt, min_pacunt, min_prepunt, min_prcunt,
+            med_serv_pric_unit, med_serv_pric_unit_name, med_serv_item_desc,
+            med_serv_excluded, med_serv_connotation, med_serv_category, med_serv_proj_note,
             source_infno, updt_time,
             created_at, updated_at, created_by, updated_by, is_deleted
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,false)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,false)
         """;
 
     private static final String UPSERT_FILE_PACKAGE = INSERT_FILE_PACKAGE + """
@@ -61,6 +64,13 @@ public class YbNationalCatalogBulkUpsertRepository {
             min_pacunt = EXCLUDED.min_pacunt,
             min_prepunt = EXCLUDED.min_prepunt,
             min_prcunt = EXCLUDED.min_prcunt,
+            med_serv_pric_unit = EXCLUDED.med_serv_pric_unit,
+            med_serv_pric_unit_name = EXCLUDED.med_serv_pric_unit_name,
+            med_serv_item_desc = EXCLUDED.med_serv_item_desc,
+            med_serv_excluded = EXCLUDED.med_serv_excluded,
+            med_serv_connotation = EXCLUDED.med_serv_connotation,
+            med_serv_category = EXCLUDED.med_serv_category,
+            med_serv_proj_note = EXCLUDED.med_serv_proj_note,
             source_infno = EXCLUDED.source_infno,
             updt_time = EXCLUDED.updt_time,
             updated_at = EXCLUDED.updated_at,
@@ -74,9 +84,11 @@ public class YbNationalCatalogBulkUpsertRepository {
             chrgitm_lv, lmt_used_flag, begndate, enddate, vali_flag,
             spec, dosform, aprvno, prodentp_name, pinyin, raw_json,
             min_pac_cnt, min_pacunt, min_prepunt, min_prcunt,
+            med_serv_pric_unit, med_serv_pric_unit_name, med_serv_item_desc,
+            med_serv_excluded, med_serv_connotation, med_serv_category, med_serv_proj_note,
             source_infno, updt_time,
             created_at, updated_at, created_by, updated_by, is_deleted
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,false)
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,false)
         ON CONFLICT (contract_id, list_type, hilist_code, tenant_id)
             WHERE is_deleted = false AND source_line_no IS NULL
         DO UPDATE SET
@@ -96,6 +108,13 @@ public class YbNationalCatalogBulkUpsertRepository {
             min_pacunt = EXCLUDED.min_pacunt,
             min_prepunt = EXCLUDED.min_prepunt,
             min_prcunt = EXCLUDED.min_prcunt,
+            med_serv_pric_unit = EXCLUDED.med_serv_pric_unit,
+            med_serv_pric_unit_name = EXCLUDED.med_serv_pric_unit_name,
+            med_serv_item_desc = EXCLUDED.med_serv_item_desc,
+            med_serv_excluded = EXCLUDED.med_serv_excluded,
+            med_serv_connotation = EXCLUDED.med_serv_connotation,
+            med_serv_category = EXCLUDED.med_serv_category,
+            med_serv_proj_note = EXCLUDED.med_serv_proj_note,
             source_infno = EXCLUDED.source_infno,
             updt_time = EXCLUDED.updt_time,
             updated_at = EXCLUDED.updated_at,
@@ -253,6 +272,21 @@ public class YbNationalCatalogBulkUpsertRepository {
             pack.minPrepunt(), CatalogRowFieldNormalizer.LEN_MIN_PREPUNT));
         ps.setString(i++, CatalogRowFieldNormalizer.truncateVarchar(
             pack.minPrcunt(), CatalogRowFieldNormalizer.LEN_MIN_PRCUNT));
+        NationalCatalog1305FieldExtractor.ServiceFields medServ = resolveMedServFields(row);
+        ps.setString(i++, CatalogRowFieldNormalizer.truncateVarchar(
+            medServ.pricUnit(), CatalogRowFieldNormalizer.LEN_MED_SERV_PRIC_UNIT));
+        ps.setString(i++, CatalogRowFieldNormalizer.truncateVarchar(
+            medServ.pricUnitName(), CatalogRowFieldNormalizer.LEN_MED_SERV_PRIC_UNIT_NAME));
+        ps.setString(i++, CatalogRowFieldNormalizer.truncateVarchar(
+            medServ.itemDesc(), CatalogRowFieldNormalizer.LEN_MED_SERV_ITEM_DESC));
+        ps.setString(i++, CatalogRowFieldNormalizer.truncateVarchar(
+            medServ.excluded(), CatalogRowFieldNormalizer.LEN_MED_SERV_EXCLUDED));
+        ps.setString(i++, CatalogRowFieldNormalizer.truncateVarchar(
+            medServ.connotation(), CatalogRowFieldNormalizer.LEN_MED_SERV_CONNOTATION));
+        ps.setString(i++, CatalogRowFieldNormalizer.truncateVarchar(
+            medServ.category(), CatalogRowFieldNormalizer.LEN_MED_SERV_CATEGORY));
+        ps.setString(i++, CatalogRowFieldNormalizer.truncateVarchar(
+            medServ.projNote(), CatalogRowFieldNormalizer.LEN_MED_SERV_PROJ_NOTE));
         ps.setString(i++, row.getSourceInfno());
         ps.setTimestamp(i++, toTimestamp(row.getUpdtTime()));
         ps.setTimestamp(i++, Timestamp.valueOf(now));
@@ -277,6 +311,27 @@ public class YbNationalCatalogBulkUpsertRepository {
                 row.getMinPrcunt());
         }
         return NationalCatalogPackFieldExtractor.fromRawJson(row.getRawJson());
+    }
+
+    private static NationalCatalog1305FieldExtractor.ServiceFields resolveMedServFields(
+            UpsertNationalCatalogRowCommand row) {
+        if (row.getMedServPricUnit() != null
+            || row.getMedServPricUnitName() != null
+            || row.getMedServItemDesc() != null
+            || row.getMedServExcluded() != null
+            || row.getMedServConnotation() != null
+            || row.getMedServCategory() != null
+            || row.getMedServProjNote() != null) {
+            return new NationalCatalog1305FieldExtractor.ServiceFields(
+                row.getMedServPricUnit(),
+                row.getMedServPricUnitName(),
+                row.getMedServItemDesc(),
+                row.getMedServExcluded(),
+                row.getMedServConnotation(),
+                row.getMedServCategory(),
+                row.getMedServProjNote());
+        }
+        return NationalCatalog1305FieldExtractor.fromRawJson(row.getRawJson());
     }
 
     /** {@link java.time.LocalDate} 转 {@link java.sql.Date} */

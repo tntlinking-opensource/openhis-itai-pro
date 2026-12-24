@@ -13,12 +13,10 @@ import type {
   NurseWorkloadQueryFilter,
 } from '#/api/report/nurse-workload';
 
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import { computed, reactive, ref, watch } from 'vue';
 
 import { Download } from '@element-plus/icons-vue';
-import { ElButton, ElMessage, ElPagination, ElTabPane, ElTabs } from 'element-plus';
+import { ElButton, ElMessage, ElTabPane, ElTabs } from 'element-plus';
 
 import {
   exportNurseWorkloadDetailApi,
@@ -33,6 +31,8 @@ import { useRequest } from '#/hooks/use-request';
 import { buildExcelExportColumns } from '#/utils/export/build-excel-export-columns';
 import { downloadBinaryExportFile } from '#/utils/export/download-binary-export';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import { ReportPageFooter } from '#/views/report/shared';
+import ReportSchemaElTable from '#/views/report/shared/components/report-schema-el-table.vue';
 import { fmtReportNumber, fmtReportPurchaseMoney } from '#/views/report/shared/report-format';
 
 import { formatChipQuantity, type NurseConsumableItemChip } from './nurse-workload-card-data';
@@ -341,13 +341,20 @@ async function handleExportDetail() {
 function handleMainTabChange() {
   detailPage.pageNo = 1;
   void loadDetailPage();
-  // 切 Tab 后表体容器可能重挂，补一次量高
-  void nextTick(() => {
-    updateDetailTableHeight();
-  });
 }
 
 /** 明细翻页。 */
+/** 当前 Tab 明细分页总数（对齐 ReportPageFooter）。 */
+const detailFooterPagerTotal = computed(() =>
+  mainTab.value === NURSE_MAIN_TAB_EXECUTION
+    ? executionDetailTotal.value
+    : consumableDetailTotal.value,
+);
+
+const detailFooterSummary = computed(() => [
+  { label: '共', value: `${detailFooterPagerTotal.value} 条` },
+]);
+
 function handleCurrentPageChange(page: number) {
   detailPage.pageNo = page;
   void loadDetailPage();
@@ -359,54 +366,6 @@ function handlePageSizeChange(size: number) {
   detailPage.pageNo = 1;
   void loadDetailPage();
 }
-
-/** 明细表容器：用于量高，把下方空白吃进表体。 */
-const tableWrapRef = ref<HTMLElement | null>(null);
-/** 传给 TableLayout 的固定表高（弹层少行也要撑满，不能只用 maxHeight）。 */
-const detailTableHeight = ref(280);
-let tableWrapResizeObserver: null | ResizeObserver = null;
-
-/**
- * 按 Tabs 内容区剩余高度回填表格 height，避免下方大块空白。
- */
-function updateDetailTableHeight() {
-  const wrap = tableWrapRef.value;
-  if (!wrap) {
-    return;
-  }
-  const tabsHeader = wrap.querySelector('.el-tabs__header');
-  let headerHeight = 40;
-  if (tabsHeader instanceof HTMLElement) {
-    headerHeight = tabsHeader.offsetHeight + 8;
-  }
-  const nextHeight = Math.floor(wrap.clientHeight - headerHeight);
-  // 保底可读高度，避免首帧未布局时写成过小值
-  if (nextHeight >= 160) {
-    detailTableHeight.value = nextHeight;
-  }
-}
-
-/**
- * 监听明细容器尺寸变化并回填表高。
- */
-function bindTableWrapHeightObserver() {
-  tableWrapResizeObserver?.disconnect();
-  tableWrapResizeObserver = null;
-  updateDetailTableHeight();
-  const wrap = tableWrapRef.value;
-  if (!wrap || typeof ResizeObserver === 'undefined') {
-    return;
-  }
-  tableWrapResizeObserver = new ResizeObserver(() => {
-    updateDetailTableHeight();
-  });
-  tableWrapResizeObserver.observe(wrap);
-}
-
-onBeforeUnmount(() => {
-  tableWrapResizeObserver?.disconnect();
-  tableWrapResizeObserver = null;
-});
 
 const detailLoading = computed(
   () =>
@@ -425,20 +384,11 @@ watch(
       consumableDetailTotal.value = 0;
       detailPage.pageNo = 1;
       mainTab.value = NURSE_MAIN_TAB_EXECUTION;
-      tableWrapResizeObserver?.disconnect();
-      tableWrapResizeObserver = null;
       return;
     }
     // 打开或切换护士：须拉当前 Tab 明细（含首次挂载时 visible 已为 true 的场景）
     detailPage.pageNo = 1;
     void loadDetailPage();
-    // 弹窗定高后下一帧再量表高，把下方空白吃进表体
-    void nextTick(() => {
-      bindTableWrapHeightObserver();
-      window.setTimeout(() => {
-        updateDetailTableHeight();
-      }, 80);
-    });
   },
   // immediate：父级 v-if 首次挂载时 model 可能已是 true，无 change 也要加载
   { immediate: true },
@@ -513,61 +463,43 @@ watch(
           </ElButton>
         </div>
 
-        <div ref="tableWrapRef" class="nurse-workload-nurse-detail__table-wrap">
+        <div class="nurse-workload-nurse-detail__table-wrap">
           <ElTabs
             v-model="mainTab"
             class="nurse-workload-nurse-detail__tabs"
             @tab-change="handleMainTabChange"
           >
             <ElTabPane label="诊疗执行" :name="NURSE_MAIN_TAB_EXECUTION">
-              <TableLayout
-                :table-data="executionDetailRows"
+              <ReportSchemaElTable
+                :data="executionDetailRows"
                 :loading="executionDetailLoading"
-                :total="executionDetailTotal"
-                :query-params="{}"
-                :form-items="[]"
-                :table-columns="executionDetailColumns"
-                :table-height="detailTableHeight"
-                :show-top-query="false"
-                :show-pagination="false"
+                :columns="executionDetailColumns"
+                height="100%"
                 row-key="procedureId"
-                border
-                stripe
               />
             </ElTabPane>
             <ElTabPane label="耗材使用" :name="NURSE_MAIN_TAB_CONSUMABLE">
-              <TableLayout
-                :table-data="consumableDetailRows"
+              <ReportSchemaElTable
+                :data="consumableDetailRows"
                 :loading="consumableDetailLoading"
-                :total="consumableDetailTotal"
-                :query-params="{}"
-                :form-items="[]"
-                :table-columns="consumableDetailColumns"
-                :table-height="detailTableHeight"
-                :show-top-query="false"
-                :show-pagination="false"
+                :columns="consumableDetailColumns"
+                height="100%"
                 row-key="dispenseId"
-                border
-                stripe
               />
             </ElTabPane>
           </ElTabs>
         </div>
 
-        <div class="nurse-workload-nurse-detail__pager">
-          <ElPagination
-            :current-page="detailPage.pageNo"
-            :page-size="detailPage.pageSize"
-            :page-sizes="[10, 20, 50]"
-            :total="
-              mainTab === NURSE_MAIN_TAB_EXECUTION ? executionDetailTotal : consumableDetailTotal
-            "
-            background
-            layout="total, sizes, prev, pager, next"
-            @size-change="handlePageSizeChange"
-            @current-change="handleCurrentPageChange"
-          />
-        </div>
+        <ReportPageFooter
+          class="nurse-workload-nurse-detail__pager"
+          :summary-items="detailFooterSummary"
+          :current-page="detailPage.pageNo"
+          :page-size="detailPage.pageSize"
+          :total="detailFooterPagerTotal"
+          :page-sizes="[10, 20, 50]"
+          @size-change="handlePageSizeChange"
+          @current-change="handleCurrentPageChange"
+        />
       </div>
     </div>
   </AppDialog>
@@ -694,20 +626,19 @@ watch(
 
 .nurse-workload-nurse-detail__tabs :deep(.el-tabs__body),
 .nurse-workload-nurse-detail__tabs :deep(.el-tab-pane) {
+  display: flex;
   height: 100%;
+  min-height: 0;
+  flex-direction: column;
 }
 
-.nurse-workload-nurse-detail__tabs :deep(.table-layout),
-.nurse-workload-nurse-detail__tabs :deep(.table-layout-container),
-.nurse-workload-nurse-detail__tabs :deep(.table-body) {
-  height: 100%;
+.nurse-workload-nurse-detail__tabs :deep(.el-tab-pane) > * {
+  flex: 1 1 auto;
   min-height: 0;
 }
 
 .nurse-workload-nurse-detail__pager {
-  display: flex;
   flex-shrink: 0;
-  justify-content: flex-end;
 }
 </style>
 

@@ -70,7 +70,8 @@ import lombok.RequiredArgsConstructor;
  * {@link com.zxplat.domain.application.report.nurseworkload.support.NurseWorkloadLoader} 预解析写入 query（B.6.4），
  * 见 DM-WKF-007 §6.2.20～6.2.22。</p>
  *
- * <p>与 {@code AS-OP-DOR-003} IF-DOR-11 对齐：提供同就诊候选库位上的耗材发放预占行批量加载（状态列为字符串码）。</p>
+ * <p>与 {@code AS-OP-DOR-003} IF-DOR-11 对齐：候选库位上耗材发放预占批量加载（状态码字符串；
+ * 草稿须 {@code now &lt; limitTime}、待发一直占，见 {@link #listDeviceDispensesForOrderCatalogOccupancy} / BR-DD-QRY-003）。</p>
  *
  * <p>库房期初期末明细耗材发退药批量读见 {@link #listDeviceDispensesByLocationAndDispenseWindow}（**AS-INV-RPT-001**）。</p>
  */
@@ -250,9 +251,9 @@ public class DeviceDispenseQueryService {
     /**
      * 医嘱开立目录：候选库位与目录耗材定义交集下，处于草稿/待发的发放数量行（IF-DOR-11 预减口径，不限就诊）。
      *
-     * <p><strong>与药品差异</strong>：耗材待发预占<strong>不</strong>按 {@code limitTime} 过期释放；
-     * 只要仍为 {@code DRAFT}/{@code PREPARATION} 且未逻辑删除，一直计入占用，直至护士执行推进或签退/取消释放
-     * （避免预占过期后后开患者扣光签发批号、先开未执行患者护士站报库存不足）。药品侧仍为约 24h 窗，见
+     * <p><strong>时间窗（BR-DD-QRY-003）</strong>：{@code DRAFT} 须 {@code now &lt; limitTime}（落库约 2h，与药品草稿同窗）；
+     * {@code PREPARATION} <strong>不</strong>按 {@code limitTime} 过期，一直计入占用直至护士执行推进或签退/取消释放
+     * （避免待发过期后后开患者扣光签发批号）。药品侧待发仍约 24h 窗，见
      * {@code MedicationDispenseQueryService#listMedicationDispensesForOrderCatalogOccupancy}。</p>
      *
      * @param candidateLocationIds   候选库房库位 id 列表
@@ -270,19 +271,24 @@ public class DeviceDispenseQueryService {
         if (deviceDefinitionIds == null || deviceDefinitionIds.isEmpty()) {
             return result;
         }
-        List<String> occupancyStatusCodes = new ArrayList<>();
-        // Loop：遍历枚举集合，提取状态码构建 IN 条件（仅草稿/待配药）
-        for (DispenseStatus statusEnum : DoctorStationOrderCatalogConstants.DISPENSE_OCCUPANCY_STATUSES_FOR_ORDER_CATALOG) {
-            occupancyStatusCodes.add(statusEnum.getCode());
-        }
-        // Pre：耗材预占不过期——故意不施加 now < limitTime（药品侧仍有该窗）
+        LocalDateTime now = LocalDateTime.now();
+        String draftStatusCode = DispenseStatus.DRAFT.getCode();
+        String preparationStatusCode = DispenseStatus.PREPARATION.getCode();
+        // Pre：草稿须未过 limitTime；待发不过期——与药品「待发也按 limitTime」分流
         Specification<DeviceDispense> specification = (root, cq, cb) -> {
-            List<jakarta.persistence.criteria.Predicate> predicates = new ArrayList<>();
+            List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
             predicates.add(root.get(FieldNameConstants.LOCATION_ID).in(candidateLocationIds));
             predicates.add(root.get(FieldNameConstants.DEVICE_DEF_ID).in(deviceDefinitionIds));
-            predicates.add(root.get(FieldNameConstants.STATUS_ENUM).in(occupancyStatusCodes));
-            return cb.and(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
+            // 草稿占用：状态=DRAFT 且 limitTime 仍大于当前时刻（约 2h 窗）
+            Predicate draftOccupying = cb.and(
+                cb.equal(root.get(FieldNameConstants.STATUS_ENUM), draftStatusCode),
+                cb.greaterThan(root.get(FieldNameConstants.LIMIT_TIME), now));
+            // 待发占用：状态=PREPARATION 即计入，不看 limitTime
+            Predicate preparationOccupying =
+                cb.equal(root.get(FieldNameConstants.STATUS_ENUM), preparationStatusCode);
+            predicates.add(cb.or(draftOccupying, preparationOccupying));
+            return cb.and(predicates.toArray(new Predicate[0]));
         };
         List<DeviceDispense> rows = deviceDispenseRepository.findAll(specification);
         // Loop：遍历占用行，逐条装配为订单目录占用模型
@@ -706,6 +712,10 @@ public class DeviceDispenseQueryService {
             List<jakarta.persistence.criteria.Predicate> predicates = new ArrayList<>();
             predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
             predicates.add(cb.equal(root.get(FieldNameConstants.LOCATION_ID), query.getLocationId()));
+            if (query.getLocationStoreId() != null) {
+                predicates.add(cb.equal(
+                    root.get(FieldNameConstants.LOCATION_STORE_ID), query.getLocationStoreId()));
+            }
             predicates.add(root.get(FieldNameConstants.STATUS_ENUM).in(statusCodes));
             if (query.getDispenseWindowStartInclusive() != null || query.getDispenseWindowEndInclusive() != null) {
                 predicates.add(cb.isNotNull(root.get(FieldNameConstants.DISPENSE_TIME)));
@@ -848,6 +858,13 @@ public class DeviceDispenseQueryService {
         model.setDeviceReqId(row.getDeviceReqId());
         model.setBasedOnId(row.getBasedOnId());
         model.setLotNumber(row.getLotNumber());
+        // Asm：行数量供护士站/医技侧栏按发放行拆卡展示（FIFO 多批）
+        model.setQuantity(row.getQuantity());
+        // Asm：执行人/时间供护士站耗材使用列表展示
+        model.setPerformerId(row.getPerformerId());
+        model.setPreparerId(row.getPreparerId());
+        model.setDispenseTime(row.getDispenseTime());
+        model.setPrepareTime(row.getPrepareTime());
         return model;
     }
 
@@ -1015,12 +1032,14 @@ public class DeviceDispenseQueryService {
         if (query != null && query.getCachedNurseConsumableCandidatesForRequest() != null) {
             return this.castNurseConsumableCandidateCache(query.getCachedNurseConsumableCandidatesForRequest());
         }
-        // Gate：Support 未写入 scope 或日期无效时直接空集
-        if (query == null
-            || query.getDateFrom() == null
-            || query.getDateTo() == null
-            || query.getResolvedEncounterScope() == null
-            || query.getResolvedEncounterScope().isEmpty()) {
+        // Gate：日期无效，或既无 class 又无显式 scope 时直接空集（class EXISTS 优先于巨型 IN）
+        if (query == null || query.getDateFrom() == null || query.getDateTo() == null) {
+            return this.storeNurseConsumableCandidateCache(query, Collections.emptyList());
+        }
+        boolean hasClassCode = !StringUtils.isEmpty(query.getResolvedEncounterClassCode());
+        boolean hasScope = query.getResolvedEncounterScope() != null
+            && !query.getResolvedEncounterScope().isEmpty();
+        if (!hasClassCode && !hasScope) {
             return this.storeNurseConsumableCandidateCache(query, Collections.emptyList());
         }
         // Gate：默认登录科室下无护士时直接空集，禁止回落全院
@@ -1050,14 +1069,7 @@ public class DeviceDispenseQueryService {
         if (dataPredicate != null) {
             dataQuery.where(dataPredicate);
         }
-        Boolean deductEnabled = null;
-        if (query != null) {
-            deductEnabled = query.getDeviceAutoInventoryDeductEnabled();
-        }
-        Expression<LocalDateTime> businessTime =
-            NurseWorkloadDeviceDispenseReportCriteriaSupport.resolveBusinessTimeExpression(
-                dataRoot, cb, deductEnabled);
-        dataQuery.orderBy(cb.desc(businessTime));
+        // 库内不 ORDER BY：大窗结果集由 store 缓存前内存按业务时间倒序，避免 DB 排序拖垮住院月窗
         return this.entityManager.createQuery(dataQuery).getResultList();
     }
 
@@ -1604,17 +1616,17 @@ public class DeviceDispenseQueryService {
         // Gate：合并键字段必非空
         predicates.add(cb.isNotNull(root.get(FieldNameConstants.ENCOUNTER_ID)));
         predicates.add(cb.isNotNull(root.get(FieldNameConstants.DEVICE_DEF_ID)));
-        // Asm：仅投影分组键；计数取结果条数（同 SupplyRequest 按 bus_no 分组分页口径）
-        keyCq.multiselect(
-            root.get(FieldNameConstants.ENCOUNTER_ID),
-            root.get(FieldNameConstants.DEVICE_DEF_ID),
-            root.get(FieldNameConstants.UNIT_CODE));
+        // Asm：仅投影字面量 1；计数取结果条数（禁 countDistinct(concat)；少拉分组键列）
+        keyCq.multiselect(cb.literal(1));
         keyCq.where(cb.and(predicates.toArray(new Predicate[0])));
         keyCq.groupBy(
             root.get(FieldNameConstants.ENCOUNTER_ID),
             root.get(FieldNameConstants.DEVICE_DEF_ID),
             root.get(FieldNameConstants.UNIT_CODE));
-        List<Object[]> keyRows = this.entityManager.createQuery(keyCq).getResultList();
+        TypedQuery<Object[]> typed = this.entityManager.createQuery(keyCq);
+        typed.setHint("org.hibernate.readOnly", true);
+        typed.setHint("org.hibernate.fetchSize", 1000);
+        List<Object[]> keyRows = typed.getResultList();
         if (keyRows == null) {
             return 0L;
         }
@@ -1877,6 +1889,10 @@ public class DeviceDispenseQueryService {
                 predicates.add(root.get(FieldNameConstants.LOCATION_ID).in(safeQuery.getResolvedLocationIds()));
             }
         }
+        if (safeQuery.getLocationStoreId() != null) {
+            predicates.add(cb.equal(
+                root.get(FieldNameConstants.LOCATION_STORE_ID), safeQuery.getLocationStoreId()));
+        }
         if (safeQuery.getResolvedDeviceDefIds() != null) {
             if (safeQuery.getResolvedDeviceDefIds().isEmpty()) {
                 predicates.add(cb.disjunction());
@@ -1943,6 +1959,7 @@ public class DeviceDispenseQueryService {
         model.setEncounterId(row.getEncounterId());
         model.setPatientId(row.getPatientId());
         model.setLocationId(row.getLocationId());
+        model.setLocationStoreId(row.getLocationStoreId());
         model.setStatusEnum(row.getStatusEnum());
         model.setUnitCode(row.getUnitCode());
         model.setQuantity(this.resolveNurseConsumableQuantity(row));

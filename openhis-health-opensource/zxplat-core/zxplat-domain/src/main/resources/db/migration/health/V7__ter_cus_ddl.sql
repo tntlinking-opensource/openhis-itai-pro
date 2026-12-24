@@ -910,6 +910,7 @@ CREATE TABLE IF NOT EXISTS "public"."doc_inventory_item_snapshot" (
     "medication_category_code" varchar(64),
     "device_category_code" varchar(64),
     "dose_form_code" varchar(64),
+    "location_store_id" int8,
     "created_at" timestamptz(6) NOT NULL,
     "updated_at" timestamptz(6),
     "created_by" int8,
@@ -957,6 +958,7 @@ COMMENT ON COLUMN doc_inventory_item_snapshot.chrgitm_lv IS '医保等级码';
 COMMENT ON COLUMN doc_inventory_item_snapshot.medication_category_code IS '药品分类编码';
 COMMENT ON COLUMN doc_inventory_item_snapshot.device_category_code IS '耗材分类编码';
 COMMENT ON COLUMN doc_inventory_item_snapshot.dose_form_code IS '剂型编码';
+COMMENT ON COLUMN doc_inventory_item_snapshot.location_store_id IS '货位标识（adm_location.id，形态 STORE；与现库 wkf_inventory_item.location_store_id 对齐）';
 COMMENT ON COLUMN doc_inventory_item_snapshot.created_at IS '创建时间';
 COMMENT ON COLUMN doc_inventory_item_snapshot.updated_at IS '最后更新时间';
 COMMENT ON COLUMN doc_inventory_item_snapshot.created_by IS '创建人';
@@ -1200,25 +1202,39 @@ CREATE TABLE IF NOT EXISTS "public"."cus_charge_discount_config" (
     "status_enum" varchar(64) NOT NULL,
     "remark" varchar(512),
     "org_id" int8,
+    "package_name" varchar(128),
+    "scheme_enum" varchar(64),
+    "discount_amount" numeric(18, 2),
+    "bus_no" varchar(64),
     CONSTRAINT "cus_charge_discount_config_pkey" PRIMARY KEY ("id")
 );
 
-COMMENT ON TABLE cus_charge_discount_config IS '收费折扣配置：三大目录可打折大类/单项；能力门控统计 ACTIVE 未删行';
+COMMENT ON TABLE cus_charge_discount_config IS '收费折扣配置：套餐+方案+三大目录大类/单项；仅 ACTIVE 参与使用';
 COMMENT ON COLUMN cus_charge_discount_config.product_table IS '三大目录表名：med_medication_definition / wkf_activity_definition / adm_device_definition';
 COMMENT ON COLUMN cus_charge_discount_config.category_code IS '大类行必填；单项行必须空；码表随 product_table';
 COMMENT ON COLUMN cus_charge_discount_config.product_id IS '单项行必填；大类行必须空';
-COMMENT ON COLUMN cus_charge_discount_config.discount_rate IS '折后占原价比例 (0,1]；有值=固定率；空=款员定率';
+COMMENT ON COLUMN cus_charge_discount_config.discount_rate IS '固定折扣方案必填 (0,1]；自由折扣/金额类方案必须空';
 COMMENT ON COLUMN cus_charge_discount_config.status_enum IS 'ACTIVE / INACTIVE；仅 ACTIVE 参与命中与能力门控';
 COMMENT ON COLUMN cus_charge_discount_config.remark IS '配置说明';
 COMMENT ON COLUMN cus_charge_discount_config.org_id IS '预留院区；首版可空=租户全院';
+COMMENT ON COLUMN cus_charge_discount_config.package_name IS '折扣套餐名称；同套餐多行共用';
+COMMENT ON COLUMN cus_charge_discount_config.scheme_enum IS '套餐方案：FIXED_RATE/FREE_RATE/FIXED_AMOUNT/FREE_AMOUNT';
+COMMENT ON COLUMN cus_charge_discount_config.discount_amount IS '固定金额方案必填；其余方案必须空';
+COMMENT ON COLUMN cus_charge_discount_config.bus_no IS '折扣套餐业务编号 CDC+8位序号；同套餐多行共用；列表编号展示';
 
-CREATE UNIQUE INDEX IF NOT EXISTS "uk_cus_cdc_category_active"
-    ON "public"."cus_charge_discount_config" ("product_table", "category_code")
-    WHERE "is_deleted" = false AND "product_id" IS NULL AND "category_code" IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "uk_cus_cdc_pkg_category_active"
+    ON "public"."cus_charge_discount_config" ("package_name", "product_table", "category_code")
+    WHERE "is_deleted" = false
+      AND "status_enum" = 'ACTIVE'
+      AND "product_id" IS NULL
+      AND "category_code" IS NOT NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS "uk_cus_cdc_product_active"
-    ON "public"."cus_charge_discount_config" ("product_table", "product_id")
-    WHERE "is_deleted" = false AND "category_code" IS NULL AND "product_id" IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS "uk_cus_cdc_pkg_product_active"
+    ON "public"."cus_charge_discount_config" ("package_name", "product_table", "product_id")
+    WHERE "is_deleted" = false
+      AND "status_enum" = 'ACTIVE'
+      AND "category_code" IS NULL
+      AND "product_id" IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS "idx_cus_cdc_status_active"
     ON "public"."cus_charge_discount_config" ("status_enum")
@@ -1227,3 +1243,58 @@ CREATE INDEX IF NOT EXISTS "idx_cus_cdc_status_active"
 CREATE INDEX IF NOT EXISTS "idx_cus_cdc_product_table"
     ON "public"."cus_charge_discount_config" ("product_table")
     WHERE "is_deleted" = false;
+
+CREATE INDEX IF NOT EXISTS "idx_cus_cdc_package_name"
+    ON "public"."cus_charge_discount_config" ("package_name")
+    WHERE "is_deleted" = false;
+
+CREATE INDEX IF NOT EXISTS "idx_cus_cdc_scheme_enum"
+    ON "public"."cus_charge_discount_config" ("scheme_enum")
+    WHERE "is_deleted" = false;
+
+CREATE INDEX IF NOT EXISTS "idx_cus_cdc_bus_no"
+    ON "public"."cus_charge_discount_config" ("bus_no")
+    WHERE "is_deleted" = false;
+
+-- =============================================================================
+-- squash: cus_kind_def_org（DM-CUS-016 / AS-BAS-CFG-002；终态自 V102+V103，无 doc_kind_def）
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS "public"."cus_kind_def_org" (
+    "id" int8 NOT NULL,
+    "tenant_id" int8 NOT NULL,
+    "created_at" timestamptz NOT NULL,
+    "updated_at" timestamptz NOT NULL,
+    "created_by" int8,
+    "updated_by" int8,
+    "is_deleted" bool NOT NULL DEFAULT false,
+    "deleted_at" timestamptz,
+    "deleted_by" int8,
+    "version" int4 NOT NULL DEFAULT 0,
+    "org_id" int8 NOT NULL,
+    "doc_kind_code" varchar(32) NOT NULL,
+    "label" varchar(64) NOT NULL,
+    "ui_key" varchar(64),
+    "sort_no" int4 NOT NULL DEFAULT 100,
+    "is_default" bool NOT NULL DEFAULT false,
+    "enabled" bool NOT NULL DEFAULT true,
+    "print_template_code" varchar(64),
+    "remark" varchar(256),
+    CONSTRAINT "cus_kind_def_org_pkey" PRIMARY KEY ("id")
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "uk_cus_kind_def_org_tenant_org_code"
+    ON "public"."cus_kind_def_org" ("tenant_id", "org_id", "doc_kind_code")
+    WHERE "is_deleted" = false;
+
+CREATE INDEX IF NOT EXISTS "ix_cus_kind_def_org_init"
+    ON "public"."cus_kind_def_org" ("tenant_id", "org_id", "enabled", "sort_no")
+    WHERE "is_deleted" = false;
+
+COMMENT ON TABLE "public"."cus_kind_def_org" IS '单据种类组织配置（单表；表单生成写入，配置页编辑/启停）';
+COMMENT ON COLUMN "public"."cus_kind_def_org"."org_id" IS '机构科室主键，关联 adm_organization.id';
+COMMENT ON COLUMN "public"."cus_kind_def_org"."doc_kind_code" IS '种类编码（与业务 doc_kind / NursingDocKindEnum 一致；配置页只读）';
+COMMENT ON COLUMN "public"."cus_kind_def_org"."label" IS '表单名称（必填；下拉展示）';
+COMMENT ON COLUMN "public"."cus_kind_def_org"."ui_key" IS '前端 UI 注册钥匙（非 Vue 路径）';
+COMMENT ON COLUMN "public"."cus_kind_def_org"."is_default" IS '是否默认选中';
+COMMENT ON COLUMN "public"."cus_kind_def_org"."enabled" IS '是否启用展示';
+COMMENT ON COLUMN "public"."cus_kind_def_org"."print_template_code" IS '可选打印模板编码';

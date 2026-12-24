@@ -3,7 +3,7 @@
 > **位置**：本文档位于主仓 `docs/00-platform/`。日常 clone / 构建 / 启动以根目录 **[README.md](../../README.md)** 为准。  
 > 前端独立仓：[zxplat-ui](https://gitee.com/wuhan-xinzhi-xinyuan-software/zxplat-ui.git)（推荐与本仓同级）。
 
-本仓库为 **ZXPlat Java 源码 monorepo**，含 `zxplat-framework`、`zxplat-domain`、`zxplat-application`、`zxplat-plugin/*`、`zxplat-app`，以及院点目录 `projects/`。当前版本 **2.0.9**。
+本仓库为 **ZXPlat Java 源码 monorepo**，含 `zxplat-framework`、`zxplat-domain`、`zxplat-application`、`zxplat-plugin/*`、`zxplat-app`，以及院点目录 `projects/`。当前版本 **2.1.1**。
 
 ---
 
@@ -52,7 +52,7 @@ mvn clean install -DskipTests
 
 ```bash
 mvn clean package -pl zxplat-app -am -DskipTests
-java -jar zxplat-app/target/zxplat-app-2.0.9.jar
+java -jar zxplat-app/target/zxplat-app-2.1.1.jar
 ```
 
 ### IDEA
@@ -94,7 +94,7 @@ pnpm run build:ele
 
 ## 版本属性（根 pom.xml）
 
-根 `pom.xml` 当前版本 `2.0.9`。发版时修改根 POM `<version>`（及 BOM 对齐约定）。
+根 `pom.xml` 当前版本 `2.1.1`。发版时修改根 POM `<version>`（及 BOM 对齐约定）。
 
 ---
 

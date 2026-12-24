@@ -35,6 +35,7 @@ import com.zxplat.domain.administration.location.entity.Location;
 import com.zxplat.domain.administration.patient.command.ModifyPatientProfileCommand;
 import com.zxplat.domain.administration.patient.command.RegisterPatientCommand;
 import com.zxplat.domain.administration.patient.queries.model.PatientCoreQueryModel;
+import com.zxplat.domain.administration.patient.support.PatientAddressExtendSupport;
 import com.zxplat.domain.financial.paymentreconciliation.command.CollectAdvanceDepositCommand;
 import com.zxplat.domain.financial.paymentreconciliation.command.PaymentDetailItemCommand;
 import com.zxplat.domain.financial.paymentreconciliation.command.SettleInpatientPaymentCommand;
@@ -162,6 +163,7 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
         List<OptionDto> admitSourceCodeOptions,
         List<OptionDto> admCondCodeOptions,
         boolean readOnly,
+        boolean profileEditEnabled,
         boolean switchToInsuranceEnabled,
         boolean switchToSelfPayEnabled) {
         LoadRegistrationContextResponse response = new LoadRegistrationContextResponse();
@@ -173,6 +175,7 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
         response.setAdmitSourceCodeOptions(admitSourceCodeOptions);
         response.setAdmCondCodeOptions(admCondCodeOptions);
         response.setReadOnly(readOnly);
+        response.setProfileEditEnabled(profileEditEnabled);
         response.setSwitchToInsuranceEnabled(switchToInsuranceEnabled);
         response.setSwitchToSelfPayEnabled(switchToSelfPayEnabled);
         return response;
@@ -213,6 +216,21 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
         dto.setLinkName(core.getLinkName());
         dto.setLinkRelationCode(core.getLinkRelationCode());
         dto.setLinkTelcom(core.getLinkTelcom());
+        dto.setLinkAddr(core.getLinkAddr());
+        // Asm：出生地/户口藏在 address_extend，供登记弹窗与病案首页对齐回显
+        String extendJson = core.getAddressExtendJson();
+        dto.setBirplcCodes(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_BIRPLC_CODES));
+        dto.setBirplcName(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_BIRPLC_NAME));
+        dto.setResdAddrCodes(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_RESD_ADDR_CODES));
+        dto.setResdAddrDetail(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_RESD_ADDR_DETAIL));
+        dto.setResdAddrPoscode(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_RESD_ADDR_POSCODE));
+        dto.setCurrAddrPoscode(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_CURR_ADDR_POSCODE));
         return dto;
     }
 
@@ -247,6 +265,7 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
         dto.setBedName(row.getBedName());
         dto.setInWayCode(row.getInWayCode());
         dto.setInWayCodeText(this.resolveTerminologyLabel(inWayLabelByCode, row.getInWayCode()));
+        dto.setTrtTypeCode(row.getTrtTypeCode());
         dto.setStartTime(row.getStartTime());
         // Asm：登记阶段展示医保名；国临名延后到住院医生站（AS-IP-FIN-001）
         AdmissionPrimaryDiagnosisAssembler.PrimaryDiagnosisDisplay primaryDiagnosis =
@@ -334,7 +353,7 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
      * 提交请求 → 修改患者档案命令（既有主档为底，叠写登记可编辑字段）。
      *
      * <p>叠写字段对齐病案首页病人基本信息可入院采集项：国籍/民族/籍贯/婚姻/职业/现住址/
-     * 工作单位/联系人；血型等登记页未编辑字段自 {@code existing} 保留，避免空值覆盖。</p>
+     * 工作单位/联系人（含地址）；血型等登记页未编辑字段自 {@code existing} 保留，避免空值覆盖。</p>
      *
      * @param request   登记请求
      * @param patientId 既有患者 ID
@@ -373,6 +392,7 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
             item.setLinkName(existing.getLinkName());
             item.setLinkRelationCode(existing.getLinkRelationCode());
             item.setLinkTelcom(existing.getLinkTelcom());
+            item.setLinkAddr(existing.getLinkAddr());
             item.setLinkJsons(existing.getLinkJsons());
             item.setBloodTypeAbo(existing.getBloodTypeAbo());
             item.setBloodTypeRh(existing.getBloodTypeRh());
@@ -432,11 +452,36 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
         if (request.getLinkName() != null) {
             item.setLinkName(trimToNull(request.getLinkName()));
         }
+        // 联系人关系：非 null 叠写；0 表示前端清空（补录全表单）
         if (request.getLinkRelationCode() != null) {
-            item.setLinkRelationCode(request.getLinkRelationCode());
+            if (request.getLinkRelationCode().intValue() == 0) {
+                item.setLinkRelationCode(null);
+            } else {
+                item.setLinkRelationCode(request.getLinkRelationCode());
+            }
         }
         if (request.getLinkTelcom() != null) {
             item.setLinkTelcom(trimToNull(request.getLinkTelcom()));
+        }
+        // 联系人地址：非 null 叠写（空串清空）
+        if (request.getLinkAddr() != null) {
+            item.setLinkAddr(trimToNull(request.getLinkAddr()));
+        }
+        // Cmd：出生地/户口/现住址邮编叠写入 address_extend（null 分量表示不改该键）
+        if (request.getBirplcCodes() != null
+            || request.getBirplcName() != null
+            || request.getResdAddrCodes() != null
+            || request.getResdAddrDetail() != null
+            || request.getResdAddrPoscode() != null
+            || request.getCurrAddrPoscode() != null) {
+            item.setAddressExtendJson(PatientAddressExtendSupport.merge(
+                item.getAddressExtendJson(),
+                request.getBirplcCodes(),
+                request.getBirplcName(),
+                request.getResdAddrCodes(),
+                request.getResdAddrDetail(),
+                request.getResdAddrPoscode(),
+                request.getCurrAddrPoscode()));
         }
         command.setItem(item);
         return command;
@@ -475,6 +520,7 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
         }
         item.setAdmitSourceCode(request.getAdmitSourceCode());
         item.setInWayCode(request.getInWayCode());
+        item.setTrtTypeCode(request.getTrtTypeCode());
         item.setPriorityCode(request.getPriorityEnum());
         item.setAdmissionDiagnoses(this.toAdmissionConditionItems(request.getAdmissionDiagnoses()));
         command.setItem(item);
@@ -757,19 +803,22 @@ public class InpatientRegistrationMapperImpl implements InpatientRegistrationMap
     }
 
     /**
-     * 列表行是否允许取消：待登记或待入科（REGISTERED）。
+     * 列表行是否允许取消：待登记或待入科先置 true；已入科由 AppService 按无费用无医嘱回填。
      *
      * @param row 读模型行
      * @return 可取消则为 true
      */
     private boolean resolveCancelable(InpatientEncounterContextQueryModel row) {
         String status = row.getStatusEnum();
+        // 待登记：可直接取消
         if (EncounterStatus.PLANNED.getCode().equals(status)) {
             return true;
         }
+        // 待入科：可直接取消（写路径另校验余额为 0、无 ChargeItem、无医嘱；预交金流水可保留）
         if (EncounterStatus.REGISTERED.getCode().equals(status)) {
             return true;
         }
+        // 已入科：默认不展示，AppService#enrichRegistrationQueueCancelable 再开放
         return false;
     }
 

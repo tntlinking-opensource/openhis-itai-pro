@@ -2,6 +2,29 @@ import type { FormItemOption } from '@zxplat-core/table-layout-ui';
 
 import type { CaseRecordStatusCode } from '#/api/mrms/types';
 
+/** 人口学/医保字典全局真源（入院登记、患者、病案共用，禁止本文件再抄一份） */
+export {
+  ABO_OPTIONS,
+  ADM_WAY_OPTIONS,
+  CONER_RLTS_OPTIONS,
+  DSCG_WAY_OPTIONS,
+  GENDER_OPTIONS,
+  MRG_STAS_OPTIONS,
+  NATY_OPTIONS,
+  NTLY_OPTIONS,
+  PAY_WAY_OPTIONS,
+  PRFS_OPTIONS,
+  RH_OPTIONS,
+  normalizeAboCode,
+  normalizeConerRltsCode,
+  normalizeDieAutpCode,
+  normalizeDrugDicmCode,
+  normalizeMrgStasCode,
+  normalizePayWayCode,
+  normalizePrfsCode,
+  normalizeRhCode,
+} from '#/chs/constants/demographics-dict';
+
 /** 病案状态展示（仅归档三态；质控另开） */
 export const CASE_RECORD_STATUS_OPTIONS: FormItemOption[] = [
   { label: '草稿', value: 'DRAFT' },
@@ -54,14 +77,14 @@ export const MAIN_OPRN_FLAG_OPTIONS: FormItemOption[] = [
   { label: '否', value: '0' },
 ];
 
-/** 主要诊断治愈好转（老 cureStatus） */
+/** 主要诊断治愈好转（国标附页常用；非医保命名字典） */
 export const MAIN_DIAG_CURE_OPTIONS: FormItemOption[] = [
   { label: '1.治愈', value: '1' },
   { label: '2.好转', value: '2' },
   { label: '3.未愈', value: '3' },
 ];
 
-/** 临床路径管理（老 clinicPathStatus，异于附页「是否实施」） */
+/** 临床路径管理（国标中医附页；异于「实施临床路径」） */
 export const CLINIC_PATH_MANAGE_OPTIONS: FormItemOption[] = [
   { label: '1.完成', value: '1' },
   { label: '2.变异', value: '2' },
@@ -69,12 +92,15 @@ export const CLINIC_PATH_MANAGE_OPTIONS: FormItemOption[] = [
   { label: '4.未入', value: '4' },
 ];
 
-/** 诊断符合情况码（0未做 1符合 2不符合 3不确定） */
+/**
+ * 诊断符合情况（医保 ipt_dise_inscp_code / V1.6.8）。
+ * 用于首页「门诊与出院 / 入院与出院 …」等对照结论。
+ */
 export const DIAG_MATCH_OPTIONS: FormItemOption[] = [
-  { label: '0.未做', value: '0' },
-  { label: '1.符合', value: '1' },
-  { label: '2.不符合', value: '2' },
-  { label: '3.不确定', value: '3' },
+  { label: '符合', value: '1' },
+  { label: '不符合', value: '2' },
+  { label: '诊断符合情况扩充内容', value: '3' },
+  { label: '无对照', value: '9' },
 ];
 
 /** 左侧锚点 / 主分块（与首页 Tab 一致） */
@@ -135,44 +161,6 @@ export const HOMEPAGE_FEE_ITEM_OPTIONS: {
   { key: 'oth_fee', label: '其他费', category: '其他类' },
 ];
 
-/** 医疗付费方式 */
-export const PAY_WAY_OPTIONS: FormItemOption[] = [
-  { label: '城镇职工基本医疗保险', value: '1' },
-  { label: '城镇居民基本医疗保险', value: '2' },
-  { label: '新型农村合作医疗', value: '3' },
-  { label: '贫困救助', value: '4' },
-  { label: '商业医疗保险', value: '5' },
-  { label: '全公费', value: '6' },
-  { label: '全自费', value: '7' },
-  { label: '其他社会保险', value: '8' },
-  { label: '其他', value: '9' },
-];
-
-export const ADM_WAY_OPTIONS: FormItemOption[] = [
-  { label: '急诊', value: '1' },
-  { label: '门诊', value: '2' },
-  { label: '其他医疗机构转入', value: '3' },
-  { label: '其他', value: '9' },
-];
-
-export const DSCG_WAY_OPTIONS: FormItemOption[] = [
-  { label: '医嘱离院', value: '1' },
-  { label: '医嘱转院', value: '2' },
-  { label: '医嘱转社区卫生服务机构/乡镇卫生院', value: '3' },
-  { label: '非医嘱离院', value: '4' },
-  { label: '死亡', value: '5' },
-  { label: '其他', value: '9' },
-];
-
-export const GENDER_OPTIONS: FormItemOption[] = [
-  { label: '男', value: '1' },
-  { label: '女', value: '2' },
-  { label: '未知', value: '0' },
-  /** 兼容 HIS AdministrativeGender 存量回显 */
-  { label: '男', value: 'MALE' },
-  { label: '女', value: 'FEMALE' },
-];
-
 /** 入院病情（4401 adm_cond：1有 2临床未确定 3情况不明 4无） */
 export const ADM_COND_OPTIONS: FormItemOption[] = [
   { label: '有', value: '1' },
@@ -182,148 +170,34 @@ export const ADM_COND_OPTIONS: FormItemOption[] = [
 ];
 
 /**
- * 诊断转归/病情（老系统 outIllStatus；落库字段 outIllStatusCode）。
- * 1治愈 2好转 3未愈 4死亡 9其他
+ * 出院治疗结果（医保 dscg_trt_rslt_code）：
+ * 1治愈 2好转 3未愈 4无效 5死亡 9其他。
+ * 落库字段 outIllStatusCode；页面列名若仍写「病情」仅为遗留叫法。
  */
 export const OUT_ILL_STATUS_OPTIONS: FormItemOption[] = [
   { label: '治愈', value: '1' },
   { label: '好转', value: '2' },
   { label: '未愈', value: '3' },
-  { label: '死亡', value: '4' },
-  { label: '其他', value: '9' },
-];
-
-export const NTLY_OPTIONS: FormItemOption[] = [
-  { label: '中国', value: '156' },
-  { label: '其他', value: '999' },
-];
-
-export const NATY_OPTIONS: FormItemOption[] = [
-  { label: '汉族', value: '01' },
-  { label: '回族', value: '03' },
-  { label: '满族', value: '11' },
-  { label: '蒙古族', value: '02' },
-  { label: '其他', value: '99' },
-];
-
-export const PRFS_OPTIONS: FormItemOption[] = [
-  { label: '国家机关、党群组织、企业、事业单位负责人', value: '11' },
-  { label: '专业技术人员', value: '13' },
-  { label: '办事人员和有关人员', value: '17' },
-  { label: '商业、服务业人员', value: '21' },
-  { label: '农、林、牧、渔、水利业生产人员', value: '27' },
-  { label: '生产、运输设备操作人员及有关人员', value: '31' },
-  { label: '军人', value: '37' },
-  { label: '不便分类的其他从业人员', value: '51' },
-  { label: '个体经营者', value: '54' },
-  { label: '无业人员', value: '70' },
-  { label: '退（离）休人员', value: '80' },
-  { label: '学生', value: '90' },
-];
-
-export const MRG_STAS_OPTIONS: FormItemOption[] = [
-  { label: '未婚', value: '1' },
-  { label: '已婚', value: '2' },
-  { label: '丧偶', value: '3' },
-  { label: '离婚', value: '4' },
+  { label: '无效', value: '4' },
+  { label: '死亡', value: '5' },
   { label: '其他', value: '9' },
 ];
 
 /**
- * 联系人/与患者关系（医保 patn_rlts / 4401 coner_rlts_code）。
- * 代码值对齐「表 451 与患者关系」。
+ * 是否类（国标中医附页等：1是 2否）。
+ * 医保 0/1 标志勿用本表，见 {@link YES_NO_01_OPTIONS}。
  */
-export const CONER_RLTS_OPTIONS: FormItemOption[] = [
-  { label: '本人', value: '01' },
-  { label: '户主', value: '02' },
-  { label: '配偶', value: '10' },
-  { label: '夫', value: '11' },
-  { label: '妻', value: '12' },
-  { label: '子', value: '20' },
-  { label: '独生子', value: '21' },
-  { label: '长子', value: '22' },
-  { label: '次子', value: '23' },
-  { label: '三子', value: '24' },
-  { label: '四子', value: '25' },
-  { label: '五子', value: '26' },
-  { label: '养子或继子', value: '27' },
-  { label: '女婿', value: '28' },
-  { label: '其他儿子', value: '29' },
-  { label: '女', value: '30' },
-  { label: '独生女', value: '31' },
-  { label: '长女', value: '32' },
-  { label: '次女', value: '33' },
-  { label: '三女', value: '34' },
-  { label: '四女', value: '35' },
-  { label: '五女', value: '36' },
-  { label: '养女或继女', value: '37' },
-  { label: '儿媳', value: '38' },
-  { label: '其他女儿', value: '39' },
-  { label: '孙子、孙女、外孙子、外孙女', value: '40' },
-  { label: '孙子', value: '41' },
-  { label: '孙女', value: '42' },
-  { label: '外孙子', value: '43' },
-  { label: '外孙女', value: '44' },
-  { label: '孙媳妇或外孙媳妇', value: '45' },
-  { label: '孙女婿或外孙女婿', value: '46' },
-  { label: '曾孙子或外曾孙子', value: '47' },
-  { label: '曾孙女或外曾孙女', value: '48' },
-  { label: '其他孙子、孙女、外孙子、外孙女', value: '49' },
-  { label: '父母', value: '50' },
-  { label: '父亲', value: '51' },
-  { label: '母亲', value: '52' },
-  { label: '公公', value: '53' },
-  { label: '婆婆', value: '54' },
-  { label: '岳父', value: '55' },
-  { label: '岳母', value: '56' },
-  { label: '继父或养父', value: '57' },
-  { label: '继母或养母', value: '58' },
-  { label: '其他父母关系', value: '59' },
-  { label: '祖父母、外祖父母', value: '60' },
-  { label: '祖父', value: '61' },
-  { label: '祖母', value: '62' },
-  { label: '外祖父', value: '63' },
-  { label: '外祖母', value: '64' },
-  { label: '配偶的祖父母、外祖父母', value: '65' },
-  { label: '曾祖父', value: '66' },
-  { label: '曾祖母', value: '67' },
-  { label: '配偶的曾祖父母、外曾祖父母', value: '68' },
-  { label: '其他祖父母和外祖父母关系', value: '69' },
-  { label: '兄、弟、姐、妹', value: '70' },
-  { label: '兄', value: '71' },
-  { label: '嫂', value: '72' },
-  { label: '弟', value: '73' },
-  { label: '弟媳', value: '74' },
-  { label: '姐姐', value: '75' },
-  { label: '姐夫', value: '76' },
-  { label: '妹妹', value: '77' },
-  { label: '妹夫', value: '78' },
-  { label: '其他兄弟姐妹', value: '79' },
-  { label: '其他', value: '80' },
-  { label: '伯父', value: '81' },
-  { label: '伯母', value: '82' },
-  { label: '叔父', value: '83' },
-  { label: '婶母', value: '84' },
-  { label: '舅父', value: '85' },
-  { label: '舅母', value: '86' },
-  { label: '姨父', value: '87' },
-  { label: '姨母', value: '88' },
-  { label: '姑父', value: '89' },
-  { label: '姑母', value: '90' },
-  { label: '堂兄弟、堂姐妹', value: '91' },
-  { label: '表兄弟、表姐妹', value: '92' },
-  { label: '侄子', value: '93' },
-  { label: '侄女', value: '94' },
-  { label: '外甥', value: '95' },
-  { label: '外甥女', value: '96' },
-  { label: '其他亲属', value: '97' },
-  { label: '非亲属', value: '99' },
-];
-
-/** 是否类（1是 2否） */
 export const YES_NO_12_OPTIONS: FormItemOption[] = [
   { label: '是', value: '1' },
   { label: '否', value: '2' },
+];
+
+/**
+ * 是否类（医保通用 0否 1是；首页过敏/尸检勿用，见纸表 {@link DRUG_DICM_OPTIONS}/{@link DIE_AUTP_OPTIONS}）。
+ */
+export const YES_NO_01_OPTIONS: FormItemOption[] = [
+  { label: '否', value: '0' },
+  { label: '是', value: '1' },
 ];
 
 /**
@@ -335,37 +209,38 @@ export const CLINICAL_PATH_OPTIONS: FormItemOption[] = [
   { label: '否', value: '3' },
 ];
 
-/** 有无类（1无 2有） */
+/**
+ * 有无类（医保 days_rinp_flag_31 等：1无 2有）。
+ */
 export const NONE_HAS_OPTIONS: FormItemOption[] = [
   { label: '无', value: '1' },
   { label: '有', value: '2' },
 ];
 
-/** 治疗类别（国标中医病案首页 / 4401 trt_type：1西医 2中医 2.1中医 2.2民族医 3中西医） */
+/**
+ * 药物过敏（病案首页纸表：1 无 / 2 有）。
+ * 医保 drug_dicm 0/1 仅出站映射。
+ */
+export const DRUG_DICM_OPTIONS: FormItemOption[] = [
+  { label: '无', value: '1' },
+  { label: '有', value: '2' },
+];
+
+/**
+ * 死亡患者尸检（病案首页纸表：1 是 / 2 否）。
+ * 医保 die_autp 0/1 仅出站映射。
+ */
+export const DIE_AUTP_OPTIONS: FormItemOption[] = [
+  { label: '是', value: '1' },
+  { label: '否', value: '2' },
+];
+
+/** 治疗类别（医保 trt_type / V1.6.8） */
 export const TRT_TYPE_OPTIONS: FormItemOption[] = [
-  { label: '1.西医', value: '1' },
-  { label: '2.中医', value: '2' },
-  { label: '2.1中医', value: '2.1' },
-  { label: '2.2民族医', value: '2.2' },
-  { label: '3.中西医', value: '3' },
-];
-
-/** ABO：对齐医保 blotype_abo（V1.6.8），未查=9（勿用老 HIS 提示里的 6） */
-export const ABO_OPTIONS: FormItemOption[] = [
-  { label: 'A', value: '1' },
-  { label: 'B', value: '2' },
-  { label: 'O', value: '3' },
-  { label: 'AB', value: '4' },
-  { label: '不详', value: '5' },
-  { label: '未查', value: '9' },
-];
-
-/** Rh：对齐医保 blotype_rh（V1.6.8），未查=4 */
-export const RH_OPTIONS: FormItemOption[] = [
-  { label: '阴', value: '1' },
-  { label: '阳', value: '2' },
-  { label: '不详', value: '3' },
-  { label: '未查', value: '4' },
+  { label: '西医', value: '1' },
+  { label: '中医', value: '2.1' },
+  { label: '民族医', value: '2.2' },
+  { label: '中西医', value: '3' },
 ];
 
 export const MEDCAS_QLT_OPTIONS: FormItemOption[] = [
@@ -373,6 +248,112 @@ export const MEDCAS_QLT_OPTIONS: FormItemOption[] = [
   { label: '乙', value: '2' },
   { label: '丙', value: '3' },
 ];
+
+/**
+ * 手术切口愈合等级（医保 sinc_heal_lv_code）→ 病案纸表文案（I/甲…）。
+ * 组合码单值，禁止再按「切口码/愈合码」二次拼接。
+ */
+export const SINC_HEAL_LV_PAPER_LABEL: Record<string, string> = {
+  '0': '0类切口',
+  '1': 'I/甲',
+  '2': 'I/乙',
+  '3': 'I/丙',
+  '10': 'I/其他',
+  '4': 'II/甲',
+  '5': 'II/乙',
+  '6': 'II/丙',
+  '11': 'II/其他',
+  '7': 'III/甲',
+  '8': 'III/乙',
+  '9': 'III/丙',
+  '12': 'III/其他',
+  '99': '其他',
+};
+
+/** 手术级别代码（oprn_oprt_lv_code；编辑/打印/预览均展示中文，如四级手术） */
+export const OPRN_LEVEL_OPTIONS: FormItemOption[] = [
+  { label: '一级手术', value: '1' },
+  { label: '二级手术', value: '2' },
+  { label: '三级手术', value: '3' },
+  { label: '四级手术', value: '4' },
+  { label: '其他等级', value: '5' },
+];
+
+/** 麻醉方法代码（anst_mtd_code）常用项，供打印/结算清单回显 */
+export const ANST_MTD_OPTIONS: FormItemOption[] = [
+  { label: '全身麻醉', value: '1' },
+  { label: '椎管内麻醉', value: '2' },
+  { label: '局部麻醉', value: '3' },
+  { label: '复合麻醉', value: '4' },
+  { label: '其他麻醉方法', value: '9' },
+  { label: '吸入麻醉', value: '11' },
+  { label: '静脉麻醉', value: '12' },
+  { label: '基础麻醉', value: '13' },
+  { label: '蛛网膜下腔阻滞麻醉', value: '21' },
+  { label: '硬脊膜外腔阻滞麻醉', value: '22' },
+  { label: '神经丛阻滞麻醉', value: '31' },
+  { label: '神经节阻滞麻醉', value: '32' },
+  { label: '神经阻滞麻醉', value: '33' },
+  { label: '区域阻滞麻醉', value: '34' },
+  { label: '局部浸润麻醉', value: '35' },
+  { label: '表面麻醉', value: '36' },
+  { label: '静吸复合全麻', value: '41' },
+  { label: '针药复合麻醉', value: '42' },
+  { label: '神经丛与硬膜外阻滞复合麻醉', value: '43' },
+  { label: '全麻复合全身降温', value: '44' },
+  { label: '全麻复合控制性降压', value: '45' },
+];
+
+/**
+ * 解析切口愈合等级展示文案（组合码 → I/甲；同码双写取一值）。
+ *
+ * @param oprnIncisionCode 切口列（可与愈合同为组合码）
+ * @param healGradeCode 愈合列（4401 sinc_heal_lv_code 真源）
+ */
+export function resolveIncisionHealDisplay(
+  oprnIncisionCode?: null | string,
+  healGradeCode?: null | string,
+): string {
+  const incision = String(oprnIncisionCode ?? '').trim();
+  const heal = String(healGradeCode ?? '').trim();
+  // 愈合优先；双写同码只取一次，禁止拼成 11/11
+  let code = heal || incision;
+  if (incision && heal && incision !== heal) {
+    // 历史真分列且两侧均能映到纸表时，优先愈合侧组合码
+    if (SINC_HEAL_LV_PAPER_LABEL[heal]) {
+      code = heal;
+    } else if (SINC_HEAL_LV_PAPER_LABEL[incision]) {
+      code = incision;
+    } else {
+      return `${incision}/${heal}`;
+    }
+  }
+  if (!code) {
+    return '';
+  }
+  return SINC_HEAL_LV_PAPER_LABEL[code] ?? code;
+}
+
+/**
+ * 字典 code → 展示名；未命中回落 code。
+ *
+ * @param options 选项
+ * @param code 码
+ */
+export function resolveOptionLabel(
+  options: FormItemOption[],
+  code?: null | number | string,
+): string {
+  const raw = String(code ?? '').trim();
+  if (!raw) {
+    return '';
+  }
+  const hit = options.find((item) => String(item.value) === raw);
+  if (hit?.label) {
+    return hit.label;
+  }
+  return raw;
+}
 
 /** 医生可编辑状态（仅草稿；已归档修改须重新提交归档） */
 export const DOCTOR_EDITABLE_STATUS: CaseRecordStatusCode[] = ['DRAFT'];

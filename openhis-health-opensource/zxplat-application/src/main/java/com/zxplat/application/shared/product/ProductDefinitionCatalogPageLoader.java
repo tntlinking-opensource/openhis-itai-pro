@@ -261,6 +261,9 @@ public class ProductDefinitionCatalogPageLoader {
         query.setTypeEnum(rmQuery.getTypeEnum());
         query.setExcludeMedicationCategoryCodes(rmQuery.getExcludeMedicationCategoryCodes());
         query.setExcludeCategoryCodes(rmQuery.getExcludeCategoryCodes());
+        // 调价等场景透传：含套餐子项 / 仅叶子或仅父项
+        query.setIncludeReferencedPackageChildren(rmQuery.getIncludeReferencedPackageChildren());
+        query.setChildrenFlag(rmQuery.getChildrenFlag());
         query.setActiveFlag(rmQuery.getActiveFlag());
         query.setSupplierId(rmQuery.getSupplierId());
         query.setManufacturerId(rmQuery.getManufacturerId());

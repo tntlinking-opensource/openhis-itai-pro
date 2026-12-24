@@ -12,7 +12,7 @@ export const SPECIMEN_TUBE_MERGE_TARGET_TABLE_DEVICE = 'adm_device_definition';
 /** 检验类诊疗目录类别 code */
 export const LAB_ACTIVITY_CATEGORY_CODE = '22';
 
-/** 合管配置页采血费勾选展示名（与后端 BLOOD_COLLECTION_FEE_ACTIVITY_NAME 一致，按名称匹配诊疗目录） */
+/** 合管配置页采血费勾选展示名（仅文案；身份按保留 bus_no AD99000003） */
 export const BLOOD_COLLECTION_FEE_LABEL = '采血费';
 
 export interface SpecimenTubeMergeInitResponse {

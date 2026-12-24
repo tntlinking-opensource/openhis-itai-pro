@@ -15,9 +15,11 @@ import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.product.dto.ProductDefinitionSelectionTerminologyMaps;
 import com.zxplat.domain.share.constants.ChargeItemAmountScaleConstants;
+import com.zxplat.domain.share.constants.DailySettlementSharedConstants;
 import com.zxplat.domain.share.constants.ProductDefinitionCatalogUnitBandConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.PriceType;
+import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.framework.core.application.util.StringUtils;
 
 import java.math.BigDecimal;
@@ -138,6 +140,22 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
         ProductDefinitionDisplayDto productRow,
         String priceTypeCode
     ) {
+        return resolveDoctorStationBandPricingUnitCode(productRow, priceTypeCode, false);
+    }
+
+    /**
+     * 医生站/护士站目录 {@code unitBands} 槽价装配锚点（含药耗售价策略分流）。
+     *
+     * @param productRow                         产品读模型
+     * @param priceTypeCode                      本行已选定价价类持久化码；可为 {@code null}
+     * @param catalogSaleStrategyForMedicationDevice 为 true 时药耗锚 {@link PriceType#SALE}
+     * @return 传入 {@link #buildDoctorStationBands} 的计价单位 code
+     */
+    public static String resolveDoctorStationBandPricingUnitCode(
+        ProductDefinitionDisplayDto productRow,
+        String priceTypeCode,
+        boolean catalogSaleStrategyForMedicationDevice
+    ) {
         if (StringUtils.isNotEmpty(priceTypeCode)) {
             return resolvePackageAnchoredPricingUnitCode(productRow, priceTypeCode);
         }
@@ -148,9 +166,12 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
         if (TableNameConstants.WKF_ACTIVITY_DEFINITION.equals(productRow.getProductTableName())) {
             return resolvePackageAnchoredPricingUnitCode(productRow, PriceType.SALE.getCode());
         }
-        // 药品/耗材：无显式价类时按批号零售价型取包装锚
+        // 药品/耗材：策略1 锚 SALE；策略0 锚批号售价
         if (TableNameConstants.MED_MEDICATION_DEFINITION.equals(productRow.getProductTableName())
             || TableNameConstants.ADM_DEVICE_DEFINITION.equals(productRow.getProductTableName())) {
+            if (catalogSaleStrategyForMedicationDevice) {
+                return resolvePackageAnchoredPricingUnitCode(productRow, PriceType.SALE.getCode());
+            }
             return resolvePackageAnchoredPricingUnitCode(productRow, PriceType.LOT_NUMBER_PRICE.getCode());
         }
         return null;
@@ -339,7 +360,12 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
             productRow.getDoseUnitCode(),
             productRow.getDoseUnitCodeDictText(),
             productRow.getDoseUnitRatio()));
-        applyPricingToBandsIfPresent(bands, pricingUnitCode, pricingUnitPrice, null, null);
+        // 医生站目录价为售价语义：槽价落 2 位
+        applyPricingToBandsIfPresent(
+            bands,
+            pricingUnitCode,
+            pricingUnitPrice,
+            ChargeItemAmountScaleConstants.CHARGE_MONETARY_SETTLE_SCALE);
         return bands;
     }
 
@@ -372,7 +398,12 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
         }
         bands.add(singleBand(ProductDefinitionCatalogUnitBandConstants.BAND_STOCK, null, null, null));
         bands.add(singleBand(ProductDefinitionCatalogUnitBandConstants.BAND_DOSE, null, null, null));
-        applyPricingToBandsIfPresent(bands, pricingUnitCode, pricingUnitPrice, null, null);
+        // 诊疗目录售价：槽价落 2 位
+        applyPricingToBandsIfPresent(
+            bands,
+            pricingUnitCode,
+            pricingUnitPrice,
+            ChargeItemAmountScaleConstants.CHARGE_MONETARY_SETTLE_SCALE);
         return bands;
     }
 
@@ -756,7 +787,13 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
             return;
         }
         if (productRow != null && StringUtils.isNotEmpty(productRow.getPackageUnitCode())) {
-            applyUnitPricingToBandsIfPresent(bands, productRow.getPackageUnitCode().trim(), pricePerPackageUnit);
+            // 库房进价锚：槽价保留计算刻度 6 位。禁止走医生站售价两位路径，
+            // 否则中药进价如 0.396 被 HALF_UP 成 0.40，选品带回明细显示 0.400。
+            applyPricingToBandsIfPresent(
+                bands,
+                productRow.getPackageUnitCode().trim(),
+                pricePerPackageUnit,
+                ChargeItemAmountScaleConstants.CHARGE_MONETARY_SCALE);
             return;
         }
         BigDecimal packageRatio = resolvePackagingAnchorRatioToSplit(bands);
@@ -881,6 +918,10 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
     /**
      * 进货同意批号维定价：将供应行 {@code price} 归一为每 {@code BAND_PACKAGE} 单价后落 {@code LOT_NUMBER_*}。
      *
+     * <p>换算后落到进价维护刻度（西药/中成药/耗材 2 位、中药饮片 3 位 HALF_UP），
+     * 消化拆零↔包装往返残差（如 {@code 1.166667×24 → 28.000008 → 28.00}）。
+     * 核心同意、加价切面、同批号进价门禁共用本方法，避免只 scale 写价路径、加价路径仍被 Gate 拦住。</p>
+     *
      * @param linePrice    供应行单价
      * @param lineUnitCode 供应行持久化单位码
      * @param productRow   产品读模型
@@ -895,10 +936,14 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
             return BigDecimal.ZERO;
         }
         BigDecimal resolved = resolvePackageAnchorUnitPriceFromLine(linePrice, lineUnitCode, productRow, null);
-        if (resolved == null) {
-            return normalizePackageUnitPriceForPersist(linePrice);
-        }
-        return resolved;
+        BigDecimal packagePrice = resolved != null
+            ? resolved
+            : normalizePackageUnitPriceForPersist(linePrice);
+        // 维护刻度收口：消化单位换算 6 位残差（目录超位录入不经本方法）
+        boolean tcmHerbal = productRow != null
+            && DailySettlementSharedConstants.MEDICATION_CATEGORY_HERBAL_CODE
+                .equals(StringUtils.trimToEmpty(productRow.getCategoryCode()));
+        return MonetaryAmountSupport.scalePurchaseUnitPrice(packagePrice, tcmHerbal);
     }
 
     /**
@@ -914,24 +959,27 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
         String pricingUnitCode,
         BigDecimal pricingUnitPrice
     ) {
-        applyPricingToBandsIfPresent(bands, pricingUnitCode, pricingUnitPrice, null, null);
+        // 医生站/售价语义默认 2 位；库房进价须显式传计算刻度，见 applyInboundBandsPriceUsingPackageAnchor
+        applyPricingToBandsIfPresent(
+            bands,
+            pricingUnitCode,
+            pricingUnitPrice,
+            ChargeItemAmountScaleConstants.CHARGE_MONETARY_SETTLE_SCALE);
     }
 
     /**
      * 在已组好的槽列表上，按目录计价单位将单价线性写入各槽；能解析包装锚时与目录「每包装价」对齐。
      *
-     * @param bands                          槽列表（医生站五槽或进货四槽）
-     * @param pricingUnitCode                目录当前计价单位编码
-     * @param pricingUnitPrice               该计价单位对应的单价（元）
-     * @param purchaseUnitRatioHint          已废止：禁止拆零锚纠错，须由调用方传入包装锚 {@code pricingUnitCode}
-     * @param splitUnitCodeHint              已废止，保留签名仅为编译兼容
+     * @param bands            槽列表（医生站五槽或进货四槽）
+     * @param pricingUnitCode  目录当前计价单位编码
+     * @param pricingUnitPrice 该计价单位对应的单价（元）
+     * @param outScale         各槽 {@code unitPrice} 出参小数位（售价 2；库房进价 6）
      */
     private static void applyPricingToBandsIfPresent(
         List<ProductDefinitionCatalogUnitBandDto> bands,
         String pricingUnitCode,
         BigDecimal pricingUnitPrice,
-        BigDecimal purchaseUnitRatioHint,
-        String splitUnitCodeHint
+        int outScale
     ) {
         if (bands == null || bands.isEmpty()) {
             return;
@@ -962,25 +1010,28 @@ public final class ProductDefinitionCatalogUnitBandsAssembler {
         if (pricingRatio.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
+        int scale = outScale;
+        if (scale < 0) {
+            scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_SCALE;
+        }
         BigDecimal packageLikeRatio = resolvePackagingAnchorRatioToSplit(bands);
         if (packageLikeRatio != null) {
             // 有包装槽：先升维为每包装价再向下写各槽，避免拆零中转舍入
             BigDecimal pricePerPackageUnit = pricingUnitPrice.multiply(packageLikeRatio)
                 .divide(pricingRatio, PACKAGE_ANCHOR_INTERMEDIATE_SCALE, RoundingMode.HALF_UP);
-            // 医生站目录价为售价语义：各槽单价落 2 位，禁止拆零尾巴进开立
             writeBandUnitPricesFromAnchoredUnitAndRatio(
                 bands,
                 pricePerPackageUnit,
                 packageLikeRatio,
-                ChargeItemAmountScaleConstants.CHARGE_MONETARY_SETTLE_SCALE);
+                scale);
             return;
         }
-        // 无包装槽：退化为以计价单位本身为锚一步写槽（售价 2 位）
+        // 无包装槽：退化为以计价单位本身为锚一步写槽
         writeBandUnitPricesFromAnchoredUnitAndRatio(
             bands,
             pricingUnitPrice,
             pricingRatio,
-            ChargeItemAmountScaleConstants.CHARGE_MONETARY_SETTLE_SCALE);
+            scale);
     }
 
     /**

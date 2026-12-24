@@ -64,6 +64,8 @@ public class DailySettlementPaymentDetailLoader {
     /**
      * 按 payment 读模型批量加载 charge_item（优先 payment.chargeItemIds；一次 IN 再分组）。
      *
+     * <p>日结预览须全窗装载：折后上半区（BR-OP-DCL-031）依赖收费行差额，禁止按「是否有折扣头」漏装。</p>
+     *
      * @param paymentModels 展示窗内 payment 读模型
      * @return paymentId → 收费项列表
      */
@@ -126,8 +128,8 @@ public class DailySettlementPaymentDetailLoader {
             return;
         }
         Map<Long, ChargeItemDefinition> definitionById = this.loadDefinitionMap(chargeItemsByPaymentId);
-        Map<String, ProductDefinitionDisplayDto> productMap =
-            this.loadProductMap(this.collectChargeItems(chargeItemsByPaymentId));
+        // 月窗交账弹窗：跳过产品目录批量装载，项目名回落定价 charge_name（金额口径不变）
+        Map<String, ProductDefinitionDisplayDto> productMap = Map.of();
         for (DailySettlementPaymentItemDto item : items) {
             if (item == null || item.getPaymentId() == null) {
                 continue;
@@ -173,8 +175,8 @@ public class DailySettlementPaymentDetailLoader {
             return;
         }
         Map<Long, ChargeItemDefinition> definitionById = this.loadDefinitionMap(chargeItemsByPaymentId);
-        Map<String, ProductDefinitionDisplayDto> productMap =
-            this.loadProductMap(this.collectChargeItems(chargeItemsByPaymentId));
+        // 月窗交账弹窗：跳过产品目录批量装载，项目名回落定价 charge_name（金额口径不变）
+        Map<String, ProductDefinitionDisplayDto> productMap = Map.of();
         for (InpatientDailySettlementPaymentItemDto item : items) {
             if (item == null || item.getPaymentId() == null) {
                 continue;

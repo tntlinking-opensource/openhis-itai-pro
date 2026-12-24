@@ -127,6 +127,8 @@ public interface PriceAdjustmentMapper {
     /**
      * 选品搜索请求转产品目录分页 Query。
      *
+     * <p>实现须打开套餐子项检索并仅叶子（与禁调父项保存门禁对齐）。</p>
+     *
      * @param request 选品请求；调用方保证非空
      * @return 产品目录分页 Query
      */

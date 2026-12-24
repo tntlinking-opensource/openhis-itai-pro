@@ -121,9 +121,13 @@
 | `endTime` | `LocalDateTime` | 否 | 就诊结束时间 |
 | `organizationId` | `Long` | 是 | 机构科室标识 |
 | `displayOrder` | `Integer` | 否 | 显示顺序 |
-| `firstEnum` | `Integer` | 否 | 初复诊标识 |
+| `firstEnum` | `String` | 否 | 初复诊标识（术语 `fstdiag`：`1`=初诊 / `0`=复诊；BR-ENC-022） |
+| `onsetText` | `String` | 否 | 门诊日志发病日期文本（日期串或手写） |
+| `treatmentMethod` | `String` | 否 | 门诊日志治疗方法 |
+| `healthGuidance` | `String` | 否 | 门诊日志健康指导 |
 | `admitSourceCode` | `String` | 否 | 入院类型编码（术语 `admit_source`；**勿与** `inWayCode` 混淆） |
 | `inWayCode` | `String` | 否 | 入院途径编码（术语 `in_way_code`；与医保 **adm_way** 同口径 **1/2/3/9**） |
+| `trtTypeCode` | `String` | 否 | 治疗类别字典码（医保 **trt_type**：1/2.1/2.2/3；→ 病案 `trt_type_code`） |
 | `receptionTime` | `LocalDateTime` | 否 | 接诊时间 |
 | `registrarId` | `Long` | 否 | 登记员标识 |
 | `ambEncounterId` | `Long` | 否 | 门诊转住院原就诊标识 |
@@ -515,18 +519,19 @@
 | 字段 | 类型 | 说明 |
 | ---- | ---- | ---- |
 | `encounterId` | `Long` | 门诊就诊 |
-| `departmentId` | `Long` | 目标挂号科室，写入 `organization_id` |
+| `departmentId` | `Long` | 目标挂号科室；可与当前相同（仅改医生） |
+| `practitionerId` | `Long` | 目标挂号医生；null 表示清空活动 `REGISTRATION_DOCTOR` |
 | `skipSameDaySameDeptDuplicateCheck` | `Boolean` | 院点放宽同日同科时为 true |
 
 | 绑定项 | 内容 |
 | ------ | ---- |
 | `entityInvariantMethod` | `AMB` 且状态 ∈ `PLANNED`/`REGISTERED`/`TRIAGED`/`IN_PROGRESS`/`ON_HOLD` |
 | `statusTransitionMethod` | 无 |
-| `repositoryChecks` | `EncounterRepository.findByIdAndClassEnumAndIsDeletedFalse`；未跳过时 `assertNoOutpatientDuplicate` |
+| `repositoryChecks` | `EncounterRepository.findByIdAndClassEnumAndIsDeletedFalse`；科室变且未跳过时 `assertNoOutpatientDuplicate`；医生变时 `EncounterParticipantRepository` |
 | `eventPublishAnchor` | 无 |
 | `unitTestCaseId` | — |
 
-**方法契约摘要**：只改就诊科室。不改状态、不改参与者、不重占号源、不发事件。科室未变化或状态不允许时拒绝。**注释锚点**：前置校验 -> 防重 -> 写入。
+**方法契约摘要**：可改科室与/或挂号医生。科室变写 `organization_id`；医生变收口/重写活动 `REGISTRATION_DOCTOR`。不改状态、不重占号源、不改接诊医生、不发事件。科室与医生均未变或状态不允许时拒绝。**注释锚点**：前置校验 ->（科室变）防重 -> 写入科室 ->（医生变）替换参与者。
 
 ---
 
@@ -726,7 +731,7 @@
 | `items` | `List<RegisterInpatientEncounterItemCommand>` | 批量住院登记 |
 | `operatorId` | `Long` | 操作人 |
 
-`RegisterInpatientEncounterItemCommand` 字段：`encounterId`、`departmentId`、`wardId`（病区位置）、`registrarId`、`registerTime`、`contractNo`（费用性质 `bus_no`，登记时开账户）、`admitSourceCode`、`inWayCode`、`priorityCode`、`admissionDiagnoses`（`List<AdmissionConditionItem>`）。
+`RegisterInpatientEncounterItemCommand` 字段：`encounterId`、`departmentId`、`wardId`（病区位置）、`registrarId`、`registerTime`、`contractNo`（费用性质 `bus_no`，登记时开账户）、`admitSourceCode`、`inWayCode`、`trtTypeCode`、`priorityCode`、`admissionDiagnoses`（`List<AdmissionConditionItem>`）。
 
 | 绑定项 | 内容 |
 | ------ | ---- |
@@ -800,13 +805,13 @@
 
 | 绑定项 | 内容 |
 | ------ | ---- |
-| `entityInvariantMethod` | `Encounter.assertInpatientBedTransferAllowed` |
-| `statusTransitionMethod` | `N/A` |
+| `entityInvariantMethod` | `Encounter.assertInpatientBedTransferAllowed`（**BR-ENC-023**：`IN_PROGRESS`/`ON_HOLD`/`PENDING`） |
+| `statusTransitionMethod` | `N/A`（保持原状态） |
 | `repositoryChecks` | `EncounterLocationRepository.findAllByEncounterIdAndStatusEnum`；校验 `fromLocationId` 与活动床一致 |
 | `eventPublishAnchor` | `new BedTransferredEvent(...); DomainEventPublisher.publish(event)` |
 | `unitTestCaseId` | `TC-ENC-W-017` |
 
-**方法契约摘要**：保持 `IN_PROGRESS`；关闭全部活动位置；建立目标床位活动行。**注释锚点**：状态校验 -> 原床归属 -> 位置切换 -> 持久化 -> 事件发布。
+**方法契约摘要**：结算前在床态允许转床；关闭活动 `HOUSE`/`BED` 后建立目标病房+床位活动行；**不**改就诊状态。**注释锚点**：状态校验 -> 原床归属 -> 位置切换 -> 持久化 -> 事件发布。
 
 ---
 
@@ -843,13 +848,13 @@
 
 | 绑定项 | 内容 |
 | ------ | ---- |
-| `entityInvariantMethod` | `Encounter.assertInpatientBedTransferAllowed`（双方） |
-| `statusTransitionMethod` | `N/A` |
+| `entityInvariantMethod` | `Encounter.assertInpatientBedTransferAllowed`（双方；**BR-ENC-023**） |
+| `statusTransitionMethod` | `N/A`（双方保持原状态） |
 | `repositoryChecks` | 双方活动 `BED` 位置；`bedIdA`/`bedIdB` 交叉写入 |
 | `eventPublishAnchor` | `BedTransferredEvent` ×2 |
 | `unitTestCaseId` | `TC-ENC-W-017a` |
 
-**方法契约摘要**：双方收口活动位置后互写对方原床；各发一条 `BedTransferredEvent`。**注释锚点**：双方状态 -> 解析活动床 -> 交叉落库 -> 双事件。
+**方法契约摘要**：双方结算前在床态；收口活动位置后互写对方原床；各发一条 `BedTransferredEvent`；不改就诊状态。**注释锚点**：双方状态 -> 解析活动床 -> 交叉落库 -> 双事件。
 
 ---
 
@@ -1061,7 +1066,7 @@
 | `eventPublishAnchor` | `new InpatientAdmissionCancelledEvent(...); DomainEventPublisher.publish(event)` |
 | `unitTestCaseId` | `TC-ENC-W-022` |
 
-**方法契约摘要**：仅 `IMP + PLANNED/PRE_ADMISSION` 且余额为 0 可取消，迁移为 `CANCELLED`。**注释锚点**：前置校验 -> 状态迁移 -> 持久化 -> 事件发布。
+**方法契约摘要**：`IMP + PLANNED/REGISTERED/IN_PROGRESS` 且余额为 0 可取消；收口活动位置/参与者后迁移为 `CANCELLED`；物理床释床由应用层编排。费用/医嘱门禁不在本方法（应用层：**费用占用净额为费用真源**；医嘱门禁豁免划价族/`auto-roll-fees` 留痕，见 **AS-IP-FIN-001 BR-IP-REG-008**）。**注释锚点**：前置校验 -> 子表收口 -> 状态迁移 -> 持久化 -> 事件发布。
 
 ---
 
@@ -1083,7 +1088,7 @@
 
 | 绑定项 | 内容 |
 | ------ | ---- |
-| `entityInvariantMethod` | 私有 `assertNurseStationPatientSavable`（`IMP` + `REGISTERED`/`IN_PROGRESS`） |
+| `entityInvariantMethod` | 私有 `assertNurseStationPatientSavable`（`IMP` + `REGISTERED`/`IN_PROGRESS`/`ON_HOLD`；`ON_HOLD` 供转医保写主治） |
 | `statusTransitionMethod` | **无**（禁止改 `status_enum`） |
 | `repositoryChecks` | `EncounterRepository.findAllByIdIn`；`EncounterParticipantRepository.findAllByEncounterIdAndRoleCodeAndStatusEnum` |
 | `eventPublishAnchor` | `new NurseStationPatientSavedEvent(encounterId, patientId)` + setter `priorityEnum,statusEnum,savedAt,operatorId` → `DomainEventPublisher.publish` |
@@ -1114,7 +1119,33 @@
 | `eventPublishAnchor` | `new InpatientDischargeRecalledEvent(...)` + setter `previousStatusEnum,statusEnum,requiresBedAssignment,wardLocationId` → `DomainEventPublisher.publish` |
 | `unitTestCaseId` | `TC-ENC-W-024` |
 
-**方法契约摘要**：出院召回本体（**AS-IP-FIN-004** **IF-IP-RCL-01**）；**前置**应用层 **`executeReverseInpatientSettle(..., allowDischarged=true)`** 成功；`DISCHARGED→IN_PROGRESS` + **INSERT** 活动 **WARD**（**不** INSERT 活动床）；`requiresBedAssignment=false`；**不**恢复参与者。
+**方法契约摘要**：出院召回本体（**AS-IP-FIN-004** **IF-IP-RCL-01**）；**前置**应用层 **`executeReverseInpatientSettle(..., allowDischarged=true)`** 成功；`DISCHARGED→IN_PROGRESS` + **INSERT** 活动 **WARD**（**不** INSERT 活动床）；`requiresBedAssignment=false`；**恢复**清床收口最近 COMPLETED 批次活动参与者（含 **`ADMITTER`**，同角色已有 ACTIVE 则跳过；对齐 **BR-ENC-004** / **DM v1.61**）。
+
+#### 5.1.25 `ensureOutpatientFirstEnum(EnsureOutpatientFirstEnumCommand cmd)` → `void`
+
+**命令字段**：`encounterId`、`firstEnum`（`1`/`0`）、`operatorId`。
+
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `entityInvariantMethod` | `assertClass(AMB)` + **BR-ENC-022**（已有非空 `first_enum` 跳过） |
+| `repositoryChecks` | `requireEncounterForUpdate` |
+| `eventPublishAnchor` | 无 |
+| `unitTestCaseId` | `TC-ENC-W-025` |
+
+**方法契约摘要**：空初复诊一次性写入；已有值幂等跳过（**AS-OP-DOR-012**）。
+
+#### 5.1.26 `saveOutpatientLog(SaveOutpatientLogCommand cmd)` → `void`
+
+**命令字段**：`encounterId`、`onsetText`、`treatmentMethod`、`healthGuidance`、`firstEnum`（可选）、`operatorId`；文本字段 `null`=不改。
+
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `entityInvariantMethod` | `assertClass(AMB)`；显式 `firstEnum` 须合法 |
+| `repositoryChecks` | `requireEncounterForUpdate` |
+| `eventPublishAnchor` | 无 |
+| `unitTestCaseId` | `TC-ENC-W-026` |
+
+**方法契约摘要**：叠写门诊日志扩展三字段与可选初复诊；不写患者/诊断（**AS-OP-DOR-012**）。
 
 ### 5.2 读侧 — `EncounterQueryService`（`domain.queries`）
 
@@ -1143,6 +1174,7 @@
 | `existsOpenInpatientLine` | `Long ambEncounterId` | `boolean` | `findOpenInpatientLine.exists` | `TC-ENC-R-012` |
 | `findPatientIdsWithActiveInpatientStay` | `Collection<Long> patientIds` | `Set<Long>` | 批量：有在院 IMP 的 patientId（排除取消/错误录入/完诊/已完成；**AS-OP-FIN-004 / BR-OP-DCL-032**） | `TC-ENC-R-012a` |
 | `mapActiveBedEncounterIdByLocationIds` | `Collection<Long> locationIds` | `Map<Long, Long>` | 床位→占床就诊 | `TC-ENC-R-015` |
+| `mapBedlessEncounterIdByLastCompletedBedLocationIds` | `Collection<Long> locationIds` | `Map<Long, Long>` | 床位→无活动床末次原床就诊（出 Tab） | `TC-ENC-R-015a` |
 | `requireActiveLocationId` | `encounterId, formEnum, errorCodes…` | `Long` | 解析唯一活动位置 | `TC-ENC-R-016` |
 | `findLastCompletedWardLocationIdByEncounterId` | `Long encounterId` | `Optional<Long>` | `adm_encounter_location`：`form_enum=WARD` + `status_enum=COMPLETED`，按 `end_time` 取最大 `location_id`；**AS-IP-NUR-002** ATD-07 Pre | `TC-ENC-R-016a` |
 | `mapMedTypeByEncounterDiagnosisIds` | `Collection<Long> diagnosisIds` | `Map<Long, String>` | 诊断→医保类别 | `TC-ENC-R-017` |
@@ -1158,8 +1190,10 @@
 | `filterEncounterIdsByActiveRegistrationDoctor` | `Collection<Long> candidateEncounterIds`, `Long practitionerId` | `Set<Long>` | 活动 REGISTRATION_DOCTOR 过滤（**AS-RPT-001** **BR-RPT-WKL-005**） | `TC-ENC-R-040` |
 | `filterEncounterIdsByActiveAdmitterDoctor` | `Collection<Long> candidateEncounterIds`, `Long practitionerId` | `Set<Long>` | 活动 ADMITTER 过滤（**AS-RPT-007** 接诊医生筛） | `TC-ENC-R-040a` |
 | `countOutpatientRegistrationDetailReportStats` | `OutpatientRegistrationReportPageQuery` | `OutpatientRegistrationDetailStatsQueryModel` | 挂号明细页脚挂/退/有效（**AS-RPT-007**） | `TC-ENC-R-040b` |
+| `getOutpatientLogByEncounterId` | `Long encounterId` | `OutpatientLogQueryModel` | 门诊日志详情（扩展字段+主诊+ADMITTER；**AS-OP-DOR-012**） | `TC-ENC-R-042` |
+| `pageOutpatientLogReport` | `OutpatientLogReportPageQuery` | `Page<OutpatientLogReportLineQueryModel>` | 门诊日志报表明细分页（**AS-RPT-016**；不写初复诊） | `TC-ENC-R-043` |
 | `existsPaidOutpatientEncounterForDepartmentOnCalendarDay` | `patientId, organizationId, classEnums, statusEnums, dayStart, dayEnd` | `boolean` | 已付门诊防重辅助 | `TC-ENC-R-020` |
-| `pageMedicalTechWorkstationQueue` | `MedicalTechWorkstationQueueQuery`（`loginTechOrgId` + `encounterScope` + 日期/关键字/`pendingDeviceOnly`/`executionQueueFilter`） | `Page<Encounter>` | Spec：`EncounterContextCriteriaSupport#medicalTechWorkstationSpecification`（TECH 诊疗有活硬门槛；可选待发耗材；可选待执行/已执行分桶 **BR-MT-EXE-023**；**AS-MT-EXE-001**） | `TC-ENC-R-041` |
+| `pageMedicalTechWorkstationQueue` | `MedicalTechWorkstationQueueQuery`（`loginTechOrgId` + `encounterScope` + 日期/关键字/`pendingDeviceOnly`/`executionQueueFilter`） | `Page<Encounter>` | Spec：`EncounterContextCriteriaSupport#medicalTechWorkstationSpecification`（TECH 有活=可见诊疗 **或** 本站待发耗材；可选仅待发；可选待执行/已执行分桶 **BR-MT-EXE-023**；**AS-MT-EXE-001** / **BR-MT-EXE-002**） | `TC-ENC-R-041` |
 
 **读方法注释锚点（统一）**：构建查询条件（含软删过滤）-> 单次 SQL/仓储调用分页或批量 -> 组装 QueryModel（无写库）。
 
@@ -1189,7 +1223,7 @@
 | `getOutpatientContextByEncounterId` / `mustGetOutpatientContextByEncounterId` | `Long encounterId` | `Optional` / 模型 | 同上 | `TC-ENC-APP-R-023` |
 | `listOutpatientContextsByEncounterIdsOrdered` | `List<Long>` | `List<OutpatientEncounterContextQueryModel>` | 同上 | `TC-ENC-APP-R-024` |
 | `pageInpatientRegQueue` / `pageInpatientPrepayQueue` / `pageInpatientNurseStationQueue` / `pageInpatientDoctorStationQueue` / `pageInpatientSettleQueue` | `InpatientEncounterPageQuery` | `Page<InpatientEncounterContextQueryModel>` | `InpatientEncounterContextLoader` | `TC-ENC-APP-R-025` |
-| `pageInpatientEncounterContexts` / `listInpatientEncounterContexts` | `InpatientEncounterPageQuery` | `Page` / `List` | 同上 | `TC-ENC-APP-R-026` |
+| `pageInpatientEncounterContexts` / `listInpatientEncounterContexts` | `InpatientEncounterPageQuery`（非护士/预交金/结算路径：`statusEnumIn` 非空则 IN 下推） | `Page` / `List` | 同上 | `TC-ENC-APP-R-026` |
 | `getInpatientContextByEncounterId` / `mustGetInpatientContextByEncounterId` | `Long encounterId` | `Optional` / 模型 | 同上 | `TC-ENC-APP-R-027` |
 | `listInpatientContextsByEncounterIdsOrdered` | `List<Long>` | `List<InpatientEncounterContextQueryModel>` | 同上 | `TC-ENC-APP-R-028` |
 | `pageClinicRegister` | `ClinicRegisterPageQuery` | `Page<ClinicRegisterQueryModel>` | `ClinicRegistrationLoader` | `TC-ENC-APP-R-029` |
@@ -1223,6 +1257,7 @@
 | BR-ENC-017 | 原因记录只追加，不物理删除 |
 | BR-ENC-020 | 场景化读侧须按 `encounterId` + `classEnum` 在仓储层隔离（`findByIdAndClassEnum` / `mustGetEncounterOfClass`）；住院登记 `IMP`、门诊退号 `AMB`；禁止仅 `findById` 命中后再内存筛类别 |
 | BR-ENC-021 | `saveAdmissionDx` → `newAdmissionDiagnosisAssocItem` 写入的 `EncounterDiagnosis.diagTypeCode` 固定 `IptPatientDiseaseDiagType.ADMISSION.getCode()`（`31`） | 入院/登记诊断类型 |
+| BR-ENC-023 | `assertInpatientBedTransferAllowed`：`IMP` 且 `status_enum` ∈ `EncounterStatus#inpatientBedTransferAllowedStatusCodes()`（`IN_PROGRESS`/`ON_HOLD`/`PENDING`）；转床/互换不改就诊状态 | 结算前可转/换床 |
 
 ---
 
@@ -1358,6 +1393,12 @@
 
 | 修订 | 日期 | 说明 |
 | --- | --- | --- |
+| 结算前转床/互换 | 2026-11-11 | §5.1.15 / §5.1.18a：允许窗 `IN_PROGRESS`/`ON_HOLD`/`PENDING`（**BR-ENC-023**）；对齐 **DM v1.73** / **AS-IP-NUR-002** ATD-02（代码先行回写） |
+| 通用 statusEnumIn | 2026-10-29 | §5.2 `pageInpatientEncounterContexts`：通用路径消费 `statusEnumIn`；对齐 **DM v1.67** / **AS-IP-SUR-WS-001 BR-IP-SUR-WS-008**（代码先行回写） |
+| 治疗类别登记 | 2026-10-26 | §4.2 / `RegisterInpatientEncounterItemCommand` 增 `trtTypeCode`；对齐 **DM v1.65** / **AS-IP-FIN-001**（代码先行回写） |
+| 出 Tab 原床反查 | 2026-10-20 | §5.2 增 `mapBedlessEncounterIdByLastCompletedBedLocationIds`；对齐 **DM v1.62** / **AS-IP-NUR-002 BR-IP-ATD-010a**（代码先行回写） |
+| 取消入院费用净额+划价豁免 | 2026-11-04 | §5.1.22：应用层费用按占用净额、医嘱豁免划价族/`auto-roll-fees` 留痕；对齐 **DM v1.70** / **AS-IP-FIN-001 v1.33**（代码先行回写） |
+| 取消入院豁免滚费 SR | 2026-10-19 | §5.1.22：应用层费用/医嘱门禁以 `ChargeItem` 为准、跳过 `auto-roll-fees`；对齐 **DM v1.60** / **AS-IP-FIN-001 v1.27**（代码先行回写） |
 | charge_intent 预填 | 2026-10-14 | §4.2 `chargeIntent`：供登记未开户预填费用性质（医保默认市医保）；对齐 **DM v1.57** / **AS-IP-FIN-001 BR-IP-REG-024**（代码先行回写） |
 | 医技队列分桶 | 2026-10-14 | §5.2 `pageMedicalTechWorkstationQueue` 增 `executionQueueFilter`（待执行/已执行；门诊项目+耗材，住院仅项目）；对齐 DM **v1.50** / **AS-MT-EXE-001 BR-MT-EXE-023**（代码先行回写） |
 | 软删卸主诊 | 2026-10-14 | §5.1.10 / §5.1.16 `repositoryChecks` / **BR-ENC-006**/**BR-ENC-014**：软删诊断关联同步卸主诊；主诊校验仅认未软删行。对齐 **DM v1.55**（代码先行回写） |
@@ -1387,6 +1428,9 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-10-26 | §4.2 增 `onsetText`/`treatmentMethod`/`healthGuidance`；§5.1.25/26 门诊日志写；§5.2 增 `getOutpatientLogByEncounterId`/`pageOutpatientLogReport`；对齐 **DM v1.66**、**AS-OP-DOR-012 / AS-RPT-016** |
+| 2026-10-21 | §5.1.23 `saveNurseStationPatient` 门禁含 `ON_HOLD`（转医保写主治）；对齐 **DM v1.63**（代码先行回写） |
+| 2026-10-20 | §5.1.24 `recallInpatientDischarge`：恢复清床收口参与者（含 ADMITTER）；对齐 **DM v1.61**（代码先行回写） |
 | 2026-10-14 | §5.1.10 / BR-ENC-006/014：软删卸主诊 + 活动主诊校验；对齐 **DM v1.55**（代码先行回写） |
 | 2026-10-13 | §5.2：增 `findPatientIdsWithActiveInpatientStay`；对齐 **DM v1.51**、**AS-OP-FIN-004 / BR-OP-DCL-032**（代码先行回写） |
 | 2026-10-12 | §5.1.1：命令增 `skipSameDaySameDeptDuplicateCheck`；对齐 **DM v1.49**、**AS-OP-FIN-001 v2.43**（代码先行回写） |

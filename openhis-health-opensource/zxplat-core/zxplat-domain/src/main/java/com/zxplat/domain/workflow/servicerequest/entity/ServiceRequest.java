@@ -45,6 +45,14 @@ public class ServiceRequest extends BaseAuditedEntity {
     @Column(name = "based_on_id")
     private Long basedOnId;
 
+    /**
+     * 结算后嘱托改错：被替换后写入<strong>新嘱</strong>主键；有值则默认读侧隐藏本条。
+     *
+     * <p>不占 {@code based_on_*}（术前嘱托仍锚术式）；追溯与「一单一改」Gate 认本列。</p>
+     */
+    @Column(name = "correction_of_id")
+    private Long correctionOfId;
+
     @Column(name = "requisition_id")
     private Long requisitionId;
 
@@ -200,6 +208,12 @@ public class ServiceRequest extends BaseAuditedEntity {
 
     @Column(name = "entrust_content")
     private String entrustContent;
+
+    /**
+     * 嘱托细分类型（仅类目 52 有意义；{@code SURGERY}/{@code SELF_BROUGHT_MED}；空=普通嘱托）。
+     */
+    @Column(name = "entrust_type_enum")
+    private String entrustTypeEnum;
 
     /**
      * 主手术标志（医师申请；空则病案首页补；非护士执行职责）。
@@ -793,6 +807,52 @@ public class ServiceRequest extends BaseAuditedEntity {
         }
         // STOP：仅覆盖停嘱列。
         this.stopTime = newTime;
+    }
+
+    /**
+     * 结算后嘱托改错：旧嘱标记为已被新嘱替换（BR-SRQ-016e）。
+     *
+     * <p>写入 {@code correction_of_id}=新嘱 id；不软删本行。默认读侧 {@code correction_of_id IS NULL}。</p>
+     *
+     * @param newRequestId 改错后新嘱主键
+     * @throws BusinessException 新嘱主键空或本条已有改错指向时
+     */
+    public void markCorrectedBySuccessor(Long newRequestId) {
+        // Gate：须有新嘱主键，禁止空指针污染追溯
+        if (newRequestId == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "改错新嘱主键不能为空");
+        }
+        // Gate：一单一改——已写过 correction_of_id 禁止覆盖
+        if (this.correctionOfId != null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "该嘱托已改错过，不可再次改错");
+        }
+        this.correctionOfId = newRequestId;
+    }
+
+    /**
+     * 断言可作为结算后嘱托改错源行（类目 52、开立人、尚未被改错）。
+     *
+     * @param operatorId 当前操作人
+     * @throws BusinessException 非嘱托、非开立人或已改过错时
+     */
+    public void assertSettledEntrustCorrectionSource(Long operatorId) {
+        // Gate：仅嘱托类目
+        if (!ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(this.categoryEnum)) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "仅嘱托医嘱允许结算后改错");
+        }
+        // Gate：谁开立谁改错
+        if (operatorId == null || !operatorId.equals(this.requesterId)) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "仅开立本人可改错此条嘱托医嘱");
+        }
+        // Gate：已被改错替换的旧行不可再改
+        if (this.correctionOfId != null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "该嘱托已改错过，不可再次改错");
+        }
     }
 
     /**

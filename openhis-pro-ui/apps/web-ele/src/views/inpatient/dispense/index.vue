@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import type { InpatientDispenseQueuePatient } from './components/types';
-import type { SummaryMergedLineDisplayRow } from './services/map-summary-dispense-ui';
+import type {
+  SummaryDispensePatientGroup,
+  SummaryMergedLineDisplayRow,
+} from './services/map-summary-dispense-ui';
 
-import type { ChargeType } from '#/api/core/common';
 import type {
   EncounterMedicationDispenseSlipRowDto,
   PendingDispenseInpatientEncounterQueueRowDto,
@@ -26,7 +28,6 @@ import { useDebounceFn } from '@vueuse/core';
 import dayjs from 'dayjs';
 import { ElMessage, ElMessageBox } from 'element-plus';
 
-import { getChargeTypeListApi } from '#/api/core/common';
 import {
   httpDispenseInpatientMedications,
   httpLoadInpatientPharmacyDispensePageInit,
@@ -39,11 +40,8 @@ import {
   httpGetMedicationSummaryDispenseDetail,
   httpPagePendingMedicationSummarySlips,
   httpRejectSummaryDispense,
+  httpSupplementSummaryDispenseTraces,
 } from '#/api/inpatient-pharmacy-dispense/inpatient-pharmacy-summary-dispense.http';
-import {
-  filterInsuranceChargeTypes,
-  resolveDefaultInsuranceBusNo,
-} from '#/chs/constants/insurance-contract';
 import StationTriPaneLayout from '#/components/layouts/station-tri-pane-layout.vue';
 import { useRequest } from '#/hooks/use-request';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
@@ -102,9 +100,12 @@ import {
 } from './services/map-api-to-inpatient-dispense-ui';
 import {
   buildSummaryDispenseTraceLines,
+  buildSummaryPatientTraceLines,
   buildSummaryMergedLineDisplayRows,
   buildSummarySlipListDateRange,
+  buildSummaryTraceCodeByLineIdFromMergedLines,
   groupSummaryDispenseItemsByPatient,
+  mapSummaryDispenseItemsToTraceLines,
   mapSummaryMergedLinesToTraceLines,
   normalizeSummaryDispenseItems,
 } from './services/map-summary-dispense-ui';
@@ -121,6 +122,7 @@ const dispenseMode = ref<DispenseMode>(INPATIENT_DISPENSE_DEFAULT_MODE);
 
 const keyword = ref('');
 /** 默认近半个月（含今天） */
+/** 按患者队列默认近 15 天（筛入院 Encounter.start_time） */
 const defaultDispenseDateRange = (): [string, string] =>
   getDateRangeQuick({ strategy: 'rolling-days', spanDays: 15 });
 const queueDateRange = ref<[string, string] | null>(defaultDispenseDateRange());
@@ -136,13 +138,14 @@ const selectedWardId = ref<string | undefined>(undefined);
 const rxCenterRef = ref<InstanceType<typeof DispenseRxCenter> | null>(null);
 
 const traceScanVisible = ref(false);
+/** 汇总行扫码弹窗，和摆药弹窗分开挂，避免一切换就把弹窗卸掉 */
+const summarySupplyTraceVisible = ref(false);
+const summaryPatientTraceVisible = ref(false);
 /** 批量扫码弹窗明细：打开时按当前勾选发药单截取，避免弹窗内仍展示未选笺 */
 const traceScanDialogLines = ref<DispensePrescriptionItemRow[]>([]);
 const traceCodeByLineId = ref<Record<string, string>>({});
 /** 住院侧无库房改选，保持与 DispenseRxCenter v-model 兼容 */
 const inventoryPickByLineId = ref<Record<string, string>>({});
-const insuranceContractBusNo = ref<string>();
-const insuranceChargeTypeOptions = ref<ChargeType[]>([]);
 
 /** 当前就诊全量发放行（含中西药；笺面与角标用） */
 const allSlipRowsForEncounter = ref<EncounterMedicationDispenseSlipRowDto[]>([]);
@@ -173,6 +176,9 @@ const summaryMergedLines = ref<SummaryMergedLineDisplayRow[]>([]);
 const summaryDispenseItems = ref<InpatientPharmacySummaryDispenseItemDto[]>([]);
 const summaryDispenseCompleted = ref(false);
 const summaryTraceCodeByLineId = ref<Record<string, string>>({});
+/** 摆药按患者扫码，键为发放行 dispenseId */
+const summaryPatientTraceByDispenseId = ref<Record<string, string>>({});
+const summaryPatientScanItems = ref<InpatientPharmacySummaryDispenseItemDto[]>([]);
 
 const queueLoading = ref(false);
 const slipLoading = ref(false);
@@ -190,6 +196,10 @@ const summaryRejectRequest = useRequest(httpRejectSummaryDispense, {
   manual: true,
   refreshOnStale: () => reloadSummarySlips(true),
 });
+/** IF-IPS-07：已发药补扫追溯码 */
+const summarySupplementTraceRequest = useRequest(httpSupplementSummaryDispenseTraces, {
+  manual: true,
+});
 
 /** 复用门诊处方区组件：映射为 DispenseQueuePatient */
 const selectedPatientForRxCenter = computed<DispenseQueuePatient | null>(() => {
@@ -201,12 +211,13 @@ const selectedPatientForRxCenter = computed<DispenseQueuePatient | null>(() => {
     id: p.id,
     patientId: p.patientId,
     patientName: p.patientName,
-    genderLabel: p.genderText,
-    ageLabel: p.ageLabel,
-    visitNo: p.hospitalizationNo,
-    visitTimeLabel: p.admissionTimeLabel,
+    genderLabel: String(p.genderText ?? '').trim(),
+    ageLabel: String(p.ageLabel ?? '').trim() || '—',
+    // 住院号强制字符串，避免笺面 visitNo.trim 对 number 抛错导致发药单空白
+    visitNo: String(p.hospitalizationNo ?? '').trim() || '—',
+    visitTimeLabel: String(p.admissionTimeLabel ?? '').trim(),
     // 费用性质：透传队列 contractDisplay，供发药单与左侧卡片同口径
-    feeNatureLabel: p.feeNatureLabel,
+    feeNatureLabel: String(p.feeNatureLabel ?? '').trim() || undefined,
     rxCount: 0,
   };
 });
@@ -226,6 +237,11 @@ const summaryTraceDefaultLocationId = computed(
 /** 追溯码弹窗数据源（当前汇总单合并 Supply 行，不关联患者发放行） */
 const summaryTraceDialogLines = computed(() =>
   mapSummaryMergedLinesToTraceLines(summaryMergedLines.value, summaryTraceDefaultLocationId.value),
+);
+
+/** 当前患者摆药扫码弹窗行 */
+const summaryPatientTraceDialogLines = computed(() =>
+  mapSummaryDispenseItemsToTraceLines(summaryPatientScanItems.value),
 );
 
 /** 领药人候选（护士列表；申请人不在列表时补入选项以便回显） */
@@ -357,7 +373,14 @@ async function reloadQueue() {
     });
     const { content: rows } =
       parsePagedRowsFromApiData<PendingDispenseInpatientEncounterQueueRowDto>(res);
-    queuePatients.value = rows.map((r) => mapInpatientPendingQueueRowToPatient(r));
+    const next = rows.map((r) => mapInpatientPendingQueueRowToPatient(r));
+    queuePatients.value = next;
+    // 队列局部刷新后：当前人仍在列表则同步重拉明细+笺面（对齐门诊 BR-OPP-018）
+    const enc = selectedPatientId.value;
+    if (enc && next.some((p) => p.id === enc)) {
+      await reloadEncounterSlipsFromServer(false);
+      loadDaySheetBlocksForSheet();
+    }
   } catch {
     queuePatients.value = [];
   } finally {
@@ -649,6 +672,7 @@ watch(dispenseMode, (mode) => {
     summaryDispenseItems.value = [];
     summaryDispenseCompleted.value = false;
     summaryTraceCodeByLineId.value = {};
+    summaryPatientTraceByDispenseId.value = {};
     // 从汇总切回按患者：队列可能从未拉过或已过期，必须刷新
     void reloadQueue();
     return;
@@ -661,13 +685,20 @@ watch(dispenseMode, (mode) => {
   void reloadSummarySlips(true);
 });
 
-watch(selectedSummaryNo, (summaryNo) => {
+watch(selectedSummaryNo, (summaryNo, prevSummaryNo) => {
   if (!summaryNo) {
     summaryDetailHeader.value = null;
     summaryMergedLines.value = [];
     summaryDispenseItems.value = [];
     summaryDispenseCompleted.value = false;
+    summaryTraceCodeByLineId.value = {};
+    summaryPatientTraceByDispenseId.value = {};
     return;
+  }
+  // 换单时清空扫码会话，避免跨汇总单串码提交
+  if (prevSummaryNo && prevSummaryNo !== summaryNo) {
+    summaryTraceCodeByLineId.value = {};
+    summaryPatientTraceByDispenseId.value = {};
   }
   void loadSummaryDetail(summaryNo);
 });
@@ -698,9 +729,15 @@ async function reloadSummarySlips(clearSelection = false) {
 
   const stillVisible =
     prevSelected && rows.some((r) => String(r.busNo ?? '').trim() === prevSelected);
-  selectedSummaryNo.value = stillVisible
+  const nextSelected = stillVisible
     ? prevSelected
     : String(rows[0]?.busNo ?? '').trim() || null;
+  // 选中未变时 watch 不触发：刷新列表后须强制重拉当前汇总单详情
+  if (nextSelected && nextSelected === selectedSummaryNo.value) {
+    await loadSummaryDetail(nextSelected);
+    return;
+  }
+  selectedSummaryNo.value = nextSelected;
 }
 
 /** 领药人默认取当前汇总单申请人 */
@@ -721,25 +758,102 @@ async function loadSummaryDetail(summaryNo: string) {
   summaryDispenseCompleted.value = res.summaryDispenseCompleted === true;
   // 合并行批号由底层发放行聚合展示（合并 DTO 本身不含 lotNumber）
   summaryMergedLines.value = buildSummaryMergedLineDisplayRows(res.mergedLines, dispenseItems);
+  // 已发药：回填已落库码；待核对：仅保留本单供应行上的会话草稿
+  if (summaryDispenseCompleted.value) {
+    summaryTraceCodeByLineId.value = buildSummaryTraceCodeByLineIdFromMergedLines(
+      summaryMergedLines.value,
+    );
+  } else {
+    const allowedIds = new Set(
+      summaryMergedLines.value
+        .map((row) => preserveApiIdForRequest(row.supplyRequestId) ?? '')
+        .filter(Boolean),
+    );
+    const pruned: Record<string, string> = {};
+    for (const [id, code] of Object.entries(summaryTraceCodeByLineId.value)) {
+      if (allowedIds.has(id) && String(code ?? '').trim()) {
+        pruned[id] = String(code).trim();
+      }
+    }
+    summaryTraceCodeByLineId.value = pruned;
+  }
   applyReceiverDefaultFromApplicant(summaryDetailHeader.value);
 }
 
 /** 左侧汇总单卡片单击（已选中再次点击仍刷新详情） */
-function handleSummarySelect(summaryNo: string) {
+async function handleSummarySelect(summaryNo: string) {
   if (selectedSummaryNo.value === summaryNo) {
-    void loadSummaryDetail(summaryNo);
+    await loadSummaryDetail(summaryNo);
     return;
   }
   selectedSummaryNo.value = summaryNo;
 }
 
-/** 汇总模式打开追溯码弹窗 */
+/** 汇总模式打开追溯码弹窗（待核对扫码 / 已发药补扫同弹窗） */
 function handleSummaryBatchTraceScan() {
   if (summaryDispenseItems.value.length === 0) {
     ElMessage.warning('当前汇总单无发放明细');
     return;
   }
-  traceScanVisible.value = true;
+  summaryPatientTraceVisible.value = false;
+  summarySupplyTraceVisible.value = true;
+}
+
+/** 对当前患者做摆药扫码，码落到该患者发放行 */
+function handleSummaryPatientTraceScan(group: SummaryDispensePatientGroup) {
+  if (!group?.items?.length) {
+    ElMessage.warning('该患者没有发放明细');
+    return;
+  }
+  summaryPatientScanItems.value = group.items;
+  summarySupplyTraceVisible.value = false;
+  summaryPatientTraceVisible.value = true;
+}
+
+/** 一个扫码窗里列出全部患者，点姓名只扫这个人 */
+function handleOpenSummaryPatientScan() {
+  const items = summaryPatientGroups.value.flatMap((group) => group.items);
+  if (items.length === 0) {
+    ElMessage.warning('当前汇总单无发放明细');
+    return;
+  }
+  summaryPatientScanItems.value = items;
+  summarySupplyTraceVisible.value = false;
+  summaryPatientTraceVisible.value = true;
+}
+
+/**
+ * 已发药汇总补扫保存（IF-IPS-07）：仅提交会话中有码的行，后端跳过已扫。
+ */
+async function handleSummarySaveSupplementTraces() {
+  const summaryNo = selectedSummaryNo.value?.trim();
+  if (!summaryNo) {
+    ElMessage.warning('请先选择汇总单');
+    return;
+  }
+  if (!summaryDispenseCompleted.value) {
+    ElMessage.warning('待核对汇总请用「核对发药」一并提交追溯码');
+    return;
+  }
+  const traceLines = buildSummaryDispenseTraceLines(summaryTraceCodeByLineId.value);
+  if (traceLines.length === 0) {
+    ElMessage.warning('请先补扫未扫行的追溯码');
+    return;
+  }
+  summaryBatchSubmitting.value = true;
+  try {
+    const res = await summarySupplementTraceRequest.run({
+      summaryNo,
+      traceLines,
+    });
+    const message = res.message?.trim() || '补扫追溯码成功';
+    ElMessage.success(message);
+    await loadSummaryDetail(summaryNo);
+  } catch {
+    /* 拦截器提示 */
+  } finally {
+    summaryBatchSubmitting.value = false;
+  }
 }
 
 /** 汇总核对发药（当前选中单张汇总单） */
@@ -771,17 +885,18 @@ async function handleSummaryBatchDispense() {
 
   summaryBatchSubmitting.value = true;
   try {
-    if (!insuranceContractBusNo.value?.trim()) {
-      ElMessage.warning('请选择医保契约');
-      return;
-    }
     const traceLines = buildSummaryDispenseTraceLines(summaryTraceCodeByLineId.value);
+    const patientTraceLines = buildSummaryPatientTraceLines(
+      summaryPatientTraceByDispenseId.value,
+      summaryPatientTraceDialogLines.value,
+    );
 
     const res = await summaryDispenseRequest.run({
       summaryNos,
       receiverId: preserveApiIdForRequest(receiverId) ?? receiverId,
       preparerPractitionerId: preserveApiIdForRequest(preparerId) ?? preparerId,
       traceLines: traceLines.length > 0 ? traceLines : undefined,
+      patientTraceLines: patientTraceLines.length > 0 ? patientTraceLines : undefined,
     });
     const message = res.message?.trim() || '核对发药成功';
     if (message.includes('EX-OPP-207')) {
@@ -790,6 +905,7 @@ async function handleSummaryBatchDispense() {
       ElMessage.success(message);
     }
     summaryTraceCodeByLineId.value = {};
+    summaryPatientTraceByDispenseId.value = {};
     await tryAutoPrintSummary(summaryNo);
     await reloadSummarySlips(true);
   } catch {
@@ -987,17 +1103,16 @@ async function handleSummaryBatchReject() {
 }
 
 /** 选中卡片切换当前就诊；再次点击已选患者仍刷新发药单明细（避免 ref 不变导致 watch 不触发） */
-function handleQueueCardSelect(patient: { id: string }) {
+async function handleQueueCardSelect(patient: { id: string }) {
   const id = patient.id;
   if (selectedPatientId.value === id) {
     // 再点同一人：刷新明细，扫码先落盘再恢复，避免误触清空白扫
     persistDispenseTraceCacheForEncounter(id);
     clearRxWorkbenchTransientState();
     restoreDispenseTraceCacheForEncounter(id);
-    void (async () => {
-      await reloadEncounterSlipsFromServer(false);
-      loadDaySheetBlocksForSheet();
-    })();
+    // 必须先等明细写完 allSlipRows，再装笺面；并行会用旧 slip 画出发药单
+    await reloadEncounterSlipsFromServer(false);
+    loadDaySheetBlocksForSheet();
     return;
   }
   selectedPatientId.value = id;
@@ -1200,10 +1315,6 @@ async function executeDispenseForLineIds(
   }
   batchSubmitting.value = true;
   try {
-    if (!insuranceContractBusNo.value?.trim()) {
-      ElMessage.warning('请选择医保契约');
-      return;
-    }
     // 展示行 → 有序 sourceDispenseIds：合并行追溯码按序拆分（笺面+明细同源）
     const sourceIdsByDisplayId = new Map<string, string[]>();
     const displayIdByDispenseId = new Map<string, string>();
@@ -1294,15 +1405,6 @@ async function handleSingleDaySheetDispense(rxId: string) {
 }
 
 onMounted(async () => {
-  try {
-    const chargeTypes = await getChargeTypeListApi();
-    const eligible = filterInsuranceChargeTypes(chargeTypes);
-    insuranceChargeTypeOptions.value = eligible;
-    insuranceContractBusNo.value = resolveDefaultInsuranceBusNo(eligible);
-  } catch {
-    insuranceContractBusNo.value = undefined;
-    insuranceChargeTypeOptions.value = [];
-  }
   await loadPageInit();
   await (dispenseMode.value === 'summary' ? reloadSummarySlips(true) : reloadQueue());
 });
@@ -1324,28 +1426,6 @@ onMounted(async () => {
       <template #left>
         <div class="flex h-full min-h-0 flex-col">
           <InpatientDispenseModeSwitch v-model:dispense-mode="dispenseMode" />
-          <div
-            v-if="insuranceChargeTypeOptions.length > 0"
-            class="border-b border-solid border-[var(--el-border-color-lighter)] px-2 pb-2"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <span class="shrink-0 text-xs text-[var(--el-text-color-secondary)]">医保契约</span>
-              <ElSelect
-                v-model="insuranceContractBusNo"
-                class="!min-w-0 flex-1"
-                placeholder="请选择医保契约"
-                filterable
-                clearable
-              >
-                <ElOption
-                  v-for="item in insuranceChargeTypeOptions"
-                  :key="item.busNo"
-                  :label="item.busNo ? `${item.label}（${item.busNo}）` : item.label"
-                  :value="item.busNo"
-                />
-              </ElSelect>
-            </div>
-          </div>
           <div class="min-h-0 flex-1 overflow-hidden">
             <InpatientDispenseQueuePanel
               v-if="dispenseMode === 'patient'"
@@ -1425,6 +1505,9 @@ onMounted(async () => {
           @batch-dispense="handleSummaryBatchDispense"
           @batch-reject="handleSummaryBatchReject"
           @batch-trace-scan="handleSummaryBatchTraceScan"
+          @patient-trace-scan="handleSummaryPatientTraceScan"
+          @open-patient-scan="handleOpenSummaryPatientScan"
+          @save-supplement-traces="handleSummarySaveSupplementTraces"
           @print-summary="handleSummaryPrint"
         />
       </template>
@@ -1439,12 +1522,20 @@ onMounted(async () => {
       :patient-name="selectedPatientForRxCenter?.patientName ?? ''"
     />
     <TraceScanDialog
-      v-else
-      v-model="traceScanVisible"
+      v-if="dispenseMode !== 'patient'"
+      v-model="summarySupplyTraceVisible"
       v-model:trace-by-line-id="summaryTraceCodeByLineId"
       :lines="summaryTraceDialogLines"
       :default-location-id="summaryTraceDefaultLocationId"
       :patient-name="summaryDetailHeader?.applicantName ?? ''"
+    />
+    <TraceScanDialog
+      v-if="dispenseMode !== 'patient'"
+      v-model="summaryPatientTraceVisible"
+      v-model:trace-by-line-id="summaryPatientTraceByDispenseId"
+      :lines="summaryPatientTraceDialogLines"
+      :default-location-id="summaryTraceDefaultLocationId"
+      :patient-name="''"
     />
   </div>
 </template>

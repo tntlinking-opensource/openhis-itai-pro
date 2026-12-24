@@ -277,17 +277,22 @@ public class DailySettlementExpenseNatureDetailAccumulator {
         if (this.isWorkInjuryContractNo(contractNo, maps)) {
             return;
         }
+        // 合同主数据缺失时，仍以明细统筹/个账认定医保（避免外院 contract_no 把基金抹成自费）
+        boolean effectiveInsurance = paymentHasInsurance;
+        if (!effectiveInsurance && hasInsuranceFundOrAcctDetails(details)) {
+            effectiveInsurance = true;
+        }
         String contractName = maps.contractNameByBusNo.get(contractNo);
         NatureBucket natureBucket = DailySettlementExpenseNatureSummarySupport.ensureNature(
-            natureByContractNo, contractNo, contractName, paymentHasInsurance);
+            natureByContractNo, contractNo, contractName, effectiveInsurance);
         if (personKey != null) {
-            if (paymentHasInsurance && activeInsuranceSettlement) {
+            if (effectiveInsurance && activeInsuranceSettlement) {
                 natureBucket.getPersonKeys().add(personKey);
-            } else if (!paymentHasInsurance) {
+            } else if (!effectiveInsurance) {
                 natureBucket.getPersonKeys().add(personKey);
             }
         }
-        if (!paymentHasInsurance) {
+        if (!effectiveInsurance) {
             // 纯自费：整笔净额进自费总额（与改前一致）
             natureBucket.addNetTotal(netAmount);
             return;
@@ -546,7 +551,35 @@ public class DailySettlementExpenseNatureDetailAccumulator {
     }
 
     /**
-     * 是否医保费用性质：合同 yb 标志；统筹/个账渠道在无合同标志时仍按医保处理。
+     * 子明细是否含医保统筹/个账渠道（合同主数据缺失时的医保旁证）。
+     *
+     * <p>现场若 payment.contract_no 写成外院/历史 bus_no 导致本院校 {@code fin_contract} 未命中，
+     * 仍须凭 {@code INSURANCE_FUND}/{@code INSURANCE_ACCT} 明细把金额计入医保统筹/个账，
+     * 否则总收入有值而公共头医保列为 0（与患者分项导出勾稽不上）。</p>
+     *
+     * @param details 支付子明细；可空
+     * @return 存在非空统筹或个账渠道时为 true
+     */
+    public static boolean hasInsuranceFundOrAcctDetails(List<PaymentRecDetailQueryModel> details) {
+        if (details == null || details.isEmpty()) {
+            return false;
+        }
+        for (PaymentRecDetailQueryModel detail : details) {
+            if (detail == null || StringUtils.isEmpty(detail.getPayEnum())) {
+                continue;
+            }
+            PaymentChannel channel = PaymentChannel.fromCode(detail.getPayEnum().trim());
+            // 统筹/个账落账即医保实收旁证
+            if (PaymentChannel.INSURANCE_FUND.equals(channel)
+                || PaymentChannel.INSURANCE_ACCT.equals(channel)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 是否医保费用性质：合同 yb 标志；统筹/个账渠道一律按医保处理（含合同主数据未命中）。
      *
      * @param contractNo            合同 bus_no
      * @param channel               支付渠道
@@ -558,11 +591,9 @@ public class DailySettlementExpenseNatureDetailAccumulator {
         PaymentChannel channel,
         Map<String, Boolean> insuranceByContractNo
     ) {
+        // 基金/个账渠道本身即医保路径，不依赖本院校合同主数据是否命中
         if (PaymentChannel.INSURANCE_FUND.equals(channel) || PaymentChannel.INSURANCE_ACCT.equals(channel)) {
-            // 基金/个账渠道本身即医保路径
-            if (StringUtils.isEmpty(contractNo)) {
-                return true;
-            }
+            return true;
         }
         if (StringUtils.isEmpty(contractNo) || insuranceByContractNo == null) {
             return false;

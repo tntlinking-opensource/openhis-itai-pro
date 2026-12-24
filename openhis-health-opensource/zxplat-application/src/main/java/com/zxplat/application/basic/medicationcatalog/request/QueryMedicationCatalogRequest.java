@@ -26,7 +26,7 @@ public class QueryMedicationCatalogRequest extends AbstractHealthPageRequest {
 
     /**
      * 重点药类型筛选（{@link com.zxplat.domain.share.enums.KeyDrugType#getCode()}）；
-     * 仅认基药/监控/集采/抗生素；空/{@code null} 表示不限。麻/精见 {@link #medicinePropertyCode}。
+     * 仅认基药/监控/集采/抗生素/一退两抗；空/{@code null} 表示不限。麻/精见 {@link #medicinePropertyCode}。
      */
     private String keyDrugType;
 
@@ -50,6 +50,19 @@ public class QueryMedicationCatalogRequest extends AbstractHealthPageRequest {
      * 医保编码模糊筛选；空/{@code null} 表示不限。
      */
     private String ybNo;
+
+    /**
+     * 民族药类型筛选（ZI01/ZI02/ZI03）；空/{@code null} 表示不限。
+     *
+     * <p>主档字段；产品药典 UI 可不展示，由院点页控制筛选入口。</p>
+     */
+    private String ethnicMedicineTypeCode;
+
+    /**
+     * 操作人筛选（{@code adm_practitioner.id}）；空/{@code null} 表示不限。
+     * 命中创建人/更新人（经医务人员绑定用户）或停用人。
+     */
+    private Long operatorId;
 
     {
         List<String> where = new ArrayList<>();

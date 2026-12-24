@@ -18,6 +18,8 @@ import com.zxplat.domain.administration.practitioner.service.PractitionerQuerySe
 import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.financial.contract.service.ContractQueryService;
+import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
+import com.zxplat.domain.mrms.caserecord.service.CaseRecordQueryService;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.enums.LocationForm;
 import com.zxplat.domain.share.enums.MaritalStatus;
@@ -62,6 +64,7 @@ public class EmrAdmissionContextLoaderImpl implements EmrAdmissionContextLoader 
     private final AccountQueryService accountQueryService;
     private final ContractQueryService contractQueryService;
     private final ServiceRequestQueryService serviceRequestQueryService;
+    private final CaseRecordQueryService caseRecordQueryService;
     private final EmrDiagnosisMetadataContributor diagnosisMetadataContributor;
 
     public EmrAdmissionContextLoaderImpl(
@@ -74,6 +77,7 @@ public class EmrAdmissionContextLoaderImpl implements EmrAdmissionContextLoader 
             AccountQueryService accountQueryService,
             ContractQueryService contractQueryService,
             ServiceRequestQueryService serviceRequestQueryService,
+            CaseRecordQueryService caseRecordQueryService,
             EmrDiagnosisMetadataContributor diagnosisMetadataContributor) {
         this.patientQueryService = patientQueryService;
         this.encounterQueryService = encounterQueryService;
@@ -84,6 +88,7 @@ public class EmrAdmissionContextLoaderImpl implements EmrAdmissionContextLoader 
         this.accountQueryService = accountQueryService;
         this.contractQueryService = contractQueryService;
         this.serviceRequestQueryService = serviceRequestQueryService;
+        this.caseRecordQueryService = caseRecordQueryService;
         this.diagnosisMetadataContributor = diagnosisMetadataContributor;
     }
 
@@ -108,6 +113,8 @@ public class EmrAdmissionContextLoaderImpl implements EmrAdmissionContextLoader 
         }
         Encounter encounter = encounterOpt.get();
         mapEncounter(target, encounter);
+        // 病案号（medcasno）：与病历号 PA*、住院号 ZY* 分离，取病案主档
+        this.contributeMedcasno(target, encounter);
         diagnosisMetadataContributor.contribute(target, encounter);
     }
 
@@ -243,7 +250,7 @@ public class EmrAdmissionContextLoaderImpl implements EmrAdmissionContextLoader 
                 put(target, "encounter.lengthOfStayDays", String.valueOf(days));
             }
         } else if (admissionAt != null && dischargeAt == null) {
-            // 仍在院：含当日（今日仍算住院日）
+            // 仍在院：即进不计出，今天当作出院日不计（19 入院、21 在院 → 2）
             Integer days = InpatientStayDaysCalculator.calcDisplayStayDays(admissionAt, null);
             if (days != null) {
                 put(target, "encounter.lengthOfStayDays", String.valueOf(days));
@@ -510,7 +517,11 @@ public class EmrAdmissionContextLoaderImpl implements EmrAdmissionContextLoader 
             return null;
         }
         String raw = prfsEnum.trim();
+        // 医保数字码；兼容历史英文枚举名
         OccupationType type = EnumUtil.fromCode(OccupationType.class, raw);
+        if (type == null) {
+            type = EnumUtil.fromCode(OccupationType.class, mapLegacyOccupationCode(raw));
+        }
         return type != null ? type.getDisplay() : raw;
     }
 
@@ -519,8 +530,128 @@ public class EmrAdmissionContextLoaderImpl implements EmrAdmissionContextLoader 
             return null;
         }
         String raw = maritalStatusEnum.trim();
+        // 医保数字码；兼容历史英文枚举名
         MaritalStatus status = EnumUtil.fromCode(MaritalStatus.class, raw);
+        if (status == null) {
+            status = EnumUtil.fromCode(MaritalStatus.class, mapLegacyMaritalCode(raw));
+        }
         return status != null ? status.getDisplay() : raw;
+    }
+
+    /**
+     * 历史 OccupationType 英文 code → 医保 prfs 数字码。
+     *
+     * @param raw 原值
+     * @return 可解析码；无法映射则原样
+     */
+    private static String mapLegacyOccupationCode(String raw) {
+        if ("STATE_CIVIL_SERVANT".equals(raw)) {
+            return "11";
+        }
+        if ("PROFESSIONAL".equals(raw)) {
+            return "13";
+        }
+        if ("CLERK".equals(raw)) {
+            return "17";
+        }
+        if ("BUSINESS_MANAGER".equals(raw)) {
+            return "21";
+        }
+        if ("WORKER".equals(raw)) {
+            return "24";
+        }
+        if ("FARMER".equals(raw)) {
+            return "27";
+        }
+        if ("STUDENT".equals(raw)) {
+            return "31";
+        }
+        if ("ACTIVE_MILITARY".equals(raw)) {
+            return "37";
+        }
+        if ("FREELANCER".equals(raw)) {
+            return "51";
+        }
+        if ("SELF_EMPLOYED".equals(raw)) {
+            return "54";
+        }
+        if ("UNEMPLOYED".equals(raw)) {
+            return "70";
+        }
+        if ("RETIREE".equals(raw)) {
+            return "80";
+        }
+        if ("OTHER".equals(raw)) {
+            return "90";
+        }
+        return raw;
+    }
+
+    /**
+     * 婚姻展示用：英文枚举名 / 病案纸表一位码 → 医保 {@code mrg_stas}，再供 {@link MaritalStatus} 取 display。
+     *
+     * @param raw 原值（英文名、纸表 1～9 或已是医保码）
+     * @return 可解析的医保数字码；无法映射则原样
+     */
+    private static String mapLegacyMaritalCode(String raw) {
+        // 未婚：英文或纸表 1
+        if ("UNMARRIED".equals(raw) || "1".equals(raw)) {
+            return "10";
+        }
+        // 已婚：英文或纸表 2
+        if ("MARRIED".equals(raw) || "2".equals(raw)) {
+            return "20";
+        }
+        // 初婚（仅医保细码/英文，纸表无单独格）
+        if ("FIRST_MARRIAGE".equals(raw)) {
+            return "21";
+        }
+        // 再婚
+        if ("REMARRIAGE".equals(raw)) {
+            return "22";
+        }
+        // 复婚
+        if ("RESTORED_MARRIAGE".equals(raw)) {
+            return "23";
+        }
+        // 丧偶：英文或纸表 3
+        if ("WIDOWED".equals(raw) || "3".equals(raw)) {
+            return "30";
+        }
+        // 离婚：英文或纸表 4
+        if ("DIVORCED".equals(raw) || "4".equals(raw)) {
+            return "40";
+        }
+        // 未说明/其他：英文或纸表 9
+        if ("UNSPECIFIED".equals(raw) || "9".equals(raw)) {
+            return "90";
+        }
+        // 已是医保码或未知：原样交 EnumUtil
+        return raw;
+    }
+
+    /**
+     * 写入院内病案号（{@code encounter.medcasno} / {@code caseRecord.medcasno}）。
+     *
+     * <p>与患者病历号 {@code patient.medicalRecordNo}（PA*）、住院号 {@code encounter.busNo}（ZY*）分离；
+     * 未建档或尚未发号时不写键，模板空槽保持空。</p>
+     *
+     * @param target    元数据扁平上下文
+     * @param encounter 就诊实体（取租户与主键）
+     */
+    private void contributeMedcasno(Map<String, String> target, Encounter encounter) {
+        if (encounter == null || encounter.getId() == null || encounter.getTenantId() == null) {
+            return;
+        }
+        Map<Long, CaseRecord> byEncounter = caseRecordQueryService.mapByEncounterIds(
+                encounter.getTenantId(), List.of(encounter.getId()));
+        CaseRecord record = byEncounter.get(encounter.getId());
+        if (record == null || !StringUtils.hasText(record.getMedcasno())) {
+            return;
+        }
+        String medcasno = record.getMedcasno().trim();
+        put(target, "encounter.medcasno", medcasno);
+        put(target, "caseRecord.medcasno", medcasno);
     }
 
     private static void put(Map<String, String> target, String key, String value) {

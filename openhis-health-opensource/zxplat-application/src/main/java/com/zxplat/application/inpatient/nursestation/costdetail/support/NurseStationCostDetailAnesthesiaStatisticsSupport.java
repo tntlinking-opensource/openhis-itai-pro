@@ -28,10 +28,18 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 费用明细「麻醉统计」筛选：麻醉申请已执行费用 + 手麻计费挂麻醉申请父项目的划价费用。
+ * 费用明细「麻醉统计」筛选：麻醉申请执行费用 + <strong>麻醉划价</strong>费用。
  *
- * <p>识别口径：麻醉申请父锚点 = 就诊下方号 AA 前缀的诊疗/药品申请；
- * 手麻计费子行 = based_on 指向上述父锚点的护士划价诊疗/耗材/药品请求。</p>
+ * <p>分码硬口径（与护士划价、手术划价互斥）：</p>
+ * <ul>
+ *   <li>{@code anesthesia-execute} / {@code anesthesia-pricing}：直接进统计；</li>
+ *   <li>{@code nurse-pricing} / {@code surgery-pricing} / {@code surgery-execute}：
+ *       <strong>永不</strong>进麻醉统计；</li>
+ *   <li>其余来源：仍可按 AA 方号 / 麻醉父锚点 + based_on 子请求命中（存量执行等）。</li>
+ * </ul>
+ *
+ * <p>绑定 **BR-IP-CDT-022** 麻醉侧 / **BR-IP-ANES-WS-007**；实现供麻醉工作站
+ * {@code anesthesiaStatisticsOnly=true} 读路径复用。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -64,11 +72,8 @@ public class NurseStationCostDetailAnesthesiaStatisticsSupport {
         if (rows == null || rows.isEmpty() || encounterId == null) {
             return new ArrayList<>();
         }
+        // Pre：AA 父锚点 + based_on 子请求（仅辅助存量命中；类型直命中不依赖本集合）
         Set<Long> eligibleServiceIds = this.resolveEligibleServiceIds(encounterId);
-        // 无麻醉申请父项：统计结果为空
-        if (eligibleServiceIds.isEmpty()) {
-            return new ArrayList<>();
-        }
         List<InpatientNurseStationCostDetailChargeRow> kept = new ArrayList<>();
         for (InpatientNurseStationCostDetailChargeRow row : rows) {
             if (row == null) {
@@ -78,19 +83,26 @@ public class NurseStationCostDetailAnesthesiaStatisticsSupport {
             if (charge == null) {
                 continue;
             }
-            // 新落账：麻醉执行 / 麻醉划价来源码直接命中
             String generateSource = charge.getGenerateSourceEnum();
+            // 异域分码：护士划价 / 手术划价 / 手术执行永不进麻醉统计
+            if (GenerateSource.NURSE_PRICING.getCode().equals(generateSource)
+                || GenerateSource.SURGERY_PRICING.getCode().equals(generateSource)
+                || GenerateSource.SURGERY_EXECUTE.getCode().equals(generateSource)) {
+                continue;
+            }
+            // 麻醉执行 / 麻醉划价：类型直命中，进统计（不依赖 AA 父锚点集合）
             if (GenerateSource.ANESTHESIA_EXECUTE.getCode().equals(generateSource)
                 || GenerateSource.ANESTHESIA_PRICING.getCode().equals(generateSource)) {
                 kept.add(row);
                 continue;
             }
-            // 方号已落 AA：直接命中麻醉申请侧费用（存量兼容）
+            // 方号已落 AA：存量执行等（已排除护士/手术分码）仍可进统计
             if (anesthesiaApplyScopeSupport.matchesAnesthesiaApply(charge.getPrescriptionNo())) {
                 kept.add(row);
                 continue;
             }
             Long serviceId = charge.getServiceId();
+            // 麻醉父锚点或 based_on 子请求：异域分码已剔除后按 service_id 命中
             if (serviceId != null && eligibleServiceIds.contains(serviceId)) {
                 kept.add(row);
             }
@@ -99,7 +111,10 @@ public class NurseStationCostDetailAnesthesiaStatisticsSupport {
     }
 
     /**
-     * 解析麻醉统计可展示的 service_id 集合（父申请 + based_on 子划价请求）。
+     * 解析麻醉统计可展示的 service_id 集合（AA 父申请 + based_on 子请求）。
+     *
+     * <p>子请求仅用于 service_id 命中；其上若 Charge 为护士/手术分码，
+     * 仍由 {@link #filterChargeRowsByAnesthesiaStatistics} 按类型剔除。</p>
      *
      * @param encounterId 就诊主键
      * @return 可命中的上游业务主键集合

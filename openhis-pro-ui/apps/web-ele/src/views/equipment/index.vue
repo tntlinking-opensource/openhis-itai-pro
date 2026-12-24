@@ -1,15 +1,28 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 设备采集配置（L2 · 勾选批量） */
 import type { EmqConfigListInitResponse, EmqConfigListItem } from '#/api';
 
-import { nextTick, onMounted, ref } from 'vue';
+import type { TableInstance } from 'element-plus';
+
+import { onMounted, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import {
+  ElButton,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
-import { ElButton, ElMessage, ElMessageBox } from 'element-plus';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import {
   collectDeviceDataApi,
@@ -31,7 +44,7 @@ import MonitorDialog from './monitor-dialog.vue';
 
 const queryParams = ref({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
   keyword: '',
   name: '',
   deviceTypeEnum: undefined as number | undefined,
@@ -46,7 +59,27 @@ const editDialogVisible = ref(false);
 const editFormData = ref<Partial<EmqConfigListItem>>({});
 const selectedRows = ref<EmqConfigListItem[]>([]);
 const collectingId = ref<null | string>(null);
-const tableLayoutRef = ref<InstanceType<typeof TableLayout> | null>(null);
+const elTableRef = ref<TableInstance | null>(null);
+
+const L2_TABLE_HEADER = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+
+const L2_TABLE_CELL = { borderColor: '#b0b5bf' } as const;
+
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+function rowIndexMethod(index: number) {
+  return (queryParams.value.pageNo - 1) * (queryParams.value.pageSize || 20) + index + 1;
+}
 const monitorVisible = ref(false);
 const monitorData = ref<any>(null);
 const historyVisible = ref(false);
@@ -62,183 +95,17 @@ const imecHistoryVisible = ref(false);
 const imecHistoryDeviceId = ref('');
 const imecHistoryDeviceName = ref('');
 
-const tableColumns: TableColumn[] = [
-  {
-    type: 'selection',
-    fixed: 'left',
-    width: 50,
-    align: 'center',
-  },
-  {
-    type: 'index',
-    label: '序号',
-    width: 60,
-    align: 'center',
-  },
-  {
-    prop: 'busNo',
-    label: '设备编号',
-    width: 130,
-    align: 'center',
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'name',
-    label: '设备名称',
-    width: 120,
-    align: 'center',
-    showOverflowTooltip: true,
-    slot: 'name',
-  },
-  {
-    prop: 'deviceTypeEnum',
-    label: '设备类型',
-    width: 100,
-    align: 'center',
-    showOverflowTooltip: true,
-    slot: 'deviceTypeEnum',
-  },
-  {
-    prop: 'brand',
-    label: '品牌',
-    width: 100,
-    align: 'center',
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'modelNumber',
-    label: '型号',
-    width: 120,
-    align: 'center',
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'protocolEnum',
-    label: '连接协议',
-    width: 100,
-    align: 'center',
-    slot: 'protocolEnum',
-  },
-  {
-    prop: 'ipAddress',
-    label: 'IP地址',
-    width: 130,
-    align: 'center',
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'port',
-    label: '端口',
-    width: 80,
-    align: 'center',
-  },
-  {
-    prop: 'orgId_dictText',
-    label: '所属科室',
-    width: 120,
-    align: 'center',
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'bedNo',
-    label: '床位号',
-    width: 90,
-    align: 'center',
-  },
-  {
-    prop: 'statusEnum',
-    label: '状态',
-    width: 90,
-    align: 'center',
-    slot: 'statusEnum',
-  },
-  {
-    prop: 'connectStatusEnum',
-    label: '连接状态',
-    width: 100,
-    align: 'center',
-    slot: 'connectStatusEnum',
-  },
-  {
-    prop: 'logCount',
-    label: '采集日志',
-    width: 120,
-    align: 'center',
-    slot: 'logCount',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 280,
-    align: 'center',
-  },
-];
-
-const formItems: FormItemConfig[] = [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '请输入设备名称或编号',
-    clearable: true,
-  },
-  {
-    type: 'select',
-    prop: 'deviceTypeEnum',
-    label: '设备类型',
-    placeholder: '请选择设备类型',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '监护仪', value: 1 },
-      { label: '呼吸机', value: 2 },
-      { label: '输液泵', value: 3 },
-      { label: '其他', value: 4 },
-    ],
-  },
-  {
-    type: 'select',
-    prop: 'protocolEnum',
-    label: '连接协议',
-    placeholder: '请选择连接协议',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: 'HL7', value: 1 },
-      { label: 'Socket', value: 2 },
-      { label: 'HTTP', value: 3 },
-    ],
-  },
-];
-
-const handleQuery = async (params: Record<string, unknown>) => {
+async function loadList() {
   loading.value = true;
   try {
     const response = await pageEmqConfigListApi({
-      pageNo: typeof params.pageNo === 'number' ? params.pageNo : queryParams.value.pageNo,
-      pageSize: typeof params.pageSize === 'number' ? params.pageSize : queryParams.value.pageSize,
-      keyword:
-        typeof params.keyword === 'string' && params.keyword
-          ? params.keyword
-          : queryParams.value.keyword || undefined,
-      name:
-        typeof params.name === 'string' && params.name
-          ? params.name
-          : queryParams.value.name || undefined,
-      deviceTypeEnum:
-        typeof params.deviceTypeEnum === 'number'
-          ? params.deviceTypeEnum
-          : queryParams.value.deviceTypeEnum || undefined,
-      protocolEnum:
-        typeof params.protocolEnum === 'number'
-          ? params.protocolEnum
-          : queryParams.value.protocolEnum || undefined,
-      statusEnum:
-        typeof params.statusEnum === 'number'
-          ? params.statusEnum
-          : queryParams.value.statusEnum || undefined,
+      pageNo: queryParams.value.pageNo,
+      pageSize: queryParams.value.pageSize,
+      keyword: queryParams.value.keyword?.trim() || undefined,
+      name: queryParams.value.name?.trim() || undefined,
+      deviceTypeEnum: queryParams.value.deviceTypeEnum,
+      protocolEnum: queryParams.value.protocolEnum,
+      statusEnum: queryParams.value.statusEnum,
     });
 
     const responseData = response.data;
@@ -257,32 +124,35 @@ const handleQuery = async (params: Record<string, unknown>) => {
   } finally {
     loading.value = false;
   }
-};
+}
+
+function handleSearch() {
+  queryParams.value.pageNo = 1;
+  void loadList();
+}
 
 const handleReset = () => {
   queryParams.value = {
     pageNo: 1,
-    pageSize: 50,
+    pageSize: 20,
     keyword: '',
     name: '',
     deviceTypeEnum: undefined,
     protocolEnum: undefined,
     statusEnum: undefined,
   };
-  handleQuery(queryParams.value);
+  void loadList();
 };
 
 const handlePagination = (pagination: { limit: number; page: number }) => {
   queryParams.value.pageNo = pagination.page;
   queryParams.value.pageSize = pagination.limit;
-  handleQuery(queryParams.value);
+  void loadList();
 };
 
 const handleSelectionChange = (selection: EmqConfigListItem[]) => {
   selectedRows.value = selection;
 };
-
-const handleSortChange = (_sortInfo: { column: unknown; order: string; prop: string }) => {};
 
 const handleAdd = () => {
   editFormData.value = {};
@@ -304,15 +174,8 @@ const handleEnable = async () => {
     await startEmqConfigListApi(ids.map(String));
     ElMessage.success('启用成功');
     selectedRows.value = [];
-    await handleQuery(queryParams.value);
-    await nextTick();
-    const gridApi = tableLayoutRef.value?.gridApi;
-    if (gridApi) {
-      const grid = gridApi.grid || gridApi;
-      if (typeof grid.clearCheckboxRow === 'function') {
-        grid.clearCheckboxRow();
-      }
-    }
+    await loadList();
+    elTableRef.value?.clearSelection();
   } catch (error) {
     console.error('启用失败:', error);
     ElMessage.error('启用失败，请稍后重试');
@@ -345,15 +208,8 @@ const handleDisable = async () => {
     await stopEmqConfigListApi(ids.map(String));
     ElMessage.success('停用成功');
     selectedRows.value = [];
-    await handleQuery(queryParams.value);
-    await nextTick();
-    const gridApi = tableLayoutRef.value?.gridApi;
-    if (gridApi) {
-      const grid = gridApi.grid || gridApi;
-      if (typeof grid.clearCheckboxRow === 'function') {
-        grid.clearCheckboxRow();
-      }
-    }
+    await loadList();
+    elTableRef.value?.clearSelection();
   } catch (error) {
     console.error('停用失败:', error);
     ElMessage.error('停用失败，请稍后重试');
@@ -368,7 +224,7 @@ const handleStart = async (row: EmqConfigListItem) => {
   try {
     await startEmqConfigListApi([String(row.id)]);
     ElMessage.success('启用成功');
-    await handleQuery(queryParams.value);
+    await loadList();
   } catch (error) {
     console.error('启用失败:', error);
     ElMessage.error('启用失败，请稍后重试');
@@ -396,7 +252,7 @@ const handleStop = async (row: EmqConfigListItem) => {
     }
     await stopEmqConfigListApi([String(row.id)]);
     ElMessage.success('停用成功');
-    await handleQuery(queryParams.value);
+    await loadList();
   } catch (error) {
     if (error !== 'cancel') {
       console.error('停用失败:', error);
@@ -418,7 +274,7 @@ const handleDelete = async (row: EmqConfigListItem) => {
     });
     await deleteEmqConfigListApi(String(row.id));
     ElMessage.success('删除成功');
-    await handleQuery(queryParams.value);
+    await loadList();
   } catch (error) {
     if (error !== 'cancel') {
       console.error('删除失败:', error);
@@ -428,7 +284,7 @@ const handleDelete = async (row: EmqConfigListItem) => {
 };
 
 const handleEditSuccess = () => {
-  handleQuery(queryParams.value);
+  void loadList();
 };
 
 /** 采集设备数据（理邦：短连接） */
@@ -453,7 +309,7 @@ const handleCollect = async (row: EmqConfigListItem) => {
     // 弹出理邦监护仪风格展示弹窗
     monitorData.value = data;
     monitorVisible.value = true;
-    await handleQuery(queryParams.value);
+    await loadList();
   } catch (error: any) {
     // 判断是否为超时错误
     const isTimeout =
@@ -498,7 +354,7 @@ const handleImecCollect = async (row: EmqConfigListItem) => {
     imecMonitorDeviceId.value = String(row.id);
     imecMonitorVisible.value = true;
     ElMessage.success(`【${row.name || row.busNo}】已启动持续采集`);
-    await handleQuery(queryParams.value);
+    await loadList();
   } catch (error: any) {
     // 采集启动失败（如设备不在线），仍打开监护弹窗，用户可点"注入测试数据"按钮
     imecMonitorDeviceId.value = String(row.id);
@@ -561,11 +417,11 @@ const initPage = async () => {
       const res = await initEmqConfigListApi();
       const data: EmqConfigListInitResponse = res.data || ({} as EmqConfigListInitResponse);
       initOptions.value = data;
-      await handleQuery(queryParams.value);
+      await loadList();
     } catch (error) {
       console.error('加载初始化数据失败:', error);
       initPromise = null;
-      await handleQuery(queryParams.value);
+      await loadList();
     }
   })();
 
@@ -578,108 +434,199 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      ref="tableLayoutRef"
-      :table-data="tableData"
-      :loading="loading"
+  <Page auto-content-height content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0">
+    <L2ListShell
       :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :show-top-query="true"
-      :show-pagination="true"
-      row-key="id"
-      border
-      stripe
-      size="default"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @selection-change="handleSelectionChange"
-      @sort-change="handleSortChange"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="请输入设备名称或编号"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="设备类型">
+            <ElSelect
+              v-model="queryParams.deviceTypeEnum"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption label="监护仪" :value="1" />
+              <ElOption label="呼吸机" :value="2" />
+              <ElOption label="输液泵" :value="3" />
+              <ElOption label="其他" :value="4" />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="连接协议">
+            <ElSelect
+              v-model="queryParams.protocolEnum"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption label="HL7" :value="1" />
+              <ElOption label="Socket" :value="2" />
+              <ElOption label="HTTP" :value="3" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+      <template #toolbar>
         <ElButton type="primary" @click="handleAdd">新增</ElButton>
-        <ElButton type="success" @click="handleEnable">批量启用</ElButton>
-        <ElButton type="warning" @click="handleDisable">批量停用</ElButton>
+        <ElButton @click="handleEnable">批量启用</ElButton>
+        <ElButton type="danger" plain @click="handleDisable">批量停用</ElButton>
       </template>
-
-      <template #name="{ row }">
-        <a
-          href="javascript:void(0)"
-          class="text-primary cursor-pointer hover:underline"
-          @click="handleEdit(row)"
+      <ElTable
+        ref="elTableRef"
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="L2_TABLE_HEADER"
+        :cell-style="L2_TABLE_CELL"
+        @selection-change="handleSelectionChange"
+      >
+        <ElTableColumn type="selection" width="50" align="center" fixed="left" />
+        <ElTableColumn type="index" label="序号" width="60" align="center" :index="rowIndexMethod" />
+        <ElTableColumn
+          prop="busNo"
+          label="设备编号"
+          width="130"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
         >
-          {{ row.name }}
-        </a>
-      </template>
-
-      <template #statusEnum="{ row }">
-        <StatusEnumTag :status-enum="row.statusEnum" :status-text="row.statusEnum_enumText" />
-      </template>
-
-      <template #deviceTypeEnum="{ row }">
-        {{ deviceTypeMap[row.deviceTypeEnum] || row.deviceTypeEnum || '-' }}
-      </template>
-
-      <template #protocolEnum="{ row }">
-        {{ protocolMap[row.protocolEnum] || row.protocolEnum || '-' }}
-      </template>
-
-      <template #connectStatusEnum="{ row }">
-        <el-tag
-          :type="(connectStatusMap[row.connectStatusEnum ?? 0]?.type as any) || 'info'"
-          size="small"
+          <template #default="{ row }">{{ cellText(row.busNo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="name"
+          label="设备名称"
+          width="120"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
         >
-          {{ connectStatusMap[row.connectStatusEnum ?? 0]?.text || '未知' }}
-        </el-tag>
-      </template>
-
-      <template #logCount="{ row }">
-        <template v-if="row.logCount > 0">
-          <el-tag type="success" size="small" style="margin-right: 6px">
-            {{ row.logCount }}条
-          </el-tag>
-          <a
-            href="javascript:void(0)"
-            class="text-primary cursor-pointer hover:underline"
-            style="font-size: 12px"
-            @click="handleViewHistory(row)"
-            >查看</a
-          >
-        </template>
-        <template v-else>
-          <el-tag type="info" size="small">无记录</el-tag>
-        </template>
-      </template>
-
-      <template #action="{ row }">
-        <ElButton type="primary" link size="small" @click="handleEdit(row)"> 编辑 </ElButton>
-        <ElButton
-          v-if="row.statusEnum !== 2"
-          type="success"
-          link
-          size="small"
-          @click="handleStart(row)"
+          <template #default="{ row }">
+            <a
+              href="javascript:void(0)"
+              class="text-primary cursor-pointer hover:underline"
+              @click="handleEdit(row)"
+            >
+              {{ cellText(row.name) }}
+            </a>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="deviceTypeEnum" label="设备类型" width="100" align="center" header-align="center">
+          <template #default="{ row }">
+            {{ deviceTypeMap[row.deviceTypeEnum] || row.deviceTypeEnum || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="brand"
+          label="品牌"
+          width="100"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
         >
-          启用
-        </ElButton>
-        <ElButton v-else type="warning" link size="small" @click="handleStop(row)"> 停用 </ElButton>
-        <ElButton
-          type="primary"
-          link
-          size="small"
-          :loading="collectingId === String(row.id)"
-          :disabled="!!collectingId"
-          @click="isMindray(row) ? handleImecCollect(row) : handleCollect(row)"
+          <template #default="{ row }">{{ cellText(row.brand) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="modelNumber"
+          label="型号"
+          width="120"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
         >
-          {{ collectingId === String(row.id) ? '采集中' : '采集' }}
-        </ElButton>
-        <ElButton type="danger" link size="small" @click="handleDelete(row)"> 删除 </ElButton>
-        <ElButton type="info" link size="small" @click="handleViewHistory(row)"> 历史 </ElButton>
-      </template>
-    </TableLayout>
+          <template #default="{ row }">{{ cellText(row.modelNumber) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="protocolEnum" label="连接协议" width="100" align="center" header-align="center">
+          <template #default="{ row }">
+            {{ protocolMap[row.protocolEnum] || row.protocolEnum || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="ipAddress"
+          label="IP地址"
+          width="130"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.ipAddress) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="port" label="端口" width="80" align="center" header-align="center">
+          <template #default="{ row }">{{ row.port ?? '--' }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="orgId_dictText"
+          label="所属科室"
+          width="120"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.orgId_dictText) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="bedNo" label="床位号" width="90" align="center" header-align="center">
+          <template #default="{ row }">{{ cellText(row.bedNo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="statusEnum" label="状态" width="90" align="center" header-align="center">
+          <template #default="{ row }">
+            <StatusEnumTag :status-enum="row.statusEnum" :status-text="row.statusEnum_enumText" />
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="connectStatusEnum" label="连接状态" width="100" align="center" header-align="center">
+          <template #default="{ row }">
+            <ElTag :type="(connectStatusMap[row.connectStatusEnum ?? 0]?.type as any) || 'info'">
+              {{ connectStatusMap[row.connectStatusEnum ?? 0]?.text || '未知' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="logCount" label="采集日志" width="120" align="center" header-align="center">
+          <template #default="{ row }">
+            <template v-if="row.logCount > 0">
+              <ElTag type="success" style="margin-right: 6px">{{ row.logCount }}条</ElTag>
+              <ElButton link type="primary" @click="handleViewHistory(row)">查看</ElButton>
+            </template>
+            <ElTag v-else type="info">无记录</ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="280" align="center" header-align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="handleEdit(row)">编辑</ElButton>
+            <ElButton v-if="row.statusEnum !== 2" link type="success" @click="handleStart(row)">
+              启用
+            </ElButton>
+            <ElButton v-else link type="warning" @click="handleStop(row)">停用</ElButton>
+            <ElButton
+              link
+              type="primary"
+              :loading="collectingId === String(row.id)"
+              :disabled="!!collectingId"
+              @click="isMindray(row) ? handleImecCollect(row) : handleCollect(row)"
+            >
+              {{ collectingId === String(row.id) ? '采集中' : '采集' }}
+            </ElButton>
+            <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
+            <ElButton link type="info" @click="handleViewHistory(row)">历史</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <EditDialog
       v-model:visible="editDialogVisible"

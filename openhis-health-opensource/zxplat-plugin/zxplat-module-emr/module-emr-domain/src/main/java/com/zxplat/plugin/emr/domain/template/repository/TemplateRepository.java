@@ -34,4 +34,7 @@ public interface TemplateRepository extends JpaRepository<Template, Long>, JpaSp
     /** 某文书类型下启用且归属指定科室的模板。 */
     List<Template> findByDocumentTypeCodeAndEnabledAndIsDeletedFalseAndOrganizationId(
             String documentTypeCode, Boolean enabled, Long organizationId);
+
+    /** 某父节点下未软删子行（删文件夹时清空挂载）。 */
+    List<Template> findByParentIdAndIsDeletedFalse(Long parentId);
 }

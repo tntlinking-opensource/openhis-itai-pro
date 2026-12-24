@@ -212,7 +212,7 @@
   font-size: 13px;
 }
 
-/* —— 主区表格（对齐挂号页 RegisterStyle 视觉） —— */
+/* —— 主区表格（L2 ElTable：线框/斑马由组件 attrs + 下列行高规则） —— */
 .print-center-body {
   min-height: 0;
 }
@@ -231,8 +231,46 @@
   margin-bottom: 8px;
 }
 
+.print-center-panel__dept.el-form-item {
+  align-items: center;
+  display: flex;
+  margin-bottom: 0;
+  margin-left: 32px;
+}
+
+.print-center-panel__head .print-center-panel__dept.el-form-item .el-form-item__label {
+  color: var(--el-text-color-primary);
+  font-size: var(--section-title-font-size, var(--el-font-size-base));
+  font-weight: 400;
+  height: auto;
+  line-height: 1.35;
+  padding: 0 12px 0 0;
+}
+
+.print-center-panel__dept .el-form-item__content {
+  line-height: normal;
+}
+
+.print-center-panel__dept-filter {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+
+.print-center-panel__dept-filter .el-checkbox {
+  height: auto;
+  margin-right: 0;
+}
+
+.print-center-panel__dept-filter .el-checkbox__label {
+  font-size: 13px;
+  font-weight: 400;
+  padding-left: 6px;
+}
+
 .print-center-panel__count {
-  color: #4d6278;
+  color: var(--el-text-color-regular);
   font-size: 12px;
   margin-left: auto;
 }
@@ -249,6 +287,10 @@
   min-height: 0;
 }
 
+.print-center-register-table .el-table__body tr {
+  cursor: pointer;
+}
+
 .print-center-freq-switch {
   color: var(--el-text-color-regular);
   font-size: 13px;
@@ -259,11 +301,11 @@
 }
 
 /* 输液贴/巡视卡内容列：覆盖挂号表 nowrap，完整展示药名 */
-.print-center-register-table .vxe-body--row:has(.print-center-cell-wrap) {
+.print-center-register-table .el-table__body tr:has(.print-center-cell-wrap) {
   height: auto;
 }
 
-.print-center-register-table .vxe-body--column .vxe-cell:has(.print-center-cell-wrap) {
+.print-center-register-table .el-table__body .cell:has(.print-center-cell-wrap) {
   height: auto;
   min-height: 34px;
   line-height: 1.4;
@@ -278,25 +320,166 @@
   word-break: break-word;
 }
 
-/* 输液贴按患者合并床号/姓名：合并格略加重，方便扫读分界 */
-.print-center-register-table--patient-group .vxe-body--column[colid='bedNo'] .vxe-cell,
-.print-center-register-table--patient-group .vxe-body--column[colid='patientName'] .vxe-cell {
+/* —— 多患者扁平面列表：床号/患者分列靠前，勾选贴项目（对齐发药成组） —— */
+.pc-patient-list {
+  --pc-group-border: var(--el-border-color);
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  /* 左右各留 1px，避免 overflow 裁掉组成组左右竖线 */
+  padding: 0 1px 6px;
+}
+
+.pc-patient-list__table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.pc-patient-list__table thead th {
+  background: #eef9fd;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  color: var(--el-text-color-regular);
+  font-size: 13px;
   font-weight: 600;
+  padding: 6px 8px;
+  position: sticky;
+  top: 0;
+  white-space: nowrap;
+  z-index: 2;
+}
+
+.pc-patient-list__table td {
+  background: #fff;
+  border-bottom: 1px solid var(--el-border-color-extra-light);
   color: var(--el-text-color-primary);
+  font-size: 13px;
+  padding: 5px 8px;
+  vertical-align: middle;
+}
+
+.pc-patient-list__row {
+  cursor: pointer;
+}
+
+/* 组成组外框：浅线 + 小圆角，无侧栏底色 */
+.pc-patient-list__row.is-first > td {
+  border-top: 1px solid var(--pc-group-border);
+}
+
+.pc-patient-list__row.is-last > td {
+  border-bottom: 1px solid var(--pc-group-border);
+}
+
+.pc-patient-list__row > td:last-child {
+  border-right: 1px solid var(--pc-group-border);
+}
+
+.pc-patient-list__row.is-first > td:last-child {
+  border-top-right-radius: 4px;
+}
+
+.pc-patient-list__row.is-last > td:last-child {
+  border-bottom-right-radius: 4px;
+}
+
+.pc-patient-list__col-bed {
+  text-align: center;
+  width: 72px;
+}
+
+.pc-patient-list__col-name {
+  text-align: center;
+  width: 72px;
+}
+
+.pc-patient-list__col-lead {
+  text-align: left;
+}
+
+/* 床号/患者合并格：顶对齐、始终白底；左边线落在床号格 */
+.pc-patient-list__merge-cell {
+  background: #fff !important;
+  border-bottom: 1px solid var(--pc-group-border) !important;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  vertical-align: top;
+}
+
+.pc-patient-list__merge-cell:first-child {
+  border-bottom-left-radius: 4px;
+  border-left: 1px solid var(--pc-group-border);
+  border-top-left-radius: 4px;
+}
+
+/* 续行第一个可见格（标签内容）补左边线，避免组框断线 */
+.pc-patient-list__row:not(.is-first) > .pc-patient-list__lead-cell {
+  border-left: 1px solid var(--pc-group-border);
+}
+
+.pc-patient-list__lead-cell {
+  padding-left: 6px;
+}
+
+.pc-patient-list__lead {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pc-patient-list__check {
+  flex: 0 0 auto;
+  height: 18px;
+  margin: 0;
+}
+
+.pc-patient-list__check .el-checkbox__label {
+  display: none;
+}
+
+.pc-patient-list__lead-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+/* 悬停/勾选只染项目行，不染床号/患者 */
+.pc-patient-list__row:hover > td:not(.pc-patient-list__merge-cell) {
+  background: #f8fbff;
+}
+
+.pc-patient-list__row.is-selected > td:not(.pc-patient-list__merge-cell) {
+  background: #f0f7ff;
+}
+
+.pc-patient-list__cell-wrap {
+  line-height: 1.35;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.pc-patient-list__gap td {
+  background: transparent !important;
+  border: none !important;
+  height: 6px;
+  padding: 0 !important;
 }
 
 /* 采血贴合管折叠行：项目名可折行，行高跟内容走 */
-.print-center-register-table--specimen-merge .vxe-body--column[colid='title'] .vxe-cell {
+.print-center-register-table--specimen-merge .el-table__body .cell {
   line-height: 1.4;
   white-space: normal;
   word-break: break-word;
 }
 
-.print-center-register-table--specimen-merge .vxe-body--row {
+.print-center-register-table--specimen-merge .el-table__body tr {
   height: auto !important;
 }
 
-.print-center-register-table--specimen-merge .vxe-body--column {
+.print-center-register-table--specimen-merge .el-table__body td {
   vertical-align: middle;
 }
 

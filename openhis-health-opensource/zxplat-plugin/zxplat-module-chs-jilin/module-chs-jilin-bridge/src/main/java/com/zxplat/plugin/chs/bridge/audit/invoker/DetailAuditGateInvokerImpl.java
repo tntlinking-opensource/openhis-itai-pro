@@ -150,7 +150,7 @@ public class DetailAuditGateInvokerImpl implements DetailAuditGateInvoker {
         }
         long enrichMs = (System.nanoTime() - enrichStartNanos) / 1_000_000L;
         Long tenantId = OutpatientSettleCommandAssembler.resolveTenantId(enriched.getTenantId());
-        // Pre：签发常缺参保地/人员编号 — 投影前从预结算/人缓存补齐（禁止 adm_vs）
+        // Pre：签发常缺参保地/人员编号 — 先软补齐；断言放在拿到挂号 map.psnNo 之后（禁止 adm_vs）
         this.backfillOpInsuredFields(enriched, tenantId);
         long mdtrtStartNanos = System.nanoTime();
         String mdtrtId;
@@ -174,8 +174,9 @@ public class DetailAuditGateInvokerImpl implements DetailAuditGateInvoker {
             mdtrtId = mapped.getMdtrtId();
         }
         long mdtrtMs = (System.nanoTime() - mdtrtStartNanos) / 1_000_000L;
-        // Pre：map 无 psn 时再从预结算补一次
+        // Pre：map 补 psn 后再回填一次（可按 psnNo 命中人缓存），再断言参保地
         this.backfillOpInsuredFields(enriched, tenantId);
+        this.assertInsuplcAdmdvsPresent(enriched);
         AuditFeeSnapshot snap = AuditFeeSnapshotProjector.fromOpPreSettle(enriched);
         fillInstitution(snap, busNo, enriched.getInsuplcAdmdvs(), command.getMedinsType(), command.getMedinsLv());
         snap.setMdtrtId(mdtrtId);
@@ -591,31 +592,65 @@ public class DetailAuditGateInvokerImpl implements DetailAuditGateInvoker {
         if (!needPsn && !needInsuplc && !needInsutype) {
             return;
         }
-        // Pre：1101 人信息缓存（证件号来自 Encounter）— 只补人员/参保地，不回填读卡令牌
-        if (ctx.getContractId() != null && StringUtils.isNotEmpty(ctx.getPatientCertNo())) {
-            Optional<YbPersonCache> cacheOpt = personCacheDomainService.findValidByContractIdAndIdCard(
-                ctx.getContractId(), ctx.getPatientCertNo().trim(), tenantId);
-            if (cacheOpt.isPresent()) {
-                YbPersonCache cache = cacheOpt.get();
-                if (needPsn && StringUtils.isNotEmpty(cache.getPsnNo())) {
-                    ctx.setPsnNo(cache.getPsnNo().trim());
-                    needPsn = false;
-                }
-                if (needInsuplc && this.isValidInsuplcAdmdvs(cache.getInsuplcAdmdvs())) {
-                    ctx.setInsuplcAdmdvs(cache.getInsuplcAdmdvs().trim());
-                    needInsuplc = false;
-                }
-                if (needInsutype && StringUtils.isNotEmpty(cache.getInsutype())) {
-                    ctx.setInsutype(cache.getInsutype().trim());
+        // Pre：1101 人信息缓存 — 证件号 / psnNo；当日有效优先，否则取最新一条（跨日签发）
+        if (ctx.getContractId() != null) {
+            Optional<YbPersonCache> cacheOpt = Optional.empty();
+            if (StringUtils.isNotEmpty(ctx.getPatientCertNo())) {
+                cacheOpt = personCacheDomainService.findValidByContractIdAndIdCard(
+                    ctx.getContractId(), ctx.getPatientCertNo().trim(), tenantId);
+                if (cacheOpt.isEmpty()) {
+                    cacheOpt = personCacheDomainService.findLatestByContractIdAndIdCard(
+                        ctx.getContractId(), ctx.getPatientCertNo().trim(), tenantId);
                 }
             }
+            if (cacheOpt.isEmpty() && StringUtils.isNotEmpty(ctx.getPsnNo())) {
+                cacheOpt = personCacheDomainService.findValidByContractIdAndPsnNo(
+                    ctx.getContractId(), ctx.getPsnNo().trim(), tenantId);
+            }
+            if (cacheOpt.isPresent()) {
+                this.applyPersonCacheInsuredFields(ctx, cacheOpt.get(), needPsn, needInsuplc, needInsutype);
+            }
         }
-        // Gate：参保地仍缺则本地失败，禁止 adm_vs 冒充
-        if (needInsuplc) {
-            throw new BusinessException(
-                ChsErrorCodes.AUDIT_PARAM_INVALID,
-                "参保所属统筹区(insuplc_admdvs)不能为空：请重新读卡或完成收费预结算后再签发");
+    }
+
+    /**
+     * 将人缓存中的人员编号 / 参保地 / 险种写入上下文（仅补空缺）。
+     *
+     * @param ctx           门诊上下文
+     * @param cache         人信息缓存行
+     * @param needPsn       是否仍缺人员编号
+     * @param needInsuplc   是否仍缺参保地
+     * @param needInsutype  是否仍缺险种
+     */
+    private void applyPersonCacheInsuredFields(
+        OpPreSettleCommand ctx,
+        YbPersonCache cache,
+        boolean needPsn,
+        boolean needInsuplc,
+        boolean needInsutype) {
+        if (needPsn && StringUtils.isNotEmpty(cache.getPsnNo())) {
+            ctx.setPsnNo(cache.getPsnNo().trim());
         }
+        if (needInsuplc && this.isValidInsuplcAdmdvs(cache.getInsuplcAdmdvs())) {
+            ctx.setInsuplcAdmdvs(cache.getInsuplcAdmdvs().trim());
+        }
+        if (needInsutype && StringUtils.isNotEmpty(cache.getInsutype())) {
+            ctx.setInsutype(cache.getInsutype().trim());
+        }
+    }
+
+    /**
+     * 参保地仍缺则本地失败，禁止契约 {@code adm_vs} 冒充。
+     *
+     * @param ctx 已尝试回填的门诊上下文
+     */
+    private void assertInsuplcAdmdvsPresent(OpPreSettleCommand ctx) {
+        if (this.isValidInsuplcAdmdvs(ctx.getInsuplcAdmdvs())) {
+            return;
+        }
+        throw new BusinessException(
+            ChsErrorCodes.AUDIT_PARAM_INVALID,
+            "参保所属统筹区(insuplc_admdvs)不能为空：请重新读卡或完成收费预结算后再签发");
     }
 
     /**

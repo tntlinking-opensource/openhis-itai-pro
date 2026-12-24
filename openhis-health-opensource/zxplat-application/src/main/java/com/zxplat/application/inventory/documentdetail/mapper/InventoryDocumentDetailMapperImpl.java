@@ -55,6 +55,9 @@ public class InventoryDocumentDetailMapperImpl implements InventoryDocumentDetai
         filter.setTypeEnum(request.getTypeEnum());
         filter.setSourceLocationId(request.getSourceLocationId());
         filter.setPurposeLocationId(request.getPurposeLocationId());
+        filter.setLocationStoreId(request.getLocationStoreId());
+        filter.setSourceLocationStoreId(request.getSourceLocationStoreId());
+        filter.setPurposeLocationStoreId(request.getPurposeLocationStoreId());
         // 供应商等值筛；空则该维不过滤
         filter.setSupplierId(request.getSupplierId());
         filter.setApprovalTimeStart(request.getApprovalTimeStart());
@@ -158,7 +161,9 @@ public class InventoryDocumentDetailMapperImpl implements InventoryDocumentDetai
             exportRow.setOriginalBusNo(row.getOriginalBusNo());
             exportRow.setTypeEnumText(row.getTypeEnumText());
             exportRow.setSourceLocationName(row.getSourceLocationName());
+            exportRow.setSourceLocationStoreName(row.getSourceLocationStoreName());
             exportRow.setPurposeLocationName(row.getPurposeLocationName());
+            exportRow.setPurposeLocationStoreName(row.getPurposeLocationStoreName());
             exportRow.setConsumingOrganizationName(row.getConsumingOrganizationName());
             exportRow.setSupplierName(row.getSupplierName());
             exportRow.setApplicantName(row.getApplicantName());

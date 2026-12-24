@@ -8,7 +8,7 @@
 
 架构真源：`docs/架构/模块化开发规范.md` · v3 模板：`docs/templates/17-zxplat-module-架构-v3-template.md`。
 
-**扩展 Module 文档目录**（`zxplat-module-{name}/`）：`zxplat-module-booking`、`zxplat-module-chs-jilin`、`zxplat-module-work-injury`、`zxplat-module-crb`、`zxplat-module-elep-jilin`、`zxplat-module-emr`、`zxplat-module-unionpay-bpc`、`zxplat-module-boc-pay`、`zxplat-module-einvoice-boss`、`zxplat-module-kiosk`、`zxplat-module-mashangfangxin`、`zxplat-module-lis-kingmed`、`zxplat-module-lis-collector`、`zxplat-module-pacs-imaging`。
+**扩展 Module 文档目录**（`zxplat-module-{name}/`）：`zxplat-module-booking`、`zxplat-module-chs-jilin`、`zxplat-module-work-injury`、`zxplat-module-crb`、`zxplat-module-elep`、`zxplat-module-emr`、`zxplat-module-unionpay-bpc`、`zxplat-module-boc-pay`、`zxplat-module-einvoice-boss`、`zxplat-module-kiosk`、`zxplat-module-mashangfangxin`、`zxplat-module-lis-kingmed`、`zxplat-module-lis-collector`、`zxplat-module-pacs-imaging`。
 
 ---
 
@@ -206,22 +206,22 @@ zxplat-module-zxplat-module-unionpay-bpc/   unionpay-bpc-domain/       com.zxpla
 
 ---
 
-## zxplat-module-elep-jilin（网关型，v3 已落地）
+## zxplat-module-elep（网关型，v3 已落地）
 
 ```text
-zxplat-module-elep-jilin/
-  elep-jilin-domain/
-  elep-jilin-gateway/      ElepGatewayClient、报文 scheme
-  elep-jilin-bridge/       ElepPrescriptionExtensionImpl、*Invoker
-  elep-jilin-application/  AppService
-  elep-jilin-starter/
-  elep-jilin-host/         gateway-proxy（Gateway-Only Remote）
+zxplat-module-elep/
+  module-elep-domain/
+  module-elep-gateway/      ElepGatewayClient、报文 scheme
+  elep-bridge/       ElepPrescriptionExtensionImpl、*Invoker
+  module-elep-application/  AppService
+  module-elep-starter/
+  module-elep-host/         gateway-proxy（Gateway-Only Remote）
 ```
 
 - **挂接**：health 经 `ElepPrescriptionExtension`；**无** contracts
 - **Profile**：`-Pwith-elep`
 
-文档真源：`docs/zxplat-module-elep-jilin/` · Rule：`zxplat-module-elep-jilin-codegen.mdc`。
+文档真源：`docs/zxplat-module-elep/` · Rule：`zxplat-module-elep-codegen.mdc`。
 
 ---
 
@@ -317,7 +317,7 @@ zxplat-app/
 | LIS 采集 | `docs/zxplat-module-lis-collector/` | `zxplat-plugin/zxplat-module-lis-collector/` 待建 | C# Agent + 动态脚本 |
 | PACS 核心 | `docs/应用/zxplat-application/PacsAppService/` | 规划 | INT-01 → PacsWorkItem |
 | PACS 影像 | `docs/zxplat-module-pacs-imaging/` | `zxplat-plugin/zxplat-module-pacs-imaging/` 待建 | DICOM 采集与 Web 阅片 |
-| elep-jilin | `docs/zxplat-module-elep-jilin/` | `zxplat-module-elep-jilin/` ✅ | Extension + gateway Invoker |
+| elep | `docs/zxplat-module-elep/` | `zxplat-module-elep/` ✅ | Extension + gateway Invoker |
 | feeAi | `docs/zxplat-module-feeAi/` | `zxplat-module-feeAi/` 待建 | |
 | CRB | `docs/zxplat-module-crb/`（文档） | `zxplat-module-crb-win/`（C#）✅；Java 已拆除 | |
 | boc-pay | `docs/zxplat-module-boc-pay/` | 待建 | Comlink 中行 |
@@ -341,16 +341,18 @@ zxplat-app/
 
 ---
 
-## zxplat-project（院点私有）
+## zxplat-projects（院点私有；随分支）
 
 ```text
-zxplat-project/
-  project-H22010402403/
-  project-H13010800833/
+zxplat-projects/
+  project-H15050200021/   # main：博德（及后续默认落 main 的新院点）
+  project-H22010202493/   # legacy-hq-gj：国基
+  project-H22010402403/   # legacy-hq-gj：红旗
   …
 ```
 
 - 院点定制在 **project-H***；**不**污染 health 开源包路径。
+- **分支纪律**：当前分支磁盘上**只应存在本分支院点**（见「后端双分支纪律」Skill）；禁止把对侧 `project-H*` 挂进 `pom.xml`。
 - 可扩展 starter、覆盖配置；**禁止**让 zxplat-domain 依赖 project 模块。
 
 ---
@@ -379,7 +381,7 @@ zxplat-project/
 | Booking | SKILL.md + 本节 §booking + `zxplat-module-booking/03` |
 | EMR | SKILL.md + 本节 §emr + `zxplat-module-emr/` |
 | CHS | SKILL.md + 本节 §chs + `zxplat-module-chs-jilin/` |
-| ELEP | SKILL.md + 本节 §elep + `zxplat-module-elep-jilin/` |
+| ELEP | SKILL.md + 本节 §elep + `zxplat-module-elep/` |
 | CRB | SKILL.md + 本节 §crb + `zxplat-module-crb-win/` + 文档 `zxplat-module-crb/` |
 | Work-Injury | SKILL.md + `zxplat-module-work-injury/` |
 | EInvoice-Boss | SKILL.md + 本节 §einvoice-boss + `zxplat-module-einvoice-boss/03` |

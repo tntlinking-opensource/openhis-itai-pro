@@ -59,8 +59,8 @@ public class SaveMedicationAdviceDraftLinePayload {
     @Schema(description = "用药天数")
     private Integer dispensePerDuration;
 
-    /** 是否皮试（与统一列表 skinTestFlag 列回显一致）。 */
-    @Schema(description = "是否皮试")
+    /** 是否皮试（医生手勾落库真源；默认不选、不跟药典预勾；与列表 skinTestFlag 回显一致）。 */
+    @Schema(description = "是否皮试（医生手勾；默认不选、不跟药典预勾）")
     private Boolean skinTestFlag;
 
     /**

@@ -104,8 +104,13 @@
 | `id` | `Long` | 系统 | 主键 |
 | `fieldKey` | `String` | 是 | 字段键，max 64；**BR-EMR-META-001**；创建后不可改 |
 | `label` | `String` | 是 | 显示名，max 128 |
-| `dataType` | `String` | 是 | 默认 string，max 16 |
+| `dataType` | `String` | 是 | 值类型，默认 string，max 16 |
 | `editableDefault` | `Boolean` | 是 | 默认可编辑 |
+| `required` | `Boolean` | 是 | 书写是否必填，默认 false（列 `is_required`） |
+| `allowDelete` | `Boolean` | 是 | 纸面槽是否可删，默认 true（列 `allow_delete`） |
+| `controlType` | `String` | 是 | 纸面控件 text/date/datetime/select/multi_select，默认 text |
+| `optionsJson` | `String` | 否 | 静态选项 JSON 数组 [{code,label}]（列 `options_json`） |
+| `chsKeysJson` | `String` | 否 | 医保/抽取别名 JSON [{key,from}]（列 `chs_keys_json`）；**BR-EMR-META-006** |
 | `valueSource` | `String` | 是 | 取值源；**BR-EMR-META-002** |
 | `sourcePath` | `String` | 否 | 路径，max 256 |
 | `sourceConfig` | `String` | 否 | JSON 配置 TEXT |
@@ -144,6 +149,7 @@
 - `findByIdAndIsDeletedFalse`、`findByFieldKeyAndIsDeletedFalse`
 - `existsByFieldKeyAndIsDeletedFalse`（及 tenant 变体）
 - `findByEnabledTrueAndIsDeletedFalseOrderBySortOrderAscIdAsc`
+- `findByIsDeletedFalseAndChsKeysJsonIsNotNull`（chsKeys 租户内唯一性扫描）
 
 ### 4.6 查询模型（`queries.model`）
 
@@ -154,8 +160,13 @@
 | `id` | `Long` | `id` | 主键 |
 | `fieldKey` | `String` | `field_key` | 键 |
 | `label` | `String` | `label` | 显示名 |
-| `dataType` | `String` | `data_type` | 类型 |
+| `dataType` | `String` | `data_type` | 值类型 |
 | `editableDefault` | `Boolean` | `editable_default` | 可编默认 |
+| `required` | `Boolean` | `is_required` | 书写必填 |
+| `allowDelete` | `Boolean` | `allow_delete` | 纸面可删 |
+| `controlType` | `String` | `control_type` | 纸面控件类型 |
+| `optionsJson` | `String` | `options_json` | 静态选项 JSON |
+| `chsKeysJson` | `String` | `chs_keys_json` | 医保/抽取别名 JSON |
 | `valueSource` | `String` | `value_source` | 来源 |
 | `sourcePath` | `String` | `source_path` | 路径 |
 | `sourceConfig` | `Map` 或 `String` | `source_config` | JSON |
@@ -197,6 +208,11 @@
 | `label` | `String` | 显示名 |
 | `dataType` | `String` | 默认 string |
 | `editableDefault` | `Boolean` | 默认可编 |
+| `required` | `Boolean` | 默认 false |
+| `allowDelete` | `Boolean` | 默认 true |
+| `controlType` | `String` | 默认 text |
+| `optionsJson` | `String` | 可选；序列化入 `options_json` |
+| `chsKeysJson` | `String` | 可选；序列化入 `chs_keys_json` |
 | `valueSource` | `String` | 必填，大写规范化 |
 | `sourcePath` | `String` | 可选 |
 | `sourceConfig` | `Map<String, Object>` | 序列化入 `source_config` |
@@ -233,6 +249,11 @@
 | `label` | `String` | 可选 |
 | `dataType` | `String` | 可选 |
 | `editableDefault` | `Boolean` | 可选 |
+| `required` | `Boolean` | 可选 |
+| `allowDelete` | `Boolean` | 可选 |
+| `controlType` | `String` | 可选 |
+| `optionsJson` | `String` | 可选（`optionsJsonSpecified`） |
+| `chsKeysJson` | `String` | 可选（`chsKeysJsonSpecified`）；改此项不刷病历 |
 | `valueSource` | `String` | 可选 |
 | `sourcePath` | `String` | 可选 |
 | `sourceConfig` | `Map<String, Object>` | 可选 |
@@ -301,10 +322,13 @@
 
 | BR 编号 | 实现策略摘要 |
 | ------- | ------------ |
-| BR-EMR-META-001 | 创建时 `existsByFieldKeyAndIsDeletedFalse`；fieldKey 正则校验 |
+| BR-EMR-META-001 | 创建时 `existsByFieldKeyAndIsDeletedFalse`；fieldKey 正则校验；更新不改 fieldKey |
 | BR-EMR-META-002 | `MetadataValueSource` 识别；非法 valueSource 拒绝 |
 | BR-EMR-META-003 | 删除前 `MetadataFieldReferenceChecker`；被引用则 ValidationException |
 | BR-EMR-META-004 | 解析在 `EncounterMetadataAppService` + Loader；无写外域 Repository |
+| BR-EMR-META-005 | `normalizeControlType`：空→text；非白名单拒绝 |
+| BR-EMR-META-006 | App 层序列化 chsKeys 后扫描 `findByIsDeletedFalseAndChsKeysJsonIsNotNull`；同 key 拒绝 |
+| BR-EMR-META-007 | App 层 `writeOptions` 要求每项 code+label |
 
 ---
 
@@ -387,5 +411,11 @@
 | **总分** | **100** | **96，可进入代码会话** |
 
 ---
+
+## 变更记录
+
+| 日期 | 说明 |
+| ---- | ---- |
+| 2026-12-02 | **代码先行回写**：§4.2/§4.6/§5.1 增补 `chsKeysJson`；仓储 `findByIsDeletedFalseAndChsKeysJsonIsNotNull`；§6 映射 **BR-EMR-META-005～007** |
 
 **本 SDD 正文结束。**

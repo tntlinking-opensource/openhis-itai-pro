@@ -83,4 +83,14 @@ public class PharmacyGainLossLineDto {
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)
     @Schema(description = "业务发生时间 occurrenceTime")
     private LocalDateTime occurrenceTime;
+    /** 源货位主键（行级；选品只读）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 目的货位主键（行级）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
 }

@@ -24,6 +24,12 @@ public class GenerateDispenseFromExecutionCommand {
     private LocalDateTime plannedDispenseTime;
     /** 发药位置标识。 */
     private Long locationId;
+    /**
+     * 发放货位主键（护士执行 FIFO 命中行；可空=库房级）。
+     *
+     * <p>与 {@link #lotNumber} 同期写入发放事实，禁止拖到药房核发才回写。</p>
+     */
+    private Long locationStoreId;
     /** 批号（FIFO 分配后写入，可空）。 */
     private String lotNumber;
     /** 应发数量。 */

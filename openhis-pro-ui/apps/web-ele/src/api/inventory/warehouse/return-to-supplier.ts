@@ -11,6 +11,7 @@ import {
   filterWorkbenchListRowsByKeyword,
   INV_ALL_WAREHOUSES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryWarehouseReturnToSupplier';
@@ -25,6 +26,10 @@ export interface SupplierOptionDto {
   supplierId?: number;
   supplierName?: string;
   supplierType?: string;
+  /** 拼音检索码 */
+  pyStr?: string;
+  /** 五笔检索码 */
+  wbStr?: string;
 }
 
 export interface LoadReturnToSupplierFormInitRequest {}
@@ -65,6 +70,9 @@ export interface ReturnToSupplierListRowDto {
 
 export interface PageReturnToSuppliersRequest {
   sourceLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  sourceLocationStoreId?: number | string;
   statusEnum?: number;
   keyword?: string;
   applyTimeFrom?: string;
@@ -98,6 +106,8 @@ export interface ReturnToSupplierDetailLineDto {
   occurrenceTime?: string;
   reason?: string;
   remake?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
   productName?: string;
   /** 单价（包装锚进价快照；优先进货落库价，缺省批号进价） */
   price?: number;
@@ -115,6 +125,7 @@ export interface GetReturnToSupplierDetailResponse {
   supplierId?: number;
   sourceLocationId?: number;
   purposeLocationId?: number;
+  sourceLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
   categoryEnum?: number;
@@ -133,6 +144,7 @@ export interface ReturnToSupplierLineDto {
   occurrenceTime?: string;
   reason?: string;
   remake?: string;
+  sourceLocationStoreId?: number | string;
 }
 
 export interface CreateReturnToSupplierRequest {
@@ -140,6 +152,8 @@ export interface CreateReturnToSupplierRequest {
   originalBusNo: string;
   sourceLocationId: number | string;
   purposeLocationId: number;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  sourceLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum: number;
   categoryEnum?: number;
@@ -151,6 +165,8 @@ export interface UpdateReturnToSupplierRequest {
   busNo: string;
   sourceLocationId: number | string;
   purposeLocationId: number;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  sourceLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum: number;
   categoryEnum?: number;
@@ -344,6 +360,8 @@ export interface GetLinkableGoodsReceiptDetailResponse {
   goodsReceiptBusNo?: string;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   supplierId?: number | string;
   supplierName?: string;
   categoryEnum?: string;
@@ -374,6 +392,9 @@ export function mapReturnToSupplierInitToCabinetRows(
 /** 工作站左侧列表：sourceLocationId=0 表示全部；日期/关键字在前端筛。 */
 export async function pageReturnToSupplierWorkbenchListApi(params: {
   sourceLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  sourceLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
@@ -381,7 +402,12 @@ export async function pageReturnToSupplierWorkbenchListApi(params: {
   pageSize?: number;
 }): Promise<{ records: ReturnToSupplierListRowDto[]; total: number }> {
   const sid = coerceWorkbenchListLocationIdForApi(params.sourceLocationId);
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.sourceLocationStoreId);
   const res = await pageReturnToSuppliersApi({
+    locationStoreId: unifiedStore,
+    sourceLocationStoreId: unifiedStore,
     sourceLocationId: sid,
     typeEnum: WHS_RT_TYPE_ENUM,
     keyword: params.keyword?.trim() || undefined,

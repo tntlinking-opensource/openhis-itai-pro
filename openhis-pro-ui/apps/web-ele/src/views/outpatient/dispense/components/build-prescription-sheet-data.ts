@@ -1,3 +1,5 @@
+import { formatInventoryLotRemainingText } from '../services/dispense-lot-pick';
+
 import type {
   PrescriptionSheetData,
   PrescriptionSheetLine,
@@ -41,16 +43,18 @@ export interface BuildPrescriptionSheetDataOptions {
   traceCodeByLineId?: Record<string, string>;
 }
 
-/** 从开立时间等字段截取 YYYY-MM-DD */
-function toDatePart(isoLike: string): string {
-  const t = (isoLike ?? '').trim();
+/** 从开立时间等字段截取 YYYY-MM-DD（兼容接口把时间当 number） */
+function toDatePart(isoLike: null | number | string | undefined): string {
+  const t = String(isoLike ?? '').trim();
   if (t.length >= 10) return t.slice(0, 10);
   return t;
 }
 
 /** 明细金额累加：非数字占位（如「—」）不计入，避免 Decimal 抛错 */
-function amountToSumNumber(raw: string | undefined): number {
-  const s = (raw ?? '').trim().replaceAll(',', '');
+function amountToSumNumber(raw: null | number | string | undefined): number {
+  const s = String(raw ?? '')
+    .trim()
+    .replaceAll(',', '');
   if (!s) return 0;
   const n = Number(s);
   return Number.isFinite(n) ? n : 0;
@@ -65,10 +69,23 @@ function blockStatusToLabel(status: DispensePrescriptionBlock['status']): string
   return '待发';
 }
 
-/** 空值统一为「—」，与笺面其他字段兜底一致 */
-function displayOrDash(raw: string | undefined): string {
-  const t = (raw ?? '').trim();
+/** 空值统一为「—」，与笺面其他字段兜底一致（兼容接口 number，禁直接 .trim） */
+function displayOrDash(raw: null | number | string | undefined): string {
+  const t = String(raw ?? '').trim();
   return t || '—';
+}
+
+/** 主键/货位 id 统一成非空字符串；非法空串回 undefined */
+function toOptionalIdString(raw: null | number | string | undefined): string | undefined {
+  const t = String(raw ?? '').trim();
+  return t || undefined;
+}
+
+/** 货位展示名：有真实名才回；禁「库房级」占位 */
+function sanitizeStoreDisplayName(raw: null | number | string | undefined): string | undefined {
+  const t = String(raw ?? '').trim();
+  if (!t || t === '—' || t === '-' || t === '库房级') return undefined;
+  return t;
 }
 
 /** 仅待发可改批号（已配药一键重试不会再走 savePrepare） */
@@ -88,9 +105,38 @@ function resolveLineLotPick(
 ): {
   canChangeLot: boolean;
   lotPickOptions?: DispensePrescriptionLine['inventoryPickOptions'];
+  locationStorePickEnabled?: boolean;
+  locationStoreOptions?: DispensePrescriptionLine['locationStoreOptions'];
+  inventoryCandidates?: DispensePrescriptionLine['inventoryCandidates'];
+  dispenseLocationId?: string;
+  unitCode?: string;
+  unitText?: string;
+  packageUnitCode?: string;
+  packageUnitRatio?: number;
+  packageSplitRatioText?: string;
+  splitUnitCode?: string;
 } {
+  if (!blockCanChange || line.lineKind === 'decoctionFee') {
+    return { canChangeLot: false };
+  }
+  if (line.locationStorePickEnabled) {
+    // 单框选批号×货位：有本库候选即可改；不再单独出货位下拉
+    return {
+      canChangeLot: Boolean(line.inventoryCandidates?.length),
+      locationStorePickEnabled: true,
+      locationStoreOptions: line.locationStoreOptions,
+      inventoryCandidates: line.inventoryCandidates,
+      dispenseLocationId: line.dispenseLocationId,
+      unitCode: line.unitCode,
+      unitText: line.unitText,
+      packageUnitCode: line.packageUnitCode,
+      packageUnitRatio: line.packageUnitRatio,
+      packageSplitRatioText: line.packageSplitRatioText,
+      splitUnitCode: line.splitUnitCode,
+    };
+  }
   const opts = line.inventoryPickOptions;
-  if (!blockCanChange || !opts?.length || line.lineKind === 'decoctionFee') {
+  if (!opts?.length) {
     return { canChangeLot: false };
   }
   return { canChangeLot: true, lotPickOptions: opts };
@@ -135,13 +181,13 @@ function resolveHerbGridRows(block: DispensePrescriptionBlock): TcmHerbGridDispl
   const cells = (block.items ?? [])
     .filter((line) => line.lineKind !== 'decoctionFee')
     .map((line) => {
-      const name = (line.itemName ?? '').trim();
-      const qty = (line.quantity ?? '').trim();
+      const name = String(line.itemName ?? '').trim();
+      const qty = String(line.quantity ?? '').trim();
       if (!name || name === '—') {
         return null;
       }
       const herbDisplay = qty && qty !== '—' ? `${name} ${qty}` : name;
-      const rawNote = (line.dosageInstructionText ?? '').trim();
+      const rawNote = String(line.dosageInstructionText ?? '').trim();
       const decoctionNote =
         rawNote && rawNote !== '—' ? (rawNote.startsWith('(') ? rawNote : `(${rawNote})`) : '';
       return { herbDisplay, decoctionNote };
@@ -173,38 +219,40 @@ export function buildPrescriptionSheetData(
   options?: BuildPrescriptionSheetDataOptions,
 ): PrescriptionSheetData {
   const hospitalName = options?.hospitalName ?? '医疗机构';
+  // 文案字段统一 String 再 trim，避免住院号/年龄等接口 number 直接 .trim 抛错把笺面整页打空
+  const str = (raw: null | number | string | undefined) => String(raw ?? '').trim();
   // 费用性质：接口（处方块）优先；未返回时补偿取患者队列费用性质；再空回落自费
   const feeNatureLabel =
-    options?.feeNatureLabel?.trim() ||
-    block.feeNatureLabel?.trim() ||
-    patient.feeNatureLabel?.trim() ||
+    str(options?.feeNatureLabel) ||
+    str(block.feeNatureLabel) ||
+    str(patient.feeNatureLabel) ||
     '自费';
   // 就诊类型：处方块 encounterMedicationTypeText（med_type）；无则笺面仍展示费用性质
-  const visitTypeLabel = block.visitTypeLabel?.trim() || undefined;
+  const visitTypeLabel = str(block.visitTypeLabel) || undefined;
   const isHerbal = block.rxType === 'herbal';
   const items = block.items ?? [];
 
   let diagnosis: string;
   if (isHerbal) {
-    diagnosis = options?.tcmDiagnosisText?.trim() || '—';
+    diagnosis = str(options?.tcmDiagnosisText) || '—';
   } else {
     // 西药方头：同方各明细诊断去重后顿号拼接（并集展示）
     diagnosis = unionDiagnosisDisplayNamesOrDash(...items.map((line) => line.diagnosis));
   }
 
   const settledDrugTotal = sumMoneyThenSettle(items.map((line) => amountToSumNumber(line.amount)));
-  // 中药代煎费：与药材金额一并计入笺面合计
-  const decoctionAmountRaw = isHerbal ? block.decoctionChargeAmountLabel : undefined;
+  // 中药代煎费：与药材金额一并计入笺面合计（金额文案可能是 number）
+  const decoctionAmountRaw = isHerbal ? str(block.decoctionChargeAmountLabel) || undefined : undefined;
   const decoctionAmountNum = amountToSumNumber(decoctionAmountRaw);
   const settledTotal = sumMoneyThenSettle([settledDrugTotal, decoctionAmountNum]);
   const showDecoction =
-    isHerbal && (block.sufferingFlag === true || Boolean(decoctionAmountRaw?.trim()));
+    isHerbal && (block.sufferingFlag === true || Boolean(decoctionAmountRaw));
   const decoctionActivityName = showDecoction
-    ? block.decoctionActivityName?.trim() || '代煎中药'
+    ? str(block.decoctionActivityName) || '代煎中药'
     : undefined;
-  const decoctionChargeAmountLabel = showDecoction ? decoctionAmountRaw?.trim() || '—' : undefined;
+  const decoctionChargeAmountLabel = showDecoction ? decoctionAmountRaw || '—' : undefined;
   const decoctionChargeQuantityLabel = showDecoction
-    ? block.decoctionChargeQuantityLabel?.trim() || undefined
+    ? str(block.decoctionChargeQuantityLabel) || undefined
     : undefined;
 
   // 西药按明细行展开；中药笺面用四列饮片网格，不走明细行版式
@@ -213,8 +261,8 @@ export function buildPrescriptionSheetData(
   const lines: PrescriptionSheetLine[] = isHerbal
     ? []
     : items.map((line) => {
-        const freq = (line.freq ?? '').trim();
-        const dosage = (line.dosageInstructionText ?? '').trim();
+        const freq = str(line.freq);
+        const dosage = str(line.dosageInstructionText);
         const lotPick = resolveLineLotPick(line, blockCanChangeLot);
         // 已发：只展示落库码；待发才允许本地扫码缓存盖住
         const traceRaw = preferServerTrace
@@ -226,7 +274,7 @@ export function buildPrescriptionSheetData(
           quantity: displayOrDash(line.quantity),
           spec: displayOrDash(line.spec),
           // 包装↔拆零：规格后展示（与列表明细同源）
-          packageSplitRatioText: line.packageSplitRatioText?.trim() || undefined,
+          packageSplitRatioText: str(line.packageSplitRatioText) || undefined,
           dosageInstructionText: dosage || undefined,
           batchNo: displayOrDash(line.batchNo),
           unitPrice: displayOrDash(line.unitPrice),
@@ -234,24 +282,58 @@ export function buildPrescriptionSheetData(
           factory: displayOrDash(line.factory),
           usage: freq && freq !== '—' ? freq : undefined,
           remainingStockText: displayOrDash(line.remainingStockText),
+          // 开药 FIFO 货位：默认回显；有货位才带名
+          locationStoreId: toOptionalIdString(line.locationStoreId),
+          locationStoreName: sanitizeStoreDisplayName(line.locationStoreName),
           ...lotPick,
         };
       });
   const tcmHerbGridRows = isHerbal ? resolveHerbGridRows(block) : undefined;
 
-  // 库存弹窗：中西药均按药品明细装配（不含代煎费）；中药笺面改批号也走此弹窗
-  const stockLines: PrescriptionSheetStockLine[] = items
-    .filter((line) => (line.lineKind ?? 'medication') === 'medication')
-    .map((line) => {
-      const lotPick = resolveLineLotPick(line, blockCanChangeLot);
-      return {
-        dispenseId: line.id,
-        itemName: displayOrDash(line.itemName),
-        remainingStockText: displayOrDash(line.remainingStockText),
-        batchNo: displayOrDash(line.batchNo),
-        ...lotPick,
-      };
+  // 库存弹窗：只读查看本库存量（不含代煎费）。有候选按品×批×货位分行；改批号只在笺面单框完成
+  const stockLines: PrescriptionSheetStockLine[] = [];
+  for (const line of items) {
+    if ((line.lineKind ?? 'medication') !== 'medication') continue;
+    const candidates = line.inventoryCandidates;
+    if (candidates && candidates.length > 0) {
+      for (const inv of candidates) {
+        const storeId = toOptionalIdString(inv.locationStoreId);
+        const storeName = sanitizeStoreDisplayName(inv.locationStoreName) || '';
+        stockLines.push({
+          dispenseId: line.id,
+          itemName: displayOrDash(line.itemName),
+          batchNo: String(inv.lotNumber ?? '').trim() || displayOrDash(line.batchNo),
+          // 有货位 id 且有真名才带；无货位空串（住院/门诊同源）
+          locationStoreName: storeId && storeName ? storeName : '',
+          remainingStockText: formatInventoryLotRemainingText(inv, {
+            unitCode: line.unitCode,
+            unitText: line.unitText,
+            packageUnitCode: line.packageUnitCode,
+            packageUnitRatio: line.packageUnitRatio,
+            packageSplitRatioText: line.packageSplitRatioText,
+            splitUnitCode: line.splitUnitCode,
+          }),
+          canChangeLot: false,
+        });
+      }
+      continue;
+    }
+    // 无候选：回落行上已锚定批号/剩余（只读）
+    const storeId = toOptionalIdString(line.locationStoreId);
+    const storeName = sanitizeStoreDisplayName(line.locationStoreName) || '';
+    stockLines.push({
+      dispenseId: line.id,
+      itemName: displayOrDash(line.itemName),
+      remainingStockText: displayOrDash(line.remainingStockText),
+      batchNo: displayOrDash(line.batchNo),
+      locationStoreName: storeId && storeName ? storeName : '',
+      canChangeLot: false,
     });
+  }
+  // 有真实货位名才出货位列（药房无货位 / 行上无名 → 不显示）；不依赖门诊 locationStorePickEnabled
+  const stockShowLocationStoreColumn = stockLines.some((row) =>
+    Boolean(String(row.locationStoreName ?? '').trim()),
+  );
 
   // 发放药房：按发放行库位名去重（与 med_medication_dispense.location_id 一致）
   const pharmacyUniques: string[] = [];
@@ -263,42 +345,41 @@ export function buildPrescriptionSheetData(
   const dispensePharmacyLabel = pharmacyUniques.length > 0 ? pharmacyUniques.join('、') : '—';
 
   // 笺面签名区与打印 PrintData 同源：开单/调配/发药/划价（划价=收费人，禁止回落开单医生）
-  const orderingDoctorName = (block.doctorName ?? '').trim() || '—';
-  const preparerName =
-    (block.preparerPractitionerName ?? '').trim() || options?.preparerName?.trim() || '—';
+  const orderingDoctorName = str(block.doctorName) || '—';
+  const preparerName = str(block.preparerPractitionerName) || str(options?.preparerName) || '—';
   const dispenserName =
-    (block.dispensingPractitionerName ?? '').trim() || options?.dispenserName?.trim() || '—';
-  const pricingName =
-    (block.pricingPractitionerName ?? '').trim() || options?.pricingClerkName?.trim() || '—';
+    str(block.dispensingPractitionerName) || str(options?.dispenserName) || '—';
+  const pricingName = str(block.pricingPractitionerName) || str(options?.pricingClerkName) || '—';
   // 手机号：处方块（发药 slip）优先，其次队列患者（医生站）
-  const patientPhone =
-    (block.patientPhone ?? '').trim() || (patient.patientPhone ?? '').trim() || '—';
+  const patientPhone = str(block.patientPhone) || str(patient.patientPhone) || '—';
 
   return {
     rxType: block.rxType,
     status: block.status,
     statusLabel: blockStatusToLabel(block.status),
-    documentTitle: options?.documentTitle?.trim() || (isHerbal ? '中药发药单' : '发药单'),
+    documentTitle: str(options?.documentTitle) || (isHerbal ? '中药发药单' : '发药单'),
     hospitalName,
-    prescriptionTypeLine1: block.prescriptionTypeLine1?.trim() || undefined,
-    prescriptionTypeLine2: block.prescriptionTypeLine2?.trim() || undefined,
-    prescriptionNo: block.rxNo,
-    patientName: patient.patientName,
-    patientAgeLabel: patient.ageLabel,
-    patientGenderLabel: patient.genderLabel || '—',
-    deptName: block.deptName,
+    prescriptionTypeLine1: str(block.prescriptionTypeLine1) || undefined,
+    prescriptionTypeLine2: str(block.prescriptionTypeLine2) || undefined,
+    prescriptionNo: str(block.rxNo) || '—',
+    patientName: str(patient.patientName) || '—',
+    patientAgeLabel: str(patient.ageLabel) || '—',
+    patientGenderLabel: str(patient.genderLabel) || '—',
+    deptName: str(block.deptName) || '—',
     feeNatureLabel,
     visitTypeLabel,
     prescriptionDate: toDatePart(block.issuedAt),
-    outpatientNoLabel: patient.visitNo.trim() || '—',
+    // 住院 visitNo=住院号，可能被序列化成 number；禁止直接 .trim
+    outpatientNoLabel: str(patient.visitNo) || '—',
     prescribingDoctorName: orderingDoctorName,
     diagnosis,
     patientPhone,
     dispensePharmacyLabel,
     stockLines,
+    stockShowLocationStoreColumn,
     lines,
     tcmHerbGridRows,
-    tcmUsageText: isHerbal ? block.tcmUsageText?.trim() || undefined : undefined,
+    tcmUsageText: isHerbal ? str(block.tcmUsageText) || undefined : undefined,
     decoctionActivityName,
     decoctionChargeAmountLabel,
     decoctionChargeQuantityLabel,

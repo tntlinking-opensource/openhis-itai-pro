@@ -5,6 +5,7 @@
 package com.zxplat.domain.clinical.procedure.repository;
 
 import com.zxplat.domain.clinical.procedure.entity.Procedure;
+import com.zxplat.framework.core.infrastructure.transaction.SkipSoftDeleteFilter;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
@@ -113,4 +114,16 @@ public interface ProcedureRepository extends JpaRepository<Procedure, Long>, Jpa
         String requestTable,
         LocalDateTime occurrenceTime,
         Collection<String> statusEnums);
+
+    /**
+     * 按主键加载执行记录，包含已逻辑删除行。
+     *
+     * <p>退药驳回后取消记录已软删，护士站退药回显取消人与时段仍需读到原 CANCEL。
+     * 默认软删过滤会把这些行挡掉，本方法显式跳过过滤。调用方须自行限制主键规模。</p>
+     *
+     * @param ids 执行记录主键
+     * @return 含软删的执行记录；无命中为空列表
+     */
+    @SkipSoftDeleteFilter
+    List<Procedure> findByIdIn(Collection<Long> ids);
 }

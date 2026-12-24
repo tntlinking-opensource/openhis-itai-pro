@@ -79,6 +79,12 @@ public class RegistrationEncounterDto {
     @Schema(description = "入院方式展示文案")
     private String inWayCodeText;
 
+    /**
+     * 治疗类别字典码（医保 {@code trt_type}；→ 病案 {@code trt_type_code}）。
+     */
+    @Schema(description = "治疗类别 code")
+    private String trtTypeCode;
+
     /** 入院/申请时间。 */
     @Schema(description = "入院/申请时间")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)

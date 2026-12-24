@@ -49,13 +49,15 @@ interface Props {
 
 const selectedSupplyRoomId = defineModel<string | undefined>('supplyRoomId');
 
-const onSupplyChange = (id: string, checked: boolean) => {
+/** 耗材勾选变更 */
+function onSupplyChange(id: string, checked: boolean) {
   emit('supplyChange', id, checked);
-};
+}
 
-const onPrint = (actionCode: NursePrintActionCode) => {
+/** 侧栏打印入口 */
+function onPrint(actionCode: NursePrintActionCode) {
   emit('print', actionCode);
-};
+}
 </script>
 
 <template>
@@ -63,14 +65,16 @@ const onPrint = (actionCode: NursePrintActionCode) => {
     <template v-if="props.showSupplySection">
       <div class="bg-background px-2 py-1.5">
         <SectionTitle title="耗材明细" />
-        <p class="mt-0.5 text-[11px] leading-snug text-gray-500">
+        <p class="mt-0.5 text-[11px] leading-snug text-[var(--el-text-color-regular)]">
           勾选「待发放」随批执行；已配药/已发放可点「取消执行」回退；待退费/已退费仅展示不可勾选。
         </p>
         <div class="mt-1.5 flex min-w-0 items-center gap-2">
-          <span class="supply-room-label shrink-0 text-sm text-gray-600">
+          <span
+            class="shrink-0 text-sm text-[var(--el-text-color-regular)]"
+          >
             <span
               v-if="props.supplyRoomRequired"
-              class="supply-room-required-mark"
+              class="nurse-supply-room-required-mark"
               aria-hidden="true"
               >*</span
             >
@@ -79,7 +83,7 @@ const onPrint = (actionCode: NursePrintActionCode) => {
           <div class="min-w-0 max-w-[11rem] flex-1 sm:max-w-[13rem]">
             <ElSelect
               v-model="selectedSupplyRoomId"
-              class="supply-room-select w-full"
+              class="w-full"
               :placeholder="props.supplyRoomRequired ? '请选择耗材房' : '不指定则按默认库位出库'"
               :clearable="!props.supplyRoomRequired"
               filterable
@@ -94,12 +98,12 @@ const onPrint = (actionCode: NursePrintActionCode) => {
           </div>
         </div>
       </div>
-      <div class="supply-list-wrap bg-background h-[240px] shrink-0 overflow-hidden px-2 py-1.5">
+      <div class="bg-background max-h-[42%] min-h-0 flex-1 overflow-hidden px-2 pb-2">
         <div
           v-if="supplyItems.length === 0"
           class="flex h-full min-h-0 items-center justify-center"
         >
-          <ElEmpty description="暂无耗材明细" :image-size="72" />
+          <ElEmpty description="暂无耗材明细" :image-size="64" />
         </div>
         <div
           v-else
@@ -120,7 +124,7 @@ const onPrint = (actionCode: NursePrintActionCode) => {
 
     <div v-else class="bg-background px-2 py-1.5">
       <SectionTitle title="皮试说明" />
-      <p class="mt-0.5 text-[11px] leading-snug text-gray-500">
+      <p class="mt-0.5 text-[11px] leading-snug text-[var(--el-text-color-regular)]">
         列表仅展示已收费皮试检查；登记须填写临床结果与双签护士，保存不写费用。
       </p>
     </div>
@@ -128,7 +132,7 @@ const onPrint = (actionCode: NursePrintActionCode) => {
     <div class="bg-background px-2 py-1.5">
       <SectionTitle title="打印" />
     </div>
-    <div class="print-action-grid bg-background min-w-0 px-2 py-1.5">
+    <div class="nurse-print-action-grid bg-background min-w-0 px-2 py-1.5">
       <ElButton
         type="primary"
         size="small"
@@ -176,7 +180,7 @@ const onPrint = (actionCode: NursePrintActionCode) => {
         <ElBadge
           is-dot
           :hidden="!props.printableExamApply"
-          class="print-action-badge"
+          class="nurse-print-action-badge"
         >
           <ElButton
             size="small"
@@ -189,7 +193,7 @@ const onPrint = (actionCode: NursePrintActionCode) => {
         <ElBadge
           is-dot
           :hidden="!props.printableLabApply"
-          class="print-action-badge"
+          class="nurse-print-action-badge"
         >
           <ElButton
             size="small"
@@ -202,7 +206,7 @@ const onPrint = (actionCode: NursePrintActionCode) => {
         <ElBadge
           is-dot
           :hidden="!props.printableTreatmentApply"
-          class="print-action-badge"
+          class="nurse-print-action-badge"
         >
           <ElButton
             size="small"
@@ -218,7 +222,13 @@ const onPrint = (actionCode: NursePrintActionCode) => {
     <div class="bg-background flex min-h-0 flex-1 flex-col px-2 py-1.5">
       <div class="mb-1.5 flex shrink-0 items-center justify-between gap-2">
         <SectionTitle title="最近执行记录" class="min-w-0 flex-1" />
-        <ElButton link type="primary" size="small" @click="emit('showAllRecords')">
+        <ElButton
+          link
+          type="primary"
+          size="small"
+          :disabled="!canPrint"
+          @click="emit('showAllRecords')"
+        >
           查看全部
         </ElButton>
       </div>
@@ -226,74 +236,34 @@ const onPrint = (actionCode: NursePrintActionCode) => {
         <div
           v-for="record in recentActionRecords"
           :key="record.id"
-          class="rounded-md bg-[var(--el-fill-color-light)] px-2 py-1.5 text-[11px] text-gray-700"
+          class="rounded-md bg-[var(--el-fill-color-light)] px-2 py-1.5 text-[11px] text-[var(--el-text-color-regular)]"
         >
-          <div class="flex items-center justify-between gap-1 text-gray-500">
+          <div
+            class="flex items-center justify-between gap-1 text-[var(--el-text-color-secondary)]"
+          >
             <span class="truncate">{{ record.time }}</span>
             <ElTag size="small" :type="record.type === 'EXECUTE' ? 'warning' : 'info'">
               {{ NURSE_ACTION_RECORD_TYPE_LABEL[record.type] }}
             </ElTag>
           </div>
-          <div class="mt-0.5 truncate font-medium">{{ record.action }}</div>
-          <div v-if="record.operator && record.operator !== '—'" class="truncate text-gray-500">
+          <div class="mt-0.5 truncate font-medium text-[var(--el-text-color-primary)]">
+            {{ record.action }}
+          </div>
+          <div
+            v-if="record.operator && record.operator !== '—'"
+            class="truncate text-[var(--el-text-color-secondary)]"
+          >
             {{ record.operatorLabel ?? '执行人' }}：{{ record.operator }}
           </div>
-          <div class="truncate text-gray-500">{{ record.target }}</div>
+          <div class="truncate text-[var(--el-text-color-secondary)]">{{ record.target }}</div>
         </div>
-        <div v-if="recentActionRecords.length === 0" class="py-6 text-center text-xs text-gray-400">
+        <div
+          v-if="recentActionRecords.length === 0"
+          class="py-6 text-center text-xs text-[var(--el-text-color-secondary)]"
+        >
           暂无记录
         </div>
       </div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.supply-room-required-mark {
-  display: inline-block;
-  margin-right: 2px;
-  color: var(--el-color-danger);
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1;
-  vertical-align: -2px;
-}
-
-.print-action-grid {
-  display: grid;
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: auto;
-  align-items: stretch;
-  gap: 0.375rem;
-}
-
-.print-action-grid :deep(.el-button) {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0 !important;
-  max-width: 100%;
-  margin: 0 !important;
-  height: 100%;
-  min-height: 2rem;
-  justify-content: center;
-  padding: 4px 6px;
-  font-size: 12px;
-  line-height: 1.25;
-  white-space: normal;
-  overflow-wrap: break-word;
-}
-
-.print-action-badge {
-  display: block;
-  width: 100%;
-  min-width: 0;
-}
-
-.print-action-badge :deep(.el-badge__content.is-dot) {
-  top: 4px;
-  right: 8px;
-}
-</style>

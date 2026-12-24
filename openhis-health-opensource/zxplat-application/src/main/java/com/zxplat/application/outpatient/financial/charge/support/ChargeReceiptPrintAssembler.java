@@ -7,6 +7,7 @@ package com.zxplat.application.outpatient.financial.charge.support;
 import com.zxplat.application.outpatient.financial.charge.dto.ChargeFeeListRowDto;
 import com.zxplat.application.outpatient.financial.charge.dto.ChargeReceiptChargeLineDto;
 import com.zxplat.application.outpatient.financial.charge.dto.ChargeReceiptSlipDto;
+import com.zxplat.application.outpatient.financial.charge.dto.ChargeSettlementFundDetailLineDto;
 import com.zxplat.application.outpatient.financial.charge.dto.ChargeSettlementInsuranceSummaryDto;
 import com.zxplat.application.outpatient.financial.charge.dto.ChargeSettlementPaymentLineDto;
 import com.zxplat.application.outpatient.financial.charge.dto.ChargeSettlementSetlinfoDto;
@@ -47,12 +48,16 @@ import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
+import com.zxplat.domain.share.utils.SelfPayZeroPriceLineSupport;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.InsuranceRegisterBenefitQueryExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.OutpatientChargeInsuranceExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.OutpatientRegistrationInsuranceExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionIn.OutpatientRegistrationPlatformQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionOut.OutpatientChargeSettlementRecordExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionOut.OutpatientRegistrationPlatformQueryExtensionOut;
+import com.zxplat.domain.infrastructure.integration.insurance.settlement.InsuranceSettlementRecordLookupExtension;
+import com.zxplat.domain.infrastructure.integration.insurance.settlement.ExtensionOut.InsuranceSettlementFundDetailLineExtensionOut;
+import com.zxplat.domain.infrastructure.integration.insurance.settlement.ExtensionOut.InsuranceSettlementFundLookupExtensionOut;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.shared.product.ChargeItemProductLookupHelper;
@@ -92,6 +97,8 @@ public class ChargeReceiptPrintAssembler {
     private final OutpatientRegistrationInsuranceExtension outpatientRegistrationInsuranceExtension;
     private final OutpatientChargeInsuranceExtension outpatientChargeInsuranceExtension;
     private final InsuranceRegisterBenefitQueryExtension insuranceRegisterBenefitQueryExtension;
+    /** 已结回执 setldetail 只读查询（报销详情细项；不改门诊 ExtensionOut 契约）。 */
+    private final InsuranceSettlementRecordLookupExtension insuranceSettlementRecordLookupExtension;
 
     /** 针式发票日期栏：yyyy/MM/dd。 */
     private static final DateTimeFormatter INVOICE_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyy/MM/dd");
@@ -274,6 +281,8 @@ public class ChargeReceiptPrintAssembler {
             displayAmount = payment.getTenderedAmount();
         }
         summary.setDisplayAmount(displayAmount);
+        // 优惠合计：金额/抹零与折率均写支付头，供收银摘要折扣回显
+        summary.setCashierDiscountAmount(payment.getCashierDiscountAmount());
         List<Long> chargeItemIds = parseChargeItemIds(payment.getChargeItemIds());
         summary.setChargeItemIds(chargeItemIds);
         summary.setChargeLines(this.buildSettlementPaymentLines(chargeItemIds));
@@ -282,7 +291,9 @@ public class ChargeReceiptPrintAssembler {
     /**
      * 从第三方正式结算回执回填 2206/2207 setlinfo；混合结算多笔时金额汇总。
      *
-     * <p>有有效回执时同步覆盖摘要区医疗费/统筹/个账/自付为平台口径。</p>
+     * <p>摘要区 {@code medfeeSumamt}/{@code psnCashPay} 保持支付明细合计（与收费小票一致），
+     * 不因医保回执覆盖——医保+自费混收时回执医疗费仅含上传部分，覆盖后会小于小票合计。
+     * 统筹/个账仍以回执为准同步摘要（与支付明细医保渠道一致）；平台细项仅写入 {@code setlinfo}。</p>
      *
      * @param summary   支付结算摘要
      * @param paymentId 支付主键
@@ -346,18 +357,97 @@ public class ChargeReceiptPrintAssembler {
         }
         summary.setSetlinfo(setlinfo);
         summary.setInsuranceSettled(true);
-        if (setlinfo.getMedfeeSumamt() != null) {
-            summary.setMedfeeSumamt(MonetaryAmountSupport.scaleSettle(setlinfo.getMedfeeSumamt()));
-        }
+        // 统筹/个账：回执与支付明细医保渠道同口径；医疗费总额/个人现金保留支付明细合计（含同笔自费户）
         if (setlinfo.getFundPaySumamt() != null) {
             summary.setFundPaySumamt(MonetaryAmountSupport.scaleSettle(setlinfo.getFundPaySumamt()));
         }
         if (setlinfo.getAcctPay() != null) {
             summary.setAcctPay(MonetaryAmountSupport.scaleSettle(setlinfo.getAcctPay()));
         }
-        if (setlinfo.getPsnCashPay() != null) {
-            summary.setPsnCashPay(MonetaryAmountSupport.scaleSettle(setlinfo.getPsnCashPay()));
+        // Asm：挂 setldetail 细项，供报销详情拆出大病/救助/慢病具名基金（与结算摘要「一个统筹」区分）
+        this.fillSettlementFundDetails(summary, paymentId);
+    }
+
+    /**
+     * 按支付单挂已结 setldetail；无 lookup / 无分项时保持空。
+     *
+     * @param summary   支付结算摘要
+     * @param paymentId 支付主键
+     */
+    private void fillSettlementFundDetails(ChargeSettlementInsuranceSummaryDto summary, Long paymentId) {
+        if (summary == null || paymentId == null || !insuranceSettlementRecordLookupExtension.isEnabled()) {
+            return;
         }
+        InsuranceSettlementFundLookupExtensionOut fund =
+            insuranceSettlementRecordLookupExtension.findFundByPaymentId(paymentId).orElse(null);
+        if (fund == null) {
+            return;
+        }
+        // Asm：医疗类别供前端把 oth_pay 具名为慢病基金，禁止笼统「其他支出」
+        if (StringUtils.isNotBlank(fund.getMedType())) {
+            summary.setMedType(fund.getMedType().trim());
+        }
+        List<ChargeSettlementFundDetailLineDto> lines = this.copySettlementFundDetailLines(fund.getFundDetails());
+        if (lines != null && !lines.isEmpty()) {
+            summary.setFundDetails(lines);
+        }
+        // Asm：setlinfo 缺细项金额时用 lookup 回填，避免详情只剩基金合计
+        ChargeSettlementSetlinfoDto setlinfo = summary.getSetlinfo();
+        if (setlinfo == null) {
+            return;
+        }
+        if (setlinfo.getHifpPay() == null) {
+            setlinfo.setHifpPay(fund.getHifpPay());
+        }
+        if (setlinfo.getHifmiPay() == null) {
+            setlinfo.setHifmiPay(fund.getHifmiPay());
+        }
+        if (setlinfo.getHifobPay() == null) {
+            setlinfo.setHifobPay(fund.getHifobPay());
+        }
+        if (setlinfo.getHifesPay() == null) {
+            setlinfo.setHifesPay(fund.getHifesPay());
+        }
+        if (setlinfo.getMafPay() == null) {
+            setlinfo.setMafPay(fund.getMafPay());
+        }
+        if (setlinfo.getHifdmPay() == null) {
+            setlinfo.setHifdmPay(fund.getHifdmPay());
+        }
+        if (setlinfo.getOthPay() == null) {
+            setlinfo.setOthPay(fund.getOthPay());
+        }
+        if (setlinfo.getCvlservPay() == null) {
+            setlinfo.setCvlservPay(fund.getCvlservPay());
+        }
+    }
+
+    /**
+     * setldetail 扩展行 → 应用层 DTO；跳过空行。
+     *
+     * @param lines 扩展基金分项；可空
+     * @return 应用层分项；无有效行时 {@code null}
+     */
+    private List<ChargeSettlementFundDetailLineDto> copySettlementFundDetailLines(
+            List<InsuranceSettlementFundDetailLineExtensionOut> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return null;
+        }
+        List<ChargeSettlementFundDetailLineDto> copied = new ArrayList<>();
+        for (InsuranceSettlementFundDetailLineExtensionOut line : lines) {
+            if (line == null) {
+                continue;
+            }
+            ChargeSettlementFundDetailLineDto dto = new ChargeSettlementFundDetailLineDto();
+            dto.setFundPayType(line.getFundPayType());
+            dto.setFundPayTypeName(line.getFundPayTypeName());
+            dto.setFundPayamt(line.getFundPayamt());
+            copied.add(dto);
+        }
+        if (copied.isEmpty()) {
+            return null;
+        }
+        return copied;
     }
 
     private static BigDecimal sumNullable(BigDecimal left, BigDecimal right) {
@@ -434,6 +524,8 @@ public class ChargeReceiptPrintAssembler {
                 line.setStatusText(StringUtils.trimToNull(item.getStatusEnum()));
             }
             line.setTotalPrice(item.getTotalPrice());
+            // 折后应收：支付记录弹窗「折后价」列；未打折时与原价相同
+            line.setDiscountAmount(item.getDiscountAmount());
             lines.add(line);
         }
         return lines;
@@ -567,7 +659,8 @@ public class ChargeReceiptPrintAssembler {
      * 收费项 → 小票明细行（含目录名、数量单位与收费类别展示）。
      *
      * <p>中草药明细合并为一行「中药费」：不打印单味药名与剂量，金额为各味药合计；
-     * 代煎费、西药/中成药等非中草药行仍逐项展示。合并行插在首条中草药原位置。</p>
+     * 代煎费、西药/中成药等非中草药行仍逐项展示。合并行插在首条中草药原位置。
+     * 目录医保等级为院内自费且行金额为 0 的行不进明细（见 {@link SelfPayZeroPriceLineSupport}）。</p>
      *
      * @param chargeItems    收费项列表
      * @param printParentOnly true 时跳过子账单（产品默认）；false 时仅检验带子项只打子账单
@@ -620,6 +713,11 @@ public class ChargeReceiptPrintAssembler {
             }
             ChargeItemDefinition definition = definitionById.get(line.getDefinitionId());
             ProductDefinitionDisplayDto product = resolveProductForChargeItem(line, productMap);
+            // 院内自费且售价为 0 的行对患者无应收，不进收费小票明细（金额为 0，不影响合计）
+            if (product != null
+                && SelfPayZeroPriceLineSupport.isHiddenOnPrintAndInvoice(product.getChrgitmLv(), line.getTotalPrice())) {
+                continue;
+            }
             // 中草药：累计金额，跳过逐味明细（剂量不进小票）
             if (isHerbalTcmChargeItem(line, product)) {
                 if (herbalInsertIndex < 0) {
@@ -830,23 +928,38 @@ public class ChargeReceiptPrintAssembler {
     }
 
     /**
-     * 数量单位 code 转展示名（优先产品目录 unit band）。
+     * 数量单位 code 转展示名（已收单据 / 小票与住院结算同口径）。
+     *
+     * <p>产品槽字典文案优先；诊疗未命中时回落目录主单位名。若目录挂了不在 {@code unit_code}
+     * 术语中的码（如误用 {@code 77}），此处仍只能回落原码，须改目录/补字典。</p>
      *
      * @param quantityUnit 单位 code
      * @param product      产品目录
      * @return 单位展示；空 code 时空串
      */
     private String resolveQuantityUnitDisplay(String quantityUnit, ProductDefinitionDisplayDto product) {
+        // Gate：无单位码则不拼单位。
         if (StringUtils.isEmpty(quantityUnit)) {
             return "";
         }
         String normalized = quantityUnit.trim();
-        if (product != null) {
-            String resolved = ProductDefinitionCatalogUnitBandsAssembler.resolveUnitDisplayNameFromProduct(
-                product,
-                normalized);
-            if (StringUtils.isNotEmpty(resolved)) {
-                return resolved.trim();
+        // Gate：无目录时回落原码（前端拼成数量+码，如 1+77→177）。
+        if (product == null) {
+            return normalized;
+        }
+        // Asm：按产品各槽字典文案转中文名。
+        String resolved = ProductDefinitionCatalogUnitBandsAssembler.resolveUnitDisplayNameFromProduct(
+            product,
+            normalized);
+        if (StringUtils.isNotEmpty(resolved)) {
+            return resolved.trim();
+        }
+        // Asm：诊疗单单位项目回落包装主单位展示名。
+        if (TableNameConstants.WKF_ACTIVITY_DEFINITION.equals(product.getProductTableName())) {
+            String primaryName =
+                ProductDefinitionCatalogUnitBandsAssembler.resolveCatalogPrimaryUnitName(product);
+            if (StringUtils.isNotEmpty(primaryName)) {
+                return primaryName.trim();
             }
         }
         return normalized;
@@ -1338,7 +1451,8 @@ public class ChargeReceiptPrintAssembler {
      *
      * <p>分栏按本笔支付关联收费项（跳过子账单，避免与父行重复）。无金额的分栏留空，
      * 支付类金额无值时打 0.00。未归入固定栏的金额进入「耗材费」。
-     * CT/DR/核磁等影像检查归入检查费（与目录类目「检查」一致），不进耗材费。</p>
+     * CT/DR/核磁等影像检查归入检查费（与目录类目「检查」一致），不进耗材费。
+     * 处方号只汇总患者可见行（不含院内自费且 0 元的行，见 {@link SelfPayZeroPriceLineSupport}）。</p>
      *
      * @param slip         小票 DTO
      * @param context      门诊就诊上下文，可空
@@ -1371,7 +1485,26 @@ public class ChargeReceiptPrintAssembler {
             registerTimeText = formatChargeTime(context.getStartTime());
         }
         slip.setRegisterTimeText(registerTimeText);
-        slip.setPrescriptionNoText(joinPrescriptionNos(chargeItems));
+        // 处方号只汇总患者可见行：院内自费且售价为 0 的行不在发票上露出其处方号
+        Map<String, ProductDefinitionDisplayDto> invoiceProductMap = this.loadProductMapForChargeItems(chargeItems);
+        List<ChargeItem> invoiceVisibleItems = new ArrayList<>();
+        if (chargeItems != null) {
+            for (ChargeItem item : chargeItems) {
+                // 空行不参与处方号汇总
+                if (item == null) {
+                    continue;
+                }
+                ProductDefinitionDisplayDto itemProduct = resolveProductForChargeItem(item, invoiceProductMap);
+                // 自费且 0 元的行隐藏，其处方号不上发票
+                if (itemProduct != null
+                    && SelfPayZeroPriceLineSupport.isHiddenOnPrintAndInvoice(
+                        itemProduct.getChrgitmLv(), item.getTotalPrice())) {
+                    continue;
+                }
+                invoiceVisibleItems.add(item);
+            }
+        }
+        slip.setPrescriptionNoText(joinPrescriptionNos(invoiceVisibleItems));
         String paymentNo = "";
         String chargeDate = "";
         if (payment != null) {
@@ -1411,7 +1544,8 @@ public class ChargeReceiptPrintAssembler {
     /**
      * 组装门诊患者费用清单打印字段（A4 横版；慢病切换标题与就诊类型）。
      *
-     * <p>明细不合并中草药；子账单跳过。开单医生优先 Request.requester_id，回落接诊医生。</p>
+     * <p>明细不合并中草药；子账单跳过。开单医生优先 Request.requester_id，回落接诊医生。
+     * 目录医保等级为院内自费且行金额为 0 的行不进明细行（合计不变，见 {@link SelfPayZeroPriceLineSupport}）。</p>
      *
      * @param slip        输出 DTO
      * @param context     门诊就诊上下文，可空
@@ -1466,17 +1600,31 @@ public class ChargeReceiptPrintAssembler {
 
         Map<Long, ChargeItemDefinition> definitionById = this.loadDefinitionMap(printableItems);
         Map<String, ProductDefinitionDisplayDto> productMap = this.loadProductMapForChargeItems(printableItems);
+        // 院内自费且售价为 0 的行对患者无应收：先剔除，明细与抬头开方科室/医生都只按患者可见行汇总
+        List<ChargeItem> visibleItems = new ArrayList<>();
+        for (ChargeItem candidate : printableItems) {
+            // 空行无可打印内容
+            if (candidate == null) {
+                continue;
+            }
+            ProductDefinitionDisplayDto candidateProduct = resolveProductForChargeItem(candidate, productMap);
+            // 自费且 0 元：不进费用清单（金额为 0，不影响合计）
+            if (candidateProduct != null
+                && SelfPayZeroPriceLineSupport.isHiddenOnPrintAndInvoice(
+                    candidateProduct.getChrgitmLv(), candidate.getTotalPrice())) {
+                continue;
+            }
+            visibleItems.add(candidate);
+        }
         Map<Long, ChargeItemOrderingDoctorFromRequestSupport.OrderingDoctorAnchor> orderingAnchorByChargeItemId =
-            chargeItemOrderingDoctorFromRequestSupport.mapOrderingDoctorAnchorByChargeItemId(printableItems);
+            chargeItemOrderingDoctorFromRequestSupport.mapOrderingDoctorAnchorByChargeItemId(visibleItems);
         Map<Long, String> doctorNameByPractitionerId =
             this.mapOrderingDoctorNames(orderingAnchorByChargeItemId);
 
         List<ChargeFeeListRowDto> rows = new ArrayList<>();
         List<BigDecimal> amountParts = new ArrayList<>();
-        for (ChargeItem line : printableItems) {
-            if (line == null) {
-                continue;
-            }
+        // 遍历患者可见的父收费行，逐行组装费用清单明细
+        for (ChargeItem line : visibleItems) {
             ChargeItemDefinition definition = definitionById.get(line.getDefinitionId());
             ProductDefinitionDisplayDto product = resolveProductForChargeItem(line, productMap);
             ChargeFeeListRowDto row = new ChargeFeeListRowDto();
@@ -1524,7 +1672,7 @@ public class ChargeReceiptPrintAssembler {
         slip.setFeeListTotalAmountText(totalText);
         // 小票抬头：开方科室/开方医生复用本方法已解析的开立人，避免再查一遍 Request
         slip.setOrderingDepartmentName(
-            this.resolveOrderingDepartmentText(printableItems, departmentName));
+            this.resolveOrderingDepartmentText(visibleItems, departmentName));
         slip.setOrderingDoctorName(
             this.resolveOrderingDoctorText(
                 orderingAnchorByChargeItemId, doctorNameByPractitionerId, fallbackDoctorName));

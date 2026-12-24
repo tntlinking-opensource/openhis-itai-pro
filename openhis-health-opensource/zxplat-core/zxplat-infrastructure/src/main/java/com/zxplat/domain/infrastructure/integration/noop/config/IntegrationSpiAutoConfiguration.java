@@ -12,6 +12,7 @@ import com.zxplat.domain.infrastructure.integration.insurance.benefit.InsuranceR
 import com.zxplat.domain.infrastructure.integration.insurance.contract.InsuranceContractTerminalExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.inpatient.InpatientChargeInsuranceExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.inventory.InventoryThirdPartyUploadExtension;
+import com.zxplat.domain.infrastructure.integration.msfx.MsfxTraceUploadExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.OutpatientChargeInsuranceExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.OutpatientRegistrationInsuranceExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.settlement.InsurancePaymentSettlementExtension;
@@ -28,11 +29,13 @@ import com.zxplat.domain.infrastructure.integration.emr.EmrAdmissionDiagnosisSyn
 import com.zxplat.domain.infrastructure.integration.einvoice.BossElectronicInvoiceExtension;
 import com.zxplat.domain.infrastructure.integration.elep.ElepPrescriptionExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.catalog.InsuranceDiseaseCatalogSourceExtension;
+import com.zxplat.domain.infrastructure.integration.insurance.catalog.InsuranceMedicationCatalogSourceExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.catalog.InsuranceSurgeryCatalogSourceExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.medcas.MedcasHomepageUploadExtension;
 import com.zxplat.domain.infrastructure.integration.lis.LisAdviceApplyExtension;
 import com.zxplat.domain.infrastructure.integration.pacs.PacsAdviceApplyExtension;
 import com.zxplat.domain.infrastructure.integration.emr.EmrAdmissionConditionExtension;
+import com.zxplat.domain.infrastructure.integration.emr.EmrChsUploadAssembleExtension;
 import com.zxplat.domain.infrastructure.integration.emr.EmrDocumentExtension;
 import com.zxplat.domain.infrastructure.integration.emr.EmrDocumentArchiveWorkflowExtension;
 import com.zxplat.domain.infrastructure.integration.emr.EmrDocumentEditApplicationExtension;
@@ -44,11 +47,13 @@ import com.zxplat.domain.infrastructure.integration.noop.booking.NoOpOutpatientB
 import com.zxplat.domain.infrastructure.integration.noop.booking.NoOpOutpatientBookingRegistrationExtension;
 import com.zxplat.domain.infrastructure.integration.noop.emr.NoOpEmrAdmissionDiagnosisSyncExtension;
 import com.zxplat.domain.infrastructure.integration.noop.insurance.catalog.NoOpInsuranceDiseaseCatalogSourceExtension;
+import com.zxplat.domain.infrastructure.integration.noop.insurance.catalog.NoOpInsuranceMedicationCatalogSourceExtension;
 import com.zxplat.domain.infrastructure.integration.noop.insurance.catalog.NoOpInsuranceSurgeryCatalogSourceExtension;
 import com.zxplat.domain.infrastructure.integration.noop.insurance.medcas.NoOpMedcasHomepageUploadExtension;
 import com.zxplat.domain.infrastructure.integration.noop.lis.NoOpLisAdviceApplyExtension;
 import com.zxplat.domain.infrastructure.integration.noop.pacs.NoOpPacsAdviceApplyExtension;
 import com.zxplat.domain.infrastructure.integration.noop.emr.NoOpEmrAdmissionConditionExtension;
+import com.zxplat.domain.infrastructure.integration.noop.emr.NoOpEmrChsUploadAssembleExtension;
 import com.zxplat.domain.infrastructure.integration.noop.emr.NoOpEmrDocumentExtension;
 import com.zxplat.domain.infrastructure.integration.noop.emr.NoOpEmrDocumentArchiveWorkflowExtension;
 import com.zxplat.domain.infrastructure.integration.noop.emr.NoOpEmrDocumentEditApplicationExtension;
@@ -59,6 +64,7 @@ import com.zxplat.domain.infrastructure.integration.noop.insurance.benefit.NoOpI
 import com.zxplat.domain.infrastructure.integration.noop.insurance.contract.NoOpInsuranceContractTerminalExtension;
 import com.zxplat.domain.infrastructure.integration.noop.insurance.inpatient.NoOpInpatientChargeInsuranceExtension;
 import com.zxplat.domain.infrastructure.integration.noop.insurance.inventory.NoOpInventoryThirdPartyUploadExtension;
+import com.zxplat.domain.infrastructure.integration.noop.msfx.NoOpMsfxTraceUploadExtension;
 import com.zxplat.domain.infrastructure.integration.noop.insurance.outpatient.NoOpOutpatientChargeInsuranceExtension;
 import com.zxplat.domain.infrastructure.integration.noop.insurance.outpatient.NoOpOutpatientRegistrationInsuranceExtension;
 import com.zxplat.domain.infrastructure.integration.noop.insurance.settlement.NoOpInsurancePaymentSettlementExtension;
@@ -250,6 +256,17 @@ public class IntegrationSpiAutoConfiguration {
     }
 
     /**
+     * 码上放心追溯上报 Extension 占位（msfx 覆盖为 {@code MsfxTraceUploadExtensionImpl}）。
+     *
+     * @return {@link MsfxTraceUploadExtension} 默认实现，{@code isEnabled()=false}
+     */
+    @Bean
+    @ConditionalOnMissingBean(MsfxTraceUploadExtension.class)
+    MsfxTraceUploadExtension noOpMsfxTraceUploadExtension() {
+        return new NoOpMsfxTraceUploadExtension();
+    }
+
+    /**
      * 电子处方 Extension 占位（省份 Module 覆盖为 {@code ElepPrescriptionExtensionImpl}）。
      *
      * @return {@link ElepPrescriptionExtension} 默认实现，{@code isEnabled()=false}
@@ -360,6 +377,17 @@ public class IntegrationSpiAutoConfiguration {
     }
 
     /**
+     * 4701 电子病历 chsKeys 抽取占位（EMR Module 覆盖为 {@code EmrChsUploadAssembleExtensionImpl}）。
+     *
+     * @return {@link EmrChsUploadAssembleExtension} 默认实现，{@code isEnabled()=false}
+     */
+    @Bean
+    @ConditionalOnMissingBean(EmrChsUploadAssembleExtension.class)
+    EmrChsUploadAssembleExtension noOpEmrChsUploadAssembleExtension() {
+        return new NoOpEmrChsUploadAssembleExtension();
+    }
+
+    /**
      * EMR 文书归档三态工作流占位（EMR Module 覆盖实现）。
      *
      * @return 默认 isEnabled=false
@@ -412,6 +440,17 @@ public class IntegrationSpiAutoConfiguration {
     @ConditionalOnMissingBean(InsuranceDiseaseCatalogSourceExtension.class)
     InsuranceDiseaseCatalogSourceExtension noOpInsuranceDiseaseCatalogSourceExtension() {
         return new NoOpInsuranceDiseaseCatalogSourceExtension();
+    }
+
+    /**
+     * 医保药品目录源 Extension 占位（chs-tongliao 覆盖为 {@code InsuranceMedicationCatalogSourceExtensionImpl}）。
+     *
+     * @return {@link InsuranceMedicationCatalogSourceExtension} 默认实现，{@code isEnabled()=false}
+     */
+    @Bean
+    @ConditionalOnMissingBean(InsuranceMedicationCatalogSourceExtension.class)
+    InsuranceMedicationCatalogSourceExtension noOpInsuranceMedicationCatalogSourceExtension() {
+        return new NoOpInsuranceMedicationCatalogSourceExtension();
     }
 
     /**

@@ -44,6 +44,13 @@ public class ChargeSettlementInsuranceSummaryDto {
     @Schema(description = "支付展示金额")
     private BigDecimal displayAmount;
 
+    /**
+     * 本笔结算优惠合计（支付头 {@code cashier_discount_amount}）。
+     * <p>折率=行优惠之和；金额/抹零=整单优惠。供患者信息栏折扣回显（BR-OPC-034）。</p>
+     */
+    @Schema(description = "本笔优惠合计（支付头 cashier_discount_amount）")
+    private BigDecimal cashierDiscountAmount;
+
     /** 是否含医保渠道（统筹/个账）。 */
     @Schema(description = "是否医保结算")
     private boolean insuranceSettled;
@@ -88,4 +95,22 @@ public class ChargeSettlementInsuranceSummaryDto {
      */
     @Schema(description = "医保结算分摊细项（2206/2207 setlinfo）")
     private ChargeSettlementSetlinfoDto setlinfo;
+
+    /**
+     * 2207 setldetail 基金分项（报销详情细拆；慢病常见居民基本/大病/救助等多行）。
+     *
+     * <p>无回执或未落分项时为空；与 {@link #setlinfo} 并存，前端优先用本列表展开具名基金。</p>
+     */
+    @Schema(description = "医保结算基金分项（setldetail）")
+    private List<ChargeSettlementFundDetailLineDto> fundDetails;
+
+    /**
+     * 回执医疗类别（如 140104 门诊慢病 / 140201 门诊特病）；供报销详情把 oth_pay 具名，禁止笼统「其他支出」。
+     */
+    @Schema(description = "医疗类别 med_type")
+    private String medType;
+
+    /** 病种名称（回执/预结算组）；可空。 */
+    @Schema(description = "病种名称")
+    private String diseName;
 }

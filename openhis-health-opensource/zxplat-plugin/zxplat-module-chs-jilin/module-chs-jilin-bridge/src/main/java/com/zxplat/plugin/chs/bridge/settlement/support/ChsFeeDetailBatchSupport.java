@@ -19,6 +19,14 @@ public final class ChsFeeDetailBatchSupport {
     /** 平台 feedetail 单次最大行数（长春市校验上限）。 */
     public static final int PLATFORM_MAX_FEEDTAIL_ROWS = 100;
 
+    /**
+     * 2303「明细总额≠医疗费」时，按院内账单全撤重传再预结的最大轮次。
+     *
+     * <p>产品要求预结算必须准且必须过；本上限仅作平台持续抖动时的熔断，
+     * 不是「业务只允许试一次」。</p>
+     */
+    public static final int IP_MEDFEE_ALIGN_MAX_ROUNDS = 5;
+
     private ChsFeeDetailBatchSupport() {
     }
 

@@ -28,6 +28,7 @@ import com.zxplat.application.shared.product.ClinicalCatalogPriceResolver;
 import com.zxplat.application.shared.product.DoctorStationAdviceFifoAllocationAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.workflow.devicedispense.entity.DeviceDispense;
 import com.zxplat.domain.workflow.devicedispense.service.DeviceDispenseQueryService;
@@ -52,9 +53,9 @@ import java.util.Set;
  * <p>西药 Tab 与中医 Tab 在「sign → void 暂存费 → FIFO 发放 → 分段 ChargeItem 草稿 → PLANNED」须同构；
  * 差异仅处方号来源（全就诊分方 vs prescriptionGroupKey），本 Support 不含分方逻辑。</p>
  *
- * <p>分段挂费单价必须按 FIFO 分段 {@code lotNumber} 匹配 {@code LOT_NUMBER_PRICE}
- *（{@link ClinicalCatalogPriceResolver#selectExecutionPriceLineForChargeDraft}）；
- * <strong>禁止</strong>对药耗跨批号 {@code priority}/id 择优落账。</p>
+ * <p>分段挂费单价经 {@link ClinicalCatalogPriceResolver#selectExecutionPriceLineForChargeDraft}：
+ * 策略 {@code 0} 按 FIFO 分段批号匹配 {@code LOT_NUMBER_PRICE}（禁止跨批择优）；
+ * 策略 {@code 1} 统一锚目录 {@code SALE}（批号仅库存）。</p>
  *
  * <p><strong>BR-ORD-033</strong>：写 ChargeItem 前须核对发放行落库批号与 FIFO 分段一致，
  * 禁止「定价有批、发放无批」进入收银（与 **BR-OPC-023** / 护士站执行批号门禁衔接）。</p>
@@ -69,6 +70,8 @@ public class OutpatientMedicationSignChargeOrchestrator {
     private final ChargeItemDomainService chargeItemDomainService;
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     private final ClinicalCatalogPriceResolver clinicalCatalogPriceResolver;
+    /** 全院药耗售价策略：无价异常文案（批号 vs 目录）。 */
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
     private final DoctorStationAdviceFifoAllocationAssembler doctorStationAdviceFifoAllocationAssembler;
     private final MedicationDispenseDomainService medicationDispenseDomainService;
     private final MedicationDispenseQueryService medicationDispenseQueryService;
@@ -298,11 +301,10 @@ public class OutpatientMedicationSignChargeOrchestrator {
             ChargeItemDefinition priceLine = this.resolvePriceLineForFifoLot(
                 productDefinitionTable, productDefinitionId, normalizedLot, readCache);
             if (priceLine == null) {
+                // Gate：无开立口径价阻断签发预览；文案随策略区分批号/目录
                 throw new BusinessException(
                     ErrorCodeConstants.CHARGE_ITEM_DEFINITION_INVALID_ARGUMENT,
-                    "未配置符合开立规则的收费定价（药品/耗材须批号售价 LOT_NUMBER_PRICE，FIFO 批号="
-                        + normalizedLot
-                        + "）。请先维护该批号收费项定价后再签发医嘱。");
+                    this.buildMissingFifoPriceMessage(normalizedLot));
             }
             BigDecimal lineTotal = OrderChargePricingAssembler.computeOrderChargeLineTotal(
                 productRow, priceLine, qty, quantityUnit);
@@ -471,11 +473,10 @@ public class OutpatientMedicationSignChargeOrchestrator {
                 if (StringUtils.isEmpty(lotLabel)) {
                     lotLabel = "(空批号)";
                 }
+                // Gate：无开立口径价阻断分段挂费；文案随策略区分批号/目录
                 throw new BusinessException(
                     ErrorCodeConstants.CHARGE_ITEM_DEFINITION_INVALID_ARGUMENT,
-                    "未配置符合开立规则的收费定价（药品/耗材须批号售价 LOT_NUMBER_PRICE，FIFO 批号="
-                        + lotLabel
-                        + "）。请先维护该批号收费项定价后再签发医嘱。");
+                    this.buildMissingFifoPriceMessage(lotLabel));
             }
             CreateChargeItemCommand.Item draftItem =
                 OrderChargeDraftAssembler.toCreateChargeItemDraftItemForFifoDispenseSegment(
@@ -568,13 +569,14 @@ public class OutpatientMedicationSignChargeOrchestrator {
 
     /**
      * 按 FIFO 批号解析挂费价行：优先批缓存中的价行列表，再
-     * {@link ClinicalCatalogPriceResolver#selectExecutionPriceLineForChargeDraft}。
+     * {@link ClinicalCatalogPriceResolver#selectExecutionPriceLineForChargeDraft}
+     *（策略 0 跟批号售价；策略 1 目录 SALE）。
      *
      * @param instanceTable  实例表名
      * @param instanceId     实例 id
-     * @param fifoLotNumber  FIFO 分段批号
+     * @param fifoLotNumber  FIFO 分段批号（策略 1 仅库存维度，不参与选价）
      * @param readCache      批内缓存
-     * @return 价行；无法按批号命中且无兜底时 null
+     * @return 价行；无法命中时 null
      */
     private ChargeItemDefinition resolvePriceLineForFifoLot(
         String instanceTable,
@@ -585,9 +587,27 @@ public class OutpatientMedicationSignChargeOrchestrator {
             return null;
         }
         List<ChargeItemDefinition> priceLines = loadPriceLines(instanceTable, instanceId, readCache);
-        // Pre：药耗落账必须跟 FIFO 批号；与护士执行挂费同口径
+        // Pre：策略0 跟 FIFO 批号；策略1 取目录 SALE（与 ClinicalCatalogPriceResolver 同口径）
         return clinicalCatalogPriceResolver.selectExecutionPriceLineForChargeDraft(
             instanceTable, priceLines, fifoLotNumber);
+    }
+
+    /**
+     * FIFO 分段无开立口径价时的业务文案（随全院药耗售价策略区分批号/目录）。
+     *
+     * @param lotLabel 批号展示（可空时已由调用方兜底）
+     * @return 非空提示语
+     */
+    private String buildMissingFifoPriceMessage(String lotLabel) {
+        // 策略1：签发挂费只认目录 SALE，批号仅库存
+        if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+            return "未配置符合开立规则的收费定价（药品/耗材须目录售价 SALE，FIFO 批号="
+                + lotLabel
+                + "）。请先在目录维护零售价后再签发医嘱。";
+        }
+        return "未配置符合开立规则的收费定价（药品/耗材须批号售价 LOT_NUMBER_PRICE，FIFO 批号="
+            + lotLabel
+            + "）。请先维护该批号收费项定价后再签发医嘱。";
     }
 
     /**

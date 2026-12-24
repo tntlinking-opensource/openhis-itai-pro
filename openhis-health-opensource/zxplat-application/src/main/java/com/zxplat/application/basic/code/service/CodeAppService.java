@@ -12,10 +12,12 @@ import com.zxplat.application.basic.code.dto.ConceptDto;
 import com.zxplat.application.basic.code.mapper.CodesystemMapper;
 import com.zxplat.application.basic.code.request.CreateCodeSystemRequest;
 import com.zxplat.application.basic.code.request.CreateConceptRequest;
+import com.zxplat.application.basic.code.request.EnsureUnitConceptRequest;
 import com.zxplat.application.basic.code.request.EnumDictRequest;
 import com.zxplat.application.basic.code.request.QueryCodeSystemRequest;
 import com.zxplat.application.basic.code.request.UpdateCodeSystemRequest;
 import com.zxplat.application.basic.code.request.UpdateConceptRequest;
+import com.zxplat.application.basic.code.response.EnsureUnitConceptResponse;
 import com.zxplat.application.basic.code.dto.OrganizationDictDto;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.domain.share.utils.EnumUtil;
@@ -34,10 +36,12 @@ import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.core.io.support.ResourcePatternResolver;
 import org.springframework.util.ClassUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -66,6 +70,9 @@ public class CodeAppService {
     private final CodesystemMapper codesystemMapper;
     /** 术语下拉软缓存：概念变更后须同步失效。 */
     private final TerminologyOptionLoader terminologyOptionLoader;
+
+    /** 医保带入自动建单位时的概念定义文案。 */
+    private static final String UNIT_AUTO_CREATE_DEFINITION = "医保目录带入自动建档";
 
     /**
      * 枚举简单类名 → 枚举 {@code Class}，进程内懒加载双检锁缓存。
@@ -308,6 +315,126 @@ public class CodeAppService {
         // Asm：失效该概念体系下的字典与术语选项缓存
         codeSystemQueryService.evictDictByCodeSystemId(saved.getCodeSystemId());
         terminologyOptionLoader.evictByCodeSystemId(saved.getCodeSystemId());
+    }
+
+    /**
+     * 按显示名确保计量/剂量单位概念存在；已存在则返回其 code，否则新建。
+     *
+     * <p>对应前端：{@code POST /code/ensureUnitConcept}（医保目录带入自动补单位）。</p>
+     */
+    public EnsureUnitConceptResponse ensureUnitConcept(EnsureUnitConceptRequest request) {
+        EnsureUnitConceptRequest safe = request == null ? new EnsureUnitConceptRequest() : request;
+        String display = safe.getDisplay() == null ? "" : safe.getDisplay().trim();
+        if (!StringUtils.hasText(display)) {
+            throw new ValidationException("单位名称不能为空");
+        }
+        String system = resolveUnitSystemName(safe.getSystem());
+        Optional<CodeSystem> codeSystemOpt = codeSystemQueryService.findByName(system);
+        if (codeSystemOpt.isEmpty()) {
+            throw new ValidationException("编码体系不存在：" + system);
+        }
+        CodeSystem codeSystem = codeSystemOpt.get();
+        Long codeSystemId = codeSystem.getId();
+
+        Concept existing = findConceptByDisplayIgnoreCase(codeSystemId, display);
+        if (existing != null && StringUtils.hasText(existing.getCode())) {
+            return new EnsureUnitConceptResponse()
+                .setCode(existing.getCode().trim())
+                .setDisplay(StringUtils.hasText(existing.getDisplay()) ? existing.getDisplay().trim() : display)
+                .setCreated(false);
+        }
+
+        String codeToCreate = allocateUnitCode(system, codeSystemId, display);
+        CreateConceptRequest create = new CreateConceptRequest();
+        create.setCodeSystemId(codeSystemId);
+        create.setCode(codeToCreate);
+        create.setDisplay(display);
+        create.setDefinition(UNIT_AUTO_CREATE_DEFINITION);
+        create.setIsActive(Boolean.TRUE);
+        addConcept(create);
+        return new EnsureUnitConceptResponse()
+            .setCode(codeToCreate)
+            .setDisplay(display)
+            .setCreated(true);
+    }
+
+    private static String resolveUnitSystemName(String system) {
+        if (!StringUtils.hasText(system)) {
+            return TerminologyCodeSystemNameConstants.UNIT_CODE;
+        }
+        String trimmed = system.trim();
+        if (TerminologyCodeSystemNameConstants.DOSE_UNIT.equals(trimmed)
+            || "dose_unit".equalsIgnoreCase(trimmed)) {
+            return TerminologyCodeSystemNameConstants.DOSE_UNIT;
+        }
+        return TerminologyCodeSystemNameConstants.UNIT_CODE;
+    }
+
+    private Concept findConceptByDisplayIgnoreCase(Long codeSystemId, String display) {
+        List<Concept> concepts = codeSystemQueryService.findConceptsByCodeSystem(codeSystemId);
+        if (concepts == null) {
+            return null;
+        }
+        for (Concept concept : concepts) {
+            if (concept == null || !StringUtils.hasText(concept.getDisplay())) {
+                continue;
+            }
+            if (concept.getDisplay().trim().equalsIgnoreCase(display)) {
+                return concept;
+            }
+        }
+        return null;
+    }
+
+    private String allocateUnitCode(String system, Long codeSystemId, String display) {
+        if (TerminologyCodeSystemNameConstants.UNIT_CODE.equals(system)) {
+            int next = resolveNextUnitNumericCode(codeSystemId);
+            while (codeSystemQueryService.findConceptByCodeSystemNameAndCode(system, String.valueOf(next)) != null) {
+                next++;
+            }
+            return String.valueOf(next);
+        }
+        if (codeSystemQueryService.findConceptByCodeSystemNameAndCode(system, display) == null) {
+            return display;
+        }
+        int suffix = 2;
+        while (codeSystemQueryService.findConceptByCodeSystemNameAndCode(system, display + "_" + suffix) != null) {
+            suffix++;
+        }
+        return display + "_" + suffix;
+    }
+
+    private int resolveNextUnitNumericCode(Long codeSystemId) {
+        List<Concept> concepts = codeSystemQueryService.findConceptsByCodeSystem(codeSystemId);
+        int max = 0;
+        if (concepts != null) {
+            for (Concept concept : concepts) {
+                if (concept == null || !StringUtils.hasText(concept.getCode())) {
+                    continue;
+                }
+                String code = concept.getCode().trim();
+                if (!isPureDigits(code)) {
+                    continue;
+                }
+                int value = Integer.parseInt(code);
+                if (value > max) {
+                    max = value;
+                }
+            }
+        }
+        return max + 1;
+    }
+
+    private static boolean isPureDigits(String code) {
+        if (!StringUtils.hasText(code)) {
+            return false;
+        }
+        for (int i = 0; i < code.length(); i++) {
+            if (!Character.isDigit(code.charAt(i))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

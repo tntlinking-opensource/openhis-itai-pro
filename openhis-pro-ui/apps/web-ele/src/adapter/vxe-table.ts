@@ -29,13 +29,13 @@ import {
 import { shouldInventoryRowShowPersistedForm } from '#/utils/inventory/inventory-doc-grid-edit';
 
 import ProductSelectTable from '../components/select-product.vue';
+import SearchableElSelect from '../components/searchable-el-select.vue';
 import InventoryTraceNoEditCell from '../components/trace/inventory-trace-no-edit-cell.vue';
 import TraceCodeTooltip from '../components/trace/trace-code-tooltip.vue';
 import SelectPriceAdjustmentItem from '../components/select-price-adjustment-item.vue';
 import SelectPurchaseOrderMedicine from '../components/select-purchase-order-medicine.vue';
-import SelectPurchaseReturnMedicine from '../components/select-purchase-return-medicine.vue';
 import WarehouseProductSelectTable from '../components/select-warehouse-product.vue';
-import { formatQuantityByUnit } from '../views/warehouse/util';
+import { formatQuantityByUnit } from '#/utils/inventory/format-quantity-by-unit';
 import { useVbenForm } from './form';
 
 type TableCellValue = boolean | null | number | object | string | undefined;
@@ -46,9 +46,13 @@ interface TableRow {
 setupVbenVxeTable({
   configVxeTable: (vxeUI) => {
     vxeUI.setConfig({
+      table: {
+        emptyText: '暂无数据',
+      },
       grid: {
         align: 'center',
         border: false,
+        emptyText: '暂无数据',
         columnConfig: {
           resizable: true,
         },
@@ -173,32 +177,6 @@ setupVbenVxeTable({
           | undefined;
 
         return h(SelectPriceAdjustmentItem, {
-          ...props,
-          modelValue: row[column.field],
-          'onUpdate:modelValue': (val: TableCellValue) => {
-            row[column.field] = val;
-            if (val && onSelected) {
-              onSelected(val as TableRow, row);
-            }
-          },
-        });
-      },
-      renderTableCell(_, { row, column }) {
-        const v = row[column.field] as undefined | { name?: string };
-        return h('span', v?.name ?? row.itemName ?? '');
-      },
-    });
-
-    /** 药库采购退货：medication-info 下拉选品（与订货 PurchaseOrderMedicineSelect 同模式） */
-    vxeUI.renderer.add('PurchaseReturnMedicineSelect', {
-      autofocus: '.vxe-input--inner',
-      renderTableEdit(renderOpts, { row, column }) {
-        const { props } = renderOpts;
-        const onSelected = props?.onSelected as
-          | ((product: TableRow, row: TableRow) => void)
-          | undefined;
-
-        return h(SelectPurchaseReturnMedicine, {
           ...props,
           modelValue: row[column.field],
           'onUpdate:modelValue': (val: TableCellValue) => {
@@ -467,20 +445,33 @@ setupVbenVxeTable({
     };
     vxeUI.renderer.add('InventoryPersistElInputNumber', inventoryPersistElInputNumberRenderer);
 
-    /** 未完成行常驻：ElSelect 下拉列（变更原因等） */
+    /** 未完成行常驻：ElSelect 下拉列（供应商等；filterable 时支持拼音/五笔） */
     const inventoryPersistElSelectRenderer = {
       autofocus: '.el-input__inner',
       renderTableEdit(renderOpts, { row, column }) {
         const { props, options } = renderOpts;
-        type RowOpt = { label: string; value: string };
+        type RowOpt = { label: string; pyStr?: string; value: string; wbStr?: string };
         // getOptions：避开 vben use-vxe-grid 对 columns 的 cloneDeep 快照，始终读业务侧实时 options
         const getOptions = props?.getOptions as (() => RowOpt[]) | undefined;
         const opts = (getOptions?.() ?? options ?? props?.options ?? []) as RowOpt[];
+        const filterable = props?.filterable === true;
+        if (filterable) {
+          return h(SearchableElSelect, {
+            modelValue: row[column.field],
+            options: opts,
+            clearable: props?.clearable === true,
+            placeholder: props?.placeholder as string | undefined,
+            filterable: true,
+            'onUpdate:modelValue': (val: null | number | string | undefined) => {
+              row[column.field] = val;
+            },
+          });
+        }
         return h(
           ElSelect,
           {
             class: 'w-full',
-            filterable: props?.filterable === true,
+            filterable: false,
             clearable: props?.clearable === true,
             placeholder: props?.placeholder as string | undefined,
             modelValue: row[column.field],
@@ -502,8 +493,13 @@ setupVbenVxeTable({
         type RowOpt = { label: string; value: string };
         const getOptions = props?.getOptions as (() => RowOpt[]) | undefined;
         const opts = (getOptions?.() ?? options ?? props?.options ?? []) as RowOpt[];
-        const val = String(row[column.field] ?? '');
-        const label = opts.find((o) => String(o.value) === val)?.label ?? val;
+        const field = String(column.field ?? '');
+        const val = String(row[field] ?? '');
+        // 货位等 *Id 列：options 未就绪时回落行上 *Name（详情 enrich）
+        const nameField = field.endsWith('Id') ? `${field.slice(0, -2)}Name` : '';
+        const nameHint = nameField ? String((row as Record<string, unknown>)[nameField] ?? '').trim() : '';
+        const fromOpt = opts.find((o) => String(o.value) === val)?.label;
+        const label = fromOpt || nameHint || val;
         return h('span', label);
       },
     };

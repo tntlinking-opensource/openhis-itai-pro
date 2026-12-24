@@ -13,6 +13,42 @@ export interface TcmDiagnosisPick {
   conditionName: string;
 }
 
+/** 从就诊/常用诊断行拆出中医疾病与证候候选（允许仅一侧） */
+export function resolveTcmPicksFromEncounterRow(row: {
+  conditionCode?: null | string;
+  conditionDefinitionId?: null | string;
+  conditionDefinitionName?: null | string;
+  sourceEnum?: null | string;
+  syndromeDefinitionId?: null | string;
+}): { disease: null | TcmDiagnosisPick; syndrome: null | TcmDiagnosisPick } {
+  const diseaseId = String(row.conditionDefinitionId ?? '').trim();
+  const syndromeId = String(row.syndromeDefinitionId ?? '').trim();
+  const source = String(row.sourceEnum ?? '').trim();
+  const name = String(row.conditionDefinitionName ?? '').trim();
+  const code = String(row.conditionCode ?? '').trim();
+
+  if (diseaseId && syndromeId && diseaseId !== syndromeId) {
+    return {
+      disease: { conditionCode: code, conditionDefinitionId: diseaseId, conditionName: name },
+      syndrome: { conditionCode: '', conditionDefinitionId: syndromeId, conditionName: '' },
+    };
+  }
+  if (source === TCM_CATALOG_SOURCE_SYNDROME || (syndromeId && !diseaseId)) {
+    const id = syndromeId || diseaseId;
+    return {
+      disease: null,
+      syndrome: { conditionCode: code, conditionDefinitionId: id, conditionName: name },
+    };
+  }
+  if (diseaseId) {
+    return {
+      disease: { conditionCode: code, conditionDefinitionId: diseaseId, conditionName: name },
+      syndrome: null,
+    };
+  }
+  return { disease: null, syndrome: null };
+}
+
 /** 中医诊断列表标准回显：疾病（证候） */
 export function formatTcmDiagnosisDisplayName(
   diseaseName?: null | string,

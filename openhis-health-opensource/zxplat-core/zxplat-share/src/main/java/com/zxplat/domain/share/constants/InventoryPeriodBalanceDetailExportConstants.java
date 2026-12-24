@@ -13,9 +13,9 @@ public interface InventoryPeriodBalanceDetailExportConstants {
     String PERIOD_BALANCE_DETAIL_SHEET_NAME = "库房期初期末明细";
 
     /**
-     * 导出行数上限（与库存明细备份导出同档，默认 100000）。
+     * 导出行数上限（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。
      */
-    Integer EXPORT_MAX_ROWS = 100000;
+    Integer EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** 导出分页拉取每页行数（禁止单次超大 pageSize 截断）。 */
     Integer EXPORT_PAGE_SIZE = 500;
@@ -49,6 +49,12 @@ public interface InventoryPeriodBalanceDetailExportConstants {
 
     /** 厂商 — Excel 表头。 */
     String LABEL_MANUFACTURER_TEXT = "厂商";
+
+    /** 货位 — DTO 字段名。 */
+    String FIELD_LOCATION_STORE_NAME = "locationStoreName";
+
+    /** 货位 — Excel 表头。 */
+    String LABEL_LOCATION_STORE_NAME = "货位";
 
     /** 期初包装进价 — DTO 字段名。 */
     String FIELD_BEGIN_COST_PACKAGE_UNIT_PRICE = "beginCostPackageUnitPrice";

@@ -17,6 +17,7 @@ import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,8 +36,9 @@ import java.util.List;
  *       （BR-IP-EXE-040，<strong>只改正算量</strong>）；空则仍读 {@code quantity}。首次槽有 {@code first_dose} 时优先首日量。
  *       开嘱/执行/取消/不执行/出院等业务路径与相同计量同一套，不因 schedule 另开分支。</li>
  *   <li><strong>临时</strong>：{@code quantity}/{@code unit_code} 表示开立<strong>总量</strong>与单位；单行不与总量逐条相等，多段合计由药房 {@code BR-IPP-006} 收口。</li>
- *   <li><strong>拆零下限（BR-IP-EXE-036）</strong>：临床槽换算拆零量 &lt; 1 时，计费/发药/扣库抬到 1 个拆零单位；列表切批见
- *       {@link StandingOrderMinSplitUnitBatchExpandSupport}。院点一盒一点（包装单位）优先于本规则。</li>
+ *   <li><strong>拆零取整（BR-IP-EXE-036）</strong>：临床槽换算拆零量<strong>非整数</strong>时，计费/发药/扣库
+ *       <strong>向上取整</strong>到整拆零单位（含 {@code 0&lt;split&lt;1→1}、{@code 1.5→2}）；列表切批仍仅
+ *       {@code split&lt;1} 见 {@link StandingOrderMinSplitUnitBatchExpandSupport}。院点一盒一点（包装单位）优先于本规则。</li>
  * </ul>
  * <p>{@code dose}/{@code dose_unit_code} 仅供医生站单次剂量展示，不参与发药、扣库、配药校验。</p>
  */
@@ -414,7 +416,7 @@ public final class InpatientMedicationRequestExecutionMeasureHelper {
     }
 
     /**
-     * 解析本槽<strong>计费/发药</strong>量：一盒一点优先；否则临床量在拆零 &lt; 1 时抬到 1 个拆零单位（BR-IP-EXE-036）。
+     * 解析本槽<strong>计费/发药</strong>量：一盒一点优先；否则临床量换算拆零后非整则向上取整到整拆零单位（BR-IP-EXE-036）。
      *
      * @param therapyEnum           治疗类型
      * @param requestQuantity       常规单次/总量
@@ -504,16 +506,20 @@ public final class InpatientMedicationRequestExecutionMeasureHelper {
     }
 
     /**
-     * 临床业务量换算拆零后若 &lt; 1，抬到 1 个拆零单位（数量 1 + 拆零单位码）。
+     * 临床业务量换算拆零后若<strong>非整数</strong>，向上取整到整拆零单位（BR-IP-EXE-036 写路径）。
      *
-     * <p>写路径抬量与列表切批正交：不足 1 拆零仍可抬到 1；列表切批/剩余是否跳过见
+     * <p>覆盖原「仅 &lt;1 抬到 1」：{@code 0.5→1}、{@code 1.5→2}、{@code 2.1→3}；已是整拆零则保持临床量与单位。
+     * 方法名保留 {@code Floor} 以兼容既有调用点，语义为拆零<strong>向上取整</strong>。</p>
+     *
+     * <p>写路径取整与列表切批正交：列表/剩余仍仅对 {@code split&lt;1} 切批（见
+     * {@link StandingOrderMinSplitUnitBatchExpandSupport}）；是否跳过切批见
      * {@link StandingOrderPackageBatchEligibilitySupport#shouldSkipMinSplitReuseForOpenDiscardInfusion}
-     * （输液开瓶即弃跳过；皮下注射放行）。</p>
+     * （输液开瓶即弃跳过；药名含「胰岛素」放行）。写路径对输液非整拆零同样向上取整。</p>
      *
      * @param clinicalQuantity 临床数量
      * @param clinicalUnitCode 临床单位
      * @param productRow       目录
-     * @return 抬量后或原临床量
+     * @return 取整后的拆零量+拆零单位，或原临床量（已是整拆零 / 无法换算）
      */
     public static BillableMeasure applyMinSplitUnitFloor(
         BigDecimal clinicalQuantity,
@@ -530,15 +536,22 @@ public final class InpatientMedicationRequestExecutionMeasureHelper {
                 ProductDefinitionDisplaySupport.toUnitConversionSource(productRow);
             BigDecimal split = MedicationProductQuantityToSplitUnitConverter.medicationQuantityToSplitUnit(
                 conversionSource, clinicalUnitCode.trim(), clinicalQuantity);
-            if (StandingOrderMinSplitUnitBatchExpandSupport.isBelowOneSplitUnit(split)) {
-                // 不足 1 拆零：计费/发药走一整拆零单位（含输液开瓶整瓶）
-                return new BillableMeasure(BigDecimal.ONE, productRow.getSplitUnitCode().trim());
+            // 非正拆零量：无法取整，保持临床量
+            if (split == null || split.compareTo(BigDecimal.ZERO) <= 0) {
+                return new BillableMeasure(clinicalQuantity, clinicalUnitCode);
             }
+            // 向上取整到整拆零单位（CEILING：1.5→2、0.3→1）
+            BigDecimal wholeSplit = split.setScale(0, RoundingMode.CEILING);
+            // 已是整拆零：保持临床单位，避免无意义改写单位码
+            if (wholeSplit.compareTo(split) == 0) {
+                return new BillableMeasure(clinicalQuantity, clinicalUnitCode);
+            }
+            // 有小数：计费/发药/扣库按整拆零单位落账
+            return new BillableMeasure(wholeSplit, productRow.getSplitUnitCode().trim());
         } catch (BusinessException conversionFailure) {
             // 无法换算：保持临床量，避免误抬
             return new BillableMeasure(clinicalQuantity, clinicalUnitCode);
         }
-        return new BillableMeasure(clinicalQuantity, clinicalUnitCode);
     }
 
     /**

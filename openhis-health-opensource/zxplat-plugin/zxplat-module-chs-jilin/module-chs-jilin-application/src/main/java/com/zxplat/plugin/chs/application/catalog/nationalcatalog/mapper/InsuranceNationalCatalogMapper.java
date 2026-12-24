@@ -7,10 +7,15 @@ package com.zxplat.plugin.chs.application.catalog.nationalcatalog.mapper;
 import com.zxplat.plugin.chs.application.catalog.nationalcatalog.request.QueryNationalCatalogRequest;
 import com.zxplat.plugin.chs.application.catalog.nationalcatalog.response.NationalCatalogItemResponse;
 import com.zxplat.plugin.chs.application.catalog.nationalcatalog.response.QueryNationalCatalogResponse;
+import com.zxplat.plugin.chs.domain.catalog.command.UpsertNationalCatalogRowCommand;
 import com.zxplat.plugin.chs.domain.catalog.entity.YbNationalCatalogItem;
 import com.zxplat.plugin.chs.domain.catalog.queries.NationalCatalogPageQuery;
 import com.zxplat.plugin.chs.domain.catalog.result.NationalCatalogItemResult;
 import org.springframework.data.domain.Page;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * 国家目录管理页：UI 入参与领域查询/结果映射。
@@ -119,6 +124,66 @@ public final class InsuranceNationalCatalogMapper {
             .setMinPacCnt(item.getMinPacCnt())
             .setMinPacunt(item.getMinPacunt())
             .setMinPrepunt(item.getMinPrepunt())
-            .setMinPrcunt(item.getMinPrcunt());
+            .setMinPrcunt(item.getMinPrcunt())
+            .setMedServPricUnit(item.getMedServPricUnit())
+            .setMedServPricUnitName(item.getMedServPricUnitName())
+            .setMedServItemDesc(item.getMedServItemDesc())
+            .setMedServExcluded(item.getMedServExcluded())
+            .setMedServConnotation(item.getMedServConnotation())
+            .setMedServCategory(item.getMedServCategory())
+            .setMedServProjNote(item.getMedServProjNote());
+    }
+
+    /**
+     * 将 1312 出站解析行映射为 UI 行（平台直出确认用；默认可选）。
+     */
+    public static NationalCatalogItemResult toItemResult(UpsertNationalCatalogRowCommand row) {
+        if (row == null) {
+            return null;
+        }
+        return new NationalCatalogItemResult()
+            .setListType(row.getListType())
+            .setHilistCode(row.getHilistCode())
+            .setHilistName(row.getHilistName())
+            .setChrgitmLv(row.getChrgitmLv())
+            .setLmtUsedFlag(row.getLmtUsedFlag())
+            .setBegndate(row.getBegndate())
+            .setEnddate(row.getEnddate())
+            .setValiFlag(row.getValiFlag())
+            .setPinyin(row.getPinyin())
+            .setSpec(row.getSpec())
+            .setDosform(row.getDosform())
+            .setAprvno(row.getAprvno())
+            .setProdentpName(row.getProdentpName())
+            .setSourceInfno(row.getSourceInfno() != null ? row.getSourceInfno() : "1312")
+            .setUpdtTime(row.getUpdtTime())
+            .setMinPacCnt(row.getMinPacCnt())
+            .setMinPacunt(row.getMinPacunt())
+            .setMinPrepunt(row.getMinPrepunt())
+            .setMinPrcunt(row.getMinPrcunt())
+            .setMedServPricUnit(row.getMedServPricUnit())
+            .setMedServPricUnitName(row.getMedServPricUnitName())
+            .setMedServItemDesc(row.getMedServItemDesc())
+            .setMedServExcluded(row.getMedServExcluded())
+            .setMedServConnotation(row.getMedServConnotation())
+            .setMedServCategory(row.getMedServCategory())
+            .setMedServProjNote(row.getMedServProjNote())
+            .setIsSelectable(true);
+    }
+
+    /** 批量映射 1312 出站行。 */
+    public static List<NationalCatalogItemResult> toItemResults(
+            List<UpsertNationalCatalogRowCommand> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<NationalCatalogItemResult> list = new ArrayList<>(rows.size());
+        for (UpsertNationalCatalogRowCommand row : rows) {
+            NationalCatalogItemResult item = toItemResult(row);
+            if (item != null) {
+                list.add(item);
+            }
+        }
+        return list;
     }
 }

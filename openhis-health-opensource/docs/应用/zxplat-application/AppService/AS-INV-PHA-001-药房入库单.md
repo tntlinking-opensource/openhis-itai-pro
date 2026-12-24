@@ -369,6 +369,7 @@
 | `docs/应用/zxplat-application/AppService/AS-INV-WHS-003-药库出库单.md                          |
 
 
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v0.11 | 2026-05-29 | **IF-PHA-IN-03**：明细 **项目名称/规格/厂家** 与 **IF-WHS-SO-03** 同构富化；**系统壳单**（**BR-PHA-IN-012**）详情展示与手工单一致；前端 **项目类型** 按首行 **`itemTable`** 回填；下游 **SDD v1.0.7** |
 | v0.10 | 2026-05-28 | 读模型废止后对齐 zxplat 实现（EncounterContextFacade / querysupport Loader）。 |（已迁至 EncounterContextReader / application.shared.encounter）
 | v0.1 | 2026-05-14 | 初稿：**`PHARMACY_STOCK_IN`** 手工全 IF + 系统生成单查询约束；列表**从哪入**；选品库存主表；同意无定价；追溯 **`operation_type`**；与出库 AS 对偶 |

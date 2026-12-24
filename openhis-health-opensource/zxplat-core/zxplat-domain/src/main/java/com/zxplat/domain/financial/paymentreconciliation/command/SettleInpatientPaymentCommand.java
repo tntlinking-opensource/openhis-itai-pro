@@ -7,6 +7,7 @@ package com.zxplat.domain.financial.paymentreconciliation.command;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -27,4 +28,16 @@ public class SettleInpatientPaymentCommand {
     private List<PaymentDetailItemCommand> payReceiptDetails;
     /** 账单业务时间（住院结算日）。 */
     private LocalDateTime billDate;
+    /**
+     * 本笔折扣套餐编号；未用折扣时可空（与正常结算无区别）。
+     */
+    private String discountPackageBusNo;
+    /**
+     * 款员折率快照 (0,1]；金额模式或未打折时可空。
+     */
+    private BigDecimal cashierDiscountRate;
+    /**
+     * 本笔优惠合计（两路径均写）；未打折时可空。
+     */
+    private BigDecimal cashierDiscountAmount;
 }

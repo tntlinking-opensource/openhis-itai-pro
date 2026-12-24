@@ -1,33 +1,37 @@
 <script setup lang="ts">
-import type { FormItemConfig, FormItemOption, TableColumn } from '@zxplat-core/table-layout-ui';
-
 import type { DocumentTypeDto } from '#/api/emr/document-type';
 import type { QueryTemplateParams, TemplateDto } from '#/api/emr/template';
 
-import { computed, reactive, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import { useUserStore } from '@zxplat/stores';
 
 import {
-  ElButton,
-  ElDropdown,
-  ElDropdownItem,
-  ElDropdownMenu,
+  ElInput,
   ElMessage,
   ElMessageBox,
-  ElTabPane,
-  ElTabs,
+  ElOption,
+  ElPagination,
+  ElSelect,
   ElTag,
 } from 'element-plus';
 
+import { getPractitionerProfileApi } from '#/api/basic/practitioner';
+import { getOrganizationApiByLoginUser } from '#/api/core/auth';
 import { deleteDocumentTypeApi, getDocumentTypeListApi } from '#/api/emr/document-type';
 import { deleteTemplateApi, getTemplateListApi } from '#/api/emr/template';
 import { useRequest } from '#/hooks/use-request';
+import { useAuthStore } from '#/store';
+import { unwrapApiList } from '#/utils/api/unwrap-api-list';
+import {
+  preserveApiIdForRequest,
+  resolveLoginOrganizationIdForRequest,
+  resolveLoginPractitionerIdForRequest,
+} from '#/utils/format/preserve-api-id';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '#/views/basic/basic-table-max-height';
 import DocumentTypeEditDialog from '#/views/basic/emr-template/document-type-edit-dialog.vue';
+import { isPresetProgressTemplateCode } from '#/views/basic/emr-template/emr-progress-note.constants';
 import {
   EMR_TEMPLATE_ENCOUNTER_CLASS_OPTIONS,
   EMR_TEMPLATE_SCOPE_LEVEL,
@@ -39,21 +43,59 @@ import MetadataFieldTab from '#/views/basic/emr-template/metadata-field-tab.vue'
 import { purgeLegacyEmrTemplateCaches } from '#/views/basic/emr-template/purge-legacy-emr-template-cache';
 import EditDialog from '#/views/basic/emr-canvas-template/edit-dialog.vue';
 
+/** 外挂布局：生产包 scoped 可能丢失，资源管理器壳靠此外挂 css */
+import './emr-canvas-template-page.css';
+
 defineOptions({
   name: 'EmrCanvasTemplatePage',
 });
 
-/** 主区 Tab：病历模板 | 元数据字段 */
-const mainTab = ref<'metadata' | 'template'>('template');
+/** 与编辑弹窗 dock-change 载荷一致 */
+type EmrTplDockState = {
+  show: boolean;
+  title: string;
+  dirtyCount: number;
+};
 
-/** 当前页模板列表 */
+type ExplorerPlace = 'folder' | 'meta' | 'root';
+type ViewMode = 'grid' | 'list';
+
+interface SelectedDetail {
+  kind: 'doc' | 'folder' | 'meta';
+  name: string;
+  scope?: string;
+  encounter?: string;
+  status?: string;
+  owner?: string;
+  updatedAt?: string;
+  typeItem?: DocumentTypeDto;
+  template?: TemplateDto;
+}
+
+const userStore = useUserStore();
+const authStore = useAuthStore();
+
+/** 当前所在位置：根目录 / 文书文件夹 / 元数据 */
+const place = ref<ExplorerPlace>('root');
+/** 网格或列表 */
+const viewMode = ref<ViewMode>('grid');
+/** 路径搜索框（当前视图过滤） */
+const searchKeyword = ref('');
+/** 当前选中详情 */
+const selectedDetail = ref<SelectedDetail | null>(null);
+
+/** 当前页模板列表（enrich 后带 ownerPractitionerName / organizationName） */
 const templateList = ref<TemplateDto[]>([]);
 /** 分页总条数 */
 const total = ref(0);
+/** organizationId → 科室名 */
+const orgNameMap = ref<Record<string, string>>({});
+/** ownerPractitionerId → 姓名（跨页缓存） */
+const ownerNameCache = ref<Record<string, string>>({});
 
-/** 文书类型全量，供左侧列表与弹窗下拉 */
+/** 文书类型全量，供树、根目录文件夹与弹窗下拉 */
 const documentTypeList = ref<DocumentTypeDto[]>([]);
-/** 当前选中的文书类型编码（左栏唯一上下文） */
+/** 当前打开的文书类型编码（进入文件夹后才有） */
 const selectedTypeCode = ref<string | undefined>(undefined);
 /** 各文书类型下模板条数（全院范围快照） */
 const typeCountMap = ref<Record<string, number>>({});
@@ -61,9 +103,26 @@ const sideLoading = ref(false);
 
 /** 新建 / 编辑文书类型 */
 const documentTypeEditRef = ref<InstanceType<typeof DocumentTypeEditDialog> | null>(null);
-
 /** 新建 / 编辑 / 查看 / 复制 模板弹窗 */
 const editDialogRef = ref<InstanceType<typeof EditDialog> | null>(null);
+/** 模板工作台最小化条（底栏左侧） */
+const templateDock = ref<EmrTplDockState>({
+  show: false,
+  title: '',
+  dirtyCount: 0,
+});
+
+function handleTemplateDockChange(state: EmrTplDockState) {
+  templateDock.value = state;
+}
+
+function handleRestoreTemplateDock() {
+  editDialogRef.value?.restore();
+}
+
+function handleCloseTemplateDock() {
+  void editDialogRef.value?.close();
+}
 
 /** 列表 / 删除加载态 */
 const tableLoading = computed(() => listLoading.value || deleteLoading.value);
@@ -75,12 +134,13 @@ const { run: runDelete, loading: deleteLoading } = useRequest(deleteTemplateApi,
   manual: true,
   onSuccess: () => {
     ElMessage.success('删除成功');
+    selectedDetail.value = null;
     getList();
     refreshTypeCounts();
   },
 });
 
-/** 默认全院；文书类型由左侧列表带入 */
+/** 文件夹内筛选；文书类型由当前文件夹带入 */
 const queryParams = reactive<{
   documentTypeCode?: string;
   scopeLevel?: string;
@@ -91,49 +151,12 @@ const queryParams = reactive<{
   keyword?: string;
 }>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 40,
   scopeLevel: EMR_TEMPLATE_SCOPE_LEVEL.HOSPITAL,
+  enabled: true,
 });
 
-/** 顶部查询：文书类型由左栏筛选，这里不再重复 */
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    label: '关键词',
-    prop: 'keyword',
-    type: 'input',
-    placeholder: '名称 / 编码',
-  },
-  {
-    label: '适用就诊',
-    prop: 'encounterClassCode',
-    type: 'select',
-    options: [{ label: '全部', value: '' }, ...EMR_TEMPLATE_ENCOUNTER_CLASS_OPTIONS],
-    clearable: true,
-    multiple: false,
-  },
-  {
-    label: '使用范围',
-    prop: 'scopeLevel',
-    type: 'select',
-    options: [...EMR_TEMPLATE_SCOPE_LEVEL_OPTIONS],
-    clearable: false,
-    multiple: false,
-  },
-  {
-    label: '状态',
-    prop: 'enabled',
-    type: 'select',
-    options: [
-      { label: '全部', value: undefined },
-      { label: '启用', value: true },
-      { label: '停用', value: false },
-    ],
-    clearable: true,
-    multiple: false,
-  },
-]);
-
-/** 按排序号、名称排出的左栏列表 */
+/** 按排序号、名称排出的目录树与根目录文件夹 */
 const sortedDocumentTypes = computed(() => {
   return [...documentTypeList.value].sort((a, b) => {
     const sa = a.sortOrder ?? 0;
@@ -144,7 +167,7 @@ const sortedDocumentTypes = computed(() => {
 });
 
 /** 弹窗内文书类型下拉 */
-const docTypeSelectOptions = computed<FormItemOption[]>(() =>
+const docTypeSelectOptions = computed(() =>
   documentTypeList.value
     .filter((d) => d.code)
     .map((d) => ({
@@ -153,98 +176,138 @@ const docTypeSelectOptions = computed<FormItemOption[]>(() =>
     })),
 );
 
-/** 右侧标题用当前文书类型名称 */
-const selectedTypeTitle = computed(() => {
+/** 当前文件夹标题 */
+const currentFolderTitle = computed(() => {
   const code = selectedTypeCode.value;
-  if (!code) return '病历模板';
+  if (!code) return '';
   const hit = documentTypeList.value.find((item) => String(item.code) === code);
   return hit?.name?.trim() || code;
 });
 
-/** 表格列与操作列 slot */
-const tableColumns: TableColumn[] = [
-  {
-    prop: 'name',
-    label: '模板名称',
-    align: 'left',
-    minWidth: 180,
-    showOverflowTooltip: true,
-  },
-  {
-    label: '适用就诊',
-    align: 'center',
-    width: 88,
-    slot: 'encounterClass',
-  },
-  {
-    label: '适用科室',
-    align: 'center',
-    width: 140,
-    slot: 'dept',
-    showOverflowTooltip: true,
-  },
-  {
-    label: '使用范围',
-    align: 'center',
-    width: 100,
-    slot: 'scopeLevel',
-  },
-  {
-    prop: 'updatedAt',
-    label: '更新时间',
-    align: 'center',
-    width: 180,
-  },
-  {
-    prop: 'isEnabled',
-    label: '状态',
-    align: 'center',
-    width: 100,
-    slot: 'enabled',
-  },
-  { align: 'left', fixed: 'right', label: '操作', slot: 'actions', width: 220 },
+/** 页头主标题（根目录 / 文件夹 / 元数据） */
+const pageHeroTitle = computed(() => {
+  if (place.value === 'folder') return currentFolderTitle.value || '病历模板';
+  if (place.value === 'meta') return '元数据字段';
+  return '病历模板';
+});
+
+/** 根目录文件夹（按搜索过滤） */
+const rootFolders = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase();
+  const list = sortedDocumentTypes.value.filter((item) => item.code);
+  if (!kw) return list;
+  return list.filter((item) => {
+    const name = String(item.name ?? item.code ?? '').toLowerCase();
+    return name.includes(kw);
+  });
+});
+
+/** 是否显示根目录的「元数据字段」入口 */
+const showMetaFolder = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase();
+  if (!kw) return true;
+  return '元数据字段'.includes(kw) || '元数据'.includes(kw);
+});
+
+/** 文件夹内模板（服务端已筛；本地再按搜索框收窄） */
+const visibleTemplates = computed(() => {
+  const kw = searchKeyword.value.trim().toLowerCase();
+  if (!kw) return templateList.value;
+  return templateList.value.filter((row) => {
+    const name = String(row.name ?? '').toLowerCase();
+    const code = String(row.code ?? '').toLowerCase();
+    return name.includes(kw) || code.includes(kw);
+  });
+});
+
+/** 标题行短元信息 */
+const heroMetaText = computed(() => {
+  if (place.value === 'meta') return '插入纸面用';
+  if (place.value === 'folder') {
+    const n = searchKeyword.value.trim() ? visibleTemplates.value.length : total.value;
+    return `${n} 个模板`;
+  }
+  const n = rootFolders.value.length + (showMetaFolder.value ? 1 : 0);
+  return `${n} 个项目`;
+});
+
+/** 侧栏「全部」：各文书类型全院模板数合计 */
+const totalTypeTemplateCount = computed(() => {
+  let sum = 0;
+  for (const n of Object.values(typeCountMap.value)) {
+    sum += n;
+  }
+  return sum;
+});
+
+/** 范围下拉：全院 → 科室 → 个人 */
+const scopeSelectOptions = [
+  ...EMR_TEMPLATE_SCOPE_LEVEL_OPTIONS,
+].sort((a, b) => {
+  const order = [
+    EMR_TEMPLATE_SCOPE_LEVEL.HOSPITAL,
+    EMR_TEMPLATE_SCOPE_LEVEL.DEPARTMENT,
+    EMR_TEMPLATE_SCOPE_LEVEL.PERSONAL,
+  ];
+  return order.indexOf(a.value) - order.indexOf(b.value);
+});
+
+/** 就诊下拉（含全部） */
+const encounterSelectOptions = [
+  { label: '全部就诊', value: '' },
+  ...EMR_TEMPLATE_ENCOUNTER_CLASS_OPTIONS.map((o) => ({
+    label: o.label,
+    value: String(o.value),
+  })),
 ];
 
-/** 拉取文书类型并默认选中第一项 */
+/** 状态下拉 */
+const enabledSelectOptions = [
+  { label: '启用', value: true },
+  { label: '停用', value: false },
+];
+
+/** 右键菜单（代替工具条「更多」） */
+const ctxMenu = ref<{
+  visible: boolean;
+  x: number;
+  y: number;
+  kind: 'doc' | 'folder';
+}>({
+  visible: false,
+  x: 0,
+  y: 0,
+  kind: 'doc',
+});
+
+/** 拉取文书类型；默认停在根目录，不强制进文件夹 */
 async function loadDocumentTypes() {
   sideLoading.value = true;
   try {
     const list = await getDocumentTypeListApi({});
     documentTypeList.value = Array.isArray(list) ? list : [];
     editDialogRef.value?.setDocumentTypeOptions(docTypeSelectOptions.value);
-    ensureSelectedType();
-    await Promise.all([getList(), refreshTypeCounts()]);
+    if (place.value === 'folder' && selectedTypeCode.value) {
+      const still = documentTypeList.value.some(
+        (item) => String(item.code) === selectedTypeCode.value,
+      );
+      if (!still) {
+        goRoot();
+      } else {
+        await getList();
+      }
+    }
+    await refreshTypeCounts();
   } catch (error) {
     console.error(error);
     documentTypeList.value = [];
-    selectedTypeCode.value = undefined;
     ElMessage.error('加载文书类型失败');
-    await getList();
   } finally {
     sideLoading.value = false;
   }
 }
 
-/**
- * 选中项失效时落到第一项。
- * 左栏始终保持一个类型选中，与右侧列表一一对应。
- */
-function ensureSelectedType() {
-  const list = sortedDocumentTypes.value.filter((item) => item.code);
-  if (list.length === 0) {
-    selectedTypeCode.value = undefined;
-    queryParams.documentTypeCode = undefined;
-    return;
-  }
-  const stillExists = list.some((item) => String(item.code) === selectedTypeCode.value);
-  if (!stillExists) {
-    selectedTypeCode.value = String(list[0]?.code ?? '');
-  }
-  queryParams.documentTypeCode = selectedTypeCode.value;
-  queryParams.pageNo = 1;
-}
-
-/** 按全院范围统计各文书类型条数，给左栏角标 */
+/** 按全院范围统计各文书类型条数，给文件夹角标 */
 async function refreshTypeCounts() {
   const types = documentTypeList.value.filter((item) => item.code);
   const entries = await Promise.all(
@@ -271,10 +334,15 @@ async function refreshTypeCounts() {
 }
 
 /**
- * 查询当前页列表。
- * 默认带全院范围；空串字段不传，避免后端当成有效条件。
+ * 查询当前文件夹模板列表。
+ * 空串字段不传，避免后端当成有效条件。
  */
 async function getList() {
+  if (!queryParams.documentTypeCode) {
+    templateList.value = [];
+    total.value = 0;
+    return;
+  }
   try {
     const params: QueryTemplateParams = {
       documentTypeCode: queryParams.documentTypeCode || undefined,
@@ -295,8 +363,9 @@ async function getList() {
     });
 
     const res = await runList(params);
-    templateList.value = res?.content ?? [];
+    const rows = res?.content ?? [];
     total.value = Number(res?.totalCount ?? 0);
+    templateList.value = await enrichListDisplay(rows);
   } catch (error) {
     console.error(error);
     templateList.value = [];
@@ -304,51 +373,204 @@ async function getList() {
   }
 }
 
-/** 清空筛选，范围回到全院；左栏当前文书类型保留 */
-function handleReset() {
-  queryParams.keyword = undefined;
-  queryParams.encounterClassCode = undefined;
-  queryParams.scopeLevel = EMR_TEMPLATE_SCOPE_LEVEL.HOSPITAL;
-  queryParams.enabled = undefined;
-  queryParams.pageNo = 1;
-  getList();
+/** 登录可选科室 → 名称映射 */
+async function loadOrgNameMap() {
+  try {
+    const response = await getOrganizationApiByLoginUser();
+    const list = unwrapApiList<{ id?: number | string; name?: string; displayName?: string }>(
+      response,
+    );
+    const next: Record<string, string> = {};
+    for (const item of list) {
+      const id = preserveApiIdForRequest(item.id);
+      if (!id) continue;
+      const name = String(item.name ?? item.displayName ?? '').trim();
+      if (name) next[id] = name;
+    }
+    orgNameMap.value = next;
+  } catch {
+    orgNameMap.value = {};
+  }
 }
 
-/** 翻页或改每页条数 */
-function handlePagination(pagination: { limit: number; page: number }) {
-  queryParams.pageNo = pagination.page;
-  queryParams.pageSize = pagination.limit;
-  getList();
+/**
+ * 列表回显：把所有者姓名、适用科室名写进行数据（不改保存规则）。
+ */
+async function enrichListDisplay(rows: TemplateDto[]): Promise<TemplateDto[]> {
+  const loginId = resolveLoginPractitionerIdForRequest(
+    userStore.userInfo as Record<string, unknown> | undefined,
+  );
+  const loginName = String(userStore.userInfo?.realName ?? userStore.userInfo?.name ?? '').trim();
+  const loginOrgId = resolveLoginOrganizationIdForRequest(
+    userStore.userInfo as Record<string, unknown> | undefined,
+    authStore.getSelectedOrganization(),
+  );
+  const loginOrgName = loginOrgId ? orgNameMap.value[loginOrgId] || '' : '';
+
+  const ownerIdsNeedingName = new Set<string>();
+
+  for (const row of rows) {
+    const ownerId = preserveApiIdForRequest(row.ownerPractitionerId);
+    if (!ownerId) continue;
+    if (!String(row.ownerPractitionerName ?? '').trim() && !ownerNameCache.value[ownerId]) {
+      if (loginId && ownerId === loginId && loginName) {
+        ownerNameCache.value[ownerId] = loginName;
+      } else {
+        ownerIdsNeedingName.add(ownerId);
+      }
+    }
+  }
+
+  await Promise.all(
+    [...ownerIdsNeedingName].map(async (id) => {
+      if (ownerNameCache.value[id]) return;
+      try {
+        const res = (await getPractitionerProfileApi(id)) as {
+          data?: { name?: string };
+          name?: string;
+        };
+        const name = String(res?.name ?? res?.data?.name ?? '').trim();
+        if (name) ownerNameCache.value = { ...ownerNameCache.value, [id]: name };
+      } catch {
+        /* 列表仍可显示 */
+      }
+    }),
+  );
+
+  return rows.map((row) => {
+    const ownerId = preserveApiIdForRequest(row.ownerPractitionerId);
+    const orgId = preserveApiIdForRequest(row.organizationId);
+    const ownerName =
+      String(row.ownerPractitionerName ?? '').trim() ||
+      (ownerId ? ownerNameCache.value[ownerId] : '') ||
+      '';
+    let deptName = String(row.organizationName ?? '').trim();
+    if (!deptName && orgId) {
+      deptName = orgNameMap.value[orgId] || '';
+    }
+    if (
+      !deptName &&
+      row.scopeLevel === EMR_TEMPLATE_SCOPE_LEVEL.PERSONAL &&
+      ownerId &&
+      loginId &&
+      ownerId === loginId
+    ) {
+      deptName = loginOrgName;
+    }
+    if (!deptName && row.scopeLevel === EMR_TEMPLATE_SCOPE_LEVEL.HOSPITAL) {
+      deptName = '全院';
+    }
+    return {
+      ...row,
+      ownerPractitionerName: ownerName || (ownerId ? ownerId : undefined),
+      organizationName: deptName || undefined,
+    };
+  });
 }
 
-/** 左栏点选文书类型，刷新右侧列表 */
-function selectDocumentType(item: DocumentTypeDto) {
+/** 回到根目录 */
+function goRoot() {
+  place.value = 'root';
+  selectedTypeCode.value = undefined;
+  queryParams.documentTypeCode = undefined;
+  selectedDetail.value = null;
+  searchKeyword.value = '';
+  templateList.value = [];
+  total.value = 0;
+}
+
+/** 进入文书类型文件夹并拉模板 */
+function openFolder(item: DocumentTypeDto) {
   const code = item.code?.trim();
-  if (!code || code === selectedTypeCode.value) return;
+  if (!code) return;
+  place.value = 'folder';
   selectedTypeCode.value = code;
   queryParams.documentTypeCode = code;
   queryParams.pageNo = 1;
-  getList();
+  searchKeyword.value = '';
+  selectedDetail.value = {
+    kind: 'folder',
+    name: item.name?.trim() || code,
+    typeItem: item,
+  };
+  void getList();
 }
 
-/** 左栏更多菜单：编辑或删除文书类型 */
-function handleTypeCommand(command: string, item: DocumentTypeDto) {
-  if (command === 'edit') {
-    documentTypeEditRef.value?.openEdit(item);
+/** 进入元数据字段目录 */
+function openMeta() {
+  place.value = 'meta';
+  selectedTypeCode.value = undefined;
+  queryParams.documentTypeCode = undefined;
+  searchKeyword.value = '';
+  selectedDetail.value = {
+    kind: 'meta',
+    name: '元数据字段',
+  };
+}
+
+/** 目录树点击 */
+function handleTreeNav(target: 'meta' | 'root' | DocumentTypeDto) {
+  if (target === 'root') {
+    goRoot();
     return;
   }
-  if (command === 'delete') {
-    handleDeleteDocumentType(item);
+  if (target === 'meta') {
+    openMeta();
+    return;
   }
+  openFolder(target);
 }
 
-/** 空白新建模板，带入当前左栏文书类型 */
+/** 选中根目录文件夹块 */
+function selectFolderTile(item: DocumentTypeDto) {
+  selectedDetail.value = {
+    kind: 'folder',
+    name: item.name?.trim() || String(item.code ?? ''),
+    typeItem: item,
+  };
+}
+
+/** 选中元数据块 */
+function selectMetaTile() {
+  selectedDetail.value = {
+    kind: 'meta',
+    name: '元数据字段',
+  };
+}
+
+/** 选中模板文件 */
+function selectTemplateTile(row: TemplateDto) {
+  selectedDetail.value = {
+    kind: 'doc',
+    name: String(row.name ?? '未命名模板'),
+    scope: row.scopeLevelName || formatTemplateScopeTag(row.scopeLevel) || '—',
+    encounter: formatEncounterClass(row),
+    status: isRowEnabled(row) ? '启用' : '停用',
+    owner: formatOwner(row),
+    updatedAt: String(row.updatedAt ?? '—'),
+    template: row,
+  };
+}
+
+/** 工具条：新建文件夹（文书类型） */
+function handleNewFolder() {
+  documentTypeEditRef.value?.openCreate();
+}
+
+/** 空白新建模板；优先带当前文件夹类型 */
 function openCreate() {
   editDialogRef.value?.open({
     defaultDocumentTypeCode: selectedTypeCode.value,
     documentTypeOptions: docTypeSelectOptions.value,
     mode: 'create',
   });
+}
+
+/** 编辑属性：优先当前选中模板 */
+function openEditSelected() {
+  const row = selectedDetail.value?.template;
+  if (!row) return;
+  openEdit(row);
 }
 
 /** 编辑：拉详情并允许保存更新 */
@@ -360,17 +582,15 @@ function openEdit(row: TemplateDto) {
   });
 }
 
-/** 查看：只读，仍可点弹窗内「复制为新模板」 */
-function openView(row: TemplateDto) {
-  editDialogRef.value?.open({
-    documentTypeOptions: docTypeSelectOptions.value,
-    mode: 'view',
-    row,
-  });
+/** 修改正文：进编辑弹窗（与编辑属性同一入口，正文在弹窗内） */
+function openEditBodySelected() {
+  openEditSelected();
 }
 
 /** 列表复制：子组件拉取正文后切新建并预填 */
-function handleCopyRow(row: TemplateDto) {
+function handleCopySelected() {
+  const row = selectedDetail.value?.template;
+  if (!row) return;
   editDialogRef.value?.open({
     documentTypeOptions: docTypeSelectOptions.value,
     mode: 'copy',
@@ -378,8 +598,19 @@ function handleCopyRow(row: TemplateDto) {
   });
 }
 
-/** 二次确认后删除模板 */
-function handleDelete(row: TemplateDto) {
+/** 当前选中是否为平台预制病程模板（禁止删除，可改名称和正文） */
+const selectedTemplateIsPreset = computed(() =>
+  isPresetProgressTemplateCode(selectedDetail.value?.template?.code),
+);
+
+/** 二次确认后删除当前选中模板 */
+function handleDeleteSelected() {
+  const row = selectedDetail.value?.template;
+  if (!row) return;
+  if (isPresetProgressTemplateCode(row.code)) {
+    ElMessage.warning('平台预制病程模板不允许删除，仅可编辑内容和名称');
+    return;
+  }
   const id = row.id;
   if (id === undefined || id === null) return;
   ElMessageBox.confirm('确定删除该病历模板吗？', '提示', {
@@ -389,6 +620,68 @@ function handleDelete(row: TemplateDto) {
   }).then(() => {
     runDelete({ id: String(id) });
   });
+}
+
+/** 关闭右键菜单 */
+function hideCtxMenu() {
+  ctxMenu.value.visible = false;
+}
+
+/** 模板卡片右键 */
+function openDocCtxMenu(e: MouseEvent, row: TemplateDto) {
+  e.preventDefault();
+  selectTemplateTile(row);
+  ctxMenu.value = {
+    visible: true,
+    x: e.clientX,
+    y: e.clientY,
+    kind: 'doc',
+  };
+}
+
+/** 文件夹卡片右键 */
+function openFolderCtxMenu(e: MouseEvent, item: DocumentTypeDto) {
+  e.preventDefault();
+  selectFolderTile(item);
+  ctxMenu.value = {
+    visible: true,
+    x: e.clientX,
+    y: e.clientY,
+    kind: 'folder',
+  };
+}
+
+/** 右键菜单命令 */
+function handleCtxCommand(command: string) {
+  const kind = ctxMenu.value.kind;
+  hideCtxMenu();
+  if (kind === 'folder') {
+    const item = selectedDetail.value?.typeItem;
+    if (!item) return;
+    if (command === 'edit') {
+      documentTypeEditRef.value?.openEdit(item);
+      return;
+    }
+    if (command === 'delete') {
+      void handleDeleteDocumentType(item);
+    }
+    return;
+  }
+  if (command === 'edit') {
+    openEditSelected();
+    return;
+  }
+  if (command === 'body') {
+    openEditBodySelected();
+    return;
+  }
+  if (command === 'copy') {
+    handleCopySelected();
+    return;
+  }
+  if (command === 'delete') {
+    handleDeleteSelected();
+  }
 }
 
 /** 二次确认后删除文书类型 */
@@ -404,7 +697,7 @@ async function handleDeleteDocumentType(row: DocumentTypeDto) {
     await deleteDocumentTypeApi({ id: String(id) });
     ElMessage.success('删除成功');
     if (selectedTypeCode.value && selectedTypeCode.value === row.code) {
-      selectedTypeCode.value = undefined;
+      goRoot();
     }
     await loadDocumentTypes();
   } catch (error: unknown) {
@@ -415,348 +708,464 @@ async function handleDeleteDocumentType(row: DocumentTypeDto) {
   }
 }
 
-/** 列表行是否启用 */
+/** 文件夹内筛选变化后重查 */
+function handleFolderFilterSearch() {
+  queryParams.pageNo = 1;
+  void getList();
+}
+
+/** 就诊下拉：空串表示全部 */
+function handleEncounterSelect(code: string) {
+  queryParams.encounterClassCode = code || undefined;
+  handleFolderFilterSearch();
+}
+
+/** 启用状态下拉 */
+function handleEnabledSelect(value: boolean) {
+  queryParams.enabled = value;
+  handleFolderFilterSearch();
+}
+
+function onGlobalPointerDown(e: Event) {
+  if (!ctxMenu.value.visible) return;
+  const target = e.target as HTMLElement | null;
+  if (target?.closest?.('.emr-canvas-template-page__ctx')) return;
+  hideCtxMenu();
+}
+
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') hideCtxMenu();
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onGlobalPointerDown, true);
+  document.addEventListener('keydown', onGlobalKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onGlobalPointerDown, true);
+  document.removeEventListener('keydown', onGlobalKeydown);
+});
+
+/** 翻页 */
+function handlePageChange(page: number) {
+  queryParams.pageNo = page;
+  void getList();
+}
+
+/** 改每页条数 */
+function handlePageSizeChange(size: number) {
+  queryParams.pageSize = size;
+  queryParams.pageNo = 1;
+  void getList();
+}
+
+/** 模板是否启用 */
 function isRowEnabled(row: TemplateDto) {
   return row.isEnabled !== false && row.enabled !== false;
 }
 
-/** 适用就诊：门诊 / 住院 / 留观 */
+/** 适用就诊展示 */
 function formatEncounterClass(row: TemplateDto) {
   return row.encounterClassName || formatEncounterClassLabel(row.encounterClassCode) || '—';
 }
 
-/** 适用科室：科室范围用组织名，否则用范围文案 */
-function formatDept(row: TemplateDto) {
-  const org = row.organizationName?.trim();
-  if (org) return org;
-  return row.scopeLevelName || formatTemplateScopeTag(row.scopeLevel) || '全院';
+/** 模板卡片副标：范围 · 就诊（对齐预览） */
+function formatTemplateTileSub(row: TemplateDto) {
+  const scope = formatTemplateScopeTag(row.scopeLevel) || '—';
+  const encounter = formatEncounterClass(row);
+  return `${scope} · ${encounter}`;
 }
 
-/** 左栏角标数字 */
+/** 所有者展示 */
+function formatOwner(row: TemplateDto) {
+  const name = String(row.ownerPractitionerName ?? '').trim();
+  if (name) return name;
+  const id = preserveApiIdForRequest(row.ownerPractitionerId);
+  return id || '—';
+}
+
+/** 文件夹角标 */
 function typeCount(item: DocumentTypeDto) {
   const code = String(item.code ?? '');
   return typeCountMap.value[code] ?? 0;
 }
 
-/** 模板保存成功后刷新列表与角标 */
+/** 模板保存成功后刷新 */
 function handleTemplateSaved() {
-  getList();
-  refreshTypeCounts();
+  if (place.value === 'folder') {
+    void getList();
+  }
+  void refreshTypeCounts();
 }
 
 purgeLegacyEmrTemplateCaches();
-loadDocumentTypes();
+void (async () => {
+  await loadOrgNameMap();
+  await loadDocumentTypes();
+})();
 </script>
 
 <template>
   <Page auto-content-height>
-    <div class="emr-canvas-template-page">
-      <ElTabs v-model="mainTab" class="emr-canvas-template-page__tabs">
-        <ElTabPane label="病历模板" name="template">
-          <div class="emr-canvas-template-page__workspace">
-            <aside class="emr-canvas-template-page__side" v-loading="sideLoading">
-              <header class="emr-canvas-template-page__side-head">
-                <span class="emr-canvas-template-page__side-title">文书类型</span>
-                <ElButton
-                  link
-                  type="primary"
-                  @click="documentTypeEditRef?.openCreate()"
-                >
-                  + 新增
-                </ElButton>
-              </header>
-              <ul class="emr-canvas-template-page__type-list">
-                <li
-                  v-for="item in sortedDocumentTypes"
-                  :key="String(item.code ?? item.id)"
-                  class="emr-canvas-template-page__type-item"
-                  :class="{
-                    'is-active': String(item.code) === selectedTypeCode,
-                  }"
-                  @click="selectDocumentType(item)"
-                >
-                  <span class="emr-canvas-template-page__type-name">
-                    {{ item.name ?? item.code }}
-                    <span v-if="item.isEnabled === false">（停）</span>
-                  </span>
-                  <span class="emr-canvas-template-page__type-ops" @click.stop>
-                    <ElDropdown
-                      trigger="click"
-                      @command="(command: string) => handleTypeCommand(command, item)"
-                    >
-                      <span class="emr-canvas-template-page__type-more">⋯</span>
-                      <template #dropdown>
-                        <ElDropdownMenu>
-                          <ElDropdownItem command="edit">编辑</ElDropdownItem>
-                          <ElDropdownItem command="delete">删除</ElDropdownItem>
-                        </ElDropdownMenu>
-                      </template>
-                    </ElDropdown>
-                  </span>
-                  <span class="emr-canvas-template-page__type-count">
-                    {{ typeCount(item) }}
-                  </span>
-                </li>
-              </ul>
-            </aside>
+    <div class="emr-canvas-template-page" v-loading="sideLoading">
+      <div class="emr-canvas-template-page__body">
+        <nav class="emr-canvas-template-page__tree" aria-label="目录">
+          <div class="emr-canvas-template-page__tree-cap">目录</div>
+          <button
+            type="button"
+            class="emr-canvas-template-page__tree-item"
+            :class="{ 'is-active': place === 'root' }"
+            :aria-label="`全部，${totalTypeTemplateCount} 个模板`"
+            @click="handleTreeNav('root')"
+          >
+            <span class="emr-canvas-template-page__dot-folder" aria-hidden="true" />
+            <span class="emr-canvas-template-page__tree-label">全部</span>
+            <span class="emr-canvas-template-page__tree-count">{{ totalTypeTemplateCount }}</span>
+          </button>
+          <button
+            v-for="item in sortedDocumentTypes"
+            :key="String(item.code ?? item.id)"
+            type="button"
+            class="emr-canvas-template-page__tree-item is-child"
+            :class="{
+              'is-active': place === 'folder' && String(item.code) === selectedTypeCode,
+            }"
+            :aria-label="`${item.name ?? item.code}，${typeCount(item)} 个模板`"
+            @click="handleTreeNav(item)"
+          >
+            <span class="emr-canvas-template-page__dot-folder" aria-hidden="true" />
+            <span class="emr-canvas-template-page__tree-label">{{ item.name ?? item.code }}</span>
+            <span class="emr-canvas-template-page__tree-count">{{ typeCount(item) }}</span>
+          </button>
+          <button
+            type="button"
+            class="emr-canvas-template-page__tree-item is-child"
+            :class="{ 'is-active': place === 'meta' }"
+            @click="handleTreeNav('meta')"
+          >
+            <span class="emr-canvas-template-page__dot-folder" aria-hidden="true" />
+            <span class="emr-canvas-template-page__tree-label">元数据字段</span>
+          </button>
+        </nav>
 
-            <section class="emr-canvas-template-page__main-card">
-              <header class="emr-canvas-template-page__main-head">
-                <div class="emr-canvas-template-page__main-titles">
-                  <h2 class="emr-canvas-template-page__main-title">
-                    {{ selectedTypeTitle }} - 模板列表
-                  </h2>
-                  <p class="emr-canvas-template-page__main-desc">
-                    管理该类型下的所有具体文书模板，可进行编辑、复制或停用操作。
-                  </p>
-                </div>
-                <div class="emr-canvas-template-page__main-actions">
-                  <ElButton type="primary" @click="openCreate">新建模板</ElButton>
-                </div>
-              </header>
-
-              <TableLayout
-                :form-items="formItems"
-                :loading="tableLoading"
-                :query-params="queryParams"
-                :show-pagination="true"
-                :show-top-query="true"
-                :max-height="BASIC_TABLE_MAX_HEIGHT"
-                :table-columns="tableColumns"
-                :table-data="templateList"
-                :toolbar-config="{
-                  custom: false,
-                  export: false,
-                  refresh: false,
-                  zoom: false,
-                  enabled: false,
-                }"
-                :total="total"
-                border
-                stripe
-                size="default"
-                row-key="id"
-                @pagination="handlePagination"
-                @query="getList"
-                @reset="handleReset"
+        <div class="emr-canvas-template-page__stage">
+          <div class="emr-canvas-template-page__chrome">
+            <div class="emr-canvas-template-page__title-line" aria-label="路径">
+              <button
+                type="button"
+                class="emr-canvas-template-page__crumb-link"
+                @click="goRoot"
               >
-                <template #encounterClass="{ row }">
-                  {{ formatEncounterClass(row) }}
-                </template>
-                <template #dept="{ row }">
-                  {{ formatDept(row) }}
-                </template>
-                <template #scopeLevel="{ row }">
-                  {{ row.scopeLevelName || formatTemplateScopeTag(row.scopeLevel) || '—' }}
-                </template>
-                <template #enabled="{ row }">
-                  <ElTag
-                    :type="isRowEnabled(row) ? 'success' : 'info'"
-                    size="small"
-                    effect="light"
-                    round
-                  >
-                    {{ isRowEnabled(row) ? '已启用' : '已停用' }}
-                  </ElTag>
-                </template>
-                <template #actions="{ row }">
-                  <ElButton link type="primary" @click="openView(row)">查看</ElButton>
-                  <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-                  <ElButton link type="primary" @click="handleCopyRow(row)">复制</ElButton>
-                  <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
-                </template>
-              </TableLayout>
-            </section>
+                病历模板
+              </button>
+              <template v-if="place !== 'root'">
+                <span class="emr-canvas-template-page__title-sep" aria-hidden="true">/</span>
+                <strong class="emr-canvas-template-page__title-now">{{ pageHeroTitle }}</strong>
+              </template>
+              <span class="emr-canvas-template-page__title-meta">{{ heroMetaText }}</span>
+            </div>
+
+            <div class="emr-canvas-template-page__query-line" aria-label="查询与新建">
+              <div class="emr-canvas-template-page__acts">
+                <button
+                  type="button"
+                  class="emr-canvas-template-page__cta emr-canvas-template-page__cta--ghost"
+                  @click="handleNewFolder"
+                >
+                  <span class="emr-canvas-template-page__cta-mark" aria-hidden="true">+</span>
+                  新建文件夹
+                </button>
+                <button
+                  type="button"
+                  class="emr-canvas-template-page__cta emr-canvas-template-page__cta--solid"
+                  @click="openCreate"
+                >
+                  <span class="emr-canvas-template-page__cta-mark" aria-hidden="true">+</span>
+                  新建模板
+                </button>
+              </div>
+
+              <template v-if="place === 'folder'">
+                <span class="emr-canvas-template-page__query-sep" aria-hidden="true" />
+                <ElSelect
+                  v-model="queryParams.scopeLevel"
+                  class="emr-canvas-template-page__select"
+                  aria-label="使用范围"
+                  @change="handleFolderFilterSearch"
+                >
+                  <ElOption
+                    v-for="opt in scopeSelectOptions"
+                    :key="String(opt.value)"
+                    :label="opt.label"
+                    :value="opt.value"
+                  />
+                </ElSelect>
+                <ElSelect
+                  :model-value="queryParams.encounterClassCode ?? ''"
+                  class="emr-canvas-template-page__select"
+                  aria-label="适用就诊"
+                  @change="handleEncounterSelect"
+                >
+                  <ElOption
+                    v-for="opt in encounterSelectOptions"
+                    :key="opt.value || 'all'"
+                    :label="opt.label"
+                    :value="opt.value"
+                  />
+                </ElSelect>
+                <ElSelect
+                  :model-value="queryParams.enabled !== false"
+                  class="emr-canvas-template-page__select emr-canvas-template-page__select--sm"
+                  aria-label="状态"
+                  @change="handleEnabledSelect"
+                >
+                  <ElOption
+                    v-for="opt in enabledSelectOptions"
+                    :key="String(opt.value)"
+                    :label="opt.label"
+                    :value="opt.value"
+                  />
+                </ElSelect>
+              </template>
+
+              <ElInput
+                v-model="searchKeyword"
+                class="emr-canvas-template-page__search"
+                clearable
+                placeholder="搜索模板"
+              />
+            </div>
           </div>
-        </ElTabPane>
-        <ElTabPane label="元数据字段" name="metadata" lazy>
-          <MetadataFieldTab />
-        </ElTabPane>
-      </ElTabs>
+
+          <section class="emr-canvas-template-page__files" v-loading="tableLoading">
+            <template v-if="place === 'root'">
+              <div
+                v-if="rootFolders.length || showMetaFolder"
+                class="emr-canvas-template-page__grid"
+                :class="{ 'is-list': viewMode === 'list' }"
+              >
+                <button
+                  v-for="item in rootFolders"
+                  :key="String(item.code ?? item.id)"
+                  type="button"
+                  class="emr-canvas-template-page__tile"
+                  :class="{
+                    'is-selected':
+                      selectedDetail?.kind === 'folder' &&
+                      selectedDetail.typeItem?.code === item.code,
+                  }"
+                  @click="selectFolderTile(item)"
+                  @dblclick="openFolder(item)"
+                  @contextmenu="openFolderCtxMenu($event, item)"
+                >
+                  <span class="emr-canvas-template-page__glyph is-folder" aria-hidden="true" />
+                  <span class="emr-canvas-template-page__tile-text">
+                    <span class="emr-canvas-template-page__tile-name">
+                      {{ item.name ?? item.code }}
+                      <span v-if="item.isEnabled === false">（停）</span>
+                    </span>
+                    <div class="emr-canvas-template-page__tile-sub">
+                      {{ typeCount(item) }} 个模板
+                    </div>
+                  </span>
+                </button>
+                <button
+                  v-if="showMetaFolder"
+                  type="button"
+                  class="emr-canvas-template-page__tile"
+                  :class="{ 'is-selected': selectedDetail?.kind === 'meta' }"
+                  @click="selectMetaTile"
+                  @dblclick="openMeta"
+                >
+                  <span class="emr-canvas-template-page__glyph is-meta" aria-hidden="true">元</span>
+                  <span class="emr-canvas-template-page__tile-text">
+                    <span class="emr-canvas-template-page__tile-name">元数据字段</span>
+                    <div class="emr-canvas-template-page__tile-sub">插入纸面用</div>
+                  </span>
+                </button>
+              </div>
+              <div v-else class="emr-canvas-template-page__empty">
+                暂无文书类型，请先「新建文件夹」
+              </div>
+            </template>
+
+            <template v-else-if="place === 'folder'">
+              <div
+                v-if="visibleTemplates.length"
+                class="emr-canvas-template-page__grid"
+                :class="{ 'is-list': viewMode === 'list' }"
+              >
+                <button
+                  v-for="row in visibleTemplates"
+                  :key="String(row.id)"
+                  type="button"
+                  class="emr-canvas-template-page__tile"
+                  :class="{
+                    'is-selected':
+                      selectedDetail?.kind === 'doc' &&
+                      selectedDetail.template?.id === row.id,
+                  }"
+                  @click="selectTemplateTile(row)"
+                  @dblclick="openEdit(row)"
+                  @contextmenu="openDocCtxMenu($event, row)"
+                >
+                  <span class="emr-canvas-template-page__glyph is-doc" aria-hidden="true" />
+                  <span class="emr-canvas-template-page__tile-text">
+                    <span class="emr-canvas-template-page__tile-name">
+                      {{ row.name || '未命名模板' }}
+                    </span>
+                    <div class="emr-canvas-template-page__tile-sub">
+                      {{ formatTemplateTileSub(row) }}
+                    </div>
+                  </span>
+                </button>
+              </div>
+              <div v-else class="emr-canvas-template-page__empty">
+                此文件夹暂无模板，可点「新建模板」
+              </div>
+            </template>
+
+            <div v-else class="emr-canvas-template-page__meta-pane">
+              <MetadataFieldTab />
+            </div>
+
+            <div
+              v-if="templateDock.show || (place === 'folder' && total > 0)"
+              class="emr-canvas-template-page__statusbar"
+            >
+              <div
+                v-if="templateDock.show"
+                class="emr-canvas-template-page__dock"
+                role="status"
+                aria-live="polite"
+              >
+                <button
+                  type="button"
+                  class="emr-canvas-template-page__dock-main"
+                  title="恢复模板工作台"
+                  @click="handleRestoreTemplateDock"
+                >
+                  <span class="emr-canvas-template-page__dock-label">模板编辑中</span>
+                  <span
+                    class="emr-canvas-template-page__dock-title"
+                    :title="templateDock.title"
+                  >
+                    {{ templateDock.title }}
+                  </span>
+                  <ElTag
+                    v-if="templateDock.dirtyCount > 0"
+                    type="warning"
+                    effect="plain"
+                  >
+                    未保存 {{ templateDock.dirtyCount }}
+                  </ElTag>
+                </button>
+                <button
+                  type="button"
+                  class="emr-canvas-template-page__dock-restore"
+                  title="恢复"
+                  @click="handleRestoreTemplateDock"
+                >
+                  恢复
+                </button>
+                <button
+                  type="button"
+                  class="emr-canvas-template-page__dock-close"
+                  title="关闭工作台"
+                  aria-label="关闭工作台"
+                  @click="handleCloseTemplateDock"
+                >
+                  ×
+                </button>
+              </div>
+              <ElPagination
+                v-if="place === 'folder' && total > 0"
+                background
+                layout="total, sizes, prev, pager, next"
+                :total="total"
+                :page-size="queryParams.pageSize"
+                :current-page="queryParams.pageNo"
+                :page-sizes="[20, 40, 80]"
+                @current-change="handlePageChange"
+                @size-change="handlePageSizeChange"
+              />
+            </div>
+          </section>
+        </div>
+      </div>
     </div>
-    <EditDialog ref="editDialogRef" @success="handleTemplateSaved" />
+
+    <div
+      v-show="ctxMenu.visible"
+      class="emr-canvas-template-page__ctx"
+      role="menu"
+      aria-label="操作"
+      :style="{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }"
+      @click.stop
+    >
+      <template v-if="ctxMenu.kind === 'doc'">
+        <button
+          type="button"
+          class="emr-canvas-template-page__ctx-item"
+          role="menuitem"
+          @click="handleCtxCommand('edit')"
+        >
+          编辑属性
+        </button>
+        <button
+          type="button"
+          class="emr-canvas-template-page__ctx-item"
+          role="menuitem"
+          @click="handleCtxCommand('body')"
+        >
+          修改正文
+        </button>
+        <button
+          type="button"
+          class="emr-canvas-template-page__ctx-item"
+          role="menuitem"
+          @click="handleCtxCommand('copy')"
+        >
+          复制
+        </button>
+        <template v-if="!selectedTemplateIsPreset">
+          <div class="emr-canvas-template-page__ctx-sep" role="separator" />
+          <button
+            type="button"
+            class="emr-canvas-template-page__ctx-item is-danger"
+            role="menuitem"
+            @click="handleCtxCommand('delete')"
+          >
+            删除
+          </button>
+        </template>
+      </template>
+      <template v-else>
+        <button
+          type="button"
+          class="emr-canvas-template-page__ctx-item"
+          role="menuitem"
+          @click="handleCtxCommand('edit')"
+        >
+          编辑文件夹
+        </button>
+        <button
+          type="button"
+          class="emr-canvas-template-page__ctx-item is-danger"
+          role="menuitem"
+          @click="handleCtxCommand('delete')"
+        >
+          删除文件夹
+        </button>
+      </template>
+    </div>
+
+    <EditDialog
+      ref="editDialogRef"
+      @success="handleTemplateSaved"
+      @dock-change="handleTemplateDockChange"
+    />
     <DocumentTypeEditDialog ref="documentTypeEditRef" @success="loadDocumentTypes" />
   </Page>
 </template>
-
-<style scoped>
-.emr-canvas-template-page {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.emr-canvas-template-page__tabs {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.emr-canvas-template-page__tabs :deep(.el-tabs__header) {
-  margin: 0 0 8px;
-}
-
-.emr-canvas-template-page__tabs :deep(.el-tabs__content) {
-  flex: 1;
-  min-height: 0;
-}
-
-.emr-canvas-template-page__tabs :deep(.el-tab-pane) {
-  height: 100%;
-}
-
-.emr-canvas-template-page__workspace {
-  display: flex;
-  gap: 12px;
-  height: 100%;
-  min-height: 0;
-}
-
-.emr-canvas-template-page__side {
-  display: flex;
-  flex-direction: column;
-  width: 240px;
-  min-width: 220px;
-  height: 100%;
-  padding: 12px 10px;
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-}
-
-.emr-canvas-template-page__side-head {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 6px 10px;
-}
-
-.emr-canvas-template-page__side-title {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--el-color-primary);
-}
-
-.emr-canvas-template-page__type-list {
-  flex: 1;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
-  overflow: auto;
-  list-style: none;
-}
-
-.emr-canvas-template-page__type-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-  padding: 10px 12px;
-  border-radius: 6px;
-  cursor: pointer;
-  color: var(--el-text-color-primary);
-}
-
-.emr-canvas-template-page__type-item:hover {
-  background: var(--el-fill-color-light);
-}
-
-.emr-canvas-template-page__type-item.is-active {
-  background: var(--el-color-primary-light-9);
-  color: var(--el-color-primary);
-}
-
-.emr-canvas-template-page__type-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 14px;
-}
-
-.emr-canvas-template-page__type-ops {
-  display: none;
-  flex-shrink: 0;
-}
-
-.emr-canvas-template-page__type-item:hover .emr-canvas-template-page__type-ops {
-  display: inline-flex;
-}
-
-.emr-canvas-template-page__type-more {
-  padding: 0 4px;
-  font-size: 16px;
-  line-height: 1;
-  color: var(--el-text-color-secondary);
-  cursor: pointer;
-}
-
-.emr-canvas-template-page__type-count {
-  flex-shrink: 0;
-  min-width: 22px;
-  padding: 0 7px;
-  font-size: 12px;
-  line-height: 20px;
-  text-align: center;
-  color: var(--el-text-color-secondary);
-  background: var(--el-fill-color);
-  border-radius: 10px;
-}
-
-.emr-canvas-template-page__type-item.is-active .emr-canvas-template-page__type-count {
-  color: var(--el-text-color-regular);
-  background: var(--el-bg-color);
-}
-
-.emr-canvas-template-page__main-card {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  height: 100%;
-  padding: 16px 16px 8px;
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
-}
-
-.emr-canvas-template-page__main-head {
-  display: flex;
-  flex-shrink: 0;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
-}
-
-.emr-canvas-template-page__main-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 24px;
-  color: var(--el-text-color-primary);
-}
-
-.emr-canvas-template-page__main-desc {
-  margin: 4px 0 0;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--el-text-color-regular);
-}
-
-.emr-canvas-template-page__main-actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: 8px;
-}
-
-.emr-canvas-template-page__main-card :deep(.table-layout) {
-  flex: 1;
-  min-height: 0;
-}
-</style>

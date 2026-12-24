@@ -41,8 +41,41 @@ import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
 import MrmsSettleQuery4103Dialog from '../components/mrms-settle-query-4103-dialog.vue';
-import { buildMrmsPatientTabTitle } from '../mrms.constants';
+import {
+  ANST_MTD_OPTIONS,
+  buildMrmsPatientTabTitle,
+  OPRN_LEVEL_OPTIONS,
+  resolveIncisionHealDisplay,
+  resolveOptionLabel,
+} from '../mrms.constants';
 import { settleUploadStatusLabel } from '../homepage/homepage.constants';
+
+/**
+ * 结算清单手术行：切口愈合等级展示（组合码 → I/甲）。
+ *
+ * @param row 手术预览行
+ */
+function formatIncisionHeal(row: SettleListProcedurePreviewDto): string {
+  return resolveIncisionHealDisplay(row.oprnIncisionCode, row.healGradeCode);
+}
+
+/**
+ * 结算清单手术行：手术级别展示。
+ *
+ * @param code 级别码
+ */
+function formatOprnLevel(code?: string): string {
+  return resolveOptionLabel(OPRN_LEVEL_OPTIONS, code);
+}
+
+/**
+ * 结算清单手术行：麻醉方式展示。
+ *
+ * @param code 麻醉码
+ */
+function formatAnstWay(code?: string): string {
+  return resolveOptionLabel(ANST_MTD_OPTIONS, code);
+}
 
 defineOptions({ name: 'MrmsSettleListPreview' });
 
@@ -464,9 +497,9 @@ function formatAdmCond(code?: string): string {
 }
 
 /**
- * 病情码 → 老系统文案（1治愈/2好转/3未愈/4死亡/9其他）。
+ * 出院治疗结果码 → 医保文案（dscg_trt_rslt_code：1治愈/2好转/3未愈/4无效/5死亡/9其他）。
  *
- * @param code 病情码 outIllStatusCode
+ * @param code outIllStatusCode
  */
 function formatOutIllStatus(code?: string): string {
   if (code === '1') {
@@ -479,6 +512,9 @@ function formatOutIllStatus(code?: string): string {
     return '未愈';
   }
   if (code === '4') {
+    return '无效';
+  }
+  if (code === '5') {
     return '死亡';
   }
   if (code === '9') {
@@ -521,13 +557,13 @@ onMounted(() => {
           <span v-if="preview?.iptNo" class="settle-preview__meta">
             住院号 {{ preview.iptNo }}
           </span>
-          <ElTag v-if="preview?.settleUploadStatusCode" size="small" type="info">
+          <ElTag v-if="preview?.settleUploadStatusCode" type="info" effect="plain">
             结算上传 {{ settleUploadStatusLabel(preview.settleUploadStatusCode) }}
           </ElTag>
-          <ElTag v-if="preview?.psnNo" size="small" type="primary">
+          <ElTag v-if="preview?.psnNo" type="primary" effect="plain">
             人员编号 {{ preview.psnNo }}
           </ElTag>
-          <ElTag v-if="preview?.setlId" size="small" type="primary">
+          <ElTag v-if="preview?.setlId" type="primary" effect="plain">
             结算ID {{ preview.setlId }}
           </ElTag>
         </div>
@@ -625,15 +661,10 @@ onMounted(() => {
                   <td>
                     <!-- 入院不上 4101A；出院按 needYbUp 码展示（0=否） -->
                     <template v-if="isAdmissionDiag(row)">—</template>
-                    <ElTag
-                      v-else-if="isNeedYbUpSkipped(row)"
-                      size="small"
-                      effect="light"
-                      type="info"
-                    >
+                    <ElTag v-else-if="isNeedYbUpSkipped(row)" effect="plain" type="info">
                       否
                     </ElTag>
-                    <ElTag v-else size="small" effect="light" type="success">是</ElTag>
+                    <ElTag v-else effect="plain" type="success">是</ElTag>
                   </td>
                   <td>{{ formatOutIllStatus(row.outIllStatusCode) }}</td>
                   <td>{{ row.confirmTime || '' }}</td>
@@ -659,7 +690,6 @@ onMounted(() => {
                   <th>DRG编码名称</th>
                   <th>DRG名称</th>
                   <th>主手术</th>
-                  <th>切口类别</th>
                   <th>手术级别</th>
                   <th>切口愈合等级</th>
                   <th>送检</th>
@@ -687,9 +717,8 @@ onMounted(() => {
                   <td>{{ row.drgExtCode || '' }}</td>
                   <td />
                   <td>{{ formatMainOprn(row.mainOprnFlag) }}</td>
-                  <td>{{ row.oprnIncisionCode || '' }}</td>
-                  <td>{{ row.oprnLevelCode || '' }}</td>
-                  <td>{{ row.healGradeCode || '' }}</td>
+                  <td>{{ formatOprnLevel(row.oprnLevelCode) }}</td>
+                  <td>{{ formatIncisionHeal(row) }}</td>
                   <td />
                   <td />
                   <td />
@@ -698,7 +727,7 @@ onMounted(() => {
                   <td />
                   <td />
                   <td />
-                  <td>{{ row.anstWayCode || '' }}</td>
+                  <td>{{ formatAnstWay(row.anstWayCode) }}</td>
                   <td>{{ row.anstDrName || '' }}</td>
                 </tr>
               </tbody>

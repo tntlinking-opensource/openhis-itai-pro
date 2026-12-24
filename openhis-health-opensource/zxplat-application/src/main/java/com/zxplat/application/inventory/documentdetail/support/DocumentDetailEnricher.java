@@ -63,6 +63,7 @@ public class DocumentDetailEnricher {
             return context;
         }
         Set<Long> locationIds = new HashSet<>();
+        Set<Long> locationStoreIds = new HashSet<>();
         Set<Long> supplierIds = new HashSet<>();
         Set<Long> practitionerIds = new HashSet<>();
         Set<Long> consumingOrganizationIds = new HashSet<>();
@@ -76,6 +77,12 @@ public class DocumentDetailEnricher {
             }
             if (model.getPurposeLocationId() != null) {
                 locationIds.add(model.getPurposeLocationId());
+            }
+            if (model.getSourceLocationStoreId() != null) {
+                locationStoreIds.add(model.getSourceLocationStoreId());
+            }
+            if (model.getPurposeLocationStoreId() != null) {
+                locationStoreIds.add(model.getPurposeLocationStoreId());
             }
             // 落库领用科室优先收集；历史空列后续用药房上级科室回落
             if (model.getConsumingOrganizationId() != null) {
@@ -101,6 +108,10 @@ public class DocumentDetailEnricher {
             }
         }
         Map<Long, String> locationNameById = new HashMap<>();
+        Map<Long, String> locationStoreNameById = new HashMap<>();
+        if (!locationStoreIds.isEmpty()) {
+            locationStoreNameById.putAll(this.locationQueryService.mapNamesByIds(locationStoreIds));
+        }
         Map<Long, Long> organizationIdByLocationId = new HashMap<>();
         for (Long locationId : locationIds) {
             this.locationQueryService.findOptionalById(locationId).ifPresent(loc -> {
@@ -135,6 +146,7 @@ public class DocumentDetailEnricher {
             productByKey = this.productDefinitionDisplayTerminologyAssembler.loadAsMap(lookups);
         }
         context.setLocationNameById(locationNameById);
+        context.setLocationStoreNameById(locationStoreNameById);
         context.setOrganizationIdByLocationId(organizationIdByLocationId);
         context.setOrganizationNameById(organizationNameById);
         context.setSupplierNameById(supplierNameById);
@@ -159,6 +171,7 @@ public class DocumentDetailEnricher {
             return rows;
         }
         Map<Long, String> locationNameById = context.getLocationNameById();
+        Map<Long, String> locationStoreNameById = context.getLocationStoreNameById();
         Map<Long, Long> organizationIdByLocationId = context.getOrganizationIdByLocationId();
         Map<Long, String> organizationNameById = context.getOrganizationNameById();
         Map<Long, String> supplierNameById = context.getSupplierNameById();
@@ -180,9 +193,17 @@ public class DocumentDetailEnricher {
             if (model.getSourceLocationId() != null && locationNameById != null) {
                 row.setSourceLocationName(locationNameById.get(model.getSourceLocationId()));
             }
+            row.setSourceLocationStoreId(model.getSourceLocationStoreId());
+            if (model.getSourceLocationStoreId() != null && locationStoreNameById != null) {
+                row.setSourceLocationStoreName(locationStoreNameById.get(model.getSourceLocationStoreId()));
+            }
             row.setPurposeLocationId(model.getPurposeLocationId());
             if (model.getPurposeLocationId() != null && locationNameById != null) {
                 row.setPurposeLocationName(locationNameById.get(model.getPurposeLocationId()));
+            }
+            row.setPurposeLocationStoreId(model.getPurposeLocationStoreId());
+            if (model.getPurposeLocationStoreId() != null && locationStoreNameById != null) {
+                row.setPurposeLocationStoreName(locationStoreNameById.get(model.getPurposeLocationStoreId()));
             }
             // 领用/退领：优先落库 consumingOrganizationId；历史空列回落药房上级科室
             Long consumingOrganizationId = model.getConsumingOrganizationId();
@@ -357,6 +378,7 @@ public class DocumentDetailEnricher {
     public static class DocumentDetailEnrichmentContext {
 
         private Map<Long, String> locationNameById = new HashMap<>();
+        private Map<Long, String> locationStoreNameById = new HashMap<>();
         private Map<Long, Long> organizationIdByLocationId = new HashMap<>();
         private Map<Long, String> organizationNameById = new HashMap<>();
         private Map<Long, String> supplierNameById = new HashMap<>();
@@ -368,6 +390,13 @@ public class DocumentDetailEnricher {
          */
         public void setLocationNameById(Map<Long, String> locationNameById) {
             this.locationNameById = locationNameById;
+        }
+
+        /**
+         * @param locationStoreNameById 货位 id → 名称
+         */
+        public void setLocationStoreNameById(Map<Long, String> locationStoreNameById) {
+            this.locationStoreNameById = locationStoreNameById;
         }
 
         /**

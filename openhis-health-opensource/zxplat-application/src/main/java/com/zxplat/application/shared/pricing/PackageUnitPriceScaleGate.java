@@ -22,7 +22,8 @@ import java.math.BigDecimal;
  *
  * <p>进货/期初核心写批号价时：进价按中药/西药刻度落 {@code LOT_NUMBER_COST}；
  * {@code LOT_NUMBER_PRICE} <strong>一律 ≤2 位</strong>（中药三位进价时售价占位先 HALF_UP 到 2 位，
- * 中草药加价切面再覆盖为进价×1.25 的两位售价）。<strong>禁止</strong>把三位进价原样写入售价槽。</p>
+ * 产品加价切面再按品规 {@code default_markup_rate} 覆盖为两位售价）。
+ * <strong>禁止</strong>把三位进价原样写入售价槽。</p>
  */
 public final class PackageUnitPriceScaleGate {
 
@@ -81,7 +82,11 @@ public final class PackageUnitPriceScaleGate {
     }
 
     /**
-     * 进货/期初核心：校验原始包装进价位数，并拆成「进价刻度 + 售价占位（恒 ≤2 位）」。
+     * 进货/期初核心：将包装进价收到维护刻度后校验，并拆成「进价刻度 + 售价占位（恒 ≤2 位）」。
+     *
+     * <p>先 {@link MonetaryAmountSupport#scalePurchaseUnitPrice} 再断言：消化供应行单位换算
+     * （如 10/24→0.416667→×24）留下的 6 位残差（10.000008），再写入 {@code LOT_NUMBER_COST}。
+     * 目录维护页仍走 {@link #assertPurchasePackagePriceScale} 直接拒超位录入，本方法不替代目录闸。</p>
      *
      * <p>中药进价三位时，售价占位 = 进价 HALF_UP 到 2 位（仅占位；加价切面同事务覆盖为真实两位售价）。
      * 西药/耗材进售占位同值且均为 2 位。</p>
@@ -90,7 +95,7 @@ public final class PackageUnitPriceScaleGate {
      * @param rawPackagePurchasePrice   行上包装进价（未按进价刻度归一前）
      * @param errPrefix                 异常前缀
      * @return 进/售写价对；raw 为空时返回 null
-     * @throws ValidationException 进价超允许位数
+     * @throws ValidationException 进价超允许位数（归一后仍超位时）
      */
     public static LotWritePricePair resolveAndAssertCoreLotWritePrices(
         ProductDefinitionDisplayDto product,
@@ -100,12 +105,12 @@ public final class PackageUnitPriceScaleGate {
             return null;
         }
         boolean tcmHerbal = isTcmHerbal(product);
-        // Gate：原始进价不得超过维护上限（中药 3 / 其余 2）
-        assertPurchasePackagePriceScale(rawPackagePurchasePrice, tcmHerbal, errPrefix);
+        // 先收到维护刻度（消化换算残差），再 Gate；目录用户录入超位仍由 assertPurchasePackagePriceScale 直拦
         BigDecimal purchase = MonetaryAmountSupport.scalePurchaseUnitPrice(
             rawPackagePurchasePrice, tcmHerbal);
+        assertPurchasePackagePriceScale(purchase, tcmHerbal, errPrefix);
         // 售价槽禁止三位：占位一律 2 位 HALF_UP（中药真实售价由加价切面再写）
-        BigDecimal sale = MonetaryAmountSupport.scaleSaleUnitPrice(rawPackagePurchasePrice);
+        BigDecimal sale = MonetaryAmountSupport.scaleSaleUnitPrice(purchase);
         assertSalePackagePriceScale(sale, errPrefix);
         return new LotWritePricePair(purchase, sale);
     }

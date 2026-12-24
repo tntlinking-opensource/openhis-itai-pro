@@ -62,31 +62,57 @@ public class OutpatientInsuranceChargeGrouper {
     /**
      * 收集医保账户收费项主键（与 {@link #split} / 2204 同口径：自费账户与代煎不入列）。
      *
-     * <p>供事前提醒门禁在出站 3101 前剔除自费明细；全自费时返回空列表由调用方 {@code skipped}。</p>
+     * <p>供事前提醒门禁在出站 3101 前剔除自费明细；全自费时返回空列表由调用方 {@code skipped}。
+     * 仅按账户与代煎口径筛选，不做诊断与 {@code med_type} 结算分组，避免医生签发混开普通门诊、慢病
+     * 及无诊断耗材时误触发收费侧「分次结算」校验。</p>
      *
      * @param encounterId   就诊主键
      * @param chargeItemIds 待筛选收费项主键（不可空）
-     * @return 医保组内收费项 ID（保持组内出现顺序）；无医保项时为空列表
+     * @return 医保账户收费项 ID（保持装载顺序）；无医保项时为空列表
      */
     public List<Long> listInsuranceChargeItemIds(Long encounterId, List<Long> chargeItemIds) {
-        OutpatientInsuranceChargeSplitResult split = this.split(encounterId, chargeItemIds);
-        List<OutpatientInsuranceSettleGroupPlan> groups = split.getInsuranceGroups();
-        // 无医保组 → 调用方按全自费跳过 3101
-        if (groups == null || groups.isEmpty()) {
+        // Gate：无待筛选收费项时直接返回空列表，由调用方按全自费处理
+        if (chargeItemIds == null || chargeItemIds.isEmpty()) {
             return List.of();
         }
+        ChargeItemQueryCommand query = new ChargeItemQueryCommand();
+        query.setIds(chargeItemIds);
+        List<ChargeItem> chargeItems = chargeItemQueryService.loadChargeItemsByIds(query);
+        // Gate：收费项缺失时拒绝，保持与结算拆分一致的完整性校验
+        if (chargeItems.size() != chargeItemIds.size()) {
+            throw new BusinessException(ErrorCodeConstants.CHARGE_ITEM_NOT_FOUND, "收费项不完整");
+        }
+        Long defaultSelfPayAccountId = accountQueryService.getSelfPayAccount(encounterId);
+        LinkedHashSet<Long> accountIds = new LinkedHashSet<>();
+        for (ChargeItem item : chargeItems) {
+            // 仅批量收集非空挂账账户，避免 N+1 查询
+            if (item != null && item.getAccountId() != null) {
+                accountIds.add(item.getAccountId());
+            }
+        }
+        Map<Long, Account> accountById = accountQueryService.mapAccountsByIds(accountIds);
+        Long decoctionActivityId = this.resolveDecoctionActivityIdOrNull();
         List<Long> insuranceIds = new ArrayList<>();
-        for (OutpatientInsuranceSettleGroupPlan group : groups) {
-            // 空组跳过，避免 NPE
-            if (group == null || group.getChargeItems() == null) {
+        for (ChargeItem item : chargeItems) {
+            // 跳过空行或无效主键，避免 NPE
+            if (item == null || item.getId() == null) {
                 continue;
             }
-            for (ChargeItem item : group.getChargeItems()) {
-                // 仅收集有效主键
-                if (item != null && item.getId() != null) {
-                    insuranceIds.add(item.getId());
-                }
+            // 代煎强制按自费口径剔除，与 2204 不上传一致
+            if (this.isDecoctionChargeItem(item, decoctionActivityId)) {
+                continue;
             }
+            Long accountId = item.getAccountId();
+            // 缺 account_id 时回落就诊默认个人现金户
+            if (accountId == null) {
+                accountId = defaultSelfPayAccountId;
+            }
+            Account account = accountById.get(accountId);
+            // 非医保账户（含个人现金）不入 3101 事前提醒
+            if (!this.isInsuranceAccount(account)) {
+                continue;
+            }
+            insuranceIds.add(item.getId());
         }
         return insuranceIds;
     }
@@ -234,8 +260,7 @@ public class OutpatientInsuranceChargeGrouper {
      */
     private Long resolveDecoctionActivityIdOrNull() {
         try {
-            return activityDefinitionQueryService.requireIdByExactName(
-                DoctorStationTcmConstants.DECOCTION_ACTIVITY_NAME);
+            return activityDefinitionQueryService.requireIdByExactBusNo(DoctorStationTcmConstants.DECOCTION_ACTIVITY_BUS_NO);
         } catch (RuntimeException ex) {
             // 租户未配置代煎诊疗项目时不阻断预结算拆分
             return null;

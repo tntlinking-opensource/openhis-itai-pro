@@ -29,7 +29,11 @@ public class SaveSurgeryApplyFormResponse {
     @Schema(description = "服务申请主键列表")
     private List<Long> serviceRequestIds;
 
-    /** 嵌套麻醉申请单号。 */
-    @Schema(description = "嵌套麻醉申请单号")
+    /**
+     * 麻醉侧已回写到本手术的 AA 单号（只读回显）。
+     *
+     * <p>本 IF 不再从手术侧新建麻醉；编辑重存时原样保留既有关联指针。</p>
+     */
+    @Schema(description = "麻醉侧已关联的 AA 单号（只读）")
     private String nestedAnesthesiaPrescriptionNo;
 }

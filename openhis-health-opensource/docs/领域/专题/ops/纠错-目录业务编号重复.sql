@@ -147,12 +147,14 @@ ON CONFLICT (seq_key) DO UPDATE
 SET current_value = GREATEST(whale_sequence.current_value, EXCLUDED.current_value),
     updated_at = CURRENT_TIMESTAMP;
 
+-- AD：MAX 排除写死内置 AD99000001–03（BR-ACTDEF-012）；不封死整段 99
 INSERT INTO whale_sequence (seq_key, current_value, updated_at)
 SELECT tenant_id || ':AD', max_suffix, CURRENT_TIMESTAMP
 FROM (
     SELECT tenant_id, MAX(CAST(substring(bus_no FROM '[0-9]+$') AS BIGINT)) AS max_suffix
     FROM wkf_activity_definition
     WHERE NOT is_deleted AND tenant_id IS NOT NULL AND bus_no ~ '^AD[0-9]+$'
+      AND bus_no NOT IN ('AD99000001', 'AD99000002', 'AD99000003')
     GROUP BY tenant_id
 ) s WHERE max_suffix > 0
 ON CONFLICT (seq_key) DO UPDATE
@@ -165,6 +167,7 @@ FROM (
     SELECT MAX(CAST(substring(bus_no FROM '[0-9]+$') AS BIGINT)) AS max_suffix
     FROM wkf_activity_definition
     WHERE NOT is_deleted AND bus_no ~ '^AD[0-9]+$'
+      AND bus_no NOT IN ('AD99000001', 'AD99000002', 'AD99000003')
 ) s WHERE max_suffix > 0
 ON CONFLICT (seq_key) DO UPDATE
 SET current_value = GREATEST(whale_sequence.current_value, EXCLUDED.current_value),

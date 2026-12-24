@@ -15,15 +15,16 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 汇总领药单「申领科室」解析（护士站 IF-IP-SUM-03 / 药房 IF-IPS-02 打印同源）。
+ * 汇总领药单「申领科室」<strong>历史回落</strong>解析（病区主挂靠科室）。
  *
- * <p>口径：发放行就诊所属<strong>病区</strong>的主挂靠科室（{@code Location.organizationId}）；
- * 病区未挂科室时回落就诊当前科室名。多病区多科室时按出现顺序去重后以顿号拼接。</p>
+ * <p>主口径（BR-IP-SUM-020）已改为单据 {@code consumingOrganizationId}（点汇总/发送登录科室）；
+ * 本组件仅在历史单未记登录科室时，按发放行就诊所属<strong>病区</strong>主挂靠科室回落展示名。</p>
  *
  * <p>加载必须走 {@link EncounterContextReader#listInpatientContextsByEncounterIdsOrdered}，
  * <strong>禁止</strong>走带会话组织/管辖病区收窄的 {@code listInpatientEncounterContexts}，
@@ -50,62 +51,137 @@ public class MedicationSummaryApplicantDepartmentResolver {
         if (encounterIds == null || encounterIds.isEmpty()) {
             return "";
         }
-        LinkedHashSet<Long> distinctEncounterIds = new LinkedHashSet<>();
-        for (Long encounterId : encounterIds) {
-            // 跳过空主键，避免无效批量查询
-            if (encounterId != null) {
-                distinctEncounterIds.add(encounterId);
-            }
-        }
-        if (distinctEncounterIds.isEmpty()) {
+        Map<String, Collection<Long>> single = new HashMap<>();
+        single.put("_", encounterIds);
+        Map<String, String> resolved = this.resolveNamesByEncounterIdGroups(single);
+        String name = resolved.get("_");
+        if (name == null) {
             return "";
         }
-        // 按就诊主键直查：不受会话组织/管辖病区过滤，药房与护士站打印同口径
-        List<InpatientEncounterContextQueryModel> contexts =
-            encounterContextReader.listInpatientContextsByEncounterIdsOrdered(
-                new ArrayList<>(distinctEncounterIds));
-        if (contexts == null || contexts.isEmpty()) {
-            return "";
+        return name;
+    }
+
+    /**
+     * 按「键 → 就诊集合」批量解析申领科室（列表页一次加载上下文，避免逐单 N+1）。
+     *
+     * @param encounterIdsByKey 键（如汇总单号）→ 该键下就诊主键；空键/空集合跳过
+     * @return 键 → 申领科室展示名；无法解析的键不入表或值为空串
+     */
+    public Map<String, String> resolveNamesByEncounterIdGroups(
+        Map<String, ? extends Collection<Long>> encounterIdsByKey) {
+        Map<String, String> result = new HashMap<>();
+        if (encounterIdsByKey == null || encounterIdsByKey.isEmpty()) {
+            return result;
         }
-        LinkedHashSet<Long> wardIds = new LinkedHashSet<>();
-        LinkedHashSet<String> fallbackOrgNames = new LinkedHashSet<>();
-        for (InpatientEncounterContextQueryModel context : contexts) {
-            if (context == null) {
+        LinkedHashSet<Long> allEncounterIds = new LinkedHashSet<>();
+        Map<String, LinkedHashSet<Long>> normalizedGroups = new HashMap<>();
+        for (Map.Entry<String, ? extends Collection<Long>> entry : encounterIdsByKey.entrySet()) {
+            if (entry == null || StringUtils.isEmpty(entry.getKey())) {
                 continue;
             }
-            // 优先收集病区，后续用病区主挂靠科室作申领科室
-            if (context.getWardId() != null) {
-                wardIds.add(context.getWardId());
+            LinkedHashSet<Long> groupIds = new LinkedHashSet<>();
+            Collection<Long> source = entry.getValue();
+            if (source != null) {
+                for (Long encounterId : source) {
+                    if (encounterId != null) {
+                        groupIds.add(encounterId);
+                        allEncounterIds.add(encounterId);
+                    }
+                }
             }
-            // 病区缺失或未挂科室时，回落就诊当前科室名
-            if (StringUtils.isNotEmpty(context.getOrganizationName())) {
-                fallbackOrgNames.add(context.getOrganizationName().trim());
+            normalizedGroups.put(entry.getKey(), groupIds);
+        }
+        if (normalizedGroups.isEmpty()) {
+            return result;
+        }
+        Map<Long, InpatientEncounterContextQueryModel> contextByEncounterId = new HashMap<>();
+        if (!allEncounterIds.isEmpty()) {
+            // 全页就诊一次直查，再按组切片解析科室名
+            List<InpatientEncounterContextQueryModel> contexts =
+                encounterContextReader.listInpatientContextsByEncounterIdsOrdered(
+                    new ArrayList<>(allEncounterIds));
+            if (contexts != null) {
+                for (InpatientEncounterContextQueryModel context : contexts) {
+                    if (context == null || context.getEncounterId() == null) {
+                        continue;
+                    }
+                    contextByEncounterId.put(context.getEncounterId(), context);
+                }
             }
         }
-        LinkedHashSet<String> departmentNames = new LinkedHashSet<>();
-        if (!wardIds.isEmpty()) {
-            Map<Long, Location> wardById = locationQueryService.loadLocationEntityMapByIds(wardIds);
+        LinkedHashSet<Long> allWardIds = new LinkedHashSet<>();
+        for (InpatientEncounterContextQueryModel context : contextByEncounterId.values()) {
+            if (context != null && context.getWardId() != null) {
+                allWardIds.add(context.getWardId());
+            }
+        }
+        Map<Long, Location> wardById = Map.of();
+        Map<Long, String> organizationNameById = Map.of();
+        if (!allWardIds.isEmpty()) {
+            wardById = locationQueryService.loadLocationEntityMapByIds(allWardIds);
             LinkedHashSet<Long> organizationIds = new LinkedHashSet<>();
-            for (Long wardId : wardIds) {
+            for (Long wardId : allWardIds) {
                 Location ward = wardById.get(wardId);
-                // 病区主挂靠科室为空则跳过，留给回落路径
                 if (ward == null || ward.getOrganizationId() == null) {
                     continue;
                 }
                 organizationIds.add(ward.getOrganizationId());
             }
             if (!organizationIds.isEmpty()) {
-                Map<Long, String> nameById = organizationQueryService.mapNamesByIds(organizationIds);
-                for (Long organizationId : organizationIds) {
-                    String name = nameById.get(organizationId);
-                    // 名称缺失不入集，避免打印出空白顿号段
-                    if (StringUtils.isNotEmpty(name)) {
-                        departmentNames.add(name.trim());
-                    }
-                }
+                organizationNameById = organizationQueryService.mapNamesByIds(organizationIds);
             }
         }
-        // 病区主挂靠未能解析出任何科室名时，回落就诊当前科室
+        for (Map.Entry<String, LinkedHashSet<Long>> entry : normalizedGroups.entrySet()) {
+            result.put(
+                entry.getKey(),
+                this.buildDepartmentNameForEncounterIds(
+                    entry.getValue(), contextByEncounterId, wardById, organizationNameById));
+        }
+        return result;
+    }
+
+    /**
+     * 由已加载的就诊上下文与病区/科室索引拼装单组申领科室名。
+     *
+     * @param encounterIds           本组就诊主键
+     * @param contextByEncounterId   就诊上下文索引
+     * @param wardById               病区实体索引
+     * @param organizationNameById   科室名索引
+     * @return 申领科室展示名；无法解析时为空串
+     */
+    private String buildDepartmentNameForEncounterIds(
+        Collection<Long> encounterIds,
+        Map<Long, InpatientEncounterContextQueryModel> contextByEncounterId,
+        Map<Long, Location> wardById,
+        Map<Long, String> organizationNameById) {
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return "";
+        }
+        LinkedHashSet<Long> wardIds = new LinkedHashSet<>();
+        LinkedHashSet<String> fallbackOrgNames = new LinkedHashSet<>();
+        for (Long encounterId : encounterIds) {
+            InpatientEncounterContextQueryModel context = contextByEncounterId.get(encounterId);
+            if (context == null) {
+                continue;
+            }
+            if (context.getWardId() != null) {
+                wardIds.add(context.getWardId());
+            }
+            if (StringUtils.isNotEmpty(context.getOrganizationName())) {
+                fallbackOrgNames.add(context.getOrganizationName().trim());
+            }
+        }
+        LinkedHashSet<String> departmentNames = new LinkedHashSet<>();
+        for (Long wardId : wardIds) {
+            Location ward = wardById.get(wardId);
+            if (ward == null || ward.getOrganizationId() == null) {
+                continue;
+            }
+            String name = organizationNameById.get(ward.getOrganizationId());
+            if (StringUtils.isNotEmpty(name)) {
+                departmentNames.add(name.trim());
+            }
+        }
         if (departmentNames.isEmpty()) {
             departmentNames.addAll(fallbackOrgNames);
         }

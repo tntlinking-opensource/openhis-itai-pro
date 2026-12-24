@@ -1,0 +1,170 @@
+/**
+ * L2 表皮叠在真实 TableLayout / Vxe 列表上（demo 专用）。
+ * 根节点须带 `.demo-ui-spec-l2-overlay`；不改生产页。
+ */
+.demo-ui-spec-l2-overlay {
+  --l2-line: #b0b5bf;
+  --l2-table-grid-color: var(--l2-line);
+  --l2-control-border: var(--l2-line);
+  --l2-table-header-bg: #f5f7fa;
+  --l2-table-header-color: #303133;
+  --l2-table-body-bg: #fff;
+  --l2-table-row-pad-y: 5px;
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* —— 表头 / 网格 / 斑马可读 —— */
+.demo-ui-spec-l2-overlay .vxe-grid,
+.demo-ui-spec-l2-overlay .vxe-table,
+.demo-ui-spec-l2-overlay .el-table {
+  --vxe-ui-table-border-color: var(--l2-line);
+  --vxe-ui-table-header-background-color: var(--l2-table-header-bg);
+  --vxe-ui-table-header-font-color: var(--l2-table-header-color);
+  --vxe-ui-table-body-background-color: var(--l2-table-body-bg);
+  --vxe-table-border-color: var(--l2-line);
+  --vxe-table-header-background-color: var(--l2-table-header-bg);
+  --vxe-table-header-font-color: var(--l2-table-header-color);
+  --el-table-border-color: var(--l2-line);
+  --el-table-header-bg-color: var(--l2-table-header-bg);
+  --el-table-header-text-color: var(--l2-table-header-color);
+  --el-table-bg-color: var(--l2-table-body-bg);
+  --el-table-tr-bg-color: var(--l2-table-body-bg);
+}
+
+.demo-ui-spec-l2-overlay .vxe-header--column,
+.demo-ui-spec-l2-overlay .vxe-table--header th,
+.demo-ui-spec-l2-overlay .el-table th.el-table__cell {
+  background-color: var(--l2-table-header-bg) !important;
+  color: var(--l2-table-header-color) !important;
+  font-weight: 600 !important;
+}
+
+.demo-ui-spec-l2-overlay .vxe-table--header-wrapper {
+  border-bottom: 1px solid var(--l2-line) !important;
+}
+
+.demo-ui-spec-l2-overlay .vxe-body--column,
+.demo-ui-spec-l2-overlay .vxe-header--column,
+.demo-ui-spec-l2-overlay .el-table td.el-table__cell,
+.demo-ui-spec-l2-overlay .el-table th.el-table__cell {
+  border-color: var(--l2-line) !important;
+}
+
+/* L2：开 border；盖掉挂号皮肤「藏竖线」 */
+.demo-ui-spec-l2-overlay .vxe-table--border-line {
+  display: block !important;
+}
+
+.demo-ui-spec-l2-overlay .vxe-body--column {
+  border-bottom: 1px solid var(--l2-line) !important;
+}
+
+.demo-ui-spec-l2-overlay .vxe-body--row:hover .vxe-body--column,
+.demo-ui-spec-l2-overlay .el-table__body tr:hover > td.el-table__cell {
+  background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff) !important;
+}
+
+.demo-ui-spec-l2-overlay .el-table__body tr.current-row > td.el-table__cell,
+.demo-ui-spec-l2-overlay .vxe-body--row.row--current .vxe-body--column {
+  background-color: color-mix(in srgb, var(--el-color-primary) 12%, #fff) !important;
+}
+
+/* —— 查询 / 工具条控件边 —— */
+.demo-ui-spec-l2-overlay .el-input__wrapper,
+.demo-ui-spec-l2-overlay .el-select__wrapper,
+.demo-ui-spec-l2-overlay .el-textarea__inner {
+  box-shadow: 0 0 0 1px var(--l2-control-border) inset !important;
+}
+
+.demo-ui-spec-l2-overlay .el-input__wrapper.is-focus,
+.demo-ui-spec-l2-overlay .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
+}
+
+.demo-ui-spec-l2-overlay
+  .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(
+    .el-button--warning
+  ):not(.is-link):not(.el-button--text) {
+  border-color: var(--l2-control-border) !important;
+}
+
+/* —— 分页：左总数、右翻页区成一团（禁 space-between 把页码挤中间） —— */
+.demo-ui-spec-l2-overlay .vxe-pager {
+  display: flex !important;
+  width: 100% !important;
+  padding: 8px 12px 12px !important;
+  border-top: 1px solid var(--l2-line);
+  background: #fff !important;
+  color: var(--el-text-color-regular);
+  text-align: left !important;
+}
+
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--wrapper,
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--left,
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--right {
+  display: flex !important;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start !important;
+  gap: 8px 10px;
+  width: 100% !important;
+  margin: 0 !important;
+}
+
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--total {
+  order: -999 !important;
+  margin-right: auto !important;
+  margin-left: 0 !important;
+  color: var(--el-text-color-primary) !important;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--btn,
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--num-btn,
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--jump-prev,
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--jump-next {
+  min-width: 28px !important;
+  height: 28px !important;
+  margin: 0 2px;
+  border: 1px solid var(--l2-control-border) !important;
+  border-radius: 4px !important;
+  background: #fff !important;
+  color: var(--el-text-color-regular) !important;
+}
+
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--num-btn.is--active {
+  border-color: var(--el-color-primary) !important;
+  background: color-mix(in srgb, var(--el-color-primary) 10%, #fff) !important;
+  color: var(--el-color-primary) !important;
+  font-weight: 600 !important;
+}
+
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--btn:hover:not(.is--disabled),
+.demo-ui-spec-l2-overlay .vxe-pager .vxe-pager--num-btn:hover {
+  border-color: var(--el-color-primary) !important;
+  color: var(--el-color-primary) !important;
+}
+
+.demo-ui-spec-l2-overlay .el-pagination button,
+.demo-ui-spec-l2-overlay .el-pager li {
+  min-width: 28px;
+  height: 28px;
+  margin: 0 2px;
+  border: 1px solid var(--l2-control-border);
+  border-radius: 4px;
+  background: #fff !important;
+  color: var(--el-text-color-regular);
+  line-height: 26px;
+}
+
+.demo-ui-spec-l2-overlay .el-pager li.is-active {
+  border-color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, #fff) !important;
+  color: var(--el-color-primary);
+  font-weight: 600;
+}

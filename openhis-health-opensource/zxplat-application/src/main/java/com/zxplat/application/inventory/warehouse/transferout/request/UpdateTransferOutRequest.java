@@ -30,9 +30,21 @@ public class UpdateTransferOutRequest {
     @Schema(description = "源药库", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long sourceLocationId;
 
+    /**
+     * 源货位主键（源库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+     */
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
     /** 目的位置。 */
     @Schema(description = "目的位置", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long purposeLocationId;
+
+    /**
+     * 目的货位主键（目的库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+     */
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
 
     /** 源位置类型。 */
     @Schema(description = "源位置类型", requiredMode = Schema.RequiredMode.REQUIRED)

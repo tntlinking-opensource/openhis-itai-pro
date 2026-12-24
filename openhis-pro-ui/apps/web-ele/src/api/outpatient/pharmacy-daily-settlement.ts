@@ -18,6 +18,8 @@ export interface LoadOutpatientPharmacyDailySettlementPageInitResponse {
   keyDrugTypeOptions?: ApiOptionItem[];
   /** 药品性质下拉（麻醉/精一/精二）；品规销售排名筛选 */
   medicinePropertyOptions?: ApiOptionItem[];
+  /** 药品类型下拉（西药/中成药等）；品规销售排名筛选 */
+  categoryOptions?: ApiOptionItem[];
 }
 
 export interface PreviewOutpatientPharmacyDailySettlementRequest {
@@ -58,8 +60,12 @@ export interface PharmacyDailySettlementProductRowDto {
   centralPurchaseFlag?: boolean;
   /** 抗生素标识 */
   antibioticFlag?: boolean;
+  /** 一退两抗标识 */
+  oneRetreatTwoAntiFlag?: boolean;
   /** 药品性质码（medicine_properties）；品规销售排名按麻/精筛选 */
   pharmacologyCategoryCode?: string;
+  /** 药品目录类型码（medication_category_code）；品规销售排名按西药/中成药等筛选 */
+  categoryCode?: string;
 }
 
 export interface PharmacyDailySettlementDispenseItemDto {

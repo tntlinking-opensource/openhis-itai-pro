@@ -61,7 +61,7 @@ public class DeviceCatalogImportWorkbookParser {
                     DeviceCatalogImportConstants.ERR_SHEET_MISSING,
                     "导入耗材目录失败：缺少必备工作表，请重新下载模板");
             }
-            // Gate：_sys 模板编码与版本（仅 v1.0）
+            // Gate：_sys 模板编码与版本（仅当前 TEMPLATE_VERSION）
             this.assertSysMetadata(sysSheet);
             // Gate：表头与列指纹
             this.assertHeaderAndFingerprint(dataSheet, sysSheet);
@@ -184,27 +184,31 @@ public class DeviceCatalogImportWorkbookParser {
             importRow.setMrSettlementType(this.readCellAsString(row.getCell(10)));
             importRow.setYbMatchFlagText(this.readCellAsString(row.getCell(11)));
             importRow.setYbType(this.readCellAsString(row.getCell(12)));
-            // B 库存与单位 13～24
+            // B 库存与单位 13～28（含追溯码/剂量）
             importRow.setPurchaseUnit(this.readCellAsString(row.getCell(13)));
             importRow.setSplitUnit(this.readCellAsString(row.getCell(14)));
             importRow.setPurchaseUnitRatioText(this.readCellAsString(row.getCell(15)));
             importRow.setPackageUnit(this.readCellAsString(row.getCell(16)));
             importRow.setPackageUnitRatioText(this.readCellAsString(row.getCell(17)));
-            importRow.setStockUnit(this.readCellAsString(row.getCell(18)));
-            importRow.setStockUnitRatioText(this.readCellAsString(row.getCell(19)));
-            importRow.setPurchasePriceText(this.readCellAsString(row.getCell(20)));
-            importRow.setRetailPriceText(this.readCellAsString(row.getCell(21)));
-            importRow.setMaximumRetailPriceText(this.readCellAsString(row.getCell(22)));
-            importRow.setItemMinQuantityText(this.readCellAsString(row.getCell(23)));
-            importRow.setItemMaxQuantityText(this.readCellAsString(row.getCell(24)));
-            // C 业务信息 25～31
-            importRow.setLegacyCode(this.readCellAsString(row.getCell(25)));
-            importRow.setModelNumber(this.readCellAsString(row.getCell(26)));
-            importRow.setAllergenFlagText(this.readCellAsString(row.getCell(27)));
-            importRow.setYbFlagText(this.readCellAsString(row.getCell(28)));
-            importRow.setHvcmFlagText(this.readCellAsString(row.getCell(29)));
-            importRow.setChargeableFlagText(this.readCellAsString(row.getCell(30)));
-            importRow.setDescriptionText(this.readCellAsString(row.getCell(31)));
+            importRow.setTraceUnit(this.readCellAsString(row.getCell(18)));
+            importRow.setTraceUnitRatioText(this.readCellAsString(row.getCell(19)));
+            importRow.setDoseUnit(this.readCellAsString(row.getCell(20)));
+            importRow.setDoseUnitRatioText(this.readCellAsString(row.getCell(21)));
+            importRow.setStockUnit(this.readCellAsString(row.getCell(22)));
+            importRow.setStockUnitRatioText(this.readCellAsString(row.getCell(23)));
+            importRow.setPurchasePriceText(this.readCellAsString(row.getCell(24)));
+            importRow.setRetailPriceText(this.readCellAsString(row.getCell(25)));
+            importRow.setMaximumRetailPriceText(this.readCellAsString(row.getCell(26)));
+            importRow.setItemMinQuantityText(this.readCellAsString(row.getCell(27)));
+            importRow.setItemMaxQuantityText(this.readCellAsString(row.getCell(28)));
+            // C 业务信息 29～35
+            importRow.setLegacyCode(this.readCellAsString(row.getCell(29)));
+            importRow.setModelNumber(this.readCellAsString(row.getCell(30)));
+            importRow.setAllergenFlagText(this.readCellAsString(row.getCell(31)));
+            importRow.setYbFlagText(this.readCellAsString(row.getCell(32)));
+            importRow.setHvcmFlagText(this.readCellAsString(row.getCell(33)));
+            importRow.setChargeableFlagText(this.readCellAsString(row.getCell(34)));
+            importRow.setDescriptionText(this.readCellAsString(row.getCell(35)));
             rows.add(importRow);
         }
         return rows;

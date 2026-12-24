@@ -5,11 +5,14 @@
 package com.zxplat.application.shared.tracenumber;
 
 import com.zxplat.domain.administration.location.service.LocationQueryService;
+import com.zxplat.domain.custom.tracenumber.queries.model.TraceNumberIdentityQueryModel;
 import com.zxplat.domain.custom.tracenumber.queries.model.TraceNumberRecordQueryModel;
 import com.zxplat.domain.custom.tracenumber.service.TraceNumberQueryService;
 import com.zxplat.domain.medication.medicationdispense.entity.MedicationDispense;
+import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.TraceDirection;
+import com.zxplat.domain.share.enums.TraceIdentityResolveStatus;
 import com.zxplat.domain.share.enums.TraceRecordCategory;
 import com.zxplat.domain.share.enums.TraceNumberRecordOperationType;
 import com.zxplat.domain.share.product.MedicationProductUnitConversionSource;
@@ -18,6 +21,7 @@ import com.zxplat.application.shared.tracenumber.TraceNumberRecordOrchestrator.R
 import com.zxplat.domain.administration.product.support.ProductDefinitionDisplaySupport;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.workflow.inventoryitem.support.MedicationProductQuantityToSplitUnitConverter;
+import com.zxplat.framework.core.application.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.stereotype.Component;
@@ -25,14 +29,25 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
  * 发药/退药追溯写编排 Support（AS-CUS-TRC-001 · IF-TRC-16/17；DD 追溯码可选扫 §3/§5）。
  *
- * <p>供门诊/住院发药与退药 AppService 在核发/确认事务内调用；不开新事务。
- * 消耗侧扫码可选：盖不住或未扫则跳过写主子表，不阻断发药主流程。</p>
+ * <p>供门诊/住院发药与退药 AppService 在核发/确认事务内调用；不开新事务。</p>
+ *
+ * <p><b>按码分叉（BR-TRC-020）</b>：以「这一枚码本院是否建过主档」判定，而<strong>不是</strong>
+ * 以「该药品+批号下是否存在任意主档」判定。</p>
+ * <ul>
+ *   <li>全部码未建档 → 等同未扫：不写主表/流水、不挡发药</li>
+ *   <li>全部码已建档 → 剩余须盖住整行发药量，盖不住硬拦</li>
+ *   <li>本次扫码<strong>含任一未建档码</strong> → 不做整行盖住硬拦；有主档码按剩余先出正常扣，
+ *       实扣 = min(本次发药拆零需求, 已建档剩余合计)，禁止无视发药数无脑扣主档</li>
+ * </ul>
+ * <p>未建档码一律不参与覆盖判定、不写流水。扣数仍走剩余先出，本类不改分摊排序。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -41,16 +56,22 @@ public class TraceNumberDispenseTraceOrchestrator {
     /** 追溯写侧编排（含逗号串展开）。 */
     private final TraceNumberRecordOrchestrator traceNumberRecordOrchestrator;
 
-    /** 库位类型解析。 */
+    /** 库位类型解析；写 OUT 前据库位反查 {@code location_type_enum}，缺库位会抛业务异常。 */
     private final LocationQueryService locationQueryService;
 
     /** 追溯码读侧（覆盖判定、剩余先出、OUT 流水镜像）。 */
     private final TraceNumberQueryService traceNumberQueryService;
 
     /**
-     * 批量记发药 OUT 流水（IF-TRC-16 · DD §3）。
+     * 批量记发药 OUT 流水（IF-TRC-16 · DD §3；BR-TRC-020 按码分叉）。
      *
-     * <p>有码且剩余合计盖住本次拆零 → 剩余先出写每码流水；否则跳过写追溯（等同未扫），不抛。</p>
+     * <p>逐行只取<strong>本院已建档</strong>的码参与写侧。口径：</p>
+     * <ul>
+     *   <li>码全未建档 → 等同未扫，不写流水、不挡发药</li>
+     *   <li>码全已建档 → 剩余须盖住整行；盖不住硬拦</li>
+     *   <li>含任一未建档码 → 不做整行盖住硬拦；有主档码实扣 =
+     *       min(发药拆零需求, 已建档剩余合计)</li>
+     * </ul>
      *
      * @param dispenses              已核发发放行
      * @param operatorId             操作人
@@ -75,24 +96,34 @@ public class TraceNumberDispenseTraceOrchestrator {
             if (dispense == null || StringUtils.isEmpty(dispense.getTraceNo())) {
                 continue;
             }
-            // 无码批：仅业务行已存 trace_no，不写主表/流水（BR-TRC-LOT-SOFT · Option A）
-            if (!traceNumberQueryService.existsMasterByItemLot(
-                TableNameConstants.MED_MEDICATION_DEFINITION,
-                dispense.getMedicationId(),
-                dispense.getLotNumber())) {
+            List<String> codes = traceNumberRecordOrchestrator.splitTraceNos(dispense.getTraceNo());
+            // 本行扫的码全部未建档：等同未扫，仅业务行留码，不写主表/流水、不挡发药
+            List<String> masterCodes =
+                traceNumberQueryService.filterTraceCodesWithMasterRecord(codes);
+            if (masterCodes.isEmpty()) {
                 continue;
             }
             ProductDefinitionDisplayDto product = safeProductMap.get(dispense.getMedicationId());
-            // 盖不住：跳过写 OUT，禁止带着不足码串扣主档（DD §3.1）
-            if (!this.isDispenseOutCoverageSufficient(dispense, product)) {
+            // 含未建档码：跳过整行盖住硬拦；有主档码按 min(发药需求, 剩余) 扣，不无脑扣主档
+            if (masterCodes.size() < codes.size()) {
+                this.recordDispenseOutMasterCodesUpToRemaining(
+                    dispense, operatorId, product, masterCodes);
                 continue;
+            }
+            // 全部已建档：剩余盖不住整行 → 硬拦
+            if (!this.isDispenseOutCoverageSufficient(masterCodes, dispense, product)) {
+                throw new BusinessException(
+                    ErrorCodeConstants.TRACE_NUMBER_NOT_IN_HOSPITAL,
+                    "追溯码剩余不足以覆盖本次发药量，请重新扫码或减少发药量"
+                );
             }
             RecordTraceFromDispenseLineSpec cmd = this.buildDispenseLineCommand(
                 dispense,
                 operatorId,
                 TraceNumberRecordOperationType.MEDICATION_DISPENSE_OUT.getCode(),
                 TraceDirection.OUT.getCode(),
-                product
+                product,
+                masterCodes
             );
             traceNumberRecordOrchestrator.recordFromDispenseLine(cmd);
         }
@@ -128,11 +159,10 @@ public class TraceNumberDispenseTraceOrchestrator {
             if (dispense == null) {
                 continue;
             }
-            // 无码批退药：业务行有码但无主档，跳过流水（与发药 OUT Option A 对称）
-            if (!traceNumberQueryService.existsMasterByItemLot(
-                TableNameConstants.MED_MEDICATION_DEFINITION,
-                dispense.getMedicationId(),
-                dispense.getLotNumber())) {
+            // 行上码全未建档：与发药 OUT 对称，不写主表流水（原发本就没建过码）
+            List<String> masterCodes = traceNumberQueryService.filterTraceCodesWithMasterRecord(
+                traceNumberRecordOrchestrator.splitTraceNos(dispense.getTraceNo()));
+            if (masterCodes.isEmpty()) {
                 continue;
             }
             ProductDefinitionDisplayDto product = safeProductMap.get(dispense.getMedicationId());
@@ -146,7 +176,8 @@ public class TraceNumberDispenseTraceOrchestrator {
                 operatorId,
                 TraceNumberRecordOperationType.MEDICATION_RETURN_IN.getCode(),
                 TraceDirection.IN.getCode(),
-                product
+                product,
+                masterCodes
             );
             cmd.setExplicitPerCodeSplits(mirrored);
             // 镜像路径以显式每码为准；traceNos 仅作可读冗余
@@ -164,6 +195,9 @@ public class TraceNumberDispenseTraceOrchestrator {
 
     /**
      * 汇总核发记 OUT（IF-TRC-15）：锚定汇总单号，一行一条供应明细。
+     *
+     * <p>按码分叉（BR-TRC-020）：码全未建档等同未扫；码全已建档须盖住整行否则硬拦；
+     * 含未建档码则跳过整行盖住硬拦，有主档码实扣 = min(发药需求, 已建档剩余)。</p>
      *
      * @param itemTable        品项表
      * @param itemId           药品 id
@@ -191,15 +225,51 @@ public class TraceNumberDispenseTraceOrchestrator {
         if (StringUtils.isEmpty(traceNos) || locationId == null) {
             return;
         }
-        // 无码批汇总核发：仅 SupplyDelivery 业务码，不写主表流水
-        if (!traceNumberQueryService.existsMasterByItemLot(itemTable, itemId, lotNumber)) {
+        List<String> codes = traceNumberRecordOrchestrator.splitTraceNos(traceNos);
+        // 本行码全未建档：仅 SupplyDelivery 业务码，不写主表流水、不拦核发
+        List<String> masterCodes = traceNumberQueryService.filterTraceCodesWithMasterRecord(codes);
+        if (masterCodes.isEmpty()) {
             return;
         }
-        List<String> codes = traceNumberRecordOrchestrator.splitTraceNos(traceNos);
-        // 盖不住：跳过写 OUT，不挡汇总核发主流程
-        if (!traceNumberQueryService.isRemainingSplitSufficientForDispenseOut(
-            codes, quantity, unitCode, unitConversionSource)) {
+        // 含未建档码：不做整行盖住硬拦；实扣 = min(发药需求, 剩余)，无发药数则不扣主档
+        if (masterCodes.size() < codes.size()) {
+            // 汇总核发量非法：禁止无脑扣主档
+            if (quantity == null || quantity.compareTo(BigDecimal.ZERO) <= 0) {
+                return;
+            }
+            Optional<List<TraceNumberQueryService.DispenseOutPerCodeSplit>> allocated =
+                traceNumberQueryService.allocateRemainingFirstSplitUpToRemainingForDispenseOut(
+                    masterCodes, quantity, unitCode, unitConversionSource);
+            // 发药数无法换算或主档无可扣剩余：不写流水、不拦核发
+            if (allocated.isEmpty()) {
+                return;
+            }
+            RecordTraceFromDispenseLineSpec partialCmd = new RecordTraceFromDispenseLineSpec();
+            partialCmd.setOperatorId(operatorId);
+            partialCmd.setOperationType(TraceNumberRecordOperationType.MEDICATION_DISPENSE_OUT.getCode());
+            partialCmd.setRecordCategoryEnum(TraceRecordCategory.HOSPITAL_IO.getCode());
+            partialCmd.setRecordDirectionEnum(TraceDirection.OUT.getCode());
+            partialCmd.setBusNo(summaryNo);
+            partialCmd.setItemTable(itemTable);
+            partialCmd.setItemId(itemId);
+            partialCmd.setLotNumber(lotNumber);
+            partialCmd.setUnitCode(unitCode);
+            partialCmd.setQuantity(quantity);
+            partialCmd.setUnitConversionSource(unitConversionSource);
+            partialCmd.setLocationId(locationId);
+            partialCmd.setLocationTypeEnum(
+                locationQueryService.requireSupplyRequestTypeForLocationId(locationId).getCode());
+            this.applyPartialDispenseOutSplits(partialCmd, allocated.get());
+            traceNumberRecordOrchestrator.recordFromDispenseLine(partialCmd);
             return;
+        }
+        // 全部已建档：盖不住硬拦汇总核发
+        if (!traceNumberQueryService.isRemainingSplitSufficientForDispenseOut(
+            masterCodes, quantity, unitCode, unitConversionSource)) {
+            throw new BusinessException(
+                ErrorCodeConstants.TRACE_NUMBER_NOT_IN_HOSPITAL,
+                "追溯码剩余不足以覆盖本次汇总核发量，请重新扫码或减少发药量"
+            );
         }
         RecordTraceFromDispenseLineSpec cmd = new RecordTraceFromDispenseLineSpec();
         cmd.setOperatorId(operatorId);
@@ -210,7 +280,8 @@ public class TraceNumberDispenseTraceOrchestrator {
         cmd.setItemTable(itemTable);
         cmd.setItemId(itemId);
         cmd.setLotNumber(lotNumber);
-        cmd.setTraceNos(traceNos);
+        // 写侧只落已建档码，未建档码不进主表流水
+        cmd.setTraceNos(String.join(",", masterCodes));
         cmd.setUnitCode(unitCode);
         cmd.setQuantity(quantity);
         cmd.setUnitConversionSource(unitConversionSource);
@@ -221,18 +292,110 @@ public class TraceNumberDispenseTraceOrchestrator {
     }
 
     /**
-     * 发药 OUT 覆盖是否充足（剩余合计盖住本次拆零）；不足则 false，不抛。
+     * 混合行写 OUT：有主档码按剩余先出分摊，实扣 = min(发药拆零需求, 已建档剩余合计)。
      *
-     * @param dispense 发放行
-     * @param product  药品投影
+     * <p>调用前提：本次扫码已含未建档码，且 {@code masterCodes} 非空。
+     * 无发药数 / 发药数非正 → 不扣主档；有主档但剩余均为 0 → 不写流水、不抛错。</p>
+     *
+     * @param dispense     发放行
+     * @param operatorId   操作人
+     * @param product      药品投影（可空）
+     * @param masterCodes  已建档码（非空）
+     */
+    private void recordDispenseOutMasterCodesUpToRemaining(
+        MedicationDispense dispense,
+        Long operatorId,
+        ProductDefinitionDisplayDto product,
+        List<String> masterCodes
+    ) {
+        BigDecimal businessQty = dispense.getQuantity();
+        // 行数量优先 quantity，空则回退 dispenseQuantity
+        if (businessQty == null) {
+            businessQty = dispense.getDispenseQuantity();
+        }
+        // 无发药数：禁止无脑扣主档
+        if (businessQty == null || businessQty.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        MedicationProductUnitConversionSource conversionSource = null;
+        // 有药品投影时装配换算源
+        if (product != null) {
+            conversionSource = ProductDefinitionDisplaySupport.toUnitConversionSource(product);
+        }
+        // 分摊内核已按 min(发药拆零需求, 各码剩余) 封顶，不会超过本次发药量
+        Optional<List<TraceNumberQueryService.DispenseOutPerCodeSplit>> allocated =
+            traceNumberQueryService.allocateRemainingFirstSplitUpToRemainingForDispenseOut(
+                masterCodes, businessQty, dispense.getUnitCode(), conversionSource);
+        // 发药数无法换算或主档无可扣剩余：不写流水、不挡发药
+        if (allocated.isEmpty()) {
+            return;
+        }
+        RecordTraceFromDispenseLineSpec cmd = this.buildDispenseLineCommand(
+            dispense,
+            operatorId,
+            TraceNumberRecordOperationType.MEDICATION_DISPENSE_OUT.getCode(),
+            TraceDirection.OUT.getCode(),
+            product,
+            masterCodes
+        );
+        this.applyPartialDispenseOutSplits(cmd, allocated.get());
+        traceNumberRecordOrchestrator.recordFromDispenseLine(cmd);
+    }
+
+    /**
+     * 把剩余先出分摊结果落到发药写命令（显式每码拆零，禁止再按整行量重摊）。
+     *
+     * @param cmd       发药写命令
+     * @param allocated 每码实扣拆零（须非空）
+     */
+    private void applyPartialDispenseOutSplits(
+        RecordTraceFromDispenseLineSpec cmd,
+        List<TraceNumberQueryService.DispenseOutPerCodeSplit> allocated
+    ) {
+        List<ExplicitPerCodeSplit> explicit = new ArrayList<>();
+        StringBuilder joined = new StringBuilder();
+        for (int i = 0; i < allocated.size(); i++) {
+            TraceNumberQueryService.DispenseOutPerCodeSplit row = allocated.get(i);
+            // 空分摊行：跳过
+            if (row == null || StringUtils.isEmpty(row.getTraceNo())) {
+                continue;
+            }
+            ExplicitPerCodeSplit split = new ExplicitPerCodeSplit();
+            split.setTraceNo(row.getTraceNo());
+            split.setSplitQuantity(row.getSplitQuantity());
+            explicit.add(split);
+            // 拼写侧码串（与显式每码一致）
+            if (joined.length() > 0) {
+                joined.append(',');
+            }
+            joined.append(row.getTraceNo());
+        }
+        cmd.setTraceNos(joined.toString());
+        cmd.setExplicitPerCodeSplits(explicit);
+    }
+
+    /**
+     * 发药 OUT 覆盖是否充足（已建档码剩余合计盖住本次拆零）。
+     *
+     * <p>只按传入的<strong>已建档码</strong>算覆盖；仅用于「码全部已建档」路径的硬拦判定。
+     * 混合行不走本方法。</p>
+     *
+     * @param masterCodes 本行已建档追溯码（非空）
+     * @param dispense    发放行
+     * @param product     药品投影
      * @return 可写 OUT 为 true
      */
     private boolean isDispenseOutCoverageSufficient(
+        List<String> masterCodes,
         MedicationDispense dispense,
         ProductDefinitionDisplayDto product
     ) {
-        // 空码行不写 OUT
-        if (dispense == null || StringUtils.isEmpty(dispense.getTraceNo())) {
+        // 无已建档码：按未扫处理，不写 OUT
+        if (masterCodes == null || masterCodes.isEmpty()) {
+            return false;
+        }
+        // 空行：不写 OUT
+        if (dispense == null) {
             return false;
         }
         BigDecimal businessQty = dispense.getQuantity();
@@ -245,9 +408,8 @@ public class TraceNumberDispenseTraceOrchestrator {
         if (product != null) {
             conversionSource = ProductDefinitionDisplaySupport.toUnitConversionSource(product);
         }
-        List<String> codes = traceNumberRecordOrchestrator.splitTraceNos(dispense.getTraceNo());
         return traceNumberQueryService.isRemainingSplitSufficientForDispenseOut(
-            codes,
+            masterCodes,
             businessQty,
             dispense.getUnitCode(),
             conversionSource
@@ -364,11 +526,94 @@ public class TraceNumberDispenseTraceOrchestrator {
         }
         // 对冲行新 bus_no：按拷贝码定位尚未回冲的原发 OUT
         List<String> codes = traceNumberRecordOrchestrator.splitTraceNos(dispense.getTraceNo());
-        // 行上无码：等同原发未扫，不写 IN
-        if (codes.isEmpty()) {
+        // 发药或分配时已经带了码：按这些码找还没退回的 OUT
+        if (!codes.isEmpty()) {
+            return traceNumberQueryService.listUnreturnedDispenseHospitalIoOutRecordsByTraceNos(codes);
+        }
+        // 行上没有码：按来源汇总单里同药同批的 OUT，按退药数量回冲
+        return this.listUnreturnedSummaryOutForQuantityReturn(dispense);
+    }
+
+    /**
+     * 待退行没有追溯码时，用来源汇总单上同药同批、尚未退回的 OUT 按数量回冲。
+     *
+     * @param dispense 退药发放行（须带 summaryNo、药品）
+     * @return 可回冲的 OUT；对不上则空列表
+     */
+    private List<TraceNumberRecordQueryModel> listUnreturnedSummaryOutForQuantityReturn(
+        MedicationDispense dispense
+    ) {
+        // 没有来源汇总单或药品：无法按数量定位原发 OUT
+        if (dispense == null || StringUtils.isEmpty(dispense.getSummaryNo()) || dispense.getMedicationId() == null) {
             return new ArrayList<>();
         }
-        return traceNumberQueryService.listUnreturnedDispenseHospitalIoOutRecordsByTraceNos(codes);
+        List<TraceNumberRecordQueryModel> outs =
+            traceNumberQueryService.listDispenseHospitalIoOutRecordsByBusNo(dispense.getSummaryNo().trim());
+        // 这张汇总单没有出库流水
+        if (outs == null || outs.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> candidateCodes = new ArrayList<>();
+        for (TraceNumberRecordQueryModel out : outs) {
+            // 空流水不参与回冲
+            if (out == null || StringUtils.isEmpty(out.getTraceNo())) {
+                continue;
+            }
+            candidateCodes.add(out.getTraceNo().trim());
+        }
+        // 汇总单流水上没有码
+        if (candidateCodes.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<TraceNumberIdentityQueryModel> identities =
+            traceNumberQueryService.batchResolveTraceIdentityByTraceNos(candidateCodes);
+        Map<String, TraceNumberIdentityQueryModel> identityByCode = new HashMap<>();
+        // 身份反查失败：不能按数量乱扣别的药
+        if (identities != null) {
+            for (TraceNumberIdentityQueryModel identity : identities) {
+                // 缺码的身份行不能用来对药
+                if (identity == null || StringUtils.isEmpty(identity.getTraceNo())) {
+                    continue;
+                }
+                identityByCode.put(identity.getTraceNo().trim(), identity);
+            }
+        }
+        String wantLot = null;
+        if (!StringUtils.isEmpty(dispense.getLotNumber())) {
+            wantLot = dispense.getLotNumber().trim();
+        }
+        List<String> matchedCodes = new ArrayList<>();
+        for (TraceNumberRecordQueryModel out : outs) {
+            // 空流水不参与按数量回冲
+            if (out == null || StringUtils.isEmpty(out.getTraceNo())) {
+                continue;
+            }
+            String code = out.getTraceNo().trim();
+            TraceNumberIdentityQueryModel identity = identityByCode.get(code);
+            // 主档身份不可用：禁止拿这个码按数量回冲
+            if (identity == null
+                || !TraceIdentityResolveStatus.OK.getCode().equals(identity.getResolveStatusEnum())) {
+                continue;
+            }
+            // 不是药品主档：跳过
+            if (!TableNameConstants.MED_MEDICATION_DEFINITION.equals(identity.getItemTable())) {
+                continue;
+            }
+            // 不是这味药的出库：跳过
+            if (identity.getItemId() == null || !dispense.getMedicationId().equals(identity.getItemId())) {
+                continue;
+            }
+            // 批号对不上：不拿别的批回冲
+            if (wantLot != null && !StringUtils.isEmpty(out.getLotNumber()) && !wantLot.equals(out.getLotNumber().trim())) {
+                continue;
+            }
+            matchedCodes.add(code);
+        }
+        // 同药同批没有可回冲的码
+        if (matchedCodes.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return traceNumberQueryService.listUnreturnedDispenseHospitalIoOutRecordsByTraceNos(matchedCodes);
     }
 
     /**
@@ -392,13 +637,15 @@ public class TraceNumberDispenseTraceOrchestrator {
     /**
      * 构建发药/退药写命令。
      *
-     * <p>追溯单位优先取首扫码主档 {@code traceUnitCode}，避免一律用目录包装单位覆盖已贴箱/盒码。</p>
+     * <p>追溯单位优先取<strong>本次实际写入的首码</strong>主档 {@code traceUnitCode}，
+     * 避免一律用目录包装单位覆盖已贴箱/盒码；未建档码已被调用方剔除，不会在此取错锚点。</p>
      *
      * @param dispense      发放行
      * @param operatorId    操作人
      * @param operationType 操作类型
      * @param flowDirection 方向
      * @param product       药品投影
+     * @param writeCodes    本次真正写主表的追溯码（已剔除未建档码）
      * @return 写编排命令
      */
     private RecordTraceFromDispenseLineSpec buildDispenseLineCommand(
@@ -406,7 +653,8 @@ public class TraceNumberDispenseTraceOrchestrator {
         Long operatorId,
         String operationType,
         String flowDirection,
-        ProductDefinitionDisplayDto product
+        ProductDefinitionDisplayDto product,
+        List<String> writeCodes
     ) {
         RecordTraceFromDispenseLineSpec cmd = new RecordTraceFromDispenseLineSpec();
         cmd.setOperatorId(operatorId);
@@ -417,7 +665,8 @@ public class TraceNumberDispenseTraceOrchestrator {
         cmd.setItemTable(TableNameConstants.MED_MEDICATION_DEFINITION);
         cmd.setItemId(dispense.getMedicationId());
         cmd.setLotNumber(dispense.getLotNumber());
-        cmd.setTraceNos(dispense.getTraceNo());
+        // 写侧只落本次实际写主表的码（未建档码已在调用方剔除）
+        cmd.setTraceNos(String.join(",", writeCodes));
         cmd.setUnitCode(dispense.getUnitCode());
         BigDecimal businessQty = dispense.getQuantity();
         // 行数量优先 quantity，空则回退 dispenseQuantity
@@ -425,18 +674,17 @@ public class TraceNumberDispenseTraceOrchestrator {
             businessQty = dispense.getDispenseQuantity();
         }
         cmd.setQuantity(businessQty);
-        // 追溯单位+比例：首扫码主档优先（比例快照保证药典变更不漂移）
-        List<String> codes = traceNumberRecordOrchestrator.splitTraceNos(dispense.getTraceNo());
+        // 追溯单位+比例：首写码主档优先（比例快照保证药典变更不漂移）
         String resolvedTraceUnit = null;
         BigDecimal resolvedTraceRatio = null;
-        // 有扫码时查首码主档单位与快照比
-        if (!codes.isEmpty()) {
-            Optional<String> fromMaster = traceNumberQueryService.findTraceUnitCodeByTraceNo(codes.get(0));
+        // 有写侧码时查首码主档单位与快照比
+        if (writeCodes != null && !writeCodes.isEmpty()) {
+            Optional<String> fromMaster = traceNumberQueryService.findTraceUnitCodeByTraceNo(writeCodes.get(0));
             if (fromMaster.isPresent()) {
                 resolvedTraceUnit = fromMaster.get();
             }
             Optional<BigDecimal> ratioFromMaster =
-                traceNumberQueryService.findTraceUnitRatioByTraceNo(codes.get(0));
+                traceNumberQueryService.findTraceUnitRatioByTraceNo(writeCodes.get(0));
             if (ratioFromMaster.isPresent()) {
                 resolvedTraceRatio = ratioFromMaster.get();
             }

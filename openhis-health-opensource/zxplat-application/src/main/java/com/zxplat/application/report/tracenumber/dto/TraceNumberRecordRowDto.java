@@ -38,6 +38,12 @@ public class TraceNumberRecordRowDto {
     /** 库位名称（enrich）。 */
     private String locationName;
 
+    /** 货位主键。 */
+    private Long locationStoreId;
+
+    /** 货位名称（enrich）。 */
+    private String locationStoreName;
+
     /** 业务数量。 */
     private BigDecimal quantity;
 

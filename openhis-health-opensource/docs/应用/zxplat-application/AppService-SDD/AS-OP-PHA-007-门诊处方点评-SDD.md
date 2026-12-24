@@ -1,9 +1,9 @@
 # 门诊处方点评 · 应用服务详细设计（SDD）
 
 > **编码**：AS-OP-PHA-007-SDD  
-> **版本**：v1.4 | **日期**：2026-08-31  
-> **编排权威**：`AS-OP-PHA-007-门诊处方点评.md`（**v1.3**）  
-> **领域权威**：`DM-CUS-015`（写 §6.1 / 读 §6.2）；Gate 协作 `DM-MED-003` §6.2.21、`DM-MED-002`（发放完成态反查）  
+> **版本**：v1.8 | **日期**：2026-11-28
+> **编排权威**：`AS-OP-PHA-007-门诊处方点评.md`（**v1.10**）
+> **领域权威**：`DM-CUS-015`（写 §6.1 / 读 §6.2）；Gate 协作 `DM-MED-003` §6.2.21（可评方存在性；**不**依赖发放 COMPLETED）  
 > **说明**：本 SDD **不维护 Gap 表**；领域层点评能力已落地；应用层 `outpatient/pharmacy/prescriptionreview/**` 按本文成码。
 
 ---
@@ -15,9 +15,9 @@
 | 项 | 内容 |
 | --- | --- |
 | **模块** | 门诊处方点评（记录页 init/分页/导出、批量点评、撤销、自动点评、处方号批量映射） |
-| **边界** | 点评聚合读写；已发药 Gate 只读药嘱/发放；**不**写发放/医嘱；**不**复制处方明细查询（详情复用 AS-OP-PHA-005）；与审方无关；**点评记录页 UI 只读**（init/分页/导出/详情，**无点评/撤销**）；列表/导出列对齐「处方点评工作表」（无序号）；方级指标读侧 enrichment |
+| **边界** | 点评聚合读写；可评方 Gate 只读药嘱（**不**读发放、**不**校验发药/收费态）；**不**写发放/医嘱；**不**复制处方明细查询（详情复用 AS-OP-PHA-005）；与审方无关；**点评记录页 UI 只读**（init/分页/导出/详情，**无点评/撤销**）；列表/导出列对齐「处方点评工作表」（无序号）；方级指标读侧 enrichment |
 | **编排权威** | `AS-OP-PHA-007` §2 / §4 |
-| **方法权威** | `PrescriptionReviewDomainService#createReview` / `createReviews` / `revokeReview`；`PrescriptionReviewQueryService#findActiveByPrescriptionNo` / `mapActiveByPrescriptionNos` / `getById` / `pageReviews`；Gate：`MedicationRequestQueryService#pageOutpatientSignedPrescriptionDrugLines`；开方日预解析：`listDistinctSignedPrescriptionNosByOpenedTimeWindow`；enrichment：`listMedicationRequestListModelsByPrescriptionNos`；`MedicationDispenseQueryService#listDistinctMedicationRequestIdsByStatusEnum` |
+| **方法权威** | `PrescriptionReviewDomainService#createReview` / `createReviews` / `revokeReview`；`PrescriptionReviewQueryService#findActiveByPrescriptionNo` / `mapActiveByPrescriptionNos` / `getById` / `pageReviews`；Gate：`MedicationRequestQueryService#pageOutpatientSignedPrescriptionDrugLines`；开方日预解析：`listDistinctSignedPrescriptionNosByOpenedTimeWindow`；enrichment：`listMedicationRequestListModelsByPrescriptionNos` |
 | **严格对齐** | IF **IF-PRV-01～07** |
 | **实现阶段口径** | **目标态全量契约**（领域已落地；应用层按本 SDD 生成） |
 | **跨 AS** | **AS-OP-PHA-001** 核发成功后调用 IF-PRV-06；**AS-OP-PHA-005** 列表/详情调用 IF-PRV-07 |
@@ -28,7 +28,7 @@
 | --- | --- |
 | **有效点评** | `is_deleted=false`；`status_enum=REVIEWED` |
 | **待点评筛** | `statusEnum=PENDING` → `pageReviews` 空页（领域已实现） |
-| **已发药 Gate** | 处方号 → 已签发药品申请行 id 集合 → 与 `listDistinctMedicationRequestIdsByStatusEnum(COMPLETED)` 求交；**方内至少一行**药品申请 id 命中 COMPLETED 即视为已发药（与方级发药态一致前提） |
+| **可评方 Gate** | 处方号 → 门诊已签发药品申请行至少一行即存在可评方；**与收费/发药状态无关**（待收费 / 待配药 / 已发药均可）；无行 → EX-PRV-201 |
 | **点评业务号 bus_no** | 领域 `BusinessSequenceService#getSeqByDay(AggregateTypeConstants.PRESCRIPTION_REVIEW, BUS_NO_SEQ_LENGTH)` 自生成（前缀 **PRV**）；**不是** MR/EN 快照；应用层不解析、不入参 |
 | **HTTP** | `POST /api/app/outpatientPharmacyPrescriptionReview/{methodName}` |
 | **分页** | `pageNo` 1-based；`PageWindowGate` + `PagedResultBuilder`（B.10.11） |
@@ -90,9 +90,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `PractitionerQueryService` | 点评人姓名批量 |
 | `PrescriptionReviewDomainService` | 写：createReview（单条原语）/ createReviews / revokeReview |
 | `PrescriptionReviewQueryService` | 读：pageReviews / mapActiveByPrescriptionNos / findActiveByPrescriptionNo / getById |
-| `MedicationRequestQueryService` | Gate 已发药：`pageOutpatientSignedPrescriptionDrugLines`（仅取 medReqId，不取 busNo）；开方日窗：`listDistinctSignedPrescriptionNosByOpenedTimeWindow` |
-| `MedicationDispenseQueryService` | Gate：`listDistinctMedicationRequestIdsByStatusEnum` |
-| `OutpatientPharmacyPrescriptionReviewDispenseGate` | 已发药判定封装 |
+| `MedicationRequestQueryService` | Gate 可评方：`pageOutpatientSignedPrescriptionDrugLines`（仅取是否有行，不取 busNo）；开方日窗：`listDistinctSignedPrescriptionNosByOpenedTimeWindow` |
+| `OutpatientPharmacyPrescriptionReviewDispenseGate` | 可评方存在性判定封装（类名历史遗留；**不**再读发放） |
 | `OutpatientPharmacyPrescriptionReviewSupport` | 选项装配、自动点评跳过逻辑 |
 | `OutpatientPharmacyPrescriptionReviewListEnricher` | 列表/导方级指标 enrichment（工作表列） |
 | `OutpatientPharmacyPrescriptionReviewMapper` | Request/Command/Response/DTO 映射 |
@@ -107,7 +106,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 是否合理 | `PageReviewsRequest.reasonableFlag` / `BatchCreateReviewsRequest.reasonableFlag` | `DM-CUS-015` §3.1 `reasonable_flag`；§4.2 | Boolean；选项文案合理/不合理 |
 | 原因 | `BatchCreateReviewsRequest.reason` / `CreatePrescriptionReviewCommand.reason` | `DM-CUS-015` §3.1 `reason`；**BR-PRV-002** | 不合理必填 |
 | 备注 | `BatchCreateReviewsRequest.remark` | `DM-CUS-015` §3.1 `remark` | 可选 |
-| 发放完成态 | `com.zxplat.domain.share.enums.DispenseStatus.COMPLETED` | `DM-MED-002` 状态机 COMPLETED | Gate / 自动点评语境 |
+| 发放完成态 | `com.zxplat.domain.share.enums.DispenseStatus.COMPLETED` | `DM-MED-002` 状态机 COMPLETED | **仅** IF-PRV-06 发药编排语境；人工 Gate **不**使用 |
 | 应用语义码 | `OutpatientPharmacyPrescriptionReviewConstants` | **AS** §5 **EX-PRV-*** | 已落码（EX-PRV-101～205 + 导出常量） |
 | 导出列白名单 | `PrescriptionReviewExportRowDto` 各 `@Excel` 字段 | **AS** **BR-PRV-A04** | 与列表列同构 |
 
@@ -126,12 +125,12 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 类型 | 方法 | 用于 IF |
 | --- | --- | --- |
 | `PrescriptionReviewQueryService` | `pageReviews` | IF-PRV-02、03 |
+| `PrescriptionReviewQueryService` | `listMatchingPrescriptionNos` | IF-PRV-02、03 随机抽取 Pre |
 | `PrescriptionReviewQueryService` | `mapActiveByPrescriptionNos` | IF-PRV-07；IF-PRV-04/06 Pre 过滤 |
 | `PrescriptionReviewQueryService` | `findActiveByPrescriptionNo` | IF-PRV-05 可选定位 |
 | `PrescriptionReviewQueryService` | `getById` | IF-PRV-05 主键定位 |
-| `MedicationRequestQueryService` | `pageOutpatientSignedPrescriptionDrugLines` | Gate 已发药（仅 IF-PRV-04；IF-PRV-06 信任发药调用方 COMPLETED） |
+| `MedicationRequestQueryService` | `pageOutpatientSignedPrescriptionDrugLines` | 可评方 Gate（仅 IF-PRV-04；不读发放；IF-PRV-06 信任发药调用方） |
 | `MedicationRequestQueryService` | `listDistinctSignedPrescriptionNosByOpenedTimeWindow` | IF-PRV-02、03 开方日 → 方号 IN |
-| `MedicationDispenseQueryService` | `listDistinctMedicationRequestIdsByStatusEnum` | Gate（IF-PRV-04） |
 | `PractitionerQueryService` | `mapNamesByIds` | IF-PRV-02、03、07 姓名 |
 
 **module-support**
@@ -146,7 +145,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `OutpatientPharmacyPrescriptionReviewSupport` | `assertRevokeAnchor` | IF-PRV-05 |
 | `OutpatientPharmacyPrescriptionReviewSupport` | `assertAutoReviewRequest` | IF-PRV-06 |
 | `OutpatientPharmacyPrescriptionReviewSupport` | `filterPrescriptionNosWithoutActiveReview` | IF-PRV-06 |
-| `OutpatientPharmacyPrescriptionReviewDispenseGate` | `assertDispensedOutpatientPrescriptions` | IF-PRV-04 |
+| `OutpatientPharmacyPrescriptionReviewDispenseGate` | `assertReviewableOutpatientPrescriptions` | IF-PRV-04 |
 
 **Mapper**
 
@@ -189,7 +188,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 阶段 | 含义 | 失败时 |
 | --- | --- | --- |
 | **Gate** | 登录 / 分页 / 参数门禁 | 不再调用后续步骤 |
-| **Pre** | 写前只读：已发药 Gate、已点评过滤（业务号由领域自生成） | 抛业务异常，**禁止进入 Cmd** |
+| **Pre** | 写前只读：可评方存在性 Gate、已点评过滤（业务号由领域自生成） | 抛业务异常，**禁止进入 Cmd** |
 | **Cmd** | 领域写：持久化 + 领域事件 | 事务回滚见 §5 |
 | **Asm** | Mapper / Exporter 纯装配 | — |
 
@@ -213,6 +212,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | --- | --- | --- |
 | `statusOptions` | `List<OptionDto>` | 待点评 `PENDING` / 已点评 `REVIEWED` |
 | `reasonableOptions` | `List<OptionDto>` | 合理 `true` / 不合理 `false`（value 字符串化） |
+| `keyDrugTypeOptions` | `List<OptionDto>` | 重点药类型（四旗 `KeyDrugType`） |
+| `rxTypeOptions` | `List<OptionDto>` | 被点评处方类别（术语 355；已排除急诊/儿科与饮片冗余码 9） |
 | `defaultReviewedDateFrom` | `String` | 默认点评日起 `yyyy-MM-dd`（本月首日） |
 | `defaultReviewedDateTo` | `String` | 默认点评日止 `yyyy-MM-dd`（本月末日） |
 
@@ -226,7 +227,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 **Mapper 方法签名**
 
-- `toLoadPageInitResponse(List<OptionDto> statusOptions, List<OptionDto> reasonableOptions, String defaultFrom, String defaultTo): LoadPageInitResponse`
+- `toLoadPageInitResponse(statusOptions, reasonableOptions, keyDrugTypeOptions, rxTypeOptions, defaultFrom, defaultTo): LoadPageInitResponse`
 
 **领域编排序列（严格顺序）**
 
@@ -235,8 +236,10 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 1 | Gate | `CurrentPractitionerResolver#requirePractitionerId` | — | 未登录 → EX-PRV-101 |
 | 2 | Pre | `OutpatientPharmacyPrescriptionReviewSupport#buildStatusOptions` | — | PENDING/REVIEWED |
 | 3 | Pre | `OutpatientPharmacyPrescriptionReviewSupport#buildReasonableOptions` | — | 合理/不合理 |
-| 4 | Pre | `OutpatientPharmacyPrescriptionReviewSupport#defaultReviewedDateWindow` | — | 本月起止 |
-| 5 | Asm | `Mapper#toLoadPageInitResponse` | 步骤 2～4 | 仅读路径 |
+| 4 | Pre | `OutpatientPharmacyPrescriptionReviewSupport#buildKeyDrugTypeOptions` | — | 四旗 |
+| 5 | Pre | `TerminologyOptionLoader#loadOptions(RX_TYPE_CODE)` + `filterProductRxTypeOptions` | 术语 355 | 被点评处方类别；排除急诊/儿科 |
+| 6 | Pre | `OutpatientPharmacyPrescriptionReviewSupport#defaultReviewedDateWindow` | — | 本月起止 |
+| 7 | Asm | `Mapper#toLoadPageInitResponse` | 步骤 2～6 | 仅读路径 |
 
 ---
 
@@ -258,6 +261,10 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `reasonableFlag` | `Boolean` | 否 | 是否合理；空=不限 |
 | `reviewerId` | `Long` | 否 | 点评人；空=不限 |
 | `keyword` | `String` | 否 | 关键字：处方号或点评业务号模糊（OR） |
+| `keyDrugType` | `String` | 否 | 重点药类型 `KeyDrugType` code（四旗）；空=不限；App 预解析方号 IN |
+| `rxTypeCode` | `String` | 否 | 被点评处方类别 `rx_type_code`（术语 355）；空=不限；App 预解析方号 IN，与重点药/开方日窗求交；急诊/儿科入参 → 空页 |
+| `randomSampleFlag` | `Boolean` | 否 | `true`=在当前命中集上随机抽取最多 100 张；空/false=不抽 |
+| `randomSampleSeed` | `Long` | 否 | 洗牌种子；与 flag 成对；同筛选同种子 → 同批（翻页/导出）；每次搜索换新 |
 | `pageNo` | `Integer` | 是 | 1-based |
 | `pageSize` | `Integer` | 是 | 页大小 |
 
@@ -320,10 +327,13 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 4 | Gate | `OutpatientPharmacyPrescriptionReviewSupport#assertOpenedDateWindow` | opened from/to | 成对；非法 → EX-PRV-102；未传则跳过 |
 | 5 | Pre | `Mapper#toPageQuery` | Request | 日期转 LocalDateTime 闭区间 |
 | 6 | Pre | `MedicationRequestQueryService#listDistinctSignedPrescriptionNosByOpenedTimeWindow` → `PageQuery#prescriptionNosIn` | 开方日窗 | 两侧皆空跳过；空列表→空页 |
-| 7 | Pre | `PrescriptionReviewQueryService#pageReviews` | Query + Pageable | 仅读；PENDING→空页；方号 IN 分批 |
-| 8 | Asm | `Mapper#toListRowDto` | 逐行 model | 点评字段（方号/合理/原因） |
-| 9 | Pre | `OutpatientPharmacyPrescriptionReviewListEnricher#enrichWorksheetColumns` | 页内行 | 方级指标批量 enrichment（B.6.4） |
-| 10 | Asm | `Mapper#toPageResponse` | 分页 + 行 | 仅读路径 |
+| 7 | Pre | 重点药类型 → 方号 IN 与已有 IN 求交 | `keyDrugType` | 空筛选跳过；仅四旗 |
+| 8 | Pre | 被点评处方类别 → 方号 IN 与已有 IN 求交 | `rxTypeCode` | 空筛选跳过；`listSignedPrescriptionNosByRxTypeCode`；急诊/儿科 → 空页；与重点药 AND |
+| 9 | Pre | `listMatchingPrescriptionNos` → 处方号×种子哈希排序截取 | `randomSampleFlag` + `randomSampleSeed` | flag≠true 跳过；样本量=`RANDOM_SAMPLE_SIZE`(100)；得哈希序全样本 |
+| 10 | Pre | 按哈希序内存切片 → 本页方号 IN → `pageReviews` → 按切片序重排 | Query + 本页 pageNos | 随机路径禁止再用 `reviewed_at` 作展示序；total=样本量 |
+| 11 | Asm | `Mapper#toListRowDto` | 逐行 model | 点评字段（方号/合理/原因） |
+| 12 | Pre | `OutpatientPharmacyPrescriptionReviewListEnricher#enrichWorksheetColumns` | 页内行 | 方级指标批量 enrichment（B.6.4） |
+| 13 | Asm | `Mapper#toPageResponse` | 分页 + 行 | 仅读路径 |
 
 ---
 
@@ -345,6 +355,10 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `reasonableFlag` | `Boolean` | 否 | 同 IF-PRV-02 |
 | `reviewerId` | `Long` | 否 | 同 IF-PRV-02 |
 | `keyword` | `String` | 否 | 同 IF-PRV-02（处方号/业务号 OR） |
+| `keyDrugType` | `String` | 否 | 同 IF-PRV-02 |
+| `rxTypeCode` | `String` | 否 | 同 IF-PRV-02 |
+| `randomSampleFlag` | `Boolean` | 否 | 同 IF-PRV-02 |
+| `randomSampleSeed` | `Long` | 否 | 同 IF-PRV-02（须与列表同批样本一致） |
 | `pageNo` | `Integer` | 是 | 当前页（1-based）；与列表一致 |
 | `pageSize` | `Integer` | 是 | 页大小；导出条数=本页行数 |
 | `exportColumns` | `List<ExcelExportColumnDto>` | 是 | 导出列（R-EXCEL-4）；`field` ⊆ ExportRowDto `@Excel` 白名单 |
@@ -434,7 +448,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | items 非空 | 否则 EX-PRV-200 |
 | 处方号非空且去重 | 重复号 EX-PRV-200 |
 | 不合理 → reason 非空白 | EX-PRV-203 |
-| 已发药 | EX-PRV-201 |
+| 可评方存在 | EX-PRV-201 |
 | 无有效点评 | 已有 → EX-PRV-202 |
 
 **失败码**
@@ -443,7 +457,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | --- | --- |
 | EX-PRV-101 | 未登录 |
 | EX-PRV-200 | 参数非法 |
-| EX-PRV-201 | 未发药 |
+| EX-PRV-201 | 处方不存在 / 无已签发药品行 |
 | EX-PRV-202 | 已存在有效点评（领域一对一） |
 | EX-PRV-203 | 原因必填 |
 
@@ -459,16 +473,15 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 1 | Gate | `CurrentPractitionerResolver#requirePractitionerId` | — | 未登录 → EX-PRV-101；兼作 reviewerId/operatorId |
 | 2 | Gate | `OutpatientPharmacyPrescriptionReviewSupport#assertBatchCreateRequest` | items/reasonable/reason | 非法 → EX-PRV-200/203 |
 | 3 | Pre | `PrescriptionReviewQueryService#mapActiveByPrescriptionNos` | 入参处方号 | 若 Map 非空命中任一号 → EX-PRV-202（已点评不可选） |
-| 4 | Pre | `OutpatientPharmacyPrescriptionReviewDispenseGate#assertDispensedOutpatientPrescriptions` | 处方号列表 | 内部：对各号 `MedicationRequestQueryService#pageOutpatientSignedPrescriptionDrugLines`（`prescriptionNo` 精确 + 门诊已签发口径）取 medReqId；再 `MedicationDispenseQueryService#listDistinctMedicationRequestIdsByStatusEnum(COMPLETED)` 求交；任一方无命中 → EX-PRV-201 |
+| 4 | Pre | `OutpatientPharmacyPrescriptionReviewDispenseGate#assertReviewableOutpatientPrescriptions` | 处方号列表 | 内部：对各号 `MedicationRequestQueryService#pageOutpatientSignedPrescriptionDrugLines`（`prescriptionNo` 精确 + 门诊已签发口径）确认至少一行；**不**读发放、**不**要求 COMPLETED；任一方无行 → EX-PRV-201 |
 | 5 | Cmd | `PrescriptionReviewDomainService#createReviews(CreatePrescriptionReviewsCommand)` | Mapper 装配命令 | **写库点**（逐条 INSERT + 每条 Created 事件）；任一条失败整批回滚 |
 | 6 | Asm | `Mapper#toBatchCreateResponse` | 返回 id 列表 | — |
 
-**DispenseGate 内部读序列（步骤 4 展开，均属 Pre）**
+**可评方 Gate 内部读序列（步骤 4 展开，均属 Pre）**
 
 | 子序 | 调用 | 说明 |
 | --- | --- | --- |
-| 4.1 | `MedicationRequestQueryService#pageOutpatientSignedPrescriptionDrugLines` | 按 `prescriptionNo` 精确过滤（Query **无** `outpatientAmbOnly` 字段；已签发门诊口径由领域方法内置）；取本方药品申请 id（不取/不落 busNo） |
-| 4.2 | `MedicationDispenseQueryService#listDistinctMedicationRequestIdsByStatusEnum` | 入参 `DispenseStatus.COMPLETED`；与 4.1 id 求交 |
+| 4.1 | `MedicationRequestQueryService#pageOutpatientSignedPrescriptionDrugLines` | 按 `prescriptionNo` 精确过滤（Query **无** `outpatientAmbOnly` 字段；已签发门诊口径由领域方法内置）；有行即通过（与发药/收费态无关） |
 
 ---
 
@@ -639,8 +652,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `PrescriptionReviewQueryService#mapActiveByPrescriptionNos` | IN 处方号 → 有效 Map | 同上 |
 | `PrescriptionReviewQueryService#findActiveByPrescriptionNo` | 单号有效 Optional | 同上 |
 | `PrescriptionReviewQueryService#getById` | 主键强加载有效行 | 同上 |
-| `MedicationRequestQueryService#pageOutpatientSignedPrescriptionDrugLines` | 已签发门诊药品行；本场景用 `prescriptionNo` 精确筛 | 只读 Gate |
-| `MedicationDispenseQueryService#listDistinctMedicationRequestIdsByStatusEnum` | 按发放状态反查药品申请 id | 只读 Gate |
+| `MedicationRequestQueryService#pageOutpatientSignedPrescriptionDrugLines` | 已签发门诊药品行；本场景用 `prescriptionNo` 精确筛 | 只读可评方 Gate |
 
 ### 4.2 领域事件
 
@@ -724,9 +736,9 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 已点评分页可见字段全集 | API | App | P0 | 含原因/备注/点评人 |
 | PENDING 筛选空页 | API | App | P0 | total=0 |
 | 导出列=列表 + exportColumns | API | App | P0 | 列序可控 |
-| 已发药批量合理点评 | API | App | P0 | 创建成功、enrichment 可见 |
+| 待收费/待配药/已发药待点评批量合理点评 | API | App | P0 | 创建成功、enrichment 可见 |
 | 不合理无原因拒绝 | API | App | P0 | EX-PRV-203 |
-| 未发药拒绝 | API | App | P0 | EX-PRV-201 |
+| 无已签发药品行拒绝 | API | App | P0 | EX-PRV-201 |
 | 已点评再评拒绝 | API | App | P0 | EX-PRV-202 |
 | 撤销后可重评 | API | App | P0 | 软删 + 新 id |
 | 自动点评合理空原因 | API | App | P0 | reviewer=dispenser |
@@ -766,6 +778,11 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.8 | 2026-11-28 | IF-PRV-01/02/03：以 `rxTypeOptions`/`rxTypeCode` 替代药品性质/药品类型；排除急诊/儿科；对齐 AS v1.10 |
+| v1.7 | 2026-11-27 | IF-PRV-04 Gate 与发药 COMPLETED 解耦；可评方=门诊已签发存在；对齐 AS v1.9 / **BR-PRV-A05** |
+| v1.6 | 2026-11-27 | IF-PRV-01/02/03 增加药品类型：`medicationCategoryOptions` / `medicationCategoryCode`；Pre 药典 category → 方号 IN 求交；对齐 AS v1.8 |
+| v1.5.1 | 2026-11-16 | 随机路径改为哈希打分排序截取 + 内存切片后按切片序重排，展示不再回落到 `reviewed_at` |
+| v1.5 | 2026-11-16 | IF-PRV-02/03 增加随机抽取：`randomSampleFlag`/`randomSampleSeed`；编排补重点药求交 + `listMatchingPrescriptionNos` 洗牌截取；对齐 AS v1.7 |
 | v1.0 | 2026-08-29 | 初版目标态全量契约：IF-PRV-01～07；HTTP `outpatientPharmacyPrescriptionReview`；领域白名单与发药 Gate；导出 `exportColumns`；跨 AS 协作 PHA-001/005；§2.3 枚举锚点（含目标态 Constants） |
 | v1.0.1 | 2026-08-29 | 与成码对齐：`exportColumns`→`List<ExcelExportColumnDto>`；点评人姓名→`mapNamesByIds`；Gate 查询去掉不存在的 `outpatientAmbOnly`；写路径事务口径维持 AppServiceAspect UoW |
 | v1.0.2 | 2026-08-29 | **BR-PRV-A11 加固**：IF-PRV-06 点评失败一律 `softFailed=true` 正常返回、禁止向上抛异常，避免连带回滚发药 |

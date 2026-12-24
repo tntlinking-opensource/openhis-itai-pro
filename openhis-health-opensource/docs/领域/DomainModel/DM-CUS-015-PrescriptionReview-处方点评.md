@@ -3,7 +3,7 @@
 > **限界上下文**：系统基础 · 处方点评（CUS）  
 > **FHIR 映射**：无标准 FHIR R5 对应资源（院内质量点评事实）  
 > **聚合类型**：实体聚合（单表）  
-> **版本**：v1.0.0 · **日期**：2026-08-29
+> **版本**：v1.0.1 · **日期**：2026-11-27
 
 ---
 
@@ -26,7 +26,7 @@
 
 | 类型 | 说明 |
 |---|---|
-| 门诊处方查看 | 已发药方可点评；列表展示点评状态/结果；详情展示点评字段 |
+| 门诊处方查看 | 门诊已签发方可点评（与收费/发药态无关）；列表展示点评状态/结果；详情展示点评字段 |
 | 发药完成自动点评 | 操作员勾选开关时，发药成功后自动写入「已点评 + 合理」 |
 | 处方点评记录 | 按状态/时间/是否合理/点评人等查询有效点评并导出 |
 
@@ -37,7 +37,7 @@
 | 事实锚点 | 门诊药品申请方（`prescription_no`） | 点评行（自有 `bus_no`=PRV 日序） | 门诊处方查看、点评记录页、导出口径 |
 | 发药 | 发药完成编排（应用层）可选调用写侧 | 不改发放状态 | — |
 
-**边界**：本聚合**不**校验是否已发药（由应用层 Gate）；**不**写 `MedicationRequest` / `MedicationDispense`。
+**边界**：本聚合**不**校验收费/发药态（由应用层 Gate 仅校验可评方存在）；**不**写 `MedicationRequest` / `MedicationDispense`。
 
 ---
 
@@ -177,9 +177,11 @@
 | 方法 | 说明 | 用于 |
 |---|---|---|
 | `findActiveByPrescriptionNo(String prescriptionNo)` | 按处方号查有效点评；无则空 | 详情点评块、撤销前定位 |
+| `listActivePrescriptionNos(Boolean reasonableFlag)` | 列出有效点评处方号；可按是否合理收窄 | 门诊处方查看点评态筛 Pre |
 | `mapActiveByPrescriptionNos(List<String> prescriptionNos)` | 批量处方号 → 有效点评 Map | 门诊处方查看列表 enrichment |
 | `getById(Long id)` | 按主键强加载有效点评；无则业务异常 | 点评记录详情入口 |
-| `pageReviews(PrescriptionReviewPageQuery query, Pageable pageable)` | 有效点评分页；条件含状态/时间窗/是否合理/点评人/处方号关键字 | 点评记录页、导出同源查询 |
+| `pageReviews(PrescriptionReviewPageQuery query, Pageable pageable)` | 有效点评分页；条件含状态/时间窗/是否合理/点评人/关键字/方号 IN | 点评记录页、导出同源查询 |
+| `listMatchingPrescriptionNos(PrescriptionReviewPageQuery query)` | 与 `pageReviews` 同源条件列出去重处方号（不分页）；供应用层随机抽样本 | IF-PRV-02/03 随机抽取 Pre |
 
 > 默认过滤 `is_deleted=false`；分页未指定排序时默认 `reviewed_at DESC`。
 
@@ -202,7 +204,7 @@
 | 协作方 | 关系 | 说明 |
 |---|---|---|
 | MedicationRequest | 上游锚点（只读引用） | 以 `prescription_no` 关联；本聚合不改药嘱；`bus_no` 为本聚合自号 |
-| MedicationDispense | 应用层协作 | 「仅已发药可评 / 发药后自动评」由 AS 编排，本聚合不读发放表 |
+| MedicationDispense | 应用层协作 | 人工可评与发药态解耦；「发药后自动评」由 AS 编排，本聚合不读发放表 |
 | Practitioner | 引用 | `reviewer_id` |
 
 ---
@@ -253,4 +255,5 @@
 | `mapActiveByPrescriptionNos` |
 | `getById` |
 | `pageReviews` |
+| `listMatchingPrescriptionNos` |
 

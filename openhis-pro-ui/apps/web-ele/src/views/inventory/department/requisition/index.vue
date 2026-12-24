@@ -1,4 +1,4 @@
-<!-- 科室药房请领单：工作站 + 侧栏卡片队列 + 明细。 -->
+<!-- 绉戝鑽埧璇烽鍗曪細宸ヤ綔绔?+ 渚ф爮鍗＄墖闃熷垪 + 鏄庣粏銆?-->
 <script lang="ts" setup>
 import type { ApiOptionItem } from '#/types/api-response';
 
@@ -53,7 +53,7 @@ const listKeywordModel = computed({
   },
 });
 
-const tableForm = ref<{ purposeLocationId?: number | string }>({
+const tableForm = ref<{ purposeLocationId?: number | string; locationStoreId?: number | string; }>({
   purposeLocationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
 
@@ -132,6 +132,7 @@ async function getList() {
       purposeLocationId: normalizeSidebarLocationFilterValue(tableForm.value.purposeLocationId),
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
+      locationStoreId: tableForm.value.locationStoreId,
       applyTimeEnd: dr?.[1],
     });
     orderList.value = [
@@ -160,7 +161,7 @@ function handleAdd() {
 function handleOrderClick(order: Record<string, unknown>) {
   selectedOrder.value = order;
   if (order._draft) {
-    // 切回草稿由主区 sync 恢复缓存；勿 bump resetKey，否则会冲掉恢复内容
+    // 鍒囧洖鑽夌鐢变富鍖?sync 鎭㈠缂撳瓨锛涘嬁 bump resetKey锛屽惁鍒欎細鍐叉帀鎭㈠鍐呭
     return;
   }
   isAddDisabled.value = false;
@@ -226,6 +227,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:location-id="tableForm.purposeLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :add-disabled="isAddDisabled"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"

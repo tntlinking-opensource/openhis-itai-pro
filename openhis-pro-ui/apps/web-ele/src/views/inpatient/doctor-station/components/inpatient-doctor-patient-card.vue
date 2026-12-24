@@ -25,6 +25,7 @@ const emit = defineEmits<{
 
 const cardPatient = computed(() => mapInpatientDoctorStationPatientToCardPayload(props.patient));
 
+/** 点选卡片：抛给队列父级 */
 function handleSelect(_card: PatientCardPatient) {
   emit('select', props.patient);
 }
@@ -33,6 +34,7 @@ function handleSelect(_card: PatientCardPatient) {
 <template>
   <PatientCard
     variant="doctor"
+    density="compact"
     :patient="cardPatient"
     :selected="selected"
     @select="handleSelect"

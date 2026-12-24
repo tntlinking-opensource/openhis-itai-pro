@@ -556,6 +556,7 @@ List<ReturnMedicineDetailRowDto> mapToReturnMedicineDetailRows(List<ReturnMedici
 
 | 版本 | 日期 | 摘要 |
 |------|------|------|
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v1.6 | 2026-08-20 | **IF-PHA-02-04**：`recordReturnInLines` 对冲行新 `bus_no` 时按拷贝 `trace_no` 回落未回冲 OUT（对齐 AS v1.8 / DD §5） |
 | v1.5 | 2026-08-19 | **IF-PHA-02-04**：库存回补增量明确 **操作单位→拆零（五类）**；对齐 **AS v1.7 BR-PHA-034** / 门诊发药 **BR-OPP-017** |
 | v1.4 | 2026-07-31 | **IF-PHA-02-02**：队列回填 `contractDisplay`（`EncounterContractDisplayAssembler`，与发药/医生站卡片同口径） |

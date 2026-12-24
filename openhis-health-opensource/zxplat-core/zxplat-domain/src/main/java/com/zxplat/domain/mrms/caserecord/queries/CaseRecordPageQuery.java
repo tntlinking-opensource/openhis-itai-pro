@@ -61,12 +61,19 @@ public class CaseRecordPageQuery extends AbstractPageQuery {
     private String chsUploadStatusCode;
 
     /**
-     * 结算上传状态（二期占位：本期 QueryService 接收但不下推过滤）。
+     * 结算上传状态（主档 {@code settle_upload_status_code}）。
+     * {@code none}/{@code 0}=未上传；{@code 1}=已传未提交；{@code 2}=已提交。
      */
     private String settleUploadStatus;
 
     /**
-     * 是否已结算（二期占位：本期 QueryService 接收但不下推过滤）。
+     * 是否已结算（列表筛选码；领域层改由 {@link #encounterStatusEnumIn} 下推就诊状态）。
      */
     private String settledCode;
+
+    /**
+     * 就诊 {@code adm_encounter.status_enum} IN 过滤（由应用层按「是否结算/出院」解析后下推）。
+     * 空则不过滤。
+     */
+    private List<String> encounterStatusEnumIn;
 }

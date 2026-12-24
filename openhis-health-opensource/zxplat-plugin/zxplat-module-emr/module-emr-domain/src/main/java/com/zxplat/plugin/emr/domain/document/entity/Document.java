@@ -51,7 +51,7 @@ public class Document extends BaseAuditedEntity implements IMultiTenant {
     private String title;
 
     /**
-     * 文档正文内容，Tiptap/ProseMirror JSON。
+     * 文档正文 JSON：Canvas 信封（engine=canvas-editor）。
      * PostgreSQL 建议使用 JSONB 或 TEXT 存储。
      */
     @Column(name = "content", columnDefinition = "TEXT")

@@ -149,6 +149,8 @@ public class MedicationCatalogImportConceptEnsureService {
             TerminologyCodeSystemNameConstants.METHOD_CODE);
         terminologyOptionLoader.evict(
             TerminologyCodeSystemNameConstants.DOSE_FORM_CODE);
+        terminologyOptionLoader.evict(
+            TerminologyCodeSystemNameConstants.FIN_TYPE_CODE);
         index.load();
     }
 
@@ -174,6 +176,8 @@ public class MedicationCatalogImportConceptEnsureService {
             this.collectOne(missing, index, MedicationCatalogImportTerminologyIndex.DICT_DDD_UNIT, row.getDddUnit());
             this.collectOne(missing, index, MedicationCatalogImportTerminologyIndex.DICT_METHOD, row.getMethod());
             this.collectOne(missing, index, MedicationCatalogImportTerminologyIndex.DICT_DOSE_FORM, row.getDoseForm());
+            // 财务类型：院点迁移常见蒙药费/藏药费等，缺失时导入前自动建概念
+            this.collectOne(missing, index, MedicationCatalogImportTerminologyIndex.DICT_FIN_TYPE, row.getFinType());
         }
         return missing;
     }
@@ -324,6 +328,9 @@ public class MedicationCatalogImportConceptEnsureService {
         }
         if (MedicationCatalogImportTerminologyIndex.DICT_DOSE_FORM.equals(dictKey)) {
             return TerminologyCodeSystemNameConstants.DOSE_FORM_CODE;
+        }
+        if (MedicationCatalogImportTerminologyIndex.DICT_FIN_TYPE.equals(dictKey)) {
+            return TerminologyCodeSystemNameConstants.FIN_TYPE_CODE;
         }
         return null;
     }

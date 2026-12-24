@@ -60,7 +60,20 @@ public class UnionPayBpcAppService {
         if (command != null) {
             paymentId = command.getPaymentId();
         }
-        if (paymentStatusLookup.hasActiveInsurancePreSettle(TenantUtils.getCurrentTenantId(), paymentId)) {
+        Long tenantId = TenantUtils.getCurrentTenantId();
+        // Gate：整单撤销后草稿非 DRAFT，禁止旧单再扫（须重新挂号）
+        if (paymentId != null && !paymentStatusLookup.isDraftPayment(tenantId, paymentId)) {
+            throw new BusinessException(
+                "BPC_PAYMENT_NOT_DRAFT",
+                "支付草稿已作废，请重新挂号后再扫码");
+        }
+        // Gate：医保已冲正（REVOKED）且无可复用正式结算 → 禁止同草稿二次扫码
+        if (paymentStatusLookup.isClinicInsuranceRevokedBlockingScan(tenantId, paymentId)) {
+            throw new BusinessException(
+                "BPC_INSURANCE_REVOKED",
+                "医保结算已冲正，本单不可再扫码，请重新挂号");
+        }
+        if (paymentStatusLookup.hasActiveInsurancePreSettle(tenantId, paymentId)) {
             throw new BusinessException(
                 "BPC_INSURANCE_BEFORE_SCAN",
                 "医保结算尚未完成，请先完成医保结算再扫码，勿重复扫码");

@@ -11,11 +11,16 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 /**
- * AS-IP-DOR-012 请求：ToggleAnesthesiaNest。
+ * AS-IP-DOR-012 请求：ToggleAnesthesiaNest（已废弃）。
+ *
+ * <p>手术侧不再勾选嵌套麻醉；请在麻醉申请中选择「关联手术」。服务端对该 IF 一律拒绝。</p>
+ *
+ * @deprecated 仅麻醉→手术单向关联
  */
+@Deprecated
 @Data
 @Accessors(chain = true)
-@Schema(description = "ToggleAnesthesiaNestRequest")
+@Schema(description = "ToggleAnesthesiaNestRequest（已废弃）")
 public class ToggleAnesthesiaNestRequest {
 
     /** 就诊标识。 */
@@ -27,7 +32,7 @@ public class ToggleAnesthesiaNestRequest {
     @Schema(description = "手术申请单号", requiredMode = Schema.RequiredMode.REQUIRED)
     private String surgeryPrescriptionNo;
 
-    /** 是否勾选。 */
+    /** 是否勾选（已废弃，任意值均拒绝）。 */
     @Schema(description = "是否勾选嵌套麻醉", requiredMode = Schema.RequiredMode.REQUIRED)
     private Boolean enabled;
 }

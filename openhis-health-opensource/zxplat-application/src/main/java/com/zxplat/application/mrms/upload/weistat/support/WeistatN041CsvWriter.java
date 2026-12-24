@@ -4,8 +4,6 @@
  */
 package com.zxplat.application.mrms.upload.weistat.support;
 
-import com.zxplat.application.mrms.upload.weistat.WeistatN041Columns;
-import com.zxplat.application.mrms.upload.weistat.WeistatN041Constants;
 import com.zxplat.framework.core.application.util.StringUtils;
 
 import java.nio.charset.Charset;
@@ -13,10 +11,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 卫统 N041 CSV 写出（GBK、逗号分隔、RFC 式引号转义、{@code \r\n} 行尾）。
+ * 卫统 N041 CSV 写出（UTF-8、逗号分隔、RFC 式引号转义、{@code \r\n} 行尾）。
  *
- * <p>编码对齐国基 HQMS 写出与中文 Windows Excel 默认打开码页；勿用无 BOM 的 UTF-8，
- * 否则 Excel 按 GBK 误读会产生乱码，并可能把 UTF-8 多字节误当成逗号导致错列。</p>
+ * <p>编码对齐国基老 EMR N041 导出（{@code getBytes("UTF-8")}），供卫统直报识别机构名/汇总户；
+ * 无 BOM。Excel 双击可能乱码，但不影响直报导入；HQMS 管道仍用 GBK。</p>
  */
 public final class WeistatN041CsvWriter {
 
@@ -24,7 +22,7 @@ public final class WeistatN041CsvWriter {
 
     private static final String ROW_SEP = "\r\n";
 
-    /** 卫统 CSV 文件编码（GBK）。 */
+    /** 卫统 CSV 文件编码（UTF-8，无 BOM）。 */
     private static final Charset CSV_CHARSET = Charset.forName(WeistatN041Constants.CSV_CHARSET_NAME);
 
     /** 禁止实例化。 */
@@ -35,7 +33,7 @@ public final class WeistatN041CsvWriter {
      * 将多行 Map（键=列名）写成 CSV 字节。
      *
      * @param rows 导出行；每行须含 {@link WeistatN041Columns#ORDERED} 各键（缺则空）
-     * @return GBK CSV 字节
+     * @return UTF-8 CSV 字节（无 BOM）
      */
     public static byte[] write(List<Map<String, String>> rows) {
         StringBuilder buf = new StringBuilder(4096);

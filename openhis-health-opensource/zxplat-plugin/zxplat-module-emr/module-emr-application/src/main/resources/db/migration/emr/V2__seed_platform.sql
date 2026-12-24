@@ -1,5 +1,4 @@
--- 平台基础种子：文书类型 + 通用元数据 + 病程简易模板（日常/上级查房）
--- 门诊/入院/首次病程/朝阳住院模板见 V4、V5；告知书见 V3。
+-- 平台基础种子：文书类型 + 通用元数据（模板正文以库内 canvas 维护，不再种子 Tiptap JSON）
 
 INSERT INTO emr_document_type (
     id, code, name, default_template_id, is_enabled, sort_order, category_code,
@@ -27,39 +26,30 @@ INSERT INTO emr_metadata_field_def (
 (323100000000000011, 'printTime',        '打印时间', 'string', FALSE, 'SYSTEM',    'system.printedAt',         'NONE',    14, TRUE, TIMESTAMP '2026-07-26 00:00:00+00', FALSE, 1, 1),
 (323100000000000012, 'primaryDiagnosis', '主诊断',   'string', FALSE, 'DIAGNOSIS', 'diagnosis.primaryDisplay', 'NONE',    15, TRUE, TIMESTAMP '2026-07-26 00:00:00+00', FALSE, 1, 1);
 
-INSERT INTO emr_template (
-    id, name, code, document_type_code, scope_level, encounter_class_code,
-    content, is_enabled, created_at, is_deleted, tenant_id, created_by
+-- 历史 Tiptap 病程模板种子已删除；模板以库内 canvas 正文为准。
+
+-- from V6__medcasno_and_idcard_unmask.sql
+-- 病案号元数据（与病历号 medicalRecordNo / 住院号 inpatientNo 分离）；证件号病历展示不去敏。
+
+INSERT INTO emr_metadata_field_def (
+    id, field_key, label, data_type, editable_default, value_source, source_path,
+    mask_rule, sort_order, is_enabled, created_at, is_deleted, tenant_id, created_by
 ) VALUES
-(
-    323100000000000203,
-    '日常病程记录',
-    'PN_DAILY',
-    'PROGRESS_NOTE',
-    'HOSPITAL',
-    'IMP',
-    $tpl_pn_daily$
-{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"病程记录"}]},{"type":"paragraph","content":[{"type":"text","text":"病情变化："}]},{"type":"paragraph","content":[{"type":"text","text":"诊疗措施："}]}]}
-$tpl_pn_daily$,
-    TRUE,
-    TIMESTAMP '2026-07-26 00:00:00+00',
-    FALSE,
-    1,
-    1
-),
-(
-    323100000000000204,
-    '上级医师查房记录',
-    'PN_SENIOR',
-    'PROGRESS_NOTE',
-    'HOSPITAL',
-    'IMP',
-    $tpl_pn_senior$
-{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"上级医师查房记录"}]},{"type":"paragraph","content":[{"type":"text","text":"查房意见："}]},{"type":"paragraph","content":[{"type":"text","text":"诊疗调整："}]}]}
-$tpl_pn_senior$,
-    TRUE,
-    TIMESTAMP '2026-07-26 00:00:00+00',
-    FALSE,
-    1,
-    1
-);
+(323100000000000040, 'medcasno', '病案号', 'string', FALSE, 'ENCOUNTER', 'encounter.medcasno',
+ 'NONE', 9, TRUE, TIMESTAMP '2026-10-25 00:00:00+00', FALSE, 1, 1)
+ON CONFLICT (id) DO UPDATE SET
+    field_key = EXCLUDED.field_key,
+    label = EXCLUDED.label,
+    value_source = EXCLUDED.value_source,
+    source_path = EXCLUDED.source_path,
+    mask_rule = EXCLUDED.mask_rule,
+    sort_order = EXCLUDED.sort_order,
+    is_enabled = EXCLUDED.is_enabled,
+    is_deleted = FALSE;
+
+UPDATE emr_metadata_field_def
+SET mask_rule = 'NONE',
+    updated_at = NOW()
+WHERE field_key = 'idCard'
+  AND COALESCE(is_deleted, FALSE) = FALSE
+  AND mask_rule IS DISTINCT FROM 'NONE';

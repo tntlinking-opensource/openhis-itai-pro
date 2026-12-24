@@ -27,7 +27,7 @@ public interface InpatientFeeDetailReportConstants {
     /**
      * 明细行合并模式：不合并（按收费行原样展示）。
      *
-     * <p>空/null 与本值等价：就诊块内保持逐行。</p>
+     * <p>须显式传本值才逐行；空/null 默认走 {@link #LINE_MERGE_MODE_BY_DEFINITION}（BR-RPT-IFD-007）。</p>
      */
     String LINE_MERGE_MODE_LINE = "LINE";
 
@@ -39,6 +39,11 @@ public interface InpatientFeeDetailReportConstants {
      * 仅合并当前页/当前扫描批的块内行，不做全窗物化后再并。不同产品（如静脉输液主项与第2瓶加收）仍分行。</p>
      */
     String LINE_MERGE_MODE_BY_DEFINITION = "BY_DEFINITION";
+
+    /**
+     * 明细行合并默认模式：按患者就诊块内同产品品规净合计（住院费用行极多，禁止默认逐条铺开）。
+     */
+    String DEFAULT_LINE_MERGE_MODE = LINE_MERGE_MODE_BY_DEFINITION;
 
     /** 默认分页大小（就诊块数/页）。 */
     int DEFAULT_PAGE_SIZE = 10;
@@ -62,7 +67,7 @@ public interface InpatientFeeDetailReportConstants {
     String SETTLEMENT_STATUS_PENDING_LABEL = "待结算";
 
     /** 导出行数上限。 */
-    int EXPORT_MAX_ROWS = 50000;
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** 导出 xlsx MIME 类型。 */
     String EXPORT_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

@@ -91,7 +91,7 @@ public class TcmRxLineDto {
     @Schema(description = "行级费用性质/合同主键")
     private Long contractId;
 
-    /** 行级费用性质展示文案（合同分类：自费/医保等）。 */
-    @Schema(description = "行级费用性质展示文案")
+    /** 行级费用性质展示文案（优先合同名，如「国家医保」）。 */
+    @Schema(description = "行级费用性质展示文案（合同名）")
     private String feeNatureText;
 }

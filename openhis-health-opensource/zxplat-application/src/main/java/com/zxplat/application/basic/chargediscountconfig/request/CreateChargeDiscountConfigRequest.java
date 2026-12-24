@@ -10,11 +10,26 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * 新增收费折扣配置请求（IF-CDC-03；大类/单项互斥，折扣率可选）。
+ * 新增收费折扣配置请求（IF-CDC-03）：套餐 + 方案 + 大类/单项命中键。
  */
 @Getter
 @Setter
 public class CreateChargeDiscountConfigRequest {
+
+    /**
+     * 折扣套餐业务编号；空则应用层按 CDC 序号生成。
+     */
+    private String busNo;
+
+    /**
+     * 折扣套餐名称（必填）。
+     */
+    private String packageName;
+
+    /**
+     * 套餐方案 code（FIXED_RATE / FREE_RATE / FIXED_AMOUNT / FREE_AMOUNT）。
+     */
+    private String schemeEnum;
 
     /**
      * 产品定义表名（三大目录之一，必填）。
@@ -32,9 +47,14 @@ public class CreateChargeDiscountConfigRequest {
     private Long productId;
 
     /**
-     * 折扣率 (0,1]；空表示款员定率（BR-CDC-003）。
+     * 折扣率 (0,1]；仅固定折扣必填。
      */
     private BigDecimal discountRate;
+
+    /**
+     * 优惠金额；仅固定金额必填且 &gt;0。
+     */
+    private BigDecimal discountAmount;
 
     /**
      * 备注。

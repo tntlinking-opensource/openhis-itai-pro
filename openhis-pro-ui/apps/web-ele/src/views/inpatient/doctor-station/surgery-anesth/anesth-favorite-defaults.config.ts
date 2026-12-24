@@ -1,8 +1,8 @@
 /**
  * 麻醉申请常用的院点预置。
  *
- * 主线为空。国基在
- * `projects/project-H22010202493/overrides/views/inpatient/doctor-station/surgery-anesth/anesth-favorite-defaults.config.ts`
+ * 主线为空。院点在
+ * `projects/project-H\{code\}/overrides/…`
  * 写入默认编码和顺序。
  *
  * 须以 `#/views/inpatient/doctor-station/surgery-anesth/anesth-favorite-defaults.config` 导入，

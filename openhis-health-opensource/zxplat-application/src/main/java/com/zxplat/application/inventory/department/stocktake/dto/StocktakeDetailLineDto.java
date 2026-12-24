@@ -64,12 +64,16 @@ public class StocktakeDetailLineDto {
     @Schema(description = "效期 expirationDate")
     private LocalDateTime expirationDate;
 
-    /** 计量单位 unitCode。 */
-    @Schema(description = "计量单位 unitCode")
+    /** 操作单位编码（录入/展示单位；数量字段为拆零量，前端按本码回显）。 */
+    @Schema(description = "操作单位编码（录入/展示单位；数量字段为拆零量，前端按本码回显）")
     private String unitCode;
 
-    /** 账面数量 bookQuantity。 */
-    @Schema(description = "账面数量 bookQuantity")
+    /**
+     * 盘时账面数量（拆零量展示）。
+     *
+     * <p>详情由已落库实盘 − 盈亏反推，非实时库存；选品录入阶段由前端取当时账面作对照。</p>
+     */
+    @Schema(description = "盘时账面数量 bookQuantity（详情=实盘−盈亏）")
     private BigDecimal bookQuantity;
 
     /** 盈亏数量 profitLossQuantity。 */
@@ -101,6 +105,24 @@ public class StocktakeDetailLineDto {
     /** 业务发生时间 occurrenceTime。 */
     @Schema(description = "业务发生时间 occurrenceTime")
     private LocalDateTime occurrenceTime;
+
+    /** 源货位 sourceLocationStoreId（只读展示）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId（只读）")
+    private Long sourceLocationStoreId;
+
+    /** 源货位名称 sourceLocationStoreName。 */
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    private String sourceLocationStoreName;
+
+    /** 目的货位 purposeLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
+    /** 目的货位名称 purposeLocationStoreName。 */
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    private String purposeLocationStoreName;
 
     /** 产品目录 productCatalog。 */
     @Schema(description = "产品目录 productCatalog")

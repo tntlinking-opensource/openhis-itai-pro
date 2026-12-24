@@ -62,10 +62,17 @@ public class OpInsurancePreSettleGroupDto {
     /**
      * 家庭共济支付金额（2206 {@code acct_mulaid_pay}）。
      *
-     * <p>仅收银展示；是 {@link #acctPay} 中的共济分项。</p>
+     * <p>仅收银展示；是 {@link #acctPay} 中的共济分项。
+     * 内蒙古 V1.34：含省内共济 + 跨省共济；跨省分项见 {@link #wltAcctMulaidPay}。</p>
      */
     @Schema(description = "家庭共济支付")
     private BigDecimal acctMulaidPay;
+    /** 医保钱包支出（exp_content.wltPay）。 */
+    @Schema(description = "医保钱包支出")
+    private BigDecimal wltPay;
+    /** 跨省共济支出（exp_content.wltAcctMulaidPay）。 */
+    @Schema(description = "跨省共济支出")
+    private BigDecimal wltAcctMulaidPay;
     /** 个人现金支付金额（混合结算患者应付）。 */
     @Schema(description = "个人现金")
     private BigDecimal psnCashPay;

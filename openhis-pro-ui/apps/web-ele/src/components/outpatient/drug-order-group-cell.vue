@@ -138,7 +138,7 @@ const normalizedItems = computed(() => {
   line-height: 1.4;
   padding-left: 12px;
   padding-bottom: 4px;
-  border-bottom: 1px dashed #cbd5e1;
+  border-bottom: 1px dashed #b0b5bf;
 }
 
 .group-drug-list::before {
@@ -148,7 +148,7 @@ const normalizedItems = computed(() => {
   top: 0;
   bottom: 0;
   width: 0;
-  border-left: 1px solid #94a3b8;
+  border-left: 1px solid #b0b5bf;
 }
 
 .group-drug-list::after {
@@ -157,7 +157,7 @@ const normalizedItems = computed(() => {
   left: 0;
   top: 0;
   width: 10px;
-  border-top: 1px solid #94a3b8;
+  border-top: 1px solid #b0b5bf;
 }
 
 .group-drug-line:last-child::after {
@@ -166,7 +166,7 @@ const normalizedItems = computed(() => {
   left: -12px;
   bottom: -5px;
   width: 10px;
-  border-bottom: 1px solid #94a3b8;
+  border-bottom: 1px solid #b0b5bf;
 }
 
 .group-drug-line {
@@ -177,16 +177,16 @@ const normalizedItems = computed(() => {
   position: relative;
 }
 
-/* 成组每行：建议在 #line 内使用 class="drug-main-text" / "group-drug-dose" */
+/* 成组每行：主名/剂量一级文本色，≥13（色彩浅色禁区） */
 .group-drug-line :deep(.drug-main-text) {
-  color: #111827;
+  color: var(--el-text-color-primary);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .group-drug-line :deep(.group-drug-dose) {
-  color: #475569;
-  font-size: 12px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
 }
 
 .drug-main-row {
@@ -195,26 +195,26 @@ const normalizedItems = computed(() => {
 }
 
 .drug-main-row :deep(.drug-main-text) {
-  color: #111827;
+  color: var(--el-text-color-primary);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .drug-main-row :deep(.group-drug-dose) {
-  color: #475569;
-  font-size: 12px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
 }
 
 .drug-main-text {
-  color: #111827;
+  color: var(--el-text-color-primary);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .group-drug-shared {
   margin-top: 2px;
-  color: #2563eb;
-  font-size: 12px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
 }
 
 .normal-content-cell {
@@ -224,28 +224,28 @@ const normalizedItems = computed(() => {
 }
 
 .normal-drug-shared {
-  border-top: 1px dashed #cbd5e1;
-  padding-top: 3px;
-  color: #2563eb;
-  font-size: 12px;
+  border-top: 1px dashed #b0b5bf;
+  padding-top: 4px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
 }
 
-/* #fallback 内容渲染在父级作用域，用 :deep 保证与原先 AdviceDrugContentCell 视觉一致 */
+/* #fallback：与结构化行同字色字号 */
 .normal-content-cell--fallback :deep(.drug-main-text) {
-  color: #111827;
+  color: var(--el-text-color-primary);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .normal-content-cell--fallback :deep(.group-drug-dose) {
-  color: #475569;
-  font-size: 12px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
 }
 
 .normal-content-cell--fallback :deep(.normal-drug-shared) {
-  border-top: 1px dashed #cbd5e1;
-  padding-top: 3px;
-  color: #2563eb;
-  font-size: 12px;
+  border-top: 1px dashed #b0b5bf;
+  padding-top: 4px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
 }
 </style>

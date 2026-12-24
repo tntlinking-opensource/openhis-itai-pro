@@ -7,6 +7,7 @@ package com.zxplat.application.inpatient.pharmacy.summarydispense.request;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.dto.SummaryDispenseTraceLineSubmitDto;
+import com.zxplat.application.inpatient.pharmacy.summarydispense.dto.SummaryPatientTraceLineSubmitDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
@@ -37,7 +38,14 @@ public class DispenseSummaryMedicationsRequest {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long preparerPractitionerId;
 
-    /** 核发时补录/覆盖追溯码（可选）。 */
-    @Schema(description = "核发时补录或覆盖追溯码")
+    /** 核发时补录/覆盖供应行追溯码（可选，整行码池）。 */
+    @Schema(description = "核发时补录或覆盖供应行追溯码")
     private List<SummaryDispenseTraceLineSubmitDto> traceLines;
+
+    /**
+     * 摆药按患者扫码（可选）。
+     * 有值时核发后写入对应发放行，并按患者行数量出库；同药不再按供应行整量重复出库。
+     */
+    @Schema(description = "摆药按患者发放行追溯码")
+    private List<SummaryPatientTraceLineSubmitDto> patientTraceLines;
 }

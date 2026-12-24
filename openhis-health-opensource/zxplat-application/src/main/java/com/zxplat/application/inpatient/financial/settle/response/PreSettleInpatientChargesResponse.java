@@ -7,6 +7,7 @@ package com.zxplat.application.inpatient.financial.settle.response;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.application.inpatient.financial.settle.dto.InpatientPrepayRefundPlanItemDto;
+import com.zxplat.application.inpatient.financial.settle.dto.InpatientPreSettleLineEstimateDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import lombok.experimental.Accessors;
@@ -94,9 +95,29 @@ public class PreSettleInpatientChargesResponse {
     @Schema(description = "医保基金支付")
     private BigDecimal ybFundPaySumamt;
 
-    /** 医保个人账户支付。 */
-    @Schema(description = "医保个人账户支付")
+    /**
+     * 本次医保个账支出（2303 {@code acct_pay}，含共济）。
+     *
+     * <p>不是账户余额；共济分项见 {@link #ybAcctMulaidPay}。</p>
+     */
+    @Schema(description = "本次医保个账支出（含共济）")
     private BigDecimal ybAcctPay;
+
+    /**
+     * 家庭共济支出（2303 {@code acct_mulaid_pay}）。
+     *
+     * <p>只读展示；已含在 {@link #ybAcctPay} 内，不参与本地应收重算。</p>
+     */
+    @Schema(description = "家庭共济支出")
+    private BigDecimal ybAcctMulaidPay;
+
+    /**
+     * 医保个账余额（支付前本人账户）。
+     *
+     * <p>2303 {@code balc} 为试算后剩余，本字段加回本人本次支出，避免与「本次支出」混淆。</p>
+     */
+    @Schema(description = "医保个账余额（支付前）")
+    private BigDecimal ybBalc;
 
     /** 医保个人现金支付。 */
     @Schema(description = "医保个人现金支付")
@@ -122,6 +143,94 @@ public class PreSettleInpatientChargesResponse {
     @Schema(description = "公务员标志")
     private String ybCvlservFlag;
 
+    /**
+     * 企业补充医疗保险基金支出（2303 {@code hifes_pay}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "企业补充医疗保险基金支出")
+    private BigDecimal ybHifesPay;
+
+    /**
+     * 居民大病保险资金支出（2303 {@code hifmi_pay}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "居民大病保险资金支出")
+    private BigDecimal ybHifmiPay;
+
+    /**
+     * 职工大额医疗费用补助基金支出（2303 {@code hifob_pay}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "职工大额医疗费用补助基金支出")
+    private BigDecimal ybHifobPay;
+
+    /**
+     * 医疗救助基金支出（2303 {@code maf_pay}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "医疗救助基金支出")
+    private BigDecimal ybMafPay;
+
+    /**
+     * 伤残人员医疗保障基金支出（2303 {@code hifdm_pay}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "伤残人员医疗保障基金支出")
+    private BigDecimal ybHifdmPay;
+
+    /**
+     * 全自费金额（2303 {@code fulamt_ownpay_amt}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "全自费金额")
+    private BigDecimal ybFulamtOwnpayAmt;
+
+    /**
+     * 超限价自费费用（2303 {@code overlmt_selfpay}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "超限价自费费用")
+    private BigDecimal ybOverlmtSelfpay;
+
+    /**
+     * 先行自付金额（2303 {@code preselfpay_amt}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "先行自付金额")
+    private BigDecimal ybPreselfpayAmt;
+
+    /**
+     * 符合政策范围金额（2303 {@code inscp_scp_amt}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "符合政策范围金额")
+    private BigDecimal ybInscpScpAmt;
+
+    /**
+     * 个人负担总金额（2303 {@code psn_part_amt}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "个人负担总金额")
+    private BigDecimal ybPsnPartAmt;
+
+    /**
+     * 医院负担金额（2303 {@code hosp_part_amt}）。
+     *
+     * <p>仅收银「报销详情」展示，不参与本地应收重算。</p>
+     */
+    @Schema(description = "医院负担金额")
+    private BigDecimal ybHospPartAmt;
+
     /** 医保预结算快照 ID。 */
     @Schema(description = "医保预结算快照 ID")
     @JsonSerialize(using = ToStringSerializer.class)
@@ -134,4 +243,12 @@ public class PreSettleInpatientChargesResponse {
     /** 结算模式：DISCHARGE_FULL | MID_SETTLE。 */
     @Schema(description = "结算模式：DISCHARGE_FULL | MID_SETTLE")
     private String settleMode;
+
+    /**
+     * 行级基金报销估算列表（2301 分割权重分摊 fund_pay；仅参考，权威以合计为准）。
+     *
+     * <p>按 chargeItemId 对齐收费明细；套餐多 feedetl 已在服务端聚合。</p>
+     */
+    @Schema(description = "行级基金报销估算列表（参考）")
+    private List<InpatientPreSettleLineEstimateDto> lineEstimates;
 }

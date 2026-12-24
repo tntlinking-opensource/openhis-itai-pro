@@ -73,9 +73,17 @@ public class InpatientSettleChargeLineDto {
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)
     private LocalDateTime occurrenceTime;
 
-    /** 费用来源可读文案（generate_source 展示）。 */
+    /** 费用来源可读文案（generate_source 展示；冲销留痕行为「冲销」，**BR-IP-STL-024**）。 */
     @Schema(description = "来源可读文案")
     private String sourceText;
+
+    /**
+     * 是否冲销留痕负向行（数量或金额为负；取消执行已核发 / 划价冲销等）。
+     *
+     * <p>收银台明细/确认窗据此标「冲销」，避免把轧净成对行误当成仍应收费用。</p>
+     */
+    @Schema(description = "是否冲销留痕负向行")
+    private Boolean offsetChargeLine;
 
     /** 收银台是否默认勾选本行。 */
     @Schema(description = "是否默认勾选", requiredMode = Schema.RequiredMode.REQUIRED)

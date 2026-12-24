@@ -14,12 +14,13 @@ export const overridesPreferences = defineOverridesPreferences({
     accessMode: 'mixed',
   },
   theme: {
-    builtinType: 'sky-blue',
-    colorPrimary: 'hsl(212 100% 45%)',
+    builtinType: 'ming-cyan',
+    colorPrimary: 'hsl(184 100% 23%)',
     radius: '0.25',
   },
   logo: {
-    source: import.meta.env.VITE_APP_LOGO,
+    /** 院点统一 ZX PNG（主线仍用闪电 favicon） */
+    source: '/zx-logo.png?v=3',
   },
   widget: {
     themeToggle: false,

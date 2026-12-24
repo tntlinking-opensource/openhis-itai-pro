@@ -28,7 +28,7 @@
 | **querysupport** | `application.financial.priceadjustment.support`：跨聚合读组装；**禁止** import `application.*` DTO |
 | **事务** | AppService **不**声明 `@Transactional`；`@AppService` 切面 + 领域单事务；IF-PRC-10/13/14 多 Cmd 须同事务 |
 | **操作人** | `operatorId` / `submitterId` / `approverId` 由 `CurrentPractitionerResolver` / 会话医务人员解析，**不经**普通业务 Request 代传（审批驳回解锁审计 `operatorId` 例外可走 Command） |
-| **操作科室** | 制单写路径 `org_id`、医疗服务选品过滤由 **`CurrentManagedOrganizationIdsResolver#requireSessionOrganizationUnitId`** 解析（**B.6.5**）；**禁止** Request 传 `orgId`。**IF-PRC-02 列表不按科室收窄**（Query.`orgId=null`）；`statusEnum` 可选，前端默认不传 |
+| **操作科室** | 制单写路径 `org_id`、医疗服务选品过滤由 **`CurrentManagedOrganizationIdsResolver#requireSessionOrganizationUnitId`** 解析（**B.6.5**）；**禁止** Request 传 `orgId`。**IF-PRC-02 列表不按科室收窄**（Query.`orgId=null`）；`statusEnum` 可选，前端默认不传时 **`excludeStatusEnums=[deprecated]`** |
 
 ---
 
@@ -220,15 +220,15 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/custom/priceadjustm
 
 | HTTP | `POST loadLogisticsSnapshot` |
 | Request | `itemTable`；`itemIds[]` |
-| Response | `rows[]`：与 `SavePriceAdjustmentDraftCommand.DetailLine` 同构 + 展示字段 |
-| 读链 | `PriceAdjustmentLogisticsSnapshotAssembler#assemble` → InventoryItem QS + ChargeItemDefinition QS |
+| Response | `rows[]`：与 `SavePriceAdjustmentDraftCommand.DetailLine` 同构 + 展示字段；`quantity` 为**包装量** |
+| 读链 | `PriceAdjustmentLogisticsSnapshotAssembler#assemble` → InventoryItem QS（拆零）+ `PriceAdjustmentPackageQuantitySupport`（÷`packageUnitRatio`）+ ChargeItemDefinition QS（每包装调前价） |
 
 ### 3.6 IF-PRC-02 列表（对齐进货单 IF-WHS-IN-02）
 
 | 项 | 内容 |
 | --- | --- |
 | **HTTP** | `POST pageDocuments` |
-| **Request** | `statusEnum`（可选，前端默认不传=全状态）；`startDate`/`endDate` 或 `submitTimeFrom`/`submitTimeTo`（与进货单时刻窗映射一致）；`keyword`（单号）；分页；**`orgId` 不入 Request**；应用层会话 Gate 后 Query.`orgId=null`（不收窄科室） |
+| **Request** | `statusEnum`（可选；前端默认不传 → AppService 写 `excludeStatusEnums=[deprecated]`）；`startDate`/`endDate` 或 `submitTimeFrom`/`submitTimeTo`（与进货单时刻窗映射一致）；`keyword`（单号）；分页；**`orgId` 不入 Request**；应用层会话 Gate 后 Query.`orgId=null`（不收窄科室） |
 | **领域读链** | `countDistinctBusNo(query)` → `listDistinctBusNoPage(query)` → `listLinesByBusNosWithFilter(query, busNos)` → 应用层按 `bus_no` 聚合 + enrich |
 | **时刻键** | 过滤/排序：`COALESCE(submit_time, adjustment_time)`；展示分列：制单 `adjustment_time`、申请 `submit_time`、审批 `approve_time` |
 | **Query 类** | `PriceAdjustmentDocumentListQuery`（继承 `AbstractPageQuery`） |
@@ -239,7 +239,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/custom/priceadjustm
 | --- | --- | --- | --- |
 | IF-PRC-01 | `init` | 读 | 枚举 + `TenantOptionLoader`（**不下发**科室下拉） |
 | IF-PRC-02 | `pageDocuments` | 读 | `countDistinctBusNo` + `listDistinctBusNoPage` + `listLinesByBusNosWithFilter` |
-| IF-PRC-03 | `getDocument` | 读 | `getDocumentByBusNo` + enrich（`itemCode`/`specification`/`manufacturer`/`categoryCodeDictText`/`unitName`）+ 可选 `sumImpactByBusNo`；子表 `details` 含批号影响 |
+| IF-PRC-03 | `getDocument` | 读 | `getDocumentByBusNo` + enrich（含库房名，**仅药/耗**）+ `sumImpactByBusNo`；药/耗子表库房+批号细行；**诊疗无 location** |
 | IF-PRC-04 | `searchAdjustableItems` | 读 | `ProductDefinitionCatalogPageLoader` + `ChargeItemDefinitionQueryService` 目录当前价；医疗服务 Tab 按会话 `orgId` 过滤 |
 | IF-PRC-06 | `loadClinicalOldPrice` | 读 | `ChargeItemDefinitionQueryService` · SALE |
 | IF-PRC-07 | `previewSubmitLocks` | 读 | `PriceAdjustmentLockPreviewLoader` |
@@ -267,7 +267,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/custom/priceadjustm
 | `manufacturer` | String | 厂家/产地（物流） |
 | `categoryCodeDictText` | String | 项目种类展示名 |
 | `unitName` | String | 单位（物流=包装单位；诊疗=开立单位回落包装） |
-| `quantity` | BigDecimal | 全院可用库存数量总和（**仅物流** `itemTable`；无可用行时为 `0`） |
+| `quantity` | BigDecimal | 全院可用库存**包装量**总和（拆零合计 ÷ `packageUnitRatio`；**仅物流** `itemTable`；无可用行时为 `0`） |
 | `currentPurchasePrice` | BigDecimal | 目录当前进价（ACTIVE `PURCHASE`，每包装；**仅物流**） |
 | `currentSellingPrice` | BigDecimal | 目录当前售价（ACTIVE `SALE`） |
 
@@ -340,6 +340,10 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/custom/priceadjustm
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v0.17 | 2026-11-12 | 展开多行「小计」（前端；单行不展示） |
+| v0.16 | 2026-11-12 | 诊疗无 `location`；库房分列仅药/耗；IF-PRC-03 enrich/映射强制区分 |
+| v0.15 | 2026-11-12 | IF-PRC-03/05 库房+批号细行回显 |
+| v0.14 | 2026-11-12 | **IF-PRC-02** 默认排除 `deprecated`；物流 `quantity` 包装量口径（04/05/09）；制单本地预览盈亏 |
 | v0.13 | 2026-09-29 | **IF-PRC-02**：列表 Query.`orgId=null` 不收窄科室；前端默认不传 `statusEnum` |
 | v0.12 | 2026-09-16 | **取消定时任务与 confirmAbandon**；IF-PRC-08/09/10：本单项目 48h 提示 / 超 48h 静默 CANCELLED；对齐 AS v0.12 |
 | v0.11 | 2026-09-16 | （已由 v0.12 取代）硬/软在途分流；`softBlocked` + `confirmAbandonUnsignedDrafts`；7 天定时 CANCELLED |

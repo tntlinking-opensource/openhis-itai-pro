@@ -4,7 +4,7 @@ import type { VbenFormSchema } from '@zxplat-core/form-ui';
 import type { AuthApi } from '#/api/core/auth';
 import type { LoginScopeHospital, LoginScopeOrganization } from '#/utils/auth/login-scope-flow';
 
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import {
@@ -348,8 +348,8 @@ function handleScopeLoadingBack() {
   handleBackToLoginForm();
 }
 
-/** 重置登录范围状态并回到账号密码登录 */
-function handleBackToLoginForm() {
+/** 仅重置登录表单 UI（不碰 authStore 范围，供过期弹窗重登保留上次租户/科室） */
+function resetLoginFormUi() {
   showTenantList.value = false;
   showHospitalList.value = false;
   showOrganizationList.value = false;
@@ -359,13 +359,28 @@ function handleBackToLoginForm() {
   selectedTenantId.value = undefined;
   selectedHospitalId.value = undefined;
   selectedOrganizationId.value = undefined;
+  loginSuccess.value = false;
+}
+
+/** 重置登录范围状态并回到账号密码登录 */
+function handleBackToLoginForm() {
+  resetLoginFormUi();
   authStore.setSelectedTenant('');
   authStore.setSelectedHospital('');
   authStore.setSelectedOrganization('');
   authStore.setOrganizationUnitSkipped(false);
   authStore.setPlatformAdmin(false);
-  loginSuccess.value = false;
 }
+
+// 布局里常驻的 LoginForm：过期弹窗打开时必须回到账号密码，避免残留租户步骤/异常页
+watch(
+  () => accessStore.loginExpired,
+  (expired) => {
+    if (expired) {
+      resetLoginFormUi();
+    }
+  },
+);
 
 function handleBackFromOrganizationList() {
   showOrganizationList.value = false;
@@ -476,6 +491,14 @@ async function finishLoginAndNavigate() {
   });
 
   await nextTick();
+
+  // 会话过期弹窗重登：留在当前业务页（病历等），不跳首页，由用户再次保存
+  if (accessStore.loginExpired) {
+    accessStore.setLoginExpired(false);
+    ElMessage.success('登录成功，请重新保存当前内容');
+    return;
+  }
+
   const redirectParam = router.currentRoute.value.query?.redirect as string | undefined;
   const targetPath = resolvePostLoginPath(redirectParam);
 
@@ -569,10 +592,26 @@ const formSchema = computed((): VbenFormSchema[] => {
         ref="authenticationLoginRef"
         :form-schema="formSchema"
         :loading="authStore.loginLoading"
+        :show-code-login="false"
+        :show-forget-password="false"
+        :show-qrcode-login="false"
+        :show-register="false"
+        :show-remember-me="!accessStore.loginExpired"
+        :sub-title="
+          accessStore.loginExpired
+            ? $t('authentication.loginAgainSubTitle')
+            : undefined
+        "
+        :title="
+          accessStore.loginExpired ? $t('authentication.loginAgainTitle') : undefined
+        "
         @submit="handleLogin"
       />
 
-      <div v-if="showDevLoginAids" class="mt-2 flex items-center justify-center gap-5">
+      <div
+        v-if="showDevLoginAids && !accessStore.loginExpired"
+        class="mt-2 flex items-center justify-center gap-5"
+      >
         <ElButton
           v-for="account in QUICK_LOGIN_ACCOUNTS"
           :key="account.userName"

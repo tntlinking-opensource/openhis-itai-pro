@@ -16,7 +16,7 @@
 | 目标模块 | 满足 | `zxplat-domain`（DomainModel-SDD） |
 | 包规则 `com.zxplat.domain.custom.chargeitemautogen` | 满足 | `yyy` 全小写 |
 | 固定技术口径（ID Long、时间 LocalDateTime、软删、beforeCommit、分页等） | 满足 | 见 §3、§9 |
-| DM 第 6 章写/读白名单 | 满足 | §5 覆盖写方法 5 个、读方法 5 个 |
+| DM 第 6 章写/读白名单 | 满足 | §5 覆盖写方法 4 个（delete 已废弃移除）、读方法 5 个 |
 | DM 第 7 章 BR | 满足 | §6 映射 13 条并给出实现锚点 |
 | DM 第 5 章事件 | 满足 | §7 覆盖 2 个事件 |
 
@@ -65,7 +65,7 @@
 | ---- | ---- |
 | 主键 / 外键 | `Long`；持久化列名与 DM 一致 |
 | 主键 `id` | **表列**；创建时不入 Command，由 `JpaRepository.save` 生成后作为返回值 / `aggregateId` |
-| Command `ruleId` | **非表列**；仅 Update/Delete/Activate/Suspend Command 中传入，语义 = 已存在行的 `id` |
+| Command `ruleId` | **非表列**；仅 Update/Activate/Suspend Command 中传入，语义 = 已存在行的 `id` |
 | 时间 | 业务字段按 DM；审计字段 `LocalDateTime` |
 | `*_enum`（`status_enum`） | `String`（`PublicationStatus.code`：`ACTIVE` / `INACTIVE` / `DISCARDED`） |
 | 其它 `*_enum` | 按 DM 明示类型 |
@@ -219,7 +219,8 @@
 
 **命令文件**：`UpdateAutoGenRuleCommand.java`
 
-> **不含 `statusEnum`**：启停须走 `activateAutoGenRule` / `suspendAutoGenRule`（BR-CAG-009）。
+> **不含 `statusEnum`**：启停须走 `activateAutoGenRule` / `suspendAutoGenRule`（BR-CAG-009）。  
+> **住院滚费编排**：应用层 **AS-IP-NUR-013 IF-IP-ARG-04** 在本方法成功后另调 `ensureAutoRollBedLongTermServiceRequest` 同步长期 SR（**BR-IP-ARG-022**）；本聚合**不**写 ServiceRequest。
 
 | 字段 | 类型 | 必填 | 说明 |
 | ---- | ---- | ---- | ---- |
@@ -239,12 +240,9 @@
 
 ---
 
-#### 5.1.3 `deleteAutoGenRule(DeleteAutoGenRuleCommand cmd)` → `void`
+#### 5.1.3 `deleteAutoGenRule` — **已废弃移除**（2026-11-14）
 
-| 字段 | 类型 | 必填 | 说明 |
-| ---- | ---- | ---- | ---- |
-| `ruleId` | `Long` | 是 | = 表 `id` |
-| `operatorId` | `Long` | 否 | 操作人 |
+> 领域服务与 `DeleteAutoGenRuleCommand` **已删除**。退出匹配请用 **§5.1.5 `suspendAutoGenRule`**。
 
 ---
 
@@ -303,7 +301,7 @@
 
 | 事件类名 | 事件类包路径 | 最小载荷（字段） | 触发方法 |
 | -------- | ------------ | ---------------- | -------- |
-| `ChargeItemAutoGenEditedEvent` | `com.zxplat.domain.share.events.custom.chargeitemautogen` | `aggregateId`（= 表 `id`）、`operation`、`triggerSourceTable`、`triggerSourceId`、`chargeDefinitionId`、`operatorId` | 五个写方法 |
+| `ChargeItemAutoGenEditedEvent` | `com.zxplat.domain.share.events.custom.chargeitemautogen` | `aggregateId`（= 表 `id`）、`operation`、`triggerSourceTable`、`triggerSourceId`、`chargeDefinitionId`、`operatorId` | 四个写方法（create/update/activate/suspend） |
 
 **发布时机**：全部 **beforeCommit**；载荷为最小业务键 + 关键快照。
 
@@ -327,7 +325,7 @@
 ## 10. 生成与验收清单
 
 - [ ] §4 字段表与 DM 字段全集一一对齐
-- [ ] §5.1 写方法数量、顺序与 DM §6.1 一致（当前 5 个）
+- [ ] §5.1 写方法数量、顺序与 DM §6.1 一致（当前 4 个；delete 已废弃）
 - [ ] §5.2 读方法与 §4.6 QueryModel 一一对应（当前 5 个）
 - [ ] §6 BR 映射与单测绑定已覆盖
 - [ ] §7 事件与触发方法覆盖 DM §5 全量事件
@@ -386,9 +384,11 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-27 | **v1.0.4**：§5.1.2 边界补充——应用层 IF-04 在 update 后 ensure 同步长期 SR（本聚合不写 SR）；对齐 AS-IP-NUR-013 BR-IP-ARG-022 |
 | 2026-08-12 | **v1.0.3**：增 `business_time` / `billing_practitioner_id`（住院滚费配置业务时刻与计费人；对齐 AS-IP-NUR-013 BR-IP-ARG-015/019/021） |
 | 2026-06-19 | **v1.0.2 对齐**：`encounter_id`；`charge_definition_id`；读侧 +2；**`id` 与 Command `ruleId`**；**状态码 `ACTIVE`/`INACTIVE`/`DISCARDED`** |
-| 2026-06-19 | **应用层对接**：**AS-IP-NUR-013** 通过 `ChargeItemAutoGenDomainService` / `ChargeItemAutoGenQueryService` 消费本聚合五写五读；`ChargeItemAutoGenRuleQueryModel.createdAt` 支撑滚费 BR-IP-ARG-013 |
+| 2026-11-14 | **代码先行回写**：移除 `deleteAutoGenRule` / `DeleteAutoGenRuleCommand`；写侧四方法；产品以停用替代删除 |
+| 2026-06-19 | **应用层对接**：**AS-IP-NUR-013** 通过 `ChargeItemAutoGenDomainService` / `ChargeItemAutoGenQueryService` 消费本聚合四写五读；`ChargeItemAutoGenRuleQueryModel.createdAt` 支撑滚费 BR-IP-ARG-013 |
 | 2026-05-28 | **对账收口**：与 `zxplat-core/zxplat-domain` 现行实现一致；本聚合**无** InpatientInfo/OutpatientInfo/OrderInfo ReadModel 消费（跨聚合读组装见 **DM-ADM-002** §6.2.18～20 · `EncounterContextFacade`）。 |（已迁至 EncounterContextReader / application.shared.encounter）
 
 ---

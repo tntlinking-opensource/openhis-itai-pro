@@ -1,6 +1,6 @@
 # DM-FIN-002 PaymentReconciliation 支付流水 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-FIN-002-PaymentReconciliation-支付流水.md`（**v1.4.12**，本 SDD 假定该 DM 为当期锁定版本）  
+> **对应 DM**：`docs/领域/DomainModel/DM-FIN-002-PaymentReconciliation-支付流水.md`（**v1.4.25**，本 SDD 假定该 DM 为当期锁定版本）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：FIN  
 > **聚合**：PaymentReconciliation（子实体见 §4）
@@ -115,7 +115,7 @@
 | `paymentNo` | `String` | 是 | 支付业务号，用于外部追溯，唯一 |
 | `paymentEnum` | `Integer` | 是 | 付款类别，PAY=0（正向收款）/ UN_PAY=1（逆向退款），金额乘数分别为 1/-1 |
 | `kindEnum` | `Integer` | 是 | 支付业务类型，HOSPITAL_DEPOSIT=0（住院预交金）/ OUTPATIENT_CLINIC=1（门诊收费）/ INPATIENT_CLINIC=2（住院结算） |
-| `entererId` | `Long` | 是 | 收费员/经办人标识 |
+| `entererId` | `Long` | 是 | 收费员/经办人标识；逆向 UN_PAY 为退费/退号当前操作员（**BR-REF-022**） |
 | `issuerEnum` | `Integer` | 否 | 支付发起人类型 |
 | `patientId` | `Long` | 是 | 患者标识，关联 Patient 聚合根 |
 | `practitionerId` | `Long` | 否 | 责任医师标识 |
@@ -239,6 +239,9 @@
 | `ybSettlements` | `List<PaymentYbSettlementQueryModel>` | `fin_payment_yb_settlement` | 医保结算关联行（读侧批量挂载） |
 | `ybClearFlag` | `Boolean` | `fin_payment_reconciliation.yb_clear_flag` | 医保清算标记 |
 | `cashierSettlementId` | `Long` | `fin_payment_reconciliation.cashier_settlement_id` | 交账批次标识 |
+| `discountPackageBusNo` | `String` | `fin_payment_reconciliation.discount_package_bus_no` | 本笔折扣套餐编号 |
+| `cashierDiscountRate` | `BigDecimal` | `fin_payment_reconciliation.cashier_discount_rate` | 本笔款员折率 |
+| `cashierDiscountAmount` | `BigDecimal` | `fin_payment_reconciliation.cashier_discount_amount` | 本笔整单优惠额（金额类） |
 | `printCount` | `Integer` | `fin_payment_reconciliation.print_count` | 打印次数 |
 
 #### 4.7.2 `PaymentYbSettlementQueryModel`（`PaymentReconciliationQueryModel.ybSettlements` 元素）
@@ -330,6 +333,50 @@
 | `amount` | `BigDecimal` | `fin_payment_rec_static.amount` | 分类金额 |
 | `chargeItemIds` | `String` | `fin_payment_rec_static.charge_item_ids` | 关联收费项标识集合 |
 
+#### 4.6.8 / 4.7.8 `SettlementRecordLedger*`（对应 `pageSettlementRecordLedger`，**AS-RPT-018**）
+
+**入参** `SettlementRecordLedgerPageQuery`（继承分页基类）：
+
+| 字段名（Java） | 类型 | 说明 |
+| -------------- | ---- | ---- |
+| `dateFrom` / `dateTo` | `LocalDateTime` | 结算 `bill_date` 闭窗；必填 |
+| `reportScope` | `String` | `AMB`→门诊临床结算；`IMP`→住院临床结算 |
+| `organizationId` | `Long` | 可选；Encounter 当前科室 EXISTS |
+| `practitionerId` | `Long` | 可选；就诊参与者（展示角色 ACTIVE∪COMPLETED）∪ payment.`practitioner_id` 回落 |
+| `resolvedPatientIds` | `List<Long>` | 关键字患者臂；`null`=未启用 |
+| `resolvedEncounterIds` | `List<Long>` | 关键字就诊臂；`null`=未启用 |
+
+**出参组** `SettlementRecordLedgerEncounterGroupQueryModel`：
+
+| 字段名（Java） | 类型 | 说明 |
+| -------------- | ---- | ---- |
+| `encounterId` | `Long` | 就诊主键 |
+| `maxBillDate` | `LocalDateTime` | 组内最晚结算时间（排序键） |
+| `payments` | `List<SettlementRecordLedgerLineQueryModel>` | 组内结算行（billDate/id 倒序） |
+
+**出参行** `SettlementRecordLedgerLineQueryModel`：
+
+| 字段名（Java） | 类型 | 来源 | 说明 |
+| -------------- | ---- | ---- | ---- |
+| `paymentId` | `Long` | `id` | 结算主键 |
+| `paymentNo` | `String` | `payment_no` | 结算单号 |
+| `encounterId` | `Long` | `encounter_id` | 就诊 |
+| `patientId` | `Long` | `patient_id` | 患者 |
+| `statusEnumCode` | `String` | `status_enum` | SUCCESS/REFUNDED |
+| `kindEnumCode` | `String` | `kind_enum` | OUTPATIENT_CLINIC/INPATIENT_CLINIC |
+| `billDate` | `LocalDateTime` | `bill_date` | 结算时间 |
+| `contractNo` | `String` | `contract_no` | 合同/费用性质锚 |
+| `entererId` | `Long` | `enterer_id` | 收费员 |
+| `practitionerId` | `Long` | `practitioner_id` | 医生 |
+| `accountId` | `Long` | `account_id` | 账户 |
+| `chargeItemIds` | `String` | `charge_item_ids` | 收费项快照原文 |
+| `tenderedAmount` | `BigDecimal` | `tendered_amount` | 交款 |
+| `returnedAmount` | `BigDecimal` | `returned_amount` | 找零/退回 |
+| `displayAmount` | `BigDecimal` | `display_amount` | 展示额 |
+| `cashierDiscountAmount` | `BigDecimal` | `cashier_discount_amount` | 优惠合计 |
+| `cashierSettlementId` | `Long` | `cashier_settlement_id` | 交账头（展示用；不过滤） |
+| `relationId` | `Long` | `relation_id` | 逆向关联原单 |
+
 ---
 
 ## 5. 写侧与读侧白名单（命令字段全集）
@@ -384,7 +431,7 @@
 
 #### 5.1.5 `requestOutpatientRefund(RequestOutpatientRefundCommand cmd)` → `Long`
 **命令文件**：`RequestOutpatientRefundCommand.java`  
-**字段全集**：`relationId,encounterId,patientId,entererId,tenderedAmount,displayAmount,chargeItemIds,kindEnum,paymentEnum,contractNo,paymentDetails`  
+**字段全集**：`relationId,encounterId,patientId,entererId,tenderedAmount,displayAmount,chargeItemIds,kindEnum,paymentEnum,contractNo,cashierDiscountRate,cashierDiscountAmount,paymentDetails`  
 | 绑定项 | 内容 |
 | ------ | ---- |
 | `entityInvariantMethod` | `assertNoDuplicateRefund` |
@@ -392,7 +439,7 @@
 | `repositoryChecks` | `hasRefundByRelationId` |
 | `eventPublishAnchor` | `OutpatientRefundRequestedEvent` |
 | `unitTestCaseId` | `TC-FIN-PMR-005` |
-**方法契约摘要**：前置原单处于可退且无重复退款单；新建主单先 `initDraft`（`print_count`、`yb_clear_flag` 等非空默认）再置 `REFUND_PROCESSING`；持久化生成逆向退款主从；**`paymentDetails` 为原路渠道副本（应用层装配，含统筹/个账/自付）**，`contractNo` 继承原单；失败语义重复退款拒绝；发布退费申请事件。
+**方法契约摘要**：前置原单处于可退且无重复退款单；新建主单先 `initDraft`（`print_count`、`yb_clear_flag` 等非空默认）再置 `REFUND_PROCESSING`；持久化生成逆向退款主从；**`entererId`=退费/退号当前操作员**（谁退记谁的账，**BR-REF-022**，不得继承原正向收费员）；**`paymentDetails` 为原路渠道副本（应用层装配，含统筹/个账/自付/DISCOUNT）**，`contractNo` 继承原单；**头 `cashierDiscountAmount` 优先按 DISCOUNT 旁证回写**（否则命令头；**BR-REF-026**）；失败语义重复退款拒绝；发布退费申请事件。
 
 ---
 
@@ -517,6 +564,17 @@
 | `unitTestCaseId` | `TC-FIN-PMR-013a` |
 **方法契约摘要**：仅住院预交金草稿/历史作废稿可软删；成功收款单禁止；读侧 deletedFilter 不可见。
 
+#### 5.1.15 `reviseSelfPayChannelCodes(ReviseSelfPayChannelCodesCommand cmd)` → `void`
+**命令文件**：`domain.command.ReviseSelfPayChannelCodesCommand`（含 `ReviseSelfPayChannelItemCommand`）  
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `entityInvariantMethod` | 主单 `SUCCESS`；未交账；无有效逆向；可改行集合对齐；目标渠道可落库用户可选 |
+| `statusTransitionMethod` | 主状态不变；仅改 `PaymentRecDetail.pay_enum` |
+| `repositoryChecks` | `paymentRepository.findById`；`detailRepository.findById` + `save` |
+| `eventPublishAnchor` | — |
+| `unitTestCaseId` | `TC-FIN-PMR-015` |
+**方法契约摘要**：**BR-PMR-018**；粒度=`fin_payment_rec_detail` 自付行（非 ChargeItem）；单渠道整单改、多渠道分行改；金额/笔数/医保冲抵/银联回执行不动。
+
 ### 5.2 读侧 — `PaymentReconciliationQueryService`（`domain.queries`）
 
 所有查询默认 `isDeleted=false`；分页在数据库侧过滤与统计 total。
@@ -544,6 +602,7 @@
 | `listOutpatientFeeDetailChargeItemIdsByPaymentFilter` | `OutpatientFeeDetailPageQuery` | `List<Long>` | 门诊费用明细 payment 筛 chargeItem + 写入 context map（**AS-OP-FIN-005** **BR-OP-FDT-003、009**） | `TC-FIN-FDT-Q-001` |
 | `mapOutpatientFeeDetailPaymentContextByChargeItemIds` | `OutpatientFeeDetailPageQuery`, `Collection<Long> chargeItemIds` | `Map<Long, OutpatientFeeDetailPaymentContextQueryModel>` | 批量 payment enrichment；医保分摊分母占位 | `TC-FIN-FDT-Q-002` |
 | `listPractitionerWorkloadChargeItemIdsByPaymentFilter` | `PractitionerWorkloadPageQuery` | `List<Long>` | 工作量 payment 筛 chargeItem + 写入 context（**AS-RPT-001** **BR-RPT-WKL-004**） | `TC-FIN-WKL-Q-001` |
+| `pageSettlementRecordLedger` | `SettlementRecordLedgerPageQuery` | `Page<SettlementRecordLedgerEncounterGroupQueryModel>` §4.6.8 | 门住结算台账按就诊组分页（**AS-RPT-018** **DM §6.2.21**）；与交账无关；排除体检 Encounter；不含预交金 | `TC-FIN-SSL-Q-001` |
 
 > **收费员交账候选**：入参 `PreviewCashierSettlementQuery` 定义于 `cashiersettlement.queries` 包；筛选口径与 **DM-FIN-002** §6.2.14～6.2.16、**DM-FIN-003** §6 **BR-CS-*** 一致。`CashierSettlementQueryService` 仅读本聚合交账头（**B.6.4**）。  
 > **门诊费用明细**：入参 `OutpatientFeeDetailPageQuery` 定义于 `chargeitem.query` 包；scope 预解析见 `OutpatientFeeDetailQuerysupport；对齐 **DM-FIN-002** §6.2.17～6.2.18 与 **AS-OP-FIN-005**。  
@@ -676,6 +735,14 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-12-04 | §5.1.5：`RequestOutpatientRefundCommand` 增 `cashierDiscountRate`/`cashierDiscountAmount`；逆向头优先 DISCOUNT 旁证落优惠；对齐 **DM-FIN-002 v1.4.33** |
+| 2026-11-10 | §4.6.8：`practitionerId` 筛改为参与者展示口径 ∪ payment 回落；对齐 **DM-FIN-002 v1.4.26** / **AS-RPT-018** v1.4 |
+| 2026-11-06 | §4.6.8/§5.2：新增 `pageSettlementRecordLedger` 与台账 QueryModel；对齐 **DM-FIN-002 v1.4.25** §6.2.21 / **AS-RPT-018** |
+| 2026-10-28 | §4.7.1：支付头增 `discountPackageBusNo`/`cashierDiscountRate`/`cashierDiscountAmount`（优惠合计两路径）；对齐 **DM-FIN-002 v1.4.23** |
+| 2026-10-28 | （初稿）支付头折扣三字段；对齐 **DM-FIN-002 v1.4.21** |
+| 2026-10-21 | §5.1.15：粒度口径补齐（单渠道整单 / 多渠道分行）；对齐 **DM-FIN-002 v1.4.19** / **BR-PMR-018** |
+| 2026-10-21 | §5.1.15：新增 `reviseSelfPayChannelCodes`；对齐 **DM-FIN-002 v1.4.18** / **BR-PMR-018**（落账后仅改自付渠道码） |
+| 2026-10-21 | §4 `entererId` / §5.1.5：逆向 UN_PAY `entererId`=退费/退号当前操作员（**BR-REF-022**）；对齐 **DM-FIN-002 v1.4.17** |
 | 2026-10-11 | §5.1.13a：新增 `softDeleteAdvanceDepositDraft`；对齐 **DM-FIN-002 v1.4.16**（意向/作废预交金草稿软删） |
 | 2026-07-29 | §5.1.5：`RequestOutpatientRefundCommand` 字段全集对齐成码（含 `contractNo`/`paymentDetails` 原路返回）；对齐 **DM-FIN-002 v1.4.12**、**AS-OP-FIN-001 IF-REG-10** |
 | 2026-07-03 | **工作量 payment 读扩展**：§5.2 增补 `listPractitionerWorkloadChargeItemIdsByPaymentFilter`；对齐 **DM-FIN-002 v1.4.10** §6.2.19 与 **AS-RPT-001** |

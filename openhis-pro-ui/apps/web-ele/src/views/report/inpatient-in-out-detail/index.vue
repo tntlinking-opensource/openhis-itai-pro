@@ -68,9 +68,19 @@ interface QueryState {
   dateFrom: string;
   dateTo: string;
   movementStatus: MovementStatusCode | string;
+  /**
+   * 是否死亡 UI 值：`'true'`=是、`'false'`=否；空=全部（不传 deceasedOnly）。
+   */
+  deceasedValue?: string;
   organizationId?: string;
   wardLocationId?: string;
 }
+
+/** 是否死亡筛选项（可清空=全部；与后端 deceasedOnly 三态对齐）。 */
+const DECEASED_FILTER_OPTIONS = [
+  { label: '是', value: 'true' },
+  { label: '否', value: 'false' },
+] as const;
 
 const PAGE_TITLE = '住院患者入出明细';
 /** 打印字段偏好键（本机记住）。 */
@@ -82,17 +92,21 @@ const PRINT_COLUMNS: ReportPrintColumnDef[] = [
   { field: 'patientName', title: '患者姓名', align: 'center', widthWeight: 1 },
   { field: 'genderText', title: '性别', align: 'center', widthWeight: 0.6 },
   { field: 'ageText', title: '年龄', align: 'center', widthWeight: 0.7 },
+  { field: 'idCard', title: '身份证号', align: 'center', widthWeight: 1.6 },
+  { field: 'phone', title: '手机号', align: 'center', widthWeight: 1.1 },
+  { field: 'address', title: '住址', align: 'center', widthWeight: 1.6 },
   { field: 'admissionOrganizationName', title: '入院科室', align: 'center', widthWeight: 1.1 },
-  { field: 'admissionWardName', title: '入院病区', align: 'center', widthWeight: 1.1 },
-  { field: 'wardName', title: '病区', align: 'center', widthWeight: 1 },
-  { field: 'houseName', title: '病房', align: 'center', widthWeight: 0.9 },
-  { field: 'bedName', title: '床位', align: 'center', widthWeight: 0.8 },
+  { field: 'wardName', title: '病区', align: 'center', widthWeight: 1.1 },
+  { field: 'houseBedText', title: '病房床位', align: 'center', widthWeight: 1 },
+  { field: 'admissionDiagnosisText', title: '入院诊断', align: 'center', widthWeight: 1.4 },
+  { field: 'dischargeDiagnosisText', title: '出院诊断', align: 'center', widthWeight: 1.4 },
+  { field: 'deceasedText', title: '是否死亡', align: 'center', widthWeight: 0.8 },
   { field: 'startTime', title: '入院时间', align: 'center', widthWeight: 1.3 },
   { field: 'endTime', title: '出院时间', align: 'center', widthWeight: 1.3 },
   { field: 'inpatientDays', title: '住院天数', align: 'right', widthWeight: 0.9 },
   { field: 'transferTargetText', title: '转往', align: 'center', widthWeight: 1.2 },
   { field: 'feeNatureDisplay', title: '费用性质', align: 'center', widthWeight: 1 },
-  { field: 'settledFeeAmount', title: '已结费用', align: 'right', widthWeight: 1.1 },
+  { field: 'inpatientFeeAmount', title: '住院费用', align: 'right', widthWeight: 1.1 },
 ];
 
 const movementStatusOptions = ref<ApiOptionItem[]>([]);
@@ -102,6 +116,7 @@ const rows = ref<InpatientInOutDetailRowDto[]>([]);
 const footer = ref<InpatientInOutDetailFooterDto>({
   admissionPersonTimes: 0,
   dischargePersonTimes: 0,
+  totalInpatientDays: 0,
 });
 const total = ref(0);
 const showTransferColumn = ref(false);
@@ -113,9 +128,25 @@ const queryParams = reactive<QueryState>({
   dateFrom: '',
   dateTo: '',
   movementStatus: MOVEMENT_STATUS_ALL,
+  deceasedValue: undefined,
 });
 
 const dateRangeShortcuts = buildReportDateRangeShortcuts();
+
+/**
+ * 是否死亡筛 → 后端 deceasedOnly 三态。
+ * `'true'`→true；`'false'`→false；空→不传（全部）。
+ */
+function resolveDeceasedOnly(): boolean | undefined {
+  const raw = String(queryParams.deceasedValue ?? '').trim();
+  if (raw === 'true') {
+    return true;
+  }
+  if (raw === 'false') {
+    return false;
+  }
+  return undefined;
+}
 
 /** 业务日期与 daterange 双向绑定（UI 用日，请求转日界 datetime）。 */
 const businessDateRange = computed({
@@ -145,6 +176,11 @@ const footerSummaryItems = computed(() => [
     primary: true,
   },
   { label: '明细行数', value: total.value },
+  {
+    label: '住院总天数',
+    value: footer.value.totalInpatientDays ?? 0,
+    primary: true,
+  },
 ]);
 
 /** ReportQueryBar 需要 Record 形态的 model。 */
@@ -196,6 +232,7 @@ const { run: runPage, loading: pageLoading } = useRequest(pageInpatientInOutDeta
     footer.value = {
       admissionPersonTimes: Number(data?.footer?.admissionPersonTimes ?? 0),
       dischargePersonTimes: Number(data?.footer?.dischargePersonTimes ?? 0),
+      totalInpatientDays: Number(data?.footer?.totalInpatientDays ?? 0),
     };
   },
 });
@@ -235,17 +272,21 @@ function mapInOutPrintRows(source: InpatientInOutDetailRowDto[]) {
       patientName: (v) => formatTextCell(v),
       genderText: (v) => formatTextCell(v),
       ageText: (v) => formatTextCell(v),
+      idCard: (v) => formatTextCell(v),
+      phone: (v) => formatTextCell(v),
+      address: (v) => formatTextCell(v),
       admissionOrganizationName: (v) => formatTextCell(v),
-      admissionWardName: (v) => formatTextCell(v),
       wardName: (v) => formatTextCell(v),
-      houseName: (v) => formatTextCell(v),
-      bedName: (v) => formatTextCell(v),
+      houseBedText: (v) => formatTextCell(v),
+      admissionDiagnosisText: (v) => formatTextCell(v),
+      dischargeDiagnosisText: (v) => formatTextCell(v),
+      deceasedText: (v) => formatTextCell(v),
       startTime: (v) => formatTextCell(v),
       endTime: (v) => formatTextCell(v),
       inpatientDays: (v) => formatTextCell(v),
       transferTargetText: (v) => formatTextCell(v),
       feeNatureDisplay: (v) => formatTextCell(v),
-      settledFeeAmount: (v) => formatMoneyCell(v),
+      inpatientFeeAmount: (v) => formatMoneyCell(v),
     }),
   );
 }
@@ -311,13 +352,26 @@ function buildFilterPayload() {
     ElMessage.warning('请选择入出状态');
     return null;
   }
-  return {
+  const payload: {
+    dateFrom: string;
+    dateTo: string;
+    movementStatus: string;
+    deceasedOnly?: boolean;
+    organizationId?: string;
+    wardLocationId?: string;
+  } = {
     dateFrom: range.start,
     dateTo: range.end,
     movementStatus,
     organizationId: preserveApiIdForRequest(queryParams.organizationId),
     wardLocationId: preserveApiIdForRequest(queryParams.wardLocationId),
   };
+  // 是/否写入 deceasedOnly；未选不带字段（全部）
+  const deceasedOnly = resolveDeceasedOnly();
+  if (deceasedOnly !== undefined) {
+    payload.deceasedOnly = deceasedOnly;
+  }
+  return payload;
 }
 
 /** 拉取明细分页。 */
@@ -374,6 +428,7 @@ async function handleReset() {
   queryParams.organizationId = undefined;
   queryParams.wardLocationId = undefined;
   queryParams.movementStatus = MOVEMENT_STATUS_ALL;
+  queryParams.deceasedValue = undefined;
   await runInit();
   void getList();
 }
@@ -402,25 +457,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
-        <ReportQueryBar :model="queryBarModel">
+        <ReportQueryBar :model="queryBarModel" :fields-columns="5">
           <template #fields>
-            <ElFormItem label="业务日期">
-              <ElDatePicker
-                v-model="businessDateRange"
-                type="daterange"
-                value-format="YYYY-MM-DD"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                :clearable="false"
-                :shortcuts="dateRangeShortcuts"
-                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
-                @change="handleQuery"
-              />
-            </ElFormItem>
             <ElFormItem label="入出状态">
               <ElSelect
                 v-model="queryParams.movementStatus"
@@ -470,6 +511,38 @@ onMounted(async () => {
                   :value="item.value"
                 />
               </ElSelect>
+            </ElFormItem>
+            <ElFormItem label="是否死亡">
+              <ElSelect
+                v-model="queryParams.deceasedValue"
+                clearable
+                placeholder="全部"
+                :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+              >
+                <ElOption
+                  v-for="item in DECEASED_FILTER_OPTIONS"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <!-- 宽日期沉 fields 末尾（08 §5 / §13.2） -->
+            <ElFormItem label="业务日期">
+              <ElDatePicker
+                v-model="businessDateRange"
+                type="daterange"
+                unlink-panels
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                :clearable="false"
+                :shortcuts="dateRangeShortcuts"
+                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
+                @change="handleQuery"
+              />
             </ElFormItem>
           </template>
           <template #actions>
@@ -571,6 +644,42 @@ onMounted(async () => {
                 </template>
               </ElTableColumn>
               <ElTableColumn
+                prop="idCard"
+                label="身份证号"
+                min-width="168"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ formatTextCell(row.idCard) }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                prop="phone"
+                label="手机号"
+                min-width="120"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ formatTextCell(row.phone) }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                prop="address"
+                label="住址"
+                min-width="180"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ formatTextCell(row.address) }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
                 prop="admissionOrganizationName"
                 label="入院科室"
                 min-width="120"
@@ -583,21 +692,9 @@ onMounted(async () => {
                 </template>
               </ElTableColumn>
               <ElTableColumn
-                prop="admissionWardName"
-                label="入院病区"
-                min-width="120"
-                align="center"
-                header-align="center"
-                show-overflow-tooltip
-              >
-                <template #default="{ row }">
-                  {{ formatTextCell(row.admissionWardName) }}
-                </template>
-              </ElTableColumn>
-              <ElTableColumn
                 prop="wardName"
                 label="病区"
-                min-width="110"
+                min-width="120"
                 align="center"
                 header-align="center"
                 show-overflow-tooltip
@@ -607,27 +704,50 @@ onMounted(async () => {
                 </template>
               </ElTableColumn>
               <ElTableColumn
-                prop="houseName"
-                label="病房"
-                min-width="100"
+                prop="houseBedText"
+                label="病房床位"
+                min-width="110"
                 align="center"
                 header-align="center"
                 show-overflow-tooltip
               >
                 <template #default="{ row }">
-                  {{ formatTextCell(row.houseName) }}
+                  {{ formatTextCell(row.houseBedText) }}
                 </template>
               </ElTableColumn>
               <ElTableColumn
-                prop="bedName"
-                label="床位"
-                width="88"
+                prop="admissionDiagnosisText"
+                label="入院诊断"
+                min-width="160"
                 align="center"
                 header-align="center"
                 show-overflow-tooltip
               >
                 <template #default="{ row }">
-                  {{ formatTextCell(row.bedName) }}
+                  {{ formatTextCell(row.admissionDiagnosisText) }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                prop="dischargeDiagnosisText"
+                label="出院诊断"
+                min-width="160"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ formatTextCell(row.dischargeDiagnosisText) }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                prop="deceasedText"
+                label="是否死亡"
+                width="88"
+                align="center"
+                header-align="center"
+              >
+                <template #default="{ row }">
+                  {{ formatTextCell(row.deceasedText) }}
                 </template>
               </ElTableColumn>
               <ElTableColumn
@@ -691,15 +811,15 @@ onMounted(async () => {
                 </template>
               </ElTableColumn>
               <ElTableColumn
-                prop="settledFeeAmount"
-                label="已结费用"
+                prop="inpatientFeeAmount"
+                label="住院费用"
                 min-width="120"
                 align="right"
                 header-align="right"
                 :class-name="REPORT_TABLE_AMOUNT_CELL"
               >
                 <template #default="{ row }">
-                  {{ formatMoneyCell(row.settledFeeAmount) }}
+                  {{ formatMoneyCell(row.inpatientFeeAmount) }}
                 </template>
               </ElTableColumn>
             </ReportElTable>
@@ -714,7 +834,6 @@ onMounted(async () => {
           :page-size="queryParams.pageSize"
           :total="total"
           :page-sizes="[20, 50, 100, 200]"
-          layout="total, sizes, prev, pager, next, jumper"
           @size-change="handlePageSizeChange"
           @current-change="handleCurrentPageChange"
         />

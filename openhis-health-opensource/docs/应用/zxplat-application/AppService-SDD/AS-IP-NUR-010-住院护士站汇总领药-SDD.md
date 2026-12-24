@@ -1,7 +1,7 @@
 # 住院护士站 · 汇总领药 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-010-SDD  
-> 版本：v1.18 | 日期：2026-10-16 | 作者：（待填）
+> 版本：v1.21 | 日期：2026-10-21 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -11,7 +11,7 @@
 | --- | --- |
 | 模块 | 住院护士站工作台 · **汇总领药** Tab（明细 Tab 待汇总查询 + 写汇总；汇总 Tab 单头/详情查询；**退药 Tab** 取消执行退药只读；打印为前端复用读接口） |
 | 实现阶段口径 | **目标态全量契约**（IF-IP-SUM-01～10 后端；IF-IP-SUM-06/07 无独立写接口）；**领域 QueryService Gap 001～003 已关闭**；**应用层已落地** `inpatient/nursestation/dispensesummary`，AppService **`NurseStationDispenseSummaryAppService`**，HTTP 前缀 **`nurseStationDispenseSummary`** |
-| 编排权威 | `AS-IP-NUR-010-住院护士站汇总领药.md`（**v1.20**）§1.3、§4 |
+| 编排权威 | `AS-IP-NUR-010-住院护士站汇总领药.md`（**v1.26**）§1.3、§4 |
 | 方法权威 | `DM-MED-002` §6.1 汇总写能力、§6.2.17、§6.2.4a、§4.6.3；`DM-WKF-006` §6.1.10/§6.2.10～11；`DM-WKF-005` §6.1 汇总发放（**药房 AS-IP-PHA-002 调用**）；`DM-MED-003` §6.2 护士站药嘱列表；`DM-ADM-011` §6.2 发药定价只读 |
 | 严格对齐 | IF 编号 **IF-IP-SUM-01～10**（含 08 撤销、09 摆药、10 退药只读）；写路径分组键 **`itemId + ChargeItem.unit_price`**；Supply 汇总行 **`lot_number` 可空**；摆药合并键 **`encounterId + medReqId`**；退药口径 **REFUND + CANCEL Procedure** |
 
@@ -127,7 +127,9 @@ application/shared/advice/
 | 读 | `MedicationDispenseQueryService#pageMedicationDispensePickupPending` | 01、05 |
 | 读 | `SupplyRequestQueryService#pageMedicationSummarySlips` | 02、06 |
 | 读 | `EncounterQueryService#listEncounterIdsByWardLocationIds` | 02、03、05、08、09（管辖病区门控） |
-| 读 | `MedicationDispenseQueryService#listDistinctSummaryNosByEncounterIds` | 02、03、05、08、09（管辖病区门控） |
+| 读 | `SupplyRequestQueryService#listAllDistinctBusNos` | 02（制单时段候选） |
+| 读 | `EncounterQueryService#retainEncounterIdsBelongingToWardLocations` | 02（候选∩管辖病区） |
+| 读 | `MedicationDispenseQueryService#listDistinctSummaryNosByEncounterIds` | 05、08（写前全量白名单；列表 IF-02 不走此路径） |
 | 读 | `SupplyRequestQueryService#listMedicationSummarySlipLinesByBusNo` | 03、06 |
 | 读 | `MedicationDispenseQueryService#listMedicationDispensesByIds` | 04 Pre |
 | 读 | `MedicationDispenseQueryService#listCancelExecuteRefundDispensesByEncounterIds` | 10 |
@@ -147,8 +149,8 @@ application/shared/advice/
 | --- | --- | --- | --- |
 | 发放状态 | `com.zxplat.domain.share.enums.DispenseStatus` | `DM-MED-002` §2 状态机 | IF-01 基线 `PREPARATION`；IF-04 后 `SUMMARIZED` |
 | 供应类型 | `com.zxplat.domain.share.enums.SupplyType#MEDICATION_SUMMARY_ORDER` | `DM-WKF-006` §4.1.4 值 `27` | IF-02/03/04 汇总单 |
-| 供应请求初态 | `com.zxplat.domain.share.enums.SupplyStatus#PENDING_APPROVAL` | `DM-WKF-006` §2.3 / **BR-IP-SUM-011** | IF-04 创建汇总明细后（对齐库房保存草稿） |
-| 供应请求发送后 | `SupplyStatus#APPROVAL` | **BR-IP-SUM-011** | IF-05 submitApproval |
+| 供应请求初态 | `SupplyStatus#PENDING_APPROVAL` | `DM-WKF-006` / **BR-IP-SUM-011** | IF-04 创建后瞬态 |
+| 供应请求发送后 | `SupplyStatus#APPROVAL` | **BR-IP-SUM-011** | IF-04 同事务 `submitApproval`（IF-05 仅补发历史草稿） |
 | 汇总 Tab 审批态文案 | `SUMMARY_SUPPLY_STATUS_*_DISPLAY` | IF-02 待发送/待核发/已核发/驳回 | `supplyStatusEnumText` |
 | 汇总 Tab 发放态文案 | `SUMMARY_DELIVERY_STATUS_*_DISPLAY` | IF-02 药房核发后 | `deliveryStatusEnumText` |
 | 药嘱状态过滤 | `com.zxplat.domain.share.enums.RequestStatus#VERIFIED` / `#STOPPED` | `DM-MED-003` §3 `status_enum` | IF-01 Pre 收窄 medReq |
@@ -186,9 +188,9 @@ application/shared/advice/
 | IF-IP-SUM-03 | `getMedicationSummarySlipDetail` | 查询汇总单合并明细 | `POST /api/app/nurseStationDispenseSummary/getMedicationSummarySlipDetail` |
 | IF-IP-SUM-09 | `getMedicationSummarySlipPatientDetail` | 查询汇总单摆药明细（按患者） | `POST /api/app/nurseStationDispenseSummary/getMedicationSummarySlipPatientDetail` |
 | IF-IP-SUM-10 | `listCancelExecuteReturnMedicineLines` | 按患者查询取消执行退药清单 | `POST /api/app/nurseStationDispenseSummary/listCancelExecuteReturnMedicineLines` |
-| IF-IP-SUM-04 | `createMedicationSummary` | 汇总保存 | `POST /api/app/nurseStationDispenseSummary/createMedicationSummary` |
+| IF-IP-SUM-04 | `createMedicationSummary` | 汇总领药（自动发送） | `POST /api/app/nurseStationDispenseSummary/createMedicationSummary` |
 | IF-IP-SUM-05 | `submitMedicationSummary` | 发送汇总单 | `POST /api/app/nurseStationDispenseSummary/submitMedicationSummary` |
-| IF-IP-SUM-08 | `cancelMedicationSummary` | 撤销汇总单 | `POST /api/app/nurseStationDispenseSummary/cancelMedicationSummary` |
+| IF-IP-SUM-08 | `cancelMedicationSummary` | 护士撤回汇总单 | `POST /api/app/nurseStationDispenseSummary/cancelMedicationSummary` |
 | IF-IP-SUM-06 | — | 打印待汇总明细 | **无独立后端方法**；前端复用 IF-IP-SUM-01 |
 | IF-IP-SUM-07 | — | 打印汇总单 | **无独立后端方法**；前端复用 IF-IP-SUM-02、03 |
 
@@ -322,10 +324,13 @@ application/shared/advice/
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `purposeLocationId` | `Long` | N | 发放药房；**仅当显式传入有效 id** 时收窄 `purposeLocationIds`；0 或空表示**不按药房过滤**（仍受管辖病区 `busNoIn` 门控） |
-| `startDate` | `LocalDateTime` | N | 申请时间下界 |
-| `endDate` | `LocalDateTime` | N | 申请时间上界 |
+| `purposeLocationId` | `Long` | N | 发放药房；**仅当显式传入有效 id** 时收窄 `purposeLocationIds`；0 或空表示**不按药房过滤**（仍受管辖病区/`encounterIds` 门控） |
+| `startDate` | `LocalDateTime` | N | **制单时段**下界（映射 `occurrence_time`）；与 `endDate` 皆空时应用层默认当天 00:00:00 |
+| `endDate` | `LocalDateTime` | N | **制单时段**上界（映射 `occurrence_time`）；与 `startDate` 皆空时应用层默认当天 23:59:59 |
 | `keyword` | `String` | N | 单号关键字 |
+| `encounterIds` | `List<Long>` | N | 麻醉站选中就诊；与 `surgeryAnesthWorkstationScope=true` 联用 |
+| `anesthesiaApplyOnly` | `Boolean` | N | **BR-IP-SUM-018**：true=仅麻醉申请汇总；false/空=排除（护士站默认） |
+| `surgeryAnesthWorkstationScope` | `Boolean` | N | true=麻醉站按选中就诊收窄（未选患者空页，禁止回落病区） |
 | `pageNo` | `Integer` | Y | 1-based |
 | `pageSize` | `Integer` | Y | 分页 |
 
@@ -349,7 +354,8 @@ application/shared/advice/
 | `purposeLocationName` | `String` | 药房名 |
 | `applicantId` | `Long` | 申请人 |
 | `applicantName` | `String` | 申请人姓名 |
-| `applicantDepartmentName` | `String` | 申领科室（病区主挂靠科室名；**IF-03/09 详情回填**，列表可不填；**BR-IP-SUM-020**） |
+| `applicantDepartmentName` | `String` | 申领科室（申请方登录科室 `consumingOrganizationId`；列表/详情均回填；**BR-IP-SUM-020**） |
+| `consumingOrganizationId` | `Long` | 点汇总/发送时登录科室主键 |
 | `receiverId` | `Long` | 领药人（药房核发后） |
 | `receiverName` | `String` | 领药人姓名 |
 | `supplyStatusEnum` | `String` | 审批态 code（SupplyRequest.status_enum） |
@@ -361,8 +367,10 @@ application/shared/advice/
 
 | 规则 | 说明 |
 | --- | --- |
-| **BR-IP-SUM-001** | IF-02：**管辖病区门控**——`CurrentManagedWardLocationIdsResolver#listManagedActiveWardsOrEmpty` → `EncounterQueryService#listEncounterIdsByWardLocationIds` → `MedicationDispenseQueryService#listDistinctSummaryNosByEncounterIds` 写入 `busNoIn`；空白名单 → **空页**（禁止回落全院 type 27）。药房：`purposeLocationId` **仅**显式传入时收窄 |
+| **BR-IP-SUM-001** | IF-02：**先制单时段候选** → 护士站：管辖病区就诊 ∩ 制单科室∈病区上级挂靠/登录；麻醉站：选中就诊 ∩ 登录=制单；空白名单 → **空页** |
+| **BR-IP-SUM-018** | 仅 IF-01 待汇总 `anesthesiaApplyOnly`（AA）；IF-02 **不**按 AA |
 | **BR-IP-SUM-013** | 只读 |
+| **BR-IP-SUM-020** | 列表回填申领科室=登录科室名 |
 
 **失败码**
 
@@ -372,7 +380,7 @@ application/shared/advice/
 
 **Mapper 接口方法签名**
 
-- `toSupplyRequestDocumentListQuery(PageMedicationSummarySlipHeadersRequest request, List<Long> purposeLocationIds): SupplyRequestDocumentListQuery`
+- `toSupplyRequestDocumentListQuery(PageMedicationSummarySlipHeadersRequest request, List<Long> purposeLocationIds): SupplyRequestDocumentListQuery`（`startDate`/`endDate` → `occurrenceTimeFrom`/`To`，**清空** `apply_time` 窗）
 - `toSlipHeaderDtos(Page<MedicationSummarySlipQueryModel> page): List<NurseStationDispenseSummarySlipHeaderDto>`
 - `toPageMedicationSummarySlipHeadersResponse(Page<MedicationSummarySlipQueryModel> page, List<NurseStationDispenseSummarySlipHeaderDto> rows): PageMedicationSummarySlipHeadersResponse`
 
@@ -381,18 +389,20 @@ application/shared/advice/
 | 序号 | 阶段 | 调用 | 输入要点 | 说明 |
 | --- | --- | --- | --- | --- |
 | 1 | Gate | App 校验 | 分页参数 | — |
-| 2 | Pre | App `resolveManagedWardVisibleSummaryNos` | 管辖病区 | 病区→就诊→summaryNo；空 → 空页返回 |
-| 3 | Pre | App `resolveSummaryPurposeLocationIds` | `purposeLocationId` | 显式 id → 单元素列表；否则 `null`（**不做**用户可操作药房自动门控） |
-| 4 | Pre | `Mapper#toSupplyRequestDocumentListQuery` + `setBusNoIn` | Request + ② | 固定 `typeEnum=MEDICATION_SUMMARY_ORDER` + 管辖病区单号白名单 |
-| 5 | Pre | `SupplyRequestQueryService#pageMedicationSummarySlips` | ④ Query | 域内关联 SupplyDelivery |
-| 6 | Asm | `Mapper#toSlipHeaderDtos` + 批量 Location/Practitioner 名称 | ⑤ | 展示字段 |
-| 7 | Asm | `Mapper#toPageMedicationSummarySlipHeadersResponse` | ⑤⑥ | — |
+| 2 | Pre | App `applyDefaultSummaryListOccurrenceWindow` | Request | 两端空 → 当天 |
+| 3 | Pre | App `resolveSummaryPurposeLocationIds` | `purposeLocationId` | 显式 id → 单元素列表；否则 `null` |
+| 4 | Pre | `Mapper#toSupplyRequestDocumentListQuery` + `listAllDistinctBusNos` | ②③ | 时段内 type 27 候选（硬上限 `SUMMARY_LIST_CANDIDATE_BUS_NO_MAX`） |
+| 5 | Pre | App `retainSummaryNosVisibleUnderManagedWards` + `retainSummaryNosVisibleUnderNurseWardOrganizations`；或麻醉站 `retainSummaryNosVisibleUnderEncounterIds` + `retainSummaryNosVisibleUnderLoginOrganization` | ④ 候选 | **BR-IP-SUM-001** 制单科室；空 → 空页 |
+| 6 | Pre | 内存分页 + `MedicationSummarySlipLoader#listMedicationSummarySlipsByBusNos` | ⑤ | 当前页单头 |
+| 7 | Asm | `Mapper#toSlipHeaderDtos` + `enrichSlipHeadersApplicantDepartment` | ⑥ | 申领科室=登录科室 |
+| 8 | Asm | `Mapper#toPageMedicationSummarySlipHeadersResponse` | ⑥⑦ | — |
 | — | — | — | — | **仅读路径**；拆单仍按药房（IF-04），本 IF 只收窄展示 |
 
 **前端（汇总 Tab 列表）**
 
 | 列/字段 | 数据源 | 说明 |
 | --- | --- | --- |
+| 汇总时段 | `startDate`/`endDate` | 默认当天；点查询/改时段刷新 |
 | 汇总药房 | `purposeLocationName` | IF-02 单头 DTO；无则展示 `—` |
 | 单据号/状态/时间等 | 同 IF-02 DTO | 见上表；列表已按管辖病区服务端过滤，无需再传病区 id |
 
@@ -405,6 +415,7 @@ application/shared/advice/
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `summaryNo` | `String` | Y | 汇总单号 / busNo |
+| `surgeryAnesthWorkstationScope` | `Boolean` | N | true=麻醉站手麻科室旁路（不依赖护士病区岗） |
 
 **Response**
 
@@ -436,7 +447,8 @@ application/shared/advice/
 | **BR-IP-SUM-009** | 价格来自域 Query 只读累加 |
 | **BR-IP-SUM-010** | Response **不含**批号字段 |
 | **BR-IP-SUM-015** | `MedicationPackageSplitQuantityDisplayAssembler#buildPlainQuantityText`：数量+单位直显；**禁止**满包+余量；**不改** `itemQuantity`；**禁止**用展示量重算 `totalPrice` |
-| **BR-IP-SUM-020** | 单头 `applicantDepartmentName`（病区主挂靠科室）；`lines` 按 `pyStr` 首字母序 |
+| **BR-IP-SUM-020** | 单头 `applicantDepartmentName`（申请方登录科室）；`lines` 按 `pyStr` 首字母序 |
+| **BR-IP-SUM-001/018** | 护士站病区可见且非 AA；麻醉站须 `surgeryAnesthWorkstationScope` |
 
 **失败码**
 
@@ -460,7 +472,7 @@ application/shared/advice/
 | 1 | Gate | App 校验 | `summaryNo` 非空 | — |
 | 2 | Pre | `SupplyRequestQueryService#listMedicationSummarySlipLinesByBusNo` | `summaryNo` | 空 → **EX-IP-SUM-103** |
 | 3 | Pre | 单头：复用 IF-02 装配 | `summaryNo` | `getSupplyByBusNo` + Delivery 或二次 `page` 单行 |
-| 3b | Pre | `MedicationSummaryApplicantDepartmentResolver#resolveByEncounterIds` | 发放行 encounterIds | 回填 `applicantDepartmentName`（**BR-IP-SUM-020**） |
+| 3b | Pre | App `enrichSlipHeaderApplicantDepartment` | 单头 `consumingOrganizationId` | 回填 `applicantDepartmentName`（登录科室优先，**BR-IP-SUM-020**） |
 | 4 | Pre | `ProductDefinitionBatchLoader#loadAsMap` | ② `itemId` | 名称/规格/`pyStr` |
 | 5 | Asm | `ListAssembler#buildSlipLineDtos` + `MedicationPackageSplitQuantityDisplayAssembler#buildPlainQuantityText` | ②③④ | **禁止**输出 lotNumber；写入 `displayQuantityText`；**按拼音序** |
 | 6 | Asm | `Mapper#toGetMedicationSummarySlipDetailResponse` | ⑤ | — |
@@ -555,6 +567,8 @@ application/shared/advice/
 | --- | --- | --- | --- |
 | `encounterIds` | `List<Long>` | Y | 左侧已选就诊；非空 |
 | `medicineCategoryTab` | `String` | Y | `west` / `tcm` |
+| `startDate` | `LocalDateTime` | N | **取消执行时段**下界；与 `endDate` 皆空时默认当天 00:00:00；锚点 CANCEL `recorded_time`（缺省 `occurrence_time`） |
+| `endDate` | `LocalDateTime` | N | **取消执行时段**上界；与 `startDate` 皆空时默认当天 23:59:59 |
 
 **Response**
 
@@ -577,18 +591,19 @@ application/shared/advice/
 | `dispenseId` / `medReqId` / `medicationId` | 退药发放 / 原药嘱 / 药品 |
 | `medicationName` / `specificationText` | 目录展示 |
 | `quantity` / `unitCode` / `unitCodeText` | 退药量（绝对值） |
-| `refundStatusEnum` / `refundStatusEnumText` | `PENDING_REFUND` / `REFUNDED` |
+| `refundStatusEnum` / `refundStatusEnumText` | `PENDING_REFUND` / `REFUNDED` / `DECLINED`（展示「已驳回」） |
+| `rejectReasonText` | 仅已驳回有值，来自退药发放行 |
 | `locationName` / `procedureId` | 药房、CANCEL 行 |
 | `cancelOperatorId` / `cancelOperatorName` | 取消执行人 / 退药人（CANCEL.`recorder_id`） |
 | `cancelOccurrenceTime` | 取消执行时间点时刻（CANCEL.`occurrence_time`，继承原计划点） |
-| `totalPrice` | 原 COMPLETED 槽位账单 `total_price` 绝对值之和（含取消后软删 ChargeItem） |
+| `totalPrice` | 原 COMPLETED 槽位账单 `total_price` 绝对值之和（仅正向活账；已核发取消执行冲销负向不计） |
 
 **关键校验**
 
 | 规则 | 说明 |
 | --- | --- |
 | **BR-IP-SUM-001** | 就诊须落在管辖病区可见集合 |
-| **BR-IP-SUM-019** | 仅 `REFUND` + 待退/已退 + Procedure.`CANCEL`；中西药按原药嘱 `tcmFlag` |
+| **BR-IP-SUM-019** | `REFUND` + `procedure_id`。待退、已退须挂未删除 CANCEL。已驳回允许 CANCEL 已软删；中西药按原药嘱 `tcmFlag` |
 | 写禁 | **禁止**调用 `confirmInpatientMedicineReturn` 等药房写能力 |
 
 **失败码**
@@ -608,12 +623,14 @@ application/shared/advice/
 | 序号 | 阶段 | 调用 | 输入要点 | 说明 |
 | --- | --- | --- | --- | --- |
 | 1 | Gate | App 校验 | encounterIds、medicineCategoryTab | 空/非法 → **EX-IP-SUM-101** |
-| 2 | Gate | 管辖病区可见性 | managedWardIds + encounterIds | 无可见 → **EX-IP-SUM-101** |
-| 3 | Pre | `MedicationDispenseQueryService#listCancelExecuteRefundDispensesByEncounterIds` | 可见 encounterIds | REFUND + 待退/已退 + procedureId |
-| 4 | Pre | `ProcedureQueryService#listByIds` | ③ procedureIds | 仅保留 `status_enum=CANCEL` |
-| 5 | Pre | `MedicationRequestQueryService#mapEntitiesByIds` | ④ medReqIds | 中西药 Tab 收窄 |
-| 6 | Pre | 产品目录 + Location 批量 | medicationId / locationId | 名称规格药房 |
-| 7 | Asm | `ListAssembler#buildCancelExecuteReturnPatientGroups` | ⑤⑥ | 按就诊分组 |
+| 2 | Pre | App `applyDefaultCancelExecuteReturnOccurrenceWindow` | Request | 两端空 → 当天 |
+| 3 | Gate | 管辖病区可见性 | managedWardIds + encounterIds | 无可见 → **EX-IP-SUM-101** |
+| 4 | Pre | `MedicationDispenseQueryService#listCancelExecuteRefundDispensesByEncounterIds` | 可见 encounterIds | REFUND + 待退/已退/已驳回 + procedureId |
+| 5 | Pre | `ProcedureQueryService#listByIdsIncludingDeleted` | ④ procedureIds | 须为 CANCEL；已驳回允许该行已软删 |
+| 6 | Pre | App `filterRefundDispensesByCancelTimeWindow` | ⑤ + start/end | `recorded_time`（缺省 `occurrence_time`）落窗 |
+| 7 | Pre | `MedicationRequestQueryService#mapEntitiesByIds` | ⑥ medReqIds | 中西药 Tab 收窄 |
+| 8 | Pre | 产品目录 + Location 批量 | medicationId / locationId | 名称规格药房 |
+| 9 | Asm | `ListAssembler#buildCancelExecuteReturnPatientGroups` | ⑦⑧ | 按就诊分组 |
 | — | — | — | — | **仅读路径** |
 
 ### 3.5 IF-IP-SUM-04 `createMedicationSummary`（汇总保存）
@@ -696,6 +713,7 @@ application/shared/advice/
 | 3 | Pre | `MedicationDispenseQueryService#listMedicationDispensesByIds` | dispenseIds | 强加载实体 |
 | 4 | Pre | 状态门控 | ③ | 须全 PREPARATION 且无 summaryNo；否则 **EX-IP-SUM-201** |
 | 4b | Pre | 出院带药 Gate | ③ `medReqId` → `MedicationRequestQueryService#listByIds` | `therapy_enum=DISCHARGE_MEDICATION` → **EX-IP-SUM-207**（**BR-IP-SUM-016**） |
+| 4c | Pre | `MedicationDispenseLotReconcileSupport#reconcileLotNumbersForPendingDispenses` | ③ 实体 | **BR-IP-SUM-021** / GAP-EXE-011：同批净可用 FEFO 重绑；不足 → 库存不足族异常 |
 | 5 | Pre | `ChargeItemQueryService#listChargeItemsForMedicationDispensePricing` | 按 encounter 分批 | 缺行 → **EX-IP-SUM-203**；建 dispenseId→unitPrice |
 | 6 | Pre | `ProductDefinitionBatchLoader#loadAsMap` | ③ medicationIds | unitBands |
 | 7 | Pre | `WriteAssembler#buildMergeGroupsByLocationAndPrice` | ③⑤⑥ | **BR-IP-SUM-005/006**；组内 **BR-IP-SUM-008** 累加 |
@@ -817,10 +835,11 @@ SupplyDelivery：本 AS 不创建；药房核发（AS-IP-PHA-002）时创建
 | 顺序 | IF | App 方法 | Cmd 序号 | 领域调用 | 聚合写入 |
 | --- | --- | --- | --- | --- | --- |
 | 1 | IF-IP-SUM-04 | `createMedicationSummary` | 9a | `MedicationDispenseDomainService#summarizeMedicationDispenses` | `med_medication_dispense` → SUMMARIZED + summary_no |
-| 2 | IF-IP-SUM-04 | 同上 | 9b | `SupplyRequestDomainService#createSummarySupplyRequest` | `wkf_supply_request` type 27 多行，**PENDING_APPROVAL** |
+| 2 | IF-IP-SUM-04 | 同上 | 9b | `SupplyRequestDomainService#createSummarySupplyRequest` | `wkf_supply_request` type 27，瞬态 PENDING_APPROVAL |
+| 2b | IF-IP-SUM-04 | 同上 | 9c | `SupplyRequestDomainService#submitApproval` | 同号 → **APPROVAL**（自动发送） |
 | 3 | IF-IP-SUM-05 | `submitMedicationSummary` | 3b | `SupplyRequestDomainService#submitApproval` | `wkf_supply_request` → **APPROVAL** + apply_time |
-| 4 | IF-IP-SUM-08 | `cancelMedicationSummary` | 3b | `MedicationDispenseDomainService#cancelMedicationDispenseSummary` | `med_medication_dispense` → PREPARATION，清 summary_no |
-| 5 | IF-IP-SUM-08 | 同上 | 3c | `SupplyRequestDomainService#removeByBusNo` | `wkf_supply_request` 逻辑删除 |
+| 4 | IF-IP-SUM-08 | `cancelMedicationSummary` | 待发送 | `cancelMedicationDispenseSummary` + `removeByBusNo` | 发放回 PREPARATION；Supply 逻辑删除 |
+| 5 | IF-IP-SUM-08 | 同上 | 待核发 | `rejectRequest` + `cancelMedicationDispenseSummary` | Supply→REJECT；发放回 PREPARATION（对齐 IF-IPS-04） |
 
 **事务边界**
 
@@ -917,6 +936,12 @@ SupplyDelivery：本 AS 不创建；药房核发（AS-IP-PHA-002）时创建
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.24 | 2026-10-30 | **BR-IP-SUM-021 / GAP-EXE-011**：IF-04 步骤 4c 汇总前批号同批净可用对账；对齐 **AS v1.28** / **DM-MED-002 §6.1.21**（代码先行回写） |
+| v1.23 | 2026-10-29 | **BR-IP-SUM-001** 制单科室门控（护士站病区上级/登录；麻醉站登录=制单）；IF-02 去掉 AA；对齐 **AS v1.27**（代码先行回写） |
+| v1.22 | 2026-10-29 | **BR-IP-SUM-020** 申领科室=登录科室；**BR-IP-SUM-018** 扩 IF-02/03/09；麻醉站详情手麻旁路；对齐 **AS v1.26**（代码先行回写） |
+| v1.21 | 2026-10-21 | **IF-04 自动发送** + **IF-08 待核发护士撤回**（对齐药房驳回）；对齐 **AS v1.24**（代码先行回写） |
+| v1.20 | 2026-10-19 | **IF-IP-SUM-10**：`startDate`/`endDate` 取消执行时段（默认当天；`recorded_time`）；对齐 **AS v1.22**（代码先行回写） |
+| v1.19 | 2026-10-19 | **IF-IP-SUM-02**：制单时段（`occurrence_time`，默认当天）→ `listAllDistinctBusNos` → 管辖病区求交；对齐 **AS v1.21**（代码先行回写） |
 | v1.18 | 2026-10-16 | **BR-IP-SUM-020**：IF-03/09 回填 `applicantDepartmentName`；合并行按 `pyStr` 首字母序；打印须走 IF-03；对齐 **AS v1.20**（代码先行回写） |
 | v1.17 | 2026-10-15 | **IF-IP-SUM-10** `listCancelExecuteReturnMedicineLines` + **BR-IP-SUM-019**；域方法 `listCancelExecuteRefundDispensesByEncounterIds`；对齐 **AS v1.19**（代码先行回写） |
 | v1.16 | 2026-10-13 | **IF-IP-SUM-02 管辖病区门控**：`listEncounterIdsByWardLocationIds` + `listDistinctSummaryNosByEncounterIds` → `busNoIn`；详情/发送/撤销同口径；对齐 **AS v1.18** |

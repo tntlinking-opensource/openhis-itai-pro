@@ -4,7 +4,7 @@ export interface InpatientNursingRecordRow {
   temperature: string;
   pulse: string;
   heartRate: string;
-  /** 红旗合列：脉搏或心率 */
+  /** 院点合列：脉搏或心率 */
   pulseHeartRate: string;
   respiratory: string;
   bloodPressure: string;

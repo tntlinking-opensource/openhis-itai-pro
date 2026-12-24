@@ -64,4 +64,35 @@ public interface OutpatientRefundConstants {
 
 /** OutpatientRefund 共享常量：code account switch success，值 {@code EX-REF-409}。 */
     String MESSAGE_CODE_ACCOUNT_SWITCH_SUCCESS = "EX-REF-409";
+
+    /** IF-REF-03 行角色：拟退。 */
+    String LINE_ROLE_REFUNDING = "REFUNDING";
+
+    /** IF-REF-03 行角色：半退保留待重收。 */
+    String LINE_ROLE_RECHARGE = "RECHARGE";
+
+    /**
+     * 医保半退第一步完成后，逆向单 {@code issuer_enum} 前缀：后续挂保留源与自动再发计划，供第二步重收解析。
+     *
+     * <p>完整形态：{@code HALF_RCHG:srcId[:qty][,…]|M:srcId[,…]|D:…|S:…}。</p>
+     */
+    String ISSUER_HALF_RECHARGE_PENDING_PREFIX = "HALF_RCHG:";
+
+    /** 医保半退待重收标记段分隔（保留源段与再发计划段）。 */
+    String ISSUER_HALF_RECHARGE_SEGMENT_SEP = "|";
+
+    /** 医保半退待重收：药品自动再发源段前缀。 */
+    String ISSUER_HALF_RECHARGE_MED_PREFIX = "M:";
+
+    /** 医保半退待重收：耗材自动再执行源段前缀。 */
+    String ISSUER_HALF_RECHARGE_DEVICE_PREFIX = "D:";
+
+    /** 医保半退待重收：诊疗自动再执行源段前缀。 */
+    String ISSUER_HALF_RECHARGE_SERVICE_PREFIX = "S:";
+
+    /** 医保半退第二步重收失败。 */
+    String MESSAGE_CODE_HALF_REFUND_RECHARGE_FAILED = "EX-REF-308";
+
+    /** 医保半退无待重收标记或保留源。 */
+    String MESSAGE_CODE_HALF_REFUND_RECHARGE_NOT_PENDING = "EX-REF-309";
 }

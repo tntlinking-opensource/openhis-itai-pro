@@ -88,6 +88,7 @@ rg -n "import com\.openhis\.health\.application\." TOUCHED --glob "**/module/orc
 - [ ] **JPA 扫描**：本轮新增/搬迁实体或 `*Repository` 包时，已同步本模块 `*AutoConfiguration`（或启动类）的 `@EntityScan` + `@EnableJpaRepositories`；CHS 另同步 `WiChsJpaRepositoryScanOverlapTest`（见 `@zxplat-jpa-scan`）
 - [ ] **菜单 seed ID**：本轮新增 `zxplat_permissions` / `zxplat_menus` / `zxplat_permission_grants` 种子时，三个 id 已在全部 `db/migration/**`（含 `health-final`）全局唯一检索；禁 `310800…` 顺序接力（见 `@zxplat-flyway-menu-seed-ids` / B.3.1）
 - [ ] **Flyway 整理**：若本轮合并/重编号/搬迁 seed，已同步更新 `@zxplat-flyway-menu-seed-ids` 与 B.3.1 中的锚点路径与示例 ID
+- [ ] **拆零/包装锚 / 医保上传**（命中药耗写价或 `SettlementFeeUnitConvertSupport` / 2204·2301 Loader 时）：行额走满包+零头；上传 det 用权威 `total_price` 反推 6 位 pric；**禁止**展示拆零价×数量；jilin/tongliao 同改（见 monetary-amount-contract **§3.5** / SKILL **§2.1 #15**）
 
 ## K. health `support / `orchestration` 落点（命中 zxplat-application / health-module-support 时）
 

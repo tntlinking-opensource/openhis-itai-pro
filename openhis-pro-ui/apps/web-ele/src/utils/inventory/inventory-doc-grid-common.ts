@@ -5,12 +5,15 @@ import { nextTick } from 'vue';
 import type { useInventoryDocGridEdit } from '#/composables/use-inventory-doc-grid-edit';
 import {
   applyWarehouseNonInboundBandKindToRow,
-  convertInboundQtyBetweenBandKinds,
+  findInboundUnitBandByKind,
   hydrateWarehouseDetailQtyFromPersisted,
   hydrateWarehouseSupplyLineQtyForGrid,
   inboundUnitBandNameByKind,
   inboundUnitBandSelectOptions,
+  isWholeWarehouseOpDisplayQty,
   normalizeInboundProductUnitBands,
+  resolveWarehouseOpBandAfterConvert,
+  resolveWarehouseOpQtyUnitFromSplit,
   type InboundProductUnitBand,
   warehouseNonInboundDefaultBandKind,
 } from '#/utils/inventory/inbound-product-unit-bands';
@@ -25,12 +28,57 @@ import {
 
 export { applyInventoryRowCategoryCode } from '#/utils/inventory/inventory-qty-unit-display';
 
-/** 单头表单 grid 列间距（与调拨/损益页对齐）。 */
-export const INV_DOC_HEAD_FORM_GRID_CLASS =
-  'grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4';
+/** 选品可选数字字段：缺省/空串 → undefined（区分 inventoryPickNumberField 缺省回 0）。 */
+function readPickOptionalNumber(pick: Record<string, unknown>, key: string): number | undefined {
+  const raw = pick[key];
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return undefined;
+  }
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
 
-/** 单头区与明细表之间的间距。 */
-export const INV_DOC_HEAD_SECTION_CLASS = 'inv-doc-head-section shrink-0 mb-4 pb-3';
+/**
+ * 选品顶栏包装进价：显式非 0 → purchaseUnitPrice → purchasePrice → 显式 0。
+ * 兼容调用方把 `inventoryPickNumberField`（缺省 0）当入参，避免挡住三位的 purchasePrice。
+ */
+export function resolveInventoryPickPackagePurchasePrice(
+  pick: Record<string, unknown>,
+  explicit?: null | number,
+): number | undefined {
+  if (explicit !== undefined && explicit !== null && Number.isFinite(Number(explicit))) {
+    const n = Number(explicit);
+    if (n !== 0) {
+      return n;
+    }
+  }
+  const fromUnit = readPickOptionalNumber(pick, 'purchaseUnitPrice');
+  if (fromUnit !== undefined) {
+    return fromUnit;
+  }
+  const fromPurchase = readPickOptionalNumber(pick, 'purchasePrice');
+  if (fromPurchase !== undefined) {
+    return fromPurchase;
+  }
+  if (explicit !== undefined && explicit !== null && Number.isFinite(Number(explicit))) {
+    return Number(explicit);
+  }
+  return undefined;
+}
+
+/**
+ * 单头表单栅格（对齐进货单/订货单金标准）。
+ * 常见 5 字段（单据号/库位/经手人/项目类型/制单时间）宽屏一行铺满，避免末字段孤行留白。
+ */
+export const INV_DOC_HEAD_FORM_GRID_CLASS =
+  'grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5';
+
+/** 单头 6 字段（如调拨：源+目的）宽屏一行。 */
+export const INV_DOC_HEAD_FORM_GRID_CLASS_6 =
+  'grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6';
+
+/** 单头区：与明细仅靠父级 gap，禁止再叠 mb/mt。 */
+export const INV_DOC_HEAD_SECTION_CLASS = 'inv-doc-head-section shrink-0 pb-2';
 
 /** 明细行是否已绑定后端项目主键（选品完成） */
 export function isPresentItemId(v: unknown): boolean {
@@ -92,6 +140,39 @@ export function collectInventoryGridFullData<TRow>(
   return g?.getFullData?.() ?? [];
 }
 
+type InvGridVm = {
+  insertAt?: (record: unknown, pos: null) => Promise<unknown>;
+  loadData?: (data: unknown[]) => unknown | Promise<unknown>;
+};
+
+/** vxe 实例是否已 mount（api.grid 初始是空对象，直接调 loadData 会抛 not a function） */
+export function isInventoryGridReady(
+  gridApi: { grid?: unknown } | null | undefined,
+): boolean {
+  const g = gridApi?.grid as InvGridVm | undefined;
+  return typeof g?.loadData === 'function';
+}
+
+/**
+ * 安全 loadData：欢迎空态 ↔ 明细区 v-if 切换后，下一拍可能尚未 mount。
+ * 短重试等实例就绪；仍未就绪则跳过（避免 Uncaught TypeError 打断后续添加行）。
+ */
+export async function loadInventoryGridData(
+  gridApi: { grid?: unknown } | null | undefined,
+  rows: unknown[],
+  retries = 24,
+): Promise<boolean> {
+  for (let i = 0; i < retries; i++) {
+    const g = gridApi?.grid as InvGridVm | undefined;
+    if (typeof g?.loadData === 'function') {
+      await g.loadData(rows);
+      return true;
+    }
+    await nextTick();
+  }
+  return false;
+}
+
 /** 选品回调后：双 nextTick 再聚焦首填列 */
 export function scheduleInventoryProductPickFocus<TRow extends object>(
   gridEdit: Pick<ReturnType<typeof useInventoryDocGridEdit<TRow>>, 'onProductSelected'>,
@@ -125,10 +206,14 @@ export function applyWarehouseNonInboundProductPickUnitsToRow(
   applyInventoryRowCategoryCode(row as Record<string, unknown>, pick);
   const bands = normalizeInboundProductUnitBands(pick.unitBands);
   row.unitBands = bands.length > 0 ? bands : undefined;
-  const legacyUnitPrice =
-    options?.legacyUnitPrice ?? inventoryPickNumberField(pick, 'purchaseUnitPrice');
+  // 包装进价：显式入参 → purchaseUnitPrice → purchasePrice（中药可三位）
+  const legacyUnitPrice = resolveInventoryPickPackagePurchasePrice(pick, options?.legacyUnitPrice);
   if (bands.length > 0) {
-    const kind = warehouseNonInboundDefaultBandKind(bands);
+    // 可用量换算后非整包装时默认最小单位，与选品下拉「库存数量」列一致
+    const splitAvail = inventoryPickNumberField(pick, 'availableQuantity');
+    const legacyRatio = pick.packageUnitRatio ?? pick.stockUnitRatio;
+    const opQtyUnit = resolveWarehouseOpQtyUnitFromSplit(splitAvail, bands, legacyRatio);
+    const kind = opQtyUnit.bandKind || warehouseNonInboundDefaultBandKind(bands);
     row.selectedBandKind = kind;
     row.unitList = inboundUnitBandSelectOptions(bands);
     row.__prevBandKind = kind;
@@ -142,12 +227,12 @@ export function applyWarehouseNonInboundProductPickUnitsToRow(
   row.__prevBandKind = 'LEGACY';
   row.unitCode = fallbackCode;
   row.unitList = [{ value: 'LEGACY', label: fallbackCode || '单位' }];
-  if (Number.isFinite(legacyUnitPrice) && legacyUnitPrice > 0) {
+  if (legacyUnitPrice !== undefined && Number.isFinite(legacyUnitPrice)) {
     row.price = legacyUnitPrice;
   }
 }
 
-/** 药库非入库明细：切换计量带时换算数量并回写 unitCode / 单价。 */
+/** 药库/药房/科室非入库明细：切换计量带时换算数量并回写 unitCode / 单价。 */
 export function handleWarehouseNonInboundUnitBandChanged(
   row: InventoryQtyUnitListRow,
   args: {
@@ -156,7 +241,7 @@ export function handleWarehouseNonInboundUnitBandChanged(
     onAfterChanged?: () => void;
   },
 ): void {
-  const newK = String(row.selectedBandKind ?? '')
+  let newK = String(row.selectedBandKind ?? '')
     .trim()
     .toUpperCase();
   const oldK = String(row.__prevBandKind ?? '')
@@ -164,9 +249,11 @@ export function handleWarehouseNonInboundUnitBandChanged(
     .toUpperCase();
   const bands = row.unitBands ?? [];
   if (oldK && newK && oldK !== newK && oldK !== 'LEGACY' && newK !== 'LEGACY' && bands.length > 0) {
-    const nq = convertInboundQtyBetweenBandKinds(args.getQty(), oldK, newK, bands);
-    if (nq !== undefined) {
-      args.setQty(nq);
+    const resolved = resolveWarehouseOpBandAfterConvert(bands, oldK, newK, args.getQty());
+    if (resolved) {
+      newK = resolved.bandKind;
+      row.selectedBandKind = resolved.bandKind;
+      args.setQty(resolved.displayQty);
     }
   }
   applyWarehouseNonInboundBandKindToRow(row, newK);
@@ -251,11 +338,24 @@ export function hydrateInventoryDetailLineQtyForGrid(
   const hydrateFn = options?.useSupplyLineHydrate
     ? hydrateWarehouseSupplyLineQtyForGrid
     : hydrateWarehouseDetailQtyFromPersisted;
-  const hydrated = hydrateFn({
+  let hydrated = hydrateFn({
     bands,
     persistedItemQuantity: persistedQty,
     persistedUnitCode: unitCodeStr,
   });
+  // 详情回显操作单位数量非整 → 改最小单位（最小单位小数原样保留）
+  if (
+    !isWholeWarehouseOpDisplayQty(hydrated.displayQty) &&
+    hydrated.bandKind !== 'SPLIT' &&
+    findInboundUnitBandByKind(bands, 'SPLIT')
+  ) {
+    const splitBand = findInboundUnitBandByKind(bands, 'SPLIT');
+    hydrated = {
+      bandKind: 'SPLIT',
+      displayQty: persistedQty,
+      unitCode: String(splitBand?.unitCode ?? '').trim(),
+    };
+  }
   const unitList = inboundUnitBandSelectOptions(bands);
   const bandLabel =
     inboundUnitBandNameByKind(bands, hydrated.bandKind) || dictText || hydrated.unitCode;

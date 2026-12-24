@@ -104,7 +104,23 @@ public class InpatientEmrListItemDto {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long organizationId;
 
-    /** 主诊断摘要。 */
+    /**
+     * 入院主诊断名称（列表「入院诊断」列）。
+     *
+     * <p>真源：病案首页诊断子表 {@code admission_main}（无则领域可回落 {@code admission_other}），经
+     * {@code CaseRecordQueryService#mapHomepageAdmissionDischargeDiagnosisByEncounterIds}；
+     * 无则空。<strong>禁止</strong>用出院诊断凑列（与入出院明细报表同口径）。</p>
+     */
+    private String admissionDiagName;
+
+    /**
+     * 出院主诊断名称（列表「出院诊断」列）。
+     *
+     * <p>真源：病案首页诊断子表 {@code discharge_main}（经
+     * {@code CaseRecordQueryService#mapHomepageAdmissionDischargeDiagnosisByEncounterIds}）；
+     * 无首页出院主诊时可回落主档冗余 {@code main_diag_name}；皆无则空。
+     * <strong>禁止</strong>用入院诊断快照凑列。</p>
+     */
     private String mainDiagName;
 
     /**

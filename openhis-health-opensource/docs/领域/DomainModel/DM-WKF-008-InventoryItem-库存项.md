@@ -6,7 +6,7 @@
 
 ### 1.1 业务定义
 
-库存项（InventoryItem）是药品/物资在**某一库位**上、按**批号与供应商**拆分的库存事实行：其**业务自然键（五元组）**为 **`location_id + item_table + item_id + lot_number + supplier_id`**（同一未删除行在库表内须唯一，见 **§2.1**）。同库同品同批号、**不同供应商**须落成**多行**（库存明细按供应商拆量展示）；目录/医生选品可用量仍可按 **`item_table + item_id`**（及库位）汇总。**货位等**为行内业务属性，不另扩自然键。**单价/进价/售价不在本聚合持久化**，须通过 **`adm_charge_item_definition`** 按**实例表 + 实例主键 + 批号**查询（**不含供应商**；同批号同价共用一条批号价）。**库房供应单据读锚**仅 **`PURCHASE`**（无批号）与 **`LOT_NUMBER_COST`**（有批号，均每包装，见 **`DM-ADM-010` §1.5**）；**`LOT_NUMBER_PRICE`** 由进货同意写入、供门诊/收费下游，**不参与**供应单据槽价计算。同一五元组下不得并存多行有效库存。发药按批号定位账面时，同批号多供应商行按 **FEFO**（效期升序 → 创建时间升序）在**多行间拆分扣减**（`allocateAndDecrease` 传入批号；候选须 ACTIVE、quantity&gt;0、未过期、未锁定；**禁止**整笔砸 FEFO 首条导致有货行扣不到）。它只负责管理库存本身的数量、状态与批次信息，不关心库存变动的业务原因（采购入库、调拨、报损、药品发放、耗材发放、盘点等）。**「为什么变」由上游编排域分别承载：供应侧（SupplyDelivery / SupplyRequest：采购、调拨、报损、盘点等）与发放侧**（**MedicationDispense**、**DeviceDispense**：常规发药/耗材发放事实落在各自发放主表）；应用层编排调用库存域通用方法完成数量变更。**SupplyDelivery 不承担常规发药动作**，仅少数特殊发药/出库链路可能仍经 **SupplyDelivery** 编排扣减（以本稿约定为准），见 **§1.4**、**§3**。
+库存项（InventoryItem）是药品/物资在**某一库位**上、按**批号与供应商**拆分的库存事实行：其**业务自然键**为 **条件键**——基座五元组 **`location_id + item_table + item_id + lot_number + supplier_id`**；可选叠加 **`location_store_id`**：非空则为六元组（货位行），为空则匹配**库房级无货位行**——即使该库房已启用货位，亦允许并展示 `location_store_id = null` 的存量/新进（见 **DD-库存货位**、**§2.1**）。同库同品同批号、**不同供应商**须落成**多行**（库存明细按供应商拆量展示）；目录/医生选品可用量仍可按 **`item_table + item_id`**（及库位）汇总。**废止**「货位不进自然键」的无条件表述。**单价/进价/售价不在本聚合持久化**，须通过 **`adm_charge_item_definition`** 按**实例表 + 实例主键 + 批号**查询（**不含供应商**；同批号同价共用一条批号价）。**库房供应单据读锚**仅 **`PURCHASE`**（无批号）与 **`LOT_NUMBER_COST`**（有批号，均每包装，见 **`DM-ADM-010` §1.5**）；**`LOT_NUMBER_PRICE`** 由进货同意写入、供门诊/收费下游，**不参与**供应单据槽价计算。同一自然键下不得并存多行有效库存。发药按批号定位账面时，同批号多供应商行按 **FEFO**（效期升序 → 创建时间升序）在**多行间拆分扣减**（`allocateAndDecrease` 传入批号；候选须 ACTIVE、quantity&gt;0、未过期、未锁定；**禁止**整笔砸 FEFO 首条导致有货行扣不到）。它只负责管理库存本身的数量、状态与批次信息，不关心库存变动的业务原因（采购入库、调拨、报损、药品发放、耗材发放、盘点等）。**「为什么变」由上游编排域分别承载：供应侧（SupplyDelivery / SupplyRequest：采购、调拨、报损、盘点等）与发放侧**（**MedicationDispense**、**DeviceDispense**：常规发药/耗材发放事实落在各自发放主表）；应用层编排调用库存域通用方法完成数量变更。**SupplyDelivery 不承担常规发药动作**，仅少数特殊发药/出库链路可能仍经 **SupplyDelivery** 编排扣减（以本稿约定为准），见 **§1.4**、**§3**。
 
 > **可用量 / FIFO 读口径（与 `InventoryItemQueryService` 对齐）**：参与「可用库存」与 **§6.1.4** 候选集的行须同时满足：`inventory_status_enum` 等于 **`PublicationStatus.ACTIVE` 之持久化码**（**`getCode()` → `"ACTIVE"`**，**禁止**以数字串 **`"2"`** 等与枚举实体不一致的写法参与规格查询）、未逻辑删除、`quantity > 0`、无有效锁定、满足效期谓词（见 **§6.2.3** / **BR-II-QRY-003**）。跨 **ProductDefinition** 目录与 **InventoryItem** 批号行做可用量聚合时，批号比对须使用与域查询相同的**归一化函数**（实现名 **`normalizeLotNumberForAvailabilityMatch`**），且**仅统计 `wkf_inventory_item.location_id` 与来源库位（如选品请求之 `sourceLocationId`）一致**的库存行。
 
@@ -70,10 +70,10 @@
 - 锁表：`inventory_lock`（外键：`inventory_id` → `wkf_inventory_item.id`）
 - 快照静表：`wkf_inventory_item_snapshot`（只读历史镜像，**非聚合根**；见 **§9.5**）
 
-**业务唯一性（五元组）与库表约束**：
+**业务唯一性（条件六元组）与库表约束**：
 
-- **自然键**：`location_id` + `item_table` + `item_id` + `lot_number` + `supplier_id`（逻辑删除行是否纳入 UNIQUE 以 DDL 为准；**目标态**为：在**有效库存**语义下不存在两条未删除且五元组完全相同的行）。
-- **数据库**：目标态须在 `wkf_inventory_item` 上建立与上述五元组等价的 **UNIQUE** 约束（或唯一索引）；迁移前须清洗历史重复行并对 **`lot_number`** 做 **trim / 空串等价** 等与归一化规则一致的规范。当前实现以应用层五元组匹配/新建门禁为主。
+- **自然键（条件）**：基座 `location_id` + `item_table` + `item_id` + `lot_number` + `supplier_id`；`location_store_id` **可选**——非空则升为六元组（货位行），为空则按基座五元组 +「无货位/库房级行」匹配（库房已启用货位时**仍允许**空货位行；废止「有启用货位则新进必须带货位」；见 **DD-库存货位 v1.10**）。
+- **数据库**：目标态须在 `wkf_inventory_item` 上建立与上述条件自然键等价的 **UNIQUE** 约束（或唯一索引）；迁移前须清洗历史重复行并对 **`lot_number`** 做 **trim / 空串等价** 等与归一化规则一致的规范。当前实现以应用层 `InventoryMatchKey`（含可选 `locationStoreId`）匹配/新建门禁为主。
 - **与读侧一致**：FIFO、可用量、药库出库/药房入库选品等场景的**批号比对**，须与 UNIQUE 所用 **`lot_number`** 归一化规则一致（见 **§1.1** 说明）；入账合并/新建定位须带 **`supplier_id`**。
 
 **高频查询模式**：
@@ -165,6 +165,7 @@ InventoryItem（聚合根）—— 只管库存本身，不关心业务原因
 | 退库 / 退货单（`3`/`5`/`14`/`22`）                | `createSupplyDelivery`                             | 上级库：`increaseQuantity`；退库方：`decreaseQuantity`（科室虚拟库存除外 **BR-SR-018**）                                            | 双侧调整；退货（type 3）仅扣减药库侧                                |
 | 损益单（`6`/`15`/`23`）                         | `createSupplyDelivery`                             | 报溢（`quantity > 0`）：`increaseQuantity`；报损（`quantity < 0`）：`decreaseQuantity`（`allowNegative=false`，应用层在创建前断言库存充足） | 正数报增，负数报损                                            |
 | 调拨单（`8`/`9`/`10`/`17`/`18`/`19`/`25`/`26`） | `createTransferDelivery`（同一 `request_id` 生成两条发放记录） | 源：`decreaseQuantity`；目标：**四元组**匹配 `increaseQuantity`，无匹配 `createInventoryItem`                                       | 双侧原子编排；参见 **DM-WKF-005 §6.1.2**                      |
+| 货位分配单（`35`/`36`/`37`） | **`createTransferDelivery`**（双侧发放；单据类型仍为货位分配） | **同 `location_id`**：源货位行 `decreaseQuantity`；目的货位行 `increaseQuantity` / 无匹配 `createInventoryItem`（六元组含 `location_store_id`，可空=库房级） | **本库房总量不变**；**禁止**跨库、**禁止**调入壳单；**不**走 `createTransfer` 建单；**DM-WKF-006 §6.1.22** / **BR-SR-022** / **DM-WKF-005 §6.1.2** |
 | 盘点 / 耗材盘点（`7`/`16`/`24`/`28`）              | `createStocktakingDelivery`（仅差异行，`quantity ≠ 0`）   | 盘盈（`quantity > 0`）：`increaseQuantity`；盘亏（`quantity < 0`）：`decreaseQuantity`（`allowNegative=true`，允许落负值）          | 零差异行跳过，不生成发放也不写库存；参见 **DM-WKF-005 §6.1.3**           |
 | 药品汇总单（`27`，SEND 初态）                        | `createSummarySupplyDelivery` → 流程推进至 `COMPLETED`  | `COMPLETED` 后：`allocateAndDecrease`（FIFO 扣减源库房库存）                                                                | 汇总路径以 FIFO 分配扣减；与常规发药路径互斥，避免重复扣减（**§1.4**）           |
 
@@ -790,6 +791,10 @@ SupplyDelivery                  InventoryItem                     MedicationDisp
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| **v1.0.14** | **2026-11-19** | **模式 B**：应用层货位闭环对齐 **DD-库存货位 v1.21/v1.22**（行级落库/禁「库房级」展示）；库存六元组语义不变 |
+| **v1.0.13** | **2026-11-19** | 货位分配同意链明确经 **`createTransferDelivery`** 再库存源减目增（与调拨发放同构、无调入壳单） |
+| **v1.0.12** | **2026-11-19** | **文档先行**：供应侧映射表增补货位分配单（`35/36/37`）同库房源减目增、总量不变；对齐 **DM-WKF-006 v1.30** / **DD-库存货位 v1.11** |
+| **v1.0.11** | **2026-11-19** | **代码先行回写**：货位可选——库房已启用货位时仍允许 `location_store_id = null` 的库房级行（新进/展示/匹配）；§1.1 / §2.1 对齐 **DD-库存货位 v1.10** / **BR-SR-021** |
 | **v1.0.10** | **2026-10-18** | **代码先行回写**：库房出库/调拨/退库/退货/领用源库改走 `allocateWarehouseMovement`（同批多供应商 FEFO 拆分，跳过数量 0 行，允许过期批）；`findFirstIdByInventoryMatchKey` 供应商为空时不再抛「须指定供应商」 |
 | **v1.0.9** | **2026-10-14** | **代码先行回写**：§1.1 / §6.1.4 明确发药有批号走 `allocateAndDecrease(lotNumber)` **同批多供应商 FEFO 拆分扣**；§6.2.15 标明发药扣减禁用「择首条整笔砸」；候选供应态与读侧一致为 **ACTIVE** |
 | **v1.0.7** | **2026-07-15** | **§6.2.19** 订货快捷最晚效期批近效品种键；**§9.4** 增订货快捷口径（对齐 **AS-INV-WHS-001 BR-WHS-PO-014**） |

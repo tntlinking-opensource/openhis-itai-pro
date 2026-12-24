@@ -18,7 +18,12 @@ import { ensureInsuranceSignIn } from '#/chs/utils/ensure-insurance-sign-in';
 export interface DetailAuditRemindDialogExpose {
   openAndWait: (
     result: NonNullable<DetailAuditGateResult['analyzeResult']>,
-    meta?: { contractBusNo?: string; contractId?: number | string },
+    meta?: {
+      contractBusNo?: string;
+      contractId?: number | string;
+      /** false=通辽关闭 3103，对话框本地确认即放行 */
+      feedback3103Enabled?: boolean;
+    },
   ) => Promise<boolean>;
 }
 
@@ -52,10 +57,11 @@ export async function runOpDetailAuditGate(options: {
   if (!dialog) {
     throw new Error('事前提醒对话框未就绪');
   }
-  // 有违规：等用户 3103 处置（继续/返回修改）
+  // 有违规：等用户处置（继续/返回修改；通辽可跳过 3103 出站）
   const continued = await dialog.openAndWait(analyze, {
     contractBusNo: gate.contractBusNo || options.params.contractBusNo,
     contractId: options.params.contractId,
+    feedback3103Enabled: gate.feedback3103Enabled,
   });
   return { continued, gate };
 }
@@ -90,6 +96,7 @@ export async function runIpDetailAuditGate(options: {
   const continued = await dialog.openAndWait(analyze, {
     contractBusNo: gate.contractBusNo || options.params.contractBusNo,
     contractId: options.params.contractId,
+    feedback3103Enabled: gate.feedback3103Enabled,
   });
   return { continued, gate };
 }

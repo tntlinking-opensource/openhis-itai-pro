@@ -67,6 +67,11 @@ public final class MrmsErrorCodes {
      */
     public static final String HOMEPAGE_ANESTHESIA_TIME_RANGE = "EX-MRMS-HP-PR-205";
 
+    /**
+     * 开过手术嘱托但手术章无有效行（AS-MRMS-HP-001 EX-MRMS-HP-PR-206；BR-MRMS-HP-PR-009）。
+     */
+    public static final String HOMEPAGE_SURGERY_ENTRUST_REQUIRES_PROCEDURE = "EX-MRMS-HP-PR-206";
+
     /** 4401/4101A 手术行无医保对照（AS-MRMS-UP-001 EX-MRMS-UP-OP-201）。 */
     public static final String UPLOAD_PROCEDURE_YB_UNMAPPED = "EX-MRMS-UP-OP-201";
 

@@ -58,6 +58,16 @@ public interface PractitionerRepository extends JpaRepository<Practitioner, Long
     List<Practitioner> findAllByUserIdInAndIsDeletedFalse(Collection<Long> userIds);
 
     /**
+     * 按姓名精确批量查询未删除医务人员（4101A 术者/麻醉医师码回落等）。
+     *
+     * <p>同名可多条；调用方按业务挑选（如首条非空 {@code yb_no}）。</p>
+     *
+     * @param names 姓名集合（精确匹配 {@code name}）
+     * @return 命中实体列表；入参空时由 Spring Data 返回空列表
+     */
+    List<Practitioner> findAllByNameInAndIsDeletedFalse(Collection<String> names);
+
+    /**
      * 按业务号判断是否已占用（含软删，与工号全局唯一约束一致）。
      *
      * @param busNo 条件

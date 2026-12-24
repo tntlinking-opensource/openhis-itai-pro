@@ -17,7 +17,9 @@ import java.util.List;
 import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 
 /**
- * 4101A 组装校验（规范必填 + 联系人条件必填 + 护理四天 Gate）。
+ * 4101A 组装校验（规范必填 + 入院途径 + 联系人条件必填 + 护理四天 Gate）。
+ *
+ * <p>{@code adm_way} 为空时分组中心事前质控直接拒收；本地与平台同口径先拦。</p>
  */
 public final class Upload4101AValidator {
 
@@ -43,6 +45,8 @@ public final class Upload4101AValidator {
         require(errors, "setl_id", s.getSetlId());
         require(errors, "ntly", s.getNtly());
         require(errors, "prfs", s.getPrfs());
+        // 分组付费事前质控：入院途径空则平台拒收；本地先拦避免空跑
+        require(errors, "adm_way（入院途径）", s.getAdmWay());
         require(errors, "dscg_caty", s.getDscgCaty());
         // 平台 FSI：出院科别长度 1–10（须为科室医保编码，非院内 bus_no）
         if (trimToNull(s.getDscgCaty()) != null) {

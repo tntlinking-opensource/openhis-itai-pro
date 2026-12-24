@@ -6,10 +6,18 @@ export type PriceAdjustmentStatusEnum =
   | 'pending'
   | 'rejected';
 
-/** 批号明细行（对齐 PriceAdjustmentDetailDto） */
+/**
+ * 调价子表明细行（对齐 PriceAdjustmentDetailDto）。
+ * 药/耗：库房+批号细行，可含 location；诊疗：一对一，无 location。
+ */
 export interface PriceAdjustmentDetailRow {
   id?: string;
+  /** 库位主键（仅药/耗；诊疗为空） */
+  locationId?: string;
+  /** 库房/药房展示名（仅药/耗；诊疗为空） */
+  locationName?: string;
   lotNumber?: string;
+  /** 本库本批包装量（物流）；诊疗固定 1 */
   quantity?: number;
   oldPurchaseAmount?: number;
   oldSellingAmount?: number;
@@ -35,7 +43,7 @@ export interface PriceAdjustmentLineRow {
   currentPurchasePrice?: number;
   /** 调前售价（选品时写入快照；已保存单取自明细 oldSellingAmount） */
   currentSellingPrice?: number;
-  /** 影响数量（物流：制单批号快照 quantity 合计，非实时库存） */
+  /** 影响数量（物流：包装量合计，与包装单价同阶；非拆零账面） */
   quantity?: number;
   newPurchaseAmount?: number | string;
   newSellingAmount?: number | string;

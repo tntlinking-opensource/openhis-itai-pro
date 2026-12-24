@@ -24,10 +24,10 @@ public final class NurseStationSkinTestExecuteExcludeHelper {
     }
 
     /**
-     * 是否为 doctor-prescription 联动的「皮试检查」诊疗行（字段口径，供实体/读模型复用）。
+     * 是否为 doctor-prescription 联动的皮试 companion 诊疗行（挂药嘱；不绑诊疗项 activityId）。
      *
-     * @param skinTestActivityId 皮试检查活动定义主键（{@code ActivityDefinition.name=皮试检查}）
-     * @param activityId         诊疗活动定义主键
+     * @param skinTestActivityId 保留入参以兼容调用方；判定时不使用
+     * @param activityId         保留入参以兼容调用方；判定时不使用
      * @param generateSourceEnum 生成来源 code
      * @param basedOnTable       based_on 表名
      * @param basedOnId          based_on 主键
@@ -39,18 +39,11 @@ public final class NurseStationSkinTestExecuteExcludeHelper {
         String generateSourceEnum,
         String basedOnTable,
         Long basedOnId) {
-        if (skinTestActivityId == null || activityId == null) {
-            return false;
-        }
-        // 仅「皮试检查」活动定义命中。
-        if (!skinTestActivityId.equals(activityId)) {
-            return false;
-        }
         // 仅医生开立联动行；划价等来源不走皮试 Tab 互斥。
         if (!GenerateSource.DOCTOR_PRESCRIPTION.getCode().equals(generateSourceEnum)) {
             return false;
         }
-        // companion SR 必须挂原皮试药医嘱。
+        // companion SR 必须挂原皮试药医嘱（结果/互斥不绑具体诊疗项）。
         if (!TableNameConstants.MED_MEDICATION_REQUEST.equals(basedOnTable)) {
             return false;
         }
@@ -58,9 +51,9 @@ public final class NurseStationSkinTestExecuteExcludeHelper {
     }
 
     /**
-     * 是否为 doctor-prescription 联动的「皮试检查」诊疗行。
+     * 是否为 doctor-prescription 联动的皮试 companion 诊疗行。
      *
-     * @param skinTestActivityId 皮试检查活动定义主键（{@code ActivityDefinition.name=皮试检查}）
+     * @param skinTestActivityId 保留入参以兼容调用方；判定时不使用
      * @param serviceRequest     诊疗申请列表行
      * @return true 表示须从执行列表剔除
      */

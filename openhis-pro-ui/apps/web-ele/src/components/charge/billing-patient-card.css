@@ -1,0 +1,246 @@
+/**
+ * 收费队列件（L5 / 工作站选人，非 L1～L4 表壳）。
+ * B：扁平列表行 + 主色选中左边条；无独立卡片描边。
+ * 待收/已收：label 对齐姓名行（含费用状态），金额对齐科室医生行；竖线分隔。
+ * 不走 SFC scoped：院点构建下 scoped 易丢。
+ */
+
+.billing-patient-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  border-bottom: 1px solid #b0b5bf;
+  border-radius: 0;
+  background: var(--el-bg-color);
+  color: var(--el-text-color-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+  box-shadow: none;
+}
+
+/*
+ * 左两行 + 右费用跨两行：
+ * 上行：姓名/性别年龄/待收费  ↔  待收 | 已收（label）
+ * 下行：科室 · 医生          ↔  ¥xx | ¥xx（金额）
+ */
+.billing-patient-card__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 12px;
+  row-gap: 8px;
+  width: 100%;
+  min-width: 0;
+  align-items: baseline;
+}
+
+.billing-patient-card:hover {
+  background: var(--el-fill-color-light);
+}
+
+.billing-patient-card.is-selected {
+  background: var(--el-color-primary-light-9);
+}
+
+.billing-patient-card.is-selected::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--el-color-primary);
+}
+
+.billing-patient-card__name-line {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+}
+
+.billing-patient-card__name {
+  color: var(--el-text-color-primary);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.billing-patient-card__ga {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.billing-patient-card__status {
+  color: var(--el-color-primary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.billing-patient-card__status.is-settled {
+  color: var(--el-color-success);
+}
+
+.billing-patient-card__meta {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.billing-patient-card__meta--empty {
+  min-height: 20px;
+}
+
+/* 通栏两端：费用性质(+险种)左、时间右 */
+.billing-patient-card__ins {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.billing-patient-card__ins-left {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.billing-patient-card__ins-nature {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.billing-patient-card__ins-time {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 52%;
+  overflow: hidden;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 费用跨左右两行：label 贴上行，金额贴下行 */
+.billing-patient-card__amt {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  justify-content: flex-end;
+  align-self: stretch;
+  gap: 0;
+  min-width: 0;
+}
+
+.billing-patient-card__fee {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  white-space: nowrap;
+}
+
+.billing-patient-card__fee + .billing-patient-card__fee {
+  margin-left: 12px;
+  padding-left: 12px;
+  border-left: 1px solid #b0b5bf;
+}
+
+.billing-patient-card__fee-lab {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 24px;
+}
+
+.billing-patient-card__fee-amt {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.billing-patient-card__fee-amt.is-pending {
+  color: var(--el-color-danger);
+}
+
+.billing-patient-card__fee-amt.is-refund {
+  color: var(--el-color-warning-dark-2);
+}
+
+.billing-patient-card__fee-amt.is-settled {
+  color: var(--el-color-success);
+}
+
+.billing-patient-card__fee-amt.is-muted {
+  color: var(--el-text-color-primary);
+}
+
+.billing-patient-card__balance {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 0;
+  max-width: 120px;
+  text-align: right;
+}
+
+.billing-patient-card__balance-lab {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 24px;
+}
+
+.billing-patient-card__balance-val {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.billing-patient-card__balance-val.is-low {
+  color: var(--el-color-danger);
+}
+
+.billing-patient-card__balance-sub {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+}

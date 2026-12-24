@@ -301,6 +301,10 @@ public class NurseStationEncounterManageMapperImpl implements NurseStationEncoun
         List<String> diagnosisLines =
             admissionPrimaryDiagnosisAssembler.resolveDiagnosisDisplayLines(row.getDiagnosisJson());
         dto.setDiagnosisList(diagnosisLines);
+        dto.setWesternDiagnosisList(
+            admissionPrimaryDiagnosisAssembler.resolveWesternDiagnosisDisplayLines(row.getDiagnosisJson()));
+        dto.setTcmDiagnosisList(
+            admissionPrimaryDiagnosisAssembler.resolveTcmDiagnosisDisplayLines(row.getDiagnosisJson()));
         dto.setDiagnosisSummary(
             admissionPrimaryDiagnosisAssembler.joinDiagnosisDisplayLines(diagnosisLines));
         dto.setPinyinCode(enrichmentPinyin);
@@ -366,7 +370,14 @@ public class NurseStationEncounterManageMapperImpl implements NurseStationEncoun
         detail.setTotalAmount(base.getTotalAmount());
         detail.setPaidAmount(base.getPaidAmount());
         detail.setArrearsAmount(base.getArrearsAmount());
+        // 账户余额展示字段与队列同源（含预交金净值；漏拷会导致详情「预交金」空白）
         detail.setAccountBalance(base.getAccountBalance());
+        detail.setAccountBalanceDisplayMode(base.getAccountBalanceDisplayMode());
+        detail.setPrepayNetBalance(base.getPrepayNetBalance());
+        detail.setPendingSettlementTotal(base.getPendingSettlementTotal());
+        detail.setAvailableBalance(base.getAvailableBalance());
+        detail.setAccountBalanceSummaryText(base.getAccountBalanceSummaryText());
+        detail.setAccountBalanceSubText(base.getAccountBalanceSubText());
         detail.setLowBalanceWarning(base.getLowBalanceWarning());
         detail.setPendingAuditCount(base.getPendingAuditCount());
         detail.setPendingExecuteCount(base.getPendingExecuteCount());
@@ -374,6 +385,8 @@ public class NurseStationEncounterManageMapperImpl implements NurseStationEncoun
         detail.setPrimaryNurseName(base.getPrimaryNurseName());
         detail.setDiagnosisSummary(base.getDiagnosisSummary());
         detail.setDiagnosisList(base.getDiagnosisList());
+        detail.setWesternDiagnosisList(base.getWesternDiagnosisList());
+        detail.setTcmDiagnosisList(base.getTcmDiagnosisList());
         detail.setPinyinCode(base.getPinyinCode());
         detail.setWubiCode(base.getWubiCode());
         detail.setNursingLevelServiceRequestId(base.getNursingLevelServiceRequestId());
@@ -383,6 +396,15 @@ public class NurseStationEncounterManageMapperImpl implements NurseStationEncoun
         detail.setContractDisplay(base.getContractDisplay());
         detail.setInsuranceNo(base.getInsuranceNo());
         detail.setAddress(base.getAddress());
+        // 队列 enrichment 字段：病人ID / 入院途径 / 入院状态 / 险种等
+        detail.setAccountId(base.getAccountId());
+        detail.setPatientBusNo(base.getPatientBusNo());
+        detail.setInWayCode(base.getInWayCode());
+        detail.setInWayCodeText(base.getInWayCodeText());
+        detail.setPriorityEnumText(base.getPriorityEnumText());
+        detail.setInsutype(base.getInsutype());
+        detail.setMedType(base.getMedType());
+        detail.setMedTypeDisplay(base.getMedTypeDisplay());
         detail.setPatientPhone(patientPhone);
         detail.setIdCardNo(idCardNo);
         detail.setParticipants(participants);

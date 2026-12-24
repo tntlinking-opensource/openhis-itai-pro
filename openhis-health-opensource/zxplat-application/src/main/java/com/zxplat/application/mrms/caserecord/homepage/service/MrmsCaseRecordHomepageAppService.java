@@ -9,13 +9,11 @@ import com.zxplat.application.mrms.caserecord.homepage.dto.CaseRecordDetailDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.CaseRecordListItemDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.HomepageDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.HomepagePageDto;
-import com.zxplat.application.mrms.caserecord.homepage.dto.PdfGenerateResultDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.ProcedureLineDto;
 import com.zxplat.application.mrms.caserecord.homepage.mapper.CaseRecordDetailMapper;
 import com.zxplat.application.mrms.caserecord.homepage.mapper.CaseRecordListMapper;
 import com.zxplat.application.mrms.caserecord.homepage.mapper.HomepageMapper;
 import com.zxplat.application.mrms.caserecord.homepage.request.CreateHomepageEditApplicationRequest;
-import com.zxplat.application.mrms.caserecord.homepage.request.GenerateHomepagePdfRequest;
 import com.zxplat.application.mrms.caserecord.homepage.request.GetByEncounterIdRequest;
 import com.zxplat.application.mrms.caserecord.homepage.request.LoadPageRequest;
 import com.zxplat.application.mrms.caserecord.homepage.request.QueryCaseRecordListRequest;
@@ -25,15 +23,15 @@ import com.zxplat.application.mrms.caserecord.homepage.request.ReturnToDoctorReq
 import com.zxplat.application.mrms.caserecord.homepage.request.SaveHomepageRequest;
 import com.zxplat.application.mrms.caserecord.homepage.request.SubmitHomepageArchiveRequest;
 import com.zxplat.application.mrms.caserecord.homepage.request.SubmitHomepageRequest;
-import com.zxplat.application.mrms.caserecord.homepage.support.HomepageOpenPdfRenderer;
+import com.zxplat.application.mrms.caserecord.homepage.support.HomepagePatientDemographicsSyncSupport;
 import com.zxplat.application.mrms.caserecord.homepage.support.HospitalTcmInfoEnabledResolver;
 import com.zxplat.application.mrms.upload.medcas.support.InsuranceEncounterContext;
 import com.zxplat.application.mrms.upload.medcas.support.InsuranceEncounterLoader;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.shared.financial.EncounterContractDisplayAssembler;
 import com.zxplat.application.shared.financial.EncounterInsutypeDisplayAssembler;
-import com.zxplat.application.shared.inpatient.AdmissionPrimaryDiagnosisAssembler;
 import com.zxplat.application.shared.inpatient.BusinessDischargeTimeResolver;
+import com.zxplat.application.shared.mrms.InpatientCaseAutoSubmitArchiveSettingResolver;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.shared.validator.MrmsOperatorResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -48,25 +46,36 @@ import com.zxplat.domain.mrms.caserecord.command.SubmitCaseRecordCommand;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecordHomepage;
 import com.zxplat.domain.mrms.caserecord.entity.HomepageDiagnosis;
+import com.zxplat.domain.mrms.caserecord.entity.HomepageProcedure;
 import com.zxplat.domain.mrms.caserecord.queries.CaseRecordPageQuery;
 import com.zxplat.domain.mrms.caserecord.queries.model.CaseRecordListItemQueryModel;
+import com.zxplat.domain.mrms.caserecord.queries.model.HomepageAdmissionDischargeDiagnosisQueryModel;
+import com.zxplat.domain.infrastructure.integration.insurance.medcas.MedcasInfCodes;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordDomainService;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordHomepageDomainService;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordQueryService;
+import com.zxplat.domain.mrms.upload.service.UploadLogDomainService;
 import com.zxplat.domain.mrms.homepageedit.command.CreateHomepageEditApplicationCommand;
 import com.zxplat.domain.mrms.homepageedit.entity.HomepageEditApplication;
 import com.zxplat.domain.mrms.homepageedit.service.HomepageEditApplicationDomainService;
 import com.zxplat.domain.mrms.caserecord.vo.FeeSummarySnapshot;
+import com.zxplat.domain.share.constants.EntrustTypeConstants;
 import com.zxplat.domain.share.constants.InpatientRegistrationConstants;
 import com.zxplat.domain.share.constants.MrmsConstants;
 import com.zxplat.domain.share.constants.MrmsErrorCodes;
+import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.enums.CaseRecordStatus;
+import com.zxplat.domain.share.enums.EncounterStatus;
+import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.share.utils.EncounterStayTimeBoundsUtil;
 import com.zxplat.domain.share.utils.InpatientStayDaysCalculator;
+import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
+import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
 import com.zxplat.framework.core.application.dto.PagedResult;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.exception.ValidationException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -74,8 +83,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -89,12 +100,17 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 /**
  * 病案首页应用服务（列表 / 编辑 / 医生站查档）。
  *
- * <p>入院登记成功后 {@code bootstrapIfAbsent} 建主档（病案号可空）；医生首次保存首页时发号。
- * 首页打开仅兜底历史未建档就诊。质控等工作台传病案状态仍查主档。路由前缀 {@code POST /api/app/mrmsCaseRecordHomepage/*}。</p>
+ * <p>住院登记提交 IF-IP-REG-03 即 {@code bootstrapIfAbsent} 并发病案号（与住院号同时机）；
+ * 款台补录 / 打开首页 / 分床为幂等兜底。取消入院（登记侧门禁通过后）一律回收病案号尖端。
+ * 路由前缀 {@code POST /api/app/mrmsCaseRecordHomepage/*}。</p>
  *
  * <p>「住院病例查询」菜单独立走 {@code MrmsInpatientEmrQueryAppService}（包 {@code mrms.inpatientemr}），
  * 不经本服务；本服务 {@link #queryPage} 仅服务病案首页工作台与质控等带状态过滤的列表。</p>
+ *
+ * <p>首页提交归档与 {@code inpatientCaseAutoSubmitArchiveSwitch} 配合：手工提交始终允许；
+ * 开关开启时 Job 在结算满 72 小时自动将草稿主档提交待归档审批。</p>
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class MrmsCaseRecordHomepageAppService {
@@ -105,13 +121,13 @@ public class MrmsCaseRecordHomepageAppService {
     private final CaseRecordDetailMapper caseRecordDetailMapper;
     private final CaseRecordListMapper caseRecordListMapper;
     private final HomepageMapper homepageMapper;
-    private final HomepageOpenPdfRenderer homepageOpenPdfRenderer;
+    /** 医生保存首页人口学 → 回写患者主档（与款员登记双向同步）。 */
+    private final HomepagePatientDemographicsSyncSupport homepagePatientDemographicsSyncSupport;
     /** 医院 medins_type → 中医信息段开关。 */
     private final HospitalTcmInfoEnabledResolver hospitalTcmInfoEnabledResolver;
     private final MrmsOperatorResolver operatorResolver;
     private final PageWindowGate pageWindowGate;
     private final EncounterContextReader encounterContextReader;
-    private final AdmissionPrimaryDiagnosisAssembler admissionPrimaryDiagnosisAssembler;
     private final PatientQueryService patientQueryService;
     private final EncounterContractDisplayAssembler encounterContractDisplayAssembler;
     private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
@@ -120,6 +136,8 @@ public class MrmsCaseRecordHomepageAppService {
     /** 医保结算上下文（列表回填 psn_no）。 */
     private final InsuranceEncounterLoader insuranceEncounterLoader;
     private final AccountQueryService accountQueryService;
+    /** 上传日志：列表按 infno 派生 4402 等态，禁止再扩主档列。 */
+    private final UploadLogDomainService uploadLogDomainService;
 
     /** 首页编辑申请写侧（增量：创建编辑申请）。 */
     private final HomepageEditApplicationDomainService homepageEditApplicationDomainService;
@@ -127,11 +145,18 @@ public class MrmsCaseRecordHomepageAppService {
     /** JSON 序列化（编辑快照）。 */
     private final ObjectMapper objectMapper;
 
+    /** 住院病例/病案自动提交归档开关（与 Job 同口径；手工提交不因关闭而拒绝）。 */
+    private final InpatientCaseAutoSubmitArchiveSettingResolver inpatientCaseAutoSubmitArchiveSettingResolver;
+
+    /** 就诊下服务申请（手术嘱托提交门禁）。 */
+    private final ServiceRequestQueryService serviceRequestQueryService;
+
     /**
      * 分页检索病案列表（首页工作台 / 质控等工作台共用）。
      *
-     * <p>有 {@code statusCode}/{@code statusCodes}（质控等）时查已建档主档；
-     * 否则以住院就诊为行（首页工作台），已建档则 left join 回填病案号/上传状态。</p>
+     * <p>有病案状态（质控）或首页/结算上传筛选时：主档路径条件下推后再分页；
+     * 否则以住院就诊为行（首页工作台），已建档则 left join 回填病案号/上传状态。
+     * 禁止「先分页就诊再内存滤上传态」（会导致已提交筛出空页、total 虚高）。</p>
      *
      * @param request 检索条件
      * @return 分页结果
@@ -144,8 +169,8 @@ public class MrmsCaseRecordHomepageAppService {
         if (pageSize > 200) {
             throw new ValidationException("每页条数不能超过 200");
         }
-        // 质控等工作台按病案状态过滤 → 主档路径；首页工作台无状态码 → 住院就诊路径
-        if (this.hasCaseRecordStatusFilter(request)) {
+        // 质控台（病案状态）或上传态筛选：主档路径下推后再分页；其余首页工作台走就诊路径
+        if (this.hasCaseRecordStatusFilter(request) || this.hasUploadStatusFilter(request)) {
             return this.queryPageByCaseRecord(request);
         }
         return this.queryPageByInpatientEncounter(request);
@@ -163,6 +188,22 @@ public class MrmsCaseRecordHomepageAppService {
         }
         List<String> codes = request.getStatusCodes();
         return codes != null && !codes.isEmpty();
+    }
+
+    /**
+     * 是否带首页/结算上传状态筛选（须主档条件下推，禁止就诊分页后再内存滤）。
+     *
+     * @param request 列表请求
+     * @return true 表示走主档分页
+     */
+    private boolean hasUploadStatusFilter(QueryCaseRecordListRequest request) {
+        if (trimToNull(request.getSettleUploadStatus()) != null) {
+            return true;
+        }
+        if (trimToNull(request.getChsUploadStatusCode()) != null) {
+            return true;
+        }
+        return trimToNull(request.getHomepageUploadStatus()) != null;
     }
 
     /**
@@ -191,6 +232,12 @@ public class MrmsCaseRecordHomepageAppService {
         query.setChsUploadStatusCode(uploadStatus);
         query.setSettleUploadStatus(request.getSettleUploadStatus());
         query.setSettledCode(request.getSettledCode());
+        // Pre：是否结算 → 就诊 status_enum IN（与就诊路径 settle 口径一致，先筛再分页）
+        List<String> settledRegistrationStatuses =
+                this.resolveSettledRegistrationStatuses(request.getSettledCode());
+        if (settledRegistrationStatuses != null) {
+            query.setEncounterStatusEnumIn(this.toEncounterStatusCodes(settledRegistrationStatuses));
+        }
         // 入院日闭区间 → 主档 adm_time
         if (request.getAdmFrom() != null) {
             query.setAdmFrom(request.getAdmFrom().atStartOfDay());
@@ -220,23 +267,63 @@ public class MrmsCaseRecordHomepageAppService {
         }
         Map<Long, LocalDateTime> businessDscgByEncounter =
                 businessDischargeTimeResolver.mapByEncounterIds(encounterIds, endTimeByEncounter);
-        // Asm：映射列表 DTO，并覆盖业务出院时间
+        // Pre：本页就诊上下文（结算态）+ 合同/险种展示（与就诊路径同口径）
+        Map<Long, InpatientEncounterContextQueryModel> encounterCtxById = new HashMap<>();
+        for (InpatientEncounterContextQueryModel ctx :
+                encounterContextReader.listInpatientContextsByEncounterIdsOrdered(encounterIds)) {
+            if (ctx != null && ctx.getEncounterId() != null) {
+                encounterCtxById.put(ctx.getEncounterId(), ctx);
+            }
+        }
+        Map<Long, String> contractDisplayByEncounterId =
+                encounterContractDisplayAssembler.mapContractDisplayByEncounterIds(encounterIds);
+        Map<Long, String> insutypeByEncounterId =
+                encounterInsutypeDisplayAssembler.mapInsutypeByEncounterIds(encounterIds);
+        // Pre：本页病案首页入/出院主诊（列表两列真源；禁止互抄）
+        Map<Long, HomepageAdmissionDischargeDiagnosisQueryModel> homepageDxByEncounter =
+                caseRecordQueryService.mapHomepageAdmissionDischargeDiagnosisByEncounterIds(encounterIds);
+        // Asm：映射列表 DTO，并覆盖业务出院时间 / 结算态 / 费用性质 / 入出院主诊
         List<CaseRecordListItemDto> items = new ArrayList<>();
         for (CaseRecordListItemQueryModel row : page.getContent()) {
             CaseRecordListItemDto item = caseRecordListMapper.toListItem(row);
             if (row.getEncounterId() != null && businessDscgByEncounter.containsKey(row.getEncounterId())) {
                 item.setDscgTime(businessDscgByEncounter.get(row.getEncounterId()));
             }
+            InpatientEncounterContextQueryModel encounterCtx = null;
+            if (row.getEncounterId() != null) {
+                encounterCtx = encounterCtxById.get(row.getEncounterId());
+            }
+            if (encounterCtx != null) {
+                item.setSettledCode(this.resolveSettledCodeFromEncounterStatus(encounterCtx.getStatusEnum()));
+                // Asm：主档分页补齐临床入口字段（与就诊路径 fromInpatientContext 同口径）
+                this.fillClinicalFieldsFromEncounterContext(item, encounterCtx);
+            }
+            if (row.getEncounterId() != null) {
+                item.setInsuranceTypeText(composeInsuranceTypeText(
+                        contractDisplayByEncounterId.get(row.getEncounterId()),
+                        insutypeByEncounterId.get(row.getEncounterId())));
+                // Asm：入院诊断列 = 首页 admission_main（无则空，禁止抄出院）
+                item.setAdmissionDiagName(this.resolveHomepageAdmissionMainDiagName(
+                        homepageDxByEncounter, row.getEncounterId()));
+                // Asm：出院诊断列优先首页 discharge_main（无则保留主档冗余 main_diag_name）
+                String homepageDischarge = this.resolveHomepageDischargeMainDiagName(
+                        homepageDxByEncounter, row.getEncounterId());
+                if (homepageDischarge != null) {
+                    item.setMainDiagName(homepageDischarge);
+                }
+            }
             this.fillListPsnNo(item);
             items.add(item);
         }
+        // Asm：4402 上传态按 upload_log(infno) 批量回填
+        this.fillOrderUploadStatusFromLogs(items);
         return PagedResultBuilder.build(new PagedResult<>(), items, page);
     }
 
     /**
      * 住院就诊分页（首页工作台）：未建档也可列出；打开/保存时再 bootstrap。
      *
-     * <p>Asm 阶段写入 {@code insuranceTypeText}（合同名·险种短标，如市医保·职工）。</p>
+     * <p>Asm 阶段写入 {@code insuranceTypeText}（合同名·险种类别，如市医保·职工医保）。</p>
      *
      * @param request 检索条件（关键字、出院标记、入院日、科室等）
      * @return 分页结果
@@ -275,14 +362,12 @@ public class MrmsCaseRecordHomepageAppService {
         }
         Map<Long, LocalDateTime> businessDscgByEncounter =
                 businessDischargeTimeResolver.mapByEncounterIds(encounterIds, endTimeByEncounter);
+        // Pre：本页病案首页入/出院主诊（列表两列真源；禁止互抄）
+        Map<Long, HomepageAdmissionDischargeDiagnosisQueryModel> homepageDxByEncounter =
+                caseRecordQueryService.mapHomepageAdmissionDischargeDiagnosisByEncounterIds(encounterIds);
         String deptFilter = trimToNull(request.getAdmCatyName());
         Long attendingFilter = request.getAttendingPractitionerId();
-        String homepageUploadFilter = trimToNull(request.getChsUploadStatusCode());
-        if (homepageUploadFilter == null) {
-            homepageUploadFilter = trimToNull(request.getHomepageUploadStatus());
-        }
-        String settleUploadFilter = trimToNull(request.getSettleUploadStatus());
-        // Asm：就诊行 → 列表 DTO；科室/主治/上传态本页内存过滤（底层无对应下推字段）
+        // Asm：就诊行 → 列表 DTO；科室/主治仍本页过滤（就诊查询无科室名下推）；上传态已改主档路径下推
         List<CaseRecordListItemDto> items = new ArrayList<>();
         for (InpatientEncounterContextQueryModel ctx : contexts) {
             if (!this.matchesDeptAndAttending(ctx, deptFilter, attendingFilter)) {
@@ -292,18 +377,17 @@ public class MrmsCaseRecordHomepageAppService {
             if (ctx.getEncounterId() != null) {
                 caseRecord = caseRecordByEncounter.get(ctx.getEncounterId());
             }
-            // 首页/结算上传状态筛选（none=未上传；其余精确匹配主档冗余码）
-            if (!this.matchesUploadStatusFilter(caseRecord, homepageUploadFilter, settleUploadFilter)) {
-                continue;
-            }
             Patient patient = null;
             if (ctx.getPatientId() != null) {
                 patient = patientById.get(ctx.getPatientId());
             }
-            AdmissionPrimaryDiagnosisAssembler.PrimaryDiagnosisDisplay primary =
-                    admissionPrimaryDiagnosisAssembler.resolvePrimaryDiagnosis(ctx.getDiagnosisJson());
-            CaseRecordListItemDto item =
-                    caseRecordListMapper.fromInpatientContext(ctx, caseRecord, patient, primary);
+            // Asm：入院诊断 = 首页 admission_main；出院诊断 = discharge_main（无则 Mapper 回落主档）
+            String admissionMainDiagName = this.resolveHomepageAdmissionMainDiagName(
+                    homepageDxByEncounter, ctx.getEncounterId());
+            String dischargeMainDiagName = this.resolveHomepageDischargeMainDiagName(
+                    homepageDxByEncounter, ctx.getEncounterId());
+            CaseRecordListItemDto item = caseRecordListMapper.fromInpatientContext(
+                    ctx, caseRecord, patient, admissionMainDiagName, dischargeMainDiagName);
             // 列表出院时间：业务真源覆盖（禁止展示清床/结算时刻）
             if (ctx.getEncounterId() != null && businessDscgByEncounter.containsKey(ctx.getEncounterId())) {
                 item.setDscgTime(businessDscgByEncounter.get(ctx.getEncounterId()));
@@ -317,6 +401,8 @@ public class MrmsCaseRecordHomepageAppService {
             this.fillListPsnNo(item);
             items.add(item);
         }
+        // Asm：4402 上传态按 upload_log(infno) 批量回填
+        this.fillOrderUploadStatusFromLogs(items);
         return PagedResultBuilder.build(new PagedResult<>(), items, page);
     }
 
@@ -348,7 +434,10 @@ public class MrmsCaseRecordHomepageAppService {
      * <p>仅有 {@code encounterId} 时幂等建档（入院登记主路径已建则直接返回；含新建 autoFill）；
      * 已有 {@code caseRecordId} 时加载已有档。草稿/退回且未冻结时打开页软刷
      * {@code all}（人口学/住院/医护/诊断/手术，尊重 manual；等同「全部导入」但 force=false）；
-     * 费用读首页快照列，无快照时补种一次（之后不点「重新统计」不变）。</p>
+     * 人口学 basic 进页<strong>不再 force</strong>（款员与医生均可改；空位从主档补、manual 保留；
+     * 款员登记补录后由登记侧 force 刷首页；医生保存首页回写主档，见 {@link #saveHomepage}）；
+     * 费用：每次进入未冻结首页均按当前账单覆盖费用快照（与页内「重新统计」同口径）；
+     * 冻结首页只读已落库快照。</p>
      *
      * @param request 病案主键与/或就诊主键
      * @return 页面聚合 DTO
@@ -374,7 +463,7 @@ public class MrmsCaseRecordHomepageAppService {
         CaseRecordHomepage homepage = caseRecordHomepageDomainService.ensureHomepage(
                 record.getId(), record.getTenantId(), operatorId);
         // Cmd：打开即带出 HIS 已填信息，避免住院侧已登记内容在首页再填一遍
-        // all 含 basic/inpatient/staff/diagnosis/procedure；不含 fee（费用走快照补种）
+        // all 含 basic/inpatient/staff/diagnosis/procedure；不含 fee（费用由下方每次进入覆盖）
         if (this.shouldSoftRefreshHisOnOpen(record, homepage)) {
             homepage = caseRecordHomepageDomainService.mergeAutoFillFromHis(
                     record, List.of("all"), false, operatorId);
@@ -383,17 +472,28 @@ public class MrmsCaseRecordHomepageAppService {
                 homepage = caseRecordHomepageDomainService.mergeAutoFillFromHis(
                         record, List.of("diagnosis"), true, operatorId);
             }
+            // 手术子表空或无有效术式：强制回填，执行完成后打开即带入（无需点导入本章）
+            if (this.shouldSoftRefreshProcedureOnOpen(record.getId())) {
+                homepage = caseRecordHomepageDomainService.mergeAutoFillFromHis(
+                        record, List.of("procedure"), true, operatorId);
+            }
+            // basic 已含在上方 all（force=false）；款员补录后由登记侧 force 刷首页，进页不再强刷
         } else if (homepage != null && !Boolean.TRUE.equals(homepage.getFrozen())) {
-            // 非草稿：只软刷标量分区，不碰诊断/手术子表（避免干扰编码/归档前态）
+            // 非草稿：软刷住院/医护；basic 同样尊重 manual（与草稿同口径，禁止空主档冲掉人工户口/现址）
             homepage = caseRecordHomepageDomainService.mergeAutoFillFromHis(
-                    record, List.of("basic", "inpatient", "staff"), false, operatorId);
+                    record, List.of("inpatient", "staff"), false, operatorId);
+            homepage = caseRecordHomepageDomainService.mergeAutoFillFromHis(
+                    record, List.of("basic"), false, operatorId);
         }
-        // Cmd：无费用快照则按当前账单补种；已有快照不点「重新统计」不变
-        homepage = caseRecordHomepageDomainService.ensureFeeSnapshotSeeded(record, homepage, operatorId);
-        // Asm：映射主档详情与首页 DTO；入院科室供前端诊断医生下拉
+        // Cmd：每次进入未冻结首页按当前账单覆盖费用快照（页内「重新统计」同口径；冻结只读）
+        if (homepage != null && !Boolean.TRUE.equals(homepage.getFrozen())) {
+            homepage = caseRecordHomepageDomainService.refreshFeeSnapshot(record, homepage, operatorId);
+        }
+        // Asm：映射主档详情与首页 DTO；入院科室/就诊态供前端诊断医生下拉与保存预检
         HomepagePageDto page = new HomepagePageDto();
         CaseRecordDetailDto detail = caseRecordDetailMapper.toDetail(record);
         this.fillOrganizationIdFromEncounter(detail, record.getEncounterId());
+        this.fillEncounterStatusFromEncounter(detail, record.getEncounterId());
         page.setCaseRecord(detail);
         page.setHomepage(homepageMapper.toDto(
                 homepage,
@@ -402,7 +502,7 @@ public class MrmsCaseRecordHomepageAppService {
                 caseRecordHomepageDomainService.listIcus(record.getId()),
                 caseRecordHomepageDomainService.listBlds(record.getId()),
                 record.getEncounterId()));
-        // Asm：首页 DTO 附带主档病案号（可空；与 caseRecord.medcasno 同值）
+        // Asm：首页 DTO 附带主档病案号（建档后非空；与 caseRecord.medcasno 同值）
         if (page.getHomepage() != null) {
             page.getHomepage().setMedcasno(record.getMedcasno());
         }
@@ -465,6 +565,24 @@ public class MrmsCaseRecordHomepageAppService {
             return;
         }
         detail.setOrganizationId(context.getOrganizationId());
+    }
+
+    /**
+     * 从住院就诊上下文回填就诊状态（前端保存预检：待出院/已出院须出院主诊）。
+     *
+     * @param detail      主档详情 DTO；可空
+     * @param encounterId 就诊主键；可空则跳过
+     */
+    private void fillEncounterStatusFromEncounter(CaseRecordDetailDto detail, Long encounterId) {
+        if (detail == null || encounterId == null) {
+            return;
+        }
+        InpatientEncounterContextQueryModel context =
+                encounterContextReader.getInpatientContextByEncounterId(encounterId).orElse(null);
+        if (context == null) {
+            return;
+        }
+        detail.setEncounterStatusCode(trimToNull(context.getStatusEnum()));
     }
 
     /**
@@ -536,7 +654,7 @@ public class MrmsCaseRecordHomepageAppService {
      *
      * @param record   病案主档
      * @param homepage 首页快照
-     * @return true 表示应合并 all 分区（费用快照由 ensureFeeSnapshotSeeded 单独处理）
+     * @return true 表示应合并 all 分区（费用由 loadPage 末尾 refreshFeeSnapshot 单独覆盖）
      */
     private boolean shouldSoftRefreshHisOnOpen(CaseRecord record, CaseRecordHomepage homepage) {
         // 无首页或已冻结：只读库内快照
@@ -549,10 +667,13 @@ public class MrmsCaseRecordHomepageAppService {
     }
 
     /**
-     * 打开页是否软刷诊断分区：已有诊断行但诊断编码全空时回填（避免误清空后入院诊断空白）。
+     * 打开页是否强制软刷诊断分区：无行，或有行但诊断编码全空时回填。
+     *
+     * <p>无行时也要 force：上方 {@code all}+force=false 对 {@code diagnoses=manual} 空壳会跳过子表，
+     * 须再 force 一次才能带入 HIS。已有有效编码则 false，禁止打开页再整表替换叠行。</p>
      *
      * @param caseRecordId 病案主键
-     * @return true 表示应合并 diagnosis 分区
+     * @return true 表示应合并 diagnosis 分区（force）
      */
     private boolean shouldSoftRefreshDiagnosisOnOpen(Long caseRecordId) {
         List<HomepageDiagnosis> diagnoses =
@@ -565,6 +686,7 @@ public class MrmsCaseRecordHomepageAppService {
                 continue;
             }
             String code = diagnosis.getDiagCode();
+            // 任一有效编码：打开页禁止再 force 整表替换
             if (code != null && !code.isBlank()) {
                 return false;
             }
@@ -573,10 +695,42 @@ public class MrmsCaseRecordHomepageAppService {
     }
 
     /**
+     * 打开页是否强制软刷手术分区：无行或编码/名称皆空时回填。
+     *
+     * <p>与诊断空壳同口径；避免空 {@code procedures} 误标 manual 后挡住护士执行完成术式带入。</p>
+     *
+     * @param caseRecordId 病案主键
+     * @return true 表示应合并 procedure 分区（force）
+     */
+    private boolean shouldSoftRefreshProcedureOnOpen(Long caseRecordId) {
+        List<HomepageProcedure> procedures =
+                caseRecordHomepageDomainService.listProcedures(caseRecordId);
+        // 无行：打开即强制带入净态已完成术式（含关联 AA 抬头）
+        if (procedures == null || procedures.isEmpty()) {
+            return true;
+        }
+        for (HomepageProcedure procedure : procedures) {
+            // 空行忽略，继续看是否全是空壳
+            if (procedure == null) {
+                continue;
+            }
+            // 有手术编码或名称即视为已有内容，不强制覆盖（人工录入或历史带入）
+            String code = procedure.getOprnOprtCode();
+            String name = procedure.getOprnOprtName();
+            if ((code != null && !code.isBlank()) || (name != null && !name.isBlank())) {
+                return false;
+            }
+        }
+        // 有行但编码/名称皆空：与诊断空壳同口径，强制回填
+        return true;
+    }
+
+    /**
      * 保存首页标量与诊断/手术子表（AS-MRMS-HP-001 IF-MRMS-HP-PR-04）。
      *
      * <p>无 {@code caseRecordId} 时须有 {@code encounterId}，先 bootstrap 再保存。
-     * 手术子表全量对齐；主手术至多一条（EX-MRMS-HP-PR-203）；不写回临床 Procedure。</p>
+     * 仍整页落库；{@code saveSection} 仅分流保存期校验（诊断/手术/住院信息按章）。
+     * 人口学回写主档<strong>仅</strong>住院信息章/顶栏 all（BR-MRMS-HP-DEMO-002）；诊断/手术等章不回写人口学。</p>
      *
      * @param request 保存请求
      * @return 保存后的首页 DTO
@@ -593,10 +747,24 @@ public class MrmsCaseRecordHomepageAppService {
             Long bootstrappedId = this.bootstrapByEncounterId(request.getEncounterId());
             request.setCaseRecordId(bootstrappedId);
         }
-        // Gate：主手术标志至多一条，避免 4401 main_oprn_flag 歧义
-        this.assertAtMostOneMainProcedure(request.getProcedures());
-        // Gate：手术/麻醉时间须落在入院～出院，且麻醉起止有序（BR-MRMS-HP-PR-007/008）
-        this.assertProcedureTimesWithinStay(request);
+        // Pre：分章保存只开对应校验；顶栏保存/空章=诊断+手术+住院信息
+        boolean checkDiagnosis = this.isHomepageSaveCheckDiagnosis(request.getSaveSection());
+        boolean checkProcedure = this.isHomepageSaveCheckProcedure(request.getSaveSection());
+        boolean checkInpatient = this.isHomepageSaveCheckInpatient(request.getSaveSection());
+        // Gate：质控日期不得早于出院日（两侧皆填才校；住院信息章另含完整 INP-001）
+        this.assertQltctrlDateNotBeforeDischargeForSave(request);
+        // Gate：住院信息章/全量：Wave1+4101A 首页同源必填（BR-MRMS-HP-INP-001）
+        if (checkInpatient) {
+            this.assertInpatientFillForSave(request);
+        }
+        // Gate：手术章/全量：主手术标志至多一条，避免 4401 main_oprn_flag 歧义
+        if (checkProcedure) {
+            this.assertAtMostOneMainProcedure(request.getProcedures());
+            // Gate：手术/麻醉时间须落在入院～出院，且麻醉起止有序（BR-MRMS-HP-PR-007/008）
+            this.assertProcedureTimesWithinStay(request);
+        }
+        // Gate：按章业务必填诊断/手术；附页等章两侧均关
+        this.assertHomepageBusinessFillForSave(request, checkDiagnosis, checkProcedure);
         Long operatorId = operatorResolver.requireOperatorId();
         // Pre：HTTP 请求转领域保存命令
         // Cmd：领域校验可编辑态并持久化首页与子表
@@ -604,6 +772,11 @@ public class MrmsCaseRecordHomepageAppService {
                 homepageMapper.toSaveCommand(request, operatorId));
         // Asm：重新加载子表并映射出参（带就诊诊断来源提示，区分国临/医保同码）
         CaseRecord record = caseRecordDomainService.requireById(request.getCaseRecordId());
+        // Cmd：仅住院信息章/顶栏 all 回写人口学；其它章保存不得挤主档
+        if (checkInpatient) {
+            homepagePatientDemographicsSyncSupport.syncFromSavedHomepage(
+                    record.getPatientId(), homepage, request.getDirtyFields());
+        }
         HomepageDto dto = homepageMapper.toDto(
                 homepage,
                 caseRecordHomepageDomainService.listDiagnoses(request.getCaseRecordId()),
@@ -611,15 +784,237 @@ public class MrmsCaseRecordHomepageAppService {
                 caseRecordHomepageDomainService.listIcus(request.getCaseRecordId()),
                 caseRecordHomepageDomainService.listBlds(request.getCaseRecordId()),
                 record.getEncounterId());
-        // Asm：回传主档病案号（首次保存发号后前端顶栏需立即可见）
+        // Asm：回传主档病案号（建档已发号，顶栏展示）
         dto.setMedcasno(record.getMedcasno());
-        // Asm：保存后读费用快照（无则补种），保证 fees 与落库一致且不点重新统计不变
+        // Asm：保存不重统费用；无快照则补种，保证 fees 与落库一致（全量覆盖留给 loadPage / 重新统计）
         homepage = caseRecordHomepageDomainService.ensureFeeSnapshotSeeded(
                 record, homepage, operatorId);
         this.overlayFeesOnHomepageDto(dto, homepage);
         // Asm：回填中医信息开关（与 loadPage 同口径）
         this.overlayTcmInfoEnabledOnHomepageDto(dto);
         return dto;
+    }
+
+    /**
+     * 保存期：质控日期不得早于出院日期（**BR-MRMS-HP-QLT-001**）。
+     *
+     * <p>权威规则在 {@link CaseRecordHomepage#assertQltctrlDateNotBeforeDischarge}；
+     * 用请求标量构造探针，避免未落库实体缺字段。
+     * 任意章保存均校（两侧皆填才触发）；住院信息章完整 INP-001 另走
+     * {@link #assertInpatientFillForSave}。</p>
+     *
+     * @param request 保存请求
+     */
+    private void assertQltctrlDateNotBeforeDischargeForSave(SaveHomepageRequest request) {
+        // Gate：无请求体则跳过
+        if (request == null) {
+            return;
+        }
+        CaseRecordHomepage probe = new CaseRecordHomepage();
+        probe.setQltctrlDate(request.getQltctrlDate());
+        probe.setDscgTime(request.getDscgTime());
+        probe.assertQltctrlDateNotBeforeDischarge();
+    }
+
+    /**
+     * 保存期：住院信息章必填（**BR-MRMS-HP-INP-001**）。
+     *
+     * <p>权威规则在 {@link CaseRecordHomepage#assertInpatientFillForSave}；
+     * 用请求标量构造探针（页面回显值应由前端原样传入）。含 Wave1 身份/入出院/离院/医师，
+     * 以及 4101A 会拒的国籍/职业/<strong>婚姻</strong>/护理四天/联系人条件必填。
+     * 出院时间/离院方式仅当出院医嘱已校对（或办理出院后轨）才强制；开立未校对不拦。
+     * 探针须逐字段拷贝请求（含 {@code mrgStasCode}），漏拷会导致前端已选婚姻仍报「婚姻不能为空」。</p>
+     *
+     * @param request 保存请求；null 时跳过
+     */
+    private void assertInpatientFillForSave(SaveHomepageRequest request) {
+        // Gate：无请求体则跳过（调用方已保证有体；防御空指针）
+        if (request == null) {
+            return;
+        }
+        Long encounterId = request.getEncounterId();
+        // Pre：已有主档时用主档就诊主键判定出院嘱校对态
+        if (request.getCaseRecordId() != null) {
+            CaseRecord existing = caseRecordDomainService.requireById(request.getCaseRecordId());
+            encounterId = existing.getEncounterId();
+        }
+        // Gate：是否强制出院时间/离院方式（已校对出院嘱或办理出院后轨）
+        boolean requireDischargeProcessFields = this.resolveRequireDischargeProcessFields(encounterId);
+        CaseRecordHomepage probe = new CaseRecordHomepage();
+        // Pre：身份（Wave1）
+        probe.setPsnName(request.getPsnName());
+        probe.setGendCode(request.getGendCode());
+        probe.setBrdy(request.getBrdy());
+        probe.setCertno(request.getCertno());
+        // Pre：入出院过程（含入院途径，与上传 adm_way 同拦）
+        probe.setIptNo(request.getIptNo());
+        probe.setAdmWayCode(request.getAdmWayCode());
+        probe.setAdmCatyCode(request.getAdmCatyCode());
+        probe.setAdmCatyName(request.getAdmCatyName());
+        probe.setAdmTime(request.getAdmTime());
+        probe.setDscgCatyCode(request.getDscgCatyCode());
+        probe.setDscgCatyName(request.getDscgCatyName());
+        probe.setDscgTime(request.getDscgTime());
+        probe.setIptDays(request.getIptDays());
+        probe.setDscgWayCode(request.getDscgWayCode());
+        // Pre：医护签名栏
+        probe.setChfdrName(request.getChfdrName());
+        probe.setAtddrName(request.getAtddrName());
+        probe.setIptDrName(request.getIptDrName());
+        // Pre：4101A 首页同源——国籍/职业/婚姻/护理四天/联系人条件（婚姻不可漏拷）
+        probe.setNtlyCode(request.getNtlyCode());
+        probe.setPrfsCode(request.getPrfsCode());
+        probe.setMrgStasCode(request.getMrgStasCode());
+        probe.setSpgaNurscareDays(request.getSpgaNurscareDays());
+        probe.setLv1NurscareDays(request.getLv1NurscareDays());
+        probe.setScdNurscareDays(request.getScdNurscareDays());
+        probe.setLv3NurscareDays(request.getLv3NurscareDays());
+        probe.setConerName(request.getConerName());
+        probe.setConerRltsCode(request.getConerRltsCode());
+        probe.setConerAddr(request.getConerAddr());
+        probe.setConerTel(request.getConerTel());
+        // Pre：质控日（INP 内嵌 QLT-001）
+        probe.setQltctrlDate(request.getQltctrlDate());
+        // Gate：领域汇总抛业务异常（文案与前端 homepage-validate 对齐）
+        probe.assertInpatientFillForSave(requireDischargeProcessFields);
+    }
+
+    /**
+     * 保存期是否强制出院时间/离院方式。
+     *
+     * <p>已校对（{@code VERIFIED}/{@code COMPLETED}）出院嘱才拦；开立签发 {@code ACTIVE} 未校对不拦。
+     * 办理出院后轨（{@code PENDING}/{@code COMPLETED}/{@code DISCHARGED}）兜底仍拦，防嘱态异常漏检。</p>
+     *
+     * @param encounterId 就诊主键；可空则不强制
+     * @return 须校出院过程字段时为 true
+     */
+    private boolean resolveRequireDischargeProcessFields(Long encounterId) {
+        // Gate：无就诊无法判定校对态，不拦出院过程字段（避免误伤建档前）
+        if (encounterId == null) {
+            return false;
+        }
+        // 权威：护士已校对出院医嘱（不含 ACTIVE 开立未校对）
+        if (serviceRequestQueryService.hasVerifiedDischargeAdvice(encounterId)) {
+            return true;
+        }
+        // 兜底：已办理出院及之后轨仍须有出院时间/离院方式
+        String encounterStatus = this.resolveEncounterStatusCode(encounterId);
+        if (encounterStatus == null) {
+            return false;
+        }
+        if (EncounterStatus.PENDING.getCode().equals(encounterStatus)) {
+            return true;
+        }
+        if (EncounterStatus.COMPLETED.getCode().equals(encounterStatus)) {
+            return true;
+        }
+        if (EncounterStatus.DISCHARGED.getCode().equals(encounterStatus)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 保存期业务必填：按章开关诊断/手术（不含住院信息/附页标量）。
+     *
+     * <p>权威规则在 {@link CaseRecordHomepage#assertBusinessFillForSave}；就诊态取住院上下文
+     * {@code statusEnum}，命中 {@link MrmsConstants#ENCOUNTER_STATUSES_REQUIRE_DISCHARGE_DIAG} 时强制出院主诊。
+     * 提交归档全量必填见领域 {@code assertReadyToSubmit}。</p>
+     *
+     * @param request         保存请求
+     * @param checkDiagnosis  是否校诊断章
+     * @param checkProcedure  是否校手术章
+     */
+    private void assertHomepageBusinessFillForSave(
+            SaveHomepageRequest request, boolean checkDiagnosis, boolean checkProcedure) {
+        // 住院信息等章：不跑诊断/手术必填
+        if (!checkDiagnosis && !checkProcedure) {
+            return;
+        }
+        Long caseRecordId = request.getCaseRecordId();
+        Long encounterId = request.getEncounterId();
+        // Pre：已有主档时用主档就诊主键解析出院轨；新建档用请求就诊主键
+        if (caseRecordId != null) {
+            CaseRecord existing = caseRecordDomainService.requireById(caseRecordId);
+            encounterId = existing.getEncounterId();
+        }
+        String encounterStatus = this.resolveEncounterStatusCode(encounterId);
+        boolean requireDischargeMain =
+                encounterStatus != null
+                        && MrmsConstants.ENCOUNTER_STATUSES_REQUIRE_DISCHARGE_DIAG.contains(
+                                encounterStatus);
+        List<HomepageDiagnosis> diagnoses = homepageMapper.toDiagnosisEntities(request.getDiagnoses());
+        List<HomepageProcedure> procedures = homepageMapper.toProcedureEntities(request.getProcedures());
+        // 用请求门急诊标量构造临时首页实体跑规则（不落库）
+        CaseRecordHomepage probe = new CaseRecordHomepage();
+        probe.setOtpWmDise(request.getOtpWmDise());
+        probe.setWmDiseCode(request.getWmDiseCode());
+        probe.setOtpTcmDise(request.getOtpTcmDise());
+        probe.setTcmDiseCode(request.getTcmDiseCode());
+        probe.assertBusinessFillForSave(
+                diagnoses, procedures, requireDischargeMain, checkDiagnosis, checkProcedure);
+    }
+
+    /**
+     * 是否校诊断章：空/all/diagnosis 为 true。
+     *
+     * @param saveSection 保存章；可空
+     * @return 是否校诊断
+     */
+    private boolean isHomepageSaveCheckDiagnosis(String saveSection) {
+        String section = trimToNull(saveSection);
+        // 顶栏保存或未传章：诊断+手术全校
+        if (section == null || "all".equals(section)) {
+            return true;
+        }
+        return "diagnosis".equals(section);
+    }
+
+    /**
+     * 是否校手术章：空/all/procedure 为 true。
+     *
+     * @param saveSection 保存章；可空
+     * @return 是否校手术
+     */
+    private boolean isHomepageSaveCheckProcedure(String saveSection) {
+        String section = trimToNull(saveSection);
+        if (section == null || "all".equals(section)) {
+            return true;
+        }
+        return "procedure".equals(section);
+    }
+
+    /**
+     * 是否校住院信息章：空/all/inpatient 为 true。
+     *
+     * @param saveSection 保存章；可空
+     * @return 是否校住院信息 Wave1+4101A 同源必填
+     */
+    private boolean isHomepageSaveCheckInpatient(String saveSection) {
+        String section = trimToNull(saveSection);
+        // 顶栏保存或未传章：与诊断手术一并校住院信息，避免顶栏保存仍拖到上传才爆
+        if (section == null || "all".equals(section)) {
+            return true;
+        }
+        return "inpatient".equals(section);
+    }
+
+    /**
+     * 解析住院就诊状态 code；无就诊或上下文不可见时返回 null（不强制出院主诊）。
+     *
+     * @param encounterId 就诊主键；可空
+     * @return {@code EncounterStatus} code 或 null
+     */
+    private String resolveEncounterStatusCode(Long encounterId) {
+        if (encounterId == null) {
+            return null;
+        }
+        InpatientEncounterContextQueryModel context =
+                encounterContextReader.getInpatientContextByEncounterId(encounterId).orElse(null);
+        if (context == null) {
+            return null;
+        }
+        return trimToNull(context.getStatusEnum());
     }
 
     /**
@@ -813,6 +1208,8 @@ public class MrmsCaseRecordHomepageAppService {
         if (request.getCaseRecordId() == null) {
             throw new ValidationException("病案主档主键不能为空");
         }
+        // Gate：开过手术嘱托须在手术章有有效行
+        this.assertSurgeryEntrustHasHomepageProcedure(request.getCaseRecordId());
         // Pre：组装提交命令
         SubmitCaseRecordCommand command = new SubmitCaseRecordCommand();
         command.setCaseRecordId(request.getCaseRecordId());
@@ -843,42 +1240,6 @@ public class MrmsCaseRecordHomepageAppService {
     @Transactional(rollbackFor = Exception.class)
     public CaseRecordDetailDto returnToDoctor(ReturnToDoctorRequest request) {
         throw new ValidationException("退回流转已从主档拆出；归档驳回请走归档审批驳回");
-    }
-
-    /**
-     * 生成病案首页 PDF 预览（OpenPDF 简化版式；医生站查档共用）。
-     *
-     * @param request 含病案主键
-     * @return PDF Base64 与页数
-     */
-    public PdfGenerateResultDto generateHomepagePdf(GenerateHomepagePdfRequest request) {
-        // Gate：病案主键必填
-        if (request.getCaseRecordId() == null) {
-            throw new ValidationException("病案主档主键不能为空");
-        }
-        // Pre：加载主档与首页子表
-        CaseRecord record = caseRecordDomainService.requireById(request.getCaseRecordId());
-        CaseRecordHomepage homepage = caseRecordHomepageDomainService.ensureHomepage(
-                record.getId(), record.getTenantId(), operatorResolver.resolveOperatorIdOrNull());
-        // Cmd：PDF 预览无快照时补种，有快照则只读
-        Long seedOperatorId = operatorResolver.resolveOperatorIdOrNull();
-        if (seedOperatorId == null) {
-            seedOperatorId = MrmsConstants.SYSTEM_OPERATOR_ID;
-        }
-        homepage = caseRecordHomepageDomainService.ensureFeeSnapshotSeeded(record, homepage, seedOperatorId);
-        HomepageDto dto = homepageMapper.toDto(
-                homepage,
-                caseRecordHomepageDomainService.listDiagnoses(record.getId()),
-                caseRecordHomepageDomainService.listProcedures(record.getId()),
-                caseRecordHomepageDomainService.listIcus(record.getId()),
-                caseRecordHomepageDomainService.listBlds(record.getId()),
-                record.getEncounterId());
-        // Asm：PDF 预览费用读快照
-        this.overlayFeesOnHomepageDto(dto, homepage);
-        // Asm：中医信息开关与 loadPage 同口径（OpenPDF 段显隐）
-        this.overlayTcmInfoEnabledOnHomepageDto(dto);
-        // Asm：渲染 PDF
-        return homepageOpenPdfRenderer.render(dto);
     }
 
     /**
@@ -1017,9 +1378,9 @@ public class MrmsCaseRecordHomepageAppService {
     }
 
     /**
-     * 费用性质展示：合同名（省/市医保等）+ 险种短标（职工/居民）。
+     * 费用性质展示：合同名（省/市医保等）+ 险种类别（职工医保/居民医保）。
      *
-     * <p>示例：{@code 市医保·职工}；仅合同或仅险种时返回单段；皆空返回 {@code null}。</p>
+     * <p>示例：{@code 市医保·职工医保}；仅合同或仅险种时返回单段；皆空返回 {@code null}。</p>
      *
      * @param contractDisplay 合同展示名
      * @param insutype        险种码（310/390/340）
@@ -1040,7 +1401,7 @@ public class MrmsCaseRecordHomepageAppService {
     }
 
     /**
-     * 险种短标签：与前端 {@code formatInsutypeShort} 同口径（310→职工，390→居民，340→离休）。
+     * 险种类别：与前端 {@code formatInsutypeCashierLabel} 同口径（310→职工医保，390→居民医保，340→离休）。
      *
      * @param insutype 险种码
      * @return 短标；未知码返回 null（不拼原始码）
@@ -1052,11 +1413,11 @@ public class MrmsCaseRecordHomepageAppService {
         }
         // 职工基本医疗保险
         if ("310".equals(code)) {
-            return "职工";
+            return "职工医保";
         }
         // 城乡居民基本医疗保险
         if ("390".equals(code)) {
-            return "居民";
+            return "居民医保";
         }
         // 离休人员医疗保障
         if ("340".equals(code)) {
@@ -1092,10 +1453,135 @@ public class MrmsCaseRecordHomepageAppService {
     }
 
     /**
-     * 列表行回填医保人员编号 / 结算 ID（未结算/缺契约时跳过，不阻断列表）。
+     * 就诊 status_enum → 列表 settledCode（与 {@link CaseRecordListMapper} 同口径）。
+     *
+     * @param statusEnum 就诊状态 code
+     * @return {@code "1"} 已结算 / {@code "0"} 未结算
+     */
+    private String resolveSettledCodeFromEncounterStatus(String statusEnum) {
+        String code = trimToNull(statusEnum);
+        if (code == null) {
+            return MrmsConstants.LIST_FLAG_NO;
+        }
+        // 已结算待清床 / 已离院（结过账）
+        if (EncounterStatus.COMPLETED.getCode().equals(code)
+                || EncounterStatus.DISCHARGED.getCode().equals(code)) {
+            return MrmsConstants.LIST_FLAG_YES;
+        }
+        return MrmsConstants.LIST_FLAG_NO;
+    }
+
+    /**
+     * 主档分页列表行补齐临床入口字段（patientId/科室/病区/抬头）。
+     *
+     * <p>上传态筛选走主档分页时，若不回填则前端「更多」报「缺少患者主键」；
+     * 门禁字段与就诊路径 {@code fromInpatientContext} 同口径。</p>
+     *
+     * @param item         列表行 DTO（已由 QueryModel 映射）
+     * @param encounterCtx 本页就诊上下文；不可空
+     */
+    private void fillClinicalFieldsFromEncounterContext(
+            CaseRecordListItemDto item, InpatientEncounterContextQueryModel encounterCtx) {
+        // 主档已带 patientId 时不覆盖；上下文有值时兜底，避免历史脏档缺 patient_id
+        if (item.getPatientId() == null && encounterCtx.getPatientId() != null) {
+            item.setPatientId(encounterCtx.getPatientId());
+        }
+        item.setOrganizationId(encounterCtx.getOrganizationId());
+        item.setWardId(encounterCtx.getWardId());
+        item.setAgeText(encounterCtx.getAgeText());
+        item.setBedName(encounterCtx.getBedName());
+        item.setWardName(encounterCtx.getWardName());
+        // 性别：主档 gend 为空时用就诊上下文补
+        if (trimToNull(item.getGendCode()) == null && trimToNull(encounterCtx.getGenderEnum()) != null) {
+            item.setGendCode(encounterCtx.getGenderEnum());
+        }
+    }
+
+    /**
+     * 从本页首页入出院诊断投影取入院主诊名称。
+     *
+     * <p>真源为病案首页 {@code admission_main}（无则领域侧可回落 {@code admission_other}）；
+     * 无投影或缺入院侧时返回 null——<strong>禁止</strong>用出院诊断顶上。</p>
+     *
+     * @param homepageDxByEncounter 本页就诊 → 首页入出院主诊投影
+     * @param encounterId           住院就诊主键；可空
+     * @return 入院主诊断名称；无则 null
+     */
+    private String resolveHomepageAdmissionMainDiagName(
+            Map<Long, HomepageAdmissionDischargeDiagnosisQueryModel> homepageDxByEncounter,
+            Long encounterId) {
+        // 无就诊键无法取首页诊断
+        if (encounterId == null || homepageDxByEncounter == null || homepageDxByEncounter.isEmpty()) {
+            return null;
+        }
+        HomepageAdmissionDischargeDiagnosisQueryModel homepageDx = homepageDxByEncounter.get(encounterId);
+        // 本就诊无首页投影（未建档或两侧皆空）
+        if (homepageDx == null) {
+            return null;
+        }
+        return trimToNull(homepageDx.getAdmissionDiagnosisText());
+    }
+
+    /**
+     * 从本页首页入出院诊断投影取出院主诊名称。
+     *
+     * <p>真源为病案首页 {@code discharge_main}（无则领域侧可回落 {@code discharge_other}）；
+     * 无投影或缺出院侧时返回 null，由调用方保留主档冗余或留空——<strong>禁止</strong>用入院诊断顶上。</p>
+     *
+     * @param homepageDxByEncounter 本页就诊 → 首页入出院主诊投影
+     * @param encounterId           住院就诊主键；可空
+     * @return 出院主诊断名称；无则 null
+     */
+    private String resolveHomepageDischargeMainDiagName(
+            Map<Long, HomepageAdmissionDischargeDiagnosisQueryModel> homepageDxByEncounter,
+            Long encounterId) {
+        // 无就诊键无法取首页诊断
+        if (encounterId == null || homepageDxByEncounter == null || homepageDxByEncounter.isEmpty()) {
+            return null;
+        }
+        HomepageAdmissionDischargeDiagnosisQueryModel homepageDx = homepageDxByEncounter.get(encounterId);
+        // 本就诊无首页投影（未建档或两侧皆空）
+        if (homepageDx == null) {
+            return null;
+        }
+        return trimToNull(homepageDx.getDischargeDiagnosisText());
+    }
+
+    /**
+     * 列表行回填医保人员编号 / 结算 ID / 契约 / 结算年月（未结算/缺契约时跳过，不阻断列表）。
+     *
+     * <p>结算年月优先取医保上下文结束日；无则回落列表出院日，供行内 3604–07/4104 直查。</p>
      *
      * @param item 列表行
      */
+    /**
+     * 列表批量回填 4402 上传态：读 {@code mrms_upload_log} 最新一条，不扩主档列。
+     *
+     * @param items 本页列表行
+     */
+    private void fillOrderUploadStatusFromLogs(List<CaseRecordListItemDto> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        List<Long> caseRecordIds = new ArrayList<>();
+        for (CaseRecordListItemDto item : items) {
+            if (item != null && item.getCaseRecordId() != null) {
+                caseRecordIds.add(item.getCaseRecordId());
+            }
+        }
+        if (caseRecordIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> statusByCase = uploadLogDomainService.mapLatestStatusCodeByCaseRecordIds(
+                caseRecordIds, MedcasInfCodes.MEDCAS_ORDER);
+        for (CaseRecordListItemDto item : items) {
+            if (item == null || item.getCaseRecordId() == null) {
+                continue;
+            }
+            item.setOrderUploadStatusCode(statusByCase.get(item.getCaseRecordId()));
+        }
+    }
+
     private void fillListPsnNo(CaseRecordListItemDto item) {
         if (item == null || item.getEncounterId() == null) {
             return;
@@ -1109,87 +1595,39 @@ public class MrmsCaseRecordHomepageAppService {
             if (busNo == null) {
                 return;
             }
+            // 有医保账户即可带出契约，供前端签到/查询；上下文可空
+            item.setContractBusNo(busNo);
             Optional<InsuranceEncounterContext> ctxOpt =
                     insuranceEncounterLoader.findContext(item.getEncounterId(), busNo);
             if (ctxOpt.isEmpty()) {
+                // 无结算上下文：仍可用出院日推算结算年月
+                fillListSetlYm(item, null);
                 return;
             }
             InsuranceEncounterContext ctx = ctxOpt.get();
             item.setPsnNo(trimToNull(ctx.getPsnNo()));
             item.setSetlId(trimToNull(ctx.getSetlId()));
+            fillListSetlYm(item, ctx.getSetlEndDate());
         } catch (Exception ex) {
             // 跳过：列表仍返回上传态与证件号
         }
     }
 
     /**
-     * 本页内存匹配首页/结算上传状态（与主档路径 {@code chs_upload_status_code} 同口径）。
+     * 列表行写结算年月：优先医保结算结束日，否则出院日；皆无则不写。
      *
-     * <p>{@code none}=未建档或上传码为空；其余精确匹配 {@link com.zxplat.domain.share.enums.ChsUploadStatus}。
-     * 结算上传本期主档无冗余列，实际恒为空，非 {@code none} 时不命中。</p>
-     *
-     * @param caseRecord           主档；未建档时 null
-     * @param homepageUploadFilter 首页上传筛选；空不过滤
-     * @param settleUploadFilter   结算上传筛选；空不过滤
-     * @return true 表示保留本行
+     * @param item        列表行
+     * @param setlEndDate 医保结算结束日（可空）
      */
-    private boolean matchesUploadStatusFilter(
-            CaseRecord caseRecord, String homepageUploadFilter, String settleUploadFilter) {
-        if (homepageUploadFilter != null) {
-            String actual = null;
-            if (caseRecord != null) {
-                actual = trimToNull(caseRecord.getChsUploadStatusCode());
-            }
-            // 首页上传码与筛选不一致则剔除
-            if (!this.matchesSingleUploadStatus(actual, homepageUploadFilter)) {
-                return false;
-            }
+    private void fillListSetlYm(CaseRecordListItemDto item, LocalDate setlEndDate) {
+        DateTimeFormatter ymFmt = DateTimeFormatter.ofPattern("yyyyMM");
+        if (setlEndDate != null) {
+            item.setSetlYm(setlEndDate.format(ymFmt));
+            return;
         }
-        if (settleUploadFilter != null) {
-            String actual = null;
-            if (caseRecord != null) {
-                actual = trimToNull(caseRecord.getSettleUploadStatusCode());
-            }
-            // 结算上传：none=未传；1=已传未提交；2=已提交（与 MrmsSettleUploadFlags 对齐）
-            if (!this.matchesSettleUploadStatus(actual, settleUploadFilter)) {
-                return false;
-            }
+        if (item.getDscgTime() != null) {
+            item.setSetlYm(item.getDscgTime().format(ymFmt));
         }
-        return true;
-    }
-
-    /**
-     * 结算清单上传状态匹配（0/空→none；亦可直接匹配 0/1/2）。
-     *
-     * @param actualCode 主档 settle_upload_status_code
-     * @param filterCode none / 0 / 1 / 2 / success 等
-     * @return true 命中
-     */
-    private boolean matchesSettleUploadStatus(String actualCode, String filterCode) {
-        String filter = trimToNull(filterCode);
-        if (filter == null) {
-            return true;
-        }
-        String actual = trimToNull(actualCode);
-        if ("none".equals(filter) || "0".equals(filter)) {
-            return actual == null || "0".equals(actual);
-        }
-        return filter.equals(actual);
-    }
-
-    /**
-     * 单字段上传状态匹配。
-     *
-     * @param actualCode 主档冗余码；空表示未上传
-     * @param filterCode {@code none} 或 ChsUploadStatus.code
-     * @return true 表示命中
-     */
-    private boolean matchesSingleUploadStatus(String actualCode, String filterCode) {
-        // none：未上传（null/空）
-        if ("none".equals(filterCode)) {
-            return actualCode == null;
-        }
-        return filterCode.equals(actualCode);
     }
 
     /**
@@ -1218,16 +1656,23 @@ public class MrmsCaseRecordHomepageAppService {
     /**
      * 提交病案首页归档审批：DRAFT → PENDING_ARCHIVE（IF-MRMS-HP-ARC-03）。
      *
-     * <p><strong>增量方法</strong>：不修改既有 {@link #submit}/{@link #receive}/{@link #returnToDoctor}。</p>
+     * <p><strong>增量方法</strong>：不修改既有 {@link #submit}/{@link #receive}/{@link #returnToDoctor}。
+     * 查询 {@code inpatientCaseAutoSubmitArchiveSwitch} 配合自动提交 Job；手工提交不因开关关闭拒绝。</p>
      *
      * @param request 含 caseRecordId
      * @return 提交后主档详情
      */
     public CaseRecordDetailDto submitArchive(SubmitHomepageArchiveRequest request) {
-        // Gate：病案主键必填
+        // Gate：病案主键必填；读取自动提交开关配合 Job 口径
+        boolean autoSubmitEnabled = inpatientCaseAutoSubmitArchiveSettingResolver.isEnabled();
+        if (autoSubmitEnabled) {
+            log.debug("住院自动提交归档已开启；本次为手工首页提交归档");
+        }
         if (request == null || request.getCaseRecordId() == null) {
             throw new ValidationException("病案主档主键不能为空");
         }
+        // Gate：开过手术嘱托须在手术章有有效行（无术式码不能自动带入）
+        this.assertSurgeryEntrustHasHomepageProcedure(request.getCaseRecordId());
         // Pre：组装提交归档命令
         SubmitCaseRecordCommand command = new SubmitCaseRecordCommand();
         command.setCaseRecordId(request.getCaseRecordId());
@@ -1236,6 +1681,76 @@ public class MrmsCaseRecordHomepageAppService {
         CaseRecord record = caseRecordDomainService.submitArchive(command);
         // Asm：映射主档详情
         return caseRecordDetailMapper.toDetail(record);
+    }
+
+    /**
+     * 提交归档前：若就诊存在有效手术嘱托，手术章须至少一行有编码或名称（BR-MRMS-HP-PR-009）。
+     *
+     * @param caseRecordId 病案主键
+     */
+    private void assertSurgeryEntrustHasHomepageProcedure(Long caseRecordId) {
+        CaseRecord record = caseRecordDomainService.requireById(caseRecordId);
+        Long encounterId = record.getEncounterId();
+        // 无就诊无法核对医嘱，放行交由其它 Gate
+        if (encounterId == null) {
+            return;
+        }
+        // Pre：是否存在未取消的手术嘱托
+        boolean hasSurgeryEntrust = false;
+        List<ServiceRequestListModel> rows =
+                serviceRequestQueryService.listServiceRequestsByEncounter(encounterId);
+        for (ServiceRequestListModel row : rows) {
+            if (row == null) {
+                continue;
+            }
+            if (RequestStatus.CANCELLED.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
+            if (!ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(
+                    trimToNull(row.getCategoryEnum()))) {
+                continue;
+            }
+            if (EntrustTypeConstants.SURGERY.equals(trimToNull(row.getEntrustTypeEnum()))) {
+                hasSurgeryEntrust = true;
+                break;
+            }
+        }
+        // 无手术嘱托：不强制手术章
+        if (!hasSurgeryEntrust) {
+            return;
+        }
+        // Gate：手术章至少一行有术式编码或名称
+        List<HomepageProcedure> procedures =
+                caseRecordHomepageDomainService.listProcedures(caseRecordId);
+        if (this.hasEffectiveHomepageProcedure(procedures)) {
+            return;
+        }
+        throw new BusinessException(
+                MrmsErrorCodes.HOMEPAGE_SURGERY_ENTRUST_REQUIRES_PROCEDURE,
+                MrmsConstants.MSG_SURGERY_ENTRUST_REQUIRES_HOMEPAGE_PROCEDURE);
+    }
+
+    /**
+     * 手术章是否存在有效行（编码或名称非空）。
+     *
+     * @param procedures 首页手术行
+     * @return true=至少一行有效
+     */
+    private boolean hasEffectiveHomepageProcedure(List<HomepageProcedure> procedures) {
+        if (procedures == null || procedures.isEmpty()) {
+            return false;
+        }
+        for (HomepageProcedure procedure : procedures) {
+            if (procedure == null) {
+                continue;
+            }
+            String code = trimToNull(procedure.getOprnOprtCode());
+            String name = trimToNull(procedure.getOprnOprtName());
+            if (code != null || name != null) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

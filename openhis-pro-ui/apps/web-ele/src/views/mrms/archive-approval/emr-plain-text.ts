@@ -1,6 +1,6 @@
 /**
  * 文书 JSON → 纯文本（审批对比用，不依赖编辑器）。
- * 同时识别 canvas-editor 信封和历史 TipTap doc。
+ * 仅识别 canvas-editor 信封。
  */
 
 type JsonNode = {
@@ -9,25 +9,6 @@ type JsonNode = {
   text?: string;
   type?: string;
 };
-
-const BLOCK_BREAK_TYPES = new Set([
-  'paragraph',
-  'heading',
-  'blockquote',
-  'listItem',
-  'tableRow',
-  'horizontalRule',
-  'emrPageBreak',
-]);
-
-const ATOM_VALUE_TYPES = new Set([
-  'emrFreeText',
-  'emrDataElement',
-  'emrMetadataChip',
-  'emrTextField',
-  'emrSelectField',
-  'emrFillableField',
-]);
 
 /** 解析 content 字符串/对象为 JSON 根节点 */
 export function parseEmrContentJson(raw: unknown): JsonNode | null {
@@ -39,8 +20,7 @@ export function parseEmrContentJson(raw: unknown): JsonNode | null {
   try {
     return JSON.parse(trimmed) as JsonNode;
   } catch {
-    // 非 JSON 当纯文本
-    return { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: trimmed }] }] };
+    return { type: 'text', text: trimmed };
   }
 }
 
@@ -73,7 +53,6 @@ function isCanvasDocument(root: JsonNode): boolean {
   if (rec.engine === 'canvas-editor' && isRecord(rec.data) && Array.isArray(rec.data.main)) {
     return true;
   }
-  if (root.type === 'doc') return false;
   return Array.isArray(rec.main);
 }
 
@@ -177,48 +156,11 @@ function renderCanvasDocument(root: JsonNode): string {
 
 /**
  * 从文书/模板 JSON 提取可读纯文本。
- * Canvas：页眉、正文、表格单元格、填写值；历史 TipTap：填写岛 attrs.value，块级换行。
+ * 仅 Canvas：页眉、正文、表格单元格、填写值。
  */
 export function extractEmrPlainText(raw: unknown): string {
   const root = parseEmrContentJson(raw);
   if (!root) return '';
-  if (isCanvasDocument(root)) {
-    return normalizePlainText(renderCanvasDocument(root));
-  }
-  const lines: string[] = [];
-  walk(root, lines);
-  return normalizePlainText(lines.join(''));
+  if (!isCanvasDocument(root)) return '';
+  return normalizePlainText(renderCanvasDocument(root));
 }
-
-function walk(node: JsonNode, out: string[]) {
-  const type = node.type ?? '';
-  if (type === 'text') {
-    out.push(String(node.text ?? ''));
-    return;
-  }
-  if (type === 'hardBreak') {
-    out.push('\n');
-    return;
-  }
-  if (ATOM_VALUE_TYPES.has(type)) {
-    const label = String(node.attrs?.label ?? node.attrs?.fieldKey ?? '').trim();
-    const value = String(node.attrs?.value ?? '').trim();
-    if (label && value) {
-      out.push(`${label}：${value}`);
-    } else if (value) {
-      out.push(value);
-    } else if (label) {
-      out.push(`【${label}】`);
-    }
-    return;
-  }
-  if (Array.isArray(node.content)) {
-    for (const child of node.content) {
-      walk(child, out);
-    }
-  }
-  if (BLOCK_BREAK_TYPES.has(type)) {
-    out.push('\n');
-  }
-}
-

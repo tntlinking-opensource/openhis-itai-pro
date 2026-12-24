@@ -46,6 +46,9 @@ public class WarehouseDocumentDetailPageQuery extends AbstractPageQuery {
     /** 源位置 ID 筛选（可选）。 */
     private Long sourceLocationId;
 
+    /** 源货位主键；空则该维不过滤。 */
+    private Long sourceLocationStoreId;
+
     /**
      * 源位置 ID 多选（IN），与 {@link #sourceLocationId} 互斥。
      */
@@ -56,6 +59,16 @@ public class WarehouseDocumentDetailPageQuery extends AbstractPageQuery {
 
     /** 目标位置 ID 筛选（可选）。 */
     private Long purposeLocationId;
+
+    /** 目的货位主键；空则该维不过滤。 */
+    private Long purposeLocationStoreId;
+
+    /**
+     * 侧栏单货位（任一侧）：非空时 OR 匹配 {@code source_location_store_id} 与
+     * {@code purpose_location_store_id}；本字段优先于 {@link #sourceLocationStoreId}、
+     * {@link #purposeLocationStoreId} 双字段 AND。
+     */
+    private Long locationStoreId;
 
     /**
      * 目标位置 ID 多选（IN），与 {@link #purposeLocationId} 互斥。

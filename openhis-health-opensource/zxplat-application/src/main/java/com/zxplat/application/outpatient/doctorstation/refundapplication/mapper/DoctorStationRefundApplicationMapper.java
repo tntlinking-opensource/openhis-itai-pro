@@ -27,6 +27,7 @@ import com.zxplat.domain.workflow.servicerequest.command.StopServiceRequestComma
 import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 门诊医生站「申请退费」应用层装配：领域实体/查询模型与对外 DTO、领域写命令之间的字段级映射。
@@ -84,13 +85,27 @@ public interface DoctorStationRefundApplicationMapper {
     );
 
     /**
-     * IF-DRA-03（Asm）：装配拟退收费明细批量命令。
+     * IF-DRA-03（Asm）：装配拟退收费明细批量命令（整行拟退，不带数量半退拟退量）。
      *
      * @param chargeItemIds 拟退收费明细主键集合
      * @param operatorId    操作人主键
      * @return 领域命令
      */
     BatchChargeItemIdsCommand toBatchChargeItemIdsCommand(Collection<Long> chargeItemIds, Long operatorId);
+
+    /**
+     * IF-DRA-03（Asm）：装配拟退收费明细批量命令，可附数量半退拟退量。
+     *
+     * @param chargeItemIds                          拟退收费明细主键集合
+     * @param operatorId                             操作人主键
+     * @param requestedRefundQuantityByChargeItemId  收费行 → 申请拟退量；空或未命中=整行拟退
+     * @return 领域命令
+     */
+    BatchChargeItemIdsCommand toBatchChargeItemIdsCommand(
+        Collection<Long> chargeItemIds,
+        Long operatorId,
+        Map<Long, BigDecimal> requestedRefundQuantityByChargeItemId
+    );
 
     /**
      * IF-DRA-03（Asm）：装配退药请求命令。
@@ -101,9 +116,14 @@ public interface DoctorStationRefundApplicationMapper {
      *
      * @param medicationRequestId 原正向药品申请主键
      * @param operatorId          操作人主键
+     * @param refundQuantity      拟退数量；空=域层按源申请全量取反
      * @return 领域命令
      */
-    CreateRefundMedicationOrderCommand toCreateRefundMedicationOrderCommand(Long medicationRequestId, Long operatorId);
+    CreateRefundMedicationOrderCommand toCreateRefundMedicationOrderCommand(
+        Long medicationRequestId,
+        Long operatorId,
+        BigDecimal refundQuantity
+    );
 
     /**
      * IF-DRA-03（Asm）：装配重开药品医嘱命令。
@@ -117,15 +137,17 @@ public interface DoctorStationRefundApplicationMapper {
     /**
      * IF-DRA-03（Asm）：装配待退药发放命令。
      *
-     * @param dispense               原发放单
+     * @param dispense                  原发放单
      * @param refundMedicationRequestId 退药申请主键
-     * @param operatorId             操作人主键
+     * @param operatorId                操作人主键
+     * @param refundQuantity            拟退数量；空=原发放数量
      * @return 领域命令
      */
     CreatePendingRefundDispenseCommand toCreatePendingRefundDispenseCommand(
         MedicationDispense dispense,
         Long refundMedicationRequestId,
-        Long operatorId
+        Long operatorId,
+        BigDecimal refundQuantity
     );
 
     /**
@@ -143,20 +165,22 @@ public interface DoctorStationRefundApplicationMapper {
     );
 
     /**
-     * IF-DRA-03（Asm）：装配退耗材命令（单条，数量取收费行计价数量）。
+     * IF-DRA-03（Asm）：装配退耗材命令（单条）。
      *
      * <p>{@code sourceDeviceRequestId} 须为耗材<strong>申请</strong>主键（经 App 解析），
      * 禁止直接传发放锚点下的 {@code serviceId}。</p>
      *
      * @param sourceDeviceRequestId 原耗材申请主键
-     * @param chargeItem            拟退耗材收费行（取退量）
+     * @param chargeItem            拟退耗材收费行（回落取退量）
      * @param operatorId            操作人主键
+     * @param refundQuantity        拟退数量；空=收费行数量
      * @return 领域命令
      */
     CreateDeviceOrderRefundCommand toCreateDeviceOrderRefundCommand(
         Long sourceDeviceRequestId,
         ChargeItem chargeItem,
-        Long operatorId
+        Long operatorId,
+        BigDecimal refundQuantity
     );
 
     /**
@@ -190,13 +214,18 @@ public interface DoctorStationRefundApplicationMapper {
     );
 
     /**
-     * IF-DRA-03（Asm）：装配退诊疗负向申请命令（单条，数量取收费行计价数量）。
+     * IF-DRA-03（Asm）：装配退诊疗负向申请命令。
      *
-     * @param chargeItem 拟退诊疗收费行
-     * @param operatorId 操作人主键
+     * @param chargeItem     拟退诊疗收费行
+     * @param operatorId     操作人主键
+     * @param refundQuantity 拟退数量；空=收费行数量
      * @return 领域命令
      */
-    CreateServiceOrderRefundCommand toCreateServiceOrderRefundCommand(ChargeItem chargeItem, Long operatorId);
+    CreateServiceOrderRefundCommand toCreateServiceOrderRefundCommand(
+        ChargeItem chargeItem,
+        Long operatorId,
+        BigDecimal refundQuantity
+    );
 
     /**
      * IF-DRA-03（Asm）：装配停止诊疗服务申请命令（单条）。

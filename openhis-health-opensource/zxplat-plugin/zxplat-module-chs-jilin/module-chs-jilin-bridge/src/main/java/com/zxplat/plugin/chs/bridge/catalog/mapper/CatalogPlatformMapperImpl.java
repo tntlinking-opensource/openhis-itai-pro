@@ -61,6 +61,13 @@ public class CatalogPlatformMapperImpl implements CatalogPlatformMapper {
         dto.setMinPacunt(entity.getMinPacunt());
         dto.setMinPrepunt(entity.getMinPrepunt());
         dto.setMinPrcunt(entity.getMinPrcunt());
+        dto.setMedServPricUnit(entity.getMedServPricUnit());
+        dto.setMedServPricUnitName(entity.getMedServPricUnitName());
+        dto.setMedServItemDesc(entity.getMedServItemDesc());
+        dto.setMedServExcluded(entity.getMedServExcluded());
+        dto.setMedServConnotation(entity.getMedServConnotation());
+        dto.setMedServCategory(entity.getMedServCategory());
+        dto.setMedServProjNote(entity.getMedServProjNote());
         return dto;
     }
 

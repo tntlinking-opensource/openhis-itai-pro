@@ -1,23 +1,28 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 国家医保目录（L2）：本地 1312 镜像分页与平台刷新。
+ */
 import type { Catalog1312FilterParams } from '#/chs/constants/catalog-1312-filter';
 import type { CatalogDownloadCursor, NationalCatalogItem } from '#/chs/api';
 import type { ChargeType } from '#/api/core/common';
 import type { PageParams } from '#/types/api-response';
 
-import { computed, onMounted, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
 import {
   ElAlert,
   ElButton,
+  ElDatePicker,
+  ElInput,
   ElMessage,
   ElMessageBox,
+  ElOption,
+  ElRadio,
+  ElRadioGroup,
+  ElSelect,
   ElTable,
   ElTableColumn,
   ElTag,
@@ -48,6 +53,9 @@ import {
 } from '#/chs/constants/insurance-contract';
 import AppDialog from '#/components/app-dialog.vue';
 import { useRequest } from '#/hooks/use-request';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'ChsNationalCatalogPage' });
 
@@ -74,13 +82,22 @@ const default1312Filter = (): Catalog1312FilterParams => ({
   begndate: undefined,
 });
 
-const queryParams = ref<NationalCatalogQuery>({
+const queryParams = reactive<NationalCatalogQuery>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
   contractBusNo: undefined,
   queryPlatformIfMiss: true,
   ...default1312Filter(),
 });
+
+const tableHeaderStyle = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+
+const tableCellStyle = { borderColor: '#b0b5bf' } as const;
 
 const tableData = ref<NationalCatalogItem[]>([]);
 const total = ref(0);
@@ -89,224 +106,6 @@ const cursorDialogVisible = ref(false);
 const downloadCursors = ref<CatalogDownloadCursor[]>([]);
 
 const chargeTypeOptions = ref<ChargeType[]>([]);
-
-const dateFieldProps = {
-  valueFormat: 'YYYY-MM-DD',
-  clearable: true,
-};
-
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'select',
-    prop: 'contractBusNo',
-    label: '医保契约',
-    placeholder: '请选择医保契约',
-    clearable: false,
-    multiple: false,
-    options: chargeTypeOptions.value.map((item) => ({
-      label: item.busNo ? `${item.label}（${item.busNo}）` : item.label,
-      value: item.busNo,
-    })),
-  },
-  {
-    type: 'select',
-    prop: 'listType',
-    label: '目录类型',
-    placeholder: '请选择目录类型',
-    clearable: true,
-    multiple: false,
-    options: YB_CATALOG_LIST_TYPE_OPTIONS.map((item) => ({
-      label: item.label,
-      value: item.value,
-    })),
-  },
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '名称关键字',
-    placeholder: '名称 / 拼音 / 医保码',
-    clearable: true,
-  },
-  {
-    type: 'input',
-    prop: 'hilistName',
-    label: '目录名称',
-    placeholder: '1312 hilist_name',
-    clearable: true,
-  },
-  {
-    type: 'input',
-    prop: 'pinyin',
-    label: '拼音码',
-    placeholder: '1312 pinyin',
-    clearable: true,
-  },
-  {
-    type: 'input',
-    prop: 'hilistCode',
-    label: '医保编码',
-    placeholder: '1312 hilist_code',
-    clearable: true,
-  },
-  {
-    type: 'date',
-    prop: 'updtTime',
-    label: '增量游标',
-    placeholder: '留空自动',
-    ...dateFieldProps,
-  },
-  {
-    type: 'select',
-    prop: 'valiFlag',
-    label: '有效标志',
-    clearable: true,
-    multiple: false,
-    options: YB_VALI_FLAG_OPTIONS.map((item) => ({
-      label: item.label,
-      value: item.value,
-    })),
-  },
-  {
-    type: 'select',
-    prop: 'chrgitmLv',
-    label: '收费等级',
-    placeholder: '甲/乙/丙',
-    clearable: true,
-    multiple: false,
-    options: YB_CHRGITM_LV_OPTIONS.map((item) => ({
-      label: item.label,
-      value: item.value,
-    })),
-  },
-  {
-    type: 'select',
-    prop: 'lmtUsedFlag',
-    label: '限制使用',
-    clearable: true,
-    multiple: false,
-    options: YB_LMT_USED_FLAG_OPTIONS.map((item) => ({
-      label: item.label,
-      value: item.value,
-    })),
-  },
-  {
-    type: 'input',
-    prop: 'aprvno',
-    label: '批准文号',
-    placeholder: '1301 明细模糊匹配',
-    clearable: true,
-  },
-  {
-    type: 'input',
-    prop: 'spec',
-    label: '规格',
-    placeholder: '1301 明细模糊匹配',
-    clearable: true,
-  },
-  {
-    type: 'date',
-    prop: 'queryDate',
-    label: '查询时间点',
-    placeholder: '1312 query_date',
-    ...dateFieldProps,
-  },
-  {
-    type: 'date',
-    prop: 'begndate',
-    label: '开始日期',
-    placeholder: '1312 begndate',
-    ...dateFieldProps,
-  },
-  {
-    type: 'radio',
-    prop: 'queryPlatformIfMiss',
-    label: '无本地数据时查平台',
-    options: [
-      { label: '是', value: true },
-      { label: '否', value: false },
-    ],
-  },
-]);
-
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 60, align: 'center', headerAlign: 'center' },
-  {
-    prop: 'listType',
-    label: '目录类型',
-    width: 120,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'listType',
-  },
-  {
-    prop: 'hilistCode',
-    label: '医保编码',
-    minWidth: 140,
-    showOverflowTooltip: true,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'hilistName',
-    label: '医保名称',
-    minWidth: 200,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'chrgitmLv',
-    label: '收费等级',
-    width: 90,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'chrgitmLv',
-  },
-  {
-    prop: 'isSelectable',
-    label: '局文可选',
-    width: 100,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'isSelectable',
-  },
-  {
-    prop: 'priceUplmtAmt',
-    label: '限价上限',
-    width: 90,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  { prop: 'dosform', label: '剂型', width: 88, showOverflowTooltip: true },
-  { prop: 'aprvno', label: '批准文号', width: 140, showOverflowTooltip: true },
-  { prop: 'prodentpName', label: '生产企业', minWidth: 140, showOverflowTooltip: true },
-  { prop: 'spec', label: '规格', width: 100, showOverflowTooltip: true },
-  {
-    prop: 'lmtUsedFlag',
-    label: '限制使用',
-    width: 90,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'lmtUsedFlag',
-  },
-  {
-    prop: 'valiFlag',
-    label: '有效标志',
-    width: 90,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'valiFlag',
-  },
-  { prop: 'begndate', label: '开始日期', width: 110, align: 'center', headerAlign: 'center' },
-  { prop: 'enddate', label: '结束日期', width: 110, align: 'center', headerAlign: 'center' },
-  { prop: 'pinyin', label: '拼音', width: 100, showOverflowTooltip: true },
-  { prop: 'updtTime', label: '更新时间', width: 110, align: 'center', headerAlign: 'center' },
-  {
-    prop: 'sourceInfno',
-    label: '来源接口',
-    width: 90,
-    align: 'center',
-    headerAlign: 'center',
-  },
-];
 
 const { run: runPageQuery, loading: pageLoading } = useRequest(pageNationalCatalogApi, {
   manual: true,
@@ -319,8 +118,9 @@ const { run: runPageQuery, loading: pageLoading } = useRequest(pageNationalCatal
 const { run: runRefresh1312, loading: refreshLoading } = useRequest(refreshFromPlatform1312Api, {
   manual: true,
   showErrorMessage: true,
-  onSuccess: (count) => {
-    ElMessage.success(`已从平台同步 ${count ?? 0} 条目录`);
+  onSuccess: (result) => {
+    const count = typeof result === 'number' ? result : (result?.upsertCount ?? 0);
+    ElMessage.success(`已从平台同步 ${count} 条目录`);
     void loadList();
   },
 });
@@ -341,9 +141,22 @@ const { run: runListCursors, loading: cursorLoading } = useRequest(listDownloadC
   },
 });
 
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
+
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
 /** 校验医保契约 bus_no 是否已选 */
 function requireContractBusNo(): string | undefined {
-  const busNo = queryParams.value.contractBusNo;
+  const busNo = queryParams.contractBusNo;
   if (busNo === undefined || busNo === null || String(busNo).trim() === '') {
     ElMessage.warning('请先选择医保契约');
     return undefined;
@@ -357,43 +170,13 @@ function buildPageParams(): Parameters<typeof pageNationalCatalogApi>[0] | undef
   if (!contractBusNo) return undefined;
   return {
     contractBusNo,
-    ...pickCatalog1312Filter(queryParams.value),
-    aprvno: queryParams.value.aprvno,
-    spec: queryParams.value.spec,
-    queryPlatformIfMiss: queryParams.value.queryPlatformIfMiss ?? false,
-    pageNo: queryParams.value.pageNo ?? 1,
-    pageSize: queryParams.value.pageSize ?? 50,
+    ...pickCatalog1312Filter(queryParams),
+    aprvno: queryParams.aprvno,
+    spec: queryParams.spec,
+    queryPlatformIfMiss: queryParams.queryPlatformIfMiss ?? false,
+    pageNo: queryParams.pageNo ?? 1,
+    pageSize: queryParams.pageSize ?? 20,
   };
-}
-
-/** 从 TableLayout 回写 1312 筛选字段 */
-function applyFilterParams(params: Record<string, unknown>) {
-  const stringFields = [
-    'contractBusNo',
-    'listType',
-    'keyword',
-    'hilistCode',
-    'hilistName',
-    'pinyin',
-    'updtTime',
-    'valiFlag',
-    'chrgitmLv',
-    'lmtUsedFlag',
-    'queryDate',
-    'begndate',
-    'aprvno',
-    'spec',
-  ] as const;
-  for (const key of stringFields) {
-    if (params[key] === undefined) continue;
-    const raw = params[key];
-    const value =
-      raw === null || raw === '' ? undefined : typeof raw === 'string' ? raw : String(raw);
-    (queryParams.value as Record<string, unknown>)[key] = value;
-  }
-  if (params.queryPlatformIfMiss !== undefined) {
-    queryParams.value.queryPlatformIfMiss = Boolean(params.queryPlatformIfMiss);
-  }
 }
 
 /** 拉取国家目录分页列表 */
@@ -403,30 +186,39 @@ async function loadList() {
   await runPageQuery(params);
 }
 
-/** TableLayout 查询：同步筛选条件并回到第一页 */
-function handleQuery(params: Record<string, unknown>) {
-  queryParams.value.pageNo = 1;
-  applyFilterParams(params);
+/** 查询（回到第一页） */
+function handleSearch() {
+  queryParams.pageNo = 1;
   void loadList();
+}
+
+/** Input 回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 下拉/日期变更即搜 */
+function handleFilterChange() {
+  handleSearch();
 }
 
 /** 重置筛选并重新查询 */
 function handleReset() {
-  const contractBusNo = queryParams.value.contractBusNo;
-  queryParams.value = {
+  const contractBusNo = queryParams.contractBusNo;
+  Object.assign(queryParams, {
     pageNo: 1,
-    pageSize: 50,
+    pageSize: 20,
     contractBusNo,
     queryPlatformIfMiss: true,
     ...default1312Filter(),
-  };
+  });
   void loadList();
 }
 
-/** 分页变更后重新查询 */
+/** 底栏分页 */
 function handlePagination(pagination: { limit: number; page: number }) {
-  queryParams.value.pageNo = pagination.page;
-  queryParams.value.pageSize = pagination.limit;
+  queryParams.pageNo = pagination.page;
+  queryParams.pageSize = pagination.limit;
   void loadList();
 }
 
@@ -450,9 +242,9 @@ async function handleRefreshFromPlatform() {
   }
   await runRefresh1312({
     contractBusNo,
-    ...pickCatalog1312Filter(queryParams.value),
-    pageNum: queryParams.value.pageNo ?? 1,
-    pageSize: queryParams.value.pageSize ?? 50,
+    ...pickCatalog1312Filter(queryParams),
+    pageNum: queryParams.pageNo ?? 1,
+    pageSize: queryParams.pageSize ?? 20,
   });
 }
 
@@ -472,7 +264,7 @@ async function handleShowDownloadCursors() {
 
 /** 跳转 13xx 文件型目录下载页 */
 function handleGoCatalogDownload() {
-  const busNo = queryParams.value.contractBusNo;
+  const busNo = queryParams.contractBusNo;
   void router.push({
     path: '/chs/catalog-download',
     query: busNo ? { contractBusNo: String(busNo) } : undefined,
@@ -486,7 +278,7 @@ function handleGoCatalogNotice() {
 
 /** 跳转 1901 平台字典维护 */
 function handleGoPlatformDict() {
-  const busNo = queryParams.value.contractBusNo;
+  const busNo = queryParams.contractBusNo;
   void router.push({
     path: '/chs/platform-dict',
     query: busNo ? { contractBusNo: String(busNo) } : undefined,
@@ -495,7 +287,7 @@ function handleGoPlatformDict() {
 
 /** 跳转医保目录对码 Workbench */
 function handleGoMappingWorkbench() {
-  const busNo = queryParams.value.contractBusNo;
+  const busNo = queryParams.contractBusNo;
   void router.push({
     path: '/chs/catalog-mapping-workbench',
     query: busNo ? { contractBusNo: String(busNo) } : undefined,
@@ -515,88 +307,267 @@ async function loadChargeTypes() {
     const all = await getChargeTypeListApi();
     const eligible = filterInsuranceChargeTypes(all);
     chargeTypeOptions.value = eligible;
-    queryParams.value.contractBusNo = resolveDefaultInsuranceBusNo(
-      eligible,
-      queryParams.value.contractBusNo,
-    );
+    queryParams.contractBusNo = resolveDefaultInsuranceBusNo(eligible, queryParams.contractBusNo);
   } catch {
     chargeTypeOptions.value = [];
-    queryParams.value.contractBusNo = undefined;
+    queryParams.contractBusNo = undefined;
   }
 }
 
 onMounted(async () => {
   await loadChargeTypes();
-  if (queryParams.value.contractBusNo) {
+  if (queryParams.contractBusNo) {
     await loadList();
   }
 });
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
-    <TableLayout
-      class="h-full min-h-0 flex-1"
-      table-height="100%"
-      :table-data="tableData"
-      :loading="pageLoading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :show-top-query="true"
-      :show-pagination="true"
-      border
-      stripe
-      row-key="id"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize || 20"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #toolbar-actions>
-        <div class="mb-2 flex w-full flex-col gap-2">
+      <template #query>
+        <L2QueryBar :searching="pageLoading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="医保契约">
+            <ElSelect v-model="queryParams.contractBusNo" placeholder="请选择" @change="handleFilterChange">
+              <ElOption
+                v-for="item in chargeTypeOptions"
+                :key="item.busNo"
+                :label="item.busNo ? `${item.label}（${item.busNo}）` : item.label"
+                :value="item.busNo"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="目录类型">
+            <ElSelect v-model="queryParams.listType" clearable placeholder="全部" @change="handleFilterChange">
+              <ElOption
+                v-for="item in YB_CATALOG_LIST_TYPE_OPTIONS"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="名称关键字">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="名称/拼音/医保码"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="目录名称">
+            <ElInput
+              v-model="queryParams.hilistName"
+              clearable
+              placeholder="1312 hilist_name"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="拼音码">
+            <ElInput
+              v-model="queryParams.pinyin"
+              clearable
+              placeholder="1312 pinyin"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="医保编码">
+            <ElInput
+              v-model="queryParams.hilistCode"
+              clearable
+              placeholder="1312 hilist_code"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="增量游标">
+            <ElDatePicker
+              v-model="queryParams.updtTime"
+              type="date"
+              value-format="YYYY-MM-DD"
+              clearable
+              placeholder="留空自动"
+              @change="handleFilterChange"
+            />
+          </L2QueryField>
+          <L2QueryField label="有效标志">
+            <ElSelect v-model="queryParams.valiFlag" clearable placeholder="全部" @change="handleFilterChange">
+              <ElOption
+                v-for="item in YB_VALI_FLAG_OPTIONS"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="收费等级">
+            <ElSelect v-model="queryParams.chrgitmLv" clearable placeholder="甲/乙/丙" @change="handleFilterChange">
+              <ElOption
+                v-for="item in YB_CHRGITM_LV_OPTIONS"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="限制使用">
+            <ElSelect v-model="queryParams.lmtUsedFlag" clearable placeholder="全部" @change="handleFilterChange">
+              <ElOption
+                v-for="item in YB_LMT_USED_FLAG_OPTIONS"
+                :key="item.value"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="批准文号">
+            <ElInput
+              v-model="queryParams.aprvno"
+              clearable
+              placeholder="1301 明细模糊"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="规格">
+            <ElInput
+              v-model="queryParams.spec"
+              clearable
+              placeholder="1301 明细模糊"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="查询时间点">
+            <ElDatePicker
+              v-model="queryParams.queryDate"
+              type="date"
+              value-format="YYYY-MM-DD"
+              clearable
+              @change="handleFilterChange"
+            />
+          </L2QueryField>
+          <L2QueryField label="开始日期">
+            <ElDatePicker
+              v-model="queryParams.begndate"
+              type="date"
+              value-format="YYYY-MM-DD"
+              clearable
+              @change="handleFilterChange"
+            />
+          </L2QueryField>
+          <L2QueryField label="无本地查平台">
+            <ElRadioGroup v-model="queryParams.queryPlatformIfMiss" @change="handleFilterChange">
+              <ElRadio :value="true">是</ElRadio>
+              <ElRadio :value="false">否</ElRadio>
+            </ElRadioGroup>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
+        <div class="national-catalog-toolbar">
           <ElAlert :title="CATALOG_1312_SCOPE_HINT" type="info" :closable="false" show-icon />
-          <div class="flex flex-wrap items-center gap-1">
+          <div class="national-catalog-toolbar-actions">
             <ElButton type="primary" :loading="refreshLoading" @click="handleRefreshFromPlatform">
               平台刷新(1312)
             </ElButton>
-            <ElButton plain :loading="signInLoading" @click="handleSignIn"> 医保签到 </ElButton>
-            <ElButton plain :loading="cursorLoading" @click="handleShowDownloadCursors">
-              下载游标
-            </ElButton>
-            <ElButton plain @click="handleGoCatalogDownload"> 目录文件下载 </ElButton>
-            <ElButton plain @click="handleGoCatalogNotice"> 医保文件 </ElButton>
-            <ElButton plain @click="handleGoPlatformDict"> 平台字典(1901) </ElButton>
-            <ElButton plain @click="handleGoMappingWorkbench"> 对码工作台 </ElButton>
+            <ElButton plain :loading="signInLoading" @click="handleSignIn">医保签到</ElButton>
+            <ElButton plain :loading="cursorLoading" @click="handleShowDownloadCursors">下载游标</ElButton>
+            <ElButton plain @click="handleGoCatalogDownload">目录文件下载</ElButton>
+            <ElButton plain @click="handleGoCatalogNotice">医保文件</ElButton>
+            <ElButton plain @click="handleGoPlatformDict">平台字典(1901)</ElButton>
+            <ElButton plain @click="handleGoMappingWorkbench">对码工作台</ElButton>
           </div>
         </div>
       </template>
 
-      <template #listType="{ row }">
-        {{ formatCatalogListType(row.listType) }}
-      </template>
-
-      <template #chrgitmLv="{ row }">
-        {{ formatChrgitmLv(row.chrgitmLv) }}
-      </template>
-
-      <template #isSelectable="{ row }">
-        <ElTag v-if="row.isSelectable !== false" type="success" effect="light">可选</ElTag>
-        <ElTag v-else type="danger" effect="light" :title="row.unselectableReason">
-          {{ row.unselectableReason || '不可选' }}
-        </ElTag>
-      </template>
-
-      <template #lmtUsedFlag="{ row }">
-        {{ formatLmtUsedFlag(row.lmtUsedFlag) }}
-      </template>
-
-      <template #valiFlag="{ row }">
-        <ElTag :type="valiFlagTagType(row.valiFlag)" effect="light">
-          {{ formatValiFlag(row.valiFlag) }}
-        </ElTag>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="pageLoading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="tableHeaderStyle"
+        :cell-style="tableCellStyle"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn label="目录类型" width="120" align="center">
+          <template #default="{ row }">{{ formatCatalogListType(row.listType) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="医保编码" min-width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.hilistCode) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="医保名称" min-width="200" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.hilistName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="收费等级" width="90" align="center">
+          <template #default="{ row }">{{ formatChrgitmLv(row.chrgitmLv) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="局文可选" width="100" align="center">
+          <template #default="{ row }">
+            <ElTag v-if="row.isSelectable !== false" type="success" effect="light">可选</ElTag>
+            <ElTag v-else type="danger" effect="light" :title="row.unselectableReason">
+              {{ row.unselectableReason || '不可选' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="限价上限" width="90" align="center">
+          <template #default="{ row }">{{ cellText(row.priceUplmtAmt) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="剂型" width="88" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.dosform) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="批准文号" width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.aprvno) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="生产企业" min-width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.prodentpName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="规格" width="100" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.spec) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="限制使用" width="90" align="center">
+          <template #default="{ row }">{{ formatLmtUsedFlag(row.lmtUsedFlag) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="有效标志" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag :type="valiFlagTagType(row.valiFlag)" effect="light">
+              {{ formatValiFlag(row.valiFlag) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="开始日期" width="110" align="center">
+          <template #default="{ row }">{{ cellText(row.begndate) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="结束日期" width="110" align="center">
+          <template #default="{ row }">{{ cellText(row.enddate) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="拼音" width="100" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.pinyin) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="更新时间" width="110" align="center">
+          <template #default="{ row }">{{ cellText(row.updtTime) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="来源接口" width="90" align="center">
+          <template #default="{ row }">{{ cellText(row.sourceInfno) }}</template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <AppDialog v-model="cursorDialogVisible" title="目录下载游标" width="720px">
       <ElTable
@@ -629,3 +600,19 @@ onMounted(async () => {
     </AppDialog>
   </Page>
 </template>
+
+<style scoped>
+.national-catalog-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.national-catalog-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+</style>

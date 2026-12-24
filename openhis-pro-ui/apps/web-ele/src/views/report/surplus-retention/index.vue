@@ -306,7 +306,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryBarModel" label-width="128px">
@@ -332,6 +332,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="authoredDateRange"
                 type="daterange"
+                unlink-panels
                 value-format="YYYY-MM-DD"
                 :shortcuts="dateRangeShortcuts"
                 :clearable="false"

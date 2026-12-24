@@ -1,6 +1,6 @@
 # DM-FIN-001 Contract 费用性质 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-FIN-001-Contract-费用性质.md`（**v1.0.2**，本 SDD 假定该 DM 为当期锁定版本）  
+> **对应 DM**：`docs/领域/DomainModel/DM-FIN-001-Contract-费用性质.md`（**v1.0.3**，本 SDD 假定该 DM 为当期锁定版本）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：FIN  
 > **聚合**：Contract（子实体见 §4）
@@ -304,8 +304,8 @@
 | 方法 | 入参 | 出参（类名，字段见 §4.6） | 关键实现 | `unitTestCaseId` |
 | ---- | ---- | ------------------------- | -------- | ---------------- |
 | `findContractById` | `Long id` | `ContractDetailQueryModel` | 主键查询 + 缓存 | `TC-FIN-CTR-Q-001` |
-| `listContracts` | `Long orgId`, `Pageable` | `Page<ContractListItemQueryModel>` | 机构分页列表 | `TC-FIN-CTR-Q-002` |
-| `listAllContractsByOrgId` | `Long orgId` | `List<ContractListItemQueryModel>` | 机构全量下拉 | `TC-FIN-CTR-Q-003` |
+| `listContracts` | `Long orgId`, `Pageable` | `Page<ContractListItemQueryModel>` | 机构分页；有 `orgId` 时含院级（`org_id IS NULL`） | `TC-FIN-CTR-Q-002` |
+| `listAllContractsByOrgId` | `Long orgId` | `List<ContractListItemQueryModel>` | 机构全量下拉；有 `orgId` 时含院级合同 | `TC-FIN-CTR-Q-003` |
 | `listAllContracts` | — | `List<ContractListItemQueryModel>` | 全租户列表 | `TC-FIN-CTR-Q-004` |
 | `mapContractNameByBusNoIn` | `Collection<String> busNos` | `Map<String,String>` | busNo→name | `TC-FIN-CTR-Q-005` |
 | `findOptionalContractEntityByBusNo` | `String busNo` | `Optional<Contract>` | bridge 读实体；软删过滤 | `TC-FIN-CTR-Q-006` |
@@ -419,6 +419,7 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-12-11 | §5.2 `listContracts`/`listAllContractsByOrgId`：有 `orgId` 含院级合同；对齐 DM **v1.0.3**（代码先行回写） |
 | 2026-07-11 | **CHS bridge**：§5.2 增补 `findOptionalContractEntityByBusNo/ById`；对齐 DM **v1.0.2** |
 | 2026-05-28 | **DM-SDD M1**：§5.2 五读法对齐 Java；对齐 DM **v1.0.1** |
 | 2026-05-28 | **对账收口**：与 `zxplat-core/zxplat-domain` 现行实现一致；本聚合**无** InpatientInfo/OutpatientInfo/OrderInfo ReadModel 消费（跨聚合读组装见 **DM-ADM-002** §6.2.18～20 · `EncounterContextFacade`）。 |（已迁至 EncounterContextReader / application.shared.encounter）

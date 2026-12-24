@@ -9,6 +9,7 @@ import com.zxplat.plugin.einvoice.boss.domain.reconcile.result.ReconcileLocalSta
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -26,6 +27,17 @@ public interface EinvoiceIssueSnapshotContextLoader {
      * @return 快照
      */
     BossIssueSnapshot loadForInvoice(Long invoiceId);
+
+    /**
+     * 批量加载补偿分类轻量事实（仅 {@code invoiceId}/{@code invoiceStatus}/{@code billDateTime}）。
+     *
+     * <p>供角标统计使用：禁止 hydrate 患者/就诊/明细/医保，避免 N 次 {@link #loadForInvoice}。
+     * {@code billDateTime} 与完整快照分类口径一致（支付账单日 → 支付创建时间 → 票据创建时间）。</p>
+     *
+     * @param invoiceIds 票据主键集合
+     * @return 轻量快照列表；已软删或不存在的主键不会出现
+     */
+    List<BossIssueSnapshot> loadClassifyFacts(Collection<Long> invoiceIds);
 
     /**
      * 查找仍处于 DRAFT 且尚无 boss 活跃任务的票据（事件丢失兜底）。

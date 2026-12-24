@@ -138,52 +138,38 @@ const coreRoutes: RouteRecordRaw[] = [
           title: '住院病例查询',
         },
       },
+      /** 病历光标跳页压测（开发探针，不进菜单） */
+      {
+        name: 'EmrCursorProbe',
+        path: '/demo/emr-cursor-probe',
+        component: () => import('#/views/demo/emr-cursor-probe/index.vue'),
+        meta: {
+          hideInMenu: true,
+          title: '光标跳页探针',
+        },
+      },
+      /** 病历本机草稿 / 离开提示压测（开发页，不进菜单） */
+      {
+        name: 'EmrDraftDirtyLab',
+        path: '/demo/emr-draft-dirty-lab',
+        component: () => import('#/views/demo/emr-draft-dirty-lab/index.vue'),
+        meta: {
+          hideInMenu: true,
+          title: '病历草稿压测',
+        },
+      },
+      /** 填写槽五档边界尺子（开发页，不进菜单） */
+      {
+        name: 'EmrFillSlotEdge',
+        path: '/demo/emr-fill-slot-edge',
+        component: () => import('#/views/demo/emr-fill-slot-edge/index.vue'),
+        meta: {
+          hideInMenu: true,
+          title: '填写槽边界尺子',
+        },
+      },
     ],
   },
-  /** 新版病历编辑器（仅前端 Tiptap Simple Editor，与 /emr 旧页隔离） */
-  // {
-  // EMR（Tiptap + zxplat-emr）— P0 工作台与编辑
-  // {
-  //   component: BasicLayout,
-  //   meta: {
-  //     ignoreAccess: true,
-  //     title: '电子病历',
-  //   },
-  //   name: 'Emr',
-  //   path: '/emr',
-  //   redirect: '/emr/workbench',
-  //   children: [
-  //     {
-  //       component: () => import('#/views/emr/workbench/index.vue'),
-  //       meta: {
-  //         ignoreAccess: true,
-  //         title: '病历工作台',
-  //       },
-  //       name: 'EmrWorkbench',
-  //       path: 'workbench',
-  //     },
-  //     {
-  //       component: () => import('#/views/emr/editor/index.vue'),
-  //       meta: {
-  //         hideInMenu: true,
-  //         hideInTab: false,
-  //         ignoreAccess: true,
-  //         title: '文书编辑',
-  //       },
-  //       name: 'EmrEditor',
-  //       path: 'editor',
-  //     },
-  //     {
-  //       component: () => import('#/views/emr/template/index.vue'),
-  //       meta: {
-  //         ignoreAccess: true,
-  //         title: '模板列表',
-  //       },
-  //       name: 'EmrTemplate',
-  //       path: 'template',
-  //     },
-  //   ],
-  // },
   {
     component: AuthPageLayout,
     meta: {
@@ -203,6 +189,17 @@ const coreRoutes: RouteRecordRaw[] = [
         },
       },
     ],
+  },
+  /** 移动端医技 H5 登录（无 PC Auth 壳，进入 coreRouteNames） */
+  {
+    name: 'MobileLogin',
+    path: '/m/login',
+    component: () => import('#/views/mobile/login/index.vue'),
+    meta: {
+      hideInMenu: true,
+      hideInTab: true,
+      title: '医技登录',
+    },
   },
 ];
 

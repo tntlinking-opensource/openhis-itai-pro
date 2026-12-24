@@ -40,6 +40,7 @@ import {
   httpUpdateDoctorStationMedicationAdviceGroups,
   httpWithdrawDoctorStationAdviceBatch,
 } from '#/api/doctor-station/advice.http';
+import { resolveUserFacingApiMessage } from '#/utils/format/api-message';
 import { httpGetEncounterDiagnosis } from '#/api/doctor-station/diagnosis.http';
 import { useEnsureClinicalReception } from '#/components/doctor-station/use-ensure-clinical-reception';
 import { mapEncounterRowToDiagnosisItem } from '#/components/doctor-station/diagnosis/services/encounter-diagnosis-select';
@@ -80,15 +81,17 @@ import {
 } from '../services/advice-format';
 import {
   enrichAdviceListFeeNatureText,
-  excludeServiceApplyFormAdviceRows,
   flattenAdviceRowsForResourceOps,
+  getAdviceStatusTagClass,
   getAdviceStatusTagType,
   mapCatalogRowToOption,
   mergeMedicationAdviceRowsForListDisplay,
+  prepareAdviceListRowsWithServiceApplyBoundChildren,
 } from '../services/advice-list';
 import {
   buildAdviceDraftDeleteLineFromDrugItem,
   buildAdviceDraftLines,
+  clearRequestIdForReplacedMedicationDefinitions,
   collectRemovedAdviceDraftDeleteLines,
   validateMedicationAssignGroupRows,
 } from '../services/advice-medication-draft';
@@ -124,7 +127,8 @@ export function useAdviceTab(
   options?: { detailAuditDialogRef?: Ref<DetailAuditRemindDialogExpose | null> },
 ) {
   const authStore = useAuthStore();
-  const { ensureReceptionBeforeClinicalWork } = useEnsureClinicalReception();
+  const { ensureBeforeChargeProducingWrite, ensureReceptionBeforeClinicalWork } =
+    useEnsureClinicalReception();
   const detailAuditDialogRef = options?.detailAuditDialogRef;
 
   const medicationRateOptions = ref<TerminologyOptionDto[]>([]);
@@ -280,7 +284,7 @@ export function useAdviceTab(
     return 'selectedId' in item;
   }
 
-  /** 表格数据：编辑模式时在首行插入占位 editor 行 */
+  /** 表格数据：编辑模式插入占位 editor 行；工作区按双击锚点决定插在哪一行 */
   const getTableRows = () => {
     if (!showEditor.value) return rows.value;
     return [
@@ -322,7 +326,7 @@ export function useAdviceTab(
       ElMessage.warning('当前编辑卡片有未保存数据，请先保存或关闭');
       return;
     }
-    const ok = await ensureReceptionBeforeClinicalWork();
+    const ok = await ensureBeforeChargeProducingWrite();
     if (!ok) return;
     editingAdviceResourceType.value = '';
     editorInitialGroup.value = [];
@@ -390,7 +394,7 @@ export function useAdviceTab(
       ElMessage.warning('缺少就诊或患者信息');
       return;
     }
-    const receptionOk = await ensureReceptionBeforeClinicalWork();
+    const receptionOk = await ensureBeforeChargeProducingWrite();
     if (!receptionOk) return;
     // 勾选优先；未勾选回落全表草稿
     const flatSel = flattenAdviceRowsForResourceOps(tableSelection.value);
@@ -448,7 +452,7 @@ export function useAdviceTab(
           signTargets,
         });
         if (res.success === false) {
-          ElMessage.error(String(res.message || '').trim() || '签发失败');
+          ElMessage.error(resolveUserFacingApiMessage(res.message, '签发失败'));
           return;
         }
         if (insuranceContract && detailAuditDialogRef) {
@@ -470,11 +474,13 @@ export function useAdviceTab(
               });
               if (withdrawRes.success === false) {
                 ElMessage.error(
-                  String(withdrawRes.message || '').trim() ||
-                    '事前提醒要求返回修改，但自动签退失败，请手工签退',
+                  resolveUserFacingApiMessage(
+                    withdrawRes.message,
+                    '事前提醒要求返回修改，但自动撤回失败，请手工撤回',
+                  ),
                 );
               } else {
-                ElMessage.warning('已按事前提醒返回修改，本次签发已自动签退');
+                ElMessage.warning('已按事前提醒返回修改，本次签发已自动撤回');
               }
               clearAdviceTableSelection();
               await loadAdviceList();
@@ -488,16 +494,16 @@ export function useAdviceTab(
                 targets: signTargets,
               });
             } catch {
-              /* 签退失败时仍抛出审核错误 */
+              /* 撤回失败时仍抛出审核错误 */
             }
             const msg = auditError instanceof Error ? auditError.message : '事前提醒失败';
-            ElMessage.error(`${msg}；已尝试签退本次签发`);
+            ElMessage.error(`${msg}；已尝试撤回本次签发`);
             clearAdviceTableSelection();
             await loadAdviceList();
             return;
           }
         }
-        ElMessage.success(String(res.message || '').trim() || '签发成功');
+        ElMessage.success(resolveUserFacingApiMessage(res.message, '签发成功'));
         clearAdviceTableSelection();
         await loadAdviceList();
       } catch (error: unknown) {
@@ -505,16 +511,19 @@ export function useAdviceTab(
         if (error instanceof DOMException && error.name === 'AbortError') {
           return;
         }
-        const msg =
+        // 绑定带出已落库后签发仍可能因耗材库存不足失败：刷新列表，避免界面与库不一致或空白
+        const raw =
           error && typeof error === 'object' && 'message' in error
-            ? String((error as { message?: unknown }).message)
-            : '签发失败';
-        ElMessage.error(msg);
+            ? (error as { message?: unknown }).message
+            : '';
+        ElMessage.error(resolveUserFacingApiMessage(raw, '签发失败'));
+        clearAdviceTableSelection();
+        await loadAdviceList();
       }
     });
   };
 
-  /** 将勾选行批量签退（必须勾选） */
+  /** 将勾选行批量签退（必须勾选；签退不产生正向收费，不过 BR-DOR-012） */
   const handleWithdraw = async () => {
     if (showEditor.value && editorDirty.value) {
       ElMessage.warning('请先保存或关闭当前编辑卡片');
@@ -534,11 +543,11 @@ export function useAdviceTab(
       .map((r) => resourceKeyFromRow(r))
       .filter(Boolean) as DoctorStationAdviceResourceKeyDto[];
     if (targets.length === 0) {
-      ElMessage.warning('请勾选至少一条已签发且可签退的医嘱');
+      ElMessage.warning('请勾选至少一条已签发且可撤回的医嘱');
       return;
     }
     if (targets.length < flatSel.length) {
-      ElMessage.warning('已跳过不可签退行');
+      ElMessage.warning('已跳过不可撤回行');
     }
     await withAdviceMutationLoading(async () => {
       try {
@@ -548,10 +557,10 @@ export function useAdviceTab(
           targets,
         });
         if (res.success === false) {
-          ElMessage.error(String(res.message || '').trim() || '签退失败');
+          ElMessage.error(resolveUserFacingApiMessage(res.message, '撤回失败'));
           return;
         }
-        ElMessage.success(String(res.message || '').trim() || '签退成功');
+        ElMessage.success(resolveUserFacingApiMessage(res.message, '撤回成功'));
         clearAdviceTableSelection();
         await loadAdviceList();
       } catch (error: unknown) {
@@ -559,16 +568,16 @@ export function useAdviceTab(
           await loadAdviceList();
           return;
         }
-        const msg =
+        const raw =
           error && typeof error === 'object' && 'message' in error
-            ? String((error as { message?: unknown }).message)
-            : '签退失败';
-        ElMessage.error(msg);
+            ? (error as { message?: unknown }).message
+            : '';
+        ElMessage.error(resolveUserFacingApiMessage(raw, '撤回失败'));
       }
     });
   };
 
-  /** 将勾选草稿行以 DELETE 行方式提交暂存批次（必须勾选） */
+  /** 将勾选草稿行以 DELETE 行方式提交暂存批次（必须勾选；删草稿不过 BR-DOR-012） */
   const handleDelete = async () => {
     if (showEditor.value && editorDirty.value) {
       ElMessage.warning('请先保存或关闭当前编辑卡片');
@@ -650,7 +659,7 @@ export function useAdviceTab(
     return true;
   }
 
-  /** IF-DOR-17：拆组（`clearGroupIds` → domain `group_id=null`） */
+  /** IF-DOR-17：拆组（`clearGroupIds` → domain `group_id=null`；并组拆组不过 BR-DOR-012） */
   const handleMedicationUngroup = async () => {
     if (!assertEditorSavedForToolbarBatch()) return;
     const encounterId = props.encounterId?.trim() || '';
@@ -691,7 +700,7 @@ export function useAdviceTab(
     }
   };
 
-  /** IF-DOR-17：并组（`assignGroup` → 写入同一 `group_id`） */
+  /** IF-DOR-17：并组（`assignGroup` → 写入同一 `group_id`；并组拆组不过 BR-DOR-012） */
   const handleMedicationAssignGroup = async () => {
     if (!assertEditorSavedForToolbarBatch()) return;
     const encounterId = props.encounterId?.trim() || '';
@@ -790,10 +799,10 @@ export function useAdviceTab(
       if (loadGeneration !== adviceLoadGeneration) return;
       const { content: list } = parsePagedRowsFromApiData<DoctorStationAdviceRowDto>(res);
       const merged = mergeMedicationAdviceRowsForListDisplay(list);
-      // 检验/检查/治疗申请单仅在「申请单」页签展示
-      const withoutApplyForms = excludeServiceApplyFormAdviceRows(merged);
+      // 申请单已并入开立医嘱：保留 AR 主行，派生耗材/采血费挂辅助行
+      const withApplyForms = prepareAdviceListRowsWithServiceApplyBoundChildren(merged);
       // 费用性质：接口文案优先；空时用 init 合同下拉按 contractId 补展示
-      rows.value = enrichAdviceListFeeNatureText(withoutApplyForms, feeNatureOptions.value);
+      rows.value = enrichAdviceListFeeNatureText(withApplyForms, feeNatureOptions.value);
       notifyEncounterFeeRefresh();
     } catch {
       if (loadGeneration !== adviceLoadGeneration) return;
@@ -995,7 +1004,7 @@ export function useAdviceTab(
       ElMessage.warning('缺少就诊或患者信息，无法保存');
       return;
     }
-    const receptionOk = await ensureReceptionBeforeClinicalWork();
+    const receptionOk = await ensureBeforeChargeProducingWrite();
     if (!receptionOk) return;
     const invalidEntry = groupItems
       .map((item, i) => ({ item, i }))
@@ -1021,13 +1030,18 @@ export function useAdviceTab(
     }
     let lines: DoctorStationAdviceDraftLineRequest[];
     try {
-      const removedDeleteLines = collectRemovedAdviceDraftDeleteLines(
+      // 换药：UPDATE 不改 medicationId → 清空 requestId 走 CREATE，并由 removed 发出旧行 DELETE
+      const itemsForSave = clearRequestIdForReplacedMedicationDefinitions(
         editorInitialGroup.value,
         groupItems,
       );
+      const removedDeleteLines = collectRemovedAdviceDraftDeleteLines(
+        editorInitialGroup.value,
+        itemsForSave,
+      );
       lines = [
         ...removedDeleteLines,
-        ...buildAdviceDraftLines(groupItems, editorPatientDiagnoses.value, {
+        ...buildAdviceDraftLines(itemsForSave, editorPatientDiagnoses.value, {
           encounterDiagnosisRows,
           existingAdviceRows: rows.value,
         }),
@@ -1088,6 +1102,7 @@ export function useAdviceTab(
       ElMessage.warning('缺少就诊或患者信息，无法删除');
       return;
     }
+    // 删草稿不产生正向收费，不过 BR-DOR-012
     const receptionOk = await ensureReceptionBeforeClinicalWork();
     if (!receptionOk) return;
     const deletedRequestId = String(item.medicationRequestId ?? '').trim();
@@ -1145,7 +1160,7 @@ export function useAdviceTab(
       ElMessage.warning('卡片中有未保存数据，不允许编辑其他行');
       return;
     }
-    const receptionOk = await ensureReceptionBeforeClinicalWork();
+    const receptionOk = await ensureBeforeChargeProducingWrite();
     if (!receptionOk) return;
     editingAdviceResourceType.value = (row.resourceType || '').trim();
     const members = row.mergedAdviceRows;
@@ -1279,6 +1294,7 @@ export function useAdviceTab(
     editorPatientDiagnoses,
     diagnosisItemsForList,
     encounterId: computed(() => props.encounterId ?? ''),
+    getAdviceStatusTagClass,
     getAdviceStatusTagType,
     getCellClassName,
     getTableRows,

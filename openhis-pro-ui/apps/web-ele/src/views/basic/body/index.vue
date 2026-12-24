@@ -1,20 +1,29 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 基础数据 · 身体部位列表（L2）：树表 + 前端筛选，无底部分页。
+ */
 import type { BodyItem } from '#/api/basic/body';
 
 import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage, ElMessageBox, ElSpace, ElTag } from 'element-plus';
+import {
+  ElButton,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
 import { activeBodyApi, deleteBodyApi, getBodyListApi, inactiveBodyApi } from '#/api/basic/body';
 import { PublicationStatusCode } from '#/constants/domain/publication-status';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
 import EditDialog from './edit-dialog.vue';
 
 defineOptions({ name: 'BasicBodyIndex' });
@@ -29,52 +38,13 @@ const initQueryParams = {
 };
 const queryParams = reactive({ ...initQueryParams });
 
-const formItems = ref<FormItemConfig[]>([
-  {
-    label: '关键词',
-    prop: 'keyword',
-    type: 'input',
-    placeholder: '名称 / 编码 / 拼音码',
-    clearable: true,
-  },
-]);
-
-const tableColumns: TableColumn[] = [
-  {
-    prop: 'busNo',
-    label: '业务编号',
-    width: 130,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'name',
-    label: '名称',
-    minWidth: 180,
-    treeNode: true,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'pyStr',
-    label: '拼音码',
-    width: 100,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'statusEnum',
-    label: '状态',
-    width: 90,
-    align: 'center',
-    slot: 'statusEnum',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 220,
-    align: 'center',
-  },
-];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
 /** 统计树节点总数，供列表展示 */
 function countTreeNodes(items: BodyItem[] | undefined): number {
@@ -202,8 +172,13 @@ async function loadAllData() {
 }
 
 /** 触发查询 */
-function handleQuery() {
+function handleSearch() {
   filterData();
+}
+
+/** 关键词回车 */
+function handleKeywordEnter() {
+  handleSearch();
 }
 
 /** 重置查询条件 */
@@ -223,7 +198,7 @@ function handleAdd() {
 
 /** 弹窗保存成功后刷新列表 */
 function handleDialogSuccess() {
-  loadAllData();
+  void loadAllData();
 }
 
 /** 打开编辑弹窗 */
@@ -264,7 +239,7 @@ async function handleEnable(row: BodyItem) {
   try {
     await activeBodyApi(row.id);
     ElMessage.success('启用成功');
-    loadAllData();
+    await loadAllData();
   } catch (error) {
     console.error('启用失败:', error);
     ElMessage.error('启用失败，请稍后重试');
@@ -280,7 +255,7 @@ async function handleDisable(row: BodyItem) {
   try {
     await inactiveBodyApi(row.id);
     ElMessage.success('停用成功');
-    loadAllData();
+    await loadAllData();
   } catch (error) {
     console.error('停用失败:', error);
     ElMessage.error('停用失败，请稍后重试');
@@ -302,7 +277,7 @@ async function handleDelete(row: BodyItem) {
     });
     await deleteBodyApi(row.id);
     ElMessage.success('删除成功');
-    loadAllData();
+    await loadAllData();
   } catch (error: unknown) {
     if (error !== 'cancel') {
       console.error('删除失败:', error);
@@ -312,59 +287,108 @@ async function handleDelete(row: BodyItem) {
 }
 
 onMounted(() => {
-  loadAllData();
+  void loadAllData();
 });
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
-      :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-pagination="false"
-      :tree="true"
-      :tree-config="{
-        children: 'children',
-        indent: 20,
-        line: false,
-        expandAll: true,
-        accordion: false,
-        trigger: 'default',
-      }"
-      row-key="id"
-      stripe
-      @query="handleQuery"
-      @reset="handleReset"
-    >
-      <template #toolbar-actions>
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell :total="total" :show-pagination="false">
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="名称 / 编码 / 拼音码"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="handleAdd">新增</ElButton>
       </template>
 
-      <template #statusEnum="{ row }">
-        <ElTag :type="statusTagType(row.statusEnum)" size="small" effect="plain">
-          {{ row.statusEnumText || '-' }}
-        </ElTag>
-      </template>
-
-      <template #action="{ row }">
-        <ElSpace wrap :size="4">
-          <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
-          <ElButton v-if="!isBodyActive(row)" type="primary" link @click.stop="handleEnable(row)">
-            启用
-          </ElButton>
-          <ElButton v-if="isBodyActive(row)" type="warning" link @click.stop="handleDisable(row)">
-            停用
-          </ElButton>
-          <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
-        </ElSpace>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        default-expand-all
+        :tree-props="{ children: 'children', hasChildren: 'hasChildren' }"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          prop="name"
+          label="名称"
+          min-width="180"
+          align="left"
+          header-align="left"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.name) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="busNo"
+          label="业务编号"
+          width="130"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.busNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="pyStr"
+          label="拼音码"
+          width="100"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.pyStr) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="statusEnum" label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag :type="statusTagType(row.statusEnum)" effect="plain">
+              {{ cellText(row.statusEnumText) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="220" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+            <ElButton v-if="!isBodyActive(row)" type="primary" link @click.stop="handleEnable(row)">
+              启用
+            </ElButton>
+            <ElButton v-if="isBodyActive(row)" type="warning" link @click.stop="handleDisable(row)">
+              停用
+            </ElButton>
+            <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <EditDialog
       v-model:visible="dialogVisible"

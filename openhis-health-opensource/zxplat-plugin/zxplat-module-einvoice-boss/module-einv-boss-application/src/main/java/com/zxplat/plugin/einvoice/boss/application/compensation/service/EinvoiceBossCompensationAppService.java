@@ -34,43 +34,60 @@ public class EinvoiceBossCompensationAppService {
     private final EinvoiceBossIssueService issueAppService;
 
     /**
-     * 待补偿统计（角标/顶栏）。
+     * 待补偿统计（角标/铃铛/菜单徽标）。
      *
-     * @return 统计
+     * <p>走轻量聚合 {@link BossCompensationQuerySupport#loadCompensationStats}，禁止为角标逐张
+     * {@code loadForInvoice}；明细完整 hydrate 仅由 {@link #listPendingCompensation} 承担。</p>
+     *
+     * @return 分类计数与扫描截断标记
      */
     public BossPendingCompensationStats getPendingCompensationStats() {
-        List<BossCompensationRow> rows = compensationQuerySupport.loadCompensationRows(null);
-        BossPendingCompensationStats stats = compensationQuerySupport.toStats(rows);
-        stats.setScanTruncated(compensationQuerySupport.isLastScanTruncated());
-        return stats;
+        // Gate：只读统计，不触发开票/入队写路径
+        // Pre：候选扫描 + 批量分类事实（invoice 状态/时间锚点 + 任务），禁止 N 次完整快照
+        // Asm：直接返回 support 汇总结果（含 scanTruncated）
+        return compensationQuerySupport.loadCompensationStats();
     }
 
     /**
-     * 待补偿数量（兼容旧接口）。
+     * 待补偿数量（兼容旧接口；内部复用轻量统计）。
      *
-     * @return 数量
+     * @return 待处理总数
      */
     public long getPendingCount() {
+        // Gate/Pre/Asm：与 getPendingCompensationStats 同源，仅取 pendingCount
         return getPendingCompensationStats().getPendingCount();
     }
 
     /**
-     * 待补偿列表（含统计摘要）。
+     * 待补偿列表（含统计摘要）；补偿工作台进页使用，允许完整开票快照 hydrate。
      *
-     * @param request 查询条件
+     * @param request 查询条件；null 时按默认分页
      * @return 分页结果
      */
     public ListPendingCompensationResponse listPendingCompensation(ListPendingCompensationRequest request) {
-        ListPendingCompensationRequest safe = request == null ? new ListPendingCompensationRequest() : request;
+        // Gate：列表允许完整扫描；空请求按默认页参数处理
+        ListPendingCompensationRequest safe = request;
+        if (safe == null) {
+            safe = new ListPendingCompensationRequest();
+        }
+        // Pre：按筛选装载明细行（内部仍逐张 loadForInvoice，仅进页触发）
         List<BossCompensationRow> filtered = compensationQuerySupport.loadCompensationRows(safe);
         ListPendingCompensationResponse response = new ListPendingCompensationResponse();
+        // Asm：行集合摘要 + 截断标记 + 内存分页切片
         response.setStats(compensationQuerySupport.toStats(filtered));
         response.getStats().setScanTruncated(compensationQuerySupport.isLastScanTruncated());
 
-        int pageNo = safe.getPageNo() == null || safe.getPageNo() < 1 ? 1 : safe.getPageNo();
-        int pageSize = safe.getPageSize() == null || safe.getPageSize() < 1 ? 20 : safe.getPageSize();
+        int pageNo = 1;
+        if (safe.getPageNo() != null && safe.getPageNo() >= 1) {
+            pageNo = safe.getPageNo();
+        }
+        int pageSize = 20;
+        if (safe.getPageSize() != null && safe.getPageSize() >= 1) {
+            pageSize = safe.getPageSize();
+        }
         int from = (pageNo - 1) * pageSize;
         response.setTotal(filtered.size());
+        // 起始下标超出总数：返回空页
         if (from >= filtered.size()) {
             response.setRows(List.of());
             return response;

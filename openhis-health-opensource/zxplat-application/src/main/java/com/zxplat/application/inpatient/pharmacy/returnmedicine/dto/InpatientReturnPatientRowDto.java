@@ -73,4 +73,11 @@ public class InpatientReturnPatientRowDto implements Serializable {
      */
     @Schema(description = "费用性质展示名")
     private String contractDisplay;
+
+    /**
+     * 医保险种码（310 职工 / 390 居民 / 340 离休）。
+     * <p>与费用性质合同名一起展示；无码时前端不打类别标签。</p>
+     */
+    @Schema(description = "医保险种码")
+    private String insutype;
 }

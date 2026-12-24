@@ -47,18 +47,44 @@ public enum GenerateSource implements EnumInterface {
     /**
      * 麻醉执行（GenerateSource，持久化编码 {@code anesthesia-execute}）。
      *
-     * <p>麻醉申请（AA）项目在护士站执行入账；费用明细来源列展示「麻醉执行」。
-     * 与 {@link #ORDER_EXECUTE} 分码，便于麻醉统计与来源识别。</p>
+     * <p>麻醉申请（AA）项目在护士站执行入账；费用明细来源/活动类型一律展示「麻醉执行」。
+     * 与 {@link #ORDER_EXECUTE} 分码，便于麻醉统计与来源识别；属手麻执行族。</p>
      */
     ANESTHESIA_EXECUTE(0L, "anesthesia-execute", "麻醉执行", "麻醉申请项目执行入账产生。", 8L),
 
     /**
      * 麻醉划价（GenerateSource，持久化编码 {@code anesthesia-pricing}）。
      *
-     * <p>手麻计费中挂靠麻醉申请父项目的护士划价入账；费用明细来源列展示「麻醉划价」。
-     * 与 {@link #NURSE_PRICING} 分码；上游 Request 仍可落 nurse-pricing 以复用划价列表/冲销。</p>
+     * <p>手麻计费中挂靠麻醉申请父项目的划价入账；费用明细来源/活动类型一律展示「麻醉划价」，
+     * 冲销负向行展示「麻醉冲销」。与 {@link #NURSE_PRICING} 分码；上游 Request 仍可落
+     * nurse-pricing 以复用划价列表/冲销。</p>
      */
-    ANESTHESIA_PRICING(0L, "anesthesia-pricing", "麻醉划价", "手麻计费挂麻醉申请父项的划价产生。", 9L);
+    ANESTHESIA_PRICING(0L, "anesthesia-pricing", "麻醉划价", "手麻计费挂麻醉申请父项的划价产生。", 9L),
+
+    /**
+     * 手术执行（GenerateSource，持久化编码 {@code surgery-execute}）。
+     *
+     * <p>手术申请（类目 24 / 挂靠 PD）在护士站执行入账；费用明细来源/活动类型一律展示「手术执行」。
+     * 与 {@link #ORDER_EXECUTE} 分码，便于手术统计与来源识别；属手麻执行族。</p>
+     */
+    SURGERY_EXECUTE(0L, "surgery-execute", "手术执行", "手术申请项目执行入账产生。", 10L),
+
+    /**
+     * 手术划价（GenerateSource，持久化编码 {@code surgery-pricing}）。
+     *
+     * <p>手麻计费中挂靠手术申请父项目的划价入账；费用明细来源/活动类型一律展示「手术划价」，
+     * 冲销负向行展示「手术冲销」。与 {@link #NURSE_PRICING} 分码；上游 Request 仍可落
+     * nurse-pricing 以复用划价列表/冲销。</p>
+     */
+    SURGERY_PRICING(0L, "surgery-pricing", "手术划价", "手麻计费挂手术申请父项的划价产生。", 11L),
+
+    /**
+     * 门诊半退系统自动重开（GenerateSource，持久化编码 {@code half-refund-reopen}）。
+     *
+     * <p>业务语义等同医生重开保留项后再收费；仅因 IF-REF-05 自动化代开而分码，便于与
+     * {@link #DOCTOR_PRESCRIPTION} 手开区分。原收费/全退终态单据不改写本码。</p>
+     */
+    HALF_REFUND_REOPEN(0L, "half-refund-reopen", "半退自动重开", "门诊半退执行侧系统自动重开保留项产生。", 12L);
 
     private final Long codeSystemId;
     private final String code;
@@ -75,28 +101,64 @@ public enum GenerateSource implements EnumInterface {
     }
 
     /**
-     * 是否护士站划价族（普通护士划价或麻醉划价）。
+     * 是否护士站划价族（普通护士划价 / 麻醉划价 / 手术划价）。
      *
-     * @return true=护士划价或麻醉划价
+     * @return true=护士划价或手麻划价分码
      */
     public boolean isNurseStationPricingFamily() {
-        return this == NURSE_PRICING || this == ANESTHESIA_PRICING;
+        if (this == NURSE_PRICING) {
+            return true;
+        }
+        if (this == ANESTHESIA_PRICING) {
+            return true;
+        }
+        return this == SURGERY_PRICING;
     }
 
     /**
-     * 是否执行入账族（普通医嘱执行或麻醉执行）。
+     * 是否执行入账族（普通医嘱执行 / 麻醉执行 / 手术执行）。
      *
-     * @return true=医嘱执行或麻醉执行
+     * @return true=医嘱执行或手麻执行分码
      */
     public boolean isOrderExecuteFamily() {
-        return this == ORDER_EXECUTE || this == ANESTHESIA_EXECUTE;
+        if (this == ORDER_EXECUTE) {
+            return true;
+        }
+        if (this == ANESTHESIA_EXECUTE) {
+            return true;
+        }
+        return this == SURGERY_EXECUTE;
+    }
+
+    /**
+     * 是否手麻划价分码（手术划价或麻醉划价；不含普通护士划价）。
+     *
+     * @return true=手术划价或麻醉划价
+     */
+    public boolean isSurgeryAnesthPricing() {
+        if (this == ANESTHESIA_PRICING) {
+            return true;
+        }
+        return this == SURGERY_PRICING;
+    }
+
+    /**
+     * 是否手麻执行分码（手术执行或麻醉执行；不含普通医嘱执行）。
+     *
+     * @return true=手术执行或麻醉执行
+     */
+    public boolean isSurgeryAnesthExecute() {
+        if (this == ANESTHESIA_EXECUTE) {
+            return true;
+        }
+        return this == SURGERY_EXECUTE;
     }
 
     /**
      * 按持久化 code 判定是否护士站划价族。
      *
      * @param generateSourceEnum 生成来源 code；可空
-     * @return true=护士划价或麻醉划价
+     * @return true=护士划价或手麻划价分码
      */
     public static boolean isNurseStationPricingFamilyCode(String generateSourceEnum) {
         if (generateSourceEnum == null || generateSourceEnum.isEmpty()) {
@@ -105,14 +167,17 @@ public enum GenerateSource implements EnumInterface {
         if (NURSE_PRICING.code.equals(generateSourceEnum)) {
             return true;
         }
-        return ANESTHESIA_PRICING.code.equals(generateSourceEnum);
+        if (ANESTHESIA_PRICING.code.equals(generateSourceEnum)) {
+            return true;
+        }
+        return SURGERY_PRICING.code.equals(generateSourceEnum);
     }
 
     /**
      * 按持久化 code 判定是否执行入账族。
      *
      * @param generateSourceEnum 生成来源 code；可空
-     * @return true=医嘱执行或麻醉执行
+     * @return true=医嘱执行或手麻执行分码
      */
     public static boolean isOrderExecuteFamilyCode(String generateSourceEnum) {
         if (generateSourceEnum == null || generateSourceEnum.isEmpty()) {
@@ -121,7 +186,42 @@ public enum GenerateSource implements EnumInterface {
         if (ORDER_EXECUTE.code.equals(generateSourceEnum)) {
             return true;
         }
-        return ANESTHESIA_EXECUTE.code.equals(generateSourceEnum);
+        if (ANESTHESIA_EXECUTE.code.equals(generateSourceEnum)) {
+            return true;
+        }
+        return SURGERY_EXECUTE.code.equals(generateSourceEnum);
+    }
+
+    /**
+     * 按持久化 code 判定是否手麻划价分码。
+     *
+     * @param generateSourceEnum 生成来源 code；可空
+     * @return true=手术划价或麻醉划价
+     */
+    public static boolean isSurgeryAnesthPricingCode(String generateSourceEnum) {
+        if (generateSourceEnum == null || generateSourceEnum.isEmpty()) {
+            return false;
+        }
+        if (ANESTHESIA_PRICING.code.equals(generateSourceEnum)) {
+            return true;
+        }
+        return SURGERY_PRICING.code.equals(generateSourceEnum);
+    }
+
+    /**
+     * 按持久化 code 判定是否手麻执行分码。
+     *
+     * @param generateSourceEnum 生成来源 code；可空
+     * @return true=手术执行或麻醉执行
+     */
+    public static boolean isSurgeryAnesthExecuteCode(String generateSourceEnum) {
+        if (generateSourceEnum == null || generateSourceEnum.isEmpty()) {
+            return false;
+        }
+        if (ANESTHESIA_EXECUTE.code.equals(generateSourceEnum)) {
+            return true;
+        }
+        return SURGERY_EXECUTE.code.equals(generateSourceEnum);
     }
 
 }

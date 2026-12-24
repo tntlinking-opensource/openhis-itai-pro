@@ -248,16 +248,16 @@ SupplyDelivery（聚合根，单表聚合）
 
 #### 6.1.2 创建调拨发放（`createTransferDelivery`）
 
-- **业务意义**：调拨执行单审批同意后，同时为**源位置（出）和目标位置（入）**各创建一条发放记录，共享同一 `request_id`，以 `quantity` 正负区分方向（或以字段区分，以本稿约定为准）；双侧均创建即 `**COMPLETED`**。
-- **覆盖单据类型（`type_enum`）**：调入/调出/调入申请系列（`8`/`9`/`10`/`17`/`18`/`19`/`25`/`26`）。
-- **边界说明**：仅写 `wkf_supply_delivery`；InventoryItem 源减目增由应用编排在本方法后调用。
-- **入参**：调拨执行单行（含源/目位置信息、`request_id`、物品、数量等，以本稿约定为准）。
+- **业务意义**：审批同意后需**双侧**落发放事实时调用：同时为**源（出）和目标（入）**各创建一条发放记录，共享同一 `request_id`，以 `quantity` 正负区分方向（或以字段区分，以本稿约定为准）；双侧均创建即 `**COMPLETED`**。典型消费：调拨执行单；**货位分配单**（同库房不同货位整理，**AS-INV-*-货位分配**）复用本方法，业务 `type_enum` 仍为货位分配。
+- **覆盖单据类型（`type_enum`）**：调入/调出/调入申请系列（`8`/`9`/`10`/`17`/`18`/`19`/`25`/`26`）；货位分配（`35`/`36`/`37` · `*_LOCATION_ALLOCATION`）。
+- **边界说明**：仅写 `wkf_supply_delivery`；InventoryItem 源减目增由应用编排在本方法后调用。**货位分配**路径**不**生成调入壳单。
+- **入参**：执行单行（含源/目位置与货位、`request_id`、物品、数量等，以本稿约定为准）。
 - **出参**：两条发放记录标识（以落库与交互契约为准）。
-- **前置条件**：**BR-SDL-001**；上游调拨执行单已 `AGREE`；源 ≠ 目（**BR-SR-007**）。
+- **前置条件**：**BR-SDL-001**；上游执行单已 `AGREE`；源/目端点不得「库房与货位皆相同」（同库不同货位或一端空货位合法，对齐 **BR-SR-022** / 调拨同库换货位）。
 - **状态变化**：创建即 `**COMPLETED`**（双侧各一条）。
 - **聚合内影响**：插入两行，`request_id` 相同，分别记录出库侧和入库侧。
 - **事件输出**：`SupplyDeliveryCreatedEvent`（两条各一次，或批量一次，以落库与交互契约为准）。
-- **失败语义**：单据未 `AGREE`、双侧位置相同、数量非法时拒绝。
+- **失败语义**：单据未 `AGREE`、库房与货位皆相同、数量非法时拒绝。
 
 #### 6.1.3 创建盘点差异发放（`createStocktakingDelivery`）
 
@@ -316,6 +316,18 @@ SupplyDelivery（聚合根，单表聚合）
 - **聚合内影响**：按 `request_id` 批量删除/标记删除。
 - **事件输出**：`SupplyDeliveryDeletedEvent`（若采用逻辑删除）。
 - **失败语义**：存在禁止删除的已完成发放或下游锁定时拒绝。
+
+#### 6.1.7 已发药汇总补扫追溯码（`assignTraceNoToCompletedSummaryDeliveries`）
+
+- **业务意义**：药房汇总核发后对仍空的 `trace_no` 补扫（**AS-IP-PHA-002 · IF-IPS-07**）；按 `request_id` 定位已 **COMPLETED** 的 type 27 Delivery。
+- **边界说明**：仅 UPDATE `trace_no`（空→有）；已有码跳过不覆盖；不改状态、不发完成/创建事件；追溯 OUT 由应用层编排。
+- **入参**：`AssignTraceNoToCompletedSummaryDeliveryCommand`（`supplyRequestId` + `traceNo` 列表、`operatorId`）。
+- **出参**：本轮实际空→有的 `request_id` 列表。
+- **前置条件**：Delivery 已 **COMPLETED** 且 `type_enum` 为药品汇总单；请求行存在对应 Delivery。
+- **状态变化**：无。
+- **聚合内影响**：空 `trace_no` 写入补扫串。
+- **事件输出**：无。
+- **失败语义**：非 COMPLETED / 非汇总类型 / 缺 Delivery 时拒绝。
 
 ### 6.2 读侧查询服务（SupplyDeliveryQueryService）
 
@@ -425,6 +437,7 @@ SupplyDelivery（聚合根，单表聚合）
 | 退库/退货执行单 AGREE（type 3/5/14/22）     | `SupplyRequestAgreedEvent`        | `createSupplyDelivery`        | `COMPLETED`              | 负向数量或退库标记（见本稿业务约定）              |
 | 损益执行单 AGREE（type 6/15/23）          | `SupplyRequestAgreedEvent`        | `createSupplyDelivery`        | `COMPLETED`              | 正增负损                           |
 | 调拨执行单 AGREE（type 8～10/17～19/25/26） | `SupplyRequestAgreedEvent`        | `createTransferDelivery`      | `COMPLETED`              | 双侧各一条；源减目增                     |
+| 货位分配单 AGREE（type 35/36/37） | `SupplyRequestAgreedEvent`        | `createTransferDelivery`      | `COMPLETED`              | 同库双侧；再库存源减目增；无调入壳单 |
 | 盘点/耗材盘点执行单 AGREE（type 7/16/24/28）  | `SupplyRequestAgreedEvent`        | `createStocktakingDelivery`   | `COMPLETED`              | 仅差异行；零差异行跳过                    |
 | 药品汇总单 药房核发（type 27）           | **AS-IP-PHA-002** IF-IPS-03           | `createSummarySupplyDelivery` + `updateCompletedStatusBatch` | 创建 **PREPARATION** → **COMPLETED** | 护士站发送后 APPROVAL；**核发时**创建；写 receiverId；**不**在此扣库 |
 
@@ -441,6 +454,7 @@ SupplyDelivery（聚合根，单表聚合）
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.0.3 | 2026-10-22 | §6.1.7 **`assignTraceNoToCompletedSummaryDeliveries`**：已发药汇总补扫追溯码（空→有）；代码先行回写 |
 | v1.0.2 | 2026-06-06 | 汇总发药触发改为 **AS-IP-PHA-002 核发**（APPROVAL→AGREE）；Delivery 护士站不预创建；扣库走 MedicationDispense |
 | v1.0.1 | 2026-05-28 | **M1**：`§6.1/§6.2` 与 Java DomainService/QueryService 白名单对齐 |
 | v1.0 | — | 初版 |
@@ -461,6 +475,7 @@ SupplyDelivery（聚合根，单表聚合）
 | `createSummarySupplyDelivery` |
 | `updateCompletedStatusBatch` |
 | `deleteSupplyDeliveryByReqId` |
+| `assignTraceNoToCompletedSummaryDeliveries` |
 
 ### QueryService：`SupplyDeliveryQueryService`
 

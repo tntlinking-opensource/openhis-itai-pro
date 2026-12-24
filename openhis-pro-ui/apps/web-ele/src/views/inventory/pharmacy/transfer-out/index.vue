@@ -1,4 +1,4 @@
-<!-- 药房调拨出库：工作站 + 侧栏 + 右侧明细。 -->
+<!-- 鑽埧璋冩嫧鍑哄簱锛氬伐浣滅珯 + 渚ф爮 + 鍙充晶鏄庣粏銆?-->
 <script lang="ts" setup>
 import type { ApiOptionItem } from '#/types/api-response';
 
@@ -59,7 +59,7 @@ const listKeywordModel = computed({
   },
 });
 
-const tableForm = ref<{ sourceLocationId?: number | string }>({
+const tableForm = ref<{ sourceLocationId?: number | string; locationStoreId?: number | string; }>({
   sourceLocationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
 const cabinetListOptions = ref<Record<string, unknown>[]>([]);
@@ -85,7 +85,7 @@ function resolveBusNo(row?: null | Record<string, unknown>): string | undefined 
 const selectedBusNo = computed(() => resolveBusNo(selectedOrder.value) ?? '');
 const isDraftOrder = computed(() => Boolean(selectedOrder.value?._draft));
 
-/** 当前侧栏草稿的稳定客户端 id */
+/** 褰撳墠渚ф爮鑽夌鐨勭ǔ瀹氬鎴风 id */
 const selectedClientDraftId = computed(() => {
   const o = selectedOrder.value;
   if (!o?._draft) return '';
@@ -130,6 +130,7 @@ async function getList() {
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
       applyTimeEnd: dr?.[1],
+      locationStoreId: tableForm.value.locationStoreId,
     });
     // 侧栏卡片：制单人/审批人/金额与出库队列映射同构
     orderList.value = [
@@ -150,7 +151,7 @@ async function getList() {
   }
 }
 
-/** 新建或按已有 clientDraftId 恢复草稿卡片 */
+/** 鏂板缓鎴栨寜宸叉湁 clientDraftId 鎭㈠鑽夌鍗＄墖 */
 function createDraftOrderRow(
   clientDraftId?: string,
   cardMeta?: Record<string, unknown>,
@@ -168,7 +169,7 @@ function createDraftOrderRow(
   };
 }
 
-/** 丢弃侧栏上现有草稿卡片时同步清 session 缓存 */
+/** 涓㈠純渚ф爮涓婄幇鏈夎崏绋垮崱鐗囨椂鍚屾娓?session 缂撳瓨 */
 function discardSidebarDraftCaches(): void {
   for (const row of orderList.value.filter((r) => r._draft)) {
     const id = String(row._clientDraftId ?? '').trim();
@@ -177,7 +178,7 @@ function discardSidebarDraftCaches(): void {
   clearInvDocClientDraftCachesForScene(TRANSFER_OUT_DRAFT_SCENE);
 }
 
-/** 进入页时把 session 草稿卡片合并进队列，并选中最近一条 */
+/** 杩涘叆椤垫椂鎶?session 鑽夌鍗＄墖鍚堝苟杩涢槦鍒楋紝骞堕€変腑鏈€杩戜竴鏉?*/
 function rehydrateDraftCardsFromSession(): void {
   const merged = mergeInvDocDraftCardsIntoQueue({
     scene: TRANSFER_OUT_DRAFT_SCENE,
@@ -205,7 +206,7 @@ function handleAdd() {
 function handleOrderClick(order: Record<string, unknown>) {
   selectedOrder.value = order;
   if (order._draft) {
-    // 切回草稿由主区 sync 恢复缓存；勿 bump resetKey，否则会冲掉恢复内容
+    // 鍒囧洖鑽夌鐢变富鍖?sync 鎭㈠缂撳瓨锛涘嬁 bump resetKey锛屽惁鍒欎細鍐叉帀鎭㈠鍐呭
     return;
   }
   isAddDisabled.value = false;
@@ -268,6 +269,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:filter-location-id="tableForm.sourceLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :add-disabled="isAddDisabled"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"

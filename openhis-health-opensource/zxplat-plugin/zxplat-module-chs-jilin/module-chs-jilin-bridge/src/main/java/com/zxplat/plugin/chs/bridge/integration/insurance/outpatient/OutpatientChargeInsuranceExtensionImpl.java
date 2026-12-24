@@ -14,6 +14,7 @@ import com.zxplat.plugin.chs.bridge.outpatient.invoker.Op2205Invoker;
 import com.zxplat.plugin.chs.bridge.outpatient.invoker.Op2207Invoker;
 import com.zxplat.plugin.chs.bridge.outpatient.invoker.Op2208Invoker;
 import com.zxplat.plugin.chs.bridge.outpatient.workflow.OpOutpatientPreSettleOrchestrator;
+import com.zxplat.plugin.chs.bridge.outpatient.workflow.OrphanOutpatient2207CompensateService;
 import com.zxplat.plugin.chs.bridge.settlement.invoker.Op2601Invoker;
 import com.zxplat.plugin.chs.domain.catalog.access.ChsInsuranceContractReader;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpPreSettleCommand;
@@ -92,6 +93,8 @@ public class OutpatientChargeInsuranceExtensionImpl implements OutpatientChargeI
     private final ChsCurrentOperatorResolver currentOperatorResolver;
     /** 支付侧医保桥表写：2208/2601 后与 yb_settlement_record 同态标 REVOKED。 */
     private final PaymentReconciliationDomainService paymentReconciliationDomainService;
+    /** 无本地回执时按成功 2207 invoke_log 2601 防单边。 */
+    private final OrphanOutpatient2207CompensateService orphanOutpatient2207CompensateService;
 
     /** 本地：返回 Extension 已启用。 */
     @Override
@@ -409,5 +412,11 @@ public class OutpatientChargeInsuranceExtensionImpl implements OutpatientChargeI
             record.getSetlId());
         this.paymentReconciliationDomainService.softDeleteInsuranceFundAcctDetailsBySetlId(
             record.getSetlId());
+    }
+
+    /** 无本地回执的成功 2207：按 invoke_log 发起 2601。 */
+    @Override
+    public void compensateOrphanPlatformSettlesByPaymentDraft(Long paymentDraftId) {
+        orphanOutpatient2207CompensateService.compensateByPaymentDraft(paymentDraftId);
     }
 }

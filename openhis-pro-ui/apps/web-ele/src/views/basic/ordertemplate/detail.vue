@@ -11,7 +11,8 @@ import type { ApiOptionItem } from '#/types/api-response';
 
 import { computed, onMounted, ref, watch } from 'vue';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import L2SchemaElTable from '#/components/l2/l2-schema-el-table.vue';
+import L4EditTableShell from '#/views/demo/ui-spec/l4-edit-table/l4-edit-table-shell.vue';
 
 import {
   ElButton,
@@ -40,6 +41,7 @@ import {
   pageServiceCatalogApi,
 } from '#/api/core/system/catalog';
 import SelectTable from '#/components/select-table.vue';
+import { PublicationStatusCode } from '#/constants/domain/publication-status';
 import { useRequest } from '#/hooks/use-request';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
@@ -248,7 +250,7 @@ function mapCatalogItemToOption(
   return { value, label };
 }
 
-/** 按行类型分页检索目录项（供 SelectTable 远程表格使用） */
+/** 按行类型分页检索目录项（仅启用项；供 SelectTable 远程表格使用） */
 async function searchProductPage(
   row: DraftLine,
   params: { keyword?: string; pageNo: number; pageSize: number },
@@ -258,6 +260,7 @@ async function searchProductPage(
     pageNo: params.pageNo,
     pageSize: params.pageSize,
     keyword: params.keyword?.trim() || undefined,
+    statusEnum: PublicationStatusCode.ACTIVE,
   };
   try {
     if (line.lineKindEnum === ORDER_TEMPLATE_LINE_KIND_MEDICATION) {
@@ -451,20 +454,16 @@ onMounted(() => {
       仅草稿态组套可维护明细；已发布或已停用的组套须先停用后重新编辑，或新建组套。
     </p>
 
-    <TableLayout
-      :table-data="visibleLines"
-      :loading="loading"
-      :total="visibleLines.length"
-      :query-params="queryParams"
-      :form-items="[]"
-      :table-columns="tableColumns"
-      :show-top-query="false"
-      :show-pagination="false"
-      row-key="_clientKey"
-    >
-      <template #toolbar-actions>
+    <L4EditTableShell>
+      <template #toolbar>
         <ElButton type="primary" :disabled="isReadonly" @click="handleAddLine">新增行</ElButton>
       </template>
+      <L2SchemaElTable
+        :data="visibleLines"
+        :loading="loading"
+        :columns="tableColumns"
+        row-key="_clientKey"
+      >
 
       <template #lineKind="{ row }">
         <ElSelect
@@ -552,6 +551,7 @@ onMounted(() => {
           删除
         </ElButton>
       </template>
-    </TableLayout>
+      </L2SchemaElTable>
+    </L4EditTableShell>
   </div>
 </template>

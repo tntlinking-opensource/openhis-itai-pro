@@ -13,10 +13,11 @@ import type {
   NoticeTodoRow,
   NoticeTodoSummary,
   PreviewNoticeApplyResult,
+  RerunNoticeComplianceResult,
   ScanNoticeCanonicalDirResult,
 } from '#/chs/api/catalog-notice';
 
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@zxplat/common-ui';
@@ -44,6 +45,7 @@ import {
 } from 'element-plus';
 
 import {
+  batchDisableNoticeTodoHisProductsApi,
   closeNoticeTodoApi,
   downloadNoticePackApi,
   getApplyNoticeDocProgressApi,
@@ -67,9 +69,12 @@ import {
 import {
   formatNoticeAction,
   formatNoticeActionSummary,
+  formatNoticeApplyEffectPreview,
   formatNoticeApplyStatus,
   formatNoticeCategory,
   formatNoticeDocKind,
+  formatNoticeTodoStatus,
+  formatNoticeTodoType,
   NOTICE_CATEGORY_FILTER_OPTIONS,
   NOTICE_DOC_KIND_FILTER_OPTIONS,
 } from '#/chs/constants/catalog-notice-labels';
@@ -163,6 +168,7 @@ const linePage = ref(1);
 const lineSize = ref(20);
 const lineTotal = ref(0);
 const lineRows = ref<NoticeLineRow[]>([]);
+const lineKeyword = ref('');
 const lineLoading = ref(false);
 const downloadLoading = ref(false);
 
@@ -170,6 +176,16 @@ const previewVisible = ref(false);
 const previewLoading = ref(false);
 const previewDoc = ref<NoticeDocRow | null>(null);
 const previewResult = ref<PreviewNoticeApplyResult | null>(null);
+const previewKeyword = ref('');
+const previewSamplePage = ref(1);
+const previewSampleSize = ref(20);
+const previewSampleTotal = ref(0);
+const previewLineRows = ref<NoticeLineRow[]>([]);
+/** 应用预览：当前文件全量明细缓存（关键字在端上过滤，不依赖后端 keyword） */
+const previewLinesCache = ref<NoticeLineRow[]>([]);
+const previewLinesCacheDocId = ref<null | number | string>(null);
+const previewStatsLoading = ref(false);
+const previewTableLoading = ref(false);
 const applyLoadingDocId = ref<number | string | null>(null);
 const applyProgress = ref<GetApplyNoticeDocProgressResult | null>(null);
 
@@ -203,14 +219,76 @@ const bottomTab = ref<'todos' | 'compliance'>('todos');
 
 const todoPage = ref(1);
 const todoSize = ref(20);
-const todoTotal = ref(0);
-const todoRows = ref<NoticeTodoRow[]>([]);
+const todoServerTotal = ref(0);
+const todoRowsAll = ref<NoticeTodoRow[]>([]);
+let todoLoadInflight: Promise<void> | null = null;
+const todoKeyword = ref('');
+const todoEffectiveDates = ref<string[]>([]);
+const todoEffectiveDateOptions = ref<string[]>([]);
+let todoEffectiveDateOptionsInflight: Promise<void> | null = null;
+const todoEffectiveDateOptionsLoading = ref(false);
 const todoSummary = ref<NoticeTodoSummary>({});
 const todoLoading = ref(false);
 const closeTodoVisible = ref(false);
 const closeTodoRow = ref<NoticeTodoRow | null>(null);
 const closeReason = ref('');
 const closeTodoLoading = ref(false);
+const todoTableRef = ref<InstanceType<typeof ElTable> | null>(null);
+const selectedTodoRows = ref<NoticeTodoRow[]>([]);
+const batchDisableHisLoading = ref(false);
+
+function normalizeTodoEffectiveDate(raw: unknown): string {
+  if (raw == null) return '';
+  const s = String(raw).trim();
+  if (!s) return '';
+  const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m?.[1] ?? s;
+}
+
+const todoFilteredRows = computed(() => {
+  let rows = todoRowsAll.value;
+  const kw = todoKeyword.value.trim().toLowerCase();
+  if (kw) {
+    rows = rows.filter((row) => {
+      const hay = [
+        row.hilistCode,
+        row.projectCode,
+        row.productName,
+        row.hisBusNo,
+        row.hisProductName,
+      ]
+        .map((s) => (s ?? '').trim().toLowerCase())
+        .join('\n');
+      return hay.includes(kw);
+    });
+  }
+  return rows;
+});
+
+const todoDisplayRows = computed(() => todoFilteredRows.value);
+
+const todoPaginationTotal = computed(() => {
+  if (todoKeyword.value.trim()) {
+    return todoFilteredRows.value.length;
+  }
+  return todoServerTotal.value;
+});
+
+watch(todoKeyword, () => {
+  todoTableRef.value?.clearSelection();
+  selectedTodoRows.value = [];
+});
+
+watch(
+  todoEffectiveDates,
+  () => {
+    todoPage.value = 1;
+    todoTableRef.value?.clearSelection();
+    selectedTodoRows.value = [];
+    void loadTodos();
+  },
+  { deep: true },
+);
 
 const complianceLoading = ref(false);
 const complianceRerunLoading = ref(false);
@@ -698,6 +776,7 @@ function handleDocSizeChange(size: number) {
 
 async function openLineDrawer(row: NoticeDocRow) {
   currentDoc.value = row;
+  lineKeyword.value = '';
   lineDrawerVisible.value = true;
   linePage.value = 1;
   await loadLines();
@@ -708,10 +787,12 @@ async function loadLines() {
   if (docId == null) return;
   lineLoading.value = true;
   try {
+    const keyword = lineKeyword.value.trim();
     const page = await pageNoticeLinesApi({
       docId,
       page: linePage.value,
       size: lineSize.value,
+      keyword: keyword || undefined,
     });
     lineTotal.value = page.total;
     lineRows.value = page.records;
@@ -721,6 +802,11 @@ async function loadLines() {
   } finally {
     lineLoading.value = false;
   }
+}
+
+function handleLineSearch() {
+  linePage.value = 1;
+  void loadLines();
 }
 
 function handleLinePageChange(page: number) {
@@ -763,21 +849,122 @@ async function handleDownloadPack(row: NoticeDocRow) {
   }
 }
 
+async function loadPreviewStats() {
+  const doc = previewDoc.value;
+  if (doc?.id == null) return;
+  previewStatsLoading.value = true;
+  try {
+    previewResult.value = await previewNoticeApplyApi({
+      docId: doc.id,
+      page: 1,
+      size: 1,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '预览统计失败';
+    ElMessage.error(message);
+    throw error;
+  } finally {
+    previewStatsLoading.value = false;
+  }
+}
+
+function matchPreviewLineKeyword(row: NoticeLineRow, needle: string): boolean {
+  if (!needle) return true;
+  const n = needle.toLowerCase();
+  const hay = [row.hilistName, row.hilistCode, row.projectCode]
+    .map((v) => String(v ?? '').trim().toLowerCase())
+    .filter(Boolean);
+  return hay.some((s) => s.includes(n));
+}
+
+async function ensurePreviewLinesCache(docId: number | string): Promise<NoticeLineRow[]> {
+  if (
+    previewLinesCacheDocId.value === docId &&
+    previewLinesCache.value.length > 0
+  ) {
+    return previewLinesCache.value;
+  }
+  const pageSize = 200;
+  const first = await pageNoticeLinesApi({ docId, page: 1, size: pageSize });
+  const all: NoticeLineRow[] = [...first.records];
+  const total = first.total;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  for (let page = 2; page <= pages; page++) {
+    const next = await pageNoticeLinesApi({ docId, page, size: pageSize });
+    all.push(...next.records);
+  }
+  previewLinesCache.value = all;
+  previewLinesCacheDocId.value = docId;
+  return all;
+}
+
+function applyPreviewLineFilterAndPage(all: NoticeLineRow[]) {
+  const keyword = previewKeyword.value.trim();
+  const filtered = keyword ? all.filter((row) => matchPreviewLineKeyword(row, keyword)) : all;
+  previewSampleTotal.value = filtered.length;
+  const start = (previewSamplePage.value - 1) * previewSampleSize.value;
+  previewLineRows.value = filtered.slice(start, start + previewSampleSize.value);
+}
+
+async function loadPreviewTableLines() {
+  const doc = previewDoc.value;
+  if (doc?.id == null) return;
+  previewTableLoading.value = true;
+  try {
+    const all = await ensurePreviewLinesCache(doc.id);
+    applyPreviewLineFilterAndPage(all);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '加载预览明细失败';
+    ElMessage.error(message);
+    throw error;
+  } finally {
+    previewTableLoading.value = false;
+  }
+}
+
+async function loadPreviewDialog() {
+  const doc = previewDoc.value;
+  if (doc?.id == null) return;
+  previewLoading.value = true;
+  try {
+    await Promise.all([loadPreviewStats(), loadPreviewTableLines()]);
+  } finally {
+    previewLoading.value = false;
+  }
+}
+
 async function handlePreviewApply(row: NoticeDocRow) {
   if (row.id == null) return;
   previewDoc.value = row;
   previewResult.value = null;
+  previewLineRows.value = [];
+  previewLinesCache.value = [];
+  previewLinesCacheDocId.value = null;
+  previewKeyword.value = '';
+  previewSamplePage.value = 1;
+  previewSampleTotal.value = 0;
   previewVisible.value = true;
-  previewLoading.value = true;
   try {
-    previewResult.value = await previewNoticeApplyApi({ docId: row.id });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '预览失败';
-    ElMessage.error(message);
+    await loadPreviewDialog();
+  } catch {
     previewVisible.value = false;
-  } finally {
-    previewLoading.value = false;
   }
+}
+
+function handlePreviewSampleSearch() {
+  previewSamplePage.value = 1;
+  void loadPreviewTableLines();
+}
+
+function handlePreviewSamplePageChange(page: number) {
+  previewSamplePage.value = page;
+  void loadPreviewTableLines();
+}
+
+function handlePreviewSampleSizeChange(size: number) {
+  previewSampleSize.value = size;
+  previewSamplePage.value = 1;
+  void loadPreviewTableLines();
 }
 
 async function pollApplyUntilSettled(jobId: string): Promise<GetApplyNoticeDocProgressResult> {
@@ -785,7 +972,17 @@ async function pollApplyUntilSettled(jobId: string): Promise<GetApplyNoticeDocPr
   for (let i = 0; i < maxRounds; i++) {
     try {
       const progress = await getApplyNoticeDocProgressApi(jobId);
-      applyProgress.value = progress;
+      if (progress.status === 'PENDING' && i >= 3) {
+        applyProgress.value = {
+          ...progress,
+          message:
+            progress.message?.trim() && progress.message !== '排队中'
+              ? progress.message
+              : '排队中：若超过 1 分钟仍为 0%，请重启后端或对卡在「应用中」的文件执行下方 SQL',
+        };
+      } else {
+        applyProgress.value = progress;
+      }
       const status = progress.status || '';
       if (status === 'SUCCEEDED') {
         return progress;
@@ -864,6 +1061,11 @@ async function handleApplyDoc(row: NoticeDocRow) {
     selectedDocs.value = [];
     docTableRef.value?.clearSelection();
     await loadDocs();
+    try {
+      await rerunNoticeComplianceApi({});
+    } catch {
+      // 应用已成功；合规重算失败不阻断，待办页可手动「重算待办」
+    }
     await loadTodos();
     await loadCompliance();
   } catch (error) {
@@ -919,6 +1121,11 @@ async function handleBatchApplyDocs() {
     selectedDocs.value = [];
     docTableRef.value?.clearSelection();
     await loadDocs();
+    try {
+      await rerunNoticeComplianceApi({});
+    } catch {
+      // 同上
+    }
     await loadTodos();
     await loadCompliance();
   } catch (error) {
@@ -930,23 +1137,160 @@ async function handleBatchApplyDocs() {
   }
 }
 
-async function loadTodos() {
-  todoLoading.value = true;
-  try {
-    const page = await pageNoticeTodosApi({
-      page: todoPage.value,
-      size: todoSize.value,
-      status: 'OPEN',
-    });
-    todoSummary.value = page.summary ?? {};
-    todoTotal.value = page.total;
-    todoRows.value = page.records;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '加载待办失败';
-    ElMessage.error(message);
-  } finally {
-    todoLoading.value = false;
+function todoRowSelectable(row: NoticeTodoRow) {
+  return Boolean(row.hisBusNo?.trim() && row.hisProductName?.trim());
+}
+
+function handleTodoSelectionChange(rows: NoticeTodoRow[]) {
+  selectedTodoRows.value = rows.filter(todoRowSelectable);
+}
+
+function parseBusNosFromTodos(rows: NoticeTodoRow[]): string[] {
+  const set = new Set<string>();
+  for (const row of rows) {
+    const raw = row.hisBusNo?.trim();
+    if (!raw) continue;
+    for (const part of raw.split('、')) {
+      const code = part.trim();
+      if (code) set.add(code);
+    }
   }
+  return [...set];
+}
+
+const selectedTodoBusNos = computed(() =>
+  parseBusNosFromTodos(selectedTodoRows.value.filter(todoRowSelectable)),
+);
+
+const canBatchDisableHis = computed(
+  () => selectedTodoBusNos.value.length > 0 && !batchDisableHisLoading.value,
+);
+
+async function handleBatchDisableHisProducts() {
+  const rows = selectedTodoRows.value.filter(todoRowSelectable);
+  const busNos = parseBusNosFromTodos(rows);
+  if (busNos.length === 0) {
+    ElMessage.warning('请勾选已匹配院内项目编码与名称的待办');
+    return;
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将按院内编码停用 ${busNos.length} 个基础目录项（启用→停用），是否继续？`,
+      '批量停用',
+      { type: 'warning', confirmButtonText: '确认停用', cancelButtonText: '取消' },
+    );
+  } catch {
+    return;
+  }
+  batchDisableHisLoading.value = true;
+  try {
+    const result = await batchDisableNoticeTodoHisProductsApi({ busNos });
+    const disabled = result.disabledCount ?? 0;
+    const notFound = result.notFoundCount ?? 0;
+    const inactive = result.alreadyInactiveCount ?? 0;
+    ElMessage.success(`已停用 ${disabled} 项；未找到 ${notFound}；已非启用 ${inactive}`);
+    todoTableRef.value?.clearSelection();
+    selectedTodoRows.value = [];
+    await loadTodos();
+  } catch (error) {
+    ElMessage.error(
+      resolveNoticeUiError(
+        error,
+        '批量停用失败（请确认后端已重启且含 module-chs-jilin-bridge 最新代码）',
+      ),
+    );
+  } finally {
+    batchDisableHisLoading.value = false;
+  }
+}
+
+async function ensureTodoEffectiveDateOptionsFallback(total: number) {
+  if (total <= 0 || todoEffectiveDateOptions.value.length > 0) {
+    return;
+  }
+  if (todoEffectiveDateOptionsInflight) {
+    await todoEffectiveDateOptionsInflight;
+    return;
+  }
+  todoEffectiveDateOptionsLoading.value = true;
+  const run = (async () => {
+    const dates = new Set<string>();
+    const size = 200;
+    let pageNo = 1;
+    let serverTotal = total;
+    while (pageNo <= 64) {
+      const chunk = await pageNoticeTodosApi({
+        page: pageNo,
+        size,
+        status: 'OPEN',
+      });
+      serverTotal = chunk.total;
+      for (const row of chunk.records ?? []) {
+        const d = normalizeTodoEffectiveDate(row.effectiveDate);
+        if (d) dates.add(d);
+      }
+      const serverOpts = chunk.effectiveDateOptions ?? [];
+      if (serverOpts.length > 0) {
+        todoEffectiveDateOptions.value = serverOpts;
+        return;
+      }
+      if (pageNo * size >= serverTotal) break;
+      pageNo += 1;
+    }
+    if (dates.size > 0) {
+      todoEffectiveDateOptions.value = [...dates].sort().reverse();
+    }
+  })();
+  todoEffectiveDateOptionsInflight = run;
+  try {
+    await run;
+  } finally {
+    todoEffectiveDateOptionsInflight = null;
+    todoEffectiveDateOptionsLoading.value = false;
+  }
+}
+
+async function loadTodos() {
+  if (todoLoadInflight) {
+    return todoLoadInflight;
+  }
+  todoLoading.value = true;
+  const run = (async () => {
+    try {
+      const effectiveDates = todoEffectiveDates.value
+        .map((d) => normalizeTodoEffectiveDate(d))
+        .filter((d) => d !== '');
+      const page = await pageNoticeTodosApi({
+        page: todoPage.value,
+        size: todoSize.value,
+        status: 'OPEN',
+        effectiveDates: effectiveDates.length > 0 ? effectiveDates : undefined,
+      });
+      todoSummary.value = page.summary ?? {};
+      todoServerTotal.value = page.total ?? 0;
+      todoRowsAll.value = page.records ?? [];
+      const serverDates =
+        page.effectiveDateOptions ??
+        (page.summary?.effectiveDates ?? []).map((d) => normalizeTodoEffectiveDate(d)).filter((d) => d !== '');
+      if (serverDates.length > 0) {
+        todoEffectiveDateOptions.value = serverDates;
+      } else if ((page.total ?? 0) > 0) {
+        void ensureTodoEffectiveDateOptionsFallback(page.total);
+      } else {
+        todoEffectiveDateOptions.value = [];
+      }
+      todoTableRef.value?.clearSelection();
+      selectedTodoRows.value = [];
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '加载待办失败';
+      ElMessage.error(message);
+    } finally {
+      todoLoading.value = false;
+      todoLoadInflight = null;
+    }
+  })();
+  todoLoadInflight = run;
+  return run;
 }
 
 function handleTodoPageChange(page: number) {
@@ -1000,6 +1344,37 @@ async function loadCompliance() {
   }
 }
 
+function formatTodoRerunMessage(result: RerunNoticeComplianceResult) {
+  const lines = result.appliedStopLineCount;
+  const open = result.stopOpenCount;
+  const legacy = result.legacyStopTodosClosed;
+  if (lines != null && open != null) {
+    let text = `已重算：库中已应用 STOP 明细 ${lines} 条，当前 OPEN 停用待办 ${open} 条`;
+    if (legacy != null && legacy > 0) {
+      text += `（已关闭 ${legacy} 条旧合并待办）`;
+    }
+    if (lines > 0 && open < lines) {
+      text += '。若仍少于 CSV 停用行数，请核对文件是否全部 APPLIED 或是否有人工关闭待办';
+    }
+    return text;
+  }
+  return '已重算待办（合规校验已刷新）';
+}
+
+async function handleRerunTodosQuiet() {
+  try {
+    const result = await rerunNoticeComplianceApi({});
+    ElMessage.success(formatTodoRerunMessage(result));
+    await loadTodos();
+    if (bottomTab.value === 'compliance') {
+      await loadCompliance();
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '重算失败';
+    ElMessage.error(message);
+  }
+}
+
 async function handleRerunCompliance() {
   try {
     await ElMessageBox.confirm(
@@ -1018,7 +1393,9 @@ async function handleRerunCompliance() {
   complianceRerunLoading.value = true;
   try {
     const result = await rerunNoticeComplianceApi({});
-    ElMessage.success(`重验完成：报告 ${result.reportId ?? '—'}，问题数 ${result.issueCount ?? 0}`);
+    ElMessage.success(
+      `重验完成：报告 ${result.reportId ?? '—'}，问题数 ${result.issueCount ?? 0}；${formatTodoRerunMessage(result)}`,
+    );
     await loadCompliance();
     await loadTodos();
   } catch (error) {
@@ -1151,7 +1528,6 @@ function openCatalogFix(row: CatalogCheckIssueRow) {
 
 onMounted(() => {
   void loadDocs();
-  void loadTodos();
   // 先接续未完成入库，再默认扫一次
   void (async () => {
     await resumeImportJobIfAny();
@@ -1166,7 +1542,7 @@ onMounted(() => {
   <Page
     title="医保文件管理"
     auto-content-height
-    content-class="chs-notice-page !overflow-hidden flex h-full min-h-0 flex-col !p-2 !pb-2"
+    content-class="chs-notice-page !overflow-hidden flex h-full min-h-0 flex-col !p-0 !pb-2"
   >
     <ElAlert
       class="shrink-0"
@@ -1301,7 +1677,7 @@ onMounted(() => {
               </ElTableColumn>
               <ElTableColumn label="状态" width="100">
                 <template #default="{ row }">
-                  <ElTag :type="scanStatusTag(row.status)" size="small">
+                  <ElTag :type="scanStatusTag(row.status)">
                     {{ scanStatusLabel(row.status) }}
                   </ElTag>
                 </template>
@@ -1492,28 +1868,112 @@ onMounted(() => {
         >
           <ElTabPane label="待办" name="todos">
             <div class="chs-notice-panel">
+              <ElAlert
+                class="shrink-0"
+                type="info"
+                :closable="false"
+                show-icon
+                title="待办在「应用」后生成；仅扫描入库不会出现停用/支付类别待办。已应用仍为空时可点「重算待办」。"
+              />
               <div class="flex shrink-0 flex-wrap items-center gap-4 text-sm">
                 <span>
-                  停用 OPEN：
+                  停用（待处理）：
                   <strong>{{ todoSummary.stopOpenCount ?? 0 }}</strong>
                 </span>
                 <span>
-                  支付类别 OPEN：
+                  支付类别（待处理）：
                   <strong>{{ todoSummary.payClassOpenCount ?? 0 }}</strong>
                 </span>
-                <ElButton size="small" @click="loadTodos">刷新</ElButton>
+                <ElTooltip
+                  content="与当前列表筛选一致：按待办目录/项目码匹配院内已启用医保项，按院内项目主键去重"
+                  placement="top"
+                >
+                  <span>
+                    涉及院内项目：
+                    <strong>{{ todoSummary.matchedHisProductCount ?? 0 }}</strong>
+                  </span>
+                </ElTooltip>
+                <ElButton @click="loadTodos">刷新</ElButton>
+                <ElButton type="primary" plain @click="handleRerunTodosQuiet">
+                  重算待办
+                </ElButton>
+                <ElButton
+                  type="danger"
+                  plain
+                  :disabled="!canBatchDisableHis"
+                  :loading="batchDisableHisLoading"
+                  @click="handleBatchDisableHisProducts"
+                >
+                  批量停用
+                </ElButton>
+              </div>
+              <div class="flex shrink-0 flex-wrap items-center gap-3">
+                <span class="text-muted-foreground shrink-0 text-sm">关键字</span>
+                <ElInput
+                  v-model="todoKeyword"
+                  clearable
+                  style="width: min(100%, 380px)"
+                  placeholder="目录编码 / 项目代码 / 名称 / 院内项目编码 / 院内项目名称"
+                />
+                <span class="text-muted-foreground shrink-0 text-sm">生效日</span>
+                <ElSelect
+                  v-model="todoEffectiveDates"
+                  multiple
+                  clearable
+                  filterable
+                  collapse-tags
+                  collapse-tags-tooltip
+                  :loading="todoLoading || todoEffectiveDateOptionsLoading"
+                  :placeholder="
+                    todoLoading || todoEffectiveDateOptionsLoading
+                      ? '加载中…'
+                      : todoEffectiveDateOptions.length
+                        ? '请选择生效日（可多选）'
+                        : '暂无待办生效日'
+                  "
+                  style="width: 240px"
+                >
+                  <ElOption
+                    v-for="d in todoEffectiveDateOptions"
+                    :key="d"
+                    :label="d"
+                    :value="d"
+                  />
+                </ElSelect>
+                <span
+                  v-if="todoEffectiveDateOptions.length > 0"
+                  class="text-muted-foreground shrink-0 text-xs"
+                >
+                  共 {{ todoEffectiveDateOptions.length }} 个生效日
+                </span>
+              </div>
+              <div v-if="todoKeyword.trim()" class="text-muted-foreground shrink-0 text-xs">
+                关键字仅筛选当前页 {{ todoFilteredRows.length }} / {{ todoRowsAll.length }} 条
               </div>
               <div class="chs-notice-panel__table">
                 <ElTable
+                  ref="todoTableRef"
                   v-loading="todoLoading"
                   height="100%"
-                  :data="todoRows"
+                  :data="todoDisplayRows"
                   border
                   stripe
-                  empty-text="暂无 OPEN 待办"
+                  row-key="id"
+                  empty-text="暂无待处理待办（请先对已入库文件点「应用」，或点「重算待办」）"
+                  @selection-change="handleTodoSelectionChange"
                 >
+                  <ElTableColumn
+                    type="selection"
+                    width="48"
+                    fixed="left"
+                    :selectable="todoRowSelectable"
+                  />
                   <ElTableColumn prop="id" label="ID" width="80" />
-                  <ElTableColumn prop="todoType" label="类型" width="120" />
+                  <ElTableColumn prop="todoType" label="类型" width="100">
+                    <template #default="{ row }">
+                      {{ formatNoticeTodoType(row.todoType) }}
+                    </template>
+                  </ElTableColumn>
                   <ElTableColumn
                     prop="hilistCode"
                     label="目录编码"
@@ -1525,16 +1985,58 @@ onMounted(() => {
                     label="项目代码"
                     min-width="120"
                     show-overflow-tooltip
-                  />
+                  >
+                    <template #default="{ row }">
+                      {{ row.projectCode?.trim() || '—' }}
+                    </template>
+                  </ElTableColumn>
                   <ElTableColumn
                     prop="productName"
                     label="名称"
                     min-width="160"
                     show-overflow-tooltip
-                  />
+                  >
+                    <template #default="{ row }">
+                      {{ row.productName?.trim() || '—' }}
+                    </template>
+                  </ElTableColumn>
+                  <ElTableColumn
+                    prop="hisBusNo"
+                    label="院内项目编码"
+                    min-width="130"
+                    show-overflow-tooltip
+                  >
+                    <template #default="{ row }">
+                      {{ row.hisBusNo?.trim() || '—' }}
+                    </template>
+                  </ElTableColumn>
+                  <ElTableColumn
+                    prop="hisProductName"
+                    label="院内项目名称"
+                    min-width="160"
+                    show-overflow-tooltip
+                  >
+                    <template #default="{ row }">
+                      {{ row.hisProductName?.trim() || '—' }}
+                    </template>
+                  </ElTableColumn>
+                  <ElTableColumn
+                    prop="todoHint"
+                    label="催办说明"
+                    min-width="200"
+                    show-overflow-tooltip
+                  >
+                    <template #default="{ row }">
+                      {{ row.todoHint?.trim() || '—' }}
+                    </template>
+                  </ElTableColumn>
                   <ElTableColumn prop="effectiveDate" label="生效日" width="110" />
                   <ElTableColumn prop="docId" label="文件ID" width="90" />
-                  <ElTableColumn prop="status" label="状态" width="90" />
+                  <ElTableColumn prop="status" label="状态" width="90">
+                    <template #default="{ row }">
+                      {{ formatNoticeTodoStatus(row.status) }}
+                    </template>
+                  </ElTableColumn>
                   <ElTableColumn label="操作" width="100" fixed="right">
                     <template #default="{ row }">
                       <ElButton link type="danger" @click="openCloseTodo(row)">关闭</ElButton>
@@ -1546,8 +2048,8 @@ onMounted(() => {
                 <ElPagination
                   v-model:current-page="todoPage"
                   v-model:page-size="todoSize"
-                  :total="todoTotal"
-                  :page-sizes="[10, 20, 50]"
+                  :total="todoPaginationTotal"
+                  :page-sizes="[10, 20, 50, 100]"
                   layout="total, sizes, prev, pager, next"
                   background
                   @current-change="handleTodoPageChange"
@@ -1567,12 +2069,11 @@ onMounted(() => {
                   </span>
                 </div>
                 <ElSpace class="shrink-0">
-                  <ElButton size="small" :loading="complianceLoading" @click="loadCompliance">
+                  <ElButton :loading="complianceLoading" @click="loadCompliance">
                     刷新
                   </ElButton>
                   <ElButton
                     type="primary"
-                    size="small"
                     :loading="complianceRerunLoading"
                     @click="handleRerunCompliance"
                   >
@@ -1693,7 +2194,7 @@ onMounted(() => {
             >
               <ElTableColumn label="问题" width="110">
                 <template #default="{ row }">
-                  <ElTag :type="issueTagType(row.issueCode)" size="small">
+                  <ElTag :type="issueTagType(row.issueCode)">
                     {{ row.issueLabel || row.issueCode }}
                   </ElTag>
                 </template>
@@ -1743,8 +2244,23 @@ onMounted(() => {
       size="70%"
       destroy-on-close
     >
-      <ElTable v-loading="lineLoading" :data="lineRows" border stripe height="70vh">
-        <ElTableColumn label="动作" width="100">
+      <ElForm class="mb-3" inline @submit.prevent="handleLineSearch">
+        <ElFormItem label="关键字">
+          <ElInput
+            v-model="lineKeyword"
+            clearable
+            placeholder="名称 / 目录编码 / 项目代码"
+            style="width: 240px"
+            @keyup.enter="handleLineSearch"
+            @clear="handleLineSearch"
+          />
+        </ElFormItem>
+        <ElFormItem>
+          <ElButton type="primary" :loading="lineLoading" @click="handleLineSearch">查询</ElButton>
+        </ElFormItem>
+      </ElForm>
+      <ElTable v-loading="lineLoading" :data="lineRows" border stripe height="calc(70vh - 52px)">
+        <ElTableColumn prop="action" label="动作" width="100">
           <template #default="{ row }">
             {{ formatNoticeAction(row.action) }}
           </template>
@@ -1776,10 +2292,13 @@ onMounted(() => {
     <ElDialog
       v-model="previewVisible"
       :title="previewDoc ? `应用预览 · ${previewDoc.title || previewDoc.id}` : '应用预览'"
-      width="720px"
+      width="880px"
       destroy-on-close
     >
-      <div v-loading="previewLoading" class="flex flex-col gap-3">
+      <div
+        v-loading="previewLoading || previewStatsLoading || previewTableLoading"
+        class="flex flex-col gap-3"
+      >
         <div class="flex flex-wrap gap-4 text-sm">
           <span>Overlay 变更：{{ previewResult?.overlayUpsertCount ?? 0 }}</span>
           <span>待映射：{{ previewResult?.pendingMapCount ?? 0 }}</span>
@@ -1787,14 +2306,35 @@ onMounted(() => {
           <span>回写：{{ previewResult?.writebackCount ?? 0 }}</span>
           <span>未收费同步：{{ previewResult?.unchargedSyncCount ?? 0 }}</span>
         </div>
+        <ElForm inline @submit.prevent="handlePreviewSampleSearch">
+          <ElFormItem label="关键字">
+            <ElInput
+              v-model="previewKeyword"
+              clearable
+              placeholder="名称 / 目录编码 / 项目代码"
+              style="width: 240px"
+              @keyup.enter="handlePreviewSampleSearch"
+              @clear="handlePreviewSampleSearch"
+            />
+          </ElFormItem>
+          <ElFormItem>
+            <ElButton
+              type="primary"
+              :loading="previewTableLoading"
+              @click="handlePreviewSampleSearch"
+            >
+              查询
+            </ElButton>
+          </ElFormItem>
+        </ElForm>
         <ElTable
-          :data="previewResult?.samples ?? []"
+          :data="previewLineRows"
           border
           stripe
-          max-height="360"
-          empty-text="无样例"
+          max-height="400"
+          empty-text="无匹配行"
         >
-          <ElTableColumn label="动作" width="100">
+          <ElTableColumn label="动作" width="88">
             <template #default="{ row }">
               {{ formatNoticeAction(row.action) }}
             </template>
@@ -1806,13 +2346,25 @@ onMounted(() => {
             min-width="120"
             show-overflow-tooltip
           />
-          <ElTableColumn
-            prop="effectSummary"
-            label="影响摘要"
-            min-width="200"
-            show-overflow-tooltip
-          />
+          <ElTableColumn prop="hilistName" label="名称" min-width="160" show-overflow-tooltip />
+          <ElTableColumn label="应用说明" min-width="220" show-overflow-tooltip>
+            <template #default="{ row }">
+              {{ formatNoticeApplyEffectPreview(row) }}
+            </template>
+          </ElTableColumn>
         </ElTable>
+        <div class="flex justify-end">
+          <ElPagination
+            v-model:current-page="previewSamplePage"
+            v-model:page-size="previewSampleSize"
+            :total="previewSampleTotal"
+            :page-sizes="[10, 20, 50]"
+            layout="total, sizes, prev, pager, next"
+            background
+            @current-change="handlePreviewSamplePageChange"
+            @size-change="handlePreviewSampleSizeChange"
+          />
+        </div>
       </div>
       <template #footer>
         <ElButton @click="previewVisible = false">关闭</ElButton>
@@ -1831,7 +2383,8 @@ onMounted(() => {
       <ElForm label-width="80px" @submit.prevent="handleCloseTodo">
         <ElFormItem label="待办">
           <span class="text-sm">
-            {{ closeTodoRow?.todoType }} · {{ closeTodoRow?.hilistCode || closeTodoRow?.id }}
+            {{ formatNoticeTodoType(closeTodoRow?.todoType) }} ·
+            {{ closeTodoRow?.hilistCode || closeTodoRow?.id }}
           </span>
         </ElFormItem>
         <ElFormItem label="关闭原因" required>

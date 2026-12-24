@@ -9,6 +9,7 @@ import com.zxplat.plugin.chs.domain.outpatient.command.OpPlatformRegistrationCom
 import com.zxplat.plugin.chs.domain.outpatient.command.OpPreSettleCommand;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpSettleChargeLine;
 import com.zxplat.plugin.chs.domain.share.enums.DiagType;
+import com.zxplat.plugin.chs.domain.share.support.AcctUsedFlagPolicy;
 import com.zxplat.plugin.chs.domain.outpatient.loader.OpPreSettleContextLoader;
 import com.zxplat.plugin.chs.domain.settlement.support.SettlementTraceCountSupport;
 import com.zxplat.plugin.chs.domain.notice.entity.YbNationalCatalogNoticeOverlay;
@@ -52,6 +53,7 @@ import com.zxplat.plugin.chs.bridge.notice.CatalogNoticeComplianceAssertSupport;
 import com.zxplat.plugin.chs.bridge.outpatient.assembler.InsuranceDiagnosisCodeAssembler;
 import com.zxplat.plugin.chs.bridge.outpatient.support.ChsOutpatientPayerPatientMatchGate;
 import com.zxplat.plugin.chs.bridge.settlement.support.ChsActivityPackageFeeExpandSupport;
+import com.zxplat.plugin.chs.bridge.settlement.support.ChsUnmappedCatalogMessageSupport;
 import com.zxplat.plugin.chs.bridge.settlement.support.ChsFeeRefundInitFeedetlSupport;
 import com.zxplat.plugin.chs.bridge.settlement.support.ChsFeeUploadSlice;
 import com.zxplat.plugin.chs.bridge.settlement.support.ChsSettlementDrugTraceRatioResolver;
@@ -113,6 +115,8 @@ public class ChsOutpatientInsuranceContextLoader implements OpPreSettleContextLo
     private final YbNationalCatalogItemLookup nationalCatalogItemLookup;
     /** 读卡人须等于就诊患者（防串账）。 */
     private final ChsOutpatientPayerPatientMatchGate payerPatientMatchGate;
+    /** 预结算出站 {@code acct_used_flag} 策略（吉林主线 / 院点覆盖）。 */
+    private final AcctUsedFlagPolicy acctUsedFlagPolicy;
 
     /**
      * 单笔预结算上下文：加载 chargeItems 并组装完整 {@link OpPreSettleCommand}。
@@ -409,8 +413,10 @@ public class ChsOutpatientInsuranceContextLoader implements OpPreSettleContextLo
         // Pre：费用上传医师：就诊医生 → 科室默认医师（不上传操作员）
         Practitioner doctor = this.resolveOutpatientDoctor(encounter.getDoctorId(), organization);
 
-        Map<Long, ChargeItemDefinition> definitionMap = buildDefinitionMap(chargeItems);
-        Map<String, ProductDefinitionCatalogQueryModel> productMap = loadProducts(chargeItems, definitionMap);
+        // Pre：父/子/混传统一归父根，只按根展开子冻价，禁止父+子双计
+        List<ChargeItem> expandRoots = activityPackageFeeExpandSupport.normalizeToExpandRoots(chargeItems);
+        Map<Long, ChargeItemDefinition> definitionMap = buildDefinitionMap(expandRoots);
+        Map<String, ProductDefinitionCatalogQueryModel> productMap = loadProducts(expandRoots, definitionMap);
         // Pre：国家目录包装/计价单位（2204 限价折算优先于院内药典）
         Map<String, NationalCatalogPackHint> packHintByYbNo = nationalCatalogItemLookup
             .loadPackHintsByHilistCodes(
@@ -419,25 +425,26 @@ public class ChsOutpatientInsuranceContextLoader implements OpPreSettleContextLo
                 collectYbNos(productMap));
         // Pre：收费行→药品申请/发放批号，供 DD §4.3 主表比例优先
         ChsSettlementDrugTraceRatioResolver.SettlementDrugTraceBatchContext drugTraceContext =
-            settlementDrugTraceRatioResolver.prepare(chargeItems);
+            settlementDrugTraceRatioResolver.prepare(expandRoots);
         // Pre：父产品映射 → 套餐子表一次预取（仅判断是否套餐，不取定价）
         Map<Long, ProductDefinitionCatalogQueryModel> parentProductByItemId = new HashMap<>();
-        for (ChargeItem item : chargeItems) {
+        for (ChargeItem item : expandRoots) {
             if (item == null || item.getId() == null) {
                 continue;
             }
             parentProductByItemId.put(item.getId(), this.resolveProduct(item, productMap, definitionMap));
         }
         ChsActivityPackageFeeExpandSupport.PackageExpandBatchContext packageBatch =
-            activityPackageFeeExpandSupport.prepare(chargeItems, parentProductByItemId);
-        // Pre：冲销源收费项一次装载，供 2204 init_feedetl_sn
+            activityPackageFeeExpandSupport.prepare(expandRoots, parentProductByItemId);
+        // Pre：冲销源收费项一次装载，供 2204 init_feedetl_sn（根+原子，覆盖反结链）
         Map<Long, ChargeItem> refundSourceById =
             ChsFeeRefundInitFeedetlSupport.loadRefundSources(chargeItemQueryService, chargeItems);
         // Pre：先展开全部 slice，收集 yb_no 后一次加载局文 overlay
         List<OpFeeSliceWork> sliceWorks = new ArrayList<>();
         LinkedHashSet<String> hilistCodes = new LinkedHashSet<>();
-        for (ChargeItem item : chargeItems) {
-            // 子项账单不单独上传：由父账单查子项账单分别上传
+        LinkedHashSet<String> missingCatalogParts = new LinkedHashSet<>();
+        for (ChargeItem item : expandRoots) {
+            // Gate：归并后仍出现子行则跳过，避免与父根展开重复计费
             if (item == null || item.getParentId() != null) {
                 continue;
             }
@@ -459,15 +466,24 @@ public class ChsOutpatientInsuranceContextLoader implements OpPreSettleContextLo
                 if (isEmpty(itemDisplayName)) {
                     itemDisplayName = parentDisplayName;
                 }
-                // Gate：无国家目录编码禁止上传 2204
+                // Gate：无国家目录编码先记下项目编码，本批扫完再整单拒绝 2204
                 if (product == null || isEmpty(product.getYbNo())) {
-                    throw new BusinessException(
-                        "INS-011",
-                        buildMissingYbNoMessage(item, itemDisplayName, product));
+                    String itemCode = null;
+                    if (product != null) {
+                        itemCode = product.getProductBusNo();
+                    }
+                    missingCatalogParts.add(
+                        ChsUnmappedCatalogMessageSupport.formatItem(itemCode, itemDisplayName));
+                    continue;
                 }
                 hilistCodes.add(product.getYbNo().trim());
                 sliceWorks.add(new OpFeeSliceWork(item, slice, product, itemDisplayName, definitionForGate));
             }
+        }
+        // Gate：任一行未对码则整单不上传，提示带项目编码
+        String missingCatalogMessage = ChsUnmappedCatalogMessageSupport.joinBlockMessage(missingCatalogParts);
+        if (isNotEmpty(missingCatalogMessage)) {
+            throw new BusinessException("INS-011", missingCatalogMessage);
         }
         Map<String, YbNationalCatalogNoticeOverlay> overlayByHilist =
             catalogNoticeComplianceAssertSupport.preloadOverlays(
@@ -542,12 +558,18 @@ public class ChsOutpatientInsuranceContextLoader implements OpPreSettleContextLo
                         product.getProductTableName(), slice.getCnt());
                 }
             }
-            // Pre：药品按盒收费时 cnt/pric 折成目录计价单位，对齐医保限价口径
+            // Pre：药品按盒收费时 cnt/pric 折成目录计价单位，对齐医保限价口径；
+            // 权威行额=totalPrice，禁止已是片时用舍入 unit×qty 盖掉（拆零包装锚分差）
             String fullYbNo = product.getYbNo().trim();
             NationalCatalogPackHint packHint = resolvePackHint(packHintByYbNo, fullYbNo, contract.getId());
             SettlementFeeUnitConvertSupport.FeeUploadQtyPrice uploadQtyPrice =
                 SettlementFeeUnitConvertSupport.toSplitUnit(
-                    medForFee, item.getQuantityUnit(), slice.getCnt(), slice.getPric(), packHint);
+                    medForFee,
+                    item.getQuantityUnit(),
+                    slice.getCnt(),
+                    slice.getPric(),
+                    packHint,
+                    slice.getDetItemFeeSumamt());
             OpSettleChargeLine line = new OpSettleChargeLine();
             line.setChargeItemId(slice.getChargeItemId());
             line.setFeedetlSn(slice.getFeedetlSn());
@@ -572,6 +594,10 @@ public class ChsOutpatientInsuranceContextLoader implements OpPreSettleContextLo
             line.setRxno(this.resolve2204Rxno(item.getPrescriptionNo(), hiRxnoByPrescriptionNo));
             // Pre：3101 医嘱树必填名称/目录类/规格（与 §2.6 Snapshot 同源，禁止空串出站）
             line.setItemName(resolveChargeItemDisplayName(itemDisplayName, product, definitionForGate));
+            // Pre：平台拒付回写须带院内项目编码，避免只剩截断后的目录码
+            if (isNotEmpty(product.getProductBusNo())) {
+                line.setItemBusNo(product.getProductBusNo().trim());
+            }
             // Pre：失败提示须写明药品/耗材/诊疗，避免只剩平台截断码
             line.setCatalogKind(SettlementTraceCountSupport.catalogKindLabel(product.getProductTableName()));
             line.setHilistType(resolveHilistTypeByProductTable(product.getProductTableName()));
@@ -669,11 +695,16 @@ public class ChsOutpatientInsuranceContextLoader implements OpPreSettleContextLo
         ctx.setPaymentDraftId(partial.getPaymentDraftId());
         ctx.setOperatorId(operatorId);
         ctx.setTenantId(TenantUtils.getCurrentTenantId());
-        if (isNotEmpty(partial.getAcctUsedFlag())) {
-            ctx.setAcctUsedFlag(partial.getAcctUsedFlag().trim());
-        } else {
-            ctx.setAcctUsedFlag("1");
+        // Pre：按参保地/就医地解析 acct_used_flag（省外主线可放开 3；院点策略可覆盖）
+        String mdtrtareaAdmdvs = null;
+        ContractConfig settleContract = ContractConfigLoader.getByBusNo(contractBusNo);
+        if (settleContract != null) {
+            mdtrtareaAdmdvs = settleContract.getAdmVs();
         }
+        ctx.setAcctUsedFlag(acctUsedFlagPolicy.resolveForPreSettleOutbound(
+            partial.getAcctUsedFlag(),
+            ctx.getInsuplcAdmdvs(),
+            mdtrtareaAdmdvs));
         ctx.setPsnSetlway("01");
         ctx.setMinpacuntDrugTracCnt(drugTracCnt);
         ctx.setMcsTracCnt(mcsTracCnt);
@@ -1146,37 +1177,4 @@ public class ChsOutpatientInsuranceContextLoader implements OpPreSettleContextLo
         return "";
     }
 
-    /**
-     * 组装收费项缺国家医保码提示（含项目名/单据号，便于收费员定位）。
-     *
-     * @param item            收费项
-     * @param chargeItemName  收费项定义名称（可空）
-     * @param product         产品目录投影（可空）
-     * @return 非空提示文案
-     */
-    private static String buildMissingYbNoMessage(
-        ChargeItem item,
-        String chargeItemName,
-        ProductDefinitionCatalogQueryModel product) {
-        StringBuilder sb = new StringBuilder("收费项缺少国家医保编码(yb_no)");
-        String displayName = null;
-        if (isNotEmpty(chargeItemName)) {
-            displayName = chargeItemName.trim();
-        } else if (product != null && isNotEmpty(product.getProductName())) {
-            displayName = product.getProductName().trim();
-        }
-        if (isNotEmpty(displayName)) {
-            sb.append("：").append(displayName);
-        }
-        if (item != null && isNotEmpty(item.getBusNo())) {
-            sb.append("，单据号=").append(item.getBusNo().trim());
-        }
-        if (product != null && isNotEmpty(product.getProductBusNo())) {
-            sb.append("，院内产品编码=").append(product.getProductBusNo().trim());
-        }
-        if (item != null && item.getId() != null) {
-            sb.append("，chargeItemId=").append(item.getId());
-        }
-        return sb.toString();
-    }
 }

@@ -23,7 +23,7 @@ import lombok.RequiredArgsConstructor;
  * 收费明细自动生成规则（{@code cus_charge_item_auto_gen}）聚合写侧领域服务。
  *
  * <p>职责：按就诊+触发源+执行科室+定价行维护自动计费规则；组合键唯一（BR-CAG）。</p>
- * <p>不变量：DISCARDED 终态不可编辑；持久化先于 {@link ChargeItemAutoGenEditedEvent} 发布。</p>
+ * <p>不变量：存量 DISCARDED 终态不可编辑；产品退出匹配走停用（INACTIVE），不提供软删写路径；持久化先于 {@link ChargeItemAutoGenEditedEvent} 发布。</p>
  * <p>仅注入本聚合 {@link ChargeItemAutoGenRepository}。</p>
  */
 @Service
@@ -196,30 +196,6 @@ public class ChargeItemAutoGenDomainService {
         domainEventPublisher.publish(new ChargeItemAutoGenEditedEvent(
             saved.getId(),
             CustomConstants.ChargeItemAutoGenOperation.OP_UPDATE,
-            saved.getTriggerSourceTable(),
-            saved.getTriggerSourceId(),
-            saved.getChargeDefinitionId()
-        , command.getOperatorId()));
-    }
-
-    /**
-     * 软删自动计费规则。
-     *
-     * @param command 删除命令
-     * @throws BusinessException 规则不存在时
-     */
-    public void deleteAutoGenRule(DeleteAutoGenRuleCommand command) {
-        // Pre：校验目标行存在且未软删（BR-CAG-010）。
-        ChargeItemAutoGen rule = loadMutableRule(command.getRuleId());
-
-        rule.markDeleted();
-
-        ChargeItemAutoGen saved = repository.save(rule);
-
-        // Event：发布删除成功事件（OP_DELETE）。
-        domainEventPublisher.publish(new ChargeItemAutoGenEditedEvent(
-            saved.getId(),
-            CustomConstants.ChargeItemAutoGenOperation.OP_DELETE,
             saved.getTriggerSourceTable(),
             saved.getTriggerSourceId(),
             saved.getChargeDefinitionId()

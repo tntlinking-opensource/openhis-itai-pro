@@ -1,6 +1,6 @@
 # AS-BAS-CAT-001 三大目录编辑门禁 · 应用服务详细设计（SDD）
 
-> **编码**：AS-BAS-CAT-001-SDD · **版本**：v1.14 · **日期**：2026-10-06  
+> **编码**：AS-BAS-CAT-001-SDD · **版本**：v1.15 · **日期**：2026-11-20  
 > **对应 AS**：`AS-BAS-CAT-001-三大目录编辑门禁.md`
 
 ---
@@ -150,6 +150,7 @@
 - 药/耗材 **`totalVolume`（规格）不纳入锁定**（BR-CAT-013；含卖完/已开立）
 - **不**锁定 `chrgitmLv`；药**不**锁定 `partAttributeEnum` / `thoPartAttributeEnum`
 - 耗材 `chargeableFlag` 不纳入锁定清单
+- **前端回显（BR-CAT-006）**：药 `medication-catalog-edit-dialog` / 耗 `devicecatalog/[id]` / 诊疗 `servicecatalog/edit-dialog` 在 `updateSchema` 挂 options 或 editability 补丁后，须对 `chrgitmLv`、`mrSettlementTypeCode` 二次 `setFieldValue`（药/耗：`reapplyUnlockedCatalogSelectCodes`；诊疗：`reapplyChrgitmLv` + `reapplyMrSettlementTypeCode`）。提交时 `chrgitmLv` 由 Select string 归一为 Integer。库存明细快照等级不随目录主档改写。
 
 ---
 
@@ -165,6 +166,7 @@
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.15 | 2026-11-20 | **模式 B**：§5.4 补医保等级/病案结算二次回写与库存快照边界（对齐 AS v1.17 BR-CAT-006） |
 | v1.14 | 2026-10-06 | §4.3：BR-CAT-016 财务类型/业务类型必填口径；锁定灰显绑 schema |
 | v1.13 | 2026-10-06 | §4.3：诊疗 `typeEnum` 移出 immutable（BR-CAT-015） |
 | v1.12 | 2026-10-06 | §1：去掉 `basic/catalog/support` 双真源；常量路径对齐 `zxplat-core/zxplat-share` |

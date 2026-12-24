@@ -4,12 +4,16 @@ import type {
 } from './patient-skin-test-history.types';
 
 import type { DoctorStationAdviceRowDto } from '#/api/doctor-station/advice.types';
+import type { NurseStationSkinTestRowDto } from '#/api/inpatient/nurse-station/inpatient-nurse-station-skin-test.types';
 import type { OutpatientSkinTestRowDto } from '#/api/outpatient-nurse-station/outpatient-nurse-station.types';
 
 import { formatDateTime } from '@zxplat/utils';
 
 import { httpPageDoctorStationAdvice } from '#/api/doctor-station/advice.http';
+import { httpListInpatientDoctorStationAdvice } from '#/api/inpatient/doctor-station/inpatient-doctor-station-advice.http';
+import { httpListNurseStationSkinTestRows } from '#/api/inpatient/nurse-station/inpatient-nurse-station-skin-test.http';
 import { httpListOutpatientSkinTestRows } from '#/api/outpatient-nurse-station/outpatient-nurse-station.http';
+import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
 import {
@@ -17,6 +21,9 @@ import {
   fetchDoctorStationAdviceFlatRows,
 } from '../advice/services/history-advice.service';
 import { inferAdviceRowResourceType } from '../advice/services/advice-list';
+
+/** 医生站作用域：门诊走门诊皮试/医嘱；住院走住院护士皮试 + 住院医嘱 */
+export type PatientSkinTestHistoryStationScope = 'inpatient' | 'outpatient';
 
 const HISTORY_PAGE_SIZE = 500;
 
@@ -71,8 +78,10 @@ function resolveAdviceMedicationName(row: DoctorStationAdviceRowDto): string {
   );
 }
 
-/** 护士站皮试行 → 历史皮试记录（仅已登记） */
-function mapNurseSkinTestRow(row: OutpatientSkinTestRowDto): PatientSkinTestHistoryItem | null {
+/** 护士站皮试行 → 历史皮试记录（仅已登记；门诊/住院行字段同构） */
+function mapNurseSkinTestRow(
+  row: NurseStationSkinTestRowDto | OutpatientSkinTestRowDto,
+): PatientSkinTestHistoryItem | null {
   const allergyRecordId = preserveApiIdForRequest(row.allergyRecordId);
   if (!allergyRecordId) {
     return null;
@@ -95,6 +104,49 @@ function mapNurseSkinTestRow(row: OutpatientSkinTestRowDto): PatientSkinTestHist
     recordedAt,
     positive: isSkinTestPositiveOutcome(clinicalStatusCode),
   };
+}
+
+/** 住院：当前就诊护士皮试登记 + 本诊医嘱皮试结果 */
+async function fetchInpatientSkinTestHistorySummary(
+  patientId: string,
+  encounterId: string,
+): Promise<PatientSkinTestHistorySummary> {
+  const records: PatientSkinTestHistoryItem[] = [];
+
+  try {
+    const skinTestRes = await httpListNurseStationSkinTestRows({
+      patientId,
+      encounterId,
+    });
+    for (const row of skinTestRes.rows ?? []) {
+      const mapped = mapNurseSkinTestRow(row);
+      if (mapped) {
+        records.push(mapped);
+      }
+    }
+  } catch {
+    // 读侧失败保持空列表，不阻断卡片展示
+  }
+
+  try {
+    const adviceRes = await httpListInpatientDoctorStationAdvice({
+      patientId,
+      encounterId,
+    });
+    for (const row of parsePagedRowsFromApiData<DoctorStationAdviceRowDto>(adviceRes).content) {
+      if (inferAdviceRowResourceType(row) !== 'MEDICATION') {
+        continue;
+      }
+      const mapped = mapAdviceSkinTestRow(row);
+      if (mapped) {
+        records.push(mapped);
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return buildSummary(mergeSkinTestHistoryRecords(records));
 }
 
 /** 医嘱皮试药行 → 历史皮试记录（含跨就诊历史） */
@@ -159,15 +211,20 @@ function buildSummary(records: PatientSkinTestHistoryItem[]): PatientSkinTestHis
   };
 }
 
-/** 拉取患者历史皮试记录：当前就诊护士登记 + 跨就诊医嘱皮试结果 */
+/** 拉取患者历史皮试记录：当前就诊护士登记 + 医嘱皮试结果（门诊含跨就诊历史） */
 export async function fetchPatientSkinTestHistorySummary(
   patientId: string,
   encounterId: string,
+  stationScope: PatientSkinTestHistoryStationScope = 'outpatient',
 ): Promise<PatientSkinTestHistorySummary> {
   const pid = String(patientId ?? '').trim();
   const eid = String(encounterId ?? '').trim();
   if (!pid || !eid) {
     return buildEmptySummary();
+  }
+
+  if (stationScope === 'inpatient') {
+    return fetchInpatientSkinTestHistorySummary(pid, eid);
   }
 
   const records: PatientSkinTestHistoryItem[] = [];

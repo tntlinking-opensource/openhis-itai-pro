@@ -112,6 +112,8 @@ function copyAdjustableItemMeta(item: AdjustableItemRowDto): Partial<PriceAdjust
 export function mapLineDtoToRow(dto: PriceAdjustmentLineDto): PriceAdjustmentLineRow {
   const details = (dto.details ?? []).map((d) => ({
     id: d.id !== undefined ? String(d.id) : undefined,
+    locationId: d.locationId !== undefined ? String(d.locationId) : undefined,
+    locationName: d.locationName,
     lotNumber: d.lotNumber,
     quantity: d.quantity,
     oldPurchaseAmount: d.oldPurchaseAmount,
@@ -211,6 +213,8 @@ export function buildLogisticsLineFromSnapshot(
   const details = snapshotRows
     .filter((r) => preserveApiIdForRequest(r.itemId) === itemId)
     .map((r) => ({
+      locationId: r.locationId !== undefined ? String(r.locationId) : undefined,
+      locationName: r.locationName,
       lotNumber: r.lotNumber,
       quantity: r.quantity,
       oldPurchaseAmount: r.oldPurchaseAmount,

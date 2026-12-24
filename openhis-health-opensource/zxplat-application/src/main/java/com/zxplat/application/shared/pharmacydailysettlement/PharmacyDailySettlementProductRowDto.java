@@ -86,10 +86,24 @@ public class PharmacyDailySettlementProductRowDto {
     private Boolean antibioticFlag;
 
     /**
+     * 一退两抗标识（药典 {@code one_retreat_two_anti_flag}）。
+     */
+    @Schema(description = "是否一退两抗")
+    private Boolean oneRetreatTwoAntiFlag;
+
+    /**
      * 药品性质码（药典 {@code pharmacology_category_code}；术语 medicine_properties）。
      *
      * <p>供品规销售排名按麻醉/精一/精二筛选。</p>
      */
     @Schema(description = "药品性质码")
     private String pharmacologyCategoryCode;
+
+    /**
+     * 药品目录类型码（药典 {@code category_code}；术语 medication_category_code：西药/中成药等）。
+     *
+     * <p>供品规销售排名按药品类型筛选；仅影响展示/导出排名，不改大类与待交口径。</p>
+     */
+    @Schema(description = "药品类型码")
+    private String categoryCode;
 }

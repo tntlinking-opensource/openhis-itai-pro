@@ -59,6 +59,8 @@ public class YbInvokeLogPageQueryService {
             String infno = trimToNull(safe.getInfno());
             if (infno != null) {
                 predicates.add(cb.equal(root.get("infno"), infno));
+            } else if (safe.getInfnos() != null && !safe.getInfnos().isEmpty()) {
+                predicates.add(root.get("infno").in(safe.getInfnos()));
             }
             if (Boolean.TRUE.equals(safe.getSuccess())) {
                 predicates.add(cb.equal(root.get("infcode"), SUCCESS_INFCODE));

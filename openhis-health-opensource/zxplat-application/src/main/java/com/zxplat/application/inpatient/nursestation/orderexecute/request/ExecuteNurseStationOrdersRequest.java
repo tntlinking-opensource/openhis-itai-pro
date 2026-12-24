@@ -41,4 +41,12 @@ public class ExecuteNurseStationOrdersRequest {
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)
     /** 预留；写路径不使用，仅列表查询用于展示窗口。 */
     private LocalDateTime executionDeadline;
+
+    /**
+     * 巡回护士手术工作站执行：为 true 时允许执行手术本体。
+     *
+     * <p>普通护士站勿传；仅手术工作站委派写路径置 true。</p>
+     */
+    @Schema(description = "手术工作站执行：true=允许手术本体")
+    private Boolean surgeryWorkstationExecute;
 }

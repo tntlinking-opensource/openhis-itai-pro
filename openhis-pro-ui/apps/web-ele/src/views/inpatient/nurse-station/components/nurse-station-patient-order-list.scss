@@ -108,15 +108,23 @@
 .order-table :deep(.el-table__row td.el-table__cell) {
   color: var(--el-text-color-primary);
   font-size: 14px;
-  padding: 8px 0;
+  padding: 5px 0;
   vertical-align: middle;
 }
 
-/* 仅保留横向分隔线，去掉列间竖线 */
+/* 仅保留横向分隔线，去掉列间竖线；加深色可由院点关掉（见 order-table--soft-border） */
+.order-table--horizontal-only {
+  --ns-order-row-border: #8a8a8a;
+}
+
+.order-table--horizontal-only.order-table--soft-border {
+  --ns-order-row-border: var(--el-border-color-lighter);
+}
+
 .order-table--horizontal-only :deep(.el-table__header th.el-table__cell),
 .order-table--horizontal-only :deep(.el-table__body td.el-table__cell) {
   border-right: none;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  border-bottom: 1px solid var(--ns-order-row-border);
 }
 
 .order-table--horizontal-only :deep(.el-table__inner-wrapper::before),
@@ -161,10 +169,19 @@
   margin-right: 0;
 }
 
-/* 计划时点带边框 checkbox：压矮，避免 EP small 仍显臃肿 */
+/* 计划时点带边框 checkbox：压矮；外边框深灰便于辨认 */
 .execute-schedule-slots :deep(.el-checkbox.is-bordered) {
   height: 24px;
   padding: 0 8px;
+  border-color: #8a8a8a;
+}
+
+.execute-schedule-slots :deep(.el-checkbox.is-bordered:hover) {
+  border-color: var(--el-color-primary);
+}
+
+.execute-schedule-slots :deep(.el-checkbox.is-bordered.is-checked) {
+  border-color: var(--el-color-primary);
 }
 
 .execute-schedule-slots :deep(.el-checkbox.is-bordered .el-checkbox__label) {
@@ -176,6 +193,7 @@
 .execute-schedule-slots :deep(.el-checkbox.is-bordered .el-checkbox__inner) {
   width: 12px;
   height: 12px;
+  border-color: #8a8a8a;
 }
 
 /* 就地改时：尺寸对齐上方带边框 checkbox（勿用 EP 默认大输入框） */
@@ -266,6 +284,25 @@
   :deep(.normal-content-cell) {
     width: 100%;
   }
+
+  /* 内容列整体放大两号；剂量色加深；蓝色用法/频次行同步放大（压过 DrugOrderGroupCell 内 12px） */
+  :deep(.drug-main-text),
+  :deep(.tcm-herb-name) {
+    font-size: 14px;
+  }
+
+  :deep(.group-drug-dose),
+  :deep(.tcm-herb-dose) {
+    color: #303133;
+    font-size: 14px;
+  }
+
+  :deep(.normal-drug-shared),
+  :deep(.group-drug-shared),
+  :deep(.advice-order-extension-text),
+  :deep(.normal-content-cell--fallback .normal-drug-shared) {
+    font-size: 13px !important;
+  }
 }
 
 .skin-test-pill {
@@ -315,16 +352,28 @@
   width: 100%;
 }
 
+.advice-order-line-row:has(.drug-main-text--wrap) {
+  align-items: start;
+}
+
 .drug-main-text {
   color: var(--el-text-color-primary);
   font-size: 14px;
   font-weight: 500;
 }
 
+.nurse-order-content-cell .drug-main-text--wrap {
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 .group-drug-dose {
-  color: var(--el-text-color-regular);
+  color: #303133;
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: 14px;
   text-align: right;
   white-space: nowrap;
 }
@@ -332,6 +381,6 @@
 .normal-drug-shared {
   border-top: 1px dashed #cbd5e1;
   color: #2563eb;
-  font-size: 12px;
+  font-size: 13px;
   padding-top: 3px;
 }

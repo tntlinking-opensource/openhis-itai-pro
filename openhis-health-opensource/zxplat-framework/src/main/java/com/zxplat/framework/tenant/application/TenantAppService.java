@@ -7,13 +7,26 @@ package com.zxplat.framework.tenant.application;
 import com.zxplat.framework.core.application.dto.PagedResult;
 import com.zxplat.framework.core.application.exception.EntityNotFoundException;
 import com.zxplat.framework.core.application.exception.ValidationException;
+import com.zxplat.framework.core.application.session.CurrentOperatorResolver;
 import com.zxplat.framework.core.application.util.PageRequestUtils;
 import com.zxplat.framework.core.infrastructure.multitenancy.PlatformTenantAccessPolicy;
 import com.zxplat.framework.core.infrastructure.permission.RequirePermission;
-import com.zxplat.framework.core.application.session.CurrentOperatorResolver;
-import com.zxplat.framework.tenant.application.dto.*;
+import com.zxplat.framework.identity.domain.User;
+import com.zxplat.framework.identity.domain.UserTenant;
+import com.zxplat.framework.identity.infrastructure.repository.UserRepository;
+import com.zxplat.framework.identity.infrastructure.repository.UserTenantRepository;
+import com.zxplat.framework.tenant.application.dto.AssignTenantAdminRequest;
+import com.zxplat.framework.tenant.application.dto.CreateTenantRequest;
+import com.zxplat.framework.tenant.application.dto.TenantDto;
+import com.zxplat.framework.tenant.application.dto.TenantQueryRequest;
+import com.zxplat.framework.tenant.application.dto.UpdateTenantRequest;
 import com.zxplat.framework.tenant.domain.Tenant;
 import com.zxplat.framework.tenant.infrastructure.repository.TenantRepository;
+import jakarta.persistence.criteria.Predicate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -22,18 +35,8 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 
-import jakarta.persistence.criteria.Predicate;
-import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
-
 /**
- * 租户应用服务
- *
- * <p>提供租户的CRUD功能，自动暴露为REST API</p>
- *
- * @author OpenHIS Contributors
+ * 租户应用服务：平台 admin 维护租户目录；不另设租户管理员列（成员关系见 {@link UserTenant}）。
  */
 @Slf4j
 @Service
@@ -41,12 +44,11 @@ import java.util.Optional;
 public class TenantAppService {
 
     private final TenantRepository tenantRepository;
+    private final UserRepository userRepository;
+    private final UserTenantRepository userTenantRepository;
     private final CurrentOperatorResolver currentOperatorResolver;
     private final Optional<PlatformTenantAccessPolicy> platformTenantAccessPolicy;
 
-    /**
-     * 根据ID获取租户
-     */
     @RequirePermission("Navigation.TenantManagement")
     public TenantDto getById(Long id) {
         assertCanViewTenant(id);
@@ -55,9 +57,6 @@ public class TenantAppService {
         return toDto(tenant);
     }
 
-    /**
-     * 根据代码获取租户
-     */
     @RequirePermission("Navigation.TenantManagement")
     public TenantDto getByCode(String code) {
         Tenant tenant = tenantRepository.findByCode(code)
@@ -66,30 +65,22 @@ public class TenantAppService {
         return toDto(tenant);
     }
 
-    /**
-     * 获取租户列表（分页）
-     */
     @RequirePermission("Navigation.TenantManagement")
     public PagedResult<TenantDto> getList(TenantQueryRequest request) {
         Specification<Tenant> spec = buildSpecification(request);
         PageRequest pageRequest = PageRequestUtils.createDefault(request.getPageNo(), request.getPageSize());
 
         Page<Tenant> page = tenantRepository.findAll(spec, pageRequest);
-        return PagedResult.fromPage(page.map(this::toDto));
+        List<TenantDto> content = page.getContent().stream().map(this::toDto).toList();
+        return PagedResult.of(content, page.getTotalElements(), page.getNumber() + 1, page.getSize());
     }
 
-    /**
-     * 创建租户
-     */
     @RequirePermission("Navigation.TenantManagement")
     public TenantDto create(CreateTenantRequest request) {
         assertCanMaintainTenantCatalog();
-        // 检查代码是否已存在
         if (tenantRepository.existsByCode(request.getCode())) {
             throw new ValidationException("租户代码已存在: " + request.getCode());
         }
-
-        // 检查名称是否已存在
         if (tenantRepository.existsByName(request.getName())) {
             throw new ValidationException("租户名称已存在: " + request.getName());
         }
@@ -100,15 +91,17 @@ public class TenantAppService {
         tenant.setDescription(request.getDescription());
         tenant.setIsActive(request.getIsActive() != null ? request.getIsActive() : true);
         tenant.setExtraProperties(request.getExtraProperties());
-
         tenant = tenantRepository.save(tenant);
+
+        // 兼容旧入参：若带了用户 id，仅确保其成为租户成员，不设管理员标记
+        if (request.getAdminUserId() != null && request.getAdminUserId() > 0L) {
+            ensureTenantMembership(request.getAdminUserId(), tenant.getId());
+        }
+
         log.info("Created tenant: {} ({})", tenant.getId(), tenant.getCode());
         return toDto(tenant);
     }
 
-    /**
-     * 更新租户
-     */
     @RequirePermission("Navigation.TenantManagement")
     public TenantDto update(Long id, UpdateTenantRequest request) {
         assertCanMaintainTenantCatalog();
@@ -116,7 +109,6 @@ public class TenantAppService {
                 .orElseThrow(() -> new EntityNotFoundException("租户", id));
 
         if (request.getName() != null) {
-            // 检查名称是否被其他租户使用
             tenantRepository.findAll().stream()
                     .filter(t -> t.getName().equals(request.getName()) && !t.getId().equals(id))
                     .findFirst()
@@ -138,25 +130,48 @@ public class TenantAppService {
             tenant.setExtraProperties(request.getExtraProperties());
         }
 
+        // 兼容旧入参：>0 仅绑定成员；≤0 忽略（不再有「清空管理员」语义）
+        if (request.getAdminUserId() != null && request.getAdminUserId() > 0L) {
+            ensureTenantMembership(request.getAdminUserId(), id);
+        }
+
         tenant = tenantRepository.save(tenant);
         log.info("Updated tenant: {} ({})", tenant.getId(), tenant.getCode());
         return toDto(tenant);
     }
 
     /**
-     * 删除租户（软删除）
+     * 兼容旧 IF：将用户绑定为租户成员（不再维护「租户管理员」专用字段）。
+     *
+     * @param request 租户与用户；adminUserId 空或 ≤0 时仅返回租户信息
+     * @return 租户 DTO
      */
+    @RequirePermission("Navigation.TenantManagement")
+    public TenantDto assignAdmin(AssignTenantAdminRequest request) {
+        assertCanMaintainTenantCatalog();
+        if (request == null || request.getTenantId() == null) {
+            throw new ValidationException("租户ID不能为空");
+        }
+        Tenant tenant = tenantRepository.findById(request.getTenantId())
+                .orElseThrow(() -> new EntityNotFoundException("租户", request.getTenantId()));
+
+        if (request.getAdminUserId() != null && request.getAdminUserId() > 0L) {
+            ensureTenantMembership(request.getAdminUserId(), tenant.getId());
+            log.info("Bound user to tenant (compat assignAdmin): tenantId={}, userId={}",
+                    tenant.getId(), request.getAdminUserId());
+        }
+        return toDto(tenant);
+    }
+
     @RequirePermission("Navigation.TenantManagement")
     public void delete(Long id) {
         assertCanMaintainTenantCatalog();
         Tenant tenant = tenantRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("租户", id));
 
-        // 软删除：设置删除标记，而不是调用repository.delete()
         tenant.setIsDeleted(true);
         tenant.setDeletedAt(LocalDateTime.now());
 
-        // 设置删除人
         Long currentUserId = currentOperatorResolver.findOperatorIdOrNull();
         if (currentUserId != null) {
             tenant.setDeletedBy(currentUserId);
@@ -166,9 +181,6 @@ public class TenantAppService {
         log.info("Deleted tenant: {} ({})", tenant.getId(), tenant.getCode());
     }
 
-    /**
-     * 启用租户
-     */
     @RequirePermission("Navigation.TenantManagement")
     public void enable(Long id) {
         assertCanMaintainTenantCatalog();
@@ -179,9 +191,6 @@ public class TenantAppService {
         log.info("Enabled tenant: {} ({})", tenant.getId(), tenant.getCode());
     }
 
-    /**
-     * 禁用租户
-     */
     @RequirePermission("Navigation.TenantManagement")
     public void disable(Long id) {
         assertCanMaintainTenantCatalog();
@@ -193,13 +202,38 @@ public class TenantAppService {
     }
 
     /**
-     * 构建查询条件
+     * 确保用户属于租户：缺失则新建，软删则恢复。
+     *
+     * @param userId 用户
+     * @param tenantId 租户
      */
+    private void ensureTenantMembership(Long userId, Long tenantId) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new EntityNotFoundException("用户", userId));
+        if (Boolean.TRUE.equals(user.getIsDeleted())) {
+            throw new ValidationException("用户已删除，不能绑定到租户");
+        }
+
+        UserTenant existing = userTenantRepository.findByUserIdAndTenantId(userId, tenantId);
+        if (existing == null) {
+            UserTenant link = new UserTenant();
+            link.setUserId(userId);
+            link.setTenantId(tenantId);
+            userTenantRepository.save(link);
+            return;
+        }
+        if (Boolean.TRUE.equals(existing.getIsDeleted())) {
+            existing.setIsDeleted(false);
+            existing.setDeletedAt(null);
+            existing.setDeletedBy(null);
+            userTenantRepository.save(existing);
+        }
+    }
+
     private Specification<Tenant> buildSpecification(TenantQueryRequest request) {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
 
-            // 关键词查询（名称或代码）
             if (request.getKeyword() != null && !request.getKeyword().trim().isEmpty()) {
                 String keyword = "%" + request.getKeyword().trim() + "%";
                 Predicate nameLike = cb.like(root.get("name"), keyword);
@@ -207,17 +241,14 @@ public class TenantAppService {
                 predicates.add(cb.or(nameLike, codeLike));
             }
 
-            // 代码精确查询
             if (request.getCode() != null && !request.getCode().trim().isEmpty()) {
                 predicates.add(cb.equal(root.get("code"), request.getCode().trim()));
             }
 
-            // 激活状态查询
             if (request.getIsActive() != null) {
                 predicates.add(cb.equal(root.get("isActive"), request.getIsActive()));
             }
 
-            // 软删除过滤
             predicates.add(cb.equal(root.get("isDeleted"), false));
 
             List<Long> visibleTenantIds = resolveVisibleTenantIds();
@@ -256,11 +287,16 @@ public class TenantAppService {
     }
 
     /**
-     * 转换为DTO
+     * 租户实体转 DTO（不再回填「租户管理员」）。
+     *
+     * @param tenant 租户实体
+     * @return DTO
      */
     private TenantDto toDto(Tenant tenant) {
         TenantDto dto = new TenantDto();
         BeanUtils.copyProperties(tenant, dto);
+        dto.setAdminUserId(null);
+        dto.setAdminDisplayName(null);
         return dto;
     }
 }

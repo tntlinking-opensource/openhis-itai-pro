@@ -17,7 +17,7 @@ import com.zxplat.domain.document.inventoryitemsnapshot.queries.model.DocInvento
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 
 /**
- * 库房期初期末明细品种级汇总装配上下文。
+ * 库房期初期末明细品种+货位级汇总装配上下文。
  */
 @Getter
 @Setter
@@ -25,6 +25,9 @@ public class PeriodBalanceDetailAssemblyContext {
 
     /** 选中库位主键。 */
     private Long locationId;
+
+    /** 货位筛选；空则该维不过滤。 */
+    private Long locationStoreId;
 
     /** 库位形态 code。 */
     private String locationFormEnum;
@@ -35,17 +38,19 @@ public class PeriodBalanceDetailAssemblyContext {
     /** 期末是否实时。 */
     private boolean endUsesRealtime;
 
-    /** 期初品种快照汇总（itemId → 行）。 */
-    private Map<Long, ItemSnapshotSum> beginByItemId = new HashMap<>();
+    /** 期初快照汇总（品种+货位键 → 汇总块）。 */
+    private Map<PeriodBalanceDetailItemLocationKey, ItemSnapshotSum> beginByItemLocationKey = new HashMap<>();
 
-    /** 期末品种快照汇总（备份期末）。 */
-    private Map<Long, ItemSnapshotSum> endSnapshotByItemId = new HashMap<>();
+    /** 期末快照汇总（备份期末，品种+货位键）。 */
+    private Map<PeriodBalanceDetailItemLocationKey, ItemSnapshotSum> endSnapshotByItemLocationKey = new HashMap<>();
 
-    /** 期末实时库存批号行（itemId → 批号行列表）。 */
-    private Map<Long, List<DocInventoryItemSnapshotRowQueryModel>> endRealtimeLotRowsByItemId = new HashMap<>();
+    /** 期末实时库存批号行（品种+货位键 → 批号行列表）。 */
+    private Map<PeriodBalanceDetailItemLocationKey, List<DocInventoryItemSnapshotRowQueryModel>>
+        endRealtimeLotRowsByItemLocationKey = new HashMap<>();
 
-    /** 期间业务汇总（itemId → 累加器）。 */
-    private Map<Long, PeriodBalanceDetailAggregateRow> periodByItemId = new HashMap<>();
+    /** 期间业务汇总（品种+货位键 → 累加器）。 */
+    private Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> periodByItemLocationKey =
+        new HashMap<>();
 
     /** 品种展示读模型。 */
     private Map<Long, ProductDefinitionDisplayDto> productByItemId = new HashMap<>();

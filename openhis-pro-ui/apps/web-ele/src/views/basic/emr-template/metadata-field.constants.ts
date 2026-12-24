@@ -37,6 +37,19 @@ export const METADATA_DATA_TYPE_OPTIONS = [
   { label: '日期时间', value: 'datetime' },
 ];
 
+/**
+ * 纸面控件类型（与 dataType 分离）。
+ * select / multi_select = 选项类（须可取 name+code）；
+ * 落纸面默认「下拉」；设计者可在侧栏/纸面右键改为复选框，不在此写死。
+ */
+export const METADATA_CONTROL_TYPE_OPTIONS = [
+  { label: '纯文本', value: 'text' },
+  { label: '日期', value: 'date' },
+  { label: '日期时间', value: 'datetime' },
+  { label: '选项（单选）', value: 'select' },
+  { label: '选项（多选）', value: 'multi_select' },
+];
+
 export const METADATA_MASK_RULE_OPTIONS = [
   { label: '无', value: 'NONE' },
   { label: '证件号', value: 'ID_CARD' },
@@ -46,6 +59,11 @@ export const METADATA_MASK_RULE_OPTIONS = [
 export function formatMetadataValueSource(code?: string) {
   if (!code) return '—';
   return METADATA_VALUE_SOURCE_OPTIONS.find((o) => o.value === code)?.label ?? code;
+}
+
+export function formatMetadataControlType(code?: string) {
+  if (!code) return '纯文本';
+  return METADATA_CONTROL_TYPE_OPTIONS.find((o) => o.value === code)?.label ?? code;
 }
 
 /** 维护弹窗顶部说明（元数据 vs 数据项名） */
@@ -60,7 +78,15 @@ export const METADATA_FIELD_FORM_FIELD_HINTS = {
   fieldKey:
     '模板与文书 chip 绑定的机器名，租户内唯一。保存后不宜修改；建议 camelCase，如 patientName、primaryDiagnosis。',
   label: '维护页与插入 chip 时展示的汉字名称，如「患者姓名」「主诊断」。',
-  dataType: '影响展示与校验；日期类可配合「格式」字段；多数页眉项用文本即可。',
+  dataType: '值类型（string/number/date…）；与「控件类型」分开，多数页眉项用文本即可。',
+  controlType:
+    '值形态：文本 / 日期 / 选项。选「选项（单选/多选）」须配 options；插入默认下拉，侧栏或纸面右键可改复选框。',
+  options:
+    '静态预设项：每行填编码与显示名（如 1 / 男）。就诊诊断等动态选项不写这里，打开文书时灌入。选中项须同时可取名称与编码。',
+  chsKeys:
+    '医保/对外抽取目标键，手输 {节点}_{参数}（如 adminfo_name）。每行自选取名称(label)或编码(code)；可多行。不需要上报则不添加。改此处不刷病历；同一 key 全租户只能挂一条。',
+  isRequired: '书写提交时该槽是否必填。',
+  allowDelete: '纸面是否允许删除该元数据槽（不是删除字段定义）。',
   valueSource:
     '决定从哪类运行时上下文取值。先选来源，再在 source_path 中选或输入点分路径；路径须与后端已实现的键一致。',
   sourceConfig:

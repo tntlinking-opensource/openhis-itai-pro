@@ -89,6 +89,10 @@ public class ProcedureQueryService {
         List<Procedure> entities = procedureRepository.findByRequestIdAndRequestTable(requestId, requestTable);
         List<ProcedureRecordQueryModel> models = new ArrayList<>();
         for (Procedure entity : entities) {
+            // 软删执行不回读（嘱托改错旧痕迹默认不可见）
+            if (entity == null || Boolean.TRUE.equals(entity.getIsDeleted())) {
+                continue;
+            }
             models.add(this.toRecordModel(entity));
         }
         return models;
@@ -116,6 +120,10 @@ public class ProcedureQueryService {
         char separator = GeneralSharedConstants.PRODUCT_DEFINITION_COMPOSITE_KEY_SEPARATOR;
         for (Procedure entity : entities) {
             if (entity == null || entity.getRequestId() == null || StringUtils.isEmpty(entity.getRequestTable())) {
+                continue;
+            }
+            // 软删执行不进按就诊锚点索引（与改错旧痕迹不可见口径一致）
+            if (Boolean.TRUE.equals(entity.getIsDeleted())) {
                 continue;
             }
             String anchor = entity.getRequestTable() + separator + entity.getRequestId();
@@ -155,6 +163,47 @@ public class ProcedureQueryService {
             return Collections.emptyList();
         }
         return procedureRepository.findAllByIdIn(idSet);
+    }
+
+    /**
+     * 按来源请求加载仍可见的执行记录。
+     *
+     * <p>供退药驳回查找同一计划点上的绑定取消对冲。软删行由默认过滤排除。</p>
+     *
+     * @param requestId    来源请求主键
+     * @param requestTable 来源请求表
+     * @return 未删除执行记录；入参不全时返回空列表
+     */
+    public List<Procedure> listByRequestIdAndRequestTable(Long requestId, String requestTable) {
+        // 请求锚点不全时没有可撤回的绑定取消
+        if (requestId == null || StringUtils.isEmpty(requestTable)) {
+            return Collections.emptyList();
+        }
+        List<Procedure> rows = procedureRepository.findByRequestIdAndRequestTable(requestId, requestTable);
+        if (rows == null) {
+            return Collections.emptyList();
+        }
+        return rows;
+    }
+
+    /**
+     * 按主键加载执行记录，包含已逻辑删除行。
+     *
+     * <p>供退药驳回后的护士站回显。净执行判断仍走默认过滤，不使用本方法。</p>
+     *
+     * @param procedureIds 执行记录主键
+     * @return 含软删行；空入参返回空列表
+     */
+    public List<Procedure> listByIdsIncludingDeleted(Collection<Long> procedureIds) {
+        Collection<Long> idSet = this.distinctNonNullProcedureIds(procedureIds);
+        if (idSet.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Procedure> rows = procedureRepository.findByIdIn(idSet);
+        if (rows == null) {
+            return Collections.emptyList();
+        }
+        return rows;
     }
 
     /**
@@ -526,7 +575,10 @@ public class ProcedureQueryService {
         if (idSet.isEmpty()) {
             return Collections.emptyMap();
         }
-        List<ProcedurePerformer> rows = this.performerRepository.findAllByProcedureIdIn(idSet);
+        // Pre：procedure_id IN 分批（护士工作量月窗上万行，禁止单次超长 IN）
+        List<ProcedurePerformer> rows = new ArrayList<>(IdInQueryChunkSupport.loadByIdInChunks(
+            idSet,
+            chunkIds -> this.performerRepository.findAllByProcedureIdIn(chunkIds)));
         Map<Long, ProcedurePerformer> primaryByProcedureId = new HashMap<>();
         Map<Long, ProcedurePerformer> fallbackByProcedureId = new HashMap<>();
         for (ProcedurePerformer performer : rows) {
@@ -686,15 +738,7 @@ public class ProcedureQueryService {
             model.setFailReason("仅执行中状态可完成");
             return model;
         }
-        // 完成前至少要有文字小结或报告 JSON 之一，保证病历可追溯。
-        boolean contentReady = (procedure.getResultText() != null && !procedure.getResultText().isBlank())
-            || (procedure.getReportJson() != null && !procedure.getReportJson().isBlank());
-        if (!contentReady) {
-            model.setPass(Boolean.FALSE);
-            model.setFailCode("RESULT_MISSING");
-            model.setFailReason("缺少结果摘要和报告内容");
-            return model;
-        }
+        // BR-PRO-004：结果/报告可选，执行中即可完成
         model.setPass(Boolean.TRUE);
         model.setFailCode("OK");
         model.setFailReason("可完成");
@@ -787,6 +831,69 @@ public class ProcedureQueryService {
     }
 
     /**
+     * 护士/医技工作量药品执行明细全量列表（{@code med_medication_request} 净 COMPLETED）。
+     *
+     * <p>供 AS-RPT-002/019「药品合计」独立块；与诊疗 SR 轨缓存分离。</p>
+     *
+     * @param query 预解析 scope
+     * @return 按 {@code recorded_time} 倒序的药品执行明细
+     */
+    public List<NurseExecutionWorkloadDetailQueryModel> listNurseMedicationWorkloadDetail(
+        NurseWorkloadPageQuery query) {
+        List<Procedure> netRows = this.listNurseMedicationNetCompletedProcedures(query);
+        return this.toNurseExecutionWorkloadDetailModels(netRows, query);
+    }
+
+    /**
+     * 加载药品执行净 COMPLETED 候选集（独立缓存，不与诊疗 SR 轨混用）。
+     *
+     * @param query 预解析查询
+     * @return 净执行记录
+     */
+    private List<Procedure> listNurseMedicationNetCompletedProcedures(NurseWorkloadPageQuery query) {
+        if (query != null && query.getCachedNetCompletedMedicationProceduresForRequest() != null) {
+            return this.castNetCompletedProcedureCache(
+                query.getCachedNetCompletedMedicationProceduresForRequest());
+        }
+        if (query == null || query.getDateFrom() == null || query.getDateTo() == null) {
+            return this.storeNetCompletedMedicationProcedureCache(query, Collections.emptyList());
+        }
+        boolean hasClassCode = !StringUtils.isEmpty(query.getResolvedEncounterClassCode());
+        boolean hasScope = query.getResolvedEncounterScope() != null
+            && !query.getResolvedEncounterScope().isEmpty();
+        if (!hasClassCode && !hasScope) {
+            return this.storeNetCompletedMedicationProcedureCache(query, Collections.emptyList());
+        }
+        Specification<Procedure> specification =
+            NurseWorkloadProcedureReportCriteriaSupport.buildNetCompletedMedicationSpecification(query);
+        List<Procedure> netRows = this.procedureRepository.findAll(specification);
+        return this.storeNetCompletedMedicationProcedureCache(query, netRows);
+    }
+
+    /**
+     * 写入同窗药品净执行事实缓存。
+     *
+     * @param query   查询
+     * @param netRows 净 COMPLETED
+     * @return 排序后的同一列表
+     */
+    private List<Procedure> storeNetCompletedMedicationProcedureCache(
+        NurseWorkloadPageQuery query,
+        List<Procedure> netRows) {
+        List<Procedure> sortedRows = netRows;
+        if (sortedRows != null && sortedRows.size() > 1) {
+            sortedRows = new ArrayList<>(sortedRows);
+            sortedRows.sort(Comparator.comparing(
+                Procedure::getRecordedTime,
+                Comparator.nullsLast(Comparator.reverseOrder())));
+        }
+        if (query != null) {
+            query.setCachedNetCompletedMedicationProceduresForRequest(sortedRows);
+        }
+        return sortedRows;
+    }
+
+    /**
      * 将净执行 Procedure 切片装配为明细读模型（批量主执行人 + 预解析类目）。
      *
      * @param procedureSlice 已排序的净执行切片
@@ -832,7 +939,7 @@ public class ProcedureQueryService {
      *
      * <p>对冲规则与 §6.2.6 一致：{@code CANCEL}+{@code refund_id} 抵消对应 COMPLETED。</p>
      *
-     * @param query 预解析查询（含 resolvedEncounterScope；可选 practitionerId / practitionerIds 收窄主执行人）
+     * @param query 预解析查询（须含 resolvedEncounterClassCode 或显式 scope；可选护士收窄）
      * @return 净执行记录
      */
     private List<Procedure> listNurseExecutionNetCompletedProcedures(NurseWorkloadPageQuery query) {
@@ -840,19 +947,21 @@ public class ProcedureQueryService {
         if (query != null && query.getCachedNetCompletedProceduresForRequest() != null) {
             return this.castNetCompletedProcedureCache(query.getCachedNetCompletedProceduresForRequest());
         }
-        // Gate：Support 未写入 scope 或日期无效时直接空集
-        if (query == null
-            || query.getDateFrom() == null
-            || query.getDateTo() == null
-            || query.getResolvedEncounterScope() == null
-            || query.getResolvedEncounterScope().isEmpty()) {
+        // Gate：日期无效，或既无 class 又无显式 scope 时直接空集（class EXISTS 优先于巨型 IN）
+        if (query == null || query.getDateFrom() == null || query.getDateTo() == null) {
+            return this.storeNetCompletedProcedureCache(query, Collections.emptyList());
+        }
+        boolean hasClassCode = !StringUtils.isEmpty(query.getResolvedEncounterClassCode());
+        boolean hasScope = query.getResolvedEncounterScope() != null
+            && !query.getResolvedEncounterScope().isEmpty();
+        if (!hasClassCode && !hasScope) {
             return this.storeNetCompletedProcedureCache(query, Collections.emptyList());
         }
         // Pre：与明细分页共用同一套 Criteria（汇总条数 = 明细 total；禁止 Java/SQL 双轨）
+        // 库内不再 ORDER BY：大结果集 DB 排序成本高，统一在 store 缓存前内存倒序
         Specification<Procedure> specification =
             NurseWorkloadProcedureReportCriteriaSupport.buildNetCompletedSpecification(query);
-        Sort sort = Sort.by(Sort.Direction.DESC, "recordedTime");
-        List<Procedure> netRows = this.procedureRepository.findAll(specification, sort);
+        List<Procedure> netRows = this.procedureRepository.findAll(specification);
         return this.storeNetCompletedProcedureCache(query, netRows);
     }
 

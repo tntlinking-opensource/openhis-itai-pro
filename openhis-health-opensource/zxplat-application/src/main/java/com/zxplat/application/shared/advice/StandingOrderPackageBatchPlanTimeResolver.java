@@ -354,7 +354,7 @@ public class StandingOrderPackageBatchPlanTimeResolver {
                 return packageBatchResult;
             }
         }
-        // 未命中一盒一点：尝试产品拆零下限（半片/皮下胰岛素等）
+        // 未命中一盒一点：尝试产品拆零下限（半片/药名含胰岛素的输液等）
         ExpandResult minSplitResult = this.tryMinSplitUnitBatchPlanTimes(
             rateCode,
             openedTime,
@@ -363,8 +363,7 @@ public class StandingOrderPackageBatchPlanTimeResolver {
             expandStart,
             splittablePlanned,
             measure,
-            product,
-            methodLabelByCode);
+            product);
         if (minSplitResult.isMinSplitUnitBatchApplied()) {
             return minSplitResult;
         }
@@ -511,7 +510,6 @@ public class StandingOrderPackageBatchPlanTimeResolver {
      * @param splittablePlanned 可拆日点（降级用）
      * @param measure           槽量
      * @param product           目录（取 splitUnitCode）
-     * @param methodLabelByCode 用法 code → 展示名（皮下注射放行输液目录）
      * @return 切批或降级结果
      */
     private ExpandResult tryMinSplitUnitBatchPlanTimes(
@@ -522,20 +520,15 @@ public class StandingOrderPackageBatchPlanTimeResolver {
         LocalDateTime expandStart,
         Set<LocalDateTime> splittablePlanned,
         MeasureInput measure,
-        ProductDefinitionDisplayDto product,
-        Map<String, String> methodLabelByCode) {
+        ProductDefinitionDisplayDto product) {
         ExpandResult result = this.newEmptyExpandResult();
         if (product == null || StringUtils.isEmpty(product.getSplitUnitCode())) {
             result.setPlanTimes(splittablePlanned);
             return result;
         }
-        String methodCode = null;
-        if (measure != null) {
-            methodCode = measure.getMethodCode();
-        }
         if (StandingOrderPackageBatchEligibilitySupport.shouldSkipMinSplitReuseForOpenDiscardInfusion(
-            product, methodCode, methodLabelByCode)) {
-            // 输液开瓶即弃（非皮下）：不合并时间点，保持可拆日点
+            product)) {
+            // 输液开瓶即弃（药名不含胰岛素）：不合并时间点，保持可拆日点
             result.setPlanTimes(splittablePlanned);
             return result;
         }

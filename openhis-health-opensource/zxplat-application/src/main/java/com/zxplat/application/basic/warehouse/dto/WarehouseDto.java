@@ -42,7 +42,7 @@ public class WarehouseDto {
     private String pyStr;
     /** 五笔码。 */
     private String wbStr;
-    /** 物理形态枚举 code（WAREHOUSE / PHARMACY / DEPARTMENT_PHARMACY）。 */
+    /** 物理形态枚举 code（WAREHOUSE / PHARMACY / DEPARTMENT_PHARMACY / STORE）。 */
     private String formEnum;
     /** 物理形态展示文案。 */
     private String formEnumText;
@@ -51,8 +51,14 @@ public class WarehouseDto {
     private Long organizationId;
     /** 上级科室展示名称（科室药房列表/详情回显）。 */
     private String organizationName;
+    /**
+     * 父位置主键。
+     * <p>货位（STORE）指向所属库房；库房平铺行一般为 null。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long parentId;
     /** 显示顺序。 */
     private Integer displayOrder;
-    /** 子节点（历史兼容字段，库房维护页为平铺列表，恒为空）。 */
+    /** 子节点（历史兼容字段；货位子列表由专用接口返回，平铺库房列表恒为空）。 */
     private List<WarehouseDto> children = new ArrayList<>();
 }

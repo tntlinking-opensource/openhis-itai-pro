@@ -4,6 +4,8 @@
  */
 package com.zxplat.application.outpatient.nursestation.treatment.dto;
 
+import com.zxplat.domain.share.constants.GeneralSharedConstants;
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.application.outpatient.doctorstation.advice.dto.ServiceRequestDetailSummaryDto;
@@ -13,6 +15,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -366,6 +369,13 @@ public class NurseStationTreatmentLineDto {
     private String lastPerformerDisplay;
 
     /**
+     * 最近一次已完成执行的发生时刻（{@code cln_procedure.occurrence_time}）。
+     */
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)
+    @Schema(description = "最近执行时间")
+    private LocalDateTime lastPerformTime;
+
+    /**
      * 申请单行纯备注（`wkf_service_request.remark`；非申请单行可空）。
      */
     @Schema(description = "申请单行纯备注")
@@ -390,6 +400,12 @@ public class NurseStationTreatmentLineDto {
     /** 合管组序号（从1起；未合管为null）。 */
     @Schema(description = "合管组序号（从1起；未合管为null）")
     private Integer specimenTubeMergeGroupNo;
+
+    /**
+     * 合管耗材对应的采血管颜色文案（如「紫」；来自合管配置耗材名，供门诊采血贴标记）。
+     */
+    @Schema(description = "采血管颜色文案（合管耗材）")
+    private String tubeColorText;
 
     /**
      * 医嘱优先级 code（DM-WKF-004；加急为 {@code EM}；采血贴印「急」用）。

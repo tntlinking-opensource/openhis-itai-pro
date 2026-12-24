@@ -31,6 +31,9 @@ public class MedicationDispenseReportSummaryRow {
     /** 药品类型 code；维度非类型时可为 null。 */
     private String categoryCode;
 
+    /** 患者主键；维度非患者时可为 null。 */
+    private Long patientId;
+
     /** 净数量：发药为正、退药为负的代数和。 */
     private BigDecimal netQuantity;
 

@@ -31,4 +31,11 @@ public interface RoleStaffScopeConstants {
 
     /** 管理病区（物理位置）。 */
     String NURSE_WARD_LOCATION = "NURSE_WARD_LOCATION";
+
+    /**
+     * 手麻科室（临床科室 org_id）。
+     * <p>麻醉师/巡回护士管辖患者范围；落库 {@code specialty_code=SURGERY_ANESTH_ORG}，
+     * 不参与登录科室同步（与出诊科室/工作科室区分）。</p>
+     */
+    String SURGERY_ANESTH_ORG = "SURGERY_ANESTH_ORG";
 }

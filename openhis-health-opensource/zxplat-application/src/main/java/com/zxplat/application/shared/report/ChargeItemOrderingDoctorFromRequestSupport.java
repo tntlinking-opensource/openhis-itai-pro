@@ -31,9 +31,10 @@ import java.util.Set;
 /**
  * 自三类 Request 批量解析收费明细的开单医生与开立时间（B.6.4：跨聚合读在 application）。
  *
- * <p>ChargeItem {@code enterer_*} 为收费人；开单医生仅取<strong>医生开立</strong>
- * （{@link GenerateSource#DOCTOR_PRESCRIPTION}）Request 的 {@code requester_id}/
- * {@code req_opened_time}。护士划价、自动滚费等非医生开立 Request <strong>不回填</strong>开单医生。</p>
+ * <p>ChargeItem {@code enterer_*} 为收费人；开单医生取临床开立类 Request 的 {@code requester_id}/
+ * {@code req_opened_time}：含 {@link GenerateSource#DOCTOR_PRESCRIPTION} 与
+ * {@link GenerateSource#HALF_REFUND_REOPEN}（半退自动重开须与线下医生重开同呈开单医生，BR-REF-007）。
+ * 护士划价、自动滚费等非临床开立 Request <strong>不回填</strong>开单医生。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -234,22 +235,22 @@ public class ChargeItemOrderingDoctorFromRequestSupport {
             Long serviceId = chargeItem.getServiceId();
             if (TableNameConstants.MED_MEDICATION_REQUEST.equals(normalized)) {
                 MedicationRequest request = medicationById.get(serviceId);
-                // 仅医生开立药嘱回填开单医生；划价/滚费等跳过
-                if (request != null && this.isDoctorPrescriptionSource(request.getGenerateSourceEnum())) {
+                // 医生开立或半退自动重开：回填开单医生；划价/滚费等跳过
+                if (request != null && this.isOrderingDoctorEligibleSource(request.getGenerateSourceEnum())) {
                     result.put(
                         chargeItem.getId(),
                         new OrderingDoctorAnchor(request.getRequesterId(), request.getReqOpenedTime()));
                 }
             } else if (TableNameConstants.WKF_SERVICE_REQUEST.equals(normalized)) {
                 ServiceRequestListModel request = serviceById.get(serviceId);
-                if (request != null && this.isDoctorPrescriptionSource(request.getGenerateSourceEnum())) {
+                if (request != null && this.isOrderingDoctorEligibleSource(request.getGenerateSourceEnum())) {
                     result.put(
                         chargeItem.getId(),
                         new OrderingDoctorAnchor(request.getRequesterId(), request.getReqOpenedTime()));
                 }
             } else if (TableNameConstants.WKF_DEVICE_REQUEST.equals(normalized)) {
                 DeviceRequestListModel request = deviceById.get(serviceId);
-                if (request != null && this.isDoctorPrescriptionSource(request.getGenerateSourceEnum())) {
+                if (request != null && this.isOrderingDoctorEligibleSource(request.getGenerateSourceEnum())) {
                     result.put(
                         chargeItem.getId(),
                         new OrderingDoctorAnchor(request.getRequesterId(), request.getReqOpenedTime()));
@@ -260,16 +261,21 @@ public class ChargeItemOrderingDoctorFromRequestSupport {
     }
 
     /**
-     * 是否医生开立来源（仅此来源回填开单医生）。
+     * 是否可回填开单医生的来源：医生开立，或半退自动重开（查询呈现须与线下医生重开一致）。
      *
      * @param generateSourceEnum Request {@code generate_source_enum}
-     * @return 医生开立时 true
+     * @return 可回填开单医生时 true
      */
-    private boolean isDoctorPrescriptionSource(String generateSourceEnum) {
+    private boolean isOrderingDoctorEligibleSource(String generateSourceEnum) {
         if (StringUtils.isEmpty(generateSourceEnum)) {
             return false;
         }
-        return GenerateSource.DOCTOR_PRESCRIPTION.getCode().equals(generateSourceEnum.trim());
+        String code = generateSourceEnum.trim();
+        if (GenerateSource.DOCTOR_PRESCRIPTION.getCode().equals(code)) {
+            return true;
+        }
+        // 半退重开 generate_source 可辨，但开单医生仍须展示（BR-REF-007 查询呈现与手开一致）
+        return GenerateSource.HALF_REFUND_REOPEN.getCode().equals(code);
     }
 
     /**

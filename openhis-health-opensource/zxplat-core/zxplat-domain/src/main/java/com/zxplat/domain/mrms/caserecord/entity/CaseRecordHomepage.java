@@ -89,7 +89,7 @@ public class CaseRecordHomepage extends BaseAuditedEntity {
     @Column(name = "prfs_code", length = 16)
     private String prfsCode;
 
-    /** 婚姻状况字典码（4401 mrg_stas，GB/T 2261.2）。 */
+    /** 婚姻状况字典码（病案首页纸表 1/2/3/4/9；4401 出站再映 mrg_stas）。 */
     @Column(name = "mrg_stas_code", length = 16)
     private String mrgStasCode;
 
@@ -560,32 +560,35 @@ public class CaseRecordHomepage extends BaseAuditedEntity {
     /**
      * 应用医生手工保存的标量字段，并标记字段来源为 manual。
      *
-     * @param command 保存命令（仅非 null 字段生效；可清空码字段传空白）
+     * <p>口径：页面带清空叉的字段须可反悔——传空串清空列；{@code null} 表示请求未带该键则跳过。
+     * 禁止「页面能叉掉、保存后库里仍是旧值」。</p>
+     *
+     * @param command 保存命令（可清空码/文本传空白；日期/整数非 null 才写）
      * @param sources 字段来源 Map
      */
     public void applyManualFields(HomepageSaveCommand command, Map<String, String> sources) {
         if (command == null) {
             return;
         }
-        markManualField(command.getPsnName(), "psn_name", sources, v -> this.psnName = v);
-        markManualField(command.getGendCode(), "gend_code", sources, v -> this.gendCode = v);
+        // 字符串标量一律可清空（与前端 clearable / 空串提交对齐）
+        applyClearableManualCode(command.getPsnName(), "psn_name", sources, v -> this.psnName = v);
+        applyClearableManualCode(command.getGendCode(), "gend_code", sources, v -> this.gendCode = v);
         if (command.getBrdy() != null) {
             this.brdy = command.getBrdy();
             sources.put("brdy", FieldFillSource.MANUAL.getCode());
         }
-        markManualField(command.getNtlyCode(), "ntly_code", sources, v -> this.ntlyCode = v);
-        markManualField(command.getNatyCode(), "naty_code", sources, v -> this.natyCode = v);
-        markManualField(command.getCertno(), "certno", sources, v -> this.certno = v);
-        markManualField(command.getPrfsCode(), "prfs_code", sources, v -> this.prfsCode = v);
-        markManualField(command.getMrgStasCode(), "mrg_stas_code", sources, v -> this.mrgStasCode = v);
-        markManualField(command.getCurrAddr(), "curr_addr", sources, v -> this.currAddr = v);
-        markManualField(command.getPsnTel(), "psn_tel", sources, v -> this.psnTel = v);
-        markManualField(command.getConerName(), "coner_name", sources, v -> this.conerName = v);
-        markManualField(command.getConerTel(), "coner_tel", sources, v -> this.conerTel = v);
-        markManualField(command.getConerRltsCode(), "coner_rlts_code", sources, v -> this.conerRltsCode = v);
-        markManualField(command.getConerAddr(), "coner_addr", sources, v -> this.conerAddr = v);
-        markManualField(command.getTrtTypeCode(), "trt_type_code", sources, v -> this.trtTypeCode = v);
-        // 中医信息五字段：空白字串清空列并去掉 manual 锁，便于院点改选
+        applyClearableManualCode(command.getNtlyCode(), "ntly_code", sources, v -> this.ntlyCode = v);
+        applyClearableManualCode(command.getNatyCode(), "naty_code", sources, v -> this.natyCode = v);
+        applyClearableManualCode(command.getCertno(), "certno", sources, v -> this.certno = v);
+        applyClearableManualCode(command.getPrfsCode(), "prfs_code", sources, v -> this.prfsCode = v);
+        applyClearableManualCode(command.getMrgStasCode(), "mrg_stas_code", sources, v -> this.mrgStasCode = v);
+        applyClearableManualCode(command.getCurrAddr(), "curr_addr", sources, v -> this.currAddr = v);
+        applyClearableManualCode(command.getPsnTel(), "psn_tel", sources, v -> this.psnTel = v);
+        applyClearableManualCode(command.getConerName(), "coner_name", sources, v -> this.conerName = v);
+        applyClearableManualCode(command.getConerTel(), "coner_tel", sources, v -> this.conerTel = v);
+        applyClearableManualCode(command.getConerRltsCode(), "coner_rlts_code", sources, v -> this.conerRltsCode = v);
+        applyClearableManualCode(command.getConerAddr(), "coner_addr", sources, v -> this.conerAddr = v);
+        applyClearableManualCode(command.getTrtTypeCode(), "trt_type_code", sources, v -> this.trtTypeCode = v);
         applyClearableManualCode(command.getClinicalPathCode(), "clinical_path_code", sources, v -> this.clinicalPathCode = v);
         applyClearableManualCode(command.getTcmPrepCode(), "tcm_prep_code", sources, v -> this.tcmPrepCode = v);
         applyClearableManualCode(command.getTcmDeviceCode(), "tcm_device_code", sources, v -> this.tcmDeviceCode = v);
@@ -608,39 +611,32 @@ public class CaseRecordHomepage extends BaseAuditedEntity {
             this.lv3NurscareDays = command.getLv3NurscareDays();
             sources.put("lv3_nurscare_days", FieldFillSource.MANUAL.getCode());
         }
-        markManualField(command.getOtpWmDise(), "otp_wm_dise", sources, v -> this.otpWmDise = v);
-        markManualField(command.getWmDiseCode(), "wm_dise_code", sources, v -> this.wmDiseCode = v);
-        markManualField(command.getOtpTcmDise(), "otp_tcm_dise", sources, v -> this.otpTcmDise = v);
-        markManualField(command.getTcmDiseCode(), "tcm_dise_code", sources, v -> this.tcmDiseCode = v);
-        markManualField(
+        applyClearableManualCode(command.getOtpWmDise(), "otp_wm_dise", sources, v -> this.otpWmDise = v);
+        applyClearableManualCode(command.getWmDiseCode(), "wm_dise_code", sources, v -> this.wmDiseCode = v);
+        applyClearableManualCode(command.getOtpTcmDise(), "otp_tcm_dise", sources, v -> this.otpTcmDise = v);
+        applyClearableManualCode(command.getTcmDiseCode(), "tcm_dise_code", sources, v -> this.tcmDiseCode = v);
+        applyClearableManualCode(
                 command.getBrnDamgBfadmComaDura(),
                 "brn_damg_bfadm_coma_dura",
                 sources,
                 v -> this.brnDamgBfadmComaDura = v);
-        markManualField(
+        applyClearableManualCode(
                 command.getBrnDamgAfadmComaDura(),
                 "brn_damg_afadm_coma_dura",
                 sources,
                 v -> this.brnDamgAfadmComaDura = v);
-        markManualField(command.getVentUsedDura(), "vent_used_dura", sources, v -> this.ventUsedDura = v);
-        markManualField(command.getIptNo(), "ipt_no", sources, v -> this.iptNo = v);
-        // 入院途径：空白不落 manual 空锁，避免打开页无法从就诊 in_way 回填
-        if (command.getAdmWayCode() != null) {
-            if (command.getAdmWayCode().isBlank()) {
-                this.admWayCode = null;
-                sources.remove("adm_way_code");
-            } else {
-                markManualField(command.getAdmWayCode(), "adm_way_code", sources, v -> this.admWayCode = v);
-            }
-        }
-        markManualField(command.getAdmCatyCode(), "adm_caty_code", sources, v -> this.admCatyCode = v);
-        markManualField(command.getAdmCatyName(), "adm_caty_name", sources, v -> this.admCatyName = v);
+        applyClearableManualCode(command.getVentUsedDura(), "vent_used_dura", sources, v -> this.ventUsedDura = v);
+        applyClearableManualCode(command.getIptNo(), "ipt_no", sources, v -> this.iptNo = v);
+        // 入院途径：空白清空且去掉 manual 锁，便于再次从就诊 in_way 自动回填
+        applyClearableManualCode(command.getAdmWayCode(), "adm_way_code", sources, v -> this.admWayCode = v);
+        applyClearableManualCode(command.getAdmCatyCode(), "adm_caty_code", sources, v -> this.admCatyCode = v);
+        applyClearableManualCode(command.getAdmCatyName(), "adm_caty_name", sources, v -> this.admCatyName = v);
         if (command.getAdmTime() != null) {
             this.admTime = command.getAdmTime();
             sources.put("adm_time", FieldFillSource.MANUAL.getCode());
         }
-        markManualField(command.getDscgCatyCode(), "dscg_caty_code", sources, v -> this.dscgCatyCode = v);
-        markManualField(command.getDscgCatyName(), "dscg_caty_name", sources, v -> this.dscgCatyName = v);
+        applyClearableManualCode(command.getDscgCatyCode(), "dscg_caty_code", sources, v -> this.dscgCatyCode = v);
+        applyClearableManualCode(command.getDscgCatyName(), "dscg_caty_name", sources, v -> this.dscgCatyName = v);
         if (command.getDscgTime() != null) {
             this.dscgTime = command.getDscgTime();
             sources.put("dscg_time", FieldFillSource.MANUAL.getCode());
@@ -649,17 +645,17 @@ public class CaseRecordHomepage extends BaseAuditedEntity {
             this.iptDays = command.getIptDays();
             sources.put("ipt_days", FieldFillSource.MANUAL.getCode());
         }
-        markManualField(
+        applyClearableManualCode(
                 command.getTransferDeptSummary(),
                 "transfer_dept_summary",
                 sources,
                 v -> this.transferDeptSummary = v);
-        markManualField(command.getDscgWayCode(), "dscg_way_code", sources, v -> this.dscgWayCode = v);
-        markManualField(command.getDeptDirectorName(), "dept_director_name", sources, v -> this.deptDirectorName = v);
-        markManualField(command.getChfdrName(), "chfdr_name", sources, v -> this.chfdrName = v);
-        markManualField(command.getAtddrName(), "atddr_name", sources, v -> this.atddrName = v);
-        markManualField(command.getIptDrName(), "ipt_dr_name", sources, v -> this.iptDrName = v);
-        markManualField(command.getRespNursName(), "resp_nurs_name", sources, v -> this.respNursName = v);
+        applyClearableManualCode(command.getDscgWayCode(), "dscg_way_code", sources, v -> this.dscgWayCode = v);
+        applyClearableManualCode(command.getDeptDirectorName(), "dept_director_name", sources, v -> this.deptDirectorName = v);
+        applyClearableManualCode(command.getChfdrName(), "chfdr_name", sources, v -> this.chfdrName = v);
+        applyClearableManualCode(command.getAtddrName(), "atddr_name", sources, v -> this.atddrName = v);
+        applyClearableManualCode(command.getIptDrName(), "ipt_dr_name", sources, v -> this.iptDrName = v);
+        applyClearableManualCode(command.getRespNursName(), "resp_nurs_name", sources, v -> this.respNursName = v);
         // V20 升列：可清空码/文本与 Integer/LocalDate；*Codes 列表落斜杠拼接字符串
         applyClearableManualCode(command.getPayWayCode(), "pay_way_code", sources, v -> this.payWayCode = v);
         applyClearableManualCode(command.getHealthCardNo(), "health_card_no", sources, v -> this.healthCardNo = v);
@@ -823,10 +819,67 @@ public class CaseRecordHomepage extends BaseAuditedEntity {
     /**
      * 校验首页是否满足提交条件（不含主档状态，由 {@link CaseRecord} 负责）。
      *
-     * @param diagnoses 当前有效诊断行
+     * @param diagnoses  当前有效诊断行
+     * @param procedures 当前有效手术行；可空（空则跳过手术行必填）
      */
-    public void assertReadyToSubmit(List<HomepageDiagnosis> diagnoses) {
-        List<String> errors = listSubmitValidationErrors(diagnoses);
+    public void assertReadyToSubmit(List<HomepageDiagnosis> diagnoses, List<HomepageProcedure> procedures) {
+        List<String> errors = listSubmitValidationErrors(diagnoses, procedures);
+        if (!errors.isEmpty()) {
+            throw new BusinessException(
+                    MrmsErrorCodes.HOMEPAGE_SUBMIT_VALIDATION,
+                    String.join("；", errors));
+        }
+    }
+
+    /**
+     * 保存期业务必填校验（诊断+手术全量）。
+     *
+     * <p>对照《病案首页必填项目列表》《病历书写基本规范》及院内填报口径。
+     * 含入院/出院已填行的确诊时间（{@code BR-MRMS-HP-FILL-005}）。
+     * 诊断/手术保存不校住院信息标量；住院信息章另走 {@link #assertInpatientFillForSave}；
+     * 提交归档另走 {@link #assertReadyToSubmit}。
+     * 分章保存请用 {@link #assertBusinessFillForSave(List, List, boolean, boolean, boolean)}。</p>
+     *
+     * @param diagnoses                     本次保存诊断行
+     * @param procedures                    本次保存手术行
+     * @param requireDischargeMainDiagnosis 是否强制出院主诊断（待出院/已出院轨）
+     */
+    public void assertBusinessFillForSave(
+            List<HomepageDiagnosis> diagnoses,
+            List<HomepageProcedure> procedures,
+            boolean requireDischargeMainDiagnosis) {
+        this.assertBusinessFillForSave(
+                diagnoses, procedures, requireDischargeMainDiagnosis, true, true);
+    }
+
+    /**
+     * 保存期业务必填校验（可按章开关诊断/手术）。
+     *
+     * <p>分章保存：仅打开对应开关；顶栏「保存」/全部保存两侧均开；
+     * 附页/重症/输血两侧均关。住院信息章标量见 {@link #assertInpatientFillForSave}。</p>
+     *
+     * @param diagnoses                     本次保存诊断行
+     * @param procedures                    本次保存手术行
+     * @param requireDischargeMainDiagnosis 是否强制出院主诊断（待出院/已出院轨；仅诊断开关开启时生效）
+     * @param checkDiagnosis                是否校门急诊/诊断成对/病情/病理损伤/出院主诊
+     * @param checkProcedure                是否校主手术与手术规范字段
+     */
+    public void assertBusinessFillForSave(
+            List<HomepageDiagnosis> diagnoses,
+            List<HomepageProcedure> procedures,
+            boolean requireDischargeMainDiagnosis,
+            boolean checkDiagnosis,
+            boolean checkProcedure) {
+        // 两章都不校：住院信息等分章直接放行
+        if (!checkDiagnosis && !checkProcedure) {
+            return;
+        }
+        List<String> errors = listBusinessFillValidationErrors(
+                diagnoses,
+                procedures,
+                requireDischargeMainDiagnosis,
+                checkDiagnosis,
+                checkProcedure);
         if (!errors.isEmpty()) {
             throw new BusinessException(
                     MrmsErrorCodes.HOMEPAGE_SUBMIT_VALIDATION,
@@ -841,59 +894,537 @@ public class CaseRecordHomepage extends BaseAuditedEntity {
      * @return 错误描述列表；无问题时为空
      */
     public List<String> listSubmitValidationErrors(List<HomepageDiagnosis> diagnoses) {
+        return listSubmitValidationErrors(diagnoses, null);
+    }
+
+    /**
+     * 收集首页提交校验错误（含手术行规范字段；质控/归档复用）。
+     *
+     * @param diagnoses  当前有效诊断行
+     * @param procedures 当前有效手术行；可空
+     * @return 错误描述列表；无问题时为空
+     */
+    public List<String> listSubmitValidationErrors(
+            List<HomepageDiagnosis> diagnoses, List<HomepageProcedure> procedures) {
         List<String> errors = new ArrayList<>();
         // 冻结首页不可提交
         if (Boolean.TRUE.equals(frozen)) {
             errors.add("首页已冻结不可提交");
         }
-        // Wave1 必填标量（4401 提交前置）
+        // Wave1 + 4101A 首页同源标量（提交归档强制出院过程字段；BR-MRMS-HP-INP-001）
+        appendInpatientSectionRequiredErrors(errors, true);
+        // 质控日期不得早于出院日（两侧皆填才校；BR-MRMS-HP-QLT-001）
+        appendQltctrlDateNotBeforeDischargeError(errors);
+        // 提交归档一律要求出院主诊 + 门急诊/病情/手术规范字段
+        appendBusinessFillErrors(errors, diagnoses, procedures, true);
+        return errors;
+    }
+
+    /**
+     * 保存期：住院信息章必填（Wave1 身份/入出院/离院/医师 + 4101A 首页同源项）。
+     *
+     * <p>对齐提交归档 Wave1 与结算上传本地校验中可在首页填报的字段
+     * （入院途径、国籍、职业、婚姻、护理四天、联系人条件必填），避免拖到一键上传才爆。
+     * 出院时间/离院方式：仅出院医嘱已校对（或提交归档强制）才必填；开立未校对不拦。
+     * **BR-MRMS-HP-INP-001**。</p>
+     *
+     * @param requireDischargeProcessFields 为 true 时强制出院时间与离院方式
+     * @throws BusinessException 本章必填未齐
+     */
+    public void assertInpatientFillForSave(boolean requireDischargeProcessFields) {
+        List<String> errors = new ArrayList<>();
+        appendInpatientSectionRequiredErrors(errors, requireDischargeProcessFields);
+        // 质控日相对出院日：住院信息章含出院日，与 QLT-001 同校
+        appendQltctrlDateNotBeforeDischargeError(errors);
+        if (!errors.isEmpty()) {
+            throw new BusinessException(
+                    MrmsErrorCodes.HOMEPAGE_SUBMIT_VALIDATION,
+                    String.join("；", errors));
+        }
+    }
+
+    /**
+     * 追加住院信息章必填错误（身份/入出院/离院/医师 + 国籍职业婚姻护理 + 联系人条件）。
+     *
+     * <p>入院/出院科别：编码或名称任一有值即过（与前端提交预检同口径）。
+     * 护理四天：null 拒、0 放行（与 4101A 可解析数字同口径）。
+     * 婚姻对齐卫统 N041 必填；住院登记可空，首页保存本章/总保存再拦。
+     * 出院时间/离院方式：{@code requireDischargeProcessFields=false}（在院、出院嘱未校对）跳过必填；
+     * 两侧皆填时仍校先后序。</p>
+     *
+     * @param errors                          错误收集
+     * @param requireDischargeProcessFields   是否强制出院时间与离院方式
+     */
+    private void appendInpatientSectionRequiredErrors(
+            List<String> errors, boolean requireDischargeProcessFields) {
+        // Wave1 身份
         validateRequired(errors, "姓名", psnName);
         validateRequired(errors, "性别", gendCode);
         if (brdy == null) {
             errors.add("出生日期不能为空");
         }
         validateRequired(errors, "证件号", certno);
+        // Wave1 住院过程（入院侧始终必填）
         validateRequired(errors, "住院号", iptNo);
         validateRequired(errors, "入院途径", admWayCode);
-        validateRequired(errors, "入院科别", admCatyCode);
+        // 科别：码或名有一即可（UI 可只显名称）
+        if (trimToNull(admCatyCode) == null && trimToNull(admCatyName) == null) {
+            errors.add("入院科别不能为空");
+        }
         if (admTime == null) {
             errors.add("入院时间不能为空");
         }
-        validateRequired(errors, "出院科别", dscgCatyCode);
-        if (dscgTime == null) {
-            errors.add("出院时间不能为空");
+        if (trimToNull(dscgCatyCode) == null && trimToNull(dscgCatyName) == null) {
+            errors.add("出院科别不能为空");
+        }
+        // 出院过程：仅校对完出院医嘱（或提交归档）才强制；开立未校对不拦保存
+        if (requireDischargeProcessFields) {
+            if (dscgTime == null) {
+                errors.add("出院时间不能为空");
+            }
+            validateRequired(errors, "离院方式", dscgWayCode);
         }
         if (iptDays == null) {
             errors.add("住院天数不能为空");
         }
-        validateRequired(errors, "离院方式", dscgWayCode);
+        // Wave1 医护签名栏
         validateRequired(errors, "主任/副主任医师", chfdrName);
         validateRequired(errors, "主治医师", atddrName);
         validateRequired(errors, "住院医师", iptDrName);
-        // 出入院时间逻辑校验
+        // 出入院时间逻辑：两侧皆填才校先后（在院未填出院时间不触发）
         if (admTime != null && dscgTime != null && dscgTime.isBefore(admTime)) {
             errors.add("出院时间不能早于入院时间");
         }
-        validateDischargeMainDiagnosis(errors, diagnoses);
+        // 4101A / 卫统同源：国籍/职业/婚姻空则拒（登记可空，首页保存拦）
+        validateRequired(errors, "国籍", ntlyCode);
+        validateRequired(errors, "职业", prfsCode);
+        validateRequired(errors, "婚姻", mrgStasCode);
+        // 4101A：护理四天须可解析（含 0）；首页 Integer 空即缺
+        if (spgaNurscareDays == null
+                || lv1NurscareDays == null
+                || scdNurscareDays == null
+                || lv3NurscareDays == null) {
+            errors.add("护理天数未填写完全（特级/一级/二级/三级）");
+        }
+        // 4101A：有联系人姓名则关系/地址/电话必填
+        if (trimToNull(conerName) != null) {
+            validateRequired(errors, "联系人关系", conerRltsCode);
+            validateRequired(errors, "联系人地址", conerAddr);
+            validateRequired(errors, "联系人电话", conerTel);
+        }
+    }
+
+    /**
+     * 保存期：质控日期不得早于出院日期（两侧皆填才校）。
+     *
+     * <p>对照住院信息/附页填报口径；出院取 {@code dscgTime} 的日历日与 {@code qltctrlDate} 比较。
+     * **BR-MRMS-HP-QLT-001**。</p>
+     *
+     * @throws BusinessException 质控日早于出院日
+     */
+    public void assertQltctrlDateNotBeforeDischarge() {
+        List<String> errors = new ArrayList<>();
+        appendQltctrlDateNotBeforeDischargeError(errors);
+        if (!errors.isEmpty()) {
+            throw new BusinessException(
+                    MrmsErrorCodes.HOMEPAGE_SUBMIT_VALIDATION,
+                    String.join("；", errors));
+        }
+    }
+
+    /**
+     * 追加质控日期相对出院日错误（两侧皆空或一侧空则跳过）。
+     *
+     * @param errors 错误收集
+     */
+    private void appendQltctrlDateNotBeforeDischargeError(List<String> errors) {
+        // 未填质控日或出院时间：不强制本规则
+        if (qltctrlDate == null || dscgTime == null) {
+            return;
+        }
+        // 质控日按日历日；出院时刻取当日，早于出院日则拒
+        if (qltctrlDate.isBefore(dscgTime.toLocalDate())) {
+            errors.add("质控日期不能早于出院日期");
+        }
+    }
+
+    /**
+     * 收集保存期业务必填错误（诊断+手术全量；不含 Wave1 身份/入出院标量）。
+     *
+     * @param diagnoses                     诊断行
+     * @param procedures                    手术行
+     * @param requireDischargeMainDiagnosis 是否强制出院主诊断
+     * @return 错误列表
+     */
+    public List<String> listBusinessFillValidationErrors(
+            List<HomepageDiagnosis> diagnoses,
+            List<HomepageProcedure> procedures,
+            boolean requireDischargeMainDiagnosis) {
+        return listBusinessFillValidationErrors(
+                diagnoses, procedures, requireDischargeMainDiagnosis, true, true);
+    }
+
+    /**
+     * 收集保存期业务必填错误（可按章开关）。
+     *
+     * @param diagnoses                     诊断行
+     * @param procedures                    手术行
+     * @param requireDischargeMainDiagnosis 是否强制出院主诊断
+     * @param checkDiagnosis                是否校诊断章规则
+     * @param checkProcedure                是否校手术章规则
+     * @return 错误列表
+     */
+    public List<String> listBusinessFillValidationErrors(
+            List<HomepageDiagnosis> diagnoses,
+            List<HomepageProcedure> procedures,
+            boolean requireDischargeMainDiagnosis,
+            boolean checkDiagnosis,
+            boolean checkProcedure) {
+        List<String> errors = new ArrayList<>();
+        appendBusinessFillErrors(
+                errors,
+                diagnoses,
+                procedures,
+                requireDischargeMainDiagnosis,
+                checkDiagnosis,
+                checkProcedure);
         return errors;
     }
 
     /**
-     * 出院主诊断校验：须存在编码非空的 DISCHARGE_MAIN，且 maindiag_flag=1 至多一条。
+     * 追加诊断+手术业务必填错误（不含住院信息/附页标量；可按章开关）。
      *
-     * @param errors    错误收集列表
-     * @param diagnoses 当前有效诊断行
+     * @param errors                        错误收集
+     * @param diagnoses                     诊断行
+     * @param procedures                    手术行
+     * @param requireDischargeMainDiagnosis 是否强制出院主诊断
+     * @param checkDiagnosis                是否校诊断章
+     * @param checkProcedure                是否校手术章
      */
-    private void validateDischargeMainDiagnosis(List<String> errors, List<HomepageDiagnosis> diagnoses) {
+    private void appendBusinessFillErrors(
+            List<String> errors,
+            List<HomepageDiagnosis> diagnoses,
+            List<HomepageProcedure> procedures,
+            boolean requireDischargeMainDiagnosis) {
+        appendBusinessFillErrors(
+                errors, diagnoses, procedures, requireDischargeMainDiagnosis, true, true);
+    }
+
+    /**
+     * 追加诊断+手术业务必填错误（可按章开关）。
+     *
+     * @param errors                        错误收集
+     * @param diagnoses                     诊断行
+     * @param procedures                    手术行
+     * @param requireDischargeMainDiagnosis 是否强制出院主诊断
+     * @param checkDiagnosis                是否校诊断章
+     * @param checkProcedure                是否校手术章
+     */
+    private void appendBusinessFillErrors(
+            List<String> errors,
+            List<HomepageDiagnosis> diagnoses,
+            List<HomepageProcedure> procedures,
+            boolean requireDischargeMainDiagnosis,
+            boolean checkDiagnosis,
+            boolean checkProcedure) {
+        // 诊断章：门急诊 / 成对码名 / 确诊时间 / 出院病情 / 病理损伤 / 出院主诊
+        if (checkDiagnosis) {
+            validateOutpatientDiagnosis(errors);
+            validateDiagnosisCodeNamePairs(errors, diagnoses);
+            // 有入院/出院诊断内容则确诊时间必填（病理/损伤无确诊列，不校）
+            validateAdmissionDischargeConfirmTimes(errors, diagnoses);
+            validateDischargeDiagnosisConditionCodes(errors, diagnoses);
+            validatePathologyAndInjuryPairs(errors, diagnoses);
+            // 有其他出院诊断却无主诊：诊断章/全量保存均拦；待出院轨另强制主诊
+            validateDischargeMainDiagnosis(errors, diagnoses, requireDischargeMainDiagnosis);
+        }
+        // 手术章：主手术唯一 + 级别/切口愈合/麻醉
+        if (checkProcedure) {
+            validateProcedureNormativeFields(errors, procedures);
+        }
+    }
+
+    /**
+     * 门（急）诊诊断：西医与中医至少填写一项（名称或编码）。
+     *
+     * @param errors 错误收集
+     */
+    private void validateOutpatientDiagnosis(List<String> errors) {
+        boolean hasWestern =
+                trimToNull(otpWmDise) != null || trimToNull(wmDiseCode) != null;
+        boolean hasTcm =
+                trimToNull(otpTcmDise) != null || trimToNull(tcmDiseCode) != null;
+        // 两侧皆空则拒绝保存/提交
+        if (!hasWestern && !hasTcm) {
+            errors.add("门（急）诊诊断西医、中医至少填写一项");
+        }
+    }
+
+    /**
+     * 入院/出院诊断确诊时间：已填编码或名称的行须有 {@code confirm_time}。
+     *
+     * <p>与 UI 确诊时间列同口径（入院/出院有列；病理/损伤 special 无列故不校）。
+     * 空行跳过。**BR-MRMS-HP-FILL-005**。</p>
+     *
+     * @param errors    错误收集
+     * @param diagnoses 诊断行
+     */
+    private void validateAdmissionDischargeConfirmTimes(
+            List<String> errors, List<HomepageDiagnosis> diagnoses) {
         if (diagnoses == null || diagnoses.isEmpty()) {
-            errors.add("出院主诊断编码不能为空");
+            return;
+        }
+        int admissionIndex = 0;
+        int dischargeIndex = 0;
+        for (HomepageDiagnosis row : diagnoses) {
+            // 跳过空槽与无实质内容行
+            if (row == null || !isFilledDiagnosisRow(row)) {
+                continue;
+            }
+            String type = trimToNull(row.getDiagTypeCode());
+            boolean admission = HomepageDiagType.ADMISSION_MAIN.getCode().equals(type)
+                    || HomepageDiagType.ADMISSION_OTHER.getCode().equals(type);
+            boolean discharge = HomepageDiagType.DISCHARGE_MAIN.getCode().equals(type)
+                    || HomepageDiagType.DISCHARGE_OTHER.getCode().equals(type);
+            // 仅入院/出院有确诊时间列
+            if (!admission && !discharge) {
+                continue;
+            }
+            String label;
+            if (admission) {
+                admissionIndex = admissionIndex + 1;
+                label = "入院诊断第" + admissionIndex + "行";
+            } else {
+                dischargeIndex = dischargeIndex + 1;
+                label = "出院诊断第" + dischargeIndex + "行";
+            }
+            // 有诊断内容则确诊时间必填
+            if (row.getConfirmTime() == null) {
+                errors.add(label + "确诊时间不能为空");
+            }
+        }
+    }
+
+    /**
+     * 出院诊断行病情：已填编码/名称的出院行，「入院病情」与「病情(转归)」必填。
+     *
+     * <p>有出院诊断才校、无行不校；与「待出院必须有出院主诊」门禁分离。
+     * 入院诊断病情本轮不校。</p>
+     *
+     * @param errors    错误收集
+     * @param diagnoses 诊断行
+     */
+    private void validateDischargeDiagnosisConditionCodes(
+            List<String> errors, List<HomepageDiagnosis> diagnoses) {
+        if (diagnoses == null || diagnoses.isEmpty()) {
+            return;
+        }
+        int dischargeIndex = 0;
+        for (HomepageDiagnosis row : diagnoses) {
+            // 跳过空槽
+            if (row == null) {
+                continue;
+            }
+            // 无编码且无名称视为空行，不强制病情
+            if (!isFilledDiagnosisRow(row)) {
+                continue;
+            }
+            String type = trimToNull(row.getDiagTypeCode());
+            // 仅出院诊断行：国标「入院病情」+ 结算清单「病情/转归」
+            if (!HomepageDiagType.DISCHARGE_MAIN.getCode().equals(type)
+                    && !HomepageDiagType.DISCHARGE_OTHER.getCode().equals(type)) {
+                continue;
+            }
+            dischargeIndex = dischargeIndex + 1;
+            if (trimToNull(row.getAdmCondCode()) == null) {
+                errors.add("出院诊断第" + dischargeIndex + "行入院病情不能为空");
+            }
+            if (trimToNull(row.getOutIllStatusCode()) == null) {
+                errors.add("出院诊断第" + dischargeIndex + "行病情不能为空");
+            }
+        }
+    }
+
+    /**
+     * 已填诊断行（入院/出院）编码与名称成对。
+     *
+     * <p>病理/损伤另走 {@link #validatePathologyAndInjuryPairs}；空行跳过。</p>
+     *
+     * @param errors    错误收集
+     * @param diagnoses 诊断行
+     */
+    private void validateDiagnosisCodeNamePairs(List<String> errors, List<HomepageDiagnosis> diagnoses) {
+        if (diagnoses == null || diagnoses.isEmpty()) {
+            return;
+        }
+        int admissionIndex = 0;
+        int dischargeIndex = 0;
+        for (HomepageDiagnosis row : diagnoses) {
+            if (row == null || !isFilledDiagnosisRow(row)) {
+                continue;
+            }
+            String type = trimToNull(row.getDiagTypeCode());
+            boolean admission = HomepageDiagType.ADMISSION_MAIN.getCode().equals(type)
+                    || HomepageDiagType.ADMISSION_OTHER.getCode().equals(type);
+            boolean discharge = HomepageDiagType.DISCHARGE_MAIN.getCode().equals(type)
+                    || HomepageDiagType.DISCHARGE_OTHER.getCode().equals(type);
+            // 仅入院/出院诊断表；底栏病理损伤另校
+            if (!admission && !discharge) {
+                continue;
+            }
+            String label;
+            if (admission) {
+                admissionIndex = admissionIndex + 1;
+                label = "入院诊断第" + admissionIndex + "行";
+            } else {
+                dischargeIndex = dischargeIndex + 1;
+                label = "出院诊断第" + dischargeIndex + "行";
+            }
+            if (trimToNull(row.getDiagCode()) == null) {
+                errors.add(label + "诊断编码不能为空");
+            }
+            if (trimToNull(row.getDiagName()) == null) {
+                errors.add(label + "诊断名称不能为空");
+            }
+        }
+    }
+
+    /**
+     * 病理/损伤条件必填。
+     *
+     * <p>病理：编码<strong>非</strong>必填（自由文本可无码）；仅当已选编码时名称必填。
+     * 损伤：编码与名称仍须成对。触发依赖 {@link HomepageDiagType}，禁止按名称模糊匹配。</p>
+     *
+     * @param errors    错误收集
+     * @param diagnoses 诊断行
+     */
+    private void validatePathologyAndInjuryPairs(List<String> errors, List<HomepageDiagnosis> diagnoses) {
+        if (diagnoses == null || diagnoses.isEmpty()) {
+            return;
+        }
+        int pathologyIndex = 0;
+        for (HomepageDiagnosis row : diagnoses) {
+            if (row == null || !isFilledDiagnosisRow(row)) {
+                continue;
+            }
+            String type = trimToNull(row.getDiagTypeCode());
+            // 病理：编码可不填；有码无名称才拦
+            if (HomepageDiagType.PATHOLOGY.getCode().equals(type)) {
+                pathologyIndex = pathologyIndex + 1;
+                if (trimToNull(row.getDiagCode()) != null
+                        && trimToNull(row.getDiagName()) == null) {
+                    errors.add("病理诊断第" + pathologyIndex + "行名称不能为空");
+                }
+                continue;
+            }
+            // 损伤：有内容则编码+名称成对
+            if (HomepageDiagType.INJURY_POISON.getCode().equals(type)) {
+                if (trimToNull(row.getDiagCode()) == null) {
+                    errors.add("损伤中毒外部原因编码不能为空");
+                }
+                if (trimToNull(row.getDiagName()) == null) {
+                    errors.add("损伤中毒外部原因名称不能为空");
+                }
+            }
+        }
+    }
+
+    /**
+     * 手术行规范字段：有术式时须唯一主手术，且级别/切口愈合/麻醉必填。
+     *
+     * <p>切口愈合等级按《病案首页填写说明》为组合码（医保 {@code sinc_heal_lv_code}）；
+     * 落库以 {@code heal_grade_code} 为准，兼容仅写 {@code oprn_incision_code} 的历史行。
+     * 无术式行不强制主手术。</p>
+     *
+     * @param errors     错误收集
+     * @param procedures 手术行；可空则跳过
+     */
+    private void validateProcedureNormativeFields(List<String> errors, List<HomepageProcedure> procedures) {
+        if (procedures == null || procedures.isEmpty()) {
+            return;
+        }
+        int rowIndex = 0;
+        int mainCount = 0;
+        for (HomepageProcedure row : procedures) {
+            // 跳过空槽
+            if (row == null) {
+                continue;
+            }
+            // 无术式码且无名称视为空行
+            if (trimToNull(row.getOprnOprtCode()) == null && trimToNull(row.getOprnOprtName()) == null) {
+                continue;
+            }
+            rowIndex = rowIndex + 1;
+            if ("1".equals(trimToNull(row.getMainOprnFlag()))) {
+                mainCount = mainCount + 1;
+            }
+            if (trimToNull(row.getOprnLevelCode()) == null) {
+                errors.add("手术第" + rowIndex + "行手术级别不能为空");
+            }
+            String healCode = trimToNull(row.getHealGradeCode());
+            // 历史双列同码：愈合空时回落切口列
+            if (healCode == null) {
+                healCode = trimToNull(row.getOprnIncisionCode());
+            }
+            if (healCode == null) {
+                errors.add("手术第" + rowIndex + "行切口愈合等级不能为空");
+            }
+            if (trimToNull(row.getAnstWayCode()) == null) {
+                errors.add("手术第" + rowIndex + "行麻醉方式不能为空");
+            }
+        }
+        // 有术式行：必须且仅能一条主手术
+        if (rowIndex > 0 && mainCount == 0) {
+            errors.add("有手术时必须指定一条主手术");
+        }
+        if (mainCount > 1) {
+            errors.add("主手术只能有一条");
+        }
+    }
+
+    /**
+     * 诊断行是否已填编码或名称。
+     *
+     * @param row 诊断行
+     * @return true 表示有实质诊断内容
+     */
+    private boolean isFilledDiagnosisRow(HomepageDiagnosis row) {
+        return trimToNull(row.getDiagCode()) != null || trimToNull(row.getDiagName()) != null;
+    }
+
+    /**
+     * 出院主诊断校验。
+     *
+     * <p>有出院其他诊断（编码或名称）却无主诊编码 → 提示不可仅选其他诊断（诊断章/全量保存均生效）。
+     * {@code requireAlways} 为 true（待出院/已出院轨或提交归档）时，无主诊亦拦截。
+     * {@code maindiag_flag=1} 至多一条。</p>
+     *
+     * @param errors         错误收集列表
+     * @param diagnoses      当前有效诊断行
+     * @param requireAlways  是否无条件强制出院主诊
+     */
+    private void validateDischargeMainDiagnosis(
+            List<String> errors, List<HomepageDiagnosis> diagnoses, boolean requireAlways) {
+        if (diagnoses == null || diagnoses.isEmpty()) {
+            if (requireAlways) {
+                errors.add("出院主诊断编码不能为空");
+            }
             return;
         }
         boolean hasMainDischarge = false;
+        boolean hasOtherDischarge = false;
         int mainDischargeCount = 0;
-        // 出院主诊断须唯一且编码非空
+        // 扫描出院主诊 / 其他诊
         for (HomepageDiagnosis row : diagnoses) {
-            if (!HomepageDiagType.DISCHARGE_MAIN.getCode().equals(row.getDiagTypeCode())) {
+            if (row == null || !isFilledDiagnosisRow(row)) {
+                continue;
+            }
+            String type = trimToNull(row.getDiagTypeCode());
+            if (HomepageDiagType.DISCHARGE_OTHER.getCode().equals(type)) {
+                hasOtherDischarge = true;
+                continue;
+            }
+            if (!HomepageDiagType.DISCHARGE_MAIN.getCode().equals(type)) {
                 continue;
             }
             if (trimToNull(row.getDiagCode()) != null) {
@@ -904,9 +1435,13 @@ public class CaseRecordHomepage extends BaseAuditedEntity {
             }
         }
         if (!hasMainDischarge) {
-            errors.add("出院主诊断编码不能为空");
+            if (hasOtherDischarge) {
+                errors.add("请填写出院主诊断，不可仅选择其他诊断");
+            } else if (requireAlways) {
+                errors.add("出院主诊断编码不能为空");
+            }
         }
-        if (mainDischargeCount > 1) {
+        if ((requireAlways || hasOtherDischarge) && mainDischargeCount > 1) {
             errors.add("出院主诊断只能有一条");
         }
     }

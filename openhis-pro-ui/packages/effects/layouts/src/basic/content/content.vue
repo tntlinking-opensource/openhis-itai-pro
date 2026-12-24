@@ -22,19 +22,18 @@ const currentRoute = useRoute();
 
 const { getCachedTabs, getExcludeCachedTabs, renderRouteView } = storeToRefs(tabbarStore);
 
-/**
- * 贴边布局：去掉内容区默认留白，让页面背景铺满（住院护士站、首页工作台）。
- *
- * <p>非贴边页用 {@code p-2} 四边内边距（含顶距）；勿再依赖子级 {@code mt-*}，
- * 父级 {@code overflow:hidden} 时外边距顶距会偶发裁没。</p>
- */
-const isFullBleedContentPage = computed(() => {
-  const path = currentRoute.path;
-  return (
-    path.startsWith('/inpatient/nurse-station') ||
-    path === '/analytics' ||
-    path.endsWith('/analytics')
-  );
+/** 当前路由必须在 include 中，否则切回时 KeepAlive 不复用、内容区空白 */
+const keepAliveInclude = computed(() => {
+  const cached = getCachedTabs.value;
+  const currentName = currentRoute.name;
+  if ((!cached || cached.length === 0) && (currentName === undefined || currentName === null)) {
+    return undefined;
+  }
+  const names = new Set<string>(cached ?? []);
+  if (typeof currentName === 'string' && currentName) {
+    names.add(currentName);
+  }
+  return names.size > 0 ? [...names] : undefined;
 });
 
 /**
@@ -60,7 +59,7 @@ function getTransitionName(_route: RouteLocationNormalizedLoaded) {
     return transitionName;
   }
 
-  // 如果页面已经加载过，则不使用动画
+  // 已经打开且已经加载过的页面不使用动画
   // if (route.meta.loaded) {
   //   return;
   // }
@@ -87,21 +86,12 @@ function transformComponent(component: VNode, route: RouteLocationNormalizedLoad
   if (!routeName) {
     return component;
   }
-  const componentName = (component?.type as any)?.name;
 
-  // 已经设置过 name，则直接返回
-  if (componentName) {
-    return component;
+  // KeepAlive 的 include 使用 route.name；必须与组件 name 一致，否则切页后不缓存/切回空白
+  const type = component.type as { name?: string } | undefined;
+  if (type && typeof type === 'object') {
+    type.name = routeName;
   }
-
-  // componentName 与 routeName 一致，则直接返回
-  if (componentName === routeName) {
-    return component;
-  }
-
-  // 设置 name
-  component.type ||= {};
-  (component.type as any).name = routeName;
 
   return component;
 }
@@ -120,51 +110,52 @@ function transformComponent(component: VNode, route: RouteLocationNormalizedLoad
         :type="preferences.breadcrumb.styleType"
       />
     </div>
+    <!--
+      内容区贴边：对齐 L2 药品目录金标，布局层不再套 p-2 灰边。
+      需要内边距的页在自身 Page content-class 上控制。
+    -->
     <div
       :class="{
         'pt-[35px]': preferences.breadcrumb.enable,
-        /** 四边 padding；勿用仅 px/pb + 子级 mt（overflow:hidden 下顶距偶发被裁成「顶头」） */
-        'p-2': !isFullBleedContentPage,
       }"
       class="bg-background-page h-full"
     >
       <IFrameRouterView />
       <RouterView v-slot="{ Component, route }">
-        <Transition
-          v-if="getEnabledTransition"
-          :name="getTransitionName(route)"
-          appear
-          mode="out-in"
+        <!--
+          KeepAlive 与 Transition 不可 mode=out-in 叠用：切页签时 leave 完成后偶发不 enter，内容区整页空白。
+          开启页签缓存时只用 KeepAlive；未开缓存时再用 Transition。
+        -->
+        <KeepAlive
+          v-if="keepAlive"
+          :exclude="getExcludeCachedTabs"
+          :include="keepAliveInclude"
         >
-          <KeepAlive v-if="keepAlive" :exclude="getExcludeCachedTabs" :include="getCachedTabs">
-            <component
-              :is="transformComponent(Component, route)"
-              v-if="renderRouteView"
-              v-show="!route.meta.iframeSrc"
-              :key="getTabKey(route)"
-              class="h-full"
-            />
-          </KeepAlive>
           <component
-            :is="Component"
-            v-else-if="renderRouteView"
+            :is="transformComponent(Component, route)"
+            v-if="renderRouteView && Component"
+            v-show="!route.meta.iframeSrc"
             :key="getTabKey(route)"
             class="h-full"
           />
-        </Transition>
+        </KeepAlive>
         <template v-else>
-          <KeepAlive v-if="keepAlive" :exclude="getExcludeCachedTabs" :include="getCachedTabs">
+          <Transition
+            v-if="getEnabledTransition"
+            :name="getTransitionName(route)"
+            appear
+            mode="out-in"
+          >
             <component
-              :is="transformComponent(Component, route)"
-              v-if="renderRouteView"
-              v-show="!route.meta.iframeSrc"
+              :is="Component"
+              v-if="renderRouteView && Component"
               :key="getTabKey(route)"
               class="h-full"
             />
-          </KeepAlive>
+          </Transition>
           <component
             :is="Component"
-            v-else-if="renderRouteView"
+            v-else-if="renderRouteView && Component"
             :key="getTabKey(route)"
             class="h-full"
           />

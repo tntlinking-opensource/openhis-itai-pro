@@ -1,14 +1,14 @@
 <script setup lang="ts">
 /**
- * 住院追溯码分配（发药管理）
- * 主类型：T1 工作站（左患者多选队列 + 右追溯码明细）
- * 含「已分配改码」：分配错误后经更正弹窗改码（接口预留）
+ * 住院追溯码分配（发药管理）— **暂时弃用**。
+ * 产品口径改为：汇总发药扫码 + 清床/无床直结前系统按门诊同族规则自动归因。
+ * 本页保留只读排查，禁止再作为日常分配入口。
  */
 import type { PatientTraceAssignmentQueueRowDto } from '#/api/inpatient/nurse-station/inpatient-nurse-station-trace-assignment.types';
 
 import { computed, onMounted, ref, watch } from 'vue';
 
-import { ElButton, ElMessage, ElMessageBox } from 'element-plus';
+import { ElAlert, ElButton, ElMessage, ElMessageBox } from 'element-plus';
 
 import {
   httpListPatientTraceAssignmentGroups,
@@ -44,6 +44,9 @@ import {
 defineOptions({
   name: 'InpatientTraceAssignment',
 });
+
+/** 页面暂时弃用：清床/结算前产品自动归因，禁止本页日常写码 */
+const PAGE_DEPRECATED = true;
 
 const PENDING_PAGE_SIZE = 50;
 
@@ -429,8 +432,12 @@ async function handleUploadFileChange(event: Event) {
   }
 }
 
-/** 保存已选患者的追溯码分配（仅待分配模式） */
+/** 保存已选患者的追溯码分配（仅待分配模式；弃用期硬拦） */
 async function handleSaveAssignment() {
+  if (PAGE_DEPRECATED) {
+    ElMessage.warning('本页已暂时弃用：请走汇总发药，出院/清床时由系统自动分配追溯码');
+    return;
+  }
   if (workspaceMode.value !== 'assign') {
     return;
   }
@@ -612,6 +619,14 @@ onMounted(async () => {
         v-loading="pageLoading"
         class="trace-assignment-center flex h-full min-h-0 flex-col overflow-hidden"
       >
+        <ElAlert
+          v-if="PAGE_DEPRECATED"
+          class="m-2"
+          type="warning"
+          :closable="false"
+          title="本页暂时弃用"
+          description="住院追溯码改为汇总发药扫码后，在清床/无床直结前由系统按门诊同族规则自动归因到患者。请勿再在本页手工分配。"
+        />
         <div
           class="trace-assignment-center__toolbar flex flex-wrap items-center justify-between gap-2 border-b border-solid border-[var(--el-border-color-lighter)] px-2 py-1.5"
         >

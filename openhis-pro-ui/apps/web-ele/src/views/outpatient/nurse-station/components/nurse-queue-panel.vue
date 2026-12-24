@@ -7,9 +7,9 @@ import type {
 } from '#/components/outpatient/patient-card.types';
 import type { OptionDto } from '#/api/outpatient-registration';
 
-import { RotateCw, Search } from '@zxplat/icons';
+import { Search } from '@zxplat/icons';
 
-import { ElButton, ElCheckbox, ElDatePicker, ElInput, ElSelect, ElOption } from 'element-plus';
+import { ElButton, ElCheckbox, ElDatePicker, ElInput, ElOption, ElSelect } from 'element-plus';
 
 import SectionTitle from '#/components/layouts/section-title.vue';
 import PatientCard from '#/components/outpatient/patient-card.vue';
@@ -53,9 +53,11 @@ const pendingDeviceOnly = defineModel<boolean>('pendingDeviceOnly', { required: 
 const dateRangeShortcuts = buildDefaultDateRangeShortcuts();
 
 /** 通知父级重新拉取队列（由父级控制 loading） */
-const handleRefresh = () => {
+function handleRefresh(event?: Event) {
+  event?.preventDefault?.();
+  event?.stopPropagation?.();
   emit('refresh');
-};
+}
 
 /** 开立科室变更：通知父级立即重查（默认全部） */
 function handleOrgChange(value: string | number | boolean | undefined) {
@@ -93,7 +95,7 @@ function onPatientCardSelect(card: PatientCardPatient) {
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <div class="mb-1.5 flex flex-col gap-1.5 px-2 pt-1.5">
+    <div class="nurse-queue-filters mb-1.5 flex flex-col gap-1.5 px-2 pt-1.5">
       <SectionTitle title="患者队列" />
       <ElSelect
         :model-value="orgId || undefined"
@@ -111,23 +113,6 @@ function onPatientCardSelect(card: PatientCardPatient) {
           :value="opt.value"
         />
       </ElSelect>
-      <ElInput v-model="keyword" clearable placeholder="姓名 / 排队号" class="flex-1">
-        <template #prefix>
-          <Search class="h-4 w-4" />
-        </template>
-      </ElInput>
-      <div class="flex min-w-0 items-center justify-between gap-1.5">
-        <ElCheckbox
-          :model-value="pendingDeviceOnly"
-          class="nurse-pending-device-filter min-w-0"
-          @change="handlePendingDeviceOnlyChange"
-        >
-          仅待发耗材
-        </ElCheckbox>
-        <ElButton type="default" class="shrink-0 !px-2" @click="handleRefresh">
-          <RotateCw class="h-4 w-4" :class="{ 'animate-spin': props.queueLoading }" />
-        </ElButton>
-      </div>
       <div class="nurse-daterange-row w-full min-w-0">
         <ElDatePicker
           v-model="queueDateRange"
@@ -142,6 +127,29 @@ function onPatientCardSelect(card: PatientCardPatient) {
           :shortcuts="dateRangeShortcuts"
           @change="handleQueueDateRangeChange"
         />
+      </div>
+      <ElInput v-model="keyword" clearable placeholder="姓名 / 排队号" class="flex-1">
+        <template #prefix>
+          <Search class="h-4 w-4" />
+        </template>
+      </ElInput>
+      <div class="flex min-w-0 items-center justify-between gap-1.5">
+        <ElCheckbox
+          :model-value="pendingDeviceOnly"
+          class="min-w-0"
+          @change="handlePendingDeviceOnlyChange"
+        >
+          仅待发耗材
+        </ElCheckbox>
+        <ElButton
+          type="default"
+          native-type="button"
+          class="shrink-0 !px-2"
+          :loading="props.queueLoading"
+          @click.stop="handleRefresh"
+        >
+          刷新
+        </ElButton>
       </div>
     </div>
     <div class="queue-list min-h-0 flex-1 space-y-1.5 overflow-y-auto px-2 pb-1">
@@ -161,23 +169,3 @@ function onPatientCardSelect(card: PatientCardPatient) {
     </div>
   </div>
 </template>
-
-<style scoped>
-.nurse-daterange-row :deep(.el-date-editor.el-date-editor--daterange) {
-  width: 100%;
-  max-width: 100%;
-  box-sizing: border-box;
-  --el-date-editor-daterange-width: 100%;
-}
-
-.nurse-daterange-row :deep(.el-range-input) {
-  font-size: 14px;
-}
-
-.nurse-daterange-row :deep(.el-range-separator) {
-  flex: none;
-  width: auto;
-  padding: 0 2px;
-  font-size: 14px;
-}
-</style>

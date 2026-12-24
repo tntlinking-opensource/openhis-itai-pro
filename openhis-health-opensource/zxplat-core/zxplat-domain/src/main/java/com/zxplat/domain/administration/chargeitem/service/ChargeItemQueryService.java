@@ -310,6 +310,9 @@ public class ChargeItemQueryService {
     /**
      * 按执行记录主键集合批量查询收费明细，可选排除已再生替代的源 {@code SETTLED} 行。
      *
+     * <p>主键过多时按 {@link GeneralSharedConstants#ID_IN_QUERY_CHUNK_SIZE} 分批 IN
+     * （护士工作量月窗可达上万 procedure，禁止单次超长）。</p>
+     *
      * @param procedureIds                  执行记录主键集合
      * @param excludeSupersededSettledLines 为 true 时排除 BR-REF-020 / BR-IP-RVS-011 源 SETTLED 行
      * @return 收费明细列表；空入参返回空列表
@@ -329,36 +332,14 @@ public class ChargeItemQueryService {
         if (distinctIds.isEmpty()) {
             return List.of();
         }
-        List<ChargeItem> rows = repository.findAllByProcedureIdIn(distinctIds);
+        // Pre：procedure_id IN 分批（护士工作量月窗可达上万，禁止单次超长 IN）
+        List<ChargeItem> rows = new ArrayList<>(IdInQueryChunkSupport.loadByIdInChunks(
+            distinctIds,
+            chunkIds -> repository.findAllByProcedureIdIn(new LinkedHashSet<>(chunkIds))));
         if (excludeSupersededSettledLines) {
             rows = this.filterOutSupersededSettledLinesGroupedByEncounter(rows);
         }
         return rows;
-    }
-
-    /**
-     * 含软删：按执行记录主键批量加载收费明细（取消执行回退后回显原总价，AS-IP-NUR-010 IF-IP-SUM-10）。
-     *
-     * <p>取消执行会软删原 COMPLETED 槽位的 {@code ORDER_EXECUTE} 待结算行；护士站退药 Tab
-     * 须能读到该金额作展示，故走跳过软删过滤的仓储方法。</p>
-     *
-     * @param procedureIds 被对冲 COMPLETED 执行记录主键集合
-     * @return 含软删行的收费明细；空入参返回空列表
-     */
-    public List<ChargeItem> listChargeItemsByProcedureIdsIncludingDeleted(Collection<Long> procedureIds) {
-        if (procedureIds == null || procedureIds.isEmpty()) {
-            return List.of();
-        }
-        LinkedHashSet<Long> distinctIds = new LinkedHashSet<>();
-        for (Long procedureId : procedureIds) {
-            if (procedureId != null) {
-                distinctIds.add(procedureId);
-            }
-        }
-        if (distinctIds.isEmpty()) {
-            return List.of();
-        }
-        return repository.findAllByProcedureIdInOrderByIdAsc(distinctIds);
     }
 
     /**
@@ -489,6 +470,140 @@ public class ChargeItemQueryService {
         }
         return this.sumTotalPriceGroupedByEncounterIdAndStatusEnum(
             distinctIds, ChargeItemStatus.SETTLED.getCode());
+    }
+
+    /**
+     * 住院互转门禁用已结算合计：父行 {@code SETTLED} 总额，排除反结/半退再生链上已被有效叶替代的祖先。
+     *
+     * <p>历史已结算行保持终态供结算查阅（BR-IP-RVS-011），不再挡住转医保/转自费。
+     * {@link #sumSettledTotalPriceByEncounterId} 含这些历史行，只用于「已结清」文案。</p>
+     *
+     * @param encounterId 住院就诊主键
+     * @return 仍在生效的已结算父行合计；无行时 0
+     */
+    public BigDecimal sumEffectiveSettledTotalPriceByEncounterId(Long encounterId) {
+        // 没有就诊则没有可挡住互转的已结算费用
+        if (encounterId == null) {
+            return BigDecimal.ZERO;
+        }
+        Map<Long, BigDecimal> totals = this.mapEffectiveSettledTotalPriceByEncounterIds(List.of(encounterId));
+        BigDecimal sum = totals.get(encounterId);
+        // 该就诊没有仍在生效的已结算父行
+        if (sum == null) {
+            return BigDecimal.ZERO;
+        }
+        return sum;
+    }
+
+    /**
+     * 批量汇总仍在生效的已结算父行金额（排除反结/半退再生链祖先，BR-IP-RVS-011）。
+     *
+     * @param encounterIds 住院就诊主键集合
+     * @return encounterId → 生效已结算合计；无生效已结算的就诊不出现
+     */
+    public Map<Long, BigDecimal> mapEffectiveSettledTotalPriceByEncounterIds(Collection<Long> encounterIds) {
+        List<Long> distinctIds = IdInQueryChunkSupport.distinctNonNullIds(encounterIds);
+        // 没有就诊则不存在需要挡住互转的已结算费用
+        if (distinctIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // Pre：只取链追溯所需列，避免整页就诊把收费实体全部装入内存。
+        List<ChargeItem> rows = IdInQueryChunkSupport.loadByIdInChunks(
+            distinctIds, this::listChargeItemChainRowsByEncounterIds);
+        Map<Long, List<ChargeItem>> rowsByEncounter = new HashMap<>();
+        for (ChargeItem row : rows) {
+            // 没有就诊主键的行无法归入某一张住院的门禁合计
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            List<ChargeItem> encounterRows = rowsByEncounter.get(row.getEncounterId());
+            // 同一就诊的链行放在一起，才能沿 refund_id 向上追溯
+            if (encounterRows == null) {
+                encounterRows = new ArrayList<>();
+                rowsByEncounter.put(row.getEncounterId(), encounterRows);
+            }
+            encounterRows.add(row);
+        }
+        Map<Long, BigDecimal> totals = new HashMap<>();
+        for (Map.Entry<Long, List<ChargeItem>> entry : rowsByEncounter.entrySet()) {
+            BigDecimal effective = this.sumEffectiveSettledParentTotal(entry.getValue());
+            // 合计为 0 的就诊不入图，调用方按缺失视为 0
+            if (effective.compareTo(BigDecimal.ZERO) != 0) {
+                totals.put(entry.getKey(), effective);
+            }
+        }
+        return totals;
+    }
+
+    /**
+     * 装载一批就诊的收费链行（未删除），仅填充再生链追溯与父行合计所需字段。
+     *
+     * @param encounterIds 当批就诊主键
+     * @return 脱离持久化上下文的收费行；空批次返回空列表
+     */
+    private List<ChargeItem> listChargeItemChainRowsByEncounterIds(List<Long> encounterIds) {
+        // 空批次没有就诊可追溯反结链
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Object[]> cq = cb.createQuery(Object[].class);
+        Root<ChargeItem> root = cq.from(ChargeItem.class);
+        cq.multiselect(
+            root.get(FieldNameConstants.ID),
+            root.get(FieldNameConstants.ENCOUNTER_ID),
+            root.get(FieldNameConstants.REFUND_ID),
+            root.get(FieldNameConstants.STATUS_ENUM),
+            root.get(FieldNameConstants.PARENT_ID),
+            root.get(FieldNameConstants.TOTAL_PRICE));
+        cq.where(cb.and(
+            root.get(FieldNameConstants.ENCOUNTER_ID).in(encounterIds),
+            cb.isFalse(root.get(FieldNameConstants.IS_DELETED))));
+        List<Object[]> rawRows = this.entityManager.createQuery(cq).getResultList();
+        List<ChargeItem> rows = new ArrayList<>();
+        for (Object[] raw : rawRows) {
+            // 缺主键的投影行无法沿 refund_id 追溯，跳过
+            if (raw == null || raw.length < 6 || raw[0] == null) {
+                continue;
+            }
+            ChargeItem row = new ChargeItem();
+            row.setId((Long) raw[0]);
+            row.setEncounterId((Long) raw[1]);
+            row.setRefundId((Long) raw[2]);
+            row.setStatusEnum((String) raw[3]);
+            row.setParentId((Long) raw[4]);
+            row.setTotalPrice((BigDecimal) raw[5]);
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /**
+     * 单就诊父行已结算合计，去掉已被有效再生叶替代的祖先行。
+     *
+     * @param encounterRows 该就诊未删除收费行（含待结算再生叶）
+     * @return 仍在生效的已结算父行合计；无行时 0
+     */
+    private BigDecimal sumEffectiveSettledParentTotal(List<ChargeItem> encounterRows) {
+        Set<Long> supersededAncestorIds =
+            regenerationChainSupport.collectSupersededSettledAncestorIdsFromRows(encounterRows);
+        BigDecimal sum = BigDecimal.ZERO;
+        for (ChargeItem row : encounterRows) {
+            // 子项账单金额已含在父行，只计父行
+            if (row == null || row.getParentId() != null) {
+                continue;
+            }
+            // 待结算、计划中的行不是已结算占用
+            if (!ChargeItemStatus.SETTLED.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
+            // 反结/半退已复制出待结算新行的历史结算，不再算作仍在生效
+            if (row.getId() != null && supersededAncestorIds.contains(row.getId())) {
+                continue;
+            }
+            sum = sum.add(MonetaryAmountSupport.nullToZero(row.getTotalPrice()));
+        }
+        return sum;
     }
 
     /**
@@ -688,7 +803,8 @@ public class ChargeItemQueryService {
      * 门诊发药 IF-OPP-03：按就诊与药品发放聚合锚点批量加载收费明细，用于单价/总价回显（锚点：{@code dispense_table}+{@code dispense_id}）。
      *
      * <p>状态口径：草稿/待收费/已结算/退款中/已退款均纳入——签发前后迁移、医生站拟退（{@code REFUNDING}）、
-     * 收费窗退费完成（{@code REFUNDED}）时均需回显金额（门诊退药明细、发药 slip 等同源）。</p>
+     * 收费窗退费完成（{@code REFUNDED}）时均需回显金额（门诊退药明细、发药 slip 等同源）。
+     * 冲销负向不返回（发放计价只认正向；退药行再取负，防双重扣减）。</p>
      * <p>住院护士执行后汇总/发药定价由 {@code module.querysupport.pharmacy.InpatientMedicationDispenseChargePricingLoader}
      * 调用 {@link #listPendingSettlementChargeItemsForMedicationDispensePricing}（仅 {@code PENDING_SETTLEMENT}）。</p>
      *
@@ -715,17 +831,20 @@ public class ChargeItemQueryService {
         statuses.add(ChargeItemStatus.SETTLED.getCode());
         statuses.add(ChargeItemStatus.REFUNDING.getCode());
         statuses.add(ChargeItemStatus.REFUNDED.getCode());
-        return repository.findAllByEncounterIdAndDispenseTableAndDispenseIdInAndStatusEnumIn(
-            encounterId,
-            TableNameConstants.MED_MEDICATION_DISPENSE,
-            distinct,
-            statuses);
+        // Asm：发放计价排除冲销负向，避免与退药取负双重扣减（同耗材使用报表）
+        return this.excludePricingOffsetLines(
+            repository.findAllByEncounterIdAndDispenseTableAndDispenseIdInAndStatusEnumIn(
+                encounterId,
+                TableNameConstants.MED_MEDICATION_DISPENSE,
+                distinct,
+                statuses));
     }
 
     /**
      * 住院汇总领药/住院发药：按就诊与药品发放锚点批量加载<strong>待结算</strong>收费明细（锚点：{@code dispense_table}+{@code dispense_id}）。
      *
-     * <p>仅 {@code PENDING_SETTLEMENT}：护士执行入账后、日结/出院结算前的在院累计费用。</p>
+     * <p>仅 {@code PENDING_SETTLEMENT}：护士执行入账后、日结/出院结算前的在院累计费用。
+     * 冲销负向不返回（发放计价只认正向；退药行再取负）。</p>
      *
      * @param encounterId 就诊标识
      * @param dispenseIds 发放单主键集合
@@ -745,11 +864,13 @@ public class ChargeItemQueryService {
         if (distinct.isEmpty()) {
             return new ArrayList<>();
         }
-        return repository.findAllByEncounterIdAndDispenseTableAndDispenseIdInAndStatusEnumIn(
-            encounterId,
-            TableNameConstants.MED_MEDICATION_DISPENSE,
-            distinct,
-            List.of(ChargeItemStatus.PENDING_SETTLEMENT.getCode()));
+        // Asm：待结算发放计价同样排除冲销负向
+        return this.excludePricingOffsetLines(
+            repository.findAllByEncounterIdAndDispenseTableAndDispenseIdInAndStatusEnumIn(
+                encounterId,
+                TableNameConstants.MED_MEDICATION_DISPENSE,
+                distinct,
+                List.of(ChargeItemStatus.PENDING_SETTLEMENT.getCode())));
     }
 
     /**
@@ -776,20 +897,21 @@ public class ChargeItemQueryService {
         if (includePendingSettlement) {
             statuses.add(ChargeItemStatus.PENDING_SETTLEMENT.getCode());
         }
-        // Pre：dispense_id IN 分批（报表大窗）
-        return new ArrayList<>(IdInQueryChunkSupport.loadByIdInChunks(
+        // Pre：dispense_id IN 分批（报表大窗）；Asm：排除冲销负向防双重扣减
+        return this.excludePricingOffsetLines(new ArrayList<>(IdInQueryChunkSupport.loadByIdInChunks(
             dispenseIds,
             chunkIds -> repository.findAllByDispenseTableAndDispenseIdInAndStatusEnumIn(
                 TableNameConstants.WKF_DEVICE_DISPENSE,
                 new LinkedHashSet<>(chunkIds),
-                statuses)));
+                statuses))));
     }
 
     /**
      * 按发放主键集合跨就诊批量加载发药定价锚点收费明细（药房日结挂载净收入；禁止按就诊循环）。
      *
      * <p>状态口径与 {@link #listChargeItemsForMedicationDispensePricing} 一致；
-     * {@code includePendingSettlement=true} 时追加住院待结算态。</p>
+     * {@code includePendingSettlement=true} 时追加住院待结算态。
+     * 冲销负向不返回（发药/日结/退药补价只认正向账）。</p>
      *
      * @param dispenseIds              发放主键集合
      * @param includePendingSettlement 是否包含 {@code PENDING_SETTLEMENT}
@@ -810,13 +932,13 @@ public class ChargeItemQueryService {
         if (includePendingSettlement) {
             statuses.add(ChargeItemStatus.PENDING_SETTLEMENT.getCode());
         }
-        // Pre：dispense_id IN 分批（发药报表/日结大窗）
-        return new ArrayList<>(IdInQueryChunkSupport.loadByIdInChunks(
+        // Pre：dispense_id IN 分批；Asm：排除冲销负向
+        return this.excludePricingOffsetLines(new ArrayList<>(IdInQueryChunkSupport.loadByIdInChunks(
             dispenseIds,
             chunkIds -> repository.findAllByDispenseTableAndDispenseIdInAndStatusEnumIn(
                 TableNameConstants.MED_MEDICATION_DISPENSE,
                 new LinkedHashSet<>(chunkIds),
-                statuses)));
+                statuses))));
     }
 
     /**
@@ -839,13 +961,13 @@ public class ChargeItemQueryService {
         statuses.add(ChargeItemStatus.REFUNDING.getCode());
         statuses.add(ChargeItemStatus.REFUNDED.getCode());
         statuses.add(ChargeItemStatus.PENDING_SETTLEMENT.getCode());
-        // Pre：dispense_id IN 分批（护士工作量等）
-        return new ArrayList<>(IdInQueryChunkSupport.loadByIdInChunks(
+        // Pre：dispense_id IN 分批；Asm：排除冲销负向（工作量金额只认正向）
+        return this.excludePricingOffsetLines(new ArrayList<>(IdInQueryChunkSupport.loadByIdInChunks(
             dispenseIds,
             chunkIds -> repository.findAllByDispenseTableAndDispenseIdInAndStatusEnumIn(
                 TableNameConstants.WKF_DEVICE_DISPENSE,
                 new LinkedHashSet<>(chunkIds),
-                statuses)));
+                statuses))));
     }
 
     /**
@@ -969,6 +1091,30 @@ public class ChargeItemQueryService {
             kept.add(row);
         }
         return kept;
+    }
+
+    /**
+     * 发放/耗材计价读径：排除冲销负向留痕行。
+     *
+     * <p>划价冲销与已核发取消执行冲销均落负向行；使用/发药/日结金额只认正向账，退药/退耗再取负，
+     * 禁止把冲销行计入发放锚点合计造成双重扣减。结算占用代数加总<strong>不</strong>走本过滤。</p>
+     *
+     * @param rows 已装载收费行
+     * @return 无冲销负向的列表；入参空时返回空表
+     */
+    private List<ChargeItem> excludePricingOffsetLines(List<ChargeItem> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<ChargeItem> filtered = new ArrayList<>();
+        for (ChargeItem row : rows) {
+            // Gate：冲销负向不进发放计价结果集
+            if (row == null || row.isPricingOffsetLine()) {
+                continue;
+            }
+            filtered.add(row);
+        }
+        return filtered;
     }
 
     /**
@@ -1410,6 +1556,9 @@ public class ChargeItemQueryService {
     /**
      * 门诊收银/退费队列：分页返回存在指定状态收费事实（排除挂号锚点）的就诊主键。
      *
+     * <p>日期轴为收费行 {@code occurrence_time}（开单/拟退发生时刻），与 Loader 预解析同轴；
+     * <strong>不</strong>按就诊挂号 {@code start_time}。</p>
+     *
      * @param query                       查询入参（须含 {@code resolvedEncounterScope}，由应用层 Loader 预解析）
      * @param statusCodes                 收费状态持久化码子集
      * @return 就诊主键分页（按本就诊下命中收费行的最近 {@code occurrence_time} 倒序）
@@ -1464,11 +1613,14 @@ public class ChargeItemQueryService {
     }
 
     /**
-     * 门诊收费队列 Criteria：收费行须匹配给定状态且排除指定 service_table。
+     * 门诊收费队列 Criteria：状态 + 排除挂号表 + 未软删 + {@code occurrence_time} 日窗。
+     *
+     * <p>日窗与 Loader 预解析同轴（闭区间止 +1 秒作开上界）；缺日起或日止时不加时间谓词
+     * （Loader 无窗会给空 scope，本方法仍靠 encounter IN 挡全表）。</p>
      *
      * @param ci          ChargeItem 根
      * @param cb          CriteriaBuilder
-     * @param query       队列查询（含 excludedServiceTable）
+     * @param query       队列查询（含 excludedServiceTable、startDate/endDate）
      * @param statusCodes 允许的 charge_item.status_enum
      * @return AND 谓词
      */
@@ -1478,10 +1630,21 @@ public class ChargeItemQueryService {
         OutpatientChargeQueueEncounterQuery query,
         List<String> statusCodes) {
         String excluded = query.getExcludedServiceTable().trim();
-        return cb.and(
-            ci.get(FieldNameConstants.STATUS_ENUM).in(statusCodes),
-            cb.notEqual(ci.get(FieldNameConstants.SERVICE_TABLE), excluded)
-        );
+        List<Predicate> predicates = new ArrayList<>();
+        predicates.add(cb.isFalse(ci.get(FieldNameConstants.IS_DELETED)));
+        predicates.add(ci.get(FieldNameConstants.STATUS_ENUM).in(statusCodes));
+        predicates.add(cb.notEqual(ci.get(FieldNameConstants.SERVICE_TABLE), excluded));
+        LocalDateTime occurrenceFrom = query.getStartDate();
+        LocalDateTime occurrenceToInclusive = query.getEndDate();
+        // 有完整日窗：按费用发生时刻收窄，避免「scope 命中但行落在窗外」误进队
+        if (occurrenceFrom != null && occurrenceToInclusive != null) {
+            LocalDateTime occurrenceToExclusive = occurrenceToInclusive.plusSeconds(1);
+            predicates.add(cb.greaterThanOrEqualTo(
+                ci.get(FieldNameConstants.OCCURRENCE_TIME), occurrenceFrom));
+            predicates.add(cb.lessThan(
+                ci.get(FieldNameConstants.OCCURRENCE_TIME), occurrenceToExclusive));
+        }
+        return cb.and(predicates.toArray(new Predicate[0]));
     }
 
     /**
@@ -2056,7 +2219,7 @@ public class ChargeItemQueryService {
      * @param enteredToExclusive     收费时间止（不含）
      * @param statusCodes            状态码白名单
      * @param entererMatchIds        收费人白名单；空则不过滤
-     * @param requestingOrgId        开立科室；空则不过滤
+     * @param requestingOrgIds        开立科室多选；空则不过滤
      * @param encounterIdWhitelist   就诊白名单；null 表示不按就诊收窄；空集合表示无命中
      * @param serviceTables          费用大类映射的 service_table 集合；空则不过滤
      * @param pageNoZeroBased        Spring 0-based 页码
@@ -2068,7 +2231,7 @@ public class ChargeItemQueryService {
         LocalDateTime enteredToExclusive,
         Collection<String> statusCodes,
         Collection<Long> entererMatchIds,
-        Long requestingOrgId,
+        Collection<Long> requestingOrgIds,
         Collection<Long> encounterIdWhitelist,
         Collection<String> serviceTables,
         int pageNoZeroBased,
@@ -2103,7 +2266,7 @@ public class ChargeItemQueryService {
             enteredToExclusive,
             statusCodes,
             entererMatchIds,
-            requestingOrgId,
+            requestingOrgIds,
             encounterIdWhitelist,
             serviceTables);
         countCq.select(cb.countDistinct(countRoot.get(FieldNameConstants.ENCOUNTER_ID)));
@@ -2130,7 +2293,7 @@ public class ChargeItemQueryService {
             enteredToExclusive,
             statusCodes,
             entererMatchIds,
-            requestingOrgId,
+            requestingOrgIds,
             encounterIdWhitelist,
             serviceTables);
         dataCq.select(dataRoot.get(FieldNameConstants.ENCOUNTER_ID));
@@ -2154,7 +2317,7 @@ public class ChargeItemQueryService {
      * @param enteredToExclusive   收费时间止（不含）
      * @param statusCodes          状态白名单
      * @param entererMatchIds      收费人白名单；空则不过滤
-     * @param requestingOrgId      开立科室；空则不过滤
+     * @param requestingOrgIds      开立科室多选；空则不过滤
      * @return 命中实体；无则空列表
      */
     public List<ChargeItem> listChargeItemsByEncounterIdsInEnteredDateWindow(
@@ -2163,7 +2326,7 @@ public class ChargeItemQueryService {
         LocalDateTime enteredToExclusive,
         Collection<String> statusCodes,
         Collection<Long> entererMatchIds,
-        Long requestingOrgId) {
+        Collection<Long> requestingOrgIds) {
         List<Long> distinctEncounterIds = IdInQueryChunkSupport.distinctNonNullIds(encounterIds);
         if (distinctEncounterIds.isEmpty()) {
             return new ArrayList<>();
@@ -2185,7 +2348,7 @@ public class ChargeItemQueryService {
                 enteredToExclusive,
                 statusCodes,
                 entererMatchIds,
-                requestingOrgId));
+                requestingOrgIds));
         merged.addAll(chunkRows);
         return merged;
     }
@@ -2194,13 +2357,14 @@ public class ChargeItemQueryService {
      * 费用明细页脚售价：同筛选谓词对 {@code total_price} 做 SQL SUM（禁止为页脚装全日窗实体）。
      *
      * <p>门诊净口径仅 SETTLED、无真实退费负号时直接 SUM；encounter 白名单过大时按
-     * {@link GeneralSharedConstants#ID_IN_QUERY_CHUNK_SIZE} 分批 SUM 再相加。</p>
+     * {@link GeneralSharedConstants#ID_IN_QUERY_CHUNK_SIZE} 分批 SUM 再相加。
+     * 只计 {@code parent_id} 空的父行/普通行，排除带子项诊疗子账单（金额已含于父行）。</p>
      *
      * @param enteredFromInclusive   收费时间起（含）
      * @param enteredToExclusive     收费时间止（不含）
      * @param statusCodes            状态白名单
      * @param entererMatchIds        收费人白名单；空则不过滤
-     * @param requestingOrgId        开立科室；空则不过滤
+     * @param requestingOrgIds        开立科室多选；空则不过滤
      * @param encounterIdWhitelist   命中就诊全集；null 表示不按就诊收窄；空集合返回 0
      * @param serviceTables          service_table IN；空则不过滤
      * @return 结算刻度售价合计
@@ -2210,9 +2374,45 @@ public class ChargeItemQueryService {
         LocalDateTime enteredToExclusive,
         Collection<String> statusCodes,
         Collection<Long> entererMatchIds,
-        Long requestingOrgId,
+        Collection<Long> requestingOrgIds,
         Collection<Long> encounterIdWhitelist,
         Collection<String> serviceTables) {
+        return this.sumFeeDetailSaleTotalPriceByEnteredDateWindow(
+            enteredFromInclusive,
+            enteredToExclusive,
+            statusCodes,
+            entererMatchIds,
+            requestingOrgIds,
+            encounterIdWhitelist,
+            serviceTables,
+            null);
+    }
+
+    /**
+     * 费用明细页脚售价 SQL SUM，并可剔除反结源收费主键（同窗 {@code id IN} 再相减，避免大 NOT IN）。
+     *
+     * <p>{@code excludeChargeItemIds} 空则与无排除重载同口径；非空时仅对落在同一日窗谓词内的排除 ID
+     * 做二次 SUM 后相减（跨日反结源不在窗内则不减，禁止虚减）。</p>
+     *
+     * @param enteredFromInclusive   收费时间起（含）
+     * @param enteredToExclusive     收费时间止（不含）
+     * @param statusCodes            状态白名单
+     * @param entererMatchIds        收费人白名单；空则不过滤
+     * @param requestingOrgIds        开立科室多选；空则不过滤
+     * @param encounterIdWhitelist   命中就诊全集；null 表示不按就诊收窄；空集合返回 0
+     * @param serviceTables          service_table IN；空则不过滤
+     * @param excludeChargeItemIds   须从合计剔除的收费主键（如住院反结源快照）；空/null 不剔除
+     * @return 结算刻度售价合计
+     */
+    public BigDecimal sumFeeDetailSaleTotalPriceByEnteredDateWindow(
+        LocalDateTime enteredFromInclusive,
+        LocalDateTime enteredToExclusive,
+        Collection<String> statusCodes,
+        Collection<Long> entererMatchIds,
+        Collection<Long> requestingOrgIds,
+        Collection<Long> encounterIdWhitelist,
+        Collection<String> serviceTables,
+        Collection<Long> excludeChargeItemIds) {
         if (enteredFromInclusive == null || enteredToExclusive == null
             || !enteredFromInclusive.isBefore(enteredToExclusive)) {
             return MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO);
@@ -2223,39 +2423,109 @@ public class ChargeItemQueryService {
         if (encounterIdWhitelist != null && encounterIdWhitelist.isEmpty()) {
             return MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO);
         }
+        BigDecimal rawSum;
         if (encounterIdWhitelist == null) {
             BigDecimal single = this.sumFeeDetailSaleTotalPriceByEnteredDateWindowChunk(
                 enteredFromInclusive,
                 enteredToExclusive,
                 statusCodes,
                 entererMatchIds,
-                requestingOrgId,
+                requestingOrgIds,
                 null,
                 serviceTables);
-            return MonetaryAmountSupport.scaleSettle(this.nullToZero(single));
+            rawSum = this.nullToZero(single);
+        } else {
+            List<Long> distinctEncounters = IdInQueryChunkSupport.distinctNonNullIds(encounterIdWhitelist);
+            if (distinctEncounters.isEmpty()) {
+                return MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO);
+            }
+            BigDecimal sum = BigDecimal.ZERO;
+            int chunkSize = GeneralSharedConstants.ID_IN_QUERY_CHUNK_SIZE;
+            int from = 0;
+            while (from < distinctEncounters.size()) {
+                int to = Math.min(from + chunkSize, distinctEncounters.size());
+                List<Long> chunk = distinctEncounters.subList(from, to);
+                BigDecimal chunkSum = this.sumFeeDetailSaleTotalPriceByEnteredDateWindowChunk(
+                    enteredFromInclusive,
+                    enteredToExclusive,
+                    statusCodes,
+                    entererMatchIds,
+                    requestingOrgIds,
+                    chunk,
+                    serviceTables);
+                sum = sum.add(this.nullToZero(chunkSum));
+                from = to;
+            }
+            rawSum = sum;
         }
-        List<Long> distinctEncounters = IdInQueryChunkSupport.distinctNonNullIds(encounterIdWhitelist);
-        if (distinctEncounters.isEmpty()) {
-            return MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO);
+        List<Long> excludeIds = IdInQueryChunkSupport.distinctNonNullIds(excludeChargeItemIds);
+        // 无反结源 → 直接回毛合计，零二次查询
+        if (excludeIds.isEmpty()) {
+            return MonetaryAmountSupport.scaleSettle(rawSum);
+        }
+        BigDecimal excludedInWindow = this.sumFeeDetailSaleTotalPriceByIdsInEnteredDateWindow(
+            enteredFromInclusive,
+            enteredToExclusive,
+            statusCodes,
+            entererMatchIds,
+            requestingOrgIds,
+            encounterIdWhitelist,
+            serviceTables,
+            excludeIds);
+        return MonetaryAmountSupport.scaleSettle(rawSum.subtract(this.nullToZero(excludedInWindow)));
+    }
+
+    /**
+     * 日窗内指定收费主键的父行售价 SUM（供反结源剔除时二次加总；按 id 分批 IN）。
+     *
+     * @param enteredFromInclusive   收费时间起（含）
+     * @param enteredToExclusive     收费时间止（不含）
+     * @param statusCodes            状态白名单
+     * @param entererMatchIds        收费人白名单；空则不过滤
+     * @param requestingOrgIds        开立科室多选；空则不过滤
+     * @param encounterIdWhitelist   就诊白名单；null 不收窄
+     * @param serviceTables          service_table IN；空则不过滤
+     * @param chargeItemIds          待加总主键（须非空）
+     * @return 未缩放代数和；无命中为 0
+     */
+    private BigDecimal sumFeeDetailSaleTotalPriceByIdsInEnteredDateWindow(
+        LocalDateTime enteredFromInclusive,
+        LocalDateTime enteredToExclusive,
+        Collection<String> statusCodes,
+        Collection<Long> entererMatchIds,
+        Collection<Long> requestingOrgIds,
+        Collection<Long> encounterIdWhitelist,
+        Collection<String> serviceTables,
+        List<Long> chargeItemIds) {
+        if (chargeItemIds == null || chargeItemIds.isEmpty()) {
+            return BigDecimal.ZERO;
         }
         BigDecimal sum = BigDecimal.ZERO;
         int chunkSize = GeneralSharedConstants.ID_IN_QUERY_CHUNK_SIZE;
         int from = 0;
-        while (from < distinctEncounters.size()) {
-            int to = Math.min(from + chunkSize, distinctEncounters.size());
-            List<Long> chunk = distinctEncounters.subList(from, to);
-            BigDecimal chunkSum = this.sumFeeDetailSaleTotalPriceByEnteredDateWindowChunk(
+        while (from < chargeItemIds.size()) {
+            int to = Math.min(from + chunkSize, chargeItemIds.size());
+            List<Long> idChunk = chargeItemIds.subList(from, to);
+            CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+            CriteriaQuery<BigDecimal> cq = cb.createQuery(BigDecimal.class);
+            Root<ChargeItem> root = cq.from(ChargeItem.class);
+            Predicate windowPredicate = this.buildFeeDetailEnteredDateWindowPredicate(
+                root,
+                cb,
                 enteredFromInclusive,
                 enteredToExclusive,
                 statusCodes,
                 entererMatchIds,
-                requestingOrgId,
-                chunk,
+                requestingOrgIds,
+                encounterIdWhitelist,
                 serviceTables);
+            cq.select(cb.sum(root.get(FieldNameConstants.TOTAL_PRICE)));
+            cq.where(cb.and(windowPredicate, root.get(FieldNameConstants.ID).in(idChunk)));
+            BigDecimal chunkSum = this.entityManager.createQuery(cq).getSingleResult();
             sum = sum.add(this.nullToZero(chunkSum));
             from = to;
         }
-        return MonetaryAmountSupport.scaleSettle(sum);
+        return sum;
     }
 
     /**
@@ -2268,7 +2538,7 @@ public class ChargeItemQueryService {
      * @param enteredToExclusive     收费时间止（不含）
      * @param statusCodes            状态白名单
      * @param entererMatchIds        收费人白名单；空则不过滤
-     * @param requestingOrgId        开立科室；空则不过滤
+     * @param requestingOrgIds        开立科室多选；空则不过滤
      * @param encounterIdWhitelist   就诊白名单；null 不收窄；空集合返回空
      * @param serviceTables          service_table IN；空则不过滤
      * @return 投影行；无命中为空列表
@@ -2278,7 +2548,7 @@ public class ChargeItemQueryService {
         LocalDateTime enteredToExclusive,
         Collection<String> statusCodes,
         Collection<Long> entererMatchIds,
-        Long requestingOrgId,
+        Collection<Long> requestingOrgIds,
         Collection<Long> encounterIdWhitelist,
         Collection<String> serviceTables) {
         if (enteredFromInclusive == null || enteredToExclusive == null
@@ -2297,7 +2567,7 @@ public class ChargeItemQueryService {
                 enteredToExclusive,
                 statusCodes,
                 entererMatchIds,
-                requestingOrgId,
+                requestingOrgIds,
                 null,
                 serviceTables);
         }
@@ -2316,7 +2586,7 @@ public class ChargeItemQueryService {
                 enteredToExclusive,
                 statusCodes,
                 entererMatchIds,
-                requestingOrgId,
+                requestingOrgIds,
                 chunk,
                 serviceTables));
             from = to;
@@ -2363,7 +2633,7 @@ public class ChargeItemQueryService {
      * @param enteredToExclusive   收费时间止（不含）
      * @param statusCodes          状态白名单
      * @param entererMatchIds      收费人白名单
-     * @param requestingOrgId      开立科室
+     * @param requestingOrgIds      开立科室
      * @return 本批命中实体
      */
     private List<ChargeItem> listChargeItemsByEncounterIdsInEnteredDateWindowChunk(
@@ -2372,7 +2642,7 @@ public class ChargeItemQueryService {
         LocalDateTime enteredToExclusive,
         Collection<String> statusCodes,
         Collection<Long> entererMatchIds,
-        Long requestingOrgId) {
+        Collection<Long> requestingOrgIds) {
         if (encounterIds == null || encounterIds.isEmpty()) {
             return new ArrayList<>();
         }
@@ -2383,7 +2653,7 @@ public class ChargeItemQueryService {
             enteredToExclusive,
             statusCodes,
             entererMatchIds,
-            requestingOrgId,
+            requestingOrgIds,
             encounterIds,
             null);
         return repository.findAll(specification);
@@ -2396,7 +2666,7 @@ public class ChargeItemQueryService {
      * @param enteredToExclusive     收费时间止（不含）
      * @param statusCodes            状态白名单
      * @param entererMatchIds        收费人白名单
-     * @param requestingOrgId        开立科室
+     * @param requestingOrgIds        开立科室
      * @param encounterIdWhitelist   本批就诊；null 表示不按就诊收窄
      * @param serviceTables          service_table IN
      * @return 未刻度原始合计；无行时 0
@@ -2406,7 +2676,7 @@ public class ChargeItemQueryService {
         LocalDateTime enteredToExclusive,
         Collection<String> statusCodes,
         Collection<Long> entererMatchIds,
-        Long requestingOrgId,
+        Collection<Long> requestingOrgIds,
         Collection<Long> encounterIdWhitelist,
         Collection<String> serviceTables) {
         CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
@@ -2419,7 +2689,7 @@ public class ChargeItemQueryService {
             enteredToExclusive,
             statusCodes,
             entererMatchIds,
-            requestingOrgId,
+            requestingOrgIds,
             encounterIdWhitelist,
             serviceTables);
         cq.select(cb.sum(root.get(FieldNameConstants.TOTAL_PRICE)));
@@ -2438,7 +2708,7 @@ public class ChargeItemQueryService {
      * @param enteredToExclusive     收费时间止（不含）
      * @param statusCodes            状态白名单
      * @param entererMatchIds        收费人白名单
-     * @param requestingOrgId        开立科室
+     * @param requestingOrgIds        开立科室
      * @param encounterIdWhitelist   本批就诊；null 不收窄
      * @param serviceTables          service_table IN
      * @return 投影行
@@ -2448,7 +2718,7 @@ public class ChargeItemQueryService {
         LocalDateTime enteredToExclusive,
         Collection<String> statusCodes,
         Collection<Long> entererMatchIds,
-        Long requestingOrgId,
+        Collection<Long> requestingOrgIds,
         Collection<Long> encounterIdWhitelist,
         Collection<String> serviceTables) {
         CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
@@ -2461,7 +2731,7 @@ public class ChargeItemQueryService {
             enteredToExclusive,
             statusCodes,
             entererMatchIds,
-            requestingOrgId,
+            requestingOrgIds,
             encounterIdWhitelist,
             serviceTables);
         // Pre：细分类硬筛需 definition_id + 挂号识别字段；故意不选 unit_price（性能与口径，见 BR-OP-FDT-017）
@@ -2516,7 +2786,12 @@ public class ChargeItemQueryService {
     }
 
     /**
-     * 费用明细日窗公共谓词：未软删 + 状态 + entered_date 窗 + 可选 enterer/requestingOrg/encounter/service_table。
+     * 费用明细日窗公共谓词：未软删 + 只计父行 + 状态 + entered_date 窗
+     * + 可选 enterer/requestingOrg/encounter/service_table。
+     *
+     * <p>必须排除 {@code parent_id} 非空子项：带子项诊疗子账单金额已含于父行
+     * {@code total_price}（DM-ADM-011 §9.1）；明细页脚 SQL SUM / 投影若计入子项会与汇总 Tab、
+     * 日结 fin_type 双计。</p>
      *
      * @param root                   ChargeItem 根
      * @param cb                     CriteriaBuilder
@@ -2524,7 +2799,7 @@ public class ChargeItemQueryService {
      * @param enteredToExclusive     收费时间止（不含）
      * @param statusCodes            状态白名单
      * @param entererMatchIds        收费人白名单；空则不过滤
-     * @param requestingOrgId        开立科室；空则不过滤
+     * @param requestingOrgIds        开立科室多选；空则不过滤
      * @param encounterIdWhitelist   就诊白名单；null 不过滤；空集合由调用方短路
      * @param serviceTables          service_table IN；空则不过滤
      * @return AND 谓词
@@ -2536,19 +2811,22 @@ public class ChargeItemQueryService {
         LocalDateTime enteredToExclusive,
         Collection<String> statusCodes,
         Collection<Long> entererMatchIds,
-        Long requestingOrgId,
+        Collection<Long> requestingOrgIds,
         Collection<Long> encounterIdWhitelist,
         Collection<String> serviceTables) {
         List<Predicate> predicates = new ArrayList<>();
         predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+        // 院内合计只计父行，避免带子项诊疗父子双计（与汇总 Tab / 余额口径一致）
+        predicates.add(cb.isNull(root.get(FieldNameConstants.PARENT_ID)));
         predicates.add(root.get(FieldNameConstants.STATUS_ENUM).in(statusCodes));
         predicates.add(cb.greaterThanOrEqualTo(root.get(FieldNameConstants.ENTERED_DATE), enteredFromInclusive));
         predicates.add(cb.lessThan(root.get(FieldNameConstants.ENTERED_DATE), enteredToExclusive));
         if (entererMatchIds != null && !entererMatchIds.isEmpty()) {
             predicates.add(root.get(FieldNameConstants.ENTERER_ID).in(entererMatchIds));
         }
-        if (requestingOrgId != null) {
-            predicates.add(cb.equal(root.get(FieldNameConstants.REQUESTING_ORG_ID), requestingOrgId));
+        // 开立科室多选：IN；空集合不过滤
+        if (requestingOrgIds != null && !requestingOrgIds.isEmpty()) {
+            predicates.add(root.get(FieldNameConstants.REQUESTING_ORG_ID).in(requestingOrgIds));
         }
         if (encounterIdWhitelist != null) {
             predicates.add(root.get(FieldNameConstants.ENCOUNTER_ID).in(encounterIdWhitelist));
@@ -2584,7 +2862,9 @@ public class ChargeItemQueryService {
     /**
      * 按 {@code occurrence_time} 左闭右开窗 + 状态白名单批量读收费行（仅本聚合 Repository）。
      *
-     * <p>待结算行创建时<strong>不写</strong> {@code entered_date}（结算才落库），住院费用明细查待结须走本方法。</p>
+     * <p>待结算行创建时<strong>不写</strong> {@code entered_date}（结算才落库），住院费用明细查待结须走本方法。
+     * 住院域优先用 {@link #listDistinctEncounterIdsByOccurrenceTimeWindow} 收窄 IMP 后再
+     * {@link #listChargeItemsByEncounterIdsInOccurrenceTimeWindow}，避免先装 AMB+IMP 全日窗实体。</p>
      *
      * @param occurrenceFromInclusive 发生时间起（含）
      * @param occurrenceToExclusive   发生时间止（不含）
@@ -2603,6 +2883,173 @@ public class ChargeItemQueryService {
             occurrenceToExclusive,
             entererMatchIds,
             statusCodes);
+    }
+
+    /**
+     * 费用明细：{@code occurrence_time} 日窗内 distinct {@code encounter_id}（仅选 Long，禁止装实体）。
+     *
+     * <p>供住院待结路径先收窄 IMP 就诊，再按就诊 IN 装实体（对称 {@link #listDistinctEncounterIdsByEnteredDateWindow}）。</p>
+     *
+     * @param occurrenceFromInclusive 发生时间起（含）
+     * @param occurrenceToExclusive   发生时间止（不含）
+     * @param statusCodes             状态码白名单；空则返回空列表
+     * @param entererMatchIds         收费人白名单；空则不过滤
+     * @return 去重就诊主键；窗非法时为空列表
+     */
+    public List<Long> listDistinctEncounterIdsByOccurrenceTimeWindow(
+        LocalDateTime occurrenceFromInclusive,
+        LocalDateTime occurrenceToExclusive,
+        Collection<String> statusCodes,
+        Collection<Long> entererMatchIds) {
+        if (occurrenceFromInclusive == null || occurrenceToExclusive == null) {
+            return new ArrayList<>();
+        }
+        if (!occurrenceFromInclusive.isBefore(occurrenceToExclusive)) {
+            return new ArrayList<>();
+        }
+        if (statusCodes == null || statusCodes.isEmpty()) {
+            return new ArrayList<>();
+        }
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Long> cq = cb.createQuery(Long.class);
+        Root<ChargeItem> root = cq.from(ChargeItem.class);
+        Predicate windowPredicate = this.buildFeeDetailOccurrenceTimeWindowPredicate(
+            root, cb, occurrenceFromInclusive, occurrenceToExclusive, statusCodes, entererMatchIds, null, null, null);
+        cq.select(root.get(FieldNameConstants.ENCOUNTER_ID)).distinct(true);
+        cq.where(windowPredicate);
+        return this.entityManager.createQuery(cq).getResultList();
+    }
+
+    /**
+     * 费用明细：按本页就诊 IN + {@code occurrence_time} 日窗装载 ChargeItem 实体（IN 超限分批）。
+     *
+     * <p>仅本聚合；对称 {@link #listChargeItemsByEncounterIdsInEnteredDateWindow}。</p>
+     *
+     * @param encounterIds              就诊主键；空则返回空列表
+     * @param occurrenceFromInclusive   发生时间起（含）
+     * @param occurrenceToExclusive     发生时间止（不含）
+     * @param statusCodes               状态白名单
+     * @param entererMatchIds           收费人白名单；空则不过滤
+     * @param requestingOrgIds           开立科室多选；空则不过滤
+     * @return 命中实体；无则空列表
+     */
+    public List<ChargeItem> listChargeItemsByEncounterIdsInOccurrenceTimeWindow(
+        Collection<Long> encounterIds,
+        LocalDateTime occurrenceFromInclusive,
+        LocalDateTime occurrenceToExclusive,
+        Collection<String> statusCodes,
+        Collection<Long> entererMatchIds,
+        Collection<Long> requestingOrgIds) {
+        List<Long> distinctEncounterIds = IdInQueryChunkSupport.distinctNonNullIds(encounterIds);
+        if (distinctEncounterIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        if (occurrenceFromInclusive == null || occurrenceToExclusive == null
+            || !occurrenceFromInclusive.isBefore(occurrenceToExclusive)) {
+            return new ArrayList<>();
+        }
+        if (statusCodes == null || statusCodes.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<ChargeItem> merged = new ArrayList<>();
+        // Pre：就诊 IN 分批，避免单次超长参数
+        List<ChargeItem> chunkRows = IdInQueryChunkSupport.loadByIdInChunks(
+            distinctEncounterIds,
+            chunkIds -> this.listChargeItemsByEncounterIdsInOccurrenceTimeWindowChunk(
+                chunkIds,
+                occurrenceFromInclusive,
+                occurrenceToExclusive,
+                statusCodes,
+                entererMatchIds,
+                requestingOrgIds));
+        merged.addAll(chunkRows);
+        return merged;
+    }
+
+    /**
+     * 单批就诊 IN：{@code occurrence_time} 日窗内装载 ChargeItem 实体。
+     *
+     * @param encounterIds            本批就诊主键
+     * @param occurrenceFromInclusive 发生时间起（含）
+     * @param occurrenceToExclusive   发生时间止（不含）
+     * @param statusCodes             状态白名单
+     * @param entererMatchIds         收费人白名单
+     * @param requestingOrgIds         开立科室
+     * @return 本批命中实体
+     */
+    private List<ChargeItem> listChargeItemsByEncounterIdsInOccurrenceTimeWindowChunk(
+        Collection<Long> encounterIds,
+        LocalDateTime occurrenceFromInclusive,
+        LocalDateTime occurrenceToExclusive,
+        Collection<String> statusCodes,
+        Collection<Long> entererMatchIds,
+        Collection<Long> requestingOrgIds) {
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Specification<ChargeItem> specification = (root, criteriaQuery, cb) ->
+            this.buildFeeDetailOccurrenceTimeWindowPredicate(
+                root,
+                cb,
+                occurrenceFromInclusive,
+                occurrenceToExclusive,
+                statusCodes,
+                entererMatchIds,
+                requestingOrgIds,
+                encounterIds,
+                null);
+        return repository.findAll(specification);
+    }
+
+    /**
+     * 费用明细 occurrence 日窗公共谓词：未软删 + 只计父行 + 状态 + occurrence_time 窗
+     * + 可选 enterer/requestingOrg/encounter/service_table。
+     *
+     * <p>与 {@link #buildFeeDetailEnteredDateWindowPredicate} 同口径排除子项，避免待结路径页脚双计。</p>
+     *
+     * @param root                      ChargeItem 根
+     * @param cb                        CriteriaBuilder
+     * @param occurrenceFromInclusive   发生时间起（含）
+     * @param occurrenceToExclusive     发生时间止（不含）
+     * @param statusCodes               状态白名单
+     * @param entererMatchIds           收费人白名单；空则不过滤
+     * @param requestingOrgIds           开立科室多选；空则不过滤
+     * @param encounterIdWhitelist      就诊白名单；null 不过滤
+     * @param serviceTables             service_table IN；空则不过滤
+     * @return AND 谓词
+     */
+    private Predicate buildFeeDetailOccurrenceTimeWindowPredicate(
+        Root<ChargeItem> root,
+        CriteriaBuilder cb,
+        LocalDateTime occurrenceFromInclusive,
+        LocalDateTime occurrenceToExclusive,
+        Collection<String> statusCodes,
+        Collection<Long> entererMatchIds,
+        Collection<Long> requestingOrgIds,
+        Collection<Long> encounterIdWhitelist,
+        Collection<String> serviceTables) {
+        List<Predicate> predicates = new ArrayList<>();
+        predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+        // 院内合计只计父行，避免带子项诊疗父子双计（与已结 entered_date 窗同口径）
+        predicates.add(cb.isNull(root.get(FieldNameConstants.PARENT_ID)));
+        predicates.add(root.get(FieldNameConstants.STATUS_ENUM).in(statusCodes));
+        predicates.add(cb.greaterThanOrEqualTo(
+            root.get(FieldNameConstants.OCCURRENCE_TIME), occurrenceFromInclusive));
+        predicates.add(cb.lessThan(root.get(FieldNameConstants.OCCURRENCE_TIME), occurrenceToExclusive));
+        if (entererMatchIds != null && !entererMatchIds.isEmpty()) {
+            predicates.add(root.get(FieldNameConstants.ENTERER_ID).in(entererMatchIds));
+        }
+        // 开立科室多选：IN；空集合不过滤
+        if (requestingOrgIds != null && !requestingOrgIds.isEmpty()) {
+            predicates.add(root.get(FieldNameConstants.REQUESTING_ORG_ID).in(requestingOrgIds));
+        }
+        if (encounterIdWhitelist != null) {
+            predicates.add(root.get(FieldNameConstants.ENCOUNTER_ID).in(encounterIdWhitelist));
+        }
+        if (serviceTables != null && !serviceTables.isEmpty()) {
+            predicates.add(root.get(FieldNameConstants.SERVICE_TABLE).in(serviceTables));
+        }
+        return cb.and(predicates.toArray(new Predicate[0]));
     }
 
     /**
@@ -3420,6 +3867,75 @@ public class ChargeItemQueryService {
     }
 
     /**
+     * 明细分页/汇总页脚优惠合计：按命中行关联 payment 已解析优惠去重加总。
+     *
+     * <p>优惠真源由 {@code PaymentReconciliationQueryService} 写入上下文：优先 Σ DISCOUNT 旁证，
+     * 否则支付头 {@code cashier_discount_amount}（与日结 BR-OP-DCL-031 / BR-OP-FDT-018 同口径）。
+     * 与售价页脚同过滤 scope；同一 {@code paymentId} 只计一次。退费 payment 取负。
+     * 金额/抹零<strong>禁止摊行</strong>（BR-OPC-029）；本合计仅供页脚/就诊块，禁止回写明细行优惠列。
+     * 无额外 I/O：复用预载 ChargeItem Map。</p>
+     *
+     * @param query 须已预解析 links；优先复用 {@code preloadedChargeItemsById}
+     * @return 结算刻度（2 位）优惠代数和；无命中或无优惠为 0
+     */
+    public BigDecimal summarizeOutpatientFeeDetailCashierDiscountFromPreloadedScope(
+        OutpatientFeeDetailPageQuery query) {
+        if (query == null) {
+            return MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO);
+        }
+        List<OutpatientFeeDetailChargePaymentLinkQueryModel> paymentLinks =
+            query.getResolvedPaymentChargeItemLinks();
+        // Gate：无 payment 链路则页脚优惠为 0
+        if (paymentLinks == null || paymentLinks.isEmpty()) {
+            return MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO);
+        }
+        LinkedHashSet<Long> chargeItemIds = new LinkedHashSet<>();
+        for (OutpatientFeeDetailChargePaymentLinkQueryModel link : paymentLinks) {
+            if (link != null && link.getChargeItemId() != null) {
+                chargeItemIds.add(link.getChargeItemId());
+            }
+        }
+        if (chargeItemIds.isEmpty()) {
+            return MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO);
+        }
+        Map<Long, ChargeItem> chargeItemById =
+            this.resolveOutpatientFeeDetailChargeItemMap(query, chargeItemIds);
+        Set<String> allowedStatusCodes = this.resolveOutpatientFeeDetailAllowedStatusCodes(query);
+        // Pre：paymentId → 已带收退符号的已解析优惠；仅当该支付至少有一行通过行过滤时纳入
+        Map<Long, BigDecimal> signedDiscountByPaymentId = new LinkedHashMap<>();
+        for (OutpatientFeeDetailChargePaymentLinkQueryModel link : paymentLinks) {
+            if (link == null || link.getChargeItemId() == null || link.getPaymentContext() == null) {
+                continue;
+            }
+            OutpatientFeeDetailPaymentContextQueryModel context = link.getPaymentContext();
+            Long paymentId = context.getPaymentId();
+            // 同支付已计入则跳过，禁止按行重复加优惠
+            if (paymentId == null || signedDiscountByPaymentId.containsKey(paymentId)) {
+                continue;
+            }
+            ChargeItem chargeItem = chargeItemById.get(link.getChargeItemId());
+            if (!this.matchesOutpatientFeeDetailRowFilters(chargeItem, query, allowedStatusCodes)) {
+                continue;
+            }
+            // 上下文优惠已由 Payment 读侧解析（优先 DISCOUNT）
+            BigDecimal resolvedDiscount = MonetaryAmountSupport.nullToZero(context.getCashierDiscountAmount()).abs();
+            BigDecimal signMultiplier = BigDecimal.ONE;
+            // 退费 payment 优惠冲减取负（与售价页脚同符号）
+            if (Boolean.TRUE.equals(context.getRefundPayment())) {
+                signMultiplier = new BigDecimal("-1");
+            }
+            signedDiscountByPaymentId.put(
+                paymentId,
+                MonetaryAmountSupport.applySignAtCalcScale(resolvedDiscount, signMultiplier));
+        }
+        BigDecimal discountSum = BigDecimal.ZERO;
+        for (BigDecimal signedDiscount : signedDiscountByPaymentId.values()) {
+            discountSum = discountSum.add(MonetaryAmountSupport.nullToZero(signedDiscount));
+        }
+        return MonetaryAmountSupport.scaleSettle(discountSum);
+    }
+
+    /**
      * 在 payment 预解析 scope 内加载并过滤门诊费用明细候选行（仅本聚合 Repository）。
      *
      * <p>筛选链：状态白名单（缺省仅 {@code SETTLED}；门诊费用明细由 Loader 写入
@@ -3566,7 +4082,12 @@ public class ChargeItemQueryService {
     /**
      * 按 payment 快照补全各关联行的 {@code paymentSnapshotAbsAmountTotal} 分母（AS-OP-FIN-005 **BR-OP-FDT-011**）。
      *
-     * <p>分母 = 同一 payment 快照内各 chargeItem {@code |total_price|} 之和，供应用层实收/医保占比分摊。</p>
+     * <p>分母 = 同一 payment 快照内各 chargeItem {@code |total_price|} 之和，供应用层实收/医保占比分摊。
+     * 金额/抹零优惠**禁止**在此摊到行（BR-OPC-029）；页脚/就诊块优惠合计另走
+     * {@link #summarizeOutpatientFeeDetailCashierDiscountFromPreloadedScope}。</p>
+     *
+     * @param chargeItemById payment 快照内已载 ChargeItem
+     * @param paymentLinks   已挂 payment 上下文的收费链路
      */
     private void enrichOutpatientFeeDetailPaymentSnapshotDenominators(
         Map<Long, ChargeItem> chargeItemById,
@@ -4201,6 +4722,9 @@ public class ChargeItemQueryService {
     /**
      * 在 payment 预解析 scope 内加载并过滤工作量候选 chargeItem 行（仅本聚合 Repository）。
      *
+     * <p>院内合计只计父行/普通行（排除 {@code parent_id} 非空子项），与费用明细页脚、科室卡片同口径，
+     * 避免带子项诊疗父子双计（DM-ADM-011 §9.1）。</p>
+     *
      * @param query                须含 {@link PractitionerWorkloadPageQuery#getResolvedPaymentChargeItemLinks()}
      * @param registrationOnlyMode {@code true} 挂号净笔数分支；{@code false} fin_type/明细分支
      * @param preloadedChargeItemById 已加载的 chargeItem；null 时本方法自行按 payment 快照加载
@@ -4238,6 +4762,10 @@ public class ChargeItemQueryService {
             }
             ChargeItem chargeItem = chargeItemById.get(link.getChargeItemId());
             if (chargeItem == null) {
+                continue;
+            }
+            // Pre：子项账单金额已含于父行（DM-ADM-011 §9.1）；与费用明细/科室卡片同口径，禁止父子双计
+            if (chargeItem.getParentId() != null) {
                 continue;
             }
             // Pre：非已结行跳过（退费态不入工作量）

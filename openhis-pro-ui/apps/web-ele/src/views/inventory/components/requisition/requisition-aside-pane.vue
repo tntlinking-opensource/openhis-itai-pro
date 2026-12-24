@@ -6,6 +6,7 @@ import { ref } from 'vue';
 
 import { RotateCw, Search } from '@zxplat/icons';
 
+import InvAsideLocationStoreFilter from '@inventory/components/inv-aside-location-store-filter.vue';
 import InvAsideShell from '@inventory/components/inv-aside-shell.vue';
 import InvPrimaryBtn from '@inventory/components/inv-primary-btn.vue';
 import InvQueueCards from '@inventory/components/inv-queue-cards.vue';
@@ -41,6 +42,7 @@ const emit = defineEmits<{
 }>();
 
 const locationId = defineModel<number | string | undefined>('locationId');
+const locationStoreId = defineModel<number | string | undefined>('locationStoreId');
 const keyword = defineModel<string>('keyword', { default: '' });
 const dateRange = defineModel<[string, string] | null>('dateRange', { default: null });
 
@@ -160,6 +162,11 @@ function handleRefreshClick() {
             <RotateCw class="h-4 w-4" :class="{ 'animate-spin': isRefreshing }" />
           </ElButton>
         </div>
+        <InvAsideLocationStoreFilter
+          v-model:location-store-id="locationStoreId"
+          :warehouse-location-id="locationId"
+          @change="handleSearchEmit"
+        />
       </div>
     </template>
 

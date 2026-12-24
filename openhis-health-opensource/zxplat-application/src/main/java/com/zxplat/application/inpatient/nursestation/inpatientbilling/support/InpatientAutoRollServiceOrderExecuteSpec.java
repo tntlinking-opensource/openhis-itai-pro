@@ -51,6 +51,13 @@ public class InpatientAutoRollServiceOrderExecuteSpec {
     private Long preferredDefinitionId;
 
     /**
+     * 落账产品 activityId（床位配置取规则 {@code trigger_source_id}；护理取护理医嘱 activity）。
+     *
+     * <p>非空时优先于长期 SR 上可能滞后的 {@code activity_id}，避免改配置后清单名与价目错位（BR-IP-ARG-022）。</p>
+     */
+    private Long activityId;
+
+    /**
      * 主执行人（配置计费人或责任护士；写入 Procedure performer）。
      */
     private Long performerId;

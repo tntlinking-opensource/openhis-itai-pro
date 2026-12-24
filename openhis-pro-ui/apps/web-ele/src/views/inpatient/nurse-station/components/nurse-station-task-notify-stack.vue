@@ -7,9 +7,16 @@ defineOptions({
   name: 'NurseStationTaskNotifyStack',
 });
 
-defineProps<{
-  items: NurseStationTaskNotifyCard[];
-}>();
+withDefaults(
+  defineProps<{
+    items: NurseStationTaskNotifyCard[];
+    /** 抬高浮层，避开当前页底栏主操作（如打印中心「打印」） */
+    liftAboveFooter?: boolean;
+  }>(),
+  {
+    liftAboveFooter: false,
+  },
+);
 
 const emit = defineEmits<{
   open: [item: NurseStationTaskNotifyCard];
@@ -19,7 +26,11 @@ const emit = defineEmits<{
 
 <template>
   <!-- 容器不拦截点击，仅卡片可点，避免挡住右侧操作 -->
-  <div class="nurse-task-notify" aria-live="polite">
+  <div
+    class="nurse-task-notify"
+    :class="{ 'is-lift-above-footer': liftAboveFooter }"
+    aria-live="polite"
+  >
     <button
       v-for="item in items"
       :key="item.id"
@@ -54,6 +65,11 @@ const emit = defineEmits<{
   position: absolute;
   right: 20px;
   z-index: 40;
+}
+
+/* 打印中心底栏约 52px；抬高后仍留缝，避免挡住「确认清单 / 打印」 */
+.nurse-task-notify.is-lift-above-footer {
+  bottom: 80px;
 }
 
 .nurse-task-notify__card {

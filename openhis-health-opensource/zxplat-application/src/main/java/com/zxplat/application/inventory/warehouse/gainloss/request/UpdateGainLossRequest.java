@@ -40,6 +40,13 @@ public class UpdateGainLossRequest {
     @Schema(description = "损益药库 purposeLocationId", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long purposeLocationId;
 
+    /**
+     * 损益货位主键（损益药库可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "损益货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     @NotNull(message = "经手人不能为空")
     @JsonSerialize(using = ToStringSerializer.class)
     /** 经手人 practitionerId。 */

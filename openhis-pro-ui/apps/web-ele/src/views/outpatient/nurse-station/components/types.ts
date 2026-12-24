@@ -27,6 +27,8 @@ export interface NursePatient {
   hasPendingSupply?: boolean;
   riskHint?: string;
   paymentType?: string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: string;
   phone?: string;
   medicalRecordNo?: string;
   registrationTime?: string;
@@ -66,6 +68,11 @@ export interface NurseAdviceExecuteRow {
   requestId?: string;
   /** 申请业务号（采血贴/LIS applyNo；缺省回落 requestId） */
   busNo?: string;
+  /**
+   * 就诊主键（采血贴合管分组必填）。
+   * `groupSpecimenBarcodePrintTargets` 有合管设备但无本字段时会退回逐条打贴（防跨患者误并）。
+   */
+  encounterId?: string;
   /** 来源表（wkf_service_request / med_medication_request） */
   requestTable?: string;
   /** 净已执行次数 performCount - cancelCount */
@@ -96,6 +103,8 @@ export interface NurseAdviceExecuteRow {
   specimenTubeMergeDeviceId?: string;
   /** 合管组序号（同设备多组时区分采血贴） */
   specimenTubeMergeGroupNo?: number | string;
+  /** 合管耗材采血管颜色文案（如「紫」；供采血贴标记） */
+  tubeColorText?: string;
   /** 医嘱优先级 code（EM=急；采血贴印「急」） */
   priorityEnum?: string;
 }

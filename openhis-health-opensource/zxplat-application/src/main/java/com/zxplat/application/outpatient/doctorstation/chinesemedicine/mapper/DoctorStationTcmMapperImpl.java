@@ -280,6 +280,9 @@ public class DoctorStationTcmMapperImpl implements DoctorStationTcmMapper {
         catalogRequest.setKeyword(request.getKeyword());
         catalogRequest.setPageNo(request.getPageNo());
         catalogRequest.setPageSize(request.getPageSize());
+        catalogRequest.setOrganizationUnitId(request.getOrganizationUnitId());
+        catalogRequest.setPharmacyLocationId(request.getPharmacyLocationId());
+        catalogRequest.setPositiveQuantityOnly(request.getPositiveQuantityOnly());
         catalogRequest.setPrepickedProductKeys(request.getPrepickedProductKeys());
         catalogRequest.setProductTableNames(List.of(TableNameConstants.MED_MEDICATION_DEFINITION));
         return catalogRequest;

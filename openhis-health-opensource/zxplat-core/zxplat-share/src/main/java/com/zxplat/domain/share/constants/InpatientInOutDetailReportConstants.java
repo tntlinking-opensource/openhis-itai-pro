@@ -18,6 +18,12 @@ public interface InpatientInOutDetailReportConstants {
     /** 入出状态：仅出院（出院日 ∈ 窗）。 */
     String MOVEMENT_STATUS_DISCHARGE = "DISCHARGE";
 
+    /** 是否死亡列展示：是（主档 {@code deceased_date} 非空）。 */
+    String DECEASED_TEXT_YES = "是";
+
+    /** 是否死亡列展示：否（主档 {@code deceased_date} 空）。 */
+    String DECEASED_TEXT_NO = "否";
+
     /** 明细分页默认页大小。 */
     int DEFAULT_PAGE_SIZE = 20;
 
@@ -31,7 +37,7 @@ public interface InpatientInOutDetailReportConstants {
     int MAX_PAGE_SIZE = 100000;
 
     /** 导出行数上限。 */
-    int EXPORT_MAX_ROWS = 50000;
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** 导出批次页大小。 */
     int EXPORT_PAGE_SIZE = 500;

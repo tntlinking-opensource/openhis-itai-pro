@@ -216,6 +216,22 @@ const debouncedSearch = useDebounceFn(() => {
   loadData();
 }, 1000);
 
+/**
+ * 打开下拉时的检索词：关闭态回显常为「姓名（住院号）」，整串 LIKE 对不上姓名/单号。
+ * 仅取全角括号前的姓名段作初始关键字；无括号则用原文。
+ */
+function resolveOpenSearchKeyword(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) {
+    return '';
+  }
+  const idx = trimmed.indexOf('（');
+  if (idx > 0 && trimmed.endsWith('）')) {
+    return trimmed.slice(0, idx).trim();
+  }
+  return trimmed;
+}
+
 watch(
   () => showPopup.value,
   async (visible: boolean) => {
@@ -226,7 +242,8 @@ watch(
             ? String(props.selectedLabel).trim()
             : selectedLabelText.value;
         if (label) {
-          keyword.value = label;
+          // 禁止把「王芝华（ZY…）」整串当 keyword，否则点选切换时列表空/乱序易点错人
+          keyword.value = resolveOpenSearchKeyword(label);
         }
       }
       await loadData();
@@ -375,8 +392,18 @@ const handleInputKeydown = (params: { $event: KeyboardEvent }) => {
   }
 };
 
-/** 输入框失焦：回传当前检索关键字（未选中行时供外层按手工姓名处理） */
+/**
+ * 输入框失焦：回传当前检索关键字（未选中行时供外层按手工姓名处理）。
+ * 点选下拉表行时浏览器会先 blur 再 cellClick；下拉仍打开时不向外抛，
+ * 避免外层用 pageSize:1 抢选第一条盖掉用户点中的行。
+ */
 function handleInputBlur() {
+  if (showPopup.value) {
+    return;
+  }
+  if (Date.now() < suppressOpenUntilMs.value) {
+    return;
+  }
   emit('blur', getKeywordDraft());
 }
 

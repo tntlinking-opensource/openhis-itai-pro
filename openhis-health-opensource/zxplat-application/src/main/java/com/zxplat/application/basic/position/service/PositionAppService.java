@@ -697,6 +697,7 @@ public class PositionAppService {
         scopes.add(RoleStaffScopeConstants.PHARMACY_LOCATION);
         scopes.add(RoleStaffScopeConstants.WORK_ORG);
         scopes.add(RoleStaffScopeConstants.NURSE_WARD_LOCATION);
+        scopes.add(RoleStaffScopeConstants.SURGERY_ANESTH_ORG);
         return scopes;
     }
 
@@ -711,6 +712,7 @@ public class PositionAppService {
     private void fillAssignmentBlocks(StaffDetailDto detail, Long practitionerId) {
         List<PractitionerRole> roles = practitionerRoleQueryService.listAllRolesByPractitioner(practitionerId);
         List<StaffOrgLocationItemDto> doctorVisit = new ArrayList<>();
+        List<StaffOrgLocationItemDto> surgeryAnesth = new ArrayList<>();
         List<StaffOrgLocationItemDto> warehouse = new ArrayList<>();
         List<StaffOrgLocationItemDto> pharmacy = new ArrayList<>();
         List<StaffOrgLocationItemDto> nurseOrg = new ArrayList<>();
@@ -745,8 +747,19 @@ public class PositionAppService {
             StaffOrgLocationItemDto row = new StaffOrgLocationItemDto();
             row.setOrgId(role.getOrgId());
             row.setLocationId(role.getLocationId());
+            // 手麻科室行靠 specialty_code 识别，避免与出诊/工作科室混桶
+            boolean surgeryAnesthRow = this.isSurgeryAnesthSpecialty(role.getSpecialtyCode());
 
-            if (scopes.contains(RoleStaffScopeConstants.DOCTOR_VISIT_ORG) && role.getOrgId() != null) {
+            if (scopes.contains(RoleStaffScopeConstants.SURGERY_ANESTH_ORG)
+                && surgeryAnesthRow
+                && role.getOrgId() != null
+                && role.getLocationId() == null) {
+                surgeryAnesth.add(row);
+            }
+
+            if (scopes.contains(RoleStaffScopeConstants.DOCTOR_VISIT_ORG)
+                && role.getOrgId() != null
+                && !surgeryAnesthRow) {
                 doctorVisit.add(row);
                 if (role.getId() != null) {
                     doctorAssignmentIds.add(role.getId());
@@ -771,12 +784,15 @@ public class PositionAppService {
 
             if (scopes.contains(RoleStaffScopeConstants.NURSE_WARD_LOCATION) && role.getLocationId() != null) {
                 nurseWard.add(row);
-            } else if (scopes.contains(RoleStaffScopeConstants.WORK_ORG) && role.getOrgId() != null
-                && role.getLocationId() == null) {
+            } else if (scopes.contains(RoleStaffScopeConstants.WORK_ORG)
+                && role.getOrgId() != null
+                && role.getLocationId() == null
+                && !surgeryAnesthRow) {
                 nurseOrg.add(row);
             }
         }
         detail.setDoctorVisitOrgList(dedupeStaffRowsByOrgId(doctorVisit));
+        detail.setSurgeryAnesthOrgList(dedupeStaffRowsByOrgId(surgeryAnesth));
         detail.setWarehouseLocationList(dedupeStaffRowsByLocationId(warehouse));
         detail.setPharmacyLocationList(dedupeStaffRowsByLocationId(pharmacy));
         detail.setNurseOrgList(dedupeStaffRowsByOrgId(nurseOrg));
@@ -875,13 +891,21 @@ public class PositionAppService {
             }
         }
 
+        boolean replaceSurgeryAnesth = shouldReplaceStaffScope(
+            RoleStaffScopeConstants.SURGERY_ANESTH_ORG, editableScopes, roleStaffScopes)
+            && request.getSurgeryAnesthOrgList() != null;
         boolean replaceWarehouse = shouldReplaceStaffScope(
             RoleStaffScopeConstants.WAREHOUSE_LOCATION, editableScopes, roleStaffScopes)
             && request.getWarehouseLocationList() != null;
         boolean replacePharmacy = shouldReplaceStaffScope(
             RoleStaffScopeConstants.PHARMACY_LOCATION, editableScopes, roleStaffScopes)
             && request.getPharmacyLocationList() != null;
-        if (replaceWarehouse || replacePharmacy) {
+        // 手麻科室与药房/库房常同属麻醉师/巡回护士：合并一次 replace，避免互相冲掉
+        if (replaceSurgeryAnesth || replaceWarehouse || replacePharmacy) {
+            if (replaceSurgeryAnesth) {
+                staffManagedScopeWriteGate.assertWritableOrganizationIds(
+                    collectOrganizationIds(request.getSurgeryAnesthOrgList()));
+            }
             if (replaceWarehouse) {
                 staffManagedScopeWriteGate.assertWritableLocationIds(
                     collectLocationIds(request.getWarehouseLocationList()));
@@ -890,12 +914,25 @@ public class PositionAppService {
                 staffManagedScopeWriteGate.assertWritableLocationIds(
                     collectLocationIds(request.getPharmacyLocationList()));
             }
-            this.replaceInventoryBlocksForClaimingRoles(
+            List<StaffOrgLocationItemDto> surgeryRowsArg = null;
+            if (replaceSurgeryAnesth) {
+                surgeryRowsArg = request.getSurgeryAnesthOrgList();
+            }
+            List<StaffOrgLocationItemDto> warehouseRowsArg = null;
+            if (replaceWarehouse) {
+                warehouseRowsArg = request.getWarehouseLocationList();
+            }
+            List<StaffOrgLocationItemDto> pharmacyRowsArg = null;
+            if (replacePharmacy) {
+                pharmacyRowsArg = request.getPharmacyLocationList();
+            }
+            this.replaceSurgeryAnesthAndInventoryBlocksForClaimingRoles(
                 practitionerId,
                 operatorId,
                 selectedRoleIds,
-                replaceWarehouse ? request.getWarehouseLocationList() : null,
-                replacePharmacy ? request.getPharmacyLocationList() : null,
+                surgeryRowsArg,
+                warehouseRowsArg,
+                pharmacyRowsArg,
                 practitionerName);
         }
 
@@ -958,7 +995,145 @@ public class PositionAppService {
                 || RoleStaffScopeConstants.WAREHOUSE_LOCATION.equals(staffScope)
                 || RoleStaffScopeConstants.PHARMACY_LOCATION.equals(staffScope)
                 || RoleStaffScopeConstants.WORK_ORG.equals(staffScope)
-                || RoleStaffScopeConstants.NURSE_WARD_LOCATION.equals(staffScope);
+                || RoleStaffScopeConstants.NURSE_WARD_LOCATION.equals(staffScope)
+                || RoleStaffScopeConstants.SURGERY_ANESTH_ORG.equals(staffScope);
+    }
+
+    /**
+     * 是否手麻科室 specialty 标记。
+     *
+     * @param specialtyCode 岗位 specialty_code
+     * @return 为 {@link RoleStaffScopeConstants#SURGERY_ANESTH_ORG} 时 true
+     */
+    private boolean isSurgeryAnesthSpecialty(String specialtyCode) {
+        if (specialtyCode == null || specialtyCode.isBlank()) {
+            return false;
+        }
+        return RoleStaffScopeConstants.SURGERY_ANESTH_ORG.equals(specialtyCode.trim());
+    }
+
+    /**
+     * 手麻科室与库房/药房按角色合并写入，避免同角色多次 replace 互相覆盖。
+     *
+     * @param practitionerId           医务人员
+     * @param operatorId               操作人
+     * @param selectedRoleIds          本次勾选角色
+     * @param surgeryAnesthRowsOrNull  手麻科室行；null 表示本块不替换
+     * @param warehouseRowsOrNull      库房行；null 表示本块不替换
+     * @param pharmacyRowsOrNull       药房行；null 表示本块不替换
+     * @param practitionerName         岗位展示名
+     */
+    private void replaceSurgeryAnesthAndInventoryBlocksForClaimingRoles(
+            Long practitionerId,
+            Long operatorId,
+            List<Long> selectedRoleIds,
+            List<StaffOrgLocationItemDto> surgeryAnesthRowsOrNull,
+            List<StaffOrgLocationItemDto> warehouseRowsOrNull,
+            List<StaffOrgLocationItemDto> pharmacyRowsOrNull,
+            String practitionerName) {
+        boolean replaceSurgery = surgeryAnesthRowsOrNull != null;
+        boolean replaceWarehouse = warehouseRowsOrNull != null;
+        boolean replacePharmacy = pharmacyRowsOrNull != null;
+        List<Long> surgeryRoleIds = replaceSurgery
+            ? this.resolveSelectedRoleIdsClaimingScope(
+                selectedRoleIds, RoleStaffScopeConstants.SURGERY_ANESTH_ORG)
+            : List.of();
+        List<Long> warehouseRoleIds = replaceWarehouse
+            ? this.resolveSelectedRoleIdsClaimingScope(
+                selectedRoleIds, RoleStaffScopeConstants.WAREHOUSE_LOCATION)
+            : List.of();
+        List<Long> pharmacyRoleIds = replacePharmacy
+            ? this.resolveSelectedRoleIdsClaimingScope(
+                selectedRoleIds, RoleStaffScopeConstants.PHARMACY_LOCATION)
+            : List.of();
+        if (replaceSurgery && surgeryRoleIds.isEmpty()) {
+            throw new ValidationException("所选角色未声明岗位能力，无法保存："
+                + RoleStaffScopeConstants.SURGERY_ANESTH_ORG);
+        }
+        if (replaceWarehouse && warehouseRoleIds.isEmpty()) {
+            throw new ValidationException("所选角色未声明岗位能力，无法保存："
+                + RoleStaffScopeConstants.WAREHOUSE_LOCATION);
+        }
+        if (replacePharmacy && pharmacyRoleIds.isEmpty()) {
+            throw new ValidationException("所选角色未声明岗位能力，无法保存："
+                + RoleStaffScopeConstants.PHARMACY_LOCATION);
+        }
+        LinkedHashSet<Long> targetRoleIds = new LinkedHashSet<>();
+        targetRoleIds.addAll(surgeryRoleIds);
+        targetRoleIds.addAll(warehouseRoleIds);
+        targetRoleIds.addAll(pharmacyRoleIds);
+        for (Long roleId : targetRoleIds) {
+            Set<String> scopes = new LinkedHashSet<>(
+                builtInBusinessRoleOptionLoader.resolveStaffScopesForRoleId(roleId));
+            List<StaffOrgLocationItemDto> merged = new ArrayList<>();
+            // 手麻科室：org 行，写时打 specialty；未改本块则保留存量手麻行
+            if (scopes.contains(RoleStaffScopeConstants.SURGERY_ANESTH_ORG)) {
+                if (replaceSurgery && surgeryRoleIds.contains(roleId)) {
+                    merged.addAll(surgeryAnesthRowsOrNull);
+                } else {
+                    merged.addAll(this.listExistingSurgeryAnesthOrgRowsForRole(practitionerId, roleId));
+                }
+            }
+            if (scopes.contains(RoleStaffScopeConstants.WAREHOUSE_LOCATION)) {
+                if (replaceWarehouse && warehouseRoleIds.contains(roleId)) {
+                    merged.addAll(warehouseRowsOrNull);
+                } else {
+                    merged.addAll(this.listExistingLocationRowsForRole(
+                        practitionerId, roleId, false));
+                }
+            }
+            if (scopes.contains(RoleStaffScopeConstants.PHARMACY_LOCATION)) {
+                if (replacePharmacy && pharmacyRoleIds.contains(roleId)) {
+                    merged.addAll(pharmacyRowsOrNull);
+                } else {
+                    merged.addAll(this.listExistingLocationRowsForRole(
+                        practitionerId, roleId, true));
+                }
+            }
+            this.replaceAssignmentsForRoleId(
+                practitionerId,
+                operatorId,
+                roleId,
+                RoleStaffScopeConstants.SURGERY_ANESTH_ORG,
+                merged,
+                practitionerName,
+                true,
+                null);
+        }
+    }
+
+    /**
+     * 读取某角色下已有手麻科室行（specialty=手麻且仅 org）。
+     *
+     * @param practitionerId 医务人员
+     * @param roleId         平台角色
+     * @return 手麻科室行
+     */
+    private List<StaffOrgLocationItemDto> listExistingSurgeryAnesthOrgRowsForRole(
+            Long practitionerId, Long roleId) {
+        List<StaffOrgLocationItemDto> result = new ArrayList<>();
+        if (practitionerId == null || roleId == null) {
+            return result;
+        }
+        List<PractitionerRole> roles = practitionerRoleQueryService.listAllRolesByPractitioner(practitionerId);
+        for (PractitionerRole role : roles) {
+            if (role == null || !roleId.equals(role.getRoleId())) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(role.getIsDeleted()) || !Boolean.TRUE.equals(role.getActiveFlag())) {
+                continue;
+            }
+            if (role.getOrgId() == null || role.getLocationId() != null) {
+                continue;
+            }
+            if (!this.isSurgeryAnesthSpecialty(role.getSpecialtyCode())) {
+                continue;
+            }
+            StaffOrgLocationItemDto row = new StaffOrgLocationItemDto();
+            row.setOrgId(role.getOrgId());
+            result.add(row);
+        }
+        return result;
     }
 
     /**
@@ -1366,6 +1541,12 @@ public class PositionAppService {
                 } else {
                     item.setLocationId(row.getLocationId());
                     item.setOrgId(row.getOrgId());
+                }
+                // 手麻科室：仅 org 行打 specialty，药房/库房行保持空 specialty
+                if (RoleStaffScopeConstants.SURGERY_ANESTH_ORG.equals(staffScope)
+                        && row.getOrgId() != null
+                        && row.getLocationId() == null) {
+                    item.setSpecialtyCode(RoleStaffScopeConstants.SURGERY_ANESTH_ORG);
                 }
                 if (RoleStaffScopeConstants.DOCTOR_VISIT_ORG.equals(staffScope)
                         && serviceIds != null

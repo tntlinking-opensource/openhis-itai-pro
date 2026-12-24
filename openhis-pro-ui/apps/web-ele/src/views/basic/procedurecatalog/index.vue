@@ -1,17 +1,15 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn, TreeNodeData } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 手术目录列表（L2）：左树右表 + L2ListShell。
+ */
 import type { ProcedureCatalogInitResponse, ProcedureCatalogItem } from '#/api';
+import type { ClinicalProcV3ImportProgressResult, GeneralOpImportProgressResult } from '#/api';
 
 import { computed, nextTick, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage } from 'element-plus';
-
-import type { ClinicalProcV3ImportProgressResult, GeneralOpImportProgressResult } from '#/api';
+import { ElButton, ElInput, ElMessage, ElTable, ElTableColumn, ElTree } from 'element-plus';
 
 import {
   batchDisableProcedureCatalogApi,
@@ -27,14 +25,76 @@ import {
 import StatusEnumTag from '#/components/status-enum-tag.vue';
 import { PublicationStatusCode } from '#/constants/domain/publication-status';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
 import EditDialog from './edit-dialog.vue';
+
+defineOptions({ name: 'BasicProcedureCatalogIndex' });
 
 /** 国家临床版手术 3.0 目录来源编码 */
 const SOURCE_CLINICAL_PROC_V3 = 'clinical_proc_v3';
 /** 医保手术与操作目录来源编码 */
 const SOURCE_GENERAL_OP = 'general_op';
+
+/** 侧栏「全部」节点 id */
+const ALL_NODE_ID = '__ALL__';
+
+interface SideTreeNode {
+  id: string;
+  label: string;
+  value: string;
+}
+
+const queryParams = ref({
+  pageNo: 1,
+  pageSize: 20,
+  keyword: '',
+  sourceEnum: undefined as string | undefined,
+});
+
+const tableData = ref<ProcedureCatalogItem[]>([]);
+const loading = ref(false);
+const total = ref(0);
+const selectedRows = ref<ProcedureCatalogItem[]>([]);
+const tableRef = ref<InstanceType<typeof ElTable> | null>(null);
+const editDialogVisible = ref(false);
+const editFormData = ref<Partial<ProcedureCatalogItem>>({});
+const importLoading = ref(false);
+const importFileInputRef = ref<HTMLInputElement | null>(null);
+const importProgressText = ref('');
+
+const procedureCategoryList = ref<Array<{ label: string; value: number | string }>>([]);
+const statusFlagOptions = ref<Array<{ label: string; value: number | string }>>([]);
+const treeFilterKeyword = ref('');
+const currentTreeKey = ref<string>(ALL_NODE_ID);
+const treeRef = ref<InstanceType<typeof ElTree> | null>(null);
+
+const showClinicalProcV3Import = computed(
+  () => queryParams.value.sourceEnum === SOURCE_CLINICAL_PROC_V3,
+);
+
+const showGeneralOpImport = computed(() => queryParams.value.sourceEnum === SOURCE_GENERAL_OP);
+
+/** 侧栏树（含「全部」） */
+const sideTreeData = computed<SideTreeNode[]>(() => {
+  const nodes = procedureCategoryList.value.map((item) => ({
+    id: String(item.value),
+    label: item.label,
+    value: String(item.value),
+  }));
+  return [{ id: ALL_NODE_ID, label: '全部', value: ALL_NODE_ID }, ...nodes];
+});
+
+/** 侧栏过滤后的树 */
+const filteredSideTreeData = computed(() => {
+  const kw = treeFilterKeyword.value.trim().toLowerCase();
+  if (!kw) {
+    return sideTreeData.value;
+  }
+  return sideTreeData.value.filter((node) => node.label.toLowerCase().includes(kw));
+});
 
 /** File → 纯 base64（去掉 data URL 前缀） */
 function readFileAsBase64(file: File): Promise<string> {
@@ -54,12 +114,14 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
+/** 延时工具 */
 function sleep(ms: number) {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
 }
 
+/** 轮询国家临床版手术 3.0 导入进度直至结束 */
 async function pollClinicalProcV3ImportUntilSettled(
   jobId: string,
 ): Promise<ClinicalProcV3ImportProgressResult> {
@@ -74,6 +136,7 @@ async function pollClinicalProcV3ImportUntilSettled(
   throw new Error('导入超时：后台任务仍在执行，请稍后刷新列表确认');
 }
 
+/** 轮询医保手术与操作目录导入进度直至结束 */
 async function pollGeneralOpImportUntilSettled(
   jobId: string,
 ): Promise<GeneralOpImportProgressResult> {
@@ -88,99 +151,18 @@ async function pollGeneralOpImportUntilSettled(
   throw new Error('导入超时：后台任务仍在执行，请稍后刷新列表确认');
 }
 
-const queryParams = ref({
-  pageNo: 1,
-  pageSize: 10,
-  keyword: '',
-  sourceEnum: undefined as string | undefined,
-});
+/** 序号（跨页连续） */
+function rowIndexMethod(index: number): number {
+  return (queryParams.value.pageNo - 1) * queryParams.value.pageSize + index + 1;
+}
 
-const tableData = ref<ProcedureCatalogItem[]>([]);
-const loading = ref(false);
-const total = ref(0);
-const selectedRows = ref<ProcedureCatalogItem[]>([]);
-const tableLayoutRef = ref<InstanceType<typeof TableLayout> | null>(null);
-const editDialogVisible = ref(false);
-const editFormData = ref<Partial<ProcedureCatalogItem>>({});
-const importLoading = ref(false);
-const importFileInputRef = ref<HTMLInputElement | null>(null);
-const importProgressText = ref('');
+/** 清空表格勾选 */
+function clearTableSelection() {
+  tableRef.value?.clearSelection();
+}
 
-// 初始化数据（分类、状态等）
-const procedureCategoryList = ref<Array<{ label: string; value: number | string }>>([]);
-const statusFlagOptions = ref<Array<{ label: string; value: number | string }>>([]);
-
-const tableColumns: TableColumn[] = [
-  {
-    type: 'selection',
-    fixed: 'left',
-    width: 50,
-    align: 'center',
-  },
-  {
-    type: 'index',
-    label: '序号',
-    width: 60,
-  },
-  {
-    prop: 'procedureCode',
-    label: '编码',
-    width: 150,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'name',
-    label: '手术名称',
-    slot: 'name',
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'clinicCode',
-    label: '国临码',
-    width: 140,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'ybNo',
-    label: '医保编码',
-    width: 140,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'statusEnum',
-    label: '状态',
-    width: 90,
-    slot: 'statusEnum',
-  },
-  {
-    prop: 'description',
-    label: '说明',
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 150,
-  },
-];
-
-const formItems: FormItemConfig[] = [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '请输入手术名称或编码',
-    clearable: true,
-  },
-];
-
-const handleQuery = async (params: Record<string, unknown>) => {
-  queryParams.value = {
-    ...queryParams.value,
-    ...params,
-  };
+/** 拉取列表 */
+async function handleQuery() {
   loading.value = true;
   try {
     const response = await pageProcedureCatalogApi({
@@ -201,59 +183,71 @@ const handleQuery = async (params: Record<string, unknown>) => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-const handleReset = () => {
+/** 搜索：回第一页再查 */
+function handleSearch() {
+  queryParams.value.pageNo = 1;
+  void handleQuery();
+}
+
+/** 重置查询条件（保留侧栏来源与每页条数） */
+function handleReset() {
+  const pageSize = queryParams.value.pageSize;
+  const sourceEnum = queryParams.value.sourceEnum;
   queryParams.value = {
     pageNo: 1,
-    pageSize: 10,
+    pageSize,
     keyword: '',
-    sourceEnum: undefined,
+    sourceEnum,
   };
-  handleQuery(queryParams.value);
-};
+  void handleQuery();
+}
 
-const handlePagination = (pagination: { limit: number; page: number }) => {
+/** 关键词回车即搜 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 分页切换 */
+function handlePagination(pagination: { limit: number; page: number }) {
   queryParams.value.pageNo = pagination.page;
   queryParams.value.pageSize = pagination.limit;
-  handleQuery(queryParams.value);
-};
-
-// 侧边树数据：手术目录来源
-const treeData = ref<Array<{ id: number | string; label: string; value: number | string }>>([]);
+  void handleQuery();
+}
 
 /** 侧栏树节点点击：按手术来源分类（sourceEnum）筛选列表 */
-const handleSideQuery = (node: TreeNodeData) => {
-  const nodeKey = node?.id ?? node?.value;
-  if (!node || nodeKey === '__ALL__') {
+function handleTreeNodeClick(data: SideTreeNode) {
+  currentTreeKey.value = data.id;
+  if (!data || data.id === ALL_NODE_ID) {
     queryParams.value.sourceEnum = undefined;
   } else {
-    const nodeValue = node.value ?? node.id;
-    queryParams.value.sourceEnum =
-      nodeValue !== undefined && nodeValue !== null && String(nodeValue).trim() !== ''
-        ? String(nodeValue)
-        : undefined;
+    queryParams.value.sourceEnum = data.value || undefined;
   }
   queryParams.value.pageNo = 1;
-  handleQuery(queryParams.value);
-};
+  void handleQuery();
+}
 
-const handleSelectionChange = (selection: ProcedureCatalogItem[]) => {
+/** 表格多选变更 */
+function handleSelectionChange(selection: ProcedureCatalogItem[]) {
   selectedRows.value = selection;
-};
+}
 
-const handleAdd = () => {
+/** 打开新增弹窗 */
+function handleAdd() {
   const source = queryParams.value.sourceEnum;
   editFormData.value = source ? { sourceEnum: source } : {};
   editDialogVisible.value = true;
-};
+}
 
-const handleEdit = (row: ProcedureCatalogItem) => {
+/** 打开编辑弹窗 */
+function handleEdit(row: ProcedureCatalogItem) {
   editFormData.value = { ...row };
   editDialogVisible.value = true;
-};
+}
 
-const handleDelete = async (row?: ProcedureCatalogItem) => {
+/** 删除单条或批量删除 */
+async function handleDelete(row?: ProcedureCatalogItem) {
   const ids = row && row.id ? [row.id] : selectedRows.value.map((item) => item.id).filter(Boolean);
 
   if (ids.length === 0) {
@@ -265,22 +259,17 @@ const handleDelete = async (row?: ProcedureCatalogItem) => {
     await Promise.all(ids.map((id) => deleteProcedureCatalogApi(String(id))));
     ElMessage.success('删除成功');
     selectedRows.value = [];
-    await handleQuery(queryParams.value);
+    await handleQuery();
     await nextTick();
-    const gridApi = tableLayoutRef.value?.gridApi;
-    if (gridApi) {
-      const grid = gridApi.grid || gridApi;
-      if (typeof grid.clearCheckboxRow === 'function') {
-        grid.clearCheckboxRow();
-      }
-    }
+    clearTableSelection();
   } catch (error) {
     console.error('删除失败:', error);
     ElMessage.error('删除失败，请稍后重试');
   }
-};
+}
 
-const handleEnable = async () => {
+/** 批量启用 */
+async function handleEnable() {
   const ids = selectedRows.value.map((item) => item.id).filter(Boolean);
   if (ids.length === 0) {
     ElMessage.warning('请先选择要启用的数据');
@@ -290,22 +279,17 @@ const handleEnable = async () => {
     await batchEnableProcedureCatalogApi(ids.map(String));
     ElMessage.success('启用成功');
     selectedRows.value = [];
-    await handleQuery(queryParams.value);
+    await handleQuery();
     await nextTick();
-    const gridApi = tableLayoutRef.value?.gridApi;
-    if (gridApi) {
-      const grid = gridApi.grid || gridApi;
-      if (typeof grid.clearCheckboxRow === 'function') {
-        grid.clearCheckboxRow();
-      }
-    }
+    clearTableSelection();
   } catch (error) {
     console.error('启用失败:', error);
     ElMessage.error('启用失败，请稍后重试');
   }
-};
+}
 
-const handleDisable = async () => {
+/** 批量停用 */
+async function handleDisable() {
   const ids = selectedRows.value.map((item) => item.id).filter(Boolean);
   if (ids.length === 0) {
     ElMessage.warning('请先选择要停用的数据');
@@ -315,22 +299,17 @@ const handleDisable = async () => {
     await batchDisableProcedureCatalogApi(ids.map(String));
     ElMessage.success('停用成功');
     selectedRows.value = [];
-    await handleQuery(queryParams.value);
+    await handleQuery();
     await nextTick();
-    const gridApi = tableLayoutRef.value?.gridApi;
-    if (gridApi) {
-      const grid = gridApi.grid || gridApi;
-      if (typeof grid.clearCheckboxRow === 'function') {
-        grid.clearCheckboxRow();
-      }
-    }
+    clearTableSelection();
   } catch (error) {
     console.error('停用失败:', error);
     ElMessage.error('停用失败，请稍后重试');
   }
-};
+}
 
-const handleStart = async (row: ProcedureCatalogItem) => {
+/** 单行启用 */
+async function handleStart(row: ProcedureCatalogItem) {
   if (!row.id) {
     ElMessage.warning('缺少ID');
     return;
@@ -338,14 +317,15 @@ const handleStart = async (row: ProcedureCatalogItem) => {
   try {
     await batchEnableProcedureCatalogApi([String(row.id)]);
     ElMessage.success('启用成功');
-    await handleQuery(queryParams.value);
+    await handleQuery();
   } catch (error) {
     console.error('启用失败:', error);
     ElMessage.error('启用失败，请稍后重试');
   }
-};
+}
 
-const handleStop = async (row: ProcedureCatalogItem) => {
+/** 单行停用 */
+async function handleStop(row: ProcedureCatalogItem) {
   if (!row.id) {
     ElMessage.warning('缺少ID');
     return;
@@ -353,28 +333,25 @@ const handleStop = async (row: ProcedureCatalogItem) => {
   try {
     await batchDisableProcedureCatalogApi([String(row.id)]);
     ElMessage.success('停用成功');
-    await handleQuery(queryParams.value);
+    await handleQuery();
   } catch (error) {
     console.error('停用失败:', error);
     ElMessage.error('停用失败，请稍后重试');
   }
-};
+}
 
-const handleEditSuccess = () => {
-  handleQuery(queryParams.value);
-};
+/** 编辑保存成功后刷新列表 */
+function handleEditSuccess() {
+  void handleQuery();
+}
 
-const showClinicalProcV3Import = computed(
-  () => queryParams.value.sourceEnum === SOURCE_CLINICAL_PROC_V3,
-);
-
-const showGeneralOpImport = computed(() => queryParams.value.sourceEnum === SOURCE_GENERAL_OP);
-
-const handleImportClinicalProcV3Click = () => {
+/** 触发国临手术 3.0 文件选择 */
+function handleImportClinicalProcV3Click() {
   importFileInputRef.value?.click();
-};
+}
 
-const handleImportGeneralOpClick = async () => {
+/** 从医保导入手术与操作目录 */
+async function handleImportGeneralOpClick() {
   importLoading.value = true;
   importProgressText.value = '正在启动…';
   try {
@@ -388,7 +365,7 @@ const handleImportGeneralOpClick = async () => {
     importProgressText.value = progress.message || '';
     if (progress.status === 'SUCCEEDED') {
       ElMessage.success(progress.message || `导入成功：共写入 ${progress.successCount ?? 0} 条`);
-      await handleQuery(queryParams.value);
+      await handleQuery();
       return;
     }
     ElMessage.error(progress.message || '导入失败');
@@ -400,9 +377,10 @@ const handleImportGeneralOpClick = async () => {
     importLoading.value = false;
     importProgressText.value = '';
   }
-};
+}
 
-const handleImportClinicalProcV3File = async (event: Event) => {
+/** 上传并导入国家临床版手术 3.0 文件 */
+async function handleImportClinicalProcV3File(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
@@ -411,7 +389,7 @@ const handleImportClinicalProcV3File = async (event: Event) => {
   }
   const lowerName = file.name.toLowerCase();
   if (!lowerName.endsWith('.xls') && !lowerName.endsWith('.xlsx')) {
-    ElMessage.warning('请上传 \.xlsx（或 \.xls） 格式的国家临床版手术3.0文件');
+    ElMessage.warning('请上传 .xlsx（或 .xls） 格式的国家临床版手术3.0文件');
     return;
   }
   importLoading.value = true;
@@ -431,7 +409,7 @@ const handleImportClinicalProcV3File = async (event: Event) => {
     importProgressText.value = progress.message || '';
     if (progress.status === 'SUCCEEDED') {
       ElMessage.success(progress.message || `导入成功：共写入 ${progress.successCount ?? 0} 条`);
-      await handleQuery(queryParams.value);
+      await handleQuery();
       return;
     }
     ElMessage.error(progress.message || '导入失败');
@@ -443,10 +421,10 @@ const handleImportClinicalProcV3File = async (event: Event) => {
     importLoading.value = false;
     importProgressText.value = '';
   }
-};
+}
 
-// 初始化：加载分类等信息 + 首次查询
-const initPage = async () => {
+/** 页面初始化：分类树与首次查询 */
+async function initPage() {
   try {
     const res = await initProcedureCatalogApi();
     const data: ProcedureCatalogInitResponse = res.data || ({} as ProcedureCatalogInitResponse);
@@ -454,104 +432,207 @@ const initPage = async () => {
       (data.procedureCategoryList as Array<{ label: string; value: number | string }>) || [];
     statusFlagOptions.value =
       (data.statusFlagOptions as Array<{ label: string; value: number | string }>) || [];
-    treeData.value = procedureCategoryList.value.map((item) => ({
-      label: item.label,
-      value: item.value,
-      id: String(item.value),
-    }));
   } catch (error) {
     console.error('初始化失败:', error);
   }
-  await handleQuery(queryParams.value);
-};
+  await handleQuery();
+  await nextTick();
+  treeRef.value?.setCurrentKey(ALL_NODE_ID);
+}
 
-initPage();
+void initPage();
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      ref="tableLayoutRef"
-      :table-data="tableData"
-      :loading="loading"
-      :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-side-query="true"
-      :show-pagination="true"
-      :sider-data="treeData"
-      row-key="id"
-      border
-      stripe
-      size="default"
-      @query="handleQuery"
-      @reset="handleReset"
-      @pagination="handlePagination"
-      @selection-change="handleSelectionChange"
-      @side-query="handleSideQuery"
-    >
-      <template #toolbar-actions>
-        <ElButton type="primary" @click="handleAdd">新增</ElButton>
-        <ElButton type="success" @click="handleEnable">批量启用</ElButton>
-        <ElButton type="warning" @click="handleDisable">批量停用</ElButton>
-        <ElButton
-          v-if="showClinicalProcV3Import"
-          type="primary"
-          plain
-          :loading="importLoading"
-          @click="handleImportClinicalProcV3Click"
-        >
-          {{ importLoading ? importProgressText || '导入中…' : '导入国临手术3.0' }}
-        </ElButton>
-        <ElButton
-          v-if="showGeneralOpImport"
-          type="primary"
-          plain
-          :loading="importLoading"
-          @click="handleImportGeneralOpClick"
-        >
-          {{ importLoading ? importProgressText || '导入中…' : '从医保导入' }}
-        </ElButton>
-        <input
-          ref="importFileInputRef"
-          type="file"
-          accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          style="display: none"
-          @change="handleImportClinicalProcV3File"
-        />
-      </template>
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <div class="l2-procedure-layout">
+      <aside class="l2-procedure-sider">
+        <div class="l2-procedure-sider__filter">
+          <ElInput v-model="treeFilterKeyword" clearable placeholder="搜索分类" />
+        </div>
+        <div class="l2-procedure-sider__tree">
+          <ElTree
+            ref="treeRef"
+            :data="filteredSideTreeData"
+            node-key="id"
+            highlight-current
+            :current-node-key="currentTreeKey"
+            :props="{ label: 'label', children: 'children' }"
+            default-expand-all
+            @node-click="handleTreeNodeClick"
+          />
+        </div>
+      </aside>
 
-      <template #name="{ row }">
-        <a
-          href="javascript:void(0)"
-          class="text-primary cursor-pointer hover:underline"
-          @click="handleEdit(row)"
-        >
-          {{ row.name }}
-        </a>
-      </template>
+      <L2ListShell
+        class="l2-procedure-main"
+        :total="total"
+        :page-no="queryParams.pageNo"
+        :page-size="queryParams.pageSize"
+        :page-sizes="[10, 20, 50]"
+        @pagination="handlePagination"
+      >
+        <template #query>
+          <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+            <L2QueryField label="关键词">
+              <ElInput
+                v-model="queryParams.keyword"
+                clearable
+                placeholder="请输入手术名称或编码"
+                @keyup.enter="handleKeywordEnter"
+                @clear="handleSearch"
+              />
+            </L2QueryField>
+          </L2QueryBar>
+        </template>
 
-      <template #statusEnum="{ row }">
-        <StatusEnumTag :status-enum="row.statusEnum" :status-text="row.statusEnum_enumText" />
-      </template>
+        <template #toolbar>
+          <ElButton type="primary" @click="handleAdd">新增</ElButton>
+          <ElButton @click="handleEnable">批量启用</ElButton>
+          <ElButton @click="handleDisable">批量停用</ElButton>
+          <ElButton
+            v-if="showClinicalProcV3Import"
+            type="primary"
+            plain
+            :loading="importLoading"
+            @click="handleImportClinicalProcV3Click"
+          >
+            {{ importLoading ? importProgressText || '导入中…' : '导入国临手术3.0' }}
+          </ElButton>
+          <ElButton
+            v-if="showGeneralOpImport"
+            type="primary"
+            plain
+            :loading="importLoading"
+            @click="handleImportGeneralOpClick"
+          >
+            {{ importLoading ? importProgressText || '导入中…' : '从医保导入' }}
+          </ElButton>
+          <input
+            ref="importFileInputRef"
+            type="file"
+            accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            class="sr-only"
+            tabindex="-1"
+            aria-hidden="true"
+            @change="handleImportClinicalProcV3File"
+          />
+        </template>
 
-      <template #action="{ row }">
-        <ElButton type="primary" link @click="handleEdit(row)"> 编辑 </ElButton>
-        <ElButton
-          v-if="row.statusEnum !== PublicationStatusCode.ACTIVE"
-          type="success"
-          link
-          @click="handleStart(row)"
+        <ElTable
+          ref="tableRef"
+          v-loading="loading"
+          class="h-full"
+          height="100%"
+          :data="tableData"
+          border
+          stripe
+          row-key="id"
+          highlight-current-row
+          :header-cell-style="{
+            background: '#f5f7fa',
+            color: '#303133',
+            fontWeight: '600',
+            borderColor: '#b0b5bf',
+          }"
+          :cell-style="{ borderColor: '#b0b5bf' }"
+          @selection-change="handleSelectionChange"
         >
-          启用
-        </ElButton>
-        <ElButton v-else type="warning" link @click="handleStop(row)"> 停用 </ElButton>
-        <ElButton type="danger" link @click="handleDelete(row)"> 删除 </ElButton>
-      </template>
-    </TableLayout>
+          <ElTableColumn type="selection" width="48" align="center" fixed="left" />
+          <ElTableColumn
+            type="index"
+            label="序号"
+            width="56"
+            align="center"
+            :index="rowIndexMethod"
+          />
+          <ElTableColumn
+            prop="procedureCode"
+            label="编码"
+            width="150"
+            align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              {{ row.procedureCode || '--' }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn
+            prop="name"
+            label="手术名称"
+            min-width="180"
+            align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              <a
+                href="javascript:void(0)"
+                class="text-primary cursor-pointer hover:underline"
+                @click="handleEdit(row)"
+              >
+                {{ row.name || '--' }}
+              </a>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn
+            prop="clinicCode"
+            label="国临码"
+            width="140"
+            align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              {{ row.clinicCode || '--' }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn
+            prop="ybNo"
+            label="医保编码"
+            width="140"
+            align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              {{ row.ybNo || '--' }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn prop="statusEnum" label="状态" width="90" align="center">
+            <template #default="{ row }">
+              <StatusEnumTag :status-enum="row.statusEnum" :status-text="row.statusEnum_enumText" />
+            </template>
+          </ElTableColumn>
+          <ElTableColumn
+            prop="description"
+            label="说明"
+            min-width="140"
+            align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">
+              {{ row.description || '--' }}
+            </template>
+          </ElTableColumn>
+          <ElTableColumn label="操作" width="168" align="center" fixed="right">
+            <template #default="{ row }">
+              <ElButton type="primary" link @click="handleEdit(row)">编辑</ElButton>
+              <ElButton
+                v-if="row.statusEnum !== PublicationStatusCode.ACTIVE"
+                type="success"
+                link
+                @click="handleStart(row)"
+              >
+                启用
+              </ElButton>
+              <ElButton v-else type="warning" link @click="handleStop(row)">停用</ElButton>
+              <ElButton type="danger" link @click="handleDelete(row)">删除</ElButton>
+            </template>
+          </ElTableColumn>
+        </ElTable>
+      </L2ListShell>
+    </div>
 
     <EditDialog
       v-model:visible="editDialogVisible"
@@ -560,3 +641,87 @@ initPage();
     />
   </Page>
 </template>
+
+<style scoped>
+/**
+ * 左树右表：左右顶栏（侧栏过滤 / 右查询）同高同垫，控件垂直居中对齐。
+ */
+.l2-procedure-layout {
+  --l2-procedure-topband-pad: 12px 12px 10px;
+  --l2-procedure-topband-min-height: 54px;
+
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.l2-procedure-sider {
+  box-sizing: border-box;
+  display: flex;
+  flex: 0 0 240px;
+  flex-direction: column;
+  width: 240px;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid #b0b5bf;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.l2-procedure-sider__filter {
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-height: var(--l2-procedure-topband-min-height);
+  padding: var(--l2-procedure-topband-pad);
+  border-bottom: 1px solid #b0b5bf;
+}
+
+.l2-procedure-sider__filter :deep(.el-input) {
+  width: 100%;
+}
+
+.l2-procedure-sider__filter :deep(.el-input__wrapper) {
+  box-shadow: 0 0 0 1px #b0b5bf inset !important;
+}
+
+.l2-procedure-sider__filter :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
+}
+
+.l2-procedure-sider__tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 8px 4px;
+  overflow: auto;
+}
+
+.l2-procedure-sider__tree :deep(.el-tree-node__content) {
+  height: 32px;
+  border-radius: 4px;
+}
+
+.l2-procedure-sider__tree :deep(.el-tree-node.is-current > .el-tree-node__content) {
+  background-color: color-mix(in srgb, var(--el-color-primary) 12%, #fff);
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.l2-procedure-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.l2-procedure-main :deep(.l2-list-shell__query) {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  min-height: var(--l2-procedure-topband-min-height);
+  padding: var(--l2-procedure-topband-pad);
+}
+</style>

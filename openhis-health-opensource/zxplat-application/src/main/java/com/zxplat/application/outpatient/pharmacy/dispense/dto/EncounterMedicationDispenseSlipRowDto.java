@@ -59,18 +59,32 @@ public class EncounterMedicationDispenseSlipRowDto {
     @Schema(description = "发放库房名称")
     private String dispenseLocationName;
 
+    /**
+     * 发放事实货位主键（{@code med_medication_dispense.location_store_id}）。
+     *
+     * <p>门诊手选或核发 FIFO 回写；可空表示库房级。有启用货位时前端须展示名称。</p>
+     */
+    @Schema(description = "发放货位主键")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long locationStoreId;
+
+    /**
+     * 发放货位展示名；{@link #locationStoreId} 为空且库房有启用货位时为「库房级」，无启用货位时可空。
+     */
+    @Schema(description = "发放货位名称")
+    private String locationStoreName;
+
     /** 批号。 */
     @Schema(description = "批号")
     private String lotNumber;
 
     /**
-     * 发放库房 + 本行批号下的当前账面剩余数量（最小单位/拆零单位，与 {@code wkf_inventory_item.quantity} 一致）。
+     * 发放库房 + 本行批号（及已锚定货位）下的当前账面剩余数量（最小单位/拆零单位）。
      *
-     * <p>IF-OPP-03 现查库存：按 {@link #dispenseLocationId}×{@link #medicationId}×{@link #lotNumber}
-     * 批量取可用品正数量未过期行后汇总；批号或库房为空时不回填；无匹配账面行时为 {@code 0}。
-     * 与 {@link #inventoryDetailList} 候选明细区分：本字段锚定发放行已选定（或已核发）库房×批号。</p>
+     * <p>IF-OPP-03 现查：已锚定 {@link #locationStoreId} 时按货位收窄；未锚定按库房×批号跨货位合计。
+     * 与 {@link #inventoryDetailList}（品×批×货位分行）分列。</p>
      */
-    @Schema(description = "发放库房×批号当前剩余数量（最小单位，现查）")
+    @Schema(description = "发放库房×批号（可选货位）当前剩余数量（最小单位，现查）")
     private BigDecimal remainingQuantity;
 
     /** 追溯码。 */

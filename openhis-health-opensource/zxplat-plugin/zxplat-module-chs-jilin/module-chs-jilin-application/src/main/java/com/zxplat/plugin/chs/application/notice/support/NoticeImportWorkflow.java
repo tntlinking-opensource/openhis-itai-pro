@@ -16,6 +16,7 @@ import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.infrastructure.multitenancy.TenantContext;
 import com.zxplat.framework.core.infrastructure.multitenancy.TenantUtils;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -47,11 +48,16 @@ public class NoticeImportWorkflow {
     private final ConcurrentHashMap<String, NoticeImportJob> importJobs = new ConcurrentHashMap<>();
     /** jobId → 是否有执行线程在跑，避免重复提交。 */
     private final ConcurrentHashMap<String, AtomicBoolean> runningFlags = new ConcurrentHashMap<>();
-    private final ExecutorService importExecutor = Executors.newSingleThreadExecutor(r -> {
+    private final ExecutorService importExecutor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "chs-notice-import");
         t.setDaemon(true);
         return t;
     });
+
+    @PostConstruct
+    void clearStaleInMemoryLocks() {
+        runningFlags.clear();
+    }
 
     /**
      * 启动异步入库；校验扫描会话后返回 jobId。

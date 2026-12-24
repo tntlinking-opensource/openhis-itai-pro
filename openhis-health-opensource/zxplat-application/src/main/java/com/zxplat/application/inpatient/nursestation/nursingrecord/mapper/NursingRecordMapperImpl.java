@@ -4,21 +4,28 @@
  */
 package com.zxplat.application.inpatient.nursestation.nursingrecord.mapper;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingAssessmentPayloadDto;
+import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingDrainagePayloadDto;
+import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingGlucosePayloadDto;
+import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingRecordItemPayload;
 import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingRecordPaperHeaderDto;
 import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingRecordViewModeOptionDto;
 import com.zxplat.application.inpatient.nursestation.nursingrecord.request.SaveNurseStationNursingRecordRequest;
 import com.zxplat.application.inpatient.nursestation.nursingrecord.request.SaveNursingRecordItemRequest;
 import com.zxplat.application.inpatient.nursestation.nursingrecord.response.LoadNurseStationNursingRecordInitResponse;
-import com.zxplat.domain.share.utils.BloodPressureParser.BloodPressureParseResult;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientEncounterContextQueryModel;
 import com.zxplat.domain.diagnosis.vitalsign.command.SaveVitalSignCommand;
-import com.zxplat.domain.diagnosis.vitalsign.command.SaveVitalSignDetailItemCommand;
+import com.zxplat.domain.diagnosis.vitalsign.enums.NursingDocKindEnum;
 import com.zxplat.domain.diagnosis.vitalsign.queries.VitalSignEncounterQuery;
-import com.zxplat.domain.diagnosis.vitalsign.support.VitalSignDetailSupport;
+import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.VitalSignConstants;
 import com.zxplat.framework.core.application.dto.OptionDto;
+import com.zxplat.framework.core.application.exception.BusinessException;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
@@ -31,10 +38,14 @@ import java.util.List;
 import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 
 /**
- * {@link NursingRecordMapper} 默认实现（IF-IP-NRC-01～06 字段映射）。
+ * {@link NursingRecordMapper} 默认实现（IF-IP-NRC-01～06；护理写路径序列化 item_json）。
  */
 @Component
 public class NursingRecordMapperImpl implements NursingRecordMapper {
+
+    /** JSON 序列化（省略 null，保持落库精简）。 */
+    private final ObjectMapper nursingPayloadMapper = new ObjectMapper()
+        .setSerializationInclusion(JsonInclude.Include.NON_NULL);
 
     /**
      * 构建 IF-IP-NRC-01 初始化响应。
@@ -74,6 +85,7 @@ public class NursingRecordMapperImpl implements NursingRecordMapper {
      * @param typeEnum     单据类型
      * @param recordedFrom 时点下界
      * @param recordedTo   时点上界
+     * @param docKind      护理子单据种类（可空则不过滤）
      * @return 就诊查询
      */
     @Override
@@ -81,12 +93,14 @@ public class NursingRecordMapperImpl implements NursingRecordMapper {
         Long encounterId,
         String typeEnum,
         LocalDateTime recordedFrom,
-        LocalDateTime recordedTo) {
+        LocalDateTime recordedTo,
+        String docKind) {
         VitalSignEncounterQuery query = new VitalSignEncounterQuery();
         query.setEncounterId(encounterId);
         query.setTypeEnum(typeEnum);
         query.setRecordedAtFrom(recordedFrom);
         query.setRecordedAtTo(recordedTo);
+        query.setDocKind(trimToNull(docKind));
         return query;
     }
 
@@ -110,23 +124,24 @@ public class NursingRecordMapperImpl implements NursingRecordMapper {
         header.setBedNo(encounterSnapshot.getBedName());
         header.setGender(encounterSnapshot.getGenderEnum());
         header.setInpatientNo(encounterSnapshot.getEncounterBusNo());
+        // 患者病历号：身份证命中主档的 busNo（评估单「病历号」）
+        header.setPatientBusNo(encounterSnapshot.getPatientBusNo());
         header.setName(encounterSnapshot.getPatientName());
         header.setWardName(encounterSnapshot.getWardName());
         return header;
     }
 
     /**
-     * 单条保存请求 → SaveVitalSignCommand。
+     * 单条保存请求 → SaveVitalSignCommand（序列化 itemJson）。
      *
-     * @param request       保存请求
-     * @param recordedAt    已校验记录时点
-     * @param vitalSignId   主表 id（可空）
-     * @param busNo         业务单号
-     * @param locationId    活动床 location id（可空）
-     * @param recorderId    记录人 Practitioner id
-     * @param operatorId    操作人 id
-     * @param typeEnum      单据类型
-     * @param bloodPressure 血压解析结果
+     * @param request     保存请求
+     * @param recordedAt  已校验记录时点
+     * @param vitalSignId 主表 id（可空）
+     * @param busNo       业务单号
+     * @param locationId  活动床 location id（可空）
+     * @param recorderId  记录人 Practitioner id
+     * @param operatorId  操作人 id
+     * @param typeEnum    单据类型
      * @return 保存命令
      */
     @Override
@@ -138,8 +153,7 @@ public class NursingRecordMapperImpl implements NursingRecordMapper {
         Long locationId,
         Long recorderId,
         Long operatorId,
-        String typeEnum,
-        BloodPressureParseResult bloodPressure) {
+        String typeEnum) {
         SaveVitalSignCommand command = new SaveVitalSignCommand();
         command.setId(vitalSignId);
         command.setEncounterId(request.getEncounterId());
@@ -150,8 +164,23 @@ public class NursingRecordMapperImpl implements NursingRecordMapper {
         command.setLocationId(locationId);
         command.setRecorderId(recorderId);
         command.setOperatorId(operatorId);
-        command.setRemark(trimToNull(request.getConditionMeasure()));
-        command.setItems(buildDetailItems(request, bloodPressure));
+        String docKindCode = NursingDocKindEnum.fromCodeOrDefaultRecord(request.getDocKind()).getCode();
+        // Cmd：护理子单据种类（空白默认 RECORD）
+        command.setDocKind(docKindCode);
+        String remark = trimToNull(request.getConditionMeasure());
+        // 业务分支：评估单将「主要护理措施」镜像到主表 remark，便于列表摘要
+        if (NursingDocKindEnum.ASSESSMENT.getCode().equals(docKindCode)
+            && request.getAssessmentPayload() != null) {
+            String nursingMeasures = trimToNull(request.getAssessmentPayload().getNursingMeasures());
+            // 业务分支：有措施文案时覆盖 remark
+            if (nursingMeasures != null) {
+                remark = nursingMeasures;
+            }
+        }
+        command.setRemark(remark);
+        // Asm：按 docKind 序列化评估/记录载荷 → 库内 item_json（不对外透出）
+        command.setItemJson(serializeAssessmentOrRecordPayload(request, docKindCode));
+        command.setItems(List.of());
         return command;
     }
 
@@ -200,6 +229,10 @@ public class NursingRecordMapperImpl implements NursingRecordMapper {
         request.setTubeCare(item.getTubeCare());
         request.setConditionMeasure(item.getConditionMeasure());
         request.setRecorderId(item.getRecorderId());
+        request.setDocKind(item.getDocKind());
+        request.setAssessmentPayload(item.getAssessmentPayload());
+        request.setGlucosePayload(item.getGlucosePayload());
+        request.setDrainagePayload(item.getDrainagePayload());
         return request;
     }
 
@@ -220,19 +253,20 @@ public class NursingRecordMapperImpl implements NursingRecordMapper {
         if (normalizedTime == null) {
             return null;
         }
-        LocalTime time = parseRecordTime(normalizedTime);
-        if (time == null) {
+        LocalTime parsedTime = parseRecordTime(normalizedTime);
+        // 业务分支：时间串无法解析则拒绝合成
+        if (parsedTime == null) {
             return null;
         }
-        return LocalDateTime.of(recordDate, time);
+        return LocalDateTime.of(recordDate, parsedTime);
     }
 
     /**
-     * 构建视图模式选项行。
+     * 组装视图模式选项。
      *
-     * @param code            模式 code
-     * @param displayText     展示文案
-     * @param defaultSelected 是否默认
+     * @param code             模式 code
+     * @param displayText      展示文案
+     * @param defaultSelected  是否默认选中
      * @return 选项 DTO
      */
     private NursingRecordViewModeOptionDto buildViewModeOption(
@@ -247,62 +281,129 @@ public class NursingRecordMapperImpl implements NursingRecordMapper {
     }
 
     /**
-     * UI 字段 → 明细命令列表（含血压拆分）。
+     * 按子单据种类序列化评估/血糖/记录载荷 → 明细库内 {@code item_json} 文本（不对外透出）。
      *
-     * @param request       保存请求
-     * @param bloodPressure 血压解析结果
-     * @return 明细项
+     * @param request     保存请求
+     * @param docKindCode 已归一的 doc_kind（RECORD/ASSESSMENT/GLUCOSE/DRAINAGE）
+     * @return 载荷文本
      */
-    private List<SaveVitalSignDetailItemCommand> buildDetailItems(
+    private String serializeAssessmentOrRecordPayload(
         SaveNurseStationNursingRecordRequest request,
-        BloodPressureParseResult bloodPressure) {
-        List<SaveVitalSignDetailItemCommand> items = new ArrayList<>();
-        addDetailItemIfPresent(items, VitalSignConstants.TEMP, request.getTemperature());
-        addDetailItemIfPresent(items, VitalSignConstants.PULSE, request.getPulse());
-        addDetailItemIfPresent(items, VitalSignConstants.RESP, request.getRespiratory());
-        addDetailItemIfPresent(items, VitalSignConstants.HR, request.getHeartRate());
-        addDetailItemIfPresent(items, VitalSignConstants.SPO2, request.getOxygenSaturation());
-        addDetailItemIfPresent(items, VitalSignConstants.CONSCIOUSNESS, request.getConsciousness());
-        addDetailItemIfPresent(items, VitalSignConstants.PUPIL_L, request.getPupilLeft());
-        addDetailItemIfPresent(items, VitalSignConstants.PUPIL_R, request.getPupilRight());
-        addDetailItemIfPresent(items, VitalSignConstants.OXYGEN_MODE, request.getOxygenMode());
-        addDetailItemIfPresent(items, VitalSignConstants.OXYGEN_RATE, request.getOxygenRate());
-        addDetailItemIfPresent(items, VitalSignConstants.OXYGEN_FLOW, request.getOxygenFlow());
-        addDetailItemIfPresent(items, VitalSignConstants.INTAKE_NAME, request.getIntakeName());
-        addDetailItemIfPresent(items, VitalSignConstants.INTAKE, request.getIntakeAmount());
-        addDetailItemIfPresent(items, VitalSignConstants.INTAKE_ROUTE, request.getIntakeRoute());
-        addDetailItemIfPresent(items, VitalSignConstants.OUTPUT_NAME, request.getOutputName());
-        addDetailItemIfPresent(items, VitalSignConstants.OUTPUT, request.getOutputAmount());
-        addDetailItemIfPresent(items, VitalSignConstants.OUTPUT_CHARACTER, request.getOutputColorCharacter());
-        addDetailItemIfPresent(items, VitalSignConstants.SKIN_STATUS, request.getSkinStatus());
-        addDetailItemIfPresent(items, VitalSignConstants.TUBE_CARE, request.getTubeCare());
-        // 业务分支：血压已拆分为 SBP/DBP 或整段 BP 明细
-        if (bloodPressure != null) {
-            addDetailItemIfPresent(items, VitalSignConstants.SBP, bloodPressure.getSystolic());
-            addDetailItemIfPresent(items, VitalSignConstants.DBP, bloodPressure.getDiastolic());
-            addDetailItemIfPresent(items, VitalSignConstants.BP, bloodPressure.getCombinedBp());
+        String docKindCode) {
+        // 业务分支：评估单必须带结构化载荷，禁止误写记录扁平 JSON
+        if (NursingDocKindEnum.ASSESSMENT.getCode().equals(docKindCode)) {
+            // 业务分支：缺评估载荷则拒绝落库，避免空对象绕过内容校验
+            if (request == null || request.getAssessmentPayload() == null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT,
+                    "请填写护理评估内容");
+            }
+            return serializeAssessmentPayload(request.getAssessmentPayload());
         }
-        return items;
+        // 业务分支：血糖日行必须带时段载荷
+        if (NursingDocKindEnum.GLUCOSE.getCode().equals(docKindCode)) {
+            // 业务分支：缺血糖载荷则拒绝落库
+            if (request == null || request.getGlucosePayload() == null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT,
+                    "请填写血糖监测内容");
+            }
+            return serializeGlucosePayload(request.getGlucosePayload());
+        }
+        // 业务分支：引流管日行必须带观测载荷
+        if (NursingDocKindEnum.DRAINAGE.getCode().equals(docKindCode)) {
+            // 业务分支：缺引流管载荷则拒绝落库
+            if (request == null || request.getDrainagePayload() == null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT,
+                    "请填写引流管护理内容");
+            }
+            return serializeDrainagePayload(request.getDrainagePayload());
+        }
+        // 业务分支：记录单忽略误传的 assessment/glucose/drainagePayload，只序列化扁平护理字段
+        return serializeRecordPayload(request);
     }
 
     /**
-     * 非空值追加明细项。
+     * 评估结构化 DTO → 库内载荷文本。
      *
-     * @param items 目标列表
-     * @param code  体征 code
-     * @param value 测量值
+     * @param payload 评估载荷
+     * @return 载荷文本
      */
-    private void addDetailItemIfPresent(
-        List<SaveVitalSignDetailItemCommand> items,
-        String code,
-        String value) {
-        String normalized = trimToNull(value);
-        // 业务分支：空白测量值不落明细，避免领域层 item_value 非空校验失败
-        if (normalized == null) {
-            return;
+    private String serializeAssessmentPayload(NursingAssessmentPayloadDto payload) {
+        try {
+            return nursingPayloadMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException ex) {
+            throw new BusinessException(ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT, "护理评估内容序列化失败");
         }
-        SaveVitalSignDetailItemCommand item = VitalSignDetailSupport.vitalSignItem(code, normalized);
-        items.add(item);
+    }
+
+    /**
+     * 血糖一日时段 DTO → 库内载荷文本。
+     *
+     * @param payload 血糖载荷
+     * @return 载荷文本
+     */
+    private String serializeGlucosePayload(NursingGlucosePayloadDto payload) {
+        try {
+            return nursingPayloadMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException ex) {
+            throw new BusinessException(ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT, "血糖监测内容序列化失败");
+        }
+    }
+
+    /**
+     * 引流管一日载荷 DTO → 库内载荷文本。
+     *
+     * @param payload 引流管载荷
+     * @return 载荷文本
+     */
+    private String serializeDrainagePayload(NursingDrainagePayloadDto payload) {
+        try {
+            return nursingPayloadMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException ex) {
+            throw new BusinessException(ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT, "引流管护理内容序列化失败");
+        }
+    }
+
+    /**
+     * UI 保存请求 → 护理记录库内载荷文本。
+     *
+     * @param request 保存请求
+     * @return 载荷文本
+     */
+    private String serializeRecordPayload(SaveNurseStationNursingRecordRequest request) {
+        NursingRecordItemPayload payload = new NursingRecordItemPayload();
+        // 业务分支：request 空则写空对象
+        if (request == null) {
+            return VitalSignConstants.NURSING_RECORD_PAYLOAD_ITEM_VALUE;
+        }
+        payload.setTemperature(trimToNull(request.getTemperature()));
+        payload.setPulse(trimToNull(request.getPulse()));
+        payload.setRespiratory(trimToNull(request.getRespiratory()));
+        payload.setHeartRate(trimToNull(request.getHeartRate()));
+        payload.setOxygenSaturation(trimToNull(request.getOxygenSaturation()));
+        payload.setConsciousness(trimToNull(request.getConsciousness()));
+        payload.setPupilLeft(trimToNull(request.getPupilLeft()));
+        payload.setPupilRight(trimToNull(request.getPupilRight()));
+        payload.setOxygenMode(trimToNull(request.getOxygenMode()));
+        payload.setOxygenRate(trimToNull(request.getOxygenRate()));
+        payload.setOxygenFlow(trimToNull(request.getOxygenFlow()));
+        payload.setIntakeName(trimToNull(request.getIntakeName()));
+        payload.setIntakeAmount(trimToNull(request.getIntakeAmount()));
+        payload.setIntakeRoute(trimToNull(request.getIntakeRoute()));
+        payload.setOutputName(trimToNull(request.getOutputName()));
+        payload.setOutputAmount(trimToNull(request.getOutputAmount()));
+        payload.setOutputColorCharacter(trimToNull(request.getOutputColorCharacter()));
+        payload.setSkinStatus(trimToNull(request.getSkinStatus()));
+        payload.setTubeCare(trimToNull(request.getTubeCare()));
+        payload.setBloodPressure(trimToNull(request.getBloodPressure()));
+        payload.setConditionMeasure(trimToNull(request.getConditionMeasure()));
+        try {
+            return nursingPayloadMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException ex) {
+            throw new BusinessException(ErrorCodeConstants.VITAL_SIGN_INVALID_ARGUMENT, "护理记录内容序列化失败");
+        }
     }
 
     /**

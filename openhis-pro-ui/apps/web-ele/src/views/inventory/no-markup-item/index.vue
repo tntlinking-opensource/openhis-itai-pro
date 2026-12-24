@@ -1,15 +1,12 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 不加价清单维护（L2 · 双 Tab 各一表） */
 import type { NoMarkupItem, PageNoMarkupItemParams } from '#/api/inventory/no-markup-item';
 
-import { computed, onMounted, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage, ElMessageBox, ElTabPane, ElTabs } from 'element-plus';
+import { ElButton, ElInput, ElMessage, ElMessageBox, ElRadio, ElRadioGroup, ElTabPane, ElTabs, ElTable, ElTableColumn } from 'element-plus';
 
 import {
   addNoMarkupItemApi,
@@ -18,12 +15,11 @@ import {
   removeNoMarkupItemApi,
 } from '#/api/inventory/no-markup-item';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
-
-import { BASIC_TABLE_MAX_HEIGHT } from '../../basic/basic-table-max-height';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'InventoryNoMarkupItemIndex' });
-
-const activeTab = ref<'candidates' | 'maintained'>('maintained');
 
 const kindOptions = [
   { label: '全部', value: '' },
@@ -31,16 +27,18 @@ const kindOptions = [
   { label: '耗材', value: '耗材' },
 ];
 
+const activeTab = ref<'candidates' | 'maintained'>('maintained');
+
 const maintainedQuery = ref<PageNoMarkupItemParams>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
   keyword: '',
   kindLabel: '',
 });
 
 const candidateQuery = ref<PageNoMarkupItemParams>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
   keyword: '',
   kindLabel: '',
 });
@@ -51,45 +49,29 @@ const maintainedTotal = ref(0);
 const candidateTotal = ref(0);
 const loading = ref(false);
 
-const maintainedFormItems = computed<FormItemConfig[]>(() => [
-  { type: 'radio', prop: 'kindLabel', label: '品种', options: kindOptions },
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '编码 / 名称',
-    clearable: true,
-    width: '260px',
-  },
-]);
+const L2_TABLE_HEADER = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
 
-const candidateFormItems = computed<FormItemConfig[]>(() => [
-  { type: 'radio', prop: 'kindLabel', label: '品种', options: kindOptions },
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '编码 / 名称',
-    clearable: true,
-    width: '260px',
-  },
-]);
+const L2_TABLE_CELL = { borderColor: '#b0b5bf' } as const;
 
-const maintainedColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 58, align: 'center' },
-  { prop: 'kindLabel', label: '品种', width: 90, align: 'center' },
-  { prop: 'itemBusNo', label: '编码', width: 160, showOverflowTooltip: true },
-  { prop: 'itemName', label: '名称', minWidth: 220, showOverflowTooltip: true },
-  { prop: 'action', label: '操作', fixed: 'right', slot: 'action', width: 100, align: 'center' },
-];
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
-const candidateColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 58, align: 'center' },
-  { prop: 'kindLabel', label: '品种', width: 90, align: 'center' },
-  { prop: 'itemBusNo', label: '编码', width: 160, showOverflowTooltip: true },
-  { prop: 'itemName', label: '名称', minWidth: 220, showOverflowTooltip: true },
-  { prop: 'action', label: '操作', fixed: 'right', slot: 'action', width: 100, align: 'center' },
-];
+function maintainedRowIndex(index: number) {
+  return (maintainedQuery.value.pageNo - 1) * (maintainedQuery.value.pageSize || 20) + index + 1;
+}
+
+function candidateRowIndex(index: number) {
+  return (candidateQuery.value.pageNo - 1) * (candidateQuery.value.pageSize || 20) + index + 1;
+}
 
 /** 雪花主键保持字符串，避免 Number 抹掉末位。 */
 function normalizeId(value: null | number | string | undefined): string | undefined {
@@ -161,35 +143,23 @@ function refreshCurrentTab() {
   }
 }
 
-/** 按品种和关键词重查已维护清单。 */
-function handleMaintainedQuery(params: Record<string, unknown>) {
-  maintainedQuery.value = {
-    ...maintainedQuery.value,
-    ...params,
-    pageNo: 1,
-  } as PageNoMarkupItemParams;
+function handleMaintainedSearch() {
+  maintainedQuery.value.pageNo = 1;
   void loadMaintained();
 }
 
-/** 清空已维护清单的筛选。 */
 function handleMaintainedReset() {
-  maintainedQuery.value = { pageNo: 1, pageSize: 50, keyword: '', kindLabel: '' };
+  maintainedQuery.value = { pageNo: 1, pageSize: 20, keyword: '', kindLabel: '' };
   void loadMaintained();
 }
 
-/** 按品种和关键词重查目录候选。 */
-function handleCandidateQuery(params: Record<string, unknown>) {
-  candidateQuery.value = {
-    ...candidateQuery.value,
-    ...params,
-    pageNo: 1,
-  } as PageNoMarkupItemParams;
+function handleCandidateSearch() {
+  candidateQuery.value.pageNo = 1;
   void loadCandidates();
 }
 
-/** 清空目录候选的筛选。 */
 function handleCandidateReset() {
-  candidateQuery.value = { pageNo: 1, pageSize: 50, keyword: '', kindLabel: '' };
+  candidateQuery.value = { pageNo: 1, pageSize: 20, keyword: '', kindLabel: '' };
   void loadCandidates();
 }
 
@@ -257,50 +227,146 @@ onMounted(() => {
       <ElTabPane label="从目录加入" name="candidates" />
     </ElTabs>
 
-    <TableLayout
+    <L2ListShell
       v-if="activeTab === 'maintained'"
-      :table-data="maintainedData"
-      :loading="loading"
       :total="maintainedTotal"
-      :query-params="maintainedQuery"
-      :form-items="maintainedFormItems"
-      :table-columns="maintainedColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-side-query="false"
-      :show-pagination="true"
-      row-key="id"
-      stripe
-      @query="handleMaintainedQuery"
-      @reset="handleMaintainedReset"
+      :page-no="maintainedQuery.pageNo"
+      :page-size="maintainedQuery.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handleMaintainedPagination"
     >
-      <template #action="{ row }">
-        <ElButton link type="danger" @click="handleRemove(row)">移出</ElButton>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleMaintainedSearch" @reset="handleMaintainedReset">
+          <L2QueryField label="品种">
+            <ElRadioGroup v-model="maintainedQuery.kindLabel" @change="handleMaintainedSearch">
+              <ElRadio v-for="opt in kindOptions" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </ElRadio>
+            </ElRadioGroup>
+          </L2QueryField>
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="maintainedQuery.keyword"
+              clearable
+              placeholder="编码 / 名称"
+              @keyup.enter="handleMaintainedSearch"
+              @clear="handleMaintainedSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="maintainedData"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="L2_TABLE_HEADER"
+        :cell-style="L2_TABLE_CELL"
+      >
+        <ElTableColumn type="index" label="序号" width="58" align="center" :index="maintainedRowIndex" />
+        <ElTableColumn prop="kindLabel" label="品种" width="90" align="center" header-align="center">
+          <template #default="{ row }">{{ cellText(row.kindLabel) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="itemBusNo"
+          label="编码"
+          width="160"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.itemBusNo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="itemName"
+          label="名称"
+          min-width="220"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.itemName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="100" align="center" header-align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="danger" @click="handleRemove(row)">移出</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
-    <TableLayout
+    <L2ListShell
       v-else
-      :table-data="candidateData"
-      :loading="loading"
       :total="candidateTotal"
-      :query-params="candidateQuery"
-      :form-items="candidateFormItems"
-      :table-columns="candidateColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-side-query="false"
-      :show-pagination="true"
-      row-key="rowKey"
-      stripe
-      @query="handleCandidateQuery"
-      @reset="handleCandidateReset"
+      :page-no="candidateQuery.pageNo"
+      :page-size="candidateQuery.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handleCandidatePagination"
     >
-      <template #action="{ row }">
-        <ElButton link type="primary" @click="handleAdd(row)">加入</ElButton>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleCandidateSearch" @reset="handleCandidateReset">
+          <L2QueryField label="品种">
+            <ElRadioGroup v-model="candidateQuery.kindLabel" @change="handleCandidateSearch">
+              <ElRadio v-for="opt in kindOptions" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </ElRadio>
+            </ElRadioGroup>
+          </L2QueryField>
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="candidateQuery.keyword"
+              clearable
+              placeholder="编码 / 名称"
+              @keyup.enter="handleCandidateSearch"
+              @clear="handleCandidateSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="candidateData"
+        border
+        stripe
+        row-key="rowKey"
+        :header-cell-style="L2_TABLE_HEADER"
+        :cell-style="L2_TABLE_CELL"
+      >
+        <ElTableColumn type="index" label="序号" width="58" align="center" :index="candidateRowIndex" />
+        <ElTableColumn prop="kindLabel" label="品种" width="90" align="center" header-align="center">
+          <template #default="{ row }">{{ cellText(row.kindLabel) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="itemBusNo"
+          label="编码"
+          width="160"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.itemBusNo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="itemName"
+          label="名称"
+          min-width="220"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.itemName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="100" align="center" header-align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="handleAdd(row)">加入</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
   </Page>
 </template>

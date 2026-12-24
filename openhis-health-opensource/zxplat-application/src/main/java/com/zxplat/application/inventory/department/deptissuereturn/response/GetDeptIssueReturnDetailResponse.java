@@ -43,6 +43,13 @@ public class GetDeptIssueReturnDetailResponse {
     @Schema(description = "科室药房 purposeLocationId")
     private Long purposeLocationId;
 
+    /**
+     * 科室药房货位主键；未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 科室药房名称 purposeLocationName。 */
     @Schema(description = "科室药房名称 purposeLocationName")
     private String purposeLocationName;

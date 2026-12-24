@@ -2,7 +2,7 @@
 
 > **文档职责**：工作台右侧「护理记录」Tab——纸质单/时间轴同源数据，列表、单条/批量保存、删除、打印。**患者上下文**在 **AS-IP-NUR-001**；与体温单共用 **DM-DIA-002**，**`type_enum=NURSING_RECORD`**。
 >
-> **编码**：AS-IP-NUR-014 · **版本**：v1.1.2 · **日期**：2026-06-20  
+> **编码**：AS-IP-NUR-014 · **版本**：v1.1.5 · **日期**：2026-11-28  
 > **编号说明**：`AS-IP-NUR-006` 已用于费用明细。
 
 ---
@@ -15,7 +15,7 @@
 | --- | --- |
 | **在内** | IF-IP-NRC-01 页初始化；IF-IP-NRC-02 按就诊+日期范围列表；IF-IP-NRC-03 保存/更新单条；IF-IP-NRC-04 纸质批量保存；IF-IP-NRC-05 删除；IF-IP-NRC-06 打印 |
 | **在外** | 左侧患者列表（**001**）；体温单（**007**）；Tab 内患者分页（老系统有，新 UI 无）；**同步体温单**双写（老系统 `vitalSignsSyncFlag`，ZXPlat 统一聚合**不需要**）；模板 CRUD（老系统有，新 UI 无）；`reservedCol1/2`（UI 有列无落点）；I/O 汇总报表 |
-| **涉及域** | VitalSign（**DM-DIA-002**）；Encounter；Practitioner |
+| **涉及域** | VitalSign（**DM-DIA-002**）；Encounter；Practitioner；单据种类配置（**DM-DOC-002**，init 下拉） |
 | **编排权威** | 以本文 **§2、§4** 为准；展示字段对齐护士站护理记录 UI，存储为主表+明细 |
 
 ### 1.2 角色与关键动作
@@ -31,8 +31,10 @@
 | --- | --- |
 | **记录时点** | `recorded_at = recordDate + recordTime` |
 | **患者卡片** | 读/写 IF（02～06）请求须带 `patientId`，供 **001** 可见性 Gate（BR-IP-NRC-001） |
-| **单据类型** | 固定 `NURSING_RECORD` |
-| **仅 remark 可保存** | **BR-VS-008**：`NURSING_RECORD` 且 `remark` 非空即可 |
+| **单据类型** | `type_enum` 固定 `NURSING_RECORD`；子单据 `doc_kind`=`RECORD`/`ASSESSMENT`/`GLUCOSE`/`DRAINAGE`（空默认 RECORD） |
+| **子单下拉** | 由 **DM-DOC-002** 按组织启用下发（IF-IP-NRC-01）；前端以 `uiKey` 挂组件注册表；**禁止**院点前端写死 OPTIONS 作为长期真源 |
+| **引流管日行** | `doc_kind=DRAINAGE`：一天一行；`drainagePayload`（管抬头可冗余 + 日观测）→ 明细 `item_json`；签名→`recorder_id`；闭式引流加收仅勾选落库 |
+| **仅 remark 可保存** | **BR-VS-008**：`NURSING_RECORD` 且 `remark` 非空即可（记录单）；血糖/引流管另按 payload 非空校验 |
 | **纸质 skeleton 行** | 预置空行不落库；仅 `isDirty` 且含业务值提交（**BR-IP-NRC-011**） |
 | **复制记录** | 纯前端草稿，不调后端 |
 | **字段映射（主表）** | `temperature`→主表；`conditionMeasure`→`remark`；`nurseSignature`→`recorder_id` |
@@ -53,6 +55,7 @@
 | **VitalSign** | 护理记录 CRUD | **DM-DIA-002** |
 | **Encounter** | 可见性、纸质抬头 | **DM-ADM-002** |
 | **Practitioner** | 签名展示 | **DM-ADM-005** |
+| **DocKind** | 子单据下拉 options（按 org） | **DM-DOC-002** / **AS-DOC-002** |
 
 ### 1.6 业务规则（BR-*）
 
@@ -70,6 +73,7 @@
 | **BR-IP-NRC-010** | 时间轴列表 `recorded_at` 降序；纸质升序 | 02 |
 | **BR-IP-NRC-011** | 批量提交过滤 skeleton 行与全空行 | 04 |
 | **BR-IP-NRC-012** | 纸质 extra 行可删；skeleton 行仅清空内容 | 05（删 extra 等同 05） |
+| **BR-IP-NRC-013** | 写侧 `docKind` 须落在当前组织启用集合内（对齐 **DM-DOC-002** BR-DOC-KIND-009）；**过渡期**：前端仍用本地 doc-type.config，写侧暂仅枚举校验；FE 改吃 init.docKindOptions 后再强制 | 03、04 |
 
 ---
 
@@ -101,10 +105,10 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 进入 Tab |
-| **主路径步骤** | 返回视图模式选项、护理记录常用体征项列表、默认周区间说明 |
-| **关键分支** | — |
+| **主路径步骤** | 返回视图模式选项、护理记录常用体征项列表、默认周区间说明；**并**按当前组织解析单据种类 options（`docKindSwitchEnabled` / `defaultDocKind` / `docKindOptions[{code,label,uiKey}]`，语义同 **AS-DOC-002** IF-DOC-KIND-01） |
+| **关键分支** | 组织无配置时可回落医院根；仍空则仅 RECORD、switch=false（产品默认） |
 | **失败分支** | — |
-| **查询侧说明** | 术语只读 |
+| **查询侧说明** | 术语只读；DocKind 只读（**DM-DOC-002**） |
 
 ---
 
@@ -113,8 +117,8 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | **001** 已选患者 |
-| **主路径步骤** | 校验可见 → 按就诊+类型+日期范围查主表 → 批量加载明细 → 映射为 UI 行（含 remark、签名展示名、血压合并）→ 返回；纸质抬头增量取自 Encounter |
-| **关键分支** | 无数据时纸质视图仍可由前端生成 skeleton，已存行与本接口合并展示 |
+| **主路径步骤** | 校验可见 → 按就诊+类型+`doc_kind`+日期范围查主表 → 批量加载明细 → 映射为 UI 行（记录扁平 / 评估`assessmentPayload` / 血糖`glucosePayload` / 引流管`drainagePayload`；**禁 `*Json` 透出**）→ 返回；纸质抬头增量取自 Encounter |
+| **关键分支** | 无数据时纸质视图仍可由前端生成 skeleton，已存行与本接口合并展示；未传 `docKind` 时应用层按 RECORD 过滤 |
 | **失败分支** | 就诊不可见 → EX-IP-NRC-102 |
 | **查询侧说明** | 切周/换患者重调 |
 
@@ -127,7 +131,7 @@
 | **触发前提** | 时间轴卡片点保存 |
 | **主路径步骤** | 校验可见 → 合并日期时间 → 拆分血压 → 映射 UI 字段至主表/明细 → 校验至少一项有效 → 有 id 则更新、无 id 则新增 → 提交领域保存 |
 | **关键分支** | 仅病情观察非空：仅写 remark 即可 |
-| **失败分支** | 时点缺失 → EX-IP-NRC-201；无有效内容 → EX-IP-NRC-202；编码无效 → EX-IP-NRC-203；写失败 → EX-IP-NRC-204 |
+| **失败分支** | 时点缺失 → EX-IP-NRC-201；无有效内容 → EX-IP-NRC-202；编码无效 → EX-IP-NRC-203；写失败 → EX-IP-NRC-204；docKind 未启用 → EX-IP-NRC-206 |
 | **查询侧说明** | 成功后刷新 IF-IP-NRC-02 |
 
 ---
@@ -178,6 +182,7 @@
 | EX-IP-NRC-203 | 编码无效 | 体征项未启用 | 否 |
 | EX-IP-NRC-204 | 单条保存失败 | 保存失败，请稍后重试 | 是 |
 | EX-IP-NRC-205 | 批量部分失败 | 第 N 行保存失败 | 是 |
+| EX-IP-NRC-206 | docKind 未启用 | 当前科室未启用该单据种类 | 是 |
 | EX-IP-NRC-301 | 删除不存在 | 记录不存在，请刷新 | 否 |
 | EX-IP-NRC-302 | 删除失败 | 删除失败，请稍后重试 | 是 |
 
@@ -220,12 +225,15 @@
 | --- | --- |
 | 并列 AS | `AS-IP-NUR-007` |
 | 上游 | `AS-IP-NUR-001` |
-| DM | `DM-DIA-002` v2.0.4 · §9.1.3 护理记录 UI 字段映射 |
+| DM | `DM-DIA-002` v2.2.2 · §4.6 / §9.1.3 护理子单据与 UI 字段映射；**DM-DOC-002** 单据种类配置 |
+| 并列配置 AS | `AS-DOC-002`（定义/组织启用维护；init 可内联其解析语义） |
 | SDD | `AS-IP-NUR-014-住院护士站护理记录-SDD.md` |
 | **module-support** | `application.inpatient.nursestation.{feature}.support` · `NurseStationEncounterVisibilitysupport |
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.1.5 | 2026-11-28 | IF-IP-NRC-01 扩展 DocKind options；领域清单挂 **DM-DOC-002** / **AS-DOC-002**；增 BR-IP-NRC-013 |
+| v1.1.4 | 2026-11-28 | 增 `DRAINAGE`：list/save `docKind`；IF `drainagePayload`；闭式引流加收仅落库 |
 | v1.1.3 | 2026-06-20 | **落点对齐**：`BloodPressureParser` → `domain.share.utils`；行过滤内联 AppService |
 | v1.1.2 | 2026-06-20 | **support 落点对齐**：`NurseStationEncounterVisibilitysupport → `module.querysupport.nursestation`；详见 **AS-SDD** |（已迁至 application.inpatient.nursestation.{feature}.support）（已迁至 application.shared / feature support（见 DISSOLUTION.md））
 | v1.1.1 | 2026-06-19 | §1.3 补 patientId Gate 口径（对齐 SDD/成码） |

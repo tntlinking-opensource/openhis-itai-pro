@@ -12,6 +12,8 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
 
+import java.util.List;
+
 /**
  * 科室/医生工作量汇总查询入参（IF-RPT-WKL-02）。
  */
@@ -36,15 +38,29 @@ public class QueryPractitionerWorkloadSummaryRequest {
     @Schema(description = "查询日止 yyyy-MM-dd", requiredMode = Schema.RequiredMode.REQUIRED)
     private String dateTo;
 
-    /** 开立科室主键（可选；{@code ChargeItem.requesting_org_id}）。 */
+    /** 开立科室主键（遗留单选；报表中心请用 {@link #requestingOrgIds}）。 */
     @JsonSerialize(using = ToStringSerializer.class)
-    @Schema(description = "开立科室主键（可选）")
+    @Schema(description = "开立科室主键（遗留单选；请用 requestingOrgIds）")
     private Long requestingOrgId;
 
-    /** 科室主键（遗留；报表中心请用 {@link #requestingOrgId}）。 */
+    /**
+     * 开立科室多选（账单 {@code ChargeItem.requesting_org_id}）。
+     *
+     * <p>空/null = 域内全部开立科室合并；非空 = IN 收窄。多选优先于遗留单选。</p>
+     */
+    @Schema(description = "开立科室主键多选")
+    private List<Long> requestingOrgIds;
+
+    /** 科室主键（遗留；报表中心请用 {@link #requestingOrgIds}）。 */
     @JsonSerialize(using = ToStringSerializer.class)
-    @Schema(description = "科室主键（遗留；请用 requestingOrgId）")
+    @Schema(description = "科室主键（遗留；请用 requestingOrgIds）")
     private Long organizationId;
+
+    /**
+     * 科室多选（遗留；与 {@link #requestingOrgIds} 同义时优先认 requesting）。
+     */
+    @Schema(description = "科室主键多选（遗留；请用 requestingOrgIds）")
+    private List<Long> organizationIds;
 
     /** 医生主键（可选）。 */
     @JsonSerialize(using = ToStringSerializer.class)

@@ -19,6 +19,7 @@ import {
   normalizeStocktakeStatusSort,
   stocktakeStatusLabel,
 } from '#/utils/inventory/stocktake-doc-actions';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
 const BASE = '/basicInventoryOpening';
 
@@ -33,6 +34,10 @@ export interface InventoryOpeningOptionDto {
   sort?: string;
   value?: string;
   label?: string;
+  /** 拼音检索码（供应商等 filterable 下拉） */
+  pyStr?: string;
+  /** 五笔检索码 */
+  wbStr?: string;
 }
 
 export interface LoadInventoryOpeningFormInitRequest {
@@ -68,6 +73,7 @@ export interface InventoryOpeningListRowDto {
 
 export interface PageInventoryOpeningsRequest {
   locationId?: number | string;
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   busNo?: string;
   keyword?: string;
@@ -116,6 +122,7 @@ export interface GetInventoryOpeningDetailResponse {
   typeEnum?: string;
   statusEnum?: string | number;
   locationId?: number | string;
+  purposeLocationStoreId?: number | string;
   locationName?: string;
   practitionerId?: number | string;
   occurrenceTime?: string;
@@ -141,6 +148,7 @@ export interface InventoryOpeningLineDto {
 
 export interface CreateInventoryOpeningRequest {
   locationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   occurrenceTime: string;
   lines?: InventoryOpeningLineDto[];
@@ -153,6 +161,7 @@ export interface CreateInventoryOpeningResponse {
 export interface UpdateInventoryOpeningRequest {
   busNo: string;
   locationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   occurrenceTime: string;
   lines?: InventoryOpeningLineDto[];
@@ -342,10 +351,17 @@ export async function copyInventoryOpeningFromPreviousApi(
 export function mapInventoryOpeningInitOptionsToApiItems(
   list?: InventoryOpeningOptionDto[],
 ): ApiOptionItem[] {
-  return (list ?? []).map((o) => ({
-    label: String(o.label ?? ''),
-    value: String(o.value ?? ''),
-  }));
+  return (list ?? []).map((o) => {
+    const item: ApiOptionItem = {
+      label: String(o.label ?? ''),
+      value: String(o.value ?? ''),
+    };
+    const py = String(o.pyStr ?? '').trim();
+    const wb = String(o.wbStr ?? '').trim();
+    if (py) item.pyStr = py;
+    if (wb) item.wbStr = wb;
+    return item;
+  });
 }
 
 /** 三类库房合并为单头/选品下拉（关闭库带后缀）。 */
@@ -426,6 +442,7 @@ function toBackendDateTimeBound(
 /** 工作站左侧列表：locationId=0 表示全部；日期走后端 start/end，前端再兜底筛。 */
 export async function pageInventoryOpeningWorkbenchListApi(params?: {
   locationId?: number | string;
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   statusEnum?: string;
   applyTimeBegin?: string;
@@ -437,6 +454,7 @@ export async function pageInventoryOpeningWorkbenchListApi(params?: {
   // 「全部库房」归一为字符串 '0'，须用 isAll… 判断；勿写 === 0（严格相等恒为 false）
   const res = await pageInventoryOpeningsApi({
     locationId: isAllLocationsFilterOptionValue(locationRaw) ? undefined : locationRaw,
+    purposeLocationStoreId: preserveApiIdForRequest(params?.purposeLocationStoreId),
     statusEnum: params?.statusEnum?.trim() || undefined,
     busNo: params?.keyword?.trim() || undefined,
     startDate: toBackendDateTimeBound(params?.applyTimeBegin, false),

@@ -1,11 +1,22 @@
+import { isChsJilinUi } from '#/utils/project-optional-modules';
+
 /** 医保电子凭证（01）建议最长有效间隔（毫秒），超时须重新展码并刷新预结算。 */
 export const YB_EC_VOUCHER_STALE_MS = 5 * 60 * 1000;
 
 /**
- * 身份证 SignBuff / 社保卡卡串建议最长有效间隔（毫秒）。
- * 市医保 FMI 对过期卡密常报「解密卡串失败…已超时」；现场约 3～4 分钟即拒，取 2 分钟保守拦截。
+ * 身份证 SignBuff / 社保卡卡串建议最长有效间隔（毫秒）——非吉林默认。
+ * 通辽等院点无吉林 FMI「卡密约 59 秒」硬时效，取 2 分钟保守拦截。
  */
 export const YB_CARD_CIPHER_STALE_MS = 2 * 60 * 1000;
+
+/**
+ * 吉林市医保 FMI 卡密有效期约 59 秒；前端拦截取 50 秒留余量。
+ * 仅 {@link isChsJilinUi} 为真时启用。
+ */
+export const YB_CARD_CIPHER_STALE_MS_JILIN = 50 * 1000;
+
+/** 吉林平台卡密标称有效期（秒），供进度条文案；勿当拦截阈值。 */
+export const YB_CARD_CIPHER_PLATFORM_TTL_SECONDS = 59;
 
 /** 是否电子凭证介质（01）。 */
 export function isEcVoucherMediumType(mediumType?: null | string): boolean {
@@ -39,6 +50,10 @@ export function needsCredentialRefreshBeforePay(mediumType?: null | string): boo
 export function resolveCredentialStaleMs(mediumType?: null | string): number {
   if (isEcVoucherMediumType(mediumType)) {
     return YB_EC_VOUCHER_STALE_MS;
+  }
+  // 吉林 FMI 卡密约 59 秒；其它省别保持 2 分钟
+  if (isChsJilinUi()) {
+    return YB_CARD_CIPHER_STALE_MS_JILIN;
   }
   return YB_CARD_CIPHER_STALE_MS;
 }

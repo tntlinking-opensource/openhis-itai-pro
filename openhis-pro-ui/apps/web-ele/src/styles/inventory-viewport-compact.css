@@ -19,9 +19,7 @@ html.layout-viewport-compact .inv-main-shell .vxe-toolbar {
   padding-bottom: 4px !important;
 }
 
-html.layout-viewport-compact .inv-doc-detail-grid-shell {
-  margin-top: 4px;
-}
+/* 单头与明细间距改由父级 gap 统一控制，此处不再叠加 margin-top */
 
 /* 单头区常见 gap-2 / pt-2：窄屏略收 */
 html.layout-viewport-compact .inv-main-shell__body > .flex.flex-col.gap-2 {
@@ -51,7 +49,7 @@ html.layout-viewport-compact .inv-aside-shell__header .gap-1\.5 {
 
 /* ========== Vxe medium 表头 / 行高（公共明细壳） ========== */
 html.layout-viewport-compact .inv-main-shell {
-  --vxe-ui-font-size-medium: 13px;
+  --vxe-ui-font-size-medium: 14px;
   --vxe-ui-table-row-height-medium: 34px;
 }
 

@@ -13,15 +13,18 @@ import com.zxplat.application.inpatient.pharmacy.summarydispense.dto.InpatientPh
 import com.zxplat.application.inpatient.pharmacy.summarydispense.dto.InpatientPharmacySummarySlipHeaderDto;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.dto.InpatientPharmacySummarySlipLineDto;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.dto.SummaryDispenseTraceLineSubmitDto;
+import com.zxplat.application.inpatient.pharmacy.summarydispense.dto.SummaryPatientTraceLineSubmitDto;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.mapper.InpatientPharmacySummaryDispenseMapper;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.request.DispenseSummaryMedicationsRequest;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.request.GetMedicationSummaryDispenseDetailRequest;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.request.PagePendingMedicationSummarySlipsRequest;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.request.RejectSummaryDispenseRequest;
+import com.zxplat.application.inpatient.pharmacy.summarydispense.request.SupplementSummaryDispenseTracesRequest;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.DispenseSummaryMedicationsResponse;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.GetMedicationSummaryDispenseDetailResponse;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.PagePendingMedicationSummarySlipsResponse;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.response.RejectSummaryDispenseResponse;
+import com.zxplat.application.inpatient.pharmacy.summarydispense.response.SupplementSummaryDispenseTracesResponse;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.inpatient.pharmacy.dispense.support.InpatientMedicationDispenseChargePricingLoader;
 import com.zxplat.application.inpatient.pharmacy.summarydispense.support.MedicationSummaryApplicantDepartmentResolver;
@@ -39,9 +42,11 @@ import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.custom.tracenumber.queries.model.TraceNumberIdentityQueryModel;
 import com.zxplat.domain.custom.tracenumber.service.TraceNumberQueryService;
+import com.zxplat.application.shared.tracenumber.InpatientSummaryTraceAutoAssignSupport;
 import com.zxplat.application.shared.tracenumber.TraceNumberDispenseTraceOrchestrator;
 import com.zxplat.application.shared.tracenumber.TraceScanCountSupport;
 import com.zxplat.application.shared.tracenumber.DispenseTraceUnitSnapshotEnricher;
+import com.zxplat.domain.medication.medicationdispense.command.AssignTraceNoToCompletedDispenseCommand;
 import com.zxplat.domain.medication.medicationdispense.entity.MedicationDispense;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseSummaryItemQueryModel;
 import com.zxplat.domain.medication.medicationdispense.queries.model.SummaryDispenseGateQueryModel;
@@ -51,13 +56,16 @@ import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.InpatientPharmacySummaryDispenseConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.DispenseStatus;
+import com.zxplat.domain.share.enums.MedicationDispenseType;
 import com.zxplat.domain.share.enums.SupplyStatus;
 import com.zxplat.domain.share.enums.SupplyType;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
 import com.zxplat.domain.workflow.inventoryitem.command.AllocateAndDecreaseCommand;
 import com.zxplat.domain.workflow.inventoryitem.service.InventoryItemDomainService;
+import com.zxplat.domain.workflow.inventoryitem.valueobject.BatchAllocationResult;
 import com.zxplat.application.shared.pharmacy.MedicationDispenseInventoryAvailabilityGate;
+import com.zxplat.application.shared.pharmacy.MedicationDispenseLotReconcileSupport;
 import com.zxplat.domain.workflow.inventoryitem.support.MedicationProductQuantityToSplitUnitConverter;
 import com.zxplat.domain.workflow.supplydelivery.queries.SupplyDeliveryRequestIdListQuery;
 import com.zxplat.domain.workflow.supplydelivery.queries.model.SupplyDeliveryByRequestModel;
@@ -71,6 +79,7 @@ import com.zxplat.domain.workflow.supplyrequest.queries.model.SupplyRequestModel
 import com.zxplat.domain.workflow.supplyrequest.service.SupplyRequestDomainService;
 import com.zxplat.domain.workflow.supplyrequest.service.SupplyRequestQueryService;
 import com.zxplat.framework.core.application.exception.BusinessException;
+import com.zxplat.domain.infrastructure.integration.msfx.MsfxTraceUploadExtension;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.zxplat.framework.core.application.util.StringUtils;
@@ -92,14 +101,15 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 住院药房汇总发药应用服务（AS-IP-PHA-002，IF-IPS-01～04）。
+ * 住院药房汇总发药应用服务（AS-IP-PHA-002，IF-IPS-01～04、IF-IPS-07）。
  *
  * <p>职责边界：</p>
  * <ul>
  *   <li><b>IF-IPS-01</b>：Tab 仅 {@code summaryDispenseCompletedOnly}；发放表门控（{@code SUMMARIZED}/{@code COMPLETED}）收窄 {@code busNoIn}，已发药不以 Supply {@code AGREE} 为准</li>
  *   <li><b>IF-IPS-02</b>：合并 Supply 行 + 底层发放行明细（含批号）</li>
- *   <li><b>IF-IPS-03</b>：批量核发（扣库 → complete → Delivery → AGREE → 追溯）；<b>不</b>触发医保 3505（汇总径进销存不上报）</li>
+   *   <li><b>IF-IPS-03</b>：批量核发（扣库 → complete → Delivery → AGREE → 追溯）。供应行扫码在出库后立刻归因到患者发放行；摆药已扫的行不覆盖。<b>不</b>触发医保 3505</li>
  *   <li><b>IF-IPS-04</b>：批量驳回（reject → 释放发放行）</li>
+ *   <li><b>IF-IPS-07</b>：已发药汇总补扫追溯码（空 {@code SupplyDelivery.trace_no}→有；写 OUT；已扫跳过）</li>
  * </ul>
  *
  * <p>接入：{@code AppServiceControllerRegistrar} →
@@ -130,12 +140,18 @@ public class InpatientPharmacySummaryDispenseAppService {
     private final SupplyDeliveryDomainService supplyDeliveryDomainService;
     /** 发药库存门禁（物理−预占；读侧在 Gate 内）。 */
     private final MedicationDispenseInventoryAvailabilityGate medicationDispenseInventoryAvailabilityGate;
+    /** 核发前批号同批净可用对账（GAP-EXE-011；汇总后他单扣库仍可能粘住旧批）。 */
+    private final MedicationDispenseLotReconcileSupport medicationDispenseLotReconcileSupport;
     /** 库存写侧（同批/跨批 FEFO 分配扣减）。 */
     private final InventoryItemDomainService inventoryItemDomainService;
     /** 追溯读侧（出库冲突校验）。 */
     private final TraceNumberQueryService traceNumberQueryService;
     /** 追溯写侧（核发后出库记录）。 */
     private final TraceNumberDispenseTraceOrchestrator traceNumberDispenseTraceOrchestrator;
+    /** 供应行扫码后，把汇总 OUT 归因到还没有码的患者发放行。 */
+    private final InpatientSummaryTraceAutoAssignSupport inpatientSummaryTraceAutoAssignSupport;
+    /** 码上放心 321：汇总核发流水 bus_no=汇总单号。 */
+    private final MsfxTraceUploadExtension msfxTraceUploadExtension;
     /** 发药行主档贴码快照回填（与患者发药同口径）。 */
     private final DispenseTraceUnitSnapshotEnricher dispenseTraceUnitSnapshotEnricher;
     /** 药品目录批量读侧。 */
@@ -188,7 +204,7 @@ public class InpatientPharmacySummaryDispenseAppService {
             this.assertPurposeLocationInManagedScope(request, purposeLocationIds);
             boolean completedOnly =
                 request != null && Boolean.TRUE.equals(request.getSummaryDispenseCompletedOnly());
-            // Pre：Tab 对应发放表一致态（待发 SUMMARIZED / 已发药 COMPLETED），不以 Supply AGREE 替代
+            // Pre：Tab 对应发放表正向一致态（待发 SUMMARIZED / 已发药 COMPLETED）；忽略 REFUND 对冲行
             DispenseStatus requiredDispenseStatus = DispenseStatus.SUMMARIZED;
             if (completedOnly) {
                 requiredDispenseStatus = DispenseStatus.COMPLETED;
@@ -295,15 +311,20 @@ public class InpatientPharmacySummaryDispenseAppService {
             Map<Long, String> patientNameById = patientQueryService.findPatientNamesByIds(patientIds);
             Map<Long, String> bedDisplayByEncounterId = this.loadBedDisplayByEncounterIds(encounterIds);
             Map<Long, String> locationNameById = locationQueryService.findLocationNamesByIds(locationIds);
-            // Pre：单头（与 IF-IPS-01 同构）+ 发放表门控 + 申领科室（病区所属科室）
+            // Pre：单头（与 IF-IPS-01 同构）+ 发放表门控 + 申领科室（申请方登录科室，BR-IP-SUM-020）
             InpatientPharmacySummarySlipHeaderDto header = this.loadSlipHeaderBySummaryNo(summaryNo);
             this.applySummaryDispenseGateToHeader(header, dispenseGate);
             if (header != null) {
-                header.setApplicantDepartmentName(
-                    medicationSummaryApplicantDepartmentResolver.resolveByEncounterIds(encounterIds));
-                // Pre：申领人登录科室（requestingDepartmentName，与病区所属科室并存）
-                header.setRequestingDepartmentName(this.resolveApplicantLoginDepartmentName(
-                    header.getApplicantId(), header.getConsumingOrganizationId()));
+                // Pre：优先单据记下的登录科室；历史空值回落病区主挂靠科室
+                String loginDeptName = this.resolveApplicantLoginDepartmentName(
+                    header.getApplicantId(), header.getConsumingOrganizationId());
+                if (StringUtils.isNotEmpty(loginDeptName)) {
+                    header.setApplicantDepartmentName(loginDeptName);
+                } else {
+                    header.setApplicantDepartmentName(
+                        medicationSummaryApplicantDepartmentResolver.resolveByEncounterIds(encounterIds));
+                }
+                header.setRequestingDepartmentName(header.getApplicantDepartmentName());
             }
             boolean summaryDispenseCompleted =
                 dispenseGate != null && dispenseGate.isAllCompleted();
@@ -428,7 +449,7 @@ public class InpatientPharmacySummaryDispenseAppService {
                         InpatientPharmacySummaryDispenseConstants.EX_IPS_201,
                         "汇总单已核发或状态不允许，请刷新");
                 }
-                // Pre：汇总追溯码仅落 SupplyDelivery，不写入患者发放行
+                // Pre：供应行码与摆药患者码分路；同药不能两路都出库
                 Map<Long, String> traceBySupplyRequestId =
                     this.buildTraceOverrideBySupplyRequestId(request.getTraceLines());
                 for (SupplyRequestModel supplyLine : supplyLines) {
@@ -474,7 +495,10 @@ public class InpatientPharmacySummaryDispenseAppService {
                             "追溯码数量超过发药量，请减少扫码");
                     }
                 }
-                // Pre：逐行库存充足预校验（BR-IPS-006）
+                // Pre：汇总后他单可能已扣同批；核发前按同批净可用 FEFO 重绑（GAP-EXE-011 / BR-IPS-015）
+                medicationDispenseLotReconcileSupport.reconcileLotNumbersForPendingDispenses(
+                    dispenses, operatorId);
+                // Pre：逐行库存充足预校验（BR-IPS-006；对账后同批口径）
                 for (MedicationDispense dispense : dispenses) {
                     if (dispense == null) {
                         continue;
@@ -522,6 +546,12 @@ public class InpatientPharmacySummaryDispenseAppService {
                         operatorId,
                         dispenserPractitionerId,
                         request.getPreparerPractitionerId()));
+                // Cmd：摆药按患者扫码写入发放行，并按行数量出库（同药不再走供应行整量 OUT）
+                java.util.Set<Long> patientTracedMedicationIds = this.persistPatientTraceLinesAndRecordOut(
+                    summaryNo,
+                    request.getPatientTraceLines(),
+                    operatorId,
+                    productByMedicationId);
                 // Cmd：创建 SupplyDelivery（写 receiverId 与汇总追溯码）
                 supplyDeliveryDomainService.createSummarySupplyDelivery(
                     inpatientPharmacySummaryDispenseMapper.toCreateSummarySupplyDeliveryCommand(
@@ -563,6 +593,10 @@ public class InpatientPharmacySummaryDispenseAppService {
                     if (StringUtils.isEmpty(traceNoRaw)) {
                         continue;
                     }
+                    // 该药已按患者行出库：禁止供应行再整量扣一次
+                    if (patientTracedMedicationIds.contains(supplyLine.getItemId())) {
+                        continue;
+                    }
                     String productKey = ProductDefinitionKeyUtil.buildCompositeKey(
                         TableNameConstants.MED_MEDICATION_DEFINITION, supplyLine.getItemId());
                     ProductDefinitionDisplayDto productRow = productByKey.get(productKey);
@@ -583,10 +617,16 @@ public class InpatientPharmacySummaryDispenseAppService {
                         summaryNo,
                         operatorId);
                 }
+                // Cmd：供应行扫的码在本次核发后就落到患者行；摆药已写入的行有码，归因会跳过
+                this.assignScannedSummaryCodesToPatientLines(dispenses);
                 succeededSummaryNos.add(summaryNo);
             }
             DispenseSummaryMedicationsResponse response =
                 inpatientPharmacySummaryDispenseMapper.toDispenseSummaryMedicationsResponse(succeededSummaryNos);
+            // Cmd：码上放心 321（追溯流水 bus_no=汇总单号；医保 3505 仍不在此路径）
+            List<String> msfxSummaryNos = new ArrayList<>(succeededSummaryNos);
+            msfxTraceUploadExtension.runUploadIfEnabled(
+                () -> msfxTraceUploadExtension.uploadAfterInpatientDispense(msfxSummaryNos));
             // Asm：汇总核发本地闭环完成即返回；医保 3505 不在汇总径触发（与按患者发药分流）
             return response;
         } catch (BusinessException ex) {
@@ -596,6 +636,32 @@ public class InpatientPharmacySummaryDispenseAppService {
             throw new BusinessException(
                 InpatientPharmacySummaryDispenseConstants.EX_IPS_205,
                 "核发失败，请检查汇总单状态");
+        }
+    }
+
+    /**
+     * 供应行扫码或补扫写完汇总 OUT 后，立刻把码写到本单还没有追溯码的患者发放行。
+     *
+     * <p>摆药单当时扫上的行已经有码，归因会跳过，不会改掉药房扫的结果。
+     * 出院办理不再作为分配时点。</p>
+     *
+     * @param dispenses 本汇总单已核发的发放行
+     */
+    private void assignScannedSummaryCodesToPatientLines(List<MedicationDispense> dispenses) {
+        // 无发放行：没有患者可归因
+        if (dispenses == null || dispenses.isEmpty()) {
+            return;
+        }
+        Set<Long> encounterIds = new LinkedHashSet<>();
+        for (MedicationDispense dispense : dispenses) {
+            // 没有就诊就无法按患者落码
+            if (dispense == null || dispense.getEncounterId() == null) {
+                continue;
+            }
+            encounterIds.add(dispense.getEncounterId());
+        }
+        for (Long encounterId : encounterIds) {
+            inpatientSummaryTraceAutoAssignSupport.autoAssignFromSummaryPoolBestEffort(encounterId);
         }
     }
 
@@ -669,6 +735,202 @@ public class InpatientPharmacySummaryDispenseAppService {
             throw new BusinessException(
                 InpatientPharmacySummaryDispenseConstants.EX_IPS_205,
                 "驳回失败，请检查汇总单状态");
+        }
+    }
+
+    /**
+     * IF-IPS-07：已发药汇总单补扫追溯码（仅空→有；已扫跳过）。
+     *
+     * <p>落 {@code SupplyDelivery.trace_no} 后对新增码行写追溯 OUT（与 IF-IPS-03 同族）；
+     * <b>不</b>写患者发放行 {@code MedicationDispense.trace_no}（汇总径追溯真源在 Delivery）。</p>
+     *
+     * @param request 汇总单号与补扫行
+     * @return 补扫行数、跳过行数与提示
+     * @throws BusinessException {@code EX-IPS-103} 单号/态非法；{@code EX-IPS-204} 追溯门控；{@code EX-IPS-205} 其他失败
+     */
+    public SupplementSummaryDispenseTracesResponse supplementSummaryDispenseTraces(
+        SupplementSummaryDispenseTracesRequest request
+    ) {
+        try {
+            // Gate：summaryNo 与至少一行追溯提交
+            if (request == null || StringUtils.isEmpty(request.getSummaryNo())) {
+                throw new BusinessException(
+                    InpatientPharmacySummaryDispenseConstants.EX_IPS_103,
+                    "汇总单不存在或已失效，请刷新");
+            }
+            String summaryNo = request.getSummaryNo().trim();
+            Map<Long, String> submittedTraceBySupplyRequestId =
+                this.buildTraceOverrideBySupplyRequestId(request.getTraceLines());
+            if (submittedTraceBySupplyRequestId.isEmpty()) {
+                throw new BusinessException(
+                    InpatientPharmacySummaryDispenseConstants.EX_IPS_204,
+                    "请至少扫描一行未扫追溯码");
+            }
+            // Gate：操作人
+            Long operatorId = currentPractitionerResolver.requireOperatorId(
+                InpatientPharmacySummaryDispenseConstants.EX_IPS_101,
+                "未登录或无权操作该药房");
+            // Pre：Supply 行 + 发放行须全部 COMPLETED（已发药才可补扫）
+            List<SupplyRequestModel> supplyLines = this.loadSummarySupplyLinesOrThrow(summaryNo);
+            List<MedicationDispenseSummaryItemQueryModel> dispenseQueryRows =
+                medicationDispenseQueryService.listMedicationDispensesBySummaryNo(summaryNo);
+            this.assertAllDispenseRowsCompleted(
+                dispenseQueryRows,
+                summaryNo,
+                InpatientPharmacySummaryDispenseConstants.EX_IPS_103,
+                "仅已发药汇总单可补扫追溯码，请刷新");
+            // Pre：现有 Delivery 追溯（区分已扫/未扫）
+            Map<Long, String> existingTraceBySupplyRequestId =
+                this.loadTraceBySupplyRequestIdForDetail(supplyLines, true);
+            Map<Long, String> toAssignBySupplyRequestId = new LinkedHashMap<>();
+            int skippedAlreadyAssignedCount = 0;
+            for (Map.Entry<Long, String> entry : submittedTraceBySupplyRequestId.entrySet()) {
+                if (entry == null || entry.getKey() == null) {
+                    continue;
+                }
+                Long supplyRequestId = entry.getKey();
+                String submittedTrace = entry.getValue();
+                if (StringUtils.isEmpty(submittedTrace)) {
+                    continue;
+                }
+                // 已有码：跳过不覆盖（改码不在本 IF）
+                if (StringUtils.isNotEmpty(existingTraceBySupplyRequestId.get(supplyRequestId))) {
+                    skippedAlreadyAssignedCount = skippedAlreadyAssignedCount + 1;
+                    continue;
+                }
+                toAssignBySupplyRequestId.put(supplyRequestId, submittedTrace.trim());
+            }
+            // 提交全是已扫行：直接返回无变更提示
+            if (toAssignBySupplyRequestId.isEmpty()) {
+                return inpatientPharmacySummaryDispenseMapper.toSupplementSummaryDispenseTracesResponse(
+                    0, skippedAlreadyAssignedCount);
+            }
+            // Pre：装载发放实体（批号回落）与药品目录（码数门控/OUT 换算）
+            List<Long> dispenseIds = new ArrayList<>();
+            for (MedicationDispenseSummaryItemQueryModel row : dispenseQueryRows) {
+                if (row != null && row.getId() != null) {
+                    dispenseIds.add(row.getId());
+                }
+            }
+            List<MedicationDispense> dispenses =
+                medicationDispenseQueryService.listMedicationDispensesByIds(dispenseIds);
+            Map<String, ProductDefinitionDisplayDto> productByKey =
+                productDefinitionDisplayTerminologyAssembler.loadAsMap(
+                    this.collectProductLookupsFromDispenses(dispenses));
+            // Gate：行内码去重、主档耗尽、应扫上限（与 IF-IPS-03 同族）
+            for (SupplyRequestModel supplyLine : supplyLines) {
+                if (supplyLine == null || supplyLine.getId() == null) {
+                    continue;
+                }
+                String traceNoRaw = toAssignBySupplyRequestId.get(supplyLine.getId());
+                List<String> lineTraceCodes = splitTraceCodes(traceNoRaw);
+                if (lineTraceCodes.isEmpty()) {
+                    continue;
+                }
+                traceNumberQueryService.assertNoDuplicateTraceCodes(lineTraceCodes);
+                traceNumberQueryService.assertMasterCodesNotExhaustedForDispense(lineTraceCodes);
+                if (supplyLine.getPurposeLocationId() == null) {
+                    throw new BusinessException(
+                        InpatientPharmacySummaryDispenseConstants.EX_IPS_204,
+                        "追溯码冲突或发药库房无效");
+                }
+                if (supplyLine.getItemQuantity() == null) {
+                    continue;
+                }
+                String productKey = ProductDefinitionKeyUtil.buildCompositeKey(
+                    TableNameConstants.MED_MEDICATION_DEFINITION, supplyLine.getItemId());
+                ProductDefinitionDisplayDto productRow = productByKey.get(productKey);
+                BigDecimal operationQty =
+                    this.resolveSupplyOperationQuantityForTraceCap(supplyLine, productRow);
+                int maxCodes = TraceScanCountSupport.resolveOutboundMaxCodeCount(operationQty);
+                if (lineTraceCodes.size() > maxCodes) {
+                    throw new BusinessException(
+                        InpatientPharmacySummaryDispenseConstants.EX_IPS_204,
+                        "追溯码数量超过发药量，请减少扫码");
+                }
+            }
+            // Cmd：空→有写 SupplyDelivery.trace_no
+            List<Long> assignedRequestIds =
+                supplyDeliveryDomainService.assignTraceNoToCompletedSummaryDeliveries(
+                    inpatientPharmacySummaryDispenseMapper.toAssignTraceNoToCompletedSummaryDeliveryCommand(
+                        operatorId, toAssignBySupplyRequestId));
+            // Cmd：新增码行写追溯 OUT（盖不住软跳过，与核发同族）
+            Set<Long> assignedRequestIdSet = new HashSet<>(assignedRequestIds);
+            for (SupplyRequestModel supplyLine : supplyLines) {
+                if (supplyLine == null || supplyLine.getId() == null) {
+                    continue;
+                }
+                // 仅本轮实际落码行写 OUT
+                if (!assignedRequestIdSet.contains(supplyLine.getId())) {
+                    continue;
+                }
+                String traceNoRaw = toAssignBySupplyRequestId.get(supplyLine.getId());
+                if (StringUtils.isEmpty(traceNoRaw)) {
+                    continue;
+                }
+                String productKey = ProductDefinitionKeyUtil.buildCompositeKey(
+                    TableNameConstants.MED_MEDICATION_DEFINITION, supplyLine.getItemId());
+                ProductDefinitionDisplayDto productRow = productByKey.get(productKey);
+                String lotNumber = this.resolveSummaryTraceLotNumber(supplyLine, traceNoRaw, dispenses);
+                MedicationProductUnitConversionSource unitConversionSource = null;
+                if (productRow != null) {
+                    unitConversionSource = ProductDefinitionDisplaySupport.toUnitConversionSource(productRow);
+                }
+                traceNumberDispenseTraceOrchestrator.recordSummaryDispenseOutLine(
+                    TableNameConstants.MED_MEDICATION_DEFINITION,
+                    supplyLine.getItemId(),
+                    supplyLine.getPurposeLocationId(),
+                    lotNumber,
+                    traceNoRaw,
+                    supplyLine.getUnitCode(),
+                    supplyLine.getItemQuantity(),
+                    unitConversionSource,
+                    summaryNo,
+                    operatorId);
+            }
+            // Cmd：补扫的供应行码同样在当次落到还没有码的患者行
+            this.assignScannedSummaryCodesToPatientLines(dispenses);
+            // Asm：补扫响应
+            return inpatientPharmacySummaryDispenseMapper.toSupplementSummaryDispenseTracesResponse(
+                assignedRequestIds.size(), skippedAlreadyAssignedCount);
+        } catch (BusinessException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("supplementSummaryDispenseTraces failed", ex);
+            throw new BusinessException(
+                InpatientPharmacySummaryDispenseConstants.EX_IPS_205,
+                "补扫失败，请检查汇总单状态与追溯码");
+        }
+    }
+
+    /**
+     * 断言同汇总单号下发放行全部处于 COMPLETED 且 summaryNo 一致（已发药补扫门控）。
+     *
+     * @param dispenseRows 发放行 QueryModel 列表
+     * @param summaryNo    汇总单号
+     * @param errorCode    失败业务码
+     * @param message      用户提示
+     */
+    private void assertAllDispenseRowsCompleted(
+        List<MedicationDispenseSummaryItemQueryModel> dispenseRows,
+        String summaryNo,
+        String errorCode,
+        String message
+    ) {
+        if (dispenseRows == null || dispenseRows.isEmpty()) {
+            throw new BusinessException(errorCode, message);
+        }
+        for (MedicationDispenseSummaryItemQueryModel row : dispenseRows) {
+            if (row == null) {
+                continue;
+            }
+            // 须已核发终态，待核对 SUMMARIZED 应走 IF-IPS-03 一并提交码
+            if (!DispenseStatus.COMPLETED.equals(row.getStatusEnum())) {
+                throw new BusinessException(errorCode, message);
+            }
+            if (summaryNo != null && row.getSummaryNo() != null && !summaryNo.equals(row.getSummaryNo())) {
+                throw new BusinessException(errorCode, message);
+            }
         }
     }
 
@@ -781,9 +1043,12 @@ public class InpatientPharmacySummaryDispenseAppService {
     }
 
     /**
-     * 读路径断言：同 {@code summaryNo} 下发放行非空、summary_no 一致且态统一（SUMMARIZED 或 COMPLETED）。
+     * 读路径断言：同 {@code summaryNo} 下<strong>正向</strong>发放行非空、summary_no 一致且态统一（SUMMARIZED 或 COMPLETED）。
      *
-     * @param dispenseRows  发放行 QueryModel 列表
+     * <p>入参应为 {@code listMedicationDispensesBySummaryNo} 结果（已排除 REFUND）；
+     * 退药挂同号不得使原单详情不可读。</p>
+     *
+     * @param dispenseRows  正向发放行 QueryModel 列表
      * @param summaryNo     汇总单号
      * @param errorCode     失败业务码
      * @param message       用户提示
@@ -1378,7 +1643,8 @@ public class InpatientPharmacySummaryDispenseAppService {
     /**
      * 按发放行 lot+location 合并后扣减库存（与住院逐行发药同族；禁止对 SupplyDelivery 扣库）。
      *
-     * <p>有批号走同批 FEFO 拆分扣；无批号走跨批 FEFO。</p>
+     * <p>有批号走同批 FEFO 拆分扣；无批号走跨批 FEFO。发放行已有货位时传 preferredStoreId 收窄；
+     * 扣库后按切片回写 {@code location_store_id}（多货位歧义跳过）。</p>
      *
      * @param dispensersInSubmitOrder 待扣库发放行
      * @param operatorPractitionerId          操作用户 id
@@ -1395,7 +1661,10 @@ public class InpatientPharmacySummaryDispenseAppService {
         String sep = String.valueOf(GeneralSharedConstants.PRODUCT_DEFINITION_COMPOSITE_KEY_SEPARATOR);
         Map<String, BigDecimal> mergedAllocateRequiredByKey = new LinkedHashMap<>();
         Map<String, BigDecimal> mergedLotDecreaseByLotKey = new LinkedHashMap<>();
-        // Pre：按批号是否为空合并拆零需求
+        Map<String, Long> preferredStoreIdByLotKey = new LinkedHashMap<>();
+        Map<String, Long> preferredStoreIdByAllocateKey = new LinkedHashMap<>();
+        Map<String, Set<Long>> storeIdsByMedLocation = new LinkedHashMap<>();
+        // Pre：按批号是否为空合并拆零需求；执行 FIFO 已钉货位则作 preferredStoreId
         for (MedicationDispense dispense : dispensersInSubmitOrder) {
             if (dispense == null) {
                 continue;
@@ -1422,6 +1691,9 @@ public class InpatientPharmacySummaryDispenseAppService {
                 } else {
                     mergedLotDecreaseByLotKey.put(lotKey, existedLot.add(splitQty));
                 }
+                if (dispense.getLocationStoreId() != null) {
+                    preferredStoreIdByLotKey.putIfAbsent(lotKey, dispense.getLocationStoreId());
+                }
             } else {
                 // 无批号：合并到库房键
                 String allocateKey = TableNameConstants.MED_MEDICATION_DEFINITION + sep
@@ -1431,6 +1703,9 @@ public class InpatientPharmacySummaryDispenseAppService {
                     mergedAllocateRequiredByKey.put(allocateKey, splitQty);
                 } else {
                     mergedAllocateRequiredByKey.put(allocateKey, existedAllocate.add(splitQty));
+                }
+                if (dispense.getLocationStoreId() != null) {
+                    preferredStoreIdByAllocateKey.putIfAbsent(allocateKey, dispense.getLocationStoreId());
                 }
             }
         }
@@ -1455,8 +1730,13 @@ public class InpatientPharmacySummaryDispenseAppService {
             lotAllocateItem.setLocationId(locationId);
             lotAllocateItem.setLotNumber(lotNumber);
             lotAllocateItem.setRequiredQty(lotEntry.getValue());
+            Long preferredStoreId = preferredStoreIdByLotKey.get(lotEntry.getKey());
+            if (preferredStoreId != null) {
+                lotAllocateItem.setLocationStoreId(preferredStoreId);
+            }
             lotAllocateCommand.setItem(lotAllocateItem);
-            inventoryItemDomainService.allocateAndDecrease(lotAllocateCommand);
+            List<BatchAllocationResult> lotSlices = inventoryItemDomainService.allocateAndDecrease(lotAllocateCommand);
+            this.accumulateAllocationStoreIds(storeIdsByMedLocation, medicationId, locationId, lotSlices);
         }
         // Cmd：无批号——跨批号 FEFO
         for (Map.Entry<String, BigDecimal> allocateEntry : mergedAllocateRequiredByKey.entrySet()) {
@@ -1467,16 +1747,216 @@ public class InpatientPharmacySummaryDispenseAppService {
                     InpatientPharmacySummaryDispenseConstants.EX_IPS_203,
                     "库存不足，请联系库管");
             }
+            Long itemId = Long.parseLong(allocateParts[1]);
+            Long locationId = Long.parseLong(allocateParts[2]);
             AllocateAndDecreaseCommand allocateCommand = new AllocateAndDecreaseCommand();
             allocateCommand.setOperatorId(operatorPractitionerId);
             AllocateAndDecreaseCommand.AllocateAndDecreaseItemCommand allocateItem =
                 new AllocateAndDecreaseCommand.AllocateAndDecreaseItemCommand();
             allocateItem.setItemTable(allocateParts[0]);
-            allocateItem.setItemId(Long.parseLong(allocateParts[1]));
-            allocateItem.setLocationId(Long.parseLong(allocateParts[2]));
+            allocateItem.setItemId(itemId);
+            allocateItem.setLocationId(locationId);
             allocateItem.setRequiredQty(allocateEntry.getValue());
+            Long preferredStoreId = preferredStoreIdByAllocateKey.get(allocateEntry.getKey());
+            if (preferredStoreId != null) {
+                allocateItem.setLocationStoreId(preferredStoreId);
+            }
             allocateCommand.setItem(allocateItem);
-            inventoryItemDomainService.allocateAndDecrease(allocateCommand);
+            List<BatchAllocationResult> crossLotSlices = inventoryItemDomainService.allocateAndDecrease(allocateCommand);
+            this.accumulateAllocationStoreIds(storeIdsByMedLocation, itemId, locationId, crossLotSlices);
         }
+        // Asm：FIFO 命中货位回写发放行（多货位歧义跳过；对齐住院逐行发药）
+        Map<Long, Long> storeByDispenseId =
+            this.resolveDispenseLocationStoreIdsFromAllocation(dispensersInSubmitOrder, storeIdsByMedLocation);
+        medicationDispenseDomainService.applyLocationStoreIdsFromAllocation(storeByDispenseId);
+    }
+
+    /**
+     * 将分配切片上的货位聚合到「药品+库房」键；无货位用 {@link Long#MIN_VALUE} 哨兵。
+     *
+     * @param storeIdsByMedLocation 聚合表
+     * @param medicationId          药品主键
+     * @param locationId            库房主键
+     * @param slices                FIFO 切片
+     */
+    private void accumulateAllocationStoreIds(
+        Map<String, Set<Long>> storeIdsByMedLocation,
+        Long medicationId,
+        Long locationId,
+        List<BatchAllocationResult> slices) {
+        if (storeIdsByMedLocation == null || medicationId == null || locationId == null || slices == null) {
+            return;
+        }
+        String medLocKey = medicationId + "#" + locationId;
+        for (BatchAllocationResult slice : slices) {
+            if (slice == null) {
+                continue;
+            }
+            Set<Long> storeSet = storeIdsByMedLocation.get(medLocKey);
+            if (storeSet == null) {
+                storeSet = new HashSet<>();
+                storeIdsByMedLocation.put(medLocKey, storeSet);
+            }
+            if (slice.getLocationStoreId() == null) {
+                storeSet.add(Long.MIN_VALUE);
+            } else {
+                storeSet.add(slice.getLocationStoreId());
+            }
+        }
+    }
+
+    /**
+     * 由 FIFO 货位聚合推导发放行货位：同药同库仅单一货位时回写。
+     *
+     * @param dispenses             本批核发发放行
+     * @param storeIdsByMedLocation 「药品#库房」→ 货位集合
+     * @return 发放行 id → 货位主键
+     */
+    private Map<Long, Long> resolveDispenseLocationStoreIdsFromAllocation(
+        List<MedicationDispense> dispenses,
+        Map<String, Set<Long>> storeIdsByMedLocation) {
+        Map<Long, Long> result = new LinkedHashMap<>();
+        if (dispenses == null || dispenses.isEmpty() || storeIdsByMedLocation == null || storeIdsByMedLocation.isEmpty()) {
+            return result;
+        }
+        for (MedicationDispense dispense : dispenses) {
+            if (dispense == null || dispense.getId() == null
+                || dispense.getMedicationId() == null || dispense.getLocationId() == null) {
+                continue;
+            }
+            String medLocKey = dispense.getMedicationId() + "#" + dispense.getLocationId();
+            Set<Long> storeSet = storeIdsByMedLocation.get(medLocKey);
+            // 无切片或不唯一：不回写，避免跨货位合并扣误标
+            if (storeSet == null || storeSet.size() != 1) {
+                continue;
+            }
+            Long only = storeSet.iterator().next();
+            if (only != null && only.equals(Long.MIN_VALUE)) {
+                result.put(dispense.getId(), null);
+            } else {
+                result.put(dispense.getId(), only);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 摆药按患者扫码：写入已核发发放行并按行数量记 OUT。
+     *
+     * <p>同一药品要么每个患者行都扫，要么都不扫（改走供应行）。混扫会漏扣或双扣，直接拦下。</p>
+     *
+     * @param summaryNo 汇总单号
+     * @param patientTraceLines 患者行码
+     * @param operatorId 操作人
+     * @param productByMedicationId 药品投影
+     * @return 已按患者行完整出库的药品 id，供应行 OUT 须跳过
+     */
+    private Set<Long> persistPatientTraceLinesAndRecordOut(
+        String summaryNo,
+        List<SummaryPatientTraceLineSubmitDto> patientTraceLines,
+        Long operatorId,
+        Map<Long, ProductDefinitionDisplayDto> productByMedicationId) {
+        Set<Long> coveredMedicationIds = new HashSet<>();
+        if (patientTraceLines == null || patientTraceLines.isEmpty()) {
+            return coveredMedicationIds;
+        }
+        Map<Long, String> traceByDispenseId = new HashMap<>();
+        for (SummaryPatientTraceLineSubmitDto line : patientTraceLines) {
+            if (line == null || line.getDispenseId() == null) {
+                continue;
+            }
+            if (StringUtils.isEmpty(line.getTraceNo())) {
+                continue;
+            }
+            traceByDispenseId.put(line.getDispenseId(), line.getTraceNo().trim());
+        }
+        if (traceByDispenseId.isEmpty()) {
+            return coveredMedicationIds;
+        }
+        List<MedicationDispenseSummaryItemQueryModel> summaryRows =
+            medicationDispenseQueryService.listMedicationDispensesBySummaryNo(summaryNo);
+        List<Long> summaryDispenseIds = new ArrayList<>();
+        for (MedicationDispenseSummaryItemQueryModel summaryRow : summaryRows) {
+            if (summaryRow != null && summaryRow.getId() != null) {
+                summaryDispenseIds.add(summaryRow.getId());
+            }
+        }
+        List<MedicationDispense> dispenses =
+            medicationDispenseQueryService.listMedicationDispensesByIds(summaryDispenseIds);
+        Map<Long, MedicationDispense> byId = new HashMap<>();
+        Map<Long, List<MedicationDispense>> byMedicationId = new HashMap<>();
+        for (MedicationDispense dispense : dispenses) {
+            if (dispense == null || dispense.getId() == null) {
+                continue;
+            }
+            if (MedicationDispenseType.REFUND.equals(dispense.getDispenseEnum())) {
+                continue;
+            }
+            if (!DispenseStatus.COMPLETED.equals(dispense.getStatusEnum())) {
+                continue;
+            }
+            byId.put(dispense.getId(), dispense);
+            if (dispense.getMedicationId() == null) {
+                continue;
+            }
+            List<MedicationDispense> bucket = byMedicationId.get(dispense.getMedicationId());
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                byMedicationId.put(dispense.getMedicationId(), bucket);
+            }
+            bucket.add(dispense);
+        }
+        Set<Long> touchedMedicationIds = new HashSet<>();
+        for (Map.Entry<Long, String> entry : traceByDispenseId.entrySet()) {
+            MedicationDispense row = byId.get(entry.getKey());
+            if (row == null) {
+                throw new BusinessException(
+                    InpatientPharmacySummaryDispenseConstants.EX_IPS_205,
+                    "摆药扫码的发放行不属于当前汇总单");
+            }
+            if (row.getMedicationId() != null) {
+                touchedMedicationIds.add(row.getMedicationId());
+            }
+        }
+        for (Long medicationId : touchedMedicationIds) {
+            List<MedicationDispense> siblings = byMedicationId.get(medicationId);
+            if (siblings == null) {
+                continue;
+            }
+            for (MedicationDispense sibling : siblings) {
+                if (!traceByDispenseId.containsKey(sibling.getId())) {
+                    throw new BusinessException(
+                        InpatientPharmacySummaryDispenseConstants.EX_IPS_205,
+                        "同一药品须给每个患者都扫上追溯码，或改扫汇总行");
+                }
+            }
+            coveredMedicationIds.add(medicationId);
+        }
+        List<AssignTraceNoToCompletedDispenseCommand.Item> assignItems = new ArrayList<>();
+        List<MedicationDispense> tracedRows = new ArrayList<>();
+        for (Map.Entry<Long, String> entry : traceByDispenseId.entrySet()) {
+            MedicationDispense row = byId.get(entry.getKey());
+            if (row == null) {
+                continue;
+            }
+            row.applyTraceNoOnly(entry.getValue());
+            AssignTraceNoToCompletedDispenseCommand.Item assignItem =
+                new AssignTraceNoToCompletedDispenseCommand.Item();
+            assignItem.setId(row.getId());
+            assignItem.setTraceNo(entry.getValue());
+            assignItems.add(assignItem);
+            tracedRows.add(row);
+        }
+        if (assignItems.isEmpty()) {
+            return coveredMedicationIds;
+        }
+        AssignTraceNoToCompletedDispenseCommand assignCommand = new AssignTraceNoToCompletedDispenseCommand();
+        assignCommand.setOperatorId(operatorId);
+        assignCommand.setItems(assignItems);
+        // Cmd：只写患者行 trace_no，OUT 由本方法按行数量另记
+        medicationDispenseDomainService.assignTraceNoToCompletedDispense(assignCommand);
+        traceNumberDispenseTraceOrchestrator.recordDispenseOutLines(
+            tracedRows, operatorId, productByMedicationId);
+        return coveredMedicationIds;
     }
 }

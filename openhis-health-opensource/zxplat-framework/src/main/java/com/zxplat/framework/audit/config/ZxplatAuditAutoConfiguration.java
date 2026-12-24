@@ -8,8 +8,12 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.domain.EntityScan;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.FilterType;
+import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
+/**
+ * 框架审计模块自动配置：扫描审计应用/基础设施，并导入有界审计异步线程池。
+ */
 @AutoConfiguration
 @ComponentScan(
         basePackages = "com.zxplat.framework.audit",
@@ -20,5 +24,6 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 )
 @EntityScan(basePackages = "com.zxplat.framework.audit")
 @EnableJpaRepositories(basePackages = "com.zxplat.framework.audit.infrastructure.repository")
+@Import(FrameworkAuditAsyncConfiguration.class)
 public class ZxplatAuditAutoConfiguration {
 }

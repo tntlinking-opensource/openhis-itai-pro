@@ -212,7 +212,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `typeOptions` | `List<OptionDto>` | 全部 + 财务族供应码 + `PRICE_ADJUSTMENT` |
 | `statusOptions` | `List<OptionDto>` | 待审/已同意(已生效)/已驳回（展示文案统一，value 分域见 Asm 说明或前端映射表） |
 | `locationOptions` | `List<OptionDto>` | 库房（药库/药房/科室药房并集，管辖收窄） |
-| `supplierOptions` | `List<OptionDto>` | 供应商 |
+| `supplierOptions` | `List<OptionDto>` | 供应商；**须透出 `pyStr`/`wbStr`**（`SupplierSearchOptionSupport#toNameOptions`）供筛选拼音/五笔过滤 |
 | `itemTableOptions` | `List<OptionDto>` | 药品/耗材/诊疗活动/医疗服务四档 |
 | `applicantOptions` | `List<OptionDto>` | 制单人：在职医务人员全量 |
 | `approverOptions` | `List<OptionDto>` | 审批人：持有 `ROLE_ACCOUNTANT` 登录角色且绑定在职医务人员 |
@@ -514,6 +514,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v0.2.5 | 2026-10-22 | 代码先行回写：IF-APR-01 `supplierOptions` 须透出 `pyStr`/`wbStr`（拼音检索） |
 | v0.2.4 | 2026-07-26 | 前端金额列表头随 `typeEnum` 动态切换（调价仅进价/售价盈亏）；对齐 AS v0.2.3 |
 | v0.2.3 | 2026-07-26 | 调价列表金额改为 `priceAdjustmentPurchaseImpact` / `priceAdjustmentSellingImpact` 分列；对齐 AS v0.2.2 前端默认类型空 |
 | v0.2.2 | 2026-07-21 | 财务审批族盘点去掉已废止的 `DEPT_DEVICE_STOCKTAKE`（与 AS §1.3 / `SupplyType#requiresFinanceApproval` 对齐） |

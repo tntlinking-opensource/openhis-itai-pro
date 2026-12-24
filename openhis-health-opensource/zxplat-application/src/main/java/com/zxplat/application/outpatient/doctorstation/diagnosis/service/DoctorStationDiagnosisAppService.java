@@ -15,9 +15,11 @@ import com.zxplat.application.outpatient.doctorstation.diagnosis.request.*;
 import com.zxplat.application.outpatient.doctorstation.diagnosis.response.*;
 import com.zxplat.domain.administration.encounter.command.RemoveEncounterDiagnosisAssociationCommand;
 import com.zxplat.domain.administration.encounter.command.SwitchPrimaryEncounterDiagnosisCommand;
+import com.zxplat.domain.administration.encounter.entity.Encounter;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterDiagnosisQueryModel;
 import com.zxplat.domain.administration.encounter.service.EncounterDomainService;
 import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
+import com.zxplat.application.outpatient.doctorstation.diagnosis.dto.PatientDiagnosisTimelineVisitDto;
 import com.zxplat.domain.clinical.conditiondefinition.queries.model.DoctorStationConditionDefinitionRowModel;
 import com.zxplat.domain.clinical.conditiondefinition.queries.model.EnsureChronicSpecOpspResult;
 import com.zxplat.domain.clinical.conditiondefinition.queries.model.OpspDiseCodeDefinitionMatchQueryModel;
@@ -56,18 +58,22 @@ import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 
 /**
  * 门诊医生站诊断录入编排：就诊诊断快照、常用树、慢特病备案导入候选、定义检索与保存/删除。
  *
- * <p>对应 AS-OP-DOR-002 / AS-SDD：IF-DOR-06/06A/06B/07/08/08A/09；常用维护 list/unbind 为医生站轻量维护。</p>
+ * <p>对应 AS-OP-DOR-002 / AS-SDD：IF-DOR-06/06A/06B/06D/07/08/08A/09；常用维护 list/unbind 为医生站轻量维护。</p>
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class DoctorStationDiagnosisAppService {
+
+    /** 时间轴最多返回的近次门诊就诊数（防止超长病史拖垮概要面板）。 */
+    private static final int PATIENT_DIAGNOSIS_TIMELINE_MAX_VISITS = 50;
 
     private final EncounterQueryService encounterQueryService;
     private final EncounterContextReader EncounterContextReader;
@@ -111,6 +117,94 @@ public class DoctorStationDiagnosisAppService {
         List<EncounterDiagnosisRowDto> rows = this.doctorStationDiagnosisMapper.parseDiagnosisJson(
             this.encounterDiagnosisSnapshotAssembler.buildSnapshot(request.getEncounterId()).diagnosisJson());
         return this.doctorStationDiagnosisMapper.toEncounterDiagnosisResponse(rows);
+    }
+
+    /**
+     * IF-DOR-06D：患者历次门诊就诊诊断时间轴（按就诊时间倒序）。
+     *
+     * <p>与 IF-DOR-06A 去重「历史候选」不同：本接口按就诊保留节点，供概要面板时间轴展示。</p>
+     *
+     * @param request 患者主键；可选 currentEncounterId 标记本诊
+     * @return 近次门诊就诊节点（最多 {@link #PATIENT_DIAGNOSIS_TIMELINE_MAX_VISITS}）
+     */
+    public ListPatientDiagnosisTimelineResponse listPatientDiagnosisTimeline(
+        ListPatientDiagnosisTimelineRequest request) {
+        if (request == null || request.getPatientId() == null) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "患者诊断时间轴缺少患者主键");
+        }
+        Long patientId = request.getPatientId();
+        Long currentEncounterId = request.getCurrentEncounterId();
+        List<Long> allEncounterIds =
+            this.encounterQueryService.listEncounterIdsByPatientIds(Collections.singletonList(patientId));
+        List<Long> ambIds = this.encounterQueryService.filterOutpatientAmbEncounterIds(allEncounterIds);
+        if (ambIds.isEmpty()) {
+            ListPatientDiagnosisTimelineResponse empty = new ListPatientDiagnosisTimelineResponse();
+            empty.setVisits(Collections.emptyList());
+            return empty;
+        }
+        List<Encounter> encounters = this.encounterQueryService.listEncounterEntitiesByIds(ambIds);
+        List<Encounter> ambRows = new ArrayList<>();
+        for (Encounter encounter : encounters) {
+            if (encounter == null || encounter.getId() == null) {
+                continue;
+            }
+            if (!EncounterClass.AMB.getCode().equals(encounter.getClassEnum())) {
+                continue;
+            }
+            if (encounter.getPatientId() == null || !encounter.getPatientId().equals(patientId)) {
+                continue;
+            }
+            ambRows.add(encounter);
+        }
+        ambRows.sort((left, right) -> {
+            LocalDateTime leftTime = this.resolveTimelineVisitTime(left);
+            LocalDateTime rightTime = this.resolveTimelineVisitTime(right);
+            int byTime = Comparator.nullsLast(Comparator.<LocalDateTime>naturalOrder()).reversed()
+                .compare(leftTime, rightTime);
+            if (byTime != 0) {
+                return byTime;
+            }
+            return Comparator.nullsLast(Comparator.<Long>naturalOrder()).reversed()
+                .compare(left.getId(), right.getId());
+        });
+        if (ambRows.size() > PATIENT_DIAGNOSIS_TIMELINE_MAX_VISITS) {
+            ambRows = new ArrayList<>(ambRows.subList(0, PATIENT_DIAGNOSIS_TIMELINE_MAX_VISITS));
+        }
+        List<PatientDiagnosisTimelineVisitDto> visits = new ArrayList<>(ambRows.size());
+        for (Encounter encounter : ambRows) {
+            List<EncounterDiagnosisRowDto> rows = this.doctorStationDiagnosisMapper.parseDiagnosisJson(
+                this.encounterDiagnosisSnapshotAssembler.buildSnapshot(encounter.getId()).diagnosisJson());
+            if (rows == null) {
+                rows = Collections.emptyList();
+            }
+            PatientDiagnosisTimelineVisitDto visit = new PatientDiagnosisTimelineVisitDto();
+            visit.setEncounterId(encounter.getId());
+            LocalDateTime visitTime = this.resolveTimelineVisitTime(encounter);
+            visit.setVisitTime(visitTime == null ? null : visitTime.toString());
+            visit.setStatusEnum(StringUtils.trimToNull(encounter.getStatusEnum()));
+            visit.setCurrent(currentEncounterId != null && currentEncounterId.equals(encounter.getId()));
+            visit.setDiagnoses(rows);
+            visits.add(visit);
+        }
+        ListPatientDiagnosisTimelineResponse response = new ListPatientDiagnosisTimelineResponse();
+        response.setVisits(visits);
+        return response;
+    }
+
+    /**
+     * 时间轴节点时间：优先挂号/就诊开始，其次接诊时刻。
+     *
+     * @param encounter 就诊实体
+     * @return 时刻；皆空则为 null
+     */
+    private LocalDateTime resolveTimelineVisitTime(Encounter encounter) {
+        if (encounter == null) {
+            return null;
+        }
+        if (encounter.getStartTime() != null) {
+            return encounter.getStartTime();
+        }
+        return encounter.getReceptionTime();
     }
 
     /**
@@ -307,6 +401,7 @@ public class DoctorStationDiagnosisAppService {
         OutpatientEncounterContextQueryModel snapshot =
             this.EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         this.doctorStationDiagnosisMapper.validateEncounterPatientGate(snapshot, request.getPatientId());
+        // BR-DOR-012：慢病目录补录不产生收费项，过期不经收费开立 Gate
         // Gate：非门诊就诊不允许走慢病备案导入。
         if (!EncounterClass.AMB.getCode().equals(snapshot.getClassEnum())) {
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS, "当前就诊类别不允许导入慢病备案诊断");
@@ -495,6 +590,7 @@ public class DoctorStationDiagnosisAppService {
         OutpatientEncounterContextQueryModel snapshot =
             this.EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         this.doctorStationDiagnosisMapper.validateEncounterPatientGate(snapshot, request.getPatientId());
+        // BR-DOR-012：保存诊断不产生收费项，过期不经收费开立 Gate
         // 就诊类别门禁：仅允许门诊就诊保存诊断
         if (!EncounterClass.AMB.getCode().equals(snapshot.getClassEnum())) {
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS, "当前就诊类别不允许在此保存门诊诊断");
@@ -725,6 +821,7 @@ public class DoctorStationDiagnosisAppService {
         // 读模型门控，避免未选择就诊即删除。
         OutpatientEncounterContextQueryModel snapshot =
             this.EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
+        // BR-DOR-012：删除诊断不产生收费项，过期不经收费开立 Gate
         // 就诊类别门禁：仅允许门诊就诊删除诊断
         if (!EncounterClass.AMB.getCode().equals(snapshot.getClassEnum())) {
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS, "当前就诊类别不允许在此删除门诊诊断");
@@ -781,6 +878,7 @@ public class DoctorStationDiagnosisAppService {
         if (request.getPatientId() != null) {
             this.doctorStationDiagnosisMapper.validateEncounterPatientGate(snapshot, request.getPatientId());
         }
+        // BR-DOR-012：切换主诊不产生收费项，过期不经收费开立 Gate
         // 就诊类别门禁：仅允许门诊就诊切换主诊
         if (!EncounterClass.AMB.getCode().equals(snapshot.getClassEnum())) {
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS, "当前就诊类别不允许在此切换门诊主诊断");

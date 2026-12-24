@@ -97,6 +97,13 @@ public class InpatientSettleQueueItemDto
     @Schema(description = "费用性质展示")
     private String contractDisplay;
 
+    /**
+     * 医保险种码（310 职工 / 390 居民 / 340 离休）。
+     * <p>与费用性质合同名一起展示；无码时前端不打类别标签。</p>
+     */
+    @Schema(description = "医保险种码")
+    private String insutype;
+
     /** 登记账户关联合同 ID，医保读卡/预结算时使用。 */
     @Schema(description = "登记账户合同 ID（医保读卡用）")
     @JsonSerialize(using = ToStringSerializer.class)

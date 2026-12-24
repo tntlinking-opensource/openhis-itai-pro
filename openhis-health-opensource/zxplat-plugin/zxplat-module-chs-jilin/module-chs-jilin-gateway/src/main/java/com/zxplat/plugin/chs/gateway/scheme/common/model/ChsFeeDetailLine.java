@@ -100,4 +100,11 @@ public class ChsFeeDetailLine {
      */
     @JSONField(serialize = false, deserialize = false)
     private String localCatalogKind;
+
+    /**
+     * 院内项目编码（产品 bus_no）。
+     * <p>只用于平台拒付时回写收费提示，禁止进入 2204/2301 报文。</p>
+     */
+    @JSONField(serialize = false, deserialize = false)
+    private String localItemCode;
 }

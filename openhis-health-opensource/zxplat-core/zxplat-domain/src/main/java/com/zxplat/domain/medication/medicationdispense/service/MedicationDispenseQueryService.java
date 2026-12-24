@@ -10,6 +10,7 @@ import com.zxplat.domain.medication.medicationdispense.queries.model.DispenseExe
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseDetailQueryModel;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseListQueryModel;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseOrderCatalogOccupancyModel;
+import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseMergedGroupQueryModel;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseSlipQueryModel;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseSummaryItemQueryModel;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationPendingRefundQueryModel;
@@ -53,6 +54,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.TypedQuery;
 import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
 import jakarta.persistence.criteria.Root;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import jakarta.persistence.criteria.Predicate;
@@ -71,7 +73,9 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -87,7 +91,8 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
  * <p>职责：按发放单、就诊、汇总单号等维度查询与状态门控（可否配药/发药/作废/退药）；只读不写库。</p>
  *
  * <p>与 {@code AS-OP-DOR-003} IF-DOR-11 对齐：提供同就诊候选库位上的发放预占行批量加载，供目录装配扣减可用量。</p>
- * <p>聚合边界：仅本聚合 {@link MedicationDispenseRepository}；{@link EntityManager} 仅用于跨就诊 EXISTS 分组分页。</p>
+ * <p>聚合边界：仅本聚合 {@link MedicationDispenseRepository}；
+ * {@link EntityManager} 用于跨就诊 EXISTS 分组分页，以及仅投影列的去重查询（避免全实体水合）。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -97,7 +102,8 @@ public class MedicationDispenseQueryService {
     private final MedicationDispenseRepository medicationDispenseRepository;
 
     /**
-     * 门诊/住院发药与退药患者队列：跨就诊 EXISTS 的分组分页（B.2；派生方法无法表达时使用）。
+     * 门诊/住院发药与退药患者队列：跨就诊 EXISTS 的分组分页；
+     * 以及管辖病区汇总单号白名单的 {@code DISTINCT summary_no} 投影（B.2）。
      */
     private final EntityManager entityManager;
 
@@ -260,37 +266,161 @@ public class MedicationDispenseQueryService {
     }
 
     /**
-     * 按汇总单号查询发放明细。
+     * 按汇总单号查询<strong>正向</strong>发放明细。
+     *
+     * <p>退药对冲行可挂同一 {@code summary_no} 表示来源，本方法<strong>不返回</strong> REFUND 行，
+     * 避免原汇总明细/门控被退药态污染。</p>
      *
      * @param summaryNo 汇总单号
-     * @return 发放明细集合
+     * @return 正向发放明细集合
      */
     public List<MedicationDispenseSummaryItemQueryModel> listMedicationDispensesBySummaryNo(String summaryNo) {
-        List<MedicationDispense> dispensess = medicationDispenseRepository.findBySummaryNo(summaryNo);
+        if (StringUtils.isEmpty(summaryNo)) {
+            return List.of();
+        }
+        return this.listMedicationDispensesBySummaryNos(List.of(summaryNo.trim()));
+    }
+
+    /**
+     * 按汇总单号集合批量查询发放明细（列表页申领科室回填等，避免按单号循环查库）。
+     *
+     * @param summaryNos 汇总单号集合；空时返回空列表
+     * @return 发放明细集合（保序：按入参单号首次出现顺序展开）
+     */
+    public List<MedicationDispenseSummaryItemQueryModel> listMedicationDispensesBySummaryNos(
+        Collection<String> summaryNos) {
+        if (summaryNos == null || summaryNos.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<String> dedupe = new LinkedHashSet<>();
+        for (String summaryNo : summaryNos) {
+            if (StringUtils.isNotEmpty(summaryNo)) {
+                dedupe.add(summaryNo.trim());
+            }
+        }
+        if (dedupe.isEmpty()) {
+            return List.of();
+        }
+        // 单号 IN 分批，避免超大 IN 导致库侧超时
+        List<String> orderedNos = new ArrayList<>(dedupe);
+        List<MedicationDispense> rows = new ArrayList<>();
+        int chunkSize = GeneralSharedConstants.ID_IN_QUERY_CHUNK_SIZE;
+        int from = 0;
+        while (from < orderedNos.size()) {
+            int to = from + chunkSize;
+            if (to > orderedNos.size()) {
+                to = orderedNos.size();
+            }
+            rows.addAll(medicationDispenseRepository.findBySummaryNoIn(orderedNos.subList(from, to)));
+            from = to;
+        }
+        Map<String, List<MedicationDispenseSummaryItemQueryModel>> bySummaryNo = new LinkedHashMap<>();
+        for (String summaryNo : dedupe) {
+            bySummaryNo.put(summaryNo, new ArrayList<>());
+        }
+        for (MedicationDispense dispense : rows) {
+            if (dispense == null || Boolean.TRUE.equals(dispense.getIsDeleted())) {
+                continue;
+            }
+            // 退药对冲行可挂 summary_no 表示来源，但不进入原汇总明细（正向行才是汇总真源）
+            if (MedicationDispenseType.REFUND.equals(dispense.getDispenseEnum())) {
+                continue;
+            }
+            if (StringUtils.isEmpty(dispense.getSummaryNo())) {
+                continue;
+            }
+            String summaryNo = dispense.getSummaryNo().trim();
+            List<MedicationDispenseSummaryItemQueryModel> bucket = bySummaryNo.get(summaryNo);
+            if (bucket == null) {
+                continue;
+            }
+            bucket.add(this.toSummaryItemModel(dispense));
+        }
         List<MedicationDispenseSummaryItemQueryModel> result = new ArrayList<>();
-        // 汇总单维度：映射核发核对、扣库与明细展示所需字段
-        for (MedicationDispense dispense : dispensess) {
-            MedicationDispenseSummaryItemQueryModel model = new MedicationDispenseSummaryItemQueryModel();
-            model.setSummaryNo(dispense.getSummaryNo());
-            model.setId(dispense.getId());
-            model.setStatusEnum(dispense.getStatusEnum());
-            model.setQuantity(dispense.getQuantity());
-            model.setMedicationId(dispense.getMedicationId());
-            model.setLocationId(dispense.getLocationId());
-            model.setLotNumber(dispense.getLotNumber());
-            model.setUnitCode(dispense.getUnitCode());
-            model.setEncounterId(dispense.getEncounterId());
-            model.setPatientId(dispense.getPatientId());
-            model.setMedReqId(dispense.getMedReqId());
-            model.setDosageInstruction(dispense.getDosageInstruction());
-            model.setMethodCode(dispense.getMethodCode());
-            model.setFrequencyCode(dispense.getFrequencyCode());
-            model.setDose(dispense.getDose());
-            model.setDoseUnitCode(dispense.getDoseUnitCode());
-            model.setTraceNo(dispense.getTraceNo());
-            result.add(model);
+        for (String summaryNo : dedupe) {
+            result.addAll(bySummaryNo.get(summaryNo));
         }
         return result;
+    }
+
+    /**
+     * IF-IP-SUM-02 管辖门控：按汇总单号集合投影 {@code summary_no → encounter_id}（仅两列，禁止全实体水合）。
+     *
+     * <p>口径：未软删、{@code summary_no} 非空；同号多就诊去重保序。供应用层与管辖病区 WARD 轨迹求交。</p>
+     *
+     * @param summaryNos 候选汇总单号；空时返回空 Map
+     * @return summaryNo → 就诊主键列表；永不为 null
+     */
+    public Map<String, List<Long>> indexEncounterIdsBySummaryNos(Collection<String> summaryNos) {
+        Map<String, List<Long>> result = new LinkedHashMap<>();
+        if (summaryNos == null || summaryNos.isEmpty()) {
+            return result;
+        }
+        LinkedHashSet<String> dedupe = new LinkedHashSet<>();
+        for (String summaryNo : summaryNos) {
+            if (StringUtils.isNotEmpty(summaryNo)) {
+                dedupe.add(summaryNo.trim());
+            }
+        }
+        if (dedupe.isEmpty()) {
+            return result;
+        }
+        for (String summaryNo : dedupe) {
+            result.put(summaryNo, new ArrayList<>());
+        }
+        List<String> orderedNos = new ArrayList<>(dedupe);
+        int chunkSize = GeneralSharedConstants.ID_IN_QUERY_CHUNK_SIZE;
+        int from = 0;
+        while (from < orderedNos.size()) {
+            int to = from + chunkSize;
+            if (to > orderedNos.size()) {
+                to = orderedNos.size();
+            }
+            List<Object[]> chunkRows = this.listSummaryNoEncounterIdPairs(orderedNos.subList(from, to));
+            for (Object[] row : chunkRows) {
+                if (row == null || row.length < 2) {
+                    continue;
+                }
+                Object summaryObj = row[0];
+                Object encounterObj = row[1];
+                if (!(summaryObj instanceof String) || !(encounterObj instanceof Long)) {
+                    continue;
+                }
+                String summaryNo = ((String) summaryObj).trim();
+                Long encounterId = (Long) encounterObj;
+                List<Long> bucket = result.get(summaryNo);
+                if (bucket == null) {
+                    continue;
+                }
+                if (!bucket.contains(encounterId)) {
+                    bucket.add(encounterId);
+                }
+            }
+            from = to;
+        }
+        return result;
+    }
+
+    /**
+     * 单批：投影 {@code summary_no}/{@code encounter_id}（未软删且单号非空）。
+     *
+     * @param summaryNos 当批汇总单号；调用方保证非空
+     * @return 行对列表；元素为 [summaryNo, encounterId]
+     */
+    private List<Object[]> listSummaryNoEncounterIdPairs(List<String> summaryNos) {
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Object[]> cq = cb.createQuery(Object[].class);
+        Root<MedicationDispense> root = cq.from(MedicationDispense.class);
+        cq.multiselect(
+            root.get(FieldNameConstants.SUMMARY_NO),
+            root.get(FieldNameConstants.ENCOUNTER_ID));
+        cq.where(
+            root.get(FieldNameConstants.SUMMARY_NO).in(summaryNos),
+            cb.isFalse(root.get(FieldNameConstants.IS_DELETED)),
+            cb.isNotNull(root.get(FieldNameConstants.SUMMARY_NO)),
+            cb.notEqual(root.get(FieldNameConstants.SUMMARY_NO), ""),
+            cb.isNotNull(root.get(FieldNameConstants.ENCOUNTER_ID)));
+        return this.entityManager.createQuery(cq).getResultList();
     }
 
     /**
@@ -298,6 +428,9 @@ public class MedicationDispenseQueryService {
      *
      * <p>口径：未软删、{@code summary_no} 非空；同号下任一发放行 {@code encounter_id} 落在入参集合即纳入。
      * 供应用层以管辖病区就诊 scope 收窄 IF-IP-SUM-02，不改变按药房拆单写路径。</p>
+     *
+     * <p>实现：分批 Criteria 仅投影 {@code DISTINCT summary_no}，禁止 {@code findByEncounterIdIn} 全实体水合
+     * （病区历史就诊量大时会把无汇总号的发放行一并拉回，导致列表接口超时）。</p>
      *
      * @param encounterIds 就诊主键集合；空时返回空列表
      * @return 去重保序的汇总单号
@@ -308,24 +441,71 @@ public class MedicationDispenseQueryService {
         if (scopeIds.isEmpty()) {
             return List.of();
         }
-        List<MedicationDispense> rows = IdInQueryChunkSupport.loadByIdInChunks(
+        List<String> rawNos = IdInQueryChunkSupport.loadByIdInChunks(
             scopeIds,
-            chunkIds -> medicationDispenseRepository.findByEncounterIdIn(chunkIds));
+            this::listDistinctSummaryNosByEncounterIdChunk);
         LinkedHashSet<String> summaryNos = new LinkedHashSet<>();
-        for (MedicationDispense row : rows) {
-            if (row == null || Boolean.TRUE.equals(row.getIsDeleted())) {
+        for (String summaryNo : rawNos) {
+            if (StringUtils.isEmpty(summaryNo)) {
                 continue;
             }
-            if (StringUtils.isEmpty(row.getSummaryNo())) {
-                continue;
-            }
-            summaryNos.add(row.getSummaryNo().trim());
+            summaryNos.add(summaryNo.trim());
         }
         return new ArrayList<>(summaryNos);
     }
 
     /**
-     * 住院汇总发药列表：返回同号发放行<strong>全部</strong>处于指定态的 {@code summary_no} 集合（已发药仅以发放表为准）。
+     * 单批就诊：仅投影去重 {@code summary_no}（未软删且非空）。
+     *
+     * @param encounterIds 当批就诊主键；调用方保证非空
+     * @return 当批去重汇总单号（可能含空白，由调用方再 trim）
+     */
+    private List<String> listDistinctSummaryNosByEncounterIdChunk(List<Long> encounterIds) {
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<String> cq = cb.createQuery(String.class);
+        Root<MedicationDispense> root = cq.from(MedicationDispense.class);
+        cq.select(root.get(FieldNameConstants.SUMMARY_NO)).distinct(true);
+        cq.where(
+            root.get(FieldNameConstants.ENCOUNTER_ID).in(encounterIds),
+            cb.isFalse(root.get(FieldNameConstants.IS_DELETED)),
+            cb.isNotNull(root.get(FieldNameConstants.SUMMARY_NO)),
+            cb.notEqual(root.get(FieldNameConstants.SUMMARY_NO), ""));
+        return this.entityManager.createQuery(cq).getResultList();
+    }
+
+    /**
+     * 发放实体 → 汇总单明细读模型。
+     *
+     * @param dispense 发放行；调用方保证非空
+     * @return 汇总明细读模型
+     */
+    private MedicationDispenseSummaryItemQueryModel toSummaryItemModel(MedicationDispense dispense) {
+        MedicationDispenseSummaryItemQueryModel model = new MedicationDispenseSummaryItemQueryModel();
+        model.setSummaryNo(dispense.getSummaryNo());
+        model.setId(dispense.getId());
+        model.setStatusEnum(dispense.getStatusEnum());
+        model.setQuantity(dispense.getQuantity());
+        model.setMedicationId(dispense.getMedicationId());
+        model.setLocationId(dispense.getLocationId());
+        model.setLotNumber(dispense.getLotNumber());
+        model.setUnitCode(dispense.getUnitCode());
+        model.setEncounterId(dispense.getEncounterId());
+        model.setPatientId(dispense.getPatientId());
+        model.setMedReqId(dispense.getMedReqId());
+        model.setDosageInstruction(dispense.getDosageInstruction());
+        model.setMethodCode(dispense.getMethodCode());
+        model.setFrequencyCode(dispense.getFrequencyCode());
+        model.setDose(dispense.getDose());
+        model.setDoseUnitCode(dispense.getDoseUnitCode());
+        model.setTraceNo(dispense.getTraceNo());
+        return model;
+    }
+
+    /**
+     * 住院汇总发药列表：返回同号<strong>正向</strong>发放行全部处于指定态的 {@code summary_no} 集合（已发药仅以发放表为准）。
+     *
+     * <p>门控<strong>忽略</strong>{@link MedicationDispenseType#REFUND}：退药行允许挂同一 {@code summary_no}
+     * 表示来源申请单，但不得因此把原汇总单从待核对/已发药列表中滤掉。</p>
      *
      * @param requiredStatus   要求的一致态（待发 {@link DispenseStatus#SUMMARIZED} / 已发 {@link DispenseStatus#COMPLETED}）
      * @param locationIds      可选药房收窄；空则不拼 location 谓词
@@ -341,6 +521,10 @@ public class MedicationDispenseQueryService {
         Map<String, List<DispenseStatus>> statusesBySummaryNo = new LinkedHashMap<>();
         for (MedicationDispense row : scopeRows) {
             if (row == null || StringUtils.isEmpty(row.getSummaryNo())) {
+                continue;
+            }
+            // 退药对冲行不参与「同号一致态」门控
+            if (MedicationDispenseType.REFUND.equals(row.getDispenseEnum())) {
                 continue;
             }
             String summaryNo = row.getSummaryNo().trim();
@@ -375,6 +559,9 @@ public class MedicationDispenseQueryService {
     /**
      * 批量解析汇总单号在发放表上的门控快照（是否已发药、最大发药时刻）。
      *
+     * <p>仅统计正向发放行；{@link MedicationDispenseType#REFUND} 对冲行即使挂同号也不影响
+     * {@code allCompleted}/{@code allSummarized}。</p>
+     *
      * @param summaryNos 汇总单号集合
      * @return summaryNo → 门控读模型
      */
@@ -396,6 +583,10 @@ public class MedicationDispenseQueryService {
         Map<String, List<MedicationDispense>> rowsBySummaryNo = new LinkedHashMap<>();
         for (MedicationDispense row : rows) {
             if (row == null || Boolean.TRUE.equals(row.getIsDeleted()) || StringUtils.isEmpty(row.getSummaryNo())) {
+                continue;
+            }
+            // 退药对冲行不参与已发药/待核对门控快照
+            if (MedicationDispenseType.REFUND.equals(row.getDispenseEnum())) {
                 continue;
             }
             String summaryNo = row.getSummaryNo().trim();
@@ -431,7 +622,12 @@ public class MedicationDispenseQueryService {
     }
 
     /**
-     * 汇总路径发放行基线读：{@code summary_no} 非空、未软删，可选按药房收窄。
+     * 汇总发药列表门控候选：{@code summary_no} 非空、未软删、非退药对冲行，可选按药房收窄。
+     *
+     * <p>退药行可挂 {@code summary_no} 作来源锚点，但列表「同号一致态」只看正向行。</p>
+     *
+     * @param locationIds 可选药房 id；空则不拼 location 谓词
+     * @return 正向汇总路径发放行
      */
     private List<MedicationDispense> listSummaryPathDispenseRowsForLocationFilter(List<Long> locationIds) {
         Specification<MedicationDispense> specification = (root, criteriaQuery, cb) -> {
@@ -439,6 +635,10 @@ public class MedicationDispenseQueryService {
             predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
             predicates.add(cb.isNotNull(root.get(FieldNameConstants.SUMMARY_NO)));
             predicates.add(cb.notEqual(root.get(FieldNameConstants.SUMMARY_NO), ""));
+            // 列表门控候选排除退药对冲行（挂号不等于参与原单态判定）
+            predicates.add(cb.notEqual(
+                root.get(FieldNameConstants.DISPENSE_ENUM), MedicationDispenseType.REFUND));
+            // 管辖药房非空时按发放库房收窄
             if (locationIds != null && !locationIds.isEmpty()) {
                 predicates.add(root.get(FieldNameConstants.LOCATION_ID).in(locationIds));
             }
@@ -505,8 +705,10 @@ public class MedicationDispenseQueryService {
                 continue;
             }
             DispenseStatus st = md.getStatusEnum();
-            // 仅待退/已退；拒退等其它态不展示
-            if (!DispenseStatus.PENDING_REFUND.equals(st) && !DispenseStatus.REFUNDED.equals(st)) {
+            // 待退、已退、已驳回；拒发等其它态不展示
+            if (!DispenseStatus.PENDING_REFUND.equals(st)
+                && !DispenseStatus.REFUNDED.equals(st)
+                && !DispenseStatus.DECLINED.equals(st)) {
                 continue;
             }
             // 无 procedure_id 的 REFUND 不是住院取消执行路径（门诊退费申请可不挂）
@@ -589,6 +791,30 @@ public class MedicationDispenseQueryService {
         String refundStatusCode,
         List<Long> locationIds
     ) {
+        return this.listInpatientReturnMedicationDispensesForDetail(
+            encounterId, refundStatusCode, locationIds, null, null);
+    }
+
+    /**
+     * 住院退药明细：按就诊、可选退药状态与申请退药时段查询发放事实（AS-IP-PHA-003 IF-IPR-03）。
+     *
+     * <p>时段按退药发放行 {@code created_at}（退药单生成/申请时刻）收窄，与队列 IF-IPR-02 一致。
+     * 传入 {@code REFUNDED} 时同时返回已驳回的退药单。</p>
+     *
+     * @param encounterId      就诊主键
+     * @param refundStatusCode {@link DispenseStatus#getCode()}；空则返回待退/已退/已驳回退药。{@code REFUNDED} 同时含 {@code REFUND+DECLINED}
+     * @param locationIds      管辖库房收窄；非空时仅保留 {@code location_id} 命中行
+     * @param startDate        申请退药时间下限（含）；空不下推
+     * @param endDate          申请退药时间上限（含）；空不下推
+     * @return 未删除且符合住院退药类型的发放行
+     */
+    public List<MedicationDispense> listInpatientReturnMedicationDispensesForDetail(
+        Long encounterId,
+        String refundStatusCode,
+        List<Long> locationIds,
+        LocalDateTime startDate,
+        LocalDateTime endDate
+    ) {
         if (encounterId == null) {
             return new ArrayList<>();
         }
@@ -597,8 +823,9 @@ public class MedicationDispenseQueryService {
             statusFilter = EnumUtil.fromCode(DispenseStatus.class, refundStatusCode.trim());
         }
         List<MedicationDispense> source;
-        // 指定退药态时先下推 status 谓词，否则拉取本就诊全部发放再内存过滤
-        if (statusFilter != null) {
+        // 已退页要同时看到已驳回退药单，不能先按单一 REFUNDED 下推把 DECLINED 滤掉
+        boolean completedIncludesDeclinedRefund = DispenseStatus.REFUNDED.equals(statusFilter);
+        if (statusFilter != null && !completedIncludesDeclinedRefund) {
             source = this.medicationDispenseRepository.findByEncounterIdAndStatusEnum(encounterId, statusFilter);
         } else {
             source = this.medicationDispenseRepository.findByEncounterId(encounterId);
@@ -614,9 +841,42 @@ public class MedicationDispenseQueryService {
             if (!this.isInpatientReturnMedicationDispenseForDetail(md, statusFilter)) {
                 continue;
             }
+            // 申请退药时段：按退药单生成时刻 created_at 收窄（非确认后的 status_changed_time）
+            if (!this.matchesCreatedAtWindow(md, startDate, endDate)) {
+                continue;
+            }
             result.add(md);
         }
         return result;
+    }
+
+    /**
+     * 发放行是否落在申请退药时段（{@code created_at}）内；上下限皆空表示不过滤。
+     *
+     * @param dispense  发放事实
+     * @param startDate 下限（含）；空表示无下限
+     * @param endDate   上限（含）；空表示无上限
+     * @return 落在窗内或未指定窗时为 true；无 {@code created_at} 且指定了窗时为 false
+     */
+    private boolean matchesCreatedAtWindow(
+        MedicationDispense dispense,
+        LocalDateTime startDate,
+        LocalDateTime endDate
+    ) {
+        if (startDate == null && endDate == null) {
+            return true;
+        }
+        if (dispense == null || dispense.getCreatedAt() == null) {
+            return false;
+        }
+        LocalDateTime createdAt = dispense.getCreatedAt();
+        if (startDate != null && createdAt.isBefore(startDate)) {
+            return false;
+        }
+        if (endDate != null && createdAt.isAfter(endDate)) {
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -657,6 +917,12 @@ public class MedicationDispenseQueryService {
         DispenseStatus st = md.getStatusEnum();
         if (st == null) {
             return false;
+        }
+        // 已退筛选同时收录驳回的退药单；正向拒绝发药不进退药明细
+        if (DispenseStatus.REFUNDED.equals(statusFilter)
+            && DispenseStatus.DECLINED.equals(st)
+            && MedicationDispenseType.REFUND.equals(t)) {
+            return true;
         }
         if (statusFilter != null) {
             return statusFilter.equals(st);
@@ -772,7 +1038,7 @@ public class MedicationDispenseQueryService {
     }
 
     /**
-     * 批量聚合住院就诊维度退药展示状态（有待退优先，否则已退，否则空串）。
+     * 批量聚合住院就诊维度退药展示状态（有待退优先，否则已退，否则仅有已驳回退药，否则空串）。
      *
      * <p>供住院退药患者队列装配（AS-IP-PHA-003 IF-IPR-02）。</p>
      *
@@ -797,6 +1063,7 @@ public class MedicationDispenseQueryService {
         List<MedicationDispense> rows = this.medicationDispenseRepository.findByEncounterIdIn(deduped);
         Map<Long, Boolean> anyPendingByEncounter = new HashMap<>();
         Map<Long, Boolean> anyRefundedByEncounter = new HashMap<>();
+        Map<Long, Boolean> anyDeclinedRefundByEncounter = new HashMap<>();
         for (MedicationDispense md : rows) {
             if (md == null || md.getEncounterId() == null) {
                 continue;
@@ -815,6 +1082,11 @@ public class MedicationDispenseQueryService {
             if (DispenseStatus.REFUNDED.equals(st)) {
                 anyRefundedByEncounter.put(encId, Boolean.TRUE);
             }
+            // 只有退药单上的驳回计入已退队列，避免把拒绝发药算成退药
+            if (DispenseStatus.DECLINED.equals(st)
+                && MedicationDispenseType.REFUND.equals(md.getDispenseEnum())) {
+                anyDeclinedRefundByEncounter.put(encId, Boolean.TRUE);
+            }
         }
         for (Long encounterId : deduped) {
             if (Boolean.TRUE.equals(anyPendingByEncounter.get(encounterId))) {
@@ -823,6 +1095,68 @@ public class MedicationDispenseQueryService {
             }
             if (Boolean.TRUE.equals(anyRefundedByEncounter.get(encounterId))) {
                 result.put(encounterId, DispenseStatus.REFUNDED.getCode());
+                continue;
+            }
+            if (Boolean.TRUE.equals(anyDeclinedRefundByEncounter.get(encounterId))) {
+                result.put(encounterId, DispenseStatus.DECLINED.getCode());
+                continue;
+            }
+            result.put(encounterId, GeneralSharedConstants.EMPTY_STRING);
+        }
+        return result;
+    }
+
+    /**
+     * 已退药页签展示态：有已退则已退，否则有已驳回退药则已驳回。
+     *
+     * <p>同一次就诊仍有待退时，患者仍出现在已退页，待退行留在待退页。待退不覆盖本方法。</p>
+     *
+     * @param encounterIds 就诊主键集合
+     * @return 就诊主键 → {@code REFUNDED}/{@code DECLINED}；两者都没有时为空串
+     */
+    public Map<Long, String> mapInpatientCompletedReturnStatusCodeByEncounterIds(Collection<Long> encounterIds) {
+        Map<Long, String> result = new HashMap<>();
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return result;
+        }
+        LinkedHashSet<Long> dedupedSet = new LinkedHashSet<>();
+        for (Long encounterId : encounterIds) {
+            if (encounterId != null) {
+                dedupedSet.add(encounterId);
+            }
+        }
+        List<Long> deduped = new ArrayList<>(dedupedSet);
+        if (deduped.isEmpty()) {
+            return result;
+        }
+        List<MedicationDispense> rows = this.medicationDispenseRepository.findByEncounterIdIn(deduped);
+        Map<Long, Boolean> anyRefundedByEncounter = new HashMap<>();
+        Map<Long, Boolean> anyDeclinedRefundByEncounter = new HashMap<>();
+        for (MedicationDispense md : rows) {
+            if (md == null || md.getEncounterId() == null || Boolean.TRUE.equals(md.getIsDeleted())) {
+                continue;
+            }
+            if (!this.isInpatientReturnMedicationDispenseForQueueAggregation(md)) {
+                continue;
+            }
+            Long encId = md.getEncounterId();
+            DispenseStatus st = md.getStatusEnum();
+            if (DispenseStatus.REFUNDED.equals(st)) {
+                anyRefundedByEncounter.put(encId, Boolean.TRUE);
+            }
+            // 已驳回只认退药单
+            if (DispenseStatus.DECLINED.equals(st)
+                && MedicationDispenseType.REFUND.equals(md.getDispenseEnum())) {
+                anyDeclinedRefundByEncounter.put(encId, Boolean.TRUE);
+            }
+        }
+        for (Long encounterId : deduped) {
+            if (Boolean.TRUE.equals(anyRefundedByEncounter.get(encounterId))) {
+                result.put(encounterId, DispenseStatus.REFUNDED.getCode());
+                continue;
+            }
+            if (Boolean.TRUE.equals(anyDeclinedRefundByEncounter.get(encounterId))) {
+                result.put(encounterId, DispenseStatus.DECLINED.getCode());
                 continue;
             }
             result.put(encounterId, GeneralSharedConstants.EMPTY_STRING);
@@ -858,7 +1192,7 @@ public class MedicationDispenseQueryService {
     }
 
     /**
-     * 住院退药患者队列聚合口径：住院/临时/退药类型且状态为待退或已退。
+     * 住院退药患者队列聚合口径：住院/临时/退药类型且状态为待退或已退，另含已驳回的退药单。
      *
      * @param md 发放事实
      * @return 是否纳入就诊维度聚合
@@ -877,10 +1211,11 @@ public class MedicationDispenseQueryService {
         if (st == null) {
             return false;
         }
-        if (!DispenseStatus.PENDING_REFUND.equals(st) && !DispenseStatus.REFUNDED.equals(st)) {
-            return false;
+        if (DispenseStatus.PENDING_REFUND.equals(st) || DispenseStatus.REFUNDED.equals(st)) {
+            return true;
         }
-        return true;
+        // 已驳回只认退药单，正向拒绝发药不进退药队列
+        return DispenseStatus.DECLINED.equals(st) && MedicationDispenseType.REFUND.equals(t);
     }
 
     /**
@@ -1057,6 +1392,35 @@ public class MedicationDispenseQueryService {
         MedicationProductUnitConversionSource productDefinition,
         Long excludeDispenseId,
         String lotNumber) {
+        // Pre：单行排除收拢为集合，复用多行排除口径（批号对账/核发 Gate）
+        List<Long> excludeIds = null;
+        if (excludeDispenseId != null) {
+            excludeIds = new ArrayList<>();
+            excludeIds.add(excludeDispenseId);
+        }
+        return this.sumDispenseExeReserveQuantityInSplitUnit(
+            locationId, medicationId, productDefinition, excludeIds, lotNumber);
+    }
+
+    /**
+     * 核发/批号对账：按库房+药品汇总待发预占（拆零），可排除多行（本批即将重绑/核发的发放主键）。
+     *
+     * <p>批号非空时仅累计同批号；与 {@link #sumDispenseExeReserveQuantityInSplitUnit(Long, Long,
+     * MedicationProductUnitConversionSource, Long, String)} 同谓词，仅排除集合扩展。</p>
+     *
+     * @param locationId            发放库房库位主键
+     * @param medicationId          药品定义主键
+     * @param productDefinition     单位换算源
+     * @param excludeDispenseIds    不计入预占的发放主键集合；可空
+     * @param lotNumber             批号；非空则只汇总该批
+     * @return 拆零单位待发预占量
+     */
+    public BigDecimal sumDispenseExeReserveQuantityInSplitUnit(
+        Long locationId,
+        Long medicationId,
+        MedicationProductUnitConversionSource productDefinition,
+        Collection<Long> excludeDispenseIds,
+        String lotNumber) {
         if (locationId == null || medicationId == null) {
             return BigDecimal.ZERO;
         }
@@ -1066,6 +1430,15 @@ public class MedicationDispenseQueryService {
             normalizedLot = lotNumber.trim();
         }
         final String lotFilter = normalizedLot;
+        // Pre：排除主键去空，避免 notIn(空) 异常语义
+        final Set<Long> excludeIdSet = new HashSet<>();
+        if (excludeDispenseIds != null) {
+            for (Long excludeId : excludeDispenseIds) {
+                if (excludeId != null) {
+                    excludeIdSet.add(excludeId);
+                }
+            }
+        }
         LocalDateTime now = LocalDateTime.now();
         Specification<MedicationDispense> specification = (root, cq, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
@@ -1080,8 +1453,8 @@ public class MedicationDispenseQueryService {
             if (lotFilter != null) {
                 predicates.add(cb.equal(root.get(FieldNameConstants.LOT_NUMBER), lotFilter));
             }
-            if (excludeDispenseId != null) {
-                predicates.add(cb.notEqual(root.get(FieldNameConstants.ID), excludeDispenseId));
+            if (!excludeIdSet.isEmpty()) {
+                predicates.add(cb.not(root.get(FieldNameConstants.ID).in(excludeIdSet)));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
@@ -1692,6 +2065,254 @@ public class MedicationDispenseQueryService {
     }
 
     /**
+     * 发药报表患者侧「按就诊+品规[+单位]」合并分组分页（AS-RPT-004）。
+     *
+     * <p>筛选同 {@link #pageMedicationDispenseRecords}；事实=库存已发/已退，不看账单结未结。
+     * 分组 {@code MAX(dispense_time) DESC}；{@code netQuantity} 占位 0，由应用层页内回载明细汇总。</p>
+     *
+     * @param query 分页与筛选
+     * @return 合并分组页
+     */
+    public Page<MedicationDispenseMergedGroupQueryModel> pageMedicationDispenseMergedByEncounterAndMedication(
+        MedicationDispenseRecordPageQuery query) {
+        if (query == null) {
+            query = new MedicationDispenseRecordPageQuery();
+        }
+        int pageNo = query.springPageIndex();
+        int pageSize = query.getBoundedPageSize();
+        Pageable pageable = PageRequest.of(pageNo, pageSize);
+        if (query.getResolvedEncounterIdsForScene() != null
+            && query.getResolvedEncounterIdsForScene().isEmpty()) {
+            return new PageImpl<>(Collections.emptyList(), pageable, 0L);
+        }
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        long total = this.countMedicationDispenseMergedGroups(cb, query);
+        if (total == 0L) {
+            return new PageImpl<>(Collections.emptyList(), pageable, 0L);
+        }
+        List<MedicationDispenseMergedGroupQueryModel> models =
+            this.queryMedicationDispenseMergedGroups(cb, query, pageNo, pageSize);
+        return new PageImpl<>(models, pageable, total);
+    }
+
+    /**
+     * 发药报表患者侧合并分组有界列表（导出；行数受 bounded pageSize 约束）。
+     *
+     * @param query 与分页同筛选；{@code pageSize} 作为导出上限
+     * @return 合并分组行
+     */
+    public List<MedicationDispenseMergedGroupQueryModel> listMedicationDispenseMergedByEncounterAndMedication(
+        MedicationDispenseRecordPageQuery query) {
+        if (query == null) {
+            query = new MedicationDispenseRecordPageQuery();
+        }
+        if (query.getResolvedEncounterIdsForScene() != null
+            && query.getResolvedEncounterIdsForScene().isEmpty()) {
+            return Collections.emptyList();
+        }
+        int maxRows = query.getBoundedPageSize();
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        return this.queryMedicationDispenseMergedGroups(cb, query, 0, maxRows);
+    }
+
+    /**
+     * 按本页合并键的 encounter/medication 集合回载发放明细（同报表筛选 + IN 收窄）。
+     *
+     * @param query         已预解析查询
+     * @param encounterIds  本页分组就诊主键；空则空列表
+     * @param medicationIds 本页分组品规主键；空则空列表
+     * @return 命中发放明细行
+     */
+    public List<MedicationDispenseSlipQueryModel> listMedicationDispenseRecordsForMergedKeys(
+        MedicationDispenseRecordPageQuery query,
+        Set<Long> encounterIds,
+        Set<Long> medicationIds) {
+        if (query == null) {
+            query = new MedicationDispenseRecordPageQuery();
+        }
+        if (encounterIds == null || encounterIds.isEmpty() || medicationIds == null || medicationIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        LinkedHashSet<Long> encounterIdSet = new LinkedHashSet<>();
+        for (Long encounterId : encounterIds) {
+            if (encounterId != null) {
+                encounterIdSet.add(encounterId);
+            }
+        }
+        LinkedHashSet<Long> medicationIdSet = new LinkedHashSet<>();
+        for (Long medicationId : medicationIds) {
+            if (medicationId != null) {
+                medicationIdSet.add(medicationId);
+            }
+        }
+        if (encounterIdSet.isEmpty() || medicationIdSet.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Specification<MedicationDispense> specification = this.buildMedicationDispenseRecordSpecification(query);
+        Specification<MedicationDispense> keySpec = (root, cq, cb) -> cb.and(
+            root.get(FieldNameConstants.ENCOUNTER_ID).in(encounterIdSet),
+            root.get(FieldNameConstants.MEDICATION_ID).in(medicationIdSet),
+            cb.isNotNull(root.get(FieldNameConstants.ENCOUNTER_ID)),
+            cb.isNotNull(root.get(FieldNameConstants.MEDICATION_ID)));
+        List<MedicationDispense> rows = this.medicationDispenseRepository.findAll(specification.and(keySpec));
+        List<MedicationDispenseSlipQueryModel> models = new ArrayList<>();
+        for (MedicationDispense row : rows) {
+            models.add(this.toSlipQueryModel(row));
+        }
+        return models;
+    }
+
+    /**
+     * 统计合并分组总数（encounter+medication+unit 键）。
+     *
+     * @param cb    CriteriaBuilder
+     * @param query 筛选
+     * @return 分组条数
+     */
+    private long countMedicationDispenseMergedGroups(
+        CriteriaBuilder cb,
+        MedicationDispenseRecordPageQuery query) {
+        CriteriaQuery<Object[]> keyCq = cb.createQuery(Object[].class);
+        Root<MedicationDispense> root = keyCq.from(MedicationDispense.class);
+        List<Predicate> predicates = this.buildMedicationDispenseRecordPredicates(root, cb, keyCq, query);
+        predicates.add(cb.isNotNull(root.get(FieldNameConstants.ENCOUNTER_ID)));
+        predicates.add(cb.isNotNull(root.get(FieldNameConstants.MEDICATION_ID)));
+        // Asm：仅投影字面量 1，避免把分组键大对象拉回 Java 再 size（禁 countDistinct(concat)）
+        keyCq.multiselect(cb.literal(1));
+        keyCq.where(cb.and(predicates.toArray(new Predicate[0])));
+        keyCq.groupBy(
+            root.get(FieldNameConstants.ENCOUNTER_ID),
+            root.get(FieldNameConstants.MEDICATION_ID),
+            root.get(FieldNameConstants.UNIT_CODE));
+        TypedQuery<Object[]> typed = this.entityManager.createQuery(keyCq);
+        typed.setHint("org.hibernate.readOnly", true);
+        typed.setHint("org.hibernate.fetchSize", 1000);
+        List<Object[]> keyRows = typed.getResultList();
+        if (keyRows == null) {
+            return 0L;
+        }
+        return keyRows.size();
+    }
+
+    /**
+     * 查询一页（或有界）合并分组键行。
+     *
+     * @param cb       CriteriaBuilder
+     * @param query    筛选
+     * @param pageNo   Spring 0 基页码
+     * @param pageSize 页大小/上限
+     * @return 分组读模型列表
+     */
+    private List<MedicationDispenseMergedGroupQueryModel> queryMedicationDispenseMergedGroups(
+        CriteriaBuilder cb,
+        MedicationDispenseRecordPageQuery query,
+        int pageNo,
+        int pageSize) {
+        CriteriaQuery<Object[]> dataCq = cb.createQuery(Object[].class);
+        Root<MedicationDispense> root = dataCq.from(MedicationDispense.class);
+        List<Predicate> predicates = this.buildMedicationDispenseRecordPredicates(root, cb, dataCq, query);
+        predicates.add(cb.isNotNull(root.get(FieldNameConstants.ENCOUNTER_ID)));
+        predicates.add(cb.isNotNull(root.get(FieldNameConstants.MEDICATION_ID)));
+        Expression<LocalDateTime> maxDispenseTime =
+            cb.greatest(root.<LocalDateTime>get(FieldNameConstants.DISPENSE_TIME));
+        dataCq.multiselect(
+            root.get(FieldNameConstants.ENCOUNTER_ID),
+            root.get(FieldNameConstants.MEDICATION_ID),
+            root.get(FieldNameConstants.UNIT_CODE),
+            cb.max(root.get(FieldNameConstants.PATIENT_ID)),
+            cb.max(root.get(FieldNameConstants.LOCATION_ID)),
+            maxDispenseTime,
+            cb.max(root.get(FieldNameConstants.ID)),
+            cb.count(root.get(FieldNameConstants.ID)));
+        dataCq.where(cb.and(predicates.toArray(new Predicate[0])));
+        dataCq.groupBy(
+            root.get(FieldNameConstants.ENCOUNTER_ID),
+            root.get(FieldNameConstants.MEDICATION_ID),
+            root.get(FieldNameConstants.UNIT_CODE));
+        dataCq.orderBy(cb.desc(maxDispenseTime));
+        TypedQuery<Object[]> typed = this.entityManager.createQuery(dataCq);
+        typed.setFirstResult(pageNo * pageSize);
+        typed.setMaxResults(pageSize);
+        List<Object[]> rows = typed.getResultList();
+        List<MedicationDispenseMergedGroupQueryModel> models = new ArrayList<>();
+        for (Object[] row : rows) {
+            models.add(this.toMedicationDispenseMergedGroupModel(row));
+        }
+        return models;
+    }
+
+    /**
+     * 将 Criteria 聚合 Object[] 映射为合并分组读模型。
+     *
+     * @param row 聚合列
+     * @return 读模型；netQuantity 固定 0
+     */
+    private MedicationDispenseMergedGroupQueryModel toMedicationDispenseMergedGroupModel(Object[] row) {
+        MedicationDispenseMergedGroupQueryModel model = new MedicationDispenseMergedGroupQueryModel();
+        model.setNetQuantity(BigDecimal.ZERO);
+        if (row == null || row.length < 8) {
+            model.setLineCount(0L);
+            return model;
+        }
+        model.setEncounterId(this.toLongOrNullForMerge(row[0]));
+        model.setMedicationId(this.toLongOrNullForMerge(row[1]));
+        if (row[2] == null) {
+            model.setUnitCode(null);
+        } else {
+            model.setUnitCode(String.valueOf(row[2]));
+        }
+        model.setPatientId(this.toLongOrNullForMerge(row[3]));
+        model.setLocationId(this.toLongOrNullForMerge(row[4]));
+        model.setMaxDispenseTime(this.toLocalDateTimeOrNullForMerge(row[5]));
+        model.setSampleDispenseId(this.toLongOrNullForMerge(row[6]));
+        Long lineCount = this.toLongOrNullForMerge(row[7]);
+        if (lineCount == null) {
+            model.setLineCount(0L);
+        } else {
+            model.setLineCount(lineCount);
+        }
+        return model;
+    }
+
+    /**
+     * 聚合列安全转 Long。
+     *
+     * @param value 驱动列
+     * @return Long；无法转换时 null
+     */
+    private Long toLongOrNullForMerge(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Long longValue) {
+            return longValue;
+        }
+        if (value instanceof Number number) {
+            return number.longValue();
+        }
+        return null;
+    }
+
+    /**
+     * 聚合列安全转 LocalDateTime。
+     *
+     * @param value 驱动列
+     * @return LocalDateTime；无法转换时 null
+     */
+    private LocalDateTime toLocalDateTimeOrNullForMerge(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof LocalDateTime localDateTime) {
+            return localDateTime;
+        }
+        if (value instanceof java.sql.Timestamp timestamp) {
+            return timestamp.toLocalDateTime();
+        }
+        return null;
+    }
+
+    /**
      * 住院患者药品使用行列表（AS-IP-PHA-005 · IF-IP-PMU-03）。
      *
      * <p>按单就诊 + {@code planned_dispense_time} 本地日闭区间加载发放事实；默认纳入待发/已发/退药中相关状态，
@@ -1860,31 +2481,55 @@ public class MedicationDispenseQueryService {
     private Specification<MedicationDispense> buildMedicationDispenseRecordSpecification(
         MedicationDispenseRecordPageQuery query) {
         return (root, criteriaQuery, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
-            MedicationDispenseRecordPageQuery effectiveQuery = query;
-            if (effectiveQuery == null) {
-                effectiveQuery = new MedicationDispenseRecordPageQuery();
-            }
-            predicates.add(this.buildMedicationDispenseRecordTypePredicate(root, cb, effectiveQuery));
-            if (effectiveQuery.getLocationId() != null) {
-                predicates.add(cb.equal(root.get(FieldNameConstants.LOCATION_ID), effectiveQuery.getLocationId()));
-            }
-            if (effectiveQuery.getPractitionerId() != null) {
-                predicates.add(cb.equal(root.get(FieldNameConstants.PRACTITIONER_ID), effectiveQuery.getPractitionerId()));
-            }
-            this.applyResolvedEncounterIdsForScene(predicates, root, cb, effectiveQuery.getResolvedEncounterIdsForScene());
-            if (effectiveQuery.getResolvedEncounterIdsForScene() == null) {
-                this.applyEncounterClassScenePredicate(predicates, root, cb, criteriaQuery, effectiveQuery);
-            }
-            this.applyResolvedMedicationIds(predicates, root, cb, effectiveQuery.getResolvedMedicationIdsForCategory());
-            this.applyResolvedMedicationIds(predicates, root, cb, effectiveQuery.getResolvedMedicationIdsForDrugKeyword());
-            this.applyResolvedEncounterIds(predicates, root, cb, effectiveQuery.getResolvedEncounterIdsForPatientKeyword());
-            this.applyResolvedMedReqIdsForOrderingDepartment(
-                predicates, root, cb, effectiveQuery.getResolvedMedReqIdsForOrderingDepartment());
-            this.applyDispenseTimeWindow(predicates, root, cb, effectiveQuery);
+            List<Predicate> predicates =
+                this.buildMedicationDispenseRecordPredicates(root, cb, criteriaQuery, query);
             return cb.and(predicates.toArray(new Predicate[0]));
         };
+    }
+
+    /**
+     * 发退药记录动态谓词列表（供 Specification 与合并 GROUP BY 共用）。
+     *
+     * @param root           发放根
+     * @param cb             CriteriaBuilder
+     * @param criteriaQuery  当前查询（场景 EXISTS 子查询需要）
+     * @param query          记录筛选
+     * @return 谓词列表（非空）
+     */
+    private List<Predicate> buildMedicationDispenseRecordPredicates(
+        Root<MedicationDispense> root,
+        CriteriaBuilder cb,
+        CriteriaQuery<?> criteriaQuery,
+        MedicationDispenseRecordPageQuery query) {
+        List<Predicate> predicates = new ArrayList<>();
+        predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+        MedicationDispenseRecordPageQuery effectiveQuery = query;
+        if (effectiveQuery == null) {
+            effectiveQuery = new MedicationDispenseRecordPageQuery();
+        }
+        // Pre：记录类型=已发/已退库存事实；不按 ChargeItem 结算态过滤
+        predicates.add(this.buildMedicationDispenseRecordTypePredicate(root, cb, effectiveQuery));
+        if (effectiveQuery.getLocationId() != null) {
+            predicates.add(cb.equal(root.get(FieldNameConstants.LOCATION_ID), effectiveQuery.getLocationId()));
+        }
+        if (effectiveQuery.getLocationStoreId() != null) {
+            predicates.add(cb.equal(
+                root.get(FieldNameConstants.LOCATION_STORE_ID), effectiveQuery.getLocationStoreId()));
+        }
+        if (effectiveQuery.getPractitionerId() != null) {
+            predicates.add(cb.equal(root.get(FieldNameConstants.PRACTITIONER_ID), effectiveQuery.getPractitionerId()));
+        }
+        this.applyResolvedEncounterIdsForScene(predicates, root, cb, effectiveQuery.getResolvedEncounterIdsForScene());
+        if (effectiveQuery.getResolvedEncounterIdsForScene() == null) {
+            this.applyEncounterClassScenePredicate(predicates, root, cb, criteriaQuery, effectiveQuery);
+        }
+        this.applyResolvedMedicationIds(predicates, root, cb, effectiveQuery.getResolvedMedicationIdsForCategory());
+        this.applyResolvedMedicationIds(predicates, root, cb, effectiveQuery.getResolvedMedicationIdsForDrugKeyword());
+        this.applyResolvedEncounterIds(predicates, root, cb, effectiveQuery.getResolvedEncounterIdsForPatientKeyword());
+        this.applyResolvedMedReqIdsForOrderingDepartment(
+            predicates, root, cb, effectiveQuery.getResolvedMedReqIdsForOrderingDepartment());
+        this.applyDispenseTimeWindow(predicates, root, cb, effectiveQuery);
+        return predicates;
     }
 
     /**
@@ -2242,6 +2887,7 @@ public class MedicationDispenseQueryService {
         model.setPatientId(dispense.getPatientId());
         model.setEncounterId(dispense.getEncounterId());
         model.setLocationId(dispense.getLocationId());
+        model.setLocationStoreId(dispense.getLocationStoreId());
         model.setQuantity(dispense.getQuantity());
         model.setUnitCode(dispense.getUnitCode());
         model.setDispenseQuantity(dispense.getDispenseQuantity());
@@ -2263,7 +2909,7 @@ public class MedicationDispenseQueryService {
      *
      * <p>关键字过滤关联 {@code hisrm_outpatient_info}，避免全表扫描后在内存分页。</p>
      *
-     * <p>可选就诊收窄由应用层写入 {@code resolvedEncounterScope}（日期窗按就诊 {@code startTime}，与收费队列同口径）；
+     * <p>可选就诊收窄由应用层写入 {@code resolvedEncounterScope}（日期窗按结算 {@code entered_date}）；
      * 不按 {@code status_changed_time} 作发放行时间窗。</p>
      *
      * @param query 查询入参；{@code null} 视为空条件对象；分页未传时回落第 1 页、默认页大小（{@link GeneralSharedConstants#DEFAULT_QUERY_PAGE_SIZE}）
@@ -2304,8 +2950,8 @@ public class MedicationDispenseQueryService {
     /**
      * 住院发药队列：分页返回「存在药品发放事实且队列可见」的就诊主键（AS-IP-PHA-001 IF-IPP-02）。
      *
-     * <p>应用层预解析队列可见就诊（在院 + 出院轨）后写入 {@code resolvedEncounterScope}；
-     * 不按 {@code status_changed_time} 时间窗筛选。</p>
+     * <p>应用层预解析队列可见就诊（在院 + 出院轨，可选入院 {@code start_time} 日窗）后写入
+     * {@code resolvedEncounterScope}；不按 {@code status_changed_time} 时间窗筛选。</p>
      *
      * @param query 查询入参；{@code null} 视为空条件对象
      * @return 就诊主键页（按本就诊下命中发放行的最近 {@code created_at} 倒序）
@@ -2345,8 +2991,8 @@ public class MedicationDispenseQueryService {
     /**
      * 住院药房退药患者队列：分页返回「存在待退药或已退药药品发放事实且在院」的就诊主键（AS-IP-PHA-003 IF-IPR-02）。
      *
-     * @param query 查询入参；{@code null} 视为空条件对象
-     * @return 就诊主键页（按本就诊下命中发放行的最近 {@code status_changed_time} 倒序）
+     * @param query 查询入参；{@code null} 视为空条件对象；时段按命中行 {@code created_at}（申请退药时间）
+     * @return 就诊主键页（按本就诊下命中发放行的最近 {@code created_at} 倒序）
      */
     public Page<Long> pageEncounterIdsForInpatientPharmacyReturn(InpatientPharmacyReturnEncounterPageQuery query) {
         if (query == null) {
@@ -2374,7 +3020,8 @@ public class MedicationDispenseQueryService {
         dataCq.select(md.get(FieldNameConstants.ENCOUNTER_ID));
         dataCq.where(dataPredicate);
         dataCq.groupBy(md.get(FieldNameConstants.ENCOUNTER_ID));
-        dataCq.orderBy(cb.desc(cb.max(md.get(FieldNameConstants.STATUS_CHANGED_TIME))));
+        // 按申请退药时间（退药单生成 created_at）最近倒序，与时段谓词口径一致
+        dataCq.orderBy(cb.desc(cb.max(md.get(FieldNameConstants.CREATED_AT))));
         TypedQuery<Long> typed = this.entityManager.createQuery(dataCq);
         typed.setFirstResult(pageNo * pageSize);
         typed.setMaxResults(pageSize);
@@ -2450,24 +3097,20 @@ public class MedicationDispenseQueryService {
         }
         List<DispenseStatus> returnStatuses = List.of(DispenseStatus.PENDING_REFUND, DispenseStatus.REFUNDED);
         predicates.add(md.get(FieldNameConstants.STATUS_ENUM).in(returnStatuses));
-        List<MedicationDispenseType> outpatientTypes = List.of(MedicationDispenseType.OUTPATIENT, MedicationDispenseType.TEMPORARY, MedicationDispenseType.REFUND);
+        List<MedicationDispenseType> outpatientTypes = List.of(
+            MedicationDispenseType.OUTPATIENT, MedicationDispenseType.TEMPORARY, MedicationDispenseType.REFUND);
         predicates.add(md.get(FieldNameConstants.DISPENSE_ENUM).in(outpatientTypes));
-        LocalDateTime start = query.getStartDate();
-        LocalDateTime end = query.getEndDate();
-        if (start != null) {
-            predicates.add(cb.greaterThanOrEqualTo(md.get(FieldNameConstants.STATUS_CHANGED_TIME), start));
-        }
-        if (end != null) {
-            predicates.add(cb.lessThanOrEqualTo(md.get(FieldNameConstants.STATUS_CHANGED_TIME), end));
-        }
-        if (query.getDepartmentId() != null || StringUtils.isNotEmpty(query.getKeyword())) {
-            this.applyEncounterScopePredicate(predicates, md, cb, query.getResolvedEncounterScope());
-        }
+        // 日期轴已由 Loader 按拟退 ChargeItem.occurrence_time 写入 resolvedEncounterScope；
+        // 禁止再按 status_changed_time 收窄（确认退药会改该列，与「产生退」语义不一致）
+        this.applyEncounterScopePredicate(predicates, md, cb, query.getResolvedEncounterScope());
         return cb.and(predicates.toArray(new Predicate[0]));
     }
 
     /**
      * 住院退药就诊队列 EXISTS 谓词：住院/临时/退药类型与待退/已退状态。
+     *
+     * <p>可选时段按退药单 {@code created_at}（申请退药/生成时刻）收窄，
+     * 不用确认后退写的 {@code status_changed_time}。</p>
      *
      * @param md    发放根
      * @param cq    外层查询
@@ -2488,10 +3131,25 @@ public class MedicationDispenseQueryService {
             predicates.add(md.get(FieldNameConstants.LOCATION_ID).in(locationIds));
         }
         List<DispenseStatus> returnStatuses = List.of(DispenseStatus.PENDING_REFUND, DispenseStatus.REFUNDED);
-        predicates.add(md.get(FieldNameConstants.STATUS_ENUM).in(returnStatuses));
         List<MedicationDispenseType> inpatientTypes = List.of(
             MedicationDispenseType.INPATIENT, MedicationDispenseType.TEMPORARY, MedicationDispenseType.REFUND);
-        predicates.add(md.get(FieldNameConstants.DISPENSE_ENUM).in(inpatientTypes));
+        // 待退/已退仍按住院、临时、退药三类；已驳回只收退药单，避免拒绝发药进入已退队列
+        Predicate pendingOrRefunded = cb.and(
+            md.get(FieldNameConstants.STATUS_ENUM).in(returnStatuses),
+            md.get(FieldNameConstants.DISPENSE_ENUM).in(inpatientTypes));
+        Predicate declinedRefund = cb.and(
+            cb.equal(md.get(FieldNameConstants.STATUS_ENUM), DispenseStatus.DECLINED),
+            cb.equal(md.get(FieldNameConstants.DISPENSE_ENUM), MedicationDispenseType.REFUND));
+        predicates.add(cb.or(pendingOrRefunded, declinedRefund));
+        // 申请退药时段：退药单生成 created_at（与确认后 status_changed_time 区分）
+        LocalDateTime start = query.getStartDate();
+        LocalDateTime end = query.getEndDate();
+        if (start != null) {
+            predicates.add(cb.greaterThanOrEqualTo(md.get(FieldNameConstants.CREATED_AT), start));
+        }
+        if (end != null) {
+            predicates.add(cb.lessThanOrEqualTo(md.get(FieldNameConstants.CREATED_AT), end));
+        }
         this.applyEncounterScopePredicate(predicates, md, cb, query.getResolvedEncounterScope());
         return cb.and(predicates.toArray(new Predicate[0]));
     }
@@ -3057,6 +3715,7 @@ public class MedicationDispenseQueryService {
         MedicationDispense row,
         String dimension,
         Map<Long, String> categoryByMedicationId) {
+        // 品规维：按 medication_id 分桶
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_ITEM.equals(dimension)) {
             Long medicationId = row.getMedicationId();
             if (medicationId == null) {
@@ -3064,6 +3723,7 @@ public class MedicationDispenseQueryService {
             }
             return "ITEM:" + medicationId;
         }
+        // 类型维：按预解析 categoryCode 分桶（应用层亦可 ITEM 后再分桶）
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(dimension)) {
             String categoryCode = "";
             if (row.getMedicationId() != null) {
@@ -3074,6 +3734,14 @@ public class MedicationDispenseQueryService {
             }
             return "CATEGORY:" + categoryCode;
         }
+        // 患者维：同患者净数量合计（科室领用源由应用层跳过本路）
+        if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)) {
+            if (row.getPatientId() == null) {
+                return "PATIENT:";
+            }
+            return "PATIENT:" + row.getPatientId();
+        }
+        // 缺省 / 药房维：按发药库位
         Long locationId = row.getLocationId();
         if (locationId == null) {
             return "PHARMACY:";
@@ -3089,16 +3757,24 @@ public class MedicationDispenseQueryService {
         MedicationDispense row,
         String dimension,
         Map<Long, String> categoryByMedicationId) {
+        // 品规维写 medicationId
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_ITEM.equals(dimension)) {
             summary.setMedicationId(row.getMedicationId());
             return;
         }
+        // 类型维写 categoryCode
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(dimension)) {
             if (row.getMedicationId() != null) {
                 summary.setCategoryCode(categoryByMedicationId.get(row.getMedicationId()));
             }
             return;
         }
+        // 患者维写 patientId
+        if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)) {
+            summary.setPatientId(row.getPatientId());
+            return;
+        }
+        // 药房维写 locationId
         summary.setLocationId(row.getLocationId());
     }
 

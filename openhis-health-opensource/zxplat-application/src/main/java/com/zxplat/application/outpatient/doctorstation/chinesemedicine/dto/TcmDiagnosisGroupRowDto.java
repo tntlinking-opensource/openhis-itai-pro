@@ -11,7 +11,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 /**
- * IF-DOR-30：中医病证组展示行（一病一证成组）。
+ * IF-DOR-30：中医病证组展示行（允许仅病、仅证或两者）。
  */
 @Data
 @Accessors(chain = true)

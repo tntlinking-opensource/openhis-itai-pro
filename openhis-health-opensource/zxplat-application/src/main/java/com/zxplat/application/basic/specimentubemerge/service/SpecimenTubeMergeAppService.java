@@ -558,30 +558,30 @@ public class SpecimenTubeMergeAppService {
     }
 
     /**
-     * 保存时解析采血费 activity 主键；未配置或名称不唯一时抛可读业务异常。
+     * 保存时解析采血费 activity 主键；未配置保留编号时抛可读业务异常。
      *
      * @return 采血费 activity 主键
      */
     private Long requireBloodCollectionFeeActivityId() {
-        String feeName = SpecimenTubeMergeConstants.BLOOD_COLLECTION_FEE_ACTIVITY_NAME;
+        String feeBusNo = SpecimenTubeMergeConstants.BLOOD_COLLECTION_FEE_ACTIVITY_BUS_NO;
         try {
-            return activityDefinitionQueryService.requireIdByExactName(feeName);
+            return activityDefinitionQueryService.requireIdByExactBusNo(feeBusNo);
         } catch (BusinessException ex) {
             String detail = ex.getMessage();
-            // 名称不唯一：提示合并/改名，避免笼统「未配置」
+            // 编号不唯一：提示合并，避免笼统「未配置」
             if (detail != null && detail.contains("不唯一")) {
                 throw new BusinessException(
                     ErrorCodeConstants.SPECIMEN_TUBE_MERGE_INVALID_ARGUMENT,
-                    "勾选采血费失败：诊疗目录中名称「" + feeName + "」不唯一，请合并或改名后再保存");
+                    "勾选采血费失败：诊疗目录中业务编码「" + feeBusNo + "」不唯一，请合并后再保存");
             }
-            // 未找到或其它业务失败：引导维护精确名称
+            // 未找到或其它业务失败：引导按保留编号维护
             throw new BusinessException(
                 ErrorCodeConstants.SPECIMEN_TUBE_MERGE_INVALID_ARGUMENT,
-                "勾选采血费失败：诊疗目录中未找到名称精确为「" + feeName + "」的项目，请先维护后再勾选");
+                "勾选采血费失败：诊疗目录中未找到业务编码「" + feeBusNo + "」的项目，请先维护后再勾选");
         } catch (RuntimeException ex) {
             throw new BusinessException(
                 ErrorCodeConstants.SPECIMEN_TUBE_MERGE_INVALID_ARGUMENT,
-                "勾选采血费失败：无法解析诊疗项目「" + feeName + "」，请检查诊疗目录后重试");
+                "勾选采血费失败：无法解析业务编码「" + feeBusNo + "」的诊疗项目，请检查诊疗目录后重试");
         }
     }
 

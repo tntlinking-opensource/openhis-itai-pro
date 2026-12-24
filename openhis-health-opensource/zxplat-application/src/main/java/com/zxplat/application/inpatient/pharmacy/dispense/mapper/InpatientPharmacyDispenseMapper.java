@@ -84,7 +84,7 @@ public interface InpatientPharmacyDispenseMapper {
     PageEncounterMedicationDispenseSlipsResponse toSlipPageResponse(MedicationDispenseSlipPageResult result);
 
     /**
-     * IF-IPP-04：装配保存配药命令（库房/批号/数量取自聚合实体）。
+     * IF-IPP-04：装配保存配药命令（库房/批号/货位/数量取自聚合实体；须带回执行 FIFO 货位）。
      */
     PrepareMedicationDispenseCommand toPrepareMedicationDispenseCommand(
         Long operatorId,

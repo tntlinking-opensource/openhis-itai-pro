@@ -60,6 +60,14 @@ public class DoctorStationAdviceRowDto {
     @Schema(description = "产品定义表名：med_medication_definition / wkf_activity_definition / adm_device_definition")
     private String productTableName;
 
+    /**
+     * 产品业务编码（药品/诊疗/耗材目录 {@code bus_no}）。
+     *
+     * <p>诊疗内置项（皮试/代煎/采血费）前端按本字段识别，勿再依赖展示名。</p>
+     */
+    @Schema(description = "产品业务编码 bus_no")
+    private String productBusNo;
+
     /** 医嘱展示名。 */
     @Schema(description = "医嘱展示名")
     private String adviceDisplayName;
@@ -180,6 +188,12 @@ public class DoctorStationAdviceRowDto {
     /** 皮试标志展示文案。 */
     @Schema(description = "皮试标志展示文案")
     private String skinTestFlagText;
+
+    /**
+     * 基药标识（药典 {@code basic_flag}；列表/编辑卡只读提示）。
+     */
+    @Schema(description = "是否基药（目录维护；开立只读提示）")
+    private Boolean basicFlag;
 
     /** 是否注射或输液相关。 */
     @Schema(description = "是否注射或输液相关")
@@ -357,10 +371,10 @@ public class DoctorStationAdviceRowDto {
     private Long contractId;
 
     /**
-     * 费用性质分类展示文案（ContractCategory：自费/公费/省医保/市医保/工伤保险）。
-     * <p>处方笺「费用性质」展示用；无合同时为空，前端回落「自费」。</p>
+     * 费用性质展示文案（优先 {@code fin_contract.name}，如「国家医保」）。
+     * <p>医嘱列表 / 处方笺「费用性质」展示用；无合同时为空，前端回落「自费」。</p>
      */
-    @Schema(description = "费用性质分类展示文案")
+    @Schema(description = "费用性质展示文案（合同名）")
     private String feeNatureText;
 
     /** 医生站主表展示排序号。 */

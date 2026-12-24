@@ -4,7 +4,8 @@
 > **页面边界**：发药管理 → **门诊药房日结** — 时分秒窗 + **单药房** + **发药人多选** → 大类/品规主区 → 待交明细弹窗 → 提交（`OP_PHARMACY`/`SUBMITTED`）→ 撤回；审批在 **AS-FIN-CS-001**。  
 > **边界真源**：DD 交账日结改造 **v1.5.10** + **DM-FIN-003 v3.0** + **DM-MED-002**（`cashier_settlement_id`）。
 > **菜单**：**发药管理** → **门诊药房日结**（Flyway **V15**）。
-> **编码**：AS-OP-PHA-006 · **版本**：v1.18 · **日期**：2026-10-14
+> **编码**：AS-OP-PHA-006 · **版本**：v1.20 · **日期**：2026-11-27  
+> **DOC-CONFLICT→已按 DD 收敛**：售价账单缺失**禁止**回落批号价、须报错——`DD-药耗售价策略-批号与目录互斥-2026-11` / 报表 DD v1.26
 
 ---
 
@@ -36,8 +37,8 @@
 | **时间轴** | `dispense_time`；空 → 报错（**BR-CS-014**） |
 | **完成态** | 正向 COMPLETED + 退药 REFUND+REFUNDED；一发一退两行 |
 | **主区金额** | 窗内全部完成态（**含已挂载**）净额；大类固定 `2/1/4/3`（**不展示净数量**）；品规按「药品+进售单价」分桶，**有事实即展示**（一发一退净 0 仍出一行）；品规区为**销售排名**，默认按售价总额降序，表头可对净数量/售价总额点选升序或降序 |
-| **品规重点药筛选** | 页初始化下发 `keyDrugTypeOptions`（四旗）与 `medicinePropertyOptions`（麻/精），与 **AS-RPT-011** 同构分框；预览品规行回传药典四旗 + 药品性质码；空选=不限，两框同时选 AND（仅影响展示/导出排名，不改大类与待交口径） |
-| **进/售读价** | **售价** = 发放锚点账单 `ChargeItem` 行额（有账单不回放）；**退药写路径不生成自身账单（设计）**，读侧补原正向发放售价再取负（`PharmacyDispenseRecordChargePricingAssembler#supplementRefundPricingFromOriginMedicationRequests` / 日结 `supplementMissingRefundSalePricing`，与发药报表同管线，**#4M-RFND**；**同数量总额绝对值与正向一致**）；**原正向仍不可得**（如取消执行逻辑删）时回落批号 `LOT_NUMBER_PRICE`，同批号调价回放与进价同构，按 `unitCode` 分支计行额；**禁止**目录 `SALE`。**进价** = 批号 `LOT_NUMBER_COST`（包装锚）按发药 `unitCode` 分支计行额：包装单位→`包装价×包装数量`；拆零→满包×包装价+零头单步（BR-MON-PKG-001 / `ChargeItemPackageUnitRatioSupport`）；仅调价明细批号与发药批号一致时回放；禁止串批；无调价不查 history；**禁止**回落 `PURCHASE`；**禁止** `lineTotal(包装进价, 数量)` 不判单位；品规按 `medicationId`+进/售单价分桶后先结算 2 位；大类 = 下属品规已结算额之和 |
+| **品规重点药/类型筛选** | 页初始化下发 `keyDrugTypeOptions`（四旗）、`medicinePropertyOptions`（麻/精）、`categoryOptions`（药品目录类型：西药/中成药等）；预览品规行回传药典四旗 + 药品性质码 + `categoryCode`；各框空=不限，同时选 AND（仅影响展示/导出排名，不改大类与待交口径） |
+| **进/售读价** | **售价** = 发放锚点账单 `ChargeItem` 行额（有账单不回放）；**退药写路径不生成自身账单（设计）**，读侧补原正向发放售价再取负（`PharmacyDispenseRecordChargePricingAssembler#supplementRefundPricingFromOriginMedicationRequests` / 日结 `supplementMissingRefundSalePricing`，与发药报表同管线，**#4M-RFND**；**同数量总额绝对值与正向一致**）；**原正向仍不可得 → 报错**（**禁止**回落批号 `LOT_NUMBER_PRICE` / 目录 `SALE`；见 `DD-药耗售价策略-批号与目录互斥-2026-11`）。**进价** = 批号 `LOT_NUMBER_COST`（包装锚）按发药 `unitCode` 分支计行额：包装单位→`包装价×包装数量`；拆零→满包×包装价+零头单步（BR-MON-PKG-001 / `ChargeItemPackageUnitRatioSupport`）；仅调价明细批号与发药批号一致时回放；禁止串批；无调价不查 history；**禁止**回落 `PURCHASE`；**禁止** `lineTotal(包装进价, 数量)` 不判单位；品规按 `medicationId`+进/售单价分桶后先结算 2 位；大类 = 下属品规已结算额之和 |
 | **待交笔数** | `pendingCount`：仅 `cashier_settlement_id IS NULL` 的源行条数（一发一退=2） |
 | **发药人下拉** | 页初始化 `practitionerOptions`：平台角色 **`ROLE_PHARMACIST`**（`excludePlatformAdmin=false`，保留挂药师岗的平台 admin）；**多选、非必选**（空=不按人）；查询后合并窗内实际发药人；**不**因 `ROLE_ADMIN` 身份单独入池 |
 | **头表 total_income** | **售价合计** = 主区各大类售价总额之和（含退药补价取负后轧差；批号/账单同口径；预览=窗内含已交；提交=勾选行；**不**读账单 payment；**不为**售价−进价利润） |
@@ -64,7 +65,7 @@
 | **BR-OP-PDC-001** | 候选/漏交 = type `OP_PHARMACY` + 时间窗 + `location_id` + 未挂载 + 完成态；人选不进漏交硬过滤 | 02、03 |
 | **BR-OP-PDC-002** | 主区大类/品规含已交；**待交笔数 `pendingCount`** 仅未挂载源行条数（**BR-CS-011/012**：一发一退=2，净额可为 0 仍交账）；品规净 0 **仍展示**，**不得**因此把笔数算成 0 | 02 |
 | **BR-OP-PDC-003** | 大类固定四码、**不展示净数量**；品规按 `medication_id`+进/售单价分桶（单价一致才合并）；有发药事实即展示（含净 0）；列含进/售单价与总额；**售价**=发放锚点账单 `ChargeItem`，缺则批号 `LOT_NUMBER_PRICE`（同批号调价回放；禁 `SALE`）；**进价**=批号 `LOT_NUMBER_COST` 按 `unitCode` 分支（包装×数量 / 拆零满包+零头；仅同批号调价回放；禁止串批；**禁止**参考价；**禁止**不判单位直乘）；品规进价一律 `sumThenPurchaseSettle`（3 位）、售价 2 位；大类=品规加总；弹窗明细同口径 | 02 |
-| **BR-OP-PDC-010** | 品规销售排名：表头对**净数量**、**售价总额**支持升/降序（标准列排序，二者点击切换）；支持按重点药类型（基药/监控/集采/抗生素，`KeyDrugType`）筛选；筛选与排序仅作用于品规展示/打印导出，不改变大类汇总与 `pendingCount`/`total_income` | 01、02 |
+| **BR-OP-PDC-010** | 品规销售排名：表头对**净数量**、**售价总额**支持升/降序（标准列排序，二者点击切换）；支持按重点药类型（基药/监控/集采/抗生素，`KeyDrugType`）、药品性质（麻/精）与**药品类型**（`medication_category_code`：西药/中成药等）筛选；筛选与排序仅作用于品规展示/打印导出，不改变大类汇总与 `pendingCount`/`total_income` | 01、02 |
 | **BR-OP-PDC-004** | 漏交硬栏 **BR-CS-020/021**：仅提交 Gate 拒绝；**不**灰确认入口、**不**挡弹窗勾选（须「查询→确认交账→弹窗勾选→确认」） | 02、03 |
 | **BR-OP-PDC-005** | 提交 → SUBMITTED + 挂载；`payment_count`=挂载行数 | 03 |
 | **BR-OP-PDC-006** | 提交与撤回均须当前人挂药师岗（`ROLE_PHARMACIST` / `adm_pr_assign`）；撤回另须 SUBMITTED（**BR-CS-031**）。财务只在交账审批通过或驳回 | 03、04 |
@@ -78,7 +79,7 @@
 
 | IF 编号 | 用户动作 | 接口语义 | 读/写 | 关键状态变化 |
 | --- | --- | --- | --- | --- |
-| IF-OP-PDC-01 | 进入页 | 默认窗、**管辖药房下拉**、**药师岗发药人下拉**、**重点药类型下拉**、**药品性质下拉** | 读 | — |
+| IF-OP-PDC-01 | 进入页 | 默认窗、**管辖药房下拉**、**药师岗发药人下拉**、**重点药类型/药品性质/药品类型下拉** | 读 | — |
 | IF-OP-PDC-02 | 查询 | 大类/品规（含四旗）/待交笔数/明细候选/漏交提醒（可选发药人软筛）；药房须管辖 | 读 | — |
 | IF-OP-PDC-03 | 确认交账 | 弹窗勾选提交挂载；药房须管辖 | 写 | 头 SUBMITTED；dispense 挂载 |
 | IF-OP-PDC-04 | 撤回 | 清挂载；交账头药房须管辖 | 写 | 头 WITHDRAWN |
@@ -99,11 +100,11 @@
 
 ### IF-OP-PDC-01 初始化
 
-返回默认时间窗、**岗位管辖启用药房下拉**（`CurrentManagedLocationIdsResolver#narrowActiveLocationsByManaged`）、**`practitionerOptions`（ROLE_PHARMACIST）**、**`keyDrugTypeOptions`（与 AS-RPT-011 同构）**。
+返回默认时间窗、**岗位管辖启用药房下拉**（`CurrentManagedLocationIdsResolver#narrowActiveLocationsByManaged`）、**`practitionerOptions`（ROLE_PHARMACIST）**、**`keyDrugTypeOptions` / `medicinePropertyOptions`（与 AS-RPT-011 同构）**、**`categoryOptions`（术语 `medication_category_code`）**。
 
 ### IF-OP-PDC-02 查询
 
-校验 `locationId` **且属管辖药房**（**BR-OP-PDC-009**）；按完成态+窗汇总主区（含已交，进/售按 **BR-OP-PDC-003**）；品规行回传重点药四旗（**BR-OP-PDC-010**）；可选 `practitionerIds` 软筛；未挂载 items（弹窗列含状态/品规展示/进售）；漏交扫描（不按人）；`dispense_time` 空报错；返回 `pendingCount`。
+校验 `locationId` **且属管辖药房**（**BR-OP-PDC-009**）；按完成态+窗汇总主区（含已交，进/售按 **BR-OP-PDC-003**）；品规行回传重点药四旗 + 药品性质码 + `categoryCode`（**BR-OP-PDC-010**）；可选 `practitionerIds` 软筛；未挂载 items（弹窗列含状态/品规展示/进售）；漏交扫描（不按人）；`dispense_time` 空报错；返回 `pendingCount`。
 
 ### IF-OP-PDC-03 确认交账
 
@@ -165,6 +166,8 @@
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.20 | 2026-11-27 | **废止售价批号回落**：原正向/账单仍缺 → 报错；进价反查保留；见 `DD-药耗售价策略-批号与目录互斥-2026-11` |
+| v1.19 | 2026-11-16 | 品规销售排名增加药品类型筛选（init `categoryOptions` + 品规行 `categoryCode`）；**BR-OP-PDC-010** 扩展；代码先行回写 |
 | v1.18 | 2026-10-14 | **BR-OP-PDC-008**：日结发药岗池显式 `excludePlatformAdmin=false`；业务选型下拉默认剔 admin 见 **B.6.3.1**；代码先行回写 |
 | v1.0 | 2026-07-27 | 首版：对齐 DD v1.3 |
 | v1.1 | 2026-07-27 | 标记 GAP 已关闭；菜单发药管理 V15；对齐 DD v1.4 落地态 |

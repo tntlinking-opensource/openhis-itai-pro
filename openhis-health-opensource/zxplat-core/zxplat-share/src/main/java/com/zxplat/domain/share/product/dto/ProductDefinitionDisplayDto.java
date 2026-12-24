@@ -71,6 +71,11 @@ public class ProductDefinitionDisplayDto {
     private BigDecimal packageUnitRatio;
 
     /**
+     * 默认加价倍率（药品）；空或 1=不加价。进货/期初同意用；院点切面可覆盖。
+     */
+    private BigDecimal defaultMarkupRate;
+
+    /**
      * 追溯码贴码单位（可游离于五类业务单位之外）。
      *
      * <p>药品必填；耗材可空。同意入库写入主档；已建码以 {@code cus_trace_number} 为准。</p>
@@ -187,6 +192,17 @@ public class ProductDefinitionDisplayDto {
 
     /** 医保等级展示名（术语 {@code CHRGITM_LV}，由应用层按 {@link #chrgitmLv} 回填）。 */
     private String chrgitmLvText;
+
+    /**
+     * 病案结算类型编码（三大目录共用术语 {@code mr_settlement_type_code}；
+     * 费用明细「病案结算项」列与筛选同源）。
+     */
+    private String mrSettlementTypeCode;
+
+    /**
+     * 病案结算类型展示名（由应用层按 {@link #mrSettlementTypeCode} 术语回填）。
+     */
+    private String mrSettlementTypeCodeDictText;
 
     /** 关联收费项目定义主键。 */
     private Long chargeItemDefinitionId;

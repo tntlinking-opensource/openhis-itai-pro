@@ -10,10 +10,15 @@ package com.zxplat.domain.share.constants;
 public interface SpecimenTubeMergeConstants {
 
     /**
-     * 采血费诊疗项目名称（产品内置；{@code wkf_activity_definition.name} 精确匹配）。
+     * 采血费诊疗项目业务编码（产品内置身份；{@code wkf_activity_definition.bus_no} 精确匹配）。
      *
-     * <p>与代煎 {@link DoctorStationTcmConstants#DECOCTION_ACTIVITY_NAME} 同构：按名称解析唯一 activity。
-     * 见 {@link BuiltInActivityDefinitionConstants}：禁止删/改名/改类型与类目。</p>
+     * <p>与代煎 {@link DoctorStationTcmConstants#DECOCTION_ACTIVITY_BUS_NO} 同构：按编号解析唯一 activity。
+     * 高位保留号，正常采番难碰撞。见 {@link BuiltInActivityDefinitionConstants}。</p>
+     */
+    String BLOOD_COLLECTION_FEE_ACTIVITY_BUS_NO = "AD99000003";
+
+    /**
+     * 采血费默认展示名（合管勾选文案/运维对照；<strong>不作</strong>运行时身份，改名不影响链路）。
      */
     String BLOOD_COLLECTION_FEE_ACTIVITY_NAME = "采血费";
     /** 检验类诊疗目录类别 code（activity_category_code）。 */

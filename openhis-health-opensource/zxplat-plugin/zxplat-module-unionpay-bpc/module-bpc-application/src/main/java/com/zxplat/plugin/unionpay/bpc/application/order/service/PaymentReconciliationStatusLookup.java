@@ -98,6 +98,134 @@ public class PaymentReconciliationStatusLookup {
     }
 
     /**
+     * 支付单是否仍为可扫码草稿（{@code DRAFT}）。
+     *
+     * @param tenantId  租户
+     * @param paymentId 支付主键
+     * @return 状态为 DRAFT 时 true；查不到视为 false
+     */
+    public boolean isDraftPayment(Long tenantId, Long paymentId) {
+        if (paymentId == null) {
+            return false;
+        }
+        Map<Long, String> statuses = this.loadStatuses(tenantId, List.of(paymentId));
+        return "DRAFT".equals(statuses.get(paymentId));
+    }
+
+    /**
+     * 门诊预结算是否已冲正且无可继续扫码的医保态。
+     *
+     * <p>典型：2207 后银联失败已 2208，预结算 {@code REVOKED}、无 ACTIVE、无 CONFIRMED。
+     * 此时禁止同草稿再 prepare，须重新挂号。</p>
+     *
+     * @param tenantId  租户；空则不按租户过滤
+     * @param paymentId 支付草稿主键
+     * @return 已冲正且不可再扫时 true
+     */
+    public boolean isClinicInsuranceRevokedBlockingScan(Long tenantId, Long paymentId) {
+        if (paymentId == null) {
+            return false;
+        }
+        if (this.hasActiveInsurancePreSettle(tenantId, paymentId)) {
+            return false;
+        }
+        if (this.countConfirmedSettlement(tenantId, paymentId) > 0L) {
+            return false;
+        }
+        return this.countPreSettleByStatus("yb_clinic_pre_settle", tenantId, paymentId, "REVOKED") > 0L;
+    }
+
+    /**
+     * 统计支付草稿上 CONFIRMED 医保正式结算行（{@code fin_payment_yb_settlement}）。
+     */
+    private long countConfirmedSettlement(Long tenantId, Long paymentId) {
+        String sql;
+        Object[] params;
+        if (tenantId == null) {
+            sql = """
+                SELECT COUNT(1)
+                FROM fin_payment_yb_settlement
+                WHERE COALESCE(is_deleted, false) = false
+                  AND status = 'CONFIRMED'
+                  AND reconciliation_id = ?
+                """;
+            params = new Object[] {paymentId};
+        } else {
+            sql = """
+                SELECT COUNT(1)
+                FROM fin_payment_yb_settlement
+                WHERE tenant_id = ?
+                  AND COALESCE(is_deleted, false) = false
+                  AND status = 'CONFIRMED'
+                  AND reconciliation_id = ?
+                """;
+            params = new Object[] {tenantId, paymentId};
+        }
+        try {
+            Long count = jdbcTemplate.queryForObject(sql, Long.class, params);
+            if (count == null) {
+                return 0L;
+            }
+            return count.longValue();
+        } catch (BadSqlGrammarException ex) {
+            Throwable cause = ex.getMostSpecificCause();
+            String message = "";
+            if (cause != null && cause.getMessage() != null) {
+                message = cause.getMessage();
+            }
+            boolean tableMissing = message.contains("does not exist") || message.contains("不存在");
+            if (tableMissing) {
+                return 0L;
+            }
+            throw ex;
+        }
+    }
+
+    private long countPreSettleByStatus(
+        String tableName, Long tenantId, Long paymentId, String status) {
+        String sql;
+        Object[] params;
+        if (tenantId == null) {
+            sql = """
+                SELECT COUNT(1)
+                FROM %s
+                WHERE is_deleted = false
+                  AND status = ?
+                  AND payment_draft_id = ?
+                """.formatted(tableName);
+            params = new Object[] {status, paymentId};
+        } else {
+            sql = """
+                SELECT COUNT(1)
+                FROM %s
+                WHERE tenant_id = ?
+                  AND is_deleted = false
+                  AND status = ?
+                  AND payment_draft_id = ?
+                """.formatted(tableName);
+            params = new Object[] {tenantId, status, paymentId};
+        }
+        try {
+            Long count = jdbcTemplate.queryForObject(sql, Long.class, params);
+            if (count == null) {
+                return 0L;
+            }
+            return count.longValue();
+        } catch (BadSqlGrammarException ex) {
+            Throwable cause = ex.getMostSpecificCause();
+            String message = "";
+            if (cause != null && cause.getMessage() != null) {
+                message = cause.getMessage();
+            }
+            boolean tableMissing = message.contains("does not exist") || message.contains("不存在");
+            if (tableMissing) {
+                return 0L;
+            }
+            throw ex;
+        }
+    }
+
+    /**
      * 统计指定预结算表中、挂在该支付草稿上的 ACTIVE 行。
      *
      * @param tableName 预结算表（门诊或住院）

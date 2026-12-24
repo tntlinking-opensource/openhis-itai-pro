@@ -42,6 +42,14 @@ public class DoctorStationAdviceDraftBindItemDto {
     @Schema(description = "绑定目标展示名")
     private String targetItemName;
 
+    /**
+     * 绑定目标业务编码（目录 {@code bus_no}）。
+     *
+     * <p>合管采血费等内置项前端按本字段识别，勿再依赖展示名。</p>
+     */
+    @Schema(description = "绑定目标业务编码 bus_no")
+    private String targetItemBusNo;
+
     /** 绑定目标产品定义表名。 */
     @Schema(description = "绑定目标产品定义表名")
     private String targetProductTableName;

@@ -43,10 +43,15 @@ import {
   createAdviceDrugItem,
   inferDoseBandConvertK,
 } from './advice-edit';
+import {
+  defaultMedicationRateCode,
+  isImmediateMedicationRateCode,
+} from './advice-format';
 import { mapCatalogRowToOption } from './advice-list';
 import { buildAdviceDraftLines } from './advice-medication-draft';
 import {
   inferAdviceLineEditorKind,
+  isEntrustAdviceDrugItem,
   isInpatientDischargeMedicationTherapy,
   isInpatientLongTermMedicationTherapy,
   validateWesternEditLineItem,
@@ -362,7 +367,7 @@ async function fetchCatalogOptionsByPrepickedKeys(
   return rawRows.map((item) => mapCatalogRowToOption(item));
 }
 
-/** 诊疗行执行机构回落：组套行 → 目录默认 → 当前登录机构 */
+/** 诊疗行执行机构回落：组套行 → 目录默认 → 当前登录机构；嘱托跳过目录（常为医院根） */
 function applyServicePerformOrgFallback(
   item: AdviceDrugItem,
   catalog: AdviceProductOption,
@@ -371,17 +376,24 @@ function applyServicePerformOrgFallback(
   if (inferAdviceLineEditorKind(item) !== 'SERVICE') {
     return item;
   }
-  const orgId = String(
-    item.performOrgId ?? catalog.defaultPerformOrgId ?? organizationUnitId ?? '',
-  ).trim();
+  const isEntrust = isEntrustAdviceDrugItem({
+    ...item,
+    catalogCategoryCode:
+      String(item.catalogCategoryCode ?? catalog.categoryCode ?? '').trim() || undefined,
+    selectedDrugName: String(item.selectedDrugName ?? catalog.name ?? '').trim() || undefined,
+  });
+  const orgId = isEntrust
+    ? String(item.performOrgId ?? organizationUnitId ?? '').trim()
+    : String(item.performOrgId ?? catalog.defaultPerformOrgId ?? organizationUnitId ?? '').trim();
   if (!orgId) {
     return item;
   }
   return {
     ...item,
     performOrgId: orgId,
-    performOrgName:
-      String(item.performOrgName ?? catalog.defaultPerformOrgName ?? '').trim() || undefined,
+    performOrgName: isEntrust
+      ? String(item.performOrgName ?? '').trim() || undefined
+      : String(item.performOrgName ?? catalog.defaultPerformOrgName ?? '').trim() || undefined,
   };
 }
 
@@ -426,6 +438,9 @@ function resolveOrderTemplateApplyLineGap(
     }
     if (!String(item.totalAmountUnit ?? '').trim()) {
       return '缺少耗材单位';
+    }
+    if (!String(item.contractId ?? '').trim()) {
+      return '缺少费别';
     }
     return undefined;
   }
@@ -523,7 +538,7 @@ function buildAdviceDrugItemFromTemplateLine(
     medicationRateOptions: params.medicationRateOptions,
     medicationRouteOptions: params.medicationRouteOptions,
   };
-  const seed = createAdviceDrugItem(undefined, ctx);
+  const seed = createAdviceDrugItem({ therapyEnum: params.therapyTypeCode }, ctx);
   const tbl = String(catalog.productTableName ?? '')
     .trim()
     .toLowerCase();
@@ -533,7 +548,13 @@ function buildAdviceDrugItemFromTemplateLine(
   })();
   const templateUnitCode = String(line.defaultUnitCode ?? '').trim();
   const templateUnitName = String(line.defaultUnitName ?? '').trim();
-  const rateCode = resolveTemplateLineRateCode(line, rateCodeMap, params.medicationRateOptions);
+  const rawRateCode = resolveTemplateLineRateCode(line, rateCodeMap, params.medicationRateOptions);
+  // 长期组套不得带入「立即」
+  const rateCode =
+    isInpatientLongTermMedicationTherapy(params.therapyTypeCode) &&
+    isImmediateMedicationRateCode(rawRateCode, params.medicationRateOptions)
+      ? defaultMedicationRateCode(params.medicationRateOptions, 'LONG_TERM')
+      : rawRateCode;
   const routeCode = String(line.routeCode ?? '').trim();
   const daysRaw = Number(line.defaultDays);
   const medicationDays =
@@ -581,6 +602,7 @@ function buildAdviceDrugItemFromTemplateLine(
   if (tbl === 'adm_device_definition') {
     const uCode = templateUnitCode || String(catalog.defaultUnitCode ?? '').trim() || 'U';
     const uName = templateUnitName || String(catalog.defaultUnitName ?? '').trim() || uCode;
+    // 执行科室仅诊疗项目使用；耗材不写 performOrg*
     return {
       ...seed,
       selectedId: String(catalog.id ?? '').trim(),
@@ -594,8 +616,8 @@ function buildAdviceDrugItemFromTemplateLine(
       totalAmountUnit: uCode,
       totalUnitSalesCode: uCode,
       totalUnitSalesName: uName,
-      performOrgId,
-      performOrgName,
+      performOrgId: undefined,
+      performOrgName: undefined,
       expanded: false,
     };
   }

@@ -11,6 +11,7 @@ import com.zxplat.application.shared.advice.ServiceAdviceDraftCommandHelper;
 import com.zxplat.application.outpatient.doctorstation.advice.support.ServiceApplyFormOrchestrator;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.domain.share.constants.DoctorStationAdviceConstants;
+import com.zxplat.domain.share.constants.EntrustTypeConstants;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
@@ -29,6 +30,7 @@ import com.zxplat.domain.medication.medicationrequest.command.SignOffMedicationO
 import com.zxplat.application.inpatient.doctorstation.advice.dto.SaveInpatientMedicationAdviceDraftLinePayload;
 import com.zxplat.application.inpatient.doctorstation.advice.dto.StopLongTermAdviceLineRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.ChangeInpatientDoctorStationAdviceBusinessTimeRequest;
+import com.zxplat.application.inpatient.doctorstation.advice.request.CorrectSettledEntrustInpatientDoctorStationAdviceRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.ChangeLongTermMedicationDoseInpatientDoctorStationAdviceRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.CreateDischargeInpatientDoctorStationAdviceRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.response.CreateDischargeInpatientDoctorStationAdviceResponse;
@@ -45,6 +47,7 @@ import com.zxplat.domain.share.enums.EncounterStatus;
 import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.domain.workflow.servicerequest.command.CancelStopServiceRequestCommand;
 import com.zxplat.domain.workflow.servicerequest.command.ChangeServiceRequestBusinessTimeCommand;
+import com.zxplat.domain.workflow.servicerequest.command.CorrectSettledEntrustAdviceCommand;
 import com.zxplat.domain.workflow.servicerequest.command.CreateDischargeRequestCommand;
 import com.zxplat.domain.workflow.servicerequest.command.StopServiceRequestCommand;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
@@ -230,10 +233,10 @@ public class InpatientDoctorStationAdviceMapperImpl implements InpatientDoctorSt
                 q.setCategoryCode(ServiceApplyFormOrchestrator.resolveApplyFormCategoryCode(request.getCategoryEnum()));
             }
         }
-        // Pre：普通医嘱选品排除 24/25，避免临嘱目录混入手术麻醉项；请求可追加（如院点禁开检验/检查/治疗）
+        // Pre：普通医嘱选品仍排除麻醉 25；手术 24 可进诊疗选品（无手术申请单院点亦可搜到术式收费项）
+        // 请求可追加排除（如院点禁开检验/检查/治疗）
         List<String> excludeCategoryCodes = new ArrayList<>();
         if (!surgeryOrAnesthCatalog) {
-            excludeCategoryCodes.add(ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE);
             excludeCategoryCodes.add(ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
         }
         if (request.getExcludeCategoryCodes() != null && !request.getExcludeCategoryCodes().isEmpty()) {
@@ -505,6 +508,8 @@ public class InpatientDoctorStationAdviceMapperImpl implements InpatientDoctorSt
         }
         item.setCategoryEnum(categoryEnum);
         item.setRateCode(this.resolveServiceRateCodeForTherapy(therapyEnum, servicePayload.getRateCode()));
+        // Cmd：检验/检查加急（EM）；空串/空表示非急（与门诊 IF-DOR-14 同口径，BR-IP-ORD-040）
+        item.setPriorityEnum(servicePayload.getPriorityEnum());
         item.setOrgId(servicePayload.getPerformOrgId());
         item.setContractId(servicePayload.getContractId());
         item.setRequesterId(operatorId);
@@ -513,6 +518,8 @@ public class InpatientDoctorStationAdviceMapperImpl implements InpatientDoctorSt
         item.setNote(this.resolveServiceDraftNote(servicePayload));
         // 嘱托正文透传 entrust_content；常规诊疗可选备注嘱托
         item.setEntrustContent(StringUtils.trimToNull(servicePayload.getEntrustContent()));
+        // 嘱托细分类型 + 手术嘱托麻醉横表（非手术清空麻醉字段）
+        this.applyEntrustSurgeryFieldsOnCreate(item, servicePayload, categoryEnum);
         item.setSortNumber(line.getSortNumber());
         item.setEncounterDiagnosisIds(servicePayload.getEncounterDiagnosisIds());
         cmd.setItem(item);
@@ -549,6 +556,8 @@ public class InpatientDoctorStationAdviceMapperImpl implements InpatientDoctorSt
             item.setRemark(this.resolveServiceDraftNote(servicePayload));
             // 嘱托正文透传；域层仅在非 null 时覆盖 entrust_content
             item.setEntrustContent(StringUtils.trimToNull(servicePayload.getEntrustContent()));
+            // 嘱托类型：载荷带了字段（含空串）则覆盖；手术嘱托写麻醉，否则清空麻醉
+            this.applyEntrustSurgeryFieldsOnModify(item, servicePayload);
             item.setEncounterDiagnosisIds(servicePayload.getEncounterDiagnosisIds());
             item.setRateCode(this.resolveServiceRateCodeForTherapy(therapyEnum, servicePayload.getRateCode()));
             item.setOrgId(servicePayload.getPerformOrgId());
@@ -568,10 +577,74 @@ public class InpatientDoctorStationAdviceMapperImpl implements InpatientDoctorSt
             if (executionCount != null) {
                 item.setExecutionCount(executionCount);
             }
+            // Cmd：加急与 CREATE 同源；null 按空串清空（医生未勾急，BR-IP-ORD-040）
+            if (servicePayload.getPriorityEnum() == null) {
+                item.setPriorityEnum("");
+            } else {
+                item.setPriorityEnum(servicePayload.getPriorityEnum());
+            }
         }
         item.setSortNumber(line.getSortNumber());
         cmd.setItem(item);
         return cmd;
+    }
+
+    /**
+     * 创建：嘱托细分类型 + 手术嘱托麻醉横表；非手术清空麻醉字段。
+     *
+     * @param item           创建命令行
+     * @param servicePayload 诊疗载荷
+     * @param categoryEnum   已解析类目
+     */
+    private void applyEntrustSurgeryFieldsOnCreate(
+        CreateServiceRequestDraftCommand.CreateServiceRequestDraftItemCommand item,
+        SaveInpatientServiceAdviceDraftLinePayload servicePayload,
+        String categoryEnum
+    ) {
+        String entrustType = StringUtils.trimToNull(servicePayload.getEntrustTypeEnum());
+        item.setEntrustTypeEnum(entrustType);
+        // 仅手术嘱托落麻醉方法/医师；其它类型禁止残留
+        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(StringUtils.trimToNull(categoryEnum))
+            && EntrustTypeConstants.SURGERY.equals(entrustType)) {
+            item.setAnesthesiaMethodCode(StringUtils.trimToNull(servicePayload.getAnesthesiaMethodCode()));
+            item.setAnesthetistId(servicePayload.getAnesthetistId());
+            return;
+        }
+        item.setAnesthesiaMethodCode(null);
+        item.setAnesthetistId(null);
+    }
+
+    /**
+     * 修改：载荷带 entrustTypeEnum（含空串）则覆盖；手术写麻醉，非手术用空串清麻醉列。
+     *
+     * @param item           修改命令行
+     * @param servicePayload 诊疗载荷
+     */
+    private void applyEntrustSurgeryFieldsOnModify(
+        ModifyServiceRequestDraftCommand.ModifyServiceRequestDraftItemCommand item,
+        SaveInpatientServiceAdviceDraftLinePayload servicePayload
+    ) {
+        // 前端未传类型字段：不改类型与麻醉（兼容旧客户端只改正文）
+        if (servicePayload.getEntrustTypeEnum() == null
+            && servicePayload.getAnesthesiaMethodCode() == null
+            && servicePayload.getAnesthetistId() == null) {
+            return;
+        }
+        String entrustType = StringUtils.trimToNull(servicePayload.getEntrustTypeEnum());
+        // 显式空串 → 领域清空类型
+        if (servicePayload.getEntrustTypeEnum() != null) {
+            item.setEntrustTypeEnum(servicePayload.getEntrustTypeEnum());
+        }
+        // 手术嘱托：覆盖麻醉方法/医师；切出手术时领域层清麻醉横表
+        if (!EntrustTypeConstants.SURGERY.equals(entrustType)) {
+            return;
+        }
+        if (servicePayload.getAnesthesiaMethodCode() != null) {
+            item.setAnesthesiaMethodCode(servicePayload.getAnesthesiaMethodCode());
+        }
+        if (servicePayload.getAnesthetistId() != null) {
+            item.setAnesthetistId(servicePayload.getAnesthetistId());
+        }
     }
 
     /**
@@ -912,6 +985,33 @@ public class InpatientDoctorStationAdviceMapperImpl implements InpatientDoctorSt
         cmd.setId(request.getRequestId());
         cmd.setTimeKind(request.getTimeKind());
         cmd.setNewTime(request.getNewTime());
+        return cmd;
+    }
+
+    /**
+     * 装配结算后嘱托改错领域命令（IF-IP-DOR-29）。
+     *
+     * @param request    改错请求
+     * @param operatorId 操作人（须为开立人）
+     * @param content    已 trim 的嘱托正文
+     * @return 领域命令
+     */
+    @Override
+    public CorrectSettledEntrustAdviceCommand toCorrectSettledEntrustAdviceCommand(
+        CorrectSettledEntrustInpatientDoctorStationAdviceRequest request,
+        Long operatorId,
+        String content
+    ) {
+        CorrectSettledEntrustAdviceCommand cmd = new CorrectSettledEntrustAdviceCommand();
+        // 操作人落命令供领域断言开立人；正文已由 AppService trim
+        cmd.setOperatorId(operatorId);
+        cmd.setId(request.getRequestId());
+        cmd.setEntrustContent(content);
+        cmd.setNewOpenedTime(request.getNewOpenedTime());
+        // 停嘱时间可空：已停嘱行改停嘱时由 App Gate 后再传入
+        cmd.setNewStopTime(request.getNewStopTime());
+        // 频次可改；空则领域沿用旧嘱；类型仍从旧嘱拷贝不可改
+        cmd.setRateCode(StringUtils.trimToNull(request.getRateCode()));
         return cmd;
     }
 

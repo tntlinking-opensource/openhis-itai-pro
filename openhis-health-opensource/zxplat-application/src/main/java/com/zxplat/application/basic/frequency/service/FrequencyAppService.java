@@ -25,11 +25,13 @@ import com.zxplat.domain.custom.frequency.service.FrequencyQueryService;
 import com.zxplat.domain.share.constants.CustomConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
+import com.zxplat.application.shared.option.FrequencyOptionLoader;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.dto.PagedResult;
 import com.zxplat.framework.core.application.exception.ValidationException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
@@ -43,7 +45,9 @@ import java.util.List;
  *
  * <p>分页关键字同时接受名称、编码与通用 {@code keyword}，由 {@link #normalizeKeyword(QueryFrequencyRequest)} 归一；
  * 部分展示字段在出参前由 {@link #enrichFrequencyFields(Frequency)} 等补齐默认值，避免前端分端差异。</p>
+ * <p>SQL/运维直写 {@code cus_frequency} 后可调用 {@link #refreshFrequencyCache()} 清空展开缓存与下拉软缓存，无需重启。</p>
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class FrequencyAppService {
@@ -56,6 +60,8 @@ public class FrequencyAppService {
     private final FrequencyMapper frequencyMapper;
     /** 写路径操作人门控（B.6.5）。 */
     private final CurrentPractitionerResolver currentPractitionerResolver;
+    /** 临床下拉/展示用启用频次软缓存。 */
+    private final FrequencyOptionLoader frequencyOptionLoader;
 
     /**
      * 返回频次维护表单所需的下拉选项（状态、周期类型、场景、跨天）。
@@ -174,8 +180,9 @@ public class FrequencyAppService {
         // Cmd：创建频次
         Long id = frequencyDomainService.createFrequency(
             frequencyMapper.toCreateCommand(request, operatorId));
-        // Pre：回读新建实体
+        // Pre：回读新建实体并失效展开/下拉缓存
         Frequency created = frequencyQueryService.findById(id);
+        this.invalidateFrequencyCaches(created.getRateCode());
         // Asm：映射展示 DTO
         return frequencyMapper.toDto(enrichFrequencyFields(created));
     }
@@ -192,13 +199,32 @@ public class FrequencyAppService {
         validateUpdateRequest(request);
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.FREQUENCY_INVALID_ARGUMENT, "请先登录后再更新频次");
-        // Cmd：修改频次
+        // Cmd：修改频次（领域侧按 cycle_type 清空页面不可编辑列）
         frequencyDomainService.modifyFrequency(
             frequencyMapper.toModifyCommand(request, operatorId));
-        // Pre：回读更新后实体
+        // Pre：回读更新后实体并失效展开/下拉缓存，避免仍按旧间隔定义拆点
         Frequency updated = frequencyQueryService.findById(request.getId());
+        this.invalidateFrequencyCaches(updated.getRateCode());
         // Asm：映射展示 DTO
         return frequencyMapper.toDto(enrichFrequencyFields(updated));
+    }
+
+    /**
+     * 清空频次展开进程缓存与启用频次下拉软缓存。
+     *
+     * <p>适用：SQL/运维直写 {@code cus_frequency} 后，护士站计划点或开立下拉仍按旧定义；
+     * 调用本接口即可让后续展开与下拉回源数据库，无需重启进程。</p>
+     *
+     * <p>对应前端：{@code POST /frequency/refreshFrequencyCache}（频次维护页「刷新缓存」）。</p>
+     */
+    public void refreshFrequencyCache() {
+        // Gate：运维刷新入口，无入参；权限面由菜单/网关与字典「刷新缓存」同级控制
+        // Cmd：清空 QueryService 按 rateCode 的展开缓存（传空=全清）
+        frequencyQueryService.invalidateFrequencyByRateCodeCache(null);
+        // Cmd：清空应用层启用频次下拉软缓存
+        frequencyOptionLoader.evictAll();
+        // Asm：审计日志，便于确认本进程已刷缓存
+        log.info("频次展开缓存与启用频次下拉软缓存已手工清空");
     }
 
     /**
@@ -214,11 +240,14 @@ public class FrequencyAppService {
         }
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.FREQUENCY_INVALID_ARGUMENT, "请先登录后再删除频次");
+        // Pre：删前取 rateCode，便于写后失效展开缓存
+        Frequency existing = frequencyQueryService.findById(id);
         DeleteFrequencyCommand command = new DeleteFrequencyCommand();
         command.setId(id);
         command.setOperatorId(operatorId);
         // Cmd：逻辑删除频次
         frequencyDomainService.deleteFrequency(command);
+        this.invalidateFrequencyCaches(existing.getRateCode());
     }
 
     /**
@@ -239,6 +268,9 @@ public class FrequencyAppService {
         command.setOperatorId(operatorId);
         // Cmd：启用频次
         frequencyDomainService.activateFrequency(command);
+        // Pre：写后失效展开/下拉缓存，避免仍按停用前快照展点
+        Frequency enabled = frequencyQueryService.findById(id);
+        this.invalidateFrequencyCaches(enabled.getRateCode());
     }
 
     /**
@@ -259,6 +291,19 @@ public class FrequencyAppService {
         command.setOperatorId(operatorId);
         // Cmd：停用频次
         frequencyDomainService.deactivateFrequency(command);
+        // Pre：写后失效展开/下拉缓存，避免停用后仍按启用快照展点
+        Frequency disabled = frequencyQueryService.findById(id);
+        this.invalidateFrequencyCaches(disabled.getRateCode());
+    }
+
+    /**
+     * 写侧变更后同步失效展开进程缓存与下拉软缓存。
+     *
+     * @param rateCode 变更涉及的频次编码；空则仅清下拉并全清展开缓存
+     */
+    private void invalidateFrequencyCaches(String rateCode) {
+        frequencyQueryService.invalidateFrequencyByRateCodeCache(rateCode);
+        frequencyOptionLoader.evictAll();
     }
 
     /**

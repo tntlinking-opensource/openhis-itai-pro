@@ -12,13 +12,14 @@ import {
 } from '#/chs/utils/yb-plugin';
 import { calcAgeFromBirthDate, parseChineseIdCard18 } from '#/utils/format/id-card-cn';
 
-/** 患者身份读取媒介（身份证 / 医保卡 / 医保码） */
-export type PatientIdentitySource = 'id' | 'yb-card' | 'yb-ec';
+/** 患者身份读取媒介（身份证 / 医保卡 / 医保码 / 扫脸） */
+export type PatientIdentitySource = 'id' | 'yb-card' | 'yb-ec' | 'yb-face';
 
 export const PATIENT_IDENTITY_SOURCE_LABEL: Record<PatientIdentitySource, string> = {
   id: '身份证',
   'yb-card': '医保卡',
   'yb-ec': '医保码',
+  'yb-face': '扫脸',
 };
 
 /** 读卡/扫码后的统一身份快照（匹配患者、回填表单、拉医保待遇共用） */
@@ -47,6 +48,28 @@ export interface InsuranceReadRefs {
   lastYbMediumType: { value: string };
 }
 
+/**
+ * 中文姓名后是否挂着 5 位及以上数字（读卡后外设/扫码枪楔入痕迹）。
+ *
+ * @param name 表单或主档姓名
+ */
+export function hasTrailingDeviceDigitSuffix(name: string): boolean {
+  return /[\u4e00-\u9fff·•]+\d{5,}$/u.test(String(name ?? '').trim());
+}
+
+/**
+ * 剥掉中文姓名后被外设楔入的尾部长数字（电话/卡号），干净姓名原样返回。
+ *
+ * @param raw 原始姓名
+ */
+export function sanitizePatientDisplayName(raw: string): string {
+  const name = String(raw ?? '').trim();
+  if (!name) {
+    return '';
+  }
+  return name.replace(/([\u4e00-\u9fff·•]+)\d{5,}$/u, '$1').trim();
+}
+
 export function buildFormRecordFromCertno(
   certno: string,
   patientName = '',
@@ -60,7 +83,7 @@ export function buildFormRecordFromCertno(
     patientBirthday: parsed?.birthDate ?? '',
     patientGender: parsed?.genderCode ?? '',
     patientIdCard: certno,
-    patientName,
+    patientName: sanitizePatientDisplayName(patientName),
     patientPhone: '',
   };
 }
@@ -78,7 +101,7 @@ export function buildFormRecordFromSnapshot(
     patientBirthday: '',
     patientGender: '',
     patientIdCard: '',
-    patientName: snapshot.patientName,
+    patientName: sanitizePatientDisplayName(snapshot.patientName),
     patientPhone: '',
   };
 }
@@ -105,7 +128,7 @@ export function buildSnapshotFromIdCard(
     source: 'id',
     sourceLabel: PATIENT_IDENTITY_SOURCE_LABEL.id,
     certno,
-    patientName: patientName.trim(),
+    patientName: sanitizePatientDisplayName(patientName),
     ...(addressText ? { address: addressText } : {}),
     patientMatchKeyword: certno,
     insuplcAdmdvs: '',
@@ -133,7 +156,7 @@ export function buildSnapshotFromSocialCard(
     source: 'yb-card',
     sourceLabel: PATIENT_IDENTITY_SOURCE_LABEL['yb-card'],
     certno,
-    patientName: (card.psnName ?? '').trim(),
+    patientName: sanitizePatientDisplayName(card.psnName ?? ''),
     patientMatchKeyword: keyword,
     insuplcAdmdvs: (card.issuingAreaCode ?? '').trim(),
     insuranceCredential: credential,
@@ -143,6 +166,7 @@ export function buildSnapshotFromSocialCard(
 /** 医保电子凭证 → 统一快照 */
 export function buildSnapshotFromEcVoucher(
   ec: YbEcVoucherReadResult,
+  source: Extract<PatientIdentitySource, 'yb-ec' | 'yb-face'> = 'yb-ec',
 ): null | PatientIdentitySnapshot {
   const credential = resolveEcVoucher1101Credential(ec);
   if (!credential) {
@@ -154,21 +178,27 @@ export function buildSnapshotFromEcVoucher(
     return null;
   }
   return {
-    source: 'yb-ec',
-    sourceLabel: PATIENT_IDENTITY_SOURCE_LABEL['yb-ec'],
+    source,
+    sourceLabel: PATIENT_IDENTITY_SOURCE_LABEL[source],
     certno,
-    patientName: (ec.userName ?? '').trim(),
+    patientName: sanitizePatientDisplayName(ec.userName ?? ''),
     patientMatchKeyword: keyword,
     insuplcAdmdvs: (ec.insuOrg ?? '').trim(),
     insuranceCredential: credential,
   };
 }
 
-/** 电子凭证 01 须有证号+姓名；社保卡 03 须有 card_sn（1101/2201 同校验） */
+/** 电子凭证 01 / 身份证 02 须有姓名；社保卡 03 须有 card_sn（1101/2201 同校验） */
 export function validateSnapshotForInsurance1101(snapshot: PatientIdentitySnapshot): null | string {
   const cred = snapshot.insuranceCredential;
   if (cred?.mdtrtCertType === '01' && (!snapshot.certno || !snapshot.patientName)) {
-    return '医保码未返回身份证号或姓名，无法调用医保';
+    return snapshot.source === 'yb-face'
+      ? '扫脸未返回身份证号或姓名，无法调用医保'
+      : '医保码未返回身份证号或姓名，无法调用医保';
+  }
+  // 无 BusiCardInfo 回落 02 时，内蒙古一站式结算要求 psn_name
+  if (cred?.mdtrtCertType === '02' && !snapshot.patientName.trim()) {
+    return '读卡未返回人员姓名，无法按身份证凭证查询医保，请重新读卡或手工填写姓名后再试';
   }
   if (cred?.mdtrtCertType === '03' && !(cred.cardSn ?? '').trim()) {
     return '社保卡读卡缺少卡识别码，请重新读卡';

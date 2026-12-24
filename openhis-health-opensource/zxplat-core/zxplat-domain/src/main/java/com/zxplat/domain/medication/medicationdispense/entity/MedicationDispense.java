@@ -10,6 +10,7 @@ import com.zxplat.domain.share.enums.DispenseStatus;
 import com.zxplat.domain.share.enums.MedicationDispenseType;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import com.zxplat.domain.share.converter.DispenseStatusConverter;
 import com.zxplat.domain.share.converter.MedicationDispenseTypeConverter;
 import jakarta.persistence.Column;
@@ -25,12 +26,15 @@ import java.time.LocalDateTime;
 
 /**
  * 药品发放聚合根。
+ *
+ * <p>实现 {@link IExcludeFromAudit}：发药/退药状态迁移高频，不写入 {@code zxplat_audit_logs}；
+ * 追溯以本表为准。</p>
  */
 @Getter
 @Setter
 @Entity
 @Table(name = "med_medication_dispense")
-public class MedicationDispense extends BaseAuditedEntity {
+public class MedicationDispense extends BaseAuditedEntity implements IExcludeFromAudit {
 
     /** bus 编号。 */
     @Column(name = "bus_no", nullable = false)
@@ -69,6 +73,13 @@ public class MedicationDispense extends BaseAuditedEntity {
     /** location 标识。 */
     @Column(name = "location_id", nullable = false)
     private Long locationId;
+
+    /**
+     * 发放货位（{@code adm_location.id}，形态 STORE）。
+     * <p>发放药房已启用货位时由 FIFO/手选写入；未启用则可空。见 DD-库存货位。</p>
+     */
+    @Column(name = "location_store_id")
+    private Long locationStoreId;
 
     /** medReq 标识。 */
     @Column(name = "med_req_id", nullable = false)
@@ -146,7 +157,7 @@ public class MedicationDispense extends BaseAuditedEntity {
     @Column(name = "frequency_code")
     private String frequencyCode;
 
-    /** dose。 */
+    /** 单次剂量数值（与 {@code dose_unit_code} 成对，仅供医嘱展示与核对，不参与库存扣减）。 */
     @Column(name = "dose")
     private BigDecimal dose;
 
@@ -178,7 +189,7 @@ public class MedicationDispense extends BaseAuditedEntity {
     @Column(name = "cashier_settlement_id")
     private Long cashierSettlementId;
 
-    /** 乐观锁版本号。 */
+    /** 乐观锁版本号；由 JPA {@code @Version} 维护，用于并发更新失败时拒绝覆盖。 */
     @jakarta.persistence.Version
     @Column(name = "version")
     private Integer version;
@@ -307,10 +318,13 @@ public class MedicationDispense extends BaseAuditedEntity {
     /**
      * 仅回写追溯码，不迁移发放状态、不触发发药/追溯 OUT 事件（**AS-IP-NUR-015 · BR-IP-TRC-009**）。
      *
-     * @param traceNo 逗号分隔追溯码串；空白则跳过
+     * <p>空串表示明确清除（核发前重试时用户已删码，按未扫处理）；仅 {@code null} 视为不改动，
+     * 避免「清掉的码被旧值顶回」。串内空白片段统一 trim，落库前不含两侧空格。</p>
+     *
+     * @param traceNo 逗号分隔追溯码串；空串清除，null 不改
      */
     public void applyTraceNoOnly(String traceNo) {
-        if (StringUtils.isEmpty(traceNo)) {
+        if (traceNo == null) {
             return;
         }
         this.traceNo = traceNo.trim();
@@ -541,6 +555,40 @@ public class MedicationDispense extends BaseAuditedEntity {
         if (!DispenseStatus.SUMMARIZED.equals(this.statusEnum)) {
             throw new BusinessException(ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_STATUS, "仅已汇总记录允许取消汇总");
         }
+    }
+
+    /**
+     * 断言可重绑批号（待配药或已汇总未核发；核发终态禁止改批）。
+     */
+    public void ensureLotRebindable() {
+        if (!DispenseStatus.PREPARATION.equals(this.statusEnum)
+            && !DispenseStatus.SUMMARIZED.equals(this.statusEnum)) {
+            throw new BusinessException(
+                ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_STATUS,
+                "仅待配药或已汇总未核发的发放行允许重绑批号");
+        }
+    }
+
+    /**
+     * 重绑发放批号（不改状态；供汇总/核发前同批净可用对账）。
+     *
+     * @param lotNumber 目标批号（非空）
+     */
+    public void rebindLotNumber(String lotNumber) {
+        this.ensureLotRebindable();
+        // Gate：空白批号无法锚定扣库批次
+        if (StringUtils.isEmpty(lotNumber)) {
+            throw new BusinessException(
+                ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_ARGUMENT,
+                "重绑批号不能为空");
+        }
+        String trimmedLot = lotNumber.trim();
+        if (trimmedLot.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.MEDICATION_DISPENSE_INVALID_ARGUMENT,
+                "重绑批号不能为空");
+        }
+        this.lotNumber = trimmedLot;
     }
 
     /**

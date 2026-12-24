@@ -7,7 +7,7 @@ package com.zxplat.domain.share.constants;
 /**
  * 耗材目录批量导入字面量（镜像 AS-BAS-CAT-002 药品导入）。
  *
- * <p>模板 v1.0：32 列，对齐新增耗材表单；库存/价格列含括号说明（定价基准单位、包装单位、库存单位）。
+ * <p>模板 v1.1：36 列，对齐新增耗材表单（含追溯码单位、剂量单位）；库存/价格列含括号说明。
  * 不含 busNo/拼音五笔/状态/医药机构目录编码。仅接受当前版本；旧文件须重新下载模板。
  * 「收费耗材」列与 chargeableFlag 同向：是→true，否→false；空白默认 true（与新建默认勾选一致）。</p>
  */
@@ -17,7 +17,7 @@ public interface DeviceCatalogImportConstants {
     String TEMPLATE_CODE = "DEV_CATALOG_IMPORT";
 
     /** 当前模板版本。 */
-    String TEMPLATE_VERSION = "v1.0";
+    String TEMPLATE_VERSION = "v1.1";
 
     /** 指导页 Sheet 名。 */
     String SHEET_GUIDE = "①从这里开始";
@@ -44,11 +44,11 @@ public interface DeviceCatalogImportConstants {
      */
     int OPTION_DATA_START_ROW_INDEX = 1;
 
-    /** 单文件有效行上限。 */
-    int IMPORT_MAX_ROWS = 3000;
+    /** 单文件有效行上限（与 {@link ExportLimitConstants#IMPORT_MAX_ROWS} 统一）。 */
+    int IMPORT_MAX_ROWS = ExportLimitConstants.IMPORT_MAX_ROWS;
 
-    /** 数据验证下拉覆盖的 Excel 最大行号（1-based）。 */
-    int VALIDATION_END_ROW = 3004;
+    /** 数据验证下拉覆盖的 Excel 最大行号（1-based；与 {@link ExportLimitConstants#IMPORT_VALIDATION_END_ROW} 统一）。 */
+    int VALIDATION_END_ROW = ExportLimitConstants.IMPORT_VALIDATION_END_ROW;
 
     /** 示例行耗材名称前缀。 */
     String EXAMPLE_NAME_PREFIX = "[示例]";
@@ -66,7 +66,7 @@ public interface DeviceCatalogImportConstants {
     long ERROR_FILE_MAX_BYTES = 15L * 1024L * 1024L;
 
     /** 下载模板默认文件名。 */
-    String TEMPLATE_FILE_NAME = "耗材目录导入模板_v1.0.xlsx";
+    String TEMPLATE_FILE_NAME = "耗材目录导入模板_v1.1.xlsx";
 
     /** 导出文件名时间戳格式。 */
     String EXPORT_FILE_NAME_TIME_PATTERN = "yyyyMMddHHmmss";
@@ -88,6 +88,8 @@ public interface DeviceCatalogImportConstants {
     String[] EXPORT_NUMERIC_HEADER_NAMES = {
         "采购/拆零倍数",
         "包装/拆零倍数",
+        "追溯码/拆零倍数",
+        "剂量/拆零倍数",
         "库存/拆零倍数",
         "购入价（包装单位）",
         "零售价（包装单位）",
@@ -96,8 +98,8 @@ public interface DeviceCatalogImportConstants {
         "警戒线最高值（库存单位）"
     };
 
-    /** 单次导出最大行数。 */
-    int EXPORT_MAX_ROWS = 3000;
+    /** 单次导出最大行数（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一；导入仍用 {@link #IMPORT_MAX_ROWS}）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** xlsx MIME。 */
     String XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -106,9 +108,9 @@ public interface DeviceCatalogImportConstants {
     String BATCH_NO_PREFIX = "DEV-IMP-";
 
     /**
-     * 字段表头规范名（去 * 后，列序即指纹源）。共 32 列。
+     * 字段表头规范名（去 * 后，列序即指纹源）。共 36 列。
      *
-     * <p>A 基础 0～12；B 库存单位 13～24；C 业务 25～31。</p>
+     * <p>A 基础 0～12；B 库存单位 13～28（含追溯码/剂量）；C 业务 29～35。</p>
      */
     String[] COLUMN_HEADERS = {
         // A 基础信息（13）
@@ -125,12 +127,16 @@ public interface DeviceCatalogImportConstants {
         "病案结算类型",
         "医保对码",
         "医保类别",
-        // B 库存与单位（12）
+        // B 库存与单位（16）
         "采购单位",
         "拆零单位",
         "采购/拆零倍数",
         "包装单位（定价基准单位）",
         "包装/拆零倍数",
+        "追溯码单位",
+        "追溯码/拆零倍数",
+        "剂量单位",
+        "剂量/拆零倍数",
         "库存单位",
         "库存/拆零倍数",
         "购入价（包装单位）",
@@ -147,7 +153,6 @@ public interface DeviceCatalogImportConstants {
         "收费耗材",
         "说明"
     };
-
     /** 必填列规范名（用于表头 * 与校验）。 */
     String[] REQUIRED_HEADERS = {
         "耗材名称",

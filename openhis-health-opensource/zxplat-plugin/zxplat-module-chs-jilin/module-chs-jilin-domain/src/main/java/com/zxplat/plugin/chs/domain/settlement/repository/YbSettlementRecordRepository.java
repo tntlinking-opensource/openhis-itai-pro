@@ -129,6 +129,17 @@ public interface YbSettlementRecordRepository
         Long encounterId, Long tenantId);
 
     /**
+     * 按就诊集合 + 状态批量查询未删除结算回执（费用明细 PATIENT 汇总挂医保分摊）。
+     *
+     * @param encounterIds 就诊主键集合
+     * @param status       回执状态（如 CONFIRMED）
+     * @param tenantId     租户 ID
+     * @return 命中回执；可空列表
+     */
+    List<YbSettlementRecord> findAllByEncounterIdInAndStatusAndTenantIdAndIsDeletedFalse(
+        Collection<Long> encounterIds, String status, Long tenantId);
+
+    /**
      * 按就诊与就诊类别查询最新一笔未删除结算回执。
      *
      * @param encounterId    就诊 ID

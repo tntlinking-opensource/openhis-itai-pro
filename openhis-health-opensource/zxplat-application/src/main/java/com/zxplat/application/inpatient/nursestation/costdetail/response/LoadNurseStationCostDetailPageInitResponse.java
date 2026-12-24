@@ -7,6 +7,7 @@ package com.zxplat.application.inpatient.nursestation.costdetail.response;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.zxplat.application.inpatient.nursestation.costdetail.dto.NurseStationCostDetailPresentationOptionDto;
+import com.zxplat.framework.core.application.dto.OptionDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import lombok.experimental.Accessors;
@@ -48,4 +49,16 @@ public class LoadNurseStationCostDetailPageInitResponse {
     /** 费用状态筛选选项。 */
     @Schema(description = "费用状态筛选选项")
     private List<NurseStationCostDetailPresentationOptionDto> statusFilterOptions;
+
+    /**
+     * 产品实际分类（类型）筛选选项：合并药品/诊疗/耗材类目术语；按 value 去重。
+     */
+    @Schema(description = "产品实际分类（类型）筛选选项")
+    private List<OptionDto> categoryOptions;
+
+    /**
+     * 病案结算项筛选选项（术语 {@code mr_settlement_type_code}）。
+     */
+    @Schema(description = "病案结算项筛选选项")
+    private List<OptionDto> mrSettlementTypeOptions;
 }

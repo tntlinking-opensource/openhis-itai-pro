@@ -42,6 +42,8 @@ import com.zxplat.plugin.chs.domain.settlement.model.PlatformSetlinfoFields;
 import com.zxplat.plugin.chs.domain.settlement.support.ChargeItemIdsSupport;
 import com.zxplat.plugin.chs.domain.share.constants.ChsOutpatientRegisterFeeConstants;
 import com.zxplat.plugin.chs.domain.share.enums.MedType;
+import com.zxplat.plugin.chs.domain.share.support.AcctUsedFlagPolicy;
+import com.zxplat.plugin.chs.gateway.config.ContractConfigLoader;
 import com.zxplat.plugin.chs.gateway.client.InvokeContext;
 import com.zxplat.plugin.chs.gateway.client.ResultBody;
 import com.zxplat.plugin.chs.gateway.config.ContractConfig;
@@ -85,6 +87,8 @@ public class OpOutpatientPreSettleOrchestrator {
     private final Op2204Invoker op2204Invoker;
     private final Op2206Invoker op2206Invoker;
     private final Op2205Invoker op2205Invoker;
+    /** 预结算回执后反推正式结算 {@code acct_used_flag}。 */
+    private final AcctUsedFlagPolicy acctUsedFlagPolicy;
 
     /**
      * 单笔门诊医保预结算：2201→2203→2204→2206 链式出站并落预结算快照。
@@ -134,7 +138,8 @@ public class OpOutpatientPreSettleOrchestrator {
             for (OpPreSettleCommand enriched : enrichedGroups) {
                 // Cmd：组内跳过 revokePrior，保留本批已成功组的平台费用明细
                 OpPreSettleResult platform = invokeForBatchGroup(enriched);
-                completedGroups.add(toGroupResult(platform, enriched));
+                // Asm：附带 2204 行级分割，供收银按符合范围×(1-自付比例)估算行报销
+                completedGroups.add(this.toGroupResultWithFeeCuts(platform, enriched));
             }
         } catch (RuntimeException ex) {
             cancelCompletedGroups(completedGroups);
@@ -226,6 +231,8 @@ public class OpOutpatientPreSettleOrchestrator {
             ChsSetlinfoOutput setlinfo = op2206Invoker.invoke(
                 context.getContractBusNo(), context, mdtrtId, batchNo, medfeeSumamt, invokeContext);
             PlatformSetlinfoFields platformSetlinfo = SetlinfoIntegrationMapper.toPlatformFields(setlinfo);
+            // Cmd：按预结算回执反推正式结算 acct_used_flag，并写回上下文供落库
+            this.refineAcctUsedFlagAfterPreSettle(context, platformSetlinfo);
 
             YbClinicPreSettle row = clinicPreSettleDomainService.saveActiveFrom2206(
                 context, mdtrtId, batchNo, platformSetlinfo, toChargeItemIdsJson(context), tenantId);
@@ -247,7 +254,20 @@ public class OpOutpatientPreSettleOrchestrator {
                 .setCvlservFlag(platformSetlinfo.getCvlservFlag())
                 .setCvlservPay(platformSetlinfo.getCvlservPay())
                 .setHifpPay(platformSetlinfo.getHifpPay())
-                .setOthPay(platformSetlinfo.getOthPay());
+                .setOthPay(platformSetlinfo.getOthPay())
+                // Asm：基金分项/政策口径只读透传，供确认收费「报销详情」；不落预结算表、不改 2207
+                .setHifesPay(platformSetlinfo.getHifesPay())
+                .setHifmiPay(platformSetlinfo.getHifmiPay())
+                .setHifobPay(platformSetlinfo.getHifobPay())
+                .setMafPay(platformSetlinfo.getMafPay())
+                .setHifdmPay(platformSetlinfo.getHifdmPay())
+                .setFulamtOwnpayAmt(platformSetlinfo.getFulamtOwnpayAmt())
+                .setOverlmtSelfpay(platformSetlinfo.getOverlmtSelfpay())
+                .setPreselfpayAmt(platformSetlinfo.getPreselfpayAmt())
+                .setInscpScpAmt(platformSetlinfo.getInscpScpAmt())
+                .setPsnPartAmt(platformSetlinfo.getPsnPartAmt())
+                .setHospPartAmt(platformSetlinfo.getHospPartAmt())
+                .setAcctUsedFlag(row.getAcctUsedFlag());
         } catch (RuntimeException ex) {
             // Cmd：预结算未成功 → 自动清本单脏状态（与关窗不撤区分）
             this.rollbackIncompleteRegisterFeePreSettle(context, chrgBchno, mdtrtId, resolvedMdtrt);
@@ -629,6 +649,30 @@ public class OpOutpatientPreSettleOrchestrator {
     }
 
     /**
+     * 将单笔预结算结果映射为批量分组结果，并挂上本批次 2204 行级分割。
+     *
+     * @param platform 平台预结算结果
+     * @param enriched 组级预结算上下文
+     * @return 批量分组结果（含 feeLineCuts）
+     */
+    private OpPreSettleGroupResult toGroupResultWithFeeCuts(
+        OpPreSettleResult platform,
+        OpPreSettleCommand enriched) {
+        OpPreSettleGroupResult result = toGroupResult(platform, enriched);
+        BigDecimal fund = result.getFundPaySumamt();
+        // Pre：组基金为 0 时跳过分割查库，避免无意义读上传行
+        if (fund == null || fund.compareTo(BigDecimal.ZERO) <= 0) {
+            result.setFeeLineCuts(List.of());
+            return result;
+        }
+        Long tenantId = OutpatientSettleCommandAssembler.resolveTenantId(enriched.getTenantId());
+        // Pre：按本组 chrg_bchno 读上传行分割；无批次则空列表
+        result.setFeeLineCuts(
+            clinicFeeUploadDomainService.listFeeLineCutsByChrgBchno(result.getChrgBchno(), tenantId));
+        return result;
+    }
+
+    /**
      * 将单笔预结算结果映射为批量分组结果，附带组级元数据。
      *
      * @param platform 平台预结算结果
@@ -653,6 +697,18 @@ public class OpOutpatientPreSettleOrchestrator {
         result.setCvlservPay(platform.getCvlservPay());
         result.setHifpPay(platform.getHifpPay());
         result.setOthPay(platform.getOthPay());
+        // 组级同样透传报销分项，供混合预结算汇总到确认收费报销详情
+        result.setHifesPay(platform.getHifesPay());
+        result.setHifmiPay(platform.getHifmiPay());
+        result.setHifobPay(platform.getHifobPay());
+        result.setMafPay(platform.getMafPay());
+        result.setHifdmPay(platform.getHifdmPay());
+        result.setFulamtOwnpayAmt(platform.getFulamtOwnpayAmt());
+        result.setOverlmtSelfpay(platform.getOverlmtSelfpay());
+        result.setPreselfpayAmt(platform.getPreselfpayAmt());
+        result.setInscpScpAmt(platform.getInscpScpAmt());
+        result.setPsnPartAmt(platform.getPsnPartAmt());
+        result.setHospPartAmt(platform.getHospPartAmt());
         result.setGroupIndex(enriched.getGroupIndex());
         result.setMedType(enriched.getMedType());
         result.setDiseCodg(enriched.getGroupDiseCodg());
@@ -676,5 +732,29 @@ public class OpOutpatientPreSettleOrchestrator {
             ids.add(context.getChargeLines().get(i).getChargeItemId());
         }
         return ChargeItemIdsSupport.toJsonArray(ids);
+    }
+
+    /**
+     * 预结算回执后反推 {@code acct_used_flag}，写回上下文供快照与正式结算共用。
+     *
+     * @param context          门诊预结算上下文（出站标志已在内）
+     * @param platformSetlinfo 2206 setlinfo 映射
+     */
+    private void refineAcctUsedFlagAfterPreSettle(
+            OpPreSettleCommand context, PlatformSetlinfoFields platformSetlinfo) {
+        String mdtrtareaAdmdvs = null;
+        ContractConfig contractConfig = ContractConfigLoader.getByBusNo(context.getContractBusNo());
+        // Pre：合同就医地区划供省内外判定
+        if (contractConfig != null) {
+            mdtrtareaAdmdvs = contractConfig.getAdmVs();
+        }
+        String refined = acctUsedFlagPolicy.refineAfterPreSettle(
+            context.getAcctUsedFlag(),
+            context.getInsuplcAdmdvs(),
+            mdtrtareaAdmdvs,
+            platformSetlinfo.getAcctPay(),
+            platformSetlinfo.getOthPay(),
+            platformSetlinfo.getExpContent());
+        context.setAcctUsedFlag(refined);
     }
 }

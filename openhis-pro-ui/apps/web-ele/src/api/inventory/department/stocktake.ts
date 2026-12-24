@@ -13,6 +13,7 @@ import {
   mapLocationOptionsToCabinetRows,
   pickInitOptionDtoList,
   prependAllLocationsCabinetOption,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 import {
   stocktakeStatusLabel,
@@ -98,6 +99,10 @@ export interface DeptStocktakeDetailLineDto {
   remake?: string;
   occurrenceTime?: string;
   productCatalog?: unknown;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 export interface GetDeptStocktakeDetailResponse {
@@ -105,6 +110,7 @@ export interface GetDeptStocktakeDetailResponse {
   statusEnum?: string | number;
   purposeLocationId?: number | string;
   purposeLocationName?: string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   applicantId?: number | string;
   applyTime?: string;
@@ -125,10 +131,15 @@ export interface DeptStocktakeLineDto {
   price?: number;
   remake?: string;
   occurrenceTime?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 export interface CreateDeptStocktakeRequest {
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: string;
   categoryEnum?: string;
   lines: DeptStocktakeLineDto[];
@@ -142,6 +153,7 @@ export interface CreateDeptStocktakeResponse {
 export interface UpdateDeptStocktakeRequest {
   busNo: string;
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: string;
   categoryEnum?: string;
   lines: DeptStocktakeLineDto[];
@@ -337,6 +349,9 @@ export async function pageProductsForDeptStocktakeApi(body: PageProductsForDeptS
 /** 工作站左侧列表。 */
 export async function pageDeptStocktakeWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
@@ -345,7 +360,12 @@ export async function pageDeptStocktakeWorkbenchListApi(params?: {
   const purposeLocationId =
     pid === undefined || pid === null || String(pid).trim() === '' ? '0' : String(pid).trim();
 
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageDeptStocktakesApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId,
     pageNo: 1,
     pageSize: 200,

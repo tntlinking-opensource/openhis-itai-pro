@@ -35,8 +35,10 @@ import java.util.Map;
 /**
  * 收费项定价（{@code adm_charge_item_definition}）聚合写侧领域服务。
  *
- * <p>职责：按实例维护零售价/采购价/限价/批号价行，批量停用、按实例移除及项目公共信息批量更新。</p>
- * <p>不变量：新建行须落 {@code status_enum=ACTIVE} 与 {@code type_code}（BR-CHGDEF-WR-002）；持久化先于价格行领域事件发布。</p>
+ * <p>职责：按实例维护零售价/采购价/限价/批号价行，批量停用（含目录重建前停用）、项目公共信息批量更新。</p>
+ * <p>不变量：新建行须落 {@code status_enum=ACTIVE} 与 {@code type_code}（BR-CHGDEF-WR-002）；
+ * 目录重建/覆盖旧价须 {@code ACTIVE→INACTIVE}，禁止软删历史定价行（BR-CHGDEF-WR-003），
+ * 以免 {@code ChargeItem.definition_id} 历史锚点无法回查 fin_type；持久化先于价格行领域事件发布。</p>
  * <p>仅注入本聚合 {@link ChargeItemDefinitionRepository}。</p>
  */
 @Service
@@ -165,33 +167,53 @@ public class ChargeItemDefinitionDomainService {
         }
     }
     /**
-     * 按实例逻辑删除其下全部收费/定价行，并逐条发布移除事件。
+     * 按实例将当前 {@code ACTIVE} 定价行停为 {@code INACTIVE}（目录维护重建前清旧价）。
      *
-     * @param cmd 移除命令（实例表、实例主键、操作人等）
+     * <p>与 {@link #deactivateActivePriceLinesByCommand} 同为停用语义：保留历史主键供
+     * {@code ChargeItem.definition_id} 回查 {@code type_code}；<strong>禁止</strong>软删（BR-CHGDEF-WR-003）。
+     * 已是 {@code INACTIVE} 的历史行跳过，避免重复写审计。</p>
+     *
+     * @param cmd 停用命令（实例表、实例主键、操作人等）
      */
     public void removePricingByInstance(RemovePricingByInstanceCommand cmd) {
-        // Pre：按实例标识加载待移除的价格定义。
+        // Pre：命令或实例主键缺失时无需落库。
+        if (cmd == null || cmd.getInstanceId() == null) {
+            return;
+        }
+        // Pre：按实例加载未软删定价行（含历史 INACTIVE）；当前价读路径另滤 ACTIVE。
         List<ChargeItemDefinition> rows = new ArrayList<>();
-        // 优先按实例表+实例ID查询，否则仅按实例ID查询。
         if (cmd.getInstanceTable() != null) {
             rows.addAll(repository.findAllByInstanceTableAndInstanceId(cmd.getInstanceTable(), cmd.getInstanceId()));
         } else {
             rows.addAll(repository.findAllByInstanceId(cmd.getInstanceId()));
         }
-        List<Long> removedIds = new ArrayList<>();
-        for (ChargeItemDefinition row : rows) {
-            removedIds.add(row.getId());
-            row.setIsDeleted(Boolean.TRUE);
-            row.setDeletedBy(cmd.getOperatorId());
-            row.setDeletedAt(LocalDateTime.now());
+        if (rows.isEmpty()) {
+            return;
         }
-        repository.saveAll(rows);
-        // Event：先发布按实例移除的批量事件。
-        domainEventPublisher.publish(new ChargeItemDefinitionDomainEvents.ChargeItemDefinitionRemovedByInstanceEvent(
-            cmd.getInstanceId(), cmd.getInstanceId(), removedIds, cmd.getInstanceTable()));
-        // Event：再逐条发布价格行移除事件。
-        for (Long removedId : removedIds) {
-            domainEventPublisher.publish(new ChargeItemDefinitionDomainEvents.PriceLineRemovedEvent(removedId));
+        String activeCode = PublicationStatus.ACTIVE.getCode();
+        String inactiveCode = PublicationStatus.INACTIVE.getCode();
+        Long operatorId = cmd.getOperatorId();
+        LocalDateTime now = LocalDateTime.now();
+        List<ChargeItemDefinition> toSave = new ArrayList<>();
+        for (ChargeItemDefinition row : rows) {
+            // 历史 INACTIVE 锚点保留不动；仅停用当前 ACTIVE，避免新开单仍命中旧价。
+            if (row == null || !activeCode.equals(row.getStatusEnum())) {
+                continue;
+            }
+            row.setStatusEnum(inactiveCode);
+            row.setUpdatedBy(operatorId);
+            row.setUpdatedAt(now);
+            toSave.add(row);
+        }
+        // Pre：本实例已无 ACTIVE 行（仅历史 INACTIVE）则跳过持久化。
+        if (toSave.isEmpty()) {
+            return;
+        }
+        // Cmd：批量落库停用；禁止写 is_deleted，保证账单 definition_id 仍可按主键加载。
+        List<ChargeItemDefinition> saved = repository.saveAll(toSave);
+        // Event：与调价停用同口径，逐行发布更新（不再发 Removed，避免误导为软删）。
+        for (ChargeItemDefinition row : saved) {
+            domainEventPublisher.publish(new ChargeItemDefinitionDomainEvents.PriceLineUpdatedEvent(row.getId()));
         }
     }
     /**

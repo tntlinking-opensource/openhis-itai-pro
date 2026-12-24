@@ -101,7 +101,7 @@ function handleRemove(index: number) {
     <div v-if="!props.readonly" class="hp-bld-grid__toolbar">
       <ElButton type="primary" size="small" @click="handleAdd">新增输血</ElButton>
     </div>
-    <ElTable :data="rows" border size="small" empty-text="暂无输血记录">
+    <ElTable :data="rows" border empty-text="暂无输血记录">
       <ElTableColumn label="输血品种" min-width="160">
         <template #default="{ row }">
           <ElSelect

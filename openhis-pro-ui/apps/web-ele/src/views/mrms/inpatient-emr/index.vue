@@ -1,19 +1,32 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 住院病例查询（L2） */
 import type { HomepageListQuery, HomepageListRow } from '../homepage/homepage-list.types';
 import type { HomepageRowActionCode, HomepageSelectOption } from '../homepage/homepage.constants';
 import type { MrmsInpatientClinicalKind } from '../components/mrms-inpatient-clinical-host.vue';
 
 import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 
 import { Page } from '@zxplat/common-ui';
 import { useUserStore } from '@zxplat/stores';
 import { formatDateTime } from '@zxplat/utils';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import {
+  ElButton,
+  ElDatePicker,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
-import { ElButton, ElMessage, ElMessageBox, ElTag } from 'element-plus';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import { httpLoadInpatientRegistrationContext } from '#/api/inpatient-registration';
 import {
@@ -48,10 +61,11 @@ defineOptions({ name: 'MrmsInpatientEmrQuery' });
 /**
  * T3：住院病例查询列表（独立菜单页）
  * 列表与临床弹层均以住院就诊 encounter 为锚点；病历侧栏仅本就诊文书。
- * 快捷入口：病历 / 医嘱 / 体温单 / 护理记录。
+ * 快捷入口：病案首页 / 病历 / 医嘱 / 体温单 / 护理记录。
  * 病历/医嘱按入院科室；体温单/护理记录另放行管辖病区护士。
  */
 
+const router = useRouter();
 const userStore = useUserStore();
 const authStore = useAuthStore();
 const tableData = ref<HomepageListRow[]>([]);
@@ -85,77 +99,25 @@ const queryParams = reactive<HomepageListQuery>({
   dischargedCode: ALL_OPTION_VALUE,
 });
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    label: '条件',
-    prop: 'keyword',
-    type: 'input',
-    placeholder: '住院号 / 姓名 / 身份证 / 疾病',
-    width: '260px',
-    clearable: true,
-  },
-  {
-    label: '科室',
-    prop: 'admCatyName',
-    type: 'select',
-    options: deptOptions.value,
-    clearable: true,
-    filterable: true,
-    width: '160px',
-  },
-  {
-    label: '入院时间',
-    prop: 'admTimeRange',
-    type: 'daterange',
-    startPlaceholder: '开始',
-    endPlaceholder: '结束',
-    valueFormat: 'YYYY-MM-DD',
-    clearable: true,
-    width: '280px',
-  },
-  {
-    label: '出院时间',
-    prop: 'dscgTimeRange',
-    type: 'daterange',
-    startPlaceholder: '开始',
-    endPlaceholder: '结束',
-    valueFormat: 'YYYY-MM-DD',
-    clearable: true,
-    width: '280px',
-  },
-  {
-    label: '是否出院',
-    prop: 'dischargedCode',
-    type: 'select',
-    options: YES_NO_DISCHARGE_OPTIONS,
-    clearable: true,
-    width: '120px',
-  },
-]);
+const L2_TABLE_HEADER = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
 
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 56, align: 'center' },
-  { prop: 'patientName', label: '患者', minWidth: 140, slot: 'patient', align: 'left' },
-  { prop: 'medcasno', label: '病案号', width: 150, align: 'center', showOverflowTooltip: true },
-  { prop: 'admDeptName', label: '科室', width: 110, align: 'center', showOverflowTooltip: true },
-  { prop: 'admTime', label: '入院', width: 168, align: 'center', slot: 'admTime' },
-  { prop: 'dscgTime', label: '出院', width: 168, align: 'center', slot: 'dscgTime' },
-  {
-    prop: 'dischargeDiagnosisText',
-    label: '出院诊断',
-    minWidth: 160,
-    align: 'left',
-    showOverflowTooltip: true,
-  },
-  { prop: 'dischargedCode', label: '出院', width: 88, align: 'center', slot: 'discharged' },
-  {
-    label: '操作',
-    width: 400,
-    fixed: 'right',
-    slot: 'actions',
-    align: 'center',
-  },
-];
+const L2_TABLE_CELL = { borderColor: '#b0b5bf' } as const;
+
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
 
 const { run: runPage, loading: pageLoading } = useRequest(queryInpatientEmrPageApi, {
   manual: true,
@@ -218,9 +180,9 @@ async function getList() {
 }
 
 /** 搜索 */
-function handleQuery() {
+function handleSearch() {
   queryParams.pageNo = 1;
-  getList();
+  void getList();
 }
 
 /** 重置 */
@@ -232,7 +194,7 @@ function handleReset() {
   queryParams.admTimeRange = undefined;
   queryParams.dscgTimeRange = undefined;
   queryParams.dischargedCode = ALL_OPTION_VALUE;
-  getList();
+  void getList();
 }
 
 /** 分页 */
@@ -240,6 +202,25 @@ function handlePagination(pagination: { page: number; limit: number }) {
   queryParams.pageNo = pagination.page;
   queryParams.pageSize = pagination.limit;
   getList();
+}
+
+/**
+ * 打开病案首页详情：有案号走 params，未建档按 encounterId。
+ *
+ * @param row 列表行
+ */
+function openHomepage(row: HomepageListRow) {
+  const caseRecordId = preserveApiIdForRequest(row.caseRecordId);
+  const encounterId = preserveApiIdForRequest(row.encounterId);
+  if (!caseRecordId && !encounterId) {
+    ElMessage.warning('缺少就诊主键，无法打开病案首页');
+    return;
+  }
+  void router.push({
+    name: 'MrmsCaseRecordHomepageDetail',
+    params: caseRecordId ? { caseRecordId } : {},
+    query: caseRecordId ? undefined : { encounterId },
+  });
 }
 
 /**
@@ -268,6 +249,10 @@ async function resolveClinicalEditable(
   kind: MrmsInpatientClinicalKind,
   row: HomepageListRow,
 ): Promise<boolean> {
+  // LIS/PACS 报告仅调阅，无写路径
+  if (kind === 'report') {
+    return false;
+  }
   if (kind === 'temperature' || kind === 'nursing') {
     const managedWardIds = await loadManagedWardLocationIds();
     const denial = resolveInpatientNurseSheetEditDenial(
@@ -293,6 +278,9 @@ function toClinicalKind(code: HomepageRowActionCode): MrmsInpatientClinicalKind 
   }
   if (code === 'order') {
     return 'order';
+  }
+  if (code === 'report') {
+    return 'report';
   }
   if (code === 'temperature') {
     return 'temperature';
@@ -388,84 +376,210 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="mrms-inpatient-emr-page">
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="mrms-inpatient-emr-page relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams as Record<string, unknown>"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      row-key="id"
-      :show-top-query="true"
-      :show-pagination="true"
-      border
-      stripe
-      size="small"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #patient="{ row }">
-        <div class="ip-emr-patient">
-          <span class="ip-emr-patient__name">{{ row.patientName }}</span>
-          <span class="ip-emr-patient__ipt">{{ row.iptNo || '—' }}</span>
-        </div>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="条件">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="住院号 / 姓名 / 身份证 / 疾病"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="科室">
+            <ElSelect
+              v-model="queryParams.admCatyName"
+              clearable
+              filterable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption
+                v-for="opt in deptOptions"
+                :key="String(opt.value)"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="是否出院">
+            <ElSelect
+              v-model="queryParams.dischargedCode"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption
+                v-for="opt in YES_NO_DISCHARGE_OPTIONS"
+                :key="String(opt.value)"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <!-- 宽日期沉 fields 末尾（08 §5 / §12.2） -->
+          <L2QueryField label="入院时间" wide>
+            <ElDatePicker
+              v-model="queryParams.admTimeRange"
+              type="daterange"
+              value-format="YYYY-MM-DD"
+              range-separator="至"
+              start-placeholder="开始"
+              end-placeholder="结束"
+              clearable
+              @change="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="出院时间" wide>
+            <ElDatePicker
+              v-model="queryParams.dscgTimeRange"
+              type="daterange"
+              value-format="YYYY-MM-DD"
+              range-separator="至"
+              start-placeholder="开始"
+              end-placeholder="结束"
+              clearable
+              @change="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-      <template #admTime="{ row }">
-        <span>{{ fmtTime(row.admTime) }}</span>
-      </template>
-      <template #dscgTime="{ row }">
-        <span>{{ fmtTime(row.dscgTime) }}</span>
-      </template>
-      <template #discharged="{ row }">
-        <ElTag size="small" effect="light" :type="row.dischargedCode === '1' ? 'success' : 'info'">
-          {{ row.dischargedCode === '1' ? '已出院' : '未出院' }}
-        </ElTag>
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openClinical('emr', row)">病历</ElButton>
-        <ElButton link type="primary" @click="openClinical('order', row)">医嘱</ElButton>
-        <ElButton link type="primary" @click="openClinical('temperature', row)">体温单</ElButton>
-        <ElButton link type="primary" @click="openClinical('nursing', row)">护理记录</ElButton>
-        <ElButton
-          v-if="!row.clinicalArchived"
-          link
-          type="warning"
-          @click="handleArchiveClinicalCase(row)"
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="L2_TABLE_HEADER"
+        :cell-style="L2_TABLE_CELL"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn
+          prop="iptNo"
+          label="住院号"
+          width="160"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
         >
-          归档病例
-        </ElButton>
-        <ElButton
-          v-if="row.clinicalArchived"
-          link
-          type="warning"
-          @click="handleUnarchiveClinicalCase(row)"
+          <template #default="{ row }">{{ cellText(row.iptNo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="patientName" label="患者" min-width="100" align="left" header-align="center">
+          <template #default="{ row }">
+            <span class="ip-emr-patient__name">{{ cellText(row.patientName) }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="admissionDiagnosisText"
+          label="入院诊断"
+          min-width="160"
+          align="left"
+          header-align="center"
+          show-overflow-tooltip
         >
-          解档病例
-        </ElButton>
-      </template>
-    </TableLayout>
+          <template #default="{ row }">
+            <span class="ip-emr-diagnosis">{{ row.admissionDiagnosisText || '--' }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="dischargeDiagnosisText"
+          label="出院诊断"
+          min-width="160"
+          align="left"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            <span class="ip-emr-diagnosis">{{ row.dischargeDiagnosisText || '--' }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="medcasno"
+          label="病案号"
+          width="150"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.medcasno) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="admDeptName"
+          label="科室"
+          width="110"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.admDeptName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="admTime" label="入院" width="168" align="center" header-align="center">
+          <template #default="{ row }">{{ fmtTime(row.admTime) || '--' }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="dscgTime" label="出院" width="168" align="center" header-align="center">
+          <template #default="{ row }">{{ fmtTime(row.dscgTime) || '--' }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="dischargedCode" label="出院" width="88" align="center" header-align="center">
+          <template #default="{ row }">
+            <ElTag effect="light" :type="row.dischargedCode === '1' ? 'success' : 'info'">
+              {{ row.dischargedCode === '1' ? '已出院' : '未出院' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="460" align="center" header-align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openHomepage(row)">病案首页</ElButton>
+            <ElButton link type="primary" @click="openClinical('emr', row)">病历</ElButton>
+            <ElButton link type="primary" @click="openClinical('order', row)">医嘱</ElButton>
+            <ElButton link type="primary" @click="openClinical('temperature', row)">体温单</ElButton>
+            <ElButton link type="primary" @click="openClinical('nursing', row)">护理记录</ElButton>
+            <ElButton
+              v-if="!row.clinicalArchived"
+              link
+              type="warning"
+              @click="handleArchiveClinicalCase(row)"
+            >
+              归档病例
+            </ElButton>
+            <ElButton
+              v-if="row.clinicalArchived"
+              link
+              type="warning"
+              @click="handleUnarchiveClinicalCase(row)"
+            >
+              解档病例
+            </ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <MrmsInpatientClinicalHost ref="clinicalHostRef" />
   </Page>
 </template>
 
 <style scoped>
-.ip-emr-patient {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  line-height: 1.3;
-}
-
 .ip-emr-patient__name {
   color: var(--el-color-primary);
+  font-size: 16px;
   font-weight: 600;
 }
 
-.ip-emr-patient__ipt {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
+.ip-emr-diagnosis {
+  font-size: 15px;
 }
 </style>

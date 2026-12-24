@@ -37,6 +37,18 @@ public class CancelInpatientSettleAsRefundCommand {
     private String paymentEnum;
     /** 费用性质合同业务号（继承原支付单，日结筛选用）。 */
     private String contractNo;
+    /**
+     * 收银优惠率（继承原正向结算单；可空）。
+     *
+     * <p>与 {@link #cashierDiscountAmount} 一并写入逆向头。</p>
+     */
+    private BigDecimal cashierDiscountRate;
+    /**
+     * 收银优惠金额（优先与 DISCOUNT 旁证一致；可空由领域按明细旁证回落）。
+     *
+     * <p>与门诊退费同口径：反结逆向单须落支付头优惠，避免费用明细只认头字段时冲不回折扣。</p>
+     */
+    private BigDecimal cashierDiscountAmount;
     /** 支付明细分录。 */
     private List<PaymentDetailItemCommand> paymentDetails;
 }

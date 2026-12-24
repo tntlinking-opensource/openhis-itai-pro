@@ -49,4 +49,18 @@ public class PagePharmacyStockInsRequest extends AbstractHealthPageRequest {
     /** 单据类型，须为 PHARMACY_STOCK_IN。 */
     @Schema(description = "单据类型，须为 PHARMACY_STOCK_IN")
     private String typeEnum;
+    /** 侧栏单货位（行源或目的 OR）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位 locationStoreId")
+    private Long locationStoreId;
+
+    /** 侧栏货位筛选：源货位主键；空表示不限（遗留）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：源货位主键；空表示不限")
+    private Long sourceLocationStoreId;
+
+    /** 侧栏货位筛选：目的药房货位主键；空表示不限。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：目的药房货位主键；空表示不限")
+    private Long purposeLocationStoreId;
 }

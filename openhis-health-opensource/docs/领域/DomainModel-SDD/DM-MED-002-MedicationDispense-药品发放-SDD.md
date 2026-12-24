@@ -302,7 +302,7 @@
 | `repositoryChecks` | `existsByMedReqIdAndStatusEnumInAndIsDeletedFalse` |
 | `eventPublishAnchor` | `new MedicationDispenseCreatedEvent(...)` |
 | `unitTestCaseId` | `TC-MEDDISP-WS-005` |
-**方法契约摘要**：前置为临时路径与去重通过；持久化创建草稿发放单；失败为重复创建或引用非法；触发创建事件。**应用编排**：**不**在 AS-OP-DOR-003 / AS-IP-DOR-003 医生站**暂存**调用；住院/门诊临时药品发放由 **IF-DOR-15 / IF-IP-DOR-15** 签发阶段 `replaceFifoDraftDispensesAfterDoctorStationSign` 建立（BR-MRQ-028）。
+**方法契约摘要**：前置为临时路径与去重通过；持久化创建草稿发放单；失败为重复创建或引用非法；触发创建事件。**应用编排**：**不**在 AS-OP-DOR-003 / AS-IP-DOR-003 医生站**暂存**调用；**门诊**临时药品发放由 **IF-DOR-15** 签发阶段 `replaceFifoDraftDispensesAfterDoctorStationSign` 建立（BR-MRQ-028）；**住院药品**签发不建发放（BR-IP-ORD-018），执行相位走 `generateDispenseFromExecution`。本方法无 `locationStoreId` 字段、当前无应用调用方。
 
 ---
 
@@ -440,6 +440,17 @@
 | `unitTestCaseId` | `TC-MEDDISP-WS-014` |
 **方法契约摘要**：前置为长期路径未发状态并可释放占用；持久化为删除或逻辑删除；失败为已发放/已配药拒绝；触发释放占用事件。
 
+#### 5.1.21 `rebindPendingDispenseLotNumbers(RebindPendingDispenseLotNumbersCommand cmd)` → `void`
+**命令文件**：`RebindPendingDispenseLotNumbersCommand.java`；**字段全集**：`operatorId, items[{dispenseId, lotNumber}]`。  
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `entityInvariantMethod` | `ensureLotRebindable` / `rebindLotNumber` |
+| `statusTransitionMethod` | `N/A`（仅改 `lot_number`） |
+| `repositoryChecks` | `findById` + `saveAll` |
+| `eventPublishAnchor` | `N/A` |
+| `unitTestCaseId` | `TC-MEDDISP-WS-021` |
+**方法契约摘要**：前置为 `PREPARATION`/`SUMMARIZED`；持久化重写批号；失败为态不允许或批号空白；供 **AS-IP-NUR-010 IF-IP-SUM-04** / **AS-IP-PHA-002 IF-IPS-03** 同批净可用对账（**GAP-EXE-011**）。
+
 ### 5.2 读侧 — `MedicationDispenseQueryService`（`domain.queries`）
 
 所有查询默认 `isDeleted=false`。  
@@ -450,7 +461,7 @@
 | `listMedicationDispensesByEncounter` | `Long encounterId` | `MedicationDispenseListQueryModel` | 就诊维度列表 | TC-MEDDISP-RS-002 |
 | `listMedicationDispensesBySummaryNo` | `String summaryNo` | `MedicationDispenseSummaryItemQueryModel` | 汇总维度列表 | TC-MEDDISP-RS-003 |
 | `listPendingRefundDispensesByEncounter` | `Long encounterId` | `MedicationPendingRefundQueryModel` | 待退药列表 | TC-MEDDISP-RS-004 |
-| `listCancelExecuteRefundDispensesByEncounterIds` | `Collection<Long> encounterIds` | `List<MedicationDispense>` | **AS-IP-NUR-010 IF-IP-SUM-10**：取消执行退药候选（REFUND+待退/已退+procedureId；CANCEL 终态由 App 校验） | TC-MEDDISP-RS-004a |
+| `listCancelExecuteRefundDispensesByEncounterIds` | `Collection<Long> encounterIds` | `List<MedicationDispense>` | **AS-IP-NUR-010 IF-IP-SUM-10**：取消执行退药候选（REFUND+待退/已退/已驳回+procedureId；CANCEL 是否仍有效由 App 按状态区分） | TC-MEDDISP-RS-004a |
 | `mustGetMedicationDispense` | `Long id` | `MedicationDispenseDetailQueryModel` | 写前强加载 | TC-MEDDISP-RS-005 |
 | `validateDispensePreparable` | `Long id` | `MedicationDispenseValidationQueryModel` | 配药前置校验 | TC-MEDDISP-RS-006 |
 | `validateDispensable` | `Long id` | `MedicationDispenseValidationQueryModel` | 发药前置校验 | TC-MEDDISP-RS-007 |
@@ -660,9 +671,11 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-12-01 | **代码先行回写**：§5.2 `listCancelExecuteRefundDispensesByEncounterIds` 纳入 `DECLINED`（对齐 DM **v1.3.25** / **AS-IP-PHA-003** IF-IPR-05） |
 | 2026-05-28 | **DM-SDD M1**：§5.2 `pageReturnMedicinePatients` 标待实现；`listReturnMedicineDetails` 落点 `ReturnMedicineDetailLoader`；对齐 DM §6.2.13 |
 | 2026-05-28 | **对账收口**：与 `zxplat-core/zxplat-domain` 现行实现一致；本聚合**无** InpatientInfo/OutpatientInfo/OrderInfo ReadModel 消费（跨聚合读组装见 **DM-ADM-002** §6.2.18～20 · `EncounterContextFacade`）。 |（已迁至 EncounterContextReader / application.shared.encounter）
 | 2026-06-06 | 对齐 **AS-IP-NUR-010 v1.5** / DM **v1.3.3**：§5.1.11 增补 IF-IP-SUM-08、IF-IPS-04 跨域编排；事件表消费方 |
+| 2026-11-19 | 对齐 DM **v1.3.23** / **DD-库存货位 v1.22**：发放事实货位展示禁「库房级」占位（空则空白） |
 | 2026-10-15 | 对齐 DM **v1.3.18**：§5.2 增补 `listCancelExecuteRefundDispensesByEncounterIds`（**AS-IP-NUR-010 IF-IP-SUM-10**；代码先行回写） |
 | 2026-10-14 | 对齐 DM **v1.3.17**：§5.2 增补 `listMedicationDispensesForInpatientSummarizedOccupancy`；厘清目录预减 / FIFO 汇总额外占用 / 执行 Gate 三套状态口径（代码先行回写） |
 

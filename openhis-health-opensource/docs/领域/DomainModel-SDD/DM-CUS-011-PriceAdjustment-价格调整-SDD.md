@@ -27,7 +27,8 @@
 ### 1.1 设计目标
 
 - 固化**单据型**调价：主表项目行 + 子表明细 + `bus_no` 聚合。
-- **物流**（药品/耗材）：子表按**库房+批号**多行（`location_id` 可空）；提交前快照/拆库/加锁由**应用层**编排；调价单回显按批号合并。
+- **物流**（药品/耗材）：子表按**库房+批号**多行（`location_id` 可空）；提交前快照/拆库/加锁由**应用层**编排；调价单回显按库房+批号细行（展开分列药房）。
+- **诊疗**：一对一子表，**`location_id` 恒空**，无药房维度。
 - **诊疗**：一对一子表仅存调前售价（loc 空）；无库存锁。
 - 读侧 `adjustmentStyle` 区分展示；`existsPendingByItem` 供各站 pending 阻断。
 
@@ -116,8 +117,9 @@
 | -------------- | ---- | ---- | ---- | ---- |
 | `id` | `id` | `Long` | 是 | 主键 |
 | `adjustmentId` | `adjustment_id` | `Long` | 是 | 主表行 id |
+| `locationId` | `location_id` | `Long` | 否 | **仅药/耗**有库存时落库；**诊疗恒空**；物流未入库可空 |
 | `lotNumber` | `lot_number` | `String` | 是 | 物流批号；诊疗占位 `-` |
-| `quantity` | `quantity` | `BigDecimal` | 是 | 物流库存数量；诊疗 `1` |
+| `quantity` | `quantity` | `BigDecimal` | 是 | 物流**包装量**（拆零账面 ÷ `packageUnitRatio`，与每包装价同阶）；诊疗 `1` |
 | `oldPurchaseAmount` | `old_purchase_amount` | `BigDecimal` | 否 | 物流调前进价 |
 | `oldSellingAmount` | `old_selling_amount` | `BigDecimal` | 否 | 调前售价；诊疗必填 |
 | `purchaseImpact` | `purchase_impact` | `BigDecimal` | 否 | 进价盈亏 |
@@ -182,7 +184,7 @@
 | `oldSellingAmount` | 诊疗调前售价（与 `details` 二选一） |
 | `details` | 物流批号明细列表 |
 
-**`DetailLine`**：`lotNumber`、`quantity`、`oldPurchaseAmount`、`oldSellingAmount`。
+**`DetailLine`**：`lotNumber`、`quantity`（物流为**包装量**）、`oldPurchaseAmount`、`oldSellingAmount`（每包装价）。
 
 | 绑定项 | 内容 |
 | ------ | ---- |
@@ -332,6 +334,10 @@
 
 | 日期 | 摘要 |
 | ---- | ---- |
+| 2026-11-12 | **v2.1.11**：界面同项目多子行展开「小计」（UI；领域存储不变） |
+| 2026-11-12 | **v2.1.10**：诊疗子表 `location_id` 恒空；库房分列仅药/耗；详情 enrich/映射强制区分 |
+| 2026-11-12 | **v2.1.9**：详情回显库房+批号细行（不再按批号合并） |
+| 2026-11-12 | **v2.1.8**：§4.3 `quantity` 改为包装量口径；`PriceAdjustmentDocumentListQuery.excludeStatusEnums`；快照/Expand/选品可用量经 `PriceAdjustmentPackageQuantitySupport` 换算（模式 B） |
 | 2026-07-26 | **v2.1.3**：子表可空 `location_id`；`sumApprovedPurchaseImpactByLocation`；落库拆库 ExpandSupport；回显批号合并；审批写价批号去重 |
 | 2026-06-27 | **v2.1.2**：调价明细读侧 `countApprovedLines` / `pageApprovedLines` / `getApprovedLineById`（AS-FIN-PRC-002 Gap 关闭） |
 | 2026-06-27 | **v2.1.1**：列表四步 Query + querysupport 四类组件落地；应用层仍待成码 |

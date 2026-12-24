@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
-
 import type { OptionDto, RegisterHistoryTableRow } from '../services';
 
 import type { OriginalPayChannelAmountDto } from '#/api/outpatient-refund/outpatient-refund.types';
@@ -10,41 +8,50 @@ import type {
   RefundChannelDisplayItem,
 } from '#/utils/payment/payment-channel-options';
 
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import { Refresh } from '@element-plus/icons-vue';
 import {
   ElAlert,
   ElButton,
   ElDatePicker,
+  ElDropdown,
+  ElDropdownItem,
+  ElDropdownMenu,
   ElInput,
   ElOption,
   ElSelect,
   ElMessage,
-  ElRadioButton,
-  ElRadioGroup,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
 
-import {
-  httpCompensateInsuranceSettlementsByPayment,
-  httpConfirmOutpatientInsuranceBeforeScan,
-} from '#/api/outpatient-charge/outpatient-charge.http';
+import { httpConfirmOutpatientInsuranceBeforeScan } from '#/api/outpatient-charge/outpatient-charge.http';
+import { httpAbortRegisterAfterUnionPayFailure } from '#/api/outpatient-registration';
 import {
   httpListOriginalPayChannelAmounts,
   httpListOriginalPayChannelCodes,
 } from '#/api/outpatient-refund/outpatient-refund.http';
+import InsutypeCashierTag from '#/chs/components/insutype-cashier-tag.vue';
 import AppDialog from '#/components/app-dialog.vue';
+import MultiPaymentDetailRows from '#/components/payment/multi-payment-detail-rows.vue';
+import ReviseSelfPayChannelsDialog from '#/components/payment/revise-self-pay-channels-dialog.vue';
 import SelectFuzzyInput from '#/components/select-fuzzy-input.vue';
-import { isScanPayChannel } from '#/composables/payment/useUnionPayScanPay';
 import { buildDefaultDateRangeShortcuts } from '#/utils/format/date-picker-shortcuts';
 import { getDateRangeQuick } from '#/utils/format/date-range-quick';
 import { formatMoneyDisplay, formatMoneyYuanWithSymbol } from '#/utils/format/money-scale';
 import { tagTypeByCode } from '#/utils/format/status-tag';
 import {
-  FALLBACK_DEFAULT_PAY_CHANNEL,
+  alignCashPaymentRowsToReceivable,
+  buildRegisterPaymentDetailsForSubmit,
+  type CashPaymentDetailRow,
+  hasScanPayInCashPaymentRows,
+  resolveExclusiveScanPayRowAmount,
+  seedCashPaymentDetailRows,
+  validateCashPaymentDetailsAgainstReceivable,
+} from '#/utils/payment/multi-payment-details';
+import {
   resolveCollectPayChannelCode,
   resolvePayChannelDisplayLabel,
 } from '#/utils/payment/payment-channel-options';
@@ -63,6 +70,11 @@ import {
   submitScanRefund,
 } from '#/utils/payment/submit-scan-refund';
 import {
+  isUncertainUnionPayScanFailure,
+  REGISTER_ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE,
+  UNION_PAY_SCAN_UNCERTAIN_MESSAGE,
+} from '#/utils/payment/union-pay-scan-failure';
+import {
   printRegistrationReceipt,
   schedulePrintRegistrationReceipt,
   shouldSkipAutoPrintRegistrationReceipt,
@@ -74,6 +86,7 @@ import {
   cancelPlannedRegisterEncounter,
   cancelRegisterEncounter,
   changeRegistrationDepartment,
+  listPractitioners,
   loadRegisterFormInit,
   ENCOUNTER_CANCELABLE_STATUS_CODES,
   ENCOUNTER_STATUS_CODE,
@@ -89,6 +102,9 @@ import {
   isInsuranceCredentialExpiredError,
 } from '../services/register-insurance-credential';
 import { applyRefreshToHistoryRow } from '../services/register-insurance-refresh.utils';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({
   name: 'RegisterHistory',
@@ -113,10 +129,6 @@ const emit = defineEmits<{
 }>();
 
 const loading = ref(false);
-const tableAreaRef = ref<HTMLElement | null>(null);
-const tableAreaHeight = ref<number>();
-
-let tableAreaResizeObserver: null | ResizeObserver = null;
 
 /** 收费 / 退号 / 取消挂号共用一个核对弹窗 */
 const historyActionDialogVisible = ref(false);
@@ -126,16 +138,22 @@ const historyActionRow = ref<null | RegisterHistoryTableRow>(null);
 const departmentChangeVisible = ref(false);
 const departmentChangeRow = ref<null | RegisterHistoryTableRow>(null);
 const departmentChangeTargetId = ref('');
+const departmentChangeDoctorId = ref('');
 const departmentChangeOptions = ref<OptionDto[]>([]);
+const departmentChangeDoctorOptions = ref<OptionDto[]>([]);
+const departmentChangeDoctorLoading = ref(false);
 const departmentChangeSubmitting = ref(false);
 const actionDialogLoading = ref(false);
+/** 本窗口已因扫码失败整单撤销：禁止再扫（须重新挂号） */
+const insuranceReversedLock = ref(false);
 const historyRefreshLoading = ref(false);
 const historyCredentialExpiredHint = ref(false);
 /** 补打挂号小票 loading（按 encounterId 区分行） */
 const reprintLoading = ref(false);
 const reprintEncounterId = ref<null | string>(null);
 
-const payChannelCode = ref(FALLBACK_DEFAULT_PAY_CHANNEL);
+/** 组合收款明细行（合计须等于个人现金应收） */
+const paymentDetailRows = ref<CashPaymentDetailRow[]>([]);
 const scanCode = ref('');
 const scanStatusText = ref('');
 const scanCodeInputRef = ref<{ focus?: () => void } | null>(null);
@@ -164,10 +182,22 @@ const showScanPaySection = computed(
   () =>
     historyActionMode.value === 'charge' &&
     hasScanPayChannel.value &&
-    isScanPayChannel(payChannelCode.value) &&
+    hasScanPayInCashPaymentRows(paymentDetailRows.value) &&
     Boolean(historyActionRow.value) &&
     historyPayableCashAmount(historyActionRow.value!) > 0.001,
 );
+
+/**
+ * 按应收现金预填一条支付明细。
+ *
+ * @param cash 个人现金应收
+ */
+function seedPaymentDetailRows(cash: number) {
+  paymentDetailRows.value = seedCashPaymentDetailRows(
+    cash,
+    resolveCollectPayChannelCode(cash, effectivePayChannelOptions.value),
+  );
+}
 
 function focusScanCodeInput() {
   void nextTick(() => {
@@ -183,15 +213,19 @@ function onHistoryActionDialogOpened() {
   }
 }
 
-watch(payChannelCode, (code) => {
-  if (
-    historyActionDialogVisible.value &&
-    historyActionMode.value === 'charge' &&
-    isScanPayChannel(code)
-  ) {
-    focusScanCodeInput();
-  }
-});
+watch(
+  () => hasScanPayInCashPaymentRows(paymentDetailRows.value),
+  (hasScan) => {
+    // 收费弹窗含扫码行时聚焦付款码
+    if (
+      historyActionDialogVisible.value &&
+      historyActionMode.value === 'charge' &&
+      hasScan
+    ) {
+      focusScanCodeInput();
+    }
+  },
+);
 
 const historyActionTitle = computed(() => {
   if (historyActionMode.value === 'charge') {
@@ -221,123 +255,21 @@ const committedKeyword = ref('');
 /** 防止分页/筛选并发时旧请求回写空表 */
 let loadHistorySeq = 0;
 
-const tableColumns: TableColumn[] = [
-  {
-    type: 'index',
-    label: '序号',
-    minWidth: 56,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'encounterBusNo',
-    label: '就诊号',
-    minWidth: 70,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'patientName',
-    label: '患者信息',
-    minWidth: 120,
-    align: 'center',
-    headerAlign: 'center',
-    formatter: (row) => formatPatientInfoCell(row as RegisterHistoryTableRow),
-  },
-  {
-    prop: 'patientAgeText',
-    label: '年龄',
-    // 固定窄列，避免 minWidth 参与剩余宽度均分后过宽
-    width: 56,
-    align: 'center',
-    headerAlign: 'center',
-    formatter: (_row, _column, cellValue) => String(cellValue ?? '').trim() || '—',
-  },
-  {
-    prop: 'contactPhone',
-    label: '联系电话',
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'organizationName',
-    label: '科室',
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'doctorName',
-    label: '医生',
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'contractName',
-    label: '费用性质',
-    align: 'center',
-    headerAlign: 'center',
-    formatter: (_row, _column, cellValue) => String(cellValue ?? '').trim() || '—',
-  },
-  {
-    prop: 'insuplcAdmdvs',
-    label: '参保地',
-    align: 'center',
-    headerAlign: 'center',
-    formatter: (row, _column, cellValue) =>
-      formatInsuplcAdmdvsDisplay(
-        cellValue as string | undefined,
-        (row as RegisterHistoryTableRow).insuplcAdmdvsName,
-      ),
-  },
-  {
-    prop: 'serviceTypeName',
-    label: '挂号类型',
-    slot: 'registerType',
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'amount',
-    label: '挂号费',
-    align: 'right',
-    headerAlign: 'center',
-    formatter: (_row, _column, cellValue) => {
-      const s = formatAmountTwoDecimals(cellValue);
-      return s === '—' ? '—' : `${s} 元`;
-    },
-  },
-  {
-    prop: 'cashierName',
-    label: '收费人',
-    align: 'center',
-    headerAlign: 'center',
-    formatter: (_row, _column, cellValue) => String(cellValue ?? '').trim() || '—',
-  },
-  {
-    prop: 'startTime',
-    label: '挂号时间',
-    width: 150,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'statusText',
-    label: '状态',
-    slot: 'status',
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    // 收费 + 补打 + 改科室 + 取消/退号
-    width: 200,
-    slot: 'action',
-    align: 'center',
-    headerAlign: 'center',
-  },
-];
+const l2HeaderCellStyle = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+
+const l2CellStyle = {
+  borderColor: '#b0b5bf',
+} as const;
+
+/** 序号跨页 */
+function rowIndexMethod(index: number) {
+  return (queryParams.value.pageNo - 1) * queryParams.value.pageSize + index + 1;
+}
 
 /**
  * 按当前日期范围、已提交关键字与分页拉取就诊记录表格数据。
@@ -394,7 +326,24 @@ function formatPatientInfoCell(row: RegisterHistoryTableRow): string {
   const name = String(row.patientName ?? '').trim();
   const gender = String(row.patientGenderText ?? '').trim();
   const parts = [name, gender].filter(Boolean);
-  return parts.length > 0 ? parts.join('/') : '—';
+  return parts.length > 0 ? parts.join('/') : '--';
+}
+
+/**
+ * 列表单元格空值占位。
+ */
+function cellText(value: unknown): string {
+  const t = String(value ?? '').trim();
+  return t || '--';
+}
+
+/**
+ * 参保地列展示。
+ */
+function insuplcAdmdvsCell(row: RegisterHistoryTableRow): string {
+  const text = formatInsuplcAdmdvsDisplay(row.insuplcAdmdvs, row.insuplcAdmdvsName);
+  const t = String(text ?? '').trim();
+  return t || '--';
 }
 
 /**
@@ -435,7 +384,7 @@ function onHistoryActionDialogClosed() {
   actionDialogLoading.value = false;
   historyRefreshLoading.value = false;
   historyCredentialExpiredHint.value = false;
-  payChannelCode.value = FALLBACK_DEFAULT_PAY_CHANNEL;
+  paymentDetailRows.value = [];
   scanCode.value = '';
   scanStatusText.value = '';
   cancelOriginalPayChannelCodes.value = [];
@@ -515,6 +464,38 @@ function canReprintReceipt(row: RegisterHistoryTableRow): boolean {
   return Boolean(String(row.paymentId ?? '').trim());
 }
 
+/** 改支付方式弹窗 */
+const reviseChannelVisible = ref(false);
+/** 当前待改渠道的支付单主键 */
+const reviseChannelPaymentId = ref('');
+
+/**
+ * 已成功缴费行可改自付渠道（与补打同前提：有 paymentId）。
+ */
+function canShowReviseChannel(row: RegisterHistoryTableRow): boolean {
+  return canReprintReceipt(row);
+}
+
+/**
+ * 打开改支付方式弹窗。
+ */
+function handleOpenReviseChannel(row: RegisterHistoryTableRow) {
+  const paymentId = String(row.paymentId ?? '').trim();
+  if (!paymentId) {
+    return;
+  }
+  reviseChannelPaymentId.value = paymentId;
+  reviseChannelVisible.value = true;
+}
+
+/**
+ * 改渠道成功后刷新挂号历史列表。
+ */
+function handleReviseChannelSuccess(_payload: { payMethodText: string }) {
+  emit('recordsChanged');
+  void handleQuery();
+}
+
 /**
  * 待挂号（未收费）展示「取消」。
  * 自费与医保预结算均走 cancelPlannedRegistration（后端按需 2205/2202）。
@@ -528,7 +509,7 @@ function canShowCancel(row: RegisterHistoryTableRow): boolean {
   return ENCOUNTER_CANCELABLE_STATUS_CODES.has(row.statusEnum);
 }
 
-/** 待挂号到就诊中可改科室；完诊、退号、取消不再改。 */
+/** 待挂号到就诊中可改科室/医生；完诊、退号、取消不再改。 */
 const DEPARTMENT_CHANGEABLE_STATUS_CODES: ReadonlySet<string> = new Set([
   ENCOUNTER_STATUS_CODE.PLANNED,
   ENCOUNTER_STATUS_CODE.REGISTERED,
@@ -539,6 +520,60 @@ const DEPARTMENT_CHANGEABLE_STATUS_CODES: ReadonlySet<string> = new Set([
 
 function canShowChangeDepartment(row: RegisterHistoryTableRow): boolean {
   return DEPARTMENT_CHANGEABLE_STATUS_CODES.has(String(row.statusEnum ?? '').trim());
+}
+
+/** 行尾「更多」：补打 / 改支付 / 改科医，避免露出超过 3 个操作 */
+function canShowHistoryMore(row: RegisterHistoryTableRow): boolean {
+  return (
+    canReprintReceipt(row) ||
+    canShowReviseChannel(row) ||
+    canShowChangeDepartment(row)
+  );
+}
+
+/**
+ * 按目标科室 + 本单号源类型拉取可挂号医生（科室 ∩ 可接诊号源）。
+ * 不回填不在范围内的原医生，避免绕过号源一致性。
+ */
+async function loadDepartmentChangeDoctors(organizationId: string) {
+  const deptId = String(organizationId ?? '').trim();
+  if (!deptId) {
+    departmentChangeDoctorOptions.value = [];
+    return;
+  }
+  const healthcareServiceId = String(
+    departmentChangeRow.value?.serviceTypeId ?? '',
+  ).trim();
+  departmentChangeDoctorLoading.value = true;
+  try {
+    const res = await listPractitioners({
+      healthcareServiceId: healthcareServiceId || undefined,
+      organizationId: deptId,
+    });
+    departmentChangeDoctorOptions.value = [...(res.practitionerOptions ?? [])];
+  } catch (error) {
+    departmentChangeDoctorOptions.value = [];
+    const message = resolveLocalActionErrorMessage(error, '医生列表加载失败');
+    if (message) {
+      ElMessage.error(message);
+    }
+  } finally {
+    departmentChangeDoctorLoading.value = false;
+  }
+}
+
+/** 当前选中医生若不在下拉范围内则清空。 */
+function clearDepartmentChangeDoctorIfUnavailable() {
+  const selected = departmentChangeDoctorId.value.trim();
+  if (!selected) {
+    return;
+  }
+  const stillAvailable = departmentChangeDoctorOptions.value.some(
+    (item) => String(item.value ?? '').trim() === selected,
+  );
+  if (!stillAvailable) {
+    departmentChangeDoctorId.value = '';
+  }
 }
 
 /**
@@ -579,9 +614,10 @@ async function handleCharge(row: RegisterHistoryTableRow) {
   const cashPay = historyPayableCashAmount(row);
   scanCode.value = '';
   scanStatusText.value = '';
+  insuranceReversedLock.value = false;
   historyCredentialExpiredHint.value = false;
   await refreshPayChannelsForDialog();
-  payChannelCode.value = resolveCollectPayChannelCode(cashPay, effectivePayChannelOptions.value);
+  seedPaymentDetailRows(cashPay);
   historyActionDialogVisible.value = true;
 }
 
@@ -601,8 +637,14 @@ async function executeChargeRegister() {
   if (!draftId) {
     return;
   }
+  // 扫码失败已整单撤销：禁止同窗再扫，须重新挂号
+  if (insuranceReversedLock.value) {
+    ElMessage.warning(REGISTER_ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE);
+    return;
+  }
   const cashPay = historyPayableCashAmount(row);
-  const needScanPay = cashPay > 0.001 && isScanPayChannel(payChannelCode.value);
+  const needScanPay =
+    cashPay > 0.001 && hasScanPayInCashPaymentRows(paymentDetailRows.value);
   /** 半成功：本机已有银联成功凭证时允许空付款码，走补结算而非重扫 */
   const halfSuccessLocked = hasCachedClientScanSuccess(draftId);
   if (needScanPay && !halfSuccessLocked && !scanCode.value.trim()) {
@@ -624,16 +666,38 @@ async function executeChargeRegister() {
             ? undefined
             : String(row.encounterId),
       });
+      if ((ybConfirm?.confirmedBatchCount ?? 0) < 1) {
+        insuranceReversedLock.value = true;
+        ElMessage.error('医保结算未确认，请关闭后重新挂号，勿扫码');
+        return;
+      }
       if (ybConfirm?.patientCashAmount != null && ybConfirm.patientCashAmount !== '') {
         const ybCash = Number(ybConfirm.patientCashAmount);
         if (Number.isFinite(ybCash)) {
           payCash = Math.max(0, ybCash);
         }
       }
+      // 2207 后个人现金可能变动：单行改写金额，多行须已对齐否则阻断
+      if (!alignCashPaymentRowsToReceivable(paymentDetailRows.value, payCash)) {
+        ElMessage.warning('医保确认后个人现金已变，请关闭后重新预结算并调整支付明细');
+        return;
+      }
       chs2207BeforeScanDone = true;
     }
+
+    // Gate：明细合计=应收；扫码至多一条
+    const detailError = validateCashPaymentDetailsAgainstReceivable(
+      paymentDetailRows.value,
+      payCash,
+    );
+    if (detailError) {
+      ElMessage.warning(detailError);
+      return;
+    }
+
+    const scanRowAmount = resolveExclusiveScanPayRowAmount(paymentDetailRows.value);
     let clientScanResult;
-    if (needScanPay && payCash > 0.001) {
+    if (needScanPay && scanRowAmount != null && scanRowAmount > 0.001) {
       await refreshUnionPayCapabilities();
       if (!scanPayEnabled.value) {
         ElMessage.error('请启动本地客户端（Zxplat.Win）并确认银联组件已安装');
@@ -643,33 +707,43 @@ async function executeChargeRegister() {
       try {
         const scanOutcome = await submitScanPayment({
           paymentDraftId: draftId,
-          amount: payCash,
+          amount: scanRowAmount,
           scanCode: scanCode.value,
         });
         clientScanResult = scanOutcome.clientScanResult;
       } catch (scanError) {
         if (chs2207BeforeScanDone) {
+          if (isUncertainUnionPayScanFailure(scanError)) {
+            insuranceReversedLock.value = true;
+            ElMessage.error(UNION_PAY_SCAN_UNCERTAIN_MESSAGE);
+            throw scanError;
+          }
           try {
-            await httpCompensateInsuranceSettlementsByPayment({
+            const abortResult = await httpAbortRegisterAfterUnionPayFailure({
+              encounterId: String(row.encounterId),
               paymentDraftId: draftId,
             });
-            ElMessage.warning('银联支付失败，已冲正医保结算；请重新缴费');
+            insuranceReversedLock.value = true;
+            clearCachedClientScanResult(draftId);
+            const tip =
+              abortResult?.message?.trim() || REGISTER_ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE;
+            ElMessage.error(tip);
+            historyActionDialogVisible.value = false;
+            historyActionRow.value = null;
+            await handleQuery();
+            emit('recordsChanged');
+            return;
           } catch {
-            ElMessage.error('银联支付失败，且医保冲正未完成，请联系医保办，勿重复收费');
+            ElMessage.error(
+              '网银收款失败，且本单撤销未完成，请联系信息科/医保办，勿重复扫码或重复收费',
+            );
           }
         }
         throw scanError;
       }
     }
     const payDetails =
-      payCash > 0.001
-        ? [
-            {
-              payAmount: payCash,
-              payChannelCode: payChannelCode.value,
-            },
-          ]
-        : [];
+      payCash > 0.001 ? buildRegisterPaymentDetailsForSubmit(paymentDetailRows.value) : [];
 
     const payResult = await (clientScanResult
       ? settleWithScanRecovery(
@@ -680,7 +754,7 @@ async function executeChargeRegister() {
               paymentDraftId: draftId,
               clientScanResult,
             }),
-          { paymentDraftId: draftId, refundAmountYuan: cashPay },
+          { paymentDraftId: draftId, refundAmountYuan: scanRowAmount ?? cashPay },
         )
       : payRegisterFee({
           paymentDetails: payDetails,
@@ -816,38 +890,58 @@ async function handleCancel(row: RegisterHistoryTableRow) {
 }
 
 /**
- * 打开改科室弹窗，科室下拉与挂号表单同源。
+ * 打开改科室/医生弹窗；科室下拉与挂号表单同源，医生按目标科室 ∩ 本单号源联动。
  */
 async function handleChangeDepartment(row: RegisterHistoryTableRow) {
   departmentChangeRow.value = row;
   departmentChangeTargetId.value = String(row.organizationId ?? '');
+  departmentChangeDoctorId.value = String(row.practitionerId ?? '');
   departmentChangeVisible.value = true;
-  if (departmentChangeOptions.value.length > 0) {
-    return;
+  const loadTasks: Promise<void>[] = [
+    loadDepartmentChangeDoctors(departmentChangeTargetId.value),
+  ];
+  if (departmentChangeOptions.value.length === 0) {
+    loadTasks.push(
+      (async () => {
+        try {
+          const init = await loadRegisterFormInit({});
+          departmentChangeOptions.value = [...init.departmentOptions];
+        } catch (error) {
+          const message = resolveLocalActionErrorMessage(error, '科室列表加载失败');
+          if (message) {
+            ElMessage.error(message);
+          }
+        }
+      })(),
+    );
   }
-  try {
-    const init = await loadRegisterFormInit({});
-    departmentChangeOptions.value = [...init.departmentOptions];
-  } catch (error) {
-    const message = resolveLocalActionErrorMessage(error, '科室列表加载失败');
-    if (message) {
-      ElMessage.error(message);
-    }
-  }
+  await Promise.all(loadTasks);
+  clearDepartmentChangeDoctorIfUnavailable();
 }
 
 /**
- * 提交改科室。已医保挂号时后端会重挂，失败信息直接展示。
+ * 目标科室变更：重拉医生（科室 ∩ 本单号源）；原医生不在范围则清空。
+ */
+async function handleDepartmentChangeTargetChange(departmentId: string) {
+  await loadDepartmentChangeDoctors(departmentId);
+  clearDepartmentChangeDoctorIfUnavailable();
+}
+
+/**
+ * 提交改科室/医生。科室变化且已医保挂号时后端会重挂，失败信息直接展示。
  */
 async function confirmChangeDepartment() {
   const row = departmentChangeRow.value;
   const departmentId = departmentChangeTargetId.value.trim();
+  const practitionerId = departmentChangeDoctorId.value.trim();
   if (!row || !departmentId) {
     ElMessage.warning('请选择目标科室');
     return;
   }
-  if (departmentId === String(row.organizationId ?? '')) {
-    ElMessage.warning('挂号科室未变化');
+  const sameDepartment = departmentId === String(row.organizationId ?? '');
+  const sameDoctor = practitionerId === String(row.practitionerId ?? '').trim();
+  if (sameDepartment && sameDoctor) {
+    ElMessage.warning('挂号科室与医生均未变化');
     return;
   }
   departmentChangeSubmitting.value = true;
@@ -855,18 +949,22 @@ async function confirmChangeDepartment() {
     const result = await changeRegistrationDepartment({
       departmentId,
       encounterId: row.encounterId,
+      practitionerId: practitionerId || null,
     });
     departmentChangeVisible.value = false;
     departmentChangeRow.value = null;
+    departmentChangeDoctorId.value = '';
     if (result?.insurancePlatformChanged) {
-      ElMessage.success('科室已修改，医保挂号已按新科室重挂');
+      ElMessage.success('已修改，医保挂号已按新科室重挂');
+    } else if (sameDepartment) {
+      ElMessage.success('医生已修改');
     } else {
       ElMessage.success('科室已修改');
     }
     await handleQuery();
     emit('recordsChanged');
   } catch (error) {
-    const message = resolveLocalActionErrorMessage(error, '修改科室失败，请稍后重试');
+    const message = resolveLocalActionErrorMessage(error, '修改失败，请稍后重试');
     if (message) {
       ElMessage.error(message);
     }
@@ -999,6 +1097,17 @@ const handleDateRangeChange = () => {
   handleQuery();
 };
 
+/**
+ * 重置查询条件为当天并清空关键字后重查。
+ */
+function handleQueryReset() {
+  queryParams.value.keyword = '';
+  committedKeyword.value = '';
+  queryParams.value.dateRange = getDateRangeQuick({ strategy: 'calendar-day' }) as [string, string];
+  queryParams.value.pageNo = 1;
+  void handleQuery();
+}
+
 /** 快捷筛：入参为 `getDateRangeQuick` 的规则对象，各页按需组合 */
 function applyDateRangeQuick(spec: DateRangeQuickSpec) {
   queryParams.value.dateRange = getDateRangeQuick(spec) as [string, string];
@@ -1007,24 +1116,11 @@ function applyDateRangeQuick(spec: DateRangeQuickSpec) {
 
 /** 进入页面默认按父级日期（缺省今天）拉一次列表（不等待本地 Win / 支付渠道 init） */
 onMounted(() => {
-  if (typeof ResizeObserver !== 'undefined' && tableAreaRef.value) {
-    tableAreaResizeObserver = new ResizeObserver(() => {
-      const height = tableAreaRef.value?.clientHeight ?? 0;
-      tableAreaHeight.value = height > 0 ? height : undefined;
-    });
-    tableAreaResizeObserver.observe(tableAreaRef.value);
-  }
-
   if (props.dateRange) {
     queryParams.value.dateRange = props.dateRange;
   }
   void handleQuery();
   void ensurePayChannelsLoaded();
-});
-
-onBeforeUnmount(() => {
-  tableAreaResizeObserver?.disconnect();
-  tableAreaResizeObserver = null;
 });
 
 /** 供父页在挂号成功等场景触发右侧列表刷新 */
@@ -1035,101 +1131,210 @@ defineExpose({
 </script>
 
 <template>
-  <div
-    ref="tableAreaRef"
-    class="register-history flex h-full min-h-0 flex-1 flex-col overflow-hidden"
-    :class="{ 'register-history--toolbar-hidden': props.toolbarMode === 'hidden' }"
-  >
-    <TableLayout
-      class="register-history__table h-full min-h-0 flex-1 !p-0"
-      :table-data="tableData"
-      :loading="loading"
+  <div class="register-history flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+    <L2ListShell
+      class="register-history__shell h-full min-h-0 flex-1"
       :total="total"
-      :query-params="queryParams"
-      :table-columns="tableColumns"
-      :table-height="tableAreaHeight"
-      :show-pagination="true"
-      :show-top-query="false"
-      :border="false"
-      :stripe="false"
-      size="small"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template v-if="showDateToolbar || showKeywordToolbar" #toolbar-actions>
-        <div v-if="showDateToolbar || showKeywordToolbar" class="flex w-full items-center gap-2">
-          <SelectFuzzyInput
-            v-if="showKeywordToolbar"
-            v-model="queryParams.keyword"
-            placeholder="患者姓名/就诊号"
-            @search="handleKeywordSearch"
-          />
-          <template v-if="showDateToolbar">
+      <template v-if="showDateToolbar || showKeywordToolbar" #query>
+        <L2QueryBar :searching="loading" @search="handleKeywordSearch" @reset="handleQueryReset">
+          <L2QueryField v-if="showKeywordToolbar" label="关键词">
+            <SelectFuzzyInput
+              v-model="queryParams.keyword"
+              placeholder="患者姓名/就诊号"
+              @search="handleKeywordSearch"
+            />
+          </L2QueryField>
+          <L2QueryField v-if="showDateToolbar" label="挂号日期" wide>
             <ElDatePicker
               v-model="queryParams.dateRange"
               type="daterange"
+              unlink-panels
               range-separator="至"
-              start-placeholder="开始日期"
-              end-placeholder="结束日期"
+              start-placeholder="开始"
+              end-placeholder="结束"
               value-format="YYYY-MM-DD"
-              style="width: 260px; max-width: 260px; flex: 0 0 260px"
               :shortcuts="dateRangeShortcuts"
               @change="handleDateRangeChange"
             />
-            <ElButton @click="applyDateRangeQuick({ strategy: 'calendar-day' })">今天</ElButton>
-            <ElButton @click="applyDateRangeQuick({ strategy: 'calendar-week' })">本周</ElButton>
-            <ElButton @click="applyDateRangeQuick({ strategy: 'calendar-month' })">本月</ElButton>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+      <template v-if="showDateToolbar" #toolbar>
+        <ElButton @click="applyDateRangeQuick({ strategy: 'calendar-day' })">今天</ElButton>
+        <ElButton @click="applyDateRangeQuick({ strategy: 'calendar-week' })">本周</ElButton>
+        <ElButton @click="applyDateRangeQuick({ strategy: 'calendar-month' })">本月</ElButton>
+        <span class="flex-1" />
+        <ElButton :icon="Refresh" circle title="刷新" @click="handleKeywordSearch" />
+      </template>
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="encounterId"
+        highlight-current-row
+        :header-cell-style="l2HeaderCellStyle"
+        :cell-style="l2CellStyle"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="encounterBusNo"
+          label="就诊号"
+          min-width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.encounterBusNo) }}
           </template>
-        </div>
-      </template>
-      <template v-if="showDateToolbar || showKeywordToolbar" #toolbar-tools>
-        <ElButton :icon="Refresh" circle @click="handleKeywordSearch" />
-      </template>
-      <template #registerType="{ row }">
-        <span>{{ row.serviceTypeName }}</span>
-      </template>
-
-      <template #status="{ row }">
-        <ElTag :type="tagTypeByCode(row.statusEnum, ENCOUNTER_STATUS_EL_TAG_MAP)" effect="light">
-          {{ row.statusEnum === ENCOUNTER_STATUS_CODE.CANCELLED ? '退号' : row.statusText }}
-        </ElTag>
-      </template>
-
-      <template #action="{ row }">
-        <div class="register-history__actions">
-          <ElButton
-            type="primary"
-            link
-            :disabled="row.statusEnum !== ENCOUNTER_STATUS_CODE.PLANNED"
-            @click="handleCharge(row)"
-          >
-            收费
-          </ElButton>
-          <ElButton
-            type="primary"
-            link
-            :disabled="!canReprintReceipt(row)"
-            :loading="reprintLoading && reprintEncounterId === String(row.encounterId ?? '')"
-            @click="handleReprintReceipt(row)"
-          >
-            补打
-          </ElButton>
-          <ElButton
-            v-if="canShowChangeDepartment(row)"
-            type="primary"
-            link
-            @click="handleChangeDepartment(row)"
-          >
-            改科室
-          </ElButton>
-          <ElButton v-if="canShowVoid(row)" type="danger" link @click="handleVoid(row)">
-            取消
-          </ElButton>
-          <ElButton v-if="canShowCancel(row)" type="danger" link @click="handleCancel(row)">
-            退号
-          </ElButton>
-        </div>
-      </template>
-    </TableLayout>
+        </ElTableColumn>
+        <ElTableColumn label="患者信息" min-width="120" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ formatPatientInfoCell(row) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="patientAgeText" label="年龄" width="56" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.patientAgeText) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="contactPhone" label="联系电话" min-width="110" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.contactPhone) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="organizationName" label="科室" min-width="100" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.organizationName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="doctorName" label="医生" min-width="88" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.doctorName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="费用性质" min-width="160" align="center">
+          <template #default="{ row }">
+            <span class="register-history__fee-type">
+              <span>{{ cellText(row.contractName) }}</span>
+              <InsutypeCashierTag :insutype="row.insutype" />
+            </span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="insuplcAdmdvs" label="参保地" min-width="100" align="center">
+          <template #default="{ row }">
+            {{ insuplcAdmdvsCell(row) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="serviceTypeName" label="挂号类型" min-width="100" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.serviceTypeName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="amount" label="挂号费" width="100" align="right" header-align="right">
+          <template #default="{ row }">
+            <template v-if="Number.isFinite(Number(row.amount))">
+              {{ formatMoneyYuanWithSymbol(row.amount) }}
+            </template>
+            <template v-else>--</template>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="cashierName" label="收费人" min-width="88" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.cashierName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="startTime"
+          label="挂号时间"
+          width="168"
+          align="center"
+          show-overflow-tooltip
+          class-name="register-history__time-cell"
+        >
+          <template #default="{ row }">
+            <span class="register-history__time">{{ cellText(row.startTime) }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="statusText" label="状态" min-width="88" align="center">
+          <template #default="{ row }">
+            <ElTag
+              class="register-history__status-tag"
+              :type="tagTypeByCode(row.statusEnum, ENCOUNTER_STATUS_EL_TAG_MAP)"
+              effect="light"
+            >
+              {{
+                row.statusEnum === ENCOUNTER_STATUS_CODE.CANCELLED
+                  ? '退号'
+                  : cellText(row.statusText)
+              }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" fixed="right" width="168" align="center">
+          <template #default="{ row }">
+            <div class="register-history__actions">
+              <ElButton
+                type="primary"
+                link
+                :disabled="row.statusEnum !== ENCOUNTER_STATUS_CODE.PLANNED"
+                @click="handleCharge(row)"
+              >
+                收费
+              </ElButton>
+              <ElButton v-if="canShowVoid(row)" type="danger" link @click="handleVoid(row)">
+                取消
+              </ElButton>
+              <ElButton v-else-if="canShowCancel(row)" type="danger" link @click="handleCancel(row)">
+                退号
+              </ElButton>
+              <ElDropdown v-if="canShowHistoryMore(row)" trigger="click">
+                <ElButton type="primary" link>更多</ElButton>
+                <template #dropdown>
+                  <ElDropdownMenu>
+                    <ElDropdownItem
+                      v-if="canReprintReceipt(row)"
+                      :disabled="
+                        reprintLoading && reprintEncounterId === String(row.encounterId ?? '')
+                      "
+                      @click="handleReprintReceipt(row)"
+                    >
+                      补打
+                    </ElDropdownItem>
+                    <ElDropdownItem
+                      v-if="canShowReviseChannel(row)"
+                      @click="handleOpenReviseChannel(row)"
+                    >
+                      改支付方式
+                    </ElDropdownItem>
+                    <ElDropdownItem
+                      v-if="canShowChangeDepartment(row)"
+                      @click="handleChangeDepartment(row)"
+                    >
+                      改科室/医生
+                    </ElDropdownItem>
+                  </ElDropdownMenu>
+                </template>
+              </ElDropdown>
+            </div>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <AppDialog
       v-model="historyActionDialogVisible"
@@ -1218,19 +1423,13 @@ defineExpose({
 
           <div class="register-history-action-dialog__pay">
             <div class="register-history-action-dialog__section-title">支付方式</div>
-            <ElRadioGroup
+            <MultiPaymentDetailRows
               v-if="historyPayableCashAmount(historyActionRow) > 0.001"
-              v-model="payChannelCode"
-              class="register-history-action-dialog__channels"
-            >
-              <ElRadioButton
-                v-for="opt in effectivePayChannelOptions"
-                :key="opt.value"
-                :value="opt.value"
-              >
-                {{ opt.label }}
-              </ElRadioButton>
-            </ElRadioGroup>
+              v-model="paymentDetailRows"
+              :pay-channel-options="effectivePayChannelOptions"
+              :receivable-amount="historyPayableCashAmount(historyActionRow)"
+              :disabled="actionDialogLoading"
+            />
             <p v-else class="text-[13px] text-[var(--el-text-color-secondary)]">
               {{
                 historyActionRow.insurancePreSettled
@@ -1244,9 +1443,8 @@ defineExpose({
             <ElInput
               ref="scanCodeInputRef"
               v-model="scanCode"
-              size="large"
               clearable
-              placeholder="请扫码或输入付款码，回车确认收费"
+              placeholder="请扫码或输入付款码（仅扫码行金额），回车确认收费"
               @keyup.enter="executeChargeRegister"
             />
             <p v-if="scanStatusText" class="register-history-action-dialog__scan-status">
@@ -1384,29 +1582,41 @@ defineExpose({
 
     <AppDialog
       v-model="departmentChangeVisible"
-      title="修改挂号科室"
-      width="480px"
+      title="修改科室/医生"
+      width="520px"
       append-to-body
       destroy-on-close
+      class="register-history-department-change-dialog"
     >
-      <div v-if="departmentChangeRow" class="register-history-action-dialog__body">
-        <div class="register-history-action-dialog__meta">
-          <div class="register-history-action-dialog__meta-row">
-            <span>患者</span>
-            <span>{{ departmentChangeRow.patientName }}</span>
+      <div v-if="departmentChangeRow" class="register-history-department-change">
+        <div class="register-history-department-change__summary">
+          <div class="register-history-department-change__summary-title">
+            {{ departmentChangeRow.patientName }}
           </div>
-          <div class="register-history-action-dialog__meta-row">
-            <span>当前科室</span>
-            <span>{{ departmentChangeRow.organizationName }}</span>
+          <div class="register-history-department-change__summary-grid">
+            <div class="register-history-department-change__summary-item">
+              <span>当前科室</span>
+              <strong>{{ departmentChangeRow.organizationName || '—' }}</strong>
+            </div>
+            <div class="register-history-department-change__summary-item">
+              <span>当前医生</span>
+              <strong>{{ departmentChangeRow.doctorName || '未指定' }}</strong>
+            </div>
+            <div class="register-history-department-change__summary-item">
+              <span>号源类型</span>
+              <strong>{{ departmentChangeRow.serviceTypeName || '—' }}</strong>
+            </div>
           </div>
         </div>
-        <div class="register-history-department-change__field">
-          <span>目标科室</span>
+
+        <div class="register-history-department-change__form">
+          <label class="register-history-department-change__label">目标科室</label>
           <ElSelect
             v-model="departmentChangeTargetId"
             filterable
             placeholder="请选择门诊科室"
-            style="width: 100%"
+            class="register-history-department-change__control"
+            @change="handleDepartmentChangeTargetChange"
           >
             <ElOption
               v-for="item in departmentChangeOptions"
@@ -1415,9 +1625,27 @@ defineExpose({
               :value="String(item.value)"
             />
           </ElSelect>
+
+          <label class="register-history-department-change__label">目标医生</label>
+          <ElSelect
+            v-model="departmentChangeDoctorId"
+            filterable
+            clearable
+            :loading="departmentChangeDoctorLoading"
+            placeholder="仅列出可接诊本单号源的医生；可不选"
+            class="register-history-department-change__control"
+          >
+            <ElOption
+              v-for="item in departmentChangeDoctorOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="String(item.value)"
+            />
+          </ElSelect>
         </div>
+
         <p class="register-history-department-change__hint">
-          只改挂号科室。已在医保挂号且尚未上传费用时，会按新科室重新挂号；已结算请先退号。
+          目标医生须属目标科室，且可接诊本单号源类型（号源类型不变、不重占号源）。可只改科室、只改医生，或两者一起改；医生非必选。换科室且已在医保挂号、尚未上传费用时，会按新科室重挂；已结算请先退号。不改接诊医生。
         </p>
       </div>
       <template #footer>
@@ -1427,152 +1655,139 @@ defineExpose({
         </ElButton>
       </template>
     </AppDialog>
+
+    <ReviseSelfPayChannelsDialog
+      v-model="reviseChannelVisible"
+      :payment-id="reviseChannelPaymentId"
+      @success="handleReviseChannelSuccess"
+    />
   </div>
 </template>
 
 <style scoped>
-.register-history--toolbar-hidden :deep(.vxe-toolbar) {
-  display: none;
+/* 嵌在历史区：去掉 L2 外壳二重线框 */
+.register-history__shell {
+  border: none !important;
+  border-radius: 0 !important;
 }
 
-.register-history__table :deep(> .relative) {
-  flex: 1;
-  min-height: 0;
-  height: 100%;
-}
-
-.register-history__table :deep(.vxe-grid) {
-  --vxe-ui-table-border-color: #f0f4fa;
-  --vxe-ui-table-header-background-color: #f7fafc;
-  --vxe-ui-font-color: #1a2b3c;
-  --vxe-ui-font-size-small: 13px;
-  --vxe-ui-table-row-height-small: 34px;
-  font-size: 13px;
-}
-
-.register-history__table :deep(.vxe-table--header-wrapper) {
-  border-bottom: 2px solid #e6edf4;
-}
-
-.register-history__table :deep(.vxe-header--column) {
-  height: 34px;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-  color: #2c4054;
-  background: #f7fafc;
-}
-
-.register-history__table :deep(.vxe-header--column .vxe-cell) {
-  height: 34px;
-  padding: 6px 10px;
-  line-height: 20px;
-}
-
-.register-history__table :deep(.vxe-body--column) {
-  height: 34px;
-  border-bottom: 1px solid #f0f4fa;
-  background-image: none;
-}
-
-.register-history__table :deep(.vxe-body--column .vxe-cell) {
-  height: 34px;
-  padding: 6px 10px;
-  line-height: 20px;
-  color: #1a2b3c;
+/*
+ * 密度交给 L2（pad 5px）+ layout-viewport-compact（表头 32 / 行 34）。
+ * 禁止再叠 line-height/padding，否则 1600 窄屏表头会被撑到接近两行。
+ */
+.register-history :deep(.el-table .cell) {
   white-space: nowrap;
 }
 
-.register-history__table :deep(.vxe-body--row) {
-  background: #fff;
+.register-history__fee-type {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  overflow: hidden;
 }
 
-.register-history__table :deep(.vxe-body--row:hover .vxe-body--column) {
-  background: #fafcff;
+.register-history__status-tag {
+  height: 22px;
+  padding: 0 7px;
+  line-height: 20px;
 }
 
-.register-history__table :deep(.vxe-table--border-line) {
-  display: none;
-}
-
-.register-history__table :deep(.vxe-table--body-wrapper) {
-  overflow-x: auto;
-}
-
-.register-history__table :deep(.vxe-table--fixed-right-wrapper .vxe-body--column .vxe-cell) {
-  overflow: visible;
-  text-overflow: clip;
-}
-
-.register-history__table :deep(.vxe-toolbar) {
-  padding: 0 0 8px;
-  background: transparent;
-}
-
-.register-history__table :deep(.vxe-pager) {
-  padding-top: 12px;
-  font-size: 13px;
-  color: #4d6278;
-  background: transparent;
-}
-
-.register-history__table :deep(.vxe-pager .vxe-pager--wrapper) {
-  justify-content: space-between;
-}
-
-.register-history__table :deep(.vxe-pager .vxe-pager--btn),
-.register-history__table :deep(.vxe-pager .vxe-pager--num-btn),
-.register-history__table :deep(.vxe-pager .vxe-pager--jump-prev),
-.register-history__table :deep(.vxe-pager .vxe-pager--jump-next) {
-  min-width: 28px;
-  height: 28px;
-  color: #4d6278;
-  background: transparent;
-  border: 1px solid #dce3eb;
-  border-radius: 4px;
-}
-
-.register-history__table :deep(.vxe-pager .vxe-pager--num-btn.is--active) {
-  color: #fff;
-  background: #2a7de1;
-  border-color: #2a7de1;
-}
-
-.register-history__table :deep(.vxe-pager .vxe-pager--sizes .vxe-input) {
-  height: 28px;
-}
-
-.register-history__table :deep(.vxe-pager .vxe-pager--sizes .vxe-input--inner) {
-  font-size: 13px;
-  border: 1px solid #dce3eb;
-  border-radius: 4px;
+.register-history__time {
+  display: inline-block;
+  white-space: nowrap;
 }
 
 .register-history__actions {
   display: inline-flex;
   flex-wrap: nowrap;
+  gap: 0;
   align-items: center;
   white-space: nowrap;
 }
 
-.register-history-department-change__field {
-  display: grid;
-  grid-template-columns: 72px 1fr;
-  gap: 8px;
-  align-items: center;
-  margin-top: 12px;
-  font-size: 13px;
+.register-history__actions :deep(.el-button.is-link) {
+  height: auto;
+  padding: 0 4px;
+  line-height: 22px;
 }
 
-.register-history-department-change__field > span {
-  color: var(--el-text-color-secondary);
+.register-history-department-change {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.register-history-department-change__summary {
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #f5f9ff 0%, #eef4fc 100%);
+  border: 1px solid #e2ebf5;
+}
+
+.register-history-department-change__summary-title {
+  margin-bottom: 10px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #1a2b3c;
+  line-height: 1.3;
+}
+
+.register-history-department-change__summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 16px;
+}
+
+.register-history-department-change__summary-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.register-history-department-change__summary-item > span {
+  font-size: 12px;
+  color: #6b7c8f;
+}
+
+.register-history-department-change__summary-item > strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1a2b3c;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.register-history-department-change__form {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 12px 10px;
+  align-items: center;
+}
+
+.register-history-department-change__label {
+  font-size: 13px;
+  color: #5a6b7d;
+  line-height: 1.2;
+}
+
+.register-history-department-change__control {
+  width: 100%;
 }
 
 .register-history-department-change__hint {
-  margin: 12px 0 0;
+  margin: 0;
+  padding: 10px 12px;
   font-size: 12px;
-  line-height: 1.5;
-  color: var(--el-text-color-secondary);
+  line-height: 1.55;
+  color: #5a6b7d;
+  background: #f8fafc;
+  border-radius: 8px;
+  border: 1px solid #eef2f6;
 }
 
 .register-history-action-dialog__body {

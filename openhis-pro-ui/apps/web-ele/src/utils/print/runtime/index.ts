@@ -303,7 +303,21 @@ async function runPreview<TSource>(options: PrintOptions<TSource>): Promise<Prin
             };
           }
         : undefined,
-      onPrint: (copies, formPaperKind, tripleSpec, printerName, pageSelection) => {
+      onPrint: async (copies, formPaperKind, tripleSpec, printerName, pageSelection) => {
+        // 业务钩子：预览内正式打印前校验（如病案首页必填）；失败则保持预览窗
+        if (options.beforePreviewPrint) {
+          const allowed = await options.beforePreviewPrint();
+          if (!allowed) {
+            return {
+              ok: false,
+              traceId: ctx.traceId,
+              busNo: ctx.busNo,
+              scenarioCode: ctx.scenarioCode,
+              errorCode: PRINT_ERROR_CODE.USER_CANCELLED,
+              errorMessage: '已取消打印',
+            };
+          }
+        }
         const nextCopies = clampFormCopies(copies);
         const nextKind = formPaperKind
           ? normalizeInvFormPaperKind(formPaperKind)

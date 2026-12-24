@@ -1,7 +1,20 @@
 ﻿import type { Command } from '@hufe921/canvas-editor';
 
 import { headerHasHospitalTitleSlot, replaceHeaderHospitalTitle } from '#/emr-canvas/templates/canvas-kit';
+import { isDocumentStampMetadataKey } from '#/utils/emr/patient-metadata';
 import { resolvePrintHospitalName } from '#/utils/print/resolve-print-hospital-name';
+
+/**
+ * 会话落款域：live autoApply 不得覆盖正文已有值。
+ * 含接诊医生、就诊日期、签字日期（与套模板/复用 bake 路径分离）。
+ */
+function shouldPreserveExistingControlValue(conceptId: string): boolean {
+  return (
+    conceptId === 'doctorName' ||
+    conceptId === 'visitTime' ||
+    isDocumentStampMetadataKey(conceptId)
+  );
+}
 
 /** 院名：hospitalName / orgName 互填，空则用登录选院 */
 export function withHospitalMetadata(values: Record<string, string>): Record<string, string> {
@@ -35,6 +48,8 @@ function applyHospitalTitle(command: Command, hospital: string) {
 
 /**
  * 按 conceptId 把元数据写入正文控件，并把院名写入页眉标题。
+ * 落款时间 / 医生签字：即使 overwrite=true 也只填空槽，避免查看历史时盖成当天/当前登录人。
+ * （套模板/复用须先 strip 再 bake 进正文，不依赖此处强盖。）
  */
 export function applyMetadataValues(
   command: Command | null | undefined,
@@ -52,7 +67,7 @@ export function applyMetadataValues(
     .map(([conceptId, value]) => ({
       conceptId,
       value: String(value),
-      isOverwrite: overwrite,
+      isOverwrite: shouldPreserveExistingControlValue(conceptId) ? false : overwrite,
     }));
   if (payload.length) {
     command.executeSetControlValueList(payload);

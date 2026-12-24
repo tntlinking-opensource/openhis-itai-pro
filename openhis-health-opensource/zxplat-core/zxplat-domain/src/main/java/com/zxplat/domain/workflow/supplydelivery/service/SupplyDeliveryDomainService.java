@@ -4,6 +4,7 @@
  */
 package com.zxplat.domain.workflow.supplydelivery.service;
 
+import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.DispenseStatus;
 import com.zxplat.domain.share.enums.SupplyType;
@@ -13,12 +14,18 @@ import com.zxplat.domain.share.events.workflow.supplydelivery.SupplyDeliveryDele
 import com.zxplat.domain.workflow.supplydelivery.command.*;
 import com.zxplat.domain.workflow.supplydelivery.entity.SupplyDelivery;
 import com.zxplat.domain.workflow.supplydelivery.repository.SupplyDeliveryRepository;
+import com.zxplat.framework.core.application.exception.BusinessException;
+import com.zxplat.framework.core.application.util.StringUtils;
 import com.zxplat.framework.core.domain.event.IDomainEventPublisher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 供应发放写侧领域服务。
@@ -221,6 +228,79 @@ public class SupplyDeliveryDomainService {
                     delivery.getId(), delivery.getRequestId(), delivery.getOccurrenceTime()));
             }
         }
+    }
+
+    /**
+     * 已发药汇总 Delivery 补扫追溯码（仅空→有；**AS-IP-PHA-002 · IF-IPS-07**）。
+     *
+     * <p>按 {@code request_id} 定位已 COMPLETED 的 type 27 发放行，UPDATE {@code trace_no}；
+     * 已有码行跳过；不发布完成/创建事件（与护士站发放行 {@code assignTraceNoToCompletedDispense} 同族：只改码字段）。</p>
+     *
+     * @param cmd 补扫命令（供应行 id + 追溯码）
+     * @return 本轮实际由空变为有码的供应行主键列表（顺序与落库一致）
+     */
+    public List<Long> assignTraceNoToCompletedSummaryDeliveries(
+        AssignTraceNoToCompletedSummaryDeliveryCommand cmd
+    ) {
+        List<Long> assignedRequestIds = new ArrayList<>();
+        if (cmd == null) {
+            return assignedRequestIds;
+        }
+        List<AssignTraceNoToCompletedSummaryDeliveryCommand.Item> items = cmd.resolveItems();
+        // 收集待写供应行 id，一次 IN 查询
+        Set<Long> requestIds = new LinkedHashSet<>();
+        Map<Long, String> traceByRequestId = new HashMap<>();
+        for (AssignTraceNoToCompletedSummaryDeliveryCommand.Item item : items) {
+            if (item == null || item.getSupplyRequestId() == null) {
+                continue;
+            }
+            // 空白码不进入写集
+            if (StringUtils.isEmpty(item.getTraceNo())) {
+                continue;
+            }
+            requestIds.add(item.getSupplyRequestId());
+            traceByRequestId.put(item.getSupplyRequestId(), item.getTraceNo().trim());
+        }
+        // 无有效补扫行：直接返回
+        if (requestIds.isEmpty()) {
+            return assignedRequestIds;
+        }
+        List<SupplyDelivery> deliveries = repository.findByRequestIdIn(new ArrayList<>(requestIds));
+        Map<Long, SupplyDelivery> deliveryByRequestId = new HashMap<>();
+        for (SupplyDelivery delivery : deliveries) {
+            if (delivery == null || delivery.getRequestId() == null) {
+                continue;
+            }
+            // 同 request 多条时保留首条（汇总核发一请求一行 Delivery）
+            if (!deliveryByRequestId.containsKey(delivery.getRequestId())) {
+                deliveryByRequestId.put(delivery.getRequestId(), delivery);
+            }
+        }
+        List<SupplyDelivery> toSave = new ArrayList<>();
+        for (Long requestId : requestIds) {
+            SupplyDelivery delivery = deliveryByRequestId.get(requestId);
+            // 缺 Delivery：核发未落发放事实，拒绝静默跳过以免前端以为已补扫
+            if (delivery == null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.SUPPLY_DELIVERY_NOT_FOUND,
+                    "汇总发放记录不存在，请刷新后重试");
+            }
+            // 前置：须已发药汇总态
+            delivery.ensureTraceAssignableOnCompletedSummary();
+            String nextTraceNo = traceByRequestId.get(requestId);
+            // 已有码则跳过；空→有才入保存集
+            if (delivery.applyTraceNoOnlyIfEmpty(nextTraceNo)) {
+                toSave.add(delivery);
+                assignedRequestIds.add(requestId);
+            }
+        }
+        // 无变更：不落库
+        if (toSave.isEmpty()) {
+            return assignedRequestIds;
+        }
+        // 持久化：仅 trace_no 变更，不发领域事件
+        repository.saveAll(toSave);
+        return assignedRequestIds;
     }
 
     /**

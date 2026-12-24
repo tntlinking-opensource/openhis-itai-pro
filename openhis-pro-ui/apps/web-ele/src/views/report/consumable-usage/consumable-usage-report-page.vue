@@ -11,7 +11,7 @@ import type {
 import type { ApiOptionItem } from '#/types/api-response';
 import type { ReportPrintColumnDef, ReportPrintSummaryItem } from '#/utils/print/print-report-list';
 
-import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, toRef } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
@@ -21,13 +21,11 @@ import {
   ElDatePicker,
   ElFormItem,
   ElInput,
-  ElLoading,
   ElMessage,
   ElOption,
   ElRadioButton,
   ElRadioGroup,
   ElSelect,
-  ElSwitch,
   ElTableColumn,
   ElTag,
 } from 'element-plus';
@@ -39,7 +37,6 @@ import {
   EXPORT_TAB_SUMMARY,
   exportConsumableUsageReportApi,
   LINE_MERGE_MODE_BY_DEFINITION,
-  LINE_MERGE_MODE_LINE,
   loadConsumableUsageReportPageInitApi,
   pageConsumableUsageReportDetailApi,
   SOURCE_CODE_ALL,
@@ -57,6 +54,7 @@ import {
   getReportPrintColumnPreference,
   normalizeReportPrintScope,
 } from '#/utils/print/print-report-list';
+import { useAdaptiveLocationStoreFilter } from '#/composables/use-adaptive-location-store-filter';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import {
   isReportRefundBySignedFields,
@@ -100,6 +98,7 @@ interface QueryState {
   summaryDimension: string;
   sourceCode: string;
   locationId?: string;
+  locationStoreId?: string;
   exportTabCode: ConsumableUsageExportTab;
   feeNatureContractNo?: string;
   recordTypeCode?: string;
@@ -109,10 +108,6 @@ interface QueryState {
   patientKeyword: string;
   /** 患者=开立科室；领用=领用科室 */
   organizationId?: string;
-  /**
-   * 按患者维度合并（仅住院明细·患者使用源）：true → BY_DEFINITION。
-   */
-  mergeByPatientDefinition: boolean;
 }
 
 const props = defineProps<Props>();
@@ -127,11 +122,20 @@ const practitionerOptions = ref<ApiOptionItem[]>([]);
 const recordTypeOptions = ref<ApiOptionItem[]>([]);
 const summaryRows = ref<ConsumableUsageSummaryRowDto[]>([]);
 const detailRows = ref<ConsumableUsageDetailRowDto[]>([]);
-const total = ref(0);
+/** 明细条数（与汇总行数分离，避免切 Tab 后「共 0 条」却仍显示旧明细）。 */
+const detailTotal = ref(0);
+/** 汇总行数（仅汇总 Tab 工具条使用）。 */
+const summaryTotal = ref(0);
 const totalNetQuantity = ref<number | string>('');
 const purchaseNetTotalAmount = ref<number | string>('');
 const saleNetTotalAmount = ref<number | string>('');
 const tableScrollRef = ref<InstanceType<typeof ReportTableScroll> | null>(null);
+
+/**
+ * 查询序号：快速改筛/切 Tab 时丢弃过期回包，避免无关键字旧响应覆盖有关键字空结果，
+ * 或反过来把未筛选明细盖到已筛选条件上。
+ */
+let querySeq = 0;
 
 const queryParams = reactive<QueryState>({
   pageNo: 1,
@@ -146,8 +150,20 @@ const queryParams = reactive<QueryState>({
   deviceKeyword: '',
   patientKeyword: '',
   organizationId: undefined,
-  mergeByPatientDefinition: false,
 });
+
+const consumableStoreFilter = useAdaptiveLocationStoreFilter({
+  resolveParentLocationIds: () => {
+    const id = String(queryParams.locationId ?? '').trim();
+    return id ? [id] : [];
+  },
+  locationStoreIdRef: toRef(queryParams, 'locationStoreId'),
+});
+
+async function handleConsumableLocationChange() {
+  await consumableStoreFilter.reload();
+  handleQuery();
+}
 
 const pageTitle = computed(() =>
   props.scope === 'outpatient' ? '门诊耗材使用明细' : '住院耗材使用明细',
@@ -159,9 +175,11 @@ const defaultExportFileName = computed(() =>
 
 const isSummaryTab = computed(() => queryParams.exportTabCode === EXPORT_TAB_SUMMARY);
 
-/** 住院明细且开启按患者维度合并（科室领用源后端按 LINE 忽略）。 */
+/**
+ * 住院明细默认按患者就诊+品规合并（科室领用源后端按 LINE 忽略；无开关）。
+ */
 const isPatientDefinitionMerge = computed(
-  () => props.scope === 'inpatient' && !isSummaryTab.value && queryParams.mergeByPatientDefinition,
+  () => props.scope === 'inpatient' && !isSummaryTab.value,
 );
 
 const encounterNoLabel = computed(() => (props.scope === 'outpatient' ? '门诊号' : '住院号'));
@@ -219,7 +237,7 @@ const footerSummaryItems = computed(() => {
       },
     ];
   }
-  return [{ label: '明细行数', value: total.value }];
+  return [{ label: '明细行数', value: detailTotal.value }];
 });
 
 /** 汇总 Tab 仅「品规」维展示进/售单价。 */
@@ -281,6 +299,7 @@ const printColumnCatalog = computed<ReportPrintColumnDef[]>(() => {
       widthWeight: 1.2,
     },
     { field: 'locationName', title: '耗材房', align: 'center', widthWeight: 1.4 },
+    { field: 'locationStoreName', title: '货位', align: 'center', widthWeight: 0.9 },
   );
   if (!isPatientDefinitionMerge.value) {
     cols.push({
@@ -431,7 +450,7 @@ const { printFieldDialogRef, printSubmitting, handleOpenPrintFields, handlePrint
     hasPrintableData: () =>
       isSummaryTab.value
         ? summaryRows.value.length > 0
-        : total.value > 0 || detailRows.value.length > 0,
+        : detailTotal.value > 0 || detailRows.value.length > 0,
   });
 
 const { run: runInit, loading: initLoading } = useRequest(
@@ -475,31 +494,41 @@ const { run: runInit, loading: initLoading } = useRequest(
 );
 
 const { run: runSummarize, loading: summarizeLoading } = useRequest(
-  (body) => summarizeConsumableUsageReportApi(props.scope, body),
+  (body: Parameters<typeof summarizeConsumableUsageReportApi>[1], seq: number) =>
+    summarizeConsumableUsageReportApi(props.scope, body).then((data) => ({ data, seq })),
   {
     manual: true,
-    onSuccess: (data) => {
-      summaryRows.value = data?.rows ?? [];
-      totalNetQuantity.value = data?.totalNetQuantity ?? '';
+    onSuccess: (payload) => {
+      // 过期汇总回包：不改当前表，防止盖住更新后的筛选结果
+      if (payload.seq !== querySeq) {
+        return;
+      }
+      summaryRows.value = payload.data?.rows ?? [];
+      totalNetQuantity.value = payload.data?.totalNetQuantity ?? '';
       // Type B：进价列角=当次汇总行净进价加总
       purchaseNetTotalAmount.value = sumReportPurchaseCornerFromRows(
         summaryRows.value as Array<Record<string, unknown>>,
         'purchaseNetAmount',
       );
-      saleNetTotalAmount.value = data?.saleNetTotalAmount ?? '';
-      total.value = summaryRows.value.length;
+      saleNetTotalAmount.value = payload.data?.saleNetTotalAmount ?? '';
+      summaryTotal.value = summaryRows.value.length;
     },
   },
 );
 
 const { run: runPageDetail, loading: detailLoading } = useRequest(
-  (body) => pageConsumableUsageReportDetailApi(props.scope, body),
+  (body: Parameters<typeof pageConsumableUsageReportDetailApi>[1], seq: number) =>
+    pageConsumableUsageReportDetailApi(props.scope, body).then((data) => ({ data, seq })),
   {
     manual: true,
-    onSuccess: (data) => {
-      detailRows.value = data?.records ?? [];
-      total.value = Number(data?.total ?? 0);
-      // 明细分页不返回合计；页脚数量用 total，金额/数量合计置空避免误导
+    onSuccess: (payload) => {
+      // 过期明细回包：丢弃，避免无关键字旧页覆盖「关键字无命中」的空表
+      if (payload.seq !== querySeq) {
+        return;
+      }
+      detailRows.value = payload.data?.records ?? [];
+      detailTotal.value = Number(payload.data?.total ?? 0);
+      // 明细分页不返回合计；页脚数量用 detailTotal，金额/数量合计置空避免误导
       totalNetQuantity.value = '';
       purchaseNetTotalAmount.value = '';
       saleNetTotalAmount.value = '';
@@ -522,29 +551,16 @@ const { run: runExport, loading: exportLoading } = useRequest(
   },
 );
 
-const tableLoading = computed(() => {
-  // 开合并时用全屏 ElLoading，表格 loading 关掉，避免双圈
-  if (mergeFullscreenBusy.value) {
-    return false;
-  }
-  return (
+const tableLoading = computed(
+  () =>
     initLoading.value ||
     summarizeLoading.value ||
     detailLoading.value ||
-    printSubmitting.value ||
-    mergeQueryBusy.value
-  );
-});
-
-/** 按钮/开关忙态（含全屏合并查询）。 */
-const queryActionBusy = computed(
-  () => mergeFullscreenBusy.value || mergeQueryBusy.value || tableLoading.value,
+    printSubmitting.value,
 );
 
-/** 切换合并时先占住 loading，避免后端慢查询时界面像卡死。 */
-const mergeQueryBusy = ref(false);
-/** 开合并全屏 loading 中（与表格 loading 互斥）。 */
-const mergeFullscreenBusy = ref(false);
+/** 按钮忙态（查询/导出禁用）。 */
+const queryActionBusy = computed(() => tableLoading.value);
 
 /** 下拉选项转为 ElSelect 结构。 */
 function toSelectOptions(items: ApiOptionItem[]) {
@@ -678,6 +694,9 @@ function buildFilterPayload() {
     dateTo,
     sourceCode: queryParams.sourceCode || SOURCE_CODE_PATIENT_DISPENSE,
     locationId: preserveApiIdForRequest(queryParams.locationId),
+    locationStoreId: consumableStoreFilter.visible.value
+      ? consumableStoreFilter.preserveForRequest()
+      : undefined,
     feeNatureContractNo: queryParams.feeNatureContractNo || undefined,
     recordTypeCode:
       queryParams.recordTypeCode ||
@@ -692,15 +711,32 @@ function buildFilterPayload() {
   };
 }
 
-/** 住院明细组装 lineMergeMode；门诊/汇总不传。 */
+/** 住院明细默认 BY_DEFINITION；门诊/汇总不传。 */
 function resolveLineMergeModeForRequest(): string | undefined {
   if (props.scope !== 'inpatient' || isSummaryTab.value) {
     return undefined;
   }
-  if (queryParams.mergeByPatientDefinition) {
-    return LINE_MERGE_MODE_BY_DEFINITION;
+  return LINE_MERGE_MODE_BY_DEFINITION;
+}
+
+/**
+ * 查询开始时清空当前 Tab 结果，避免加载中仍展示上一筛选项下的旧行
+ * （例如耗材关键字无命中时仍看到其它品名）。
+ */
+function clearCurrentTabRows() {
+  if (isSummaryTab.value) {
+    summaryRows.value = [];
+    summaryTotal.value = 0;
+    totalNetQuantity.value = '';
+    purchaseNetTotalAmount.value = '';
+    saleNetTotalAmount.value = '';
+    return;
   }
-  return LINE_MERGE_MODE_LINE;
+  detailRows.value = [];
+  detailTotal.value = 0;
+  totalNetQuantity.value = '';
+  purchaseNetTotalAmount.value = '';
+  saleNetTotalAmount.value = '';
 }
 
 /** 拉取当前 Tab 数据。 */
@@ -709,17 +745,26 @@ async function getList() {
   if (!filters) {
     return;
   }
+  const seq = ++querySeq;
+  // Pre：先清空当前 Tab，保证「无命中」不会短暂/永久残留旧明细
+  clearCurrentTabRows();
   if (isSummaryTab.value) {
-    await runSummarize({
-      ...filters,
-      summaryDimension: queryParams.summaryDimension || SUMMARY_DIMENSION_LOCATION,
-    });
+    await runSummarize(
+      {
+        ...filters,
+        summaryDimension: queryParams.summaryDimension || SUMMARY_DIMENSION_LOCATION,
+      },
+      seq,
+    );
   } else {
-    await runPageDetail({
-      ...filters,
-      pageNo: queryParams.pageNo,
-      pageSize: queryParams.pageSize,
-    });
+    await runPageDetail(
+      {
+        ...filters,
+        pageNo: queryParams.pageNo,
+        pageSize: queryParams.pageSize,
+      },
+      seq,
+    );
   }
   await nextTick();
   tableScrollRef.value?.updateTableHeight();
@@ -744,34 +789,6 @@ function handleSourceChange() {
 function handleQuery() {
   queryParams.pageNo = 1;
   void getList();
-}
-
-/**
- * 切换「按患者维度合并」后立即查询。
- * 开合并时额外全屏 loading，避免慢查询时像卡死。
- */
-async function handleMergeByPatientChange(enabled: string | number | boolean) {
-  queryParams.pageNo = 1;
-  mergeQueryBusy.value = true;
-  const mergeOn = enabled === true;
-  let fullscreenLoading: ReturnType<typeof ElLoading.service> | undefined;
-  if (mergeOn) {
-    mergeFullscreenBusy.value = true;
-    fullscreenLoading = ElLoading.service({
-      lock: true,
-      text: '按患者维度合并查询中，请稍候…',
-      background: 'rgba(0, 0, 0, 0.25)',
-    });
-  }
-  // 先让 loading 画出一帧，再发请求
-  await nextTick();
-  try {
-    await getList();
-  } finally {
-    mergeQueryBusy.value = false;
-    mergeFullscreenBusy.value = false;
-    fullscreenLoading?.close();
-  }
 }
 
 /** 切换汇总/明细 Tab 后立即查询。 */
@@ -822,6 +839,7 @@ async function handleReset() {
     sourceCodeOptions.value[0]?.value ?? SOURCE_CODE_PATIENT_DISPENSE,
   );
   queryParams.locationId = undefined;
+  consumableStoreFilter.clear();
   queryParams.feeNatureContractNo = undefined;
   queryParams.recordTypeCode = undefined;
   queryParams.deviceCategoryCodes = [];
@@ -829,7 +847,6 @@ async function handleReset() {
   queryParams.deviceKeyword = '';
   queryParams.patientKeyword = '';
   queryParams.organizationId = undefined;
-  queryParams.mergeByPatientDefinition = false;
   queryParams.exportTabCode = EXPORT_TAB_DETAIL;
   await runInit();
   void getList();
@@ -868,6 +885,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="businessDateRange"
                 type="datetimerange"
+                unlink-panels
                 value-format="YYYY-MM-DD HH:mm:ss"
                 format="YYYY-MM-DD HH:mm:ss"
                 range-separator="至"
@@ -934,13 +952,30 @@ onMounted(async () => {
                 filterable
                 placeholder="全部"
                 :class="REPORT_QUERY_CONTROL"
-                @change="handleQuery"
+                @change="handleConsumableLocationChange"
               >
                 <ElOption
                   v-for="item in toSelectOptions(locationOptions)"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem v-if="consumableStoreFilter.visible.value" label="货位">
+              <ElSelect
+                v-model="queryParams.locationStoreId"
+                clearable
+                filterable
+                placeholder="全部"
+                :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+              >
+                <ElOption
+                  v-for="item in consumableStoreFilter.locationStoreOptions.value"
+                  :key="String(item.value)"
+                  :label="item.label"
+                  :value="String(item.value)"
                 />
               </ElSelect>
             </ElFormItem>
@@ -1032,22 +1067,7 @@ onMounted(async () => {
                 />
               </ElSelect>
             </ElFormItem>
-            <!-- 占查询区栅格空位；长文案放 content，避免 88px label 竖排 -->
-            <ElFormItem
-              v-if="scope === 'inpatient' && !isSummaryTab"
-              label-width="0"
-              class="report-list-page__query-switch-item"
-            >
-              <div class="report-list-page__query-switch">
-                <span>按患者维度合并</span>
-                <ElSwitch
-                  v-model="queryParams.mergeByPatientDefinition"
-                  :disabled="queryActionBusy"
-                  @change="handleMergeByPatientChange"
-                />
-              </div>
-            </ElFormItem>
-          </template>
+                      </template>
           <template #actions>
             <ElButton type="primary" :icon="Search" :loading="queryActionBusy" @click="handleQuery">
               搜索
@@ -1062,7 +1082,7 @@ onMounted(async () => {
       <template #toolbar>
         <ReportListToolbar
           :title="`${pageTitle} · ${isSummaryTab ? '汇总' : '明细'}`"
-          :total="isSummaryTab ? summaryRows.length : total"
+          :total="isSummaryTab ? summaryTotal : detailTotal"
         >
           <template #actions>
             <ElRadioGroup v-model="queryParams.exportTabCode" @change="handleTabChange">
@@ -1285,6 +1305,14 @@ onMounted(async () => {
                 show-overflow-tooltip
               />
               <ElTableColumn
+                prop="locationStoreName"
+                label="货位"
+                min-width="96"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              />
+              <ElTableColumn
                 v-if="!isPatientDefinitionMerge"
                 prop="statusOrTypeEnum_enumText"
                 label="状态/类型"
@@ -1390,7 +1418,7 @@ onMounted(async () => {
           :summary-items="footerSummaryItems"
           :current-page="queryParams.pageNo"
           :page-size="isSummaryTab ? Math.max(summaryRows.length, 1) : queryParams.pageSize"
-          :total="isSummaryTab ? summaryRows.length : total"
+          :total="isSummaryTab ? summaryTotal : detailTotal"
           :layout="isSummaryTab ? 'total' : 'sizes, prev, pager, next, jumper'"
           @size-change="handlePageSizeChange"
           @current-change="handleCurrentPageChange"

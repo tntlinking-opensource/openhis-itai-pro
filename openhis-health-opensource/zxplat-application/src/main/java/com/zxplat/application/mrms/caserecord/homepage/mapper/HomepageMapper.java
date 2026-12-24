@@ -12,7 +12,6 @@ import com.zxplat.application.mrms.caserecord.homepage.dto.IcuLineDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.ProcedureLineDto;
 import com.zxplat.application.mrms.caserecord.homepage.request.SaveHomepageRequest;
 import com.zxplat.application.shared.diagnosis.EncounterDiagnosisSourceHintResolver;
-import com.zxplat.domain.clinical.conditiondefinition.queries.model.ClinicalDiagnosisPresentationQueryModel;
 import com.zxplat.domain.clinical.conditiondefinition.service.ConditionDefinitionQueryService;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecordHomepage;
 import com.zxplat.domain.mrms.caserecord.entity.HomepageBld;
@@ -20,7 +19,6 @@ import com.zxplat.domain.mrms.caserecord.entity.HomepageDiagnosis;
 import com.zxplat.domain.mrms.caserecord.entity.HomepageIcu;
 import com.zxplat.domain.mrms.caserecord.entity.HomepageProcedure;
 import com.zxplat.domain.mrms.caserecord.command.HomepageSaveCommand;
-import com.zxplat.domain.share.constants.DoctorStationDiagnosisConstants;
 import com.zxplat.domain.share.utils.FieldSourcesJsonUtil;
 import com.zxplat.domain.share.utils.HomepageRegionCodesTextUtil;
 import lombok.RequiredArgsConstructor;
@@ -290,6 +288,8 @@ public class HomepageMapper {
         command.setProcedures(toProcedureEntities(request.getProcedures()));
         command.setIcus(toIcuEntities(request.getIcus()));
         command.setBlds(toBldEntities(request.getBlds()));
+        // 脏字段透传：供保存后人口学回写主档（未脏不挤款台已填）
+        command.setDirtyFields(request.getDirtyFields());
         return command;
     }
 
@@ -391,8 +391,6 @@ public class HomepageMapper {
                 storedCodes.add(code.trim());
             }
         }
-        Map<String, ClinicalDiagnosisPresentationQueryModel> presentationByCode =
-                conditionDefinitionQueryService.mapClinicalPresentationByStoredCodes(storedCodes, sourceHints);
         Map<String, String> catalogSourceByCode =
                 conditionDefinitionQueryService.mapCatalogSourceByConditionCodes(storedCodes);
         // 按库表顺序回显诊断行（含 id 供前端编辑；扩列含病情/确诊/医生/上传）
@@ -403,41 +401,9 @@ public class HomepageMapper {
             dto.setSortNo(row.getSortNo());
             String storedCode = row.getDiagCode();
             String storedName = row.getDiagName();
-            ClinicalDiagnosisPresentationQueryModel presentation = null;
-            if (storedCode != null && !storedCode.isBlank()) {
-                presentation = presentationByCode.get(storedCode.trim());
-            }
-            // 首页仅「诊断名称/编码」一列口径：有国临绑码优先回显国临；否则回显落库码/名（中医、未对照西医医保均不置空）
-            if (presentation != null) {
-                String clinicCode = presentation.getClinicCode();
-                String clinicName = presentation.getClinicName();
-                if (clinicCode != null && !clinicCode.isBlank()) {
-                    dto.setDiagCode(clinicCode);
-                    if (clinicName != null && !clinicName.isBlank()) {
-                        dto.setDiagName(clinicName);
-                    } else {
-                        dto.setDiagName(storedName);
-                    }
-                } else if (DoctorStationDiagnosisConstants.DIAGNOSIS_KIND_TAG_TCM.equals(
-                        presentation.getDiagnosisKind())
-                        && presentation.getYbCode() != null
-                        && !presentation.getYbCode().isBlank()) {
-                    // 中医：目录码/名正常落主列
-                    dto.setDiagCode(presentation.getYbCode());
-                    if (presentation.getYbName() != null && !presentation.getYbName().isBlank()) {
-                        dto.setDiagName(presentation.getYbName());
-                    } else {
-                        dto.setDiagName(storedName);
-                    }
-                } else {
-                    // 西医医保无国临绑码：首页无医保列，仍展示落库码便于改选，禁止置空
-                    dto.setDiagCode(storedCode);
-                    dto.setDiagName(storedName);
-                }
-            } else {
-                dto.setDiagCode(storedCode);
-                dto.setDiagName(storedName);
-            }
+            // 回显落库原码原名（带入已按目录直出；禁止再映射国临造成同码叠影，BR-MRMS-HP-DIAG-002）
+            dto.setDiagCode(storedCode);
+            dto.setDiagName(storedName);
             dto.setSourceEnum(this.resolveDiagSource(storedCode, sourceHints, catalogSourceByCode));
             dto.setAdmCondCode(row.getAdmCondCode());
             dto.setOutIllStatusCode(row.getOutIllStatusCode());

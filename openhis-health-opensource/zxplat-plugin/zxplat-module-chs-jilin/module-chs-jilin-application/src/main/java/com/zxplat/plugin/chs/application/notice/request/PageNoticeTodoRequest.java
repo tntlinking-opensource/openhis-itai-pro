@@ -6,6 +6,8 @@ package com.zxplat.plugin.chs.application.notice.request;
 
 import lombok.Data;
 
+import java.util.List;
+
 /**
  * 催办待办分页请求（IF-CHS-CAT-005-R-04）。
  */
@@ -19,4 +21,6 @@ public class PageNoticeTodoRequest {
     private String todoType;
     /** 待办状态；空时领域默认 OPEN。 */
     private String status;
+    /** 生效日多选过滤（yyyy-MM-dd）；空表示不限。 */
+    private List<String> effectiveDates;
 }

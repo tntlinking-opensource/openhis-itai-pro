@@ -15,6 +15,11 @@ export function displayBenefitDash(value: null | number | string | undefined): s
   return text || '—';
 }
 
+/** 5205 字段是否有可展示内容（空则整项不渲染，不显示 —） */
+export function hasBenefitText(value: null | number | string | undefined): boolean {
+  return String(value ?? '').trim().length > 0;
+}
+
 export function formatBenefitBalc(value: null | number | string | undefined): string {
   if (value === undefined || value === null || value === '') {
     return '—';
@@ -93,4 +98,41 @@ export function benefitAreaAlertType(areaKind?: string): 'error' | 'info' | 'suc
     return 'success';
   }
   return 'info';
+}
+
+/** 5205 数量：去掉多余尾零，避免 1.0000 */
+export function formatOpspDrugCnt(value: null | number | string | undefined): string {
+  if (value === undefined || value === null || value === '') {
+    return '—';
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    return displayBenefitDash(value);
+  }
+  return String(n);
+}
+
+/** 5205 单价/金额：有数则 ¥ 两位，否则 — */
+export function formatOpspDrugMoney(value: null | number | string | undefined): string {
+  if (value === undefined || value === null || value === '') {
+    return '—';
+  }
+  const n = Number(value);
+  if (!Number.isFinite(n)) {
+    return displayBenefitDash(value);
+  }
+  return formatMoneyYuanWithSymbol(n);
+}
+
+/** 数量+单位并排展示 */
+export function formatOpspDrugCntWithUnit(
+  cnt: null | number | string | undefined,
+  unt?: null | string,
+): string {
+  const qty = formatOpspDrugCnt(cnt);
+  if (qty === '—') {
+    return '—';
+  }
+  const unit = String(unt ?? '').trim();
+  return unit ? `${qty} ${unit}` : qty;
 }

@@ -6,7 +6,7 @@
 >
 > **页面边界**：独立查询页——多条件筛选 → **按就诊分组**展示明细与金额 → **分页** → **导出**；**只读**；**纯查询**，不提供跳转收费/退费/就诊详情。（目标态挂报表中心，见迁移声明。）
 >
-> **编码**：AS-OP-FIN-005 · **版本**：v1.11 · **日期**：2026-10-06（迁移声明 2026-07-21）
+> **编码**：AS-OP-FIN-005 · **版本**：v1.21 · **日期**：2026-12-05（迁移声明 2026-07-21）
 
 ---
 
@@ -64,7 +64,7 @@
 | **售价总价** | 向患者计费行额 | ChargeItem **`total_price`**；退费取负 |
 | **实收金额** | 该明细折后实收净额 | **`discount_amount`（折后应收）**；缺失回退 **`total_price`**；退费链路取负（**BR-OP-FDT-012**） |
 | **原价**（API 兼容） | 项目定价基准 | ChargeItem **`base_amount`** |
-| **优惠金额** | 相对售价总价的减免 | 优先 **`system_discount_price`（写路径优惠差额）**；否则 **`|total_price| − |discount_amount|`**（≤0 为 0）。**禁止**用空/0 的 `base_amount` 当被减数（收银折扣后 `total_price` 仍为原价、`discount_amount` 为折后） |
+| **优惠金额**（行级） | 相对售价总价的减免（折率路径） | 优先 **`system_discount_price`（写路径优惠差额）**；否则 **`|total_price| − |discount_amount|`**（≤0 为 0）。**禁止**用空/0 的 `base_amount` 当被减数。**金额/抹零路径行级为 0**（行价不改、**禁止摊行**，见 **AS-OP-FIN-002 · BR-OPC-029**）；整笔优惠只进就诊小计/全局页脚 |
 | **应收金额**（API 兼容） | 折扣后应向患者收取的项目金额 | **`discount_amount`**；缺失时回退 **`total_price`** |
 | **折后金额** | 与应收同锚 | **`COALESCE(discount_amount, total_price)`**；**禁止**把优惠差额 `system_discount_price` 当成折后价 |
 | **单价**（API 兼容） | 账单单价（同售价单价） | **`unit_price`** 原样 |
@@ -78,9 +78,9 @@
 
 | 合计层级 | 口径 |
 | --- | --- |
-| **就诊小计** | 块内各明细行对上述金额列 **代数求和**（已含退单负号） |
-| **全局合计** | 当前查询命中全集（**非仅当前页**）的同列求和；随 IF-OP-FDT-02 一并返回 **`summary`** |
-| **统计与展示解耦** | 行级 **单价 / 原价** 不因合计为 0 而改写；合计仅汇总金额列 |
+| **就诊小计** | 块内售价等列按行代数求和；**优惠合计**按块内 payment **已解析优惠**（优先 Σ **DISCOUNT** 旁证，否则头 `cashier_discount_amount`）按 `paymentId` 去重加总（退费取负）；**实收合计**=售价合计−优惠合计。金额/抹零**禁止**把优惠摊到明细行后再加总 |
+| **全局合计** | 售价：命中全集链路加总；**优惠**：命中全集同上「已解析优惠」按 `paymentId` 去重加总（`ChargeItemQueryService#summarizeOutpatientFeeDetailCashierDiscountFromPreloadedScope`；上下文由 `PaymentReconciliationQueryService#resolvePaymentCashierDiscountAbs` 写入）；**实收**=售价−优惠；与日结 **BR-OP-DCL-031** 同向；随 IF-OP-FDT-02 一并返回 **`summary`** |
+| **统计与展示解耦** | 行级 **单价 / 原价** 不因合计为 0 而改写；抹零优惠只出现在小计/页脚，不改行价 |
 
 ### 1.4 本期范围与非目标
 
@@ -116,13 +116,13 @@
 | **BR-OP-FDT-009** | **`tradeDirection`** Tab：`CHARGE` / `REFUND` / `ALL` | 02、03 |
 | **BR-OP-FDT-010** | 行级金额列遵循 **§1.3.1** 与 **BR-CHG-QRY-003** | 02、03 |
 | **BR-OP-FDT-011** | 医保金额从 **`PaymentYbSettlement` + CHS 凭证**分摊；**禁止**从 `PaymentRecDetail.pay_enum` 推断医保 | 02、03 |
-| **BR-OP-FDT-012** | 退费链路明细：金额列（行金额/实收/医保/自费/折后等）**负号展示**；原单保持正号 | 02、03 |
+| **BR-OP-FDT-012** | 退费链路明细：金额列（行金额/实收/医保/自费/折后等）**负号展示**；原单保持正号。**非退费 payment（`status≠REFUNDED`）里落库即负的冲销行（`total_price<0`，如住院取消执行）保持负号，禁止取绝对值后当正数加总**（行金额/实收/医保/自费同此，对齐汇总 `applyPaymentSign`） | 02、03 |
 | **BR-OP-FDT-013** | 分页 **按就诊块**，默认 pageSize=**10**；返回 **`summary` 为全量合计** | 02 |
 | **BR-OP-FDT-014** | 块内明细按 **`bill_date` 倒序**；块间按块内最新 **`bill_date` 倒序** | 02、03 |
 | **BR-OP-FDT-015** | 每条明细须可解析产品展示锚点（`product_table/product_id`；挂号费可回落 `service_table=adm_healthcare_service` + `service_id`）与 **`category_code`**；否则 **整次查询失败** | 02、03 |
-| **BR-OP-FDT-016** | 导出与 IF-02 **同筛选、同口径、同排序**；不分页或按实现上限全量导出 | 03 |
+| **BR-OP-FDT-016** | 导出与 IF-02 **同筛选、同口径、同排序**；不分页或按实现上限全量导出。全量扫描翻页复制 Query 时**必须**保留 Loader 写入的 {@code allowedChargeItemStatusCodes}（`SETTLED`∪`REFUNDING`∪`REFUNDED`）；丢失则域层回落仅 `SETTLED`，导出行少退费冲减而末行合计仍含退费，行加总与合计必然对不上 | 03 |
 | **BR-OP-FDT-017** | 细分类（`fin_type_code`）解析与日结交账口径一致：`DailySettlementFinTypeAmountLoader#mapFinTypeCodeByChargeItemId`；**仅**锚 `charge_item.definition_id` 历史定价行 `type_code`（挂号/号源强制诊察费 `1012`）；**禁止**回落当前目录定价行。硬筛轻量投影**可不含** `unit_price`（性能）；`definition_id` 缺失或锚点无法解析 → **整次查询失败**。单价/总额完整性由落库创建路径与金额展示 IF 保证，**禁止**因投影未选单价误报脏数据 | 02、03 |
-| **BR-OP-FDT-018** | 已配置 ACTIVE `cus_charge_discount_config` 时，报表中心明细 Tab/导出展示 **优惠金额、实收金额**；优惠/折后/实收计算见 **§1.3.1**。与收费页相同：配没配有效折扣内容即显隐依据 | 01～03 |
+| **BR-OP-FDT-018** | 已配置 ACTIVE `cus_charge_discount_config` 时，报表中心明细 Tab/导出展示折扣相关列；折率路径行级优惠见 **§1.3.1**；**页面**金额/抹零**禁止摊行**，整笔优惠仅就诊小计/全局页脚按 payment **已解析优惠**去重加总——**优先 Σ `pay_enum=DISCOUNT` 旁证，否则回落头 `cashier_discount_amount`**（与日结 **BR-OP-DCL-031**、退费 **BR-REF-026** 同口径；对齐 **BR-OPC-029**）；实收页脚=售价−优惠。**导出**：末行合计抄该页脚；支付头相对行折率的差额按**就诊**追加项目名「优惠抹零」独立行（售价 0、优惠=差额、实收=−差额），**禁止**把抹零怼进诊查费等普通项目行。配没配有效折扣内容即显隐依据 | 01～03 |
 
 ---
 
@@ -257,6 +257,16 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.21 | 2026-12-05 | **BR-OP-FDT-018**：导出支付头抹零按就诊拆「优惠抹零」独立行（禁止怼进诊查费等普通项目）；代码先行回写 |
+| v1.20 | 2026-12-05 | **BR-OP-FDT-018**：导出明细售价/优惠/实收须拨齐使 Excel Σ=末行合计（支付头抹零差额挂末条；页面仍不摊行）；禁止只对齐售价一列；代码先行回写 |
+| v1.19 | 2026-12-05 | **BR-OP-FDT-016**：导出全量扫描 `copyPageQuery` 必须抄状态白名单，禁止丢 `REFUNDING`/`REFUNDED` 导致行加总≠合计；导出售价长尾对齐 `sumThenSettle`；代码先行回写 |
+| v1.18 | 2026-12-04 | **BR-OP-FDT-018**：导出末行抄页面页脚优惠/实收（不摊行）；代码先行回写 |
+| v1.17 | 2026-12-04 | **BR-OP-FDT-018**：导出回退仅售价长尾对齐（对齐 AS-RPT-008 v1.30；去掉页脚拨行）；代码先行回写 |
+| v1.16 | 2026-12-04 | **BR-OP-FDT-018**：明确页面不摊行 vs 导出 Σ 明细=页脚（对齐 AS-RPT-008 v1.29）；代码先行回写 |
+| v1.15 | 2026-12-04 | IF-OP-FDT-03 导出末行追加与页面页脚同口径合计（售价/优惠/实收复用 `buildGlobalSummary`）；与日结/医保费用明细三方对账；代码先行回写 |
+| v1.14 | 2026-12-04 | **BR-OP-FDT-018** / §1.3.2：页脚优惠与日结同口径——优先 Σ DISCOUNT 旁证再回落支付头；修复退费单头优惠空导致实收少冲；代码先行回写 |
+| v1.13 | 2026-12-04 | **BR-OP-FDT-012**：非退费 payment 里落库即负的冲销行（`total_price<0`）金额列保持负号，禁止取绝对值后正向加总（修复住院取消执行后明细金额偏大）；代码先行回写 |
+| v1.12 | 2026-11-02 | **BR-OP-FDT-018** / §1.3.1～1.3.2：金额/抹零优惠不摊行；就诊小计与全局页脚优惠=支付头 `cashier_discount_amount` 按 paymentId 去重；实收=售价−优惠；代码先行回写 |
 | v1.11 | 2026-10-06 | **BR-OP-FDT-018**：优惠/实收列显隐只认是否已配置 ACTIVE 折扣内容 |
 | v1.10 | 2026-10-06 | **BR-OP-FDT-018** / §1.3.1：优惠=`|total_price|−|折后应收|`（优先 `system_discount_price` 差额）；实收/折后=`discount_amount`；已配置有效折扣时报表展示优惠/实收列 |
 | v1.9 | 2026-08-24 | **BR-OP-FDT-002**：白名单增 `REFUNDING`（退费中仍计已收，与日结 static 对账；避免 SUCCESS 快照挂退费中行被静默丢弃） |

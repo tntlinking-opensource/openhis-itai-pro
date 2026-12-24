@@ -206,11 +206,13 @@ public class ServiceCatalogImportTemplateBuilder {
         sheet.createRow(6).createCell(0).setCellValue(
             "价格说明：成本价可选；零售价必填；若填写最高零售价，须不低于零售价");
         sheet.createRow(10).createCell(0).setCellValue("FAQ：下拉列只选中文名称，不要手填系统编码");
-        sheet.createRow(11).createCell(0).setCellValue("FAQ：零售价单位是「元/一个销售计价单位」");
-        sheet.createRow(12).createCell(0).setCellValue("FAQ：诊疗名称以 [示例] 开头的行导入时会自动跳过");
-        sheet.createRow(13).createCell(0).setCellValue("FAQ：导入失败可下载「错误标注表」对照修改后整文件重传");
-        sheet.createRow(14).createCell(0).setCellValue("FAQ：勿改第 1～2 行表头（分组与字段名），否则需重新下载模板");
-        sheet.createRow(15).createCell(0).setCellValue("FAQ：诊疗编号、拼音/五笔码由系统生成；导入成功后状态为已启用");
+        sheet.createRow(11).createCell(0).setCellValue(
+            "FAQ：目录分类填大类（如检验/检查/护理项目），业务类型填细类（如下拉中的护理常规/CT 等）；两列都从当前字典现取");
+        sheet.createRow(12).createCell(0).setCellValue("FAQ：零售价单位是「元/一个销售计价单位」");
+        sheet.createRow(13).createCell(0).setCellValue("FAQ：诊疗名称以 [示例] 开头的行导入时会自动跳过");
+        sheet.createRow(14).createCell(0).setCellValue("FAQ：导入失败可下载「错误标注表」对照修改后整文件重传");
+        sheet.createRow(15).createCell(0).setCellValue("FAQ：勿改第 1～2 行表头（分组与字段名），否则需重新下载模板");
+        sheet.createRow(16).createCell(0).setCellValue("FAQ：诊疗编号、拼音/五笔码由系统生成；导入成功后状态为已启用");
         sheet.setColumnWidth(0, 16000);
     }
 
@@ -270,12 +272,14 @@ public class ServiceCatalogImportTemplateBuilder {
     }
 
     /**
-     * 示例行：血常规。
+     * 示例行：血常规（目录分类=大类「检验」，业务类型=细类「检验」）。
      */
     private String[] exampleBloodRoutineValues() {
         String[] values = new String[ServiceCatalogImportConstants.COLUMN_HEADERS.length];
         values[0] = "[示例]血常规";
+        // 目录分类：大类
         values[1] = "检验";
+        // 业务类型：细类（与大类可同名；护理类应填护理常规等细码）
         values[2] = "检验";
         values[3] = "次";
         values[4] = "检验费";
@@ -288,13 +292,14 @@ public class ServiceCatalogImportTemplateBuilder {
     }
 
     /**
-     * 示例行：胸部 CT。
+     * 示例行：胸部 CT（目录分类=大类「检查」，业务类型优先细类「CT」若字典有，否则「检查」）。
      */
     private String[] exampleChestCtValues() {
         String[] values = new String[ServiceCatalogImportConstants.COLUMN_HEADERS.length];
         values[0] = "[示例]胸部CT";
         values[1] = "检查";
-        values[2] = "检查";
+        // 博德等现场业务类型常有 CT；无该码时导入示例行会被跳过（名称以 [示例] 开头）
+        values[2] = this.resolveExampleActivityTypeLabel("CT", "检查");
         values[3] = "次";
         values[4] = "检查费";
         values[5] = "80";
@@ -303,6 +308,26 @@ public class ServiceCatalogImportTemplateBuilder {
         values[8] = "是";
         values[15] = "胸部 CT 平扫示例";
         return values;
+    }
+
+    /**
+     * 示例行业务类型：优先用字典现有 label，避免写死已下线码。
+     *
+     * @param preferredLabel 优先展示名
+     * @param fallbackLabel  回落展示名
+     * @return 可用的业务类型文案
+     */
+    private String resolveExampleActivityTypeLabel(String preferredLabel, String fallbackLabel) {
+        List<String> labels =
+            terminologyIndex.labelsFor(ServiceCatalogImportTerminologyIndex.DICT_ACTIVITY_TYPE);
+        if (labels != null) {
+            for (String label : labels) {
+                if (preferredLabel.equals(label)) {
+                    return preferredLabel;
+                }
+            }
+        }
+        return fallbackLabel;
     }
 
     /**

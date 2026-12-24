@@ -1,6 +1,6 @@
 # DM-WKF-001 ActivityDefinition 诊疗项目定义 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-WKF-001-ActivityDefinition-诊疗项目定义.md`（**v1.0.21**，本 SDD 假定该 DM 为当期锁定版本）  
+> **对应 DM**：`docs/领域/DomainModel/DM-WKF-001-ActivityDefinition-诊疗项目定义.md`（**v1.0.23**，本 SDD 假定该 DM 为当期锁定版本）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：workflow（WKF）  
 > **聚合**：ActivityDefinition（子实体见 §4）
@@ -298,7 +298,21 @@
 | `eventPublishAnchor` | `activityDefinitionRepository.flush()` 后 `new ActivityDefinitionCreatedEvent(...)` + `DomainEventPublisher.publish(beforeCommit)` |
 | `unitTestCaseId` | `TC-WKF-ACTDEF-CMD-001` |
 
-**方法契约摘要**：前置条件为 `name/categoryCode/typeEnum` 合法且 `busNo` 唯一；持久化影响为写主表与子表初始行、重建检索码、对齐 `childrenFlag`，并在 `statusEnum` 为空时默认初始化为 `PublicationStatus.DRAFT`；**`saveAll` 后须 `flush()` 再发布事件**；维护端 UI 不直接提交 `statusEnum`；**`ServiceCatalogAppService#createServiceCatalog`** 在同请求内于定价行写入后调用 `startServiceCatalog`（见 DM §6.1.1 应用编排）以发布为 `ACTIVE`；失败语义为编码冲突/必填缺失/类型非法直接报错；触发 `ActivityDefinitionCreatedEvent`（及维护端路径的 `ActivityDefinitionActivatedEvent`）。
+**方法契约摘要**：前置条件为 `name/categoryCode/typeEnum` 合法且 `busNo` 唯一；未传 `busNo` 时 `allocateUniqueBusNo` 取 `AD`+8 位后缀，**仅跳过**写死内置 `AD99000001`/`02`/`03`（**BR-ACTDEF-012**），不封死整段 `99xxxxxx`；自然到达该区段时跳过这三项后从 `AD99000004` 继续。应用侧 `ServiceCatalogBusNoSequenceSync` 在新建/导入前 MAX 对齐 `zxplat_sequence` 时同样排除这三项，虚高则回落。持久化影响为写主表与子表初始行、重建检索码、对齐 `childrenFlag`，并在 `statusEnum` 为空时默认初始化为 `PublicationStatus.DRAFT`；**`saveAll` 后须 `flush()` 再发布事件**；维护端 UI 不直接提交 `statusEnum`；**`ServiceCatalogAppService#createServiceCatalog`** 在同请求内于定价行写入后调用 `startServiceCatalog`（见 DM §6.1.1 应用编排）以发布为 `ACTIVE`；失败语义为编码冲突/必填缺失/类型非法直接报错；触发 `ActivityDefinitionCreatedEvent`（及维护端路径的 `ActivityDefinitionActivatedEvent`）。
+
+---
+
+#### 5.1.1a `rebindBuiltInActivityBusNo(RebindBuiltInActivityBusNoCommand cmd)` → `void`
+
+**命令文件**：`RebindBuiltInActivityBusNoCommand.java`
+
+| 字段 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| `operatorId` | `Long` | 操作人 |
+| `roleCode` | `String` | `SKIN_TEST` / `DECOCTION` / `BLOOD_COLLECTION` |
+| `targetActivityDefinitionId` | `Long` | 目标目录项主键 |
+
+**方法契约摘要**：按角色解析保留 `bus_no`；目标与原持有者（若有）对调编号（**BR-ACTDEF-013**）；禁绑嘱托；目标已持有该号则幂等；`flush` 后两侧发 `ActivityDefinitionUpdatedEvent(busNo)`。应用：`listBuiltInActivityBindings`、`rebindBuiltInActivityBusNo`。
 
 ---
 
@@ -471,6 +485,8 @@
 | ------- | ------------ |
 | BR-ACTDEF-001 | `createActivityDefinition` 校验 `categoryCode/name` 必填 |
 | BR-ACTDEF-002 | 创建/导入路径统一校验 `busNo` 唯一 |
+| BR-ACTDEF-012 | `allocateUniqueBusNo` 仅跳过写死内置三项；`ServiceCatalogBusNoSequenceSync` MAX 排除同三项并可 `reconcileToMax` 回落；禁止封死整段 `99xxxxxx` |
+| BR-ACTDEF-013 | `rebindBuiltInActivityBusNo`：按角色保留号与目标对调 `bus_no`；禁绑嘱托；日常 `update` 仍禁改内置编号 |
 | BR-ACTDEF-003 | 名称变更统一调用 `rebuildSearchCodes` 重算 `pyStr/wbStr` |
 | BR-ACTDEF-004 | `retire` 仅 `ACTIVE→RETIRED`；`activateActivityDefinitions` 对 `DRAFT`/`RETIRED` 分别 `publish`/`activate`，`ACTIVE` 幂等跳过 |
 | BR-ACTDEF-005 | 子项按 `activityId` 聚合维护，写侧全量对齐 |
@@ -589,6 +605,8 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-16 | **代码先行回写**：§5.1 / **BR-ACTDEF-013**—`rebindBuiltInActivityBusNo` 换编码；对齐 DM **v1.0.23** |
+| 2026-11-16 | **代码先行回写**：§5.1.1 / **BR-ACTDEF-012**—采番与 AD 序号对齐只排除写死内置三项；对齐 DM **v1.0.22**；health Flyway **V12** |
 | 2026-10-08 | **代码先行回写**：§4.6.2 补齐 `ActivityDefinitionPageQueryModel` 与 Java 一致（含 `packageUnitCode` 等）；对齐 DM **v1.0.21**（列表「单位」列） |
 | 2026-10-07 | **代码先行回写**：`typeEnum` 必填（**BR-ACTDEF-011**）；删 `ActivityType`；对齐 DM **v1.0.20** |
 | 2026-10-06 | **代码先行回写**：`typeEnum` 选填（**BR-ACTDEF-011**）；对齐 DM **v1.0.19** |

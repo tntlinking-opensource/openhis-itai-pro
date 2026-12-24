@@ -25,10 +25,12 @@ import com.zxplat.domain.administration.encounter.queries.model.InpatientEncount
 import com.zxplat.domain.administration.location.entity.Location;
 import com.zxplat.domain.administration.location.service.LocationQueryService;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
+import com.zxplat.domain.administration.patient.service.PatientQueryService;
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefinition;
 import com.zxplat.domain.medication.medicationdefinition.service.MedicationDefinitionQueryService;
+import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseMergedGroupQueryModel;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseReportSummaryBundle;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseReportSummaryRow;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseSlipQueryModel;
@@ -60,6 +62,8 @@ import com.zxplat.domain.workflow.supplyrequest.service.SupplyRequestQueryServic
 import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -75,7 +79,8 @@ import java.util.Map;
 /**
  * 住院发药报表跨聚合预解析与单源明细装配（AS-RPT-004）。
  *
- * <p>来源仅允许患者发药或科室领用；禁止 ALL 两路并集。仅只读编排；禁止 import 本 Feature Request/Response。</p>
+ * <p>来源仅允许患者发药或科室领用；禁止 ALL 两路并集。仅只读编排；禁止 import 本 Feature Request/Response。
+ * 使用口径=库存发退药事实（已发/已退），不看账单结未结；ChargeItem 仅补价且含待结算。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -110,6 +115,9 @@ public class InpatientMedicationDispenseReportQuerySupport {
 
     /** 科室组织名称批量映射。 */
     private final OrganizationQueryService organizationQueryService;
+
+    /** 患者姓名批量映射（PATIENT 汇总维）。 */
+    private final PatientQueryService patientQueryService;
 
     /** 发药人姓名批量映射。 */
     private final PractitionerQueryService practitionerQueryService;
@@ -224,6 +232,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
      * @param dispenseDateTo          日止
      * @param recordTypeCode          记录类型
      * @param pharmacyLocationId      药房
+     * @param locationStoreId         药房货位
      * @param dispenserPractitionerId 发药人
      * @param medicationCategoryCodes 类型多选
      * @param drugKeyword             药品关键字
@@ -240,6 +249,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
         String dispenseDateTo,
         String recordTypeCode,
         Long pharmacyLocationId,
+        Long locationStoreId,
         Long dispenserPractitionerId,
         List<String> medicationCategoryCodes,
         String drugKeyword,
@@ -260,6 +270,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
         }
         query.setRecordTypeCode(normalizedRecordType);
         query.setLocationId(pharmacyLocationId);
+        query.setLocationStoreId(locationStoreId);
         query.setPractitionerId(dispenserPractitionerId);
         this.pharmacyDispenseRecordLoader.enrichInpatientRecordFilters(
             query, medicationCategoryCodes, drugKeyword, patientKeyword);
@@ -294,6 +305,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
         summaryQuery.setInpatientMedicationOnly(recordQuery.getInpatientMedicationOnly());
         summaryQuery.setInpatientMedicationOnly(recordQuery.getInpatientMedicationOnly());
         summaryQuery.setLocationId(recordQuery.getLocationId());
+        summaryQuery.setLocationStoreId(recordQuery.getLocationStoreId());
         summaryQuery.setPractitionerId(recordQuery.getPractitionerId());
         summaryQuery.setResolvedEncounterIdsForScene(recordQuery.getResolvedEncounterIdsForScene());
         summaryQuery.setResolvedMedicationIdsForDrugKeyword(recordQuery.getResolvedMedicationIdsForDrugKeyword());
@@ -466,6 +478,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
                     dto.setLocationId(row.getLocationId());
                     dto.setMedicationId(row.getMedicationId());
                     dto.setCategoryCode(row.getCategoryCode());
+                    dto.setPatientId(row.getPatientId());
                     dto.setNetQuantity(BigDecimal.ZERO);
                     bucket.put(row.getDimensionKey(), dto);
                 }
@@ -625,8 +638,9 @@ public class InpatientMedicationDispenseReportQuerySupport {
             rows.add(this.toPatientDetailRow(queryRow));
         }
         this.medicationDispenseReportPricingEnricher.enrichPatientDetailPurchaseSale(
-            rows, slipRows, productByMedicationId, true);
+            rows, slipRows, productByMedicationId, false);
         this.enrichPatientDetailRowsWithSettlementContext(rows);
+        this.enrichDetailLocationStoreNames(rows);
         return rows;
     }
 
@@ -671,6 +685,8 @@ public class InpatientMedicationDispenseReportQuerySupport {
             row.setPatientId(slip.getPatientId());
             row.setMedicationId(slip.getMedicationId());
             row.setPharmacyLocationId(slip.getLocationId());
+            // Pre：合并键含单位；汇总定价路径也须带回 unit_code
+            row.setUnitCode(slip.getUnitCode());
             BigDecimal quantity = slip.getDispenseQuantity();
             if (quantity == null) {
                 quantity = slip.getQuantity();
@@ -860,6 +876,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
             return List.of();
         }
         LinkedHashSet<Long> locationIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> locationStoreIds = new LinkedHashSet<>();
         LinkedHashSet<Long> itemIds = new LinkedHashSet<>();
         LinkedHashSet<Long> consumingOrgIds = new LinkedHashSet<>();
         for (DeptIssueReportLineQueryModel line : lines) {
@@ -868,6 +885,9 @@ public class InpatientMedicationDispenseReportQuerySupport {
             }
             if (line.getPurposeLocationId() != null) {
                 locationIds.add(line.getPurposeLocationId());
+            }
+            if (line.getPurposeLocationStoreId() != null) {
+                locationStoreIds.add(line.getPurposeLocationStoreId());
             }
             if (line.getItemId() != null) {
                 itemIds.add(line.getItemId());
@@ -878,6 +898,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
             }
         }
         Map<Long, String> locationNameById = this.locationQueryService.mapNamesByIds(locationIds);
+        Map<Long, String> locationStoreNameById = this.locationQueryService.mapNamesByIds(locationStoreIds);
         Map<Long, Long> orgByLocation = new HashMap<>();
         List<Location> locations = this.locationQueryService.listAllActiveDepartmentPharmacies();
         for (Location location : locations) {
@@ -894,7 +915,8 @@ public class InpatientMedicationDispenseReportQuerySupport {
             if (line == null) {
                 continue;
             }
-            rows.add(this.toDeptDetailRow(line, locationNameById, orgByLocation, orgNameById, productById));
+            rows.add(this.toDeptDetailRow(
+                line, locationNameById, locationStoreNameById, orgByLocation, orgNameById, productById));
         }
         return rows;
     }
@@ -1175,6 +1197,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
         LinkedHashSet<Long> locationIds = new LinkedHashSet<>();
         LinkedHashSet<Long> medicationIds = new LinkedHashSet<>();
         LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> patientIds = new LinkedHashSet<>();
         // 收集维度主键批量读名称
         for (InpatientMedicationDispenseSummaryRowDto row : rows) {
             if (row.getLocationId() != null) {
@@ -1186,10 +1209,22 @@ public class InpatientMedicationDispenseReportQuerySupport {
             if (row.getOrganizationId() != null) {
                 orgIds.add(row.getOrganizationId());
             }
+            if (row.getPatientId() != null) {
+                patientIds.add(row.getPatientId());
+            }
         }
         Map<Long, String> locationNameById = this.locationQueryService.mapNamesByIds(locationIds);
         Map<Long, String> orgNameById = this.organizationQueryService.mapNamesByIds(orgIds);
         Map<Long, ProductDefinitionDisplayDto> productById = this.loadProductByItemIds(medicationIds);
+        Map<Long, String> patientNameById = Map.of();
+        // 患者维：批量预取姓名
+        if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)
+            && !patientIds.isEmpty()) {
+            patientNameById = this.patientQueryService.findPatientNamesByIds(patientIds);
+            if (patientNameById == null) {
+                patientNameById = Map.of();
+            }
+        }
         // 类型维：术语码→展示名（禁止把 categoryCode 原样当 dimensionName）
         Map<String, String> categoryLabelByCode = Map.of();
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(dimension)) {
@@ -1222,6 +1257,19 @@ public class InpatientMedicationDispenseReportQuerySupport {
                 || DeptIssueReportConstants.SUMMARY_DIMENSION_DEPARTMENT.equals(dimension)) {
                 // 科室维：组织名称
                 row.setDimensionName(orgNameById.get(row.getOrganizationId()));
+            } else if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)) {
+                // 患者维：患者姓名；缺名回落 patientId 键
+                String patientName = null;
+                if (row.getPatientId() != null) {
+                    patientName = patientNameById.get(row.getPatientId());
+                }
+                if (StringUtils.isNotEmpty(patientName)) {
+                    row.setDimensionName(patientName);
+                } else if (row.getPatientId() != null) {
+                    row.setDimensionName(String.valueOf(row.getPatientId()));
+                } else {
+                    row.setDimensionName("未指定患者");
+                }
             } else {
                 // 默认药房维
                 row.setDimensionName(locationNameById.get(row.getLocationId()));
@@ -1303,6 +1351,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
         row.setRecordTypeText(source.getRecordTypeText());
         row.setPharmacyLocationId(source.getPharmacyLocationId());
         row.setPharmacyLocationName(source.getPharmacyLocationName());
+        row.setLocationStoreId(source.getLocationStoreId());
         row.setDispenserPractitionerId(source.getDispenserPractitionerId());
         row.setDispenserName(source.getDispenserName());
         row.setPatientId(source.getPatientId());
@@ -1335,6 +1384,7 @@ public class InpatientMedicationDispenseReportQuerySupport {
     private InpatientMedicationDispenseDetailRowDto toDeptDetailRow(
         DeptIssueReportLineQueryModel line,
         Map<Long, String> locationNameById,
+        Map<Long, String> locationStoreNameById,
         Map<Long, Long> orgByLocation,
         Map<Long, String> orgNameById,
         Map<Long, ProductDefinitionDisplayDto> productById) {
@@ -1354,6 +1404,10 @@ public class InpatientMedicationDispenseReportQuerySupport {
         }
         row.setPharmacyLocationId(line.getPurposeLocationId());
         row.setPharmacyLocationName(locationNameById.get(line.getPurposeLocationId()));
+        row.setLocationStoreId(line.getPurposeLocationStoreId());
+        if (line.getPurposeLocationStoreId() != null && locationStoreNameById != null) {
+            row.setLocationStoreName(locationStoreNameById.get(line.getPurposeLocationStoreId()));
+        }
         // 领用科室：优先落库 consumingOrganizationId，历史单回落药房上级科室
         Long orgId = line.getConsumingOrganizationId();
         if (orgId == null) {
@@ -1379,6 +1433,33 @@ public class InpatientMedicationDispenseReportQuerySupport {
         this.medicationDispenseReportPricingEnricher.enrichDeptDetailPurchaseSale(
             row, line, quantity, signedPurchaseTotal);
         return row;
+    }
+
+    /**
+     * 明细行批量回填发放货位名称。
+     *
+     * @param rows 报表明细行
+     */
+    private void enrichDetailLocationStoreNames(List<InpatientMedicationDispenseDetailRowDto> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> storeIds = new LinkedHashSet<>();
+        for (InpatientMedicationDispenseDetailRowDto row : rows) {
+            if (row != null && row.getLocationStoreId() != null) {
+                storeIds.add(row.getLocationStoreId());
+            }
+        }
+        if (storeIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> storeNameById = this.locationQueryService.mapNamesByIds(storeIds);
+        for (InpatientMedicationDispenseDetailRowDto row : rows) {
+            if (row == null || row.getLocationStoreId() == null) {
+                continue;
+            }
+            row.setLocationStoreName(storeNameById.get(row.getLocationStoreId()));
+        }
     }
 
     private Map<Long, ProductDefinitionDisplayDto> loadProductByMedicationId(
@@ -1506,5 +1587,379 @@ public class InpatientMedicationDispenseReportQuerySupport {
                 unitPriceOut.put(dispenseKey, MonetaryAmountSupport.unitPriceFromLineTotal(totalVal, qtyVal));
             }
         }
+    }
+
+    /**
+     * 是否启用按定义合并（{@code BY_DEFINITION}）。
+     *
+     * <p>空/null → 默认合并；显式 {@code LINE} → 不合并；{@code BY_DEFINITION} → 合并。</p>
+     *
+     * @param lineMergeMode 请求合并模式
+     * @return true 表示患者源走合并分页
+     */
+    public boolean isMergeByDefinition(String lineMergeMode) {
+        String mode = StringUtils.trimToNull(lineMergeMode);
+        // 未传：默认 BY_DEFINITION
+        if (mode == null) {
+            return true;
+        }
+        if (MedicationDispenseReportConstants.LINE_MERGE_MODE_LINE.equals(mode)) {
+            return false;
+        }
+        return MedicationDispenseReportConstants.LINE_MERGE_MODE_BY_DEFINITION.equals(mode);
+    }
+
+    /**
+     * 患者侧按就诊+品规[+单位]合并分页，并回载明细补价后汇总到合并行。
+     *
+     * @param query 已预解析患者侧查询
+     * @return 合并明细页
+     */
+    public Page<InpatientMedicationDispenseDetailRowDto> pageMergedPatientDetailRows(
+        MedicationDispenseRecordPageQuery query) {
+        Page<MedicationDispenseMergedGroupQueryModel> groupPage =
+            this.medicationDispenseQueryService.pageMedicationDispenseMergedByEncounterAndMedication(query);
+        List<InpatientMedicationDispenseDetailRowDto> mergedRows =
+            this.mapMergedGroupDetailRows(groupPage.getContent());
+        this.enrichMergedAmountsFromPageScopedSlips(query, mergedRows);
+        return new PageImpl<>(
+            mergedRows,
+            PageRequest.of(groupPage.getNumber(), groupPage.getSize()),
+            groupPage.getTotalElements());
+    }
+
+    /**
+     * 患者侧合并有界列表（导出）。
+     *
+     * @param query 已预解析查询（pageSize=导出上限）
+     * @return 合并明细
+     */
+    public List<InpatientMedicationDispenseDetailRowDto> listMergedPatientDetailRows(
+        MedicationDispenseRecordPageQuery query) {
+        List<MedicationDispenseMergedGroupQueryModel> groups =
+            this.medicationDispenseQueryService.listMedicationDispenseMergedByEncounterAndMedication(query);
+        List<InpatientMedicationDispenseDetailRowDto> mergedRows = this.mapMergedGroupDetailRows(groups);
+        this.enrichMergedAmountsFromPageScopedSlips(query, mergedRows);
+        return mergedRows;
+    }
+
+    /**
+     * 合并分组 → 明细 DTO：保留患者/就诊/品规/单位；清空行级标识。
+     *
+     * @param groups 领域合并分组
+     * @return 报表明细（金额待回刷）
+     */
+    private List<InpatientMedicationDispenseDetailRowDto> mapMergedGroupDetailRows(
+        List<MedicationDispenseMergedGroupQueryModel> groups) {
+        List<InpatientMedicationDispenseDetailRowDto> rows = new ArrayList<>();
+        if (groups == null) {
+            return rows;
+        }
+        LinkedHashSet<Long> medicationIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> encounterIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> locationIds = new LinkedHashSet<>();
+        for (MedicationDispenseMergedGroupQueryModel group : groups) {
+            if (group == null) {
+                continue;
+            }
+            if (group.getMedicationId() != null) {
+                medicationIds.add(group.getMedicationId());
+            }
+            if (group.getEncounterId() != null) {
+                encounterIds.add(group.getEncounterId());
+            }
+            if (group.getLocationId() != null) {
+                locationIds.add(group.getLocationId());
+            }
+        }
+        Map<Long, ProductDefinitionDisplayDto> productByMedicationId =
+            this.loadProductByItemIds(medicationIds);
+        Map<Long, InpatientEncounterContextQueryModel> inpatientContextByEncounterId = new HashMap<>();
+        for (InpatientEncounterContextQueryModel context
+            : this.encounterContextReader.listInpatientContextsByEncounterIdsOrdered(
+                new ArrayList<>(encounterIds))) {
+            if (context != null && context.getEncounterId() != null) {
+                inpatientContextByEncounterId.put(context.getEncounterId(), context);
+            }
+        }
+        Map<Long, String> pharmacyNameByLocationId = this.locationQueryService.mapNamesByIds(locationIds);
+        Map<Long, String> patientNameById =
+            this.patientQueryService.findPatientNamesByIds(this.collectPatientIdsFromMergedGroups(groups));
+        for (MedicationDispenseMergedGroupQueryModel group : groups) {
+            if (group == null) {
+                continue;
+            }
+            InpatientMedicationDispenseDetailRowDto row = new InpatientMedicationDispenseDetailRowDto();
+            row.setSourceCode(MedicationDispenseReportConstants.SOURCE_PATIENT_DISPENSE);
+            row.setSourceText(MedicationDispenseReportConstants.SOURCE_PATIENT_DISPENSE_LABEL);
+            row.setEncounterId(group.getEncounterId());
+            row.setMedicationId(group.getMedicationId());
+            row.setPatientId(group.getPatientId());
+            row.setPharmacyLocationId(group.getLocationId());
+            row.setUnitCode(group.getUnitCode());
+            row.setQuantity(BigDecimal.ZERO);
+            // 合并行：行级主键/时间/批号/发药人/记录类型清空
+            row.setDispenseId(null);
+            row.setBusinessTime(null);
+            row.setDispenserPractitionerId(null);
+            row.setDispenserName(null);
+            row.setLotNumber(null);
+            row.setChargeLotNumber(null);
+            row.setLotMismatch(null);
+            row.setRecordTypeCode(null);
+            row.setRecordTypeText(null);
+            row.setMedReqId(null);
+            row.setTraceNo(null);
+            row.setBusNo(null);
+            if (group.getPatientId() != null) {
+                row.setPatientName(patientNameById.get(group.getPatientId()));
+            }
+            if (group.getLocationId() != null) {
+                row.setPharmacyLocationName(pharmacyNameByLocationId.get(group.getLocationId()));
+            }
+            ProductDefinitionDisplayDto product = productByMedicationId.get(group.getMedicationId());
+            if (product != null) {
+                row.setMedicationCode(product.getProductBusNo());
+                row.setMedicationName(product.getProductName());
+                row.setMedicationSpec(product.getTotalVolume());
+                row.setManufacturerText(product.getManufacturer());
+                row.setUnitText(ProductDefinitionCatalogUnitBandsAssembler.resolveUnitDisplayName(
+                    null, group.getUnitCode(), product));
+            }
+            InpatientEncounterContextQueryModel context =
+                inpatientContextByEncounterId.get(group.getEncounterId());
+            if (context != null) {
+                row.setInpatientNo(context.getEncounterBusNo());
+                row.setWardName(context.getWardName());
+                row.setBedNo(context.getBedName());
+            }
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /**
+     * 从合并分组收集患者主键。
+     *
+     * @param groups 合并分组
+     * @return 患者主键集
+     */
+    private LinkedHashSet<Long> collectPatientIdsFromMergedGroups(
+        List<MedicationDispenseMergedGroupQueryModel> groups) {
+        LinkedHashSet<Long> patientIds = new LinkedHashSet<>();
+        if (groups == null) {
+            return patientIds;
+        }
+        for (MedicationDispenseMergedGroupQueryModel group : groups) {
+            if (group != null && group.getPatientId() != null) {
+                patientIds.add(group.getPatientId());
+            }
+        }
+        return patientIds;
+    }
+
+    /**
+     * 对本页合并行：按 encounter/medication IN 回载明细 → 定价 → 按精确键汇总。
+     *
+     * @param query      已预解析患者侧查询
+     * @param mergedRows 已展示 enrich 的合并行
+     */
+    private void enrichMergedAmountsFromPageScopedSlips(
+        MedicationDispenseRecordPageQuery query,
+        List<InpatientMedicationDispenseDetailRowDto> mergedRows) {
+        if (mergedRows == null || mergedRows.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> encounterIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> medicationIds = new LinkedHashSet<>();
+        LinkedHashSet<String> pageMergeKeys = new LinkedHashSet<>();
+        for (InpatientMedicationDispenseDetailRowDto row : mergedRows) {
+            if (row == null) {
+                continue;
+            }
+            if (row.getEncounterId() != null) {
+                encounterIds.add(row.getEncounterId());
+            }
+            if (row.getMedicationId() != null) {
+                medicationIds.add(row.getMedicationId());
+            }
+            String pageKey = this.buildMergedPatientMedicationUnitKey(
+                row.getEncounterId(), row.getMedicationId(), row.getUnitCode());
+            if (pageKey != null) {
+                pageMergeKeys.add(pageKey);
+            }
+        }
+        List<MedicationDispenseSlipQueryModel> rawSlips =
+            this.medicationDispenseQueryService.listMedicationDispenseRecordsForMergedKeys(
+                query, encounterIds, medicationIds);
+        List<MedicationDispenseSlipQueryModel> pageScopedSlips = new ArrayList<>();
+        for (MedicationDispenseSlipQueryModel rawSlip : rawSlips) {
+            if (rawSlip == null) {
+                continue;
+            }
+            String rawKey = this.buildMergedPatientMedicationUnitKey(
+                rawSlip.getEncounterId(), rawSlip.getMedicationId(), rawSlip.getUnitCode());
+            if (rawKey == null || !pageMergeKeys.contains(rawKey)) {
+                continue;
+            }
+            pageScopedSlips.add(rawSlip);
+        }
+        // Pre：合并金额走轻量定价（含待结算）；禁止再走全量明细装配（药嘱/展示/账批）
+        List<InpatientMedicationDispenseDetailRowDto> pricedLines =
+            this.assemblePatientDetailRowsForSummaryPricing(pageScopedSlips);
+        // Asm：费用性质仍需结算上下文；科室异质时 apply 侧清空
+        this.enrichPatientDetailRowsWithSettlementContext(pricedLines);
+        this.applyMergedAmountsFromPricedLines(mergedRows, pricedLines);
+    }
+
+    /**
+     * 将页内已定价明细按 encounter+medication+unit 键汇总到合并行。
+     *
+     * @param mergedRows  合并行
+     * @param pricedLines 已定价明细
+     */
+    private void applyMergedAmountsFromPricedLines(
+        List<InpatientMedicationDispenseDetailRowDto> mergedRows,
+        List<InpatientMedicationDispenseDetailRowDto> pricedLines) {
+        if (mergedRows == null || mergedRows.isEmpty() || pricedLines == null || pricedLines.isEmpty()) {
+            return;
+        }
+        Map<String, List<InpatientMedicationDispenseDetailRowDto>> linesByKey = new HashMap<>();
+        for (InpatientMedicationDispenseDetailRowDto line : pricedLines) {
+            if (line == null) {
+                continue;
+            }
+            String key = this.buildMergedPatientMedicationUnitKey(
+                line.getEncounterId(), line.getMedicationId(), line.getUnitCode());
+            if (key == null) {
+                continue;
+            }
+            List<InpatientMedicationDispenseDetailRowDto> bucket = linesByKey.get(key);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                linesByKey.put(key, bucket);
+            }
+            bucket.add(line);
+        }
+        for (InpatientMedicationDispenseDetailRowDto merged : mergedRows) {
+            if (merged == null) {
+                continue;
+            }
+            String key = this.buildMergedPatientMedicationUnitKey(
+                merged.getEncounterId(), merged.getMedicationId(), merged.getUnitCode());
+            List<InpatientMedicationDispenseDetailRowDto> bucket = linesByKey.get(key);
+            if (bucket == null || bucket.isEmpty()) {
+                continue;
+            }
+            BigDecimal quantitySum = BigDecimal.ZERO;
+            BigDecimal purchaseSum = BigDecimal.ZERO;
+            BigDecimal saleSum = BigDecimal.ZERO;
+            BigDecimal solePurchaseUnitPrice = null;
+            boolean purchaseUnitHeterogeneous = false;
+            BigDecimal soleSaleUnitPrice = null;
+            boolean saleUnitHeterogeneous = false;
+            String soleFeeNatureContractNo = null;
+            String soleFeeNatureDisplay = null;
+            boolean feeNatureHeterogeneous = false;
+            String soleDepartmentName = null;
+            Long soleDepartmentId = null;
+            boolean departmentHeterogeneous = false;
+            for (InpatientMedicationDispenseDetailRowDto line : bucket) {
+                if (line.getQuantity() != null) {
+                    quantitySum = quantitySum.add(line.getQuantity());
+                }
+                if (line.getPurchaseAmount() != null) {
+                    purchaseSum = purchaseSum.add(line.getPurchaseAmount());
+                }
+                if (line.getSaleAmount() != null) {
+                    saleSum = saleSum.add(line.getSaleAmount());
+                }
+                if (line.getPurchaseUnitPrice() != null) {
+                    if (solePurchaseUnitPrice == null) {
+                        solePurchaseUnitPrice = line.getPurchaseUnitPrice();
+                    } else if (solePurchaseUnitPrice.compareTo(line.getPurchaseUnitPrice()) != 0) {
+                        purchaseUnitHeterogeneous = true;
+                    }
+                }
+                if (line.getSaleUnitPrice() != null) {
+                    if (soleSaleUnitPrice == null) {
+                        soleSaleUnitPrice = line.getSaleUnitPrice();
+                    } else if (soleSaleUnitPrice.compareTo(line.getSaleUnitPrice()) != 0) {
+                        saleUnitHeterogeneous = true;
+                    }
+                }
+                if (line.getFeeNatureContractNo() != null || line.getFeeNatureDisplay() != null) {
+                    if (soleFeeNatureContractNo == null && soleFeeNatureDisplay == null) {
+                        soleFeeNatureContractNo = line.getFeeNatureContractNo();
+                        soleFeeNatureDisplay = line.getFeeNatureDisplay();
+                    } else if (!java.util.Objects.equals(soleFeeNatureContractNo, line.getFeeNatureContractNo())
+                        || !java.util.Objects.equals(soleFeeNatureDisplay, line.getFeeNatureDisplay())) {
+                        feeNatureHeterogeneous = true;
+                    }
+                }
+                if (line.getDepartmentId() != null || line.getDepartmentName() != null) {
+                    if (soleDepartmentId == null && soleDepartmentName == null) {
+                        soleDepartmentId = line.getDepartmentId();
+                        soleDepartmentName = line.getDepartmentName();
+                    } else if (!java.util.Objects.equals(soleDepartmentId, line.getDepartmentId())
+                        || !java.util.Objects.equals(soleDepartmentName, line.getDepartmentName())) {
+                        departmentHeterogeneous = true;
+                    }
+                }
+            }
+            // Asm：数量/进售价代数净合计（退药已在明细侧取负）
+            merged.setQuantity(MonetaryAmountSupport.scaleCalc(quantitySum));
+            merged.setPurchaseAmount(MonetaryAmountSupport.scaleCalc(purchaseSum));
+            merged.setSaleAmount(MonetaryAmountSupport.scaleCalc(saleSum));
+            // 组内单价一致才展示单价，异质清空避免误导
+            if (!purchaseUnitHeterogeneous) {
+                merged.setPurchaseUnitPrice(solePurchaseUnitPrice);
+            } else {
+                merged.setPurchaseUnitPrice(null);
+            }
+            if (!saleUnitHeterogeneous) {
+                merged.setSaleUnitPrice(soleSaleUnitPrice);
+            } else {
+                merged.setSaleUnitPrice(null);
+            }
+            // 费用性质异质：合并行不展示单一性质
+            if (!feeNatureHeterogeneous) {
+                merged.setFeeNatureContractNo(soleFeeNatureContractNo);
+                merged.setFeeNatureDisplay(soleFeeNatureDisplay);
+            } else {
+                merged.setFeeNatureContractNo(null);
+                merged.setFeeNatureDisplay(null);
+            }
+            // 开立科室异质：合并行不展示单一科室
+            if (!departmentHeterogeneous) {
+                merged.setDepartmentId(soleDepartmentId);
+                merged.setDepartmentName(soleDepartmentName);
+            } else {
+                merged.setDepartmentId(null);
+                merged.setDepartmentName(null);
+            }
+        }
+    }
+
+    /**
+     * 合并键：就诊 + 品规 + 单位（单位空用哨兵）。
+     *
+     * @param encounterId  就诊
+     * @param medicationId 品规
+     * @param unitCode     单位
+     * @return 键；缺主键时 null
+     */
+    private String buildMergedPatientMedicationUnitKey(
+        Long encounterId,
+        Long medicationId,
+        String unitCode) {
+        if (encounterId == null || medicationId == null) {
+            return null;
+        }
+        String unitPart = StringUtils.trimToNull(unitCode);
+        if (unitPart == null) {
+            unitPart = "";
+        }
+        return encounterId + "|" + medicationId + "|" + unitPart;
     }
 }

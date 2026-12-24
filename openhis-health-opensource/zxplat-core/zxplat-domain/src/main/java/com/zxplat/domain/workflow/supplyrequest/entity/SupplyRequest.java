@@ -119,6 +119,13 @@ public class SupplyRequest extends BaseAuditedEntity {
     @Column(name = "source_location_id")
     private Long sourceLocationId;
 
+    /**
+     * 出方货位（{@code adm_location.id}，形态 STORE）。
+     * <p>可空；源库房未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。见 DD-库存货位。</p>
+     */
+    @Column(name = "source_location_store_id")
+    private Long sourceLocationStoreId;
+
     /** 单库房单据必填；双端点单据必填。 */
     @Column(name = "purpose_type_enum")
     private String purposeTypeEnum;
@@ -126,6 +133,13 @@ public class SupplyRequest extends BaseAuditedEntity {
     /** 单库房就是目的；双端点为进方。 */
     @Column(name = "purpose_location_id")
     private Long purposeLocationId;
+
+    /**
+     * 进方/目的货位（{@code adm_location.id}，形态 STORE）。
+     * <p>可空；目的库房未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。见 DD-库存货位。</p>
+     */
+    @Column(name = "purpose_location_store_id")
+    private Long purposeLocationStoreId;
 
     /**
      * 领用科室（行政 {@code Organization.id}）。
@@ -629,6 +643,35 @@ public class SupplyRequest extends BaseAuditedEntity {
             if (!SupplyRequest.isRevisableSupplyStatusCode(row.getStatusEnum())) {
                 throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
                     "仅待审核/驳回/已撤回状态允许修订损益明细");
+            }
+        }
+    }
+
+    /**
+     * 门控：货位分配执行单（{@link SupplyType#isLocationAllocationTypeCode(String)}）同号全量修订。
+     *
+     * <p>待审核/驳回/已撤回允许软删旧行后按命令全量重插（AS-INV-WHS-016 / PHA-012 / DEP-015）。</p>
+     *
+     * @param lines 同一 {@code bus_no} 下已存在的未删除行
+     * @throws BusinessException 单号不存在、非货位分配类型或存在不可修订状态行
+     */
+    public static void assertLocationAllocationLinesRevisable(List<SupplyRequest> lines) {
+        if (lines == null || lines.isEmpty()) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_NOT_FOUND, "货位分配单不存在，无法修订");
+        }
+        for (SupplyRequest row : lines) {
+            if (row == null) {
+                continue;
+            }
+            // 非货位分配类型禁止走同号全量修订路径
+            if (!SupplyType.isLocationAllocationTypeCode(row.getTypeEnum())) {
+                throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                    "非货位分配单不可按同号全量修订");
+            }
+            // 仅可编辑态允许修订
+            if (!SupplyRequest.isRevisableSupplyStatusCode(row.getStatusEnum())) {
+                throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                    "仅待审核/驳回/已撤回状态允许修订货位分配明细");
             }
         }
     }

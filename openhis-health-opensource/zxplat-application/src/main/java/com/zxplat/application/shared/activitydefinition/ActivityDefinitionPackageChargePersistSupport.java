@@ -31,8 +31,11 @@ import java.util.Map;
 /**
  * 带子项诊疗落账：父 Charge 已落库后，按当时子项 SALE 冻价写入子项账单（parent_id 挂父）。
  *
- * <p>口径：开立/划价/回显只见父项；子项账单供结算/医保；子项金额之和须等于父 {@code totalPrice}。
- * 子项账单状态/生成来源与父行对齐。目录无子项时静默跳过。与医嘱组套（OrderTemplate）无关。</p>
+ * <p>口径：开立/划价/回显只见父项；子项账单供结算/医保上传。目录 {@code children_num}（执行次数）
+ * 落成<strong>多条</strong>子账单（每条数量=父数量，金额=单价×父数量），禁止压成「一条 quantity=次数」——
+ * 否则医保 {@code feedetl_sn}/{@code charge_item_id} 唯一约束下无法拆成多条上传。
+ * 子项金额之和须等于父 {@code totalPrice}。状态/生成来源与父行对齐。目录无子项时静默跳过。
+ * 与医嘱组套（OrderTemplate）无关。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -103,44 +106,47 @@ public class ActivityDefinitionPackageChargePersistSupport {
                     ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
                     "子项缺少有效售价，无法落子项账单：" + childName);
             }
-            BigDecimal childNum = BigDecimal.ONE;
-            // 子项系数空或非法时按 1（与目录 children_num 空默认一致）
+            int executionCount = 1;
+            // 目录执行次数空或非法时按 1
             if (child.getChildrenNum() != null && child.getChildrenNum() > 0) {
-                childNum = BigDecimal.valueOf(child.getChildrenNum());
+                executionCount = child.getChildrenNum();
             }
-            BigDecimal quantity = parentQty.multiply(childNum);
             BigDecimal unitPrice = MonetaryAmountSupport.scaleCalc(saleLine.getPriceValue());
-            BigDecimal lineAmount = MonetaryAmountSupport.lineTotal(unitPrice, quantity);
-            CreateChargeItemCommand.Item item = new CreateChargeItemCommand.Item();
-            item.setPatientId(parent.getPatientId());
-            item.setEncounterId(parent.getEncounterId());
-            item.setAccountId(parent.getAccountId());
-            item.setDefinitionId(saleLine.getId());
-            item.setUnitPrice(unitPrice);
-            item.setTotalPrice(lineAmount);
-            item.setQuantityValue(quantity);
-            item.setQuantityUnit(parent.getQuantityUnit());
-            item.setBaseAmount(lineAmount);
-            item.setDiscountAmount(lineAmount);
-            item.setSurchargeAmount(BigDecimal.ZERO);
-            item.setOccurrenceTime(parent.getOccurrenceTime());
-            item.setServiceTable(parent.getServiceTable());
-            item.setServiceId(parent.getServiceId());
-            item.setProductTable(TableNameConstants.WKF_ACTIVITY_DEFINITION);
-            item.setProductId(child.getChildrenId());
-            item.setOrgId(parent.getOrgId());
-            item.setRequestingOrgId(parent.getRequestingOrgId());
-            item.setGenerateSourceEnum(parent.getGenerateSourceEnum());
-            item.setContextEnum(parent.getContextEnum());
-            item.setProcedureId(parent.getProcedureId());
-            item.setEncounterDiagnosisIds(parent.getEncounterDiagnosisIds());
-            item.setParentId(parentChargeItemId);
-            // 子项账单 bus_no = 父流水 + "." + 子项 id（DM-ADM-011 §9.1）
-            if (StringUtils.isNotEmpty(parentBusNo)) {
-                item.setBusNo(parentBusNo + "." + child.getChildrenId());
+            // 每条执行：数量=父数量（不把次数乘进 quantity），金额=单价×父数量
+            BigDecimal lineAmount = MonetaryAmountSupport.lineTotal(unitPrice, parentQty);
+            for (int executionIndex = 1; executionIndex <= executionCount; executionIndex++) {
+                CreateChargeItemCommand.Item item = new CreateChargeItemCommand.Item();
+                item.setPatientId(parent.getPatientId());
+                item.setEncounterId(parent.getEncounterId());
+                item.setAccountId(parent.getAccountId());
+                item.setDefinitionId(saleLine.getId());
+                item.setUnitPrice(unitPrice);
+                item.setTotalPrice(lineAmount);
+                item.setQuantityValue(parentQty);
+                item.setQuantityUnit(parent.getQuantityUnit());
+                item.setBaseAmount(lineAmount);
+                item.setDiscountAmount(lineAmount);
+                item.setSurchargeAmount(BigDecimal.ZERO);
+                item.setOccurrenceTime(parent.getOccurrenceTime());
+                item.setServiceTable(parent.getServiceTable());
+                item.setServiceId(parent.getServiceId());
+                item.setProductTable(TableNameConstants.WKF_ACTIVITY_DEFINITION);
+                item.setProductId(child.getChildrenId());
+                item.setOrgId(parent.getOrgId());
+                item.setRequestingOrgId(parent.getRequestingOrgId());
+                item.setGenerateSourceEnum(parent.getGenerateSourceEnum());
+                item.setContextEnum(parent.getContextEnum());
+                item.setProcedureId(parent.getProcedureId());
+                item.setEncounterDiagnosisIds(parent.getEncounterDiagnosisIds());
+                item.setParentId(parentChargeItemId);
+                // 子账单 bus_no：单次=父.子项id；多次=父.子项id.序号（供唯一上传行 / feedetl 展开）
+                if (StringUtils.isNotEmpty(parentBusNo)) {
+                    item.setBusNo(this.buildChildChargeBusNo(
+                        parentBusNo, child.getChildrenId(), executionCount, executionIndex));
+                }
+                items.add(item);
+                childSum = childSum.add(lineAmount);
             }
-            items.add(item);
-            childSum = childSum.add(lineAmount);
         }
         // Gate：有效子行空则不写
         if (items.isEmpty()) {
@@ -244,6 +250,35 @@ public class ActivityDefinitionPackageChargePersistSupport {
             }
         }
         return saleByChildId;
+    }
+
+    /**
+     * 组装子项账单 {@code bus_no}（DM-ADM-011 §9.1）。
+     *
+     * <p>执行次数=1：{@code 父.子项id}（与历史单行口径一致）。
+     * 执行次数&gt;1：{@code 父.子项id.序号}（两位起），保证多条物理行可区分，
+     * 医保上传按子账单主键 + {@code 父流水.序号} 各落一行，不触犯唯一约束。</p>
+     *
+     * @param parentBusNo     父账单流水
+     * @param childrenId      子项诊疗定义主键
+     * @param executionCount  目录执行次数
+     * @param executionIndex  本次序号（从 1 起）
+     * @return 非空 bus_no
+     */
+    private String buildChildChargeBusNo(
+        String parentBusNo, Long childrenId, int executionCount, int executionIndex) {
+        String base = parentBusNo + "." + childrenId;
+        // 单次执行：不加序号后缀，兼容既有单行子账单
+        if (executionCount <= 1) {
+            return base;
+        }
+        String suffix;
+        if (executionIndex < 100) {
+            suffix = String.format("%02d", executionIndex);
+        } else {
+            suffix = String.valueOf(executionIndex);
+        }
+        return base + "." + suffix;
     }
 
     /**

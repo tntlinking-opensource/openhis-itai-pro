@@ -27,7 +27,6 @@ import {
   ElMessageBox,
   ElOption,
   ElSelect,
-  ElTag,
 } from 'element-plus';
 
 import { useInvDocDetailGrid } from '#/composables/use-inv-doc-detail-grid';
@@ -67,7 +66,19 @@ import {
 } from '#/api/inventory/pharmacy/requisition';
 import SectionTitle from '#/components/layouts/section-title.vue';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
-import { resolveLoginPractitionerIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  preserveApiIdForRequest,
+  resolveLoginPractitionerIdForRequest,
+} from '#/utils/format/preserve-api-id';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  reloadInvDocGridColumns,
+  useInvDocLineWarehouseStoreOptions,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import {
   applyHydratedInventoryDetailQtyToRow,
   applyInventoryRowQtyUnitList,
@@ -152,6 +163,9 @@ interface RequisitionPreviewRow {
   lotNumber: string;
   expirationDate: string;
   remark: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
 }
 
 interface Props {
@@ -239,6 +253,21 @@ function pinPractitionerOption(id: unknown, label?: string) {
 const headerBusNo = ref<string | undefined>(undefined);
 const sourceLocationId = ref<number | string | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+
+const lineStoreOptions = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: sourceLocationId,
+  purposeWarehouseId: purposeLocationId,
+});
+const {
+  sourceStoreOptions,
+  purposeStoreOptions,
+  sourceStoreColumnVisible,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  reloadStoreOptionsForWarehouse,
+  noteDetailLinesHaveStores,
+} = lineStoreOptions;
+
 const headFormRef = ref<FormInstance>();
 
 const headFormModel = computed(() => ({
@@ -252,6 +281,10 @@ const headFormRules = computed(() =>
     purposeLocationId: props.purposeLocationLabel,
   }),
 );
+
+function requisitionHeadFieldsForValidation(): string[] {
+  return ['sourceLocationId', 'purposeLocationId'];
+}
 
 const practitionerId = ref<number | string | undefined>(undefined);
 const headItemTableType = ref(firstItemTableTypeValue());
@@ -380,6 +413,7 @@ function syncRowFromProductPick(pick: Record<string, unknown>, row: RequisitionP
   applyWarehouseNonInboundProductPickUnitsToRow(pick, row, {
     legacyUnitPrice: inventoryPickNumberField(pick, 'purchaseUnitPrice'),
   });
+  applyProductPickToInvDocLineLocationStores(pick, row);
   recalcRequisitionLineTotal(row);
 }
 
@@ -489,6 +523,12 @@ function mapDetailLineToGrid(
   if (!row.unitBands?.length) {
     applyInventoryRowQtyUnitList(row);
   }
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
   return row;
 }
 
@@ -511,7 +551,23 @@ function resolveRequisitionProductPickSourceLocationId(): string | undefined {
   );
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+function resolveRequisitionGridColumns(): VxeGridPropTypes.Column[] {
+  const tail: VxeGridPropTypes.Column = {
+    slots: { default: 'action' },
+    title: '操作',
+    align: 'center',
+    fixed: 'right',
+    field: 'action',
+    width: 88,
+  };
+  const locationCols = buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: purposeStoreColumnVisible,
+    mode: 'both',
+  });
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -575,6 +631,7 @@ const columns: VxeGridPropTypes.Column[] = [
     width: 120,
     showOverflow: true,
   },
+  ...locationCols,
   {
     field: 'remark',
     title: '备注',
@@ -582,23 +639,30 @@ const columns: VxeGridPropTypes.Column[] = [
     editRender: { name: 'InventoryPersistElInput', props: { maxlength: 200, clearable: true } },
     showOverflow: true,
   },
-  {
-    slots: { default: 'action' },
-    title: '操作',
-    align: 'center',
-    fixed: 'right',
-    field: 'action',
-    width: 88,
-  },
-];
+  tail,
+  ];
+}
 
-const REQUISITION_EDITABLE_FIELDS = new Set(['_qtyUnit', 'medicinePick', 'remark']);
-const REQUISITION_EDIT_ORDER = ['medicinePick', '_qtyUnit', 'remark'] as const;
+const columns: VxeGridPropTypes.Column[] = resolveRequisitionGridColumns();
+
+const REQUISITION_EDITABLE_FIELDS = new Set([
+  '_qtyUnit',
+  'medicinePick',
+  'purposeLocationStoreId',
+  'remark',
+]);
+const REQUISITION_EDIT_ORDER = [
+  'medicinePick',
+  '_qtyUnit',
+  'purposeLocationStoreId',
+  'remark',
+] as const;
 const REQUISITION_VERTICAL_NAV = new Set(['_qtyUnit', 'remark']);
 
 const {
   Grid,
   gridApi,
+  gridOptions: requisitionGridOptions,
   bindGridWrap,
   gridEdit: requisitionGridEdit,
   collectGridRows,
@@ -620,6 +684,17 @@ const {
   },
 });
 
+// hasActive 从 0→1（首进探测回来）或切单换库房时重载列；flush post 等 DOM/Grid 就绪
+watch(
+  storeColumnsLayoutRevision,
+  () => {
+    const next = resolveRequisitionGridColumns();
+    requisitionGridOptions.columns = next;
+    reloadInvDocGridColumns(gridApi, next);
+  },
+  { flush: 'post' },
+);
+
 const { addItem: addRequisitionRow, deleteItem } = useInvDocGridRowOps({
   documentEditable: () => documentEditable.value,
   getGridApi: () => gridApi ?? null,
@@ -631,10 +706,7 @@ const { addItem: addRequisitionRow, deleteItem } = useInvDocGridRowOps({
 async function addItem() {
   if (!documentEditable.value) return;
   if (
-    !(await validateInventoryHeadFormFields(headFormRef.value, [
-      'sourceLocationId',
-      'purposeLocationId',
-    ]))
+    !(await validateInventoryHeadFormFields(headFormRef.value, requisitionHeadFieldsForValidation()))
   ) {
     return;
   }
@@ -665,10 +737,7 @@ async function fetchRequisitionPickPage(pageNo: number, pageSize: number) {
 async function startOneClickRequisition() {
   if (!documentEditable.value || oneClickLoading.value) return;
   if (
-    !(await validateInventoryHeadFormFields(headFormRef.value, [
-      'sourceLocationId',
-      'purposeLocationId',
-    ]))
+    !(await validateInventoryHeadFormFields(headFormRef.value, requisitionHeadFieldsForValidation()))
   ) {
     return;
   }
@@ -767,8 +836,15 @@ async function loadDetail(busNo: string, loadGen?: number) {
     }
     headerBusNo.value = data.busNo;
     detailStatusEnum.value = normalizeStockOutStatusSort(data.statusEnum);
-    sourceLocationId.value = data.sourceLocationId ?? undefined;
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    // 统一成字符串，避免详情 number / 下拉 string 抖动触发货位列重探测闪藏
+    sourceLocationId.value = preserveApiIdForRequest(data.sourceLocationId) ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    // 先等两侧货位探测完成再组列，避免首进 nextTick 时 hasActive 仍为 false 把列藏死
+    await Promise.all([
+      reloadStoreOptionsForWarehouse(sourceLocationId.value, 'source'),
+      reloadStoreOptionsForWarehouse(purposeLocationId.value, 'purpose'),
+    ]);
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     pinnedPractitionerOptions.value = [];
     const detailPractitionerId =
       'practitionerId' in data && data.practitionerId !== undefined
@@ -786,11 +862,14 @@ async function loadDetail(busNo: string, loadGen?: number) {
     const firstOcc = data.lines?.find((ln) => ln.occurrenceTime)?.occurrenceTime;
     headApplyTime.value = firstOcc ? formatDateTime(String(firstOcc)) : formatDateTime(new Date());
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchRequisitionGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    const nextCols = resolveRequisitionGridColumns();
+    requisitionGridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchRequisitionGridEditConfig();
   } catch {
     if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     void nextTick(() => {
@@ -844,6 +923,7 @@ function buildLinesPayload(
       occurrenceTime,
       ...(endTime ? { endTime } : {}),
       remake: String(r.remark ?? '').trim() || undefined,
+      ...packInvDocLineLocationStoresForApi(r),
     };
   });
 }
@@ -1306,11 +1386,15 @@ async function handlePrint(payload?: { preview?: boolean }) {
         @mousedown="requisitionGridEdit.onSurfaceMouseDown"
       >
         <div :class="INV_DOC_HEAD_SECTION_CLASS">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <SectionTitle :title="headSectionTitle" />
-            <div class="flex items-center gap-2">
-              <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-              <ElTag size="small" type="info" effect="plain">{{ headerStatusText || '—' }}</ElTag>
+          <div class="inv-doc-head-meta">
+            <SectionTitle :title="headSectionTitle" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText || '—'
+                }}</span>
+              </div>
             </div>
           </div>
           <ElForm

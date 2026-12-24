@@ -137,7 +137,8 @@ public class CaseRecord4401Mapper {
         base.setNaty(trimToNull(homepage.getNatyCode()));
         base.setCertno(trimToNull(homepage.getCertno()));
         base.setPrfs(trimToNull(homepage.getPrfsCode()));
-        base.setMrgStas(trimToNull(homepage.getMrgStasCode()));
+        // 首页落库为纸表一位码；4401 mrg_stas 出站映医保码
+        base.setMrgStas(toChsMrgStas(homepage.getMrgStasCode()));
         base.setCurrAddr(trimToNull(homepage.getCurrAddr()));
         base.setPsnTel(trimToNull(homepage.getPsnTel()));
         base.setConerName(trimToNull(homepage.getConerName()));
@@ -160,8 +161,8 @@ public class CaseRecord4401Mapper {
         base.setAtddrName(trimToNull(homepage.getAtddrName()));
         base.setIptDrName(trimToNull(homepage.getIptDrName()));
         base.setRespNursName(trimToNull(homepage.getRespNursName()));
-        // 付费方式：仅正式列 pay_way_code
-        base.setMedfeePaymtdCode(trimToNull(homepage.getPayWayCode()));
+        // 付费方式：纸表 1～9 → 医保 medfee_paymtd
+        base.setMedfeePaymtdCode(toChsPayWay(homepage.getPayWayCode()));
         // 费用：读首页快照；无快照则补种（与打开页同口径，上报不另走现查）
         CaseRecordHomepage feeHomepage =
                 homepageDomainService.ensureFeeSnapshotSeeded(record, homepage, MrmsConstants.SYSTEM_OPERATOR_ID);
@@ -236,8 +237,11 @@ public class CaseRecord4401Mapper {
         base.setRgtrtFee(feeAmtToString(items.get("rgtrt_fee")));
         base.setRhabFee(feeAmtToString(items.get("rhab_fee")));
         base.setTcmTrtFee(feeAmtToString(items.get("tcm_trt_fee")));
-        base.setWmFee(feeAmtToString(items.get("wm_fee")));
-        base.setAbtlMednFee(feeAmtToString(items.get("abtl_medn_fee")));
+        // 西药费父项 = 西药(16)+抗菌(17)；旧快照再兜一层，避免 wm_fee &lt; abtl_medn_fee
+        BigDecimal abtlMednFee = items.get(MrmsConstants.FEE_KEY_ABTL_MEDN);
+        BigDecimal wmFee = MrmsConstants.resolveWmFee(items.get(MrmsConstants.FEE_KEY_WM), abtlMednFee);
+        base.setWmFee(feeAmtToString(wmFee));
+        base.setAbtlMednFee(feeAmtToString(abtlMednFee));
         base.setTcmpatFee(feeAmtToString(items.get("tcmpat_fee")));
         base.setTcmherbFee(feeAmtToString(items.get("tcmherb_fee")));
         base.setBloFee(feeAmtToString(items.get("blo_fee")));
@@ -518,5 +522,65 @@ public class CaseRecord4401Mapper {
             return null;
         }
         return dateTime.format(GeneralSharedConstants.DATE_TIME_FORMATTER);
+    }
+
+    /**
+     * 病案首页纸表婚姻码 → 医保 {@code mrg_stas}，供 4401 baseinfo 出站。
+     *
+     * <p>落库为国标纸表一位码；医保细码（10/20/…）原样放行，避免二次映射。</p>
+     *
+     * @param code 纸表 1/2/3/4/9 或存量 10/20/30/40/90
+     * @return 医保 mrg_stas；空则 null
+     */
+    private static String toChsMrgStas(String code) {
+        String raw = trimToNull(code);
+        // 未填婚姻则不上送
+        if (raw == null) {
+            return null;
+        }
+        // 纸表未婚 → 医保 10
+        if ("1".equals(raw)) {
+            return "10";
+        }
+        // 纸表已婚 → 医保 20
+        if ("2".equals(raw)) {
+            return "20";
+        }
+        // 纸表丧偶 → 医保 30
+        if ("3".equals(raw)) {
+            return "30";
+        }
+        // 纸表离婚 → 医保 40
+        if ("4".equals(raw)) {
+            return "40";
+        }
+        // 纸表其他 → 医保 90
+        if ("9".equals(raw)) {
+            return "90";
+        }
+        // 已是医保码或未知码：原样出站，由平台侧校验
+        return raw;
+    }
+
+    /**
+     * 病案首页纸表付费方式 → 医保 {@code medfee_paymtd_code}，供 4401 baseinfo 出站。
+     *
+     * <p>纸表 8其他社保 / 9其他 无对应医保细项，统一映 99；1～7 与存量 90/99 原样。</p>
+     *
+     * @param code 纸表或医保存量码
+     * @return 医保付费码；空则 null
+     */
+    private static String toChsPayWay(String code) {
+        String raw = trimToNull(code);
+        // 未填付费方式则不上送
+        if (raw == null) {
+            return null;
+        }
+        // 纸表 8/9 无医保一一码，归「其他」99
+        if ("8".equals(raw) || "9".equals(raw)) {
+            return "99";
+        }
+        // 1～7 或存量 90/99：与医保字典对齐，原样出站
+        return raw;
     }
 }

@@ -17,7 +17,10 @@ public final class Op1101InputAssembler {
     private Op1101InputAssembler() {
     }
 
-    /** 1101 input.data（电子凭证 01 时 psnName 在吉林平台必填） */
+    /**
+     * 1101 input.data。
+     * <p>电子凭证 01：吉林等平台要求 psn_name；身份证 02：有姓名时一并上送（内蒙古一站式结算对 02 校验人员姓名不能为空）。
+     */
     public static Op1101Input assemble(
             String mdtrtCertType,
             String mdtrtCertNo,
@@ -43,6 +46,9 @@ public final class Op1101InputAssembler {
                 data.setCertno(certno.trim());
             }
             data.setPsnCertType(resolvePsnCertType(psnCertType));
+            if (isNotEmpty(psnName)) {
+                data.setPsnName(psnName.trim());
+            }
         } else if (MdtrtCertType.ELECTRONIC.getCode().equals(mdtrtCertType)) {
             data.setPsnCertType(resolvePsnCertType(psnCertType));
             if (isNotEmpty(certno)) {

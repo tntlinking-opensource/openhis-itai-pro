@@ -1,7 +1,7 @@
 # 住院护士站 · 自动计费 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-013-SDD  
-> 版本：v1.9 | 日期：2026-09-27 | 作者：（待填）
+> 版本：v1.11 | 日期：2026-11-27 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -10,8 +10,8 @@
 | 项 | 内容 |
 | --- | --- |
 | 模块 | 住院护士站工作台 · **住院记账 / 划价页** · **「自动计费」Tab** + **住院滚费**定时任务 |
-| 实现阶段口径 | **应用层已落地** IF-IP-ARG-02～09（8 方法）；领域 GAP-IP-ARG-001～004 **已关闭**；**IF-IP-ARG-01** 复用 **IF-IP-PRC-01**（仅 `productTableNames=[wkf_activity_definition]`，**不**强制 `categoryCode=51`）；包 **`inpatient/nursestation/inpatientbilling`** **不新建** |
-| 编排权威 | `AS-IP-NUR-013-住院护士站自动计费.md`（**v1.5.1**）§1.3、§4、§10 |
+| 实现阶段口径 | **应用层已落地** IF-IP-ARG-02～04、06～09（**IF-05 已废弃移除**）；领域 GAP-IP-ARG-001～004 **已关闭**；**IF-IP-ARG-01** 复用 **IF-IP-PRC-01**（仅 `productTableNames=[wkf_activity_definition]`，**不**强制 `categoryCode=51`）；包 **`inpatient/nursestation/inpatientbilling`** **不新建** |
+| 编排权威 | `AS-IP-NUR-013-住院护士站自动计费.md`（**v1.9.0**）§1.3、§4、§10 |
 | 方法权威 | `DM-CUS-002` §6.1/§6.2/§9.2.1；`DM-WKF-004` §6.1.20/§6.2.25；`DM-ADM-011` §6.1.3b/§6.2.24；`DM-ADM-002` §6.2.21 |
 | 严格对齐 | IF 编号 **IF-IP-ARG-01～09**，不得增删改号 |
 | 宿主 AppService | 扩展 **`NurseStationInpatientBillingAppService`**（与 **AS-IP-NUR-005** 同 Bean）；HTTP 前缀仍为 **`nurseStationInpatientBilling`** |
@@ -42,12 +42,12 @@
 | --- | --- |
 | UI Tab 名称 | **自动计费** |
 | 任务侧名称 | **住院滚费**；Charge `generate_source_enum = order-execute`；床位配置 SR `generate_source_enum = auto-roll-fees` |
-| `ruleId` | Update/Delete/Activate/Suspend Command 与 Request 字段 **`ruleId` = 表 `cus_charge_item_auto_gen.id`**；**无** `rule_id` 列 |
+| `ruleId` | Update/Activate/Suspend Command 与 Request 字段 **`ruleId` = 表 `cus_charge_item_auto_gen.id`**；**无** `rule_id` 列 |
 | 可配置诊疗 | `trigger_source_table = wkf_activity_definition`；允许床位（51）及其他可日结类目；**禁止**护理（26）、转科（32）、出院（34）、嘱托（52） |
 | 护理级别 | `category_code = 26`；**只读展示**，**禁止**写入 `ChargeItemAutoGen` |
 | `billDate` | 滚费业务日 = 任务触发日 **前一日自然日**（**BR-IP-ARG-006**）；Tab 护理只读区默认 **当日** |
 | HTTP | 一律 **`POST`** + `AppServiceControllerRegistrar` |
-| 事务 | 配置写 IF-03～07 各为独立 AppService 调用，由 **AppServiceAspect** 单方法 UoW；IF-08 任务入口同 UoW，单条落账失败 **catch 后继续**（**禁止**业务代码 `@Transactional`） |
+| 事务 | 配置写 IF-03/04/06/07 各为独立 AppService 调用，由 **AppServiceAspect** 单方法 UoW；IF-08 任务入口同 UoW，单条落账失败 **catch 后继续**（**禁止**业务代码 `@Transactional`） |
 | 选品（IF-IP-ARG-01） | **复用 IF-IP-PRC-01**；传 `productTableNames=[wkf_activity_definition]`（**不**强制 `categoryCode`）；写侧 **BR-IP-ARG-003**；**禁止**新增选品 HTTP |
 | 幂等 | 同 `billDate + serviceRequestId` 已有 `order-execute` ChargeItem → **跳过**（**BR-IP-ARG-010**） |
 
@@ -56,12 +56,11 @@
 ```text
 zxplat/health-application/src/main/java/com/openhis/health/application/inpatient/nursestation/
   inpatientbilling/
-    service/NurseStationInpatientBillingAppService.java          # 扩展 8 个 public 方法（IF-IP-ARG-02～09）；IF-IP-ARG-01 复用 IF-IP-PRC-01
+    service/NurseStationInpatientBillingAppService.java          # 扩展 IF-IP-ARG-02～04、06～09（05 已废弃移除）；IF-IP-ARG-01 复用 IF-IP-PRC-01
     request/
       ListAutoRollConfigsRequest.java
       CreateAutoGenRuleRequest.java
       UpdateAutoGenRuleRequest.java
-      DeleteAutoGenRuleRequest.java
       ActivateAutoGenRuleRequest.java
       SuspendAutoGenRuleRequest.java
       ExecuteInpatientAutoRollJobRequest.java
@@ -69,7 +68,6 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
       ListAutoRollConfigsResponse.java
       CreateAutoGenRuleResponse.java
       UpdateAutoGenRuleResponse.java
-      DeleteAutoGenRuleResponse.java
       ActivateAutoGenRuleResponse.java
       SuspendAutoGenRuleResponse.java
       ExecuteInpatientAutoRollJobResponse.java
@@ -110,18 +108,18 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 依赖 | 用途 |
 | --- | --- |
-| `CurrentManagedWardLocationIdsResolver` | IF-02～07 可见范围（**BR-IP-NUR-003**） |
-| `EncounterContextReader` | IF-02～07 `listInpatientEncounterContexts` |
-| `CurrentOperatorResolver` | IF-03～07 写路径 `operatorId` |
+| `CurrentManagedWardLocationIdsResolver` | IF-02～04、06、07 可见范围（**BR-IP-NUR-003**） |
+| `EncounterContextReader` | IF-02～04、06、07 `listInpatientEncounterContexts` |
+| `CurrentOperatorResolver` | IF-03/04/06/07 写路径 `operatorId` |
 | `ClinicalCatalogPriceResolvesupport | IF-03/04/08 入账价解析 |
 | `ChargeItemAutoGenQueryService` | IF-02 配置列表；IF-08 生效规则 |
-| `ChargeItemAutoGenDomainService` | IF-03～07 五写 |
+| `ChargeItemAutoGenDomainService` | IF-03/04/06/07 四写（无 delete） |
 | `ActivityDefinitionQueryService` | IF-03/04 category 校验；IF-02/08 展示名 |
 | `ChargeItemDefinitionQueryService` | IF-02/03/04/08 定价校验与批量名称 |
 | `ServiceRequestQueryService` | IF-02/08 护理级别解析 |
 | `EncounterQueryService` | IF-08 在院 encounter 扫描 |
 | `ChargeItemQueryService` | IF-08 幂等查询 |
-| `ServiceRequestDomainService` | IF-03 `ensureAutoRollBedLongTermServiceRequest`（**仅新建配置**） |
+| `ServiceRequestDomainService` | IF-03/04 `ensureAutoRollBedLongTermServiceRequest`（无则建、有则同步选品） |
 | `ChargeItemDomainService` | IF-08 `createPlannedChargeItemFromOrderExecution`（滚费编排内） |
 | `InpatientAutoRollOrderExecutionOrchestrationSupport` | IF-08 长期 SR 单槽位执行（IF-IP-EXE-02 同构） |
 | `InpatientAutoRollEncounterContextLoader` | IF-08 在院上下文 + accountId + primaryNurseId |
@@ -137,8 +135,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 类型 | 方法 | 用于 IF |
 | --- | --- | --- |
-| `CurrentManagedWardLocationIdsResolver` | `listManagedWardLocationIdsOrEmpty` | 02～07 |
-| `EncounterContextReader` | `listInpatientEncounterContexts` | 02～07 |
+| `CurrentManagedWardLocationIdsResolver` | `listManagedWardLocationIdsOrEmpty` | 02～04、06、07 |
+| `EncounterContextReader` | `listInpatientEncounterContexts` | 02～04、06、07 |
 | `ActivityDefinitionQueryService` | `findAllByIds` | 02、03、04、08 |
 | `ActivityDefinitionQueryService` | `getServiceCatalog` | 03、04（单条 category 校验） |
 | `ChargeItemDefinitionQueryService` | `findAllDefinitionsByIdIn` | 02、03、04、08 |
@@ -152,17 +150,16 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `ChargeItemQueryService` | `existsAutoRollChargeItemForBillDate` | 08 |
 | `ChargeItemAutoGenDomainService` | `createAutoGenRule` | 03 |
 | `ChargeItemAutoGenDomainService` | `updateAutoGenRule` | 04 |
-| `ChargeItemAutoGenDomainService` | `deleteAutoGenRule` | 05 |
 | `ChargeItemAutoGenDomainService` | `activateAutoGenRule` | 06 |
 | `ChargeItemAutoGenDomainService` | `suspendAutoGenRule` | 07 |
-| `ServiceRequestDomainService` | `ensureAutoRollBedLongTermServiceRequest` | 03 |
+| `ServiceRequestDomainService` | `ensureAutoRollBedLongTermServiceRequest` | 03、04 |
 | `ChargeItemDomainService` | `createPlannedChargeItemFromOrderExecution` | 08 |
 | `InpatientAutoRollOrderExecutionOrchestrationSupport` | `executeLongTermServiceOrderSlot` | 08 |
 | `ServiceRequestQueryService` | `findAutoRollBedServiceRequestIdByRuleId` | 08 |
 | `ChargeItemQueryService` | `existsOrderExecuteChargeForServiceRequestBillDate` | 08 |
 | `InpatientAutoRollEncounterContextLoader` | `listInpatientAutoRollEncounterContexts` | 08 |
 | `ClinicalCatalogPriceResolvesupport | `resolveCatalogUnitPrice` | 03、04、08 |
-| `NurseStationAutoRollMapper` | `toCreateAutoGenRuleCommand` 等 | 03～08 |
+| `NurseStationAutoRollMapper` | `toCreateAutoGenRuleCommand` 等 | 03、04、06～08 |
 | `NurseStationAutoRollListAssembler` | `assembleConfigRows` / `assembleNursingReadonly` | 02 |
 | `NurseStationAutoRollWriteAssembler` | `resolveAutoRollChargeLine` | 08 |
 
@@ -183,15 +180,15 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 护理只读状态 | `NurseStationAutoRollNursingReadonlyDto.statusEnum` | `DM-WKF-004` §6.2.25 | VERIFIED / STOPPED |
 | 业务消息码 | `InpatientNurseStationConstants.EX_IP_ARG_*` | `AS-IP-NUR-013` §5 | **201、301、302、401、501**（**已生成**）；选品失败复用 **EX-IP-PRC-101** |
 | 配置创建时刻（滚费过滤） | `ChargeItemAutoGenRuleQueryModel.createdAt` | `DM-CUS-002` §9.2.1 step 4a；**BR-IP-ARG-013** | **已落地**：`ChargeItemAutoGenQueryService#toRuleModel` 回填 `createdAt` |
-| 域异常 → 应用码 | `NurseStationInpatientBillingAppService#translateAutoGenBusinessException` | IF-03～07 | `CHARGE_ITEM_AUTO_GEN_IDENTITY_CONFLICT`→301；`NOT_FOUND`→401；`INVALID_STATUS`→501；`INVALID_ARGUMENT`→302 |
+| 域异常 → 应用码 | `NurseStationInpatientBillingAppService#translateAutoGenBusinessException` | IF-03/04/06/07 | `CHARGE_ITEM_AUTO_GEN_IDENTITY_CONFLICT`→301；`NOT_FOUND`→401；`INVALID_STATUS`→501；`INVALID_ARGUMENT`→302 |
 
 ### 2.4 领域层能力核对（非 Gap）
 
 > **Gap 仅登记于 AS `AS-IP-NUR-013` §3**（GAP-IP-ARG-001～004 **已关闭**）；本 SDD **禁止**维护 Gap 表。
 
-**已落地域能力**：`findLastEffectiveNursingLevelForAutoRoll`、`listNursingLevelsForAutoRollTab`、`findNursingLevelForAutoRollPostedCharges`、`findAutoRollBedServiceRequestIdByRuleId`、`listInpatientAutoRollEncounterContexts`（含 `primaryNurseId`）、`existsOrderExecuteChargeForServiceRequestBillDate`、`ensureAutoRollBedLongTermServiceRequest`、`executeLongTermServiceOrderSlot`、`ChargeItemAutoGen` 五写五读。
+**已落地域能力**：`findLastEffectiveNursingLevelForAutoRoll`、`listNursingLevelsForAutoRollTab`、`findNursingLevelForAutoRollPostedCharges`、`findAutoRollBedServiceRequestIdByRuleId`、`listInpatientAutoRollEncounterContexts`（含 `primaryNurseId`）、`existsOrderExecuteChargeForServiceRequestBillDate`、`ensureAutoRollBedLongTermServiceRequest`、`executeLongTermServiceOrderSlot`、`ChargeItemAutoGen` 四写（create/update/activate/suspend）五读。
 
-**本 SDD 成码交付（已完成）**：`NurseStationInpatientBillingAppService` 扩展 **IF-IP-ARG-02～09**；`request/response/dto/assembler/mapper/support` 上表清单；`InpatientNurseStationConstants.EX_IP_ARG_*`（含 901/902）；`ChargeItemAutoGenRuleQueryModel.createdAt`；可见性门控自动计费路径使用 **EX-IP-ARG-201**。**IF-IP-ARG-01** 由 **AS-IP-NUR-005-SDD** `PageNurseStationPricingCatalogRequest.categoryCode` 透传支撑。取消已滚费用复用 **AS-IP-NUR-012**。
+**本 SDD 成码交付（已完成）**：`NurseStationInpatientBillingAppService` 扩展 **IF-IP-ARG-02～04、06～09**（**05 已移除**）；`request/response/dto/assembler/mapper/support` 上表清单；`InpatientNurseStationConstants.EX_IP_ARG_*`（含 901/902）；`ChargeItemAutoGenRuleQueryModel.createdAt`；可见性门控自动计费路径使用 **EX-IP-ARG-201**。**IF-IP-ARG-01** 由 **AS-IP-NUR-005-SDD** `PageNurseStationPricingCatalogRequest.categoryCode` 透传支撑。取消已滚费用复用 **AS-IP-NUR-012**。
 
 ## 3. 按接口 ID 命名展开
 
@@ -205,7 +202,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | IF-IP-ARG-02 | `listAutoRollConfigs` | 自动计费配置列表 | `POST /api/app/nurseStationInpatientBilling/listAutoRollConfigs` |
 | IF-IP-ARG-03 | `createAutoGenRule` | 新增自动计费配置 | `POST /api/app/nurseStationInpatientBilling/createAutoGenRule` |
 | IF-IP-ARG-04 | `updateAutoGenRule` | 更新自动计费配置 | `POST /api/app/nurseStationInpatientBilling/updateAutoGenRule` |
-| IF-IP-ARG-05 | `deleteAutoGenRule` | 删除自动计费配置 | `POST /api/app/nurseStationInpatientBilling/deleteAutoGenRule` |
+| IF-IP-ARG-05 | —（**已废弃**） | 不再提供删除；以停用替代 | — |
 | IF-IP-ARG-06 | `activateAutoGenRule` | 启用自动计费配置 | `POST /api/app/nurseStationInpatientBilling/activateAutoGenRule` |
 | IF-IP-ARG-07 | `suspendAutoGenRule` | 停用自动计费配置 | `POST /api/app/nurseStationInpatientBilling/suspendAutoGenRule` |
 | IF-IP-ARG-08 | `executeInpatientAutoRollJob` | 住院滚费定时任务 | `POST /api/app/nurseStationInpatientBilling/executeInpatientAutoRollJob` |
@@ -453,48 +450,16 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 3 | Pre | App 校验 | 若 `activityId` 非空则 **Pre 同 IF-03 序号 3**；若 `chargeDefinitionId` 非空则 **Pre 同 IF-03 序号 4** | 否则跳过对应 Pre |
 | 4 | Pre | `NurseStationAutoRollMapper#toUpdateAutoGenRuleCommand` | 非空覆盖；activityId 非空时同步 `triggerSourceTable/Id` | — |
 | 5 | Cmd | `ChargeItemAutoGenDomainService#updateAutoGenRule(UpdateAutoGenRuleCommand)` | ④ Command | **写库点**；**不**改启停 |
-| 6 | Asm | Response | — | `success=true` |
+| 6 | Pre | `ChargeItemAutoGenQueryService#findRulesByEncounterId` + 定位 `ruleId` | 读更新后配置行 | 缺失 → **EX-IP-ARG-401** |
+| 7 | Pre | `assertAutoRollConfigurableActivity(triggerSourceId)` + 解析 `packageUnitCode` | 类目/单位随当前选品 | **BR-IP-ARG-003/019** |
+| 8 | Cmd | `ServiceRequestDomainService#ensureAutoRollBedLongTermServiceRequest` | Mapper ensure（读模型）+ category/unit | **BR-IP-ARG-022**：同步既有 SR 选品锚点；已落账不回溯 |
+| 9 | Asm | Response | — | `success=true` |
 
 ---
 
-### 3.6 IF-IP-ARG-05 `deleteAutoGenRule`（删除自动计费配置）
+### 3.6 IF-IP-ARG-05 `deleteAutoGenRule`（**已废弃**）
 
-**HTTP**：`POST /api/app/nurseStationInpatientBilling/deleteAutoGenRule`
-
-**Request**
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `ruleId` | `Long` | Y | = 表 id |
-| `encounterId` | `Long` | Y | 住院就诊 |
-| `patientId` | `Long` | Y | 可见性校验 |
-
-**Response**
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `success` | `Boolean` | 固定 `true` |
-
-**失败码**
-
-| 码 | 场景 |
-| --- | --- |
-| **EX-IP-ARG-201** | 就诊不可见 |
-| **EX-IP-ARG-401** | 规则不存在 |
-
-**Mapper 接口方法签名**
-
-- `toDeleteAutoGenRuleCommand(DeleteAutoGenRuleRequest request, Long operatorId): DeleteAutoGenRuleCommand`
-
-**领域编排序列（严格顺序）**
-
-| 序号 | 阶段 | 调用 | 输入要点 | 说明 |
-| --- | --- | --- | --- | --- |
-| 1 | Gate | App 校验 | ruleId 非空 | — |
-| 2 | Pre | `requireVisibleSnapshot` | encounterId + patientId | → **EX-IP-ARG-201** |
-| 3 | Pre | `NurseStationAutoRollMapper#toDeleteAutoGenRuleCommand` | ruleId + operatorId | — |
-| 4 | Cmd | `ChargeItemAutoGenDomainService#deleteAutoGenRule(DeleteAutoGenRuleCommand)` | ③ Command | **写库点** 软删（**BR-IP-ARG-017**） |
-| 5 | Asm | Response | — | `success=true` |
+> **2026-11-14 废弃**：应用层方法、Request/Response、Mapper、领域 `deleteAutoGenRule` **均已移除**。退出滚费请用 **§3.8 停用**；前端无删除键。
 
 ---
 
@@ -667,7 +632,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | --- | --- | --- |
 | `ruleId` | `Long` | 回显配置主键（护理展开时为 null） |
 | `serviceRequestId` | `Long` | 床位滚费长期 SR 或护理医嘱 SR |
-| `charges` | `List<NurseStationAutoRollPostedChargeRowDto>` | occurrence 倒序 |
+| `charges` | `List<NurseStationAutoRollPostedChargeRowDto>` | occurrence 倒序；**仅** `PENDING_SETTLEMENT`（**BR-IP-ARG-020**） |
 
 **NurseStationAutoRollPostedChargeRowDto**
 
@@ -679,8 +644,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `quantityValue` | `BigDecimal` | 数量 |
 | `quantityUnit` | `String` | 单位 code |
 | `unitPrice` / `totalPrice` | `BigDecimal` | 行级 6 位金额 |
-| `statusEnum` / `statusDisplay` | `String` | ChargeItemStatus |
-| `cancelable` | `Boolean` | 待结算且 `procedureId` 非空 |
+| `statusEnum` / `statusDisplay` | `String` | ChargeItemStatus（本列表仅待结算） |
+| `cancelable` | `Boolean` | 待结算且 `procedureId` 非空；取消后统一逻辑删 |
 
 **领域编排序列**
 
@@ -692,7 +657,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 4a | Pre | 床位：`findAutoRollBedServiceRequestIdByRuleId` | 无 → **EX-IP-ARG-902** |
 | 3b | Pre | 护理：`findNursingLevelForAutoRollPostedCharges` | 无 → **EX-IP-ARG-401** |
 | 5 | Pre | `listOrderExecuteChargesByServiceRequestId`（可选日期） | 异常 → **EX-IP-ARG-901** |
-| 6 | Asm | `NurseStationAutoRollListAssembler#assemblePostedChargeRows` | 含 `cancelable` |
+| 6 | Asm | `NurseStationAutoRollListAssembler#assemblePostedChargeRows` | 仅 `PENDING_SETTLEMENT`；含 `cancelable` |
 
 > **取消写路径**：前端对 `cancelable=true` 行调用 **AS-IP-NUR-012** `cancelNurseStationOrderExecutions`（`procedureIds`）；**不**经本 IF。
 
@@ -700,7 +665,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 读侧 | 写侧事件 | 读侧刷新 |
 | --- | --- | --- |
-| IF-02 配置列表 | `ChargeItemAutoGenEditedEvent`（IF-03～07） | 前端刷新 **IF-IP-ARG-02**；**不**触发即时滚费 |
+| IF-02 配置列表 | `ChargeItemAutoGenEditedEvent`（IF-03/04/06/07） | 前端刷新 **IF-IP-ARG-02**；**不**触发即时滚费 |
 | IF-02 护理只读 | — | 随医嘱校对/停嘱变化；Tab 进入时现查 |
 | IF-09 已滚费用 | CXL-01 取消执行（物理删待结算 order-execute） | 前端刷新本配置/护理展开列表；**AS-IP-NUR-006** 同步不再展示该行 |
 | IF-08 滚费落账 | `createPlannedChargeItemFromOrderExecution`（Charge **`order-execute`**） | **AS-IP-NUR-006** 费用明细（来源展示「自动计费」） |
@@ -726,8 +691,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | IF | App 方法 | Cmd 序号 | 领域写调用 | 聚合写入顺序 |
 | --- | --- | --- | --- | --- |
 | IF-IP-ARG-03 | `createAutoGenRule` | §3.4-6～7 | `createAutoGenRule` → `ensureAutoRollBedLongTermServiceRequest` | ChargeItemAutoGen → ServiceRequest |
-| IF-IP-ARG-04 | `updateAutoGenRule` | §3.5-5 | `updateAutoGenRule` | ChargeItemAutoGen |
-| IF-IP-ARG-05 | `deleteAutoGenRule` | §3.6-4 | `deleteAutoGenRule` | ChargeItemAutoGen 软删 |
+| IF-IP-ARG-04 | `updateAutoGenRule` | §3.5-5～8 | `updateAutoGenRule` → `ensureAutoRollBedLongTermServiceRequest` | ChargeItemAutoGen → ServiceRequest（同步） |
+| IF-IP-ARG-05 | —（已废弃） | — | — | — |
 | IF-IP-ARG-06 | `activateAutoGenRule` | §3.7-4 | `activateAutoGenRule` | ChargeItemAutoGen 状态 |
 | IF-IP-ARG-07 | `suspendAutoGenRule` | §3.8-4 | `suspendAutoGenRule` | ChargeItemAutoGen 状态 |
 | IF-IP-ARG-08 | `executeInpatientAutoRollJob` | §3.9-9～12 | `executeLongTermServiceOrderSlot` | Procedure（create→start→挂主执行人→complete）→ ChargeItem（**order-execute**） |
@@ -736,7 +701,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | IF | 事务策略 | 失败回滚 |
 | --- | --- | --- |
-| IF-03～07 | **AppServiceAspect** 单方法 UoW | 任一步失败整单回滚 |
+| IF-03/04/06/07 | **AppServiceAspect** 单方法 UoW | 任一步失败整单回滚 |
 | IF-08 单条 | 任务入口 **AppServiceAspect** UoW 内顺序落账；`postLine` **catch 后不抛** | 单条失败记日志/计数，不阻断同批其它 rule/encounter |
 | IF-08 任务级 | `executeInpatientAutoRollJob` 由 **AppServiceAspect** 包裹 | 未捕获异常则整任务回滚；已 catch 的单条失败不影响批次继续 |
 
@@ -824,7 +789,11 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.11.1 | 2026-11-19 | **IF-IP-ARG-09 / BR-IP-ARG-020**：展开仅待结算；取消统一逻辑删；对齐 **AS v1.8.1** / **DM-ADM-011 v1.6.40** |
+| v1.11 | 2026-11-19 | **IF-IP-ARG-09 / BR-IP-ARG-020**：展开已滚费用排除反结源 `SETTLED`/退费冻结行；对齐 **AS v1.8.0** |
+| v1.11 | 2026-11-27 | **BR-IP-ARG-022**：IF-04 更新后 ensure 同步长期 SR；对齐 **AS v1.9.0** |
 | v1.10 | 2026-10-16 | 对齐 **AS v1.6.0**：IF-02 `nursingLevels` + `listNursingLevelsForAutoRollTab`；IF-09/`BR-IP-ARG-020` 支持护理 `serviceRequestId` 与日期闭区间 |
+| v1.10 | 2026-11-14 | **取消删除**：废弃 **IF-IP-ARG-05**；移除 `deleteAutoGenRule` 编排；对齐 **AS v1.7.0**（仅停用/启用） |
 | v1.9 | 2026-09-27 | **BR-IP-ARG-015 / IF-08**：`executeLongTermServiceOrderSlot` 改为 **create→start→挂主执行人→complete**；EX-IP-EXE-301 复用 COMPLETED 时不再挂执行人；对齐 **AS v1.5.1** / **DM-CLN-004** / 划价 **AS-IP-NUR-005 v2.18** |
 | v1.8 | 2026-08-13 | 对齐 **AS v1.5.0**：出院日 Gate（记进不计出）；护理仅 `VERIFIED`（停嘱即退池） |
 | v1.7 | 2026-08-12 | 对齐 **AS v1.4.0**：配置 `business_time`/`billing_practitioner_id`；IF-02/03/04/08 与 **BR-IP-ARG-015/019/021** 同步 |

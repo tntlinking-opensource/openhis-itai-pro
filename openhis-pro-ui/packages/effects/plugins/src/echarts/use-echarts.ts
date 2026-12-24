@@ -57,14 +57,27 @@ function useEcharts(chartRef: Ref<EchartsUIType>) {
     };
   });
 
-  const initCharts = (t?: EchartsThemeType) => {
-    const el = chartRef?.value?.$el;
+  /** DOM 被 v-if 卸掉重建后，旧 instance 仍指向已销毁节点，须按当前 el 重建 */
+  const ensureChartInstance = (t?: EchartsThemeType) => {
+    const el = getChartEl();
     if (!el) {
-      return;
+      return null;
     }
-    chartInstance = echarts.init(el, t || isDark.value ? 'dark' : null);
-
+    if (chartInstance) {
+      const boundDom = chartInstance.getDom();
+      if (boundDom !== el) {
+        chartInstance.dispose();
+        chartInstance = null;
+      }
+    }
+    if (!chartInstance) {
+      chartInstance = echarts.init(el, t || isDark.value ? 'dark' : null);
+    }
     return chartInstance;
+  };
+
+  const initCharts = (t?: EchartsThemeType) => {
+    return ensureChartInstance(t) ?? undefined;
   };
 
   const renderEcharts = (
@@ -85,6 +98,11 @@ function useEcharts(chartRef: Ref<EchartsUIType>) {
       }
       nextTick(() => {
         const el = getChartEl();
+        // 容器尚未挂载时不要空转重试，避免 v-if 卸载后死循环污染后续渲染
+        if (!el) {
+          resolve(null);
+          return;
+        }
         if (isElHidden(el)) {
           useTimeoutFn(async () => {
             resolve(await renderEcharts(currentOptions));
@@ -92,13 +110,14 @@ function useEcharts(chartRef: Ref<EchartsUIType>) {
           return;
         }
         useTimeoutFn(() => {
-          if (!chartInstance) {
-            const instance = initCharts();
-            if (!instance) return;
+          const instance = ensureChartInstance();
+          if (!instance) {
+            resolve(null);
+            return;
           }
-          clear && chartInstance?.clear();
-          chartInstance?.setOption(currentOptions);
-          resolve(chartInstance);
+          clear && instance.clear();
+          instance.setOption(currentOptions);
+          resolve(instance);
         }, 30);
       });
     });
@@ -109,7 +128,8 @@ function useEcharts(chartRef: Ref<EchartsUIType>) {
     if (isElHidden(el)) {
       return;
     }
-    chartInstance?.resize({
+    // 尺寸变化时若 DOM 已换，先绑到新节点再 resize
+    ensureChartInstance()?.resize({
       animation: {
         duration: 300,
         easing: 'quadraticIn',
@@ -126,6 +146,7 @@ function useEcharts(chartRef: Ref<EchartsUIType>) {
   watch(isDark, () => {
     if (chartInstance) {
       chartInstance.dispose();
+      chartInstance = null;
       initCharts();
       renderEcharts(cacheOptions);
       resize();
@@ -135,6 +156,7 @@ function useEcharts(chartRef: Ref<EchartsUIType>) {
   tryOnUnmounted(() => {
     // 销毁实例，释放资源
     chartInstance?.dispose();
+    chartInstance = null;
   });
   return {
     renderEcharts,

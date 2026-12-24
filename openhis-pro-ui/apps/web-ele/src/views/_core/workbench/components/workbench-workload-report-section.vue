@@ -1,5 +1,6 @@
 <!--
-  首页工作量统计入口：点击打开全屏弹窗报表。
+  首页工作量统计入口：点击打开全屏弹窗报表（医生 / 护士 / 医技）。
+  卡片须包在 workbench-stats-chunk 内（display:contents）；弹窗单独挂载，避免占栅格列。
 -->
 <script setup lang="ts">
 import { ref } from 'vue';
@@ -7,6 +8,7 @@ import { ref } from 'vue';
 import { ElButton } from 'element-plus';
 
 import AppDialog from '#/components/app-dialog.vue';
+import MedicalTechWorkloadPanel from '#/views/report/medical-tech-workload/medical-tech-workload-panel.vue';
 import NurseWorkloadPanel from '#/views/report/nurse-workload/nurse-workload-panel.vue';
 import PractitionerWorkloadPanel from '#/views/report/practitioner-workload/practitioner-workload-panel.vue';
 
@@ -16,6 +18,7 @@ defineOptions({ name: 'WorkbenchWorkloadReportSection' });
 
 const practitionerDialogVisible = ref(false);
 const nurseDialogVisible = ref(false);
+const medicalTechDialogVisible = ref(false);
 
 /** 打开科室/医生工作量弹窗。 */
 function openPractitionerDialog() {
@@ -27,61 +30,114 @@ function openNurseDialog() {
   nurseDialogVisible.value = true;
 }
 
+/** 打开医技工作量弹窗。 */
+function openMedicalTechDialog() {
+  medicalTechDialogVisible.value = true;
+}
+
 /** 关闭科室/医生工作量弹窗。 */
 function closePractitionerDialog() {
   practitionerDialogVisible.value = false;
 }
+
+/** 关闭护士工作量弹窗。 */
+function closeNurseDialog() {
+  nurseDialogVisible.value = false;
+}
+
+/** 关闭医技工作量弹窗。 */
+function closeMedicalTechDialog() {
+  medicalTechDialogVisible.value = false;
+}
 </script>
 
 <template>
-  <WorkbenchStatCard
-    title="科室医生工作量"
-    hint="门诊/住院 · 汇总与明细"
-    icon="lucide:bar-chart-3"
-    icon-gradient="linear-gradient(135deg, #bfdbfe 0%, #93c5fd 100%)"
-    icon-color="#1d4ed8"
-    card-tint="#eff6ff"
-    accent-color="#2563eb"
-    @click="openPractitionerDialog"
-  />
-  <WorkbenchStatCard
-    title="护士工作量"
-    hint="诊疗执行 · 耗材使用"
-    icon="lucide:clipboard-list"
-    icon-gradient="linear-gradient(135deg, #a7f3d0 0%, #6ee7b7 100%)"
-    icon-color="#047857"
-    card-tint="#ecfdf5"
-    accent-color="#059669"
-    @click="openNurseDialog"
-  />
+  <div class="workbench-stats-chunk">
+    <WorkbenchStatCard
+      title="科室医生工作量"
+      hint="门诊/住院 · 汇总与明细"
+      icon="lucide:bar-chart-3"
+      icon-gradient="linear-gradient(135deg, var(--el-color-primary-light-8) 0%, var(--el-color-primary-light-7) 100%)"
+      icon-color="var(--el-color-primary)"
+      card-tint="color-mix(in srgb, var(--el-color-primary) 12%, #fff)"
+      accent-color="var(--el-color-primary)"
+      @click="openPractitionerDialog"
+    />
+    <WorkbenchStatCard
+      title="护士工作量"
+      hint="诊疗执行 · 耗材使用"
+      icon="lucide:clipboard-list"
+      icon-gradient="linear-gradient(135deg, var(--el-color-success-light-8) 0%, var(--el-color-success-light-7) 100%)"
+      icon-color="var(--el-color-success)"
+      card-tint="color-mix(in srgb, var(--el-color-success) 12%, #fff)"
+      accent-color="var(--el-color-success)"
+      @click="openNurseDialog"
+    />
+    <WorkbenchStatCard
+      title="医技工作量"
+      hint="检验检查 · 耗材使用"
+      icon="lucide:scan-line"
+      icon-gradient="linear-gradient(135deg, var(--el-color-warning-light-8) 0%, var(--el-color-warning-light-7) 100%)"
+      icon-color="var(--el-color-warning)"
+      card-tint="color-mix(in srgb, var(--el-color-warning) 12%, #fff)"
+      accent-color="var(--el-color-warning)"
+      @click="openMedicalTechDialog"
+    />
+  </div>
 
-  <AppDialog
-    v-model="practitionerDialogVisible"
-    title="科室医生工作量统计"
-    width="80vw"
-    top="10vh"
-    destroy-on-close
-    class="workbench-workload-report__dialog"
-  >
-    <PractitionerWorkloadPanel embedded />
+  <!-- 弹窗单独挂载，避免占用顶部统计卡栅格列 -->
+  <div class="workbench-stats-dialogs">
+    <AppDialog
+      v-model="practitionerDialogVisible"
+      title="科室医生工作量统计"
+      width="80vw"
+      top="10vh"
+      destroy-on-close
+      class="workbench-workload-report__dialog"
+    >
+      <PractitionerWorkloadPanel embedded />
 
-    <template #footer>
-      <div class="workbench-workload-report__footer">
-        <ElButton @click="closePractitionerDialog">关闭</ElButton>
-      </div>
-    </template>
-  </AppDialog>
+      <template #footer>
+        <div class="workbench-workload-report__footer">
+          <ElButton @click="closePractitionerDialog">关闭</ElButton>
+        </div>
+      </template>
+    </AppDialog>
 
-  <AppDialog
-    v-model="nurseDialogVisible"
-    title="护士工作量统计"
-    width="80vw"
-    top="10vh"
-    destroy-on-close
-    class="workbench-workload-report__dialog"
-  >
-    <NurseWorkloadPanel embedded />
-  </AppDialog>
+    <AppDialog
+      v-model="nurseDialogVisible"
+      title="护士工作量统计"
+      width="80vw"
+      top="10vh"
+      destroy-on-close
+      class="workbench-workload-report__dialog"
+    >
+      <NurseWorkloadPanel embedded />
+
+      <template #footer>
+        <div class="workbench-workload-report__footer">
+          <ElButton @click="closeNurseDialog">关闭</ElButton>
+        </div>
+      </template>
+    </AppDialog>
+
+    <AppDialog
+      v-model="medicalTechDialogVisible"
+      title="医技工作量统计"
+      width="80vw"
+      top="10vh"
+      destroy-on-close
+      class="workbench-workload-report__dialog"
+    >
+      <MedicalTechWorkloadPanel embedded />
+
+      <template #footer>
+        <div class="workbench-workload-report__footer">
+          <ElButton @click="closeMedicalTechDialog">关闭</ElButton>
+        </div>
+      </template>
+    </AppDialog>
+  </div>
 </template>
 
 <style>

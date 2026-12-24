@@ -38,7 +38,7 @@ public class LoadKeyMedicationUsageReportPageInitResponse {
     private List<OptionDto> encounterClassOptions;
 
     /**
-     * 重点药类型选项（基药/监控/集采/抗生素；与药品性质分框）。
+     * 重点药类型选项（基药/监控/集采/抗生素/一退两抗；与药品性质分框）。
      */
     @Schema(description = "重点药类型选项")
     private List<OptionDto> keyDrugTypeOptions;
@@ -48,4 +48,10 @@ public class LoadKeyMedicationUsageReportPageInitResponse {
      */
     @Schema(description = "药品性质选项")
     private List<OptionDto> medicinePropertyOptions;
+
+    /**
+     * 药品目录类型选项（术语 medication_category_code：西药/中成药等）。
+     */
+    @Schema(description = "药品类型选项")
+    private List<OptionDto> categoryOptions;
 }

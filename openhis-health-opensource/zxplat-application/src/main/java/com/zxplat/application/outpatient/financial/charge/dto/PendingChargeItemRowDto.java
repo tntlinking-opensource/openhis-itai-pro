@@ -76,10 +76,19 @@ public class PendingChargeItemRowDto {
 
     /**
      * 折后应收（{@code adm_charge_item.discount_amount}）。
-     * <p>未打折时与 {@link #totalPrice} 相同或尚未写入；预结算/正式结算后为命中配置后的实收刻度，供患者信息栏「已收/折扣」与已结算行「折后价」对照原价。</p>
+     * <p>折率路径为折后应收；金额/抹零路径与 {@link #totalPrice} 相同（行价不改）。
+     * 列表折后价：折率用本字段，抹零展示原价；患者栏已收/折扣见支付头（BR-OPC-034）。</p>
      */
-    @Schema(description = "折后应收（ChargeItem.discount_amount；未打折可与 totalPrice 相同）")
+    @Schema(description = "折后应收（折率=实收；抹零=原价，不摊支付头）")
     private BigDecimal discountAmount;
+
+    /**
+     * 结算折扣来源（{@code settle_discount_source_enum}：NONE/CONFIG/CASHIER/AMOUNT）。
+     * <p>AMOUNT=金额/抹零：库内行价与行折后价均不改，整单优惠只在支付头；
+     * <strong>禁止</strong>读侧分摊回填行「折后价」（BR-OPC-029/034）。</p>
+     */
+    @Schema(description = "结算折扣来源 code（AMOUNT=整单金额优惠，不落行）")
+    private String settleDiscountSourceEnum;
 
     /** 收费人医务人员主键（adm_charge_item.enterer_id，BR-OPC-016）。 */
     @Schema(description = "收费人医务人员主键（仅 adm_charge_item.enterer_id，不做 updated_by 回落）")
@@ -115,6 +124,13 @@ public class PendingChargeItemRowDto {
     /** 费用性质展示（供前端列 feeNatureDisplay）。 */
     @Schema(description = "费用性质展示（与 contractName 同源，供 IF-OPC-03 前端列 feeNatureDisplay）")
     private String feeNatureDisplay;
+
+    /**
+     * 本行记账账户的医保险种码（310 职工 / 390 居民 / 340 离休）。
+     * <p>只取该行账户 {@code adm_account.insutype}，不按整单套用；自费户、工伤户无码则不打标签。</p>
+     */
+    @Schema(description = "本行账户医保险种码（310 职工 / 390 居民 / 340 离休）")
+    private String insutype;
 
     /**
      * 就诊类型 code（医保医疗类别 {@code YbMedType}）。
@@ -158,9 +174,17 @@ public class PendingChargeItemRowDto {
     private String chrgitmLvText;
 
     /**
+     * 申请单/处方号快照（{@code adm_charge_item.prescription_no}）。
+     * <p>诊疗申请单为 {@code AR} 前缀；药品处方为 {@code CP}/{@code TCP} 等。
+     * 导诊检查申请单打印：国基 CT↔DR 共看同号合打一张时，按本字段（非执行科室）分组。</p>
+     */
+    @Schema(description = "申请单/处方号快照（ChargeItem.prescription_no；AR/CP 等）")
+    private String prescriptionNo;
+
+    /**
      * 执行科室主键。
      * <p>诊疗申请 {@code wkf_service_request.org_id}，缺省 {@code location_id}；药品/耗材行不填。
-     * 供导诊台按执行科室拆检查/检验/治疗申请单。</p>
+     * 供导诊台按执行科室拆检查/检验/治疗申请单；国基检查共看合单见 {@link #prescriptionNo}。</p>
      */
     @Schema(description = "执行科室主键（ServiceRequest.org_id，缺省 location_id）")
     private Long performOrgId;
@@ -171,4 +195,30 @@ public class PendingChargeItemRowDto {
      */
     @Schema(description = "执行科室名称")
     private String performOrgName;
+
+    /**
+     * 开立科室主键。
+     * <p>优先 {@code adm_charge_item.org_id}，缺省 {@code requesting_org_id}（与收费小票开方科室同轴）。</p>
+     */
+    @Schema(description = "开立科室主键（ChargeItem.org_id，缺省 requesting_org_id）")
+    private Long orderingOrgId;
+
+    /**
+     * 开立科室名称。
+     */
+    @Schema(description = "开立科室名称")
+    private String orderingOrgName;
+
+    /**
+     * 开立人医务人员主键。
+     * <p>医生开立 Request 的 {@code requester_id}；护士划价/滚费等非医生开立不填。</p>
+     */
+    @Schema(description = "开立人医务人员主键（医生开立 Request.requester_id）")
+    private Long orderingPractitionerId;
+
+    /**
+     * 开立人姓名。
+     */
+    @Schema(description = "开立人姓名")
+    private String orderingPractitionerName;
 }

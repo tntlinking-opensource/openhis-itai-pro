@@ -28,6 +28,9 @@ public class CreateDeptPurchaseRequestRequest {
     /** 目的科室药房主键（{@code purpose_location_id}）：须在用户管辖科室药房门禁内；必填。 */
     private Long purposeLocationId;
 
+    /** 目的货位主键 purposeLocationStoreId。 */
+    private Long purposeLocationStoreId;
+
     /** 制单时刻（{@code occurrence_time}）：头级统一写入各行；必填。 */
     private LocalDateTime occurrenceTime;
 

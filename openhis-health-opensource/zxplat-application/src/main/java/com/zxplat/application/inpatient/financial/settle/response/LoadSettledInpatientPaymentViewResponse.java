@@ -90,8 +90,11 @@ public class LoadSettledInpatientPaymentViewResponse {
     @Schema(description = "出院诊断")
     private String dischargeDiagnosisText;
 
-    /** 医保结算单票面：住院天数（入院日至出院日自然日差）。 */
-    @Schema(description = "住院天数")
+    /**
+     * 医保结算单票面：住院天数（即进不计出；同日至少 1）。
+     * <p>真源 {@code InpatientStayDaysCalculator#calcDisplayStayDays}；有出院日不计出院日，无出院日止点取今天亦不计当日。</p>
+     */
+    @Schema(description = "住院天数（即进不计出）")
     private String stayDaysText;
 
     /** 医保结算单票面：主治医师医保编码（Practitioner.ybNo）。 */

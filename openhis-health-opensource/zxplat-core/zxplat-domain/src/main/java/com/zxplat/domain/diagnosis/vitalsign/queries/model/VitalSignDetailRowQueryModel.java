@@ -42,4 +42,9 @@ public class VitalSignDetailRowQueryModel {
 
     /** 明细备注。 */
     private String remark;
+
+    /**
+     * 护理记录整单 JSON（仅 {@code NURSING_RECORD} payload 行有值）。
+     */
+    private String itemJson;
 }

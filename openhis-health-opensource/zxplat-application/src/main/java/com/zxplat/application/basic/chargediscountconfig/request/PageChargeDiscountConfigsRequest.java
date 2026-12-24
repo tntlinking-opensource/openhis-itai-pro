@@ -18,6 +18,16 @@ public class PageChargeDiscountConfigsRequest extends AbstractHealthPageRequest 
     private static final long serialVersionUID = 1L;
 
     /**
+     * 套餐名称模糊过滤；空表示不限。
+     */
+    private String packageName;
+
+    /**
+     * 套餐方案 code 过滤；空表示不限。
+     */
+    private String schemeEnum;
+
+    /**
      * 产品表名过滤；空表示不限。
      */
     private String productTable;
@@ -26,4 +36,9 @@ public class PageChargeDiscountConfigsRequest extends AbstractHealthPageRequest 
      * 状态 code 过滤（ACTIVE/INACTIVE）；空表示不限。
      */
     private String statusEnum;
+
+    /**
+     * 关键字（套餐名/大类码/备注）；空表示不限。
+     */
+    private String keyword;
 }

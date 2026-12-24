@@ -38,6 +38,7 @@ import {
   applyInventoryRowQtyUnitList,
   applyWarehouseNonInboundProductPickUnitsToRow,
   createInventoryQtyUnitColumn,
+  handleWarehouseNonInboundUnitBandChanged,
   hydrateInventoryDetailLineQtyForGrid,
   INV_DOC_HEAD_FORM_GRID_CLASS,
   INV_DOC_HEAD_SECTION_CLASS,
@@ -120,6 +121,16 @@ import {
   clearInventoryHeadFormValidation,
   validateInventoryHeadFormFields,
 } from '#/utils/inventory/inventory-doc-head-form-validation';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  useInvDocLineWarehouseStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import {
   buildInventoryDocPractitionerSelectOptions,
   coercePractitionerIdForSelect,
@@ -172,6 +183,8 @@ interface GainLossPreviewRow {
   price?: number;
   /** 损益金额 = 损益数量 × 单价（编辑态计算，详情回显以后端为准） */
   gainLossAmount: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 interface Props {
@@ -271,6 +284,18 @@ function isPresentItemId(v: unknown): boolean {
 const headerBusNo = ref<string | undefined>(undefined);
 const detailStatusEnum = ref<number | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+const purposeWarehouseIdUnused = ref<number | string | undefined>(undefined);
+const {
+  sourceStoreOptions,
+  sourceStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  purposeStoreOptions,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: purposeLocationId,
+  purposeWarehouseId: purposeWarehouseIdUnused,
+});
 const headFormRef = ref<FormInstance>();
 
 const headFormModel = computed(() => ({
@@ -348,6 +373,7 @@ function syncRowFromProductPick(pick: Record<string, unknown>, row: GainLossPrev
   applyWarehouseNonInboundProductPickUnitsToRow(pick, row, {
     legacyUnitPrice: inventoryPickNumberField(pick, 'purchaseUnitPrice'),
   });
+  applyProductPickToInvDocLineLocationStores(pick, row, { defaultPurposeFromPick: false });
   recalcGainLossLine(row);
 }
 
@@ -359,27 +385,21 @@ function recalcGainLossLine(row: GainLossPreviewRow) {
     Number.isFinite(qty) && Number.isFinite(price) ? formatInventoryLineTotal(qty, price) : '';
 }
 
+/** 切带：有符号损益数量按绝对值换算；包装带非整则强制最小单位。 */
 function handleGainLossUnitBandChanged(row: GainLossPreviewRow) {
-  const newK = String(row.selectedBandKind ?? '')
-    .trim()
-    .toUpperCase();
-  const oldK = String(row.__prevBandKind ?? '')
-    .trim()
-    .toUpperCase();
-  const bands = row.unitBands ?? [];
-  if (oldK && newK && oldK !== newK && oldK !== 'LEGACY' && newK !== 'LEGACY' && bands.length > 0) {
-    const qty = Number(row.gainLossQuantity);
-    if (Number.isFinite(qty) && qty !== 0) {
-      const sign = qty < 0 ? -1 : 1;
-      const nq = convertInboundQtyBetweenBandKinds(Math.abs(qty), oldK, newK, bands);
-      if (nq !== undefined) {
-        row.gainLossQuantity = nq * sign;
-      }
-    }
-  }
-  applyWarehouseNonInboundBandKindToRow(row, newK, row.price);
-  row.__prevBandKind = newK;
-  recalcGainLossLine(row);
+  const rawQty = Number(row.gainLossQuantity);
+  const sign = Number.isFinite(rawQty) && rawQty < 0 ? -1 : 1;
+  const absQty = Number.isFinite(rawQty) ? Math.abs(rawQty) : 0;
+  handleWarehouseNonInboundUnitBandChanged(row, {
+    getQty: () => absQty,
+    setQty: (qty) => {
+      row.gainLossQuantity = qty === 0 ? 0 : qty * sign;
+    },
+    onAfterChanged: () => {
+      applyWarehouseNonInboundBandKindToRow(row, String(row.selectedBandKind ?? ''), row.price);
+      recalcGainLossLine(row);
+    },
+  });
 }
 
 function createEmptyRow(): GainLossPreviewRow {
@@ -481,6 +501,12 @@ function mapDetailLineToGrid(
   if (hydrated.categoryCode) {
     row.categoryCode = hydrated.categoryCode;
   }
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
   return row;
 }
 
@@ -502,7 +528,8 @@ function handleGainLossProductPick(row: GainLossPreviewRow) {
   });
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+function buildGainLossColumns(): VxeGridPropTypes.Column[] {
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -574,6 +601,13 @@ const columns: VxeGridPropTypes.Column[] = [
     minWidth: 140,
     editRender: { name: 'InventoryTraceNoCell', props: { maxlength: 512, clearable: true } },
   },
+  ...buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: computed(() => false),
+    mode: 'source-readonly-only',
+  }),
   {
     field: 'reason',
     title: '变更原因',
@@ -590,6 +624,14 @@ const columns: VxeGridPropTypes.Column[] = [
     width: 88,
   },
 ];
+}
+
+/** 按当前货位显隐重装损益明细列（禁止用初始化静态列回写网格）。 */
+function reloadGainLossStoreColumns(): void {
+  const next = buildGainLossColumns();
+  gridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
+}
 
 const gridOptions: VxeGridProps<GainLossPreviewRow> = reactive({
   autoResize: true,
@@ -608,8 +650,12 @@ const gridOptions: VxeGridProps<GainLossPreviewRow> = reactive({
     autoClear: false,
     beforeEditMethod: () => documentEditable.value,
   },
-  columns,
+  columns: buildGainLossColumns(),
   pagerConfig: { enabled: false },
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  reloadGainLossStoreColumns();
 });
 
 const GAIN_LOSS_EDITABLE_COLUMN_FIELDS = new Set(['_qtyUnit', 'medicinePick', 'reason', 'traceNo']);
@@ -636,7 +682,7 @@ const [Grid, gridApi] = useVbenVxeGrid<GainLossPreviewRow>({
   gridClass: '!p-0',
 });
 bindInvDocCompactColumns({
-  baseColumns: columns,
+  getBaseColumns: () => buildGainLossColumns(),
   gridOptions,
   getGrid: () =>
     gridApi?.grid as { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void } | null | undefined,
@@ -734,7 +780,9 @@ async function loadDetail(busNo: string, loadGen?: number) {
     }
     headerBusNo.value = data.busNo;
     detailStatusEnum.value = normalizeStocktakeStatusSort(data.statusEnum);
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    await reloadStoreOptionsForWarehouse(purposeLocationId.value, 'source');
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     pinnedPractitionerOptions.value = [];
     const detailPractitionerId = data.practitionerId ?? data.applicantId;
     const detailPractitionerLabel =
@@ -751,11 +799,12 @@ async function loadDetail(busNo: string, loadGen?: number) {
       : formatDateTime(new Date());
 
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchGainLossGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    reloadGainLossStoreColumns();
+    gridApi?.grid?.loadData(gridRows);
+    patchGainLossGridEditConfig();
   } catch {
     if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     void nextTick(() => {
@@ -812,6 +861,7 @@ function buildLinesPayload(
       price: Number.isFinite(price) && price > 0 ? price : undefined,
       gainLossAmount,
       occurrenceTime,
+      ...packInvDocLineLocationStoresForApi(r, { mirrorSourceToPurpose: true }),
     };
   });
 }
@@ -1093,7 +1143,8 @@ async function handleReject() {
 
 async function addItem() {
   if (!documentEditable.value) return;
-  if (!(await validateInventoryHeadFormFields(headFormRef.value, 'purposeLocationId'))) {
+  const headFields = ['purposeLocationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return;
   }
   const $grid = gridApi?.grid;
@@ -1396,12 +1447,16 @@ async function handlePrint(payload?: { preview?: boolean }) {
         @mousedown="gainLossGridEdit.onSurfaceMouseDown"
       >
         <div :class="INV_DOC_HEAD_SECTION_CLASS">
-          <SectionTitle :title="headSectionTitle" />
-          <div class="mt-1 flex flex-wrap items-center gap-2">
-            <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-            <span class="text-sm" style="color: var(--el-text-color-primary)">{{
-              headerStatusText || '—'
-            }}</span>
+          <div class="inv-doc-head-meta">
+            <SectionTitle :title="headSectionTitle" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText || '—'
+                }}</span>
+              </div>
+            </div>
           </div>
           <ElForm
             ref="headFormRef"
@@ -1481,7 +1536,7 @@ async function handlePrint(payload?: { preview?: boolean }) {
 
         <div
           ref="gainLossGridKeyboardRef"
-          class="gain-loss-main-pane__grid-wrap mt-2 flex min-h-0 min-w-0 flex-1 flex-col"
+          class="gain-loss-main-pane__grid-wrap flex min-h-0 min-w-0 flex-1 flex-col"
           @keydown.capture="gainLossGridEdit.onGridKeydown"
         >
           <Grid class="min-h-0 flex-1">

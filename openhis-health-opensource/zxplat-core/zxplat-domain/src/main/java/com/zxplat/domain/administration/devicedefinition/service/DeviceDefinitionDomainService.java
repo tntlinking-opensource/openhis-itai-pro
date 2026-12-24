@@ -242,7 +242,7 @@ row.setDoseUnitRatio(item.getDoseUnitRatio());
         List<DeviceDefinition> toSave = new ArrayList<>();
         for (RetireDeviceDefinitionsCommand.Item item : items) {
             DeviceDefinition row = require(map, item.getId());
-            row.transitToInactive();
+            row.retire(cmd.getOperatorId());
             toSave.add(row);
         }
         repository.saveAll(toSave);
@@ -263,7 +263,7 @@ row.setDoseUnitRatio(item.getDoseUnitRatio());
         List<DeviceDefinition> toSave = new ArrayList<>();
         for (ActivateDeviceDefinitionsCommand.Item item : items) {
             DeviceDefinition row = require(map, item.getId());
-            row.transitToActive();
+            row.activate();
             toSave.add(row);
         }
         repository.saveAll(toSave);

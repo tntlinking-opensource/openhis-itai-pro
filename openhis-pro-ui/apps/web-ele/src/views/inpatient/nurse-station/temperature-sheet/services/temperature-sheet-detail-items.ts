@@ -27,8 +27,12 @@ export const VITAL_ITEM_CODE = {
   HEIGHT: 'HEIGHT',
   HR: 'HR',
   INTAKE: 'INTAKE',
-  /** 主线/红旗底部「其他」；国基改用 REMARK */
+  /** 主线/院点底部「其他」；院点改用 REMARK */
   OTHER: 'OTHER',
+  /** 摄氧浓度（按时点，博德纸质单） */
+  OXYGEN_PCT: 'OXYGEN_PCT',
+  /** 总出量（22:00 补充项） */
+  OUTPUT: 'OUTPUT',
   PULSE: 'PULSE',
   REMARK: 'REMARK',
   RESP: 'RESP',
@@ -181,6 +185,12 @@ export function buildDetailItemsFromFillRow(
   // 前端合并脉搏/心率：只录脉搏，保存时同步写 PULSE 与 HR
   pushDetailItemIfPresent(items, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.PULSE, row.pulse);
   pushDetailItemIfPresent(items, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.RESP, row.respiratory);
+  pushDetailItemIfPresent(
+    items,
+    TERM_VITAL_SIGNS_CODE,
+    VITAL_ITEM_CODE.OXYGEN_PCT,
+    row.oxygenPercent,
+  );
   pushDetailItemIfPresent(items, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.HR, row.pulse);
   pushDetailItemIfPresent(items, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.SBP, row.systolic);
   pushDetailItemIfPresent(items, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.DBP, row.diastolic);
@@ -254,6 +264,12 @@ export function buildDetailItemsFromFillRow(
     pushDetailItemIfPresent(
       items,
       TERM_VITAL_SIGNS_CODE,
+      VITAL_ITEM_CODE.OUTPUT,
+      extraRecord.output,
+    );
+    pushDetailItemIfPresent(
+      items,
+      TERM_VITAL_SIGNS_CODE,
       VITAL_ITEM_CODE.URINE_VOL,
       extraRecord.urine,
     );
@@ -317,6 +333,11 @@ export function applyDetailItemsToFillRow(
     readDetailItemValue(detailItems, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.HR);
   row.pulse = pulseOrHeartRate;
   row.respiratory = readDetailItemValue(detailItems, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.RESP);
+  row.oxygenPercent = readDetailItemValue(
+    detailItems,
+    TERM_VITAL_SIGNS_CODE,
+    VITAL_ITEM_CODE.OXYGEN_PCT,
+  );
   row.heartRate = pulseOrHeartRate;
   row.systolic = readDetailItemValue(detailItems, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.SBP);
   row.diastolic = readDetailItemValue(detailItems, TERM_VITAL_SIGNS_CODE, VITAL_ITEM_CODE.DBP);
@@ -391,6 +412,11 @@ export function applyDetailItemsToFillRow(
       detailItems,
       TERM_VITAL_SIGNS_CODE,
       VITAL_ITEM_CODE.INTAKE,
+    );
+    extraRecord.output = readDetailItemValue(
+      detailItems,
+      TERM_VITAL_SIGNS_CODE,
+      VITAL_ITEM_CODE.OUTPUT,
     );
     extraRecord.urine = readDetailItemValue(
       detailItems,

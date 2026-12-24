@@ -15,7 +15,8 @@ import java.util.List;
 /**
  * 住院发药在院患者队列分页请求（IF-IPP-02）。
  *
- * <p>本接口不使用 {@code startDate}/{@code endDate}（发放事实不以 {@code status_changed_time} 时间窗筛选）。</p>
+ * <p>{@code startDate}/{@code endDate} 为可选入院日窗（{@code Encounter.start_time}）；
+ * 前端默认近 15 天。仍禁止以发放行 {@code status_changed_time} 作时间轴。</p>
  */
 @Data
 @EqualsAndHashCode(callSuper = true)

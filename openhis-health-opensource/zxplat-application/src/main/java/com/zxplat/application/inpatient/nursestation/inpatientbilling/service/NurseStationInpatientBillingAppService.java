@@ -13,10 +13,6 @@ import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsReso
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.application.shared.inpatient.InpatientDischargeBusinessTimeGate;
 import com.zxplat.application.shared.validator.InpatientPendingSettlementClinicalGate;
-import com.zxplat.domain.administration.organization.entity.Organization;
-import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
-import com.zxplat.domain.share.enums.OrganizationClassification;
-import com.zxplat.domain.workflow.activitydefinition.entity.ActivityDefinition;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.assembler.NurseStationAutoRollListAssembler;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.assembler.NurseStationInpatientBillingCatalogAssembler;
@@ -41,7 +37,6 @@ import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.Ch
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.ConfirmDirectNurseStationPricingRequest;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.ConfirmSupplementNurseStationPricingRequest;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.CreateAutoGenRuleRequest;
-import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.DeleteAutoGenRuleRequest;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.ExecuteInpatientAutoRollJobRequest;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.ListAutoRollConfigsRequest;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.ListAutoRollPostedChargesRequest;
@@ -56,7 +51,6 @@ import com.zxplat.application.inpatient.nursestation.inpatientbilling.response.C
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.response.ConfirmDirectNurseStationPricingResponse;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.response.ConfirmSupplementNurseStationPricingResponse;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.response.CreateAutoGenRuleResponse;
-import com.zxplat.application.inpatient.nursestation.inpatientbilling.response.DeleteAutoGenRuleResponse;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.response.ExecuteInpatientAutoRollJobResponse;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.response.ListAutoRollConfigsResponse;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.response.ListAutoRollPostedChargesResponse;
@@ -96,12 +90,14 @@ import com.zxplat.domain.administration.encounter.queries.model.InpatientEncount
 import com.zxplat.application.shared.advice.InpatientOrderListSkeleton;
 import com.zxplat.application.shared.advice.InpatientOrderListMergeAssembler;
 import com.zxplat.application.shared.advice.InpatientOrderLookupLoader;
-import com.zxplat.application.shared.advice.ServiceApplyFormOrchestrationSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationAnesthesiaApplyScopeSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
 import com.zxplat.domain.administration.chargeitem.command.CreateChargeItemCommand;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogPageLoader;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.ReadModelOrderTypeConstants;
+import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.constants.PlatformRoleCodeConstants;
 import com.zxplat.domain.share.enums.ChargeItemStatus;
@@ -147,13 +143,19 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
+import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
+import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
+import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -175,10 +177,8 @@ public class NurseStationInpatientBillingAppService {
 
     private final CurrentPractitionerResolver currentPractitionerResolver;
     private final CurrentManagedWardLocationIdsResolver managedWardLocationIdsResolver;
-    /** 登录工作科室：划价 Procedure.org_id / TECH 诊疗禁划 Gate。 */
+    /** 登录工作科室：划价 Procedure.org_id。 */
     private final CurrentManagedOrganizationIdsResolver managedOrganizationIdsResolver;
-    /** 组织只读：划价禁 TECH 执行科。 */
-    private final OrganizationQueryService organizationQueryService;
     private final PageWindowGate pageWindowGate;
     private final ProductDefinitionCatalogPageLoader productDefinitionCatalogPageLoader;
     private final InpatientOrderListMergeAssembler inpatientOrderListMergeAssembler;
@@ -229,15 +229,28 @@ public class NurseStationInpatientBillingAppService {
     /** 就诊挂账账户：医保入院强制医保户。 */
     private final AccountQueryService accountQueryService;
 
+    /** 目录医保等级=自费的划价行挂自费户。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
+
+    /** 手术申请范围（类目 24 / 挂靠 PD）：手麻补费父项 Gate。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
+
+    /** 麻醉申请范围（方号 AA）：手麻补费父项 Gate。 */
+    private final InpatientNurseStationAnesthesiaApplyScopeSupport anesthesiaApplyScopeSupport;
+
     /**
      * IF-IP-PRC-01：划价选品目录分页。
      *
-     * <p>耗材：按<strong>住院科室取药模板</strong>候选耗材房库存批号行分页（含数量 0；总量=库存行数；
-     * <strong>不</strong>按登录人岗位管辖药房）。诊疗：仍按产品定义分页。</p>
+     * <p>耗材：按<strong>取药科室模板</strong>候选耗材房库存批号行分页（手工检索总量=库存行数；
+     * {@code positiveQuantityOnly=true} 时仅账面量 &gt; 0，否则含数量 0；
+     * <strong>不</strong>按登录人岗位管辖药房）。三轨取药模板键互不影响（**BR-IP-PRC-017**）：
+     * 护士站默认=就诊住院科室；{@code anesthesia-pricing}=登录麻醉室；
+     * {@code surgery-pricing}=登录手术室。带 {@code prepickedProductKeys} 时按品 FIFO
+     * 收成一种一行后再分页（**BR-IP-PRC-038**）。诊疗：仍按产品定义分页，忽略库存开关。</p>
      *
-     * @param request 分页、prepickedProductKeys、机构/库房筛选；耗材建议带 encounterId
+     * @param request 分页、prepickedProductKeys、机构/库房筛选、positiveQuantityOnly、分轨；耗材建议带 encounterId
      * @return 带定价行、单位槽、套餐子项、吸氧/心电 Gate 标记的目录页
-     * @throws BusinessException EX-IP-PRC-101 分页非法或目录加载失败
+     * @throws BusinessException EX-IP-PRC-101 分页非法或目录加载失败；手麻划价未选登录科室时 EX-IP-PRC-205
      */
     public PageNurseStationPricingCatalogResponse pageNurseStationPricingCatalog(
         PageNurseStationPricingCatalogRequest request) {
@@ -293,9 +306,14 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
-     * 耗材选品：住院科室取药模板耗材房库存批号分页（含数量 0）。
+     * 耗材选品：取药科室模板耗材房库存批号分页。
      *
-     * <p>库位来自 {@code ServiceLocationTemplate}（入院/当前住院科室），不按登录人管辖药房。</p>
+     * <p>库位来自 {@code ServiceLocationTemplate}（三轨独立，不按登录人管辖药房）：
+     * 护士站=入院/当前住院科室；麻醉站={@code anesthesia-pricing}→登录麻醉室；
+     * 手术站={@code surgery-pricing}→登录手术室。
+     * {@code positiveQuantityOnly=true} 时仅账面量 &gt; 0；否则含数量 0。
+     * 带 {@code prepickedProductKeys} 时按品 FIFO 收成一种一行后再分页（组套套用口径，
+     * **BR-IP-PRC-017** / **BR-IP-PRC-038**）；手工检索仍按批号行展开。</p>
      *
      * @param request 选品请求
      * @return 库存驱动的划价目录页
@@ -303,7 +321,7 @@ public class NurseStationInpatientBillingAppService {
     private PageNurseStationPricingCatalogResponse pageDevicePricingCatalogFromAdmissionDepartmentPharmacyInventory(
         PageNurseStationPricingCatalogRequest request
     ) {
-        // Pre：住院科室优先取就诊 organizationId，回落请求 organizationUnitId
+        // Pre：取药模板键——手麻站=登录科室，护士站=就诊住院科室（回落 organizationUnitId）
         Long organizationId = this.resolvePricingCatalogOrganizationId(request);
         if (organizationId == null) {
             return PagedResultBuilder.build(
@@ -344,9 +362,14 @@ public class NurseStationInpatientBillingAppService {
         invQuery.setItemTable(TableNameConstants.ADM_DEVICE_DEFINITION);
         invQuery.setLocationIds(locationIds);
         invQuery.setInventoryStatusEnum(PublicationStatus.ACTIVE.getCode());
-        // 有库存记录即返回，数量 0 不排除
-        invQuery.setIncludeZeroQuantity(Boolean.TRUE);
-        // 组套预选：按耗材定义 id 收窄库存行
+        // 只看库存>0：走 positiveQuantityOnly；不得同时 includeZeroQuantity（后者优先会把 0 再纳入）
+        if (Boolean.TRUE.equals(request.getPositiveQuantityOnly())) {
+            invQuery.setPositiveQuantityOnly(Boolean.TRUE);
+        } else {
+            // 开关关闭或未传：有库存记录即返回，数量 0 不排除（自动计费/组套未带开关）
+            invQuery.setIncludeZeroQuantity(Boolean.TRUE);
+        }
+        // 组套预选：按耗材定义 id 收窄；有预选则 FIFO 一种一行后再分页
         List<Long> prepickedItemIds = this.resolvePrepickedDeviceItemIds(request);
         if (prepickedItemIds != null) {
             if (prepickedItemIds.isEmpty()) {
@@ -358,13 +381,15 @@ public class NurseStationInpatientBillingAppService {
                     request.getBoundedPageSize());
             }
             invQuery.setItemIds(prepickedItemIds);
+            PageQueryBinder.bind(request, invQuery);
+            return this.pagePrepickedDeviceCatalogFifoOneRowPerItem(request, invQuery, prepickedItemIds);
         }
         PageQueryBinder.bind(request, invQuery);
         Pageable pageable = PageRequest.of(
             request.springPageIndex(),
             request.getBoundedPageSize(),
             Sort.by(Sort.Direction.ASC, FieldNameConstants.ID));
-        // Pre：按库存批号行分页
+        // Pre：手工检索按库存批号行分页（一品可多行）
         Page<InventoryItemModel> inventoryPage =
             inventoryItemProductSelectionPageLoader.page(invQuery, pageable);
         // Asm：库存行 → 划价目录行（批号/剩余量/拆零价）
@@ -375,17 +400,136 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
-     * 解析划价选品所用住院科室：优先就诊 organizationId，回落请求 organizationUnitId。
+     * 组套/历史预选耗材：库存批号按 id 升序 FIFO 后每种定义只留首行，再按请求页窗切片。
+     *
+     * <p>避免前端按「品数」传 {@code pageSize} 时被同品多批号行占满一页、后续品被截断
+     * （**BR-IP-PRC-038**）。</p>
+     *
+     * @param request           选品请求（页码/页大小）
+     * @param invQuery          已收窄库位与预选 itemIds 的库存查询
+     * @param prepickedItemIds  预选耗材定义 id（去重保序）
+     * @return 一种一行后的划价目录页；{@code totalCount}=有库存命中的品数
+     */
+    private PageNurseStationPricingCatalogResponse pagePrepickedDeviceCatalogFifoOneRowPerItem(
+        PageNurseStationPricingCatalogRequest request,
+        InventoryItemPageQuery invQuery,
+        List<Long> prepickedItemIds
+    ) {
+        // Pre：预选集合通常很小；一次拉满候选批号（上限与分页防护一致）
+        Pageable loadAll = PageRequest.of(
+            0,
+            1000,
+            Sort.by(Sort.Direction.ASC, FieldNameConstants.ID));
+        Page<InventoryItemModel> allLotsPage =
+            inventoryItemProductSelectionPageLoader.page(invQuery, loadAll);
+        List<InventoryItemModel> fifoOnePerItem =
+            this.collapseInventoryLotsFifoOnePerItem(allLotsPage.getContent(), prepickedItemIds);
+        int pageSize = request.getBoundedPageSize();
+        int pageIndex = request.springPageIndex();
+        int from = pageIndex * pageSize;
+        // 页窗越界：空 content，总量仍为品数
+        if (from >= fifoOnePerItem.size()) {
+            return PagedResultBuilder.build(
+                new PageNurseStationPricingCatalogResponse(),
+                List.of(),
+                (long) fifoOnePerItem.size(),
+                request.getPageNo(),
+                pageSize);
+        }
+        int to = Math.min(from + pageSize, fifoOnePerItem.size());
+        List<InventoryItemModel> pageLots = fifoOnePerItem.subList(from, to);
+        // Asm：FIFO 首批 → 划价目录行（含 lotNumber，写路径可锁批）
+        List<NurseStationPricingCatalogRowDto> rows =
+            nurseStationInpatientBillingCatalogAssembler.assembleDeviceCatalogRowsFromInventory(
+                request, pageLots);
+        return PagedResultBuilder.build(
+            new PageNurseStationPricingCatalogResponse(),
+            rows,
+            (long) fifoOnePerItem.size(),
+            request.getPageNo(),
+            pageSize);
+    }
+
+    /**
+     * 同品多批号按库存行 id 升序取首条（与目录 FIFO 序一致），再按预选 id 序输出。
+     *
+     * @param lots             已按 id 升序的库存批号行
+     * @param prepickedItemIds 预选耗材定义 id 序
+     * @return 每种定义至多一行；预选有但无库存命中的不出现
+     */
+    private List<InventoryItemModel> collapseInventoryLotsFifoOnePerItem(
+        List<InventoryItemModel> lots,
+        List<Long> prepickedItemIds
+    ) {
+        Map<Long, InventoryItemModel> firstByItemId = new LinkedHashMap<>();
+        if (lots != null) {
+            for (InventoryItemModel lot : lots) {
+                if (lot == null || lot.getItemId() == null) {
+                    continue;
+                }
+                // 同品多批：先到先得（调用方已 id ASC）
+                if (!firstByItemId.containsKey(lot.getItemId())) {
+                    firstByItemId.put(lot.getItemId(), lot);
+                }
+            }
+        }
+        List<InventoryItemModel> ordered = new ArrayList<>();
+        Set<Long> emitted = new HashSet<>();
+        if (prepickedItemIds != null) {
+            for (Long itemId : prepickedItemIds) {
+                if (itemId == null) {
+                    continue;
+                }
+                InventoryItemModel hit = firstByItemId.get(itemId);
+                // 预选品在候选库房无账面：跳过，由套用侧记「未找到」
+                if (hit == null) {
+                    continue;
+                }
+                ordered.add(hit);
+                emitted.add(itemId);
+            }
+        }
+        // 预选外残留（理论上不应出现）：追加以免静默丢行
+        for (Map.Entry<Long, InventoryItemModel> entry : firstByItemId.entrySet()) {
+            if (emitted.contains(entry.getKey())) {
+                continue;
+            }
+            ordered.add(entry.getValue());
+        }
+        return ordered;
+    }
+
+    /**
+     * 解析划价选品所用取药模板键科室（三轨独立，仅加分支不改护士默认）。
+     *
+     * <ul>
+     *   <li>护士站（空/`nurse-pricing`）：就诊住院科室，回落 {@code organizationUnitId}</li>
+     *   <li>麻醉站（{@code anesthesia-pricing}）：登录麻醉室</li>
+     *   <li>手术站（{@code surgery-pricing}）：登录手术室（仅耗材划价，不开药）</li>
+     * </ul>
      *
      * @param request 选品请求
-     * @return 科室主键；均无则 null
+     * @return 科室主键；均无则 null（手麻站未登录科室时抛业务异常）
      */
     private Long resolvePricingCatalogOrganizationId(PageNurseStationPricingCatalogRequest request) {
         if (request == null) {
             return null;
         }
+        String chargeSource = StringUtils.trimToNull(request.getPricingChargeSourceEnum());
+        // 麻醉划价：取药模板键=登录麻醉室，与护士/手术/患者病区互不影响
+        if (GenerateSource.ANESTHESIA_PRICING.getCode().equals(chargeSource)) {
+            return this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(
+                InpatientNurseStationConstants.EX_IP_PRC_205,
+                "麻醉划价须先选择登录科室（麻醉室）");
+        }
+        // 手术划价：取药模板键=登录手术室，仅本站耗材房；不开药、不改护士默认键
+        if (GenerateSource.SURGERY_PRICING.getCode().equals(chargeSource)) {
+            return this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(
+                InpatientNurseStationConstants.EX_IP_PRC_205,
+                "手术划价须先选择登录科室（手术室）");
+        }
         if (request.getEncounterId() != null) {
-            // 就诊主档 organizationId = 入院/当前住院科室（取药模板键）
+            // 护士站默认：就诊主档 organizationId = 入院/当前住院科室（取药模板键，原逻辑不变）
             return encounterQueryService.findOptionalEncounterEntityById(request.getEncounterId())
                 .map(Encounter::getOrganizationId)
                 .orElse(request.getOrganizationUnitId());
@@ -434,7 +578,13 @@ public class NurseStationInpatientBillingAppService {
         ConfirmDirectNurseStationPricingRequest request) {
         try {
             nurseStationInpatientBillingMapper.validateDirectPricingItems(request.getItems());
-            return this.confirmPricingWrite(request.getItems(), request.getPricingTime());
+            // 麻醉站直接划价：无父项，显式传 anesthesia-pricing 落 Charge 分轨
+            String explicitChargeSource = null;
+            if (request != null) {
+                explicitChargeSource = request.getPricingChargeSourceEnum();
+            }
+            return this.confirmPricingWrite(
+                request.getItems(), request.getPricingTime(), explicitChargeSource);
         } catch (BusinessException ex) {
             throw ex;
         } catch (RuntimeException ex) {
@@ -457,8 +607,9 @@ public class NurseStationInpatientBillingAppService {
             for (NurseStationPricingWriteItemDto row : request.getItems()) {
                 this.assertParentOrderAllowed(row.getParentRequestAnchor(), row.getEncounterId());
             }
+            // 补费：Charge 分码仍按父项（手术/麻醉），不传显式分轨
             ConfirmDirectNurseStationPricingResponse core =
-                this.confirmPricingWrite(request.getItems(), request.getPricingTime());
+                this.confirmPricingWrite(request.getItems(), request.getPricingTime(), null);
             ConfirmSupplementNurseStationPricingResponse resp = new ConfirmSupplementNurseStationPricingResponse();
             resp.setSuccess(core.getSuccess());
             resp.setProcessedCount(core.getProcessedCount());
@@ -572,11 +723,20 @@ public class NurseStationInpatientBillingAppService {
                 deviceDispenseQueryService.mapPrimaryDisplayTimeByDeviceReqIds(deviceReqIds);
             Map<Long, NurseStationInpatientBillingListAssembler.PricedOrderRowFacts> pricedRowFactsByOrderId =
                 nurseStationInpatientBillingListAssembler.buildPricedRowFactsByOrderId(skeleton);
-            // Asm：组装客户可见 pricedTime（recorded / 发放）
+            // Pre：Charge 分轨（护士默认 nurse-pricing；手术/麻醉站显式传分码，BR-IP-PRC-015/037）
+            String pricingChargeSourceRaw = null;
+            if (request != null) {
+                pricingChargeSourceRaw = request.getPricingChargeSourceEnum();
+            }
+            String pricingChargeSource =
+                nurseStationInpatientBillingListAssembler.resolvePricingChargeSourceScope(
+                    pricingChargeSourceRaw);
+            // Asm：组装客户可见 pricedTime（recorded / 发放）；异域划价不进本页
             List<NurseStationPricingPatientGroupDto> groups =
                 nurseStationInpatientBillingListAssembler.assemblePricedOrderGroups(
                     skeleton, chargeByServiceId, dispenseIdsByDeviceReqId, primaryDispenseStatusByDeviceReqId,
-                    pricedRowFactsByOrderId, recordedTimeByServiceRequestId, displayTimeByDeviceRequestId);
+                    pricedRowFactsByOrderId, recordedTimeByServiceRequestId, displayTimeByDeviceRequestId,
+                    pricingChargeSource);
             // Asm：按展示轴区间过滤（与列表「划价时间」一致）
             groups = this.filterPricedGroupsByDisplayTime(
                 groups, request.getPricedTimeFrom(), request.getPricedTimeTo());
@@ -627,8 +787,16 @@ public class NurseStationInpatientBillingAppService {
             }
             // Gate：各行 encounter 须在护士管理病区可见，且处于可变更费用态（EX-IP-PRC-406）
             this.assertEncountersVisibleForChargeWrite(encounterIds);
-            String nursePricingSource = GenerateSource.NURSE_PRICING.getCode();
-            // Pre：分轨加载并断言 nurse-pricing 来源（BR-IP-PRC-022）；Request 保持完成态，不软删
+            // Request 写表仍落 nurse-pricing；Charge 分轨冲销（护士默认 / 手术麻醉站显式）
+            String requestNursePricingSource = GenerateSource.NURSE_PRICING.getCode();
+            String cancelChargeSourceRaw = null;
+            if (request != null) {
+                cancelChargeSourceRaw = request.getPricingChargeSourceEnum();
+            }
+            String pricingChargeSource =
+                nurseStationInpatientBillingListAssembler.resolvePricingChargeSourceScope(
+                    cancelChargeSourceRaw);
+            // Pre：分轨加载并断言 Request 为护士划价写表来源（BR-IP-PRC-022）；Request 保持完成态，不软删
             Map<Long, ServiceRequestListModel> serviceModelById =
                 serviceRequestQueryService.mapListModelsByIds(serviceRequestIds);
             Map<Long, DeviceRequestListModel> deviceModelById =
@@ -639,8 +807,8 @@ public class NurseStationInpatientBillingAppService {
                 }
                 if (ReadModelOrderTypeConstants.SERVICE_REQUEST.equals(row.getOrderType())) {
                     ServiceRequestListModel model = serviceModelById.get(row.getRequestId());
-                    // 诊疗行须可加载、来源 nurse-pricing、encounter 与列表一致
-                    if (model == null || !nursePricingSource.equals(model.getGenerateSourceEnum())
+                    // 诊疗行须可加载、Request 来源 nurse-pricing、encounter 与列表一致
+                    if (model == null || !requestNursePricingSource.equals(model.getGenerateSourceEnum())
                         || !row.getEncounterId().equals(model.getEncounterId())) {
                         throw new BusinessException(
                             InpatientNurseStationConstants.EX_IP_PRC_402,
@@ -648,8 +816,8 @@ public class NurseStationInpatientBillingAppService {
                     }
                 } else if (ReadModelOrderTypeConstants.DEVICE_REQUEST.equals(row.getOrderType())) {
                     DeviceRequestListModel model = deviceModelById.get(row.getRequestId());
-                    // 耗材行须可加载、来源 nurse-pricing、encounter 与列表一致
-                    if (model == null || !nursePricingSource.equals(model.getGenerateSourceEnum())
+                    // 耗材行须可加载、Request 来源 nurse-pricing、encounter 与列表一致
+                    if (model == null || !requestNursePricingSource.equals(model.getGenerateSourceEnum())
                         || !row.getEncounterId().equals(model.getEncounterId())) {
                         throw new BusinessException(
                             InpatientNurseStationConstants.EX_IP_PRC_402,
@@ -657,15 +825,15 @@ public class NurseStationInpatientBillingAppService {
                     }
                 }
             }
-            // Pre：关联费用须全部待结算，且存在未冲销正向行（BR-IP-PRC-023/024）
+            // Pre：关联费用须全部待结算，且存在未冲销正向本站分轨行（BR-IP-PRC-023/024/015）
             Set<Long> chargeAnchorIds = new LinkedHashSet<>(serviceRequestIds);
             chargeAnchorIds.addAll(deviceRequestIds);
             ChargeItemQueryCommand chargeCmd = new ChargeItemQueryCommand();
             chargeCmd.setServiceIds(new ArrayList<>(chargeAnchorIds));
             chargeCmd.setExcludeSupersededSettledLines(true);
             List<ChargeItem> linkedCharges = chargeItemQueryService.listChargeItemsByServiceIds(chargeCmd);
-            this.assertCancelPricingChargeGate(linkedCharges, chargeAnchorIds, nursePricingSource);
-            this.assertCancelPricingHasOffsetableCharges(linkedCharges, chargeAnchorIds, nursePricingSource);
+            this.assertCancelPricingChargeGate(linkedCharges, chargeAnchorIds, pricingChargeSource);
+            this.assertCancelPricingHasOffsetableCharges(linkedCharges, chargeAnchorIds, pricingChargeSource);
             // Pre：耗材发放态须可回退（BR-IP-PRC-025 / EX-IP-PRC-404）
             for (Long deviceReqId : deviceRequestIds) {
                 this.assertDeviceDispenseRevertAllowed(deviceReqId);
@@ -1025,6 +1193,9 @@ public class NurseStationInpatientBillingAppService {
         ListAutoRollConfigsResponse response = new ListAutoRollConfigsResponse();
         response.setConfigs(nurseStationAutoRollListAssembler.assembleConfigRows(
             rules, activityById, definitionById, organizationId, billingNameById));
+        // Pre：护理单位术语一次预热，循环装配复用
+        Map<String, String> nursingUnitLabelByCode =
+            nurseStationAutoRollListAssembler.buildUnitLabelMap();
         List<NurseStationAutoRollNursingReadonlyDto> nursingDtos = new ArrayList<>();
         for (InpatientAutoRollNursingLevelQueryModel nursingRow : nursingLevels) {
             // 无活动定义无法装配展示名/单价，跳过该行
@@ -1039,7 +1210,12 @@ public class NurseStationInpatientBillingAppService {
                 nursingDefinitionById = Map.of(nursingDefinition.getId(), nursingDefinition);
             }
             NurseStationAutoRollNursingReadonlyDto dto = nurseStationAutoRollListAssembler.assembleNursingReadonly(
-                Optional.of(nursingRow), billDate, activityById, nursingDefinitionById, organizationId);
+                Optional.of(nursingRow),
+                billDate,
+                activityById,
+                nursingDefinitionById,
+                organizationId,
+                nursingUnitLabelByCode);
             // 装配成功才加入列表
             if (dto != null) {
                 nursingDtos.add(dto);
@@ -1121,7 +1297,10 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
-     * IF-IP-ARG-04：更新自动计费配置（非空覆盖，不改启停）。
+     * IF-IP-ARG-04：更新自动计费配置（非空覆盖，不改启停），并同步长期滚费 SR 选品锚点。
+     *
+     * <p>改选品/数量后 ensure 复用既有 {@code auto-roll-fees} SR 并回写 {@code activity_id} 等字段，
+     * 使后续滚费清单项目名与配置一致；已落账 Charge 不回溯（BR-IP-ARG-022）。</p>
      *
      * @param request ruleId 必填；activity/charge 非空时复用 IF-03 校验
      * @return success=true
@@ -1161,40 +1340,22 @@ public class NurseStationInpatientBillingAppService {
             var command = nurseStationAutoRollMapper.toUpdateAutoGenRuleCommand(request, operatorId);
             // Cmd：写库点（组合键冲突由域抛出）
             chargeItemAutoGenDomainService.updateAutoGenRule(command);
+            // Pre：读更新后配置，供 ensure 同步长期 SR 选品/数量（BR-IP-ARG-022）
+            ChargeItemAutoGenRuleQueryModel syncedRule =
+                this.requireAutoGenRuleForEncounter(request.getEncounterId(), request.getRuleId());
+            // Pre：类目与单位随当前选品回填，禁止沿用旧 SR 上的滞后字段
+            String activityCategoryCode =
+                this.assertAutoRollConfigurableActivity(syncedRule.getTriggerSourceId());
+            var ensureCommand = nurseStationAutoRollMapper.toEnsureAutoRollBedLongTermServiceRequestCommand(
+                syncedRule, request.getPatientId(), operatorId);
+            ensureCommand.setCategoryEnum(activityCategoryCode);
+            ensureCommand.setUnitCode(
+                nurseStationAutoRollWriteAssembler.resolveActivityOrderUnitCode(
+                    syncedRule.getTriggerSourceId()));
+            // Cmd：ensure 幂等复用并同步 activity_id/quantity/unit/category（已落账 Charge 不回溯）
+            serviceRequestDomainService.ensureAutoRollBedLongTermServiceRequest(ensureCommand);
+            // Asm：仅回写成功标记，列表由前端刷新 IF-02
             UpdateAutoGenRuleResponse response = new UpdateAutoGenRuleResponse();
-            response.setSuccess(Boolean.TRUE);
-            return response;
-        } catch (BusinessException ex) {
-            throw this.translateAutoGenBusinessException(ex);
-        }
-    }
-
-    /**
-     * IF-IP-ARG-05：删除自动计费配置（软删）。
-     *
-     * @param request ruleId、encounterId、patientId 必填
-     * @return success=true
-     * @throws BusinessException EX-IP-ARG-201/401
-     */
-    public DeleteAutoGenRuleResponse deleteAutoGenRule(DeleteAutoGenRuleRequest request) {
-        try {
-            if (request == null || request.getRuleId() == null
-                || request.getEncounterId() == null || request.getPatientId() == null) {
-                throw new BusinessException(
-                    InpatientNurseStationConstants.EX_IP_ARG_302,
-                    "配置参数无效，请刷新后重试");
-            }
-            Long operatorId = currentPractitionerResolver.requireOperatorId(
-                InpatientNurseStationConstants.EX_IP_ARG_201,
-                "操作失败，请重新登录");
-            InpatientEncounterContextQueryModel deleteSnapshot = this.requireVisibleSnapshot(
-                List.of(request.getEncounterId()),
-                request.getPatientId(),
-                InpatientNurseStationConstants.EX_IP_ARG_201);
-            this.assertEncounterAllowsChargeWrite(deleteSnapshot);
-            var command = nurseStationAutoRollMapper.toDeleteAutoGenRuleCommand(request, operatorId);
-            chargeItemAutoGenDomainService.deleteAutoGenRule(command);
-            DeleteAutoGenRuleResponse response = new DeleteAutoGenRuleResponse();
             response.setSuccess(Boolean.TRUE);
             return response;
         } catch (BusinessException ex) {
@@ -1272,10 +1433,11 @@ public class NurseStationInpatientBillingAppService {
      * IF-IP-ARG-09：查询自动计费已滚费用记录（配置行 / 护理行展开）。
      *
      * <p>读侧：床位配置 → 长期 SR（auto-roll-fees）；护理行 → 护理级别医嘱 SR；
-     * 再列 order-execute Charge。取消已滚费用不走本 IF，复用 **AS-IP-NUR-012 IF-IP-CXL-01**。</p>
+     * 再列 order-execute Charge。装配时仅返回 {@code PENDING_SETTLEMENT}（**BR-IP-ARG-020**）。
+     * 取消已滚费用不走本 IF，复用 **AS-IP-NUR-012 IF-IP-CXL-01**（再生叶与普通待结算统一逻辑删）。</p>
      *
      * @param request encounterId、patientId 必填；ruleId 与 serviceRequestId 二选一；dateFrom/dateTo 可选
-     * @return 已滚费用行（含 procedureId / cancelable）
+     * @return 已滚费用行（含 procedureId / cancelable；仅待结算）
      * @throws BusinessException EX-IP-ARG-201/401/901/902
      */
     public ListAutoRollPostedChargesResponse listAutoRollPostedCharges(
@@ -1364,7 +1526,7 @@ public class NurseStationInpatientBillingAppService {
                 InpatientNurseStationConstants.EX_IP_ARG_901,
                 "计费记录加载失败，请稍后重试");
         }
-        // Asm：装配展开行（含取消执行可点性）
+        // Asm：装配展开行（仅待结算；含取消执行可点性）
         ListAutoRollPostedChargesResponse response = new ListAutoRollPostedChargesResponse();
         response.setRuleId(responseRuleId);
         response.setServiceRequestId(serviceRequestId);
@@ -1566,20 +1728,70 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
+     * 目录医保等级=自费的划价行改挂个人现金自费户（全程自费，不进医保 2301/2303）。
+     *
+     * <p>按整批行一次读目录等级；就诊无个人现金户时保持默认挂账户，避免落空 account_id。</p>
+     *
+     * @param items 划价写行（就地改 accountId）
+     */
+    private void applySelfPayCatalogAccounts(List<NurseStationPricingWriteItemDto> items) {
+        List<ProductDefinitionBatchLookup> lookups = new ArrayList<>();
+        // Pre：收集本批划价行的目录定位键
+        for (NurseStationPricingWriteItemDto row : items) {
+            // 缺目录锚点的行交给后续 validateWriteRow 拦截
+            if (row == null || row.getProductTableName() == null || row.getProductDefinitionId() == null) {
+                continue;
+            }
+            ProductDefinitionBatchLookup lookup = new ProductDefinitionBatchLookup();
+            lookup.setProductTableName(row.getProductTableName());
+            lookup.setProductDefinitionId(row.getProductDefinitionId());
+            lookups.add(lookup);
+        }
+        Map<String, Integer> chrgitmLvByKey = selfPayCatalogChargePolicy.loadChrgitmLvByProductKey(lookups);
+        Map<Long, Long> selfPayAccountIdByEncounterId = new HashMap<>();
+        // Cmd：自费等级行改挂自费户，同就诊自费户只查一次
+        for (NurseStationPricingWriteItemDto row : items) {
+            // 无就诊或目录锚点的行不判定
+            if (row == null || row.getEncounterId() == null
+                || row.getProductTableName() == null || row.getProductDefinitionId() == null) {
+                continue;
+            }
+            Integer chrgitmLv = chrgitmLvByKey.get(ProductDefinitionKeyUtil.buildCompositeKey(
+                row.getProductTableName(), row.getProductDefinitionId()));
+            // 目录非自费等级：保持默认挂账户
+            if (!selfPayCatalogChargePolicy.isSelfPayLevel(chrgitmLv)) {
+                continue;
+            }
+            Long selfPayAccountId = selfPayAccountIdByEncounterId.get(row.getEncounterId());
+            // 同就诊首次出现才查自费户，后续行复用缓存
+            if (selfPayAccountId == null) {
+                selfPayAccountId = accountQueryService.getSelfPayAccount(row.getEncounterId());
+                selfPayAccountIdByEncounterId.put(row.getEncounterId(), selfPayAccountId);
+            }
+            // 有自费户才改挂；无自费户时保持默认户
+            if (selfPayAccountId != null) {
+                row.setAccountId(selfPayAccountId);
+            }
+        }
+    }
+
+    /**
      * IF-IP-PRC-02/04 写路径公共编排：重算价、Gate、按产品类型分流落库。
      *
      * <p>{@code pricingTime} 写入客户可见展示轴：诊疗 Procedure.recorded（创建时与 occurrence 同值）；
      * 耗材在发放单生成后 {@code amendDeviceDispenseDisplayTime} 回写 dispense/prepare。
      * 空则取当前时刻。有生效出院嘱时 {@code pricingTime} 不得晚于计划出院（**BR-IP-PRC-035**）。</p>
      *
-     * @param items       1～50 行；直接划价无 based_on，补费由 Mapper 写入 based_on
-     * @param pricingTime 整批划价客户可见时刻；可空
+     * @param items                        1～50 行；直接划价无 based_on，补费由 Mapper 写入 based_on
+     * @param pricingTime                  整批划价客户可见时刻；可空
+     * @param explicitPricingChargeSource  显式 Charge 分轨（麻醉直接划价传 anesthesia-pricing）；空则按父项推断
      * @return 写结果与新建 id 列表
      * @throws BusinessException EX-IP-PRC-206 划价时间晚于计划出院
      */
     private ConfirmDirectNurseStationPricingResponse confirmPricingWrite(
         List<NurseStationPricingWriteItemDto> items,
-        LocalDateTime pricingTime) {
+        LocalDateTime pricingTime,
+        String explicitPricingChargeSource) {
         if (items == null || items.isEmpty()) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_PRC_204,
@@ -1633,6 +1845,8 @@ public class NurseStationInpatientBillingAppService {
             }
             row.setAccountId(chargeAccount.getId());
         }
+        // Pre：目录医保等级=自费的划价行（诊疗/耗材）挂个人现金自费户，全程自费不上传医保
+        this.applySelfPayCatalogAccounts(items);
         // 写路径入账价：耗材 performLocation 须由 IF-IP-PRC-01 目录回传，不再服务端 match 模板
         nurseStationInpatientBillingWriteAssembler.reapplyAuthoritativeWritePricing(
             items,
@@ -1666,8 +1880,7 @@ public class NurseStationInpatientBillingAppService {
                     "划价项目无效或价格异常，请重新选品");
             }
         }
-        // Gate：执行科室为 TECH 的诊疗禁止护士划价（须医技工作站执行）
-        this.assertNursePricingActivitiesNotTechOrg(serviceRows);
+        // Pre：登录工作科室写入划价 Procedure.org_id（与医技侧 Procedure 分侧；不再按活动 org 禁划 TECH）
         Long loginWorkOrgId = this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(
             InpatientNurseStationConstants.EX_IP_PRC_205,
             "划价失败，请稍后重试");
@@ -1718,8 +1931,9 @@ public class NurseStationInpatientBillingAppService {
                     null,
                     operatorId,
                     orgId);
-                // 挂麻醉申请父项的手麻计费 → Charge 落「麻醉划价」（Request 仍 nurse-pricing）
-                this.applyAnesthesiaPricingGenerateSourceIfNeeded(chargeCmd, row);
+                // Charge 分码：显式麻醉直接划价，或挂手术主术式
+                this.applySurgeryAnesthPricingGenerateSourceIfNeeded(
+                    chargeCmd, row, explicitPricingChargeSource);
                 chargeItemDomainService.priceByNurseStation(chargeCmd);
             }
             if (!inventoryDecreaseAccumulator.isEmpty()) {
@@ -1752,8 +1966,9 @@ public class NurseStationInpatientBillingAppService {
                     procedureId,
                     operatorId,
                     orgId);
-                // 挂麻醉申请父项的手麻计费 → Charge 落「麻醉划价」（Request 仍 nurse-pricing）
-                this.applyAnesthesiaPricingGenerateSourceIfNeeded(chargeCmd, row);
+                // Charge 分码：显式麻醉直接划价，或挂手术主术式
+                this.applySurgeryAnesthPricingGenerateSourceIfNeeded(
+                    chargeCmd, row, explicitPricingChargeSource);
                 Long parentChargeId = chargeItemDomainService.priceByNurseStation(chargeCmd);
                 // Cmd：有套餐子表时按当时 SALE 冻价写子账单（parent_id 挂父；结算只认子行）
                 Long activityId = row.getActivityId();
@@ -1773,73 +1988,6 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
-     * 护士划价诊疗写路径：执行科室为 TECH 的活动定义拒绝（须医技工作站执行）。
-     *
-     * @param serviceRows 诊疗划价行
-     */
-    private void assertNursePricingActivitiesNotTechOrg(List<NurseStationPricingWriteItemDto> serviceRows) {
-        // Gate：无诊疗行则跳过
-        if (serviceRows == null || serviceRows.isEmpty()) {
-            return;
-        }
-        Set<Long> activityIds = new HashSet<>();
-        for (NurseStationPricingWriteItemDto row : serviceRows) {
-            if (row == null) {
-                continue;
-            }
-            Long activityId = row.getActivityId();
-            // 业务：activityId 空时回落产品定义主键（同目录选品）
-            if (activityId == null) {
-                activityId = row.getProductDefinitionId();
-            }
-            if (activityId == null) {
-                continue;
-            }
-            activityIds.add(activityId);
-        }
-        if (activityIds.isEmpty()) {
-            return;
-        }
-        List<ActivityDefinition> activities = activityDefinitionQueryService.findAllByIds(activityIds);
-        Set<Long> orgIds = new HashSet<>();
-        Map<Long, Long> activityOrgById = new HashMap<>();
-        if (activities != null) {
-            for (ActivityDefinition activity : activities) {
-                if (activity == null || activity.getId() == null || activity.getOrgId() == null) {
-                    continue;
-                }
-                activityOrgById.put(activity.getId(), activity.getOrgId());
-                orgIds.add(activity.getOrgId());
-            }
-        }
-        Map<Long, Organization> orgById = this.organizationQueryService.mapByIds(orgIds);
-        for (NurseStationPricingWriteItemDto row : serviceRows) {
-            if (row == null) {
-                continue;
-            }
-            Long activityId = row.getActivityId();
-            if (activityId == null) {
-                activityId = row.getProductDefinitionId();
-            }
-            if (activityId == null) {
-                continue;
-            }
-            Long activityOrgId = activityOrgById.get(activityId);
-            // 业务：无执行科室定义则不拦（目录残缺由定价 Gate 另拦）
-            if (activityOrgId == null) {
-                continue;
-            }
-            Organization org = orgById.get(activityOrgId);
-            // Gate：TECH 执行科项目不可护士划价
-            if (org != null && org.getClassEnum() == OrganizationClassification.TECH) {
-                throw new BusinessException(
-                    InpatientNurseStationConstants.EX_IP_PRC_204,
-                    "医技执行科室项目请在医技工作站处理，护士站不可划价");
-            }
-        }
-    }
-
-    /**
      * 写行定价字段完整性（BR-IP-PRC-013/204；价目须已由 {@link NurseStationInpatientBillingWriteAssembler#reapplyAuthoritativeWritePricing} 重算）。
      *
      * @param row 待提交行
@@ -1854,7 +2002,9 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
-     * 补费父医嘱须为医生开立且状态可补（BR-IP-PRC-005/301）。
+     * 补费父医嘱须为医生开立且状态可补（BR-IP-PRC-005/301）；
+     * <strong>仅手术主术式</strong>另须已校对执行（BR-IP-PRC-036）。
+     * 麻醉不作补费父项（麻醉划价仅直接划价 + {@code anesthesia-pricing}）。
      *
      * @param anchor      父锚点
      * @param encounterId 就诊
@@ -1878,6 +2028,7 @@ public class NurseStationInpatientBillingAppService {
                             InpatientNurseStationConstants.EX_IP_PRC_301,
                             "关联医嘱无效，请刷新医嘱列表后重试");
                     }
+                    // 药嘱补费仍认 VERIFIED/STOPPED；手术划价父项仅为诊疗 SR（见诊嘱分支）
                     if (this.isAllowedParentStatus(med.getStatusEnum())) {
                         return;
                     }
@@ -1889,9 +2040,29 @@ public class NurseStationInpatientBillingAppService {
                 ReadModelOrderTypeConstants.SERVICE_REQUEST, anchor.getRequestId());
             if (orderOpt.isPresent()) {
                 InpatientOrderListSkeleton order = orderOpt.get();
-                if (doctorSource.equals(order.getGenerateSourceEnum())
-                    && this.isAllowedParentStatus(order.getStatusEnum())
-                    && !this.isExcludedSupplementParentServiceCategory(order.getCategoryEnum())) {
+                if (!doctorSource.equals(order.getGenerateSourceEnum())) {
+                    throw new BusinessException(
+                        InpatientNurseStationConstants.EX_IP_PRC_301,
+                        "关联医嘱无效，请刷新医嘱列表后重试");
+                }
+                // 转科/出院/护理不可作补费父锚
+                if (this.isExcludedSupplementParentServiceCategory(order.getCategoryEnum())) {
+                    throw new BusinessException(
+                        InpatientNurseStationConstants.EX_IP_PRC_301,
+                        "关联医嘱无效，请刷新医嘱列表后重试");
+                }
+                // 麻醉诊疗/AA：禁止作补费父项（麻醉仅直接划价，与父项无关）
+                if (this.isAnesthesiaBillingParentForbidden(order)) {
+                    throw new BusinessException(
+                        InpatientNurseStationConstants.EX_IP_PRC_301,
+                        "关联医嘱无效，请刷新医嘱列表后重试");
+                }
+                // Gate：仅手术主术式须净剩 COMPLETED Procedure（BR-IP-PRC-036）
+                if (this.isSurgeryBillingParent(order)) {
+                    this.assertSurgeryParentExecuted(encounterId, anchor.getRequestId());
+                    return;
+                }
+                if (this.isAllowedParentStatus(order.getStatusEnum())) {
                     return;
                 }
             }
@@ -1899,6 +2070,86 @@ public class NurseStationInpatientBillingAppService {
         throw new BusinessException(
             InpatientNurseStationConstants.EX_IP_PRC_301,
             "关联医嘱无效，请刷新医嘱列表后重试");
+    }
+
+    /**
+     * 是否麻醉诊疗父项（禁止作医嘱补费锚点）。
+     *
+     * <p>类目 25 或方号 AA 的诊疗 SR；麻醉划价只走直接划价分轨，不挂父项。</p>
+     *
+     * @param order 补费父诊疗骨架
+     * @return true=麻醉域父项，须拒绝补费挂靠
+     */
+    private boolean isAnesthesiaBillingParentForbidden(InpatientOrderListSkeleton order) {
+        if (order == null) {
+            return false;
+        }
+        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA.equals(
+            StringUtils.trimToNull(order.getCategoryEnum()))) {
+            return true;
+        }
+        if (anesthesiaApplyScopeSupport.matchesAnesthesiaApply(order.getPrescriptionNo())) {
+            return true;
+        }
+        if (order.getOrderId() == null) {
+            return false;
+        }
+        ServiceRequestListModel svc = serviceRequestQueryService.getListModelById(order.getOrderId());
+        if (svc == null) {
+            return false;
+        }
+        return ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA.equals(
+            StringUtils.trimToNull(svc.getCategoryEnum()));
+    }
+
+    /**
+     * 是否手术划价补费父项（申请单术式 / 手术嘱托，BR-IP-PRC-036）。
+     *
+     * <p>以 {@code matchesSurgeryApply} 为准（国临 PD / 手术嘱托）；临时医嘱裸类目 24 走普通补费，
+     * 不作手术站划价父行。术前嘱托、麻醉不在此列。</p>
+     *
+     * @param order 补费父诊疗骨架
+     * @return true=手术工作站父项，须已校对执行
+     */
+    private boolean isSurgeryBillingParent(InpatientOrderListSkeleton order) {
+        if (order == null) {
+            return false;
+        }
+        // 骨架类目无法单独判定手术嘱托/PD；仅明细可命中 matchesSurgeryApply
+        if (order.getOrderId() == null) {
+            return false;
+        }
+        ServiceRequestListModel svc = serviceRequestQueryService.getListModelById(order.getOrderId());
+        if (svc == null) {
+            return false;
+        }
+        // 明细：申请单术式（PD）或手术嘱托；裸类目 24 返回 false
+        return surgeryApplyScopeSupport.matchesSurgeryApply(svc);
+    }
+
+    /**
+     * 手术补费父项须存在净剩 COMPLETED Procedure（校对执行完成，BR-IP-PRC-036）。
+     *
+     * <p>住院执行写 Procedure 后请求态常仍为 VERIFIED，故不以请求态 COMPLETED 判定。
+     * 仅针对主术式 SR。</p>
+     *
+     * @param encounterId     就诊主键
+     * @param parentRequestId 主术式服务申请主键
+     */
+    private void assertSurgeryParentExecuted(Long encounterId, Long parentRequestId) {
+        if (encounterId == null || parentRequestId == null) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_PRC_302,
+                "对应手术项目须先校对执行后方可划价");
+        }
+        Optional<Long> procedureIdOpt =
+            procedureQueryService.findNetCompletedProcedureIdByServiceRequest(encounterId, parentRequestId);
+        // 无净剩 COMPLETED Procedure：尚未校对执行，禁止手术划价
+        if (procedureIdOpt.isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_PRC_302,
+                "对应手术项目须先校对执行后方可划价");
+        }
     }
 
     /**
@@ -1953,7 +2204,9 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
-     * 将请求就诊列表收窄为当前护士管理病区内的可见就诊（BR-IP-NUR-001 同口径）。
+     * 将请求就诊列表收窄为护士站可读就诊（在科优先，未命中按主键回落）。
+     *
+     * <p>与校对/执行/费用清单读列表同口径，避免手麻工作站复用划价时因无管辖病区误拒。</p>
      *
      * @param requestedEncounterIds 左侧多选 encounter
      * @param visibilityErrorCode   不可见时业务码
@@ -1968,10 +2221,9 @@ public class NurseStationInpatientBillingAppService {
                 "当前患者不可用，请刷新左侧列表");
         }
         List<Long> wardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
-        // 住院上下文：护士站队列 + 管理病区 + 请求 encounter 交集
-        var query = nurseStationInpatientBillingMapper.toInpatientEncounterPageQuery(distinct, wardIds);
+        // Pre：在科+病区优先；未命中按就诊主键回落（手麻站患者常不在护士病区岗）
         List<InpatientEncounterContextQueryModel> visible =
-            EncounterContextReader.listInpatientEncounterContexts(query);
+            EncounterContextReader.listNurseStationReadableEncounterContexts(distinct, wardIds);
         List<Long> visibleIds = new ArrayList<>();
         Set<Long> requestedSet = new HashSet<>(distinct);
         // 保持请求顺序，仅保留上下文返回的 encounter
@@ -2012,11 +2264,13 @@ public class NurseStationInpatientBillingAppService {
         List<Long> encounterIds,
         Long patientId,
         String visibilityErrorCode) {
-        this.assertEncountersVisible(encounterIds, visibilityErrorCode);
-        var query = nurseStationInpatientBillingMapper.toInpatientEncounterPageQuery(
-            encounterIds, managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty());
         List<InpatientEncounterContextQueryModel> rows =
-            EncounterContextReader.listInpatientEncounterContexts(query);
+            this.loadMatchedVisibleEncounters(encounterIds, visibilityErrorCode);
+        if (patientId == null) {
+            throw new BusinessException(
+                visibilityErrorCode,
+                "当前患者不可用，请刷新左侧列表");
+        }
         for (InpatientEncounterContextQueryModel row : rows) {
             if (row != null && patientId.equals(row.getPatientId())) {
                 return row;
@@ -2096,9 +2350,9 @@ public class NurseStationInpatientBillingAppService {
         }
         List<Long> distinct = this.distinctEncounterIds(encounterIds);
         List<Long> wardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
-        var query = nurseStationInpatientBillingMapper.toInpatientEncounterPageQuery(distinct, wardIds);
+        // Pre：与列表读同口径可读回落，供手麻站复用划价/滚费
         List<InpatientEncounterContextQueryModel> visibleRows =
-            EncounterContextReader.listInpatientEncounterContexts(query);
+            EncounterContextReader.listNurseStationReadableEncounterContexts(distinct, wardIds);
         Set<Long> requestedSet = new HashSet<>(distinct);
         List<InpatientEncounterContextQueryModel> matchedVisibleRows = new ArrayList<>();
         for (InpatientEncounterContextQueryModel row : visibleRows) {
@@ -2244,6 +2498,28 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
+     * 按就诊取更新后的自动计费配置行；缺失则视为更新未生效。
+     *
+     * @param encounterId 住院就诊主键
+     * @param ruleId      配置主键（= 表 id）
+     * @return 配置读模型
+     * @throws BusinessException 行不存在或不属于该就诊时 EX-IP-ARG-401
+     */
+    private ChargeItemAutoGenRuleQueryModel requireAutoGenRuleForEncounter(Long encounterId, Long ruleId) {
+        List<ChargeItemAutoGenRuleQueryModel> rules =
+            chargeItemAutoGenQueryService.findRulesByEncounterId(encounterId);
+        for (ChargeItemAutoGenRuleQueryModel rule : rules) {
+            // 命中本就诊下目标配置行
+            if (rule != null && Objects.equals(rule.getId(), ruleId)) {
+                return rule;
+            }
+        }
+        throw new BusinessException(
+            InpatientNurseStationConstants.EX_IP_ARG_401,
+            "自动计费配置不存在或已删除");
+    }
+
+    /**
      * 自动计费选品须为可日结诊疗：有效 ActivityDefinition，排除护理/转科/出院/嘱托（BR-IP-ARG-003）。
      *
      * @param activityId 活动定义主键
@@ -2373,18 +2649,37 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
-     * 挂麻醉申请父项时，将收费命令来源覆盖为麻醉划价。
+     * 将收费命令来源覆盖为手术划价或麻醉划价。
      *
-     * @param chargeCmd 护士划价收费命令
-     * @param row       写行（含 parentRequestAnchor）
+     * <p>优先级：① 请求显式分轨——麻醉<strong>直接划价</strong>传 {@code anesthesia-pricing}（与父项无关）；
+     * ② 补费<strong>仅</strong>挂手术主术式 → {@code surgery-pricing}。
+     * Request 仍落 {@code nurse-pricing}；列表/冲销一律按 Charge {@code generate_source} 分轨，不刷历史。</p>
+     *
+     * @param chargeCmd                     护士划价收费命令
+     * @param row                           写行（手术补费含 parentRequestAnchor；麻醉直接划价无父项）
+     * @param explicitPricingChargeSource   显式 Charge 分轨；可空
      */
-    private void applyAnesthesiaPricingGenerateSourceIfNeeded(
+    private void applySurgeryAnesthPricingGenerateSourceIfNeeded(
         CreateChargeItemCommand chargeCmd,
-        NurseStationPricingWriteItemDto row) {
+        NurseStationPricingWriteItemDto row,
+        String explicitPricingChargeSource) {
         if (chargeCmd == null || row == null) {
             return;
         }
-        if (!this.isAnesthesiaApplyParentAnchor(row.getParentRequestAnchor(), row.getEncounterId())) {
+        String overrideSource = null;
+        String explicit = StringUtils.trimToNull(explicitPricingChargeSource);
+        // 麻醉工作站直接划价：无父项，按入参落 anesthesia-pricing
+        if (GenerateSource.ANESTHESIA_PRICING.getCode().equals(explicit)) {
+            overrideSource = explicit;
+        } else if (GenerateSource.SURGERY_PRICING.getCode().equals(explicit)) {
+            // 预留显式手术分轨；当前手术站仍以父项推断为主
+            overrideSource = explicit;
+        } else if (this.isSurgeryApplyParentAnchor(row.getParentRequestAnchor(), row.getEncounterId())) {
+            // 仅手术挂主术式补费 → surgery-pricing（麻醉不再按父项推断）
+            overrideSource = GenerateSource.SURGERY_PRICING.getCode();
+        }
+        // 普通护士直接划价/普通补费：保持 mapper 默认 nurse-pricing
+        if (overrideSource == null) {
             return;
         }
         List<CreateChargeItemCommand.Item> chargeItems = chargeCmd.getItems();
@@ -2393,69 +2688,63 @@ public class NurseStationInpatientBillingAppService {
         }
         for (CreateChargeItemCommand.Item item : chargeItems) {
             if (item != null) {
-                item.setGenerateSourceEnum(GenerateSource.ANESTHESIA_PRICING.getCode());
+                item.setGenerateSourceEnum(overrideSource);
             }
         }
     }
 
     /**
-     * 补费父锚点是否为麻醉申请（方号 AA）。
+     * 补费父锚点是否为手术申请本体（国临 PD / 手术嘱托；不含术前嘱托、临时医嘱裸类目 24）。
      *
      * @param anchor      父医嘱锚点
      * @param encounterId 就诊主键
-     * @return true=麻醉申请父项
+     * @return true=手术申请父项
      */
-    private boolean isAnesthesiaApplyParentAnchor(
+    private boolean isSurgeryApplyParentAnchor(
         NurseStationPricingParentRequestAnchorDto anchor,
         Long encounterId) {
         if (anchor == null || anchor.getRequestId() == null || encounterId == null) {
             return false;
         }
-        if (ReadModelOrderTypeConstants.MED_REQUEST.equals(anchor.getOrderType())) {
-            List<MedicationRequestListQueryModel> meds =
-                medicationRequestQueryService.listMedicationRequestsByEncounter(encounterId);
-            for (MedicationRequestListQueryModel med : meds) {
-                if (med != null && anchor.getRequestId().equals(med.getId())) {
-                    return ServiceApplyFormOrchestrationSupport.isAnesthesiaApplicationPrescriptionNo(
-                        med.getPrescriptionNo());
-                }
-            }
+        // 手术父项仅诊疗 SR；药嘱不作手术划价父锚
+        if (!ReadModelOrderTypeConstants.SERVICE_REQUEST.equals(anchor.getOrderType())) {
             return false;
         }
-        if (ReadModelOrderTypeConstants.SERVICE_REQUEST.equals(anchor.getOrderType())) {
-            Optional<InpatientOrderListSkeleton> orderOpt = inpatientOrderLookupLoader.findByOrderTypeAndId(
-                ReadModelOrderTypeConstants.SERVICE_REQUEST, anchor.getRequestId());
-            if (orderOpt.isEmpty()) {
-                return false;
-            }
-            InpatientOrderListSkeleton order = orderOpt.get();
-            if (order == null) {
-                return false;
-            }
-            return ServiceApplyFormOrchestrationSupport.isAnesthesiaApplicationPrescriptionNo(
-                order.getPrescriptionNo());
+        Optional<InpatientOrderListSkeleton> orderOpt = inpatientOrderLookupLoader.findByOrderTypeAndId(
+            ReadModelOrderTypeConstants.SERVICE_REQUEST, anchor.getRequestId());
+        if (orderOpt.isEmpty()) {
+            return false;
         }
-        return false;
+        InpatientOrderListSkeleton order = orderOpt.get();
+        if (order == null || order.getOrderId() == null) {
+            return false;
+        }
+        // 须读明细：PD / 手术嘱托；裸类目 24 不落 surgery-pricing
+        ServiceRequestListModel svc = serviceRequestQueryService.getListModelById(order.getOrderId());
+        if (svc == null) {
+            return false;
+        }
+        return surgeryApplyScopeSupport.matchesSurgeryApply(svc);
     }
 
     /**
-     * 取消划价费用 Gate：锚点下护士站划价族（nurse-pricing / anesthesia-pricing）费用须全部待结算（BR-IP-PRC-023）。
+     * 取消划价费用 Gate：锚点下<strong>本站分轨</strong> Charge 须全部待结算（BR-IP-PRC-023/015）。
      *
-     * @param linkedCharges     锚点关联费用
-     * @param cancelAnchorIds   待取消请求 id 集合
-     * @param nursePricingSource generate_source=nurse-pricing code（兼容入参；实际按划价族判定）
+     * @param linkedCharges          锚点关联费用
+     * @param cancelAnchorIds        待取消请求 id 集合
+     * @param pricingChargeSourceEnum 本站 Charge generate_source（nurse/surgery/anesthesia-pricing）
      */
     private void assertCancelPricingChargeGate(
         List<ChargeItem> linkedCharges,
         Set<Long> cancelAnchorIds,
-        String nursePricingSource) {
+        String pricingChargeSourceEnum) {
         if (linkedCharges == null || linkedCharges.isEmpty()) {
             return;
         }
         List<ChargeItem> gatedCharges =
             chargeItemQueryService.filterOutSupersededSettledLinesGroupedByEncounter(linkedCharges);
         String pendingCode = ChargeItemStatus.PENDING_SETTLEMENT.getCode();
-        // 仅校验待取消锚点下的护士站划价族费用行（含麻醉划价）
+        // 仅校验待取消锚点下的本站分轨费用行（护士/手术/麻醉互不串冲）
         for (ChargeItem charge : gatedCharges) {
             if (charge == null || charge.getServiceId() == null) {
                 continue;
@@ -2463,7 +2752,7 @@ public class NurseStationInpatientBillingAppService {
             if (!cancelAnchorIds.contains(charge.getServiceId())) {
                 continue;
             }
-            if (!GenerateSource.isNurseStationPricingFamilyCode(charge.getGenerateSourceEnum())) {
+            if (!pricingChargeSourceEnum.equals(charge.getGenerateSourceEnum())) {
                 continue;
             }
             String status = charge.getStatusEnum();
@@ -2485,30 +2774,30 @@ public class NurseStationInpatientBillingAppService {
     }
 
     /**
-     * 取消划价冲销 Gate：每个锚点须仍有未冲销的正向待结算护士站划价族行（BR-IP-PRC-024）。
+     * 取消划价冲销 Gate：每个锚点须仍有未冲销的正向待结算<strong>本站分轨</strong>行（BR-IP-PRC-024/015）。
      *
      * <p>{@code refund_id} 双义：仅 {@link ChargeItem#isPricingOffsetLine()}（数量非正）视为冲销留痕；
      * 反结再生正向行虽有 {@code refund_id} 仍算可冲销源。</p>
      *
-     * @param linkedCharges      锚点关联费用
-     * @param cancelAnchorIds    待取消请求 id 集合
-     * @param nursePricingSource generate_source=nurse-pricing code（兼容入参；实际按划价族判定）
+     * @param linkedCharges           锚点关联费用
+     * @param cancelAnchorIds         待取消请求 id 集合
+     * @param pricingChargeSourceEnum 本站 Charge generate_source
      */
     private void assertCancelPricingHasOffsetableCharges(
         List<ChargeItem> linkedCharges,
         Set<Long> cancelAnchorIds,
-        String nursePricingSource) {
+        String pricingChargeSourceEnum) {
         Set<Long> alreadyOffsetSourceIds = new HashSet<>();
         if (linkedCharges != null) {
             for (ChargeItem charge : linkedCharges) {
-                // 仅冲销负向留痕计入「已冲销源」；反结再生正向的 refund_id 不计入
+                // 仅本站分轨冲销负向留痕计入「已冲销源」；反结再生正向的 refund_id 不计入
                 if (charge == null || !charge.isPricingOffsetLine()) {
                     continue;
                 }
                 if (!ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(charge.getStatusEnum())) {
                     continue;
                 }
-                if (!GenerateSource.isNurseStationPricingFamilyCode(charge.getGenerateSourceEnum())) {
+                if (!pricingChargeSourceEnum.equals(charge.getGenerateSourceEnum())) {
                     continue;
                 }
                 alreadyOffsetSourceIds.add(charge.getRefundId());
@@ -2526,7 +2815,7 @@ public class NurseStationInpatientBillingAppService {
                 if (!ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(charge.getStatusEnum())) {
                     continue;
                 }
-                if (!GenerateSource.isNurseStationPricingFamilyCode(charge.getGenerateSourceEnum())) {
+                if (!pricingChargeSourceEnum.equals(charge.getGenerateSourceEnum())) {
                     continue;
                 }
                 // 冲销负向留痕不可再冲；反结再生正向仍可冲

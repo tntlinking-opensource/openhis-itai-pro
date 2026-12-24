@@ -63,6 +63,7 @@ const listKeywordModel = computed({
 const tableForm = ref<{
   locationId?: number | string;
   applyTime?: string;
+  locationStoreId?: number | string;
 }>({
   /** 左侧科室药房默认「全部」，与 init 首项 value=0 对齐 */
   locationId: DEP_CPR_ALL_DEPARTMENTS_PURPOSE_LOCATION_ID,
@@ -183,6 +184,7 @@ async function getList() {
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
       applyTimeEnd: dr?.[1],
+      locationStoreId: tableForm.value.locationStoreId,
       pageNo: 1,
       pageSize: 100,
     });
@@ -314,6 +316,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:location-id="tableForm.locationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :add-disabled="isAddDisabled"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"

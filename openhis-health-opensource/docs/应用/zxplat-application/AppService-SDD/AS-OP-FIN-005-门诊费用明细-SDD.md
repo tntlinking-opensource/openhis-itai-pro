@@ -1,8 +1,8 @@
 # 门诊费用明细 · 应用服务详细设计（SDD）
 
 > **编码**：AS-OP-FIN-005-SDD  
-> **版本**：v1.4 | **日期**：2026-10-06
-> **编排权威**：`AS-OP-FIN-005-门诊费用明细.md`（**v1.10**）
+> **版本**：v1.8 | **日期**：2026-12-05
+> **编排权威**：`AS-OP-FIN-005-门诊费用明细.md`（**v1.21**）
 > **领域权威**：`DM-ADM-011-ChargeItem-收费明细.md`、`DM-FIN-002-PaymentReconciliation-支付流水.md`、`DM-ADM-002` Encounter  
 > **说明**：本 SDD **不维护 Gap 表**；领域读能力见 AS §3（**GAP-OP-FDT-001～002 已关闭**）；**应用层** `outpatient/financial/feedetail/**` **已落地**（2026-06-24）。
 
@@ -31,7 +31,7 @@
 | **前端 HTTP 客户端** | 须使用 `publicRequestClient`（`responseReturn: 'data'`）；分页/初始化/导出均直接消费业务 DTO；**禁止** `requestClient` 未解包 `data` 导致下拉与列表为空 |
 | **时间** | Request `dateFrom`/`dateTo` 为 `yyyy-MM-dd`；域查询转 `bill_date` 闭区间 `[startOfDay, endOfDay]` |
 | **金额刻度** | 计算 **6 位 HALF_UP**；展示 **2 位**（SDD 装配层 `setScale(2, HALF_UP)`） |
-| **退单符号** | `tradeDirection=REFUND` 或 payment `status=REFUNDED` 时，金额列 × **−1**（**BR-OP-FDT-012**） |
+| **退单符号** | `tradeDirection=REFUND` 或 payment `status=REFUNDED` 时，金额列 × **−1**；非退费 payment 里落库即负的冲销行（`total_price<0`）保持负号，由 `resolveAmountSign` 统一给行装配与页脚合计（**BR-OP-FDT-012**） |
 | **医保分摊** | payment 存在 **CONFIRMED** `ybSettlements` 时，按快照内 `\|total_price\|` 占比分摊 **基金+个账**；禁止从 `PaymentRecDetail` 汇医保 |
 | **事务** | 本模块**只读**，AppService **禁止** `@Transactional` 写事务 |
 
@@ -440,10 +440,11 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 1 | Gate | `CurrentOperatorResolver#requireOperatorId` | EX-OP-FDT-101 | 登录 |
 | 2 | Gate | 同 IF-02 步骤 2 | EX-OP-FDT-102 | 日期/Tab |
 | 3 | Asm | `OutpatientFeeDetailMapper#toOutpatientFeeDetailPageQuery` | ExportRequest | 映射 Query；`pageSize=EXPORT_MAX_ROWS` |
-| 4 | Pre | **复用 IF-OP-FDT-02 编排序列 4～12** | 全量 blocks | **BR-OP-FDT-016** 同口径 |
+| 4 | Pre | **复用 IF-OP-FDT-02 编排序列 4～12** | 全量 blocks | **BR-OP-FDT-016** 同口径；全量扫描 `copyPageQuery` **必须**抄 `allowedChargeItemStatusCodes` |
 | 5 | Gate | 判断行数 `> EXPORT_MAX_ROWS` | EX-OP-FDT-105 或 truncated=true | 触顶策略：截断并 `truncated=true` |
-| 6 | Asm | 平铺 blocks→`OutpatientFeeDetailExportRowDto` | Mapper | 块间可插入小计行（实现可选） |
-| 7 | Asm | `AnnotatedExcelExporter#exportToXlsxBytes` | exportRows | 框架导出 |
+| 6 | Asm | 平铺 blocks→`OutpatientFeeDetailExportRowDto`；差额则 `buildCashierDiscountGapExportRowIfPresent` | Mapper / Assembler | 含退费冲减；支付头抹零按就诊拆「优惠抹零」行 |
+| 6b | Asm | `alignExportSaleAmountsToPageFooter`（仅售价长尾+分位） | 明细导出行 + 页脚 | **BR-OP-FDT-018**：优惠/实收不拨进普通项目 |
+| 7 | Asm | 未截断时末行抄 `buildGlobalSummary` + `AnnotatedExcelExporter#exportToXlsxBytes` | exportRows | 框架导出；合计与行同口径 |
 | 8 | Asm | `OutpatientFeeDetailMapper#toExportOutpatientFeeDetailResponse` | body | 返回 |
 
 **失败码**
@@ -601,6 +602,10 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.8 | 2026-12-05 | **BR-OP-FDT-018**：导出拆「优惠抹零」独立行；对齐 AS v1.21 |
+| v1.7 | 2026-12-05 | **BR-OP-FDT-018**：导出拨齐售价/优惠/实收；对齐 AS v1.20 |
+| v1.6 | 2026-12-05 | **BR-OP-FDT-016**：导出 `copyPageQuery` 必须抄状态白名单；对齐售价 `sumThenSettle`；对齐 AS v1.19 |
+| v1.5 | 2026-12-04 | **BR-OP-FDT-012**：`OutpatientFeeDetailAssembler#resolveAmountSign`，非退费 payment 里落库即负的冲销行保持负号；对齐 AS v1.13 |
 | v1.4 | 2026-10-06 | **BR-OP-FDT-018** / §1.3.1 优惠/实收/折后口径；对齐 AS v1.10 |
 | v1.3 | 2026-08-24 | **BR-OP-FDT-002**：白名单 `SETTLED`/`REFUNDING`/`REFUNDED`；对齐 AS v1.9；Loader 类名纠正 |
 | v1.2 | 2026-08-12 | **BR-OP-FDT-017**：细分类硬筛/fin_type 解析不要求投影含 unit_price；对齐 AS v1.6 |

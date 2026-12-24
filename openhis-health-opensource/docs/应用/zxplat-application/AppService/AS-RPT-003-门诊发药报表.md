@@ -6,7 +6,7 @@
 >
 > **DOC-CONFLICT→已按本 DD 收敛**：进售价 / 开立科室 / 患者 vs 领用拆分见 `health/设计决策/DD-报表中心-进售价口径与开立科室-2026-08.md`（**v1.2**：患者侧进价按操作单位分支——包装直接×数量、拆零满包+零头；来源禁止「全部」并集；领用仅进价、不算售价；患者侧售价=账单；旧「payment 扫库 / 实收列为本期必出」已收敛，本轮无实收列）。
 >
-> **编码**：AS-RPT-003 · **版本**：v1.16 · **日期**：2026-09-22  
+> **编码**：AS-RPT-003 · **版本**：v1.18 · **日期**：2026-11-26  
 > **族边界**：`health/设计决策/DD-报表中心-发药耗材挂号费用汇总明细族.md`  
 > **隔离**：**禁止**用已废止的发药管理「住院患者药品使用」（计划发药时间 / 含待发）口径混入本报表。
 
@@ -46,7 +46,7 @@
 | **项目类型筛** | `medication_category_code` 多选（对患者侧与领用药品行均生效） |
 | **费用性质筛** | `fin_contract.bus_no`；就诊下**任一**有效账户命中即入集；仅收窄**患者发药** encounter scope |
 | **明细** | 两路并集平铺；患者侧 **费用性质** = 发放收费行 `account_id→contract_no`（转自费后跟新账户）；**医疗类别**仍取主诊断 med_type；科室领用无 encounter 留空；金额列 **进价单价/进价总价、售价单价/售价总价**（无实收）；退侧负；**账批质检**：明细分页回填 `chargeLotNumber`/`lotMismatch`（挂账批号 vs 实发批号；**不改正额**；汇总不做） |
-| **汇总维度** | ① 药房；② **品规**；③ 药品类型；④ **科室**；汇总列：**数量**（整数展示、品规维拼接包装单位）、**进价合计/售价合计**；**进价单价/售价单价、药品编码、最小数量（拼接最小单位）仅品规维**；**不展示行数** |
+| **汇总维度** | ① 药房；② **品规**；③ 药品类型；④ **科室**；⑤ **患者**（仅患者发药源；科室领用源选此维不查领用路）；汇总列：**数量**（整数展示、品规维拼接包装单位）、**进价合计/售价合计**；**进价单价/售价单价、药品编码、最小数量（拼接最小单位）仅品规维**；**不展示行数** |
 | **价格** | 患者侧：售价=ChargeItem 落库价；**退药写路径不生成自身账单（设计）**，读侧禁止 JOIN 退药 `dispense_id`，须补原正向发放售价再取负（**同数量总额绝对值与正向一致**；**汇总与明细同口径**，`PharmacyDispenseRecordChargePricingAssembler#supplementRefundPricingFromOriginMedicationRequests`）；进价=批号 `LOT_NUMBER_COST`（缺则同批号 `LOT_NUMBER_PRICE`；有批号禁止目录 PURCHASE；**行额按 `quantity_unit` 分支**：包装→包装价×数量，拆零→满包+零头，`ChargeItemPackageUnitRatioSupport`；BR-PRICE-SRC-001 / DD）。领用侧：进价=Supply 落库价；售价空（领用不算售价，见 DD §4）；退侧负 |
 | **导出** | **仅当前 Tab** |
 | **分页** | 明细默认 20；汇总无分页 |
@@ -81,6 +81,7 @@
 | **BR-RPT-OMD-006** | 患者侧售价同 ChargeItem；退药不生成自身账单，须补原正向售价再取负（同数量与发药总额绝对值一致；汇总路径须与明细同补，禁止只冲进价不冲售价）；进价历史定价；退药负；**无实收列** | 02～04 |
 | **BR-RPT-OMD-007** | 来源筛：全部 / 仅患者发药 / 仅科室领用 | 02～04 |
 | **BR-RPT-OMD-008** | 导出仅当前 Tab | 04 |
+| **BR-RPT-OMD-012** | 明细导出「售价总价」仍 2 位；导出前 `alignSettledLinesToSumThenSettle`，使 Excel SUM=汇总 `sumThenSettle`（权威，如 147.04）；**禁止**为对账改写 6 位。售价单价与汇总「售价合计」仍 2 位 | 04 DETAIL |
 | **BR-RPT-OMD-009** | 明细排序：业务时间倒序（两路统一比较字段见 SDD） | 03、04 |
 | **BR-RPT-OMD-010** | **禁止**把耗材领用行计入本页 | 02～04 |
 | **BR-RPT-OMD-011** | **账批质检**（仅 IF-03 明细分页）：患者侧比对收费锚点批号（`ChargeItem.definition` 的 `LOT_NUMBER_*`.`lot_no`）与实发批号（`MedicationDispense.lot_number`）；两边均有且不等 → `lotMismatch=true` 并回填 `chargeLotNumber`；**不改正额/不改汇总**；科室领用/无账单/任一侧无批号不打标；实现见 `MedicationDispenseReportPricingEnricher#applyChargeDispenseLotMismatch`（额外一次 definitionId IN，禁止再扫发放表） | 03 |
@@ -216,6 +217,8 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.18 | 2026-11-26 | **BR-RPT-OMD-012**：明细导出售价总价仍 2 位，导出前对齐 `sumThenSettle`；对齐 DD v1.25 / 现场右佐匹克隆 |
+| v1.17 | 2026-10-22 | 汇总维增 **按患者**（`PATIENT`）；仅患者发药源；init `summaryDimensionOptions` |
 | v1.15 | 2026-09-02 | **时间窗**：前端 `datetimerange`；Request 仍为 `String dateFrom/dateTo`（`yyyy-MM-dd HH:mm:ss`，兼容仅日期）；默认当日 `00:00:00～23:59:59`（BR-RPT-OMD-001） |
 | v1.16 | 2026-09-22 | 筛选增加**药品性质**（麻醉/精一/精二，`KeyDrugType`→`pharmacology_category_code`）；init 下发 `medicinePropertyOptions`；与药品类型求交 |
 | v1.14 | 2026-09-02 | **账批质检**：明细分页 `chargeLotNumber`/`lotMismatch`（BR-RPT-OMD-011）；金额口径不变 |

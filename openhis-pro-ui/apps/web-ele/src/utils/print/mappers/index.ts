@@ -22,6 +22,7 @@ import { buildInpatientBedCardPrintData } from './inpatient-bed-card';
 import { buildInpatientAdmissionCertificatePrintData } from './inpatient-admission-certificate';
 import { buildInpatientInsuranceSettlementPrintData } from './inpatient-insurance-settlement';
 import { buildInpatientReturnMedicinePrintData } from './inpatient-return-medicine';
+import { buildOutpatientReturnMedicinePrintData } from './outpatient-return-medicine';
 import { buildInpatientPrepayReceiptPrintData } from './inpatient-prepay-receipt';
 import { buildInpatientPrepayChangePrintData } from './inpatient-prepay-change';
 import { buildInpatientWristbandPrintData } from './inpatient-wristband';
@@ -98,6 +99,10 @@ registerPrintMapper(
 registerPrintMapper(
   PRINT_SCENARIO.ipReturnMedicinePrint,
   buildInpatientReturnMedicinePrintData,
+);
+registerPrintMapper(
+  PRINT_SCENARIO.opReturnMedicinePrint,
+  buildOutpatientReturnMedicinePrintData,
 );
 registerPrintMapper(PRINT_SCENARIO.ipOralMedLabelPrint, buildInpatientOralMedLabelPrintData);
 registerPrintMapper(PRINT_SCENARIO.ipExamApplyPrint, buildInpatientExamApplyPrintData);
@@ -241,8 +246,15 @@ export { buildInpatientReturnMedicinePrintData } from './inpatient-return-medici
 export type {
   InpatientReturnMedicineDrugRow,
   InpatientReturnMedicinePrintData,
+  InpatientReturnMedicinePrintDayBlock,
   InpatientReturnMedicinePrintSource,
 } from './inpatient-return-medicine';
+export { buildOutpatientReturnMedicinePrintData } from './outpatient-return-medicine';
+export type {
+  OutpatientReturnMedicineDrugRow,
+  OutpatientReturnMedicinePrintData,
+  OutpatientReturnMedicinePrintSource,
+} from './outpatient-return-medicine';
 export {
   formatAmountInChineseWords,
   resolvePrepayReceiptChannelBucket,

@@ -17,6 +17,7 @@ import com.zxplat.plugin.chs.domain.catalog.entity.YbNationalCatalogItem;
 import com.zxplat.plugin.chs.domain.catalog.result.CatalogMatchCandidateResult;
 import com.zxplat.plugin.chs.domain.catalog.result.MedicationCatalogMappingSuggestResult;
 import com.zxplat.plugin.chs.domain.catalog.service.YbNationalCatalogQueryService;
+import com.zxplat.plugin.chs.domain.catalog.support.NationalCatalogPickerDisplayEnricher;
 import com.zxplat.plugin.chs.domain.catalog.support.NationalCatalogSelectableComposer;
 import com.zxplat.plugin.chs.domain.contract.ChsContractSnapshot;
 import com.zxplat.plugin.chs.domain.notice.queryservice.NationalCatalogOverlayQueryService;
@@ -42,6 +43,7 @@ public class MedicationCatalogMappingSuggestWorkflow {
     private final ChsInsuranceContractReader contractReader;
     private final YbNationalCatalogQueryService catalogQueryService;
     private final NationalCatalogOverlayQueryService overlayQueryService;
+    private final NationalCatalogPickerDisplayEnricher pickerDisplayEnricher;
     private final Cat1312Invoker cat1312Invoker;
 
     /**
@@ -68,6 +70,8 @@ public class MedicationCatalogMappingSuggestWorkflow {
         List<YbNationalCatalogItem> pool = loadMatchPool(
             command, contractId, tenantId, contractBusNo, listType);
         List<CatalogMatchCandidateResult> candidates = CatalogMedicationMatchScorer.scoreAndSort(pool, command, max);
+        // 推荐常来自 1312：补 1301 拆零包装；诊疗 1305 补甲乙类
+        pickerDisplayEnricher.enrichMissingDisplayFields(contractId, tenantId, candidates);
         overlayQueryService.decorateSelectable(
             tenantId, contractId, listType, candidates, LocalDate.now());
         candidates = dropPlatformUnusable(candidates);
@@ -163,7 +167,7 @@ public class MedicationCatalogMappingSuggestWorkflow {
         refresh.setHilistName(keyword);
         refresh.setPlatformPageNum(1);
         refresh.setPlatformPageSize(ChsCatalogConstants.DEFAULT_PLATFORM_PAGE_SIZE);
-        cat1312Invoker.invoke(refresh);
+        cat1312Invoker.invoke(refresh); // 补库；返回行此处不消费
         return catalogQueryService.listForMedicationMatch(
             contractId,
             tenantId,

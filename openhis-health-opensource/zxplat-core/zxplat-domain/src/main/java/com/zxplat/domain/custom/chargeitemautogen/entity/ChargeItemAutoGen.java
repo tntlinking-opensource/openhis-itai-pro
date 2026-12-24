@@ -197,12 +197,4 @@ public class ChargeItemAutoGen extends BaseAuditedEntity {
         this.assertSuspendable();
         this.statusEnum = PublicationStatus.INACTIVE.getCode();
     }
-
-    /**
-     * 标记废弃（deleted）并逻辑删除。
-     */
-    public void markDeleted() {
-        this.statusEnum = PublicationStatus.DISCARDED.getCode();
-        this.setIsDeleted(Boolean.TRUE);
-    }
 }

@@ -216,7 +216,7 @@ onMounted(() => {
       <div class="flex items-center gap-3">
         <ElButton link type="primary" @click="goBack">← 返回</ElButton>
         <h2 class="text-lg font-medium">电子发票金额调整</h2>
-        <ElTag :type="amountStatusTag.type" size="small">{{ amountStatusTag.label }}</ElTag>
+        <ElTag :type="amountStatusTag.type" effect="plain">{{ amountStatusTag.label }}</ElTag>
       </div>
     </div>
 

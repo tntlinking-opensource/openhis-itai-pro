@@ -39,6 +39,10 @@ public class UpdateDeptIssueRequest {
     /** 科室药房 purposeLocationId。 */
     @Schema(description = "科室药房 purposeLocationId", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long purposeLocationId;
+    /**
+     * 科室药房货位主键；该药房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+     */
+    private Long purposeLocationStoreId;
 
     @NotNull(message = "consumingOrganizationId 不能为空")
     @JsonSerialize(using = ToStringSerializer.class)

@@ -4,8 +4,6 @@
  */
 package com.zxplat.application.mrms.upload.hqms.support;
 
-import com.zxplat.application.mrms.upload.hqms.HqmsColumns;
-import com.zxplat.application.mrms.upload.hqms.HqmsConstants;
 
 import java.nio.charset.Charset;
 import java.util.List;

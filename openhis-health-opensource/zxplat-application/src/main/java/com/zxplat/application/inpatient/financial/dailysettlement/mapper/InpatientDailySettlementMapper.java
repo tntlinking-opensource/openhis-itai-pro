@@ -9,6 +9,7 @@ import com.zxplat.application.inpatient.financial.dailysettlement.dto.InpatientD
 import com.zxplat.application.inpatient.financial.dailysettlement.request.PreviewInpatientDailySettlementRequest;
 import com.zxplat.application.inpatient.financial.dailysettlement.request.SubmitInpatientDailySettlementRequest;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.ExportInpatientDailySettlementPatientResponse;
+import com.zxplat.application.inpatient.financial.dailysettlement.response.ExportInpatientDailySettlementSummaryResponse;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.LoadInpatientDailySettlementPageInitResponse;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.PreviewInpatientDailySettlementResponse;
 import com.zxplat.application.inpatient.financial.dailysettlement.response.SubmitInpatientDailySettlementResponse;
@@ -72,6 +73,7 @@ public interface InpatientDailySettlementMapper {
      * @param expenseProperty       费用性质展示过滤
      * @param insuranceByContractBusNo 合同 bus_no → 是否医保
      * @param finTypeOptions           fin_type_code 字典顺序
+     * @param includePatientSummaries  true 才装配患者分项；false 跳过按就诊拆块现算（月窗）
      * @return 查询响应
      */
     PreviewInpatientDailySettlementResponse toPreviewInpatientDailySettlementResponse(
@@ -83,7 +85,8 @@ public interface InpatientDailySettlementMapper {
         Map<Long, InpatientEncounterContextQueryModel> encounterByEncounterId,
         String expenseProperty,
         Map<String, Boolean> insuranceByContractBusNo,
-        List<OptionDto> finTypeOptions);
+        List<OptionDto> finTypeOptions,
+        boolean includePatientSummaries);
 
     /**
      * 提交请求转领域命令。
@@ -151,7 +154,7 @@ public interface InpatientDailySettlementMapper {
         Integer paymentCount);
 
     /**
-     * 患者分项块 → 导出行（金额解析为 BigDecimal）。
+     * 患者分项块 → 导出行（金额解析为 BigDecimal；列头对齐出院结算按患者台账）。
      *
      * @param patientSummaries 预览患者分项；可空
      * @return 导出行；无分项时为空列表
@@ -167,4 +170,13 @@ public interface InpatientDailySettlementMapper {
      * @return 导出响应
      */
     ExportInpatientDailySettlementPatientResponse toExportPatientResponse(byte[] body, int rowCount);
+
+    /**
+     * 装配日结合计导出响应（真 xlsx 字节；表单网格版式）。
+     *
+     * @param body     xlsx 内容
+     * @param rowCount 导出行数
+     * @return 导出响应
+     */
+    ExportInpatientDailySettlementSummaryResponse toExportSummaryResponse(byte[] body, int rowCount);
 }

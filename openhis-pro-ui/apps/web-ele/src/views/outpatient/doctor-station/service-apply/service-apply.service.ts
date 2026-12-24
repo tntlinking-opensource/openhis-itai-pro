@@ -59,6 +59,8 @@ import {
 import { inferServiceApplyKindFromAdviceRow } from './service-apply-doc-groups';
 import {
   isServiceApplyDetailRequired,
+  isServiceApplyLongTermLine,
+  resolveServiceApplyLineTherapyTypeCode,
   SERVICE_APPLY_ACTIVITY_TABLE,
   SERVICE_APPLY_BODY_STRUCTURE_TABLE,
   SERVICE_APPLY_CATALOG_PAGE_SIZE,
@@ -72,6 +74,7 @@ import {
   inpatientAdviceDraftBindHttpAdapter,
   outpatientAdviceDraftBindHttpAdapter,
 } from '../advice/services/advice-draft-bind-http-adapter';
+import { BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION } from '#/constants/domain/built-in-activity-definition';
 import {
   isBloodCollectionFeeAdviceRow,
   isBloodCollectionFeeBindItem,
@@ -91,6 +94,8 @@ import { mergeMedicationAdviceRowsForListDisplay } from '../advice/services/advi
 export interface ServiceApplyInitOptions {
   bodyStructureOptions: TerminologyOptionDto[];
   specimenDefinitionOptions: TerminologyOptionDto[];
+  /** 住院申请单长期行频次下拉；门诊可空 */
+  medicationRateOptions?: TerminologyOptionDto[];
 }
 
 /**
@@ -378,6 +383,7 @@ export async function loadServiceApplyInitOptions(
   return {
     bodyStructureOptions: res.bodyStructureOptions ?? [],
     specimenDefinitionOptions: res.specimenDefinitionOptions ?? [],
+    medicationRateOptions: res.medicationRateOptions ?? [],
   };
 }
 
@@ -490,8 +496,8 @@ export async function mergeServiceApplyOrgOptions(params?: {
         .filter((id) => id.length > 0),
     ),
   ];
-  // 并行拉各项目规则，避免整单多项目时串行 N 次
-  const responses = await Promise.all(
+  // 并行拉各项目规则；单条失败不拖垮整单（否则下拉「无数据」、有大类也出不来）
+  const settled = await Promise.allSettled(
     uniqueIds.map((activityDefinitionId) =>
       httpListActivityExecutionLocations({
         encounterId,
@@ -500,7 +506,22 @@ export async function mergeServiceApplyOrgOptions(params?: {
       }),
     ),
   );
-  return unionPerformOrgOptions(responses.map((res) => res.rules));
+  const ruleGroups = settled.map((item) =>
+    item.status === 'fulfilled' ? item.value.rules : undefined,
+  );
+  const merged = unionPerformOrgOptions(ruleGroups);
+  if (merged.length === 0 && settled.some((item) => item.status === 'rejected')) {
+    const firstReject = settled.find(
+      (item): item is PromiseRejectedResult => item.status === 'rejected',
+    );
+    const reason = firstReject?.reason;
+    const message =
+      reason instanceof Error && reason.message.trim()
+        ? reason.message.trim()
+        : '执行科室规则加载失败';
+    throw new Error(message);
+  }
+  return merged;
 }
 
 /** 解析行级执行次数：非法时回落 1（与保存口径一致） */
@@ -536,7 +557,12 @@ export function validateServiceApplySelectedItems(
     if (!String(item.unitCode ?? '').trim())
       return `「${item.activityName}」缺少单位，请移除后重选`;
     if (Number(item.quantity) <= 0) return `「${item.activityName}」单次执行数量须大于 0`;
-    if (resolveServiceApplyLineExecutionCount(item.executionCount) <= 0) {
+    // 住院长期按频次执行，不校验临嘱执行次数，但必须有频次
+    if (isServiceApplyLongTermLine(item.therapyTypeCode)) {
+      if (!String(item.rateCode ?? '').trim()) {
+        return `「${item.activityName}」长期须选择频次`;
+      }
+    } else if (resolveServiceApplyLineExecutionCount(item.executionCount) <= 0) {
       return `「${item.activityName}」执行次数须大于 0`;
     }
     if (detailRequired && (item.detailItems ?? []).length === 0) {
@@ -558,6 +584,11 @@ export function buildSaveServiceApplyFormRequest(params: {
   previousPrescriptionNo?: string;
   /** 拆多张后再保存：须传齐全部旧 AR，避免孤儿草稿 */
   previousPrescriptionNos?: string[];
+  /**
+   * 就诊默认费用性质合同主键；行未带 contractId 时写入各行。
+   * 后端仍会二次回填，前端显式传入便于契约对齐与复制保源费别。
+   */
+  defaultContractId?: string;
 }): SaveDoctorStationServiceApplyFormRequest {
   const encounterDiagnosisIds = resolveServiceApplyEncounterDiagnosisIds(
     params.encounterDiagnosisIds,
@@ -572,17 +603,34 @@ export function buildSaveServiceApplyFormRequest(params: {
         remark: String(detail.remark ?? '').trim() || undefined,
       }))
       .filter((detail) => String(detail.targetId ?? '').trim());
-    // 行级：账单 quantity = 单次执行数量 × 本行执行次数
-    const lineExecutionCount = resolveServiceApplyLineExecutionCount(item.executionCount);
-    const billingQty = resolveServiceBillingQuantity(item.quantity, lineExecutionCount);
+    const therapyTypeCode = resolveServiceApplyLineTherapyTypeCode(item.therapyTypeCode);
+    const longTerm = isServiceApplyLongTermLine(therapyTypeCode);
+    // 长期：quantity 为单次用量，不乘执行次数；临时仍按 单次×次数 写总量
+    let billingQty = item.quantity;
+    let lineExecutionCount: number | undefined;
+    if (longTerm) {
+      billingQty = Number(item.quantity) > 0 ? item.quantity : 1;
+    } else {
+      lineExecutionCount = resolveServiceApplyLineExecutionCount(item.executionCount);
+      billingQty = resolveServiceBillingQuantity(item.quantity, lineExecutionCount) ?? item.quantity;
+    }
+    const rateCode = String(item.rateCode ?? '').trim();
+    // 行级费别优先；否则用就诊默认合同（申请单弹窗无费别控件）
+    const lineContractId =
+      preserveApiIdForRequest(item.contractId) ||
+      preserveApiIdForRequest(params.defaultContractId) ||
+      undefined;
     return {
       activityDefinitionId:
         preserveApiIdForRequest(item.activityDefinitionId) ?? item.activityDefinitionId,
       quantity: billingQty ?? item.quantity,
       unitCode: item.unitCode,
-      executionCount: lineExecutionCount,
+      ...(lineExecutionCount ? { executionCount: lineExecutionCount } : {}),
+      therapyTypeCode,
+      ...(longTerm && rateCode ? { rateCode } : {}),
       remark: String(item.remark ?? '').trim() || undefined,
       priorityEnum: String(item.priorityEnum ?? '').trim() || '',
+      ...(lineContractId ? { contractId: lineContractId } : {}),
       ...(detailItems.length > 0 ? { detailItems } : {}),
     };
   });
@@ -774,20 +822,34 @@ export function mapServiceRequestDetailsToDetailItems(
     .filter((item) => item.targetId);
 }
 
-/** 列表耗材行 → 申请单卡内绑定耗材 */
+/** 列表耗材行 → 申请单卡内绑定耗材（合管采血费只读） */
 export function mapAdviceRowToServiceApplyBoundConsumable(
   row: AdviceRowItem,
 ): ServiceApplyBoundConsumable {
   const targetItemId = String(row.productDefinitionId ?? '').trim();
   const qtyRaw = Number(row.listQuantity ?? 1);
   const quantity = Number.isFinite(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1;
+  const targetProductTableName = String(row.productTableName ?? '').trim() || undefined;
+  const targetItemBusNo = String(row.productBusNo ?? '').trim() || undefined;
+  const isBloodFee =
+    isBloodCollectionFeeAdviceRow(row) ||
+    (targetProductTableName === ACTIVITY_DEFINITION_TABLE &&
+      isBloodCollectionFeeBindItem({
+        targetItemBusNo,
+        targetItemName: String(row.content ?? '').trim(),
+        targetProductTableName,
+      }));
   return {
     key: targetItemId || row.key,
     targetItemId,
     targetItemName: String(row.content ?? '').trim() || targetItemId,
+    targetItemBusNo,
     quantity,
     unitCode: String(row.listUnitCode ?? '').trim() || 'U',
     unitName: String(row.listUnitName ?? '').trim() || undefined,
+    targetProductTableName,
+    // 合管采血费等诊疗派生：卡内只展示，不可删改
+    readOnly: isBloodFee || targetProductTableName === ACTIVITY_DEFINITION_TABLE,
   };
 }
 
@@ -809,18 +871,25 @@ export function buildServiceApplySelectedItemsFromAdviceRows(
     .map((line) => {
       const activityDefinitionId = String(line.productDefinitionId ?? '').trim();
       const activityName = String(line.content ?? '').trim();
-      // 落库 listQuantity 为计费总量；卡内回填单次执行数量与本行执行次数
+      // 落库 listQuantity：临时为计费总量，长期为单次用量
       const totalQtyRaw = line.listQuantity ?? 1;
       const totalQty = totalQtyRaw > 0 ? totalQtyRaw : 1;
-      const execCount =
-        (typeof line.listExecutionCount === 'number' &&
-        Number.isFinite(line.listExecutionCount) &&
-        line.listExecutionCount > 0
-          ? Math.trunc(line.listExecutionCount)
-          : undefined) ??
-        execFallback ??
-        1;
-      const perQty = resolveServicePerExecutionQuantity(totalQty, execCount) ?? totalQty;
+      const therapyTypeCode = resolveServiceApplyLineTherapyTypeCode(line.therapyTypeCode);
+      const longTerm = isServiceApplyLongTermLine(therapyTypeCode);
+      let execCount = 1;
+      let perQty = totalQty;
+      // 临时按总量÷次数拆回单次量；长期 listQuantity 已是单次用量
+      if (!longTerm) {
+        execCount =
+          (typeof line.listExecutionCount === 'number' &&
+          Number.isFinite(line.listExecutionCount) &&
+          line.listExecutionCount > 0
+            ? Math.trunc(line.listExecutionCount)
+            : undefined) ??
+          execFallback ??
+          1;
+        perQty = resolveServicePerExecutionQuantity(totalQty, execCount) ?? totalQty;
+      }
       // 单价仍按落库总量反推，避免展示金额漂移
       const lineAmount = parseAdviceLineAmountYuan(line.lineTotalAmount);
       const unitPrice = totalQty > 0 ? lineAmount / totalQty : 0;
@@ -834,13 +903,17 @@ export function buildServiceApplySelectedItemsFromAdviceRows(
         catalogRowKey,
         activityDefinitionId,
         activityName,
+        activityBusNo: String(line.productBusNo ?? '').trim() || undefined,
         quantity: perQty,
         executionCount: execCount,
+        therapyTypeCode,
+        rateCode: String(line.rateCode ?? '').trim() || undefined,
         unitCode: String(line.listUnitCode ?? '').trim(),
         unitPrice,
         chrgitmLvText: String(line.chrgitmLvText ?? '').trim() || undefined,
         remark: String(line.remark ?? '').trim() || undefined,
         priorityEnum: String(line.priorityEnum ?? '').trim() || undefined,
+        contractId: String(line.contractId ?? '').trim() || undefined,
         detailItems: mapServiceRequestDetailsToDetailItems(line.serviceRequestDetails, applyKind),
         boundConsumables,
         boundConsumablesLoaded: boundRows.length > 0,
@@ -970,11 +1043,22 @@ export function resolveBoundConsumableSignTargetsForServiceRequestIds(
   return targets;
 }
 
+/** 绑定诊疗扩目标选项 */
+export interface ResolveBoundActivitySignTargetsOptions {
+  /**
+   * 是否扩入独立采血费草稿（不挂 based_on）。
+   * 签发主检验时默认 true；撤回/删除申请单时 false，采血费须单独勾选操作。
+   */
+  includeIndependentBloodFeeDrafts?: boolean;
+}
+
 /** 诊疗 requestId → 合管采血费等绑定诊疗签发目标（含不挂 based_on 的独立采血费） */
 export function resolveBoundActivitySignTargetsForServiceRequestIds(
   serviceRequestIds: readonly string[],
   allRows: readonly AdviceRowItem[],
+  options?: ResolveBoundActivitySignTargetsOptions,
 ): DoctorStationAdviceResourceKeyDto[] {
+  const includeIndependentBloodFeeDrafts = options?.includeIndependentBloodFeeDrafts !== false;
   const serviceIdSet = new Set(
     serviceRequestIds.map((id) => normalizeServiceRequestIdForBind(id)).filter(Boolean),
   );
@@ -1010,15 +1094,17 @@ export function resolveBoundActivitySignTargetsForServiceRequestIds(
     }
     pushKey(resourceKeyFromRow(row));
   }
-  // 新口径：独立采血费（不挂 based_on）随本批检验申请一并签发
-  for (const row of allRows) {
-    if (!isBloodCollectionFeeAdviceRow(row)) {
-      continue;
+  // 新口径：独立采血费（不挂 based_on）随本批检验申请一并签发；撤回/删除不自动带上
+  if (includeIndependentBloodFeeDrafts) {
+    for (const row of allRows) {
+      if (!isBloodCollectionFeeAdviceRow(row)) {
+        continue;
+      }
+      if (!rowLooksDraftForServiceApplySign(row)) {
+        continue;
+      }
+      pushKey(resourceKeyFromRow(row));
     }
-    if (!rowLooksDraftForServiceApplySign(row)) {
-      continue;
-    }
-    pushKey(resourceKeyFromRow(row));
   }
   return targets;
 }
@@ -1078,10 +1164,46 @@ export function buildServiceApplySignTargetsWithBinds(
 export function expandServiceApplyResourceTargetsWithBinds(
   serviceRows: readonly AdviceRowItem[],
   allRows: readonly AdviceRowItem[],
+  options?: ResolveBoundActivitySignTargetsOptions,
 ): DoctorStationAdviceResourceKeyDto[] {
   const serviceRequestIds = serviceRows
     .map((row) => normalizeServiceRequestIdForBind(row.requestId))
     .filter(Boolean);
+  if (options?.includeIndependentBloodFeeDrafts === false) {
+    const dedupe = new Map<string, DoctorStationAdviceResourceKeyDto>();
+    const addTarget = (target: DoctorStationAdviceResourceKeyDto) => {
+      const requestId = normalizeServiceRequestIdForBind(target.requestId);
+      const productTableName = String(target.productTableName ?? '').trim();
+      if (!requestId || !productTableName) {
+        return;
+      }
+      dedupe.set(`${productTableName}:${requestId}`, { requestId, productTableName });
+    };
+    for (const requestId of serviceRequestIds) {
+      const normalized = normalizeServiceRequestIdForBind(requestId);
+      if (!normalized) {
+        continue;
+      }
+      addTarget({
+        requestId: normalized,
+        productTableName: SERVICE_APPLY_SIGN_PRODUCT_TABLE,
+      });
+    }
+    for (const target of resolveBoundConsumableSignTargetsForServiceRequestIds(
+      serviceRequestIds,
+      allRows,
+    )) {
+      addTarget(target);
+    }
+    for (const target of resolveBoundActivitySignTargetsForServiceRequestIds(
+      serviceRequestIds,
+      allRows,
+      { includeIndependentBloodFeeDrafts: false },
+    )) {
+      addTarget(target);
+    }
+    return [...dedupe.values()];
+  }
   return buildServiceApplySignTargetsWithBinds(serviceRequestIds, allRows);
 }
 
@@ -1089,6 +1211,7 @@ export function expandServiceApplyResourceTargetsWithBinds(
 export function buildServiceApplyBoundConsumableDeleteLines(
   serviceRows: readonly AdviceRowItem[],
   allRows: readonly AdviceRowItem[],
+  options?: ResolveBoundActivitySignTargetsOptions,
 ): DoctorStationAdviceDraftLineRequest[] {
   const serviceRequestIds = serviceRows
     .map((row) => normalizeServiceRequestIdForBind(row.requestId))
@@ -1100,6 +1223,7 @@ export function buildServiceApplyBoundConsumableDeleteLines(
   const activityTargets = resolveBoundActivitySignTargetsForServiceRequestIds(
     serviceRequestIds,
     allRows,
+    options,
   );
   return [...deviceTargets, ...activityTargets].map((target) => ({
     lineOp: 'DELETE',
@@ -1160,6 +1284,7 @@ function mapDialogRowToBoundConsumable(row: AdviceDraftBindDialogRow): ServiceAp
     key: String(row.key ?? targetItemId).trim() || targetItemId,
     targetItemId,
     targetItemName: String(row.targetItemName ?? targetItemId).trim(),
+    targetItemBusNo: String(row.bindItem.targetItemBusNo ?? '').trim() || undefined,
     quantity: row.quantity,
     unitCode: String(row.unitCode ?? '').trim() || 'U',
     unitName: String(row.unitName ?? '').trim() || undefined,
@@ -1196,7 +1321,14 @@ export async function loadServiceApplyBoundConsumables(params: {
     .map(mapDialogRowToBoundConsumable);
 }
 
-/** 批量为已选清单行补齐带出耗材（采血费跨行只展示一份） */
+/** 清单主项是否为采血费（组套维护的主项；与合管带出按一次签发去重） */
+function isBloodCollectionFeeSelectedItem(item: ServiceApplySelectedItem): boolean {
+  return (
+    String(item.activityBusNo ?? '').trim() === BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION
+  );
+}
+
+/** 批量为已选清单行补齐带出耗材（采血费跨行只展示一份；主项已有则不再挂合管采血费） */
 export async function enrichServiceApplySelectedItemsBoundConsumables(params: {
   encounterId: string;
   patientId: string;
@@ -1204,15 +1336,18 @@ export async function enrichServiceApplySelectedItemsBoundConsumables(params: {
   stationScope: 'inpatient' | 'outpatient';
 }): Promise<ServiceApplySelectedItem[]> {
   const next = [...params.items];
-  // 卡内采血费只挂在首次命中的行上，避免跨组/跨设备多份展示
-  let bloodFeeAttached = next.some((item) =>
-    (item.boundConsumables ?? []).some((c) =>
-      isBloodCollectionFeeBindItem({
-        targetItemName: c.targetItemName,
-        targetProductTableName: c.targetProductTableName,
-      }),
-    ),
-  );
+  // 组套/手工已选采血费主项，或卡内已挂合管采血费 → 本签发只展示一份
+  let bloodFeeAttached =
+    next.some((item) => isBloodCollectionFeeSelectedItem(item)) ||
+    next.some((item) =>
+      (item.boundConsumables ?? []).some((c) =>
+        isBloodCollectionFeeBindItem({
+          targetItemBusNo: c.targetItemBusNo,
+          targetItemName: c.targetItemName,
+          targetProductTableName: c.targetProductTableName,
+        }),
+      ),
+    );
   for (let i = 0; i < next.length; i += 1) {
     const item = next[i];
     if (!item || item.boundConsumablesLoaded) {
@@ -1229,6 +1364,7 @@ export async function enrichServiceApplySelectedItemsBoundConsumables(params: {
         boundConsumables = boundConsumables.filter(
           (c) =>
             !isBloodCollectionFeeBindItem({
+              targetItemBusNo: c.targetItemBusNo,
               targetItemName: c.targetItemName,
               targetProductTableName: c.targetProductTableName,
             }),
@@ -1236,6 +1372,7 @@ export async function enrichServiceApplySelectedItemsBoundConsumables(params: {
       } else {
         const hasBloodFee = boundConsumables.some((c) =>
           isBloodCollectionFeeBindItem({
+            targetItemBusNo: c.targetItemBusNo,
             targetItemName: c.targetItemName,
             targetProductTableName: c.targetProductTableName,
           }),
@@ -1246,6 +1383,7 @@ export async function enrichServiceApplySelectedItemsBoundConsumables(params: {
           boundConsumables = boundConsumables.filter((c) => {
             if (
               !isBloodCollectionFeeBindItem({
+                targetItemBusNo: c.targetItemBusNo,
                 targetItemName: c.targetItemName,
                 targetProductTableName: c.targetProductTableName,
               })
@@ -1279,6 +1417,7 @@ export async function enrichServiceApplySelectedItemsBoundConsumables(params: {
 /**
  * 卡内已编辑耗材数量 + 合管派生采血费 → 签发落库用确认绑定行。
  * 卡内只编辑耗材；采血费（wkf_activity_definition）须一并落库，不可被 filterDevice 滤掉。
+ * 清单主项已含采血费（组套维护）时，合管不再落第二份（一次签发一份）。
  */
 function buildServiceApplyConfirmedDeviceBindDialogRows(
   items: readonly ServiceApplySelectedItem[],
@@ -1286,6 +1425,7 @@ function buildServiceApplyConfirmedDeviceBindDialogRows(
   bindItems: DoctorStationAdviceDraftBindItemDto[],
 ): AdviceDraftBindDialogRow[] {
   const allDialogRows = mapDraftBindItemsToDialogRows(bindItems, bindLines);
+  const selectionHasBloodFee = items.some((item) => isBloodCollectionFeeSelectedItem(item));
   // 活动定义 id → 用户保留的耗材 targetId 集合
   const includedTargetsByActivity = new Map<string, Set<string>>();
   const quantityByActivityTarget = new Map<string, number>();
@@ -1323,8 +1463,18 @@ function buildServiceApplyConfirmedDeviceBindDialogRows(
     if (!targetId) {
       continue;
     }
-    // 合管采血费等诊疗派生：不经卡内编辑，原样落库
+    // 合管采血费等诊疗派生：不经卡内编辑，原样落库；主项已有则跳过合管份
     if (targetTable === ACTIVITY_DEFINITION_TABLE) {
+      if (
+        selectionHasBloodFee &&
+        isBloodCollectionFeeBindItem({
+          targetItemBusNo: row.bindItem.targetItemBusNo,
+          targetItemName: row.bindItem.targetItemName,
+          targetProductTableName: targetTable,
+        })
+      ) {
+        continue;
+      }
       confirmed.push(row);
       continue;
     }

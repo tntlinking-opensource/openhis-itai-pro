@@ -30,12 +30,15 @@ export const STAFF_SCOPE = {
   /** 工作科室（护士站 / 医技科室，由角色决定候选） */
   WORK_ORG: 'WORK_ORG',
   NURSE_WARD_LOCATION: 'NURSE_WARD_LOCATION',
+  /** 手麻科室（麻醉师/巡回护士；不进登录切换） */
+  SURGERY_ANESTH_ORG: 'SURGERY_ANESTH_ORG',
 } as const;
 
 export type StaffScopeCode = (typeof STAFF_SCOPE)[keyof typeof STAFF_SCOPE];
 
 export const STAFF_SCOPE_OPTIONS: { label: string; value: StaffScopeCode }[] = [
   { label: '出诊科室', value: STAFF_SCOPE.DOCTOR_VISIT_ORG },
+  { label: '手麻科室', value: STAFF_SCOPE.SURGERY_ANESTH_ORG },
   { label: '管理库房', value: STAFF_SCOPE.WAREHOUSE_LOCATION },
   { label: '管理药房', value: STAFF_SCOPE.PHARMACY_LOCATION },
   { label: '工作科室', value: STAFF_SCOPE.WORK_ORG },
@@ -83,6 +86,18 @@ export const BUILTIN_ROLE_STAFF_SCOPES: Record<string, StaffScopeCode[]> = {
   ROLE_CASHIER: [],
   /** 病案管理员无人员维护块（与财务审批类似） */
   ROLE_MRMS_ADMIN: [],
+  /** 麻醉师：手麻科室 + 药房/库房（登录用默认登录科室） */
+  ROLE_ANESTHETIST: [
+    STAFF_SCOPE.SURGERY_ANESTH_ORG,
+    STAFF_SCOPE.PHARMACY_LOCATION,
+    STAFF_SCOPE.WAREHOUSE_LOCATION,
+  ],
+  /** 巡回护士：手麻科室 + 药房/库房（登录用默认登录科室） */
+  ROLE_CIRCULATING_NURSE: [
+    STAFF_SCOPE.SURGERY_ANESTH_ORG,
+    STAFF_SCOPE.PHARMACY_LOCATION,
+    STAFF_SCOPE.WAREHOUSE_LOCATION,
+  ],
 };
 
 export interface StaffOrgLocationItem {
@@ -112,6 +127,8 @@ export interface StaffDetailDto {
   pharPracCertNo?: string;
   primaryOrgId?: string;
   doctorVisitOrgList?: StaffOrgLocationItem[];
+  /** 手麻科室（不进登录切换） */
+  surgeryAnesthOrgList?: StaffOrgLocationItem[];
   warehouseLocationList?: StaffOrgLocationItem[];
   pharmacyLocationList?: StaffOrgLocationItem[];
   nurseOrgList?: StaffOrgLocationItem[];
@@ -136,6 +153,8 @@ export interface SaveStaffParams {
   pharPracCertNo?: string;
   extraProperties?: string;
   doctorVisitOrgList?: StaffOrgLocationItem[];
+  /** 手麻科室（不进登录切换） */
+  surgeryAnesthOrgList?: StaffOrgLocationItem[];
   warehouseLocationList?: StaffOrgLocationItem[];
   pharmacyLocationList?: StaffOrgLocationItem[];
   nurseOrgList?: StaffOrgLocationItem[];

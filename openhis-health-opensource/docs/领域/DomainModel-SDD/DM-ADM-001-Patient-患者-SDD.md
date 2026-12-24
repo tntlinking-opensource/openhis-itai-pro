@@ -1,6 +1,6 @@
 # DM-ADM-001 Patient 患者 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-ADM-001-Patient-患者.md`（**v1.3**，本 SDD 假定该 DM 为当期锁定版本）  
+> **对应 DM**：`docs/领域/DomainModel/DM-ADM-001-Patient-患者.md`（**v1.4**，本 SDD 假定该 DM 为当期锁定版本）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：Administration（管理域 · 患者管理）  
 > **聚合**：Patient（子实体：`PatientIdentifier`）
@@ -172,6 +172,7 @@
 | `name`         | `String`  | `link_name`          | 联系人姓名                             |
 | `relationCode` | `Integer` | `link_relation_code` | GB 家庭关系编码（FamilyRelationshipType） |
 | `telcom`       | `String`  | `link_telcom`        | 联系人电话                             |
+| `address`      | `String`  | `link_addr`          | 联系人地址（→ 病案 `coner_addr`）          |
 
 
 #### BloodType（对应 DM §4.6）
@@ -338,7 +339,7 @@
 | `operatorId` | `Long`                                  | 操作人    |
 
 
-`ModifyPatientProfileItemCommand` 字段：`patientId`、`name`、`nameJson`、`genderEnum`（`String`）、`birthDate`、`idCard`、`maritalStatusEnum`（`String`）、`prfsEnum`（`String`）、`phone`、`address`、`addressExtendJson`、`nationalityCode`、`workCompany`、`nativePlace`、`countryCode`、`linkName`、`linkRelationCode`、`linkTelcom`、`linkJsons`、`bloodTypeAbo`（`Integer`）、`bloodTypeRh`（`Integer`）、`identifierItems`。
+`ModifyPatientProfileItemCommand` 字段：`patientId`、`name`、`nameJson`、`genderEnum`（`String`）、`birthDate`、`idCard`、`maritalStatusEnum`（`String`）、`prfsEnum`（`String`）、`phone`、`address`、`addressExtendJson`、`nationalityCode`、`workCompany`、`nativePlace`、`countryCode`、`linkName`、`linkRelationCode`、`linkTelcom`、`linkAddr`、`linkJsons`、`bloodTypeAbo`（`Integer`）、`bloodTypeRh`（`Integer`）、`identifierItems`。
 
 
 | 绑定项                      | 内容                                                                          |
@@ -442,6 +443,36 @@
 
 
 **方法契约摘要**：仅更新手机号字段，状态需为 active；格式不合法拒绝；注释锚点：加载校验 -> 字段更新 -> 持久化 -> 事件发布。
+
+---
+
+#### 5.1.5b `updatePatientName(UpdatePatientNameCommand cmd)` → `void`
+
+**命令文件**：`UpdatePatientNameCommand.java`
+
+**字段全集**：
+
+
+| 字段           | 类型                                   | 说明   |
+| ------------ | ------------------------------------ | ---- |
+| `item`       | `UpdatePatientNameItemCommand`       | 单条更新 |
+| `items`      | `List<UpdatePatientNameItemCommand>` | 批量更新 |
+| `operatorId` | `Long`                               | 操作人  |
+
+
+`UpdatePatientNameItemCommand` 字段：`patientId`、`name`。
+
+
+| 绑定项                      | 内容                                                                       |
+| ------------------------ | ------------------------------------------------------------------------ |
+| `entityInvariantMethod`  | `Patient.assertNameUpdatable`                                            |
+| `statusTransitionMethod` | `N/A`                                                                    |
+| `repositoryChecks`       | `PatientRepository.findByIdAndIsDeletedFalse(patientId)`                 |
+| `eventPublishAnchor`     | `new PatientNameModifiedEvent(...); DomainEventPublisher.publish(event)` |
+| `unitTestCaseId`         | `TC-PAT-W-005b`                                                          |
+
+
+**方法契约摘要**：窄写姓名并同步 `pyStr`/`wbStr`；姓名为空拒绝；仅 active；注释锚点：加载校验 -> 字段更新 -> 持久化 -> 事件发布。对齐 **AS-OP-FIN-001 · BR-REG-026**。
 
 ---
 
@@ -682,6 +713,8 @@
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.4 | 2026-12-02 | §5.1.5b `updatePatientName` + `PatientNameModifiedEvent`；对齐 DM **v1.6** / **BR-REG-026**（代码先行回写） |
+| v1.3 | 2026-10-26 | ContactPerson / `ModifyPatientProfileItemCommand` 增 `linkAddr`（`link_addr`）；对齐 DM **v1.4**（代码先行回写） |
 | v1.2 | 2026-07-19 | **学籍迁出 Campus**：移除 `PatientStudent` / `adm_patient_student`、相关 Command/Query/事件/BR-PAT-013；对齐 DM **v1.3** |
 | v1.1 | 2026-05-20 | §4.6.6 `PatientInpatientProjectionSnapshot`；§5.2 增补 `findPatientNamesByIds`、`mapInpatientProjectionSnapshotsByIds`；§6 映射 **BR-PAT-023**；对齐 DM **v1.1** |
 | v1.0 | （既有） | 与 DM v1.0 对齐 |
@@ -698,6 +731,7 @@
 | `PatientIdentityConfirmedEvent`     | `com.zxplat.domain.share.events.administration.patient` | `patientId,busNo,statusEnum,confirmedAt`                             | `confirmPatientIdentity`      |
 | `PatientIdentifiersSyncedEvent`     | `com.zxplat.domain.share.events.administration.patient` | `patientId,identifierCount`                                          | `syncPatientIdentifiers`      |
 | `PatientPhoneModifiedEvent`         | `com.zxplat.domain.share.events.administration.patient` | `patientId,phone`                                                    | `updatePatientPhone`          |
+| `PatientNameModifiedEvent`          | `com.zxplat.domain.share.events.administration.patient` | `patientId,name`                                                     | `updatePatientName`           |
 | `PatientDeactivatedEvent`           | `com.zxplat.domain.share.events.administration.patient` | `patientId,statusEnum,reason`                                        | `deactivatePatient`           |
 | `PatientReactivatedEvent`           | `com.zxplat.domain.share.events.administration.patient` | `patientId,statusEnum`                                               | `reactivatePatient`           |
 | `PatientMergedEvent`                | `com.zxplat.domain.share.events.administration.patient` | `sourcePatientId,targetPatientId,statusEnum,mergedAt,reason`         | `mergePatient`                |

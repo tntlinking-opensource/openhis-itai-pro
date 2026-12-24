@@ -1,5 +1,9 @@
 import { VerticalAlign, type IEditorData, type IElement } from '@hufe921/canvas-editor';
 
+import { ControlType, ElementType, RowFlex } from '@hufe921/canvas-editor';
+
+import { FILL_CONTROL_CHROME } from '#/emr-canvas/utils/canvas-controls';
+
 import {
   TABLE_ROW_HEIGHT_40PT,
   b,
@@ -115,10 +119,43 @@ function clinicalTable(): IElement {
   );
 }
 
-/** 院名页眉 + 患者三列表 + 主诉至处理意见大表 */
+/** 右对齐落款片段 */
+function right(el: IElement): IElement {
+  return { ...el, rowFlex: RowFlex.RIGHT };
+}
+
+/**
+ * 右下角落款：医生签字 + 日期。
+ * conceptId 须为 doctorName / doctorSignDate，前端套模板/复用时钉当前登录人与当天。
+ */
+function outpatientSignoff(): IElement[] {
+  return [
+    nl(),
+    right(t('医生签字：')),
+    right(meta('doctorName', '接诊医生', true)),
+    right(t('　　')),
+    right(t('日期：')),
+    right({
+      type: ElementType.CONTROL,
+      value: '',
+      control: {
+        type: ControlType.DATE,
+        value: null,
+        placeholder: '医生签字日期',
+        conceptId: 'doctorSignDate',
+        dateFormat: 'yyyy-MM-dd',
+        ...FILL_CONTROL_CHROME,
+        underline: false,
+        border: false,
+      },
+    }),
+  ];
+}
+
+/** 院名页眉 + 患者三列表 + 主诉至处理意见大表 + 右下角落款 */
 export function buildOutpatientRecord(title = '门诊病历'): IEditorData {
   resetIds();
-  return pack(title, [patientInfoTable(), nl(), clinicalTable()]);
+  return pack(title, [patientInfoTable(), nl(), clinicalTable(), ...outpatientSignoff()]);
 }
 
 export function getOutpatientTemplatePresets(): OpSurgeryPreset[] {

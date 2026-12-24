@@ -20,6 +20,7 @@ import {
   INV_ALL_PHARMACIES_LABEL,
   INV_ALL_WAREHOUSES_LABEL,
   prependAllLocationsCabinetOption,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 export interface WarehouseStockOutInitResponse {
@@ -150,7 +151,11 @@ export async function initWarehouseStockOutApi(): Promise<WarehouseStockOutInitR
 export interface WarehouseStockOutPageQuery {
   /** 源药库 */
   sourceLocationId?: number | string;
-  /** 目的药房（后端列表仅按源库查询时，在此做客户端过滤） */
+  /** 侧栏货位 OR 筛（优先） */
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：无 locationStoreId 时仍可传 */
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   purposeLocationId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
@@ -181,7 +186,14 @@ function rowMatchesPurposeLocation(
 export async function pageWarehouseStockOutListApi(params?: WarehouseStockOutPageQuery) {
   const sourceLocationId = coerceWorkbenchListLocationIdForApi(params?.sourceLocationId);
   const purposeLocationId = coerceWorkbenchListLocationIdForApi(params?.purposeLocationId);
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.sourceLocationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageStockOutsApi({
+    locationStoreId: unifiedStore,
+    sourceLocationStoreId: resolveOptionalWorkbenchLocationStoreId(params?.sourceLocationStoreId),
+    purposeLocationStoreId: resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId),
     sourceLocationId,
     keyword: params?.keyword?.trim() || undefined,
     pageNo: 1,

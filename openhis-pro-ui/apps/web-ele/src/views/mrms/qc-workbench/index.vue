@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 病案质控工作台（L2 主表 + 抽屉缺陷表） */
 import type {
   CaseRecordListItemDto,
   QcDefectDto,
@@ -14,10 +13,9 @@ import { useRoute, useRouter } from 'vue-router';
 import { Page } from '@zxplat/common-ui';
 import { formatDateTime } from '@zxplat/utils';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
 import {
   ElButton,
+  ElDatePicker,
   ElDescriptions,
   ElDescriptionsItem,
   ElDrawer,
@@ -32,6 +30,10 @@ import {
   ElTableColumn,
   ElTag,
 } from 'element-plus';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import {
   addManualDefectApi,
@@ -173,47 +175,34 @@ const { run: runArchive, loading: archiving } = useRequest(archiveCaseRecordApi,
   },
 });
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    label: '关键词',
-    prop: 'keyword',
-    type: 'input',
-    placeholder: '姓名/病案号/住院号',
-  },
-  {
-    label: '状态',
-    prop: 'statusCode',
-    type: 'select',
-    options: CASE_RECORD_STATUS_OPTIONS.filter((o) =>
-      QC_WORKBENCH_DEFAULT_STATUSES.includes(o.value as never),
-    ),
-    clearable: true,
-  },
-  {
-    label: '出院日期',
-    prop: 'dischargeRange',
-    type: 'daterange',
-  },
-]);
+const L2_TABLE_HEADER = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
 
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 56, align: 'center' },
-  { prop: 'medcasno', label: '病案号', width: 120, showOverflowTooltip: true },
-  { prop: 'psnName', label: '姓名', width: 90 },
-  { prop: 'iptNo', label: '住院号', width: 120, showOverflowTooltip: true },
-  { prop: 'statusCode', label: '状态', width: 100, slot: 'status' },
-  { prop: 'dscgTime', label: '出院时间', width: 168, slot: 'dscgTime' },
-  { prop: 'mainDiagName', label: '主诊断', minWidth: 160, showOverflowTooltip: true },
-  { label: '操作', width: 100, fixed: 'right', slot: 'actions', align: 'center' },
-];
+const L2_TABLE_CELL = { borderColor: '#b0b5bf' } as const;
 
-const defectColumns: TableColumn[] = [
-  { prop: 'severityCode', label: '级别', width: 80, slot: 'severity' },
-  { prop: 'statusCode', label: '状态', width: 90, slot: 'defectStatus' },
-  { prop: 'ruleCode', label: '规则', width: 140, showOverflowTooltip: true },
-  { prop: 'defectMessage', label: '描述', minWidth: 200, showOverflowTooltip: true },
-  { label: '操作', width: 90, slot: 'defectActions', align: 'center' },
-];
+const statusFilterOptions = computed(() =>
+  CASE_RECORD_STATUS_OPTIONS.filter((o) => QC_WORKBENCH_DEFAULT_STATUSES.includes(o.value as never)),
+);
+
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
+
+function handleSearch() {
+  queryParams.pageNo = 1;
+  void getList();
+}
 
 function fmtTime(v?: string): string {
   if (!v) {
@@ -250,7 +239,7 @@ function handleReset() {
   getList();
 }
 
-/** 分页变更（TableLayout 契约为 page/limit） */
+/** 分页变更（L2ListShell 契约为 page/limit） */
 function handlePagination(pagination: { page: number; limit: number }) {
   queryParams.pageNo = pagination.page;
   queryParams.pageSize = pagination.limit;
@@ -417,42 +406,128 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams as Record<string, unknown>"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      row-key="caseRecordId"
-      :show-top-query="true"
-      :show-pagination="true"
-      @query="getList"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #status="{ row }">
-        <ElTag :type="CASE_RECORD_STATUS_TAG[row.statusCode ?? ''] ?? 'info'" size="small">
-          {{ statusText(row) }}
-        </ElTag>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="姓名/病案号/住院号"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="queryParams.statusCode"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption
+                v-for="opt in statusFilterOptions"
+                :key="String(opt.value)"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="出院日期" wide>
+            <ElDatePicker
+              v-model="queryParams.dischargeRange"
+              type="daterange"
+              value-format="YYYY-MM-DD"
+              range-separator="至"
+              start-placeholder="开始"
+              end-placeholder="结束"
+              clearable
+              @change="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-      <template #dscgTime="{ row }">
-        <span>{{ fmtTime(row.dscgTime) }}</span>
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openWorkbench(row)">质控</ElButton>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="caseRecordId"
+        :header-cell-style="L2_TABLE_HEADER"
+        :cell-style="L2_TABLE_CELL"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn
+          prop="medcasno"
+          label="病案号"
+          width="120"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.medcasno) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="psnName" label="姓名" width="90" align="center" header-align="center">
+          <template #default="{ row }">{{ cellText(row.psnName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="iptNo"
+          label="住院号"
+          width="120"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.iptNo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="statusCode" label="状态" width="100" align="center" header-align="center">
+          <template #default="{ row }">
+            <ElTag :type="CASE_RECORD_STATUS_TAG[row.statusCode ?? ''] ?? 'info'" effect="plain">
+              {{ statusText(row) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="dscgTime" label="出院时间" width="168" align="center" header-align="center">
+          <template #default="{ row }">{{ fmtTime(row.dscgTime) || '--' }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="mainDiagName"
+          label="主诊断"
+          min-width="160"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.mainDiagName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="100" align="center" header-align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openWorkbench(row)">质控</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDrawer v-model="drawerVisible" title="病案质控" size="720px" destroy-on-close>
       <template v-if="activeRow">
-        <ElDescriptions :column="2" border size="small" class="mb-4">
+        <ElDescriptions :column="2" border class="mb-4">
           <ElDescriptionsItem label="病案号">{{ activeRow.medcasno }}</ElDescriptionsItem>
           <ElDescriptionsItem label="姓名">{{ activeRow.psnName }}</ElDescriptionsItem>
           <ElDescriptionsItem label="住院号">{{ activeRow.iptNo }}</ElDescriptionsItem>
           <ElDescriptionsItem label="状态">
-            <ElTag :type="CASE_RECORD_STATUS_TAG[activeStatus] ?? 'info'" size="small">
+            <ElTag :type="CASE_RECORD_STATUS_TAG[activeStatus] ?? 'info'" effect="plain">
               {{ CASE_RECORD_STATUS_LABEL[activeStatus] || activeStatus }}
             </ElTag>
           </ElDescriptionsItem>
@@ -480,47 +555,73 @@ onMounted(async () => {
         </div>
 
         <div class="mb-2 font-medium">质控缺陷</div>
-        <TableLayout
-          :table-data="defects"
-          :loading="defectsLoading || closingDefect"
-          :total="defects.length"
-          :table-columns="defectColumns"
+        <ElTable
+          v-loading="defectsLoading || closingDefect"
+          :data="defects"
+          border
+          stripe
           row-key="defectId"
-          :show-top-query="false"
-          :show-pagination="false"
           max-height="280"
+          :header-cell-style="L2_TABLE_HEADER"
+          :cell-style="L2_TABLE_CELL"
         >
-          <template #severity="{ row }">
-            <ElTag :type="QC_DEFECT_SEVERITY_TAG[row.severityCode ?? ''] ?? 'info'" size="small">
-              {{ QC_DEFECT_SEVERITY_LABEL[row.severityCode ?? ''] || row.severityCode }}
-            </ElTag>
-          </template>
-          <template #defectStatus="{ row }">
-            <ElTag :type="QC_DEFECT_STATUS_TAG[row.statusCode ?? ''] ?? 'info'" size="small">
-              {{ QC_DEFECT_STATUS_LABEL[row.statusCode ?? ''] || row.statusCode }}
-            </ElTag>
-          </template>
-          <template #defectActions="{ row }">
-            <ElButton
-              v-if="row.statusCode === 'open' || row.statusCode === 'rectified'"
-              link
-              type="primary"
-              @click="onCloseDefect(row)"
-            >
-              关闭
-            </ElButton>
-          </template>
-        </TableLayout>
+          <ElTableColumn prop="severityCode" label="级别" width="80" align="center" header-align="center">
+            <template #default="{ row }">
+              <ElTag :type="QC_DEFECT_SEVERITY_TAG[row.severityCode ?? ''] ?? 'info'" effect="plain">
+                {{ QC_DEFECT_SEVERITY_LABEL[row.severityCode ?? ''] || row.severityCode || '--' }}
+              </ElTag>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn prop="statusCode" label="状态" width="90" align="center" header-align="center">
+            <template #default="{ row }">
+              <ElTag :type="QC_DEFECT_STATUS_TAG[row.statusCode ?? ''] ?? 'info'" effect="plain">
+                {{ QC_DEFECT_STATUS_LABEL[row.statusCode ?? ''] || row.statusCode || '--' }}
+              </ElTag>
+            </template>
+          </ElTableColumn>
+          <ElTableColumn
+            prop="ruleCode"
+            label="规则"
+            width="140"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">{{ cellText(row.ruleCode) }}</template>
+          </ElTableColumn>
+          <ElTableColumn
+            prop="defectMessage"
+            label="描述"
+            min-width="200"
+            align="center"
+            header-align="center"
+            show-overflow-tooltip
+          >
+            <template #default="{ row }">{{ cellText(row.defectMessage) }}</template>
+          </ElTableColumn>
+          <ElTableColumn label="操作" width="90" align="center" header-align="center">
+            <template #default="{ row }">
+              <ElButton
+                v-if="row.statusCode === 'open' || row.statusCode === 'rectified'"
+                link
+                type="primary"
+                @click="onCloseDefect(row)"
+              >
+                关闭
+              </ElButton>
+            </template>
+          </ElTableColumn>
+        </ElTable>
 
         <div class="mb-2 mt-4 font-medium">质控批次</div>
-        <ElTable v-loading="runsLoading" :data="qcRuns" size="small" border>
+        <ElTable v-loading="runsLoading" :data="qcRuns" border>
           <ElTableColumn prop="finishedAt" label="执行时间" width="168">
             <template #default="{ row }">{{ fmtTime(row.finishedAt) }}</template>
           </ElTableColumn>
           <ElTableColumn prop="triggerCode" label="触发" width="100" />
           <ElTableColumn prop="passed" label="通过" width="70">
             <template #default="{ row }">
-              <ElTag :type="row.passed ? 'success' : 'danger'" size="small">
+              <ElTag :type="row.passed ? 'success' : 'danger'" effect="plain">
                 {{ row.passed ? '是' : '否' }}
               </ElTag>
             </template>

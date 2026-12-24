@@ -31,7 +31,9 @@ public class PriceAdjustmentDetail extends BaseAuditedEntity {
     private Long adjustmentId;
 
     /**
-     * 库位主键；有库存时落库，诊疗/未入库等场景可空。
+     * 库位主键。
+     *
+     * <p>物流药/耗有可用库存时落库；诊疗一对一子表恒空；物流未入库可空。</p>
      */
     @Column(name = "location_id")
     private Long locationId;
@@ -40,7 +42,7 @@ public class PriceAdjustmentDetail extends BaseAuditedEntity {
     @Column(name = "lot_number", nullable = false)
     private String lotNumber;
 
-    /** 影响数量（拆零；有 loc 时为本库该批数量）。 */
+    /** 影响数量（物流为包装量，与每包装调前价同阶；有 loc 时为本库该批包装量；诊疗固定 1）。 */
     @Column(name = "quantity", nullable = false)
     private BigDecimal quantity;
 

@@ -62,10 +62,22 @@ public class CreateReturnCommand extends BatchCommand<CreateReturnCommand.Create
         private String sourceTypeEnum;
         /** 源位置主键。 */
         private Long sourceLocationId;
+        /**
+         * 源货位主键；源库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+         *
+         * <p>落库 {@code wkf_supply_request.source_location_store_id}。</p>
+         */
+        private Long sourceLocationStoreId;
         /** 目标位置类型持久化码。 */
         private String purposeTypeEnum;
         /** 目标位置主键。 */
         private Long purposeLocationId;
+        /**
+         * 目的货位主键；目的库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}。</p>
+         */
+        private Long purposeLocationStoreId;
         /** 业务发生时间。 */
         private LocalDateTime occurrenceTime;
         /** 申请人主键。 */

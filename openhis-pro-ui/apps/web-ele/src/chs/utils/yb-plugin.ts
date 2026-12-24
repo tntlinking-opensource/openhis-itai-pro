@@ -1,10 +1,148 @@
 /**
- * 医保读卡本地插件（Zxplat.Win，默认 http://127.0.0.1:5000）。
- * 9001 签到：浏览器优先取 MAC/IP；失败时由服务端 sign_mac / yb_plugin_url 回退。
+ * 医保读卡本地插件。
+ * - 智医 QShell：优先 window.qshell（QWebChannel → x86 CardBridge），不走 :5000
+ * - 浏览器调试 / 旧现场：回退 Zxplat.Win http://127.0.0.1:5000
+ * 9001 签到：通辽为本机网卡 MAC + IP；吉林等为 HeaSec GetClientID。失败时由服务端 sign_mac 回退。
  */
+import { isChsTongliaoUi } from '#/utils/project-optional-modules';
+
 const DEFAULT_PLUGIN_DATA_URL = 'http://127.0.0.1:5000/api/data/';
+
+/** QShell 注入的桥对象（MainWindow QWebChannel 注册名 qshell） */
+type QShellBridge = {
+  ping?: (cb?: (r: string) => void) => string | void;
+  invokePlugin?: (payload: string, cb?: (r: string) => void) => string | void;
+  readSocialCard?: (initJson: string, cb?: (r: string) => void) => string | void;
+  readIdCard?: (initJson: string, cb?: (r: string) => void) => string | void;
+  readElectronicVoucher?: (payload: string, cb?: (r: string) => void) => string | void;
+  /** 刷脸终端（FunctionId=7 / readYbFace） */
+  readFaceVoucher?: (payload: string, cb?: (r: string) => void) => string | void;
+  getSignMac?: (initJson: string, cb?: (r: string) => void) => string | void;
+  getLocalIp?: (cb?: (r: string) => void) => string | void;
+  cardBridgeReady?: boolean;
+};
+
+function getQShellBridge(): QShellBridge | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const w = window as Window & { qshell?: QShellBridge; __QSHELL__?: boolean };
+  if (w.qshell && typeof w.qshell === 'object') {
+    return w.qshell;
+  }
+  return null;
+}
+
+/** 是否在 QShell WebEngine 内（已注入桥或标记） */
+export function isRunningInQShell(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  const w = window as Window & { qshell?: QShellBridge; __QSHELL__?: boolean };
+  return Boolean(w.__QSHELL__ || w.qshell);
+}
+
+function callQShellSlot(
+  invoker: ((...args: any[]) => any) | undefined,
+  ...args: unknown[]
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (typeof invoker !== 'function') {
+      reject(new YbPluginError('QShell 读卡桥未就绪', 'NETWORK'));
+      return;
+    }
+    try {
+      const maybe = invoker(...args, (result: string) => {
+        resolve(typeof result === 'string' ? result : String(result ?? ''));
+      });
+      // 部分绑定会同步返回
+      if (typeof maybe === 'string') {
+        resolve(maybe);
+      }
+    } catch (error) {
+      reject(
+        error instanceof YbPluginError
+          ? error
+          : new YbPluginError(
+              error instanceof Error ? error.message : 'QShell 读卡调用失败',
+              'DLL',
+            ),
+      );
+    }
+  });
+}
+
+async function invokeViaQShell(
+  data: YbEcVoucherQueryInput | YbPluginInitInput,
+  timeoutMs: number,
+): Promise<string | null> {
+  const bridge = getQShellBridge();
+  if (!bridge?.invokePlugin && !bridge?.readFaceVoucher) {
+    return null;
+  }
+  const body =
+    'FunctionId' in data && typeof data.FunctionId === 'number'
+      ? withHeaSecInitDefaults(data as YbPluginInitInput)
+      : data;
+  const payload = JSON.stringify(body);
+  const functionId =
+    'FunctionId' in body && typeof body.FunctionId === 'number' ? body.FunctionId : undefined;
+
+  // 刷脸优先专用 slot（超时更长）
+  const invoker =
+    functionId === YB_PLUGIN_FUNCTION_ID.EC_FACE && bridge.readFaceVoucher
+      ? bridge.readFaceVoucher.bind(bridge)
+      : bridge.invokePlugin?.bind(bridge);
+  if (!invoker) {
+    return null;
+  }
+
+  const result = await Promise.race([
+    callQShellSlot(invoker, payload),
+    new Promise<string>((_, reject) => {
+      window.setTimeout(() => {
+        reject(
+          new YbPluginError(
+            `连接读卡桥超时（${Math.round(timeoutMs / 1000)} 秒）`,
+            'NETWORK',
+          ),
+        );
+      }, timeoutMs);
+    }),
+  ]);
+  return result;
+}
+/** 吉林院点 HeaSec 默认（未配置 {@link getCardReaderHost} 时） */
 export const DEFAULT_CARD_READER_HOST = 'ddjk.jlhs.gov.cn';
+/** 东软 HeaSec `/dllserver` 常用端口；内蒙古以局端为准 */
 export const DEFAULT_CARD_READER_PORT = 20215;
+
+/** 通辽医保变体未配 HeaSec 时不回落吉林默认（看 {@code VITE_CHS_VARIANT}，禁止写死定点码） */
+function isTongliaoProjectWithoutJilinFallback(): boolean {
+  return isChsTongliaoUi();
+}
+
+/** HeaSec Init IP（院点 `.env`：`VITE_GLOB_YB_CARD_READER_HOST`） */
+export function getCardReaderHost(): string {
+  const fromEnv = import.meta.env.VITE_GLOB_YB_CARD_READER_HOST;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) {
+    return fromEnv.trim();
+  }
+  if (isTongliaoProjectWithoutJilinFallback()) {
+    return '';
+  }
+  return DEFAULT_CARD_READER_HOST;
+}
+
+/** HeaSec Init 端口（院点 `.env`：`VITE_GLOB_YB_CARD_READER_PORT`） */
+export function getCardReaderPort(): number {
+  const fromEnv = import.meta.env.VITE_GLOB_YB_CARD_READER_PORT;
+  if (fromEnv === undefined || fromEnv === null || fromEnv === '') {
+    return DEFAULT_CARD_READER_PORT;
+  }
+  const parsed = Number.parseInt(String(fromEnv).trim(), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CARD_READER_PORT;
+}
 /** 身份证驱动类型：1=华大，2=丰联（与吉林医保 OCX / conf.xml 一致；勿传 0） */
 export const DEFAULT_SFZ_DRIVER_TYPE = 1;
 const PLUGIN_FETCH_TIMEOUT_MS = 8_000;
@@ -18,6 +156,8 @@ export const YB_PLUGIN_FUNCTION_ID = {
   DSD_CARD: 4,
   SIGN_MAC: 5,
   LOCAL_IP: 6,
+  /** QShell 刷脸：cn.nhsa.ec.auth + cn.nhsa.auth.check（OpenHIS.Win :5000 不支持） */
+  EC_FACE: 7,
 } as const;
 
 export interface YbPluginInitInput {
@@ -26,7 +166,44 @@ export interface YbPluginInitInput {
   PORT?: number;
   TIMEOUT?: number;
   LOG_PATH?: string;
+  /** 内蒙古 HeaSec Init WebPath（局端下发；DLL 键名 WebPath，非 URL） */
+  WebPath?: string;
+  /** @deprecated 请用 WebPath；仍接受旧字段 */
+  URL?: string;
   SFZ_DRIVER_TYPE?: number;
+}
+
+const HEASEC_INIT_FUNCTION_IDS = new Set<number>([
+  YB_PLUGIN_FUNCTION_ID.SOCIAL_CARD,
+  YB_PLUGIN_FUNCTION_ID.ID_CARD,
+  YB_PLUGIN_FUNCTION_ID.EC_QUERY,
+  YB_PLUGIN_FUNCTION_ID.DSD_CARD,
+  // SIGN_MAC(5) 通辽走本机 MAC，不注入 HeaSec Init
+]);
+
+/** HeaSec Init 服务路径（院点 `.env`：`VITE_GLOB_YB_CARD_READER_URL`） */
+export function getCardReaderUrl(): string {
+  const fromEnv = import.meta.env.VITE_GLOB_YB_CARD_READER_URL;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) {
+    return fromEnv.trim();
+  }
+  return '';
+}
+
+function withHeaSecInitDefaults(data: YbPluginInitInput): YbPluginInitInput {
+  if (!HEASEC_INIT_FUNCTION_IDS.has(data.FunctionId)) {
+    return data;
+  }
+  const webPath = data.WebPath?.trim() || data.URL?.trim() || getCardReaderUrl();
+  return {
+    TIMEOUT: 60,
+    LOG_PATH: 'C:/neu_log/',
+    SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
+    ...data,
+    IP: data.IP ?? getCardReaderHost(),
+    PORT: data.PORT ?? getCardReaderPort(),
+    ...(webPath ? { WebPath: webPath } : {}),
+  };
 }
 
 /**
@@ -40,7 +217,7 @@ export const YB_EC_BUSINESS_TYPE = {
   INPATIENT_ADMISSION: '01103',
 } as const;
 
-/** FunctionId=3 医保电子凭证（ec.query） */
+/** FunctionId=3 医保电子凭证（ec.query）；FunctionId=7 刷脸共用入参形态 */
 export interface YbEcVoucherQueryInput extends YbPluginInitInput {
   url: string;
   orgId: string;
@@ -385,8 +562,21 @@ async function fetchWithTimeout(
   }
 }
 
-/** 探测 Zxplat.Win 是否在线 */
+/** 探测读卡能力：QShell CardBridge 或 Zxplat.Win :5000 */
 export async function isYbPluginOnline(pluginUrl = getYbPluginDataUrl()): Promise<boolean> {
+  const bridge = getQShellBridge();
+  if (bridge) {
+    try {
+      if (typeof bridge.ping === 'function') {
+        const raw = await callQShellSlot(bridge.ping.bind(bridge));
+        const json = JSON.parse(raw) as { ok?: boolean; cardBridgeReady?: boolean };
+        return Boolean(json.ok && (json.cardBridgeReady ?? true));
+      }
+      return Boolean(bridge.cardBridgeReady);
+    } catch {
+      return false;
+    }
+  }
   try {
     const response = await fetchWithTimeout(
       getYbPluginHealthUrl(pluginUrl),
@@ -399,8 +589,11 @@ export async function isYbPluginOnline(pluginUrl = getYbPluginDataUrl()): Promis
   }
 }
 
-/** zxplat.Win 未启动时的统一提示文案 */
+/** 读卡桥未就绪时的统一提示文案 */
 export function formatYbPluginOfflineMessage(pluginUrl = getYbPluginDataUrl()): string {
+  if (isRunningInQShell()) {
+    return '本机 QShell 读卡桥未就绪，请确认 CardBridge 与 native DLL 已部署';
+  }
   try {
     const origin = new URL(getYbPluginHealthUrl(pluginUrl)).origin;
     return `本机 Zxplat.Win 未启动，请先启动托盘程序（${origin}）`;
@@ -494,6 +687,16 @@ export function enrichHeaSecPluginError(message: string): string {
     }
     if (outMessage && outMessage !== '网络连接失败') {
       return message;
+    }
+  }
+
+  if (message.includes('hss/dllGetTimeStamp') || message.includes('状态码为[404]')) {
+    const host = getCardReaderHost();
+    const port = getCardReaderPort();
+    const hint =
+      `签到 MAC 需专网访问 POST http://${host}:${port}/hss/dllGetTimeStamp，与读卡 uif-hsaf 不是同一路径`;
+    if (!message.includes('hss/dllGetTimeStamp')) {
+      return `${message}（${hint}）`;
     }
   }
 
@@ -677,7 +880,10 @@ function parsePluginPlainText(text: string, functionId: number): string {
     throw new YbPluginError(`读卡插件：${msg}`, 'DLL');
   }
 
-  if (functionId === YB_PLUGIN_FUNCTION_ID.EC_QUERY) {
+  if (
+    functionId === YB_PLUGIN_FUNCTION_ID.EC_QUERY ||
+    functionId === YB_PLUGIN_FUNCTION_ID.EC_FACE
+  ) {
     if (json.data && typeof json.data === 'object' && !Array.isArray(json.data)) {
       return JSON.stringify(json.data);
     }
@@ -712,12 +918,37 @@ function parsePluginPlainText(text: string, functionId: number): string {
   );
 }
 
-/** 调用本地医保读卡插件 */
+/** 调用本地医保读卡插件（QShell 优先，否则 HTTP :5000） */
 export async function invokeYbPlugin(
   data: YbEcVoucherQueryInput | YbPluginInitInput,
   pluginUrl = getYbPluginDataUrl(),
   timeoutMs = PLUGIN_FETCH_TIMEOUT_MS,
 ): Promise<string> {
+  const body =
+    'FunctionId' in data && typeof data.FunctionId === 'number'
+      ? withHeaSecInitDefaults(data as YbPluginInitInput)
+      : data;
+  const functionId =
+    'FunctionId' in body ? body.FunctionId : (data as YbPluginInitInput).FunctionId;
+
+  const viaShell = await invokeViaQShell(data, timeoutMs);
+  if (viaShell !== null) {
+    return parsePluginPlainText(viaShell, functionId);
+  }
+
+  // 刷脸仅 QShell CardBridge；浏览器/:5000 无终端串口能力
+  if (functionId === YB_PLUGIN_FUNCTION_ID.EC_FACE) {
+    throw new YbPluginError(
+      '扫脸需在智医 QShell 内使用，并连接医保刷脸终端（NationECCode）',
+      'NETWORK',
+    );
+  }
+
+  // 壳内禁止再回退 :5000
+  if (isRunningInQShell()) {
+    throw new YbPluginError(formatYbPluginOfflineMessage(pluginUrl), 'NETWORK');
+  }
+
   const url = normalizeDataUrl(pluginUrl);
   let response: Response;
   try {
@@ -726,7 +957,7 @@ export async function invokeYbPlugin(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify(data),
+        body: JSON.stringify(body),
       },
       timeoutMs,
     );
@@ -746,7 +977,7 @@ export async function invokeYbPlugin(
     );
   }
 
-  return parsePluginPlainText(text, data.FunctionId);
+  return parsePluginPlainText(text, functionId);
 }
 
 function parseIdCardResponse(text: string): YbIdCardReadResult {
@@ -810,6 +1041,15 @@ export async function invokeIdCardRead(
   pluginUrl = getYbPluginDataUrl(),
   timeoutMs = PLUGIN_FETCH_TIMEOUT_MS,
 ): Promise<YbIdCardReadResult> {
+  const payload = withHeaSecInitDefaults({ ...data, FunctionId: YB_PLUGIN_FUNCTION_ID.ID_CARD });
+  const viaShell = await invokeViaQShell(payload, timeoutMs);
+  if (viaShell !== null) {
+    return parseIdCardResponse(viaShell);
+  }
+  if (isRunningInQShell()) {
+    throw new YbPluginError(formatYbPluginOfflineMessage(pluginUrl), 'NETWORK');
+  }
+
   const url = normalizeDataUrl(pluginUrl);
   let response: Response;
   try {
@@ -818,7 +1058,7 @@ export async function invokeIdCardRead(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ ...data, FunctionId: YB_PLUGIN_FUNCTION_ID.ID_CARD }),
+        body: JSON.stringify(payload),
       },
       timeoutMs,
     );
@@ -847,6 +1087,18 @@ export async function invokeSocialCardRead(
   pluginUrl = getYbPluginDataUrl(),
   timeoutMs = PLUGIN_FETCH_TIMEOUT_MS,
 ): Promise<YbSocialCardReadResult> {
+  const payload = withHeaSecInitDefaults({
+    ...data,
+    FunctionId: YB_PLUGIN_FUNCTION_ID.SOCIAL_CARD,
+  });
+  const viaShell = await invokeViaQShell(payload, timeoutMs);
+  if (viaShell !== null) {
+    return parseSocialCardResponse(viaShell);
+  }
+  if (isRunningInQShell()) {
+    throw new YbPluginError(formatYbPluginOfflineMessage(pluginUrl), 'NETWORK');
+  }
+
   const url = normalizeDataUrl(pluginUrl);
   let response: Response;
   try {
@@ -855,7 +1107,7 @@ export async function invokeSocialCardRead(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json; charset=utf-8' },
-        body: JSON.stringify({ ...data, FunctionId: YB_PLUGIN_FUNCTION_ID.SOCIAL_CARD }),
+        body: JSON.stringify(payload),
       },
       timeoutMs,
     );
@@ -880,22 +1132,24 @@ export async function invokeSocialCardRead(
 
 /** 获取 9001 签到 mac/ip（FunctionId 5/6） */
 export async function fetchSignEndpointFromPlugin(
-  host = DEFAULT_CARD_READER_HOST,
-  port = DEFAULT_CARD_READER_PORT,
+  host = getCardReaderHost(),
+  port = getCardReaderPort(),
   pluginUrl = getYbPluginDataUrl(),
 ): Promise<SignEndpointPayload> {
-  const mac = await invokeYbPlugin(
-    {
-      FunctionId: YB_PLUGIN_FUNCTION_ID.SIGN_MAC,
-      IP: host,
-      PORT: port,
-      TIMEOUT: 60,
-      LOG_PATH: 'C:/neu_log/',
-      SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
-    },
-    pluginUrl,
-    PLUGIN_SIGN_MAC_TIMEOUT_MS,
-  );
+  const macPayload = isTongliaoProjectWithoutJilinFallback()
+    ? { FunctionId: YB_PLUGIN_FUNCTION_ID.SIGN_MAC }
+    : {
+        FunctionId: YB_PLUGIN_FUNCTION_ID.SIGN_MAC,
+        IP: host,
+        PORT: port,
+        TIMEOUT: 60,
+        LOG_PATH: 'C:/neu_log/',
+        SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
+      };
+  const macTimeout = isTongliaoProjectWithoutJilinFallback()
+    ? PLUGIN_FETCH_TIMEOUT_MS
+    : PLUGIN_SIGN_MAC_TIMEOUT_MS;
+  const mac = await invokeYbPlugin(macPayload, pluginUrl, macTimeout);
   const ip = await invokeYbPlugin({ FunctionId: YB_PLUGIN_FUNCTION_ID.LOCAL_IP }, pluginUrl);
   return { mac, ip };
 }
@@ -915,14 +1169,16 @@ export async function resolveSignEndpointForSignIn(options?: {
     return {
       fromPlugin: false,
       pluginOnline: false,
-      fallbackReason: `Zxplat.Win 未响应（${getYbPluginHealthUrl(pluginUrl)}）`,
+      fallbackReason: isRunningInQShell()
+        ? 'QShell 读卡桥未响应'
+        : `Zxplat.Win 未响应（${getYbPluginHealthUrl(pluginUrl)}）`,
     };
   }
 
   try {
     const endpoint = await fetchSignEndpointFromPlugin(
-      options?.cardReaderHost ?? DEFAULT_CARD_READER_HOST,
-      options?.cardReaderPort ?? DEFAULT_CARD_READER_PORT,
+      options?.cardReaderHost ?? getCardReaderHost(),
+      options?.cardReaderPort ?? getCardReaderPort(),
       pluginUrl,
     );
     return {

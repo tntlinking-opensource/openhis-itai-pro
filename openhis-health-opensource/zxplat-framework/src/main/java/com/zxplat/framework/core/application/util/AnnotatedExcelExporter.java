@@ -11,6 +11,7 @@ import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.io.ByteArrayOutputStream;
@@ -52,7 +53,7 @@ public final class AnnotatedExcelExporter {
      * @return 工作簿字节流
      */
     public static <T> byte[] exportToXlsxBytes(String sheetName, List<T> rows, Class<T> rowType) {
-        return exportToXlsxBytes(sheetName, rows, rowType, null);
+        return exportToXlsxBytes(sheetName, rows, rowType, null, null);
     }
 
     /**
@@ -70,32 +71,28 @@ public final class AnnotatedExcelExporter {
         List<T> rows,
         Class<T> rowType,
         List<ExcelExportColumnDto> requestedColumns) {
+        return exportToXlsxBytes(sheetName, rows, rowType, requestedColumns, null);
+    }
+
+    /**
+     * 将注解行写出为单工作表 xlsx；可按列清单裁剪，并可带首行合并标题。
+     *
+     * @param sheetName         工作表名
+     * @param rows              数据行；null 视为无数据（仅表头）
+     * @param rowType           行 DTO 类型（须含 {@link Excel} 字段）
+     * @param requestedColumns  前端自选列；null/空则导出全部 {@code @Excel} 列（按 sort）
+     * @param title             首行合并标题；null/空白则无标题行
+     * @param <T>               行类型
+     * @return 工作簿字节流
+     */
+    public static <T> byte[] exportToXlsxBytes(
+        String sheetName,
+        List<T> rows,
+        Class<T> rowType,
+        List<ExcelExportColumnDto> requestedColumns,
+        String title) {
         List<ExcelColumnBinding<T>> columns = resolveExportColumns(rowType, requestedColumns);
-        try (XSSFWorkbook workbook = new XSSFWorkbook(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
-            Sheet sheet = workbook.createSheet(sheetName);
-            Row headerRow = sheet.createRow(0);
-            for (int columnIndex = 0; columnIndex < columns.size(); columnIndex++) {
-                headerRow.createCell(columnIndex).setCellValue(columns.get(columnIndex).headerName());
-            }
-            // 同簿按 scale 缓存数字样式，避免每格新建
-            Map<Integer, CellStyle> numericStyles = new HashMap<>();
-            int rowIndex = 1;
-            if (rows != null) {
-                for (T row : rows) {
-                    Row excelRow = sheet.createRow(rowIndex);
-                    for (int columnIndex = 0; columnIndex < columns.size(); columnIndex++) {
-                        ExcelColumnBinding<T> binding = columns.get(columnIndex);
-                        Cell cell = excelRow.createCell(columnIndex);
-                        binding.writeCell(cell, row, workbook, numericStyles);
-                    }
-                    rowIndex = rowIndex + 1;
-                }
-            }
-            workbook.write(output);
-            return output.toByteArray();
-        } catch (Exception ex) {
-            throw new IllegalStateException("Excel export failed", ex);
-        }
+        return writeWorkbook(sheetName, rows, columns, title);
     }
 
     /**
@@ -122,7 +119,7 @@ public final class AnnotatedExcelExporter {
         if (omitAllBlankColumns) {
             columns = filterColumnsWithAnyValue(allColumns, rows);
         }
-        return writeWorkbook(sheetName, rows, columns);
+        return writeWorkbook(sheetName, rows, columns, null);
     }
 
     /**
@@ -149,7 +146,7 @@ public final class AnnotatedExcelExporter {
             if (request == null) {
                 continue;
             }
-            String fieldName = trimToNull(request.getField());
+            String fieldName = StringUtils.trimToNull(request.getField());
             // 空 field 跳过，避免 NPE
             if (fieldName == null) {
                 continue;
@@ -159,7 +156,7 @@ public final class AnnotatedExcelExporter {
             if (binding == null) {
                 continue;
             }
-            String titleOverride = trimToNull(request.getTitle());
+            String titleOverride = StringUtils.trimToNull(request.getTitle());
             if (titleOverride == null) {
                 selected.add(binding);
             } else {
@@ -179,21 +176,35 @@ public final class AnnotatedExcelExporter {
      * @param sheetName 工作表名
      * @param rows      数据行
      * @param columns   列绑定
+     * @param title     可选首行合并标题
      * @param <T>       行类型
      * @return 字节流
      */
     private static <T> byte[] writeWorkbook(
         String sheetName,
         List<T> rows,
-        List<ExcelColumnBinding<T>> columns) {
+        List<ExcelColumnBinding<T>> columns,
+        String title) {
         try (XSSFWorkbook workbook = new XSSFWorkbook(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
             Sheet sheet = workbook.createSheet(sheetName);
-            Row headerRow = sheet.createRow(0);
+            int headerRowIndex = 0;
+            String resolvedTitle = StringUtils.trimToNull(title);
+            // 有标题：第 0 行合并全列写标题，列头下移一行
+            if (resolvedTitle != null && !columns.isEmpty()) {
+                Row titleRow = sheet.createRow(0);
+                titleRow.createCell(0).setCellValue(resolvedTitle);
+                int lastColumnIndex = columns.size() - 1;
+                if (lastColumnIndex > 0) {
+                    sheet.addMergedRegion(new CellRangeAddress(0, 0, 0, lastColumnIndex));
+                }
+                headerRowIndex = 1;
+            }
+            Row headerRow = sheet.createRow(headerRowIndex);
             for (int columnIndex = 0; columnIndex < columns.size(); columnIndex++) {
                 headerRow.createCell(columnIndex).setCellValue(columns.get(columnIndex).headerName());
             }
             Map<Integer, CellStyle> numericStyles = new HashMap<>();
-            int rowIndex = 1;
+            int rowIndex = headerRowIndex + 1;
             if (rows != null) {
                 for (T row : rows) {
                     Row excelRow = sheet.createRow(rowIndex);
@@ -269,23 +280,6 @@ public final class AnnotatedExcelExporter {
             return columns;
         }
         return kept;
-    }
-
-    /**
-     * 去空白；空串视为 null。
-     *
-     * @param text 原文
-     * @return trim 后非空串或 null
-     */
-    private static String trimToNull(String text) {
-        if (text == null) {
-            return null;
-        }
-        String trimmed = text.trim();
-        if (trimmed.isEmpty()) {
-            return null;
-        }
-        return trimmed;
     }
 
     /**

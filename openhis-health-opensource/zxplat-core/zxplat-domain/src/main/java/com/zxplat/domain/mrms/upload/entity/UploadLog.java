@@ -55,7 +55,7 @@ public class UploadLog extends BaseAuditedEntity {
     private String responseSnapshot;
 
     /** 平台错误摘要（失败时写入，成功可为空）。 */
-    @Column(name = "err_msg", length = 500)
+    @Column(name = "err_msg", columnDefinition = "TEXT")
     private String errMsg;
 
     /** 医保 infcode 回执码。 */

@@ -24,7 +24,7 @@ const props = withDefaults(
 
 const model = defineModel<boolean>({ default: false });
 
-/** 子级 TableLayout 识别弹层宿主，关闭「填满父级」误撑高 */
+/** 子级表格识别弹层宿主，关闭「填满父级」误撑高 */
 provide(TABLE_LAYOUT_OVERLAY_HOST, true);
 </script>
 

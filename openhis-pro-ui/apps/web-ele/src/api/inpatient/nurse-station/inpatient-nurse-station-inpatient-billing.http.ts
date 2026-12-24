@@ -131,13 +131,6 @@ export async function httpUpdateAutoGenRule(
   return publicRequestClient.post<UpdateAutoGenRuleResponse>(`${BASE}/updateAutoGenRule`, body);
 }
 
-/** 删除自动计费配置（软删） */
-export async function httpDeleteAutoGenRule(
-  body: AutoGenRuleMutationRequest,
-): Promise<AutoGenRuleMutationResponse> {
-  return publicRequestClient.post<AutoGenRuleMutationResponse>(`${BASE}/deleteAutoGenRule`, body);
-}
-
 /** 启用自动计费配置 */
 export async function httpActivateAutoGenRule(
   body: AutoGenRuleMutationRequest,

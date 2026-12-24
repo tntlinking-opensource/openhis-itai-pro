@@ -7,7 +7,8 @@ package com.zxplat.domain.share.constants;
 /**
  * 药品目录批量导入字面量（AS-BAS-CAT-002 / SDD CAT-IMP-SDD-R-002～003）。
  *
- * <p>模板 v1.0：56 列，对齐新增药品表单分区；库存/价格列含括号说明（定价基准单位、包装单位、库存单位）。
+ * <p>模板 v1.2：60 列，对齐新增药品表单分区（含民族药类型、结余留用批次号、是否活性、默认加价倍率）；
+ * 库存/价格列含括号说明（定价基准单位、包装单位、库存单位）。
  * 仅接受当前版本；旧文件须重新下载模板。</p>
  */
 public interface MedicationCatalogImportConstants {
@@ -16,7 +17,7 @@ public interface MedicationCatalogImportConstants {
     String TEMPLATE_CODE = "MED_CATALOG_IMPORT";
 
     /** 当前模板版本（新下载）。 */
-    String TEMPLATE_VERSION = "v1.0";
+    String TEMPLATE_VERSION = "v1.3";
 
     /** 指导页 Sheet 名。 */
     String SHEET_GUIDE = "①从这里开始";
@@ -43,11 +44,11 @@ public interface MedicationCatalogImportConstants {
      */
     int OPTION_DATA_START_ROW_INDEX = 1;
 
-    /** 单文件有效行上限。 */
-    int IMPORT_MAX_ROWS = 3000;
+    /** 单文件有效行上限（与 {@link ExportLimitConstants#IMPORT_MAX_ROWS} 统一）。 */
+    int IMPORT_MAX_ROWS = ExportLimitConstants.IMPORT_MAX_ROWS;
 
-    /** 数据验证下拉覆盖的 Excel 最大行号（1-based）。 */
-    int VALIDATION_END_ROW = 3004;
+    /** 数据验证下拉覆盖的 Excel 最大行号（1-based；与 {@link ExportLimitConstants#IMPORT_VALIDATION_END_ROW} 统一）。 */
+    int VALIDATION_END_ROW = ExportLimitConstants.IMPORT_VALIDATION_END_ROW;
 
     /** 示例行药品名称前缀。 */
     String EXAMPLE_NAME_PREFIX = "[示例]";
@@ -160,7 +161,7 @@ public interface MedicationCatalogImportConstants {
     long ERROR_FILE_MAX_BYTES = 15L * 1024L * 1024L;
 
     /** 下载模板默认文件名。 */
-    String TEMPLATE_FILE_NAME = "药品目录导入模板_v1.0.xlsx";
+    String TEMPLATE_FILE_NAME = "药品目录导入模板_v1.2.xlsx";
 
     /** 导出文件名时间戳格式。 */
     String EXPORT_FILE_NAME_TIME_PATTERN = "yyyyMMddHHmmss";
@@ -194,11 +195,12 @@ public interface MedicationCatalogImportConstants {
         "零售价（包装单位）",
         "最高零售价（包装单位）",
         "警戒线最低值（库存单位）",
-        "警戒线最高值（库存单位）"
+        "警戒线最高值（库存单位）",
+        "默认加价倍率"
     };
 
-    /** 单次导出最大行数（与导入上限对齐，避免同步导出撑爆内存）。 */
-    int EXPORT_MAX_ROWS = 3000;
+    /** 单次导出最大行数（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一；导入仍用 {@link #IMPORT_MAX_ROWS}）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** xlsx MIME。 */
     String XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -207,9 +209,9 @@ public interface MedicationCatalogImportConstants {
     String BATCH_NO_PREFIX = "MED-IMP-";
 
     /**
-     * 字段表头规范名（去 * 后，列序即指纹源）。共 56 列，对齐新增药品表单分区。
+     * 字段表头规范名（去 * 后，列序即指纹源）。共 60 列，对齐新增药品表单分区。
      *
-     * <p>A 基础 0～11；B 临床 12～29；C 库存单位 30～45；D 业务 46～55。</p>
+     * <p>A 基础 0～11；B 临床 12～29；C 库存单位 30～45；D 业务 46～59（含民族药/结余留用/活性/默认加价倍率）。</p>
      */
     String[] COLUMN_HEADERS = {
         // A 基础信息（12）
@@ -261,7 +263,7 @@ public interface MedicationCatalogImportConstants {
         "住院临时医嘱拆分属性",
         "警戒线最低值（库存单位）",
         "警戒线最高值（库存单位）",
-        // D 业务信息（10）
+        // D 业务信息（14）
         "院内旧编码",
         "69码",
         "基药标识",
@@ -271,7 +273,12 @@ public interface MedicationCatalogImportConstants {
         "抗生素",
         "处方药标志",
         "国家重点监控药品",
-        "集采药品"
+        "集采药品",
+        "一退两抗",
+        "民族药类型",
+        "结余留用批次号",
+        "是否活性",
+        "默认加价倍率"
     };
 
     /** 必填列规范名（用于表头 * 与校验，对齐手工新建表单）。 */

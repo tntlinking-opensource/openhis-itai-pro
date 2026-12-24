@@ -352,6 +352,10 @@ const PRINT_HOST_CSS = `
   padding-bottom: 4px;
 }
 
+.${HOST_CLASS} .footer-oxygen-cell {
+  min-height: 22px;
+}
+
 .${HOST_CLASS} .footer-bp-cell {
   border-right: 1px solid #9ca3af;
 }

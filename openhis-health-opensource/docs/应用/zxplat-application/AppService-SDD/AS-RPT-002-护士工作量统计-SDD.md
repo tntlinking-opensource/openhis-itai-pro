@@ -1,7 +1,7 @@
 # 护士工作量统计 · 应用服务详细设计（SDD）
 
-> **编码**：AS-RPT-002-SDD · **版本**：v1.8 · **日期**：2026-10-06  
-> **对应 AS**：`health/AppService/AS-RPT-002-护士工作量统计.md`（v1.10）
+> **编码**：AS-RPT-002-SDD · **版本**：v1.19 · **日期**：2026-11-24  
+> **对应 AS**：`docs/应用/zxplat-application/AppService/AS-RPT-002-护士工作量统计.md`（v1.21）
 
 ---
 
@@ -24,8 +24,9 @@
 | --- | --- |
 | **encounterScope** | `OUTPATIENT` / `INPATIENT` → `Encounter.class_enum` = `AMB` / `IMP`；**必选**；初始化默认 **门诊** |
 | **护士筛选** | **可选**；未选 = 当前域 **全院或已选工作科室** 合计 |
-| **工作科室** | 可选 `organizationId` → 岗位 **`adm_pr_assign.org_id`**（护士或医技）；应用层解析人员主键集合写入 `NurseWorkloadPageQuery.practitionerIds`；空集合须空结果；**禁止**映射为 `requestingOrgId`，**禁止**再滤 `Practitioner.org_id` |
-| **scope 预解析** | 所有 IF-02～06 在调领域 QS 前 **必须** 调用 `NurseWorkloadLoader#prepareNurseWorkloadQueryScopes`；诊疗 IF 仅 enrich SR 类目，耗材 IF 仅 enrich hvcm，**禁止**两侧互扫 |
+| **工作科室** | 可选 `organizationId`：普通护士 → 岗位 **`adm_pr_assign.org_id`（NS）**；**巡回护士** → 登录科室 **`Practitioner.org_id`（须 NS）**，**禁止**用手麻岗 org；下拉/站卡 **仅 NS**（TECH → **AS-RPT-019**）；岗池 **`ROLE_NURSE` + `ROLE_CIRCULATING_NURSE`**；空集合须空结果；岗池剔平台 admin（**BR-RPT-NWL-025**）；**禁止**映射为 `requestingOrgId` |
+| **SR 组织切片** | 护士默认 **`serviceRequestOrgClassMode = EXCLUDE_TECH`**（**BR-RPT-NWL-027**）；`NurseWorkloadLoader` 未显式写入时自动 SET；医技报表须先写 `ONLY_TECH` 再调 Loader |
+| **scope 预解析** | 所有 IF-02～07 在调领域 QS 前 **必须** 调用 `NurseWorkloadLoader#prepareNurseWorkloadQueryScopes`；诊疗 IF 仅 enrich SR 类目，耗材 IF 仅 enrich hvcm，**禁止**两侧互扫 |
 | **主 Tab** | `EXECUTION`（诊疗执行）/ `CONSUMABLE`（耗材使用）；导出 IF-06 **仅当前主 Tab** 明细 |
 | **GenerateSource** | 诊疗明细来自 **SR**；耗材明细来自 **DeviceRequest**；展示名由 **`GenerateSource` 枚举 `display`** |
 | **分页** | 明细默认 **20** 条/页（`NurseWorkloadConstants.DEFAULT_PAGE_SIZE`）；汇总 **无分页** |
@@ -34,12 +35,14 @@
 
 | 裁决 ID | 内容 |
 | --- | --- |
-| **NWL-SDD-R-001** | 诊疗统计 **仅** `wkf_service_request` 净 COMPLETED Procedure（**BR-RPT-NWL-003/004**）；**不含** `med_medication_request` |
+| **NWL-SDD-R-001** | 诊疗主 Tab **仅** `wkf_service_request` 净 COMPLETED Procedure（**BR-RPT-NWL-003/004**）且 **EXCLUDE_TECH**（**BR-RPT-NWL-027**）；药品轨另见 IF-07 **`medicationSaleTotal`**（**BR-RPT-NWL-028**，不入诊疗明细） |
 | **NWL-SDD-R-002** | 耗材纳入状态/归属/时间 **完全** 由 `NurseWorkloadQuerysupport 读取 `deviceAutoInventoryDeductSwich` 后写入 `NurseWorkloadPageQuery`（**BR-RPT-NWL-010～012**） |
 | **NWL-SDD-R-003** | 汇总 Tab **禁止** 按护士分块；页脚合计 = 当前筛选下 **单块** 代数和（**BR-RPT-NWL-016**） |
 | **NWL-SDD-R-004** | 导出 **拒绝空明细**：0 行 → **`RPT_NWL_201`**（与 AS **EX-RPT-NWL-201** 对齐） |
 | **NWL-SDD-R-005** | 导出行上限 **`NurseWorkloadExportConstants.EXPORT_MAX_ROWS = 100000`**；循环分页步长 **`EXPORT_PAGE_SIZE = 500`** |
 | **NWL-SDD-R-006** | 导出 MIME 复用 **`InventoryWarehouseDetailExportConstants.XLSX_CONTENT_TYPE`**；文件名 `护士工作量_{主Tab}_{timestamp}.xlsx` |
+| **NWL-SDD-R-007** | IF-07 未选 `organizationId` 须同趟回 `stationCards[]`（**BR-RPT-NWL-024**）且 **`cards=[]`**：由已算护士金额加总；岗位 `mapNursePractitionerIdsByWorkDepartment`（巡回按登录科室须 NS）；总览跳过 chip/类目装载；已选科室 `stationCards=[]`；**禁止**按站循环查岗、**禁止**总览另扫事实库 |
+| **NWL-SDD-R-008** | 岗池须剔平台 admin / `ROLE_ADMIN`（**BR-RPT-NWL-025**）；站卡处置次数与售价皆零不入列（**BR-RPT-NWL-026**）；前端钻取禁补零护士卡 |
 
 ---
 
@@ -65,12 +68,15 @@ com/openhis/health/application/report/nurseworkload/
     PageNurseExecutionWorkloadDetailResponse.java
     SummarizeNurseConsumableWorkloadResponse.java
     PageNurseConsumableWorkloadDetailResponse.java
+    ListNurseWorkloadNurseCardsResponse.java
     ExportNurseWorkloadDetailResponse.java
   dto/
     NurseExecutionSummaryRowDto.java
     NurseExecutionDetailRowDto.java
     NurseConsumableSummaryRowDto.java
     NurseConsumableDetailRowDto.java
+    NurseWorkloadNurseCardDto.java
+    NurseWorkloadStationCardDto.java
     NurseExecutionDetailExportRowDto.java
     NurseConsumableDetailExportRowDto.java
   mapper/
@@ -185,7 +191,7 @@ com/openhis/health/application/report/nurseworkload/
 | IF-RPT-NWL-04 | `summarizeNurseConsumableWorkload` | 耗材使用汇总查询 | `POST /api/app/nurseWorkloadReport/summarizeNurseConsumableWorkload` |
 | IF-RPT-NWL-05 | `pageNurseConsumableWorkloadDetail` | 耗材使用明细分页查询 | `POST /api/app/nurseWorkloadReport/pageNurseConsumableWorkloadDetail` |
 | IF-RPT-NWL-06 | `exportNurseWorkloadDetail` | 导出明细 Excel | `POST /api/app/nurseWorkloadReport/exportNurseWorkloadDetail` |
-| IF-RPT-NWL-07 | `listNurseWorkloadNurseCards` | 护士卡片墙批量 | `POST /api/app/nurseWorkloadReport/listNurseWorkloadNurseCards` |
+| IF-RPT-NWL-07 | `listNurseWorkloadNurseCards` | 护士卡片墙批量（含未选科室时 `stationCards`） | `POST /api/app/nurseWorkloadReport/listNurseWorkloadNurseCards` |
 
 #### 3.1.1 编排约定（应用层如何实现 AS §4）
 
@@ -207,7 +213,8 @@ com/openhis/health/application/report/nurseworkload/
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `encounterScope` | `String` | 否 | 门诊/住院；空则默认门诊。工作科室下拉不随就诊域变化 |
-| `organizationId` | `Long` | 否 | 工作科室；已选时人员下拉仅返回挂了该科室的护士/医技 |
+| `organizationId` | `Long` | 否 | 遗留单选工作科室 |
+| `organizationIds` | `List<Long>` | 否 | 工作科室多选；已选时人员下拉为所选科护士族并集 |
 
 #### Response 字段表（`LoadNurseWorkloadFormInitResponse`）
 
@@ -247,7 +254,7 @@ com/openhis/health/application/report/nurseworkload/
 | `encounterScope` | `String` | 是 | `OUTPATIENT` / `INPATIENT`（**BR-RPT-NWL-001**） |
 | `dateFrom` | `LocalDate` | 是 | 闭区间起 |
 | `dateTo` | `LocalDate` | 是 | 闭区间止；`dateFrom ≤ dateTo` |
-| `organizationId` | `Long` | 否 | 工作科室（`adm_pr_assign.org_id`）；空=全院该域（**BR-RPT-NWL-001a**） |
+| `organizationIds` / `organizationId` | `List<Long>` / `Long` | 否 | 工作科室多选（岗位 `adm_pr_assign.org_id`）；空=全院该域/站卡总览（**BR-RPT-NWL-001a**）；单选遗留兼容 |
 | `practitionerId` | `Long` | 否 | 单护士；优先于科室集合 |
 
 #### Response 字段表（`SummarizeNurseExecutionWorkloadResponse`）
@@ -622,11 +629,13 @@ com/openhis/health/application/report/nurseworkload/
 
 | 承诺 | 代码位置 | 关联步骤 |
 | --- | --- | --- |
-| 就诊 scope 叠统计日窗（相交） | `NurseWorkloadLoader` → `listEncounterIdsForNurseWorkloadScope(class, from, to)` | §3.3 序号 3 |
+| 就诊域 class EXISTS（禁巨型 IMP IN） | `NurseWorkloadLoader` 写 `resolvedEncounterClassCode` + Criteria `Encounter.class` EXISTS；SR 类目按事实 requestId | §3.3 序号 3 |
 | 汇总页脚金额一次加载事实行 | `listNurse*WorkloadDetail` + `sumExecutionSaleAmountForQuery` / `sumConsumableAmountsForQuery`（IN 分块 enrich；耗材售价/进价同扫；**禁止**套 `EXPORT_MAX_ROWS` 静默截断） | IF-02 / IF-04 |
-| 金额 enrich 仅锚点 IN | `NurseWorkloadAmountEnricher`（禁止按就诊全量 ChargeItem） | IF-02～06 |
+| 金额 enrich 仅锚点 IN | `NurseWorkloadAmountEnricher`（禁止按就诊全量 ChargeItem；匹配须索引 O(1)，禁止行×收费嵌套全扫） | IF-02～07 |
+| IF-07 总览瘦身 | `prepare(false,false)` + `cards=[]`；禁 SR 类目/hvcm 预装 | UI / IF-07 |
 | Support 按需 enrich | `prepareNurseWorkloadQueryScopes(query, needExecution, needConsumable)` | IF-02～06 |
 | IF-07 卡片墙一次分桶 | `listNurseWorkloadNurseCards`（轻量 enrich；禁止前端翻页 IF-03/05） | UI / IF-07 |
+| IF-07 各护士站汇总 | 站卡严格 NS；巡回按登录科室（须 NS）；剔 admin；处置与售价皆零不入列（**BR-RPT-NWL-024/025/026**） | UI / IF-07 |
 | 导出分批 | `exportExecutionDetailsLoop` / `exportConsumableDetailsLoop` | IF-06 |
 
 ---
@@ -637,7 +646,8 @@ com/openhis/health/application/report/nurseworkload/
 
 | 场景 | 要点 | 测试层级 | 自动化 | 优先级 |
 | --- | --- | --- | --- | :---: |
-| IF-01 初始化 | 默认门诊+当日；护士下拉非空 | 功能 | API | P0 |
+| IF-01 初始化 | 默认门诊+当日；护士下拉非空；前端另写近一个月日期窗 | 功能 | API | P0 |
+| IF-07 护士站总览 | 未选科室回 `stationCards`；已选科室空站表；钻取后仅护士卡 | 功能 | API | P0 |
 | IF-02 诊疗汇总 | 按 category 分桶；页脚合计 | 功能 | API | P0 |
 | IF-03 诊疗明细 | GenerateSource 单列；recorded_time DESC | 功能 | API | P0 |
 | IF-04 耗材汇总 | 高/低值两行+合计 | 功能 | API | P0 |
@@ -679,6 +689,18 @@ com/openhis/health/application/report/nurseworkload/
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.20 | 2026-11-24 | 对齐 **AS-RPT-002 v1.22**：**BR-RPT-NWL-028/029** 药品合计块 + 耗材发放房 TECH 轴 |
+| v1.19 | 2026-11-24 | 对齐 **AS-RPT-002 v1.21**：剔医技岗/TECH 科室；**EXCLUDE_TECH** SR 过滤；岗池 `mapNursePractitionerIdsByWorkDepartment` |
+| v1.18 | 2026-11-03 | 对齐 **AS-RPT-002 v1.20**：**BR-RPT-NWL-025/026** 剔 admin + 零站不展示；修正工作科室口径（巡回=登录科室） |
+| v1.17 | 2026-11-03 | 对齐 **AS-RPT-002 v1.19**：巡回护士按登录科室（须 NS），禁手麻岗 org |
+| v1.16 | 2026-11-03 | 对齐 **AS-RPT-002 v1.18**：站卡严格 NS，禁巡回岗并入临床科 |
+| v1.15 | 2026-11-03 | 对齐 **AS-RPT-002 v1.17**：站卡仅 NS；总览先收窄挂岗护士 |
+| v1.14 | 2026-11-03 | 对齐 **AS-RPT-002 v1.16**：事实 class EXISTS；禁月窗 IMP 巨型 IN；类目按 requestId |
+| v1.13 | 2026-11-03 | 对齐 **AS-RPT-002 v1.15**：巡回护士+手麻手术室纳入岗池/站卡 |
+| v1.12 | 2026-11-03 | 对齐 **AS-RPT-002 v1.14**：就诊 scope 只投影 id；procedure/执行人 IN 分批 |
+| v1.11 | 2026-11-03 | 对齐 **AS-RPT-002 v1.13**：金额 enrich 锚点索引；总览跳过类目/hvcm 预装 |
+| v1.10 | 2026-11-03 | 对齐 **AS-RPT-002 v1.12**：**BR-RPT-NWL-024** 岗位批量 + 总览瘦身 |
+| v1.9 | 2026-11-03 | 对齐 **AS-RPT-002 v1.11**：**BR-RPT-NWL-024** 各护士站汇总卡；前端先进站再钻取；默认近一个月前端传参 |
 | v1.8 | 2026-10-06 | 对齐 **AS-RPT-002 v1.10**：**BR-RPT-NWL-023** 优惠列；售价保持 `total_price` 原价 |
 | v1.7 | 2026-09-19 | 对齐 **AS-RPT-002 v1.9**：科室筛选改为工作科室；下拉 NS+TECH；V12 按分类补岗 |
 | v1.6 | 2026-08-24 | 对齐 **AS-RPT-002 v1.8**：页脚 IN 分块 enrich；耗材售价/进价同扫 |

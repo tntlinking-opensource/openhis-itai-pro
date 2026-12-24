@@ -25,6 +25,7 @@ import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryServic
 import com.zxplat.domain.administration.chargeitemdefinition.query.ChargeItemDefinitionLotBatchKey;
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispenseSlipQueryModel;
 import com.zxplat.domain.share.constants.DeptIssueReportConstants;
+import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.MedicationDispenseReportConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.DispenseStatus;
@@ -35,6 +36,7 @@ import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
 import com.zxplat.domain.workflow.supplyrequest.queries.model.DeptIssueReportLineQueryModel;
+import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.util.StringUtils;
 
 import lombok.RequiredArgsConstructor;
@@ -42,10 +44,10 @@ import lombok.RequiredArgsConstructor;
 /**
  * 发药报表进价/售价 enrich（BR-PRICE-SRC-001；金额刻度 BR-MON-001；操作单位分支 #4M-OP）。
  *
- * <p>患者侧：售价优先 ChargeItem；进价来自 {@link HistoricalChargeItemPurchasePriceSupport}
- *（批号 {@code LOT_NUMBER_COST}，缺则同批号 {@code LOT_NUMBER_PRICE}）。
- * 账单缺失时：进价按发放批号回落；住院发药报表另允许批号 {@code LOT_NUMBER_PRICE} 回落售价
- *（正/退同行，与药房日结对齐，避免取消执行删账后汇总只计退药负额）；禁止目录 SALE。
+ * <p>患者侧：售价<strong>只认</strong> ChargeItem 账单行额；进价来自 {@link HistoricalChargeItemPurchasePriceSupport}
+ *（批号 {@code LOT_NUMBER_COST}；进价缺时可同批号历史规则）。
+ * 账单缺失时：进价可按发放批号回落；售价缺账单一律报错（门/住均<strong>禁止</strong>回落批号
+ * {@code LOT_NUMBER_PRICE}；独立修 bug，与药耗售价策略无关）。
  * 行进价合计委托 {@link ChargeItemPackageUnitRatioSupport#computePurchaseLineAmount}。
  * 汇总进价：一律一次 {@link MonetaryAmountSupport#sumThenPurchaseSettle}（3 位；无中药第三位为 0）；
  * 售价一律 2 位；与分类判断无关，禁止双桶/按中草药分支（性能与原单次 settle 同阶）。
@@ -88,7 +90,7 @@ public class MedicationDispenseReportPricingEnricher {
     }
 
     /**
-     * 批量回填患者侧明细行进价/售价；住院可对账单缺失行回落批号售价（与药房日结同口径）。
+     * 批量回填患者侧明细行进价/售价；账单缺失仅可回落批号<strong>进价</strong>，售价缺账单硬抛。
      *
      * <p>明细分页末尾会做账批≠实发批质检（见 {@link #applyChargeDispenseLotMismatch}）；
      * <strong>不改正额</strong>。汇总路径请用 {@link #enrichPatientDetailPurchaseSaleFromChargeItems}，
@@ -96,8 +98,8 @@ public class MedicationDispenseReportPricingEnricher {
      *
      * @param lines                 已装配明细行
      * @param slipRows              同批发放事实
-     * @param productByMedicationId 品规→展示（包装比）；可空则批号回落跳过行额分支
-     * @param allowInpatientLotSaleWhenChargeMissing 为 true 时住院账单缺失允许 {@code LOT_NUMBER_PRICE}（含正向）
+     * @param productByMedicationId 品规→展示（包装比）；可空则批号进价回落跳过行额分支
+     * @param allowInpatientLotSaleWhenChargeMissing 兼容历史入参；售价回落已废除，仅影响门诊退药「进价单边冲减」门禁
      */
     public void enrichPatientDetailPurchaseSale(
         List<? extends MedicationDispensePurchaseSaleDetailLine> lines,
@@ -114,9 +116,10 @@ public class MedicationDispenseReportPricingEnricher {
         this.mergePurchasePricingFromChargeItems(
             chargeRows, purchaseUnitByDispenseId, purchaseTotalByDispenseId);
         this.applyPurchaseSaleAliases(lines, purchaseUnitByDispenseId, purchaseTotalByDispenseId);
-        // Asm：账单缺失批号进价回落；住院另可回落批号售价（正/退均落，避免取消执行删账后汇总只剩退药负额）
+        // Asm：账单缺失仅回落批号进价；售价缺账硬抛（禁止 LOT_NUMBER_PRICE 回落）
         this.supplementLotPricingWhenChargeMissing(
             lines, slipRows, productByMedicationId, allowInpatientLotSaleWhenChargeMissing);
+        this.assertPatientSaleChargePresentOnDetailLines(lines);
         // Asm：账批 vs 实发批质检（仅 definition IN；不改正额、不进汇总路径）
         this.applyChargeDispenseLotMismatch(lines, chargeRows);
     }
@@ -134,13 +137,13 @@ public class MedicationDispenseReportPricingEnricher {
     }
 
     /**
-     * 汇总路径：复用已加载 ChargeItem；住院可对账单缺失行补批号进/售价。
+     * 汇总路径：复用已加载 ChargeItem；账单缺失仅可补批号<strong>进价</strong>，售价缺账硬抛。
      *
      * @param lines                 明细行
      * @param chargeRows            已加载收费行
-     * @param slipRows              发放事实（批号回落用）；可空则不补
+     * @param slipRows              发放事实（批号进价回落用）；可空则不补
      * @param productByMedicationId 品规展示；可空
-     * @param allowInpatientLotSaleWhenChargeMissing 是否允许批号售价（含正向）
+     * @param allowInpatientLotSaleWhenChargeMissing 兼容入参；售价回落已废除
      */
     public void enrichPatientDetailPurchaseSaleFromChargeItems(
         List<? extends MedicationDispensePurchaseSaleDetailLine> lines,
@@ -156,7 +159,7 @@ public class MedicationDispenseReportPricingEnricher {
         this.mergePurchasePricingFromChargeItems(
             chargeRows, purchaseUnitByDispenseId, purchaseTotalByDispenseId);
         this.applyPurchaseSaleAliases(lines, purchaseUnitByDispenseId, purchaseTotalByDispenseId);
-        // Pre：仅账单仍缺进价（住院另含缺售价）的行才开批号会话，避免全窗重复解析
+        // Pre：仅账单仍缺进价的行才开批号会话；售价缺账由断言硬抛
         List<MedicationDispensePurchaseSaleDetailLine> needingLot = new ArrayList<>();
         for (MedicationDispensePurchaseSaleDetailLine line : lines) {
             if (line == null) {
@@ -167,6 +170,7 @@ public class MedicationDispenseReportPricingEnricher {
             }
         }
         if (needingLot.isEmpty()) {
+            this.assertPatientSaleChargePresentOnDetailLines(lines);
             return;
         }
         Map<Long, ProductDefinitionDisplayDto> products = productByMedicationId;
@@ -175,14 +179,15 @@ public class MedicationDispenseReportPricingEnricher {
         }
         this.supplementLotPricingWhenChargeMissing(
             needingLot, slipRows, products, allowInpatientLotSaleWhenChargeMissing);
+        this.assertPatientSaleChargePresentOnDetailLines(lines);
     }
 
     /**
-     * 判断汇总/明细行是否仍需批号进价（住院另含批号售价）回落。
+     * 判断汇总/明细行是否仍需批号进价回落。
      *
      * @param line                                   已写 ChargeItem 别名后的行
-     * @param allowInpatientLotSaleWhenChargeMissing 住院是否允许批号售价
-     * @return true 需要批号回落
+     * @param allowInpatientLotSaleWhenChargeMissing 兼容入参；售价回落已废除
+     * @return true 需要批号进价回落
      */
     private boolean needsLotPricingFallback(
         MedicationDispensePurchaseSaleDetailLine line,
@@ -190,12 +195,6 @@ public class MedicationDispenseReportPricingEnricher {
         boolean needPurchase =
             line.getPurchaseUnitPrice() == null && line.getPurchaseAmount() == null;
         if (needPurchase) {
-            return true;
-        }
-        // 住院：账单缺失售价时允许批号 LOT_NUMBER_PRICE
-        if (allowInpatientLotSaleWhenChargeMissing
-            && line.getSaleUnitPrice() == null
-            && line.getSaleAmount() == null) {
             return true;
         }
         return false;
@@ -756,6 +755,7 @@ public class MedicationDispenseReportPricingEnricher {
         MedicationDispenseSlipQueryModel slip,
         String dimension,
         Map<Long, String> categoryCodeByMedicationId) {
+        // 品规维
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_ITEM.equals(dimension)) {
             Long medicationId = slip.getMedicationId();
             if (medicationId == null) {
@@ -763,6 +763,7 @@ public class MedicationDispenseReportPricingEnricher {
             }
             return "ITEM:" + medicationId;
         }
+        // 类型维
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(dimension)) {
             String categoryCode = "";
             if (slip.getMedicationId() != null) {
@@ -773,6 +774,14 @@ public class MedicationDispenseReportPricingEnricher {
             }
             return "CATEGORY:" + categoryCode;
         }
+        // 患者维：与领域分桶键同构
+        if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)) {
+            if (slip.getPatientId() == null) {
+                return "PATIENT:";
+            }
+            return "PATIENT:" + slip.getPatientId();
+        }
+        // 缺省药房维
         Long locationId = slip.getLocationId();
         if (locationId == null) {
             return "PHARMACY:";
@@ -812,7 +821,14 @@ public class MedicationDispenseReportPricingEnricher {
     }
 
     /**
-     * 判断发放事实是否仍需批号进价（住院另含批号售价）回落。
+     * 判断发放事实是否仍需批号进价回落（售价回落已废除）。
+     *
+     * @param purchaseUnit                           账单进价单价
+     * @param purchaseTotal                          账单进价行额
+     * @param saleUnit                               账单售价单价（兼容入参）
+     * @param saleTotal                              账单售价行额（兼容入参）
+     * @param allowInpatientLotSaleWhenChargeMissing 兼容入参；售价回落已废除
+     * @return true 需要批号进价回落
      */
     private boolean slipNeedsLotPricingFallback(
         BigDecimal purchaseUnit,
@@ -822,9 +838,6 @@ public class MedicationDispenseReportPricingEnricher {
         boolean allowInpatientLotSaleWhenChargeMissing) {
         boolean needPurchase = purchaseUnit == null && purchaseTotal == null;
         if (needPurchase) {
-            return true;
-        }
-        if (allowInpatientLotSaleWhenChargeMissing && saleUnit == null && saleTotal == null) {
             return true;
         }
         return false;
@@ -890,7 +903,6 @@ public class MedicationDispenseReportPricingEnricher {
             this.historicalChargeItemPurchasePriceSupport.beginLotPriceSession(
                 TableNameConstants.MED_MEDICATION_DEFINITION, medicationIds, lotKeys);
         Map<String, BigDecimal> packagePurchaseCache = new HashMap<>();
-        Map<String, BigDecimal> packageSaleCache = new HashMap<>();
         for (PatientSlipPricingState state : states) {
             MedicationDispenseSlipQueryModel slip = state.slip;
             if (slip == null || slip.getDispenseId() == null) {
@@ -948,38 +960,12 @@ public class MedicationDispenseReportPricingEnricher {
                     }
                 }
             }
-            if (allowInpatientLotSaleWhenChargeMissing
-                && state.saleUnit == null
-                && state.saleTotal == null
-                && slip.getMedicationId() != null
-                && !StringUtils.isEmpty(slip.getLotNumber())) {
-                BigDecimal packageSale = packageSaleCache.get(cacheKey);
-                if (!packageSaleCache.containsKey(cacheKey)) {
-                    packageSale = this.historicalChargeItemPurchasePriceSupport.resolveLotSaleUnitPrice(
-                        TableNameConstants.MED_MEDICATION_DEFINITION,
-                        slip.getMedicationId(),
-                        slip.getLotNumber(),
-                        slip.getDispenseTime(),
-                        lotSession);
-                    packageSaleCache.put(cacheKey, packageSale);
-                }
-                if (packageSale != null) {
-                    BigDecimal displaySale =
-                        this.chargeItemPackageUnitRatioSupport.toAlignedPurchaseDisplayUnitPrice(
-                            packageSale, packageUnitRatio, slip.getUnitCode(), product);
-                    BigDecimal saleLine = this.chargeItemPackageUnitRatioSupport.computePurchaseLineAmount(
-                        packageSale, packageUnitRatio, quantity, slip.getUnitCode(), product);
-                    if (displaySale != null) {
-                        state.saleUnit = MonetaryAmountSupport.scaleCalc(displaySale);
-                    }
-                    if (saleLine != null) {
-                        BigDecimal signedSale = saleLine;
-                        if (refundRow) {
-                            signedSale = saleLine.negate();
-                        }
-                        state.saleTotal = MonetaryAmountSupport.scaleCalc(signedSale);
-                    }
-                }
+            // Gate：汇总缺售价硬抛（禁止回落批号售价；与药耗售价策略无关）
+            if (state.saleUnit == null && state.saleTotal == null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.MEDICATION_DISPENSE_RULE_CONFLICT,
+                    "发药报表汇总缺少售价账单（严重缺陷，禁止回落批号售价）：发放="
+                        + slip.getDispenseId());
             }
             String bucketKey = this.resolvePatientSlipDimensionKey(slip, dimension, categoryCodeByMedicationId);
             if (bucketKey == null) {
@@ -1076,19 +1062,17 @@ public class MedicationDispenseReportPricingEnricher {
     }
 
     /**
-     * 账单缺失时按发放批号回落进价；住院白名单另回落批号售价（正/退同行）。
+     * 账单缺失时按发放批号回落<strong>进价</strong>（售价回落已废除，缺账由调用方断言抛错）。
      *
-     * <p>取消执行删待结算账单后，正向 {@code COMPLETED} 与退药 {@code REFUNDED} 往往均无 ChargeItem。
-     * 若仅退药回落批号价、正向仍空，汇总净额会少掉该品一整笔（日结两侧均回落则轧差为 0）。
-     * 进价：门/住账单缺失均可回落 {@code LOT_NUMBER_COST}；售价：仅住院白名单回落 {@code LOT_NUMBER_PRICE}。</p>
+     * <p>进价：门/住账单缺失均可回落 {@code LOT_NUMBER_COST}。售价一律只认账单，
+     * {@code allowInpatientLotSaleWhenChargeMissing} 不再写批号售价。</p>
      *
-     * <p>门诊禁批号售价：退药行若售价仍空（原正向补价失败），禁止单独回落批号进价，
-     * 否则会出现「进价冲了、售价不冲」的非对称净额（#4M-RFND）。</p>
+     * <p>门诊退药且售价仍空：禁止单独回落批号进价，避免「进价冲了、售价不冲」的非对称净额（#4M-RFND）。</p>
      *
      * @param lines                                  明细行
      * @param slipRows                               发放事实
      * @param productByMedicationId                  品规展示
-     * @param allowInpatientLotSaleWhenChargeMissing 是否允许批号售价（含正向）
+     * @param allowInpatientLotSaleWhenChargeMissing 兼容入参；true 时放宽门诊退药进价门禁
      */
     private void supplementLotPricingWhenChargeMissing(
         List<? extends MedicationDispensePurchaseSaleDetailLine> lines,
@@ -1142,7 +1126,6 @@ public class MedicationDispenseReportPricingEnricher {
             this.historicalChargeItemPurchasePriceSupport.beginLotPriceSession(
                 TableNameConstants.MED_MEDICATION_DEFINITION, medicationIds, lotKeys);
         Map<String, BigDecimal> packagePurchaseCache = new HashMap<>();
-        Map<String, BigDecimal> packageSaleCache = new HashMap<>();
         for (MedicationDispensePurchaseSaleDetailLine line : lines) {
             if (line == null || line.getDispenseId() == null) {
                 continue;
@@ -1206,41 +1189,33 @@ public class MedicationDispenseReportPricingEnricher {
                     }
                 }
             }
-            // Asm：住院白名单且售价仍空 → 批号售价（正/退；禁目录 SALE）
-            if (allowInpatientLotSaleWhenChargeMissing
-                && line.getSaleUnitPrice() == null
-                && line.getSaleAmount() == null) {
-                BigDecimal packageSale = packageSaleCache.get(cacheKey);
-                if (!packageSaleCache.containsKey(cacheKey)) {
-                    packageSale = this.historicalChargeItemPurchasePriceSupport.resolveLotSaleUnitPrice(
-                        TableNameConstants.MED_MEDICATION_DEFINITION,
-                        slip.getMedicationId(),
-                        slip.getLotNumber(),
-                        slip.getDispenseTime(),
-                        lotSession);
-                    packageSaleCache.put(cacheKey, packageSale);
-                }
-                if (packageSale != null) {
-                    BigDecimal displaySale =
-                        this.chargeItemPackageUnitRatioSupport.toAlignedPurchaseDisplayUnitPrice(
-                            packageSale, packageUnitRatio, slip.getUnitCode(), product);
-                    BigDecimal saleLine = this.chargeItemPackageUnitRatioSupport.computePurchaseLineAmount(
-                        packageSale, packageUnitRatio, quantity, slip.getUnitCode(), product);
-                    if (displaySale != null) {
-                        BigDecimal scaledSaleUnit = MonetaryAmountSupport.scaleCalc(displaySale);
-                        line.setSaleUnitPrice(scaledSaleUnit);
-                    }
-                    if (saleLine != null) {
-                        BigDecimal signedSale = saleLine;
-                        // 退药行批号售价总额取负，与账单预填同号
-                        if (refundRow) {
-                            signedSale = saleLine.negate();
-                        }
-                        BigDecimal scaledSaleAmount = MonetaryAmountSupport.scaleCalc(signedSale);
-                        line.setSaleAmount(scaledSaleAmount);
-                    }
-                }
+        }
+    }
+
+    /**
+     * 患者侧明细行补进价后仍缺售价时抛业务异常（科室领用行跳过；与药耗售价策略无关）。
+     *
+     * @param lines 明细行
+     */
+    private void assertPatientSaleChargePresentOnDetailLines(
+        List<? extends MedicationDispensePurchaseSaleDetailLine> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return;
+        }
+        for (MedicationDispensePurchaseSaleDetailLine line : lines) {
+            if (line == null) {
+                continue;
             }
+            if (MedicationDispenseReportConstants.SOURCE_DEPT_ISSUE.equals(line.getSourceCode())) {
+                continue;
+            }
+            if (line.getSaleUnitPrice() != null || line.getSaleAmount() != null) {
+                continue;
+            }
+            throw new BusinessException(
+                ErrorCodeConstants.MEDICATION_DISPENSE_RULE_CONFLICT,
+                "发药报表缺少售价账单（严重缺陷，禁止回落批号售价）：发放="
+                    + line.getDispenseId());
         }
     }
 
@@ -1427,6 +1402,7 @@ public class MedicationDispenseReportPricingEnricher {
         MedicationDispensePurchaseSaleDetailLine detailRow,
         String dimension,
         Map<Long, String> categoryCodeByMedicationId) {
+        // 品规维
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_ITEM.equals(dimension)) {
             Long medicationId = detailRow.getMedicationId();
             if (medicationId == null) {
@@ -1434,6 +1410,7 @@ public class MedicationDispenseReportPricingEnricher {
             }
             return "ITEM:" + medicationId;
         }
+        // 类型维
         if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(dimension)) {
             String categoryCode = "";
             if (detailRow.getMedicationId() != null) {
@@ -1444,6 +1421,14 @@ public class MedicationDispenseReportPricingEnricher {
             }
             return "CATEGORY:" + categoryCode;
         }
+        // 患者维：与领域分桶键同构
+        if (MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)) {
+            if (detailRow.getPatientId() == null) {
+                return "PATIENT:";
+            }
+            return "PATIENT:" + detailRow.getPatientId();
+        }
+        // 缺省药房维
         Long locationId = detailRow.getPharmacyLocationId();
         if (locationId == null) {
             return "PHARMACY:";
@@ -1540,6 +1525,13 @@ public class MedicationDispenseReportPricingEnricher {
 
         /** @return 科室组织主键 */
         Long getDepartmentId();
+
+        /**
+         * 患者主键（PATIENT 汇总维分桶；科室领用行可空）。
+         *
+         * @return 患者主键；可空
+         */
+        Long getPatientId();
 
         /**
          * 实发批号（发放单 {@code lot_number}）。

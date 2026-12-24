@@ -201,7 +201,7 @@ com/openhis/health/application/inventory/warehouse/purchaseorder/
 | --- | --- | --- |
 | `warehouseLocationOptions` | `List<OptionDto>` | 启用态药库经 **`narrowActiveLocationsByManaged`** 收窄；**AppService 在首项插入** `value="0"`、`label="全部"` 供 **IF-WHS-PO-02** 筛选 |
 | `departmentPharmacyLocationOptions` | `List<OptionDto>` | 院内启用**科室药房**（**`listAllActiveDepartmentPharmacies`**，**不按**药库管辖收窄）；**AppService 在首项插入** `value="0"`、`label="全部"`，供 **IF-WHS-PO-12** 申请科室筛选 |
-| `supplierOptions` | `List<OptionDto>` | 启用供应商下拉（**B.10.5**） |
+| `supplierOptions` | `List<OptionDto>` | 启用供应商下拉（**B.10.5**）；`label`=「名称（类型）」；**须透出 `pyStr`/`wbStr`/`busNo`**（`SupplierSearchOptionSupport`）供前端拼音/五笔过滤 |
 | `warehouseKeeperOptions` | `List<OptionDto>` | 库管员/经手人候选（**`PractitionerRoleScopeLoader`** + **`ROLE_WAREHOUSE`**） |
 | `statusOptions` | `List<OptionDto>` | 单据状态（`value`=`SupplyStatus#getCode()`） |
 | `purchaseItemTableTypeOptions` | `List<OptionDto>` | 物品来源表（药品/耗材） |
@@ -897,6 +897,8 @@ com/openhis/health/application/inventory/warehouse/purchaseorder/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v2.0.3 | 2026-10-22 | 代码先行回写：IF-WHS-PO-01 `supplierOptions` 须透出 `pyStr`/`wbStr`/`busNo`（拼音检索） |
 | v2.0.2 | 2026-07-15 | **IF-WHS-PO-01** 增补 **`departmentPharmacyLocationOptions`**（`listAllActiveDepartmentPharmacies`，关联申请弹窗）；对齐应用落地 |
 | v2.0.1 | 2026-07-15 | **GAP-WHS-PO-001** 关闭；**IF-14 / IF-11 ids** 应用落地；DI 对齐 **`ProductDefinitionDisplayTerminologyAssembler`**；对齐 **AS-INV-WHS-001 v0.9.1** |
 | v1.9 | 2026-07-15 | 领域 Gap 关闭：订货 **`originalBusNo`** / **`WHS_PO_106`**；枚举 **DEPT_PURCHASE_REQUEST** 已落地；对齐 **AS-INV-WHS-001 v0.8** |

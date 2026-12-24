@@ -4,6 +4,7 @@
  */
 package com.zxplat.application.inpatient.financial.settle.response;
 
+import com.zxplat.application.shared.chargediscount.dto.ChargeDiscountCashierPackageOptionDto;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
@@ -41,8 +42,14 @@ public class LoadInpatientSettlePageInitResponse {
 
     /**
      * 是否已配置有效折扣内容（BR-IP-STL-020）：≥1 条未删 ACTIVE 折扣配置。
-     * 配置本身即开关。false 时结算 UI 无折扣率/折扣列。
+     * 配置本身即开关。false 时结算 UI 无折扣控件。
      */
     @Schema(description = "是否已配置有效折扣内容")
     private Boolean discountFeatureEnabled;
+
+    /**
+     * 收银台可选 ACTIVE 折扣套餐（折率+金额）；未开折扣功能时为空列表。
+     */
+    @Schema(description = "收银台折扣套餐选项")
+    private List<ChargeDiscountCashierPackageOptionDto> discountPackages;
 }

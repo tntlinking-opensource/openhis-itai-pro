@@ -1,6 +1,6 @@
 # settlement bridge
 
-收银落账后不确定态结算冲正（2601）。
+收银落账后不确定态结算冲正（2601）；运维台人工冲正见 `/chs/settlement-correction`（菜单 health V13）。
 
 ## 包结构
 
@@ -13,7 +13,7 @@ settlement/
 
 | infno | Invoker | 调用方 |
 |-------|---------|--------|
-| 2601 | `Op2601Invoker` | `InsurancePaymentSettlementExtensionImpl`；补偿路径 `OutpatientChargeInsuranceExtensionImpl#correctSettleTransaction` |
+| 2601 | `Op2601Invoker` | `InsurancePaymentSettlementExtensionImpl`；补偿路径 `OutpatientChargeInsuranceExtensionImpl#correctSettleTransaction`；运维台 `InsuranceSettlementCorrectionAppService`（`/chs/settlement-correction`） |
 
 ## 调用链
 

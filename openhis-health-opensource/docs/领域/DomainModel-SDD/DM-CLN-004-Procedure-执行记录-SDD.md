@@ -313,7 +313,7 @@
 | `eventPublishAnchor` | `new ProcedureRecordCompletedEvent(...); DomainEventPublisher.publish(event)` |
 | `unitTestCaseId` | `TC-PRO-W-004` |
 
-**方法契约摘要**：前置条件为状态 `IN_PROGRESS` 且 `resultText/reportJson` 至少一项非空；持久化影响为状态迁移到 `COMPLETED`、收口结果字段，**并在 `operatorId` 非空时写入 `recorder_id`，在 `recorded_time` 为空时写入当前时刻**；失败语义为联合校验失败或并发冲突；事件触发为完成后发布 `ProcedureRecordCompletedEvent`。
+**方法契约摘要**：前置条件为状态 `IN_PROGRESS`（`resultText`/`reportJson` 可选）；持久化影响为状态迁移到 `COMPLETED`、可写结果字段，**并在 `operatorId` 非空时写入 `recorder_id`，在 `recorded_time` 为空时写入当前时刻**；失败语义为状态不匹配或并发冲突；事件触发为完成后发布 `ProcedureRecordCompletedEvent`。
 
 ---
 
@@ -340,6 +340,21 @@
 
 **方法契约摘要**：前置条件为当前状态在 `PREPARATION/IN_PROGRESS` 且取消原因必填；持久化影响为状态迁移到 `CANCEL` 并写入取消追溯字段；失败语义为终态记录重复取消或链路关联非法；事件触发为取消后发布 `ProcedureRecordCancelledEvent`。
 **应用编排（取消对冲新建行，2026-09-29 回写）**：须 `create→start→挂 PRIMARY（操作人）→cancel`，与执行同构。
+
+---
+
+#### 5.1.5b `revokeCancelOffsetAfterReturnReject(Long cancelProcedureId, Long operatorId)` → `Long`
+
+**命令文件**：无独立 Command。入参为取消执行主键与操作人。
+
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `repositoryChecks` | 加载未删除 CANCEL，且 `refund_id` 非空 |
+| `statusTransitionMethod` | CANCEL 行逻辑删除；被对冲终态行 `occurrence_slot_active=true` |
+| `eventPublishAnchor` | 不发布新事件 |
+| `unitTestCaseId` | `TC-PRO-W-005-IPR-REJECT` |
+
+**方法契约摘要**：药房驳回待退时撤回本次取消对冲。原执行状态不改。只删 CANCEL 不会恢复计划点占用，必须把占用标记写回。**消费方**：**AS-IP-PHA-003** IF-IPR-05。
 
 ---
 
@@ -398,7 +413,7 @@
 | BR-PRO-001 | 创建记录时强制 `requestId + requestTable` 绑定 |
 | BR-PRO-002 | 创建记录时强制 `encounterId` 与 `patientId` 非空 |
 | BR-PRO-003 | `COMPLETED/CANCEL` 终态后禁止回退到非终态 |
-| BR-PRO-004 | 完成动作必须满足 `resultText` 或 `reportJson` 至少一项 |
+| BR-PRO-004 | 完成仅要求 `IN_PROGRESS`；`resultText`/`reportJson` 可选 |
 | BR-PRO-005 | 取消动作必须记录 `statusReasonText` 并校验 `refundId` 链路 |
 | BR-PRO-006 | 所有写动作先查后改，不允许盲写 |
 | BR-PRO-007 | 写入需并发保护，拒绝覆盖式并发更新 |
@@ -503,6 +518,7 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-12 | **BR-PRO-004** 放宽：完成不再强制结果/报告；对齐 **DM-CLN-004 v1.1.7** |
 | 2026-05-28 | **对账收口**：与 `zxplat-core/zxplat-domain` 现行实现一致；本聚合**无** InpatientInfo/OutpatientInfo/OrderInfo ReadModel 消费（跨聚合读组装见 **DM-ADM-002** §6.2.18～20 · `EncounterContextFacade`）。 |（已迁至 EncounterContextReader / application.shared.encounter）
 
 ---

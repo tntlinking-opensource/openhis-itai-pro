@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 package com.zxplat.application.inventory.warehouse.returntosupplier.response;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.application.inventory.warehouse.returntosupplier.dto.ReturnableInboundLineDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
@@ -34,6 +36,13 @@ public class GetLinkableGoodsReceiptDetailResponse {
     /** 目的位置 purposeLocationId。 */
     @Schema(description = "目的位置 purposeLocationId")
     private Long purposeLocationId;
+
+    /**
+     * 源药库货位主键；取进货目的货位（与 {@link #sourceLocationId} 拷贝语义一致），未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
 
     /** 供应商 supplierId。 */
     @Schema(description = "供应商 supplierId")

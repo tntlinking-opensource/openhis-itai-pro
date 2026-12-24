@@ -82,6 +82,12 @@ public class DeviceCatalogMapperImpl implements DeviceCatalogMapper {
         dto.setYbFlag(entity.getYbFlag());
         dto.setYbNo(entity.getYbNo());
         dto.setYbMatchFlag(entity.getYbMatchFlag());
+        dto.setCreatedBy(entity.getCreatedBy());
+        dto.setCreatedAt(entity.getCreatedAt());
+        dto.setUpdatedBy(entity.getUpdatedBy());
+        dto.setUpdatedAt(entity.getUpdatedAt());
+        dto.setStoppedBy(entity.getStoppedBy());
+        dto.setStoppedAt(entity.getStoppedAt());
         dto.setChrgitmLv(entity.getChrgitmLv());
         dto.setSubstanceText(entity.getSubstanceText());
 
@@ -104,6 +110,12 @@ public class DeviceCatalogMapperImpl implements DeviceCatalogMapper {
             statusLabel = status.getDisplay();
         }
         dto.setStatusEnum_enumText(statusLabel);
+        dto.setActiveFlag(entity.getActiveFlag());
+        if (Boolean.TRUE.equals(entity.getActiveFlag())) {
+            dto.setActiveFlagText("启用");
+        } else if (Boolean.FALSE.equals(entity.getActiveFlag())) {
+            dto.setActiveFlagText("停用");
+        }
         return dto;
     }
 

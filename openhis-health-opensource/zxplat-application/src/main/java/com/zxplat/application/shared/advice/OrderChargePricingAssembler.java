@@ -6,6 +6,7 @@ package com.zxplat.application.shared.advice;
 
 import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 
+import com.zxplat.application.shared.pricing.ChargeItemPackageUnitRatioSupport;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
@@ -22,16 +23,29 @@ import java.math.BigDecimal;
 import java.util.List;
 
 /**
- * 医嘱开立/执行新建 Charge：按请求 {@code quantity}/{@code unit_code} 与目录定价行单位槽比例换算金额。
+ * 医嘱开立/执行新建 Charge：按请求 {@code quantity}/{@code unit_code} 写收费单价与行额。
  *
- * <p>对齐 **BR-ORD-016**、**BR-IP-EXE-026**、**DM-ADM-011 BR-CHG-008**：禁止默认「1 次」或复制模板整价；数量与单位须来自前端载荷或已落库请求字段。</p>
+ * <p>对齐 **BR-ORD-016**、**BR-IP-EXE-026**、**DM-ADM-011 BR-CHG-008**：禁止默认「1 次」或复制模板整价；
+ * 数量与单位须来自前端载荷或已落库请求字段。</p>
  *
  * <p>定价表 {@code price_value}（含 {@code SALE}、{@code LOT_NUMBER_PRICE} 等）均为<strong>每包装单位价</strong>（DM-ADM-010 §1.5）。
- * 换算<strong>仅以包装单位为锚</strong>，经 {@link ProductDefinitionCatalogUnitBandsAssembler#buildDoctorStationBands}
- * 写各槽后按业务 {@code unit_code} 取槽价；只允许<strong>包装价 → 目标单位价</strong>，禁止以拆零/默认开立单位为锚再往回算。
- * 落收费前 {@code unit_price}/{@code total_price} 强制售价 2 位 HALF_UP（**BR-MON-001**），除不尽在此消化、不卡开立。</p>
+ * <strong>行额</strong>走 **BR-MON-PKG-001** 包装锚（与
+ * {@link ChargeItemPackageUnitRatioSupport#computePurchaseLineAmount} 同构）：
+ * 包装单位操作 → {@code 包装价×数量}；拆零操作 → {@code 整包×包装价 + (包装价×余量)/ratio}，
+ * 再 {@link MonetaryAmountSupport#scaleSaleLineAmount} 到 2 位。
+ * <strong>禁止</strong>「槽上拆零售价先 HALF_UP 到 2 位再 × 全量」主导 {@code total_price}。</p>
+ *
+ * <p>{@code unit_price} 仍写与开立单位对齐的 2 位<strong>展示</strong>单价（经医生站槽价或线性换算），
+ * 仅供界面/明细展示；不得用其主导行额。契约见
+ * {@code prompts/代码生成通用规范/references/monetary-amount-contract.md} §3。</p>
  */
 public final class OrderChargePricingAssembler {
+
+    /**
+     * 包装锚行额辅助（无状态；与报表进价共用同一套单位分支）。
+     */
+    private static final ChargeItemPackageUnitRatioSupport PACKAGE_UNIT_RATIO_SUPPORT =
+        new ChargeItemPackageUnitRatioSupport();
 
     /** 工具类，禁止实例化。 */
     private OrderChargePricingAssembler() {
@@ -46,7 +60,7 @@ public final class OrderChargePricingAssembler {
      * @param priceLine        定价行
      * @param quantity         业务计价数量
      * @param quantityUnitCode 业务计价单位 code
-     * @return 行金额（计算刻度 6 位）
+     * @return 行金额（售价结算刻度 2 位）
      * @throws BusinessException 定价行、数量或单位缺失/非法
      */
     public static BigDecimal computeOrderChargeLineTotal(
@@ -64,7 +78,7 @@ public final class OrderChargePricingAssembler {
      * 将定价行与业务数量/单位写入 Charge 命令项金额字段。
      *
      * @param item              待写入的命令项（可已含 {@code definitionId}）
-     * @param productRow        产品定义读模型；用于解析计价单位槽
+     * @param productRow        产品定义读模型；用于解析计价单位槽与包装比
      * @param priceLine         定价行；不得为 {@code null}
      * @param quantity          业务计价数量（与医嘱请求 quantity 同语义）
      * @param quantityUnitCode  业务计价单位 code（与医嘱请求 unit_code 同语义）
@@ -108,7 +122,7 @@ public final class OrderChargePricingAssembler {
         if (catalogPrice == null) {
             catalogPrice = BigDecimal.ZERO;
         }
-        // 定价行 price_value 一律按包装单位锚写入各槽，再按业务开立单位取槽单价
+        // 定价行 price_value 一律按包装单位锚写入各槽，再按业务开立单位取槽单价（仅展示）
         String pricingUnitCode = ProductDefinitionCatalogUnitBandsAssembler.resolvePackageAnchoredPricingUnitCode(
             productRow, priceLine.getPriceTypeCode());
         if (ProductDefinitionCatalogUnitBandsAssembler.isPackagePersistedUnitPriceType(priceLine.getPriceTypeCode())
@@ -125,7 +139,7 @@ public final class OrderChargePricingAssembler {
         if (bandUnitPrice != null) {
             unitPrice = bandUnitPrice;
         } else {
-            // 槽上未预写单价时，按包装锚与目标单位的 ratioToSplit 做包装→目标线性换算
+            // 槽上未预写单价时，按包装锚与目标单位的 ratioToSplit 做包装→目标线性换算（展示用）
             BigDecimal pricingRatio = ProductDefinitionCatalogUnitBandsAssembler.resolveRatioToSplitByUnitCode(
                 bands, pricingUnitCode);
             BigDecimal targetRatio = ProductDefinitionCatalogUnitBandsAssembler.resolveRatioToSplitByUnitCode(
@@ -138,10 +152,11 @@ public final class OrderChargePricingAssembler {
                         MonetaryAmountSupport.MONETARY_ROUNDING);
             }
         }
-        // Cmd：售价单价/行额必须 2 位（BR-MON-001 售价侧）；禁止 6 位拆零尾巴写入收费事实
+        // Cmd：展示单价 2 位；行额禁止用该单价×全量
         BigDecimal scaledUnitPrice = MonetaryAmountSupport.scaleSaleUnitPrice(unitPrice);
-        BigDecimal totalPrice = MonetaryAmountSupport.scaleSaleLineAmount(
-            MonetaryAmountSupport.lineTotal(scaledUnitPrice, quantity));
+        BigDecimal rawLineTotal = resolvePackageAnchoredSaleLineTotal(
+            catalogPrice, productRow, quantity, unitCode, scaledUnitPrice);
+        BigDecimal totalPrice = MonetaryAmountSupport.scaleSaleLineAmount(rawLineTotal);
         item.setQuantityValue(quantity);
         item.setQuantityUnit(unitCode);
         item.setUnitPrice(scaledUnitPrice);
@@ -149,6 +164,43 @@ public final class OrderChargePricingAssembler {
         item.setBaseAmount(totalPrice);
         item.setDiscountAmount(totalPrice);
         item.setSurchargeAmount(BigDecimal.ZERO);
+    }
+
+    /**
+     * 按包装锚计算售价行额中间量（与报表进价 {@code computePurchaseLineAmount} 同构）。
+     *
+     * <p>无有效包装比且非包装操作时，退化为「已对齐开立单位的展示单价 × 数量」，
+     * 避免把拆零数量误乘包装价。</p>
+     *
+     * @param packageUnitPrice 每包装单位售价（定价行 {@code price_value}）
+     * @param productRow       产品（包装单位码、包装比）
+     * @param quantity         开立数量
+     * @param unitCode         开立单位码
+     * @param scaledUnitPrice  与开立单位对齐的 2 位展示单价（仅无无包装比退化）
+     * @return 行额中间量（6 位或已对齐乘积）；调用方再 {@code scaleSaleLineAmount}
+     */
+    private static BigDecimal resolvePackageAnchoredSaleLineTotal(
+        BigDecimal packageUnitPrice,
+        ProductDefinitionDisplayDto productRow,
+        BigDecimal quantity,
+        String unitCode,
+        BigDecimal scaledUnitPrice
+    ) {
+        // 包装单位开立：包装价 × 包装数量
+        if (PACKAGE_UNIT_RATIO_SUPPORT.isQuantityInPackageUnit(unitCode, productRow)) {
+            return MonetaryAmountSupport.lineTotal(packageUnitPrice, quantity);
+        }
+        BigDecimal packageUnitRatio = productRow.getPackageUnitRatio();
+        // 拆零开立且有包装比：整盒×盒价 + 余片×(盒价/比)，禁止先派生拆零售价再×全量
+        if (packageUnitRatio != null && packageUnitRatio.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal anchored = MonetaryAmountSupport.computeSplitQuantityLineTotal(
+                quantity, packageUnitRatio, packageUnitPrice);
+            if (anchored != null) {
+                return anchored;
+            }
+        }
+        // 无包装比：无法包装锚，退化为展示单价×数量
+        return MonetaryAmountSupport.lineTotal(scaledUnitPrice, quantity);
     }
 
     /**

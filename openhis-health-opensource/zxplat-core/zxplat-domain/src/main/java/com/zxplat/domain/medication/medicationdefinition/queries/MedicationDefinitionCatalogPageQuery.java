@@ -21,7 +21,7 @@ public class MedicationDefinitionCatalogPageQuery extends AbstractPageQuery {
     private String categoryCode;
 
     /**
-     * 重点药类型 code（可选）；仅认基药/监控/集采/抗生素；空表示不限。麻/精见 {@link #medicinePropertyCode}。
+     * 重点药类型 code（可选）；仅认基药/监控/集采/抗生素/一退两抗；空表示不限。麻/精见 {@link #medicinePropertyCode}。
      */
     private String keyDrugType;
 
@@ -45,4 +45,19 @@ public class MedicationDefinitionCatalogPageQuery extends AbstractPageQuery {
      * 医保编码模糊筛选；空表示不限。
      */
     private String ybNo;
+
+    /**
+     * 民族药类型 code 精确筛选（ZI01/ZI02/ZI03）；空表示不限。
+     */
+    private String ethnicMedicineTypeCode;
+
+    /**
+     * 操作人医务人员主键筛选（可空表示不限）；命中创建人/更新人绑定用户或停用人。
+     */
+    private Long operatorId;
+
+    /**
+     * 操作人绑定的系统用户主键（由应用层按 {@link #operatorId} 解析）；用于匹配 {@code created_by}/{@code updated_by}。
+     */
+    private Long operatorUserId;
 }

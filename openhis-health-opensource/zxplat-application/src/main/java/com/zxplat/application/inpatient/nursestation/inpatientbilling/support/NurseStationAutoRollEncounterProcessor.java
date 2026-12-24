@@ -8,7 +8,12 @@ import com.zxplat.application.inpatient.nursestation.inpatientbilling.assembler.
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.dto.AutoRollChargeLineResolved;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.dto.AutoRollEncounterProcessResult;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.dto.AutoRollLineContext;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
+import com.zxplat.domain.administration.account.service.AccountQueryService;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
+import com.zxplat.domain.share.constants.TableNameConstants;
+import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
+import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientAutoRollEncounterQueryModel;
 import com.zxplat.domain.custom.chargeitemautogen.queries.model.ChargeItemAutoGenActiveRuleQueryModel;
 import com.zxplat.domain.custom.chargeitemautogen.queries.model.ChargeItemAutoGenRuleQueryModel;
@@ -24,10 +29,15 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * IF-IP-ARG-08：单 encounter 住院滚费处理器（长期医嘱执行轨 IF-IP-EXE-02，非划价轨）。
@@ -44,6 +54,12 @@ public class NurseStationAutoRollEncounterProcessor {
     private final ServiceRequestQueryService serviceRequestQueryService;
     private final NurseStationAutoRollWriteAssembler nurseStationAutoRollWriteAssembler;
     private final NurseStationAutoRollLinePoster nurseStationAutoRollLinePoster;
+
+    /** 目录医保等级=自费的滚费行挂自费户。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
+
+    /** 读就诊个人现金自费户。 */
+    private final AccountQueryService accountQueryService;
 
     /**
      * 处理单个在院 encounter 的滚费（床位配置 + 护理分支）。
@@ -71,6 +87,15 @@ public class NurseStationAutoRollEncounterProcessor {
                 ctx.getEncounterId(),
                 ctx.getOrganizationId());
         }
+        Set<Long> ruleActivityIds = new LinkedHashSet<>();
+        // Pre：收集本就诊全部床位配置的诊疗活动主键，目录医保等级一次读取（避免逐规则读库）
+        for (ChargeItemAutoGenActiveRuleQueryModel rule : activeRules) {
+            // 空规则不贡献活动主键
+            if (rule != null) {
+                ruleActivityIds.add(rule.getTriggerSourceId());
+            }
+        }
+        Map<String, Integer> ruleChrgitmLvByKey = this.loadActivityChrgitmLvByKey(ruleActivityIds);
         // Loop：床位服务 ACTIVE 配置逐条执行长期 SR（与护理分支串行、非互斥）
         for (ChargeItemAutoGenActiveRuleQueryModel rule : activeRules) {
             if (rule == null || rule.getChargeDefinitionId() == null) {
@@ -117,7 +142,8 @@ public class NurseStationAutoRollEncounterProcessor {
                 rule.getChargeDefinitionId(),
                 rule.getQuantityValue(),
                 priceLine.getUnitCode(),
-                rule.getBusinessTime());
+                rule.getBusinessTime(),
+                ruleChrgitmLvByKey);
             // 配置计费人优先；存量空仅回落责任护士（BR-IP-ARG-019；禁止种子 admin）
             Long billingPractitionerId = rule.getBillingPractitionerId();
             if (billingPractitionerId == null) {
@@ -178,7 +204,8 @@ public class NurseStationAutoRollEncounterProcessor {
                             nursingChargeDefinitionId,
                             nursingQty,
                             nursingModel.getUnitCode(),
-                            null);
+                            null,
+                            this.loadActivityChrgitmLvByKey(Collections.singletonList(nursingModel.getActivityId())));
                         // 护理分支：时刻写死日末；计费人=责任护士（BR-IP-ARG-019）
                         if (this.postAutoRollLine(line, primaryNurseId, result)) {
                             result.setProcessedEncounter(true);
@@ -210,6 +237,60 @@ public class NurseStationAutoRollEncounterProcessor {
     }
 
     /**
+     * 批量读取滚费诊疗活动的目录医保等级（一次装载，供多条滚费行复用）。
+     *
+     * @param activityIds 滚费诊疗活动定义主键集合；空元素忽略
+     * @return 目录复合键 → 医保等级码；未维护等级的不在 Map 内
+     */
+    private Map<String, Integer> loadActivityChrgitmLvByKey(Collection<Long> activityIds) {
+        List<ProductDefinitionBatchLookup> lookups = new ArrayList<>();
+        // Pre：去空后组装活动定义目录键
+        for (Long activityId : activityIds) {
+            // 空主键无目录可读
+            if (activityId == null) {
+                continue;
+            }
+            ProductDefinitionBatchLookup lookup = new ProductDefinitionBatchLookup();
+            lookup.setProductTableName(TableNameConstants.WKF_ACTIVITY_DEFINITION);
+            lookup.setProductDefinitionId(activityId);
+            lookups.add(lookup);
+        }
+        return selfPayCatalogChargePolicy.loadChrgitmLvByProductKey(lookups);
+    }
+
+    /**
+     * 解析滚费行挂账账户：诊疗目录医保等级=自费时挂个人现金自费户（全程自费，不上传医保），否则沿用就诊默认挂账户。
+     *
+     * <p>目录等级由调用方按就诊一次批量读入，本方法仅查表；自费户仅在命中自费等级时才读。</p>
+     *
+     * @param ctx           滚费就诊上下文（含默认挂账户）
+     * @param activityId    滚费诊疗活动定义主键；可空
+     * @param chrgitmLvByKey 本就诊滚费活动的目录医保等级（复合键 → 等级码）
+     * @return 挂账账户主键
+     */
+    private Long resolveAutoRollAccountId(
+        InpatientAutoRollEncounterQueryModel ctx,
+        Long activityId,
+        Map<String, Integer> chrgitmLvByKey) {
+        // 无活动定义无法读目录等级，沿用默认挂账户
+        if (activityId == null) {
+            return ctx.getAccountId();
+        }
+        Integer chrgitmLv = chrgitmLvByKey.get(
+            ProductDefinitionKeyUtil.buildCompositeKey(TableNameConstants.WKF_ACTIVITY_DEFINITION, activityId));
+        // 目录非自费等级：保持原挂账户
+        if (!selfPayCatalogChargePolicy.isSelfPayLevel(chrgitmLv)) {
+            return ctx.getAccountId();
+        }
+        Long selfPayAccountId = accountQueryService.getSelfPayAccount(ctx.getEncounterId());
+        // 就诊无个人现金户时保持原挂账户，避免落空 account_id
+        if (selfPayAccountId == null) {
+            return ctx.getAccountId();
+        }
+        return selfPayAccountId;
+    }
+
+    /**
      * 组装滚费执行行（锚定已有长期 SR）。
      *
      * @param ctx                就诊上下文
@@ -220,6 +301,7 @@ public class NurseStationAutoRollEncounterProcessor {
      * @param quantity           数量
      * @param unitCode           单位
      * @param businessTime       配置业务时刻；空则日末（护理写死）
+     * @param chrgitmLvByKey     本就诊滚费活动的目录医保等级（复合键 → 等级码）
      * @return 执行行
      */
     private AutoRollLineContext buildExecutionLineContext(
@@ -230,12 +312,13 @@ public class NurseStationAutoRollEncounterProcessor {
         Long chargeDefinitionId,
         BigDecimal quantity,
         String unitCode,
-        LocalTime businessTime) {
+        LocalTime businessTime,
+        Map<String, Integer> chrgitmLvByKey) {
         AutoRollLineContext line = new AutoRollLineContext();
         line.setServiceRequestId(serviceRequestId);
         line.setEncounterId(ctx.getEncounterId());
         line.setPatientId(ctx.getPatientId());
-        line.setAccountId(ctx.getAccountId());
+        line.setAccountId(this.resolveAutoRollAccountId(ctx, activityId, chrgitmLvByKey));
         line.setOrganizationId(ctx.getOrganizationId());
         line.setActivityId(activityId);
         line.setChargeDefinitionId(chargeDefinitionId);

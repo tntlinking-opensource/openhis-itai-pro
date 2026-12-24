@@ -169,7 +169,7 @@ const horizontalEmptyMessage = computed(() => {
     return '';
   }
   if (!effectiveOrganizationId.value) {
-    return '请先在挂号信息中选择科室';
+    return '请先在左侧选择科室';
   }
   if (onDutyPractitioners.value.length === 0) {
     return '当日暂无出诊医师';
@@ -679,11 +679,12 @@ defineExpose({
         "
         class="register-daily-slot-panel__empty"
       >
-        请先在挂号信息中选择科室
+        请先在左侧选择科室
       </div>
 
       <div v-else-if="variant === 'horizontal'" class="register-daily-slot-panel__pick-layout">
         <div v-if="showHorizontalPlaceholder" class="register-daily-slot-panel__placeholder">
+          <strong class="register-daily-slot-panel__placeholder-title">选择号源</strong>
           <span class="register-daily-slot-panel__placeholder-text">
             {{ horizontalEmptyMessage }}
           </span>
@@ -884,24 +885,32 @@ defineExpose({
 .register-daily-slot-panel__placeholder {
   display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
   align-items: center;
   justify-content: center;
-  min-height: 120px;
+  min-height: 180px;
   padding: 24px 16px;
-  background: #fff;
-  border: 1px dashed #dce3eb;
-  border-radius: 8px;
+  background: color-mix(in srgb, var(--el-color-primary) 4%, #fff);
+  border: 1px dashed color-mix(in srgb, var(--el-color-primary) 28%, #b0b5bf);
+  border-radius: 6px;
 }
 
 .register-daily-slot-panel__placeholder--inline {
-  min-height: 56px;
+  min-height: 72px;
+}
+
+.register-daily-slot-panel__placeholder-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
 }
 
 .register-daily-slot-panel__placeholder-text {
-  max-width: 260px;
+  max-width: 280px;
   font-size: 13px;
   line-height: 1.6;
-  color: var(--el-text-color-secondary);
+  color: var(--el-text-color-regular);
   text-align: center;
 }
 

@@ -46,6 +46,18 @@ public interface TerminologyCodeSystemNameConstants {
     String MEDICINE_PROPERTIES = "medicine_properties";
 /** TerminologyCodeSystemName 共享常量：form code，值 {@code dose_form_code}。 */
     String DOSE_FORM_CODE = "dose_form_code";
+    /**
+     * 医保药品剂型（国标 {@code drug_dosform}，如 100000=片剂；4402 {@code drug_dosform} 出站）。
+     */
+    String DRUG_DOSFORM = "drug_dosform";
+    /**
+     * 医保使用频次术语名 {@code used_frqu}（平台种子多为 QD/BID 字母码，作 4402 回退）。
+     */
+    String USED_FRQU = "used_frqu";
+    /**
+     * 电子处方使用频次 {@code elep_rate_code}（数字码 11/12/…，与国标 used_frqu 同族；4402 频次优先）。
+     */
+    String ELEP_RATE_CODE = "elep_rate_code";
     /** 医保类别（药品侧 chrgitm 口径）。 */
     String MED_CHRGITM_TYPE = "med_chrgitm_type";
     /** 给药途径/用法术语。 */

@@ -44,4 +44,13 @@ public class OutpatientFeeDetailPaymentContextQueryModel {
      * 已确认医保结算的基金+个账合计（无医保时为 0）。
      */
     private BigDecimal ybFundAndAcctTotal;
+
+    /**
+     * 本笔优惠合计（读侧已解析：优先 Σ DISCOUNT 旁证，否则支付头 {@code cashier_discount_amount}）。
+     *
+     * <p>与日结 {@code BR-OP-DCL-031} 同口径。折率路径=行优惠之和；金额/抹零路径=整单抹零额
+     * （行价不改、**禁止摊行**，见 BR-OPC-029）。报表仅用于页脚/就诊块优惠合计：按 paymentId 去重加总；
+     * 禁止拆到明细行。</p>
+     */
+    private BigDecimal cashierDiscountAmount;
 }

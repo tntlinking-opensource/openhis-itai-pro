@@ -66,6 +66,12 @@ public class ClinicRegisterItemDto {
     @Schema(description = "科室名称")
     private String organizationName;
 
+    /**
+     * 活动挂号医生主键（仅 REGISTRATION_DOCTOR；改科室/医生回显）。
+     */
+    @Schema(description = "挂号医生ID")
+    private Long practitionerId;
+
     /** 医生姓名（读模型 doctor_name）。 */
     @Schema(description = "医生姓名")
     private String doctorName;
@@ -127,6 +133,14 @@ public class ClinicRegisterItemDto {
      */
     @Schema(description = "费用性质名称")
     private String contractName;
+
+    /**
+     * 医保险种码（310 职工基本医疗保险 / 390 城乡居民基本医疗保险 / 340 离休）。
+     * <p>来自就诊医保账户 {@code adm_account.insutype}，账户空时回落读卡缓存或预结算；
+     * 自费、工伤或历史空账户不返回，列表不打职工/居民标签。</p>
+     */
+    @Schema(description = "医保险种码（310 职工 / 390 居民 / 340 离休）")
+    private String insutype;
 
     /** 参保地医保区划。 */
     @Schema(description = "参保地医保区划")

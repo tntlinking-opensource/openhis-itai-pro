@@ -81,6 +81,10 @@ public class EditMedicationDefinitionCommand
         private String dosageInstruction;
         /** 医保编码。 */
         private String ybNo;
+        /**
+         * 民族药类型 code（ZI01/ZI02/ZI03；可空）。
+         */
+        private String ethnicMedicineTypeCode;
         /** 医保对码。 */
         private Boolean ybMatchFlag;
         /** 医保等级。 */
@@ -129,6 +133,8 @@ public class EditMedicationDefinitionCommand
         private Boolean nationalMonitorFlag;
         /** 业务标识：是否集采药品（勾选=是）。 */
         private Boolean centralPurchaseFlag;
+        /** 业务标识：是否一退两抗（勾选=是）。 */
+        private Boolean oneRetreatTwoAntiFlag;
         /** 业务标识：是否需皮试。 */
         private Boolean skinTestFlag;
         /** 业务标识：是否注射剂。 */
@@ -143,6 +149,10 @@ public class EditMedicationDefinitionCommand
         private Boolean restrictedFlag;
         /** 业务标识：是否抗生素。 */
         private Boolean antibioticFlag;
+        /**
+         * 默认加价倍率（进货/期初同意用）；空或 1 表示不加价。
+         */
+        private java.math.BigDecimal defaultMarkupRate;
         /** 业务标识：是否处方药。 */
         private Boolean rxFlag;
         /** 药品69码。 */

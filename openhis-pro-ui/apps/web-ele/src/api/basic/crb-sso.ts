@@ -12,8 +12,8 @@ export interface CrbSsoContext {
   clientBaseUrl?: string;
 }
 
-const SITE =
-  String(import.meta.env.VITE_ZXPLAT_PROJECT ?? 'H22010402403').trim() || 'H22010402403';
+/** 须由院点构建注入 VITE_ZXPLAT_PROJECT；产品默认不写死定点码 */
+const SITE = String(import.meta.env.VITE_ZXPLAT_PROJECT ?? '').trim();
 const BASE = `/${SITE.toLowerCase()}CrbSso`;
 
 /**

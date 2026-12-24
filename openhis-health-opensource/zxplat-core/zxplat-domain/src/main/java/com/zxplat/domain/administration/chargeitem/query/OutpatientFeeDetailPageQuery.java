@@ -14,6 +14,8 @@ import lombok.Setter;
 
 import java.time.LocalDateTime;
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -39,15 +41,43 @@ public class OutpatientFeeDetailPageQuery extends AbstractPageQuery {
     /** 结算业务窗止（闭区间，本地时刻；含时分秒）。 */
     private LocalDateTime billDateTo;
 
-    /** 挂号科室（Encounter.organization_id；遗留筛选项，报表中心改用 {@link #requestingOrgId}）。 */
+    /** 挂号科室（Encounter.organization_id；遗留筛选项，报表中心改用 {@link #requestingOrgIds}）。 */
     private Long registrationDepartmentId;
 
     /**
-     * 开立科室（账单 {@code ChargeItem.requesting_org_id} / 对应 req 开立科室）。
+     * 开立科室单选（遗留；报表中心请用 {@link #requestingOrgIds}）。
      *
-     * <p>报表中心费用明细 / 工作量等统一按本字段筛选；与就诊挂号科室不是同一概念。</p>
+     * <p>{@link #resolveRequestingOrgIdsForFilter()} 在多选为空时回落本字段。</p>
      */
     private Long requestingOrgId;
+
+    /**
+     * 开立科室多选（账单 {@code ChargeItem.requesting_org_id}）。
+     *
+     * <p>空/null 表示不按开立科室收窄；与就诊挂号科室不是同一概念。</p>
+     */
+    private List<Long> requestingOrgIds;
+
+    /**
+     * 解析开立科室过滤集合：优先 {@link #requestingOrgIds}，否则回落单选 {@link #requestingOrgId}。
+     *
+     * @return 非空则须 {@code requesting_org_id IN}；空集合表示不过滤
+     */
+    public List<Long> resolveRequestingOrgIdsForFilter() {
+        LinkedHashSet<Long> out = new LinkedHashSet<>();
+        if (this.requestingOrgIds != null) {
+            for (Long orgId : this.requestingOrgIds) {
+                if (orgId != null) {
+                    out.add(orgId);
+                }
+            }
+        }
+        // 多选未填时回落遗留单选，兼容旧客户端
+        if (out.isEmpty() && this.requestingOrgId != null) {
+            out.add(this.requestingOrgId);
+        }
+        return new ArrayList<>(out);
+    }
 
     /** 费用大类多选（{@link com.zxplat.domain.share.constants.OutpatientFeeDetailConstants}）。 */
     private List<String> feeCategoryCodes;
@@ -161,9 +191,23 @@ public class OutpatientFeeDetailPageQuery extends AbstractPageQuery {
     private BigDecimal resolvedSaleAmountTotal;
 
     /**
+     * 页脚优惠合计（住院 ChargeItem 轴页脚：由日窗 Payment 已解析优惠写入；非空则 AppService 直接采用）。
+     *
+     * <p>与 {@link #resolvedSaleAmountTotal} 配对：pageScope 仅装本页链路时，禁止用本页 links 冒充全窗优惠。</p>
+     */
+    private BigDecimal resolvedDiscountAmountTotal;
+
+    /**
      * 硬筛选后命中的 chargeItem 主键全集（非仅本页）；供页脚历史进价批量解析。
      *
      * <p>无硬筛时可空：页脚进价改为按 {@link #resolvedFeeDetailMatchedEncounterIds} 日窗 IN 装载。</p>
      */
     private List<Long> resolvedFeeDetailMatchedChargeItemIds;
+
+    /**
+     * 住院反结源收费主键（日窗 {@code INPATIENT_CLINIC+REFUNDED} 快照）。
+     *
+     * <p>供页脚 SQL SUM / 汇总剔除仍为 SETTLED 的反结源，避免同日再结翻倍；空表示窗内无反结。</p>
+     */
+    private List<Long> inpatientReverseSettledSourceChargeItemIds;
 }

@@ -115,9 +115,65 @@ public class DeviceDefinitionQueryService {
      */
     public Page<DeviceDefinition> pageDeviceDefinition(
         int pageNum, int pageSize, String searchKey, String categoryCode, String typeCode, String statusEnum) {
+        return this.pageDeviceDefinition(pageNum, pageSize, searchKey, categoryCode, typeCode, statusEnum, null, null);
+    }
+
+    /**
+     * 分页查询器材定义（可选关键字、分类、种类、发布状态、医保对码与医保编码；未删除记录）。
+     *
+     * @param pageNum      页码（0-based）
+     * @param pageSize     每页大小
+     * @param searchKey    综合关键字，空白则不作为条件
+     * @param categoryCode 分类编码，空白则不作为条件
+     * @param typeCode     耗材种类编码（{@code device_type_code}），空白则不作为条件
+     * @param statusEnum   发布状态（{@code ACTIVE}/{@code INACTIVE}）；空白则不作为条件
+     * @param ybMatchFlag  医保对码；{@code null} 不限，{@code true} 已对码，{@code false} 未对码（含空）
+     * @param ybNo         医保编码模糊；空白则不作为条件
+     * @return 分页结果（固定按业务号倒序，避免无排序时编辑后行位跳动）
+     */
+    public Page<DeviceDefinition> pageDeviceDefinition(
+        int pageNum,
+        int pageSize,
+        String searchKey,
+        String categoryCode,
+        String typeCode,
+        String statusEnum,
+        Boolean ybMatchFlag,
+        String ybNo) {
+        return this.pageDeviceDefinition(
+            pageNum, pageSize, searchKey, categoryCode, typeCode, statusEnum, ybMatchFlag, ybNo, null, null);
+    }
+
+    /**
+     * 分页查询器材定义（含操作人筛选：创建/更新用户或停用医务人员）。
+     *
+     * @param pageNum          页码（0-based）
+     * @param pageSize         每页大小
+     * @param searchKey        综合关键字，空白则不作为条件
+     * @param categoryCode     分类编码，空白则不作为条件
+     * @param typeCode         耗材种类编码（{@code device_type_code}），空白则不作为条件
+     * @param statusEnum       发布状态（{@code ACTIVE}/{@code INACTIVE}）；空白则不作为条件
+     * @param ybMatchFlag      医保对码；{@code null} 不限
+     * @param ybNo             医保编码模糊；空白则不作为条件
+     * @param operatorId       停用人医务人员主键；可空
+     * @param operatorUserId   操作人绑定系统用户主键；可空（匹配 created_by/updated_by）
+     * @return 分页结果（固定按业务号倒序）
+     */
+    public Page<DeviceDefinition> pageDeviceDefinition(
+        int pageNum,
+        int pageSize,
+        String searchKey,
+        String categoryCode,
+        String typeCode,
+        String statusEnum,
+        Boolean ybMatchFlag,
+        String ybNo,
+        Long operatorId,
+        Long operatorUserId) {
         String sk = trimToEmpty(searchKey);
         String cc = trimToEmpty(categoryCode);
         String tc = trimToEmpty(typeCode);
+        String yb = trimToEmpty(ybNo);
         String normalizedStatus = this.normalizePublicationStatusFilter(statusEnum);
         // 目录列表固定按 busNo 倒序，与药品/诊疗目录维护页一致；有关键字时改由 Spec 写「精确优先 + busNo」
         Pageable pageable;
@@ -126,7 +182,9 @@ public class DeviceDefinitionQueryService {
         } else {
             pageable = PageRequest.of(pageNum, pageSize);
         }
-        if (sk.isEmpty() && cc.isEmpty() && tc.isEmpty() && normalizedStatus == null) {
+        if (sk.isEmpty() && cc.isEmpty() && tc.isEmpty() && normalizedStatus == null
+            && ybMatchFlag == null && yb.isEmpty()
+            && operatorId == null && operatorUserId == null) {
             Specification<DeviceDefinition> catalogPage = (root, query, cb) ->
                 DeviceDefinitionQueryService.notDeletedPredicate(root, cb);
             return repository.findAll(catalogPage, pageable);
@@ -142,6 +200,26 @@ public class DeviceDefinitionQueryService {
             }
             if (normalizedStatus != null) {
                 ands.add(cb.equal(root.get(FieldNameConstants.STATUS_ENUM), normalizedStatus));
+            }
+            // 医保对码：null 不限；true=已对码；false=未对码（含 flag 为空）
+            if (ybMatchFlag != null) {
+                if (Boolean.TRUE.equals(ybMatchFlag)) {
+                    ands.add(cb.equal(root.get(FieldNameConstants.YB_MATCH_FLAG), Boolean.TRUE));
+                } else {
+                    ands.add(cb.or(
+                        cb.isNull(root.get(FieldNameConstants.YB_MATCH_FLAG)),
+                        cb.equal(root.get(FieldNameConstants.YB_MATCH_FLAG), Boolean.FALSE)));
+                }
+            }
+            // 医保编码模糊：空不限
+            if (!yb.isEmpty()) {
+                String ybLike = SearchCodeUtil.toCaseInsensitiveLikePattern(yb);
+                ands.add(cb.like(cb.lower(root.get(FieldNameConstants.YB_NO)), ybLike));
+            }
+            // 操作人：创建/更新（用户主键）或停用（医务人员主键）任一命中
+            Predicate operatorPredicate = this.buildOperatorPredicate(root, cb, operatorId, operatorUserId);
+            if (operatorPredicate != null) {
+                ands.add(operatorPredicate);
             }
             if (!sk.isEmpty()) {
                 String likeIc = SearchCodeUtil.toCaseInsensitiveLikePattern(sk);
@@ -174,6 +252,34 @@ public class DeviceDefinitionQueryService {
             return cb.and(ands.toArray(Predicate[]::new));
         };
         return repository.findAll(spec, pageable);
+    }
+
+    /**
+     * 操作人筛选谓词：命中创建人/更新人（用户主键）或停用人（医务人员主键）。
+     *
+     * @param root           器材定义 root
+     * @param cb             CriteriaBuilder
+     * @param operatorId     停用人医务人员主键；可空
+     * @param operatorUserId 绑定系统用户主键；可空
+     * @return 谓词；二者皆空时 null
+     */
+    private Predicate buildOperatorPredicate(
+        Root<DeviceDefinition> root,
+        CriteriaBuilder cb,
+        Long operatorId,
+        Long operatorUserId) {
+        List<Predicate> parts = new ArrayList<>();
+        if (operatorUserId != null) {
+            parts.add(cb.equal(root.get("createdBy"), operatorUserId));
+            parts.add(cb.equal(root.get("updatedBy"), operatorUserId));
+        }
+        if (operatorId != null) {
+            parts.add(cb.equal(root.get("stoppedBy"), operatorId));
+        }
+        if (parts.isEmpty()) {
+            return null;
+        }
+        return cb.or(parts.toArray(Predicate[]::new));
     }
 
     /**

@@ -68,7 +68,10 @@ export function buildAdviceDrugItemSeedFromListRow(
   const nameMatch = content.match(/^(.*?)【/);
   const specMatch = content.match(/【(.*?)】/);
 
-  const contractId = String(row.contractId ?? '').trim() || undefined;
+  // 复用为新开：费用性质跟本次就诊默认，不沿用历史医保/自费合同（否则自费就诊会带上历史医保合同导致签发/事审失败）
+  const contractId = options?.reuseAsNew
+    ? undefined
+    : String(row.contractId ?? '').trim() || undefined;
 
   return {
     orderType: (row.type.split('/')[0] || '').trim(),
@@ -78,8 +81,8 @@ export function buildAdviceDrugItemSeedFromListRow(
     selectedDrugSpec: spec || specMatch?.[1] || '',
     diagnosis: options?.reuseAsNew ? '' : diagnosis,
     encounterDiagnosisIds,
-    // 列表合同主键回填编辑卡；展示名由 createAdviceDrugItem 按下拉解析
-    contractId,
+    // 列表合同主键回填编辑卡；reuseAsNew 时省略，由 createAdviceDrugItem 取本次默认
+    ...(contractId ? { contractId } : {}),
     skinTest: row.skinTestFlag === true,
     injectFlag: row.injectionFlag === true,
     frequency: String(row.rateCode ?? '').trim(),

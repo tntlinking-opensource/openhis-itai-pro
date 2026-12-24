@@ -4,7 +4,7 @@
  * <p>产品口径（签发时带出）：暂存（IF-DOR-14）只落主医嘱；点签发前对本次待签草稿
  * 统一解析绑定、弹窗确认（可改量/删行，诊疗与耗材同权）、落派生后再扩 signTargets 签发。
  * 去重：合管耗材同批同设备同组一份；采血费同批跨设备/跨组只一份且独立 ServiceRequest（不挂 based_on）；
- * 用法绑定诊疗（如输液费）同用法同目标跨组只带一份；用法绑定耗材按药嘱组各带一份
+ * 已签发不挡下次签发；用法绑定诊疗（如输液费）同用法同目标跨组只带一份；用法绑定耗材按药嘱组各带一份
  * （同组内同目标去重；弹窗数量=模板量×组数，落库时按组拆成多行）；已存在 based_on 派生不重复带。</p>
  */
 import type { AdviceDraftBindDialogRow } from './advice-draft-bind.types';
@@ -18,7 +18,7 @@ import type {
   SaveDoctorStationAdviceDraftBatchResponse,
 } from '#/api/doctor-station/advice.types';
 
-import { BUILT_IN_ACTIVITY_NAME_BLOOD_COLLECTION } from '#/constants/domain/built-in-activity-definition';
+import { BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION } from '#/constants/domain/built-in-activity-definition';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
@@ -304,32 +304,31 @@ function listRowMatchesBindTarget(
   return defId === targetId && pt === targetTable;
 }
 
-/** 合管采血费绑定项（名称精确匹配内置「采血费」；落库为独立 SR） */
+/** 合管采血费绑定项（按保留 bus_no；落库为独立 SR） */
 export function isBloodCollectionFeeBindItem(
   item: Pick<
     DoctorStationAdviceDraftBindItemDto,
-    'targetItemName' | 'targetProductTableName'
+    'targetItemBusNo' | 'targetItemName' | 'targetProductTableName'
   >,
 ): boolean {
   const targetTable = String(item.targetProductTableName ?? '').trim();
   if (targetTable !== ACTIVITY_DEFINITION_TABLE) {
     return false;
   }
-  return String(item.targetItemName ?? '').trim() === BUILT_IN_ACTIVITY_NAME_BLOOD_COLLECTION;
+  return (
+    String(item.targetItemBusNo ?? '').trim() === BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION
+  );
 }
 
-/** 医嘱列表行是否为采血费（按展示名精确匹配） */
+/** 医嘱列表行是否为采血费（按 productBusNo） */
 export function isBloodCollectionFeeAdviceRow(row: AdviceRowLike): boolean {
   if (!isServiceAdviceRow(row)) {
     return false;
   }
-  const name = String(
-    ('content' in row ? row.content : undefined) ??
-      ('contentSummary' in row ? row.contentSummary : undefined) ??
-      ('adviceDisplayName' in row ? row.adviceDisplayName : undefined) ??
-      '',
+  const busNo = String(
+    ('productBusNo' in row ? (row as { productBusNo?: string }).productBusNo : undefined) ?? '',
   ).trim();
-  return name === BUILT_IN_ACTIVITY_NAME_BLOOD_COLLECTION;
+  return busNo === BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION;
 }
 
 /** 生成绑定去重键：采血费全批一份；合管耗材按设备+组；用法诊疗跨组一份；用法耗材按组；其余目标+锚点 */
@@ -615,8 +614,8 @@ function resolvePersistQuantityPerBindItem(
 }
 
 /**
- * 待签发列表中是否已有同规则派生行（手动开立同名项不算重复；已签发不参与）。
- * 采血费按目标全局判重；USAGE 诊疗跨组一份、耗材按组一份；其余按 SR/MR 锚点。
+ * 待签发列表中是否已有同规则派生行（手动开立同名项不算重复；默认可签发不参与）。
+ * 采血费按目标全局判重（院点含本诊已签发）；USAGE 诊疗跨组一份、耗材按组一份；其余按 SR/MR 锚点。
  */
 function bindItemAlreadyExistsInAdviceList(
   item: DoctorStationAdviceDraftBindItemDto,
@@ -631,15 +630,22 @@ function bindItemAlreadyExistsInAdviceList(
     return false;
   }
 
-  // 采血费独立 SR：待签发池内同目标只保留一份
+  // 采血费：同批待签发已有则不再带；院点另含本诊已签发（一次就诊一份）；其它院点已签发不挡下次
   if (isBloodCollectionFeeBindItem(item)) {
+    // 产品口径：已签发不挡下次签发（院点若需「就诊只带一次」用 override 改本文件）
     return existingRows.some((row) => {
       if (!rowEligibleForBindExistenceDedupe(row)) {
         return false;
       }
-      return (
-        listRowMatchesBindTarget(row, targetId, targetTable) || isBloodCollectionFeeAdviceRow(row)
-      );
+      if (isBloodCollectionFeeAdviceRow(row)) {
+        return true;
+      }
+      if (listRowMatchesBindTarget(row, targetId, targetTable)) {
+        return true;
+      }
+      // 列表偶发缺 productTableName/productBusNo：同 activity 的诊疗草稿仍算已有
+      const defId = String(row.productDefinitionId ?? '').trim();
+      return defId === targetId && isServiceAdviceRow(row);
     });
   }
 
@@ -1106,7 +1112,8 @@ function buildBindDerivedDraftLinesFromDialogRows(
       if (!independentBloodFee && !basedOnRequestId) {
         continue;
       }
-      if (bindItemAlreadyExists(item, basedOnRequestId, existingRows, lines)) {
+      // 本批已组装的派生行也参与判重（防弹窗多行采血费连落）
+      if (bindItemAlreadyExists(item, basedOnRequestId, existingRows, [...lines, ...derived])) {
         continue;
       }
       const sortNumber = resolveBindTriggerLineSortNumber(item, lines);
@@ -1245,7 +1252,7 @@ async function saveAdviceDraftBatchWithConfirmedBindRows(
   };
   const okResponse = (): SaveDoctorStationAdviceDraftBatchResponse => ({
     success: true,
-    message: 'OK',
+    message: '',
   });
 
   if (confirmedDialogRows.length === 0) {
@@ -1373,7 +1380,7 @@ export async function saveAdviceDraftBatchWithBindResolution(
   };
   const skipPrimarySave = (): SaveDoctorStationAdviceDraftBatchResponse => ({
     success: true,
-    message: 'OK',
+    message: '',
   });
 
   // 无药品/诊疗触发行时不解析绑定
@@ -1632,7 +1639,7 @@ export async function resolveAndPersistAdviceDraftBindsAtSign(params: {
   );
   // 本批待签均来自组套：不调 IF-DOR-23，仅签组套内已开内容
   if (bindLines.length === 0) {
-    return { success: true, message: 'OK' };
+    return { success: true, message: '' };
   }
   return saveAdviceDraftBindLinesAfterPrimaryPersisted({
     encounterId: params.encounterId,

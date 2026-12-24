@@ -4,7 +4,9 @@
  */
 package com.zxplat.plugin.chs.bridge.notice;
 
+import com.zxplat.plugin.chs.domain.notice.model.DisableHisProductsResult;
 import com.zxplat.plugin.chs.domain.notice.model.HisMappedProduct;
+import com.zxplat.plugin.chs.domain.notice.model.HisProductDisableResult;
 import com.zxplat.plugin.chs.domain.notice.model.HisProductLvChange;
 import com.zxplat.plugin.chs.domain.notice.port.CatalogNoticeHisProductPort;
 import com.zxplat.plugin.chs.domain.share.enums.ListType;
@@ -24,9 +26,11 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -210,6 +214,191 @@ public class CatalogNoticeHisProductPortImpl implements CatalogNoticeHisProductP
         appendDevices(products);
         fillSalePrices(products);
         return products;
+    }
+
+    @Override
+    public DisableHisProductsResult disableActiveProductsByBusNos(
+            Collection<String> busNos, Long operatorId) {
+        DisableHisProductsResult aggregate = new DisableHisProductsResult();
+        if (busNos == null || busNos.isEmpty()) {
+            return aggregate;
+        }
+        String active = PublicationStatus.ACTIVE.getCode();
+        String inactive = PublicationStatus.INACTIVE.getCode();
+        for (String raw : busNos) {
+            String busNo = normalizeBusNo(raw);
+            if (busNo == null) {
+                continue;
+            }
+            HisProductDisableResult item = disableByBusNo(busNo, operatorId, active, inactive);
+            aggregate.getItems().add(item);
+            switch (item.getOutcome()) {
+                case "DISABLED" -> aggregate.setDisabledCount(aggregate.getDisabledCount() + 1);
+                case "NOT_FOUND" -> aggregate.setNotFoundCount(aggregate.getNotFoundCount() + 1);
+                case "ALREADY_INACTIVE" -> aggregate.setAlreadyInactiveCount(
+                    aggregate.getAlreadyInactiveCount() + 1);
+                default -> { }
+            }
+        }
+        return aggregate;
+    }
+
+    private HisProductDisableResult disableByBusNo(
+            String busNo, Long operatorId, String activeCode, String inactiveCode) {
+        HisProductDisableResult item = new HisProductDisableResult();
+        item.setBusNo(busNo);
+        Optional<ActivityDefinition> activity = findActivityByBusNo(busNo);
+        if (activity.isPresent()) {
+            return applyDisableOnActivity(activity.get(), item, operatorId, activeCode, inactiveCode);
+        }
+        Optional<MedicationDefinition> medication = findMedicationByBusNo(busNo);
+        if (medication.isPresent()) {
+            return applyDisableOnMedication(medication.get(), item, operatorId, activeCode, inactiveCode);
+        }
+        Optional<DeviceDefinition> device = findDeviceByBusNo(busNo);
+        if (device.isPresent()) {
+            return applyDisableOnDevice(device.get(), item, operatorId, activeCode, inactiveCode);
+        }
+        item.setOutcome("NOT_FOUND");
+        item.setMessage("未找到院内项目编码");
+        return item;
+    }
+
+    private HisProductDisableResult applyDisableOnActivity(
+            ActivityDefinition row,
+            HisProductDisableResult item,
+            Long operatorId,
+            String activeCode,
+            String inactiveCode) {
+        item.setProductTable(TableNameConstants.WKF_ACTIVITY_DEFINITION);
+        item.setProductId(row.getId());
+        item.setProductName(row.getName());
+        if (inactiveCode.equals(row.getStatusEnum())) {
+            item.setOutcome("ALREADY_INACTIVE");
+            item.setMessage("已停用");
+            return item;
+        }
+        if (!activeCode.equals(row.getStatusEnum())) {
+            item.setOutcome("SKIPPED");
+            item.setMessage("非启用状态，未处理");
+            return item;
+        }
+        try {
+            row.retire(operatorId);
+            activityDefinitionRepository.save(row);
+            item.setOutcome("DISABLED");
+            item.setMessage("已停用");
+        } catch (RuntimeException ex) {
+            item.setOutcome("SKIPPED");
+            item.setMessage(ex.getMessage());
+        }
+        return item;
+    }
+
+    private HisProductDisableResult applyDisableOnMedication(
+            MedicationDefinition row,
+            HisProductDisableResult item,
+            Long operatorId,
+            String activeCode,
+            String inactiveCode) {
+        item.setProductTable(TableNameConstants.MED_MEDICATION_DEFINITION);
+        item.setProductId(row.getId());
+        item.setProductName(row.getName());
+        if (inactiveCode.equals(row.getStatusEnum())) {
+            item.setOutcome("ALREADY_INACTIVE");
+            item.setMessage("已停用");
+            return item;
+        }
+        if (!activeCode.equals(row.getStatusEnum())) {
+            item.setOutcome("SKIPPED");
+            item.setMessage("非启用状态，未处理");
+            return item;
+        }
+        try {
+            row.retire(operatorId);
+            medicationDefinitionRepository.save(row);
+            item.setOutcome("DISABLED");
+            item.setMessage("已停用");
+        } catch (RuntimeException ex) {
+            item.setOutcome("SKIPPED");
+            item.setMessage(ex.getMessage());
+        }
+        return item;
+    }
+
+    private HisProductDisableResult applyDisableOnDevice(
+            DeviceDefinition row,
+            HisProductDisableResult item,
+            Long operatorId,
+            String activeCode,
+            String inactiveCode) {
+        item.setProductTable(TableNameConstants.ADM_DEVICE_DEFINITION);
+        item.setProductId(row.getId());
+        item.setProductName(row.getName());
+        if (inactiveCode.equals(row.getStatusEnum())) {
+            item.setOutcome("ALREADY_INACTIVE");
+            item.setMessage("已停用");
+            return item;
+        }
+        if (!activeCode.equals(row.getStatusEnum())) {
+            item.setOutcome("SKIPPED");
+            item.setMessage("非启用状态，未处理");
+            return item;
+        }
+        try {
+            row.retire(operatorId);
+            deviceDefinitionRepository.save(row);
+            item.setOutcome("DISABLED");
+            item.setMessage("已停用");
+        } catch (RuntimeException ex) {
+            item.setOutcome("SKIPPED");
+            item.setMessage(ex.getMessage());
+        }
+        return item;
+    }
+
+    private Optional<ActivityDefinition> findActivityByBusNo(String busNo) {
+        Specification<ActivityDefinition> spec = (root, cq, cb) -> cb.and(
+            cb.isFalse(root.get("isDeleted")),
+            cb.equal(root.get("busNo"), busNo));
+        List<ActivityDefinition> rows = activityDefinitionRepository.findAll(spec);
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(rows.get(0));
+    }
+
+    private Optional<MedicationDefinition> findMedicationByBusNo(String busNo) {
+        Specification<MedicationDefinition> spec = (root, cq, cb) -> cb.and(
+            cb.isFalse(root.get("isDeleted")),
+            cb.equal(root.get("busNo"), busNo));
+        List<MedicationDefinition> rows = medicationDefinitionRepository.findAll(spec);
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(rows.get(0));
+    }
+
+    private Optional<DeviceDefinition> findDeviceByBusNo(String busNo) {
+        Specification<DeviceDefinition> spec = (root, cq, cb) -> cb.and(
+            cb.isFalse(root.get("isDeleted")),
+            cb.equal(root.get("busNo"), busNo));
+        List<DeviceDefinition> rows = deviceDefinitionRepository.findAll(spec);
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(rows.get(0));
+    }
+
+    private static String normalizeBusNo(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        return trimmed;
     }
 
     private void appendActivities(List<HisMappedProduct> products) {

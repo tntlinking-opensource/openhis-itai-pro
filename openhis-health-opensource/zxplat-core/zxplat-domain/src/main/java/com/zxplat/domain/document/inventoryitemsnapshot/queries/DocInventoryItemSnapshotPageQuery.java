@@ -28,6 +28,9 @@ public class DocInventoryItemSnapshotPageQuery {
     /** 库房主键多选。 */
     private List<Long> warehouseIds;
 
+    /** 货位主键单选；空则该维不过滤。 */
+    private Long locationStoreId;
+
     /** 供应商主键多选。 */
     private List<Long> supplierIds;
 

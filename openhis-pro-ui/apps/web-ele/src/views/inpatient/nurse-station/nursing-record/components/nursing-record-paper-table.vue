@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { NursingRecordPaperHeader, NursingRecordViewRow } from './nursing-record.types';
 
-import { nextTick, onMounted, watch } from 'vue';
+import { nextTick, onMounted, ref, watch } from 'vue';
 
 import { usePaperSheetFullscreen } from '../../composables/use-paper-sheet-fullscreen';
 import {
@@ -138,6 +138,15 @@ onMounted(() => {
     syncAllObservationTextareaHeights();
   });
 });
+
+const printRootRef = ref<HTMLElement | null>(null);
+
+/** 浏览器打印用纸面根节点。 */
+function getPrintRoot(): HTMLElement | null {
+  return printRootRef.value;
+}
+
+defineExpose({ getPrintRoot });
 </script>
 
 <template>
@@ -167,7 +176,7 @@ onMounted(() => {
       <div class="paper-record__viewport is-fluid">
         <div class="paper-record__stage">
           <div class="paper-record__shell">
-            <div class="paper-record__sheet is-fluid">
+            <div ref="printRootRef" class="paper-record__sheet is-fluid">
               <div class="paper-record__doc-head">
                 <header class="sheet-title">护 理 记 录 单</header>
 
@@ -520,13 +529,15 @@ onMounted(() => {
 }
 
 .paper-record__stage {
-  width: fit-content;
+  width: 100%;
+  max-width: 194mm;
   margin: 0 auto;
 }
 
 .paper-record.is-fullscreen .paper-record__stage {
   width: 100%;
-  margin: 0;
+  max-width: 194mm;
+  margin: 0 auto;
 }
 
 .paper-record__shell {
@@ -546,8 +557,10 @@ onMounted(() => {
 
 .paper-record__sheet.is-fluid {
   width: 100%;
+  max-width: 194mm;
   min-height: 100%;
-  padding: 12px;
+  padding: 8px;
+  box-sizing: border-box;
 }
 
 /* 单据抬头 + 表格 thead：与体温单 head-label / sheet-head-grid 同字体（非宋体） */

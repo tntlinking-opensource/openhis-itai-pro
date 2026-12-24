@@ -65,7 +65,8 @@ import java.util.Set;
  *   <li>{@link ProductDefinitionQueryService}：具体药品/耗材定义名称批量 enrich（只取品名，不预热选品全套术语）</li>
  * </ul>
  *
- * <p>分类门禁：左树开立科室仅门诊/住院；护士站、医技、财务、药房等不得作配置锚点（对齐执行科室 WH-EXE001）。</p>
+ * <p>分类门禁：左树开立科室允许门诊/住院/<strong>护士站</strong>；医技、财务、药房等不得作配置锚点。
+ * 护士站可配本科耗材房（为后续划价跟登录护士站取房预留；本期护士划价键仍可跟就诊住院科室）。</p>
  *
  * <p>接入方式：由 {@code AppServiceControllerRegistrar} 注册为
  * {@code POST /api/app/serviceLocationTemplate/{methodName}}；不另写 RestController。</p>
@@ -75,10 +76,11 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class ServiceLocationTemplateAppService {
 
-    /** 开立科室允许的机构分类：门诊、住院。护士站、医技、财务等不得作左树锚点。 */
+    /** 开立科室允许的机构分类：门诊、住院、护士站。医技、财务、药房等不得作左树锚点。 */
     private static final Set<OrganizationClassification> ORDERING_DEPARTMENT_CLASSES = Set.of(
         OrganizationClassification.CLINIC,
-        OrganizationClassification.INPATIENT);
+        OrganizationClassification.INPATIENT,
+        OrganizationClassification.NS);
 
     /** 取药规则读侧。 */
     private final ServiceLocationTemplateQueryService serviceLocationTemplateQueryService;
@@ -104,7 +106,7 @@ public class ServiceLocationTemplateAppService {
      */
     public ServiceLocationTemplateInitDto init() {
         // Gate：只读页初始化，不写库
-        // Pre：开立科室树仅门诊/住院（上级节点保留以便成树）；装配药房/药库与分类/用法下拉
+        // Pre：开立科室树含门诊/住院/护士站（上级节点保留以便成树）；装配药房/药库与分类/用法下拉
         // Asm：映射页初始化响应
         ServiceLocationTemplateInitDto dto = new ServiceLocationTemplateInitDto();
         dto.setOrganizationOptions(this.buildOrganizationOptions());
@@ -131,7 +133,7 @@ public class ServiceLocationTemplateAppService {
      *
      * @param request 须含 {@code organizationId}
      * @return 规则 DTO 列表；无规则时返回空列表
-     * @throws BusinessException 开立科室不存在或非门诊/住院科室时
+     * @throws BusinessException 开立科室不存在或不在门诊/住院/护士站白名单时
      */
     public List<ServiceLocationTemplateDto> listByOrganization(ListServiceLocationTemplateByOrganizationRequest request) {
         // Gate：开立科室非空且须存在
@@ -143,7 +145,7 @@ public class ServiceLocationTemplateAppService {
         if (organization == null) {
             throw new BusinessException(ErrorCodeConstants.SERVICE_LOCATION_TEMPLATE_INVALID_ARGUMENT, "开立科室不存在");
         }
-        // Gate：左侧只服务门诊、住院科室；其它分类即使库里有历史规则也不在本页列出
+        // Gate：左侧只服务门诊/住院/护士站；其它分类即使库里有历史规则也不在本页列出
         this.assertOrderingDepartment(organization);
         // Pre：拉取该科室全部有效规则
         List<ServiceLocationTemplateQueryModel> rows =
@@ -188,7 +190,7 @@ public class ServiceLocationTemplateAppService {
         if (organization == null) {
             throw new BusinessException(ErrorCodeConstants.SERVICE_LOCATION_TEMPLATE_INVALID_ARGUMENT, "开立科室不存在");
         }
-        // 保存锚点同样只允许门诊/住院，防止绕过左树直接提交护士站等
+        // 保存锚点同样只允许门诊/住院/护士站，防止绕过左树直接提交医技/财务等
         this.assertOrderingDepartment(organization);
         Set<Long> validLocationIds = this.loadValidPharmacyWarehouseLocationIds();
         Map<String, String> medicationCategoryLabels =
@@ -430,7 +432,7 @@ public class ServiceLocationTemplateAppService {
     }
 
     /**
-     * 将机构列表组装为左侧开立科室树：仅门诊、住院科室，医院等上级保留以便挂树。
+     * 将机构列表组装为左侧开立科室树：门诊/住院/护士站，医院等上级保留以便挂树。
      *
      * @return 科室树根选项
      */
@@ -439,7 +441,7 @@ public class ServiceLocationTemplateAppService {
         if (organizations == null || organizations.isEmpty()) {
             return Collections.emptyList();
         }
-        // 左侧只保留门诊、住院科室；医院等上级留下，否则树挂不上
+        // 左侧保留门诊/住院/护士站；医院等上级留下，否则树挂不上
         organizations = this.retainOrderingDepartmentTree(organizations);
         if (organizations.isEmpty()) {
             return Collections.emptyList();
@@ -469,7 +471,7 @@ public class ServiceLocationTemplateAppService {
     }
 
     /**
-     * 开立科室树裁剪：保留门诊/住院科室，以及能把它们挂起来的医院/上级节点。
+     * 开立科室树裁剪：保留门诊/住院/护士站，以及能把它们挂起来的医院/上级节点。
      *
      * @param organizations 全量机构树平铺
      * @return 裁剪后的平铺列表；无命中科室时为空列表
@@ -486,9 +488,9 @@ public class ServiceLocationTemplateAppService {
             byId.put(organization.getId(), organization);
         }
         LinkedHashSet<Long> keepIds = new LinkedHashSet<>();
-        // 先收门诊/住院叶科室
+        // 先收门诊/住院/护士站叶科室
         for (Organization organization : byId.values()) {
-            // 只收门诊、住院科室；医院根靠下面补祖先
+            // 只收白名单分类科室；医院根靠下面补祖先
             if (this.isOrderingDepartment(organization)) {
                 keepIds.add(organization.getId());
             }
@@ -558,7 +560,7 @@ public class ServiceLocationTemplateAppService {
     }
 
     /**
-     * 开立锚点：科室节点且分类为门诊或住院。
+     * 开立锚点：科室节点且分类为门诊、住院或护士站。
      *
      * @param organization 机构节点
      * @return 可作为取药规则左树锚点时为 true
@@ -574,16 +576,16 @@ public class ServiceLocationTemplateAppService {
     }
 
     /**
-     * 开立科室只允许门诊、住院分类的科室节点，避免护士站或医技出现在左侧锚点。
+     * 开立科室只允许门诊、住院、护士站分类的科室节点，避免医技/财务等出现在左侧锚点。
      *
      * @param organization 开立科室
-     * @throws BusinessException 不是科室节点或分类不是门诊/住院时
+     * @throws BusinessException 不是科室节点或不在白名单分类时
      */
     private void assertOrderingDepartment(Organization organization) {
         if (!this.isOrderingDepartment(organization)) {
             throw new BusinessException(
                 ErrorCodeConstants.SERVICE_LOCATION_TEMPLATE_INVALID_ARGUMENT,
-                "开立科室须为门诊或住院科室");
+                "开立科室须为门诊、住院或护士站科室");
         }
     }
 

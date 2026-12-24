@@ -1,5 +1,7 @@
 import type { PrintScenario } from '../constants/print-scenario';
 
+import { SERVICE_APPLY_A5_USE_A4_PAPER } from '#/utils/print/service-apply-print-layout.config';
+
 import { PRINT_SCENARIO } from '../constants/print-scenario';
 
 /** electron-hiprint / Electron 内置纸张名 */
@@ -35,7 +37,7 @@ const WRISTBAND_FONT_PT = 12;
 
 /** 业务场景默认纸张（优先于模板 panel.paperType） */
 const SCENARIO_PAGE_SIZE: Partial<Record<PrintScenario, string>> = {
-  /** 检查/检验申请单：按场景分 A4 / A5 模板 */
+  /** 检查/检验申请单：按场景分 A4 / A5 模板；院点 A5 可经配置改走 A4 纸 */
   [PRINT_SCENARIO.examinationPrint]: 'A4',
   [PRINT_SCENARIO.testPrint]: 'A4',
   [PRINT_SCENARIO.examinationPrintA5]: 'A5',
@@ -185,6 +187,14 @@ export function resolveHiprintPageSize(
 ): HiprintPageSizeOptions {
   const panel = readFirstPanel(printJson);
   const trimmedScenarioCode = scenarioCode?.trim();
+  // 院点：A5 申请单场景物理纸仍 A4（库模板居中 A5 版心）
+  if (
+    SERVICE_APPLY_A5_USE_A4_PAPER === true &&
+    (trimmedScenarioCode === PRINT_SCENARIO.examinationPrintA5 ||
+      trimmedScenarioCode === PRINT_SCENARIO.testPrintA5)
+  ) {
+    return { pageSize: 'A4', landscape: resolveLandscape(panel) };
+  }
   const scenarioSize =
     trimmedScenarioCode && trimmedScenarioCode in SCENARIO_PAGE_SIZE
       ? SCENARIO_PAGE_SIZE[trimmedScenarioCode as PrintScenario]

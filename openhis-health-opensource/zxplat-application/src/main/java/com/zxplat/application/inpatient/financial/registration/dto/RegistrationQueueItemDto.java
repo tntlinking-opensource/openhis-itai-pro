@@ -118,7 +118,11 @@ public class RegistrationQueueItemDto {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long ambEncounterId;
 
-    /** 是否可取消登记。 */
+    /**
+     * 是否可取消登记。
+     *
+     * <p>已入科：住院费用占用净额为 0 且无未撤销临床医嘱（划价/滚费留痕豁免）时为 true（**BR-IP-REG-008**）。</p>
+     */
     @Schema(description = "是否可取消登记")
     private Boolean cancelable;
 
@@ -130,7 +134,19 @@ public class RegistrationQueueItemDto {
     @Schema(description = "是否允许自费转医保")
     private Boolean switchToInsuranceEnabled;
 
-    /** 是否允许医保转自费（IF-IP-REG-09）：在院医保入院且无已结算费用。 */
+    /**
+     * 是否允许医保转自费（IF-IP-REG-09 / BR-IP-REG-021）。
+     *
+     * <p>待入科/在院/待出院/待结算、仍有启用医保户、无生效已结算费用时为 true。</p>
+     */
     @Schema(description = "是否允许医保转自费")
     private Boolean switchToSelfPayEnabled;
+
+    /**
+     * 是否允许登记后补录（IF-IP-REG-10）。
+     *
+     * <p>病案已归档时为 false；无病案或草稿/待审时为 true（非待登记行前端再筛）。</p>
+     */
+    @Schema(description = "是否允许登记后补录编辑信息")
+    private Boolean profileEditEnabled;
 }

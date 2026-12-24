@@ -31,7 +31,7 @@
 
 | 术语 | 口径 |
 | --- | --- |
-| **正文** | Tiptap/ProseMirror JSON 字符串 |
+| **正文** | Canvas 信封 JSON 字符串；见 `docs/模块/zxplat-module-emr/18-Canvas病历与content契约.md` |
 | **只读** | 锁定/归档，或门诊侧非创建者（住院/病程/会诊等多人可编规则由应用层判定） |
 | **关联就诊并集** | 列表查询 `includeLinkedEncounters=true` 时展开门诊↔住院关联就诊 ID |
 | **别名方法** | `getContent` 与 `getDocumentContent` 同一契约；`save` 返回摘要，`saveDocument` 额外返回新版本号 |

@@ -75,6 +75,8 @@ function westernPatchFromCatalogRow(row: ProductOption): Partial<AdviceDrugItem>
   if (rc) patch.frequency = rc;
   // 目录注射/输液标志：驱动编辑卡「滴速」显隐
   patch.injectFlag = row.injectFlag === true;
+  // 皮试纯医生手选：选品不跟药典预勾，默认不选
+  patch.skinTest = false;
   if (splitName) patch.doseMainUnit = splitName;
   if (doseName) patch.doseSubUnit = doseName;
   if (ratio !== undefined && Number.isFinite(ratio)) patch.doseConvertRatio = ratio;
@@ -124,7 +126,7 @@ function withExpandedIndex(items: AdviceDrugItem[], index: number): AdviceDrugIt
   return items.map((item, i) => ({ ...item, expanded: i === index }));
 }
 
-/** 从上一行复制「成组默认」字段，新开空白药品行。 */
+/** 从上一行复制「成组默认」字段，新开空白药品行（不继承皮试；皮试默认不选，须医生手勾）。 */
 function seedFromLastRow(last: AdviceDrugItem): Partial<AdviceDrugItem> {
   return {
     diagnosis: last.diagnosis,
@@ -135,7 +137,6 @@ function seedFromLastRow(last: AdviceDrugItem): Partial<AdviceDrugItem> {
       : last.medicationDays,
     orderType: lastItemField(last, 'orderType'),
     pharmacy: lastItemField(last, 'pharmacy'),
-    skinTest: last.skinTest,
     usage: last.usage,
     speedCode: last.speedCode,
     injectFlag: last.injectFlag,

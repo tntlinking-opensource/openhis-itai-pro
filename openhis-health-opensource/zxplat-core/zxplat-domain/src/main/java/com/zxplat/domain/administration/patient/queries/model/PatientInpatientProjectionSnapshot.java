@@ -29,4 +29,9 @@ public class PatientInpatientProjectionSnapshot {
 
     /** 年龄展示文本（由出生日期派生）。 */
     private String ageText;
+
+    /**
+     * 死亡时间（{@code adm_patient.deceased_date}）；非空表示主档已标记死亡。
+     */
+    private LocalDateTime deceasedDate;
 }

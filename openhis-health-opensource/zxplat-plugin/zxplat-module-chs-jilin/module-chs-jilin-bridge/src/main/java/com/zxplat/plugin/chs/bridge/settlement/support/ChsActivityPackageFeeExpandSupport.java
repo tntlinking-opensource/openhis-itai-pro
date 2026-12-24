@@ -5,6 +5,7 @@
 package com.zxplat.plugin.chs.bridge.settlement.support;
 
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
+import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
 import com.zxplat.domain.administration.product.service.ProductDefinitionQueryService;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
@@ -23,7 +24,9 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,8 +39,14 @@ import static com.zxplat.framework.core.application.util.StringUtils.isNotEmpty;
  * 带子项诊疗费用上传展开（2204/2301）。
  *
  * <p>从父账单查子项账单，分别上传子项冻价；不查收费定价表。
- * 目录有子项但无子项账单时拒绝。有子项时<strong>只上传子项</strong>（父项通常无 {@code yb_no}）。
- * 各子项金额之和须等于父 {@code totalPrice}。与医嘱组套（OrderTemplate）无关。</p>
+ * 目录有子项但无子项账单时拒绝。有子项时<strong>只上传子项</strong>（父项通常无 {@code yb_no}）；
+ * 目录执行次数落多条物理子账单时，按子账单逐行上传（各挂不同 {@code charge_item_id}、
+ * {@code feedetl_sn=父流水.序号}），满足流水/收费项唯一约束，禁止把次数压成一条 quantity。
+ * 金额只取子行冻价、不叠加父项，禁止父+子双计。</p>
+ *
+ * <p><strong>流水粘性</strong>：子账单已有未软删上传行时复用其 {@code feedetl_sn}，
+ * 禁止全撤重传时按无序 list 重编号；无历史绑定时按子账单 {@code id} 升序分配
+ * {@code .01/.02…}，且跳过已被粘性占用的序号。</p>
  *
  * <p>本类位于 bridge（禁止依赖 health-application），口径对齐
  * {@code ActivityDefinitionPackageChildResolver#allocateChargeSlices}。</p>
@@ -55,7 +64,8 @@ public class ChsActivityPackageFeeExpandSupport {
     private final ChargeItemQueryService chargeItemQueryService;
 
     /**
-     * 本批带子项诊疗展开预取结果：目录子项列表（仅用于判断是否有子项，不取价）。
+     * 本批带子项诊疗展开预取结果：目录子项列表（仅用于判断是否有子项，不取价）+
+     * 可选历史流水粘性映射。
      */
     @Getter
     public static final class PackageExpandBatchContext {
@@ -63,11 +73,41 @@ public class ChsActivityPackageFeeExpandSupport {
         private final Map<Long, List<ActivityDefinitionChildQueryModel>> childrenByActivityId;
 
         /**
+         * 子账单 charge_item_id → 历史 feedetl_sn（粘性）；无历史则为空 Map。
+         */
+        private final Map<Long, String> stickyFeedetlByChargeItemId;
+
+        /**
          * @param childrenByActivityId 子项按父 activity 分组
          */
         public PackageExpandBatchContext(
             Map<Long, List<ActivityDefinitionChildQueryModel>> childrenByActivityId) {
+            this(childrenByActivityId, Map.of());
+        }
+
+        /**
+         * @param childrenByActivityId         子项按父 activity 分组
+         * @param stickyFeedetlByChargeItemId  子账单历史流水粘性；可空
+         */
+        public PackageExpandBatchContext(
+            Map<Long, List<ActivityDefinitionChildQueryModel>> childrenByActivityId,
+            Map<Long, String> stickyFeedetlByChargeItemId) {
             this.childrenByActivityId = childrenByActivityId;
+            if (stickyFeedetlByChargeItemId == null || stickyFeedetlByChargeItemId.isEmpty()) {
+                this.stickyFeedetlByChargeItemId = Map.of();
+            } else {
+                this.stickyFeedetlByChargeItemId = stickyFeedetlByChargeItemId;
+            }
+        }
+
+        /**
+         * 派生带粘性流水映射的批上下文（目录预取不变）。
+         *
+         * @param stickyFeedetlByChargeItemId 子账单 → 历史 feedetl_sn；可空
+         * @return 新上下文；never null
+         */
+        public PackageExpandBatchContext withStickyFeedetl(Map<Long, String> stickyFeedetlByChargeItemId) {
+            return new PackageExpandBatchContext(this.childrenByActivityId, stickyFeedetlByChargeItemId);
         }
     }
 
@@ -148,8 +188,12 @@ public class ChsActivityPackageFeeExpandSupport {
         if (item == null) {
             return List.of();
         }
-        // Pre：父账单下子账单分别上传；数量/单价/金额取子行冻价
-        List<ChsFeeUploadSlice> billSlices = this.expandFromBillChildren(item);
+        // Pre：父账单下子账单分别上传；数量/单价/金额取子行冻价；粘性流水来自批上下文
+        Map<Long, String> stickyFeedetl = Map.of();
+        if (batchContext != null && batchContext.getStickyFeedetlByChargeItemId() != null) {
+            stickyFeedetl = batchContext.getStickyFeedetlByChargeItemId();
+        }
+        List<ChsFeeUploadSlice> billSlices = this.expandFromBillChildren(item, stickyFeedetl);
         if (!billSlices.isEmpty()) {
             return billSlices;
         }
@@ -167,6 +211,144 @@ public class ChsActivityPackageFeeExpandSupport {
         }
         // 无子项：上传父项单行
         return List.of(buildParentSlice(item, parentProduct, fallbackName));
+    }
+
+    /**
+     * 将入参收费项归并为「展开根」：子账单上收到父，父/非子原样保留；同父只保留一次。
+     *
+     * <p>供 2204/2301 装载：命令或预结算快照可能只带父、只带子、或父+子混传。
+     * 统一到父根后再 {@link #expandToUploadSlices}，金额只计子行（或无子时的父行），避免双计。</p>
+     *
+     * <p>已全额冲销且尚未成功上传医保的成对费用：冲销负向父根与被其对冲的正向父根均不进上传
+     *（未发生费用）；已上传后再冲销走 2302 撤流水，不在此用负向树重传。</p>
+     *
+     * @param chargeItems 本批已加载的收费项（可含父与子）
+     * @return 去重后的展开根；入参空则 empty
+     */
+    public List<ChargeItem> normalizeToExpandRoots(List<ChargeItem> chargeItems) {
+        // Gate：无入参则无根可展开
+        if (chargeItems == null || chargeItems.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, ChargeItem> byId = new HashMap<>();
+        for (ChargeItem item : chargeItems) {
+            // 跳过空行或无主键
+            if (item == null || item.getId() == null) {
+                continue;
+            }
+            byId.put(item.getId(), item);
+        }
+        // Gate：有效行皆空
+        if (byId.isEmpty()) {
+            return List.of();
+        }
+        // Pre：本批冲销负向行指向的源 id（已对冲的正向，含父与子）
+        LinkedHashSet<Long> fullyOffsetSourceIds = new LinkedHashSet<>();
+        for (ChargeItem item : byId.values()) {
+            // 仅冲销负向留痕计入；反结再生正向虽有 refund_id 不算对冲
+            if (item == null || !item.isPricingOffsetLine() || item.getRefundId() == null) {
+                continue;
+            }
+            fullyOffsetSourceIds.add(item.getRefundId());
+        }
+        LinkedHashSet<Long> rootIds = new LinkedHashSet<>();
+        for (ChargeItem item : byId.values()) {
+            // 子账单：归到父主键，禁止子行再当根展开
+            if (item.getParentId() != null) {
+                rootIds.add(item.getParentId());
+                continue;
+            }
+            rootIds.add(item.getId());
+        }
+        LinkedHashSet<Long> missingParentIds = new LinkedHashSet<>();
+        for (Long rootId : rootIds) {
+            // 本批未装到父行：记下待补查
+            if (!byId.containsKey(rootId)) {
+                missingParentIds.add(rootId);
+            }
+        }
+        // Pre：快照仅含子 id 时补装父账单，否则无法按父展开子冻价
+        if (!missingParentIds.isEmpty()) {
+            ChargeItemQueryCommand query = new ChargeItemQueryCommand();
+            query.setIds(new ArrayList<>(missingParentIds));
+            List<ChargeItem> loaded = chargeItemQueryService.loadChargeItemsByIds(query);
+            if (loaded != null) {
+                for (ChargeItem parent : loaded) {
+                    // 补进 byId，供根列表组装
+                    if (parent != null && parent.getId() != null) {
+                        byId.put(parent.getId(), parent);
+                    }
+                }
+            }
+        }
+        List<ChargeItem> roots = new ArrayList<>(rootIds.size());
+        for (Long rootId : rootIds) {
+            ChargeItem root = byId.get(rootId);
+            // Gate：父账单缺失则跳过该根，避免 NPE；装载层另有收费项完整性校验
+            if (root == null) {
+                continue;
+            }
+            // Gate：冲销负向父根不上传（取消未上传成功=整组不计费）
+            if (root.isPricingOffsetLine()) {
+                continue;
+            }
+            // Gate：已被本批冲销负向对冲的正向父根不上传，避免把已取消费用再传医保
+            if (fullyOffsetSourceIds.contains(root.getId())) {
+                continue;
+            }
+            roots.add(root);
+        }
+        return roots;
+    }
+
+    /**
+     * 将可能含父账单的 id 展开为 fee_upload 落库口径 id：有子账单则换子 id，无子则保留自身。
+     *
+     * <p>预结算快照仍可能记父 id；上传行已按子 id 唯一。按父反查时须先展开，才能命中子行。</p>
+     *
+     * @param chargeItemIds 父和/或子收费项主键
+     * @return 去重后的 fee_upload.charge_item_id 列表；入参空则 empty
+     */
+    public List<Long> expandToFeeUploadChargeItemIds(Collection<Long> chargeItemIds) {
+        // Gate：无 id 则无上传行可定位
+        if (chargeItemIds == null || chargeItemIds.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<Long> distinct = new LinkedHashSet<>();
+        for (Long id : chargeItemIds) {
+            if (id != null) {
+                distinct.add(id);
+            }
+        }
+        // Gate：去空后无主键
+        if (distinct.isEmpty()) {
+            return List.of();
+        }
+        List<ChargeItem> children =
+            chargeItemQueryService.listChildChargeItemsByParentIds(distinct);
+        Map<Long, List<Long>> childIdsByParent = new HashMap<>();
+        if (children != null) {
+            for (ChargeItem child : children) {
+                // 跳过无效子行
+                if (child == null || child.getId() == null || child.getParentId() == null) {
+                    continue;
+                }
+                childIdsByParent
+                    .computeIfAbsent(child.getParentId(), key -> new ArrayList<>())
+                    .add(child.getId());
+            }
+        }
+        LinkedHashSet<Long> result = new LinkedHashSet<>();
+        for (Long id : distinct) {
+            List<Long> childIds = childIdsByParent.get(id);
+            // 有子账单：只落子 id，不把父 id 再写入结果，避免父+子双查
+            if (childIds != null && !childIds.isEmpty()) {
+                result.addAll(childIds);
+                continue;
+            }
+            result.add(id);
+        }
+        return new ArrayList<>(result);
     }
 
     /**
@@ -188,7 +370,8 @@ public class ChsActivityPackageFeeExpandSupport {
         }
         List<ChsFeeUploadSlice> slices;
         try {
-            slices = this.expandFromBillChildren(parent);
+            // Pre：2302 补兄弟流水时无粘性上下文，按稳定 id 序展开；有历史上传时调用方应以库行为准
+            slices = this.expandFromBillChildren(parent, Map.of());
         } catch (BusinessException ex) {
             // 父子金额不一致时不强行猜流水，避免 2302 撤错号
             return List.of();
@@ -210,12 +393,16 @@ public class ChsActivityPackageFeeExpandSupport {
      * 从已落库子账单行组装医保上传切片（冻价真源）。
      *
      * <p>金额为负的冲销行不参与上传。反结再生行 {@code refund_id} 只链回源行、金额仍为正，须计入。
-     * 无有效正行时返回 empty，由调用方判定缺子项账单并拒绝。</p>
+     * 无有效正行时返回 empty，由调用方判定缺子项账单并拒绝。
+     * 子行按 {@code id} 升序稳定展开；已有历史上传流水则粘性复用，新子行再分配未占用序号。</p>
      *
-     * @param parentCharge 父收费行
+     * @param parentCharge                    父收费行
+     * @param stickyFeedetlByChargeItemId     子账单 → 历史 feedetl_sn；可空
      * @return 子项上传切片；无有效子账单时 empty
      */
-    private List<ChsFeeUploadSlice> expandFromBillChildren(ChargeItem parentCharge) {
+    private List<ChsFeeUploadSlice> expandFromBillChildren(
+        ChargeItem parentCharge,
+        Map<Long, String> stickyFeedetlByChargeItemId) {
         if (parentCharge == null || parentCharge.getId() == null) {
             return List.of();
         }
@@ -224,35 +411,39 @@ public class ChsActivityPackageFeeExpandSupport {
         if (billChildren == null || billChildren.isEmpty()) {
             return List.of();
         }
-        LinkedHashSet<Long> childProductIds = new LinkedHashSet<>();
+        // Pre：只保留可上传正行，再按子账单 id 升序，保证序号与历史一致、与无 ORDER BY 库序解耦
+        List<ChargeItem> uploadChildren = new ArrayList<>();
         for (ChargeItem childRow : billChildren) {
-            if (childRow == null || childRow.getProductId() == null) {
+            if (childRow == null || childRow.getProductId() == null || childRow.getId() == null) {
                 continue;
             }
             // 冲销负向行不上传；反结再生子行金额为正，refund_id 仅链回源行
             if (MonetaryAmountSupport.nullToZero(childRow.getTotalPrice()).signum() < 0) {
                 continue;
             }
-            childProductIds.add(childRow.getProductId());
+            uploadChildren.add(childRow);
         }
-        if (childProductIds.isEmpty()) {
+        if (uploadChildren.isEmpty()) {
             return List.of();
+        }
+        uploadChildren.sort(Comparator.comparing(ChargeItem::getId));
+        LinkedHashSet<Long> childProductIds = new LinkedHashSet<>();
+        for (ChargeItem childRow : uploadChildren) {
+            childProductIds.add(childRow.getProductId());
         }
         Map<String, ProductDefinitionCatalogQueryModel> childProductMap =
             this.loadChildProductsByIds(childProductIds);
         String parentFeedetlSn = resolveParentFeedetlSn(parentCharge);
+        List<Long> orderedChildIds = new ArrayList<>(uploadChildren.size());
+        for (ChargeItem childRow : uploadChildren) {
+            orderedChildIds.add(childRow.getId());
+        }
+        // Pre：粘性 + 稳定序号一次算完，slice 只取映射
+        Map<Long, String> feedetlByChildId = assignChildFeedetlSns(
+            parentFeedetlSn, orderedChildIds, stickyFeedetlByChargeItemId);
         List<ChsFeeUploadSlice> slices = new ArrayList<>();
         BigDecimal childSum = BigDecimal.ZERO;
-        int childSeq = 0;
-        for (ChargeItem childRow : billChildren) {
-            if (childRow == null || childRow.getProductId() == null) {
-                continue;
-            }
-            // 冲销负向行不上传；反结再生子行金额为正，refund_id 仅链回源行
-            if (MonetaryAmountSupport.nullToZero(childRow.getTotalPrice()).signum() < 0) {
-                continue;
-            }
-            childSeq++;
+        for (ChargeItem childRow : uploadChildren) {
             String childKey = ProductDefinitionKeyUtil.buildCompositeKey(
                 TableNameConstants.WKF_ACTIVITY_DEFINITION, childRow.getProductId());
             ProductDefinitionCatalogQueryModel childProduct = childProductMap.get(childKey);
@@ -267,8 +458,9 @@ public class ChsActivityPackageFeeExpandSupport {
             BigDecimal unitPrice = MonetaryAmountSupport.scaleCalc(childRow.getUnitPrice());
             BigDecimal lineAmount = MonetaryAmountSupport.scaleCalc(childRow.getTotalPrice());
             ChsFeeUploadSlice slice = new ChsFeeUploadSlice();
-            slice.setChargeItemId(parentCharge.getId());
-            slice.setFeedetlSn(buildChildFeedetlSn(parentFeedetlSn, childSeq));
+            // Pre：落子账单主键，满足 charge_item_id 唯一；金额已取子行，不写父 id
+            slice.setChargeItemId(childRow.getId());
+            slice.setFeedetlSn(feedetlByChildId.get(childRow.getId()));
             slice.setProduct(childProduct);
             slice.setCnt(quantity);
             slice.setPric(unitPrice);
@@ -397,6 +589,64 @@ public class ChsActivityPackageFeeExpandSupport {
             return item.getBusNo().trim();
         }
         return String.valueOf(item.getId());
+    }
+
+    /**
+     * 为已按 id 升序的子账单列表分配 {@code feedetl_sn}：粘性优先，其余跳过已占用序号。
+     *
+     * <p>包可见供单测；调用方须先按子账单 id 排好序。</p>
+     *
+     * @param parentFeedetlSn                 父费用流水号
+     * @param childChargeItemIdsOrdered       子账单 id（稳定序）
+     * @param stickyFeedetlByChargeItemId     历史粘性；可空
+     * @return childId → feedetl_sn；never null
+     */
+    static Map<Long, String> assignChildFeedetlSns(
+        String parentFeedetlSn,
+        List<Long> childChargeItemIdsOrdered,
+        Map<Long, String> stickyFeedetlByChargeItemId) {
+        // Gate：无父流水或无子 id 则无分配结果
+        if (isEmpty(parentFeedetlSn) || childChargeItemIdsOrdered == null || childChargeItemIdsOrdered.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> sticky = stickyFeedetlByChargeItemId;
+        if (sticky == null) {
+            sticky = Map.of();
+        }
+        LinkedHashSet<String> usedFeedetlSns = new LinkedHashSet<>();
+        for (Long childId : childChargeItemIdsOrdered) {
+            // 跳过空 id
+            if (childId == null) {
+                continue;
+            }
+            String stickySn = sticky.get(childId);
+            if (isNotEmpty(stickySn)) {
+                usedFeedetlSns.add(stickySn.trim());
+            }
+        }
+        Map<Long, String> assigned = new HashMap<>();
+        int nextSeq = 1;
+        for (Long childId : childChargeItemIdsOrdered) {
+            // 跳过空 id
+            if (childId == null) {
+                continue;
+            }
+            String stickySn = sticky.get(childId);
+            // Pre：历史上传流水粘性复用
+            if (isNotEmpty(stickySn)) {
+                assigned.put(childId, stickySn.trim());
+                continue;
+            }
+            // Pre：新子行跳过已被粘性占用的序号
+            while (usedFeedetlSns.contains(buildChildFeedetlSn(parentFeedetlSn, nextSeq))) {
+                nextSeq++;
+            }
+            String feedetlSn = buildChildFeedetlSn(parentFeedetlSn, nextSeq);
+            nextSeq++;
+            usedFeedetlSns.add(feedetlSn);
+            assigned.put(childId, feedetlSn);
+        }
+        return assigned;
     }
 
     /**

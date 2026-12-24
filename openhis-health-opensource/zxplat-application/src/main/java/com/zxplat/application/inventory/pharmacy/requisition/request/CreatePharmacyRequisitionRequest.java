@@ -37,11 +37,25 @@ public class CreatePharmacyRequisitionRequest {
     @Schema(description = "目的药房主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long purposeLocationId;
 
+    /**
+     * 目的货位主键（目的药房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     @NotNull(message = "sourceLocationId 不能为空")
     @JsonSerialize(using = ToStringSerializer.class)
     /** 来源药库主键。 */
     @Schema(description = "来源药库主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long sourceLocationId;
+
+    /**
+     * 源货位主键（源药库可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
 
     /** 源位置类型 SupplyRequestType#getCode，可空由后端按库位推导。 */
     @Schema(description = "源位置类型 SupplyRequestType#getCode，可空由后端按库位推导")

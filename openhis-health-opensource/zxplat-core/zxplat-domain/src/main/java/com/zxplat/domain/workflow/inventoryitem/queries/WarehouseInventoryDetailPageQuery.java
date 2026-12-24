@@ -27,6 +27,12 @@ public class WarehouseInventoryDetailPageQuery extends AbstractPageQuery {
      */
     private List<Long> effectiveWarehouseIds;
 
+    /**
+     * 货位主键多选（{@code location_store_id} IN）；空/null 不限。
+     * <p>仅筛选有货位的库存行；无货位行不会命中本条件。</p>
+     */
+    private List<Long> locationStoreIds;
+
     /** 供应商主键多选，语义为 SQL IN。 */
     private List<Long> supplierIds;
 

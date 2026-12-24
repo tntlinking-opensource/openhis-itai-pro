@@ -5,6 +5,8 @@
 package com.zxplat.application.inventory.warehouse.returntosupplier.response;
 
 import com.zxplat.application.inventory.warehouse.returntosupplier.dto.ReturnToSupplierDetailLineDto;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
@@ -47,6 +49,13 @@ public class GetReturnToSupplierDetailResponse {
     /** 目的位置 purposeLocationId。 */
     @Schema(description = "目的位置 purposeLocationId")
     private Long purposeLocationId;
+
+    /**
+     * 源货位主键；源库房未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
 
     /** 源位置类型 sourceTypeEnum。 */
     @Schema(description = "源位置类型 sourceTypeEnum")

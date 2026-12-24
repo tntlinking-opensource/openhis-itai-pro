@@ -96,6 +96,42 @@ public class LocationQueryService {
     }
 
     /**
+     * 汇总病区挂靠科室主键（主挂靠 {@code organization_id} ∪ type_json {@code servedOrganizationIds}）。
+     *
+     * <p>供护士站发退药按「病区对应科室」收窄制单科室，不写死具体科室名；空病区返回空集。</p>
+     *
+     * @param wards 病区位置集合；可空
+     * @return 去重保序的科室主键；永不为 {@code null}
+     */
+    public List<Long> collectOrganizationIdsServedByWards(Collection<Location> wards) {
+        LinkedHashSet<Long> ordered = new LinkedHashSet<>();
+        if (wards == null || wards.isEmpty()) {
+            return List.of();
+        }
+        for (Location ward : wards) {
+            if (ward == null) {
+                continue;
+            }
+            // 主挂靠科室（入院选科默认）
+            if (ward.getOrganizationId() != null) {
+                ordered.add(ward.getOrganizationId());
+            }
+            // type_json 多科挂靠附加列表
+            List<Long> served = LocationTypeJsonUtil.readServedOrganizationIds(
+                this.objectMapper, ward.getTypeJson());
+            if (served == null || served.isEmpty()) {
+                continue;
+            }
+            for (Long organizationId : served) {
+                if (organizationId != null) {
+                    ordered.add(organizationId);
+                }
+            }
+        }
+        return new ArrayList<>(ordered);
+    }
+
+    /**
      * 按物理形态查询全部位置（维护页下拉等，条件在仓储层过滤）。
      *
      * @param formCode 物理形式 code
@@ -585,6 +621,8 @@ public class LocationQueryService {
     /**
      * 列出全部库房、药房与科室药房位置（含各启用/停用态，供基础维护页平铺列表）。
      *
+     * <p>不含货位（{@link LocationForm#STORE}）；货位见 {@link #listStoresByParentLocationId}。</p>
+     *
      * @return 形态为仓库、药房或科室药房的位置列表
      */
     public List<Location> listAllWarehouseAndPharmacyLocations() {
@@ -597,6 +635,45 @@ public class LocationQueryService {
         combined.addAll(pharmacies);
         combined.addAll(departmentPharmacies);
         return combined;
+    }
+
+    /**
+     * 列出某库房下全部货位（各启停态，供库房维护页货位子列表）。
+     *
+     * @param parentLocationId 药库/药房/科室药房主键；空则返回空表
+     * @return 形态为 {@link LocationForm#STORE} 且 parent 匹配的位置列表
+     */
+    public List<Location> listStoresByParentLocationId(Long parentLocationId) {
+        if (parentLocationId == null) {
+            return List.of();
+        }
+        return locationRepository.findAllByParentIdAndFormEnum(
+            parentLocationId, LocationForm.STORE.getCode());
+    }
+
+    /**
+     * 列出某库房下启用态货位（业务选货位、能力探测）。
+     *
+     * @param parentLocationId 药库/药房/科室药房主键；空则返回空表
+     * @return 启用态货位列表
+     */
+    public List<Location> listActiveStoresByParentLocationId(Long parentLocationId) {
+        if (parentLocationId == null) {
+            return List.of();
+        }
+        return locationRepository.findAllByParentIdAndFormEnumAndStatusEnum(
+            parentLocationId, LocationForm.STORE.getCode(), LocationStatus.ACTIVE.getCode());
+    }
+
+    /**
+     * 判断库房下是否存在启用态货位（产品自适应：有则走货位逻辑）。
+     *
+     * @param parentLocationId 库房主键
+     * @return 存在启用货位则为 true
+     */
+    public boolean hasActiveStoreUnder(Long parentLocationId) {
+        List<Location> stores = this.listActiveStoresByParentLocationId(parentLocationId);
+        return stores != null && !stores.isEmpty();
     }
 
     /**

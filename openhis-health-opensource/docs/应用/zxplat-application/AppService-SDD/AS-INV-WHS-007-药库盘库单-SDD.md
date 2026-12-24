@@ -1,7 +1,7 @@
 # 药库盘库单 · 应用服务详细设计（SDD）
 
 > 编码：AS-INV-WHS-007-SDD  
-> 版本：v0.3 | 日期：2026-05-24 | 作者：（待填）
+> 版本：v0.7 | 日期：2026-11-16 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -20,7 +20,8 @@
 
 | 项 | 约定 |
 | --- | --- |
-| 字段口径 | API 层使用 **`profitLossQuantity` / `actualQuantity` / `actualAmount` / `profitLossAmount`** 与业务口语对齐；落库映射 **`wkf_supply_request.item_quantity` / `total_quantity` / `total_price` / `profit_loss_price`**（**DM-WKF-006 §3**） |
+| 字段口径 | API 层使用 **`profitLossQuantity` / `actualQuantity` / `actualAmount` / `profitLossAmount`** 与业务口语对齐；落库映射 **`wkf_supply_request.item_quantity` / `total_quantity` / `total_price` / `profit_loss_price`**（**DM-WKF-006 §3**）。数量字段均为**拆零量**；**`unitCode`/`unit_code`** 为**操作单位**（录入/展示单位），与 **`SupplyPersistedSplitQuantity`** 同口径 |
+| 详情页脚合计 | UI（`stocktake-main-pane`）按明细行汇总 **实盘总金额**=Σ`actualAmount`、**盈亏总金额**=Σ`profitLossAmount`（结算刻度 2 位）；**不**另增详情 Response 头字段；财务审批深链进入时优先展示审批侧金额列 |
 | **`bus_no` 生成** | **`BusinessSequenceService#getSeqByDay`**；序号键 **`CST`**（**`SupplyType.busNoSeqPrefixForTypeCode`**）；回退 **`SR`** |
 | 盘点库房 | 请求/契约字段 **`purposeLocationId`**；**`purpose_type_enum`/`purpose_location_id`** 为持久化真源；**`source_*`** 由领域 **`buildStocktakeEntityFromItem`** 与 purpose 镜像 |
 | QueryService口径 | 列表与 **AS-INV-WHS-002/003** 同策略：**`SupplyRequestQueryService`** **`bus_no` 去重分页**；选品 **`InventoryItemQueryService#queryInventoryItemsByPage`** + **ProductDefinition** |
@@ -33,8 +34,9 @@
 | **WHS-ST-SDD-R-001** | **IF-WHS-ST-08 库存**：**`agreeRequest`** 成功后，对 **`item_quantity`（盈亏）≠ 0** 且 **`compareTo(ZERO) != 0`** 之行：先 **`SupplyDeliveryDomainService#createStocktakingDelivery`**（**`DifferenceLineCommand.quantity` = 行 `item_quantity`**，可正可负），再按符号分支：**`quantity > 0`** → **`InventoryItemDomainService#increaseQuantity`**；**`quantity < 0`** → **`InventoryItemDomainService#decreaseQuantity`**（**`allowNegative=true`**，扣减量为 **`abs(quantity)`**）。**禁止**用 **`total_quantity`（实盘）** 覆盖库存。**整单全部为零**：不调用 **`createStocktakingDelivery`**（避免空 `items`），同意仍成功、库存不变。 |
 | **WHS-ST-SDD-R-002** | **IF-WHS-ST-05 修订**：**`CreateStocktakeCommand`** 首行带既有 **`busNo`** → **`assertStocktakeLinesRevisable`** → 旧行软删 → 全量重插；**不**发布 **`SupplyRequestCreatedEvent`**（与出库修订同构）。 |
 | **WHS-ST-SDD-R-003** | **选品/详情单价**：与 **`WHS-IN-SDD-R-011`** 同构 — 读锚仅 **`LOT_NUMBER_COST`** 或 **`PURCHASE`**（均每包装）；**禁止**读 **`SALE`**、**`LOT_NUMBER_PRICE`**。 |
-| **WHS-ST-SDD-R-004** | **供应行数量**：盘点 **`item_quantity`** 允许 ≤0、可负；**禁止**对盘点同意路径调用 **`SupplyPersistedSplitQuantity#requireMedicationOrDeviceTableAndPositiveSplitQuantity`**；入账数量直接取行 **`item_quantity`**。 |
+| **WHS-ST-SDD-R-004** | **供应行数量**：盘点 **`item_quantity`** 允许 ≤0、可负；**禁止**对盘点同意路径调用 **`SupplyPersistedSplitQuantity#requireMedicationOrDeviceTableAndPositiveSplitQuantity`**；入账数量直接取行 **`item_quantity`（拆零）**，**禁止**再按 **`unit_code`** 换算。 |
 | **WHS-ST-SDD-R-005** | **时间/操作者**：与 **AS-INV-WHS-002-SDD `WHS-IN-SDD-R-013`** 一致 — 草稿 **`apply_time=null`**；**`submitApproval`** 写 **`apply_time`**；**`practitionerId`** 请求体必填。 |
+| **WHS-ST-SDD-R-006** | **操作单位**：保存 **`unit_code`** = 前端当前计量带操作单位（非拆零码）；**`item_quantity`/`total_quantity`** = 拆零量。详情前端按 **`unit_code`** 将拆零量换算为操作单位回显。盘盈新建 **`InventoryItem`** 时计量单位取产品 **`splitUnitCode`**，**禁止**用行 **`unit_code`**。 |
 
 ## 2. 代码结构
 
@@ -307,10 +309,10 @@ com/openhis/health/application/inventory/warehouse/stocktake/
 | `manufacturer` | String |  |
 | `lotNumber` | String |  |
 | `expirationDate` | `LocalDateTime` | 效期 |
-| `unitCode` | String |  |
-| `bookQuantity` | `BigDecimal` | **展示**：当前账面量（实时查库存或保存时快照，**SDD 实现二选一须在 §8 固定**） |
-| `profitLossQuantity` | `BigDecimal` | 持久化 **`item_quantity`** |
-| `actualQuantity` | `BigDecimal` | **`total_quantity`** |
+| `unitCode` | String | **操作单位**（录入/展示单位；数量字段为拆零量） |
+| `bookQuantity` | `BigDecimal` | **展示·盘时库存**（拆零）：**`actualQuantity − profitLossQuantity`**（= **`total_quantity − item_quantity`**）；**禁止**实时查库存；前端按 **`unitCode`** 换算展示 |
+| `profitLossQuantity` | `BigDecimal` | 持久化 **`item_quantity`**（拆零） |
+| `actualQuantity` | `BigDecimal` | **`total_quantity`**（拆零） |
 | `actualAmount` | `BigDecimal` | **`total_price`** |
 | `profitLossAmount` | `BigDecimal` | **`profit_loss_price`** |
 | `price` | `BigDecimal` | 行单价（可选） |
@@ -326,7 +328,7 @@ com/openhis/health/application/inventory/warehouse/stocktake/
 | --- | --- | --- | --- |
 | 1 | Pre | `SupplyRequestQueryService#getSupplyByBusNo` | 类型须 **`CABINET_STOCKTAKE`** |
 | 2 | Pre | `ProductDefinitionBatchLoader#loadAsMap` |  |
-| 3 | Pre | `InventoryItemQueryService`（可选） | 装配 **`bookQuantity`** |
+| 3 | Pre | enrich 明细 | 产品展示名；**`bookQuantity` = 实盘 − 盈亏**（**BR-WHS-ST-013**，不调 InventoryItem） |
 | 4 | Asm | `InventoryWarehouseStocktakeMapper#toGetStocktakeDetailResponse` |  |
 
 ---
@@ -354,7 +356,7 @@ com/openhis/health/application/inventory/warehouse/stocktake/
 | `actualQuantity` | `BigDecimal` | N | 实盘 ≥0 |
 | `actualAmount` | `BigDecimal` | N |  |
 | `profitLossAmount` | `BigDecimal` | N |  |
-| `unitCode` | String | Y |  |
+| `unitCode` | String | Y | **操作单位**（录入单位；数量为拆零量） |
 | `lotNumber` | String | N |  |
 | `inventoryItemId` | Long | N | 选品锚点 |
 | `price` | `BigDecimal` | N |  |
@@ -536,7 +538,9 @@ com/openhis/health/application/inventory/warehouse/stocktake/
 | 零盈亏 | 行 **`profitLossQuantity=0`** 同意无发放、无库存变；**整单全零亦同意成功** |
 | 负盈亏 | **`profitLossQuantity<0`** 可保存且同意扣减 |
 | init | 仅药库下拉 |
-| 字段回显 | 详情四类数量/金额与保存一致 |
+| 字段回显 | 详情四类数量/金额与保存一致（拆零）；界面按操作单位 **`unitCode`** 展示 |
+| 页脚合计 | 详情主区页脚展示 **实盘总金额 / 盈亏总金额**（行金额合计；编辑即时刷新） |
+| 操作单位 | 录入「盒」保存后再开详情仍为「盒」，非强制变「片」 |
 | 防重 | 二次同意拒绝 |
 
 ---
@@ -545,6 +549,10 @@ com/openhis/health/application/inventory/warehouse/stocktake/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v0.7 | 2026-11-16 | **UI**：详情页脚 **实盘总金额 / 盈亏总金额**（Σ 行 `actualAmount` / `profitLossAmount`；不增 IF Response 字段） |
+| v0.6 | 2026-10-28 | **IF-WHS-ST-03**：详情 **`bookQuantity`** 改为实盘−盈亏冻结口径（对齐单据详情 enrich；不再实时查库存） |
+| v0.5 | 2026-10-28 | **WHS-ST-SDD-R-006**：操作单位与拆零数量分轨；盘盈新建库存项用产品拆零码；详情按操作单位回显 |
 | v0.4 | 2026-05-29 | **WHS-ST-SDD-R-003**：选品/详情单价与 **`WHS-IN-SDD-R-011`** 最终版对齐 — 批号 **`LOT_NUMBER_COST`** / 目录 **`PURCHASE`** 均为每包装锚 |
 | v* | 2026-05-28 | **ReadModel 弃用对齐**：§2.1/§2.2 增补 `module.querysupport（`EncounterContextFacade`、`*Loader`）；就诊上下文改 `*EncounterContextQueryModel` + Facade；医嘱列表骨架改 `InpatientOrderListSkeleton` + `InpatientOrderListMergeAssembler`/`InpatientOrderLookupLoader`；§3/§4 序列与 QueryService 口径与 `zxplat` 一致 |（已迁至 application.shared / feature support（见 DISSOLUTION.md））（已迁至 EncounterContextReader / application.shared.encounter）
 | v0.1 | 2026-05-22 | 初稿：**`CABINET_STOCKTAKE`** 目标态 SDD |

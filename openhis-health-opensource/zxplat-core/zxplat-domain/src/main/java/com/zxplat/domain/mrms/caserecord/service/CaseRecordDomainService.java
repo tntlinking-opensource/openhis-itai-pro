@@ -4,12 +4,14 @@
  */
 package com.zxplat.domain.mrms.caserecord.service;
 
+import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
 import com.zxplat.domain.mrms.caserecord.command.RefreshAutoFillCommand;
 import com.zxplat.domain.mrms.caserecord.command.SubmitCaseRecordCommand;
 import com.zxplat.domain.mrms.caserecord.command.TransitionCaseRecordCommand;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecordHomepage;
 import com.zxplat.domain.mrms.caserecord.entity.HomepageDiagnosis;
+import com.zxplat.domain.mrms.caserecord.entity.HomepageProcedure;
 import com.zxplat.domain.mrms.caserecord.command.HomepageSaveCommand;
 import com.zxplat.domain.mrms.caserecord.repository.CaseRecordHomepageRepository;
 import com.zxplat.domain.mrms.caserecord.repository.CaseRecordRepository;
@@ -36,6 +38,8 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -44,9 +48,11 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 /**
  * 病案主档（{@code mrms_case_record}）聚合写侧领域服务。
  *
- * <p>职责：幂等建档（可空病案号）、入院登记 bootstrap、首页保存时发号、自动取值、医生提交、工作流状态迁移与领域事件发布。</p>
+ * <p>职责：幂等建档并发病案号、入院登记 bootstrap、首页保存、取消入院回收病案号、
+ * 自动取值、医生提交、工作流状态迁移与领域事件发布。</p>
  * <p>不变量：状态迁移委托聚合根 {@link CaseRecord}；持久化先于 {@code publish} 领域事件；
- * {@code medcasno} 在首次保存首页（或提交兜底）时由 {@link MedcasnoGenerator} 写入。</p>
+ * {@code medcasno} 在建档时由 {@link MedcasnoGenerator} 写入；取消入院（登记侧已过门禁）时
+ * 一律清号软删并 {@link MedcasnoGenerator#releaseIfTip}，不区分是否保存过首页。</p>
  */
 @Slf4j
 @Service
@@ -58,13 +64,16 @@ public class CaseRecordDomainService {
     private final CaseRecordHomepageDomainService caseRecordHomepageDomainService;
     private final CaseRecordIdempotentPersistSupport idempotentPersistSupport;
     private final MedcasnoGenerator medcasnoGenerator;
+    /** 有效住院次数（排除取消/删除/未办结申请）。 */
+    private final EncounterQueryService encounterQueryService;
     private final IDomainEventPublisher domainEventPublisher;
 
     /**
-     * 幂等建档：同租户同就诊已存在则直接返回；新建时不发号（medcasno 可空）。
+     * 幂等建档：同租户同就诊已存在则直接返回；新建后立即发号（与住院号同生命周期）。
      *
      * <p>并发打开首页（仅 encounterId）时两请求可能同时「未见主档」；后到者撞
-     * {@code uk_mrms_case_encounter} 后回读胜出方行，避免整事务 aborted。</p>
+     * {@code uk_mrms_case_encounter} 后回读胜出方行，避免整事务 aborted。
+     * 已存在但历史缺号时补发号（幂等）。</p>
      *
      * @param tenantId 租户
      * @param patientId 患者
@@ -74,21 +83,26 @@ public class CaseRecordDomainService {
      */
     @Transactional(rollbackFor = Exception.class)
     public CaseRecord createIfAbsent(Long tenantId, Long patientId, Long encounterId, Long operatorId) {
-        // Pre：同就诊已建档则幂等返回
+        // Pre：同就诊已建档则幂等返回（历史缺号则补发）
         Optional<CaseRecord> existing = caseRecordRepository
                 .findByTenantIdAndEncounterIdAndIsDeletedFalse(tenantId, encounterId);
         if (existing.isPresent()) {
-            return existing.get();
+            CaseRecord present = existing.get();
+            // 存量主档可能仍空号：补发后返回，避免久住无号
+            this.ensureMedcasnoAssigned(present, operatorId);
+            return present;
         }
-        // Cmd：初始化聚合根（病案号留空，首次保存首页再发号）与住院次
+        // Cmd：初始化聚合根（病案号稍后发号）与住院次
         CaseRecord record = new CaseRecord();
-        long iptCnt = caseRecordRepository.countByTenantIdAndPatientIdAndIsDeletedFalse(tenantId, patientId);
+        // Asm：有效历史 IMP +1；排除当前就诊、取消/删除/PLANNED（与登记弹窗同口径）
+        int iptCnt = encounterQueryService.resolveNextInpatientAdmissionCount(
+                Collections.singletonList(patientId), encounterId);
         record.initNewRecord(
                 tenantId,
                 patientId,
                 encounterId,
                 null,
-                (int) iptCnt + 1,
+                iptCnt,
                 operatorId);
         CaseRecord saved;
         try {
@@ -99,11 +113,15 @@ public class CaseRecordDomainService {
             Optional<CaseRecord> raced = caseRecordRepository
                     .findByTenantIdAndEncounterIdAndIsDeletedFalse(tenantId, encounterId);
             if (raced.isPresent()) {
-                return raced.get();
+                CaseRecord racedRecord = raced.get();
+                this.ensureMedcasnoAssigned(racedRecord, operatorId);
+                return racedRecord;
             }
             throw integrityViolationException;
         }
-        // 发布建档事件供 bootstrap/质控订阅（此时 medcasno 可能为空；仅真正插入方发布）
+        // Cmd：建档即发号（取消入院时可回收尖端）
+        this.ensureMedcasnoAssigned(saved, operatorId);
+        // 发布建档事件供 bootstrap/质控订阅（仅真正插入方发布；此时 medcasno 已非空）
         domainEventPublisher.publish(new CaseRecordCreatedEvent(
                 saved.getId(),
                 saved.getTenantId(),
@@ -115,10 +133,10 @@ public class CaseRecordDomainService {
     }
 
     /**
-     * 入院登记 bootstrap：幂等建档 + 懒创建首页；新建时全量 HIS 自动取值并刷新列表冗余。
+     * 入院登记 bootstrap：幂等建档（含发号）+ 懒创建首页；新建时全量 HIS 自动取值并刷新列表冗余。
      *
-     * <p>主触发：住院登记提交 afterCommit；首次分床/入科 afterCommit 兜底；出院医嘱/首页打开作历史就诊幂等兜底。
-     * 建档阶段不发病案号；医生首次保存首页时 {@link #ensureMedcasnoAssigned} 发号。</p>
+     * <p>主触发：住院登记提交 IF-IP-REG-03（与住院号同时机）；款台 IF-IP-REG-10 补录；
+     * 医生打开/保存首页；首次分床/入科、出院医嘱兜底。autoFill 空值不挤已有非空。</p>
      *
      * @param tenantId 租户
      * @param patientId 患者
@@ -163,7 +181,27 @@ public class CaseRecordDomainService {
     }
 
     /**
-     * 医生保存首页：缺病案号则先发号，再校验可编辑并委托首页领域服务、刷新主档列表冗余。
+     * 按租户 + 就诊主键集合批量加载未删除主档（登记队列归档门禁 enrich）。
+     *
+     * <p>供住院登记队列一次查出本页就诊对应病案，避免逐行查档；无主档就诊不出现在结果中。</p>
+     *
+     * @param tenantId     租户
+     * @param encounterIds 就诊主键集合；空则空列表
+     * @return 命中的主档；无档就诊不在结果中
+     */
+    public List<CaseRecord> listByEncounterIds(Long tenantId, Collection<Long> encounterIds) {
+        // Gate：缺租户或空集合无法查档，直接空列表
+        if (tenantId == null || encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return caseRecordRepository.findByTenantIdAndEncounterIdInAndIsDeletedFalse(
+                tenantId, encounterIds);
+    }
+
+    /**
+     * 医生保存首页：缺号则兜底发号，再委托首页写侧并刷新列表冗余。
+     *
+     * <p>不打「已保存」标：取消入院能否回收号由登记侧门禁决定，与是否保存过首页无关。</p>
      *
      * @param command 首页保存命令
      * @return 保存后的首页
@@ -175,13 +213,47 @@ public class CaseRecordDomainService {
         record.assertEditableByDoctor();
         // 已归档冻结时先解冻，否则首页保存会被冻结拦住
         caseRecordHomepageDomainService.unfreeze(command.getCaseRecordId(), command.getOperatorId());
-        // Cmd：首次保存时若病案号为空则按年流水发号
+        // Cmd：历史缺号兜底发号（主路径已在建档发号）
         this.ensureMedcasnoAssigned(record, command.getOperatorId());
         // Cmd：首页写侧保存
         CaseRecordHomepage homepage = caseRecordHomepageDomainService.save(command);
-        // 持久化主档冗余摘要
+        // Cmd：持久化主档冗余摘要（姓名/科别/主诊等）
         refreshSummary(record, homepage);
         return homepage;
+    }
+
+    /**
+     * 取消住院登记后回收病案号：清号软删主档，并尝试回退流水尖端。
+     *
+     * <p>调用方须已通过取消入院业务门禁；能取消则一律回收，不区分是否保存过首页。
+     * 无主档幂等 no-op。</p>
+     *
+     * @param tenantId    租户
+     * @param encounterId 已取消的住院就诊
+     * @param operatorId  取消操作人
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void releaseUnusedOnAdmissionCancelled(Long tenantId, Long encounterId, Long operatorId) {
+        // Gate：缺键无法定位主档
+        if (tenantId == null || encounterId == null) {
+            return;
+        }
+        // Pre：无档则无需回收
+        Optional<CaseRecord> existing = caseRecordRepository
+                .findByTenantIdAndEncounterIdAndIsDeletedFalse(tenantId, encounterId);
+        if (existing.isEmpty()) {
+            return;
+        }
+        CaseRecord record = existing.get();
+        String medcasno = trimToNull(record.getMedcasno());
+        Long recordTenantId = record.getTenantId();
+        // Cmd：清号并软删主档（释放 uk_mrms_case_medcasno / uk_mrms_case_encounter）
+        record.clearMedcasnoAndSoftDeleteForUnusedCancel(operatorId);
+        caseRecordRepository.save(record);
+        // Cmd：仅尖端可回退 last_seq，避免流水空洞
+        if (medcasno != null) {
+            medcasnoGenerator.releaseIfTip(recordTenantId, medcasno);
+        }
     }
 
     /**
@@ -234,7 +306,10 @@ public class CaseRecordDomainService {
         caseRecordHomepageDomainService.unfreeze(command.getCaseRecordId(), command.getOperatorId());
         CaseRecordHomepage homepage = requireHomepage(command.getCaseRecordId());
         List<HomepageDiagnosis> diagnoses = caseRecordHomepageDomainService.listDiagnoses(command.getCaseRecordId());
-        homepage.assertReadyToSubmit(diagnoses);
+        List<HomepageProcedure> procedures =
+                caseRecordHomepageDomainService.listProcedures(command.getCaseRecordId());
+        // Gate：全量必填（住院信息/附页 Wave1 + 诊断手术业务必填，含病理损伤成对与主手术）
+        homepage.assertReadyToSubmit(diagnoses, procedures);
         // Cmd：草稿或已归档进入待审；待审再次提交只刷新提交人与时间
         record.submitArchive(command.getOperatorId());
         CaseRecord saved = caseRecordRepository.save(record);
@@ -343,7 +418,7 @@ public class CaseRecordDomainService {
     }
 
     /**
-     * 病案号为空时发号并持久化主档（已有号则幂等跳过）。
+     * 病案号为空时发号并持久化主档（已有号则幂等跳过；建档主路径与保存/提交兜底共用）。
      *
      * @param record     病案主档
      * @param operatorId 操作人
@@ -475,22 +550,26 @@ public class CaseRecordDomainService {
     }
 
     /**
-     * 建档后全量自动取值；失败仅打日志不阻断建档。
+     * 建档后全量自动取值（与打开页 soft 合并同路径：直接 {@code mergeAutoFillFromHis}）。
+     *
+     * <p>失败打 error 日志且不阻断建档（空壳可由打开页/补录 force 再刷）；
+     * 空 HIS 不挤已有非空。禁止再绕 {@link #refreshAutoFill} 以免与建档事务语义纠缠。</p>
      *
      * @param record     刚建或已存在的主档
      * @param operatorId 操作人
      */
     private void runBootstrapAutoFill(CaseRecord record, Long operatorId) {
         try {
-            RefreshAutoFillCommand command = new RefreshAutoFillCommand();
-            command.setCaseRecordId(record.getId());
-            command.setSections(List.of("all"));
-            command.setForceOverwrite(false);
-            command.setOperatorId(operatorId);
-            refreshAutoFill(command);
+            // Cmd：与 loadPage soft 同口径——all 分区、force=false、无显式清空
+            caseRecordHomepageDomainService.mergeAutoFillFromHis(
+                    record, List.of("all"), false, operatorId);
+            // Cmd：列表冗余与首页对齐（姓名/住院号等）
+            caseRecordHomepageDomainService.findOptionalByCaseRecordId(record.getId())
+                    .ifPresent(homepage -> this.refreshSummary(record, homepage));
         } catch (Exception ex) {
-            log.warn("建档自动取值失败 caseRecordId={} encounterId={}",
-                    record.getId(), record.getEncounterId(), ex);
+            // 可观测：建档空壳须靠打开页/补录补齐；error 便于现场捞日志
+            log.error("建档自动取值失败 caseRecordId={} encounterId={} patientId={}",
+                    record.getId(), record.getEncounterId(), record.getPatientId(), ex);
         }
     }
 }

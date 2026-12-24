@@ -128,10 +128,12 @@ export function useInvDocDetailGrid<TRow extends object>(
     { immediate: true },
   );
 
-  // 窄屏切换时同步明细列宽（不改列结构）
+  // 窄屏切换时同步明细列宽：以当前 gridOptions.columns 为底（保留货位列 visible），禁止回落到初始 columns 把列藏掉
   if (enableCompactColumns) {
     watch(isCompactViewport, () => {
-      const next = resolveColumns();
+      const live = gridOptions.columns as VxeGridPropTypes.Column[] | undefined;
+      const base = live && live.length > 0 ? live : options.columns;
+      const next = withInvDocDetailColWidths(base, isCompactViewport.value);
       gridOptions.columns = next;
       const grid = gridApi?.grid as
         | { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void }

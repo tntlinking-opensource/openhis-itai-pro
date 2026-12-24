@@ -1,7 +1,9 @@
 # 门诊医生站 · 医嘱开立 · 应用服务详细设计（SDD）
 
 > **编码**：AS-OP-DOR-003-SDD  
-> **版本**：v3.62 | **日期**：2026-10-13 | **作者**：（待填）
+> **版本**：v3.69 | **日期**：2026-12-11 | **作者**：（待填）
+>
+> **售价策略**：药耗取价按 `medicationDeviceSalePricingStrategy`——**`0`（默认）**=`LOT_NUMBER_PRICE`；**`1`**=目录 `SALE`。权威 AS **BR-ORD-001** / `DD-药耗售价策略-批号与目录互斥-2026-11`；实现真源 `ClinicalCatalogPriceResolver`。
 
 ---
 
@@ -14,7 +16,7 @@
 | --- | --- |
 | **模块** | 门诊医生站 · 医嘱开立应用服务（`outpatient/doctorstation/advice`） |
 | **边界** | 当前就诊医嘱统一列表、开立页初始化、目录分页、绑定、IF-DOR-19/20、批次暂存/签发/签退/组号；**检验/检查/治疗申请单**（**IF-DOR-21/22**，**`AR` 号**，编辑**取新号**）；**门诊皮试联动**（**BR-ORD-025**：药品 `skinTestFlag` → 联动「皮试检查」SR + 操作费草稿，下游 **AS-OP-NUR-001 §1.7**）；扩展 **IF-DOR-18**（部位/样本）、**IF-DOR-11**（`categoryEnum` + 可选 `typeEnum`）；费用性质见 **IF-DOR-01** |
-| **编排权威** | `AS-OP-DOR-003-门诊医生站医嘱开立.md`（**v1.62**）§2 + §4 + **§1.8** |
+| **编排权威** | `AS-OP-DOR-003-门诊医生站医嘱开立.md`（**v1.87**）§2 + §4 + **§1.8** |
 | **方法权威** | `DM-MED-003` §6 医嘱写路径；`DM-MED-002` §6 发放；`DM-WKF-003`/`DM-WKF-007` §6；`DM-WKF-004` §6；`DM-ADM-011` §6 收费（含 **`BR-CHG-001`** 门诊发放锚点扩展说明）；`DM-MED-001`/`DM-WKF-001`/`DM-ADM-008` 目录主数据；**`ProductDefinition` QueryService 文档**（IF-DOR-11 分页真源；DM §6 查询契约已废弃，见 QueryModel + application.shared / feature support 迁移）；**`DM-CUS-006`** 取药/发材科室模板；`DM-ADM-002` 就诊上下文；费用性质主数据以 **`DM-ADM-011`** 与财务域合同/费用性质 DM（如 **`DM-FIN-002`**，以仓库定稿文件名准）交叉锚点为准 |
 | **严格对齐** | IF 编号 **IF-DOR-10～23** 与 AS 一致（**IF-DOR-13** 废止） |
 | **实现阶段口径** | **首版已落地**（`zxplat` → `application.outpatient.doctorstation.advice`）。**IF-DOR-10** 列表 DTO/装配已与 **§3.2** 主体对齐（上游 **G-DOR-003-10** 已关闭主体）；**残余可空栏位**：`prescriptionCategoryCode`/`prescriptionCategoryName`、`signedById`（DTO 已声明、装配未赋值）。本 SDD 与代码不一致时以 **Java 真源** 为准，经 **§2.6**、§8 消差。 |
@@ -29,7 +31,7 @@
 | **QueryService口径** | 写前门控与患者一致性：`EncounterContextReader#mustGetOutpatientContextByEncounterId`（`OutpatientEncounterContextQueryModel` `EncounterQueryService`文档 §3 `Q-OPI-003`）；医嘱列表 AS 允许过渡期直连聚合读侧——本 SDD以 **域查询服务 + 应用装配** 组合实现，与 AS §2 IF-DOR-10「QueryService」列「过渡期允许」表述一致 |
 | **事务口径** | 《代码生成通用规范》**B.8**：**领域** `*DomainService`/`*QueryService` **不**声明 `@Transactional`。**IF-DOR-14**（`saveDoctorStationAdviceDraftBatch`）、**IF-DOR-15**（`signDoctorStationAdviceBatch`）已在 `DoctorStationAdviceAppService` 声明 `@Transactional(rollbackFor = Exception.class)`。**IF-DOR-16/17** 目标态仍待补注解；只读 IF-DOR-10～12、18、19 无事务注解。**IF-DOR-15** 外发为 `NoopLisPacsApplyGateway` 占位，不阻断本地签发。 |
 | **计费服务锚点（门诊药/材）** | **`ChargeItem.service_table` + `ChargeItem.service_id`** 在已存在发放物理行场景下**须锚定** `med_medication_dispense` / `wkf_device_dispense`（实现期物理表名以常量为准）**行主键**，与 **AS `BR-ORD-016`**、**`DM-ADM-011`** 表下说明一致；**禁止**仅以请求表主键作为门诊拆库拆批场景下的唯一计费锚点 |
-| **金额权威** | **`ChargeItem`** 之 `unit_price` / `total_price` 等金额字段以 **`ChargeItemDefinition`**（含 **`LOT_NUMBER_PRICE`** 条件价）后端重算落库为准；应用请求体中的展示金额**不得**作为入账权威（与 AS **`BR-ORD-016`** 一致） |
+| **金额权威** | **`ChargeItem`** 之 `unit_price` / `total_price` 等金额字段以 **`ChargeItemDefinition`**（售价策略：**`0`**=`LOT_NUMBER_PRICE`；**`1`**=`SALE`）后端重算落库为准；应用请求体中的展示金额**不得**作为入账权威（与 AS **`BR-ORD-016`** 一致） |
 | **HTTP 接入口径** | `AppServiceControllerRegistrar` 动态注册：**`POST /api/app/doctorStationAdvice/{methodName}`**，请求体 JSON 与方法形参一致（`serviceName` 由 `DoctorStationAdviceAppService` → `doctorStationAdvice`） |
 | **业务异常码口径** | 实现层统一 `BusinessException`，`errorCode` 取 `ErrorCodeConstants.ErrorCode`；AS 中 `EX-ORD-*` 为语义别名，与本 SDD §3 各 IF「失败码口径表」对照 |
 
@@ -169,7 +171,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | 域查询 | `ChargeItemQueryService` | 费用行装载、按就诊/服务锚点检索 | `domain.administration.chargeitem` |
 | Loader | `ProductDefinitionBatchLoader` | IF-DOR-10/11/12：`loadAsMap` 批量目录展示 | `application.shared.product` |
 | 域查询 | `ServiceLocationTemplateQueryService` | IF-DOR-11：接诊/开立科室 + 物品表 + **目录 `categoryCode`（= 模板 `distribution_category_code`）** + 具体项 + 用法 → 适用候选库房（`listApplicableDistributionLocationIds`，calcScore≥0）；**默认库位**（`matchDefaultDistributionLocation`）；科室内全量候选（`listCandidateDistributionLocationIds`）及模板行降级（`listEffectiveTemplateRowsForDispensing`） | `domain.custom.servicelocationtemplate` |
-| 域查询 | `ChargeItemDefinitionQueryService` | IF-DOR-11：`findPriceLinesByProjects` 等批量取价；**IF-DOR-14**：药耗经 **`ClinicalCatalogPriceResolver#resolveDraftChargePriceLine`**（`clientResolvedDispenseLocationId` 非空时 FIFO 直接在该库位取批号，**不**二次 match 模板；诊疗仍 **`SALE`** 择优）；**批次暂存/更新**：定义主键已给出却无命中行时 **`DoctorStationAdviceAppService`** 抛 **`CHARGE_ITEM_DEFINITION_INVALID_ARGUMENT`**（不静默跳过）；**签发分段费用**：经 **`OutpatientMedicationSignChargeOrchestrator#createDispenseSegmentChargeDrafts`**，每段按 FIFO **`lotNumber`** 调用 **`selectExecutionPriceLineForChargeDraft`** 匹配 **`LOT_NUMBER_PRICE`**（**禁止** `selectFirstPriceLineForChargeDraft` 跨批号 priority 落账） | `domain.administration.chargeitemdefinition` |
+| 域查询 | `ChargeItemDefinitionQueryService` | IF-DOR-11：`findPriceLinesByProjects` 等批量取价；**IF-DOR-14**：药耗经 **`ClinicalCatalogPriceResolver#resolveDraftChargePriceLine`**（`clientResolvedDispenseLocationId` 非空时 FIFO 直接在该库位取批号，**不**二次 match 模板；诊疗仍 **`SALE`** 择优）；**批次暂存/更新**：定义主键已给出却无命中行时 **`DoctorStationAdviceAppService`** 抛 **`CHARGE_ITEM_DEFINITION_INVALID_ARGUMENT`**（不静默跳过）；**签发分段费用**：经 **`OutpatientMedicationSignChargeOrchestrator#createDispenseSegmentChargeDrafts`**，每段调用 **`selectExecutionPriceLineForChargeDraft`**（策略 **`0`** 按 FIFO **`lotNumber`** 匹配 **`LOT_NUMBER_PRICE`**；策略 **`1`** 取目录 **`SALE`**；策略0 **禁止**跨批号 priority 落账） | `domain.administration.chargeitemdefinition` |
 | 域查询 | `CodeSystemQueryService` | **IF-DOR-18**：术语编码系统下概念全量转 **`OptionDto`** 下拉（`rate_code` 用药频次、`method_code` 给药途径/用法）；白名单见 `TerminologyCodeSystemNameConstants` | `domain.terminology` **已落地** |
 | 域查询 | `BodyStructureQueryService` | **IF-DOR-18**：身体部位**树形**下拉；**IF-DOR-22/10**：Detail `target_table=dia_body_structure` 展示名解析 | `domain.diagnosis.bodystructure` **已落地** |
 | 应用装配 | `BodyStructureOptionAssembler` | **IF-DOR-18**：`getBodyStructureTree` → 仅 **ACTIVE** 的 `OptionDto` 树（含 `children`） | `module.common.assembler.option` **已落地** |
@@ -177,7 +179,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | 域查询 | `ConditionDefinitionQueryService` | **IF-DOR-10**：由三类医嘱请求上 **`encounter_diagnosis_ids`** 有序 ids 串解析首位（及展示所需）`adm_encounter_diagnosis.id` → `condition_definition_id`，批量解析 **`ConditionDefinition`**，装配列表行 **`conditionDefinitionName`**（与 **`getConditionDefinitionListByIds`** 对齐） | `domain.clinical.conditiondefinition` **已落地** |
 | 域查询 | `InventoryItemQueryService` | IF-DOR-11：`findAvailableCatalogRowsForOrder`（本页多物品×多候选库位可用库存批量读）；其它库存检索仍服务 IF-DOR-14 等 | `domain.workflow.inventoryitem` |
 | 域查询 | `MedicationDispenseQueryService` | IF-DOR-11：`listMedicationDispensesForOrderCatalogOccupancy`（候选库位上药品发放预占批量读，**不限就诊**；`DRAFT`/`PREPARATION` 且 `now < limitTime`；占用模型含 **`unitCode`**）；**IF-DOR-10/16**：`listMedicationDispenseIdsByMedicationRequest`（按请求聚齐发放主键，列表 FIFO 库位 / 签退费用锚点） | `domain.medication.medicationdispense` |
-| 域查询 | `DeviceDispenseQueryService` | IF-DOR-11：`listDeviceDispensesForOrderCatalogOccupancy`（候选库位上耗材发放预占批量读，**不限就诊**；`DRAFT`/`PREPARATION` **不过期**，直至执行或取消；与药品 `now < limitTime` 不同）；**IF-DOR-10/16**：`listDeviceDispenseIdsByDeviceRequest` | `domain.workflow.devicedispense` |
+| 域查询 | `DeviceDispenseQueryService` | IF-DOR-11：`listDeviceDispensesForOrderCatalogOccupancy`（候选库位上耗材发放预占批量读，**不限就诊**；`DRAFT` 须 `now < limitTime` 约 2h；`PREPARATION` 不过期直至执行或取消；与药品待发约 24h 不同）；**IF-DOR-10/16**：`listDeviceDispenseIdsByDeviceRequest` | `domain.workflow.devicedispense` |
 | 域写 | `MedicationRequestDomainService` | 药品医嘱草稿/签发/签退/删/组号 | `domain.medication.medicationrequest` |
 | 域写 | `MedicationDispenseDomainService` | **IF-DOR-14 不**调用 `#generateDispenseFromTemporaryOrder`；**IF-DOR-15**：`#replaceFifoDraftDispensesAfterDoctorStationSign`（签发 FIFO 建发放）；**IF-DOR-14/16**：`#removeUndispensedDispense` / `#releaseDispenseReserve`（改删/签退释放遗留发放） | `domain.medication.medicationdispense` |
 | 域写 | `DeviceRequestDomainService` | 耗材请求草稿/签发/签退/删 | `domain.workflow.devicerequest` |
@@ -185,7 +187,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | 域写 | `ServiceRequestDomainService` | 诊疗申请草稿/签发/签退/删 | `domain.workflow.servicerequest` |
 | 域写 | `ChargeItemDomainService` | 费用草稿创建；**IF-DOR-15**：诊疗 `#planDraftChargeItemsAfterAdviceSigned`（**`service_*` 请求锚点**）；药/材：签发前 `#voidUnbilledDraftChargeItemsByServiceAnchors`（请求锚点作废）→ 分段草稿后 `#planDraftChargeItemsAfterAdviceSignedByDispenseAnchors`（**`dispense_*` 锚点** `DRAFT`→`PLANNED`）；**IF-DOR-16**：药/材 `#rollbackPlannedChargeItemsAfterAdviceSignedOffByDispenseAnchors` + 请求锚点 `#rollbackPlannedChargeItemsAfterAdviceSignedOff` → 域签退 → `#voidUnbilledDraftChargeItemsByDispenseAnchors` / `#voidUnbilledDraftChargeItemsByServiceAnchors` + 释放预占；IF-DOR-14 删行 `#voidUnbilledDraftChargeItemsByServiceAnchor` | `domain.administration.chargeitem` |
 | 应用装配 | `DoctorStationAdviceListAssembler` | IF-DOR-10：三类医嘱查询结果 + 就诊 `ChargeItem` 聚合 → `DoctorStationAdviceRowDto`；**`assembleRows`** 默认 **`excludeTcmMedication=true`**（**AS `BR-ORD-026`**，剔除 `tcm_flag=true` 饮片行）；**IF-DOR-20** 走 **`assembleAdviceQueryRows(..., false)`** 保留饮片；**`OrderRequestCatalogWarmAssembler#prepareByDefinitionIds`** + **`ProductDefinitionBatchLoader#loadAsMap`** + **`TerminologyOptionLoader#buildLabelMap`** + **`OrderCatalogDisplayAssembler`** / **`ProductDefinitionCatalogUnitBandsAssembler#resolveUnitDisplayName`**（及剂量 **`#resolveDoseUnitDisplayName`**）装配 **`unitName`/`doseUnitName`**（**AS `BR-ORD-022`**）；发药/耗材发放 `service_id` 经域查询映射回申请主键后 rollup 收费态；**药/材**：按请求 id 批量取发放 id，取**发放主键升序首条**之 `location_id`，经 **`LocationQueryService#mapNamesByIds`** 写入 **`fifoDispenseLocationId` / `fifoDispenseLocationName`**（**AS `BR-ORD-019`**）；`reqOpenedTime`/`reqAuthoredTime`/`stopTime` 使用 `GeneralSharedConstants#ISO_LOCAL_DATE_TIME_FORMATTER`；**`sortNumber`** 从各请求实体映射并按 **AS `BR-ORD-018`** 与开立时刻（`reqOpenedTime`，空回落 `reqAuthoredTime`）合并排序；**药/诊/材**行在绑定时携带 **`encounterDiagnosisIds`**（各表 `encounter_diagnosis_ids` 有序 ids 串，主诊 id 第一），`conditionDefinitionName` 经首位 id 关联的 `condition_definition_id` 批量解析；**与 AS `BR-ORD-019` / 本文 §3.2 全量字段对齐的实现增量见 G-DOR-003-10** | 本模块 `assembler/` **已落地（字段补全目标态）** |
-| 应用装配 | `DoctorStationAdviceCatalogAssembler` | IF-DOR-11：在 **AppService 已完成QueryService 分页** 的前提下，`#assemblePageContent` 装配**候选库位 ∩ 库存**、**候选库房全局发放占用预减**（**`DoctorStationAdviceInventoryUnitQuantityHelper#merge*OccupancyInSplitUnits`**，占用行 **`unitCode`→拆零**，与 **AS `BR-ORD-021`** 一致）；**定价分流**：**诊疗**（`wkf_activity_definition`）仅在 **`SALE`** 价型内择优 → **`unitPrice`/`chargeItemDefinitionId`**；**药品/耗材**仅在 **`LOT_NUMBER_PRICE`** 内解析——**有库存行**时按 **`inventoryList[].lotNumber`** 与 `adm_charge_item_definition.lot_no` **逐行匹配**回填 **`DoctorStationAdviceInventoryRowDto#price`/`chargeItemDefinitionId`**，汇总价与**首条库存批号**对应定价行一致，**无库存**时在 **`LOT_NUMBER_PRICE`** 内择优/兜底；**无** `priceListJson`；`#baseRow` 透传 **`ProductDefinitionDisplayDto`**；**`unitBands`** 由 **`ProductDefinitionCatalogUnitBandsAssembler#buildDoctorStationBands`** 装配（计价锚 **`#resolveDoctorStationBandPricingUnitCode`** → **包装单位**；**`unitPrice` 为每包装价**，`P_slot = P_pkg × R_slot / R_pkg`，**禁止**拆零/默认开立单位锚再往回乘，**DM-ADM-010 §1.6**）；**诊疗**五槽 DTO **仅 `PACKAGE` 有值**；**`selectFirstPriceLineForChargeDraft`** **仅**供诊疗 **`SALE`** / 药耗无库存无批号兜底（**禁止**签发 FIFO 已有批号时跨批号落账）；**IF-DOR-35**（中医饮片）**复用**本装配器与 **`DoctorStationAdviceCatalogRowDto`** | 本模块 `assembler/` **已落地**（与 v1.7 SDD 中「多步骤方法链」叙述不等价，见 **§2.6**） |
+| 应用装配 | `DoctorStationAdviceCatalogAssembler` | IF-DOR-11：在 **AppService 已完成QueryService 分页** 的前提下，`#assemblePageContent` 装配**候选库位 ∩ 库存**、**候选库房全局发放占用预减**（**`DoctorStationAdviceInventoryUnitQuantityHelper#merge*OccupancyInSplitUnits`**，占用行 **`unitCode`→拆零**，与 **AS `BR-ORD-021`** 一致）；**定价分流**：**诊疗**（`wkf_activity_definition`）仅在 **`SALE`** 价型内择优 → **`unitPrice`/`chargeItemDefinitionId`**；**药品/耗材**按售价策略——**`0`**：仅在 **`LOT_NUMBER_PRICE`** 内解析（有库存按批号对齐行级价，汇总对齐首条；无库存择优）；**`1`**：统一取目录 **`SALE`**（行级价同汇总价）；**无** `priceListJson`；`#baseRow` 透传 **`ProductDefinitionDisplayDto`**；**`unitBands`** 由 **`ProductDefinitionCatalogUnitBandsAssembler#buildDoctorStationBands`** 装配（计价锚 **`#resolveDoctorStationBandPricingUnitCode`** → **包装单位**；**`unitPrice` 为每包装价**，`P_slot = P_pkg × R_slot / R_pkg`，**禁止**拆零/默认开立单位锚再往回乘，**DM-ADM-010 §1.6**）；**诊疗**五槽 DTO **仅 `PACKAGE` 有值**；**`selectFirstPriceLineForChargeDraft`** **仅**供诊疗 **`SALE`** / 药耗无库存无批号兜底（**禁止**签发 FIFO 已有批号时跨批号落账）；**IF-DOR-35**（中医饮片）**复用**本装配器与 **`DoctorStationAdviceCatalogRowDto`** | 本模块 `assembler/` **已落地**（与 v1.7 SDD 中「多步骤方法链」叙述不等价，见 **§2.6**） |
 | 共享编排 | `OutpatientMedicationSignChargeOrchestrator` | **IF-DOR-15 药品** / **IF-DOR-37 中药**：`#replaceFifoDispenseAndPlanChargesAfterMedicationSigned`（void 请求锚点暂存费 → FIFO（皮试 **BR-ORD-034** 单批优先） → **BR-ORD-035** 跨批金额确认 → **按分段 `lotNumber`** 建草稿 → PLANNED）；**IF-DOR-15 耗材**：`#assertCrossLotPricingConfirmedOrThrow` + `#createDispenseSegmentChargeDrafts`（须传 `segmentLotNumbers`，单价走 `selectExecutionPriceLineForChargeDraft`）；**BR-ORD-033**：写 ChargeItem 前 `#assertPersistedDispenseLotsMatchFifoSegments` 核对发放行落库批号与分段一致 | `outpatient.doctorstation.advice.support` **已落地** |
 | 应用装配 | `DoctorStationAdviceFifoAllocationAssembler` | **IF-DOR-15**：按就诊组织、`InventoryItemQueryService#findAvailableCatalogRowsForOrder` 与模板候选库位求交，**模板库位序 → 效期 → 稳定次序**；扣减**候选库房全局目录占用**（`DRAFT`/`PREPARATION`）并**额外叠加**住院 `SUMMARIZED`（`listMedicationDispensesForInpatientSummarizedOccupancy`，目录「还可开」不读本段）；调用 **`DoctorStationAdviceInventoryUnitQuantityHelper#allocateFifoSegmentsInDoctorBusinessUnit`**（**§3.3 规则 H** / **AS `BR-ORD-021`**）；皮试另 **`#tryAllocateSingleLotCoveringTotalInDoctorBusinessUnit`**（**BR-ORD-034**）；**`#resolvePrimaryMedicationDispenseLocationId`** 供 **BR-ORD-023** 分方 FIFO 首段库房；输出 **`ReplaceFifo*DispenseDraftsCommand.Segment`** 供域重写发放 | 本模块 `assembler/` **已落地** |
 | 应用装配 | `OutpatientPrescriptionSplitAssembler` | **IF-DOR-15 / BR-ORD-023**：签发前加载参与集 = **本批待签西药/中成药 DRAFT** ∪ **已 ACTIVE 未 SETTLED 的非中药**（**禁止**其它未签发草稿入方；**禁止** `tcmFlag=true` 中药饮片入方——中药由 IF-DOR-37 取号），装配 `PrescriptionSplitLineContext`（含 **`encounterDiagnosisIds` 有序 ids 串** → **`diagnosisSetKey`（规范化，装箱按有交集同方）** + 首位 id 解析 **`med_type`**、**`pharmacologyCategoryCode`（药品性质）**、**`medicationCategoryCode`（西药/中成药分轨）**、金额装箱用费用合计、FIFO 主库房），调用 **`MedicationRequestDomainService#splitPrescription`** | 本模块 `assembler/` **已落地** |
@@ -225,7 +227,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | 收费生成来源 | `GenerateSource.DOCTOR_PRESCRIPTION.getCode()` | `DM-ADM-011` §4.2 | 费用草稿 `createDraftChargeItemFromOrder` / `ChargeItemDomainService#fillGenerateAndContext` 医嘱草稿路径 |
 | 目录表名筛选（应用请求） | `PageDoctorStationAdviceCatalogRequest.productTableNames` | AS IF-DOR-11；`DM-MED-001 / DM-WKF-001 / DM-ADM-008 §6.2 目录 QueryService` §2 | 可选；**空或 null** 表示三表全量；**非空**时每个元素须为QueryService约定表名之一（`med_medication_definition` / `adm_device_definition` / `wkf_activity_definition`），用于收窄本次分页的 `product_table_name` 范围；与行锚点 **`product_definition_id` + `product_table_name`** 一致，不再使用 `MED`/`SRV`/`DEV` 间接编码 |
 | 划价标记 | `PageDoctorStationAdviceCatalogRequest.pricingFlag` | AS IF-DOR-11 | `pricingFlag=1` 时**不返回药品目录行**（实现上等价于药品分支查询条件恒假）；诊疗行按 `pricing_flag` 与请求值等值过滤 |
-| 统一目录查价 | `ClinicalCatalogPriceResolver | AS **BR-ORD-001** | 诊疗 **SALE**；药耗 **FIFO 批号→LOT_NUMBER_PRICE** |
+| 统一目录查价 | `ClinicalCatalogPriceResolver` | AS **BR-ORD-001** | 诊疗 **SALE**；药耗按售价策略：**`0`** FIFO 批号→`LOT_NUMBER_PRICE`；**`1`** 目录 `SALE` |
 | 诊疗活动类型展示 | `DoctorStationAdviceCatalogRowDto.activityTypeCode` | `DM-WKF-001` §3；QueryService `ProductDefinitionDisplayDto.activityType` | IF-DOR-11 诊疗行 |
 | 发布/启用 | `ProductDefinitionPageQuery.activeFlag` + QueryService `active_flag` | `DM-MED-001 / DM-WKF-001 / DM-ADM-008 §6.2 目录 QueryService` §2；目录仅已启用/可售口径 | IF-DOR-11 默认仅启用/已发布 |
 | 发放预占状态（目录） | `DoctorStationOrderCatalogConstants#DISPENSE_OCCUPANCY_STATUSES_FOR_ORDER_CATALOG`（仅 `DRAFT`/`PREPARATION`） | `DM-MED-002` | IF-DOR-11「还可开」预减 |
@@ -352,7 +354,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | 药/材列表过滤 | 「目标态」仓储过滤 | **`listMedicationRequestsByEncounterForDoctorStation`** / **`listDeviceRequestsByEncounterForDoctorStation`** 已提供 |
 | 时间字符串 | 「ISO-8601」泛述 | `DoctorStationAdviceRowDto.reqOpenedTime`/`reqAuthoredTime`/`stopTime` 使用 **`GeneralSharedConstants.ISO_LOCAL_DATE_TIME_FORMATTER`**（与 `DATE_TIME_FORMATTER` 区分见该常量 JavaDoc） |
 | 资源/行操作字面量 | 散落于实现 | 收口 **`DoctorStationAdviceConstants`**（`RESOURCE_TYPE_*`、`LINE_OP_*` 等） |
-| IF-DOR-11 目录行 | `priceListJson` / `defaultLotNo` / `adviceType`、平铺五类单位列 | **`unitBands` + `unitPrice`**；类型锚点仅 **`productTableName`**；批号仅在 **`inventoryList`**；定价分流 **诊疗 `SALE` / 药耗 `LOT_NUMBER_PRICE`+行级 `price`**（见 §3.3 规则 **F**） |
+| IF-DOR-11 目录行 | `priceListJson` / `defaultLotNo` / `adviceType`、平铺五类单位列 | **`unitBands` + `unitPrice`**；类型锚点仅 **`productTableName`**；批号仅在 **`inventoryList`**；定价分流 **诊疗 `SALE` / 药耗按售价策略（`0`=`LOT_NUMBER_PRICE`+行级价；`1`=`SALE`）**（见 §3.3 规则 **F**） |
 | 事务 | 目标态：写方法声明 `@Transactional` | **IF-DOR-14/15 已声明**；**IF-DOR-16/17 待补**（见 **§1.2**）；域层单 Cmd 自洽 |
 | IF-DOR-15/16 与门诊预结算 | 曾表述为仅 `#planDraftChargeItemsAfterAdviceSigned` / `#rollbackPlannedChargeItemsAfterAdviceSignedOff`（请求锚点） | **药耗**：签发先 **`voidUnbilledDraftChargeItemsByServiceAnchors`（请求）**→ FIFO → **`replaceFifo*`** → **`OutpatientMedicationSignChargeOrchestrator#createDispenseSegmentChargeDrafts`** → **`planDraftChargeItemsAfterAdviceSignedByDispenseAnchors`（发放）**（药品整段收拢为 **`#replaceFifoDispenseAndPlanChargesAfterMedicationSigned`**）；签退先 **`rollbackPlannedChargeItemsAfterAdviceSignedOffByDispenseAnchors`（发放）** 再请求锚点回退，再域签退并 **`voidUnbilledDraftChargeItemsByDispenseAnchors`/`voidUnbilledDraftChargeItemsByServiceAnchors`** + **`release*Reserve`**。**诊疗**仍单锚点 `plan`/`rollback`。详见 **§3.7 / §3.8** |
 | IF-DOR-15 中西医隔离 | 未写 Gate | **BR-TCM-ISO-001**：`signDoctorStationAdviceBatch` 药品分支签发前 **`tcm_flag=true` → 拒绝**（提示转中医 Tab） |
@@ -607,11 +609,11 @@ void validatePatientEncounter(Long patientId, Long encounterPatientId);
 
 ### 3.3 IF-DOR-11 `pageDoctorStationAdviceCatalog`（分页检索可开立医嘱项目目录）
 
-> **v3.1 实现提示**（**v3.3** 起 **`unitBands`** 类型与装配见 **§2.1** 共享说明）：QueryService 分页在 **`DoctorStationAdviceAppService`** 内调用 `ProductDefinitionCatalogPageLoader#pageProductDefinition`；`DoctorStationAdviceCatalogAssembler#assemblePageContent` 对**当前页**逐行：`#baseRow` 透传QueryService；**`unitBands`** 由 **`ProductDefinitionCatalogUnitBandsAssembler#buildDoctorStationBands`** 装配；药/材再拉候选库位、物理库存、发放占用、预减写 `inventoryList` / `availableQuantity` / `defaultDispenseLocationId`；**定价**：**诊疗**仅在 **`SALE`** 价型内择优写汇总 **`unitPrice`**；**药耗**在 **`LOT_NUMBER_PRICE`** 内解析——**有库存行**时按批号对齐回填 **`inventoryList[].price`/`chargeItemDefinitionId`**，汇总价与首条库存批号一致，**无库存**时在 **`LOT_NUMBER_PRICE`** 内择优；**IF-DOR-14 暂存**经 **`ClinicalCatalogPriceResolver#resolveDraftChargePriceLine`**（前端回传 `dispenseLocationId` 时不再 match 模板）；**IF-DOR-15/37 签发分段**经 **`OutpatientMedicationSignChargeOrchestrator`** 按 FIFO **`lotNumber`** → **`selectExecutionPriceLineForChargeDraft`**（**禁止** `selectFirstPriceLineForChargeDraft` 跨批号 priority）。与旧稿「①～⑭ 全在 Assembler 的具名步骤链」**不等价**，消差说明见 **§2.6**。
+> **v3.1 实现提示**（**v3.3** 起 **`unitBands`** 类型与装配见 **§2.1** 共享说明）：QueryService 分页在 **`DoctorStationAdviceAppService`** 内调用 `ProductDefinitionCatalogPageLoader#pageProductDefinition`；`DoctorStationAdviceCatalogAssembler#assemblePageContent` 对**当前页**逐行：`#baseRow` 透传QueryService；**`unitBands`** 由 **`ProductDefinitionCatalogUnitBandsAssembler#buildDoctorStationBands`** 装配；药/材再拉候选库位、物理库存、发放占用、预减写 `inventoryList` / `availableQuantity` / `defaultDispenseLocationId`；**定价**：**诊疗**仅在 **`SALE`** 价型内择优写汇总 **`unitPrice`**；**药耗**按售价策略（**`0`**=`LOT_NUMBER_PRICE`+批号对齐；**`1`**=目录 `SALE`）；**IF-DOR-14 暂存**经 **`ClinicalCatalogPriceResolver#resolveDraftChargePriceLine`**；**IF-DOR-15/37 签发分段**经 **`selectExecutionPriceLineForChargeDraft`**（策略0 按 FIFO 批号匹配，**禁止**跨批号 priority；策略1 各段同目录 SALE）。与旧稿「①～⑭ 全在 Assembler 的具名步骤链」**不等价**，消差说明见 **§2.6**。
 
-本接口为医生站开立页「药/诊/材」三合一目录的**权威读路径**：**目录主数据**来自 **`ProductDefinition` QueryService**（`ProductDefinitionCatalogPageLoader`，契约见 `DM-MED-001 / DM-WKF-001 / DM-ADM-008 §6.2 目录 QueryService` **v3.9+**）。药/诊/材三类目录行以 **`product_definition_id` + `product_table_name`** 为唯一业务锚点（**不再**下发 `adviceType`），请求预选、库存关联与下游开立须携带**成对**字段，禁止仅用 Long 型 id 跨表推断类型。**库存剩余量**在展示前须完成**待发占用预减**；**默认发药/发材库房**由 **`DM-CUS-006#matchDefaultDistributionLocation`**（开立科室 + 物品表 + **`categoryCode`** + 具体项 + 用法 + 时段，calcScore 择优）解析，**不**取预减后首条正库存；**批号**仅在 **`inventoryList`** 各行。**目录展示定价**：QueryService **`price`/`charge_item_definition_id` 列**为QueryService 侧 **UNIT 等口径快照**，**不作为** IF-DOR-11 行级展示权威；**诊疗**展示单价来自 **`ChargeItemDefinition`** 中 **`SALE`**；**药耗**来自 **`LOT_NUMBER_PRICE`** 且 **`lot_no`** 与库存批号对齐（见 §3.3 规则 **F**）。上述过滤条件、枚举码与算法分支以本文 §3.3 规则及 AS **BR-ORD-001** 为准，表名/列名以实现期物理模型为准映射。
+本接口为医生站开立页「药/诊/材」三合一目录的**权威读路径**：**目录主数据**来自 **`ProductDefinition` QueryService**（`ProductDefinitionCatalogPageLoader`，契约见 `DM-MED-001 / DM-WKF-001 / DM-ADM-008 §6.2 目录 QueryService` **v3.9+**）。药/诊/材三类目录行以 **`product_definition_id` + `product_table_name`** 为唯一业务锚点（**不再**下发 `adviceType`），请求预选、库存关联与下游开立须携带**成对**字段，禁止仅用 Long 型 id 跨表推断类型。**库存剩余量**在展示前须完成**待发占用预减**；**默认发药/发材库房**由 **`DM-CUS-006#matchDefaultDistributionLocation`**（开立科室 + 物品表 + **`categoryCode`** + 具体项 + 用法 + 时段，calcScore 择优）解析，**不**取预减后首条正库存；**批号**仅在 **`inventoryList`** 各行。**目录展示定价**：QueryService **`price`/`charge_item_definition_id` 列**为QueryService 侧 **UNIT 等口径快照**，**不作为** IF-DOR-11 行级展示权威；**诊疗**展示单价来自 **`ChargeItemDefinition`** 中 **`SALE`**；**药耗**按售价策略（**`0`**=`LOT_NUMBER_PRICE`+批号对齐；**`1`**=目录 `SALE`；见 §3.3 规则 **F**）。上述过滤条件、枚举码与算法分支以本文 §3.3 规则及 AS **BR-ORD-001** 为准，表名/列名以实现期物理模型为准映射。
 
-**药/材对称（门诊）**：`med_medication_definition` 与 `adm_device_definition` 在本接口读路径下**同构**——共享目录分页、`inventoryList` 预减、`defaultDispenseLocationId`（`DM-CUS-006` + 降级）、**目录侧**仅 **`LOT_NUMBER_PRICE`** 批号售价（明细行 **`inventoryList[].price`**，汇总 **`unitPrice`** 对齐首条库存批号）。**暂存/签发/计费锚点**与 **§3.6 IF-DOR-14**、**§3.7 IF-DOR-15** 中药品路径一致，由 **`MedicationRequest`/`MedicationDispense`** 与 **`DeviceRequest`/`DeviceDispense`** 双写路径对称实现；请求级不落最终发放库房、**`ChargeItem` 与每条发放物理行 1:1** 等域约束见 **`DM-MED-003`**、**`DM-MED-002`**、**`DM-WKF-003`**、**`DM-WKF-007`**、**`DM-ADM-011`**（**`BR-CHG-001`**）。
+**药/材对称（门诊）**：`med_medication_definition` 与 `adm_device_definition` 在本接口读路径下**同构**——共享目录分页、`inventoryList` 预减、`defaultDispenseLocationId`（`DM-CUS-006` + 降级）、**目录侧**按售价策略取价（**`0`**=`LOT_NUMBER_PRICE` 批号售价，汇总对齐首条；**`1`**=目录 `SALE`）。**暂存/签发/计费锚点**与 **§3.6 IF-DOR-14**、**§3.7 IF-DOR-15** 中药品路径一致，由 **`MedicationRequest`/`MedicationDispense`** 与 **`DeviceRequest`/`DeviceDispense`** 双写路径对称实现；请求级不落最终发放库房、**`ChargeItem` 与每条发放物理行 1:1** 等域约束见 **`DM-MED-003`**、**`DM-MED-002`**、**`DM-WKF-003`**、**`DM-WKF-007`**、**`DM-ADM-011`**（**`BR-CHG-001`**）。
 
 
 | 项 | 内容 |
@@ -694,7 +696,7 @@ void validatePatientEncounter(Long patientId, Long encounterPatientId);
 | defaultDispenseLocationName | String | 默认库房名称（预留） |
 | availableQuantity | BigDecimal | 药/材：候选库位下预减后可开总量，**展示单位**为**包装单位**（与 **`unitCode`** 一致）；由拆零净量经 **`ProductDefinitionCatalogUnitBandsAssembler#convertDoctorStationCatalogAvailableQuantity`** 换算；**非**拆零小单位直出；诊疗可为 `null`。**前端**（`advice-list.ts`）：库存列单位名取 **`unitCode`/`unitName`** 或 **`unitBands` 中 `BAND_PACKAGE`** 槽展示名（二者应一致） |
 | inventoryList | List\<DoctorStationAdviceInventoryRowDto\> | **仅药/材**：预减后的库房/批号明细；**批号仅在此** |
-| unitPrice | BigDecimal | 目录行汇总展示单价（元）；**诊疗**：仅在 **`SALE`** 价型内择优；**药耗**：与**首条**预减后 **`inventoryList`** 批号在 **`LOT_NUMBER_PRICE`** 下命中之 **`amount`** 一致（无库存时在 **`LOT_NUMBER_PRICE`** 内择优/兜底）；QueryService **`price` 列不作为**本字段权威 |
+| unitPrice | BigDecimal | 目录行汇总展示单价（元）；**诊疗**：仅在 **`SALE`** 价型内择优；**药耗**：策略 **`0`** 与首条库存批号在 **`LOT_NUMBER_PRICE`** 下命中价一致（无库存择优）；策略 **`1`** 取目录 **`SALE`**；QueryService **`price` 列不作为**本字段权威 |
 | chargeItemDefinitionId | Long | 与 **`unitPrice`** 同属一条 **`ChargeItemDefinition`** 主键；**药耗有库存**时与首条库存批号对应定价行一致；无命中时可回落QueryService携带 id |
 
 #### DTO 字段表（`ProductDefinitionCatalogUnitBandDto`）
@@ -723,7 +725,7 @@ void validatePatientEncounter(Long patientId, Long encounterPatientId);
 | locationStoreId | Long | 库位 id（若物理模型有） |
 | locationId | Long | 库房/药房 id |
 | locationName | String | 库房名称 |
-| price | BigDecimal | **批号售价**（元）：价型 **`LOT_NUMBER_PRICE`**，`adm_charge_item_definition.lot_no` 与本行 **`lotNumber`** 匹配之 **`amount`**；无匹配时可空 |
+| price | BigDecimal | 行级展示价（元）：策略 **`0`**=批号售价（`LOT_NUMBER_PRICE`，`lot_no` 对齐本行 `lotNumber`）；策略 **`1`**=目录 `SALE`（各行同汇总价）；无匹配时可空 |
 | chargeItemDefinitionId | Long | 与 **`price`** 对应的 **`adm_charge_item_definition.id`** |
 | displayOrder | Integer | 取药科室配置展示顺序（当本行同时用于配置投影时；纯库存行可空） |
 
@@ -751,7 +753,7 @@ void validatePatientEncounter(Long patientId, Long encounterPatientId);
 
 - 汇总发放处于 **`DoctorStationOrderCatalogConstants#DISPENSE_OCCUPANCY_STATUSES_FOR_ORDER_CATALOG`** 口径的占用量（以实现常量为准：`DRAFT`/`PREPARATION`）。
 - 覆盖药品与耗材两类实例表；占用查询模型须回填发放行 **`unitCode`**（与 `MedicationDispense#unitCode` / `DeviceDispense#unitCode` 一致）。
-- **时间窗分流（AS `BR-ORD-011`）**：**药品**读侧须 `now < limitTime`（草稿约 2h、待发约 24h）；**耗材**读侧**不**按 `limitTime` 过期，待发一直预占至护士执行或签退/取消释放（**DM-WKF-007 · BR-DD-QRY-003**）。
+- **时间窗分流（AS `BR-ORD-011`）**：**药品**读侧须 `now < limitTime`（草稿约 2h、待发约 24h）；**耗材**：草稿须 `now < limitTime`（约 2h），待发（`PREPARATION`）**不**按 `limitTime` 过期、一直预占至护士执行或签退/取消释放（**DM-WKF-007 · BR-DD-QRY-003**）。
 - **预减加总前**须调用 **`DoctorStationAdviceInventoryUnitQuantityHelper#mergeMedicationOccupancyInSplitUnits` / `#mergeDeviceOccupancyInSplitUnits`**：将各行 **`quantity` 按 `unitCode` 换算为拆零单位**后再按 `itemTable + definitionId + locationId` 复合键汇总（与 **AS `BR-ORD-021`**、药房扣减 **`MedicationProductQuantityToSplitUnitConverter`** 同口径）。
 
 **D. 预减可用量（`subtractInventoryNetAvailable` / `consumeLocationOccupancyForLot`）**
@@ -760,7 +762,7 @@ void validatePatientEncounter(Long patientId, Long encounterPatientId);
 - **待发占用聚合键**（规则 **C** 汇总后）= `itemTable + itemId + locationId`（**不含批号**）；物理库存按**批号行**返回（`findAvailableCatalogRowsForOrder`）。
 - **同库位多批预减（强制）**：遍历候选库位下物理批号行（FIFO 序与库存读侧一致）时，须 **`copyOccupancyRemaining`** 复制库位级预占映射，再对每一批调用 **`consumeLocationOccupancyForLot`**——本批净可用 = `min(本批账面, 该库位剩余预占)` 消化后余额；**剩余预占留给后续批次**。**禁止**对每一批都减去整库预占总量（否则两批 10+5、预占 9 会误算为 1 而非 6）。
 - **数值例**：同库位批 A=10、批 B=5（拆零），全局待发预占 9 → 批 A 净 1、批 B 净 5 → **`availableQuantity` 合计 6**（包装单位换算前拆零加总）。
-- **批次售价定价读路径**（`LOT_NUMBER_PRICE` / FIFO 首条批号）：仍按批号行净可用 > 0 取首条；占用扣减口径与上款相同（预占不按批号拆分，仅在批次遍历中顺序消耗）。
+- **售价策略 `0` 定价读路径**（`LOT_NUMBER_PRICE` / FIFO 首条批号）：仍按批号行净可用 > 0 取首条；占用扣减口径与上款相同。策略 **`1`** 取目录 `SALE`，不依赖批号定价行。
 - 扣减结果写入 `inventoryList[].quantity`（拆零）；行级 **`availableQuantity`** = 各批净可用拆零**算术加总**，再经 **`ProductDefinitionCatalogUnitBandsAssembler#convertDoctorStationCatalogAvailableQuantity`** 换算为**包装单位**展示（与 **`unitCode`** 一致），与 AS **BR-ORD-011** 之「还可开多少」及目录 **`unitCode`/`unitPrice`** 配套；签发相位之多发放拆分见 **§3.3 规则 H** / IF-DOR-15。
 
 **E. 发药/发材路由配置（`loadMedLocationConfigs`）**
@@ -773,10 +775,10 @@ void validatePatientEncounter(Long patientId, Long encounterPatientId);
 
 - 装配器 **`#loadPricingGrouped`**：按当前页各行的 `product_table_name` + `product_definition_id` 构建复合键，调用 `ChargeItemDefinitionQueryService` **批量**拉取该实例下**全量**定价行集合。
 - **诊疗**（`product_table_name = wkf_activity_definition`）：仅在 **`PriceType.SALE`**（零售价，持久化码 `SALE`）价型内按装配器既有优先级择优（`#selectBestSalePriceLine` / `#selectCatalogPriceLine`）→ 写 **`unitPrice`** / **`chargeItemDefinitionId`**；**无** `inventoryList`。
-- **药品/耗材**：仅在 **`PriceType.LOT_NUMBER_PRICE`** 内解析；将批号售价行按规范化批号建索引后，对 **`inventoryList` 每一行**用 **`lotNumber`** 匹配 **`lot_no`** → 写该行 **`price`** / **`chargeItemDefinitionId`**；目录汇总 **`unitPrice`** / **`chargeItemDefinitionId`** 取**首条**库存明细命中之定价行（与 **`defaultDispenseLocationId`** 首条正库存次序一致）。**无库存**时：在 **`LOT_NUMBER_PRICE`** 内按 **`#selectCatalogPriceLine`**（或等价）择优写 **`unitPrice`**，行明细无 **`price`**。
+- **药品/耗材**：按售价策略分支——**`0`**：仅在 **`PriceType.LOT_NUMBER_PRICE`** 内解析；按批号对齐回填行级价，汇总取首条库存批号命中行；无库存时在 **`LOT_NUMBER_PRICE`** 内择优。**`1`**：统一取目录 **`SALE`** 写汇总与行级价（有无库存均然；无 ACTIVE SALE → 业务拒绝，禁止回落批号价）。
 - **不下发** `priceListJson`。
 - **`ClinicalCatalogPriceResolver#resolveDraftChargePriceLine`**：**IF-DOR-14 暂存**药耗费用草稿定价（`clientResolvedDispenseLocationId` + `methodCode`；非空库位时 **不**二次 match 取药科室模板）；诊疗仍 **`SALE`** 择优。
-- **`ClinicalCatalogPriceResolver#selectExecutionPriceLineForChargeDraft`**：**IF-DOR-15/37 签发分段**与护士执行挂费真源——药耗按 FIFO/执行 **`lotNumber`** 匹配 **`LOT_NUMBER_PRICE`**；批号非空未命中返回 null（调用方抛业务异常）；**禁止**跨批号 priority 回落。
+- **`ClinicalCatalogPriceResolver#selectExecutionPriceLineForChargeDraft`**：**IF-DOR-15/37 签发分段**与护士执行挂费真源——策略 **`0`** 按 FIFO/执行 **`lotNumber`** 匹配 **`LOT_NUMBER_PRICE`**（未命中返回 null，禁止跨批号 priority）；策略 **`1`** 取目录 **`SALE`**（各段同价）。
 - **`ClinicalCatalogPriceResolver#selectFirstPriceLineForChargeDraft`**：**仅**诊疗 **`SALE`**，或药耗**无库存/无批号**兜底；**禁止**用于已有 FIFO 批号的签发落账。
 - **IF-DOR-11 仅目录展示**：无命中价型时 `unitPrice` / 行级 **`price`** 可为 `null`（不阻断分页检索），`chargeItemDefinitionId` 可回落QueryService已带 id（若有）。
 - **IF-DOR-14 暂存/签发**（与上表「域查询」行一致）：定义主键已给出时**必须**在分流下命中适用定价行，否则应用层抛 **`CHARGE_ITEM_DEFINITION_INVALID_ARGUMENT`**，**不得**以空费用草稿落库。
@@ -819,7 +821,7 @@ void validatePatientEncounter(Long patientId, Long encounterPatientId);
 | ① | Gate | `EncounterContextReader#mustGetOutpatientContextByEncounterId` + `DoctorStationAdviceMapper#validatePatientEncounter` | Request + 门诊快照 | 快照门控；请求 `patientId` 与快照不一致时目录返回空行（Assembler 内早退） |
 | ② | Pre | `DoctorStationAdviceMapper#toProductDefinitionPageQuery` | `PageDoctorStationAdviceCatalogRequest` | 组装 `ProductDefinitionPageQuery`（**不含**机构单元字段；目录 SQL 不按QueryService `org_id` 过滤）；**恒写** `excludeCategoryCodes=["52"]`（**BR-ORD-032**） |
 | ③ | Pre | `ProductDefinitionCatalogPageLoader#pageProductDefinition` | ② | QueryService 分页，得 `Page<ProductDefinitionDisplayDto>` |
-| ④ | Asm | `DoctorStationAdviceCatalogAssembler#assemblePageContent` | Request + ③ + 快照 | `#baseRow` + 药/材库存/占用/预减 + `#loadPricingGrouped` + 价型分流（**诊疗 `SALE`** / **药耗 `LOT_NUMBER_PRICE`+批号对齐**）→ **`unitBands`/`unitPrice`/`inventoryList`**；**仅读路径** |
+| ④ | Asm | `DoctorStationAdviceCatalogAssembler#assemblePageContent` | Request + ③ + 快照 | `#baseRow` + 药/材库存/占用/预减 + `#loadPricingGrouped` + 价型分流（**诊疗 `SALE`** / **药耗售价策略 0/1**）→ **`unitBands`/`unitPrice`/`inventoryList`**；**仅读路径** |
 | ⑤ | Asm | `DoctorStationAdviceAppService` 内 `new PageDoctorStationAdviceCatalogResponse` + `setRows/setTotalCount/...` | ④ | 响应封装（**无** Mapper `toPageDoctorStationAdviceCatalogResponse`） |
 
 
@@ -1102,7 +1104,7 @@ String resolveOrderBindSourceItemKey(String bindType, String itemNo, Long itemId
 | --- | --- | --- | --- | --- |
 | ① | Gate | `EncounterContextReader#mustGetOutpatientContextByEncounterId` + `DoctorStationAdviceMapper#validatePatientEncounter` | Request | 同 IF-DOR-10 |
 | ② | Pre | `ProductDefinitionBatchLoader#loadAsMap`（`wkf_activity_definition`） | `activityDefinitionId` | 解析诊疗大类 `categoryCode` 与业务类型 `activityTypeCode` |
-| ③ | Pre | `ActivityExecutionLocationQueryService#listExecutionRulesForActivityResolution` | `activityDefinitionId` + ② 的 `categoryCode` + `activityTypeCode` | 单品 + 匹配类型层 + 大类默认规则列表 |
+| ③ | Pre | `ActivityExecutionLocationQueryService#listExecutionRulesForActivityResolution` | `activityDefinitionId` + ② 的 `categoryCode` + `activityTypeCode`（评核时刻默认 now） | 单品 + 匹配类型层 + 大类默认，**仅时段内生效**规则；时段外空列表 |
 | ④ | Pre | `OrganizationQueryService#mapNamesByIds` + `LocationQueryService#mapNamesByIds` | 规则中出现的组织 id、地点 id 集合 | 批量解析展示名 |
 | ⑤ | Asm | 装配 `ListActivityExecutionLocationsResponse` / `ActivityExecutionLocationRuleRowDto` | ③④ | **仅读路径** |
 
@@ -1113,8 +1115,8 @@ String resolveOrderBindSourceItemKey(String bindType, String itemNo, Long itemId
 | --- | --- | --- |
 | ① 选品预填 | IF-DOR-11 目录选中 `wkf_activity_definition` | 写入 `performOrgId`/`performOrgName` **仅当**目录行携带 `defaultPerformOrgId`/`defaultPerformOrgName`；**禁止**用当前登录科室或「当前登录机构」占位 |
 | ② 拉取配置 | 编辑区选定诊疗且 `encounterId`/`patientId`/`activityDefinitionId` 齐备 | `POST …/listActivityExecutionLocations`（门诊 `doctorStationAdvice`；住院 `inpatientDoctorStationAdvice`） |
-| ③ 配置命中 | Response `rules` 非空 | 按 `executionOrgId` 去重构建下拉；仅一条规则时可自动选中；多条且当前值不在列表内时可预选首条 |
-| ④ 无配置回落 | Response `rules` 为空或接口失败 | 调用 **`POST /api/app/executeLocation/init`**，将 `executionOrgOptions` 机构树**扁平化**为全院科室下拉（与基础数据「执行科室」维护页同源）；**不**强制预选 |
+| ③ 配置命中 | Response `rules` 非空（含当前时刻时段命中） | 按 `executionOrgId` 去重构建下拉；仅一条规则时可自动选中；多条且当前值不在列表内时可预选首条 |
+| ④ 无配置/时段外回落 | 后端在无时段命中时已补「执行科室=就诊开立科室」行（**BR-ACT-EXEC-005**） | 前端按规则行去重展示；**禁止**再拉全院科室；申请单落库同源走 `findByActivityAndTime` |
 | ⑤ 回显补全 | 已持久化 `performOrgId` 不在当前下拉集合 | 将当前 id/name **补入**下拉首项，避免历史医嘱编辑丢选项 |
 
 > 实现落点（前端）：`views/doctor-station/advice-shared/perform-org-options.service.ts`；门诊/住院 **`AdviceDeviceServiceFormPanel`**、**`AdviceEditCard`** 诊疗选品分支。
@@ -1214,6 +1216,8 @@ String resolveOrderBindSourceItemKey(String bindType, String itemNo, Long itemId
 | quantity | BigDecimal | 是 | **账单计价总量**（前端 **BR-ORD-036**：单次执行数量 × 整单 `executionCount`） |
 | unitCode | String | 是 | 单位 |
 | remark | String | 否 | **纯备注**，落库 **`wkf_service_request.remark`** |
+| priorityEnum | String | 否 | 医嘱优先级 code（加急=`EM`） |
+| contractId | Long | 否 | 费用性质合同主键；落库 `wkf_service_request.contract_id`；空则 AppService 按就诊下拉首项（医保优先，**BR-REQ-009** / **BR-DOR-010**）回填后再进编排 |
 | detailItems | List\<`ServiceApplyFormDetailItemRequest`\> | 否 | 检查/治疗：可选 `dia_body_structure`；检验：可选 `adm_specimen_definition`；空表示本行无部位/样本明细（**BR-REQ-005**） |
 
 
@@ -1252,9 +1256,10 @@ String resolveOrderBindSourceItemKey(String bindType, String itemNo, Long itemId
 
 | 序号 | 阶段 | 调用 | 说明 |
 | --- | --- | --- | --- |
-| ① | Gate | `DoctorStationAdviceAppService`：就诊/患者门控 + 默认账户 | 同 IF-DOR-14 |
-| ② | Pre | `ServiceApplyFormAssembler#toLineSpecs` | HTTP 行 → `ServiceApplyFormLineSpec` |
-| ③ | Cmd | `ServiceApplyFormOrchestrationSupport#saveApplyForm`（内含：删旧 → `getSeqByDay(AR)` → 逐行 `createServiceRequestDraft`（**整单** `orgId`/`encounterDiagnosisIds` 透传）+ **`ChargeDraftCreator`** 挂费） | **编辑删旧取新号**（**BR-REQ-001/002**） |
+| ① | Gate | `DoctorStationAdviceAppService`：就诊/患者门控 | 同 IF-DOR-14 |
+| ①a | Pre | `ContractFeeNatureOptionLoader#resolvePreferredContractId` + 行级空 `contractId` 回填 | **BR-REQ-009**；挂账账户与默认费别同口径 |
+| ② | Pre | `ServiceApplyFormAssembler#toLineSpecs` | HTTP 行 → `ServiceApplyFormLineSpec`（含 `contractId`） |
+| ③ | Cmd | `ServiceApplyFormOrchestrator#saveApplyForm`（内含：删旧 → `getSeqByDay(AR)` → 逐行 `createServiceRequestDraft`（**整单** `orgId`/`encounterDiagnosisIds` + 行级 `contractId` 透传）+ **`ChargeDraftCreator`** 挂费） | **编辑删旧取新号**（**BR-REQ-001/002**） |
 | ④ | Asm | 返回 `prescriptionNo` + `requestIds` | — |
 
 
@@ -1535,7 +1540,7 @@ SaveDoctorStationAdviceDraftBatchResponse toSaveDoctorStationAdviceDraftBatchRes
 - **AS `BR-ORD-034`（门诊皮试单批优先）**：`skinTestFlag=true` 时 `DoctorStationAdviceFifoAllocationAssembler#allocateMedicationFifo(..., preferSingleLot=true, confirmCrossLotSkinTest)`——按 FIFO 序找第一个单批够量整量落批；无一单批够量且未确认 → **EX-ORD-309**；已确认则允许普通跨批 FIFO。分方 `resolvePrimaryMedicationDispenseLocationId` 皮试行亦优先单批库位，试算不抛 EX-ORD-309
 - **AS `BR-ORD-035`（跨批次金额确认）**：FIFO **去重批号 ≥ 2**（同批号多库位多段不弹窗）且未 `confirmCrossLotPricing` → **`OutpatientMedicationSignChargeOrchestrator#assertCrossLotPricingConfirmedOrThrow`** 抛 **EX-ORD-310**（文案按批号汇总各批数量/金额与合计，金额口径同落账 `OrderChargePricingAssembler`）；确认后重试落发放。药品在 `replaceFifoDispenseAndPlanChargesAfterMedicationSigned` 内门控；耗材在 `allocateDeviceFifo` 之后、写发放之前门控
 - **AS `BR-ORD-015`**：建议 `signTargets` 按 **药品 → 诊疗 → 耗材** 排序提交；实现按列表顺序迭代，不在应用层强制重排
-- **AS `BR-ORD-016`**：药耗分段后 **`ChargeItem.service_table`+`service_id`** 须锚 **`med_medication_dispense` / `wkf_device_dispense` 主键**；金额由后端 **`ChargeItemDefinition`**（含 **`LOT_NUMBER_PRICE`**）重算
+- **AS `BR-ORD-016`**：药耗分段后 **`ChargeItem.service_table`+`service_id`** 须锚 **`med_medication_dispense` / `wkf_device_dispense` 主键**；金额由后端 **`ChargeItemDefinition`**（售价策略取价）重算
 - **AS `BR-ORD-017`**：药/材签发与费用迁移规则对称
 - **挂账账户**：经 `EncounterChargeAccountOpener#resolveChargeAccountId` 解析；药线按行 `MedicationRequest.contractId`，耗材/默认无合同时双账户优先医保户；无可用账户则拒绝签发（与 IF-DOR-14 同口径）
 
@@ -1776,7 +1781,7 @@ UpdateDoctorStationMedicationAdviceGroupsResponse toUpdateDoctorStationMedicatio
 | 收费明细行 | `ChargeItemQueryService` | IF-DOR-10/14/15/16 | IF-DOR-10：按 **发放锚点**（**`BR-CHG-001`/`BR-ORD-016`**）归并到请求行展示收费汇总；IF-DOR-14/15/16：状态迁移与删退 |
 | ProductDefinition（药/诊/材合一） | `ProductDefinitionCatalogPageLoader#pageProductDefinition` 等 | IF-DOR-11 | 目录分页主数据；**`unitBands`** 由 **`ProductDefinitionCatalogUnitBandsAssembler`** 装配；`#baseRow` 透传其余药品展示列；字段以 `DM-MED-001 / DM-WKF-001 / DM-ADM-008 §6.2 目录 QueryService` **v3.9+** 为准 |
 | 术语概念（编码系统） | `CodeSystemQueryService#getOptionListByCodeSystemName` | IF-DOR-18 | `rate_code` / `method_code` 下拉 |
-| 定价主数据/批次价 | `ChargeItemDefinitionQueryService` | IF-DOR-11 | **`#loadPricingGrouped`** 批量取价行；装配器按 **诊疗 `SALE` / 药耗 `LOT_NUMBER_PRICE`** 分流写 **`unitPrice`** 与 **`inventoryList` 行级售价**；**IF-DOR-14** 经 **`resolveDraftChargePriceLine`**；**IF-DOR-15/37** 经 **`selectExecutionPriceLineForChargeDraft(分段 lotNumber)`** |
+| 定价主数据/批次价 | `ChargeItemDefinitionQueryService` | IF-DOR-11 | **`#loadPricingGrouped`** 批量取价行；装配器按 **诊疗 `SALE` / 药耗售价策略 0/1** 分流写 **`unitPrice`** 与行级价；**IF-DOR-14** 经 **`resolveDraftChargePriceLine`**；**IF-DOR-15/37** 经 **`selectExecutionPriceLineForChargeDraft(分段 lotNumber)`** |
 | 库存可用量 / 发放占用 | `InventoryItemQueryService#findAvailableCatalogRowsForOrder`；`MedicationDispenseQueryService` / `DeviceDispenseQueryService`（目录预占） | IF-DOR-11 / IF-DOR-14 等 | IF-DOR-11：Assembler 内组合候选库位、物理库存与**候选库房全局**发放占用预减；IF-DOR-14 等仍可用 `findAvailableInventories` 等入口 |
 | 费用性质（全量下拉） | **`ContractQueryService`**（经 **`DoctorStationEncounterManageAppService`**） | **IF-DOR-01**（**AS-OP-DOR-001**） | 响应 **`feeNatureOptions`**；与本应用服务无直接依赖 |
 | 诊疗可执行科室规则（域查询） | `ActivityExecutionLocationQueryService#listExecutionRulesForActivityResolution`；名称：`OrganizationQueryService#mapNamesByIds` / `LocationQueryService#mapNamesByIds` | IF-DOR-19 | 按 `activityDefinitionId` + 大类 + 业务类型合并单品、类型层与大类默认；批量解析组织/地点展示名 |
@@ -1816,7 +1821,7 @@ UpdateDoctorStationMedicationAdviceGroupsResponse toUpdateDoctorStationMedicatio
 | 接口 | 事务边界 | 失败回滚策略 |
 | --- | --- | --- |
 | IF-DOR-14 | `#saveDoctorStationAdviceDraftBatch` 已声明 `@Transactional` | 任一 Cmd 抛业务异常 → 整批回滚 |
-| IF-DOR-15 | `#signDoctorStationAdviceBatch` 已声明 `@Transactional`；外发为 **Noop** | 本地签发与费用迁移已落地；**tcm_flag** Gate 见 **§3.7.1 M①** |
+| IF-DOR-15 | `#signDoctorStationAdviceBatch` 已声明 `@Transactional`；外发为 **Noop** | 本地签发与费用迁移已落地；**tcm_flag** Gate 见 **§3.7.1 M①**；**前端**：申请单弹窗/列表在 IF-DOR-21/23 已落草稿或带出后，本 IF 失败（含 EX-ORD-104）须自动刷新列表（弹窗关窗），见 **AS v1.83** |
 | IF-DOR-16 | 目标态：签退方法 `@Transactional`；**首版无注解** | 费用回退与域签退顺序见 **§3.8.1** |
 | IF-DOR-17 | 目标态：组号方法 `@Transactional`；**首版无注解** | `adjustMedicationOrderGroup` 两段调用 |
 
@@ -1897,7 +1902,7 @@ UpdateDoctorStationMedicationAdviceGroupsResponse toUpdateDoctorStationMedicatio
 | IF-DOR-11 发放占用预减：候选库房全局药/材发放草稿+待发占用聚合键（**不含批号**）；占用行 **`unitCode`→拆零** 后再预减（**规则 C** / **AS `BR-ORD-021`**）；**同库位多批**须顺序消耗预占、**禁止**每批重复扣整库占用（**规则 D** / **`consumeLocationOccupancyForLot`**） | 单元测试 | P0 |
 | IF-DOR-11 **`availableQuantity` 为包装/主计价单位、`inventoryList[].quantity` 仍为拆零** | 单元测试 | P0 |
 | IF-DOR-11 候选库位 ∩ 库存后 `defaultDispenseLocationId` 与 `inventoryList[].lotNumber` 明细一致（**无**行级 `defaultLotNo`） | 单元测试 | P0 |
-| IF-DOR-11 定价分流：诊疗仅 **`SALE`**；药耗 **`LOT_NUMBER_PRICE`** + 库存批号对齐行级 **`price`**，汇总 **`unitPrice`** 与首条库存批号一致；**无** `priceListJson` | 单元测试 | P0 |
+| IF-DOR-11 定价分流：诊疗仅 **`SALE`**；药耗策略 **`0`**=`LOT_NUMBER_PRICE`+批号对齐；策略 **`1`**=目录 `SALE`；**无** `priceListJson` | 单元测试 | P0 |
 | IF-DOR-11 `unitBands`：`bandKind` 与 **`ProductDefinitionCatalogUnitBandConstants#BAND_*`** 对齐、`ratioToSplit` 拆零槽为 1 | 单元测试 | P1 |
 | IF-DOR-11 空 keyword 不抛 EX-ORD-101 | 单元测试 | P2 |
 | IF-DOR-14 药/诊/材增删改混合批次 | 集成测试 | P0 |
@@ -1906,7 +1911,7 @@ UpdateDoctorStationMedicationAdviceGroupsResponse toUpdateDoctorStationMedicatio
 | IF-DOR-15 签发后费用 `DRAFT→PLANNED` 范围仅限批次锚点 | 集成测试 | P0 |
 | IF-DOR-15 药耗：`voidUnbilledDraftChargeItemsByServiceAnchors`（请求）→ `replaceFifo*` → `planDraftChargeItemsAfterAdviceSignedForAnchors`（发放）；诊疗仍为单锚点 `planDraftChargeItemsAfterAdviceSigned` | 集成测试 | P0 |
 | IF-DOR-15 FIFO **规则 H**：盒开立 3 盒跨批→2+1 整盒分段（**禁止** 0.6+0.4）；片开立 10 片→6+4；`unitCode` 与请求一致 | 单元测试 | P0 |
-| IF-DOR-14/15 **`ChargeItem.service_id`** 锚 **`MedicationDispense`/`DeviceDispense`** 主键 + 前端金额不参与权威落库（**`LOT_NUMBER_PRICE`** 后端重算） | 集成测试 | P0 |
+| IF-DOR-14/15 **`ChargeItem.service_id`** 锚 **`MedicationDispense`/`DeviceDispense`** 主键 + 前端金额不参与权威落库（售价策略取价后端重算） | 集成测试 | P0 |
 | IF-DOR-16 已收费拒绝 + 无费用失败 | 集成测试 | P0 |
 | IF-DOR-17 拆组后并组 | 单元测试 | P0 |
 
@@ -1955,6 +1960,13 @@ UpdateDoctorStationMedicationAdviceGroupsResponse toUpdateDoctorStationMedicatio
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v3.69 | 2026-12-11 | **IF-DOR-21 / BR-REQ-009**：`ServiceApplyFormLineRequest.contractId`；空则 `resolvePreferredContractId` 回填；编排序列 ①a；上游 **AS v1.89**；代码先行回写 |
+| v3.68 | 2026-11-30 | **BR-ORD-011 / 规则 C（代码先行回写）**：耗材草稿预占约 2h；待发一直占；上游 **AS v1.87** / **DM-WKF-007 v1.2.18** |
+| v3.67 | 2026-11-28 | **正文 scrub**：§2.2 装配器 / §3.3 规则 F / 字段表去「药耗仅 LOT_NUMBER_PRICE」写死；对齐 AS **BR-ORD-001** / 售价策略 DD v1.4 |
+| v3.66 | 2026-11-28 | **DOC-CONFLICT**：药耗取价按售价策略 0/1（默认批号价；策略1=目录 SALE）；对齐 AS **BR-ORD-001** / 售价策略 DD v1.4 |
+| v3.65 | 2026-11-24 | **IF-DOR-15 前端失败 UX**：申请单弹窗/列表签发在 IF-DOR-23 确认带出后遇库存不足等失败，须自动刷新列表（弹窗关窗）；对齐 **AS v1.83**；代码先行回写 |
+| v2026.11.19-loc | 2026-11-19 | **交叉引用 DD-库存货位 v1.21/v1.22**：发放/库存展示禁「库房级」占位；本页开立/划价不选手选货位，口径见 AS-OP/IP-PHA 与库存 AS |
+| v3.64 | 2026-10-27 | **IF-DOR-19 时段生效**：`listExecutionRulesForActivityResolution` 按当前时刻过滤；无命中回落开立科（**BR-ACT-EXEC-005**）；申请单 `findByActivityAndTime`；对齐 **DM-CUS-001 v1.5.2** |
 | v3.63 | 2026-10-14 | **BR-ORD-021 / IF-DOR-15**：FIFO 占用 = 目录 DRAFT/PREPARATION + 住院 SUMMARIZED；常量表拆分目录/FIFO 两行；上游 **AS v1.78** / **DM-MED-002 v1.3.17** |
 | v3.62 | 2026-10-13 | **BR-ORD-038**：IF-DOR-23 `ResolveDoctorStationAdviceDraftBindsRequest.skipAutoBind`；组套套用签发跳过绑定/合管带出；上游 **AS v1.77** / **AS-BAS-MST-017 v1.7** |
 | v3.61 | 2026-10-12 | **BR-ORD-036**：组套套用确认弹窗诊疗行 `quantity=单次×executionCount`；`buildDraftLinesFromConfirmedTemplateRows` 禁止把弹窗单次量直接写入 `servicePayload.quantity`；上游 **AS v1.76** |

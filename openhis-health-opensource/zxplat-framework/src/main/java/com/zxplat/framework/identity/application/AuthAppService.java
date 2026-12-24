@@ -30,6 +30,7 @@ import com.zxplat.framework.core.infrastructure.security.LoginSessionIdRequestCo
 import com.zxplat.framework.core.infrastructure.security.LoginSessionStoreKeys;
 import com.zxplat.framework.identity.infrastructure.jwt.ImpersonationInfo;
 import com.zxplat.framework.identity.infrastructure.jwt.JwtTokenProvider;
+import com.zxplat.framework.identity.infrastructure.session.ActiveLoginSessionStore;
 import com.zxplat.framework.identity.infrastructure.session.UserLoginSessionSupport;
 import com.zxplat.framework.identity.infrastructure.repository.OrganizationUnitRepository;
 import com.zxplat.framework.identity.infrastructure.repository.UserOrganizationUnitRepository;
@@ -43,6 +44,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -111,6 +113,15 @@ public class AuthAppService {
 
     @Autowired
     private UserLoginSessionSupport userLoginSessionSupport;
+
+    @Autowired
+    private ActiveLoginSessionStore activeLoginSessionStore;
+
+    /**
+     * 为 true 时 refresh 须命中活跃会话白名单；过滤器侧另有同名开关。
+     */
+    @Value("${app.jwt.active-session-check-enabled:true}")
+    private boolean activeSessionCheckEnabled;
 
     @Autowired(required = false)
     private ILoginOrganizationScopeQuery loginOrganizationScopeQuery;
@@ -278,6 +289,9 @@ public class AuthAppService {
         String refreshToken = tokenProvider.generateRefreshToken(
                 user.getId(), user.getUserName(), null, loginSessionId);
 
+        // 活跃会话白名单：退出按 loginSessionId 作废本端 Access/Refresh
+        registerActiveLoginSession(loginSessionId, user.getId());
+
         // 存储Refresh Token
         refreshTokenStore.put(refreshToken, user.getId());
 
@@ -329,9 +343,10 @@ public class AuthAppService {
     }
 
     /**
-     * 登出并清理服务端会话中的租户、医院、科室选择。
+     * 登出并清理服务端会话中的租户、医院、科室选择；作废本端活跃会话白名单。
      */
     public void logout(String refreshToken) {
+        String loginSessionId = LoginSessionIdRequestContext.get();
         if (loginSession.isAuthenticated()) {
             Long userId = loginSession.getCurrentUserId();
             if (userId != null) {
@@ -343,8 +358,21 @@ public class AuthAppService {
                     organizationUnitSessionStore.remove(userId, tenantId);
                     hospitalSessionStore.remove(userId, tenantId);
                 }
+                // 按本 Token 实例删 Scope，不影响其它浏览器
+                userLoginSessionSupport.removeTenant(userId);
             }
             loginSession.clearSessionTenant();
+        }
+        // 前端可能已清 Access，仅凭 Refresh 解析会话实例
+        if ((loginSessionId == null || loginSessionId.isBlank())
+                && refreshToken != null
+                && !refreshToken.isBlank()
+                && tokenProvider.validateToken(refreshToken)) {
+            loginSessionId = tokenProvider.getLoginSessionIdFromToken(refreshToken);
+        }
+        if (loginSessionId != null && !loginSessionId.isBlank()) {
+            activeLoginSessionStore.remove(loginSessionId);
+            userLoginSessionSupport.removeSessionInstance(loginSessionId);
         }
         refreshTokenStore.remove(refreshToken);
         securityLogService.logLogout();
@@ -384,6 +412,14 @@ public class AuthAppService {
         if (loginSessionId == null || loginSessionId.isBlank()) {
             loginSessionId = LoginSessionStoreKeys.legacyKey(user.getId());
         }
+        // 已退出会话不得凭 Refresh 复活白名单
+        if (activeSessionCheckEnabled
+                && loginSessionId != null
+                && !loginSessionId.isBlank()
+                && !loginSessionId.startsWith("u:")
+                && !activeLoginSessionStore.contains(loginSessionId)) {
+            throw new BusinessException("Refresh Token无效或已过期");
+        }
         userLoginSessionSupport.ensureSession(loginSessionId, user.getId());
         String newAccessToken;
         if (impersonation.isPresent()) {
@@ -403,6 +439,16 @@ public class AuthAppService {
         // 更新Refresh Token存储
         refreshTokenStore.remove(refreshToken);
         refreshTokenStore.put(newRefreshToken, user.getId());
+        // 续期白名单（退出后的 id 不会走到这里）
+        if (loginSessionId != null && !loginSessionId.isBlank() && !loginSessionId.startsWith("u:")) {
+            if (activeLoginSessionStore.contains(loginSessionId)) {
+                activeLoginSessionStore.touch(
+                    loginSessionId,
+                    System.currentTimeMillis() + tokenProvider.getRefreshTokenExpirationMs());
+            } else if (!activeSessionCheckEnabled) {
+                registerActiveLoginSession(loginSessionId, user.getId());
+            }
+        }
 
         LoginResponse response = new LoginResponse();
         response.setAccessToken(newAccessToken);
@@ -503,6 +549,7 @@ public class AuthAppService {
         String refreshToken = tokenProvider.generateRefreshToken(
                 targetUser.getId(), targetUser.getUserName(), impersonationInfo, loginSessionId);
 
+        registerActiveLoginSession(loginSessionId, targetUser.getId());
         refreshTokenStore.put(refreshToken, targetUser.getId());
 
         securityLogService.logImpersonationStarted(
@@ -564,12 +611,39 @@ public class AuthAppService {
         String targetUserName = loginSession.getCurrentUserName();
 
         // Cmd：只删本代理 Token 的会话实例，管理员其它浏览器登录科室不受影响
+        String loginSessionId = LoginSessionIdRequestContext.get();
+        if ((loginSessionId == null || loginSessionId.isBlank())
+                && refreshToken != null
+                && !refreshToken.isBlank()
+                && tokenProvider.validateToken(refreshToken)) {
+            loginSessionId = tokenProvider.getLoginSessionIdFromToken(refreshToken);
+        }
         if (targetUserId != null) {
             userLoginSessionSupport.removeTenant(targetUserId);
+        }
+        if (loginSessionId != null && !loginSessionId.isBlank()) {
+            activeLoginSessionStore.remove(loginSessionId);
+            userLoginSessionSupport.removeSessionInstance(loginSessionId);
         }
         refreshTokenStore.remove(refreshToken);
         securityLogService.logImpersonationEnded(
                 impersonatorId, impersonatorUserName, targetUserId, targetUserName);
+    }
+
+    /**
+     * 登记活跃登录会话（白名单 TTL 对齐 Refresh）。
+     *
+     * @param loginSessionId 会话实例
+     * @param userId         用户主键
+     */
+    private void registerActiveLoginSession(String loginSessionId, Long userId) {
+        if (loginSessionId == null || loginSessionId.isBlank() || userId == null) {
+            return;
+        }
+        // 当天首次登录登记时顺带清「过期超过保留期」的白名单行
+        activeLoginSessionStore.purgeExpiredBeyondRetentionOncePerDay();
+        long expireAt = System.currentTimeMillis() + tokenProvider.getRefreshTokenExpirationMs();
+        activeLoginSessionStore.put(loginSessionId, userId, expireAt);
     }
 
     /**

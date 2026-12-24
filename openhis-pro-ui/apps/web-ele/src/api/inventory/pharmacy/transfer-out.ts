@@ -11,6 +11,7 @@ import {
   INV_ALL_PHARMACIES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListSourceLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryPharmacyTransferOut';
@@ -98,6 +99,10 @@ export interface GetTransferOutDetailResponse {
   statusEnum?: string | number;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  /** 源货位；库房未启用货位时为空 */
+  sourceLocationStoreId?: number | string;
+  /** 目的货位；库房未启用货位时为空 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum?: string;
@@ -123,6 +128,8 @@ export interface TransferOutLineDto {
 export interface CreateTransferOutRequest {
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum: string;
   purposeTypeEnum: string;
   categoryEnum: string;
@@ -135,6 +142,8 @@ export interface UpdateTransferOutRequest {
   busNo: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum: string;
   purposeTypeEnum: string;
   categoryEnum: string;
@@ -316,6 +325,7 @@ export async function pageTransferOutWorkbenchListApi(params: {
 }): Promise<{ records: TransferOutListRowDto[]; total: number }> {
   const sid = resolveWorkbenchListSourceLocationId(params.sourceLocationId);
   const res = await pageTransferOutsApi({
+    sourceLocationStoreId: resolveOptionalWorkbenchLocationStoreId(params?.sourceLocationStoreId),
     sourceLocationId: sid,
     typeEnum: params.typeEnum,
     keyword: params.keyword?.trim() || undefined,

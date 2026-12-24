@@ -1,20 +1,31 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 定时任务（L2）：任务配置 Tab 用 L2ListShell；执行记录 Tab 不变。
+ */
 import type {
   ScheduledJobInfo,
   ScheduledJobListParams,
   ScheduledJobTenantOption,
 } from '#/api/core/system/scheduled-job';
 
-import { computed, onMounted, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 import { formatDateTime } from '@zxplat/utils';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage, ElMessageBox, ElTabPane, ElTabs, ElTag } from 'element-plus';
+import {
+  ElButton,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTabPane,
+  ElTabs,
+  ElTag,
+} from 'element-plus';
 
 import {
   changeScheduledJobStatusApi,
@@ -25,6 +36,9 @@ import {
 } from '#/api/core/system/scheduled-job';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import EditDialog from './edit-dialog.vue';
 import ExecutionLogPanel from './execution-log-panel.vue';
@@ -32,6 +46,8 @@ import ExecutionLogPanel from './execution-log-panel.vue';
 defineOptions({
   name: 'ScheduledJobList',
 });
+
+type ScheduledJobTableRow = ScheduledJobInfo & { _jobRowKey: string };
 
 const activeTab = ref('jobs');
 const executionLogPanelRef = ref<InstanceType<typeof ExecutionLogPanel> | null>(null);
@@ -53,9 +69,20 @@ const total = ref(0);
 const dialogVisible = ref(false);
 const dialogFormData = ref<Partial<ScheduledJobInfo>>({});
 
-type ScheduledJobTableRow = ScheduledJobInfo & { _jobRowKey: string };
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.value.pageNo - 1) * (queryParams.value.pageSize || 20) + index + 1;
+}
 
-/** 列表行唯一键：Quartz JobKey（须为字符串字段，TableLayout/vxe 不支持 function rowKey） */
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+/** 列表行唯一键（Quartz JobKey） */
 function buildJobRowKey(row: ScheduledJobInfo, index: number) {
   const name = row.jobName?.trim();
   const group = row.jobGroup?.trim() || 'DEFAULT';
@@ -65,83 +92,23 @@ function buildJobRowKey(row: ScheduledJobInfo, index: number) {
   return `${group}/${name}`;
 }
 
-/** 仅运行中任务展示下次执行；暂停时 Quartz 缓存值易误导（仍显示未来时刻） */
+/** 仅运行中展示下次执行时间 */
 function formatNextFireTime(row: ScheduledJobInfo) {
   if (row.status !== 'NORMAL') {
-    return '-';
+    return '--';
   }
-  return row.nextFireTime ? formatDateTime(row.nextFireTime) : '-';
+  return row.nextFireTime ? formatDateTime(row.nextFireTime) : '--';
 }
 
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 60 },
-  {
-    prop: 'displayName',
-    label: '任务名称',
-    minWidth: 140,
-    formatter: (row: ScheduledJobInfo) => row.displayName || row.jobName,
-  },
-  { prop: 'jobName', label: '任务标识', minWidth: 120, showOverflowTooltip: true },
-  { prop: 'jobGroup', label: '分组', width: 90 },
-  { prop: 'tenantName', label: '租户', width: 110, showOverflowTooltip: true },
-  { prop: 'jobBeanName', label: '处理器', minWidth: 120, showOverflowTooltip: true },
-  {
-    prop: 'cronDescription',
-    label: '执行计划',
-    minWidth: 160,
-    showOverflowTooltip: true,
-    formatter: (row: ScheduledJobInfo) => row.cronDescription || row.cronExpression || '-',
-  },
-  { prop: 'status', label: '状态', slot: 'status', width: 80, align: 'center' },
-  {
-    prop: 'nextFireTime',
-    label: '下次执行',
-    width: 165,
-    formatter: (row: ScheduledJobInfo) => formatNextFireTime(row),
-  },
-  { prop: 'action', label: '操作', fixed: 'right', slot: 'action', width: 300 },
-];
+/** 任务显示名 */
+function jobDisplayName(row: ScheduledJobInfo) {
+  return row.displayName || row.jobName || '--';
+}
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '任务名/显示名/处理器',
-    clearable: true,
-  },
-  {
-    type: 'select',
-    prop: 'tenantId',
-    label: '租户',
-    placeholder: '全部',
-    clearable: true,
-    multiple: false,
-    options: tenantOptions.value.map((item) => ({
-      label: `${item.name} (${item.code})`,
-      value: item.id,
-    })),
-  },
-  {
-    type: 'input',
-    prop: 'jobGroup',
-    label: '任务组',
-    placeholder: '如 DEFAULT',
-    clearable: true,
-  },
-  {
-    type: 'select',
-    prop: 'status',
-    label: '状态',
-    placeholder: '全部',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '运行中', value: 'NORMAL' },
-      { label: '已暂停', value: 'PAUSE' },
-    ],
-  },
-]);
+/** 执行计划文案 */
+function cronPlanText(row: ScheduledJobInfo) {
+  return row.cronDescription || row.cronExpression || '--';
+}
 
 /** 加载租户下拉 */
 async function loadTenantOptions() {
@@ -153,7 +120,7 @@ async function loadTenantOptions() {
 }
 
 /** 加载定时任务分页列表 */
-const loadData = async () => {
+async function loadData() {
   loading.value = true;
   try {
     const tenantIdRaw = queryParams.value.tenantId;
@@ -182,37 +149,26 @@ const loadData = async () => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-const handlePagination = (pagination: { limit: number; page: number }) => {
-  queryParams.value.pageNo = pagination.page;
-  queryParams.value.pageSize = pagination.limit;
-  loadData();
-};
-
-const handleQuery = (params: {
-  jobGroup?: string;
-  keyword?: string;
-  status?: string;
-  tenantId?: string;
-}) => {
-  if (params.keyword !== undefined) {
-    queryParams.value.keyword = params.keyword || '';
-  }
-  if (params.tenantId !== undefined) {
-    queryParams.value.tenantId = params.tenantId || '';
-  }
-  if (params.jobGroup !== undefined) {
-    queryParams.value.jobGroup = params.jobGroup || '';
-  }
-  if (params.status !== undefined) {
-    queryParams.value.status = params.status || '';
-  }
+/** 查询（回到第一页） */
+function handleSearch() {
   queryParams.value.pageNo = 1;
-  loadData();
-};
+  void loadData();
+}
 
-const handleReset = () => {
+/** 输入框回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 下拉筛选变更即搜 */
+function handleFilterChange() {
+  handleSearch();
+}
+
+/** 重置筛选 */
+function handleReset() {
   queryParams.value = {
     pageNo: 1,
     pageSize: 20,
@@ -221,27 +177,36 @@ const handleReset = () => {
     status: '',
     tenantId: '',
   };
-  loadData();
-};
+  void loadData();
+}
 
-const handleAdd = () => {
+/** 底栏分页 */
+function handlePagination(payload: { page: number; limit: number }) {
+  queryParams.value.pageNo = payload.page;
+  queryParams.value.pageSize = payload.limit;
+  void loadData();
+}
+
+/** 打开新增任务 */
+function handleAdd() {
   dialogFormData.value = {};
   dialogVisible.value = true;
-};
+}
 
-const handleEdit = (row: ScheduledJobInfo) => {
+/** 打开编辑任务 */
+function handleEdit(row: ScheduledJobInfo) {
   dialogFormData.value = { ...row, parameters: row.parameters ? [...row.parameters] : [] };
   dialogVisible.value = true;
-};
+}
 
-/** 跳转到执行记录并带入 JobKey */
-const handleViewLogs = (row: ScheduledJobInfo) => {
+/** 跳转执行记录 Tab 并带入 JobKey */
+function handleViewLogs(row: ScheduledJobInfo) {
   activeTab.value = 'logs';
   executionLogPanelRef.value?.applyPresetFilter(row.jobName, row.jobGroup);
-};
+}
 
 /** 删除 Quartz 任务 */
-const handleDelete = async (row: ScheduledJobInfo) => {
+async function handleDelete(row: ScheduledJobInfo) {
   try {
     await ElMessageBox.confirm(
       `确定删除任务「${row.displayName || row.jobName}」吗？删除后无法恢复。`,
@@ -250,16 +215,16 @@ const handleDelete = async (row: ScheduledJobInfo) => {
     );
     await deleteScheduledJobApi({ jobName: row.jobName, jobGroup: row.jobGroup });
     ElMessage.success('删除成功');
-    loadData();
+    void loadData();
   } catch (error: unknown) {
     if (error !== 'cancel') {
       ElMessage.error('删除失败，请稍后重试');
     }
   }
-};
+}
 
 /** 切换暂停/运行 */
-const handleToggleStatus = async (row: ScheduledJobInfo) => {
+async function handleToggleStatus(row: ScheduledJobInfo) {
   const nextStatus = row.status === 'NORMAL' ? 'PAUSE' : 'NORMAL';
   const actionLabel = nextStatus === 'PAUSE' ? '暂停' : '启用';
   try {
@@ -286,10 +251,10 @@ const handleToggleStatus = async (row: ScheduledJobInfo) => {
   } catch {
     ElMessage.error(`${actionLabel}失败，请稍后重试`);
   }
-};
+}
 
-/** 立即触发一次 */
-const handleRunNow = async (row: ScheduledJobInfo) => {
+/** 立即触发一次执行 */
+async function handleRunNow(row: ScheduledJobInfo) {
   try {
     await ElMessageBox.confirm(
       `确定立即执行任务「${row.displayName || row.jobName}」吗？`,
@@ -303,11 +268,12 @@ const handleRunNow = async (row: ScheduledJobInfo) => {
       ElMessage.error('触发失败，请稍后重试');
     }
   }
-};
+}
 
-const handleDialogSuccess = () => {
-  loadData();
-};
+/** 弹窗保存成功后刷新 */
+function handleDialogSuccess() {
+  void loadData();
+}
 
 onMounted(async () => {
   await loadTenantOptions();
@@ -316,49 +282,190 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page>
-    <ElTabs v-model="activeTab" class="job-tabs">
-      <ElTabPane label="任务配置" name="jobs">
-        <TableLayout
-          :table-data="tableData"
-          :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <ElTabs v-model="activeTab" class="job-tabs flex min-h-0 flex-1 flex-col">
+      <ElTabPane label="任务配置" name="jobs" class="min-h-0 flex-1">
+        <L2ListShell
+          class="h-full min-h-0"
           :total="total"
-          :query-params="queryParams"
-          :form-items="formItems"
-          :table-columns="tableColumns"
-          :show-side-query="false"
-          :show-top-query="true"
-          :show-pagination="true"
-          :max-height="560"
-          row-key="_jobRowKey"
-          @query="handleQuery"
-          @reset="handleReset"
+          :page-no="queryParams.pageNo"
+          :page-size="queryParams.pageSize || 20"
+          :page-sizes="[10, 20, 50]"
           @pagination="handlePagination"
         >
-          <template #toolbar-actions>
+          <template #query>
+            <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+              <L2QueryField label="关键词">
+                <ElInput
+                  v-model="queryParams.keyword"
+                  clearable
+                  placeholder="任务名/显示名/处理器"
+                  @keyup.enter="handleKeywordEnter"
+                  @clear="handleSearch"
+                />
+              </L2QueryField>
+              <L2QueryField label="租户">
+                <ElSelect
+                  v-model="queryParams.tenantId"
+                  clearable
+                  placeholder="全部"
+                  @change="handleFilterChange"
+                >
+                  <ElOption
+                    v-for="item in tenantOptions"
+                    :key="String(item.id)"
+                    :label="`${item.name} (${item.code})`"
+                    :value="String(item.id ?? '')"
+                  />
+                </ElSelect>
+              </L2QueryField>
+              <L2QueryField label="任务组">
+                <ElInput
+                  v-model="queryParams.jobGroup"
+                  clearable
+                  placeholder="如 DEFAULT"
+                  @keyup.enter="handleKeywordEnter"
+                  @clear="handleSearch"
+                />
+              </L2QueryField>
+              <L2QueryField label="状态">
+                <ElSelect
+                  v-model="queryParams.status"
+                  clearable
+                  placeholder="全部"
+                  @change="handleFilterChange"
+                >
+                  <ElOption label="运行中" value="NORMAL" />
+                  <ElOption label="已暂停" value="PAUSE" />
+                </ElSelect>
+              </L2QueryField>
+            </L2QueryBar>
+          </template>
+
+          <template #toolbar>
             <ElButton type="primary" @click="handleAdd">新增任务</ElButton>
           </template>
 
-          <template #status="{ row }">
-            <ElTag :type="row.status === 'NORMAL' ? 'success' : 'info'">
-              {{ row.statusLabel || (row.status === 'NORMAL' ? '运行中' : '已暂停') }}
-            </ElTag>
-          </template>
-
-          <template #action="{ row }">
-            <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
-            <ElButton type="primary" link @click.stop="handleViewLogs(row)">执行记录</ElButton>
-            <ElButton
-              :type="row.status === 'NORMAL' ? 'warning' : 'primary'"
-              link
-              @click.stop="handleToggleStatus(row)"
+          <ElTable
+            v-loading="loading"
+            class="h-full"
+            height="100%"
+            :data="tableData"
+            border
+            stripe
+            row-key="_jobRowKey"
+            highlight-current-row
+            :header-cell-style="{
+              background: '#f5f7fa',
+              color: '#303133',
+              fontWeight: '600',
+              borderColor: '#b0b5bf',
+            }"
+            :cell-style="{ borderColor: '#b0b5bf' }"
+          >
+            <ElTableColumn
+              type="index"
+              label="序号"
+              width="56"
+              align="center"
+              :index="rowIndexMethod"
+            />
+            <ElTableColumn
+              label="任务名称"
+              min-width="140"
+              align="center"
+              show-overflow-tooltip
             >
-              {{ row.status === 'NORMAL' ? '暂停' : '启用' }}
-            </ElButton>
-            <ElButton type="primary" link @click.stop="handleRunNow(row)">立即执行</ElButton>
-            <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
-          </template>
-        </TableLayout>
+              <template #default="{ row }">
+                {{ jobDisplayName(row) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              prop="jobName"
+              label="任务标识"
+              min-width="120"
+              align="center"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
+                {{ cellText(row.jobName) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              prop="jobGroup"
+              label="分组"
+              width="90"
+              align="center"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
+                {{ cellText(row.jobGroup) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              prop="tenantName"
+              label="租户"
+              width="110"
+              align="center"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
+                {{ cellText(row.tenantName) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              prop="jobBeanName"
+              label="处理器"
+              min-width="120"
+              align="center"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
+                {{ cellText(row.jobBeanName) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              label="执行计划"
+              min-width="160"
+              align="center"
+              show-overflow-tooltip
+            >
+              <template #default="{ row }">
+                {{ cronPlanText(row) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn prop="status" label="状态" width="90" align="center">
+              <template #default="{ row }">
+                <ElTag :type="row.status === 'NORMAL' ? 'success' : 'info'" effect="plain">
+                  {{ row.statusLabel || (row.status === 'NORMAL' ? '运行中' : '已暂停') }}
+                </ElTag>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="下次执行" width="165" align="center">
+              <template #default="{ row }">
+                {{ formatNextFireTime(row) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="操作" width="300" align="center" fixed="right">
+              <template #default="{ row }">
+                <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+                <ElButton type="primary" link @click.stop="handleViewLogs(row)">执行记录</ElButton>
+                <ElButton
+                  :type="row.status === 'NORMAL' ? 'warning' : 'primary'"
+                  link
+                  @click.stop="handleToggleStatus(row)"
+                >
+                  {{ row.status === 'NORMAL' ? '暂停' : '启用' }}
+                </ElButton>
+                <ElButton type="primary" link @click.stop="handleRunNow(row)">立即执行</ElButton>
+                <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+        </L2ListShell>
       </ElTabPane>
 
       <ElTabPane label="执行记录" name="logs">
@@ -375,7 +482,22 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.job-tabs {
+  min-height: 0;
+}
+
 .job-tabs :deep(.el-tabs__header) {
   margin-bottom: 12px;
+}
+
+.job-tabs :deep(.el-tabs__content) {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.job-tabs :deep(.el-tab-pane) {
+  height: 100%;
+  min-height: 0;
 }
 </style>

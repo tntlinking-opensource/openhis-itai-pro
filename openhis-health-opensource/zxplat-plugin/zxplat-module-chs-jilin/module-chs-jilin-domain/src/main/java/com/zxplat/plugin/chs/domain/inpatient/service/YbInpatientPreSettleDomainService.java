@@ -136,12 +136,37 @@ public class YbInpatientPreSettleDomainService {
      * @param tenantId       租户 ID
      */
     public void cancelActivePreSettlesForDraft(Long paymentDraftId, Long tenantId) {
+        // Gate：无草稿则无需取消
         if (paymentDraftId == null) {
             return;
         }
         List<YbInpatientPreSettle> activeRows = inpatientPreSettleRepository
             .findAllByPaymentDraftIdAndStatusAndTenantIdAndIsDeletedFalseOrderByCreatedAtAsc(
                 paymentDraftId, YbInpatientPreSettle.STATUS_ACTIVE, tenantId);
+        // Cmd：逐条标 CANCELLED，避免同草稿叠 ACTIVE
+        for (YbInpatientPreSettle row : activeRows) {
+            markCancelledAndSave(row);
+        }
+    }
+
+    /**
+     * 取消指定就诊下所有 ACTIVE 预结算快照（跨支付草稿）。
+     *
+     * <p>住院费用时刻在变：再次预结算前须作废同就诊历史试算，保证后续读到的 ACTIVE
+     * 仅为本轮 2303 结果，禁止叠多条 ACTIVE 导致现金/统筹展示串单。</p>
+     *
+     * @param encounterId 就诊主键
+     * @param tenantId    租户 ID
+     */
+    public void cancelActivePreSettlesForEncounter(Long encounterId, Long tenantId) {
+        // Gate：缺就诊或租户则无法定位
+        if (encounterId == null || tenantId == null) {
+            return;
+        }
+        List<YbInpatientPreSettle> activeRows = inpatientPreSettleRepository
+            .findAllByEncounterIdAndStatusAndTenantIdAndIsDeletedFalseOrderByCreatedAtAsc(
+                encounterId, YbInpatientPreSettle.STATUS_ACTIVE, tenantId);
+        // Cmd：同就诊历史 ACTIVE 一律取消
         for (YbInpatientPreSettle row : activeRows) {
             markCancelledAndSave(row);
         }
@@ -167,6 +192,72 @@ public class YbInpatientPreSettleDomainService {
         }
         row.setMdtrtId(mdtrtId);
         SetlinfoFieldSupport.applyInpatientPreSettleAmountFields(row, setlinfo);
+        return inpatientPreSettleRepository.save(row);
+    }
+
+    /**
+     * 刷新 ACTIVE 预结算快照上的就诊凭证（卡密短时效场景）。
+     *
+     * <p>2303 成功后前端重读卡密，确认 2304 前写入快照，避免沿用预结时已过期的旧串。</p>
+     *
+     * @param row           ACTIVE 预结算行
+     * @param mdtrtCertType 就诊凭证类型；空则不改类型
+     * @param mdtrtCertNo   就诊凭证号/卡密；必填
+     * @return 持久化后的快照
+     */
+    public YbInpatientPreSettle refreshCredentialAndSave(
+        YbInpatientPreSettle row,
+        String mdtrtCertType,
+        String mdtrtCertNo) {
+        // Gate：无行 / 非 ACTIVE / 空卡密 → 拒绝覆盖
+        if (row == null) {
+            throw new BusinessException(ChsErrorCodes.PLATFORM_FAILED, "预结算快照不存在");
+        }
+        if (!YbInpatientPreSettle.STATUS_ACTIVE.equals(row.getStatus())) {
+            throw new BusinessException(ChsErrorCodes.PLATFORM_FAILED, "预结算快照状态非法，无法刷新就诊凭证");
+        }
+        if (mdtrtCertNo == null || mdtrtCertNo.isBlank()) {
+            throw new BusinessException(ChsErrorCodes.PLATFORM_FAILED, "就诊凭证号为空，无法刷新");
+        }
+        // Cmd：覆盖快照凭证（类型可空保留原值）；供后续 2304 组包
+        String trimmedNo = mdtrtCertNo.trim();
+        if (mdtrtCertType != null && !mdtrtCertType.isBlank()) {
+            row.setMdtrtCertType(mdtrtCertType.trim());
+        }
+        row.setMdtrtCertNo(trimmedNo);
+        return inpatientPreSettleRepository.save(row);
+    }
+
+    /**
+     * 仅对齐 ACTIVE 预结算快照上的平台就诊号（金额不变）。
+     *
+     * <p>用于确认结算前：本地 map/费用上传已是新号，但快照仍记死就诊换号前旧号时的纠偏，
+     * 避免 2404 把本单现行在院号当「多余在院」误销。</p>
+     *
+     * @param row     ACTIVE 预结算行
+     * @param mdtrtId 应保留的平台就诊 ID（与当前 map/费用上传一致）
+     * @return 持久化后的快照
+     */
+    public YbInpatientPreSettle alignMdtrtIdAndSave(YbInpatientPreSettle row, String mdtrtId) {
+        // Gate：无行无法对齐
+        if (row == null) {
+            throw new BusinessException(ChsErrorCodes.PLATFORM_FAILED, "预结算快照不存在");
+        }
+        // Gate：非 ACTIVE 禁止改号，防止改到已结/已取消快照
+        if (!YbInpatientPreSettle.STATUS_ACTIVE.equals(row.getStatus())) {
+            throw new BusinessException(ChsErrorCodes.PLATFORM_FAILED, "预结算快照状态非法，无法对齐就诊号");
+        }
+        // Gate：新号为空则无法对齐
+        if (mdtrtId == null || mdtrtId.isBlank()) {
+            throw new BusinessException(ChsErrorCodes.PLATFORM_FAILED, "平台就诊号为空，无法对齐预结算快照");
+        }
+        String trimmed = mdtrtId.trim();
+        // Pre：已一致则跳过写库
+        if (trimmed.equals(row.getMdtrtId())) {
+            return row;
+        }
+        // Cmd：只改 mdtrt_id，保留 2303 金额与 charge_item_ids
+        row.setMdtrtId(trimmed);
         return inpatientPreSettleRepository.save(row);
     }
 

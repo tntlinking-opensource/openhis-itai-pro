@@ -1,6 +1,6 @@
 # 医技工作站 · 医技计费 · 应用服务详细设计（SDD）
 
-> **编码**：AS-MT-CHG-001-SDD · **版本**：v1.2.0 · **日期**：2026-10-11  
+> **编码**：AS-MT-CHG-001-SDD · **版本**：v1.2.1 · **日期**：2026-11-19  
 > **上级 AS**：`health/AppService/AS-MT-CHG-001-医技工作站医技计费.md`  
 > **同构参照**：`AS-IP-NUR-005-住院护士站划价-SDD.md`（耗材 + 诊疗直接划价；医技更窄：登录 TECH 执行科诊疗 + 登录 TECH 下属耗材房）  
 > **实现阶段口径**：**目标态全量契约**（应用层由本 SDD 驱动生成；**禁止**在本文件写 Gap）
@@ -25,7 +25,7 @@
 | 术语 | 口径 |
 | --- | --- |
 | **医技计费** | 住院诊疗（本科 TECH）+ 耗材（本科耗材房）；来源医技划价 |
-| **与护士划价差异** | 护士禁 TECH 执行科诊疗（BR-IP-PRC-034）；医技承接该轨 + 锁定本科耗材房 |
+| **与护士划价差异** | 护士站不禁 TECH（BR-IP-PRC-034 已废止）；医技仍锁定本科 TECH 诊疗选品 + 本科耗材房 |
 | **HTTP** | 一律 `POST /api/app/medicalTechCharging/{methodName}` |
 | **事务** | IF-02 / IF-04 / IF-07 整批同事务回滚 |
 | **字段口径** | Long 主键不转 Number；分页用 `PagedResult` 的 `content`/`totalCount` |
@@ -483,6 +483,7 @@ com.zxplat.domain.application.medicaltech.charging/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.2.1 | 2026-11-19 | **文档回写**：护士站废止 BR-IP-PRC-034；本 SDD「与护士划价差异」改为护士不禁 TECH、医技仍锁本科选品 |
 | v1.2.0 | 2026-10-11 | **代码先行回写**：IF-06/07 诊疗选品/确认；`createFromMedicalTechPricing`；列表/冲销分轨 `orderType`；来源仍 `medical-tech-pricing` |
 | v1.1.0 | 2026-09-23 | IF-03 已划价行补 `feeConfirmer*` / `billingPractitioner*` |
 | v1.0.3 | 2026-09-21 | 补 §2.1.1 前端落点（住院 Tab） |

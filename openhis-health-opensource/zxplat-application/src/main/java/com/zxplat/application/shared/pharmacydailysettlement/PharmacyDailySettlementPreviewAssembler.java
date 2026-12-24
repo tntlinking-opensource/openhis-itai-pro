@@ -139,21 +139,23 @@ public class PharmacyDailySettlementPreviewAssembler {
             row.setBusNo(bucket.getBusNo());
             row.setSpecification(bucket.getSpecification());
             row.setManufacturer(bucket.getManufacturer());
-            // Asm：重点药标识供品规销售排名按类型筛选（与 AS-RPT-011 KeyDrugType 同口径）
+            // Asm：重点药标识 + 目录类型供品规销售排名筛选（与 AS-RPT-011 / 发药报表类型口径同构）
             row.setBasicFlag(bucket.getBasicFlag());
             row.setNationalMonitorFlag(bucket.getNationalMonitorFlag());
             row.setCentralPurchaseFlag(bucket.getCentralPurchaseFlag());
             row.setAntibioticFlag(bucket.getAntibioticFlag());
+            row.setOneRetreatTwoAntiFlag(bucket.getOneRetreatTwoAntiFlag());
             row.setPharmacologyCategoryCode(bucket.getPharmacologyCategoryCode());
+            row.setCategoryCode(bucket.getCategoryCode());
             rows.add(row);
         }
         return rows;
     }
 
     /**
-     * 装配重点药类型下拉（仅基药/监控/集采/抗生素）；麻/精见 {@link #buildMedicinePropertyOptions}。
+     * 装配重点药类型下拉（仅基药/监控/集采/抗生素/一退两抗）；麻/精见 {@link #buildMedicinePropertyOptions}。
      *
-     * @return 固定四项 OptionDto
+     * @return 固定五项 OptionDto
      */
     public List<OptionDto> buildKeyDrugTypeOptions() {
         List<OptionDto> options = new ArrayList<>();
@@ -161,6 +163,7 @@ public class PharmacyDailySettlementPreviewAssembler {
         options.add(this.toKeyDrugTypeOption(KeyDrugType.NATIONAL_MONITOR));
         options.add(this.toKeyDrugTypeOption(KeyDrugType.CENTRAL_PURCHASE));
         options.add(this.toKeyDrugTypeOption(KeyDrugType.ANTIBIOTIC));
+        options.add(this.toKeyDrugTypeOption(KeyDrugType.ONE_RETREAT_TWO_ANTI));
         return options;
     }
 

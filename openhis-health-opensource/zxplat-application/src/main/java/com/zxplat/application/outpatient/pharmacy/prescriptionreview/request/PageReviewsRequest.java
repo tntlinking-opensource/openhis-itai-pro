@@ -55,15 +55,34 @@ public class PageReviewsRequest extends AbstractHealthPageRequest {
     private String openedDateTo;
 
     /**
-     * 重点药类型筛选（BASIC/NATIONAL_MONITOR/CENTRAL_PURCHASE/ANTIBIOTIC）；空=不限。
-     * 麻/精见 {@link #medicinePropertyCode}。
+     * 重点药类型筛选（BASIC/NATIONAL_MONITOR/CENTRAL_PURCHASE/ANTIBIOTIC/ONE_RETREAT_TWO_ANTI）；空=不限。
      */
-    @Schema(description = "重点药类型 KeyDrugType code：BASIC/NATIONAL_MONITOR/CENTRAL_PURCHASE/ANTIBIOTIC；空=不限")
+    @Schema(description = "重点药类型 KeyDrugType code：BASIC/NATIONAL_MONITOR/CENTRAL_PURCHASE/ANTIBIOTIC/ONE_RETREAT_TWO_ANTI；空=不限")
     private String keyDrugType;
 
     /**
-     * 药品性质筛选（NARCOTIC/PSYCH_ONE/PSYCH_TWO）；空=不限。与重点药类型同时非空时 AND。
+     * 被点评处方类别筛选（术语 355 {@code rx_type_code}）；空=不限。
+     *
+     * <p>按方头 {@code rx_type_code} 预解析方号 IN，与重点药/开方日窗方号 IN 求交 AND。
+     * 急诊/儿科码本院不用：传入则结果为空页。</p>
      */
-    @Schema(description = "药品性质 KeyDrugType code：NARCOTIC/PSYCH_ONE/PSYCH_TWO；空=不限")
-    private String medicinePropertyCode;
+    @Schema(description = "处方类别 rx_type_code（被点评处方类型）；空=不限")
+    private String rxTypeCode;
+
+    /**
+     * 是否在当前筛选命中集上随机抽取固定张数（默认 100）；空/false=不抽。
+     *
+     * <p>为 true 时应用层先列匹配处方号再按 {@link #randomSampleSeed} 洗牌截取，
+     * 写入方号 IN；翻页须传同一 seed 才能稳住同批样本。</p>
+     */
+    @Schema(description = "是否随机抽取；true=在命中集上抽固定张数")
+    private Boolean randomSampleFlag;
+
+    /**
+     * 随机抽取种子；仅 {@link #randomSampleFlag}=true 时生效。
+     *
+     * <p>同筛选 + 同种子 → 同批样本（翻页/导出一致）；每次点搜索应换新种子以重新抽签。</p>
+     */
+    @Schema(description = "随机抽取种子；与 randomSampleFlag 成对；翻页保持不变")
+    private Long randomSampleSeed;
 }

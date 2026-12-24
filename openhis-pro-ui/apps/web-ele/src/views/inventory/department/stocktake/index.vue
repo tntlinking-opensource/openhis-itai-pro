@@ -1,4 +1,4 @@
-<!-- 科室盘点单：工作站 + 侧栏卡片队列 + 右侧明细；布局对齐进货单。 -->
+<!-- 绉戝鐩樼偣鍗曪細宸ヤ綔绔?+ 渚ф爮鍗＄墖闃熷垪 + 鍙充晶鏄庣粏锛涘竷灞€瀵归綈杩涜揣鍗曘€?-->
 <script lang="ts" setup>
 import type { ApiOptionItem } from '#/types/api-response';
 import type { DeptStocktakeLocationOption } from '#/api/inventory/department/stocktake';
@@ -66,7 +66,7 @@ const listKeywordModel = computed({
   },
 });
 
-const tableForm = ref<{ purposeLocationId?: number | string }>({
+const tableForm = ref<{ purposeLocationId?: number | string; locationStoreId?: number | string; }>({
   purposeLocationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
 
@@ -84,7 +84,7 @@ function isDraftOrderRow(row?: null | Record<string, unknown>): boolean {
   return Boolean(row?._draft);
 }
 
-/** 新建或按已有 clientDraftId 恢复草稿卡片 */
+/** 鏂板缓鎴栨寜宸叉湁 clientDraftId 鎭㈠鑽夌鍗＄墖 */
 function createDraftOrderRow(
   clientDraftId?: string,
   cardMeta?: Record<string, unknown>,
@@ -102,7 +102,7 @@ function createDraftOrderRow(
   };
 }
 
-/** 丢弃侧栏上现有草稿卡片时同步清 session 缓存 */
+/** 涓㈠純渚ф爮涓婄幇鏈夎崏绋垮崱鐗囨椂鍚屾娓?session 缂撳瓨 */
 function discardSidebarDraftCaches(): void {
   for (const row of orderList.value.filter((r) => r._draft)) {
     const id = String(row._clientDraftId ?? '').trim();
@@ -111,7 +111,7 @@ function discardSidebarDraftCaches(): void {
   clearInvDocClientDraftCachesForScene(STOCKTAKE_DRAFT_SCENE);
 }
 
-/** 进入页时把 session 草稿卡片合并进队列，并选中最近一条 */
+/** 杩涘叆椤垫椂鎶?session 鑽夌鍗＄墖鍚堝苟杩涢槦鍒楋紝骞堕€変腑鏈€杩戜竴鏉?*/
 function rehydrateDraftCardsFromSession(): void {
   const merged = mergeInvDocDraftCardsIntoQueue({
     scene: STOCKTAKE_DRAFT_SCENE,
@@ -144,7 +144,7 @@ const selectedBusNo = computed(() => {
 
 const isDraftOrder = computed(() => Boolean(selectedOrder.value?._draft));
 
-/** 当前侧栏草稿的稳定客户端 id */
+/** 褰撳墠渚ф爮鑽夌鐨勭ǔ瀹氬鎴风 id */
 const selectedClientDraftId = computed(() => {
   const o = selectedOrder.value;
   if (!o?._draft) return '';
@@ -212,7 +212,7 @@ function handleAdd() {
 function handleOrderClick(order: Record<string, unknown>) {
   selectedOrder.value = order;
   if (isDraftOrderRow(order)) {
-    // 切回草稿由主区 sync 恢复缓存；勿 bump resetKey，否则会冲掉恢复内容
+    // 鍒囧洖鑽夌鐢变富鍖?sync 鎭㈠缂撳瓨锛涘嬁 bump resetKey锛屽惁鍒欎細鍐叉帀鎭㈠鍐呭
     return;
   }
   isAddDisabled.value = false;
@@ -259,7 +259,7 @@ watch(
     if (tableForm.value.purposeLocationId === undefined && cabinetListOptions.value.length === 0) {
       await init();
     }
-    // 深链有单号：直接打开，不经侧栏日期/列表过滤
+    // 娣遍摼鏈夊崟鍙凤細鐩存帴鎵撳紑锛屼笉缁忎晶鏍忔棩鏈?鍒楄〃杩囨护
     selectedOrder.value = { busNo: busNoText, supplyBusNo: busNoText };
     isAddDisabled.value = false;
   },
@@ -286,6 +286,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:location-id="tableForm.purposeLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :add-disabled="isAddDisabled"
         :cabinet-list-options="cabinetListOptions"
         location-label="盘点科室"

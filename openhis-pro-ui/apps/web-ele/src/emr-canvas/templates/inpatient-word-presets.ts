@@ -46,7 +46,7 @@ function asPresetJson(mod: unknown): WordPresetJson | null {
   return raw;
 }
 
-/** 国基住院病历：由导出 Word 正文批量刷入的 Canvas 预设 */
+/** 院点住院病历：由导出 Word 正文批量刷入的 Canvas 预设 */
 export function getInpatientWordPresets(): OpSurgeryPreset[] {
   const list: OpSurgeryPreset[] = [];
   for (const [key, mod] of Object.entries(modules)) {

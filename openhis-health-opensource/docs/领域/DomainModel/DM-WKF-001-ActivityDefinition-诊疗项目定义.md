@@ -2,7 +2,7 @@
 
 > **限界上下文**：基础数据 · 诊疗项目目录\
 > **聚合类型**：实体聚合\
-> **版本**：v1.0.21（列表页展示销售/计价单位；`pageServiceCatalog` 行含 `packageUnitCode`）
+> **版本**：v1.0.23（换编码 `rebindBuiltInActivityBusNo`；**BR-ACTDEF-012/013**）
 
 ## 1. 概述
 
@@ -229,12 +229,24 @@ ActivityDefinition 聚合根的属性定义，对应 `wkf_activity_definition` �
 - **入参**：`categoryCode`、`name`、`typeEnum`、`permittedUnitCode`（及实现约定的其他创建字段）。
 - **出参**：项目标识（`ActivityDefinitionId` / 主键）。
 - **前置条件**：名称非空；`busNo` 在系统范围内唯一。
+- **业务编码采番**：入参未给 `busNo` 时由领域 `allocateUniqueBusNo` 取 `AD` + 8 位后缀；**仅跳过**产品写死内置三项 `AD99000001`（皮试）/`AD99000002`（代煎）/`AD99000003`（采血费）；**不**封死整段 `99xxxxxx`。自然递增若到达该区段，跳过这三项后从 `AD99000004` 继续（**BR-ACTDEF-012**）。
+- **应用侧序号对齐**：`ServiceCatalogBusNoSequenceSync` 在新建/导入前按库内 `bus_no` 后缀 MAX 对齐 `zxplat_sequence`；MAX **排除**上述写死三项；若序号曾被这三项顶高则回落到排除后的 MAX（避免日常新增从 `AD99…` 起号）。
 - **状态变化**：按初始化策略进入草稿或已发布；当创建入参未显式提供 `statusEnum` 时，默认置为草稿（`PublicationStatus.DRAFT` 的 `code`，落库如 `DRAFT`）。
 - **交互约束**：维护端新增/编辑表单不直接暴露 `statusEnum`；状态迁移通过“启用/停用”独立动作完成。
 - **应用编排（诊疗目录维护）**：`ServiceCatalogAppService#createServiceCatalog` 在领域创建并写入定价行后，**同请求内**调用 `startServiceCatalog`（委托 `activateActivityDefinitions`），将新建项发布为 `ACTIVE`，供门诊/住院医生站医嘱开立目录检索（见 **BR-ACTDEF-QRY-004**）。
 - **聚合内影响**：落主表；同步生成检索码（拼音/五笔）；可按策略写入 `children_json` 或子项表。
 - **事件输出**：`ActivityDefinitionCreatedEvent`（发布前领域层 **`flush()`** 主表，供领域事件后查询刷新同窗回源）；维护端创建路径在发布成功后另触发 `ActivityDefinitionActivatedEvent`。
 - **失败语义**：编码冲突、必填缺失、分类或类型非法时拒绝创建。
+
+#### 6.1.1a 换编码（`rebindBuiltInActivityBusNo`）
+
+- **业务意义**：将产品写死角色（皮试 `AD99000001` / 代煎 `AD99000002` / 采血费 `AD99000003`）换绑到本院选定的目录项（类比换床）；维护台不必改库。
+- **边界说明**：仅对调两侧 `bus_no`；定价行仍挂各自 `activity_id`；历史 `ServiceRequest` 仍挂旧主键；后续链路经保留号解析新主键。
+- **入参**：`roleCode`（`SKIN_TEST`/`DECOCTION`/`BLOOD_COLLECTION`）、`targetActivityDefinitionId`。
+- **前置条件**：目标存在未删；目标非嘱托名；角色合法。
+- **聚合内影响**：原持有者（若有）与目标对调 `bus_no`；发布 `ActivityDefinitionUpdatedEvent`（`busNo`）。
+- **失败语义**：未知角色、目标缺失、嘱托占用时拒绝。
+- **应用编排**：`ServiceCatalogAppService#listBuiltInActivityBindings` / `#rebindBuiltInActivityBusNo`（**BR-ACTDEF-013**）。
 
 #### 6.1.2 维护诊疗项目（`updateActivityDefinition`）
 
@@ -450,6 +462,8 @@ ActivityDefinition 聚合根的属性定义，对应 `wkf_activity_definition` �
 | ------------- | ---------------------------------- | ------------------------ |
 | BR-ACTDEF-001 | 创建诊疗项目必须提供 `category_code` 与 `name` | 创建前置校验                   |
 | BR-ACTDEF-002 | `bus_no` 作为稳定业务编码且必须唯一              | 重复编码禁止创建                 |
+| BR-ACTDEF-012 | 系统采番与序号对齐只排除写死内置三项            | 内置 `AD99000001`/`02`/`03`（皮试/代煎/采血费）不参与 MAX 抬升；采番撞上则跳过取下一号；**禁止**把整段 `99xxxxxx` 当保留区；自然涨到该区段时跳过这三项后从 `AD99000004` 继续 |
+| BR-ACTDEF-013 | 换编码可对调写死内置三项的 `bus_no` 身份           | 仅 `rebindBuiltInActivityBusNo` 允许改写保留号；日常编辑仍禁改内置编号；原持有者与目标对调；禁止绑嘱托 |
 | BR-ACTDEF-003 | 名称变更必须同步更新 `py_str`/`wb_str`           | 保证检索一致性                  |
 | BR-ACTDEF-004 | 批量启停仅改变发布状态                        | `retire` 仅 `ACTIVE→RETIRED`；`activateActivityDefinitions` 对 `DRAFT` 调 `publish`、`RETIRED` 调 `activate`；已 `ACTIVE` 幂等跳过；不改业务编码与其他主数据 |
 | BR-ACTDEF-005 | 子项数据按父项聚合维护                        | 子表 `wkf_activity_definition_children` 以 `activity_id` 为边界；与 `children_json` 并存时须约定单一事实源或同步策略 |
@@ -584,6 +598,8 @@ ActivityDefinition          ServiceRequest          ChargeItem           Claim
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.0.23 | 2026-11-16 | **代码先行回写**：§6.1.1a / **BR-ACTDEF-013**—换编码 `rebindBuiltInActivityBusNo`；应用 `listBuiltInActivityBindings` / `rebindBuiltInActivityBusNo` |
+| v1.0.22 | 2026-11-16 | **代码先行回写**：§6.1.1 / **BR-ACTDEF-012**—`bus_no` 采番与 `ServiceCatalogBusNoSequenceSync` MAX 只排除写死内置 `AD99000001`–`03`，不封死整段 99；序号虚高回落；health Flyway **V12** |
 | v1.0.21 | 2026-10-08 | **代码先行回写**：§6.2.2 列表组装明确含 `packageUnitCode`（销售/计价单位）及 dictText；维护页「单位」列对齐；禁止用就诊单位冒充列表单位 |
 | v1.0.20 | 2026-10-07 | **代码先行回写**：`type_enum` 维护页/PEIS **必填**（**BR-ACTDEF-011**）；删除 `ActivityType`；选项仅术语；通道仍认 `category_code`；禁止硬编码兜底 |
 | v1.0.19 | 2026-10-06 | **代码先行回写**：`type_enum` 维护页/IF **选填**（**BR-ACTDEF-011**）；财务类型维护页必填见 **BR-CAT-016**；§6.2.6 锁定清单去掉业务类型 |
@@ -616,6 +632,7 @@ ActivityDefinition          ServiceRequest          ChargeItem           Claim
 | 方法 |
 |------|
 | `createActivityDefinition` |
+| `rebindBuiltInActivityBusNo` |
 | `updateActivityDefinition` |
 | `retireActivityDefinitions` |
 | `deleteActivityDefinitions` |

@@ -42,6 +42,11 @@ public class PageOutpatientConsumableUsageReportDetailRequest extends AbstractHe
     @Schema(description = "库位主键")
     private Long locationId;
 
+    /** 货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "货位主键 locationStoreId")
+    private Long locationStoreId;
+
     /** 费用性质合同业务号（{@code fin_contract.bus_no}）；空则不筛选。 */
     @Schema(description = "费用性质合同业务号")
     private String feeNatureContractNo;

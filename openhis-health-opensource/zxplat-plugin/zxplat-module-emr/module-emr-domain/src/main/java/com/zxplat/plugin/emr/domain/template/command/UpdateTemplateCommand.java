@@ -34,6 +34,12 @@ public class UpdateTemplateCommand {
     /** 为 true 时用 ownerPractitionerId（可为 null）覆盖原值。 */
     private boolean ownerPractitionerIdSpecified;
 
+    /** 父文件夹 id；可空表示未分组 */
+    private Long parentId;
+
+    /** 为 true 时用 parentId（可为 null）覆盖原值。 */
+    private boolean parentIdSpecified;
+
     private String encounterClassCode;
 
     private Integer encounterTypeEnum;

@@ -19,11 +19,14 @@ import dayjs from 'dayjs';
 import {
   ElButton,
   ElCard,
+  ElInputNumber,
   ElMessage,
   ElMessageBox,
+  ElOption,
   ElRadio,
   ElRadioButton,
   ElRadioGroup,
+  ElSelect,
   ElTable,
   ElTableColumn,
   ElTabPane,
@@ -31,6 +34,14 @@ import {
   ElTag,
   ElTooltip,
 } from 'element-plus';
+
+import type { ChargeDiscountCashierPackageOption } from '#/api/outpatient-charge/outpatient-charge.types';
+import {
+  CHARGE_DISCOUNT_SCHEME,
+  discountRateToZhe,
+  zheToDiscountRate,
+} from '#/api/basic/charge-discount-config';
+import { INPATIENT_SETTLE_DISCOUNT_UI_ENABLED } from '#/views/inpatient/charge/settle/inpatient-settle-discount.config';
 
 import {
   httpReverseInpatientSettle,
@@ -47,18 +58,31 @@ import {
   httpQueryInpatientSettleCharges,
 } from '#/api/inpatient-settle';
 import type { AlignInpatientPlatformVisitResponse } from '#/api/inpatient-settle';
+import InsuranceReimbursementDetailDialog from '#/chs/components/insurance-reimbursement-detail-dialog.vue';
 import AppDialog from '#/components/app-dialog.vue';
 import EinvoiceBillAmountMismatchBanner from '#/components/einvoice/EinvoiceBillAmountMismatchBanner.vue';
 import EinvoiceIssueStatusPanel from '#/components/einvoice/EinvoiceIssueStatusPanel.vue';
 import SectionTitle from '#/components/layouts/section-title.vue';
+import ReviseSelfPayChannelsDialog from '#/components/payment/revise-self-pay-channels-dialog.vue';
 import SelectTable from '#/components/select-table.vue';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { isExpectedEmptyResponseError } from '#/utils/http/expected-empty-response-errors';
 import { formatMoneyDisplay, formatMoneyYuan } from '#/utils/format/money-scale';
 import { decimalAdd, decimalDiv, decimalMul } from '#/utils/format/decimal-util';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
-import { optionDtosToPayChannelOptions } from '#/utils/payment/payment-channel-options';
-import { isScanPayChannel, useUnionPayScanPay } from '#/composables/payment/useUnionPayScanPay';
+import {
+  buildCashPaymentDetailsForSubmit,
+  type CashPaymentDetailRow,
+  hasScanPayInCashPaymentRows,
+  resolveExclusiveScanPayRowAmount,
+  seedCashPaymentDetailRows,
+  validateCashPaymentDetailsAgainstReceivable,
+} from '#/utils/payment/multi-payment-details';
+import {
+  optionDtosToPayChannelOptions,
+  resolveCollectPayChannelCode,
+} from '#/utils/payment/payment-channel-options';
+import { useUnionPayScanPay } from '#/composables/payment/useUnionPayScanPay';
 import { submitScanPayment } from '#/utils/payment/submit-scan-payment';
 import { settleWithScanRecovery } from '#/utils/payment/scan-settle-recovery';
 import {
@@ -87,14 +111,20 @@ import {
   loadInpatientRegisterContractMeta,
   type InpatientRegisterContractMeta,
 } from '../register/services/inpatient-register-contract-meta';
+import { isChsJilinUi, isChsTongliaoUi } from '#/utils/project-optional-modules';
+
 import {
   chooseInpatientSettleInsuranceMedium,
+  formatInpatientSettleCredentialExpiredMessage,
   inpatientSettleReadCredentialFailHint,
   inpatientSettleReadCredentialHint,
   inpatientSettleReadCredentialLabel,
+  inpatientSettleRefreshCardCipherStepLabel,
   isInpatientInsuranceRegistration,
+  isInsuranceCredentialExpiredError,
   isZeroAmountDischargeFullSettle,
   inpatientSettleBlockedMessage,
+  refreshInpatientSettleCardCipher,
   resolveInpatientSettleInsuranceContext,
   resolveInpatientSettleMode,
   verifyInpatientInsuranceCard,
@@ -113,8 +143,15 @@ import {
   INPATIENT_SETTLE_INSURANCE_SHEET_PRINT_ENABLED,
 } from '#/views/inpatient/charge/settle/inpatient-settle-print.config';
 import { printInpatientInsuranceSettlement } from '#/utils/print/print-inpatient-insurance-settlement';
+import {
+  buildPrepayChangeSourceFromCollect,
+  printInpatientPrepayChange,
+} from '#/utils/print/print-inpatient-prepay-change';
+import { scheduleBackgroundPrint } from '#/utils/print/runtime';
 import { NATY_OPTIONS } from '#/views/mrms/mrms.constants';
+import { formatContractWithInsutype } from '#/chs/constants/reconciliation';
 import DetailAuditRemindDialog from '#/chs/components/detail-audit-remind-dialog.vue';
+import InsutypeCashierTag from '#/chs/components/insutype-cashier-tag.vue';
 import InsuranceProgressDialog from '#/chs/components/insurance-progress-dialog.vue';
 import {
   runIpDetailAuditGate,
@@ -145,7 +182,10 @@ const pendingPrepayRefundContext = ref<{
   encounterId: string;
   patientId: string;
   payAmount: number;
+  /** 补收主渠道（退补单票面） */
   payChannelCode: string;
+  /** 组合收款渠道展示文案（成功摘要用） */
+  payChannelLabel: string;
   plan: InpatientPrepayRefundPlanItemDto[];
 } | null>(null);
 
@@ -163,6 +203,8 @@ interface FeeDetailRow {
   chargeItemId: string;
   insuranceFlag: string;
   itemName: string;
+  /** 冲销留痕负向行（结算明细标「冲销」） */
+  offsetChargeLine: boolean;
   orderNo: string;
   price: string;
   priceQuantity: string;
@@ -183,6 +225,15 @@ interface ReliefRow {
   type: string;
 }
 
+/** 医保报销分项（费用合计卡片、历史列共用） */
+interface ReimbursementPart {
+  amount: string;
+  /** 统筹、个人账户始终占一行，和其余基金区分开 */
+  emphasis?: boolean;
+  key: string;
+  label: string;
+}
+
 interface SettlementHistoryRow {
   detailRows: FeeDetailRow[];
   operatorName: string;
@@ -193,6 +244,8 @@ interface SettlementHistoryRow {
   recallEnabled?: boolean;
   recordType?: string;
   reimbursementAmount: string;
+  /** 医保报销分项：统筹与个人账户始终展示，其余基金非零才展示 */
+  reimbursementParts: ReimbursementPart[];
   reverseDisabledReason?: string;
   reverseEnabled?: boolean;
   selfPayAmount: string;
@@ -228,6 +281,7 @@ interface SettlePatientView {
   insuranceInFee: string;
   insuranceOutFee: string;
   insuranceType: string;
+  insutype: string;
   name: string;
   operatorName: string;
   patientId: string;
@@ -236,6 +290,8 @@ interface SettlePatientView {
   accountBalanceSummary: string;
   accountBalanceSub?: string;
   reimbursementAmount: string;
+  /** 医保报销分项；非医保或尚未预结算时为空 */
+  reimbursementParts: ReimbursementPart[];
   refundOrSupplement: string;
   reliefRows: ReliefRow[];
   settlementHistoryRows: SettlementHistoryRow[];
@@ -316,14 +372,86 @@ const settlementHistoryTableRef = ref<InstanceType<typeof ElTable> | null>(null)
 const settlementHistoryNetTotal = ref<number | null>(null);
 
 const preSettleSnapshot = ref<null | PreSettleInpatientChargesResponse>(null);
+/** 最近一次结算成功可打的退补单（补打用；encounter 切换后失效） */
+const lastSettleChangeSlip = ref<null | {
+  encounterId: string;
+  jobs: Array<{
+    amount: number;
+    changeKind: 'collect' | 'refund';
+    payChannelCode: string;
+    paymentId?: string;
+  }>;
+}>(null);
 const confirmSettleLoading = ref(false);
 const preSettleLoading = ref(false);
 const reverseSettleLoading = ref(false);
 const settleDialogVisible = ref(false);
-const settlePayChannelCode = ref(FALLBACK_DEFAULT_PAY_CHANNEL);
+/** 报销详情子弹窗（主屏合计卡 / 确认结算共用） */
+const reimbursementDetailVisible = ref(false);
+/** 结算弹窗组合收款明细（合计须等于渠道实付 C） */
+const settlePaymentDetailRows = ref<CashPaymentDetailRow[]>(
+  seedCashPaymentDetailRows(0, FALLBACK_DEFAULT_PAY_CHANNEL),
+);
 const settleScanCode = ref('');
 const settleScanStatusText = ref('');
 const paymentChannelSelectOptions = ref([...FALLBACK_PAY_CHANNEL_OPTIONS]);
+
+/** 已配置 ACTIVE 打折内容时展示折扣控件；未配置则隐藏（与正常结算零区别） */
+const discountFeatureEnabled = ref(false);
+/** 收银台可选折扣套餐（来自 loadInpatientSettlePageInit） */
+const discountPackages = ref<ChargeDiscountCashierPackageOption[]>([]);
+/** 已选套餐编号；null/空=不打折（禁止默认选中任一套餐） */
+const selectedDiscountBusNo = ref<null | string>(null);
+/** 款员折扣录入（折）；空且未选固定折=不传 cashierDiscountRate */
+const cashierDiscountZhe = ref<null | number>(null);
+/** 款员优惠额（元）；金额类套餐 */
+const cashierDiscountAmountYuan = ref<null | number>(null);
+/** 预结算锁定的折扣字段，确认结算须原样回传 */
+const lockedDiscountPackageBusNo = ref<null | string>(null);
+const lockedCashierDiscountRate = ref<null | number>(null);
+const lockedCashierDiscountAmount = ref<null | number>(null);
+/** 预结算成功后刷新的卡密（吉林；确认 2304 回传，覆盖快照旧串） */
+const lockedMdtrtCertType = ref<null | string>(null);
+const lockedMdtrtCertNo = ref<null | string>(null);
+
+/** 当前选中的折扣套餐 */
+const selectedDiscountPackage = computed(() => {
+  const busNo = (selectedDiscountBusNo.value ?? '').trim();
+  if (!busNo) {
+    return null;
+  }
+  return discountPackages.value.find((p) => p.busNo?.trim() === busNo) ?? null;
+});
+
+/** 固定折：折输入只读带出 */
+const discountZheReadonly = computed(() => {
+  const scheme = selectedDiscountPackage.value?.schemeEnum?.trim();
+  return scheme === CHARGE_DISCOUNT_SCHEME.FIXED_RATE;
+});
+
+/** 折率类套餐：展示「折」输入 */
+const showCashierDiscountZhe = computed(() => {
+  const scheme = selectedDiscountPackage.value?.schemeEnum?.trim();
+  return (
+    scheme === CHARGE_DISCOUNT_SCHEME.FIXED_RATE ||
+    scheme === CHARGE_DISCOUNT_SCHEME.FREE_RATE
+  );
+});
+
+/** 固定额：金额输入只读带出 */
+const discountAmountReadonly = computed(() => {
+  const scheme = selectedDiscountPackage.value?.schemeEnum?.trim();
+  return scheme === CHARGE_DISCOUNT_SCHEME.FIXED_AMOUNT;
+});
+
+/** 金额类套餐：展示优惠额输入 */
+const showCashierDiscountAmount = computed(() => {
+  const scheme = selectedDiscountPackage.value?.schemeEnum?.trim();
+  return (
+    scheme === CHARGE_DISCOUNT_SCHEME.FIXED_AMOUNT ||
+    scheme === CHARGE_DISCOUNT_SCHEME.FREE_AMOUNT
+  );
+});
 
 const {
   scanPayEnabled,
@@ -336,7 +464,13 @@ const workspaceLoading = ref(false);
 
 const settlementDetailVisible = ref(false);
 const selectedSettlementHistory = ref<null | SettlementHistoryRow>(null);
+/** 历史结算明细对应支付摘要（报销详情回看） */
+const selectedSettlementBrief = ref<null | SettledPaymentBriefDto>(null);
 const historyDetailRows = ref<FeeDetailRow[]>([]);
+/** 改支付方式弹窗 */
+const reviseChannelVisible = ref(false);
+/** 当前待改渠道的结算支付单主键 */
+const reviseChannelPaymentId = ref('');
 /** 程序内切换页签（如出院全结后）时跳过 watch 清空选中 */
 const skipQueueTabWatchReset = ref(false);
 
@@ -354,6 +488,7 @@ const emptyPatientView = (): SettlePatientView => ({
   insuranceInFee: '—',
   insuranceOutFee: '—',
   insuranceType: '—',
+  insutype: '',
   name: '—',
   operatorName: '—',
   patientId: '',
@@ -361,6 +496,7 @@ const emptyPatientView = (): SettlePatientView => ({
   prepayTotal: '—',
   accountBalanceSummary: '—',
   reimbursementAmount: '—',
+  reimbursementParts: [],
   refundOrSupplement: '—',
   reliefRows: [],
   settlementHistoryRows: [],
@@ -420,6 +556,45 @@ function formatCurrencyDisplay(value: null | number | string | undefined) {
     return '—';
   }
   return `¥ ${formatMoneyDisplay(n)}`;
+}
+
+/**
+ * 已结算医保：个人自费金额认院内 P（含自费户行），禁止只用 ybPsnCashPay（会漏自费切割行）。
+ */
+function resolveSettledInsurancePersonalSelfPay(
+  brief: null | SettledPaymentBriefDto | undefined,
+): null | number {
+  const personal = Number(brief?.personalCashPayable ?? NaN);
+  if (Number.isFinite(personal)) {
+    return personal;
+  }
+  const signed = Number(brief?.signedAmount ?? NaN);
+  if (Number.isFinite(signed)) {
+    return Math.abs(signed);
+  }
+  const ybCash = Number(brief?.ybPsnCashPay ?? NaN);
+  if (Number.isFinite(ybCash)) {
+    return ybCash;
+  }
+  return null;
+}
+
+/**
+ * 已结算医保：住院总费用 = 医保报销（统筹+个账）+ 个人自费 P，与费用清单院内合计对齐。
+ */
+function resolveSettledInsuranceTotalFee(
+  brief: null | SettledPaymentBriefDto | undefined,
+): null | number {
+  const personal = resolveSettledInsurancePersonalSelfPay(brief);
+  if (personal == null) {
+    const medfee = Number(brief?.ybMedfeeSumamt ?? NaN);
+    return Number.isFinite(medfee) && medfee > 0 ? medfee : null;
+  }
+  const fund = Number(brief?.ybFundPaySumamt ?? 0);
+  const acct = Number(brief?.ybAcctPay ?? 0);
+  const reimbursement =
+    (Number.isFinite(fund) ? fund : 0) + (Number.isFinite(acct) ? acct : 0);
+  return reimbursement + personal;
 }
 
 /** 历史结算表格金额：数值后拼「元」 */
@@ -491,7 +666,7 @@ function formatPrepayDepositDisplay(value: null | number | string | undefined) {
   return `¥ ${formatMoneyDisplay(n)}`;
 }
 
-/** 费用明细行转表格展示结构 */
+/** 费用明细行转表格展示结构（冲销留痕行带 offsetChargeLine，供 Tag 展示） */
 function mapChargeLineToFeeDetailRow(line: InpatientSettleChargeLineDto): FeeDetailRow {
   const qty = line.quantityValue ?? '';
   const unit = line.quantityUnit ?? '';
@@ -507,6 +682,7 @@ function mapChargeLineToFeeDetailRow(line: InpatientSettleChargeLineDto): FeeDet
     amount: formatCurrencyDisplay(line.lineAmount),
     insuranceFlag: line.chrgitmLvText?.trim() || '—',
     selected: Boolean(line.selected),
+    offsetChargeLine: Boolean(line.offsetChargeLine),
   };
 }
 
@@ -548,15 +724,21 @@ function mapCategoryRows(
     Number(insuranceSplit?.fulamtOwnpayAmt ?? 0),
     Number(insuranceSplit?.preselfpayAmt ?? 0),
   );
-  const canSplit = Number.isFinite(medfee) && medfee > 0.000_001;
+  // 仅当票面合计≈医保医疗费时才能按 medfee 占比拆；有自费户行时票面>medfee，禁止硬拆导致比例失真
+  const canSplit =
+    Number.isFinite(medfee) &&
+    medfee > 0.000_001 &&
+    Number.isFinite(total) &&
+    total > 0 &&
+    Math.abs(total - medfee) <= 0.05;
   return categories.map((row) => {
     const amount = Number(row.amount ?? 0);
-    // 占总费用比：大类费用金额 / 住院总费用（非大类内医保/自费比）
+    // 占总费用比：大类费用金额 / 住院总费用（含自费户行的院内票面）
     const ratio =
       total > 0 && Number.isFinite(amount) ? `${((amount / total) * 100).toFixed(2)}%` : '—';
     let insuranceRaw: null | number | string | undefined = row.insuranceAmount;
     let selfRaw: null | number | string | undefined = row.selfAmount;
-    // 接口未给行级分摊时：按医疗费占比拆「符合范围 / 全自费+先行自付」（对齐结算图一口径）
+    // 接口未给行级分摊时：按医疗费占比拆「符合范围 / 全自费+先行自付」
     if (
       canSplit &&
       Number.isFinite(amount) &&
@@ -664,6 +846,208 @@ const settlePrepayOffsetAmount = computed(() =>
 /** 患者渠道实付：预结算后以 displayAmount=C 为准；摘要用 channelPayable。 */
 const payableAmount = computed(() => resolveChannelPayableAmount());
 
+/** 基金支付合计里、统筹之外的具名分项（国家局 setlinfo，非零才展示）。 */
+const REIMBURSEMENT_FUND_PART_DEFS: ReadonlyArray<{
+  key: string;
+  label: string;
+}> = [
+  { key: 'ybHifpPay', label: '统筹' },
+  { key: 'ybCvlservPay', label: '公务员补助' },
+  { key: 'ybHifesPay', label: '企业补充' },
+  { key: 'ybHifmiPay', label: '居民大病' },
+  { key: 'ybHifobPay', label: '职工大额' },
+  { key: 'ybMafPay', label: '医疗救助' },
+  { key: 'ybHifdmPay', label: '伤残保障' },
+];
+
+/** 基本统筹基金类型（已在「统筹」行展示）。 */
+function isPoolingFundType(code: string) {
+  return code.startsWith('31010') || code.startsWith('39010');
+}
+
+/** 个人账户基金类型（已在「个人账户」行展示）。 */
+function isAccountFundType(code: string) {
+  return code.startsWith('31020');
+}
+
+/** 把平台基金名称收成卡片上能放下的叫法。 */
+function shortFundDetailLabel(code: string, name: string) {
+  const text = name.trim();
+  if (code === '310210' || text.includes('钱包共济')) {
+    return '跨省共济';
+  }
+  if (text.includes('电子钱包') || text.includes('钱包') || code.startsWith('999998')) {
+    return '电子钱包';
+  }
+  if (text.includes('医疗救助') || text.includes('救助')) {
+    return '医疗救助';
+  }
+  if (text.includes('大病')) {
+    return '居民大病';
+  }
+  if (text.includes('大额')) {
+    return '职工大额';
+  }
+  if (text.includes('公务员')) {
+    return '公务员补助';
+  }
+  if (text.includes('企业补充') || text.includes('补充医疗')) {
+    return '企业补充';
+  }
+  if (text.includes('伤残')) {
+    return '伤残保障';
+  }
+  if (text.includes('离休')) {
+    return '离休医疗';
+  }
+  if (text.length > 0 && text.length <= 8) {
+    return text;
+  }
+  if (text.length > 8) {
+    return text.slice(0, 8);
+  }
+  return '其他支出';
+}
+
+/**
+ * 医保报销拆开展示。统筹、个人账户始终各占一行（含 0）。
+ * 公务员补助、大病等其余基金有金额才插入中间；对不上基金合计时补「其余基金」。
+ */
+function buildInsuranceReimbursementParts(source: {
+  ybAcctPay?: null | number | string;
+  ybCvlservPay?: null | number | string;
+  ybFundPaySumamt?: null | number | string;
+  ybHifdmPay?: null | number | string;
+  ybHifesPay?: null | number | string;
+  ybHifmiPay?: null | number | string;
+  ybHifobPay?: null | number | string;
+  ybHifpPay?: null | number | string;
+  ybFundDetails?: null | Array<{
+    fundPayamt?: null | number | string;
+    fundPayType?: null | string;
+    fundPayTypeName?: null | string;
+  }>;
+  ybMafPay?: null | number | string;
+  ybOthPay?: null | number | string;
+} | null | undefined): ReimbursementPart[] {
+  if (!source) {
+    return [];
+  }
+  const read = (raw: null | number | string | undefined) => {
+    const n = Number(raw ?? 0);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const parts: ReimbursementPart[] = [];
+  const hifp = read(source.ybHifpPay);
+  parts.push({
+    key: 'ybHifpPay',
+    label: '统筹',
+    amount: formatMoneyDisplay(hifp),
+    emphasis: true,
+  });
+  let namedFund = hifp;
+  for (const def of REIMBURSEMENT_FUND_PART_DEFS) {
+    if (def.key === 'ybHifpPay') {
+      continue;
+    }
+    const rawAmount = (source as Record<string, unknown>)[def.key];
+    const amount = read(
+      typeof rawAmount === 'number' || typeof rawAmount === 'string' || rawAmount == null
+        ? rawAmount
+        : 0,
+    );
+    if (Math.abs(amount) < 0.005) {
+      continue;
+    }
+    namedFund += amount;
+    parts.push({
+      key: def.key,
+      label: def.label,
+      amount: formatMoneyDisplay(amount),
+    });
+  }
+  const shownLabels = new Set(parts.map((part) => part.label));
+  const oth = read(source.ybOthPay);
+  const detailLines: Array<{ amount: number; key: string; label: string }> = [];
+  for (const row of source.ybFundDetails ?? []) {
+    const amount = read(row.fundPayamt);
+    if (Math.abs(amount) < 0.005) {
+      continue;
+    }
+    const code = String(row.fundPayType ?? '').trim();
+    if (isPoolingFundType(code) || isAccountFundType(code)) {
+      continue;
+    }
+    const label = shortFundDetailLabel(code, String(row.fundPayTypeName ?? ''));
+    if (shownLabels.has(label)) {
+      continue;
+    }
+    detailLines.push({
+      key: `fund-${code || label}-${detailLines.length}`,
+      label,
+      amount,
+    });
+  }
+  const detailSum = detailLines.reduce((sum, line) => sum + line.amount, 0);
+  if (detailLines.length > 0 && Math.abs(detailSum - oth) < 0.05) {
+    for (const line of detailLines) {
+      namedFund += line.amount;
+      parts.push({
+        key: line.key,
+        label: line.label,
+        amount: formatMoneyDisplay(line.amount),
+      });
+    }
+  } else if (Math.abs(oth) >= 0.005) {
+    namedFund += oth;
+    parts.push({
+      key: 'ybOthPay',
+      label: '其他支出',
+      amount: formatMoneyDisplay(oth),
+    });
+  }
+  const fund = read(source.ybFundPaySumamt);
+  const remainder = fund - namedFund;
+  if (remainder >= 0.005) {
+    parts.push({
+      key: 'fundRemainder',
+      label: '其余基金',
+      amount: formatMoneyDisplay(remainder),
+    });
+  }
+  parts.push({
+    key: 'ybAcctPay',
+    label: '本次个账支出',
+    amount: formatMoneyDisplay(read(source.ybAcctPay)),
+    emphasis: true,
+  });
+  return parts;
+}
+
+/** 医保结算信息里的「其他支出」：能对上 setldetail 时改成具体基金名。 */
+function otherExpenditureInfoRows(source: {
+  ybFundDetails?: null | Array<{
+    fundPayamt?: null | number | string;
+    fundPayType?: null | string;
+    fundPayTypeName?: null | string;
+  }>;
+  ybOthPay?: null | number | string;
+} | null | undefined): InsuranceInfoRow[] {
+  if (!source) {
+    return [{ field: '其他支出', value: '—' }];
+  }
+  const named = buildInsuranceReimbursementParts(source).filter(
+    (part) => part.key === 'ybOthPay' || part.key.startsWith('fund-'),
+  );
+  if (named.length === 0) {
+    return [{ field: '其他支出', value: formatCurrencyDisplay(source.ybOthPay) }];
+  }
+  return named.map((part) => ({
+    field: part.label,
+    value: `¥ ${part.amount}`,
+  }));
+}
+
 /** 医保报销合计（预结算后展示） */
 const insuranceReimbursementAmount = computed(() => {
   const snap = preSettleSnapshot.value;
@@ -748,16 +1132,19 @@ const currentPatientDisplay = computed<SettlePatientView>(() => {
     bedNo: s?.bedName ?? row?.bedName ?? '—',
     admissionDate: admission,
     insuranceType: row?.contractDisplay ?? '—',
+    insutype: row?.insutype ?? '',
     // 主治医生：队列/摘要同源 attendingDoctorName（后端展示参与者口径）
     doctorName: (s?.attendingDoctorName ?? row?.attendingDoctorName ?? '').trim() || '—',
     totalFee: settledMode
       ? formatCurrencyDisplay(
           (() => {
             const brief = resolveActiveSettledPaymentBrief(settled);
-            const medfee = Number(brief?.ybMedfeeSumamt ?? 0);
-            // 已结算医保：总费用对齐图一医疗费总额，避免误用个人现金 display
-            if (brief?.insuranceSettled && Number.isFinite(medfee) && medfee > 0) {
-              return brief.ybMedfeeSumamt;
+            // 已结算医保：总费用 = 报销 + 个人自费 P（含自费户行），对齐费用清单
+            if (brief?.insuranceSettled) {
+              const totalFee = resolveSettledInsuranceTotalFee(brief);
+              if (totalFee != null) {
+                return totalFee;
+              }
             }
             if (Number(settled.receivableTotal ?? 0) > 0) {
               return settled.receivableTotal;
@@ -780,12 +1167,27 @@ const currentPatientDisplay = computed<SettlePatientView>(() => {
                   Number(resolveActiveSettledPaymentBrief(settled)?.ybAcctPay ?? 0),
               )
             : '—',
-    selfPayAmount: (() => {
-      // 已结算：个人现金认 P（医保优先 ybPsnCashPay，否则 personalCashPayable/signed）
+    reimbursementParts: (() => {
+      if (preSettleSnapshot.value?.insurancePreSettled) {
+        return buildInsuranceReimbursementParts(preSettleSnapshot.value);
+      }
       if (settledMode) {
         const brief = resolveActiveSettledPaymentBrief(settled);
         if (brief?.insuranceSettled) {
-          return formatCurrencyDisplay(brief.ybPsnCashPay);
+          return buildInsuranceReimbursementParts(brief);
+        }
+      }
+      return [];
+    })(),
+    selfPayAmount: (() => {
+      // 已结算：个人自费认院内 P（含自费户行）；禁止只用 ybPsnCashPay
+      if (settledMode) {
+        const brief = resolveActiveSettledPaymentBrief(settled);
+        if (brief?.insuranceSettled) {
+          const personal = resolveSettledInsurancePersonalSelfPay(brief);
+          if (personal != null) {
+            return formatCurrencyDisplay(personal);
+          }
         }
         if (brief?.personalCashPayable != null && brief.personalCashPayable !== '') {
           return formatCurrencyDisplay(brief.personalCashPayable);
@@ -805,16 +1207,25 @@ const currentPatientDisplay = computed<SettlePatientView>(() => {
       }
       return formatCurrencyDisplay(s?.selectedTotal);
     })(),
-    prepayTotal: settledMode ? '—' : formatPrepayDepositDisplay(s?.prepayNetBalance),
+    prepayTotal: (() => {
+      if (!settledMode) {
+        return formatPrepayDepositDisplay(s?.prepayNetBalance);
+      }
+      const brief = resolveActiveSettledPaymentBrief(settled);
+      if (!brief) {
+        return '—';
+      }
+      return formatCurrencyDisplay(brief.depositOffsetAmount ?? 0);
+    })(),
     refundOrSupplement: (() => {
       if (settledMode) {
         const brief = resolveActiveSettledPaymentBrief(settled);
-        if (brief?.insuranceSettled) {
-          return `个人现金应付 ¥ ${formatMoneyDisplay(brief.ybPsnCashPay)}`;
-        }
+        // 已结算：认渠道实付 C + 同秒退预交金；禁止仅凭 O>0 且 C=0 写「无需收退」
         return formatDepositSettlePayableCardHint({
           channelPayable: brief?.channelPayable,
           depositOffsetAmount: brief?.depositOffsetAmount,
+          prepayRefundAmount: brief?.prepayRefundAmount,
+          prepayFullRefund: brief?.prepayFullRefund,
         });
       }
       const snap = preSettleSnapshot.value;
@@ -896,13 +1307,72 @@ const currentPatientDisplay = computed<SettlePatientView>(() => {
   };
 });
 
+/**
+ * 报销详情数据源：O(1) 取已有对象引用，不拷贝、不组行；组行只在详情弹窗打开时做。
+ * 历史结算明细打开时优先用该笔支付摘要，便于回看非当前活动单。
+ */
+const reimbursementDetailSource = computed((): null | Record<string, unknown> => {
+  if (settlementDetailVisible.value && selectedSettlementBrief.value?.insuranceSettled) {
+    return selectedSettlementBrief.value as unknown as Record<string, unknown>;
+  }
+  if (preSettleSnapshot.value?.insurancePreSettled) {
+    return preSettleSnapshot.value as unknown as Record<string, unknown>;
+  }
+  if (isSettledQueueTab.value) {
+    const brief = resolveActiveSettledPaymentBrief(settledPaymentView.value);
+    if (brief?.insuranceSettled) {
+      return brief as unknown as Record<string, unknown>;
+    }
+  }
+  return null;
+});
+
+/** 已结 setldetail：O(1) 取引用；展开成表只在详情弹窗内 */
+const reimbursementDetailFundLines = computed(() => {
+  if (settlementDetailVisible.value && selectedSettlementBrief.value?.insuranceSettled) {
+    return selectedSettlementBrief.value.ybFundDetails ?? null;
+  }
+  if (!isSettledQueueTab.value) {
+    return null;
+  }
+  const brief = resolveActiveSettledPaymentBrief(settledPaymentView.value);
+  return brief?.ybFundDetails ?? null;
+});
+
+/**
+ * 详情入口：只认布尔标志，禁止扫快照字段。
+ */
+const showReimbursementDetailEntry = computed(() => {
+  if (preSettleSnapshot.value?.insurancePreSettled) {
+    return true;
+  }
+  if (!isSettledQueueTab.value) {
+    return false;
+  }
+  return Boolean(resolveActiveSettledPaymentBrief(settledPaymentView.value)?.insuranceSettled);
+});
+
+/** 历史结算明细弹窗内「报销详情」入口 */
+const showHistoryReimbursementDetailEntry = computed(
+  () => Boolean(selectedSettlementBrief.value?.insuranceSettled),
+);
 const coreSettlementSummary = computed(() => {
-  const rows = [
+  const rows: Array<{ label: string; parts?: ReimbursementPart[]; value: string }> = [
     { label: '住院总费用', value: currentPatientDisplay.value.totalFee },
-    { label: '医保报销金额', value: currentPatientDisplay.value.reimbursementAmount },
+    {
+      label: '医保报销金额',
+      value: currentPatientDisplay.value.reimbursementAmount,
+      parts: currentPatientDisplay.value.reimbursementParts,
+    },
     { label: '个人自费金额', value: currentPatientDisplay.value.selfPayAmount },
-    { label: '预交押金总额', value: currentPatientDisplay.value.prepayTotal },
-    { label: '应付个人现金 / 预交金原路退', value: currentPatientDisplay.value.refundOrSupplement },
+    {
+      label: isSettledQueueTab.value ? '预交金冲抵' : '预交金余额',
+      value: currentPatientDisplay.value.prepayTotal,
+    },
+    {
+      label: isSettledQueueTab.value ? '应付个人现金' : '应付个人现金 / 预交金原路退',
+      value: currentPatientDisplay.value.refundOrSupplement,
+    },
   ];
   if (!isSettledQueueTab.value && currentPatientDisplay.value.accountBalanceSummary !== '—') {
     rows.push({
@@ -920,30 +1390,43 @@ const coreSettlementSummary = computed(() => {
 const insuranceKeyInfoRows = computed<InsuranceInfoRow[]>(() => {
   const snap = preSettleSnapshot.value;
   if (snap?.insurancePreSettled) {
+    const personal =
+      resolveClinicalPreSettlePersonalCashPayable(snap) ?? Number(snap.ybPsnCashPay ?? 0);
+    const fund = Number(snap.ybFundPaySumamt ?? 0);
+    const acct = Number(snap.ybAcctPay ?? 0);
+    const hisTotal = (Number.isFinite(fund) ? fund : 0) + (Number.isFinite(acct) ? acct : 0) + personal;
     return [
       { field: '结算模式', value: currentSettleModeLabel.value },
-      { field: '医疗费总额', value: formatCurrencyDisplay(snap.ybMedfeeSumamt) },
+      // 院内票面（含自费户行）；医保回执医疗费见下方基金分项
+      { field: '医疗费总额', value: formatCurrencyDisplay(hisTotal) },
       { field: '基金支付合计', value: formatCurrencyDisplay(snap.ybFundPaySumamt) },
       { field: '基本医保统筹', value: formatCurrencyDisplay(snap.ybHifpPay) },
-      { field: '其他支出', value: formatCurrencyDisplay(snap.ybOthPay) },
-      { field: '个人账户支付', value: formatCurrencyDisplay(snap.ybAcctPay) },
+      ...otherExpenditureInfoRows(snap),
+      { field: '本次个账支出', value: formatCurrencyDisplay(snap.ybAcctPay) },
+      { field: '其中家庭共济', value: formatCurrencyDisplay(snap.ybAcctMulaidPay) },
+      { field: '医保个账余额（支付前）', value: formatCurrencyDisplay(snap.ybBalc) },
       { field: '起付线', value: formatCurrencyDisplay(snap.ybActPayDedc) },
       { field: '公务员医疗补助', value: formatCurrencyDisplay(snap.ybCvlservPay) },
-      { field: '个人现金支付', value: formatCurrencyDisplay(snap.ybPsnCashPay) },
+      { field: '个人现金支付', value: formatCurrencyDisplay(personal) },
       { field: '预结算快照 ID', value: snap.ybPreSettleId ?? '—' },
     ];
   }
   const settledBrief = resolveActiveSettledPaymentBrief(settledPaymentView.value);
   if (isSettledQueueTab.value && settledBrief?.insuranceSettled) {
+    const personal = resolveSettledInsurancePersonalSelfPay(settledBrief);
+    const hisTotal = resolveSettledInsuranceTotalFee(settledBrief);
     return [
       { field: '结算模式', value: currentSettleModeLabel.value },
-      { field: '医疗费总额', value: formatCurrencyDisplay(settledBrief.ybMedfeeSumamt) },
+      { field: '医疗费总额', value: formatCurrencyDisplay(hisTotal ?? settledBrief.ybMedfeeSumamt) },
       { field: '基金支付合计', value: formatCurrencyDisplay(settledBrief.ybFundPaySumamt) },
       { field: '基本医保统筹', value: formatCurrencyDisplay(settledBrief.ybHifpPay) },
       { field: '公务员医疗补助', value: formatCurrencyDisplay(settledBrief.ybCvlservPay) },
-      { field: '其他支出', value: formatCurrencyDisplay(settledBrief.ybOthPay) },
-      { field: '个人账户支付', value: formatCurrencyDisplay(settledBrief.ybAcctPay) },
-      { field: '个人现金支付', value: formatCurrencyDisplay(settledBrief.ybPsnCashPay) },
+      ...otherExpenditureInfoRows(settledBrief),
+      { field: '本次个账支出', value: formatCurrencyDisplay(settledBrief.ybAcctPay) },
+      {
+        field: '个人现金支付',
+        value: formatCurrencyDisplay(personal ?? settledBrief.ybPsnCashPay),
+      },
       { field: '全自费', value: formatCurrencyDisplay(settledBrief.ybFulamtOwnpayAmt) },
       { field: '先行自付', value: formatCurrencyDisplay(settledBrief.ybPreselfpayAmt) },
       { field: '符合范围金额', value: formatCurrencyDisplay(settledBrief.ybInscpScpAmt) },
@@ -954,16 +1437,20 @@ const insuranceKeyInfoRows = computed<InsuranceInfoRow[]>(() => {
     { field: '结算模式', value: currentSettleModeLabel.value },
     { field: '医保内费用', value: currentPatientDisplay.value.insuranceInFee },
     { field: '医保外自费项目合计', value: currentPatientDisplay.value.insuranceOutFee },
-    { field: '费用性质', value: currentPatientDisplay.value.insuranceType },
+    {
+      field: '费用性质',
+      value: (() => {
+        const nature = currentPatientDisplay.value.insuranceType;
+        const contract = nature === '—' ? '' : nature;
+        return (
+          formatContractWithInsutype(contract, currentPatientDisplay.value.insutype) || '—'
+        );
+      })(),
+    },
   ];
 });
 
-/** 解析底部支付方式渠道 code */
-function resolvePayChannelCode() {
-  return paymentChannelCode.value || FALLBACK_DEFAULT_PAY_CHANNEL;
-}
-
-/** 加载页初始化（支付渠道、队列页签等） */
+/** 加载页初始化（支付渠道、队列页签、折扣套餐等） */
 async function loadPageInit() {
   try {
     const init = await httpLoadInpatientSettlePageInit();
@@ -974,10 +1461,110 @@ async function loadPageInit() {
       paymentChannelCode.value =
         paymentChannelSelectOptions.value[0]?.value ?? FALLBACK_DEFAULT_PAY_CHANNEL;
     }
+    // 产品：init ∧ 院点 UI 常量；国基 override 为 false 则不展示、不传折扣（与正常结算零区别）
+    // 预交金页面产品级本无折扣入口
+    discountFeatureEnabled.value =
+      INPATIENT_SETTLE_DISCOUNT_UI_ENABLED && Boolean(init.discountFeatureEnabled);
+    discountPackages.value = discountFeatureEnabled.value
+      ? (init.discountPackages ?? [])
+      : [];
+    // 套餐列表到位后仍强制空选，禁止默认选中任一套餐
+    clearDiscountSelection();
   } catch {
     ElMessage.error('结算页初始化失败');
+    clearDiscountSelection();
   }
   await refreshUnionPayCapabilities();
+}
+
+/**
+ * 解析当前折扣请求字段；未选套餐=不打折、不传任何折扣字段（零侵入）。
+ */
+function resolveCashierDiscountRequestFields(): {
+  cashierDiscountRate?: number;
+  discountPackageBusNo?: string;
+  cashierDiscountAmount?: number;
+} {
+  if (!discountFeatureEnabled.value) {
+    return {};
+  }
+  const busNo = (selectedDiscountBusNo.value ?? '').trim();
+  // 未选套餐：与正常结算相同，不传折扣
+  if (!busNo) {
+    return {};
+  }
+  const pkg = selectedDiscountPackage.value;
+  const scheme = pkg?.schemeEnum?.trim();
+  if (
+    scheme === CHARGE_DISCOUNT_SCHEME.FIXED_RATE ||
+    scheme === CHARGE_DISCOUNT_SCHEME.FREE_RATE
+  ) {
+    if (
+      cashierDiscountZhe.value === null ||
+      cashierDiscountZhe.value === undefined
+    ) {
+      // 自由折扣未填折：等同不打折
+      if (scheme === CHARGE_DISCOUNT_SCHEME.FREE_RATE) {
+        return {};
+      }
+    }
+    const rate = zheToDiscountRate(cashierDiscountZhe.value);
+    if (rate === null) {
+      throw new Error('折扣值须在 (0,10] 折内，例如 8.5');
+    }
+    return { discountPackageBusNo: busNo, cashierDiscountRate: rate };
+  }
+  if (
+    scheme === CHARGE_DISCOUNT_SCHEME.FIXED_AMOUNT ||
+    scheme === CHARGE_DISCOUNT_SCHEME.FREE_AMOUNT
+  ) {
+    const amount = cashierDiscountAmountYuan.value;
+    if (amount === null || amount === undefined) {
+      if (scheme === CHARGE_DISCOUNT_SCHEME.FREE_AMOUNT) {
+        return {};
+      }
+      throw new Error('请填写优惠金额');
+    }
+    if (!(amount > 0)) {
+      throw new Error('优惠金额须大于 0');
+    }
+    return {
+      discountPackageBusNo: busNo,
+      cashierDiscountAmount: Number(amount.toFixed(2)),
+    };
+  }
+  return {};
+}
+
+/** 清空折扣选择（恢复为不打折） */
+function clearDiscountSelection() {
+  selectedDiscountBusNo.value = null;
+  cashierDiscountZhe.value = null;
+  cashierDiscountAmountYuan.value = null;
+}
+
+/** 套餐切换：固定折/额带出配置；自由类清空待手填；清空则不打折 */
+function handleDiscountPackageChange(busNo: string | null | undefined) {
+  const next = busNo?.trim() || '';
+  // 未选/清空：必须回到空，禁止残留套餐编号
+  if (!next) {
+    clearDiscountSelection();
+    return;
+  }
+  selectedDiscountBusNo.value = next;
+  const pkg = selectedDiscountPackage.value;
+  cashierDiscountZhe.value = null;
+  cashierDiscountAmountYuan.value = null;
+  if (!pkg) {
+    clearDiscountSelection();
+    return;
+  }
+  if (pkg.schemeEnum === CHARGE_DISCOUNT_SCHEME.FIXED_RATE) {
+    cashierDiscountZhe.value = discountRateToZhe(pkg.discountRate);
+  } else if (pkg.schemeEnum === CHARGE_DISCOUNT_SCHEME.FIXED_AMOUNT) {
+    const amt = Number(pkg.discountAmount);
+    cashierDiscountAmountYuan.value = Number.isFinite(amt) ? amt : null;
+  }
 }
 
 /** 清空当前选中患者与工作区展示 */
@@ -990,6 +1577,8 @@ function resetSettleWorkspace() {
   settlementHistoryNetTotal.value = null;
   selectedSettledPaymentId.value = '';
   preSettleSnapshot.value = null;
+  // 换患者/清空工作区：折扣套餐回到空（不打折）
+  clearDiscountSelection();
 }
 
 /** 已结算队列按住院号去重（保留最近结算时间较新的一行） */
@@ -1062,6 +1651,9 @@ async function handleSettlePatientSelect(value: string | string[]) {
     cacheQueueRow(row);
   }
   selectedEncounterId.value = encounterId;
+  // 换患者：折扣套餐必须回到空（不打折）；作废上一患者退补单补打快照
+  clearDiscountSelection();
+  lastSettleChangeSlip.value = null;
   if (!encounterId) {
     resetSettleWorkspace();
     return;
@@ -1073,7 +1665,11 @@ async function handleSettlePatientSelect(value: string | string[]) {
   await reloadWorkspace();
 }
 
-/** 输入框失焦：按关键字检索并加载工作区 */
+/**
+ * 失焦且尚未点选时：按关键字补选患者。
+ * 禁止 pageSize:1 盲取第一条（同姓/模糊易串人）；优先姓名或住院号全等，再回落首条。
+ * await 后若用户已点选下拉行，不得覆盖。
+ */
 async function handleSettlePatientSearchBlur(keyword: string) {
   const kw = keyword.trim();
   if (!kw || selectedEncounterId.value) {
@@ -1081,8 +1677,12 @@ async function handleSettlePatientSearchBlur(keyword: string) {
   }
   workspaceLoading.value = true;
   try {
-    const { content } = await querySettlePatientOptions({ keyword: kw, pageNo: 1, pageSize: 1 });
-    const row = content[0];
+    const { content } = await querySettlePatientOptions({ keyword: kw, pageNo: 1, pageSize: 20 });
+    // 点选下拉可能在本请求飞行期间已写入 selectedEncounterId，禁止再抢选
+    if (selectedEncounterId.value) {
+      return;
+    }
+    const row = resolveSettlePatientBlurMatch(content, kw);
     if (!row) {
       ElMessage.warning('未找到患者');
       return;
@@ -1093,6 +1693,27 @@ async function handleSettlePatientSearchBlur(keyword: string) {
   } finally {
     workspaceLoading.value = false;
   }
+}
+
+/**
+ * 失焦自动选中：姓名或住院号与关键字全等优先，避免模糊列表首条串人。
+ */
+function resolveSettlePatientBlurMatch(
+  rows: InpatientSettleQueueItemDto[],
+  keyword: string,
+): InpatientSettleQueueItemDto | undefined {
+  if (!rows.length) {
+    return undefined;
+  }
+  const exactName = rows.find((r) => String(r.patientName ?? '').trim() === keyword);
+  if (exactName) {
+    return exactName;
+  }
+  const exactBusNo = rows.find((r) => String(r.encounterBusNo ?? '').trim() === keyword);
+  if (exactBusNo) {
+    return exactBusNo;
+  }
+  return rows[0];
 }
 
 /** 加载待结算摘要（IF-IP-STL-03；仅待结算页签） */
@@ -1210,10 +1831,18 @@ async function loadSettledWorkspace(
       ...requestBase,
       presentationMode: SETTLE_PRESENTATION_MODE.SUMMARY,
     });
+    const settledBrief = resolveActiveSettledPaymentBrief(detailRes);
+    const categoryTotal =
+      (settledBrief?.insuranceSettled
+        ? resolveSettledInsuranceTotalFee(settledBrief)
+        : null) ??
+      detailRes.receivableTotal ??
+      summaryRes.receivableTotal ??
+      0;
     categoryDisplayRows.value = mapCategoryRows(
       summaryRes.categories ?? [],
-      detailRes.receivableTotal ?? summaryRes.receivableTotal ?? 0,
-      resolveCategoryInsuranceSplitFromBrief(resolveActiveSettledPaymentBrief(detailRes)),
+      categoryTotal,
+      resolveCategoryInsuranceSplitFromBrief(settledBrief),
     );
     settlementHistoryRows.value = (detailRes.payments ?? []).map((p) =>
       mapPaymentToHistoryRow(p, detailRes),
@@ -1307,6 +1936,8 @@ function buildPayCompositionFromBrief(
   }
   pushIf('depositOffset', '预交金冲抵', payment.depositOffsetAmount);
   pushIf('channelPayable', '渠道实收', payment.channelPayable);
+  // 已结摘要带回的出院多退；有值时与费用合计卡「退现金」同口径
+  pushIf('prepayRefund', '预交金应退', payment.prepayRefundAmount);
   return rows;
 }
 
@@ -1318,29 +1949,39 @@ function mapPaymentToHistoryRow(
   const signedAmount = payment.signedAmount ?? payment.receivableTotal;
   const signedNum = Number(signedAmount ?? 0);
   const medfee = Number(payment.ybMedfeeSumamt ?? 0);
-  // 医保结算：结算金额优先医疗费总额（图一口径），避免 display=0 显示成 0.00
-  const totalSource =
-    payment.insuranceSettled && Number.isFinite(medfee) && medfee > 0
-      ? medfee
-      : Number.isFinite(signedNum) && Math.abs(signedNum) >= 0.000_001
-        ? signedAmount
-        : Number.isFinite(medfee) && medfee > 0
-          ? medfee
-          : signedAmount;
   const isReverse = payment.recordType === 'REVERSE';
   const statusCode = resolveSettlementHistoryStatusCode(payment);
   const fund = Number(payment.ybFundPaySumamt ?? 0);
   const acct = Number(payment.ybAcctPay ?? 0);
-  const cash = Number(payment.ybPsnCashPay ?? 0);
+  const reimbursement = (Number.isFinite(fund) ? fund : 0) + (Number.isFinite(acct) ? acct : 0);
+  const personalSelfPay = resolveSettledInsurancePersonalSelfPay(payment);
+  // 医保结算：总额 = 报销 + 个人自费 P（含自费户行），与费用清单对齐
+  let totalSource: null | number | string | undefined = signedAmount;
+  if (payment.insuranceSettled) {
+    const hisTotal = resolveSettledInsuranceTotalFee(payment);
+    if (hisTotal != null) {
+      totalSource = isReverse ? -Math.abs(hisTotal) : hisTotal;
+    } else if (Number.isFinite(medfee) && medfee > 0) {
+      totalSource = isReverse ? -Math.abs(medfee) : medfee;
+    }
+  } else if (!(Number.isFinite(signedNum) && Math.abs(signedNum) >= 0.000_001)) {
+    if (Number.isFinite(medfee) && medfee > 0) {
+      totalSource = medfee;
+    }
+  }
+  const reimbursementDisplay = isReverse ? -Math.abs(reimbursement) : reimbursement;
   return {
     paymentId: payment.paymentId,
     settlementNo: payment.paymentNo ?? payment.paymentId,
     settleTime: payment.settleTime ? formatHistorySettleTimeDisplay(payment.settleTime) : '—',
     settleType: isReverse ? '反结' : '结算',
     totalAmount: formatHistoryAmountDisplay(totalSource),
-    reimbursementAmount: payment.insuranceSettled ? formatHistoryAmountDisplay(fund + acct) : '—',
+    reimbursementAmount: payment.insuranceSettled
+      ? formatHistoryAmountDisplay(reimbursementDisplay)
+      : '—',
+    reimbursementParts: payment.insuranceSettled ? buildInsuranceReimbursementParts(payment) : [],
     selfPayAmount: payment.insuranceSettled
-      ? formatHistoryAmountDisplay(cash)
+      ? formatHistoryAmountDisplay(personalSelfPay ?? payment.ybPsnCashPay)
       : formatHistoryAmountDisplay(payment.personalCashPayable ?? signedAmount),
     paymentMethod: payment.payMethodText ?? '—',
     operatorName: view.operatorName ?? '—',
@@ -1404,11 +2045,248 @@ async function handleToolbarAction(actionCode: InpatientSettleToolbarActionCode)
     await handleAlignPlatformVisit();
     return;
   }
+  if (actionCode === INPATIENT_SETTLE_TOOLBAR_ACTION.PRINT_CHANGE_SLIP) {
+    await handlePrintChangeSlip();
+    return;
+  }
   if (actionCode === INPATIENT_SETTLE_TOOLBAR_ACTION.PRINT_INSURANCE_SETTLEMENT) {
     await handlePrintInsuranceSettlement();
     return;
   }
   ElMessage.success(`${INPATIENT_SETTLE_TOOLBAR_ACTION_LABEL[actionCode] ?? actionCode}已触发`);
+}
+
+/** 退补单票面患者字段（复用预交金找补收据 mapper） */
+function resolveSettleChangePrintPatient() {
+  const display = currentPatientDisplay.value;
+  const row = currentQueueRow.value;
+  const s = summary.value;
+  return {
+    encounterBusNo:
+      display.inpatientNo === '—'
+        ? String(s?.encounterBusNo ?? row?.encounterBusNo ?? '').trim()
+        : display.inpatientNo,
+    encounterId: display.encounterId || String(row?.encounterId ?? s?.encounterId ?? ''),
+    organizationName:
+      display.department === '—'
+        ? String(s?.organizationName ?? row?.organizationName ?? '').trim()
+        : display.department,
+    patientId: display.patientId || String(row?.patientId ?? s?.patientId ?? ''),
+    patientName: display.name === '—' ? String(s?.patientName ?? row?.patientName ?? '').trim() : display.name,
+    statusEnum: String(row?.statusEnum ?? s?.statusEnum ?? 'in-progress'),
+    statusEnumText: String(row?.statusEnumText ?? ''),
+  };
+}
+
+/** 页脚偏好支付方式；无则现金兜底（退补单补打用） */
+function resolvePayChannelCode() {
+  return String(paymentChannelCode.value ?? '').trim() || FALLBACK_DEFAULT_PAY_CHANNEL;
+}
+
+/** 组合收款明细中金额最大的渠道；无有效行时回落页脚偏好 */
+function resolveDominantPayChannelCode(
+  details: Array<{ amount: number; payChannelCode: string }> | null | undefined,
+): string {
+  let payChannelCode = resolvePayChannelCode();
+  let dominant = 0;
+  for (const item of details ?? []) {
+    const amt = Number(item.amount ?? 0);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      continue;
+    }
+    if (amt >= dominant) {
+      dominant = amt;
+      const code = String(item.payChannelCode ?? '').trim();
+      if (code) {
+        payChannelCode = code;
+      }
+    }
+  }
+  return payChannelCode;
+}
+
+/** 汇总原路退计划金额与主渠道 */
+function resolvePrepayRefundPlanTotal(plan: InpatientPrepayRefundPlanItemDto[] | undefined): {
+  amount: number;
+  payChannelCode: string;
+} {
+  let amount = 0;
+  let payChannelCode = FALLBACK_DEFAULT_PAY_CHANNEL;
+  let dominant = 0;
+  for (const item of plan ?? []) {
+    const amt = Number(item.amount ?? 0);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      continue;
+    }
+    amount += amt;
+    if (amt >= dominant) {
+      dominant = amt;
+      const code = String(item.payChannelCode ?? '').trim();
+      if (code) {
+        payChannelCode = code;
+      }
+    }
+  }
+  return { amount, payChannelCode };
+}
+
+/** 从结算成功参数组装退补单任务（补收 / 退预交金） */
+function buildSettleChangeSlipJobs(options: {
+  payAmount: number;
+  payChannelCode: string;
+  paymentId?: null | string;
+  prepayRefundPlan?: InpatientPrepayRefundPlanItemDto[];
+}): Array<{
+  amount: number;
+  changeKind: 'collect' | 'refund';
+  payChannelCode: string;
+  paymentId?: string;
+}> {
+  const jobs: Array<{
+    amount: number;
+    changeKind: 'collect' | 'refund';
+    payChannelCode: string;
+    paymentId?: string;
+  }> = [];
+  const paymentId = String(options.paymentId ?? '').trim() || undefined;
+  if (Number.isFinite(options.payAmount) && options.payAmount > 0) {
+    jobs.push({
+      amount: options.payAmount,
+      changeKind: 'collect',
+      payChannelCode: options.payChannelCode || 'CASH',
+      paymentId,
+    });
+  }
+  const refund = resolvePrepayRefundPlanTotal(options.prepayRefundPlan);
+  if (refund.amount > 0) {
+    jobs.push({
+      amount: refund.amount,
+      changeKind: 'refund',
+      payChannelCode: refund.payChannelCode,
+      paymentId,
+    });
+  }
+  return jobs;
+}
+
+/** 工具栏：从当前页上下文解析可打退补单任务 */
+function resolveChangeSlipJobsFromPage(): Array<{
+  amount: number;
+  changeKind: 'collect' | 'refund';
+  payChannelCode: string;
+  paymentId?: string;
+}> {
+  const encounterId = String(currentPatientDisplay.value.encounterId ?? '').trim();
+  if (
+    lastSettleChangeSlip.value &&
+    lastSettleChangeSlip.value.encounterId === encounterId &&
+    lastSettleChangeSlip.value.jobs.length > 0
+  ) {
+    return lastSettleChangeSlip.value.jobs;
+  }
+
+  const pagePayChannelCode = resolveDominantPayChannelCode(
+    buildCashPaymentDetailsForSubmit(settlePaymentDetailRows.value),
+  );
+
+  const snap = preSettleSnapshot.value;
+  if (snap) {
+    return buildSettleChangeSlipJobs({
+      payAmount: Number(snap.displayAmount ?? 0),
+      payChannelCode: pagePayChannelCode,
+      prepayRefundPlan: snap.prepayRefundPlan,
+    });
+  }
+
+  // 已结算补打：只认渠道补收 C + 预交金应退；禁止用 P/ybPsnCashPay 冒充找补额
+  if (isSettledQueueTab.value) {
+    const brief = resolveActiveSettledPaymentBrief(settledPaymentView.value);
+    const channelCollect = Number(brief?.channelPayable ?? 0);
+    const refundAmount = Number(brief?.prepayRefundAmount ?? 0);
+    return buildSettleChangeSlipJobs({
+      payAmount: Number.isFinite(channelCollect) && channelCollect > 0 ? channelCollect : 0,
+      payChannelCode: pagePayChannelCode,
+      paymentId: brief?.paymentId ? String(brief.paymentId) : undefined,
+      prepayRefundPlan:
+        Number.isFinite(refundAmount) && refundAmount > 0
+          ? [{ amount: refundAmount, payChannelCode: pagePayChannelCode }]
+          : undefined,
+    });
+  }
+
+  const s = summary.value;
+  const refundAmount = Number(s?.prepayRefundAmount ?? 0);
+  return buildSettleChangeSlipJobs({
+    payAmount: Number(s?.channelPayable ?? 0),
+    payChannelCode: pagePayChannelCode,
+    prepayRefundPlan:
+      Number.isFinite(refundAmount) && refundAmount > 0
+        ? [{ amount: refundAmount, payChannelCode: pagePayChannelCode }]
+        : undefined,
+  });
+}
+
+/** 结算成功后异步打退补单（与预交金页同一场景码） */
+function scheduleSettleChangeSlipAfterSuccess(options: {
+  encounterId: string;
+  payAmount: number;
+  payChannelCode: string;
+  paymentId?: null | string;
+  prepayRefundPlan?: InpatientPrepayRefundPlanItemDto[];
+}) {
+  const jobs = buildSettleChangeSlipJobs(options);
+  if (jobs.length === 0) {
+    return;
+  }
+  lastSettleChangeSlip.value = {
+    encounterId: options.encounterId,
+    jobs,
+  };
+  const patient = resolveSettleChangePrintPatient();
+  scheduleBackgroundPrint(async () => {
+    for (const job of jobs) {
+      await printInpatientPrepayChange({
+        source: buildPrepayChangeSourceFromCollect({
+          amount: job.amount,
+          changeKind: job.changeKind,
+          patient,
+          payChannelCode: job.payChannelCode,
+        }),
+        encounterId: options.encounterId,
+        paymentId: job.paymentId,
+        jobName: '住院结算退补单',
+        background: true,
+      });
+    }
+  });
+}
+
+/** 工具栏补打退补单 */
+async function handlePrintChangeSlip() {
+  if (!currentPatientDisplay.value.encounterId) {
+    ElMessage.warning('请先选择患者');
+    return;
+  }
+  const jobs = resolveChangeSlipJobsFromPage();
+  if (jobs.length === 0) {
+    ElMessage.warning('当前无补收或退费金额，无法打印退补单');
+    return;
+  }
+  const patient = resolveSettleChangePrintPatient();
+  const encounterId = patient.encounterId || currentPatientDisplay.value.encounterId;
+  for (const job of jobs) {
+    await printInpatientPrepayChange({
+      source: buildPrepayChangeSourceFromCollect({
+        amount: job.amount,
+        changeKind: job.changeKind,
+        patient,
+        payChannelCode: job.payChannelCode,
+      }),
+      encounterId,
+      paymentId: job.paymentId,
+      jobName: '住院结算退补单',
+    });
+  }
 }
 
 /** 民族编码 → 票面文案（病案 NATY + 常见国标码兜底） */
@@ -1742,8 +2620,16 @@ async function handleOpenSettleDialog() {
   }
   preSettleLoading.value = true;
   let progressOpened = false;
+  /** 打开确认窗进度步索引（医保路径按是否延迟读卡排列） */
+  let openDialogStepIndex = 1;
+  /** 延迟读卡时：慢活完成后再读卡，2303 前进度步 */
+  let preSettleStepIndex = 4;
+  /** 吉林/通辽：先 3101/2301，再读卡占预结算时效；确认时另读 */
+  let deferCardUntilAfterUpload = false;
   try {
     let insurancePayload: Record<string, string | undefined> = {};
+    lockedMdtrtCertType.value = null;
+    lockedMdtrtCertNo.value = null;
     if (isInsuranceRegistration.value) {
       const contractId = preserveApiIdForRequest(currentQueueRow.value?.contractId);
       if (!contractId) {
@@ -1761,107 +2647,255 @@ async function handleOpenSettleDialog() {
         insuranceMedium.value = chosen;
       }
       const readCredentialLabel = inpatientSettleReadCredentialLabel(medium);
-      settleProgress.open(
-        '住院预结算处理中',
-        [
-          { key: 'read-card', label: readCredentialLabel },
-          { key: 'person-1101', label: '核验参保人员信息（1101）' },
-          { key: 'detail-audit', label: '医保事前提醒（3101）' },
-          { key: 'fee-upload', label: '费用明细上传（2301）' },
-          { key: 'pre-settle', label: '医保预结算通信（2303）' },
-          { key: 'open-dialog', label: '打开结算确认' },
-        ],
-        '正在准备…',
-      );
+      // 吉林 FMI≈59s / 通辽短时效：先 3101/2301，再读卡打 2303。确认窗上的卡密改到点确认时再读
+      deferCardUntilAfterUpload = isChsJilinUi() || isChsTongliaoUi();
+      const progressSteps: Array<{ key: string; label: string }> = deferCardUntilAfterUpload
+        ? [
+            { key: 'detail-audit', label: '医保事前提醒（3101）' },
+            { key: 'fee-upload', label: '费用明细上传（2301）' },
+            {
+              key: 'read-card',
+              label: inpatientSettleRefreshCardCipherStepLabel(medium),
+            },
+            { key: 'person-1101', label: '核验参保人员信息（1101）' },
+            { key: 'pre-settle', label: '医保预结算通信（2303）' },
+            { key: 'open-dialog', label: '打开结算确认' },
+          ]
+        : [
+            { key: 'read-card', label: readCredentialLabel },
+            { key: 'person-1101', label: '核验参保人员信息（1101）' },
+            { key: 'detail-audit', label: '医保事前提醒（3101）' },
+            { key: 'fee-upload', label: '费用明细上传（2301）' },
+            { key: 'pre-settle', label: '医保预结算通信（2303）' },
+            { key: 'open-dialog', label: '打开结算确认' },
+          ];
+      const readCardStepIndex = deferCardUntilAfterUpload ? 2 : 0;
+      const person1101StepIndex = deferCardUntilAfterUpload ? 3 : 1;
+      const detailAuditStepIndex = deferCardUntilAfterUpload ? 0 : 2;
+      const feeUploadStepIndex = deferCardUntilAfterUpload ? 1 : 3;
+      openDialogStepIndex = 5;
+      settleProgress.open('住院预结算处理中', progressSteps, '正在准备…');
       progressOpened = true;
       await nextTick();
-      try {
-        const insuranceCtx = await resolveInpatientSettleInsuranceContext(contractId, medium, {
-          onPhase: (phase) => {
-            if (phase === 'plugin' || phase === 'read-card') {
-              settleProgress.setStep(0, inpatientSettleReadCredentialHint(medium));
-              return;
-            }
-            settleProgress.setStep(1, '正在核验参保人员信息（1101）…');
-          },
-        });
-        if (insuranceCtx) {
-          insurancePayload = {
-            contractId: insuranceCtx.contractId,
-            insuplcAdmdvs: insuranceCtx.insuplcAdmdvs,
-            insutype: insuranceCtx.insutype,
-            psnNo: insuranceCtx.psnNo,
-            ybCardInfo: insuranceCtx.ybCardInfo,
-            ybMediumType: insuranceCtx.ybMediumType,
-          };
-        } else {
-          ElMessage.warning(inpatientSettleReadCredentialFailHint(medium));
+      const contractBusNo = getInpatientContractBusNo(contractId, contractMeta.value);
+
+      if (deferCardUntilAfterUpload) {
+        // 慢活不占卡密——3101/2301 仅带合同，身份/凭证由后端回填
+        insurancePayload = { contractId };
+        try {
+          settleProgress.setStep(detailAuditStepIndex, '医保事前提醒分析中（3101），请稍候…');
+          const { continued } = await runIpDetailAuditGate({
+            params: {
+              encounterId,
+              chargeItemIds,
+              settleMode: settleMode || undefined,
+              contractId,
+              contractBusNo,
+              trigScen: '9',
+            },
+            dialogRef: detailAuditDialogRef,
+          });
+          if (!continued) {
+            ElMessage.info('已按事前提醒返回修改，未继续预结算');
+            return;
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '事前提醒失败';
+          ElMessage.error(message);
           return;
         }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : '医保读卡失败';
-        ElMessage.error(message);
-        return;
-      }
-      try {
-        settleProgress.setStep(2, '医保事前提醒分析中（3101），请稍候…');
-        const contractBusNo = getInpatientContractBusNo(contractId, contractMeta.value);
-        const { continued } = await runIpDetailAuditGate({
-          params: {
-            encounterId,
-            chargeItemIds,
-            settleMode: settleMode || undefined,
-            contractId,
-            contractBusNo,
-            trigScen: '9',
-            psnNo: insurancePayload.psnNo,
-            insuplcAdmdvs: insurancePayload.insuplcAdmdvs,
-            insutype: insurancePayload.insutype,
-          },
-          dialogRef: detailAuditDialogRef,
-        });
-        if (!continued) {
-          ElMessage.info('已按事前提醒返回修改，未继续预结算');
+        try {
+          await uploadInpatientFeeDetailsWithProgress({
+            payload: {
+              encounterId,
+              patientId,
+              chargeItemIds,
+              settleMode,
+              contractId,
+            },
+            progress: settleProgress,
+            stepIndex: feeUploadStepIndex,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '费用明细上传失败';
+          ElMessage.error(message);
           return;
         }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : '事前提醒失败';
-        ElMessage.error(message);
-        return;
+        settleProgress.clearCount();
+        // 上传完成后再读卡+1101，卡密时效从这里起算供 2303
+        try {
+          const insuranceCtx = await resolveInpatientSettleInsuranceContext(contractId, medium, {
+            onPhase: (phase) => {
+              if (phase === 'plugin' || phase === 'read-card') {
+                settleProgress.setStep(
+                  readCardStepIndex,
+                  inpatientSettleReadCredentialHint(medium),
+                );
+                return;
+              }
+              settleProgress.setStep(person1101StepIndex, '正在核验参保人员信息（1101）…');
+            },
+          });
+          if (insuranceCtx) {
+            insurancePayload = {
+              contractId: insuranceCtx.contractId,
+              insuplcAdmdvs: insuranceCtx.insuplcAdmdvs,
+              insutype: insuranceCtx.insutype,
+              psnNo: insuranceCtx.psnNo,
+              ybCardInfo: insuranceCtx.ybCardInfo,
+              ybMediumType: insuranceCtx.ybMediumType,
+            };
+          } else {
+            ElMessage.warning(
+              `${inpatientSettleReadCredentialFailHint(medium)}（费用已上传，请读卡后再次预结算）`,
+            );
+            return;
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '医保读卡失败';
+          ElMessage.error(message);
+          return;
+        }
+      } else {
+        try {
+          const insuranceCtx = await resolveInpatientSettleInsuranceContext(contractId, medium, {
+            onPhase: (phase) => {
+              if (phase === 'plugin' || phase === 'read-card') {
+                settleProgress.setStep(0, inpatientSettleReadCredentialHint(medium));
+                return;
+              }
+              settleProgress.setStep(1, '正在核验参保人员信息（1101）…');
+            },
+          });
+          if (insuranceCtx) {
+            insurancePayload = {
+              contractId: insuranceCtx.contractId,
+              insuplcAdmdvs: insuranceCtx.insuplcAdmdvs,
+              insutype: insuranceCtx.insutype,
+              psnNo: insuranceCtx.psnNo,
+              ybCardInfo: insuranceCtx.ybCardInfo,
+              ybMediumType: insuranceCtx.ybMediumType,
+            };
+          } else {
+            ElMessage.warning(inpatientSettleReadCredentialFailHint(medium));
+            return;
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '医保读卡失败';
+          ElMessage.error(message);
+          return;
+        }
+        try {
+          settleProgress.setStep(detailAuditStepIndex, '医保事前提醒分析中（3101），请稍候…');
+          // Pre：3101/2301 同口径带当次读卡就诊凭证，避免仅有 psnNo 时后端早退
+          const { continued } = await runIpDetailAuditGate({
+            params: {
+              encounterId,
+              chargeItemIds,
+              settleMode: settleMode || undefined,
+              contractId,
+              contractBusNo,
+              trigScen: '9',
+              psnNo: insurancePayload.psnNo,
+              insuplcAdmdvs: insurancePayload.insuplcAdmdvs,
+              insutype: insurancePayload.insutype,
+              mdtrtCertType: insurancePayload.ybMediumType,
+              mdtrtCertNo: insurancePayload.ybCardInfo,
+            },
+            dialogRef: detailAuditDialogRef,
+          });
+          if (!continued) {
+            ElMessage.info('已按事前提醒返回修改，未继续预结算');
+            return;
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '事前提醒失败';
+          ElMessage.error(message);
+          return;
+        }
+        try {
+          await uploadInpatientFeeDetailsWithProgress({
+            payload: {
+              encounterId,
+              patientId,
+              chargeItemIds,
+              settleMode,
+              ...insurancePayload,
+            },
+            progress: settleProgress,
+            stepIndex: feeUploadStepIndex,
+          });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '费用明细上传失败';
+          ElMessage.error(message);
+          return;
+        }
+        settleProgress.clearCount();
       }
-      try {
-        await uploadInpatientFeeDetailsWithProgress({
-          payload: {
-            encounterId,
-            patientId,
-            chargeItemIds,
-            settleMode,
-            ...insurancePayload,
-          },
-          progress: settleProgress,
-          stepIndex: 3,
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : '费用明细上传失败';
-        ElMessage.error(message);
-        return;
-      }
-      settleProgress.clearCount();
-      settleProgress.setStep(4, '医保预结算通信中（2303），请稍候…');
+      settleProgress.setStep(preSettleStepIndex, '医保预结算通信中（2303），请稍候…');
     }
-    const pre = await httpPreSettleInpatientCharges({
-      encounterId,
-      patientId,
-      chargeItemIds,
-      settleMode,
-      ...insurancePayload,
-    });
+    let discountFields: {
+      cashierDiscountRate?: number;
+      discountPackageBusNo?: string;
+      cashierDiscountAmount?: number;
+    } = {};
+    try {
+      discountFields = resolveCashierDiscountRequestFields();
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : '折扣参数不合法';
+      ElMessage.warning(message);
+      return;
+    }
+    let pre;
+    try {
+      pre = await httpPreSettleInpatientCharges({
+        encounterId,
+        patientId,
+        chargeItemIds,
+        settleMode,
+        ...insurancePayload,
+        ...discountFields,
+      });
+    } catch (error: unknown) {
+      const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+      if (isInsuranceCredentialExpiredError(undefined, rawMessage)) {
+        ElMessage.error(
+          formatInpatientSettleCredentialExpiredMessage(
+            insurancePayload.ybMediumType,
+            rawMessage,
+          ),
+        );
+        return;
+      }
+      throw error;
+    }
     if (progressOpened) {
-      settleProgress.setStep(5, '预结算完成，即将打开确认窗口…');
+      settleProgress.setStep(openDialogStepIndex, '预结算完成，即将打开确认窗口…');
     }
     preSettleSnapshot.value = pre;
     lockedChargeItemIds.value = [...chargeItemIds];
-    settlePayChannelCode.value = resolvePayChannelCode();
+    // 确认结算须回传与预结算相同的折扣字段；未选折扣时均为 null
+    lockedDiscountPackageBusNo.value =
+      discountFields.discountPackageBusNo === undefined
+        ? null
+        : discountFields.discountPackageBusNo;
+    lockedCashierDiscountRate.value =
+      discountFields.cashierDiscountRate === undefined
+        ? null
+        : discountFields.cashierDiscountRate;
+    lockedCashierDiscountAmount.value =
+      discountFields.cashierDiscountAmount === undefined
+        ? null
+        : discountFields.cashierDiscountAmount;
+    // 打开弹窗前按渠道实付 C 预填一条；默认渠道优先页脚偏好，否则扫码/现金
+    const channelPayable = Number(pre.displayAmount ?? 0);
+    const preferred =
+      paymentChannelCode.value ||
+      resolveCollectPayChannelCode(channelPayable, settlePayChannelOptions.value);
+    settlePaymentDetailRows.value = seedCashPaymentDetailRows(
+      Number.isFinite(channelPayable) ? Math.max(0, channelPayable) : 0,
+      preferred,
+    );
     settleDialogVisible.value = true;
   } finally {
     if (progressOpened) {
@@ -1943,16 +2977,39 @@ function formatPrepayRefundSummary(plan: InpatientPrepayRefundPlanItemDto[]): st
   return `合计 ¥${formatMoneyDisplay(total)}${channelText ? `（${channelText}）` : ''}`;
 }
 
+/**
+ * 组合收款明细 → 成功摘要渠道文案（如「现金 ¥50；微信 ¥30」）。
+ *
+ * @param details 提交明细
+ * @returns 渠道展示；空明细返回「—」
+ */
+function formatMultiPayChannelLabel(
+  details: Array<{ amount: number; payChannelCode: string }>,
+): string {
+  if (!details || details.length === 0) {
+    return '—';
+  }
+  if (details.length === 1) {
+    return resolvePayChannelLabel(details[0]!.payChannelCode);
+  }
+  return details
+    .map(
+      (row) =>
+        `${resolvePayChannelLabel(row.payChannelCode)} ¥${formatMoneyDisplay(row.amount)}`,
+    )
+    .join('；');
+}
+
 /** 结算成功摘要弹窗 */
 async function showSettleSuccessSummary(options: {
   confirmRes: ConfirmInpatientSettleResponse;
   payAmount: number;
-  payChannelCode: string;
+  payChannelLabel: string;
   prepayRefundPlan?: InpatientPrepayRefundPlanItemDto[];
 }) {
   const cashLine =
     options.payAmount > 0
-      ? `个人现金实收：¥${formatMoneyDisplay(options.payAmount)}（${resolvePayChannelLabel(options.payChannelCode)}）`
+      ? `个人现金实收：¥${formatMoneyDisplay(options.payAmount)}（${options.payChannelLabel}）`
       : '个人现金实收：无';
   const refundLine = `预交金退回：${formatPrepayRefundSummary(options.prepayRefundPlan ?? [])}`;
   const lines = [cashLine, refundLine];
@@ -2073,6 +3130,11 @@ async function finalizeAfterSettleSuccess(confirmRes: ConfirmInpatientSettleResp
   }
   preSettleSnapshot.value = null;
   lockedChargeItemIds.value = [];
+  lockedDiscountPackageBusNo.value = null;
+  lockedCashierDiscountRate.value = null;
+  lockedCashierDiscountAmount.value = null;
+  lockedMdtrtCertType.value = null;
+  lockedMdtrtCertNo.value = null;
   pendingPrepayRefundContext.value = null;
   if (confirmRes.dischargeFullSettle) {
     const keepEncounterId = selectedEncounterId.value;
@@ -2106,15 +3168,28 @@ async function handleConfirmSettleFromDialog() {
     return;
   }
   const payAmount = resolveChannelPayableAmount();
-  const payChannelCode = settlePayChannelCode.value || resolvePayChannelCode();
-  if (
-    isScanPayChannel(settlePayChannelCode.value) &&
-    payAmount > 0 &&
-    !settleScanCode.value.trim()
-  ) {
+  const needScanPay =
+    payAmount > 0 && hasScanPayInCashPaymentRows(settlePaymentDetailRows.value);
+  if (needScanPay && !settleScanCode.value.trim()) {
     ElMessage.warning('请输入付款码');
     return;
   }
+  // Gate：明细合计=渠道实付 C；扫码至多一条
+  if (payAmount > 0.001) {
+    const detailError = validateCashPaymentDetailsAgainstReceivable(
+      settlePaymentDetailRows.value,
+      payAmount,
+    );
+    if (detailError) {
+      ElMessage.warning(detailError);
+      return;
+    }
+  }
+  const paymentDetails =
+    payAmount > 0 ? buildCashPaymentDetailsForSubmit(settlePaymentDetailRows.value) : [];
+  const payChannelCode = resolveDominantPayChannelCode(paymentDetails);
+  const payChannelLabel = formatMultiPayChannelLabel(paymentDetails);
+  const scanRowAmount = resolveExclusiveScanPayRowAmount(settlePaymentDetailRows.value);
   confirmSettleLoading.value = true;
   settleScanStatusText.value = '';
   let confirmProgressOpened = false;
@@ -2142,7 +3217,7 @@ async function handleConfirmSettleFromDialog() {
         'collect-cash',
         snap.insurancePreSettled ? '收取个人现金中…' : '收取补交中…',
       );
-      if (isScanPayChannel(settlePayChannelCode.value) && payAmount > 0) {
+      if (needScanPay && scanRowAmount != null && scanRowAmount > 0) {
         await refreshUnionPayCapabilities();
         if (!scanPayEnabled.value) {
           ElMessage.error('请启动本地客户端（Zxplat.Win）并确认银联组件已安装');
@@ -2151,30 +3226,54 @@ async function handleConfirmSettleFromDialog() {
         settleScanStatusText.value = '等待支付结果…';
         const scanOutcome = await submitScanPayment({
           paymentDraftId: snap.paymentDraftId,
-          amount: payAmount,
+          amount: scanRowAmount,
           scanCode: settleScanCode.value,
         });
         clientScanResult = scanOutcome.clientScanResult;
       }
     }
 
+    // 吉林/通辽短时效卡密：看账单不占 59 秒，点确认才读，读完立刻发 2304
+    if (snap.insurancePreSettled && (isChsJilinUi() || isChsTongliaoUi())) {
+      const medium = insuranceMedium.value;
+      if (!medium) {
+        ElMessage.warning('请先选择医保读卡介质');
+        return;
+      }
+      let readStepKey = 'platform-discharge';
+      if (hasCollectCashStep) {
+        readStepKey = 'collect-cash';
+      }
+      goSettleProgressStep(readStepKey, inpatientSettleReadCredentialHint(medium));
+      const confirmCipher = await refreshInpatientSettleCardCipher(medium, {
+        onPhase: (phase) => {
+          if (phase === 'plugin' || phase === 'read-card') {
+            goSettleProgressStep(readStepKey, inpatientSettleReadCredentialHint(medium));
+          }
+        },
+      });
+      if (!confirmCipher) {
+        ElMessage.warning(
+          `${inpatientSettleReadCredentialFailHint(medium)}（请重读卡密后再确认结算）`,
+        );
+        return;
+      }
+      lockedMdtrtCertType.value = confirmCipher.ybMediumType;
+      lockedMdtrtCertNo.value = confirmCipher.ybCardInfo;
+    }
+
     if (snap.insurancePreSettled) {
-      goSettleProgressStep('platform-discharge', '平台出院办理中（2402），请稍候…');
-      // 同 HTTP 内 2402→2304：请求发出时切到 2304 文案占位（非实时）
-      goSettleProgressStep('confirm-2304', '医保正式结算通信中（2304），请稍候…');
+      // 同 HTTP：2402→2304→院内落账；文案用「医保与院内落账」避免把本地慢误当成卡在 2304
+      goSettleProgressStep('platform-discharge', '平台出院与正式结算处理中，请稍候…');
+      goSettleProgressStep(
+        'confirm-2304',
+        '医保正式结算与院内落账处理中，请稍候…',
+      );
+      goSettleProgressStep('local-settle', '医保正式结算与院内落账处理中，请稍候…');
     } else {
       goSettleProgressStep('local-settle', '院内落账处理中…');
     }
 
-    const paymentDetails =
-      payAmount > 0
-        ? [
-            {
-              amount: payAmount,
-              payChannelCode,
-            },
-          ]
-        : [];
     const confirmBody = {
       billDate: dayjs().format('YYYY-MM-DD HH:mm:ss'),
       encounterId,
@@ -2184,6 +3283,23 @@ async function handleConfirmSettleFromDialog() {
       ybPreSettleId: snap.ybPreSettleId,
       paymentDetails,
       ...(clientScanResult ? { clientScanResult } : {}),
+      // 未选折扣时锁定值为 null，展开后不传字段，与正常结算相同
+      ...(lockedDiscountPackageBusNo.value == null
+        ? {}
+        : { discountPackageBusNo: lockedDiscountPackageBusNo.value }),
+      ...(lockedCashierDiscountRate.value == null
+        ? {}
+        : { cashierDiscountRate: lockedCashierDiscountRate.value }),
+      ...(lockedCashierDiscountAmount.value == null
+        ? {}
+        : { cashierDiscountAmount: lockedCashierDiscountAmount.value }),
+      // 预结后刷新的卡密；覆盖快照旧串供 2304
+      ...(lockedMdtrtCertNo.value
+        ? {
+            mdtrtCertType: lockedMdtrtCertType.value ?? undefined,
+            mdtrtCertNo: lockedMdtrtCertNo.value,
+          }
+        : {}),
     };
 
     let confirmRes = clientScanResult
@@ -2192,7 +3308,8 @@ async function handleConfirmSettleFromDialog() {
           () => httpConfirmInpatientSettle(confirmBody),
           {
             paymentDraftId: snap.paymentDraftId,
-            refundAmountYuan: payAmount,
+            // 银联退货仅扫码段金额
+            refundAmountYuan: scanRowAmount ?? payAmount,
           },
         )
       : await httpConfirmInpatientSettle(confirmBody);
@@ -2217,6 +3334,7 @@ async function handleConfirmSettleFromDialog() {
         patientId,
         payAmount,
         payChannelCode,
+        payChannelLabel,
         plan: refundPlan,
       };
 
@@ -2249,10 +3367,17 @@ async function handleConfirmSettleFromDialog() {
     settleDialogVisible.value = false;
     settleScanCode.value = '';
 
+    scheduleSettleChangeSlipAfterSuccess({
+      encounterId,
+      payAmount,
+      payChannelCode,
+      paymentId: confirmRes?.paymentId != null ? String(confirmRes.paymentId) : undefined,
+      prepayRefundPlan: refundPlan,
+    });
     await showSettleSuccessSummary({
       confirmRes,
       payAmount,
-      payChannelCode,
+      payChannelLabel,
       prepayRefundPlan: refundPlan,
     });
     await finalizeAfterSettleSuccess(confirmRes);
@@ -2302,10 +3427,18 @@ async function retryPendingPrepayRefundFromContext() {
       return;
     }
     pendingPrepayRefundContext.value = null;
+    scheduleSettleChangeSlipAfterSuccess({
+      encounterId: ctx.encounterId,
+      payAmount: ctx.payAmount,
+      payChannelCode: ctx.payChannelCode,
+      paymentId:
+        stage.confirmRes.paymentId != null ? String(stage.confirmRes.paymentId) : undefined,
+      prepayRefundPlan: ctx.plan,
+    });
     await showSettleSuccessSummary({
       confirmRes: stage.confirmRes,
       payAmount: ctx.payAmount,
-      payChannelCode: ctx.payChannelCode,
+      payChannelLabel: ctx.payChannelLabel,
       prepayRefundPlan: ctx.plan,
     });
     await finalizeAfterSettleSuccess(stage.confirmRes);
@@ -2333,9 +3466,39 @@ function settlementHistoryStatusTagType(statusCode: SettlementHistoryStatusCode)
   return 'info';
 }
 
+/**
+ * 已结清正向结算单可改自付渠道（反结/已反结不可改）。
+ */
+function canReviseSettleChannel(row: SettlementHistoryRow): boolean {
+  return row.statusCode === 'SETTLED' && Boolean(String(row.paymentId ?? '').trim());
+}
+
+/**
+ * 打开改支付方式弹窗。
+ */
+function handleOpenReviseChannel(row: SettlementHistoryRow) {
+  const paymentId = preserveApiIdForRequest(row.paymentId) ?? '';
+  if (!paymentId) {
+    return;
+  }
+  reviseChannelPaymentId.value = paymentId;
+  reviseChannelVisible.value = true;
+}
+
+/**
+ * 改渠道成功后刷新历史结算列表与已结算查阅。
+ */
+async function handleReviseChannelSuccess(_payload: { payMethodText: string }) {
+  await loadSettlementHistory();
+  if (isSettledQueueTab.value) {
+    await loadSettledWorkspace(undefined, reviseChannelPaymentId.value || undefined);
+  }
+}
+
 /** 打开历史结算记录的费用明细弹窗 */
 async function handleOpenSettlementDetail(row: SettlementHistoryRow) {
   selectedSettlementHistory.value = row;
+  selectedSettlementBrief.value = null;
   const { encounterId, patientId } = resolveActiveSettlePatientIds();
   if (encounterId && patientId && row.paymentId) {
     const res = await httpLoadSettledInpatientPaymentView({
@@ -2350,6 +3513,7 @@ async function handleOpenSettlementDetail(row: SettlementHistoryRow) {
       (payment) => String(payment.paymentId) === String(row.paymentId),
     );
     if (brief) {
+      selectedSettlementBrief.value = brief;
       selectedSettlementHistory.value = mapPaymentToHistoryRow(brief, res);
     }
   } else {
@@ -2362,6 +3526,7 @@ async function handleOpenSettlementDetail(row: SettlementHistoryRow) {
 function handleCloseSettlementDetail() {
   settlementDetailVisible.value = false;
   selectedSettlementHistory.value = null;
+  selectedSettlementBrief.value = null;
   historyDetailRows.value = [];
 }
 
@@ -2441,6 +3606,12 @@ watch(settleQueueTab, () => {
               {{ INPATIENT_SETTLE_TOOLBAR_ACTION_LABEL.ALIGN_PLATFORM_VISIT }}
             </ElButton>
             <ElButton
+              plain
+              @click="handleToolbarAction(INPATIENT_SETTLE_TOOLBAR_ACTION.PRINT_CHANGE_SLIP)"
+            >
+              {{ INPATIENT_SETTLE_TOOLBAR_ACTION_LABEL.PRINT_CHANGE_SLIP }}
+            </ElButton>
+            <ElButton
               v-if="INPATIENT_SETTLE_INSURANCE_SHEET_PRINT_ENABLED"
               type="success"
               plain
@@ -2485,7 +3656,10 @@ watch(settleQueueTab, () => {
             </div>
             <div class="patient-info-item">
               <span class="patient-info-label">医保类型</span>
-              <span class="patient-info-value">{{ currentPatientDisplay.insuranceType }}</span>
+              <span class="patient-info-value">
+                {{ currentPatientDisplay.insuranceType }}
+                <InsutypeCashierTag :insutype="currentPatientDisplay.insutype" class="ml-1" />
+              </span>
             </div>
             <div
               v-if="
@@ -2538,8 +3712,34 @@ watch(settleQueueTab, () => {
             <div class="mt-2">
               <div class="summary-grid summary-grid--five">
                 <div v-for="item in coreSettlementSummary" :key="item.label" class="summary-item">
-                  <div class="summary-item__label">{{ item.label }}</div>
-                  <div class="summary-item__value">{{ item.value }}</div>
+                  <div class="summary-item__label">
+                    <span>{{ item.label }}</span>
+                    <ElButton
+                      v-if="item.label === '医保报销金额' && showReimbursementDetailEntry"
+                      link
+                      type="primary"
+                      @click="reimbursementDetailVisible = true"
+                    >
+                      详情
+                    </ElButton>
+                  </div>
+                  <div
+                    class="summary-item__value"
+                    :class="{ 'summary-item__value--text': item.value.length > 14 }"
+                  >
+                    {{ item.value }}
+                  </div>
+                  <ul v-if="item.parts?.length" class="reimburse-parts">
+                    <li
+                      v-for="part in item.parts"
+                      :key="part.key"
+                      class="reimburse-parts__row"
+                      :class="{ 'reimburse-parts__row--emphasis': part.emphasis }"
+                    >
+                      <span class="reimburse-parts__label">{{ part.label }}</span>
+                      <span class="reimburse-parts__amount">{{ part.amount }}</span>
+                    </li>
+                  </ul>
                 </div>
               </div>
             </div>
@@ -2591,7 +3791,16 @@ watch(settleQueueTab, () => {
                     row-key="chargeItemId"
                   >
                     <ElTableColumn type="index" label="序号" width="60" align="center" />
-                    <ElTableColumn prop="itemName" label="项目名称" min-width="220" />
+                    <ElTableColumn label="项目名称" min-width="220">
+                      <template #default="{ row }">
+                        <span class="inline-flex items-center gap-1">
+                          <ElTag v-if="row.offsetChargeLine" type="danger" effect="plain">
+                            冲销
+                          </ElTag>
+                          <span>{{ row.itemName }}</span>
+                        </span>
+                      </template>
+                    </ElTableColumn>
                     <ElTableColumn prop="category" label="费用类别" min-width="140" />
                     <ElTableColumn
                       prop="priceQuantity"
@@ -2599,7 +3808,17 @@ watch(settleQueueTab, () => {
                       min-width="140"
                       align="right"
                     />
-                    <ElTableColumn prop="amount" label="金额" min-width="110" align="right" />
+                    <ElTableColumn label="金额" min-width="110" align="right">
+                      <template #default="{ row }">
+                        <span
+                          :class="
+                            row.offsetChargeLine ? 'text-[var(--el-color-danger)]' : undefined
+                          "
+                        >
+                          {{ row.amount }}
+                        </span>
+                      </template>
+                    </ElTableColumn>
                     <ElTableColumn
                       prop="insuranceFlag"
                       label="医保属性"
@@ -2666,12 +3885,22 @@ watch(settleQueueTab, () => {
                 <ElTableColumn prop="settleTime" label="结算时间" min-width="140" align="center" />
                 <ElTableColumn prop="settleType" label="结算类型" width="90" align="center" />
                 <ElTableColumn prop="totalAmount" label="结算金额" width="100" align="right" />
-                <ElTableColumn
-                  prop="reimbursementAmount"
-                  label="医保报销"
-                  width="100"
-                  align="right"
-                />
+                <ElTableColumn label="医保报销" min-width="148" align="right">
+                  <template #default="{ row }">
+                    <div class="history-reimburse-total">{{ row.reimbursementAmount }}</div>
+                    <ul v-if="row.reimbursementParts.length" class="reimburse-parts reimburse-parts--table">
+                      <li
+                        v-for="part in row.reimbursementParts"
+                        :key="part.key"
+                        class="reimburse-parts__row"
+                        :class="{ 'reimburse-parts__row--emphasis': part.emphasis }"
+                      >
+                        <span class="reimburse-parts__label">{{ part.label }}</span>
+                        <span class="reimburse-parts__amount">{{ part.amount }}</span>
+                      </li>
+                    </ul>
+                  </template>
+                </ElTableColumn>
                 <ElTableColumn prop="selfPayAmount" label="个人自付" width="100" align="right" />
                 <ElTableColumn
                   prop="paymentMethod"
@@ -2692,10 +3921,18 @@ watch(settleQueueTab, () => {
                     </ElTag>
                   </template>
                 </ElTableColumn>
-                <ElTableColumn label="操作" width="140" fixed="right" align="center">
+                <ElTableColumn label="操作" width="220" fixed="right" align="center">
                   <template #default="{ row }">
                     <ElButton type="primary" link @click="handleOpenSettlementDetail(row)">
                       明细
+                    </ElButton>
+                    <ElButton
+                      v-if="canReviseSettleChannel(row)"
+                      type="primary"
+                      link
+                      @click="handleOpenReviseChannel(row)"
+                    >
+                      改支付方式
                     </ElButton>
                     <ElButton
                       v-if="isSettledQueueTab && row.recallEnabled"
@@ -2738,6 +3975,60 @@ watch(settleQueueTab, () => {
               <strong class="settle-payable-amount">
                 ¥{{ Number.isFinite(payableAmount) ? formatMoneyDisplay(payableAmount) : '0.00' }}
               </strong>
+            </div>
+            <div
+              v-if="discountFeatureEnabled && !isSettledQueueTab"
+              class="mt-2 flex flex-wrap items-center gap-1.5"
+              title="先选套餐；固定折/额自动带出，自由类手填；不选套餐=正常结算"
+            >
+              <span class="text-sm text-[var(--el-text-color-regular)]">折扣套餐</span>
+              <ElSelect
+                v-model="selectedDiscountBusNo"
+                class="!w-[168px]"
+                size="small"
+                clearable
+                filterable
+                placeholder="不打折"
+                :empty-values="[null, undefined, '']"
+                :value-on-clear="null"
+                @change="handleDiscountPackageChange"
+              >
+                <ElOption
+                  v-for="pkg in discountPackages"
+                  :key="String(pkg.busNo)"
+                  :label="pkg.packageName || pkg.busNo"
+                  :value="String(pkg.busNo ?? '')"
+                />
+              </ElSelect>
+              <template v-if="showCashierDiscountZhe">
+                <ElInputNumber
+                  v-model="cashierDiscountZhe"
+                  class="!w-[108px]"
+                  size="small"
+                  :min="0.1"
+                  :max="10"
+                  :step="0.1"
+                  :precision="1"
+                  controls-position="right"
+                  :disabled="discountZheReadonly"
+                  :placeholder="discountZheReadonly ? '固定折' : '手填折'"
+                />
+                <span class="text-sm text-[var(--el-text-color-regular)]">折</span>
+              </template>
+              <template v-if="showCashierDiscountAmount">
+                <ElInputNumber
+                  v-model="cashierDiscountAmountYuan"
+                  class="!w-[120px]"
+                  size="small"
+                  :min="0.01"
+                  :step="0.01"
+                  :precision="2"
+                  controls-position="right"
+                  :disabled="discountAmountReadonly"
+                  :placeholder="discountAmountReadonly ? '固定额' : '手填额'"
+                />
+                <span class="text-sm text-[var(--el-text-color-regular)]">元</span>
+              </template>
             </div>
             <p
               v-if="isInsuranceRegistration"
@@ -2838,6 +4129,29 @@ watch(settleQueueTab, () => {
           <div>
             <span class="text-[var(--el-text-color-secondary)]">医保报销：</span>
             {{ selectedSettlementHistory.reimbursementAmount }}
+            <ElButton
+              v-if="showHistoryReimbursementDetailEntry"
+              class="ml-1"
+              link
+              type="primary"
+              @click="reimbursementDetailVisible = true"
+            >
+              报销详情
+            </ElButton>
+            <ul
+              v-if="selectedSettlementHistory.reimbursementParts.length"
+              class="reimburse-parts reimburse-parts--dialog"
+            >
+              <li
+                v-for="part in selectedSettlementHistory.reimbursementParts"
+                :key="part.key"
+                class="reimburse-parts__row"
+                :class="{ 'reimburse-parts__row--emphasis': part.emphasis }"
+              >
+                <span class="reimburse-parts__label">{{ part.label }}</span>
+                <span class="reimburse-parts__amount">{{ part.amount }}</span>
+              </li>
+            </ul>
           </div>
           <div>
             <span class="text-[var(--el-text-color-secondary)]">个人自付：</span>
@@ -2879,13 +4193,30 @@ watch(settleQueueTab, () => {
         </div>
         <ElTable :data="historyDetailRows" stripe border max-height="420">
           <ElTableColumn type="index" label="序号" width="60" align="center" />
-          <ElTableColumn prop="orderNo" label="医嘱号" min-width="140" show-overflow-tooltip />
-          <ElTableColumn prop="itemName" label="项目名称" min-width="200" show-overflow-tooltip />
+          <ElTableColumn prop="orderNo" label="来源" min-width="140" show-overflow-tooltip />
+          <ElTableColumn label="项目名称" min-width="200" show-overflow-tooltip>
+            <template #default="{ row }">
+              <span class="inline-flex items-center gap-1">
+                <ElTag v-if="row.offsetChargeLine" type="danger" effect="plain">
+                  冲销
+                </ElTag>
+                <span>{{ row.itemName }}</span>
+              </span>
+            </template>
+          </ElTableColumn>
           <ElTableColumn prop="category" label="费用类别" min-width="120" show-overflow-tooltip />
           <ElTableColumn prop="spec" label="规格" min-width="100" show-overflow-tooltip />
           <ElTableColumn prop="price" label="单价" min-width="100" align="right" />
           <ElTableColumn prop="quantity" label="数量" width="80" align="center" />
-          <ElTableColumn prop="amount" label="金额" min-width="110" align="right" />
+          <ElTableColumn label="金额" min-width="110" align="right">
+            <template #default="{ row }">
+              <span
+                :class="row.offsetChargeLine ? 'text-[var(--el-color-danger)]' : undefined"
+              >
+                {{ row.amount }}
+              </span>
+            </template>
+          </ElTableColumn>
           <ElTableColumn prop="insuranceFlag" label="医保属性" width="100" align="center" />
         </ElTable>
       </template>
@@ -2896,7 +4227,7 @@ watch(settleQueueTab, () => {
 
     <InpatientSettleDialog
       v-model="settleDialogVisible"
-      v-model:pay-channel-code="settlePayChannelCode"
+      v-model:payment-detail-rows="settlePaymentDetailRows"
       v-model:scan-code="settleScanCode"
       :charge-lines="selectedSettleChargeLines"
       :loading="preSettleLoading"
@@ -2910,11 +4241,20 @@ watch(settleQueueTab, () => {
       :preview-text="preSettleSnapshot?.previewText"
       :insurance-pre-settled="preSettleSnapshot?.insurancePreSettled"
       :insurance-breakdown-items="settlementInsuranceBreakdown"
+      :insurance-reimbursement-source="reimbursementDetailSource"
+      :line-estimates="preSettleSnapshot?.lineEstimates ?? []"
       :settle-mode-label="currentSettleModeLabel"
       :pay-channel-options="settlePayChannelOptions"
       :scan-pay-enabled="hasScanPayChannel"
       :scan-status-text="settleScanStatusText"
       @confirm="handleConfirmSettleFromDialog"
+    />
+
+    <InsuranceReimbursementDetailDialog
+      v-if="reimbursementDetailVisible"
+      v-model="reimbursementDetailVisible"
+      :source="reimbursementDetailSource"
+      :fund-details="reimbursementDetailFundLines"
     />
 
     <DetailAuditRemindDialog ref="detailAuditDialogRef" warn-type="1" />
@@ -2927,6 +4267,12 @@ watch(settleQueueTab, () => {
       :count-current="settleProgressCountCurrent"
       :count-total="settleProgressCountTotal"
       :count-label-text="settleProgressCountLabelText"
+    />
+
+    <ReviseSelfPayChannelsDialog
+      v-model="reviseChannelVisible"
+      :payment-id="reviseChannelPaymentId"
+      @success="handleReviseChannelSuccess"
     />
   </Page>
 </template>
@@ -3151,6 +4497,10 @@ watch(settleQueueTab, () => {
 }
 
 .summary-item__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
   font-weight: 500;
@@ -3161,6 +4511,58 @@ watch(settleQueueTab, () => {
   color: var(--el-color-primary);
   font-size: 22px;
   font-weight: 700;
+  line-height: 1.3;
+}
+
+.summary-item__value--text {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.reimburse-parts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 8px 0 0;
+  padding: 6px 0 0;
+  border-top: 1px dashed var(--el-border-color-lighter);
+  list-style: none;
+}
+
+.reimburse-parts--table,
+.reimburse-parts--dialog {
+  width: 100%;
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.reimburse-parts__row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.reimburse-parts__amount {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.reimburse-parts__row--emphasis .reimburse-parts__label,
+.reimburse-parts__row--emphasis .reimburse-parts__amount {
+  color: var(--el-color-primary);
+  font-weight: 700;
+}
+
+.history-reimburse-total {
+  font-weight: 600;
 }
 
 .payment-footer-layout {

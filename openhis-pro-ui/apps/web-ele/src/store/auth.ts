@@ -10,14 +10,17 @@ import { resetAllStores, useAccessStore, useUserStore } from '@zxplat/stores';
 import { defineStore } from 'pinia';
 
 import { stopProgress } from '@zxplat/utils';
+import { ElMessage } from 'element-plus';
 
 import { getTenantsApi, loginApi, logoutApi } from '#/api/core/auth';
 import { getUserInfoApi } from '#/api/core/user';
+import { getCurrentRoutePath, MOBILE_LOGIN_PATH } from '#/constants/app';
+import { flushAllEmrDraftsUrgent } from '#/emr-canvas/draft/emr-draft-flush-bus';
 import {
   beginForceLogoutSession,
   endForceLogoutSession,
   registerEmrUnsavedGuard,
-} from '#/emrEditor/use-emr-unsaved-guard';
+} from '#/utils/emr/unsaved-guard';
 import { unwrapApiList } from '#/utils/api/unwrap-api-list';
 import { canSkipLoginDepartmentSelection } from '#/utils/auth/platform-admin';
 import {
@@ -30,15 +33,24 @@ const LOGOUT_API_TIMEOUT_MS = 3000;
 
 let logoutTask: Promise<void> | null = null;
 
-function notifyServerLogout(refreshToken?: null | string) {
-  void Promise.race([
-    logoutApi(refreshToken ? String(refreshToken) : undefined),
-    new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('logout api timeout')), LOGOUT_API_TIMEOUT_MS);
-    }),
-  ]).catch(() => {
-    // 后端不可达或超时时忽略，本地会话已清理
-  });
+/** 先通知服务端作废本端会话，再清本地；超时/失败不挡退出跳转 */
+async function notifyServerLogout(
+  refreshToken?: null | string,
+  accessToken?: null | string,
+): Promise<void> {
+  try {
+    await Promise.race([
+      logoutApi(
+        refreshToken ? String(refreshToken) : undefined,
+        accessToken ? String(accessToken) : undefined,
+      ),
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('logout api timeout')), LOGOUT_API_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    // 后端不可达或超时时忽略，本地会话仍会清理
+  }
 }
 
 export const useAuthStore = defineStore('auth', () => {
@@ -95,6 +107,18 @@ export const useAuthStore = defineStore('auth', () => {
     }) => Promise<void> | void,
   ) {
     let tenants: any[] = [];
+    /** 会话过期弹窗内重登：保留当前页与租户/科室，避免写病历等被整页踢走 */
+    const reLoginInPlace = accessStore.loginExpired;
+    const previousScope = reLoginInPlace
+      ? {
+          tenantId: getSelectedTenant(),
+          hospitalId: getSelectedHospital(),
+          hospitalName: getSelectedHospitalName(),
+          organizationId: getSelectedOrganization(),
+          organizationUnitSkipped: isOrganizationUnitSkipped(),
+        }
+      : null;
+
     try {
       loginLoading.value = true;
       const res = await loginApi(params);
@@ -104,15 +128,39 @@ export const useAuthStore = defineStore('auth', () => {
       if (accessToken) {
         accessStore.setAccessToken(accessToken);
         accessStore.setRefreshToken(refreshToken);
-        clearTabbarPersistedState();
-        setSelectedTenant('');
-        setSelectedOrganization('');
-        setSelectedHospital('');
-        setOrganizationUnitSkipped(false);
-        accessStore.setIsAccessChecked(false);
-        void import('#/utils/auth/require-login-scope-ready').then(({ resetLoginScopeSync }) =>
-          resetLoginScopeSync(),
-        );
+        accessStore.setAccessTokenExpiresIn(responseData.expiresIn);
+        void import('#/utils/auth/token-keepalive').then(({ rescheduleTokenKeepAlive }) => {
+          rescheduleTokenKeepAlive();
+        });
+
+        if (reLoginInPlace) {
+          // 不清理页签 / 租户科室；仅重置服务端会话同步标记，下面按上次范围恢复
+          const { resetLoginScopeSync } = await import('#/utils/auth/require-login-scope-ready');
+          resetLoginScopeSync();
+          if (previousScope?.tenantId) {
+            setSelectedTenant(previousScope.tenantId);
+          }
+          if (previousScope?.hospitalId) {
+            setSelectedHospital(previousScope.hospitalId, previousScope.hospitalName || undefined);
+          }
+          if (previousScope?.organizationUnitSkipped) {
+            setOrganizationUnitSkipped(true);
+            setSelectedOrganization('');
+          } else if (previousScope?.organizationId) {
+            setOrganizationUnitSkipped(false);
+            setSelectedOrganization(previousScope.organizationId);
+          }
+        } else {
+          clearTabbarPersistedState();
+          setSelectedTenant('');
+          setSelectedOrganization('');
+          setSelectedHospital('');
+          setOrganizationUnitSkipped(false);
+          accessStore.setIsAccessChecked(false);
+          const { resetLoginScopeSync } = await import('#/utils/auth/require-login-scope-ready');
+          resetLoginScopeSync();
+        }
+
         const tenantsResult = await getTenantsApi();
         tenants = unwrapApiList(tenantsResult);
 
@@ -130,14 +178,27 @@ export const useAuthStore = defineStore('auth', () => {
         syncCanFinanceApproveFromConfiguration(configuration);
         syncCanMrmsAdminFromConfiguration(configuration);
 
-        if (accessStore.loginExpired) {
-          accessStore.setLoginExpired(false);
-        } else {
-          if (tenants.length > 0 && onSuccess) {
-            await onSuccess({ tenants, userInfo: user, configuration });
-          } else if (onSuccess) {
-            await onSuccess({ tenants, userInfo: user, configuration });
+        if (reLoginInPlace) {
+          try {
+            const { requireLoginScopeReady } = await import(
+              '#/utils/auth/require-login-scope-ready'
+            );
+            await requireLoginScopeReady();
+            accessStore.setLoginExpired(false);
+            ElMessage.success('登录成功，请重新保存当前内容');
+            return;
+          } catch (scopeError) {
+            console.warn('[auth] re-login scope restore failed, fall back to picker', scopeError);
+            // 弹窗内继续走选租户/科室；finishLoginAndNavigate 识别 loginExpired 后不跳转首页
+            if (onSuccess) {
+              await onSuccess({ tenants, userInfo: user, configuration });
+            }
+            return;
           }
+        }
+
+        if (onSuccess) {
+          await onSuccess({ tenants, userInfo: user, configuration });
         }
       }
     } finally {
@@ -366,13 +427,21 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     logoutTask = Promise.resolve()
-      .then(() => {
-        const redirectPath =
-          redirect && window.location.pathname !== LOGIN_PATH
-            ? `${window.location.pathname}${window.location.search}`
-            : undefined;
+      .then(async () => {
+        const currentPath = getCurrentRoutePath();
+        const onLoginPage = currentPath === LOGIN_PATH || currentPath === MOBILE_LOGIN_PATH;
+        let redirectPath: string | undefined;
+        if (redirect && !onLoginPage) {
+          if (import.meta.env.VITE_ROUTER_HISTORY === 'hash') {
+            redirectPath = window.location.hash.replace(/^#/, '') || currentPath;
+          } else {
+            redirectPath = `${window.location.pathname}${window.location.search}`;
+          }
+        }
 
         try {
+          // 跳登录页之前先把病历草稿同步进 LS，否则拆树后来不及写 IDB
+          flushAllEmrDraftsUrgent();
           beginForceLogoutSession();
           registerEmrUnsavedGuard(null);
           void import('#/router/access-init').then(({ resetAccessInit }) => resetAccessInit());
@@ -380,7 +449,10 @@ export const useAuthStore = defineStore('auth', () => {
             resetLoginScopeSync(),
           );
 
+          // 先保留票再调后端作废白名单，避免先清本地导致服务端收不到 Access
           const refreshToken = accessStore.refreshToken;
+          const accessToken = accessStore.accessToken;
+          await notifyServerLogout(refreshToken, accessToken);
 
           accessStore.setAccessToken(null);
           accessStore.setRefreshToken(null);
@@ -410,7 +482,6 @@ export const useAuthStore = defineStore('auth', () => {
           accessStore.setLoginExpired(false);
 
           stopProgress();
-          notifyServerLogout(refreshToken);
         } catch (error) {
           console.error('[auth] logout cleanup failed', error);
         } finally {
@@ -486,9 +557,18 @@ export const useAuthStore = defineStore('auth', () => {
     loginLoading.value = false;
   }
 
+  /**
+   * 401 / 会话失效后的便捷重登：重新登录并拿到新 Token（尽量恢复原范围、留在当前页）。
+   */
+  async function reLoginAcquireToken(params: Recordable<any>) {
+    const { reLoginAcquireToken: acquire } = await import('#/utils/auth/re-login-acquire-token');
+    return acquire(params as any);
+  }
+
   return {
     $reset,
     authLogin,
+    reLoginAcquireToken,
     fetchUserInfo,
     getSelectedHospital,
     getSelectedHospitalName,

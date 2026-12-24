@@ -94,6 +94,8 @@ rg -n "import com\.openhis\.health\.application\." TOUCHED --glob "**/module/orc
 
 **适用范围**：`zxplat` 下**所有** Java（health / report / booking / emr / chs / framework / project …），**与 Maven 模块无关**。
 
+**改报表**（费用明细 / 工作量 / 发药耗材 / 结算台账等；`copyPageQuery`、导出、页脚合计）：另 Read 并遵守 [报表口径一致性](../报表口径一致性/SKILL.md)——单报表内列表/汇总/合计/导出必须同命中集，禁止导出翻页丢过滤字段。
+
 ---
 
 ## 2. P0 总闸
@@ -280,6 +282,18 @@ if (def.getName() != null) {
 
 ---
 
+#### #15 拆零/包装锚行额与医保上传（BR-MON-PKG-001）
+
+| | |
+|---|---|
+| **必须** | 药耗收费 `total_price`：**整盒×盒价 + 余量×(盒价/比)**，**最后** settle 2 位；入口 `MonetaryAmountSupport#computeSplitQuantityLineTotal` / `OrderChargePricingAssembler` |
+| **必须** | 医保 **2204/2301** `det_item_fee_sumamt` 以院内权威行额为准；需单价时 **反推 6 位** `pric = det/\|cnt\|`（`SettlementFeeUnitConvertSupport` + Loader 传 `chargeLineTotal`） |
+| **必须** | **chs-jilin 与 chs-tongliao 同口径**；只修一省视为未完成 |
+| **禁止** | `scaleSaleUnitPrice(盒价/比)` 或展示拆零价再 `×` 全量主导行额/上传 det（反例：0.55×7=3.85 vs 院内 3.88） |
+| **细则** | [monetary-amount-contract.md](references/monetary-amount-contract.md) §3 / **§3.5**；反例 [anti-patterns.md](references/anti-patterns.md) **§M** |
+
+---
+
 ### 2.2 模块附加（**不替代** §2.1，仅追加）
 
 | 场景 | 追加规则 |
@@ -391,6 +405,7 @@ module/workflow/...   # 与 domain.workflow 混淆
 
 | 文件 | 用途 |
 |------|------|
+| [monetary-amount-contract.md](references/monetary-amount-contract.md) | **BR-MON-001 / BR-MON-PKG-001**：包装锚行额、写账单与报表同构；**§3.5 医保 2204/2301 权威行额→6 位 pric**（禁 unit×qty；jilin/tongliao 同口径）；改价/拆零上传必读 |
 | [comments-gate.md](references/comments-gate.md) | 注释专闸全文（§0.1 步骤 A/D **必读**） |
 | [checklist.md](checklist.md) | 交付自检 + rg 全集（§0.1 步骤 E **必读**） |
 | [anti-patterns.md](references/anti-patterns.md) | BAD/GOOD 反例 |

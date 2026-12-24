@@ -3,8 +3,6 @@
  */
 import type { RequestClientOptions } from '@zxplat/request';
 
-import type { ApiResponse } from '#/types/api-response';
-
 import { useAppConfig } from '@zxplat/hooks';
 import { preferences } from '@zxplat/preferences';
 import {
@@ -16,10 +14,6 @@ import { useAccessStore } from '@zxplat/stores';
 
 import { ElMessage } from 'element-plus';
 
-import { useAuthStore } from '#/store';
-
-import type { AuthApi } from '#/api/core/auth';
-
 import { isTenantScopeLostError, restoreLoginScopeOnce } from '#/utils/auth/restore-login-scope';
 import { tryHandleUnmappedYbNoComplianceError } from '#/utils/http/format-catalog-unmapped-yb-error';
 import { formatInsuranceRegisterError } from '#/utils/http/format-insurance-register-error';
@@ -28,8 +22,6 @@ import { formatPersistenceConflictError } from '#/utils/http/format-persistence-
 import { isExpectedEmptyResponseError } from '#/utils/http/expected-empty-response-errors';
 import { formatStaleCrossRoleError } from '#/utils/http/stale-cross-role-error';
 import { showPersistentUserError } from '#/utils/http/show-persistent-user-message';
-
-import { refreshTokenApi } from './core';
 
 const { apiURL } = useAppConfig(import.meta.env, import.meta.env.PROD);
 
@@ -40,44 +32,20 @@ function createRequestClient(baseURL: string, options?: RequestClientOptions) {
   });
 
   /**
-   * 重新认证逻辑
+   * 重新认证：401 且 refresh 失败后，弹窗便捷重登（见 reLoginAcquireToken / LoginForm）。
    */
   async function doReAuthenticate() {
     console.warn('Access token or refresh token is invalid or expired. ');
-    const accessStore = useAccessStore();
-    const authStore = useAuthStore();
-    accessStore.setAccessToken(null);
-    if (preferences.app.loginExpiredMode === 'modal' && accessStore.isAccessChecked) {
-      accessStore.setLoginExpired(true);
-    } else {
-      await authStore.logout();
-    }
+    const { promptReLogin } = await import('#/utils/auth/re-login-acquire-token');
+    await promptReLogin('登录已失效，请重新登录后继续操作');
   }
 
-  /** 刷新 token：携带 refreshToken，同步更新 access / refresh */
+  /** 刷新 token：与 keepalive 共用单飞逻辑 */
   async function doRefreshToken() {
-    const accessStore = useAccessStore();
-    const currentRefreshToken = accessStore.refreshToken;
-    if (!currentRefreshToken) {
-      throw new Error('Refresh token is missing');
-    }
-    const resp = await refreshTokenApi(String(currentRefreshToken));
-    const payload = (resp as ApiResponse<AuthApi.LoginResult>).data ?? resp;
-    const loginResult = payload as AuthApi.LoginResult;
-    const accessToken = loginResult.accessToken;
-    if (!accessToken) {
-      throw new Error('Refresh token response missing accessToken');
-    }
-    accessStore.setAccessToken(accessToken);
-    if (loginResult.refreshToken) {
-      accessStore.setRefreshToken(loginResult.refreshToken);
-    }
-    try {
-      const { requireLoginScopeReady } = await import('#/utils/auth/require-login-scope-ready');
-      await requireLoginScopeReady();
-    } catch {
-      // 本地未缓存租户/科室时由业务请求拦截器再恢复
-    }
+    const { refreshSessionTokens } = await import('#/utils/auth/refresh-session');
+    const { rescheduleTokenKeepAlive } = await import('#/utils/auth/token-keepalive');
+    const accessToken = await refreshSessionTokens();
+    rescheduleTokenKeepAlive();
     return accessToken;
   }
 

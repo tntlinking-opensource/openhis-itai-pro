@@ -62,8 +62,8 @@ public interface OutpatientFeeDetailConstants {
     /** 收费员下拉预加载条数上限。 */
     int CASHIER_OPTION_PAGE_SIZE = 500;
 
-    /** 导出行数上限（明细平铺行）。 */
-    int EXPORT_MAX_ROWS = 50000;
+    /** 导出行数上限（明细平铺行；与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /**
      * {@code fin_payment_reconciliation.charge_item_ids} 历史 varchar(255) 列长上限；
@@ -76,6 +76,13 @@ public interface OutpatientFeeDetailConstants {
 
 /** OutpatientFeeDetail 共享常量：sheet name，值 {@code 门诊费用明细}。 */
     String EXPORT_SHEET_NAME = "门诊费用明细";
+
+    /**
+     * 导出行项目名称：支付头金额/抹零优惠相对行折率差额的独立行（**BR-OP-FDT-018**）。
+     *
+     * <p>禁止把该差额怼进诊查费等普通收费项目行。</p>
+     */
+    String EXPORT_CASHIER_DISCOUNT_GAP_PRODUCT_NAME = "优惠抹零";
 
     /** 未登录或主数据加载失败（IF-OP-FDT-01～03）。 */
     String EX_OP_FDT_101 = "EX-OP-FDT-101";

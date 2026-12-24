@@ -5,6 +5,7 @@
 package com.zxplat.framework.core.application.session;
 
 import com.zxplat.framework.core.application.exception.BusinessException;
+import com.zxplat.framework.core.infrastructure.multitenancy.PlatformTenantAccessPolicy;
 import com.zxplat.framework.core.infrastructure.security.ICurrentUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -18,6 +19,7 @@ import org.springframework.stereotype.Component;
 public class CurrentOperatorResolver {
 
     private final ICurrentUser currentUser;
+    private final PlatformTenantAccessPolicy platformTenantAccessPolicy;
 
     /**
      * 要求当前请求已绑定登录用户，返回用户主键。
@@ -65,5 +67,29 @@ public class CurrentOperatorResolver {
      */
     public boolean isAuthenticated() {
         return currentUser.isAuthenticated();
+    }
+
+    /**
+     * 服务端会话中已选租户 id；未选则为 {@code null}。
+     *
+     * <p>供 AppService 写路径取租户上下文，避免直注 {@link ICurrentUser}。</p>
+     *
+     * @return 租户主键，或 {@code null}
+     */
+    public Long findSessionTenantIdOrNull() {
+        return currentUser.getSessionTenantId();
+    }
+
+    /**
+     * 当前用户是否平台管理员（库表角色 {@code admin}/{@code ROLE_ADMIN}）。
+     *
+     * <p>JWT 注入的 {@code UserPrincipal} 默认不带 authorities，不能靠 SecurityContext 判角色；
+     * 统一走 {@link PlatformTenantAccessPolicy#isPlatformAdmin}。</p>
+     *
+     * @return {@code true} 表示框架管理员
+     */
+    public boolean isFrameworkAdmin() {
+        Long uid = currentUser.getCurrentUserId();
+        return uid != null && platformTenantAccessPolicy.isPlatformAdmin(uid);
     }
 }

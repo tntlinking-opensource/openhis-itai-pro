@@ -16,7 +16,9 @@ import type { AdviceProductOption } from '#/views/outpatient/doctor-station/advi
 
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import { Table } from '@zxplat-core/table-layout-ui';
+
+import L4EditTableShell from '#/views/demo/ui-spec/l4-edit-table/l4-edit-table-shell.vue';
 
 import {
   ElButton,
@@ -43,7 +45,6 @@ import {
   ORDER_TEMPLATE_LIFECYCLE_PUBLISH,
   saveMaintainedOrderTemplateHeaderApi,
   saveMaintainedOrderTemplateLinesApi,
-  SERVICE_APPLY_TEMPLATE_CATEGORY_EXAM,
   SERVICE_APPLY_TEMPLATE_CATEGORY_LAB,
   SERVICE_APPLY_TEMPLATE_CATEGORY_OPTIONS,
 } from '#/api/basic/order-template';
@@ -53,7 +54,11 @@ import TcmHerbCard from '#/components/doctor-station/tcm-advice/components/tcm-h
 import TcmPrescriptionSummary from '#/components/doctor-station/tcm-advice/components/tcm-prescription-summary.vue';
 import SelectTable from '#/components/select-table.vue';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
-import { calcMoneyLineTotal } from '#/utils/format/money-scale';
+import {
+  calcMoneyLineTotal,
+  formatMoneyYuanWithSymbol,
+  sumMoneyThenCalc,
+} from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
 import {
@@ -191,7 +196,7 @@ const headerSummary = computed(() => {
   return parts.join(' · ');
 });
 
-const linesTableRef = ref<InstanceType<typeof TableLayout> | null>(null);
+const linesTableRef = ref<InstanceType<typeof Table> | null>(null);
 const editingLineKey = ref<string | undefined>(undefined);
 const selectedLineKeys = ref<Set<string>>(new Set());
 const autofocusProductLineKey = ref<null | string>(null);
@@ -239,6 +244,8 @@ const {
   formatLineServiceExecutionCountText,
   formatLineDeviceQuantityText,
   formatLinePricingQuantityText,
+  formatLineUnitPriceText,
+  formatLineTotalPriceText,
   getProductGroupCellClass,
   lineKindOptions,
   handleLineKindChange,
@@ -270,6 +277,23 @@ const tcmSingleDoseAmount = computed(() => calcTcmTemplateSingleDoseAmount(tcmVi
 const tcmTotalAmount = computed(() => {
   const doseQty = formModel.defaultChineseHerbsDoseQuantity || 1;
   return calcMoneyLineTotal(tcmSingleDoseAmount.value, doseQty);
+});
+
+/** 申请单组套整单总价：各行（单价 × 数量）加总，仅预览 */
+const serviceApplyTemplateTotalAmount = computed(() => {
+  if (!isServiceApplyKind.value) {
+    return 0;
+  }
+  const lineTotals: number[] = [];
+  for (const row of visibleLines.value) {
+    const price = Number(row._retailPrice);
+    const qty = Number(row.defaultQuantity);
+    if (!Number.isFinite(price) || !Number.isFinite(qty) || qty <= 0) {
+      continue;
+    }
+    lineTotals.push(calcMoneyLineTotal(price, qty));
+  }
+  return sumMoneyThenCalc(lineTotals);
 });
 
 /** 按 clientKey 查找草稿行 */
@@ -1184,26 +1208,31 @@ onUnmounted(() => {
               <span v-if="isReadonly" class="text-sm text-[var(--el-text-color-regular)]">
                 已停用的组套不可编辑。
               </span>
+              <span
+                v-if="isServiceApplyKind"
+                class="order-template-lines-card__template-total"
+              >
+                模板总价
+                <em>{{ formatMoneyYuanWithSymbol(serviceApplyTemplateTotalAmount) }}</em>
+              </span>
             </div>
 
-            <TableLayout
-              ref="linesTableRef"
-              class="order-template-lines-table"
-              table-height="100%"
-              :table-data="visibleLines"
-              :loading="detailLoading || saving"
-              :total="visibleLines.length"
-              :query-params="lineQueryParams"
-              :form-items="[]"
-              :table-columns="tableColumns"
-              :show-top-query="false"
-              :show-pagination="false"
-              :row-class-name="lineRowClassName"
-              row-key="_clientKey"
-              @selection-change="handleLineSelectionChange"
-              @row-click="handleLineRowClick"
-            >
-              <template #toolbar-actions></template>
+            <L4EditTableShell class="order-template-lines-table">
+              <Table
+                ref="linesTableRef"
+                table-height="100%"
+                :table-data="visibleLines"
+                :loading="detailLoading || saving"
+                :total="visibleLines.length"
+                :query-params="lineQueryParams"
+                :table-columns="tableColumns"
+                :show-pagination="false"
+                :row-class-name="lineRowClassName"
+                row-key="_clientKey"
+                :toolbar-config="{ zoom: false, custom: false }"
+                @selection-change="handleLineSelectionChange"
+                @row-click="handleLineRowClick"
+              >
 
               <template #lineKind="{ row }">
                 <div v-if="isLineEditing(row as DraftLine)" class="line-edit-cell">
@@ -1517,56 +1546,55 @@ onUnmounted(() => {
               </template>
 
               <template #applyDetail="{ row }">
-                <div v-if="isLineEditing(row as DraftLine)" class="line-edit-cell">
-                  <ElSelect
-                    v-if="isServiceApplyLab"
-                    :model-value="decodeServiceApplyDetailIds((row as DraftLine).dosageText)"
-                    multiple
-                    collapse-tags
-                    collapse-tags-tooltip
-                    filterable
-                    clearable
-                    class="w-full"
-                    :disabled="isReadonly || !formModel.applyCategoryCode"
-                    placeholder="选填样本"
-                    @update:model-value="
-                      (ids: string[]) => writeServiceApplyDetailIds(row as DraftLine, ids)
-                    "
-                  >
-                    <ElOption
-                      v-for="item in specimenDetailOptions"
-                      :key="item.value"
-                      :label="item.label"
-                      :value="item.value"
+                <template v-if="isServiceLineRow(row as DraftLine)">
+                  <div v-if="isLineEditing(row as DraftLine)" class="line-edit-cell">
+                    <ElSelect
+                      v-if="isServiceApplyLab"
+                      :model-value="decodeServiceApplyDetailIds((row as DraftLine).dosageText)"
+                      multiple
+                      collapse-tags
+                      collapse-tags-tooltip
+                      filterable
+                      clearable
+                      class="w-full"
+                      :disabled="isReadonly || !formModel.applyCategoryCode"
+                      placeholder="选填样本"
+                      @update:model-value="
+                        (ids: string[]) => writeServiceApplyDetailIds(row as DraftLine, ids)
+                      "
+                    >
+                      <ElOption
+                        v-for="item in specimenDetailOptions"
+                        :key="item.value"
+                        :label="item.label"
+                        :value="item.value"
+                      />
+                    </ElSelect>
+                    <ElTreeSelect
+                      v-else
+                      :model-value="decodeServiceApplyDetailIds((row as DraftLine).dosageText)"
+                      multiple
+                      collapse-tags
+                      collapse-tags-tooltip
+                      filterable
+                      check-strictly
+                      clearable
+                      class="w-full"
+                      :data="bodyDetailTree"
+                      :props="{ value: 'value', label: 'label', children: 'children' }"
+                      node-key="value"
+                      :disabled="isReadonly || !formModel.applyCategoryCode"
+                      placeholder="选填部位"
+                      @update:model-value="
+                        (ids: string[]) => writeServiceApplyDetailIds(row as DraftLine, ids)
+                      "
                     />
-                  </ElSelect>
-                  <ElTreeSelect
-                    v-else
-                    :model-value="decodeServiceApplyDetailIds((row as DraftLine).dosageText)"
-                    multiple
-                    collapse-tags
-                    collapse-tags-tooltip
-                    filterable
-                    check-strictly
-                    clearable
-                    class="w-full"
-                    :data="bodyDetailTree"
-                    :props="{ value: 'value', label: 'label', children: 'children' }"
-                    node-key="value"
-                    :disabled="isReadonly || !formModel.applyCategoryCode"
-                    :placeholder="
-                      formModel.applyCategoryCode === SERVICE_APPLY_TEMPLATE_CATEGORY_EXAM
-                        ? '请选择部位'
-                        : '选填部位'
-                    "
-                    @update:model-value="
-                      (ids: string[]) => writeServiceApplyDetailIds(row as DraftLine, ids)
-                    "
-                  />
-                </div>
-                <span v-else class="order-template-line-display-text">
-                  {{ formatApplyDetailText(row as DraftLine) }}
-                </span>
+                  </div>
+                  <span v-else class="order-template-line-display-text">
+                    {{ formatApplyDetailText(row as DraftLine) }}
+                  </span>
+                </template>
+                <span v-else class="text-[var(--el-text-color-placeholder)]">—</span>
               </template>
 
               <template #serviceQuantity="{ row }">
@@ -1694,6 +1722,18 @@ onUnmounted(() => {
                 </span>
               </template>
 
+              <template #unitPrice="{ row }">
+                <span class="order-template-line-display-text">
+                  {{ formatLineUnitPriceText(row as DraftLine) }}
+                </span>
+              </template>
+
+              <template #lineTotal="{ row }">
+                <span class="order-template-line-display-text">
+                  {{ formatLineTotalPriceText(row as DraftLine) }}
+                </span>
+              </template>
+
               <template #actions="{ row }">
                 <ElButton
                   link
@@ -1704,7 +1744,8 @@ onUnmounted(() => {
                   删除
                 </ElButton>
               </template>
-            </TableLayout>
+              </Table>
+            </L4EditTableShell>
           </div>
         </template>
       </section>
@@ -1766,6 +1807,20 @@ onUnmounted(() => {
   padding: 10px 12px;
   border-bottom: 1px solid var(--el-border-color-lighter);
   background: var(--el-fill-color-light);
+}
+
+.order-template-lines-card__template-total {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.order-template-lines-card__template-total em {
+  margin-left: 6px;
+  font-style: normal;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--el-color-danger);
 }
 
 .order-template-lines-table {

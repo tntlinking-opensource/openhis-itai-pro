@@ -1,6 +1,6 @@
 /**
  * Canvas 病历表单布局（文书页签 / 编辑器高度链）。
- * 不走 SFC scoped：院点生产包曾丢失 scoped CSS，页签与编辑器叠层/高度失效。
+ * 不走 SFC scoped：生产构建曾丢失 scoped CSS，页签与编辑器叠层/高度失效。
  */
 
 .medical-record-form--fullscreen {
@@ -15,37 +15,52 @@
 
 .medical-record-form__chrome {
   flex-shrink: 0;
-  height: 32px;
   background: #f3f3f3;
   border-bottom: none;
 }
 
-.medical-record-form__doc-tab-menu {
-  display: flex;
-  flex-shrink: 0;
-  max-width: 240px;
-}
-
-.medical-record-form__doc-tabs {
-  display: flex;
-  align-items: flex-end;
-  height: 32px;
-  gap: 0;
-  padding: 0 8px;
+/* 横向滚动只发生在这一层；滚动条出现时整栏变高，不吃页签行高度 */
+.medical-record-form__doc-tabs-scroll {
   overflow-x: auto;
   overflow-y: hidden;
   background: #f3f3f3;
-  user-select: none;
   scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.22) transparent;
 }
 
-.medical-record-form__doc-tabs::-webkit-scrollbar {
-  height: 3px;
+.medical-record-form__doc-tabs-scroll::-webkit-scrollbar {
+  height: 6px;
 }
 
-.medical-record-form__doc-tabs::-webkit-scrollbar-thumb {
+.medical-record-form__doc-tabs-scroll::-webkit-scrollbar-thumb {
   border-radius: 3px;
-  background: rgba(0, 0, 0, 0.12);
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.medical-record-form__doc-tabs-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.medical-record-form__doc-tab-menu {
+  display: inline-flex;
+  flex-shrink: 0;
+  max-width: 260px;
+  height: 32px;
+  align-items: flex-end;
+}
+
+/* 页签行高度固定，与是否出现滚动条无关 */
+.medical-record-form__doc-tabs {
+  display: flex;
+  align-items: flex-end;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  height: 32px;
+  gap: 0;
+  padding: 0 8px;
+  background: #f3f3f3;
+  user-select: none;
 }
 
 .medical-record-form__doc-tab {
@@ -53,8 +68,8 @@
   position: relative;
   flex-shrink: 0;
   align-items: center;
-  gap: 8px;
-  max-width: 240px;
+  gap: 6px;
+  max-width: 260px;
   height: 28px;
   margin-right: 2px;
   padding: 0 12px;
@@ -82,6 +97,19 @@
   color: #333;
   font-weight: 500;
   box-shadow: none;
+}
+
+.medical-record-form__doc-tab-tpl-tag {
+  flex-shrink: 0;
+  margin-right: 2px;
+  color: #c45606;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.medical-record-form__doc-tab--active .medical-record-form__doc-tab-tpl-tag {
+  color: #d46b08;
 }
 
 .medical-record-form__doc-tab--readonly:not(.medical-record-form__doc-tab--active) {
@@ -299,6 +327,12 @@
   font-weight: 700;
 }
 
+/* 门诊左侧操作区：保存在最左，间距改到右侧 */
+.mrf-rib--primary-leading {
+  margin-left: 0;
+  margin-right: 6px;
+}
+
 .mrf-rib--primary:hover:not(:disabled) {
   background: var(--el-color-primary-dark-2);
   color: #fff;
@@ -317,7 +351,11 @@
   overflow: hidden;
 }
 
-/** 子 Tab 与编辑器 1:1：非激活面板不占位、不展示 */
+/**
+ * 子 Tab 面板：非激活不展示。
+ * 编辑器本身仅在激活 Tab 上 v-if 挂载（见 medical-record-form.vue），
+ * 避免 display:none 容器里初始化 canvas-editor 得到空白纸面。
+ */
 .medical-record-form__editor-pane {
   display: none !important;
   flex: 1;

@@ -66,6 +66,25 @@ public class ListNurseStationOrderExecuteRequest {
     private Boolean anesthesiaApplyOnly;
 
     /**
+     * 手术申请范围（BR-IP-NUR-004-SUR-001 / BR-IP-SUR-WS-005）：true=仅手术本体（类目 24 / 挂靠 PD / 手术嘱托）；
+     * false/空=排除手术本体（普通护士默认）。与麻醉申请分轨；执行仍走普通临嘱 EXE-02。
+     * 术前嘱托不进（普通嘱托，无手术业务）。
+     *
+     * <p>true 时一并带出 ACTIVE 已签发手术本体；普通护士站装配清空 pending（只读），不可执行。</p>
+     */
+    @Schema(description = "手术申请范围：true=仅手术本体（含已签发 ACTIVE 只读）；false/空=排除")
+    private Boolean surgeryApplyOnly;
+
+    /**
+     * 手术工作站执行列表：true=保留手术本体待执槽（可勾选执行）；并带出 ACTIVE 待校手术本体。
+     *
+     * <p>普通护士站勿传；仅手术工作站列表传 true。普通护士手术轨靠 {@code surgeryApplyOnly}
+     * 带出 ACTIVE，但仍清空 pending（只读）。</p>
+     */
+    @Schema(description = "手术工作站列表：true=保留手术待执槽并含待校 ACTIVE")
+    private Boolean surgeryWorkstationList;
+
+    /**
      * 执行记录历史模式（医生站/病案「执行记录」只读弹窗）。
      *
      * <p>true：按 Procedure 事实行分桶（已被 CANCEL 对冲的 COMPLETED 仍进已执行），

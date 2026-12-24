@@ -44,4 +44,10 @@ public class CancelNurseStationOrderExecutionsRequest {
     /** 取消原因。 */
     @Schema(description = "取消原因", required = true)
     private String statusReasonText;
+
+    /**
+     * 麻醉/手术工作站手麻科室可见性：true=按手麻科室收窄，不依赖护士病区岗。
+     */
+    @Schema(description = "手麻工作站范围：true=按手麻科室可见")
+    private Boolean surgeryAnesthWorkstationScope;
 }

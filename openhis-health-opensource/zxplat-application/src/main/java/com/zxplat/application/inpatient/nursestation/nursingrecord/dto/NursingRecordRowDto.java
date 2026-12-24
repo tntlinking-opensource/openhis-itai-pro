@@ -123,4 +123,28 @@ public class NursingRecordRowDto {
     /** 护士签名。 */
     @Schema(description = "护士签名")
     private String nurseSignature;
+
+    /**
+     * 护理子单据种类（{@link com.zxplat.domain.diagnosis.vitalsign.enums.NursingDocKindEnum} code）。
+     */
+    @Schema(description = "护理子单据种类")
+    private String docKind;
+
+    /**
+     * 评估单结构化载荷（仅 {@code docKind=ASSESSMENT} 有值；禁止透出 JSON 串）。
+     */
+    @Schema(description = "评估单结构化载荷")
+    private NursingAssessmentPayloadDto assessmentPayload;
+
+    /**
+     * 血糖监测表一日时段载荷（仅 {@code docKind=GLUCOSE} 有值；禁止透出 JSON 串）。
+     */
+    @Schema(description = "血糖监测表一日时段载荷")
+    private NursingGlucosePayloadDto glucosePayload;
+
+    /**
+     * 引流管护理记录单一日载荷（仅 {@code docKind=DRAINAGE} 有值；禁止透出 JSON 串）。
+     */
+    @Schema(description = "引流管护理记录单一日载荷")
+    private NursingDrainagePayloadDto drainagePayload;
 }

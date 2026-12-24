@@ -79,4 +79,12 @@ public class NurseWorkloadNurseCardDto {
     /** 耗材品名 chip 行。 */
     @Schema(description = "耗材品名 chip")
     private List<NurseConsumableItemChipDto> consumableItemChips;
+
+    /**
+     * 药品执行售价合计（{@code med_medication_request} Procedure 锚点 ChargeItem.total_price）。
+     *
+     * <p>已含于站卡/页脚「售价合计」，本字段仅独立展示；禁止再从总售价剔除。</p>
+     */
+    @Schema(description = "药品售价合计（已含于总售价）")
+    private BigDecimal medicationSaleTotal;
 }

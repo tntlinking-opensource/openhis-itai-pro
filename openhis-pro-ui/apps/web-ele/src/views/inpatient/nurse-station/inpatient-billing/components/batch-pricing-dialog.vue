@@ -20,6 +20,7 @@ import {
   ElRadioButton,
   ElRadioGroup,
   ElSelect,
+  ElSwitch,
   ElTable,
   ElTableColumn,
 } from 'element-plus';
@@ -64,11 +65,18 @@ interface Props {
   catalogPageNo?: number;
   catalogPageSize?: number;
   catalogTotal?: number;
+  /** 只看库存大于0（耗材目录走接口筛选；诊疗 Tab 不展示） */
+  positiveQuantityOnly?: boolean;
   selectedItems?: BatchPricingSelectedItem[];
   selectedQuantityTotal?: number;
   selectedAmountTotal?: number;
   saving?: boolean;
   templateApplying?: boolean;
+  /**
+   * 是否展示「财务类型」列。
+   * 仅手术工作站划价打开；护士站/麻醉站划价保持关闭，三站共用组件但列配置分开。
+   */
+  showItemTypeColumn?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -86,17 +94,21 @@ const props = withDefaults(defineProps<Props>(), {
   catalogPageNo: 1,
   catalogPageSize: 30,
   catalogTotal: 0,
+  positiveQuantityOnly: true,
   selectedItems: () => [],
   selectedQuantityTotal: 0,
   selectedAmountTotal: 0,
   saving: false,
   templateApplying: false,
+  showItemTypeColumn: false,
 });
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean];
   'update:projectKeyword': [value: string];
   'update:batchPricingTime': [value: string];
+  'update:positiveQuantityOnly': [value: boolean];
+  positiveQuantityOnlyChange: [];
   opened: [];
   closed: [];
   catalogSearch: [];
@@ -133,6 +145,15 @@ const selectedHasDevice = computed(() =>
 /** 金额两位小数展示 */
 function formatCurrency(value: number) {
   return `￥${formatMoneyDisplay(value)}`;
+}
+
+/** 目录行财务类型展示（仅展示文案；无值显示 —） */
+function formatCatalogItemTypeText(row: NurseStationPricingCatalogRowDto | null | undefined) {
+  const text = String(row?.itemTypeCodeDictText ?? '').trim();
+  if (text) {
+    return text;
+  }
+  return '—';
 }
 
 /** 目录行是否已在已选 */
@@ -174,6 +195,12 @@ function catalogRowClassName({ row }: { row: NurseStationPricingCatalogRowDto })
 /** 切换耗材/诊疗 */
 function handleProjectTypeChange(value: string | number | boolean | undefined) {
   emit('projectTypeChange', value as PricingCatalogCategory);
+}
+
+/** 库存开关：写回父级并触发接口重查（禁止前端筛 catalogRows） */
+function handlePositiveQuantityOnlyChange(value: boolean | string | number) {
+  emit('update:positiveQuantityOnly', Boolean(value));
+  emit('positiveQuantityOnlyChange');
 }
 
 /** 与开药选品一致：关键字变更 300ms 防抖后远程检索 */
@@ -277,6 +304,14 @@ watch(
               @keyup.enter="emitImmediateCatalogSearch"
               @clear="emitImmediateCatalogSearch"
             />
+            <div v-if="projectType === 'device'" class="batch-pricing-filter__stock">
+              <span class="batch-pricing-filter__stock-label">只看库存大于0</span>
+              <ElSwitch
+                :model-value="positiveQuantityOnly"
+                size="small"
+                @change="handlePositiveQuantityOnlyChange"
+              />
+            </div>
           </div>
           <div class="batch-pricing-panel__table">
             <ElTable
@@ -292,6 +327,17 @@ watch(
               <ElTableColumn prop="name" label="项目名称" min-width="140" show-overflow-tooltip>
                 <template #default="{ row }">
                   {{ row.name ?? '—' }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                v-if="showItemTypeColumn"
+                label="财务类型"
+                min-width="88"
+                align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ formatCatalogItemTypeText(row) }}
                 </template>
               </ElTableColumn>
               <ElTableColumn label="规格" min-width="120" show-overflow-tooltip>
@@ -358,6 +404,17 @@ watch(
               <ElTableColumn label="项目名称" min-width="160" show-overflow-tooltip>
                 <template #default="{ row }">
                   {{ row.catalog.name ?? '—' }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                v-if="showItemTypeColumn"
+                label="财务类型"
+                min-width="88"
+                align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ formatCatalogItemTypeText(row.catalog) }}
                 </template>
               </ElTableColumn>
               <ElTableColumn label="规格" min-width="90" show-overflow-tooltip>
@@ -574,6 +631,20 @@ watch(
 .batch-pricing-filter__keyword {
   flex: 1 1 120px;
   min-width: 96px;
+}
+
+.batch-pricing-filter__stock {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.batch-pricing-filter__stock-label {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
 }
 
 .batch-pricing-panel__table {

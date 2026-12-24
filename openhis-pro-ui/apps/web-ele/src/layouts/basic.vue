@@ -1,15 +1,16 @@
 <script lang="ts" setup>
 import type { NotificationItem } from '@zxplat/layouts';
 
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { AuthenticationLoginExpiredModal } from '@zxplat/common-ui';
 import { useWatermark } from '@zxplat/hooks';
 import { BasicLayout, LockScreen, Notification, UserDropdown } from '@zxplat/layouts';
-import { preferences } from '@zxplat/preferences';
+import { PRODUCT_THEME_PRESETS, preferences } from '@zxplat/preferences';
 import { useAccessStore, useUserStore } from '@zxplat/stores';
 
+import ZxLogo from '#/components/brand/zx-logo.vue';
 import SelectDepartment from '#/components/select-department.vue';
 import ImpersonationBanner from '#/components/impersonation-banner.vue';
 import {
@@ -19,7 +20,12 @@ import {
 import { useLayoutCompactViewport } from '#/composables/use-layout-compact-viewport';
 import { $t } from '#/locales';
 import { useAuthStore } from '#/store';
+import { startTokenKeepAlive, stopTokenKeepAlive } from '#/utils/auth/token-keepalive';
 import LoginForm from '#/views/_core/authentication/login.vue';
+
+/** 院点/非主线：顶栏用内联 ZX SVG，跟主题色走 */
+const isProjectBuild = Boolean(String(import.meta.env.VITE_ZXPLAT_PROJECT ?? '').trim());
+const brandColor = 'hsl(var(--primary))';
 
 const userNotifications = ref<NotificationItem[]>([]);
 
@@ -36,6 +42,27 @@ const { destroyWatermark, updateWatermark } = useWatermark();
 const showDot = computed(() => notifications.value.some((item) => !item.isRead));
 
 useLayoutCompactViewport();
+
+onMounted(() => {
+  if (accessStore.accessToken && accessStore.refreshToken) {
+    startTokenKeepAlive();
+  }
+});
+
+onUnmounted(() => {
+  stopTokenKeepAlive();
+});
+
+watch(
+  () => [accessStore.accessToken, accessStore.refreshToken] as const,
+  ([accessToken, refreshToken]) => {
+    if (accessToken && refreshToken) {
+      startTokenKeepAlive();
+    } else {
+      stopTokenKeepAlive();
+    }
+  },
+);
 
 const menus = computed(() => [
   {
@@ -147,10 +174,14 @@ watch(
   <div class="flex h-full min-h-0 flex-col">
     <ImpersonationBanner />
     <BasicLayout class="min-h-0 flex-1" @clear-preferences-and-logout="handleLogout">
+      <template v-if="isProjectBuild" #logo-icon>
+        <ZxLogo :width="32" :color="brandColor" title="ZX" />
+      </template>
       <template #user-dropdown>
         <UserDropdown
           :avatar
           :menus
+          :theme-presets="PRODUCT_THEME_PRESETS"
           :text="
             userStore.userInfo?.realName ||
             userStore.userInfo?.name ||
@@ -171,7 +202,11 @@ watch(
         />
       </template>
       <template #extra>
-        <AuthenticationLoginExpiredModal v-model:open="accessStore.loginExpired" :avatar>
+        <AuthenticationLoginExpiredModal
+          v-model:open="accessStore.loginExpired"
+          :avatar
+          @to-login="handleLogout"
+        >
           <LoginForm />
         </AuthenticationLoginExpiredModal>
       </template>

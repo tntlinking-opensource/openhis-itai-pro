@@ -21,3 +21,17 @@ export function isPackageBoundOrderCalcRule(ruleCode: string | undefined): boole
     code === OrderCalcRuleCode.PACKAGE_NO_SPLIT || code === OrderCalcRuleCode.PACKAGE_SINGLE_CEIL
   );
 }
+
+/**
+ * 住院临时医嘱总量推算用的拆分属性：优先目录「住院临时医嘱拆分属性」{@code thoPartAttributeEnum}，
+ * 未维护时才回落门诊 {@code partAttributeEnum}。禁止住院侧直接读门诊字段当主规则。
+ */
+export function resolveInpatientTempOrderCalcRuleCode(row: {
+  thoPartAttributeEnum?: null | string;
+  partAttributeEnum?: null | string;
+}): string | undefined {
+  const tho = String(row.thoPartAttributeEnum ?? '').trim();
+  if (tho) return tho;
+  const outpatient = String(row.partAttributeEnum ?? '').trim();
+  return outpatient || undefined;
+}

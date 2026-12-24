@@ -9,6 +9,20 @@ import { findRootMenuByPath } from '@zxplat/utils';
 
 import { useNavigation } from './use-navigation';
 
+/** 顶栏固定首位（如「工作台」）：不进入横向滚动区 */
+function isPinnedHeaderMenu(menu: MenuRecordRaw): boolean {
+  const path = String(menu.path ?? '').replace(/\/$/, '') || '/';
+  const name = String(menu.name ?? '');
+  return (
+    path === '/home' ||
+    path === '/zx-home' ||
+    path === '/analytics' ||
+    name === '工作台' ||
+    name === 'Home' ||
+    name === 'Analytics'
+  );
+}
+
 function useMixedMenu() {
   const { navigation, willOpenedByWindow } = useNavigation();
   const accessStore = useAccessStore();
@@ -47,6 +61,20 @@ function useMixedMenu() {
         children: [],
       };
     });
+  });
+
+  /** 顶栏固定项（工作台）：渲染在滚动区外 */
+  const pinnedHeaderMenus = computed(() => {
+    const first = headerMenus.value[0];
+    return first && isPinnedHeaderMenu(first) ? [first] : [];
+  });
+
+  /** 顶栏可横向滚动的其余菜单 */
+  const scrollHeaderMenus = computed(() => {
+    if (pinnedHeaderMenus.value.length > 0) {
+      return headerMenus.value.slice(1);
+    }
+    return headerMenus.value;
   });
 
   /**
@@ -156,6 +184,8 @@ function useMixedMenu() {
     handleMenuOpen,
     headerActive,
     headerMenus,
+    pinnedHeaderMenus,
+    scrollHeaderMenus,
     sidebarActive,
     sidebarMenus,
     mixHeaderMenus,

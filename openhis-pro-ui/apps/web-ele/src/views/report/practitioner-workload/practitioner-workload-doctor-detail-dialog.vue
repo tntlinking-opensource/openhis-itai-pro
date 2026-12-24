@@ -12,14 +12,13 @@ import type {
   PractitionerWorkloadSummaryTotalsDto,
 } from '#/api/report/practitioner-workload';
 
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import { computed, reactive, ref, watch } from 'vue';
 
 import { Download } from '@element-plus/icons-vue';
 import { ElButton, ElMessage, ElPagination } from 'element-plus';
 
 import {
+  ENCOUNTER_SCOPE_INPATIENT,
   exportPractitionerWorkloadDetailApi,
   pagePractitionerWorkloadDetailApi,
   queryPractitionerWorkloadSummaryApi,
@@ -31,6 +30,7 @@ import { buildExcelExportColumns } from '#/utils/export/build-excel-export-colum
 import { downloadBinaryExportFile } from '#/utils/export/download-binary-export';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { fmtReportNumber, fmtReportPurchaseMoney } from '#/views/report/shared/report-format';
+import ReportSchemaElTable from '#/views/report/shared/components/report-schema-el-table.vue';
 
 defineOptions({ name: 'PractitionerWorkloadDoctorDetailDialog' });
 
@@ -95,24 +95,43 @@ const { run: runExport, loading: exportLoading } = useRequest(exportPractitioner
   manual: true,
 });
 
-const showDiscount = computed(() => Boolean(props.discountFeatureEnabled));
+/** 是否住院域（无挂号/处方口径）。 */
+const isInpatient = computed(
+  () => props.baseFilter.encounterScope === ENCOUNTER_SCOPE_INPATIENT,
+);
 
-/** 汇总区第一行：工作量指标。 */
+/** 仅门诊展示优惠/实收；住院不加。 */
+const showDiscount = computed(
+  () => Boolean(props.discountFeatureEnabled) && !isInpatient.value,
+);
+
+/** 汇总区第一行：工作量指标（住院隐藏挂号人次与处方数量）。 */
 const workloadSummaryMetrics = computed<MetricItem[]>(() => {
   const t = resolvedSummaryTotals.value;
-  const rows: MetricItem[] = [
-    {
+  const rows: MetricItem[] = [];
+  // 住院：接诊人数；门诊：挂号人次
+  if (isInpatient.value) {
+    rows.push({
+      label: '接诊人数',
+      value: String(t.encounterCountTotal ?? 0),
+    });
+  } else {
+    rows.push({
       label: '挂号人次',
       value: String(t.registrationNetCountTotal ?? t.encounterCountTotal ?? 0),
-    },
-    { label: '处方数量', value: String(t.prescriptionCountTotal ?? 0) },
-    { label: '诊疗项目', value: String(t.activityItemCountTotal ?? 0) },
-    {
-      label: '售价合计',
-      value: fmtReportNumber(t.saleAmountTotal),
-      highlight: true,
-    },
-  ];
+    });
+    rows.push({ label: '处方数量', value: String(t.prescriptionCountTotal ?? 0) });
+  }
+  rows.push({ label: '诊疗项目', value: String(t.activityItemCountTotal ?? 0) });
+  rows.push({
+    label: '售价合计',
+    value: fmtReportNumber(t.saleAmountTotal),
+    highlight: true,
+  });
+  rows.push({
+    label: '药品合计',
+    value: fmtReportNumber(t.medicationSaleTotal),
+  });
   if (showDiscount.value) {
     rows.push({
       label: '优惠合计',
@@ -256,49 +275,6 @@ function handlePageSizeChange(size: number) {
   void loadDetailPage();
 }
 
-/** 明细表容器：用于量高，把下方空白吃进表体。 */
-const tableWrapRef = ref<HTMLElement | null>(null);
-/** 传给 TableLayout 的固定表高（弹层少行也要撑满，不能只用 maxHeight）。 */
-const detailTableHeight = ref(280);
-let tableWrapResizeObserver: null | ResizeObserver = null;
-
-/**
- * 按明细容器剩余高度回填表格 height，避免下方大块空白。
- */
-function updateDetailTableHeight() {
-  const wrap = tableWrapRef.value;
-  if (!wrap) {
-    return;
-  }
-  const nextHeight = Math.floor(wrap.clientHeight);
-  // 保底可读高度，避免首帧未布局时写成过小值
-  if (nextHeight >= 160) {
-    detailTableHeight.value = nextHeight;
-  }
-}
-
-/**
- * 监听明细容器尺寸变化并回填表高。
- */
-function bindTableWrapHeightObserver() {
-  tableWrapResizeObserver?.disconnect();
-  tableWrapResizeObserver = null;
-  updateDetailTableHeight();
-  const wrap = tableWrapRef.value;
-  if (!wrap || typeof ResizeObserver === 'undefined') {
-    return;
-  }
-  tableWrapResizeObserver = new ResizeObserver(() => {
-    updateDetailTableHeight();
-  });
-  tableWrapResizeObserver.observe(wrap);
-}
-
-onBeforeUnmount(() => {
-  tableWrapResizeObserver?.disconnect();
-  tableWrapResizeObserver = null;
-});
-
 watch(
   () => [visible.value, props.practitionerId] as const,
   ([open]) => {
@@ -310,20 +286,11 @@ watch(
       finTypeRows.value = [];
       registrationRows.value = [];
       resolvedSummaryTotals.value = {};
-      tableWrapResizeObserver?.disconnect();
-      tableWrapResizeObserver = null;
       return;
     }
     // 打开或切换医生：须拉汇总 + 明细（含首次挂载时 visible 已为 true 的场景）
     detailPage.pageNo = 1;
     void Promise.all([loadDoctorSummaryBreakdown(), loadDetailPage()]);
-    // 弹窗定高后下一帧再量表高，把下方空白吃进表体
-    void nextTick(() => {
-      bindTableWrapHeightObserver();
-      window.setTimeout(() => {
-        updateDetailTableHeight();
-      }, 80);
-    });
   },
   // immediate：父级 v-if 首次挂载时 model 可能已是 true，无 change 也要加载
   { immediate: true },
@@ -400,7 +367,7 @@ watch(
             </template>
           </div>
           <div
-            v-if="registrationRows.length > 0"
+            v-if="!isInpatient && registrationRows.length > 0"
             class="practitioner-workload-doctor-detail__breakdown-row"
           >
             <span class="practitioner-workload-doctor-detail__breakdown-label">挂号明细</span>
@@ -425,20 +392,13 @@ watch(
           </ElButton>
         </div>
 
-        <div ref="tableWrapRef" class="practitioner-workload-doctor-detail__table-wrap">
-          <TableLayout
-            :table-data="detailRows"
+        <div class="practitioner-workload-doctor-detail__table-wrap">
+          <ReportSchemaElTable
+            :data="detailRows"
             :loading="detailLoading"
-            :total="detailTotal"
-            :query-params="{}"
-            :form-items="[]"
-            :table-columns="detailColumns"
-            :table-height="detailTableHeight"
-            :show-top-query="false"
-            :show-pagination="false"
+            :columns="detailColumns"
+            height="100%"
             row-key="_rowKey"
-            border
-            stripe
           />
         </div>
 

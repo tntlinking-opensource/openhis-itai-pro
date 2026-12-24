@@ -53,6 +53,8 @@ import {
 } from '#/api/inventory/warehouse/inventory-detail';
 import TraceCodeListDialog from '#/components/trace/trace-code-list-dialog.vue';
 import { PublicationStatusCode } from '#/constants/domain/publication-status';
+import { useAdaptiveLocationStoreFilter } from '#/composables/use-adaptive-location-store-filter';
+import { useSelectOptionKeywordFilter } from '#/composables/use-select-option-keyword-filter';
 import { useRequest } from '#/hooks/use-request';
 import { formatPurchaseMoneyDisplay, sumMoneyThenCalc } from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
@@ -105,6 +107,7 @@ const STOCK_LIST_PRINT_COLUMNS: ReportPrintColumnDef[] = [
   { field: 'packageSplitRatioText', title: '包装拆零比例', align: 'center', widthWeight: 1.1 },
   { field: 'categoryLabel', title: '项目类别', align: 'center', widthWeight: 1 },
   { field: 'lotNumber', title: '批号', align: 'center', widthWeight: 1 },
+  { field: 'locationStoreName', title: '货位', align: 'center', widthWeight: 1 },
   { field: 'packageStockText', title: '库存(包装)', align: 'right', widthWeight: 1 },
   { field: 'splitStockText', title: '库存(最小)', align: 'right', widthWeight: 1 },
   { field: 'lotCostPrice', title: '进价', align: 'right', widthWeight: 1 },
@@ -130,6 +133,8 @@ interface InventoryDetailFormState {
   itemTable?: string;
   backupBusNo?: string;
   warehouseIds?: string[];
+  /** 货位主键多选 */
+  locationStoreIds?: string[];
   supplierIds?: string[];
   medicationCategoryCodes?: string[];
   deviceCategoryCodes?: string[];
@@ -158,6 +163,12 @@ const deviceCategoryOptions = ref<ApiOptionItem[]>([]);
 const inventoryRangeOptions = ref<ApiOptionItem[]>([]);
 const warehouseOptions = ref<ApiOptionItem[]>([]);
 const supplierOptions = ref<ApiOptionItem[]>([]);
+/** 供应商下拉：名称 / 拼音 / 五笔过滤 */
+const {
+  displayedOptions: displayedSupplierOptions,
+  filterMethod: filterSupplierOptions,
+  onVisibleChange: onSupplierSelectVisibleChange,
+} = useSelectOptionKeywordFilter(supplierOptions);
 const backupBusNoOptions = ref<ApiOptionItem[]>([]);
 /** 系统设置：效期预警天数（剩余天数 ≤ 该值视为临期）。 */
 const expireWarningDays = ref(DEFAULT_EXPIRE_WARNING_DAYS);
@@ -168,6 +179,22 @@ const queryParams = reactive<InventoryDetailFormState>({
   pageNo: 1,
   pageSize: 15,
   zeroStockFilter: INVENTORY_RANGE_GT_ZERO_CODE,
+});
+
+/** 货位筛选：与所选库房联动（无启用货位则隐藏） */
+const locationStoreIdsRef = computed({
+  get: () => queryParams.locationStoreIds,
+  set: (v) => {
+    queryParams.locationStoreIds = v;
+  },
+});
+const {
+  locationStoreOptions,
+  storeFilterVisible,
+  loadStoreOptionsForWarehouses,
+  clearStoreFilter,
+} = useAdaptiveLocationStoreFilter({
+  selectedStoreIds: locationStoreIdsRef,
 });
 
 const route = useRoute();
@@ -192,6 +219,13 @@ const warningFilterTip = computed(() => {
 
 /** 是否按备份单号查静表（有单号即备份读；未选则现库）。 */
 const isBackupQuery = computed(() => Boolean(queryParams.backupBusNo?.trim()));
+
+/**
+ * 按当前所选库房加载启用货位下拉；未选库房则清空货位筛选项。
+ */
+async function loadLocationStoreOptions() {
+  await loadStoreOptionsForWarehouses(queryParams.warehouseIds);
+}
 
 const tableLoading = computed(
   () =>
@@ -253,20 +287,32 @@ function applyRouteWarningMode() {
   }
 }
 
-/** OptionDto → 表格筛选用 ApiOptionItem（value 一律 string）。 */
+/** OptionDto → 表格筛选用 ApiOptionItem（value 一律 string；保留拼音/五笔）。 */
 function optionDtosToSelectItems(list?: OptionDto[]): ApiOptionItem[] {
-  return (list ?? []).map((o) => ({
-    label: String(o.label ?? ''),
-    value: String(o.value ?? ''),
-  }));
+  return (list ?? []).map((o) => {
+    const item: ApiOptionItem = {
+      label: String(o.label ?? ''),
+      value: String(o.value ?? ''),
+    };
+    const py = String((o as { pyStr?: string }).pyStr ?? '').trim();
+    const wb = String((o as { wbStr?: string }).wbStr ?? '').trim();
+    if (py) item.pyStr = py;
+    if (wb) item.wbStr = wb;
+    return item;
+  });
 }
 
-/** 下拉选项转为 ElSelect 可用结构。 */
+/** 下拉选项转为 ElSelect 可用结构（保留拼音/五笔）。 */
 function toSelectOptions(items: ApiOptionItem[]) {
-  return items.map((item) => ({
-    label: String(item.label ?? ''),
-    value: String(item.value ?? ''),
-  }));
+  return items.map((item) => {
+    const row: ApiOptionItem = {
+      label: String(item.label ?? ''),
+      value: String(item.value ?? ''),
+    };
+    if (item.pyStr) row.pyStr = item.pyStr;
+    if (item.wbStr) row.wbStr = item.wbStr;
+    return row;
+  });
 }
 
 /** 单价 + 单位名（元/单位）。 */
@@ -409,6 +455,7 @@ function buildPageRequest() {
     keyword: queryParams.keyword?.trim() || undefined,
     itemTable: queryParams.itemTable?.trim() || undefined,
     warehouseIds: preserveApiIdListForRequest(queryParams.warehouseIds),
+    locationStoreIds: preserveApiIdListForRequest(queryParams.locationStoreIds),
     supplierIds: preserveApiIdListForRequest(queryParams.supplierIds),
     medicationCategoryCodes: emptyToUndef(queryParams.medicationCategoryCodes),
     deviceCategoryCodes: emptyToUndef(queryParams.deviceCategoryCodes),
@@ -429,6 +476,7 @@ function buildSumExportFilter(): SumInventoryDetailCurrentRequest {
     keyword: p.keyword,
     itemTable: p.itemTable,
     warehouseIds: p.warehouseIds,
+    locationStoreIds: p.locationStoreIds,
     supplierIds: p.supplierIds,
     medicationCategoryCodes: p.medicationCategoryCodes,
     deviceCategoryCodes: p.deviceCategoryCodes,
@@ -583,6 +631,12 @@ function handleQuery() {
   void getList();
 }
 
+/** 库房筛选变更：重载货位下拉后再查列表。 */
+async function onWarehouseFilterChange() {
+  await loadLocationStoreOptions();
+  handleQuery();
+}
+
 /** 退出预警筛选，恢复普通列表（保留其它手工筛选项）。 */
 function clearWarningFilter() {
   queryParams.warningMode = undefined;
@@ -598,6 +652,7 @@ function handleReset() {
   queryParams.itemTable = undefined;
   queryParams.backupBusNo = undefined;
   queryParams.warehouseIds = undefined;
+  clearStoreFilter();
   queryParams.supplierIds = undefined;
   queryParams.expireWithinDays = undefined;
   queryParams.medicationCategoryCodes = undefined;
@@ -668,6 +723,7 @@ function mapStockListPrintRow(row: InventoryDetailListRowDto): Record<string, st
     packageSplitRatioText: row.packageSplitRatioText ?? '',
     categoryLabel: row.categoryLabel ?? '',
     lotNumber: row.lotNumber ?? '',
+    locationStoreName: row.locationStoreName ?? '',
     packageStockText: row.packageStockText ?? '',
     splitStockText: row.splitStockText ?? '',
     lotCostPrice: fmtUnitPriceCell(row.lotCostPrice, row.packageUnitName),
@@ -929,10 +985,29 @@ watch(
                 collapse-tags
                 placeholder="可多选"
                 :class="REPORT_QUERY_CONTROL"
-                @change="handleQuery"
+                @change="onWarehouseFilterChange"
               >
                 <ElOption
                   v-for="item in toSelectOptions(warehouseOptions)"
+                  :key="item.value"
+                  :label="item.label"
+                  :value="item.value"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem v-if="storeFilterVisible" label="货位">
+              <ElSelect
+                v-model="queryParams.locationStoreIds"
+                clearable
+                filterable
+                multiple
+                collapse-tags
+                placeholder="可多选"
+                :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+              >
+                <ElOption
+                  v-for="item in locationStoreOptions"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
@@ -946,12 +1021,14 @@ watch(
                 filterable
                 multiple
                 collapse-tags
-                placeholder="可多选"
+                placeholder="可多选（支持拼音）"
                 :class="REPORT_QUERY_CONTROL"
+                :filter-method="filterSupplierOptions"
+                @visible-change="onSupplierSelectVisibleChange"
                 @change="handleQuery"
               >
                 <ElOption
-                  v-for="item in toSelectOptions(supplierOptions)"
+                  v-for="item in displayedSupplierOptions"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
@@ -1056,6 +1133,7 @@ watch(
                 <ElOption label="国家重点监控药品" value="NATIONAL_MONITOR" />
                 <ElOption label="集采药品" value="CENTRAL_PURCHASE" />
                 <ElOption label="抗生素" value="ANTIBIOTIC" />
+                <ElOption label="一退两抗" value="ONE_RETREAT_TWO_ANTI" />
               </ElSelect>
             </ElFormItem>
             <ElFormItem label="药品性质">
@@ -1119,7 +1197,7 @@ watch(
         >
           <div class="flex flex-wrap items-center gap-3">
             <span>{{ warningFilterTip }}</span>
-            <ElButton size="small" @click="clearWarningFilter">退出预警</ElButton>
+            <ElButton @click="clearWarningFilter">退出预警</ElButton>
           </div>
         </ElAlert>
       </template>
@@ -1251,6 +1329,18 @@ watch(
                 header-align="center"
                 show-overflow-tooltip
               />
+              <ElTableColumn
+                prop="locationStoreName"
+                label="货位"
+                min-width="110"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ row.locationStoreName || '—' }}
+                </template>
+              </ElTableColumn>
               <ElTableColumn
                 prop="packageStockText"
                 label="库存(包装)"

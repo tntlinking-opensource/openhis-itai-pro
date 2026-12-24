@@ -4,7 +4,11 @@
  * LOCK_INVENTORY：名称/分类/业务单位/拆零/价格等不可改；临床段仍可改。
  * LOCK_CLINICAL：在入库锁基础上另锁药品性质/剂型/剂量单位（不含剂量→拆零倍数、规格）。
  * 规格 totalVolume、拆分属性、医保等级、病案结算类型、药品 doseUnitRatio、追溯码单位/倍数、
- * 诊疗业务类型 typeEnum 两种锁定态均可改（含卖完/已开立）。
+ * 诊疗业务类型 typeEnum、目录分类 categoryCode、财务 itemTypeCode、医保 ybType、
+ * 耗材种类 typeCode（取药路由中间维，便于现场纠错）
+ * 两种锁定态均可改（含已开立/已发药；便于现场纠错误挂类目）。
+ * 医保等级/病案结算：前端 ElSelect 在 options/schema 刷新后须二次 setFieldValue 回写，
+ * 否则有值无文案易被误判「入库后保存不上」；库存明细快照等级不随目录主档改写。
  * 追溯码贴码单位与倍数游离于五类业务单位，与发布/业务引用锁定无关。
  * 删除：任一锁定码均整单禁删（与编辑优先级无关）。
  */
@@ -20,6 +24,8 @@ export type CatalogEditabilityCode =
 export interface CatalogEditabilityDto {
   editabilityCode?: string;
   editabilityMessage?: string;
+  /** 目录售价策略下后端下发：为 true 时放开 retailPrice（与结构锁解耦） */
+  salePriceEditable?: boolean;
 }
 
 /** 仅医生开立（LOCK_CLINICAL）后锁定的临床字段（doseUnitRatio / totalVolume 始终可改，不入本集合） */
@@ -46,15 +52,15 @@ const MEDICATION_STRUCTURE_LOCKED_FIELDS = new Set([
   'packageUnitRatio',
   'purchasePrice',
   'retailPrice',
+  'maximumRetailPrice',
 ]);
 
-/** 耗材结构/价格锁定字段（规格 totalVolume 始终可改，不入本集合） */
+/** 耗材结构/价格锁定字段（规格 totalVolume、耗材种类 typeCode 始终可改，不入本集合） */
 const DEVICE_STRUCTURE_LOCKED_FIELDS = new Set([
   'name',
   'merchandiseName',
   'busNo',
   'categoryCode',
-  'typeCode',
   'itemTypeCode',
   'ybType',
   'doseUnitCode',
@@ -68,16 +74,16 @@ const DEVICE_STRUCTURE_LOCKED_FIELDS = new Set([
   'packageUnitRatio',
   'purchasePrice',
   'retailPrice',
+  'maximumRetailPrice',
 ]);
 
+/** 开立后仍锁名称/单位/售价；目录分类/财务/医保与业务类型一样可纠错（现场误挂手术→检查）。 */
 const SERVICE_STRUCTURE_LOCKED_FIELDS = new Set([
   'name',
   'busNo',
-  'categoryCode',
   'packageUnitCode',
-  'itemTypeCode',
-  'ybType',
   'retailPrice',
+  'maximumRetailPrice',
 ]);
 
 export const MEDICATION_CATALOG_LOCKABLE_FORM_FIELDS = [
@@ -123,11 +129,16 @@ export function isCatalogClinicalLocked(editabilityCode?: string | null): boolea
   return code === CATALOG_EDITABILITY_LOCK_CLINICAL;
 }
 
-/** 药品目录字段是否应禁用 */
+/** 药品目录字段是否应禁用；salePriceEditable 为 true 时不锁零售价 */
 export function isMedicationCatalogFieldLocked(
   editabilityCode: string | undefined,
   fieldName: string,
+  salePriceEditable?: boolean,
 ): boolean {
+  // 目录售价策略：售价与结构锁解耦
+  if (fieldName === 'retailPrice' && salePriceEditable === true) {
+    return false;
+  }
   if (!isCatalogStructureLocked(editabilityCode)) {
     return false;
   }
@@ -137,11 +148,16 @@ export function isMedicationCatalogFieldLocked(
   return MEDICATION_STRUCTURE_LOCKED_FIELDS.has(fieldName);
 }
 
-/** 器材目录字段是否应禁用 */
+/** 器材目录字段是否应禁用；salePriceEditable 为 true 时不锁零售价 */
 export function isDeviceCatalogFieldLocked(
   editabilityCode: string | undefined,
   fieldName: string,
+  salePriceEditable?: boolean,
 ): boolean {
+  // 目录售价策略：售价与结构锁解耦
+  if (fieldName === 'retailPrice' && salePriceEditable === true) {
+    return false;
+  }
   if (!isCatalogStructureLocked(editabilityCode)) {
     return false;
   }
@@ -175,6 +191,7 @@ export function mergeCatalogFieldDisabled<T extends Record<string, unknown>>(
 export function buildCatalogEditabilitySchemaPatches(
   catalog: 'device' | 'medication' | 'service',
   editabilityCode: string,
+  salePriceEditable?: boolean,
 ): Array<{ componentProps: { disabled: boolean }; fieldName: string }> {
   const fields =
     catalog === 'medication'
@@ -184,9 +201,11 @@ export function buildCatalogEditabilitySchemaPatches(
         : SERVICE_CATALOG_LOCKABLE_FORM_FIELDS;
   const isLocked =
     catalog === 'medication'
-      ? (field: string) => isMedicationCatalogFieldLocked(editabilityCode, field)
+      ? (field: string) =>
+          isMedicationCatalogFieldLocked(editabilityCode, field, salePriceEditable)
       : catalog === 'device'
-        ? (field: string) => isDeviceCatalogFieldLocked(editabilityCode, field)
+        ? (field: string) =>
+            isDeviceCatalogFieldLocked(editabilityCode, field, salePriceEditable)
         : (field: string) => isServiceCatalogFieldLocked(editabilityCode, field);
   return fields.map((fieldName) => ({
     fieldName,

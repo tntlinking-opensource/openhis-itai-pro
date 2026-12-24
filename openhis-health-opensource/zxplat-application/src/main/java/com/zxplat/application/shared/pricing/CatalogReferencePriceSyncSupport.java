@@ -113,6 +113,26 @@ public class CatalogReferencePriceSyncSupport {
     }
 
     /**
+     * 仅回写采购参考价（策略 {@code 1} 入库禁止覆盖 {@code SALE} 时调用）。
+     *
+     * @param instanceTable        实例表
+     * @param instanceId           实例主键
+     * @param typeCode             财务类型
+     * @param purchasePackagePrice 目标 {@code PURCHASE}；空则跳过
+     * @param operatorId           操作人
+     */
+    public void syncPurchaseIfChanged(
+        String instanceTable,
+        Long instanceId,
+        String typeCode,
+        BigDecimal purchasePackagePrice,
+        Long operatorId
+    ) {
+        this.syncPurchaseAndSaleIfChanged(
+            instanceTable, instanceId, typeCode, purchasePackagePrice, null, operatorId);
+    }
+
+    /**
      * 单价款类幂等回写：同值跳过；异值或尚无 ACTIVE 则停用（若有）后新增。
      *
      * @param instanceTable 实例表

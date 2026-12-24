@@ -96,6 +96,7 @@ VitalSign（聚合根，主表）
 |---|---|---|
 | 体温单曲线 | **主表 join 明细** | 主表 `(encounter_id, recorded_at)` + 明细 `(vital_sign_id, term_code, item_code)` WHERE `item_code=TEMP` |
 | 体温单按类型 | **主表** | `(encounter_id, type_enum, recorded_at)` WHERE `is_deleted=false` |
+| 护理按子单据 | **主表** | `(encounter_id, type_enum, doc_kind, recorded_at)` WHERE `is_deleted=false` |
 | 患者历史 | **主表** | `(patient_id, recorded_at)` WHERE `is_deleted=false` |
 | 单号 | **主表** | `UNIQUE (tenant_id, bus_no)` WHERE `is_deleted=false` |
 | 加载明细 | **明细** | `(vital_sign_id)` WHERE `is_deleted=false` |
@@ -133,6 +134,7 @@ VitalSign（聚合根，主表）
 | 就诊标识 | `encounter_id` | `Long` | 是 | 归属就诊 |
 | 记录时点 | `recorded_at` | `LocalDateTime` | 是 | 测量/记录发生时间 |
 | 单据类型 | `type_enum` | `String` | 是 | 固定枚举 code，见 §4.1 |
+| 护理子单据种类 | `doc_kind` | `String` | 否 | 仅 `type_enum=NURSING_RECORD`；`NursingDocKindEnum` code，见 §4.6；体温单为空 |
 | 单号 | `bus_no` | `String` | 是 | 租户内唯一业务单号 |
 | 病床位置标识 | `location_id` | `Long` | 否 | **病床** `Location.id` |
 | 婴儿序号 | `baby_no` | `Integer` | 否 | 多胎；自然键比对时 null 视为 0 |
@@ -151,7 +153,8 @@ VitalSign（聚合根，主表）
 | 主表标识 | `vital_sign_id` | `Long` | 是 | FK → `dia_vital_sign.id` |
 | 术语体系 | `term_code` | `String` | 是 | `ter_code_system.name`（如 `vital_signs_code`） |
 | 字典项编码 | `item_code` | `String` | 是 | `ter_concept.code` |
-| 测量/观察值 | `item_value` | `String` | 是 | 文本存储 |
+| 测量/观察值 | `item_value` | `String` | 是 | 文本存储；护理整单 payload 行可为空串占位 |
+| 整单 JSON | `item_json` | `String` | 否 | 仅护理 `PAYLOAD` 行使用；体温单 EAV 行为空 |
 | 单位 | `units` | `String` | 否 | 计量单位 |
 | 明细备注 | `remark` | `String` | 否 | 行级备注（备用） |
 
@@ -210,6 +213,19 @@ VitalSign（聚合根，主表）
 
 - 单字段 `LocalDateTime`。
 - **不**限制同一 `recorded_at` 仅一条主表。
+
+### 4.6 护理子单据种类（`doc_kind`）
+
+持久化为 `String`，取值须为 `NursingDocKindEnum` 的 **code**（**不是**术语字典）。仅 `type_enum=NURSING_RECORD` 使用；体温单保持空。
+
+| code | 中文 | 说明 |
+|---|---|---|
+| `RECORD` | 护理记录单 | 默认；历史行回填 |
+| `ASSESSMENT` | 护理评估单 | 与记录分 UI；内容仍落明细 `item_json` |
+| `GLUCOSE` | 血糖监测表 | 一天一行；时段值落明细 `item_json`（IF `glucosePayload`） |
+| `DRAINAGE` | 引流管护理记录单 | 一天一行；管抬头 + 日观测落明细 `item_json`（IF `drainagePayload`） |
+
+写侧空白视为 `RECORD`；读侧按 `doc_kind` 过滤时空白条件表示不过滤（体温单查询勿传）。
 
 ---
 
@@ -421,30 +437,48 @@ Flyway 预置体系 `vital_signs_code`。**体温与其它体征同为明细行*
 
 ### 9.1.3 护士站护理记录 UI 字段映射（AS-IP-NUR-014）
 
-下列映射为护理记录 Tab 写库/读侧 pivot 的**领域事实落点**；应用层 `NursingRecordItemCodeConstants`（`zxplat-domain`）须与本表 code 一致。
+护理记录持久化为 **1 主表 : 1 明细**：明细占位 `term_code=nursing_record_payload` / `item_code=PAYLOAD`，观测列整包写入 `item_json`。  
+主表 `doc_kind` 区分 **护理记录单（RECORD）** 与 **护理评估单（ASSESSMENT）**（§4.6）。  
+**体温单仍为 EAV 多行明细，不使用 `item_json` / `doc_kind`。**  
+对外 IF：**禁止**透出 `*Json` 字符串——记录态解析为扁平 DTO；评估态解析为 `NursingAssessmentPayloadDto`。应用层负责序列化/反序列化。`conditionMeasure` / 评估「主要护理措施」可写主表 `remark`。
 
-| UI 字段 | 落库位置 | `term_code` / `item_code` / 列 |
-|---|---|---|
-| `temperature` | 明细 | `vital_signs_code` / `TEMP` |
-| `conditionMeasure` | 主表 | `remark` |
-| `nurseSignature` | 主表 | `recorder_id`（展示名由应用层关联 Practitioner） |
-| `pulse` | 明细 | `vital_signs_code` / `PULSE` |
-| `respiratory` | 明细 | `vital_signs_code` / `RESP` |
-| `heartRate` | 明细 | `vital_signs_code` / `HR` |
-| `oxygenSaturation` | 明细 | `vital_signs_code` / `SPO2` |
-| `consciousness` | 明细 | `vital_signs_code` / `CONSCIOUSNESS` |
-| `pupilLeft` / `pupilRight` | 明细 | `vital_signs_code` / `PUPIL_L` / `PUPIL_R` |
-| `oxygenMode` / `oxygenRate` / `oxygenFlow` | 明细 | `vital_signs_code` / `OXYGEN_MODE` / `OXYGEN_RATE` / `OXYGEN_FLOW` |
-| `intakeName` / `intakeAmount` / `intakeRoute` | 明细 | `vital_signs_code` / `INTAKE_NAME` / `INTAKE` / `INTAKE_ROUTE` |
-| `outputName` / `outputAmount` / `outputColorCharacter` | 明细 | `vital_signs_code` / `OUTPUT_NAME` / `OUTPUT` / `OUTPUT_CHARACTER` |
-| `skinStatus` | 明细 | `vital_signs_code` / `SKIN_STATUS` |
-| `tubeCare` | 明细 | `vital_signs_code` / `TUBE_CARE` |
-| `bloodPressure` | 明细 | 应用层拆为 `SBP`+`DBP`（如 `128/76`）；无法拆分整段写 `BP` |
+| UI 字段（RECORD） | 落库位置 |
+|---|---|
+| `temperature` / `pulse` / `respiratory` / `heartRate` / `oxygenSaturation` | 明细 `item_json` |
+| `consciousness` / `pupilLeft` / `pupilRight` | 明细 `item_json` |
+| `oxygenMode` / `oxygenRate` / `oxygenFlow` | 明细 `item_json` |
+| `intakeName` / `intakeAmount` / `intakeRoute` | 明细 `item_json` |
+| `outputName` / `outputAmount` / `outputColorCharacter` | 明细 `item_json` |
+| `skinStatus` / `tubeCare` / `bloodPressure` | 明细 `item_json` |
+| `conditionMeasure` | `item_json` + 主表 `remark` |
+| `nurseSignature` | 主表 `recorder_id`（展示名由应用层关联 Practitioner） |
+| 单据类型 | 主表 `doc_kind=RECORD` |
 
-**读侧编排（应用层，非本聚合表结构）**：
+| UI 字段（ASSESSMENT） | 落库位置 |
+|---|---|
+| 评估结构化字段（体征/勾选分区/护理措施等） | 明细 `item_json`（→ IF `assessmentPayload`） |
+| 评估人 | 主表 `recorder_id` |
+| 单据类型 | 主表 `doc_kind=ASSESSMENT` |
 
-- 列表/打印：`listHeadersByEncounterId` + `listDetailsByEncounterId`（`type_enum=NURSING_RECORD`）批量读后 pivot；`SBP`/`DBP`（或 `BP`）合并展示为 UI `bloodPressure`。
-- 记录时点：`recorded_at = recordDate + recordTime`（`LocalDateTime`）。
+| UI 字段（GLUCOSE） | 落库位置 |
+|---|---|
+| 日期 | 主表 `recorded_at`（日锚，时间固定 `00:00`） |
+| 空腹 / 早餐后2H / 午餐前 / 午餐后2H / 晚餐前 / 晚餐后2H / 睡前 | 明细 `item_json`（→ IF `glucosePayload`） |
+| 单据类型 | 主表 `doc_kind=GLUCOSE` |
+
+| UI 字段（DRAINAGE） | 落库位置 |
+|---|---|
+| 日期 | 主表 `recorded_at`（日锚，时间固定 `00:00`） |
+| 科室类型 / 引流管类型（含其他）/ 置管日期 / 拔管日期 / 是否闭式引流及日期 | 明细 `item_json` 扁平字段（→ IF `drainagePayload`；日行可冗余抬头，**非**嵌套 `tubeMeta` 对象） |
+| 引流量 ml / 颜色 / 性状 / 通畅 / 固定 / 敷料 | 明细 `item_json` 同载荷扁平字段（→ IF `drainagePayload`） |
+| 护士签名 | 主表 `recorder_id` |
+| 单据类型 | 主表 `doc_kind=DRAINAGE` |
+| 闭式引流「加收 50%」 | **仅勾选落库**；计费对接非本聚合目标 |
+
+**读侧编排（应用层）**：
+
+- 列表/打印：`listHeadersByEncounterId` + `listDetailsByEncounterId`（`type_enum=NURSING_RECORD` + `doc_kind`）后解析 `item_json` → 结构化 IF DTO（**禁止** API 透出 `*Json`）。打印默认 `doc_kind=RECORD`。
+- 记录时点：`recorded_at = recordDate + recordTime`（`LocalDateTime`）；血糖/引流管日行可用 `00:00`。
 - **不落库**：`reservedCol1`/`reservedCol2`（AS-IP-NUR-014 §1.4 非目标）。
 
 ### 9.1.2 入科入院体征映射（AS-IP-NUR-001/002）
@@ -467,6 +501,9 @@ Flyway 预置体系 `vital_signs_code`。**体温与其它体征同为明细行*
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2.2.2 | 2026-11-28 | §4.6/`§9.1.3` 增 `DRAINAGE` 引流管护理记录单（一天一行 + `drainagePayload` 抬头/日观测；闭式引流加收仅落库） |
+| v2.2.1 | 2026-11-27 | §4.6/`§9.1.3` 增 `GLUCOSE` 血糖监测表（一天一行 + `glucosePayload` 七时段） |
+| v2.2.0 | 2026-11-27 | 代码先行回写：主表 `doc_kind`（§4.6 RECORD/ASSESSMENT）；护理 `item_json` 1:1；IF 评估出参 `assessmentPayload`（禁 `*Json` 透出）；Flyway V100/V101 |
 | v2.1.0 | 2026-06-20 | 明细通用化：`term_code`/`item_code`/`item_value`/`remark`；体温下沉明细 TEMP；删主表 `temperature`（V97） |
 | v2.0.4 | 2026-06-19 | §9.1.3 护理记录 UI 字段映射；§1.3/§8.2 挂 AS-IP-NUR-014 |
 | v2.0.3 | 2026-06-19 | §6.2.7 补 `existsAtRecordedTime` |

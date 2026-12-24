@@ -10,7 +10,7 @@
 >
 > **覆盖声明**：完整契约以 **§2 IF-BAS-OTL-01～08、10、11** 为准（**IF-09/12 非目标**，见 §1.4.5）；维护端 CRUD 与临床侧「快捷数据源」对齐 **DM-CUS-012** 单表 + `template_source_enum` 统一。
 >
-> **编码**：AS-BAS-MST-017 · **版本**：v1.7 · **日期**：2026-10-13
+> **编码**：AS-BAS-MST-017 · **版本**：v1.9 · **日期**：2026-10-20
 
 ---
 
@@ -31,7 +31,7 @@
 | --- | --- |
 | **基础资料维护员 / 科室管理员** | 进入组套模板维护页 → 按种类 Tab 筛选 → 新建/编辑头与行 → 发布或停用 → 逻辑删除 |
 | **门诊/住院医生** | 开立医嘱页打开「组套」→ 切换 Tab → 预览结构（IF-08）→ 以 ids 调 **IF-DOR-11** `prepickedProductKeys` 拉目录 → 填充编辑区 → **仍走既有**暂存/签发 IF；选中行后「另存为医嘱模板」（**默认科室**，可选**个人**） |
-| **病区护士** | 划价/补费弹窗打开「组套」→ 预览结构（IF-08）→ 以 ids 调 **IF-IP-PRC-01** `prepickedProductKeys` → 填充划价表格 → **仍走** IF-IP-PRC-02/04 确认 |
+| **病区护士** | 划价/补费弹窗打开「组套」→ 预览结构（IF-08）→ 以 ids 调 **IF-IP-PRC-01** `prepickedProductKeys`（耗材服务端 FIFO **一种一行**，见 **AS-IP-NUR-005 BR-IP-PRC-038**）→ 填充划价表格 → **仍走** IF-IP-PRC-02/04 确认 |
 | **系统** | 组套表**不存单价**；IF-08 **不** enrich/查价；套用期定价与库位与正常开嘱/划价**共用** `ClinicalCatalogPriceResolvesupport（经 prepicked 目录 IF）；维护端固定 `MAINTAINED`；另存固定 `FROM_ADVICE`；**不写** `package_id` / `source_template_id` |
 
 ### 1.3 术语与口径约定
@@ -41,7 +41,7 @@
 | **组套模板** | 领域统一名；对应聚合 `OrderTemplate`（头 `cus_order_template` + 行 `cus_order_template_line`） |
 | **维护组套** | 产品名；`template_source_enum = MAINTAINED`；维护端 CRUD；医生站「组套」Tab 仅查此类 |
 | **医嘱模板** | 产品名；医生开嘱后另存；`template_source_enum = FROM_ADVICE`；**仅** GENERAL/TCM；医生站「医嘱模板」Tab |
-| **通用组套 / 中医组套 / 划价组套** | `template_kind_enum` = `GENERAL` / `TCM` / `PRICING`；划价组套**仅**维护端产生且**无** `FROM_ADVICE` |
+| **通用组套 / 中医组套 / 划价组套 / 申请单组套** | `template_kind_enum` = `GENERAL` / `TCM` / `PRICING` / `SERVICE_APPLY`；划价与申请单组套**仅**维护端产生且**无** `FROM_ADVICE`；申请单组套行允许诊疗+耗材（**BR-OTL-033**） |
 | **快捷方式（组套/模板/划价组套）** | IF-08 仅返回头行结构；前端以行 id 调 prepicked 目录 IF 补齐展示/价/库位，再与正常开嘱/划价**同一套**下游 IF 提交；**非**独立保存/签发/划价流程 |
 | **成组键** | 行上 `group_key`；GENERAL/TCM 套用后映射药品 `group_id`（**BR-OTL-APY-003**） |
 | **多归属合并** | 个人 → 科室 → 全院 → 协定处方顺序展示；同名头不自动去重（**BR-OTL-QRY-001**） |
@@ -97,6 +97,8 @@
 | **BR-OTL-029** | `template_source_enum` 必填 | 04、10 |
 | **BR-OTL-030** | `FROM_ADVICE` 禁止 PRICING kind | 07、10 |
 | **BR-OTL-031** | `template_source_enum` 创建后不可变更 | 04（更新头不含来源） |
+| **BR-OTL-032** | **申请单组套部位/样本选填**：`SERVICE_APPLY` 维护行上检查部位 / 检验样本 / 治疗部位均可空（`dosageText` 无 `DETAIL:` 亦可保存）；与开诊疗申请单 **AS-OP-DOR-003 · BR-REQ-005** / **AS-IP-DOR-003 · BR-IP-REQ-005** 同口径；套用后仍由下游申请单保存承接选填 | 05 |
+| **BR-OTL-033** | **申请单组套允许耗材**：`SERVICE_APPLY` 行允许 SERVICE / DEVICE、禁止 MEDICATION；保存须至少一条 SERVICE；整单类别（TEST/PROOF/TREATMENT）写在行 `groupKey`（诊疗与耗材同行）；套用时诊疗进申请单清单、耗材进 DeviceRequest 草稿（住院默认临时）；与 **BR-OTL-APY-005** 配套——组套已含耗材则签发不再二次带出 | 05 |
 | **BR-OTL-APY-001** | 仅 ACTIVE 可预览/快捷选用 | 08、11 |
 | **BR-OTL-APY-002** | 预览 scene/kind 须与当前入口/就诊一致 | 08、11 |
 | **BR-OTL-APY-003** | 同 `group_key` 多行在前端映射后须同一药品 `group_id`（**下游**开嘱 AS 承接） | —（非本 AS IF） |
@@ -124,7 +126,7 @@
 | IF-BAS-OTL-02 | 维护页：切换 Tab（通用/中医/划价）、绑定/场景/状态/关键字筛选、翻页 | 分页查询组套头列表（**默认**含 MAINTAINED 与 FROM_ADVICE） | 读 | BR-BAS-OTL-007、BR-OTL-QRY-002 | 无 | OrderTemplate | OrderTemplateQueryService · pageOrderTemplates |
 | IF-BAS-OTL-03 | 维护页：选中一行、点查看/编辑 | 加载组套头 + 全部有效行 + 目录展示 enrich | 读 | BR-OTL-007 | 无 | OrderTemplate + 目录定义 | OrderTemplateQueryService · getOrderTemplateWithLines |
 | IF-BAS-OTL-04 | 维护页：新建/保存头信息 | 创建或更新头（**固定 MAINTAINED**；**不含**来源变更） | 写 | BR-OTL-001～005、017、023、027、029、031、BR-BAS-OTL-001、008 | 新建 → DRAFT；更新头属性 | OrderTemplate | — |
-| IF-BAS-OTL-05 | 维护页：保存明细（增删改/全量对齐） | 维护行集合（支持套内排序、成组键、默认剂量/数量/单位等） | 写 | BR-OTL-008、012、018、026 | 行增删改；头状态不变 | OrderTemplateLine | — |
+| IF-BAS-OTL-05 | 维护页：保存明细（增删改/全量对齐） | 维护行集合（支持套内排序、成组键、默认剂量/数量/单位等；申请单部位/样本选填；申请单可含耗材） | 写 | BR-OTL-008、012、018、026、032、033 | 行增删改；头状态不变 | OrderTemplateLine | — |
 | IF-BAS-OTL-06 | 维护页：发布 / 停用 / 删除 | 头状态迁移或逻辑删除（级联软删行） | 写 | BR-OTL-006、007、021 | DRAFT→ACTIVE；→RETIRED；deleted=true | OrderTemplate | — |
 | IF-BAS-OTL-07 | 医生站：打开组套抽屉；切换「组套/医嘱模板」Tab；切换通用/中医；关键字 | 按就诊场景分段加载个人/科室/全院/协定处方候选头（分 `template_source_enum`；仅 ACTIVE） | 读 | BR-OTL-030、BR-OTL-QRY-001～002、BR-BAS-OTL-003、006 | 无 | OrderTemplate + Encounter | OrderTemplateQueryService · listOrderTemplatesByOwnerAndScene |
 | IF-BAS-OTL-08 | 医生站/护士站：选中组套后预览 | 加载头行结构（**不含** enrich/实时定价）；前端以定义 id 调 IF-DOR-11 `prepickedProductKeys` 补齐目录/价/库位 | 读 | BR-OTL-APY-001～002 | 无 | OrderTemplate | OrderTemplateQueryService · getOrderTemplateWithLines |
@@ -190,9 +192,9 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 头处于 DRAFT 或 ACTIVE；用户保存明细表格 |
-| **主路径步骤** | 校验头未删除且非 RETIRED → 对提交行集合做全量对齐（新增/更新/移除，软删策略）→ 逐行校验类型与引用、默认数量、成组键 → PRICING 拒绝药品行 |
-| **关键分支** | ACTIVE 头允许改行（**BR-OTL-018**）；引用停用定义禁止**新建**行 |
-| **失败分支** | 引用非法 → EX-BAS-OTL-203；PRICING 含药行 → EX-BAS-OTL-204 |
+| **主路径步骤** | 校验头未删除且非 RETIRED → 对提交行集合做全量对齐（新增/更新/移除，软删策略）→ 逐行校验类型与引用、默认数量、成组键 → PRICING 拒绝药品行；**SERVICE_APPLY** 允许 SERVICE/DEVICE、拒绝药品且须 ≥1 条 SERVICE（**BR-OTL-033**），行类别写 `groupKey`，诊疗行部位/样本写 `dosageText`（`DETAIL:` 前缀，可空，**BR-OTL-032**） |
+| **关键分支** | ACTIVE 头允许改行（**BR-OTL-018**）；引用停用定义禁止**新建**行；申请单组套部位/样本空选不拒绝 |
+| **失败分支** | 引用非法 → EX-BAS-OTL-203；PRICING/SERVICE_APPLY 含药行或申请单无诊疗行 → EX-BAS-OTL-204 |
 | **查询侧说明** | 写；行级事件 **OrderTemplateLineAdded/Updated/RemovedEvent** |
 
 ### IF-BAS-OTL-06 维护端发布 / 停用 / 删除
@@ -321,6 +323,9 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.10 | 2026-10-26 | §1.3 护士划价组套：指向 **AS-IP-NUR-005 BR-IP-PRC-038**（IF-IP-PRC-01 prepicked 耗材 FIFO 一种一行） |
+| v1.9 | 2026-10-20 | **BR-OTL-033**：申请单组套可维护耗材（SERVICE/DEVICE）；IF-05 保存须 ≥1 诊疗行；套用耗材进 DeviceRequest 草稿；对齐 **AS-SDD v1.11** / **DM-CUS-012 v1.4.6** |
+| v1.8 | 2026-10-19 | **BR-OTL-032**：申请单组套检查部位 / 检验样本 / 治疗部位均选填；维护端与开诊疗 **BR-REQ-005** 同口径；对齐 **AS-SDD v1.10** |
 | v1.7 | 2026-10-13 | **BR-OTL-APY-005**：通用/申请单组套套用后签发禁止二次带出绑定耗材；对齐 **AS-OP-DOR-003 · BR-ORD-038** |
 | v1.6 | 2026-06-18 | **`OrderTemplateBinding.AGREEMENT`（协定处方）**；IF-07/11 列表四段（`agreementList`）；**BR-OTL-QRY-001** / **BR-BAS-OTL-008** 扩展 |
 | v1.5 | 2026-06-17 | **IF-BAS-OTL-01**：维护页初始化增补 `tcmMethodCodeOptions`/`medicationRateOptions`（TCM Tab 行编辑；频次与 IF-DOR-18 同源） |

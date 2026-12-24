@@ -10,6 +10,7 @@ import com.zxplat.application.inpatient.nursestation.inpatientbilling.dto.NurseS
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.InpatientNurseStationCostDetailChargeRow;
+import com.zxplat.domain.administration.chargeitem.support.ChargeItemOffsetChainSupport;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.ChargeItemStatus;
@@ -129,6 +130,9 @@ public class NurseStationCostDetailReadAssembler {
                 // 医保等级：目录对照回填，费用明细/打印「医保等级」列同源
                 line.setChrgitmLv(product.getChrgitmLv());
                 line.setChrgitmLvText(product.getChrgitmLvText());
+                // 病案结算项：仅页面列/筛选；费用清单/明细单打印不输出本字段
+                line.setMrSettlementTypeCode(product.getMrSettlementTypeCode());
+                line.setMrSettlementTypeDisplay(product.getMrSettlementTypeCodeDictText());
             }
             line.setQuantityValue(charge.getQuantityValue());
             line.setQuantityUnit(charge.getQuantityUnit());
@@ -156,6 +160,10 @@ public class NurseStationCostDetailReadAssembler {
                 // 麻醉划价冲销行：generate_source 仍为 anesthesia-pricing，来源列覆盖为「麻醉冲销」
                 line.setGenerateSourceDisplay(
                     InpatientNurseStationConstants.COST_DETAIL_GENERATE_SOURCE_ANESTHESIA_OFFSET_DISPLAY);
+            } else if (this.isSurgeryPricingOffsetCharge(charge)) {
+                // 手术划价冲销行：generate_source 仍为 surgery-pricing，来源列覆盖为「手术冲销」
+                line.setGenerateSourceDisplay(
+                    InpatientNurseStationConstants.COST_DETAIL_GENERATE_SOURCE_SURGERY_OFFSET_DISPLAY);
             } else if (this.isNursePricingOffsetCharge(charge)) {
                 // 护士划价冲销行：generate_source 仍为 nurse-pricing，来源列覆盖为「护士冲销」
                 line.setGenerateSourceDisplay(
@@ -204,8 +212,9 @@ public class NurseStationCostDetailReadAssembler {
     /**
      * 判定麻醉划价冲销留痕行。
      *
-     * <p>{@code generate_source} 仍为 {@code anesthesia-pricing}；以退费态、{@code refund_id}
-     * 或数量/金额为负识别负向冲销行，供来源列展示「麻醉冲销」。</p>
+     * <p>{@code generate_source} 仍为 {@code anesthesia-pricing}；以退费态或数量/金额为负
+     * （{@link ChargeItemOffsetChainSupport#isOffsetChargeLine}）识别负向冲销行，供来源列展示「麻醉冲销」。
+     * 禁止仅凭 {@code refund_id}（反结再生正向亦有血缘）。</p>
      *
      * @param charge 收费明细
      * @return true 时来源展示覆盖为麻醉冲销
@@ -217,68 +226,80 @@ public class NurseStationCostDetailReadAssembler {
         if (!GenerateSource.ANESTHESIA_PRICING.getCode().equals(charge.getGenerateSourceEnum())) {
             return false;
         }
+        return this.isPricingOffsetShape(charge);
+    }
+
+    /**
+     * 判定手术划价冲销留痕行。
+     *
+     * <p>{@code generate_source} 仍为 {@code surgery-pricing}；以退费态或数量/金额为负
+     * （{@link ChargeItemOffsetChainSupport#isOffsetChargeLine}）识别负向冲销行，供来源列展示「手术冲销」。
+     * 禁止仅凭 {@code refund_id}（反结再生正向亦有血缘）。</p>
+     *
+     * @param charge 收费明细
+     * @return true 时来源展示覆盖为手术冲销
+     */
+    private boolean isSurgeryPricingOffsetCharge(ChargeItem charge) {
+        if (charge == null) {
+            return false;
+        }
+        if (!GenerateSource.SURGERY_PRICING.getCode().equals(charge.getGenerateSourceEnum())) {
+            return false;
+        }
+        return this.isPricingOffsetShape(charge);
+    }
+
+    /**
+     * 划价冲销负向行形态（退费态 / 数量或金额为负）。
+     *
+     * <p>{@code refund_id} 双义：反结再生正向亦有血缘 {@code refund_id} 但数量/金额为正，
+     * 禁止仅凭 {@code refund_id != null} 判冲销（DM-ADM-011 / BR-IP-CDT-018）。</p>
+     *
+     * @param charge 收费明细；非空
+     * @return true=冲销留痕形态
+     */
+    private boolean isPricingOffsetShape(ChargeItem charge) {
+        // 退费中/已退：来源列须覆盖为冲销文案
         if (ChargeItemStatus.REFUNDING.getCode().equals(charge.getStatusEnum())
             || ChargeItemStatus.REFUNDED.getCode().equals(charge.getStatusEnum())) {
             return true;
         }
-        if (charge.getRefundId() != null) {
-            return true;
-        }
-        BigDecimal quantityValue = charge.getQuantityValue();
-        if (quantityValue != null && quantityValue.signum() < 0) {
-            return true;
-        }
-        BigDecimal totalPrice = charge.getTotalPrice();
-        if (totalPrice != null && totalPrice.signum() < 0) {
-            return true;
-        }
-        return false;
+        // 数量或金额为负才是冲销留痕；再生正向不计入
+        return ChargeItemOffsetChainSupport.isOffsetChargeLine(charge);
     }
 
     /**
      * 判定医技划价冲销留痕行。
      *
-     * <p>{@code generate_source} 仍为 {@code medical-tech-pricing}；以退费态、{@code refund_id}
-     * 或数量/金额为负识别负向冲销行，供来源列展示「医技冲销」。</p>
+     * <p>{@code generate_source} 仍为 {@code medical-tech-pricing}；以退费态或数量/金额为负
+     * 识别负向冲销行，供来源列展示「医技冲销」。反结再生正向虽有 {@code refund_id} 不算冲销。</p>
      *
      * @param charge 收费明细
      * @return true 时来源展示覆盖为医技冲销
      */
     private boolean isMedicalTechPricingOffsetCharge(ChargeItem charge) {
+        // Gate：空行不覆盖来源
         if (charge == null) {
             return false;
         }
+        // Gate：非医技划价来源保持原枚举文案
         if (!GenerateSource.MEDICAL_TECH_PRICING.getCode().equals(charge.getGenerateSourceEnum())) {
             return false;
         }
-        if (ChargeItemStatus.REFUNDING.getCode().equals(charge.getStatusEnum())
-            || ChargeItemStatus.REFUNDED.getCode().equals(charge.getStatusEnum())) {
-            return true;
-        }
-        if (charge.getRefundId() != null) {
-            return true;
-        }
-        BigDecimal quantityValue = charge.getQuantityValue();
-        if (quantityValue != null && quantityValue.signum() < 0) {
-            return true;
-        }
-        BigDecimal totalPrice = charge.getTotalPrice();
-        if (totalPrice != null && totalPrice.signum() < 0) {
-            return true;
-        }
-        return false;
+        return this.isPricingOffsetShape(charge);
     }
 
     /**
      * 判定护士划价冲销留痕行（IF-IP-PRC-06 / BR-IP-CDT-018）。
      *
-     * <p>{@code generate_source} 仍为 {@code nurse-pricing}；以退费态、{@code refund_id}
-     * 或数量/金额为负识别负向冲销行，供来源列展示「护士冲销」。</p>
+     * <p>{@code generate_source} 仍为 {@code nurse-pricing}；以退费态或数量/金额为负
+     * 识别负向冲销行，供来源列展示「护士冲销」。反结再生正向虽有 {@code refund_id} 不算冲销。</p>
      *
      * @param charge 收费明细
      * @return true 时来源展示覆盖为护士冲销
      */
     private boolean isNursePricingOffsetCharge(ChargeItem charge) {
+        // Gate：空行不覆盖来源
         if (charge == null) {
             return false;
         }
@@ -286,23 +307,7 @@ public class NurseStationCostDetailReadAssembler {
         if (!GenerateSource.NURSE_PRICING.getCode().equals(charge.getGenerateSourceEnum())) {
             return false;
         }
-        if (ChargeItemStatus.REFUNDING.getCode().equals(charge.getStatusEnum())
-            || ChargeItemStatus.REFUNDED.getCode().equals(charge.getStatusEnum())) {
-            return true;
-        }
-        // 冲销行 refund_id 链回原正向行（BR-IP-PRC-024）
-        if (charge.getRefundId() != null) {
-            return true;
-        }
-        BigDecimal quantityValue = charge.getQuantityValue();
-        if (quantityValue != null && quantityValue.signum() < 0) {
-            return true;
-        }
-        BigDecimal totalPrice = charge.getTotalPrice();
-        if (totalPrice != null && totalPrice.signum() < 0) {
-            return true;
-        }
-        return false;
+        return this.isPricingOffsetShape(charge);
     }
 
     /**

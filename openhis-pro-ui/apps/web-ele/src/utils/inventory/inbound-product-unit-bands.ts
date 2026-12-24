@@ -11,6 +11,13 @@
  */
 
 import { decimalDiv, decimalMul } from '#/utils/format/decimal-util';
+import {
+  Decimal,
+  MONEY_CALC_DP,
+  scaleMoneyCalc,
+  scalePurchaseUnitPrice,
+  toMoneyDecimal,
+} from '#/utils/format/money-scale';
 
 export interface InboundProductUnitBand {
   bandKind?: string;
@@ -208,7 +215,32 @@ export function inboundPackageBandUnitPrice(bands: InboundProductUnitBand[]): nu
 }
 
 /**
+ * 计量带之间换算单价（精确中间量，不截断）：`priceTo = priceFrom * ratioTo / ratioFrom`。
+ * 禁止先截 6 位再乘回（否则 10/24→0.416667→×24=10.000008）。
+ */
+function convertInboundUnitPriceExactDecimal(
+  priceFrom: number,
+  fromKind: string,
+  toKind: string,
+  bands: InboundProductUnitBand[],
+): Decimal | undefined {
+  const fk = fromKind.trim().toUpperCase();
+  const tk = toKind.trim().toUpperCase();
+  if (!fk || !tk) return undefined;
+  const p = Number(priceFrom);
+  if (!Number.isFinite(p)) return undefined;
+  if (fk === tk) {
+    return toMoneyDecimal(p);
+  }
+  const rf = ratioOf(findInboundUnitBandByKind(bands, fk));
+  const rt = ratioOf(findInboundUnitBandByKind(bands, tk));
+  if (rf === undefined || rt === undefined) return undefined;
+  return toMoneyDecimal(p).mul(rt).div(rf);
+}
+
+/**
  * 计量带之间换算单价：`priceTo = priceFrom * ratioTo / ratioFrom`（与 {@link convertInboundQtyBetweenBandKinds} 对称）。
+ * 单步线性后一次收到计算刻度 6 位；单位切换请优先走包装锚 {@link applyInboundBandKindToRow}。
  */
 export function convertInboundUnitPriceBetweenBandKinds(
   priceFrom: number,
@@ -216,23 +248,82 @@ export function convertInboundUnitPriceBetweenBandKinds(
   toKind: string,
   bands: InboundProductUnitBand[],
 ): number | undefined {
-  const fk = fromKind.trim().toUpperCase();
-  const tk = toKind.trim().toUpperCase();
-  if (!fk || !tk) return undefined;
-  if (fk === tk) {
-    const p = Number(priceFrom);
-    return Number.isFinite(p) ? p : undefined;
-  }
-  const rf = ratioOf(findInboundUnitBandByKind(bands, fk));
-  const rt = ratioOf(findInboundUnitBandByKind(bands, tk));
-  if (rf === undefined || rt === undefined) return undefined;
-  const p = Number(priceFrom);
-  if (!Number.isFinite(p)) return undefined;
-  return decimalDiv(decimalMul(p, rt, 8), rf, 6);
+  const exact = convertInboundUnitPriceExactDecimal(priceFrom, fromKind, toKind, bands);
+  if (!exact) return undefined;
+  return exact.toDecimalPlaces(MONEY_CALC_DP, Decimal.ROUND_HALF_UP).toNumber();
 }
 
 /**
- * 进货行展示单价：优先目标带 `unitPrice`；其次 PACKAGE 锚换算；最后用 `legacyUnitPrice`。
+ * 将当前展示带单价升维写入 {@link InboundBandKindEditableRow.__packageUnitPrice}（包装锚）。
+ */
+export function syncInboundPackageUnitPriceAnchor(
+  row: InboundBandKindEditableRow,
+  fromBandKind?: string,
+): void {
+  const bands = row.unitBands ?? [];
+  const fromK = String(fromBandKind ?? row.selectedBandKind ?? '')
+    .trim()
+    .toUpperCase();
+  const p = Number(row.unitPrice);
+  if (!Number.isFinite(p)) return;
+  if (bands.length === 0 || !fromK || fromK === 'LEGACY') {
+    row.__packageUnitPrice = scaleMoneyCalc(p);
+    return;
+  }
+  const exact = convertInboundUnitPriceExactDecimal(p, fromK, 'PACKAGE', bands);
+  if (!exact) {
+    row.__packageUnitPrice = scaleMoneyCalc(p);
+    return;
+  }
+  // 锚保留足够中间位，提交/切带时再按维护刻度或计算刻度收口
+  row.__packageUnitPrice = Number(exact.toFixed(12));
+}
+
+/**
+ * 保存提交用单价：按当前带与 PACKAGE 倍率关系收口。
+ * 与包装同倍（盒/采购同码）→ 进价维护刻度（西药 2 / 中药 3）；否则由包装锚精确派生后再 6 位。
+ */
+export function resolvePersistInboundLineUnitPrice(args: {
+  unitPrice?: number;
+  selectedBandKind?: string;
+  unitBands?: InboundProductUnitBand[];
+  __packageUnitPrice?: number;
+  categoryCode?: unknown;
+}): number | undefined {
+  const p = Number(args.unitPrice);
+  if (!Number.isFinite(p)) return undefined;
+  const bands = args.unitBands ?? [];
+  const kind = String(args.selectedBandKind ?? 'LEGACY')
+    .trim()
+    .toUpperCase();
+  if (kind === 'LEGACY' || bands.length === 0) {
+    return scaleMoneyCalc(p);
+  }
+  const exactPkg = convertInboundUnitPriceExactDecimal(p, kind, 'PACKAGE', bands);
+  let pkg =
+    exactPkg !== undefined
+      ? Number(exactPkg.toFixed(12))
+      : Number(args.__packageUnitPrice);
+  if (!Number.isFinite(pkg)) {
+    pkg = p;
+  }
+  const rPkg = ratioOf(findInboundUnitBandByKind(bands, 'PACKAGE'));
+  const rCur = ratioOf(findInboundUnitBandByKind(bands, kind));
+  if (rPkg !== undefined && rCur !== undefined && rPkg === rCur) {
+    return scalePurchaseUnitPrice(pkg, args.categoryCode);
+  }
+  const forBand = convertInboundUnitPriceExactDecimal(pkg, 'PACKAGE', kind, bands);
+  if (forBand) {
+    return forBand.toDecimalPlaces(MONEY_CALC_DP, Decimal.ROUND_HALF_UP).toNumber();
+  }
+  return scaleMoneyCalc(p);
+}
+
+/**
+ * 进货/订货选品展示单价。
+ * 选品顶栏 `purchasePrice`（包装进价）优先作 PACKAGE 锚再换算到展示带，
+ * 避免槽价被后端误用售价两位舍入（如 0.396→0.40）后污染明细。
+ * 无顶栏进价时再回落槽价 / PACKAGE 槽价。
  */
 export function inboundResolveDisplayUnitPrice(args: {
   bands: InboundProductUnitBand[];
@@ -242,6 +333,15 @@ export function inboundResolveDisplayUnitPrice(args: {
   const target = String(args.displayBandKind ?? 'PURCHASE')
     .trim()
     .toUpperCase();
+  const leg = Number(args.legacyUnitPrice);
+  // 目录 PURCHASE 包装进价优先：与列表「进货价」同值，禁止先吃被压成两位的槽价
+  if (Number.isFinite(leg)) {
+    if (target && target !== 'LEGACY' && args.bands.length > 0) {
+      const converted = convertInboundUnitPriceBetweenBandKinds(leg, 'PACKAGE', target, args.bands);
+      if (converted !== undefined && Number.isFinite(converted)) return converted;
+    }
+    return leg;
+  }
   if (target && target !== 'LEGACY' && args.bands.length > 0) {
     const direct = parseInboundBandUnitPrice(findInboundUnitBandByKind(args.bands, target));
     if (direct !== undefined) return direct;
@@ -257,8 +357,7 @@ export function inboundResolveDisplayUnitPrice(args: {
     if (converted !== undefined && Number.isFinite(converted)) return converted;
   }
   if (pkgPrice !== undefined) return pkgPrice;
-  const leg = Number(args.legacyUnitPrice);
-  return Number.isFinite(leg) ? leg : undefined;
+  return undefined;
 }
 
 /**
@@ -281,6 +380,8 @@ export function warehouseNonInboundPackagePriceForDisplayBand(
 
 /**
  * 药库非入库行单价：优先目标带自身 `unitPrice`；其次 PACKAGE→展示带换算；最后用 `legacyUnitPrice`。
+ * 切换计量带（无包装进价入参）时用本方法；选品/详情包装进价入参请走
+ * {@link inboundResolveDisplayUnitPrice} 或 {@link applyWarehouseNonInboundBandKindToRow}。
  */
 export function warehouseNonInboundResolveDisplayUnitPrice(args: {
   bands: InboundProductUnitBand[];
@@ -303,7 +404,12 @@ export function warehouseNonInboundResolveDisplayUnitPrice(args: {
   return Number.isFinite(leg) ? leg : undefined;
 }
 
-/** 药库非入库：按计量带写入 unitCode 与展示单价（默认 STOCK 带）。 */
+/**
+ * 药库非入库：按计量带写入 unitCode 与展示单价（默认 STOCK 带）。
+ * 传入 `legacyUnitPrice` 时视为包装进价（选品 PURCHASE / 行持久化包装价），
+ * 经 {@link inboundResolveDisplayUnitPrice} 换算到展示带，避免槽价被售价两位舍入污染中药第三位。
+ * 不传 legacy 时按槽价/PACKAGE 槽价解析（计量带切换）。
+ */
 export function applyWarehouseNonInboundBandKindToRow(
   row: {
     price?: number;
@@ -325,11 +431,17 @@ export function applyWarehouseNonInboundBandKindToRow(
   if (code !== '') {
     row.unitCode = code;
   }
-  const unitPrice = warehouseNonInboundResolveDisplayUnitPrice({
-    bands: row.unitBands,
-    displayBandKind: k,
-    legacyUnitPrice,
-  });
+  const leg = Number(legacyUnitPrice);
+  const unitPrice = Number.isFinite(leg)
+    ? inboundResolveDisplayUnitPrice({
+        bands: row.unitBands,
+        displayBandKind: k,
+        legacyUnitPrice: leg,
+      })
+    : warehouseNonInboundResolveDisplayUnitPrice({
+        bands: row.unitBands,
+        displayBandKind: k,
+      });
   if (unitPrice !== undefined) {
     row.price = unitPrice;
   }
@@ -342,6 +454,13 @@ export interface InboundBandKindEditableRow {
   __prevBandKind?: string;
   purchaseUnit?: string;
   unitPrice?: number;
+  /**
+   * 包装单位进价会话锚。单位切换只从此派生展示价，避免拆零 6 位往返残差
+   *（10/24→0.416667→×24=10.000008）。
+   */
+  __packageUnitPrice?: number;
+  /** 药品分类码；提交包装同倍价时用于进价 2/3 位收口 */
+  categoryCode?: string;
 }
 
 export function applyInboundBandKindToRow(
@@ -361,19 +480,32 @@ export function applyInboundBandKindToRow(
   if (code !== '') {
     row.purchaseUnit = code;
   }
-  const unitPrice = row.unitPrice ?? 0;
   if (opts?.convertFromCurrentPrice) {
     const fromK = String(opts.fromBandKind ?? '')
       .trim()
       .toUpperCase();
     if (fromK && fromK !== k && fromK !== 'LEGACY') {
-      const converted = convertInboundUnitPriceBetweenBandKinds(unitPrice, fromK, k, row.unitBands);
-      if (converted !== undefined && Number.isFinite(converted)) {
-        row.unitPrice = converted;
-        return;
+      // 先用当前带精确升维刷新包装锚，再单向派生目标带（禁止截断拆零价乘回）
+      syncInboundPackageUnitPriceAnchor(row, fromK);
+      const pkg = Number(row.__packageUnitPrice);
+      if (Number.isFinite(pkg)) {
+        const converted = convertInboundUnitPriceBetweenBandKinds(pkg, 'PACKAGE', k, row.unitBands);
+        if (converted !== undefined && Number.isFinite(converted)) {
+          row.unitPrice = converted;
+          return;
+        }
       }
     }
   }
+  const pkgAnchor = Number(row.__packageUnitPrice);
+  if (Number.isFinite(pkgAnchor)) {
+    const fromPkg = convertInboundUnitPriceBetweenBandKinds(pkgAnchor, 'PACKAGE', k, row.unitBands);
+    if (fromPkg !== undefined && Number.isFinite(fromPkg)) {
+      row.unitPrice = fromPkg;
+      return;
+    }
+  }
+  const unitPrice = row.unitPrice ?? 0;
   const resolved = inboundResolveDisplayUnitPrice({
     bands: row.unitBands,
     displayBandKind: k,
@@ -382,6 +514,48 @@ export function applyInboundBandKindToRow(
   if (resolved !== undefined) {
     row.unitPrice = resolved;
   }
+  if (row.__packageUnitPrice === undefined || !Number.isFinite(Number(row.__packageUnitPrice))) {
+    syncInboundPackageUnitPriceAnchor(row, k);
+  }
+}
+
+/**
+ * 切带换算后若目标带数量非整，强制改到 SPLIT；最小单位小数原样保留。
+ * 药库/药房/科室单据操作切单位共用。
+ *
+ * @param bands 产品单位槽
+ * @param fromKind 原计量带
+ * @param toKind 目标计量带
+ * @param qtyFrom 原带数量（可先取绝对值再还原符号）
+ * @returns 最终 bandKind + 展示数量；无法换算时 undefined
+ */
+export function resolveWarehouseOpBandAfterConvert(
+  bands: InboundProductUnitBand[],
+  fromKind: string,
+  toKind: string,
+  qtyFrom: number,
+): { bandKind: string; displayQty: number } | undefined {
+  const fk = String(fromKind ?? '')
+    .trim()
+    .toUpperCase();
+  const tk = String(toKind ?? '')
+    .trim()
+    .toUpperCase();
+  if (!fk || !tk || fk === tk) return undefined;
+  const nq = convertInboundQtyBetweenBandKinds(qtyFrom, fk, tk, bands);
+  if (nq === undefined) return undefined;
+  // 包装/库存带出现小数 → 最小单位；最小单位小数不取整
+  if (
+    !isWholeWarehouseOpDisplayQty(nq) &&
+    tk !== 'SPLIT' &&
+    findInboundUnitBandByKind(bands, 'SPLIT')
+  ) {
+    const splitQty = convertInboundQtyBetweenBandKinds(qtyFrom, fk, 'SPLIT', bands);
+    if (splitQty !== undefined) {
+      return { bandKind: 'SPLIT', displayQty: splitQty };
+    }
+  }
+  return { bandKind: tk, displayQty: nq };
 }
 
 /** 明细表单位带切换：数量/单价按带换算（进货单、订货单等同构页面共用） */
@@ -393,7 +567,7 @@ export function handleInventoryUnitBandChanged(
     onAfterChanged?: () => void;
   },
 ): void {
-  const newK = String(row.selectedBandKind ?? '')
+  let newK = String(row.selectedBandKind ?? '')
     .trim()
     .toUpperCase();
   const oldK = String(row.__prevBandKind ?? '')
@@ -401,9 +575,11 @@ export function handleInventoryUnitBandChanged(
     .toUpperCase();
   const bands = row.unitBands ?? [];
   if (oldK && newK && oldK !== newK && oldK !== 'LEGACY' && newK !== 'LEGACY' && bands.length > 0) {
-    const nq = convertInboundQtyBetweenBandKinds(args.getQty(), oldK, newK, bands);
-    if (nq !== undefined) {
-      args.setQty(nq);
+    const resolved = resolveWarehouseOpBandAfterConvert(bands, oldK, newK, args.getQty());
+    if (resolved) {
+      newK = resolved.bandKind;
+      row.selectedBandKind = resolved.bandKind;
+      args.setQty(resolved.displayQty);
     }
   }
   applyInboundBandKindToRow(row, newK, {
@@ -786,7 +962,98 @@ export function inboundUnitBandNameByKind(
 }
 
 /**
- * 药库界面展示：后端按 **SPLIT** 持久化的数量 → 展示计量带数量（默认可编辑 STOCK；同码多带冲突时用 PACKAGE）。
+ * 库房操作展示量是否为整单位（允许浮点误差）。
+ * 包装/库存带非整 → 应改到最小单位；**最小单位允许小数**（如饮片克），不得据此再取整。
+ *
+ * @param qty 已换算到目标计量带的展示数量
+ * @returns true 表示当前带上为整数量
+ */
+export function isWholeWarehouseOpDisplayQty(qty: number): boolean {
+  if (!Number.isFinite(qty)) return false;
+  return Math.abs(qty - Math.round(qty)) < 1e-6;
+}
+
+/**
+ * 库房选品/操作回填：拆零账面 → 操作计量带 + 展示数量 + 单位文案。
+ * 默认 STOCK/PACKAGE；换算后数量非整时改用 **SPLIT（最小单位）** 与拆零数量
+ * （例：1 盒=8 支、账面 6 支 →「6 支」而非「0.75 盒」）。
+ * 若最小单位量本身仍为小数（如 1.5 克），**原样保留**，禁止自动取整。
+ *
+ * @param splitQty 后端拆零（最小单位）账面量
+ * @param bands 产品单位槽
+ * @param legacyStockRatio 无 unitBands 时的包装倍数回退
+ * @returns 操作计量带、展示数量、单位码与单位名
+ */
+export function resolveWarehouseOpQtyUnitFromSplit(
+  splitQty: number,
+  bands: InboundProductUnitBand[],
+  legacyStockRatio?: null | number | string,
+): {
+  bandKind: string;
+  displayQty: number;
+  unitCode: string;
+  unitName: string;
+} {
+  const q = Number(splitQty);
+  const safeSplit = Number.isFinite(q) ? q : 0;
+
+  // 无计量带：仅有 legacy 倍数时，非整包装同样回落到拆零量本身
+  if (bands.length === 0) {
+    const ratio = Number(legacyStockRatio);
+    if (Number.isFinite(ratio) && ratio > 0) {
+      const packageDisplayQty = decimalDiv(safeSplit, ratio, 6);
+      if (!isWholeWarehouseOpDisplayQty(packageDisplayQty) && ratio !== 1) {
+        return { bandKind: 'LEGACY', displayQty: safeSplit, unitCode: '', unitName: '' };
+      }
+      return { bandKind: 'LEGACY', displayQty: packageDisplayQty, unitCode: '', unitName: '' };
+    }
+    return { bandKind: 'LEGACY', displayQty: safeSplit, unitCode: '', unitName: '' };
+  }
+
+  const preferredKind = resolveWarehouseNonInboundSplitDisplayBandKind(bands);
+  const preferredBand = findInboundUnitBandByKind(bands, preferredKind);
+  let displayQty = safeSplit;
+  if (preferredBand && ratioOf(preferredBand)) {
+    const converted = convertInboundQtyBetweenBandKinds(safeSplit, 'SPLIT', preferredKind, bands);
+    if (converted !== undefined && Number.isFinite(converted)) {
+      displayQty = converted;
+    }
+  } else {
+    const ratio = Number(legacyStockRatio);
+    if (Number.isFinite(ratio) && ratio > 0) {
+      displayQty = decimalDiv(safeSplit, ratio, 6);
+    }
+  }
+
+  const splitBand = findInboundUnitBandByKind(bands, 'SPLIT');
+  // 包装/库存带展示出现小数 → 改最小单位，避免库房操作行四舍五入成整盒失真
+  if (
+    !isWholeWarehouseOpDisplayQty(displayQty) &&
+    preferredKind !== 'SPLIT' &&
+    splitBand &&
+    ratioOf(splitBand)
+  ) {
+    return {
+      bandKind: coerceBandKindToSelectOption(bands, 'SPLIT'),
+      displayQty: safeSplit,
+      unitCode: String(splitBand.unitCode ?? '').trim(),
+      unitName: String(splitBand.unitName ?? '').trim(),
+    };
+  }
+
+  const unitName =
+    String(preferredBand?.unitName ?? '').trim() || warehouseNonInboundStockUnitLabel(bands);
+  return {
+    bandKind: preferredKind,
+    displayQty,
+    unitCode: String(preferredBand?.unitCode ?? '').trim(),
+    unitName,
+  };
+}
+
+/**
+ * 药库界面展示：后端按 **SPLIT** 持久化的数量 → 操作展示数量。
+ * 与 {@link resolveWarehouseOpQtyUnitFromSplit} 同口径：不满整包装时返回最小单位数量。
  * 无 unitBands 时 legacy 倍数优先 **packageUnitRatio**（对齐 AS-INV-WHS-004）。
  */
 export function warehouseNonInboundDisplayQtyFromSplit(
@@ -794,21 +1061,7 @@ export function warehouseNonInboundDisplayQtyFromSplit(
   bands: InboundProductUnitBand[],
   legacyStockRatio?: null | number | string,
 ): number {
-  const q = Number(splitQty);
-  if (!Number.isFinite(q)) return 0;
-  if (bands.length > 0) {
-    const displayKind = resolveWarehouseNonInboundSplitDisplayBandKind(bands);
-    const displayBand = findInboundUnitBandByKind(bands, displayKind);
-    if (displayBand && ratioOf(displayBand)) {
-      const converted = convertInboundQtyBetweenBandKinds(q, 'SPLIT', displayKind, bands);
-      if (converted !== undefined && Number.isFinite(converted)) return converted;
-    }
-  }
-  const ratio = Number(legacyStockRatio);
-  if (Number.isFinite(ratio) && ratio > 0) {
-    return decimalDiv(q, ratio, 6);
-  }
-  return q;
+  return resolveWarehouseOpQtyUnitFromSplit(splitQty, bands, legacyStockRatio).displayQty;
 }
 
 /** 药库 STOCK 单位展示名：优先 STOCK 带，其次 PACKAGE 带，最后 legacy 文案。 */

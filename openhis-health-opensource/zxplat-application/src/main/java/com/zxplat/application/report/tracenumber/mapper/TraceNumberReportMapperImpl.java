@@ -143,6 +143,7 @@ public class TraceNumberReportMapperImpl implements TraceNumberReportMapper {
         dto.setFlowCategoryEnum(model.getRecordCategoryEnum());
         dto.setFlowDirectionEnum(model.getRecordDirectionEnum());
         dto.setLocationId(model.getLocationId());
+        dto.setLocationStoreId(model.getLocationStoreId());
         dto.setQuantity(model.getQuantity());
         dto.setUnitCode(model.getUnitCode());
         dto.setOperationType(model.getOperationType());

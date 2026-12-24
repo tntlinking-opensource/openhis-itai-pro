@@ -53,11 +53,15 @@ import com.zxplat.application.inpatient.doctorstation.surgeryanesth.response.Sig
 import com.zxplat.application.inpatient.doctorstation.surgeryanesth.response.ToggleAnesthesiaNestResponse;
 import com.zxplat.application.inpatient.doctorstation.surgeryanesth.response.WithdrawAnesthesiaApplyFormResponse;
 import com.zxplat.application.inpatient.doctorstation.surgeryanesth.response.WithdrawSurgeryApplyFormResponse;
+import com.zxplat.application.inpatient.doctorstation.surgeryanesth.support.AnesthesiaApplyLifecycleOrchestrationSupport;
+import com.zxplat.application.inpatient.doctorstation.surgeryanesth.support.CirculatingNurseOptionSupport;
 import com.zxplat.application.inpatient.doctorstation.surgeryanesth.support.SurgeryAnesthAnesthetistOptionSupport;
+import com.zxplat.application.inpatient.doctorstation.surgeryanesth.support.SurgeryApplyDoctorRevokeDownstreamGate;
 import com.zxplat.application.shared.advice.ServiceApplyFormOrchestrationSupport;
 import com.zxplat.application.shared.advice.ServiceRequestDetailListAssembler;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.shared.option.FrequencyOptionLoader;
+import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientEncounterContextQueryModel;
@@ -77,6 +81,7 @@ import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestD
 import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestQueryService;
 import com.zxplat.domain.share.constants.ClinicalProcedureConstants;
 import com.zxplat.domain.share.constants.DoctorStationAdviceConstants;
+import com.zxplat.domain.share.constants.EntrustTypeConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
@@ -94,7 +99,6 @@ import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.domain.workflow.activitydefinition.entity.ActivityDefinition;
 import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
 import com.zxplat.domain.workflow.servicerequest.command.CreateServiceRequestDraftCommand;
-import com.zxplat.domain.workflow.servicerequest.command.ModifyServiceRequestDraftCommand;
 import com.zxplat.domain.workflow.servicerequest.command.RemoveServiceRequestDraftCommand;
 import com.zxplat.domain.workflow.servicerequest.command.SignServiceRequestCommand;
 import com.zxplat.domain.workflow.servicerequest.command.WithdrawSignedServiceRequestCommand;
@@ -108,10 +112,13 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -162,14 +169,22 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     private final PractitionerQueryService practitionerQueryService;
     /** 当前操作人（practitioner）。 */
     private final CurrentPractitionerResolver currentPractitionerResolver;
+    /** 会话登录科室（麻醉开药 org_id / 取药模板键）。 */
+    private final CurrentManagedOrganizationIdsResolver managedOrganizationIdsResolver;
     /** AR 号领取。 */
     private final ServiceApplyFormOrchestrationSupport serviceApplyFormOrchestrationSupport;
     /** 明细批量装配。 */
     private final ServiceRequestDetailListAssembler serviceRequestDetailListAssembler;
     /** 频次下拉（与医嘱开立同源）。 */
     private final FrequencyOptionLoader frequencyOptionLoader;
-    /** 麻醉医师下拉（麻醉室 ROLE_DOCTOR 出诊岗）。 */
+    /** 麻醉医师下拉（ROLE_ANESTHETIST ∪ 住院出诊 ROLE_DOCTOR，排除 admin）。 */
     private final SurgeryAnesthAnesthetistOptionSupport surgeryAnesthAnesthetistOptionSupport;
+    /** 巡回护士下拉（ROLE_CIRCULATING_NURSE，排除 admin）。 */
+    private final CirculatingNurseOptionSupport circulatingNurseOptionSupport;
+    /** 麻醉签发后自动校执发药汇总 / 撤回前逆流。 */
+    private final AnesthesiaApplyLifecycleOrchestrationSupport anesthesiaApplyLifecycleOrchestrationSupport;
+    /** 医生撤回/删除手术前下游门控（麻醉已开立 / 手术室已校执）。 */
+    private final SurgeryApplyDoctorRevokeDownstreamGate surgeryApplyDoctorRevokeDownstreamGate;
     /** DTO/Command 映射。 */
     private final InpatientDoctorStationSurgeryAnesthMapper inpatientDoctorStationSurgeryAnesthMapper;
 
@@ -205,8 +220,10 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
         // 单次剂量单位：术语 dose_unit；麻醉不换算总量，前端可按名称/码检索改选
         response.setDoseUnitOptions(codeSystemQueryService.getOptionListByCodeSystemName(
             TerminologyCodeSystemNameConstants.DOSE_UNIT));
-        // Pre/Asm：麻醉医师=配置科室（如麻醉室）上激活医师出诊岗，与用户管理出诊科室同口径
+        // Pre/Asm：麻醉医师=ROLE_ANESTHETIST ∪ 住院出诊 ROLE_DOCTOR；排除平台 admin / ROLE_ADMIN
         response.setAnesthetistOptions(surgeryAnesthAnesthetistOptionSupport.loadAnesthetistOptions());
+        // Pre/Asm：巡回护士=激活 ROLE_CIRCULATING_NURSE；病案首页手术行同池
+        response.setCirculatingNurseOptions(circulatingNurseOptionSupport.loadCirculatingNurseOptions());
         // Asm：返回 Response
         return response;
     }
@@ -227,7 +244,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             encounterId, ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE);
         // Pre：批量 enrich 开立人与术式/AD 展示名
         EnrichBundle bundle = buildListEnrichBundle(rows);
-        // Asm：按 AR 分组头 DTO；嵌套麻醉号优先行字段，空则 basedOn 反查（toggle 嵌套路径）
+        // Asm：按 AR 分组头 DTO；麻醉关联号取行上 nestedAnesthesiaPrescriptionNo（由麻醉侧回写）
         ListSurgeryApplyFormsResponse response = new ListSurgeryApplyFormsResponse();
         List<SurgeryApplyFormHeaderDto> headers = inpatientDoctorStationSurgeryAnesthMapper.toSurgeryFormHeaders(
             rows,
@@ -246,6 +263,8 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             header.setNestedAnesthesiaPrescriptionNo(
                 resolveNestedAnesthesiaPrescriptionNo(formRows, encounterId));
         }
+        // Asm：并入手术嘱托，供麻醉「关联手术」下拉（手术 Tab 前端按 sourceKind 过滤）
+        headers.addAll(this.buildSurgeryEntrustFormHeaders(encounterId, bundle.requesterNameById));
         response.setForms(headers);
         return response;
     }
@@ -287,6 +306,8 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             detail.getHeader().setNestedAnesthesiaPrescriptionNo(
                 resolveNestedAnesthesiaPrescriptionNo(rows, encounterId));
         }
+        // Cmd：嵌套 AA 已删尽时清手术行孤儿指针，避免打开手术反复报「申请单不存在」
+        this.healOrphanNestedAnesthesiaOnSurgeryDetail(encounterId, rows, detail);
         return detail;
     }
 
@@ -446,12 +467,21 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     /**
      * IF-IP-SUR-06：保存手术申请单。
      *
+     * <p>横表可落麻醉方法/麻醉医师；不从手术侧嵌套生成麻醉。
+     * 编辑重存时保留既有 {@code nestedAnesthesiaPrescriptionNo}（由麻醉侧回写），避免打断麻醉→手术关联。</p>
+     *
      * @param request 行与横表
      * @return 新 AR 号与行 id
      */
     public SaveSurgeryApplyFormResponse saveSurgeryApplyForm(SaveSurgeryApplyFormRequest request) {
         // Gate：行级校验
         validateSurgerySaveGate(request);
+        // Gate：手术侧禁止再嵌套生成麻醉（仅麻醉→手术单向关联）
+        if (Boolean.TRUE.equals(request.getNestAnesthesia())) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                SurgeryAnesthApplyConstants.MSG_SURGERY_NEST_ANESTHESIA_DEPRECATED);
+        }
         Long operatorId = requireOperatorId();
         // Pre：就诊门控
         InpatientEncounterContextQueryModel context =
@@ -462,34 +492,17 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
         applyProcedureDefaultRate(request.getLines());
         // Pre：术式 PD 须 ACTIVE（术式不再要求 PD↔AD 对码；开立不加收行）
         validateSurgeryLinesPre(request.getLines());
-        // 勾选需要麻醉：一次带齐麻醉明细，保存时生成完整麻醉申请（非空壳）
-        boolean nestAnesthesia = Boolean.TRUE.equals(request.getNestAnesthesia());
-        List<AnesthesiaApplyFormLineRequest> nestAnesthesiaLines = request.getAnesthesiaLines();
-        if (nestAnesthesia) {
-            // Gate：嵌套麻醉须指定麻醉医师（与独立麻醉申请同口径）
-            assertAnesthetistRequired(request.getPlanned());
-            // Gate：嵌套麻醉须至少一行可开立项目（仅麻醉项目/麻醉药品）
-            if (nestAnesthesiaLines == null || nestAnesthesiaLines.isEmpty()) {
-                throw new BusinessException(
-                    ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
-                    SurgeryAnesthApplyConstants.MSG_LINES_REQUIRED);
-            }
-            for (AnesthesiaApplyFormLineRequest line : nestAnesthesiaLines) {
-                validateAnesthesiaLineGate(line);
-            }
-            loadAndValidateActivities(collectActivityIdsFromAnesthesiaLines(nestAnesthesiaLines));
-        }
-        // 编辑时解析旧嵌套麻醉 AR，供删旧草稿或取消嵌套
-        String previousNestedAnesthesiaPrescriptionNo = null;
+        // 编辑时保留麻醉侧已回写的关联 AA 号，重存手术不得清掉或删麻醉
+        String preservedNestedAnesthesiaPrescriptionNo = null;
         if (isNotEmpty(request.getPreviousPrescriptionNo())) {
             List<ServiceRequestListModel> previousSurgeryRows = filterFormRowsByPrescription(
                 request.getEncounterId(),
                 request.getPreviousPrescriptionNo().trim(),
                 ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE);
-            previousNestedAnesthesiaPrescriptionNo =
+            preservedNestedAnesthesiaPrescriptionNo =
                 resolveNestedAnesthesiaPrescriptionNo(previousSurgeryRows, request.getEncounterId());
         }
-        // Cmd：删旧手术草稿
+        // Cmd：删旧手术草稿（不含麻醉；麻醉生命周期独立）
         if (isNotEmpty(request.getPreviousPrescriptionNo())) {
             removePreviousDraftApplyForm(
                 request.getEncounterId(),
@@ -497,32 +510,22 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                 ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE,
                 operatorId);
         }
-        // 取消嵌套或重填嵌套：先软删旧麻醉草稿
-        if (isNotEmpty(previousNestedAnesthesiaPrescriptionNo)) {
-            removePreviousDraftApplyForm(
-                request.getEncounterId(),
-                previousNestedAnesthesiaPrescriptionNo.trim(),
-                ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA,
-                operatorId);
-        }
-        String nestedAnesthesiaPrescriptionNo = null;
-        if (nestAnesthesia) {
-            // 嵌套麻醉领 AA 号（与独立麻醉申请同序列）
-            nestedAnesthesiaPrescriptionNo =
-                serviceApplyFormOrchestrationSupport.allocateAnesthesiaApplicationPrescriptionNo();
-        }
         // Pre/Cmd：领取手术 AR；先落术式，再落术前嘱托（basedOn 术式）；麻醉平级不写 basedOn
         String prescriptionNo = serviceApplyFormOrchestrationSupport.allocateArPrescriptionNo();
         List<Long> serviceRequestIds = new ArrayList<>();
         Map<Integer, Long> procedureSrIdBySortNumber = new HashMap<>();
-        // 创建术式行：activity_id=0 + procedure_definition_id
+        // 创建术式行：activity_id=0 + procedure_definition_id；保留既有麻醉关联指针
         for (SurgeryApplyFormLineRequest line : request.getLines()) {
             if (!SurgeryAnesthApplyConstants.LINE_KIND_PROCEDURE.equals(trimToEmpty(line.getLineKindCode()))) {
                 continue;
             }
             CreateServiceRequestDraftCommand.CreateServiceRequestDraftItemCommand item =
                 inpatientDoctorStationSurgeryAnesthMapper.toCreateDraftItem(
-                    line, context, prescriptionNo, request.getPlanned(), nestedAnesthesiaPrescriptionNo);
+                    line,
+                    context,
+                    prescriptionNo,
+                    request.getPlanned(),
+                    preservedNestedAnesthesiaPrescriptionNo);
             Long createdId = createOneDraft(operatorId, item);
             serviceRequestIds.add(createdId);
             if (line.getSortNumber() != null) {
@@ -541,47 +544,18 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                     GeneralSharedConstants.ENTRUST_ACTIVITY_NAME);
             }
             Long parentSrId = resolveEntrustParentProcedureSrId(line, procedureSrIdBySortNumber);
-            String rateCode = trimToNull(line.getRateCode());
-            if (rateCode == null) {
-                rateCode = resolveImmediateRateCode();
-            }
+            // Pre：嘱托频次随长临——临时默认立即、长期默认每日一次；禁长期落「立即」
+            String rateCode = resolveEntrustRateCode(line.getTherapyEnum(), line.getRateCode());
             CreateServiceRequestDraftCommand.CreateServiceRequestDraftItemCommand entrustItem =
                 inpatientDoctorStationSurgeryAnesthMapper.toEntrustCreateDraftItem(
                     line, context, entrustActivityId, parentSrId, rateCode);
             serviceRequestIds.add(createOneDraft(operatorId, entrustItem));
         }
-        // 嵌套开启：按明细生成完整麻醉申请（麻醉项目 SR + 药品 MR；平级无 basedOn）
-        if (nestAnesthesia
-            && nestedAnesthesiaPrescriptionNo != null
-            && nestAnesthesiaLines != null
-            && !nestAnesthesiaLines.isEmpty()) {
-            for (AnesthesiaApplyFormLineRequest line : nestAnesthesiaLines) {
-                // 药品行走 MR，不在此建麻醉项目 SR
-                if (SurgeryAnesthApplyConstants.LINE_KIND_MEDICATION.equals(trimToEmpty(line.getLineKindCode()))) {
-                    continue;
-                }
-                CreateServiceRequestDraftCommand.CreateServiceRequestDraftItemCommand item =
-                    inpatientDoctorStationSurgeryAnesthMapper.toAnesthesiaCreateDraftItem(
-                        line,
-                        context,
-                        nestedAnesthesiaPrescriptionNo,
-                        request.getPlanned());
-                serviceRequestIds.add(createOneDraft(operatorId, item));
-            }
-            for (AnesthesiaApplyFormLineRequest line : nestAnesthesiaLines) {
-                // 非药品行已在上一段落库
-                if (!SurgeryAnesthApplyConstants.LINE_KIND_MEDICATION.equals(trimToEmpty(line.getLineKindCode()))) {
-                    continue;
-                }
-                createAnesthesiaMedicationDraft(operatorId, context, line, nestedAnesthesiaPrescriptionNo);
-            }
-            // 嵌套仅开药：药品已写 AA 单号，不落空壳 SR（列表/详情/签发按 AA 前缀聚合）
-        }
-        // Asm：回写手术 AR、已建术式行 id、可选嵌套麻醉 AR
+        // Asm：回写手术 AR、已建术式行 id；nested 号仅回显既有关联（不由本 IF 新建）
         SaveSurgeryApplyFormResponse response = new SaveSurgeryApplyFormResponse();
         response.setPrescriptionNo(prescriptionNo);
         response.setServiceRequestIds(serviceRequestIds);
-        response.setNestedAnesthesiaPrescriptionNo(nestedAnesthesiaPrescriptionNo);
+        response.setNestedAnesthesiaPrescriptionNo(preservedNestedAnesthesiaPrescriptionNo);
         return response;
     }
 
@@ -601,7 +575,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             prescriptionNo = request.getPrescriptionNo();
             signCode = request.getSignCode();
         }
-        // Pre/Cmd/Asm：整单 DRAFT 签发，并连带嵌套麻醉 SR+同 AR 药品（见 signApplyForm）
+        // Pre/Cmd/Asm：整单 DRAFT 签发（含术前嘱托）；麻醉独立签发，不再连带
         return signApplyForm(
             encounterId,
             prescriptionNo,
@@ -623,7 +597,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             encounterId = request.getEncounterId();
             prescriptionNo = request.getPrescriptionNo();
         }
-        // Pre/Cmd：整单 ACTIVE 撤回，并连带嵌套麻醉 SR+同 AR 药品签退
+        // Pre/Cmd：整单 ACTIVE 撤回（含术前嘱托）；麻醉独立撤回，不再连带
         List<Long> withdrawnIds = withdrawApplyForm(
             encounterId,
             prescriptionNo,
@@ -636,10 +610,12 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
-     * IF-IP-SUR-16：删除手术申请单（仅草稿；一并清理嵌套麻醉草稿）。
+     * IF-IP-SUR-16：删除手术申请单（仅草稿；级联软删挂靠术前嘱托；不级联麻醉）。
+     *
+     * <p>术前嘱托须先于术式软删，否则 basedOn 孤儿会漏进医生站医嘱 Tab。</p>
      *
      * @param request 就诊与手术 AR 号
-     * @return 已删除行 id
+     * @return 已删除行 id（含术前嘱托与术式）
      */
     public DeleteSurgeryApplyFormResponse deleteSurgeryApplyForm(DeleteSurgeryApplyFormRequest request) {
         Long encounterId = null;
@@ -662,24 +638,19 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                 ErrorCodeConstants.SERVICE_REQUEST_NOT_FOUND,
                 SurgeryAnesthApplyConstants.MSG_APPLY_FORM_NOT_FOUND);
         }
+        // Gate：BR-IP-SUR-REVOKE-001——麻醉已开立或手术室已校执则拒删（须先撤麻/取消执行）
+        this.surgeryApplyDoctorRevokeDownstreamGate.assertSurgeryRowsRevokeOrDeleteAllowed(
+            encounterId, surgeryRows);
         // Pre：手术行须全部 DRAFT，已签发须先撤回
         assertAllDraftForDelete(surgeryRows);
         List<Long> deletedIds = new ArrayList<>();
-        // Cmd：先清嵌套麻醉（ACTIVE 先撤回再软删，与取消勾选同构）
-        String nestedAnesthNo = resolveNestedAnesthesiaPrescriptionNo(surgeryRows, encounterId);
-        List<ServiceRequestListModel> anesthRows = findLinkedAnesthesiaRows(encounterId, surgeryRows, nestedAnesthNo);
-        for (ServiceRequestListModel row : anesthRows) {
-            if (RequestStatus.ACTIVE.getCode().equals(row.getStatusEnum())) {
-                serviceRequestQueryService.mustGetServiceRequest(row.getId());
-                assertWithdrawable(row.getId());
-                withdrawOneDraft(operatorId, row.getId());
-            }
+        // Pre：有关联麻醉时仅提醒前端线下告知；删手术不级联删/撤回麻醉（麻醉室单独立单）
+        // Cmd：先软删挂靠术式的术前嘱托草稿，再删术式——否则 basedOn 孤儿嘱托会漏进医嘱 Tab
+        for (ServiceRequestListModel entrust : listEntrustDraftsBasedOnProcedureRows(surgeryRows)) {
+            removeOneDraft(operatorId, entrust.getId());
+            deletedIds.add(entrust.getId());
         }
-        for (ServiceRequestListModel row : anesthRows) {
-            removeOneDraft(operatorId, row.getId());
-            deletedIds.add(row.getId());
-        }
-        // Cmd：软删手术草稿行
+        // Cmd：软删手术草稿行（嵌套号随行软删消失；麻醉 AR 保留）
         for (ServiceRequestListModel row : surgeryRows) {
             removeOneDraft(operatorId, row.getId());
             deletedIds.add(row.getId());
@@ -692,74 +663,23 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
-     * IF-IP-SUR-09：勾选或取消嵌套麻醉。
+     * IF-IP-SUR-09：勾选或取消嵌套麻醉（已废弃）。
      *
-     * @param request 手术 AR 与开关
-     * @return 关联麻醉 AR
+     * <p>手术侧不再嵌套生成/解除麻醉；请在麻醉申请中选择「关联手术」回写 {@code nestedAnesthesiaPrescriptionNo}。</p>
+     *
+     * @param request 手术 AR 与开关（入参保留兼容，一律拒绝）
+     * @return 不返回（始终抛业务异常）
      */
     public ToggleAnesthesiaNestResponse toggleAnesthesiaNest(ToggleAnesthesiaNestRequest request) {
-        // Gate：嵌套开关 enabled 必填
-        if (request == null || request.getEnabled() == null) {
+        // Gate：手术→麻醉嵌套已废弃，仅麻醉→手术单向关联（入参保留兼容旧客户端）
+        if (request == null) {
             throw new BusinessException(
                 ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
-                SurgeryAnesthApplyConstants.MSG_NEST_ENABLED_REQUIRED);
+                SurgeryAnesthApplyConstants.MSG_SURGERY_NEST_ANESTHESIA_DEPRECATED);
         }
-        Long encounterId = requireEncounterId(request.getEncounterId());
-        String surgeryPrescriptionNo = requirePrescriptionNo(request.getSurgeryPrescriptionNo());
-        Long operatorId = requireOperatorId();
-        // Pre：就诊门控
-        InpatientEncounterContextQueryModel context =
-            encounterContextReader.mustGetInpatientContextByEncounterId(encounterId);
-        // Pre：定位手术 AR
-        List<ServiceRequestListModel> surgeryRows = filterFormRowsByPrescription(
-            encounterId,
-            surgeryPrescriptionNo,
-            ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE);
-        // 手术 AR 无行则无法挂接或解除嵌套麻醉
-        if (surgeryRows.isEmpty()) {
-            throw new BusinessException(
-                ErrorCodeConstants.SERVICE_REQUEST_NOT_FOUND,
-                SurgeryAnesthApplyConstants.MSG_NEST_SURGERY_NOT_FOUND);
-        }
-        String existingAnesthNo = resolveNestedAnesthesiaPrescriptionNo(surgeryRows, encounterId);
-        ToggleAnesthesiaNestResponse response = new ToggleAnesthesiaNestResponse();
-        response.setSurgeryPrescriptionNo(surgeryPrescriptionNo);
-        response.setEnabled(request.getEnabled());
-        // 开启嵌套：已有麻醉 AR 则幂等返回，否则创建壳行
-        if (Boolean.TRUE.equals(request.getEnabled())) {
-            // 已存在嵌套号则不再重复领号建壳，避免双麻醉单
-            if (isNotEmpty(existingAnesthNo)) {
-                response.setAnesthesiaPrescriptionNo(existingAnesthNo);
-                return response;
-            }
-            // Cmd：仅领 AA 号并写回手术行嵌套字段；不落空壳 SR，麻醉页按 AA 号开立
-            String anesthNo = serviceApplyFormOrchestrationSupport.allocateAnesthesiaApplicationPrescriptionNo();
-            stampNestedAnesthesiaOnSurgeryDrafts(encounterId, surgeryPrescriptionNo, anesthNo, operatorId);
-            response.setAnesthesiaPrescriptionNo(anesthNo);
-            return response;
-        }
-        // enabled=false：撤回并软删关联麻醉行；仅开药/仅嵌套号时清药品与手术嵌套字段
-        List<ServiceRequestListModel> anesthRows = findLinkedAnesthesiaRows(encounterId, surgeryRows, existingAnesthNo);
-        // 已签发麻醉行须先校验存在性与可撤回性，再逐条撤回
-        for (ServiceRequestListModel row : anesthRows) {
-            if (RequestStatus.ACTIVE.getCode().equals(row.getStatusEnum())) {
-                serviceRequestQueryService.mustGetServiceRequest(row.getId());
-                assertWithdrawable(row.getId());
-                withdrawOneDraft(operatorId, row.getId());
-            }
-        }
-        // 草稿或已撤回行统一软删
-        for (ServiceRequestListModel row : anesthRows) {
-            removeOneDraft(operatorId, row.getId());
-        }
-        // 同嵌套号药品签退/删草稿（含仅开药）
-        if (isNotEmpty(existingAnesthNo)) {
-            signOffAnesthesiaMedications(existingAnesthNo.trim(), operatorId);
-            removeAnesthesiaMedicationDraftsByPrescriptionNo(existingAnesthNo.trim(), operatorId);
-            stampNestedAnesthesiaOnSurgeryDrafts(encounterId, surgeryPrescriptionNo, null, operatorId);
-        }
-        response.setAnesthesiaPrescriptionNo(null);
-        return response;
+        throw new BusinessException(
+            ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+            SurgeryAnesthApplyConstants.MSG_SURGERY_NEST_ANESTHESIA_DEPRECATED);
     }
 
     /**
@@ -839,8 +759,10 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     /**
      * IF-IP-SUR-12：保存麻醉申请单。
      *
+     * <p>旧单全草稿：删旧后换新 AA。旧单含已签发行（部分撤回后 MIXED）：保留原 AA，仅重写草稿行。</p>
+     *
      * @param request 行与关联手术 AR
-     * @return 新 AR 号
+     * @return 新 AR 号（或保留的原 AA）
      */
     public SaveAnesthesiaApplyFormResponse saveAnesthesiaApplyForm(SaveAnesthesiaApplyFormRequest request) {
         // Gate：行级校验（类目、数量、禁止耗材等）
@@ -852,16 +774,28 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
         // Gate：麻醉单横表拟手术时间同窗校验（与手术开立同口径；未填则跳过）
         assertPlannedProcedureTimeWithinStay(request.getPlanned(), context);
         loadAndValidateActivities(collectActivityIdsFromAnesthesiaLines(request.getLines()));
-        // 编辑保存先删旧麻醉 DRAFT 行
-        if (isNotEmpty(request.getPreviousPrescriptionNo())) {
-            removePreviousDraftApplyForm(
-                request.getEncounterId(),
-                request.getPreviousPrescriptionNo().trim(),
-                ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA,
-                operatorId);
+        String prescriptionNo;
+        String previousNo = trimToNull(request.getPreviousPrescriptionNo());
+        // 编辑保存：全草稿换号；含已签发行则保号只重写草稿
+        if (previousNo != null) {
+            boolean hasSigned = anesthesiaFormHasSignedRows(request.getEncounterId(), previousNo);
+            if (hasSigned) {
+                // Cmd：MIXED 保号——仅清同号草稿，已签发行不动
+                removeAnesthesiaDraftRowsOnly(request.getEncounterId(), previousNo, operatorId);
+                prescriptionNo = previousNo;
+            } else {
+                removePreviousDraftApplyForm(
+                    request.getEncounterId(),
+                    previousNo,
+                    ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA,
+                    operatorId);
+                prescriptionNo =
+                    serviceApplyFormOrchestrationSupport.allocateAnesthesiaApplicationPrescriptionNo();
+            }
+        } else {
+            // Cmd：新建领取麻醉 AA 单号
+            prescriptionNo = serviceApplyFormOrchestrationSupport.allocateAnesthesiaApplicationPrescriptionNo();
         }
-        // Cmd：领取麻醉 AA 单号；麻醉项目与药品平级，均不写 basedOn；药品 prescriptionNo 同写 AA
-        String prescriptionNo = serviceApplyFormOrchestrationSupport.allocateAnesthesiaApplicationPrescriptionNo();
         List<Long> serviceRequestIds = new ArrayList<>();
         for (AnesthesiaApplyFormLineRequest line : request.getLines()) {
             // 药品行只落 MR，跳过 SR 创建
@@ -881,9 +815,9 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             }
             createAnesthesiaMedicationDraft(operatorId, context, line, prescriptionNo);
         }
-        // 关联手术：写手术行 nestedAnesthesiaPrescriptionNo（表单级关联，非 basedOn）
+        // 关联手术：写手术行 nestedAnesthesiaPrescriptionNo（表单级关联，非 basedOn；已签发手术亦可）
         if (isNotEmpty(request.getLinkedSurgeryPrescriptionNo())) {
-            stampNestedAnesthesiaOnSurgeryDrafts(
+            stampNestedAnesthesiaOnSurgeryForms(
                 request.getEncounterId(),
                 request.getLinkedSurgeryPrescriptionNo().trim(),
                 prescriptionNo,
@@ -902,6 +836,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
      * @param request AR 号与签发码
      * @return 已签发行 id
      */
+    @Transactional(rollbackFor = Exception.class)
     public SignAnesthesiaApplyFormResponse signAnesthesiaApplyForm(SignAnesthesiaApplyFormRequest request) {
         Long encounterId = null;
         String prescriptionNo = null;
@@ -918,6 +853,9 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             prescriptionNo,
             signCode,
             ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
+        // Cmd：签发后自动校对/执行计费发药/汇总（麻醉药品 Tab 发退药读模型）
+        this.anesthesiaApplyLifecycleOrchestrationSupport.afterAnesthesiaSigned(
+            encounterId, signed.getPrescriptionNo());
         // Asm：麻醉签发响应 DTO
         SignAnesthesiaApplyFormResponse response = new SignAnesthesiaApplyFormResponse();
         response.setPrescriptionNo(signed.getPrescriptionNo());
@@ -926,24 +864,43 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
-     * IF-IP-SUR-14：撤回麻醉申请单。
+     * IF-IP-SUR-14：撤回麻醉申请单（可按勾选明细部分撤回）。
      *
-     * @param request AR 号
+     * <p>{@code serviceRequestIds}/{@code medicationRequestIds} 皆空=整单；否则仅撤回勾选行。</p>
+     *
+     * @param request AR 号与可选勾选行 id
      * @return 已撤回行 id
      */
+    @Transactional(rollbackFor = Exception.class)
     public WithdrawAnesthesiaApplyFormResponse withdrawAnesthesiaApplyForm(WithdrawAnesthesiaApplyFormRequest request) {
         Long encounterId = null;
         String prescriptionNo = null;
+        List<Long> serviceRequestIds = null;
+        List<Long> medicationRequestIds = null;
         // Gate：空请求按空参进入统一撤回校验
         if (request != null) {
             encounterId = request.getEncounterId();
             prescriptionNo = request.getPrescriptionNo();
+            serviceRequestIds = request.getServiceRequestIds();
+            medicationRequestIds = request.getMedicationRequestIds();
         }
-        // Pre/Cmd：类目 25 整单撤回，并连带同 AR 麻醉药品签退
-        List<Long> withdrawnIds = withdrawApplyForm(
-            encounterId,
-            prescriptionNo,
-            ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
+        Set<Long> srFilter = toNonNullIdSet(serviceRequestIds);
+        Set<Long> medFilter = toNonNullIdSet(medicationRequestIds);
+        boolean partial = !srFilter.isEmpty() || !medFilter.isEmpty();
+        // Cmd：先逆流取消执行（退药+冲账）并校对退回草稿（部分撤回仅勾选行）
+        this.anesthesiaApplyLifecycleOrchestrationSupport.beforeAnesthesiaWithdraw(
+            encounterId, prescriptionNo, srFilter, medFilter);
+        // Pre/Cmd：残留 ACTIVE（未执行仅签发）再走原签退；已退回草稿则幂等跳过
+        List<Long> withdrawnIds;
+        if (partial) {
+            withdrawnIds = withdrawAnesthesiaApplyFormLines(
+                encounterId, prescriptionNo, srFilter, medFilter);
+        } else {
+            withdrawnIds = withdrawApplyForm(
+                encounterId,
+                prescriptionNo,
+                ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
+        }
         // Asm：返回 AR 与已撤回行 id
         WithdrawAnesthesiaApplyFormResponse response = new WithdrawAnesthesiaApplyFormResponse();
         response.setPrescriptionNo(prescriptionNo);
@@ -952,24 +909,42 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
-     * IF-IP-SUR-17：删除麻醉申请单（仅草稿）。
+     * IF-IP-SUR-17：删除麻醉申请单（仅草稿；可按勾选部分删除）。
      *
-     * @param request 就诊与麻醉 AR 号
+     * <p>勾选 id 非空：仅删勾选草稿，不影响已签发行；皆空：整单删除（须全部草稿）。</p>
+     *
+     * @param request 就诊与麻醉 AR 号及可选勾选行
      * @return 已删除行 id
      */
     public DeleteAnesthesiaApplyFormResponse deleteAnesthesiaApplyForm(DeleteAnesthesiaApplyFormRequest request) {
         Long encounterId = null;
         String prescriptionNo = null;
+        List<Long> serviceRequestIds = null;
+        List<Long> medicationRequestIds = null;
         // Gate：空请求按空参进入统一删除校验
         if (request != null) {
             encounterId = request.getEncounterId();
             prescriptionNo = request.getPrescriptionNo();
+            serviceRequestIds = request.getServiceRequestIds();
+            medicationRequestIds = request.getMedicationRequestIds();
         }
         encounterId = requireEncounterId(encounterId);
         prescriptionNo = requirePrescriptionNo(prescriptionNo);
         Long operatorId = requireOperatorId();
         // Pre：住院就诊可读门控
         encounterContextReader.mustGetInpatientContextByEncounterId(encounterId);
+        Set<Long> srFilter = toNonNullIdSet(serviceRequestIds);
+        Set<Long> medFilter = toNonNullIdSet(medicationRequestIds);
+        boolean partial = !srFilter.isEmpty() || !medFilter.isEmpty();
+        // 部分删草稿：不校验整单草稿、不清手术嵌套指针
+        if (partial) {
+            List<Long> deletedIds = deleteAnesthesiaDraftLines(
+                encounterId, prescriptionNo, srFilter, medFilter, operatorId);
+            DeleteAnesthesiaApplyFormResponse partialResp = new DeleteAnesthesiaApplyFormResponse();
+            partialResp.setPrescriptionNo(prescriptionNo);
+            partialResp.setDeletedServiceRequestIds(deletedIds);
+            return partialResp;
+        }
         List<ServiceRequestListModel> rows = filterFormRowsByPrescription(
             encounterId, prescriptionNo, ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
         // 整单不存在：仅开药单允许只删同号药品草稿
@@ -980,6 +955,8 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                     SurgeryAnesthApplyConstants.MSG_APPLY_FORM_NOT_FOUND);
             }
             removeAnesthesiaMedicationDraftsByPrescriptionNo(prescriptionNo, operatorId);
+            // Cmd：清手术上指向本 AA 的嵌套指针，删麻醉不影响手术列表/详情查询
+            this.clearSurgeryNestLinksToAnesthesia(encounterId, prescriptionNo, operatorId);
             DeleteAnesthesiaApplyFormResponse medOnlyResp = new DeleteAnesthesiaApplyFormResponse();
             medOnlyResp.setPrescriptionNo(prescriptionNo);
             medOnlyResp.setDeletedServiceRequestIds(new ArrayList<>());
@@ -994,6 +971,8 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             removeOneDraft(operatorId, row.getId());
             deletedIds.add(row.getId());
         }
+        // Cmd：清手术上指向本 AA 的嵌套指针，避免手术详情再拉已删麻醉报「申请单不存在」
+        this.clearSurgeryNestLinksToAnesthesia(encounterId, prescriptionNo, operatorId);
         // Asm：返回单号与已删行 id
         DeleteAnesthesiaApplyFormResponse response = new DeleteAnesthesiaApplyFormResponse();
         response.setPrescriptionNo(prescriptionNo);
@@ -1014,8 +993,12 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
         String categoryCode = resolveFormKindCategory(resolveFormKindCode(request));
         // Pre：住院就诊可读门控
         encounterContextReader.mustGetInpatientContextByEncounterId(encounterId);
-        // Pre：定位单内行并取横表载体（主手术行优先）
+        // Pre：定位单内行并取横表载体（主手术行优先；手术嘱托按 bus_no）
         List<ServiceRequestListModel> rows = filterFormRowsByPrescription(encounterId, prescriptionNo, categoryCode);
+        if (rows.isEmpty()
+            && ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(categoryCode)) {
+            rows = this.listSurgeryEntrustRowsByLinkKey(encounterId, prescriptionNo);
+        }
         // 单内无行则无法加载横表
         if (rows.isEmpty()) {
             throw new BusinessException(
@@ -1142,6 +1125,93 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
+     * 装配手术嘱托列表头（关联键=bus_no；麻醉下拉可见，手术 Tab 按 sourceKind 过滤）。
+     *
+     * @param encounterId        就诊
+     * @param requesterNameById  开嘱人姓名
+     * @return 手术嘱托头列表
+     */
+    private List<SurgeryApplyFormHeaderDto> buildSurgeryEntrustFormHeaders(
+        Long encounterId, Map<Long, String> requesterNameById) {
+        List<SurgeryApplyFormHeaderDto> headers = new ArrayList<>();
+        List<ServiceRequestListModel> all = serviceRequestQueryService.listServiceRequestsByEncounter(encounterId);
+        for (ServiceRequestListModel row : all) {
+            if (!this.isActiveSurgeryEntrustRow(row)) {
+                continue;
+            }
+            String linkKey = trimToNull(row.getBusNo());
+            // 无 bus_no 无法被麻醉下拉选中，跳过
+            if (linkKey == null) {
+                continue;
+            }
+            SurgeryApplyFormHeaderDto header = new SurgeryApplyFormHeaderDto();
+            header.setPrescriptionNo(linkKey);
+            header.setStatusEnum(row.getStatusEnum());
+            header.setLineCount(1);
+            header.setSurgerySourceKind(SurgeryAnesthApplyConstants.SURGERY_SOURCE_ENTRUST);
+            header.setPlannedProcedureTime(row.getProcedureTime());
+            header.setNestedAnesthesiaPrescriptionNo(row.getNestedAnesthesiaPrescriptionNo());
+            String content = trimToNull(row.getEntrustContent());
+            if (content == null) {
+                content = "手术嘱托";
+            }
+            header.setMainProcedureName(content);
+            if (row.getRequesterId() != null && requesterNameById != null) {
+                header.setRequesterName(requesterNameById.get(row.getRequesterId()));
+            }
+            headers.add(header);
+        }
+        return headers;
+    }
+
+    /**
+     * 按关联键（bus_no）定位手术嘱托行。
+     *
+     * @param encounterId 就诊
+     * @param linkKey     关联键（手术嘱托为 bus_no）
+     * @return 匹配行
+     */
+    private List<ServiceRequestListModel> listSurgeryEntrustRowsByLinkKey(Long encounterId, String linkKey) {
+        String key = trimToNull(linkKey);
+        List<ServiceRequestListModel> matched = new ArrayList<>();
+        if (key == null) {
+            return matched;
+        }
+        List<ServiceRequestListModel> all = serviceRequestQueryService.listServiceRequestsByEncounter(encounterId);
+        for (ServiceRequestListModel row : all) {
+            if (!this.isActiveSurgeryEntrustRow(row)) {
+                continue;
+            }
+            if (key.equals(trimToNull(row.getBusNo()))) {
+                matched.add(row);
+            }
+        }
+        return matched;
+    }
+
+    /**
+     * 是否有效手术嘱托行（医生开立、未取消）。
+     *
+     * @param row SR 行
+     * @return true=可关联麻醉的手术嘱托
+     */
+    private boolean isActiveSurgeryEntrustRow(ServiceRequestListModel row) {
+        if (row == null || row.getId() == null) {
+            return false;
+        }
+        if (!GenerateSource.DOCTOR_PRESCRIPTION.getCode().equals(trimToEmpty(row.getGenerateSourceEnum()))) {
+            return false;
+        }
+        if (!ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(trimToEmpty(row.getCategoryEnum()))) {
+            return false;
+        }
+        if (!EntrustTypeConstants.SURGERY.equals(trimToNull(row.getEntrustTypeEnum()))) {
+            return false;
+        }
+        return !RequestStatus.CANCELLED.getCode().equals(row.getStatusEnum());
+    }
+
+    /**
      * 按 AR 号过滤单内行。
      *
      * @param encounterId    就诊
@@ -1234,6 +1304,12 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                 ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
                 SurgeryAnesthApplyConstants.MSG_ENCOUNTER_ID_REQUIRED);
         }
+        // Gate：拟手术时间必填（入院～出院窗校验在后续 assertPlannedProcedureTimeWithinStay）
+        if (request.getPlanned() == null || request.getPlanned().getProcedureTime() == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                SurgeryAnesthApplyConstants.MSG_PLANNED_TIME_REQUIRED);
+        }
         // 无明细行无法组成申请单
         if (request.getLines() == null || request.getLines().isEmpty()) {
             throw new BusinessException(
@@ -1313,7 +1389,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
      * @param planned 拟手术/麻醉横表
      */
     private void assertAnesthetistRequired(PlannedSurgeryFieldsDto planned) {
-        // Gate：未选麻醉医师则拒绝保存（独立麻醉与嵌套麻醉同口径）
+        // Gate：未选麻醉医师则拒绝保存（麻醉申请必填；手术横表可选）
         if (resolveAnesthetistId(planned) == null) {
             throw new BusinessException(
                 ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
@@ -1378,7 +1454,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                 ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
                 SurgeryAnesthApplyConstants.MSG_LINE_KIND_INVALID);
         }
-        // 术前嘱托：正文 + 挂靠术式 sortNumber 必填
+        // 术前嘱托：正文 + 挂靠术式 sortNumber 必填；长临可空（默认临时）
         if (SurgeryAnesthApplyConstants.LINE_KIND_ENTRUST.equals(kind)) {
             if (isEmpty(line.getEntrustContent())) {
                 throw new BusinessException(
@@ -1389,6 +1465,15 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                 throw new BusinessException(
                     ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
                     SurgeryAnesthApplyConstants.MSG_ENTRUST_PARENT_REQUIRED);
+            }
+            // Gate：长临仅 LONG_TERM/TEMPORARY；空串交给 Mapper 默认临时
+            String entrustTherapy = trimToNull(line.getTherapyEnum());
+            if (entrustTherapy != null
+                && !TherapyType.LONG_TERM.getCode().equals(entrustTherapy)
+                && !TherapyType.TEMPORARY.getCode().equals(entrustTherapy)) {
+                throw new BusinessException(
+                    ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                    SurgeryAnesthApplyConstants.MSG_ENTRUST_THERAPY_INVALID);
             }
             BigDecimal entrustQty = line.getQuantity();
             if (entrustQty == null) {
@@ -1481,8 +1566,11 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     /**
      * 开立麻醉药品临时医嘱草稿（药房发药；与麻醉项目平级，不写 basedOn；prescriptionNo=麻醉 AA 单号）。
      *
+     * <p>{@code org_id} 落<strong>登录麻醉室</strong>（须在取药科室为该科配置候选药房），
+     * 不写患者住院科室，以便发药/库存 Gate 命中麻醉室自己的取药模板。</p>
+     *
      * @param operatorId     操作人
-     * @param context        就诊上下文
+     * @param context        就诊上下文（患者/就诊身份；开立科室不用其住院科室）
      * @param line           药品行
      * @param prescriptionNo 麻醉申请 AA 单号（与麻醉项目 SR 同号，供详情回显）
      */
@@ -1513,7 +1601,11 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
         }
         cmd.setDoseUnitCode(doseUnit);
         cmd.setGenerateSourceEnum(GenerateSource.DOCTOR_PRESCRIPTION.getCode());
-        cmd.setOrgId(context.getOrganizationId());
+        // Gate：开立科室=登录麻醉室，取药模板跟麻醉室配置走，禁止跟患者病区
+        Long orderingOrgId = this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(
+            ErrorCodeConstants.ORGANIZATION_INVALID_ARGUMENT,
+            "麻醉开药须先选择登录科室（麻醉室）");
+        cmd.setOrgId(orderingOrgId);
         cmd.setRecorderId(operatorId);
         cmd.setSortNumber(line.getSortNumber());
         cmd.setRemark(line.getNote());
@@ -1528,6 +1620,59 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
      * @return 立即频次码；找不到则 null
      */
     private String resolveImmediateRateCode() {
+        return this.resolveRateCodeByLabel(SurgeryAnesthApplyConstants.DEFAULT_PROCEDURE_RATE_LABEL);
+    }
+
+    /**
+     * 术前嘱托频次：随长临取默认；长期不得落「立即」。
+     *
+     * @param therapyEnum 长临；空按临时
+     * @param requestRate 前端传入频次；长期且为立即时忽略并改写
+     * @return 落库频次码；术语缺失时可能 null
+     */
+    private String resolveEntrustRateCode(String therapyEnum, String requestRate) {
+        boolean longTerm = TherapyType.LONG_TERM.getCode().equals(trimToEmpty(therapyEnum));
+        String incoming = trimToNull(requestRate);
+        String immediate = this.resolveImmediateRateCode();
+        // 长期：空或误传「立即」→ 每日一次
+        if (longTerm) {
+            if (incoming != null && (immediate == null || !incoming.equals(immediate))) {
+                return incoming;
+            }
+            return this.resolveLongTermEntrustRateCode();
+        }
+        // 临时：空则立即
+        if (incoming != null) {
+            return incoming;
+        }
+        return immediate;
+    }
+
+    /**
+     * 术前嘱托长期默认频次「每日一次」；术语无 label 时回落 QD。
+     *
+     * @return 频次码
+     */
+    private String resolveLongTermEntrustRateCode() {
+        String byLabel = this.resolveRateCodeByLabel(
+            SurgeryAnesthApplyConstants.DEFAULT_ENTRUST_LONG_TERM_RATE_LABEL);
+        if (byLabel != null) {
+            return byLabel;
+        }
+        return SurgeryAnesthApplyConstants.DEFAULT_ENTRUST_LONG_TERM_RATE_CODE;
+    }
+
+    /**
+     * 按频次术语展示名解析 code。
+     *
+     * @param label 展示名（立即 / 每日一次）
+     * @return 频次码；找不到则 null
+     */
+    private String resolveRateCodeByLabel(String label) {
+        String want = trimToEmpty(label);
+        if (want.isEmpty()) {
+            return null;
+        }
         List<OptionDto> options = frequencyOptionLoader.loadActiveRateOptions();
         if (options == null) {
             return null;
@@ -1536,7 +1681,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             if (opt == null) {
                 continue;
             }
-            if (SurgeryAnesthApplyConstants.DEFAULT_PROCEDURE_RATE_LABEL.equals(trimToEmpty(opt.getLabel()))) {
+            if (want.equals(trimToEmpty(opt.getLabel()))) {
                 return trimToNull(opt.getValue());
             }
         }
@@ -1797,13 +1942,17 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                     SurgeryAnesthApplyConstants.MSG_APPLY_FORM_NOT_FOUND);
             }
         }
-        // Gate：存在非 DRAFT 行则禁止整单签发，避免部分生效
-        for (ServiceRequestListModel row : rows) {
-            // 非草稿行拒绝整单签发
-            if (!RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
-                throw new BusinessException(
-                    ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
-                    SurgeryAnesthApplyConstants.MSG_NOT_ALL_DRAFT_FOR_SIGN);
+        boolean anesthesiaCategory =
+            ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA.equals(categoryCode);
+        // Gate：手术仍须整单草稿；麻醉允许 MIXED——仅签发 DRAFT 行，已签发行跳过
+        if (!anesthesiaCategory) {
+            for (ServiceRequestListModel row : rows) {
+                // 非草稿行拒绝整单签发
+                if (!RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
+                    throw new BusinessException(
+                        ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                        SurgeryAnesthApplyConstants.MSG_NOT_ALL_DRAFT_FOR_SIGN);
+                }
             }
         }
         List<Long> signedIds = new ArrayList<>();
@@ -1816,24 +1965,24 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                 signedIds.add(entrust.getId());
             }
         }
-        // Cmd：逐条签发本单 DRAFT 行（仅开药麻醉无 SR 可跳过）
+        // Cmd：逐条签发本单 DRAFT 行（麻醉 MIXED 时跳过已签发行；仅开药麻醉无 SR 可跳过）
         for (ServiceRequestListModel row : rows) {
+            if (!RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
             signOneServiceRequest(operatorId, row.getId(), signTime);
             signedIds.add(row.getId());
         }
-        // Cmd：手术签发连带嵌套麻醉申请（麻醉 SR + 同单号药品）
-        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(categoryCode)) {
-            String nestedAnesthNo = resolveNestedAnesthesiaPrescriptionNo(rows, encounterId);
-            // 有嵌套麻醉单号才连带签发
-            if (isNotEmpty(nestedAnesthNo)) {
-                signedIds.addAll(
-                    signAnesthesiaBundle(encounterId, nestedAnesthNo.trim(), operatorId, signTime));
-            }
-        }
-        // Cmd：麻醉签发时同单号麻醉药品一并签发（含仅开药）
-        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA.equals(categoryCode)
-            || anesthesiaMedOnly) {
+        // 手术与麻醉生命周期独立：不再手术签发连带麻醉
+        // Cmd：麻醉签发时同单号麻醉药品草稿一并签发（含仅开药；已签发药品跳过）
+        if (anesthesiaCategory || anesthesiaMedOnly) {
             signedIds.addAll(signAnesthesiaMedicationDrafts(prescriptionNo, operatorId));
+        }
+        // Gate：麻醉 MIXED 且无任何草稿可签则失败
+        if (anesthesiaCategory && signedIds.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                SurgeryAnesthApplyConstants.MSG_NOT_ALL_DRAFT_FOR_SIGN);
         }
         SignSurgeryApplyFormResponse response = new SignSurgeryApplyFormResponse();
         response.setPrescriptionNo(prescriptionNo);
@@ -1842,7 +1991,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
-     * 撤回整单（手术含术前嘱托与嵌套麻醉包；麻醉含同 AR 药品签退）。
+     * 撤回整单（手术含术前嘱托；麻醉含同 AR 药品签退；手术与麻醉互不连带）。
      *
      * @param encounterId    就诊
      * @param prescriptionNo AR
@@ -1867,6 +2016,11 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                     SurgeryAnesthApplyConstants.MSG_APPLY_FORM_NOT_FOUND);
             }
         }
+        // Gate：手术撤回——BR-IP-SUR-REVOKE-001（麻醉已开立 / 手术室已校执须先处理）
+        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(categoryCode)) {
+            this.surgeryApplyDoctorRevokeDownstreamGate.assertSurgeryRowsRevokeOrDeleteAllowed(
+                encounterId, rows);
+        }
         List<Long> withdrawnIds = new ArrayList<>();
         // Cmd：手术撤回时同步撤回挂靠术式的术前嘱托 ACTIVE 行
         if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(categoryCode)) {
@@ -1886,15 +2040,7 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                 withdrawnIds.add(row.getId());
             }
         }
-        // Cmd：手术撤回连带嵌套麻醉申请（麻醉 SR + 同单号药品签退）
-        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(categoryCode)) {
-            String nestedAnesthNo = resolveNestedAnesthesiaPrescriptionNo(rows, encounterId);
-            // 有嵌套麻醉单号才连带撤回
-            if (isNotEmpty(nestedAnesthNo)) {
-                withdrawnIds.addAll(
-                    withdrawAnesthesiaBundle(encounterId, nestedAnesthNo.trim(), operatorId));
-            }
-        }
+        // 手术与麻醉生命周期独立：不再手术撤回连带麻醉
         // Cmd：麻醉撤回时同单号药品签退回草稿（含仅开药）
         if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA.equals(categoryCode)
             || anesthesiaMedOnly) {
@@ -1916,6 +2062,178 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
                 ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
                 SurgeryAnesthApplyConstants.MSG_NOT_WITHDRAWABLE);
         }
+    }
+
+    /**
+     * 麻醉部分撤回：仅撤回勾选 SR / 药品，不影响未勾选已签发行。
+     *
+     * @param encounterId    就诊
+     * @param prescriptionNo AR
+     * @param srFilter       勾选 SR id（可空集）
+     * @param medFilter      勾选 MR id（可空集）
+     * @return 已撤回 id（SR + 药品）
+     */
+    private List<Long> withdrawAnesthesiaApplyFormLines(
+        Long encounterId,
+        String prescriptionNo,
+        Set<Long> srFilter,
+        Set<Long> medFilter) {
+        encounterId = requireEncounterId(encounterId);
+        prescriptionNo = requirePrescriptionNo(prescriptionNo);
+        Long operatorId = requireOperatorId();
+        encounterContextReader.mustGetInpatientContextByEncounterId(encounterId);
+        List<Long> withdrawnIds = new ArrayList<>();
+        List<ServiceRequestListModel> rows = filterFormRowsByPrescription(
+            encounterId, prescriptionNo, ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
+        // Cmd：勾选 SR 中残留 ACTIVE 再签退（逆流已退草稿则跳过）
+        for (ServiceRequestListModel row : rows) {
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            if (!srFilter.contains(row.getId())) {
+                continue;
+            }
+            if (!RequestStatus.ACTIVE.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
+            assertWithdrawable(row.getId());
+            withdrawOneDraft(operatorId, row.getId());
+            withdrawnIds.add(row.getId());
+        }
+        // Cmd：勾选药品 ACTIVE → 签退（未勾选药品则不动药嘱）
+        if (!medFilter.isEmpty()) {
+            withdrawnIds.addAll(signOffAnesthesiaMedications(prescriptionNo, operatorId, medFilter));
+        }
+        return withdrawnIds;
+    }
+
+    /**
+     * 麻醉部分删草稿：仅软删勾选 DRAFT 行。
+     *
+     * @param encounterId    就诊
+     * @param prescriptionNo AR
+     * @param srFilter       勾选 SR
+     * @param medFilter      勾选 MR
+     * @param operatorId     操作人
+     * @return 已删 SR id（药品删不计 SR 列表）
+     */
+    private List<Long> deleteAnesthesiaDraftLines(
+        Long encounterId,
+        String prescriptionNo,
+        Set<Long> srFilter,
+        Set<Long> medFilter,
+        Long operatorId) {
+        List<Long> deletedIds = new ArrayList<>();
+        List<ServiceRequestListModel> rows = filterFormRowsByPrescription(
+            encounterId, prescriptionNo, ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
+        for (ServiceRequestListModel row : rows) {
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            if (!srFilter.contains(row.getId())) {
+                continue;
+            }
+            // Gate：仅草稿可删
+            if (!RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
+                throw new BusinessException(
+                    ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                    SurgeryAnesthApplyConstants.MSG_NOT_DRAFT_FOR_DELETE);
+            }
+            removeOneDraft(operatorId, row.getId());
+            deletedIds.add(row.getId());
+        }
+        List<MedicationRequestListQueryModel> medRows =
+            this.listAnesthesiaMedicationsByPrescriptionNo(prescriptionNo);
+        for (MedicationRequestListQueryModel med : medRows) {
+            if (med == null || med.getId() == null) {
+                continue;
+            }
+            if (!medFilter.contains(med.getId())) {
+                continue;
+            }
+            if (!RequestStatus.DRAFT.getCode().equals(trimToEmpty(med.getStatusEnum()))) {
+                throw new BusinessException(
+                    ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                    SurgeryAnesthApplyConstants.MSG_NOT_DRAFT_FOR_DELETE);
+            }
+            RemoveMedicationOrderDraftCommand cmd = new RemoveMedicationOrderDraftCommand();
+            cmd.setId(med.getId());
+            cmd.setOperatorId(operatorId);
+            medicationRequestDomainService.removeMedicationOrderDraft(cmd);
+        }
+        return deletedIds;
+    }
+
+    /**
+     * 旧麻醉单是否仍含非草稿行（SR 或同号药品）。
+     *
+     * @param encounterId    就诊
+     * @param prescriptionNo AR
+     * @return true=含已签发行
+     */
+    private boolean anesthesiaFormHasSignedRows(Long encounterId, String prescriptionNo) {
+        List<ServiceRequestListModel> rows = filterFormRowsByPrescription(
+            encounterId, prescriptionNo, ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
+        for (ServiceRequestListModel row : rows) {
+            if (row == null) {
+                continue;
+            }
+            if (!RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
+                return true;
+            }
+        }
+        List<MedicationRequestListQueryModel> medRows =
+            this.listAnesthesiaMedicationsByPrescriptionNo(prescriptionNo);
+        for (MedicationRequestListQueryModel med : medRows) {
+            if (med == null) {
+                continue;
+            }
+            if (!RequestStatus.DRAFT.getCode().equals(trimToEmpty(med.getStatusEnum()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 仅清除麻醉单下草稿 SR / 药品（保留已签发行；用于 MIXED 保号改存）。
+     *
+     * @param encounterId    就诊
+     * @param prescriptionNo AR
+     * @param operatorId     操作人
+     */
+    private void removeAnesthesiaDraftRowsOnly(Long encounterId, String prescriptionNo, Long operatorId) {
+        List<ServiceRequestListModel> rows = filterFormRowsByPrescription(
+            encounterId, prescriptionNo, ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
+        for (ServiceRequestListModel row : rows) {
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            if (!RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
+            removeOneDraft(operatorId, row.getId());
+        }
+        removeAnesthesiaMedicationDraftsByPrescriptionNo(prescriptionNo, operatorId);
+    }
+
+    /**
+     * 入参 id 列表去重（忽略 null）。
+     *
+     * @param ids 原始列表
+     * @return 非空 id 集合（可空集）
+     */
+    private Set<Long> toNonNullIdSet(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<Long> out = new HashSet<>();
+        for (Long id : ids) {
+            if (id != null) {
+                out.add(id);
+            }
+        }
+        return out;
     }
 
     /**
@@ -2085,13 +2403,24 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             if (row == null || isEmpty(row.getNestedAnesthesiaPrescriptionNo())) {
                 continue;
             }
-            if (!ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(trimToEmpty(row.getCategoryEnum()))) {
+            boolean procedureApply = ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(
+                trimToEmpty(row.getCategoryEnum()));
+            boolean surgeryEntrust = ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(
+                    trimToEmpty(row.getCategoryEnum()))
+                && EntrustTypeConstants.SURGERY.equals(trimToNull(row.getEntrustTypeEnum()));
+            // 仅术式申请或手术嘱托可反向映射麻醉关联
+            if (!procedureApply && !surgeryEntrust) {
                 continue;
             }
-            if (isEmpty(row.getPrescriptionNo())) {
+            String linkKey = trimToNull(row.getPrescriptionNo());
+            // 手术嘱托无 AR 号时用 bus_no 作关联键
+            if (linkKey == null && surgeryEntrust) {
+                linkKey = trimToNull(row.getBusNo());
+            }
+            if (isEmpty(linkKey)) {
                 continue;
             }
-            result.put(row.getNestedAnesthesiaPrescriptionNo().trim(), row.getPrescriptionNo().trim());
+            result.put(row.getNestedAnesthesiaPrescriptionNo().trim(), linkKey);
         }
         return result;
     }
@@ -2413,6 +2742,8 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
             dto.setServiceRequestId(entrust.getId());
             dto.setLineKindCode(SurgeryAnesthApplyConstants.LINE_KIND_ENTRUST);
             dto.setEntrustContent(entrust.getEntrustContent());
+            // 长临回显：编辑手麻页与医嘱 Tab 分轨一致
+            dto.setTherapyEnum(entrust.getTherapyEnum());
             dto.setActivityDefinitionId(entrust.getActivityId());
             dto.setQuantity(entrust.getQuantity());
             dto.setUnitCode(entrust.getUnitCode());
@@ -2506,38 +2837,132 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
-     * 麻醉关联手术：把麻醉 AR 写入手术 DRAFT 行的 nestedAnesthesiaPrescriptionNo（表单级关联）。
+     * 删除麻醉后：清空本就诊下所有手术行指向该 AA 的 {@code nestedAnesthesiaPrescriptionNo}。
      *
-     * @param encounterId                 就诊
-     * @param linkedSurgeryPrescriptionNo 手术 AR
-     * @param anesthesiaPrescriptionNo    麻醉 AR
-     * @param operatorId                  操作人
+     * <p>删麻醉不得影响手术查询；孤儿嵌套号会导致打开手术详情反复拉已删 AA。</p>
+     *
+     * @param encounterId              就诊
+     * @param anesthesiaPrescriptionNo 已删/将删的麻醉 AA
+     * @param operatorId               操作人
      */
-    private void stampNestedAnesthesiaOnSurgeryDrafts(
+    private void clearSurgeryNestLinksToAnesthesia(
         Long encounterId,
-        String linkedSurgeryPrescriptionNo,
         String anesthesiaPrescriptionNo,
         Long operatorId) {
-        List<ServiceRequestListModel> surgeryRows = filterFormRowsByPrescription(
-            encounterId,
-            linkedSurgeryPrescriptionNo,
-            ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE);
+        String anesthNo = trimToNull(anesthesiaPrescriptionNo);
+        // Gate：无 AA 号则无需扫手术行
+        if (anesthNo == null || encounterId == null) {
+            return;
+        }
+        // Pre：就诊下全部手术申请行 + 手术嘱托
+        List<ServiceRequestListModel> surgeryRows = new ArrayList<>(filterApplyFormRows(
+            encounterId, ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE));
+        List<ServiceRequestListModel> all = serviceRequestQueryService.listServiceRequestsByEncounter(encounterId);
+        for (ServiceRequestListModel row : all) {
+            if (this.isActiveSurgeryEntrustRow(row)) {
+                surgeryRows.add(row);
+            }
+        }
         for (ServiceRequestListModel row : surgeryRows) {
             if (row == null || row.getId() == null) {
                 continue;
             }
-            // 仅草稿可改嵌套号；已签发手术不在此改写
-            if (!RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
+            String nested = trimToNull(row.getNestedAnesthesiaPrescriptionNo());
+            // 仅清指向本 AA 的嵌套，其它关联不动
+            if (!anesthNo.equals(nested)) {
                 continue;
             }
-            ModifyServiceRequestDraftCommand cmd = new ModifyServiceRequestDraftCommand();
-            cmd.setOperatorId(operatorId);
-            ModifyServiceRequestDraftCommand.ModifyServiceRequestDraftItemCommand item =
-                new ModifyServiceRequestDraftCommand.ModifyServiceRequestDraftItemCommand();
-            item.setId(row.getId());
-            item.setNestedAnesthesiaPrescriptionNo(anesthesiaPrescriptionNo);
-            cmd.setItem(item);
-            serviceRequestDomainService.modifyServiceRequestDraft(cmd);
+            // Cmd：已签发手术亦可清指针（与 stamp 同路径）
+            serviceRequestDomainService.stampNestedAnesthesiaPrescriptionNo(row.getId(), null, operatorId);
+        }
+    }
+
+    /**
+     * 手术详情：嵌套 AA 已无 SR/药品时清孤儿指针并抹掉头上嵌套号。
+     *
+     * @param encounterId 就诊
+     * @param surgeryRows 本手术单行
+     * @param detail      详情响应（就地改 header）
+     */
+    private void healOrphanNestedAnesthesiaOnSurgeryDetail(
+        Long encounterId,
+        List<ServiceRequestListModel> surgeryRows,
+        GetSurgeryApplyFormDetailResponse detail) {
+        if (detail == null || detail.getHeader() == null) {
+            return;
+        }
+        String nestedNo = trimToNull(detail.getHeader().getNestedAnesthesiaPrescriptionNo());
+        // 无嵌套号：无需愈合
+        if (nestedNo == null) {
+            return;
+        }
+        List<ServiceRequestListModel> anesthRows =
+            this.findLinkedAnesthesiaRows(encounterId, surgeryRows, nestedNo);
+        // 仍有麻醉 SR：嵌套有效
+        if (anesthRows != null && !anesthRows.isEmpty()) {
+            return;
+        }
+        // 仅开药 AA：药品仍在则视为有效关联
+        if (!this.listAnesthesiaMedicationsByPrescriptionNo(nestedNo).isEmpty()) {
+            return;
+        }
+        // Cmd：AA 已不存在——清手术行指针，手术详情可正常打开
+        Long operatorId = requireOperatorId();
+        this.clearSurgeryNestLinksToAnesthesia(encounterId, nestedNo, operatorId);
+        detail.getHeader().setNestedAnesthesiaPrescriptionNo(null);
+    }
+
+    /**
+     * 麻醉关联手术：把麻醉 AR 写入手术行的 nestedAnesthesiaPrescriptionNo（表单级关联）。
+     *
+     * <p>已签发/已校对手术亦回写；仅草稿可改的旧口径会导致「选了关联手术却存不住」。
+     * 空 {@code anesthesiaPrescriptionNo} 表示清空关联。</p>
+     *
+     * @param encounterId                 就诊
+     * @param linkedSurgeryPrescriptionNo 手术 AR
+     * @param anesthesiaPrescriptionNo    麻醉 AR；空则清空
+     * @param operatorId                  操作人
+     */
+    private void stampNestedAnesthesiaOnSurgeryForms(
+        Long encounterId,
+        String linkedSurgeryPrescriptionNo,
+        String anesthesiaPrescriptionNo,
+        Long operatorId) {
+        // Pre：按手术 AR 装载类目 24 行（含术式/加收等同单行）
+        List<ServiceRequestListModel> surgeryRows = filterFormRowsByPrescription(
+            encounterId,
+            linkedSurgeryPrescriptionNo,
+            ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE);
+        // Pre：无申请单时回落手术嘱托（关联键=bus_no）
+        if (surgeryRows.isEmpty()) {
+            surgeryRows = this.listSurgeryEntrustRowsByLinkKey(encounterId, linkedSurgeryPrescriptionNo);
+        }
+        // Gate：关联手术单必须存在，否则前端下拉脏值会静默丢关联
+        if (surgeryRows.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_NOT_FOUND,
+                SurgeryAnesthApplyConstants.MSG_LINKED_SURGERY_NOT_FOUND);
+        }
+        int stamped = 0;
+        for (ServiceRequestListModel row : surgeryRows) {
+            // 空行跳过，不计入可写数
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            // 已取消行跳过；DRAFT/ACTIVE/VERIFIED/COMPLETED 等均允许表单级挂麻醉
+            if (RequestStatus.CANCELLED.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
+            // Cmd：领域专用回写嵌套号（不走 modifyDraft，避免「仅草稿可改」挡先开手术后开麻醉）
+            serviceRequestDomainService.stampNestedAnesthesiaPrescriptionNo(
+                row.getId(), anesthesiaPrescriptionNo, operatorId);
+            stamped++;
+        }
+        // Gate：整单行均不可写时明确失败，禁止再静默成功
+        if (stamped == 0) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                SurgeryAnesthApplyConstants.MSG_LINKED_SURGERY_NOT_STAMPABLE);
         }
     }
 
@@ -2676,45 +3101,6 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
-     * 签发麻醉申请包：麻醉 SR 草稿 + 同 AR 药品草稿。
-     *
-     * <p>供手术签发连带嵌套麻醉，或独立麻醉签发复用药品签发。</p>
-     *
-     * @param encounterId    就诊
-     * @param anesthPrescriptionNo 麻醉 AR
-     * @param operatorId     操作人
-     * @param signTime       签发时间
-     * @return 已签发 id（SR + MR）
-     */
-    private List<Long> signAnesthesiaBundle(
-        Long encounterId,
-        String anesthPrescriptionNo,
-        Long operatorId,
-        LocalDateTime signTime) {
-        List<Long> signedIds = new ArrayList<>();
-        List<ServiceRequestListModel> anesthRows = filterFormRowsByPrescription(
-            encounterId,
-            anesthPrescriptionNo,
-            ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
-        // 仅签发仍为草稿的麻醉行；已 ACTIVE 幂等跳过，不阻断主手术签发
-        for (ServiceRequestListModel row : anesthRows) {
-            // 脏数据跳过
-            if (row == null || row.getId() == null) {
-                continue;
-            }
-            // 非草稿不签发（幂等）
-            if (!RequestStatus.DRAFT.getCode().equals(row.getStatusEnum())) {
-                continue;
-            }
-            signOneServiceRequest(operatorId, row.getId(), signTime);
-            signedIds.add(row.getId());
-        }
-        // 同单号药品（含仅开药、无 SR）
-        signedIds.addAll(signAnesthesiaMedicationDrafts(anesthPrescriptionNo, operatorId));
-        return signedIds;
-    }
-
-    /**
      * 签发同麻醉 AR 下的药品草稿（保持 prescriptionNo=麻醉 AR）。
      *
      * @param anesthPrescriptionNo 麻醉 AR
@@ -2751,37 +3137,14 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
     }
 
     /**
-     * 撤回嵌套麻醉申请包：麻醉 ACTIVE SR + 同 AR 药品签退。
+     * 同麻醉 AR 药品 ACTIVE → 签退回草稿（整单药品）。
      *
-     * @param encounterId          就诊
      * @param anesthPrescriptionNo 麻醉 AR
      * @param operatorId           操作人
-     * @return 已撤回/签退 id
+     * @return 已签退药品 id
      */
-    private List<Long> withdrawAnesthesiaBundle(
-        Long encounterId,
-        String anesthPrescriptionNo,
-        Long operatorId) {
-        List<Long> withdrawnIds = new ArrayList<>();
-        List<ServiceRequestListModel> anesthRows = filterFormRowsByPrescription(
-            encounterId,
-            anesthPrescriptionNo,
-            ServiceRequestCategoryConstants.SERVICE_CATEGORY_ANESTHESIA);
-        for (ServiceRequestListModel row : anesthRows) {
-            // 脏数据跳过
-            if (row == null || row.getId() == null) {
-                continue;
-            }
-            // 非 ACTIVE 不撤回（幂等）
-            if (!RequestStatus.ACTIVE.getCode().equals(row.getStatusEnum())) {
-                continue;
-            }
-            assertWithdrawable(row.getId());
-            withdrawOneDraft(operatorId, row.getId());
-            withdrawnIds.add(row.getId());
-        }
-        withdrawnIds.addAll(signOffAnesthesiaMedications(anesthPrescriptionNo, operatorId));
-        return withdrawnIds;
+    private List<Long> signOffAnesthesiaMedications(String anesthPrescriptionNo, Long operatorId) {
+        return signOffAnesthesiaMedications(anesthPrescriptionNo, operatorId, null);
     }
 
     /**
@@ -2789,12 +3152,18 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
      *
      * @param anesthPrescriptionNo 麻醉 AR
      * @param operatorId           操作人
+     * @param medFilter            null=全部 ACTIVE；非 null 则仅签退集合内 id（空集=不签退）
      * @return 已签退药品 id
      */
-    private List<Long> signOffAnesthesiaMedications(String anesthPrescriptionNo, Long operatorId) {
+    private List<Long> signOffAnesthesiaMedications(
+        String anesthPrescriptionNo, Long operatorId, Set<Long> medFilter) {
         List<Long> ids = new ArrayList<>();
         // AR 空则无药品可签退
         if (isEmpty(anesthPrescriptionNo)) {
+            return ids;
+        }
+        // 显式空过滤：部分撤回未勾选药品
+        if (medFilter != null && medFilter.isEmpty()) {
             return ids;
         }
         List<MedicationRequestListQueryModel> medRows =
@@ -2803,6 +3172,9 @@ public class InpatientDoctorStationSurgeryAnesthAppService {
         for (MedicationRequestListQueryModel med : medRows) {
             // 脏数据跳过
             if (med == null || med.getId() == null) {
+                continue;
+            }
+            if (medFilter != null && !medFilter.contains(med.getId())) {
                 continue;
             }
             // 非 ACTIVE 不签退（幂等）

@@ -30,9 +30,15 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.time.LocalDateTime;
 
 /**
- * 审计实体监听器
- * 1. Pre*：自动填充创建时间、更新时间、创建人、更新人、租户ID；软删除时设置删除标记
- * 2. Post*：若存在 IAuditingStore 实现（如 zxplat-framework audit），则写入审计日志
+ * 审计实体监听器。
+ *
+ * <ol>
+ *   <li>Pre*：自动填充创建/更新时间与人、租户；软删除时设置删除标记</li>
+ *   <li>Post*：若存在 {@link IAuditingStore}（如 {@code AuditLogService}），异步写入
+ *       {@code zxplat_audit_logs}；实现 {@link IExcludeFromAudit} 的实体跳过</li>
+ * </ol>
+ *
+ * <p>写库必须走有界审计线程池，禁止无界 {@code @Async} 与业务抢 Hikari。</p>
  */
 @Component
 public class AuditingEntityListener implements ApplicationContextAware {

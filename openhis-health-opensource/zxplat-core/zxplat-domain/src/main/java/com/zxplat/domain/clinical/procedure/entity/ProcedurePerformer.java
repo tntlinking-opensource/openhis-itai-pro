@@ -5,6 +5,7 @@
 package com.zxplat.domain.clinical.procedure.entity;
 
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -15,12 +16,14 @@ import java.time.LocalDateTime;
 
 /**
  * 执行人子实体。
+ *
+ * <p>实现 {@link IExcludeFromAudit}：随 Procedure 高频落库，不重复写入通用审计表。</p>
  */
 @Getter
 @Setter
 @Entity
 @Table(name = "cln_procedure_performer")
-public class ProcedurePerformer extends BaseAuditedEntity {
+public class ProcedurePerformer extends BaseAuditedEntity implements IExcludeFromAudit {
     @Column(name = "procedure_id", nullable = false)
     /** 操作主键。 */
     private Long procedureId;

@@ -8,6 +8,7 @@ import com.zxplat.application.shared.advice.InpatientMedicationRequestExecutionM
 import com.zxplat.application.shared.advice.InpatientStandingOrderSplittableSettingResolver;
 import com.zxplat.application.shared.advice.StandingOrderPackageBatchEligibilitySupport;
 import com.zxplat.application.shared.financial.EncounterContractDisplayAssembler;
+import com.zxplat.application.shared.financial.EncounterInsutypeDisplayAssembler;
 import com.zxplat.application.shared.option.OptionDtoAssembler;
 import com.zxplat.application.shared.option.FrequencyOptionLoader;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
@@ -82,8 +83,10 @@ import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.domain.workflow.inventoryitem.command.AllocateAndDecreaseCommand;
 import com.zxplat.domain.workflow.inventoryitem.service.InventoryItemDomainService;
 import com.zxplat.domain.workflow.inventoryitem.support.MedicationProductQuantityToSplitUnitConverter;
+import com.zxplat.domain.workflow.inventoryitem.valueobject.BatchAllocationResult;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.exception.BusinessException;
+import com.zxplat.domain.infrastructure.integration.msfx.MsfxTraceUploadExtension;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
@@ -95,6 +98,7 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -145,6 +149,8 @@ public class InpatientPharmacyDispenseAppService {
     private final InventoryItemDomainService inventoryItemDomainService;
     private final TraceNumberQueryService traceNumberQueryService;
     private final TraceNumberDispenseTraceOrchestrator traceNumberDispenseTraceOrchestrator;
+    /** 码上放心 321：住院发药办结自动上传（医保 3505 仍走清床）。 */
+    private final MsfxTraceUploadExtension msfxTraceUploadExtension;
     private final InpatientMedicationDispenseChargePricingLoader inpatientMedicationDispenseChargePricingLoader;
     private final InpatientPharmacyDispenseMapper inpatientPharmacyDispenseMapper;
     private final InpatientEncounterMedicationDispenseSlipPageLoader inpatientEncounterMedicationDispenseSlipPageLoader;
@@ -152,6 +158,8 @@ public class InpatientPharmacyDispenseAppService {
     private final ProcedureQueryService procedureQueryService;
     /** 就诊费用性质（优先合同名）批量回填队列卡片，与门诊发药同口径。 */
     private final EncounterContractDisplayAssembler encounterContractDisplayAssembler;
+    /** 队列险种码：账户优先，读卡缓存/预结算回落（与医生站同口径）。 */
+    private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
     /** 住院长嘱是否可拆（配药时一盒一点整包装校验）。 */
     private final InpatientStandingOrderSplittableSettingResolver standingOrderSplittableSettingResolver;
 
@@ -245,9 +253,8 @@ public class InpatientPharmacyDispenseAppService {
         if (request.getWardId() != null) {
             pendingQuery.setWardId(request.getWardId());
         }
+        // Pre：bind 含 startDate/endDate（入院日窗）；禁止再清空——Loader 按 Encounter.start_time 收窄
         PageQueryBinder.bind(request, pendingQuery);
-        pendingQuery.setStartDate(null);
-        pendingQuery.setEndDate(null);
         if (request.getDispenseStatusEnumIn() != null && !request.getDispenseStatusEnumIn().isEmpty()) {
             pendingQuery.setDispenseStatusEnumIn(request.getDispenseStatusEnumIn());
         }
@@ -284,12 +291,22 @@ public class InpatientPharmacyDispenseAppService {
         }
         Map<Long, String> contractDisplayByEncounterId =
             this.encounterContractDisplayAssembler.mapContractDisplayByEncounterIds(encounterIds);
+        // Pre：险种码与费用性质同批回填。
+        Map<Long, String> insutypeByEncounterId =
+            this.encounterInsutypeDisplayAssembler.mapInsutypeByEncounterIds(encounterIds);
         // Loop：逐行写回费用性质展示名；无合同时留空，前端回落「自费」
         for (PendingDispenseInpatientEncounterQueueRowDto row : response.getContent()) {
             if (row == null || row.getEncounterId() == null) {
                 continue;
             }
             row.setContractDisplay(contractDisplayByEncounterId.get(row.getEncounterId()));
+            if (insutypeByEncounterId == null) {
+                continue;
+            }
+            String insutype = insutypeByEncounterId.get(row.getEncounterId());
+            if (StringUtils.isNotEmpty(insutype)) {
+                row.setInsutype(insutype.trim());
+            }
         }
     }
 
@@ -453,6 +470,7 @@ public class InpatientPharmacyDispenseAppService {
                 InpatientMedicationRequestExecutionMeasureHelper.assertTemporaryDispenseUnitMatchesRequest(
                     medicationRequestDetail, dispense.getUnitCode(), productRow);
             }
+            // Gate：有执行货位则按货位收窄物理库存断言（与门诊保存配药同口径）
             medicationDispenseInventoryAvailabilityGate.assertSufficientForMedicationDispenseWithReserve(
                 TableNameConstants.MED_MEDICATION_DEFINITION,
                 dispense.getMedicationId(),
@@ -461,7 +479,8 @@ public class InpatientPharmacyDispenseAppService {
                 dispenseQty,
                 dispense.getUnitCode(),
                 productRow,
-                dispense.getId());
+                dispense.getId(),
+                dispense.getLocationStoreId());
         }
         // 长临合计门控
         assertTemporaryTherapyQuantitiesForInpatient(dispenseById);
@@ -545,6 +564,7 @@ public class InpatientPharmacyDispenseAppService {
             if (productRowForStockAssert == null) {
                 throw new BusinessException(ErrorCodeConstants.EX_OPP_205_STOCK_OR_LOCATION_INVALID, "缺少药品目录投影，无法校验库存");
             }
+            // Gate：核发库存断言按发放事实货位收窄（可空=库房级跨货位合计）
             medicationDispenseInventoryAvailabilityGate.assertSufficientForMedicationDispenseWithReserve(
                 TableNameConstants.MED_MEDICATION_DEFINITION,
                 dispense.getMedicationId(),
@@ -553,7 +573,8 @@ public class InpatientPharmacyDispenseAppService {
                 requiredQuantity,
                 dispense.getUnitCode(),
                 productRowForStockAssert,
-                dispense.getId());
+                dispense.getId(),
+                dispense.getLocationStoreId());
             dispensersInSubmitOrder.add(dispense);
         }
         DispenseMedicationCommand dispenseCommand = inpatientPharmacyDispenseMapper.toDispenseCommand(
@@ -576,8 +597,34 @@ public class InpatientPharmacyDispenseAppService {
         // Cmd：追溯出库（发放行维度）
         traceNumberDispenseTraceOrchestrator.recordDispenseOutLines(
             dispensersInSubmitOrder, operatorPractitionerId, productByMedicationIdForDispense);
+        // Cmd：码上放心 321（药监出库；与医保清床 3505 分流）
+        msfxTraceUploadExtension.runUploadIfEnabled(() ->
+            msfxTraceUploadExtension.uploadAfterInpatientDispense(
+                this.collectMsfxDispenseBusNos(dispensersInSubmitOrder)));
         // Asm：住院发药不调 3505（须待出院结算后有 setl_id；见清床/无床直结合并上传）
         return inpatientPharmacyDispenseMapper.toDispenseBatchResponse(submittedDispenseIds, "发药成功", true);
+    }
+
+    /**
+     * 从本次核发发放行收集码上放心 321 用发放单号（去重保序）。
+     *
+     * @param dispenses 已核发发放行
+     * @return 非空白 busNo 列表
+     */
+    private List<String> collectMsfxDispenseBusNos(List<MedicationDispense> dispenses) {
+        LinkedHashSet<String> nos = new LinkedHashSet<>();
+        if (dispenses == null) {
+            // 无发放行：无可上报单号
+            return new ArrayList<>();
+        }
+        for (MedicationDispense row : dispenses) {
+            // 空行或无发放单号：跳过
+            if (row == null || StringUtils.isBlank(row.getBusNo())) {
+                continue;
+            }
+            nos.add(row.getBusNo().trim());
+        }
+        return new ArrayList<>(nos);
     }
 
     /**
@@ -804,7 +851,7 @@ public class InpatientPharmacyDispenseAppService {
      * 实物扣减：将发放行上的业务单位数量换算为库存最小单位后，写入 {@code wkf_inventory_item}。
      *
      * <p>批号非空：同库同品同批合并后 {@code allocateAndDecrease(lotNumber)} 同批多行 FEFO 拆分扣；
-     * 批号为空：目标库房跨批号 FEFO。</p>
+     * 批号为空：目标库房跨批号 FEFO。发放行已有 {@code locationStoreId} 时作为 preferredStoreId 收窄扣库（对齐门诊）。</p>
      *
      * @param dispensersInSubmitOrder    已完成领域核发的快照行
      * @param operatorPractitionerId             操作用户 id
@@ -821,7 +868,11 @@ public class InpatientPharmacyDispenseAppService {
         String sep = String.valueOf(GeneralSharedConstants.PRODUCT_DEFINITION_COMPOSITE_KEY_SEPARATOR);
         Map<String, BigDecimal> mergedAllocateRequiredByKey = new LinkedHashMap<>();
         Map<String, BigDecimal> mergedLotDecreaseByLotKey = new LinkedHashMap<>();
-        // Pre：按批号是否为空合并拆零需求
+        Map<String, Long> preferredStoreIdByLotKey = new LinkedHashMap<>();
+        Map<String, Long> preferredStoreIdByAllocateKey = new LinkedHashMap<>();
+        // 药品#库房 → 本批 FIFO 命中的货位集合（含无货位哨兵），供回写发放行
+        Map<String, Set<Long>> storeIdsByMedLocation = new LinkedHashMap<>();
+        // Pre：按批号是否为空合并拆零需求；发放事实货位作 preferredStoreId 收窄扣库
         for (MedicationDispense dispense : dispensersInSubmitOrder) {
             if (dispense == null) {
                 continue;
@@ -846,6 +897,10 @@ public class InpatientPharmacyDispenseAppService {
                 } else {
                     mergedLotDecreaseByLotKey.put(lotKey, existedLot.add(splitQty));
                 }
+                // 执行/签发已钉货位时，扣库优先收窄到该货位
+                if (dispense.getLocationStoreId() != null) {
+                    preferredStoreIdByLotKey.putIfAbsent(lotKey, dispense.getLocationStoreId());
+                }
             } else {
                 // 无批号：合并到库房键
                 String allocateKey = TableNameConstants.MED_MEDICATION_DEFINITION + sep
@@ -856,9 +911,12 @@ public class InpatientPharmacyDispenseAppService {
                 } else {
                     mergedAllocateRequiredByKey.put(allocateKey, existedAllocate.add(splitQty));
                 }
+                if (dispense.getLocationStoreId() != null) {
+                    preferredStoreIdByAllocateKey.putIfAbsent(allocateKey, dispense.getLocationStoreId());
+                }
             }
         }
-        // Cmd：有批号——同批 FEFO 拆分扣
+        // Cmd：有批号——同批 FEFO 拆分扣（有 preferredStoreId 则只扣该货位）
         for (Map.Entry<String, BigDecimal> lotEntry : mergedLotDecreaseByLotKey.entrySet()) {
             String[] lotParts = lotEntry.getKey().split(Pattern.quote(sep), -1);
             // 合并键非法则拒绝
@@ -877,27 +935,112 @@ public class InpatientPharmacyDispenseAppService {
             lotAllocateItem.setLocationId(locationId);
             lotAllocateItem.setLotNumber(lotNumber);
             lotAllocateItem.setRequiredQty(lotEntry.getValue());
+            Long preferredStoreId = preferredStoreIdByLotKey.get(lotEntry.getKey());
+            if (preferredStoreId != null) {
+                lotAllocateItem.setLocationStoreId(preferredStoreId);
+            }
             lotAllocateCommand.setItem(lotAllocateItem);
-            inventoryItemDomainService.allocateAndDecrease(lotAllocateCommand);
+            List<BatchAllocationResult> lotSlices = inventoryItemDomainService.allocateAndDecrease(lotAllocateCommand);
+            this.accumulateAllocationStoreIds(storeIdsByMedLocation, medicationId, locationId, lotSlices);
         }
-        // Cmd：无批号——跨批号 FEFO
+        // Cmd：无批号——跨批号 FEFO（有 preferredStoreId 则只扣该货位）
         for (Map.Entry<String, BigDecimal> allocateEntry : mergedAllocateRequiredByKey.entrySet()) {
             String[] allocateParts = allocateEntry.getKey().split(Pattern.quote(sep), -1);
             // 合并键非法则拒绝
             if (allocateParts.length != 3) {
                 throw new BusinessException(ErrorCodeConstants.EX_OPP_205_STOCK_OR_LOCATION_INVALID, "内部分配合并键解析失败");
             }
+            Long itemId = Long.parseLong(allocateParts[1]);
+            Long locationId = Long.parseLong(allocateParts[2]);
             AllocateAndDecreaseCommand allocateCommand = new AllocateAndDecreaseCommand();
             allocateCommand.setOperatorId(operatorPractitionerId);
             AllocateAndDecreaseCommand.AllocateAndDecreaseItemCommand allocateItem =
                 new AllocateAndDecreaseCommand.AllocateAndDecreaseItemCommand();
             allocateItem.setItemTable(allocateParts[0]);
-            allocateItem.setItemId(Long.parseLong(allocateParts[1]));
-            allocateItem.setLocationId(Long.parseLong(allocateParts[2]));
+            allocateItem.setItemId(itemId);
+            allocateItem.setLocationId(locationId);
             allocateItem.setRequiredQty(allocateEntry.getValue());
+            Long preferredStoreId = preferredStoreIdByAllocateKey.get(allocateEntry.getKey());
+            if (preferredStoreId != null) {
+                allocateItem.setLocationStoreId(preferredStoreId);
+            }
             allocateCommand.setItem(allocateItem);
-            inventoryItemDomainService.allocateAndDecrease(allocateCommand);
+            List<BatchAllocationResult> crossLotSlices = inventoryItemDomainService.allocateAndDecrease(allocateCommand);
+            this.accumulateAllocationStoreIds(storeIdsByMedLocation, itemId, locationId, crossLotSlices);
         }
+        // Asm：FIFO 命中货位回写发放行（多货位歧义则跳过该行）
+        Map<Long, Long> storeByDispenseId =
+            this.resolveDispenseLocationStoreIdsFromAllocation(dispensersInSubmitOrder, storeIdsByMedLocation);
+        medicationDispenseDomainService.applyLocationStoreIdsFromAllocation(storeByDispenseId);
+    }
+
+    /**
+     * 将分配切片上的货位聚合到「药品+库房」键；无货位用 {@link Long#MIN_VALUE} 哨兵。
+     *
+     * @param storeIdsByMedLocation 聚合表
+     * @param medicationId          药品主键
+     * @param locationId            库房主键
+     * @param slices                FIFO 切片
+     */
+    private void accumulateAllocationStoreIds(
+        Map<String, Set<Long>> storeIdsByMedLocation,
+        Long medicationId,
+        Long locationId,
+        List<BatchAllocationResult> slices) {
+        if (storeIdsByMedLocation == null || medicationId == null || locationId == null || slices == null) {
+            return;
+        }
+        String medLocKey = medicationId + "#" + locationId;
+        for (BatchAllocationResult slice : slices) {
+            if (slice == null) {
+                continue;
+            }
+            Set<Long> storeSet = storeIdsByMedLocation.get(medLocKey);
+            if (storeSet == null) {
+                storeSet = new HashSet<>();
+                storeIdsByMedLocation.put(medLocKey, storeSet);
+            }
+            if (slice.getLocationStoreId() == null) {
+                storeSet.add(Long.MIN_VALUE);
+            } else {
+                storeSet.add(slice.getLocationStoreId());
+            }
+        }
+    }
+
+    /**
+     * 由 FIFO 货位聚合推导发放行货位：同药同库仅单一货位时回写。
+     *
+     * @param dispenses             本批核发发放行
+     * @param storeIdsByMedLocation 「药品#库房」→ 货位集合
+     * @return 发放行 id → 货位主键
+     */
+    private Map<Long, Long> resolveDispenseLocationStoreIdsFromAllocation(
+        List<MedicationDispense> dispenses,
+        Map<String, Set<Long>> storeIdsByMedLocation) {
+        Map<Long, Long> result = new LinkedHashMap<>();
+        if (dispenses == null || dispenses.isEmpty() || storeIdsByMedLocation == null || storeIdsByMedLocation.isEmpty()) {
+            return result;
+        }
+        for (MedicationDispense dispense : dispenses) {
+            if (dispense == null || dispense.getId() == null
+                || dispense.getMedicationId() == null || dispense.getLocationId() == null) {
+                continue;
+            }
+            String medLocKey = dispense.getMedicationId() + "#" + dispense.getLocationId();
+            Set<Long> storeSet = storeIdsByMedLocation.get(medLocKey);
+            // 无切片或不唯一：不回写，避免跨货位合并扣误标
+            if (storeSet == null || storeSet.size() != 1) {
+                continue;
+            }
+            Long only = storeSet.iterator().next();
+            if (only != null && only.equals(Long.MIN_VALUE)) {
+                result.put(dispense.getId(), null);
+            } else {
+                result.put(dispense.getId(), only);
+            }
+        }
+        return result;
     }
 
     /**

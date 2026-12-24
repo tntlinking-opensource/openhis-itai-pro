@@ -439,6 +439,7 @@ async function loadHistoryDiagnosisMaps(
 /**
  * 把历史行诊断落到本次就诊并按行解析绑定。
  * - 已有相同目录：不落库，直接绑本次 ids
+ * - 历史非慢病：落到本次统一普通门诊（不沿用历史医保就诊类型 / ybNo）
  * - 历史慢病：须过慢病备案校验后才按慢病开立/升级；未过检则按普通门诊带入
  * - 没有：追加写入（不抢主诊；本次无主诊时首个新诊作主诊）
  * - 行上无诊断：绑空
@@ -610,12 +611,15 @@ async function resolveHistoryAdviceRowDiagnosisBindings(params: {
     return { ...row, medicalTypeCode: med };
   });
 
-  // 追加本次尚无的目录诊断（慢病 medicalType 已过备案门控）
+  // 追加本次尚无的目录诊断（慢病 medicalType 已过备案门控；非慢病不带历史 ybNo）
   const toAppend: EncounterDiagnosisRowDto[] = [];
   for (const def of dedupedNeededDefs) {
     if (existingByDefId.has(def.conditionDefinitionId)) {
       continue;
     }
+    const medicalTypeCode =
+      resolvedMedTypeByDefId.get(def.conditionDefinitionId) ?? def.medicalTypeCode;
+    const asChronic = chronicAllowedDefIds.has(def.conditionDefinitionId);
     toAppend.push({
       conditionDefinitionId: def.conditionDefinitionId,
       conditionCode: def.conditionCode ?? '',
@@ -623,9 +627,10 @@ async function resolveHistoryAdviceRowDiagnosisBindings(params: {
       medicineType: 'WESTERN',
       // 本次已有主诊则不抢；无主诊时首个带入作主诊
       mainDiagnosisFlag: !hasMain && toAppend.length === 0 ? 1 : 0,
-      medicalTypeCode: resolvedMedTypeByDefId.get(def.conditionDefinitionId) ?? def.medicalTypeCode,
+      medicalTypeCode,
       diagnosisDesc: def.diagnosisDesc,
-      ybNo: def.ybNo,
+      // 仅慢病备案通过时保留医保病种码；普通门诊不沿用历史 ybNo
+      ybNo: asChronic ? def.ybNo : undefined,
     });
     existingByDefId.set(def.conditionDefinitionId, toAppend[toAppend.length - 1]!);
   }

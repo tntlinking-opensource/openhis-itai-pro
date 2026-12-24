@@ -497,7 +497,7 @@
 | `init` | `context` | `InitModel` | 工作台初始化 | TC-WKF-DD-QRY-010 |
 | `getEncounterInfoListPage` | `query,page` | `Page<EncounterInfoModel>` | 就诊分页 | TC-WKF-DD-QRY-011 |
 | `getDeviceDispenseOrderList` | `query,page` | `Page<DeviceDispenseListModel>` | 发放单分页 | TC-WKF-DD-QRY-012 |
-| `listDeviceDispensesForOrderCatalogOccupancy` | `candidateLocationIds,deviceDefinitionIds` | `List<DeviceDispenseOrderCatalogOccupancyModel>` | IF-DOR-11 目录预占（**不限就诊**；`DRAFT`/`PREPARATION` **不过期**，直至执行或取消；与药品 `now < limitTime` 不同） | TC-WKF-DD-QRY-013 |
+| `listDeviceDispensesForOrderCatalogOccupancy` | `candidateLocationIds,deviceDefinitionIds` | `List<DeviceDispenseOrderCatalogOccupancyModel>` | IF-DOR-11 目录预占（**不限就诊**；`DRAFT` 须 `now < limitTime` 约 2h；`PREPARATION` 不过期直至执行或取消；与药品待发约 24h 不同） | TC-WKF-DD-QRY-013 |
 | `listDeviceDispenseIdsByDeviceRequest` | `Long deviceReqId` | `List<Long>` | 单请求发放 id | TC-WKF-DD-QRY-014 |
 | `mapDeviceDispenseIdsByDeviceRequestIds` | `Collection<Long> deviceReqIds` | `Map<Long,List<Long>>` | 批量分组 | TC-WKF-DD-QRY-015 |
 | `mapDeviceRequestToPrimaryDispenseLocationId` | `Collection<Long> deviceReqIds` | `Map<Long,Long>` | 主库位 | TC-WKF-DD-QRY-016 |
@@ -610,6 +610,8 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-19 | 对齐 DM **v1.2.17** / **DD-库存货位 v1.22**：耗材发放货位展示禁「库房级」占位 |
+| 2026-11-30 | **BR-DD-QRY-003（代码先行回写）**：耗材草稿预占约 2h；待发一直占；对齐 DM **v1.2.18** / **AS-OP-DOR-003 · BR-ORD-011** |
 | 2026-08-24 | **BR-DD-QRY-003**：耗材目录预占不过期；对齐 DM **v1.2.14** / **AS-OP-DOR-003 · BR-ORD-011** |
 | 2026-08-22 | **PR-DD-LOT-003**：挂费/收银与发放批号一致；对齐 DM **v1.2.13** / **BR-ORD-033** / **BR-OPC-023** |
 | 2026-08-21 | **BR-DD-009**：取消执行回退保留签发 `lot_number`；对齐 DM **v1.2.12** |

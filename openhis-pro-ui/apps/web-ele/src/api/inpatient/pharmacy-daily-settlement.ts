@@ -32,6 +32,8 @@ export interface LoadInpatientPharmacyDailySettlementPageInitResponse {
   keyDrugTypeOptions?: ApiOptionItem[];
   /** 药品性质下拉（麻醉/精一/精二）；品规销售排名筛选 */
   medicinePropertyOptions?: ApiOptionItem[];
+  /** 药品类型下拉（西药/中成药等）；品规销售排名筛选 */
+  categoryOptions?: ApiOptionItem[];
 }
 
 export interface PreviewInpatientPharmacyDailySettlementRequest {

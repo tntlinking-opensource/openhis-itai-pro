@@ -16,8 +16,10 @@ async function loadNprogress() {
   }
   nProgressInstance = await import('nprogress');
   nProgressInstance.configure({
-    showSpinner: true,
+    // 顶部进度条；中间加载提示由 LayoutContentSpinner 承担，避免右上角再转一圈
+    showSpinner: false,
     speed: 300,
+    trickleSpeed: 200,
   });
   return nProgressInstance;
 }

@@ -174,4 +174,15 @@ public interface OutpatientChargeInsuranceExtension {
     default void correctSettleTransaction(OutpatientChargeCorrectSettleExtensionIn command) {
         throw new UnsupportedOperationException("第三方结算未装配");
     }
+
+    /**
+     * 无本地正式结算回执时，按支付草稿下成功的 2207 invoke_log 发起 2601，防止平台单边扣款。
+     *
+     * <p>有 CONFIRMED {@code yb_settlement_record} 的 2207 仍由 {@link #revokeSettle} 处理；本方法只补孤儿。</p>
+     *
+     * @param paymentDraftId {@code fin_payment(_draft).id}；null 时静默返回
+     */
+    default void compensateOrphanPlatformSettlesByPaymentDraft(Long paymentDraftId) {
+        // 未装配 Module 时无操作
+    }
 }

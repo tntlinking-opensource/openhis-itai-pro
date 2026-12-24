@@ -178,7 +178,7 @@ const { run: runPage, loading: pageLoading } = useRequest(
     manual: true,
     onSuccess: (data) => {
       rawTableData.value = (data?.content ?? []) as DispenseRecordSourceRow[];
-      total.value = data?.totalCount ?? 0;
+      total.value = Number(data?.totalCount) || 0;
     },
   },
 );
@@ -542,6 +542,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="dispenseDateRange"
                 type="daterange"
+                unlink-panels
                 value-format="YYYY-MM-DD"
                 range-separator="至"
                 start-placeholder="开始"

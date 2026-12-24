@@ -5,6 +5,7 @@
 package com.zxplat.plugin.einvoice.boss.domain.issue.repository;
 
 import com.zxplat.plugin.einvoice.boss.domain.issue.entity.EinvBossIssueTask;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -32,12 +33,31 @@ public interface EinvBossIssueTaskRepository extends JpaRepository<EinvBossIssue
     Optional<EinvBossIssueTask> findByInvoiceIdAndIsDeletedFalse(Long invoiceId);
 
     /**
-     * 查询待消费任务（PENDING）。
+     * 按票据主键集合批量查询未删除活跃任务（补偿统计/列表候选去重用）。
      *
-     * @param status 状态码
+     * @param invoiceIds 票据主键集合；空集合时由调用方短路
+     * @return 任务列表；同一 invoice 至多一条活跃任务
+     */
+    List<EinvBossIssueTask> findByInvoiceIdInAndIsDeletedFalse(Collection<Long> invoiceIds);
+
+    /**
+     * 查询指定状态的未删除任务（全量；调度兜底等场景）。
+     *
+     * <p>补偿扫描请优先用带 {@link Pageable} 的重载，避免 FAILED/PENDING 堆积时一次装入内存。</p>
+     *
+     * @param status 状态码（如 PENDING/FAILED）
      * @return 任务列表
      */
     List<EinvBossIssueTask> findByStatusAndIsDeletedFalse(String status);
+
+    /**
+     * 按状态分页查询未删除任务（补偿候选扫描，受 scanLimit 约束）。
+     *
+     * @param status   状态码
+     * @param pageable 分页（通常 {@code PageRequest.of(0, scanLimit)}）
+     * @return 当前页任务
+     */
+    List<EinvBossIssueTask> findByStatusAndIsDeletedFalse(String status, Pageable pageable);
 
     /**
      * 查询到达重试时间的失败任务。

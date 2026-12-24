@@ -1,10 +1,10 @@
 # 住院护士站 · 自动计费 · 应用服务设计（AS）
 
-> **文档职责**：工作台「住院记账 / 划价」模块内 **「自动计费」Tab** 契约——按就诊维护**可日结诊疗**自动计费配置（增删改启停）；只读展示**护理级别**（来自医嘱，不可在本 Tab 配置）；以及 **每日 00:05** 住院滚费定时任务（前一日自然日）编排语义。
+> **文档职责**：工作台「住院记账 / 划价」模块内 **「自动计费」Tab** 契约——按就诊维护**可日结诊疗**自动计费配置（新增/编辑/启停；**不提供删除**）；只读展示**护理级别**（来自医嘱，不可在本 Tab 配置）；以及 **每日 00:05** 住院滚费定时任务（前一日自然日）编排语义。
 >
-> **页面边界**：**本 Tab** 挂载于 **AS-IP-NUR-005** 同一划价页（与「划价确费」「医嘱计费」并列）；**患者上下文**在 **AS-IP-NUR-001**（单选就诊）；自动计费配置 CRUD 在本文；护理级别只读区不在此表维护；**滚费落账**对齐 **IF-IP-EXE-02** 长期医嘱执行轨（Procedure + Charge **`generate_source=order-execute`**）；配置 ensure 的长期 SR 标记 **`generate_source=auto-roll-fees`** 且**禁止**护士站手动执行（**BR-IP-ARG-019**）。
+> **页面边界**：**本 Tab** 挂载于 **AS-IP-NUR-005** 同一划价页（与「划价确费」「医嘱计费」并列）；**患者上下文**在 **AS-IP-NUR-001**（单选就诊）；自动计费配置写侧在本文；护理级别只读区不在此表维护；**滚费落账**对齐 **IF-IP-EXE-02** 长期医嘱执行轨（Procedure + Charge **`generate_source=order-execute`**）；配置 ensure 的长期 SR 标记 **`generate_source=auto-roll-fees`** 且**禁止**护士站手动执行（**BR-IP-ARG-019**）。
 >
-> **编码**：AS-IP-NUR-013 · **版本**：v1.5.1 · **日期**：2026-09-27
+> **编码**：AS-IP-NUR-013 · **版本**：v1.9.0 · **日期**：2026-11-27
 
 ---
 
@@ -14,16 +14,16 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **在内** | IF-IP-ARG-01 诊疗选品目录（复用划价目录，仅诊疗表）；IF-IP-ARG-02 查询当前就诊自动计费配置（含护理级别只读列表）；IF-IP-ARG-03 新增配置；IF-IP-ARG-04 更新配置；IF-IP-ARG-05 删除配置；IF-IP-ARG-06 启用配置；IF-IP-ARG-07 停用配置；IF-IP-ARG-08 住院滚费定时任务（系统触发，无 UI 按钮）；IF-IP-ARG-09 配置行/护理行展开查询已滚费用记录（取消写路径复用 **AS-IP-NUR-012 IF-IP-CXL-01**） |
+| **在内** | IF-IP-ARG-01 诊疗选品目录（复用划价目录，仅诊疗表）；IF-IP-ARG-02 查询当前就诊自动计费配置（含护理级别只读列表）；IF-IP-ARG-03 新增配置；IF-IP-ARG-04 更新配置；IF-IP-ARG-05 **已废弃（不再提供删除）**；IF-IP-ARG-06 启用配置；IF-IP-ARG-07 停用配置；IF-IP-ARG-08 住院滚费定时任务（系统触发，无 UI 按钮）；IF-IP-ARG-09 配置行/护理行展开查询已滚费用记录（取消写路径复用 **AS-IP-NUR-012 IF-IP-CXL-01**） |
 | **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；划价确费 / 医嘱计费写路径（**AS-IP-NUR-005**）；医嘱校对（**AS-IP-NUR-003**）；医嘱执行（**AS-IP-NUR-004**）；取消执行编排本体（**AS-IP-NUR-012**，本 Tab 仅复用 HTTP）；分床/清床（**AS-IP-NUR-002**）；费用明细 Tab（**AS-IP-NUR-006**）；运维端全局规则维护（非 encounter 维度）；**复制模版**（从其它 encounter 批量复制配置，**本期不做**）；转科/请假/欠费冻结边界（**v1 不做**） |
 | **涉及域** | ChargeItemAutoGen；ActivityDefinition；ChargeItemDefinition；ServiceRequest；ChargeItem；Encounter；EncounterLocation（在院/分床/清床边界） |
-| **编排权威** | 配置写侧对齐 **DM-CUS-002** 五写方法；滚费任务对齐 **DM-CUS-002 §9.2.1** 与评审锁定口径（00:05、前一日自然日、分床～清床、护理医嘱驱动） |
+| **编排权威** | 配置写侧对齐 **DM-CUS-002** 四写方法（create/update/activate/suspend）；滚费任务对齐 **DM-CUS-002 §9.2.1** 与评审锁定口径（00:05、前一日自然日、分床～清床、护理医嘱驱动） |
 
 ### 1.2 角色与关键动作
 
 | 角色 | 关键动作 |
 | --- | --- |
-| **病区护士** | 在 **AS-IP-NUR-001** 选中在院患者 → 划价页切 **自动计费** Tab → 查看已配置诊疗项与**只读护理级别列表** → 新增/改数量/启停/删除配置 → **展开护理行或配置行**查看已滚费用（业务日空=全住院期；选日后仅当天）→ 对待结算记录发起**取消**（复用取消执行） |
+| **病区护士** | 在 **AS-IP-NUR-001** 选中在院患者 → 划价页切 **自动计费** Tab → 查看已配置诊疗项与**只读护理级别列表** → 新增/改数量/启停配置（**无删除**） → **展开护理行或配置行**查看已滚费用（业务日空=全住院期；选日后仅当天）→ 对待结算记录发起**取消**（复用取消执行） |
 | **系统（定时任务）** | 每日 **00:05** 计算 `billDate = 前一日自然日` → 扫描在院 encounter → 按 ACTIVE 配置滚**诊疗**费 → 按当日有效**护理级别医嘱**滚**护理**费 → 幂等跳过已生成项 |
 
 ### 1.3 术语与口径约定
@@ -39,11 +39,11 @@
 | **在院滚费区间** | **分床后**起算；**记进不计出**：入院日跨午夜后计、**出院日（`end_time` 自然日）不计**；候选扫描仍为**已分床且未清床**，另以出院日 Gate 收口 |
 | **护理有效口径（滚费）** | 仅 **`VERIFIED`**（校对未停嘱）参与，与配置 **`ACTIVE`** 同构；**`STOPPED` 一经停嘱即退出滚费池**（须另开新护理级别或办出院）；换级 **stop-old-start-new** 取 billDate 最后一条 `VERIFIED` |
 | **落账来源（Charge）** | 滚费任务产出 `generate_source_enum = order-execute`（**IF-IP-EXE-02** 同构）；**非** `auto-roll-fees` / `nurse-pricing` |
-| **配置滚费 SR** | **仅 IF-IP-ARG-03 新建配置**时 ensure 一条 **LONG_TERM**、`generate_source=auto-roll-fees`、`based_on=cus_charge_item_auto_gen.id` 的 VERIFIED 诊疗医嘱（`category_enum` 取自选品类目）；**IF-IP-ARG-08 滚费只读已有 SR 并按日执行**，任务侧**不**补建 SR |
+| **配置滚费 SR** | **IF-IP-ARG-03 新建**与 **IF-IP-ARG-04 更新**均调用 ensure：无则建一条 **LONG_TERM**、`generate_source=auto-roll-fees`、`based_on=cus_charge_item_auto_gen.id` 的 VERIFIED 诊疗医嘱；有则同步 `activity_id`/数量/单位/类目与当前配置一致（**BR-IP-ARG-022**）；**IF-IP-ARG-08** 滚费按配置 `trigger_source_id` 落 `product_id`，并对已有 SR 按日执行，任务侧**不**补建 SR |
 | **幂等键（滚费）** | 同一 `billDate + serviceRequestId` 已有 `order-execute` Charge（`occurrence_time` 落在 billDate 自然日）→ **跳过**（任务内判定，**不**新增业务日志表） |
 | **手动 vs 自动** | **不做**手工划价与自动滚费重复校验；护士可对已滚费用**取消划价**（**AS-IP-NUR-005 IF-IP-PRC-06**）；次日任务仍正常滚费 |
-| **配置生效** | 新增日从**创建日**参与；**停用/删除**后不再参与；历史已生成 ChargeItem **不**回滚 |
-| **ruleId 语义** | 更新/删/启停 Command 的 **`ruleId` = 表 `id`**；**无** `rule_id` 列 |
+| **配置生效** | 新增日从**创建日**参与；**停用**后不再参与（行仍在列表，可再启用）；历史已生成 ChargeItem **不**回滚 |
+| **ruleId 语义** | 更新/启停 Command 的 **`ruleId` = 表 `id`**；**无** `rule_id` 列 |
 
 ### 1.4 本期范围与非目标
 
@@ -57,7 +57,7 @@
 
 | 聚合（域） | 职责摘要 | DM 路径 |
 | --- | --- | --- |
-| **ChargeItemAutoGen** | encounter 维度自动计费配置 CRUD + 启停 | `DM-CUS-002` §6.1 / §6.2 |
+| **ChargeItemAutoGen** | encounter 维度自动计费配置新增/更新 + 启停（**不提供删除**） | `DM-CUS-002` §6.1 / §6.2 |
 | **ActivityDefinition（读）** | 可日结诊疗选品；护理级别定义（category 26，只读） | `DM-WKF-001` |
 | **ChargeItemDefinition（读）** | 配置锚定定价、滚费取价 | `DM-ADM-010` |
 | **ServiceRequest** | 滚费落账时诊疗请求（与手动划价同构）；护理级别医嘱读侧 | `DM-WKF-004` |
@@ -68,7 +68,7 @@
 
 | 规则 ID | 描述 | 绑定 IF |
 | --- | --- | --- |
-| **BR-IP-ARG-001** | 配置读/写 `encounterId` 必填；须落在 **AS-IP-NUR-001** 可见范围 | 02～07、09 |
+| **BR-IP-ARG-001** | 配置读/写 `encounterId` 必填；须落在 **AS-IP-NUR-001** 可见范围 | 02～04、06、07、09 |
 | **BR-IP-ARG-002** | 配置组合唯一：`(encounterId, triggerSourceTable, triggerSourceId, performingOrgId, chargeDefinitionId)`（**BR-CAG-001**） | 03、04 |
 | **BR-IP-ARG-003** | 新增/更新时 `triggerSource` 须为**可日结诊疗**有效 ActivityDefinition（`trigger_source_table=wkf_activity_definition`）；**禁止**护理（26）、转科（32）、出院（34）、嘱托（52）；须能解析有效 **ChargeItemDefinition**（**BR-CAG-004**）；耗材/药品**不在本期** | **IF-IP-PRC-01**（选品）、03、04 |
 | **BR-IP-ARG-004** | `quantityValue > 0`；缺省 **1** | 03、04 |
@@ -80,15 +80,17 @@
 | **BR-IP-ARG-010** | 幂等：同 `billDate + serviceRequestId` 已有 `order-execute` ChargeItem → **跳过** | 08 |
 | **BR-IP-ARG-011** | **不**校验与手工划价/医嘱计费的重复 | 08 |
 | **BR-IP-ARG-012** | 已滚床位费用允许护士在本 Tab **取消**：**不**走划价冲销（IF-IP-PRC-06）；**复用 AS-IP-NUR-012 IF-IP-CXL-01**（按 `procedureId` 取消执行，物理删除待结算 `order-execute` Charge）；**不**软删配置、**不**软删 `auto-roll-fees` SR，故**不影响次日滚费** | 09（读）+ CXL-01（写） |
-| **BR-IP-ARG-013** | 配置 **ACTIVE** 且未软删才参与滚费；**INACTIVE** / 已删不参与 | 06、07、08 |
+| **BR-IP-ARG-013** | 配置 **ACTIVE** 且未软删才参与滚费；**INACTIVE** 不参与 | 06、07、08 |
 | **BR-IP-ARG-014** | 滚费数量取配置 `quantityValue`（床位）；护理取医嘱数量（通常 **1**） | 08 |
 | **BR-IP-ARG-015** | 滚费落账对齐 **IF-IP-EXE-02**：对已有 **VERIFIED 长期 SR** 登记 Procedure（LONG_TERM；顺序 **create→start→挂主执行人→complete**，与划价诊疗/医嘱执行同序，对齐 **DM-CLN-004**；`occurrence_time`/`recorded_time` 同值）+ **`order-execute`** 待结算 Charge；**配置项**时刻取规则 `business_time`（默认 **23:59:59**）拼 `billDate`；**护理**写死日末 **23:59:59**；任务可在次日凌晨触发，业务日仍记前不计出；**非**划价轨 IF-IP-PRC-02（划价走临时 Procedure，共用 `registerPrimaryPerformer`） | 08 |
-| **BR-IP-ARG-016** | 配置写操作须带当前操作人（事件 `operatorId`） | 03～07 |
-| **BR-IP-ARG-017** | 删除配置 = 领域 **软删**（`DISCARDED` + `is_deleted`）；**非**物理删 | 05 |
+| **BR-IP-ARG-016** | 配置写操作须带当前操作人（事件 `operatorId`） | 03、04、06、07 |
+| **BR-IP-ARG-017** | ~~删除配置软删~~ **已废弃**：产品以 **停用（IF-IP-ARG-07）** 替代删除；**不再提供** IF-IP-ARG-05 / `deleteAutoGenRule` | —（废弃） |
 | **BR-IP-ARG-018** | 列表/滚费读侧：`performingOrgId` 科室匹配同 **BR-CAG-002**（全局空=不限；限定须上下文科室一致）；**IF-IP-ARG-03** 未传执行科室时默认锚定就诊 `organizationId` | 02、03、08 |
-| **BR-IP-ARG-019** | **IF-IP-ARG-03** ensure 的长期 SR（`generate_source=auto-roll-fees`）**禁止**护士站手动执行（执行列表剔除）；`unit_code` 取床位活动 **`packageUnitCode`** 字典 code（**禁止**缺省汉字「次」）；护理仍走 **BR-IP-EXE-027**；**IF-IP-ARG-08**：**配置项**主执行人/Charge `performer_id` 取规则 **`billing_practitioner_id`**（缺省创建时当前登录人；存量空回落责任护士）；**护理**仍取责任护士 **PRIMARY_NURSE**，无则回落任务 `operatorId` | 03、08 |
-| **BR-IP-ARG-020** | **IF-IP-ARG-09**：`ruleId` 与护理 `serviceRequestId` **二选一**。床位：`ruleId` 须属于当前 `encounterId` 且未软删，经 `findAutoRollBedServiceRequestIdByRuleId` 解析长期 SR。护理：`serviceRequestId` 须为本就诊医生开立护理级别（`VERIFIED`/`STOPPED`），经 `findNursingLevelForAutoRollPostedCharges` 校验。再列其 `order-execute` Charge（可选日期闭区间）；行内 `procedureId` + `cancelable` 供前端调 CXL-01 | 09 |
+| **BR-IP-ARG-019** | **IF-IP-ARG-03/04** ensure 的长期 SR（`generate_source=auto-roll-fees`）**禁止**护士站手动执行（执行列表剔除）；`unit_code` 取选品活动 **`packageUnitCode`** 字典 code（**禁止**缺省汉字「次」）；护理仍走 **BR-IP-EXE-027**；**IF-IP-ARG-08**：**配置项**主执行人/Charge `performer_id` 取规则 **`billing_practitioner_id`**（缺省创建时当前登录人；存量空回落责任护士）；**护理**仍取责任护士 **PRIMARY_NURSE**，无则回落任务 `operatorId` | 03、04、08 |
+| **BR-IP-ARG-020** | **IF-IP-ARG-09**：`ruleId` 与护理 `serviceRequestId` **二选一**。床位：`ruleId` 须属于当前 `encounterId` 且未软删，经 `findAutoRollBedServiceRequestIdByRuleId` 解析长期 SR。护理：`serviceRequestId` 须为本就诊医生开立护理级别（`VERIFIED`/`STOPPED`），经 `findNursingLevelForAutoRollPostedCharges` 校验。再列其 `order-execute` Charge（可选日期闭区间）；行内 `procedureId` + `cancelable` 供前端调 CXL-01。**展开展示**：仅 `PENDING_SETTLEMENT`；`SETTLED`/`REFUNDING`/`REFUNDED`/`PLANNED` 不展示。取消走 CXL-01：**再生叶与普通待结算统一逻辑删**，禁止改成待收费 | 09 |
 | **BR-IP-ARG-021** | 配置可维护 **`business_time`**（`LocalTime`，非空，默认 `23:59:59`）与 **`billing_practitioner_id`**（计费人，新建必填；可随时改）；改配置**仅**影响之后滚费，已落账不回溯 | 03、04、08 |
+| **BR-IP-ARG-022** | **IF-IP-ARG-04** 更新配置后须 **ensure 同步**长期 SR 的 `activity_id`/数量/`unit_code`/`category_enum` 与当前选品一致；**IF-IP-ARG-08** 落账 `product_id` 取配置 **`trigger_source_id`**（经执行 Spec 传入），禁止仅按滞后 SR `activity_id` 落产品名；**已落账 Charge 不回溯**（与 BR-IP-ARG-021 同口径） | 04、08 |
+| **BR-IP-ARG-023** | 自动滚费生成 Charge 时，目录医保等级=自费的项目账户强制落个人现金自费户（**AS-OP-FIN-002 · BR-OPC-040**）；按行小批量读目录，不放大查询 | 相关写入口 |
 
 ---
 
@@ -99,12 +101,12 @@
 | IF-IP-ARG-01 | 新增/编辑弹窗：关键字、翻页检索诊疗项目 | **复用 IF-IP-PRC-01** 划价选品目录，传 **`productTableNames=[wkf_activity_definition]`**（**不**传 `categoryCode` 收窄；写侧按 **BR-IP-ARG-003** 排除护理/转科/出院/嘱托） | 读 | BR-IP-ARG-003 | 无 | ActivityDefinition / ProductDefinition | **IF-IP-PRC-01** `pageNurseStationPricingCatalog`（**不新增** HTTP） |
 | IF-IP-ARG-02 | 进入 Tab / 切换患者 / 点**查询** | 查询当前就诊**自动计费配置列表** + **护理级别只读列表** | 读 | BR-IP-ARG-001、005、018 | 无 | ChargeItemAutoGen；ServiceRequest | `ChargeItemAutoGenQueryService#findRulesByEncounterId`；`ServiceRequestQueryService#listNursingLevelsForAutoRollTab` |
 | IF-IP-ARG-03 | 点**新增** → 选项目与数量/业务时间/计费人 → **保存** | 新增一条自动计费配置 + ensure 长期滚费 SR | 写 | BR-IP-ARG-001～004、016、019、021 | 新建行 **ACTIVE** + 长期 SR | ChargeItemAutoGen；ServiceRequest | — |
-| IF-IP-ARG-04 | 选中行 → **编辑** → 保存 | 部分更新配置（数量、定价、业务时间、计费人、备注等；**不含**启停） | 写 | BR-IP-ARG-001～004、002、021 | 业务字段更新 | ChargeItemAutoGen | — |
-| IF-IP-ARG-05 | 选中行 → **删除** | 软删配置 | 写 | BR-IP-ARG-001、017 | **DISCARDED** + 软删 | ChargeItemAutoGen | — |
+| IF-IP-ARG-04 | 选中行 → **编辑** → 保存 | 部分更新配置（数量、定价、业务时间、计费人、备注等；**不含**启停）+ ensure 同步长期 SR | 写 | BR-IP-ARG-001～004、002、021、022 | 业务字段更新 + SR 选品锚点同步 | ChargeItemAutoGen；ServiceRequest | — |
+| IF-IP-ARG-05 | — | **已废弃**：不再提供删除；退出滚费用 **停用** | — | — | — | — | — |
 | IF-IP-ARG-06 | 选中行 → **启用** | 启用配置（**INACTIVE→ACTIVE**） | 写 | BR-IP-ARG-001、013、016 | **INACTIVE→ACTIVE** | ChargeItemAutoGen | — |
 | IF-IP-ARG-07 | 选中行 → **停用** | 停用配置（**ACTIVE→INACTIVE**） | 写 | BR-IP-ARG-001、013、016 | **ACTIVE→INACTIVE** | ChargeItemAutoGen | — |
 | IF-IP-ARG-08 | **系统** 00:05 定时 | 住院滚费（前一日 billDate；床位配置 + 护理医嘱） | 写 | BR-IP-ARG-006～011、014、015、018、019 | 对**已有**长期 SR 执行 IF-IP-EXE-02 槽位 + `order-execute` Charge | ChargeItemAutoGen；ServiceRequest；ChargeItem；Encounter | `ChargeItemAutoGenQueryService#findActiveRulesByEncounter`；`InpatientAutoRollEncounterContextLoader#listInpatientAutoRollEncounterContexts`；`ServiceRequestQueryService#findLastEffectiveNursingLevelForAutoRoll` / `#findAutoRollBedServiceRequestIdByRuleId`；`ChargeItemQueryService#existsOrderExecuteChargeForServiceRequestBillDate`；写：`InpatientAutoRollOrderExecutionOrchestrationSupport#executeLongTermServiceOrderSlot` |
-| IF-IP-ARG-09 | 展开配置行/护理行 / 刷新已滚费用 | 按 `ruleId`（床位）或 `serviceRequestId`（护理）列出已落账 `order-execute` Charge（含 `procedureId`/`cancelable`；可选业务日闭区间） | 读 | BR-IP-ARG-001、012、020 | 无 | ChargeItemAutoGen；ServiceRequest；ChargeItem | `ServiceRequestQueryService#findAutoRollBedServiceRequestIdByRuleId` / `#findNursingLevelForAutoRollPostedCharges`；`ChargeItemQueryService#listOrderExecuteChargesByServiceRequestId` |
+| IF-IP-ARG-09 | 展开配置行/护理行 / 刷新已滚费用 | 按 `ruleId`（床位）或 `serviceRequestId`（护理）列出可操作已滚 `order-execute` Charge（仅 `PENDING_SETTLEMENT`；含 `procedureId`/`cancelable`；可选业务日闭区间） | 读 | BR-IP-ARG-001、012、020 | 无 | ChargeItemAutoGen；ServiceRequest；ChargeItem | `ServiceRequestQueryService#findAutoRollBedServiceRequestIdByRuleId` / `#findNursingLevelForAutoRollPostedCharges`；`ChargeItemQueryService#listOrderExecuteChargesByServiceRequestId` |
 
 > **合并说明**：进入 Tab、切换左侧患者、点查询均走 **IF-IP-ARG-02**。选品弹窗检索与翻页走 **IF-IP-ARG-01**，**实现复用 AS-IP-NUR-005 IF-IP-PRC-01**，**不新增**选品接口。配置行/护理行「取消」**不新增**写 IF，复用 **AS-IP-NUR-012** `cancelNurseStationOrderExecutions`。
 
@@ -117,10 +119,10 @@
 | GAP-IP-ARG-001 | QueryService 能力 | `DM-WKF-004` §6.2.25 | 缺按 `encounterId + billDate` 解析**当日最后有效校对护理级别**读方法（category **26**；停嘱止算；换级 stop-old-start-new） | `findLastEffectiveNursingLevelForAutoRoll` + 领域实现 | IF-IP-ARG-02、08 | P0 | **已关闭** |
 | GAP-IP-ARG-002 | QueryService 能力 | `DM-ADM-002` §6.2.21 | 缺滚费任务用**在院 encounter 列表**（分床后、清床前；含 accountId / 科室等滚费上下文） | `listInpatientAutoRollEncounterContexts` + 实现 | IF-IP-ARG-08 | P0 | **已关闭** |
 | GAP-IP-ARG-003 | QueryService 能力 | `DM-ADM-011` §6.2.24 | 缺滚费**幂等查询**（`serviceRequestId + billDate + generate_source=order-execute`） | `existsOrderExecuteChargeForServiceRequestBillDate` + 实现 | IF-IP-ARG-08 | P0 | **已关闭** |
-| GAP-IP-ARG-004 | DM 能力 | `DM-WKF-004` §6.1.20 | 缺床位配置 **ensure 长期 SR** 写能力（`based_on=cus_charge_item_auto_gen`；滚费改走 IF-IP-EXE-02） | `ensureAutoRollBedLongTermServiceRequest`（**仅 IF-IP-ARG-03**）+ 编排 `executeLongTermServiceOrderSlot`（**IF-IP-ARG-08**） | IF-IP-ARG-03、08 | P0 | **已关闭** |
+| GAP-IP-ARG-004 | DM 能力 | `DM-WKF-004` §6.1.24 | 缺床位配置 **ensure 长期 SR** 写能力（`based_on=cus_charge_item_auto_gen`；滚费改走 IF-IP-EXE-02） | `ensureAutoRollBedLongTermServiceRequest`（**IF-IP-ARG-03/04** upsert）+ 编排 `executeLongTermServiceOrderSlot`（**IF-IP-ARG-08**） | IF-IP-ARG-03、04、08 | P0 | **已关闭** |
 
 > **说明**：
-> - **ChargeItemAutoGen** 五写五读已在 **DM-CUS-002** 就绪，配置 IF-03～07 **不入 Gap**。
+> - **ChargeItemAutoGen** 四写（create/update/activate/suspend）+ 五读已在 **DM-CUS-002** 就绪，配置 IF-03/04/06/07 **不入 Gap**；**IF-05 已废弃**。
 > - 诊疗选品复用目录读查询（仅 activity 表）；写侧类目黑名单由应用层 Gate，**不入 Gap**。
 > - 配置列表 join 诊疗/定价展示名属应用层组装（**BR-CAG-QRY-003**），**不入 Gap**。
 > - **复制模版**本期不做，**不入 Gap**。
@@ -164,21 +166,19 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | 用户编辑已有配置（数量、业务时间、计费人、备注等），点**保存** |
-| **主路径步骤** | 校验 **BR-IP-ARG-001** → `ruleId` = 表 **id** → `UpdateAutoGenRuleCommand` 非空覆盖（含 `businessTime`/`billingPractitionerId`，**BR-IP-ARG-021**）→ 领域 `updateAutoGenRule` |
-| **关键分支** | 组合键变更时排除自身唯一性校验（**PR-CAG-001**） |
+| **触发前提** | 用户编辑已有配置（选品、数量、业务时间、计费人、备注等），点**保存** |
+| **主路径步骤** | 校验 **BR-IP-ARG-001** → `ruleId` = 表 **id** → `UpdateAutoGenRuleCommand` 非空覆盖（含 `businessTime`/`billingPractitionerId`，**BR-IP-ARG-021**）→ 领域 `updateAutoGenRule` → 读更新后配置 → **`ensureAutoRollBedLongTermServiceRequest`** 同步长期 SR 选品/数量/单位/类目（**BR-IP-ARG-022**） |
+| **关键分支** | 组合键变更时排除自身唯一性校验（**PR-CAG-001**）；ensure 已存在 SR 时仅同步字段、不新建 |
 | **失败分支** | 行不存在/已软删 → EX-IP-ARG-401；冲突 → EX-IP-ARG-301 |
-| **查询侧说明** | **不**经本 IF 改启停状态 |
+| **查询侧说明** | **不**经本 IF 改启停状态；**不**回溯已落账 Charge 的 `product_id` |
 
-### IF-IP-ARG-05 删除自动计费配置
+### IF-IP-ARG-05 删除自动计费配置（**已废弃**）
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | 用户确认**删除** |
-| **主路径步骤** | 校验 **BR-IP-ARG-001** → `DeleteAutoGenRuleCommand(ruleId)` → 领域 `deleteAutoGenRule`（**软删**） |
-| **关键分支** | 已删行再次删除按幂等策略拒绝或静默（以实现契约为准） |
-| **失败分支** | 行不存在 → EX-IP-ARG-401 |
-| **查询侧说明** | 软删后 **IF-IP-ARG-02** 不再展示 |
+| **状态** | **已废弃**（2026-11-14）：前端无删除键；应用层/领域层 **已移除** `deleteAutoGenRule` |
+| **替代** | 退出每日滚费请用 **IF-IP-ARG-07 停用**（`ACTIVE→INACTIVE`）；行仍在 **IF-IP-ARG-02** 列表，可再 **启用** |
+| **历史说明** | 旧口径曾为软删（`DISCARDED` + `is_deleted`）；存量已软删行仍不可编辑/不参与滚费 |
 
 ### IF-IP-ARG-06 启用自动计费配置
 
@@ -215,8 +215,8 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 护士在 **自动计费** Tab 展开某条床位配置行或护理级别行 |
-| **主路径步骤** | 校验 **BR-IP-ARG-001/020**（`ruleId` 与护理 `serviceRequestId` 二选一）→ 床位：确认 `ruleId` 属于本就诊 → `findAutoRollBedServiceRequestIdByRuleId`；护理：`findNursingLevelForAutoRollPostedCharges` → `listOrderExecuteChargesByServiceRequestId`（可选 `dateFrom`/`dateTo`）→ 装配行（`procedureId`、金额、状态、`cancelable`） |
-| **关键分支** | 无已滚费用 → 空列表；已结算行 `cancelable=false`；业务日空时不限 occurrence 日期 |
+| **主路径步骤** | 校验 **BR-IP-ARG-001/020**（`ruleId` 与护理 `serviceRequestId` 二选一）→ 床位：确认 `ruleId` 属于本就诊 → `findAutoRollBedServiceRequestIdByRuleId`；护理：`findNursingLevelForAutoRollPostedCharges` → `listOrderExecuteChargesByServiceRequestId`（可选 `dateFrom`/`dateTo`）→ 装配行：仅 `PENDING_SETTLEMENT`（`procedureId`、金额、状态、`cancelable`） |
+| **关键分支** | 无待结算已滚费用 → 空列表；待结算且有 `procedureId` → `cancelable=true`；取消后统一逻辑删（不改成待收费）；业务日空时不限 occurrence 日期 |
 | **失败分支** | 就诊不可见/锚点未指定 → EX-IP-ARG-201；配置或护理医嘱不存在 → EX-IP-ARG-401；无关联床位 SR → EX-IP-ARG-902；加载异常 → EX-IP-ARG-901 |
 | **查询侧说明** | **纯读**；取消写路径见 **AS-IP-NUR-012 IF-IP-CXL-01**（入参 `procedureIds`） |
 
@@ -244,8 +244,8 @@
 
 | 事件 | 触发 IF | 语义 | 消费方 |
 | --- | --- | --- | --- |
-| `ChargeItemAutoGenEditedEvent` | IF-IP-ARG-03～07 | 配置增删改启停；`aggregateId`=表 **id** | 可选缓存刷新；**非**滚费触发器 |
-| `AutoRollServiceRequestCreatedEvent` | IF-IP-ARG-03 | 新建配置 ensure 长期床位 SR（`generate_source=auto-roll-fees`） | 执行列表读侧剔除（**BR-IP-ARG-019**） |
+| `ChargeItemAutoGenEditedEvent` | IF-IP-ARG-03、04、06、07 | 配置新增/更新/启停；`aggregateId`=表 **id** | 可选缓存刷新；**非**滚费触发器 |
+| `AutoRollServiceRequestCreatedEvent` | IF-IP-ARG-03 | 新建配置 ensure **新建**长期床位 SR（`generate_source=auto-roll-fees`）；IF-04 同步已有 SR **不**再发本事件 | 执行列表读侧剔除（**BR-IP-ARG-019**） |
 | 滚费执行落账 | IF-IP-ARG-08 | `createPlannedChargeItemFromOrderExecution`（Charge `generate_source=order-execute`） | 费用明细读侧（**AS-IP-NUR-006**） |
 
 > 滚费**不**订阅 `ChargeItemAutoGenEditedEvent` 即时执行；**仅**定时任务 **IF-IP-ARG-08** 驱动。
@@ -259,7 +259,7 @@
 | **调度** | 每日 **00:05**（租户本地时区）；单租户串行或分片策略由基础设施定 |
 | **幂等** | 任务重跑同 billDate **不**重复落账（**BR-IP-ARG-010**） |
 | **性能** | 在院 encounter 批量扫描；定价/配置读侧批量组装，避免 N+1 |
-| **一致性** | 单条滚费落账同事务（Request + Charge）；配置 CRUD 单规则单事务 |
+| **一致性** | 单条滚费落账同事务（Request + Charge）；配置写（新增/更新/启停）单规则单事务 |
 | **审计** | 配置写操作带 `operatorId`；滚费任务带系统操作人/租户 |
 | **安全** | 配置 IF 须护士站权限；任务仅内部调度触发 |
 
@@ -269,7 +269,7 @@
 
 | 类别 | 要点 |
 | --- | --- |
-| **配置 CRUD** | 新增可日结诊疗配置（业务时间默认日末、计费人默认登录人）；护理/转科/出院/嘱托拒绝；重复组合拒绝；改数量/业务时间/计费人；软删后列表不可见；启停后滚费命中变化 |
+| **配置写侧** | 新增可日结诊疗配置（业务时间默认日末、计费人默认登录人）；护理/转科/出院/嘱托拒绝；重复组合拒绝；改数量/业务时间/计费人；**停用**后不参与滚费（行仍可见，可再启用）；**不提供删除** |
 | **只读护理** | Tab 展示护理级别但不写入配置表；无护理医嘱时空态 |
 | **滚费-床位** | 00:05 滚前一日；分床～清床候选 + **出院日不计**（记进不计出）；跨午夜分床日；ACTIVE 配置 quantity；INACTIVE/已删不参与 |
 | **滚费-护理** | 仅 VERIFIED；STOPPED 停嘱即退池（同配置停用）；换级取最后 VERIFIED；时刻日末；人=责任护士 |
@@ -299,13 +299,13 @@
 | 层级 | 状态 | 落点 |
 | --- | --- | --- |
 | **领域读** | 已落地 | `findLastEffectiveNursingLevelForAutoRoll`、`listNursingLevelsForAutoRollTab`、`findNursingLevelForAutoRollPostedCharges`、`findAutoRollBedServiceRequestIdByRuleId`、`listInpatientAutoRollEncounterContexts`（含 `primaryNurseId`）、`existsOrderExecuteChargeForServiceRequestBillDate`、`listOrderExecuteChargesByServiceRequestId`、`ChargeItemAutoGen` 五读 |
-| **领域写** | 已落地 | **`ensureAutoRollBedLongTermServiceRequest` 仅 IF-IP-ARG-03**；`createPlannedChargeItemFromOrderExecution`（滚费编排 IF-08）；`ChargeItemAutoGen` 五写；取消已滚费用复用 `voidOrderExecuteChargeItemsByProcedureIds`（CXL-01）；`createFromAutoRoll`/`priceByAutoRoll` **已废弃**（滚费无新调用） |
-| **应用层** | 已落地 | `NurseStationInpatientBillingAppService` IF-IP-ARG-02～09；`NurseStationAutoRoll*` + `InpatientAutoRollOrderExecutionOrchestrationSupport` |
+| **领域写** | 已落地 | **`ensureAutoRollBedLongTermServiceRequest`：IF-IP-ARG-03/04**（无则建、有则同步选品）；`createPlannedChargeItemFromOrderExecution`（滚费编排 IF-08）；`ChargeItemAutoGen` 四写（无 delete）；取消已滚费用复用 `voidOrderExecuteChargeItemsByProcedureIds`（CXL-01）；`createFromAutoRoll`/`priceByAutoRoll` **已废弃**（滚费无新调用） |
+| **应用层** | 已落地 | `NurseStationInpatientBillingAppService` IF-IP-ARG-02～04、06～09（**05 已移除**）；`NurseStationAutoRoll*` + `InpatientAutoRollOrderExecutionOrchestrationSupport` |
 | **IF-IP-ARG-01** | 已落地 | 复用 **IF-IP-PRC-01** + `productTableNames=[wkf_activity_definition]`（**不**强制 `categoryCode=51`；写侧 **BR-IP-ARG-003** 黑名单） |
 | **异常码** | 已落地 | `InpatientNurseStationConstants.EX_IP_ARG_201/301/302/401/501/901/902` |
 | **域异常映射** | 已落地 | App `translateAutoGenBusinessException`：`CHARGE_ITEM_AUTO_GEN_*` → `EX-IP-ARG-*` |
 | **可见性** | 已落地 | 自动计费 IF 使用 `EX-IP-ARG-201`（划价 IF 仍用 `EX-IP-PRC-102`） |
-| **前端 Tab** | 已落地 | zxplat-ui 划价页「自动计费」Tab：配置 CRUD + 护理/配置展开已滚费用 + 取消（CXL-01）；业务日空=全住院期 |
+| **前端 Tab** | 已落地 | zxplat-ui 划价页「自动计费」Tab：配置新增/编辑/启停（**无删除**）+ 护理/配置展开已滚费用 + 取消（CXL-01）；业务日空=全住院期 |
 | **调度** | **未绑定** | 基础设施 00:05 POST `executeInpatientAutoRollJob` 待配置 |
 
 > IF-08 事务：任务入口由 **AppServiceAspect** 管理 UoW；单条落账 `NurseStationAutoRollLinePoster#postLine` 失败 **catch 后继续**，不波及其他 rule/encounter（**AS-IP-NUR-013-SDD** §5.2）。业务代码 **禁止** `@Transactional`。
@@ -314,6 +314,11 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.9.1 | 2026-12-01 | **BR-IP-ARG-023**：自动滚费目录自费等级强制自费户；代码先行回写 |
+| v1.9.0 | 2026-11-27 | **BR-IP-ARG-022**：IF-04 更新后 ensure 同步长期 SR 选品；IF-08 落账 `product_id` 取配置 `trigger_source_id`；修复改床位费后清单名仍显示旧项目 |
+| v1.8.1 | 2026-11-19 | **IF-IP-ARG-09 / BR-IP-ARG-020**：展开仅 `PENDING_SETTLEMENT`；取消走 CXL-01 对再生叶统一逻辑删（对齐 **DM-ADM-011 v1.6.40**） |
+| v1.8.0 | 2026-11-19 | **IF-IP-ARG-09 / BR-IP-ARG-020**：展开已滚费用排除反结源 `SETTLED`/退费冻结行，仅展示 `PLANNED`/`PENDING_SETTLEMENT` 可操作再生行 |
+| v1.7.0 | 2026-11-14 | **取消删除**：废弃 **IF-IP-ARG-05** / `deleteAutoGenRule` / **BR-IP-ARG-017**；产品仅 **停用/启用**；前端去掉删除键 |
 | v1.6.0 | 2026-10-16 | **护理已滚费用展开/取消**：**IF-IP-ARG-02** `nursingLevels` + `listNursingLevelsForAutoRollTab`（billDate 空=全住院期）；**IF-IP-ARG-09**/**BR-IP-ARG-020** 支持护理 `serviceRequestId` 与 `dateFrom`/`dateTo`；取消仍复用 CXL-01 |
 | v1.5.1 | 2026-09-27 | **BR-IP-ARG-015**：滚费 Procedure 编排改为 **create→start→挂主执行人→complete**（与划价/医嘱执行同序；修复 COMPLETED 后再挂执行人）；对齐 **DM-CLN-004** / **AS-IP-NUR-005 v2.18** |
 | v1.5.0 | 2026-08-13 | **记进不计出 / 护理停嘱即退池**：**BR-IP-ARG-008** 增出院日 Gate（`end_time`）；**BR-IP-ARG-009** 仅 `VERIFIED` 滚费（`STOPPED` 同配置 INACTIVE） |

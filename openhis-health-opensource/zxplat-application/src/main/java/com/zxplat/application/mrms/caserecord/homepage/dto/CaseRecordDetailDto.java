@@ -48,6 +48,14 @@ public class CaseRecordDetailDto {
     /** 病案状态展示名。 */
     private String statusLabel;
 
+    /**
+     * 住院就诊状态 code（{@code EncounterStatus}；loadPage 自就诊上下文回填）。
+     *
+     * <p>待出院/待结算/已结算待清床/已清床离院时，前端保存须预检出院主诊断与出院时间/离院方式；
+     * 开立出院医嘱未校对（仍在院）不拦上述出院过程字段；不落首页表。</p>
+     */
+    private String encounterStatusCode;
+
     /** 本院第几次住院。 */
     private Integer patnIptCnt;
 

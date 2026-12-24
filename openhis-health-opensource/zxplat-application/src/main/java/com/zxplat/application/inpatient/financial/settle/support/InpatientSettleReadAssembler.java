@@ -14,6 +14,7 @@ import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
+import com.zxplat.domain.administration.chargeitem.support.ChargeItemOffsetChainSupport;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterDetailQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientEncounterContextQueryModel;
 import com.zxplat.domain.financial.paymentreconciliation.queries.model.PaymentRecDetailQueryModel;
@@ -29,6 +30,7 @@ import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.enums.PaymentChannel;
 import com.zxplat.domain.share.enums.PaymentKind;
 import com.zxplat.domain.share.enums.PaymentStatus;
+import com.zxplat.domain.share.enums.PaymentType;
 import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.domain.share.utils.InpatientEncounterStatusDisplayUtil;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
@@ -39,6 +41,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,10 +53,14 @@ import java.util.Map;
 public class InpatientSettleReadAssembler {
 
     /**
-     * 住院待结算 chargeItem 查询命令（排除挂号锚点、默认 PENDING_SETTLEMENT、业务日窗回落入院日～当日）。
+     * 住院待结算 chargeItem 查询命令（排除挂号锚点、默认 PENDING_SETTLEMENT）。
+     *
+     * <p>不按 occurrence 业务日截断：次日/预约已落账的待结行仍须进结算勾选与医保上传。
+     * 费用明细页的日窗过滤由护士站 {@code InpatientNurseStationCostDetailLoader} 按客户可见轴处理；
+     * 完整预结算前端复用该查询，本命令仅作结算台旁路全量待结。</p>
      *
      * @param query         费用读查询
-     * @param admissionDate 入院日；chargeDateFrom 空时用作下限
+     * @param admissionDate 入院日（保留入参兼容；本方法不再写入业务日窗）
      * @return ChargeItem QS 查询命令
      */
     public ChargeItemQueryCommand toChargeItemQueryCommand(InpatientSettleChargesQuery query, LocalDate admissionDate) {
@@ -61,23 +68,12 @@ public class InpatientSettleReadAssembler {
         if (query == null) {
             return command;
         }
+        // Pre：按就诊拉全量待结状态行；不写 businessDate（admissionDate 仅兼容签名，不截断次日待结）
         command.setEncounterId(query.getEncounterId());
         List<String> statusIn = new ArrayList<>();
         statusIn.add(ChargeItemStatus.PENDING_SETTLEMENT.getCode());
         command.setStatusEnumIn(statusIn);
         command.setExcludedServiceTable(TableNameConstants.ADM_HEALTHCARE_SERVICE);
-        LocalDate from = query.getChargeDateFrom();
-        // 未传起始日：从入院日开始查待结算
-        if (from == null) {
-            from = admissionDate;
-        }
-        LocalDate to = query.getChargeDateTo();
-        // 未传截止日：查到当日
-        if (to == null) {
-            to = LocalDate.now();
-        }
-        command.setBusinessDateFrom(from);
-        command.setBusinessDateTo(to);
         command.setExcludeSupersededSettledLines(true);
         return command;
     }
@@ -117,9 +113,16 @@ public class InpatientSettleReadAssembler {
                 dto.setStatusEnumText(status.getDisplay());
             }
             dto.setOccurrenceTime(chargeItem.getOccurrenceTime());
-            GenerateSource source = EnumUtil.fromCode(GenerateSource.class, chargeItem.getGenerateSourceEnum());
-            if (source != null) {
-                dto.setSourceText(source.getDisplay());
+            // Asm：冲销留痕负向行标记 + 来源口语「冲销」（取消执行已核发正负成对，BR-IP-STL-024）
+            boolean offsetLine = ChargeItemOffsetChainSupport.isOffsetChargeLine(chargeItem);
+            dto.setOffsetChargeLine(offsetLine);
+            if (offsetLine) {
+                dto.setSourceText(InpatientSettleConstants.CHARGE_LINE_OFFSET_SOURCE_DISPLAY);
+            } else {
+                GenerateSource source = EnumUtil.fromCode(GenerateSource.class, chargeItem.getGenerateSourceEnum());
+                if (source != null) {
+                    dto.setSourceText(source.getDisplay());
+                }
             }
             ProductDefinitionDisplayDto product = null;
             if (productByKey != null && chargeItem.getProductTable() != null && chargeItem.getProductId() != null) {
@@ -228,10 +231,12 @@ public class InpatientSettleReadAssembler {
     }
 
     /**
-     * IF-IP-STL-07：历史查阅以 payment 为主；{@code tendered}/{@code display} 新口径为个人现金应付 P。
+     * IF-IP-STL-07：支付主单 {@code tendered}/{@code display} 口径为个人现金应付 P（含自费户行并入后的患者自付）。
+     *
+     * <p>费用票面合计（明细/大类）须另取收费项合计，禁止把本方法返回值当住院总费用去对齐明细。</p>
      *
      * @param payment 当前展示支付读模型
-     * @return 结算刻度本批合计；payment 为空时 0
+     * @return 结算刻度个人现金应付；payment 为空时 0
      */
     public BigDecimal resolvePaymentBatchTotal(PaymentReconciliationQueryModel payment) {
         if (payment == null) {
@@ -245,18 +250,20 @@ public class InpatientSettleReadAssembler {
     }
 
     /**
-     * IF-IP-STL-07：反结后 charge_item 现价可能漂移，将明细行金额按 payment 本批合计对齐（只读展示）。
+     * IF-IP-STL-07：反结后 charge_item 现价可能漂移，将明细行金额按费用票面合计对齐（只读展示）。
      *
-     * @param lines              payment.charge_item_ids 挂载的明细行
-     * @param paymentBatchTotal  payment 本批费用合计
+     * <p>{@code feeFaceTotal} 须为收费项合计（含自费户行），禁止传入个人现金 P。</p>
+     *
+     * @param lines         payment.charge_item_ids 挂载的明细行
+     * @param feeFaceTotal  费用票面合计
      */
     public void alignChargeLineAmountsToPaymentMaster(
         List<InpatientSettleChargeLineDto> lines,
-        BigDecimal paymentBatchTotal) {
-        if (lines == null || lines.isEmpty() || paymentBatchTotal == null) {
+        BigDecimal feeFaceTotal) {
+        if (lines == null || lines.isEmpty() || feeFaceTotal == null) {
             return;
         }
-        BigDecimal master = MonetaryAmountSupport.scaleSettle(paymentBatchTotal);
+        BigDecimal master = MonetaryAmountSupport.scaleSettle(feeFaceTotal);
         if (master.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
@@ -565,6 +572,97 @@ public class InpatientSettleReadAssembler {
         }
         dto.setDepositOffsetAmount(MonetaryAmountSupport.scaleSettle(offset));
         dto.setChannelPayable(MonetaryAmountSupport.scaleSettle(channel));
+    }
+
+    /**
+     * 按同 {@code bill_date} 的出院退预交金主单回填各结单摘要的应退额与全额退标记。
+     *
+     * <p>出院全结多退落 {@code HOSPITAL_DEPOSIT}/{@code UN_PAY}/{@code SUCCESS}，与临床结单共用
+     * {@code settleCommand.billDate}；历史列表只纳入 {@code INPATIENT_CLINIC}，须从同就诊全量流水回填，
+     * 否则已结页会在冲抵后渠道实收为 0 时误显「无需收退」。</p>
+     *
+     * @param briefs             IF-IP-STL-07 历史摘要行（已填 O/C/P）
+     * @param encounterPayments  同就诊全部支付流水（含预交金收退）
+     */
+    public void fillPrepayRefundAmounts(
+        List<SettledPaymentBriefDto> briefs,
+        List<PaymentReconciliationQueryModel> encounterPayments) {
+        if (briefs == null || briefs.isEmpty()) {
+            return;
+        }
+        // Pre：同 bill_date 聚合出院退预交金金额（仅成功 UN_PAY）
+        Map<LocalDateTime, BigDecimal> refundByBillDate = new HashMap<>();
+        if (encounterPayments != null) {
+            for (PaymentReconciliationQueryModel payment : encounterPayments) {
+                if (payment == null) {
+                    continue;
+                }
+                // 仅成功退预交金主单参与回填；收款/草稿/取消不计入应退
+                if (payment.getKindEnum() != PaymentKind.HOSPITAL_DEPOSIT) {
+                    continue;
+                }
+                if (!PaymentType.UN_PAY.getCode().equals(payment.getPaymentEnum())) {
+                    continue;
+                }
+                if (payment.getStatusEnum() != PaymentStatus.SUCCESS) {
+                    continue;
+                }
+                LocalDateTime billDate = payment.getBillDate();
+                if (billDate == null) {
+                    continue;
+                }
+                BigDecimal amount = payment.getDisplayAmount();
+                if (amount == null) {
+                    amount = payment.getTenderedAmount();
+                }
+                if (amount == null) {
+                    continue;
+                }
+                BigDecimal scaled = MonetaryAmountSupport.scaleSettle(amount.abs());
+                BigDecimal previous = refundByBillDate.get(billDate);
+                if (previous == null) {
+                    refundByBillDate.put(billDate, scaled);
+                } else {
+                    refundByBillDate.put(billDate, previous.add(scaled));
+                }
+            }
+        }
+        // Asm：正向 SUCCESS 结单按 settleTime 对齐应退；逆向/已反结置 0
+        for (SettledPaymentBriefDto brief : briefs) {
+            if (brief == null) {
+                continue;
+            }
+            if (!InpatientSettleConstants.SETTLED_PAYMENT_RECORD_TYPE_FORWARD.equals(brief.getRecordType())) {
+                // 逆向条不展示应退，避免与一正一负符号口径混淆
+                brief.setPrepayRefundAmount(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
+                brief.setPrepayFullRefund(Boolean.FALSE);
+                continue;
+            }
+            if (!PaymentStatus.SUCCESS.getCode().equals(brief.getStatusEnum())) {
+                // 已反结原单不再展示当时多退文案
+                brief.setPrepayRefundAmount(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
+                brief.setPrepayFullRefund(Boolean.FALSE);
+                continue;
+            }
+            LocalDateTime settleTime = brief.getSettleTime();
+            BigDecimal refund = BigDecimal.ZERO;
+            if (settleTime != null) {
+                BigDecimal matched = refundByBillDate.get(settleTime);
+                if (matched != null) {
+                    refund = matched;
+                }
+            }
+            brief.setPrepayRefundAmount(MonetaryAmountSupport.scaleSettle(refund));
+            // R6：个人应付为 0 且有退现 → 全额退文案
+            boolean fullRefund = false;
+            BigDecimal personal = brief.getPersonalCashPayable();
+            if (personal != null
+                && personal.compareTo(BigDecimal.ZERO) == 0
+                && refund.compareTo(BigDecimal.ZERO) > 0) {
+                fullRefund = true;
+            }
+            brief.setPrepayFullRefund(fullRefund);
+        }
     }
 
     /**

@@ -4,6 +4,11 @@
  */
 package com.zxplat.application.inventory.department.purchaserequest.request;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.zxplat.application.shared.pagination.PageQueryBinder.AbstractHealthPageRequest;
 import lombok.Getter;
 import lombok.Setter;
@@ -45,4 +50,13 @@ public class PageDeptPurchaseRequestsRequest extends AbstractHealthPageRequest {
      * 申请时间止：可与父类 {@link #getEndDate()} 二选一，AppService 优先本字段。
      */
     private LocalDateTime applyTimeTo;
+    /** 侧栏单货位（行源或目的 OR）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位 locationStoreId")
+    private Long locationStoreId;
+
+    /** 侧栏货位筛选：目的货位主键；空表示不限（遗留）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：目的货位主键；空表示不限")
+    private Long purposeLocationStoreId;
 }

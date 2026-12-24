@@ -42,6 +42,13 @@ public class ChargeSettlementPaymentLineDto {
     @Schema(description = "收费状态文案")
     private String statusText;
 
-    @Schema(description = "行金额")
+    @Schema(description = "行金额（原价）")
     private BigDecimal totalPrice;
+
+    /**
+     * 折后应收（{@code adm_charge_item.discount_amount}）。
+     * <p>未打折时与 {@link #totalPrice} 相同；支付记录弹窗「折后价」列对照原价金额。</p>
+     */
+    @Schema(description = "折后应收（ChargeItem.discount_amount；未打折可与 totalPrice 相同）")
+    private BigDecimal discountAmount;
 }

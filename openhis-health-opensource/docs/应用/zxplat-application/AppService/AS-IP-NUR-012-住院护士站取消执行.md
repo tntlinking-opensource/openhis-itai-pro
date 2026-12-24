@@ -4,9 +4,9 @@
 >
 > **页面边界**：与 **AS-IP-NUR-004** 共用 `order-execute` 页——**已执行 Tab** 勾选槽位 → **取消执行**；列表与槽位装载仍走 **IF-IP-EXE-01**。**患者上下文**在 **AS-IP-NUR-001**；正向执行在 **AS-IP-NUR-004**；护士主动汇总与**取消执行退药只读查看**在 **AS-IP-NUR-010**（IF-IP-SUM-10）；汇总核发在 **AS-IP-PHA-002**；药房确认退药在 **AS-IP-PHA-003**。
 >
-> **编码**：AS-IP-NUR-012 · **版本**：v1.15 · **日期**：2026-10-16
+> **编码**：AS-IP-NUR-012 · **版本**：v1.17 · **日期**：2026-10-22
 >
-> **医技协同**：对执行科室为 **TECH** 的住院诊疗，取消执行**不再**做双侧同态硬拦（护士/医技互不卡；历史 **BR-IP-CXL-017** 废止）。CANCEL 对冲**继承**被对冲 COMPLETED 的 `org_id`（同侧）。出院医技门禁见 **BR-IP-ATD-011⑤**（医技执行净态，**非**费用确费戳）。
+> **医技协同**：对执行科室为 **TECH** 的住院诊疗，取消执行**不再**做双侧同态硬拦（护士/医技互不卡；历史 **BR-IP-CXL-017** 废止）。CANCEL 对冲**继承**被对冲 COMPLETED 的 `org_id`（同侧）。**站内不串**：**禁止**护士站取消医技 TECH 侧 Procedure（**BR-IP-CXL-018**；须走医技站 IF-MT-EXE-05）。出院医技门禁见 **BR-IP-ATD-011⑤**（医技执行净态，**非**费用确费戳）。
 
 ---
 
@@ -37,8 +37,8 @@
 | **已发路径** | 生成 **PENDING_REFUND** 退药单；`procedure_id` 挂接**新 CANCEL 行**（非原 COMPLETED 行）；`med_req_id` 沿用原发放药嘱；不走汇总重建 |
 | **不执行 vs 取消执行** | **不执行**（**IF-IP-EXE-04**）：pending 槽位 → Procedure **STOPPED**；**不动** Dispense/Charge/Request。**取消执行**（本文）：executed 槽位 → CANCEL 对冲 + 联动回退 |
 | **长临分轨（发药）** | **长临统一**未发：`removeUndispensedDispense`（软删执行新建发放行）；已发走退药 |
-| **长临分轨（账单）** | **长临统一**：执行族（`order-execute` / `anesthesia-execute`）+ `PENDING_SETTLEMENT` 行按 procedureId **逻辑删除**（`voidOrderExecuteChargeItemsByProcedureIds`） |
-| **汇总未发自动重建** | 发放行 **SUMMARIZED** 时：**不**要求护士去汇总 Tab 手工撤销；同事务按 Supply 态自动撤整单 → **剔除行按 BR-IP-CXL-007 删/回退** → 剩余非空则按 **AS-IP-NUR-010** 合并规则重建 **PENDING_APPROVAL** 汇总单；**重建定价**须 **PENDING_SETTLEMENT** 且按 **`dispenseId`** 锚定（同 IF-IP-SUM-04），**禁止**误用 `serviceId` / 门诊发药定价口径 |
+| **长临分轨（账单）** | 执行族 `PENDING_SETTLEMENT`：**已核发**（同槽仍有 COMPLETED 正向发放）→ **冲销留痕**（`offsetOrderExecuteChargeItemsByProcedureIds`，原账保留+负向行；负向 `occurrence_time` **继承源正向**，与执行业务日成对）；**未发/无发放** → **逻辑删除**（`voidOrderExecuteChargeItemsByProcedureIds`）。**禁止**改成 `PLANNED`；发放计价读径排除冲销负向 |
+| **汇总未发自动重建** | 发放行 **SUMMARIZED** 时：**不**要求护士去汇总 Tab 手工撤销；同事务按 Supply 态自动撤整单 → **剔除行按 BR-IP-CXL-007 删/回退** → 剩余非空则按 **AS-IP-NUR-010** 合并规则重建汇总单（瞬态 `PENDING_APPROVAL` → **同事务** `submitApproval`→**APPROVAL**，对齐 **IF-IP-SUM-04 / BR-IP-SUM-011**，药房待核对即可见）；**重建定价**须 **PENDING_SETTLEMENT** 且按 **`dispenseId`** 锚定（同 IF-IP-SUM-04），**禁止**误用 `serviceId` / 门诊发药定价口径；**禁止**只落草稿导致发放行已 `SUMMARIZED` 而药房无单 |
 | **Supply 态分支** | **PENDING_APPROVAL**：`cancelMedicationDispenseSummary` + `removeByBusNo`；**APPROVAL**：`rejectRequest` + `cancelMedicationDispenseSummary` + **`removeByBusNo`（删驳回残单，避免取消药仍留在旧单）**；**AGREE** / 发放 **COMPLETED**：禁止汇总重建，走退药 |
 | **绑定项定位** | 执行自动带通过主医嘱 **`requestTable + requestId`** 作 **`based_on_*` 反查**；来源 **`nurse-pricing`（现行）** 与历史 **`order-execute`**；**排除**皮试 companion（`doctor-prescription`）；再按**本槽关联**收窄——诊疗：绑定 Procedure.`occurrence_time` 与主槽 planTime **秒级对齐**（与执行列表槽位键同口径；Charge.`occurrence_time` 回落）；耗材：Charge.`procedure_id`=主 Procedure，或账单 occurrence 与主槽秒级对齐（防误冲手动补费/其它槽，避免纳秒差漏冲） |
 | **绑定项回退** | **nurse-pricing**：诊疗 → Procedure CANCEL + **`offsetNursePricing*`**（Request **不**软删）；耗材 → **`revertInpatientPricingDeviceDispenses`** + **`offsetNursePricing*`**（DeviceRequest **不**软删）。**历史 order-execute**：诊疗逻辑删 SR + Procedure CANCEL + void Charge；耗材仅回退发放（Charge 随主 Procedure void） |
@@ -60,7 +60,7 @@
 | **MedicationDispense** | 未发删除/回退；已汇总撤单；已发待退 | `DM-MED-002` |
 | **ChargeItem** | 长期逻辑删；临时回 PLANNED；结算 Gate | `DM-ADM-011` |
 | **DeviceRequest / DeviceDispense** | 绑定耗材 based_on 反查与回退 | `DM-WKF-003` / `DM-WKF-007` |
-| **SupplyRequest** | 汇总单撤/驳；重建写 PENDING_APPROVAL | `DM-WKF-006` |
+| **SupplyRequest** | 汇总单撤/驳；重建写 type 27 后同事务 `submitApproval`→APPROVAL | `DM-WKF-006` |
 | **InventoryItem** | 绑定耗材已发回补 | 库存 DM |
 | **Encounter** | 可见性校验 | `DM-ADM-002` |
 
@@ -70,15 +70,16 @@
 | --- | --- | --- |
 | **BR-IP-CXL-001** | 入参可见性：同 **BR-IP-AUD-001** / **BR-IP-EXE-001** | 01 |
 | **BR-IP-CXL-002** | 入参须含至少一个 **procedureId**（净剩 COMPLETED）；同批 **禁止重复** procedureId；须属当前批量就诊集合 | 01 |
-| **BR-IP-CXL-003** | Gate：每条 procedureId 记录存在、状态 **COMPLETED**、来源为 **MED/SERVICE_REQUEST**、**未被 CANCEL 对冲**、就诊一致 | 01 |
+| **BR-IP-CXL-003** | Gate：每条 procedureId 记录存在、状态 **COMPLETED**、来源为 **MED/SERVICE_REQUEST**、**未被 CANCEL 对冲**、就诊一致；**且须为护士侧**（**BR-IP-CXL-018**） | 01 |
+| **BR-IP-CXL-018** | **站内不串 · 禁止取消医技侧**：`mustResolveCancellableCompletedProcedure` / 整方扩行候选 **须**经 `filterNurseSideProcedureRecords`；`Procedure.org_id` 属 TECH → **EX-IP-CXL-202**（提示改医技工作站取消）。与 **AS-IP-NUR-004 BR-IP-EXE-044**、协同 DD §2.1 同轴；**不**恢复双侧同态互卡 | 01 |
 | **BR-IP-CXL-004** | **取消原因** `statusReasonText` **必填** | 01 |
 | **BR-IP-CXL-005** | **费用 Gate**：按 procedureId 及绑定项 Charge，任一 **SETTLED / REFUNDING / REFUNDED** → **整批拒绝**；**但**已被 **BR-REF-020** / **BR-IP-RVS-011** 再生链替代的祖先 `SETTLED`（含多轮 `refund_id` 链）**不参与** Gate | 01 |
 | **BR-IP-CXL-006** | 主路径顺序：① **绑定项回退**（based_on 反查）→ ② 主医嘱 **CANCEL** → ③ 主医嘱 Dispense/Charge 分轨 | 01 |
 | **BR-IP-CXL-007** | **长临**药嘱未发：**统一** `removeUndispensedDispense`（软删执行新建 **MedicationDispense**） | 01 |
-| **BR-IP-CXL-008** | **长临**执行新建 Charge（执行族 `order-execute` / `anesthesia-execute` + `PENDING_SETTLEMENT`）：**统一**按 procedureId **逻辑删除**（`GenerateSource#isOrderExecuteFamilyCode`） | 01 |
+| **BR-IP-CXL-008** | **长临**执行新建 Charge（执行族 `order-execute` / `anesthesia-execute` / `surgery-execute` + `PENDING_SETTLEMENT`，**含反结再生叶**）：按 procedureId 分流——**已核发** → `offsetOrderExecuteChargeItemsByProcedureIds`（原账保留+冲销负向，结算占用代数轧净 0；发药/日结计价排除冲销负向、退药对正向取负；冲销负向 **`occurrence_time` 继承源正向行**，与执行业务日成对进窗，**禁止**写取消操作墙钟）；**未发/无发放** → `voidOrderExecuteChargeItemsByProcedureIds` 逻辑删。**禁止**改成 `PLANNED`；**禁止**已核发路径软删活账。临时医嘱签发态对称回退仍走 **`deactivateChargeByExe`**（§6.1.4l） | 01 |
 | **BR-IP-CXL-009** | **诊疗**无 Dispense：仅 Charge 按 **BR-IP-CXL-008** 回退 | 01 |
 | **BR-IP-CXL-010** | 发放 **COMPLETED**：生成 **PENDING_REFUND** 退药单（`procedureId` 指向新 CANCEL 行）；**禁止**汇总重建 | 01 |
-| **BR-IP-CXL-011** | 发放 **SUMMARIZED**：按 **§1.3 Supply 态分支** 同事务撤整单（**APPROVAL** 须 **reject + removeByBusNo**，禁止留下含取消行的驳回残单）；从该 `summaryNo` 全量发放行中 **剔除** 本次取消 id；**剔除行撤汇总后按 BR-IP-CXL-007 删/回退**；剩余非空则按 **BR-IP-SUM-005～008** 重建汇总（新 `summaryNo`；定价同 **IF-IP-SUM-04**） | 01 |
+| **BR-IP-CXL-011** | 发放 **SUMMARIZED**：按 **§1.3 Supply 态分支** 同事务撤整单（**APPROVAL** 须 **reject + removeByBusNo**，禁止留下含取消行的驳回残单）；从该 `summaryNo` 全量发放行中 **剔除** 本次取消 id；**剔除行撤汇总后按 BR-IP-CXL-007 删/回退**；剩余非空则按 **BR-IP-SUM-005～008** 重建汇总（新 `summaryNo`；定价同 **IF-IP-SUM-04**）并 **同事务** `submitApproval`→**APPROVAL**（写 `apply_time`；对齐 **BR-IP-SUM-011**），药房「待核对」可见 | 01 |
 | **BR-IP-CXL-012** | 汇总重建 **并发**：事务内预读 Supply **status_enum**；写前校验未变；若已 **AGREE** 或发放已 **COMPLETED** → 拒绝（走 **BR-IP-CXL-010**）；若并发被改态 → **整批回滚**，提示刷新 | 01 |
 | **BR-IP-CXL-013** | **绑定诊疗**：按槽关联（Procedure/`Charge.occurrence` 与主槽 **秒级**对齐）后——现行 **`nurse-pricing`** → Procedure CANCEL + **冲销留痕**（Request 不软删，对齐 **IF-IP-PRC-06**）；历史 **`order-execute`** → 逻辑删 SR + Procedure CANCEL + void Charge；排除皮试等非执行自动带 | 01 |
 | **BR-IP-CXL-014** | **绑定耗材**：按槽（Charge.`procedure_id` 或账单 occurrence 秒级对齐）关联后——现行 **`nurse-pricing`** → 划价两轨 Dispense 回退 + **冲销留痕**；历史 **`order-execute`** → 仅 Dispense 回退；**DeviceRequest 不变** | 01 |
@@ -150,7 +151,8 @@
 | 事件 | 来源 | 影响 |
 | --- | --- | --- |
 | `ProcedureRecordCancelledEvent` | IF-IP-CXL-01 | executed→cancelled；Procedure 查询 |
-| `ChargeItemExecutionCancelledEvent` | 账单回退/逻辑删除 | 住院待结算占用减少；费用查询 |
+| `ChargeItemExecutionCancelledEvent` | 未发路径账单逻辑删除 | 住院待结算占用减少；费用查询 |
+| `NursePricingChargeItemOffsetEvent` | 已核发路径执行族冲销留痕 | 占用轧净；费用明细可见正负对 |
 | `MedicationDispenseReserveReleasedEvent` / 删除事件 | 未发删/回退 | 待发预占；**IF-IP-SUM-01** 待汇总池 |
 | `MedicationDispenseSummaryCancelledEvent` | 汇总撤单 | 汇总 Tab；待发明细 |
 | `MedicationDispenseSummarizedEvent` | 过滤后重建 | 新 summaryNo 绑定 |
@@ -177,9 +179,10 @@
 | **Procedure** | CANCEL 行 refund_id 指向原 COMPLETED；executed 槽位净次数减 1 |
 | **长期药·未发** | Dispense 软删；Charge 逻辑删 |
 | **临时药·未发** | **同长期**（Dispense 软删；Charge 逻辑删） |
-| **汇总·待发送** | 自动 removeByBusNo + 过滤重建；取消行不再出现在新单 |
-| **汇总·已发送** | 自动 reject + removeByBusNo + 重建；驳回残单不留取消行；并发核发时拒绝 |
-| **已发药** | PENDING_REFUND；`procedure_id` = 新 CANCEL 行；不删原 COMPLETED 发放事实 |
+| **长期/临时药·已发** | PENDING_REFUND；Charge **冲销留痕**（不软删原待结算账） |
+| **汇总·待发送** | 自动 removeByBusNo + 过滤重建并自动发送（新单 **APPROVAL**）；取消行不再出现在新单 |
+| **汇总·已发送** | 自动 reject + removeByBusNo + 重建并自动发送；驳回残单不留取消行；并发核发时拒绝 |
+| **已发药** | PENDING_REFUND；`procedure_id` = 新 CANCEL 行；不删原 COMPLETED 发放；Charge **冲销留痕**（不软删原待结算账） |
 | **诊疗** | 仅 Charge 回退 |
 | **绑定诊疗** | based_on 反查；派生 SR 逻辑删 |
 | **绑定耗材** | based_on 反查；已发回补库存；DeviceRequest 不变 |
@@ -199,9 +202,17 @@
 | **module-support（读侧）** | `application.inpatient.nursestation.{feature}.support` |
 | **App（写编排）** | `application.shared.nursestation-device-dispense` · `DeviceDispenseNurseWorkflowsupport（耗材回退，与执行/划价共用） |
 | DM | `DM-CLN-004`、`DM-MED-002`、`DM-MED-003`、`DM-WKF-003`、`DM-WKF-004`、`DM-WKF-006`、`DM-WKF-007`、`DM-ADM-011` |
+| **历史纠错 SQL** | `docs/领域/专题/ops/纠错-取消执行已核发误软删补冲销.sql`（各院 pro 先 dry-run 再执行；朝阳已刷） |
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.22 | 2026-12-07 | **交叉回写**：已核发冲销留痕后校对退回/签退费用 Gate（**AS-IP-NUR-003 BR-IP-AUD-013**）改为待结算金额轧差，正负成对轧净后不误拦；对齐 `InpatientAdviceRevokeGate` |
+| v1.21 | 2026-12-02 | **代码先行回写**：**BR-IP-CXL-008** 已核发冲销负向 `occurrence_time` 继承源正向（修 11-30 复用划价「写当前」导致按日筛只露正数）；对齐 **DM-ADM-011 v1.6.52** |
+| v1.20 | 2026-11-30 | **代码先行回写**：**BR-IP-CXL-008** 已核发改冲销留痕、未发仍逻辑删；废除已核发软删+读软删补价；对齐 **DM-ADM-011**；历史 SQL 见 ops |
+| v1.19 | 2026-11-19 | **代码先行回写**：**BR-IP-CXL-008** 明确反结再生待结算叶与普通执行新建同删，废除 `PENDING→PLANNED`；对齐 **DM-ADM-011 v1.6.40** |
+| v1.18 | 2026-10-23 | **代码先行回写**：**BR-IP-CXL-011** 过滤重建对齐 **IF-IP-SUM-04**：`createSummarySupplyRequest` 后同事务 `submitApproval`→APPROVAL；杜绝发放已汇总而药房待核对无单 |
+| v1.17 | 2026-10-22 | **代码先行回写**：**BR-IP-CXL-018** 护士站取消禁止对冲医技 TECH Procedure；与 **BR-IP-EXE-044** / 协同 DD §2.1 同轴 |
+| v1.16 | 2026-10-22 | **代码先行回写**：**BR-IP-CXL-008** 执行族含 `surgery-execute`；与麻醉分码同轨 void；对齐 **DM-ADM-011 v1.6.31** |
 | v1.15 | 2026-10-16 | **代码先行回写**：**BR-IP-CXL-008** 覆盖执行族（含 `anesthesia-execute`）；修复麻醉申请取消执行后费用残留；对齐 **DM-ADM-011 v1.6.27** |
 | v1.14 | 2026-10-12 | **代码先行回写**：**BR-IP-CXL-013/014** 本槽关联改为 **秒级** occurrence 对齐（+ Charge.occurrence 回落），避免纳秒差导致取消执行漏冲绑定诊疗/耗材；对齐 `NurseStationOrderCancelExecuteWriteAssembler` |
 | v1.13 | 2026-10-11 | **代码先行回写**：**BR-IP-CXL-013/014** 现行绑定项来源扩为 **`nurse-pricing`**（冲销留痕，Request 不软删）+ 历史 **`order-execute`**；按槽关联防误冲手动补费；对齐 **AS-IP-NUR-004 v2.64** |

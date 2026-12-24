@@ -271,6 +271,7 @@ Pre 均 `getSupplyByBusNo` 校验类型 **`DEPT_PURCHASE_REQUEST`**；失败状�
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v0.2 | 2026-07-15 | 领域 Gap 关闭：枚举/方法已落地；§1/§2.3 标注「已落地」 |
 | v0.1 | 2026-07-15 | 初稿：对齐 **AS-INV-DEP-007 v0.1**；包 `department/purchaserequest`；选品同构订货 |
 

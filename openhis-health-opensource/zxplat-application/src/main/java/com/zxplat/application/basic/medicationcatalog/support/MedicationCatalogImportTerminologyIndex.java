@@ -9,6 +9,7 @@ import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.OrderCalcRuleEnum;
 import com.zxplat.domain.share.utils.EnumUtil;
+import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
@@ -80,11 +81,20 @@ public class MedicationCatalogImportTerminologyIndex {
     /** 字典键：门诊/住院拆分属性（OrderCalcRuleEnum）。 */
     public static final String DICT_ORDER_CALC_RULE = "orderCalcRule";
 
+    /** 字典键：民族药类型（ZI01/ZI02/ZI03）。 */
+    public static final String DICT_ETHNIC_MEDICINE = "ethnicMedicine";
+
+    /** 字典键：结余留用批次号。 */
+    public static final String DICT_SURPLUS_RETENTION = "surplusRetention";
+
     /** 术语下拉加载器。 */
     private final TerminologyOptionLoader terminologyOptionLoader;
 
     /** 频次下拉加载器。 */
     private final FrequencyOptionLoader frequencyOptionLoader;
+
+    /** 术语概念读侧（字典缓存失效，避免库改后模板仍吐旧码）。 */
+    private final CodeSystemQueryService codeSystemQueryService;
 
     /** label → code（同 label 多码时保留稳定顺序第一条）。 */
     private final Map<String, Map<String, String>> labelToCodeByDict = new HashMap<>();
@@ -100,6 +110,8 @@ public class MedicationCatalogImportTerminologyIndex {
 
     /**
      * 从术语与频次源构建索引（模板生成、导入校验、导出回填前各调用一次即可）。
+     *
+     * <p>先失效领域字典缓存与选项短窗缓存，再现取库，保证下载模板与编码管理最新口径一致。</p>
      */
     public void load() {
         // Gate：清空旧索引
@@ -107,7 +119,8 @@ public class MedicationCatalogImportTerminologyIndex {
         codeToCodeByDict.clear();
         codeToLabelByDict.clear();
         labelsByDict.clear();
-        // Pre：按 SDD 码表来源灌入各字典
+        // Pre：失效缓存后再现取
+        this.evictTerminologyCachesForImport();
         this.registerDict(
             DICT_CATEGORY,
             terminologyOptionLoader.loadOptions(TerminologyCodeSystemNameConstants.MEDICATION_CATEGORY_CODE),
@@ -169,7 +182,40 @@ public class MedicationCatalogImportTerminologyIndex {
             DICT_ORDER_CALC_RULE,
             EnumUtil.toOptions(OrderCalcRuleEnum.class),
             false);
+        this.registerDict(
+            DICT_SURPLUS_RETENTION,
+            terminologyOptionLoader.loadOptions(
+                TerminologyCodeSystemNameConstants.SURPLUS_RETENTION_BATCH_CODE),
+            false);
+        this.registerEthnicMedicineDict();
         this.registerYesNoDict();
+    }
+
+    /**
+     * 失效药品导入相关术语缓存（频次/枚举/民族药固定码不走本缓存）。
+     */
+    private void evictTerminologyCachesForImport() {
+        String[] names = {
+            TerminologyCodeSystemNameConstants.MEDICATION_CATEGORY_CODE,
+            TerminologyCodeSystemNameConstants.DOSE_UNIT,
+            TerminologyCodeSystemNameConstants.UNIT_CODE,
+            TerminologyCodeSystemNameConstants.DOSE_FORM_CODE,
+            TerminologyCodeSystemNameConstants.METHOD_CODE,
+            TerminologyCodeSystemNameConstants.FIN_TYPE_CODE,
+            TerminologyCodeSystemNameConstants.MEDICINE_PROPERTIES,
+            TerminologyCodeSystemNameConstants.CHRGITM_LV,
+            TerminologyCodeSystemNameConstants.MR_SETTLEMENT_TYPE_CODE,
+            TerminologyCodeSystemNameConstants.MED_CHRGITM_TYPE,
+            TerminologyCodeSystemNameConstants.DOSAGE_INSTRUCTION,
+            TerminologyCodeSystemNameConstants.DDD_CODE,
+            TerminologyCodeSystemNameConstants.DDD_UNIT,
+            TerminologyCodeSystemNameConstants.SURPLUS_RETENTION_BATCH_CODE,
+            TerminologyCodeSystemNameConstants.YES_NO_FLAG
+        };
+        for (String name : names) {
+            codeSystemQueryService.evictDictByCodeSystemName(name);
+            terminologyOptionLoader.evict(name);
+        }
     }
 
     /**
@@ -294,6 +340,47 @@ public class MedicationCatalogImportTerminologyIndex {
         codeToCodeByDict.put(DICT_YES_NO, codeToCode);
         codeToLabelByDict.put(DICT_YES_NO, codeToLabel);
         labelsByDict.put(DICT_YES_NO, labels);
+    }
+
+    /**
+     * 民族药类型固定三码（对齐医保药品编码子类 ZI01/ZI02/ZI03；非术语表）。
+     */
+    private void registerEthnicMedicineDict() {
+        Map<String, String> labelToCode = new LinkedHashMap<>();
+        Map<String, String> codeToCode = new LinkedHashMap<>();
+        Map<String, String> codeToLabel = new LinkedHashMap<>();
+        List<String> labels = new ArrayList<>();
+        this.putEthnic("ZI01", "藏药", labelToCode, codeToCode, codeToLabel, labels);
+        this.putEthnic("ZI02", "蒙药", labelToCode, codeToCode, codeToLabel, labels);
+        this.putEthnic("ZI03", "维药", labelToCode, codeToCode, codeToLabel, labels);
+        labelToCodeByDict.put(DICT_ETHNIC_MEDICINE, labelToCode);
+        codeToCodeByDict.put(DICT_ETHNIC_MEDICINE, codeToCode);
+        codeToLabelByDict.put(DICT_ETHNIC_MEDICINE, codeToLabel);
+        labelsByDict.put(DICT_ETHNIC_MEDICINE, labels);
+    }
+
+    /**
+     * 写入一条民族药类型映射（label + code 均可解析）。
+     *
+     * @param code        ZI01/ZI02/ZI03
+     * @param label       中文名
+     * @param labelToCode label→code
+     * @param codeToCode  code→code
+     * @param codeToLabel code→label
+     * @param labels      下拉 label
+     */
+    private void putEthnic(
+        String code,
+        String label,
+        Map<String, String> labelToCode,
+        Map<String, String> codeToCode,
+        Map<String, String> codeToLabel,
+        List<String> labels
+    ) {
+        labelToCode.put(label, code);
+        codeToCode.put(code, code);
+        codeToLabel.put(code, label);
+        labels.add(label);
     }
 
     /**

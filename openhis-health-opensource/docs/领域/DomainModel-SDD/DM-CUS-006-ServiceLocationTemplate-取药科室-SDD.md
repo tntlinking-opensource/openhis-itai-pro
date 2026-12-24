@@ -253,7 +253,7 @@
 
 | BR 编号 | 实现策略摘要 |
 | ------- | ------------ |
-| `BR-SLT-001` | 保存/列表前须选择有效开立科室（`organizationId` 存在）且为**门诊或住院科室**；落地：`ServiceLocationTemplateAppService#assertOrderingDepartment`；测试：`TC-DM-CUS-006-BR-001` |
+| `BR-SLT-001` | 保存/列表前须选择有效开立科室（`organizationId` 存在）且为**门诊、住院或护士站科室**（`class∈{CLINIC,INPATIENT,NS}`）；落地：`ServiceLocationTemplateAppService#assertOrderingDepartment`；测试：`TC-DM-CUS-006-BR-001` |
 | `BR-SLT-002` | 物品表名必填且仅允许 `med_medication_definition` / `adm_device_definition`；落地：应用层 Gate + 实体 `assertRequiredFields`；测试：`TC-DM-CUS-006-BR-002` |
 | `BR-SLT-003` | 发放类别、默认库位、优先级必填；落地：实体 + 应用层；测试：`TC-DM-CUS-006-BR-003` |
 | `BR-SLT-004` | 同一科室内「物品表+发放类别+具体项+**种类**+用法+生效时段+默认发药位置」配置键不重复；同条件多药房允许（靠 `priority` 排候选）；落地：`assertNoDuplicateKey`；测试：`TC-DM-CUS-006-BR-004` |
@@ -356,6 +356,7 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-11 | **对齐 DM v1.3.11**：**BR-SLT-001** 左树锚点扩 **护士站（NS）**；`ORDERING_DEPARTMENT_CLASSES` 含 CLINIC/INPATIENT/NS |
 | 2026-10-11 | **对齐 DM v1.3.9**：`matchDefault…` 耗材软回落未绑单品；`listByOrganization` 轻量品名 enrich（`ProductDefinitionQueryService#batchLoadByKeys`）；**BR-SLT-001** 门诊/住院门禁；写操作人 `CurrentPractitionerResolver` |
 | 2026-10-11 | **对齐 DM v1.3.8**：药品主路径=用法、耗材主路径=种类；**BR-SLT-005** 正库存下探落应用层；`matchDefault…` 不查库存 |
 | 2026-08-25 | **对齐 DM v1.3.7**：**BR-SLT-005** 改为匹配竞争组内 1..N（同条件多药房）；非整科全局序号 |

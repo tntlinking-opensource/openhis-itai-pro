@@ -1,7 +1,7 @@
 # 住院医生站 · 诊断录入 · 应用服务详细设计（SDD）
 
 > **编码**：AS-IP-DOR-002-SDD  
-> **版本**：v1.5 | **日期**：2026-10-12 | **作者**：（待填）
+> **版本**：v1.9 | **日期**：2026-12-07 | **作者**：（待填）
 
 ---
 
@@ -84,6 +84,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | Facade | `EncounterContextReader` | `mustGetInpatientContextByEncounterId`（写前/删前门控） | `application.shared.encounter` |
 | Bridge 装配 | `EncounterDiagnosisSnapshotAssembler` | `buildSnapshot(encounterId)` → 内部 `diagnosisJson`；IF-IP-DOR-02 经 Mapper 结构化（**B.6.2**） | `application.shared.diagnosis` |
 | QueryService查询 | `EncounterQueryService` | 薄就诊存在性等（与 Facade 分工见 §1.2） | domain.administration.encounter |
+| 扩展 SPI | `InpatientChargeInsuranceExtension` | `isEnabled` / `findAdmissionPlatformSnapshots` / `changeInpatientInfo`（2403）；入院主诊变更同步医保（**BR-IP-DOD-012**） | `domain.infrastructure.integration.insurance.inpatient` |
 | 领域服务 | `ConditionDomainService` | 诊断事实写 | domain.clinical.condition |
 | 领域服务 | `EncounterDomainService` | 就诊诊断关联写 | domain.administration.encounter |
 | 查询服务 | `ConditionDefinitionQueryService` | 定义分页/批量 | domain.clinical.conditiondefinition |
@@ -124,6 +125,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | `EncounterDomainService` | `batchUpsertEncounterDiagnosisAssociation` | IF-IP-DOR-05 |
 | `EncounterDomainService` | `removeEncounterDiagnosisAssociation` | IF-IP-DOR-06 |
 | `EncounterDomainService` | `switchPrimaryEncounterDiagnosis` | IF-IP-DOR-07 |
+| `EncounterQueryService` | `listEncounterDiagnoses` | IF-IP-DOR-05/06/07（写前后解析入院主诊定义） |
+| `InpatientChargeInsuranceExtension` | `isEnabled`、`findAdmissionPlatformSnapshots`、`changeInpatientInfo` | IF-IP-DOR-05/06/07（**BR-IP-DOD-012**） |
 
 ---
 
@@ -246,6 +249,9 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | EX-IP-DOD-108 | 快照缺失/非 IMP | `ENCOUNTER_NOT_FOUND` / `ENCOUNTER_INVALID_ARGUMENT` |
 | EX-IP-DOD-104 | 患者/就诊门控 | `ENCOUNTER_NOT_FOUND` / `ENCOUNTER_INVALID_ARGUMENT` |
 | EX-IP-DOD-105 | 持久化失败 | `ENCOUNTER_RULE_CONFLICT` |
+| EX-IP-DOD-109 | 入院主诊变更后 2403 失败/缺合同或人员编号 | `ENCOUNTER_RULE_CONFLICT`（消息带原因，本次保存回滚） |
+| EX-IP-DOD-110 | 批次无「入院类型 + 主诊标记」行（BR-IP-DOD-013） | `CONDITION_INVALID_ARGUMENT` |
+| EX-IP-DOD-111 | 删除后就诊不再有入院主诊行（BR-IP-DOD-013；含中医病证组整组删除） | `CONDITION_INVALID_ARGUMENT` |
 
 #### 领域编排序列（严格顺序）
 
@@ -253,12 +259,16 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | --- | --- | --- | --- |
 | 1 | Gate | `DoctorStationDiagnosisMapper#validateSaveEncounterDiagnosisRequest` | 批次非空、主诊唯一、排序唯一 |
 | 2 | Gate | `InpatientDoctorStationDiagnosisMapper#validateIptDiseaseTypeCodesInBatch` | **BR-IP-DOD-008** |
+| 2a | Gate | `InpatientDoctorStationDiagnosisMapper#validateAdmissionPrimaryDiagnosisInBatch` | **BR-IP-DOD-013**：须有 `mainDiagnosisFlag` 为主诊且 `iptDiseaseTypeCode ∈ {31, 3}` 的行；否则 EX-IP-DOD-110 |
 | 3 | Pre | `EncounterContextReader#mustGetInpatientContextByEncounterId` | |
 | 4 | Pre | `validateInpatientEncounterPatientGate` | |
 | 5 | Pre | `validateInpatientEncounterWritableGate` | **BR-IP-DOD-007** |
 | 6 | Gate | `CurrentOperatorResolver#requireOperatorId` | 未登录 → EX-IP-DOD-104 |
+| 6a | Pre | `resolveAdmissionPrimaryDefinitionId` | 保存前入院主诊定义（入院类型 `31`/`3` 且带主诊标记；见 §3.8） |
 | 7 | Cmd-1 | `DoctorStationDiagnosisMapper#toSaveDoctorDiagnosisCommand` → `ConditionDomainService#saveDoctorDiagnosis` | 返回 `savedConditionIds` |
 | 8 | Cmd-2 | `DoctorStationDiagnosisMapper#toBatchUpsertEncounterDiagnosisAssociationCommand` → `EncounterDomainService#batchUpsertEncounterDiagnosisAssociation` | `diagTypeCode` ← `iptDiseaseTypeCode`（**BR-IP-DOD-004**）；`medType` 空则 `YbMedType.GENERAL_OUTPATIENT`（**BR-IP-DOD-010**） |
+| 8a | Cmd-3 | `syncAdmissionDiagnosisToInsuranceIfChanged` | 入院主诊变了才发 2403；失败抛 EX-IP-DOD-109，整个 `@Transactional` 回滚（**BR-IP-DOD-012**，§3.8） |
+| 8b | Post | `syncAdmissionDiagnosisToEmrIfEnabled` | 在 2403 之后，避免平台失败时病历已改 |
 | 9 | Asm | `DoctorStationDiagnosisMapper#toSaveEncounterDiagnosisResponse` | |
 
 #### Mapper 方法签名（住院增量）
@@ -268,6 +278,7 @@ void validateInpatientEncounterPatientGate(InpatientEncounterContextQueryModel s
 void validateInpatientEncounterClassImp(InpatientEncounterContextQueryModel snapshot);
 void validateInpatientEncounterWritableGate(InpatientEncounterContextQueryModel snapshot);
 void validateIptDiseaseTypeCodesInBatch(SaveEncounterDiagnosisRequest request);
+void validateAdmissionPrimaryDiagnosisInBatch(SaveEncounterDiagnosisRequest request);
 ```
 
 ---
@@ -281,9 +292,13 @@ void validateIptDiseaseTypeCodesInBatch(SaveEncounterDiagnosisRequest request);
 | 1 | Gate | `DoctorStationDiagnosisMapper#validateDeleteEncounterDiagnosisRequest` | |
 | 2 | Pre | `mustGetInpatientContextByEncounterId` + 住院门控（`patientId` 未传时用QueryService `patientId` 做交叉校验） | |
 | 3 | Pre | `ConditionQueryService#countAdviceRefByConditionId` | **>0** → EX-IP-DOD-102 |
-| 4 | Gate | `requireOperatorId` | |
+| 4 | Gate | `requireOperatorId` |
+| 4a | Pre | `resolveAdmissionPrimaryDefinitionId` | 删前入院主诊定义（§3.8） |
+| 4b | Gate | `AdmissionPrimaryDiagnosisRetentionGate#assertDeleteKeepsAdmissionPrimary` | **BR-IP-DOD-013**：本次删除后就诊不再有「入院类型 + 主诊标记」行 → EX-IP-DOD-111 拒绝；须先新增入院诊断并设主诊（或把既有诊断切为入院主诊）再删旧 |
 | 5 | Cmd-1 | `EncounterDomainService#removeEncounterDiagnosisAssociation` | |
 | 6 | Cmd-2 | `ConditionDomainService#delEncounterDiagnosis` | |
+| 6a | Cmd-3 | `syncAdmissionDiagnosisToInsuranceIfChanged` | 删后入院主诊变了（必有接替行）才发 2403；失败回滚本次删除（**BR-IP-DOD-012**） |
+| 6b | Post | `syncAdmissionDiagnosisToEmrIfEnabled` | |
 | 7 | Asm | `toDeleteEncounterDiagnosisResponse`；捕获 NOT_FOUND 幂等成功 | |
 
 ---
@@ -318,9 +333,26 @@ void validateIptDiseaseTypeCodesInBatch(SaveEncounterDiagnosisRequest request);
 | 2 | Pre | 住院快照门控（`patientId` 非空走 assertVisible；空走 assertVisibleEncounter）+ `validateInpatientEncounterWritableGate` | **BR-IP-DOD-007** |
 | 3 | Pre | `validateInpatientEncounterPatientGate` + `validateInpatientEncounterClassImp` | IMP |
 | 4 | Gate | `CurrentOperatorResolver#requireOperatorId` | 未登录 → EX-IP-DOD-104 |
+| 4a | Pre | `resolveAdmissionPrimaryDefinitionId` | 切换前入院主诊定义（§3.8） |
 | 5 | Cmd | `EncounterDomainService#switchPrimaryEncounterDiagnosis` | 西医单行 / 中医病证组；清空同就诊其余主诊（**BR-IP-DOD-011**） |
+| 5a | Cmd-2 | `syncAdmissionDiagnosisToInsuranceIfChanged` | 切到入院类型行→入院主诊变→发 2403；切到出院/空类型行→入院主诊无标记→不发；失败回滚（**BR-IP-DOD-012**） |
 | 6 | Post | `syncAdmissionDiagnosisToEmrIfEnabled` | 成功后按需同步入院诊断至病历 |
 | 7 | Asm | 装配 `SwitchMainEncounterDiagnosisResponse` | 目标已为主诊且无写库时幂等成功 |
+
+---
+
+### 3.8 入院主诊变更同步医保 2403（IF-IP-DOR-05/06/07 共用，BR-IP-DOD-012）
+
+| 项 | 内容 |
+| --- | --- |
+| **App 私有方法** | `resolveAdmissionPrimaryDefinitionId`、`isAdmissionDiagType`、`syncAdmissionDiagnosisToInsuranceIfChanged`（均在 `InpatientDoctorStationDiagnosisAppService`） |
+| **入院主诊判定** | `EncounterQueryService#listEncounterDiagnoses` 有效行中，`primaryFlag=true` 且 `diagTypeCode ∈ {31 入院诊断, 3 入院初步诊断}`（`IptPatientDiseaseDiagType.ADMISSION` / `ADMISSION_PRELIMINARY`）；多行（中医病证组）按 `rank` 升序（空排后）、`diagnosisId` 兜底取首条的 `conditionDefinitionId`；无符合行返回 null |
+| **为何必须带主诊标记** | 2403 报文主诊由医保插件 `InsuranceDiagnosisCodeAssembler.resolveMainDiagnosis` 取「全就诊主诊标记行」组装，与类型无关；仅当标记行本身是入院类型，报文内容才等于入院主诊。标记行为出院/空类型 → null → 不发（删除步受 BR-IP-DOD-013 门禁，不会留下「无入院主诊」中间态） |
+| **触发条件** | 变更后入院主诊定义 `after != null` 且 `after ≠ before`（`before` 为 null 视为变化）；且 `InpatientChargeInsuranceExtension#isEnabled`；且 `findAdmissionPlatformSnapshots` 命中 `platformAdmitted=true` 的快照 |
+| **组包** | `InpatientChargeAdmissionExtensionIn`：`encounterId`、`contractId`、`insuredPersonNo←psnNo`、`insuplcAdmdvs`、`idCardAsMdtrtCert=true`；`changeInpatientInfo` 由插件（通辽/吉林）按当前科室 + 当前主诊组装 2403 |
+| **失败** | 快照缺 `contractId`/`psnNo` → `BusinessException(ENCOUNTER_RULE_CONFLICT)`；`changeInpatientInfo` 抛任何 `RuntimeException` → 包装为 `BusinessException(ENCOUNTER_RULE_CONFLICT, "医保入院信息变更失败，诊断未保存：" + 原因)`（EX-IP-DOD-109）。三个写入口均 `@Transactional(rollbackFor = Exception.class)`，抛错整体回滚；插件调用日志在 `REQUIRES_NEW` 中独立提交，回滚后失败日志仍可查 |
+| **读可见性** | 同事务内 2403 组包读诊断走 JPQL 派生查询（`findAllByEncounterId`），Hibernate 自动 flush，可读到本次未提交写入 |
+| **不做** | 结算前兜底（A 方案即时同步，无 B）；出院诊断/次诊变更不触发；本方案不改 4101A（仅出院诊断）与 4401 |
 
 ---
 
@@ -351,19 +383,22 @@ void validateIptDiseaseTypeCodesInBatch(SaveEncounterDiagnosisRequest request);
 
 | IF | App 方法 | Cmd 序号 | DomainService#method | 事务策略 |
 | --- | --- | --- | --- | --- |
-| IF-IP-DOR-05 | saveDoctorDiagnosis | Cmd-1 | `ConditionDomainService#saveDoctorDiagnosis` | App **无** `@Transactional` |
+| IF-IP-DOR-05 | saveDoctorDiagnosis | Cmd-1 | `ConditionDomainService#saveDoctorDiagnosis` | App `@Transactional(rollbackFor = Exception.class)`（v1.6 起） |
 | IF-IP-DOR-05 | saveDoctorDiagnosis | Cmd-2 | `EncounterDomainService#batchUpsertEncounterDiagnosisAssociation` | 同上 |
+| IF-IP-DOR-05 | saveDoctorDiagnosis | Cmd-3 | `InpatientChargeInsuranceExtension#changeInpatientInfo`（2403，入院主诊变才发） | 同上；失败整体回滚 |
 | IF-IP-DOR-06 | delEncounterDiagnosis | Cmd-1 | `EncounterDomainService#removeEncounterDiagnosisAssociation` | 同上 |
 | IF-IP-DOR-06 | delEncounterDiagnosis | Cmd-2 | `ConditionDomainService#delEncounterDiagnosis` | 同上 |
-| IF-IP-DOR-07 | switchMainEncounterDiagnosis | Cmd-1 | `EncounterDomainService#switchPrimaryEncounterDiagnosis` | App **无** `@Transactional` |
+| IF-IP-DOR-06 | delEncounterDiagnosis | Cmd-3 | `InpatientChargeInsuranceExtension#changeInpatientInfo`（2403，删后入院主诊变才发） | 同上；失败整体回滚 |
+| IF-IP-DOR-07 | switchMainEncounterDiagnosis | Cmd-1 | `EncounterDomainService#switchPrimaryEncounterDiagnosis` | App `@Transactional(rollbackFor = Exception.class)`（v1.6 起） |
+| IF-IP-DOR-07 | switchMainEncounterDiagnosis | Cmd-2 | `InpatientChargeInsuranceExtension#changeInpatientInfo`（2403，入院主诊变才发） | 同上；失败整体回滚 |
 
 ### 5.2 事务边界与失败回滚
 
 | 接口 | 事务边界 | 失败回滚策略 |
 | --- | --- | --- |
-| IF-IP-DOR-05 | 不在 AppService 声明事务 | 期望领域层保证 Cmd-1/Cmd-2 原子性 |
-| IF-IP-DOR-06 | 不在 AppService 声明事务 | 先关联后事实；删除幂等 |
-| IF-IP-DOR-07 | 不在 AppService 声明事务 | 单聚合主诊切换；目标已为主诊可无写库成功 |
+| IF-IP-DOR-05 | AppService `@Transactional(rollbackFor = Exception.class)` | 领域各 `saveAll` 无事务各自提交，必须由 App 事务统一回滚；2403 失败抛 EX-IP-DOD-109，Cmd-1/2 一并回滚 |
+| IF-IP-DOR-06 | AppService `@Transactional(rollbackFor = Exception.class)` | 先关联后事实；NOT_FOUND 幂等成功仍提交；2403 失败回滚本次删除 |
+| IF-IP-DOR-07 | AppService `@Transactional(rollbackFor = Exception.class)` | 单聚合主诊切换；目标已为主诊可无写库成功；2403 失败回滚切换 |
 
 ### 5.3 幂等落点
 
@@ -434,6 +469,12 @@ void validateIptDiseaseTypeCodesInBatch(SaveEncounterDiagnosisRequest request);
 | 用例 | 预期 | 优先级 |
 | --- | --- | --- |
 | 与 OP-DOR-002 同请求体 | 住院仅多门控与QueryService | P1 |
+| 已 2401 就诊：先新增新入院主诊并标主诊 → 再删旧入院主诊 | 删旧行发 1 次 2403，平台主诊为新行 | P0 |
+| 已 2401 就诊：仅有一条入院主诊时直接删除 | 拒绝（EX-IP-DOD-111），诊断列表无变化，不发 2403 | P0 |
+| 中医病证组为唯一入院主诊时整组删除 | 拒绝（EX-IP-DOD-111） | P0 |
+| 已 2401 就诊：新增出院类型（`1`）次诊 / 切主诊到出院类型行 | 不发 2403 | P0 |
+| 已 2401 就诊：2403 失败（缺主治医生医保编码） | 报 EX-IP-DOD-109 带原因；诊断列表无变化（回滚） | P0 |
+| 未 2401 / 未启用医保 | 只落本地，不发 2403 | P1 |
 
 ---
 
@@ -441,6 +482,10 @@ void validateIptDiseaseTypeCodesInBatch(SaveEncounterDiagnosisRequest request);
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.9 | 2026-12-07 | **IF-IP-DOR-05 前端可达性**：`DiagnosisPickerDialog`（住院）增 `iptDiseaseTypeOptions` 入参 + 诊断类型下拉，追加行写 `iptDiseaseTypeCode`；保存前与后端同口径预检「入院类型 + 主诊」；侧栏快捷追加同校。解除「删光入院主诊后无法再新增」死锁；对齐 AS **v1.8** |
+| v1.8 | 2026-12-07 | **BR-IP-DOD-013 扩展至删除**：`delEncounterDiagnosis` 与中医病证组整组删除增 Gate `AdmissionPrimaryDiagnosisRetentionGate#assertDeleteKeepsAdmissionPrimary`；删后无入院主诊 → 新增 **EX-IP-DOD-111**；删除步不再存在「删了重下暂无入院主诊」中间态；对齐 AS **v1.7** |
+| v1.7 | 2026-12-02 | 新增 **BR-IP-DOD-013** / **EX-IP-DOD-110**：`saveDoctorDiagnosis` 编排增 Gate `validateAdmissionPrimaryDiagnosisInBatch`（Mapper 新方法）；删除/切主诊不校验；对齐 AS **v1.6** |
+| v1.6 | 2026-12-02 | 新增 **§3.8** 与 **BR-IP-DOD-012**：入院主诊变更同步医保 2403；`saveDoctorDiagnosis` / `delEncounterDiagnosis` / `switchMainEncounterDiagnosis` 增 `@Transactional(rollbackFor = Exception.class)`；注入 `InpatientChargeInsuranceExtension`；§5 事务策略更新；EX-IP-DOD-109；EMR 同步移到 2403 之后；代码先行回写，对齐 AS **v1.5** |
 | v1.5 | 2026-10-12 | **IF-IP-DOR-02**：编排序列增 `ensureWesternInsuranceDiagnosesExpandedToClinical`（门诊医保→国临幂等展开）；对齐 AS **v1.4** |
 | v1.4 | 2026-08-13 | **BR-IP-DOD-007 修订**：`validateInpatientEncounterWritableGate` 仅要求快照非 null；移除诊断写路径 `IN_PROGRESS`/`ON_HOLD` 门控；EX-IP-DOD-108 对齐 `ENCOUNTER_NOT_FOUND` |
 | v1.3 | 2026-07-26 | 新增 **IF-IP-DOR-07** `switchMainEncounterDiagnosis` → `switchPrimaryEncounterDiagnosis`；HTTP 待挂路由；成功后 `syncAdmissionDiagnosisToEmrIfEnabled` |

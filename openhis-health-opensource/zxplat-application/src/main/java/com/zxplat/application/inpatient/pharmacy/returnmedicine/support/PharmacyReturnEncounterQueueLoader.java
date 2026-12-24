@@ -19,7 +19,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 
 /**
- * 住院药房退药患者队列：跨聚合读编排（B.6.1.3），预解析在院就诊收窄后委托 {@link MedicationDispenseQueryService}。
+ * 住院药房退药患者队列：跨聚合读编排（B.6.1.3），预解析药房可见就诊后委托 {@link MedicationDispenseQueryService}。
+ *
+ * <p>可见态含在院与出院轨（{@code PENDING}/{@code COMPLETED}/{@code DISCHARGED}），办理出院后仍可确认待退。</p>
  */
 @Component("inpatientPharmacyReturnEncounterQueueLoader")
 @RequiredArgsConstructor
@@ -31,7 +33,7 @@ public class PharmacyReturnEncounterQueueLoader {
     private final LocationQueryService locationQueryService;
 
     /**
-     * 住院药房退药患者队列：分页返回存在待退/已退药品发放事实且在院就诊的主键。
+     * 住院药房退药患者队列：分页返回存在待退/已退发放事实且药房队列可见就诊的主键。
      *
      * @param query 库房、病区、关键字等
      * @return 就诊主键页（按退药状态变更时间倒序；单页上限 100）

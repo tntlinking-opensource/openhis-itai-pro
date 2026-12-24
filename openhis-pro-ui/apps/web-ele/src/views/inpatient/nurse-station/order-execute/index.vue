@@ -17,6 +17,7 @@ import {
   onActivated,
   onBeforeUnmount,
   onMounted,
+  reactive,
   ref,
   watch,
 } from 'vue';
@@ -27,10 +28,18 @@ import { ElMessage, ElMessageBox, ElTimePicker } from 'element-plus';
 
 import { httpCancelNurseStationOrderExecutions } from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-cancel-execute.http';
 import {
+  httpCancelSkippedNurseStationOrderSlots,
   httpExecuteNurseStationOrders,
   httpListNurseStationOrderExecute,
   httpSkipNurseStationOrderSlots,
 } from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-execute.http';
+import {
+  httpCancelExecuteSurgeryWorkstationOrders,
+  httpExecuteSurgeryWorkstationOrders,
+  httpVerifyPendingSurgeryWorkstationOrders,
+} from '#/api/inpatient/surgery-workstation/inpatient-surgery-workstation.http';
+import InsuranceProgressDialog from '#/chs/components/insurance-progress-dialog.vue';
+import { useInsuranceProgressDialog } from '#/chs/composables/use-insurance-progress-dialog';
 import AdviceOrderDisplayCell from '#/components/outpatient/advice-order-display-cell.vue';
 import { useRequest } from '#/hooks/use-request';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
@@ -42,14 +51,13 @@ import {
   validateExecuteActualNotBeforeOpened,
   validateNurseExecuteActualTimeBounds,
 } from '#/utils/inpatient/encounter-order-time-bounds';
-import {
-  adviceTherapyTypeClass,
-  getAdviceStatusTagType,
-} from '#/views/inpatient/doctor-station/advice/services/advice-list';
+import { adviceTherapyTypeClass } from '#/views/inpatient/doctor-station/advice/services/advice-list';
 import { SERVICE_CATEGORY_PROOF } from '#/utils/print/constants/service-request-category-codes';
+import { resolveSpecimenBarcodeUrgencyText } from '#/utils/print/constants/service-request-priority';
+import { NURSE_STATION_ORDER_LIST_DEEP_BORDER } from '#/views/inpatient/nurse-station/nurse-station-order-list-border.config';
 import { NURSE_STATION_DEFAULT_SELECT_ALL_PLAN_SLOTS } from '#/views/inpatient/nurse-station/nurse-station-plan-slot-select.config';
+import { NURSE_STATION_SHOW_EXECUTION_DEPT } from '#/views/inpatient/nurse-station/nurse-station-tech-execution-progress.config';
 import { PRINT_CENTER_HIDDEN_DOC_TYPES } from '#/views/inpatient/nurse-station/print-center/print-center-doc.config';
-import { INPATIENT_SURGERY_ANESTH_ENABLED } from '#/views/inpatient/surgery-anesth/inpatient-surgery-anesth.config';
 import {
   isBloodCollectionFeePrintItem,
   resolveSpecimenBarcodeLabelCount,
@@ -58,11 +66,17 @@ import {
 import { printInfusionLabel, printSpecimenBarcode } from '#/utils/print/print-nurse-station';
 import { print, PRINT_SCENARIO } from '#/utils/print/runtime';
 
+import BatchPricingDialog from '../inpatient-billing/components/batch-pricing-dialog.vue';
 import NurseStationPatientOrderCollapseTitle from '../components/nurse-station-patient-order-collapse-title.vue';
 import { nurseStationPatientListPanelContextKey } from '../components/patient-list-panel.context';
 import OrderExecutePrintDrawer from './components/order-execute-print-drawer.vue';
+import SurgeryOrderPricingExpand from './components/surgery-order-pricing-expand.vue';
+import { useSurgeryOrderExecutePricing } from './composables/use-surgery-order-execute-pricing';
 import {
   applyLongTermBindQtyMemoryToIndex,
+  buildExecutePlanDateHint,
+  collectSelectedSlotPlanTimes,
+  countUnselectedFuturePlanSlots,
   filterExecuteIndexByProjectTypes,
   hasExecuteRowPlanSlots,
   indexExecuteGroupsByEncounterId,
@@ -70,6 +84,7 @@ import {
   mapSelectedSlotsToSkipItems,
   mapSelectedSlotsToWriteItems,
   mergeExecutePatientGroups,
+  shouldMergeSurgeryApplyOnlyExecuteList,
   resolveExecuteActualTime,
   resolveExecuteBindItemDisplayText,
   resolveExecuteBindItemKey,
@@ -83,9 +98,11 @@ import {
   buildInfusionPrintSourceFromExecuteRow,
   buildLabApplyPrintSourceFromExecuteRow,
   buildOralMedLabelPrintSourceFromExecuteRow,
+  buildTreatmentApplyPrintSourceFromExecuteRow,
   resolveExecuteRowLabelPrintQueryDate,
   resolveExecuteRowPrintDocType,
 } from './services/resolve-order-execute-label-print';
+import { printSurgeryTempOrder } from '#/views/inpatient/surgery-anesth-workstation/print-surgery-anesth-temp-order';
 
 type ExecuteTab = NurseStationOrderExecuteTab;
 type TimeTypeFilter = 'all' | 'long' | 'temp';
@@ -100,17 +117,6 @@ interface BatchAdjustSkipReason {
   reason: string;
 }
 
-defineOptions({
-  name: 'InpatientNurseStationOrderExecuteModule',
-});
-
-const props = withDefaults(defineProps<Props>(), {
-  patients: () => [],
-});
-
-/** 取消执行写路径默认原因（与门诊护士站一致，前端不弹窗收集） */
-const DEFAULT_CANCEL_STATUS_REASON = '护士站取消执行';
-
 interface ExecutePatientCard {
   patient: NurseStationModulePatient;
   orders: NurseStationOrderExecuteTableRow[];
@@ -118,9 +124,55 @@ interface ExecutePatientCard {
 
 interface Props {
   patients?: NurseStationModulePatient[];
+  /**
+   * 手术工作站模式：仅手术项目类型；执行写走手术站旁路 API。
+   * 普通护士站勿传。
+   */
+  surgeryWorkstationMode?: boolean;
+  /**
+   * 麻醉工作站模式：列表强制 anesthesiaApplyOnly；写仍走护士站执行 API。
+   * 普通护士站勿传。
+   */
+  anesthesiaWorkstationMode?: boolean;
 }
 
-/** 项目类型多选选项（value=code，label 仅展示；麻醉申请走独立开关） */
+defineOptions({
+  name: 'InpatientNurseStationOrderExecuteModule',
+});
+
+const props = withDefaults(defineProps<Props>(), {
+  patients: () => [],
+  surgeryWorkstationMode: false,
+  anesthesiaWorkstationMode: false,
+});
+
+/** 取消执行写路径默认原因（与门诊护士站一致，前端不弹窗收集） */
+const DEFAULT_CANCEL_STATUS_REASON = '护士站取消执行';
+
+/** 手术站取消执行默认原因（后端会再退回草稿，对称一键校对并执行） */
+const DEFAULT_SURGERY_CANCEL_STATUS_REASON = '手术工作站取消执行';
+/** 取消不执行写路径默认原因（不弹窗收集） */
+const DEFAULT_CANCEL_SKIP_STATUS_REASON = '护士站取消不执行';
+/**
+ * 取消执行单批 procedureId 上限（对齐后端 ORDER_CANCEL_EXECUTE_BATCH_MAX）。
+ * 胰岛素泵入等「每小时一次」跨多日可达数百点，前端自动拆批提交。
+ */
+const CANCEL_EXECUTE_BATCH_MAX = 50;
+/** ≤50：页面普通 loading；>50：走百分比进度弹窗，不再叠普通 loading */
+const cancelExecuteWriting = ref(false);
+const {
+  activeIndex: cancelExecuteProgressActiveIndex,
+  countCurrent: cancelExecuteProgressCountCurrent,
+  countLabelText: cancelExecuteProgressCountLabelText,
+  countTotal: cancelExecuteProgressCountTotal,
+  detail: cancelExecuteProgressDetail,
+  progress: cancelExecuteProgress,
+  steps: cancelExecuteProgressSteps,
+  title: cancelExecuteProgressTitle,
+  visible: cancelExecuteProgressVisible,
+} = useInsuranceProgressDialog();
+
+/** 项目类型多选选项（value=code，label 仅展示） */
 const projectTypeOptions: Array<{ label: string; value: NurseStationOrderExecuteProjectType }> = [
   { label: '西药', value: 'west' },
   { label: '中药', value: 'tcm' },
@@ -129,7 +181,7 @@ const projectTypeOptions: Array<{ label: string; value: NurseStationOrderExecute
   { label: '治疗', value: 'treatment' },
   { label: '手术', value: 'surgery' },
   { label: '嘱托', value: 'entrust' },
-].filter((item) => INPATIENT_SURGERY_ANESTH_ENABLED || item.value !== 'surgery');
+];
 
 const listPanelContext = inject(nurseStationPatientListPanelContextKey, null);
 
@@ -141,14 +193,35 @@ const statusTabs: Array<{ label: string; value: ExecuteTab }> = [
 ];
 
 const activeStatus = ref<ExecuteTab>('pending');
-/** 项目类型多选；默认不选（空选按全选拉取并过滤） */
-const selectedProjectTypes = ref<NurseStationOrderExecuteProjectType[]>([]);
-/**
- * 麻醉申请：默认关（普通护士看不到麻醉内容）；勾选后仅看麻醉申请项目与药品。
- * 手术/麻醉执行与普通临嘱一致：勾选槽位后走 EXE-02，不再弹窗填信息。
- */
-const anesthesiaApplyOnly = ref(false);
+/** 项目类型多选；默认不选（空选=不过滤）；手术站锁定「手术」 */
+const selectedProjectTypes = ref<NurseStationOrderExecuteProjectType[]>(
+  props.surgeryWorkstationMode === true ? ['surgery'] : [],
+);
+/** 手术站/麻醉站隐藏项目类型工具条 */
+const hideProjectTypeFilter = computed(
+  () => props.surgeryWorkstationMode === true || props.anesthesiaWorkstationMode === true,
+);
+/** 手术站：隐藏长临/截止时间等筛选行，查询上移主工具栏；行内挂手术划价。 */
+const surgeryToolbarSimplified = computed(() => props.surgeryWorkstationMode === true);
 const activeTimeType = ref<TimeTypeFilter>('all');
+
+/** 仅手术站行内补费划价；麻醉站改为直接划价（InpatientBilling），与父项无关 */
+const surgeryPricingEnabled = computed(() => props.surgeryWorkstationMode === true);
+const surgeryPatientsRef = computed(() => props.patients);
+/** reactive 包一层，模板内嵌套 ref 可直接解包（含 v-model） */
+const surgeryPricing = reactive(
+  useSurgeryOrderExecutePricing({
+    enabled: surgeryPricingEnabled,
+    patients: surgeryPatientsRef,
+    workstationKind: computed(() => 'surgery' as const),
+  }),
+);
+
+/**
+ * 手术站表格 remount 键：列表刷新后配合 default-expand-all 默认展开划价子行
+ *（Element Plus expand-row-keys 非响应，故用 remount；展开箭头用 CSS 隐藏）。
+ */
+const surgeryTableExpandKey = ref(0);
 /** 列表拉取 loading（可并行 west/tcm 两次请求） */
 const listFetching = ref(false);
 /** 槽位勾选态（按 slotKey 存，避免每次勾选克隆 Set 触发整表重渲染） */
@@ -157,6 +230,11 @@ const slotSelectionByKey = ref<Record<string, boolean>>({});
 const slotAdjustHHmmByKey = ref<Record<string, string>>({});
 /** 就地改时编辑态：按 slotKey 标记正在编辑的槽位 */
 const slotTimeEditingByKey = ref<Record<string, boolean>>({});
+/**
+ * 就地改时草稿 HH:mm（面板滚动中的临时值）。
+ * 仅面板关闭确认后才校验写入 slotAdjustHHmmByKey，避免选时过程被校验打断。
+ */
+const slotTimeDraftHHmmByKey = ref<Record<string, string>>({});
 /** 就地 TimePicker 实例（用于「修改时间」后自动展开面板） */
 const slotTimePickerInstByKey = new Map<string, { handleOpen?: () => void }>();
 /**
@@ -166,6 +244,27 @@ const slotTimePickerInstByKey = new Map<string, { handleOpen?: () => void }>();
 const scheduleExpandedByRowId = ref<Record<string, boolean>>({});
 const ordersByEncounterId = ref<Map<string, NurseStationOrderExecuteTableRow[]>>(new Map());
 const executeDeadline = ref(dayjs().endOf('day').format('YYYY-MM-DD HH:mm:ss'));
+/** 日历点选日期时默认落到当日 23:59:59（避免 Element Plus 默认 00:00:00 漏掉当天频次点）。 */
+const executeDeadlineDefaultTime = new Date(2000, 0, 1, 23, 59, 59);
+
+/**
+ * 截止时间变更：禁止空值；若落到当日 00:00:00 则抬到 23:59:59（截止语义=覆盖该自然日）。
+ */
+function onExecuteDeadlineChange(value: string | null | undefined) {
+  const raw = String(value ?? '').trim();
+  if (!raw) {
+    executeDeadline.value = dayjs().endOf('day').format('YYYY-MM-DD HH:mm:ss');
+    return;
+  }
+  const parsed = dayjs(raw);
+  if (!parsed.isValid()) {
+    executeDeadline.value = dayjs().endOf('day').format('YYYY-MM-DD HH:mm:ss');
+    return;
+  }
+  if (parsed.hour() === 0 && parsed.minute() === 0 && parsed.second() === 0) {
+    executeDeadline.value = parsed.endOf('day').format('YYYY-MM-DD HH:mm:ss');
+  }
+}
 
 /** 槽位右键菜单（跟随鼠标定位） */
 const slotContextMenuVisible = ref(false);
@@ -180,7 +279,22 @@ const slotContextMenuFromSlot = ref(false);
 const SLOT_CONTEXT_MENU_THROTTLE_MS = 300;
 let slotContextMenuOpenAt = 0;
 
-const executeRequest = useRequest(httpExecuteNurseStationOrders, {
+/**
+ * 执行写 HTTP：手术站走旁路 API，护士站走原接口。
+ * 与下方按槽位集合执行的 runExecuteOrders 区分命名，避免同名覆盖。
+ *
+ * @param body 执行请求
+ */
+async function requestExecuteOrdersHttp(
+  body: Parameters<typeof httpExecuteNurseStationOrders>[0],
+) {
+  if (props.surgeryWorkstationMode === true) {
+    return httpExecuteSurgeryWorkstationOrders(body);
+  }
+  return httpExecuteNurseStationOrders(body);
+}
+
+const executeRequest = useRequest(requestExecuteOrdersHttp, {
   manual: true,
   refreshOnStale: () => loadExecuteList(),
 });
@@ -188,7 +302,7 @@ const skipRequest = useRequest(httpSkipNurseStationOrderSlots, {
   manual: true,
   refreshOnStale: () => loadExecuteList(),
 });
-const cancelExecuteRequest = useRequest(httpCancelNurseStationOrderExecutions, {
+const cancelSkippedRequest = useRequest(httpCancelSkippedNurseStationOrderSlots, {
   manual: true,
   refreshOnStale: () => loadExecuteList(),
 });
@@ -231,7 +345,8 @@ const slotSelectionTabEnabled = computed(
   () =>
     activeStatus.value === 'pending' ||
     activeStatus.value === 'cancelled' ||
-    activeStatus.value === 'executed',
+    activeStatus.value === 'executed' ||
+    activeStatus.value === 'skipped',
 );
 
 /** 待执行 / 取消执行 Tab：批量正向执行（至少一名可操作患者） */
@@ -249,6 +364,11 @@ const skipActionsEnabled = computed(
 /** 已执行 Tab：批量取消执行 */
 const cancelActionsEnabled = computed(
   () => hasOperableSelectedPatient.value && activeStatus.value === 'executed',
+);
+
+/** 不执行 Tab：批量取消不执行（回待执行） */
+const cancelSkippedActionsEnabled = computed(
+  () => hasOperableSelectedPatient.value && activeStatus.value === 'skipped',
 );
 
 /** 工具栏全选时点开关：当前 Tab 可勾选且存在可操作患者 */
@@ -358,6 +478,7 @@ function clearSlotSelection() {
   slotSelectionByKey.value = {};
   slotAdjustHHmmByKey.value = {};
   slotTimeEditingByKey.value = {};
+  slotTimeDraftHHmmByKey.value = {};
   slotTimePickerInstByKey.clear();
   scheduleExpandedByRowId.value = {};
 }
@@ -411,14 +532,7 @@ watch(
 );
 
 watch(
-  [
-    encounterIdsKey,
-    activeStatus,
-    selectedProjectTypes,
-    activeTimeType,
-    executeDeadline,
-    anesthesiaApplyOnly,
-  ],
+  [encounterIdsKey, activeStatus, selectedProjectTypes, activeTimeType, executeDeadline],
   () => {
     void loadExecuteList();
   },
@@ -432,13 +546,57 @@ function executeOrderDisplayedContent(item: NurseStationOrderExecuteTableRow): s
   return item.typeLabel;
 }
 
-/** 医嘱状态 Tag 颜色（已停嘱用红色） */
-function getExecuteStatusTagType(row: NurseStationOrderExecuteTableRow) {
+/**
+ * 状态列展示文案。
+ * 待执行 Tab：照常显示待执行/已执行/待校对/停嘱；
+ * 已执行/不执行/取消执行：仅停嘱显示，其余显示 —（列表逻辑不变，只藏状态标签）。
+ * 手术站合并四态仍用行上 statusDisplay 驱动操作。
+ */
+function resolveStatusColumnDisplay(row: NurseStationOrderExecuteTableRow): string {
+  if (surgeryToolbarSimplified.value) {
+    return String(row.statusDisplay ?? '').trim() || '—';
+  }
+  if (
+    activeStatus.value === 'executed' ||
+    activeStatus.value === 'skipped' ||
+    activeStatus.value === 'cancelled'
+  ) {
+    if (row.halted === true) {
+      return String(row.statusDisplay ?? '').trim() || '已停嘱';
+    }
+    return '—';
+  }
+  return String(row.statusDisplay ?? '').trim() || '—';
+}
+
+/** 执行状态 Tag 颜色（待执行主色；已停嘱仍用危险色） */
+function getExecuteStatusTagType(
+  row: NurseStationOrderExecuteTableRow,
+): 'danger' | 'info' | 'primary' | 'success' | 'warning' {
   if (row.halted) return 'danger';
-  return getAdviceStatusTagType({
-    statusEnum: row.statusEnum,
-    status: row.statusDisplay,
-  });
+  const statusText = resolveStatusColumnDisplay(row);
+  if (statusText === '待执行') return 'primary';
+  if (statusText === '已执行') return 'success';
+  if (statusText === '不执行') return 'info';
+  if (statusText === '取消执行') return 'warning';
+  return 'info';
+}
+
+/**
+ * 行底色：停嘱优先浅红；待执行淡蓝（与待执行主色同源 light-9）。
+ */
+function resolveExecuteRowClassName({
+  row,
+}: {
+  row: NurseStationOrderExecuteTableRow;
+}): 'order-execute-row--halted' | 'order-execute-row--pending' | '' {
+  if (row.halted) {
+    return 'order-execute-row--halted';
+  }
+  if (row.statusDisplay === '待执行') {
+    return 'order-execute-row--pending';
+  }
+  return '';
 }
 
 /** 是否药嘱行（绑定项下沉到用法频次下方） */
@@ -600,7 +758,7 @@ function closeSlotContextMenu() {
 
 const hiddenNursePrintDocTypeSet = new Set<string>(PRINT_CENTER_HIDDEN_DOC_TYPES);
 
-/** 当前右键行可打的打印类型（贴签 / 检查单 / 检验单；院点隐藏的单据不出现） */
+/** 当前右键行可打的打印类型（贴签 / 检查/检验/治疗申请单；院点隐藏的单据不出现） */
 const contextMenuRowPrintDocType = computed(() => {
   const row = slotContextMenuRow.value;
   if (!row) {
@@ -625,8 +783,8 @@ const contextMenuCanPrintSpecimenBarcode = computed(() => {
   if (String(row.categoryEnum ?? '').trim() !== SERVICE_CATEGORY_PROOF) {
     return false;
   }
-  // 采血费只计费，右键不提供采血贴
-  if (isBloodCollectionFeePrintItem(row.content)) {
+  // 采血费只计费，右键不提供采血贴（按目录 bus_no）
+  if (isBloodCollectionFeePrintItem(row.catalogBusNo)) {
     return false;
   }
   return true;
@@ -646,6 +804,9 @@ const contextMenuRowPrintLabel = computed(() => {
   }
   if (docType === 'lab_apply') {
     return '打印检验单';
+  }
+  if (docType === 'treatment_apply') {
+    return '打印治疗申请单';
   }
   return '';
 });
@@ -828,8 +989,19 @@ function validateSlotAdjustAgainstEncounterBounds(
   );
 }
 
-/** 结束指定槽位的就地改时 */
+/** 清除指定槽位的就地改时草稿 */
+function clearSlotTimeDraft(slotKey: string) {
+  if (!slotTimeDraftHHmmByKey.value[slotKey]) {
+    return;
+  }
+  const next = { ...slotTimeDraftHHmmByKey.value };
+  delete next[slotKey];
+  slotTimeDraftHHmmByKey.value = next;
+}
+
+/** 结束指定槽位的就地改时（同时丢弃未确认草稿） */
 function endSlotTimeEditing(slotKey: string) {
+  clearSlotTimeDraft(slotKey);
   if (!slotTimeEditingByKey.value[slotKey]) {
     return;
   }
@@ -838,26 +1010,40 @@ function endSlotTimeEditing(slotKey: string) {
   slotTimeEditingByKey.value = next;
 }
 
-/** 结束全部就地改时 */
+/** 结束全部就地改时（Esc 等：不落库草稿） */
 function clearSlotTimeEditing() {
   slotTimeEditingByKey.value = {};
+  slotTimeDraftHHmmByKey.value = {};
 }
 
-/** 指定槽位进入就地改时（无弹窗） */
+/** 指定槽位进入就地改时（无弹窗）；草稿初始化为当前展示时分 */
 function enterSlotTimeEditing(slots: NurseStationOrderExecutePlanSlot[]) {
   if (slots.length === 0) {
     return;
   }
   const editing: Record<string, boolean> = { ...slotTimeEditingByKey.value };
   const adjustNext = { ...slotAdjustHHmmByKey.value };
+  const draftNext = { ...slotTimeDraftHHmmByKey.value };
   for (const slot of slots) {
     editing[slot.slotKey] = true;
+    const current = resolveSlotCurrentHHmm(slot);
     if (!adjustNext[slot.slotKey]) {
-      adjustNext[slot.slotKey] = resolveSlotCurrentHHmm(slot);
+      adjustNext[slot.slotKey] = current;
     }
+    draftNext[slot.slotKey] = adjustNext[slot.slotKey] ?? current;
   }
   slotAdjustHHmmByKey.value = adjustNext;
+  slotTimeDraftHHmmByKey.value = draftNext;
   slotTimeEditingByKey.value = editing;
+}
+
+/** 就地编辑中的展示时分：优先草稿，否则已确认/当前值 */
+function resolveSlotEditDisplayHHmm(slot: NurseStationOrderExecutePlanSlot): string {
+  const draft = String(slotTimeDraftHHmmByKey.value[slot.slotKey] ?? '').trim();
+  if (draft) {
+    return draft;
+  }
+  return resolveSlotCurrentHHmm(slot);
 }
 
 /** 绑定就地 TimePicker 实例（卸载时清理） */
@@ -1100,7 +1286,10 @@ async function handleContextMenuAdjustSelectedTime() {
   await notifyBatchAdjustResult(applied, skipped, picked, skipReasons);
 }
 
-/** 就地 TimePicker 变更：仅在时分真正变化时校验并写入（忽略打开面板回写） */
+/**
+ * 就地 TimePicker 滚动/点选：只更新草稿，不校验、不退出编辑。
+ * 校验与写入推迟到面板关闭（用户确定）时。
+ */
 function handleSlotInlineTimeChange(slot: NurseStationOrderExecutePlanSlot, value: null | string) {
   if (!value) {
     return;
@@ -1109,27 +1298,44 @@ function handleSlotInlineTimeChange(slot: NurseStationOrderExecutePlanSlot, valu
   if (!normalized) {
     return;
   }
-  // 打开/展开面板时 TimePicker 会回写当前展示时分；值未变则忽略，避免一点「修改时间」就误报
+  slotTimeDraftHHmmByKey.value = {
+    ...slotTimeDraftHHmmByKey.value,
+    [slot.slotKey]: normalized,
+  };
+}
+
+/**
+ * 面板关闭 = 用户确定改时：用最终草稿做入院/出院/开立/停嘱校验，通过才写入。
+ * EP TimePicker 关面板可能早于最终 update:modelValue，延后两拍再提交，避免「改了不生效」。
+ */
+function handleSlotTimePickerVisible(slot: NurseStationOrderExecutePlanSlot, open: boolean) {
+  if (open) {
+    return;
+  }
+  void nextTick(() => {
+    void nextTick(() => commitSlotInlineTimeEdit(slot));
+  });
+}
+
+/**
+ * 确认就地改时：草稿相对已确认值有变化才校验；失败提示且不写入，成功写入后退出编辑。
+ */
+function commitSlotInlineTimeEdit(slot: NurseStationOrderExecutePlanSlot) {
+  const draft = normalizeSlotHHmm(String(slotTimeDraftHHmmByKey.value[slot.slotKey] ?? '').trim());
   const baseline = normalizeSlotHHmm(
     String(slotAdjustHHmmByKey.value[slot.slotKey] ?? resolveSlotCurrentHHmm(slot)),
   );
-  if (baseline && baseline === normalized) {
+  if (!draft || (baseline && draft === baseline)) {
+    endSlotTimeEditing(slot.slotKey);
     return;
   }
-  const boundErr = validateSlotAdjustAgainstEncounterBounds(slot, normalized);
+  const boundErr = validateSlotAdjustAgainstEncounterBounds(slot, draft);
   if (boundErr) {
     ElMessage.warning(boundErr);
     endSlotTimeEditing(slot.slotKey);
     return;
   }
-  applySlotAdjustHHmm(slot.slotKey, normalized);
-}
-
-/** TimePicker 面板关闭后退出该槽编辑态 */
-function handleSlotTimePickerVisible(slot: NurseStationOrderExecutePlanSlot, open: boolean) {
-  if (open) {
-    return;
-  }
+  applySlotAdjustHHmm(slot.slotKey, draft);
   endSlotTimeEditing(slot.slotKey);
 }
 
@@ -1170,6 +1376,19 @@ function handleContextMenuCancelCurrent() {
     return;
   }
   void runCancelExecute(new Set([slot.slotKey]));
+}
+
+/** 右键「取消不执行」：仅当前槽 */
+function handleContextMenuCancelSkippedCurrent() {
+  if (!cancelSkippedActionsEnabled.value) {
+    return;
+  }
+  const slot = slotContextMenuSlot.value;
+  closeSlotContextMenu();
+  if (!slot) {
+    return;
+  }
+  void runCancelSkipped(new Set([slot.slotKey]));
 }
 
 /** 右键「执行当前医嘱已选时点」：仅当前医嘱内已勾选时点 */
@@ -1262,12 +1481,94 @@ function collectAllTableRows(): NurseStationOrderExecuteTableRow[] {
   return rows;
 }
 
-/** 按当前患者与筛选条件加载医嘱执行列表 */
+/**
+ * 手术站：仅在用户点「执行」时自动校对待校手术本体（禁止选患者即校对）。
+ * 无待校时静默；写失败由全局拦截器提示。
+ */
+async function ensureSurgeryOrdersAutoVerified() {
+  if (props.surgeryWorkstationMode !== true) {
+    return;
+  }
+  if (encounterIds.value.length === 0) {
+    return;
+  }
+  await httpVerifyPendingSurgeryWorkstationOrders({
+    encounterIds: encounterIds.value,
+  });
+}
+
+/** 行内是否含带 procedureId 的计划槽（取消执行 / 取消不执行写路径需要） */
+function hasExecuteRowProcedureSlots(row: NurseStationOrderExecuteTableRow): boolean {
+  for (const schedule of row.planSchedules ?? []) {
+    for (const slot of schedule.slots ?? []) {
+      if (String(slot.procedureId ?? '').trim()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 合并多 Tab 执行列表索引（手术站无状态头时拉全态）。
+ * 同 encounter + orderId 去重；优先保留「有时点 / 有 procedureId」的行，
+ * 避免 pending 空壳或无 procedureId 槽盖住已执行/不执行槽（行点取消仍走时点写路径）。
+ */
+function mergeExecuteIndexMaps(
+  maps: Array<Map<string, NurseStationOrderExecuteTableRow[]>>,
+): Map<string, NurseStationOrderExecuteTableRow[]> {
+  const merged = new Map<string, NurseStationOrderExecuteTableRow[]>();
+  for (const map of maps) {
+    for (const [encounterId, rows] of map) {
+      const existing = merged.get(encounterId) ?? [];
+      const indexByOrderId = new Map<string, number>();
+      existing.forEach((row, index) => {
+        const orderId = String(row.orderId ?? '').trim();
+        if (orderId) {
+          indexByOrderId.set(orderId, index);
+        }
+      });
+      for (const row of rows) {
+        const orderId = String(row.orderId ?? '').trim();
+        if (orderId && indexByOrderId.has(orderId)) {
+          const prevIndex = indexByOrderId.get(orderId)!;
+          const prev = existing[prevIndex];
+          if (!prev) {
+            continue;
+          }
+          const prevHasProc = hasExecuteRowProcedureSlots(prev);
+          const nextHasProc = hasExecuteRowProcedureSlots(row);
+          // 已执行/不执行槽带 procedureId，优先于 pending 空壳或仅计划槽
+          if (!prevHasProc && nextHasProc) {
+            existing[prevIndex] = row;
+            continue;
+          }
+          if (
+            !prevHasProc &&
+            !hasExecuteRowPlanSlots(prev) &&
+            hasExecuteRowPlanSlots(row)
+          ) {
+            existing[prevIndex] = row;
+          }
+          continue;
+        }
+        if (orderId) {
+          indexByOrderId.set(orderId, existing.length);
+        }
+        existing.push(row);
+      }
+      merged.set(encounterId, existing);
+    }
+  }
+  return merged;
+}
+
 async function loadExecuteList() {
   clearSlotSelection();
   ordersByEncounterId.value = new Map();
 
   if (encounterIds.value.length === 0) {
+    surgeryPricing.clearPricingChildren();
     return;
   }
 
@@ -1277,35 +1578,89 @@ async function loadExecuteList() {
     return;
   }
 
-  // 麻醉申请模式：只拉 west（含诊疗+西药），不再按项目类型二次过滤
-  const anesthOnly = anesthesiaApplyOnly.value === true;
-  // 空选=单次 medicineCategoryTab=all（后端折叠中药+含诊疗）；勾选再 west/tcm
   const selected = selectedProjectTypes.value;
-  const quickFilterOn = !anesthOnly && selected.length > 0;
-  const needTcm = !anesthOnly && (!quickFilterOn || selected.includes('tcm'));
-  const needWest = anesthOnly || !quickFilterOn || selected.some((t) => t !== 'tcm');
+  const quickFilterOn = selected.length > 0;
+  const needTcm = !quickFilterOn || selected.includes('tcm');
+  const needWest = !quickFilterOn || selected.some((t) => t !== 'tcm');
+  const mergeSurgeryTrack =
+    props.anesthesiaWorkstationMode === true || props.surgeryWorkstationMode === true
+      ? false
+      : shouldMergeSurgeryApplyOnlyExecuteList(selected);
 
   const base = {
     encounterIds: encounterIds.value,
     executeTab: activeStatus.value,
     therapyType: activeTimeType.value,
     executionDeadline: deadline,
-    anesthesiaApplyOnly: anesthOnly,
   };
 
   listFetching.value = true;
   try {
+    // 手术站：去掉头上状态 Tab，并行拉四态再合并展示
+    if (props.surgeryWorkstationMode === true) {
+      const surgeryTabs: ExecuteTab[] = ['pending', 'executed', 'skipped', 'cancelled'];
+      const surgeryResults = await Promise.all(
+        surgeryTabs.map((tab) =>
+          httpListNurseStationOrderExecute({
+            encounterIds: encounterIds.value,
+            executeTab: tab,
+            therapyType: activeTimeType.value,
+            executionDeadline: deadline,
+            medicineCategoryTab: 'west',
+            surgeryApplyOnly: true,
+            surgeryWorkstationList: true,
+          }),
+        ),
+      );
+      const indexedMaps = surgeryResults.map((res, index) =>
+        indexExecuteGroupsByEncounterId(
+          mergeExecutePatientGroups([res.groups]),
+          surgeryTabs[index]!,
+        ),
+      );
+      const withMemory = applyLongTermBindQtyMemoryToIndex(mergeExecuteIndexMaps(indexedMaps));
+      ordersByEncounterId.value = withMemory;
+      if (NURSE_STATION_DEFAULT_SELECT_ALL_PLAN_SLOTS === true) {
+        selectAllVisiblePlanSlots();
+      }
+      await surgeryPricing.refreshSurgeryPricingChildren(encounterIds.value);
+      surgeryTableExpandKey.value += 1;
+      return;
+    }
+
     const tasks: Array<ReturnType<typeof httpListNurseStationOrderExecute>> = [];
-    if (anesthOnly) {
-      tasks.push(httpListNurseStationOrderExecute({ ...base, medicineCategoryTab: 'west' }));
+    const pushListTask = (
+      medicineCategoryTab: 'all' | 'tcm' | 'west',
+      surgeryApplyOnly?: true,
+    ) => {
+      tasks.push(
+        httpListNurseStationOrderExecute({
+          ...base,
+          medicineCategoryTab,
+          ...(surgeryApplyOnly === true ? { surgeryApplyOnly: true } : {}),
+          ...(props.anesthesiaWorkstationMode === true
+            ? { anesthesiaApplyOnly: true }
+            : {}),
+        }),
+      );
+    };
+    if (props.anesthesiaWorkstationMode === true) {
+      // 麻醉站：单次全量拉麻醉申请域，不做项目类型分轨
+      pushListTask('all');
     } else if (!quickFilterOn) {
-      tasks.push(httpListNurseStationOrderExecute({ ...base, medicineCategoryTab: 'all' }));
+      pushListTask('all');
+      if (mergeSurgeryTrack) {
+        pushListTask('west', true);
+      }
     } else {
       if (needWest) {
-        tasks.push(httpListNurseStationOrderExecute({ ...base, medicineCategoryTab: 'west' }));
+        pushListTask('west');
+        if (mergeSurgeryTrack) {
+          pushListTask('west', true);
+        }
       }
       if (needTcm) {
-        tasks.push(httpListNurseStationOrderExecute({ ...base, medicineCategoryTab: 'tcm' }));
+        pushListTask('tcm');
       }
     }
     if (tasks.length === 0) {
@@ -1316,16 +1671,253 @@ async function loadExecuteList() {
     const indexed = indexExecuteGroupsByEncounterId(mergedGroups, activeStatus.value);
     // 长期带出量：本地记忆覆盖模板（与后端上次执行回显互补）
     const withMemory = applyLongTermBindQtyMemoryToIndex(indexed);
-    // 空选原样传 []：仅排除护理/转科/出院；麻醉申请模式跳过项目类型过滤
-    ordersByEncounterId.value = anesthOnly
-      ? withMemory
-      : filterExecuteIndexByProjectTypes(withMemory, selected);
-    // 红旗默认全选可操作时点；国基 override 为加载后不勾选
+    // 手术站/麻醉站：后端已按域收窄，禁止再按项目类型把 52+SURGERY 滤成空
+    ordersByEncounterId.value =
+      props.anesthesiaWorkstationMode === true || props.surgeryWorkstationMode === true
+        ? withMemory
+        : filterExecuteIndexByProjectTypes(withMemory, selected);
+    // 院点默认全选可操作时点；院点 override 为加载后不勾选
     if (NURSE_STATION_DEFAULT_SELECT_ALL_PLAN_SLOTS === true) {
       selectAllVisiblePlanSlots();
     }
+    // 工作站简化工具栏路径已提前 return；此处清理划价子行以免护士站串显
+    surgeryPricing.clearPricingChildren();
   } finally {
     listFetching.value = false;
+  }
+}
+
+/** 手术站：就诊是否允许冲销划价 */
+function canCancelSurgeryPricingForEncounter(encounterId: string): boolean {
+  const id = preserveApiIdForRequest(encounterId);
+  if (!id) {
+    return false;
+  }
+  const patient = props.patients.find((p) => preserveApiIdForRequest(p.id) === id);
+  return Boolean(patient && !isEncounterClinicalOrderMutationBlocked(patient.statusEnum));
+}
+
+/**
+ * 手术站：收集行内计划槽 key（页面不展示时点勾选，行点操作时自动带上；仍走后端时点写路径）。
+ * @param requireProcedureId 取消执行/取消不执行时仅收带 procedureId 的槽
+ */
+function collectSurgeryRowSlotKeys(
+  row: NurseStationOrderExecuteTableRow,
+  options?: { requireProcedureId?: boolean },
+): string[] {
+  const keys: string[] = [];
+  const requireProcedureId = options?.requireProcedureId === true;
+  for (const schedule of row.planSchedules ?? []) {
+    for (const slot of schedule.slots ?? []) {
+      const key = String(slot.slotKey ?? '').trim();
+      if (!key) {
+        continue;
+      }
+      if (requireProcedureId && !String(slot.procedureId ?? '').trim()) {
+        continue;
+      }
+      keys.push(key);
+    }
+  }
+  return keys;
+}
+
+/**
+ * 手术站「执行时间」列：仅已执行行展示实际执行操作时间（recordedTime，到秒）。
+ * 待执行 / 无实际执行时间 → —；禁止回落计划时点。
+ */
+function resolveSurgeryExecuteTimeDisplay(row: NurseStationOrderExecuteTableRow): string {
+  if (String(row.statusDisplay ?? '').trim() !== '已执行') {
+    return '—';
+  }
+  const labels: string[] = [];
+  for (const schedule of row.planSchedules ?? []) {
+    for (const slot of schedule.slots ?? []) {
+      const raw = String(slot.recordedTime ?? '').trim();
+      if (!raw) {
+        continue;
+      }
+      const parsed = dayjs(raw);
+      labels.push(parsed.isValid() ? parsed.format('YYYY-MM-DD HH:mm:ss') : raw);
+    }
+  }
+  if (labels.length === 0) {
+    return '—';
+  }
+  return labels.join('、');
+}
+
+/** 手术站行状态文案 */
+function surgeryRowStatusText(row: NurseStationOrderExecuteTableRow): string {
+  return String(row.statusDisplay ?? '').trim();
+}
+
+/** 手术站行是否可正向执行（待校对 / 待执行 / 取消执行后） */
+function surgeryRowCanExecute(row: NurseStationOrderExecuteTableRow): boolean {
+  if (!canCancelSurgeryPricingForEncounter(row.encounterId || '')) {
+    return false;
+  }
+  const status = surgeryRowStatusText(row);
+  // 待校对：行内执行会先自动校对再写执行
+  if (status !== '待校对' && status !== '待执行' && status !== '取消执行') {
+    return false;
+  }
+  return collectSurgeryRowSlotKeys(row).length > 0;
+}
+
+/** 手术站行是否可取消执行 */
+function surgeryRowCanCancelExecute(row: NurseStationOrderExecuteTableRow): boolean {
+  if (!canCancelSurgeryPricingForEncounter(row.encounterId || '')) {
+    return false;
+  }
+  return (
+    surgeryRowStatusText(row) === '已执行' &&
+    collectSurgeryRowSlotKeys(row, { requireProcedureId: true }).length > 0
+  );
+}
+
+/** 手术站行是否可登记不执行 */
+function surgeryRowCanSkip(row: NurseStationOrderExecuteTableRow): boolean {
+  if (!canCancelSurgeryPricingForEncounter(row.encounterId || '')) {
+    return false;
+  }
+  return (
+    surgeryRowStatusText(row) === '待执行' && collectSurgeryRowSlotKeys(row).length > 0
+  );
+}
+
+/** 手术站行是否可取消不执行 */
+function surgeryRowCanCancelSkip(row: NurseStationOrderExecuteTableRow): boolean {
+  if (!canCancelSurgeryPricingForEncounter(row.encounterId || '')) {
+    return false;
+  }
+  return (
+    surgeryRowStatusText(row) === '不执行' &&
+    collectSurgeryRowSlotKeys(row, { requireProcedureId: true }).length > 0
+  );
+}
+
+/**
+ * 手术站行首钮：执行 / 取消执行 / 取消不执行（按行状态互斥）。
+ */
+function surgeryRowPrimaryAction(
+  row: NurseStationOrderExecuteTableRow,
+): 'cancelExecute' | 'cancelSkip' | 'execute' | 'none' {
+  if (surgeryRowCanCancelExecute(row)) {
+    return 'cancelExecute';
+  }
+  if (surgeryRowCanCancelSkip(row)) {
+    return 'cancelSkip';
+  }
+  if (surgeryRowCanExecute(row)) {
+    return 'execute';
+  }
+  return 'none';
+}
+
+function surgeryRowPrimaryActionLabel(row: NurseStationOrderExecuteTableRow): string {
+  const action = surgeryRowPrimaryAction(row);
+  if (action === 'cancelExecute') {
+    return '取消执行';
+  }
+  if (action === 'cancelSkip') {
+    return '取消不执行';
+  }
+  return '执行';
+}
+
+/** 手术站：行内「执行」——前端不展示时点，自动带上该行唯一槽位 */
+async function handleSurgeryRowExecute(row: NurseStationOrderExecuteTableRow) {
+  if (!surgeryRowCanExecute(row)) {
+    ElMessage.warning('当前医嘱不可执行');
+    return;
+  }
+  const keys = collectSurgeryRowSlotKeys(row);
+  await runExecuteOrders(new Set(keys), { bypassTabGate: true });
+}
+
+/** 手术站：行内取消执行（对冲 + 退回草稿；走 cancelExecuteSurgeryOrders） */
+async function handleSurgeryRowCancelExecute(row: NurseStationOrderExecuteTableRow) {
+  if (!surgeryRowCanCancelExecute(row)) {
+    ElMessage.warning('当前医嘱不可取消执行');
+    return;
+  }
+  const keys = collectSurgeryRowSlotKeys(row, { requireProcedureId: true });
+  await runCancelExecute(new Set(keys), { bypassTabGate: true });
+}
+
+/** 手术站：行内不执行 */
+async function handleSurgeryRowSkip(row: NurseStationOrderExecuteTableRow) {
+  if (!surgeryRowCanSkip(row)) {
+    ElMessage.warning('当前医嘱不可登记不执行');
+    return;
+  }
+  const keys = collectSurgeryRowSlotKeys(row);
+  await runSkipOrders(new Set(keys), { bypassTabGate: true });
+}
+
+/** 手术站：行内取消不执行（自动带该行不执行时点 procedureId） */
+async function handleSurgeryRowCancelSkip(row: NurseStationOrderExecuteTableRow) {
+  if (!surgeryRowCanCancelSkip(row)) {
+    ElMessage.warning('当前医嘱不可取消不执行');
+    return;
+  }
+  const keys = collectSurgeryRowSlotKeys(row, { requireProcedureId: true });
+  await runCancelSkipped(new Set(keys), { bypassTabGate: true });
+}
+
+/** 手术站：行首钮点击 */
+async function handleSurgeryRowPrimaryAction(row: NurseStationOrderExecuteTableRow) {
+  const action = surgeryRowPrimaryAction(row);
+  if (action === 'execute') {
+    await handleSurgeryRowExecute(row);
+    return;
+  }
+  if (action === 'cancelExecute') {
+    await handleSurgeryRowCancelExecute(row);
+    return;
+  }
+  if (action === 'cancelSkip') {
+    await handleSurgeryRowCancelSkip(row);
+  }
+}
+
+/** 手术站行内打印中（防连点） */
+const surgeryRowPrinting = ref(false);
+
+/**
+ * 手术站：行内「打印」——仅该手术申请（手术轨，不含麻醉 AA / 普通临嘱）。
+ * 按申请单号 / 术式 requestId 收窄；先预览，确认后再送打。
+ */
+async function handleSurgeryRowPrint(row: NurseStationOrderExecuteTableRow) {
+  if (surgeryRowPrinting.value) {
+    return;
+  }
+  const encounterId = preserveApiIdForRequest(row.encounterId);
+  const patient = props.patients.find(
+    (p) => preserveApiIdForRequest(p.id) === encounterId,
+  );
+  if (!patient) {
+    ElMessage.warning('未找到当前行对应患者');
+    return;
+  }
+  // 手术行：按术式 requestId / 申请单号收窄（仅手术本体）
+  const requestId = preserveApiIdForRequest(row.orderId) || '';
+  const prescriptionNo = String(row.prescriptionNo ?? '').trim();
+  if (!requestId && !prescriptionNo) {
+    ElMessage.warning('当前手术缺少申请标识，无法打印');
+    return;
+  }
+  surgeryRowPrinting.value = true;
+  try {
+    await printSurgeryTempOrder({
+      patient,
+      prescriptionNo: prescriptionNo || undefined,
+      requestId: requestId || undefined,
+      preview: true,
+    });
+  } finally {
+    surgeryRowPrinting.value = false;
   }
 }
 
@@ -1350,6 +1942,9 @@ function resolveOrderPrintLabel(docType: OrderRowPrintDocType): string {
   if (docType === 'exam_apply') {
     return '检查单';
   }
+  if (docType === 'treatment_apply') {
+    return '治疗申请单';
+  }
   return '检验单';
 }
 
@@ -1362,7 +1957,7 @@ function handleOpenPrintDrawer() {
   printDrawerVisible.value = true;
 }
 
-/** 右键打印当前行：贴签 / 检查单 / 检验单（直接用列表已加载数据） */
+/** 右键打印当前行：贴签 / 检查/检验/治疗申请单（直接用列表已加载数据） */
 async function handleContextMenuPrintLabel() {
   const row = slotContextMenuRow.value;
   const docType = row ? resolveExecuteRowPrintDocType(row) : null;
@@ -1418,6 +2013,28 @@ async function handleContextMenuPrintLabel() {
         jobName: `住院检验单·${patient.bedNo}${patient.name}`,
         bizRef: {
           scenarioCode: PRINT_SCENARIO.ipLabApplyPrint,
+          encounterId,
+          serviceRequestId: row.orderId,
+        },
+      });
+      if (result.ok) {
+        ElMessage.success(`已发送打印：${label}，共 1 份`);
+      }
+      return;
+    }
+
+    if (docType === 'treatment_apply') {
+      const source = buildTreatmentApplyPrintSourceFromExecuteRow(row, patient);
+      if (!String(source.itemRows?.[0]?.itemName ?? '').trim()) {
+        ElMessage.warning('当前医嘱暂无治疗项目可打印');
+        return;
+      }
+      const result = await print({
+        scenarioCode: PRINT_SCENARIO.ipExamApplyPrint,
+        source,
+        jobName: `住院治疗申请单·${patient.bedNo}${patient.name}`,
+        bizRef: {
+          scenarioCode: PRINT_SCENARIO.ipExamApplyPrint,
           encounterId,
           serviceRequestId: row.orderId,
         },
@@ -1507,6 +2124,7 @@ async function handleContextMenuPrintSpecimenBarcode() {
           // 开立数量（如「2次」）→ 对应贴数；与检验单数量列同源
           labelCount: resolveSpecimenBarcodeLabelCount(row.perDoseDisplay || row.dosage),
           priorityEnum: String(row.priorityEnum ?? '').trim() || undefined,
+          tubeColorText: String(row.tubeColorText ?? '').trim() || undefined,
         },
       ],
       jobName: `采血贴·${patient.bedNo}${patient.name}`,
@@ -1539,23 +2157,47 @@ async function afterWriteSuccess(message: string) {
   await listPanelContext?.refreshPatientFilters();
 }
 
-/** 按指定槽位集合执行（工具栏批量 / 右键单槽共用） */
-async function runExecuteOrders(selectedKeys: Set<string>) {
-  if (!executeActionsEnabled.value) return;
+/** 按指定槽位集合执行（工具栏批量 / 右键单槽 / 手术站行内共用） */
+async function runExecuteOrders(
+  selectedKeys: Set<string>,
+  options?: { bypassTabGate?: boolean },
+) {
+  if (!options?.bypassTabGate && !executeActionsEnabled.value) return;
+  if (options?.bypassTabGate && !hasOperableSelectedPatient.value) return;
   const selectedCount = selectedKeys.size;
   if (!assertBatchWithinLimit(selectedCount)) return;
 
+  const tableRows = collectAllTableRows();
+  const selectedPlanTimes = collectSelectedSlotPlanTimes(tableRows, selectedKeys);
+  const planDateHint = buildExecutePlanDateHint(selectedPlanTimes);
+  const unselectedFutureCount = countUnselectedFuturePlanSlots(
+    tableRows,
+    selectedKeys,
+    executeDeadline.value,
+  );
+  // 手术站：前端按行执行（临时术式单时点），文案不强调「计划点」
+  let confirmMessage =
+    props.surgeryWorkstationMode === true
+      ? selectedCount === 1
+        ? '确认执行该手术医嘱？'
+        : `确认执行已选 ${selectedCount} 条手术医嘱？`
+      : `确认执行已选 ${selectedCount} 个计划点${planDateHint}？`;
+  if (props.surgeryWorkstationMode !== true && unselectedFutureCount > 0) {
+    confirmMessage +=
+      `<br/><br/>注意：当前截止已含明日及以后，仍有 ${unselectedFutureCount} 个未来计划点未勾选；` +
+      `若要执行次日，请先勾选对应时点后再执行。`;
+  }
   try {
-    await ElMessageBox.confirm(`确认执行已选 ${selectedCount} 个计划点？`, '执行医嘱', {
+    await ElMessageBox.confirm(confirmMessage, '执行医嘱', {
       type: 'warning',
       confirmButtonText: '确定',
       cancelButtonText: '取消',
+      dangerouslyUseHTMLString: true,
     });
   } catch {
     return;
   }
 
-  const tableRows = collectAllTableRows();
   const items = mapSelectedSlotsToWriteItems(
     tableRows,
     selectedKeys,
@@ -1596,9 +2238,24 @@ async function runExecuteOrders(selectedKeys: Set<string>) {
   }
   if (!assertBatchWithinLimit(items.length)) return;
 
+  // 手术站：点执行时才自动校对（ACTIVE→VERIFIED），再写执行
+  if (props.surgeryWorkstationMode === true) {
+    try {
+      await ensureSurgeryOrdersAutoVerified();
+    } catch {
+      ElMessage.warning('自动校对失败，无法执行');
+      return;
+    }
+  }
+
   const res = await executeRequest.run({ items });
   const n = res.processedCount ?? items.length;
-  await afterWriteSuccess(`已成功执行 ${n} 个计划点`);
+  const successDateHint = buildExecutePlanDateHint(items.map((item) => item.planTime));
+  await afterWriteSuccess(
+    props.surgeryWorkstationMode === true
+      ? `已成功执行 ${n} 条手术医嘱`
+      : `已成功执行 ${n} 个计划点${successDateHint}`,
+  );
   // BR-IP-EXE-034：长嘱皮试药跨批软提示（不阻断成功）
   if (res.warnings?.length) {
     await ElMessageBox.alert(res.warnings.join('\n'), '皮试批号提示', {
@@ -1614,25 +2271,31 @@ async function handleExecuteOrders() {
 }
 
 /** 按指定槽位集合登记不执行 */
-async function runSkipOrders(selectedKeys: Set<string>) {
-  if (!skipActionsEnabled.value) return;
+async function runSkipOrders(
+  selectedKeys: Set<string>,
+  options?: { bypassTabGate?: boolean },
+) {
+  if (!options?.bypassTabGate && !skipActionsEnabled.value) return;
+  if (options?.bypassTabGate && !hasOperableSelectedPatient.value) return;
   const items = mapSelectedSlotsToSkipItems(collectAllTableRows(), selectedKeys);
   if (!assertBatchWithinLimit(items.length)) return;
 
   let statusReasonText: string | undefined;
   try {
-    const { value } = await ElMessageBox.prompt(
-      `确认将已选 ${items.length} 个计划点登记为不执行？请填写不执行原因：`,
-      '不执行',
-      {
-        type: 'warning',
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        inputType: 'textarea',
-        inputPlaceholder: '不执行原因',
-        inputValidator: (val) => (val?.trim() ? true : '请填写不执行原因'),
-      },
-    );
+    const skipPrompt =
+      props.surgeryWorkstationMode === true
+        ? items.length === 1
+          ? '确认将该手术医嘱登记为不执行？请填写不执行原因：'
+          : `确认将已选 ${items.length} 条手术医嘱登记为不执行？请填写不执行原因：`
+        : `确认将已选 ${items.length} 个计划点登记为不执行？请填写不执行原因：`;
+    const { value } = await ElMessageBox.prompt(skipPrompt, '不执行', {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      inputType: 'textarea',
+      inputPlaceholder: '不执行原因',
+      inputValidator: (val) => (val?.trim() ? true : '请填写不执行原因'),
+    });
     statusReasonText = value.trim();
   } catch {
     return;
@@ -1640,7 +2303,11 @@ async function runSkipOrders(selectedKeys: Set<string>) {
 
   const res = await skipRequest.run({ items, statusReasonText: statusReasonText ?? '' });
   const n = res.processedCount ?? items.length;
-  await afterWriteSuccess(`已登记不执行 ${n} 个计划点`);
+  await afterWriteSuccess(
+    props.surgeryWorkstationMode === true
+      ? `已登记不执行 ${n} 条手术医嘱`
+      : `已登记不执行 ${n} 个计划点`,
+  );
 }
 
 /** 批量登记不执行（需填写不执行原因） */
@@ -1648,12 +2315,17 @@ async function handleSkipOrders() {
   await runSkipOrders(buildSelectedSlotKeySet());
 }
 
-/** 按指定槽位集合取消执行 */
-async function runCancelExecute(selectedKeys: Set<string>) {
-  if (!cancelActionsEnabled.value) return;
+/** 按指定槽位集合取消执行（超 50 自动拆批 + 百分比进度；≤50 普通 loading） */
+async function runCancelExecute(
+  selectedKeys: Set<string>,
+  options?: { bypassTabGate?: boolean },
+) {
+  if (!options?.bypassTabGate && !cancelActionsEnabled.value) return;
+  if (options?.bypassTabGate && !hasOperableSelectedPatient.value) return;
   const selectedCount = selectedKeys.size;
+  const tableRows = collectAllTableRows();
   const { procedureIds, missingCount } = mapSelectedSlotsToCancelProcedureIds(
-    collectAllTableRows(),
+    tableRows,
     selectedKeys,
   );
   if (missingCount > 0) {
@@ -1666,33 +2338,197 @@ async function runCancelExecute(selectedKeys: Set<string>) {
     return;
   }
 
+  const totalCount = procedureIds.length;
+  const needProgress = totalCount > CANCEL_EXECUTE_BATCH_MAX;
+  const totalBatches = Math.ceil(totalCount / CANCEL_EXECUTE_BATCH_MAX);
+  const batchHint = needProgress ? `（将自动分 ${totalBatches} 批提交）` : '';
+  const cancelPlanDateHint = buildExecutePlanDateHint(
+    collectSelectedSlotPlanTimes(tableRows, selectedKeys),
+  );
   try {
-    await ElMessageBox.confirm(
-      `将取消已选 ${procedureIds.length} 个计划点；已发药将生成待退单，是否继续？`,
-      '取消执行',
-      {
-        type: 'warning',
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-      },
-    );
+    const cancelConfirmMessage =
+      props.surgeryWorkstationMode === true
+        ? totalCount === 1
+          ? `确认取消执行该手术医嘱并退回草稿${batchHint}？已发药将生成待退单。`
+          : `确认取消执行已选 ${totalCount} 条手术医嘱并退回草稿${batchHint}？已发药将生成待退单。`
+        : `将取消已选 ${totalCount} 个计划点${cancelPlanDateHint}${batchHint}；已发药将生成待退单，是否继续？`;
+    await ElMessageBox.confirm(cancelConfirmMessage, '取消执行', {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+    });
   } catch {
     return;
   }
 
-  const res = await cancelExecuteRequest.run({
-    encounterIds: encounterIds.value,
-    procedureIds,
-    statusReasonText: DEFAULT_CANCEL_STATUS_REASON,
-  });
-  const n = res.cancelledProcedureIds?.length ?? procedureIds.length;
-  const summaryHint = (res.rebuiltSummaryNos?.length ?? 0) > 0 ? '，已自动重建汇总单' : '';
-  await afterWriteSuccess(res.message?.trim() || `已成功取消 ${n} 个计划点${summaryHint}`);
+  if (needProgress) {
+    const steps = [];
+    for (let i = 0; i < totalBatches; i += 1) {
+      steps.push({
+        key: `cancel-batch-${i + 1}`,
+        label: `第 ${i + 1}/${totalBatches} 批`,
+      });
+    }
+    cancelExecuteProgress.open(
+      '取消执行中',
+      steps,
+      `共 ${totalCount} 个计划点，请勿关闭窗口或重复点击`,
+    );
+    cancelExecuteProgress.setCount(0, totalCount, `已取消 0/${totalCount}`);
+  } else {
+    cancelExecuteWriting.value = true;
+  }
+
+  const cancelledIds: string[] = [];
+  const rebuiltNos: string[] = [];
+  let lastMessage = '';
+  try {
+    // 直调 HTTP：避免 useRequest 每批成功后刷新列表导致后续勾选失效
+    let batchIndex = 0;
+    for (let offset = 0; offset < procedureIds.length; offset += CANCEL_EXECUTE_BATCH_MAX) {
+      const chunk = procedureIds.slice(offset, offset + CANCEL_EXECUTE_BATCH_MAX);
+      if (needProgress) {
+        cancelExecuteProgress.setStep(
+          batchIndex,
+          `正在取消第 ${batchIndex + 1}/${totalBatches} 批（本批 ${chunk.length} 个）…`,
+        );
+      }
+      // 手术站：专用取消执行+退回草稿；麻醉站仍走护士站取消（撤回逆流另链退回）
+      const res =
+        props.surgeryWorkstationMode === true
+          ? await httpCancelExecuteSurgeryWorkstationOrders({
+              encounterIds: encounterIds.value,
+              procedureIds: chunk,
+              statusReasonText: DEFAULT_SURGERY_CANCEL_STATUS_REASON,
+              surgeryAnesthWorkstationScope: true,
+            })
+          : await httpCancelNurseStationOrderExecutions({
+              encounterIds: encounterIds.value,
+              procedureIds: chunk,
+              statusReasonText: DEFAULT_CANCEL_STATUS_REASON,
+              ...(props.anesthesiaWorkstationMode === true
+                ? { surgeryAnesthWorkstationScope: true }
+                : {}),
+            });
+      const chunkCancelled = res.cancelledProcedureIds ?? chunk;
+      cancelledIds.push(...chunkCancelled);
+      for (const summaryNo of res.rebuiltSummaryNos ?? []) {
+        const trimmed = String(summaryNo ?? '').trim();
+        if (trimmed.length > 0 && !rebuiltNos.includes(trimmed)) {
+          rebuiltNos.push(trimmed);
+        }
+      }
+      if (res.message?.trim()) {
+        lastMessage = res.message.trim();
+      }
+      if (needProgress) {
+        cancelExecuteProgress.setCount(
+          cancelledIds.length,
+          totalCount,
+          `已取消 ${cancelledIds.length}/${totalCount}`,
+        );
+      }
+      batchIndex += 1;
+    }
+    if (needProgress) {
+      cancelExecuteProgress.setStep(totalBatches, '取消完成，正在刷新列表…');
+      cancelExecuteProgress.setCount(
+        totalCount,
+        totalCount,
+        `已取消 ${totalCount}/${totalCount}`,
+      );
+    }
+  } catch {
+    // 全失败：HTTP 拦截器已提示业务错误；部分成功则补提示并刷新
+    if (cancelledIds.length > 0) {
+      ElMessage.error(
+        `已取消 ${cancelledIds.length} 个计划点，后续批次失败，请刷新后对剩余点重试`,
+      );
+      await loadExecuteList();
+      await listPanelContext?.refreshPatientFilters();
+    }
+    return;
+  } finally {
+    if (needProgress) {
+      cancelExecuteProgress.close();
+    } else {
+      cancelExecuteWriting.value = false;
+    }
+  }
+
+  const n = cancelledIds.length > 0 ? cancelledIds.length : totalCount;
+  const summaryHint = rebuiltNos.length > 0 ? '，已自动重建汇总单' : '';
+  await afterWriteSuccess(
+    lastMessage ||
+      (props.surgeryWorkstationMode === true
+        ? `已成功取消执行并退回草稿 ${n} 条手术医嘱${summaryHint}`
+        : `已成功取消 ${n} 个计划点${cancelPlanDateHint}${summaryHint}`),
+  );
 }
 
 /** 批量取消已执行计划点（确认提示，不弹窗填写原因） */
 async function handleCancelExecute() {
   await runCancelExecute(buildSelectedSlotKeySet());
+}
+
+/**
+ * 按指定槽位集合取消不执行（回待执行队列）。
+ *
+ * @param selectedKeys 勾选槽位 key 集合
+ */
+async function runCancelSkipped(
+  selectedKeys: Set<string>,
+  options?: { bypassTabGate?: boolean },
+) {
+  if (!options?.bypassTabGate && !cancelSkippedActionsEnabled.value) return;
+  if (options?.bypassTabGate && !hasOperableSelectedPatient.value) return;
+  const selectedCount = selectedKeys.size;
+  const { procedureIds, missingCount } = mapSelectedSlotsToCancelProcedureIds(
+    collectAllTableRows(),
+    selectedKeys,
+  );
+  if (missingCount > 0) {
+    ElMessage.warning('部分计划点缺少不执行记录，请刷新列表后重试');
+    return;
+  }
+  if (!assertBatchWithinLimit(procedureIds.length)) return;
+  if (procedureIds.length < selectedCount) {
+    ElMessage.warning('部分计划点不可取消不执行，请刷新后重试');
+    return;
+  }
+
+  try {
+    const cancelSkipConfirm =
+      props.surgeryWorkstationMode === true
+        ? procedureIds.length === 1
+          ? '确认取消该手术医嘱的不执行登记？取消后将回到待执行。'
+          : `确认取消已选 ${procedureIds.length} 条手术医嘱的不执行登记？取消后将回到待执行。`
+        : `确认取消已选 ${procedureIds.length} 个计划点的不执行登记？取消后将回到待执行队列。`;
+    await ElMessageBox.confirm(cancelSkipConfirm, '取消不执行', {
+      type: 'warning',
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+    });
+  } catch {
+    return;
+  }
+
+  const res = await cancelSkippedRequest.run({
+    encounterIds: encounterIds.value,
+    procedureIds,
+    statusReasonText: DEFAULT_CANCEL_SKIP_STATUS_REASON,
+  });
+  const n = res.cancelledSkippedProcedureIds?.length ?? procedureIds.length;
+  await afterWriteSuccess(
+    props.surgeryWorkstationMode === true
+      ? `已取消不执行 ${n} 条手术医嘱`
+      : `已取消不执行 ${n} 个计划点`,
+  );
+}
+
+/** 批量取消不执行（确认提示，不弹窗填写原因） */
+async function handleCancelSkipped() {
+  await runCancelSkipped(buildSelectedSlotKeySet());
 }
 
 /**
@@ -1792,7 +2628,12 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    v-loading="listFetching || executeRequest.loading.value || skipRequest.loading.value"
+    v-loading="
+      listFetching ||
+      executeRequest.loading.value ||
+      skipRequest.loading.value ||
+      cancelExecuteWriting
+    "
     class="execute-module flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden rounded-md bg-[#eef9fd]"
   >
     <ElAlert
@@ -1801,24 +2642,34 @@ onBeforeUnmount(() => {
       type="warning"
       :closable="false"
       show-icon
-      :title="`${ENCOUNTER_CLINICAL_ORDER_MUTATION_BLOCKED_MESSAGE}（不可执行、不执行或取消执行）`"
+      :title="`${ENCOUNTER_CLINICAL_ORDER_MUTATION_BLOCKED_MESSAGE}（不可执行、不执行、取消执行或取消不执行）`"
     />
-    <!-- 第1行：状态导航 + 批量操作（主路径） -->
+    <!-- 第1行：状态导航 + 批量操作（主路径）；手术站隐藏四态 Tab，操作改行尾 -->
     <section
       class="execute-toolbar-main flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-solid border-[var(--el-border-color-lighter)] bg-[var(--el-bg-color)] px-2 py-1.5"
     >
-      <ElRadioGroup v-model="activeStatus" class="execute-filter-segment shrink-0">
+      <ElRadioGroup
+        v-if="!surgeryToolbarSimplified"
+        v-model="activeStatus"
+        class="execute-filter-segment shrink-0"
+      >
         <ElRadioButton v-for="status in statusTabs" :key="status.value" :label="status.value">
           {{ status.label }}
         </ElRadioButton>
       </ElRadioGroup>
+      <span
+        v-else
+        class="shrink-0 text-sm font-medium text-[var(--el-text-color-primary)]"
+      >
+        手术执行
+      </span>
 
       <div class="flex flex-wrap items-center gap-2">
         <span class="shrink-0 text-xs text-[var(--el-text-color-secondary)]">
           {{ cardCountText }}
         </span>
         <label
-          v-if="slotSelectionEnabled"
+          v-if="slotSelectionEnabled && !surgeryToolbarSimplified"
           class="flex shrink-0 items-center gap-1 text-xs text-[var(--el-text-color-regular)]"
         >
           全选
@@ -1833,71 +2684,104 @@ onBeforeUnmount(() => {
         </label>
         <span
           v-if="
-            slotSelectionEnabled ||
-            executeActionsEnabled ||
-            skipActionsEnabled ||
-            cancelActionsEnabled
+            !surgeryToolbarSimplified &&
+            (slotSelectionEnabled ||
+              executeActionsEnabled ||
+              skipActionsEnabled ||
+              cancelActionsEnabled ||
+              cancelSkippedActionsEnabled)
           "
           class="execute-toolbar__divider"
           aria-hidden="true"
         ></span>
-        <ElButton v-if="executeActionsEnabled" type="primary" @click="handleExecuteOrders">
+        <ElButton
+          v-if="executeActionsEnabled && !surgeryToolbarSimplified"
+          type="primary"
+          @click="handleExecuteOrders"
+        >
           执行医嘱
         </ElButton>
         <ElButton
-          v-if="executeActionsEnabled"
+          v-if="executeActionsEnabled && !surgeryToolbarSimplified"
           type="primary"
           plain
           @click="handleToolbarBatchAdjustTime"
         >
           批量修改时间
         </ElButton>
-        <ElButton v-if="skipActionsEnabled" type="warning" plain @click="handleSkipOrders">
+        <ElButton
+          v-if="skipActionsEnabled && !surgeryToolbarSimplified"
+          type="warning"
+          plain
+          @click="handleSkipOrders"
+        >
           不执行
         </ElButton>
-        <ElButton v-if="cancelActionsEnabled" type="danger" plain @click="handleCancelExecute">
+        <ElButton
+          v-if="cancelActionsEnabled && !surgeryToolbarSimplified"
+          type="danger"
+          plain
+          @click="handleCancelExecute"
+        >
           取消执行
         </ElButton>
-        <ElButton plain :disabled="patients.length < 1" @click="handleOpenPrintDrawer">
+        <ElButton
+          v-if="cancelSkippedActionsEnabled && !surgeryToolbarSimplified"
+          type="warning"
+          plain
+          @click="handleCancelSkipped"
+        >
+          取消不执行
+        </ElButton>
+        <ElButton
+          v-if="!surgeryToolbarSimplified"
+          plain
+          :disabled="patients.length < 1"
+          @click="handleOpenPrintDrawer"
+        >
           打印
         </ElButton>
         <ElButton
+          v-if="!surgeryToolbarSimplified"
           plain
           :disabled="patients.length < 1"
           @click="handleValidateExecuteTimesBeforeOpened"
         >
           校验执行时间
         </ElButton>
+        <ElButton
+          v-if="surgeryToolbarSimplified"
+          plain
+          :loading="listFetching || surgeryPricing.pricingChildrenLoading"
+          @click="handleRunFilterQuery"
+        >
+          查询
+        </ElButton>
       </div>
     </section>
 
-    <!-- 第2行：条件筛选（次要，浅底） -->
+    <!-- 第2行：条件筛选；手术站整行隐藏（查询已上移） -->
     <section
+      v-if="!surgeryToolbarSimplified"
       class="execute-toolbar-filter flex w-full flex-wrap items-center gap-x-3 gap-y-2 border-b border-solid border-[var(--el-border-color-lighter)] bg-[var(--el-fill-color-blank)] px-2 py-1.5"
     >
-      <span class="shrink-0 text-sm text-[var(--el-text-color-regular)]">项目类型</span>
-      <ElCheckboxGroup
-        v-model="selectedProjectTypes"
-        class="execute-project-type-checkboxes inline-flex min-w-0 flex-wrap items-center gap-x-3"
-        :disabled="anesthesiaApplyOnly"
-      >
-        <ElCheckbox
-          v-for="opt in projectTypeOptions"
-          :key="opt.value"
-          :value="opt.value"
-          :label="opt.value"
+      <template v-if="!hideProjectTypeFilter">
+        <span class="shrink-0 text-sm text-[var(--el-text-color-regular)]">项目类型</span>
+        <ElCheckboxGroup
+          v-model="selectedProjectTypes"
+          class="execute-project-type-checkboxes inline-flex min-w-0 flex-wrap items-center gap-x-3"
         >
-          {{ opt.label }}
-        </ElCheckbox>
-      </ElCheckboxGroup>
-      <ElCheckbox
-        v-if="INPATIENT_SURGERY_ANESTH_ENABLED"
-        v-model="anesthesiaApplyOnly"
-        class="shrink-0"
-      >
-        麻醉申请
-      </ElCheckbox>
-      <span class="execute-toolbar__divider" aria-hidden="true"></span>
+          <ElCheckbox
+            v-for="opt in projectTypeOptions"
+            :key="opt.value"
+            :value="opt.value"
+            :label="opt.value"
+          >
+            {{ opt.label }}
+          </ElCheckbox>
+        </ElCheckboxGroup>
+        <span class="execute-toolbar__divider" aria-hidden="true"></span>
+      </template>
       <ElRadioGroup
         v-model="activeTimeType"
         class="execute-time-type-radio inline-flex shrink-0 flex-wrap items-center gap-3"
@@ -1915,6 +2799,9 @@ onBeforeUnmount(() => {
         format="YYYY-MM-DD HH:mm:ss"
         placeholder="请选择截止时间"
         class="execute-datetime"
+        :clearable="false"
+        :default-time="executeDeadlineDefaultTime"
+        @change="onExecuteDeadlineChange"
       />
       <ElButton plain @click="handleRunFilterQuery">查询</ElButton>
     </section>
@@ -1931,7 +2818,7 @@ onBeforeUnmount(() => {
             <NurseStationPatientOrderCollapseTitle
               :patient="card.patient"
               :order-count="countOrdersWithPlanSlotsOnCard(card)"
-              :order-count-label="activeStatusLabel"
+              :order-count-label="surgeryToolbarSimplified ? '手术' : activeStatusLabel"
               :plan-slot-count="countPlanSlotsOnCard(card)"
             />
           </template>
@@ -1939,32 +2826,73 @@ onBeforeUnmount(() => {
           <div class="card-table-wrap">
             <ElTable
               v-if="card.orders.length > 0"
+              :key="
+                surgeryToolbarSimplified
+                  ? `surgery-exec-${card.patient.id}-${surgeryTableExpandKey}`
+                  : `exec-${card.patient.id}`
+              "
               :data="card.orders"
               class="order-table order-table--horizontal-only order-execute-table"
+              :class="{
+                'order-execute-table--surgery-pricing': surgeryToolbarSimplified,
+                'order-table--soft-border': !NURSE_STATION_ORDER_LIST_DEEP_BORDER,
+              }"
               row-key="id"
+              :default-expand-all="surgeryToolbarSimplified"
+              :row-class-name="resolveExecuteRowClassName"
               @row-contextmenu="
                 (row: NurseStationOrderExecuteTableRow, _column: unknown, event: Event) =>
                   openRowContextMenu(event as MouseEvent, row)
               "
             >
-              <ElTableColumn align="center" label="状态" width="96">
+              <!-- 手术站：真实子行承载划价；箭头列宽压成 0 并 CSS 隐藏 -->
+              <ElTableColumn
+                v-if="surgeryToolbarSimplified"
+                type="expand"
+                width="1"
+                class-name="order-execute-expand-col--hidden"
+              >
+                <template #default="{ row }">
+                  <SurgeryOrderPricingExpand
+                    :children="surgeryPricing.resolvePricingChildren(row.orderId)"
+                    :can-cancel="canCancelSurgeryPricingForEncounter(row.encounterId)"
+                    @cancel="surgeryPricing.handleCancelSurgeryPricingChild"
+                  />
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                align="center"
+                label="状态"
+                :width="surgeryToolbarSimplified ? 80 : 96"
+              >
                 <template #default="{ row }">
                   <div>
                     <ElTag
-                      v-if="row.statusDisplay && row.statusDisplay !== '—'"
-                      size="small"
+                      v-if="
+                        resolveStatusColumnDisplay(row) &&
+                        resolveStatusColumnDisplay(row) !== '—'
+                      "
                       effect="light"
                       :type="getExecuteStatusTagType(row)"
                     >
-                      {{ row.statusDisplay }}
+                      {{ resolveStatusColumnDisplay(row) }}
                     </ElTag>
                     <span v-else class="text-[var(--el-text-color-secondary)]">—</span>
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn align="center" label="类型" min-width="108">
+              <ElTableColumn
+                align="center"
+                label="类型"
+                :width="surgeryToolbarSimplified ? 128 : 108"
+                :class-name="
+                  surgeryToolbarSimplified ? 'order-execute-type-col--nowrap' : undefined
+                "
+              >
                 <template #default="{ row }">
-                  <div>
+                  <div
+                    :class="{ 'order-execute-type-cell--nowrap': surgeryToolbarSimplified }"
+                  >
                     <span>{{ row.orderKindLabel }}</span>
                     <template v-if="row.therapyLabel">
                       <span class="ip-advice-type-sep"> / </span>
@@ -1978,7 +2906,7 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="医嘱内容" min-width="360">
+              <ElTableColumn label="医嘱内容" min-width="420">
                 <template #default="{ row }">
                   <div class="nurse-order-content-wrap">
                     <div class="nurse-order-content-cell">
@@ -1992,13 +2920,26 @@ onBeforeUnmount(() => {
                           :tcm-flag="row.tcmFlag === true"
                           :skin-test-outcome-code="row.skinTestOutcomeCode"
                           :skin-test-outcome-text="row.skinTestOutcomeText"
+                          :urgency-text="resolveSpecimenBarcodeUrgencyText(row.priorityEnum)"
+                          wrap-title
                         />
                       </template>
                       <template v-else-if="row.bindItems?.length">
                         <div class="advice-order-line-row">
-                          <span class="drug-main-text">
+                          <span
+                            class="drug-main-text drug-main-text--wrap"
+                            :title="executeOrderDisplayedContent(row)"
+                          >
                             {{ executeOrderDisplayedContent(row) }}
                           </span>
+                          <ElTag
+                            v-if="resolveSpecimenBarcodeUrgencyText(row.priorityEnum)"
+                            type="danger"
+                            effect="dark"
+                            title="加急"
+                          >
+                            {{ resolveSpecimenBarcodeUrgencyText(row.priorityEnum) }}
+                          </ElTag>
                           <span v-if="row.dosage" class="group-drug-dose">{{ row.dosage }}</span>
                         </div>
                         <div v-if="row.extension" class="normal-drug-shared">
@@ -2014,6 +2955,8 @@ onBeforeUnmount(() => {
                         :tcm-flag="row.tcmFlag === true"
                         :skin-test-outcome-code="row.skinTestOutcomeCode"
                         :skin-test-outcome-text="row.skinTestOutcomeText"
+                        :urgency-text="resolveSpecimenBarcodeUrgencyText(row.priorityEnum)"
+                        wrap-title
                       />
                       <div
                         v-if="row.bindItems?.length"
@@ -2041,7 +2984,6 @@ onBeforeUnmount(() => {
                               :step="1"
                               :precision="0"
                               :controls="false"
-                              size="small"
                               @update:model-value="
                                 (value) =>
                                   updateBindItemQuantity(
@@ -2075,7 +3017,7 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn align="center" label="开立/停嘱" min-width="220">
+              <ElTableColumn align="center" label="开立/停嘱" width="250">
                 <template #default="{ row }">
                   <div class="start-stop-cell">
                     <div class="start-stop-line start-stop-line--start">
@@ -2093,14 +3035,20 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
               </ElTableColumn>
-              <ElTableColumn align="center" label="执行科室" min-width="120">
+              <ElTableColumn
+                v-if="NURSE_STATION_SHOW_EXECUTION_DEPT && !surgeryToolbarSimplified"
+                align="center"
+                label="执行科室"
+                width="112"
+              >
                 <template #default="{ row }">
                   <span class="execute-dept-cell">{{ row.executeDeptDisplay }}</span>
                 </template>
               </ElTableColumn>
               <ElTableColumn
+                v-if="!surgeryToolbarSimplified"
                 :label="scheduleColumnLabel"
-                min-width="260"
+                min-width="320"
                 class-name="execute-schedule-column"
               >
                 <template #default="{ row }">
@@ -2140,10 +3088,9 @@ onBeforeUnmount(() => {
                                 >
                                   <ElTimePicker
                                     :ref="(el) => bindSlotTimePickerRef(slot.slotKey, el)"
-                                    :model-value="resolveSlotCurrentHHmm(slot)"
+                                    :model-value="resolveSlotEditDisplayHHmm(slot)"
                                     format="HH:mm"
                                     value-format="HH:mm"
-                                    size="small"
                                     :clearable="false"
                                     teleported
                                     class="execute-slot-time-edit"
@@ -2160,7 +3107,6 @@ onBeforeUnmount(() => {
                                   v-else
                                   :model-value="!!slotSelectionByKey[slot.slotKey]"
                                   border
-                                  size="small"
                                   @update:model-value="
                                     (v: boolean) => toggleSlotSelection(slot, v)
                                   "
@@ -2200,6 +3146,76 @@ onBeforeUnmount(() => {
                         <ArrowRight />
                       </ElIcon>
                     </button>
+                  </div>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                v-if="surgeryToolbarSimplified"
+                align="center"
+                label="执行时间"
+                width="178"
+              >
+                <template #default="{ row }">
+                  <span class="surgery-execute-time-cell">{{
+                    resolveSurgeryExecuteTimeDisplay(row)
+                  }}</span>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                v-if="surgeryToolbarSimplified"
+                label="操作"
+                width="268"
+                align="center"
+                fixed="right"
+              >
+                <template #default="{ row }">
+                  <div class="surgery-row-actions">
+                    <ElButton
+                      link
+                      :type="
+                        surgeryRowPrimaryAction(row) === 'cancelExecute'
+                          ? 'danger'
+                          : surgeryRowPrimaryAction(row) === 'cancelSkip'
+                            ? 'warning'
+                            : 'primary'
+                      "
+                      :disabled="surgeryRowPrimaryAction(row) === 'none'"
+                      :title="surgeryRowPrimaryActionLabel(row)"
+                      @click.stop="handleSurgeryRowPrimaryAction(row)"
+                    >
+                      {{ surgeryRowPrimaryActionLabel(row) }}
+                    </ElButton>
+                    <ElButton
+                      link
+                      type="warning"
+                      :disabled="!surgeryRowCanSkip(row)"
+                      title="登记为不执行"
+                      @click.stop="handleSurgeryRowSkip(row)"
+                    >
+                      不执行
+                    </ElButton>
+                    <ElButton
+                      link
+                      type="primary"
+                      :disabled="!surgeryPricing.canOpenSurgeryPricing(row)"
+                      :title="
+                        surgeryPricing.canOpenSurgeryPricing(row)
+                          ? '为该手术医嘱划价'
+                          : '请先执行手术后再划价'
+                      "
+                      @click.stop="surgeryPricing.openSurgeryOrderPricing(row)"
+                    >
+                      划价
+                    </ElButton>
+                    <ElButton
+                      link
+                      type="primary"
+                      :loading="surgeryRowPrinting"
+                      title="预览并打印该手术医嘱（不含普通临嘱）"
+                      @click.stop="handleSurgeryRowPrint(row)"
+                    >
+                      打印
+                    </ElButton>
                   </div>
                 </template>
               </ElTableColumn>
@@ -2252,6 +3268,13 @@ onBeforeUnmount(() => {
           >
             取消执行
           </li>
+          <li
+            class="execute-slot-context-menu__item"
+            :class="{ 'is-disabled': !cancelSkippedActionsEnabled }"
+            @click="handleContextMenuCancelSkippedCurrent"
+          >
+            取消不执行
+          </li>
           <li class="execute-slot-context-menu__divider"></li>
         </template>
         <li
@@ -2302,6 +3325,56 @@ onBeforeUnmount(() => {
       :patients="patients"
       :execution-deadline="executeDeadline"
     />
+
+    <InsuranceProgressDialog
+      v-model="cancelExecuteProgressVisible"
+      :title="cancelExecuteProgressTitle"
+      :steps="cancelExecuteProgressSteps"
+      :active-index="cancelExecuteProgressActiveIndex"
+      :detail="cancelExecuteProgressDetail"
+      :count-current="cancelExecuteProgressCountCurrent"
+      :count-total="cancelExecuteProgressCountTotal"
+      :count-label-text="cancelExecuteProgressCountLabelText"
+    />
+
+    <BatchPricingDialog
+      v-if="surgeryToolbarSimplified"
+      v-model="surgeryPricing.batchDialogVisible"
+      :title="surgeryPricing.pricingModeLabel"
+      :can-operate-billing="true"
+      :patient-label="surgeryPricing.batchPricingPatientLabel"
+      :mode-label="surgeryPricing.pricingModeLabel"
+      :show-item-type-column="true"
+      :supplement-order-content="surgeryPricing.supplementFeeOrderRow?.content ?? ''"
+      :project-type="surgeryPricing.projectType"
+      v-model:project-keyword="surgeryPricing.projectKeyword"
+      v-model:positive-quantity-only="surgeryPricing.positiveQuantityOnly"
+      v-model:batch-pricing-time="surgeryPricing.batchPricingTime"
+      :catalog-rows="surgeryPricing.catalogRows"
+      :catalog-loading="surgeryPricing.catalogLoading"
+      :catalog-page-no="surgeryPricing.catalogPageNo"
+      :catalog-page-size="surgeryPricing.CATALOG_PAGE_SIZE"
+      :catalog-total="surgeryPricing.catalogTotal"
+      :selected-items="surgeryPricing.selectedPricingItems"
+      :selected-quantity-total="surgeryPricing.selectedQuantityTotal"
+      :selected-amount-total="surgeryPricing.selectedAmountTotal"
+      :saving="surgeryPricing.saving"
+      :template-applying="surgeryPricing.pricingOrderTemplateApplying"
+      @opened="surgeryPricing.handleBatchPricingDialogOpened"
+      @closed="surgeryPricing.closeBatchPricingDialog"
+      @catalog-search="surgeryPricing.handleCatalogSearch"
+      @positive-quantity-only-change="surgeryPricing.handlePositiveQuantityOnlyChange"
+      @catalog-page-change="surgeryPricing.handleCatalogPageChange"
+      @project-type-change="surgeryPricing.handleProjectTypeChange"
+      @catalog-row-click="surgeryPricing.handleCatalogRowClick"
+      @quantity-change="surgeryPricing.handleQuantityChange"
+      @band-kind-change="surgeryPricing.handleSelectedBandKindChange"
+      @remove-item="surgeryPricing.removeSelectedPricingItem"
+      @clear-selected="surgeryPricing.clearSelectedPricingItems"
+      @submit="surgeryPricing.submitSurgerySupplementPricing"
+      @cancel="surgeryPricing.closeBatchPricingDialog"
+      @template-select="surgeryPricing.handlePricingOrderTemplateSelect"
+    />
   </div>
 </template>
 
@@ -2326,6 +3399,65 @@ onBeforeUnmount(() => {
   margin: 0 2px;
   background: var(--el-border-color-lighter);
   flex-shrink: 0;
+}
+
+.surgery-row-actions {
+  align-items: center;
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.surgery-execute-time-cell {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+/** 手术站类型列：禁止「手术 / 临时」折成两行 */
+.order-execute-type-cell--nowrap {
+  white-space: nowrap;
+}
+
+.order-execute-table--surgery-pricing :deep(.order-execute-type-col--nowrap .cell) {
+  white-space: nowrap;
+}
+
+/** 手术站：隐藏展开箭头，子行左缩进对齐「医嘱内容」列（状态80+类型128） */
+.order-execute-table--surgery-pricing :deep(.order-execute-expand-col--hidden) {
+  padding: 0 !important;
+  width: 0 !important;
+  border-right: none !important;
+}
+
+.order-execute-table--surgery-pricing :deep(.order-execute-expand-col--hidden .cell) {
+  display: none;
+  padding: 0 !important;
+  width: 0 !important;
+}
+
+.order-execute-table--surgery-pricing :deep(.el-table__expanded-cell) {
+  background: var(--el-fill-color-blank) !important;
+  /* 左对齐医嘱内容（状态80+类型128）；右侧贴齐开立/执行/操作列，不再额外右缩 */
+  padding: 2px 0 8px 208px !important;
+}
+
+.order-execute-table--surgery-pricing :deep(.nurse-order-content-cell) {
+  gap: 2px;
+}
+
+.order-execute-table--surgery-pricing :deep(.surgery-advice-block__title) {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.order-execute-table--surgery-pricing :deep(.advice-order-extension-row--surgery) {
+  border-top: 1px dashed #cbd5e1;
+  margin-top: 4px;
+  padding-top: 6px;
 }
 
 .execute-time-type-radio :deep(.el-radio) {
@@ -2411,7 +3543,7 @@ onBeforeUnmount(() => {
   align-items: center;
   padding: 0 6px;
   height: 24px;
-  border: 1px solid var(--el-border-color);
+  border: 1px solid #8a8a8a;
   border-radius: var(--el-border-radius-small);
   font-size: 14px;
   color: var(--el-text-color-regular);
@@ -2595,12 +3727,55 @@ onBeforeUnmount(() => {
 }
 
 .order-execute-table :deep(.el-table__body td.el-table__cell) {
+  border-bottom: 1px solid var(--ns-order-row-border, #8a8a8a);
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+/** 院点关闭加深时回落 EP 默认行线 */
+.order-execute-table.order-table--soft-border :deep(.el-table__body td.el-table__cell) {
   border-bottom: 1px solid var(--el-border-color);
-  padding-top: 10px;
-  padding-bottom: 10px;
 }
 
 .order-execute-table :deep(.el-table__body tr:hover > td.el-table__cell) {
   background-color: var(--el-color-primary-light-9) !important;
+}
+
+/** 待执行行：浅蓝底（light-8，比 light-9 略深）；悬停不变色 */
+.order-execute-table :deep(.order-execute-row--pending) {
+  --el-table-tr-bg-color: var(--el-color-primary-light-8);
+
+  td.el-table__cell {
+    background: var(--el-color-primary-light-8) !important;
+  }
+
+  &.el-table__row--striped td.el-table__cell,
+  td.el-table-fixed-column--left,
+  td.el-table-fixed-column--right {
+    background: var(--el-color-primary-light-8) !important;
+  }
+
+  &:hover > td.el-table__cell {
+    background-color: var(--el-color-primary-light-8) !important;
+  }
+}
+
+/** 停嘱行：浅红底；悬停不变色 */
+.order-execute-table :deep(.order-execute-row--halted) {
+  --el-table-tr-bg-color: var(--el-color-danger-light-7);
+
+  td.el-table__cell {
+    background: var(--el-color-danger-light-7) !important;
+  }
+
+  &.el-table__row--striped td.el-table__cell,
+  td.el-table-fixed-column--left,
+  td.el-table-fixed-column--right {
+    background: var(--el-color-danger-light-7) !important;
+  }
+
+  &:hover > td.el-table__cell {
+    background-color: var(--el-color-danger-light-7) !important;
+  }
 }
 </style>

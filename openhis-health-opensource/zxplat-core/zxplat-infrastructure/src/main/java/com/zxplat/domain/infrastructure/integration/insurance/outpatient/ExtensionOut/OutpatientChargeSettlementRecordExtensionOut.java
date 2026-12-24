@@ -90,6 +90,10 @@ public class OutpatientChargeSettlementRecordExtensionOut {
     private BigDecimal balc;
     /** 账户共济支付 acct_mulaid_pay。 */
     private BigDecimal acctMulaidPay;
+    /** 医保钱包支出（exp_content.wltPay）。 */
+    private BigDecimal wltPay;
+    /** 跨省共济支出（exp_content.wltAcctMulaidPay）。 */
+    private BigDecimal wltAcctMulaidPay;
     /** 清算经办机构 clr_optins。 */
     private String clrOptins;
     /** 清算方式 clr_way。 */

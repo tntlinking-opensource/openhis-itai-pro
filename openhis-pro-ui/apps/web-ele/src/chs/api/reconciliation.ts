@@ -45,6 +45,18 @@ export interface ClearAmountSummary {
   cashPayamt?: number | string;
   acctPay?: number | string;
   setlCount?: number;
+  /** 正交易笔数 */
+  forwardSetlCount?: number;
+  /** 反交易笔数 */
+  reverseSetlCount?: number;
+  /** 基本医保统筹合计（展示） */
+  hifpPaySum?: number | string;
+  /** 居民大病合计（展示） */
+  hifmiPaySum?: number | string;
+  /** 公务员补助合计（展示） */
+  cvlservPaySum?: number | string;
+  /** 其他支出合计（展示） */
+  othPaySum?: number | string;
 }
 
 export interface ApplyJilinClear3203AParams extends ReconciliationContractRequest {
@@ -106,6 +118,8 @@ export interface ReconDaily3201Params extends ReconciliationContractRequest {
   fundPaySumamt?: number | string;
   acctPay?: number | string;
   fixmedinsSetlCnt?: number;
+  /** 内蒙古 3201 可选：退费结算标志 0/1 */
+  refdSetlFlag?: string;
 }
 
 export interface ReconDaily3201Result {
@@ -184,6 +198,12 @@ export function mergeClearAmountSummaries(rows: ClearAmountSummary[]): ClearAmou
   let cashPayamt = 0;
   let acctPay = 0;
   let setlCount = 0;
+  let forwardSetlCount = 0;
+  let reverseSetlCount = 0;
+  let hifpPaySum = 0;
+  let hifmiPaySum = 0;
+  let cvlservPaySum = 0;
+  let othPaySum = 0;
   for (const row of rows) {
     medfeeSumamt += Number(row.medfeeSumamt ?? 0);
     medSumfee += Number(row.medSumfee ?? row.medfeeSumamt ?? 0);
@@ -191,8 +211,27 @@ export function mergeClearAmountSummaries(rows: ClearAmountSummary[]): ClearAmou
     cashPayamt += Number(row.cashPayamt ?? 0);
     acctPay += Number(row.acctPay ?? 0);
     setlCount += Number(row.setlCount ?? 0);
+    forwardSetlCount += Number(row.forwardSetlCount ?? 0);
+    reverseSetlCount += Number(row.reverseSetlCount ?? 0);
+    hifpPaySum += Number(row.hifpPaySum ?? 0);
+    hifmiPaySum += Number(row.hifmiPaySum ?? 0);
+    cvlservPaySum += Number(row.cvlservPaySum ?? 0);
+    othPaySum += Number(row.othPaySum ?? 0);
   }
-  return { medfeeSumamt, medSumfee, fundAppySum, cashPayamt, acctPay, setlCount };
+  return {
+    medfeeSumamt,
+    medSumfee,
+    fundAppySum,
+    cashPayamt,
+    acctPay,
+    setlCount,
+    forwardSetlCount,
+    reverseSetlCount,
+    hifpPaySum,
+    hifmiPaySum,
+    cvlservPaySum,
+    othPaySum,
+  };
 }
 
 export async function applyJilinClearApi(
@@ -259,8 +298,19 @@ export interface ReconDetailRow {
   medfeeSumamt?: number | string;
   fundPaySumamt?: number | string;
   acctPay?: number | string;
+  psnCashPay?: number | string;
   refdSetlFlag?: string;
   source?: string;
+  /** 浏览：姓名 */
+  psnName?: string;
+  /** 浏览：结算时间 */
+  setlTime?: string;
+  /** 浏览：收费批次号 */
+  chrgBchno?: string;
+  /** 浏览：发送方报文 ID */
+  msgid?: string;
+  insutype?: string;
+  clrType?: string;
 }
 
 export interface ReconDetail3202Params extends ReconciliationContractRequest {

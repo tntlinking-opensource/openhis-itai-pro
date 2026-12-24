@@ -13,7 +13,10 @@ import type {
 import type { EncounterDiagnosisRowDto } from '#/api/doctor-station/diagnosis.types';
 import type { DiagnosisItem } from '#/components/doctor-station/diagnosis';
 import type { ServiceApplyPrintMeta } from '#/utils/print/print-service-apply';
-import type { OrderTemplateHeaderItem } from '#/api/basic/order-template';
+import type {
+  OrderTemplateHeaderItem,
+  OrderTemplateLineRowItem,
+} from '#/api/basic/order-template';
 
 import { computed, ref, watch } from 'vue';
 
@@ -26,6 +29,8 @@ import {
   ElInputNumber,
   ElMessage,
   ElOption,
+  ElRadio,
+  ElRadioGroup,
   ElSelect,
   ElTag,
   ElTreeSelect,
@@ -33,11 +38,24 @@ import {
 
 import {
   ORDER_TEMPLATE_APPLY_CONTEXT_DOCTOR,
+  ORDER_TEMPLATE_KIND_SERVICE_APPLY,
+  ORDER_TEMPLATE_LINE_KIND_DEVICE,
+  ORDER_TEMPLATE_LINE_KIND_SERVICE,
   ORDER_TEMPLATE_WORKSTATION_INPATIENT,
   ORDER_TEMPLATE_WORKSTATION_OUTPATIENT,
   previewOrderTemplateApplyApi,
 } from '#/api/basic/order-template';
+import { httpInitDoctorStationAdvice } from '#/api/doctor-station/advice.http';
+import { httpInitInpatientDoctorStationAdvice } from '#/api/inpatient/doctor-station/inpatient-doctor-station-advice.http';
+import {
+  applyOrderTemplateToAdviceDraft as applyInpatientOrderTemplateToAdviceDraft,
+  OrderTemplateApplyError as InpatientOrderTemplateApplyError,
+} from '#/views/inpatient/doctor-station/advice/services/order-template-apply.service';
 import { useEnsureClinicalReception } from '#/components/doctor-station';
+import {
+  applyOrderTemplateToAdviceDraft as applyOutpatientOrderTemplateToAdviceDraft,
+  OrderTemplateApplyError as OutpatientOrderTemplateApplyError,
+} from '../advice/services/order-template-apply.service';
 import {
   AdviceDiagnosisBindPanel,
   DiagnosisPickerDialog,
@@ -68,11 +86,21 @@ import { decodeServiceApplyDetailIds } from '#/views/basic/ordertemplate/order-t
 import * as inpatientServiceApplyApi from '#/views/inpatient/doctor-station/service-apply/inpatient-service-apply.service';
 import { SERVICE_APPLY_EXAM_DEFAULT_FIRST_BODY_PART } from '#/views/outpatient/doctor-station/service-apply/service-apply-default-body-part.config';
 
+
+import {
+  defaultMedicationRateCode,
+  filterMedicationRateOptionsForTherapy,
+} from '#/views/inpatient/doctor-station/advice/services/advice-format';
+import { defaultContractSelection } from '../advice/services/advice-format';
 import { inferServiceApplyKindFromAdviceRow } from './service-apply-doc-groups';
 import ServiceApplyShellWrap from './service-apply-shell-wrap.vue';
 import {
   isServiceApplyDetailRequired,
+  isServiceApplyLongTermLine,
+  resolveServiceApplyLineTherapyTypeCode,
   SERVICE_APPLY_CATEGORY_BY_KIND,
+  SERVICE_APPLY_THERAPY_LONG_TERM,
+  SERVICE_APPLY_THERAPY_TEMPORARY,
 } from './service-apply.constants';
 import ServiceApplyOrderTemplatePanel from './service-apply-order-template-panel.vue';
 import {
@@ -149,7 +177,7 @@ const emit = defineEmits<{
 type CatalogTab = 'category' | 'frequent';
 
 const authStore = useAuthStore();
-const { ensureReceptionBeforeClinicalWork } = useEnsureClinicalReception();
+const { ensureBeforeChargeProducingWrite } = useEnsureClinicalReception();
 
 /** 按 stationScope 选择门诊/住院申请单 API 实现 */
 const serviceApplyApi = computed(() =>
@@ -157,6 +185,14 @@ const serviceApplyApi = computed(() =>
 );
 
 const isInpatientScope = computed(() => props.stationScope === 'inpatient');
+
+/** 长期申请单行可选频次（隐藏「立即」） */
+const longTermRateOptions = computed(() =>
+  filterMedicationRateOptionsForTherapy(
+    medicationRateOptions.value,
+    SERVICE_APPLY_THERAPY_LONG_TERM,
+  ),
+);
 
 const keyword = ref('');
 const catalogTab = ref<CatalogTab>('frequent');
@@ -175,13 +211,14 @@ const encounterDiagnosisRows = ref<EncounterDiagnosisRowDto[]>([]);
 const diagnosisDialogVisible = ref(false);
 const bodyStructureOptions = ref<TerminologyOptionDto[]>([]);
 const specimenDefinitionOptions = ref<TerminologyOptionDto[]>([]);
+/** 住院申请单长期行频次下拉（init 术语） */
+const medicationRateOptions = ref<TerminologyOptionDto[]>([]);
 /** 样本下拉自定义过滤关键字（空则展示全量） */
 const specimenFilterKeyword = ref('');
 /** 本窗最近一次保存生成的全部 AR（拆多张再保存须整批传给后端删旧） */
 const savedPrescriptionNos = ref<string[]>([]);
 /** 首张 AR（兼容展示/单号编辑回显） */
 const savedPrescriptionNo = ref('');
-
 let catalogSearchTimer: ReturnType<typeof setTimeout> | undefined;
 let catalogFetchToken = 0;
 
@@ -242,17 +279,11 @@ const selectedCatalogRowKeys = computed(
   () => new Set(selectedItems.value.map((row) => row.catalogRowKey)),
 );
 
-/** 已选合计金额（单次量×本行次数×单价；入账以后端为准） */
+/** 已选合计金额（临时：单次×次数；长期：单次量；入账以后端为准） */
 const selectedTotalAmount = computed(() =>
   sumMoneyThenSettle(
     selectedItems.value.map((row) =>
-      calcMoneyLineTotal(
-        row.unitPrice,
-        resolveServicePreviewBillQuantity(
-          row.quantity,
-          resolveServiceApplyLineExecutionCount(row.executionCount),
-        ),
-      ),
+      calcMoneyLineTotal(row.unitPrice, resolveSelectedRowPreviewQuantity(row)),
     ),
   ),
 );
@@ -325,10 +356,53 @@ function syncSelectedItemsRehabCourseRemark() {
   });
 }
 
+/**
+ * 住院行切换长临：长期补默认频次；切回临时清频次并保证执行次数。
+ *
+ * @param row 清单行
+ * @param value Radio 选中的 therapy code
+ */
+function handleRowTherapyTypeChange(row: ServiceApplySelectedItem, value: string) {
+  const next = resolveServiceApplyLineTherapyTypeCode(value);
+  row.therapyTypeCode = next;
+  if (next === SERVICE_APPLY_THERAPY_LONG_TERM) {
+    if (!String(row.rateCode ?? '').trim()) {
+      row.rateCode = defaultMedicationRateCode(
+        longTermRateOptions.value,
+        SERVICE_APPLY_THERAPY_LONG_TERM,
+      );
+    }
+    return;
+  }
+  row.rateCode = '';
+  if (!row.executionCount || row.executionCount < 1) {
+    row.executionCount = 1;
+  }
+}
+
+/**
+ * 清单金额预览用数量：长期按单次量；临时仍为单次×次数。
+ *
+ * @param row 清单行
+ */
+function resolveSelectedRowPreviewQuantity(row: ServiceApplySelectedItem): number {
+  if (isInpatientScope.value && isServiceApplyLongTermLine(row.therapyTypeCode)) {
+    const qty = Number(row.quantity);
+    if (Number.isFinite(qty) && qty > 0) {
+      return qty;
+    }
+    return 0;
+  }
+  return resolveServicePreviewBillQuantity(
+    row.quantity,
+    resolveServiceApplyLineExecutionCount(row.executionCount),
+  );
+}
+
 /** 将目录行转为已选行（字段对齐 ServiceApplyFormLineRequest） */
 function buildSelectedRow(row: DoctorStationAdviceCatalogRowDto): ServiceApplySelectedItem {
   const kind = effectiveApplyKind.value;
-  // 检查默认带部位树首项；检验样本与治疗部位不预填。国基等院点可关预填。
+  // 检查默认带部位树首项；检验样本与治疗部位不预填。院点可关预填。
   let defaultTargetId = '';
   if (kind === 'exam' && SERVICE_APPLY_EXAM_DEFAULT_FIRST_BODY_PART) {
     defaultTargetId = firstTreeOptionValue(bodyStructureOptions.value);
@@ -339,9 +413,13 @@ function buildSelectedRow(row: DoctorStationAdviceCatalogRowDto): ServiceApplySe
     catalogRowKey: key,
     activityDefinitionId: String(row.productDefinitionId ?? '').trim(),
     activityName: String(row.name ?? '').trim(),
+    activityBusNo: String(row.busNo ?? '').trim() || undefined,
     quantity: 1,
     // 新建行默认执行次数 1，与原先整单默认一致
     executionCount: 1,
+    // 住院默认临时；门诊不提交该字段
+    therapyTypeCode: SERVICE_APPLY_THERAPY_TEMPORARY,
+    rateCode: '',
     unitCode: String(row.unitCode ?? '').trim(),
     unitPrice: catalogRowUnitPrice(row),
     chrgitmLvText: catalogRowChrgitmLvText(row) || undefined,
@@ -395,7 +473,7 @@ async function refreshEncounterDiagnosisOptions() {
 
 /** 打开诊断录入弹窗 */
 async function openDiagnosisDialog() {
-  const receptionOk = await ensureReceptionBeforeClinicalWork();
+  const receptionOk = await ensureBeforeChargeProducingWrite();
   if (!receptionOk) return;
   diagnosisDialogVisible.value = true;
 }
@@ -517,6 +595,7 @@ async function loadPanelData() {
     if (token !== catalogFetchToken) return;
     bodyStructureOptions.value = initOpts.bodyStructureOptions;
     specimenDefinitionOptions.value = initOpts.specimenDefinitionOptions;
+    medicationRateOptions.value = initOpts.medicationRateOptions ?? [];
     specimenFilterKeyword.value = '';
     catalogItems.value = catalogRes.rows;
     // 申请单已按目录分类圈定（检验/检查/治疗）；chips = 目录页业务类型去重，去掉与大类同名项
@@ -532,6 +611,7 @@ async function loadPanelData() {
     if (token !== catalogFetchToken) return;
     bodyStructureOptions.value = [];
     specimenDefinitionOptions.value = [];
+    medicationRateOptions.value = [];
     specimenFilterKeyword.value = '';
     catalogItems.value = [];
     encounterDiagnosisRows.value = [];
@@ -578,7 +658,81 @@ function resolveOrganizationUnitId(): string | undefined {
   return String(orgRaw).trim();
 }
 
-/** 套用申请单组套：只加入与当前弹窗类型一致的检查/检验/治疗行 */
+/**
+ * 申请单组套耗材套用前拉取费别下拉（合同）。
+ * 空数组会导致耗材行缺 contractId，校验失败整单报「无法套用」。
+ */
+async function loadServiceApplyTemplateFeeNatureOptions(
+  encounterId: string,
+  patientId: string,
+): Promise<TerminologyOptionDto[]> {
+  try {
+    const res = isInpatientScope.value
+      ? await httpInitInpatientDoctorStationAdvice({ encounterId, patientId })
+      : await httpInitDoctorStationAdvice({ encounterId, patientId });
+    return res.feeNatureOptions ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 套用申请单组套中的耗材行到医嘱草稿（诊疗行仍进本弹窗清单）。
+ * 住院默认临时医嘱；门诊走西药通用组套套用写路径。
+ *
+ * @param deviceLines 与当前申请类型同类别的耗材组套行
+ * @param encounterId 就诊主键
+ * @param patientId 患者主键
+ * @returns 成功写入的耗材草稿行数
+ */
+async function applyServiceApplyTemplateDeviceLines(
+  deviceLines: OrderTemplateLineRowItem[],
+  encounterId: string,
+  patientId: string,
+): Promise<number> {
+  if (deviceLines.length === 0) {
+    return 0;
+  }
+  const orgRaw = authStore.getSelectedOrganization();
+  let organizationUnitId: string | undefined;
+  if (orgRaw !== null && orgRaw !== undefined && String(orgRaw).trim() !== '') {
+    organizationUnitId = String(orgRaw).trim();
+  }
+  // 必须带就诊费别：耗材草稿校验要求 contractId，空费别会导致整单套用失败
+  const feeNatureOptions = await loadServiceApplyTemplateFeeNatureOptions(
+    encounterId,
+    patientId,
+  );
+  if (isInpatientScope.value) {
+    const result = await applyInpatientOrderTemplateToAdviceDraft({
+      templateKindEnum: ORDER_TEMPLATE_KIND_SERVICE_APPLY,
+      lines: deviceLines,
+      encounterId,
+      patientId,
+      organizationUnitId,
+      therapyTypeCode: 'TEMPORARY',
+      medicationRateOptions: [],
+      medicationRouteOptions: [],
+      feeNatureOptions,
+      existingAdviceRows: [],
+    });
+    return result.appliedLineCount;
+  }
+  const result = await applyOutpatientOrderTemplateToAdviceDraft({
+    templateKindEnum: ORDER_TEMPLATE_KIND_SERVICE_APPLY,
+    lines: deviceLines,
+    encounterId,
+    patientId,
+    organizationUnitId,
+    medicationRateOptions: [],
+    medicationRouteOptions: [],
+    feeNatureOptions,
+    existingAdviceRows: [],
+  });
+  return result.appliedLineCount;
+}
+
+/** 套用申请单组套：诊疗行加入本弹窗清单，耗材行写入医嘱草稿 */
 async function handleApplyOrderTemplate(header: OrderTemplateHeaderItem) {
   const encounterId = String(props.encounterId ?? '').trim();
   const patientId = String(props.patientId ?? '').trim();
@@ -606,8 +760,15 @@ async function handleApplyOrderTemplate(header: OrderTemplateHeaderItem) {
       ElMessage.warning(`该组套没有${resolveServiceApplyKindLabel(effectiveApplyKind.value)}项目`);
       return;
     }
+    const serviceLines = matched.filter(
+      (line) => String(line.lineKindEnum ?? '').trim() === ORDER_TEMPLATE_LINE_KIND_SERVICE,
+    );
+    const deviceLines = matched.filter(
+      (line) => String(line.lineKindEnum ?? '').trim() === ORDER_TEMPLATE_LINE_KIND_DEVICE,
+    );
     const addedKeys: string[] = [];
-    for (const line of matched) {
+    const pendingTemplateRows: ServiceApplySelectedItem[] = [];
+    for (const line of serviceLines) {
       const activityId = String(line.activityDefinitionId ?? '').trim();
       const name = String(line.productName ?? '').trim();
       if (!activityId || !name) {
@@ -629,6 +790,9 @@ async function handleApplyOrderTemplate(header: OrderTemplateHeaderItem) {
       if (selectedCatalogRowKeys.value.has(key)) {
         continue;
       }
+      if (pendingTemplateRows.some((item) => item.catalogRowKey === key)) {
+        continue;
+      }
       const selectedRow = buildSelectedRow(hit);
       // 申请单组套套用：签发时不走绑定/合管自动带出
       selectedRow.fromOrderTemplate = true;
@@ -640,17 +804,78 @@ async function handleApplyOrderTemplate(header: OrderTemplateHeaderItem) {
       if (detailIds.length > 0) {
         selectedRow.detailItems = buildDetailItems(effectiveApplyKind.value, detailIds);
       }
+      pendingTemplateRows.push(selectedRow);
+    }
+    for (const selectedRow of pendingTemplateRows) {
       selectedItems.value = [...selectedItems.value, selectedRow];
       addedKeys.push(selectedRow.rowKey);
     }
-    if (addedKeys.length === 0) {
-      ElMessage.warning('组套项目已在清单中，或当前目录未找到对应项目');
+    // 执行科室只跟诊疗项目走：先刷下拉，再处理耗材（耗材不参与执行科室）
+    if (addedKeys.length > 0) {
+      try {
+        await refreshOrgOptions();
+      } catch (orgError) {
+        const orgMsg =
+          orgError instanceof Error && orgError.message.trim()
+            ? orgError.message.trim()
+            : '执行科室加载失败';
+        ElMessage.warning(`诊疗已加入清单，但${orgMsg}`);
+      }
+    }
+    let deviceAppliedCount = 0;
+    let deviceApplyError: string | undefined;
+    if (deviceLines.length > 0) {
+      try {
+        deviceAppliedCount = await applyServiceApplyTemplateDeviceLines(
+          deviceLines,
+          encounterId,
+          patientId,
+        );
+      } catch (deviceError) {
+        if (
+          deviceError instanceof OutpatientOrderTemplateApplyError ||
+          deviceError instanceof InpatientOrderTemplateApplyError
+        ) {
+          deviceApplyError = deviceError.message || '耗材套用失败';
+        } else if (deviceError instanceof Error && deviceError.message.trim()) {
+          deviceApplyError = deviceError.message.trim();
+        } else {
+          deviceApplyError = '耗材套用失败';
+        }
+      }
+    }
+    if (addedKeys.length === 0 && deviceAppliedCount === 0) {
+      ElMessage.warning(
+        deviceApplyError || '组套项目已在清单中，或当前目录未找到对应项目',
+      );
       return;
     }
-    await refreshOrgOptions();
-    ElMessage.success(`已加入 ${addedKeys.length} 项`);
-  } catch {
-    ElMessage.error('组套套用失败，请稍后重试');
+    const parts: string[] = [];
+    if (addedKeys.length > 0) {
+      parts.push(`诊疗 ${addedKeys.length} 项`);
+    }
+    if (deviceAppliedCount > 0) {
+      parts.push(`耗材 ${deviceAppliedCount} 项`);
+    }
+    if (parts.length > 0) {
+      ElMessage.success(`已加入${parts.join('，')}`);
+    }
+    if (deviceApplyError) {
+      ElMessage.warning(`耗材未写入医嘱：${deviceApplyError}`);
+    }
+  } catch (error) {
+    if (
+      error instanceof OutpatientOrderTemplateApplyError ||
+      error instanceof InpatientOrderTemplateApplyError
+    ) {
+      ElMessage.error(error.message || '组套套用失败，请稍后重试');
+      return;
+    }
+    const msg =
+      error instanceof Error && error.message.trim()
+        ? error.message.trim()
+        : '组套套用失败，请稍后重试';
+    ElMessage.error(msg);
   } finally {
     actionLoading.value = false;
   }
@@ -688,8 +913,8 @@ function handleClose() {
   emit('update:modelValue', false);
 }
 
-/** 校验并组装申请单保存请求 */
-function buildPersistApplyFormRequest() {
+/** 校验并组装申请单保存请求（带就诊默认费用性质） */
+async function buildPersistApplyFormRequest() {
   const encounterId = String(props.encounterId ?? '').trim();
   const patientId = String(props.patientId ?? '').trim();
   const validationMsg = validateServiceApplySelectedItems(
@@ -704,6 +929,12 @@ function buildPersistApplyFormRequest() {
   if (validationMsg) {
     throw new Error(validationMsg);
   }
+  // 申请单无费别控件：保存时写入就诊默认合同，避免列表「费用性质」为空
+  const feeNatureOptions = await loadServiceApplyTemplateFeeNatureOptions(
+    encounterId,
+    patientId,
+  );
+  const defaultContractId = defaultContractSelection(feeNatureOptions).contractId;
   const request = buildSaveServiceApplyFormRequest({
     encounterId,
     patientId,
@@ -719,6 +950,7 @@ function buildPersistApplyFormRequest() {
           : undefined,
     previousPrescriptionNo: savedPrescriptionNo.value || undefined,
     items: selectedItems.value,
+    defaultContractId: defaultContractId || undefined,
   });
   return { encounterId, patientId, request };
 }
@@ -733,7 +965,7 @@ async function persistApplyForm(): Promise<{
   requestIds: string[];
   requestPrescriptionNos: string[];
 }> {
-  const { encounterId, patientId, request } = buildPersistApplyFormRequest();
+  const { encounterId, patientId, request } = await buildPersistApplyFormRequest();
   const result = await serviceApplyApi.value.saveServiceApplyForm(request);
   // 记住本窗全部 AR，同窗再保存时删齐拆单兄弟，避免孤儿 DRAFT
   savedPrescriptionNos.value =
@@ -860,7 +1092,7 @@ async function handleSaveDraft() {
     ElMessage.warning('缺少就诊或患者信息');
     return;
   }
-  const receptionOk = await ensureReceptionBeforeClinicalWork();
+  const receptionOk = await ensureBeforeChargeProducingWrite();
   if (!receptionOk) return;
   actionLoading.value = true;
   try {
@@ -879,13 +1111,27 @@ async function handleSaveDraft() {
   }
 }
 
+/**
+ * 签发失败收口：提示后刷新父页列表并关窗。
+ * 弹窗签发会先落 IF-DOR-21 草稿并可能已确认带出耗材；库存不足等失败时若不刷新，列表空白须手刷。
+ */
+function settleSignFailureAndRefreshParent(error: unknown, fallbackMessage: string) {
+  const msg =
+    error && typeof error === 'object' && 'message' in error
+      ? String((error as { message?: unknown }).message)
+      : fallbackMessage;
+  ElMessage.error(msg || fallbackMessage);
+  emit('saved');
+  handleClose();
+}
+
 /** 签发申请单 */
 async function handleSign() {
   if (!contextReady.value) {
     ElMessage.warning('缺少就诊或患者信息');
     return;
   }
-  const receptionOk = await ensureReceptionBeforeClinicalWork();
+  const receptionOk = await ensureBeforeChargeProducingWrite();
   if (!receptionOk) return;
   actionLoading.value = true;
   try {
@@ -896,11 +1142,7 @@ async function handleSign() {
     emit('signed');
     handleClose();
   } catch (error: unknown) {
-    const msg =
-      error && typeof error === 'object' && 'message' in error
-        ? String((error as { message?: unknown }).message)
-        : '签发失败';
-    ElMessage.error(msg);
+    settleSignFailureAndRefreshParent(error, '签发失败');
   } finally {
     actionLoading.value = false;
   }
@@ -912,7 +1154,7 @@ async function handleSignAndPrint() {
     ElMessage.warning('缺少就诊或患者信息');
     return;
   }
-  const receptionOk = await ensureReceptionBeforeClinicalWork();
+  const receptionOk = await ensureBeforeChargeProducingWrite();
   if (!receptionOk) return;
   actionLoading.value = true;
   try {
@@ -926,11 +1168,7 @@ async function handleSignAndPrint() {
     emit('signed');
     handleClose();
   } catch (error: unknown) {
-    const msg =
-      error && typeof error === 'object' && 'message' in error
-        ? String((error as { message?: unknown }).message)
-        : '签发失败';
-    ElMessage.error(msg);
+    settleSignFailureAndRefreshParent(error, '签发失败');
   } finally {
     actionLoading.value = false;
   }
@@ -1104,9 +1342,9 @@ watch(orgId, () => {
             <span class="patient-strip__value">{{ patient.encounterNo }}</span>
           </div>
           <ElTag size="small" effect="light" type="info">{{ patient.feeNatureText }}</ElTag>
-          <ElTag v-if="isInpatientScope" size="small" effect="plain" type="warning">
-            临时医嘱
-          </ElTag>
+          <span v-if="isInpatientScope" class="patient-strip__hint">
+            默认临时，可按项目改长期
+          </span>
         </div>
 
         <div v-if="!contextReady" class="context-hint">请先选择患者后再开立申请单</div>
@@ -1274,10 +1512,7 @@ watch(orgId, () => {
                           formatMoney(
                             calcMoneyLineTotal(
                               row.unitPrice,
-                              resolveServicePreviewBillQuantity(
-                                row.quantity,
-                                resolveServiceApplyLineExecutionCount(row.executionCount),
-                              ),
+                              resolveSelectedRowPreviewQuantity(row),
                             ),
                           )
                         }}
@@ -1293,15 +1528,50 @@ watch(orgId, () => {
                   </button>
                 </div>
 
-                <div class="cart-item__fields">
-                  <span class="cart-field__label">执行次数</span>
-                  <ElInputNumber
-                    v-model="row.executionCount"
-                    :min="1"
-                    :max="99"
-                    :controls="false"
-                    class="cart-field__qty"
-                  />
+                <div v-if="isInpatientScope" class="cart-item__therapy">
+                  <span class="cart-field__label">长临</span>
+                  <ElRadioGroup
+                    :model-value="resolveServiceApplyLineTherapyTypeCode(row.therapyTypeCode)"
+                    @change="(value: string) => handleRowTherapyTypeChange(row, value)"
+                  >
+                    <ElRadio :label="SERVICE_APPLY_THERAPY_TEMPORARY">临时</ElRadio>
+                    <ElRadio :label="SERVICE_APPLY_THERAPY_LONG_TERM">长期</ElRadio>
+                  </ElRadioGroup>
+                </div>
+                <div
+                  class="cart-item__fields"
+                  :class="{
+                    'cart-item__fields--rate':
+                      isInpatientScope && isServiceApplyLongTermLine(row.therapyTypeCode),
+                  }"
+                >
+                  <template v-if="isInpatientScope && isServiceApplyLongTermLine(row.therapyTypeCode)">
+                    <span class="cart-field__label">频次</span>
+                    <ElSelect
+                      v-model="row.rateCode"
+                      filterable
+                      clearable
+                      class="cart-field__rate"
+                      placeholder="请选择频次"
+                    >
+                      <ElOption
+                        v-for="opt in longTermRateOptions"
+                        :key="String(opt.value ?? '')"
+                        :label="String(opt.label ?? opt.value ?? '')"
+                        :value="String(opt.value ?? '')"
+                      />
+                    </ElSelect>
+                  </template>
+                  <template v-else>
+                    <span class="cart-field__label">执行次数</span>
+                    <ElInputNumber
+                      v-model="row.executionCount"
+                      :min="1"
+                      :max="99"
+                      :controls="false"
+                      class="cart-field__qty"
+                    />
+                  </template>
                   <span class="cart-field__label">单次执行数量</span>
                   <ElInputNumber
                     v-model="row.quantity"
@@ -1504,6 +1774,12 @@ watch(orgId, () => {
 .patient-strip__label {
   font-size: 13px;
   color: var(--el-text-color-regular);
+}
+
+.patient-strip__hint {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
 }
 
 .patient-strip__value {
@@ -1849,6 +2125,16 @@ watch(orgId, () => {
   color: var(--el-color-danger);
 }
 
+.cart-item__therapy {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed #e8f0fe;
+}
+
 .cart-item__fields {
   display: grid;
   grid-template-columns: 72px 76px 84px 76px;
@@ -1857,6 +2143,20 @@ watch(orgId, () => {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px dashed #e8f0fe;
+}
+
+.cart-item__therapy + .cart-item__fields {
+  border-top: none;
+  padding-top: 0;
+}
+
+.cart-item__fields--rate {
+  grid-template-columns: 72px minmax(140px, 1fr) 84px 76px;
+}
+
+.cart-field__rate {
+  min-width: 140px;
+  width: 100%;
 }
 
 .cart-item__detail-row {

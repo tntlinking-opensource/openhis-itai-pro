@@ -34,7 +34,7 @@ public interface ChargeDiscountConfigMapper {
     CreateChargeDiscountConfigCommand toCreateCommand(CreateChargeDiscountConfigRequest request, Long operatorId);
 
     /**
-     * 修改请求 → 领域修改命令（全量覆盖命中键与折扣率）。
+     * 修改请求 → 领域修改命令（编辑=停用旧行后新建）。
      *
      * @param request    修改请求；null 时由实现抛校验异常
      * @param operatorId 当前操作人

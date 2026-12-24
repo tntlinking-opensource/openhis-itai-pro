@@ -41,6 +41,8 @@ public class MedicationDispenseSlipQueryModel {
     private Long encounterId;
     /** 发药窗口/药房位置主键。 */
     private Long locationId;
+    /** 发放事实货位主键（{@code med_medication_dispense.location_store_id}；可空）。 */
+    private Long locationStoreId;
     /** 医嘱开立数量（拆零）。 */
     private BigDecimal quantity;
     /** 计量单位编码。 */

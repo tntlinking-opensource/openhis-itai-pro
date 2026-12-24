@@ -1,6 +1,6 @@
 import type { NurseAdviceExecuteRow } from '#/views/outpatient/nurse-station/components/types';
 
-import { BUILT_IN_ACTIVITY_NAME_BLOOD_COLLECTION } from '#/constants/domain/built-in-activity-definition';
+import { BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION } from '#/constants/domain/built-in-activity-definition';
 import {
   INHALATION_METHOD_CODES,
   INFUSION_METHOD_CODES,
@@ -50,6 +50,8 @@ export interface SpecimenBarcodePrintTarget {
    * 医嘱优先级 code；合管组内任一条为 EM 则整组为 EM（拆急院点：急项已单独成组，不参与非急合管）。
    */
   priorityEnum?: string;
+  /** 合管耗材采血管颜色文案（如「紫」）；合管组取任一成员有值者 */
+  tubeColorText?: string;
 }
 
 /** 合管组追加成员主键（去重保序） */
@@ -121,12 +123,21 @@ export interface MedicationLabelPrintGroup {
 }
 
 /**
- * 是否合管派生「采血费」（名称精确匹配；类目虽为 22，不得打采血贴）。
+ * 是否合管派生「采血费」（按保留 bus_no；类目虽为 22，不得打采血贴）。
  *
- * @param name 项目展示名（content / itemName / title）
+ * @param busNoOrName 优先传业务编码；兼容旧调用时仅有展示名则无法可靠识别（应传 busNo）
+ * @param busNo       明确业务编码（与首参二选一或同时传）
  */
-export function isBloodCollectionFeePrintItem(name?: null | string): boolean {
-  return String(name ?? '').trim() === BUILT_IN_ACTIVITY_NAME_BLOOD_COLLECTION;
+export function isBloodCollectionFeePrintItem(
+  busNoOrName?: null | string,
+  busNo?: null | string,
+): boolean {
+  const explicit = String(busNo ?? '').trim();
+  if (explicit) {
+    return explicit === BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION;
+  }
+  const raw = String(busNoOrName ?? '').trim();
+  return raw === BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION;
 }
 
 /**
@@ -147,8 +158,8 @@ export function isLabSpecimenExecuteRow(row: NurseAdviceExecuteRow): boolean {
   if ((row.serviceCategoryCode ?? '').trim() !== SERVICE_CATEGORY_PROOF) {
     return false;
   }
-  // 采血费只计费，不进入医技列表/采血贴
-  if (isBloodCollectionFeePrintItem(row.content ?? row.name)) {
+  // 采血费只计费，不进入医技列表/采血贴（按目录 catalogBusNo）
+  if (isBloodCollectionFeePrintItem((row as { catalogBusNo?: string }).catalogBusNo)) {
     return false;
   }
   return true;
@@ -217,7 +228,7 @@ export function resolveSpecimenTubeMergeGroupNo(
 
 /**
  * 采血贴合管聚类键：`merge:{deviceId}:{groupNo}`；有就诊时再拼 `:enc:{encounterId}`。
- * 院点开启「拆急」时：priorityEnum=EM 视为无合管。
+ * 急采高于合管：主线 SPECIMEN_BARCODE_SPLIT_URGENT_FROM_MERGE=true 时，priorityEnum=EM 视为无合管（单独成贴）。
  * 打印中心多患者勾选时必须带 encounterId，否则同设备会跨患者误并成一张。
  */
 export function resolveSpecimenBarcodeMergeClusterKey(
@@ -245,24 +256,34 @@ export function resolveSpecimenBarcodeMergeClusterKey(
 }
 
 /**
- * 打印合管分组键：有合管且有就诊 → 按就诊合管；有合管无就诊 → 逐条（防跨患者误并）；无合管 → 逐条。
+ * 打印合管分组键。
+ *
+ * <p>有合管且有就诊 → 按就诊内 device+groupNo 合管；有合管无就诊 → 逐条（防打印中心多患者勾选跨人误并）；
+ * 无合管 → 逐条。门诊护士站须在执行行映射 `encounterId`（IF-NUR-02 行已下发），否则同设备也会打成多项多码。</p>
+ *
+ * @param requestId 检验申请主键（无合管时作为分组键）
+ * @param encounterId 就诊主键；空则即使有合管也不并管
+ * @param mergeClusterKey {@link resolveSpecimenBarcodeMergeClusterKey} 结果
+ * @returns 打印分组键
  */
 function resolveSpecimenBarcodePrintGroupKey(
   requestId: string,
   encounterId: string,
   mergeClusterKey: string,
 ): string {
+  // 未配置合管：一项一贴
   if (!mergeClusterKey) {
     return `sr:${requestId}`;
   }
-  if (encounterId) {
-    // mergeClusterKey 已含 enc 时直接用；未含则补上（兼容旧调用只传 device/group）
-    if (mergeClusterKey.includes(':enc:')) {
-      return mergeClusterKey;
-    }
-    return `${mergeClusterKey}:enc:${encounterId}`;
+  // 缺就诊主键：拒绝合管，避免多患者勾选时跨人并贴
+  if (!encounterId) {
+    return `sr:${requestId}`;
   }
-  return `sr:${requestId}`;
+  // mergeClusterKey 已含 enc 时直接用；未含则补上（兼容旧调用只传 device/group）
+  if (mergeClusterKey.includes(':enc:')) {
+    return mergeClusterKey;
+  }
+  return `${mergeClusterKey}:enc:${encounterId}`;
 }
 
 /**
@@ -343,7 +364,7 @@ export function specimenMergeOperateRowSpan<T>(
   return span;
 }
 
-/** 采血条码：合管设备一组一张（锚点=组内最小 requestId，条码=其 busNo/applyNo）；张数按开立数量，合管取组内最大；急标组内任一 EM（拆急院点：EM 行单独成贴） */
+/** 采血条码：合管设备一组一张（锚点=组内最小 requestId，条码=其 busNo/applyNo）；张数按开立数量，合管取组内最大；急采高于合管时 EM 行单独成贴 */
 export function groupSpecimenBarcodePrintTargets(
   rows: NurseAdviceExecuteRow[],
   selectedKeys?: string[],
@@ -357,9 +378,8 @@ export function groupSpecimenBarcodePrintTargets(
     }
     const barcode = resolveSpecimenBarcodeValue(row.busNo, requestId);
     const itemName = String(row.content ?? row.name ?? '').trim();
-    const encounterId = String(
-      (row as { encounterId?: null | string }).encounterId ?? '',
-    ).trim();
+    // 须由 mapTreatmentLineToExecuteRow 等映入；缺则下方 groupKey 退回逐条
+    const encounterId = String(row.encounterId ?? '').trim();
     const mergeDeviceId = resolveSpecimenBarcodeMergeDeviceId(
       row.specimenTubeMergeDeviceId,
       row.priorityEnum,
@@ -372,6 +392,7 @@ export function groupSpecimenBarcodePrintTargets(
     );
     const labelCount = resolveSpecimenBarcodeLabelCount(row.dosageText);
     const priorityEnum = String(row.priorityEnum ?? '').trim() || undefined;
+    const tubeColorText = String(row.tubeColorText ?? '').trim() || undefined;
     const groupKey = resolveSpecimenBarcodePrintGroupKey(
       requestId,
       encounterId,
@@ -386,6 +407,7 @@ export function groupSpecimenBarcodePrintTargets(
         memberServiceRequestIds: [requestId],
         labelCount,
         priorityEnum,
+        tubeColorText,
         ...(encounterId ? { encounterId } : {}),
         ...(mergeDeviceId ? { specimenTubeMergeDeviceId: mergeDeviceId } : {}),
       });
@@ -403,6 +425,9 @@ export function groupSpecimenBarcodePrintTargets(
     existing.labelCount = Math.max(existing.labelCount ?? 1, labelCount);
     if (priorityEnum === SERVICE_REQUEST_PRIORITY_EM) {
       existing.priorityEnum = SERVICE_REQUEST_PRIORITY_EM;
+    }
+    if (tubeColorText && !existing.tubeColorText) {
+      existing.tubeColorText = tubeColorText;
     }
   }
   return [...groupMap.values()];
@@ -424,6 +449,8 @@ export function groupPrintPendingSpecimenBarcodeRows(
     dosageDisplay?: string;
     /** 医嘱优先级 code（EM=急） */
     priorityEnum?: string;
+    /** 合管耗材采血管颜色文案 */
+    tubeColorText?: string;
   }[],
 ): SpecimenBarcodePrintTarget[] {
   const groupMap = new Map<string, SpecimenBarcodePrintTarget>();
@@ -433,8 +460,11 @@ export function groupPrintPendingSpecimenBarcodeRows(
       continue;
     }
     const itemName = String(row.title ?? '').trim();
-    // 采血费类目同为 22，合管/医技待打列表须跳过，避免单独打一张「采血费」贴
-    if (isBloodCollectionFeePrintItem(itemName)) {
+    const catalogBusNo = String(
+      (row as { catalogBusNo?: string }).catalogBusNo ?? '',
+    ).trim();
+    // 采血费类目同为 22，合管/医技待打列表须跳过（按目录 bus_no）
+    if (isBloodCollectionFeePrintItem(catalogBusNo)) {
       continue;
     }
     const barcode = resolveSpecimenBarcodeValue(row.busNo, requestId);
@@ -451,6 +481,7 @@ export function groupPrintPendingSpecimenBarcodeRows(
     );
     const labelCount = resolveSpecimenBarcodeLabelCount(row.dosageDisplay);
     const priorityEnum = String(row.priorityEnum ?? '').trim() || undefined;
+    const tubeColorText = String(row.tubeColorText ?? '').trim() || undefined;
     const groupKey = resolveSpecimenBarcodePrintGroupKey(
       requestId,
       encounterId,
@@ -465,6 +496,7 @@ export function groupPrintPendingSpecimenBarcodeRows(
         memberServiceRequestIds: [requestId],
         labelCount,
         priorityEnum,
+        tubeColorText,
         encounterId: encounterId || undefined,
         bedNo: String(row.bedNo ?? '').trim() || undefined,
         patientName: String(row.patientName ?? '').trim() || undefined,
@@ -483,6 +515,10 @@ export function groupPrintPendingSpecimenBarcodeRows(
     existing.labelCount = Math.max(existing.labelCount ?? 1, labelCount);
     if (priorityEnum === SERVICE_REQUEST_PRIORITY_EM) {
       existing.priorityEnum = SERVICE_REQUEST_PRIORITY_EM;
+    }
+    // 合管组内任一行有管色即保留（同组耗材一致）
+    if (tubeColorText && !existing.tubeColorText) {
+      existing.tubeColorText = tubeColorText;
     }
   }
   return [...groupMap.values()];

@@ -5,6 +5,7 @@
 package com.zxplat.domain.infrastructure.integration.insurance.settlement;
 
 import com.zxplat.domain.infrastructure.integration.insurance.settlement.ExtensionIn.InsuranceSettlementFeeDetailQueryExtensionIn;
+import com.zxplat.domain.infrastructure.integration.insurance.settlement.ExtensionOut.InsuranceSettlementEncounterSummaryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.settlement.ExtensionOut.InsuranceSettlementFeeDetailPageExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.settlement.ExtensionOut.InsuranceSettlementFeeDetailSummaryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.settlement.ExtensionOut.InsuranceSettlementFundLookupExtensionOut;
@@ -12,6 +13,7 @@ import com.zxplat.domain.infrastructure.integration.insurance.settlement.Extensi
 import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -138,5 +140,32 @@ public interface InsuranceSettlementRecordLookupExtension {
             .setFundPaySumamtTotal(BigDecimal.ZERO)
             .setAcctPayTotal(BigDecimal.ZERO)
             .setPsnCashPayTotal(BigDecimal.ZERO);
+    }
+
+    /**
+     * 医保费用明细：同筛选 CONFIRMED 净行关联的院内支付单主键（去重；仅非空 {@code payment_id}）。
+     *
+     * <p>供应用层批量汇总「个人现金户全程自费」并入页脚总额/现金；禁止回刷全窗结算实体再抽 id。</p>
+     *
+     * @param query 与 {@link #pageConfirmedFeeDetailLines} 同筛选（分页字段可忽略）
+     * @return 支付单主键列表；未装配 CHS 或无命中时为空列表
+     */
+    default List<Long> listConfirmedFeeDetailPaymentIds(
+            InsuranceSettlementFeeDetailQueryExtensionIn query) {
+        return List.of();
+    }
+
+    /**
+     * 费用明细 PATIENT 汇总：按就诊批量取 CONFIRMED 结算摘要（仅当前汇总行 encounter 集合，禁止全窗扫）。
+     *
+     * <p>同就诊多笔 CONFIRMED：四列金额加总；{@code setlTime}/{@code insutype}/{@code contractId}
+     * 取最新一笔。未装配 CHS 或未命中时不包含该 encounter key。</p>
+     *
+     * @param encounterIds 就诊主键集合（通常为 PATIENT 汇总行 dimensionKey）
+     * @return encounterId → 结算摘要；未命中不包含该 key
+     */
+    default Map<Long, InsuranceSettlementEncounterSummaryExtensionOut>
+        mapConfirmedSettlementSummaryByEncounterIds(Collection<Long> encounterIds) {
+        return Collections.emptyMap();
     }
 }

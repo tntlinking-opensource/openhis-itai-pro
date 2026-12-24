@@ -44,6 +44,9 @@ public class DeptIssueReportLineQueryModel {
     /** 科室药房主键。 */
     private Long purposeLocationId;
 
+    /** 科室药房货位主键（落库 {@code purpose_location_store_id}；未启用货位时为空）。 */
+    private Long purposeLocationStoreId;
+
     /**
      * 领用科室（行政 Organization 主键；库列 {@code consuming_organization_id}）。
      *

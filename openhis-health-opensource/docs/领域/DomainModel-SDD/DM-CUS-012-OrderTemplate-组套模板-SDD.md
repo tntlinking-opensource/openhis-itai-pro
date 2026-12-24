@@ -117,11 +117,11 @@
 | -------------- | ----- | ---- | ---- | ---- |
 | `id` | `id` | `Long` | 是 | 主键 |
 | `orderTemplateId` | `order_template_id` | `Long` | 是 | 外键 |
-| `lineKindEnum` | `line_kind_enum` | `String` | 是 | `OrderTemplateLineKind` code；PRICING 禁止 MEDICATION（BR-OTL-026） |
+| `lineKindEnum` | `line_kind_enum` | `String` | 是 | `OrderTemplateLineKind` code；PRICING 禁止 MEDICATION（BR-OTL-026）；SERVICE_APPLY 允许 SERVICE/DEVICE、禁止 MEDICATION（BR-OTL-033） |
 | `medicationDefinitionId` | `medication_definition_id` | `Long` | 条件 | MEDICATION 行 |
 | `activityDefinitionId` | `activity_definition_id` | `Long` | 条件 | SERVICE 行 |
 | `deviceDefinitionId` | `device_definition_id` | `Long` | 条件 | DEVICE 行 |
-| `groupKey` | `group_key` | `String` | 否 | GENERAL/TCM 成组 |
+| `groupKey` | `group_key` | `String` | 条件 | GENERAL/TCM：药品成组键；SERVICE_APPLY：整单申请类别 TEST/PROOF/TREATMENT（诊疗与耗材同行，BR-OTL-033） |
 | `sortOrder` | `sort_order` | `Integer` | 是 | ≥1；BR-OTL-010 |
 | `defaultQuantity` | `default_quantity` | `BigDecimal` | 否 | BR-OTL-016 |
 | `defaultUnitCode` | `default_unit_code` | `String` | 否 | — |
@@ -146,7 +146,7 @@
 | `OrderTemplateScene` | `String` code | `OUTPATIENT` / `INPATIENT` / `COMMON` |
 | `OrderTemplateStatus` | `String` code | `DRAFT` / `ACTIVE` / `RETIRED` |
 | `OrderTemplateLineKind` | `String` code | `MEDICATION` / `SERVICE` / `DEVICE` |
-| `OrderTemplateKind` | `String` code | **`GENERAL` / `TCM` / `PRICING`（v1.3.0）** |
+| `OrderTemplateKind` | `String` code | **`GENERAL` / `TCM` / `PRICING` / `SERVICE_APPLY`** |
 | `OrderTemplateSource` | `String` code | **`MAINTAINED` / `FROM_ADVICE`（v1.4.0）** |
 
 ### 4.5 仓储接口
@@ -446,6 +446,7 @@
 | BR-OTL-024 | TCM 套用由应用层写 `tcm_flag`（域外）；模板侧校验 kind=TCM；`TC-DM-CUS-012-BR-023` |
 | BR-OTL-025 | TCM 组套非药行策略以实现为准；`TC-DM-CUS-012-BR-024` |
 | BR-OTL-026 | PRICING 禁止 MEDICATION 行；`addOrderTemplateLine` + `assertKindAndDefinitionRefConsistent` 扩展；`TC-DM-CUS-012-BR-025` |
+| BR-OTL-033 | SERVICE_APPLY 允许 SERVICE/DEVICE、禁止 MEDICATION；`OrderTemplateLine#assertLineKindAllowedForTemplateKind`；应用层保存须 ≥1 SERVICE |
 | BR-OTL-027 | PRICING 仅 scene INPATIENT/COMMON；`createOrderTemplate` / `updateOrderTemplateHeader`；`TC-DM-CUS-012-BR-026` |
 | BR-OTL-028 | 域内无价格列；**IF-08 预览不查价**；套用期查价/库位由应用层 prepicked 目录 IF + 写路径透传承担；`TC-DM-CUS-012-BR-027` |
 | BR-OTL-APY-001～005 | 套用 ACTIVE/kind/scene 校验由 **应用层** `OrderTemplateAppService` 承担；域内仅保证 ACTIVE 可读 |
@@ -548,6 +549,7 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-10-20 | **v1.4.6 对账**：`SERVICE_APPLY` 允许 DEVICE（**BR-OTL-033**）；`OrderTemplateLine#assertLineKindAllowedForTemplateKind` 禁止药品；应用层保存须 ≥1 SERVICE |
 | 2026-06-18 | **v1.4.5 对账**：`OrderTemplateBinding` 增补 `AGREEMENT`（协定处方）；`object_id` 与 HOSPITAL 同解析；IF-07/11 四段 `agreementList` |
 | 2026-06-11 | **v1.4.3 对账**：IF-08 预览仅结构；废止 IF-OT-APP-03/04 后端代套用；**BR-OTL-028** 套用期 prepicked 目录查价/库位透传 |
 | 2026-06-03 | **v1.4.1 对账**：`pageOrderTemplates` 支持 binding/scene/status 可选筛选；`OrderTemplateRepository` 增补 `JpaSpecificationExecutor`；`buildPageSpecification` 动态谓词；`FieldNameConstants` 增补组套模板 Criteria 列名。 |

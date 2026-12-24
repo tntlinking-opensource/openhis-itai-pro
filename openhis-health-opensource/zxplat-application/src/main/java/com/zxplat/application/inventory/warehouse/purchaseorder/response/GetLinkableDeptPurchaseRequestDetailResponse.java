@@ -26,7 +26,7 @@ public class GetLinkableDeptPurchaseRequestDetailResponse {
     /** 来源申请单号（展示用，与 {@link #originalBusNo} 相同）。 */
     private String deptPurchaseRequestBusNo;
 
-    /** 申请科室药房位置主键。 */
+    /** 申请科室药房位置主键（仅摘要展示，不得写入订货单头药库）。 */
     private Long purposeLocationId;
 
     /** 申请科室药房展示名（AppService enrich）。 */

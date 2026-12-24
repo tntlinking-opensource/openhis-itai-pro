@@ -4,6 +4,7 @@
  */
 package com.zxplat.application.inventory.pharmacy.returntowarehouse.mapper;
 
+import com.zxplat.application.inventory.shared.support.LinkableSupplyHeadLocationStoreSupport;
 import com.zxplat.application.inventory.pharmacy.returntowarehouse.dto.LinkablePharmacyStockInListRowDto;
 import com.zxplat.application.inventory.pharmacy.returntowarehouse.dto.ProductDefinitionItemDto;
 import com.zxplat.application.inventory.pharmacy.returntowarehouse.dto.ReturnablePharmacyStockInLineDto;
@@ -113,6 +114,11 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
             } else {
                 dto.setSupplierType(row.getTypeEnum());
             }
+            // 透出拼音/五笔，供药房退库单按拼音检索供应商
+            dto.setPyStr(
+                com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.resolvePyStr(row));
+            dto.setWbStr(
+                com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.resolveWbStr(row));
             list.add(dto);
         }
         return list;
@@ -341,6 +347,8 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
         res.setSupplierId(head.getSupplierId());
         res.setSourceLocationId(head.getSourceLocationId());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setSourceLocationStoreId(head.getSourceLocationStoreId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setSourceTypeEnum(this.toApiSortSupplyRequestType(head.getSourceTypeEnum()));
         res.setPurposeTypeEnum(this.toApiSortSupplyRequestType(head.getPurposeTypeEnum()));
         res.setCategoryEnum(this.toApiSortSupplyCategory(head.getCategoryEnum()));
@@ -379,6 +387,8 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
         dto.setRemake(line.getRemake());
         dto.setPrice(line.getPrice());
         dto.setTotalPrice(line.getTotalPrice());
+        dto.setSourceLocationStoreId(line.getSourceLocationStoreId());
+        dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
         // 按产品复合键回填品名/规格/厂家、单位展示名与计量带，供详情列回显
         if (productByKey != null && line.getItemTable() != null && line.getItemId() != null) {
             String key = ProductDefinitionKeyUtil.buildCompositeKey(line.getItemTable(), line.getItemId());
@@ -414,7 +424,9 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
         return this.buildCreateReturnCommand(
             request.getOriginalBusNo(),
             request.getSourceLocationId(),
+            request.getSourceLocationStoreId(),
             request.getPurposeLocationId(),
+            request.getPurposeLocationStoreId(),
             request.getCategoryEnum(),
             request.getSupplierId(),
             request.getLines(),
@@ -442,7 +454,9 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
         return this.buildCreateReturnCommand(
             originalBusNoSnapshot,
             request.getSourceLocationId(),
+            request.getSourceLocationStoreId(),
             request.getPurposeLocationId(),
+            request.getPurposeLocationStoreId(),
             request.getCategoryEnum(),
             request.getSupplierId(),
             request.getLines(),
@@ -457,7 +471,9 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
      *
      * @param originalBusNo           请求体关联入库单号
      * @param sourceLocationId        源药房库位
+     * @param sourceLocationStoreId   源货位；可空
      * @param purposeLocationId       目的药库库位
+     * @param purposeLocationStoreId  目的货位；可空
      * @param categoryEnumSort        前端供应类别 sort
      * @param supplierId              供应商
      * @param lines                   明细行
@@ -470,7 +486,9 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
     private CreateReturnCommand buildCreateReturnCommand(
         String originalBusNo,
         Long sourceLocationId,
+        Long sourceLocationStoreId,
         Long purposeLocationId,
+        Long purposeLocationStoreId,
         Integer categoryEnumSort,
         Long supplierId,
         List<ReturnToWarehouseLineDto> lines,
@@ -514,8 +532,19 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
             item.setCategoryEnum(categoryCode);
             item.setSourceTypeEnum(sourceTypeCode);
             item.setSourceLocationId(sourceLocationId);
+            // 行级货位优先：FE pack 打在行上；单头字段仅兼容旧客户端
+            Long resolvedSourceStoreId = line.getSourceLocationStoreId();
+            if (resolvedSourceStoreId == null) {
+                resolvedSourceStoreId = sourceLocationStoreId;
+            }
+            item.setSourceLocationStoreId(resolvedSourceStoreId);
             item.setPurposeTypeEnum(purposeTypeCode);
             item.setPurposeLocationId(purposeLocationId);
+            Long resolvedPurposeStoreId = line.getPurposeLocationStoreId();
+            if (resolvedPurposeStoreId == null) {
+                resolvedPurposeStoreId = purposeLocationStoreId;
+            }
+            item.setPurposeLocationStoreId(resolvedPurposeStoreId);
             item.setSupplierId(supplierId);
             item.setOccurrenceTime(line.getOccurrenceTime());
             item.setApplicantId(applicantId);
@@ -740,8 +769,10 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
                 item.setCategoryEnum(line.getCategoryEnum());
                 item.setSourceTypeEnum(line.getSourceTypeEnum());
                 item.setSourceLocationId(line.getSourceLocationId());
+                item.setSourceLocationStoreId(line.getSourceLocationStoreId());
                 item.setPurposeTypeEnum(line.getPurposeTypeEnum());
                 item.setPurposeLocationId(line.getPurposeLocationId());
+                item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
                 item.setSupplierId(line.getSupplierId());
                 item.setLotNumber(line.getLotNumber());
                 item.setTraceNo(line.getTraceNo());
@@ -819,6 +850,8 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
         // —— 退库预填库位：源=入库目的药房；目的=入库来源药库（禁止把药房 id 写入「退入药库」）。——
         res.setSourceLocationId(head.getPurposeLocationId());
         res.setPurposeLocationId(head.getSourceLocationId());
+        LinkableSupplyHeadLocationStoreSupport.applyCrossedFromStockIn(
+            head, res::setSourceLocationStoreId, res::setPurposeLocationStoreId);
         res.setSupplierId(head.getSupplierId());
         res.setCategoryEnum(head.getCategoryEnum());
         res.setPractitionerId(head.getPractitionerId());
@@ -863,6 +896,8 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
             dto.setTotalPrice(line.getTotalPrice());
             dto.setOccurrenceTime(line.getOccurrenceTime());
             dto.setRemake(line.getRemake());
+            dto.setSourceLocationStoreId(line.getSourceLocationStoreId());
+            dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
             String productKey = ProductDefinitionKeyUtil.buildCompositeKey(line.getItemTable(), line.getItemId());
             ProductDefinitionDisplayDto product = safeProducts.get(productKey);
             if (product != null) {
@@ -956,6 +991,7 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
         InventoryItemModel inv, ProductDefinitionDisplayDto pr) {
         ProductDefinitionItemDto dto = new ProductDefinitionItemDto();
         dto.setInventoryItemId(inv.getId());
+        dto.setSourceLocationStoreId(inv.getLocationStoreId());
         dto.setProductTableName(inv.getItemTable());
         dto.setProductDefinitionId(inv.getItemId());
         dto.setAvailableQuantity(inv.getQuantity());
@@ -967,6 +1003,7 @@ public class InventoryPharmacyReturnToWarehouseMapperImpl implements InventoryPh
             dto.setProductName(pr.getProductName());
             dto.setSpecification(pr.getTotalVolume());
             dto.setManufacturer(pr.getManufacturer());
+            dto.setApprovalNumber(pr.getApprovalNumber());
         } else {
             dto.setProductName(null);
             dto.setSpecification(null);

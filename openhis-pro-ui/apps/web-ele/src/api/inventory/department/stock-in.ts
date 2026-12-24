@@ -13,6 +13,7 @@ import {
   isAllLocationsFilterOptionValue,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryDepartmentStockIn';
@@ -56,6 +57,9 @@ export interface StockInListRowDto {
 
 export interface PageStockInsRequest {
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   sourceLocationId?: number | string;
   statusEnum?: string;
   keyword?: string;
@@ -96,6 +100,8 @@ export interface StockInDetailLineDto {
   startTime?: string;
   endTime?: string;
   productCatalog?: { unitBands?: unknown; unitBandsJson?: unknown };
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
 }
 
 export interface GetStockInDetailResponse {
@@ -103,7 +109,9 @@ export interface GetStockInDetailResponse {
   typeEnum?: string;
   statusEnum?: string | number;
   sourceLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
   purposeLocationId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum?: string;
@@ -146,6 +154,9 @@ export function mapDepartmentStockInInitWarehouseToCabinetRows(
 /** 工作站左侧列表（只读）：purposeLocationId=0 表示全部；日期/关键字在前端筛。 */
 export async function pageDepartmentStockInWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   sourceLocationId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
@@ -161,7 +172,12 @@ export async function pageDepartmentStockInWorkbenchListApi(params?: {
     isAllLocationsFilterOptionValue(sourceRaw)
       ? undefined
       : sourceRaw;
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageStockInsApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: resolveWorkbenchListPurposeLocationId(params?.purposeLocationId),
     sourceLocationId,
     keyword: params?.keyword?.trim() || undefined,

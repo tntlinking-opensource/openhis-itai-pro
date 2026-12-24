@@ -2,7 +2,7 @@
 
 > **限界上下文**：用药域 · 药品发放管理  
 > **聚合类型**：单表聚合（物理表 `med_medication_dispense`）  
-> **版本**：v1.3.17
+> **版本**：v1.3.24
 
 ---
 
@@ -41,7 +41,7 @@
 
 MedicationRequest（药品申请）是**请求侧**聚合，表达"医生开立了什么药"；MedicationDispense 是**执行侧**聚合，表达"药房发了什么药"。二者通过 `药品申请标识(MedicationRequestId)` 关联，一条请求可对应多条发放记录（拆零、多批次等）。
 
-**医生站·多库房拆分示例（与签发 FIFO 对齐）**：同一 `med_req_id` 下允许存在**多条** `MedicationDispense` 物理行。例：经 **`ServiceLocationTemplate`** 与库存核对，药房 **A** 可发剩余 **1** 件、药房 **B** 可发剩余 **2** 件，医生在请求上开立总量 **3** 件且**不**在请求上指定发放药房——**签发**编排（`replaceFifoDraftDispensesAfterDoctorStationSign`，AS-IP-DOR-003 / AS-OP-DOR-003）按库房维 FIFO 分配后，生成**两条**发放行。**住院/门诊临时**在**医生站暂存**阶段**不**应存在发放草稿；历史数据若存在，以签发替换或签退释放收口（BR-MDP-015、BR-MRQ-028）。
+**医生站·多库房拆分示例（与 FIFO 对齐）**：同一 `med_req_id` 下允许存在**多条** `MedicationDispense` 物理行。例：经 **`ServiceLocationTemplate`** 与库存核对，药房 **A** 可发剩余 **1** 件、药房 **B** 可发剩余 **2** 件，医生在请求上开立总量 **3** 件且**不**在请求上指定发放药房——**门诊签发**编排（`replaceFifoDraftDispensesAfterDoctorStationSign`，AS-OP-DOR-003）按库房维 FIFO 分配后，生成**两条**发放行（含 `location_store_id`）。**住院药品**签发不建发放（BR-IP-ORD-018）；FIFO/货位在护士执行 `generateDispenseFromExecution` 落库。**住院/门诊临时**在**医生站暂存**阶段**不**应存在发放草稿；历史数据若存在，以签发替换或签退释放收口（BR-MDP-015、BR-MRQ-028）。
 
 
 | 对比维度 | MedicationRequest | MedicationDispense                     |
@@ -161,6 +161,7 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 | 患者标识   | `patient_id`                | `Long`                      | 是   | 关联患者                 |
 | 就诊标识   | `encounter_id`              | `Long`                      | 是   | 关联就诊                 |
 | 发放药房标识 | `location_id`               | `Long`                      | 是   | 药房位置                 |
+| 发放货位标识 | `location_store_id`         | `Long`                      | 否   | 发放事实货位（**STORE** 子节点）；药房已启用货位时落库非空；开立 **MedicationRequest 不选货位**（**DD-库存货位**） |
 | 药品申请标识 | `med_req_id`                | `Long`                      | 是   | 关联药品申请               |
 | 应发数量   | `quantity`                  | `Decimal`                   | 是   | 发放单位下应发量             |
 | 发放单位   | `unit_code`                 | `String`                    | 是   | 发放计量单位               |
@@ -357,12 +358,12 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 #### 6.1.1 配药（`prepareMedicationDispense`）
 
 - **业务意义**：药房完成拣药并绑定批号、追溯码与数量口径，将发放单从待配药推进为已配药，供后续核对发药。
-- **边界说明**：仅写本聚合；不在本方法内完成库存账面扣减（发药成功时由协作方处理，见 BR-MDP-005）。**批号**可在配药环节由药房人工确认或调整并写入本动作；门诊「读侧批号推荐不落库」与住院执行后写侧落库为不同机制，与 BR-MDP-008 口径一致。
-- **入参**：药品发放标识、配药人标识、追溯码、批号、数量（及命令要求的其他字段，以本稿约定为准）。
+- **边界说明**：仅写本聚合；不在本方法内完成库存账面扣减（发药成功时由协作方处理，见 BR-MDP-005）。**批号**可在配药环节由药房人工确认或调整并写入本动作；门诊「读侧批号推荐不落库」与住院执行后写侧落库为不同机制，与 BR-MDP-008 口径一致。**住院**不可手调货位：命令须从实体带回执行 FIFO 已写的 `location_store_id`，**禁止**因命令缺字段把已落库货位冲空（**DD-库存货位** §6.2）。
+- **入参**：药品发放标识、配药人标识、追溯码、批号、数量、`locationId`/`locationStoreId`（及命令要求的其他字段）。
 - **出参**：—。
 - **前置条件**：当前状态须为待配药（BR-MDP-002）；追溯码须通过「已出库不可重复使用」校验（BR-MDP-009）；批号效期等约束见 BR-MDP-014；临时医嘱多条待发时须满足待发量合计校验（BR-MDP-018）。
 - **状态变化**：待配药 → 已配药。
-- **聚合内影响**：写入配药人、配药时间、追溯码、批号及数量相关字段；刷新 `status_changed_time`。
+- **聚合内影响**：写入配药人、配药时间、追溯码、批号、货位及数量相关字段；刷新 `status_changed_time`。
 - **事件输出**：`MedicationDispensePreparedEvent`。
 - **失败语义**：状态不允许、追溯码命中重复出库、必填事实缺失时拒绝。
 
@@ -404,7 +405,7 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 
 #### 6.1.5 由临时医嘱生成发放单（`generateDispenseFromTemporaryOrder`）
 
-- **业务意义**：领域能力保留，供**非医生站暂存**的临时路径（如护士执行、其它编排）在需要时生成草稿发放单；**门诊/住院医生站暂存**（AS-OP-DOR-003、AS-IP-DOR-003）**不**调用本方法，发放仅在**签发 FIFO** 阶段建立（BR-MDP-015、BR-MRQ-028）。
+- **业务意义**：领域能力保留，供**非医生站暂存**的临时路径在需要时生成草稿发放单；**门诊/住院医生站暂存**（AS-OP-DOR-003、AS-IP-DOR-003）**不**调用本方法。**门诊**临时发放在**签发 FIFO** 建立；**住院药品**在**护士执行**建立（BR-MDP-015、BR-MRQ-028、BR-IP-ORD-018）。本方法命令**无** `locationStoreId`，当前无应用调用方。
 - **边界说明**：从申请侧拷贝用药说明快照等事实（BR-MDP-016）；不替代医嘱签发状态机。
 - **入参**：药品申请标识、药品/数量/药房等生成命令（以本稿 **§6.1** 字段为准）。
 - **出参**：药品发放标识（新建主键）。
@@ -454,11 +455,11 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 
 - **业务意义**：基于已发/部分发事实生成待退药发放记录，衔接 **AS-OP-DOR-004** / **AS-OP-PHA-002**（门诊退药申请）与 **AS-IP-NUR-012**（住院取消执行已发退药，**BR-IP-CXL-010**）。
 - **边界说明**：`med_req_id` 由 `refundRequestId` 写入——门诊为退药申请主键，住院取消执行为原发放单关联药嘱主键；可选 `procedure_id` 挂接执行记录；**不写原单物理删除、不改原正向行 `status_enum`**。
-- **入参**：`CreatePendingRefundDispenseCommand`——`originDispenseId`、`refundRequestId`、`refundQuantity`、`operatorId`；`procedureId` **可选**（住院取消执行**必填** = 新 CANCEL 行 id，与正向执行发放单挂 COMPLETED 行对称）。
+- **入参**：`CreatePendingRefundDispenseCommand`——`originDispenseId`、`refundRequestId`、`refundQuantity`（**必填正数**；数量半退=拟退量，整行退=原发放量）、`operatorId`；`procedureId` **可选**（住院取消执行**必填** = 新 CANCEL 行 id，与正向执行发放单挂 COMPLETED 行对称）。
 - **出参**：新药品发放标识。
-- **前置条件**：原单 `ensureRefundable`；`refundRequestId` 非空；防重复申请。
+- **前置条件**：原单 `ensureRefundable`；`refundRequestId` 非空；`refundQuantity > 0` 且 **≤ 原发放 quantity**（若原量非空）；防重复申请。
 - **状态变化**：新建为 `PENDING_REFUND`。
-- **聚合内影响**：拷贝关键字段（含 **`lot_number`、`trace_no`**，以及原单 **`summary_no`、用法用量摘要字段**（`dosage_instruction`/`method_code`/`frequency_code`/`dose`/`dose_unit_code` 等）、`planned_dispense_time`、`des_location_id`**）；`dispenseEnum=REFUND`；若传入 `procedureId` 则写入 `procedure_id`；事件载荷含 `originDispenseId`、`procedureId`（若有）。
+- **聚合内影响**：拷贝关键字段（含 **`lot_number`、`trace_no`、`location_store_id`**，以及原单 **`summary_no`（来源汇总申请单锚点，允许挂同号）**、用法用量摘要字段（`dosage_instruction`/`method_code`/`frequency_code`/`dose`/`dose_unit_code` 等）、`planned_dispense_time`、`des_location_id`**）；`dispenseEnum=REFUND`；若传入 `procedureId` 则写入 `procedure_id`；事件载荷含 `originDispenseId`、`procedureId`（若有）。**不改**原正向行与原汇总 Supply。退药行挂 `summary_no` **不得**导致原汇总单在 **AS-IP-PHA-002** 列表/详情不可见——读侧门控见 **§6.2.3 / §6.2.3b**（忽略 `REFUND`）。
 - **事件输出**：`MedicationDispenseCreatedEvent` + `MedicationDispensePendingRefundCreatedEvent`（持久化成功后发布）。
 - **失败语义**：重复申请、原单状态不允许、`refundRequestId` 缺失时拒绝。
 
@@ -489,14 +490,14 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 #### 6.1.11 取消汇总（`cancelMedicationDispenseSummary`）
 
 - **业务意义**：撤销汇总绑定，清空汇总单号并回到待配药，以便重新分单或作废。
-- **边界说明**：不自动冲销已发生的物资出库事实；**不**修改 **SupplyRequest** 审批态——Supply 侧撤销/驳回/逻辑删除由应用层另调 **DM-WKF-006**（见下「应用编排」）。
+- **边界说明**：不自动冲销已发生的物资出库事实；**不**修改 **SupplyRequest** 审批态——Supply 侧撤销/驳回/逻辑删除由应用层另调 **DM-WKF-006**（见下「应用编排」）。**仅处理正向汇总行**；同号上的 `dispense_enum=REFUND` 对冲行保留 `summary_no` 来源锚点，不参与清号/改态。
 - **入参**：汇总单号（`summaryNo`）、操作人标识。
 - **出参**：—。
-- **前置条件**：汇总单号下明细须为 **已汇总**（`SUMMARIZED`）态（**BR-MDP-012**）；`ensureSummaryCancellable` 门控。
-- **状态变化**：已汇总 → 待配药。
-- **聚合内影响**：清空 `summary_no` 并回写状态。
-- **事件输出**：`MedicationDispenseSummaryCancelledEvent`（逐行发布，载荷含 `summaryNo`、发放行 ID、回退后 `status_enum` code）。
-- **失败语义**：单号不存在、明细非 `SUMMARIZED`、存在不允许取消的下游锁定时拒绝。
+- **前置条件**：汇总单号下**正向**明细须为 **已汇总**（`SUMMARIZED`）态（**BR-MDP-012**）；`ensureSummaryCancellable` 门控。
+- **状态变化**：已汇总 → 待配药（仅正向行）。
+- **聚合内影响**：正向行清空 `summary_no` 并回写状态；REFUND 行不动。
+- **事件输出**：`MedicationDispenseSummaryCancelledEvent`（逐正向行发布，载荷含 `summaryNo`、发放行 ID、回退后 `status_enum` code）。
+- **失败语义**：单号不存在、正向明细非 `SUMMARIZED`、存在不允许取消的下游锁定时拒绝。
 - **应用编排（跨域，本方法仅负责发放行）**：
 
 | 场景 | 应用服务 | IF | Supply 侧编排（邻域） | 说明 |
@@ -565,9 +566,18 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 
 #### 6.1.17 发药前写入追溯码（`applyTraceNoBeforeDispense`）
 
-- **业务意义**：发药核对前将追溯码落到发放行（门诊/住院发药路径）。
-- **入参**：发放标识 + 追溯码等。
-- **出参**：—。
+- **业务意义**：发药核对前将追溯码落到发放行（门诊/住院发药路径）。已配药重试时，用户改扫或清码必须以界面为准回写，否则仍按首次配药旧码做剩余盖住校验并重复报错。
+- **入参**：`Map<Long, String>`（发放行 id → 逗号串）。
+- **取值语义（三态，按「是否传值」而非「是否为空」区分）**：
+  - `null`：本次不对该行追溯码表态，**沿用**已落库码（半退重开等内部调用走此支）；
+  - **空串**：界面已清除扫码，**清空**落库的 `trace_no`，按未扫处理；
+  - 非空：**覆盖**为界面最新扫码。
+- **前置条件**：目标行状态 ∈ `{PREPARED, IN_PROGRESS, SUMMARIZED}`（`ensureStatusForDispense`）。
+- **状态变化**：**无**（仅改 `trace_no`）。
+- **聚合内影响**：批量 UPDATE `trace_no`；不发领域事件。
+- **失败语义**：非可发药态 → 业务异常。
+
+> **变更（2026-12-06 · 模式 B）**：空串由「跳过」改为「清空」，配合 `applyTraceNoOnly` 允许显式清码；治「已配药重试时删掉的码被旧值顶回、重复报剩余不足」。
 
 #### 6.1.18 拒绝待退药发放（`declinePendingRefundMedicationDispense`）
 
@@ -582,7 +592,17 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 
 - **业务意义**：门诊退费申请撤销后，恢复先前拒绝的待退药发放事实。
 
-> **变更（2026-09-23 · 模式 B）**：按代码回写退费/追溯相关写方法。
+#### 6.1.21 待发批号重绑（`rebindPendingDispenseLotNumbers`）
+
+- **业务意义**：汇总领药 / 汇总核发前，按当前「同批物理 − 他单同批预占」对账后重写 `lot_number`，消除执行写批后他单已扣库导致的粘住旧批（**GAP-EXE-011**）。
+- **入参**：`RebindPendingDispenseLotNumbersCommand`（操作人 + 发放主键与目标批号列表）。
+- **前置条件**：目标行状态 ∈ `{PREPARATION, SUMMARIZED}`；目标批号非空。
+- **状态变化**：**无**（仅改 `lot_number`）。
+- **聚合内影响**：批量 UPDATE `lot_number`；不发领域事件。
+- **失败语义**：非可重绑态、批号空白 → 业务异常。
+
+> **变更（2026-09-23 · 模式 B）**：按代码回写退费/追溯相关写方法。  
+> **变更（2026-10-30 · 模式 B）**：增补 §6.1.21 批号重绑。
 
 ### 6.2 读侧查询服务（MedicationDispenseQueryService）
 
@@ -608,12 +628,19 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 
 #### 6.2.3 按汇总单号查询发放明细（`listMedicationDispensesBySummaryNo`）
 
-- **业务意义**：按汇总单号拉取绑定明细，支撑住院汇总发药核对、核发扣库与批量发药。
+- **业务意义**：按汇总单号拉取绑定**正向**明细，支撑住院汇总发药核对、核发扣库与批量发药。
 - **边界说明**：只读查询，不写库，不做跨域编排。
 - **查询范围（读库，无写入）**：`med_medication_dispense` 按 `summary_no` 过滤。
-- **过滤口径**：汇总单号精确匹配；默认排除逻辑删除。
+- **过滤口径**：汇总单号精确匹配；默认排除逻辑删除；**排除** `dispense_enum=REFUND`（退药行可挂同号作来源，但不进入原汇总明细读模型）。
 - **组装规则**：列表 DTO（`MedicationDispenseSummaryItemQueryModel`）；字段含 `summaryNo`、`id`、`statusEnum`、`quantity`、`medicationId`、`locationId`、`lotNumber`、`unitCode`、`encounterId`、`patientId`、`traceNo`；与汇总发药写路径同一标识与数量口径。
 - **返回约束**：允许空列表；单号不存在时返回空或抛异常以落库与交互契约为准。
+
+#### 6.2.3b 汇总发药同号一致态门控（`listSummaryNosWhereAllDispenseRowsHaveStatus` / `indexSummaryDispenseGateBySummaryNos`）
+
+- **业务意义**：为 **AS-IP-PHA-002** IF-IPS-01/02 提供发放表门控：同号**正向**行全部为 `SUMMARIZED`（待核对）或全部为 `COMPLETED`（已发药）；并批量解析 `allCompleted`/`allSummarized`/最大 `dispense_time`。
+- **边界说明**：只读；**忽略** `dispense_enum=REFUND`。退药对冲行挂同一 `summary_no` 仅表示来源申请单，**不得**改变原汇总单列表可见性或详情可读性。
+- **过滤口径**：未软删；`summary_no` 非空；非 REFUND；可选 `location_id IN` 药房收窄。
+- **返回约束**：无满足一致态的正向行时对应单号不入列表；空入参返回空。
 
 #### 6.2.3a 按就诊集合反查已汇总单号（`listDistinctSummaryNosByEncounterIds`）
 
@@ -637,7 +664,7 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 - **业务意义**：护士站汇总领药「退药」Tab（**AS-IP-NUR-010 IF-IP-SUM-10**）按患者装载取消执行产生的退药发放行候选。
 - **边界说明**：只读；不写库；**不**校验 Procedure CANCEL 终态（由应用层挂接 `ProcedureQueryService` 完成，对齐 **BR-IP-SUM-019** / **BR-IP-CXL-010**）。
 - **查询范围（读库，无写入）**：`med_medication_dispense` 按 `encounter_id IN` 批量拉取。
-- **过滤口径**：未软删；`dispense_enum=REFUND`；`status_enum ∈ {PENDING_REFUND, REFUNDED}`；`procedure_id` 非空。
+- **过滤口径**：未软删；`dispense_enum=REFUND`；`status_enum ∈ {PENDING_REFUND, REFUNDED, DECLINED}`；`procedure_id` 非空。已驳回行仍返回，是否要求 CANCEL 未删除由应用层按状态区分。
 - **组装规则**：返回领域实体列表（按 id 升序）；应用层再做 CANCEL 校验、中西药收窄与展示装配。
 - **返回约束**：允许空列表；空入参返回空。
 
@@ -719,14 +746,14 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 | 方法 | 场景 |
 | --- | --- |
 | `pageEncounterIdsForOutpatientPharmacyReturn` | 门诊退药患者队列（就诊维度） |
-| `pageEncounterIdsForInpatientPharmacyReturn` | 住院退药患者队列（在院就诊维度；`dispense_enum ∈ {INPATIENT,TEMPORARY,REFUND}`） |
+| `pageEncounterIdsForInpatientPharmacyReturn` | 住院退药患者队列（在院就诊维度；`dispense_enum ∈ {INPATIENT,TEMPORARY,REFUND}`；可选时段按 **`created_at`**＝申请退药/退药单生成时间；排序按最近 `created_at`） |
 | `mapAggregatedRefundStatusCodeByEncounterIds` | 门诊退药队列列展示态批量聚合 |
 | `mapAggregatedInpatientRefundStatusCodeByEncounterIds` | 住院退药队列列展示态批量聚合 |
 | `listOutpatientReturnMedicationDispensesForDetail` | 门诊退药详情行 |
-| `listInpatientReturnMedicationDispensesForDetail` | 住院退药详情行（不含拒退态默认集） |
+| `listInpatientReturnMedicationDispensesForDetail` | 住院退药详情行（不含拒退态默认集；可选 **`created_at`** 申请退药时段） |
 | `listReturnMedicineDetails` | 门诊明细跨聚合装配（应用层 **`ReturnMedicineDetailLoader`**） |
 
-- **边界说明**：只读；状态须满足待退/已退语义（与 **BR-MDP-006** 一致）；住院队列**必须**经应用层写入在院 `resolvedEncounterScope`。
+- **边界说明**：只读；状态须满足待退/已退语义（与 **BR-MDP-006** 一致）；住院队列**必须**经应用层写入在院 `resolvedEncounterScope`；住院申请退药时段轴为 **`created_at`**（与确认后 `status_changed_time` 区分）；明细展示汇总（药品 id+批号+单价）在应用层 **AS-IP-PHA-003** 完成，本 Query 仍返回逐发放行。
 - **查询范围（读库，无写入）**：`med_medication_dispense` 及关联。
 
 #### 6.2.14 医嘱/发放关联反查
@@ -820,7 +847,7 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 
 #### 6.2.22 发药报表患者侧净汇总（`summarizeMedicationDispenseReport`）
 
-- **业务意义**：**AS-RPT-003 / AS-RPT-004** 发药报表汇总 Tab：按药房 / 品规 / 药品类型对患者侧发退药数量做**净**汇总（发为正、退为负）。
+- **业务意义**：**AS-RPT-003 / AS-RPT-004** 发药报表汇总 Tab：按药房 / 品规 / 药品类型 / **患者**对患者侧发退药数量做**净**汇总（发为正、退为负）。
 - **边界说明**：只读；**仅本聚合**；金额与科室领用净汇总不在本方法（ChargeItem / SupplyRequest 由应用层并集）。
 - **入参**：`MedicationDispenseReportSummaryQuery`（筛选同 **§6.2.18**；`summaryDimension`；类型维须预写 `categoryCodeByMedicationId`）。
 - **组装规则**：`MedicationDispenseReportSummaryRow`（`dimensionKey`、`netQuantity`、`lineCount` 及维主键）。
@@ -834,6 +861,14 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 - **入参**：`medReqIds`、`statusEnums`（如 `COMPLETED`/`REFUNDED`）、`pageable`；任一侧空则空页。
 - **出参**：`Page<MedicationDispense>`。
 - **实现锚点**：`MedicationDispenseQueryService#pagePatientDispensesByMedReqIdsAndStatusIn`；售价补价读模型见公开 `toSlipQueryModel`。
+
+#### 6.2.24 发药报表患者侧按就诊+品规合并分组（`pageMedicationDispenseMergedByEncounterAndMedication` / `list*` / `list*ForMergedKeys`）
+
+- **业务意义**：**AS-RPT-004 BR-RPT-IMD-011** 明细分页默认合并：同筛选下按 `encounter_id + medication_id + unit_code` GROUP BY 真分页；`total`=分组条数。
+- **边界说明**：只读；**仅本聚合**；筛选同 **§6.2.18**（库存已发/已退，不看账单结算态）；`netQuantity` 占位 0，由应用层对本页键回载明细后汇总；禁止 SQL `SUM(CASE)`。
+- **入参**：`MedicationDispenseRecordPageQuery`；回载另需本页 `encounterIds`/`medicationIds`。
+- **出参**：`Page|List<MedicationDispenseMergedGroupQueryModel>`；回载 `List<MedicationDispenseSlipQueryModel>`。
+- **实现锚点**：`MedicationDispenseQueryService#pageMedicationDispenseMergedByEncounterAndMedication` / `#listMedicationDispenseMergedByEncounterAndMedication` / `#listMedicationDispenseRecordsForMergedKeys`。
 
 ### 6.3 领域边界说明
 
@@ -863,7 +898,7 @@ MedicationDispense 聚合根属性，对应 `med_medication_dispense` 表。下�
 | BR-MDP-012 | 汇总时必须写入汇总单号；取消汇总必须清空汇总单号并回退为"待配药"                                                                    | 汇总锚点一致性，同一明细不得重复汇总                                            |
 | BR-MDP-013 | 毒麻药品发放必须双人复核（配药人 ≠ 发药人）                                                                              | 特殊药品管理法规要求（《麻醉药品和精神药品管理条例》）                                   |
 | BR-MDP-014 | 发药时产品批号对应的有效期不得早于当前日期                                                                                | 禁止发放过期药品                                                      |
-| BR-MDP-015 | **医生站**：临时医嘱**签发**经 FIFO 生成草稿发放（`replaceFifoDraftDispensesAfterDoctorStationSign`），**暂存不建发放**；**非医生站**临时路径可调用 `generateDispenseFromTemporaryOrder`；长期医嘱执行生成「待配药」发放单——三种口径不可混用 | 与 BR-MRQ-028、AS-IP-DOR-003 / AS-OP-DOR-003 一致 |
+| BR-MDP-015 | **门诊医生站**：临时医嘱**签发**经 FIFO 生成草稿发放（`replaceFifoDraftDispensesAfterDoctorStationSign`，含货位），**暂存不建发放**；**住院药品**：签发不建发放，执行 `generateDispenseFromExecution` 建待配药（含货位）；**非医生站**临时路径可调用 `generateDispenseFromTemporaryOrder`（无货位字段）——口径不可混用 | 与 BR-MRQ-028、BR-IP-ORD-018、AS-IP-DOR-003 / AS-OP-DOR-003 一致 |
 | BR-MDP-016 | 用药说明快照随发放单生成时整体拷贝，后续变更须有明确业务动作                                                                       | 保证核对发药与审计视图一致                                                 |
 | BR-MDP-017 | 查询、校验、写入分层明确                                                                                         | 读侧 `QueryService` 不写库；写前门控与QueryService 列表查询不得替代领域写模型为唯一事实来源               |
 | BR-MDP-018 | 临时医嘱路径下，同一药品申请关联的多条待发/待配药发放明细，在配药阶段其待发数量合计须与请求数量一致（单位口径一致）                                           | 由应用用例聚合查询后统一校验（早期版本 `BR-MD-009`）；仅对临时医嘱集合生效，长期路径不适用            |
@@ -995,6 +1030,14 @@ MedicationRequest        MedicationDispense        InventoryItem    TraceNumberR
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.3.25 | 2026-12-01 | **代码先行回写**：§6.2.4a 取消执行退药候选纳入 `DECLINED`（**AS-IP-NUR-010** IF-IP-SUM-10 / **AS-IP-PHA-003** IF-IPR-05） |
+| v1.3.24 | 2026-11-20 | **Gap 关闭**：§6.1.8 明确 `refundQuantity` 门禁（须正且 ≤ 原发放量），支撑数量半退拟退量 |
+| v1.3.23 | 2026-11-19 | **展示口径（DD §6.2 v1.22）**：空 `location_store_id` 不写「库房级」占位，有货位才显名；对齐门诊/住院 slip 与库存弹窗 |
+| v1.3.22 | 2026-11-19 | **货位闭环**：§6.1.1 住院配药须保留执行货位；§6.1.8 退药拷贝 `location_store_id`；开篇区分门诊签发 FIFO vs 住院执行 FIFO（**DD §6.2 v1.20**） |
+| v1.3.21 | 2026-11-16 | §3.1 增补 **`location_store_id`**（发放事实货位；自适应 **DD-库存货位**）；代码先行回写 |
+| v1.3.x | 2026-11-02 | §6.2.24 发药报表患者侧按就诊+品规合并分组（**AS-RPT-004 BR-RPT-IMD-011**）；代码先行回写 |
+| v1.3.20 | 2026-10-30 | §6.1.21 **`rebindPendingDispenseLotNumbers`**：汇总/核发前同批净可用批号对账（**GAP-EXE-011**；代码先行回写） |
+| v1.3.19 | 2026-10-20 | §6.1.8/§6.1.11/§6.2.3：**退药可挂** `summary_no` 作来源；**§6.2.3b** 汇总发药同号门控**忽略 REFUND**，原单不因退药消失；撤汇总仅清正向行（代码先行回写） |
 | v1.3.18 | 2026-10-15 | §6.2.4a **`listCancelExecuteRefundDispensesByEncounterIds`**：护士站 IF-IP-SUM-10 取消执行退药只读候选（代码先行回写） |
 | v1.3.17 | 2026-10-14 | §6.2.16a **`listMedicationDispensesForInpatientSummarizedOccupancy`**：IF-DOR-15 FIFO 额外并入住院 `SUMMARIZED`（目录预减仍仅 DRAFT/PREPARATION）；§6.2.10 状态口径更正为 `NurseStationExecutionConstants`（宽于目录；代码先行回写） |
 | v1.3.16 | 2026-10-13 | §6.2.3a **`listDistinctSummaryNosByEncounterIds`**：护士站汇总单管辖病区门控反查（**AS-IP-NUR-010** IF-02；代码先行回写） |
@@ -1007,6 +1050,8 @@ MedicationRequest        MedicationDispense        InventoryItem    TraceNumberR
 | v1.3.9 | 2026-07-04 | **AS-IP-NUR-015**：§6.1.16 **`assignTraceNoToCompletedDispense`**；§6.2.19 **`pageEncountersPendingTraceAssignment`**；§6.2.20 **`listPatientTraceAssignmentAggregateLines`**（关闭 **GAP-IP-TRC-001～003**） |
 | v1.3.8 | 2026-06-26 | §6.1.8 **`createPendingRefundDispense`**：自原正向发放行拷贝 **`summary_no`、用法用量摘要、`planned_dispense_time`、`des_location_id`** 等展示字段（批号/追溯码仍单独拷贝） |
 | v1.3.7 | 2026-06-21 | §6.2.18 **`pageMedicationDispenseRecords`** / **`listMedicationDispenseRecords`**（**AS-OP-PHA-004** / 住院侧现 **AS-RPT-004**；关闭 **GAP-MED-002-REC-001**） |
+| v1.3.7a | 2026-10-20 | §6.2.13 口径不变；对齐 **AS-IP-PHA-003 v1.10** UI 双时段（队列默认近 15 天 / 明细可空=在院期间） |
+| v1.3.7 | 2026-10-20 | §6.2.13 住院退药队列/明细：申请退药时段按 **`created_at`**（代码先行回写，对齐 **AS-IP-PHA-003 v1.8**）；展示汇总在应用层 |
 | v1.3.6 | 2026-06-10 | §6.2.13 增补 **`pageEncounterIdsForInpatientPharmacyReturn`**、**`listInpatientReturnMedicationDispensesForDetail`**、**`mapAggregatedInpatientRefundStatusCodeByEncounterIds`**（**AS-IP-PHA-003** Gap 001～002 关闭） |
 | v1.3.5 | 2026-06-10 | §6.1.8 **`createPendingRefundDispense`** 增补可选 **`procedureId`**（**AS-IP-NUR-012 BR-IP-CXL-010** 挂接新 CANCEL 行）；自原单拷贝 **`lot_number`、`trace_no`**；事件 **`MedicationDispensePendingRefundCreatedEvent`** 载荷补 **`procedureId`** |
 | v1.3.4 | 2026-06-10 | §6.2.14 **`listMedicationDispensesByProcedureIds`**（**AS-IP-NUR-012** Gap 004） |
@@ -1031,6 +1076,7 @@ MedicationRequest        MedicationDispense        InventoryItem    TraceNumberR
 | `declinePendingRefundMedicationDispense` |
 | `voidPendingRefundMedicationDispense` |
 | `restoreDeclinedMedicationDispenseAfterRefundRevoke` |
+| `rebindPendingDispenseLotNumbers` |
 | `generateDispenseFromTemporaryOrder` |
 | `replaceFifoDraftDispensesAfterDoctorStationSign` |
 | `promoteToPreparation` |
@@ -1094,6 +1140,9 @@ MedicationRequest        MedicationDispense        InventoryItem    TraceNumberR
 | `listMedicationDispenseSlip` |
 | `pageMedicationDispenseRecords` |
 | `listMedicationDispenseRecords` |
+| `pageMedicationDispenseMergedByEncounterAndMedication` |
+| `listMedicationDispenseMergedByEncounterAndMedication` |
+| `listMedicationDispenseRecordsForMergedKeys` |
 | `listInpatientPatientMedicationUsageDispenseRows` |
 | `toSlipQueryModel` |
 | `pageEncounterIdsForOutpatientPharmacyPending` |

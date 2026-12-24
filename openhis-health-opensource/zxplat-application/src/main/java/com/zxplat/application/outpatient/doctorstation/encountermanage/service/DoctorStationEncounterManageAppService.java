@@ -23,9 +23,10 @@ import com.zxplat.domain.administration.encounter.command.CancelOutpatientRecept
 import com.zxplat.domain.administration.encounter.command.CompleteOutpatientEncounterCommand;
 import com.zxplat.domain.administration.encounter.command.MarkOutpatientLeaveCommand;
 import com.zxplat.domain.administration.encounter.command.StartOutpatientReceptionCommand;
+import com.zxplat.application.outpatient.financial.registration.support.OutpatientRegistrationCancelBlockResult;
+import com.zxplat.application.outpatient.financial.registration.support.OutpatientRegistrationCancelGate;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterCompletionCheckQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterDetailQueryModel;
-import com.zxplat.domain.administration.encounter.queries.model.EncounterDiagnosisQueryModel;
 import com.zxplat.domain.administration.encounter.service.EncounterDomainService;
 import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
@@ -36,20 +37,15 @@ import com.zxplat.domain.administration.practitioner.service.PractitionerQuerySe
 import com.zxplat.domain.administration.encounter.queries.OutpatientEncounterPageQuery;
 import com.zxplat.domain.administration.encounter.queries.model.OutpatientEncounterContextQueryModel;
 import com.zxplat.domain.administration.encounter.queries.OutpatientEncounterListFinancialTotals;
-import com.zxplat.domain.medication.medicationrequest.queries.model.MedicationRequestListQueryModel;
-import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestQueryService;
 import com.zxplat.domain.share.constants.DoctorStationEncounterManageConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
+import com.zxplat.domain.share.constants.OutpatientRegistrationConstants;
 import com.zxplat.domain.share.enums.ChargeItemStatus;
 import com.zxplat.domain.share.enums.EncounterClass;
-import com.zxplat.domain.share.enums.GenerateSource;
-import com.zxplat.domain.workflow.devicerequest.queries.model.DeviceRequestListModel;
-import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestQueryService;
-import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
-import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
-import com.zxplat.domain.infrastructure.integration.emr.EmrDocumentExtension;
-import com.zxplat.domain.infrastructure.integration.emr.ExtensionIn.EmrDocumentListExtensionIn;
-import com.zxplat.domain.infrastructure.integration.emr.ExtensionOut.EmrDocumentQueryExtensionOut;
+import com.zxplat.domain.share.constants.CqsHookConstants;
+import com.zxplat.domain.share.extension.cqs.OutpatientCompleteHookDecisionPort;
+import com.zxplat.domain.share.extension.cqs.OutpatientCompleteHookPort;
+import com.zxplat.domain.share.extension.cqs.OutpatientCompleteHookSummary;
 import com.zxplat.domain.infrastructure.integration.workinjury.WorkInjuryEncounterContextExtension;
 import com.zxplat.domain.infrastructure.integration.workinjury.ExtensionIn.WorkInjuryEncounterContextQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.workinjury.ExtensionOut.WorkInjuryEncounterContextExtensionOut;
@@ -88,14 +84,10 @@ public class DoctorStationEncounterManageAppService {
     private final PractitionerQueryService practitionerQueryService;
     /** 收费明细读侧：列表页按就诊批量汇总费用。 */
     private final ChargeItemQueryService chargeItemQueryService;
-    /** 药品申请读侧：取消接诊前校验本诊医生开立药嘱是否已删。 */
-    private final MedicationRequestQueryService medicationRequestQueryService;
-    /** 诊疗申请读侧：取消接诊前校验本诊医生开立诊疗医嘱是否已删。 */
-    private final ServiceRequestQueryService serviceRequestQueryService;
-    /** 耗材申请读侧：取消接诊前校验本诊医生开立耗材医嘱是否已删。 */
-    private final DeviceRequestQueryService deviceRequestQueryService;
-    /** EMR 文书读侧：取消接诊前校验本诊病历是否已删（未启用 EMR 时为空）。 */
-    private final EmrDocumentExtension emrDocumentExtension;
+    /**
+     * 退号收费前置门禁（BR-REG-015）：取消接诊复用同一「非挂号费用三态」口径（BR-DOR-011）。
+     */
+    private final OutpatientRegistrationCancelGate outpatientRegistrationCancelGate;
 
     /** 工伤就诊上下文（队列角标）。 */
     private final WorkInjuryEncounterContextExtension workInjuryEncounterContextExtension;
@@ -103,6 +95,15 @@ public class DoctorStationEncounterManageAppService {
     private final EncounterContractDisplayAssembler encounterContractDisplayAssembler;
     /** 险种展示：账户/读卡缓存/预结算回落，供职工/居民短标签。 */
     private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
+    /**
+     * 完诊前 L4 Hook 扩展点：未装 module-cqs 时为 NoOp，不调 CQS。
+     */
+    private final OutpatientCompleteHookPort outpatientCompleteHookPort;
+
+    /**
+     * WPF「继续完诊」批准令牌消费：未装 module-cqs 时 NoOp 恒失败。
+     */
+    private final OutpatientCompleteHookDecisionPort outpatientCompleteHookDecisionPort;
 
     /**
      * 分页查询本科室门诊患者列表（读模型）。
@@ -281,11 +282,11 @@ public class DoctorStationEncounterManageAppService {
      * @throws BusinessException 预检不通过、缺少主诊断/负责医师（Cmd 内断言）或状态非法
      */
     public CompleteOutpatientEncounterResponse completeOutpatientEncounter(CompleteOutpatientEncounterRequest request) {
-        // 门控：完诊必须指向有效就诊与操作人，防止空主键误完诊。
+        // Gate：完诊必须指向有效就诊与操作人，防止空主键误完诊。
         this.validateCompleteOutpatientEncounterRequest(request);
-        // 读侧完诊资格预检（类别/状态/活动接诊医生），不通过则不得进入写命令。
+        // Pre：读侧完诊资格预检（类别/状态/活动接诊医生），不通过则不得进入写命令。
         EncounterCompletionCheckQueryModel check = this.encounterQueryService.checkOutpatientCompletable(request.getEncounterId());
-        // 完诊资格检查不通过时，使用检查返回的错误码与消息阻断流程
+        // 业务：完诊资格检查不通过时，使用检查返回的错误码与消息阻断流程
         if (!Boolean.TRUE.equals(check.getCompletable())) {
             String code = check.getFailureCode();
             if (code == null || code.isEmpty()) {
@@ -297,22 +298,67 @@ public class DoctorStationEncounterManageAppService {
             }
             throw new BusinessException(code, message);
         }
+
+        OutpatientCompleteHookSummary hookSummary = null;
+        String approvedDecisionRequestId = request.getApprovedDecisionRequestId();
+        // 业务：WPF 批准后的二次完诊 —— 消费 Continue 令牌并跳过 Hook，避免幂等回放旧报告
+        if (approvedDecisionRequestId != null && !approvedDecisionRequestId.isBlank()) {
+            boolean consumed = this.outpatientCompleteHookDecisionPort.consumeApprovedContinue(
+                    approvedDecisionRequestId.trim(),
+                    request.getEncounterId(),
+                    request.getOperatorId());
+            if (!consumed) {
+                throw new BusinessException(
+                        CqsHookConstants.ERROR_HOOK_DECISION_INVALID,
+                        "合规确认已失效，请重新完诊");
+            }
+        } else {
+            // Pre：L4 完诊前同步预检（Port/NoOp）；建议态失败由适配器吞掉并标 degraded，不挡本地完诊
+            hookSummary =
+                    this.outpatientCompleteHookPort.beforeComplete(
+                            request.getEncounterId(), request.getOperatorId());
+            // 业务：有问题且 WPF 已弹决策窗 → 不写库，返回 pending 供医生站 await
+            if (hookSummary != null && Boolean.TRUE.equals(hookSummary.getPendingDecision())) {
+                CompleteOutpatientEncounterResponse pending =
+                        this.doctorStationEncounterManageMapper.toCompleteOutpatientEncounterResponse(
+                                request.getEncounterId(), false);
+                pending.setHookPrecheck(hookSummary);
+                pending.setPendingHookDecision(Boolean.TRUE);
+                pending.setDecisionRequestId(hookSummary.getDecisionRequestId());
+                pending.setDecisionAwaitToken(hookSummary.getDecisionAwaitToken());
+                pending.setDecisionExpiresAt(hookSummary.getDecisionExpiresAt());
+                log.info(
+                        "门诊完诊等待 WPF 合规确认 encounterId={} decisionRequestId={}",
+                        request.getEncounterId(),
+                        hookSummary.getDecisionRequestId());
+                return pending;
+            }
+        }
+
+        // Cmd：本地完诊写库（CQS 永不参与 HIS 写）
         CompleteOutpatientEncounterCommand command =
             this.doctorStationEncounterManageMapper.toCompleteOutpatientEncounterCommand(request);
         this.encounterDomainService.completeOutpatientEncounter(command);
         log.info("门诊完诊完成 encounterId={} operatorId={}", request.getEncounterId(), request.getOperatorId());
-        return this.doctorStationEncounterManageMapper.toCompleteOutpatientEncounterResponse(request.getEncounterId(), true);
+        // Asm：带回 Hook 摘要；null 表示未开通 L4 或二次完诊跳过 Hook
+        CompleteOutpatientEncounterResponse response =
+                this.doctorStationEncounterManageMapper.toCompleteOutpatientEncounterResponse(
+                        request.getEncounterId(), true);
+        response.setHookPrecheck(hookSummary);
+        response.setPendingHookDecision(Boolean.FALSE);
+        return response;
     }
 
     /**
      * 取消门诊接诊（IF-DOR-06）：医生同意退号，将在诊/暂离/完诊回退为已挂号待诊。
      *
-     * <p>与账单无关；须本诊病历、诊断与医生开立医嘱均已删除（BR-DOR-011）。
-     * 窗口退号（IF-REG-09/10）在已接诊态会提示患者先来医生处取消接诊。</p>
+     * <p>前置：本诊<strong>非挂号</strong>费用须已净清零（无 {@code PLANNED}/{@code SETTLED}/{@code REFUNDING}，
+     * 与退号 {@code BR-REG-015} 同口径，**BR-DOR-011**）。病历、诊断、医嘱<strong>不</strong>作为门禁。
+     * 窗口退号（IF-REG-09/10）在已接诊态仍提示患者先来医生处取消接诊；挂号费退还在取消接诊之后由窗口完成。</p>
      *
      * @param request 取消接诊请求
      * @return 受理结果
-     * @throws BusinessException 就诊不存在、类别非门诊、临床痕迹未清空或当前状态不允许取消接诊
+     * @throws BusinessException 就诊不存在、类别非门诊、非挂号费用未清零或当前状态不允许取消接诊
      */
     public CancelOutpatientReceptionResponse cancelOutpatientReception(CancelOutpatientReceptionRequest request) {
         // Gate：取消接诊须绑定明确就诊与操作人，避免匿名回退接诊态。
@@ -322,8 +368,8 @@ public class DoctorStationEncounterManageAppService {
         if (!EncounterClass.AMB.getCode().equals(encounterHead.getClassEnum())) {
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS, "当前就诊类别不允许在此工作站取消门诊接诊");
         }
-        // Pre：本诊病历/诊断/医嘱须已删净，否则回退待诊会留下接诊痕迹（BR-DOR-011 / EX-DOR-105）。
-        this.assertCancelReceptionClinicalTracesCleared(encounterHead);
+        // Pre：非挂号费用须净清零；有待收/已收/退费中则拒绝（BR-DOR-011 / EX-DOR-105）。
+        this.assertCancelReceptionNonRegistrationFeesCleared(request.getEncounterId());
         // Cmd：领域回退状态并收口 ADMITTER，发布取消接诊事件。
         CancelOutpatientReceptionCommand command =
             this.doctorStationEncounterManageMapper.toCancelOutpatientReceptionCommand(request);
@@ -433,79 +479,32 @@ public class DoctorStationEncounterManageAppService {
     }
 
     /**
-     * 取消接诊前断言本诊临床痕迹已清空（病历、就诊诊断、医生开立药/耗/诊疗医嘱）。
+     * 取消接诊前断言本诊非挂号费用已净清零（BR-DOR-011）。
      *
-     * <p>口径与医生站列表一致：医嘱仅统计 {@link GenerateSource#DOCTOR_PRESCRIPTION} 且未软删行；
-     * 已签发须先签退再删除。本方法不自动删数据，仅门禁（BR-DOR-011）。</p>
+     * <p>复用退号 {@link OutpatientRegistrationCancelGate#evaluateClinicalBillingBlock}：排除挂号锚点后，
+     * 不得存在 {@code PLANNED}/{@code SETTLED}/{@code REFUNDING}。病历/诊断/医嘱不在此门禁。
+     * 提示文案改用医生站口径（EX-DOR-105），不沿用退号「再退号」措辞。</p>
      *
-     * @param encounterHead 门诊就诊头表读模型（须已通过 AMB 门控）
-     * @throws BusinessException 仍有未删病历、诊断或医嘱时（EX-DOR-105）
+     * @param encounterId 门诊就诊主键
+     * @throws BusinessException 非挂号费用未清零时（EX-DOR-105）
      */
-    private void assertCancelReceptionClinicalTracesCleared(EncounterDetailQueryModel encounterHead) {
-        Long encounterId = encounterHead.getId();
-        boolean hasEmrDocuments = this.hasRemainingEmrDocuments(encounterHead.getPatientId(), encounterId);
-        List<EncounterDiagnosisQueryModel> diagnoses =
-            this.encounterQueryService.listEncounterDiagnoses(encounterId);
-        boolean hasDiagnoses = diagnoses != null && !diagnoses.isEmpty();
-        boolean hasAdviceOrders = this.hasRemainingDoctorPrescriptionOrders(encounterId);
-        // 三类痕迹均已清空才允许回退待诊，否则提示医生先手工删净。
-        if (!hasEmrDocuments && !hasDiagnoses && !hasAdviceOrders) {
+    private void assertCancelReceptionNonRegistrationFeesCleared(Long encounterId) {
+        OutpatientRegistrationCancelBlockResult billingBlock =
+            this.outpatientRegistrationCancelGate.evaluateClinicalBillingBlock(encounterId);
+        // 费用已净清零：允许回退待诊，由窗口再退挂号费。
+        if (!billingBlock.isBlocked()) {
             return;
         }
-        throw new BusinessException(
-            ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT,
-            DoctorStationEncounterManageConstants.CANCEL_RECEPTION_CLINICAL_TRACES_REMAINING_MESSAGE);
-    }
-
-    /**
-     * 判断本诊是否仍有未删 EMR 文书。
-     *
-     * @param patientId   患者主键；空则无法按文书扩展入参查询，视为无文书
-     * @param encounterId 就诊主键
-     * @return 存在未软删文书时 true；EMR 未启用或入参不全时 false
-     */
-    private boolean hasRemainingEmrDocuments(Long patientId, Long encounterId) {
-        // EMR 未装配时不拦截，避免无文书模块的院点无法取消接诊。
-        if (!this.emrDocumentExtension.isEnabled()) {
-            return false;
+        String reasonCode = billingBlock.getReasonCode();
+        String message = DoctorStationEncounterManageConstants.CANCEL_RECEPTION_SETTLED_CHARGE_MESSAGE;
+        // 待收费：引导撤回签发或先收费，而非直接去退费。
+        if (OutpatientRegistrationConstants.CANCEL_REASON_CODE_PENDING_CHARGE.equals(reasonCode)) {
+            message = DoctorStationEncounterManageConstants.CANCEL_RECEPTION_PENDING_CHARGE_MESSAGE;
+        } else if (OutpatientRegistrationConstants.CANCEL_REASON_CODE_REFUNDING_CHARGE.equals(reasonCode)) {
+            // 退费中：须等资金退费收口后再取消接诊。
+            message = DoctorStationEncounterManageConstants.CANCEL_RECEPTION_REFUNDING_CHARGE_MESSAGE;
         }
-        // 文书扩展按患者+就诊定位；缺任一主键则无法判定，按无文书放行。
-        if (patientId == null || encounterId == null) {
-            return false;
-        }
-        EmrDocumentListExtensionIn query = new EmrDocumentListExtensionIn()
-            .setPatientId(patientId)
-            .setEncounterId(encounterId);
-        List<EmrDocumentQueryExtensionOut> documents = this.emrDocumentExtension.listByEncounter(query);
-        return documents != null && !documents.isEmpty();
-    }
-
-    /**
-     * 判断本诊是否仍有未删的医生开立医嘱（药/诊疗/耗材）。
-     *
-     * @param encounterId 就诊主键
-     * @return 任一类未软删医生开立请求存在时 true
-     */
-    private boolean hasRemainingDoctorPrescriptionOrders(Long encounterId) {
-        String doctorPrescriptionSource = GenerateSource.DOCTOR_PRESCRIPTION.getCode();
-        List<MedicationRequestListQueryModel> medicationRows =
-            this.medicationRequestQueryService.listMedicationRequestsByEncounterForDoctorStation(
-                encounterId, doctorPrescriptionSource);
-        // 仍有未软删药嘱则视为临床痕迹未清。
-        if (medicationRows != null && !medicationRows.isEmpty()) {
-            return true;
-        }
-        List<ServiceRequestListModel> serviceRows =
-            this.serviceRequestQueryService.listServiceRequestsByGenerateSource(
-                encounterId, doctorPrescriptionSource);
-        // 仍有未软删诊疗/申请单医嘱则拦截。
-        if (serviceRows != null && !serviceRows.isEmpty()) {
-            return true;
-        }
-        List<DeviceRequestListModel> deviceRows =
-            this.deviceRequestQueryService.listDeviceRequestsByEncounterForDoctorStation(
-                encounterId, doctorPrescriptionSource);
-        return deviceRows != null && !deviceRows.isEmpty();
+        throw new BusinessException(ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT, message);
     }
 
     /**

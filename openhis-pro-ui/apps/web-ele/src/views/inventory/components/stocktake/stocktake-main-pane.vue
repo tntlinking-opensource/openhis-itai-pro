@@ -84,7 +84,11 @@ import {
 import SectionTitle from '#/components/layouts/section-title.vue';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { decimalAdd, decimalSub } from '#/utils/format/decimal-util';
-import { formatInventoryLineTotal, formatPurchaseMoneyDisplay } from '#/utils/format/money-scale';
+import {
+  formatInventoryLineTotal,
+  formatPurchaseMoneyDisplay,
+  sumMoneyThenSettle,
+} from '#/utils/format/money-scale';
 import {
   buildStocktakeDocActionFlags,
   normalizeStocktakeStatusSort,
@@ -98,14 +102,19 @@ import {
   applyWarehouseNonInboundBandKindToRow,
   canConvertDisplayQtyToSplitForBands,
   convertInboundQtyBetweenBandKinds,
+  findInboundUnitBandByKind,
+  hydrateWarehouseDetailQtyFromPersisted,
   inboundUnitBandSelectOptions,
+  isWholeWarehouseOpDisplayQty,
   normalizeInboundProductUnitBands,
   persistDisplayQtyAsSplitForBands,
+  resolveInboundLinePersistUnitCodeForBands,
+  resolveWarehouseOpQtyUnitFromSplit,
   warehouseNonInboundDefaultBandKind,
-  hydrateWarehouseDetailQtyFromPersisted,
 } from '#/utils/inventory/inbound-product-unit-bands';
 import {
   inventoryPickAvailableQtyAsStockDisplay,
+  inventoryPickAvailableQtyUnitForOp,
   inventoryPickMedicineCell,
   inventoryPickNumberField,
   inventoryPickStringField,
@@ -127,6 +136,16 @@ import {
   warnInventoryLocationRequiredByLabel,
 } from '#/utils/inventory/inventory-workbench-list';
 import { matchSelectOptionKeyword } from '#/utils/select-option-keyword';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  useInvDocLineWarehouseStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import {
   buildInventoryLocationHeadFormRules,
   clearInventoryHeadFormValidation,
@@ -173,6 +192,8 @@ interface StocktakePreviewRow {
   profitLossAmount: string;
   remark: string;
   _occurrenceTime?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 interface Props {
@@ -296,6 +317,18 @@ function firstItemTableTypeValue(): string {
 const headerBusNo = ref<string | undefined>(undefined);
 const detailStatusEnum = ref<number | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+const purposeWarehouseIdUnused = ref<number | string | undefined>(undefined);
+const {
+  sourceStoreOptions,
+  sourceStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  purposeStoreOptions,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: purposeLocationId,
+  purposeWarehouseId: purposeWarehouseIdUnused,
+});
 const headFormRef = ref<FormInstance>();
 
 const headFormModel = computed(() => ({
@@ -315,6 +348,14 @@ const saving = ref(false);
 const isNewDraft = computed(() => !headerBusNo.value);
 const { fromFinanceApproval, showFinanceApprovalSummary, financeApprovalSummaryItems } =
   useFinanceApprovalViewSummary();
+
+/** 明细金额变更计数：网格 data 非响应式，驱动页脚实盘/盈亏合计重算 */
+const linesAmountRevision = ref(0);
+
+/** 标记明细金额已变，触发页脚合计刷新 */
+function bumpLinesAmountRevision() {
+  linesAmountRevision.value += 1;
+}
 
 const documentEditable = computed(
   () =>
@@ -356,16 +397,22 @@ function triggerPaneFlash() {
   }, 420);
 }
 
-/** 盘点数量仅允许整数。 */
-function toStocktakeQty(value: unknown): number {
+/**
+ * 盘点数量规范化：只做有限数校验，**禁止自动取整**。
+ * 包装单位出现小数时由选品/切带逻辑改到最小单位；最小单位本身为小数（如克）须原样支持。
+ */
+function toStocktakeQty(value: unknown, _bandKind?: string): number {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
-  return Math.round(n);
+  return n;
 }
 
-/** 切换盘点计量带：当前库存/实盘/盈亏数量与单价随带换算（默认 STOCK，保存转 SPLIT）。 */
+/**
+ * 切换盘点计量带：盘时库存/实盘/盈亏数量与单价随带换算。
+ * 切到包装/库存带后若出现小数，强制改回最小单位，避免非整盒盘点。
+ */
 function handleStocktakeUnitBandChanged(row: StocktakePreviewRow) {
-  const newK = String(row.selectedBandKind ?? '')
+  let newK = String(row.selectedBandKind ?? '')
     .trim()
     .toUpperCase();
   const oldK = String(row.__prevBandKind ?? '')
@@ -373,17 +420,28 @@ function handleStocktakeUnitBandChanged(row: StocktakePreviewRow) {
     .toUpperCase();
   const bands = row.unitBands ?? [];
   if (oldK && newK && oldK !== newK && oldK !== 'LEGACY' && newK !== 'LEGACY' && bands.length > 0) {
+    const nBookProbe = convertInboundQtyBetweenBandKinds(row.bookQuantity, oldK, newK, bands);
+    // 目标带展示量非整 → 整行改用 SPLIT
+    if (
+      nBookProbe !== undefined &&
+      !isWholeWarehouseOpDisplayQty(nBookProbe) &&
+      newK !== 'SPLIT' &&
+      findInboundUnitBandByKind(bands, 'SPLIT')
+    ) {
+      newK = 'SPLIT';
+      row.selectedBandKind = 'SPLIT';
+    }
     const nActual = convertInboundQtyBetweenBandKinds(row.actualQuantity, oldK, newK, bands);
     if (nActual !== undefined) {
-      row.actualQuantity = toStocktakeQty(nActual);
+      row.actualQuantity = toStocktakeQty(nActual, newK);
     }
     const nBook = convertInboundQtyBetweenBandKinds(row.bookQuantity, oldK, newK, bands);
     if (nBook !== undefined) {
-      row.bookQuantity = toStocktakeQty(nBook);
+      row.bookQuantity = toStocktakeQty(nBook, newK);
     }
     const nPl = convertInboundQtyBetweenBandKinds(row.profitLossQuantity, oldK, newK, bands);
     if (nPl !== undefined) {
-      row.profitLossQuantity = toStocktakeQty(nPl);
+      row.profitLossQuantity = toStocktakeQty(nPl, newK);
     }
   }
   applyWarehouseNonInboundBandKindToRow(row, newK);
@@ -400,20 +458,24 @@ function formatStocktakeDetailPersistedAmount(total: unknown, categoryCode?: unk
 }
 
 function refreshStocktakeLineAmounts(row: StocktakePreviewRow) {
-  const actual = toStocktakeQty(row.actualQuantity);
-  const pl = toStocktakeQty(row.profitLossQuantity);
+  const band = String(row.selectedBandKind ?? '');
+  const actual = toStocktakeQty(row.actualQuantity, band);
+  const pl = toStocktakeQty(row.profitLossQuantity, band);
   const price = Number(row.price);
   const actualOk = Number.isFinite(actual);
   const plOk = Number.isFinite(pl);
   const priceOk = Number.isFinite(price);
   row.actualAmount = actualOk && priceOk ? formatInventoryLineTotal(actual, price) : '';
   row.profitLossAmount = plOk && priceOk ? formatInventoryLineTotal(pl, price) : '';
+  // 行金额变更后刷新页脚实盘/盈亏合计
+  bumpLinesAmountRevision();
 }
 
-/** 编辑实盘：盈亏 = 实盘 − 当前库存；实盘 < 0 时钳制为 0。返回是否发生钳制。 */
+/** 编辑实盘：盈亏 = 实盘 − 盘时库存；实盘 < 0 时钳制为 0。返回是否发生钳制。 */
 function recalcStocktakeLineFromActual(row: StocktakePreviewRow): boolean {
-  const book = toStocktakeQty(row.bookQuantity);
-  const rawActual = toStocktakeQty(row.actualQuantity);
+  const band = String(row.selectedBandKind ?? '');
+  const book = toStocktakeQty(row.bookQuantity, band);
+  const rawActual = toStocktakeQty(row.actualQuantity, band);
   const bookOk = Number.isFinite(book);
   const actualOk = Number.isFinite(rawActual);
   let clamped = false;
@@ -423,7 +485,8 @@ function recalcStocktakeLineFromActual(row: StocktakePreviewRow): boolean {
       row.actualQuantity = actual;
       clamped = true;
     }
-    row.profitLossQuantity = Number(decimalSub(actual, book, 0));
+    // 保留最小单位小数（如克），禁止 scale=0 抹成整数
+    row.profitLossQuantity = Number(decimalSub(actual, book, 6));
   } else {
     row.profitLossQuantity = 0;
   }
@@ -431,10 +494,11 @@ function recalcStocktakeLineFromActual(row: StocktakePreviewRow): boolean {
   return clamped;
 }
 
-/** 编辑盈亏：实盘 = 当前库存 + 盈亏；盘亏超过当前库存时钳制盈亏为 −当前库存。返回是否发生钳制。 */
+/** 编辑盈亏：实盘 = 盘时库存 + 盈亏；盘亏超过盘时库存时钳制盈亏为 −盘时库存。返回是否发生钳制。 */
 function recalcStocktakeLineFromProfitLoss(row: StocktakePreviewRow): boolean {
-  const book = toStocktakeQty(row.bookQuantity);
-  const rawPl = toStocktakeQty(row.profitLossQuantity);
+  const band = String(row.selectedBandKind ?? '');
+  const book = toStocktakeQty(row.bookQuantity, band);
+  const rawPl = toStocktakeQty(row.profitLossQuantity, band);
   const bookOk = Number.isFinite(book);
   const plOk = Number.isFinite(rawPl);
   let clamped = false;
@@ -445,7 +509,7 @@ function recalcStocktakeLineFromProfitLoss(row: StocktakePreviewRow): boolean {
       row.profitLossQuantity = pl;
       clamped = true;
     }
-    row.actualQuantity = Number(decimalAdd(book, pl, 0));
+    row.actualQuantity = Number(decimalAdd(book, pl, 6));
   }
   refreshStocktakeLineAmounts(row);
   return clamped;
@@ -458,7 +522,7 @@ function stocktakeRowIndex(row: StocktakePreviewRow): number {
 }
 
 function warnStocktakeQtyClamped(rowIndex: number): void {
-  ElMessage.warning(`第 ${rowIndex + 1} 行盘亏不能超过当前库存`);
+  ElMessage.warning(`第 ${rowIndex + 1} 行盘亏不能超过盘时库存`);
 }
 
 /** 实盘数量变更（常驻表单无 editClosed，须即时钳制并刷新输入框）。 */
@@ -470,7 +534,7 @@ async function applyStocktakeActualQtyChange(row: StocktakePreviewRow): Promise<
   }
 }
 
-/** 盈亏数量变更：盘亏超过当前库存时钳制为 −当前库存并刷新展示。 */
+/** 盈亏数量变更：盘亏超过盘时库存时钳制为 −盘时库存并刷新展示。 */
 async function applyStocktakePlQtyChange(row: StocktakePreviewRow): Promise<void> {
   const clamped = recalcStocktakeLineFromProfitLoss(row);
   if (clamped) {
@@ -479,16 +543,19 @@ async function applyStocktakePlQtyChange(row: StocktakePreviewRow): Promise<void
   }
 }
 
-/** 选品回填当前库存：与下拉「库存数量」列同源（stockAvailableQty），避免 availableQuantity 缺失时赋 0。 */
-function resolveStocktakeBookQtyFromPick(pick: Record<string, unknown>): number {
+/**
+ * 选品回填盘时库存：与下拉「库存数量」同源（不满整包装已是最小单位量）。
+ * 保存后详情改由实盘−盈亏反推冻结。
+ */
+function resolveStocktakeBookQtyFromPick(pick: Record<string, unknown>, bandKind: string): number {
   if (
     Object.prototype.hasOwnProperty.call(pick, 'stockAvailableQty') &&
     pick.stockAvailableQty !== undefined &&
     pick.stockAvailableQty !== null
   ) {
-    return toStocktakeQty(inventoryPickNumberField(pick, 'stockAvailableQty'));
+    return toStocktakeQty(inventoryPickNumberField(pick, 'stockAvailableQty'), bandKind);
   }
-  return toStocktakeQty(inventoryPickAvailableQtyAsStockDisplay(pick));
+  return toStocktakeQty(inventoryPickAvailableQtyAsStockDisplay(pick), bandKind);
 }
 
 function syncRowFromStocktakePick(pick: Record<string, unknown>, row: StocktakePreviewRow) {
@@ -510,30 +577,44 @@ function syncRowFromStocktakePick(pick: Record<string, unknown>, row: StocktakeP
   row.lotNumber = inventoryPickStringField(pick, 'lotNumber');
   applyInventoryRowCategoryCode(row as unknown as Record<string, unknown>, pick);
 
-  const bookQty = resolveStocktakeBookQtyFromPick(pick);
-  row.bookQuantity = bookQty;
-  row.actualQuantity = bookQty;
-
   const bands = normalizeInboundProductUnitBands(pick.unitBands);
   row.unitBands = bands.length > 0 ? bands : undefined;
+  const packagePurchase = (() => {
+    const a = inventoryPickNumberField(pick, 'purchaseUnitPrice');
+    if (Number.isFinite(a)) return a;
+    const b = inventoryPickNumberField(pick, 'purchasePrice');
+    return Number.isFinite(b) ? b : undefined;
+  })();
+  // 单位与数量同源：不满整包装时默认最小单位（如 6 支），禁止先按盒再四舍五入
+  const opQtyUnit =
+    bands.length > 0
+      ? inventoryPickAvailableQtyUnitForOp(pick)
+      : resolveWarehouseOpQtyUnitFromSplit(
+          inventoryPickNumberField(pick, 'availableQuantity'),
+          bands,
+          pick.packageUnitRatio ?? pick.stockUnitRatio,
+        );
+  const kind =
+    bands.length > 0
+      ? opQtyUnit.bandKind || warehouseNonInboundDefaultBandKind(bands)
+      : 'LEGACY';
+  const bookQty = resolveStocktakeBookQtyFromPick(pick, kind);
+  row.bookQuantity = bookQty;
+  row.actualQuantity = bookQty;
   if (bands.length > 0) {
-    const kind = warehouseNonInboundDefaultBandKind(bands);
     row.selectedBandKind = kind;
     row.unitList = inboundUnitBandSelectOptions(bands);
     row.__prevBandKind = kind;
-    applyWarehouseNonInboundBandKindToRow(
-      row,
-      kind,
-      inventoryPickNumberField(pick, 'purchaseUnitPrice'),
-    );
+    applyWarehouseNonInboundBandKindToRow(row, kind, packagePurchase);
   } else {
     row.selectedBandKind = 'LEGACY';
     row.unitList = [{ value: 'LEGACY', label: '单位' }];
     row.__prevBandKind = 'LEGACY';
     row.unitCode = '';
-    row.price = inventoryPickNumberField(pick, 'purchaseUnitPrice');
+    row.price = packagePurchase;
   }
   recalcStocktakeLineFromActual(row);
+  applyProductPickToInvDocLineLocationStores(pick, row, { defaultPurposeFromPick: false });
 }
 
 function createEmptyStocktakeRow(): StocktakePreviewRow {
@@ -559,6 +640,24 @@ function createEmptyStocktakeRow(): StocktakePreviewRow {
     profitLossAmount: '',
     remark: '',
   };
+}
+
+/**
+ * 详情行盘时库存：优先后端 bookQuantity；否则按实盘 − 盈亏反推（与落库冻结口径一致）。
+ *
+ * @param ln 详情明细行
+ */
+function resolveStocktakeBookQtyFromDetailLine(ln: {
+  bookQuantity?: number;
+  actualQuantity?: number;
+  profitLossQuantity?: number;
+}): number {
+  if (ln.bookQuantity !== undefined && ln.bookQuantity !== null && Number.isFinite(Number(ln.bookQuantity))) {
+    return toStocktakeQty(ln.bookQuantity);
+  }
+  return toStocktakeQty(
+    Number(decimalSub(toStocktakeQty(ln.actualQuantity), toStocktakeQty(ln.profitLossQuantity), 6)),
+  );
 }
 
 function mapDetailLineToGrid(
@@ -606,7 +705,7 @@ function mapDetailLineToGrid(
     manufacturer: String(ln.manufacturer ?? ''),
     lotNumber: String(ln.lotNumber ?? '').trim(),
     traceNo: String(ln.traceNo ?? '').trim(),
-    bookQuantity: toStocktakeQty(ln.bookQuantity),
+    bookQuantity: 0,
     actualQuantity: toStocktakeQty(ln.actualQuantity),
     profitLossQuantity: toStocktakeQty(ln.profitLossQuantity),
     unitCode: unitCodeStr,
@@ -621,6 +720,8 @@ function mapDetailLineToGrid(
     remark: String(ln.remake ?? ''),
     _occurrenceTime: ln.occurrenceTime,
   };
+  // 盘时库存：优先用详情 bookQuantity；缺省时按实盘−盈亏冻结反推，避免回看成实时库存
+  base.bookQuantity = resolveStocktakeBookQtyFromDetailLine(ln);
 
   if (bands.length > 0) {
     base.unitBands = bands;
@@ -630,17 +731,37 @@ function mapDetailLineToGrid(
         persistedItemQuantity: Number(splitQty ?? 0),
         persistedUnitCode: unitCodeStr,
       });
-    const actualLoaded = hydrateQty(ln.actualQuantity);
-    base.actualQuantity = toStocktakeQty(actualLoaded.displayQty);
+    let actualLoaded = hydrateQty(ln.actualQuantity);
+    // 详情回显若操作单位数量非整，改按最小单位展示（与选品口径一致）
+    if (
+      !isWholeWarehouseOpDisplayQty(actualLoaded.displayQty) &&
+      actualLoaded.bandKind !== 'SPLIT' &&
+      findInboundUnitBandByKind(bands, 'SPLIT')
+    ) {
+      actualLoaded = {
+        bandKind: 'SPLIT',
+        displayQty: Number(ln.actualQuantity ?? 0),
+        unitCode: String(findInboundUnitBandByKind(bands, 'SPLIT')?.unitCode ?? '').trim(),
+      };
+    }
+    base.actualQuantity = toStocktakeQty(actualLoaded.displayQty, actualLoaded.bandKind);
     base.selectedBandKind = actualLoaded.bandKind;
     base.unitCode = actualLoaded.unitCode;
     base.__prevBandKind = actualLoaded.bandKind;
 
-    const bookLoaded = hydrateQty(ln.bookQuantity);
-    base.bookQuantity = toStocktakeQty(bookLoaded.displayQty);
+    const bookLoaded = hydrateQty(base.bookQuantity);
+    if (actualLoaded.bandKind === 'SPLIT') {
+      base.bookQuantity = toStocktakeQty(Number(base.bookQuantity ?? 0), 'SPLIT');
+    } else {
+      base.bookQuantity = toStocktakeQty(bookLoaded.displayQty, bookLoaded.bandKind);
+    }
 
     const plLoaded = hydrateQty(ln.profitLossQuantity);
-    base.profitLossQuantity = toStocktakeQty(plLoaded.displayQty);
+    if (actualLoaded.bandKind === 'SPLIT') {
+      base.profitLossQuantity = toStocktakeQty(Number(ln.profitLossQuantity ?? 0), 'SPLIT');
+    } else {
+      base.profitLossQuantity = toStocktakeQty(plLoaded.displayQty, plLoaded.bandKind);
+    }
 
     base.unitList = inboundUnitBandSelectOptions(bands);
     applyWarehouseNonInboundBandKindToRow(base, actualLoaded.bandKind, ln.price);
@@ -654,6 +775,12 @@ function mapDetailLineToGrid(
     productCatalog: catalog ?? undefined,
     categoryCode: catalog?.categoryCode,
   });
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    base,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
   return base;
 }
 
@@ -687,7 +814,8 @@ function handleStocktakeProductPick(row: StocktakePreviewRow) {
   });
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+function buildStocktakeColumns(): VxeGridPropTypes.Column[] {
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -736,7 +864,7 @@ const columns: VxeGridPropTypes.Column[] = [
   },
   {
     field: '_bookQtyUnit',
-    title: '当前库存',
+    title: '盘时库存',
     width: 158,
     align: 'center',
     headerAlign: 'center',
@@ -829,6 +957,13 @@ const columns: VxeGridPropTypes.Column[] = [
       },
     },
   },
+  ...buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: computed(() => false),
+    mode: 'source-readonly-only',
+  }),
   {
     field: 'remark',
     title: '备注',
@@ -848,6 +983,14 @@ const columns: VxeGridPropTypes.Column[] = [
     width: 88,
   },
 ];
+}
+
+/** 按当前货位显隐重装盘点明细列（禁止用初始化静态列回写网格）。 */
+function reloadStocktakeStoreColumns(): void {
+  const next = buildStocktakeColumns();
+  gridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
+}
 
 const gridOptions: VxeGridProps<StocktakePreviewRow> = reactive({
   autoResize: true,
@@ -867,8 +1010,12 @@ const gridOptions: VxeGridProps<StocktakePreviewRow> = reactive({
     autoClear: false,
     beforeEditMethod: () => documentEditable.value,
   },
-  columns,
+  columns: buildStocktakeColumns(),
   pagerConfig: { enabled: false },
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  reloadStocktakeStoreColumns();
 });
 
 const STOCKTAKE_EDITABLE_COLUMN_FIELDS = new Set([
@@ -917,7 +1064,7 @@ const [Grid, gridApi] = useVbenVxeGrid<StocktakePreviewRow>({
   gridClass: '!p-0',
 });
 bindInvDocCompactColumns({
-  baseColumns: columns,
+  getBaseColumns: () => buildStocktakeColumns(),
   gridOptions,
   getGrid: () =>
     gridApi?.grid as { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void } | null | undefined,
@@ -1015,6 +1162,7 @@ function resetDetailForCreate() {
   void nextTick(() => {
     gridApi?.grid?.loadData([]);
     patchStocktakeGridEditConfig();
+    bumpLinesAmountRevision();
   });
 }
 
@@ -1037,7 +1185,11 @@ async function loadDetail(busNo: string, loadGen?: number) {
     }
     headerBusNo.value = data.busNo;
     detailStatusEnum.value = normalizeStocktakeStatusSort(data.statusEnum);
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    // 统一成字符串，避免详情 number / 下拉 string 抖动触发货位列重探测闪藏
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    // 先等货位探测完成再组列，避免保存/提审回灌时 hasActive 仍为 false 把「货位」列藏死
+    await reloadStoreOptionsForWarehouse(purposeLocationId.value, 'source');
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     pinnedPractitionerOptions.value = [];
     const detailPractitionerId = data.practitionerId ?? data.applicantId;
     const detailPractitionerLabel =
@@ -1049,22 +1201,30 @@ async function loadDetail(busNo: string, loadGen?: number) {
     );
 
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    // 详情回显：单价/实盘金额/盈亏金额以后端 SupplyRequest 落库为准，不在 load 时重算
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchStocktakeGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    // 盘点库房已启用货位：强制显列，禁止探测竞态/compact 回写藏列
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    reloadStocktakeStoreColumns();
+    gridApi?.grid?.loadData(gridRows);
+    patchStocktakeGridEditConfig();
+    // 落库金额回填后刷新页脚实盘/盈亏合计
+    bumpLinesAmountRevision();
   } catch {
     if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     void nextTick(() => {
       if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
       gridApi?.grid?.loadData([]);
       patchStocktakeGridEditConfig();
+      bumpLinesAmountRevision();
     });
   }
 }
 
+/**
+ * 组装盘点保存明细：数量按计量带换算为拆零（SPLIT）落库；
+ * {@code unitCode} 写操作单位（录入/展示单位），详情按该码把拆零量换回操作单位回显。
+ */
 function buildLinesPayload(
   rows: StocktakePreviewRow[],
 ): StocktakeLineDto[] | PharmacyStocktakeLineDto[] | DeptStocktakeLineDto[] {
@@ -1073,18 +1233,26 @@ function buildLinesPayload(
     recalcStocktakeLineFromActual(r);
     const displayActual = toStocktakeQty(r.actualQuantity);
     const displayPl = toStocktakeQty(r.profitLossQuantity);
+    const bands = r.unitBands ?? [];
     const persistedActual = persistDisplayQtyAsSplitForBands({
-      bands: r.unitBands ?? [],
+      bands,
       displayQty: displayActual,
       legacyUnitCode: r.unitCode,
       selectedBandKind: r.selectedBandKind,
     });
     const persistedPl = persistDisplayQtyAsSplitForBands({
-      bands: r.unitBands ?? [],
+      bands,
       displayQty: displayPl,
       legacyUnitCode: r.unitCode,
       selectedBandKind: r.selectedBandKind,
     });
+    // 操作单位：与进货/出库一致，禁止把 SPLIT 单位码写入 unit_code
+    const operationUnitCode =
+      resolveInboundLinePersistUnitCodeForBands({
+        bands,
+        legacyUnitCode: r.unitCode,
+        selectedBandKind: r.selectedBandKind,
+      }) || String(r.unitCode ?? '').trim();
     const actual = persistedActual.itemQuantity;
     const pl = persistedPl.itemQuantity;
     const actualAmt = Number(r.actualAmount);
@@ -1096,13 +1264,14 @@ function buildLinesPayload(
       actualQuantity: Number.isFinite(actual) ? actual : undefined,
       actualAmount: Number.isFinite(actualAmt) ? actualAmt : undefined,
       profitLossAmount: Number.isFinite(plAmt) ? plAmt : undefined,
-      unitCode: String(persistedActual.unitCode ?? r.unitCode ?? '').trim() || undefined,
+      unitCode: operationUnitCode || undefined,
       lotNumber: String(r.lotNumber ?? '').trim() || undefined,
       traceNo: String(r.traceNo ?? '').trim(),
       inventoryItemId: r.inventoryItemId,
       price: Number.isFinite(Number(r.price)) ? Number(r.price) : undefined,
       remake: String(r.remark ?? '').trim() || undefined,
       occurrenceTime: r._occurrenceTime?.trim() || now,
+      ...packInvDocLineLocationStoresForApi(r, { mirrorSourceToPurpose: true }),
     };
   });
 }
@@ -1488,7 +1657,8 @@ async function handlePrint(payload?: { preview?: boolean }) {
 
 async function addItem() {
   if (!documentEditable.value) return;
-  if (!(await validateInventoryHeadFormFields(headFormRef.value, 'purposeLocationId'))) {
+  const headFields = ['purposeLocationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return;
   }
   const $grid = gridApi?.grid;
@@ -1500,6 +1670,7 @@ async function addItem() {
     await $grid.scrollToRow(row);
     await stocktakeGridEdit.enterRowFormMode(row as StocktakePreviewRow, 'medicinePick');
   }
+  bumpLinesAmountRevision();
 }
 
 async function deleteItem(row: 'select' | StocktakePreviewRow) {
@@ -1513,6 +1684,7 @@ async function deleteItem(row: 'select' | StocktakePreviewRow) {
   if (batchMode.value) {
     flushCurrentBatchPageToCache();
   }
+  bumpLinesAmountRevision();
 }
 
 const BATCH_PAGE_SIZE = 10;
@@ -1551,6 +1723,64 @@ function flushCurrentBatchPageToCache() {
   batchPageCache.value.set(pageNo, cloneStocktakeRows(collectGridRows()));
 }
 
+/**
+ * 页脚合计用行集：普通模式取当前网格；批量分页合并当前页网格与其它页缓存（未访问页暂不计）。
+ */
+function collectRowsForAmountSummarySync(): StocktakePreviewRow[] {
+  if (!batchMode.value) {
+    return collectGridRows();
+  }
+  // 以缓存为底，当前页以网格实况覆盖，避免页脚落后于未 flush 的编辑
+  const pageMap = new Map(batchPageCache.value);
+  pageMap.set(batchPageNo.value, cloneStocktakeRows(collectGridRows()));
+  const merged: StocktakePreviewRow[] = [];
+  for (const rows of pageMap.values()) {
+    merged.push(...rows);
+  }
+  return merged;
+}
+
+/**
+ * 明细实盘/盈亏金额合计（页脚展示；编辑态随行金额即时刷新）。
+ */
+const documentAmountSummaryItems = computed(() => {
+  void linesAmountRevision.value;
+  void batchMode.value;
+  void batchPageNo.value;
+  const actualAmounts: Array<number | string> = [];
+  const profitLossAmounts: Array<number | string> = [];
+  // 仅汇总已选品明细的行金额
+  for (const row of collectRowsForAmountSummarySync()) {
+    if (!isPresentItemId(row.itemId)) continue;
+    const actualRaw = String(row.actualAmount ?? '').trim();
+    if (actualRaw) {
+      actualAmounts.push(actualRaw);
+    }
+    const plRaw = String(row.profitLossAmount ?? '').trim();
+    if (plRaw) {
+      profitLossAmounts.push(plRaw);
+    }
+  }
+  if (actualAmounts.length === 0 && profitLossAmounts.length === 0) {
+    return [];
+  }
+  return [
+    { label: '实盘总金额', value: formatPurchaseMoneyDisplay(sumMoneyThenSettle(actualAmounts)) },
+    {
+      label: '盈亏总金额',
+      value: formatPurchaseMoneyDisplay(sumMoneyThenSettle(profitLossAmounts)),
+    },
+  ];
+});
+
+/** 页脚合计：财务审批深链优先；否则展示当前明细实盘/盈亏合计 */
+const amountSummaryBarItems = computed(() => {
+  if (showFinanceApprovalSummary.value) {
+    return financeApprovalSummaryItems.value;
+  }
+  return documentAmountSummaryItems.value;
+});
+
 /** 选品接口按 variant 分流 */
 async function fetchStocktakePickPage(pageNo: number, pageSize: number) {
   const purposeLocationId = productPickGateLocationId.value;
@@ -1586,6 +1816,7 @@ async function loadBatchPage(pageNo: number) {
     batchPageNo.value = pageNo;
     gridApi?.grid?.loadData(cloneStocktakeRows(cached));
     await enterBatchPageEditMode();
+    bumpLinesAmountRevision();
     return;
   }
   batchLoading.value = true;
@@ -1599,8 +1830,10 @@ async function loadBatchPage(pageNo: number) {
     batchPageNo.value = pageNo;
     gridApi?.grid?.loadData(rows);
     await enterBatchPageEditMode();
+    bumpLinesAmountRevision();
   } catch {
     gridApi?.grid?.loadData([]);
+    bumpLinesAmountRevision();
   } finally {
     batchLoading.value = false;
   }
@@ -1662,7 +1895,8 @@ async function collectAllBatchModeRows(): Promise<StocktakePreviewRow[]> {
 /** 开始批量盘点：按选品列表分页载入操作明细 */
 async function startBatchStocktake() {
   if (!documentEditable.value) return;
-  if (!(await validateInventoryHeadFormFields(headFormRef.value, 'purposeLocationId'))) {
+  const headFields = ['purposeLocationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return;
   }
   const productTableName = String(headItemTableType.value ?? '').trim();
@@ -1872,15 +2106,23 @@ watch(
         @mousedown="stocktakeGridEdit.onSurfaceMouseDown"
       >
         <div :class="INV_DOC_HEAD_SECTION_CLASS">
-          <SectionTitle :title="headSectionTitle" />
-          <div class="mt-1 flex flex-wrap items-center gap-2">
-            <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-            <span class="text-sm" style="color: var(--el-text-color-primary)">{{
-              headerStatusText
-            }}</span>
-            <span v-if="headerBusNo" class="text-xs" style="color: var(--el-text-color-secondary)">
-              单号 {{ headerBusNo }}
-            </span>
+          <div class="inv-doc-head-meta">
+            <SectionTitle :title="headSectionTitle" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText
+                }}</span>
+                <span
+                  v-if="headerBusNo"
+                  class="text-xs"
+                  style="color: var(--el-text-color-secondary)"
+                >
+                  单号 {{ headerBusNo }}
+                </span>
+              </div>
+            </div>
           </div>
           <ElForm
             ref="headFormRef"
@@ -1949,7 +2191,7 @@ watch(
 
         <div
           ref="stocktakeGridKeyboardRef"
-          class="stocktake-main-pane__grid-wrap mt-2 flex min-h-0 min-w-0 flex-1 flex-col"
+          class="stocktake-main-pane__grid-wrap flex min-h-0 min-w-0 flex-1 flex-col"
           @keydown.capture="stocktakeGridEdit.onGridKeydown"
         >
           <Grid class="min-h-0 flex-1">
@@ -1994,8 +2236,8 @@ watch(
         </div>
       </div>
       <InvDocAmountSummaryBar
-        v-if="showFinanceApprovalSummary"
-        :items="financeApprovalSummaryItems"
+        v-if="amountSummaryBarItems.length > 0"
+        :items="amountSummaryBarItems"
       />
     </InvMainShell>
   </div>

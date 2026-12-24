@@ -8,10 +8,12 @@ import type { TagProps } from 'element-plus';
 
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
+import { formatDateTime } from '@zxplat/utils';
 import {
   ElAlert,
   ElButton,
   ElEmpty,
+  ElInput,
   ElMessage,
   ElOption,
   ElSelect,
@@ -19,6 +21,7 @@ import {
   ElTableColumn,
   ElTag,
 } from 'element-plus';
+import { match as matchPinyin } from 'pinyin-pro';
 
 import SectionTitle from '#/components/layouts/section-title.vue';
 import SupplyItemCard from '#/components/outpatient/supply-item-card.vue';
@@ -39,6 +42,7 @@ import {
 } from '#/utils/print/nurse-station-print-targets';
 import { printSpecimenBarcode } from '#/utils/print/print-nurse-station';
 import { buildServiceApplyFormExtensionText } from '#/utils/service-apply-display';
+import { isServiceApplyFormPrescriptionNo } from '#/utils/service-apply-form-group-display';
 
 import {
   collectDefaultSelectedServiceLines,
@@ -74,6 +78,9 @@ const props = withDefaults(defineProps<Props>(), {
 
 /** 项目类型筛（CT/DR，按执行科室区分）：空=全部 */
 const projectTypeFilterOrgId = ref('');
+
+/** 项目名称筛（汉字/拼音）：空=全部；仅筛诊疗列表 */
+const itemNameKeyword = ref('');
 
 /** 是否展示项目类型筛（共看组，如 CT/DR） */
 const showProjectTypeFilter = computed(
@@ -130,8 +137,8 @@ function isLabLine(row: MedicalTechExecutionLineDto): boolean {
   if (String(row.serviceCategoryCode ?? '').trim() !== SERVICE_CATEGORY_PROOF) {
     return false;
   }
-  // 采血费只计费，操作列不展示采血贴
-  if (isBloodCollectionFeePrintItem(row.itemName)) {
+  // 采血费只计费，操作列不展示采血贴（itemCode=目录 bus_no）
+  if (isBloodCollectionFeePrintItem(row.itemCode)) {
     return false;
   }
   return true;
@@ -150,17 +157,49 @@ function labMergeId(row: MedicalTechExecutionLineDto): string {
 }
 
 /**
- * 按项目类型（执行科室 orgId）筛诊疗行后再合管聚类。
+ * 项目名是否匹配关键字（汉字子串或拼音/首字母；空关键字视为命中）。
+ *
+ * @param itemName 项目名称
+ * @param keyword 筛选关键字
+ */
+function matchesItemNameKeyword(
+  itemName: null | string | undefined,
+  keyword: string,
+): boolean {
+  const kw = keyword.trim();
+  // 空关键字 → 不过滤
+  if (!kw) {
+    return true;
+  }
+  const name = String(itemName ?? '').trim();
+  // 无名称时关键字非空 → 不命中
+  if (!name) {
+    return false;
+  }
+  // 汉字/原文子串（大小写不敏感）
+  if (name.toLowerCase().includes(kw.toLowerCase())) {
+    return true;
+  }
+  // 拼音全拼或首字母命中（pinyin-pro match）
+  const pinyinHit = matchPinyin(name, kw, { continuous: false });
+  return pinyinHit !== null;
+}
+
+/**
+ * 按项目类型（执行科室 orgId）+ 项目名关键字筛诊疗行后再合管聚类。
  * 空筛=全部；只筛项目列表，不筛患者队列。
  */
 const filteredServiceLines = computed(() => {
   const rows = props.serviceLines ?? [];
   const filterId = projectTypeFilterOrgId.value.trim();
-  // 未选项目类型 → 全量
-  if (!filterId) {
-    return rows;
-  }
-  return rows.filter((row) => preserveApiIdForRequest(row.executingOrgId) === filterId);
+  const nameKw = itemNameKeyword.value.trim();
+  return rows.filter((row) => {
+    // 共看项目类型：未选则放行
+    if (filterId && preserveApiIdForRequest(row.executingOrgId) !== filterId) {
+      return false;
+    }
+    return matchesItemNameKeyword(row.itemName, nameKw);
+  });
 });
 
 /** 诊疗表展示序：检验合管行收到首行后面，便于操作列合并 */
@@ -184,6 +223,20 @@ watch(
     }
   },
 );
+
+/**
+ * 编号列：有 AR 申请单显示申请单号，否则显示 ServiceRequest.busNo。
+ */
+function resolveServiceLineDisplayNo(row: MedicalTechExecutionLineDto): string {
+  if (isServiceApplyFormPrescriptionNo(row.prescriptionNo)) {
+    return String(row.prescriptionNo).trim();
+  }
+  const busNo = String(row.busNo ?? '').trim();
+  if (busNo) {
+    return busNo;
+  }
+  return '—';
+}
 
 /** 项目副行：部位/样本 + 备注（与医生站/护士站申请单 extension 同口径） */
 function resolveServiceLineExtension(row: MedicalTechExecutionLineDto): string {
@@ -242,6 +295,7 @@ async function onPrintLabRow(row: MedicalTechExecutionLineDto) {
           ? String(item.plannedExecutionCount)
           : undefined,
       priorityEnum: String(item.priorityEnum ?? '').trim() || undefined,
+      tubeColorText: String(item.tubeColorText ?? '').trim() || undefined,
     })),
   );
   if (targets.length === 0) {
@@ -266,6 +320,7 @@ async function onPrintLabRow(row: MedicalTechExecutionLineDto) {
       itemName: target.itemName,
       labelCount: target.labelCount,
       priorityEnum: target.priorityEnum,
+      tubeColorText: target.tubeColorText,
       memberServiceRequestIds: target.memberServiceRequestIds,
     })),
   });
@@ -365,6 +420,59 @@ function formatChargeAmount(row: MedicalTechExecutionLineDto): string {
   return formatMoneyDisplay(row.chargeAmount);
 }
 
+/**
+ * 解析数量数值；空/非数返回 null。
+ *
+ * @param raw 后端数量
+ */
+function parseQuantityNumber(raw: null | number | string | undefined): null | number {
+  if (raw === null || raw === undefined || raw === '') {
+    return null;
+  }
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(n)) {
+    return null;
+  }
+  return n;
+}
+
+/**
+ * 数量列只显示总数+单位：临嘱开立总数；长嘱账单反查总数（如 7 次）。
+ *
+ * @param row 诊疗执行行
+ */
+function formatQuantityWithUnit(row: MedicalTechExecutionLineDto): string {
+  const single = parseQuantityNumber(row.quantity);
+  const totalRaw = parseQuantityNumber(row.totalQuantity);
+  let total = totalRaw;
+  // 后端未下发总数 → 回落单次，避免空白
+  if (total === null) {
+    total = single;
+  }
+  // 总数与单次皆空 → —
+  if (total === null) {
+    return '—';
+  }
+  const unit = String(row.unitName ?? '').trim();
+  if (!unit) {
+    return String(total);
+  }
+  return `${total} ${unit}`;
+}
+
+/**
+ * 最近执行时间展示；未执行显示 —。
+ *
+ * @param row 诊疗执行行
+ */
+function formatLastExecutedTime(row: MedicalTechExecutionLineDto): string {
+  const raw = row.lastExecutedTime;
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return '—';
+  }
+  return formatDateTime(raw) || '—';
+}
+
 onMounted(() => {
   props.registerClearTableSelection?.(clearTableSelection);
   void selectDefaultRowsByStatus();
@@ -374,9 +482,9 @@ onBeforeUnmount(() => {
   props.registerClearTableSelection?.(null);
 });
 
-// 执行单行刷新或项目类型筛变更后按状态默认勾选
+// 执行单行刷新或项目类型/名称筛变更后按状态默认勾选
 watch(
-  [() => props.serviceLines, projectTypeFilterOrgId],
+  [() => props.serviceLines, projectTypeFilterOrgId, itemNameKeyword],
   () => {
     void selectDefaultRowsByStatus();
   },
@@ -399,26 +507,36 @@ watch(
       <div class="shrink-0 whitespace-nowrap">
         <SectionTitle title="诊疗项目" />
       </div>
-      <div v-if="showProjectTypeFilter" class="w-[120px] shrink-0">
-        <ElSelect
-          v-model="projectTypeFilterOrgId"
-          clearable
-          placeholder="项目类型"
-          class="w-full"
-        >
-          <ElOption label="全部" value="" />
-          <ElOption
-            v-for="opt in sharedExecutingOrgFilterOptions"
-            :key="opt.organizationId"
-            :label="
-              resolveProjectTypeLabel(
-                opt.organizationName,
-                preserveApiIdForRequest(opt.organizationId) || '',
-              )
-            "
-            :value="preserveApiIdForRequest(opt.organizationId) || ''"
+      <div class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+        <div class="w-[180px] shrink-0">
+          <ElInput
+            v-model="itemNameKeyword"
+            clearable
+            placeholder="项目名/拼音"
+            class="w-full"
           />
-        </ElSelect>
+        </div>
+        <div v-if="showProjectTypeFilter" class="w-[120px] shrink-0">
+          <ElSelect
+            v-model="projectTypeFilterOrgId"
+            clearable
+            placeholder="项目类型"
+            class="w-full"
+          >
+            <ElOption label="全部" value="" />
+            <ElOption
+              v-for="opt in sharedExecutingOrgFilterOptions"
+              :key="opt.organizationId"
+              :label="
+                resolveProjectTypeLabel(
+                  opt.organizationName,
+                  preserveApiIdForRequest(opt.organizationId) || '',
+                )
+              "
+              :value="preserveApiIdForRequest(opt.organizationId) || ''"
+            />
+          </ElSelect>
+        </div>
       </div>
     </div>
     <div
@@ -442,6 +560,16 @@ watch(
           align="center"
           :selectable="serviceRowSelectable"
         />
+        <ElTableColumn
+          align="center"
+          label="编号"
+          min-width="140"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ resolveServiceLineDisplayNo(row) }}
+          </template>
+        </ElTableColumn>
         <ElTableColumn label="项目" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">
             <div class="leading-5">
@@ -477,34 +605,50 @@ watch(
             {{ row.requestingOrgName?.trim() || '—' }}
           </template>
         </ElTableColumn>
-        <ElTableColumn align="center" label="数量" prop="quantity" min-width="88" />
-        <ElTableColumn
-          align="center"
-          label="单位"
-          prop="unitName"
-          min-width="88"
-          show-overflow-tooltip
-        />
-        <ElTableColumn align="right" label="单价" min-width="100">
+        <ElTableColumn align="center" label="数量" min-width="120" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ formatQuantityWithUnit(row) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn align="right" label="单价" min-width="88">
           <template #default="{ row }">
             {{ formatUnitPrice(row) }}
           </template>
         </ElTableColumn>
-        <ElTableColumn align="right" label="总价" min-width="100">
+        <ElTableColumn align="right" label="总价" min-width="88">
           <template #default="{ row }">
             {{ formatChargeAmount(row) }}
           </template>
         </ElTableColumn>
-        <ElTableColumn align="center" label="已执行/计划" min-width="120">
+        <ElTableColumn align="center" label="已执行/计划" min-width="100">
           <template #default="{ row }">
             {{ formatExecutionCountPair(row) }}
           </template>
         </ElTableColumn>
-        <ElTableColumn align="center" label="收费状态" min-width="120">
+        <ElTableColumn
+          align="center"
+          label="执行人"
+          min-width="88"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ row.lastPerformerName?.trim() || '—' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          align="center"
+          label="执行时间"
+          min-width="148"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ formatLastExecutedTime(row) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn align="center" label="收费状态" min-width="110">
           <template #default="{ row }">
             <ElTag
               v-if="row.chargeStatusEnumText"
-              size="small"
               effect="light"
               :type="resolveChargeStatusTagType(row)"
             >
@@ -519,7 +663,6 @@ watch(
               v-if="showLabPrintButton(row, $index)"
               type="primary"
               link
-              size="small"
               @click="onPrintLabRow(row)"
             >
               采血贴

@@ -14,10 +14,41 @@ export function roundMedicationDoseDisplayQty(n: number): number {
   return Math.round(n * 1_000) / 1_000;
 }
 
-/** 最小单位（拆零）换算结果：保留 2 位小数。 */
+/**
+ * 最小单位（拆零）换算/落库：最高 6 位（与计量 dose、库列 numeric(18,6) 同族）。
+ * 常规用量在 2 位内时结果与旧两位四舍五入一致；仅亚厘级（如 1IU→0.0025 支）才用满更高位。
+ */
 export function roundMedicationSplitQty(n: number): number {
-  if (!Number.isFinite(n)) return 0;
-  return Math.round(n * 100) / 100;
+  return roundMedicationQty(n);
+}
+
+/**
+ * 拆零输入框 precision：默认 2（与旧版观感一致）；
+ * 仅当有效小数超过 2 位时抬到 3～6，避免边际剂量被输入框抹成 0，又不影响普通「1.00 片」。
+ *
+ * @param n 当前拆零数量；空/非法时按 2
+ * @returns Element Plus ElInputNumber 的 precision
+ */
+export function resolveMedicationSplitQtyInputPrecision(
+  n: number | null | undefined,
+): number {
+  if (n === null || n === undefined || !Number.isFinite(n)) {
+    return 2;
+  }
+  const at6 = roundMedicationSplitQty(n);
+  const at2 = Math.round(at6 * 100) / 100;
+  // 两位内可精确表达：保持旧版两位输入框
+  if (Math.abs(at6 - at2) < 1e-12) {
+    return 2;
+  }
+  for (let p = 3; p <= 6; p += 1) {
+    const factor = 10 ** p;
+    const atP = Math.round(at6 * factor) / factor;
+    if (Math.abs(at6 - atP) < 1e-12) {
+      return p;
+    }
+  }
+  return 6;
 }
 
 function bandKindKeyOf(b: DoctorStationMedicationUnitBandDto): string {

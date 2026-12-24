@@ -13,6 +13,11 @@ export interface RefundableChargeLineItemDto {
   refundStatusText: string;
   itemDisplayName?: string;
   quantity?: null | number | string;
+  /**
+   * 申请拟退量（数量半退落库）；仅退款中行可能有值。
+   * 空=整行拟退；有值且小于原量=数量半退。供撤销态只读回显。
+   */
+  requestedRefundQuantity?: null | number | string;
   /** 数量单位展示（如克/盒） */
   quantityUnit?: null | string;
   lineTotalAmount?: null | number | string;
@@ -37,11 +42,17 @@ export interface VerifyConsumableExecutionBeforeRefundResponse {
   rejectReasonCode?: string;
 }
 
-/** 提交单行：支付锚点 + 收费行锚点 + 本单退费 */
+/** 提交单行：支付锚点 + 收费行锚点 + 本单退费；数量半退可带拟退量 */
 export interface RefundApplicationLineItemDto {
   paymentId: string;
   chargeItemId: string;
+  /** true=拟退；false=项目半退整行保留重开 */
   refundForCurrentBill: boolean;
+  /**
+   * 数量半退拟退量；仅 refundForCurrentBill=true 有效。
+   * 空=整行拟退；小于原量时剩余量由后端重开。
+   */
+  refundQuantity?: null | number | string;
 }
 
 export interface SubmitOutpatientRefundApplicationRequest {

@@ -6,7 +6,6 @@ import type {
   OutpatientSkinTestEnumOptionDto,
   OutpatientSkinTestRowDto,
 } from '#/api/outpatient-nurse-station/outpatient-nurse-station.types';
-import type { PatientInfoBarPayload } from '#/components/outpatient/patient-card.types';
 
 import { computed, ref, watch } from 'vue';
 
@@ -25,7 +24,6 @@ import {
 } from 'element-plus';
 
 import SectionTitle from '#/components/layouts/section-title.vue';
-import PatientInfoBar from '#/components/outpatient/patient-info-bar.vue';
 
 import {
   calcSkinTestLastOccurrence,
@@ -57,9 +55,8 @@ interface Props {
   criticalityOptions: OutpatientSkinTestEnumOptionDto[];
   severityOptions: OutpatientSkinTestEnumOptionDto[];
   practitionerOptions: { label: string; value: string }[];
+  /** 未选患者时空态引导 */
   currentPatient: null | NursePatient;
-  patient: PatientInfoBarPayload;
-  doctorName: string;
   skinTestRows: OutpatientSkinTestRowDto[];
   skinTestTableLoading?: boolean;
   defaultPractitionerId?: string;
@@ -183,24 +180,27 @@ function isPositiveClinicalRow(row: NurseSkinTestTableRow): boolean {
 
 <template>
   <div class="skin-test-center flex h-full min-h-0 min-w-0 flex-1 flex-col">
-    <div class="skin-test-center__header bg-background flex flex-col gap-2 px-2 pb-1.5 pt-2">
-      <SectionTitle title="皮试列表" />
-      <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <div class="min-w-0 flex-1">
-          <PatientInfoBar v-if="currentPatient" :patient="patient" :doctor-name="doctorName" />
-          <div v-else class="text-text-sub py-2 text-sm">请选择患者</div>
-        </div>
-        <ElButton size="default" :loading="skinTestTableLoading" @click="emit('refresh')">
-          刷新
-        </ElButton>
-      </div>
+    <div class="bg-background flex shrink-0 items-center justify-between gap-2 px-2 pb-1.5 pt-2">
+      <SectionTitle title="皮试列表" class="min-w-0 flex-1" />
+      <ElButton
+        size="default"
+        class="shrink-0"
+        :disabled="!currentPatient"
+        :loading="skinTestTableLoading"
+        @click="emit('refresh')"
+      >
+        刷新
+      </ElButton>
     </div>
 
     <div
       v-loading="skinTestTableLoading"
       class="skin-test-center__body bg-background flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-2 pb-2 pt-0 sm:px-2.5"
     >
-      <div v-if="!showEmptyState" class="skin-test-center__list">
+      <div v-if="!currentPatient" class="skin-test-center__empty">
+        <ElEmpty description="请选择患者后登记皮试" />
+      </div>
+      <div v-else-if="!showEmptyState" class="skin-test-center__list">
         <p class="skin-test-center__summary">
           共 <strong>{{ cardRows.length }}</strong> 项皮试，请逐项登记结果并双签保存。
         </p>
@@ -375,177 +375,3 @@ function isPositiveClinicalRow(row: NurseSkinTestTableRow): boolean {
     </div>
   </div>
 </template>
-
-<style scoped>
-.skin-test-center__body {
-  min-height: 0;
-}
-
-.skin-test-center__list {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 10px;
-  min-height: 0;
-  overflow: auto;
-  padding-bottom: 4px;
-  width: 100%;
-}
-
-.skin-test-center__summary {
-  color: var(--el-text-color-regular);
-  flex-shrink: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  margin: 0;
-  padding: 2px 2px 0;
-}
-
-.skin-test-center__summary strong {
-  color: var(--el-text-color-primary);
-  font-weight: 600;
-}
-
-.skin-test-card {
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-lighter);
-  border-left: 4px solid var(--el-color-primary);
-  border-radius: 8px;
-  box-shadow: 0 1px 3px rgb(15 23 42 / 5%);
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  overflow: hidden;
-  transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease;
-  width: 100%;
-}
-
-.skin-test-card:hover {
-  box-shadow: 0 2px 8px rgb(15 23 42 / 8%);
-}
-
-.skin-test-card--registered {
-  border-left-color: var(--el-color-success);
-}
-
-.skin-test-card--positive {
-  border-left-color: var(--el-color-danger);
-  box-shadow: 0 0 0 1px rgb(245 108 108 / 12%);
-}
-
-.skin-test-card__header {
-  align-items: center;
-  background: linear-gradient(180deg, #f5f9ff 0%, #fff 100%);
-  border-bottom: 1px solid var(--el-border-color-lighter);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 16px;
-  justify-content: space-between;
-  min-height: 52px;
-  padding: 10px 14px;
-}
-
-.skin-test-card__title-group {
-  align-items: center;
-  display: flex;
-  flex: 1;
-  gap: 10px;
-  min-width: 0;
-}
-
-.skin-test-card__title {
-  color: var(--el-text-color-primary);
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.4;
-  margin: 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.skin-test-card__meta {
-  align-items: center;
-  display: flex;
-  flex-shrink: 0;
-  gap: 12px;
-}
-
-.skin-test-card__meta-item {
-  align-items: baseline;
-  display: inline-flex;
-  gap: 6px;
-}
-
-.skin-test-card__meta-label {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-
-.skin-test-card__meta-value {
-  color: var(--el-text-color-primary);
-  font-size: 13px;
-}
-
-.skin-test-card__body {
-  padding: 12px 14px 4px;
-}
-
-.skin-test-card__section-title {
-  border-left: 3px solid #8ec5ff;
-  color: var(--el-text-color-primary);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.2;
-  margin: 0 0 10px;
-  padding-left: 8px;
-}
-
-.skin-test-card__row + .skin-test-card__section-title,
-.skin-test-card__row--spaced {
-  margin-top: 4px;
-}
-
-.skin-test-card__field {
-  margin-bottom: 10px;
-}
-
-.skin-test-card__field :deep(.el-form-item__label) {
-  color: var(--el-text-color-regular);
-  font-size: 13px;
-  line-height: 1.2;
-  margin-bottom: 6px;
-  padding: 0;
-}
-
-.skin-test-card__field :deep(.el-form-item__content) {
-  line-height: 1;
-}
-
-.skin-test-card__footer {
-  align-items: center;
-  background: #fafbfc;
-  border-top: 1px solid var(--el-border-color-lighter);
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  padding: 10px 14px;
-}
-
-.skin-test-center__empty {
-  align-items: center;
-  display: flex;
-  flex: 1;
-  justify-content: center;
-  min-height: 240px;
-}
-
-.skin-test-center__empty-hint {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-  margin: 8px 0 0;
-}
-</style>

@@ -49,6 +49,12 @@ public class GetReturnStockInDetailResponse {
     @Schema(description = "目的药库 purposeLocationId")
     private Long purposeLocationId;
 
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 源位置类型 sourceTypeEnum。 */
     @Schema(description = "源位置类型 sourceTypeEnum")
     private Integer sourceTypeEnum;

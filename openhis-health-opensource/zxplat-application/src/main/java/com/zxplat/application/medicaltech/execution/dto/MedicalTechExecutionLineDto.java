@@ -12,6 +12,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -43,9 +44,30 @@ public class MedicalTechExecutionLineDto {
     @Schema(description = "规格")
     private String specification;
 
-    /** 数量。 */
-    @Schema(description = "数量")
+    /**
+     * 数量：诊疗为开立单次量；耗材优先本卡发放行数量，无发放时回落请求量。
+     *
+     * <p>住院诊疗与医生站同口径：长嘱/临嘱均为单次数量；临嘱开立总数见 {@link #totalQuantity}。
+     * 耗材 FIFO 拆卡后各卡数量独立（BR-MT-EXE-026）。</p>
+     */
+    @Schema(description = "数量（诊疗=开立单次；耗材=本卡发放量）")
     private BigDecimal quantity;
+
+    /**
+     * 总数（数量列主展示 / 目录预览计价用）。
+     *
+     * <p>临嘱=单次×计划次数；长嘱=本嘱账单 {@code quantity_value} 合计（无账单回落单次）（BR-MT-EXE-024）。</p>
+     */
+    @Schema(description = "总数（临嘱=单次×计划；长嘱=账单数量合计）")
+    private BigDecimal totalQuantity;
+
+    /**
+     * 长临 code（{@code TherapyType}：LONG_TERM / TEMPORARY）。
+     *
+     * <p>供前端数量列区分「单次 / 共」展示；耗材行可空。</p>
+     */
+    @Schema(description = "长临 code（LONG_TERM/TEMPORARY）")
+    private String therapyEnum;
 
     /** 单位展示名。 */
     @Schema(description = "单位展示名")
@@ -140,13 +162,23 @@ public class MedicalTechExecutionLineDto {
     @Schema(description = "合管组序号（从1起；未合管为null）")
     private Integer specimenTubeMergeGroupNo;
 
+    /**
+     * 合管耗材对应的采血管颜色文案（如「紫」；来自合管配置耗材名，供采血贴标记）。
+     */
+    @Schema(description = "采血管颜色文案（合管耗材）")
+    private String tubeColorText;
+
     /** 医嘱优先级 code（加急=EM；采血贴印「急」）。 */
     @Schema(description = "医嘱优先级 code（加急=EM）")
     private String priorityEnum;
 
-    /** 主发放行主键（耗材勾选执行用）。 */
+    /**
+     * 本卡发放行主键（耗材勾选执行/取消用）。
+     *
+     * <p>FIFO 拆批后一请求可多卡，各卡锚定各自 {@code DeviceDispense}；无发放时尚可空（待发占位）。</p>
+     */
     @JsonSerialize(using = ToStringSerializer.class)
-    @Schema(description = "主发放行主键")
+    @Schema(description = "本卡发放行主键（FIFO 拆批后各卡独立）")
     private Long dispenseId;
 
     /** 开方医生主键（{@code requester_id}）。 */
@@ -183,4 +215,30 @@ public class MedicalTechExecutionLineDto {
     /** 执行科室展示名。 */
     @Schema(description = "执行科室")
     private String executingOrgName;
+
+    /**
+     * 最近一次净剩已完成执行的主执行人主键。
+     *
+     * <p>来自共看可见轴内最新 {@code COMPLETED} 且未被 CANCEL 对冲的 Procedure 主执行人；
+     * 无净剩完成时可空（前端显示 —）。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "最近执行人主键")
+    private Long lastPerformerId;
+
+    /**
+     * 最近一次净剩已完成执行的主执行人展示名。
+     *
+     * <p>与 {@link #lastPerformerId} 成对；无净剩完成时可空。</p>
+     */
+    @Schema(description = "最近执行人")
+    private String lastPerformerName;
+
+    /**
+     * 最近一次净剩已完成执行的记录时间（{@code cln_procedure.recorded_time}）。
+     *
+     * <p>与 {@link #lastPerformerName} 同源 Procedure；无净剩完成时可空。</p>
+     */
+    @Schema(description = "最近执行时间")
+    private LocalDateTime lastExecutedTime;
 }

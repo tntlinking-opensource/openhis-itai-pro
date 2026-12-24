@@ -47,4 +47,13 @@ public class PageGainLosssRequest extends AbstractHealthPageRequest {
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)
     @Schema(description = "申请时间止")
     private LocalDateTime applyTimeTo;
+    /** 侧栏单货位（行源或目的 OR）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位 locationStoreId")
+    private Long locationStoreId;
+
+    /** 侧栏货位筛选：目的货位主键；空表示不限（遗留）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：目的货位主键；空表示不限")
+    private Long purposeLocationStoreId;
 }

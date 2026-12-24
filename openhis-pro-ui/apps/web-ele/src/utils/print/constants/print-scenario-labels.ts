@@ -37,6 +37,7 @@ export const PRINT_SCENARIO_LABELS: Record<PrintScenario, string> = {
   [PRINT_SCENARIO.ipAdmissionCertificatePrint]: '住院证',
   [PRINT_SCENARIO.ipInsuranceSettlementPrint]: '医保结算单',
   [PRINT_SCENARIO.ipReturnMedicinePrint]: '住院退药单',
+  [PRINT_SCENARIO.opReturnMedicinePrint]: '门诊退药单',
   [PRINT_SCENARIO.ipOralMedLabelPrint]: '住院口服药贴',
   [PRINT_SCENARIO.ipInfusionLabelPrint]: '住院瓶签',
   [PRINT_SCENARIO.ipExamApplyPrint]: '住院检查单',
@@ -184,6 +185,10 @@ export const PRINT_SCENARIO_ITEMS: Array<{ label: string; scenarioCode: PrintSce
   {
     scenarioCode: PRINT_SCENARIO.ipReturnMedicinePrint,
     label: PRINT_SCENARIO_LABELS[PRINT_SCENARIO.ipReturnMedicinePrint],
+  },
+  {
+    scenarioCode: PRINT_SCENARIO.opReturnMedicinePrint,
+    label: PRINT_SCENARIO_LABELS[PRINT_SCENARIO.opReturnMedicinePrint],
   },
   {
     scenarioCode: PRINT_SCENARIO.ipOralMedLabelPrint,

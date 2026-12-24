@@ -64,7 +64,7 @@ public class ProcedureLineDto {
     /** 二助姓名（上传→asit_name2）。 */
     private String asit2Name;
 
-    /** 配合护士姓名。 */
+    /** 巡回护士姓名（下拉池=激活 ROLE_CIRCULATING_NURSE）。 */
     private String nurseName;
 
     /** 麻醉医师姓名。 */

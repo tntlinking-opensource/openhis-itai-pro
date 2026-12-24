@@ -8,6 +8,7 @@ import {
   computed,
   inject,
   nextTick,
+  onActivated,
   onBeforeUnmount,
   onMounted,
   ref,
@@ -66,6 +67,8 @@ const emit = defineEmits<{
   pagination: [pagination: { limit: number; page: number }];
   rowClick: [row: Record<string, any>, column: any, event: Event];
   selectionChange: [selection: Record<string, any>[]];
+  /** 表头全选/取消全选（当前页）；与 TableLayout 对齐，TealUI 前版本无此事件时业务侧无回调 */
+  selectAll: [payload: { checked: boolean; records: Record<string, any>[] }];
   sortChange: [sortInfo: { column: any; order: string; prop: string }];
 }>();
 
@@ -260,6 +263,25 @@ function bindAutoHeightObserver() {
 
 let tableResizeObserver: null | ResizeObserver = null;
 
+const gridRef = useTemplateRef<VxeGridInstance>('gridRef');
+
+const gridApi = computed(() => gridRef.value || null);
+
+/** KeepAlive 切回：重测表高并强制 Vxe 重算，避免表体高度停在 0 看起来整页空白 */
+function refreshGridLayout() {
+  insideOverlay.value = resolveInsideOverlay();
+  bindAutoHeightObserver();
+  nextTick(() => {
+    updateAutoTableHeight();
+    const grid = gridRef.value as
+      | null
+      | (VxeGridInstance & { recalculate?: (refull?: boolean) => void });
+    if (grid && typeof grid.recalculate === 'function') {
+      grid.recalculate(true);
+    }
+  });
+}
+
 onMounted(() => {
   insideOverlay.value = resolveInsideOverlay();
   // teleport 挂载后再测一次，避免首帧尚未挂到 dialog 根上
@@ -267,6 +289,14 @@ onMounted(() => {
     insideOverlay.value = resolveInsideOverlay();
     setTimeout(() => {
       bindAutoHeightObserver();
+    }, 50);
+  });
+});
+
+onActivated(() => {
+  nextTick(() => {
+    setTimeout(() => {
+      refreshGridLayout();
     }, 50);
   });
 });
@@ -288,10 +318,6 @@ watch(
     tableResizeObserver = null;
   },
 );
-
-const gridRef = useTemplateRef<VxeGridInstance>('gridRef');
-
-const gridApi = computed(() => gridRef.value || null);
 
 /** 清空表格勾选（Vxe 内部态 + 通知业务侧 selectionChange([])） */
 async function clearSelection() {
@@ -359,6 +385,8 @@ const gridOptions = computed(() => {
     border: props.border,
     stripe: props.stripe,
     size: props.size === 'default' ? 'medium' : props.size,
+    // 显式中文空态，避免 i18n 未就绪时露出 vxe.table.emptyText
+    emptyText: '暂无数据',
     rowConfig: {
       keyField: typeof props.rowKey === 'string' ? props.rowKey : undefined,
       isHover: props.highlightCurrentRow,
@@ -367,6 +395,7 @@ const gridOptions = computed(() => {
     columnConfig: {
       resizable: true,
     },
+    // 保留 vxe 内置分页（不采用 TealUI 外挂 ElPagination）
     pagerConfig: props.showPagination
       ? {
           enabled: true,
@@ -437,8 +466,9 @@ const gridEvents = computed(() => ({
   checkboxChange: ({ records }: any) => {
     emit('selectionChange', records);
   },
-  checkboxAll: ({ records }: any) => {
-    emit('selectionChange', records);
+  checkboxAll: ({ checked, records }: any) => {
+    emit('selectionChange', records ?? []);
+    emit('selectAll', { checked: !!checked, records: records ?? [] });
   },
   sortChange: ({ column, property, order }: any) => {
     emit('sortChange', {

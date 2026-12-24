@@ -11,11 +11,12 @@ spring:
 
   datasource:
     username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:root}
+    password: ${DB_PASSWORD:xZ_TTSL123}
     driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 20
-      minimum-idle: 2
+      # 产品默认：配合框架审计有界写库；过小（如 20）高峰易整站拿不到连接
+      maximum-pool-size: 50
+      minimum-idle: 5
       connection-timeout: 10000
       idle-timeout: 600000
       max-lifetime: 1800000
@@ -190,13 +191,21 @@ spring:
       on-profile: dev
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:zxplat}
+# 联调默认轻日志 + 关 Swagger，减少启动与刷盘开销
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
 logging:
   level:
-    com.zxplat.framework: DEBUG
-    com.zxplat.domain: DEBUG
-    com.zxplat.application: DEBUG
-    com.zxplat: DEBUG
-    org.hibernate.SQL: DEBUG
+    com.zxplat.framework: INFO
+    com.zxplat.domain: INFO
+    com.zxplat.application: INFO
+    com.zxplat: INFO
+    org.hibernate.SQL: WARN
+    org.hibernate.orm.jdbc.bind: WARN
+    org.hibernate.type.descriptor.sql.BasicBinder: WARN
 zxplat:
   cache:
     concept:

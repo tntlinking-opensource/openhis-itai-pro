@@ -2,7 +2,7 @@
 
 > **限界上下文**：WKF 域 · 供应申请管理  
 > **聚合类型**：实体聚合  
-> **版本**：v1.27
+> **版本**：v1.32
 
 ---
 
@@ -138,6 +138,8 @@ PENDING_APPROVAL/APPROVAL --withdrawApproval--> WITHDRAW(9)
 | 源位置标识  | `source_location_id`  | `Long`       | 否   | 源位置；同上可空                                                                                                                                          |
 | 目标位置类型 | `purpose_type_enum`   | `String`     | 是   | **§4.4 SupplyRequestType**，持久化 **`getCode()`**                                                                                                |
 | 目标位置标识 | `purpose_location_id` | `Long`       | 是   | 目标位置                                                                                                                                              |
+| 源货位标识  | `source_location_store_id` | `Long`  | 否   | 源侧货位（`adm_location` **STORE** 子节点）；可空=挂库房级；未启用货位须空；已启用时可空或填归属货位（**BR-SR-021**） |
+| 目标货位标识 | `purpose_location_store_id` | `Long` | 否   | 目标侧货位；单端点填 **purpose** 侧；可空=挂库房级；未启用货位须空；已启用时可空或填归属货位（**BR-SR-021**） |
 | 领用科室标识 | `consuming_organization_id` | `Long` | 否   | **行政 Organization.id**；**`DEPT_ISSUE`** 建改单客户端手选落库；**`DEPT_ISSUE_RETURN`** 自源领用单继承；历史行可空（读侧可回落 `Location.organization_id`）；**禁止**写入 `purpose_*` |
 | 审批人标识  | `approver_id`         | `Long`       | 否   | 审批人                                                                                                                                               |
 | 审批时间   | `approval_time`       | `Date`       | 否   | 审批时间                                                                                                                                              |
@@ -158,6 +160,7 @@ PENDING_APPROVAL/APPROVAL --withdrawApproval--> WITHDRAW(9)
 - **双端点（存在明确「从库房 A 到库房 B」）**：`source_location_id` 表示 **A**（**出** / 发出/扣减侧），`purpose_location_id` 表示 **B**（**进** / 接收/增加侧）；`source_type_enum` / `purpose_type_enum` 分别由 **Location（及 Form/形态）** 回查回填，存 **`SupplyRequestType#getCode()`** 字符串，**禁止**手填与主数据不一致的类型码；**两侧均必填**，**禁止**同值双写冒充单端点。**典型**：药库进货、出库、调拨、请领、药房入库等。**对外 REST**：**HTTP 请求体可不传**类型枚举，由 **`Inventory*Mapper`** + **`LocationQueryService#requireSupplyRequestTypeForLocationId`** 推导后写入 Command（**B.10.8.1**）。  
 - **单库房（仅操作一个库房点位）**：**就是目的**——`purpose_location_id` / `purpose_type_enum` 必填，`source_*` **NULL**（库表 `V103` 已放宽非空；**禁止** source/purpose 同值镜像双写）。**典型**：药库订货（`1`）、药库/药房/科室盘点（`7`/`16`/`24`/`28`）、药库/药房/科室损益（`6`/`15`/`23`）、**科室领用（`29`）**、**科室退领（`30`）**、药品汇总（`27`）；对外建单/查询/选品仅以 **purpose** 为真源。  
 - **与订货/进货列表筛选**：订货单「目的药库」以 `purpose_location_id` 为真源（**IF-WHS-IN-12** 等）。**药库进货分页（IF-WHS-IN-02）** 以 `source_location_id` 为锚点，可选 `purpose_location_id` 收窄（**双端点**进货单）。
+- **货位（自适应，DD-库存货位）**：按 **`source_location_id` / `purpose_location_id` 所指库房**分别判定是否已启用货位；**已启用时货位仍可选**——对应 **`source_location_store_id` / `purpose_location_store_id` 可空**（挂库房/药房级），若填写则须为父库房下启用态 **STORE**；未启用则两货位列 **NULL**（禁止乱带货位）。**禁止**跨父库房货位混写。调拨允许同库房不同货位，亦允许一端/两端空货位；同库且两端货位相同（含皆空）仍拒绝。
 
 > 设计预留（若实现尚未落库）：`expirationDate`、`isBatches`、`orgId`、`inventoryId` 等以落库实现为准。
 
@@ -250,7 +253,15 @@ SupplyRequest（聚合根）
 | 33 | `PHARMACY_OPENING` | 药房期初单 | 药房上线开账；语义同药库期初；前缀 `POP` |
 | 34 | `DEPT_OPENING` | 科室药房期初单 | 耗材房/科室药房开账；前缀 `DOP` |
 
-> **持久化口径**：共 **34** 个 `SupplyType`；期初为 **BR-SR-012 执行单据**；见 **§6.1.20** `createOpening` / **§6.1.21** `voidOpening`。
+#### 4.1.6 货位分配（`35`～`37`，库房内整理）
+
+| value | code | info | 语义 |
+| ----- | ---- | ---- | ---- |
+| 35 | `CABINET_LOCATION_ALLOCATION` | 药库货位分配单 | 同一药库内整理货位（上架/下架/换位）；**总量不变**；前缀 `CLA`；**AS-INV-WHS-016** |
+| 36 | `PHARMACY_LOCATION_ALLOCATION` | 药房货位分配单 | 同一药房内整理货位；前缀 `PLA`；**AS-INV-PHA-012** |
+| 37 | `DEPT_LOCATION_ALLOCATION` | 科室货位分配单 | 同一科室药房内整理货位；前缀 `DLA`；**AS-INV-DEP-015** |
+
+> **持久化口径**：共 **37** 个 `SupplyType`；期初见 **§6.1.20** / **§6.1.21**；货位分配见 **§6.1.22** `createLocationAllocation`。**与调拨无关**：同意后**不**生成调入壳单；**不**进 `requiresFinanceApproval`。
 
 ### 4.2 单据状态（SupplyStatus）
 
@@ -411,6 +422,7 @@ createGainLoss / createStocktake / createTransfer（调出执行单，type 9/18/
 | 31                    | 科室采购申请单           | **6.1.1a** `createDeptPurchaseRequest`        |
 | 32、33、34             | 药库/药房/科室药房期初单 | **6.1.20** `createOpening`                    |
 | —                     | 作废已同意期初（状态）   | **6.1.21** `voidOpening`                      |
+| 35、36、37             | 药库/药房/科室货位分配单 | **6.1.22** `createLocationAllocation`         |
 | —                     | 提交审批              | **6.1.13** `submitApproval`                   |
 | —                     | 撤回审批              | **6.1.14** `withdrawApproval`                 |
 | —                     | 审批同意              | **6.1.15** `agreeRequest`                     |
@@ -609,11 +621,12 @@ createGainLoss / createStocktake / createTransfer（调出执行单，type 9/18/
 - **业务意义**：按药品 + 库房等维度汇总生成药品汇总单，承载护士站批量领药明细行。**不**在本方法内写 **MedicationDispense** / **SupplyDelivery**；发放行汇总由 **MedicationDispense#summarizeMedicationDispenses**；Delivery 与扣库由 **AS-IP-PHA-002** 药房核发编排。
 - **状态变化**：`statusEnum` 初始化为 **`PENDING_APPROVAL`**（对齐库房单据保存草稿）；`apply_time` **不写**（由 **6.1.12 submitApproval** 在护士站发送时写入）。
 - **适用单据类型（`type_enum`）**：**仅 `27`**（`MEDICATION_SUMMARY_ORDER`）；禁止与其它类型混单。
-- **聚合内影响**：批量插入行；写入 `type_enum=27`、`item_table`（`MED_MEDICATION_DEFINITION`）、`item_id / item_quantity / unit_code / purpose_location_id / purpose_type_enum / lot_number / patient_id`（若按患者汇总）/ `summary_id / applicant_id / apply_time / category_enum`。
-- **位置语义（type 27 · 单端点 purpose 真源）**：**仅**写 **`purpose_location_id` / `purpose_type_enum`**（发放药房 / 汇总目标库房）；`source_*` **NULL**；与 **AS-IP-NUR-010** 汇总 Tab 按 `purpose_location_id` 筛选一致。
+- **聚合内影响**：批量插入行；写入 `type_enum=27`、`item_table`（`MED_MEDICATION_DEFINITION`）、`item_id / item_quantity / unit_code / purpose_location_id / purpose_type_enum / lot_number / patient_id`（若按患者汇总）/ `summary_id / applicant_id` / **`consuming_organization_id`（点汇总时会话登录科室，供汇总领药单打印「申请科室」）** / `apply_time / category_enum` / `price`（合并组账单单价）。
+- **位置语义（type 27 · 单端点 purpose 真源）**：**仅**写 **`purpose_location_id` / `purpose_type_enum`**（发放药房 / 汇总目标库房）；`source_*` **NULL**；与 **AS-IP-NUR-010** 汇总 Tab 按 `purpose_location_id` 筛选一致。**申请科室**独立落 **`consuming_organization_id`**，禁止往 `purpose_*` 存 orgId。
 - **关键约束**：`BR-SR-001`；重复汇总策略校验；禁止混入非药品目录项；**禁止**跨发放药房合并为同一 `bus_no`（合并键见 **AS-IP-NUR-010 BR-IP-SUM-005/006**）。
 - **事件输出**：`SupplyRequestCreatedEvent`。
 - **失败语义**：参数非法、重复创建、混入非药品项时拒绝。
+- **补充（2026-10-16 代码先行）**：`submitApproval` 可按命令覆盖 `consumingOrganizationId`（发送人登录科室）；读侧 `MedicationSummarySlipQueryModel.consumingOrganizationId` 供 AS 打印单头。
 
 #### 6.1.11 创建科室耗材盘点供应请求（`createDeviceSummarySupplyRequest`）
 
@@ -778,9 +791,27 @@ createGainLoss / createStocktake / createTransfer（调出执行单，type 9/18/
 - **前置**：同号须为 OPENING 类型且当前 `AGREE`。
 - **事件**：以实现为准（可复用失效类事件或应用审计）。
 
+#### 6.1.22 创建货位分配单（`createLocationAllocation`）
+
+- **业务意义**：**免申请执行单据**；在**同一库房**内整理库存「放哪」——上架（库房级→货位）、下架回库房级（货位→空）、货位间换位/归拢/清空；**本库房总库存数量永不增减**；与 **`createTransfer` 无关**，同意后**不**生成调入壳单。
+- **状态变化**：新建初态 `PENDING_APPROVAL`；修订同号全量软删重插后回落 `PENDING_APPROVAL`。
+- **适用单据类型（`type_enum`）**：`CABINET_LOCATION_ALLOCATION` / `PHARMACY_LOCATION_ALLOCATION` / `DEPT_LOCATION_ALLOCATION` 之一，禁止混单。
+- **库房端点**：`source_location_id` = `purpose_location_id` = 本库房（**必填且同值**）；`source_type_enum` / `purpose_type_enum` 由 Location 回查一致；**禁止**跨库房。
+- **货位口径（扁平行）**：
+  - **`source_location_store_id`**：源货位，**可空**（= 挂库房级存量）；由选库存带回，领域持久化事实，**禁止**手填篡改语义；
+  - **`purpose_location_store_id`**：目的货位，**可空**（= 放回库房级）；用户填写；
+  - **两端货位不得相同**（含皆空）；非空货位须归属本库房、形态 `STORE`、启用态（**BR-SR-021** / **BR-SR-022**）。
+- **行字段**：`item_table` / `item_id` / `item_quantity`（>0，拆零）/ `unit_code` / `lot_number` / `supplier_id`（与源库存行一致）/ 效期与 **`price`/`total_price`**（写价门禁后必填，见下）/ 可选追溯；同一源库存键可多行拆到多目的。
+- **写价前置（领域）**：`createLocationAllocation` **须先**调用 **`SupplyRequestWritePricingSupport#applyLocationAllocationCommand`**（**BR-SR-023** / **BR-MON-001**）——强制批号 {@code LOT_NUMBER_COST} 进价，按拆零量重算行 `total_price`；**禁止**信任前端传价；实体 `buildLocationAllocationEntityFromItem` 持久化 `price`/`total_price`（供单据详情报表金额列）。
+- **开单前提**：本库房须**已启用至少一货位**；否则拒绝建单。
+- **修订路径**：首行带既有 `bus_no` → 命令行 **同子类型齐次**（禁止 CLA/PLA/DLA 混单，且不得切换存量子类型）→ `assertLocationAllocationLinesRevisable`（类型命中 + 可编辑态）→ 旧行软删 → 全量重插；**不**再发 `SupplyRequestCreatedEvent`。
+- **审批通过后（跨域，应用层编排）**：与其它执行单据同构——先 **`createTransferDelivery`**（双侧发放，`type_enum` 仍为货位分配；同库不同货位合法），再逐行源侧 `decreaseQuantity` + 目侧 `increaseQuantity` / `createInventoryItem`；**禁止**调入壳单、**禁止**调用 **`createTransfer` 建调拨单**；同意前断言源可用量充足（含同单多行对同一源的累加占用）。
+- **事件输出**：新建路径 `SupplyRequestCreatedEvent`；同意走既有 `SupplyRequestAgreedEvent`。
+- **失败语义**：库房未启用货位、跨库、两端货位相同、源库存不足、类型与库房形态不匹配、修订态非法、批号进价缺失时拒绝。
+
 ### 6.2 读侧查询服务（SupplyRequestQueryService）
 
-> 查询以 `bus_no` / `id` / `original_bus_no` / `summary_id` 为键；返回 `type_enum` 期望在 1～28。
+> 查询以 `bus_no` / `id` / `original_bus_no` / `summary_id` 为键；返回 `type_enum` 覆盖 §4.1 全量（含期初 32～34、货位分配 35～37）。
 
 #### 6.2.1 按单据号查询（`getSupplyByBusNo`）
 
@@ -879,7 +910,7 @@ createGainLoss / createStocktake / createTransfer（调出执行单，type 9/18/
 - **适用单据类型（`type_enum`）**：**仅 `27`**（`MEDICATION_SUMMARY_ORDER`）。
 - **查询范围（读库，无写入）**：`wkf_supply_request` + 只读协作 `wkf_supply_delivery`。
 - **过滤口径**：同通用 `bus_no` 聚合列表（位置、申请时段、关键字等）；排除逻辑删除。
-- **组装规则**：`MedicationSummarySlipQueryModel`（`busNo`、申请/发药时间、药房、申请人、领药人、`deliveryStatusEnum`）；发药时间取自 SupplyDelivery.`receive_time`（已核发态）。
+- **组装规则**：`MedicationSummarySlipQueryModel`（`busNo`、申请/发药时间、药房、申请人、**`consumingOrganizationId`（申领登录科室）**、领药人、`deliveryStatusEnum`）；发药时间取自 SupplyDelivery.`receive_time`（已核发态）。
 - **返回约束**：`Page<MedicationSummarySlipQueryModel>`；无数据时空页。
 
 #### 6.2.11 药品汇总单合并明细（`listMedicationSummarySlipLinesByBusNo`）
@@ -966,7 +997,7 @@ createGainLoss / createStocktake / createTransfer（调出执行单，type 9/18/
 
 | 编号        | 不变式                                                                                 | 说明                         |
 | --------- | ----------------------------------------------------------------------------------- | -------------------------- |
-| BR-SR-001 | 创建必须具备 `busNo`、`typeEnum`、`itemId`、`itemQuantity`，且 `typeEnum` ∈ **§4.1**（`1`～`31`） | 最小建单 + 白名单                 |
+| BR-SR-001 | 创建必须具备 `busNo`、`typeEnum`、`itemId`、`itemQuantity`，且 `typeEnum` ∈ **§4.1**（含期初 `32`～`34`、货位分配 `35`～`37`） | 最小建单 + 白名单                 |
 | BR-SR-002 | 同一 `busNo` 状态一致                                                                     | 批量更新                       |
 | BR-SR-003 | 仅可编辑态允许修改：`PENDING_APPROVAL` / `REJECT` / `WITHDRAW`（`SupplyRequest#isRevisableSupplyStatusCode`） | `AGREE` 等动账终态禁止；壳单另有恒拒绝门控 |
 | BR-SR-004 | 提交审批写入申请时间                                                                          | **6.1.12**                 |
@@ -980,6 +1011,9 @@ createGainLoss / createStocktake / createTransfer（调出执行单，type 9/18/
 | BR-SR-016 | **`CABINET_PURCHASE_ORDER`（药库订货）** 只能由药库发起；`purpose_type_enum` 须为药库；**不含**科室 **`DEPT_PURCHASE_REQUEST`** | **6.1.1** |
 | BR-SR-019 | **药库退货（type 3）** 落库前须经 **`SupplyRequestWritePricingSupport#applyReturnToSupplierCommand`**：优先同源进货行落库包装单价（**BR-PRICE-SRC-001**；应用层按行键回填），缺省批号/目录进价；按拆零数量重算 `total_price`（**BR-MON-001** / **BR-INV-DTL-007**）；**禁止**信任前端传价；实体须持久化 `price`/`total_price` | **6.1.3** |
 | BR-SR-020 | **请领/批号级建单（type 12/20 等）** 须持久化行 **`end_time`**（有效期/失效日期，自选品效期写入）；可选 **`start_time`**（生产日期）；供详情回显并与 **InventoryItem** 批号 **`expiration`** 对齐 | **6.1.9** |
+| BR-SR-021 | **货位自适应（可选）**：涉库房的建改单，该端库房未启用货位则对应 store 列 **NULL**；已启用货位时 store **可空**（挂库房级）或非空且 `parent_id` 指向该端库房、形态 **STORE**、启用态（**§3.1.1** / **DD-库存货位**） | **§3.1.1** |
+| BR-SR-022 | **货位分配**：`type_enum` ∈ {`CABINET_LOCATION_ALLOCATION`,`PHARMACY_LOCATION_ALLOCATION`,`DEPT_LOCATION_ALLOCATION`} 时：① 本库房须已启用至少一货位；② `source_location_id` = `purpose_location_id`；③ 源/目的货位不得相同（含皆空）；④ 非空货位归属本库且启用 STORE；⑤ 同意后本库房 Σ 库存量不变（仅货位间挪移）；⑥ **禁止**生成调入壳单；⑦ **不**进财务审批白名单 | **§6.1.22** / **DD-库存货位 §6.5** |
+| BR-SR-023 | **货位分配（type 35/36/37）** 落库前须经 **`SupplyRequestWritePricingSupport#applyLocationAllocationCommand`**：强制批号进价（`LOT_NUMBER_COST`），按拆零数量重算 `total_price`（**BR-MON-001** / **BR-INV-DTL-007**）；**禁止**信任前端传价；实体须持久化 `price`/`total_price`（报表金额取落库值） | **§6.1.22** |
 
 
 ---
@@ -1107,6 +1141,26 @@ createGainLoss / createStocktake / createTransfer（调出执行单，type 9/18/
 
 - **§6.1.5 `createReturn`**：主动退库（type **14/22**）**`original_bus_no` 可空**（自由选品）；非空须绑已同意入库单并由应用层校验可退余量；壳单 type **5** 仍必填关联退库单号。修订门控补 **`assertDeptReturnLinesRevisable`**。对齐 **AS-INV-PHA-003 v0.2** / **AS-INV-DEP-003 v0.1**。
 
+### 9.35 版本修订（v1.31）
+
+- **§6.1.22 / BR-SR-023**：货位分配落库前 **`applyLocationAllocationCommand`** 强制批号进价并重算 `total_price`（代码先行回写 · 2026-11-19）；修复单据详情报表有单价无金额。
+
+### 9.36 版本修订（v1.32）
+
+- **应用层写/展口径（对齐 DD-库存货位 v1.21/v1.22）**：退领/退库等 Mapper **行级** source/purpose_location_store_id 优先落库（单头仅兼容回落）；盘点/损益/领用/退领 purpose 空←source 镜像后写门禁检有效货位；展示空货位不写「库房级」占位；明细列序货位→备注→操作。领域字段语义不变（可空仍=挂库房级库存）。
+
+### 9.34 版本修订（v1.30）
+
+- **§4.1.6 / §6.1.22 / BR-SR-001 / BR-SR-022**：**货位分配单**（type **35/36/37** · `*_LOCATION_ALLOCATION`）——同库房整理货位；建单 **`createLocationAllocation`**；同意后 **`createTransferDelivery`** + 源减目增、总量不变、无调入壳单、非财务审批；对齐 **DD-库存货位 v1.12** / **AS-INV-WHS-016** / **AS-INV-PHA-012** / **AS-INV-DEP-015**；**已实现**（2026-11-19）。
+
+### 9.33 版本修订（v1.29）
+
+- **§3.1.1 / BR-SR-021**：货位改为**可选**——库房已启用货位时 `source/purpose_location_store_id` 可空（库存挂库房/药房级），填写时仍须归属该库启用态 STORE；对齐 **DD-库存货位 v1.10** 与 `LocationStoreSupport#assertStoreForWrite`（代码先行回写 **2026-11-19**）。
+
+### 9.32 版本修订（v1.28）
+
+- **§3.1 / §3.1.1 / BR-SR-021**：增补 **`source_location_store_id` / `purpose_location_store_id`** 与按库房启用的货位自适应校验；对齐 **DD-库存货位**（代码先行回写 **2026-11-16**）。
+
 ### 9.30 版本修订（v1.26）
 
 - **§6.2.15**：`DeptIssueReportLineQueryModel` 明确带出 **`approverId`**（对齐 **AS-RPT-005 / AS-RPT-006** 明细执行人/发耗材人）。
@@ -1181,6 +1235,7 @@ createGainLoss / createStocktake / createTransfer（调出执行单，type 9/18/
 | `createStocktake` |
 | `createOpening` |
 | `voidOpening` |
+| `createLocationAllocation`（已实现 · 2026-11-19） |
 | `createTransfer` |
 | `createRequisition` |
 | `createSummarySupplyRequest` |

@@ -4,6 +4,7 @@
  */
 package com.zxplat.application.basic.inventoryopening.service;
 
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.practitioner.PractitionerRoleScopeLoader;
 import com.zxplat.application.basic.inventoryopening.dto.InventoryOpeningDetailLineDto;
 import com.zxplat.application.basic.inventoryopening.dto.InventoryOpeningImportErrorDto;
@@ -129,6 +130,8 @@ public class BasicInventoryOpeningAppService {
     private final ChargeItemDefinitionDomainService chargeItemDefinitionDomainService;
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     private final CatalogReferencePriceSyncSupport catalogReferencePriceSyncSupport;
+    private final com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver
+        medicationDeviceSalePricingStrategyResolver;
     private final TraceNumberSupplyAgreeTraceOrchestrator traceNumberSupplyAgreeTraceOrchestrator;
     private final TraceNumberRecordOrchestrator traceNumberRecordOrchestrator;
     private final TraceNumberQueryService traceNumberQueryService;
@@ -138,6 +141,7 @@ public class BasicInventoryOpeningAppService {
     private final InventoryOpeningExcelSupport excelSupport;
     private final LotNumberPurchasePriceConsistencyGate lotNumberPurchasePriceConsistencyGate;
     private final BasicInventoryOpeningMapper openingMapper;
+    private final LocationStoreSupport locationStoreSupport;
     private final SupplyRequestWarehouseLineAmountSupport warehouseLineAmountSupport;
     private final com.zxplat.domain.custom.supplier.service.SupplierQueryService supplierQueryService;
     private final MedicationDefinitionQueryService medicationDefinitionQueryService;
@@ -173,25 +177,11 @@ public class BasicInventoryOpeningAppService {
             List<OptionDto> practitionerOpts = openingMapper.toOptionDtoListFromPractitioners(
                 practitionerRoleScopeLoader.listActivePractitionersForPlatformRoleInOrganization(
                     PlatformRoleCodeConstants.ROLE_WAREHOUSE, orgId));
-            List<OptionDto> supplierOpts = new ArrayList<>();
-            List<com.zxplat.domain.custom.supplier.queries.model.SupplierListItemQueryModel> suppliers =
-                supplierQueryService.listSuppliersByTypeAndActive(
-                    com.zxplat.domain.share.enums.SupplierType.SUPPLIER.getCode());
-            if (suppliers != null) {
-                for (com.zxplat.domain.custom.supplier.queries.model.SupplierListItemQueryModel s : suppliers) {
-                    if (s == null || s.getId() == null) {
-                        continue;
-                    }
-                    OptionDto opt = new OptionDto();
-                    opt.setValue(String.valueOf(s.getId()));
-                    String name = s.getName();
-                    if (StringUtils.isEmpty(name)) {
-                        name = String.valueOf(s.getId());
-                    }
-                    opt.setLabel(name);
-                    supplierOpts.add(opt);
-                }
-            }
+            // 透出拼音/五笔，供期初明细供应商列按拼音检索
+            List<OptionDto> supplierOpts =
+                com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.toNameOptions(
+                    supplierQueryService.listSuppliersByTypeAndActive(
+                        com.zxplat.domain.share.enums.SupplierType.SUPPLIER.getCode()));
             // Asm：装配初始化响应
             return openingMapper.toFormInitResponse(
                 whOpts, phOpts, dpOpts, statusOpts, practitionerOpts, supplierOpts);
@@ -222,6 +212,9 @@ public class BasicInventoryOpeningAppService {
         Long locationIdFilter = request.getLocationId();
         if (locationIdFilter != null && locationIdFilter.longValue() != 0L) {
             listQuery.setPurposeLocationId(locationIdFilter);
+        }
+        if (request.getPurposeLocationStoreId() != null) {
+            listQuery.setPurposeLocationStoreId(request.getPurposeLocationStoreId());
         }
         if (StringUtils.isNotEmpty(request.getStatusEnum())) {
             SupplyStatus st = EnumUtil.fromCode(SupplyStatus.class, request.getStatusEnum().trim());
@@ -303,6 +296,8 @@ public class BasicInventoryOpeningAppService {
             ErrorCodeConstants.BAS_INV_OPN_101, "当前用户未绑定医务人员档案");
         // Pre：关闭/封锁闸门
         businessLockSupport.assertWritableOrCloseAndReject(request.getLocationId(), operatorId);
+        this.locationStoreSupport.assertStoreForWrite(
+            request.getLocationId(), request.getPurposeLocationStoreId(), "库房");
         LocationTypePair typePair = this.resolveOpeningTypePair(request.getLocationId());
         Map<String, ProductDefinitionDisplayDto> products = this.loadProductsForWritableLines(request.getLines());
         // Pre：有行时校验唯一/效期/追溯/药库进价
@@ -349,6 +344,8 @@ public class BasicInventoryOpeningAppService {
             throw new BusinessException(ErrorCodeConstants.BAS_INV_OPN_003, "当前状态不可编辑");
         }
         businessLockSupport.assertWritableOrCloseAndReject(request.getLocationId(), operatorId);
+        this.locationStoreSupport.assertStoreForWrite(
+            request.getLocationId(), request.getPurposeLocationStoreId(), "库房");
         LocationTypePair typePair = this.resolveOpeningTypePair(request.getLocationId());
         Map<String, ProductDefinitionDisplayDto> products = this.loadProductsForWritableLines(request.getLines());
         // 裁决 2B：持久化编辑须至少一行（空明细仅允许本地草稿，不可落库清空）
@@ -681,6 +678,7 @@ public class BasicInventoryOpeningAppService {
                 applicantId,
                 typePair.openingTypeCode,
                 typePair.purposeTypeCode,
+                null,
                 null));
         // Asm：成功
         ImportInventoryOpeningResponse ok = new ImportInventoryOpeningResponse();
@@ -820,6 +818,7 @@ public class BasicInventoryOpeningAppService {
                 applicantId,
                 typePair.openingTypeCode,
                 typePair.purposeTypeCode,
+                null,
                 null));
         // Asm
         return openingMapper.toCreateResponse(busNo);
@@ -883,6 +882,8 @@ public class BasicInventoryOpeningAppService {
             matchKey.setSupplierId(supplierId);
             matchKey.setLotNumber(resolvedLot);
             matchKey.setLocationId(line.getPurposeLocationId());
+            // 货位：自适应——有则进匹配键，无则 null
+            matchKey.setLocationStoreId(line.getPurposeLocationStoreId());
             matchKey.setItemTable(line.getItemTable());
             matchKey.setItemId(line.getItemId());
             Long existingId = inventoryItemQueryService.findFirstIdByInventoryMatchKey(matchKey).orElse(null);
@@ -1014,7 +1015,7 @@ public class BasicInventoryOpeningAppService {
      * <p>行 {@code price} 恒为<strong>每包装单位价</strong>，与 {@code unitCode}（操作/数量单位）无关。
      * {@code LOT_NUMBER_COST} 按中药≤3/西药≤2 落进价；{@code LOT_NUMBER_PRICE} <strong>恒 ≤2 位</strong>
      * （中药三位进价时售价占位 HALF_UP 到 2 位，禁止三位进价写入售价槽）。
-     * 中草药 ×1.25 由产品 {@code Herbal*} AOP 同事务覆盖批号售价后再抬目录 {@code SALE}。</p>
+     * 品规 {@code default_markup_rate} &gt;1 时由产品 {@code Herbal*} AOP 同事务覆盖批号售价后再抬目录 {@code SALE}。</p>
      * <p>进价可空（药房/耗材房）；空则跳过写价与参考价。同批号进价同值跳过批号写，仍回写参考价；异价（门禁已过）或无价：停用旧 ACTIVE 后写入（BR-WHS-IN-018）。</p>
      *
      * @param line         供应行
@@ -1043,6 +1044,7 @@ public class BasicInventoryOpeningAppService {
         }
         BigDecimal purchaseWrite = lotPrices.purchasePackagePrice();
         BigDecimal saleWrite = lotPrices.salePackagePrice();
+        boolean catalogSaleStrategy = this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy();
         BigDecimal existingPurchase = chargeItemDefinitionQueryService.resolveFirstLotNumberCostPriceValue(
             line.getItemTable().trim(), line.getItemId(), resolvedLot);
         String pricingTypeCode = ChargePricingTypeCodeResolver.resolveTypeCodeForLotPriceLine(
@@ -1068,6 +1070,7 @@ public class BasicInventoryOpeningAppService {
                 costDeact.setPriceTypeCode(PriceType.LOT_NUMBER_COST.getCode());
                 costDeact.setLotNo(resolvedLot);
                 deactivateItems.add(costDeact);
+                // 策略0/1 均停用旧批号售价；策略1 不再新建（批号价失效）
                 DeactivateActivePriceLinesCommand.Item saleDeact = new DeactivateActivePriceLinesCommand.Item();
                 saleDeact.setInstanceTable(line.getItemTable().trim());
                 saleDeact.setInstanceId(line.getItemId());
@@ -1090,27 +1093,56 @@ public class BasicInventoryOpeningAppService {
             costCmd.setItem(costItem);
             chargeItemDefinitionDomainService.addLotPurchasePrice(costCmd);
 
-            // LOT_NUMBER_PRICE：售价占位 ≤2 位；产品 Herbal AOP 同意后再对中草药 ×1.25
-            SavePriceLineCommand saleCmd = new SavePriceLineCommand();
-            saleCmd.setOperatorId(operatorId);
-            SavePriceLineCommand.Item saleItem = new SavePriceLineCommand.Item();
-            saleItem.setInstanceTable(line.getItemTable().trim());
-            saleItem.setInstanceId(line.getItemId());
-            saleItem.setTypeCode(pricingTypeCode);
-            saleItem.setPriceTypeCode(PriceType.LOT_NUMBER_PRICE.getCode());
-            saleItem.setLotNo(resolvedLot);
-            saleItem.setPriceValue(saleWrite);
-            saleCmd.setItem(saleItem);
-            chargeItemDefinitionDomainService.addLotSalePrice(saleCmd);
+            // 策略1：不写 ACTIVE LOT_NUMBER_PRICE；策略0：写售价占位
+            if (!catalogSaleStrategy) {
+                // LOT_NUMBER_PRICE：售价占位 ≤2 位；产品 Herbal AOP 同意后再按 default_markup_rate 抬售价
+                SavePriceLineCommand saleCmd = new SavePriceLineCommand();
+                saleCmd.setOperatorId(operatorId);
+                SavePriceLineCommand.Item saleItem = new SavePriceLineCommand.Item();
+                saleItem.setInstanceTable(line.getItemTable().trim());
+                saleItem.setInstanceId(line.getItemId());
+                saleItem.setTypeCode(pricingTypeCode);
+                saleItem.setPriceTypeCode(PriceType.LOT_NUMBER_PRICE.getCode());
+                saleItem.setLotNo(resolvedLot);
+                saleItem.setPriceValue(saleWrite);
+                saleCmd.setItem(saleItem);
+                chargeItemDefinitionDomainService.addLotSalePrice(saleCmd);
+            }
+        } else if (catalogSaleStrategy) {
+            // 进价未变：仍停用残留 ACTIVE 批号售价（策略1 批号价失效）
+            ChargeItemDefinitionQueryCommand residualSaleQuery = new ChargeItemDefinitionQueryCommand();
+            residualSaleQuery.setInstanceTable(line.getItemTable().trim());
+            residualSaleQuery.setInstanceId(line.getItemId());
+            residualSaleQuery.setLotNo(resolvedLot);
+            if (chargeItemDefinitionQueryService.existsLotNumberCostOrLotNumberPriceForInstanceAndLot(
+                residualSaleQuery)) {
+                DeactivateActivePriceLinesCommand.Item saleDeact = new DeactivateActivePriceLinesCommand.Item();
+                saleDeact.setInstanceTable(line.getItemTable().trim());
+                saleDeact.setInstanceId(line.getItemId());
+                saleDeact.setPriceTypeCode(PriceType.LOT_NUMBER_PRICE.getCode());
+                saleDeact.setLotNo(resolvedLot);
+                DeactivateActivePriceLinesCommand deactivate = new DeactivateActivePriceLinesCommand();
+                deactivate.setOperatorId(operatorId);
+                deactivate.setItems(List.of(saleDeact));
+                chargeItemDefinitionDomainService.deactivateActivePriceLinesByCommand(deactivate);
+            }
         }
-        // Cmd：目录参考价跟本行包装进/售占位（中草药 AOP after 再抬 SALE）
-        this.catalogReferencePriceSyncSupport.syncPurchaseAndSaleIfChanged(
-            line.getItemTable().trim(),
-            line.getItemId(),
-            pricingTypeCode,
-            purchaseWrite,
-            saleWrite,
-            operatorId);
+        if (catalogSaleStrategy) {
+            this.catalogReferencePriceSyncSupport.syncPurchaseIfChanged(
+                line.getItemTable().trim(),
+                line.getItemId(),
+                pricingTypeCode,
+                purchaseWrite,
+                operatorId);
+        } else {
+            this.catalogReferencePriceSyncSupport.syncPurchaseAndSaleIfChanged(
+                line.getItemTable().trim(),
+                line.getItemId(),
+                pricingTypeCode,
+                purchaseWrite,
+                saleWrite,
+                operatorId);
+        }
     }
 
     // —— 内部：装载 / 类型映射 / 展示增强 ——

@@ -10,9 +10,13 @@ import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemDomainService;
 import com.zxplat.domain.administration.devicedefinition.entity.DeviceDefinition;
 import com.zxplat.domain.administration.devicedefinition.service.DeviceDefinitionQueryService;
+import com.zxplat.application.shared.chargediscount.dto.ChargeDiscountCashierPackageOptionDto;
+import com.zxplat.domain.custom.chargediscountconfig.queries.ChargeDiscountConfigPageQuery;
 import com.zxplat.domain.custom.chargediscountconfig.queries.DiscountProductResolveItem;
 import com.zxplat.domain.custom.chargediscountconfig.queries.model.ChargeDiscountConfigQueryModel;
 import com.zxplat.domain.custom.chargediscountconfig.service.ChargeDiscountConfigQueryService;
+import com.zxplat.domain.share.enums.ChargeDiscountConfigStatus;
+import com.zxplat.domain.share.enums.ChargeDiscountScheme;
 import com.zxplat.domain.financial.paymentreconciliation.command.PaymentDetailItemCommand;
 import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefinition;
 import com.zxplat.domain.medication.medicationdefinition.service.MedicationDefinitionQueryService;
@@ -31,11 +35,15 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import org.springframework.data.domain.Page;
 
 /**
  * 收费折扣应用编排（DM-CUS-016 / AS-OP-FIN-002 / AS-IP-FIN-003）。
@@ -44,9 +52,13 @@ import java.util.Set;
  * 所有方法对现有金额路径<strong>零侵入</strong>（{@link ChargeDiscountBatchResult#isApplied()} = false）。
  * 显隐只认折扣配置表（ACTIVE 未删行）。</p>
  *
- * <p>打折门禁（预结算/正式结算/列表试算同一套）：
- * <strong>仅</strong>「自费 + 款员已选折扣率 + 命中可打折配置」才走打折；
- * 未选折扣率、医保行、未命中配置 → 一律 {@code applied=false}/原价，零侵入、不抛折扣校验。</p>
+ * <p>打折门禁（预结算/正式结算/列表试算同一套；门诊与住院结算共用）：
+ * <strong>仅</strong>「自费收费项 + 已选套餐 + 折率或优惠额 + 命中该套餐可打折配置」才走打折；
+ * <strong>未选折扣/未选套餐</strong>、医保行、未命中 → 一律 {@code applied=false}/原价，
+ * 与正常结算<strong>零区别</strong>、不抛折扣校验。</p>
+ *
+ * <p><strong>预交金收退产品级永不打折</strong>（预交金应用不调用本 Support，前后端均无折扣入口）。
+ * 院点若暂不开放住院结算打折，在院点前端 override 隐藏控件即可，禁止产品 yml 开关。</p>
  *
  * <p>落点：{@code application.shared.chargediscount}（跨 OP/IP；禁止依赖 feature Request/Response）。</p>
  */
@@ -71,6 +83,74 @@ public class ChargeDiscountApplySupport {
     }
 
     /**
+     * 收银台可选折扣套餐：全部 ACTIVE 方案（折率+金额）。
+     *
+     * @return 按编号升序；无有效套餐时为空列表
+     */
+    public List<ChargeDiscountCashierPackageOptionDto> listActiveRatePackagesForCashier() {
+        return this.listActivePackagesForCashier();
+    }
+
+    /**
+     * 收银台可选折扣套餐：全部 ACTIVE 四种方案。
+     *
+     * @return 按编号升序
+     */
+    public List<ChargeDiscountCashierPackageOptionDto> listActivePackagesForCashier() {
+        // 未开折扣功能：收款不展示套餐
+        if (!this.isDiscountFeatureEnabled()) {
+            return List.of();
+        }
+        ChargeDiscountConfigPageQuery pageQuery = new ChargeDiscountConfigPageQuery();
+        pageQuery.setPageNo(1);
+        pageQuery.setPageSize(500);
+        pageQuery.setStatusEnum(ChargeDiscountConfigStatus.ACTIVE.getCode());
+        Page<ChargeDiscountConfigQueryModel> page =
+            chargeDiscountConfigQueryService.pageChargeDiscountConfigs(pageQuery);
+
+        // 同编号多行只保留首行头信息（方案/值整包一致）
+        Map<String, ChargeDiscountConfigQueryModel> byBusNo = new LinkedHashMap<>();
+        for (ChargeDiscountConfigQueryModel model : page.getContent()) {
+            if (model == null || StringUtils.isEmpty(model.getBusNo())) {
+                continue;
+            }
+            ChargeDiscountScheme scheme = ChargeDiscountScheme.fromCode(model.getSchemeEnum());
+            // 未知方案跳过，避免脏数据进收银
+            if (scheme == null) {
+                continue;
+            }
+            String busNo = model.getBusNo().trim();
+            if (!byBusNo.containsKey(busNo)) {
+                byBusNo.put(busNo, model);
+            }
+        }
+
+        List<ChargeDiscountCashierPackageOptionDto> options = new ArrayList<>();
+        List<String> orderedBusNos = new ArrayList<>(byBusNo.keySet());
+        orderedBusNos.sort(Comparator.naturalOrder());
+        for (String busNo : orderedBusNos) {
+            ChargeDiscountConfigQueryModel model = byBusNo.get(busNo);
+            ChargeDiscountScheme scheme = ChargeDiscountScheme.fromCode(model.getSchemeEnum());
+            ChargeDiscountCashierPackageOptionDto option = new ChargeDiscountCashierPackageOptionDto();
+            option.setBusNo(busNo);
+            option.setPackageName(model.getPackageName());
+            option.setSchemeEnum(model.getSchemeEnum());
+            if (scheme != null) {
+                option.setSchemeEnumText(scheme.getDisplay());
+            }
+            // 固定折/固定额带回配置值；自由类由款员手填
+            if (scheme == ChargeDiscountScheme.FIXED_RATE) {
+                option.setDiscountRate(model.getDiscountRate());
+            }
+            if (scheme == ChargeDiscountScheme.FIXED_AMOUNT) {
+                option.setDiscountAmount(model.getDiscountAmount());
+            }
+            options.add(option);
+        }
+        return options;
+    }
+
+    /**
      * 未配置有效折扣时禁止携带折扣率（BR-OPC-027 / BR-IP-STL-020）。
      *
      * @param cashierDiscountRate 款员所选率；可空
@@ -90,23 +170,86 @@ public class ChargeDiscountApplySupport {
     }
 
     /**
-     * 试算本批折扣；未配置有效折扣或无有效打折时返回 {@code applied=false}。
+     * 未配置有效折扣时禁止携带折率或优惠额；二者互斥。
      *
-     * <p>门禁：未选折扣率 → 直接零侵入；医保行永不参与；
-     * 仅自费且命中配置的行，在款员已选率时才折价。</p>
+     * @param input 套餐+折率/金额；可空
+     */
+    public void assertCashierDiscountInputAllowed(ChargeDiscountSettleInput input) {
+        // 空入参：零侵入
+        if (input == null) {
+            return;
+        }
+        BigDecimal rate = input.getCashierDiscountRate();
+        BigDecimal amount = input.getCashierDiscountAmount();
+        // 未传折率也未传金额：零侵入
+        if (rate == null && amount == null) {
+            return;
+        }
+        // 未配置有效折扣却传了折扣 → 拒绝
+        if (!this.isDiscountFeatureEnabled()) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_APPLY_RULE_CONFLICT,
+                "未配置收费折扣，不能提交折扣");
+        }
+        // 折率与金额同时有值：一单只能一种优惠口径
+        if (rate != null && amount != null) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_APPLY_RULE_CONFLICT,
+                "折扣率与优惠金额不能同时提交");
+        }
+        // 有折扣必须带套餐编号，便于审计回查
+        if (StringUtils.isEmpty(input.getPackageBusNo())) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_APPLY_INVALID_ARGUMENT,
+                "请选择折扣套餐");
+        }
+        if (rate != null) {
+            this.assertRateInOpenInterval(rate, "款员折扣率");
+        }
+        if (amount != null) {
+            this.assertPositiveAmount(amount, "优惠金额");
+        }
+    }
+
+    /**
+     * 试算本批折扣（兼容仅传折率）；未选折扣时 {@code applied=false}。
      *
      * @param chargeItems         拟结收费行
-     * @param cashierDiscountRate 款员所选率；空=不打折（与正常结算相同）
+     * @param cashierDiscountRate 款员所选率；空=不打折
      * @return 试算结果
      */
     public ChargeDiscountBatchResult resolveBatch(
         List<ChargeItem> chargeItems,
         BigDecimal cashierDiscountRate
     ) {
+        ChargeDiscountSettleInput input = new ChargeDiscountSettleInput();
+        input.setCashierDiscountRate(cashierDiscountRate);
+        return this.resolveBatch(chargeItems, input);
+    }
+
+    /**
+     * 试算本批折扣：折率按行改价；金额整单优惠不摊行；超额拒绝。
+     *
+     * @param chargeItems 拟结收费行
+     * @param input       套餐+折率或金额；可空
+     * @return 试算结果
+     */
+    public ChargeDiscountBatchResult resolveBatch(
+        List<ChargeItem> chargeItems,
+        ChargeDiscountSettleInput input
+    ) {
         ChargeDiscountBatchResult empty = new ChargeDiscountBatchResult();
         empty.setApplied(false);
-        // 未选折扣率：与正常结算相同，不走任何打折逻辑/校验
-        if (cashierDiscountRate == null) {
+        BigDecimal cashierDiscountRate = null;
+        BigDecimal cashierDiscountAmount = null;
+        String packageBusNo = null;
+        if (input != null) {
+            cashierDiscountRate = input.getCashierDiscountRate();
+            cashierDiscountAmount = input.getCashierDiscountAmount();
+            packageBusNo = this.normalizePackageBusNo(input.getPackageBusNo());
+        }
+        // 未选折率也未选金额：与正常结算相同
+        if (cashierDiscountRate == null && cashierDiscountAmount == null) {
             return empty;
         }
         // 未配置有效折扣：等价于功能未加
@@ -117,8 +260,12 @@ public class ChargeDiscountApplySupport {
         if (chargeItems == null || chargeItems.isEmpty()) {
             return empty;
         }
+        // 金额模式：整单优惠、行原价不动
+        if (cashierDiscountAmount != null) {
+            return this.resolveAmountBatch(chargeItems, packageBusNo, cashierDiscountAmount);
+        }
         Map<String, ChargeDiscountConfigQueryModel> hitByProductKey =
-            this.mapDiscountConfigsForChargeItems(chargeItems);
+            this.mapDiscountConfigsForChargeItems(chargeItems, packageBusNo);
 
         // Pre：筛出「自费 + 命中配置」行；医保行永不进集合（选了折扣也不校验、不折）
         List<ChargeItem> discountableLines = new ArrayList<>();
@@ -237,52 +384,181 @@ public class ChargeDiscountApplySupport {
             receivableTotal = receivableTotal.add(discounted);
             gapTotal = gapTotal.add(gap);
         }
+        BigDecimal scaledGap = MonetaryAmountSupport.scaleSettle(gapTotal);
         result.setDiscountedReceivableTotal(MonetaryAmountSupport.scaleSettle(receivableTotal));
-        result.setDiscountGapTotal(MonetaryAmountSupport.scaleSettle(gapTotal));
+        result.setDiscountGapTotal(scaledGap);
+        result.setAmountMode(false);
+        result.setPackageBusNo(packageBusNo);
+        result.setCashierDiscountRate(cashierDiscountRate);
+        // 折率路径：支付头优惠合计与 DISCOUNT 旁证同口径（两路径统一）
+        result.setCashierDiscountAmount(scaledGap);
+        return result;
+    }
+
+    /**
+     * 金额模式试算：命中自费行原价合计为上限，超额拒绝；行折后价保持原价。
+     *
+     * @param chargeItems           拟结收费行
+     * @param packageBusNo          套餐编号
+     * @param cashierDiscountAmount 优惠额
+     * @return 试算结果（amountMode=true）
+     */
+    public ChargeDiscountBatchResult resolveAmountBatch(
+        List<ChargeItem> chargeItems,
+        String packageBusNo,
+        BigDecimal cashierDiscountAmount
+    ) {
+        ChargeDiscountBatchResult empty = new ChargeDiscountBatchResult();
+        empty.setApplied(false);
+        if (StringUtils.isEmpty(packageBusNo)) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_APPLY_INVALID_ARGUMENT,
+                "请选择折扣套餐");
+        }
+        this.assertPositiveAmount(cashierDiscountAmount, "优惠金额");
+        Map<String, ChargeDiscountConfigQueryModel> hitByProductKey =
+            this.mapDiscountConfigsForChargeItems(chargeItems, packageBusNo);
+
+        List<ChargeItem> discountableLines = new ArrayList<>();
+        boolean batchHasSelfPay = false;
+        for (ChargeItem chargeItem : chargeItems) {
+            if (chargeItem == null || StringUtils.isEmpty(chargeItem.getProductTable())
+                || chargeItem.getProductId() == null) {
+                continue;
+            }
+            if (!this.isSelfPayAccountForPreview(chargeItem)) {
+                continue;
+            }
+            batchHasSelfPay = true;
+            String key = this.buildProductKey(chargeItem.getProductTable(), chargeItem.getProductId());
+            if (hitByProductKey.containsKey(key)) {
+                discountableLines.add(chargeItem);
+            }
+        }
+        if (discountableLines.isEmpty()) {
+            if (batchHasSelfPay) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_DISCOUNT_APPLY_RULE_CONFLICT,
+                    "本批没有可参与优惠的项目，不能提交优惠金额");
+            }
+            return empty;
+        }
+        this.assertAllSelfPayAccounts(discountableLines);
+
+        BigDecimal cap = BigDecimal.ZERO;
+        for (ChargeItem line : discountableLines) {
+            cap = cap.add(MonetaryAmountSupport.scaleSettle(this.resolveOriginalAmount(line)));
+        }
+        cap = MonetaryAmountSupport.scaleSettle(cap);
+        BigDecimal gap = MonetaryAmountSupport.scaleSettle(cashierDiscountAmount);
+        if (gap.compareTo(cap) > 0) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_APPLY_RULE_CONFLICT,
+                "优惠金额不能超过可参与项目合计");
+        }
+
+        ChargeDiscountBatchResult result = new ChargeDiscountBatchResult();
+        result.setApplied(true);
+        result.setAmountMode(true);
+        result.setPackageBusNo(packageBusNo.trim());
+        result.setCashierDiscountAmount(gap);
+        result.setDiscountGapTotal(gap);
+        BigDecimal receivableTotal = BigDecimal.ZERO;
+        Set<Long> eligibleIds = new HashSet<>();
+        for (ChargeItem line : discountableLines) {
+            eligibleIds.add(line.getId());
+        }
+        for (ChargeItem chargeItem : chargeItems) {
+            if (chargeItem == null || chargeItem.getId() == null) {
+                continue;
+            }
+            ChargeDiscountLineResult line = new ChargeDiscountLineResult();
+            line.setChargeItemId(chargeItem.getId());
+            BigDecimal original = MonetaryAmountSupport.scaleSettle(this.resolveOriginalAmount(chargeItem));
+            line.setOriginalAmount(original);
+            line.setDiscountedReceivable(original);
+            line.setDiscountGap(BigDecimal.ZERO);
+            if (eligibleIds.contains(chargeItem.getId())) {
+                line.setDiscounted(true);
+                // 金额路径来源=AMOUNT，与折率 CONFIG/CASHIER 区分；行无折率
+                line.setSettleDiscountSourceEnum(SettleDiscountSource.AMOUNT.getCode());
+                result.getDiscountedLines().add(line);
+            } else {
+                line.setDiscounted(false);
+            }
+            result.getLineByChargeItemId().put(chargeItem.getId(), line);
+            receivableTotal = receivableTotal.add(original);
+        }
+        result.setDiscountedReceivableTotal(MonetaryAmountSupport.scaleSettle(receivableTotal.subtract(gap)));
         return result;
     }
 
     /**
      * 收银台列表折后价试算（只读，不写库）。
      *
-     * <p>门禁与 {@link #resolveBatch} 相同：未选折扣率/医保/未命中 → 折后=原价。
-     * 列表不因「自费无可折却传了折扣率」拒绝整批，混医保行仍可展示。</p>
-     *
      * @param chargeItems         拟展示收费行
      * @param cashierDiscountRate 款员所选率；可空
-     * @return 行级折后价；未配置有效折扣时全部原价
+     * @return 行级折后价
      */
     public ChargeDiscountBatchResult previewBatch(
         List<ChargeItem> chargeItems,
         BigDecimal cashierDiscountRate
     ) {
-        this.assertCashierRateAllowedWhenDiscountConfigured(cashierDiscountRate);
+        ChargeDiscountSettleInput input = new ChargeDiscountSettleInput();
+        input.setCashierDiscountRate(cashierDiscountRate);
+        return this.previewBatch(chargeItems, input);
+    }
+
+    /**
+     * 收银台列表折后价/优惠试算（只读）；金额模式下列折后=原价。
+     *
+     * @param chargeItems 拟展示收费行
+     * @param input       套餐+折率或金额
+     * @return 试算结果
+     */
+    public ChargeDiscountBatchResult previewBatch(
+        List<ChargeItem> chargeItems,
+        ChargeDiscountSettleInput input
+    ) {
+        this.assertCashierDiscountInputAllowed(input);
         ChargeDiscountBatchResult empty = new ChargeDiscountBatchResult();
         empty.setApplied(false);
-        // 未配置有效折扣：列表折后价等于原价
         if (!this.isDiscountFeatureEnabled()) {
             return this.buildOriginalPricePreview(chargeItems, empty);
         }
-        // 空批：无行可展示
         if (chargeItems == null || chargeItems.isEmpty()) {
             return empty;
         }
+        BigDecimal rate = null;
+        BigDecimal amount = null;
+        String packageBusNo = null;
+        if (input != null) {
+            rate = input.getCashierDiscountRate();
+            amount = input.getCashierDiscountAmount();
+            packageBusNo = this.normalizePackageBusNo(input.getPackageBusNo());
+        }
+        if (amount != null) {
+            return this.resolveAmountBatch(chargeItems, packageBusNo, amount);
+        }
+        if (rate == null) {
+            return this.buildOriginalPricePreview(chargeItems, empty);
+        }
         Map<String, ChargeDiscountConfigQueryModel> hitByProductKey =
-            this.mapDiscountConfigsForChargeItems(chargeItems);
+            this.mapDiscountConfigsForChargeItems(chargeItems, packageBusNo);
         ChargeDiscountBatchResult result = new ChargeDiscountBatchResult();
         result.setApplied(false);
+        result.setPackageBusNo(packageBusNo);
+        result.setCashierDiscountRate(rate);
         BigDecimal receivableTotal = BigDecimal.ZERO;
         BigDecimal gapTotal = BigDecimal.ZERO;
         for (ChargeItem chargeItem : chargeItems) {
-            // 空行无法装配折后价，跳过以免 NPE
             if (chargeItem == null || chargeItem.getId() == null) {
                 continue;
             }
-            ChargeDiscountLineResult line = this.buildPreviewLine(chargeItem, hitByProductKey, cashierDiscountRate);
+            ChargeDiscountLineResult line = this.buildPreviewLine(chargeItem, hitByProductKey, rate);
             result.getLineByChargeItemId().put(chargeItem.getId(), line);
             receivableTotal = receivableTotal.add(line.getDiscountedReceivable());
             gapTotal = gapTotal.add(line.getDiscountGap());
-            // 任一行实际打折则本批标记已应用，供优惠合计展示
             if (line.isDiscounted()) {
                 result.setApplied(true);
                 result.getDiscountedLines().add(line);
@@ -297,12 +573,13 @@ public class ChargeDiscountApplySupport {
     }
 
     /**
-     * 将试算结果持久化为 ChargeItem 折扣快照（仅 applied 且有打折行时写库）。
+     * 将试算结果持久化为 ChargeItem 折扣快照。
+     *
+     * <p>折率：写折后价/行优惠/折率/套餐编号。金额：仅写来源 AMOUNT + 套餐编号，不改行价。</p>
      *
      * @param batchResult 试算结果
      */
     public void persistLineDiscounts(ChargeDiscountBatchResult batchResult) {
-        // 未应用：不写库
         if (batchResult == null || !batchResult.isApplied()) {
             return;
         }
@@ -311,13 +588,22 @@ public class ChargeDiscountApplySupport {
         }
         ApplySettleDiscountLinesCommand command = new ApplySettleDiscountLinesCommand();
         List<ApplySettleDiscountLinesCommand.Item> items = new ArrayList<>();
+        String packageBusNo = batchResult.getPackageBusNo();
+        boolean amountMode = batchResult.isAmountMode();
         for (ChargeDiscountLineResult line : batchResult.getDiscountedLines()) {
-            // 仅持久化实际打折行
             if (line == null || !line.isDiscounted()) {
                 continue;
             }
             ApplySettleDiscountLinesCommand.Item item = new ApplySettleDiscountLinesCommand.Item();
             item.setChargeItemId(line.getChargeItemId());
+            item.setSettleDiscountPackageBusNo(packageBusNo);
+            // 金额模式：只打参与审计，禁止写行折后/行优惠/折率
+            if (amountMode) {
+                item.setAmountParticipationOnly(true);
+                item.setSettleDiscountSourceEnum(SettleDiscountSource.AMOUNT.getCode());
+                items.add(item);
+                continue;
+            }
             item.setDiscountedReceivable(line.getDiscountedReceivable());
             item.setDiscountGap(line.getDiscountGap());
             item.setSettleDiscountRate(line.getEffectiveRate());
@@ -325,7 +611,7 @@ public class ChargeDiscountApplySupport {
             items.add(item);
         }
         command.setItems(items);
-        // Cmd：领域写快照
+        // Cmd：领域落快照或金额参与审计
         chargeItemDomainService.applySettleDiscountLines(command);
     }
 
@@ -443,14 +729,24 @@ public class ChargeDiscountApplySupport {
     }
 
     /**
-     * 解析本批收费行可命中的折扣配置（单项优先于大类，与结算试算同一 QueryService）。
+     * 解析本批收费行可命中的折扣配置（单项优先于大类）；须限定套餐编号。
      *
-     * @param chargeItems 收费行
+     * <p>未传套餐编号时返回空命中：禁止「仅传折率」悄悄命中任意 ACTIVE 套餐，
+     * 避免未选套餐时偏离正常结算。领域批量命中已按 {@code packageBusNo} 建索引，
+     * 多套餐同大类不再互相覆盖（BR-OPC-028 / BR-CDC-005）。</p>
+     *
+     * @param chargeItems  收费行
+     * @param packageBusNo 套餐编号；空则零命中（调用方应先 assert 有折扣必带套餐）
      * @return productTable#productId → 有效配置；未命中不含键
      */
     private Map<String, ChargeDiscountConfigQueryModel> mapDiscountConfigsForChargeItems(
-        List<ChargeItem> chargeItems
+        List<ChargeItem> chargeItems,
+        String packageBusNo
     ) {
+        // 无套餐：不命中任何配置，保证未选套餐=正常结算
+        if (StringUtils.isEmpty(packageBusNo)) {
+            return new HashMap<>();
+        }
         Map<String, String> categoryByProductKey = this.mapCategoryCodesForChargeItems(chargeItems);
         List<DiscountProductResolveItem> resolveItems = new ArrayList<>();
         for (ChargeItem chargeItem : chargeItems) {
@@ -470,7 +766,40 @@ public class ChargeDiscountApplySupport {
                 this.buildProductKey(chargeItem.getProductTable(), chargeItem.getProductId())));
             resolveItems.add(item);
         }
-        return chargeDiscountConfigQueryService.mapDiscountConfigsForProducts(resolveItems);
+        // 领域按所选套餐编号过滤后再单项>大类择优，避免多套餐同大类互相踩踏
+        return chargeDiscountConfigQueryService.mapDiscountConfigsForProducts(
+            resolveItems, packageBusNo.trim());
+    }
+
+    /**
+     * 断言优惠额为正（结算位）。
+     *
+     * @param amount 金额
+     * @param label  字段文案
+     */
+    private void assertPositiveAmount(BigDecimal amount, String label) {
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_APPLY_INVALID_ARGUMENT,
+                label + "必须大于 0");
+        }
+    }
+
+    /**
+     * 套餐编号去空白；空串视为 null。
+     *
+     * @param busNo 原始编号
+     * @return 非空编号或 null
+     */
+    private String normalizePackageBusNo(String busNo) {
+        if (StringUtils.isEmpty(busNo)) {
+            return null;
+        }
+        String trimmed = busNo.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        return trimmed;
     }
 
     /**

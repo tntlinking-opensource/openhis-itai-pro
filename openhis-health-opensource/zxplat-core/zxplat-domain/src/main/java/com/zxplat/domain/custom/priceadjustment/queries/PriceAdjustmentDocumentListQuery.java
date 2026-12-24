@@ -33,6 +33,14 @@ public class PriceAdjustmentDocumentListQuery extends AbstractPageQuery {
     private String statusEnum;
 
     /**
+     * 排除的状态 code 列表；非空时 {@code status_enum NOT IN (...)}。
+     *
+     * <p>与 {@link #statusEnum} 互斥使用场景：未指定单状态时，历史列表默认可排除 {@code deprecated}。
+     * 空或未设表示不按状态排除。</p>
+     */
+    private List<String> excludeStatusEnums;
+
+    /**
      * 品类表名；非空时等值过滤 {@code item_table}（物流药/耗；诊疗表名亦可，财务审批页仅药品/耗材两档）。
      */
     private String itemTable;

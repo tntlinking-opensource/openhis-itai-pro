@@ -368,11 +368,19 @@
 
 #### 6.2.11 品批是否已有主档（`existsMasterByItemLot` / `batchExistsMasterByItemLot`）
 
-- **业务意义**：判定 **有码批 / 无码批**（**AS-CUS-TRC-001 · BR-TRC-020**）。主表该 `item_table+item_id+lot_number` 存在任一未删除行即为有码批（**与在院态、剩余量无关**）。
+- **业务意义**：判定某品批**是否曾建码**，用于读侧展示（发药 slip 回填 `lotHasTraceMaster`）与取码预填等**只读**分支（**AS-CUS-TRC-001 · BR-TRC-020**）。主表该 `item_table+item_id+lot_number` 存在任一未删除行即为 true（**与在院态、剩余量无关**）。
 - **入参**：`itemTable`、`itemId`、`lotNumber`；批量键列表。
 - **出参**：`boolean` / `Map<key, Boolean>`。
-- **用途**：发药 slip 回填 `lotHasTraceMaster`；写侧 OUT/调拨对无码批跳过主表流水（仅业务行 `trace_no`）。
+- **口径变更（2026-12-06）**：**写侧不再以本品批方法分叉**。曾按品批分叉导致「同批别的码已建档，则主档外的码按剩余 0 被硬拦」；现行写侧一律按**码**判定，见 §6.2.11a。本方法保留读侧用途。
 - **绑定**：**AS-CUS-TRC-001 · BR-TRC-020**；门诊/住院发药 IF-OPP/IPP slip。
+
+#### 6.2.11a 按码过滤已建档码（`filterTraceCodesWithMasterRecord`）
+
+- **业务意义**：消耗侧（发药/核发/领用/退药镜像）写侧唯一分叉口径（**BR-TRC-020**）。逐码查主档，只保留**本院已建档**的码；其余码视同未扫。
+- **规则摘要**：全院从未建档的码 → 不参与剩余覆盖判定、不写主/子表流水、**不阻断**发药；同批号下别的码已建档也**不**连带该码强制校验。已建档码的剩余合计仍须盖住本次拆零，盖不住由编排层硬拦。
+- **入参**：`traceCodes`（已展开的单码集合）。
+- **出参**：保序的已建档码列表；全部未建档时为空列表。
+- **绑定**：`TraceNumberDispenseTraceOrchestrator#recordDispenseOutLines` / `#recordReturnInLines` / `#recordSummaryDispenseOutLine`；`TraceNumberSupplyAgreeTraceOrchestrator`（领用 OUT、退领 IN、调拨成对）。
 
 #### 6.2.12 进货/退供应商按单列小码（msfx 专用封装）
 
@@ -556,6 +564,7 @@ SupplyRequest     SupplyDelivery     MedicationDispense     TraceNumber         
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2.0.11 | 2026-12-06 | **§6.2.11a** `filterTraceCodesWithMasterRecord`：消耗侧写侧改**按码**分叉（BR-TRC-020），未建档码不参与覆盖/不写流水/不挡发药；§6.2.11 降为读侧用途 |
 | v2.0.10 | 2026-08-19 | **§4.6 / `trace_unit_ratio`**：贴码倍数仅应扫码数与主档剩余盖住；**禁止**用于 `wkf_inventory_item` 发退扣加（扣库走发放操作单位×五类倍数，**BR-OPP-017**） |
 | v2.0.9 | 2026-08-15 | **§6.2.12** `listInboundSmallCodesByBusNo` / `listSupplierReturnSmallCodesByBusNo`（msfx UPL-01=B） |
 | v2.0.8 | 2026-07-24 | **§6.2.11** `existsMasterByItemLot` / `batchExistsMasterByItemLot`（有码批/无码批 · BR-TRC-020） |
@@ -599,6 +608,7 @@ SupplyRequest     SupplyDelivery     MedicationDispense     TraceNumber         
 | `listInHospitalTraceNumbersByItem` |
 | `listInHospitalTraceNumbersByItemLot` |
 | `existsMasterByItemLot` |
+| `filterTraceCodesWithMasterRecord` |
 | `findTraceUnitSnapshotByItemLot` |
 | `batchFindTraceUnitSnapshotByItemLot` |
 | `batchExistsMasterByItemLot` |

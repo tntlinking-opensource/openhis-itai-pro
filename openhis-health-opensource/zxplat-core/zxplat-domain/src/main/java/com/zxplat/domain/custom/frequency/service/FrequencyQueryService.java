@@ -40,8 +40,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p>职责：维护页初始化选项、分页浏览频次主数据、按主键强加载及根据频次编码计算计划执行时刻（纯计算）。</p>
  *
- * <p>边界：只读；{@link #computeExecutionTimePoints} 对停用频次或「必要时」类频次返回空或抛错，与临床开立语义一致。</p>
- * <p>聚合边界：仅本聚合 {@link FrequencyRepository}。</p>
+ * <p>边界：只读；{@link #computeExecutionTimePoints} 对停用频次或「必要时」类频次返回空或抛错，与临床开立语义一致；
+ * 短间隔/周展开以 {@code cycle_type} 为准（BR-FRQ-011）。</p>
+ * <p>聚合边界：仅本聚合 {@link FrequencyRepository}；写侧经 {@link #invalidateFrequencyByRateCodeCache} 失效缓存。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -298,30 +299,50 @@ public class FrequencyQueryService {
     }
 
     /**
-     * 判定频次是否为分钟/小时级短间隔（execution_period_unit 为 min/h）。
+     * 判定是否走分钟/小时短间隔展开：须 {@code cycle_type=interval} 且单位为 min/h（BR-FRQ-011）。
+     *
+     * <p>禁止仅凭残留的 {@code execution_period_unit} 抢占日周期展开，否则维护页改成日周期后执行仍按间隔步进。</p>
      *
      * @param frequency 频次定义
-     * @return true 表示短间隔
+     * @return true 表示短间隔展开
      */
     private boolean isShortTimeInterval(Frequency frequency) {
+        // 非间隔周期即使库内残留 min/h 单位，也不得走短间隔路径
+        if (!FrequencyCycleType.INTERVAL.getCode().equals(frequency.getCycleType())) {
+            return false;
+        }
         String unit = this.normalizePeriodUnit(frequency.getExecutionPeriodUnit());
-        return CustomConstants.PERIOD_UNIT_MINUTE.equals(unit) || CustomConstants.PERIOD_UNIT_HOUR.equals(unit);
+        if (CustomConstants.PERIOD_UNIT_MINUTE.equals(unit)) {
+            return true;
+        }
+        if (CustomConstants.PERIOD_UNIT_HOUR.equals(unit)) {
+            return true;
+        }
+        return false;
     }
 
     /**
-     * 判定频次是否按周循环（cycle_type、week_cycle_flag 或 period_unit=week）。
+     * 判定是否按周循环展开：以 {@code cycle_type=weekly} 为准（BR-FRQ-011）。
      *
      * @param frequency 频次定义
      * @return true 表示周循环
      */
     private boolean isWeeklyCycle(Frequency frequency) {
-        if (FrequencyCycleType.WEEKLY.getCode().equals(frequency.getCycleType())) {
-            return true;
+        return FrequencyCycleType.WEEKLY.getCode().equals(frequency.getCycleType());
+    }
+
+    /**
+     * 写侧变更后清空按 rateCode 的进程内缓存，避免改主数据后仍按旧定义展开。
+     *
+     * @param rateCode 频次编码；空则清空全部缓存
+     */
+    public void invalidateFrequencyByRateCodeCache(String rateCode) {
+        // 未指定编码时整表失效（启停/删除等写路径统一调用）
+        if (StringUtils.isEmpty(rateCode)) {
+            frequencyByRateCodeCache.clear();
+            return;
         }
-        if (Boolean.TRUE.equals(frequency.getWeekCycleFlag())) {
-            return true;
-        }
-        return CustomConstants.PERIOD_UNIT_WEEK.equals(this.normalizePeriodUnit(frequency.getExecutionPeriodUnit()));
+        frequencyByRateCodeCache.remove(rateCode.trim());
     }
 
     /**

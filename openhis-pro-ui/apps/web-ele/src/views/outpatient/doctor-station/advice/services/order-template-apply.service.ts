@@ -435,6 +435,9 @@ function resolveOrderTemplateApplyLineGap(item: AdviceDrugItem): string | undefi
     if (!String(item.totalAmountUnit ?? '').trim()) {
       return '缺少耗材单位';
     }
+    if (!String(item.contractId ?? '').trim()) {
+      return '缺少费别';
+    }
     return undefined;
   }
   if (kind === 'SERVICE') {
@@ -599,6 +602,7 @@ function buildAdviceDrugItemFromTemplateLine(
       });
       if (linePrice !== undefined) selectedDrugPrice = linePrice;
     }
+    // 执行科室仅诊疗项目使用；耗材不写 performOrg*
     return {
       ...seed,
       ...devicePatch,
@@ -610,8 +614,8 @@ function buildAdviceDrugItemFromTemplateLine(
       diagnosis: mainDiagnosisName,
       totalAmount: templateQty,
       totalAmountUnit: uCode,
-      performOrgId,
-      performOrgName,
+      performOrgId: undefined,
+      performOrgName: undefined,
       expanded: false,
     };
   }

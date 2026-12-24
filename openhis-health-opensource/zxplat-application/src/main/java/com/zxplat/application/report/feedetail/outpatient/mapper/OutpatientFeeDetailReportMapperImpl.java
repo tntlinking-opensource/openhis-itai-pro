@@ -112,6 +112,7 @@ public class OutpatientFeeDetailReportMapperImpl implements OutpatientFeeDetailR
         }
         query.setRegistrationDepartmentId(request.getRegistrationDepartmentId());
         query.setRequestingOrgId(request.getRequestingOrgId());
+        query.setRequestingOrgIds(request.getRequestingOrgIds());
         query.setFeeCategoryCodes(request.getFeeCategoryCodes());
         query.setSubCategoryCodes(request.getSubCategoryCodes());
         query.setPatientKeyword(trimToNull(request.getPatientKeyword()));
@@ -164,6 +165,7 @@ public class OutpatientFeeDetailReportMapperImpl implements OutpatientFeeDetailR
         target.setDateTo(request.getDateTo());
         target.setRegistrationDepartmentId(request.getRegistrationDepartmentId());
         target.setRequestingOrgId(request.getRequestingOrgId());
+        target.setRequestingOrgIds(request.getRequestingOrgIds());
         target.setFeeCategoryCodes(request.getFeeCategoryCodes());
         target.setSubCategoryCodes(request.getSubCategoryCodes());
         target.setPatientKeyword(request.getPatientKeyword());
@@ -212,6 +214,7 @@ public class OutpatientFeeDetailReportMapperImpl implements OutpatientFeeDetailR
         target.setDateTo(request.getDateTo());
         target.setRegistrationDepartmentId(request.getRegistrationDepartmentId());
         target.setRequestingOrgId(request.getRequestingOrgId());
+        target.setRequestingOrgIds(request.getRequestingOrgIds());
         target.setFeeCategoryCodes(request.getFeeCategoryCodes());
         target.setSubCategoryCodes(request.getSubCategoryCodes());
         target.setPatientKeyword(request.getPatientKeyword());

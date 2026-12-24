@@ -108,6 +108,25 @@ public class PaymentReconciliation extends BaseAuditedEntity {
     private Long cashierSettlementId;
 
     /**
+     * 本笔结算所用折扣套餐业务编号；空表示未选用套餐。
+     * <p>套餐仅停用不删除，历史编号仍可回查当时方案与范围。</p>
+     */
+    @Column(name = "discount_package_bus_no", length = 32)
+    private String discountPackageBusNo;
+
+    /**
+     * 本笔结算款员折率 (0,1]；折率类套餐有值，金额类为空。
+     */
+    @Column(name = "cashier_discount_rate", precision = 19, scale = 6)
+    private BigDecimal cashierDiscountRate;
+
+    /**
+     * 本笔结算优惠合计（元）：折率=行优惠之和，金额=整单抹零；与 DISCOUNT 旁证一致。
+     */
+    @Column(name = "cashier_discount_amount", precision = 19, scale = 6)
+    private BigDecimal cashierDiscountAmount;
+
+    /**
       * 断言业务前置条件满足。
      */
     public void assertChargeItemsNotEmpty() {

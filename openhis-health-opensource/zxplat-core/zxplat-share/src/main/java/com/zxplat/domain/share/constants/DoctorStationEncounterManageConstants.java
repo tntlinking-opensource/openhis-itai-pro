@@ -10,17 +10,29 @@ package com.zxplat.domain.share.constants;
 public interface DoctorStationEncounterManageConstants {
 
     /**
-     * EX-DOR-105：取消接诊时本诊仍有未删病历、诊断或医生开立医嘱。
+     * EX-DOR-105：取消接诊时本诊非挂号费用未清零（待收/已收/退费中）。
      *
      * <p>工程 {@code errorCode} 仍用 {@link ErrorCodeConstants#ENCOUNTER_RULE_CONFLICT}；本常量为 AS 语义码。</p>
      */
     String EX_DOR_105 = "EX-DOR-105";
 
     /**
-     * 取消接诊门禁：本诊临床痕迹未清空时的固定提示。
+     * 取消接诊门禁：本诊仍有待收费（非挂号锚点）时的固定提示。
      *
-     * <p>与账单无关；须医生先删病历、诊断与医嘱（含药/耗/诊疗），回到未接诊临床空态后再取消接诊。</p>
+     * <p>与退号 {@link OutpatientRegistrationConstants#CANCEL_MESSAGE_PENDING_CHARGE} 同口径，文案面向医生站。</p>
      */
-    String CANCEL_RECEPTION_CLINICAL_TRACES_REMAINING_MESSAGE =
-        "取消接诊前须先删除本诊全部病历、诊断与医嘱，请清空后再试";
+    String CANCEL_RECEPTION_PENDING_CHARGE_MESSAGE =
+        "本诊仍有待收费项目，请先撤回已签发医嘱或完成收费后再取消接诊";
+
+    /**
+     * 取消接诊门禁：本诊仍有已收费未退（非挂号锚点）时的固定提示。
+     */
+    String CANCEL_RECEPTION_SETTLED_CHARGE_MESSAGE =
+        "本诊仍有已收费账单，请先完成门诊退费后再取消接诊";
+
+    /**
+     * 取消接诊门禁：本诊仍有退费处理中（非挂号锚点）时的固定提示。
+     */
+    String CANCEL_RECEPTION_REFUNDING_CHARGE_MESSAGE =
+        "本诊仍有退费处理中的账单，请待退费完成后再取消接诊";
 }

@@ -134,6 +134,47 @@ export const useInpatientDoctorSessionStore = defineStore('inpatientDoctorStatio
     });
   }
 
+  /**
+   * 刷新后按快照恢复顶栏多开（保序；功能页映射一并回填）。
+   * patients 须已按 openEncounterIds 顺序解析；active 不在列表则取第一人。
+   */
+  function restoreSessions(payload: {
+    patients: InpatientDoctorStationPatient[];
+    activeEncounterId?: string;
+    lastTabByEncounterId?: Record<string, string>;
+  }) {
+    const nextPatients: InpatientDoctorStationPatient[] = [];
+    const seen = new Set<string>();
+    for (const patient of payload.patients) {
+      const key = resolveDoctorSessionEncounterId(patient);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      nextPatients.push(patient);
+      if (nextPatients.length >= INPATIENT_DOCTOR_SESSION_MAX) break;
+    }
+    sessions.value = nextPatients;
+
+    const nextTabs: Record<string, string> = {};
+    const tabSource = payload.lastTabByEncounterId ?? {};
+    for (const patient of nextPatients) {
+      const key = resolveDoctorSessionEncounterId(patient);
+      const tab = String(tabSource[key] ?? '').trim();
+      if (key && tab) {
+        nextTabs[key] = tab;
+      }
+    }
+    lastTabByEncounterId.value = nextTabs;
+
+    const wantActive = resolveDoctorSessionEncounterId(payload.activeEncounterId);
+    if (wantActive && seen.has(wantActive)) {
+      activeEncounterId.value = wantActive;
+      return;
+    }
+    activeEncounterId.value = nextPatients[0]
+      ? resolveDoctorSessionEncounterId(nextPatients[0])
+      : '';
+  }
+
   return {
     activate,
     activeEncounterId,
@@ -143,7 +184,9 @@ export const useInpatientDoctorSessionStore = defineStore('inpatientDoctorStatio
     closeSession,
     getSessionTab,
     isOpened,
+    lastTabByEncounterId,
     openSessions,
+    restoreSessions,
     sessions,
     setSessionTab,
     syncFromQueue,

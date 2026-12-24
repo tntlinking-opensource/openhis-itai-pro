@@ -74,6 +74,15 @@ export function scaleMoneySettle(value: MoneyInput): number {
 }
 
 /**
+ * 进价单价维护刻度：中草药 3 位，其余 2 位 HALF_UP。
+ * 用于包装进价锚收口、进货/订货提交前消化单位换算残差；勿用于售价。
+ */
+export function scalePurchaseUnitPrice(value: MoneyInput, categoryCode?: unknown): number {
+  const dp = resolveMedicationCatalogPurchasePriceDisplayDp(categoryCode);
+  return toMoneyDecimal(value).toDecimalPlaces(dp, Decimal.ROUND_HALF_UP).toNumber();
+}
+
+/**
  * 行金额 = 单价 × 数量（6 位）。
  * 仅用于开立前草稿预览；入账权威须以后端 ChargeItem 为准。
  */

@@ -26,6 +26,12 @@ public class CreateTemplateCommand {
 
     private Long ownerPractitionerId;
 
+    /** 父文件夹 id；仅非文件夹且个人/科室可写 */
+    private Long parentId;
+
+    /** true=同表文件夹节点（无正文） */
+    private Boolean folder;
+
     private String encounterClassCode;
 
     private Integer encounterTypeEnum;

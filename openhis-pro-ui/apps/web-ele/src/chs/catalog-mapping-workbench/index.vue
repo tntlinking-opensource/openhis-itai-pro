@@ -2,8 +2,6 @@
 /**
  * 目录对码工作台：左院内 / 右平台，对照查看并批量 3301 / 3302。
  */
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
 import type {
   CatalogMappingWorkbenchStatus,
   HospitalMatchFilter,
@@ -18,8 +16,6 @@ import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
 import {
   ElAlert,
   ElButton,
@@ -30,8 +26,14 @@ import {
   ElProgress,
   ElSelect,
   ElStatistic,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import { getChargeTypeListApi } from '#/api/core/common';
 import {
@@ -152,92 +154,33 @@ const syncing1317 = ref(false);
 const batch = useCatalogMappingBatchUpload();
 const revokeBatch = useCatalogMappingBatchRevoke();
 
-const tableColumns = computed<TableColumn[]>(() => [
-  { type: 'selection', width: 42, align: 'center' },
-  { prop: 'productTypeLabel', label: '类型', width: 64, align: 'center', headerAlign: 'center' },
-  { prop: 'busNo', label: '院内编码', minWidth: 100, showOverflowTooltip: true },
-  { prop: 'name', label: '名称', minWidth: 120, showOverflowTooltip: true },
-  { prop: 'ybNo', label: '医保编码', minWidth: 110, showOverflowTooltip: true },
-  {
-    prop: 'ybMatchFlag',
-    label: '状态',
-    width: 88,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'ybMatchFlag',
-  },
-]);
+const L2_TABLE_HEADER = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
 
-const platformColumns = computed<TableColumn[]>(() => [
-  { type: 'selection', width: 42, align: 'center' },
-  { prop: 'medinsListCodg', label: '院内编码', minWidth: 100, showOverflowTooltip: true },
-  { prop: 'medinsListName', label: '名称', minWidth: 120, showOverflowTooltip: true },
-  { prop: 'medListCodg', label: '医保编码', minWidth: 110, showOverflowTooltip: true },
-  {
-    prop: 'hospitalMatchStatus',
-    label: '院内',
-    width: 96,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'hospitalMatchStatus',
-  },
-  {
-    prop: 'valiFlag',
-    label: '有效',
-    width: 64,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'valiFlag',
-  },
-]);
+const L2_TABLE_CELL = { borderColor: '#b0b5bf' } as const;
 
-/** 左侧：仅院内侧筛选（契约/关键字在顶部共享） */
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'select',
-    prop: 'mappingStatus',
-    label: '对码状态',
-    clearable: false,
-    multiple: false,
-    options: MAPPING_STATUS_OPTIONS,
-  },
-  {
-    type: 'select',
-    prop: 'productTable',
-    label: '产品类型',
-    clearable: false,
-    multiple: false,
-    options: PRODUCT_TABLE_OPTIONS,
-  },
-]);
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
-/** 右侧：仅平台侧筛选 */
-const platformFormItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'select',
-    prop: 'hospitalMatchFilter',
-    label: '院内状态',
-    clearable: false,
-    multiple: false,
-    options: HOSPITAL_MATCH_FILTER_OPTIONS,
-  },
-  {
-    type: 'select',
-    prop: 'listType',
-    label: '目录类别',
-    clearable: false,
-    multiple: false,
-    options: LIST_TYPE_FILTER_OPTIONS,
-  },
-  {
-    type: 'select',
-    prop: 'valiFlag',
-    label: '有效标志',
-    clearable: false,
-    multiple: false,
-    options: VALI_FLAG_FILTER_OPTIONS,
-  },
-]);
+async function handleHospitalSearch() {
+  queryParams.value.pageNo = 1;
+  syncSharedToQueries();
+  await loadList();
+}
+
+async function handlePlatformSearch() {
+  platformQuery.value.pageNo = 1;
+  syncSharedToQueries();
+  await loadPlatformList();
+}
 
 const canBatchUpload = computed(
   () => selectedRows.value.some((row) => !!row.ybNo) && !batch.running.value,
@@ -359,17 +302,6 @@ async function handleCompareQuery() {
   await Promise.all([loadList(), loadPlatformList()]);
 }
 
-async function handleQuery(params: Record<string, any>) {
-  queryParams.value = {
-    ...queryParams.value,
-    ...params,
-    pageNo: 1,
-    contractBusNo: sharedContractBusNo.value,
-    keyword: sharedKeyword.value.trim() || undefined,
-  };
-  await loadList();
-}
-
 async function handleReset() {
   queryParams.value = {
     pageNo: 1,
@@ -386,17 +318,6 @@ async function handlePagination(pagination: { limit: number; page: number }) {
   queryParams.value.pageNo = pagination.page;
   queryParams.value.pageSize = pagination.limit;
   await loadList();
-}
-
-async function handlePlatformQuery(params: Record<string, any>) {
-  platformQuery.value = {
-    ...platformQuery.value,
-    ...params,
-    pageNo: 1,
-    contractBusNo: sharedContractBusNo.value,
-    keyword: sharedKeyword.value.trim() || undefined,
-  };
-  await loadPlatformList();
 }
 
 async function handlePlatformReset() {
@@ -629,28 +550,101 @@ onMounted(async () => {
             </ElButton>
           </div>
           <div class="workbench-pane-body">
-            <TableLayout
-              :table-data="tableData"
-              :loading="pageLoading"
+            <L2ListShell
+              class="h-full min-h-0"
               :total="total"
-              :query-params="queryParams"
-              :form-items="formItems"
-              :table-columns="tableColumns"
-              :show-top-query="true"
-              :show-pagination="true"
-              border
-              stripe
-              row-key="rowKey"
-              @query="handleQuery"
-              @reset="handleReset"
+              :page-no="queryParams.pageNo"
+              :page-size="queryParams.pageSize"
+              :page-sizes="[10, 20, 50]"
               @pagination="handlePagination"
-              @selection-change="handleSelectionChange"
             >
-              <template #ybMatchFlag="{ row }">
-                <ElTag v-if="row.ybNo" type="warning" effect="light">待上传</ElTag>
-                <ElTag v-else type="info" effect="light">未选码</ElTag>
+              <template #query>
+                <L2QueryBar :searching="pageLoading" @search="handleHospitalSearch" @reset="handleReset">
+                  <L2QueryField label="对码状态">
+                    <ElSelect
+                      v-model="queryParams.mappingStatus"
+                      @change="handleHospitalSearch"
+                    >
+                      <ElOption
+                        v-for="opt in MAPPING_STATUS_OPTIONS"
+                        :key="String(opt.value)"
+                        :label="opt.label"
+                        :value="opt.value"
+                      />
+                    </ElSelect>
+                  </L2QueryField>
+                  <L2QueryField label="产品类型">
+                    <ElSelect v-model="queryParams.productTable" @change="handleHospitalSearch">
+                      <ElOption
+                        v-for="opt in PRODUCT_TABLE_OPTIONS"
+                        :key="String(opt.value)"
+                        :label="opt.label"
+                        :value="opt.value"
+                      />
+                    </ElSelect>
+                  </L2QueryField>
+                </L2QueryBar>
               </template>
-            </TableLayout>
+              <ElTable
+                v-loading="pageLoading"
+                class="h-full"
+                height="100%"
+                :data="tableData"
+                border
+                stripe
+                row-key="rowKey"
+                :header-cell-style="L2_TABLE_HEADER"
+                :cell-style="L2_TABLE_CELL"
+                @selection-change="handleSelectionChange"
+              >
+                <ElTableColumn type="selection" width="42" align="center" />
+                <ElTableColumn
+                  prop="productTypeLabel"
+                  label="类型"
+                  width="64"
+                  align="center"
+                  header-align="center"
+                >
+                  <template #default="{ row }">{{ cellText(row.productTypeLabel) }}</template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="busNo"
+                  label="院内编码"
+                  min-width="100"
+                  align="center"
+                  header-align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ cellText(row.busNo) }}</template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="name"
+                  label="名称"
+                  min-width="120"
+                  align="center"
+                  header-align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ cellText(row.name) }}</template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="ybNo"
+                  label="医保编码"
+                  min-width="110"
+                  align="center"
+                  header-align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ cellText(row.ybNo) }}</template>
+                </ElTableColumn>
+                <ElTableColumn label="状态" width="88" align="center" header-align="center">
+                  <template #default="{ row }">
+                    <ElTag v-if="row.ybNo" type="warning" effect="light">待上传</ElTag>
+                    <ElTag v-else type="info" effect="light">未选码</ElTag>
+                  </template>
+                </ElTableColumn>
+              </ElTable>
+            </L2ListShell>
           </div>
         </section>
 
@@ -672,48 +666,125 @@ onMounted(async () => {
             </ElButton>
           </div>
           <div class="workbench-pane-body">
-            <TableLayout
-              :table-data="platformRows"
-              :loading="platformLoading || syncing1317 || revokeBatch.running.value"
+            <L2ListShell
+              class="h-full min-h-0"
               :total="platformTotal"
-              :query-params="platformQuery"
-              :form-items="platformFormItems"
-              :table-columns="platformColumns"
-              :show-top-query="true"
-              :show-pagination="true"
-              border
-              stripe
-              row-key="rowKey"
-              @query="handlePlatformQuery"
-              @reset="handlePlatformReset"
+              :page-no="platformQuery.pageNo"
+              :page-size="platformQuery.pageSize"
+              :page-sizes="[10, 20, 50]"
               @pagination="handlePlatformPagination"
-              @selection-change="handlePlatformSelectionChange"
             >
-              <template #hospitalMatchStatus="{ row }">
-                <ElTag v-if="row.hospitalMatchStatus === 'ACTIVE'" type="success" effect="light">
-                  院内启用
-                </ElTag>
-                <ElTag
-                  v-else-if="row.hospitalMatchStatus === 'INACTIVE'"
-                  type="warning"
-                  effect="light"
+              <template #query>
+                <L2QueryBar
+                  :searching="platformLoading || syncing1317 || revokeBatch.running.value"
+                  @search="handlePlatformSearch"
+                  @reset="handlePlatformReset"
                 >
-                  院内停用
-                </ElTag>
-                <ElTag
-                  v-else-if="row.hospitalMatchStatus === 'MISSING'"
-                  type="danger"
-                  effect="light"
+                  <L2QueryField label="院内状态">
+                    <ElSelect
+                      v-model="platformQuery.hospitalMatchFilter"
+                      @change="handlePlatformSearch"
+                    >
+                      <ElOption
+                        v-for="opt in HOSPITAL_MATCH_FILTER_OPTIONS"
+                        :key="String(opt.value)"
+                        :label="opt.label"
+                        :value="opt.value"
+                      />
+                    </ElSelect>
+                  </L2QueryField>
+                  <L2QueryField label="目录类别">
+                    <ElSelect v-model="platformQuery.listType" @change="handlePlatformSearch">
+                      <ElOption
+                        v-for="opt in LIST_TYPE_FILTER_OPTIONS"
+                        :key="String(opt.value)"
+                        :label="opt.label"
+                        :value="opt.value"
+                      />
+                    </ElSelect>
+                  </L2QueryField>
+                  <L2QueryField label="有效标志">
+                    <ElSelect v-model="platformQuery.valiFlag" @change="handlePlatformSearch">
+                      <ElOption
+                        v-for="opt in VALI_FLAG_FILTER_OPTIONS"
+                        :key="String(opt.value)"
+                        :label="opt.label"
+                        :value="opt.value"
+                      />
+                    </ElSelect>
+                  </L2QueryField>
+                </L2QueryBar>
+              </template>
+              <ElTable
+                v-loading="platformLoading || syncing1317 || revokeBatch.running.value"
+                class="h-full"
+                height="100%"
+                :data="platformRows"
+                border
+                stripe
+                row-key="rowKey"
+                :header-cell-style="L2_TABLE_HEADER"
+                :cell-style="L2_TABLE_CELL"
+                @selection-change="handlePlatformSelectionChange"
+              >
+                <ElTableColumn type="selection" width="42" align="center" />
+                <ElTableColumn
+                  prop="medinsListCodg"
+                  label="院内编码"
+                  min-width="100"
+                  align="center"
+                  header-align="center"
+                  show-overflow-tooltip
                 >
-                  院内无匹配
-                </ElTag>
-                <span v-else>{{ formatHospitalMatchStatus(row.hospitalMatchStatus) }}</span>
-              </template>
-
-              <template #valiFlag="{ row }">
-                {{ formatValiFlag(row.valiFlag) }}
-              </template>
-            </TableLayout>
+                  <template #default="{ row }">{{ cellText(row.medinsListCodg) }}</template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="medinsListName"
+                  label="名称"
+                  min-width="120"
+                  align="center"
+                  header-align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ cellText(row.medinsListName) }}</template>
+                </ElTableColumn>
+                <ElTableColumn
+                  prop="medListCodg"
+                  label="医保编码"
+                  min-width="110"
+                  align="center"
+                  header-align="center"
+                  show-overflow-tooltip
+                >
+                  <template #default="{ row }">{{ cellText(row.medListCodg) }}</template>
+                </ElTableColumn>
+                <ElTableColumn label="院内" width="96" align="center" header-align="center">
+                  <template #default="{ row }">
+                    <ElTag v-if="row.hospitalMatchStatus === 'ACTIVE'" type="success" effect="light">
+                      院内启用
+                    </ElTag>
+                    <ElTag
+                      v-else-if="row.hospitalMatchStatus === 'INACTIVE'"
+                      type="warning"
+                      effect="light"
+                    >
+                      院内停用
+                    </ElTag>
+                    <ElTag
+                      v-else-if="row.hospitalMatchStatus === 'MISSING'"
+                      type="danger"
+                      effect="light"
+                    >
+                      院内无匹配
+                    </ElTag>
+                    <span v-else>{{ formatHospitalMatchStatus(row.hospitalMatchStatus) }}</span>
+                  </template>
+                </ElTableColumn>
+                <ElTableColumn label="有效" width="64" align="center" header-align="center">
+                  <template #default="{ row }">{{ formatValiFlag(row.valiFlag) }}</template>
+                </ElTableColumn>
+              </ElTable>
+            </L2ListShell>
           </div>
         </section>
       </div>

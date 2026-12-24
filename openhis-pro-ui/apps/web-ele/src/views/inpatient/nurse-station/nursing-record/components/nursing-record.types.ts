@@ -52,6 +52,10 @@ export interface NursingRecordPaperHeader {
   dischargeAt?: string;
   gender?: string;
   inpatientNo?: string;
+  /** 患者病历号（评估单「病历号」预填） */
+  patientBusNo?: string;
+  /** 病案号（medcasno，可空） */
+  medcasno?: string;
   name?: string;
   wardName?: string;
 }

@@ -57,6 +57,11 @@ const ENRICH_BY_DOC: Partial<Record<PrintDocType, PrintedEnrichSpec>> = {
     keyField: 'serviceRequestIds',
     resolveKey: (row) => str(row.orderId),
   },
+  treatment_apply: {
+    scenarioCode: PRINT_SCENARIO.ipExamApplyPrint,
+    keyField: 'serviceRequestIds',
+    resolveKey: (row) => str(row.orderId),
+  },
   specimen_barcode: {
     scenarioCode: PRINT_SCENARIO.ipSpecimenBarcodePrint,
     keyField: 'serviceRequestIds',

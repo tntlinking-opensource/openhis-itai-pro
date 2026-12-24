@@ -10,9 +10,10 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * 自动计费配置 ensure 长期诊疗申请命令（AS-IP-NUR-013 BR-IP-ARG-019；DM-WKF-004）。
+ * 自动计费配置 ensure 长期诊疗申请命令（AS-IP-NUR-013 BR-IP-ARG-019/022；DM-WKF-004）。
  *
- * <p>配置保存时创建或复用 {@code generate_source=auto-roll-fees} 的长期 VERIFIED 医嘱，供滚费任务按 IF-IP-EXE-02 执行。
+ * <p>IF-IP-ARG-03 新建或 IF-IP-ARG-04 更新后调用：不存在则创建 {@code generate_source=auto-roll-fees}
+ * 的长期 VERIFIED 医嘱；已存在则同步 {@code activity_id}/数量/单位/类目与当前配置一致（已落账 Charge 不回溯）。
  * 类目取自选品 ActivityDefinition（不写死床位 51）。</p>
  */
 @Getter

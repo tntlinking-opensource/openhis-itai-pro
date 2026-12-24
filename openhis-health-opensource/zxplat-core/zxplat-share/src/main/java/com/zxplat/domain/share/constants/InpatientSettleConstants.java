@@ -42,7 +42,11 @@ public interface InpatientSettleConstants {
     /** 支付结算失败（EX-IP-STL-109）。 */
     String EX_IP_STL_109 = "EX-IP-STL-109";
 
-    /** 已结患者无结算记录（EX-IP-STL-110）。 */
+    /**
+     * 历史码：曾表示「已结患者无结算记录」。
+     *
+     * <p>IF-IP-STL-07 自 v1.33 起无历史改为空视图 200，应用层不再抛本码；常量保留供旧前端空态识别兼容。</p>
+     */
     String EX_IP_STL_110 = "EX-IP-STL-110";
 
     /** 原单非成功态、非住院结算单、三主键不一致或已反结（EX-IP-RVS-001）。 */
@@ -80,6 +84,12 @@ public interface InpatientSettleConstants {
 
     /** 费用呈现：大类汇总。 */
     String PRESENTATION_MODE_SUMMARY = "SUMMARY";
+
+    /**
+     * 结算费用明细「来源」列：冲销留痕负向行展示文案（取消执行已核发 / 划价冲销等；
+     * 与护士费用明细冲销口语同形，**BR-IP-STL-024**）。
+     */
+    String CHARGE_LINE_OFFSET_SOURCE_DISPLAY = "冲销";
 
     /** 住院结算发票类型码（草稿）。 */
     String INVOICE_TYPE_INPATIENT = "INPATIENT";

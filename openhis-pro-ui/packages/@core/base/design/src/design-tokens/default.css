@@ -81,8 +81,8 @@
   /* Default border color */
   --border: 240 5.9% 90%;
 
-  /* Form control border color (#dce3eb)，各主题不覆盖，保证全局一致 */
-  --form-control-border: 212 27.3% 89.2%;
+  /* 表单/查询控件默认边（#b0b5bf）：对齐 09 §2.4 / 01 §4.4；各主题不覆盖 */
+  --form-control-border: 220 10.5% 72%;
 
   /* Border color for inputs such as <Input />, <Select />, <Textarea /> */
   --input: var(--form-control-border);
@@ -121,12 +121,13 @@
   /* header */
   --header: 0 0% 100%;
 
-  /* 标签用通用色（语义化，与业务无关） */
-  --tag-success: 95 49% 53%;
-  --tag-warn: 38 76% 56%;
-  --tag-error: 0 89% 66%;
-  --tag-info: 211 100% 63%;
-  --tag-default: 220 6% 58%;
+  /* 标签用通用色（语义化，与业务无关）
+   * success 用偏青翠绿（靠拢明青主色），避免黄叶绿/橄榄绿与系统脱节 */
+  --tag-success: 166 65% 34%;
+  --tag-warn: 32 90% 48%;
+  --tag-error: 0 78% 52%;
+  --tag-info: 211 100% 48%;
+  --tag-default: 220 6% 46%;
   --tag-text-white: 0 0% 100%;
   --tag-text-dark: 0 0% 20%;
 
@@ -215,7 +216,29 @@
   --destructive-foreground: 210 40% 98%;
   --border: 214.3 31.8% 91.4%;
   --input: var(--form-control-border);
-  --ring: 221.2 83.2% 53.3%;
+  --ring: 212 100% 45%;
+}
+
+/* 产品主题 · 明青（Ant cyan-7 #006d75） */
+[data-theme='ming-cyan'] {
+  /* --background: 0 0% 100%; */
+  --foreground: 184 40% 10%;
+  --card: 0 0% 100%;
+  --card-foreground: 184 40% 10%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 184 40% 10%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 184 30% 96%;
+  --secondary-foreground: 184 40% 12%;
+  --muted: 184 30% 96%;
+  --muted-foreground: 184 12% 42%;
+  --accent: 184 30% 96%;
+  --accent-foreground: 184 40% 12%;
+  --destructive: 0 84.2% 60.2%;
+  --destructive-foreground: 0 0% 98%;
+  --border: 185 20% 88%;
+  --input: var(--form-control-border);
+  --ring: 184 100% 23%;
 }
 
 [data-theme='deep-blue'] {
@@ -279,6 +302,28 @@
   --border: 240 5.9% 90%;
   --input: var(--form-control-border);
   --ring: 142.1 76.2% 36.3%;
+}
+
+/* 产品主题 · 松柏绿（Ant green-6，避开 success #52c41a） */
+[data-theme='pine-green'] {
+  /* --background: 0 0% 100%; */
+  --foreground: 110 30% 10%;
+  --card: 0 0% 100%;
+  --card-foreground: 110 30% 10%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 110 30% 10%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 100 40% 96%;
+  --secondary-foreground: 110 30% 12%;
+  --muted: 100 40% 96%;
+  --muted-foreground: 110 10% 40%;
+  --accent: 100 40% 96%;
+  --accent-foreground: 110 30% 12%;
+  --destructive: 0 84.2% 60.2%;
+  --destructive-foreground: 0 0% 98%;
+  --border: 100 16% 88%;
+  --input: var(--form-control-border);
+  --ring: 102 85% 34%;
 }
 
 [data-theme='orange'] {

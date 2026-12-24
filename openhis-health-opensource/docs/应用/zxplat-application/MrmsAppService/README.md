@@ -1,4 +1,6 @@
 # MrmsAppService · 病案管理
+> **打印口径（现行）**：病案首页打印走前端 hiprint（含虚拟打印机）；卷宗仅保留目录查询。**已移除** `HomepageOpenPdfRenderer`、`generateHomepagePdf`、`previewVolumePdf`、`PdfMergeUtil`。
+
 
 > **定位**：ZXPlat **health 内嵌子域**（非常驻 Extension、无 starter）  
 > **目标代码**：`zxplat/zxplat-domain/.../domain/mrms` + `health-application/.../application/mrms`  
@@ -42,7 +44,7 @@ zxplat/
     EmrDocumentExtension, MedcasHomepageUploadExtension, …
   health-application/.../application/mrms/
     caserecord/{homepage,coding,volume}/ qcworkbench/ borrow/ outpatientemr/ inpatientemr/ upload/{medcas,hqms,weistat}/
-    caserecord/homepage/support/   HomepageOpenPdfRenderer、MrmsEmrAdmissionConditionResolverAdapter
+    caserecord/homepage/support/   MrmsEmrAdmissionConditionResolverAdapter（首页打印前端 hiprint）
     caserecord/volume/support/     VolumePdfComposer
     application.shared.pdf/        PdfMergeUtil（通用）
     upload/medcas/support/         InsuranceEncounterLoader、InsuranceEncounterContext、Upload4401Validator

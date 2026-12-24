@@ -1,0 +1,4552 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>OpenHIS（ZXPlat）产品文档</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="openhiszxplat产品文档">OpenHIS（ZXPlat）产品文档</h1>
+<div class="cover">
+<h1>
+OpenHIS（ZXPlat）产品文档
+</h1>
+<div class="meta">
+白皮书 · 功能清单 · 解决方案 · 架构 · 数据库 · 二开<br/>版本参照
+3.0.0-SNAPSHOT<br/>OpenHIS · ZXPlat · 开源文档发布版
+</div>
+</div>
+<!-- source: README.md -->
+<h1 id="zxplat-his-开源文档">ZXPlat HIS 开源文档</h1>
+<p>面向开源社区与合作伙伴的 <strong>OpenHIS</strong>
+产品文档。技术平台是 <strong>ZXPlat</strong>。</p>
+<p><strong>本目录自包含</strong>：正文和链接只指向本目录内的文件。单独拿走本目录，也能读通产品主张、功能范围、架构和库表。</p>
+<p>关联源码（名称，不是本目录链接）：</p>
+<table>
+<thead>
+<tr>
+<th>仓</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat</code></td>
+<td>后端 monorepo：框架、HIS 核心、插件、启动壳、产品演示工程</td>
+</tr>
+<tr>
+<td><code>zxplat-ui</code></td>
+<td>前端，独立仓库。主应用 <code>apps/web-ele</code></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>本目录是产品、方案、架构和数据说明，不包含逐步安装手册。构建与启动以源码仓根
+README 为准。</p>
+</blockquote>
+<p>版本参照：后端 <code>3.0.0-SNAPSHOT</code>。</p>
+<hr />
+<h2 id="文档清单">文档清单</h2>
+<table>
+<colgroup>
+<col style="width: 16%" />
+<col style="width: 16%" />
+<col style="width: 16%" />
+<col style="width: 16%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>序号</th>
+<th>文档</th>
+<th>文件</th>
+<th>读者</th>
+<th>一句话说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>01</td>
+<td>产品白皮书</td>
+<td>01-产品白皮书.md</td>
+<td>决策者、售前、新贡献者</td>
+<td>产品定位、能力边界、技术底座</td>
+</tr>
+<tr>
+<td>02</td>
+<td>功能清单</td>
+<td>02-功能清单.md</td>
+<td>实施、售前、产品</td>
+<td>按域汇总当前代码里的能力</td>
+</tr>
+<tr>
+<td>02.xx</td>
+<td>功能详解</td>
+<td>02-功能详解/</td>
+<td>售前、实施、开发</td>
+<td>每个应用服务一页，公开方法来自源码</td>
+</tr>
+<tr>
+<td>03</td>
+<td>解决方案说明书</td>
+<td>03-解决方案说明书.md</td>
+<td>售前、实施</td>
+<td>门诊、住院、医保等场景怎么装配</td>
+</tr>
+<tr>
+<td>04</td>
+<td>总体架构设计</td>
+<td>04-总体架构设计.md</td>
+<td>架构师、二开、运维</td>
+<td>分层、部署、扩展机制</td>
+</tr>
+<tr>
+<td>05</td>
+<td>数据库设计说明</td>
+<td>05-数据库设计说明.md</td>
+<td>开发、实施、DBA</td>
+<td>域划分、迁移链、命名</td>
+</tr>
+<tr>
+<td>05.表</td>
+<td>表设计说明</td>
+<td>05.表设计说明/</td>
+<td>开发、实施、DBA</td>
+<td>逐表字段，由当前 Flyway DDL 生成</td>
+</tr>
+<tr>
+<td>05.关联</td>
+<td>表关联关系</td>
+<td>05.表设计说明/00-表关联关系.md</td>
+<td>开发、DBA</td>
+<td>显式外键与按字段名对齐的逻辑引用</td>
+</tr>
+<tr>
+<td>06</td>
+<td>二次开发指南</td>
+<td>06-二次开发指南.md</td>
+<td>二开工程师</td>
+<td>院点、插件、核心三条路径</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="推荐阅读顺序">推荐阅读顺序</h2>
+<pre class="text"><code>产品白皮书 → 功能清单 / 功能详解 → 解决方案说明书
+                ↓
+         总体架构设计 → 数据库设计说明 → 二次开发指南</code></pre>
+<ul>
+<li>先确认卖什么、代码里有什么：01 → 02 → 03</li>
+<li>再改代码或加模块：04 → 05 → 06</li>
+</ul>
+<hr />
+<h2 id="维护约定">维护约定</h2>
+<ol type="1">
+<li>本目录 Markdown
+不使用指向目录外的相对链接。需要点名外部材料时，只写仓名或模块名。</li>
+<li>对外口径以本目录为准。</li>
+<li><strong>功能详解</strong>和<strong>表设计说明</strong>由脚本根据源码再生，不要手改生成页。</li>
+<li>功能清单、白皮书、架构、方案、二开指南是手写总览。再生详解后，若编号变化，核对清单里的示例链接。</li>
+<li>正文使用简体中文。插图优先 mermaid。</li>
+<li>不收录院点 <code>project-H*</code>
+的脚本和页面差异。产品演示工程名是 <code>project-openhis</code>。</li>
+</ol>
+<p>再生表设计与功能详解（在本目录执行）：</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> _gen_from_code.py</span></code></pre></div>
+<p>脚本读取仓库内 Flyway <code>CREATE TABLE</code> 与
+<code>*AppService.java</code>。中文功能名维护在
+<code>feature_titles.py</code>。</p>
+<p>PDF 发布包在 00.pdf/。再生：<code>python _publish_pdf.py</code>（需
+pandoc 与 Playwright Chromium）。</p>
+<!-- source: 01-产品白皮书.md -->
+<h1 id="openhis-产品白皮书">OpenHIS 产品白皮书</h1>
+<blockquote>
+<p>对外产品名：<strong>OpenHIS</strong>。技术平台：<strong>ZXPlat</strong>。</p>
+</blockquote>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>产品名称</td>
+<td>OpenHIS</td>
+</tr>
+<tr>
+<td>技术平台</td>
+<td>ZXPlat</td>
+</tr>
+<tr>
+<td>当前版本</td>
+<td>3.0.0-SNAPSHOT</td>
+</tr>
+<tr>
+<td>许可证</td>
+<td>LGPL-3.0-or-later（源码文件头声明）</td>
+</tr>
+<tr>
+<td>文档定位</td>
+<td>产品介绍、能力边界、开源价值</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>决策者、售前、实施、新贡献者</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>02-功能清单 · 03-解决方案说明书</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="产品概述">1. 产品概述</h2>
+<p><strong>OpenHIS</strong>
+是一套面向医疗机构的开源医院信息系统。技术侧以 <strong>ZXPlat</strong>
+为底座：<code>zxplat-framework</code>
+提供身份、权限、租户和菜单，<code>zxplat-core</code> 与
+<code>zxplat-application</code> 承载门诊、住院、收费、药房药库、病案等
+HIS 主业务，<code>zxplat-plugin</code>
+里的可选模块对接医保、电子病历、预约、体检、影像、票据和支付。</p>
+<p>一套可运行交付通常包括：</p>
+<table>
+<colgroup>
+<col style="width: 34%" />
+<col style="width: 44%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>组成部分</th>
+<th>仓库 / 工程</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td><code>zxplat</code> → <code>zxplat-app</code> 或
+<code>project-openhis</code></td>
+<td>Spring Boot 可执行包，默认端口 <strong>8081</strong></td>
+</tr>
+<tr>
+<td>Web 前端</td>
+<td><code>zxplat-ui</code>，主应用 <code>apps/web-ele</code></td>
+<td>Vue 3 + Element Plus，开发端口 <strong>5778</strong></td>
+</tr>
+<tr>
+<td>产品演示装配</td>
+<td><code>zxplat-projects/project-openhis</code></td>
+<td>无单院定制业务，扩展用 Maven Profile 选装</td>
+</tr>
+</tbody>
+</table>
+<p>产品级说明见本目录其余文档。源码构建以 <code>zxplat</code> 根 README
+为准。</p>
+<hr />
+<h2 id="我们解决什么问题">2. 我们解决什么问题</h2>
+<p>医院信息化常见的约束是：核心业务被封闭厂商绑定，扩展靠补丁，区域接口难以复用。OpenHIS
+提供：</p>
+<ol type="1">
+<li><strong>可运行的 HIS
+核心</strong>：挂号就诊、住院结算、药房发药、库存进销存、基础数据与权限。</li>
+<li><strong>可裁剪的扩展装配</strong>：医保、电子病历、预约、体检、影像、电子票据、支付通道按
+Profile 编入进程。</li>
+<li><strong>可二次开发的开源底座</strong>：框架、核心与插件同仓。单院差异落到
+<code>project-*</code>，不回写产品主干。</li>
+</ol>
+<p>床位规模、医院等级不做统一承诺。范围以 功能清单 和现场评估为准。</p>
+<hr />
+<h2 id="产品定位与边界">3. 产品定位与边界</h2>
+<h3 id="定位">3.1 定位</h3>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>维度</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>产品类型</td>
+<td>医院信息系统，外加可选的临床、支付和区域对接</td>
+</tr>
+<tr>
+<td>交付形态</td>
+<td>后端可执行包 + Web</td>
+</tr>
+<tr>
+<td>扩展方式</td>
+<td>Maven Profile / starter <strong>构建期装配</strong></td>
+</tr>
+<tr>
+<td>开源策略</td>
+<td>框架、HIS 核心、插件以源码形式放在 <code>zxplat</code>
+仓（LGPL-3.0-or-later）</td>
+</tr>
+</tbody>
+</table>
+<h3 id="能力分层">3.2 能力分层</h3>
+<pre class="text"><code>┌──────────────────────────────────────────────┐
+│  可选插件 zxplat-module-*（Profile 启用）      │
+│  医保 / EMR / 预约 / 体检 / 影像 / 票据 / 支付 │
+├──────────────────────────────────────────────┤
+│  HIS 核心                                      │
+│  zxplat-domain + zxplat-application            │
+│  门诊 · 住院 · 收费 · 药房药库 · 病案 · 报表   │
+├──────────────────────────────────────────────┤
+│  ZXPlat Framework                              │
+│  身份 · 权限 · 多租户 · 审计 · 菜单 · 任务     │
+└──────────────────────────────────────────────┘</code></pre>
+<table>
+<thead>
+<tr>
+<th>层级</th>
+<th>含义</th>
+<th>口径</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Framework</td>
+<td>通用企业能力</td>
+<td>已作为开源底座提供</td>
+</tr>
+<tr>
+<td>HIS 核心</td>
+<td>主业务应用服务与领域</td>
+<td>编入 <code>zxplat-starter</code></td>
+</tr>
+<tr>
+<td>已建插件</td>
+<td>同仓可编译的 <code>zxplat-module-*</code></td>
+<td>按 Profile 启用</td>
+</tr>
+<tr>
+<td>有表无应用服务</td>
+<td>例如检验工作项</td>
+<td>只按已有代码描述，不写成完整工作站</td>
+</tr>
+</tbody>
+</table>
+<p>细项以 02-功能清单 为准。场景组合见 03-解决方案说明书。</p>
+<hr />
+<h2 id="核心能力一览">4. 核心能力一览</h2>
+<h3 id="his-核心">4.1 HIS 核心</h3>
+<p>以下能力在 <code>zxplat-application</code> 中有对应应用服务。</p>
+<table>
+<colgroup>
+<col style="width: 28%" />
+<col style="width: 71%" />
+</colgroup>
+<thead>
+<tr>
+<th>域</th>
+<th>能力概要</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>门诊</td>
+<td>挂号、收费、退费、日结、费用明细；医生站就诊/诊断/医嘱/中医/退费申请/住院申请；护士站、皮试、处置；药房发药、退药、处方查询与点评、日结</td>
+</tr>
+<tr>
+<td>住院</td>
+<td>登记、预交金、结算、日结；医生站就诊/诊断/医嘱/中医/手术麻醉；护士站患者、入出转、校对、执行、划价、护理、体温单；药房发药、汇总发药、退药、日结</td>
+</tr>
+<tr>
+<td>医技</td>
+<td>医技计费、执行、费用清单</td>
+</tr>
+<tr>
+<td>财务</td>
+<td>财务审批、交账审批、调价及调价明细、支付渠道订正</td>
+</tr>
+<tr>
+<td>库存</td>
+<td>药库、药房、科室的进销存单据，库存明细与期初期末</td>
+</tr>
+<tr>
+<td>基础数据</td>
+<td>患者、科室、职工、床位、库房、供应商，以及药品/耗材/诊疗/诊断/手术目录</td>
+</tr>
+<tr>
+<td>病案</td>
+<td>首页、编码、编目、质控、借阅、归档、上传，以及 HQMS / 卫统导出</td>
+</tr>
+<tr>
+<td>报表与打印</td>
+<td>工作量、费用、发药、耗材、挂号明细等报表；打印模板、任务与日志</td>
+</tr>
+<tr>
+<td>平台</td>
+<td>登录、用户、角色、权限、租户、菜单、设置、审计、定时任务</td>
+</tr>
+</tbody>
+</table>
+<h3 id="可选插件">4.2 可选插件</h3>
+<table>
+<colgroup>
+<col style="width: 18%" />
+<col style="width: 18%" />
+<col style="width: 63%" />
+</colgroup>
+<thead>
+<tr>
+<th>模块</th>
+<th>用途</th>
+<th>开发壳 <code>zxplat-app</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat-module-emr</code></td>
+<td>电子病历文书与模板</td>
+<td>默认 Profile <code>with-emr</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-booking</code></td>
+<td>预约、排班、叫号、床位预约</td>
+<td>默认 Profile <code>with-booking</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-campus</code></td>
+<td>校医院：学院、师生档案、公费医疗</td>
+<td>默认 Profile <code>with-campus</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-chs-jilin</code></td>
+<td>吉林省医保</td>
+<td>Profile <code>with-chs</code>；分机用
+<code>with-chs-remote</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-elep-jilin</code></td>
+<td>吉林省电子处方</td>
+<td>Profile <code>with-elep</code>；分机用
+<code>with-elep-remote</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-work-injury</code></td>
+<td>吉林省工伤</td>
+<td>Profile <code>with-work-injury</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-einvoice-boss</code></td>
+<td>财政电子票据</td>
+<td>Profile <code>with-einvoice-boss</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-unionpay-bpc</code></td>
+<td>银联 BPC 收单</td>
+<td>Profile <code>with-unionpay-bpc</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-mashangfangxin</code></td>
+<td>码上放心追溯上传</td>
+<td>Profile <code>with-msfx</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-miniapp</code></td>
+<td>小程序登录与绑定</td>
+<td>Profile <code>with-miniapp</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-peis</code></td>
+<td>体检登记、分科、总检、报告与收费</td>
+<td>产品演示工程 Profile <code>with-peis</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-pacs</code></td>
+<td>影像登记、执行、报告、阅片配置</td>
+<td>产品演示工程 Profile <code>with-pacs</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-lis</code></td>
+<td>检验工单领域与 <code>lis_*</code> 表</td>
+<td>产品演示工程 Profile <code>with-lis</code></td>
+</tr>
+</tbody>
+</table>
+<p>检验插件目前提供工单领域服务和两张业务表，仓库里没有独立的检验
+<code>*AppService</code>。对外按这个边界描述。</p>
+<p>应用层编译期依赖 <code>module-peis-domain</code> 与
+<code>module-pacs-domain</code> 的契约。插件的运行实现仍要靠对应 starter
+进入进程。</p>
+<hr />
+<h2 id="技术架构摘要">5. 技术架构摘要</h2>
+<h3 id="技术栈">5.1 技术栈</h3>
+<table>
+<colgroup>
+<col style="width: 28%" />
+<col style="width: 71%" />
+</colgroup>
+<thead>
+<tr>
+<th>层</th>
+<th>技术选型</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td>Java 17 · Spring Boot 3.5.x</td>
+</tr>
+<tr>
+<td>持久化</td>
+<td>PostgreSQL · JPA/Hibernate · Flyway</td>
+</tr>
+<tr>
+<td>API</td>
+<td>REST。应用服务由框架注册为
+HTTP。SpringDoc：<code>/swagger-ui.html</code>，OpenAPI：<code>/v3/api-docs</code></td>
+</tr>
+<tr>
+<td>Web</td>
+<td>Vue 3 · Vite · Element Plus（<code>web-ele</code>）。另有 Ant Design
+壳 <code>web-antd</code>（端口 5779）</td>
+</tr>
+<tr>
+<td>主键</td>
+<td>64 位整数。接口与前端按字符串传递，避免精度丢失</td>
+</tr>
+</tbody>
+</table>
+<h3 id="后端结构">5.2 后端结构</h3>
+<pre class="text"><code>zxplat/
+├── zxplat-dependencies/     # BOM
+├── zxplat-framework/        # 身份、权限、租户、菜单、审计、任务
+├── zxplat-core/             # share / domain / infrastructure
+├── zxplat-application/      # HIS 应用服务
+├── zxplat-starter/          # 运行时聚合
+├── zxplat-app/              # 开发启动壳
+├── zxplat-plugin/           # zxplat-module-*
+└── zxplat-projects/         # project-openhis 与院点工程</code></pre>
+<p>依赖方向：<code>zxplat-share</code> ← <code>zxplat-domain</code> ←
+<code>zxplat-infrastructure</code>。应用层在仓根，不放进
+<code>zxplat-core</code>。</p>
+<h3 id="运行与扩展">5.3 运行与扩展</h3>
+<ul>
+<li>默认同进程：选中的 starter 打进同一个 Spring Boot
+进程，共享数据库。</li>
+<li>开发壳 <code>zxplat-app</code> 默认激活
+<code>with-emr</code>、<code>with-booking</code>、<code>with-campus</code>。</li>
+<li>吉林医保、电子处方可以同进程（<code>embedded</code>），也可以独立
+host（<code>remote</code>）。两种 Profile
+不要同时当同一种部署来用。</li>
+<li>运行开关形如
+<code>zxplat.modules.emr.enabled</code>。未装配的插件不进入进程。</li>
+<li>单院差异放在 <code>zxplat-projects/project-*</code> 和前端
+<code>zxplat-ui</code> 的 <code>projects/</code>。</li>
+</ul>
+<p>拓扑见 04-总体架构设计。</p>
+<hr />
+<h2 id="平台基础能力">6. 平台基础能力</h2>
+<table>
+<thead>
+<tr>
+<th>能力</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>多租户</td>
+<td>同库同表 + <code>tenant_id</code>。租户来自登录会话</td>
+</tr>
+<tr>
+<td>权限</td>
+<td>权限定义、授予、校验</td>
+</tr>
+<tr>
+<td>审计</td>
+<td>实体上的创建/更新/删除字段，以及 <code>zxplat_audit_logs</code></td>
+</tr>
+<tr>
+<td>菜单与设置</td>
+<td><code>zxplat_menus</code>、<code>zxplat_settings</code></td>
+</tr>
+<tr>
+<td>迁移</td>
+<td>核心与各插件各自的 Flyway history 表</td>
+</tr>
+</tbody>
+</table>
+<p>平台表前缀是 <code>zxplat_</code>（调度表
+<code>zxplat_qrtz_</code>）。业务表按域使用
+<code>adm_</code>、<code>cln_</code>、<code>fin_</code>、<code>med_</code>、<code>wkf_</code>
+等前缀，见 05-数据库设计说明。</p>
+<hr />
+<h2 id="开源与协作">7. 开源与协作</h2>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>许可证</td>
+<td>LGPL-3.0-or-later</td>
+</tr>
+<tr>
+<td>源码范围</td>
+<td><code>zxplat-framework</code>、<code>zxplat-core</code>、<code>zxplat-application</code>、<code>zxplat-plugin</code>
+等</td>
+</tr>
+<tr>
+<td>文档入口</td>
+<td>本目录</td>
+</tr>
+<tr>
+<td>构建入口</td>
+<td>源码仓 <code>zxplat</code> 根 README</td>
+</tr>
+<tr>
+<td>二开入口</td>
+<td>06-二次开发指南</td>
+</tr>
+</tbody>
+</table>
+<p>再分发前请自行评估 LGPL 对修改、链接和源码提供的要求。</p>
+<hr />
+<h2 id="典型场景摘要">8. 典型场景（摘要）</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>组合</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>门诊 + 住院</td>
+<td>HIS 核心 + <code>zxplat-ui</code></td>
+</tr>
+<tr>
+<td>电子病历</td>
+<td>核心 + <code>with-emr</code></td>
+</tr>
+<tr>
+<td>吉林省医保</td>
+<td>核心 + <code>with-chs</code>（或 remote host）</td>
+</tr>
+<tr>
+<td>预约与叫号</td>
+<td>核心 + <code>with-booking</code></td>
+</tr>
+<tr>
+<td>体检</td>
+<td>核心 + <code>with-peis</code></td>
+</tr>
+<tr>
+<td>影像</td>
+<td>核心 + <code>with-pacs</code></td>
+</tr>
+<tr>
+<td>校医院</td>
+<td>核心 + <code>with-campus</code></td>
+</tr>
+</tbody>
+</table>
+<p>叙述与实施注意见 03-解决方案说明书。</p>
+<hr />
+<h2 id="获取与体验">9. 获取与体验</h2>
+<ol type="1">
+<li>准备 JDK 17+、Maven 3.9+、PostgreSQL。</li>
+<li>首次构建先安装 BOM，再打包启动壳（命令以 <code>zxplat</code> 根
+README 为准）：</li>
+</ol>
+<div class="sourceCode" id="cb5"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-f</span> zxplat-dependencies/pom.xml install <span class="at">-N</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-pl</span> zxplat-app <span class="at">-am</span> package <span class="at">-DskipTests</span></span></code></pre></div>
+<ol start="3" type="1">
+<li>产品演示工程：</li>
+</ol>
+<div class="sourceCode" id="cb6"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-pl</span> zxplat-projects/project-openhis <span class="at">-am</span> package <span class="at">-DskipTests</span></span></code></pre></div>
+<ol start="4" type="1">
+<li>服务端口 <strong>8081</strong>。Swagger
+UI：<code>/swagger-ui.html</code>。</li>
+<li>前端在 <code>zxplat-ui</code> 根目录执行
+<code>pnpm run dev:ele</code>。</li>
+</ol>
+<p>数据库请使用空库。核心迁移直接创建 <code>zxplat_*</code>
+平台表，不负责把历史品牌前缀改名。</p>
+<!-- source: 02-功能清单.md -->
+<h1 id="openhis-功能清单">OpenHIS 功能清单</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>产品功能范围（对外）</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>售前、实施、产品、新贡献者</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>01-产品白皮书</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>03-解决方案说明书</td>
+</tr>
+<tr>
+<td>逐项入口</td>
+<td>02-功能详解/</td>
+</tr>
+<tr>
+<td>版本参照</td>
+<td>后端 3.0.0-SNAPSHOT</td>
+</tr>
+</tbody>
+</table>
+<p>本清单按<strong>当前仓库里的应用服务</strong>汇总。每一项的公开方法在功能详解中，由源码解析生成，共
+<strong>259</strong> 个应用服务。</p>
+<hr />
+<h2 id="口径">0. 口径</h2>
+<table>
+<colgroup>
+<col style="width: 62%" />
+<col style="width: 37%" />
+</colgroup>
+<thead>
+<tr>
+<th>交付形态</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>平台</strong></td>
+<td><code>zxplat-framework</code>：登录、权限、租户、菜单、任务</td>
+</tr>
+<tr>
+<td><strong>运行时</strong></td>
+<td><code>zxplat-starter</code>：把核心装配成可启动聚合</td>
+</tr>
+<tr>
+<td><strong>核心</strong></td>
+<td><code>zxplat-application</code>：随 <code>zxplat-starter</code>
+编译</td>
+</tr>
+<tr>
+<td><strong>可选插件</strong></td>
+<td><code>zxplat-module-*</code>：Maven Profile 把 starter
+打进进程后才可用</td>
+</tr>
+<tr>
+<td><strong>有表、无应用服务</strong></td>
+<td>例如检验工单。有 Flyway 表和领域服务，详解目录不单列页面</td>
+</tr>
+</tbody>
+</table>
+<p>状态统一记为
+<strong>已有代码</strong>。交付范围以仓库里已有的类为准。</p>
+<p>示例：门诊挂号 的方法表就是
+<code>OutpatientRegistrationAppService</code> 的公开方法。</p>
+<hr />
+<h2 id="总表">1. 总表</h2>
+<table>
+<colgroup>
+<col style="width: 10%" />
+<col style="width: 15%" />
+<col style="width: 75%" />
+</colgroup>
+<thead>
+<tr>
+<th>域</th>
+<th>交付</th>
+<th>覆盖（进详解目录按域名查看）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>平台</td>
+<td>平台</td>
+<td>登录、用户、角色、权限、租户、组织、菜单、设置、审计、定时任务</td>
+</tr>
+<tr>
+<td>门诊</td>
+<td>核心</td>
+<td>挂号、收费、退费、日结、费用明细；就诊、诊断、医嘱、中医、退费申请、住院申请；护士站、皮试、处置；发药、退药、发退药记录、处方查询、处方点评、药房日结</td>
+</tr>
+<tr>
+<td>住院</td>
+<td>核心</td>
+<td>登记、预交金、结算、日结；就诊、诊断、医嘱、中医、手术麻醉；患者、入出转、校对、执行、取消执行、划价、护理记录、体温单、皮试、汇总领药、追溯码分配；发药、汇总发药、退药、药房日结</td>
+</tr>
+<tr>
+<td>医技</td>
+<td>核心</td>
+<td>计费、执行、费用清单</td>
+</tr>
+<tr>
+<td>财务</td>
+<td>核心</td>
+<td>财务审批、交账审批、调价、调价明细</td>
+</tr>
+<tr>
+<td>库存</td>
+<td>核心</td>
+<td>药库订货/进货/出库/退货/退库入库/盘点/损益/调入/调出；药房入库/请领/退库/盘点/损益/调拨；科室请领/领用/退领/退库/入库/盘点/损益/采购申请/调拨；库存明细、期初期末、单据详情、库存期初</td>
+</tr>
+<tr>
+<td>基础数据</td>
+<td>核心</td>
+<td>患者、科室、职工、岗位、床位、库房、供应商、号别、频次、收费类别、目录与标本、组套</td>
+</tr>
+<tr>
+<td>病案</td>
+<td>核心</td>
+<td>首页、编码、编目、质控、借阅、归档审批、编辑、上传、结算清单、HQMS
+导出、卫统导出、门诊/住院病历查询</td>
+</tr>
+<tr>
+<td>报表</td>
+<td>核心</td>
+<td>医生/护士工作量，门诊/住院费用与发药、耗材，挂号明细，医保费用明细，重点药品，追溯码，处方抽查，结余留存，住院入出</td>
+</tr>
+<tr>
+<td>打印</td>
+<td>核心</td>
+<td>模板、绑定、任务、日志</td>
+</tr>
+<tr>
+<td>共用</td>
+<td>核心</td>
+<td>支付渠道订正、过敏史</td>
+</tr>
+<tr>
+<td>电子病历</td>
+<td>可选插件</td>
+<td>文书、模板、文书类型、元数据</td>
+</tr>
+<tr>
+<td>预约</td>
+<td>可选插件</td>
+<td>预约挂号、排班、号源、叫号、床位预约、医技预约、体检预约</td>
+</tr>
+<tr>
+<td>体检</td>
+<td>可选插件</td>
+<td>个检登记、分科、总检、团检、收费、日结、报告、复查、档案</td>
+</tr>
+<tr>
+<td>影像</td>
+<td>可选插件</td>
+<td>登记、执行、报告书写与审核、阅片、设备与模态</td>
+</tr>
+<tr>
+<td>检验</td>
+<td>插件领域 + 表</td>
+<td><code>lis_work_item</code>、<code>lis_work_item_order</code>。无独立应用服务页</td>
+</tr>
+<tr>
+<td>吉林医保</td>
+<td>可选插件</td>
+<td>签到、人员、目录、对账、进销存上传、明细审核、调用日志</td>
+</tr>
+<tr>
+<td>工伤</td>
+<td>可选插件</td>
+<td>登记、收费、退费、对账、出站调用</td>
+</tr>
+<tr>
+<td>电子处方</td>
+<td>可选插件</td>
+<td>处方与目录检索</td>
+</tr>
+<tr>
+<td>电子票据</td>
+<td>可选插件</td>
+<td>开票、冲红、对照、对账、补偿</td>
+</tr>
+<tr>
+<td>银联 BPC</td>
+<td>可选插件</td>
+<td>收单订单</td>
+</tr>
+<tr>
+<td>码上放心</td>
+<td>可选插件</td>
+<td>上传、箱码、企业与供应商对照</td>
+</tr>
+<tr>
+<td>小程序</td>
+<td>可选插件</td>
+<td>登录、体检入口</td>
+</tr>
+<tr>
+<td>校医院</td>
+<td>可选插件</td>
+<td>校区、学院、师生档案、公费审批与计费</td>
+</tr>
+</tbody>
+</table>
+<p>完整编号表见 功能详解目录。</p>
+<hr />
+<h2 id="阅读建议">2. 阅读建议</h2>
+<ol type="1">
+<li>先看上表，确认域和交付形态。</li>
+<li>打开详解目录里对应的一页，看公开方法。方法说明来自 JavaDoc
+首句；没有 JavaDoc 的方法只保留方法名。</li>
+<li>场景怎么搭配，见 03-解决方案说明书。</li>
+<li>表结构见 05-数据库设计说明。</li>
+</ol>
+<hr />
+<h2 id="不要默认承诺的范围">3. 不要默认承诺的范围</h2>
+<table>
+<thead>
+<tr>
+<th>情况</th>
+<th>对外说法</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>详解里没有的页面</td>
+<td>不计入当前交付</td>
+</tr>
+<tr>
+<td>检验</td>
+<td>已有工单领域和两张表，没有检验应用服务页</td>
+</tr>
+<tr>
+<td>单院工程 <code>project-H*</code></td>
+<td>院点差异，不是产品默认功能</td>
+</tr>
+<tr>
+<td>未加 Profile 的插件</td>
+<td>源码在仓内，进程里不一定启用</td>
+</tr>
+</tbody>
+</table>
+<!-- source: 03-解决方案说明书.md -->
+<h1 id="openhis-解决方案说明书">OpenHIS 解决方案说明书</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>按场景说明如何用现有模块落地</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>售前、实施、医院信息化</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>02-功能清单</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>04-总体架构设计</td>
+</tr>
+</tbody>
+</table>
+<p>本文描述<strong>装配组合</strong>。单功能入口见
+功能详解。未出现在详解中的能力不要写进方案的交付范围。</p>
+<hr />
+<h2 id="方案怎么读">1. 方案怎么读</h2>
+<p>一次交付 = <strong>HIS 核心</strong> + 按场景勾选的 <strong>插件
+Profile</strong> + <strong>Web</strong>。</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>原则</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>核心可独立跑</td>
+<td>不启用医保、票据、支付插件时，门诊住院主路径仍由核心编排</td>
+</tr>
+<tr>
+<td>插件构建期决定</td>
+<td><code>-Pwith-*</code> 把 starter 打进进程。运行时再用
+<code>zxplat.modules.*.enabled</code> 关闭已编入的模块</td>
+</tr>
+<tr>
+<td>同库</td>
+<td>核心和插件默认共用一个 PostgreSQL</td>
+</tr>
+<tr>
+<td>单院差异另仓路径</td>
+<td><code>zxplat-projects/project-*</code>，不改产品主干来迁就一家医院</td>
+</tr>
+</tbody>
+</table>
+<p>开发壳 <code>zxplat-app</code>
+默认带上电子病历、预约、校医院。产品演示工程
+<code>project-openhis</code> 的插件 Profile 需要显式加上。</p>
+<hr />
+<h2 id="场景">2. 场景</h2>
+<h3 id="综合门诊与住院">2.1 综合门诊与住院</h3>
+<p><strong>目标</strong>：挂号、医生站、收费、发药、入院、护士站、住院结算、药库药房进销存。</p>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 75%" />
+</colgroup>
+<thead>
+<tr>
+<th>包含</th>
+<th>不含（除非另选）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat-starter</code>
+中的门诊、住院、医技、财务、库存、基础数据、病案、报表、打印</td>
+<td>医保结算、电子票据、银联、体检、影像工作站</td>
+</tr>
+</tbody>
+</table>
+<p>Web 使用 <code>zxplat-ui</code> 的 <code>web-ele</code>。</p>
+<p>数据主线：患者与就诊（<code>adm_</code>）→
+医嘱与申请（<code>med_</code>、<code>wkf_</code>）→
+费用与支付（<code>adm_charge_item</code>、<code>fin_</code>）→
+发放与库存（<code>wkf_</code> 供应、库存单据）。</p>
+<h3 id="电子病历">2.2 电子病历</h3>
+<p>在 2.1 上增加 <code>-Pwith-emr</code>。</p>
+<p>医生站书写病历文书、维护模板。病案首页仍在核心病案应用服务中，不依赖本插件才存在。</p>
+<h3 id="吉林省医保">2.3 吉林省医保</h3>
+<p>在 2.1 上增加 <code>-Pwith-chs</code>（同进程）或
+<code>-Pwith-chs-remote</code>（独立 host）。</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>配置要点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>同进程</td>
+<td><code>zxplat.chs.deployment.mode=embedded</code></td>
+</tr>
+<tr>
+<td>分机</td>
+<td><code>mode=remote</code>，并配置 <code>remote.base-url</code></td>
+</tr>
+</tbody>
+</table>
+<p>能力包括签到、人员信息、目录、门诊/住院费用上传与结算协同、对账、进销存上传、明细审核。基金分项等落在
+<code>yb_*</code> 表。</p>
+<p><code>project-openhis</code> 为了编译费用性质等相关模型，会依赖医保
+domain；<strong>运行时注册</strong>仍要 <code>-Pwith-chs</code>。</p>
+<h3 id="电子处方工伤电子票据银联">2.4
+电子处方、工伤、电子票据、银联</h3>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 28%" />
+<col style="width: 42%" />
+<col style="width: 28%" />
+</colgroup>
+<thead>
+<tr>
+<th>场景</th>
+<th>Profile</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>吉林电子处方</td>
+<td><code>with-elep</code> 或 <code>with-elep-remote</code></td>
+<td>处方上传与目录检索。remote 时配置
+<code>zxplat.elep.deployment</code></td>
+</tr>
+<tr>
+<td>吉林工伤</td>
+<td><code>with-work-injury</code></td>
+<td>登记、收费、退费、对账。出站不在 HIS 页面进程里模拟外部专网</td>
+</tr>
+<tr>
+<td>财政电子票据</td>
+<td><code>with-einvoice-boss</code></td>
+<td>开票、冲红、对照、对账</td>
+</tr>
+<tr>
+<td>银联 BPC</td>
+<td><code>with-unionpay-bpc</code></td>
+<td>收单订单。本机 POS / 扫码设备不在 Java 进程内</td>
+</tr>
+</tbody>
+</table>
+<p>这四类都是区域或渠道能力。方案里写「启用插件」，不要写成核心自带。</p>
+<h3 id="预约与叫号">2.5 预约与叫号</h3>
+<p><code>-Pwith-booking</code>。</p>
+<p>覆盖门诊排班、号源、预约挂号、叫号、床位预约、医技预约和体检号源。现场挂号仍走核心的
+门诊挂号；预约转挂号是挂号服务上的一组方法，预约数据在预约插件。</p>
+<h3 id="体检">2.6 体检</h3>
+<p><code>-Pwith-peis</code>（产品演示工程的 Profile 名）。</p>
+<p>个检登记、分科诊台、总检、团检、体检收费与日结、报告打印与发放、复查和健康档案。小程序侧另有
+<code>with-miniapp</code> 的体检入口。</p>
+<h3 id="影像">2.7 影像</h3>
+<p><code>-Pwith-pacs</code>。</p>
+<p>登记、检查执行、报告书写与审核、阅片地址、设备与模态、集成日志。核心应用层依赖影像
+domain 契约；工作站页面随 starter 进入进程。</p>
+<h3 id="检验">2.8 检验</h3>
+<p><code>-Pwith-lis</code>。</p>
+<p>当前代码交付的是检验工单领域（<code>LisWorkItemDomainService</code>）和表
+<code>lis_work_item</code>、<code>lis_work_item_order</code>。方案写到工单与并管数据。采样、审核、仪器双向不在这组类里。</p>
+<h3 id="药品追溯码上放心">2.9 药品追溯（码上放心）</h3>
+<p><code>-Pwith-msfx</code>。</p>
+<p>上传工作台、箱码、上游入库、企业与供应商对照。库存发放上的追溯码分配在核心护士站/供应域，上传渠道在本插件。</p>
+<h3 id="校医院">2.10 校医院</h3>
+<p><code>-Pwith-campus</code>。开发壳默认启用。</p>
+<p>校区、学院、部门、学生和教职工档案、公费比例、公费审批与计费。临床就诊仍用
+HIS 核心的患者和费用模型，校务表前缀是 <code>cmp_</code>。</p>
+<h3 id="小程序">2.11 小程序</h3>
+<p><code>-Pwith-miniapp</code>。</p>
+<p>微信账号、会话、就诊人绑定。它是 BFF
+式入口，不替代窗口收费和医生站。</p>
+<hr />
+<h2 id="实施顺序建议">3. 实施顺序（建议）</h2>
+<pre class="text"><code>1. 空库 + 核心迁移（平台表与 adm/cln/fin/med/wkf/…）
+2. 基础数据：机构、人员、目录、库房、费用性质
+3. 门诊主路径：挂号 → 就诊 → 收费 → 发药
+4. 住院主路径：登记 → 医嘱 → 校对执行 → 发药 → 结算
+5. 按合同勾选插件，并核对 Profile 与 zxplat.modules.*.enabled
+6. 单院页面和规则放进 project-*，做完再谈是否回流核心</code></pre>
+<p>库存期初、打印模板、号别和执行科室属于上线主数据，不要等业务跑起来再补。</p>
+<hr />
+<h2 id="方案书写约束">4. 方案书写约束</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>要写清</th>
+<th>不要写</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>用了哪些 Profile</td>
+<td>把可选插件写成「开箱即有」</td>
+</tr>
+<tr>
+<td>医保/处方是 embedded 还是 remote</td>
+<td>两种模式各写一套互相矛盾的拓扑</td>
+</tr>
+<tr>
+<td>检验的实际边界（工单表 + 领域服务）</td>
+<td>完整 LIS 工作站、仪器双向、外送平台</td>
+</tr>
+<tr>
+<td>单院需求落在 project-*</td>
+<td>承诺改 <code>zxplat-application</code> 来做一家医院的特例</td>
+</tr>
+</tbody>
+</table>
+<p>架构边界见 04-总体架构设计。</p>
+<!-- source: 04-总体架构设计.md -->
+<h1 id="openhis-总体架构设计">OpenHIS 总体架构设计</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>系统边界、分层、部署、扩展机制</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>架构师、二开、运维</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>03-解决方案说明书</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>05-数据库设计说明</td>
+</tr>
+</tbody>
+</table>
+<p>实现细节以源码为准。本文只保留读懂产品所需要的结构。</p>
+<hr />
+<h2 id="目标与非目标">1. 目标与非目标</h2>
+<h3 id="目标">1.1 目标</h3>
+<ul>
+<li>一个 HIS 核心进程承载门诊、住院、库存和病案。</li>
+<li>框架提供身份、权限、租户、审计、菜单和任务。</li>
+<li>区域接口和单院差异通过插件与 <code>project-*</code> 隔开。</li>
+<li>前后端分离。前端在独立仓 <code>zxplat-ui</code>。</li>
+</ul>
+<h3 id="非目标">1.2 非目标</h3>
+<table>
+<thead>
+<tr>
+<th>非目标</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>运行时热插拔</td>
+<td>不做 OSGi / PF4J。扩展是构建期打进可执行包</td>
+</tr>
+<tr>
+<td>用核心吞单院逻辑</td>
+<td>单院差异在 <code>zxplat-projects/project-*</code></td>
+</tr>
+<tr>
+<td>本文替代功能方法表</td>
+<td>方法级入口在 功能详解</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="逻辑架构">2. 逻辑架构</h2>
+<pre class="text"><code>+------------------------------------------------------------------+
+|  zxplat-ui  apps/web-ele                                         |
+|  院点页面在该仓 projects/ 下做编译期覆盖                            |
++-------------------------------+----------------------------------+
+                                | HTTP / JSON
++-------------------------------v----------------------------------+
+|  Spring Boot（zxplat-app 或 project-openhis） :8081              |
+|  +------------------+    +------------------------------------+  |
+|  | zxplat-application| -&gt; | zxplat-module-* starter           |  |
+|  | + zxplat-domain   |    | bridge / domain / gateway         |  |
+|  +--------+----------+    +------------------------------------+  |
+|           | Extension / Port（未装配则 NoOp 或缺省实现）           |
+|  +--------v---------------------------------------------------+  |
+|  | zxplat-framework  身份 / 权限 / 租户 / 菜单 / 审计 / 任务    |  |
+|  +------------------------------------------------------------+  |
++-------------------------------+----------------------------------+
+                                | JDBC
+                         PostgreSQL（同库）</code></pre>
+<div class="mermaid">
+flowchart LR
+  Browser[浏览器] --> UI[zxplat-ui]
+  UI --> APP[zxplat 后端 :8081]
+  APP --> PG[(PostgreSQL)]
+</div>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Web</td>
+<td>业务页面。主栈 Element Plus</td>
+</tr>
+<tr>
+<td>Application</td>
+<td>用例编排，<code>*AppService</code></td>
+</tr>
+<tr>
+<td>Domain</td>
+<td>实体、领域服务、查询、仓储</td>
+</tr>
+<tr>
+<td>Infrastructure</td>
+<td>Flyway 链、集成 SPI、NoOp</td>
+</tr>
+<tr>
+<td>Plugin</td>
+<td>可选业务。经 starter 进入进程</td>
+</tr>
+<tr>
+<td>Framework</td>
+<td>登录会话、权限、租户、审计、菜单、定时任务</td>
+</tr>
+</tbody>
+</table>
+<p>应用服务的公开方法由框架注册成 HTTP，而不是每个用例手写一个
+Controller。</p>
+<hr />
+<h2 id="后端模块">3. 后端模块</h2>
+<h3 id="框架-zxplat-framework">3.1 框架
+<code>zxplat-framework</code></h3>
+<p>包根：<code>com.zxplat.framework</code>。</p>
+<table>
+<thead>
+<tr>
+<th>包</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>core</td>
+<td>统一返回、租户上下文、模块登记</td>
+</tr>
+<tr>
+<td>identity</td>
+<td>登录、令牌、会话</td>
+</tr>
+<tr>
+<td>permission</td>
+<td>权限定义与校验</td>
+</tr>
+<tr>
+<td>tenant</td>
+<td>租户</td>
+</tr>
+<tr>
+<td>setting</td>
+<td>系统设置</td>
+</tr>
+<tr>
+<td>menu</td>
+<td>菜单</td>
+</tr>
+<tr>
+<td>audit</td>
+<td>审计日志</td>
+</tr>
+<tr>
+<td>job</td>
+<td>Quartz 定时任务，表前缀 <code>zxplat_qrtz_</code></td>
+</tr>
+<tr>
+<td>web</td>
+<td>应用服务到 HTTP 的注册、OpenAPI</td>
+</tr>
+</tbody>
+</table>
+<p>平台表使用 <code>zxplat_</code> 前缀。</p>
+<h3 id="核心">3.2 核心</h3>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat-share</code></td>
+<td>跨聚合枚举与常量，<code>com.zxplat.domain.share</code></td>
+</tr>
+<tr>
+<td><code>zxplat-domain</code></td>
+<td>业务聚合。Flyway 核心脚本在 <code>db/migration/health</code></td>
+</tr>
+<tr>
+<td><code>zxplat-infrastructure</code></td>
+<td>模块化 Flyway、集成扩展与 NoOp</td>
+</tr>
+<tr>
+<td><code>zxplat-application</code></td>
+<td>应用服务与 DTO，<code>com.zxplat.application</code></td>
+</tr>
+<tr>
+<td><code>zxplat-starter</code></td>
+<td>把上述模块收成运行时 jar</td>
+</tr>
+<tr>
+<td><code>zxplat-app</code></td>
+<td>开发启动壳，默认带 emr / booking / campus</td>
+</tr>
+</tbody>
+</table>
+<p>领域按包划分，例如
+<code>administration</code>、<code>clinical</code>、<code>financial</code>、<code>medication</code>、<code>workflow</code>、<code>custom</code>、<code>terminology</code>、<code>mrms</code>。</p>
+<p><strong>约束</strong>：<code>zxplat-application</code> 不依赖插件的
+bridge。当前允许的例外是编译期依赖
+<code>module-peis-domain</code>、<code>module-pacs-domain</code>
+的契约类型。插件的真正实现仍由 starter 提供。</p>
+<h3 id="插件">3.3 插件</h3>
+<p>推荐形态：</p>
+<pre class="text"><code>domain → gateway（需要对接外部协议时）→ bridge → application → starter
+         └─ 可选 host（独立进程）</code></pre>
+<table>
+<thead>
+<tr>
+<th>构件</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>domain</td>
+<td>插件自己的实体与领域服务</td>
+</tr>
+<tr>
+<td>gateway</td>
+<td>外部协议</td>
+</tr>
+<tr>
+<td>bridge</td>
+<td>实现核心侧的扩展点，避免核心反向依赖插件应用层</td>
+</tr>
+<tr>
+<td>application</td>
+<td>插件自己的应用服务</td>
+</tr>
+<tr>
+<td>starter</td>
+<td>条件装配，被 Profile 引用</td>
+</tr>
+<tr>
+<td>host</td>
+<td>医保、电子处方等的独立进程</td>
+</tr>
+</tbody>
+</table>
+<p>调用概念：</p>
+<pre class="text"><code>核心 AppService
+  → Extension / Port
+      → 插件 bridge（enabled=true 且 starter 在 classpath）
+          → 插件 domain / gateway</code></pre>
+<p>未启用时走 NoOp 或核心里的缺省实现，保证不选插件也能启动。</p>
+<p>开关：<code>zxplat.modules.{模块}.enabled</code>。登记文件：<code>META-INF/zxplat/flyway-module.json</code>。</p>
+<h3 id="开发壳默认-profile">3.4 开发壳默认 Profile</h3>
+<p><code>zxplat-app</code> 中 <code>activeByDefault</code> 的
+Profile：</p>
+<table>
+<thead>
+<tr>
+<th>Profile</th>
+<th>制品</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>with-emr</code></td>
+<td><code>module-emr-starter</code></td>
+</tr>
+<tr>
+<td><code>with-booking</code></td>
+<td><code>module-booking-starter</code></td>
+</tr>
+<tr>
+<td><code>with-campus</code></td>
+<td><code>module-campus-starter</code></td>
+</tr>
+</tbody>
+</table>
+<p>其余插件在 <code>zxplat-app</code> 或 <code>project-openhis</code>
+上按需
+<code>-Pwith-chs</code>、<code>-Pwith-peis</code>、<code>-Pwith-pacs</code>、<code>-Pwith-lis</code>
+等。同进程与 remote 的医保 / 电子处方 Profile 按部署二选一。</p>
+<hr />
+<h2 id="部署">4. 部署</h2>
+<h3 id="同进程">4.1 同进程</h3>
+<table>
+<thead>
+<tr>
+<th>节点</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td>一个 Spring Boot 进程，端口 8081</td>
+</tr>
+<tr>
+<td>PostgreSQL</td>
+<td>核心与已启用插件同库。history 表按模块分开</td>
+</tr>
+<tr>
+<td>前端</td>
+<td>静态资源或 Vite 开发服务，开发端口 5778</td>
+</tr>
+<tr>
+<td>配置</td>
+<td>数据源用环境变量。生产使用对应 Spring profile</td>
+</tr>
+</tbody>
+</table>
+<h3 id="独立-host">4.2 独立 host</h3>
+<p>吉林医保、电子处方支持 <code>zxplat.chs.deployment.mode</code> /
+<code>zxplat.elep.deployment.mode</code> 为 <code>remote</code>，由
+<code>module-*-host</code> 单独进程提供 HTTP，主进程只保留客户端。</p>
+<h3 id="院点工程">4.3 院点工程</h3>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 37%" />
+<col style="width: 37%" />
+</colgroup>
+<thead>
+<tr>
+<th>侧</th>
+<th>位置</th>
+<th>规则</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td><code>zxplat-projects/project-*</code></td>
+<td>单院逻辑停在这里</td>
+</tr>
+<tr>
+<td>前端</td>
+<td><code>zxplat-ui</code> 的 <code>projects/</code></td>
+<td>编译期覆盖，用 <code>ZXPLAT_PROJECT</code> 选择</td>
+</tr>
+<tr>
+<td>产品演示</td>
+<td><code>project-openhis</code></td>
+<td>无单院业务，用来验证主线加插件</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="横切能力">5. 横切能力</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>能力</th>
+<th>要点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>多租户</td>
+<td>同表 <code>tenant_id</code>。租户取自登录会话</td>
+</tr>
+<tr>
+<td>权限</td>
+<td>框架权限表 + 接口侧校验</td>
+</tr>
+<tr>
+<td>审计</td>
+<td>业务表上的创建/更新/软删字段；变更可进
+<code>zxplat_audit_logs</code></td>
+</tr>
+<tr>
+<td>乐观锁</td>
+<td>业务表常见 <code>version</code></td>
+</tr>
+<tr>
+<td>主键</td>
+<td><code>int8</code>。对外用字符串，避免 53 位浮点截断</td>
+</tr>
+<tr>
+<td>API 文档</td>
+<td>SpringDoc，<code>/swagger-ui.html</code></td>
+</tr>
+<tr>
+<td>迁移</td>
+<td>见 05-数据库设计说明</td>
+</tr>
+<tr>
+<td>定时任务</td>
+<td>JDBC JobStore，表前缀 <code>ZXPLAT_QRTZ_</code>（物理表
+<code>zxplat_qrtz_*</code>）</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="前端要点">6. 前端要点</h2>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>仓</td>
+<td><code>zxplat-ui</code>，pnpm workspace</td>
+</tr>
+<tr>
+<td>主应用</td>
+<td><code>apps/web-ele</code>：Vue 3、Vite、Element Plus</td>
+</tr>
+<tr>
+<td>另一壳</td>
+<td><code>apps/web-antd</code>，端口 5779</td>
+</tr>
+<tr>
+<td>与后端</td>
+<td>REST 调用 8081。菜单随权限数据</td>
+</tr>
+<tr>
+<td>院点</td>
+<td><code>projects/</code> 下的 env 与 overrides</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="质量约束">7. 质量约束</h2>
+<ul>
+<li>新插件沿用 domain / bridge / application / starter，核心不依赖
+bridge。</li>
+<li>新表走该模块自己的 Flyway 目录和 history 表。</li>
+<li>单院需求先落
+<code>project-*</code>。多院重复且稳定后，再评审是否进入核心。</li>
+<li>二开步骤见 06-二次开发指南。</li>
+</ul>
+<!-- source: 05-数据库设计说明.md -->
+<h1 id="openhis-数据库设计说明">OpenHIS 数据库设计说明</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>库表约定与域划分</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>开发、实施、DBA</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>04-总体架构设计</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>06-二次开发指南</td>
+</tr>
+<tr>
+<td>逐表字段</td>
+<td>05.表设计说明/</td>
+</tr>
+<tr>
+<td>关联</td>
+<td>00-表关联关系.md</td>
+</tr>
+<tr>
+<td>DDL 真源</td>
+<td>仓库内 Flyway 脚本。本目录字段说明由脚本解析生成</td>
+</tr>
+</tbody>
+</table>
+<p>当前解析结果：<strong>259</strong> 张表（不含院点
+<code>project-*</code>，不含 <code>health-dev</code> 演示种子）。</p>
+<hr />
+<h2 id="总体约定">1. 总体约定</h2>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>约定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>数据库</td>
+<td>PostgreSQL</td>
+</tr>
+<tr>
+<td>默认部署</td>
+<td>核心与插件 <strong>同库、同数据源</strong></td>
+</tr>
+<tr>
+<td>版本管理</td>
+<td>Flyway。各模块独立 history 表，共享库，不共用一个全局版本号</td>
+</tr>
+<tr>
+<td>多租户</td>
+<td>业务表上的 <code>tenant_id</code></td>
+</tr>
+<tr>
+<td>主键</td>
+<td><code>int8</code>。应用与前端按字符串交换</td>
+</tr>
+<tr>
+<td>软删与审计</td>
+<td>多数业务表有
+<code>created_at/by</code>、<code>updated_at/by</code>、<code>is_deleted</code>、<code>deleted_at/by</code>、<code>version</code></td>
+</tr>
+<tr>
+<td>枚举</td>
+<td><code>*_enum</code>、<code>status_enum</code> 等列存枚举
+<strong>code</strong>（字符串），不存序号</td>
+</tr>
+</tbody>
+</table>
+<p>新库直接跑本仓库脚本。脚本创建的平台表就是
+<code>zxplat_*</code>，不包含从其它品牌前缀改名的步骤。</p>
+<hr />
+<h2 id="迁移链">2. 迁移链</h2>
+<p>链由 <code>ModularFlywayConfiguration</code> 串起来：</p>
+<pre class="text"><code>health 核心（history：flyway_schema_history）
+  → classpath 上已登记且未显式关闭的插件
+  → 院点 project-*（若在 classpath）
+  → health-dev 演示种子（仅 zxplat.flyway.dev-seed.enabled=true）
+  → health-final（与核心共用 history，补序号种子）</code></pre>
+<table>
+<colgroup>
+<col style="width: 16%" />
+<col style="width: 50%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>范围</th>
+<th>脚本位置（概念）</th>
+<th>History 表</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>核心</td>
+<td><code>zxplat-domain</code> → <code>db/migration/health</code></td>
+<td><code>flyway_schema_history</code></td>
+</tr>
+<tr>
+<td>插件</td>
+<td>各模块 <code>db/migration/{模块}</code></td>
+<td><code>flyway-module.json</code> 里的 <code>historyTable</code></td>
+</tr>
+<tr>
+<td>演示种子</td>
+<td><code>zxplat-app</code> → <code>db/migration/health-dev</code></td>
+<td><code>flyway_schema_history_dev</code></td>
+</tr>
+<tr>
+<td>院点</td>
+<td><code>zxplat-projects/project-*</code></td>
+<td>该工程自己的 history。<strong>不纳入本目录逐表说明</strong></td>
+</tr>
+</tbody>
+</table>
+<p>核心脚本当前主要是：</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>版本</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V1</td>
+<td>平台身份、权限、菜单、审计、序号、Quartz</td>
+</tr>
+<tr>
+<td>V2–V7、V9</td>
+<td><code>adm</code> / <code>cln</code> / <code>fin</code> /
+<code>med</code> / <code>wkf</code> / <code>ter</code> /
+<code>cus</code> / 病案 / 打印等</td>
+</tr>
+<tr>
+<td>V10</td>
+<td>平台种子（术语、菜单、打印模板等）</td>
+</tr>
+<tr>
+<td>增量</td>
+<td>如性能索引。以 <code>db/migration/health</code>
+目录里的文件为准</td>
+</tr>
+</tbody>
+</table>
+<p>插件登记示例（电子病历）：<code>moduleId=emr</code>，<code>locations=classpath:db/migration/emr</code>，<code>historyTable=flyway_schema_history_emr</code>，开关
+<code>zxplat.modules.emr.enabled</code>。</p>
+<p>已见到登记文件的 history
+表包括：<code>flyway_schema_history_emr</code>、<code>_booking</code>、<code>_campus</code>、<code>_chs</code>、<code>_elep</code>、<code>_wi</code>、<code>_einvoice_boss</code>、<code>_miniapp</code>、<code>_peis</code>、<code>_pacs</code>、<code>_pacs_imaging</code>、<code>_lis</code>。</p>
+<p>码上放心、银联 BPC 的 <code>CREATE TABLE</code> 在对应模块的
+<code>db/migration</code>
+中，本目录已收录这些表。本次扫描<strong>没有</strong>发现这两处的
+<code>flyway-module.json</code>。它们是否随进程自动迁移，以实际打进
+classpath 的登记文件为准。</p>
+<p>生产变更走脚本评审。不要手工改表后让 history 与库结构分叉。</p>
+<hr />
+<h2 id="域与前缀">3. 域与前缀</h2>
+<p>前缀用于导航。逐表说明里的「域」按同一规则归类。</p>
+<table>
+<thead>
+<tr>
+<th>前缀</th>
+<th>域</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat_</code></td>
+<td>平台：用户、角色、权限、租户、菜单、设置、审计、序号</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_</code></td>
+<td>Quartz 调度，以及任务执行日志</td>
+</tr>
+<tr>
+<td><code>adm_</code></td>
+<td>行政管理：患者、机构、就诊、账户、费用明细、目录</td>
+</tr>
+<tr>
+<td><code>cln_</code></td>
+<td>临床：诊断、观察、操作</td>
+</tr>
+<tr>
+<td><code>fin_</code></td>
+<td>财务：合同、支付</td>
+</tr>
+<tr>
+<td><code>med_</code></td>
+<td>药品定义与申请、发放</td>
+</tr>
+<tr>
+<td><code>wkf_</code></td>
+<td>工作流与供应：申请、发放、库存项、号源相关</td>
+</tr>
+<tr>
+<td><code>ter_</code></td>
+<td>术语</td>
+</tr>
+<tr>
+<td><code>cus_</code></td>
+<td>自定义：频次、供应商、追溯码、调价、组套等</td>
+</tr>
+<tr>
+<td><code>mrms_</code></td>
+<td>病案。脚本在核心 history 中，不是独立插件 history</td>
+</tr>
+<tr>
+<td><code>prt_</code></td>
+<td>打印模板与任务</td>
+</tr>
+<tr>
+<td><code>peis_</code></td>
+<td>体检</td>
+</tr>
+<tr>
+<td><code>bkg_</code></td>
+<td>预约</td>
+</tr>
+<tr>
+<td><code>emr_</code></td>
+<td>电子病历</td>
+</tr>
+<tr>
+<td><code>yb_</code></td>
+<td>医保（含工伤侧 <code>yb_wi_*</code> 等）</td>
+</tr>
+<tr>
+<td><code>lis_</code></td>
+<td>检验工单</td>
+</tr>
+<tr>
+<td><code>pacs_</code></td>
+<td>影像</td>
+</tr>
+<tr>
+<td><code>cmp_</code></td>
+<td>校务与公费</td>
+</tr>
+<tr>
+<td><code>einv_</code></td>
+<td>电子票据</td>
+</tr>
+<tr>
+<td><code>upc_</code></td>
+<td>银联 BPC 订单</td>
+</tr>
+<tr>
+<td><code>msfx_</code></td>
+<td>码上放心</td>
+</tr>
+<tr>
+<td><code>map_</code></td>
+<td>小程序账号、会话、绑定</td>
+</tr>
+<tr>
+<td><code>dia_</code></td>
+<td>部位、生命体征</td>
+</tr>
+<tr>
+<td><code>doc_</code></td>
+<td>库存快照</td>
+</tr>
+<tr>
+<td><code>inventory_</code></td>
+<td>库存锁定</td>
+</tr>
+</tbody>
+</table>
+<h3 id="横切字段">3.1 横切字段</h3>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>主键，<code>int8</code></td>
+</tr>
+<tr>
+<td><code>tenant_id</code></td>
+<td>租户</td>
+</tr>
+<tr>
+<td><code>created_at</code> / <code>created_by</code></td>
+<td>创建</td>
+</tr>
+<tr>
+<td><code>updated_at</code> / <code>updated_by</code></td>
+<td>更新</td>
+</tr>
+<tr>
+<td><code>is_deleted</code> / <code>deleted_at</code> /
+<code>deleted_by</code></td>
+<td>软删</td>
+</tr>
+<tr>
+<td><code>version</code></td>
+<td>乐观锁</td>
+</tr>
+<tr>
+<td><code>bus_no</code></td>
+<td>业务号。哪些表必填以该表字段说明为准</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="业务关系逻辑">4. 业务关系（逻辑）</h2>
+<pre class="text"><code>患者 / 机构 / 目录
+        │
+        ▼
+   就诊 Encounter
+        │
+        ├── 诊断、医嘱、服务申请
+        ├── 费用明细、账户、票据
+        └── 药品发放、供应发放、库存
+                │
+                ▼
+           支付与日结</code></pre>
+<p>库里的 <strong>显式外键很少</strong>（当前解析为 21
+条，见关联文档前半）。患者、就诊、医嘱之间大量是 <code>*_id</code>
+逻辑引用，数据库不强制。</p>
+<p>关联文档后半按字段名后缀对齐「可能的主表」，只作导航。同名后缀多于一张表时只保留一条候选，对账时以领域代码为准。</p>
+<hr />
+<h2 id="和功能的对应">5. 和功能的对应</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>想查</th>
+<th>先看</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>某张表的列</td>
+<td>05.表设计说明 按前缀进入</td>
+</tr>
+<tr>
+<td>挂号、收费、发药做什么</td>
+<td>功能详解</td>
+</tr>
+<tr>
+<td>为什么插件表没建出来</td>
+<td>本节迁移链：starter 是否在 classpath，开关是否为 false，是否有
+<code>flyway-module.json</code></td>
+</tr>
+</tbody>
+</table>
+<p>字段说明页的「说明」列来自
+<code>COMMENT ON COLUMN</code>。注释本身较短的列，以列名和类型为准，不在开源文档里另编一套业务词典。</p>
+<!-- source: 00-表关联关系.md -->
+<h1 id="表关联关系">表关联关系</h1>
+<p>本页只记录 <strong>DDL 中显式写出的外键</strong>。业务上大量
+<code>*_id</code> 是逻辑引用，库中没有 <code>FOREIGN KEY</code>。</p>
+<p>显式外键 <strong>21</strong> 条。</p>
+<table>
+<colgroup>
+<col style="width: 23%" />
+<col style="width: 23%" />
+<col style="width: 23%" />
+<col style="width: 30%" />
+</colgroup>
+<thead>
+<tr>
+<th>从表</th>
+<th>字段</th>
+<th>主表</th>
+<th>主字段</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>adm_pr_assign</code></td>
+<td><code>role_id</code></td>
+<td><code>zxplat_roles</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>cus_trace_number_record</code></td>
+<td><code>trace_number_id</code></td>
+<td><code>cus_trace_number</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>einv_boss_line</code></td>
+<td><code>document_id</code></td>
+<td><code>einv_boss_document</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_borrow_request</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_case_record_homepage</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_homepage_bld</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_homepage_diagnosis</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_homepage_icu</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_homepage_procedure</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_qc_defect</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_qc_run</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>mrms_upload_log</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>ter_concept</code></td>
+<td><code>code_system_id</code></td>
+<td><code>ter_code_system</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>ter_concept</code></td>
+<td><code>parent_id</code></td>
+<td><code>ter_concept</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>zxplat_menus</code></td>
+<td><code>parent_id</code></td>
+<td><code>zxplat_menus</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>zxplat_organization_units</code></td>
+<td><code>parent_id</code></td>
+<td><code>zxplat_organization_units</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>zxplat_role_claims</code></td>
+<td><code>role_id</code></td>
+<td><code>zxplat_roles</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>zxplat_user_claims</code></td>
+<td><code>user_id</code></td>
+<td><code>zxplat_users</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>zxplat_user_login_session</code></td>
+<td><code>user_id</code></td>
+<td><code>zxplat_users</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>zxplat_user_organization_units</code></td>
+<td><code>user_id</code></td>
+<td><code>zxplat_users</code></td>
+<td><code>id</code></td>
+</tr>
+<tr>
+<td><code>zxplat_user_organization_units</code></td>
+<td><code>organization_unit_id</code></td>
+<td><code>zxplat_organization_units</code></td>
+<td><code>id</code></td>
+</tr>
+</tbody>
+</table>
+<h2 id="逻辑引用无数据库外键">逻辑引用（无数据库外键）</h2>
+<p>按字段名 <code>*_id</code>
+与已收录表名后缀对齐。审计列、<code>tenant_id</code>、<code>org_id</code>
+不列入。多表同后缀时只保留一条候选，实施时以领域模型为准。</p>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 40%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>从表</th>
+<th>字段</th>
+<th>可能的主表</th>
+<th>性质</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>adm_account</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_account</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td><code>parent_id</code></td>
+<td><code>adm_charge_item</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td><code>service_id</code></td>
+<td><code>adm_healthcare_service</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td><code>account_id</code></td>
+<td><code>adm_account</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td><code>definition_id</code></td>
+<td><code>adm_device_definition</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td><code>procedure_id</code></td>
+<td><code>cln_procedure</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td><code>dispense_id</code></td>
+<td><code>wkf_device_dispense</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_device</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_device_definition</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_encounter</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_encounter_diagnosis</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_encounter_diagnosis</code></td>
+<td><code>condition_definition_id</code></td>
+<td><code>cln_condition_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_encounter_location</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_encounter_location</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_encounter_participant</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_encounter_participant</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_encounter_reason</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_encounter_reason</code></td>
+<td><code>reason_id</code></td>
+<td><code>adm_encounter_reason</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_episode_of_care</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td><code>episode_of_care_id</code></td>
+<td><code>adm_episode_of_care</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_healthcare_service</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_invoice</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_invoice</code></td>
+<td><code>reconciliation_id</code></td>
+<td><code>fin_payment_reconciliation</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_location</code></td>
+<td><code>parent_id</code></td>
+<td><code>adm_location</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>adm_location_inventory_opening</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_organization</code></td>
+<td><code>parent_id</code></td>
+<td><code>adm_organization</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>adm_patient_identifier</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_pr_assign</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>adm_pr_assign</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>adm_pr_assign_service</code></td>
+<td><code>healthcare_service_id</code></td>
+<td><code>adm_healthcare_service</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_bed_reservation_ext</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_bed_reservation_ext</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_diagnostic_resource_map</code></td>
+<td><code>activity_definition_id</code></td>
+<td><code>wkf_activity_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_diagnostic_resource_map</code></td>
+<td><code>schedule_id</code></td>
+<td><code>adm_pr_assign_schedule</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_diagnostic_resource_map</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_diagnostic_resource_map</code></td>
+<td><code>device_id</code></td>
+<td><code>adm_device</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_group_checkup_batch</code></td>
+<td><code>package_id</code></td>
+<td><code>bkg_health_check_package</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_group_checkup_batch</code></td>
+<td><code>schedule_id</code></td>
+<td><code>adm_pr_assign_schedule</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_group_checkup_roster</code></td>
+<td><code>batch_id</code></td>
+<td><code>bkg_group_checkup_batch</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_group_checkup_roster</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_hc_day_slot</code></td>
+<td><code>day_plan_id</code></td>
+<td><code>bkg_hc_day_plan</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_hc_day_type</code></td>
+<td><code>day_plan_id</code></td>
+<td><code>bkg_hc_day_plan</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_booking_ext</code></td>
+<td><code>package_id</code></td>
+<td><code>bkg_health_check_package</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_booking_ext</code></td>
+<td><code>batch_id</code></td>
+<td><code>bkg_group_checkup_batch</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_booking_ext</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_booking_ext</code></td>
+<td><code>day_slot_id</code></td>
+<td><code>bkg_hc_day_slot</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_package_item</code></td>
+<td><code>package_id</code></td>
+<td><code>bkg_health_check_package</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_package_item</code></td>
+<td><code>activity_definition_id</code></td>
+<td><code>wkf_activity_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_queue_display_config</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_schedule_template</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_schedule_template</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_schedule_template</code></td>
+<td><code>healthcare_service_id</code></td>
+<td><code>adm_healthcare_service</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_schedule_template</code></td>
+<td><code>slot_provision_template_id</code></td>
+<td><code>bkg_slot_provision_template</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_stop_clinic_slot_freeze</code></td>
+<td><code>schedule_id</code></td>
+<td><code>adm_pr_assign_schedule</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_stop_clinic_slot_freeze</code></td>
+<td><code>slot_id</code></td>
+<td><code>bkg_hc_day_slot</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_waitlist_entry</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>bkg_waitlist_entry</code></td>
+<td><code>slot_id</code></td>
+<td><code>bkg_hc_day_slot</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_waitlist_entry</code></td>
+<td><code>schedule_id</code></td>
+<td><code>adm_pr_assign_schedule</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>bkg_week_schedule_template_item</code></td>
+<td><code>week_schedule_template_id</code></td>
+<td><code>bkg_week_schedule_template</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_allergy_intolerance</code></td>
+<td><code>request_id</code></td>
+<td><code>mrms_borrow_request</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_allergy_intolerance</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_allergy_intolerance</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_allergy_intolerance</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_condition</code></td>
+<td><code>body_structure_id</code></td>
+<td><code>dia_body_structure</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_condition</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_condition</code></td>
+<td><code>definition_id</code></td>
+<td><code>adm_device_definition</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_condition</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_diagnostic_report</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_diagnostic_report</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_diagnostic_report_catalog</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_diagnostic_report_catalog</code></td>
+<td><code>service_request_id</code></td>
+<td><code>wkf_service_request</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_diagnostic_report_catalog</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_observation</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_observation</code></td>
+<td><code>service_request_id</code></td>
+<td><code>wkf_service_request</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_observation</code></td>
+<td><code>definition_id</code></td>
+<td><code>adm_device_definition</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_observation</code></td>
+<td><code>performer_id</code></td>
+<td><code>cln_procedure_performer</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_procedure</code></td>
+<td><code>request_id</code></td>
+<td><code>mrms_borrow_request</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_procedure</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_procedure</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_procedure</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_procedure</code></td>
+<td><code>body_structure_id</code></td>
+<td><code>dia_body_structure</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_procedure_definition</code></td>
+<td><code>activity_definition_id</code></td>
+<td><code>wkf_activity_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cln_procedure_performer</code></td>
+<td><code>procedure_id</code></td>
+<td><code>cln_procedure</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cln_procedure_performer</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_archive_change_log</code></td>
+<td><code>batch_id</code></td>
+<td><code>peis_group_batch</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cmp_archive_transfer</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_campus_college</code></td>
+<td><code>campus_site_id</code></td>
+<td><code>cmp_campus_site</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_campus_department</code></td>
+<td><code>campus_site_id</code></td>
+<td><code>cmp_campus_site</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_campus_department</code></td>
+<td><code>college_id</code></td>
+<td><code>cmp_campus_college</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_patient_staff</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_patient_staff</code></td>
+<td><code>department_id</code></td>
+<td><code>cmp_campus_department</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_patient_staff</code></td>
+<td><code>campus_site_id</code></td>
+<td><code>cmp_campus_site</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_patient_student</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_patient_student</code></td>
+<td><code>college_id</code></td>
+<td><code>cmp_campus_college</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cmp_pe_profile</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_activity_execution_location</code></td>
+<td><code>activity_definition_id</code></td>
+<td><code>wkf_activity_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_activity_execution_location</code></td>
+<td><code>execution_location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_activity_observation_link</code></td>
+<td><code>activity_definition_id</code></td>
+<td><code>wkf_activity_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_activity_observation_link</code></td>
+<td><code>observation_definition_id</code></td>
+<td><code>cln_observation_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_charge_item_auto_gen</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_condition_template</code></td>
+<td><code>definition_id</code></td>
+<td><code>adm_device_definition</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_encounter_history</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_encounter_history</code></td>
+<td><code>request_id</code></td>
+<td><code>mrms_borrow_request</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_order_template_line</code></td>
+<td><code>order_template_id</code></td>
+<td><code>cus_order_template</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_order_template_line</code></td>
+<td><code>medication_definition_id</code></td>
+<td><code>med_medication_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_order_template_line</code></td>
+<td><code>activity_definition_id</code></td>
+<td><code>wkf_activity_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_order_template_line</code></td>
+<td><code>device_definition_id</code></td>
+<td><code>adm_device_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_order_template_line</code></td>
+<td><code>frequency_id</code></td>
+<td><code>cus_frequency</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_price_adjustment</code></td>
+<td><code>item_id</code></td>
+<td><code>yb_national_catalog_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_price_adjustment_detail</code></td>
+<td><code>adjustment_id</code></td>
+<td><code>cus_price_adjustment</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_price_adjustment_detail</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_service_device_template</code></td>
+<td><code>item_id</code></td>
+<td><code>yb_national_catalog_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_service_location_template</code></td>
+<td><code>item_definition_id</code></td>
+<td><code>adm_charge_item_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_specimen_tube_merge</code></td>
+<td><code>device_id</code></td>
+<td><code>adm_device</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_trace_number</code></td>
+<td><code>item_id</code></td>
+<td><code>yb_national_catalog_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>cus_trace_number_record</code></td>
+<td><code>trace_number_id</code></td>
+<td><code>cus_trace_number</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>cus_trace_number_record</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>dia_body_structure</code></td>
+<td><code>parent_id</code></td>
+<td><code>dia_body_structure</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>dia_vital_sign</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>dia_vital_sign</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>dia_vital_sign</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>dia_vital_sign_detail</code></td>
+<td><code>vital_sign_id</code></td>
+<td><code>dia_vital_sign</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>doc_inventory_item_snapshot</code></td>
+<td><code>inventory_item_id</code></td>
+<td><code>wkf_inventory_item</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>doc_inventory_item_snapshot</code></td>
+<td><code>item_id</code></td>
+<td><code>yb_national_catalog_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>doc_inventory_item_snapshot</code></td>
+<td><code>charge_item_definition_id</code></td>
+<td><code>adm_charge_item_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>doc_inventory_item_snapshot</code></td>
+<td><code>supplier_id</code></td>
+<td><code>cus_supplier</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>einv_boss_amount_adjust_log</code></td>
+<td><code>document_id</code></td>
+<td><code>einv_boss_document</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>einv_boss_document</code></td>
+<td><code>invoice_id</code></td>
+<td><code>adm_invoice</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>einv_boss_invoke_log</code></td>
+<td><code>task_id</code></td>
+<td><code>einv_boss_issue_task</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>einv_boss_invoke_log</code></td>
+<td><code>service_id</code></td>
+<td><code>adm_healthcare_service</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>einv_boss_issue_task</code></td>
+<td><code>invoice_id</code></td>
+<td><code>adm_invoice</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>einv_boss_issue_task</code></td>
+<td><code>document_id</code></td>
+<td><code>einv_boss_document</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>einv_boss_line</code></td>
+<td><code>document_id</code></td>
+<td><code>einv_boss_document</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>emr_document</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>emr_document</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>emr_document_data_item_index</code></td>
+<td><code>document_id</code></td>
+<td><code>emr_document</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>emr_document_edit_application</code></td>
+<td><code>document_id</code></td>
+<td><code>emr_document</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>emr_document_edit_application</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>emr_document_version</code></td>
+<td><code>document_id</code></td>
+<td><code>emr_document</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>fin_cashier_settlement</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>fin_payment_rec_detail</code></td>
+<td><code>reconciliation_id</code></td>
+<td><code>fin_payment_reconciliation</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>fin_payment_rec_detail</code></td>
+<td><code>account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>fin_payment_rec_static</code></td>
+<td><code>reconciliation_id</code></td>
+<td><code>fin_payment_reconciliation</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>fin_payment_reconciliation</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>fin_payment_reconciliation</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>fin_payment_reconciliation</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>fin_payment_reconciliation</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>fin_payment_reconciliation</code></td>
+<td><code>invoice_id</code></td>
+<td><code>adm_invoice</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>fin_payment_reconciliation</code></td>
+<td><code>account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>fin_payment_reconciliation</code></td>
+<td><code>cashier_settlement_id</code></td>
+<td><code>fin_cashier_settlement</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>fin_payment_yb_settlement</code></td>
+<td><code>reconciliation_id</code></td>
+<td><code>fin_payment_reconciliation</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>fin_payment_yb_settlement</code></td>
+<td><code>settlement_record_id</code></td>
+<td><code>yb_settlement_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>fin_payment_yb_settlement</code></td>
+<td><code>account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>lis_work_item</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>lis_work_item</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>lis_work_item_order</code></td>
+<td><code>work_item_id</code></td>
+<td><code>lis_work_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>lis_work_item_order</code></td>
+<td><code>service_request_id</code></td>
+<td><code>wkf_service_request</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>map_patient_binding</code></td>
+<td><code>wechat_account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>map_patient_binding</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>map_practitioner_binding</code></td>
+<td><code>wechat_account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>map_practitioner_binding</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>map_session</code></td>
+<td><code>wechat_account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>med_medication_definition</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>med_medication_dispense</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>med_medication_dispense</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>med_medication_dispense</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>med_medication_dispense</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>med_medication_dispense</code></td>
+<td><code>procedure_id</code></td>
+<td><code>cln_procedure</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>med_medication_dispense</code></td>
+<td><code>cashier_settlement_id</code></td>
+<td><code>fin_cashier_settlement</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>med_medication_request</code></td>
+<td><code>package_id</code></td>
+<td><code>peis_group_contract_package</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>med_medication_request</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>med_medication_request</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>med_medication_request</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>med_medication_request</code></td>
+<td><code>performer_id</code></td>
+<td><code>cln_procedure_performer</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>med_medication_request</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>mrms_borrow_request</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_case_record</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_case_record</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>mrms_case_record_homepage</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_bld</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_diagnosis</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_edit_application</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_edit_application</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_icu</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_procedure</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_overdue_notify_log</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_qc_defect</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_qc_run</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_upload_log</code></td>
+<td><code>case_record_id</code></td>
+<td><code>mrms_case_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>mrms_upload_log</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>msfx_supplier_map</code></td>
+<td><code>supplier_id</code></td>
+<td><code>cus_supplier</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>msfx_upload_attempt</code></td>
+<td><code>record_id</code></td>
+<td><code>msfx_upload_record</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>pacs_diagnostic_report</code></td>
+<td><code>work_item_id</code></td>
+<td><code>pacs_work_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>pacs_diagnostic_report</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>pacs_diagnostic_report</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>pacs_diagnostic_report</code></td>
+<td><code>service_request_id</code></td>
+<td><code>wkf_service_request</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>pacs_imaging_study</code></td>
+<td><code>work_item_id</code></td>
+<td><code>pacs_work_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>pacs_media</code></td>
+<td><code>work_item_id</code></td>
+<td><code>pacs_work_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>pacs_work_item</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>pacs_work_item</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>pacs_work_item</code></td>
+<td><code>device_id</code></td>
+<td><code>pacs_device</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>pacs_work_item_order</code></td>
+<td><code>work_item_id</code></td>
+<td><code>pacs_work_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>pacs_work_item_order</code></td>
+<td><code>service_request_id</code></td>
+<td><code>wkf_service_request</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_common_result</code></td>
+<td><code>observation_definition_id</code></td>
+<td><code>cln_observation_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_encounter_ext</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_encounter_ext</code></td>
+<td><code>company_id</code></td>
+<td><code>peis_group_company</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_encounter_ext</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_encounter_ext</code></td>
+<td><code>group_batch_id</code></td>
+<td><code>peis_group_batch</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_group_batch</code></td>
+<td><code>company_id</code></td>
+<td><code>peis_group_company</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_group_batch</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_group_batch_package</code></td>
+<td><code>batch_id</code></td>
+<td><code>peis_group_batch</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_group_company</code></td>
+<td><code>parent_id</code></td>
+<td><code>peis_group_company</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>peis_group_company</code></td>
+<td><code>campus_college_id</code></td>
+<td><code>cmp_campus_college</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_group_contract</code></td>
+<td><code>company_id</code></td>
+<td><code>peis_group_company</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_group_contract_package</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_group_roster</code></td>
+<td><code>batch_id</code></td>
+<td><code>peis_group_batch</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_group_roster</code></td>
+<td><code>company_id</code></td>
+<td><code>peis_group_company</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_group_roster</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_group_roster</code></td>
+<td><code>college_id</code></td>
+<td><code>cmp_campus_college</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_group_roster</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_group_roster_package</code></td>
+<td><code>roster_id</code></td>
+<td><code>peis_group_roster</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_patient_health_archive</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_recheck_task</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_recheck_task</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>peis_recheck_task</code></td>
+<td><code>diagnostic_report_id</code></td>
+<td><code>cln_diagnostic_report</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_report_grant_ext</code></td>
+<td><code>diagnostic_report_id</code></td>
+<td><code>cln_diagnostic_report</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>peis_service_request_ext</code></td>
+<td><code>service_request_id</code></td>
+<td><code>wkf_service_request</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>prt_print_event_log</code></td>
+<td><code>trace_id</code></td>
+<td><code>yb_inv_upload_trace</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>ter_concept</code></td>
+<td><code>code_system_id</code></td>
+<td><code>ter_code_system</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>ter_concept</code></td>
+<td><code>parent_id</code></td>
+<td><code>ter_concept</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>upc_bpc_order</code></td>
+<td><code>profile_id</code></td>
+<td><code>cmp_pe_profile</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_activity_definition</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_activity_definition</code></td>
+<td><code>rule_id</code></td>
+<td><code>mrms_qc_rule</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_activity_definition_children</code></td>
+<td><code>children_id</code></td>
+<td><code>wkf_activity_definition_children</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_appointment_queue</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_appointment_queue</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_appointment_queue</code></td>
+<td><code>slot_id</code></td>
+<td><code>wkf_slot</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_appointment_queue</code></td>
+<td><code>healthcare_service_id</code></td>
+<td><code>adm_healthcare_service</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_device_dispense</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_device_dispense</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_device_dispense</code></td>
+<td><code>performer_id</code></td>
+<td><code>cln_procedure_performer</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_device_dispense</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_device_dispense</code></td>
+<td><code>procedure_id</code></td>
+<td><code>cln_procedure</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_device_request</code></td>
+<td><code>package_id</code></td>
+<td><code>peis_group_contract_package</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_device_request</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_device_request</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_device_request</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_device_request</code></td>
+<td><code>performer_id</code></td>
+<td><code>cln_procedure_performer</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_inventory_item</code></td>
+<td><code>item_id</code></td>
+<td><code>wkf_inventory_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_inventory_item</code></td>
+<td><code>supplier_id</code></td>
+<td><code>cus_supplier</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_inventory_item</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_schedule</code></td>
+<td><code>healthcare_service_id</code></td>
+<td><code>adm_healthcare_service</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_schedule</code></td>
+<td><code>slot_provision_template_id</code></td>
+<td><code>bkg_slot_provision_template</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_schedule_actor</code></td>
+<td><code>schedule_id</code></td>
+<td><code>wkf_schedule</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_schedule_actor</code></td>
+<td><code>actor_id</code></td>
+<td><code>wkf_schedule_actor</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_schedule_identifier</code></td>
+<td><code>schedule_id</code></td>
+<td><code>wkf_schedule</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_service_request</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_service_request</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_service_request</code></td>
+<td><code>performer_id</code></td>
+<td><code>cln_procedure_performer</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_service_request</code></td>
+<td><code>location_id</code></td>
+<td><code>cus_activity_execution_location</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_service_request</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_service_request</code></td>
+<td><code>parent_id</code></td>
+<td><code>wkf_service_request</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>wkf_service_request</code></td>
+<td><code>procedure_definition_id</code></td>
+<td><code>cln_procedure_definition</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_slot</code></td>
+<td><code>schedule_id</code></td>
+<td><code>wkf_schedule</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_slot_identifier</code></td>
+<td><code>slot_id</code></td>
+<td><code>wkf_slot</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_supply_delivery</code></td>
+<td><code>request_id</code></td>
+<td><code>mrms_borrow_request</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_supply_delivery</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_supply_delivery</code></td>
+<td><code>item_id</code></td>
+<td><code>wkf_inventory_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_supply_delivery</code></td>
+<td><code>supplier_id</code></td>
+<td><code>cus_supplier</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_supply_delivery</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_supply_request</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_supply_request</code></td>
+<td><code>item_id</code></td>
+<td><code>wkf_inventory_item</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>wkf_supply_request</code></td>
+<td><code>practitioner_id</code></td>
+<td><code>adm_practitioner</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>wkf_supply_request</code></td>
+<td><code>supplier_id</code></td>
+<td><code>cus_supplier</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_catalog_download_cursor</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_apply_log</code></td>
+<td><code>doc_id</code></td>
+<td><code>yb_catalog_notice_doc</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_apply_log</code></td>
+<td><code>line_id</code></td>
+<td><code>einv_boss_line</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_compliance_report</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_doc</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_line</code></td>
+<td><code>doc_id</code></td>
+<td><code>yb_catalog_notice_doc</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_todo</code></td>
+<td><code>doc_id</code></td>
+<td><code>yb_catalog_notice_doc</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_todo</code></td>
+<td><code>line_id</code></td>
+<td><code>einv_boss_line</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_catalog_upload_record</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_clear_apply</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_clinic_fee_upload</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_clinic_fee_upload</code></td>
+<td><code>charge_item_id</code></td>
+<td><code>adm_charge_item</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_clinic_fee_upload</code></td>
+<td><code>pre_settle_id</code></td>
+<td><code>yb_inpatient_pre_settle</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_clinic_pre_settle</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_clinic_pre_settle</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_clinic_pre_settle</code></td>
+<td><code>account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_detail_audit_hit</code></td>
+<td><code>task_id</code></td>
+<td><code>peis_recheck_task</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_detail_audit_hit</code></td>
+<td><code>rule_id</code></td>
+<td><code>mrms_qc_rule</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_elep_prescription</code></td>
+<td><code>patient_id</code></td>
+<td><code>adm_patient</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_elep_prescription</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_elep_prescription_snapshot</code></td>
+<td><code>prescription_id</code></td>
+<td><code>yb_elep_prescription</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_elep_upload_log</code></td>
+<td><code>prescription_id</code></td>
+<td><code>yb_elep_prescription</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_encounter_platform_map</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_encounter_platform_map</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_inpatient_fee_upload</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_inpatient_fee_upload</code></td>
+<td><code>charge_item_id</code></td>
+<td><code>adm_charge_item</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_inpatient_pre_settle</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_inpatient_pre_settle</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_inpatient_pre_settle</code></td>
+<td><code>account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_institution_catalog_match</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_inv_upload</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_inv_upload_trace</code></td>
+<td><code>upload_id</code></td>
+<td><code>yb_clinic_fee_upload</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_invoke_log</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_invoke_log</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_invoke_log</code></td>
+<td><code>pre_settle_id</code></td>
+<td><code>yb_inpatient_pre_settle</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_invoke_log</code></td>
+<td><code>settlement_record_id</code></td>
+<td><code>yb_settlement_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_national_catalog_item</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_national_catalog_notice_overlay</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_person_cache</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_platform_dict_sync_log</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_recon_daily</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_recon_detail</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_service_project_map</code></td>
+<td><code>notice_doc_id</code></td>
+<td><code>yb_catalog_notice_doc</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_service_project_map</code></td>
+<td><code>notice_line_id</code></td>
+<td><code>yb_catalog_notice_line</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_settlement_correction</code></td>
+<td><code>settlement_record_id</code></td>
+<td><code>yb_settlement_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_settlement_correction</code></td>
+<td><code>invoke_log_id</code></td>
+<td><code>yb_invoke_log</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_settlement_fund_detail</code></td>
+<td><code>settlement_record_id</code></td>
+<td><code>yb_settlement_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_settlement_record</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_settlement_record</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_settlement_record</code></td>
+<td><code>pre_settle_id</code></td>
+<td><code>yb_inpatient_pre_settle</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_settlement_record</code></td>
+<td><code>account_id</code></td>
+<td><code>map_wechat_account</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_settlement_reversal</code></td>
+<td><code>settlement_record_id</code></td>
+<td><code>yb_settlement_record</code></td>
+<td>逻辑引用</td>
+</tr>
+<tr>
+<td><code>yb_settlement_reversal</code></td>
+<td><code>invoke_log_id</code></td>
+<td><code>yb_invoke_log</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_wi_encounter_anchor</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_wi_encounter_anchor</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_wi_invoke_session</code></td>
+<td><code>session_id</code></td>
+<td><code>yb_wi_invoke_session</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_wi_invoke_session</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_wi_invoke_session</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_wi_pre_settle</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_wi_pre_settle</code></td>
+<td><code>encounter_id</code></td>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>yb_wi_recon_daily</code></td>
+<td><code>contract_id</code></td>
+<td><code>peis_group_contract</code></td>
+<td>逻辑引用（同名后缀多表时取一条）</td>
+</tr>
+<tr>
+<td><code>zxplat_menus</code></td>
+<td><code>parent_id</code></td>
+<td><code>zxplat_menus</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>zxplat_organization_units</code></td>
+<td><code>parent_id</code></td>
+<td><code>zxplat_organization_units</code></td>
+<td>同表上级</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_fired_triggers</code></td>
+<td><code>entry_id</code></td>
+<td><code>bkg_waitlist_entry</code></td>
+<td>逻辑引用</td>
+</tr>
+</tbody>
+</table>
+<!-- source: 06-二次开发指南.md -->
+<h1 id="openhis-二次开发指南">OpenHIS 二次开发指南</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>扩展点、插件接入、院点定制的入口说明</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>二开工程师、合作伙伴</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>05-数据库设计说明</td>
+</tr>
+</tbody>
+</table>
+<p>本文是产品级入口。类级细节以源码为准，功能入口以 功能详解 为准。</p>
+<hr />
+<h2 id="开始之前">1. 开始之前</h2>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td>仓 <code>zxplat</code>。JDK 17+，Maven 3.9+，PostgreSQL</td>
+</tr>
+<tr>
+<td>前端</td>
+<td>仓 <code>zxplat-ui</code>。pnpm。主应用
+<code>apps/web-ele</code></td>
+</tr>
+<tr>
+<td>许可证</td>
+<td>LGPL-3.0-or-later。再分发前自行评估合规</td>
+</tr>
+<tr>
+<td>文档</td>
+<td>本目录。改完表或应用服务后，在本目录执行
+<code>python _gen_from_code.py</code> 更新详解和表设计</td>
+</tr>
+</tbody>
+</table>
+<p>先按 <code>zxplat</code> 根 README 把 <code>zxplat-app</code> 或
+<code>project-openhis</code> 跑起来，再改业务。</p>
+<div class="sourceCode" id="cb13"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-f</span> zxplat-dependencies/pom.xml install <span class="at">-N</span></span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-pl</span> zxplat-app <span class="at">-am</span> package <span class="at">-DskipTests</span></span></code></pre></div>
+<hr />
+<h2 id="三条路径">2. 三条路径</h2>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 23%" />
+<col style="width: 30%" />
+<col style="width: 23%" />
+<col style="width: 23%" />
+</colgroup>
+<thead>
+<tr>
+<th>路径</th>
+<th>何时用</th>
+<th>落点</th>
+<th>不要</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A. 院点</strong></td>
+<td>只有一家机构的流程、报表、参数、页面</td>
+<td>后端 <code>zxplat-projects/project-*</code>；前端
+<code>zxplat-ui</code> 的 <code>projects/</code></td>
+<td>把这家机构的规则写进 <code>zxplat-application</code></td>
+</tr>
+<tr>
+<td><strong>B. 插件</strong></td>
+<td>多院可复用的能力：渠道、区域接口、独立业务包</td>
+<td>新建或修改 <code>zxplat-plugin/zxplat-module-*</code></td>
+<td>让核心 Maven 依赖插件 bridge</td>
+</tr>
+<tr>
+<td><strong>C. 核心</strong></td>
+<td>所有医院都需要的 HIS 行为</td>
+<td><code>zxplat-domain</code> / <code>zxplat-application</code> /
+<code>zxplat-framework</code></td>
+<td>用核心实现单院特例</td>
+</tr>
+</tbody>
+</table>
+<p>优先 A，其次 B。确认多院稳定复用后，再走 C。</p>
+<p>产品演示工程 <code>project-openhis</code>
+用来验证主线，不放单院逻辑。</p>
+<hr />
+<h2 id="扩展机制">3. 扩展机制</h2>
+<p>核心通过 infrastructure 中的 Extension / Port 调用外部能力。插件
+bridge 在 starter 进入 classpath 且
+<code>zxplat.modules.{id}.enabled=true</code> 时生效。否则走 NoOp
+或核心缺省实现。</p>
+<pre class="text"><code>AppService
+  → Extension / Port
+      → {模块}-bridge
+          → 模块 domain / gateway</code></pre>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>规则</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>依赖</td>
+<td><code>zxplat-application</code> 不依赖 <code>*-bridge</code></td>
+</tr>
+<tr>
+<td>已知编译依赖</td>
+<td><code>module-peis-domain</code>、<code>module-pacs-domain</code>
+的契约。实现仍在各自 starter</td>
+</tr>
+<tr>
+<td>装配</td>
+<td>在 <code>zxplat-app</code> 或 <code>project-openhis</code> 增加
+Profile，引用 <code>module-*-starter</code></td>
+</tr>
+<tr>
+<td>开关</td>
+<td><code>zxplat.modules.{id}.enabled</code></td>
+</tr>
+<tr>
+<td>形态</td>
+<td>构建期打进同一个可执行包，不是运行时丢一个 jar</td>
+</tr>
+</tbody>
+</table>
+<p>这是构建期装配。</p>
+<hr />
+<h2 id="新建插件路径-b">4. 新建插件（路径 B）</h2>
+<ol type="1">
+<li>在 <code>zxplat-plugin</code> 下建立
+<code>zxplat-module-{短名}</code>，至少包含
+domain、application、starter。需要接核心扩展点时增加
+bridge；需要外部协议时增加 gateway；需要分机时增加 host。</li>
+<li>父 POM 挂到 <code>zxplat-plugin</code>，版本走 BOM。</li>
+<li>在启动工程增加 Profile，例如 <code>with-{短名}</code>，依赖
+starter。默认为关闭，除非产品决定默认启用。</li>
+<li>Flyway：<code>src/main/resources/db/migration/{短名}/V1__....sql</code>，并提供
+<code>META-INF/zxplat/flyway-module.json</code>：</li>
+</ol>
+<div class="sourceCode" id="cb15"><pre
+class="sourceCode json"><code class="sourceCode json"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="fu">{</span></span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;moduleId&quot;</span><span class="fu">:</span> <span class="st">&quot;{短名}&quot;</span><span class="fu">,</span></span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;enabledProperty&quot;</span><span class="fu">:</span> <span class="st">&quot;zxplat.modules.{短名}.enabled&quot;</span><span class="fu">,</span></span>
+<span id="cb15-4"><a href="#cb15-4" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;locations&quot;</span><span class="fu">:</span> <span class="st">&quot;classpath:db/migration/{短名}&quot;</span><span class="fu">,</span></span>
+<span id="cb15-5"><a href="#cb15-5" aria-hidden="true" tabindex="-1"></a>  <span class="dt">&quot;historyTable&quot;</span><span class="fu">:</span> <span class="st">&quot;flyway_schema_history_{短名}&quot;</span></span>
+<span id="cb15-6"><a href="#cb15-6" aria-hidden="true" tabindex="-1"></a><span class="fu">}</span></span></code></pre></div>
+<ol start="5" type="1">
+<li>表名使用新前缀，避免占用
+<code>adm_</code>、<code>fin_</code>、<code>zxplat_</code>
+等已有前缀。</li>
+<li>应用服务类以 <code>AppService</code> 结尾，并在本目录
+<code>feature_titles.py</code> 写上中文名，然后再生开源详解。</li>
+<li>验收：先编插件模块，再带 Profile 编启动工程。</li>
+</ol>
+<p>bridge 不依赖本插件的 application。核心不依赖 bridge。</p>
+<hr />
+<h2 id="院点定制路径-a">5. 院点定制（路径 A）</h2>
+<h3 id="后端">5.1 后端</h3>
+<p>工程在 <code>zxplat-projects/project-*</code>，依赖
+<code>zxplat-starter</code>，按需叠加 Profile。</p>
+<p>院点自己的表放在该工程的 <code>db/migration</code>，并登记
+<code>flyway-module.json</code>。这些表<strong>不要</strong>写进本开源目录的生成范围（生成脚本会跳过
+<code>zxplat-projects</code>）。</p>
+<h3 id="前端">5.2 前端</h3>
+<p>在 <code>zxplat-ui</code> 的 <code>projects/</code> 放置该院点的 env
+与 overrides。构建时设置 <code>ZXPLAT_PROJECT</code>。</p>
+<p>产品主线页面改 <code>apps/web-ele</code>。只有一家医院看到的差异留在
+<code>projects/</code>。</p>
+<hr />
+<h2 id="改核心时的约束路径-c">6. 改核心时的约束（路径 C）</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>主题</th>
+<th>约定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>应用服务</td>
+<td>一个用例一个 <code>*AppService</code>。公开方法会被注册成 HTTP</td>
+</tr>
+<tr>
+<td>领域</td>
+<td>写在
+<code>com.zxplat.domain.{子域}</code>。应用层编排，不把规则散落到
+Controller</td>
+</tr>
+<tr>
+<td>表</td>
+<td>加列写在所属 Flyway
+脚本。已发布库的变更要用新的版本脚本，不要改已经执行过的脚本却不处理
+checksum</td>
+</tr>
+<tr>
+<td>枚举</td>
+<td>库存 code 字符串</td>
+</tr>
+<tr>
+<td>主键</td>
+<td>生成 64 位整数。JSON 与前端使用字符串</td>
+</tr>
+<tr>
+<td>查询</td>
+<td>批量读取，避免在循环里按标识逐条查库</td>
+</tr>
+<tr>
+<td>注释</td>
+<td>改公共方法时同步 JavaDoc 首句。功能详解的「说明」列取的就是这句</td>
+</tr>
+</tbody>
+</table>
+<p>改完核心表或应用服务后执行：</p>
+<div class="sourceCode" id="cb16"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> _gen_from_code.py</span></code></pre></div>
+<p>新的应用服务若没有出现在详解目录，先补
+<code>feature_titles.py</code>。</p>
+<hr />
+<h2 id="本地运行注意">7. 本地运行注意</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端端口</td>
+<td>8081</td>
+</tr>
+<tr>
+<td>OpenAPI</td>
+<td><code>/v3/api-docs</code></td>
+</tr>
+<tr>
+<td>Swagger UI</td>
+<td><code>/swagger-ui.html</code></td>
+</tr>
+<tr>
+<td>前端</td>
+<td><code>zxplat-ui</code> 根目录 <code>pnpm run dev:ele</code>，端口
+5778</td>
+</tr>
+<tr>
+<td>数据源</td>
+<td><code>zxplat-app</code> 的 <code>application.yml</code> 指向本机
+PostgreSQL 库
+<code>zxplat</code>。账号用环境变量，不要把生产口令写进仓库</td>
+</tr>
+<tr>
+<td>演示种子</td>
+<td><code>zxplat.flyway.dev-seed.enabled=true</code> 时才跑
+<code>health-dev</code>。生产关掉</td>
+</tr>
+</tbody>
+</table>
+<p>Hibernate <code>ddl-auto</code> 在开发配置里是
+<code>validate</code>。缺表要补 Flyway，而不是靠启动时自动建表。</p>
+<hr />
+<h2 id="提交前自检">8. 提交前自检</h2>
+<ol type="1">
+<li>单院逻辑是否仍在 <code>project-*</code>。</li>
+<li>核心是否新依赖了某个 bridge。</li>
+<li>新表是否有独立 history，且本目录表说明已再生。</li>
+<li>新应用服务是否有中文名，功能详解是否列出公开方法。</li>
+<li>主键是否仍按字符串流出接口。</li>
+</ol>
+</body></html>

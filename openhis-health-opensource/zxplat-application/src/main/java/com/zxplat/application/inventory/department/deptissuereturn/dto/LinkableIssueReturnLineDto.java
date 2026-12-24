@@ -93,4 +93,22 @@ public class LinkableIssueReturnLineDto {
     /** 源领用行备注 remake。 */
     @Schema(description = "源领用行备注 remake")
     private String remake;
+
+    /** 源货位主键 sourceLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 源货位名称 sourceLocationStoreName（详情 enrich）。 */
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    private String sourceLocationStoreName;
+
+    /** 目的货位主键 purposeLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
+    /** 目的货位名称 purposeLocationStoreName（详情 enrich）。 */
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    private String purposeLocationStoreName;
 }

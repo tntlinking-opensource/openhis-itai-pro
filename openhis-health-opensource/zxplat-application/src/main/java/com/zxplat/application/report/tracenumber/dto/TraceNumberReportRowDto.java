@@ -63,6 +63,9 @@ public class TraceNumberReportRowDto {
     /** 当前所在库房名称（多个以顿号拼接）。 */
     private String currentLocationNames;
 
+    /** 当前货位名称（指定库房且筛选货位时回填）。 */
+    private String currentLocationStoreName;
+
     /** 最近流水时间。 */
     private LocalDateTime lastFlowAt;
 }

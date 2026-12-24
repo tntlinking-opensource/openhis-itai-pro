@@ -12,9 +12,10 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 手术/麻醉申请：麻醉医师下拉所属科室（按 {@code adm_organization.bus_no}）。
+ * 手术/麻醉申请历史配置：麻醉室科室 bus_no。
  *
- * <p>空列表=未配置，Init 不返回麻醉医师选项（前端可回落）。院点优先常量注入，禁止按名称匹配。</p>
+ * <p><b>已废弃用途</b>：麻醉医师下拉已改为按 {@code ROLE_ANESTHETIST} 全院收窄，
+ * 不再读取本列表。院点配置可保留以免启动绑定报错，但不再生效。</p>
  */
 @Getter
 @Setter
@@ -22,9 +23,9 @@ import java.util.List;
 public class SurgeryAnesthAnesthetistOrgProperties {
 
     /**
-     * 麻醉医师出诊科室 bus_no 列表（如麻醉室）。
+     * 历史：麻醉医师出诊科室 bus_no 列表（如麻醉室）。
      *
-     * <p>有值时按 {@code ROLE_DOCTOR} + {@code adm_pr_assign.org_id} 收窄，与用户管理「出诊科室」同口径。</p>
+     * <p>自改按麻醉师角色取人后忽略；勿再依赖本字段驱动下拉。</p>
      */
     private List<String> anesthesiaOrgBusNos = new ArrayList<>();
 }

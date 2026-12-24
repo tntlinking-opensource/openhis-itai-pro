@@ -14,6 +14,7 @@ import {
   pickInitOptionDtoList,
   prependAllLocationsCabinetOption,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 import { mapGainLossListRowToQueueCard } from '#/api/inventory/warehouse/gain-loss';
 
@@ -61,6 +62,9 @@ export interface DeptGainLossListRowDto {
 
 export interface PageDeptGainLosssRequest {
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   keyword?: string;
   applyTimeFrom?: string;
@@ -100,6 +104,8 @@ export interface DeptGainLossDetailLineDto {
   remake?: string;
   occurrenceTime?: string;
   productCatalog?: { unitBands?: unknown };
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 export interface GetDeptGainLossDetailResponse {
@@ -107,6 +113,7 @@ export interface GetDeptGainLossDetailResponse {
   statusEnum?: string | number;
   purposeLocationId?: number | string;
   purposeLocationName?: string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   applicantId?: number | string;
   applyTime?: string;
@@ -125,10 +132,12 @@ export interface DeptGainLossLineDto {
   price?: number;
   gainLossAmount?: number;
   occurrenceTime?: string;
+  sourceLocationStoreId?: number | string;
 }
 
 export interface CreateDeptGainLossRequest {
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: number | string;
   categoryEnum?: string;
   lines: DeptGainLossLineDto[];
@@ -142,6 +151,7 @@ export interface CreateDeptGainLossResponse {
 export interface UpdateDeptGainLossRequest {
   busNo: string;
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: number | string;
   categoryEnum?: string;
   lines: DeptGainLossLineDto[];
@@ -307,13 +317,21 @@ export function mapDeptGainLossInitToCabinetRows(
 
 export async function pageDeptGainLossWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
   pageNo?: number;
   pageSize?: number;
 }): Promise<{ records: Record<string, unknown>[]; total: number }> {
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageDeptGainLosssApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: resolveWorkbenchListPurposeLocationId(params?.purposeLocationId),
     keyword: params?.keyword?.trim() || undefined,
     pageNo: params?.pageNo ?? 1,

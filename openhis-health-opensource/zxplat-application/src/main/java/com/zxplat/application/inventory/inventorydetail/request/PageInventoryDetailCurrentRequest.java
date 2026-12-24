@@ -33,6 +33,10 @@ public class PageInventoryDetailCurrentRequest extends AbstractHealthPageRequest
     @Schema(description = "库房主键多选")
     private List<Long> warehouseIds;
 
+    /** 货位主键多选（仅收窄有货位的库存行）。 */
+    @Schema(description = "货位主键多选")
+    private List<Long> locationStoreIds;
+
     /** 供应商主键多选。 */
     @Schema(description = "供应商主键多选")
     private List<Long> supplierIds;

@@ -177,6 +177,14 @@ public class CreateMedicationCatalogRequest {
     @Schema(description = "医保目录编码", example = "YB2025001")
     private String ybNo;
 
+    /**
+     * 民族药类型 code（ZI01=藏药 / ZI02=蒙药 / ZI03=维药；可空表示清空）。
+     *
+     * <p>写入 {@code med_medication_definition.ethnic_medicine_type_code}；产品药典 UI 可不展示。</p>
+     */
+    @Schema(description = "民族药类型 code（ZI01/ZI02/ZI03）", example = "ZI02")
+    private String ethnicMedicineTypeCode;
+
     /** 药理作用分类编码。 */
     @Schema(description = "药理作用分类编码", example = "YL001")
     private String pharmacologyCategoryCode;
@@ -221,7 +229,8 @@ public class CreateMedicationCatalogRequest {
     /**
      * 销售参考价（维护态 {@code SALE}，元/包装单位）。
      *
-     * <p>落库 6 位；中药饮片维护页 UI 展示/录入允许 3 位小数。</p>
+     * <p>策略 {@code 0} 为参考价；策略 {@code 1} 更新须提交本字段（目录售价权威，禁止用批号价冒充）。
+     * 落库 6 位；中药饮片维护页 UI 展示/录入允许 3 位小数（售价展示仍 2 位）。</p>
      */
     @Schema(description = "销售参考价（元/包装单位；中药 UI 可 3 位）", example = "15.8")
     private BigDecimal retailPrice;
@@ -370,9 +379,12 @@ public class CreateMedicationCatalogRequest {
     @Schema(description = "是否集采药品 1-是 0-否", example = "0", allowableValues = {"0", "1"})
     private Boolean centralPurchaseFlag;
 
+    /** 是否一退两抗；勾选=是，口径对齐基药标识。 */
+    @Schema(description = "是否一退两抗 1-是 0-否", example = "0", allowableValues = {"0", "1"})
+    private Boolean oneRetreatTwoAntiFlag;
 
-    /** 是否需要皮试 1-是 0-否。 */
-    @Schema(description = "是否需要皮试 1-是 0-否", example = "0", allowableValues = {"0", "1"})
+    /** 药典皮试标记（目录维护字段；医生站开立默认不选，须医生手勾）。 */
+    @Schema(description = "药典皮试标记（目录维护；开立不预勾）", example = "0", allowableValues = {"0", "1"})
     private Boolean skinTestFlag;
 
     /** 是否为注射类药物 1-是 0-否。 */
@@ -398,4 +410,10 @@ public class CreateMedicationCatalogRequest {
     /** 是否为抗生素 1-是 0-否。 */
     @Schema(description = "是否为抗生素 1-是 0-否", example = "1", allowableValues = {"0", "1"})
     private Boolean antibioticFlag;
+
+    /**
+     * 默认加价倍率：进货/期初同意后批号售价=进价×本值；空或 1 不加价。
+     */
+    @Schema(description = "默认加价倍率（进货/期初同意用；空或1不加价）", example = "1.15")
+    private java.math.BigDecimal defaultMarkupRate;
 }

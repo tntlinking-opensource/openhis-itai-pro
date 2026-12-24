@@ -15,20 +15,23 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 物流调价草稿子表按库房+批号展开（落库用；调价单回显仍按批号合并）。
+ * 物流调价草稿子表按库房+批号展开（落库用；回显亦按库房+批号细行）。
  *
- * <p>不改变盈亏公式与审批写价；仅在保存前把全院批号行拆成有 {@code locationId} 的多行，
- * 无库存命中时保留原行且 loc 空。</p>
+ * <p>不改变盈亏公式与审批写价；保存前以当前可用库存重写 {@code locationId}+包装量。
+ * 请求体若已按药房拆行，按批号去重后再展开，避免同批重复拆库。</p>
  */
 @Component
 @RequiredArgsConstructor
 public class PriceAdjustmentLogisticsDetailLocationExpandSupport {
 
     private final InventoryItemQueryService inventoryItemQueryService;
+    private final PriceAdjustmentPackageQuantitySupport packageQuantitySupport;
 
     /**
      * 将命令中物流行的批号明细按当前可用库存拆成库房+批号行。
@@ -60,15 +63,26 @@ public class PriceAdjustmentLogisticsDetailLocationExpandSupport {
             if (sourceDetails == null || sourceDetails.isEmpty()) {
                 continue;
             }
+            String itemTable = line.getItemTable().trim();
+            Map<Long, BigDecimal> packageRatioByItemId =
+                this.packageQuantitySupport.loadPackageUnitRatioByItemId(
+                    itemTable,
+                    List.of(line.getItemId())
+                );
+            BigDecimal packageRatio = packageRatioByItemId.get(line.getItemId());
             List<AvailableInventoryModel> inventories =
                 this.inventoryItemQueryService.findAvailableInventories(
-                    line.getItemTable().trim(),
+                    itemTable,
                     line.getItemId(),
                     null
                 );
             Map<String, Map<Long, BigDecimal>> qtyByLotAndLocation =
-                this.groupQuantityByLotAndLocation(inventories);
+                this.groupPackageQuantityByLotAndLocation(inventories, packageRatio);
+            // Pre：同批号只取首行作调前价模板，避免前端已拆药房时重复展开
+            Map<String, SavePriceAdjustmentDraftCommand.DetailLine> priceTemplateByLot =
+                this.firstDetailByLot(sourceDetails);
             List<SavePriceAdjustmentDraftCommand.DetailLine> expanded = new ArrayList<>();
+            Set<String> expandedLots = new LinkedHashSet<>();
             for (SavePriceAdjustmentDraftCommand.DetailLine source : sourceDetails) {
                 // 空明细跳过
                 if (source == null) {
@@ -80,10 +94,19 @@ public class PriceAdjustmentLogisticsDetailLocationExpandSupport {
                     expanded.add(this.copyDetail(source, source.getLocationId(), source.getQuantity()));
                     continue;
                 }
+                // 同批已按库存拆过：跳过后续同批请求行
+                if (expandedLots.contains(lot)) {
+                    continue;
+                }
+                expandedLots.add(lot);
+                SavePriceAdjustmentDraftCommand.DetailLine priceSource = priceTemplateByLot.get(lot);
+                if (priceSource == null) {
+                    priceSource = source;
+                }
                 Map<Long, BigDecimal> byLocation = qtyByLotAndLocation.get(lot);
                 // 当前无该批可用库存：保留一行且 loc 空（未入库/期初等）
                 if (byLocation == null || byLocation.isEmpty()) {
-                    expanded.add(this.copyDetail(source, null, source.getQuantity()));
+                    expanded.add(this.copyDetail(priceSource, null, priceSource.getQuantity()));
                     continue;
                 }
                 int addedForLot = 0;
@@ -94,12 +117,12 @@ public class PriceAdjustmentLogisticsDetailLocationExpandSupport {
                     if (qty == null || qty.compareTo(BigDecimal.ZERO) <= 0) {
                         continue;
                     }
-                    expanded.add(this.copyDetail(source, locationId, qty));
+                    expanded.add(this.copyDetail(priceSource, locationId, qty));
                     addedForLot++;
                 }
                 // 有库位键但数量全无效：回落 loc 空，避免子表被掏空导致无法提交
                 if (addedForLot == 0) {
-                    expanded.add(this.copyDetail(source, null, source.getQuantity()));
+                    expanded.add(this.copyDetail(priceSource, null, priceSource.getQuantity()));
                 }
             }
             line.setDetails(expanded);
@@ -107,13 +130,43 @@ public class PriceAdjustmentLogisticsDetailLocationExpandSupport {
     }
 
     /**
-     * 全院可用库存按批号再按库位聚合数量。
+     * 每个批号取首条明细作调前价模板（同批多药房行只展开一次）。
      *
-     * @param inventories 可用库存简表
-     * @return 批号 →（库位 → 数量）；无库位的库存行不入图（由调用方回落 loc 空）
+     * @param sourceDetails 请求明细
+     * @return 批号 → 首条明细
      */
-    private Map<String, Map<Long, BigDecimal>> groupQuantityByLotAndLocation(
-        List<AvailableInventoryModel> inventories
+    private Map<String, SavePriceAdjustmentDraftCommand.DetailLine> firstDetailByLot(
+        List<SavePriceAdjustmentDraftCommand.DetailLine> sourceDetails
+    ) {
+        Map<String, SavePriceAdjustmentDraftCommand.DetailLine> byLot = new LinkedHashMap<>();
+        for (SavePriceAdjustmentDraftCommand.DetailLine source : sourceDetails) {
+            // 空明细跳过
+            if (source == null) {
+                continue;
+            }
+            String lot = trimLot(source.getLotNumber());
+            // 非法批号不入模板图
+            if (lot == null) {
+                continue;
+            }
+            // 同批仅保留首行
+            if (!byLot.containsKey(lot)) {
+                byLot.put(lot, source);
+            }
+        }
+        return byLot;
+    }
+
+    /**
+     * 全院可用库存按批号再按库位聚合为包装数量。
+     *
+     * @param inventories  可用库存简表（拆零账面）
+     * @param packageRatio 包装→拆零倍数；可空
+     * @return 批号 →（库位 → 包装数量）；无库位的库存行不入图（由调用方回落 loc 空）
+     */
+    private Map<String, Map<Long, BigDecimal>> groupPackageQuantityByLotAndLocation(
+        List<AvailableInventoryModel> inventories,
+        BigDecimal packageRatio
     ) {
         Map<String, Map<Long, BigDecimal>> result = new LinkedHashMap<>();
         // 无库存列表：调用方按批号回落 loc 空
@@ -135,11 +188,13 @@ public class PriceAdjustmentLogisticsDetailLocationExpandSupport {
             if (locationId == null) {
                 continue;
             }
-            BigDecimal qty = inventory.getQuantity();
+            BigDecimal splitQty = inventory.getQuantity();
             // 数量空：不参与聚合
-            if (qty == null) {
+            if (splitQty == null) {
                 continue;
             }
+            BigDecimal packageQty =
+                PriceAdjustmentPackageQuantitySupport.toPackageQuantity(splitQty, packageRatio);
             Map<Long, BigDecimal> byLocation = result.get(lot);
             // 该批号首次出现：新建库位桶
             if (byLocation == null) {
@@ -147,11 +202,11 @@ public class PriceAdjustmentLogisticsDetailLocationExpandSupport {
                 result.put(lot, byLocation);
             }
             BigDecimal current = byLocation.get(locationId);
-            // 同库同批累加（多库存行合并）
+            // 同库同批累加（多库存行合并；已按包装量）
             if (current == null) {
-                byLocation.put(locationId, qty);
+                byLocation.put(locationId, packageQty);
             } else {
-                byLocation.put(locationId, current.add(qty));
+                byLocation.put(locationId, current.add(packageQty));
             }
         }
         return result;

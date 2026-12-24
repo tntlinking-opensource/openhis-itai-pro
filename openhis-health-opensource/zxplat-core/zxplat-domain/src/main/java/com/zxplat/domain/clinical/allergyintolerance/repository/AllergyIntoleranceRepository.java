@@ -6,14 +6,18 @@ package com.zxplat.domain.clinical.allergyintolerance.repository;
 
 import com.zxplat.domain.clinical.allergyintolerance.entity.AllergyIntolerance;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 
 import java.util.List;
 import java.util.Optional;
 
 /**
  * 过敏与不耐受仓储。
+ *
+ * <p>扩展 {@link JpaSpecificationExecutor} 供皮试记录报表等 Criteria 分页。</p>
  */
-public interface AllergyIntoleranceRepository extends JpaRepository<AllergyIntolerance, Long> {
+public interface AllergyIntoleranceRepository
+    extends JpaRepository<AllergyIntolerance, Long>, JpaSpecificationExecutor<AllergyIntolerance> {
     /**
      * 按主键查询。
      * @param id 条件

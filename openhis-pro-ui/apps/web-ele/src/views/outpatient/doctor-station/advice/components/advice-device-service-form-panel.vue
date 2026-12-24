@@ -359,7 +359,8 @@ function patchEncounterDiagnosisIds(value: unknown) {
       </div>
     </div>
 
-    <div v-if="editorKind === 'DEVICE'" class="drug-form-row simple-row device-qty-form">
+    <!-- 耗材：费用性质 + 数量 同一行 -->
+    <div v-if="editorKind === 'DEVICE'" class="drug-form-row device-qty-form">
       <div class="field-item fee-nature-field">
         <span class="meta-label">费用性质</span>
         <ElSelect
@@ -494,14 +495,14 @@ function patchEncounterDiagnosisIds(value: unknown) {
   box-sizing: border-box;
 }
 
-/* 耗材：费用性质 + 数量行；上方信息区保持默认样式 */
+/* 耗材：费用性质 + 数量同一行（不再竖排） */
 .device-qty-form {
-  max-width: 460px;
-  width: fit-content;
   display: flex;
-  flex-wrap: wrap;
-  align-items: end;
-  gap: 8px 12px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px 16px;
+  width: fit-content;
+  max-width: 100%;
 }
 
 .fee-nature-field :deep(.el-select) {
@@ -526,7 +527,7 @@ function patchEncounterDiagnosisIds(value: unknown) {
   display: flex;
   align-items: center;
   gap: 12px;
-  border-bottom: 1px dashed #dbeafe;
+  border-bottom: 1px dashed #b0b5bf;
   padding-bottom: 8px;
   width: 100%;
   min-width: 0;
@@ -617,10 +618,6 @@ function patchEncounterDiagnosisIds(value: unknown) {
 .simple-row {
   grid-template-columns: minmax(120px, auto) minmax(120px, auto) minmax(240px, 1fr);
   gap: 10px 14px;
-}
-
-.device-qty-form.simple-row {
-  grid-template-columns: 1fr;
 }
 
 .field-item {

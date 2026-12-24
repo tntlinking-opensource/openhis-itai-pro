@@ -160,6 +160,9 @@ public class DoctorStationRefundApplicationAppService {
         Long encounterId = request.getEncounterId();
         // Pre：就诊必须存在，否则前端无法继续退费申请（EX-DRA-101）。
         this.encounterQueryService.mustGetEncounter(encounterId);
+        // Cmd：清理申请侧误再生 PLANNED 叶，避免 filter 挡住源 SETTLED（撤销后再开「项目消失」）。
+        this.cleanupOrphanPreservedRegenerationArtifacts(
+            encounterId, this.currentPractitionerResolver.findOperatorIdOrNull());
         // Pre：列出就诊下全部支付流水，再在内存筛选成功与部分退语义（BR-DRA-001）。
         List<PaymentReconciliationQueryModel> payments = this.paymentReconciliationQueryService.findPaymentsByEncounter(encounterId);
         List<PaymentReconciliationQueryModel> eligiblePayments = new ArrayList<>();
@@ -436,10 +439,12 @@ public class DoctorStationRefundApplicationAppService {
                 }
             }
         }
+        // Gate：同支付仍有退款中行时禁止再申请，须先整单撤销（BR-DRA-028 / EX-DRA-306）。
+        this.assertNoActiveRefundingOnPayment(encounterId, request);
         // Gate：同一原支付须一次申请退清，禁止分次申请（BR-DRA-022）。
         this.assertNoSplitRefundOnPayment(encounterId, request);
-        // Gate：产品不支持半退保留；未拟退行不得随单提交，否则会误再生 PLANNED 并挡住原 SETTLED 再申请。
-        this.assertNoPreservedRefundLines(request);
+        // Gate：校验数量半退拟退量；半退保留源不在申请侧再生（改执行侧，防待签发脏单）。
+        this.assertRefundQuantityBounds(request, chargeById);
         List<Long> refundingIds = new ArrayList<>();
         for (RefundApplicationLineItemDto line : request.getLines()) {
             // Pre：构造拟退集合 R：仅本单退费为 true 的行进入第二段编排（BR-DRA-010）。
@@ -448,9 +453,9 @@ public class DoctorStationRefundApplicationAppService {
             }
         }
         int refundingCount = refundingIds.size();
-        // Pre：若不存在拟退行，则无需二次装载与药耗诊写库，仅返回成功语义。
+        // Pre：若不存在拟退行，则无需二次装载与药耗诊写库，仅返回成功语义（可含仅保留源摘要）。
         List<OutpatientRefundApplicationPaymentSummaryDto> paymentSummaries =
-            this.buildPaymentSummariesForSubmitResponse(encounterId, request, refundingIds);
+            this.buildPaymentSummariesForSubmitResponse(encounterId, request, refundingIds, chargeById);
         if (refundingIds.isEmpty()) {
             log.info("submitOutpatientRefundApplication encounterId={} operatorId={} refundingCount=0", encounterId, operatorId);
             return this.doctorStationRefundApplicationMapper.toSubmitOutpatientRefundApplicationResponse(true, 0, paymentSummaries);
@@ -515,11 +520,19 @@ public class DoctorStationRefundApplicationAppService {
             // Pre：诊疗写库前强校验服务申请可读（BR-DRA-007）。
             this.serviceRequestQueryService.mustGetServiceRequest(serviceRequestId);
         }
+        // Pre：收费行 → 提交行索引，供数量半退拟退量下传药/耗/诊命令。
+        Map<Long, RefundApplicationLineItemDto> lineByChargeId = new HashMap<>();
+        for (RefundApplicationLineItemDto line : request.getLines()) {
+            lineByChargeId.put(line.getChargeItemId(), line);
+        }
         Set<Long> processedOriginDispenseIds = new HashSet<>();
         for (ChargeItem medCharge : medCharges) {
             // Cmd：逐条执行药品退费互斥分支（BR-DRA-005）；域层对同一原药嘱幂等复用负向单（BR-MRQ-013）。
             MedicationDispense dispense = this.pickMedicationDispenseForChargeItem(medCharge, medDispenseByReq);
-            this.executeMedicationRefundBranch(medCharge, dispense, operatorId, processedOriginDispenseIds);
+            BigDecimal medRefundQty =
+                this.resolveLineRefundQuantity(lineByChargeId.get(medCharge.getId()), medCharge);
+            this.executeMedicationRefundBranch(
+                medCharge, dispense, operatorId, processedOriginDispenseIds, medRefundQty);
         }
         Set<Long> processedDeviceRequestIds = new HashSet<>();
         for (ChargeItem devCharge : devCharges) {
@@ -528,7 +541,9 @@ public class DoctorStationRefundApplicationAppService {
             if (deviceRequestId != null && !processedDeviceRequestIds.add(deviceRequestId)) {
                 continue;
             }
-            this.executeDeviceRefundBranch(devCharge, operatorId);
+            BigDecimal deviceRefundQty =
+                this.resolveLineRefundQuantity(lineByChargeId.get(devCharge.getId()), devCharge);
+            this.executeDeviceRefundBranch(devCharge, operatorId, deviceRefundQty);
         }
         Set<Long> processedServiceRequestIds = new HashSet<>();
         for (ChargeItem svcCharge : svcCharges) {
@@ -536,11 +551,17 @@ public class DoctorStationRefundApplicationAppService {
             if (svcCharge.getServiceId() != null && !processedServiceRequestIds.add(svcCharge.getServiceId())) {
                 continue;
             }
-            this.executeServiceRefundBranch(svcCharge, operatorId);
+            BigDecimal serviceRefundQty =
+                this.resolveLineRefundQuantity(lineByChargeId.get(svcCharge.getId()), svcCharge);
+            this.executeServiceRefundBranch(svcCharge, operatorId, serviceRefundQty);
         }
-        // Cmd：拟退行统一进入退款中过程态并发布申请事件（BR-DRA-008）。
+        // Pre：数量半退行收集申请拟退量，写入收费行供执行/展示推保留量（与退药量脱钩）。
+        Map<Long, BigDecimal> requestedRefundQuantityByChargeId =
+            this.collectRequestedRefundQuantityByChargeId(refundingIds, lineByChargeId, chargeById);
+        // Cmd：拟退行统一进入退款中过程态并发布申请事件（BR-DRA-008）；数量半退同步落 requested_refund_quantity。
         this.chargeItemDomainService.requestOutpatientBillRefund(
-            this.doctorStationRefundApplicationMapper.toBatchChargeItemIdsCommand(refundingIds, operatorId)
+            this.doctorStationRefundApplicationMapper.toBatchChargeItemIdsCommand(
+                refundingIds, operatorId, requestedRefundQuantityByChargeId)
         );
         // NFR：日志不落患者隐私，仅记录就诊、操作人与拟退规模（AS-SDD §6.4）。
         log.info("submitOutpatientRefundApplication encounterId={} operatorId={} refundingCount={}", encounterId, operatorId, refundingCount);
@@ -550,18 +571,25 @@ public class DoctorStationRefundApplicationAppService {
     }
 
     /**
-     * IF-DRA-03：按支付主单组装执行侧衔接摘要（半退保留再生行主键供收费窗 pre+settle）。
+     * IF-DRA-03：按支付主单组装执行侧衔接摘要。
+     *
+     * <p>{@code preservedNewChargeItemIds} 申请阶段为保留**源**主键（执行侧再生后再换成新 PLANNED）。</p>
      *
      * @param encounterId   就诊标识
      * @param request       提交体
      * @param refundingIds  拟退收费明细主键
+     * @param chargeById    已装载收费行（数量半退判定用）
      * @return 按支付分组摘要列表
      */
     private List<OutpatientRefundApplicationPaymentSummaryDto> buildPaymentSummariesForSubmitResponse(
         Long encounterId,
         SubmitOutpatientRefundApplicationRequest request,
-        List<Long> refundingIds
+        List<Long> refundingIds,
+        Map<Long, ChargeItem> chargeById
     ) {
+        if (encounterId == null) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "就诊标识不能为空");
+        }
         Map<Long, LinkedHashSet<Long>> refundingByPayment = new LinkedHashMap<>();
         Map<Long, LinkedHashSet<Long>> preservedSourceByPayment = new LinkedHashMap<>();
         for (RefundApplicationLineItemDto line : request.getLines()) {
@@ -571,17 +599,18 @@ public class DoctorStationRefundApplicationAppService {
             if (Boolean.TRUE.equals(line.getRefundForCurrentBill())) {
                 LinkedHashSet<Long> bucket = refundingByPayment.computeIfAbsent(line.getPaymentId(), k -> new LinkedHashSet<>());
                 bucket.add(line.getChargeItemId());
+                // 数量半退：源行亦为执行侧保留再生源。
+                if (this.isQuantityHalfRefundLine(line, chargeById.get(line.getChargeItemId()))) {
+                    LinkedHashSet<Long> preservedBucket =
+                        preservedSourceByPayment.computeIfAbsent(line.getPaymentId(), k -> new LinkedHashSet<>());
+                    preservedBucket.add(line.getChargeItemId());
+                }
             } else {
+                // 项目半退：整行保留源主键交给执行侧再生。
                 LinkedHashSet<Long> bucket = preservedSourceByPayment.computeIfAbsent(line.getPaymentId(), k -> new LinkedHashSet<>());
                 bucket.add(line.getChargeItemId());
             }
         }
-        LinkedHashSet<Long> allPreservedSources = new LinkedHashSet<>();
-        for (LinkedHashSet<Long> sources : preservedSourceByPayment.values()) {
-            allPreservedSources.addAll(sources);
-        }
-        Map<Long, Long> sourceToNewPlanned =
-            this.chargeItemQueryService.mapPreservedNewChargeItemIdBySourceId(encounterId, allPreservedSources);
         LinkedHashSet<Long> paymentIds = new LinkedHashSet<>();
         paymentIds.addAll(refundingByPayment.keySet());
         paymentIds.addAll(preservedSourceByPayment.keySet());
@@ -596,18 +625,13 @@ public class DoctorStationRefundApplicationAppService {
                 summary.setRefundingChargeItemIds(new ArrayList<>(refundingOnPayment));
             }
             LinkedHashSet<Long> preservedSources = preservedSourceByPayment.get(paymentId);
-            List<Long> preservedNewIds = new ArrayList<>();
+            List<Long> preservedSourceIds = new ArrayList<>();
             if (preservedSources != null) {
-                for (Long sourceId : preservedSources) {
-                    Long newId = sourceToNewPlanned.get(sourceId);
-                    if (newId != null) {
-                        preservedNewIds.add(newId);
-                    }
-                }
+                preservedSourceIds.addAll(preservedSources);
             }
-            summary.setPreservedNewChargeItemIds(preservedNewIds);
+            summary.setPreservedNewChargeItemIds(preservedSourceIds);
             boolean hasRefunding = refundingOnPayment != null && !refundingOnPayment.isEmpty();
-            boolean hasPreserved = !preservedNewIds.isEmpty();
+            boolean hasPreserved = !preservedSourceIds.isEmpty();
             boolean halfRefund = hasRefunding && hasPreserved;
             summary.setHalfRefundOnPayment(halfRefund);
             summaries.add(summary);
@@ -639,6 +663,53 @@ public class DoctorStationRefundApplicationAppService {
             }
         }
         return null;
+    }
+
+    /**
+     * IF-DRA-03 Gate：同一原支付若已有未完成退费申请（快照内存在 {@code REFUNDING}），禁止再次申请。
+     *
+     * <p>半退申请后拟退行进退款中、保留行仍为已结算；全退+重开模型下同支付只允许一笔在途申请，
+     * 改意图须先 {@code cancelOutpatientRefundApplication} 再重新提交（BR-DRA-028 / EX-DRA-306）。</p>
+     *
+     * @param encounterId 就诊主键
+     * @param request     提交体
+     * @throws BusinessException 同支付存在退款中行时抛出 EX-DRA-306
+     */
+    private void assertNoActiveRefundingOnPayment(
+        Long encounterId,
+        SubmitOutpatientRefundApplicationRequest request
+    ) {
+        LinkedHashSet<Long> paymentIds = new LinkedHashSet<>();
+        // Pre：收集本次涉及的原支付，按支付粒度查在途退费。
+        for (RefundApplicationLineItemDto line : request.getLines()) {
+            if (line.getPaymentId() != null) {
+                paymentIds.add(line.getPaymentId());
+            }
+        }
+        for (Long paymentId : paymentIds) {
+            List<ChargeItemIdsCollectionQueryModel> collections =
+                this.paymentReconciliationQueryService.getChargeItemIdsByPayments(Collections.singletonList(paymentId));
+            // Gate：支付下无挂载收费行则跳过本支付（挂载关系已在前置校验）。
+            if (collections.isEmpty() || collections.get(0).getChargeItemIds() == null) {
+                continue;
+            }
+            ChargeItemQueryCommand snapshotLoad = new ChargeItemQueryCommand();
+            snapshotLoad.setIds(collections.get(0).getChargeItemIds());
+            List<ChargeItem> snapshotRows = this.chargeItemQueryService.loadChargeItemsByIds(snapshotLoad);
+            for (ChargeItem row : snapshotRows) {
+                // Gate：跨就诊脏挂载忽略；仅本就诊退款中行构成「在途申请」。
+                if (row == null || !encounterId.equals(row.getEncounterId())) {
+                    continue;
+                }
+                if (ChargeItemStatus.REFUNDING.getCode().equals(row.getStatusEnum())) {
+                    throw new BusinessException(
+                        ErrorCodeConstants.CHARGE_ITEM_RULE_CONFLICT,
+                        DoctorStationRefundApplicationConstants.MESSAGE_CODE_ACTIVE_REFUND_MUST_CANCEL_FIRST
+                            + ": 该支付单已有未完成的退费申请，请先撤销后再重新申请"
+                    );
+                }
+            }
+        }
     }
 
     /**
@@ -687,30 +758,118 @@ public class DoctorStationRefundApplicationAppService {
     }
 
     /**
-     * IF-DRA-03 Gate：产品不支持半退保留；提交体中不得出现 {@code refundForCurrentBill=false}。
+     * IF-DRA-03 Gate：数量半退拟退量须为正且不超过源收费行数量；保留行不得带拟退量。
      *
-     * <p>历史缺陷：前端把未勾选支付单行以保留标记整表提交，后端会再生 PLANNED 并按 BR-REF-020
-     * 挡住原 SETTLED，导致后续无法再申请退费。</p>
-     *
-     * @param request 提交体
-     * @throws BusinessException 存在保留行时抛出 EX-DRA-304
+     * @param request    提交体
+     * @param chargeById 已装载收费行
      */
-    private void assertNoPreservedRefundLines(SubmitOutpatientRefundApplicationRequest request) {
+    private void assertRefundQuantityBounds(
+        SubmitOutpatientRefundApplicationRequest request,
+        Map<Long, ChargeItem> chargeById
+    ) {
         for (RefundApplicationLineItemDto line : request.getLines()) {
+            BigDecimal refundQuantity = line.getRefundQuantity();
+            if (refundQuantity == null) {
+                continue;
+            }
             if (!Boolean.TRUE.equals(line.getRefundForCurrentBill())) {
                 throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
+                    "保留行不可填写拟退数量"
+                );
+            }
+            if (refundQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_ITEM_INVALID_ARGUMENT,
+                    "拟退数量必须大于 0"
+                );
+            }
+            ChargeItem src = chargeById.get(line.getChargeItemId());
+            if (src == null) {
+                continue;
+            }
+            BigDecimal sourceQty = src.getQuantityValue();
+            if (sourceQty != null && refundQuantity.compareTo(sourceQty) > 0) {
+                throw new BusinessException(
                     ErrorCodeConstants.CHARGE_ITEM_RULE_CONFLICT,
-                    DoctorStationRefundApplicationConstants.MESSAGE_CODE_HALF_REFUND_NOT_SUPPORTED
-                        + ": 不支持半退保留，请仅提交拟退支付单且整单退费");
+                    "拟退数量不得超过源收费行数量"
+                );
             }
         }
     }
 
     /**
-     * 半退保留链：克隆上游并落库新收费行（IF-DRA-03 步骤 6～7）。
+     * 是否为数量半退行：拟退且拟退量严格小于源收费行数量。
      *
-     * <p>产品当前不支持半退；{@link #assertNoPreservedRefundLines} 已拒绝保留行，本方法保留供历史对照，
-     * 正常提交路径不再调用。</p>
+     * @param line 提交行
+     * @param src  源收费行；空则否
+     * @return true=须按保留量在执行侧再生
+     */
+    private boolean isQuantityHalfRefundLine(RefundApplicationLineItemDto line, ChargeItem src) {
+        if (line == null || src == null) {
+            return false;
+        }
+        // 非本单拟退行：保留意图，不算数量半退拟退分支。
+        if (!Boolean.TRUE.equals(line.getRefundForCurrentBill())) {
+            return false;
+        }
+        return this.isQuantityHalfRefundChargeLine(src, line.getRefundQuantity());
+    }
+
+    /**
+     * 收集拟退行中的数量半退申请拟退量，供 {@code requestOutpatientBillRefund} 落库。
+     *
+     * <p>仅拟退量严格小于源量的行写入 Map；整行拟退省略，领域侧清空残留字段。</p>
+     *
+     * @param refundingIds  拟退收费明细主键
+     * @param lineByChargeId 提交行索引
+     * @param chargeById     源收费行索引
+     * @return 收费行主键 → 申请拟退量；无数量半退时为空 Map
+     */
+    private Map<Long, BigDecimal> collectRequestedRefundQuantityByChargeId(
+        List<Long> refundingIds,
+        Map<Long, RefundApplicationLineItemDto> lineByChargeId,
+        Map<Long, ChargeItem> chargeById
+    ) {
+        Map<Long, BigDecimal> result = new LinkedHashMap<>();
+        if (refundingIds == null || refundingIds.isEmpty()) {
+            return result;
+        }
+        for (Long chargeItemId : refundingIds) {
+            if (chargeItemId == null) {
+                continue;
+            }
+            RefundApplicationLineItemDto line = lineByChargeId.get(chargeItemId);
+            ChargeItem src = chargeById.get(chargeItemId);
+            // Gate：非数量半退行不落拟退量字段。
+            if (!this.isQuantityHalfRefundLine(line, src)) {
+                continue;
+            }
+            // 数量半退拟退量已由 assertRefundQuantityBounds 校验为正且 ≤ 源量。
+            result.put(chargeItemId, line.getRefundQuantity());
+        }
+        return result;
+    }
+
+    /**
+     * 解析行级拟退数量：空则回落源收费行数量（整行退）。
+     *
+     * @param line 提交行；可空
+     * @param src  源收费行
+     * @return 拟退正数；源量与拟退量皆空时返回 null
+     */
+    private BigDecimal resolveLineRefundQuantity(RefundApplicationLineItemDto line, ChargeItem src) {
+        if (line != null && line.getRefundQuantity() != null) {
+            return line.getRefundQuantity();
+        }
+        if (src == null) {
+            return null;
+        }
+        return src.getQuantityValue();
+    }
+
+    /**
+     * 半退保留链再生（历史对照；申请侧不再调用，改执行侧 OutpatientHalfRefundPreservedLineRegenerator）。
      *
      * @param operatorId 操作人主键
      * @param request    提交体
@@ -948,31 +1107,37 @@ public class DoctorStationRefundApplicationAppService {
     }
 
     /**
-     * 药品拟退互斥分支（IF-DRA-03 步骤 12～15）。
+     * 药品拟退互斥分支（IF-DRA-03 步骤 12～15 / **BR-DRA-005**）。
      * <p>
-     * 同一原药嘱可被本批多条收费行共锚（{@code BR-CHG-001}）；负向单由域层幂等复用，
-     * 待退发放按原发放主键在本批内去重，避免重复落 PENDING_REFUND。
+     * 数量半退与项目整退同口径：申请侧对<strong>原发放事实整单撤销</strong>（已发→退药；未发→作废），
+     * <strong>是否建退药单只看出没发药</strong>，与 UI 拟退量无关；保留量仅交执行侧重开新单。
+     * 同一原药嘱本批多收费行共锚时负向单幂等复用，待退发放按原发放主键去重。
      * </p>
      *
      * @param chargeItem                 拟退收费行
      * @param dispense                   可能为空的发放事实
      * @param operatorId                 操作人主键
      * @param processedOriginDispenseIds 本批已编排过待退/作废的原发放主键
+     * @param refundQuantity             UI 拟退量（仅用于判定数量半退、禁止申请侧重开原单）；退药量不取此值
      */
     private void executeMedicationRefundBranch(
         ChargeItem chargeItem,
         MedicationDispense dispense,
         Long operatorId,
-        Set<Long> processedOriginDispenseIds
+        Set<Long> processedOriginDispenseIds,
+        BigDecimal refundQuantity
     ) {
         boolean wrote = false;
+        // Pre：数量半退=原单全退+执行侧重开保留量；申请侧退药/作废一律按原发放整行，不按拟退量拆。
+        boolean quantityHalfRefund = this.isQuantityHalfRefundChargeLine(chargeItem, refundQuantity);
         if (dispense != null && this.isMedicationDispenseCompletedOrPartCompleted(dispense)) {
-            // Cmd：已发/部分发路径（IF-DRA-03 步骤 12）：退药申请单 + 待退药发放。
-            this.createRefundMedicationOrderAndPendingDispense(chargeItem, dispense, operatorId, processedOriginDispenseIds);
+            // Cmd：已发/部分发 → 建退药单+待退发放（整行原发放量；与半退拟退量无关）。
+            this.createRefundMedicationOrderAndPendingDispense(
+                chargeItem, dispense, operatorId, processedOriginDispenseIds, null);
             wrote = true;
         }
         if (!wrote && dispense != null && this.isMedicationDispenseCancellableQuietly(dispense)) {
-            // Cmd：未发可作废路径：作废原发放单（分支 13）；同批同一发放只作废一次。
+            // Cmd：未发 → 只作废原发放，不建退药单（与是否数量半退无关）。
             if (processedOriginDispenseIds.add(dispense.getId())) {
                 this.medicationDispenseDomainService.cancelMedicationDispense(
                     this.doctorStationRefundApplicationMapper.toCancelMedicationDispenseCommand(
@@ -981,30 +1146,39 @@ public class DoctorStationRefundApplicationAppService {
                         operatorId
                     )
                 );
+                wrote = true;
+            } else {
+                // 同批已作废过该原发放：幂等视为已落地。
+                wrote = true;
             }
-            wrote = true;
         }
         if (!wrote) {
-            // Cmd：医嘱重开路径（分支 14）；同批共锚同一药嘱时仅尝试一次。
-            Long medicationRequestId = this.resolveMedicationRequestId(chargeItem);
-            try {
-                this.medicationRequestDomainService.reopenMedicationOrder(
-                    this.doctorStationRefundApplicationMapper.toReopenMedicationOrderCommand(medicationRequestId, operatorId)
-                );
-                wrote = true;
-            } catch (BusinessException ex) {
-                log.debug(
-                    "reopenMedicationOrder skipped medReqId={} chargeItemId={}",
-                    medicationRequestId,
-                    chargeItem.getId(),
-                    ex
-                );
+            // Cmd：无发放可挂时尝试重开药嘱；数量半退保留量改执行侧重开，申请侧禁止 reopen 原单。
+            if (quantityHalfRefund) {
                 wrote = false;
+            } else {
+                Long medicationRequestId = this.resolveMedicationRequestId(chargeItem);
+                try {
+                    this.medicationRequestDomainService.reopenMedicationOrder(
+                        this.doctorStationRefundApplicationMapper.toReopenMedicationOrderCommand(
+                            medicationRequestId, operatorId)
+                    );
+                    wrote = true;
+                } catch (BusinessException ex) {
+                    log.debug(
+                        "reopenMedicationOrder skipped medReqId={} chargeItemId={}",
+                        medicationRequestId,
+                        chargeItem.getId(),
+                        ex
+                    );
+                    wrote = false;
+                }
             }
         }
-        if (!wrote && dispense != null) {
-            // Cmd：待退药窗口（IF-DRA-03 步骤 15）：先建退药申请再建待退发放。
-            this.createRefundMedicationOrderAndPendingDispense(chargeItem, dispense, operatorId, processedOriginDispenseIds);
+        if (!wrote && dispense != null && this.isMedicationDispenseCompletedOrPartCompleted(dispense)) {
+            // Cmd：已发兜底再走退药窗口（仍按原发放整行，不按拟退量）。
+            this.createRefundMedicationOrderAndPendingDispense(
+                chargeItem, dispense, operatorId, processedOriginDispenseIds, null);
             wrote = true;
         }
         if (!wrote) {
@@ -1014,22 +1188,41 @@ public class DoctorStationRefundApplicationAppService {
     }
 
     /**
+     * 判断本行是否数量半退（拟退量严格小于源收费数量）。
+     *
+     * @param chargeItem     拟退收费行
+     * @param refundQuantity UI 拟退量；空=整行拟退
+     * @return 是否数量半退
+     */
+    private boolean isQuantityHalfRefundChargeLine(ChargeItem chargeItem, BigDecimal refundQuantity) {
+        // Gate：未声明拟退量=整行拟退，不是数量半退。
+        if (refundQuantity == null || chargeItem == null || chargeItem.getQuantityValue() == null) {
+            return false;
+        }
+        // 拟退量严格小于源量才是数量半退（保留量交执行侧重开）。
+        return refundQuantity.compareTo(chargeItem.getQuantityValue()) < 0;
+    }
+
+    /**
      * 创建退药申请单并基于原发放单生成待退药发放行（AS-OP-PHA-002 队列入口）。
      * <p>
      * 负向药嘱 {@code originRequestId} 须为药品申请主键（经 {@link #resolveMedicationRequestId}），
      * 不得直接传发放主键；本批同一原发放只建一条 PENDING_REFUND。
+     * {@code refundQuantity} 空=按原发放/原申请整行取反（数量半退申请侧亦整行撤销原单）。
      * </p>
      *
      * @param chargeItem                 拟退收费行
      * @param dispense                   原发放事实
      * @param operatorId                 操作人主键
      * @param processedOriginDispenseIds 本批已建待退发放的原发放主键
+     * @param refundQuantity             退药数量；空=整行原发放
      */
     private void createRefundMedicationOrderAndPendingDispense(
         ChargeItem chargeItem,
         MedicationDispense dispense,
         Long operatorId,
-        Set<Long> processedOriginDispenseIds
+        Set<Long> processedOriginDispenseIds,
+        BigDecimal refundQuantity
     ) {
         Long medicationRequestId = this.resolveMedicationRequestId(chargeItem);
         if (medicationRequestId == null) {
@@ -1041,7 +1234,8 @@ public class DoctorStationRefundApplicationAppService {
         Long refundRequestId = this.medicationRequestDomainService.createRefundMedicationOrder(
             this.doctorStationRefundApplicationMapper.toCreateRefundMedicationOrderCommand(
                 medicationRequestId,
-                operatorId
+                operatorId,
+                refundQuantity
             )
         );
         // 同批多收费行命中同一原发放时，待退发放只落一次。
@@ -1050,7 +1244,7 @@ public class DoctorStationRefundApplicationAppService {
         }
         this.medicationDispenseDomainService.createPendingRefundDispense(
             this.doctorStationRefundApplicationMapper.toCreatePendingRefundDispenseCommand(
-                dispense, refundRequestId, operatorId
+                dispense, refundRequestId, operatorId, refundQuantity
             )
         );
     }
@@ -1093,12 +1287,14 @@ public class DoctorStationRefundApplicationAppService {
      * 耗材拟退分支（IF-DRA-03 步骤 16～17 / **BR-DRA-006**）。
      *
      * <p>申请主键与发放查询一律经 {@link #resolveDeviceRequestId}，禁止把发放锚点 {@code serviceId}
-     * 误当请求主键；未发路径须<strong>作废该请求下全部</strong>可作废发放行，避免 FIFO 多段残留「待发放」。</p>
+     * 误当请求主键；未发路径须<strong>作废该请求下全部</strong>可作废发放行，避免 FIFO 多段残留「待发放」。
+     * 数量半退与项目整退同口径：申请侧对原发放<strong>整单</strong>撤销；是否建待退耗只看出没发，与 UI 拟退量无关。</p>
      *
-     * @param chargeItem 拟退收费行
-     * @param operatorId 操作人主键
+     * @param chargeItem     拟退收费行
+     * @param operatorId     操作人主键
+     * @param refundQuantity UI 拟退量（保留量交执行侧）；退耗临床量不取此值，按原单整行
      */
-    private void executeDeviceRefundBranch(ChargeItem chargeItem, Long operatorId) {
+    private void executeDeviceRefundBranch(ChargeItem chargeItem, Long operatorId, BigDecimal refundQuantity) {
         // Pre：解析耗材申请主键（兼容 service 锚发放 / dispense_* 三锚点）
         Long deviceRequestId = this.resolveDeviceRequestId(chargeItem);
         // Gate：无法锚定耗材申请则拒绝，避免负向单挂错根或漏作废发放
@@ -1108,10 +1304,10 @@ public class DoctorStationRefundApplicationAppService {
                 "拟退耗材收费明细无法解析耗材申请锚点"
             );
         }
-        // Cmd：先创建退耗材负向请求（写库点 3a）；幂等复用未完结负向单
+        // Cmd：先创建退耗材负向请求（整行原单；幂等复用未完结负向单）——与 UI 半退拟退量脱钩。
         Long refundRequestId = this.deviceRequestDomainService.createDeviceOrderRefund(
             this.doctorStationRefundApplicationMapper.toCreateDeviceOrderRefundCommand(
-                deviceRequestId, chargeItem, operatorId)
+                deviceRequestId, chargeItem, operatorId, null)
         );
         // Pre：按申请主键装载全部发放行（禁止用 charge.serviceId 当 requestId）
         List<DeviceDispenseListModel> models =
@@ -1122,10 +1318,13 @@ public class DoctorStationRefundApplicationAppService {
             return;
         }
         DeviceDispenseListModel latestExecuted = this.pickLatestExecutedDeviceDispense(models);
-        // 分支：仍存在已发/部分发 → 待退实物路径（写库点 3b 分支 A）；IF-DRA-02 本应拦下，此处保底
+        // 分支：已发/部分发 → 待退实物（按原发放整行量，不按 UI 拟退量）
         if (latestExecuted != null) {
-            BigDecimal refundQty = chargeItem.getQuantityValue();
-            // 分支：收费行数量空时按 0，由领域校验
+            BigDecimal refundQty = latestExecuted.getQuantity();
+            if (refundQty == null) {
+                refundQty = chargeItem.getQuantityValue();
+            }
+            // 分支：仍空时按 0，由领域校验
             if (refundQty == null) {
                 refundQty = BigDecimal.ZERO;
             }
@@ -1244,20 +1443,33 @@ public class DoctorStationRefundApplicationAppService {
     }
 
     /**
-     * 诊疗拟退分支（IF-DRA-03 步骤 18）：已完成建负向 ServiceRequest；未完成 stop 原单。
+     * 诊疗拟退分支（IF-DRA-03 步骤 18 / BR-DRA-007）：已完成建负向 ServiceRequest；未完成则停止原单。
      *
-     * @param chargeItem 拟退收费行
-     * @param operatorId 操作人主键
+     * <p>「停嘱」仅指<strong>长期医嘱</strong>停止；门诊退费未完成路径为「停止」原单（同调 {@code stopServiceRequest}）。
+     * 源单非 {@code VERIFIED}/{@code COMPLETED} 时先抛 EX-DRA-305，避免冒出「仅已校对允许停嘱」。</p>
+     *
+     * @param chargeItem     拟退收费行
+     * @param operatorId     操作人主键
+     * @param refundQuantity 拟退数量；空=整行
      */
-    private void executeServiceRefundBranch(ChargeItem chargeItem, Long operatorId) {
+    private void executeServiceRefundBranch(ChargeItem chargeItem, Long operatorId, BigDecimal refundQuantity) {
         ServiceRequestQueryModel sr = this.serviceRequestQueryService.mustGetServiceRequest(chargeItem.getServiceId());
         // Cmd：已完成诊疗走负向复制行（CANCELLED 待退）；未完成走停止原单（BR-DRA-007）。
         if (RequestStatus.COMPLETED.getCode().equals(sr.getStatusEnum())) {
             this.serviceRequestDomainService.createServiceOrderRefund(
-                this.doctorStationRefundApplicationMapper.toCreateServiceOrderRefundCommand(chargeItem, operatorId)
+                this.doctorStationRefundApplicationMapper.toCreateServiceOrderRefundCommand(
+                    chargeItem, operatorId, refundQuantity)
             );
             return;
         }
+        // Gate：结算后正常应为 COMPLETED；仍为 ACTIVE 等不可停止态时，用门诊口径提示（EX-DRA-305）。
+        if (!RequestStatus.VERIFIED.getCode().equals(sr.getStatusEnum())) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                DoctorStationRefundApplicationConstants.MSG_SERVICE_REQUEST_NOT_REFUNDABLE
+            );
+        }
+        // Cmd：已校对未完成态允许停止原单（与域 assertStoppable 对齐；此处称停止，不称停嘱）。
         this.serviceRequestDomainService.stopServiceRequest(
             this.doctorStationRefundApplicationMapper.toStopServiceRequestCommand(sr.getId(), operatorId)
         );
@@ -1511,11 +1723,63 @@ public class DoctorStationRefundApplicationAppService {
         this.chargeItemDomainService.cancelOutpatientBillRefund(
             this.doctorStationRefundApplicationMapper.toBatchChargeItemIdsCommand(chargeItemIds, operatorId)
         );
+        // Cmd：撤销后源回 SETTLED，作废残留误再生叶及其上游克隆，恢复可退列表。
+        this.cleanupOrphanPreservedRegenerationArtifacts(encounterId, operatorId);
         // Asm：封装撤销成功响应。
         CancelOutpatientRefundApplicationResponse response = new CancelOutpatientRefundApplicationResponse();
         response.setSuccess(true);
         response.setSettledChargeItemCount(chargeItemIds.size());
         return response;
+    }
+
+    /**
+     * 清理申请侧误再生半退保留叶（源仍 SETTLED/REFUNDING 的 PLANNED）及上游克隆请求。
+     *
+     * @param encounterId 就诊主键
+     * @param operatorId  操作人；空则仅软删收费叶、不上游克隆
+     */
+    private void cleanupOrphanPreservedRegenerationArtifacts(Long encounterId, Long operatorId) {
+        // Cmd：先软删误再生 PLANNED 叶，恢复源 SETTLED 可读（BR-DRA-020）。
+        List<ChargeItem> voidedLeaves =
+            this.chargeItemDomainService.voidOrphanPreservedRegenerationPlannedLines(encounterId);
+        // Gate：无叶可清，或读路径无操作人时仅清收费叶、不上游克隆。
+        if (voidedLeaves == null || voidedLeaves.isEmpty() || operatorId == null) {
+            return;
+        }
+        LinkedHashSet<Long> medCloneIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> deviceCloneIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> serviceCloneIds = new LinkedHashSet<>();
+        // Pre：按服务表归类误克隆上游主键。
+        for (ChargeItem leaf : voidedLeaves) {
+            if (leaf == null || leaf.getServiceId() == null) {
+                continue;
+            }
+            if (TableNameConstants.MED_MEDICATION_REQUEST.equals(leaf.getServiceTable())) {
+                medCloneIds.add(leaf.getServiceId());
+            } else if (TableNameConstants.WKF_DEVICE_REQUEST.equals(leaf.getServiceTable())) {
+                deviceCloneIds.add(leaf.getServiceId());
+            } else if (TableNameConstants.WKF_SERVICE_REQUEST.equals(leaf.getServiceTable())) {
+                serviceCloneIds.add(leaf.getServiceId());
+            }
+        }
+        // Cmd：软删误克隆上游，避免医生站残留待签发/已完成脏单。
+        if (!medCloneIds.isEmpty()) {
+            // Pre：药嘱克隆可能挂草稿发放，先释占再软删。
+            for (Long medCloneId : medCloneIds) {
+                com.zxplat.domain.medication.medicationdispense.command.ReleaseDispenseReserveCommand releaseCmd =
+                    new com.zxplat.domain.medication.medicationdispense.command.ReleaseDispenseReserveCommand();
+                releaseCmd.setMedReqId(medCloneId);
+                releaseCmd.setOperatorId(operatorId);
+                this.medicationDispenseDomainService.releaseDispenseReserve(releaseCmd);
+            }
+            this.medicationRequestDomainService.voidPreservedChargeRegenerationCloneRequests(medCloneIds, operatorId);
+        }
+        if (!deviceCloneIds.isEmpty()) {
+            this.deviceRequestDomainService.voidPreservedChargeRegenerationCloneRequests(deviceCloneIds, operatorId);
+        }
+        if (!serviceCloneIds.isEmpty()) {
+            this.serviceRequestDomainService.voidPreservedChargeRegenerationCloneRequests(serviceCloneIds, operatorId);
+        }
     }
 
     /**
@@ -1884,7 +2148,7 @@ public class DoctorStationRefundApplicationAppService {
     }
 
     /**
-     * IF-DRA-04 Cmd：还原诊疗侧（软删负向退诊疗单；恢复因申请而停嘱的原单）。
+     * IF-DRA-04 Cmd：还原诊疗侧（软删负向退诊疗单；恢复因申请而停止的原单）。
      *
      * @param rows       拟撤销收费行
      * @param operatorId 操作人
@@ -1915,7 +2179,7 @@ public class DoctorStationRefundApplicationAppService {
         }
         Set<Long> stopResumeIds = new LinkedHashSet<>();
         for (Long originId : originServiceIds) {
-            // Cmd：仅「未完成 stop 原单」路径可恢复；有负向单说明申请时为已完成诊疗，原单应保持完成态。
+            // Cmd：仅「未完成停止原单」路径可恢复；有负向单说明申请时为已完成诊疗，原单应保持完成态。
             if (originsWithNegative.contains(originId)) {
                 continue;
             }

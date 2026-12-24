@@ -33,6 +33,7 @@ import com.zxplat.plugin.einvoice.boss.domain.reconcile.result.ReconcileLocalSta
 import com.zxplat.plugin.einvoice.boss.domain.enums.ReconcileDateMode;
 import com.zxplat.plugin.einvoice.boss.domain.document.entity.EinvBossDocument;
 import com.zxplat.plugin.einvoice.boss.domain.document.repository.EinvBossDocumentRepository;
+import com.zxplat.plugin.einvoice.boss.domain.issue.entity.EinvBossIssueTask;
 import com.zxplat.plugin.einvoice.boss.domain.issue.repository.EinvBossIssueTaskRepository;
 import com.zxplat.plugin.einvoice.boss.domain.issue.loader.EinvoiceIssueSnapshotContextLoader;
 import com.zxplat.framework.core.infrastructure.multitenancy.TenantContext;
@@ -50,6 +51,8 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -392,9 +395,73 @@ public class EinvoiceIssueSnapshotContextLoaderImpl implements EinvoiceIssueSnap
         return practitionerQueryService.mapDisplayNameByEntererIds(List.of(entererId)).get(entererId);
     }
 
-    /** {@inheritDoc} — 事件丢失兜底：DRAFT 且无活跃 task。 */
+    /**
+     * 批量加载补偿分类轻量事实。
+     *
+     * <p>仅填充分类所需的票据状态与账单时间锚点（支付 {@code billDate}，空则支付创建时间，再空则票据创建时间），
+     * 与 {@link #loadForInvoice} 分类口径一致；不访问患者/就诊/收费明细/医保 SPI。</p>
+     *
+     * @param invoiceIds 票据主键集合
+     * @return 轻量快照；软删或不存在的主键被跳过
+     */
+    @Override
+    public List<BossIssueSnapshot> loadClassifyFacts(Collection<Long> invoiceIds) {
+        // 空集合直接返回，避免无意义的 in () 查询
+        if (invoiceIds == null || invoiceIds.isEmpty()) {
+            return List.of();
+        }
+        Specification<Invoice> spec = (root, query, cb) -> root.get("id").in(invoiceIds);
+        List<Invoice> invoices = invoiceQueryService.listInvoiceEntities(spec);
+        Set<Long> paymentIds = new HashSet<>();
+        for (Invoice invoice : invoices) {
+            // 软删票据不参与后续支付批量装载
+            if (Boolean.TRUE.equals(invoice.getIsDeleted())) {
+                continue;
+            }
+            if (invoice.getPaymentId() != null) {
+                paymentIds.add(invoice.getPaymentId());
+            }
+        }
+        Map<Long, PaymentReconciliation> paymentById = new HashMap<>();
+        for (PaymentReconciliation payment : paymentQueryService.listPaymentEntitiesByIds(paymentIds)) {
+            paymentById.put(payment.getId(), payment);
+        }
+        List<BossIssueSnapshot> facts = new ArrayList<>(invoices.size());
+        for (Invoice invoice : invoices) {
+            // 软删票据不再计入待补偿角标
+            if (Boolean.TRUE.equals(invoice.getIsDeleted())) {
+                continue;
+            }
+            BossIssueSnapshot fact = new BossIssueSnapshot();
+            fact.setInvoiceId(invoice.getId());
+            fact.setInvoiceStatus(invoice.getStatusEnum());
+            PaymentReconciliation payment = paymentById.get(invoice.getPaymentId());
+            LocalDateTime billDateTime = invoice.getCreatedAt();
+            // 与 loadForInvoice 一致：优先支付账单日，其次支付创建时间
+            if (payment != null) {
+                if (payment.getBillDate() != null) {
+                    billDateTime = payment.getBillDate();
+                } else if (payment.getCreatedAt() != null) {
+                    billDateTime = payment.getCreatedAt();
+                }
+            }
+            fact.setBillDateTime(billDateTime);
+            facts.add(fact);
+        }
+        return facts;
+    }
+
+    /**
+     * 事件丢失兜底：DRAFT 且无活跃 task。
+     *
+     * <p>先分页取草稿，再批量查任务一次过滤，禁止对每张票单独 {@code findByInvoiceId}。</p>
+     *
+     * @param limit 最大条数
+     * @return 票据主键列表
+     */
     @Override
     public List<Long> findOrphanDraftInvoiceIds(int limit) {
+        int safeLimit = Math.max(limit, 1);
         Specification<Invoice> spec = (root, query, cb) -> {
             query.orderBy(cb.asc(root.get("createdAt")));
             return cb.and(
@@ -402,13 +469,29 @@ public class EinvoiceIssueSnapshotContextLoaderImpl implements EinvoiceIssueSnap
                     cb.or(cb.isFalse(root.get("isDeleted")), cb.isNull(root.get("isDeleted")))
             );
         };
-        List<Invoice> drafts = invoiceQueryService.pageInvoiceEntities(spec, PageRequest.of(0, Math.max(limit * 5, limit))).getContent();
-        List<Long> result = new ArrayList<>();
+        // 多取若干草稿再筛无任务者，避免活跃任务比例高时扫不满 limit
+        List<Invoice> drafts = invoiceQueryService
+                .pageInvoiceEntities(spec, PageRequest.of(0, Math.max(safeLimit * 5, safeLimit)))
+                .getContent();
+        if (drafts.isEmpty()) {
+            return List.of();
+        }
+        List<Long> draftIds = new ArrayList<>(drafts.size());
         for (Invoice invoice : drafts) {
-            if (result.size() >= limit) {
+            draftIds.add(invoice.getId());
+        }
+        Set<Long> invoiceIdsWithTask = new HashSet<>();
+        for (EinvBossIssueTask task : issueTaskRepository.findByInvoiceIdInAndIsDeletedFalse(draftIds)) {
+            invoiceIdsWithTask.add(task.getInvoiceId());
+        }
+        List<Long> result = new ArrayList<>(safeLimit);
+        for (Invoice invoice : drafts) {
+            // 已凑满上限则停止，与 scanLimit 对齐
+            if (result.size() >= safeLimit) {
                 break;
             }
-            if (issueTaskRepository.findByInvoiceIdAndIsDeletedFalse(invoice.getId()).isEmpty()) {
+            // 仍无活跃任务 → LOST 候选
+            if (!invoiceIdsWithTask.contains(invoice.getId())) {
                 result.add(invoice.getId());
             }
         }

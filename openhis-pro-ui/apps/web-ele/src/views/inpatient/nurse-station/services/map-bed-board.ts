@@ -9,6 +9,7 @@ import { resolveAdministrativeGenderLabel } from '#/utils/gender/resolve-adminis
 import { resolveAdmCondCodeLabel } from '#/utils/terminology/resolve-adm-cond-code-label';
 import type { TerminologyOptionItem } from '#/utils/terminology/resolve-terminology-option-label';
 
+import { compareNurseStationBedNo } from './compare-nurse-station-bed-no';
 import { parseAgeTextToNumber } from './map-inpatient-nurse-station-api';
 
 /** 床位图单格展示 */
@@ -81,9 +82,9 @@ function mapOccupantCell(
   };
 }
 
-/** 床位图卡片第二行：性别 · 年龄 · 病情 */
+/** 床位图卡片第二行：性别 · 年龄 · 护理级别 */
 export function formatBedBoardOccupantMeta(
-  occupant: Pick<BedBoardOccupantCell, 'age' | 'gender' | 'priorityLabel'>,
+  occupant: Pick<BedBoardOccupantCell, 'age' | 'gender' | 'nursingLevel'>,
 ): string {
   const parts: string[] = [];
   const gender = (occupant.gender ?? '').trim();
@@ -93,11 +94,31 @@ export function formatBedBoardOccupantMeta(
   if (occupant.age > 0) {
     parts.push(`${occupant.age}岁`);
   }
-  const priorityLabel = (occupant.priorityLabel ?? '').trim();
-  if (priorityLabel) {
-    parts.push(priorityLabel);
+  const nursingLevel = formatBedBoardNursingLevelLabel(occupant.nursingLevel);
+  if (nursingLevel) {
+    parts.push(nursingLevel);
   }
   return parts.join(' ');
+}
+
+/**
+ * 从诊断摘要中取主诊断展示文案（去掉 `[主]` / `【主】` 前缀，床位卡只显示病名）。
+ * 摘要为分号拼接多行时优先取带主诊标签的一段，否则回落首段。
+ */
+export function pickBedBoardMainDiagnosis(diagnosis: string | undefined): string {
+  const raw = (diagnosis ?? '').trim();
+  if (!raw || raw === '—') {
+    return '';
+  }
+  const segments = raw
+    .split(/[；;]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const main = segments.find(
+    (part) => part.startsWith('[主]') || part.startsWith('【主】'),
+  );
+  const picked = main ?? segments[0] ?? raw;
+  return picked.replace(/^(\[主\]|【主】)/, '').trim();
 }
 
 /** 按病房 id 聚合床位列表行 */
@@ -149,5 +170,11 @@ export function mapBedBoardItemsToHouseGroups(
       occupant: occupantRaw ? mapOccupantCell(occupantRaw, admCondCodeOptions) : null,
     });
   }
-  return [...groupMap.values()];
+  const groups = [...groupMap.values()];
+  // 病房组、组内床位均按展示名自然序（与左侧病房勾选列表一致）
+  groups.sort((a, b) => compareNurseStationBedNo(a.houseName, b.houseName));
+  for (const group of groups) {
+    group.beds.sort((a, b) => compareNurseStationBedNo(a.bedName, b.bedName));
+  }
+  return groups;
 }

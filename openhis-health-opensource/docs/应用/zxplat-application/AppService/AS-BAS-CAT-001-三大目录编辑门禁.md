@@ -2,10 +2,11 @@
 
 > **文档职责**：说明药品 / 耗材 / 诊疗三类目录维护页在**存在业务引用**时，如何判定 `editabilityCode`、裁剪可改字段、写侧拒绝越权修改；作为前后端联调与 DM §9 字段矩阵的上游契约。
 >
-> **编码**：AS-BAS-CAT-001 · **版本**：v1.16 · **日期**：2026-10-10
+> **编码**：AS-BAS-CAT-001 · **版本**：v1.18 · **日期**：2026-11-27
 >
 > **关联 DM**：`DM-MED-001` §9.1、`DM-ADM-008` §9.2、`DM-WKF-001` §6.2.6 / §9.6  
-> **详细设计**：`AS-BAS-CAT-001-三大目录编辑门禁-SDD.md`
+> **详细设计**：`AS-BAS-CAT-001-三大目录编辑门禁-SDD.md`  
+> **售价策略**：全院药耗售价策略=`1`（目录售价）时，药/耗 **维护态 `SALE` 可改条件**见 **BR-CAT-017** 与 `DD-药耗售价策略-批号与目录互斥-2026-11`（覆盖下方「锁定态锁销售参考价」默认矩阵）。
 
 ---
 
@@ -83,7 +84,7 @@
 | **BR-CAT-003** | 前端锁定态须 disabled 与 DM 字段矩阵一致的 immutable 字段；厂家/批准文号/说明等描述字段仍 editable；**名称**锁定；药品另锁**药品性质** |
 | **BR-CAT-004** | 写侧 `CatalogEditWriteGate` 比对库内快照与 Request，immutable 字段变更抛 `ValidationException` |
 | **BR-CAT-005** | 诊疗 `LOCK_CLINICAL` 时应用层跳过 `replacePriceLines`，避免误动维护态 PURCHASE/SALE 行 |
-| **BR-CAT-006** | 锁定态（`LOCK_CLINICAL` / `LOCK_INVENTORY` / 诊疗锁定）**医保等级**与**拆分属性**（药）仍可改 |
+| **BR-CAT-006** | 锁定态（`LOCK_CLINICAL` / `LOCK_INVENTORY` / 诊疗锁定）**医保等级**与**拆分属性**（药）仍可改；写侧落目录主档 `chrgitm_lv`，**不**回写库存明细/入库快照中的历史等级。前端 ElSelect 在 options/schema 刷新后须对 `chrgitmLv`（及同口径 `mrSettlementTypeCode`）**二次 `setFieldValue`**，避免「有值无文案」被误判为保存失败 |
 | **BR-CAT-007** | 更新 Request 须携带与服务端解析一致的 `editabilityCode`（防篡改；写侧以服务端重算为准） |
 | **BR-CAT-008** | 锁定态药品/耗材/诊疗 **`mrSettlementTypeCode`（病案结算类型）仍可改**（与医保等级同口径；变更后病案首页须点「重新统计」才覆盖费用快照）；耗材 `chargeableFlag`（是否收费耗材）始终可改 |
 | **BR-CAT-009** | 删除门禁：删除前复用编辑第一道 `resolve*Editability` + `CatalogEditabilityConstants.isLocked`；锁定态拒绝，提示 `删除{目录}失败：已发生业务引用，不允许删除`（**不**新增删除专用校验方法，编辑写侧字段门禁不动） |
@@ -94,6 +95,7 @@
 | **BR-CAT-014** | **诊疗套餐子项继承父项开立锁**：开立/划价只落父项 `ServiceRequest.activity_id`（**BR-IP-PRC-011**）。编辑门禁判定子项时，除本项 `existsByActivityId` 外，须经 `ActivityDefinitionQueryService#listParentActivityIdsByChildrenId` 反查未删父 id，再 `ServiceRequestQueryService#existsByActivityIdIn`；任一父项已开立 → 子项同样 `LOCK_CLINICAL`（售价等 immutable 与父项同口径）。提示文案：`CatalogEditabilityConstants.MSG_LOCK_CLINICAL_PACKAGE_CHILD` |
 | **BR-CAT-015** | 诊疗 **业务类型 `typeEnum`（术语 `activity_type_code`）** 无论是否发生业务引用（`LOCK_CLINICAL`）**始终可改**；写侧不入 immutable；前端不 disabled。目录分类 `categoryCode` 仍锁定（开立/LIS-PACS 身份）。业务类型仅驱动申请单分类 chips |
 | **BR-CAT-016** | 诊疗维护页必填：**财务类型 `itemTypeCode`**（前端 `rules: required`）。后端 `CreateServiceCatalogRequest.itemTypeCode` **无** `@NotBlank`；`ServiceCatalogAppService#assertItemTypeCodeWhenPricingPresent` 在售价或进价非空时拒绝空财务类型（定价 insert 另见 **BR-CHGDEF-WR-002**）。**业务类型 `typeEnum` 亦必填**（前端 `rules: required`；选项仅术语 `activity_type_code`；领域拒空；**禁止**硬编码兜底；对齐 **DM-WKF-001 BR-ACTDEF-011**） |
+| **BR-CAT-017** | **药耗售价策略=`1`（目录售价）**：药品/耗材编辑须可写维护态 **`SALE`**（仅替换 SALE，禁止误删 `LOT_NUMBER_*`）；**有库存 / 历史开立不锁售价**；**改售价并保存**时门禁为无待签发草稿（及无 pending 调价），tip 与调价侧同款（开立医生/患者/项目名；目录侧**不**自动废弃草稿）；售价未变则不触门禁。详情 `salePriceEditable=true` 表示策略=1、前端可放开录入（**打开编辑不预拦**）。为 true 时**更新请求必须携带 `retailPrice`**（不得按策略0习惯整段剥离价字段）；回显只认维护态 `SALE`，**禁止**用批号 `LOT_NUMBER_PRICE` 冒充销售参考价。策略=`0` 时售价字段仍按 §1.3/`LOCK_*` 与字段矩阵（销售参考价锁定，更新不落价）。权威：`DD-药耗售价策略-批号与目录互斥-2026-11` |
 
 ---
 
@@ -115,6 +117,8 @@
 | --- | --- |
 | 锁定态修改 immutable 字段 | `更新目录失败：{字段名}已发生业务引用，不允许修改` |
 | 锁定态删除目录项 | `删除{目录}失败：已发生业务引用，不允许删除` |
+| 策略=1 **改售价保存**且存在待签发草稿 | `更新*失败：存在待签发医嘱草稿，请联系开立医生自行删除后再改售价：{医生}大夫给患者{患者}开的【{项目}】…`（与调价 tip 同款；打开编辑不预拦） |
+| 策略=1 **改售价保存**且存在 pending 调价 | `更新*失败：该品规存在待审批调价单，请先处理后再改售价` |
 | 记录不存在 / 已废弃 | 各目录 AppService 既有校验 |
 
 ---
@@ -136,6 +140,9 @@
 13. 锁定态诊疗改 `typeEnum`（业务类型）保存成功；前端业务类型下拉不灰显（BR-CAT-015）。
 14. 锁定态：名称/目录分类/计价单位/财务类型/医保类别/售价灰显；业务类型不灰（schema 内 `disabled`，BR-CAT-003）。
 15. 新增/未锁编辑：财务类型、业务类型缺省均无法提交；业务类型下拉含字典新增码（刷缓存/重开编辑后，BR-CAT-016 / BR-ACTDEF-011）。
+16. 入库锁定态改 `chrgitmLv` 保存成功后重开编辑：下拉须显示甲/乙/丙等文案（二次回写）；查库 `*_definition.chrgitm_lv` 有值；**库存明细**若仍显示旧等级属快照口径，非目录保存失败（BR-CAT-006）。
+17. 药耗售价策略=`1`：详情 `salePriceEditable=true`、销售参考价可改；改价保存 Network 须带 `retailPrice`；重开编辑回显为新 `SALE`（非批号 `LOT_NUMBER_PRICE`）（BR-CAT-017）。
+18. 策略=`1` 存在待签发草稿：打开编辑不弹 tip；仅改售价保存时拒绝并提示医生/患者/项目 tip；售价未变可保存其它字段（BR-CAT-017）。
 
 ---
 
@@ -143,6 +150,12 @@
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.22 | 2026-11-28 | **模式 B**：BR-CAT-017——待签发门禁时机改为「改售价保存」；打开编辑不预拦 |
+| v1.21 | 2026-11-28 | **模式 B**：BR-CAT-017——写侧待签发 tip 同款调价；详情曾并入门禁（v1.22 纠偏时机） |
+| v1.20 | 2026-11-28 | **模式 B**：BR-CAT-017 补强——策略=1 时更新须提交 `retailPrice`，回显只认 `SALE`、禁止取批号价（前端剥离价字段 bug 修复） |
+| v1.17 | 2026-11-20 | **模式 B**：BR-CAT-006 补前端二次回写与库存快照边界；§6 测试点 16（入库后医保等级「假未保存」） |
+| v1.19 | 2026-11-27 | **代码先行回写**：策略=1 编辑写 SALE（`CatalogSalePriceEditSupport` + `syncSaleIfChanged`）；详情 `salePriceEditable`；前端放开零售价 |
+| v1.18 | 2026-11-27 | **BR-CAT-017**：药耗售价策略=`1` 时目录可改 `SALE`（待签发门禁）；见 `DD-药耗售价策略-批号与目录互斥-2026-11` |
 | v1.16 | 2026-10-10 | **BR-CAT-011** 纠偏：中药仅**进价** UI/维护允许 3 位；**售价/限价恒 2 位**；对齐 `PackageUnitPriceScaleGate` / DM-MED-001 §9.3 |
 | v1.15 | 2026-10-07 | **BR-CAT-016**：业务类型维护页必填；选项仅术语 `activity_type_code`；对齐 **DM-WKF-001 v1.0.20** |
 | v1.14 | 2026-10-06 | **BR-CAT-016**：财务类型维护页必填、后端有价才验；业务类型不必填；锁定字段须灰显 |

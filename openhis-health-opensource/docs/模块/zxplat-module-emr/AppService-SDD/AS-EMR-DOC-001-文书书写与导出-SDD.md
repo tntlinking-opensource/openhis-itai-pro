@@ -264,27 +264,8 @@ domain/document/service/DocumentManager.java, DocumentStructureManager.java
 
 ---
 
-### 3.15 IF-EMR-DOC-14 `generatePdf`
+> **已移除 IF-EMR-DOC-14/15**：服务端 `generatePdf`/`mergePdf`（OpenPDF）已下线；纸面打印由前端 Canvas/hiprint。
 
-**GeneratePdfRequest**：documentId, content, pageRange, regionNames, includeTrackChanges, watermark, headerTemplate, footerTemplate, previewMode, printConfig, previewMaxPages, contentHash, patientId, encounterId, documentTitle, documentTypeName, metadata Map
-
-**PdfGenerateResultDto**：url, token, pdfBase64, pageCount, contentHash, renderedAt, previewTruncated
-
-**序列**：resolveContentJson → enrichRenderMetadata（含 resolveValues）→ PrintConfigResolver → OpenPdfRenderer#render → toPdfResultDto
-
-**失败**：EMR_PDF_NO_CONTENT / EMR_DOCUMENT_NOT_FOUND / EMR_PDF_EMPTY
-
----
-
-### 3.16 IF-EMR-DOC-15 `mergePdf`
-
-**MergePdfRequest**：documentIds List\<String\>, previewMode, printConfig, patientId, encounterId, metadata
-
-**Response**：PdfGenerateResultDto
-
-**序列**：documentIds 空 → 空 DTO；否则循环每 id 构造 GeneratePdfRequest → render → mergePdfBytes
-
----
 
 ### 3.17 IF-EMR-DOC-16 `getStructureList`
 

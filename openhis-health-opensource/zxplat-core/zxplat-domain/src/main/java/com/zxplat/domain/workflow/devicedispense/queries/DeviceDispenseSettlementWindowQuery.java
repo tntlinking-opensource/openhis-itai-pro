@@ -25,6 +25,9 @@ public class DeviceDispenseSettlementWindowQuery implements Serializable {
     /** 发放库位主键（{@code location_id}）。 */
     private Long locationId;
 
+    /** 发放事实货位；空则该维不过滤。 */
+    private Long locationStoreId;
+
     /** 发放时刻下界（含）。 */
     private LocalDateTime dispenseWindowStartInclusive;
 

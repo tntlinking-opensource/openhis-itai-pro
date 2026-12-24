@@ -19,9 +19,9 @@ export type PresentationModeCode =
   | typeof PRESENTATION_MODE_DETAIL
   | typeof PRESENTATION_MODE_SUMMARY;
 
-/** 明细行合并：逐条发生行（默认）。 */
+/** 明细行合并：逐条发生行（须显式传；住院明细默认不用）。 */
 export const LINE_MERGE_MODE_LINE = 'LINE' as const;
-/** 明细行合并：同就诊块内按产品品规净合计（住院「按患者维度合并」→ 患者就诊块内同 product）。 */
+/** 明细行合并：同就诊块内按产品品规净合计（住院明细默认）。 */
 export const LINE_MERGE_MODE_BY_DEFINITION = 'BY_DEFINITION' as const;
 export type FeeDetailLineMergeMode =
   | typeof LINE_MERGE_MODE_BY_DEFINITION
@@ -35,15 +35,18 @@ export const SUMMARY_DIMENSION_DEPARTMENT = 'DEPARTMENT' as const;
 export const SUMMARY_DIMENSION_FEE_CATEGORY = 'FEE_CATEGORY' as const;
 /** 汇总维：按品规/项目。 */
 export const SUMMARY_DIMENSION_ITEM = 'ITEM' as const;
+/** 汇总维：按患者（按就诊分桶；展示患者姓名；挂医保分摊四列）。 */
+export const SUMMARY_DIMENSION_PATIENT = 'PATIENT' as const;
 export type FeeDetailSummaryDimension =
   | typeof SUMMARY_DIMENSION_DEPARTMENT
   | typeof SUMMARY_DIMENSION_FEE_CATEGORY
   | typeof SUMMARY_DIMENSION_FIN_TYPE
-  | typeof SUMMARY_DIMENSION_ITEM;
+  | typeof SUMMARY_DIMENSION_ITEM
+  | typeof SUMMARY_DIMENSION_PATIENT;
 
-/** 住院结算状态：全部。 */
+/** 住院结算状态：全部（已结+待结并集）。 */
 export const SETTLEMENT_STATUS_ALL = 'ALL' as const;
-/** 住院结算状态：已结算。 */
+/** 住院结算状态：已结算（空筛/默认）。 */
 export const SETTLEMENT_STATUS_SETTLED = 'SETTLED' as const;
 /** 住院结算状态：待结算。 */
 export const SETTLEMENT_STATUS_PENDING = 'PENDING_SETTLEMENT' as const;
@@ -81,10 +84,12 @@ export interface LoadFeeDetailReportPageInitResponse {
 export interface FeeDetailReportQueryFilter {
   dateFrom: string;
   dateTo: string;
-  /** @deprecated 报表中心改用 requestingOrgId */
+  /** @deprecated 报表中心改用 requestingOrgIds */
   registrationDepartmentId?: string;
-  /** 开立科室（账单 requesting_org_id） */
+  /** @deprecated 开立科室单选；报表中心改用 requestingOrgIds */
   requestingOrgId?: string;
+  /** 开立科室多选（账单 requesting_org_id） */
+  requestingOrgIds?: string[];
   feeCategoryCodes?: string[];
   subCategoryCodes?: string[];
   patientKeyword?: string;
@@ -96,7 +101,7 @@ export interface FeeDetailReportQueryFilter {
   /** 费用性质合同 bus_no；空则不筛选。 */
   feeNatureContractNo?: string;
   /**
-   * 住院结算状态筛：ALL / SETTLED / PENDING_SETTLEMENT；空则后端默认 ALL。
+   * 住院结算状态筛：ALL / SETTLED / PENDING_SETTLEMENT；空则后端默认 SETTLED。
    * 门诊报表忽略。
    */
   settlementStatus?: string;
@@ -104,7 +109,7 @@ export interface FeeDetailReportQueryFilter {
   summaryDimension?: string;
   /**
    * 明细行合并：LINE / BY_DEFINITION；仅住院明细 Tab / 明细导出。
-   * BY_DEFINITION = 同就诊内同产品品规（product）净合计数量与金额；LINE = 逐条展示落库数量。
+   * 空默认 BY_DEFINITION（同就诊内同产品品规净合计）；LINE = 逐条展示落库数量。
    */
   lineMergeMode?: FeeDetailLineMergeMode | string;
 }
@@ -112,26 +117,53 @@ export interface FeeDetailReportQueryFilter {
 export interface FeeDetailReportSummaryRowDto {
   /** 汇总维度 code。 */
   summaryDimension?: string;
-  /** 维度分桶键。 */
+  /** 维度分桶键（PATIENT=encounterId）。 */
   dimensionKey?: string;
-  /** 维度展示名。 */
+  /** 维度展示名（PATIENT=患者姓名）。 */
   dimensionName?: string;
   /** FIN_TYPE 维兼容。 */
   finTypeCode?: string;
   finTypeDisplay?: string;
-  /** 数量合计（带符号代数和）。 */
+  /**
+   * 数量合计：非科室维=收费行 quantity 带符号代数和；
+   * DEPARTMENT=结算人次（仅已结；待结不计；一人归属净售价最大开立科室）。
+   */
   quantityTotal?: number | string;
   purchaseUnitPrice?: number | string;
   saleUnitPrice?: number | string;
   purchaseAmountTotal?: number | string;
   saleAmountTotal?: number | string;
+  /** PATIENT：该就诊支付头优惠（去重，退费为负）。 */
+  discountAmount?: number | string;
+  /** PATIENT：售价合计 − 优惠金额。 */
+  actualReceivedAmount?: number | string;
+  /** PATIENT：就诊编号（门诊号/住院号）。 */
+  busNo?: string;
+  /** PATIENT：结算日期时间。 */
+  settlementTime?: string;
+  /** PATIENT：就诊科室。 */
+  organizationName?: string;
+  /** PATIENT：自费 / 省医保 / 市医保。 */
+  insuranceCategoryDisplay?: string;
+  /** PATIENT：职工 / 居民；自费可空。 */
+  personnelTypeDisplay?: string;
+  /** PATIENT：医疗费总额。 */
+  medfeeSumamt?: number | string;
+  /** PATIENT：基金支付总额（自费为 0）。 */
+  fundPaySumamt?: number | string;
+  /** PATIENT：个人账户支付（自费为 0）。 */
+  acctPay?: number | string;
+  /** PATIENT：现金支付。 */
+  psnCashPay?: number | string;
 }
 
 export interface FeeDetailReportSummaryFooterDto {
-  /** 数量合计。 */
+  /** 数量合计（科室维=已结结算人次全窗去重，与各科加总一致）。 */
   quantityTotal?: number | string;
   purchaseAmountTotal?: number | string;
   saleAmountTotal?: number | string;
+  /** 优惠合计（支付头 cashier_discount_amount 按 payment 去重；不摊到维度行）。 */
+  discountAmountTotal?: number | string;
 }
 
 export interface SummarizeFeeDetailReportResponse {

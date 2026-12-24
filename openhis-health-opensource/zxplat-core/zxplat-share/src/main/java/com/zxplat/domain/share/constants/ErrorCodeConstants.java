@@ -514,6 +514,10 @@ public interface ErrorCodeConstants {
      * 住院药房退药：未选择退药项（EX-IPR-301）。
      */
     String EX_IPR_301_ITEMS_EMPTY = "EX-IPR-301";
+    /**
+     * 住院药房退药：驳回时费用已结算或取消对冲不完整（EX-IPR-204）。
+     */
+    String EX_IPR_204_REJECT_NOT_ALLOWED = "EX-IPR-204";
 
     /**
      * 药品申请错误码：参数非法。
@@ -757,6 +761,31 @@ public interface ErrorCodeConstants {
     String WHS_GL_104 = "WHS_GL_104";
     /** 药库损益单：并发或乐观锁冲突（AS WHS_GL_105）。 */
     String WHS_GL_105 = "WHS_GL_105";
+
+    /** 药库货位分配单：参数或明细校验失败（AS WHS_LA_001）。 */
+    String WHS_LA_001 = "WHS_LA_001";
+    /** 药库货位分配单：分配药库非法或未启用货位（AS WHS_LA_002）。 */
+    String WHS_LA_002 = "WHS_LA_002";
+    /** 药库货位分配单：状态不允许提交、撤回或驳回（AS WHS_LA_003）。 */
+    String WHS_LA_003 = "WHS_LA_003";
+    /** 药库货位分配单：禁止编辑（AS WHS_LA_004）。 */
+    String WHS_LA_004 = "WHS_LA_004";
+    /** 药库货位分配单：删除被拒绝（AS WHS_LA_005）。 */
+    String WHS_LA_005 = "WHS_LA_005";
+    /** 药库货位分配单：源/目的货位相同或货位非法（AS WHS_LA_006）。 */
+    String WHS_LA_006 = "WHS_LA_006";
+    /** 药库货位分配单：源可用量不足（AS WHS_LA_007）。 */
+    String WHS_LA_007 = "WHS_LA_007";
+    /** 药库货位分配单：机构上下文缺失或无权限（AS WHS_LA_101）。 */
+    String WHS_LA_101 = "WHS_LA_101";
+    /** 药库货位分配单：列表或选品查询失败（AS WHS_LA_102）。 */
+    String WHS_LA_102 = "WHS_LA_102";
+    /** 药库货位分配单：单据不存在或类型不匹配（AS WHS_LA_103）。 */
+    String WHS_LA_103 = "WHS_LA_103";
+    /** 药库货位分配单：重复同意或发放/库存编排失败（AS WHS_LA_104）。 */
+    String WHS_LA_104 = "WHS_LA_104";
+    /** 药库货位分配单：并发或乐观锁冲突（AS WHS_LA_105）。 */
+    String WHS_LA_105 = "WHS_LA_105";
 
     /** 库存期初：已关闭或业务封锁仍试图写期初（AS EX-BAS-INV-OPN-001）。 */
     String BAS_INV_OPN_001 = "BAS_INV_OPN_001";
@@ -1032,6 +1061,17 @@ public interface ErrorCodeConstants {
     /** 护士工作量：无明细可导出（AS EX-RPT-NWL-201）。 */
     String RPT_NWL_201 = "RPT_NWL_201";
 
+    /** 医技工作量：页面初始化失败（AS EX-RPT-MTW-101 / AS-RPT-019）。 */
+    String RPT_MTW_101 = "RPT_MTW_101";
+    /** 医技工作量：未选门诊/住院或日期非法（AS EX-RPT-MTW-102）。 */
+    String RPT_MTW_102 = "RPT_MTW_102";
+    /** 医技工作量：汇总或明细查询失败（AS EX-RPT-MTW-104）。 */
+    String RPT_MTW_104 = "RPT_MTW_104";
+    /** 医技工作量：导出失败或超上限（AS EX-RPT-MTW-105）。 */
+    String RPT_MTW_105 = "RPT_MTW_105";
+    /** 医技工作量：无明细可导出（AS EX-RPT-MTW-201）。 */
+    String RPT_MTW_201 = "RPT_MTW_201";
+
     /** 单据详情报表：页面初始化失败（AS EX-INV-DDC-201）。 */
     String INV_DDC_201 = "INV_DDC_201";
     /** 单据详情报表：单据类型非法或不在本域白名单（AS EX-INV-DDC-202）。 */
@@ -1177,6 +1217,31 @@ public interface ErrorCodeConstants {
     /** 药房损益单：并发或乐观锁冲突（AS PHA_GL_105）。 */
     String PHA_GL_105 = "PHA_GL_105";
 
+    /** 药房货位分配单：参数或明细校验失败（AS PHA_LA_001）。 */
+    String PHA_LA_001 = "PHA_LA_001";
+    /** 药房货位分配单：分配药房非法或未启用货位（AS PHA_LA_002）。 */
+    String PHA_LA_002 = "PHA_LA_002";
+    /** 药房货位分配单：状态不允许提交、撤回或驳回（AS PHA_LA_003）。 */
+    String PHA_LA_003 = "PHA_LA_003";
+    /** 药房货位分配单：禁止编辑（AS PHA_LA_004）。 */
+    String PHA_LA_004 = "PHA_LA_004";
+    /** 药房货位分配单：删除被拒绝（AS PHA_LA_005）。 */
+    String PHA_LA_005 = "PHA_LA_005";
+    /** 药房货位分配单：源/目的货位相同或货位非法（AS PHA_LA_006）。 */
+    String PHA_LA_006 = "PHA_LA_006";
+    /** 药房货位分配单：源可用量不足（AS PHA_LA_007）。 */
+    String PHA_LA_007 = "PHA_LA_007";
+    /** 药房货位分配单：机构上下文缺失或无权限（AS PHA_LA_101）。 */
+    String PHA_LA_101 = "PHA_LA_101";
+    /** 药房货位分配单：列表或选品查询失败（AS PHA_LA_102）。 */
+    String PHA_LA_102 = "PHA_LA_102";
+    /** 药房货位分配单：单据不存在或类型不匹配（AS PHA_LA_103）。 */
+    String PHA_LA_103 = "PHA_LA_103";
+    /** 药房货位分配单：重复同意或发放/库存编排失败（AS PHA_LA_104）。 */
+    String PHA_LA_104 = "PHA_LA_104";
+    /** 药房货位分配单：并发或乐观锁冲突（AS PHA_LA_105）。 */
+    String PHA_LA_105 = "PHA_LA_105";
+
     /** 科室盘点单：参数或明细校验失败（AS EX-DEP-ST-001）。 */
     String DEP_ST_001 = "DEP_ST_001";
     /** 科室盘点单：盘点科室非法（AS EX-DEP-ST-002）。 */
@@ -1218,6 +1283,31 @@ public interface ErrorCodeConstants {
     String DEP_GL_104 = "DEP_GL_104";
     /** 科室损益单：并发或乐观锁冲突（AS DEP_GL_105）。 */
     String DEP_GL_105 = "DEP_GL_105";
+
+    /** 科室货位分配单：参数或明细校验失败（AS DEP_LA_001）。 */
+    String DEP_LA_001 = "DEP_LA_001";
+    /** 科室货位分配单：分配科室非法或未启用货位（AS DEP_LA_002）。 */
+    String DEP_LA_002 = "DEP_LA_002";
+    /** 科室货位分配单：状态不允许提交、撤回或驳回（AS DEP_LA_003）。 */
+    String DEP_LA_003 = "DEP_LA_003";
+    /** 科室货位分配单：禁止编辑（AS DEP_LA_004）。 */
+    String DEP_LA_004 = "DEP_LA_004";
+    /** 科室货位分配单：删除被拒绝（AS DEP_LA_005）。 */
+    String DEP_LA_005 = "DEP_LA_005";
+    /** 科室货位分配单：源/目的货位相同或货位非法（AS DEP_LA_006）。 */
+    String DEP_LA_006 = "DEP_LA_006";
+    /** 科室货位分配单：源可用量不足（AS DEP_LA_007）。 */
+    String DEP_LA_007 = "DEP_LA_007";
+    /** 科室货位分配单：机构上下文缺失或无权限（AS DEP_LA_101）。 */
+    String DEP_LA_101 = "DEP_LA_101";
+    /** 科室货位分配单：列表或选品查询失败（AS DEP_LA_102）。 */
+    String DEP_LA_102 = "DEP_LA_102";
+    /** 科室货位分配单：单据不存在或类型不匹配（AS DEP_LA_103）。 */
+    String DEP_LA_103 = "DEP_LA_103";
+    /** 科室货位分配单：重复同意或发放/库存编排失败（AS DEP_LA_104）。 */
+    String DEP_LA_104 = "DEP_LA_104";
+    /** 科室货位分配单：并发或乐观锁冲突（AS DEP_LA_105）。 */
+    String DEP_LA_105 = "DEP_LA_105";
 
     /** 科室药房请领单：参数或明细校验失败。 */
     String DEP_QL_001 = "DEP_QL_001";
@@ -1446,6 +1536,10 @@ public interface ErrorCodeConstants {
      * 供应商错误码：信用代码冲突。
      */
     String SUPPLIER_CREDIT_CODE_CONFLICT = "SUPPLIER_005";
+    /**
+     * 供应商错误码：同类型下名称冲突。
+     */
+    String SUPPLIER_NAME_CONFLICT = "SUPPLIER_006";
 
     /**
      * 术语映射错误码：参数非法。
@@ -2053,4 +2147,34 @@ public interface ErrorCodeConstants {
      * 折扣落账入参非法（费率区间、空批等）。
      */
     String CHARGE_DISCOUNT_APPLY_INVALID_ARGUMENT = "CHARGE_DISCOUNT_APPLY_002";
+
+    /**
+     * 单据种类配置错误码：参数非法（对齐 {@link DocKindConstants#EX_DOC_KIND_INVALID_ARGUMENT}）。
+     */
+    String DOC_KIND_INVALID_ARGUMENT = DocKindConstants.EX_DOC_KIND_INVALID_ARGUMENT;
+
+    /**
+     * 单据种类配置错误码：组织无效（EX-DOC-KIND-101）。
+     */
+    String DOC_KIND_ORG_INVALID = DocKindConstants.EX_DOC_KIND_101;
+
+    /**
+     * 单据种类配置错误码：code/uiKey 唯一冲突（EX-DOC-KIND-201）。
+     */
+    String DOC_KIND_IDENTITY_CONFLICT = DocKindConstants.EX_DOC_KIND_201;
+
+    /**
+     * 单据种类配置错误码：code 不在白名单（EX-DOC-KIND-202）。
+     */
+    String DOC_KIND_CODE_NOT_ALLOWED = DocKindConstants.EX_DOC_KIND_202;
+
+    /**
+     * 单据种类配置错误码：定义不可用（EX-DOC-KIND-203）。
+     */
+    String DOC_KIND_DEF_UNAVAILABLE = DocKindConstants.EX_DOC_KIND_203;
+
+    /**
+     * 单据种类配置错误码：行不存在（EX-DOC-KIND-301）。
+     */
+    String DOC_KIND_NOT_FOUND = DocKindConstants.EX_DOC_KIND_301;
 }

@@ -47,4 +47,16 @@ public interface PlatformRoleCodeConstants {
      * <p>替换院点自定义角色「收款款员」。收款台与交账提交/撤回用本角色，不用 {@link #ROLE_ACCOUNTANT}。</p>
      */
     String ROLE_CASHIER = "ROLE_CASHIER";
+
+    /**
+     * 麻醉师：手麻工作站麻醉侧；人员维护配手麻科室与管理药房/库房。
+     * <p>登录科室用医务人员默认登录科室（现场配麻醉室），手麻科室不进登录切换。</p>
+     */
+    String ROLE_ANESTHETIST = "ROLE_ANESTHETIST";
+
+    /**
+     * 巡回护士：手麻工作站护理侧；人员维护配手麻科室与管理药房/库房。
+     * <p>登录科室用医务人员默认登录科室（现场配手术室），手麻科室不进登录切换。</p>
+     */
+    String ROLE_CIRCULATING_NURSE = "ROLE_CIRCULATING_NURSE";
 }

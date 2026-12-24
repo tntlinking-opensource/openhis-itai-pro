@@ -37,6 +37,20 @@ public class PageTcmHerbalMedicationCatalogRequest extends AbstractHealthPageReq
     @Schema(description = "患者标识", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long patientId;
 
+    /** 机构单元标识：库存预取与「只看库存>0」库位收窄；缺省回落就诊快照机构。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "机构单元标识")
+    private Long organizationUnitId;
+
+    /** 指定药房库位；与 positiveQuantityOnly 联用时收窄 EXISTS。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "药房库位标识")
+    private Long pharmacyLocationId;
+
+    /** 仅看库存>0；后端分页过滤，禁止前端只筛当前页。 */
+    @Schema(description = "仅看库存大于0")
+    private Boolean positiveQuantityOnly;
+
     /** 组套预置产品键。 */
     @Schema(description = "组套预置产品键")
     private List<PrepickedProductKeyDto> prepickedProductKeys;

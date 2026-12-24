@@ -32,6 +32,12 @@ public class PageProductsForStockOutRequest extends AbstractHealthPageRequest {
     @Schema(description = "来源药库主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long sourceLocationId;
 
+    /** 目的库房（默认目的货位解析用，可选）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的库房 purposeLocationId")
+    private Long purposeLocationId;
+
+
     @NotBlank(message = "productTableName 不能为空")
     /** 物品物理表 med_medication_definition / adm_device_definition。 */
     @Schema(description = "物品物理表 med_medication_definition / adm_device_definition", requiredMode = Schema.RequiredMode.REQUIRED)

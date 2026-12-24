@@ -47,6 +47,14 @@ public class SurgeryApplyFormLineRequest {
     private String entrustContent;
 
     /**
+     * 术前嘱托长/临（{@code ENTRUST}；落库 {@code therapy_enum}）。
+     *
+     * <p>仅允许 {@code LONG_TERM} / {@code TEMPORARY}；空则后端默认临时。</p>
+     */
+    @Schema(description = "术前嘱托长临；LONG_TERM/TEMPORARY，空默认临时")
+    private String therapyEnum;
+
+    /**
      * 挂靠术式行的排序号（{@code ENTRUST} 必填；对应本请求中某条 PROCEDURE 的 {@link #sortNumber}）。
      *
      * <p>落库 basedOn = 该术式 SR；手麻开立唯一 basedOn 主子。</p>
@@ -65,9 +73,9 @@ public class SurgeryApplyFormLineRequest {
     /**
      * 频次码。
      *
-     * <p>术式行可空（后端默认「立即」）；嘱托可空（默认立即）。</p>
+     * <p>术式行可空（后端默认「立即」）；嘱托可空：临时默认立即、长期默认每日一次。</p>
      */
-    @Schema(description = "频次码；术式/嘱托可空默认立即")
+    @Schema(description = "频次码；术式可空默认立即；嘱托随长临默认立即/每日一次")
     private String rateCode;
 
     /** 排序号。 */

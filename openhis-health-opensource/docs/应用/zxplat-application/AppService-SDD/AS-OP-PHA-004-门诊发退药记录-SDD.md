@@ -494,6 +494,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v1.4 | 2026-07-11 | §1.2 / IF-OPR-02 步骤 4～5：退药行 AMB 同窗；无患者关键字时领域 EXISTS 收窄（对齐 **DM-MED-002** v1.3.10） |
 | v1.3 | 2026-06-26 | **BR-OPR-014**：取消读侧原药嘱批量加载与 `resolveClinicalMedicationRequest` 回落；退药价仍走步骤 9b |
 | v1.2 | 2026-06-26 | 退药定价 **`PharmacyDispenseRecordChargePricingsupport**；**BR-OPR-013** 前端一发一退相邻与 `T` 前缀处方展示；对齐 **DM-MED-003** **BR-MRQ-013** |

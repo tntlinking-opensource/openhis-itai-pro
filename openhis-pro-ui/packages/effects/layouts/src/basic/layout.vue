@@ -90,12 +90,16 @@ const {
   handleMenuSelect,
   handleMenuOpen,
   headerActive,
-  headerMenus,
+  pinnedHeaderMenus,
+  scrollHeaderMenus,
   sidebarActive,
   sidebarMenus,
   mixHeaderMenus,
   sidebarVisible,
 } = useMixedMenu();
+
+/** 顶栏固定「工作台」：刷新右侧，不进横向滚动菜单 */
+const hasPinnedWorkbench = computed(() => pinnedHeaderMenus.value.length > 0);
 
 // 侧边多列菜单
 const {
@@ -231,30 +235,50 @@ const headerSlots = computed(() => {
   >
     <!-- logo -->
     <template #logo>
-      <VbenLogo
-        v-if="preferences.logo.enable"
-        :fit="preferences.logo.fit"
-        :class="logoClass"
-        :collapsed="logoCollapsed"
-        :src="preferences.logo.source"
-        :src-dark="preferences.logo.sourceDark"
-        :text="preferences.app.name"
-        :theme="showHeaderNav ? headerTheme : theme"
-        @click="clickLogo"
-      >
-        <template v-if="$slots['logo-text']" #text>
-          <slot name="logo-text"></slot>
-        </template>
-      </VbenLogo>
+      <slot name="logo">
+        <VbenLogo
+          v-if="preferences.logo.enable"
+          :fit="preferences.logo.fit"
+          :class="logoClass"
+          :collapsed="logoCollapsed"
+          :src="preferences.logo.source"
+          :src-dark="preferences.logo.sourceDark"
+          :text="preferences.app.name"
+          :theme="showHeaderNav ? headerTheme : theme"
+          @click="clickLogo"
+        >
+          <template v-if="$slots['logo-icon']" #logo>
+            <slot name="logo-icon"></slot>
+          </template>
+          <template v-if="$slots['logo-text']" #text>
+            <slot name="logo-text"></slot>
+          </template>
+        </VbenLogo>
+      </slot>
     </template>
     <!-- 头部区域 -->
     <template #header>
       <LayoutHeader :theme="theme" @clear-preferences-and-logout="clearPreferencesAndLogout">
         <template v-if="preferences.breadcrumb.enable" #breadcrumb> </template>
+        <template v-if="showHeaderNav && hasPinnedWorkbench" #workbench>
+          <!--
+            与滚动区同一套 LayoutMenu；必须 scrollable，
+            否则非滚动横向菜单会按容器宽度做「…」折叠，单条工作台会被挤没。
+          -->
+          <LayoutMenu
+            :default-active="headerActive"
+            :menus="wrapperMenus(pinnedHeaderMenus)"
+            :rounded="isMenuRounded"
+            scrollable
+            :theme="headerTheme"
+            mode="horizontal"
+            @select="handleMenuSelect"
+          />
+        </template>
         <template v-if="showHeaderNav" #menu>
           <LayoutMenu
             :default-active="headerActive"
-            :menus="wrapperMenus(headerMenus)"
+            :menus="wrapperMenus(scrollHeaderMenus)"
             :rounded="isMenuRounded"
             scrollable
             :theme="headerTheme"
@@ -316,18 +340,23 @@ const headerSlots = computed(() => {
       />
     </template>
     <template #side-extra-title>
-      <VbenLogo
-        v-if="preferences.logo.enable"
-        :fit="preferences.logo.fit"
-        :src="preferences.logo.source"
-        :src-dark="preferences.logo.sourceDark"
-        :text="preferences.app.name"
-        :theme="theme"
-      >
-        <template v-if="$slots['logo-text']" #text>
-          <slot name="logo-text"></slot>
-        </template>
-      </VbenLogo>
+      <slot name="logo">
+        <VbenLogo
+          v-if="preferences.logo.enable"
+          :fit="preferences.logo.fit"
+          :src="preferences.logo.source"
+          :src-dark="preferences.logo.sourceDark"
+          :text="preferences.app.name"
+          :theme="theme"
+        >
+          <template v-if="$slots['logo-icon']" #logo>
+            <slot name="logo-icon"></slot>
+          </template>
+          <template v-if="$slots['logo-text']" #text>
+            <slot name="logo-text"></slot>
+          </template>
+        </VbenLogo>
+      </slot>
     </template>
 
     <template #tabbar>
@@ -335,7 +364,11 @@ const headerSlots = computed(() => {
         v-if="preferences.tabbar.enable"
         :show-icon="preferences.tabbar.showIcon"
         :theme="theme"
-      />
+      >
+        <template v-if="$slots['tabbar-tools']" #tools-before>
+          <slot name="tabbar-tools"></slot>
+        </template>
+      </LayoutTabbar>
     </template>
     <!-- 主体内容 -->
     <template #content>

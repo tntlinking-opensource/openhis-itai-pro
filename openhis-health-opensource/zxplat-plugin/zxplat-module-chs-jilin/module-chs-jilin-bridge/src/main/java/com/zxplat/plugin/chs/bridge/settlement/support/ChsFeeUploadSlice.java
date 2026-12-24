@@ -17,7 +17,7 @@ import java.math.BigDecimal;
 @Setter
 public class ChsFeeUploadSlice {
 
-    /** 院内收费明细主键（套餐子项行仍挂父 chargeId）。 */
+    /** 院内收费明细主键（子项行挂<strong>子账单</strong>主键，一行一物理 Charge）。 */
     private Long chargeItemId;
 
     /** 省平台费用明细流水号；套餐子项为 {@code 父feedetlSn.序号}（如 {@code CI….01}，≤30）。 */

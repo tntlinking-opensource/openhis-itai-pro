@@ -16,7 +16,10 @@
 | 2026-09-24 | M34 pacs-imaging 包名/00–04/AS 断链/PortImpl | B | `plugin.pacsimaging`；无 bridge；PortImpl 落点；notify/mwl 配置 | 2026-09-24 | **已关闭** |
 | 2026-09-24 | M33 DomainModel-SDD §4/§5.1 / PractitionerBinding 无独立 DM | B | AUTH SDD 字段+方法块；DM-MAP-004 + SDD；MAP-001～003 §4 | 2026-09-24 | **已关闭** |
 | 2026-09-24 | M33/M34 L1 DomainService「关键写方法」表 | B | MapAuth / ImagingStudy / Media / ViewerEndpoint L1 补方法表 | 2026-09-24 | **已关闭** |
-| 2026-10-07 | AS-IP-DOR-012 住院手术/麻醉开立 | B | 业务口径与代码已落地（`InpatientDoctorStationSurgeryAnesthAppService` / IF-IP-SUR-*）；**尚无正式 AS/AS-SDD 成稿**；对齐专题口径 v0.12：开立禁止附加；术前嘱托 basedOn 术式为唯一主子；麻醉平级无 basedOn；签发/撤回连带嵌套麻醉；**医嘱 Tab 排除挂术式术前嘱托（非全排 52）**；写正式 AS 时勿写 EXTRA/SURCHARGE 开立，勿写麻醉 basedOn。**2026-10-13 增量（仍欠正式 AS）**：Init 回传 `anesthetistOptions`（配置科室 bus_no→ROLE_DOCTOR 出诊岗）；麻醉申请/嵌套麻醉 **麻醉医师必填**；**仅开药**须落 `activity_id=0` 空壳 SR 作申请单锚点；删除/编辑旧 AR 先清同号麻醉药品草稿。**同日再增**：Init `doseUnitOptions`（术语 `dose_unit`）；麻醉药品 **单次剂量单位可检索改选**、Gate 必填；**不**按剂量单位换算总量 | 用户明示写 AS 时补全 | 开放 |
+| 2026-10-07 | AS-IP-DOR-012 住院手术/麻醉开立 | B | 业务口径与代码已落地（`InpatientDoctorStationSurgeryAnesthAppService` / IF-IP-SUR-*）；**尚无正式 AS/AS-SDD 成稿**；对齐专题口径 **v0.35**（含 **v0.34** 麻醉医师池=`ROLE_ANESTHETIST`∪住院出诊 `ROLE_DOCTOR`+拼音；**BR-IP-SUR-REVOKE-001**；签发后护士站只读可见手术）及 v0.28：开立禁止附加；术前嘱托 basedOn 术式；麻醉平级；关联仅麻醉→手术。写正式 AS 时对齐 | 用户明示写 AS 时补全 | 开放 |
 | 2026-10-08 | AS-IP-NUR-003/004 护士站类型列 | B | `orderKindDisplay` 目录类目回显 | — | **已关闭**（AS v1.25 / AS-SDD v1.3.19） |
+| 2026-11-02 | custom/ChargeDiscountConfig · DM-CUS-016 | B | 领域 Java/Query 命中已按套餐 `bus_no` 隔离（BR-CDC-005）；**尚无** `docs/领域/DomainModel/DM-CUS-016*.md` / SDD 成稿；本轮收银契约已回写 **AS-OP-FIN-002 v1.55 · BR-OPC-028**、**AS-IP-FIN-003 v1.36 · BR-IP-STL-021** | 用户明示写 DM-CUS-016 时补九章 | 开放 |
+| 2026-11-30 | AS-FIN-PRC-001 / DM-WKF-004 / DM-CUS-011 | B | 诊疗调价：`listUnsignedDraftsByActivityId`；IF `abandonClinicalUnsignedDrafts`；预检 tip+`confirmAbandonAllowed`（原 BR-PRC-SUB-003 诊疗仅硬拦草率文案；v0.12 曾废止诊疗随单废弃） | 用户明示回写 AS/DM 时关 | 开放 |
+| 2026-12-08 | chs-jilin `YbInpatientFeeUpload*` / 预结编排 | B | 代码已：指纹不一致→**差量 2302**（全撤升级 `0000`）；`listByChargeItemIds`；`markSettled*`/`markRevoked*` 批量 `IN`+`saveAll`。L1 类型卡仍写「指纹不一致→0000」、Query 卡缺 `listByChargeItemIds`；`04-住院医保结算-详细设计` 未跟差量策略 | 用户明示回写模块 L1/详细设计时关 | 开放 |
 
 明细：`plans/audit/pkg-doc-code-report.md` · 复跑：`pwsh tools/check-domain-doc-sync.ps1`

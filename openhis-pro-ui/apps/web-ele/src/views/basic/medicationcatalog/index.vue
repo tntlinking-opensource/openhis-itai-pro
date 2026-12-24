@@ -1,16 +1,29 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 药品目录列表（L2）：L2ListShell + L2QueryBar，弹窗编辑与导入导出。
+ */
 import type { MedicationCatalogInitResponse, MedicationCatalogItem } from '#/api';
+import type { MedicationCatalogImportProgressResult } from '#/api';
 
 import { computed, onActivated, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { Page } from '@zxplat/common-ui';
+import { formatDateTime } from '@zxplat/utils';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElDialog, ElMessage, ElMessageBox, ElProgress, ElTag } from 'element-plus';
+import {
+  ElButton,
+  ElDialog,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElProgress,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
 import {
   deleteMedicationCatalogApi,
@@ -24,61 +37,78 @@ import {
   startMedicationCatalogApi,
   stopMedicationCatalogApi,
 } from '#/api';
-import type { MedicationCatalogImportProgressResult } from '#/api';
+import CatalogLotPriceDialog from '#/views/basic/catalog/catalog-lot-price-dialog.vue';
+import { resolveCatalogRecordNavigation } from '#/views/basic/catalog/catalog-record-nav';
+import MedicationCatalogEditDialog from '#/views/basic/medicationcatalog/medication-catalog-edit-dialog.vue';
 import { PublicationStatusCode } from '#/constants/domain/publication-status';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { MEDICATION_CATALOG_EXPORT_COLUMNS } from '#/utils/export/catalog-excel-export-columns';
 import { downloadBinaryExportFile } from '#/utils/export/download-binary-export';
 import { formatMoneyUnitPriceDisplay } from '#/utils/format/money-scale';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
-import CatalogLotPriceDialog from '../catalog/catalog-lot-price-dialog.vue';
-import { resolveCatalogRecordNavigation } from '../catalog/catalog-record-nav';
-import MedicationCatalogEditDialog from './medication-catalog-edit-dialog.vue';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
+import {
+  ETHNIC_MEDICINE_TYPE_OPTIONS,
+  formatEthnicMedicineTypeLabel,
+} from './ethnic-medicine-type';
+import { medicationCatalogPageConfig } from '#/views/basic/medicationcatalog/medication-catalog-page.config';
+
+defineOptions({ name: 'BasicMedicationCatalogIndex' });
+
+/** 民族药类型：产品默认关，博得院点 override 打开 */
+const showEthnicMedicineType = medicationCatalogPageConfig.showEthnicMedicineType;
 
 const route = useRoute();
 const router = useRouter();
 
+interface CategoryOptionItem {
+  children?: CategoryOptionItem[];
+  info?: string;
+  label?: string;
+  name?: string;
+  text?: string;
+  value: number | string;
+}
+
+interface SelectOption {
+  label: string;
+  value: string;
+}
+
+/** 后端启用接口仅允许 INACTIVE 停用态 */
 function isMedicationPublicationActive(row: MedicationCatalogItem): boolean {
   return row.statusEnum === PublicationStatusCode.ACTIVE;
 }
 
-/** 后端启用接口仅允许 INACTIVE 停用态 */
+/** 是否停用态（可启用） */
 function isMedicationPublicationRetired(row: MedicationCatalogItem): boolean {
   return row.statusEnum === PublicationStatusCode.INACTIVE;
 }
 
 const queryParams = ref({
   pageNo: 1,
-  pageSize: 10,
+  pageSize: 20,
   keyword: '',
-  /** 药品分类筛选；空字符串表示「全部」 */
   categoryCode: '',
-  /** 重点药类型；空字符串表示「全部」 */
-  keyDrugType: '' as string,
-  medicinePropertyCode: '' as string,
-  /** 启用状态；空字符串表示「全部」 */
-  statusEnum: '' as string,
-  /** 医保对码；空字符串表示「全部」；'true'/'false' 传布尔 */
-  ybMatchFlag: '' as string,
-  /** 医保编码模糊；空表示不限 */
-  ybNo: '' as string,
+  keyDrugType: '',
+  medicinePropertyCode: '',
+  statusEnum: '',
+  ybMatchFlag: '',
+  ybNo: '',
+  /** 民族药类型（博得院点）；空表示不限 */
+  ethnicMedicineTypeCode: '',
 });
 
 const tableData = ref<MedicationCatalogItem[]>([]);
-
 const loading = ref(false);
 const total = ref(0);
+const selectedRows = ref<MedicationCatalogItem[]>([]);
 const initOptions = ref<MedicationCatalogInitResponse>({} as MedicationCatalogInitResponse);
 
 const catalogEditOpen = ref(false);
-const catalogEditMedId = ref<string>('');
-
-/** 当前页药品 id，供编辑弹窗上下翻 */
-const catalogNavIds = computed(() =>
-  tableData.value.map((row) => String(row.medicationDefId ?? '').trim()).filter(Boolean),
-);
-
+const catalogEditMedId = ref('');
 const catalogNavLoading = ref(false);
 
 const lotPriceOpen = ref(false);
@@ -93,6 +123,70 @@ const importProgressVisible = ref(false);
 const importProgress = ref<MedicationCatalogImportProgressResult | null>(null);
 
 const PROGRESS_POLL_INTERVAL_MS = 500;
+
+/** 当前页药品 id，供编辑弹窗上下翻 */
+const catalogNavIds = computed(() =>
+  tableData.value.map((row) => String(row.medicationDefId ?? '').trim()).filter(Boolean),
+);
+
+/** 将树形分类选项展平为下拉框选项 */
+function flattenCategorySelectOptions(
+  options: CategoryOptionItem[] | null | undefined,
+  depth = 0,
+): SelectOption[] {
+  if (!options || !Array.isArray(options)) {
+    return [];
+  }
+  const prefix = depth > 0 ? `${'　'.repeat(depth)}` : '';
+  const result: SelectOption[] = [];
+  for (const item of options) {
+    const label = item.label || item.info || item.text || item.name || String(item.value);
+    result.push({ label: `${prefix}${label}`, value: String(item.value) });
+    if (item.children?.length) {
+      result.push(...flattenCategorySelectOptions(item.children, depth + 1));
+    }
+  }
+  return result;
+}
+
+const categoryCodeOptions = computed(() =>
+  flattenCategorySelectOptions(
+    initOptions.value?.medicationCategoryCodeOptions as CategoryOptionItem[] | undefined,
+  ),
+);
+
+const showOneRetreatTwoAntiFlag =
+  medicationCatalogPageConfig.showOneRetreatTwoAntiFlag !== false;
+
+const keyDrugTypeOptions: SelectOption[] = [
+  { label: '全部', value: '' },
+  { label: '基药', value: 'BASIC' },
+  { label: '国家重点监控药品', value: 'NATIONAL_MONITOR' },
+  { label: '集采药品', value: 'CENTRAL_PURCHASE' },
+  { label: '抗生素', value: 'ANTIBIOTIC' },
+  ...(showOneRetreatTwoAntiFlag
+    ? [{ label: '一退两抗', value: 'ONE_RETREAT_TWO_ANTI' }]
+    : []),
+];
+
+const medicinePropertyOptions: SelectOption[] = [
+  { label: '全部', value: '' },
+  { label: '麻醉药品', value: 'NARCOTIC' },
+  { label: '一类精神药品', value: 'PSYCH_ONE' },
+  { label: '二类精神药品', value: 'PSYCH_TWO' },
+];
+
+const statusOptions: SelectOption[] = [
+  { label: '全部', value: '' },
+  { label: '已启用', value: PublicationStatusCode.ACTIVE },
+  { label: '已停用', value: PublicationStatusCode.INACTIVE },
+];
+
+const ybMatchOptions: SelectOption[] = [
+  { label: '全部', value: '' },
+  { label: '已对码', value: 'true' },
+  { label: '未对码', value: 'false' },
+];
 
 const importProgressPercent = computed(() => {
   const p = importProgress.value?.percent;
@@ -124,6 +218,78 @@ const importProgressBarStatus = computed(() => {
   return undefined;
 });
 
+/** 空串筛选项不传后端 */
+function emptyToUndefined(raw: string): string | undefined {
+  const s = String(raw ?? '').trim();
+  return s === '' ? undefined : s;
+}
+
+/** 医保对码筛选归一 */
+function normalizeYbMatchFlagForApi(raw: string): boolean | undefined {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === '') {
+    return undefined;
+  }
+  if (s === 'true' || s === '1') {
+    return true;
+  }
+  if (s === 'false' || s === '0') {
+    return false;
+  }
+  return undefined;
+}
+
+/** 列表「是否对码」文案 */
+function formatYbMatchedText(flag: unknown): string {
+  if (flag === true || flag === 1 || flag === '1') {
+    return '是';
+  }
+  if (typeof flag === 'string' && flag.trim().toLowerCase() === 'true') {
+    return '是';
+  }
+  return '否';
+}
+
+/** 列表创建时间 */
+function formatCreatedAt(value: unknown): string {
+  if (value === null || value === undefined || value === '') {
+    return '--';
+  }
+  return formatDateTime(value as string) || '--';
+}
+
+/** 价格列：金额/单位 */
+function formatRetailPriceWithUnit(price: unknown, unitText: unknown): string {
+  if (price === null || price === undefined || price === '') {
+    return '--';
+  }
+  const formatted = formatMoneyUnitPriceDisplay(price, 2);
+  if (!formatted) {
+    return String(price);
+  }
+  const unit = typeof unitText === 'string' && unitText.trim() ? unitText.trim() : '';
+  return unit ? `${formatted}/${unit}` : formatted;
+}
+
+/** 状态 Tag 类型 */
+function getStatusTagType(statusEnum: unknown): 'danger' | 'info' | 'success' | 'warning' {
+  if (statusEnum === PublicationStatusCode.ACTIVE) {
+    return 'success';
+  }
+  if (statusEnum === PublicationStatusCode.INACTIVE) {
+    return 'warning';
+  }
+  if (statusEnum === PublicationStatusCode.DISCARDED) {
+    return 'danger';
+  }
+  return 'info';
+}
+
+/** 序号（跨页连续） */
+function rowIndexMethod(index: number): number {
+  return (queryParams.value.pageNo - 1) * queryParams.value.pageSize + index + 1;
+}
+
 function sleep(ms: number) {
   return new Promise<void>((resolve) => {
     setTimeout(resolve, ms);
@@ -135,7 +301,7 @@ function isTooManyRequestsError(error: unknown): boolean {
   return err.response?.status === 429 || err.code === 429;
 }
 
-/** File → 纯 base64（去掉 data URL 前缀），供导入接口 fileBytes 使用 */
+/** File → 纯 base64 */
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -153,237 +319,7 @@ function readFileAsBase64(file: File): Promise<string> {
   });
 }
 
-interface CategoryOptionItem {
-  children?: CategoryOptionItem[];
-  info?: string;
-  label?: string;
-  name?: string;
-  text?: string;
-  value: number | string;
-}
-
-/** 将树形分类选项展平为下拉框选项（保留层级缩进） */
-function flattenCategorySelectOptions(
-  options: CategoryOptionItem[] | null | undefined,
-  depth = 0,
-): Array<{ label: string; value: string }> {
-  if (!options || !Array.isArray(options)) {
-    return [];
-  }
-  const prefix = depth > 0 ? `${'　'.repeat(depth)}` : '';
-  const result: Array<{ label: string; value: string }> = [];
-  for (const item of options) {
-    const label = item.label || item.info || item.text || item.name || String(item.value);
-    result.push({ label: `${prefix}${label}`, value: String(item.value) });
-    if (item.children?.length) {
-      result.push(...flattenCategorySelectOptions(item.children, depth + 1));
-    }
-  }
-  return result;
-}
-
-const categoryCodeOptions = computed(() =>
-  flattenCategorySelectOptions(
-    initOptions.value?.medicationCategoryCodeOptions as CategoryOptionItem[] | undefined,
-  ),
-);
-
-const tableColumns: TableColumn[] = [
-  {
-    type: 'selection',
-    fixed: 'left',
-    width: 50,
-    align: 'center',
-  },
-  {
-    type: 'index',
-    label: '序号',
-    width: 60,
-    align: 'center',
-  },
-  {
-    prop: 'busNo',
-    label: '编码',
-    width: 150,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'name',
-    label: '项目名',
-    slot: 'name',
-    minWidth: 160,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'specification',
-    label: '规格',
-    width: 120,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'purchaseUnitRatio',
-    label: '采购拆零比例',
-    width: 120,
-    align: 'right',
-    headerAlign: 'right',
-  },
-  {
-    prop: 'statusEnum',
-    label: '状态',
-    slot: 'statusEnum',
-    width: 90,
-    align: 'center',
-  },
-  {
-    prop: 'categoryCode_dictText',
-    label: '分类',
-    width: 120,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'manufacturerText',
-    label: '生产厂家',
-    minWidth: 160,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'retailPrice',
-    label: '价格',
-    width: 120,
-    align: 'right',
-    headerAlign: 'right',
-    slot: 'retailPrice',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 260,
-    align: 'center',
-    headerAlign: 'center',
-  },
-];
-
-/**
- * 列表价格列：销售参考价固定两位，附包装单位文案。
- *
- * @param price 销售参考价
- * @param unitText 包装单位展示名
- */
-function formatRetailPriceWithUnit(price: unknown, unitText: unknown): string {
-  if (price === null || price === undefined || price === '') {
-    return '';
-  }
-  const formatted = formatMoneyUnitPriceDisplay(price, 2);
-  if (!formatted) {
-    return String(price);
-  }
-  const unit = typeof unitText === 'string' && unitText.trim() ? unitText.trim() : '';
-  return unit ? `${formatted}/${unit}` : formatted;
-}
-
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '请输入药品名称或编码',
-    clearable: true,
-  },
-  {
-    type: 'select',
-    prop: 'categoryCode',
-    label: '药品分类',
-    placeholder: '请选择药品分类',
-    clearable: true,
-    filterable: true,
-    /** TableLayout FormItem 默认 multiple=true，单选分类须显式关闭 */
-    multiple: false,
-    options: categoryCodeOptions.value,
-  },
-  {
-    type: 'select',
-    prop: 'keyDrugType',
-    label: '重点药类型',
-    placeholder: '全部',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '全部', value: '' },
-      { label: '基药', value: 'BASIC' },
-      { label: '国家重点监控药品', value: 'NATIONAL_MONITOR' },
-      { label: '集采药品', value: 'CENTRAL_PURCHASE' },
-      { label: '抗生素', value: 'ANTIBIOTIC' },
-    ],
-  },
-  {
-    type: 'select',
-    prop: 'medicinePropertyCode',
-    label: '药品性质',
-    placeholder: '全部',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '全部', value: '' },
-      { label: '麻醉药品', value: 'NARCOTIC' },
-      { label: '一类精神药品', value: 'PSYCH_ONE' },
-      { label: '二类精神药品', value: 'PSYCH_TWO' },
-    ],
-  },
-  {
-    type: 'select',
-    prop: 'statusEnum',
-    label: '启用状态',
-    placeholder: '全部',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '全部', value: '' },
-      { label: '已启用', value: PublicationStatusCode.ACTIVE },
-      { label: '已停用', value: PublicationStatusCode.INACTIVE },
-    ],
-  },
-  {
-    type: 'select',
-    prop: 'ybMatchFlag',
-    label: '医保对码',
-    placeholder: '全部',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '全部', value: '' },
-      { label: '已对码', value: 'true' },
-      { label: '未对码', value: 'false' },
-    ],
-  },
-  {
-    type: 'input',
-    prop: 'ybNo',
-    label: '医保编码',
-    placeholder: '请输入医保编码',
-    clearable: true,
-  },
-]);
-
-/** 分类筛选归一：空/数组转可提交的 string（对齐耗材目录） */
-function normalizeCategoryCodeForApi(raw: unknown): string | undefined {
-  if (raw === undefined || raw === null) {
-    return undefined;
-  }
-  // multi-select 误开时取首项，避免 Array.toString() 拼出 "1,2"
-  if (Array.isArray(raw)) {
-    if (raw.length === 0) {
-      return undefined;
-    }
-    const first = String(raw[0] ?? '').trim();
-    return first === '' ? undefined : first;
-  }
-  const s = String(raw).trim();
-  return s === '' ? undefined : s;
-}
-
-/** 重点药类型筛选归一：空/全部 → undefined；否则传 KeyDrugType code */
+/** 重点药类型/民族药类型筛选归一 */
 function normalizeKeyDrugTypeForApi(raw: unknown): string | undefined {
   if (raw === undefined || raw === null) {
     return undefined;
@@ -395,37 +331,7 @@ function normalizeKeyDrugTypeForApi(raw: unknown): string | undefined {
   return s;
 }
 
-/** 发布状态筛选归一：空/全部 → undefined */
-function normalizeStatusEnumForApi(raw: unknown): string | undefined {
-  if (raw === undefined || raw === null) {
-    return undefined;
-  }
-  const s = String(raw).trim();
-  return s === '' ? undefined : s;
-}
-
-/** 医保对码筛选归一：空/全部 → undefined；true/false 字符串 → boolean */
-function normalizeYbMatchFlagForApi(raw: unknown): boolean | undefined {
-  if (raw === undefined || raw === null) {
-    return undefined;
-  }
-  if (typeof raw === 'boolean') {
-    return raw;
-  }
-  const s = String(raw).trim().toLowerCase();
-  if (s === '' || s === '全部') {
-    return undefined;
-  }
-  if (s === 'true' || s === '1') {
-    return true;
-  }
-  if (s === 'false' || s === '0') {
-    return false;
-  }
-  return undefined;
-}
-
-/** 医保编码筛选归一：空 → undefined */
+/** 医保编码筛选归一 */
 function normalizeYbNoForApi(raw: unknown): string | undefined {
   if (raw === undefined || raw === null) {
     return undefined;
@@ -434,25 +340,24 @@ function normalizeYbNoForApi(raw: unknown): string | undefined {
   return s === '' ? undefined : s;
 }
 
-const handleQuery = async (params: Record<string, unknown>) => {
-  queryParams.value = {
-    ...queryParams.value,
-    ...params,
-  };
+/** 拉取列表 */
+async function handleQuery() {
   loading.value = true;
   try {
     const response = await pageMedicationCatalogApi({
       pageNo: queryParams.value.pageNo,
       pageSize: queryParams.value.pageSize,
-      keyword: queryParams.value.keyword || undefined,
-      categoryCode: normalizeCategoryCodeForApi(queryParams.value.categoryCode),
-      keyDrugType: normalizeKeyDrugTypeForApi(queryParams.value.keyDrugType),
-      medicinePropertyCode: normalizeKeyDrugTypeForApi(queryParams.value.medicinePropertyCode),
-      statusEnum: normalizeStatusEnumForApi(queryParams.value.statusEnum),
+      keyword: emptyToUndefined(queryParams.value.keyword),
+      categoryCode: emptyToUndefined(queryParams.value.categoryCode),
+      keyDrugType: emptyToUndefined(queryParams.value.keyDrugType),
+      medicinePropertyCode: emptyToUndefined(queryParams.value.medicinePropertyCode),
+      statusEnum: emptyToUndefined(queryParams.value.statusEnum),
       ybMatchFlag: normalizeYbMatchFlagForApi(queryParams.value.ybMatchFlag),
       ybNo: normalizeYbNoForApi(queryParams.value.ybNo),
+      ethnicMedicineTypeCode: showEthnicMedicineType
+        ? normalizeKeyDrugTypeForApi(queryParams.value.ethnicMedicineTypeCode)
+        : undefined,
     });
-
     const parsed = parsePagedRowsFromApiData<MedicationCatalogItem>(response.data);
     tableData.value = parsed.content;
     total.value = parsed.totalCount;
@@ -464,12 +369,20 @@ const handleQuery = async (params: Record<string, unknown>) => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-const handleReset = () => {
+/** 搜索：回第一页再查 */
+function handleSearch() {
+  queryParams.value.pageNo = 1;
+  void handleQuery();
+}
+
+/** 重置条件并查询 */
+function handleReset() {
+  const pageSize = queryParams.value.pageSize;
   queryParams.value = {
     pageNo: 1,
-    pageSize: 10,
+    pageSize,
     keyword: '',
     categoryCode: '',
     keyDrugType: '',
@@ -477,23 +390,35 @@ const handleReset = () => {
     statusEnum: '',
     ybMatchFlag: '',
     ybNo: '',
+    ethnicMedicineTypeCode: '',
   };
-  handleQuery(queryParams.value);
-};
+  void handleQuery();
+}
 
-const handlePagination = (pagination: { limit: number; page: number }) => {
-  queryParams.value.pageNo = pagination.page;
-  queryParams.value.pageSize = pagination.limit;
-  handleQuery(queryParams.value);
-};
+/** 下拉 change 即搜 */
+function handleFilterChange() {
+  queryParams.value.pageNo = 1;
+  void handleQuery();
+}
 
-const selectedRows = ref<MedicationCatalogItem[]>([]);
+/** 关键词回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
 
-const handleSelectionChange = (selection: MedicationCatalogItem[]) => {
-  selectedRows.value = selection;
-};
+/** 分页变更 */
+function handlePagination(payload: { page: number; limit: number }) {
+  queryParams.value.pageNo = payload.page;
+  queryParams.value.pageSize = payload.limit;
+  void handleQuery();
+}
 
-/** 打开新增/编辑弹窗（不走路由） */
+/** 勾选变更 */
+function handleSelectionChange(rows: MedicationCatalogItem[]) {
+  selectedRows.value = rows;
+}
+
+/** 打开新增/编辑弹窗 */
 function openCatalogEditor(medicationDefId: string) {
   if (medicationDefId !== 'new' && !medicationDefId) {
     ElMessage.warning('缺少药品ID');
@@ -503,7 +428,7 @@ function openCatalogEditor(medicationDefId: string) {
   catalogEditOpen.value = true;
 }
 
-/** 弹窗上一个/下一个：同页切 id，边界则翻页后再开相邻记录 */
+/** 弹窗上一个/下一个 */
 async function handleCatalogNavigate(direction: -1 | 1) {
   const plan = resolveCatalogRecordNavigation({
     recordIds: catalogNavIds.value,
@@ -523,7 +448,7 @@ async function handleCatalogNavigate(direction: -1 | 1) {
   catalogNavLoading.value = true;
   try {
     queryParams.value.pageNo = plan.targetPageNo;
-    await handleQuery(queryParams.value);
+    await handleQuery();
     const ids = catalogNavIds.value;
     const targetId = plan.pick === 'first' ? ids[0] : ids[ids.length - 1];
     if (!targetId) {
@@ -536,40 +461,57 @@ async function handleCatalogNavigate(direction: -1 | 1) {
   }
 }
 
-const handleAdd = () => {
+function handleAdd() {
   openCatalogEditor('new');
-};
+}
 
-/** 下载药品目录导入模板（v1.6） */
-const handleDownloadImportTemplate = async () => {
+function handleRowClick(row: MedicationCatalogItem) {
+  openCatalogEditor(String(row.medicationDefId || ''));
+}
+
+function handleCatalogFormSuccess() {
+  void handleQuery();
+}
+
+function handleViewLotPrices(row: MedicationCatalogItem) {
+  const id = String(row.medicationDefId || '');
+  if (!id) {
+    ElMessage.warning('缺少药品ID');
+    return;
+  }
+  lotPriceItemId.value = id;
+  lotPriceItemName.value = typeof row.name === 'string' ? row.name : '';
+  lotPriceCategoryCode.value = String(row.categoryCode ?? '').trim();
+  lotPriceOpen.value = true;
+}
+
+/** 下载药品目录导入模板（v1.2） */
+async function handleDownloadImportTemplate() {
   try {
     const data = await downloadMedicationCatalogImportTemplateApi();
     if (!data?.fileBytes?.trim()) {
       ElMessage.warning('模板内容为空，请稍后重试');
       return;
     }
-    downloadBinaryExportFile(data, data.fileName ?? '药品目录导入模板_v1.6.xlsx');
+    downloadBinaryExportFile(data, data.fileName ?? '药品目录导入模板_v1.2.xlsx');
     ElMessage.success('模板已下载');
   } catch (error) {
     console.error('下载导入模板失败:', error);
     ElMessage.error('下载导入模板失败，请稍后重试');
   }
-};
+}
 
-/**
- * 按当前筛选导出药品目录（与导入模板同列；超上限时后端 truncated）
- */
-const handleExportCatalog = async () => {
+async function handleExportCatalog() {
   exportLoading.value = true;
   try {
     const result = await exportMedicationCatalogApi({
-      keyword: queryParams.value.keyword || undefined,
-      categoryCode: queryParams.value.categoryCode || undefined,
-      keyDrugType: normalizeKeyDrugTypeForApi(queryParams.value.keyDrugType),
-      medicinePropertyCode: normalizeKeyDrugTypeForApi(queryParams.value.medicinePropertyCode),
-      statusEnum: normalizeStatusEnumForApi(queryParams.value.statusEnum),
+      keyword: emptyToUndefined(queryParams.value.keyword),
+      categoryCode: emptyToUndefined(queryParams.value.categoryCode),
+      keyDrugType: emptyToUndefined(queryParams.value.keyDrugType),
+      medicinePropertyCode: emptyToUndefined(queryParams.value.medicinePropertyCode),
+      statusEnum: emptyToUndefined(queryParams.value.statusEnum),
       ybMatchFlag: normalizeYbMatchFlagForApi(queryParams.value.ybMatchFlag),
-      ybNo: normalizeYbNoForApi(queryParams.value.ybNo),
+      ybNo: emptyToUndefined(queryParams.value.ybNo),
       exportColumns: MEDICATION_CATALOG_EXPORT_COLUMNS,
     });
     if (!result?.fileBytes?.trim()) {
@@ -590,11 +532,11 @@ const handleExportCatalog = async () => {
   } finally {
     exportLoading.value = false;
   }
-};
+}
 
-const handleImportClick = () => {
+function handleImportClick() {
   importFileInputRef.value?.click();
-};
+}
 
 async function pollImportUntilSettled(
   jobId: string,
@@ -650,7 +592,7 @@ async function handleImportFailure(progress: MedicationCatalogImportProgressResu
   ElMessage.error(message);
 }
 
-const handleImportFileChange = async (event: Event) => {
+async function handleImportFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = '';
@@ -678,7 +620,7 @@ const handleImportFileChange = async (event: Event) => {
     const progress = await pollImportUntilSettled(String(jobId));
     if (progress.status === 'SUCCEEDED') {
       ElMessage.success(`导入成功 ${progress.successCount ?? 0} 条`);
-      await handleQuery(queryParams.value);
+      await handleQuery();
       importProgressVisible.value = false;
       return;
     }
@@ -693,31 +635,9 @@ const handleImportFileChange = async (event: Event) => {
       importProgress.value = null;
     }
   }
-};
-
-const handleRowClick = (row: MedicationCatalogItem) => {
-  openCatalogEditor(String(row.medicationDefId || ''));
-};
-
-/** 弹窗保存成功后刷新当前表格 */
-function handleCatalogFormSuccess() {
-  handleQuery(queryParams.value);
 }
 
-/** 打开批号价格查看弹窗 */
-function handleViewLotPrices(row: MedicationCatalogItem) {
-  const id = String(row.medicationDefId || '');
-  if (!id) {
-    ElMessage.warning('缺少药品ID');
-    return;
-  }
-  lotPriceItemId.value = id;
-  lotPriceItemName.value = typeof row.name === 'string' ? row.name : '';
-  lotPriceCategoryCode.value = String(row.categoryCode ?? '').trim();
-  lotPriceOpen.value = true;
-}
-
-const handleStart = async (row: MedicationCatalogItem) => {
+async function handleStart(row: MedicationCatalogItem) {
   if (!row.medicationDefId) {
     ElMessage.warning('缺少药品ID');
     return;
@@ -725,14 +645,14 @@ const handleStart = async (row: MedicationCatalogItem) => {
   try {
     await startMedicationCatalogApi([String(row.medicationDefId)]);
     ElMessage.success('启用成功');
-    handleQuery(queryParams.value);
+    void handleQuery();
   } catch (error) {
     console.error('启用失败:', error);
     ElMessage.error('启用失败，请稍后重试');
   }
-};
+}
 
-const handleStop = async (row: MedicationCatalogItem) => {
+async function handleStop(row: MedicationCatalogItem) {
   if (!row.medicationDefId) {
     ElMessage.warning('缺少药品ID');
     return;
@@ -740,66 +660,60 @@ const handleStop = async (row: MedicationCatalogItem) => {
   try {
     await stopMedicationCatalogApi([String(row.medicationDefId)]);
     ElMessage.success('停用成功');
-    handleQuery(queryParams.value);
+    void handleQuery();
   } catch (error) {
     console.error('停用失败:', error);
     ElMessage.error('停用失败，请稍后重试');
   }
-};
+}
 
-const handleBatchStart = async () => {
+async function handleBatchStart() {
   if (selectedRows.value.length === 0) {
     ElMessage.warning('请先选择要启用的药品');
     return;
   }
-
   const ids = selectedRows.value
     .filter((row) => isMedicationPublicationRetired(row) && row.medicationDefId)
     .map((row) => String(row.medicationDefId));
-
   if (ids.length === 0) {
     ElMessage.warning('所选药品中没有处于「停用」状态的可启用项');
     return;
   }
-
   try {
     await startMedicationCatalogApi(ids);
     ElMessage.success(`成功启用 ${ids.length} 个药品`);
-    handleQuery(queryParams.value);
     selectedRows.value = [];
+    void handleQuery();
   } catch (error) {
     console.error('批量启用失败:', error);
     ElMessage.error('批量启用失败，请稍后重试');
   }
-};
+}
 
-const handleBatchStop = async () => {
+async function handleBatchStop() {
   if (selectedRows.value.length === 0) {
     ElMessage.warning('请先选择要停用的药品');
     return;
   }
-
   const ids = selectedRows.value
     .filter((row) => isMedicationPublicationActive(row) && row.medicationDefId)
     .map((row) => String(row.medicationDefId));
-
   if (ids.length === 0) {
     ElMessage.warning('所选药品中没有处于「已启用」状态的可停用项');
     return;
   }
-
   try {
     await stopMedicationCatalogApi(ids);
     ElMessage.success(`成功停用 ${ids.length} 个药品`);
-    handleQuery(queryParams.value);
     selectedRows.value = [];
+    void handleQuery();
   } catch (error) {
     console.error('批量停用失败:', error);
     ElMessage.error('批量停用失败，请稍后重试');
   }
-};
+}
 
-const doDeleteByIds = async (ids: string[]) => {
+async function doDeleteByIds(ids: string[]) {
   if (ids.length === 0) {
     ElMessage.warning('请先选择要删除的药品');
     return;
@@ -811,74 +725,41 @@ const doDeleteByIds = async (ids: string[]) => {
   });
   await deleteMedicationCatalogApi(ids);
   ElMessage.success('删除成功');
-  await handleQuery(queryParams.value);
   selectedRows.value = [];
-};
+  await handleQuery();
+}
 
-const handleDelete = async () => {
+async function handleDelete() {
   const ids = selectedRows.value
     .map((row) => row.medicationDefId)
     .filter(Boolean)
     .map(String);
   try {
     await doDeleteByIds(ids);
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (error !== 'cancel') {
       console.error('删除失败:', error);
-      ElMessage.error(error?.msg || error?.message || '删除失败，请稍后重试');
+      const err = error as { msg?: string; message?: string };
+      ElMessage.error(err.msg || err.message || '删除失败，请稍后重试');
     }
   }
-};
+}
 
-const handleRowDelete = async (row: MedicationCatalogItem) => {
+async function handleRowDelete(row: MedicationCatalogItem) {
   if (!row.medicationDefId) {
     ElMessage.warning('缺少药品ID');
     return;
   }
   try {
     await doDeleteByIds([String(row.medicationDefId)]);
-  } catch (error: any) {
+  } catch (error: unknown) {
     if (error !== 'cancel') {
       console.error('删除失败:', error);
-      ElMessage.error(error?.msg || error?.message || '删除失败，请稍后重试');
+      const err = error as { msg?: string; message?: string };
+      ElMessage.error(err.msg || err.message || '删除失败，请稍后重试');
     }
   }
-};
-
-const getStatusTagType = (statusEnum: unknown): 'danger' | 'info' | 'success' | 'warning' => {
-  if (statusEnum === PublicationStatusCode.ACTIVE) {
-    return 'success';
-  }
-  if (statusEnum === PublicationStatusCode.INACTIVE) {
-    return 'warning';
-  }
-  if (statusEnum === PublicationStatusCode.DISCARDED) {
-    return 'danger';
-  }
-  return 'info';
-};
-
-const initPage = async () => {
-  try {
-    const response = await medicationCatalogInitApi();
-    const data: MedicationCatalogInitResponse =
-      response.data || ({} as MedicationCatalogInitResponse);
-    if (data) {
-      initOptions.value = data;
-    }
-    handleQuery(queryParams.value);
-  } catch (error) {
-    console.error('初始化失败:', error);
-  }
-};
-
-onActivated(() => {
-  const needRefresh = sessionStorage.getItem('medicationCatalogRefresh');
-  if (needRefresh === 'true') {
-    sessionStorage.removeItem('medicationCatalogRefresh');
-    handleQuery(queryParams.value);
-  }
-});
+}
 
 /** 目录检查等引导跳转：按 openId 打开编辑，或按 keyword 预填检索 */
 async function applyRouteDeepLink() {
@@ -897,9 +778,28 @@ async function applyRouteDeepLink() {
     void router.replace({ path: route.path, query: nextQuery });
   }
   if (keyword && !openId) {
-    handleQuery(queryParams.value);
+    void handleQuery();
   }
 }
+
+/** 初始化选项并首查 */
+async function initPage() {
+  try {
+    const response = await medicationCatalogInitApi();
+    initOptions.value = response.data || ({} as MedicationCatalogInitResponse);
+  } catch (error) {
+    console.error('初始化失败:', error);
+  }
+  await handleQuery();
+}
+
+onActivated(() => {
+  const needRefresh = sessionStorage.getItem('medicationCatalogRefresh');
+  if (needRefresh === 'true') {
+    sessionStorage.removeItem('medicationCatalogRefresh');
+    void handleQuery();
+  }
+});
 
 watch(
   () => [route.query.openId, route.query.keyword],
@@ -910,45 +810,146 @@ watch(
   },
 );
 
-initPage();
+void initPage();
 void applyRouteDeepLink();
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-pagination="true"
-      row-key="medicationDefId"
-      border
-      stripe
-      size="default"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @selection-change="handleSelectionChange"
     >
-      <template #toolbar-actions>
-        <div class="flex flex-wrap items-center gap-2 [&_.el-button]:!m-0">
-          <ElButton type="primary" @click="handleAdd">新增</ElButton>
-          <ElButton :loading="importLoading" @click="handleDownloadImportTemplate">
-            下载导入模板
-          </ElButton>
-          <ElButton :loading="importLoading" type="primary" plain @click="handleImportClick">
-            导入
-          </ElButton>
-          <ElButton :loading="exportLoading" @click="handleExportCatalog">导出</ElButton>
-          <ElButton type="success" @click="handleBatchStart">批量启用</ElButton>
-          <ElButton type="warning" @click="handleBatchStop">批量停用</ElButton>
-          <ElButton type="danger" @click="handleDelete">删除</ElButton>
-        </div>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="药品名称或编码"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="药品分类">
+            <ElSelect
+              v-model="queryParams.categoryCode"
+              clearable
+              filterable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in categoryCodeOptions"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField v-if="showEthnicMedicineType" label="民族药类型">
+            <ElSelect
+              v-model="queryParams.ethnicMedicineTypeCode"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in ETHNIC_MEDICINE_TYPE_OPTIONS"
+                :key="opt.value || 'all'"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="重点药">
+            <ElSelect
+              v-model="queryParams.keyDrugType"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in keyDrugTypeOptions"
+                :key="opt.value || 'all'"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="药品性质">
+            <ElSelect
+              v-model="queryParams.medicinePropertyCode"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in medicinePropertyOptions"
+                :key="opt.value || 'all'"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="启用状态">
+            <ElSelect
+              v-model="queryParams.statusEnum"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in statusOptions"
+                :key="opt.value || 'all'"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="医保对码">
+            <ElSelect
+              v-model="queryParams.ybMatchFlag"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in ybMatchOptions"
+                :key="opt.value || 'all'"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="医保编码">
+            <ElInput
+              v-model="queryParams.ybNo"
+              clearable
+              placeholder="请输入医保编码"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
+        <ElButton type="primary" @click="handleAdd">新增</ElButton>
+        <ElButton :loading="importLoading" @click="handleDownloadImportTemplate">
+          下载导入模板
+        </ElButton>
+        <ElButton :loading="importLoading" @click="handleImportClick">导入</ElButton>
+        <ElButton :loading="exportLoading" @click="handleExportCatalog">导出</ElButton>
+        <ElButton @click="handleBatchStart">批量启用</ElButton>
+        <ElButton @click="handleBatchStop">批量停用</ElButton>
+        <ElButton type="danger" plain @click="handleDelete">删除</ElButton>
         <input
           ref="importFileInputRef"
           type="file"
@@ -960,53 +961,160 @@ void applyRouteDeepLink();
         />
       </template>
 
-      <template #name="{ row }">
-        <a
-          href="javascript:void(0)"
-          class="text-primary cursor-pointer hover:underline"
-          @click="handleRowClick(row)"
+      <ElTable
+        v-loading="loading"
+        class="l2-med-table h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="medicationDefId"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+        @selection-change="handleSelectionChange"
+      >
+        <ElTableColumn type="selection" width="48" align="center" fixed="left" />
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="busNo"
+          label="编码"
+          width="140"
+          align="center"
+          show-overflow-tooltip
+        />
+        <ElTableColumn prop="name" label="项目名" min-width="160" align="center">
+          <template #default="{ row }">
+            <a
+              href="javascript:void(0)"
+              class="text-primary cursor-pointer hover:underline"
+              @click="handleRowClick(row)"
+            >
+              {{ row.name || '--' }}
+            </a>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="specification"
+          label="规格"
+          width="120"
+          align="center"
+          show-overflow-tooltip
         >
-          {{ row.name }}
-        </a>
-      </template>
-
-      <template #statusEnum="{ row }">
-        <ElTag
-          :type="getStatusTagType(row.statusEnum)"
-          :effect="row.statusEnum === PublicationStatusCode.DISCARDED ? 'plain' : 'dark'"
+          <template #default="{ row }">
+            {{ row.specification || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="purchaseUnitRatio"
+          label="采购拆零比例"
+          width="110"
+          align="right"
+          header-align="right"
         >
-          {{ row.statusEnum_enumText || '未知' }}
-        </ElTag>
-      </template>
-
-      <template #retailPrice="{ row }">
-        {{ formatRetailPriceWithUnit(row.retailPrice, row.packageUnitCode_dictText) }}
-      </template>
-
-      <template #action="{ row }">
-        <div class="flex items-center justify-center gap-1">
-          <ElButton type="primary" link @click="handleRowClick(row)">编辑</ElButton>
-          <ElButton type="primary" link @click="handleViewLotPrices(row)">价格</ElButton>
-          <ElButton
-            v-if="isMedicationPublicationActive(row)"
-            type="warning"
-            link
-            @click="handleStop(row)"
-          >
-            停用
-          </ElButton>
-          <ElButton
-            v-else-if="isMedicationPublicationRetired(row)"
-            type="success"
-            link
-            @click="handleStart(row)"
-          >
-            启用
-          </ElButton>
-          <ElButton type="danger" link @click="handleRowDelete(row)">删除</ElButton>
-        </div>
-      </template>
-    </TableLayout>
+          <template #default="{ row }">
+            {{ row.purchaseUnitRatio ?? '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="statusEnum" label="状态" width="88" align="center">
+          <template #default="{ row }">
+            <ElTag :type="getStatusTagType(row.statusEnum)" effect="plain">
+              {{ row.statusEnum_enumText || '未知' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="categoryCode_dictText"
+          label="分类"
+          width="100"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ row.categoryCode_dictText || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="showEthnicMedicineType"
+          prop="ethnicMedicineTypeCode"
+          label="民族药类型"
+          width="100"
+          align="center"
+        >
+          <template #default="{ row }">
+            {{ formatEthnicMedicineTypeLabel(row.ethnicMedicineTypeCode) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="manufacturerText"
+          label="生产厂家"
+          min-width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ row.manufacturerText || '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="retailPrice"
+          label="价格"
+          width="110"
+          align="right"
+          header-align="right"
+        >
+          <template #default="{ row }">
+            {{ formatRetailPriceWithUnit(row.retailPrice, row.packageUnitCode_dictText) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="ybMatchFlag" label="是否对码" width="88" align="center">
+          <template #default="{ row }">
+            {{ formatYbMatchedText(row.ybMatchFlag) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="createdAt" label="创建时间" width="160" align="center">
+          <template #default="{ row }">
+            {{ formatCreatedAt(row.createdAt) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="200" align="center" fixed="right">
+          <template #default="{ row }">
+            <div class="flex items-center justify-center gap-1">
+              <ElButton type="primary" link @click="handleRowClick(row)">编辑</ElButton>
+              <ElButton type="primary" link @click="handleViewLotPrices(row)">价格</ElButton>
+              <ElButton
+                v-if="isMedicationPublicationActive(row)"
+                type="warning"
+                link
+                @click="handleStop(row)"
+              >
+                停用
+              </ElButton>
+              <ElButton
+                v-else-if="isMedicationPublicationRetired(row)"
+                type="success"
+                link
+                @click="handleStart(row)"
+              >
+                启用
+              </ElButton>
+              <ElButton type="danger" link @click="handleRowDelete(row)">删除</ElButton>
+            </div>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <MedicationCatalogEditDialog
       v-model="catalogEditOpen"
@@ -1045,10 +1153,10 @@ void applyRouteDeepLink();
           striped
           striped-flow
         />
-        <p class="text-sm text-gray-600">{{ importProgressText }}</p>
+        <p class="text-sm text-[var(--el-text-color-regular)]">{{ importProgressText }}</p>
         <ul
           v-if="importProgress?.errorMessages?.length"
-          class="max-h-40 overflow-y-auto text-sm text-red-600"
+          class="max-h-40 overflow-y-auto text-sm text-[var(--el-color-danger)]"
         >
           <li v-for="(line, idx) in importProgress.errorMessages" :key="idx">
             {{ line }}
@@ -1063,3 +1171,24 @@ void applyRouteDeepLink();
     </ElDialog>
   </Page>
 </template>
+
+<style scoped>
+/*
+ * 查询区收紧：Filter 默认 4 列 1fr 会把控件拉满；此处改密密列 + 控件上限宽。
+ * 不走 SFC scoped 丢失风险：原子类在根上，关键规则写在本页 scoped 覆盖 Filter。
+ */
+.medication-catalog-page :deep(.table-layout-filter__form) {
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px 12px;
+}
+
+.medication-catalog-page :deep(.table-layout-filter__form .el-form-item__content > .el-input),
+.medication-catalog-page :deep(.table-layout-filter__form .el-form-item__content > .el-select) {
+  width: 160px !important;
+  max-width: 160px;
+}
+
+.medication-catalog-page :deep(.table-layout-filter__actions) {
+  grid-column: auto;
+}
+</style>

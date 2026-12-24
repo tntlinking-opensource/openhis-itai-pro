@@ -38,7 +38,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 耗材目录导入 xlsx 模板生成器（模板 v1.0：全字段对齐新增耗材表单，32 列）。
+ * 耗材目录导入 xlsx 模板生成器（模板 v1.1：全字段对齐新增耗材表单，36 列，含追溯码/剂量单位）。
  */
 @Service
 @RequiredArgsConstructor
@@ -257,9 +257,9 @@ public class DeviceCatalogImportTemplateBuilder {
         CellStyle exampleStyle = this.createExampleStyle(workbook);
         Set<String> requiredSet = new HashSet<>(Arrays.asList(DeviceCatalogImportConstants.REQUIRED_HEADERS));
         Row groupRow = dataSheet.createRow(0);
-        this.mergeAndLabel(dataSheet, groupRow, 0, 13, "基础信息");
-        this.mergeAndLabel(dataSheet, groupRow, 14, 25, "库存与单位（价格：元/包装单位）");
-        this.mergeAndLabel(dataSheet, groupRow, 26, 32, "业务信息");
+        this.mergeAndLabel(dataSheet, groupRow, 0, 12, "基础信息");
+        this.mergeAndLabel(dataSheet, groupRow, 13, 28, "库存与单位（价格：元/包装单位）");
+        this.mergeAndLabel(dataSheet, groupRow, 29, 35, "业务信息");
         Row headerRow = dataSheet.createRow(DeviceCatalogImportConstants.HEADER_ROW_INDEX);
         for (int col = 0; col < DeviceCatalogImportConstants.COLUMN_HEADERS.length; col++) {
             String header = DeviceCatalogImportConstants.COLUMN_HEADERS[col];
@@ -297,10 +297,14 @@ public class DeviceCatalogImportTemplateBuilder {
         values[15] = "100";
         values[16] = "盒";
         values[17] = "100";
-        values[18] = "支";
-        values[19] = "1";
-        values[20] = "35";
-        values[21] = "48";
+        values[18] = "盒";
+        values[19] = "100";
+        values[20] = "支";
+        values[21] = "1";
+        values[22] = "支";
+        values[23] = "1";
+        values[24] = "35";
+        values[25] = "48";
         return values;
     }
 
@@ -321,10 +325,14 @@ public class DeviceCatalogImportTemplateBuilder {
         values[15] = "50";
         values[16] = "箱";
         values[17] = "50";
-        values[18] = "套";
-        values[19] = "1";
-        values[20] = "80";
-        values[21] = "110";
+        values[18] = "箱";
+        values[19] = "50";
+        values[20] = "套";
+        values[21] = "1";
+        values[22] = "套";
+        values[23] = "1";
+        values[24] = "80";
+        values[25] = "110";
         return values;
     }
 
@@ -435,11 +443,13 @@ public class DeviceCatalogImportTemplateBuilder {
         this.addListValidation(dataSheet, helper, firstRow, lastRow, 13, "OPT_UNIT", "请选择采购单位");
         this.addListValidation(dataSheet, helper, firstRow, lastRow, 14, "OPT_UNIT", "请选择拆零单位");
         this.addListValidation(dataSheet, helper, firstRow, lastRow, 16, "OPT_UNIT", "请选择包装单位");
-        this.addListValidation(dataSheet, helper, firstRow, lastRow, 18, "OPT_UNIT", "请选择库存单位");
-        this.addListValidation(dataSheet, helper, firstRow, lastRow, 27, "OPT_YES_NO", "请选择过敏标记");
-        this.addListValidation(dataSheet, helper, firstRow, lastRow, 28, "OPT_YES_NO", "请选择医保标记");
-        this.addListValidation(dataSheet, helper, firstRow, lastRow, 29, "OPT_YES_NO", "请选择高值耗材标志");
-        this.addListValidation(dataSheet, helper, firstRow, lastRow, 30, "OPT_YES_NO", "请选择收费耗材");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 18, "OPT_UNIT", "请选择追溯码单位");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 20, "OPT_UNIT", "请选择剂量单位");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 22, "OPT_UNIT", "请选择库存单位");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 31, "OPT_YES_NO", "请选择过敏标记");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 32, "OPT_YES_NO", "请选择医保标记");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 33, "OPT_YES_NO", "请选择高值耗材标志");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 34, "OPT_YES_NO", "请选择收费耗材");
     }
 
     /**

@@ -12,6 +12,7 @@ import com.zxplat.plugin.chs.domain.outpatient.result.OpPlatformRegistrationResu
 import com.zxplat.plugin.chs.domain.outpatient.command.OpPreSettleBatchCommand;
 import com.zxplat.plugin.chs.domain.outpatient.result.OpPreSettleBatchResult;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpPreSettleCommand;
+import com.zxplat.plugin.chs.domain.outpatient.result.OpFeeLineCutResult;
 import com.zxplat.plugin.chs.domain.outpatient.result.OpPreSettleGroupResult;
 import com.zxplat.plugin.chs.domain.outpatient.result.OpPreSettleResult;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpRevokeFeeDetailCommand;
@@ -30,6 +31,7 @@ import com.zxplat.domain.infrastructure.integration.insurance.outpatient.Extensi
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionIn.OutpatientChargeRevokeSettleExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionIn.OutpatientRegistrationPlatformExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionOut.OutpatientChargeConfirmExtensionOut;
+import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionOut.OutpatientChargeFeeLineCutExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionOut.OutpatientChargePreSettleBatchExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionOut.OutpatientChargePreSettleGroupExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionOut.OutpatientChargePreSettleExtensionOut;
@@ -106,6 +108,18 @@ public final class ChsOutpatientInsuranceIntegrationMapper {
         out.setCvlservPay(result.getCvlservPay());
         out.setHifpPay(result.getHifpPay());
         out.setOthPay(result.getOthPay());
+        // 展示透传：大病/救助等基金与政策口径（不参与 health 应收重算）
+        out.setHifesPay(result.getHifesPay());
+        out.setHifmiPay(result.getHifmiPay());
+        out.setHifobPay(result.getHifobPay());
+        out.setMafPay(result.getMafPay());
+        out.setHifdmPay(result.getHifdmPay());
+        out.setFulamtOwnpayAmt(result.getFulamtOwnpayAmt());
+        out.setOverlmtSelfpay(result.getOverlmtSelfpay());
+        out.setPreselfpayAmt(result.getPreselfpayAmt());
+        out.setInscpScpAmt(result.getInscpScpAmt());
+        out.setPsnPartAmt(result.getPsnPartAmt());
+        out.setHospPartAmt(result.getHospPartAmt());
         return out;
     }
 
@@ -151,11 +165,41 @@ public final class ChsOutpatientInsuranceIntegrationMapper {
         out.setCvlservPay(group.getCvlservPay());
         out.setHifpPay(group.getHifpPay());
         out.setOthPay(group.getOthPay());
+        out.setHifesPay(group.getHifesPay());
+        out.setHifmiPay(group.getHifmiPay());
+        out.setHifobPay(group.getHifobPay());
+        out.setMafPay(group.getMafPay());
+        out.setHifdmPay(group.getHifdmPay());
+        out.setFulamtOwnpayAmt(group.getFulamtOwnpayAmt());
+        out.setOverlmtSelfpay(group.getOverlmtSelfpay());
+        out.setPreselfpayAmt(group.getPreselfpayAmt());
+        out.setInscpScpAmt(group.getInscpScpAmt());
+        out.setPsnPartAmt(group.getPsnPartAmt());
+        out.setHospPartAmt(group.getHospPartAmt());
         out.setGroupIndex(group.getGroupIndex());
         out.setMedType(group.getMedType());
         out.setDiseCodg(group.getDiseCodg());
         out.setAccountId(group.getAccountId());
         out.setChargeItemIds(group.getChargeItemIds());
+        // Asm：行级 2204 分割透传，供收银估算行报销权重
+        if (group.getFeeLineCuts() != null && !group.getFeeLineCuts().isEmpty()) {
+            List<OutpatientChargeFeeLineCutExtensionOut> cuts = new ArrayList<>(group.getFeeLineCuts().size());
+            for (OpFeeLineCutResult cut : group.getFeeLineCuts()) {
+                if (cut == null || cut.getChargeItemId() == null) {
+                    continue;
+                }
+                cuts.add(new OutpatientChargeFeeLineCutExtensionOut()
+                    .setChargeItemId(cut.getChargeItemId())
+                    .setDetItemFeeSumamt(cut.getDetItemFeeSumamt())
+                    .setSelfpayProp(cut.getSelfpayProp())
+                    .setFulamtOwnpayAmt(cut.getFulamtOwnpayAmt())
+                    .setOverlmtAmt(cut.getOverlmtAmt())
+                    .setPreselfpayAmt(cut.getPreselfpayAmt())
+                    .setInscpScpAmt(cut.getInscpScpAmt())
+                    .setChrgitmLv(cut.getChrgitmLv()));
+            }
+            out.setFeeLineCuts(cuts);
+        }
         return out;
     }
 
@@ -333,7 +377,8 @@ public final class ChsOutpatientInsuranceIntegrationMapper {
             .setInsuplcAdmdvs(command.getInsuplcAdmdvs())
             .setInsutype(command.getInsutype())
             .setMedType(command.getMedType())
-            .setIdCardAsMdtrtCert(command.getIdCardAsMdtrtCert());
+            .setIdCardAsMdtrtCert(command.getIdCardAsMdtrtCert())
+            .setPrescriberPractitionerId(command.getPrescriberPractitionerId());
     }
 
     public static OutpatientRegistrationPlatformExtensionOut toExtensionRegistrationOut(

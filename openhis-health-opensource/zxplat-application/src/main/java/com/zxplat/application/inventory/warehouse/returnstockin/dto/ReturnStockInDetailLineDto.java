@@ -5,6 +5,8 @@
 package com.zxplat.application.inventory.warehouse.returnstockin.dto;
 
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
@@ -86,4 +88,22 @@ public class ReturnStockInDetailLineDto {
      */
     @Schema(description = "产品目录 productCatalog")
     private ProductDefinitionCatalogEditorHintsDto productCatalog;
+
+    /** 源货位 sourceLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 源货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    private String sourceLocationStoreName;
+
+    /** 目的货位 purposeLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
+    /** 目的货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    private String purposeLocationStoreName;
 }

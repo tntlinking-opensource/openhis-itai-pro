@@ -20,28 +20,13 @@
   font-size: 12px;
 }
 
-/* 格式工具横滚；全屏/保存栏在滚动条右侧固定，避免小屏把保存盖住 */
+/* 格式工具区；全屏/保存栏右侧固定。不出现横向滚动条 */
 .office-ribbon__scroll {
   display: flex;
   flex: 1 1 auto;
   align-items: stretch;
   min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: thin;
-}
-
-.office-ribbon__scroll::-webkit-scrollbar {
-  height: 6px;
-}
-
-.office-ribbon__scroll::-webkit-scrollbar-thumb {
-  background: #c4c4c4;
-  border-radius: 3px;
-}
-
-.office-ribbon__scroll::-webkit-scrollbar-track {
-  background: transparent;
+  overflow: hidden;
 }
 
 .rib-col {
@@ -51,6 +36,38 @@
   justify-content: center;
   gap: 2px;
   padding: 0 8px;
+}
+
+/* 页边距/标题/查找替换/导出：两列对齐，列宽以下边为准 */
+.rib-col--page-ops {
+  gap: 2px;
+}
+
+.rib-page-grid {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  gap: 2px;
+  align-items: center;
+}
+
+.rib-page-grid__cell,
+.rib-page-grid__hit {
+  display: flex !important;
+  width: 100%;
+  min-width: 0;
+}
+
+.rib-page-grid__cell .rib-btn,
+.rib-page-grid__hit .rib-btn,
+.rib-page-grid__cell > .rib-btn {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+.rib-page-grid .el-tooltip__trigger,
+.rib-page-grid .el-dropdown {
+  display: flex;
+  width: 100%;
 }
 
 .rib-col__line {
@@ -69,6 +86,15 @@
 
 .rib-col--station .rib-col__line {
   justify-content: flex-end;
+}
+
+.rib-col--station-start {
+  padding-right: 4px;
+  padding-left: 4px;
+}
+
+.rib-col--station-start .rib-col__line {
+  justify-content: flex-start;
 }
 
 .rib-vline {
@@ -244,45 +270,105 @@
   text-overflow: clip;
 }
 
-.rib-color {
-  position: relative;
-  width: 26px;
+/* Word 拆分色按钮：主区套用上次色，小箭头展开色板 */
+.rib-color-split {
+  display: inline-flex;
+  align-items: stretch;
   height: 26px;
-}
-
-.rib-color .el-color-picker,
-.rib-color .el-color-picker__trigger {
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  opacity: 0;
-  border: 0;
-}
-
-.rib-color__face {
-  pointer-events: none;
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  font-size: 15px;
-  font-weight: 700;
-  font-family: 'Times New Roman', serif;
-  line-height: 1;
+  border: 1px solid transparent;
   border-radius: 4px;
 }
 
-.rib-color:hover .rib-color__face {
-  background: #e6e6e6;
+.rib-color-split:hover,
+.rib-color-split:focus-within {
+  border-color: #e5e5e5;
+}
+
+.rib-color-split .el-tooltip__trigger {
+  display: inline-flex;
+  height: 100%;
+}
+
+.rib-color-split__main,
+.rib-color-split__caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #333;
+  cursor: pointer;
+}
+
+.rib-color-split__main {
+  flex-direction: column;
+  gap: 2px;
+  min-width: 22px;
+  padding: 0 4px;
+  border-radius: 3px 0 0 3px;
+}
+
+.rib-color-split__main .rib-svg {
+  width: 14px;
+  height: 14px;
+}
+
+.rib-color-split__main:hover {
+  background: #f0f0f0;
+}
+
+.rib-color-split__glyph {
+  display: block;
+  height: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  font-family: 'Times New Roman', 'SimSun', serif;
+  line-height: 12px;
+}
+
+.rib-color-split__caret {
+  position: relative;
+  width: 14px;
+  border-radius: 0 3px 3px 0;
+}
+
+.rib-color-split__caret::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 1px;
+  background: transparent;
+}
+
+.rib-color-split:hover .rib-color-split__caret::before,
+.rib-color-split:focus-within .rib-color-split__caret::before {
+  background: #d0d0d0;
+}
+
+.rib-color-split__caret:hover,
+.rib-color-split__caret.is-open {
+  background: #f0f0f0;
+}
+
+.rib-color-split__arrow {
+  display: block;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 5px 4px 0;
+  border-color: #444 transparent transparent;
 }
 
 .rib-color__bar {
+  display: block;
   width: 14px;
-  height: 3px;
-  margin-top: 2px;
-  border-radius: 1px;
+  height: 4px;
+  border-radius: 0.5px;
 }
 
 .style-gallery {
@@ -405,6 +491,14 @@
   color: #666;
   background: #fff;
   border-top: 1px solid #e6e6e6;
+}
+
+.office-status .canvas-emr-status__actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
+  margin-left: auto;
 }
 
 .office-status :deep(.el-select__wrapper) {

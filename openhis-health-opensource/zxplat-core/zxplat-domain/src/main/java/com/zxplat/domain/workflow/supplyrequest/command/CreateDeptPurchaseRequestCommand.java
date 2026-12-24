@@ -57,6 +57,12 @@ public class CreateDeptPurchaseRequestCommand
         private String purposeTypeEnum;
         /** 科室药房位置主键（单端点真源）。 */
         private Long purposeLocationId;
+        /**
+         * 科室药房货位主键；该药房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}。</p>
+         */
+        private Long purposeLocationStoreId;
         /** 期望/业务时间（制单时刻）。 */
         private LocalDateTime occurrenceTime;
         /** 经手人医务人员主键。 */

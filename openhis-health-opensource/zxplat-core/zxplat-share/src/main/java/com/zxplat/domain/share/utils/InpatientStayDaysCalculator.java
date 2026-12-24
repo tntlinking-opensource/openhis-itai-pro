@@ -9,10 +9,10 @@ import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 
 /**
- * 住院天数计算器（即进不计出）。
+ * 住院天数计算器（即进不计出 / 记进不计出）。
  *
  * <p>规则：入院日计、出院日不计。例：11 日入院、13 日出院 → 2 天（11、12）。
- * 同日入出按 1 天。在院未出院时含当日（今日仍算住院日）。</p>
+ * 同日入出按 1 天。在院未出院时把「今天」当作出院日同样不计（例：19 入院、21 仍在院 → 2 天；22 日才到 3 天）。</p>
  */
 public final class InpatientStayDaysCalculator {
 
@@ -53,10 +53,10 @@ public final class InpatientStayDaysCalculator {
     }
 
     /**
-     * 列表/报表展示用住院天数：有出院日走即进不计出；在院含当日。
+     * 列表/报表展示用住院天数：有出院日与在院均走即进不计出（止点日不计）。
      *
      * @param admTime  入院时间；空则无法计算
-     * @param dscgTime 出院时间；空表示仍在院，截至今天且含当日
+     * @param dscgTime 出院时间；空表示仍在院，截至今天且<strong>不计当日</strong>（与已出院同口径）
      * @return 天数；无入院时间返回 null
      */
     public static Integer calcDisplayStayDays(LocalDateTime admTime, LocalDateTime dscgTime) {
@@ -68,11 +68,7 @@ public final class InpatientStayDaysCalculator {
         if (dscgTime != null) {
             return calcDischargedStayDays(admDate, dscgTime.toLocalDate());
         }
-        // 在院：含当日（今日仍住院）
-        long days = ChronoUnit.DAYS.between(admDate, LocalDate.now()) + 1L;
-        if (days < 1L) {
-            return 1;
-        }
-        return (int) days;
+        // 在院：今天当作出院日，同样不计当日（19 入院、21 在院 → 2；22 日 → 3）
+        return calcDischargedStayDays(admDate, LocalDate.now());
     }
 }

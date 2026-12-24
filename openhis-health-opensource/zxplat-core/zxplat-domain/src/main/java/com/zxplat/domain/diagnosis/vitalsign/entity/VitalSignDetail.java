@@ -7,6 +7,7 @@ package com.zxplat.domain.diagnosis.vitalsign.entity;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -18,12 +19,14 @@ import java.time.LocalDateTime;
 
 /**
  * 生命体征明细行（{@code dia_vital_sign_detail}，DM-DIA-002 v2.1 §3.2）。
+ *
+ * <p>实现 {@link IExcludeFromAudit}：批量录入明细行高频，不写入 {@code zxplat_audit_logs}。</p>
  */
 @Getter
 @Setter
 @Entity
 @Table(name = "dia_vital_sign_detail")
-public class VitalSignDetail extends BaseAuditedEntity {
+public class VitalSignDetail extends BaseAuditedEntity implements IExcludeFromAudit {
 
     /** 主表标识 FK {@code dia_vital_sign.id}。 */
     @Column(name = "vital_sign_id", nullable = false)
@@ -48,6 +51,12 @@ public class VitalSignDetail extends BaseAuditedEntity {
     /** 明细备注。 */
     @Column(name = "remark", length = 500)
     private String remark;
+
+    /**
+     * 护理记录整单 JSON（仅 {@code NURSING_RECORD} 使用；体温单为空）。
+     */
+    @Column(name = "item_json")
+    private String itemJson;
 
     /**
      * 断言术语体系 code 非空。

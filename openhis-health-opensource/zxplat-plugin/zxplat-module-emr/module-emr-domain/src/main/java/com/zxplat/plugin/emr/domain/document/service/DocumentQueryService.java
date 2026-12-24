@@ -16,6 +16,8 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
@@ -75,6 +77,49 @@ public class DocumentQueryService {
             }
         }
         return filtered;
+    }
+
+    /**
+     * 按就诊主键集合列出仍为草稿的文书主键（自动提交归档候选）。
+     *
+     * <p>{@code encounter_id} 存字符串；调用方传入 Long 后在此转字符串 IN。</p>
+     *
+     * @param encounterIds 就诊主键集合；空则返回空列表
+     * @return 草稿文书主键；无命中时空列表
+     */
+    public List<Long> listDraftIdsByEncounterIds(Collection<Long> encounterIds) {
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> encounterKeys = new ArrayList<>();
+        for (Long encounterId : encounterIds) {
+            // 跳过空主键
+            if (encounterId != null) {
+                encounterKeys.add(String.valueOf(encounterId));
+            }
+        }
+        if (encounterKeys.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Specification<Document> spec = (root, cq, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("isDeleted"), false));
+            predicates.add(cb.equal(root.get("status"), DocumentManager.STATUS_DRAFT));
+            predicates.add(root.get("encounterId").in(encounterKeys));
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        List<Document> docs = documentRepository.findAll(spec);
+        if (docs == null || docs.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Long> ids = new ArrayList<>();
+        for (Document doc : docs) {
+            // 仅收集有效主键
+            if (doc != null && doc.getId() != null) {
+                ids.add(doc.getId());
+            }
+        }
+        return ids;
     }
 
     /**

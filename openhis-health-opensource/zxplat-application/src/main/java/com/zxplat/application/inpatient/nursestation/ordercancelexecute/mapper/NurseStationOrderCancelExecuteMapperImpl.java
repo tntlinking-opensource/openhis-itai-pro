@@ -7,6 +7,7 @@ package com.zxplat.application.inpatient.nursestation.ordercancelexecute.mapper;
 import com.zxplat.application.inpatient.nursestation.dispensesummary.assembler.NurseStationDispenseSummaryWriteAssembler.SummaryMergeGroup;
 import com.zxplat.application.inpatient.nursestation.dispensesummary.mapper.NurseStationDispenseSummaryMapper;
 import com.zxplat.application.inpatient.nursestation.ordercancelexecute.response.CancelNurseStationOrderExecutionsResponse;
+import com.zxplat.domain.administration.chargeitem.command.OffsetOrderExecuteChargeItemsByProcedureIdsCommand;
 import com.zxplat.domain.administration.chargeitem.command.VoidOrderExecuteChargeItemsByProcedureIdsCommand;
 import com.zxplat.domain.administration.encounter.queries.InpatientEncounterPageQuery;
 import com.zxplat.domain.clinical.procedure.command.CancelProcedureRecordCommand;
@@ -23,6 +24,7 @@ import com.zxplat.domain.workflow.servicerequest.command.RemoveExecutedServiceRe
 import com.zxplat.domain.workflow.supplyrequest.command.CreateSummarySupplyRequestCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.RejectRequestCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.RemoveByBusNoCommand;
+import com.zxplat.domain.workflow.supplyrequest.command.SubmitApprovalCommand;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -137,7 +139,7 @@ public class NurseStationOrderCancelExecuteMapperImpl implements NurseStationOrd
     }
 
     /**
-     * 长期执行新建 Charge 逻辑删命令。
+     * 未发/无核发：执行族待结算 Charge 逻辑删命令。
      *
      * @param procedureIds 执行记录主键集合
      * @param operatorId   操作人
@@ -148,6 +150,24 @@ public class NurseStationOrderCancelExecuteMapperImpl implements NurseStationOrd
         Collection<Long> procedureIds,
         Long operatorId) {
         VoidOrderExecuteChargeItemsByProcedureIdsCommand command = new VoidOrderExecuteChargeItemsByProcedureIdsCommand();
+        command.setOperatorId(operatorId);
+        command.setProcedureIds(procedureIds);
+        return command;
+    }
+
+    /**
+     * 已核发取消执行：执行族待结算 Charge 冲销留痕命令。
+     *
+     * @param procedureIds 被对冲 COMPLETED 执行记录主键集合
+     * @param operatorId   操作人
+     * @return 冲销命令
+     */
+    @Override
+    public OffsetOrderExecuteChargeItemsByProcedureIdsCommand toOffsetOrderExecuteChargeItemsByProcedureIdsCommand(
+        Collection<Long> procedureIds,
+        Long operatorId) {
+        OffsetOrderExecuteChargeItemsByProcedureIdsCommand command =
+            new OffsetOrderExecuteChargeItemsByProcedureIdsCommand();
         command.setOperatorId(operatorId);
         command.setProcedureIds(procedureIds);
         return command;
@@ -288,12 +308,13 @@ public class NurseStationOrderCancelExecuteMapperImpl implements NurseStationOrd
     }
 
     /**
-     * 创建汇总 SupplyRequest 命令（初态 PENDING_APPROVAL）。
+     * 创建汇总 SupplyRequest 命令（初态 PENDING_APPROVAL；同事务随后须自动发送）。
      *
-     * @param summaryNo   汇总单号
-     * @param groups      合并组
-     * @param applicantId 申请人（医务人员）
-     * @param operatorId  操作人
+     * @param summaryNo            汇总单号
+     * @param groups               合并组
+     * @param applicantId          申请人（医务人员）
+     * @param operatorId           操作人
+     * @param loginOrganizationId  登录科室（申领科室；可空）
      * @return 创建命令
      */
     @Override
@@ -301,9 +322,29 @@ public class NurseStationOrderCancelExecuteMapperImpl implements NurseStationOrd
         String summaryNo,
         List<SummaryMergeGroup> groups,
         Long applicantId,
-        Long operatorId) {
+        Long operatorId,
+        Long loginOrganizationId) {
         return nurseStationDispenseSummaryMapper.toCreateSummarySupplyRequestCommand(
-            summaryNo, groups, applicantId, operatorId, null);
+            summaryNo, groups, applicantId, operatorId, loginOrganizationId);
+    }
+
+    /**
+     * 重建单自动发送命令（与 IF-IP-SUM-04 / IF-IP-SUM-05 同构）。
+     *
+     * @param summaryNo            汇总单号
+     * @param applicantId          申请人（医务人员）
+     * @param operatorId           操作人
+     * @param loginOrganizationId  登录科室（申领科室；可空）
+     * @return 提交审批命令
+     */
+    @Override
+    public SubmitApprovalCommand toSubmitApprovalCommand(
+        String summaryNo,
+        Long applicantId,
+        Long operatorId,
+        Long loginOrganizationId) {
+        return nurseStationDispenseSummaryMapper.toSubmitApprovalCommand(
+            summaryNo, applicantId, operatorId, loginOrganizationId);
     }
 
     /**

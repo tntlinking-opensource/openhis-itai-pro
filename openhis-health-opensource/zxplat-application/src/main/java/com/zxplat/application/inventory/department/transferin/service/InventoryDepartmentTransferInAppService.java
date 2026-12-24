@@ -4,6 +4,9 @@
  */
 package com.zxplat.application.inventory.department.transferin.service;
 
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+
 import com.zxplat.application.shared.inventory.InventoryListPractitionerNameResolver;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHintsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
@@ -88,6 +91,8 @@ public class InventoryDepartmentTransferInAppService {
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     private final InventoryDepartmentTransferInMapper transferInMapper;
+    /** 供应明细行货位名称 enrich（详情只读列）。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
     private final InventoryListPractitionerNameResolver inventoryListPractitionerNameResolver;
 
     /**
@@ -177,6 +182,12 @@ public class InventoryDepartmentTransferInAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：领域分页查询供应请求
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -257,6 +268,13 @@ public class InventoryDepartmentTransferInAppService {
         this.enrichTransferInDetailLines(res.getLines());
         this.enrichTransferInDetailAvailableQuantity(res.getLines(), res.getSourceLocationId());
         this.enrichTransferInDetailPractitionerName(res);
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            TransferInDetailLineDto::getSourceLocationStoreId,
+            TransferInDetailLineDto::getPurposeLocationStoreId,
+            TransferInDetailLineDto::setSourceLocationStoreName,
+            TransferInDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -389,23 +407,21 @@ public class InventoryDepartmentTransferInAppService {
                     pageItemIds.add(inv.getItemId());
                 }
             }
-            Map<Long, Map<String, BigDecimal>> availableQtyByItemIdAndNormLot = new HashMap<>();
+            // —— 选品为批号行级展开（inventoryItemId 锚点）：库房账面量（不过期、不剔锁定）按 wkf_inventory_item.id 回填，与 assert 行级键一致。——
+            Map<Long, BigDecimal> availableQtyByInventoryItemId = new HashMap<>();
             if (!pageItemIds.isEmpty()) {
                 // Pre：库房账面量回填（不过期、不剔锁定；药库/药房/科室同口径）
                 List<InventoryCatalogAvailabilityRowModel> availRows =
                     this.inventoryItemQueryService.findWarehouseOperableCatalogRowsForOrder(
-                        itemTable, pageItemIds, List.of(request.getSourceLocationId()));
+                        itemTable, new ArrayList<>(pageItemIds), List.of(request.getSourceLocationId()));
                 for (InventoryCatalogAvailabilityRowModel ar : availRows) {
-                    if (ar == null || ar.getItemId() == null || ar.getQuantity() == null) {
+                    if (ar == null || ar.getId() == null || ar.getQuantity() == null) {
                         continue;
                     }
                     if (!Objects.equals(ar.getLocationId(), request.getSourceLocationId())) {
                         continue;
                     }
-                    String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(ar.getLotNumber());
-                    availableQtyByItemIdAndNormLot
-                        .computeIfAbsent(ar.getItemId(), k -> new HashMap<>())
-                        .merge(normLot, ar.getQuantity(), BigDecimal::add);
+                    availableQtyByInventoryItemId.put(ar.getId(), ar.getQuantity());
                 }
             }
             ProductDefinitionSelectionTerminologyMaps terminologyMaps =
@@ -418,18 +434,16 @@ public class InventoryDepartmentTransferInAppService {
                 String key = ProductDefinitionKeyUtil.buildCompositeKey(inv.getItemTable(), inv.getItemId());
                 ProductDefinitionDisplayDto pr = products.get(key);
                 ProductDefinitionItemDto dto = transferInMapper.toProductDefinitionItemDtoFromInventory(inv, pr);
-                if (inv.getItemId() != null) {
-                    String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(inv.getLotNumber());
-                    Map<String, BigDecimal> byLot = availableQtyByItemIdAndNormLot.get(inv.getItemId());
-                    BigDecimal avail = BigDecimal.ZERO;
-                    if (byLot != null) {
-                        BigDecimal v = byLot.get(normLot);
-                        if (v != null) {
-                            avail = v;
-                        }
+                if (inv.getId() != null) {
+                    // —— 账面量：与 assert 同一 inventoryItemId 行级键；过期/锁定均按账面回填。——
+                    BigDecimal avail = availableQtyByInventoryItemId.get(inv.getId());
+                    // 无账面行时展示 0，避免 null 误导前端
+                    if (avail == null) {
+                        avail = BigDecimal.ZERO;
                     }
                     dto.setAvailableQuantity(avail);
                 } else {
+                    // 缺库存行主键时不可回填可用量，统一展示 0
                     dto.setAvailableQuantity(BigDecimal.ZERO);
                 }
                 BigDecimal lotCostUnit = null;
@@ -439,6 +453,12 @@ public class InventoryDepartmentTransferInAppService {
                         inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
                 }
                 dto.setPurchaseUnitPrice(lotCostUnit);
+                BigDecimal retailUnit = null;
+                if (StringUtils.isNotEmpty(inv.getLotNumber())) {
+                    retailUnit = this.chargeItemDefinitionQueryService.resolveFirstLotNumberPriceValue(
+                        inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
+                }
+                dto.setRetailPrice(retailUnit);
                 ProductDefinitionCatalogEditorHintsDto hints =
                     ProductDefinitionCatalogEditorHintsAssembler.fromDisplayDto(pr, terminologyMaps);
                 if (hints != null) {

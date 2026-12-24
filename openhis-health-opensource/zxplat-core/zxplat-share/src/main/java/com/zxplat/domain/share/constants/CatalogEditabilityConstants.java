@@ -36,7 +36,7 @@ public interface CatalogEditabilityConstants {
 
     /** 诊疗本项已开立时的维护页说明。 */
     String MSG_LOCK_CLINICAL_ACTIVITY =
-        "医生开过该诊疗项目：名称、目录分类、计价单位、财务类别、医保类别、售价不可修改；业务类型仍可改";
+        "医生开过该诊疗项目：名称、计价单位、售价不可修改；目录分类、财务类别、医保类别、业务类型仍可改";
 
     /**
      * 诊疗套餐子项：父项已开立时的维护页说明（开立只落父 SR，子项无独立 activity_id 引用）。
@@ -44,7 +44,7 @@ public interface CatalogEditabilityConstants {
      * <p>对齐 AS-BAS-CAT-001 {@code BR-CAT-014}。</p>
      */
     String MSG_LOCK_CLINICAL_PACKAGE_CHILD =
-        "套餐父项已开立，本子项视为已开立：名称、目录分类、计价单位、财务类别、医保类别、售价不可修改；业务类型仍可改";
+        "套餐父项已开立，本子项视为已开立：名称、计价单位、售价不可修改；目录分类、财务类别、医保类别、业务类型仍可改";
 
     /**
      * 判断是否为已知业务码（允许进入写侧部分更新）。

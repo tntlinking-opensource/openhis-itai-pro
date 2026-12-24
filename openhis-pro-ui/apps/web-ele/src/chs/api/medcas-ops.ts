@@ -78,11 +78,24 @@ export async function modifySettleListStatusApi(params: ModifySettleListStatusPa
   });
 }
 
-/** 一键上报 4401→4101A→4102 */
+/** 一键上报 4401→4402→4701→4101A→4102（院点关则对应步 skipped） */
 export async function reportOneClickApi(params: MedcasReportParams) {
   return publicRequestClient.post<OneClickReportResultDto>(`${BASE}/reportOneClick`, {
     caseRecordId: preserveApiIdForRequest(params.caseRecordId),
     contractBusNo: params.contractBusNo,
+  });
+}
+
+/** 一键上报单步（前端逐步调用以展示进度条；step=4401/4402/4701/4101A/4102，已成功步自动跳过） */
+export async function reportOneClickStepApi(params: {
+  caseRecordId: string;
+  contractBusNo?: string;
+  step: string;
+}) {
+  return publicRequestClient.post<UploadResultDto>(`${BASE}/reportOneClickStep`, {
+    caseRecordId: preserveApiIdForRequest(params.caseRecordId),
+    contractBusNo: params.contractBusNo,
+    step: params.step,
   });
 }
 
@@ -128,6 +141,38 @@ export async function queryUploadPageApi(params: QueryUploadPageParams) {
 /** 4401 组装预检 */
 export async function previewAssembled4401Api(params: Upload4401Params) {
   return publicRequestClient.post<Record<string, unknown>>(`${BASE}/previewAssembled`, {
+    caseRecordId: preserveApiIdForRequest(params.caseRecordId),
+    contractBusNo: params.contractBusNo,
+  });
+}
+
+/** 4402 住院医嘱上传 */
+export async function uploadOrder4402Api(params: Upload4401Params) {
+  return publicRequestClient.post<UploadResultDto>(`${BASE}/uploadOrder`, {
+    caseRecordId: preserveApiIdForRequest(params.caseRecordId),
+    contractBusNo: params.contractBusNo,
+  });
+}
+
+/** 4402 组装预检 */
+export async function previewOrderAssembled4402Api(params: Upload4401Params) {
+  return publicRequestClient.post<Record<string, unknown>>(`${BASE}/previewOrderAssembled`, {
+    caseRecordId: preserveApiIdForRequest(params.caseRecordId),
+    contractBusNo: params.contractBusNo,
+  });
+}
+
+/** 4701 电子病历上传 */
+export async function uploadEmr4701Api(params: Upload4401Params) {
+  return publicRequestClient.post<UploadResultDto>(`${BASE}/uploadEmr`, {
+    caseRecordId: preserveApiIdForRequest(params.caseRecordId),
+    contractBusNo: params.contractBusNo,
+  });
+}
+
+/** 4701 组装预检 */
+export async function previewEmrAssembled4701Api(params: Upload4401Params) {
+  return publicRequestClient.post<Record<string, unknown>>(`${BASE}/previewEmrAssembled`, {
     caseRecordId: preserveApiIdForRequest(params.caseRecordId),
     contractBusNo: params.contractBusNo,
   });

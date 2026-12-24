@@ -4,10 +4,15 @@
  */
 package com.zxplat.application.inventory.pharmacy.gainloss.service;
 
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+
 import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHintsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
@@ -84,6 +89,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -127,6 +133,12 @@ public class InventoryPharmacyGainLossAppService {
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     /** IF-TRC-14 损益：盈亏码与正负同向直接 IN/OUT。 */
     private final TraceNumberStocktakeGainLossTraceOrchestrator traceNumberStocktakeGainLossTraceOrchestrator;
+
+    private final LocationStoreSupport locationStoreSupport;
+    /** 供应明细行货位写门禁。 */
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    /** 选品分页行库存货位 enrich。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载页主数据（库位、人员、状态等下拉）。
@@ -211,6 +223,12 @@ public class InventoryPharmacyGainLossAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：按 busNo 去重分页查询供应请求行
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -294,6 +312,11 @@ public class InventoryPharmacyGainLossAppService {
         this.enrichPharmacyGainLossDetailLines(res.getLines(), lines, products);
         // Asm：槽价按落库行价 enrich（BR-PRICE-SRC-001 历史业务，禁止覆盖为当前目录价）
         this.enrichPharmacyGainLossDetailLinesCatalogPricing(res.getLines());
+        // Asm：货位 id→名称，供前端 source-readonly 列回显已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichSourceSideNames(
+            res.getLines(),
+            PharmacyGainLossDetailLineDto::getSourceLocationStoreId,
+            PharmacyGainLossDetailLineDto::setSourceLocationStoreName);
         return res;
     }
 
@@ -317,6 +340,12 @@ public class InventoryPharmacyGainLossAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.PHA_GL_101, "机构上下文缺失");
         this.assertPharmacyGainLossPurposeLocationGate(request.getPurposeLocationId());
+        // Gate：有效货位=purpose，空则镜像 source（与 Mapper 落库一致）
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWriteWhenPresentOrMirroredFromSource(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            PharmacyGainLossLineDto::getPurposeLocationStoreId,
+            PharmacyGainLossLineDto::getSourceLocationStoreId);
         if (request.getPractitionerId() == null) {
             throw new BusinessException(ErrorCodeConstants.PHA_GL_001, "经手人不能为空");
         }
@@ -359,6 +388,12 @@ public class InventoryPharmacyGainLossAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.PHA_GL_101, "机构上下文缺失");
         this.assertPharmacyGainLossPurposeLocationGate(request.getPurposeLocationId());
+        // Gate：有效货位=purpose，空则镜像 source（与 Mapper 落库一致）
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWriteWhenPresentOrMirroredFromSource(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            PharmacyGainLossLineDto::getPurposeLocationStoreId,
+            PharmacyGainLossLineDto::getSourceLocationStoreId);
         // Pre：回读存量并校验工作流可编辑态
         VerifyAbleEditQuery editQuery = new VerifyAbleEditQuery();
         editQuery.setBusNo(request.getBusNo().trim());
@@ -555,11 +590,14 @@ public class InventoryPharmacyGainLossAppService {
                 continue;
             }
             Long purposeLocationId = line.getPurposeLocationId();
+            locationStoreSupport.assertStoreForWrite(
+                purposeLocationId, line.getPurposeLocationStoreId(), "损益药房");
             String resolvedLot = this.resolveLotNumberForPharmacyGainLossInventory(line.getLotNumber());
             InventoryMatchKey matchKey = new InventoryMatchKey();
             matchKey.setSupplierId(line.getSupplierId());
             matchKey.setLotNumber(resolvedLot);
             matchKey.setLocationId(purposeLocationId);
+            matchKey.setLocationStoreId(line.getPurposeLocationStoreId());
             matchKey.setItemTable(line.getItemTable());
             matchKey.setItemId(line.getItemId());
             Long inventoryId = inventoryItemQueryService.findFirstIdByInventoryMatchKey(matchKey).orElse(null);
@@ -589,6 +627,9 @@ public class InventoryPharmacyGainLossAppService {
                             operatorId,
                             product,
                             line.getSupplierId());
+                        if (createCmd.getItem() != null) {
+                            createCmd.getItem().setLocationStoreId(line.getPurposeLocationStoreId());
+                        }
                         inventoryItemDomainService.createInventoryItem(createCmd);
                     }
                 } catch (BusinessException ex) {
@@ -742,29 +783,26 @@ public class InventoryPharmacyGainLossAppService {
                 }
             }
             String itemTable = request.getProductTableName().trim();
-            List<Long> pageItemIds = new ArrayList<>();
+            LinkedHashSet<Long> pageItemIds = new LinkedHashSet<>();
             for (InventoryItemModel inv : page.getContent()) {
                 if (inv != null && inv.getItemId() != null) {
                     pageItemIds.add(inv.getItemId());
                 }
             }
-            Map<Long, Map<String, BigDecimal>> availableQtyByItemIdAndNormLot = new HashMap<>();
+            Map<Long, BigDecimal> availableQtyByInventoryItemId = new HashMap<>();
             if (!pageItemIds.isEmpty()) {
-                // Pre：损益选品回填账面量（不过期、不剔锁定）；过期批仍可报损
+                // Pre：inventoryItemId 行级回填账面量，禁止跨货位按批号汇总
                 List<InventoryCatalogAvailabilityRowModel> availRows =
-                    this.inventoryItemQueryService.findWarehouseBookCatalogRowsForOrder(
-                        itemTable, pageItemIds, List.of(request.getPurposeLocationId()));
+                    this.inventoryItemQueryService.findWarehouseOperableCatalogRowsForOrder(
+                        itemTable, new ArrayList<>(pageItemIds), List.of(request.getPurposeLocationId()));
                 for (InventoryCatalogAvailabilityRowModel ar : availRows) {
-                    if (ar == null || ar.getItemId() == null || ar.getQuantity() == null) {
+                    if (ar == null || ar.getId() == null || ar.getQuantity() == null) {
                         continue;
                     }
                     if (!Objects.equals(ar.getLocationId(), request.getPurposeLocationId())) {
                         continue;
                     }
-                    String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(ar.getLotNumber());
-                    availableQtyByItemIdAndNormLot
-                        .computeIfAbsent(ar.getItemId(), k -> new HashMap<>())
-                        .merge(normLot, ar.getQuantity(), BigDecimal::add);
+                    availableQtyByInventoryItemId.put(ar.getId(), ar.getQuantity());
                 }
             }
             ProductDefinitionSelectionTerminologyMaps terminologyMaps =
@@ -777,15 +815,10 @@ public class InventoryPharmacyGainLossAppService {
                 String key = ProductDefinitionKeyUtil.buildCompositeKey(inv.getItemTable(), inv.getItemId());
                 ProductDefinitionDisplayDto pr = products.get(key);
                 ProductDefinitionItemDto dto = gainLossMapper.toProductDefinitionItemDtoFromInventory(inv, pr);
-                if (inv.getItemId() != null) {
-                    String normLot = InventoryItemQueryService.normalizeLotNumberForAvailabilityMatch(inv.getLotNumber());
-                    Map<String, BigDecimal> byLot = availableQtyByItemIdAndNormLot.get(inv.getItemId());
-                    BigDecimal avail = BigDecimal.ZERO;
-                    if (byLot != null) {
-                        BigDecimal v = byLot.get(normLot);
-                        if (v != null) {
-                            avail = v;
-                        }
+                if (inv.getId() != null) {
+                    BigDecimal avail = availableQtyByInventoryItemId.get(inv.getId());
+                    if (avail == null) {
+                        avail = BigDecimal.ZERO;
                     }
                     dto.setAvailableQuantity(avail);
                 } else {
@@ -798,6 +831,12 @@ public class InventoryPharmacyGainLossAppService {
                         inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
                 }
                 dto.setPurchaseUnitPrice(lotCostUnit);
+                BigDecimal retailUnit = null;
+                if (StringUtils.isNotEmpty(inv.getLotNumber())) {
+                    retailUnit = this.chargeItemDefinitionQueryService.resolveFirstLotNumberPriceValue(
+                        inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
+                }
+                dto.setRetailPrice(retailUnit);
                 ProductDefinitionCatalogEditorHintsDto hints =
                     ProductDefinitionCatalogEditorHintsAssembler.fromDisplayDto(pr, terminologyMaps);
                 if (hints != null) {
@@ -809,6 +848,15 @@ public class InventoryPharmacyGainLossAppService {
                 }
                 records.add(dto);
             }
+            // Asm：选品分页行货位 id/名称 enrich
+            this.supplyLineLocationStoreNameEnrichSupport.enrichPickRows(
+                records,
+                InventorySupplyLineLocationStoreNameEnrichSupport.pickRowStoreIdGetter(
+                    null,
+                    ProductDefinitionItemDto::getPurposeLocationStoreId,
+                    ProductDefinitionItemDto::getLocationStoreId),
+                ProductDefinitionItemDto::setLocationStoreId,
+                ProductDefinitionItemDto::setLocationStoreName);
             // Asm：映射选品分页并增强可用量与价带
             return PagedResultBuilder.build(new PageProductsForPharmacyGainLossResponse(), records, page);
         } catch (RuntimeException ex) {

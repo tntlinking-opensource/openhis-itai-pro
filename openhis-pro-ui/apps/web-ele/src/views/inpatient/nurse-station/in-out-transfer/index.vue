@@ -18,10 +18,10 @@ import {
 } from '../services/discharge-tab-scope';
 import { encounterStatusToDischargeLabel } from '../services/map-discharge-pending';
 import {
-  formatBedBoardNursingLevelLabel,
   formatBedBoardOccupantMeta,
   isBedOperationalInUse,
   isBedVacant,
+  pickBedBoardMainDiagnosis,
 } from '../services/map-bed-board';
 import { readNurseStationBedDragPatientId } from '../services/nurse-station-bed-drag-payload';
 
@@ -164,6 +164,25 @@ function isDimmed(bed: BedBoardBedCell) {
 /** 占床卡片点击后与左侧患者列表单选同步 */
 function handleOccupantClick(encounterId: string) {
   emit('selectPatient', encounterId);
+}
+
+/** 床位卡主诊断文案（无诊断时为空，不展示行） */
+function mainDiagnosisOf(occupant: Pick<BedBoardOccupantCell, 'diagnosis'>): string {
+  return pickBedBoardMainDiagnosis(occupant.diagnosis);
+}
+
+/**
+ * 床位卡第二行：性别 · 年龄 · 护理级别。
+ * 床位图护理级别为空时，回落左侧队列同就诊的 level。
+ */
+function occupantMetaOf(occupant: BedBoardOccupantCell): string {
+  const fromBoard = (occupant.nursingLevel ?? '').trim();
+  const fromQueue = (patientByEncounterId.value.get(occupant.encounterId)?.level ?? '').trim();
+  return formatBedBoardOccupantMeta({
+    age: occupant.age,
+    gender: occupant.gender,
+    nursingLevel: fromBoard || fromQueue,
+  });
 }
 
 /** 占床患者在队列中缺失时，用床位图字段拼最小 PatientItem */
@@ -480,17 +499,15 @@ function onDropOnBed(e: DragEvent, house: BedBoardHouseGroup, bed: BedBoardBedCe
                       </div>
                       <div class="bed-card__name">{{ bed.occupant.patientName }}</div>
                       <div class="bed-card__meta">
-                        {{ formatBedBoardOccupantMeta(bed.occupant) }}
+                        {{ occupantMetaOf(bed.occupant) }}
                       </div>
-                      <ElTag
-                        v-if="formatBedBoardNursingLevelLabel(bed.occupant.nursingLevel)"
-                        size="small"
-                        type="info"
-                        effect="plain"
-                        class="bed-card__level"
+                      <div
+                        v-if="mainDiagnosisOf(bed.occupant)"
+                        class="bed-card__diag"
+                        :title="mainDiagnosisOf(bed.occupant)"
                       >
-                        {{ formatBedBoardNursingLevelLabel(bed.occupant.nursingLevel) }}
-                      </ElTag>
+                        {{ mainDiagnosisOf(bed.occupant) }}
+                      </div>
                     </div>
                   </div>
                   <div
@@ -561,6 +578,13 @@ function onDropOnBed(e: DragEvent, house: BedBoardHouseGroup, bed: BedBoardBedCe
                             bed.occupant.statusEnumText,
                           )
                         }}
+                      </div>
+                      <div
+                        v-if="mainDiagnosisOf(bed.occupant)"
+                        class="bed-card__diag"
+                        :title="mainDiagnosisOf(bed.occupant)"
+                      >
+                        {{ mainDiagnosisOf(bed.occupant) }}
                       </div>
                     </div>
                   </div>
@@ -765,10 +789,10 @@ function onDropOnBed(e: DragEvent, house: BedBoardHouseGroup, bed: BedBoardBedCe
   border-radius: 8px;
   box-sizing: border-box;
   display: flex;
-  min-height: 88px;
+  min-height: 118px;
   overflow: hidden;
   position: relative;
-  width: 132px;
+  width: 148px;
 }
 
 .bed-card--occupied {
@@ -825,15 +849,15 @@ function onDropOnBed(e: DragEvent, house: BedBoardHouseGroup, bed: BedBoardBedCe
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
-  padding: 8px;
+  padding: 10px;
 }
 
 .bed-card__main--empty {
   align-items: center;
   justify-content: center;
-  padding: 8px;
+  padding: 10px;
 }
 
 .bed-card__row1 {
@@ -847,28 +871,20 @@ function onDropOnBed(e: DragEvent, house: BedBoardHouseGroup, bed: BedBoardBedCe
 .bed-card__no {
   color: var(--el-text-color-primary);
   flex-shrink: 0;
-  font-size: 16px;
+  font-size: 18px;
   font-weight: 700;
   line-height: 1.2;
 }
 
 .bed-card__no--muted {
-  color: var(--el-text-color-secondary);
-  font-size: 16px;
+  color: #64748b;
+  font-size: 18px;
   font-weight: 600;
 }
 
-.bed-card__level {
-  align-self: flex-start;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .bed-card__name {
-  color: var(--el-text-color-primary);
-  font-size: 13px;
+  color: #0f172a;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.3;
   overflow: hidden;
@@ -877,23 +893,34 @@ function onDropOnBed(e: DragEvent, house: BedBoardHouseGroup, bed: BedBoardBedCe
 }
 
 .bed-card__meta {
-  color: var(--el-text-color-secondary);
-  font-size: 11px;
-  line-height: 1.3;
+  color: #334155;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bed-card__diag {
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .bed-card__empty-label {
-  color: var(--el-text-color-placeholder);
-  font-size: 12px;
+  color: #64748b;
+  font-size: 13px;
 }
 
 .bed-card__status {
-  color: var(--el-text-color-secondary);
+  color: #475569;
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.2;
   white-space: nowrap;
 }

@@ -4,7 +4,7 @@
 <script setup lang="ts">
 import type { ApiOptionItem } from '#/types/api-response';
 
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 
 import { RotateCw, Search } from '@zxplat/icons';
 
@@ -16,6 +16,8 @@ import isoWeek from 'dayjs/plugin/isoWeek';
 import { ElButton, ElDatePicker, ElInput, ElOption, ElSelect } from 'element-plus';
 
 import SectionTitle from '#/components/layouts/section-title.vue';
+import { useAdaptiveLocationStoreFilter } from '#/composables/use-adaptive-location-store-filter';
+import { isSpecificInventoryLocationId } from '#/utils/inventory/inventory-workbench-list';
 
 defineOptions({ name: 'BasicInventoryOpeningAsidePane' });
 
@@ -44,8 +46,27 @@ const emit = defineEmits<{
 }>();
 
 const locationId = defineModel<number | string | undefined>('locationId');
+const purposeLocationStoreId = defineModel<number | string | undefined>('purposeLocationStoreId');
 const keyword = defineModel<string>('keyword', { default: '' });
 const dateRange = defineModel<[string, string] | null>('dateRange', { default: null });
+
+const openingListStoreFilter = useAdaptiveLocationStoreFilter({
+  resolveParentLocationIds: () => {
+    const id = locationId.value;
+    if (!isSpecificInventoryLocationId(id)) {
+      return [];
+    }
+    return [id];
+  },
+  locationStoreIdRef: purposeLocationStoreId,
+});
+
+watch(
+  () => locationId.value,
+  () => {
+    void openingListStoreFilter.reload();
+  },
+);
 
 dayjs.extend(isoWeek);
 
@@ -89,7 +110,9 @@ function cabinetOptionValue(item: Record<string, unknown>): number | string {
   return String(v ?? '');
 }
 
-function handleLocationFiltersChange() {
+async function handleLocationFiltersChange() {
+  await openingListStoreFilter.reload();
+  purposeLocationStoreId.value = undefined;
   emit('search');
 }
 
@@ -170,6 +193,22 @@ function handleAdd() {
             <RotateCw class="h-4 w-4" :class="{ 'animate-spin': isRefreshing }" />
           </ElButton>
         </div>
+        <ElSelect
+          v-if="openingListStoreFilter.storeFilterVisible.value"
+          v-model="purposeLocationStoreId"
+          class="w-full"
+          clearable
+          filterable
+          placeholder="请选择货位"
+          @change="handleSearchEmit"
+        >
+          <ElOption
+            v-for="item in openingListStoreFilter.locationStoreOptions.value"
+            :key="String(item.value)"
+            :label="item.label"
+            :value="item.value"
+          />
+        </ElSelect>
       </div>
     </template>
 

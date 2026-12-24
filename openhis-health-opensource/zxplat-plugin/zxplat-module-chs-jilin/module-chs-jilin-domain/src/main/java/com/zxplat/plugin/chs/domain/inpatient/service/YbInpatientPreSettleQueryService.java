@@ -73,6 +73,30 @@ public class YbInpatientPreSettleQueryService {
     }
 
     /**
+     * 按支付草稿取 SETTLED，没有则取 REVOKED（反结后历史查阅仍要票面金额）。
+     *
+     * @param paymentDraftId 支付草稿 ID
+     * @param tenantId       租户 ID
+     * @return 已结算或已撤销快照；都没有则空
+     */
+    public Optional<YbInpatientPreSettle> findOptionalSettledOrRevokedByPaymentDraftId(
+        Long paymentDraftId, Long tenantId) {
+        Optional<YbInpatientPreSettle> settled =
+            this.findOptionalSettledByPaymentDraftId(paymentDraftId, tenantId);
+        // Pre：仍 SETTLED 时历史查阅与确认后查单都用当前快照
+        if (settled.isPresent()) {
+            return settled;
+        }
+        // Gate：参数无效则不查 REVOKED，避免误匹配
+        if (paymentDraftId == null || tenantId == null) {
+            return Optional.empty();
+        }
+        return inpatientPreSettleRepository
+            .findFirstByPaymentDraftIdAndStatusAndTenantIdAndIsDeletedFalseOrderByCreatedAtDesc(
+                paymentDraftId, YbInpatientPreSettle.STATUS_REVOKED, tenantId);
+    }
+
+    /**
      * 按就诊 ID 集合批量查询预结算快照（按创建时间降序）。
      *
      * @param encounterIds 就诊 ID 集合

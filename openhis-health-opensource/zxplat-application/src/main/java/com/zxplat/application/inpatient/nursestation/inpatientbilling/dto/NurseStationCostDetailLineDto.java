@@ -131,4 +131,16 @@ public class NurseStationCostDetailLineDto {
      */
     @Schema(description = "医保等级展示名")
     private String chrgitmLvText;
+
+    /**
+     * 病案结算类型编码（术语 {@code mr_settlement_type_code}；页面「病案结算项」筛选用）。
+     */
+    @Schema(description = "病案结算类型编码")
+    private String mrSettlementTypeCode;
+
+    /**
+     * 病案结算类型展示名（页面「病案结算项」列；打印不输出本字段）。
+     */
+    @Schema(description = "病案结算类型展示名")
+    private String mrSettlementTypeDisplay;
 }

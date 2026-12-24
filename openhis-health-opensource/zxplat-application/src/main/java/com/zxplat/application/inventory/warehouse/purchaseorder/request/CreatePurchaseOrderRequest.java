@@ -26,6 +26,9 @@ public class CreatePurchaseOrderRequest {
     /** 入库目的药库主键（{@code purpose_location_id}）：须在用户管辖药库门禁内；必填。 */
     private Long purposeLocationId;
 
+    /** 目的货位主键（目的药库可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。 */
+    private Long purposeLocationStoreId;
+
     /**
      * 可选来源科室采购申请单号（{@code original_bus_no}）：须为已同意
      * {@link com.zxplat.domain.share.enums.SupplyType#DEPT_PURCHASE_REQUEST} 且未被其它订货占用；空表示手工直建。

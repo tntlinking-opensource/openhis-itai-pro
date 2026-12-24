@@ -9,6 +9,9 @@ import com.zxplat.application.inventory.department.deptissuereturn.dto.DeptIssue
 import com.zxplat.application.inventory.department.deptissuereturn.dto.DeptIssueReturnListRowDto;
 import com.zxplat.application.inventory.department.deptissuereturn.dto.LinkableIssueListRowDto;
 import com.zxplat.application.inventory.department.deptissuereturn.dto.LinkableIssueReturnLineDto;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
 import com.zxplat.application.inventory.department.deptissuereturn.mapper.InventoryDepartmentDeptIssueReturnMapper;
 import com.zxplat.application.inventory.department.deptissuereturn.request.*;
 import com.zxplat.application.inventory.department.deptissuereturn.response.*;
@@ -58,6 +61,7 @@ import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHints
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
@@ -76,6 +80,7 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -152,6 +157,12 @@ public class InventoryDepartmentDeptIssueReturnAppService {
     private final InventoryDepartmentDeptIssueReturnMapper deptIssueReturnMapper;
     /** 医保进销存第三方上报扩展点。 */
     private final InventoryThirdPartyUploadExtension inventoryUploadExtension;
+    /** 货位主数据校验与下拉（按库房自适应）。 */
+    private final LocationStoreSupport locationStoreSupport;
+    /** 供应明细行货位写门禁。 */
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    /** 供应明细行货位名称 enrich（详情只读列）。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载页主数据（科室药房、状态、药师下拉）。
@@ -223,6 +234,12 @@ public class InventoryDepartmentDeptIssueReturnAppService {
         PageQueryBinder.bind(request, listQuery);
         listQuery.setStartDate(request.getApplyTimeFrom());
         listQuery.setEndDate(request.getApplyTimeTo());
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：按 busNo 去重分页查询供应请求行
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -312,6 +329,13 @@ public class InventoryDepartmentDeptIssueReturnAppService {
         this.enrichDeptIssueReturnDetailLineExpiryFromInventory(res.getPurposeLocationId(), res.getLines());
         // Asm：槽价按落库行价 enrich（BR-PRICE-SRC-001 历史业务，禁止覆盖为当前目录价）
         this.enrichDeptIssueReturnDetailLinesCatalogPricing(res.getLines());
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            DeptIssueReturnDetailLineDto::getSourceLocationStoreId,
+            DeptIssueReturnDetailLineDto::getPurposeLocationStoreId,
+            DeptIssueReturnDetailLineDto::setSourceLocationStoreName,
+            DeptIssueReturnDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -337,6 +361,12 @@ public class InventoryDepartmentDeptIssueReturnAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEP_TL_101, "机构上下文缺失");
         this.assertDeptIssueReturnPurposeLocationGate(request.getPurposeLocationId());
+        // Gate：有效货位=purpose，空则镜像 source（与 Mapper 落库一致）
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWriteWhenPresentOrMirroredFromSource(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            DeptIssueReturnLineDto::getPurposeLocationStoreId,
+            DeptIssueReturnLineDto::getSourceLocationStoreId);
         String originalBusNoTrim = request.getOriginalBusNo().trim();
         this.validateSourceDeptIssueForReturn(originalBusNoTrim, request.getPurposeLocationId());
         this.assertDraftLinesBoundToIssueAndWithinReturnable(
@@ -384,6 +414,12 @@ public class InventoryDepartmentDeptIssueReturnAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEP_TL_101, "机构上下文缺失");
         this.assertDeptIssueReturnPurposeLocationGate(request.getPurposeLocationId());
+        // Gate：有效货位=purpose，空则镜像 source（与 Mapper 落库一致）
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWriteWhenPresentOrMirroredFromSource(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            DeptIssueReturnLineDto::getPurposeLocationStoreId,
+            DeptIssueReturnLineDto::getSourceLocationStoreId);
         // Pre：回读存量并校验工作流可编辑态
         VerifyAbleEditQuery editQuery = new VerifyAbleEditQuery();
         editQuery.setBusNo(request.getBusNo().trim());
@@ -612,6 +648,7 @@ public class InventoryDepartmentDeptIssueReturnAppService {
             matchKey.setSupplierId(line.getSupplierId());
             matchKey.setLotNumber(resolvedLot);
             matchKey.setLocationId(purposeLocationId);
+            matchKey.setLocationStoreId(line.getPurposeLocationStoreId());
             matchKey.setItemTable(line.getItemTable());
             matchKey.setItemId(line.getItemId());
             Long inventoryId = inventoryItemQueryService.findFirstIdByInventoryMatchKey(matchKey).orElse(null);
@@ -634,6 +671,10 @@ public class InventoryDepartmentDeptIssueReturnAppService {
                         splitUnitCode,
                         operatorId,
                         product);
+                    if (createCmd.getItem() != null) {
+                        // 目的货位：与供应行 purposeLocationStoreId 对齐
+                        createCmd.getItem().setLocationStoreId(line.getPurposeLocationStoreId());
+                    }
                     inventoryItemDomainService.createInventoryItem(createCmd);
                 }
             } catch (BusinessException ex) {
@@ -882,6 +923,17 @@ public class InventoryDepartmentDeptIssueReturnAppService {
             deptIssueReturnMapper.toGetLinkableIssueDetailResponse(issueLines, snapshots, products);
         // Asm：预填行 endTime 为空时按科室药房+品批从库存补齐，便于「有效期」列带入
         this.enrichLinkableIssueReturnLineExpiryFromInventory(request.getPurposeLocationId(), response.getLines());
+        // Asm：货位 id→名称，与 getDeptIssueReturnDetail 同口径，避免前端下拉未就绪时只显示裸主键
+        this.supplyLineLocationStoreNameEnrichSupport.enrichPurposeSideNames(
+            Collections.singletonList(response),
+            GetLinkableIssueDetailResponse::getPurposeLocationStoreId,
+            GetLinkableIssueDetailResponse::setPurposeLocationStoreName);
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            response.getLines(),
+            LinkableIssueReturnLineDto::getSourceLocationStoreId,
+            LinkableIssueReturnLineDto::getPurposeLocationStoreId,
+            LinkableIssueReturnLineDto::setSourceLocationStoreName,
+            LinkableIssueReturnLineDto::setPurposeLocationStoreName);
         return response;
     }
 

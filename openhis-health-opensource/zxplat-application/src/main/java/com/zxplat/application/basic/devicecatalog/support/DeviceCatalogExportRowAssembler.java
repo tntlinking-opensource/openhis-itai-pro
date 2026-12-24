@@ -87,23 +87,29 @@ public class DeviceCatalogExportRowAssembler {
             terminologyIndex, DeviceCatalogImportTerminologyIndex.DICT_UNIT, entity.getPackageUnitCode());
         values[18] = this.decimalText(entity.getPackageUnitRatio());
         values[19] = this.labelOrEmpty(
+            terminologyIndex, DeviceCatalogImportTerminologyIndex.DICT_UNIT, entity.getTraceUnitCode());
+        values[20] = this.decimalText(entity.getTraceUnitRatio());
+        values[21] = this.labelOrEmpty(
+            terminologyIndex, DeviceCatalogImportTerminologyIndex.DICT_UNIT, entity.getDoseUnitCode());
+        values[22] = this.decimalText(entity.getDoseUnitRatio());
+        values[23] = this.labelOrEmpty(
             terminologyIndex, DeviceCatalogImportTerminologyIndex.DICT_UNIT, entity.getStockUnitCode());
-        values[20] = this.decimalText(entity.getStockUnitRatio());
-        values[21] = this.moneyText(prices.purchasePrice);
-        values[22] = this.moneyText(prices.retailPrice);
-        values[23] = this.moneyText(prices.maximumRetailPrice);
-        values[24] = this.decimalText(entity.getItemMinQuantity());
-        values[25] = this.decimalText(entity.getItemMaxQuantity());
+        values[24] = this.decimalText(entity.getStockUnitRatio());
+        values[25] = this.moneyText(prices.purchasePrice);
+        values[26] = this.moneyText(prices.retailPrice);
+        values[27] = this.moneyText(prices.maximumRetailPrice);
+        values[28] = this.decimalText(entity.getItemMinQuantity());
+        values[29] = this.decimalText(entity.getItemMaxQuantity());
 
-        // C 业务信息（导入 25～31 → 导出 26～32）
-        values[26] = this.textOrEmpty(descriptionParts.legacyCode);
-        values[27] = this.textOrEmpty(entity.getModelNumber());
-        values[28] = this.yesNoLabel(entity.getAllergenFlag());
-        values[29] = this.yesNoLabel(entity.getYbFlag());
-        values[30] = this.yesNoLabel(entity.getHvcmFlag());
+        // C 业务信息（导入 29～35 → 导出 30～36）
+        values[30] = this.textOrEmpty(descriptionParts.legacyCode);
+        values[31] = this.textOrEmpty(entity.getModelNumber());
+        values[32] = this.yesNoLabel(entity.getAllergenFlag());
+        values[33] = this.yesNoLabel(entity.getYbFlag());
+        values[34] = this.yesNoLabel(entity.getHvcmFlag());
         // 「收费耗材」与 chargeableFlag 同向
-        values[31] = this.yesNoLabel(entity.getChargeableFlag());
-        values[32] = this.textOrEmpty(descriptionParts.descriptionText);
+        values[35] = this.yesNoLabel(entity.getChargeableFlag());
+        values[36] = this.textOrEmpty(descriptionParts.descriptionText);
         return values;
     }
 

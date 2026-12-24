@@ -29,6 +29,7 @@ public interface InpatientPharmacyDailySettlementMapper {
      * @param practitionerOptions  药师岗发药人下拉
      * @param keyDrugTypeOptions      重点药类型下拉（品规销售排名筛选）
      * @param medicinePropertyOptions 药品性质下拉（麻/精，品规销售排名筛选）
+     * @param categoryOptions         药品目录类型下拉（西药/中成药等，品规销售排名筛选）
      * @return 初始化响应
      */
     LoadInpatientPharmacyDailySettlementPageInitResponse toLoadPageInitResponse(
@@ -37,7 +38,8 @@ public interface InpatientPharmacyDailySettlementMapper {
         List<OptionDto> pharmacyOptions,
         List<OptionDto> practitionerOptions,
         List<OptionDto> keyDrugTypeOptions,
-        List<OptionDto> medicinePropertyOptions);
+        List<OptionDto> medicinePropertyOptions,
+        List<OptionDto> categoryOptions);
 
     /**
      * 预览请求转领域查询。

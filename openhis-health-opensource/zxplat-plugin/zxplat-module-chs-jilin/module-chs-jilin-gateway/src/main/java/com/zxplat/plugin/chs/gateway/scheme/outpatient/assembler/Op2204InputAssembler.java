@@ -38,6 +38,7 @@ public final class Op2204InputAssembler {
                 .setMedinsListCodg(line.getMedinsListCodg())
                 .setLocalItemName(line.getItemName())
                 .setLocalCatalogKind(line.getCatalogKind())
+                .setLocalItemCode(line.getItemBusNo())
                 .setDetItemFeeSumamt(scalePlatformAmt(line.getDetItemFeeSumamt()))
                 .setCnt(line.getCnt())
                 .setPric(scalePlatformPric(line.getPric()))

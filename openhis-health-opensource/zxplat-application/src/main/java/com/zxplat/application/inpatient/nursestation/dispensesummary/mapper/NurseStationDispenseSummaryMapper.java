@@ -24,6 +24,7 @@ import com.zxplat.domain.medication.medicationdispense.command.SummarizeMedicati
 import com.zxplat.domain.medication.medicationdispense.queries.model.MedicationDispensePickupPendingQueryModel;
 import com.zxplat.domain.medication.medicationdispense.query.MedicationDispensePickupPendingPageQuery;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateSummarySupplyRequestCommand;
+import com.zxplat.domain.workflow.supplyrequest.command.RejectRequestCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.RemoveByBusNoCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.SubmitApprovalCommand;
 import com.zxplat.domain.workflow.supplyrequest.queries.SupplyRequestDocumentListQuery;
@@ -143,9 +144,24 @@ public interface NurseStationDispenseSummaryMapper {
         Long operatorId);
 
     /**
-     * IF-IP-SUM-08 逻辑删除汇总供应单命令。
+     * IF-IP-SUM-08 逻辑删除汇总供应单命令（仅待发送 {@code PENDING_APPROVAL}）。
      */
     RemoveByBusNoCommand toRemoveByBusNoCommand(String summaryNo, Long operatorId);
+
+    /**
+     * IF-IP-SUM-08：已发送（{@code APPROVAL}）撤回，与药房驳回同源 {@code RejectRequestCommand}。
+     *
+     * @param summaryNo        汇总单号
+     * @param approverId       撤回操作医务人员
+     * @param operatorId       操作人用户
+     * @param rejectReasonCode 撤回原因 code；可空
+     * @return 领域驳回命令
+     */
+    RejectRequestCommand toRejectRequestCommand(
+        String summaryNo,
+        Long approverId,
+        Long operatorId,
+        String rejectReasonCode);
 
     /**
      * IF-IP-SUM-08 写响应。

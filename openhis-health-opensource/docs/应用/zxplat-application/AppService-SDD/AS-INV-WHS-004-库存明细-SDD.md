@@ -1,7 +1,7 @@
 # 库存明细 · 应用服务详细设计（SDD）
 
 > 编码：**AS-INV-WHS-004-SDD**  
-> 版本：**v0.38** | 日期：**2026-10-06** | 作者：（待填）
+> 版本：**v0.41** | 日期：**2026-11-16** | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -10,8 +10,8 @@
 | 项 | 内容 |
 | --- | --- |
 | 模块 | 药库 **库存明细** 应用服务（现库只读 + **定时快照写** + 备份只读 + **InventoryItem** 供应状态写） |
-| 边界 | 编排 **IF-INV-DTL-01～12**；**不**创建 **SupplyRequest**；**不**执行数量增减（除 **`inventory_status_enum`**）；现库定价 **`LOT_NUMBER_COST`/`LOT_NUMBER_PRICE`**；**备份读禁止再联定价**（**AS BR-018**）；**不含货位** |
-| 编排权威 | `AS-INV-WHS-004-库存明细.md`（**v0.34**）§2、§4、§5、§7 |
+| 边界 | 编排 **IF-INV-DTL-01～12**；**不**创建 **SupplyRequest**；**不**执行数量增减（除 **`inventory_status_enum`**）；现库定价 **`LOT_NUMBER_COST`/`LOT_NUMBER_PRICE`**；**备份读禁止再联定价**（**AS BR-018**）；列表/快照/备份 DTO **在库房已启用货位时含** `locationStoreId`（**DD-库存货位**） |
+| 编排权威 | `AS-INV-WHS-004-库存明细.md`（**v0.35**）§2、§4、§5、§7 |
 | 方法权威 | `DM-WKF-008` §6.1.8/9、**§6.2.17～18**（**DM-SDD** §5.2）；`DM-ADM-010`；`InventoryItemQueryService`；**`DocInventoryItemSnapshotQueryService`** / **`DocInventoryItemSnapshotDomainService`**（**DM-DOC-001**）；ZXPlat **`ScheduledJobConcurrentPolicy#DISALLOW`** |
 | 实现阶段口径 | **已上线**：IF-01～12（含 **IF-04/05/07/10/11** 备份读 + 定时快照 + **IF-12** 预警）；包 **`inventory/inventorydetail`**；Flyway **`V101__doc_inventory_item_snapshot.sql`** |
 
@@ -35,10 +35,10 @@
 | **INV-DTL-SDD-R-002** | 同键多行保留首次映射 |
 | **INV-DTL-SDD-R-003** | 拆零换算比非法 → **`WHS_DTL_210`** |
 | **INV-DTL-SDD-R-004** | 停供/恢复 → **`stopSupply`/`resumeSupply`** |
-| **INV-DTL-SDD-R-005** | **`py_str` ASC NULLS LAST** |
+| **INV-DTL-SDD-R-005** | **`py_str` ASC，同拼音再 `id` ASC**（**BR-INV-DTL-006**；IF-02/04/10 共用，防 OFFSET 漂移） |
 | **INV-DTL-SDD-R-006** | 对客单价 = **`lotCostPrice`/`lotSalePrice`**（= 批号 **LOT_NUMBER_* .amount**，包装整包价）；单位名 = **`packageUnitName`** |
 | **INV-DTL-SDD-R-007** | **备份读**：静表 **`lot_number_cost_amount`/`lot_number_price_amount`/`line_*_total`** + code；**禁止** `#applyLotPricingAndTotals`；**`*Label`** 可字典补全 |
-| **INV-DTL-SDD-R-008** | **IF-10**：分页 **`pageNo=1..N`**、`pageSize` 固定（如 **1000**），直至 **`totalPages`** 耗尽；**禁止**单页 **9999** 截断 |
+| **INV-DTL-SDD-R-008** | **IF-10**：一次按 **R-005** 同序装载至多 **`INVENTORY_DETAIL_SUM_MAX_ROWS`（30000）**；超上限 **`WHS_DTL_211`** 拒绝截断；落库按 **`INVENTORY_DETAIL_SNAPSHOT_PAGE_SIZE`（1000）** 分批 INSERT；**禁止**静默截断 |
 | **INV-DTL-SDD-R-009** | **`backupBusNo` 未传**：`#resolveBackupBusNo(tenantId)` → 当自然日最新 **`ABU`** 批次；无则空结果 |
 | **INV-DTL-SDD-R-010** | **拆零换算比**：`#resolveSplitToPackageRatio` 仅取 **`BAND_PACKAGE`** / **`package_unit_ratio`**；**禁止**以 **`purchase_unit_ratio`** 或库存单位参与行总额；进/售价 **`#computeLineTotal`** **共用同一 ratio** |
 | **INV-DTL-SDD-R-010a** | **行总额公式（BR-MON-PKG-001）**：`MonetaryAmountSupport.computeSplitQuantityLineTotal` = **满包×包装价 + 零头（包装价×余量/ratio 单步）**；**禁止** `perSplit = packagePrice/ratio` 后再乘余量或全量 |
@@ -194,7 +194,7 @@ com/openhis/health/application/inventory/inventorydetail/
 | `deviceCategoryOptions` | `List<OptionDto>` | 耗材类型 |
 | `inventoryRangeOptions` | `List<OptionDto>` | 零库存/有库存（**排除**「无限制」） |
 | `warehouseOptions` | `List<OptionDto>` | 管辖范围内**启用态药库+药房+科室药房** |
-| `supplierOptions` | `List<OptionDto>` | 供应商全量列表 |
+| `supplierOptions` | `List<OptionDto>` | 供应商全量列表；**须透出 `pyStr`/`wbStr`**（`SupplierSearchOptionSupport#toNameOptions`）供筛选下拉拼音/五笔过滤 |
 | `expireWarningDays` | `Integer` | 系统设置效期预警天数（默认 180） |
 | `minPackageQuantityWarning` | `Integer` | 系统设置库存预警**全局**包装阈值（默认 **30**；目录未维护警戒线时回落） |
 
@@ -239,13 +239,13 @@ com/openhis/health/application/inventory/inventorydetail/
 
 #### DTO（`InventoryDetailListRowDto`）
 
-**不含货位**。**事实 + 少量拼装展示**（**禁止**重复定价/单位字段）。
+**库房已启用货位时含** `locationStoreId`/`locationStoreName`（可空列仍落库）。**事实 + 少量拼装展示**（**禁止**重复定价/单位字段）。
 
 | 分组 | 字段 |
 | --- | --- |
 | 标识 | `id`, `itemTable`, `itemId`, `chargeItemDefinitionId` |
 | 主数据 | `productBusNo`, `name`, `merchandiseName`, `totalVolume`, `manufacturer`, `approvalNumber`, `ybNo`, **`traceNo`（移除，v0.30）**, `pyStr`, `wbStr`, `lotNumber` |
-| 位置 | `warehouseId`, `warehouseName`, `supplierId`, `supplierName` |
+| 位置 | `warehouseId`, `warehouseName`, `locationStoreId`, `locationStoreName`（库房启用货位时）, `supplierId`, `supplierName` |
 | 效期 | `productionDate`, `expirationDate`, `remainingDays` |
 | code | `inventoryStatusEnum`, `chrgitmLv`, `medicationCategoryCode`, `deviceCategoryCode`, `doseFormCode`, `packageUnitCode` |
 | Label（读侧拼） | `inventoryStatusLabel`, `chrgitmLvLabel`, `categoryLabel`, `doseFormLabel` |
@@ -275,7 +275,7 @@ com/openhis/health/application/inventory/inventorydetail/
 | 5 | Pre | **`Mapper#selectCurrentDetailPage`** | |
 | 6～7 | Pre | 产品批量 + 定价批量 | **R-001** |
 | 8 | Asm | **`#applyLotPricingAndTotals` + `#applyListDisplayFields`** | |
-| 9 | Asm | **`py_str` ASC** | **BR-006** |
+| 9 | Asm | **`py_str` ASC + `id` ASC** | **BR-006** / **R-005** |
 
 ---
 
@@ -320,7 +320,7 @@ com/openhis/health/application/inventory/inventorydetail/
 
 #### DTO（`InventoryDetailBackupListRowDto`）
 
-与 **`InventoryDetailListRowDto` 对客字段同构**（**无货位**）；金额/展示列**来自静表**，字段名与现库 DTO **一致**以便前端复用列定义。
+与 **`InventoryDetailListRowDto` 对客字段同构**（含 **`locationStoreId`** 自适应列）；金额/展示列**来自静表**，字段名与现库 DTO **一致**以便前端复用列定义。
 
 #### 领域编排序列
 
@@ -356,7 +356,7 @@ com/openhis/health/application/inventory/inventorydetail/
 
 `fileName` / `contentType` / `body` / `exportedRowCount` / `truncated`
 
-#### 导出列（`InventoryDetailCurrentExportRowDto`，22 列，**不含货位**）
+#### 导出列（`InventoryDetailCurrentExportRowDto`，22 列基线；**启用货位库房**时追加货位列）
 
 药品编码、项目名称、商品名称、项目类别、仓库、规格、厂家/产地、生产批号、库存（包装单位）、库存（最小单位）、**拆零换算比**、采购价格、零售价、进价总额、零售价总额、剂型、国药准字、供应商、医保等级、生产日期、有效期至、剩余过期天数。
 
@@ -443,14 +443,15 @@ com/openhis/health/application/inventory/inventorydetail/
 | --- | --- | --- | --- |
 | 1 | Gate | ZXPlat Job 框架 + **`TenantUtils#getCurrentTenantId`** | 租户缺失 → **`WHS_DTL_101`** |
 | 2 | Pre | **`DocInventoryItemSnapshotQueryService#existsSuccessfulBackupForDate`** | **BR-020**；true → log + return |
-| 3 | Pre | **`Mapper#selectCurrentDetailPage`**（pageNo=1） | 现库 **0 行** → **R-012** log + return |
-| 4 | Pre | **`BusinessSequenceService#getSeqByDay(ABU, 2)`** | 确认有明细后生成 **`bus_no`** |
-| 5 | Pre/Cmd | 循环 **`selectCurrentDetailPage`** + **`#enrichRows`** → **`Mapper#toSnapshotRowCommand`** → **`DocInventoryItemSnapshotDomainService#batchAppendSnapshots`** | pageSize=**`InventoryWarehouseDetailExportConstants#INVENTORY_DETAIL_SNAPSHOT_PAGE_SIZE`**（1000）；失败 **`WHS_DTL_211`** |
-| 6 | Asm | ZXPlat Job 执行日志（框架） | 成功/跳过/失败 |
+| 3 | Pre/Cmd | **`Mapper#selectCurrentDetailPage`**（空筛选、**R-005** 排序、`pageSize=SUM_MAX_ROWS`） | 与 IF-02 无筛选同口径一次拉齐；**0 行** → **R-012**；超上限 → **`WHS_DTL_211`** |
+| 4 | Asm | **`#enrichRows`** | 与 IF-02 同一装配；查到什么写什么 |
+| 5 | Pre | **`BusinessSequenceService#getSeqByDay(ABU, 2)`** | 确认有明细后生成 **`bus_no`** |
+| 6 | Cmd | **`Mapper#toSnapshotRowCommand`** → **`DocInventoryItemSnapshotDomainService#batchAppendSnapshots`** | 按 **`INVENTORY_DETAIL_SNAPSHOT_PAGE_SIZE`（1000）** 分批 INSERT；失败 **`WHS_DTL_211`** |
+| 7 | Asm | ZXPlat Job 执行日志（框架） | 成功/跳过/失败 |
 
 #### 3.11.2 快照表 `doc_inventory_item_snapshot`（DOC 域 · 事实列）
 
-> **不含货位**；**不含** `*_text` 字典翻译列、**不含** `purchase_unit_ratio`；读侧 **`*Label`** 由 code 翻译。
+> **含** `location_store_id`（可空）；**不含** `*_text` 字典翻译列、**不含** `purchase_unit_ratio`；读侧 **`*Label`** 由 code 翻译。
 
 | 库列 | Java | 类型 | 说明 |
 | --- | --- | --- | --- |
@@ -461,7 +462,7 @@ com/openhis/health/application/inventory/inventorydetail/
 | `inventory_item_id` | `inventoryItemId` | int8 | 源库存项 |
 | `created_at` / `created_by` / `is_deleted` | 审计 | | |
 | `item_table` / `item_id` / `charge_item_definition_id` | | | 引用 ID |
-| `warehouse_id` / `supplier_id` | | int8 | 库房/供应商 ID |
+| `warehouse_id` / `location_store_id` / `supplier_id` | | int8 | 库房/货位（可空）/供应商 ID |
 | `product_bus_no` / `name` / `merchandise_name` / `total_volume` / `manufacturer` / `approval_number` / `yb_no` / `trace_no` / `py_str` / `wb_str` | | | 主数据文本 |
 | `lot_number` / `quantity` / `package_unit_ratio` / `package_unit_code` | | | 批号/数量/倍数/包装单位码 |
 | `lot_number_cost_amount` / `lot_number_price_amount` / `line_cost_total` / `line_price_total` | | numeric | **四价** |
@@ -653,7 +654,7 @@ com/openhis/health/application/inventory/inventorydetail/
 | IF-02/03：进/售价行总额共用拆零换算比（**R-010**）；进价=售价时总额一致 | P0 |
 | IF-06：导出 22 列含拆零换算比 | P1 |
 | IF-06/07：中药金额第三位导出不被 2 位四舍五入（**R-013**） | P0 |
-| IF-10：全量行 = IF-02 无筛选；列 **−货位**；日级 skip | P0 |
+| IF-10：全量行 = IF-02 无筛选同序同装配；列含 **`location_store_id`**（可空）；超 30000 拒绝截断；日级 skip | P0 |
 | IF-10：任务 **DISALLOW**（重叠触发仅一次执行） | P0 |
 | IF-04：默认 **`backupBusNo`**；选手动单号 | P0 |
 | IF-04/05：定价变更后备份金额不变 | P0 |
@@ -666,6 +667,10 @@ com/openhis/health/application/inventory/inventorydetail/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| **v0.41** | **2026-11-16** | **DD-库存货位**：列表/备份 DTO 与 §3.11.2 快照列含 **`location_store_id`**（自适应展示）；代码先行回写 |
+| **v0.40** | **2026-11-09** | **IF-10 / R-005 / R-008 / BR-006**：列表与快照共用 **`py_str`+`id`**；快照一次拉齐（≤30000）再分批 INSERT，禁止 OFFSET 漂移撞 UK 与静默截断 |
+| **v0.39** | **2026-10-22** | 代码先行回写：IF-01 `supplierOptions` 须透出 `pyStr`/`wbStr`（拼音检索） |
 | **v0.38** | **2026-10-06** | **R-013 / BR-INV-DTL-029**：导出**进价/进总额** `@Excel` 3 位 `DOWN`；售价仍 2 位 |
 | **v0.37** | **2026-08-31** | IF-02/03/04/05/06/07：筛选增 **`itemTable`**（药品/耗材）；备份关键字含批号模糊（与现库对齐） |
 | **v0.36** | **2026-08-26** | **`packageSplitRatioText`**：包装=拆零且倍数为 1 时展示 `1支`（不再空） |

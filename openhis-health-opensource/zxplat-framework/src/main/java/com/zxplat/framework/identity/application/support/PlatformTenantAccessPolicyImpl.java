@@ -85,6 +85,7 @@ public class PlatformTenantAccessPolicyImpl implements PlatformTenantAccessPolic
         if (isPlatformAdmin(userId)) {
             return;
         }
+        // 非平台 admin：仅可管理当前会话租户，且须为该租户存活成员（不另设管理员列）
         Long currentTenantId = TenantUtils.getCurrentTenantId();
         if (currentTenantId == null) {
             throw new BusinessException("请先选择租户后再操作");

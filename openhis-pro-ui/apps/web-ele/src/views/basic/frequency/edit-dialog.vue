@@ -118,13 +118,19 @@ async function loadInitOptions() {
   }
 }
 
-/** 周期类型切换时清空上一类型的专用字段，避免提交脏数据 */
+/** 周期类型切换时清空上一类型的专用字段，避免提交/回显脏数据 */
 async function handleCycleTypeChange(value: string) {
   selectedCycleType.value = value || CYCLE_DAILY;
   const resets: Record<string, undefined> = {};
   for (const field of CYCLE_SPECIFIC_FIELDS) {
     resets[field] = undefined;
   }
+  // 同步清掉打开弹窗时缓存的他类型列，防止后续合并误用
+  const nextOriginal = { ...originalData.value };
+  for (const field of CYCLE_SPECIFIC_FIELDS) {
+    delete nextOriginal[field];
+  }
+  originalData.value = nextOriginal;
   await formApi.setValues(resets);
 }
 
@@ -141,80 +147,119 @@ function assertDayTimesFormat(dayTimes?: string): void {
   }
 }
 
-/** 按周期类型裁剪 payload，仅保留当前类型相关字段 */
+/**
+ * 从当前表单值读取日时点串（逗号分隔 HH:mm）；空则 undefined。
+ * @param merged 表单与公共字段合并结果
+ */
+function readDayTimes(merged: Record<string, unknown>): string | undefined {
+  if (merged.dayTimes === null || merged.dayTimes === undefined || merged.dayTimes === '') {
+    return undefined;
+  }
+  if (Array.isArray(merged.dayTimes)) {
+    return (merged.dayTimes as string[]).join(',');
+  }
+  return String(merged.dayTimes).trim();
+}
+
+/**
+ * 按周期类型裁剪 payload，只带当前类型维护页可见字段。
+ * 他类型专用列不回传，交给后端按 BR-FRQ-011 清空残留。
+ * @param cycleType 周期类型 code
+ * @param formValues 当前表单值（不含已隐藏字段的 original 残留）
+ */
 function pickCycleFields(
   cycleType: string,
-  merged: Record<string, unknown>,
+  formValues: Record<string, unknown>,
 ): Partial<CreateFrequencyParams> {
-  const dayTimes =
-    merged.dayTimes !== null && merged.dayTimes !== undefined && merged.dayTimes !== ''
-      ? Array.isArray(merged.dayTimes)
-        ? (merged.dayTimes as string[]).join(',')
-        : String(merged.dayTimes).trim()
-      : undefined;
+  const dayTimes = readDayTimes(formValues);
+  const dayCount = formValues.dayCount as number | undefined;
+  const dayInterval = formValues.dayInterval as number | undefined;
+  let weekCycleFlag: number | undefined;
+  if (
+    formValues.weekCycleFlag !== undefined &&
+    formValues.weekCycleFlag !== null &&
+    formValues.weekCycleFlag !== ''
+  ) {
+    weekCycleFlag = Number(formValues.weekCycleFlag);
+  }
+  const totalExecutionCount = formValues.totalExecutionCount as number | undefined;
+  const executionPeriod = formValues.executionPeriod as number | undefined;
+  const executionPeriodUnit = formValues.executionPeriodUnit as string | undefined;
+  let allowCrossDay: string | undefined;
+  if (
+    formValues.allowCrossDay !== undefined &&
+    formValues.allowCrossDay !== null &&
+    formValues.allowCrossDay !== ''
+  ) {
+    allowCrossDay = String(formValues.allowCrossDay);
+  }
 
-  const dayCount = merged.dayCount as number | undefined;
-  const dayInterval = merged.dayInterval as number | undefined;
-  const weekCycleFlag =
-    merged.weekCycleFlag !== undefined &&
-    merged.weekCycleFlag !== null &&
-    merged.weekCycleFlag !== ''
-      ? Number(merged.weekCycleFlag)
-      : undefined;
-  const totalExecutionCount = merged.totalExecutionCount as number | undefined;
-  const executionPeriod = merged.executionPeriod as number | undefined;
-  const executionPeriodUnit = merged.executionPeriodUnit as string | undefined;
-  const allowCrossDay =
-    merged.allowCrossDay !== undefined &&
-    merged.allowCrossDay !== null &&
-    merged.allowCrossDay !== ''
-      ? String(merged.allowCrossDay)
-      : undefined;
-
+  // 日周期：日时点 / 日间隔 / 日计数 / 跨日
   if (cycleType === CYCLE_DAILY) {
     return { dayTimes, dayCount, dayInterval, allowCrossDay };
   }
+  // 周周期：周标志 / 日时点 / 间隔 / 跨日
   if (cycleType === CYCLE_WEEKLY) {
+    let resolvedWeekFlag = weekCycleFlag;
+    if (resolvedWeekFlag === undefined) {
+      resolvedWeekFlag = 1;
+    }
     return {
       dayTimes,
       dayInterval,
-      weekCycleFlag: weekCycleFlag ?? 1,
+      weekCycleFlag: resolvedWeekFlag,
       allowCrossDay,
     };
   }
+  // 间隔周期：执行周期数值与单位、日间隔、跨日
   if (cycleType === CYCLE_INTERVAL) {
     return { executionPeriod, executionPeriodUnit, dayInterval, allowCrossDay };
   }
+  // 固定次数：总次数与可选时点
   if (cycleType === CYCLE_FIXED_COUNT) {
     return { totalExecutionCount, dayTimes };
   }
+  // 必要时：仅可选参考时点
   if (cycleType === CYCLE_AS_NEEDED) {
     return { dayTimes };
   }
   return {};
 }
 
-function buildPayload(merged: Record<string, unknown>): CreateFrequencyParams {
-  const cycleType = (merged.cycleType as string) || CYCLE_DAILY;
-  const cycleFields = pickCycleFields(cycleType, merged);
+/**
+ * 组装创建/更新请求体：公共字段 + 当前周期类型字段，禁止带回他类型残留。
+ * @param base 编码/名称等公共字段来源（可含 original）
+ * @param formValues 当前表单可见字段
+ */
+function buildPayload(
+  base: Record<string, unknown>,
+  formValues: Record<string, unknown>,
+): CreateFrequencyParams {
+  const cycleType =
+    (formValues.cycleType as string) || (base.cycleType as string) || CYCLE_DAILY;
+  const cycleFields = pickCycleFields(cycleType, formValues);
 
   let applicableScenes: string | undefined;
-  if (
-    merged.applicableScenes !== null &&
-    merged.applicableScenes !== undefined &&
-    merged.applicableScenes !== ''
-  ) {
-    applicableScenes = Array.isArray(merged.applicableScenes)
-      ? (merged.applicableScenes as string[]).join(',')
-      : String(merged.applicableScenes).trim();
+  const scenesRaw = formValues.applicableScenes ?? base.applicableScenes;
+  if (scenesRaw !== null && scenesRaw !== undefined && scenesRaw !== '') {
+    if (Array.isArray(scenesRaw)) {
+      applicableScenes = (scenesRaw as string[]).join(',');
+    } else {
+      applicableScenes = String(scenesRaw).trim();
+    }
+  }
+
+  let sortNo = formValues.sortNo as number | undefined;
+  if (sortNo === undefined) {
+    sortNo = base.sortNo as number | undefined;
   }
 
   return {
-    rateCode: merged.rateCode as string | undefined,
-    name: String(merged.name ?? ''),
+    rateCode: (formValues.rateCode as string | undefined) ?? (base.rateCode as string | undefined),
+    name: String(formValues.name ?? base.name ?? ''),
     cycleType,
     ...cycleFields,
-    sortNo: merged.sortNo as number | undefined,
+    sortNo,
     applicableScenes,
   };
 }
@@ -225,9 +270,9 @@ async function handleSubmit() {
 
   modalApi.lock(true);
   try {
+    // 周期专用字段只取当前表单可见值，避免 originalData 把已隐藏的「8小时」等拼回 payload
     const formValues = (await formApi.getValues()) as Record<string, unknown>;
-    const merged = { ...originalData.value, ...formValues };
-    const payload = buildPayload(merged);
+    const payload = buildPayload(originalData.value, formValues);
 
     try {
       assertDayTimesFormat(payload.dayTimes);
@@ -237,22 +282,22 @@ async function handleSubmit() {
     }
 
     if (isEditMode.value) {
-      const id = props.formData?.id ?? merged.id;
+      const id = props.formData?.id ?? originalData.value.id;
       if (!id) {
         ElMessage.warning('缺少频次ID');
         return;
       }
       const rateCode =
-        (merged.rateCode as string) ??
+        (formValues.rateCode as string) ??
         (originalData.value.rateCode as string) ??
         props.formData?.rateCode ??
         '';
-      const payload: UpdateFrequencyParams = {
-        ...buildPayload(merged),
+      const updatePayload: UpdateFrequencyParams = {
+        ...payload,
         id: String(id),
         rateCode: rateCode || undefined,
       };
-      await updateFrequencyApi(payload);
+      await updateFrequencyApi(updatePayload);
       ElMessage.success('更新成功');
     } else {
       if (!payload.rateCode) {

@@ -10,11 +10,13 @@ import com.zxplat.plugin.chs.bridge.benefit.invoker.Op2001Invoker;
 import com.zxplat.plugin.chs.domain.catalog.access.ChsContractPropertiesAccess;
 import com.zxplat.plugin.chs.domain.catalog.access.ChsInsuranceContractReader;
 import com.zxplat.plugin.chs.domain.contract.ChsContractSnapshot;
+import com.zxplat.plugin.chs.domain.medicalinfo.access.Med5205QueryInvoker;
 import com.zxplat.plugin.chs.domain.medicalinfo.access.Med5206QueryInvoker;
 import com.zxplat.plugin.chs.domain.medicalinfo.access.Med5301QueryInvoker;
 import com.zxplat.plugin.chs.domain.medicalinfo.access.Med5302AQueryInvoker;
 import com.zxplat.plugin.chs.domain.medicalinfo.command.QueryCum5206Command;
 import com.zxplat.plugin.chs.domain.medicalinfo.command.QueryOpspApproval5302ACommand;
+import com.zxplat.plugin.chs.domain.medicalinfo.command.QueryOpspDrug5205Command;
 import com.zxplat.plugin.chs.domain.medicalinfo.command.QueryOpspFiling5301Command;
 import com.zxplat.plugin.chs.domain.medicalinfo.result.MedicalInfoQueryResult;
 import com.zxplat.plugin.chs.domain.outpatient.entity.YbClinicPreSettle;
@@ -34,6 +36,7 @@ import com.zxplat.domain.financial.contract.entity.Contract;
 import com.zxplat.domain.financial.contract.service.ContractQueryService;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.InsuranceRegisterBenefitQueryExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceCumulativeQueryExtensionIn;
+import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceOpspDrugQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceOpspFilingQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsurancePersonQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceTreatmentCheckExtensionIn;
@@ -41,6 +44,8 @@ import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionO
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceCumulativeQueryExtensionOut;
 import com.zxplat.plugin.chs.domain.share.enums.MedType;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceEncounterPsnSnapshot;
+import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspDrugLineSnapshot;
+import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspDrugQueryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspFilingEncounterSnapshot;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspFilingLineSnapshot;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspFilingQueryExtensionOut;
@@ -76,7 +81,7 @@ import static com.zxplat.framework.core.application.util.StringUtils.isNotEmpty;
  * <p><b>SPI 接口</b>：{@link InsuranceRegisterBenefitQueryExtension}</p>
  * <p><b>Health 调用方</b>：{@code OutpatientRegistrationAppService}、{@code RegisterContractMatchSupport}</p>
  * <p><b>Bridge 委托</b>：{@link Op1101Invoker}、{@link Op2001Invoker}、{@link Med5301QueryInvoker}、
- * {@link Med5302AQueryInvoker}、{@link Med5206QueryInvoker}、{@link InsuranceBenefitIntegrationMapper}</p>
+ * {@link Med5302AQueryInvoker}、{@link Med5205QueryInvoker}、{@link Med5206QueryInvoker}、{@link InsuranceBenefitIntegrationMapper}</p>
  */
 @Slf4j
 @Component
@@ -87,6 +92,7 @@ import static com.zxplat.framework.core.application.util.StringUtils.isNotEmpty;
     Op2001Invoker.class,
     Med5301QueryInvoker.class,
     Med5302AQueryInvoker.class,
+    Med5205QueryInvoker.class,
     Med5206QueryInvoker.class
 })
 @ConditionalOnProperty(name = "zxplat.modules.chs.enabled", havingValue = "true", matchIfMissing = true)
@@ -96,6 +102,7 @@ public class InsuranceRegisterBenefitQueryExtensionImpl implements InsuranceRegi
     private final Op2001Invoker op2001Invoker;
     private final Med5301QueryInvoker med5301Invoker;
     private final Med5302AQueryInvoker med5302AInvoker;
+    private final Med5205QueryInvoker med5205Invoker;
     private final Med5206QueryInvoker med5206Invoker;
     private final ChsInsuranceContractReader contractReader;
     private final CurrentOperatorResolver currentOperatorResolver;
@@ -505,6 +512,153 @@ public class InsuranceRegisterBenefitQueryExtensionImpl implements InsuranceRegi
     }
 
     /**
+     * 按就诊批量解析参保地医保区划：读卡缓存（含过期）→ 门诊预结算。
+     *
+     * <p>供门诊日志现住址空时回显；禁止远程调平台。</p>
+     *
+     * @param encounterIds 就诊主键集合
+     * @return 就诊主键 → 参保地区划码；无映射不含键
+     */
+    @Override
+    public Map<Long, String> mapInsuplcAdmdvsByEncounterIds(Collection<Long> encounterIds) {
+        // 空入参：无参保地可解析
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, String> out = new HashMap<>();
+        Long tenantId = TenantUtils.getCurrentTenantId();
+        // 无租户上下文时回落默认租户，与险种批量解析一致
+        if (tenantId == null) {
+            tenantId = 1L;
+        }
+        // ① 读卡人员缓存（含过期）：挂号读卡落库的参保地优先
+        this.fillInsuplcFromPersonCache(encounterIds, tenantId, out);
+        // ② 门诊预结算快照回落（收费后仍可带出参保地）
+        this.fillInsuplcFromClinicPreSettle(encounterIds, tenantId, out);
+        return out;
+    }
+
+    /**
+     * 用人员缓存填充参保地区划（仅补尚未有值的就诊）。
+     *
+     * @param encounterIds 就诊主键集合
+     * @param tenantId     租户
+     * @param out          输出映射（就地补键）
+     */
+    private void fillInsuplcFromPersonCache(
+        Collection<Long> encounterIds, Long tenantId, Map<Long, String> out) {
+        Set<Long> missing = new HashSet<>();
+        // 收集尚无参保地的就诊
+        for (Long encounterId : encounterIds) {
+            if (encounterId != null && !out.containsKey(encounterId)) {
+                missing.add(encounterId);
+            }
+        }
+        // 全部已有：跳过
+        if (missing.isEmpty()) {
+            return;
+        }
+        Map<Long, Long> patientIdByEncounterId = encounterQueryService.mapPatientIdByEncounterIds(missing);
+        Set<Long> patientIds = new HashSet<>(patientIdByEncounterId.values());
+        Map<Long, Patient> patientById = patientQueryService.loadPatientEntityMapByIds(patientIds);
+        Map<Long, String> contractNoByEncounterId =
+            accountQueryService.mapPreferredContractNoByEncounterIds(missing);
+        Set<String> contractBusNos = new HashSet<>();
+        for (String busNo : contractNoByEncounterId.values()) {
+            // 空合同号无法反查合同
+            if (isNotEmpty(busNo)) {
+                contractBusNos.add(busNo.trim());
+            }
+        }
+        Map<String, Long> contractIdByBusNo = contractQueryService.mapContractIdByBusNoIn(contractBusNos);
+        Map<String, String> admdvsByCacheKey = new HashMap<>();
+        // 逐就诊：合同 + 身份证命中读卡缓存取参保地
+        for (Long encounterId : missing) {
+            Long patientId = patientIdByEncounterId.get(encounterId);
+            // 无患者主键：跳过
+            if (patientId == null) {
+                continue;
+            }
+            Patient patient = patientById.get(patientId);
+            // 无身份证无法命中人员缓存
+            if (patient == null || !isNotEmpty(patient.getIdCard())) {
+                continue;
+            }
+            String contractNo = contractNoByEncounterId.get(encounterId);
+            // 无费用性质合同号：跳过（自费等）
+            if (!isNotEmpty(contractNo)) {
+                continue;
+            }
+            Long contractId = contractIdByBusNo.get(contractNo.trim());
+            // 合同号未解析到主键
+            if (contractId == null) {
+                continue;
+            }
+            String idCard = patient.getIdCard().trim();
+            String cacheKey = contractId + "\0" + idCard;
+            // 同合同+证件已查过：复用，避免重复读缓存
+            if (admdvsByCacheKey.containsKey(cacheKey)) {
+                String cached = admdvsByCacheKey.get(cacheKey);
+                if (isNotEmpty(cached)) {
+                    out.put(encounterId, cached);
+                }
+                continue;
+            }
+            YbPersonCache cache = personCacheDomainService
+                .findLatestByContractIdAndIdCard(contractId, idCard, tenantId)
+                .orElse(null);
+            String admdvs = null;
+            // 缓存命中且有参保地区划
+            if (cache != null && isNotEmpty(cache.getInsuplcAdmdvs())) {
+                admdvs = cache.getInsuplcAdmdvs().trim();
+            }
+            // 缓存占位：无区划记空串，避免同 key 重复查库
+            if (admdvs == null) {
+                admdvsByCacheKey.put(cacheKey, "");
+            } else {
+                admdvsByCacheKey.put(cacheKey, admdvs);
+                out.put(encounterId, admdvs);
+            }
+        }
+    }
+
+    /**
+     * 用门诊预结算快照按就诊回落参保地（仅补尚未有值的就诊）。
+     *
+     * @param encounterIds 就诊主键集合
+     * @param tenantId     租户
+     * @param out          输出映射（就地补键）
+     */
+    private void fillInsuplcFromClinicPreSettle(
+        Collection<Long> encounterIds, Long tenantId, Map<Long, String> out) {
+        Set<Long> missing = new HashSet<>();
+        for (Long encounterId : encounterIds) {
+            if (encounterId != null && !out.containsKey(encounterId)) {
+                missing.add(encounterId);
+            }
+        }
+        // 全部已有：跳过
+        if (missing.isEmpty()) {
+            return;
+        }
+        List<YbClinicPreSettle> rows = clinicPreSettleQueryService.listByEncounterIds(missing, tenantId);
+        // 无预结算行：无法回落
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        for (YbClinicPreSettle row : rows) {
+            // 跳过空行、已有键、无参保地
+            if (row == null || row.getEncounterId() == null || out.containsKey(row.getEncounterId())) {
+                continue;
+            }
+            if (!isNotEmpty(row.getInsuplcAdmdvs())) {
+                continue;
+            }
+            out.put(row.getEncounterId(), row.getInsuplcAdmdvs().trim());
+        }
+    }
+
+    /**
      * 用人员缓存填充险种（仅补尚未有值的就诊）。
      */
     private void fillInsutypeFromPersonCache(
@@ -689,6 +843,20 @@ public class InsuranceRegisterBenefitQueryExtensionImpl implements InsuranceRegi
         return snapshot;
     }
 
+    /** 【5205】查询人员慢特病用药记录。 */
+    @Override
+    public InsuranceOpspDrugQueryExtensionOut queryOpspDrug(InsuranceOpspDrugQueryExtensionIn command) {
+        ChsContractSnapshot contract = contractReader.requireContract(null, command.getContractId());
+        QueryOpspDrug5205Command platformRequest = new QueryOpspDrug5205Command();
+        platformRequest.setContractId(contract.id());
+        platformRequest.setContractBusNo(contractReader.requireContractBusNo(contract));
+        platformRequest.setPsnNo(command.getPsnNo());
+        platformRequest.setBegntime(command.getBegntime());
+        platformRequest.setEndtime(command.getEndtime());
+        platformRequest.setInsuplcAdmdvs(command.getInsurancePoolAreaCode());
+        return toOpspDrugResult(med5205Invoker.invoke(platformRequest));
+    }
+
     /** 【5206】查询人员累计信息（年度/月度累计）。 */
     @Override
     public InsuranceCumulativeQueryExtensionOut queryCumulative(InsuranceCumulativeQueryExtensionIn command) {
@@ -734,6 +902,79 @@ public class InsuranceRegisterBenefitQueryExtensionImpl implements InsuranceRegi
             // 5301: begndate；5302A 规范: begindate
             snapshot.setBegndate(stringValue(row, "begndate", "begnDate", "begindate", "beginDate"));
             snapshot.setEnddate(stringValue(row, "enddate", "endDate"));
+            list.add(snapshot);
+        }
+        return list;
+    }
+
+    /**
+     * 将【5205】平台查询结果映射为慢特病用药 ExtensionOut。
+     *
+     * @param platform 医保平台查询结果
+     * @return 慢特病用药查询扩展出参
+     */
+    private InsuranceOpspDrugQueryExtensionOut toOpspDrugResult(MedicalInfoQueryResult platform) {
+        InsuranceOpspDrugQueryExtensionOut result = new InsuranceOpspDrugQueryExtensionOut();
+        List<Map<String, Object>> rows = null;
+        if (platform != null) {
+            rows = platform.getRows();
+        }
+        result.setDrugLines(toOpspDrugLines(rows));
+        return result;
+    }
+
+    /**
+     * 将平台行数据列表映射为慢特病用药行快照。
+     *
+     * @param rows 平台返回的行数据列表
+     * @return 慢特病用药行快照列表
+     */
+    private List<InsuranceOpspDrugLineSnapshot> toOpspDrugLines(List<Map<String, Object>> rows) {
+        List<InsuranceOpspDrugLineSnapshot> list = new ArrayList<>();
+        if (rows == null) {
+            return list;
+        }
+        for (Map<String, Object> row : rows) {
+            if (row == null || row.isEmpty()) {
+                continue;
+            }
+            InsuranceOpspDrugLineSnapshot snapshot = new InsuranceOpspDrugLineSnapshot();
+            snapshot.setFeeOcurTime(stringValue(row, "fee_ocur_time", "feeOcurTime"));
+            snapshot.setHilistCode(stringValue(row, "hilist_code", "hilistCode"));
+            snapshot.setHilistName(stringValue(row, "hilist_name", "hilistName"));
+            snapshot.setCnt(decimalValue(row, "cnt"));
+            BigDecimal pric = decimalValue(row, "pric");
+            if (pric == null) {
+                pric = decimalValue(row, "price");
+            }
+            snapshot.setPric(pric);
+            snapshot.setChrgitmLv(stringValue(row, "chrgitm_lv", "chrgitmLv"));
+            snapshot.setFixmedinsName(stringValue(row, "fixmedins_name", "fixmedinsName"));
+            snapshot.setMedType(stringValue(row, "med_type", "medType"));
+            snapshot.setProdname(stringValue(row, "prodname", "prodName"));
+            snapshot.setSpec(stringValue(row, "spec"));
+            snapshot.setDosformName(stringValue(row, "dosform_name", "dosformName"));
+            snapshot.setMedinsListName(stringValue(row, "medins_list_name", "medinsListName"));
+            // 单位/厂家：国标 5205 无固定键，地方扩展键兜底
+            snapshot.setUnt(stringValue(
+                row, "unt", "unit", "min_pac_unt", "minPacUnt", "min_useunt", "minUseunt", "prepunt", "prepUnt"));
+            snapshot.setPrdrName(stringValue(
+                row,
+                "prdr_name",
+                "prdrName",
+                "manufacturer",
+                "prodentp_name",
+                "prodentpName",
+                "drug_prodentp_name",
+                "drugProdentpName"));
+            BigDecimal amt = decimalValue(row, "det_item_fee_sumamt");
+            if (amt == null) {
+                amt = decimalValue(row, "detItemFeeSumamt");
+            }
+            if (amt == null) {
+                amt = decimalValue(row, "amt");
+            }
+            snapshot.setAmt(amt);
             list.add(snapshot);
         }
         return list;

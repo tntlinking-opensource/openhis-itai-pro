@@ -42,6 +42,10 @@ export interface HomepageListRow {
   psnNo?: string;
   /** 医保结算 ID setl_id */
   setlId?: string;
+  /** 医保契约 busNo（行内查询签到用） */
+  contractBusNo?: string;
+  /** 结算年月 yyyyMM（3605–07/4104） */
+  setlYm?: string;
   /** 科室（入院科别名） */
   admDeptName?: string;
   /** 入院科室主键（临床同科室门禁） */
@@ -52,7 +56,9 @@ export interface HomepageListRow {
   admTime?: string;
   /** 出院时间 */
   dscgTime?: string;
-  /** 出院诊断摘要 */
+  /** 入院主诊断摘要（首页 admission_main） */
+  admissionDiagnosisText?: string;
+  /** 出院主诊断摘要（首页 discharge_main） */
   dischargeDiagnosisText?: string;
   /** 是否出院 1/0 */
   dischargedCode: string;

@@ -58,6 +58,7 @@ import { httpQueryNurseStationInpatientCostDetail } from '#/api/inpatient/nurse-
 import { httpGetMedicationSummaryDispenseDetail } from '#/api/inpatient-pharmacy-dispense/inpatient-pharmacy-summary-dispense.http';
 import { httpGetPatientDetail } from '#/api/inpatient/nurse-station/inpatient-nurse-station.http';
 import type { PatientDetailDto } from '#/api/inpatient/nurse-station/inpatient-nurse-station.types';
+import { formatInsutypeShort } from '#/chs/constants/reconciliation';
 import {
   httpGetMedicationSummarySlipDetail,
   httpGetMedicationSummarySlipPatientDetail,
@@ -65,8 +66,15 @@ import {
 import { httpListNurseStationNursingRecords } from '#/api/inpatient/nurse-station/inpatient-nurse-station-nursing-record.http';
 import { httpListNurseStationOrderAudit } from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-audit.http';
 import type { NurseStationOrderAuditRowDto } from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-audit.types';
-import { httpListNurseStationOrderExecuteForPrint } from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-execute.http';
-import type { NurseStationOrderExecuteSlotDto } from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-execute.types';
+import {
+  httpListNurseStationOrderExecute,
+  httpListNurseStationOrderExecuteForPrint,
+} from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-execute.http';
+import type {
+  NurseStationOrderExecuteRowDto,
+  NurseStationOrderExecuteSlotDto,
+  NurseStationOrderExecuteTab,
+} from '#/api/inpatient/nurse-station/inpatient-nurse-station-order-execute.types';
 import { TEMP_ORDER_PRINT_FILL_EXECUTE_TIME } from '#/views/inpatient/nurse-station/print-center/temp-order-print.config';
 import {
   ORAL_METHOD_CODES,
@@ -85,12 +93,14 @@ import {
 } from '#/utils/print/constants/service-request-category-codes';
 import { buildMedicationContentTitleWithPackageSplit } from '#/utils/doctor-station/package-split-ratio-display';
 import { decimalAdd } from '#/utils/format/decimal-util';
-import { moneyDiffAtSettle } from '#/utils/format/money-scale';
 import { formatMoneyDisplay } from '#/utils/format/money-scale';
+import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import { calcInpatientStayDays } from '#/utils/inpatient/calc-inpatient-stay-days';
 import { parseTcmCollapsedHerbDisplay } from '#/utils/tcm-prescription-display';
 import { resolvePrintHospitalName } from '#/utils/print/resolve-print-hospital-name';
 import {
+  appendRehabTreatmentCourseRemark,
   SERVICE_APPLY_BODY_STRUCTURE_TABLE,
   SERVICE_APPLY_SPECIMEN_TABLE,
 } from '#/utils/service-apply-display';
@@ -103,16 +113,39 @@ import {
   expandLabApplyItemRowsForPrint,
   joinServiceRequestDetailNames,
 } from '../order-execute/services/resolve-order-execute-label-print';
-import {
-  expandActivityDefinitionChildrenForPrint,
-  isLabServiceCategoryForPrint,
-} from '#/utils/print/expand-activity-definition-children-for-print';
+import { expandActivityDefinitionChildrenForPrint } from '#/utils/print/expand-activity-definition-children-for-print';
+import { isSelfPayOnlyChrgitmLv } from '#/views/outpatient/doctor-station/advice/services/advice-format';
 
 function str(value: null | number | string | undefined): string {
   if (value === null || value === undefined) {
     return '';
   }
   return String(value).trim();
+}
+
+/**
+ * 开立时刻比较：按瞬时毫秒，避免 ISO 本地串与带 Z UTC 串 localeCompare 错序。
+ * 无有效时刻靠后（升/倒序均同）。
+ */
+function compareReqOpenedTimeForPrint(
+  leftOpened: string,
+  rightOpened: string,
+  order: 'asc' | 'desc',
+): number {
+  const leftMs = leftOpened && dayjs(leftOpened).isValid() ? dayjs(leftOpened).valueOf() : Number.NaN;
+  const rightMs =
+    rightOpened && dayjs(rightOpened).isValid() ? dayjs(rightOpened).valueOf() : Number.NaN;
+  if (!Number.isFinite(leftMs) && !Number.isFinite(rightMs)) {
+    return 0;
+  }
+  if (!Number.isFinite(leftMs)) {
+    return 1;
+  }
+  if (!Number.isFinite(rightMs)) {
+    return -1;
+  }
+  const delta = leftMs - rightMs;
+  return order === 'asc' ? delta : -delta;
 }
 
 function moneyText(value: null | number | string | undefined): string {
@@ -184,6 +217,7 @@ function mergeFeePrintPatientFromDetail(
     age: Number.isFinite(ageParsed) ? ageParsed : patient.age,
     nurseLevel: str(detail.nursingLevelName) || patient.nurseLevel,
     feeType: str(detail.contractDisplay) || patient.feeType,
+    insutype: str(detail.insutype) || patient.insutype,
     attendingDoctorName: str(detail.attendingDoctorName) || patient.attendingDoctorName,
     primaryNurseName: str(detail.primaryNurseName) || patient.primaryNurseName,
     diagnosis,
@@ -707,45 +741,60 @@ function isPrintableFeeAmount(value: null | number | string | undefined): boolea
 }
 
 /**
- * 预缴余额与费用总额同一次查询口径：预交金 − 总合计（所见即所打）。
- * 禁止再用患者队列 availableBalance（全量待结算），避免单头总额与余额各算各的。
+ * 费用明细单行：目录医保等级为院内自费且金额为 0 的行对患者无应收，不进打印。
+ *
+ * <p>只用于打印；屏上明细仍保留该行，合计不变（该行金额为 0）。
+ * 金额缺失视为未知，不隐藏，避免把待核价行误藏。</p>
+ *
+ * @param line 费用明细行（取医保等级码与行金额）
+ * @returns 应在打印上隐藏时为 true
  */
-function feePrintBalanceAmountText(
-  prepayNetBalance: null | number | string | undefined,
-  grandTotal: null | number | string | undefined,
-): string {
-  return moneyText(moneyDiffAtSettle(prepayNetBalance, grandTotal));
+function isHiddenSelfPayZeroPriceDetailLine(line: NurseStationCostDetailLineDto): boolean {
+  // 缺金额无法证明为 0 元，保持展示
+  if (line.totalPrice === null || line.totalPrice === undefined || String(line.totalPrice).trim() === '') {
+    return false;
+  }
+  // 非院内自费（甲/乙/丙类或未维护）沿用原展示口径
+  if (!isSelfPayOnlyChrgitmLv(line.chrgitmLv)) {
+    return false;
+  }
+  return Number(line.totalPrice) === 0;
 }
 
 /**
- * 住院天数：即进不计出（入院日计、出院日不计）；在院未出院含当日。
+ * 预缴余额：个人现金户库内余额 − 待结算（与护士站队列/详情 availableBalance 同源）。
+ * 出院结清后退余预交后库内为 0，余额自然为 0；禁止用「原交预交金 − 费用总额」
+ *（会把医保已付部分算成欠费）。打印前须经 resolveFreshFeePrintPatient 重拉详情。
+ */
+function feePrintBalanceAmountText(patient: NurseStationModulePatient): string {
+  return moneyText(patient.availableBalance ?? patient.accountBalance);
+}
+
+/**
+ * 住院天数文案（即进不计出；委托全站 calcInpatientStayDays）。
  *
  * @param admissionAt 入院时间
- * @param dischargeAt 出院时间；空则按在院含当日
+ * @param dischargeAt 出院时间；空则截至今天且不计当日
+ * @returns 天数字符串；无入院时间返回空串
  */
 function calcInpatientDaysText(admissionAt?: string, dischargeAt?: string): string {
-  const admissionRaw = str(admissionAt);
-  if (!admissionRaw) {
+  const days = calcInpatientStayDays(admissionAt, dischargeAt);
+  if (days == null) {
     return '';
   }
-  const admission = dayjs(admissionRaw);
-  if (!admission.isValid()) {
-    return '';
+  return String(days);
+}
+
+/**
+ * 费用清单/明细单单头费用类型：自费仅合同名；省市医保后接居民/职工（310/390）。
+ */
+function formatFeeTypePrintText(feeType?: string, insutype?: string): string {
+  const nature = str(feeType);
+  const category = formatInsutypeShort(insutype);
+  if (nature && category) {
+    return `${nature}${category}`;
   }
-  const dischargeRaw = str(dischargeAt);
-  let hasDischarge = false;
-  let end = dayjs();
-  if (dischargeRaw && dayjs(dischargeRaw).isValid()) {
-    hasDischarge = true;
-    end = dayjs(dischargeRaw);
-  }
-  const diff = end.startOf('day').diff(admission.startOf('day'), 'day');
-  // 已出院：即进不计出（11→13=2）
-  if (hasDischarge) {
-    return String(Math.max(1, diff));
-  }
-  // 在院：含当日
-  return String(Math.max(1, diff + 1));
+  return nature || category;
 }
 
 /**
@@ -772,6 +821,13 @@ function resolveFeeListGroupMeta(line: NurseStationCostSummaryLineDto): {
   };
 }
 
+/** 费用清单/明细单与费用明细页对齐的附加筛选（关键字/类型/病案结算项） */
+export interface FeeCostDetailPrintFilters {
+  keyword?: string;
+  categoryCodes?: string[];
+  mrSettlementTypeCodes?: string[];
+}
+
 /** 费用清单：SUMMARY 同品合并；按实际分类分组；查询口径与费用明细页一致（所见即所打） */
 export async function buildFeeListPrintSource(
   patients: NurseStationModulePatient[],
@@ -781,6 +837,10 @@ export async function buildFeeListPrintSource(
   statusEnum: NurseStationCostDetailStatusFilter = 'PENDING_SETTLEMENT',
   /** 与费用明细页「麻醉统计」一致；未传则不过滤 */
   anesthesiaStatisticsOnly?: boolean,
+  /** 与费用明细页「手术统计」一致；未传则不过滤 */
+  surgeryStatisticsOnly?: boolean,
+  /** 与费用明细页关键字/类型/病案结算项一致；打印中心不传 */
+  filters?: FeeCostDetailPrintFilters,
 ): Promise<InpatientFeeListPrintSource> {
   const seedPatient = patients[0];
   if (!seedPatient) {
@@ -802,7 +862,17 @@ export async function buildFeeListPrintSource(
     dateTo,
     presentationMode: 'SUMMARY',
     statusEnum,
+    keyword: filters?.keyword || undefined,
+    categoryCodes:
+      filters?.categoryCodes && filters.categoryCodes.length > 0
+        ? filters.categoryCodes
+        : undefined,
+    mrSettlementTypeCodes:
+      filters?.mrSettlementTypeCodes && filters.mrSettlementTypeCodes.length > 0
+        ? filters.mrSettlementTypeCodes
+        : undefined,
     anesthesiaStatisticsOnly: anesthesiaStatisticsOnly === true ? true : undefined,
+    surgeryStatisticsOnly: surgeryStatisticsOnly === true ? true : undefined,
   });
 
   // 保持 SUMMARY 行顺序（后端已按费用大类排序），分类按首次出现入桶
@@ -889,9 +959,10 @@ export async function buildFeeListPrintSource(
     dischargeAtText: str(patient.dischargeAt),
     inpatientDaysText: calcInpatientDaysText(patient.admissionAt, patient.dischargeAt),
     admissionDiagnosis: str(patient.diagnosis),
+    feeTypeText: formatFeeTypePrintText(patient.feeType, patient.insutype),
     prepaidAmountText: moneyText(prepayNetBalance),
     totalAmountText: moneyText(grandTotal),
-    balanceAmountText: feePrintBalanceAmountText(prepayNetBalance, grandTotal),
+    balanceAmountText: feePrintBalanceAmountText(patient),
     feeRows,
     printedAtText: printedAtNow(),
   };
@@ -961,6 +1032,10 @@ export async function buildFeeDetailPrintSource(
   statusEnum: NurseStationCostDetailStatusFilter = 'PENDING_SETTLEMENT',
   /** 与费用明细页「麻醉统计」一致；未传则不过滤 */
   anesthesiaStatisticsOnly?: boolean,
+  /** 与费用明细页「手术统计」一致；未传则不过滤 */
+  surgeryStatisticsOnly?: boolean,
+  /** 与费用明细页关键字/类型/病案结算项一致；打印中心不传 */
+  filters?: FeeCostDetailPrintFilters,
 ): Promise<InpatientFeeDetailPrintSource> {
   const seedPatient = patients[0];
   if (!seedPatient) {
@@ -975,6 +1050,7 @@ export async function buildFeeDetailPrintSource(
   }
 
   // 与费用明细页 DETAIL 同参：不传 printExpandPackageChildren，避免打印展开检验子项与屏上不一致
+  // 病案结算项仅页面列展示，打印字段仍不含 mrSettlementType*
   const res = await httpQueryNurseStationInpatientCostDetail({
     encounterId,
     patientId,
@@ -982,13 +1058,27 @@ export async function buildFeeDetailPrintSource(
     dateTo,
     presentationMode: 'DETAIL',
     statusEnum,
+    keyword: filters?.keyword || undefined,
+    categoryCodes:
+      filters?.categoryCodes && filters.categoryCodes.length > 0
+        ? filters.categoryCodes
+        : undefined,
+    mrSettlementTypeCodes:
+      filters?.mrSettlementTypeCodes && filters.mrSettlementTypeCodes.length > 0
+        ? filters.mrSettlementTypeCodes
+        : undefined,
     anesthesiaStatisticsOnly: anesthesiaStatisticsOnly === true ? true : undefined,
+    surgeryStatisticsOnly: surgeryStatisticsOnly === true ? true : undefined,
   });
 
   const groupOrder: string[] = [];
   const byGroup = new Map<string, { display: string; lines: NurseStationCostDetailLineDto[] }>();
 
   for (const line of res.detailLines ?? []) {
+    // 院内自费且售价为 0 的行不进费用明细单（屏上仍可见，合计不受影响）
+    if (isHiddenSelfPayZeroPriceDetailLine(line)) {
+      continue;
+    }
     const { groupKey, display } = resolveFeeDetailGroupMeta(line);
     let bucket = byGroup.get(groupKey);
     if (!bucket) {
@@ -1050,9 +1140,10 @@ export async function buildFeeDetailPrintSource(
     dischargeAtText: str(patient.dischargeAt),
     inpatientDaysText: calcInpatientDaysText(patient.admissionAt, patient.dischargeAt),
     admissionDiagnosis: str(patient.diagnosis),
+    feeTypeText: formatFeeTypePrintText(patient.feeType, patient.insutype),
     prepaidAmountText: moneyText(prepayNetBalance),
     totalAmountText: moneyText(grandTotal),
-    balanceAmountText: feePrintBalanceAmountText(prepayNetBalance, grandTotal),
+    balanceAmountText: feePrintBalanceAmountText(patient),
     feeRows,
     printedAtText: printedAtNow(),
   };
@@ -1066,12 +1157,19 @@ interface LongTempOrderContentSource {
   /** 输液/注射目录标记；为 true 时医嘱内容不拼装量后缀 */
   infusionFlag?: boolean | null;
   dosageDisplay?: string;
+  /**
+   * 开立总量展示（如 `1支`；仅临时/出院带药有值；长期为空）。
+   * 校对列表同源 `quantityDisplay`；医生站由 quantity+unitName 拼装。
+   */
+  quantityDisplay?: string | null;
   usageDisplay?: string;
   frequencyDisplay?: string;
   categoryEnum?: string;
   orderKindDisplay?: string;
   orderType?: string;
   tcmFlag?: boolean;
+  /** 医嘱备注（纸面用法用量下另起一行；写入 orderContent，并同步 remarkText） */
+  remark?: string;
   packageChildren?: AdvicePackageChildItemDto[];
 }
 
@@ -1081,18 +1179,40 @@ interface LongTempOrderPrintLineSource extends LongTempOrderContentSource {
   requestId?: string;
   /** 申请单号（麻醉 AA 前缀过滤） */
   prescriptionNo?: string;
+  /** 术前嘱托锚定的术式 requestId（手术行打印连带术前嘱托） */
+  basedOnServiceRequestId?: string;
+  /** 成组号；同组备注取组内非空值 */
+  groupId?: string;
   reqOpenedTime?: string;
   stopTime?: string;
   requesterName?: string;
   performerCheckName?: string;
   stopperName?: string;
   stopCheckerName?: string;
-  /** 已执行时刻展示（MM-DD HH:mm，多槽换行）；仅国基临时医嘱单填充 */
+  /** 已执行时刻展示（MM-DD HH:mm，多槽换行）；仅院点临时医嘱单填充 */
   executeRecordedText?: string;
 }
 
-/** 病案归档打印数据源：护士已校对 / 医生站已开立 */
-export type OrderPrintDataSource = 'nurse_audited' | 'doctor_advice';
+/** 临时医嘱打印范围：手术轨 / 麻醉轨（互斥；默认排除麻醉 AA） */
+export type TempOrderPrintApplyScope = 'anesthesia' | 'default' | 'surgery';
+
+/** 临时医嘱单行/单申请收窄（手术站按行打印） */
+export interface TempOrderPrintRowScope {
+  /** 手术申请单号；有值时仅保留该单手术本体 */
+  prescriptionNo?: string;
+  /** 术式 requestId；与 prescriptionNo 任一命中即保留（不带术前嘱托） */
+  requestId?: string;
+}
+
+/**
+ * 长/临医嘱打印取数：
+ * nurse_audited=护士站打印中心；doctor_advice=病案/麻醉；
+ * surgery_workstation=手术工作站（与执行页同口径 surgeryApplyOnly+surgeryWorkstationList）。
+ */
+export type OrderPrintDataSource =
+  | 'doctor_advice'
+  | 'nurse_audited'
+  | 'surgery_workstation';
 
 /**
  * 打印用单次用量：保留「一次几片」，去掉「每日几片」日总量。
@@ -1199,14 +1319,39 @@ function isNursingLevelOrder(order: Pick<LongTempOrderContentSource, 'categoryEn
 }
 
 /**
+ * 手术医嘱打印只留固定主句「拟于…在…下行…」。
+ * 护士站列表会在主句后用｜附主刀/级别/切口/麻醉医生等详情，打印剔除。
+ */
+function surgeryAdvicePrintMainContent(adviceDisplayName: string): string {
+  const name = str(adviceDisplayName);
+  if (!name) {
+    return '';
+  }
+  const sep = '｜';
+  if (!name.includes(sep)) {
+    return name;
+  }
+  const head = name.split(sep)[0]?.trim() ?? name;
+  if (head.includes('下行') && (head.startsWith('拟于') || head.startsWith('在'))) {
+    return head;
+  }
+  return name;
+}
+
+/**
  * 医嘱内容单元格：
  * - 嘱托（categoryEnum=52）/ 护理级别（26）：只打展示名，不拼用法频次
+ * - 手术：只打主句，不打护士站详情段
  * - 其它：第 1 行药品+规格；第 2 行用量+用法+频次
  */
 function buildLongTempOrderContentLine(order: LongTempOrderContentSource): string {
-  const name = str(order.adviceDisplayName);
+  const name = surgeryAdvicePrintMainContent(str(order.adviceDisplayName));
   // 嘱托 / 护理级别：名称即全文，禁止再拼用量/用法/频次
   if (str(order.categoryEnum) === SERVICE_CATEGORY_ENTRUST || isNursingLevelOrder(order)) {
+    return name;
+  }
+  // 手术：主句即全文，不拼用量/用法/频次
+  if (str(order.categoryEnum) === SERVICE_CATEGORY_PROCEDURE) {
     return name;
   }
 
@@ -1244,7 +1389,27 @@ function buildLongTempOrderContentLine(order: LongTempOrderContentSource): strin
   return nameLine;
 }
 
-/** 已校对 / 医生站行 → 打印明细行（国基仅检验带子项拆成多行且不打父项） */
+/**
+ * 备注并入医嘱内容列。
+ * hiprint 表格列 formatter 常读不到未声明列的 remarkText，故直接写入 orderContent。
+ */
+function appendRemarkToOrderContent(content: string, remark: string): string {
+  const text = str(content);
+  const remarkText = str(remark);
+  if (!remarkText) {
+    return text;
+  }
+  if (!text) {
+    return remarkText;
+  }
+  const lines = text.split('\n');
+  if (lines[lines.length - 1] === remarkText) {
+    return text;
+  }
+  return `${text}\n${remarkText}`;
+}
+
+/** 已校对 / 医生站行 → 打印明细行（院点有多子项时拆成子项行且不打父项） */
 function mapOrderLineToPrintRows(order: LongTempOrderPrintLineSource): InpatientTempOrderRow[] {
   const base = mapOrderLineToPrintRow(order);
   return expandActivityDefinitionChildrenForPrint(
@@ -1252,12 +1417,14 @@ function mapOrderLineToPrintRows(order: LongTempOrderPrintLineSource): Inpatient
     () => order.packageChildren,
     (row, child) => ({
       ...row,
-      orderContent: buildLongTempOrderContentLine({
-        ...order,
-        adviceDisplayName: str(child.childrenName) || order.adviceDisplayName,
-      }),
+      orderContent: appendRemarkToOrderContent(
+        buildLongTempOrderContentLine({
+          ...order,
+          adviceDisplayName: str(child.childrenName) || order.adviceDisplayName,
+        }),
+        str(order.remark),
+      ),
     }),
-    () => isLabServiceCategoryForPrint(order.categoryEnum),
   );
 }
 
@@ -1265,10 +1432,16 @@ function mapOrderLineToPrintRows(order: LongTempOrderPrintLineSource): Inpatient
 function mapOrderLineToPrintRow(order: LongTempOrderPrintLineSource): InpatientTempOrderRow {
   const opened = str(order.reqOpenedTime);
   const stopRaw = str(order.stopTime);
+  const remarkText = str(order.remark);
   return {
     startAtText: opened && dayjs(opened).isValid() ? dayjs(opened).format('MM-DD HH:mm') : '',
     orderKindText: resolvePrintOrderKindText(order),
-    orderContent: buildLongTempOrderContentLine(order),
+    // 备注写入 orderContent，避免仅靠 formatter 读 remarkText 时纸面空白
+    orderContent: appendRemarkToOrderContent(buildLongTempOrderContentLine(order), remarkText),
+    // 临嘱总量列；长期/无总量时传空（模板有列也不显示）
+    totalQuantityText: str(order.quantityDisplay),
+    // 同步 remarkText；模板 formatter 若再拼会因末行相同而去重
+    remarkText,
     orderDoctorName: str(order.requesterName),
     startCheckerName: str(order.performerCheckName),
     executeAtText: str(order.executeRecordedText),
@@ -1287,17 +1460,22 @@ function toPrintLineSourceFromAudit(
     listRowKey: order.listRowKey,
     requestId: order.requestId,
     prescriptionNo: order.prescriptionNo,
+    basedOnServiceRequestId: order.basedOnServiceRequestId,
+    groupId: str(order.groupId) || (order.groupNo != null ? String(order.groupNo) : ''),
     adviceDisplayName: order.adviceDisplayName,
     specificationText: order.specificationText,
     packageSplitRatioText: order.packageSplitRatioText,
     // 校对列表无 infusionFlag：装量后缀依赖后端对输液回 null
     dosageDisplay: order.dosageDisplay,
+    // 临嘱/出院带药开立总量（长期后端回空）
+    quantityDisplay: order.quantityDisplay,
     usageDisplay: order.usageDisplay,
     frequencyDisplay: order.frequencyDisplay,
     categoryEnum: order.categoryEnum,
     orderKindDisplay: order.orderKindDisplay,
     orderType: order.orderType,
     tcmFlag: order.tcmFlag,
+    remark: order.remark,
     reqOpenedTime: order.reqOpenedTime,
     stopTime: order.stopTime,
     requesterName: order.requesterName,
@@ -1306,6 +1484,31 @@ function toPrintLineSourceFromAudit(
     stopCheckerName: order.stopCheckerName,
     packageChildren: order.packageChildren,
   };
+}
+
+/**
+ * 医生站行 → 临嘱总量文案（长期 quantity 实为单次量，禁止冒充总量）。
+ *
+ * @param order 医生站医嘱行
+ * @return 如 `1支`；非临嘱/出院带药或数量空时空串
+ */
+function formatDoctorAdviceTotalQuantityText(
+  order: InpatientDoctorStationAdviceRowDto,
+): string {
+  const therapy = str(order.therapyTypeCode).toUpperCase();
+  if (
+    therapy &&
+    therapy !== 'TEMPORARY' &&
+    therapy !== 'DISCHARGE_MEDICATION'
+  ) {
+    return '';
+  }
+  const qty = str(order.quantity);
+  if (!qty) {
+    return '';
+  }
+  const unit = str(order.unitName);
+  return unit ? `${qty}${unit}` : qty;
 }
 
 /**
@@ -1361,11 +1564,17 @@ function indexAuditedOrdersForPrintMerge(
   return map;
 }
 
+/** 纸面可展示的开嘱校对人（排除空与「—」占位） */
+function hasPrintablePerformerCheckName(name: string | undefined): boolean {
+  const value = str(name);
+  return Boolean(value) && value !== '—';
+}
+
 /**
- * 病案归档取数：医生站已开立全量 + 已校对行同源（校对人/停嘱校对人及展示字段与护士站打印中心一致）。
+ * 病案归档取数：医生站已开立全量 + 护士校对行合并（含「已停嘱未停嘱校对」但已有开嘱校对人）。
  *
  * @param doctorOrders 医生站已开立（排除草稿/作废）
- * @param auditedOrders 护士已校对 Tab（含已停嘱校对）
+ * @param auditedOrders 护士校对合并源（passed + 可选开嘱已校的停嘱待校）
  */
 function mergeDoctorAdviceWithAuditedPrintLines(
   doctorOrders: LongTempOrderPrintLineSource[],
@@ -1405,11 +1614,14 @@ function toPrintLineSourceFromDoctorAdvice(
     listRowKey: order.listRowKey,
     requestId: order.requestId,
     prescriptionNo: order.prescriptionNo,
+    basedOnServiceRequestId: order.basedOnId,
+    groupId: str(order.groupId),
     adviceDisplayName,
     specificationText: order.specificationText,
     packageSplitRatioText: order.packageSplitRatioText,
     infusionFlag: order.injectionFlag === true,
     dosageDisplay: order.dosageDisplay,
+    quantityDisplay: formatDoctorAdviceTotalQuantityText(order) || undefined,
     usageDisplay: order.methodName,
     frequencyDisplay: order.rateName,
     categoryEnum,
@@ -1417,6 +1629,7 @@ function toPrintLineSourceFromDoctorAdvice(
     orderKindDisplay: isEntrust ? '嘱托' : order.catalogCategoryName,
     orderType,
     tcmFlag: order.tcmFlag === true,
+    remark: order.remark,
     reqOpenedTime: order.reqOpenedTime,
     stopTime: order.stopTime,
     requesterName: order.authoredByName,
@@ -1425,22 +1638,31 @@ function toPrintLineSourceFromDoctorAdvice(
   };
 }
 
-/** 拉取已校对列表（含已停嘱校对行；西药+中药 Tab 合并，与校对页同口径） */
+/**
+ * 拉取已校对列表（含已停嘱校对行；西药+中药 Tab 合并，与校对/执行页同口径）。
+ *
+ * @param includeOpenCheckedStopPending 病案 doctor_advice：另并 pending 中已有开嘱校对人的停嘱待校行，
+ *   避免「未停嘱校对 → 进不了 passed → 开立侧执行人空白」
+ */
 async function loadAuditedOrdersForPrint(
   encounterId: string,
   therapyType: 'long' | 'temp',
-  /** true=仅麻醉申请；不传=排除麻醉（后端默认） */
-  anesthesiaApplyOnly?: boolean,
+  /** default=排除手术与麻醉；surgery=仅手术；anesthesia=仅麻醉 AA */
+  applyScope: TempOrderPrintApplyScope = 'default',
+  includeOpenCheckedStopPending = false,
 ): Promise<LongTempOrderPrintLineSource[]> {
-  // 仅勾选麻醉时显式传 true；否则不传，后端默认排除 AA
+  let surgeryApplyOnlyParam: boolean | undefined;
   let anesthesiaApplyOnlyParam: boolean | undefined;
-  if (anesthesiaApplyOnly === true) {
+  if (applyScope === 'surgery') {
+    surgeryApplyOnlyParam = true;
+  } else if (applyScope === 'anesthesia') {
     anesthesiaApplyOnlyParam = true;
   }
   const base = {
     encounterIds: [encounterId],
     auditTab: 'passed' as const,
     therapyType,
+    surgeryApplyOnly: surgeryApplyOnlyParam,
     anesthesiaApplyOnly: anesthesiaApplyOnlyParam,
   };
   const [westRes, tcmRes] = await Promise.all([
@@ -1460,11 +1682,34 @@ async function loadAuditedOrdersForPrint(
       orders.push(mapped);
     }
   }
+  // 病案合并：停嘱待校仍带着开嘱校对人，须并入，禁止因未进 passed 把执行人打空
+  if (includeOpenCheckedStopPending) {
+    const pendingBase = { ...base, auditTab: 'pending' as const };
+    const [westPending, tcmPending] = await Promise.all([
+      httpListNurseStationOrderAudit({ ...pendingBase, medicineCategoryTab: 'west' }),
+      httpListNurseStationOrderAudit({ ...pendingBase, medicineCategoryTab: 'tcm' }),
+    ]);
+    for (const group of [...(westPending.groups ?? []), ...(tcmPending.groups ?? [])]) {
+      for (const order of group.orders ?? []) {
+        const mapped = toPrintLineSourceFromAudit(order);
+        if (!hasPrintablePerformerCheckName(mapped.performerCheckName)) {
+          continue;
+        }
+        const key = resolveLongTempOrderPrintMergeKey(mapped);
+        if (!key || seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        orders.push(mapped);
+      }
+    }
+  }
   return orders;
 }
 
 /**
  * 病案归档：拉取医生站已开立医嘱（排除草稿/作废；含已停嘱，不依赖护士校对）。
+ * 与病案侧栏列表同口径：`includeTcmMedication=true` 纳入中药饮片，避免屏上有饮片、纸面空行。
  *
  * @param encounterId 就诊主键
  * @param patientId 患者主键
@@ -1477,12 +1722,14 @@ async function loadDoctorAdviceOrdersForPrint(
   therapyType: 'long' | 'temp',
 ): Promise<LongTempOrderPrintLineSource[]> {
   const therapyTypeCode = therapyType === 'long' ? 'LONG_TERM' : 'TEMPORARY';
+  // 病案侧栏已开 includeTcmPrescriptions；打印须同传，否则仅饮片在院时纸面无明细
   const res = await httpListInpatientDoctorStationAdvice({
     encounterId,
     patientId,
     therapyTypeCode,
+    includeTcmMedication: true,
   });
-  const rawRows = res.content ?? res.rows ?? [];
+  const { content: rawRows } = parsePagedRowsFromApiData<InpatientDoctorStationAdviceRowDto>(res);
   const orders: LongTempOrderPrintLineSource[] = [];
   const seen = new Set<string>();
   // 仅保留已进入临床流程的医嘱；草稿/作废不进纸单
@@ -1528,11 +1775,14 @@ function formatExecuteRecordedTimes(slots: NurseStationOrderExecuteSlotDto[] | u
  */
 async function loadTempOrderExecuteTimeByRequest(
   encounterId: string,
-  anesthesiaApplyOnly: boolean,
+  applyScope: TempOrderPrintApplyScope = 'default',
 ): Promise<Map<string, string>> {
   const executionDeadline = dayjs().endOf('day').format('YYYY-MM-DD HH:mm:ss');
+  let surgeryApplyOnlyParam: boolean | undefined;
   let anesthesiaApplyOnlyParam: boolean | undefined;
-  if (anesthesiaApplyOnly) {
+  if (applyScope === 'surgery') {
+    surgeryApplyOnlyParam = true;
+  } else if (applyScope === 'anesthesia') {
     anesthesiaApplyOnlyParam = true;
   }
   const base = {
@@ -1540,6 +1790,7 @@ async function loadTempOrderExecuteTimeByRequest(
     executeTab: 'executed' as const,
     therapyType: 'temp' as const,
     executionDeadline,
+    surgeryApplyOnly: surgeryApplyOnlyParam,
     anesthesiaApplyOnly: anesthesiaApplyOnlyParam,
   };
   const [westRes, tcmRes] = await Promise.all([
@@ -1566,12 +1817,167 @@ async function loadTempOrderExecuteTimeByRequest(
 }
 
 /**
+ * 手术站按行收窄：同申请单号、或术式 requestId（仅手术本体，不带术前嘱托）。
+ *
+ * @param order 打印行源
+ * @param rowScope 单号/requestId；皆空则不过滤
+ */
+function matchesTempOrderPrintRowScope(
+  order: LongTempOrderPrintLineSource,
+  rowScope?: TempOrderPrintRowScope,
+): boolean {
+  if (!rowScope) {
+    return true;
+  }
+  const scopeNo = str(rowScope.prescriptionNo);
+  const scopeRequestId = str(rowScope.requestId);
+  if (!scopeNo && !scopeRequestId) {
+    return true;
+  }
+  if (scopeNo && str(order.prescriptionNo) === scopeNo) {
+    return true;
+  }
+  if (scopeRequestId && str(order.requestId) === scopeRequestId) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 已执行槽上的操作人（巡回护士）；多槽取第一个非空名。
+ *
+ * @param slots 已执行槽
+ */
+function resolveExecuteOperatorName(
+  slots: NurseStationOrderExecuteSlotDto[] | undefined,
+): string {
+  for (const slot of slots ?? []) {
+    const name = str(slot.operatorName);
+    if (name) {
+      return name;
+    }
+  }
+  return '';
+}
+
+/**
+ * 手术执行列表行 → 统一打印行源（与手术工作站执行页同源字段）。
+ * 纸面「执行人」← 槽位 operatorName（巡回护士）；「执行时间」← recordedTime。
+ *
+ * @param order 执行列表行
+ */
+function toPrintLineSourceFromExecute(
+  order: NurseStationOrderExecuteRowDto,
+): LongTempOrderPrintLineSource {
+  return {
+    listRowKey: order.listRowKey,
+    requestId: order.orderId,
+    prescriptionNo: order.prescriptionNo,
+    basedOnServiceRequestId: order.basedOnServiceRequestId,
+    adviceDisplayName: order.adviceDisplayName,
+    specificationText: order.specificationText,
+    packageSplitRatioText: order.packageSplitRatioText,
+    infusionFlag: order.infusionFlag === true,
+    dosageDisplay: order.dosageDisplay,
+    quantityDisplay: order.quantityDisplay ?? undefined,
+    usageDisplay: order.usageDisplay,
+    frequencyDisplay: order.frequencyDisplay,
+    categoryEnum: order.categoryEnum,
+    orderKindDisplay: order.orderKindDisplay,
+    orderType: order.orderType,
+    tcmFlag: order.tcmFlag === true,
+    reqOpenedTime: order.reqOpenedTime,
+    stopTime: order.stopTime,
+    requesterName: order.requesterName,
+    stopperName: order.stopperName,
+    packageChildren: order.packageChildren,
+    // 模板执行人列 field=startCheckerName，填巡回护士执行人
+    performerCheckName: resolveExecuteOperatorName(order.executedSlots),
+    executeRecordedText: formatExecuteRecordedTimes(order.executedSlots),
+  };
+}
+
+/**
+ * 四态合并：用已执行行的执行人/时间回填空值。
+ *
+ * @param target 已收入行
+ * @param incoming 新行
+ */
+function mergeSurgeryExecutePrintLineEnrich(
+  target: LongTempOrderPrintLineSource,
+  incoming: LongTempOrderPrintLineSource,
+): void {
+  if (!str(target.executeRecordedText) && str(incoming.executeRecordedText)) {
+    target.executeRecordedText = incoming.executeRecordedText;
+  }
+  if (!str(target.performerCheckName) && str(incoming.performerCheckName)) {
+    target.performerCheckName = incoming.performerCheckName;
+  }
+}
+
+/**
+ * 手术工作站打印取数：与执行页同口径（surgeryApplyOnly + surgeryWorkstationList），
+ * 仅手术本体、不带术前嘱托。已执行优先，再合并回填执行人/时间。
+ *
+ * @param encounterId 就诊主键
+ * @param executionDeadline 执行截止
+ */
+async function loadSurgeryWorkstationOrdersForPrint(
+  encounterId: string,
+  executionDeadline: string,
+): Promise<LongTempOrderPrintLineSource[]> {
+  const surgeryTabs: NurseStationOrderExecuteTab[] = [
+    'executed',
+    'pending',
+    'skipped',
+    'cancelled',
+  ];
+  const results = await Promise.all(
+    surgeryTabs.map((tab) =>
+      httpListNurseStationOrderExecute({
+        encounterIds: [encounterId],
+        executeTab: tab,
+        // 与执行页默认「全部」长临一致
+        therapyType: 'all',
+        medicineCategoryTab: 'west',
+        executionDeadline,
+        surgeryApplyOnly: true,
+        surgeryWorkstationList: true,
+      }),
+    ),
+  );
+  const byKey = new Map<string, LongTempOrderPrintLineSource>();
+  for (const res of results) {
+    for (const group of res.groups ?? []) {
+      for (const order of group.orders ?? []) {
+        const mapped = toPrintLineSourceFromExecute(order);
+        const key =
+          str(mapped.listRowKey) ||
+          `${str(mapped.requestId)}-${str(mapped.orderType) || 'ORDER'}`;
+        if (!key) {
+          continue;
+        }
+        const existing = byKey.get(key);
+        if (!existing) {
+          byKey.set(key, mapped);
+          continue;
+        }
+        mergeSurgeryExecutePrintLineEnrich(existing, mapped);
+      }
+    }
+  }
+  return [...byKey.values()];
+}
+
+/**
  * 长期/临时医嘱打印：默认取护士已校对列表；病案传 doctor_advice 取医生站已开立（含已停嘱）。
  * 有日期区间时按开嘱日过滤；内容含规格/用法用量/频次。
  * 长期单：护理级别（category=26）始终进明细；勾选/日期收窄不丢；无校对行时用患者 nurseLevel 兜底。
  *
- * @param orderOpenedTimeAsc 病案首页侧栏传 true：明细按开立时间正序；护士站打印中心不传保持原序
+ * @param orderOpenedTimeSort 开立时刻正倒序；不传由调用方默认正序；比较用瞬时值
  * @param orderPrintDataSource nurse_audited=护士站打印中心；doctor_advice=病案归档（医生站全量 + 已校对字段合并）
+ * @param applyScope default=排除手术与麻醉；surgery=仅手术；anesthesia=仅麻醉 AA
+ * @param rowScope 手术站按行打印时收窄到单张手术申请
  */
 export async function buildOrderExecutePrintSource(
   patients: NurseStationModulePatient[],
@@ -1580,10 +1986,10 @@ export async function buildOrderExecutePrintSource(
   therapyType: 'long' | 'temp',
   dateFrom?: string,
   dateTo?: string,
-  orderOpenedTimeAsc = false,
+  orderOpenedTimeSort?: 'asc' | 'desc',
   orderPrintDataSource: OrderPrintDataSource = 'nurse_audited',
-  /** true=仅麻醉申请内容；默认排除麻醉申请 */
-  anesthesiaApplyOnly = false,
+  applyScope: TempOrderPrintApplyScope = 'default',
+  rowScope?: TempOrderPrintRowScope,
 ): Promise<InpatientTempOrderPrintSource> {
   const patient = patients[0];
   if (!patient) {
@@ -1595,56 +2001,72 @@ export async function buildOrderExecutePrintSource(
   }
 
   let sourceOrders: LongTempOrderPrintLineSource[];
-  // 病案归档：医生站已开立全量 + 已校对行合并（校对人等同护士站打印中心）
-  if (orderPrintDataSource === 'doctor_advice') {
+  // 手术工作站：与执行页同 API 同口径，禁止再拉医生站全量临嘱后前端猜类目
+  if (orderPrintDataSource === 'surgery_workstation') {
+    sourceOrders = await loadSurgeryWorkstationOrdersForPrint(encounterId, executionDeadline);
+  } else if (orderPrintDataSource === 'doctor_advice') {
+    // 病案归档 / 麻醉工作站：医生站已开立全量 + 校对行合并（含开嘱已校的停嘱待校）
     const patientId = preserveApiIdForRequest(patient.patientId);
     if (!patientId) {
       throw new Error('患者主键缺失，无法打印医嘱');
     }
     const [doctorOrders, auditedOrders] = await Promise.all([
       loadDoctorAdviceOrdersForPrint(encounterId, patientId, therapyType),
-      loadAuditedOrdersForPrint(encounterId, therapyType, anesthesiaApplyOnly),
+      loadAuditedOrdersForPrint(encounterId, therapyType, applyScope, true),
     ]);
     sourceOrders = mergeDoctorAdviceWithAuditedPrintLines(doctorOrders, auditedOrders);
   } else {
-    sourceOrders = await loadAuditedOrdersForPrint(encounterId, therapyType, anesthesiaApplyOnly);
+    sourceOrders = await loadAuditedOrdersForPrint(encounterId, therapyType, applyScope);
   }
-  // 麻醉申请：仅 AA；普通长/临：排除 AA（病案医生站路径也兜底）
-  sourceOrders = sourceOrders.filter((order) => {
-    const isAnesth = isAnesthesiaApplyPrescriptionNo(order.prescriptionNo);
-    if (anesthesiaApplyOnly) {
-      return isAnesth;
-    }
-    return !isAnesth;
-  });
-  // 国基临时医嘱单：执行时间列取已执行 recordedTime；其它院点不请求、保持空串
-  if (therapyType === 'temp' && TEMP_ORDER_PRINT_FILL_EXECUTE_TIME) {
-    const timeByRequest = await loadTempOrderExecuteTimeByRequest(
-      encounterId,
-      anesthesiaApplyOnly,
+  // 麻醉轨：仅保留 AA；其余场景永久排除麻醉申请，避免与手术/普通临嘱串单
+  if (applyScope === 'anesthesia') {
+    sourceOrders = sourceOrders.filter((order) =>
+      isAnesthesiaApplyPrescriptionNo(order.prescriptionNo),
     );
+  } else {
+    sourceOrders = sourceOrders.filter(
+      (order) => !isAnesthesiaApplyPrescriptionNo(order.prescriptionNo),
+    );
+  }
+  // 医生站/校对取数时再收手术轨；仅手术本体（术前嘱托不算手术）
+  if (applyScope === 'surgery' && orderPrintDataSource !== 'surgery_workstation') {
+    sourceOrders = sourceOrders.filter((order) => {
+      if (str(order.categoryEnum) === SERVICE_CATEGORY_PROCEDURE) {
+        return true;
+      }
+      if (str(order.orderKindDisplay) === '手术') {
+        return true;
+      }
+      return false;
+    });
+  }
+  // 手术站按行：单张手术申请（仅手术本体）
+  if (rowScope) {
+    sourceOrders = sourceOrders.filter((order) => matchesTempOrderPrintRowScope(order, rowScope));
+  }
+  // 院点临时医嘱单：执行时间列取已执行 recordedTime（手术站行源已自带则跳过覆盖空）
+  if (
+    therapyType === 'temp' &&
+    TEMP_ORDER_PRINT_FILL_EXECUTE_TIME &&
+    orderPrintDataSource !== 'surgery_workstation'
+  ) {
+    const timeByRequest = await loadTempOrderExecuteTimeByRequest(encounterId, applyScope);
     for (const order of sourceOrders) {
       const key = `${str(order.requestId)}\0${str(order.orderType)}`;
       order.executeRecordedText = timeByRequest.get(key) ?? '';
     }
   }
-  // 病案首页：按原始开立时间正序（禁止用 MM-DD 展示文案排序，避免跨年错序）
+  // 按 reqOpenedTime（含「修改开立时间」）排；用 dayjs 瞬时值，禁止 localeCompare 字符串
+  // （本地无 Z 与 UTC带 Z 混排时会出现「纸面 12:31 却排在 19:11 后」）
   let orderedSourceOrders = sourceOrders;
-  if (orderOpenedTimeAsc && sourceOrders.length > 1) {
-    orderedSourceOrders = [...sourceOrders].sort((left, right) => {
-      const leftOpened = str(left.reqOpenedTime);
-      const rightOpened = str(right.reqOpenedTime);
-      if (!leftOpened && !rightOpened) {
-        return 0;
-      }
-      if (!leftOpened) {
-        return -1;
-      }
-      if (!rightOpened) {
-        return 1;
-      }
-      return leftOpened.localeCompare(rightOpened);
-    });
+  if (orderOpenedTimeSort && sourceOrders.length > 1) {
+    orderedSourceOrders = [...sourceOrders].sort((left, right) =>
+      compareReqOpenedTimeForPrint(
+        str(left.reqOpenedTime),
+        str(right.reqOpenedTime),
+        orderOpenedTimeSort,
+      ),
+    );
   }
 
   const selectedKeys = new Set(
@@ -1693,6 +2115,7 @@ export async function buildOrderExecutePrintSource(
       startAtText: '',
       orderKindText: '护理',
       orderContent: nurseLevelFallback,
+      totalQuantityText: '',
       orderDoctorName: '',
       startCheckerName: '',
       executeAtText: '',
@@ -1703,7 +2126,9 @@ export async function buildOrderExecutePrintSource(
   }
 
   let documentTitle = '临时医嘱';
-  if (anesthesiaApplyOnly) {
+  if (applyScope === 'surgery') {
+    documentTitle = '手术医嘱';
+  } else if (applyScope === 'anesthesia') {
     documentTitle = '麻醉医嘱';
   } else if (therapyType === 'long') {
     documentTitle = '长期医嘱';
@@ -1726,19 +2151,17 @@ export async function buildOrderExecutePrintSource(
     printedAtText: printedAtNow(),
   };
 }
-/**
- * 临时医嘱。
- * anesthesiaApplyOnly=true 仅麻醉申请内容（标题「麻醉医嘱」）；默认排除麻醉。
- */
+/** 临时医嘱；applyScope=surgery/anesthesia 与医嘱执行页手麻轨同口径。 */
 export async function buildTempOrderPrintSource(
   patients: NurseStationModulePatient[],
   selectedRows: PrintPendingRow[],
   executionDeadline: string,
   dateFrom?: string,
   dateTo?: string,
-  orderOpenedTimeAsc = false,
+  orderOpenedTimeSort?: 'asc' | 'desc',
   orderPrintDataSource: OrderPrintDataSource = 'nurse_audited',
-  anesthesiaApplyOnly = false,
+  applyScope: TempOrderPrintApplyScope = 'default',
+  rowScope?: TempOrderPrintRowScope,
 ): Promise<InpatientTempOrderPrintSource> {
   return buildOrderExecutePrintSource(
     patients,
@@ -1747,9 +2170,10 @@ export async function buildTempOrderPrintSource(
     'temp',
     dateFrom,
     dateTo,
-    orderOpenedTimeAsc,
+    orderOpenedTimeSort,
     orderPrintDataSource,
-    anesthesiaApplyOnly,
+    applyScope,
+    rowScope,
   );
 }
 
@@ -1760,7 +2184,7 @@ export async function buildLongOrderPrintSource(
   executionDeadline: string,
   dateFrom?: string,
   dateTo?: string,
-  orderOpenedTimeAsc = false,
+  orderOpenedTimeSort?: 'asc' | 'desc',
   orderPrintDataSource: OrderPrintDataSource = 'nurse_audited',
 ): Promise<InpatientTempOrderPrintSource> {
   return buildOrderExecutePrintSource(
@@ -1770,9 +2194,9 @@ export async function buildLongOrderPrintSource(
     'long',
     dateFrom,
     dateTo,
-    orderOpenedTimeAsc,
+    orderOpenedTimeSort,
     orderPrintDataSource,
-    false,
+    'default',
   );
 }
 
@@ -1941,11 +2365,17 @@ function assembleDispenseSummaryPrintSource(
   };
 }
 
-/** 护士站汇总领药单（getMedicationSummarySlipDetail，管辖病区门控） */
+/** 护士站/麻醉站汇总领药单（getMedicationSummarySlipDetail；麻醉站传手麻旁路） */
 export async function buildDispenseSummaryPrintSource(
   summaryNo: string,
+  options?: { surgeryAnesthWorkstationScope?: boolean },
 ): Promise<InpatientDispenseSummaryPrintSource> {
-  const res = await httpGetMedicationSummarySlipDetail({ summaryNo });
+  const res = await httpGetMedicationSummarySlipDetail({
+    summaryNo,
+    ...(options?.surgeryAnesthWorkstationScope
+      ? { surgeryAnesthWorkstationScope: true }
+      : {}),
+  });
   return assembleDispenseSummaryPrintSource(
     summaryNo,
     res.header,
@@ -2397,11 +2827,17 @@ export async function buildOralMedSheetPrintSource(
   };
 }
 
-/** 摆药单（汇总领药·按汇总单号） */
+/** 摆药单（汇总领药·按汇总单号；麻醉站传手麻旁路） */
 export async function buildDispenseSheetPrintSource(
   summaryNo: string,
+  options?: { surgeryAnesthWorkstationScope?: boolean },
 ): Promise<InpatientDispenseSheetPrintSource> {
-  const res = await httpGetMedicationSummarySlipPatientDetail({ summaryNo });
+  const res = await httpGetMedicationSummarySlipPatientDetail({
+    summaryNo,
+    ...(options?.surgeryAnesthWorkstationScope
+      ? { surgeryAnesthWorkstationScope: true }
+      : {}),
+  });
   const header = res.header;
   const drugRows = [];
   for (const group of res.patientGroups ?? []) {
@@ -2660,15 +3096,29 @@ function collectUniqueNonEmpty(values: string[]): string[] {
   return ordered;
 }
 
+/** 住院护士站申请单打印种类（检查 23 / 检验 22 / 治疗 21） */
+export type InpatientServiceApplyPrintKind = 'exam' | 'lab' | 'treatment';
+
+/** 申请单种类 → 诊疗类目 code */
+function resolveServiceApplyCategoryCode(kind: InpatientServiceApplyPrintKind): string {
+  if (kind === 'exam') {
+    return SERVICE_CATEGORY_TEST;
+  }
+  if (kind === 'lab') {
+    return SERVICE_CATEGORY_PROOF;
+  }
+  return SERVICE_CATEGORY_TREATMENT;
+}
+
 /**
- * 检查/检验申请单：按就诊合并所选医嘱行为一张单。
+ * 检查/检验/治疗申请单：按就诊合并所选医嘱行为一张单。
  * 返回按 encounter 分组的 source 列表（一张单一就诊）。
  */
 export async function buildServiceApplyPrintSources(
   patients: NurseStationModulePatient[],
   selectedRows: PrintPendingRow[],
   executionDeadline: string,
-  kind: 'exam' | 'lab',
+  kind: InpatientServiceApplyPrintKind,
   dateFrom?: string,
   dateTo?: string,
 ): Promise<
@@ -2679,7 +3129,7 @@ export async function buildServiceApplyPrintSources(
     source: InpatientExamApplyPrintSource | InpatientLabApplyPrintSource;
   }>
 > {
-  const categoryCode = kind === 'exam' ? SERVICE_CATEGORY_TEST : SERVICE_CATEGORY_PROOF;
+  const categoryCode = resolveServiceApplyCategoryCode(kind);
   const selectedOrderIds = new Set(
     selectedRows.map((row) => str(row.orderId)).filter((id) => id.length > 0),
   );
@@ -2800,13 +3250,14 @@ export async function buildServiceApplyPrintSources(
       orderDateText: formatApplyOrderDateText(openTimes[0]),
     };
 
-    if (kind === 'exam') {
+    if (kind === 'exam' || kind === 'treatment') {
       results.push({
         encounterId,
         bedNo: common.bedNo,
         patientName: common.patientName,
         source: {
           ...common,
+          documentTitle: kind === 'treatment' ? '住院治疗申请单' : undefined,
           examPurposeText: '',
           itemRows: (() => {
             const rows: Array<{
@@ -2829,12 +3280,28 @@ export async function buildServiceApplyPrintSources(
                 order.packageChildren,
               );
               for (const item of expanded) {
-                rows.push(item);
+                // 治疗+康复科：备注追加固定疗程说明（与门诊申请单同口径）
+                const printedRemark =
+                  kind === 'treatment'
+                    ? appendRehabTreatmentCourseRemark(
+                        item.remarkText,
+                        'treatment',
+                        performOrgName,
+                      )
+                    : item.remarkText;
+                rows.push({
+                  seqNo: item.seqNo,
+                  itemName: item.itemName,
+                  quantityText: item.quantityText,
+                  remarkText: printedRemark,
+                });
               }
             }
             return rows.map((row, index) => ({
-              ...row,
               seqNo: String(index + 1),
+              itemName: row.itemName,
+              quantityText: row.quantityText,
+              remarkText: row.remarkText,
             }));
           })(),
         },

@@ -19,6 +19,7 @@ import com.zxplat.domain.administration.organization.service.OrganizationQuerySe
 import com.zxplat.domain.share.enums.LocationForm;
 import com.zxplat.domain.share.enums.LocationStatus;
 import com.zxplat.domain.terminology.service.CodeSystemQueryService;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.exception.EntityNotFoundException;
 import com.zxplat.framework.core.application.exception.ValidationException;
@@ -53,6 +54,8 @@ public class WarehouseAppService {
     private final CodeSystemQueryService codeSystemQueryService;
     /** 库房请求/实体与 DTO、领域命令映射。 */
     private final WarehouseMapper warehouseMapper;
+    /** 货位能力探测与启用态下拉。 */
+    private final LocationStoreSupport locationStoreSupport;
 
     /**
      * 维护页初始化：位置状态字典、上级科室选项、药库/药房/科室药房形态固定选项。
@@ -121,24 +124,73 @@ public class WarehouseAppService {
     }
 
     /**
-     * 新建库房/药房/科室药房，注册位置后回查详情。
+     * 新建库房/药房/科室药房/货位，注册位置后回查详情。
+     *
+     * <p>形态为货位时须带 {@code parentId}；创建货位不改动存量库存行的 {@code location_store_id}，无货位行保持原量直至业务入库/调拨落具体货位。</p>
      *
      * @param request 创建请求（含形态、名称等必填字段）
      * @return 新建后的 DTO
-     * @throws ValidationException 请求体为空、科室药房未选上级科室或无可用的默认机构时
+     * @throws ValidationException 请求体为空、科室药房未选上级科室、货位缺父库房或无可用的默认机构时
      */
     public WarehouseDto createWarehouse(CreateWarehouseRequest request) {
-        // Gate：请求体与挂靠机构须满足形态约束
+        // Gate：请求体与挂靠机构/父库房须满足形态约束
         if (request == null) {
             throw new ValidationException("创建请求不能为空");
         }
+        boolean creatingStore = LocationForm.STORE.getCode().equals(request.getFormEnum());
+        if (creatingStore) {
+            this.assertParentWarehouseForStore(request.getParentId());
+        }
         Long organizationId = this.resolveOrganizationIdForSave(request);
-        // Cmd：领域注册位置
+        // Cmd：领域注册位置（货位带 parent_id / bus_no 级联）
         Long locationId = locationDomainService.registerLocation(warehouseMapper.toCreateCommand(request, organizationId));
-        // Asm：按新 id 回查详情 DTO
+        // Asm：按新 id 回查详情 DTO（货位亦走同一映射）
         QueryWarehouseRequest query = new QueryWarehouseRequest();
         query.setId(locationId);
+        if (creatingStore) {
+            return this.getStoreOrWarehouse(query);
+        }
         return getWarehouse(query);
+    }
+
+    /**
+     * 列出某库房下货位（含启停态），供维护页货位子表。
+     *
+     * @param request 须含父库房 id
+     * @return 货位 DTO 列表
+     */
+    public List<WarehouseDto> listWarehouseStores(QueryWarehouseRequest request) {
+        // Gate：父库房主键必填
+        if (request == null || request.getId() == null) {
+            throw new ValidationException("库房ID不能为空");
+        }
+        this.requireWarehouseMaintenanceLocation(request.getId());
+        // Pre：加载该库下全部货位主数据
+        List<Location> stores = locationQueryService.listStoresByParentLocationId(request.getId());
+        List<WarehouseDto> rows = new ArrayList<>();
+        if (stores == null || stores.isEmpty()) {
+            return rows;
+        }
+        for (Location store : stores) {
+            rows.add(warehouseMapper.toDto(store));
+        }
+        return rows;
+    }
+
+    /**
+     * 列出某库房下<strong>启用态</strong>货位下拉（业务单据自适应选货位；无启用货位返回空表）。
+     *
+     * @param request 须含父库房 id
+     * @return OptionDto 列表（value=货位主键字符串）
+     */
+    public List<OptionDto> listActiveWarehouseStoreOptions(QueryWarehouseRequest request) {
+        // Gate：父库房主键必填，且须为库房形态
+        if (request == null || request.getId() == null) {
+            throw new ValidationException("库房ID不能为空");
+        }
+        this.requireWarehouseMaintenanceLocation(request.getId());
+        // Asm：委托共享探测组装启用态选项
+        return locationStoreSupport.listActiveStoreOptions(request.getId());
     }
 
     /**
@@ -175,10 +227,10 @@ public class WarehouseAppService {
         if (ids.isEmpty()) {
             throw new ValidationException("库房ID列表不能为空");
         }
-        // Cmd：逐条校验形态后下发启用（停用态可重新启用，无草稿/树形门禁）
+        // Cmd：逐条校验形态后下发启用（库房或货位；货位启用会级联启父库房）
         for (Long id : ids) {
             if (id != null) {
-                this.requireWarehouseMaintenanceLocation(id);
+                this.requireWarehouseOrStoreLocation(id);
                 locationDomainService.activateLocation(warehouseMapper.toActivateCommand(id));
             }
         }
@@ -198,10 +250,10 @@ public class WarehouseAppService {
         if (ids.isEmpty()) {
             throw new ValidationException("库房ID列表不能为空");
         }
-        // Cmd：逐条校验形态后下发停用（扁平节点，无子节点门禁）
+        // Cmd：逐条校验形态后下发停用（库房停用级联货位；货位全停则停库房）
         for (Long id : ids) {
             if (id != null) {
-                this.requireWarehouseMaintenanceLocation(id);
+                this.requireWarehouseOrStoreLocation(id);
                 locationDomainService.deactivateLocation(warehouseMapper.toDeactivateCommand(id));
             }
         }
@@ -249,10 +301,10 @@ public class WarehouseAppService {
     }
 
     /**
-     * 判断形态编码是否为库房维护页支持的形态（药库、药房、科室药房）。
+     * 判断形态编码是否为库房平铺列表形态（药库、药房、科室药房；不含货位）。
      *
      * @param formCode 形态编码
-     * @return 是否属于库房维护范畴
+     * @return 是否属于库房平铺列表
      */
     private boolean isWarehouseMaintenanceForm(String formCode) {
         return LocationForm.WAREHOUSE.getCode().equals(formCode)
@@ -261,7 +313,28 @@ public class WarehouseAppService {
     }
 
     /**
-     * 启停/废止前加载位置并断言为库房维护页支持的形态。
+     * 启停前加载位置并断言为库房或货位形态。
+     *
+     * @param locationId 位置主键
+     * @return 位置实体
+     */
+    private Location requireWarehouseOrStoreLocation(Long locationId) {
+        Optional<Location> entityOptional = locationQueryService.findOptionalById(locationId);
+        if (entityOptional.isEmpty()) {
+            throw new EntityNotFoundException("库房", locationId);
+        }
+        Location entity = entityOptional.get();
+        if (this.isWarehouseMaintenanceForm(entity.getFormEnum())) {
+            return entity;
+        }
+        if (LocationForm.STORE.getCode().equals(entity.getFormEnum())) {
+            return entity;
+        }
+        throw new ValidationException("该位置不是库房/药房/货位");
+    }
+
+    /**
+     * 平铺列表/详情前加载并断言为库房形态（不含货位）。
      *
      * @param locationId 位置主键
      * @return 位置实体
@@ -281,7 +354,43 @@ public class WarehouseAppService {
     }
 
     /**
-     * 解析创建/编辑时的挂靠机构：科室药房取请求中的上级科室，其余形态回落默认机构。
+     * 断言货位父节点为启用范围内的药库/药房/科室药房。
+     *
+     * @param parentId 父库房主键
+     */
+    private void assertParentWarehouseForStore(Long parentId) {
+        if (parentId == null) {
+            throw new ValidationException("货位须选择所属库房");
+        }
+        this.requireWarehouseMaintenanceLocation(parentId);
+    }
+
+    /**
+     * 按主键回查库房或货位详情（创建货位后使用）。
+     *
+     * @param request 含 id 的查询请求
+     * @return DTO
+     */
+    private WarehouseDto getStoreOrWarehouse(QueryWarehouseRequest request) {
+        if (request == null || request.getId() == null) {
+            throw new ValidationException("库房ID不能为空");
+        }
+        Optional<Location> entityOptional = locationQueryService.findOptionalById(request.getId());
+        if (entityOptional.isEmpty()) {
+            throw new EntityNotFoundException("库房", request.getId());
+        }
+        Location entity = entityOptional.get();
+        if (!this.isWarehouseMaintenanceForm(entity.getFormEnum())
+            && !LocationForm.STORE.getCode().equals(entity.getFormEnum())) {
+            throw new ValidationException("该位置不是库房/药房/货位");
+        }
+        WarehouseDto dto = warehouseMapper.toDto(entity);
+        this.enrichOrganizationNames(List.of(dto));
+        return dto;
+    }
+
+    /**
+     * 解析创建/编辑时的挂靠机构：科室药房取请求中的上级科室；货位继承父库房机构；其余回落默认机构。
      *
      * @param request 创建或更新请求
      * @return 机构主键
@@ -293,6 +402,14 @@ public class WarehouseAppService {
                 throw new ValidationException("科室药房须选择上级科室");
             }
             return request.getOrganizationId();
+        }
+        // 货位机构跟随父库房，避免与父节点挂靠不一致
+        if (LocationForm.STORE.getCode().equals(request.getFormEnum())) {
+            Location parent = this.requireWarehouseMaintenanceLocation(request.getParentId());
+            if (parent.getOrganizationId() != null) {
+                return parent.getOrganizationId();
+            }
+            return this.resolveDefaultOrganizationId();
         }
         return this.resolveDefaultOrganizationId();
     }

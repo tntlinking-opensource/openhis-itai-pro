@@ -7,6 +7,7 @@ package com.zxplat.plugin.chs.domain.inpatient.repository;
 import com.zxplat.plugin.chs.domain.inpatient.entity.YbInpatientFeeUpload;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -26,7 +27,7 @@ public interface YbInpatientFeeUploadRepository extends JpaRepository<YbInpatien
     /**
      * 按收费项列出全部未软删上传行。
      *
-     * <p>套餐子项共用父收费项主键、各占一条 {@code feedetl_sn}，不能只取第一行。</p>
+     * <p>现口径一行一 {@code charge_item_id}（套餐为子账单）；保留 list 形态兼容历史同键多行。</p>
      *
      * @param chargeItemId 收费项 ID
      * @param tenantId     租户 ID
@@ -34,6 +35,18 @@ public interface YbInpatientFeeUploadRepository extends JpaRepository<YbInpatien
      */
     List<YbInpatientFeeUpload> findAllByChargeItemIdAndTenantIdAndIsDeletedFalse(
         Long chargeItemId, Long tenantId);
+
+    /**
+     * 按收费项主键批量查找未软删上传行（2301 落库与流水号预取成对，避免按行查库）。
+     *
+     * <p>现网 {@code uk_yb_ip_fee_upload_charge_item} 一行一收费项；同键多历史行时调用方取首条。</p>
+     *
+     * @param chargeItemIds 收费项主键集合
+     * @param tenantId      租户 ID
+     * @return 命中行；无则空列表
+     */
+    List<YbInpatientFeeUpload> findAllByChargeItemIdInAndTenantIdAndIsDeletedFalse(
+        Collection<Long> chargeItemIds, Long tenantId);
 
     /**
      * 按平台费用流水号查找上传行。
@@ -46,6 +59,16 @@ public interface YbInpatientFeeUploadRepository extends JpaRepository<YbInpatien
         String feedetlSn, Long tenantId);
 
     /**
+     * 按平台费用流水号批量查找未软删上传行（2301 落库 upsert 预取，避免按行查库）。
+     *
+     * @param feedetlSns 费用明细流水号集合
+     * @param tenantId   租户 ID
+     * @return 命中行；无则空列表
+     */
+    List<YbInpatientFeeUpload> findAllByFeedetlSnInAndTenantIdAndIsDeletedFalse(
+        Collection<String> feedetlSns, Long tenantId);
+
+    /**
      * 列出指定就诊与上传状态下的费用上传行。
      *
      * @param encounterId  就诊 ID
@@ -55,4 +78,16 @@ public interface YbInpatientFeeUploadRepository extends JpaRepository<YbInpatien
      */
     List<YbInpatientFeeUpload> findAllByEncounterIdAndUploadStatusAndTenantIdAndIsDeletedFalse(
         Long encounterId, String uploadStatus, Long tenantId);
+
+    /**
+     * 列出就诊下全部未软删上传行（含 {@code REVOKED}；供套餐流水粘性一次预取）。
+     *
+     * <p>按就诊单次拉齐，避免展开前再按子账单 id 大 {@code IN} + 子树扫描。</p>
+     *
+     * @param encounterId 就诊 ID
+     * @param tenantId    租户 ID
+     * @return 上传行；无则空列表
+     */
+    List<YbInpatientFeeUpload> findAllByEncounterIdAndTenantIdAndIsDeletedFalse(
+        Long encounterId, Long tenantId);
 }

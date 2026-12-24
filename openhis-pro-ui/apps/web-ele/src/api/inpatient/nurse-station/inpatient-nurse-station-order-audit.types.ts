@@ -24,6 +24,12 @@ export interface ListNurseStationOrderAuditRequest {
    * 无类目 25 / 同单号池兼容。
    */
   anesthesiaApplyOnly?: boolean;
+  /**
+   * 手术申请范围（与后端 BR-IP-SUR-WS-005 对齐）：
+   * true=仅手术本体（类目 24 / 挂靠 PD / 手术嘱托）；false/不传=排除手术本体。
+   * 与麻醉申请分轨；术前嘱托不进手术站校对列表。
+   */
+  surgeryApplyOnly?: boolean;
 }
 
 /** 列表行（与后端 NurseStationOrderAuditRowDto 对齐） */
@@ -50,6 +56,11 @@ export interface NurseStationOrderAuditRowDto {
    */
   packageSplitRatioText?: string | null;
   dosageDisplay?: string;
+  /**
+   * 开立总量展示（如 `1支`；仅临时/出院带药有值；长期为空）。
+   * 校对列表剂量列拼「共…」用，禁止用 dosageDisplay（每次量）冒充。
+   */
+  quantityDisplay?: string | null;
   /**
    * 日剂量友好展示（如 `每日三片`；长期药且频次可解析每日次数时有值）。
    */
@@ -90,6 +101,8 @@ export interface NurseStationOrderAuditRowDto {
    */
   stopAuditPending?: boolean;
   categoryEnum?: string;
+  /** 药品目录分类码（西药=2 / 中成药=1 / 外购=3 / 中草药=4；仅药嘱） */
+  catalogCategoryCode?: string;
   /** 类型列展示：药品/诊疗/出院/转科/护理 */
   orderKindDisplay?: string;
   /** 药品成组号（与医生站 group_id 同源；未成组可空） */
@@ -110,13 +123,37 @@ export interface NurseStationOrderAuditRowDto {
   /** 皮试临床状态展示文案（如 阳性 / 阴性） */
   skinTestOutcomeText?: string;
   /**
+   * 术前嘱托锚定的术式 requestId；有值=手术申请开立的嘱托（非普通嘱托）。
+   * 仅勾选「手术」可见；禁止计入「嘱托」项目类型筛选。
+   */
+  basedOnServiceRequestId?: string;
+  /**
+   * 嘱托细分类型（SURGERY=手术嘱托→「手术」筛选；SELF_BROUGHT_MED 等仍属「嘱托」）。
+   */
+  entrustTypeEnum?: string;
+  /**
    * 计划出院时间（出院医嘱 occurrence_start_time；医生填写；非清床/结算）
    */
   plannedDischargeTime?: string;
   /** 出院/转科原因 */
   reasonText?: string;
   /**
-   * 带子项诊疗目录子项（校对列表不展示；国基**检验**医嘱单打印展开）。
+   * 诊疗执行科室组织主键（ServiceRequest.org_id；药嘱为空）。
+   * 保持字符串，禁止 Number()。
+   */
+  executionOrgId?: string;
+  /** 诊疗执行科室展示名 */
+  executionOrgName?: string;
+  /**
+   * 医技计划执行次数（仅执行科室=TECH 的诊疗行；非 TECH 可空；BR-IP-ORD-038）
+   */
+  techPlannedExecutionCount?: number | null;
+  /** 医技侧已完成次数 */
+  techCompletedCount?: number | null;
+  /** 医技侧已取消次数 */
+  techCancelledCount?: number | null;
+  /**
+   * 带子项诊疗目录子项（校对列表不展示；院点**检验**医嘱单打印展开）。
    */
   packageChildren?: AdvicePackageChildItemDto[];
 }

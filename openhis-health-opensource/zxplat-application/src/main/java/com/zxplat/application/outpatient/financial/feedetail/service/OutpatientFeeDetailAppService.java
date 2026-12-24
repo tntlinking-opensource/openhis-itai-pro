@@ -53,6 +53,7 @@ import com.zxplat.application.shared.report.PatientSettlementContextRow;
 import com.zxplat.application.shared.report.ChargeItemOrderingDoctorFromRequestSupport;
 import com.zxplat.application.shared.report.FeeDetailMatchedScopePurchaseTotalSupport;
 import com.zxplat.application.shared.report.ReportDateTimeWindowSupport;
+import com.zxplat.application.shared.report.ReportExportSaleAmountAlignSupport;
 import com.zxplat.application.shared.report.ReportPatientSettlementContextAssembler;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.domain.administration.product.support.ProductDefinitionDisplaySupport;
@@ -312,6 +313,29 @@ public class OutpatientFeeDetailAppService {
                 if (truncated) {
                     break;
                 }
+                // Asm：本就诊支付头抹零/金额差额单独成「优惠抹零」行，禁止怼进诊查费等项目
+                OutpatientFeeDetailExportRowDto discountGapRow =
+                    this.outpatientFeeDetailAssembler.buildCashierDiscountGapExportRowIfPresent(block);
+                if (discountGapRow != null) {
+                    if (exportRows.size() >= OutpatientFeeDetailConstants.EXPORT_MAX_ROWS) {
+                        truncated = true;
+                        break;
+                    }
+                    exportRows.add(discountGapRow);
+                }
+            }
+            // Asm：未截断时售价对齐后抄页脚；优惠/实收已由「优惠抹零」行补齐（BR-RPT-OFD-011）
+            if (!truncated) {
+                OutpatientFeeDetailAmountSummaryDto pageFooter = this.buildGlobalSummary(query);
+                this.alignExportSaleAmountsToPageFooter(exportRows, pageFooter);
+                // Asm：末行抄页面售价/优惠/实收；进价仍走页面异步列角，禁止导出再算历史进价
+                exportRows.add(this.toPageFooterExportRow(pageFooter));
+            } else {
+                // 截断：无全窗页脚，仅做售价长尾对齐，避免部分文件内部再自相矛盾
+                ReportExportSaleAmountAlignSupport.alignDetailSaleAmounts(
+                    exportRows,
+                    OutpatientFeeDetailExportRowDto::getSaleAmount,
+                    OutpatientFeeDetailExportRowDto::setSaleAmount);
             }
             // Asm：SDD §3.4 步骤 7 — AnnotatedExcelExporter（前端 exportColumns 裁剪）
             byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
@@ -442,10 +466,80 @@ public class OutpatientFeeDetailAppService {
     }
 
     /**
-     * 全量命中 summary：明细分页页脚仅售价合计；进价列角由独立 IF 异步回填。
+     * 导出售价列对齐到页面页脚：长尾 + 分位拨挂（仅售价）。
      *
-     * <p>售价：优先 Loader {@code resolvedSaleAmountTotal}，否则命中就诊全集 SQL SUM。
-     * 进价：本方法刻意不跑 {@link FeeDetailMatchedScopePurchaseTotalSupport}（全窗历史进价是列角瓶颈）。</p>
+     * <p>优惠/实收不在此拨进普通项目；支付头抹零已在展平时按就诊拆「优惠抹零」独立行。</p>
+     *
+     * @param exportRows 明细导出行（尚无「合计」末行）
+     * @param pageFooter 页面页脚；null 时仅做售价长尾对齐
+     */
+    private void alignExportSaleAmountsToPageFooter(
+        List<OutpatientFeeDetailExportRowDto> exportRows,
+        OutpatientFeeDetailAmountSummaryDto pageFooter) {
+        // Asm：售价长尾对齐 sumThenSettle（展示 2 位可加总）
+        ReportExportSaleAmountAlignSupport.alignDetailSaleAmounts(
+            exportRows,
+            OutpatientFeeDetailExportRowDto::getSaleAmount,
+            OutpatientFeeDetailExportRowDto::setSaleAmount);
+        // 无页脚：无法拨到权威合计
+        if (pageFooter == null) {
+            return;
+        }
+        // Asm：售价分位拨到页脚；跳过「优惠抹零」行，禁止分位写进抹零行
+        ReportExportSaleAmountAlignSupport.dialColumnSumToTarget(
+            exportRows,
+            OutpatientFeeDetailExportRowDto::getSaleAmount,
+            OutpatientFeeDetailExportRowDto::setSaleAmount,
+            pageFooter.getSaleAmountTotal(),
+            this::isChargeExportRowEligibleForSaleDial);
+    }
+
+    /**
+     * 售价分位拨挂是否可落在该导出行：排除「优惠抹零」独立行。
+     *
+     * @param row 导出行
+     * @return true=可拨售价分位
+     */
+    private boolean isChargeExportRowEligibleForSaleDial(OutpatientFeeDetailExportRowDto row) {
+        if (row == null) {
+            return false;
+        }
+        // 「优惠抹零」只承载支付头差额，不吃售价分位
+        if (OutpatientFeeDetailConstants.EXPORT_CASHIER_DISCOUNT_GAP_PRODUCT_NAME.equals(row.getProductName())) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 页面页脚抄成导出行末行（姓名列写「合计」）。
+     *
+     * <p>优惠权威仍是支付头去重合计；明细侧支付头抹零已按就诊拆「优惠抹零」行，
+     * Excel Σ 优惠/实收与末行一致。</p>
+     *
+     * @param summary 页面页脚；空则各金额为空
+     * @return 合计行
+     */
+    private OutpatientFeeDetailExportRowDto toPageFooterExportRow(
+        OutpatientFeeDetailAmountSummaryDto summary) {
+        OutpatientFeeDetailExportRowDto row = new OutpatientFeeDetailExportRowDto();
+        row.setPatientName("合计");
+        if (summary == null) {
+            return row;
+        }
+        row.setSaleAmount(summary.getSaleAmountTotal());
+        row.setDiscountAmount(summary.getDiscountAmountTotal());
+        row.setActualReceivedAmount(summary.getActualReceivedAmountTotal());
+        row.setPurchaseAmount(summary.getPurchaseAmountTotal());
+        return row;
+    }
+
+    /**
+     * 全量命中 summary：明细分页页脚售价 + 支付头优惠合计 + 实收；进价列角由独立 IF 异步回填。
+     *
+     * <p>售价：Payment 链路带符号代数和。优惠：支付头 {@code cashier_discount_amount} 按 paymentId 去重
+     * （金额/抹零不摊行，BR-OPC-029）。进价：本方法刻意不跑
+     * {@link FeeDetailMatchedScopePurchaseTotalSupport}（全窗历史进价是列角瓶颈）。</p>
      *
      * @param query 已预解析 scope 的查询
      * @return 全量金额 summary（purchaseAmountTotal 为 null 表示待刷）
@@ -454,9 +548,12 @@ public class OutpatientFeeDetailAppService {
         // Pre：Payment 链路带符号售价代数和（退费负；禁止再走 entered_date 仅 SETTLED SUM）
         BigDecimal saleAmountTotal =
             this.chargeItemQueryService.summarizeOutpatientFeeDetailSaleAmountFromPreloadedScope(query);
-        // Asm：仅售价；进价列角延后到 summarizeOutpatientFeeDetailPurchaseCorner
+        // Pre：支付头优惠去重合计（与售价同过滤；无额外 I/O）
+        BigDecimal discountAmountTotal =
+            this.chargeItemQueryService.summarizeOutpatientFeeDetailCashierDiscountFromPreloadedScope(query);
+        // Asm：售价+优惠+实收；进价列角延后到 summarizeOutpatientFeeDetailPurchaseCorner
         return this.outpatientFeeDetailAssembler.assembleDetailPageFooterSaleSummary(
-            saleAmountTotal, null);
+            saleAmountTotal, null, discountAmountTotal);
     }
 
     /**
@@ -591,8 +688,12 @@ public class OutpatientFeeDetailAppService {
                 }
             }
             blockDto.setLines(lineDtos);
-            // Asm：块内就诊小计（SDD §3.3 步骤 13）
-            blockDto.setSubtotal(this.outpatientFeeDetailAssembler.assembleEncounterSubtotal(lineDtos));
+            // Asm：块内就诊小计（SDD §3.3 步骤 13）；抹零优惠用支付头覆盖，禁止摊到行
+            OutpatientFeeDetailAmountSummaryDto subtotal =
+                this.outpatientFeeDetailAssembler.assembleEncounterSubtotal(lineDtos);
+            blockDto.setSubtotal(
+                this.outpatientFeeDetailAssembler.overlayPaymentHeadDiscountOnSubtotal(
+                    subtotal, domainBlock.getLines()));
             result.add(blockDto);
         }
         return result;
@@ -955,6 +1056,11 @@ public class OutpatientFeeDetailAppService {
     /**
      * 复制 Query 分页窗口与 scope 字段（全量扫描时复用同一筛选条件）。
      *
+     * <p><strong>必须</strong>抄 {@code allowedChargeItemStatusCodes}：Loader 写入的
+     * {@code SETTLED}∪{@code REFUNDING}∪{@code REFUNDED} 若丢失，域层回落仅 {@code SETTLED}，
+     * 导出行少退费冲减而页脚仍按原 Query 含退费，Excel 行加总与末行合计必然对不上
+     * （**BR-OP-FDT-002** / **BR-OP-FDT-016**）。</p>
+     *
      * @param source 源 Query
      * @return 新 Query 实例
      */
@@ -964,6 +1070,7 @@ public class OutpatientFeeDetailAppService {
         target.setBillDateTo(source.getBillDateTo());
         target.setRegistrationDepartmentId(source.getRegistrationDepartmentId());
         target.setRequestingOrgId(source.getRequestingOrgId());
+        target.setRequestingOrgIds(source.getRequestingOrgIds());
         target.setFeeCategoryCodes(source.getFeeCategoryCodes());
         target.setSubCategoryCodes(source.getSubCategoryCodes());
         target.setPatientKeyword(source.getPatientKeyword());
@@ -973,11 +1080,23 @@ public class OutpatientFeeDetailAppService {
         target.setEntererMatchIds(source.getEntererMatchIds());
         target.setTradeDirection(source.getTradeDirection());
         target.setFeeNatureContractNo(source.getFeeNatureContractNo());
+        // Pre：状态白名单与 Loader 同源；禁止导出翻页静默丢 REFUNDING/REFUNDED
+        target.setAllowedChargeItemStatusCodes(source.getAllowedChargeItemStatusCodes());
         target.setResolvedChargeItemScope(source.getResolvedChargeItemScope());
         target.setResolvedEncounterScope(source.getResolvedEncounterScope());
         target.setPaymentChargeItemLinks(source.getPaymentChargeItemLinks());
         target.setResolvedPaymentChargeItemLinks(source.getResolvedPaymentChargeItemLinks());
         target.setPaymentContextByChargeItemId(source.getPaymentContextByChargeItemId());
+        target.setPaymentsInScope(source.getPaymentsInScope());
+        target.setSkipYbFundAmountAttach(source.getSkipYbFundAmountAttach());
+        target.setResolvedSaleAmountTotal(source.getResolvedSaleAmountTotal());
+        target.setResolvedDiscountAmountTotal(source.getResolvedDiscountAmountTotal());
+        target.setPageScopeOnly(source.getPageScopeOnly());
+        target.setResolvedEncounterPageTotal(source.getResolvedEncounterPageTotal());
+        target.setResolvedFeeDetailMatchedEncounterIds(source.getResolvedFeeDetailMatchedEncounterIds());
+        target.setResolvedFeeDetailMatchedChargeItemIds(source.getResolvedFeeDetailMatchedChargeItemIds());
+        target.setInpatientReverseSettledSourceChargeItemIds(
+            source.getInpatientReverseSettledSourceChargeItemIds());
         // Pre：导出翻页复用同请求候选行/预加载 ChargeItem，避免每页重复 IN
         target.setPreloadedChargeItemsById(source.getPreloadedChargeItemsById());
         target.setCachedChargeRows(source.getCachedChargeRows());

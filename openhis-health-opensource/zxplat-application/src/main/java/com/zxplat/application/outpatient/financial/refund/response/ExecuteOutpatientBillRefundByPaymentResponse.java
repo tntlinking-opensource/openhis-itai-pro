@@ -38,6 +38,20 @@ public class ExecuteOutpatientBillRefundByPaymentResponse {
     @Schema(description = "是否执行了半退再结算分支")
     private boolean halfRefundExecuted;
 
+    /**
+     * 医保半退：本笔仅完成全退（含冲正），须款台再点「重收」完成自动重开+读卡收费。
+     *
+     * <p>自费半退为 false（同事务已重开再收）；医保半退拆两步时为 true。禁止医生手开。</p>
+     */
+    @Schema(description = "医保半退后是否须款台再点重收（自动重开+收费）")
+    private boolean needManualRecharge;
+
+    /**
+     * 医保半退待重收保留源收费明细主键（与逆向单待重收标记同源）；无半退或自费时为空。
+     */
+    @Schema(description = "医保半退待重收保留源收费明细主键列表")
+    private java.util.List<Long> preservedSourceChargeItemIds;
+
     /** 医保正式结算是否已撤销（同步完成或无需撤销时为 true）。 */
     @Schema(description = "医保正式结算是否已撤销")
     private Boolean insuranceRevoked;

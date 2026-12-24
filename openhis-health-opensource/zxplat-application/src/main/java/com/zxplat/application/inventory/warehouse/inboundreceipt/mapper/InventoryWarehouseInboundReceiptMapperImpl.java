@@ -24,7 +24,6 @@ import com.zxplat.application.shared.product.ProductDefinitionPageQuery;
 import com.zxplat.domain.workflow.supplyrequest.queries.model.WarehouseDocumentDetailQueryModel;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
-import com.zxplat.domain.share.enums.SupplierType;
 import com.zxplat.domain.share.enums.SupplyCategory;
 import com.zxplat.domain.share.enums.SupplyStatus;
 import com.zxplat.domain.share.enums.SupplyType;
@@ -100,40 +99,18 @@ public class InventoryWarehouseInboundReceiptMapperImpl implements InventoryWare
     }
 
     /**
-     * 将启用供应商列表映射为下拉选项。
+     * 将启用供应商列表映射为下拉选项（标签「名称（类型）」；透出 {@code pyStr}/{@code wbStr}/{@code busNo}）。
+     *
+     * <p>委托 {@code SupplierSearchOptionSupport#toNameWithTypeOptions}，供进货页 filterable 按拼音/五笔检索。</p>
      *
      * @param suppliers 供应商列表项
      * @return 供应商下拉选项
      */
     @Override
     public List<OptionDto> toOptionDtoListFromSuppliers(List<SupplierListItemQueryModel> suppliers) {
-        List<OptionDto> list = new ArrayList<>();
-        if (suppliers == null) {
-            return list;
-        }
-        for (SupplierListItemQueryModel row : suppliers) {
-            if (row == null || row.getId() == null) {
-                continue;
-            }
-            Long id = row.getId();
-            SupplierType st = EnumUtil.fromCode(SupplierType.class, row.getTypeEnum());
-            String typeLabel;
-            if (st != null) {
-                typeLabel = st.getDisplay();
-            } else {
-                typeLabel = row.getTypeEnum();
-            }
-            String baseName = row.getName();
-            if (StringUtils.isEmpty(baseName)) {
-                baseName = String.valueOf(id);
-            }
-            String label = baseName;
-            if (StringUtils.isNotEmpty(typeLabel)) {
-                label = baseName + "（" + typeLabel + "）";
-            }
-            list.add(new OptionDto(id, String.valueOf(id), label));
-        }
-        return list;
+        // Asm：透出拼音/五笔，供进货单供应商下拉按拼音检索
+        return com.zxplat.application.shared.supplier.SupplierSearchOptionSupport
+            .toNameWithTypeOptions(suppliers);
     }
 
     /**
@@ -513,6 +490,9 @@ public class InventoryWarehouseInboundReceiptMapperImpl implements InventoryWare
         res.setPurposeLocationId(purposeLocationId);
         // —— 药库进货默认源/目的同为订货目的库，用户可在保存前调整。——
         res.setSourceLocationId(purposeLocationId);
+        Long purposeLocationStoreId = head.getPurposeLocationStoreId();
+        res.setPurposeLocationStoreId(purposeLocationStoreId);
+        res.setSourceLocationStoreId(purposeLocationStoreId);
         res.setSupplierId(head.getSupplierId());
         res.setCategoryEnum(head.getCategoryEnum());
         res.setPractitionerId(head.getPractitionerId());
@@ -639,6 +619,7 @@ public class InventoryWarehouseInboundReceiptMapperImpl implements InventoryWare
         res.setSupplierId(head.getSupplierId());
         res.setSourceLocationId(head.getSourceLocationId());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setSourceTypeEnum(head.getSourceTypeEnum());
         res.setPurposeTypeEnum(head.getPurposeTypeEnum());
         res.setCategoryEnum(head.getCategoryEnum());
@@ -673,6 +654,9 @@ public class InventoryWarehouseInboundReceiptMapperImpl implements InventoryWare
         dto.setPrice(line.getPrice());
         dto.setTotalPrice(line.getTotalPrice());
         dto.setOccurrenceTime(line.getOccurrenceTime());
+        dto.setSourceLocationStoreId(line.getSourceLocationStoreId());
+        dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
+
         dto.setStartTime(line.getStartTime());
         dto.setEndTime(line.getEndTime());
         dto.setRemake(line.getRemake());
@@ -759,6 +743,8 @@ public class InventoryWarehouseInboundReceiptMapperImpl implements InventoryWare
                 item.setSourceLocationId(request.getSourceLocationId());
                 item.setPurposeTypeEnum(purposeTypeCode);
                 item.setPurposeLocationId(request.getPurposeLocationId());
+                // 货位：头级目的货位写入每一行（同号多行共享）
+                item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
                 item.setSupplierId(request.getSupplierId());
                 item.setLotNumber(line.getLotNumber());
                 item.setTraceNo(line.getTraceNo());
@@ -844,6 +830,8 @@ public class InventoryWarehouseInboundReceiptMapperImpl implements InventoryWare
                 item.setSourceLocationId(request.getSourceLocationId());
                 item.setPurposeTypeEnum(purposeTypeCode);
                 item.setPurposeLocationId(request.getPurposeLocationId());
+                // 货位：修订路径同样把头级目的货位落到每行命令
+                item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
                 item.setSupplierId(request.getSupplierId());
                 item.setLotNumber(line.getLotNumber());
                 item.setTraceNo(line.getTraceNo());
@@ -1105,7 +1093,8 @@ public class InventoryWarehouseInboundReceiptMapperImpl implements InventoryWare
         item.setQuantity(quantity);
         item.setLotNumber(resolvedLotNumber);
         item.setLocationId(purposeLocationId);
-        item.setLocationStoreId(null);
+        // 货位：自供应行目的货位透传（未启用货位时为 null）
+        item.setLocationStoreId(line.getPurposeLocationStoreId());
         // —— 效期/生产日期：与供应行 start_time / end_time 对齐，缺省保持 null。——
         item.setProductionDate(line.getStartTime());
         item.setExpirationDate(line.getEndTime());
@@ -1267,6 +1256,7 @@ public class InventoryWarehouseInboundReceiptMapperImpl implements InventoryWare
         dto.setPrice(pr.getPrice());
         // —— 选品列表 purchasePrice 由应用层解析 PURCHASE；此处不预填读模型 purchase_price。——
         dto.setPurchasePrice(null);
+        dto.setDefaultMarkupRate(pr.getDefaultMarkupRate());
         dto.setManufacturer(pr.getManufacturer());
         dto.setTotalVolume(pr.getTotalVolume());
         dto.setPyStr(pr.getPyStr());

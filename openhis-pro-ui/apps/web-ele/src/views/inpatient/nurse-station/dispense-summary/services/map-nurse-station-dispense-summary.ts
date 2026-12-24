@@ -29,10 +29,21 @@ export interface DispenseSummaryTimePointDayGroup {
 
 const SLOT_KEY_SEP = '\u0001';
 const PENDING_SUPPLY_STATUS = 'PENDING_APPROVAL';
+/** 已发送待核发（药房可核发；护士可撤回，与驳回同构） */
+const APPROVAL_SUPPLY_STATUS = 'APPROVAL';
 
-/** 待发送汇总单（SupplyRequest.status_enum = PENDING_APPROVAL） */
+/** 待发送汇总单（SupplyRequest.status_enum = PENDING_APPROVAL；新品汇总后一般不再出现） */
 export function isPendingSummarySlip(row: NurseStationDispenseSummarySlipHeaderDto): boolean {
   return String(row.supplyStatusEnum ?? '').trim() === PENDING_SUPPLY_STATUS;
+}
+
+/**
+ * 护士可撤回的汇总单：待发送草稿，或已发送待核发。
+ * 已核发/已驳回不可撤回。
+ */
+export function isCancellableSummarySlip(row: NurseStationDispenseSummarySlipHeaderDto): boolean {
+  const status = String(row.supplyStatusEnum ?? '').trim();
+  return status === PENDING_SUPPLY_STATUS || status === APPROVAL_SUPPLY_STATUS;
 }
 
 /** 时间点 slotKey：dispenseId + encounterId */

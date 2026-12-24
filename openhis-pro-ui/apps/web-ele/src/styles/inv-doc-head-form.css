@@ -1,0 +1,105 @@
+/**
+ * 库存单据单头表单：控件铺满栅格格、日期与 Input/Select 同宽。
+ * 药库 / 药房 / 科室单据工作站共用（配合 INV_DOC_HEAD_FORM_GRID_CLASS）。
+ */
+
+.compact-head-form.el-form .el-form-item {
+  margin-bottom: 0;
+  width: 100%;
+}
+
+.compact-head-form.el-form .el-form-item__label {
+  padding-right: 8px;
+}
+
+.compact-head-form.el-form .el-form-item__content {
+  min-width: 0;
+  width: 100%;
+}
+
+/* ElDatePicker 默认不定宽，须显式 100% 才能与同行 Input/Select 齐 */
+.compact-head-form.el-form .el-date-editor {
+  width: 100%;
+}
+
+.compact-head-form.el-form .el-select,
+.compact-head-form.el-form .el-input {
+  width: 100%;
+}
+
+.inv-doc-head-section {
+  border-bottom: 1px solid var(--el-border-color-lighter);
+  /* 关联文字链画出格外，单头区勿裁切 */
+  overflow: visible;
+}
+
+.compact-head-form .grid {
+  overflow: visible;
+}
+
+/**
+ * 单头元信息：标题旁紧挨码上放心 + 状态（不两端拉开）。
+ * 顺序：标题 | 码上放心 | 状态。
+ */
+.inv-doc-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.inv-doc-head-meta__right {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.inv-doc-head-status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.inv-doc-head-msfx {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/**
+ * 关联单号 · 方案 B：
+ * wrap 只占标准一格（不参与加宽列轨）；输入铺满该格；
+ * 文字链绝对定位到格外右侧，避免「输入+链」把第一列撑宽、同行间距不齐。
+ * 结构：.inv-doc-head-link-wrap > ElFormItem.inv-doc-head-link-field + ElButton[link]
+ * 关联字段须放在单头表单末尾，链才能落在右侧空位、不叠下一字段。
+ */
+.compact-head-form .inv-doc-head-link-wrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  /* 允许文字链画出格外；勿 hidden */
+  overflow: visible;
+}
+
+.compact-head-form .inv-doc-head-link-wrap > .el-form-item.inv-doc-head-link-field {
+  width: 100%;
+  margin-bottom: 0;
+}
+
+.compact-head-form .inv-doc-head-link-action.el-button.is-link {
+  position: absolute;
+  left: 100%;
+  top: 50%;
+  transform: translateY(-50%);
+  margin-left: 8px;
+  height: auto;
+  padding: 0;
+  white-space: nowrap;
+  z-index: 2;
+}

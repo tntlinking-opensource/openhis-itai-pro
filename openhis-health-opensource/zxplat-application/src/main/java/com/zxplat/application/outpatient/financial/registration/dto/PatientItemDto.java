@@ -56,4 +56,10 @@ public class PatientItemDto {
     /** 脱敏后的联系电话，仅供列表展示。 */
     @Schema(description = "脱敏手机号")
     private String phoneMasked;
+
+    /**
+     * 现住址全文（主档地址；挂号选患者/读卡匹配后回显；可空）。
+     */
+    @Schema(description = "现住址全文")
+    private String address;
 }

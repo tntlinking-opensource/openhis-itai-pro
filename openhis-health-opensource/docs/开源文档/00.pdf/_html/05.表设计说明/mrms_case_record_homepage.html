@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>mrms_case_record_homepage</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="mrms_case_record_homepage">mrms_case_record_homepage</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>表名</td>
+<td><code>mrms_case_record_homepage</code></td>
+</tr>
+<tr>
+<td>域</td>
+<td>病案（MRMS）</td>
+</tr>
+<tr>
+<td>说明</td>
+<td>mrms病案记录首页</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>05-数据库设计说明 · 表目录</td>
+</tr>
+<tr>
+<td>字段数</td>
+<td>112</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="字段一览">字段一览</h2>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>可空</th>
+<th>默认</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td><code>BIGINT</code></td>
+<td>否</td>
+<td></td>
+<td>主键</td>
+</tr>
+<tr>
+<td><code>case_record_id</code></td>
+<td><code>BIGINT</code></td>
+<td>否</td>
+<td></td>
+<td>病案记录标识</td>
+</tr>
+<tr>
+<td><code>tenant_id</code></td>
+<td><code>BIGINT</code></td>
+<td>否</td>
+<td></td>
+<td>租户标识</td>
+</tr>
+<tr>
+<td><code>version_no</code></td>
+<td><code>INTEGER</code></td>
+<td>否</td>
+<td>1</td>
+<td>version编号</td>
+</tr>
+<tr>
+<td><code>frozen</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>FALSE</td>
+<td>是否冻结</td>
+</tr>
+<tr>
+<td><code>ipt_medcas_hmpg_sn</code></td>
+<td><code>VARCHAR(30)</code></td>
+<td>是</td>
+<td></td>
+<td>住院病案首页流水号</td>
+</tr>
+<tr>
+<td><code>field_sources_json</code></td>
+<td><code>TEXT</code></td>
+<td>是</td>
+<td></td>
+<td>字段sourcesJSON</td>
+</tr>
+<tr>
+<td><code>psn_name</code></td>
+<td><code>VARCHAR(100)</code></td>
+<td>是</td>
+<td></td>
+<td>psn名称</td>
+</tr>
+<tr>
+<td><code>gend_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>gend编码</td>
+</tr>
+<tr>
+<td><code>brdy</code></td>
+<td><code>DATE</code></td>
+<td>是</td>
+<td></td>
+<td>字段：brdy</td>
+</tr>
+<tr>
+<td><code>ntly_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>ntly编码</td>
+</tr>
+<tr>
+<td><code>naty_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>naty编码</td>
+</tr>
+<tr>
+<td><code>certno</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>字段：certno</td>
+</tr>
+<tr>
+<td><code>prfs_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>prfs编码</td>
+</tr>
+<tr>
+<td><code>mrg_stas_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>mrgstas编码</td>
+</tr>
+<tr>
+<td><code>curr_addr</code></td>
+<td><code>VARCHAR(500)</code></td>
+<td>是</td>
+<td></td>
+<td>字段：curr addr</td>
+</tr>
+<tr>
+<td><code>psn_tel</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>字段：psn tel</td>
+</tr>
+<tr>
+<td><code>coner_name</code></td>
+<td><code>VARCHAR(100)</code></td>
+<td>是</td>
+<td></td>
+<td>coner名称</td>
+</tr>
+<tr>
+<td><code>coner_tel</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>字段：coner tel</td>
+</tr>
+<tr>
+<td><code>coner_rlts_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>联系人关系字典码（4401 coner_rlts）</td>
+</tr>
+<tr>
+<td><code>coner_addr</code></td>
+<td><code>VARCHAR(500)</code></td>
+<td>是</td>
+<td></td>
+<td>联系人地址（4401 coner_addr）</td>
+</tr>
+<tr>
+<td><code>ipt_no</code></td>
+<td><code>VARCHAR(64)</code></td>
+<td>是</td>
+<td></td>
+<td>ipt编号</td>
+</tr>
+<tr>
+<td><code>adm_way_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>admway编码</td>
+</tr>
+<tr>
+<td><code>adm_caty_code</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>admcaty编码</td>
+</tr>
+<tr>
+<td><code>adm_caty_name</code></td>
+<td><code>VARCHAR(100)</code></td>
+<td>是</td>
+<td></td>
+<td>admcaty名称</td>
+</tr>
+<tr>
+<td><code>adm_time</code></td>
+<td><code>TIMESTAMP</code></td>
+<td>是</td>
+<td></td>
+<td>adm时间</td>
+</tr>
+<tr>
+<td><code>dscg_caty_code</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>dscgcaty编码</td>
+</tr>
+<tr>
+<td><code>dscg_caty_name</code></td>
+<td><code>VARCHAR(100)</code></td>
+<td>是</td>
+<td></td>
+<td>dscgcaty名称</td>
+</tr>
+<tr>
+<td><code>dscg_time</code></td>
+<td><code>TIMESTAMP</code></td>
+<td>是</td>
+<td></td>
+<td>dscg时间</td>
+</tr>
+<tr>
+<td><code>ipt_days</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>住院days</td>
+</tr>
+<tr>
+<td><code>transfer_dept_summary</code></td>
+<td><code>VARCHAR(500)</code></td>
+<td>是</td>
+<td></td>
+<td>transferdept摘要</td>
+</tr>
+<tr>
+<td><code>dscg_way_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>dscgway编码</td>
+</tr>
+<tr>
+<td><code>trt_type_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>治疗类别字典码（4401 trt_type）</td>
+</tr>
+<tr>
+<td><code>spga_nurscare_days</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>特级护理天数（4401 spga_nurscare_days）</td>
+</tr>
+<tr>
+<td><code>lv1_nurscare_days</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>一级护理天数（4401 lv1_nurscare_days）</td>
+</tr>
+<tr>
+<td><code>scd_nurscare_days</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>二级护理天数（4401 scd_nurscare_days）</td>
+</tr>
+<tr>
+<td><code>lv3_nurscare_days</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>三级护理天数（4401 lv3_nurscare_days）</td>
+</tr>
+<tr>
+<td><code>otp_wm_dise</code></td>
+<td><code>VARCHAR(200)</code></td>
+<td>是</td>
+<td></td>
+<td>门急诊西医诊断名称（4401 otp_wm_dise）</td>
+</tr>
+<tr>
+<td><code>wm_dise_code</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>门急诊西医诊断编码（4401 wm_dise_code）</td>
+</tr>
+<tr>
+<td><code>otp_tcm_dise</code></td>
+<td><code>VARCHAR(200)</code></td>
+<td>是</td>
+<td></td>
+<td>门急诊中医诊断名称（4401 otp_tcm_dise）</td>
+</tr>
+<tr>
+<td><code>tcm_dise_code</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>门急诊中医诊断编码（4401 tcm_dise_code）</td>
+</tr>
+<tr>
+<td><code>brn_damg_bfadm_coma_dura</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>入院前颅脑损伤昏迷时长（天/时/分文本，4401
+brn_damg_bfadm_coma_dura）</td>
+</tr>
+<tr>
+<td><code>brn_damg_afadm_coma_dura</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>入院后颅脑损伤昏迷时长（天/时/分文本，4401
+brn_damg_afadm_coma_dura）</td>
+</tr>
+<tr>
+<td><code>vent_used_dura</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>呼吸机使用时长（天/时/分文本，4401 vent_used_dura）</td>
+</tr>
+<tr>
+<td><code>dept_director_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>deptdirector名称</td>
+</tr>
+<tr>
+<td><code>chfdr_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>chfdr名称</td>
+</tr>
+<tr>
+<td><code>atddr_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>atddr名称</td>
+</tr>
+<tr>
+<td><code>ipt_dr_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>iptdr名称</td>
+</tr>
+<tr>
+<td><code>resp_nurs_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>respnurs名称</td>
+</tr>
+<tr>
+<td><code>created_at</code></td>
+<td><code>TIMESTAMP</code></td>
+<td>否</td>
+<td></td>
+<td>创建时间</td>
+</tr>
+<tr>
+<td><code>updated_at</code></td>
+<td><code>TIMESTAMP</code></td>
+<td>是</td>
+<td></td>
+<td>最后更新时间</td>
+</tr>
+<tr>
+<td><code>created_by</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>创建人</td>
+</tr>
+<tr>
+<td><code>updated_by</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>最后更新人</td>
+</tr>
+<tr>
+<td><code>is_deleted</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>FALSE</td>
+<td>软删标记</td>
+</tr>
+<tr>
+<td><code>deleted_at</code></td>
+<td><code>TIMESTAMP</code></td>
+<td>是</td>
+<td></td>
+<td>删除时间</td>
+</tr>
+<tr>
+<td><code>deleted_by</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>删除人</td>
+</tr>
+<tr>
+<td><code>atddr_practitioner_id</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>atddr医护人员标识</td>
+</tr>
+<tr>
+<td><code>clinical_path_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>实施临床路径（国标：1中医 2西医 3否；老 inpath）</td>
+</tr>
+<tr>
+<td><code>tcm_prep_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>使用医疗机构中药制剂（1是 2否；老 usetczj）</td>
+</tr>
+<tr>
+<td><code>tcm_device_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>使用中医诊疗设备（1是 2否；老 usetceq）</td>
+</tr>
+<tr>
+<td><code>tcm_tech_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>使用中医诊疗技术（1是 2否；老 usetczl）</td>
+</tr>
+<tr>
+<td><code>syndrome_nurse_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>辨证施护（1是 2否；老 isbzsf）</td>
+</tr>
+<tr>
+<td><code>pay_way_code</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>医疗付费方式（原 extension.payWayCode）</td>
+</tr>
+<tr>
+<td><code>health_card_no</code></td>
+<td><code>VARCHAR(64)</code></td>
+<td>是</td>
+<td></td>
+<td>健康卡号（原 extension.healthCardNo）</td>
+</tr>
+<tr>
+<td><code>age_year</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>年龄岁（原 extension.ageYear）</td>
+</tr>
+<tr>
+<td><code>age_month</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>不足1周岁月龄（原 extension.ageMonth）</td>
+</tr>
+<tr>
+<td><code>birplc_codes</code></td>
+<td><code>TEXT</code></td>
+<td>是</td>
+<td></td>
+<td>出生地省市区 codes 斜杠拼接（如 220000/220100/220102）</td>
+</tr>
+<tr>
+<td><code>napl_codes</code></td>
+<td><code>TEXT</code></td>
+<td>是</td>
+<td></td>
+<td>籍贯省市 codes 斜杠拼接（如 220000/220100）</td>
+</tr>
+<tr>
+<td><code>curr_addr_codes</code></td>
+<td><code>TEXT</code></td>
+<td>是</td>
+<td></td>
+<td>现住址省市区 codes 斜杠拼接</td>
+</tr>
+<tr>
+<td><code>curr_addr_detail</code></td>
+<td><code>VARCHAR(500)</code></td>
+<td>是</td>
+<td></td>
+<td>现住址详细（原 extension.currAddrDetail）</td>
+</tr>
+<tr>
+<td><code>curr_addr_poscode</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>现住址邮编（原 extension.currAddrPoscode）</td>
+</tr>
+<tr>
+<td><code>resd_addr_codes</code></td>
+<td><code>TEXT</code></td>
+<td>是</td>
+<td></td>
+<td>户口地址省市区 codes 斜杠拼接</td>
+</tr>
+<tr>
+<td><code>resd_addr_detail</code></td>
+<td><code>VARCHAR(500)</code></td>
+<td>是</td>
+<td></td>
+<td>户口详细地址（原 extension.resdAddrDetail）</td>
+</tr>
+<tr>
+<td><code>resd_addr_poscode</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>户口邮编（原 extension.resdAddrPoscode）</td>
+</tr>
+<tr>
+<td><code>empr_addr</code></td>
+<td><code>VARCHAR(500)</code></td>
+<td>是</td>
+<td></td>
+<td>工作单位及地址（原 extension.emprAddr）</td>
+</tr>
+<tr>
+<td><code>empr_tel</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>单位电话（原 extension.emprTel）</td>
+</tr>
+<tr>
+<td><code>empr_poscode</code></td>
+<td><code>VARCHAR(16)</code></td>
+<td>是</td>
+<td></td>
+<td>单位邮编（原 extension.emprPoscode）</td>
+</tr>
+<tr>
+<td><code>adm_ward</code></td>
+<td><code>VARCHAR(100)</code></td>
+<td>是</td>
+<td></td>
+<td>入院病区（原 extension.admWard）</td>
+</tr>
+<tr>
+<td><code>adm_bed</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>入院床位（原 extension.admBed）</td>
+</tr>
+<tr>
+<td><code>dscg_ward</code></td>
+<td><code>VARCHAR(100)</code></td>
+<td>是</td>
+<td></td>
+<td>出院病区（原 extension.dscgWard）</td>
+</tr>
+<tr>
+<td><code>dscg_bed</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>是</td>
+<td></td>
+<td>出院床位（原 extension.dscgBed）</td>
+</tr>
+<tr>
+<td><code>drug_allergy_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>药物过敏（原 extension.drugAllergyCode）</td>
+</tr>
+<tr>
+<td><code>allergy_drug_name</code></td>
+<td><code>VARCHAR(200)</code></td>
+<td>是</td>
+<td></td>
+<td>过敏药物（原 extension.allergyDrugName）</td>
+</tr>
+<tr>
+<td><code>pathology_no</code></td>
+<td><code>VARCHAR(64)</code></td>
+<td>是</td>
+<td></td>
+<td>病理号（原 extension.pathologyNo）</td>
+</tr>
+<tr>
+<td><code>main_diag_cure_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>主要诊断治愈好转（原 extension.mainDiagCureCode）</td>
+</tr>
+<tr>
+<td><code>rescue_count</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>抢救次数（原 extension.rescueCount）</td>
+</tr>
+<tr>
+<td><code>rescue_success_count</code></td>
+<td><code>INTEGER</code></td>
+<td>是</td>
+<td></td>
+<td>抢救成功次数（原 extension.rescueSuccessCount）</td>
+</tr>
+<tr>
+<td><code>clinic_path_manage_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>临床路径管理（原 extension.clinicPathManageCode；异于中医
+clinical_path_code）</td>
+</tr>
+<tr>
+<td><code>diag_match_op_dscg</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>诊断符合门诊与出院（原 extension.diagMatchOpDscg）</td>
+</tr>
+<tr>
+<td><code>diag_match_adm_dscg</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>诊断符合入院与出院（原 extension.diagMatchAdmDscg）</td>
+</tr>
+<tr>
+<td><code>diag_match_pre_post</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>诊断符合术前与术后（原 extension.diagMatchPrePost）</td>
+</tr>
+<tr>
+<td><code>diag_match_clinic_path</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>诊断符合临床与病理（原 extension.diagMatchClinicPath）</td>
+</tr>
+<tr>
+<td><code>diag_match_radio_path</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>诊断符合放射与病理（原 extension.diagMatchRadioPath）</td>
+</tr>
+<tr>
+<td><code>autopsy_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>死亡患者尸检（原 extension.autopsyCode）</td>
+</tr>
+<tr>
+<td><code>abo_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>血型 ABO（原 extension.aboCode）</td>
+</tr>
+<tr>
+<td><code>rh_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>Rh（原 extension.rhCode）</td>
+</tr>
+<tr>
+<td><code>train_dr_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>进修医师（原 extension.trainDrName）</td>
+</tr>
+<tr>
+<td><code>intn_dr_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>实习医师（原 extension.intnDrName）</td>
+</tr>
+<tr>
+<td><code>codr_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>编码员（原 extension.codrName）</td>
+</tr>
+<tr>
+<td><code>medcas_qlt_code</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>病案质量（原 extension.medcasQltCode）</td>
+</tr>
+<tr>
+<td><code>qltctrl_date</code></td>
+<td><code>DATE</code></td>
+<td>是</td>
+<td></td>
+<td>质控日期（原 extension.qltctrlDate）</td>
+</tr>
+<tr>
+<td><code>qltctrl_dr_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>质控医师（原 extension.qltctrlDrName）</td>
+</tr>
+<tr>
+<td><code>qltctrl_nurs_name</code></td>
+<td><code>VARCHAR(50)</code></td>
+<td>是</td>
+<td></td>
+<td>质控护士（原 extension.qltctrlNursName）</td>
+</tr>
+<tr>
+<td><code>acp_medins_name</code></td>
+<td><code>VARCHAR(200)</code></td>
+<td>是</td>
+<td></td>
+<td>拟接收医院（原 extension.acpMedinsName）</td>
+</tr>
+<tr>
+<td><code>acp_community_name</code></td>
+<td><code>VARCHAR(200)</code></td>
+<td>是</td>
+<td></td>
+<td>拟接收社区（原 extension.acpCommunityName）</td>
+</tr>
+<tr>
+<td><code>rinp31_flag</code></td>
+<td><code>VARCHAR(8)</code></td>
+<td>是</td>
+<td></td>
+<td>31天再住院计划（原 extension.rinp31Flag）</td>
+</tr>
+<tr>
+<td><code>rinp31_purpose</code></td>
+<td><code>VARCHAR(500)</code></td>
+<td>是</td>
+<td></td>
+<td>再住院目的（原 extension.rinp31Purpose）</td>
+</tr>
+<tr>
+<td><code>birplc_name</code></td>
+<td><code>VARCHAR(200)</code></td>
+<td>是</td>
+<td></td>
+<td>出生地中文地名连续文本（如吉林省长春市南关区；与 birplc_codes
+同步由前端写入）</td>
+</tr>
+<tr>
+<td><code>napl_name</code></td>
+<td><code>VARCHAR(200)</code></td>
+<td>是</td>
+<td></td>
+<td>籍贯中文地名连续文本（如吉林省长春市；与 napl_codes
+同步由前端写入）</td>
+</tr>
+<tr>
+<td><code>medfee_sumamt</code></td>
+<td><code>NUMERIC(16, 2)</code></td>
+<td>是</td>
+<td></td>
+<td>医疗费总额快照（4401
+medfee_sumamt）；首次空快照补种或「重新统计」覆盖</td>
+</tr>
+<tr>
+<td><code>selfpay_amt</code></td>
+<td><code>NUMERIC(16, 2)</code></td>
+<td>是</td>
+<td></td>
+<td>自付金额快照（4401
+selfpay_amt）；首次空快照补种或「重新统计」覆盖</td>
+</tr>
+<tr>
+<td><code>fee_items_json</code></td>
+<td><code>JSONB</code></td>
+<td>是</td>
+<td></td>
+<td>费用分项快照（4401 分项键→金额
+JSON）；首次空快照补种或「重新统计」覆盖</td>
+</tr>
+</tbody>
+</table>
+<h2 id="备注">备注</h2>
+<p>数据库外键：</p>
+<ul>
+<li><p><code>case_record_id</code> →
+<code>mrms_case_record.id</code></p></li>
+<li><p>字段来自当前仓库 Flyway DDL；后续 <code>ADD COLUMN</code>
+已合并。</p></li>
+<li><p>枚举列存的是枚举 code，合法取值以对应枚举类型为准。</p></li>
+<li><p>本页只链到本开源文档目录。</p></li>
+</ul>
+</body></html>

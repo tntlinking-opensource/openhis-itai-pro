@@ -1,4 +1,4 @@
-﻿<!--
+<!--
   药库退货入库单右侧主区（只读壳单台账）：由药房/科室退库 agree 自动生成，禁止改单。
 -->
 <script setup lang="ts">
@@ -23,11 +23,17 @@ import {
   ElOption,
   ElOptionGroup,
   ElSelect,
-  ElTag,
 } from 'element-plus';
 
 import { useVbenVxeGrid } from '#/adapter/vxe-table';
 import { getReturnStockInDetailApi } from '#/api/inventory/warehouse/return-stock-in';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  useInvDocLineWarehouseStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import { bindInvDocCompactColumns } from '#/composables/use-inv-doc-compact-columns';
 import SectionTitle from '#/components/layouts/section-title.vue';
 import {
@@ -66,6 +72,10 @@ interface ReturnPreviewRow {
   traceNo: string;
   reason: string;
   remake: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
   /** 打印取编码用 */
   medicinePick?: Record<string, unknown>;
 }
@@ -102,6 +112,20 @@ const headerBusNo = ref<string | undefined>(undefined);
 const originalBusNo = ref<string | undefined>(undefined);
 const sourceLocationId = ref<number | string | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+
+const {
+  sourceStoreOptions,
+  purposeStoreOptions,
+  sourceStoreColumnVisible,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: sourceLocationId,
+  purposeWarehouseId: purposeLocationId,
+});
+
 const detailStatusEnum = ref<number | undefined>(undefined);
 const headApplyTime = ref(formatDateTime(new Date()));
 
@@ -181,21 +205,37 @@ function mapDetailLineToGrid(ln: ReturnStockInDetailLineDto, rowIdx: number): Re
     productCatalog: ln.productCatalog,
   });
   applyHydratedInventoryDetailQtyToRow(row, hydrated);
+  mapDetailLineLocationStoresToRow(
+    ln as unknown as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
   return row;
 }
 
-const columns: VxeGridPropTypes.Column[] = [
-  { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
-  { field: 'productName', title: '项目名称', minWidth: 200, fixed: 'left', showOverflow: true },
-  createInventoryQtyUnitReadonlyColumn({
-    hydrateFromSplit: false,
-    unitLabelField: 'unitCodeDictText',
-  }),
-  { field: 'lotNumber', title: '批号', width: 120, showOverflow: true },
-  { field: 'traceNo', title: '追溯码', minWidth: 140, showOverflow: true },
-  { field: 'reason', title: '退货原因', minWidth: 120, showOverflow: true },
-  { field: 'remake', title: '备注', minWidth: 120, showOverflow: true },
-];
+function buildReturnStockInColumns(): VxeGridPropTypes.Column[] {
+  const locationCols = buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: purposeStoreColumnVisible,
+    mode: 'readonly-both',
+  });
+  return [
+    { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
+    { field: 'productName', title: '项目名称', minWidth: 200, fixed: 'left', showOverflow: true },
+    createInventoryQtyUnitReadonlyColumn({
+      hydrateFromSplit: false,
+      unitLabelField: 'unitCodeDictText',
+    }),
+    { field: 'lotNumber', title: '批号', width: 120, showOverflow: true },
+    { field: 'traceNo', title: '追溯码', minWidth: 140, showOverflow: true },
+    { field: 'reason', title: '退货原因', minWidth: 120, showOverflow: true },
+    ...locationCols,
+    { field: 'remake', title: '备注', minWidth: 120, showOverflow: true },
+  ];
+}
 
 const gridOptions: VxeGridProps<ReturnPreviewRow> = reactive({
   autoResize: true,
@@ -206,7 +246,7 @@ const gridOptions: VxeGridProps<ReturnPreviewRow> = reactive({
   size: 'medium',
   columnConfig: { resizable: true },
   data: [],
-  columns,
+  columns: buildReturnStockInColumns(),
   pagerConfig: { enabled: false },
 });
 
@@ -216,10 +256,16 @@ const [Grid, gridApi] = useVbenVxeGrid<ReturnPreviewRow>({
   gridClass: '!p-0',
 });
 bindInvDocCompactColumns({
-  baseColumns: columns,
+  getBaseColumns: () => buildReturnStockInColumns(),
   gridOptions,
   getGrid: () =>
     gridApi?.grid as { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void } | null | undefined,
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  const next = buildReturnStockInColumns();
+  gridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
 });
 
 /** 清空主区表头与明细 */
@@ -248,8 +294,12 @@ async function loadDetail(busNo: string) {
     headerBusNo.value = data.busNo;
     originalBusNo.value = data.originalBusNo ?? undefined;
     detailStatusEnum.value = normalizeStockOutStatusSort(data.statusEnum);
-    sourceLocationId.value = data.sourceLocationId ?? undefined;
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    sourceLocationId.value = preserveApiIdForRequest(data.sourceLocationId) ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    await Promise.all([
+      reloadStoreOptionsForWarehouse(sourceLocationId.value, 'source'),
+      reloadStoreOptionsForWarehouse(purposeLocationId.value, 'purpose'),
+    ]);
 
     // 制单时间取明细首条 occurrenceTime，缺省用当前时刻占位
     let headOt = '';
@@ -267,9 +317,12 @@ async function loadDetail(busNo: string) {
       : formatDateTime(new Date());
 
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      gridApi?.grid?.loadData(gridRows);
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    const nextCols = buildReturnStockInColumns();
+    gridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
   } catch {
     resetDetail();
   }
@@ -382,30 +435,30 @@ async function handlePrint(payload?: { preview?: boolean }) {
 
       <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden px-2 pt-2">
         <div class="return-stock-in-head-panel shrink-0">
-          <div
-            class="return-stock-in-head-panel__bar flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
-          >
-            <div>
-              <SectionTitle title="退货入库单信息" />
-              <p class="mt-1 text-xs" style="color: var(--el-text-color-secondary)">
-                {{ INV_DOC_READONLY_SHELL_HINT.returnStockIn }}
-              </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-xs text-[var(--el-text-color-secondary)]">状态</span>
-              <ElTag size="small" type="info" effect="plain">{{ headerStatusText || '—' }}</ElTag>
-              <span
-                v-if="headerBusNo"
-                class="text-xs"
-                style="color: var(--el-text-color-secondary)"
-              >
-                单号 {{ headerBusNo }}
-              </span>
+          <div class="inv-doc-head-meta">
+            <SectionTitle title="退货入库单信息" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText || '—'
+                }}</span>
+                <span
+                  v-if="headerBusNo"
+                  class="text-xs"
+                  style="color: var(--el-text-color-secondary)"
+                >
+                  单号 {{ headerBusNo }}
+                </span>
+              </div>
             </div>
           </div>
+          <p class="mt-1 text-xs" style="color: var(--el-text-color-secondary)">
+            {{ INV_DOC_READONLY_SHELL_HINT.returnStockIn }}
+          </p>
           <ElForm label-width="96px" class="compact-head-form">
             <div
-              class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+              class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
             >
               <ElFormItem label="单据号">
                 <ElInput :model-value="headerBusNo ?? ''" disabled placeholder="—" />
@@ -463,7 +516,7 @@ async function handlePrint(payload?: { preview?: boolean }) {
                   disabled
                 />
               </ElFormItem>
-              <ElFormItem label="关联退库单" class="sm:col-span-2 lg:col-span-2">
+              <ElFormItem label="关联退库单" class="inv-doc-head-link-field">
                 <ElInput :model-value="originalBusNo ?? ''" disabled placeholder="—" />
               </ElFormItem>
             </div>

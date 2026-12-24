@@ -192,6 +192,10 @@ function buildServiceDraftLine(
   const unitCode = String(item.totalAmountUnit ?? '').trim() || '次';
   const rateCode = String(item.frequency || '').trim() || undefined;
   const entrustContent = String(item.entrustContent ?? '').trim() || undefined;
+  // 嘱托类型：始终传（含空串），便于 UPDATE 清空为普通嘱托
+  const entrustTypeEnum = String(item.entrustTypeEnum ?? '').trim();
+  const anesthesiaMethodCode = String(item.anesthesiaMethodCode ?? '').trim() || undefined;
+  const anesthetistId = String(item.anesthetistId ?? '').trim() || undefined;
   // 始终传备注（含空串），UPDATE 时可清空；套餐覆盖由后端优先 childOverridesJson
   const remark = String(item.remark ?? '').trim();
   const servicePayload: NonNullable<
@@ -205,6 +209,9 @@ function buildServiceDraftLine(
     ...(rateCode ? { rateCode } : {}),
     ...(!longTerm ? { executionCount } : {}),
     ...(entrustContent ? { entrustContent } : {}),
+    entrustTypeEnum,
+    ...(anesthesiaMethodCode ? { anesthesiaMethodCode } : {}),
+    ...(anesthetistId ? { anesthetistId } : {}),
     priorityEnum: String(item.priorityEnum ?? '').trim() || '',
   };
   return {
@@ -262,6 +269,84 @@ export function syncGroupSpeedAcrossAdviceItems(items: AdviceDrugItem[]): Advice
     }
   }
   return next;
+}
+
+/** 编辑行 → DELETE 暂存行（仅已落库 requestId；长临字段与列表删除一致） */
+export function buildAdviceDraftDeleteLineFromDrugItem(
+  item: AdviceDrugItem,
+): InpatientDoctorStationAdviceDraftLineRequest | null {
+  const requestId = String(item.medicationRequestId ?? '').trim();
+  if (!requestId) {
+    return null;
+  }
+  const therapyEnum = String(item.therapyEnum ?? '').trim();
+  const productTableName =
+    String(item.productTableName ?? '').trim() ||
+    parseProductTableNameFromSelectedId(item.selectedId);
+  return {
+    lineOp: 'DELETE',
+    requestId,
+    ...(therapyEnum ? { therapyTypeCode: therapyEnum, therapyEnum } : {}),
+    ...(productTableName ? { productTableName } : {}),
+  };
+}
+
+/** 编辑卡相对初始组被移除的已保存行 → DELETE 行 */
+export function collectRemovedAdviceDraftDeleteLines(
+  initialGroup: AdviceDrugItem[],
+  currentItems: AdviceDrugItem[],
+): InpatientDoctorStationAdviceDraftLineRequest[] {
+  const survivingIds = new Set(
+    currentItems.map((item) => String(item.medicationRequestId ?? '').trim()).filter(Boolean),
+  );
+  const lines: InpatientDoctorStationAdviceDraftLineRequest[] = [];
+  for (const item of initialGroup) {
+    const line = buildAdviceDraftDeleteLineFromDrugItem(item);
+    if (!line) {
+      continue;
+    }
+    const requestId = String(line.requestId ?? '').trim();
+    if (requestId && !survivingIds.has(requestId)) {
+      lines.push(line);
+    }
+  }
+  return lines;
+}
+
+/**
+ * 草稿 UPDATE 不改药品定义：相对初始组若已换品，清空 requestId 走 CREATE；
+ * 配合 {@link collectRemovedAdviceDraftDeleteLines} 发出旧行 DELETE（同 groupId 可保留成组）。
+ */
+export function clearRequestIdForReplacedMedicationDefinitions(
+  initialGroup: AdviceDrugItem[],
+  currentItems: AdviceDrugItem[],
+): AdviceDrugItem[] {
+  const initialDefByRequestId = new Map<string, string>();
+  for (const item of initialGroup) {
+    const rid = String(item.medicationRequestId ?? '').trim();
+    if (!rid || inferAdviceLineEditorKind(item) !== 'MEDICATION') {
+      continue;
+    }
+    const defId = parseMedicationDefinitionId(item.selectedId);
+    if (defId) {
+      initialDefByRequestId.set(rid, defId);
+    }
+  }
+  if (initialDefByRequestId.size === 0) {
+    return currentItems;
+  }
+  return currentItems.map((item) => {
+    const rid = String(item.medicationRequestId ?? '').trim();
+    if (!rid || inferAdviceLineEditorKind(item) !== 'MEDICATION') {
+      return item;
+    }
+    const newDef = parseMedicationDefinitionId(item.selectedId);
+    const oldDef = initialDefByRequestId.get(rid);
+    if (newDef && oldDef && newDef !== oldDef) {
+      return { ...item, medicationRequestId: undefined };
+    }
+    return item;
+  });
 }
 
 /**

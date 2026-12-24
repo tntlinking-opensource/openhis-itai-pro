@@ -38,8 +38,14 @@ export function useLayoutContentStyle() {
 
   const debouncedCalcHeight = useDebounceFn((_entries: ResizeObserverEntry[]) => {
     visibleDomRect.value = getElementVisibleRect(contentElement.value);
-    contentHeight.value = `${visibleDomRect.value.height}px`;
-    contentWidth.value = `${visibleDomRect.value.width}px`;
+    const { height, width } = visibleDomRect.value;
+    // 切页签 / KeepAlive 隐藏瞬间可见高度常为 0；勿写入 CSS 变量，否则子页 auto-content-height 变成 0 整页空白
+    if (height > 0) {
+      contentHeight.value = `${height}px`;
+    }
+    if (width > 0) {
+      contentWidth.value = `${width}px`;
+    }
   }, 16);
 
   onMounted(() => {

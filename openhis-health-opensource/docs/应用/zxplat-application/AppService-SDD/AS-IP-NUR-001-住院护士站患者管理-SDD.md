@@ -1,7 +1,7 @@
 # 住院护士站 · 患者管理 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-001-SDD  
-> 版本：v2.31 | 日期：2026-08-19 | 作者：（待填）
+> 版本：v2.32 | 日期：2026-12-04 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -12,7 +12,7 @@
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 模块     | 住院护士站工作台 · 患者上下文（病区/病房树、在院列表、详情、信息维护）                                                                                                                                                           |
 | 实现阶段口径 | **目标态全量契约**（IF-IP-NUR-01～04）；应用层 **`NurseStationEncounterManageAppService`**（~~状态筛选/召回~~ 已废止）；HTTP **`nurseStationEncounterManage`**；前端护士站列表默认在院队列 + **入科状态下拉（在科/待入科，本地过滤，BR-IP-NUR-017）**；召回 **FIN-004 IF-IP-RCL-01** |
-| 编排权威   | `AS-IP-NUR-001-住院护士站患者管理.md`（**v1.36**）§2、§4                                                                                                                                                     |
+| 编排权威   | `AS-IP-NUR-001-住院护士站患者管理.md`（**v1.43**）§2、§4                                                                                                                                                     |
 | 方法权威   | `DM-ADM-002`、`DM-ADM-003`、`DM-ADM-001`、`DM-ADM-009`、`DM-MED-003`、`DM-WKF-004`、`DM-CLN-004` §6；`DM-ADM-002 §6.2 EncounterQueryService（InpatientEncounterContextQueryModel）` §3                                                                     |
 | 严格对齐   | IF 编号 **IF-IP-NUR-01～04**，不得增删改号                                                                                                                                                                |
 
@@ -344,7 +344,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `wardId`                    | `Long`      | N   | 选病区：该病区内全部患者                                   |
 | `houseId`                   | `Long`      | N   | 选病房；**优先于** `wardId`                           |
 | `keyword`                   | `String`    | N   | 姓名/住院号/床号                                      |
-| `nurseStationTaskFilter`    | `String`    | N   | `InpatientNurseStationConstants.TASK_FILTER_*` |
+| `nurseStationTaskFilter`    | `String`    | N   | `TASK_FILTER_*` 白名单；**不再**全员预收窄；暗示是否对本页展执（pending-execute/processed） |
+| `includePendingExecuteCount` | `Boolean`  | N   | `true` 时即使筛选为空也对本页展待执行槽（气泡/静默轮询） |
 | `nurseStationStatusFilter`  | `String`    | N   | **已废止**；非空拒绝；空=默认在院 |
 | `nurseStationExecutionDate` | `LocalDate` | N   | 待执行计数自然日；空=当天                                  |
 | `pageNo`                    | `Integer`   | Y   | 1-based                                        |
@@ -427,28 +428,21 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 序号  | 阶段   | 调用                                                              | 输入要点                                            | 说明                                                               |
 | --- | ---- | --------------------------------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------- |
 | 1   | Gate | `PageWindowGate#requirePositivePageWindow`                      | `pageNo`/`pageSize`                             | 失败 → 不继续                                                         |
-| 2   | Gate | App 校验 `nurseStationTaskFilter`                                 | 命中 `InpatientNurseStationConstants` 三者之一或空      | 非法抛 Gate 异常                                                      |
+| 2   | Gate | App 校验 `nurseStationTaskFilter`                                 | 命中 `InpatientNurseStationConstants` 三者之一或空      | 非法抛 Gate；**不再**触发全员预收窄                                                      |
 | 2b  | Gate | App 校验 `nurseStationStatusFilter`                               | `STATUS_FILTER_*` 白名单或空                         | 非法抛 Gate 异常                                                      |
 | 3   | Pre  | `CurrentManagedWardLocationIdsResolver#listManagedActiveWardsOrEmpty` → App `extractWardLocationIds` | 当前用户 | 与 IF-01 树同一数据源写入 `managedWardIds` |
-| 4   | Pre  | `NurseStationEncounterManageMapper#toInpatientEncounterPageQuery` | `wardId`/`houseId`/`keyword`/分页 | 设 `nurseStationQueue=true`；**强制** `nurseStationStatusFilter=null`（状态筛选已废止） |
-| 5   | Pre  | **若** `nurseStationTaskFilter` 非空：`                             | 地理条件同步骤 4，`pageSize` 放大或专用内部查询取全量 `encounterId` | **BR-IP-NUR-007** 预收窄                                            |
-| 6   | Pre  | `MedicationRequestQueryService#listByEncounterIdsAndStatusEnum` | 候选 ids，`ACTIVE`                                 | 待校对输入                                                            |
-| 7   | Pre  | `ServiceRequestQueryService#listByEncounterIdsAndStatusEnum`    | 候选 ids，`ACTIVE`                                 | 同上                                                               |
-| 8   | Pre  | `MedicationRequestQueryService#listByEncounterIdsAndStatusEnum` | 候选 ids，`VERIFIED`                               | 待执行输入                                                            |
-| 9   | Pre  | `ServiceRequestQueryService#listByEncounterIdsAndStatusEnum`    | 候选 ids，`VERIFIED`                               | 同上                                                               |
-| 10  | Pre  | `ProcedureQueryService#listByEncounterIds`                      | 候选 ids                                          | 净执行统计                                                            |
-| 11  | Pre  | App `filterEncounterIdsByTaskFilter`                            | 步骤 6～10 计数                                      | 写入 `encounterIdsIn`；**若** filter 为空则跳过 5～11                      |
-| 12  | Pre  | **`EncounterContextReader#pageInpatientNurseStationQueue`** | 步骤 4 Query | **Q-IPI-005**；仅读 |
-| 13  | Pre  | `AccountQueryService#mapRegistrationAccountsByEncounterIds`     | **当前页** encounterId 集合                          | **BR-IP-NUR-006**；禁止 N+1                                         |
-| 14  | Pre  | `ChargeItemQueryService#mapPendingSettlementTotalPriceByEncounterIds` | **当前页** encounterId 集合                    | 待结算合计 |
-| 14b | Pre  | `ChargeItemQueryService#mapSettledTotalPriceByEncounterIds` | **当前页** encounterId 集合                 | 已结清文案 |
-| 14c | Pre  | `PaymentReconciliationQueryService#filterReversedPendingResettleEncounterIds` | **当前页** encounterId 集合              | 反结后展示模式 |
-| 14d | Pre  | `InpatientPatientQueueNursingLevelEnrichAssembler#enrichByEncounterIds` | **当前页** encounterId 集合；`referenceDate=当日` | **BR-IP-NUR-015**；禁止 N+1 |
-| 15  | Pre  | App `buildTaskCountsForEncounters`                              | 当前页 ids                                         | 步骤 6～10 口径；**仅计** `doctor-prescription`（**BR-IP-NUR-004/005**）；执另排除转科/出院/护理 |
-| 16  | Pre  | `InpatientInfoQueueDisplayAssembler#buildOverlay`               | 当前页QueryService行                                         | 缺列回填                                                             |
-| 17  | Asm  | `InpatientAccountBalanceDisplayAssembler#assemble` | 账户 + 步骤 14/14b + 14c 反结标记                      | → `accountBalance` / 文案 / `lowBalanceWarning`                          |
-| 18  | Asm  | `NurseStationEncounterManageMapper#toPatientQueueItemDto` + App `applyNursingLevelDisplay`             | … | 装配 `diagnosisList`/`diagnosisSummary`；**无** `recallEnabled`；床名可含「原…（未占床）」 |
-| 19  | Asm  | `NurseStationEncounterManageMapper#toPagePatientQueueResponse`        | 步骤 12～18                                        | 纯装配                                                              |
+| 4   | Pre  | `NurseStationEncounterManageMapper#toInpatientEncounterPageQuery` | `wardId`/`houseId`/`keyword`/分页；`encounterIdsIn=null` | 设 `nurseStationQueue=true`；**强制** `nurseStationStatusFilter=null`；**与「全部」同路径** |
+| 5   | Pre  | **`EncounterContextReader#pageInpatientNurseStationQueue`** | 步骤 4 Query | **Q-IPI-005**；仅读；**禁止**任务筛选全员候选扫描 |
+| 6   | Pre  | App `buildTaskCountsForEncounters`                              | **仅当前页** ids；`includePendingExecute` 由筛选/开关决定 | **BR-IP-NUR-004/005**；默认不算执槽；pending-execute/processed 或 `includePendingExecuteCount` 才对本页展槽 |
+| 7   | Pre  | `AccountQueryService#mapRegistrationAccountsByEncounterIds`     | **当前页** encounterId 集合                          | **BR-IP-NUR-006**；禁止 N+1                                         |
+| 8   | Pre  | `ChargeItemQueryService#mapPendingSettlementTotalPriceByEncounterIds` | **当前页** encounterId 集合                    | 待结算合计 |
+| 8b  | Pre  | `ChargeItemQueryService#mapSettledTotalPriceByEncounterIds` | **当前页** encounterId 集合                 | 已结清文案 |
+| 8c  | Pre  | `PaymentReconciliationQueryService#filterReversedPendingResettleEncounterIds` | **当前页** encounterId 集合              | 反结后展示模式 |
+| 8d  | Pre  | `InpatientPatientQueueNursingLevelEnrichAssembler#enrichByEncounterIds` | **当前页** encounterId 集合；`referenceDate=当日` | **BR-IP-NUR-015**；禁止 N+1 |
+| 9   | Pre  | `InpatientInfoQueueDisplayAssembler#buildOverlay`               | 当前页 QueryService 行                                         | 缺列回填                                                             |
+| 10  | Asm  | `InpatientAccountBalanceDisplayAssembler#assemble` | 账户 + 步骤 8/8b + 8c 反结标记                      | → `accountBalance` / 文案 / `lowBalanceWarning`                          |
+| 11  | Asm  | `NurseStationEncounterManageMapper#toPatientQueueItemDto` + App `applyNursingLevelDisplay`             | … | 装配 `diagnosisList`/`diagnosisSummary`；**无** `recallEnabled`；床名可含「原…（未占床）」 |
+| 12  | Asm  | `NurseStationEncounterManageMapper#toPagePatientQueueResponse`        | 步骤 5～11                                        | 纯装配；**BR-IP-NUR-007** 收窄由侧栏拉齐后本地过滤                                                              |
 
 
 ### 3.4 IF-IP-NUR-03 `getPatientDetail`（患者详情查询）
@@ -727,6 +721,7 @@ IF-IP-NUR-01～03：**无 Cmd**。
 
 | 版本   | 日期         | 说明                                                                                                                                                                |
 | ---- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| v2.32 | 2026-12-04 | **IF-IP-NUR-02**：废除任务筛选全员预扫；与「全部」同本页计校/执；**BR-IP-NUR-007** 侧栏本地过滤；对齐 **AS v1.43** |
 | v2.31 | 2026-08-19 | **pendingExecuteCount** 叠加 **BR-IP-EXE-038** 按天抑制；对齐 **AS v1.36** / **AS-IP-NUR-004 v2.51** |
 | v2.30 | 2026-08-17 | **入科状态下拉**：前端 **在科/待入科**（**BR-IP-NUR-017**）；对齐 **AS v1.32**；不改 IF-IP-NUR-02 请求参数 |
 | v2.29 | 2026-08-07 | **pendingExecuteCount**：长期药品与 **BR-IP-EXE-035** 一盒一点同源（`StandingOrderPackageBatchPlanTimeResolver`）；对齐 **AS v1.29** |

@@ -5,6 +5,7 @@
 package com.zxplat.application.inventory.warehouse.stockout.mapper;
 
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
+import com.zxplat.application.inventory.shared.support.LinkableSupplyHeadLocationStoreSupport;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.inventory.warehouse.inboundreceipt.dto.WarehouseDocumentDetailRowDto;
 import com.zxplat.application.inventory.warehouse.stockout.dto.ProductDefinitionItemDto;
@@ -352,6 +353,8 @@ public class InventoryWarehouseStockOutMapperImpl implements InventoryWarehouseS
         res.setStatusEnum(head.getStatusEnum());
         res.setSourceLocationId(head.getSourceLocationId());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setSourceLocationStoreId(head.getSourceLocationStoreId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setSourceTypeEnum(head.getSourceTypeEnum());
         res.setPurposeTypeEnum(head.getPurposeTypeEnum());
         res.setCategoryEnum(head.getCategoryEnum());
@@ -399,6 +402,8 @@ public class InventoryWarehouseStockOutMapperImpl implements InventoryWarehouseS
         dto.setPrice(line.getPrice());
         dto.setTotalPrice(line.getTotalPrice());
         dto.setOccurrenceTime(line.getOccurrenceTime());
+        dto.setSourceLocationStoreId(line.getSourceLocationStoreId());
+        dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
         dto.setProductName(null);
         dto.setSpecification(null);
         dto.setManufacturer(null);
@@ -454,8 +459,11 @@ public class InventoryWarehouseStockOutMapperImpl implements InventoryWarehouseS
                 item.setCategoryEnum(categoryCode);
                 item.setSourceTypeEnum(sourceTypeCode);
                 item.setSourceLocationId(request.getSourceLocationId());
+                // 货位行级：不再从单头刷写
+                item.setSourceLocationStoreId(line.getSourceLocationStoreId());
                 item.setPurposeTypeEnum(purposeTypeCode);
                 item.setPurposeLocationId(request.getPurposeLocationId());
+                item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
                 item.setOccurrenceTime(line.getOccurrenceTime());
                 item.setReason(null);
                 item.setRemake(line.getRemake());
@@ -494,7 +502,9 @@ public class InventoryWarehouseStockOutMapperImpl implements InventoryWarehouseS
         // —— 修订与新建共用装配器：避免两套字段拷贝分叉，降低与 SDD 不一致风险。——
         CreateStockOutRequest synthetic = new CreateStockOutRequest();
         synthetic.setSourceLocationId(request.getSourceLocationId());
+        synthetic.setSourceLocationStoreId(request.getSourceLocationStoreId());
         synthetic.setPurposeLocationId(request.getPurposeLocationId());
+        synthetic.setPurposeLocationStoreId(request.getPurposeLocationStoreId());
         synthetic.setCategoryEnum(request.getCategoryEnum());
         synthetic.setOriginalBusNo(request.getOriginalBusNo());
         synthetic.setPractitionerId(request.getPractitionerId());
@@ -729,8 +739,11 @@ public class InventoryWarehouseStockOutMapperImpl implements InventoryWarehouseS
                 item.setCategoryEnum(line.getCategoryEnum());
                 item.setSourceTypeEnum(line.getSourceTypeEnum());
                 item.setSourceLocationId(line.getSourceLocationId());
+                // 壳单货位：沿用出库行源/目的货位，便于对侧台账回显
+                item.setSourceLocationStoreId(line.getSourceLocationStoreId());
                 item.setPurposeTypeEnum(line.getPurposeTypeEnum());
                 item.setPurposeLocationId(line.getPurposeLocationId());
+                item.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
                 item.setSupplierId(line.getSupplierId());
                 item.setLotNumber(line.getLotNumber());
                 item.setTraceNo(line.getTraceNo());
@@ -1039,6 +1052,9 @@ public class InventoryWarehouseStockOutMapperImpl implements InventoryWarehouseS
         res.setRequisitionBusNo(busNo);
         res.setSourceLocationId(head.getSourceLocationId());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        // 头级货位：与 getStockOutDetail 同序，供前端行无值时回落
+        res.setSourceLocationStoreId(head.getSourceLocationStoreId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setCategoryEnum(head.getCategoryEnum());
         res.setPractitionerId(head.getPractitionerId());
         Map<Long, ProductDefinitionCatalogEditorHintsDto> safeHints = productHints;
@@ -1076,6 +1092,7 @@ public class InventoryWarehouseStockOutMapperImpl implements InventoryWarehouseS
     public ProductDefinitionItemDto toProductDefinitionItemDtoFromInventory(InventoryItemModel inv, ProductDefinitionDisplayDto pr) {
         ProductDefinitionItemDto dto = new ProductDefinitionItemDto();
         dto.setInventoryItemId(inv.getId());
+        dto.setSourceLocationStoreId(inv.getLocationStoreId());
         dto.setProductTableName(inv.getItemTable());
         dto.setProductDefinitionId(inv.getItemId());
         dto.setAvailableQuantity(inv.getQuantity());
@@ -1087,6 +1104,7 @@ public class InventoryWarehouseStockOutMapperImpl implements InventoryWarehouseS
             dto.setProductName(pr.getProductName());
             dto.setSpecification(pr.getTotalVolume());
             dto.setManufacturer(pr.getManufacturer());
+            dto.setApprovalNumber(pr.getApprovalNumber());
         } else {
             dto.setProductName(null);
             dto.setSpecification(null);

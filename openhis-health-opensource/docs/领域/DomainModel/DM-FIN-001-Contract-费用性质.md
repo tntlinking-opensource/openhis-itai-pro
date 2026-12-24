@@ -2,7 +2,7 @@
 
 > **限界上下文**：费用域 · 费用性质管理  
 > **聚合类型**：实体聚合（定义类主数据）  
-> **版本**：v1.0.2
+> **版本**：v1.0.3
 
 ---
 
@@ -290,16 +290,16 @@ Contract 聚合根的属性定义，对应 `fin_contract` 表。
 
 #### 6.2.2 查询费用性质列表（`listContracts`）
 
-- **业务意义**：返回当前租户下全量费用性质列表，支撑管理端维护与挂号下拉。
+- **业务意义**：挂号/住院登记等按机构取费用性质下拉。
 - **边界说明**：只读查询，不写库，不做跨域编排。
 - **查询范围（读库，无写入）**：`fin_contract` 租户范围内列表。
-- **过滤口径**：按租户隔离；默认排除已逻辑删除（与 `BaseAuditedEntity` 对 `isDeleted` 的约定一致）；可按 `display_order` 等字段排序（见 §3.1）。
-- **组装规则**：列表行映射为统一列表 DTO；可走 `@Cacheable(value="contractList")`，缓存键须包含租户标识。
-- **返回约束**：只读集合；若实现为全量列表则与性能治理策略（分页/投影）以当期代码为准。
+- **过滤口径**：按租户隔离；默认排除已逻辑删除。**`orgId` 为空**：仅 `org_id IS NULL`（院级）。**`orgId` 有值**：`org_id IS NULL`（院级）**或** `org_id = orgId`（本科室），避免院级「自费/国家医保」因科室过滤被漏掉（通辽博德等）。按 `display_order` 升序。
+- **组装规则**：列表行映射为统一列表 DTO。
+- **返回约束**：只读分页集合。
 
 #### 6.2.3 按机构全量列表（`listAllContractsByOrgId`）
 
-- **业务意义**：挂号/结算下拉等按 `orgId` 过滤的全量费用性质列表。
+- **业务意义**：挂号/结算下拉等按 `orgId` 过滤的全量费用性质列表；过滤口径与 **§6.2.2** 相同（有 `orgId` 时含院级 `org_id IS NULL`）。
 - **出参**：`List<ContractListItemQueryModel>`。
 
 #### 6.2.4 全租户费用性质列表（`listAllContracts`）
@@ -412,6 +412,7 @@ Contract 聚合根的属性定义，对应 `fin_contract` 表。
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.0.3 | 2026-12-11 | §6.2.2～3：`listContracts`/`listAllContractsByOrgId` 有 `orgId` 时含院级（`org_id IS NULL`）合同；代码先行回写（通辽入院登记费用性质下拉） |
 | v1.0.2 | 2026-07-11 | §3.1 CHS 扩展：`bus_no` 配置键约定；§6.2.6～7 `findOptionalContractEntityBy*`（**zxplat-module-chs-jilin** bridge） |
 | v1.0.1 | 2026-05-28 | **M1**：§6.2.3～5 `listAllContractsByOrgId`/`listAllContracts`/`mapContractNameByBusNoIn` |
 

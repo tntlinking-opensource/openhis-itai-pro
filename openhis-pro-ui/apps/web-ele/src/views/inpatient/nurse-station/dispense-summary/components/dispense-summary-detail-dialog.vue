@@ -14,6 +14,7 @@ import {
 } from '../services/map-nurse-station-dispense-summary';
 
 import { formatMoneyDisplay } from '#/utils/format/money-scale';
+import { NURSE_STATION_ORDER_LIST_DEEP_BORDER } from '#/views/inpatient/nurse-station/nurse-station-order-list-border.config';
 
 defineOptions({
   name: 'DispenseSummaryDetailDialog',
@@ -112,6 +113,7 @@ function handleClose() {
           <ElTable
             :data="props.lines"
             class="order-table order-table--horizontal-only w-full"
+            :class="{ 'order-table--soft-border': !NURSE_STATION_ORDER_LIST_DEEP_BORDER }"
             stripe
             max-height="360"
             empty-text="暂无药品明细"

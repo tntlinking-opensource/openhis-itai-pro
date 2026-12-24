@@ -459,6 +459,100 @@ public class AccountQueryService {
     }
 
     /**
+     * 按险种码列出就诊主键（任一有效账户 {@code insutype} 命中即可）。
+     *
+     * <p>结算记录等报表筛「职工/居民」用：与展示优先医保户同口径优先命中有效账户。</p>
+     *
+     * @param insutypes 平台险种码（如 310/390）；空则空列表
+     * @return 去重就诊主键；无命中时空列表
+     */
+    public List<Long> listEncounterIdsByInsutypes(Collection<String> insutypes) {
+        // Gate：无险种码 → 无法按职工/居民收窄
+        if (insutypes == null || insutypes.isEmpty()) {
+            return Collections.emptyList();
+        }
+        LinkedHashSet<String> uniqueCodes = new LinkedHashSet<>();
+        for (String code : insutypes) {
+            // 空码丢弃
+            if (code == null) {
+                continue;
+            }
+            String normalized = code.trim();
+            if (!normalized.isEmpty()) {
+                uniqueCodes.add(normalized);
+            }
+        }
+        // 去空白后仍空：筛选无命中
+        if (uniqueCodes.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Account> candidates = this.repository.findByInsutypeIn(uniqueCodes);
+        // 主数据无账户：空结果
+        if (candidates == null || candidates.isEmpty()) {
+            return Collections.emptyList();
+        }
+        LinkedHashSet<Long> encounterIds = new LinkedHashSet<>();
+        for (Account row : candidates) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            // 停用/非 ACTIVE 账户不参与筛选
+            if (!this.isEffectiveActiveAccount(row)) {
+                continue;
+            }
+            encounterIds.add(row.getEncounterId());
+        }
+        return new ArrayList<>(encounterIds);
+    }
+
+    /**
+     * 批量解析就诊优先账户险种码：医保户有 {@code insutype} 优先，否则登记个人现金户。
+     *
+     * @param encounterIds 就诊主键
+     * @return 就诊主键 → insutype；无码不含键
+     */
+    public Map<Long, String> mapPreferredInsutypeByEncounterIds(Collection<Long> encounterIds) {
+        Map<Long, Account> insuranceByEncounterId =
+            this.mapMedicalInsuranceAccountsByEncounterIds(encounterIds);
+        Map<Long, Account> registrationByEncounterId =
+            this.mapRegistrationAccountsByEncounterIds(encounterIds);
+        LinkedHashSet<Long> unique = new LinkedHashSet<>();
+        if (encounterIds != null) {
+            for (Long id : encounterIds) {
+                if (id != null) {
+                    unique.add(id);
+                }
+            }
+        }
+        // 空就诊集：无险种可回显
+        if (unique.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, String> out = new HashMap<>(unique.size() * 2);
+        for (Long encounterId : unique) {
+            Account insuranceAccount = insuranceByEncounterId.get(encounterId);
+            // 医保户有险种优先（职工/居民展示）
+            if (insuranceAccount != null) {
+                String insuranceInsutype = trimContractNo(insuranceAccount.getInsutype());
+                if (insuranceInsutype != null) {
+                    out.put(encounterId, insuranceInsutype);
+                    continue;
+                }
+            }
+            Account registrationAccount = registrationByEncounterId.get(encounterId);
+            // 无登记现金户：该就诊人员类别列空
+            if (registrationAccount == null) {
+                continue;
+            }
+            String registrationInsutype = trimContractNo(registrationAccount.getInsutype());
+            if (registrationInsutype != null) {
+                out.put(encounterId, registrationInsutype);
+            }
+        }
+        return out;
+    }
+
+    /**
      * 判断账户主状态是否为有效（仅接受 {@link PublicationStatus#ACTIVE} 的 code）。
      *
      * @param row 账户行

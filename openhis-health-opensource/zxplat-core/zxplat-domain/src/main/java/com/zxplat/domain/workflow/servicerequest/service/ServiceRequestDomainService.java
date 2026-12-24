@@ -4,7 +4,9 @@
  */
 package com.zxplat.domain.workflow.servicerequest.service;
 
+import com.zxplat.domain.administration.encounter.queries.model.EncounterDetailQueryModel;
 import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
+import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.share.constants.AggregateTypeConstants;
 import com.zxplat.domain.share.constants.InpatientAutoRollConstants;
 import com.zxplat.domain.share.constants.ChargeItemDmConstants;
@@ -14,6 +16,8 @@ import com.zxplat.domain.share.enums.TherapyType;
 import com.zxplat.domain.share.constants.BusinessSequenceConstants;
 import com.zxplat.domain.share.constants.FieldNameConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
+import com.zxplat.domain.share.constants.DoctorStationAdviceConstants;
+import com.zxplat.domain.share.constants.EntrustTypeConstants;
 import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.events.workflow.servicerequest.AutoRollServiceRequestCreatedEvent;
@@ -59,6 +63,7 @@ import com.zxplat.domain.workflow.servicerequest.command.SignServiceRequestComma
 import com.zxplat.domain.workflow.servicerequest.command.CancelStopServiceRequestCommand;
 import com.zxplat.domain.workflow.servicerequest.command.CancelVerifyStopServiceRequestCommand;
 import com.zxplat.domain.workflow.servicerequest.command.ChangeServiceRequestBusinessTimeCommand;
+import com.zxplat.domain.workflow.servicerequest.command.CorrectSettledEntrustAdviceCommand;
 import com.zxplat.domain.workflow.servicerequest.command.StopServiceRequestCommand;
 import com.zxplat.domain.workflow.servicerequest.command.SoftDeleteDischargeServiceRequestForReverseSettleCommand;
 import com.zxplat.domain.workflow.servicerequest.command.SoftDeleteStoppedServiceRequestAfterDecoctionRefundCommand;
@@ -79,8 +84,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -94,7 +101,8 @@ import java.util.Optional;
  *
  * <p>职责：草稿维护、签发/校对/停嘱/取消、住院转科与出院申请、护理医嘱、执行回写及挂号/护士划价来源建单。</p>
  * <p>不变量：状态迁移门禁、子表明细与头记录一致；持久化先于服务申请领域事件（B.14）。</p>
- * <p>仅注入本聚合 {@link ServiceRequestRepository} 与 {@link ServiceRequestDetailRepository}。</p>
+ * <p>写侧仓储为本聚合 {@link ServiceRequestRepository} / {@link ServiceRequestDetailRepository}；
+ * 另注入 Encounter / Organization QS：诊断绑定门禁与执行科室禁医院根回落。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -107,6 +115,8 @@ public class ServiceRequestDomainService {
     private final BusinessSequenceService businessSequenceService;
     /** 加载候选：经 Encounter QS 断言绑定 ids（B.6.4）。 */
     private final EncounterQueryService encounterQueryService;
+    /** 执行科室：医院根/非科室回落开立科（禁止院名落库）。 */
+    private final OrganizationQueryService organizationQueryService;
 
     /**
      * 创建服务申请草稿：分配 busNo，可选持久化明细行，发布草稿创建事件。
@@ -146,6 +156,8 @@ public class ServiceRequestDomainService {
         if (item.getEntrustContent() != null) {
             request.setEntrustContent(item.getEntrustContent());
         }
+        // 组装：嘱托细分类型（仅类目 52；非嘱托强制清空）
+        this.applyEntrustTypeOnCreate(request, item.getEntrustTypeEnum());
         // Pre：诊疗草稿须落库生成来源；医生站未传时回落医生开立。
         String generateSourceCode = item.getGenerateSourceEnum();
         if (generateSourceCode == null) {
@@ -162,8 +174,10 @@ public class ServiceRequestDomainService {
                 item.getEncounterId(), item.getEncounterDiagnosisIds());
             request.setEncounterDiagnosisIds(item.getEncounterDiagnosisIds());
         }
-        if (item.getOrgId() != null) {
-            request.setOrgId(item.getOrgId());
+        // Pre：执行科禁医院根；空/院名回落就诊开立科室（所有写路径统一口径）
+        Long resolvedPerformOrgId = this.resolveWritablePerformOrgId(item.getOrgId(), item.getEncounterId());
+        if (resolvedPerformOrgId != null) {
+            request.setOrgId(resolvedPerformOrgId);
         }
         if (item.getLocationId() != null) {
             request.setLocationId(item.getLocationId());
@@ -201,6 +215,57 @@ public class ServiceRequestDomainService {
         domainEventPublisher.publish(new ServiceRequestDraftCreatedEvent(
             saved.getId(), saved.getEncounterId(), saved.getPatientId()));
         return saved.getId();
+    }
+
+    /**
+     * 表单级回写手术申请的嵌套麻醉单号（DRAFT/ACTIVE/VERIFIED 等均可；仅改 {@code nested_anesthesia_prescription_no}）。
+     *
+     * <p>麻醉与手术关联不写 basedOn，靠本字段；手术已签发后仍须能挂麻醉，故不走 {@link #modifyServiceRequestDraft}。</p>
+     *
+     * @param serviceRequestId               手术类 ServiceRequest 主键
+     * @param nestedAnesthesiaPrescriptionNo 麻醉 AA 单号；空或 null 表示清空关联
+     * @param operatorId                     操作人；非空时写 {@code updated_by/updated_at}
+     * @throws BusinessException 申请不存在、非手术类目、或已取消
+     */
+    public void stampNestedAnesthesiaPrescriptionNo(
+        Long serviceRequestId,
+        String nestedAnesthesiaPrescriptionNo,
+        Long operatorId) {
+        // 前置校验：主键必填，否则无法定位手术行
+        if (serviceRequestId == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                "回写嵌套麻醉单号时 serviceRequestId 不能为空");
+        }
+        // 加载/组装：取手术申请聚合
+        ServiceRequest request = this.requireServiceRequest(serviceRequestId);
+        // 前置校验：术式（24）或手术嘱托（52+SURGERY）可承载嵌套麻醉号
+        if (!this.isSurgeryNestableCategory(request)) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                "仅手术申请或手术嘱托可写入嵌套麻醉单号");
+        }
+        // 前置校验：已取消不可再改关联，避免死单被护士站/病案误读
+        if (RequestStatus.CANCELLED.getCode().equals(request.getStatusEnum())) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                "已取消的手术申请不可写入嵌套麻醉单号");
+        }
+        // 加载/组装：空串与 null 均清空关联；非空 trim 后落库（先开手术后开麻醉的正常路径）
+        String stamped;
+        if (StringUtils.isEmpty(nestedAnesthesiaPrescriptionNo)) {
+            stamped = null;
+        } else {
+            stamped = nestedAnesthesiaPrescriptionNo.trim();
+        }
+        request.setNestedAnesthesiaPrescriptionNo(stamped);
+        // 加载/组装：有操作人时回写审计列
+        if (operatorId != null) {
+            request.setUpdatedBy(operatorId);
+            request.setUpdatedAt(LocalDateTime.now());
+        }
+        // 持久化：仅本字段变更；不发草稿编辑事件（非 modifyDraft 路径）
+        serviceRequestRepository.save(request);
     }
 
     /**
@@ -311,12 +376,16 @@ public class ServiceRequestDomainService {
             }
             request.setLocationId(item.getLocationId());
         }
-        // 命令显式传入该字段时才覆盖写，null 表示本条不变更
-        if (item.getOrgId() != null) {
-            if (!item.getOrgId().equals(request.getOrgId())) {
-                changedFields.add(FieldNameConstants.ORG_ID);
-            }
-            request.setOrgId(item.getOrgId());
+        // 执行科：显式传入按禁医院根回落；未传时对库内院名自愈为开立科
+        Long orgCandidateForResolve = item.getOrgId();
+        if (orgCandidateForResolve == null) {
+            orgCandidateForResolve = request.getOrgId();
+        }
+        Long resolvedPerformOrgId = this.resolveWritablePerformOrgId(
+            orgCandidateForResolve, request.getEncounterId());
+        if (!Objects.equals(resolvedPerformOrgId, request.getOrgId())) {
+            changedFields.add(FieldNameConstants.ORG_ID);
+            request.setOrgId(resolvedPerformOrgId);
         }
         // 命令显式传入该字段时才覆盖写，null 表示本条不变更
         if (item.getRemark() != null) {
@@ -336,6 +405,21 @@ public class ServiceRequestDomainService {
                 changedFields.add(FieldNameConstants.ENTRUST_CONTENT);
             }
             request.setEntrustContent(item.getEntrustContent());
+        }
+        // 嘱托细分类型：非 null 覆盖（空串清空）；非嘱托行强制清空
+        if (item.getEntrustTypeEnum() != null) {
+            String normalizedType = this.normalizeEntrustTypeForCategory(
+                request.getCategoryEnum(), item.getEntrustTypeEnum());
+            if (!Objects.equals(normalizedType, request.getEntrustTypeEnum())) {
+                changedFields.add(FieldNameConstants.ENTRUST_TYPE_ENUM);
+            }
+            request.setEntrustTypeEnum(normalizedType);
+            // 嘱托行切出手术类型：清麻醉横表，避免筛选身份与麻醉字段漂移
+            if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(request.getCategoryEnum())
+                && !EntrustTypeConstants.SURGERY.equals(normalizedType)) {
+                request.setAnesthesiaMethodCode(null);
+                request.setAnesthetistId(null);
+            }
         }
         // 命令显式传入该字段时才覆盖写，null 表示本条不变更
         if (item.getOccurrenceStartTime() != null) {
@@ -719,6 +803,200 @@ public class ServiceRequestDomainService {
     }
 
     /**
+     * 结算后嘱托改错：废旧开新（IF-IP-DOR-29 / BR-SRQ-016e）。
+     *
+     * <p>新建嘱托终态行（校对/可选停嘱校对时间轴对齐新开立/停嘱）；旧嘱写
+     * {@code correction_of_id}=新嘱 id（不软删）。执行记录由应用层软删旧单并挂新执行。</p>
+     *
+     * @param command 改错命令（旧 id、operatorId、正文、开立时间、可选停嘱时间）
+     * @return 新嘱主键
+     * @throws BusinessException 非嘱托、非开立人、已改过错或入参非法时
+     */
+    public Long correctSettledEntrustAdvice(CorrectSettledEntrustAdviceCommand command) {
+        // 前置校验：命令与旧嘱主键必填
+        if (command == null || command.getId() == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "嘱托改错时 id 不能为空");
+        }
+        String content = StringUtils.trimToNull(command.getEntrustContent());
+        // Gate：正文真源非空
+        if (content == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "嘱托内容不能为空");
+        }
+        // Gate：开立时间必填（打印/校对主轴）
+        if (command.getNewOpenedTime() == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "改错开立时间不能为空");
+        }
+        // 加载：旧嘱并断言可作改错源
+        ServiceRequest source = this.requireServiceRequest(command.getId());
+        source.assertSettledEntrustCorrectionSource(command.getOperatorId());
+        // Gate：本条若已被别人的 correction_of_id 指向=改错产物，禁止 A→B→C
+        if (serviceRequestRepository.existsByCorrectionOfIdAndIsDeletedFalse(source.getId())) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_312,
+                DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_IS_SUCCESSOR);
+        }
+        LocalDateTime newOpened = command.getNewOpenedTime();
+        LocalDateTime newStop = command.getNewStopTime();
+        // Gate：传停嘱时间时须长期且源嘱已停嘱（临时无停嘱轴）
+        if (newStop != null) {
+            if (!TherapyType.LONG_TERM.getCode().equals(source.getTherapyEnum())) {
+                throw new BusinessException(
+                    DoctorStationAdviceConstants.EX_IP_ORD_312,
+                    DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_STOP_NOT_ALLOWED);
+            }
+            boolean sourceStopped = RequestStatus.STOPPED.getCode().equals(source.getStatusEnum())
+                || source.getStopTime() != null;
+            if (!sourceStopped) {
+                throw new BusinessException(
+                    DoctorStationAdviceConstants.EX_IP_ORD_312,
+                    DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_STOP_NOT_ALLOWED);
+            }
+        }
+        // 组装：克隆可对齐字段；正文/时间/频次用改错入参；类型仍拷旧嘱；术前嘱托 based_on 原样拷贝
+        ServiceRequest successor = this.buildSettledEntrustCorrectionSuccessor(
+            source,
+            content,
+            newOpened,
+            newStop,
+            command.getOperatorId(),
+            command.getRateCode());
+        ServiceRequest savedSuccessor = serviceRequestRepository.save(successor);
+        // 明细：未软删子行拷到新嘱，保持申请单结构
+        this.copyUndeletedServiceRequestDetails(source.getId(), savedSuccessor.getId());
+        // 旧嘱：写 correction_of_id=新嘱（不软删；读侧 IS NULL 过滤）
+        source.markCorrectedBySuccessor(savedSuccessor.getId());
+        serviceRequestRepository.save(source);
+        return savedSuccessor.getId();
+    }
+
+    /**
+     * 组装结算后嘱托改错新嘱：已校对终态，可选已停嘱+停嘱校对；人沿用旧嘱。
+     *
+     * @param source     旧嘱
+     * @param content    改错正文
+     * @param newOpened  新开立/校对时间
+     * @param newStop    新停嘱时间；null 表示新嘱不停嘱
+     * @param operatorId 操作人（审计；开立人仍用源 requester）
+     * @param rateCode   改错频次；空则沿用旧嘱
+     * @return 未持久化新实体
+     */
+    private ServiceRequest buildSettledEntrustCorrectionSuccessor(
+        ServiceRequest source,
+        String content,
+        LocalDateTime newOpened,
+        LocalDateTime newStop,
+        Long operatorId,
+        String rateCode
+    ) {
+        ServiceRequest successor = new ServiceRequest();
+        successor.setIsDeleted(Boolean.FALSE);
+        successor.setEncounterId(source.getEncounterId());
+        successor.setPatientId(source.getPatientId());
+        successor.setActivityId(source.getActivityId());
+        successor.setQuantity(source.getQuantity());
+        successor.setUnitCode(source.getUnitCode());
+        successor.setExecutionCount(source.getExecutionCount());
+        successor.setCategoryEnum(source.getCategoryEnum());
+        successor.setTherapyEnum(source.getTherapyEnum());
+        successor.setPriorityEnum(source.getPriorityEnum());
+        // 频次可改；空入参沿用旧嘱；嘱托类型始终拷旧（禁止改错改类型）
+        String resolvedRate = StringUtils.trimToNull(rateCode);
+        if (resolvedRate == null) {
+            resolvedRate = source.getRateCode();
+        }
+        successor.setRateCode(resolvedRate);
+        successor.setIntentEnum(source.getIntentEnum());
+        successor.setGenerateSourceEnum(source.getGenerateSourceEnum());
+        successor.setSortNumber(source.getSortNumber());
+        successor.setRemark(source.getRemark());
+        successor.setEntrustContent(content);
+        successor.setEntrustTypeEnum(source.getEntrustTypeEnum());
+        successor.setOrgId(source.getOrgId());
+        successor.setLocationId(source.getLocationId());
+        successor.setContractId(source.getContractId());
+        successor.setEncounterDiagnosisIds(source.getEncounterDiagnosisIds());
+        successor.setPerformFlag(source.getPerformFlag());
+        // 开立人/签发人痕迹：开立人沿用旧嘱；签发时刻对齐新开立（结算后改错不改开立人）
+        successor.setRequesterId(source.getRequesterId());
+        successor.setReqOpenedTime(newOpened);
+        successor.setReqAuthoredTime(newOpened);
+        // 术前嘱托等：based_on 原样拷贝（改错链不占 based_on）
+        successor.setBasedOnTable(source.getBasedOnTable());
+        successor.setBasedOnId(source.getBasedOnId());
+        successor.setParentId(source.getParentId());
+        successor.setPrescriptionNo(source.getPrescriptionNo());
+        successor.setMainProcedureFlag(source.getMainProcedureFlag());
+        successor.setProcedureLevelCode(source.getProcedureLevelCode());
+        successor.setIncisionTypeCode(source.getIncisionTypeCode());
+        successor.setAnesthesiaMethodCode(source.getAnesthesiaMethodCode());
+        successor.setProcedureTime(source.getProcedureTime());
+        successor.setSurgeonId(source.getSurgeonId());
+        successor.setFirstAssistantId(source.getFirstAssistantId());
+        successor.setSecondAssistantId(source.getSecondAssistantId());
+        successor.setNurseId(source.getNurseId());
+        successor.setAnesthetistId(source.getAnesthetistId());
+        successor.setNestedAnesthesiaPrescriptionNo(source.getNestedAnesthesiaPrescriptionNo());
+        successor.setProcedureDefinitionId(source.getProcedureDefinitionId());
+        successor.setBusNo(businessSequenceService.getSeqByDay(
+            AggregateTypeConstants.SERVICE_REQUEST, BusinessSequenceConstants.BUS_NO_SEQ_LENGTH));
+        // 开嘱校对：人沿用旧校对人（无则操作人兜底）；时=新开立
+        successor.initVerified();
+        Long checkId = source.getPerformerCheckId();
+        if (checkId == null) {
+            checkId = operatorId;
+        }
+        successor.setPerformerCheckId(checkId);
+        successor.setCheckTime(newOpened);
+        // 停嘱：有新停嘱时刻则落 STOPPED + 停嘱人/停嘱校对（人沿用旧，时=新停嘱）
+        if (newStop != null) {
+            Long stopperId = source.getStopperId();
+            if (stopperId == null) {
+                stopperId = source.getRequesterId();
+            }
+            successor.toStopped(newStop, stopperId);
+            Long stopCheckId = source.getStopPerformerCheckId();
+            if (stopCheckId == null) {
+                stopCheckId = checkId;
+            }
+            successor.markStopChecked(stopCheckId, newStop);
+        }
+        successor.assertDraftCreatable();
+        return successor;
+    }
+
+    /**
+     * 将源嘱未软删明细拷到新嘱。
+     *
+     * @param sourceRequestId 旧嘱主键
+     * @param newRequestId    新嘱主键
+     */
+    private void copyUndeletedServiceRequestDetails(Long sourceRequestId, Long newRequestId) {
+        List<ServiceRequestDetail> sourceDetails =
+            serviceRequestDetailRepository.findByServiceReqId(sourceRequestId);
+        List<ServiceRequestDetail> newDetails = new ArrayList<>();
+        for (ServiceRequestDetail row : sourceDetails) {
+            // 已软删明细不拷，避免脏子行进新嘱
+            if (Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            ServiceRequestDetail copy = new ServiceRequestDetail();
+            copy.setServiceReqId(newRequestId);
+            copy.setTargetTable(row.getTargetTable());
+            copy.setTargetId(row.getTargetId());
+            copy.setRemark(row.getRemark());
+            copy.setIsDeleted(Boolean.FALSE);
+            copy.assertPersistable();
+            newDetails.add(copy);
+        }
+        if (!newDetails.isEmpty()) {
+            serviceRequestDetailRepository.saveAll(newDetails);
+        }
+    }
+
+    /**
      * 门诊退费申请撤销：软删未完结负向退诊疗申请（须含 {@code refund_service_id}），主档与明细同事务软删。
      *
      * @param command 负向申请主键集合与操作人
@@ -1062,11 +1340,16 @@ public class ServiceRequestDomainService {
         request.setTherapyEnum(TherapyType.TEMPORARY.getCode());
         request.setGenerateSourceEnum(GenerateSource.DOCTOR_PRESCRIPTION.getCode());
         request.setReasonText(item.getReasonText());
-        request.setOccurrenceStartTime(item.getDischargeTime());
+        // Pre：计划出院为空则回落当前时刻，保证开立列与计划出院同源。
+        LocalDateTime dischargeTime = item.getDischargeTime();
+        if (dischargeTime == null) {
+            dischargeTime = LocalDateTime.now();
+        }
+        request.setOccurrenceStartTime(dischargeTime);
         request.initDraft();
         request.setIsDeleted(Boolean.FALSE);
-        // Pre：出院草稿开立时刻；签发后再写 req_authored_time。
-        request.setReqOpenedTime(LocalDateTime.now());
+        // Pre：出院医嘱开立时间=计划出院时间（列表开立列/打印开嘱时间同源）；签发另写 req_authored_time，不覆盖本列。
+        request.setReqOpenedTime(dischargeTime);
         request.setBusNo(businessSequenceService.getSeqByDay(AggregateTypeConstants.SERVICE_REQUEST, BusinessSequenceConstants.BUS_NO_SEQ_LENGTH));
         request.setQuantity(BigDecimal.ONE);
         request.setUnitCode(ChargeItemDmConstants.DEFAULT_QUANTITY_UNIT);
@@ -1389,9 +1672,10 @@ public class ServiceRequestDomainService {
     }
 
     /**
-     * 自动计费配置 ensure 长期 VERIFIED 诊疗申请（AS-IP-NUR-013 BR-IP-ARG-019；DM-WKF-004 §6.1.20）。
+     * 自动计费配置 ensure 长期 VERIFIED 诊疗申请（AS-IP-NUR-013 BR-IP-ARG-019/022；DM-WKF-004 §6.1.24）。
      *
-     * <p>按 {@code based_on=cus_charge_item_auto_gen.id} 幂等；滚费任务对该 SR 走 IF-IP-EXE-02 执行，不再按日落临时 SR。
+     * <p>按 {@code based_on=cus_charge_item_auto_gen.id} 幂等：无则新建，有则同步选品/数量/单位/类目。
+     * 滚费任务对该 SR 走 IF-IP-EXE-02 执行，不再按日落临时 SR。
      * {@code category_enum} 取自命令（选品 ActivityDefinition 类目），不再写死床位 51。</p>
      *
      * @param command 配置锚点、类目与数量等
@@ -1404,13 +1688,13 @@ public class ServiceRequestDomainService {
                 ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
                 "自动计费 ensure 时 ruleId 不能为空");
         }
-        // Pre：同配置规则已存在未删 auto-roll 长期医嘱则直接复用
+        // Pre：同配置规则已存在未删 auto-roll 长期医嘱则复用，并把选品/数量/单位/类目同步到当前配置（IF-IP-ARG-04）
         Optional<ServiceRequest> existing = serviceRequestRepository.findFirstByBasedOnTableAndBasedOnIdAndGenerateSourceEnumAndIsDeletedFalse(
             TableNameConstants.CUS_CHARGE_ITEM_AUTO_GEN,
             command.getRuleId(),
             GenerateSource.AUTO_ROLL_FEES.getCode());
         if (existing.isPresent()) {
-            return existing.get().getId();
+            return this.syncExistingAutoRollBedLongTermServiceRequest(existing.get(), command);
         }
         if (command.getEncounterId() == null) {
             throw new BusinessException(
@@ -1485,6 +1769,51 @@ public class ServiceRequestDomainService {
             saved.getUnitCode(),
             saved.getCategoryEnum(),
             saved.getStatusEnum()));
+        return saved.getId();
+    }
+
+    /**
+     * 同步已有自动计费长期 SR 的选品锚点（改配置后清单名/单位与价目一致；已落账 Charge 不回溯）。
+     *
+     * @param request 已存在的 auto-roll-fees 长期医嘱
+     * @param command ensure 命令（含当前配置选品/数量/单位/类目）
+     * @return 原 SR 主键
+     */
+    private Long syncExistingAutoRollBedLongTermServiceRequest(
+        ServiceRequest request,
+        EnsureAutoRollBedLongTermServiceRequestCommand command) {
+        boolean changed = false;
+        // 选品变更：activity_id 决定后续滚费 product_id 与费用清单项目名
+        if (command.getActivityId() != null
+            && !Objects.equals(command.getActivityId(), request.getActivityId())) {
+            request.setActivityId(command.getActivityId());
+            changed = true;
+        }
+        // 数量变更：与配置 quantityValue 对齐
+        if (command.getQuantity() != null
+            && command.getQuantity().compareTo(BigDecimal.ZERO) > 0
+            && (request.getQuantity() == null
+                || request.getQuantity().compareTo(command.getQuantity()) != 0)) {
+            request.setQuantity(command.getQuantity());
+            changed = true;
+        }
+        // 单位变更：随选品 packageUnitCode 回写
+        String unitCode = StringUtils.trimToNull(command.getUnitCode());
+        if (unitCode != null && !Objects.equals(unitCode, request.getUnitCode())) {
+            request.setUnitCode(unitCode);
+            changed = true;
+        }
+        // 类目变更：随选品 category_code 回写（禁止写死床位 51）
+        String categoryEnum = StringUtils.trimToNull(command.getCategoryEnum());
+        if (categoryEnum != null && !Objects.equals(categoryEnum, request.getCategoryEnum())) {
+            request.setCategoryEnum(categoryEnum);
+            changed = true;
+        }
+        // 无字段变化则直接复用，避免空写
+        if (!changed) {
+            return request.getId();
+        }
+        ServiceRequest saved = serviceRequestRepository.save(request);
         return saved.getId();
     }
 
@@ -1635,29 +1964,36 @@ public class ServiceRequestDomainService {
     /**
      * 半退保留链：按源服务申请事实在本聚合内正向克隆新申请（DM-WKF-004 §6.1.17）。
      *
-     * <p>头表复刻可对齐字段；签发与退费链字段清空；状态回落草稿；{@code based_on_table}/{@code based_on_id} 指向源头表行；
-     * 未软删的明细按 {@link ServiceRequestDetailRepository#findByServiceReqId} 批量复制到新 {@code service_req_id}；
-     * 新 {@code bus_no} 按日取号；明细与头均持久化后再发布 {@link ServiceRequestDraftCreatedEvent}（B.14）。</p>
+     * <p>业务等同医生重开：新行落 {@link RequestStatus#ACTIVE}、来源
+     * {@link GenerateSource#HALF_REFUND_REOPEN}；明细批量挂新头；
+     * <strong>不</strong>继承源 {@code group_id}；{@code based_on_*} 仅血缘；不发草稿事件（B.14）。</p>
      *
      * @param command 克隆入参，须含源主键与操作人
      * @return 新服务申请主键
      * @throws BusinessException 入参非法、源不可克隆或不变式失败时
      */
     public Long cloneServiceRequestForPreservedChargeRegeneration(CloneServiceRequestForPreservedChargeRegenerationCommand command) {
+        // Gate：源主键与操作人缺一不可。
         if (command == null || command.getSourceServiceRequestId() == null) {
             throw new BusinessException(ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "半退保留链克隆入参不能为空");
         }
         if (command.getOperatorId() == null) {
             throw new BusinessException(ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "半退保留链克隆操作人不能为空");
         }
+        // Pre：加载源行并校验可克隆。
         ServiceRequest source = this.requireServiceRequest(command.getSourceServiceRequestId());
         this.assertServiceRequestCloneableForPreservedChargeRegeneration(source);
+        // Asm：业务事实复刻；ACTIVE + half-refund-reopen；计划执行次数随源复刻（非已完成次数）。
         ServiceRequest cloned = this.buildServiceRequestCloneFromSourceForPreservedChargeRegeneration(source, command.getOperatorId());
+        // Pre：数量半退时覆盖保留量，并按比例缩放计划执行次数。
+        this.applyPreservedQuantityToClonedServiceRequest(cloned, source, command.getPreservedQuantity());
         cloned.assertDraftCreatable();
+        // 持久化：先落新头，再挂未软删明细。
         ServiceRequest saved = serviceRequestRepository.save(cloned);
         List<ServiceRequestDetail> sourceDetails = serviceRequestDetailRepository.findByServiceReqId(source.getId());
         List<ServiceRequestDetail> newDetails = new ArrayList<>();
         for (ServiceRequestDetail row : sourceDetails) {
+            // Skip：软删明细不随重开复制。
             if (Boolean.TRUE.equals(row.getIsDeleted())) {
                 continue;
             }
@@ -1670,12 +2006,97 @@ public class ServiceRequestDomainService {
             copy.assertPersistable();
             newDetails.add(copy);
         }
+        // Asm：有明细才批量落库，避免空 saveAll。
         if (!newDetails.isEmpty()) {
             serviceRequestDetailRepository.saveAll(newDetails);
         }
-        domainEventPublisher.publish(new ServiceRequestDraftCreatedEvent(
-            saved.getId(), saved.getEncounterId(), saved.getPatientId()));
+        // B.14：系统自动重开等同已签发可收费，不发草稿事件。
         return saved.getId();
+    }
+
+    /**
+     * 作废半退保留链误克隆诊疗申请（申请侧脏数据清理；须 {@code based_on} 指向正向服务申请）。
+     *
+     * @param cloneRequestIds 克隆服务申请主键集合
+     * @param operatorId      操作人
+     */
+    public void voidPreservedChargeRegenerationCloneRequests(Collection<Long> cloneRequestIds, Long operatorId) {
+        // Gate：空批或无操作人则跳过。
+        if (cloneRequestIds == null || cloneRequestIds.isEmpty() || operatorId == null) {
+            return;
+        }
+        List<ServiceRequest> toSave = new ArrayList<>();
+        for (Long cloneId : cloneRequestIds) {
+            if (cloneId == null) {
+                continue;
+            }
+            ServiceRequest request = serviceRequestRepository.findById(cloneId).orElse(null);
+            if (request == null || Boolean.TRUE.equals(request.getIsDeleted())) {
+                continue;
+            }
+            // Gate：仅半退保留克隆。
+            if (request.getBasedOnId() == null) {
+                continue;
+            }
+            if (!TableNameConstants.WKF_SERVICE_REQUEST.equals(request.getBasedOnTable())) {
+                continue;
+            }
+            request.markDeleted(operatorId);
+            toSave.add(request);
+        }
+        if (!toSave.isEmpty()) {
+            serviceRequestRepository.saveAll(toSave);
+        }
+    }
+
+    /**
+     * 数量半退：将克隆服务申请 quantity 改为保留量，并按同比例缩放 {@code execution_count}（计划次数）。
+     *
+     * <p>空保留量则保持整行复刻（含已复刻的计划次数）。已完成次数由 Procedure 计，不在本字段。</p>
+     *
+     * @param cloned             未落库克隆行
+     * @param source             源申请
+     * @param preservedQuantity  保留量；空=不改
+     */
+    private void applyPreservedQuantityToClonedServiceRequest(
+        ServiceRequest cloned,
+        ServiceRequest source,
+        BigDecimal preservedQuantity
+    ) {
+        // Gate：空保留量=项目半退整行复刻。
+        if (preservedQuantity == null) {
+            return;
+        }
+        BigDecimal sourceQty = source.getQuantity();
+        // Gate：保留量须 >0。
+        if (preservedQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "数量半退保留量必须大于 0");
+        }
+        // Gate：源量无效则无法按保留量克隆。
+        if (sourceQty == null || sourceQty.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT, "源服务申请数量无效，无法按保留量克隆");
+        }
+        // Gate：保留量 ≥ 源量不是数量半退。
+        if (preservedQuantity.compareTo(sourceQty) >= 0) {
+            throw new BusinessException(ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                "数量半退保留量须小于源申请数量；整行保留请勿传 preservedQuantity");
+        }
+        // Asm：覆盖数量。
+        cloned.setQuantity(preservedQuantity);
+        // Asm：计划次数随保留量比例缩放（如 3 次留 1 量 → 1 次）；源未设计划次数则不动。
+        Integer sourceExec = source.getExecutionCount();
+        if (sourceExec == null || sourceExec <= 0) {
+            return;
+        }
+        BigDecimal scaled = BigDecimal.valueOf(sourceExec)
+            .multiply(preservedQuantity)
+            .divide(sourceQty, 0, RoundingMode.DOWN);
+        int newExec = scaled.intValue();
+        // Gate：有保留量时计划次数至少 1，避免护士站「计划 0 次」无法执行。
+        if (newExec < 1) {
+            newExec = 1;
+        }
+        cloned.setExecutionCount(newExec);
     }
 
     /**
@@ -1701,12 +2122,12 @@ public class ServiceRequestDomainService {
     }
 
     /**
-     * 由源服务申请组装半退保留链用的新头表行：字段复刻、草稿初始化、追溯锚点与新业务号。
+     * 由源服务申请组装半退自动重开新头表：业务事实复刻，签发态等同医生重开，来源分码可辨认。
      *
-     * <p>{@code prescription_no} 置空。代煎等 {@code based_on→药嘱} 的 companion 继续绑药嘱；
-     * 其余诊疗 {@code based_on} 指向源 SR 形成半退追溯链。</p>
+     * <p>{@code prescription_no} 置空；{@code group_id} 不继承源单（防与已退费源行串组）。
+     * 代煎等 {@code based_on→药嘱} 的 companion 继续绑药嘱；其余诊疗 {@code based_on} 指向源 SR 仅作血缘。</p>
      *
-     * @param source     源头表
+     * @param source     源头表（历史终态不改写）
      * @param operatorId 操作人，写入 requester
      * @return 未持久化的新实体
      */
@@ -1718,11 +2139,13 @@ public class ServiceRequestDomainService {
         out.setActivityId(source.getActivityId());
         out.setQuantity(source.getQuantity());
         out.setUnitCode(source.getUnitCode());
+        // Asm：复刻计划执行次数（护士站上限）；已完成次数由 Procedure 统计，禁止误清本字段导致「计划 0 次」。
         out.setExecutionCount(source.getExecutionCount());
         out.setCategoryEnum(source.getCategoryEnum());
         out.setTherapyEnum(source.getTherapyEnum());
         out.setIntentEnum(source.getIntentEnum());
-        out.setGroupId(source.getGroupId());
+        // Asm：半退重开是新逻辑申请，禁止继承源成组号，避免与已退费源行串组。
+        out.setGroupId(null);
         out.setPriorityEnum(source.getPriorityEnum());
         out.setPerformFlag(source.getPerformFlag());
         out.setPerformerTypeCode(source.getPerformerTypeCode());
@@ -1738,10 +2161,12 @@ public class ServiceRequestDomainService {
         out.setYbClassEnum(source.getYbClassEnum());
         out.setEncounterDiagnosisIds(source.getEncounterDiagnosisIds());
         out.setRateCode(source.getRateCode());
-        out.setGenerateSourceEnum(source.getGenerateSourceEnum());
+        // Asm：系统半退自动重开分码，禁止继承源单来源冒充手开。
+        out.setGenerateSourceEnum(GenerateSource.HALF_REFUND_REOPEN.getCode());
         out.setSortNumber(source.getSortNumber());
         out.setRemark(source.getRemark());
         out.setEntrustContent(source.getEntrustContent());
+        out.setEntrustTypeEnum(source.getEntrustTypeEnum());
         out.setPrescriptionNo(null);
         out.setRefundServiceId(null);
         out.setPerformerCheckId(null);
@@ -1749,7 +2174,7 @@ public class ServiceRequestDomainService {
         out.setRequisitionId(null);
         out.setParentId(null);
         out.setPrintCount(null);
-        // 代煎 companion：半退保留克隆继续绑原药嘱 based_on；其余诊疗走 SR→源 SR 追溯链
+        // 代煎 companion：半退重开继续绑原药嘱 based_on；其余诊疗走 SR→源 SR 血缘
         if (TableNameConstants.MED_MEDICATION_REQUEST.equals(
                 StringUtils.trimToEmpty(source.getBasedOnTable()))
             && source.getBasedOnId() != null) {
@@ -1759,17 +2184,24 @@ public class ServiceRequestDomainService {
             out.setBasedOnTable(TableNameConstants.WKF_SERVICE_REQUEST);
             out.setBasedOnId(source.getId());
         }
-        out.setRequesterId(operatorId);
-        // 复制新草稿：开立取当前；签发列待正式签发再写；停嘱列清空。
-        out.setReqOpenedTime(LocalDateTime.now());
-        out.setReqAuthoredTime(null);
+        // Asm：开单医生复刻源单 requester；源空时用操作人兜底（费用明细开单医生回填）。
+        Long orderingDoctorId = source.getRequesterId();
+        if (orderingDoctorId == null) {
+            orderingDoctorId = operatorId;
+        }
+        out.setRequesterId(orderingDoctorId);
+        LocalDateTime reopenAt = LocalDateTime.now();
+        // 半退自动重开：开立/签发时刻取当前，语义等同医生重开后已签发。
+        out.setReqOpenedTime(reopenAt);
+        out.setReqAuthoredTime(reopenAt);
         out.setStopTime(null);
         // 复制/重开新行不得继承源行停嘱人与停嘱校对痕迹。
         out.setStopperId(null);
         out.setStopPerformerCheckId(null);
         out.setStopCheckTime(null);
         out.setIsDeleted(Boolean.FALSE);
-        out.initDraft();
+        // 可收费签发态 ACTIVE：禁止拷贝源 COMPLETED，否则正式结算 EX-OPC-411。
+        out.setStatusEnum(RequestStatus.ACTIVE.getCode());
         return out;
     }
 
@@ -1844,6 +2276,24 @@ public class ServiceRequestDomainService {
             return rateCode.trim();
         }
         return null;
+    }
+
+    /**
+     * 写执行科室：候选医院根/非科室时回落就诊开立科室；禁止院名落 {@code org_id}。
+     *
+     * @param candidateOrgId 命令候选执行科；可空
+     * @param encounterId    就诊主键；可空（空则仅校验候选本身）
+     * @return 可落库科室主键；无法解析时 {@code null}
+     */
+    private Long resolveWritablePerformOrgId(Long candidateOrgId, Long encounterId) {
+        Long encounterOrgId = null;
+        if (encounterId != null) {
+            EncounterDetailQueryModel encounter = encounterQueryService.mustGetEncounter(encounterId);
+            if (encounter != null) {
+                encounterOrgId = encounter.getOrganizationId();
+            }
+        }
+        return organizationQueryService.resolveUsablePerformOrgId(candidateOrgId, encounterOrgId);
     }
 
     /**
@@ -2006,6 +2456,7 @@ public class ServiceRequestDomainService {
         refund.setSortNumber(source.getSortNumber());
         refund.setRemark(source.getRemark());
         refund.setEntrustContent(source.getEntrustContent());
+        refund.setEntrustTypeEnum(source.getEntrustTypeEnum());
         refund.setRequesterId(source.getRequesterId());
         // 代煎等 companion：负向单继承 based_on，继续绑药嘱；不另写处方号
         refund.setBasedOnTable(source.getBasedOnTable());
@@ -2053,6 +2504,68 @@ public class ServiceRequestDomainService {
      * @param request 新建实体
      * @param item    创建行命令
      */
+    /**
+     * 创建草稿时写入嘱托细分类型：仅类目 52 允许非空；非法码拒绝。
+     *
+     * @param request           待落库草稿
+     * @param entrustTypeEnum   命令传入类型；可空
+     */
+    private void applyEntrustTypeOnCreate(ServiceRequest request, String entrustTypeEnum) {
+        request.setEntrustTypeEnum(
+            this.normalizeEntrustTypeForCategory(request.getCategoryEnum(), entrustTypeEnum));
+    }
+
+    /**
+     * 规范化嘱托细分类型：非嘱托强制 null；空串→null；仅允许 SURGERY / SELF_BROUGHT_MED。
+     *
+     * @param categoryEnum    诊疗类目
+     * @param entrustTypeEnum 原始类型码
+     * @return 可落库的类型；普通嘱托为 null
+     */
+    private String normalizeEntrustTypeForCategory(String categoryEnum, String entrustTypeEnum) {
+        String trimmed = StringUtils.trimToNull(entrustTypeEnum);
+        // 非嘱托行禁止承载细分类型
+        if (!ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(
+            StringUtils.trimToNull(categoryEnum))) {
+            if (trimmed != null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+                    DoctorStationAdviceConstants.MSG_ENTRUST_TYPE_ONLY_ON_ENTRUST);
+            }
+            return null;
+        }
+        if (trimmed == null) {
+            return null;
+        }
+        // 仅白名单：手术嘱托 / 自带药
+        if (EntrustTypeConstants.SURGERY.equals(trimmed)
+            || EntrustTypeConstants.SELF_BROUGHT_MED.equals(trimmed)) {
+            return trimmed;
+        }
+        throw new BusinessException(
+            ErrorCodeConstants.SERVICE_REQUEST_INVALID_ARGUMENT,
+            DoctorStationAdviceConstants.MSG_ENTRUST_TYPE_INVALID);
+    }
+
+    /**
+     * 是否可写嵌套麻醉单号：术式 24，或手术嘱托（52 + SURGERY）。
+     *
+     * @param request 服务申请
+     * @return true=可关联麻醉
+     */
+    private boolean isSurgeryNestableCategory(ServiceRequest request) {
+        if (request == null) {
+            return false;
+        }
+        if (ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(request.getCategoryEnum())) {
+            return true;
+        }
+        if (!ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(request.getCategoryEnum())) {
+            return false;
+        }
+        return EntrustTypeConstants.SURGERY.equals(StringUtils.trimToNull(request.getEntrustTypeEnum()));
+    }
+
     private void applySurgeryPlanFieldsOnCreate(
         ServiceRequest request,
         CreateServiceRequestDraftCommand.CreateServiceRequestDraftItemCommand item

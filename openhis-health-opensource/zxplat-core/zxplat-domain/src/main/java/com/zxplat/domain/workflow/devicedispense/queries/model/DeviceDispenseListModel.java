@@ -7,6 +7,9 @@ package com.zxplat.domain.workflow.devicedispense.queries.model;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
 /**
  * 耗材发放列表读模型。
  */
@@ -36,4 +39,21 @@ public class DeviceDispenseListModel {
 
     /** 批号（FIFO/拣配后实发批号；草稿可能为空）。 */
     private String lotNumber;
+
+    /**
+     * 本发放行数量（签发 FIFO 拆批后各行数量；护士站侧栏按行展示）。
+     */
+    private BigDecimal quantity;
+
+    /** 发放人（已发放/部分发放）。 */
+    private Long performerId;
+
+    /** 配药人（已配药）。 */
+    private Long preparerId;
+
+    /** 发放时刻。 */
+    private LocalDateTime dispenseTime;
+
+    /** 配药时刻。 */
+    private LocalDateTime prepareTime;
 }

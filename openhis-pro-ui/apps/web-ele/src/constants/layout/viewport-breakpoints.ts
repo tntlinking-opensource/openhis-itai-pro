@@ -54,7 +54,7 @@ export const TABLE_SIZE_PX = {
   rowMinHeight: { default: 40, compact: 34 },
   cellPaddingX: { default: 12, compact: 10 },
   cellPaddingY: { default: 8, compact: 6 },
-  fontSize: { default: 14, compact: 13 },
+  fontSize: { default: 14, compact: 14 },
 } as const;
 
 /** 页签 compact 档（px）：ElTabs、区块工具条、医生站业务 Tab。 */
@@ -62,7 +62,7 @@ export const TAB_SIZE_PX = {
   elTabsItemHeight: { default: 40, compact: 32 },
   elTabsItemPaddingX: { default: 20, compact: 12 },
   sectionToolbarHeight: { default: 42, compact: 36 },
-  doctorBusinessTabHeight: { default: 28, compact: 26 },
+  doctorBusinessTabHeight: { default: 40, compact: 36 },
 } as const;
 
 /** 分页 compact 档（px）。 */
@@ -71,13 +71,26 @@ export const PAGINATION_SIZE_PX = {
   fontSize: { default: 14, compact: 13 },
 } as const;
 
+/**
+ * 医生站「左侧模板/快捷栏」统一宽度（px）。
+ * 以开立医嘱组套侧栏为准；病历 / 诊断 / 中药同宽。
+ */
+export const DOCTOR_STATION_TEMPLATE_SIDEBAR_WIDTH_PX = {
+  default: 240,
+  compact: 208,
+} as const;
+
 /** 医生站侧栏宽度（px）：≥ {@link FIXED_QUERY_CONTROL_VIEWPORT_MIN_PX} 用 default，否则 compact。 */
 export const DOCTOR_STATION_SIDEBAR_WIDTH_PX = {
   patientQueue: { default: 260, compact: 228 },
-  orderTemplate: { default: 240, compact: 208 },
-  emrHistoryTemplate: { default: 280, compact: 248 },
-  diagnosisQuickTree: { default: 260, compact: 228 },
-  tcmTemplate: { default: 240, compact: 208 },
+  /** 开立医嘱 · 组套侧栏（金标） */
+  orderTemplate: DOCTOR_STATION_TEMPLATE_SIDEBAR_WIDTH_PX,
+  /** 门诊病历 · 历史/模板侧栏（同医嘱） */
+  emrHistoryTemplate: DOCTOR_STATION_TEMPLATE_SIDEBAR_WIDTH_PX,
+  /** 诊断录入 · 快捷诊断树（同医嘱） */
+  diagnosisQuickTree: DOCTOR_STATION_TEMPLATE_SIDEBAR_WIDTH_PX,
+  /** 中医处方 · 组套/历史侧栏（同医嘱） */
+  tcmTemplate: DOCTOR_STATION_TEMPLATE_SIDEBAR_WIDTH_PX,
 } as const;
 
 /**

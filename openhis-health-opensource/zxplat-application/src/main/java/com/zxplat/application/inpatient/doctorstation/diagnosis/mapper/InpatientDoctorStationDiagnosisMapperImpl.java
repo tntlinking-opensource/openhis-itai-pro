@@ -661,4 +661,42 @@ public class InpatientDoctorStationDiagnosisMapperImpl implements InpatientDocto
             }
         }
     }
+
+    /**
+     * 校验批次内必须有一条入院主诊断（BR-IP-DOD-013）。
+     *
+     * <p>入院主诊断＝诊断类型为入院诊断（{@code 31}）或入院初步诊断（{@code 3}）且带主诊标记；
+     * 主诊落在出院类型或类型为空的行上不算，因为医保 2403 与病案首页都按入院类型识别入院诊断。</p>
+     *
+     * @param request 保存诊断批次请求
+     */
+    @Override
+    public void validateAdmissionPrimaryDiagnosisInBatch(SaveEncounterDiagnosisRequest request) {
+        // Gate：批次为空已由基础校验拦截，这里只防御空指针
+        if (request == null || request.getDiagnosisChildList() == null) {
+            return;
+        }
+        for (SaveEncounterDiagnosisChildRequest child : request.getDiagnosisChildList()) {
+            if (child == null) {
+                continue;
+            }
+            // Branch：必须带主诊标记，次诊即使是入院类型也不能顶替入院主诊
+            boolean primary = child.getMainDiagnosisFlag() != null
+                && child.getMainDiagnosisFlag() == DoctorStationDiagnosisConstants.MAIN_DIAGNOSIS_FLAG_YES;
+            if (!primary) {
+                continue;
+            }
+            IptPatientDiseaseDiagType type =
+                EnumUtil.fromCode(IptPatientDiseaseDiagType.class, trimToNull(child.getIptDiseaseTypeCode()));
+            // Branch：主诊行类型为入院诊断或入院初步诊断即满足，找到立即通过
+            if (type == IptPatientDiseaseDiagType.ADMISSION
+                || type == IptPatientDiseaseDiagType.ADMISSION_PRELIMINARY) {
+                return;
+            }
+        }
+        // Gate：没有入院类型的主诊行，拒绝保存，提示医生补齐类型与主诊
+        throw new BusinessException(
+            ErrorCodeConstants.CONDITION_INVALID_ARGUMENT,
+            "必须有一条诊断类型为入院诊断（或入院初步诊断）的主诊断，请选择类型并标为主诊后再保存");
+    }
 }

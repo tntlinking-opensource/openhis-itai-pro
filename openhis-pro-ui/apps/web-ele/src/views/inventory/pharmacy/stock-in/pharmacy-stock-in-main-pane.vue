@@ -68,7 +68,17 @@ import {
   formatPurchaseMoneyDisplay,
   inventoryLineTotalNumber,
 } from '#/utils/format/money-scale';
-import { resolveLoginPractitionerIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  preserveApiIdForRequest,
+  resolveLoginPractitionerIdForRequest,
+} from '#/utils/format/preserve-api-id';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  useInvDocLineWarehouseStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import {
   requireAnySpecificInventoryLocationId,
   resolveFirstRealLocationIdFromOptionItems,
@@ -155,6 +165,10 @@ interface PharmacyStockInPreviewRow {
   /** 详情接口带回，列表不单独开列 */
   _occurrenceTime?: string;
   _reason?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 interface Props {
@@ -229,6 +243,20 @@ const headerBusNo = ref<string | undefined>(undefined);
 const originalBusNo = ref<string | undefined>(undefined);
 const detailSourceLocationId = ref<number | string | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+
+const {
+  sourceStoreOptions,
+  purposeStoreOptions,
+  sourceStoreColumnVisible,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: detailSourceLocationId,
+  purposeWarehouseId: purposeLocationId,
+});
+
 const headFormRef = ref<FormInstance>();
 
 const headFormModel = computed(() => ({
@@ -394,6 +422,8 @@ function syncRowFromPharmacyStockInMedicinePick(
   });
   row.lotNumber = inventoryPickStringField(pick, 'lotNumber');
   row.traceNo = inventoryPickStringField(pick, 'traceNo');
+  // 源货位随库存行带回（可空、单元格空着）；不预填目的货位
+  applyProductPickToInvDocLineLocationStores(pick, row, { defaultPurposeFromPick: false });
   recalcPharmacyStockInLineTotal(row);
 }
 
@@ -500,6 +530,12 @@ function mapPharmacyStockInDetailLineToGrid(
     productCatalog: catalog ?? undefined,
     categoryCode: catalog?.categoryCode,
   });
+  mapDetailLineLocationStoresToRow(
+    ln as unknown as Record<string, unknown>,
+    base,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
   return base;
 }
 
@@ -538,7 +574,15 @@ function handlePharmacyStockInProductPick(row: PharmacyStockInPreviewRow) {
   });
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+function buildPharmacyStockInColumns(): VxeGridPropTypes.Column[] {
+  const locationCols = buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: purposeStoreColumnVisible,
+    mode: 'readonly-both',
+  });
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -633,6 +677,7 @@ const columns: VxeGridPropTypes.Column[] = [
       props: { maxlength: 64, clearable: true },
     },
   },
+  ...locationCols,
   {
     field: 'remark',
     title: '备注',
@@ -651,7 +696,8 @@ const columns: VxeGridPropTypes.Column[] = [
     field: 'action',
     width: 88,
   },
-];
+  ];
+}
 
 const gridOptions: VxeGridProps<PharmacyStockInPreviewRow> = reactive({
   autoResize: true,
@@ -671,7 +717,7 @@ const gridOptions: VxeGridProps<PharmacyStockInPreviewRow> = reactive({
     autoClear: false,
     beforeEditMethod: () => documentEditable.value,
   },
-  columns,
+  columns: buildPharmacyStockInColumns(),
   pagerConfig: { enabled: false },
 });
 
@@ -715,10 +761,17 @@ const [Grid, gridApi] = useVbenVxeGrid<PharmacyStockInPreviewRow>({
   gridClass: '!p-0',
 });
 bindInvDocCompactColumns({
-  baseColumns: columns,
+  getBaseColumns: () => buildPharmacyStockInColumns(),
   gridOptions,
   getGrid: () =>
     gridApi?.grid as { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void } | null | undefined,
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  const next = buildPharmacyStockInColumns();
+  gridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
+  patchPharmacyStockInGridEditConfig();
 });
 
 pharmacyStockInGridEdit = useInventoryDocGridEdit<PharmacyStockInPreviewRow>({
@@ -831,8 +884,13 @@ async function loadDetail(busNo: string, loadGen?: number) {
     headerBusNo.value = data.busNo;
     originalBusNo.value = data.originalBusNo ?? undefined;
     detailStatusEnum.value = normalizePharmacyStockInStatusSort(data.statusEnum);
-    detailSourceLocationId.value = data.sourceLocationId ?? undefined;
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    detailSourceLocationId.value = preserveApiIdForRequest(data.sourceLocationId) ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    await Promise.all([
+      reloadStoreOptionsForWarehouse(detailSourceLocationId.value, 'source'),
+      reloadStoreOptionsForWarehouse(purposeLocationId.value, 'purpose'),
+    ]);
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
 
     const detailLines = data.lines ?? [];
     const firstItemTable = detailLines.find(
@@ -844,12 +902,14 @@ async function loadDetail(busNo: string, loadGen?: number) {
     }
 
     const gridRows = mapDetailLinesToGridRows(detailLines);
-    // 详情回显：单价/总价以后端 SupplyRequest 落库为准，不在 load 时重算
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchPharmacyStockInGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    const nextCols = buildPharmacyStockInColumns();
+    gridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchPharmacyStockInGridEditConfig();
   } catch {
     if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     void nextTick(() => {
@@ -1234,6 +1294,9 @@ async function fetchLinkablePharmacyRequisitions() {
   }
 }
 
+/**
+ * 将可关联请领单明细写入当前药房入库草稿（单头库位/货位与 getPharmacyStockInDetail 同序回填）。
+ */
 async function applyLinkablePharmacyRequisition(row: StockOutListRowDto) {
   const qlNo = row.busNo?.trim();
   if (!qlNo) return;
@@ -1482,19 +1545,27 @@ async function handlePrint(payload?: { preview?: boolean }) {
         @mousedown="pharmacyStockInGridEdit.onSurfaceMouseDown"
       >
         <div class="shrink-0">
-          <SectionTitle title="入库单信息" />
+          <div class="inv-doc-head-meta">
+            <SectionTitle title="入库单信息" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText
+                }}</span>
+                <span
+                  v-if="headerBusNo"
+                  class="text-xs"
+                  style="color: var(--el-text-color-secondary)"
+                >
+                  单号 {{ headerBusNo }}
+                </span>
+              </div>
+            </div>
+          </div>
           <p class="mt-1 text-xs" style="color: var(--el-text-color-secondary)">
             {{ INV_DOC_READONLY_SHELL_HINT.stockIn }}
           </p>
-          <div class="mt-1 flex flex-wrap items-center gap-2">
-            <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-            <span class="text-sm" style="color: var(--el-text-color-primary)">{{
-              headerStatusText
-            }}</span>
-            <span v-if="headerBusNo" class="text-xs" style="color: var(--el-text-color-secondary)">
-              单号 {{ headerBusNo }}
-            </span>
-          </div>
           <ElForm
             ref="headFormRef"
             :model="headFormModel"
@@ -1558,7 +1629,7 @@ async function handlePrint(payload?: { preview?: boolean }) {
                   />
                 </ElSelect>
               </ElFormItem>
-              <ElFormItem v-if="originalBusNo" label="关联请领" class="lg:col-span-2">
+              <ElFormItem v-if="originalBusNo" label="关联请领" class="inv-doc-head-link-field">
                 <ElInput :model-value="originalBusNo" disabled placeholder="—" />
               </ElFormItem>
             </div>

@@ -13,16 +13,17 @@ import lombok.experimental.Accessors;
 /**
  * 门诊日结「患者分项」块（IF-OP-DCL-02 只读展示/打印；<strong>不</strong>参与交账写路径）。
  *
- * <p>金额口径与合计区 {@link DailySettlementSummaryDto} 同源；各患者块加总须勾回同次预览的合计
- * summary（**BR-OP-DCL-032**）。不含预交金相关列与医保上传差额。门诊特有：是否住院。</p>
+ * <p>金额口径与合计区 {@link DailySettlementSummaryDto} 同源；按<strong>结算单（payment）</strong>拆块，
+ * 同患者多笔结算多块；各块加总须勾回同次预览的合计 summary（**BR-OP-DCL-032**）。
+ * 不含预交金相关列与医保上传差额。门诊特有：是否住院。</p>
  */
 @Data
 @Accessors(chain = true)
 @Schema(description = "门诊日结患者分项汇总块")
 public class OutpatientDailySettlementPatientSummaryDto {
 
-    /** 分块序号（从 1 起，按日结窗内首次出现顺序）。 */
-    @Schema(description = "分块序号（从 1 起）")
+    /** 分块序号（从 1 起；按就诊 busNo 倒序后编号）。 */
+    @Schema(description = "分块序号（从 1 起；就诊 busNo 倒序）")
     private Integer seqNo;
 
     /** 就诊主键；无就诊上下文时可能为空。 */
@@ -44,7 +45,13 @@ public class OutpatientDailySettlementPatientSummaryDto {
     private String encounterBusNo;
 
     /**
-     * 收费日期（年月日，{@code yyyy-MM-dd}）：取该患者分项桶内首笔有 {@code billDate} 的流水。
+     * 结算单号（payment 业务单号 {@code paymentNo}，即支付 busNo）。
+     */
+    @Schema(description = "结算单号（payment.paymentNo）")
+    private String paymentBusNo;
+
+    /**
+     * 收费日期（年月日，{@code yyyy-MM-dd}）：取该结算单 {@code billDate} 的本地日。
      */
     @Schema(description = "收费日期（yyyy-MM-dd）")
     private String chargeDate;
@@ -60,8 +67,8 @@ public class OutpatientDailySettlementPatientSummaryDto {
     private String hospitalizedText;
 
     /**
-     * 该患者在本窗内流水的下半区汇总（与合计同源算法；不含医保上传差额、不含预交金列）。
+     * 该结算单在本窗内的下半区汇总（与合计同源算法；不含医保上传差额、不含预交金列）。
      */
-    @Schema(description = "患者下半区汇总（不含医保上传差额）")
+    @Schema(description = "结算单下半区汇总（不含医保上传差额）")
     private DailySettlementSummaryDto summary;
 }

@@ -12,6 +12,7 @@ import {
   mapLocationOptionsToCabinetRows,
   pickInitOptionDtoList,
   prependAllLocationsCabinetOption,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 import {
   stocktakeStatusLabel,
@@ -42,6 +43,9 @@ export interface LoadStocktakeFormInitResponse {
 
 export interface PageStocktakesRequest {
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   applyTimeFrom?: string;
   applyTimeTo?: string;
@@ -94,6 +98,10 @@ export interface StocktakeDetailLineDto {
   remake?: string;
   occurrenceTime?: string;
   productCatalog?: unknown;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 export interface GetStocktakeDetailResponse {
@@ -101,6 +109,7 @@ export interface GetStocktakeDetailResponse {
   statusEnum?: string | number;
   purposeLocationId?: number | string;
   purposeLocationName?: string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   applicantId?: number | string;
   applyTime?: string;
@@ -121,10 +130,15 @@ export interface StocktakeLineDto {
   price?: number;
   remake?: string;
   occurrenceTime?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 export interface CreateStocktakeRequest {
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: string;
   categoryEnum?: string;
   lines: StocktakeLineDto[];
@@ -138,6 +152,7 @@ export interface CreateStocktakeResponse {
 export interface UpdateStocktakeRequest {
   busNo: string;
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId: string;
   categoryEnum?: string;
   lines: StocktakeLineDto[];
@@ -327,6 +342,9 @@ export async function pageProductsForWarehouseStocktakeApi(body: PageProductsFor
 /** 工�?�?左侧�??表�?? */
 export async function pageWarehouseStocktakeWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
@@ -335,7 +353,12 @@ export async function pageWarehouseStocktakeWorkbenchListApi(params?: {
   const purposeLocationId =
     pid === undefined || pid === null || String(pid).trim() === '' ? '0' : String(pid).trim();
 
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageWarehouseStocktakesApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId,
     pageNo: 1,
     pageSize: 200,

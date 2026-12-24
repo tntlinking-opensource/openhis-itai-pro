@@ -8,7 +8,6 @@ import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingRe
 import com.zxplat.application.inpatient.nursestation.nursingrecord.request.SaveNurseStationNursingRecordRequest;
 import com.zxplat.application.inpatient.nursestation.nursingrecord.request.SaveNursingRecordItemRequest;
 import com.zxplat.application.inpatient.nursestation.nursingrecord.response.LoadNurseStationNursingRecordInitResponse;
-import com.zxplat.domain.share.utils.BloodPressureParser.BloodPressureParseResult;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientEncounterContextQueryModel;
 import com.zxplat.domain.diagnosis.vitalsign.command.SaveVitalSignCommand;
 import com.zxplat.domain.diagnosis.vitalsign.queries.VitalSignEncounterQuery;
@@ -21,7 +20,8 @@ import java.util.List;
 /**
  * 护理记录 Request/Response 与领域 Query/Command 映射（IF-IP-NRC-01～06）。
  *
- * <p>禁止承载 Gate、可见性判定与领域写编排；仅做字段搬运。</p>
+ * <p>禁止承载 Gate、可见性判定与领域写编排；仅做字段搬运。
+ * 写路径将 UI 扁平字段序列化为 {@code itemJson}，读路径由 Assembler 反序列化回原 DTO。</p>
  */
 public interface NursingRecordMapper {
 
@@ -36,17 +36,19 @@ public interface NursingRecordMapper {
     /**
      * 构建主表/明细就诊查询条件。
      *
-     * @param encounterId    就诊 id
-     * @param typeEnum       单据类型
-     * @param recordedFrom   时点下界
-     * @param recordedTo     时点上界
+     * @param encounterId  就诊 id
+     * @param typeEnum     单据类型
+     * @param recordedFrom 时点下界
+     * @param recordedTo   时点上界
+     * @param docKind      护理子单据种类（可空；空则不过滤）
      * @return 就诊查询
      */
     VitalSignEncounterQuery toEncounterQuery(
         Long encounterId,
         String typeEnum,
         LocalDateTime recordedFrom,
-        LocalDateTime recordedTo);
+        LocalDateTime recordedTo,
+        String docKind);
 
     /**
      * 就诊快照 → 纸质单抬头 DTO。
@@ -57,17 +59,16 @@ public interface NursingRecordMapper {
     NursingRecordPaperHeaderDto toPaperHeaderDto(InpatientEncounterContextQueryModel encounterSnapshot);
 
     /**
-     * 单条保存请求 → SaveVitalSignCommand。
+     * 单条保存请求 → SaveVitalSignCommand（护理 {@code itemJson} 1:1）。
      *
-     * @param request         保存请求
-     * @param recordedAt      已校验记录时点
-     * @param vitalSignId     主表 id（可空）
-     * @param busNo           业务单号
-     * @param locationId      活动床 location id（可空）
-     * @param recorderId      记录人 Practitioner id
-     * @param operatorId      操作人 id
-     * @param typeEnum        单据类型
-     * @param bloodPressure   血压解析结果
+     * @param request     保存请求
+     * @param recordedAt  已校验记录时点
+     * @param vitalSignId 主表 id（可空）
+     * @param busNo       业务单号
+     * @param locationId  活动床 location id（可空）
+     * @param recorderId  记录人 Practitioner id
+     * @param operatorId  操作人 id
+     * @param typeEnum    单据类型（须为 NURSING_RECORD）
      * @return 保存命令
      */
     SaveVitalSignCommand toSaveCommand(
@@ -78,8 +79,7 @@ public interface NursingRecordMapper {
         Long locationId,
         Long recorderId,
         Long operatorId,
-        String typeEnum,
-        BloodPressureParseResult bloodPressure);
+        String typeEnum);
 
     /**
      * 批量行 → 单条保存请求（复用 IF-03 写路径）。

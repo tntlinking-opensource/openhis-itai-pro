@@ -11,13 +11,6 @@ import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
 
-import com.fasterxml.jackson.databind.annotation.JsonSerialize;
-import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
-import io.swagger.v3.oas.annotations.media.Schema;
-import lombok.Getter;
-import lombok.Setter;
-import lombok.experimental.Accessors;
-
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
@@ -71,4 +64,17 @@ public class DeptIssueReturnLineDto {
     /** 行备注 remake（库列 remake）。 */
     @Schema(description = "行备注 remake")
     private String remake;
+
+    /**
+     * 源货位 sourceLocationStoreId（选品现所在只读带回；可空）。
+     * 落库锚目的侧：purpose 空时 Mapper 可镜像为本字段。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 目的货位 purposeLocationStoreId（写侧有效货位；可空=挂库房级）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
 }

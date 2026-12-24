@@ -65,6 +65,10 @@ import java.util.Set;
 /**
  * 住院护士站追溯码分配应用服务（**AS-IP-NUR-015**，IF-IP-TRC-01～04）。
  *
+ * <p><b>暂时弃用（产品口径 2026-12）</b>：日常不再经本页手工分配；汇总发药扫码后，
+ * 清床/无床直结前由 {@link com.zxplat.application.shared.tracenumber.InpatientSummaryTraceAutoAssignSupport}
+ * 按门诊同族规则自动归因。本 AppService 接口保留排查/应急，前端写入口已关闭。</p>
+ *
  * <p>职责边界：</p>
  * <ul>
  *   <li><b>IF-IP-TRC-01</b>：待分配患者队列分页</li>

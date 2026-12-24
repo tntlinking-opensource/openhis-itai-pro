@@ -12,6 +12,8 @@ import {
   ADM_WAY_OPTIONS,
   CLINICAL_PATH_OPTIONS,
   CONER_RLTS_OPTIONS,
+  DIE_AUTP_OPTIONS,
+  DRUG_DICM_OPTIONS,
   DSCG_WAY_OPTIONS,
   GENDER_OPTIONS,
   MEDCAS_QLT_OPTIONS,
@@ -772,7 +774,7 @@ watch(
             @change="(v) => setEmptySelect('drugAllergyCode', v)"
           >
             <ElOption
-              v-for="opt in NONE_HAS_OPTIONS"
+              v-for="opt in DRUG_DICM_OPTIONS"
               :key="String(opt.value)"
               :label="opt.label"
               :value="String(opt.value)"
@@ -821,7 +823,7 @@ watch(
             @change="(v) => setEmptySelect('autopsyCode', v)"
           >
             <ElOption
-              v-for="opt in YES_NO_12_OPTIONS"
+              v-for="opt in DIE_AUTP_OPTIONS"
               :key="String(opt.value)"
               :label="opt.label"
               :value="String(opt.value)"
@@ -1043,11 +1045,10 @@ watch(
 }
 
 .hp-block {
-  padding: 6px 10px 4px;
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-extra-light);
-  border-radius: 6px;
-  box-shadow: 0 1px 0 rgb(0 0 0 / 2%);
+  padding: 4px 0 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
 }
 
 /* 12 列：短字段 c-2、中等 c-3/c-4、长文本 c-5+ */
@@ -1116,9 +1117,10 @@ watch(
 }
 
 .hp-tcm__label {
-  color: var(--el-text-color-regular);
-  font-size: 12px;
-  line-height: 28px;
+  color: #303133;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 32px;
   white-space: nowrap;
 }
 
@@ -1135,7 +1137,7 @@ watch(
 
 .hp-inline__unit {
   color: var(--el-text-color-secondary);
-  font-size: 12px;
+  font-size: 14px;
   white-space: nowrap;
 }
 
@@ -1148,7 +1150,7 @@ watch(
 
 .hp-nurse-days span {
   color: var(--el-text-color-regular);
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .hp-nurse-days :deep(.el-input-number) {
@@ -1160,20 +1162,21 @@ watch(
 }
 
 :deep(.el-form-item__label) {
-  height: 28px;
-  padding-right: 6px !important;
-  color: var(--el-text-color-regular);
-  font-size: 12px;
-  line-height: 28px;
+  height: 32px;
+  padding-right: 8px !important;
+  color: #303133;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 32px;
 }
 
 :deep(.el-form-item__content) {
-  line-height: 28px;
+  line-height: 32px;
 }
 
 :deep(.el-radio) {
   margin-right: 8px;
-  height: 28px;
+  height: 32px;
 }
 
 @media (max-width: 1280px) {

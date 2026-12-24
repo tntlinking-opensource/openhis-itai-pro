@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>02.190.病历文书</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="病历文书">02.190 病历文书</h1>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>编号</td>
+<td><code>02.190</code></td>
+</tr>
+<tr>
+<td>功能</td>
+<td>病历文书</td>
+</tr>
+<tr>
+<td>应用服务</td>
+<td><code>DocumentAppService</code></td>
+</tr>
+<tr>
+<td>包</td>
+<td><code>com.zxplat.plugin.emr.application.document.service</code></td>
+</tr>
+<tr>
+<td>源码位置</td>
+<td><code>zxplat-plugin/zxplat-module-emr/module-emr-application/src/main/java/com/zxplat/plugin/emr/application/document/service/DocumentAppService.java</code></td>
+</tr>
+<tr>
+<td>交付形态</td>
+<td>可选插件（<code>zxplat-module-emr</code>）</td>
+</tr>
+<tr>
+<td>状态</td>
+<td>已有代码</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>02-功能清单 · 功能详解目录</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="功能概述">1. 功能概述</h2>
+<p><strong>病历文书</strong> 由应用服务 <code>DocumentAppService</code>
+编排。 框架按应用服务的公开方法注册 HTTP
+接口；本页列出这些入口，不展开请求字段。</p>
+<h2 id="公开方法">2. 公开方法</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>方法</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>uploadEditorImage</code></td>
+<td>编辑器图片上传：落盘至 uploads/emr，返回 /uploads/emr/</td>
+</tr>
+<tr>
+<td><code>create</code></td>
+<td>新建文书 → POST /api/app/document/create <span class="citation"
+data-cites="param">@param</span> request 患者、就诊、文书类型；可选
+templateId 初始化…</td>
+</tr>
+<tr>
+<td><code>getContent</code></td>
+<td>#getDocumentContent 的 API 别名</td>
+</tr>
+<tr>
+<td><code>getList</code></td>
+<td>文书分页列表 → POST /api/app/document/getList <span class="citation"
+data-cites="param">@param</span> request 患者/就诊/类型/状态过滤与分页
+<span class="citation" data-cites="return">@return</span> …</td>
+</tr>
+<tr>
+<td><code>save</code></td>
+<td>保存文书内容 → POST /api/app/document/save <span class="citation"
+data-cites="param">@param</span> request documentId、content；可选
+saveVe…</td>
+</tr>
+<tr>
+<td><code>updateTitle</code></td>
+<td>修改已写文书标题 → POST /api/app/document/updateTitle</td>
+</tr>
+<tr>
+<td><code>submitRevisedArchive</code></td>
+<td>已归档文书提交修改归档 → POST
+/api/app/document/submitRevisedArchive</td>
+</tr>
+<tr>
+<td><code>saveAs</code></td>
+<td>另存为新文书 → POST /api/app/document/saveAs <span class="citation"
+data-cites="param">@param</span> request 源 documentId 与新标题等 <span
+class="citation" data-cites="return">@return</span>…</td>
+</tr>
+<tr>
+<td><code>validate</code></td>
+<td>文书内容校验（占位）→ POST /api/app/document/validate <span
+class="citation" data-cites="param">@param</span> request 含 documentId
+<span class="citation" data-cites="return">@return</span> …</td>
+</tr>
+<tr>
+<td><code>delete</code></td>
+<td>软删除文书 → POST /api/app/document/delete <span class="citation"
+data-cites="param">@param</span> request 含
+documentId（LongValueReque…</td>
+</tr>
+<tr>
+<td><code>initEmrPage</code></td>
+<td>EMR 工作页初始化 → POST /api/app/document/initEmrPage <span
+class="citation" data-cites="param">@param</span> request
+占位，可扩展患者/就诊上下文 <span class="citation"
+data-cites="r">@r</span>…</td>
+</tr>
+<tr>
+<td><code>getDocumentContent</code></td>
+<td>加载文书正文 → POST /api/app/document/getDocumentContent <span
+class="citation" data-cites="param">@param</span> request documentId 或
+p…</td>
+</tr>
+<tr>
+<td><code>saveDocument</code></td>
+<td>保存文书并返回版本号 → POST /api/app/document/saveDocument <span
+class="citation" data-cites="param">@param</span> request
+documentId、conte…</td>
+</tr>
+<tr>
+<td><code>getVersionList</code></td>
+<td>文书版本列表 → POST /api/app/document/getVersionList <span
+class="citation" data-cites="param">@param</span> request 含 documentId
+<span class="citation" data-cites="retu">@retu</span>…</td>
+</tr>
+<tr>
+<td><code>getVersionContent</code></td>
+<td>读取历史版本正文 → POST /api/app/document/getVersionContent <span
+class="citation" data-cites="param">@param</span> request documentId 与
+…</td>
+</tr>
+<tr>
+<td><code>rollbackVersion</code></td>
+<td>回滚到指定版本 → POST /api/app/document/rollbackVersion <span
+class="citation" data-cites="param">@param</span> request documentId
+与目标版本</td>
+</tr>
+<tr>
+<td><code>generatePdf</code></td>
+<td>生成 PDF → POST /api/app/document/generatePdf <span class="citation"
+data-cites="param">@param</span> request 文书 id 或内联
+contentJson…</td>
+</tr>
+<tr>
+<td><code>mergePdf</code></td>
+<td>合并多份 PDF → POST /api/app/document/mergePdf <span
+class="citation" data-cites="param">@param</span> request 多段 PDF
+Base64 <span class="citation" data-cites="return">@return</span> …</td>
+</tr>
+<tr>
+<td><code>getStructureList</code></td>
+<td>解析文书结构树 → POST /api/app/document/getStructureList <span
+class="citation" data-cites="param">@param</span> request documentId
+或内联 …</td>
+</tr>
+<tr>
+<td><code>setValuesByNames</code></td>
+<td>按数据项名批量写入 value → POST /api/app/document/setValuesByNames
+<span class="citation" data-cites="param">@param</span> request
+documen…</td>
+</tr>
+<tr>
+<td><code>getQualityResult</code></td>
+<td>质控结果（占位）→ POST /api/app/document/getQualityResult <span
+class="citation" data-cites="param">@param</span> request 含 documentId
+<span class="citation" data-cites="r">@r</span>…</td>
+</tr>
+<tr>
+<td><code>changeLockState</code></td>
+<td>锁定/解锁/归档文书 → POST /api/app/document/changeLockState <span
+class="citation" data-cites="param">@param</span> request documentId
+与目…</td>
+</tr>
+</tbody>
+</table>
+<h2 id="说明">3. 说明</h2>
+<ul>
+<li>方法说明取自源码 JavaDoc 首句；没有 JavaDoc
+的方法只保留方法名。</li>
+<li>未启用对应插件时，插件页中的能力不会进入运行进程。</li>
+<li>本页不链到本目录以外的文档。</li>
+</ul>
+</body></html>

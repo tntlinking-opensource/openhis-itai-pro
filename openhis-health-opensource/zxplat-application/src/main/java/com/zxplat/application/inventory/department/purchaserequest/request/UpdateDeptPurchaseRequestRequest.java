@@ -31,6 +31,9 @@ public class UpdateDeptPurchaseRequestRequest {
     /** 目的科室药房主键：须与存量一致；必填。 */
     private Long purposeLocationId;
 
+    /** 目的货位主键 purposeLocationStoreId。 */
+    private Long purposeLocationStoreId;
+
     /** 制单时刻：头级统一写入各行；必填。 */
     private LocalDateTime occurrenceTime;
 

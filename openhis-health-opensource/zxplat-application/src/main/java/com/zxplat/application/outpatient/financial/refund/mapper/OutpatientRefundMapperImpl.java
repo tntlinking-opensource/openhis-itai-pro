@@ -12,6 +12,8 @@ import com.zxplat.application.outpatient.financial.refund.dto.OutpatientRefundQu
 import com.zxplat.application.outpatient.financial.refund.dto.RefundPaymentDetailSubmitDto;
 import com.zxplat.application.outpatient.financial.refund.request.ExecuteOutpatientBillRefundByPaymentRequest;
 import com.zxplat.application.outpatient.financial.refund.response.ExecuteOutpatientBillRefundByPaymentResponse;
+import com.zxplat.application.outpatient.financial.refund.response.CompleteOutpatientHalfRefundRechargeResponse;
+import com.zxplat.application.outpatient.financial.refund.response.PrepareOutpatientHalfRefundRechargeResponse;
 import com.zxplat.application.outpatient.financial.refund.response.LoadOutpatientRefundExecutionDetailResponse;
 import com.zxplat.application.outpatient.financial.refund.response.LoadOutpatientRefundPageInitResponse;
 import com.zxplat.application.outpatient.financial.refund.response.PageOutpatientRefundQueueResponse;
@@ -158,14 +160,14 @@ public class OutpatientRefundMapperImpl implements OutpatientRefundMapper {
     }
 
     /**
-     * 装配门诊退费申请命令。
+     * 装配门诊退费申请命令（IF-REF-05）：逆向 UN_PAY 经办人取退费操作员（**BR-REF-022**）。
      *
      * @param request 执行退费请求
      * @param originalPayment 原支付读模型
-     * @param operatorId 操作人
+     * @param operatorId 退费操作人（写入逆向 {@code enterer_id}；谁退记谁的账）
      * @param chargeItemIdsJoined 收费项 id 拼接串
-     * @param refundAmount 应退金额
-     * @param paymentDetails 逆向单明细
+     * @param refundAmount 应退金额（原单 display/tendered 皆空时回落）
+     * @param paymentDetails 逆向单明细（原路渠道）
      * @return 申请命令
      */
     @Override
@@ -180,22 +182,27 @@ public class OutpatientRefundMapperImpl implements OutpatientRefundMapper {
         command.setRelationId(originalPayment.getId());
         command.setEncounterId(request.getEncounterId());
         command.setPatientId(originalPayment.getPatientId());
-        // 逆向 UN_PAY 经办人继承原收费员 enterer_id，保证 BR-OP-DCL-011 同一 cashier 日结窗内正负流水成对抵净（BR-REF-022）
-        command.setEntererId(originalPayment.getEntererId());
+        // 逆向 UN_PAY 经办人=退费窗口当前操作员（谁退记谁的账）；跨日跨人退费不回冲原收费员已交账（BR-REF-022）
+        command.setEntererId(operatorId);
         command.setKindEnum(originalPayment.getKindEnum());
         command.setPaymentEnum(PaymentType.UN_PAY.getCode());
         command.setContractNo(originalPayment.getContractNo());
-        // 主单金额与原单患者应付同口径（医保全报可为 0）；渠道统筹/个账等落在 paymentDetails，供日结成对抵净
+        // 主单金额与原单患者应付同口径（医保全报可为 0）；渠道统筹/个账等落在 paymentDetails，供日结带符号汇总（BR-OP-DCL-011）
         BigDecimal headerAmount = originalPayment.getDisplayAmount();
+        // 无 display 时回落 tendered（与正向落库口径一致）
         if (headerAmount == null) {
             headerAmount = originalPayment.getTenderedAmount();
         }
+        // 原单金额皆空时用渠道应退合计兜底，避免逆向头表金额空
         if (headerAmount == null) {
             headerAmount = refundAmount;
         }
         command.setDisplayAmount(headerAmount);
         command.setTenderedAmount(headerAmount);
         command.setChargeItemIds(chargeItemIdsJoined);
+        // 逆向头抄原单优惠率/额；领域仍优先按 DISCOUNT 旁证落头（BR-REF-026）
+        command.setCashierDiscountRate(originalPayment.getCashierDiscountRate());
+        command.setCashierDiscountAmount(originalPayment.getCashierDiscountAmount());
         command.setPaymentDetails(paymentDetails);
         return command;
     }
@@ -244,22 +251,64 @@ public class OutpatientRefundMapperImpl implements OutpatientRefundMapper {
     /**
      * 装配退费执行成功响应。
      *
-     * @param reversePaymentId 逆向单主键
-     * @param originalPaymentId 原单主键
-     * @param halfRefundExecuted 是否半退再结算
+     * @param reversePaymentId             逆向单主键
+     * @param originalPaymentId            原单主键
+     * @param halfRefundExecuted           是否半退再结算（自费半退同事务重收）
+     * @param needManualRecharge           医保半退拆两步：仅全退后须款台再点重收
+     * @param preservedSourceChargeItemIds 医保半退待重收保留源主键
      * @return 响应
      */
     @Override
     public ExecuteOutpatientBillRefundByPaymentResponse toExecuteOutpatientBillRefundByPaymentResponse(
         Long reversePaymentId,
         Long originalPaymentId,
-        boolean halfRefundExecuted) {
+        boolean halfRefundExecuted,
+        boolean needManualRecharge,
+        List<Long> preservedSourceChargeItemIds) {
         ExecuteOutpatientBillRefundByPaymentResponse response = new ExecuteOutpatientBillRefundByPaymentResponse();
         response.setSuccess(true);
         response.setReversePaymentId(reversePaymentId);
         response.setOriginalPaymentId(originalPaymentId);
         response.setHalfRefundExecuted(halfRefundExecuted);
+        response.setNeedManualRecharge(needManualRecharge);
+        response.setPreservedSourceChargeItemIds(preservedSourceChargeItemIds);
         response.setInsuranceRevoked(true);
+        return response;
+    }
+
+    /**
+     * 装配医保半退重收准备响应。
+     *
+     * @param originalPaymentId      原支付主键
+     * @param rechargedChargeItemIds 重开待收收费明细主键
+     * @param contractId             合同主键；可空
+     * @return 响应
+     */
+    @Override
+    public PrepareOutpatientHalfRefundRechargeResponse toPrepareOutpatientHalfRefundRechargeResponse(
+        Long originalPaymentId,
+        List<Long> rechargedChargeItemIds,
+        Long contractId) {
+        PrepareOutpatientHalfRefundRechargeResponse response = new PrepareOutpatientHalfRefundRechargeResponse();
+        response.setSuccess(true);
+        response.setOriginalPaymentId(originalPaymentId);
+        response.setRechargedChargeItemIds(rechargedChargeItemIds);
+        response.setContractId(contractId);
+        return response;
+    }
+
+    /**
+     * 装配医保半退重收收口响应。
+     *
+     * @param originalPaymentId 原支付主键
+     * @return 响应
+     */
+    @Override
+    public CompleteOutpatientHalfRefundRechargeResponse toCompleteOutpatientHalfRefundRechargeResponse(
+        Long originalPaymentId) {
+        CompleteOutpatientHalfRefundRechargeResponse response = new CompleteOutpatientHalfRefundRechargeResponse();
+        response.setSuccess(true);
+        response.setOriginalPaymentId(originalPaymentId);
         return response;
     }
 
@@ -317,7 +366,8 @@ public class OutpatientRefundMapperImpl implements OutpatientRefundMapper {
     public OutpatientRefundLineItemDto toOutpatientRefundLineItemDto(
         ChargeItem chargeItem,
         Long paymentId,
-        String itemDisplayName) {
+        String itemDisplayName,
+        String quantityUnitDisplay) {
         if (chargeItem == null) {
             return null;
         }
@@ -333,6 +383,14 @@ public class OutpatientRefundMapperImpl implements OutpatientRefundMapper {
         }
         dto.setItemDisplayName(itemDisplayName);
         dto.setLineTotalAmount(chargeItem.getTotalPrice());
+        // Asm：款台数量列必显；源量为空时与划价侧一致回落 1，禁止前端整列「—」。
+        BigDecimal quantityValue = chargeItem.getQuantityValue();
+        if (quantityValue == null) {
+            quantityValue = BigDecimal.ONE;
+        }
+        dto.setQuantityValue(quantityValue);
+        // Asm：数量单位展示（目录槽解析后的文案；可空）。
+        dto.setQuantityUnit(quantityUnitDisplay);
         return dto;
     }
 

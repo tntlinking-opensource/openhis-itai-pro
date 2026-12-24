@@ -102,8 +102,9 @@ public class PageInpatientDoctorStationAdviceCatalogRequest extends AbstractHeal
      *
      * <p>院点可用来在「开立医嘱」选品中排除检验/检查/治疗（{@code 22}/{@code 23}/{@code 21}），
      * 迫使仅走申请单开立。申请单选品路径勿传本字段。</p>
+     * <p>服务端普通选品恒定排除麻醉 {@code 25}；手术 {@code 24} 不再恒定排除，可由本字段按院点追加。</p>
      */
-    @Schema(description = "额外排除诊疗 category_code（如 [\"21\",\"22\",\"23\"]）；与手术/麻醉等服务端恒定排除合并")
+    @Schema(description = "额外排除诊疗 category_code（如 [\"21\",\"22\",\"23\"]）；与麻醉 25 等服务端恒定排除合并")
     private List<String> excludeCategoryCodes;
 
     /**

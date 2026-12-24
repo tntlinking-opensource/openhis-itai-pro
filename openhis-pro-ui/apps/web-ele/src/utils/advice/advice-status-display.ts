@@ -10,10 +10,13 @@ const ADVICE_STATUS_TAG_BY_CODE: Record<string, AdviceStatusTagType> = {
   VERIFIED: 'warning',
   HOLD: 'warning',
   STOPPED: 'danger',
-  COMPLETED: 'success',
+  // COMPLETED 不用内置 type：绿/蓝已占用；走 class advice-status-tag--completed（黑白灰）
   REFUNDING: 'warning',
   REFUNDED: 'danger',
 };
+
+/** 已完成态 Tag class（浅灰底深灰字；勿用 ElTag color+light，会蓝字叠色） */
+export const ADVICE_STATUS_COMPLETED_TAG_CLASS = 'advice-status-tag--completed';
 
 /** 费用状态 Tag（ChargeItemStatus） */
 const ADVICE_CHARGE_STATUS_TAG_BY_CODE: Record<string, AdviceStatusTagType> = {
@@ -25,14 +28,30 @@ const ADVICE_CHARGE_STATUS_TAG_BY_CODE: Record<string, AdviceStatusTagType> = {
   REFUNDED: 'danger',
 };
 
-/** 医嘱签发态 Tag：仅认 statusEnum code，不认展示文案 */
+/** 医嘱签发态 Tag：仅认 statusEnum code，不认展示文案；COMPLETED 无 type，配合 class */
 export function resolveAdviceStatusTagTypeFromCode(
   statusEnum?: null | string,
-): AdviceStatusTagType {
+): AdviceStatusTagType | undefined {
   const code = String(statusEnum ?? '')
     .trim()
     .toUpperCase();
+  if (code === 'COMPLETED') {
+    return undefined;
+  }
   return ADVICE_STATUS_TAG_BY_CODE[code] ?? 'info';
+}
+
+/** 医嘱签发态自定义 class：仅 COMPLETED 返回浅紫样式类 */
+export function resolveAdviceStatusTagClassFromCode(
+  statusEnum?: null | string,
+): string | undefined {
+  const code = String(statusEnum ?? '')
+    .trim()
+    .toUpperCase();
+  if (code === 'COMPLETED') {
+    return ADVICE_STATUS_COMPLETED_TAG_CLASS;
+  }
+  return undefined;
 }
 
 /** 费用状态 Tag：仅认 chargeStatusEnum code */

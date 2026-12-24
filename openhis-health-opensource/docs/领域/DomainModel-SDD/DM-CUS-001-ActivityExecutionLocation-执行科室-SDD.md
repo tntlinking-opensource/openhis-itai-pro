@@ -1,6 +1,6 @@
 # DM-CUS-001 ActivityExecutionLocation 执行科室 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-CUS-001-ActivityExecutionLocation-执行科室.md`（v1.5.1）  
+> **对应 DM**：`docs/领域/DomainModel/DM-CUS-001-ActivityExecutionLocation-执行科室.md`（v1.5.2）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：基础数据 · 诊疗项目目录  
 > **聚合**：ActivityExecutionLocation（子实体见 §4）
@@ -278,7 +278,7 @@
 | 方法 | 入参 | 出参（类名，字段见 §4.6） | 关键实现 | `unitTestCaseId` |
 | ---- | ---- | ------------------------- | -------- | ---------------- |
 | `listExecutionRulesByActivityDefinition` | `activityDefinitionId` | `ExecutionRuleListQueryModel` | 按诊疗定义过滤，按 `priority ASC, display_order ASC, id ASC` | `TC-DM-CUS-001-R-001` |
-| `listExecutionRulesForActivityResolution` | `organizationId, activityDefinitionId, activityCategoryCode?, activityTypeCode?` | `ExecutionRuleListQueryModel` | 单品 + 匹配类型层 + 同大类默认合并去重；排序单品→类型→大类再 priority | `TC-DM-CUS-001-R-007` |
+| `listExecutionRulesForActivityResolution` | `organizationId, activityDefinitionId, activityCategoryCode?, activityTypeCode?, atTime?` | `ExecutionRuleListQueryModel` | 单品 + 匹配类型层 + 同大类默认合并去重；**按时段过滤**（`atTime` 空→now）；排序单品→类型→大类再 priority；时段外空列表 | `TC-DM-CUS-001-R-007` |
 | `listExecutionRulesByOrganization` | `organizationId, activityCategoryCode?` | `ExecutionRuleListQueryModel` | 配置页按开立科室列出规则 | `TC-DM-CUS-001-R-006` |
 | `findByActivityAndTime` | `organizationId, activityDefinitionId, activityCategoryCode?, activityTypeCode?, atTime` | `ExecutionRuleHitQueryModel` | 单品 → 类型层 → 大类默认；按 `priority ASC, id ASC` 取首 | `TC-DM-CUS-001-R-002` |
 | `findForBatchByActivityAndTime` | `activityDefinitionIds, atTime` | `ExecutionRuleBatchHitQueryModel` | 批量 IN 查询后按锚点分组取每组第一条 | `TC-DM-CUS-001-R-004` |
@@ -395,6 +395,7 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-10-27 | **代码先行回写**：对齐 DM v1.5.2；`listExecutionRulesForActivityResolution` 增加 `atTime` 时段过滤；申请单接 `findByActivityAndTime` |
 | 2026-10-07 | **配置下拉口径**：对齐 DM v1.5.1；新增 `listActivityTypeOptionsByCategory`（按大类目录 `type_enum`，排除与大类同名） |
 | 2026-10-07 | **代码先行回写**：对齐 DM v1.5.0；`activityTypeCode` 可选层；读侧三层匹配；重叠校验第三粒度 |
 | 2026-09-19 | **回更**：对齐 DM v1.4.0；配置页分类门禁；无规则回落开立科室 |

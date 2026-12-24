@@ -51,12 +51,6 @@ const rightSlots = computed(() => {
     });
   }
 
-  // if (preferencesButtonPosition.value.header) {
-  //   list.push({
-  //     index: REFERENCE_VALUE + 10,
-  //     name: 'preferences',
-  //   });
-  // }
   if (preferences.widget.themeToggle) {
     list.push({
       index: REFERENCE_VALUE + 20,
@@ -95,12 +89,10 @@ const rightSlots = computed(() => {
     }
   });
 
-  // 添加 department-selector 在 user-dropdown 之前
   if (slots['department-selector']) {
     list.push({ index: REFERENCE_VALUE + 95, name: 'department-selector' });
   }
 
-  // 添加 user-dropdown 到最后
   list.push({ index: REFERENCE_VALUE + 100, name: 'user-dropdown' });
 
   return list.toSorted((a, b) => a.index - b.index);
@@ -145,6 +137,10 @@ const { handleMenuWheel, menuScrollRef } = useHeaderMenuScroll();
       </template>
     </slot>
   </template>
+  <!-- 工作台：与刷新同级，固定在刷新右侧，不进横向滚动菜单 -->
+  <div v-if="$slots.workbench" class="header-workbench shrink-0">
+    <slot name="workbench"></slot>
+  </div>
   <div class="flex-center hidden lg:block">
     <slot name="breadcrumb"></slot>
   </div>
@@ -155,12 +151,16 @@ const { handleMenuWheel, menuScrollRef } = useHeaderMenuScroll();
     <slot :name="slot.name"></slot>
   </template>
   <div
-    ref="menuScrollRef"
+    class="header-menu-area flex h-full min-w-0 flex-1 items-center"
     :class="`menu-align-${preferences.header.menuAlign}`"
-    class="header-menu-scroll flex h-full min-w-0 flex-1 items-center"
-    @wheel="handleMenuWheel"
   >
-    <slot name="menu"></slot>
+    <div
+      ref="menuScrollRef"
+      class="header-menu-scroll flex h-full min-w-0 flex-1 items-center"
+      @wheel="handleMenuWheel"
+    >
+      <slot name="menu"></slot>
+    </div>
   </div>
   <div class="flex h-full min-w-0 flex-shrink-0 items-center">
     <template v-for="slot in rightSlots" :key="slot.name">
@@ -213,9 +213,39 @@ const { handleMenuWheel, menuScrollRef } = useHeaderMenuScroll();
   --menu-align: end;
 }
 
+.header-workbench {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  height: 100%;
+  margin-right: 2px;
+
+  /*
+   * 与右侧滚动区菜单项同高、垂直居中。
+   * 勿 height:100%——会把胶囊撑满顶栏，视觉上比「基础数据」又高又偏上。
+   */
+  :deep(.vben-menu.is-horizontal) {
+    width: auto;
+    max-width: none;
+    height: auto;
+    align-items: center;
+  }
+
+  :deep(.vben-menu.is-horizontal > .vben-menu-item),
+  :deep(.vben-menu.is-horizontal > .vben-sub-menu) {
+    height: var(--menu-item-height, 40px);
+  }
+}
+
+.header-menu-area {
+  min-width: 0;
+}
+
 .header-menu-scroll {
   overflow-x: auto;
   overflow-y: hidden;
+  /* 滚动区首尾留白，避免菜单项边框/阴影被裁切 */
+  padding-right: 8px;
   scrollbar-width: none;
   will-change: scroll-position;
 

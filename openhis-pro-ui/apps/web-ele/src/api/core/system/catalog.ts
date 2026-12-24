@@ -24,12 +24,27 @@ export interface PageMedicationCatalogParams {
   ybMatchFlag?: boolean;
   /** 医保编码模糊；undefined 表示不限 */
   ybNo?: string;
+  /**
+   * 民族药类型（院点扩展：ZI01/ZI02/ZI03）；undefined 表示不限。
+   * 通辽博德侧表筛选；产品药典页不展示。
+   */
+  ethnicMedicineTypeCode?: string;
+}
+
+/**
+ * 目录列表「是否对码 / 创建时间」展示字段（药品/耗材/诊疗共用口径）。
+ */
+export interface CatalogListYbTimeFields {
+  /** 医保是否已对码；true=是 */
+  ybMatchFlag?: boolean;
+  /** 创建时间 */
+  createdAt?: string;
 }
 
 /**
  * 药品目录项
  */
-export interface MedicationCatalogItem {
+export interface MedicationCatalogItem extends CatalogListYbTimeFields {
   id?: string;
   name?: string;
   categoryCode?: string;
@@ -310,6 +325,13 @@ export interface ExportDeviceCatalogParams {
   keyword?: string;
   categoryCode?: string;
   typeCode?: string;
+  statusEnum?: string;
+  /** 医保对码；undefined 表示不限 */
+  ybMatchFlag?: boolean;
+  /** 医保编码模糊；undefined 表示不限 */
+  ybNo?: string;
+  /** 操作人（adm_practitioner.id）；undefined 表示不限 */
+  operatorId?: string;
   /** 导入模板表头序（编号 + COLUMN_HEADERS）；后端按中文表头匹配 */
   exportColumns?: ExcelExportColumnPayload[];
 }
@@ -340,9 +362,15 @@ export async function exportDeviceCatalogApi(
 export interface ExportServiceCatalogParams {
   keyword?: string;
   categoryCode?: string;
+  /** 业务类型码；undefined 表示不限 */
+  typeEnum?: string;
   statusEnum?: string;
   /** 是否已绑定套餐子项；不传表示不限 */
   childrenFlag?: boolean;
+  /** 医保对码；undefined 表示不限 */
+  ybMatchFlag?: boolean;
+  /** 医保编码模糊；undefined 表示不限 */
+  ybNo?: string;
   /** 导入模板表头序（编号 + COLUMN_HEADERS）；后端按中文表头匹配 */
   exportColumns?: ExcelExportColumnPayload[];
 }
@@ -497,7 +525,13 @@ export interface PageServiceCatalogParams {
   pageNo?: number;
   pageSize?: number;
   name?: string;
+  /** 医保对码；undefined 表示不限；true=已对码；false=未对码 */
+  ybMatchFlag?: boolean;
+  /** 医保编码模糊；undefined 表示不限 */
+  ybNo?: string;
   categoryCode?: string;
+  /** 业务类型码（activity_type_code）；undefined 表示不限 */
+  typeEnum?: string;
   statusEnum?: string;
   /** 是否已绑定套餐子项；不传表示不限 */
   childrenFlag?: boolean;
@@ -512,7 +546,7 @@ export interface PageServiceCatalogParams {
 /**
  * 诊疗项（列表/详情共用字段子集；详情另含 children、editability* 等）
  */
-export interface ServiceCatalogItem {
+export interface ServiceCatalogItem extends CatalogListYbTimeFields {
   id?: string;
   busNo?: string;
   name?: string;
@@ -636,6 +670,10 @@ export async function createServiceCatalogApi(
  * 诊疗初始化响应
  */
 export interface ServiceCatalogInitResponse {
+  /** 目录分类下拉 */
+  diagnosisCategoryOptions?: Array<{ label?: string; value?: number | string }>;
+  /** 业务类型下拉（术语 activity_type_code） */
+  typeEnumOptions?: Array<{ label?: string; value?: number | string }>;
   [key: string]: unknown;
 }
 
@@ -646,6 +684,48 @@ export async function serviceCatalogInitApi(): Promise<ApiResponse<ServiceCatalo
   return requestClient.post<ApiResponse<ServiceCatalogInitResponse>>(
     '/serviceCatalog/getDiseaseTreatmentInit',
     {},
+  );
+}
+
+/** 内置角色当前绑定（换编码弹窗） */
+export interface BuiltInActivityBindingItem {
+  roleCode?: string;
+  roleLabel?: string;
+  rolePurpose?: string;
+  reservedBusNo?: string;
+  activityDefinitionId?: null | number | string;
+  activityName?: string;
+  activityBusNo?: string;
+  statusEnum?: string;
+}
+
+/** 换编码请求：角色 + 目标目录项 */
+export interface RebindBuiltInActivityBusNoParams {
+  roleCode: string;
+  targetActivityDefinitionId: string;
+}
+
+/**
+ * 列出皮试/代煎/采血费当前绑定
+ */
+export async function listBuiltInActivityBindingsApi(): Promise<
+  ApiResponse<BuiltInActivityBindingItem[]>
+> {
+  return requestClient.post<ApiResponse<BuiltInActivityBindingItem[]>>(
+    '/serviceCatalog/listBuiltInActivityBindings',
+    {},
+  );
+}
+
+/**
+ * 换编码：将内置角色保留号换绑到目标诊疗项目
+ */
+export async function rebindBuiltInActivityBusNoApi(
+  data: RebindBuiltInActivityBusNoParams,
+): Promise<ApiResponse<null>> {
+  return requestClient.post<ApiResponse<null>>(
+    '/serviceCatalog/rebindBuiltInActivityBusNo',
+    data,
   );
 }
 
@@ -768,16 +848,34 @@ export interface PageDeviceCatalogParams {
   categoryCode?: string;
   /** 耗材种类（device_type_code），与列表左侧筛选一致 */
   typeCode?: string;
+  /** 发布状态（ACTIVE/INACTIVE）；undefined 表示不限 */
+  statusEnum?: string;
+  /** 医保对码；undefined 表示不限；true=已对码；false=未对码 */
+  ybMatchFlag?: boolean;
+  /** 医保编码模糊；undefined 表示不限 */
+  ybNo?: string;
+  /** 操作人（adm_practitioner.id）；undefined 表示不限 */
+  operatorId?: string;
 }
 
 /**
  * 设备目录项
  */
-export interface DeviceCatalogItem {
+export interface DeviceCatalogItem extends CatalogListYbTimeFields {
   id?: string;
   busNo?: string;
   name?: string;
   merchandiseName?: string;
+  /** 创建人姓名 */
+  createdByName?: string;
+  /** 更新人姓名 */
+  updatedByName?: string;
+  /** 更新时间 */
+  updatedAt?: string;
+  /** 停用人姓名 */
+  stoppedByName?: string;
+  /** 停用时间 */
+  stoppedAt?: string;
   [key: string]: unknown;
 }
 
@@ -937,6 +1035,8 @@ export interface DeviceCatalogInitResponse {
   manufacturerOptions?: ApiOptionItem[];
   /** 供应商下拉（兼容旧字段） */
   supplierListOptions?: ApiOptionItem[];
+  /** 操作人下拉（在职且已绑定系统用户；value=practitionerId） */
+  operatorOptions?: ApiOptionItem[];
   [key: string]: unknown;
 }
 

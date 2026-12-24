@@ -52,7 +52,7 @@ public class HomepageSaveCommand {
     /** 职业字典码（4401 prfs）。 */
     private String prfsCode;
 
-    /** 婚姻状况字典码（4401 mrg_stas）。 */
+    /** 婚姻状况字典码（病案首页纸表 1/2/3/4/9）。 */
     private String mrgStasCode;
 
     /** 现住址（4401 curr_addr）。 */
@@ -324,4 +324,11 @@ public class HomepageSaveCommand {
 
     /** 输血子表全量列表；null 表示本次保存不替换子表。 */
     private List<HomepageBld> blds;
+
+    /**
+     * 本次脏字段 camelCase（应用层回写主档用；领域保存标量仍看各字段 null/空串）。
+     *
+     * <p>null=未传；empty=无人口学变更。</p>
+     */
+    private List<String> dirtyFields;
 }

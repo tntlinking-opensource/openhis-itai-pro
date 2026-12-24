@@ -4,6 +4,8 @@
  */
 package com.zxplat.application.inventory.warehouse.returntosupplier.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -73,16 +75,25 @@ public class ReturnToSupplierDetailLineDto {
     private String productName;
 
     /**
-     * 单价（包装锚进价快照）：取供应请求落库 {@code price}；优先来源进货行，缺省为批号进价（BR-WHS-RT-009）。
+     * 单价快照：取供应请求落库 {@code price}（与行 {@code unitCode} 同口径；优先进货行，缺省批号进价，BR-WHS-RT-009）。
      */
-    @Schema(description = "单价（包装锚进价） price")
+    @Schema(description = "单价（与行 unitCode 同口径） price")
     private BigDecimal price;
 
     /**
-     * 行合计金额：取供应请求落库 {@code total_price}（拆零量 × 包装锚单价，BR-MON-PKG-001）。
+     * 行合计金额：取供应请求落库 {@code total_price}（拆零量经单位归一后按包装锚公式，BR-MON-PKG-001）。
      */
     @Schema(description = "行合计 totalPrice")
     private BigDecimal totalPrice;
+
+    /** 源货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 源货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    private String sourceLocationStoreName;
 
     /** 产品目录 productCatalog（含 unitBands，详情单位回显用）。 */
     @Schema(description = "产品目录 productCatalog")

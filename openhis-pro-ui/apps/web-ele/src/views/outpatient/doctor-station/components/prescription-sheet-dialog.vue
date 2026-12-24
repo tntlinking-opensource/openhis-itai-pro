@@ -241,7 +241,6 @@ watch(
       <div class="flex-1" />
       <ElRadioGroup
         v-model="scopeTab"
-        size="small"
         class="doctor-station-rx-sheet-scope"
         @change="handleScopeTabChange"
       >
@@ -286,8 +285,9 @@ watch(
 
 <style scoped>
 .doctor-station-rx-sheet-scroll {
+  --rx-line: #b0b5bf;
   padding: 12px;
-  border: 1px solid var(--el-border-color-lighter);
+  border: 1px solid var(--rx-line);
   border-radius: 10px;
   background: var(--el-fill-color-blank);
 }
@@ -300,7 +300,7 @@ watch(
 :deep(.doctor-station-rx-sheet-scope .el-radio-button__inner) {
   color: var(--el-text-color-regular);
   background-color: var(--el-fill-color-blank);
-  border-color: var(--el-border-color);
+  border-color: #b0b5bf;
   box-shadow: none !important;
 }
 

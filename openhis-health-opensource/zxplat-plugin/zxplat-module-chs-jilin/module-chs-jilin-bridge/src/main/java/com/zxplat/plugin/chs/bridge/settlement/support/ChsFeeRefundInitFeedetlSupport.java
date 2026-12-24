@@ -10,6 +10,7 @@ import static com.zxplat.framework.core.application.util.StringUtils.isNotEmpty;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
+import com.zxplat.domain.administration.chargeitem.support.ChargeItemOffsetChainSupport;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.framework.core.application.exception.BusinessException;
@@ -23,17 +24,23 @@ import java.util.Map;
 /**
  * 2204/2301 退单行 {@code init_feedetl_sn} 解析。
  *
- * <p>仅<strong>金额为负</strong>的冲销行写原费用流水号。住院反结再生行也会写 {@code refund_id}
+ * <p>仅<strong>金额为负</strong>的冲销行写原费用流水号。住院反结再生正向行也会写 {@code refund_id}
  * 链回源 SETTLED，但金额仍为正、且源行已在 2302 撤销；若仍传 {@code init_feedetl_sn}
  * 平台会按退单查删已撤流水（HospFeed0801）。套餐子项流水为 {@code 父流水.序号} 时原流水同步替换父段。</p>
+ *
+ * <p>反结链感知：历史脏数据可能出现负→负→正；须沿 {@code refund_id} 跳过中间负行落到正向源
+ * （与 {@link ChargeItemOffsetChainSupport} / 出院校对同口径），避免 HospFeeDtlBO_121。</p>
  */
 public final class ChsFeeRefundInitFeedetlSupport {
+
+    /** 冲销链装载最大轮次（防异常长链占满库）。 */
+    private static final int MAX_OFFSET_CHAIN_LOAD_ROUNDS = 8;
 
     private ChsFeeRefundInitFeedetlSupport() {
     }
 
     /**
-     * 按本批<strong>负向冲销行</strong>的 {@code refund_id} 一次装载冲销源收费项。
+     * 按本批<strong>负向冲销行</strong>的 {@code refund_id} 链一次装载冲销源（含中间负行与正向源）。
      *
      * <p>反结再生正数行虽带 {@code refund_id}，不参与装载（不写 init）。</p>
      *
@@ -49,23 +56,43 @@ public final class ChsFeeRefundInitFeedetlSupport {
         if (chargeItemQueryService == null || chargeItems == null || chargeItems.isEmpty()) {
             return empty;
         }
-        LinkedHashSet<Long> sourceIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> pendingLoadIds = new LinkedHashSet<>();
         for (ChargeItem item : chargeItems) {
             // 仅金额为负且链回源行的冲销行需要 init；反结再生正数行跳过
             if (!isNegativeOffsetRefundLine(item)) {
                 continue;
             }
-            sourceIds.add(item.getRefundId());
+            pendingLoadIds.add(item.getRefundId());
         }
         // Pre：本批无退单行
-        if (sourceIds.isEmpty()) {
+        if (pendingLoadIds.isEmpty()) {
             return empty;
         }
-        ChargeItemQueryCommand query = new ChargeItemQueryCommand();
-        query.setIds(List.copyOf(sourceIds));
-        List<ChargeItem> sources = chargeItemQueryService.loadChargeItemsByIds(query);
         Map<Long, ChargeItem> byId = new HashMap<>();
-        if (sources != null) {
+        // Pre：多轮装载，直到冲销链上负行祖先也进索引（反结脏链负→负→正）
+        for (int round = 0; round < MAX_OFFSET_CHAIN_LOAD_ROUNDS; round++) {
+            LinkedHashSet<Long> missingIds = new LinkedHashSet<>();
+            for (Long id : pendingLoadIds) {
+                if (id == null) {
+                    continue;
+                }
+                if (!byId.containsKey(id)) {
+                    missingIds.add(id);
+                }
+            }
+            // 本轮无缺失 → 链已齐
+            if (missingIds.isEmpty()) {
+                break;
+            }
+            ChargeItemQueryCommand query = new ChargeItemQueryCommand();
+            query.setIds(List.copyOf(missingIds));
+            List<ChargeItem> sources = chargeItemQueryService.loadChargeItemsByIds(query);
+            // Gate：本轮请求的主键须全部命中
+            if (sources == null || sources.size() != missingIds.size()) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_ITEM_NOT_FOUND,
+                    "退费明细缺少原收费行，无法上传医保费用（init_feedetl_sn）");
+            }
             for (ChargeItem source : sources) {
                 // 跳过空行
                 if (source == null || source.getId() == null) {
@@ -73,12 +100,22 @@ public final class ChsFeeRefundInitFeedetlSupport {
                 }
                 byId.put(source.getId(), source);
             }
-        }
-        // Gate：refund_id 须全部命中，否则退单无法组 init_feedetl_sn
-        if (byId.size() != sourceIds.size()) {
-            throw new BusinessException(
-                ErrorCodeConstants.CHARGE_ITEM_NOT_FOUND,
-                "退费明细缺少原收费行，无法上传医保费用（init_feedetl_sn）");
+            // Pre：已装行若仍是负向，继续收集其上一级 refund_id
+            LinkedHashSet<Long> nextPending = new LinkedHashSet<>();
+            for (Long loadedId : missingIds) {
+                ChargeItem loaded = byId.get(loadedId);
+                if (loaded == null) {
+                    continue;
+                }
+                // 正向源：链终止，不再装载
+                if (!ChargeItemOffsetChainSupport.isOffsetChargeLine(loaded)) {
+                    continue;
+                }
+                if (loaded.getRefundId() != null) {
+                    nextPending.add(loaded.getRefundId());
+                }
+            }
+            pendingLoadIds = nextPending;
         }
         return byId;
     }
@@ -86,9 +123,11 @@ public final class ChsFeeRefundInitFeedetlSupport {
     /**
      * 解析退单行 {@code init_feedetl_sn}；非负向冲销行返回 null。
      *
+     * <p>沿冲销链跳过中间负行，落到正向源后再取流水号。</p>
+     *
      * @param refundItem       收费明细（仅金额为负且含 refund_id 时写 init）
      * @param refundFeedetlSn  本行上传流水（父或 父.序号）
-     * @param refundSourceById 已装载的源收费项
+     * @param refundSourceById 已装载的源收费项（须含整条链）
      * @return 原费用流水号；非冲销 / 反结再生正数为 null
      */
     public static String resolveInitFeedetlSn(
@@ -105,14 +144,22 @@ public final class ChsFeeRefundInitFeedetlSupport {
                 ErrorCodeConstants.CHARGE_ITEM_NOT_FOUND,
                 "退费明细未装载原收费行，无法上传医保费用（init_feedetl_sn）");
         }
-        ChargeItem source = refundSourceById.get(refundItem.getRefundId());
-        // Gate：refund_id 悬空
-        if (source == null) {
+        ChargeItem positiveSource =
+            ChargeItemOffsetChainSupport.resolvePositiveOffsetSource(refundItem, refundSourceById);
+        // Gate：链无法落到正向源（脏链或装载不全）
+        if (positiveSource == null) {
             throw new BusinessException(
                 ErrorCodeConstants.CHARGE_ITEM_NOT_FOUND,
-                "退费明细原收费行不存在：" + refundItem.getRefundId());
+                "退费明细无法解析原正向收费行（init_feedetl_sn）：refund_id=" + refundItem.getRefundId());
         }
-        String sourceParentSn = resolveParentFeedetlSn(source);
+        // Gate：落到的仍是负行则链未收口
+        if (ChargeItemOffsetChainSupport.isOffsetChargeLine(positiveSource)) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_ITEM_NOT_FOUND,
+                "退费明细原收费行仍为冲销负行，无法上传医保费用（init_feedetl_sn）："
+                    + positiveSource.getId());
+        }
+        String sourceParentSn = resolveParentFeedetlSn(positiveSource);
         String refundParentSn = resolveParentFeedetlSn(refundItem);
         // Pre：套餐子项流水=父.序号 → 原流水同步换父段
         if (isNotEmpty(refundFeedetlSn)

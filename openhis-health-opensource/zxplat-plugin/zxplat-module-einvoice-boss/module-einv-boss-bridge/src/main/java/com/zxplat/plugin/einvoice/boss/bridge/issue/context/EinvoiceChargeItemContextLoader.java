@@ -24,6 +24,7 @@ import com.zxplat.domain.share.enums.AccountTypeCode;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
+import com.zxplat.domain.share.utils.SelfPayZeroPriceLineSupport;
 import com.zxplat.domain.workflow.devicerequest.queries.model.DeviceRequestListModel;
 import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestQueryService;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
@@ -64,6 +65,9 @@ public class EinvoiceChargeItemContextLoader {
     /**
      * 按收费项主键列表加载明细行快照。
      *
+     * <p>目录医保等级为院内自费且行金额为 0 的收费行不进快照，不会出现在发票明细上
+     * （见 {@link SelfPayZeroPriceLineSupport}）。</p>
+     *
      * @param chargeItemIds 来自支付的 charge_item_ids 解析结果
      * @param registrationFee 是否挂号票（影响 internalCode 映射为 REG_FEE）
      * @return 博思报文可用的明细快照列表
@@ -98,6 +102,11 @@ public class EinvoiceChargeItemContextLoader {
             // 批量产品 Map 漏载时，按收费行 product_* 直查药品目录，避免票面只剩统计大类名
             if (product == null) {
                 product = loadMedicationProductFallback(row);
+            }
+            // 院内自费且售价为 0 的行对患者无应收，不进发票明细（金额为 0，票面合计不变）
+            if (product != null
+                    && SelfPayZeroPriceLineSupport.isHiddenOnPrintAndInvoice(product.getChrgitmLv(), row.getTotalPrice())) {
+                continue;
             }
             snapshot.setItemName(resolveItemName(definition, product));
             applyProductGrade(snapshot, product);

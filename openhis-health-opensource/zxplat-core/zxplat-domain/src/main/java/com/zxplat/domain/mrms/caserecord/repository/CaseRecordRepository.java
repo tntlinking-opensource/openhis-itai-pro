@@ -48,6 +48,16 @@ public interface CaseRecordRepository
             Long tenantId, Collection<Long> encounterIds);
 
     /**
+     * 按就诊主键集合批量加载未删除主档（报表入出诊断等；就诊 id 全局唯一，可不带租户）。
+     *
+     * <p>规模风险：调用方须控制 {@code encounterIds} 体量（典型本页/导出批），禁止全库 IN。</p>
+     *
+     * @param encounterIds 就诊主键集合
+     * @return 命中的主档列表（无档就诊不在结果中）
+     */
+    List<CaseRecord> findByEncounterIdInAndIsDeletedFalse(Collection<Long> encounterIds);
+
+    /**
      * 按租户 + 病案号精确查未删除主档（4103 运维按病案号解析 psn_no/setl_id）。
      *
      * @param tenantId 租户

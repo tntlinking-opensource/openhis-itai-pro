@@ -358,6 +358,7 @@ public class InventoryDepartmentDeptIssueMapperImpl implements InventoryDepartme
         res.setBusNo(head.getBusNo());
         res.setStatusEnum(head.getStatusEnum());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setPractitionerId(head.getPractitionerId());
         res.setReason(head.getReason());
         res.setRemake(head.getRemake());
@@ -417,6 +418,13 @@ public class InventoryDepartmentDeptIssueMapperImpl implements InventoryDepartme
         // 效期/行备注：供前端「有效期」「备注」列回显（与请领同构）
         dto.setEndTime(line.getEndTime());
         dto.setRemake(line.getRemake());
+        // 领用落库只写 purpose；详情双侧回填同一货位 id，供 FE source-readonly 列回显
+        Long purposeStoreId = line.getPurposeLocationStoreId();
+        if (purposeStoreId == null) {
+            purposeStoreId = line.getSourceLocationStoreId();
+        }
+        dto.setPurposeLocationStoreId(purposeStoreId);
+        dto.setSourceLocationStoreId(purposeStoreId);
         dto.setItemName(null);
         dto.setSpec(null);
         dto.setManufacturer(null);
@@ -462,6 +470,12 @@ public class InventoryDepartmentDeptIssueMapperImpl implements InventoryDepartme
                 item.setCategoryEnum(categoryCode);
                 item.setPurposeTypeEnum(purposeTypeCode);
                 item.setPurposeLocationId(request.getPurposeLocationId());
+                Long purposeStoreId = line.getPurposeLocationStoreId();
+                if (purposeStoreId == null) {
+                    // FE 选品只带回 source：镜像为 purpose 再落库
+                    purposeStoreId = line.getSourceLocationStoreId();
+                }
+                item.setPurposeLocationStoreId(purposeStoreId);
                 // 领用科室：手选行政科室落库，与科室药房解耦
                 item.setConsumingOrganizationId(request.getConsumingOrganizationId());
                 item.setPractitionerId(request.getPractitionerId());
@@ -505,6 +519,7 @@ public class InventoryDepartmentDeptIssueMapperImpl implements InventoryDepartme
         }
         CreateDeptIssueRequest synthetic = new CreateDeptIssueRequest();
         synthetic.setPurposeLocationId(request.getPurposeLocationId());
+        synthetic.setPurposeLocationStoreId(request.getPurposeLocationStoreId());
         synthetic.setConsumingOrganizationId(request.getConsumingOrganizationId());
         synthetic.setPractitionerId(request.getPractitionerId());
         synthetic.setReason(request.getReason());
@@ -808,6 +823,7 @@ public class InventoryDepartmentDeptIssueMapperImpl implements InventoryDepartme
         InventoryItemModel inv, ProductDefinitionDisplayDto pr) {
         ProductDefinitionItemDto dto = new ProductDefinitionItemDto();
         dto.setInventoryItemId(inv.getId());
+        dto.setPurposeLocationStoreId(inv.getLocationStoreId());
         dto.setProductTableName(inv.getItemTable());
         dto.setProductDefinitionId(inv.getItemId());
         dto.setAvailableQuantity(inv.getQuantity());
@@ -818,6 +834,7 @@ public class InventoryDepartmentDeptIssueMapperImpl implements InventoryDepartme
             dto.setProductName(pr.getProductName());
             dto.setSpecification(pr.getTotalVolume());
             dto.setManufacturer(pr.getManufacturer());
+            dto.setApprovalNumber(pr.getApprovalNumber());
         } else {
             dto.setProductName(null);
             dto.setSpecification(null);

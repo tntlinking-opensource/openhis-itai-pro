@@ -14,7 +14,7 @@ import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
 
 import type { FormInstance } from 'element-plus';
 
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, ref, toRef, watch } from 'vue';
 
 import { Trash2 } from '@zxplat/icons';
 import { useUserStore } from '@zxplat/stores';
@@ -41,6 +41,7 @@ import { useCompactViewport } from '#/composables/use-compact-viewport';
 import { useInvDocDetailGrid } from '#/composables/use-inv-doc-detail-grid';
 import { useInvDocGridRowOps } from '#/composables/use-inv-doc-grid-row-ops';
 import { useInvDocParentSyncSession } from '#/composables/use-inv-doc-parent-sync-session';
+import { useSelectOptionKeywordFilter } from '#/composables/use-select-option-keyword-filter';
 import {
   agreePurchaseOrderApi,
   createPurchaseOrderApi,
@@ -63,6 +64,15 @@ import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { formatInventoryLineTotal, formatPurchaseMoneyDisplay } from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  useInvDocLinePurposeStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
+import {
   inboundReceiptPickMedicineCell,
   mapInboundReceiptProductPickListRow,
 } from '#/utils/inventory/inbound-receipt-product-pick-list';
@@ -78,6 +88,8 @@ import {
   normalizeInboundProductUnitBands,
   persistDisplayQtyAsSplitForBands,
   resolveInboundLinePersistUnitCodeForBands,
+  resolvePersistInboundLineUnitPrice,
+  syncInboundPackageUnitPriceAnchor,
 } from '#/utils/inventory/inbound-product-unit-bands';
 import {
   buildInboundReceiptDocActionFlags,
@@ -158,6 +170,13 @@ const emit = defineEmits<{
   documentSaved: [{ busNo?: string }];
 }>();
 
+/** 供应商下拉：名称 / 拼音 / 五笔过滤 */
+const {
+  displayedOptions: displayedSupplierOptions,
+  filterMethod: filterSupplierOptions,
+  onVisibleChange: onSupplierSelectVisibleChange,
+} = useSelectOptionKeywordFilter(toRef(props, 'supplierOptions'));
+
 const userStore = useUserStore();
 
 interface HeadFormModel {
@@ -186,9 +205,12 @@ interface OrderPreviewRow {
   selectedBandKind?: string;
   unitList?: { label?: string; value: string; value_dictText?: string }[];
   __prevBandKind?: string;
+  /** 包装进价会话锚；单位切换派生展示价，防拆零往返残差 */
+  __packageUnitPrice?: number;
   unitPrice: number;
   totalAmount: string;
   remark: string;
+  purposeLocationStoreId?: number | string;
 }
 
 function defaultHeadForm(): HeadFormModel {
@@ -201,6 +223,24 @@ function defaultHeadForm(): HeadFormModel {
     itemTableType: '',
   };
 }
+
+const purposeWarehouseId = ref<number | string | undefined>(undefined);
+watch(
+  () => headForm.value.warehouseId,
+  (wid) => {
+    purposeWarehouseId.value = wid;
+  },
+  { immediate: true },
+);
+const {
+  purposeStoreOptions,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  sourceStoreOptions,
+  sourceStoreColumnVisible,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLinePurposeStoreOptions(purposeWarehouseId);
 
 function firstItemTableTypeValue(): string {
   const o = props.itemTableTypeOptions?.[0];
@@ -236,12 +276,15 @@ const headForm = ref<HeadFormModel>(defaultHeadForm());
 const headFormRef = ref<FormInstance>();
 const detailRowVersion = ref<number | string | undefined>(undefined);
 
-const headFormRules = computed(() => ({
-  ...buildInventoryLocationHeadFormRules({
-    warehouseId: '库房',
-  }),
-  supplierId: [inventoryRequiredSelectRule('供应商')],
-}));
+const headFormRules = computed(() => {
+  const rules = {
+    ...buildInventoryLocationHeadFormRules({
+      warehouseId: '库房',
+    }),
+    supplierId: [inventoryRequiredSelectRule('供应商')],
+  } as Record<string, unknown>;
+  return rules;
+});
 
 /** 保存/保存并提交进行中：置灰防双击并发建单或软删重插出重复明细 */
 const saving = ref(false);
@@ -500,7 +543,7 @@ function mapDetailLineToGrid(
   const categoryCode =
     String(catalog?.categoryCode ?? (ln as { categoryCode?: string }).categoryCode ?? '').trim() ||
     undefined;
-  return {
+  const row: OrderPreviewRow = {
     id: idStr,
     medicinePick: name
       ? {
@@ -529,6 +572,13 @@ function mapDetailLineToGrid(
     remark: String(ln.remake ?? ''),
     categoryCode,
   };
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
+  return row;
 }
 
 function recalcOrderLineTotal(row: OrderPreviewRow) {
@@ -567,20 +617,30 @@ function syncRowFromProductPick(pick: Record<string, unknown>, row: OrderPreview
     row.selectedBandKind = kind;
     row.unitList = inboundUnitBandSelectOptions(bands);
     row.__prevBandKind = kind;
+    const catalogPurchase = inventoryPickNumberField(pick, 'purchasePrice');
+    row.__packageUnitPrice =
+      catalogPurchase !== undefined && Number.isFinite(catalogPurchase)
+        ? catalogPurchase
+        : undefined;
     applyInboundBandKindToRow(row, kind);
     const resolved = inboundResolveDisplayUnitPrice({
       bands,
       displayBandKind: kind,
-      legacyUnitPrice: inventoryPickNumberField(pick, 'purchasePrice'),
+      legacyUnitPrice: catalogPurchase,
     });
     row.unitPrice = resolved ?? 0;
+    if (row.__packageUnitPrice === undefined) {
+      syncInboundPackageUnitPriceAnchor(row, kind);
+    }
   } else {
     row.selectedBandKind = 'LEGACY';
     row.unitList = [{ value: 'LEGACY', label: '单位' }];
     row.__prevBandKind = 'LEGACY';
     row.purchaseUnit = inventoryPickStringField(pick, 'unitCode');
     row.unitPrice = inventoryPickNumberField(pick, 'purchasePrice');
+    syncInboundPackageUnitPriceAnchor(row, 'LEGACY');
   }
+  applyProductPickToInvDocLineLocationStores(pick, row);
   recalcOrderLineTotal(row);
 }
 
@@ -712,6 +772,13 @@ function buildPurchaseOrderColumns(w: PurchaseOrderTableColWidthPreset): VxeGrid
         props: { amountField: 'totalAmount' },
       },
     },
+    ...buildInvDocLineLocationStoreColumns({
+      sourceStoreOptions,
+      purposeStoreOptions,
+      sourceVisible: sourceStoreColumnVisible,
+      purposeVisible: purposeStoreColumnVisible,
+      mode: 'purpose-only',
+    }),
     {
       field: 'remark',
       title: '备注',
@@ -733,8 +800,20 @@ function buildPurchaseOrderColumns(w: PurchaseOrderTableColWidthPreset): VxeGrid
   ];
 }
 
-const ORDER_EDITABLE_COLUMN_FIELDS = new Set(['_qtyUnit', 'medicinePick', 'remark', 'unitPrice']);
-const ORDER_EDIT_FIELD_ORDER = ['medicinePick', '_qtyUnit', 'unitPrice', 'remark'] as const;
+const ORDER_EDITABLE_COLUMN_FIELDS = new Set([
+  '_qtyUnit',
+  'medicinePick',
+  'purposeLocationStoreId',
+  'remark',
+  'unitPrice',
+]);
+const ORDER_EDIT_FIELD_ORDER = [
+  'medicinePick',
+  '_qtyUnit',
+  'purposeLocationStoreId',
+  'unitPrice',
+  'remark',
+] as const;
 type OrderEditField = (typeof ORDER_EDIT_FIELD_ORDER)[number];
 const ORDER_VERTICAL_NAV_FIELDS = new Set<OrderEditField>(['_qtyUnit', 'unitPrice', 'remark']);
 
@@ -769,12 +848,11 @@ const {
 
 /** 视口切换时同步明细列宽到 vxe（不改列结构） */
 watch(
-  orderTableColWidth,
-  (w) => {
+  [orderTableColWidth, storeColumnsLayoutRevision],
+  ([w]) => {
     const next = buildPurchaseOrderColumns(w);
     gridOptions.columns = next;
-    const grid = gridApi?.grid as { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void } | null;
-    grid?.loadColumn?.(next);
+    reloadInvDocGridColumns(gridApi, next);
   },
   { deep: true },
 );
@@ -825,17 +903,25 @@ interface OrderDraftSnap {
 const parentSync = useInvDocParentSyncSession<OrderDraftSnap>();
 
 /** 将父级详情写入主区（含 loadGen 防异步串扰） */
-function applyPersistedDetailFromParent(loadGen?: number) {
+async function applyPersistedDetailFromParent(loadGen?: number) {
   if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
   const detail = props.orderDetail;
   if (detail?.busNo) {
     syncHeadFromDetail(detail);
+    await reloadStoreOptionsForWarehouse(
+      preserveApiIdForRequest(headForm.value.warehouseId),
+      'purpose',
+    );
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     const gridRows = (detail.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchOrderGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    const nextCols = buildPurchaseOrderColumns(orderTableColWidth.value);
+    gridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchOrderGridEditConfig();
     triggerPaneFlash();
     return;
   }
@@ -870,7 +956,7 @@ async function syncFromParentContext() {
         applyEmptyState();
       },
       loadByBusNo: async (_busNo, gen) => {
-        applyPersistedDetailFromParent(gen);
+        await applyPersistedDetailFromParent(gen);
       },
     },
   );
@@ -924,21 +1010,35 @@ function buildLinesPayload(): PurchaseOrderLineDto[] {
         legacyUnitCode: r.purchaseUnit,
         selectedBandKind: r.selectedBandKind,
       }) ?? String(r.purchaseUnit ?? '');
+    const price = resolvePersistInboundLineUnitPrice({
+      unitPrice: r.unitPrice,
+      selectedBandKind: r.selectedBandKind,
+      unitBands: r.unitBands,
+      __packageUnitPrice: r.__packageUnitPrice,
+      categoryCode: r.categoryCode,
+    });
+    if (price !== undefined) {
+      r.unitPrice = price;
+      syncInboundPackageUnitPriceAnchor(r, r.selectedBandKind);
+      recalcOrderLineTotal(r);
+    }
     return {
       itemTable: String(r.itemTable ?? ''),
       itemId: r.itemId as number | string,
       itemQuantity: persisted.itemQuantity,
       unitCode,
-      price: r.unitPrice,
+      price: price !== undefined && Number.isFinite(price) ? price : r.unitPrice,
       totalPrice: r.totalAmount === '' ? undefined : Number(r.totalAmount),
       occurrenceTime,
       remake: r.remark,
+      ...packInvDocLineLocationStoresForApi(r),
     };
   });
 }
 
 async function validateBeforeSave(): Promise<boolean> {
-  if (!(await validateInventoryHeadFormFields(headFormRef.value, ['warehouseId', 'supplierId']))) {
+  const headFields = ['warehouseId', 'supplierId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return false;
   }
   if (!String(headForm.value.itemTableType ?? '').trim()) {
@@ -955,12 +1055,13 @@ async function validateBeforeSave(): Promise<boolean> {
     ElMessage.warning('请至少添加一行订货明细');
     return false;
   }
-  for (const ln of lines) {
-    if (!ln.itemTable || ln.itemId === undefined) {
+  const rows = collectGridRows();
+  for (const [i, r] of rows.entries()) {
+    if (!r.itemTable || r.itemId === undefined) {
       ElMessage.warning('明细中存在未选择项目的行');
       return false;
     }
-    if (!String(ln.unitCode ?? '').trim()) {
+    if (!String(r.purchaseUnit ?? '').trim()) {
       ElMessage.warning('明细中存在未选择单位的行');
       return false;
     }
@@ -1268,6 +1369,7 @@ async function applyLinkableDeptPurchaseRequestToDraft(row: LinkableDeptPurchase
       headForm.value.itemTableType = String(firstTable);
     }
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
+    noteDetailLinesHaveStores(gridRows);
     orderGridEdit.resetFormMode();
     void nextTick(() => {
       gridApi?.grid?.loadData(gridRows);
@@ -1515,15 +1617,17 @@ defineExpose({
         @mousedown="orderGridEdit.onSurfaceMouseDown"
       >
         <div class="shrink-0">
-          <div class="mb-1 flex min-w-0 items-center justify-between gap-2">
+          <div class="inv-doc-head-meta">
             <SectionTitle title="订货单信息" class="min-w-0" />
-            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-              <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-              <span
-                :class="isCompactViewport ? 'text-xs' : 'text-sm'"
-                style="color: var(--el-text-color-primary)"
-                >{{ orderHeaderStatusText }}</span
-              >
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span
+                  :class="isCompactViewport ? 'text-xs' : 'text-sm'"
+                  style="color: var(--el-text-color-primary)"
+                  >{{ orderHeaderStatusText }}</span
+                >
+              </div>
             </div>
           </div>
           <ElForm
@@ -1541,14 +1645,16 @@ defineExpose({
               <ElFormItem label="供应商" prop="supplierId" required>
                 <ElSelect
                   v-model="headForm.supplierId"
-                  placeholder="请选择"
+                  placeholder="请选择（支持拼音）"
                   class="w-full"
                   filterable
                   clearable
                   :disabled="!documentEditable"
+                  :filter-method="filterSupplierOptions"
+                  @visible-change="onSupplierSelectVisibleChange"
                 >
                   <ElOption
-                    v-for="s in supplierOptions"
+                    v-for="s in displayedSupplierOptions"
                     :key="String(s.value)"
                     :label="s.label"
                     :value="String(s.value)"
@@ -1599,24 +1705,26 @@ defineExpose({
                   />
                 </ElSelect>
               </ElFormItem>
-              <ElFormItem label="关联申请" class="sm:col-span-2 lg:col-span-2 xl:col-span-2">
-                <div class="flex min-w-0 items-center gap-2">
+              <div class="inv-doc-head-link-wrap">
+                <ElFormItem label="关联申请" class="inv-doc-head-link-field">
                   <ElInput
                     :model-value="headForm.originalBusNo"
-                    class="min-w-0 flex-1"
+                    class="w-full"
                     readonly
                     disabled
                     placeholder="可选；须为已同意的科室采购申请单"
                   />
-                  <ElButton
-                    class="shrink-0"
-                    :disabled="!canEditOriginalBusNo"
-                    @click="openLinkDeptDialog"
-                  >
-                    {{ linkDeptButtonLabel }}
-                  </ElButton>
-                </div>
-              </ElFormItem>
+                </ElFormItem>
+                <ElButton
+                  link
+                  type="primary"
+                  class="inv-doc-head-link-action"
+                  :disabled="!canEditOriginalBusNo"
+                  @click="openLinkDeptDialog"
+                >
+                  {{ linkDeptButtonLabel }}
+                </ElButton>
+              </div>
             </div>
           </ElForm>
         </div>

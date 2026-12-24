@@ -135,7 +135,7 @@ public class OrderTemplateLine extends BaseAuditedEntity {
     }
 
     /**
-     * 校验行类型与组套种类一致（BR-OTL-026）。
+     * 校验行类型与组套种类一致（BR-OTL-026、BR-OTL-033）。
      *
      * @param templateKindEnum 头表组套种类 code
      */
@@ -144,10 +144,10 @@ public class OrderTemplateLine extends BaseAuditedEntity {
             && OrderTemplateLineKind.MEDICATION.getCode().equals(this.lineKindEnum)) {
             throw new BusinessException(ErrorCodeConstants.ORDER_TEMPLATE_INVALID_ARGUMENT, "划价组套禁止维护药品行");
         }
-        // 申请单组套只收诊疗行，检查/检验/治疗类别由应用层校验 groupKey
+        // 申请单组套允许诊疗与耗材，禁止药品；检查/检验/治疗类别由应用层校验 groupKey（BR-OTL-033）
         if (OrderTemplateKind.SERVICE_APPLY.getCode().equals(templateKindEnum)
-            && !OrderTemplateLineKind.SERVICE.getCode().equals(this.lineKindEnum)) {
-            throw new BusinessException(ErrorCodeConstants.ORDER_TEMPLATE_INVALID_ARGUMENT, "申请单组套仅允许诊疗行");
+            && OrderTemplateLineKind.MEDICATION.getCode().equals(this.lineKindEnum)) {
+            throw new BusinessException(ErrorCodeConstants.ORDER_TEMPLATE_INVALID_ARGUMENT, "申请单组套禁止维护药品行");
         }
     }
 

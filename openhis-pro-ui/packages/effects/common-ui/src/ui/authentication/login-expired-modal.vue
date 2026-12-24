@@ -6,7 +6,7 @@ import { computed, watch } from 'vue';
 import { $t } from '@zxplat/locales';
 
 import { useVbenModal } from '@zxplat-core/popup-ui';
-import { Slot, VbenAvatar } from '@zxplat-core/shadcn-ui';
+import { Slot, VbenAvatar, VbenButton } from '@zxplat-core/shadcn-ui';
 
 interface Props extends AuthenticationProps {
   avatar?: string;
@@ -22,6 +22,11 @@ const props = withDefaults(defineProps<Props>(), {
   zIndex: 0,
 });
 
+const emit = defineEmits<{
+  /** 用户主动放弃原地重登，退出到完整登录页 */
+  toLogin: [];
+}>();
+
 const open = defineModel<boolean>('open');
 
 const [Modal, modalApi] = useVbenModal();
@@ -32,6 +37,10 @@ watch(
     modalApi.setState({ isOpen: val });
   },
 );
+
+function handleToLogin() {
+  emit('toLogin');
+}
 
 const getZIndex = computed(() => {
   return props.zIndex || calcZIndex();
@@ -84,6 +93,9 @@ function calcZIndex() {
       >
         <slot> </slot>
       </Slot>
+      <VbenButton class="mt-4 w-full" variant="ghost" @click="handleToLogin">
+        {{ $t('authentication.loginAgainToLoginPage') }}
+      </VbenButton>
     </Modal>
   </div>
 </template>

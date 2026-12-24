@@ -1,22 +1,10 @@
-﻿import {
-  ControlType,
-  ElementType,
-  FlexDirection,
-  type IElement,
-} from '@hufe921/canvas-editor';
+﻿import { ControlType, ElementType, FlexDirection, type IElement } from '@hufe921/canvas-editor';
 
 type ControlConfig = NonNullable<IElement['control']>;
 
 function controlId(): string {
   return `ctl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
-
-/** 文本/数字/日期：图一淡蓝底 + 方括号占位。打印时由高亮补丁去掉此色，用户高亮保留 */
-export const FILL_CONTROL_CHROME = {
-  prefix: '[',
-  postfix: ']',
-  highlight: '#eff6ff',
-} as const;
 
 /**
  * 单选/复选/下拉必须有前缀和后缀元素，画布才知道控件从哪到哪。
@@ -25,22 +13,66 @@ export const FILL_CONTROL_CHROME = {
  */
 export const CHOICE_CONTROL_BOUNDARY = '\u2060';
 
+/**
+ * 文本/数字/日期：纸质填空认槽 + 零宽边界（与单选同一套 \u2060）。
+ * 不要方括号：编辑/打印都不画、不占宽，避免打印藏括号窜行。
+ * 绘图层（vite.canvas-editor-patch v17 纸质填空）：
+ *   idle 空槽 / 已填 Word 填空底 #f0f8ff（aliceblue，α=1）+ 淡下划线认槽；
+ *   悬停与编辑无底色；悬停/编辑只在整段槽头/槽尾加深小竖线。
+ *   槽内末（末字、竖线内侧）仍是 editing；槽外右才是 POSTFIX。
+ *   PREFIX/POSTFIX 纸面各 4px（打印仍 0）；打开稿时抹掉 minWidth，避免库在字后塞空位。
+ */
+export const FILL_CONTROL_CHROME = {
+  prefix: CHOICE_CONTROL_BOUNDARY,
+  postfix: CHOICE_CONTROL_BOUNDARY,
+  /** 空槽 idle 底：Word 填空 aliceblue（字下背景，不改字色） */
+  highlight: '#f0f8ff',
+  /** 已填 idle 底（默认与空槽同色） */
+  filledHighlight: '#f0f8ff',
+  /** 悬停：无底色（仍画头尾竖线） */
+  hoverHint: 'transparent',
+  /** 真正编辑中：无底色（光标在 PLACEHOLDER/VALUE 内，含槽内末） */
+  editHighlight: 'transparent',
+  /** @deprecated 旧名，等同 editHighlight；保留以免模板展开引用断裂 */
+  hoverHighlight: 'transparent',
+  /** 悬停/编辑竖线：槽头/槽尾加深蓝 */
+  edgeColor: '#2563eb',
+} as const;
+
+/** 历史浅蓝也当 chrome，打开旧稿时仍走打印去底 / 悬停逻辑 */
+export const FILL_CONTROL_CHROME_LEGACY = '#eff6ff';
+
+/** 填写槽占位字：纸质填空略深灰 */
+export const FILL_CONTROL_PLACEHOLDER_COLOR = '#4b515a';
+
 function isFillControlType(type: ControlType | string | undefined) {
   return type === ControlType.TEXT || type === ControlType.NUMBER || type === ControlType.DATE;
 }
 
 function isChoiceControlType(type: ControlType | string | undefined) {
-  return (
-    type === ControlType.CHECKBOX || type === ControlType.RADIO || type === ControlType.SELECT
-  );
+  return type === ControlType.CHECKBOX || type === ControlType.RADIO || type === ControlType.SELECT;
 }
 
-/** 只给填写类控件套蓝底括号；单选/多选/下拉保持纯选项，无括号无蓝底 */
+/** 前后缀组件是否为填写类控件边界 */
+function isFillBoundaryComponent(el: IElement): boolean {
+  const comp = el.controlComponent;
+  if (comp !== 'prefix' && comp !== 'postfix') return false;
+  return isFillControlType(el.control?.type);
+}
+
+/** 元数据下拉（SELECT + conceptId）：与文本槽同款纸质填空认槽 */
+function isMetaSelectControl(control: ControlConfig | undefined) {
+  return !!control?.conceptId && control.type === ControlType.SELECT;
+}
+
+/** 只给填写类控件套蓝底 + 零宽边界；工具栏普通选项不带底；元数据下拉保留浅蓝 */
 export function applyControlChrome(control: ControlConfig) {
-  if (isFillControlType(control.type)) {
+  if (isFillControlType(control.type) || isMetaSelectControl(control)) {
     control.prefix = FILL_CONTROL_CHROME.prefix;
     control.postfix = FILL_CONTROL_CHROME.postfix;
     control.highlight = FILL_CONTROL_CHROME.highlight;
+    // 库会在 POSTFIX 后塞空位撑到 minWidth，字后头空一大块。填写槽跟字形走。
+    if (control.minWidth) delete control.minWidth;
     return;
   }
   if (isChoiceControlType(control.type)) {
@@ -54,11 +86,124 @@ export function applyControlChromeInElements(elements: IElement[] | undefined) {
   if (!elements?.length) return;
   for (const el of elements) {
     if (el.control) applyControlChrome(el.control);
+    // 展开节点：旧 `[` `]` / 其它边界统一洗成零宽；补上认槽色
+    const metaSelectChrome =
+      isMetaSelectControl(el.control) &&
+      (el.controlComponent === 'prefix' ||
+        el.controlComponent === 'postfix' ||
+        !!el.controlComponent);
+    if (isFillBoundaryComponent(el) || metaSelectChrome) {
+      if (el.controlComponent === 'prefix' || el.controlComponent === 'postfix') {
+        el.value = CHOICE_CONTROL_BOUNDARY;
+      }
+      el.highlight = FILL_CONTROL_CHROME.highlight;
+      if (el.color === '#60a5fa') delete el.color;
+    } else if (el.control && isFillControlType(el.control.type) && el.controlComponent) {
+      el.highlight = FILL_CONTROL_CHROME.highlight;
+    }
     const rows = el.trList;
     if (!rows?.length) continue;
     for (const row of rows) {
       for (const cell of row.tdList ?? []) {
         applyControlChromeInElements(cell.value);
+      }
+    }
+  }
+}
+
+/**
+ * 按 fieldKey（conceptId）把目录里的「必填」回写到纸面控件。
+ * 旧模板未带 control.required 时，打开后也能画出红/绿点。
+ */
+export function applyMetadataRequiredInElements(
+  elements: IElement[] | undefined,
+  requiredByKey: ReadonlyMap<string, boolean>,
+) {
+  if (!elements?.length || !requiredByKey.size) return;
+  for (const el of elements) {
+    const key = String(el.control?.conceptId ?? '').trim();
+    if (key && el.control && requiredByKey.has(key)) {
+      el.control.required = requiredByKey.get(key) === true;
+    }
+    const rows = el.trList;
+    if (!rows?.length) continue;
+    for (const row of rows) {
+      for (const cell of row.tdList ?? []) {
+        applyMetadataRequiredInElements(cell.value, requiredByKey);
+      }
+    }
+  }
+}
+
+/**
+ * 按目录 allowDelete 回写 deletable（仅写病历运行时用）。
+ * allowDelete=false → deletable=false；否则恢复默认可删。
+ */
+export function applyMetadataAllowDeleteInElements(
+  elements: IElement[] | undefined,
+  allowDeleteByKey: ReadonlyMap<string, boolean>,
+) {
+  if (!elements?.length || !allowDeleteByKey.size) return;
+  for (const el of elements) {
+    const key = String(el.control?.conceptId ?? '').trim();
+    if (key && el.control && allowDeleteByKey.has(key)) {
+      if (allowDeleteByKey.get(key) === false) {
+        el.control.deletable = false;
+      } else {
+        delete el.control.deletable;
+      }
+    }
+    const rows = el.trList;
+    if (!rows?.length) continue;
+    for (const row of rows) {
+      for (const cell of row.tdList ?? []) {
+        applyMetadataAllowDeleteInElements(cell.value, allowDeleteByKey);
+      }
+    }
+  }
+}
+
+/**
+ * 按目录 editableDefault 回写 disabled（仅写病历运行时用）。
+ * editable=false → disabled=true；否则可编辑。
+ */
+export function applyMetadataEditableInElements(
+  elements: IElement[] | undefined,
+  editableByKey: ReadonlyMap<string, boolean>,
+) {
+  if (!elements?.length || !editableByKey.size) return;
+  for (const el of elements) {
+    const key = String(el.control?.conceptId ?? '').trim();
+    if (key && el.control && editableByKey.has(key)) {
+      el.control.disabled = editableByKey.get(key) !== true;
+    }
+    const rows = el.trList;
+    if (!rows?.length) continue;
+    for (const row of rows) {
+      for (const cell of row.tdList ?? []) {
+        applyMetadataEditableInElements(cell.value, editableByKey);
+      }
+    }
+  }
+}
+
+/**
+ * 模版设计态：清掉「不可删 / 只读」锁，设计时可自由改槽。
+ * 必填（required）保留——红/绿点模版页也要画，由目录回填，不在这里删。
+ */
+export function clearMetadataRuntimeLocksInElements(elements: IElement[] | undefined) {
+  if (!elements?.length) return;
+  for (const el of elements) {
+    const key = String(el.control?.conceptId ?? '').trim();
+    if (key && el.control) {
+      delete el.control.deletable;
+      el.control.disabled = false;
+    }
+    const rows = el.trList;
+    if (!rows?.length) continue;
+    for (const row of rows) {
+      for (const cell of row.tdList ?? []) {
+        clearMetadataRuntimeLocksInElements(cell.value);
       }
     }
   }

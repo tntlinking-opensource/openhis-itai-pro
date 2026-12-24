@@ -225,6 +225,12 @@ public final class DeptIssueReturnLineHelper {
             snap.setPrice(ref.getPrice());
             snap.setEndTime(ref.getEndTime());
             snap.setRemake(ref.getRemake());
+            Long purposeStoreId = ref.getPurposeLocationStoreId();
+            if (purposeStoreId == null) {
+                purposeStoreId = ref.getSourceLocationStoreId();
+            }
+            snap.setPurposeLocationStoreId(purposeStoreId);
+            snap.setSourceLocationStoreId(purposeStoreId);
             snapshots.add(snap);
         }
         return snapshots;
@@ -319,6 +325,10 @@ public final class DeptIssueReturnLineHelper {
         private LocalDateTime endTime;
         /** 源领用行备注。 */
         private String remake;
+        /** 源领用行目的货位主键。 */
+        private Long purposeLocationStoreId;
+        /** 源领用行源货位主键（与目的对齐口径）。 */
+        private Long sourceLocationStoreId;
 
         public String getItemTable() {
             return itemTable;
@@ -410,6 +420,34 @@ public final class DeptIssueReturnLineHelper {
          */
         public void setRemake(String remake) {
             this.remake = remake;
+        }
+
+        /**
+         * @return 源领用行目的货位主键
+         */
+        public Long getPurposeLocationStoreId() {
+            return purposeLocationStoreId;
+        }
+
+        /**
+         * @param purposeLocationStoreId 源领用行目的货位主键
+         */
+        public void setPurposeLocationStoreId(Long purposeLocationStoreId) {
+            this.purposeLocationStoreId = purposeLocationStoreId;
+        }
+
+        /**
+         * @return 源领用行源货位主键
+         */
+        public Long getSourceLocationStoreId() {
+            return sourceLocationStoreId;
+        }
+
+        /**
+         * @param sourceLocationStoreId 源领用行源货位主键
+         */
+        public void setSourceLocationStoreId(Long sourceLocationStoreId) {
+            this.sourceLocationStoreId = sourceLocationStoreId;
         }
     }
 

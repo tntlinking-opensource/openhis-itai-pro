@@ -30,6 +30,7 @@ public class KeyMedicationUsageReportMapperImpl implements KeyMedicationUsageRep
      * @param encounterClassOptions   就诊类型选项
      * @param keyDrugTypeOptions      重点药类型选项（四旗）
      * @param medicinePropertyOptions 药品性质选项（麻/精）
+     * @param categoryOptions         药品目录类型选项（西药/中成药等）
      * @return 初始化响应
      */
     @Override
@@ -38,7 +39,8 @@ public class KeyMedicationUsageReportMapperImpl implements KeyMedicationUsageRep
         String defaultDateTo,
         List<OptionDto> encounterClassOptions,
         List<OptionDto> keyDrugTypeOptions,
-        List<OptionDto> medicinePropertyOptions) {
+        List<OptionDto> medicinePropertyOptions,
+        List<OptionDto> categoryOptions) {
         LoadKeyMedicationUsageReportPageInitResponse response =
             new LoadKeyMedicationUsageReportPageInitResponse();
         response.setDefaultDateFrom(defaultDateFrom);
@@ -46,6 +48,7 @@ public class KeyMedicationUsageReportMapperImpl implements KeyMedicationUsageRep
         response.setEncounterClassOptions(encounterClassOptions);
         response.setKeyDrugTypeOptions(keyDrugTypeOptions);
         response.setMedicinePropertyOptions(medicinePropertyOptions);
+        response.setCategoryOptions(categoryOptions);
         return response;
     }
 

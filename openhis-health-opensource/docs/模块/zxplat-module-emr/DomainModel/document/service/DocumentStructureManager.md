@@ -12,7 +12,7 @@ doc_type: type_card
 
 ## 说明
 
-Tiptap JSON 结构解析与按数据项名赋值。
+占位：现行 Canvas 信封结构化读写主路径在前端按控件 `conceptId`；服务端按 conceptId 遍历尚未实现，本服务接口保持无副作用（空列表 / 原样返回）。见 `docs/模块/zxplat-module-emr/18-Canvas病历与content契约.md`。
 
 ## 关联
 

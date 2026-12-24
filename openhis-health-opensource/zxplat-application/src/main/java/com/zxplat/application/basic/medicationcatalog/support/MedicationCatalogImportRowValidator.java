@@ -21,7 +21,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 药品目录导入行校验器（模板 v1.0）：收集全量错误，不短路；通过后回填解析字段。
+ * 药品目录导入行校验器（模板 v1.2）：收集全量错误，不短路；通过后回填解析字段。
  * <p>DDD 值为自由文字。文件内同键只保留首行；库内同键标记跳过（不报错、不更新）。</p>
  */
 @Service
@@ -328,6 +328,24 @@ public class MedicationCatalogImportRowValidator {
                 row.setMaximumRetailPrice(limit);
             }
         }
+        if (StringUtils.isNotEmpty(row.getDefaultMarkupRateText())) {
+            BigDecimal markup = this.parseNonNegativeDecimal(
+                row, row.getDefaultMarkupRateText(), "默认加价倍率", errors);
+            if (markup != null) {
+                // 0 视为未填（与限价同口径）；须 ≥1 才有业务意义
+                if (markup.compareTo(BigDecimal.ZERO) == 0) {
+                    row.setDefaultMarkupRate(null);
+                } else if (markup.compareTo(BigDecimal.ONE) < 0) {
+                    errors.add(this.rowError(
+                        row.getExcelRowNum(),
+                        "默认加价倍率",
+                        MedicationCatalogImportConstants.ERR_NUMBER,
+                        "默认加价倍率须为空、1（不加价）或大于 1"));
+                } else {
+                    row.setDefaultMarkupRate(markup);
+                }
+            }
+        }
         if (StringUtils.isNotEmpty(row.getItemMinQuantityText())) {
             BigDecimal minQty = this.parseNonNegativeDecimal(row, row.getItemMinQuantityText(), "警戒线最低值", errors);
             if (minQty != null) {
@@ -416,6 +434,20 @@ public class MedicationCatalogImportRowValidator {
         row.setRxFlag(this.resolveYesNoDefaultFalse(row, row.getRxFlagText(), "处方药标志", errors));
         row.setNationalMonitorFlag(this.resolveYesNoDefaultFalse(row, row.getNationalMonitorFlagText(), "国家重点监控药品", errors));
         row.setCentralPurchaseFlag(this.resolveYesNoDefaultFalse(row, row.getCentralPurchaseFlagText(), "集采药品", errors));
+        row.setOneRetreatTwoAntiFlag(
+            this.resolveYesNoDefaultFalse(row, row.getOneRetreatTwoAntiFlagText(), "一退两抗", errors));
+        // 民族药类型：选填；可写中文或 ZI01/02/03
+        if (StringUtils.isNotEmpty(row.getEthnicMedicineTypeText())) {
+            this.resolveTerm(row, index, MedicationCatalogImportTerminologyIndex.DICT_ETHNIC_MEDICINE,
+                row.getEthnicMedicineTypeText(), "民族药类型", errors, ResolvedField.ETHNIC_MEDICINE);
+        }
+        // 结余留用批次号：选填；术语 surplus_retention_batch_code
+        if (StringUtils.isNotEmpty(row.getSurplusRetentionBatchText())) {
+            this.resolveTerm(row, index, MedicationCatalogImportTerminologyIndex.DICT_SURPLUS_RETENTION,
+                row.getSurplusRetentionBatchText(), "结余留用批次号", errors, ResolvedField.SURPLUS_RETENTION);
+        }
+        // 是否活性：选填；空白走领域新建默认 true
+        row.setActiveFlag(this.resolveYesNoOptional(row, row.getActiveFlagText(), "是否活性", errors));
     }
 
     private void resolveChrgitmLv(
@@ -712,6 +744,14 @@ public class MedicationCatalogImportRowValidator {
         }
         if (field == ResolvedField.DDD_UNIT) {
             row.setDddUnitCode(code);
+            return;
+        }
+        if (field == ResolvedField.ETHNIC_MEDICINE) {
+            row.setEthnicMedicineTypeCode(code);
+            return;
+        }
+        if (field == ResolvedField.SURPLUS_RETENTION) {
+            row.setSurplusRetentionBatchCode(code);
         }
     }
 
@@ -783,6 +823,8 @@ public class MedicationCatalogImportRowValidator {
         RATE,
         DOSAGE_INSTR,
         DDD_CODE,
-        DDD_UNIT
+        DDD_UNIT,
+        ETHNIC_MEDICINE,
+        SURPLUS_RETENTION
     }
 }

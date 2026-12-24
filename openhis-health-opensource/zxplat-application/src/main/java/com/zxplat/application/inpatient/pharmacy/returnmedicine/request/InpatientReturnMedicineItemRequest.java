@@ -27,4 +27,8 @@ public class InpatientReturnMedicineItemRequest implements Serializable {
     @NotNull(message = "dispenseId 不能为空")
     @JsonSerialize(using = ToStringSerializer.class)
     private Long dispenseId;
+
+    /** 退回药品扫到的追溯码，逗号分隔。有码批确认退药时必填。 */
+    @Schema(description = "退药扫描追溯码")
+    private String traceNo;
 }

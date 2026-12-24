@@ -265,8 +265,11 @@ public class InpatientSettleReadLoader {
     /**
      * 加载已结算单查阅读视图（IF-IP-STL-07）：历史 payment 列表 + 指定单明细快照。
      *
+     * <p>待结算页与已结算页共用本读口。尚无 SUCCESS/REFUNDED 住院临床结算流水时
+     * 返回空视图（HTTP 200），禁止再抛 EX-IP-STL-110，避免待结患者打开页面被当成结算失败。</p>
+     *
      * @param query 须含 encounterId、patientId；paymentId 可空（默认最近一笔）
-     * @return 已结算查阅读结果
+     * @return 已结算查阅读结果；无历史时 payments/lines 为空、activePaymentId 为空
      */
     public SettledInpatientPaymentViewResult loadSettledInpatientPaymentView(SettledInpatientPaymentViewQuery query) {
         if (query == null || query.getEncounterId() == null || query.getPatientId() == null) {
@@ -303,10 +306,18 @@ public class InpatientSettleReadLoader {
             }
             historyPayments.add(payment);
         }
+        // Gate：尚无历史结单 → 空视图 200（待结算 Tab 正常态；禁止 EX-IP-STL-110）
         if (historyPayments.isEmpty()) {
-            throw new BusinessException(
-                InpatientSettleConstants.EX_IP_STL_110,
-                "无历史结算单");
+            return inpatientSettleReadAssembler.toSettledInpatientPaymentViewResult(
+                query.getEncounterId(),
+                Collections.emptyList(),
+                null,
+                null,
+                null,
+                BigDecimal.ZERO,
+                null,
+                Collections.emptyList(),
+                Collections.emptyList());
         }
         // Pre：按 bill_date、id 倒序；未传 paymentId 时默认最近正向结单
         historyPayments.sort(
@@ -333,6 +344,8 @@ public class InpatientSettleReadLoader {
                 detailsByPaymentId,
                 encounter,
                 paymentReconciliationQueryService);
+        // Asm：同就诊 HOSPITAL_DEPOSIT/UN_PAY 按 bill_date 回填应退，供已结页展示「退现金」
+        inpatientSettleReadAssembler.fillPrepayRefundAmounts(paymentBriefs, allPayments);
         Long activePaymentId = query.getPaymentId();
         if (activePaymentId == null) {
             // Pre：未指定 paymentId 时默认最近正向结单（AS-IP-FIN-003 IF-IP-STL-07；反结后避免默认落到逆向条）
@@ -352,13 +365,14 @@ public class InpatientSettleReadLoader {
         }
         List<InpatientSettleChargeLineDto> lines = inpatientSettleReadAssembler.toInpatientSettleChargeLineDtoList(
             chargeItems, productByKey, false);
-        // Pre：IF-IP-STL-07 历史以 payment 为主；tendered/display=个人现金 P；P=0 时回落收费项合计供费用票面展示
-        BigDecimal paymentBatchTotal = inpatientSettleReadAssembler.resolvePaymentBatchTotal(activePayment);
-        if (paymentBatchTotal == null || paymentBatchTotal.compareTo(BigDecimal.ZERO) <= 0) {
-            // 医保全覆盖等个人现金为 0：费用明细展示仍按收费项合计（票面口径，非渠道实收）
-            paymentBatchTotal = sumChargeItemAmount(chargeItems);
+        // Pre：费用票面合计认收费项（含自费户行）。tendered/display=个人现金 P，仅表示患者自付，
+        // 不得冒充总费用，否则自费切割行从明细/大类统计被压掉（看起来「缺钱」）。
+        BigDecimal feeFaceTotal = sumChargeItemAmount(chargeItems);
+        if (feeFaceTotal == null || feeFaceTotal.compareTo(BigDecimal.ZERO) <= 0) {
+            // 无绑项时回落个人现金 P（历史脏数据兜底）
+            feeFaceTotal = inpatientSettleReadAssembler.resolvePaymentBatchTotal(activePayment);
         }
-        inpatientSettleReadAssembler.alignChargeLineAmountsToPaymentMaster(lines, paymentBatchTotal);
+        inpatientSettleReadAssembler.alignChargeLineAmountsToPaymentMaster(lines, feeFaceTotal);
         Map<Long, List<PaymentStaticSnapshotQueryModel>> staticRowsByPaymentId =
             paymentReconciliationQueryService.mapPaymentRecStaticsByReconciliationIds(
                 Collections.singleton(activePaymentId));
@@ -369,7 +383,7 @@ public class InpatientSettleReadLoader {
         List<InpatientSettleCategorySummaryDto> categories = null;
         List<InpatientSettleChargeLineDto> responseLines = lines;
         if (InpatientSettleConstants.PRESENTATION_MODE_SUMMARY.equals(mode.trim())) {
-            categories = this.resolveSettledCategorySummary(lines, paymentStaticRows, paymentBatchTotal);
+            categories = this.resolveSettledCategorySummary(lines, paymentStaticRows, feeFaceTotal);
             responseLines = null;
         }
         Map<Long, String> operatorNameById = practitionerQueryService.mapDisplayNameByEntererIds(
@@ -385,7 +399,7 @@ public class InpatientSettleReadLoader {
             activePaymentId,
             activePayment.getBillDate(),
             operatorName,
-            paymentBatchTotal,
+            feeFaceTotal,
             payMethodText,
             responseLines,
             categories);
@@ -396,13 +410,13 @@ public class InpatientSettleReadLoader {
      *
      * @param alignedLines       已按 payment 对齐金额的明细行
      * @param paymentStaticRows  fin_payment_rec_static 快照
-     * @param paymentBatchTotal  payment 本批合计
+     * @param feeFaceTotal       费用票面合计（收费项，含自费户行）
      * @return 大类汇总
      */
     private List<InpatientSettleCategorySummaryDto> resolveSettledCategorySummary(
         List<InpatientSettleChargeLineDto> alignedLines,
         List<PaymentStaticSnapshotQueryModel> paymentStaticRows,
-        BigDecimal paymentBatchTotal) {
+        BigDecimal feeFaceTotal) {
         if (paymentStaticRows != null && !paymentStaticRows.isEmpty()) {
             List<BigDecimal> staticAmounts = new ArrayList<>();
             for (PaymentStaticSnapshotQueryModel staticRow : paymentStaticRows) {
@@ -412,7 +426,8 @@ public class InpatientSettleReadLoader {
                 staticAmounts.add(staticRow.getAmount());
             }
             BigDecimal staticTotal = MonetaryAmountSupport.sumThenSettle(staticAmounts);
-            if (MonetaryAmountSupport.equalsAtSettleScale(staticTotal, paymentBatchTotal)) {
+            // Gate：快照合计须对齐费用票面（含自费），禁止拿个人现金 P 去卡快照
+            if (MonetaryAmountSupport.equalsAtSettleScale(staticTotal, feeFaceTotal)) {
                 List<InpatientSettleCategorySummaryDto> fromStatic =
                     inpatientSettleReadAssembler.toInpatientSettleCategorySummaryFromPaymentStatic(
                         paymentStaticRows);

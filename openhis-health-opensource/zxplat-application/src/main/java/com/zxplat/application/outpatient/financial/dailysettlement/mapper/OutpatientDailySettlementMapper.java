@@ -9,6 +9,7 @@ import com.zxplat.application.outpatient.financial.dailysettlement.dto.Outpatien
 import com.zxplat.application.outpatient.financial.dailysettlement.request.PreviewOutpatientDailySettlementRequest;
 import com.zxplat.application.outpatient.financial.dailysettlement.request.SubmitOutpatientDailySettlementRequest;
 import com.zxplat.application.outpatient.financial.dailysettlement.response.ExportOutpatientDailySettlementPatientResponse;
+import com.zxplat.application.outpatient.financial.dailysettlement.response.ExportOutpatientDailySettlementSummaryResponse;
 import com.zxplat.application.outpatient.financial.dailysettlement.response.LoadOutpatientDailySettlementPageInitResponse;
 import com.zxplat.application.outpatient.financial.dailysettlement.response.PreviewOutpatientDailySettlementResponse;
 import com.zxplat.application.outpatient.financial.dailysettlement.response.SubmitOutpatientDailySettlementResponse;
@@ -76,6 +77,7 @@ public interface OutpatientDailySettlementMapper {
      * @param expenseProperty          费用性质展示过滤，可空
      * @param insuranceByContractBusNo 合同 bus_no → 是否医保
      * @param finTypeOptions           fin_type_code 字典项（上半区展示顺序）
+     * @param includePatientSummaries  true 才装配患者分项；false/空跳过按单现算（月窗）
      * @return 日结查询响应
      */
     PreviewOutpatientDailySettlementResponse toPreviewOutpatientDailySettlementResponse(
@@ -88,7 +90,8 @@ public interface OutpatientDailySettlementMapper {
         Set<Long> hospitalizedPatientIds,
         String expenseProperty,
         Map<String, Boolean> insuranceByContractBusNo,
-        List<OptionDto> finTypeOptions);
+        List<OptionDto> finTypeOptions,
+        boolean includePatientSummaries);
 
     /**
      * 提交请求转领域命令。
@@ -156,9 +159,9 @@ public interface OutpatientDailySettlementMapper {
         Integer paymentCount);
 
     /**
-     * 患者分项块 → 导出行（金额解析为 BigDecimal，供 AnnotatedExcelExporter 写数字格）。
+     * 患者分项块 → 导出行（一行一结算单；金额解析为 BigDecimal，供 AnnotatedExcelExporter 写数字格）。
      *
-     * @param patientSummaries 预览患者分项；可空
+     * @param patientSummaries 预览患者分项（已按 payment 拆）；可空
      * @return 导出行；无分项时为空列表
      */
     List<OutpatientDailySettlementPatientExportRowDto> toPatientExportRows(
@@ -172,4 +175,13 @@ public interface OutpatientDailySettlementMapper {
      * @return 导出响应
      */
     ExportOutpatientDailySettlementPatientResponse toExportPatientResponse(byte[] body, int rowCount);
+
+    /**
+     * 装配日结合计导出响应（真 xlsx 字节；表单网格版式）。
+     *
+     * @param body     xlsx 内容
+     * @param rowCount 导出行数
+     * @return 导出响应
+     */
+    ExportOutpatientDailySettlementSummaryResponse toExportSummaryResponse(byte[] body, int rowCount);
 }

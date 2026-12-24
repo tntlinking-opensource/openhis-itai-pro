@@ -42,7 +42,6 @@ import com.zxplat.domain.medication.medicationrequest.queries.model.MedicationRe
 import com.zxplat.domain.medication.medicationrequest.queries.model.MedicationRequestListQueryModel;
 import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestQueryService;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
-import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.constants.PlatformRoleCodeConstants;
@@ -50,7 +49,6 @@ import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
-import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
 import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
 import com.zxplat.framework.core.application.exception.BusinessException;
@@ -104,9 +102,6 @@ public class NurseStationSkinTestAppService {
 
     /** 患者与就诊一致性 Gate。 */
     private final PatientEncounterConsistencyGate patientEncounterConsistencyGate;
-
-    /** 皮试检查活动定义解析。 */
-    private final ActivityDefinitionQueryService activityDefinitionQueryService;
 
     /** 皮试药医嘱列表加载。 */
     private final MedicationRequestQueryService medicationRequestQueryService;
@@ -187,9 +182,6 @@ public class NurseStationSkinTestAppService {
             InpatientEncounterContextQueryModel encounterSnapshot =
                 this.requireVisibleEncounterSnapshot(request.getEncounterId(), request.getPatientId());
 
-            Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-                GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
-
             String doctorSource = GenerateSource.DOCTOR_PRESCRIPTION.getCode();
             List<MedicationRequestListQueryModel> skinTestMedications =
                 this.filterVerifiedSkinTestMedications(
@@ -201,11 +193,9 @@ public class NurseStationSkinTestAppService {
                 serviceRequestQueryService.listServiceRequestsByGenerateSource(
                     request.getEncounterId(),
                     doctorSource);
-            // Pre：索引 doctor-prescription 皮试检查 SR（based_on → 皮试药，可多 companion，BR-IP-STK-002/009）
+            // Pre：索引 doctor-prescription companion（based_on → 皮试药；不绑诊疗项 activityId）
             Map<Long, List<ServiceRequestListModel>> doctorPrescriptionSkinTestSrByMedicationRequestId =
-                this.indexDoctorPrescriptionSkinTestServiceRequests(
-                    doctorPrescriptionServiceRequests,
-                    skinTestActivityId);
+                this.indexDoctorPrescriptionSkinTestServiceRequests(doctorPrescriptionServiceRequests);
 
             // Pre：无 doctor 联动 SR 的皮试药不进 Tab 列表（BR-IP-STK-009）
             skinTestMedications = this.filterMedicationsWithDoctorSkinTestServiceRequest(
@@ -326,9 +316,6 @@ public class NurseStationSkinTestAppService {
             InpatientNurseStationConstants.MSG_ENCOUNTER_PENDING_SETTLEMENT_ORDER_FORBIDDEN);
         this.validateSaveRequestFields(request);
 
-        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
-
         // Pre：皮试药须已校对且属于当前就诊列表准入集合
         MedicationRequestDetailQueryModel medicationDetail =
             medicationRequestQueryService.loadMedicationRequestById(request.getMedicationRequestId());
@@ -353,10 +340,9 @@ public class NurseStationSkinTestAppService {
                 "该皮试医嘱不可登记，请刷新列表");
         }
 
-        // Pre（BR-IP-STK-009）：解析目标 companion doctor-prescription 皮试检查 SR
+        // Pre（BR-IP-STK-009）：解析目标 companion（挂本皮试药；不绑诊疗项）
         ServiceRequestListModel doctorSkinTestServiceRequest = this.resolveDoctorPrescriptionSkinTestServiceRequest(
             request.getEncounterId(),
-            skinTestActivityId,
             request.getMedicationRequestId(),
             request.getSkinTestServiceRequestId());
         Long skinTestServiceRequestId = doctorSkinTestServiceRequest.getId();
@@ -602,24 +588,19 @@ public class NurseStationSkinTestAppService {
     }
 
     /**
-     * 索引 doctor-prescription 皮试检查 SR：皮试药 id → companion SR 列表（保留全部，BR-IP-STK-002）。
+     * 索引 doctor-prescription companion SR：皮试药 id → companion 列表（不绑 activityId，BR-IP-STK-002）。
      *
-     * @param serviceRequests    doctor-prescription 服务申请列表
-     * @param skinTestActivityId 皮试检查活动 id
+     * @param serviceRequests doctor-prescription 服务申请列表
      * @return 索引表
      */
     private Map<Long, List<ServiceRequestListModel>> indexDoctorPrescriptionSkinTestServiceRequests(
-        List<ServiceRequestListModel> serviceRequests,
-        Long skinTestActivityId) {
+        List<ServiceRequestListModel> serviceRequests) {
         Map<Long, List<ServiceRequestListModel>> indexed = new LinkedHashMap<>();
-        if (serviceRequests == null || skinTestActivityId == null) {
+        if (serviceRequests == null) {
             return indexed;
         }
         for (ServiceRequestListModel serviceRequest : serviceRequests) {
             if (serviceRequest == null || serviceRequest.getId() == null) {
-                continue;
-            }
-            if (!skinTestActivityId.equals(serviceRequest.getActivityId())) {
                 continue;
             }
             if (!TableNameConstants.MED_MEDICATION_REQUEST.equals(serviceRequest.getBasedOnTable())
@@ -633,25 +614,22 @@ public class NurseStationSkinTestAppService {
     }
 
     /**
-     * 解析目标 doctor-prescription 皮试检查 SR（BR-IP-STK-009）。
+     * 解析目标 doctor-prescription 皮试 companion SR（BR-IP-STK-009）。
      *
      * <p>请求携带 {@code skinTestServiceRequestId} 时按该 id 匹配；否则单 companion 自动取用，
-     * 多 companion 须显式指定以免写错行。</p>
+     * 多 companion 须显式指定以免写错行。识别按挂皮试药，不绑诊疗项。</p>
      *
      * @param encounterId              就诊 id
-     * @param skinTestActivityId       皮试检查活动 id
      * @param medicationRequestId      皮试药医嘱 id
      * @param skinTestServiceRequestId 可选目标 companion SR id
-     * @return doctor 皮试检查 SR 列表模型
+     * @return doctor 皮试 companion SR 列表模型
      */
     private ServiceRequestListModel resolveDoctorPrescriptionSkinTestServiceRequest(
         Long encounterId,
-        Long skinTestActivityId,
         Long medicationRequestId,
         Long skinTestServiceRequestId) {
         List<ServiceRequestListModel> companions = this.listDoctorPrescriptionSkinTestCompanions(
             encounterId,
-            skinTestActivityId,
             medicationRequestId);
         // 无 companion：医生未开立皮试检查
         if (companions.isEmpty()) {
@@ -680,16 +658,14 @@ public class NurseStationSkinTestAppService {
     }
 
     /**
-     * 列出锚定指定皮试药的全部 doctor-prescription 皮试检查 companion SR。
+     * 列出锚定指定皮试药的全部 doctor-prescription companion SR（不绑诊疗项）。
      *
      * @param encounterId         就诊 id
-     * @param skinTestActivityId  皮试检查活动 id
      * @param medicationRequestId 皮试药医嘱 id
      * @return companion 列表（可能为空）
      */
     private List<ServiceRequestListModel> listDoctorPrescriptionSkinTestCompanions(
         Long encounterId,
-        Long skinTestActivityId,
         Long medicationRequestId) {
         List<ServiceRequestListModel> companions = new ArrayList<>();
         String doctorSource = GenerateSource.DOCTOR_PRESCRIPTION.getCode();
@@ -700,9 +676,6 @@ public class NurseStationSkinTestAppService {
         }
         for (ServiceRequestListModel serviceRequest : serviceRequests) {
             if (serviceRequest == null || serviceRequest.getId() == null) {
-                continue;
-            }
-            if (!skinTestActivityId.equals(serviceRequest.getActivityId())) {
                 continue;
             }
             if (!TableNameConstants.MED_MEDICATION_REQUEST.equals(serviceRequest.getBasedOnTable())) {

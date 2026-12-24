@@ -1,4 +1,4 @@
-﻿/** 插入控件时的常用选项预设（与 Tiptap EMR 弹窗同口径） */
+﻿/** 插入控件时的常用选项预设 */
 export const WIDGET_OPTION_PRESETS = [
   {
     key: 'yesNo',

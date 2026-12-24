@@ -289,8 +289,8 @@ public class EncounterDomainService {
     /**
      * 门诊取消接诊：在诊/暂离/完诊回退为已挂号，收口活动接诊医生，供窗口退号前由医生明示同意。
      *
-     * <p>与账单门禁无关；本聚合仅迁移就诊状态与 ADMITTER。本诊病历/诊断/医嘱须已删净的门禁在
-     * 应用层 IF-DOR-06 Pre（BR-DOR-011）完成，不在此跨聚合校验。
+     * <p>本聚合仅迁移就诊状态与 ADMITTER。本诊<strong>非挂号</strong>费用须净清零的门禁在应用层
+     * IF-DOR-06 Pre（BR-DOR-011，与 BR-REG-015 同口径）完成；病历/诊断/医嘱不在领域也不在本方法校验。
      * 持久化后发布 {@link OutpatientReceptionCancelledEvent}。</p>
      *
      * @param command 取消接诊命令
@@ -853,6 +853,8 @@ public class EncounterDomainService {
             encounter.setOrganizationId(item.getTargetDepartmentId());
             encounter.setAdmitSourceCode(item.getAdmitSourceCode());
             encounter.setInWayCode(item.getInWayCode());
+            // 治疗类别：门诊转住院可先落，登记回显与病案首页 autoFill 同源
+            encounter.setTrtTypeCode(item.getTrtTypeCode());
             encounter.setPriorityEnum(item.getPriorityCode());
             // 医生办理意向：仅提示款台医保办/自费办，不建账户、不触发医保入院
             encounter.setChargeIntent(item.getChargeIntent());
@@ -875,6 +877,15 @@ public class EncounterDomainService {
                 participant.setPractitionerId(item.getRequestDoctorId());
                 participant.markActive(now);
                 participants.add(participant);
+            }
+            // 意向主治：有值则落 ATTENDING_DOCTOR，供住院登记选患者时回显
+            if (item.getAttendingDoctorId() != null) {
+                EncounterParticipant attending = new EncounterParticipant();
+                attending.setEncounterId(encounter.getId());
+                attending.setRoleCode(EncounterParticipantRole.ATTENDING_DOCTOR.getCode());
+                attending.setPractitionerId(item.getAttendingDoctorId());
+                attending.markActive(now);
+                participants.add(attending);
             }
             if (item.getWardId() != null) {
                 EncounterLocation ward = new EncounterLocation();
@@ -970,6 +981,10 @@ public class EncounterDomainService {
             if (StringUtils.isNotEmpty(item.getInWayCode())) {
                 encounter.setInWayCode(item.getInWayCode());
             }
+            // 治疗类别非空时写入就诊头表，供病案首页 autoFill
+            if (StringUtils.isNotEmpty(item.getTrtTypeCode())) {
+                encounter.setTrtTypeCode(item.getTrtTypeCode());
+            }
             if (StringUtils.isNotEmpty(item.getPriorityCode())) {
                 encounter.setPriorityEnum(item.getPriorityCode());
             }
@@ -1024,6 +1039,10 @@ public class EncounterDomainService {
         }
         if (StringUtils.isNotEmpty(item.getInWayCode())) {
             encounter.setInWayCode(item.getInWayCode());
+        }
+        // 直登同样落治疗类别，避免首页仅能手工补
+        if (StringUtils.isNotEmpty(item.getTrtTypeCode())) {
+            encounter.setTrtTypeCode(item.getTrtTypeCode());
         }
         if (StringUtils.isNotEmpty(item.getPriorityCode())) {
             encounter.setPriorityEnum(item.getPriorityCode());
@@ -1123,7 +1142,7 @@ public class EncounterDomainService {
     }
 
     /**
-     * 确认转床（DM-ADM-002 §6.1.18）：已入科患者迁至目标床，状态保持 {@code IN_PROGRESS}。
+     * 确认转床（DM-ADM-002 §6.1.15；**BR-ENC-023**）：结算前在床患者迁至目标床，状态保持不变。
      *
      * @param command 转床命令，{@code fromBedId} 须与当前活动床一致
      */
@@ -1135,7 +1154,7 @@ public class EncounterDomainService {
         List<BedTransferredEvent> events = new ArrayList<>();
         for (ConfirmBedTransferCommand.ConfirmBedTransferItemCommand item : items) {
             Encounter encounter = this.requireEncounter(encounterMap, item.getEncounterId());
-            // Pre：仅已入科在院允许换床。
+            // Pre：结算前在床态（IN_PROGRESS/ON_HOLD/PENDING）允许换床；已结算拒绝。
             encounter.assertInpatientBedTransferAllowed();
             LocalDateTime effectiveAt = LocalDateTime.now();
             Long activeBedId = this.requireActiveBedId(item.getEncounterId());
@@ -1227,15 +1246,16 @@ public class EncounterDomainService {
     }
 
     /**
-     * 更正门诊挂号科室：只改就诊 {@code organization_id}。
+     * 更正门诊挂号科室与/或挂号医生。
      *
-     * <p>不迁移就诊状态，不改参与者，不重占号源。院点未放宽时，目标科室当日已有占名额就诊则拒绝。</p>
+     * <p>科室变化时写 {@code organization_id}；医生变化时收口/重写活动 {@code REGISTRATION_DOCTOR}。
+     * 允许科室不变只改医生；医生传 null 表示清空。不迁移就诊状态、不重占号源、不改接诊医生。</p>
      *
-     * @param command 就诊与目标门诊科室；可带同日同科防重跳过标志
+     * @param command 就诊、目标科室，以及目标挂号医生（可空）；可带同日同科防重跳过标志
      */
     public void correctOutpatientRegistrationDepartment(CorrectOutpatientRegistrationDepartmentCommand command) {
         if (command == null || command.getEncounterId() == null || command.getDepartmentId() == null) {
-            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "更正挂号科室缺少就诊或科室");
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "更正挂号缺少就诊或科室");
         }
         Encounter encounter = this.requireEncounterForUpdate(command.getEncounterId(), EncounterClass.AMB.getCode());
         encounter.assertClass(EncounterClass.AMB.getCode());
@@ -1248,29 +1268,94 @@ public class EncounterDomainService {
         if (!allowed) {
             throw new BusinessException(
                 ErrorCodeConstants.ENCOUNTER_INVALID_STATUS,
-                "仅待挂号、已挂号、已分诊、就诊中或暂停的门诊就诊可修改挂号科室");
+                "仅待挂号、已挂号、已分诊、就诊中或暂停的门诊就诊可修改挂号科室或医生");
         }
-        if (command.getDepartmentId().equals(encounter.getOrganizationId())) {
-            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "挂号科室未变化");
+        boolean departmentChanged = !command.getDepartmentId().equals(encounter.getOrganizationId());
+        Long currentRegistrationDoctorId = this.findActiveRegistrationDoctorId(encounter.getId());
+        boolean doctorChanged = !Objects.equals(currentRegistrationDoctorId, command.getPractitionerId());
+        if (!departmentChanged && !doctorChanged) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "挂号科室与医生均未变化");
         }
-        if (!Boolean.TRUE.equals(command.getSkipSameDaySameDeptDuplicateCheck())) {
-            LocalDate registrationDay;
-            if (encounter.getStartTime() != null) {
-                registrationDay = encounter.getStartTime().toLocalDate();
-            } else {
-                registrationDay = LocalDate.now();
+        if (departmentChanged) {
+            if (!Boolean.TRUE.equals(command.getSkipSameDaySameDeptDuplicateCheck())) {
+                LocalDate registrationDay;
+                if (encounter.getStartTime() != null) {
+                    registrationDay = encounter.getStartTime().toLocalDate();
+                } else {
+                    registrationDay = LocalDate.now();
+                }
+                this.assertNoOutpatientDuplicate(
+                    encounter.getPatientId(), command.getDepartmentId(), registrationDay);
             }
-            this.assertNoOutpatientDuplicate(
-                encounter.getPatientId(), command.getDepartmentId(), registrationDay);
+            encounter.setOrganizationId(command.getDepartmentId());
+            encounterRepository.save(encounter);
         }
-        encounter.setOrganizationId(command.getDepartmentId());
-        encounterRepository.save(encounter);
+        if (doctorChanged) {
+            this.replaceActiveRegistrationDoctor(encounter.getId(), command.getPractitionerId());
+        }
     }
 
     /**
-     * 互换床（DM-ADM-002 §6.1.18a）：两名在院患者对调活动床位位置。
+     * 读取活动挂号医生参与者主键；无活动 {@code REGISTRATION_DOCTOR} 时返回 null。
      *
-     * <p>双方保持 {@code IN_PROGRESS}；各发布一条 {@link BedTransferredEvent}。
+     * @param encounterId 就诊主键
+     * @return 活动挂号医生医务人员主键；无则 null
+     */
+    private Long findActiveRegistrationDoctorId(Long encounterId) {
+        List<EncounterParticipant> active = participantRepository.findAllByEncounterIdAndRoleCodeAndStatusEnum(
+            encounterId,
+            EncounterParticipantRole.REGISTRATION_DOCTOR.getCode(),
+            EncounterActivityStatus.ACTIVE.getCode());
+        if (active == null || active.isEmpty()) {
+            return null;
+        }
+        for (EncounterParticipant row : active) {
+            if (row != null && row.getPractitionerId() != null) {
+                return row.getPractitionerId();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 收口全部活动挂号医生，并按需写入新的活动 {@code REGISTRATION_DOCTOR}。
+     *
+     * @param encounterId    就诊主键
+     * @param practitionerId 目标医生；null 表示仅清空
+     */
+    private void replaceActiveRegistrationDoctor(Long encounterId, Long practitionerId) {
+        LocalDateTime now = LocalDateTime.now();
+        List<EncounterParticipant> toSave = new ArrayList<>();
+        List<EncounterParticipant> active = participantRepository.findAllByEncounterIdAndRoleCodeAndStatusEnum(
+            encounterId,
+            EncounterParticipantRole.REGISTRATION_DOCTOR.getCode(),
+            EncounterActivityStatus.ACTIVE.getCode());
+        if (active != null) {
+            for (EncounterParticipant old : active) {
+                if (old == null) {
+                    continue;
+                }
+                old.markCompleted(now);
+                toSave.add(old);
+            }
+        }
+        if (practitionerId != null) {
+            EncounterParticipant next = new EncounterParticipant();
+            next.setEncounterId(encounterId);
+            next.setRoleCode(EncounterParticipantRole.REGISTRATION_DOCTOR.getCode());
+            next.setPractitionerId(practitionerId);
+            next.markActive(now);
+            toSave.add(next);
+        }
+        if (!toSave.isEmpty()) {
+            participantRepository.saveAll(toSave);
+        }
+    }
+
+    /**
+     * 互换床（DM-ADM-002 §6.1.15a；**BR-ENC-023**）：两名结算前在床患者对调活动床位位置。
+     *
+     * <p>双方保持原就诊状态；各发布一条 {@link BedTransferredEvent}。
      * Location 床态对调由应用层编排。</p>
      *
      * @param command 互换命令，通常 {@code items} 仅含一条 A/B 就诊对
@@ -1717,8 +1802,9 @@ public class EncounterDomainService {
     /**
      * 出院召回（DM-ADM-002 §6.1.25，AS-IP-FIN-004 召回写）。
      *
-     * <p>仅 {@code DISCHARGED→IN_PROGRESS} + INSERT 活动 {@code WARD}（不 INSERT 活动床、不占床）。
-     * 反结与撤销出院嘱由应用层收银台召回编排先行完成；本方法悲观行锁后迁移就诊主档与病区轨迹。</p>
+     * <p>{@code DISCHARGED→IN_PROGRESS} + INSERT 活动 {@code WARD}（不 INSERT 活动床、不占床），
+     * 并按清床收口的最近 COMPLETED 批次<strong>恢复活动参与者</strong>（含 {@code ADMITTER}，对齐 **BR-ENC-004**）。
+     * 反结与撤销出院嘱由应用层收银台召回编排先行完成；本方法悲观行锁后迁移就诊主档、病区与参与者。</p>
      *
      * @param command 召回命令
      */
@@ -1732,6 +1818,7 @@ public class EncounterDomainService {
         Map<Long, Encounter> encounterMap = new LinkedHashMap<>();
         List<Encounter> encountersToSave = new ArrayList<>();
         List<EncounterLocation> locationsToSave = new ArrayList<>();
+        List<EncounterParticipant> participantsToSave = new ArrayList<>();
         List<InpatientDischargeRecalledEvent> events = new ArrayList<>();
         for (RecallInpatientDischargeCommand.RecallInpatientDischargeItemCommand item : sortedItems) {
             Encounter encounter = this.requireEncounterForUpdate(
@@ -1740,6 +1827,7 @@ public class EncounterDomainService {
             encounter.assertClass(EncounterClass.IMP.getCode());
             String previousStatus = encounter.getStatusEnum();
             LocalDateTime recalledAt;
+            // 召回时刻未传则取当前，供病区与参与者恢复批次对齐
             if (item.getRecalledAt() == null) {
                 recalledAt = LocalDateTime.now();
             } else {
@@ -1749,6 +1837,7 @@ public class EncounterDomainService {
                 encounter.getId(), encounter.getPatientId());
             event.setPreviousStatusEnum(previousStatus);
             if (EncounterStatus.DISCHARGED.getCode().equals(previousStatus)) {
+                // 已清床召回必须带回末次病区，否则护士站无病区锚点
                 if (item.getWardLocationId() == null) {
                     throw new BusinessException(
                         ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT,
@@ -1757,6 +1846,9 @@ public class EncounterDomainService {
                 // Cmd：离院 → 已入科；INSERT 活动病区，不新增活动床。
                 encounter.recallFromDischargedToInProgress();
                 this.upsertActiveWard(item.getEncounterId(), item.getWardLocationId(), recalledAt, locationsToSave);
+                // Cmd：清床已收口 ADMITTER 等；召回须恢复活动参与者，否则出院校对 BR-ENC-004 必拦
+                this.restoreParticipantsFromLatestCompletedBatch(
+                    item.getEncounterId(), recalledAt, participantsToSave);
                 event.setStatusEnum(encounter.getStatusEnum());
                 event.setRequiresBedAssignment(Boolean.FALSE);
                 event.setWardLocationId(item.getWardLocationId());
@@ -1771,6 +1863,10 @@ public class EncounterDomainService {
         // 持久化：活动病区轨迹须先于就诊主档落库。
         if (!locationsToSave.isEmpty()) {
             locationRepository.saveAll(locationsToSave);
+        }
+        // 持久化：恢复的活动参与者与主档同事务（BR-ENC-004）
+        if (!participantsToSave.isEmpty()) {
+            participantRepository.saveAll(participantsToSave);
         }
         // 持久化：就诊状态回退与出院时间/离院方式清空。
         if (!encountersToSave.isEmpty()) {
@@ -1853,8 +1949,10 @@ public class EncounterDomainService {
     }
 
     /**
-     * 住院护士站保存患者信息（AS-IP-NUR-001 IF-IP-NUR-04）：更新 {@code priority_enum}；
-     * 对提交各 {@code roleCode} 活动参与者 COMPLETED 后 INSERT 新 ACTIVE（禁止 UPDATE）；禁止改床与 {@code status_enum}。
+     * 住院保存病情/责任医护（AS-IP-NUR-001 IF-IP-NUR-04；AS-IP-FIN-001 IF-IP-REG-07 转医保写主治复用）：
+     * 更新 {@code priority_enum}；对提交各 {@code roleCode} 活动参与者 COMPLETED 后 INSERT 新 ACTIVE（禁止 UPDATE）；
+     * 禁止改床与 {@code status_enum}。领域门禁含 {@code ON_HOLD}（待出院），与转医保 **BR-IP-REG-019** 对齐；
+     * 护士站应用层仍可按 **BR-IP-NUR-010** 收窄为仅待入科/在院。
      *
      * @param command 保存命令
      * @return 首条就诊标识
@@ -1932,10 +2030,182 @@ public class EncounterDomainService {
     }
 
     /**
-     * 取消住院登记（DM-ADM-002 §6.1.23）。
+     * 住院登记后补录：入院途径 / 病情优先级 / 主治医生（DM-ADM-002 §6.1.15c）。
      *
-     * <p>持久化取消态后发布 {@link InpatientAdmissionCancelledEvent}，事件中携带 {@code statusEnum} 与
-     * {@code cancelledTime}，供住院信息读模型更新取消态并从登记待办列表消失。</p>
+     * <p>供款员在已登记就诊上继续完善与病案首页对齐的字段；不改科室病区床、不迁状态。
+     * 门禁宽于护士站保存：待入科/在院/待出院及待结算/已结算/已出院均可补录人口学与住院标量。</p>
+     *
+     * @param command 补录命令；{@code inWayCode}/{@code trtTypeCode}/{@code priorityEnum}/{@code attendingDoctorId} 为 null 表示该项不改
+     */
+    public void updateInpatientRegistrationSupplement(UpdateInpatientRegistrationSupplementCommand command) {
+        // Gate：缺就诊主键无法定位住院线
+        if (command == null || command.getEncounterId() == null) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "补录登记信息缺少就诊主键");
+        }
+        Encounter encounter = this.requireEncounterForUpdate(command.getEncounterId(), EncounterClass.IMP.getCode());
+        // Gate：含已出院等出院轨，便于款员补齐病案首页人口学
+        this.assertRegistrationProfileEditable(encounter);
+        LocalDateTime now = LocalDateTime.now();
+        boolean encounterDirty = false;
+        // Cmd：入院途径叠写（空串经 trim 后视为清空）
+        if (command.getInWayCode() != null) {
+            String nextInWay = trimToNull(command.getInWayCode());
+            if (!Objects.equals(nextInWay, encounter.getInWayCode())) {
+                encounter.setInWayCode(nextInWay);
+                encounterDirty = true;
+            }
+        }
+        // Cmd：治疗类别叠写（空串经 trim 后视为清空，与入院途径同口径）
+        if (command.getTrtTypeCode() != null) {
+            String nextTrtType = trimToNull(command.getTrtTypeCode());
+            if (!Objects.equals(nextTrtType, encounter.getTrtTypeCode())) {
+                encounter.setTrtTypeCode(nextTrtType);
+                encounterDirty = true;
+            }
+        }
+        // Cmd：病情优先级叠写
+        if (command.getPriorityEnum() != null) {
+            String nextPriority = trimToNull(command.getPriorityEnum());
+            if (!Objects.equals(nextPriority, encounter.getPriorityEnum())) {
+                encounter.setPriorityEnum(nextPriority);
+                encounterDirty = true;
+            }
+        }
+        if (encounterDirty) {
+            encounterRepository.save(encounter);
+        }
+        // Cmd：主治医生有值时收口旧活动行并插入新活动 ATTENDING_DOCTOR
+        if (command.getAttendingDoctorId() != null) {
+            String roleCode = EncounterParticipantRole.ATTENDING_DOCTOR.getCode();
+            List<EncounterParticipant> activeForRole = participantRepository
+                .findAllByEncounterIdAndRoleCodeAndStatusEnum(
+                    encounter.getId(), roleCode, EncounterActivityStatus.ACTIVE.getCode());
+            boolean alreadyActive = false;
+            for (EncounterParticipant old : activeForRole) {
+                // 同人已是活动主治：无需换人
+                if (Objects.equals(old.getPractitionerId(), command.getAttendingDoctorId())) {
+                    alreadyActive = true;
+                    break;
+                }
+            }
+            // 已是目标主治则跳过参与者写库
+            if (!alreadyActive) {
+                List<EncounterParticipant> participantsToSave = new ArrayList<>();
+                for (EncounterParticipant old : activeForRole) {
+                    old.markCompleted(now);
+                    participantsToSave.add(old);
+                }
+                EncounterParticipant participant = new EncounterParticipant();
+                participant.setEncounterId(encounter.getId());
+                participant.setRoleCode(roleCode);
+                participant.setPractitionerId(command.getAttendingDoctorId());
+                participant.markActive(now);
+                participantsToSave.add(participant);
+                participantRepository.saveAll(participantsToSave);
+            }
+        }
+    }
+
+    /**
+     * 门诊日志：空初复诊一次性写入（DM-ADM-002 §6.1.26；BR-ENC-022）。
+     *
+     * <p>库中 {@code first_enum} 已有非空值时幂等跳过，禁止自动覆盖；仅空白时写入命令给定码。</p>
+     *
+     * @param command 就诊主键与初复诊码（{@code 1}/{@code 0}）
+     */
+    public void ensureOutpatientFirstEnum(EnsureOutpatientFirstEnumCommand command) {
+        // Gate：缺主键无法定位门诊就诊
+        if (command == null || command.getEncounterId() == null) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "门诊日志初复诊写入缺少就诊主键");
+        }
+        // Pre：仅门诊就诊可写初复诊
+        Encounter encounter = this.requireEncounterForUpdate(command.getEncounterId(), EncounterClass.AMB.getCode());
+        encounter.assertClass(EncounterClass.AMB.getCode());
+        String nextFirstEnum = trimToNull(command.getFirstEnum());
+        // Gate：初复诊码必须是术语 fstdiag 的 1/0
+        this.assertValidOutpatientFirstEnum(nextFirstEnum);
+        String currentFirstEnum = trimToNull(encounter.getFirstEnum());
+        // 已有值：不再自动重判覆盖（BR-ENC-022 / BR-DOR-LOG-006）
+        if (currentFirstEnum != null) {
+            return;
+        }
+        // Cmd：空初复诊落库一次
+        encounter.setFirstEnum(nextFirstEnum);
+        encounter.setUpdatedAt(LocalDateTime.now());
+        if (command.getOperatorId() != null) {
+            encounter.setUpdatedBy(command.getOperatorId());
+        }
+        encounterRepository.save(encounter);
+    }
+
+    /**
+     * 保存门诊日志就诊扩展（DM-ADM-002 §6.1.27）。
+     *
+     * <p>叠写发病日期文本、治疗方法、健康指导；命令携带初复诊码时覆盖写入（医生显式选择优先）。
+     * 不写患者、不写诊断关联。</p>
+     *
+     * @param command 就诊扩展字段；文本字段 {@code null} 表示该项不改，非 null 经 trim 后写入（可清空）
+     */
+    public void saveOutpatientLog(SaveOutpatientLogCommand command) {
+        // Gate：缺主键无法定位门诊就诊
+        if (command == null || command.getEncounterId() == null) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "保存门诊日志缺少就诊主键");
+        }
+        // Pre：仅门诊就诊可写日志扩展
+        Encounter encounter = this.requireEncounterForUpdate(command.getEncounterId(), EncounterClass.AMB.getCode());
+        encounter.assertClass(EncounterClass.AMB.getCode());
+        boolean dirty = false;
+        // Cmd：发病日期文本叠写（null=不改）
+        if (command.getOnsetText() != null) {
+            String nextOnset = trimToNull(command.getOnsetText());
+            if (!Objects.equals(nextOnset, encounter.getOnsetText())) {
+                encounter.setOnsetText(nextOnset);
+                dirty = true;
+            }
+        }
+        // Cmd：治疗方法叠写（null=不改）
+        if (command.getTreatmentMethod() != null) {
+            String nextTreatment = trimToNull(command.getTreatmentMethod());
+            if (!Objects.equals(nextTreatment, encounter.getTreatmentMethod())) {
+                encounter.setTreatmentMethod(nextTreatment);
+                dirty = true;
+            }
+        }
+        // Cmd：健康指导叠写（null=不改）
+        if (command.getHealthGuidance() != null) {
+            String nextGuidance = trimToNull(command.getHealthGuidance());
+            if (!Objects.equals(nextGuidance, encounter.getHealthGuidance())) {
+                encounter.setHealthGuidance(nextGuidance);
+                dirty = true;
+            }
+        }
+        // Cmd：医生显式初复诊覆盖写入（null=不改初复诊）
+        if (command.getFirstEnum() != null) {
+            String nextFirstEnum = trimToNull(command.getFirstEnum());
+            // Gate：显式传入时须为合法 1/0，禁止空白清掉初复诊
+            this.assertValidOutpatientFirstEnum(nextFirstEnum);
+            if (!Objects.equals(nextFirstEnum, encounter.getFirstEnum())) {
+                encounter.setFirstEnum(nextFirstEnum);
+                dirty = true;
+            }
+        }
+        // 无变更则跳过写库
+        if (!dirty) {
+            return;
+        }
+        encounter.setUpdatedAt(LocalDateTime.now());
+        if (command.getOperatorId() != null) {
+            encounter.setUpdatedBy(command.getOperatorId());
+        }
+        encounterRepository.save(encounter);
+    }
+
+    /**
+     * 取消住院登记（DM-ADM-002 §6.1.22）。
+     *
+     * <p>支持待登记 / 待入科 / 已入科；已入科时收口活动位置与参与者（释床运营态由应用层
+     * {@code LocationDomainService#releaseBed} 编排）。费用与医嘱门禁不在本聚合校验。
+     * 持久化取消态后发布 {@link InpatientAdmissionCancelledEvent}。</p>
      *
      * @param command 取消命令
      */
@@ -1944,23 +2214,50 @@ public class EncounterDomainService {
         Map<Long, Encounter> encounterMap = this.loadEncounterMap(
             CommandBatchUtil.extractIds(items, CancelInpatientAdmissionCommand.CancelInpatientAdmissionItemCommand::getEncounterId));
         List<Encounter> toSave = new ArrayList<>();
+        List<EncounterLocation> locationsToSave = new ArrayList<>();
+        List<EncounterParticipant> participantsToSave = new ArrayList<>();
         for (CancelInpatientAdmissionCommand.CancelInpatientAdmissionItemCommand item : items) {
             Encounter encounter = this.requireEncounter(encounterMap, item.getEncounterId());
-            encounter.assertClass(EncounterClass.IMP.getCode());
-            boolean hasAssignedBed = this.hasActiveBed(item.getEncounterId());
-            encounter.assertInpatientAdmissionCancelable(hasAssignedBed);
+            // 前置校验：仅 IMP 且待登记/待入科/已入科可取消
+            encounter.assertInpatientAdmissionCancelable();
             // 预交金余额须为 0，由应用层传入快照；领域侧二次校验防绕过。
             if (item.getAccountBalance() != null && item.getAccountBalance() > 0L) {
                 throw new BusinessException(ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT, "预交金余额不为0，不能取消住院登记");
+            }
+            LocalDateTime cancelledAt = item.getCancelAt();
+            // 未传取消时刻时用服务器当前时间收口轨迹与事件载荷
+            if (cancelledAt == null) {
+                cancelledAt = LocalDateTime.now();
+            }
+            // 已入科或挂病区时收口活动位置，避免取消后仍占活动床/病区轨迹
+            List<EncounterLocation> activeLocations = locationRepository
+                .findAllByEncounterIdAndStatusEnum(item.getEncounterId(), EncounterActivityStatus.ACTIVE.getCode());
+            for (EncounterLocation old : activeLocations) {
+                old.markCompleted(cancelledAt);
+                locationsToSave.add(old);
+            }
+            // 同步收口活动参与者，与清床离院口径一致，避免取消态残留责任医护
+            List<EncounterParticipant> activeParticipants = participantRepository
+                .findAllByEncounterIdAndStatusEnum(item.getEncounterId(), EncounterActivityStatus.ACTIVE.getCode());
+            for (EncounterParticipant old : activeParticipants) {
+                old.markCompleted(cancelledAt);
+                participantsToSave.add(old);
             }
             encounter.transitToCancelled();
             encounter.setAmbEncounterId(null);
             toSave.add(encounter);
         }
+        // 持久化：先子表收口，再主档取消态
+        if (!locationsToSave.isEmpty()) {
+            locationRepository.saveAll(locationsToSave);
+        }
+        if (!participantsToSave.isEmpty()) {
+            participantRepository.saveAll(participantsToSave);
+        }
         encounterRepository.saveAll(toSave);
         for (CancelInpatientAdmissionCommand.CancelInpatientAdmissionItemCommand item : items) {
             Encounter encounter = this.requireEncounter(encounterMap, item.getEncounterId());
-            // 就诊已持久化为取消态后再发布事件，载荷须带状态码与取消时刻，供 InpatientInfo 投影。
+            // 就诊已持久化为取消态后再发布事件，载荷须带状态码与取消时刻
             InpatientAdmissionCancelledEvent cancelledEvent = new InpatientAdmissionCancelledEvent(
                 encounter.getId(), encounter.getPatientId(), item.getCancelReason());
             cancelledEvent.setStatusEnum(encounter.getStatusEnum());
@@ -2111,9 +2408,11 @@ public class EncounterDomainService {
         List<EncounterParticipant> activeDoctors = participantRepository
             .findAllByEncounterIdAndRoleCodeAndStatusEnum(
                 encounterId, EncounterConstants.ROLE_ADMITTER, EncounterActivityStatus.ACTIVE.getCode());
-        // 无活动接诊医生时拒绝完诊，与 BR-ENC-004 一致
+        // 无活动负责医生（门诊接诊 / 住院 ADMITTER）时拒绝完诊与出院，与 BR-ENC-004 一致
         if (activeDoctors.isEmpty()) {
-            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT, "完诊前必须存在负责医生参与者");
+            throw new BusinessException(
+                ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT,
+                "完诊/出院前必须存在负责医生参与者");
         }
     }
 
@@ -2611,13 +2910,8 @@ public class EncounterDomainService {
     }
 
     /**
-     * 判断就诊是否已存在活动床位级位置（用于取消登记等门禁）。
-     *
-     * @param encounterId 就诊主键
-     * @return 存在活动 {@code BED} 形态位置时 true
-     */
-    /**
-     * 住院护士站保存患者信息门禁：仅 {@code IMP} 且状态为 {@code REGISTERED} 或 {@code IN_PROGRESS}。
+     * 住院保存病情/责任医护门禁：仅 {@code IMP}，且状态为
+     * {@code REGISTERED} / {@code IN_PROGRESS} / {@code ON_HOLD}（待出院，供转医保写主治）。
      *
      * @param encounter 住院就诊聚合根
      * @throws BusinessException 类别或状态不允许保存时
@@ -2625,11 +2919,45 @@ public class EncounterDomainService {
     private void assertNurseStationPatientSavable(Encounter encounter) {
         encounter.assertClass(EncounterClass.IMP.getCode());
         String status = encounter.getStatusEnum();
-        if (!EncounterStatus.REGISTERED.getCode().equals(status)
-            && !EncounterStatus.IN_PROGRESS.getCode().equals(status)) {
-            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS,
-                "当前就诊状态不允许护士站保存患者信息");
+        // 待入科/在院可维护；待出院(ON_HOLD)须可写主治供 2401（BR-IP-REG-019）
+        if (EncounterStatus.REGISTERED.getCode().equals(status)) {
+            return;
         }
+        if (EncounterStatus.IN_PROGRESS.getCode().equals(status)) {
+            return;
+        }
+        if (EncounterStatus.ON_HOLD.getCode().equals(status)) {
+            return;
+        }
+        throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS,
+            "当前就诊状态不允许护士站保存患者信息");
+    }
+
+    /**
+     * 住院登记补录可编辑态：在护士站可保存三态基础上，另放行待结算/已结算/已出院。
+     *
+     * <p>取消登记与错误录入仍拒绝。供 {@link #updateInpatientRegistrationSupplement}。
+     * 病案已归档由应用层 IF-IP-REG-10 另拦，本方法只管就诊状态。</p>
+     *
+     * @param encounter 住院就诊
+     */
+    private void assertRegistrationProfileEditable(Encounter encounter) {
+        encounter.assertClass(EncounterClass.IMP.getCode());
+        String status = encounter.getStatusEnum();
+        // 待入科/在院/待出院：登记后常规补录
+        boolean inHospitalTrack = EncounterStatus.REGISTERED.getCode().equals(status)
+            || EncounterStatus.IN_PROGRESS.getCode().equals(status)
+            || EncounterStatus.ON_HOLD.getCode().equals(status);
+        // 待结算/已结算/已出院：出院轨仍允许补齐首页人口学（款员事后补录）
+        boolean afterDischargeTrack = EncounterStatus.PENDING.getCode().equals(status)
+            || EncounterStatus.COMPLETED.getCode().equals(status)
+            || EncounterStatus.DISCHARGED.getCode().equals(status);
+        if (inHospitalTrack || afterDischargeTrack) {
+            return;
+        }
+        // 取消登记、错误录入等终态：禁止再改就诊补充项
+        throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS,
+            "当前就诊状态不允许补录登记信息");
     }
 
     /**
@@ -2774,7 +3102,14 @@ public class EncounterDomainService {
     }
 
     /**
-     * 转科撤销：按最近一次收口批次 INSERT 活动参与者（对齐 {@code initiateDepartmentTransfer} 收口逆操作）。
+     * 按最近一次收口批次 INSERT 活动参与者（转科撤销 / 出院召回逆操作）。
+     *
+     * <p>取同就诊 {@code COMPLETED} 行中 {@code end_time} 最大的一批，按角色恢复为 {@code ACTIVE}。
+     * 若某角色已存在活动行则跳过该角色，避免召回后护士已手改参与者时出现双 ACTIVE。</p>
+     *
+     * @param encounterId 就诊主键
+     * @param revertedAt  恢复生效时刻
+     * @param sink        待持久化参与者累积列表
      */
     private void restoreParticipantsFromLatestCompletedBatch(
         Long encounterId,
@@ -2782,11 +3117,13 @@ public class EncounterDomainService {
         List<EncounterParticipant> sink) {
         List<EncounterParticipant> completed = participantRepository.findAllByEncounterIdAndStatusEnum(
             encounterId, EncounterActivityStatus.COMPLETED.getCode());
+        // 无已收口行则无可恢复批次
         if (completed.isEmpty()) {
             return;
         }
         LocalDateTime latestEnd = null;
         for (EncounterParticipant row : completed) {
+            // 缺结束时刻的 COMPLETED 不参与「最近批次」竞选
             if (row.getEndTime() == null) {
                 continue;
             }
@@ -2794,20 +3131,90 @@ public class EncounterDomainService {
                 latestEnd = row.getEndTime();
             }
         }
+        // 全部缺 end_time 则无法对齐清床/转科收口批次
         if (latestEnd == null) {
             return;
         }
+        Set<String> alreadyActiveRoles = this.collectActiveParticipantRoleCodes(encounterId, sink);
         for (EncounterParticipant old : completed) {
+            // 仅恢复最近收口批次（同 end_time）
             if (!latestEnd.equals(old.getEndTime())) {
+                continue;
+            }
+            String roleCode = old.getRoleCode();
+            // 角色已有活动行：保留现状，不造双 ACTIVE
+            if (roleCode != null && alreadyActiveRoles.contains(roleCode)) {
                 continue;
             }
             EncounterParticipant participant = new EncounterParticipant();
             participant.setEncounterId(encounterId);
-            participant.setRoleCode(old.getRoleCode());
+            participant.setRoleCode(roleCode);
             participant.setPractitionerId(old.getPractitionerId());
             participant.markActive(revertedAt);
             sink.add(participant);
+            // 同批次同角色只恢复一次
+            if (roleCode != null) {
+                alreadyActiveRoles.add(roleCode);
+            }
         }
+    }
+
+    /**
+     * 汇总就诊下已活动、或本事务 sink 中待落库的参与者角色码。
+     *
+     * @param encounterId 就诊主键
+     * @param sink        本事务待 INSERT 的参与者（可空）
+     * @return 角色 code 集合
+     */
+    private Set<String> collectActiveParticipantRoleCodes(
+        Long encounterId,
+        List<EncounterParticipant> sink) {
+        Set<String> roles = new HashSet<>();
+        List<EncounterParticipant> activeRows = participantRepository.findAllByEncounterIdAndStatusEnum(
+            encounterId, EncounterActivityStatus.ACTIVE.getCode());
+        for (EncounterParticipant row : activeRows) {
+            // 无角色码无法去重
+            if (row == null || row.getRoleCode() == null) {
+                continue;
+            }
+            roles.add(row.getRoleCode());
+        }
+        // Gate：sink 为空则仅库内活动角色
+        if (sink == null || sink.isEmpty()) {
+            return roles;
+        }
+        for (EncounterParticipant row : sink) {
+            // 仅计入本就诊且即将 ACTIVE 的待落库行
+            if (row == null || row.getRoleCode() == null) {
+                continue;
+            }
+            if (encounterId != null && !encounterId.equals(row.getEncounterId())) {
+                continue;
+            }
+            if (!EncounterActivityStatus.ACTIVE.getCode().equals(row.getStatusEnum())) {
+                continue;
+            }
+            roles.add(row.getRoleCode());
+        }
+        return roles;
+    }
+
+    /**
+     * 校验门诊日志初复诊码仅为术语 {@code fstdiag} 的初诊/复诊取值。
+     *
+     * @param firstEnum 初复诊码；空则拒绝
+     */
+    private void assertValidOutpatientFirstEnum(String firstEnum) {
+        // Gate：空码无法表达初诊或复诊
+        if (firstEnum == null) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "初复诊标识不能为空");
+        }
+        // Gate：仅允许 1=初诊 / 0=复诊
+        if (EncounterConstants.FIRST_ENUM_FIRST_VISIT.equals(firstEnum)
+            || EncounterConstants.FIRST_ENUM_FOLLOW_UP.equals(firstEnum)) {
+            return;
+        }
+        throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "初复诊标识非法，仅允许初诊或复诊");
     }
 
 }

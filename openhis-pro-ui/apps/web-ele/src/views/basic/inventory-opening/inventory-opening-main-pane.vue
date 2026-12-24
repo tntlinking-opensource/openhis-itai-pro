@@ -69,17 +69,19 @@ import {
   inventoryLineTotalNumber,
   sumMoneyThenSettle,
 } from '#/utils/format/money-scale';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import { listActiveWarehouseStoreOptionsApi } from '#/api/basic/warehouse';
 import {
   canConvertDisplayQtyToSplitForBands,
   convertInboundUnitPriceBetweenBandKinds,
   findInboundUnitBandByKind,
   handleInventoryUnitBandChanged,
+  inboundResolveDisplayUnitPrice,
   inboundUnitBandSelectOptions,
   normalizeInboundProductUnitBands,
   persistDisplayQtyAsSplitForBands,
   resolveInboundLinePersistUnitCodeForBands,
   warehouseNonInboundDefaultBandKind,
-  warehouseNonInboundResolveDisplayUnitPrice,
   type CatalogTraceUnitHint,
   type InboundProductUnitBand,
 } from '#/utils/inventory/inbound-product-unit-bands';
@@ -135,11 +137,19 @@ interface OpeningPreviewRow {
   unitList?: { label?: string; value: string; value_dictText?: string }[];
   unitBands?: InboundProductUnitBand[];
   /** 选品/详情目录提示（含游离追溯单位，供扫码应扫数） */
-  productCatalog?: CatalogTraceUnitHint & { unitBands?: InboundProductUnitBand[] };
+  productCatalog?: CatalogTraceUnitHint & {
+    unitBands?: InboundProductUnitBand[];
+    defaultMarkupRate?: number;
+  };
   lotNumber: string;
   prodExpiry?: [string, string] | null;
   traceNo: string;
   price?: number;
+  /** 目录默认加价倍率；空/≤1 表示不加价 */
+  defaultMarkupRate?: number;
+  /** 预估售价（只读） */
+  salePrice?: number;
+  salePriceText?: string;
   /** 供应商主键（裁决 1A 必填） */
   supplierId?: number | string;
   /** 行金额展示（2 位） */
@@ -225,13 +235,48 @@ const headFormRef = ref<FormInstance>();
 /** 用 reactive 单头 model，避免 computed 每次新对象导致 ElForm 校验读到空值、添加行静默失败 */
 const headFormModel = reactive({
   purposeLocationId: '' as number | string,
+  purposeLocationStoreId: '' as number | string,
 });
 
-const headFormRules = computed(() =>
-  buildInventoryLocationHeadFormRules({
-    purposeLocationId: '目标库房',
-  }),
-);
+const activeStoreOptions = ref<Array<{ label: string; value: string }>>([]);
+const storeSelectVisible = computed(() => activeStoreOptions.value.length > 0);
+
+async function reloadActiveStoreOptions(warehouseId: number | string | undefined) {
+  const id = preserveApiIdForRequest(warehouseId);
+  if (!id || id === '0') {
+    activeStoreOptions.value = [];
+    headFormModel.purposeLocationStoreId = '';
+    return;
+  }
+  try {
+    const rows = await listActiveWarehouseStoreOptionsApi({ id });
+    activeStoreOptions.value = (rows ?? []).map((r) => ({
+      label: String(r.label ?? ''),
+      value: preserveApiIdForRequest(r.value) ?? String(r.value),
+    }));
+    const current = String(headFormModel.purposeLocationStoreId ?? '');
+    if (current && !activeStoreOptions.value.some((o) => o.value === current)) {
+      headFormModel.purposeLocationStoreId = '';
+    }
+  } catch (error) {
+    console.error('加载货位选项失败:', error);
+    activeStoreOptions.value = [];
+    headFormModel.purposeLocationStoreId = '';
+  }
+}
+
+const headFormRules = computed(() => {
+  // 货位可选：库房有启用货位时仍允许挂库房级（location_store_id 空）
+  return {
+    ...buildInventoryLocationHeadFormRules({
+      purposeLocationId: '目标库房',
+    }),
+  } as Record<string, unknown>;
+});
+
+function openingHeadFieldsForValidation(): string[] {
+  return ['purposeLocationId'];
+}
 
 const practitionerId = ref<number | string | undefined>(undefined);
 const headItemTableType = ref(firstItemTableTypeValue());
@@ -347,11 +392,17 @@ function syncRowFromProductPick(pick: Record<string, unknown>, row: OpeningPrevi
   row.unitBands = bands.length > 0 ? bands : undefined;
   const pickTraceCode = String(pick.traceUnitCode ?? '').trim();
   const pickTraceRatio = Number(pick.traceUnitRatio);
+  const pickMarkup = inventoryPickNumberField(pick, 'defaultMarkupRate');
+  row.defaultMarkupRate =
+    pickMarkup !== undefined && Number.isFinite(pickMarkup) && pickMarkup > 0
+      ? pickMarkup
+      : undefined;
   row.productCatalog = {
     unitBands: bands.length > 0 ? bands : undefined,
     traceUnitCode: pickTraceCode || undefined,
     traceUnitRatio:
       Number.isFinite(pickTraceRatio) && pickTraceRatio > 0 ? pickTraceRatio : undefined,
+    defaultMarkupRate: row.defaultMarkupRate,
   };
   if (bands.length > 0) {
     const kind = warehouseNonInboundDefaultBandKind(bands);
@@ -363,7 +414,8 @@ function syncRowFromProductPick(pick: Record<string, unknown>, row: OpeningPrevi
     if (code !== '') {
       row.unitCode = code;
     }
-    const resolved = warehouseNonInboundResolveDisplayUnitPrice({
+    // 选品顶栏进货价优先，避免槽价被售价两位舍入污染
+    const resolved = inboundResolveDisplayUnitPrice({
       bands,
       displayBandKind: kind,
       legacyUnitPrice:
@@ -401,6 +453,31 @@ function handleOpeningUnitBandChanged(row: OpeningPreviewRow) {
   });
 }
 
+/**
+ * 预估售价：空/≤1 倍率不加价（售=进）；&gt;1 时进价×倍率后第三位起舍弃。
+ */
+function resolveOpeningExpectedSalePrice(
+  unitPrice: number | undefined,
+  markupRate: number | null | undefined,
+): number | undefined {
+  const price = Number(unitPrice);
+  if (!Number.isFinite(price)) {
+    return undefined;
+  }
+  const rate = markupRate === null || markupRate === undefined ? NaN : Number(markupRate);
+  if (!Number.isFinite(rate) || rate <= 1) {
+    return price;
+  }
+  return Math.floor(price * rate * 100 + 1e-8) / 100;
+}
+
+function refreshOpeningExpectedSalePrice(row: OpeningPreviewRow) {
+  const sale = resolveOpeningExpectedSalePrice(row.price, row.defaultMarkupRate);
+  row.salePrice = sale;
+  row.salePriceText =
+    sale === undefined ? '' : formatPurchaseMoneyDisplay(sale, row.categoryCode);
+}
+
 function recalcLine(row: OpeningPreviewRow) {
   const qty = Number(row.itemQuantity);
   const price = Number(row.price);
@@ -411,6 +488,7 @@ function recalcLine(row: OpeningPreviewRow) {
     row.lineTotalPrice = undefined;
     row.totalAmount = '';
   }
+  refreshOpeningExpectedSalePrice(row);
   schedulePurchaseAmountSummaryRefresh();
 }
 
@@ -458,6 +536,11 @@ function mapDetailLineToGrid(ln: InventoryOpeningDetailLineDto, rowIdx: number):
         (ln as { categoryCode?: string }).categoryCode ??
         '',
     ).trim() || undefined;
+  const markupRaw = Number(
+    (catalog as { defaultMarkupRate?: number } | undefined)?.defaultMarkupRate,
+  );
+  const defaultMarkupRate =
+    Number.isFinite(markupRaw) && markupRaw > 0 ? markupRaw : undefined;
   const row: OpeningPreviewRow = {
     id: idStr,
     medicinePick: name ? { id: itemIdRaw as number | string | undefined, name } : undefined,
@@ -477,7 +560,9 @@ function mapDetailLineToGrid(ln: InventoryOpeningDetailLineDto, rowIdx: number):
       traceUnitCode: catalogTraceCode || undefined,
       traceUnitRatio:
         Number.isFinite(catalogTraceRatio) && catalogTraceRatio > 0 ? catalogTraceRatio : undefined,
+      defaultMarkupRate,
     },
+    defaultMarkupRate,
     price: ln.price === undefined ? undefined : Number(ln.price),
     supplierId:
       ln.supplierId !== undefined && ln.supplierId !== null && String(ln.supplierId).trim() !== ''
@@ -514,8 +599,8 @@ function mapDetailLineToGrid(ln: InventoryOpeningDetailLineDto, rowIdx: number):
     if (row.productCatalog) {
       row.productCatalog.unitBands = hydrated.unitBands;
     }
-    // 后端 price 恒为包装价 → 换算为当前操作单位展示价
-    const displayPrice = warehouseNonInboundResolveDisplayUnitPrice({
+    // 后端 price 恒为包装价 → 换算为当前操作单位展示价（包装进价优先，保留中药三位）
+    const displayPrice = inboundResolveDisplayUnitPrice({
       bands: hydrated.unitBands,
       displayBandKind: hydrated.bandKind,
       legacyUnitPrice: ln.price === undefined ? undefined : Number(ln.price),
@@ -534,6 +619,7 @@ function mapDetailLineToGrid(ln: InventoryOpeningDetailLineDto, rowIdx: number):
       ln.totalPrice ?? '',
       row.categoryCode ?? categoryCode,
     );
+    refreshOpeningExpectedSalePrice(row);
     schedulePurchaseAmountSummaryRefresh();
   } else {
     recalcLine(row);
@@ -567,10 +653,17 @@ const supplierSelectOptions = ref<ApiOptionItem[]>([]);
 watch(
   () => props.supplierOptions,
   (opts) => {
-    supplierSelectOptions.value = (opts ?? []).map((o) => ({
-      label: String(o.label ?? ''),
-      value: String(o.value ?? ''),
-    }));
+    supplierSelectOptions.value = (opts ?? []).map((o) => {
+      const item: ApiOptionItem = {
+        label: String(o.label ?? ''),
+        value: String(o.value ?? ''),
+      };
+      const py = String(o.pyStr ?? '').trim();
+      const wb = String(o.wbStr ?? '').trim();
+      if (py) item.pyStr = py;
+      if (wb) item.wbStr = wb;
+      return item;
+    });
   },
   { immediate: true, deep: true },
 );
@@ -621,6 +714,14 @@ const columns: VxeGridPropTypes.Column[] = [
       // 期初单特例：进价展示/编辑 6 位；其它库存单据默认 2 位
       props: { priceField: 'price', unitField: 'selectedBandKind', precision: 6, displayDp: 6 },
     },
+  },
+  {
+    field: 'salePriceText',
+    title: '售价',
+    width: 112,
+    align: 'right',
+    headerAlign: 'center',
+    showOverflow: true,
   },
   {
     field: 'supplierId',
@@ -802,10 +903,13 @@ async function addItem() {
   if (!documentEditable.value) return;
   if (!isSpecificInventoryLocationId(locationId.value)) {
     warnInventoryLocationRequiredByLabel('目标库房');
-    void validateInventoryHeadFormFields(headFormRef.value, 'purposeLocationId');
+    void validateInventoryHeadFormFields(headFormRef.value, openingHeadFieldsForValidation());
     return;
   }
-  const headOk = await validateInventoryHeadFormFields(headFormRef.value, 'purposeLocationId');
+  const headOk = await validateInventoryHeadFormFields(
+    headFormRef.value,
+    openingHeadFieldsForValidation(),
+  );
   if (!headOk) return;
   const before = collectGridRows().length;
   try {
@@ -848,6 +952,8 @@ function resetDetailForCreate() {
     userStore.userInfo as null | Record<string, unknown>,
   );
   headOccurrenceTime.value = formatDateTime(new Date());
+  headFormModel.purposeLocationStoreId = '';
+  activeStoreOptions.value = [];
   clearInventoryHeadFormValidation(headFormRef.value);
   openingGridEdit.resetFormMode();
   void nextTick(() => {
@@ -873,6 +979,16 @@ async function loadDetail(busNo: string, loadGen?: number) {
     locationId.value = isSpecificInventoryLocationId(data.locationId)
       ? String(data.locationId)
       : undefined;
+    const pls = data.purposeLocationStoreId;
+    headFormModel.purposeLocationStoreId =
+      pls !== undefined && pls !== null && String(pls) !== ''
+        ? (preserveApiIdForRequest(pls) ?? String(pls))
+        : '';
+    await reloadActiveStoreOptions(locationId.value);
+    if (data.purposeLocationStoreId != null) {
+      headFormModel.purposeLocationStoreId =
+        preserveApiIdForRequest(data.purposeLocationStoreId) ?? '';
+    }
     pinnedPractitionerOptions.value = [];
     pinPractitionerOption(data.practitionerId);
     practitionerId.value = coercePractitionerIdForSelect(
@@ -1047,7 +1163,10 @@ async function persistOpening(requireLines = false): Promise<string | undefined>
       ElMessage.warning(locationOpeningClosed.value ? '该库房期初已关闭' : '当前状态不允许修改');
       return undefined;
     }
-    const okHead = await validateInventoryHeadFormFields(headFormRef.value, 'purposeLocationId');
+    const okHead = await validateInventoryHeadFormFields(
+      headFormRef.value,
+      openingHeadFieldsForValidation(),
+    );
     if (!okHead) return undefined;
     const rows = collectGridRows().filter(
       (r) => isPresentItemId(r.itemId) || String(r.productName ?? '').trim() !== '',
@@ -1057,6 +1176,9 @@ async function persistOpening(requireLines = false): Promise<string | undefined>
     const lines = buildLinesPayload(rows);
     const common = {
       locationId: locationId.value as number | string,
+      purposeLocationStoreId: storeSelectVisible.value
+        ? (preserveApiIdForRequest(headFormModel.purposeLocationStoreId) ?? undefined)
+        : undefined,
       practitionerId:
         practitionerId.value === undefined ||
         practitionerId.value === null ||
@@ -1390,6 +1512,7 @@ async function handleVoidOpening() {
 
 interface OpeningDraftSnap {
   locationId?: number | string;
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   headItemTableType: string;
   headOccurrenceTime: string;
@@ -1406,6 +1529,7 @@ async function syncFromParentContext() {
       getLocalPersistedBusNo: () => headerBusNo.value,
       captureDraft: () => ({
         locationId: locationId.value,
+        purposeLocationStoreId: headFormModel.purposeLocationStoreId,
         practitionerId: practitionerId.value,
         headItemTableType: headItemTableType.value,
         headOccurrenceTime: headOccurrenceTime.value,
@@ -1417,6 +1541,11 @@ async function syncFromParentContext() {
         locationId.value = isSpecificInventoryLocationId(snap.locationId)
           ? String(snap.locationId)
           : undefined;
+        headFormModel.purposeLocationStoreId = snap.purposeLocationStoreId ?? '';
+        await reloadActiveStoreOptions(locationId.value);
+        if (snap.purposeLocationStoreId != null && String(snap.purposeLocationStoreId) !== '') {
+          headFormModel.purposeLocationStoreId = String(snap.purposeLocationStoreId);
+        }
         practitionerId.value = snap.practitionerId;
         headItemTableType.value = snap.headItemTableType;
         headOccurrenceTime.value = snap.headOccurrenceTime;
@@ -1461,6 +1590,7 @@ watch(
       return;
     }
     headFormModel.purposeLocationId = v === undefined || v === null ? '' : (v as number | string);
+    void reloadActiveStoreOptions(v as number | string | undefined);
   },
   { immediate: true },
 );
@@ -1588,6 +1718,27 @@ watch(
                     :label="loc.label"
                     :value="String(loc.value)"
                     :disabled="Boolean(loc.openingClosed) && isNewDraft"
+                  />
+                </ElSelect>
+              </ElFormItem>
+              <ElFormItem
+                v-if="storeSelectVisible"
+                label="货位"
+                prop="purposeLocationStoreId"
+              >
+                <ElSelect
+                  v-model="headFormModel.purposeLocationStoreId"
+                  class="w-full"
+                  filterable
+                  clearable
+                  placeholder="请选择货位"
+                  :disabled="!documentEditable"
+                >
+                  <ElOption
+                    v-for="s in activeStoreOptions"
+                    :key="s.value"
+                    :label="s.label"
+                    :value="s.value"
                   />
                 </ElSelect>
               </ElFormItem>

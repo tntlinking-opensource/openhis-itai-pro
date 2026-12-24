@@ -6,7 +6,7 @@ import { ref, watch } from 'vue';
 
 import { useDebounceFn } from '@vueuse/core';
 
-import { httpComputeInpatientMedicationFrequencyExecutions } from '#/api/inpatient/doctor-station/inpatient-doctor-station-advice.http';
+import { resolveFrequencyExecutionCount } from '#/utils/doctor-station/medication-frequency-execution';
 import {
   calcMedicationTotalAmountByOrderCalcRule,
   calcMedicationTotalAmountInTargetUnit,
@@ -19,16 +19,10 @@ import {
   roundMedicationSplitQty,
 } from '../services/medication-unit-bands';
 
-/** 用药计划起点：本地「次日 00:00:00」ISO 串。 */
-function startAtNextLocalDayMidnightIso(): string {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(0, 0, 0, 0);
-  return d.toISOString();
-}
-
 /**
- * 住院西药临时医嘱自动推算总量：频次/用药天数变更时调住院频次接口算执行次数；总量按拆分属性取整。
+ * 住院西药临时医嘱自动推算总量：
+ * - 执行次数：频次模块 computeExecutionTimePoints（与门诊同接口，不是住院假 IF）
+ * - 取整规则：行上 partAttributeEnum（已由目录 thoPartAttributeEnum「住院临时医嘱拆分属性」归一）
  * 长期医嘱不推算总量。
  */
 export function useAdviceFrequencyTotal(options: {
@@ -92,6 +86,7 @@ export function useAdviceFrequencyTotal(options: {
     if (singleMain === undefined || singleMain <= 0) return;
     const target = String(targetUnitCode ?? '').trim();
     if (!target) return;
+    // orderCalcRuleCode = 住院临时医嘱拆分属性（选品时 thoPartAttributeEnum 已写入 partAttributeEnum）
     const out = calcMedicationTotalAmountInTargetUnit({
       orderCalcRuleCode: item.partAttributeEnum,
       singleDose: singleMain,
@@ -116,6 +111,7 @@ export function useAdviceFrequencyTotal(options: {
     if (count < 1) return;
     const singleMain = resolveRowSingleDoseSplitQty(item);
     if (singleMain === undefined || singleMain <= 0) return;
+    // 规则码取自住院临时医嘱拆分属性，勿与门诊 partAttributeEnum 混用
     const out = calcMedicationTotalAmountByOrderCalcRule({
       orderCalcRuleCode: item.partAttributeEnum,
       singleDose: singleMain,
@@ -132,27 +128,21 @@ export function useAdviceFrequencyTotal(options: {
     if (!item?.selectedId?.trim()) return 0;
     const rateCode = String(item.frequency ?? '').trim();
     const days = Math.trunc(Number(item.medicationDays));
-    if (!rateCode || days < 1) {
+    // NaN < 1 为 false；天数清空/非法时勿调频次接口
+    if (!rateCode || !Number.isFinite(days) || days < 1) {
       setField(index, 'frequencyExecutionCount', undefined);
       return 0;
     }
-    try {
-      const res = await httpComputeInpatientMedicationFrequencyExecutions({
-        rateCode,
-        medicationDays: days,
-        startAt: startAtNextLocalDayMidnightIso(),
-      });
-      const count = Math.trunc(Number(res.executionCount ?? 0));
-      if (count < 1) {
-        setField(index, 'frequencyExecutionCount', undefined);
-        return 0;
-      }
-      setField(index, 'frequencyExecutionCount', count);
-      recalcRowTotalAmountFromExecutionCount(index, count);
-      return count;
-    } catch {
+    const count = await resolveFrequencyExecutionCount({ rateCode, medicationDays: days });
+    if (isTcm.value || !autoCalcTotalAmount.value || isLongTermBlocked()) return 0;
+    if (drugItems.value[index]?.totalAmountManualOverride) return 0;
+    if (count < 1) {
+      setField(index, 'frequencyExecutionCount', undefined);
       return 0;
     }
+    setField(index, 'frequencyExecutionCount', count);
+    recalcRowTotalAmountFromExecutionCount(index, count);
+    return count;
   }
 
   async function ensureFrequencyCountAndRecalcTotal(index: number) {

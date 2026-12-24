@@ -72,7 +72,11 @@ export function buildPrepayChangeSourceFromRecord(
   return toChangeSource(buildPrepayReceiptSourceFromRecord(params), changeKind);
 }
 
-/** 打印住院预交金找补收据（三联单二等分，针式联单定高） */
+/**
+ * 打印住院预交金找补收据。
+ * 不走联单分折（repeatPrintData）：分折会对 getHtml 每一折各送一次 printByHtml2，
+ * 模板若有 2 panel 或分页出第二折时会打出两张相同票面；纸高仍由模板 panel 决定。
+ */
 export async function printInpatientPrepayChange(options: PrintInpatientPrepayChangeOptions) {
   return print({
     scenarioCode: PRINT_SCENARIO.ipPrepayChangePrint,
@@ -85,7 +89,6 @@ export async function printInpatientPrepayChange(options: PrintInpatientPrepayCh
     jobName: options.jobName ?? '住院预交金找补收据',
     selectPrinter: options.background ? 'never' : 'auto',
     background: options.background === true,
-    repeatPrintData: true,
     copies: 1,
   });
 }

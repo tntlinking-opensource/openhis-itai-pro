@@ -46,6 +46,20 @@ public class ServiceApplyFormLineRequest {
     @Schema(description = "本行执行次数；优先于整单 executionCount")
     private Integer executionCount;
 
+    /**
+     * 住院申请单行治疗类型 code（{@code LONG_TERM}/{@code TEMPORARY}）。
+     * <p>空则住院编排回落临时；门诊保存忽略本字段，仍固定临时。禁止 {@code DISCHARGE_MEDICATION}。</p>
+     */
+    @Schema(description = "住院申请单行治疗类型：LONG_TERM / TEMPORARY；空=临时")
+    private String therapyTypeCode;
+
+    /**
+     * 住院申请单行频次 code（长期必填，落库 {@code wkf_service_request.rate_code}）。
+     * <p>临时行忽略；门诊保存忽略本字段。</p>
+     */
+    @Schema(description = "住院申请单行频次 code（长期必填）")
+    private String rateCode;
+
     /** 纯备注，落库 wkf_service_request.remark。 */
     @Schema(description = "纯备注，落库 wkf_service_request.remark")
     private String remark;
@@ -55,6 +69,14 @@ public class ServiceApplyFormLineRequest {
      */
     @Schema(description = "医嘱优先级 code（加急=EM）")
     private String priorityEnum;
+
+    /**
+     * 费用性质（合同）主键；落库 {@code wkf_service_request.contract_id}。
+     * <p>空则应用层按就诊费用性质下拉首项（医保优先）回填，保证医嘱列表「费用性质」可展示。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "费用性质合同主键；空则按就诊默认费别回填")
+    private Long contractId;
 
     /** 部位/样本明细。 */
     @Valid

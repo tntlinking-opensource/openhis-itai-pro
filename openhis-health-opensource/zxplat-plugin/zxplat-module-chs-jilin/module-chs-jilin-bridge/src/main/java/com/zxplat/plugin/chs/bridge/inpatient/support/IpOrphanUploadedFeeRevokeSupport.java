@@ -31,7 +31,9 @@ import java.util.Set;
  *
  * <p>典型场景：中途预结算 2301 成功后，护士取消划价/软删费用但未走 2302，
  * 再预结算时平台费用明细总额大于本次 {@code medfee_sumamt}，报
- * {@code iptPsnSetlMgtBO_3139}。</p>
+ * {@code iptPsnSetlMgtBO_3139}。出站经 {@link Ip2302Invoker#revokeUploadedRows}，
+ * 本地 {@code REVOKED} 由 {@code markRevokedByUploads}（{@code REQUIRES_NEW}）落库，
+ * 与后续 2303 失败回滚解耦。</p>
  */
 @Component
 @RequiredArgsConstructor

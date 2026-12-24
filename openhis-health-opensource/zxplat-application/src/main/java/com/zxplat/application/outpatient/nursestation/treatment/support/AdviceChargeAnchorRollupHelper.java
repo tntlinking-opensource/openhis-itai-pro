@@ -36,6 +36,12 @@ public final class AdviceChargeAnchorRollupHelper {
         /** 锚点下收费明细金额合计（元）。 */
         private BigDecimal sumTotalPrice = BigDecimal.ZERO;
         /**
+         * 锚点下收费明细数量合计（{@code quantity_value}；含冲销负向，净量口径）。
+         *
+         * <p>供医技长嘱总数反查（BR-MT-EXE-024）：长嘱开立无固定总数，以账单数量合计展示。</p>
+         */
+        private BigDecimal sumQuantityValue = BigDecimal.ZERO;
+        /**
          * 单价展示：取锚点下 {@code adm_charge_item.id} 升序首条的 {@code unit_price}
          * （与护士站收费状态「升序首条」口径一致，BR-NUR-002）。
          */
@@ -53,6 +59,13 @@ public final class AdviceChargeAnchorRollupHelper {
 
         public BigDecimal getSumTotalPrice() {
             return sumTotalPrice;
+        }
+
+        /**
+         * @return 锚点下账单数量合计；无账单明细时为 0
+         */
+        public BigDecimal getSumQuantityValue() {
+            return sumQuantityValue;
         }
 
         /**
@@ -151,6 +164,11 @@ public final class AdviceChargeAnchorRollupHelper {
             BigDecimal piece = chargeItem.getTotalPrice();
             if (piece != null) {
                 agg.sumTotalPrice = agg.sumTotalPrice.add(piece);
+            }
+            // 数量合计：与金额同锚同口径（含冲销负向），供长嘱总数反查
+            BigDecimal qtyPiece = chargeItem.getQuantityValue();
+            if (qtyPiece != null) {
+                agg.sumQuantityValue = agg.sumQuantityValue.add(qtyPiece);
             }
             // 单价：同锚点多账单时取 id 升序首条（与收费状态首条口径对齐）
             Long chargeItemId = chargeItem.getId();

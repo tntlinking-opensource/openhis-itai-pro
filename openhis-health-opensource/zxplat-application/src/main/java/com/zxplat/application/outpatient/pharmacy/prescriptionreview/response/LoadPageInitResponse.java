@@ -30,19 +30,18 @@ public class LoadPageInitResponse {
     /**
      * 重点药类型下拉（基药 / 国家重点监控 / 集采 / 抗生素）。
      *
-     * <p>value = {@code KeyDrugType} code（BASIC/NATIONAL_MONITOR/CENTRAL_PURCHASE/ANTIBIOTIC）。
-     * 麻/精见 {@link #medicinePropertyOptions}。</p>
+     * <p>value = {@code KeyDrugType} code（BASIC/NATIONAL_MONITOR/CENTRAL_PURCHASE/ANTIBIOTIC/ONE_RETREAT_TWO_ANTI）。</p>
      */
     @Schema(description = "重点药类型下拉")
     private List<OptionDto> keyDrugTypeOptions;
 
     /**
-     * 药品性质下拉（麻醉药品 / 一类精神药品 / 二类精神药品）。
+     * 被点评处方类别下拉（术语 355 {@code rx_type_code}）。
      *
-     * <p>value = {@code KeyDrugType} code（NARCOTIC/PSYCH_ONE/PSYCH_TWO）。</p>
+     * <p>已排除急诊/儿科轨及历史饮片冗余码 {@code 9}；与门诊处方查看同口径。</p>
      */
-    @Schema(description = "药品性质下拉")
-    private List<OptionDto> medicinePropertyOptions;
+    @Schema(description = "处方类别下拉（被点评处方类型）")
+    private List<OptionDto> rxTypeOptions;
 
     /** 默认点评日起（yyyy-MM-dd，本月首日）。 */
     @Schema(description = "默认点评日起")

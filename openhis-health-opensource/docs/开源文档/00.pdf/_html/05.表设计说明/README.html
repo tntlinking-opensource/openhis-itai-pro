@@ -1,0 +1,1703 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>README</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="表设计说明目录">05 表设计说明目录</h1>
+<p>本目录是 05-数据库设计说明 的逐表字段说明，由当前仓库 Flyway
+<code>CREATE TABLE</code> 解析生成。</p>
+<blockquote>
+<p>共 <strong>259</strong>
+张表。再生：<code>python _gen_from_code.py</code> 不收录院点
+<code>project-*</code> 脚本，也不收录 <code>health-dev</code> 演示种子。
+<strong>表间关联</strong>：00-表关联关系.md</p>
+</blockquote>
+<h2 id="调度quartz">调度（Quartz）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat_qrtz_blob_triggers</code></td>
+<td>Quartz BLOB 触发器</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_calendars</code></td>
+<td>Quartz 日历</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_cron_triggers</code></td>
+<td>Quartz Cron 触发器</td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_fired_triggers</code></td>
+<td>Quartz 已触发记录</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_job_details</code></td>
+<td>Quartz 作业详情</td>
+<td>10</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_job_execution_log</code></td>
+<td>ZXPlat 扩展：定时任务执行历史（非 Quartz 内置 fired_triggers
+替代品）</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_locks</code></td>
+<td>Quartz 调度锁</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_paused_trigger_grps</code></td>
+<td>Quartz 暂停触发器组</td>
+<td>2</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_scheduler_state</code></td>
+<td>Quartz 调度器状态</td>
+<td>4</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_simple_triggers</code></td>
+<td>Quartz 简单触发器</td>
+<td>6</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_triggers</code></td>
+<td>Quartz 触发器</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<h2 id="平台">平台</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat_audit_logs</code></td>
+<td>实体变更审计日志</td>
+<td>10</td>
+</tr>
+<tr>
+<td><code>zxplat_framework_runtime_state</code></td>
+<td>框架运行时状态</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>zxplat_menus</code></td>
+<td>菜单</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>zxplat_organization_units</code></td>
+<td>组织机构单元</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>zxplat_permission_grants</code></td>
+<td>权限授权</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>zxplat_permissions</code></td>
+<td>权限定义</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>zxplat_role_claims</code></td>
+<td>角色声明</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>zxplat_roles</code></td>
+<td>系统角色</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>zxplat_security_logs</code></td>
+<td>安全审计日志</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>zxplat_sequence</code></td>
+<td>业务序号表，按 key 记录当前序号</td>
+<td>3</td>
+</tr>
+<tr>
+<td><code>zxplat_settings</code></td>
+<td>系统设置</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>zxplat_tenants</code></td>
+<td>租户</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>zxplat_user_claims</code></td>
+<td>用户声明</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>zxplat_user_login_session</code></td>
+<td>用户登录后的服务端会话：租户 / 医院 / 科室选择（跨重启持久化）</td>
+<td>5</td>
+</tr>
+<tr>
+<td><code>zxplat_user_organization_units</code></td>
+<td>用户组织单元关联</td>
+<td>11</td>
+</tr>
+<tr>
+<td><code>zxplat_user_roles</code></td>
+<td>用户角色关联</td>
+<td>11</td>
+</tr>
+<tr>
+<td><code>zxplat_user_tenants</code></td>
+<td>用户租户关联</td>
+<td>10</td>
+</tr>
+<tr>
+<td><code>zxplat_users</code></td>
+<td>系统用户</td>
+<td>21</td>
+</tr>
+</tbody>
+</table>
+<h2 id="行政管理adm">行政管理（ADM）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>adm_account</code></td>
+<td>管理域 account</td>
+<td>23</td>
+</tr>
+<tr>
+<td><code>adm_charge_item</code></td>
+<td>管理域 charge item</td>
+<td>54</td>
+</tr>
+<tr>
+<td><code>adm_charge_item_definition</code></td>
+<td>管理域 charge item definition</td>
+<td>21</td>
+</tr>
+<tr>
+<td><code>adm_device</code></td>
+<td>管理域检验/科室设备台账（合管设备）</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>adm_device_definition</code></td>
+<td>管理域 device definition</td>
+<td>57</td>
+</tr>
+<tr>
+<td><code>adm_encounter</code></td>
+<td>管理域 encounter</td>
+<td>34</td>
+</tr>
+<tr>
+<td><code>adm_encounter_diagnosis</code></td>
+<td>管理域 encounter diagnosis</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>adm_encounter_location</code></td>
+<td>管理域 encounter location</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>adm_encounter_participant</code></td>
+<td>管理域 encounter participant</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>adm_encounter_reason</code></td>
+<td>管理域 encounter reason</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>adm_episode_of_care</code></td>
+<td>管理域 episode of care</td>
+<td>20</td>
+</tr>
+<tr>
+<td><code>adm_episode_of_care_encounter</code></td>
+<td>管理域 episode of care encounter</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>adm_healthcare_service</code></td>
+<td>管理域 healthcare service</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>adm_invoice</code></td>
+<td>管理域 invoice</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>adm_location</code></td>
+<td>管理域 location</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>adm_location_inventory_opening</code></td>
+<td>库房库存期初关闭态（独立表；仅药库/药房/科室药房）</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>adm_organization</code></td>
+<td>管理域 organization</td>
+<td>28</td>
+</tr>
+<tr>
+<td><code>adm_patient</code></td>
+<td>管理域 patient</td>
+<td>46</td>
+</tr>
+<tr>
+<td><code>adm_patient_identifier</code></td>
+<td>管理域 patient identifier</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>adm_pr_assign</code></td>
+<td>管理域 pr assign</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>adm_pr_assign_schedule</code></td>
+<td>管理域 pr assign schedule</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>adm_pr_assign_service</code></td>
+<td>管理域 pr assign service</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>adm_practitioner</code></td>
+<td>医务人员主数据</td>
+<td>35</td>
+</tr>
+<tr>
+<td><code>adm_specimen_definition</code></td>
+<td>管理域 specimen definition</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<h2 id="临床cln">临床（CLN）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cln_allergy_intolerance</code></td>
+<td>临床 allergy intolerance</td>
+<td>30</td>
+</tr>
+<tr>
+<td><code>cln_condition</code></td>
+<td>临床 condition</td>
+<td>33</td>
+</tr>
+<tr>
+<td><code>cln_condition_definition</code></td>
+<td>临床 condition definition</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>cln_diagnostic_report</code></td>
+<td>PEIS/临床总检 DiagnosticReport 事实（非 LIS/PACS 报告）</td>
+<td>21</td>
+</tr>
+<tr>
+<td><code>cln_diagnostic_report_catalog</code></td>
+<td>多模块 DiagnosticReport 读侧目录</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>cln_observation</code></td>
+<td>临床观察实例（体检小项/分科结论/LIS 投影）</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>cln_observation_definition</code></td>
+<td>临床观察项目录（体检小项/分科结论 OD）</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>cln_procedure</code></td>
+<td>临床 procedure</td>
+<td>45</td>
+</tr>
+<tr>
+<td><code>cln_procedure_definition</code></td>
+<td>手术操作定义目录（国临/医保对照）</td>
+<td>23</td>
+</tr>
+<tr>
+<td><code>cln_procedure_performer</code></td>
+<td>临床 procedure performer</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<h2 id="财务fin">财务（FIN）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>fin_cashier_settlement</code></td>
+<td>收费员交账头表（交账批次；审批流）</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>fin_contract</code></td>
+<td>财务 contract</td>
+<td>32</td>
+</tr>
+<tr>
+<td><code>fin_payment_rec_detail</code></td>
+<td>财务 payment rec detail</td>
+<td>26</td>
+</tr>
+<tr>
+<td><code>fin_payment_rec_static</code></td>
+<td>财务 payment rec static</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>fin_payment_reconciliation</code></td>
+<td>财务 payment reconciliation</td>
+<td>34</td>
+</tr>
+<tr>
+<td><code>fin_payment_yb_settlement</code></td>
+<td>支付流水关联的医保正式结算凭证（一行一个 setl_id）</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<h2 id="药品med">药品（MED）</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>med_medication_definition</code></td>
+<td>药品 medication definition</td>
+<td>85</td>
+</tr>
+<tr>
+<td><code>med_medication_dispense</code></td>
+<td>药品 medication dispense</td>
+<td>45</td>
+</tr>
+<tr>
+<td><code>med_medication_request</code></td>
+<td>药品 medication request</td>
+<td>83</td>
+</tr>
+</tbody>
+</table>
+<h2 id="工作流与供应wkf">工作流与供应（WKF）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>wkf_activity_definition</code></td>
+<td>工作流 activity definition</td>
+<td>40</td>
+</tr>
+<tr>
+<td><code>wkf_activity_definition_children</code></td>
+<td>工作流 activity definition children</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>wkf_appointment_queue</code></td>
+<td>预约与候诊队列（FHIR Appointment 语义）</td>
+<td>37</td>
+</tr>
+<tr>
+<td><code>wkf_device_dispense</code></td>
+<td>工作流 device dispense</td>
+<td>39</td>
+</tr>
+<tr>
+<td><code>wkf_device_request</code></td>
+<td>工作流 device request</td>
+<td>58</td>
+</tr>
+<tr>
+<td><code>wkf_inventory_item</code></td>
+<td>工作流 inventory item</td>
+<td>30</td>
+</tr>
+<tr>
+<td><code>wkf_schedule</code></td>
+<td>号源日程（FHIR Schedule 语义）</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>wkf_schedule_actor</code></td>
+<td>日程参与者（医师/诊室/设备等）</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>wkf_schedule_identifier</code></td>
+<td>日程外部标识（FHIR Identifier 语义）</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>wkf_service_request</code></td>
+<td>工作流 service request</td>
+<td>69</td>
+</tr>
+<tr>
+<td><code>wkf_service_request_detail</code></td>
+<td>工作流 service request detail</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>wkf_slot</code></td>
+<td>号源时段（FHIR Slot 语义）</td>
+<td>23</td>
+</tr>
+<tr>
+<td><code>wkf_slot_identifier</code></td>
+<td>号源时段外部标识（FHIR Identifier 语义）</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>wkf_supply_delivery</code></td>
+<td>工作流 supply delivery</td>
+<td>29</td>
+</tr>
+<tr>
+<td><code>wkf_supply_request</code></td>
+<td>工作流 supply request</td>
+<td>47</td>
+</tr>
+</tbody>
+</table>
+<h2 id="术语ter">术语（TER）</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ter_code_system</code></td>
+<td>编码系统</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>ter_concept</code></td>
+<td>编码概念</td>
+<td>19</td>
+</tr>
+</tbody>
+</table>
+<h2 id="自定义cus">自定义（CUS）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cus_activity_execution_location</code></td>
+<td>自定义 activity execution location（开立科室→执行科室规则）</td>
+<td>21</td>
+</tr>
+<tr>
+<td><code>cus_activity_observation_link</code></td>
+<td>体检项目 AD ↔︎ 小项 OD 绑定</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>cus_charge_discount_config</code></td>
+<td>收费折扣配置：三大目录可打折大类/单项；能力门控统计 ACTIVE
+未删行</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>cus_charge_item_auto_gen</code></td>
+<td>自定义 charge item auto gen</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>cus_condition_template</code></td>
+<td>自定义 condition template</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>cus_encounter_history</code></td>
+<td>自定义 encounter history</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>cus_frequency</code></td>
+<td>自定义 frequency</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>cus_order_template</code></td>
+<td>自定义 order template</td>
+<td>23</td>
+</tr>
+<tr>
+<td><code>cus_order_template_line</code></td>
+<td>自定义 order template line</td>
+<td>27</td>
+</tr>
+<tr>
+<td><code>cus_prescription_review</code></td>
+<td>处方点评（门诊方级；有效行一对一）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>cus_price_adjustment</code></td>
+<td>调价单项目行（同 bus_no 多行）</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>cus_price_adjustment_detail</code></td>
+<td>调价批号明细（提交时快照盈亏）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>cus_service_device_template</code></td>
+<td>自定义 service device template</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>cus_service_location_template</code></td>
+<td>自定义 service location template</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>cus_specimen_tube_merge</code></td>
+<td>标本合管配置（设备下多组；同组检验合管，不同组不合管；每组各自耗材/采血费；检验项目跨设备与跨组唯一）</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>cus_supplier</code></td>
+<td>自定义 supplier</td>
+<td>26</td>
+</tr>
+<tr>
+<td><code>cus_terminology_code_mapping</code></td>
+<td>自定义 terminology code mapping</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>cus_trace_number</code></td>
+<td>追溯码主档（DM-CUS-010）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>cus_trace_number_record</code></td>
+<td>追溯码记录 TraceNumberRecord（只 INSERT，DM-CUS-010）</td>
+<td>23</td>
+</tr>
+</tbody>
+</table>
+<h2 id="病案mrms">病案（MRMS）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mrms_borrow_request</code></td>
+<td>病案借阅复印申请</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>mrms_case_record</code></td>
+<td>mrms病案记录</td>
+<td>38</td>
+</tr>
+<tr>
+<td><code>mrms_case_record_homepage</code></td>
+<td>mrms病案记录首页</td>
+<td>112</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_bld</code></td>
+<td>病案首页输血行（4101A bldinfo；对齐老 IN_HOS_BLDINFO）</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_diagnosis</code></td>
+<td>mrms首页诊断</td>
+<td>23</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_edit_application</code></td>
+<td>病案首页编辑申请（MRMS 域；与 EMR 文书编辑申请分表）</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_icu</code></td>
+<td>病案首页重症监护行（4101A icuinfo / 4401 icuinfo）</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>mrms_homepage_procedure</code></td>
+<td>mrms首页处置</td>
+<td>33</td>
+</tr>
+<tr>
+<td><code>mrms_medcasno_sequence</code></td>
+<td>mrms病案号年度序号（后四位按年递增）</td>
+<td>11</td>
+</tr>
+<tr>
+<td><code>mrms_overdue_notify_log</code></td>
+<td>逾期通知幂等日志</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>mrms_qc_defect</code></td>
+<td>病案质控缺陷</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>mrms_qc_rule</code></td>
+<td>病案质控规则</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>mrms_qc_run</code></td>
+<td>病案质控执行批次</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>mrms_required_doc_type</code></td>
+<td>必写文书类型配置</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>mrms_upload_log</code></td>
+<td>4401 病案首页上传日志</td>
+<td>19</td>
+</tr>
+</tbody>
+</table>
+<h2 id="打印prt">打印（PRT）</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>prt_print_binding</code></td>
+<td>业务场景模板绑定 PrintBinding</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>prt_print_event_log</code></td>
+<td>打印审计日志 PrintLog</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>prt_template</code></td>
+<td>画布打印模板 PrintTemplate</td>
+<td>18</td>
+</tr>
+</tbody>
+</table>
+<h2 id="体检peis">体检（PEIS）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>peis_auto_express</code></td>
+<td>PEIS 自动诊断/危急值表达式规则</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>peis_common_result</code></td>
+<td>分科常见结果模板</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>peis_config</code></td>
+<td>PEIS 模块 KV 参数（对齐 lis_config）</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>peis_contract_type</code></td>
+<td>团检合同类型字典（号源分池维度；booking 只读）</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>peis_encounter_ext</code></td>
+<td>Encounter(PE) 体检扩展（个检/团检）</td>
+<td>21</td>
+</tr>
+<tr>
+<td><code>peis_group_batch</code></td>
+<td>—</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>peis_group_batch_package</code></td>
+<td>体检分组可选套餐（须 ⊆ 合同套餐池）</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>peis_group_company</code></td>
+<td>—</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>peis_group_contract</code></td>
+<td>—</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>peis_group_contract_package</code></td>
+<td>团检合同可选套餐（一个合同可绑多个套餐）</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>peis_group_roster</code></td>
+<td>—</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>peis_group_roster_package</code></td>
+<td>名册可选套餐（须 ⊆ 所属分组套餐）</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>peis_patient_health_archive</code></td>
+<td>体检健康档案（既往史/习惯等）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>peis_recheck_task</code></td>
+<td>体检复查任务（Peis 04 §4.5 方案 A 本地 Task 语义，待 WKF Task
+迁入）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>peis_report_grant_ext</code></td>
+<td>体检报告发放/签收扩展（1:1 DiagnosticReport）</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>peis_service_request_ext</code></td>
+<td>体检 ServiceRequest 执行/外发扩展（无 barcode，D6）</td>
+<td>18</td>
+</tr>
+</tbody>
+</table>
+<h2 id="预约bkg">预约（BKG）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>bkg_bed_reservation_ext</code></td>
+<td>床位预约扩展：关联 Appointment，不占用 Slot</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>bkg_calendar_exception</code></td>
+<td>T3 日历例外（07 §5.4）</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>bkg_channel_config</code></td>
+<td>预约渠道：窗口、APP、第三方等配额与通知模板</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>bkg_diagnostic_resource_map</code></td>
+<td>医技预约：检查项目与 Schedule/设备/诊室映射</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>bkg_group_checkup_batch</code></td>
+<td>团检批次：日期、容量、关联 Schedule</td>
+<td>20</td>
+</tr>
+<tr>
+<td><code>bkg_group_checkup_org</code></td>
+<td>团检签约单位</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>bkg_group_checkup_roster</code></td>
+<td>团检人员名单及预约状态</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>bkg_hc_day_plan</code></td>
+<td>体检号源日计划</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>bkg_hc_day_slot</code></td>
+<td>日时段配额：类型×校区分池；capacity=0 不可约</td>
+<td>20</td>
+</tr>
+<tr>
+<td><code>bkg_hc_day_type</code></td>
+<td>日开放合同类型（含散客 WALK_IN）</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>bkg_hc_slot_template</code></td>
+<td>体检号源时段模板（按机构记住上次配置）</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_booking_ext</code></td>
+<td>体检预约扩展：套餐快照、金额</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_package</code></td>
+<td>体检套餐定义（个检/团检共用）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>bkg_health_check_package_item</code></td>
+<td>体检套餐检查项目明细</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>bkg_queue_display_config</code></td>
+<td>候诊叫号大屏：刷新间隔、语音播报</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>bkg_registration_policy</code></td>
+<td>挂号衔接策略：现场取号、取消处置、医师变更等</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>bkg_release_policy</code></td>
+<td>放号策略：提前天数、时段粒度、每段容量、渠道配额</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>bkg_resource_profile</code></td>
+<td>预约资源扩展画像（医师/设备/诊室等 JSON 属性）</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>bkg_schedule_change_policy</code></td>
+<td>停诊与预约处置院点策略（07 §4.2）</td>
+<td>21</td>
+</tr>
+<tr>
+<td><code>bkg_schedule_template</code></td>
+<td>T2 排班日模板（07 §5.3）</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>bkg_slot_provision_template</code></td>
+<td>T1 放号时段模板（07 §5.2）</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>bkg_stop_clinic_slot_freeze</code></td>
+<td>停诊预览期间源号源冻结（防并发新约）</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>bkg_waitlist_entry</code></td>
+<td>号源候补队列：满号时不占 slot，释放后按序号提升</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>bkg_week_schedule_template</code></td>
+<td>TW 周排班模板（07 §5.3b / §5.7）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>bkg_week_schedule_template_item</code></td>
+<td>TW 明细：weekday → T2 日模板</td>
+<td>15</td>
+</tr>
+</tbody>
+</table>
+<h2 id="电子病历emr">电子病历（EMR）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>emr_document</code></td>
+<td>电子病历 document</td>
+<td>23</td>
+</tr>
+<tr>
+<td><code>emr_document_data_item_index</code></td>
+<td>电子病历 document data item index</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>emr_document_edit_application</code></td>
+<td>文书编辑申请（EMR 域；与病案首页编辑申请分表）</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>emr_document_type</code></td>
+<td>电子病历 document type</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>emr_document_version</code></td>
+<td>电子病历 document version</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>emr_metadata_field_def</code></td>
+<td>电子病历 metadata field def</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>emr_template</code></td>
+<td>电子病历 template</td>
+<td>20</td>
+</tr>
+</tbody>
+</table>
+<h2 id="医保yb">医保（YB）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>yb_catalog_download_cursor</code></td>
+<td>医保目录下载游标历史（每次成功入库追加一行，取最新一条为下次 1301
+起点）</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_apply_log</code></td>
+<td>医保文件通知-应用审计</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_compliance_report</code></td>
+<td>医保文件通知-合规校验报告（覆盖最新语义由查询取 ran_at 最大）</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_doc</code></td>
+<td>医保文件通知-文件头</td>
+<td>28</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_line</code></td>
+<td>医保文件通知-明细行</td>
+<td>31</td>
+</tr>
+<tr>
+<td><code>yb_catalog_notice_todo</code></td>
+<td>医保文件通知-首页催办待办</td>
+<td>20</td>
+</tr>
+<tr>
+<td><code>yb_catalog_upload_record</code></td>
+<td>医保 catalog upload record</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>yb_clear_apply</code></td>
+<td>医保 clear apply</td>
+<td>23</td>
+</tr>
+<tr>
+<td><code>yb_clinic_fee_upload</code></td>
+<td>2204 门诊费用上传及平台分割结果</td>
+<td>28</td>
+</tr>
+<tr>
+<td><code>yb_clinic_pre_settle</code></td>
+<td>2206 预结算快照（按 chrg_bchno）</td>
+<td>38</td>
+</tr>
+<tr>
+<td><code>yb_detail_audit_feedback</code></td>
+<td>明细审核 3103 反馈行</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>yb_detail_audit_hit</code></td>
+<td>明细审核违规头（3101 result 行）</td>
+<td>26</td>
+</tr>
+<tr>
+<td><code>yb_detail_audit_hit_line</code></td>
+<td>明细审核违规明细（judge_result_detail_dtos）</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>yb_elep_prescription</code></td>
+<td>医保电子处方处方</td>
+<td>47</td>
+</tr>
+<tr>
+<td><code>yb_elep_prescription_snapshot</code></td>
+<td>医保电子处方处方快照</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>yb_elep_upload_log</code></td>
+<td>医保电子处方上传日志</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>yb_encounter_platform_map</code></td>
+<td>医保 encounter platform map</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>yb_inpatient_fee_upload</code></td>
+<td>医保 inpatient fee upload</td>
+<td>26</td>
+</tr>
+<tr>
+<td><code>yb_inpatient_pre_settle</code></td>
+<td>医保 inpatient pre settle</td>
+<td>39</td>
+</tr>
+<tr>
+<td><code>yb_institution_catalog_match</code></td>
+<td>医保1317医药机构目录匹配本地镜像</td>
+<td>30</td>
+</tr>
+<tr>
+<td><code>yb_inv_upload</code></td>
+<td>医保 inv upload</td>
+<td>27</td>
+</tr>
+<tr>
+<td><code>yb_inv_upload_trace</code></td>
+<td>医保 inv upload trace</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>yb_invoke_log</code></td>
+<td>医保平台网关调用日志</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>yb_national_catalog_item</code></td>
+<td>医保 national catalog item</td>
+<td>32</td>
+</tr>
+<tr>
+<td><code>yb_national_catalog_notice_overlay</code></td>
+<td>国家目录通知叠加（不改 13xx 镜像主列）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>yb_person_cache</code></td>
+<td>医保 person cache</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>yb_platform_dict_item</code></td>
+<td>1901 平台字典镜像（医保区划 INSUPLC_ADMDVS 等）</td>
+<td>20</td>
+</tr>
+<tr>
+<td><code>yb_platform_dict_sync_log</code></td>
+<td>1901 字典手动同步日志</td>
+<td>20</td>
+</tr>
+<tr>
+<td><code>yb_pub_sign</code></td>
+<td>医保 pub sign</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>yb_recon_daily</code></td>
+<td>医保 recon daily</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>yb_recon_detail</code></td>
+<td>医保 recon detail</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>yb_service_project_map</code></td>
+<td>01* 物价项目码与国家目录编码映射</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>yb_settlement_correction</code></td>
+<td>2601 冲正交易审计凭证</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>yb_settlement_fund_detail</code></td>
+<td>2207/2304 setldetail 基金分项明细</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>yb_settlement_record</code></td>
+<td>医保 settlement record</td>
+<td>59</td>
+</tr>
+<tr>
+<td><code>yb_settlement_reversal</code></td>
+<td>医保结算reversal</td>
+<td>21</td>
+</tr>
+<tr>
+<td><code>yb_wi_encounter_anchor</code></td>
+<td>—</td>
+<td>21</td>
+</tr>
+<tr>
+<td><code>yb_wi_invoke_session</code></td>
+<td>—</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>yb_wi_pre_settle</code></td>
+<td>—</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>yb_wi_recon_daily</code></td>
+<td>—</td>
+<td>26</td>
+</tr>
+</tbody>
+</table>
+<h2 id="检验lis">检验（LIS）</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lis_work_item</code></td>
+<td>检验工单（标本物理粒度）</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>lis_work_item_order</code></td>
+<td>检验工单并管明细</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<h2 id="影像pacs">影像（PACS）</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pacs_device</code></td>
+<td>检查设备台账</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>pacs_diagnostic_report</code></td>
+<td>检查报告聚合根</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>pacs_imaging_study</code></td>
+<td>DICOM Study 索引聚合根</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>pacs_integration_log</code></td>
+<td>PACS 集成接口日志</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>pacs_media</code></td>
+<td>关键图/截图对象键索引</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>pacs_modality_capability</code></td>
+<td>模态能力配置</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>pacs_report_template</code></td>
+<td>检查报告正文模板</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>pacs_viewer_endpoint</code></td>
+<td>阅片根地址配置</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>pacs_work_item</code></td>
+<td>检查工单聚合根</td>
+<td>21</td>
+</tr>
+<tr>
+<td><code>pacs_work_item_order</code></td>
+<td>检查工单医嘱关联</td>
+<td>15</td>
+</tr>
+</tbody>
+</table>
+<h2 id="校务campus">校务（Campus）</h2>
+<table>
+<colgroup>
+<col style="width: 30%" />
+<col style="width: 30%" />
+<col style="width: 40%" />
+</colgroup>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cmp_archive_change_log</code></td>
+<td>学生/教职工档案字段级变更</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>cmp_archive_transfer</code></td>
+<td>学生转院/教职工调岗记录（查看时间线）</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>cmp_campus_college</code></td>
+<td>学院/部主数据（替代 peis_company_college）</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>cmp_campus_department</code></td>
+<td>教职工部门/单位（非临床科室）</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>cmp_campus_site</code></td>
+<td>校区主数据</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>cmp_gf_charge_ratio</code></td>
+<td>—</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>cmp_gf_charge_ratio_item</code></td>
+<td>—</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>cmp_gf_free_percent</code></td>
+<td>—</td>
+<td>14</td>
+</tr>
+<tr>
+<td><code>cmp_gf_ratio_request</code></td>
+<td>公费比例调整申请（按收费模式分存）</td>
+<td>22</td>
+</tr>
+<tr>
+<td><code>cmp_gf_switch</code></td>
+<td>—</td>
+<td>13</td>
+</tr>
+<tr>
+<td><code>cmp_patient_staff</code></td>
+<td>教职工档案（工号主键；医疗证可空）</td>
+<td>27</td>
+</tr>
+<tr>
+<td><code>cmp_patient_student</code></td>
+<td>学生学籍档案（Campus 真源；非 adm_patient_student）</td>
+<td>42</td>
+</tr>
+<tr>
+<td><code>cmp_pe_profile</code></td>
+<td>公费资格档案</td>
+<td>22</td>
+</tr>
+</tbody>
+</table>
+<h2 id="电子票据">电子票据</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>einv_boss_amount_adjust_log</code></td>
+<td>einvBoss金额adjust日志</td>
+<td>9</td>
+</tr>
+<tr>
+<td><code>einv_boss_document</code></td>
+<td>einvBoss文档</td>
+<td>38</td>
+</tr>
+<tr>
+<td><code>einv_boss_invoke_log</code></td>
+<td>einvBossinvoke日志</td>
+<td>10</td>
+</tr>
+<tr>
+<td><code>einv_boss_issue_task</code></td>
+<td>einv_boss_issue_task</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>einv_boss_line</code></td>
+<td>einvBoss行</td>
+<td>25</td>
+</tr>
+<tr>
+<td><code>einv_charge_contrast</code></td>
+<td>einv收费对照</td>
+<td>13</td>
+</tr>
+</tbody>
+</table>
+<h2 id="银联-bpc">银联 BPC</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>upc_bpc_order</code></td>
+<td>upc_bpc_order</td>
+<td>23</td>
+</tr>
+</tbody>
+</table>
+<h2 id="码上放心">码上放心</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>msfx_supplier_map</code></td>
+<td>HIS 供应商与码上放心企业对照</td>
+<td>15</td>
+</tr>
+<tr>
+<td><code>msfx_upload_attempt</code></td>
+<td>—</td>
+<td>17</td>
+</tr>
+<tr>
+<td><code>msfx_upload_record</code></td>
+<td>—</td>
+<td>28</td>
+</tr>
+<tr>
+<td><code>msfx_upstream_import</code></td>
+<td>—</td>
+<td>24</td>
+</tr>
+</tbody>
+</table>
+<h2 id="小程序">小程序</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>map_patient_binding</code></td>
+<td>微信账号 ↔︎ 就诊人绑定</td>
+<td>18</td>
+</tr>
+<tr>
+<td><code>map_practitioner_binding</code></td>
+<td>微信账号 ↔︎ 医疗参与者绑定</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>map_session</code></td>
+<td>小程序登录会话</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>map_wechat_account</code></td>
+<td>小程序微信账号（openid 唯一落点）</td>
+<td>14</td>
+</tr>
+</tbody>
+</table>
+<h2 id="诊断与体征">诊断与体征</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dia_body_structure</code></td>
+<td>诊断 body structure</td>
+<td>16</td>
+</tr>
+<tr>
+<td><code>dia_vital_sign</code></td>
+<td>生命体征/护理测量单据主表（DM-DIA-002 v2.1）</td>
+<td>19</td>
+</tr>
+<tr>
+<td><code>dia_vital_sign_detail</code></td>
+<td>生命体征/护理测量明细（通用字典项行）</td>
+<td>16</td>
+</tr>
+</tbody>
+</table>
+<h2 id="单据快照">单据快照</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>doc_inventory_item_snapshot</code></td>
+<td>库存明细快照静表（DM-DOC-001）</td>
+<td>43</td>
+</tr>
+</tbody>
+</table>
+<h2 id="库存锁定">库存锁定</h2>
+<table>
+<thead>
+<tr>
+<th>表名</th>
+<th>说明</th>
+<th>字段数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>inventory_lock</code></td>
+<td>库存锁定</td>
+<td>15</td>
+</tr>
+</tbody>
+</table>
+</body></html>

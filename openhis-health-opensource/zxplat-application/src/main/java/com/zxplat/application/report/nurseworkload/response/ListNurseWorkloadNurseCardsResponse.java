@@ -5,6 +5,7 @@
 package com.zxplat.application.report.nurseworkload.response;
 
 import com.zxplat.application.report.nurseworkload.dto.NurseWorkloadNurseCardDto;
+import com.zxplat.application.report.nurseworkload.dto.NurseWorkloadStationCardDto;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
@@ -16,7 +17,8 @@ import java.util.List;
 /**
  * 护士工作量卡片批量查询出参。
  *
- * <p>页脚合计与卡片同源事实行（同一次扫描 + 同一次金额 enrich），禁止前端再打汇总 IF 扫第二遍。</p>
+ * <p>页脚合计与卡片同源事实行（同一次扫描 + 同一次金额 enrich），禁止前端再打汇总 IF 扫第二遍。
+ * 未选工作科室时另回 {@link #stationCards} 供「先护士站后个人」总览。</p>
  */
 @Getter
 @Setter
@@ -24,9 +26,15 @@ import java.util.List;
 @Schema(description = "护士工作量卡片批量查询出参")
 public class ListNurseWorkloadNurseCardsResponse {
 
-    /** 有数据的护士卡片（前端与下拉合并补零）。 */
+    /** 有数据的护士卡片；已选科室时返回，总览时为空。前端不再为无数据护士补零卡。 */
     @Schema(description = "护士卡片行")
     private List<NurseWorkloadNurseCardDto> cards;
+
+    /**
+     * 各工作科室（护士站）汇总卡片；仅未选 {@code organizationId} 时填充，已选科室为空列表。
+     */
+    @Schema(description = "护士站汇总卡片")
+    private List<NurseWorkloadStationCardDto> stationCards;
 
     /** 诊疗执行总次数（与 IF-02 totalExecutionCount 同口径；含无主执行人行）。 */
     @Schema(description = "诊疗执行总次数")
@@ -63,4 +71,12 @@ public class ListNurseWorkloadNurseCardsResponse {
     /** 耗材进价合计；全无进价时为 null。 */
     @Schema(description = "耗材进价合计")
     private BigDecimal totalConsumablePurchaseAmount;
+
+    /**
+     * 药品执行售价合计（页脚独立块；已含于处置+药品展示语义，不从总售价剔除）。
+     *
+     * <p>锚点：{@code med_medication_request} 净 COMPLETED Procedure → ChargeItem.total_price。</p>
+     */
+    @Schema(description = "药品售价合计（已含于总售价）")
+    private BigDecimal totalMedicationSaleAmount;
 }

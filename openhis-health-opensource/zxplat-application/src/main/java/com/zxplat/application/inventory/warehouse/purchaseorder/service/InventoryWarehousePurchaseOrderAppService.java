@@ -4,6 +4,11 @@
  */
 package com.zxplat.application.inventory.warehouse.purchaseorder.service;
 
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+import com.zxplat.application.inventory.shared.support.ProductSelectionPurposeLocationStoreEnrichSupport;
+
 import com.zxplat.application.inventory.warehouse.purchaseorder.mapper.InventoryWarehousePurchaseOrderMapper;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHintsAssembler;
@@ -48,6 +53,7 @@ import com.zxplat.application.inventory.warehouse.purchaseorder.response.SubmitP
 import com.zxplat.application.inventory.warehouse.purchaseorder.response.UpdatePurchaseOrderResponse;
 import com.zxplat.application.inventory.warehouse.purchaseorder.response.WithdrawPurchaseOrderApprovalResponse;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -140,6 +146,13 @@ public class InventoryWarehousePurchaseOrderAppService {
     private final PurchaseOrderWarningProductResolver purchaseOrderWarningProductResolver;
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     private final InventoryWarehousePurchaseOrderMapper purchaseOrderMapper;
+    private final LocationStoreSupport locationStoreSupport;
+    /** 供应明细行货位写门禁。 */
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    /** 选品默认目的货位回填。 */
+    private final ProductSelectionPurposeLocationStoreEnrichSupport productSelectionPurposeLocationStoreEnrichSupport;
+    /** 供应明细行货位名称 enrich（详情只读列）。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载订货页主数据（IF-WHS-PO-01，对齐进货 init 字段集）。
@@ -240,6 +253,12 @@ public class InventoryWarehousePurchaseOrderAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
 
         try {
             // Cmd：countDistinctBusNo → 分页单号 → 批量明细 → Mapper 聚合
@@ -300,6 +319,11 @@ public class InventoryWarehousePurchaseOrderAppService {
         GetPurchaseOrderDetailResponse res = purchaseOrderMapper.toGetPurchaseOrderDetailResponse(lines, products);
         this.enrichPurchaseOrderDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichPurchaseOrderDetailLines(res.getLines());
+        // Asm：货位 id→名称，供前端只读列在下拉未就绪时仍回显已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichPurposeSideNames(
+            res.getLines(),
+            PurchaseOrderDetailLineDto::getPurposeLocationStoreId,
+            PurchaseOrderDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -327,6 +351,10 @@ public class InventoryWarehousePurchaseOrderAppService {
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.WHS_PO_101, "机构上下文缺失");
         Set<Long> allowed = this.resolveGatedWarehouseLocationIdsForPurchaseOrderGate();
         this.assertLocationAllowed(request.getPurposeLocationId(), allowed);
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWrite(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            PurchaseOrderLineDto::getPurposeLocationStoreId);
 
         this.validateSupplierOptional(request.getSupplierId());
         if (StringUtils.isNotEmpty(request.getOriginalBusNo())) {
@@ -383,6 +411,10 @@ public class InventoryWarehousePurchaseOrderAppService {
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.WHS_PO_101, "机构上下文缺失");
         Set<Long> allowed = this.resolveGatedWarehouseLocationIdsForPurchaseOrderGate();
         this.assertLocationAllowed(request.getPurposeLocationId(), allowed);
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWrite(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            PurchaseOrderLineDto::getPurposeLocationStoreId);
 
         SupplyByBusNoQuery q = new SupplyByBusNoQuery();
         q.setBusNo(request.getBusNo().trim());
@@ -654,7 +686,7 @@ public class InventoryWarehousePurchaseOrderAppService {
             // Cmd：分页查询采购选品
             Page<ProductDefinitionDisplayDto> page = productDefinitionPurchasePageLoader.pageForPurchase(query);
             PageProductsForPurchaseResponse response = purchaseOrderMapper.toPageProductsForPurchaseResponse(page);
-            this.enrichPurchaseProductSelectionRows(response.getContent());
+            this.enrichPurchaseProductSelectionRows(response.getContent(), request.getPurposeLocationId());
             // Asm：返回富化后的选品分页
             return response;
         } catch (RuntimeException ex) {
@@ -858,6 +890,11 @@ public class InventoryWarehousePurchaseOrderAppService {
         this.enrichLinkableDeptPurchaseRequestPurposeLocationName(res);
         this.enrichPurchaseOrderDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichPurchaseOrderDetailLines(res.getLines());
+        // Asm：货位 id→名称，与 getPurchaseOrderDetail 同口径，避免前端下拉未就绪时只显示裸主键
+        this.supplyLineLocationStoreNameEnrichSupport.enrichPurposeSideNames(
+            res.getLines(),
+            PurchaseOrderDetailLineDto::getPurposeLocationStoreId,
+            PurchaseOrderDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -930,7 +967,7 @@ public class InventoryWarehousePurchaseOrderAppService {
             }
             PageProductsForPurchaseResponse response =
                 purchaseOrderMapper.toPageProductsForPurchaseResponse(pageSlice, total, pageNo, pageSize);
-            this.enrichPurchaseProductSelectionRows(response.getContent());
+            this.enrichPurchaseProductSelectionRows(response.getContent(), request.getPurposeLocationId());
             // Asm：返回 ids 收窄后的选品页
             return response;
         } catch (RuntimeException ex) {
@@ -1105,7 +1142,7 @@ public class InventoryWarehousePurchaseOrderAppService {
      *
      * @param rows 选品分页 content
      */
-    private void enrichPurchaseProductSelectionRows(List<ProductDefinitionItemDto> rows) {
+    private void enrichPurchaseProductSelectionRows(List<ProductDefinitionItemDto> rows, Long purposeLocationId) {
         if (rows == null || rows.isEmpty()) {
             return;
         }
@@ -1155,6 +1192,15 @@ public class InventoryWarehousePurchaseOrderAppService {
             }
             // —— 订货选品不展示可用库存，与进货选品字段同构但语义不同
             row.setAvailableQuantity(null);
+            if (StringUtils.isNotEmpty(row.getProductTableName()) && row.getProductDefinitionId() != null) {
+                this.productSelectionPurposeLocationStoreEnrichSupport.enrichDefaultPurposeLocationStoreIdIfAbsent(
+                    purposeLocationId,
+                    row.getProductTableName().trim(),
+                    row.getProductDefinitionId(),
+                    null,
+                    row.getPurposeLocationStoreId(),
+                    row::setPurposeLocationStoreId);
+            }
         }
     }
 

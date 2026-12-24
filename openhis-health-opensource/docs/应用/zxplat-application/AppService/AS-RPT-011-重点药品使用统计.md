@@ -1,11 +1,11 @@
 # 重点药品使用统计 · 应用服务设计（AS）
 
-> **文档职责**：报表中心「重点药品使用统计」只读契约。按时间窗统计门诊/住院下各 **重点药类型** 的 **净人次**、**售价净额** 与 **使用占比**；每就诊类型块末追加组内「合计」（= 全部药典药品）；无明细下钻。
+> **文档职责**：报表中心「重点药品使用统计」只读契约。按时间窗统计门诊/住院下各 **重点药类型** 的 **净人次**、**售价净额** 与 **使用占比**；每就诊类型块末追加组内「合计」（= 当前药品类型筛选下的药典药品；空选=全部）；无明细下钻。
 >
-> **编码**：AS-RPT-011 · **版本**：v1.2.5 · **日期**：2026-09-22  
+> **编码**：AS-RPT-011 · **版本**：v1.2.8 · **日期**：2026-12-03  
 > **族边界**：`health/设计决策/DD-报表中心-发药耗材挂号费用汇总明细族.md`  
 > **进售价真源**：`health/设计决策/DD-报表中心-进售价口径与开立科室-2026-08.md`  
-> **药典标识**：`DM-MED-001`（`basicFlag` / `nationalMonitorFlag` / `centralPurchaseFlag` / `antibioticFlag` / `pharmacologyCategoryCode`）
+> **药典标识**：`DM-MED-001`（`basicFlag` / `nationalMonitorFlag` / `centralPurchaseFlag` / `antibioticFlag` / `oneRetreatTwoAntiFlag` / `pharmacologyCategoryCode`）
 
 ---
 
@@ -17,7 +17,7 @@
 | --- | --- |
 | **在内** | IF-RPT-KDU-01 初始化；IF-RPT-KDU-02 汇总（就诊类型 × 重点药类型矩阵 + 组内合计 + 使用占比）；IF-RPT-KDU-03 导出 |
 | **在外** | 药品目录写路径；费用明细下钻（**AS-RPT-008/009**）；发药明细（**AS-RPT-003/004**）；耗材 |
-| **涉及域** | **ChargeItem**（行售价）；**PaymentReconciliation**（门诊 `bill_date`/收退）；**Encounter**（AMB/IMP）；**MedicationDefinition**（重点药旗 + 药品性质 + 目录状态） |
+| **涉及域** | **ChargeItem**（行售价）；**PaymentReconciliation**（门诊 `bill_date`/收退）；**Encounter**（AMB/IMP）；**MedicationDefinition**（重点药旗 + 药品性质 + 目录类型） |
 | **编排权威** | 本文；金额与时间窗 **对齐同域费用明细**；人次为 **净人次（方案 A）** |
 | **数据锚点** | 药品行：`ChargeItem.productTable = med_medication_definition` + `productId`；标识：药典重点药旗 / 药品性质码 |
 
@@ -25,23 +25,24 @@
 
 | 角色 | 关键动作 |
 | --- | --- |
-| **财务 / 药事 / 管理** | 选日期、就诊类型、重点药类型 → 看各类型人次/金额/占比与组内合计 → 导出 |
+| **财务 / 药事 / 管理** | 选日期、就诊类型、药品类型、重点药类型 → 看各类型人次/金额/占比与组内合计 → 导出 |
 
 ### 1.3 术语与口径约定
 
 | 术语 | 口径 |
 | --- | --- |
-| **重点药类型** | `KeyDrugType` 四旗：`BASIC` 基药；`NATIONAL_MONITOR` 国家重点监控；`CENTRAL_PURCHASE` 集采；`ANTIBIOTIC` 抗生素。筛对应布尔旗为 true。与**药品性质**分框（UI 两下拉） |
+| **重点药类型** | `KeyDrugType` 五旗：`BASIC` 基药；`NATIONAL_MONITOR` 国家重点监控；`CENTRAL_PURCHASE` 集采；`ANTIBIOTIC` 抗生素；`ONE_RETREAT_TWO_ANTI` 一退两抗。筛对应布尔旗为 true。与**药品性质**分框（UI 两下拉） |
 | **药品性质** | `KeyDrugType`：`NARCOTIC` 麻醉药品；`PSYCH_ONE` 一类精神药品；`PSYCH_TWO` 二类精神药品。筛 `pharmacology_category_code`（术语 `medicine_properties`：2/4/5）等值。与重点药类型分框 |
+| **药品类型** | Request `medicationCategoryCodes`：术语 `medication_category_code`（西药/中成药/外购/中草药等）；空=不限；有值时矩阵与组内合计分母均落在命中目录类型内（`listIdsByCategoryCodesIn`） |
 | **就诊类型** | 门诊=`AMB`；住院=`IMP`（`Encounter.classEnum`） |
 | **目录状态** | 本报表**不按**药典启用/停用收窄（筛选在药品目录维护页） |
 | **结果行** | 一行 = **就诊类型 × 重点药类型**；每就诊类型块末追加「合计」行（`keyDrugTypeCode=TOTAL`，`encounterClassCode` 仍为本组 AMB/IMP） |
 | **门诊/住院分块** | AMB 类型行 + AMB 合计 → IMP 类型行 + IMP 合计；**无**门诊+住院全局合计行 |
-| **默认筛选** | 就诊类型未选=全部 AMB+IMP；**重点药类型与药品性质两框皆空**=矩阵七行+合计；仅选一框=只出该框命中类型行 |
+| **默认筛选** | 就诊类型未选=全部 AMB+IMP；**重点药类型与药品性质两框皆空**=矩阵七行+合计；仅选一框=只出该框命中类型行；药品类型空=全部目录类型 |
 | **净人次** | 同一 `encounter_id`：该类型药品在时间窗内售价净额 **> 0** 才计 1；全退净额≤0 **不计**（方案 A） |
 | **售价净额** | 与费用明细售价列同构：账单 `ChargeItem.total_price` 代数和（退费负向；结算刻度展示） |
-| **使用占比** | **人次占比** = 该类型净人次 / **全部药典药品合计人次** × 100；**金额占比** = 该类型金额 / **全部药典药品合计金额** × 100；合计行两项均为 100%；分母为 0 → null。分项之和不必等于合计（多旗重叠） |
-| **组内合计** | 人次/金额 = 时间窗内<strong>全部</strong> `med_medication_definition` 产品行（西药/中成药等）净人次/售价；页脚合计累加各组 TOTAL 行 |
+| **使用占比** | **人次占比** = 该类型净人次 / **当前药品类型筛选下药典合计人次** × 100；**金额占比** = 该类型金额 / **同口径合计金额** × 100；合计行两项均为 100%；分母为 0 → null。分项之和不必等于合计（多旗重叠） |
+| **组内合计** | 人次/金额 = 时间窗内当前药品类型筛选下的 `med_medication_definition` 产品行净人次/售价（空选=全部西药/中成药等）；页脚合计累加各组 TOTAL 行 |
 | **仅药品** | 只统计药典产品行；耗材/诊疗/挂号不计 |
 | **时间窗·门诊** | 对齐 **AS-RPT-008**：Payment **`bill_date`**；状态 `SETTLED`∪`REFUNDED`；退费 payment 取负 |
 | **时间窗·住院** | 对齐 **AS-RPT-009**：ChargeItem-only，`entered_date` 日窗；**退费不入**（与住院费用明细现状一致） |
@@ -82,8 +83,8 @@
 
 | IF 编号 | 用户动作 | 接口语义 | 读/写 | 关键规则 | 关键状态变化 | 涉及领域 | 查询服务 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IF-RPT-KDU-01 | 进入页 | 默认日期、就诊类型/重点药类型选项 | 读 | BR-RPT-KDU-001 | 无 | 主数据 / 枚举 | — |
-| IF-RPT-KDU-02 | 查询 | 矩阵行 + 组内合计 + 页脚合计（跳过 TOTAL） | 读 | BR-RPT-KDU-001～006、008 | 无 | ChargeItem / MedicationDefinition / Encounter | `MedicationDefinitionQueryService#listIdsByKeyDrugType(code)`；`ChargeItemQueryService#summarizeKeyMedicationUsageMatrix`；`#summarizeAllMedicationUsage` |
+| IF-RPT-KDU-01 | 进入页 | 默认日期、就诊类型/重点药类型/药品性质/药品类型选项 | 读 | BR-RPT-KDU-001 | 无 | 主数据 / 枚举 / 术语 | — |
+| IF-RPT-KDU-02 | 查询 | 矩阵行 + 组内合计 + 页脚合计（跳过 TOTAL）；可选药品类型收窄 | 读 | BR-RPT-KDU-001～006、008 | 无 | ChargeItem / MedicationDefinition / Encounter | `MedicationDefinitionQueryService#listIdsByCategoryCodesIn`；`#mapKeyDrugFlagsByIds`；`ChargeItemQueryService#listKeyMedicationUsageLines`；`#summarizeKeyMedicationUsageSectionFromLines` |
 | IF-RPT-KDU-03 | 导出 | 同筛选汇总 Excel | 读 | BR-RPT-KDU-007 | 无 | 同上 | 同 02 |
 
 ---
@@ -113,17 +114,17 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 进入报表中心「重点药品使用统计」 |
-| **主路径步骤** | 默认当日 → 下发就诊类型选项（门诊/住院）→ 下发**重点药类型**选项（基药/监控/集采/抗生素）与**药品性质**选项（麻醉/精一/精二）分框 |
+| **主路径步骤** | 默认近一个月 → 下发就诊类型选项（门诊/住院）→ 下发**药品类型**选项（术语 `medication_category_code`）→ 下发**重点药类型**与**药品性质**分框 |
 | **关键分支** | — |
 | **失败分支** | EX-RPT-KDU-101 |
-| **查询侧说明** | 只读；筛选项来自枚举展示，不查库亦可 |
+| **查询侧说明** | 只读；就诊/重点药/性质选项来自枚举；药品类型选项来自术语 |
 
 ### IF-RPT-KDU-02 汇总查询
 
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 改日期/筛选或点查询 |
-| **主路径步骤** | 校验日期 → 解析就诊类型、重点药类型码与药品性质码（两框皆空=全部七类）→ 各类型 `listIdsByKeyDrugType(code)` → 对每个就诊类型：准备费用明细 scope → `summarizeKeyMedicationUsageMatrix` + `summarizeAllMedicationUsage` → 装配各类型行与占比 → 装配组内合计 → 页脚合计（跳过 `keyDrugTypeCode=TOTAL`） |
+| **主路径步骤** | 校验日期 → 解析就诊类型、重点药类型码与药品性质码（两框皆空=全部七类）→ 可选按 `medicationCategoryCodes` 收窄费用行 → 对每个就诊类型：准备费用明细 scope → 矩阵分桶 + 组内合计 → 装配各类型行与占比 → 装配组内合计 → 页脚合计（跳过 `keyDrugTypeCode=TOTAL`） |
 | **关键分支** | 某类型目录 ID 为空 → 该行人次/金额为 0；药品人次为 0 → 占比 null |
 | **失败分支** | EX-RPT-KDU-102/103 |
 | **查询侧说明** | 同就诊类型下矩阵一次遍历候选行；禁止为页脚另开无关全窗物化 |
@@ -174,8 +175,9 @@
 | **行结构** | 默认 AMB 七类型+合计 + IMP 七类型+合计；单选门诊仅 AMB 块 |
 | **多旗** | 同时属基药+集采的就诊可分别计入两类型行；合计占比用并集不双计 |
 | **净人次** | 开基药后全退 → 基药行人次 0、金额 0（或冲减后≤0） |
-| **使用占比** | 分母=全部药典药品净人次/金额；无药品人次时占比「—」；各类型各自算占比 |
-| **合计行** | 人次/金额=时间窗内全部西药/中成药购买者及售价，非四类重点药之和 |
+| **使用占比** | 分母=当前药品类型筛选下药典合计净人次/金额；无药品人次时占比「—」；各类型各自算占比 |
+| **合计行** | 人次/金额=筛选范围内药典合计，非重点药类型行之和 |
+| **药品类型** | 仅选西药时矩阵/合计/占比均不含中成药等其它类型行 |
 | **住院** | 与住院费用明细同日窗；退费不入与 AS-RPT-009 一致 |
 | **导出** | 列：就诊类型、药品类型、人次、总金额、占比(%) |
 
@@ -191,6 +193,8 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.2.8 | 2026-12-03 | 重点药类型增补一退两抗（`ONE_RETREAT_TWO_ANTI` / `oneRetreatTwoAntiFlag`）；默认矩阵八类型；对齐 `DM-MED-001` v1.1.23 |
+| v1.2.7 | 2026-11-16 | 增加药品类型筛选（`medicationCategoryCodes` / init `categoryOptions`）；组内合计与占比分母随类型筛选收窄；代码先行回写 |
 | v1.2.5 | 2026-09-22 | 重点药类型扩展麻醉/精一/精二（药品性质码）；默认矩阵七类型；对齐 `DM-MED-001` §6.2.14 |
 | v1.2.6 | 2026-09-22 | 重点药类型与药品性质**分框**（`keyDrugTypeCodes` + `medicinePropertyCodes`）；init 分下 `keyDrugTypeOptions` / `medicinePropertyOptions` |
 | v1.2.4 | 2026-09-02 | 默认近一个月；矩阵+合计单遍扫描；前端改日期不自动查询 |

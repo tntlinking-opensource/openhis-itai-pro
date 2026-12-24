@@ -6,6 +6,7 @@ package com.zxplat.plugin.chs.application.notice.service;
 
 import com.zxplat.plugin.chs.application.notice.mapper.InsuranceCatalogNoticeMapper;
 import com.zxplat.plugin.chs.application.notice.request.CheckCatalogIssuesRequest;
+import com.zxplat.plugin.chs.application.notice.request.BatchDisableNoticeTodoHisProductsRequest;
 import com.zxplat.plugin.chs.application.notice.request.CloseNoticeTodoRequest;
 import com.zxplat.plugin.chs.application.notice.request.ConfirmNoticeScanImportRequest;
 import com.zxplat.plugin.chs.application.notice.request.DownloadNoticePackRequest;
@@ -20,6 +21,7 @@ import com.zxplat.plugin.chs.application.notice.request.RerunNoticeComplianceReq
 import com.zxplat.plugin.chs.application.notice.request.ResumeConfirmNoticeScanImportRequest;
 import com.zxplat.plugin.chs.application.notice.request.ScanNoticeCanonicalDirRequest;
 import com.zxplat.plugin.chs.application.notice.response.CheckCatalogIssuesResponse;
+import com.zxplat.plugin.chs.application.notice.response.BatchDisableNoticeTodoHisProductsResponse;
 import com.zxplat.plugin.chs.application.notice.response.CloseNoticeTodoResponse;
 import com.zxplat.plugin.chs.application.notice.response.DownloadNoticePackResponse;
 import com.zxplat.plugin.chs.application.notice.response.GetComplianceReportResponse;
@@ -53,6 +55,7 @@ import com.zxplat.plugin.chs.domain.notice.command.RunComplianceCommand;
 import com.zxplat.plugin.chs.domain.notice.model.ApplyPreviewView;
 import com.zxplat.plugin.chs.domain.notice.model.CatalogCheckResult;
 import com.zxplat.plugin.chs.domain.notice.model.CloseNoticeTodoResult;
+import com.zxplat.plugin.chs.domain.notice.model.DisableHisProductsResult;
 import com.zxplat.plugin.chs.domain.notice.model.ComplianceReportView;
 import com.zxplat.plugin.chs.domain.notice.model.GetComplianceReportQuery;
 import com.zxplat.plugin.chs.domain.notice.model.NoticeDocView;
@@ -72,6 +75,10 @@ import com.zxplat.plugin.chs.domain.notice.queryservice.CatalogNoticeComplianceQ
 import com.zxplat.plugin.chs.domain.notice.queryservice.CatalogNoticeDocQueryService;
 import com.zxplat.plugin.chs.domain.notice.queryservice.CatalogNoticeLineQueryService;
 import com.zxplat.plugin.chs.domain.notice.queryservice.CatalogNoticeTodoQueryService;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import com.zxplat.plugin.chs.domain.notice.service.CatalogNoticeHisProductDisableDomainService;
 import com.zxplat.plugin.chs.domain.notice.service.CatalogNoticeTodoDomainService;
 import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.framework.core.application.exception.BusinessException;
@@ -96,6 +103,7 @@ public class InsuranceCatalogNoticeAppService {
     private final NoticeApplyWorkflow noticeApplyWorkflow;
     private final NoticeComplianceWorkflow noticeComplianceWorkflow;
     private final CatalogNoticeTodoDomainService catalogNoticeTodoDomainService;
+    private final CatalogNoticeHisProductDisableDomainService catalogNoticeHisProductDisableDomainService;
     private final CatalogNoticeDocQueryService catalogNoticeDocQueryService;
     private final CatalogNoticeLineQueryService catalogNoticeLineQueryService;
     private final CatalogNoticeApplyPreviewQueryService catalogNoticeApplyPreviewQueryService;
@@ -310,6 +318,7 @@ public class InsuranceCatalogNoticeAppService {
         query.setSize(size);
         query.setAction(safe.getAction());
         query.setMatchStatus(safe.getMatchStatus());
+        query.setKeyword(safe.getKeyword());
 
         // Pre：领域明细分页
         NoticePageResult<NoticeLineView> pageResult = catalogNoticeLineQueryService.pageLines(query);
@@ -339,6 +348,17 @@ public class InsuranceCatalogNoticeAppService {
         PreviewApplyQuery query = new PreviewApplyQuery();
         query.setTenantId(TenantUtils.getCurrentTenantId());
         query.setDocId(safe.getDocId());
+        int page = 1;
+        if (safe.getPage() != null && safe.getPage() > 0) {
+            page = safe.getPage();
+        }
+        int size = 20;
+        if (safe.getSize() != null && safe.getSize() > 0) {
+            size = safe.getSize();
+        }
+        query.setPage(page);
+        query.setSize(size);
+        query.setKeyword(safe.getKeyword());
         ApplyPreviewView view = catalogNoticeApplyPreviewQueryService.previewApply(query);
         // Cmd：本接口仅读，无写库
         // Asm：装配预览响应
@@ -479,6 +499,21 @@ public class InsuranceCatalogNoticeAppService {
      * @param request 含 todoId、closeReason
      * @return 关闭后的 todoId 与状态
      */
+    /**
+     * 待办批量停用：按院内 busNo 将基础目录 ACTIVE 项置为 INACTIVE。
+     */
+    public BatchDisableNoticeTodoHisProductsResponse batchDisableNoticeTodoHisProducts(
+            BatchDisableNoticeTodoHisProductsRequest request) {
+        BatchDisableNoticeTodoHisProductsRequest safe = request != null ? request : new BatchDisableNoticeTodoHisProductsRequest();
+        DisableHisProductsResult domain = catalogNoticeHisProductDisableDomainService.disableByBusNos(
+            safe.getBusNos(), safe.getOperatorId());
+        BatchDisableNoticeTodoHisProductsResponse response = new BatchDisableNoticeTodoHisProductsResponse();
+        response.setDisabledCount(domain.getDisabledCount());
+        response.setNotFoundCount(domain.getNotFoundCount());
+        response.setAlreadyInactiveCount(domain.getAlreadyInactiveCount());
+        return response;
+    }
+
     public CloseNoticeTodoResponse closeNoticeTodo(CloseNoticeTodoRequest request) {
         // Gate：待办主键与关闭原因必填，避免误关或空原因
         CloseNoticeTodoRequest safe = request;
@@ -581,10 +616,29 @@ public class InsuranceCatalogNoticeAppService {
         query.setSize(size);
         query.setTodoType(safe.getTodoType());
         query.setStatus(safe.getStatus());
-        // Cmd：本接口仅读待办
+        query.setEffectiveDates(parseTodoEffectiveDates(safe.getEffectiveDates()));
+        // Cmd：本接口仅读待办（分页 + 当前页院内对码回填）
         NoticePageResult<NoticeTodoView> pageResult = catalogNoticeTodoQueryService.pageTodos(query);
-        // Asm：装配汇总与分页响应
-        return insuranceCatalogNoticeMapper.toPageTodoResponse(summary, pageResult);
+        // Asm：装配汇总与分页；涉及院内项目数走倒排索引，避免数万 OPEN 待办嵌套扫描超时
+        PageNoticeTodoResponse response = insuranceCatalogNoticeMapper.toPageTodoResponse(summary, pageResult);
+        if (response.getSummary() != null) {
+            response.getSummary().setMatchedHisProductCount(
+                catalogNoticeTodoQueryService.countDistinctMatchedHisProducts(query));
+        }
+        String statusForDistinct = query.getStatus();
+        if (statusForDistinct == null || statusForDistinct.isBlank()) {
+            statusForDistinct = "OPEN";
+        }
+        List<String> dateOptions = new ArrayList<>();
+        for (LocalDate d : catalogNoticeTodoQueryService.listDistinctEffectiveDates(
+            tenantId, statusForDistinct, safe.getTodoType())) {
+            dateOptions.add(d.toString());
+        }
+        response.setEffectiveDateOptions(dateOptions);
+        if (response.getSummary() != null) {
+            response.getSummary().setEffectiveDates(dateOptions);
+        }
+        return response;
     }
 
     /**
@@ -639,5 +693,23 @@ public class InsuranceCatalogNoticeAppService {
             && !NoticeImportJob.STATUS_PENDING.equals(job.getStatus());
         response.setResumable(resumable);
         return response;
+    }
+
+    private static List<LocalDate> parseTodoEffectiveDates(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        List<LocalDate> out = new ArrayList<>();
+        for (String s : raw) {
+            if (s == null || s.isBlank()) {
+                continue;
+            }
+            try {
+                out.add(LocalDate.parse(s.trim()));
+            } catch (RuntimeException ignored) {
+                // 非法日期忽略
+            }
+        }
+        return out;
     }
 }

@@ -42,6 +42,11 @@ import java.util.Set;
  * <p>口径见协同 DD 2026-09-29：出院以「执行科室=TECH 的诊疗项目是否医技侧净剩执行」替代一键确费；
  * 耗材在自动扣库关闭时须发放完成。类名保留历史 {@code BilateralHomology}。</p>
  *
+ * <p><strong>站内不串（硬口径）</strong>：护士站回显/写 Gate/取消执行仅计护士侧 Procedure
+ * （{@code org.class≠TECH}，含历史空 org）；医技站仅计登录 TECH（及共看）。
+ * 禁止把对侧 COMPLETED 串进本站「已执行」。住院 TECH 医嘱仍可由护士挂账执行（计费轨），
+ * 但医技临床执行记录不得出现在护士已执行 Tab。</p>
+ *
  * <p>医技净态与医技站写路径对齐：院点配置了执行科室共看组（如国基 CT↔DR）时，
  * 组内任一登录科写出的 {@code Procedure.org_id} 均算已执行；未配置则仍仅认 SR 本科。</p>
  */
@@ -199,6 +204,63 @@ public class MedicalTechBilateralHomologySupport {
             }
             if (this.isNurseSideProcedureOrg(procedure.getOrgId(), orgById)) {
                 nurseSide.add(procedure);
+            }
+        }
+        return nurseSide;
+    }
+
+    /**
+     * 过滤护士侧 Procedure 读模型（住院护士站执行列表净态 / 写 Gate / 取消执行与医技 TECH 行隔离）。
+     *
+     * <p>医技站写 {@code org_id=TECH}；护士站回显与次数<strong>仅</strong>计非 TECH（含历史空 org）。
+     * 本方法就地批量装载组织，禁止调用方按条查库。调用方：IF-IP-EXE-01/02、IF-IP-CXL-01。</p>
+     *
+     * @param procedures 同请求下全部执行读模型（可含医技 TECH 行）
+     * @return 护士侧子集；入参空则空列表
+     */
+    public List<ProcedureRecordQueryModel> filterNurseSideProcedureRecords(
+        List<ProcedureRecordQueryModel> procedures) {
+        // Pre：无记录则无护士侧净态可计
+        if (procedures == null || procedures.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> orgIds = new HashSet<>();
+        for (ProcedureRecordQueryModel row : procedures) {
+            // 业务：仅收集有 org 的行；空 org 历史行按护士侧兼容，无需查组织
+            if (row != null && row.getOrgId() != null) {
+                orgIds.add(row.getOrgId());
+            }
+        }
+        Map<Long, Organization> orgById = this.organizationQueryService.mapByIds(orgIds);
+        return this.filterNurseSideProcedureRecords(procedures, orgById);
+    }
+
+    /**
+     * 过滤护士侧 Procedure 读模型（组织索引由调用方预热时复用，禁 N+1）。
+     *
+     * <p>与 {@link #filterNurseSideProcedures(List, Map)} 同轴：{@code class_enum=TECH} 归医技站，
+     * 护士站不得把其 COMPLETED 算进已执行或当取消目标。</p>
+     *
+     * @param procedures 同请求下全部执行读模型
+     * @param orgById    组织索引（可空则仅空 org 认护士侧）
+     * @return 护士侧子集；入参空则空列表
+     */
+    public List<ProcedureRecordQueryModel> filterNurseSideProcedureRecords(
+        List<ProcedureRecordQueryModel> procedures,
+        Map<Long, Organization> orgById) {
+        // Pre：无记录则无护士侧子集
+        if (procedures == null || procedures.isEmpty()) {
+            return List.of();
+        }
+        ArrayList<ProcedureRecordQueryModel> nurseSide = new ArrayList<>();
+        for (ProcedureRecordQueryModel row : procedures) {
+            // 业务：跳过空行，避免 NPE
+            if (row == null) {
+                continue;
+            }
+            // 业务：仅非 TECH 工作科室（含历史空 org）进护士净态，禁把医技 COMPLETED 串进已执行
+            if (this.isNurseSideProcedureOrg(row.getOrgId(), orgById)) {
+                nurseSide.add(row);
             }
         }
         return nurseSide;

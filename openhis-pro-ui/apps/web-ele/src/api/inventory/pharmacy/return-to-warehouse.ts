@@ -11,6 +11,7 @@ import {
   filterWorkbenchListRowsByKeyword,
   INV_ALL_PHARMACIES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryPharmacyReturnToWarehouse';
@@ -58,6 +59,9 @@ export interface ReturnToWarehouseListRowDto {
 
 export interface PageReturnToWarehousesRequest {
   sourceLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  sourceLocationStoreId?: number | string;
   statusEnum?: number;
   keyword?: string;
   applyTimeFrom?: string;
@@ -93,6 +97,8 @@ export interface ReturnToWarehouseDetailLineDto {
   occurrenceTime?: string;
   reason?: string;
   remake?: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
   price?: number;
   totalPrice?: number;
   productName?: string;
@@ -117,6 +123,8 @@ export interface GetReturnToWarehouseDetailResponse {
   supplierId?: number;
   sourceLocationId?: number;
   purposeLocationId?: number;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
   categoryEnum?: number;
@@ -136,6 +144,7 @@ export interface ReturnToWarehouseLineDto {
   remake?: string;
   price?: number;
   totalPrice?: number;
+  sourceLocationStoreId?: number | string;
 }
 
 export interface CreateReturnToWarehouseRequest {
@@ -143,6 +152,10 @@ export interface CreateReturnToWarehouseRequest {
   originalBusNo?: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 行级为准 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
   categoryEnum?: number;
@@ -154,6 +167,10 @@ export interface UpdateReturnToWarehouseRequest {
   busNo: string;
   sourceLocationId: number | string;
   purposeLocationId: number;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 行级为准 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
   categoryEnum?: number;
@@ -365,6 +382,8 @@ export interface GetLinkablePharmacyStockInDetailResponse {
   stockInBusNo?: string;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   supplierId?: number | string;
   categoryEnum?: string;
   practitionerId?: number | string;
@@ -396,6 +415,9 @@ export function mapReturnToWarehouseInitToCabinetRows(
 /** 工作站左侧列表：sourceLocationId=0 表示全部；日期/关键字在前端筛。 */
 export async function pageReturnToWarehouseWorkbenchListApi(params: {
   sourceLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  sourceLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
@@ -403,7 +425,12 @@ export async function pageReturnToWarehouseWorkbenchListApi(params: {
   pageSize?: number;
 }): Promise<{ records: ReturnToWarehouseListRowDto[]; total: number }> {
   const sid = coerceWorkbenchListLocationIdForApi(params.sourceLocationId);
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.sourceLocationStoreId);
   const res = await pageReturnToWarehousesApi({
+    locationStoreId: unifiedStore,
+    sourceLocationStoreId: unifiedStore,
     sourceLocationId: sid,
     keyword: params.keyword?.trim() || undefined,
     pageNo: params.pageNo ?? 1,

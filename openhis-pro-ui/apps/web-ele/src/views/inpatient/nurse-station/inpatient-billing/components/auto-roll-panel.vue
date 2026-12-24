@@ -15,7 +15,6 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   httpActivateAutoGenRule,
   httpCreateAutoGenRule,
-  httpDeleteAutoGenRule,
   httpListAutoRollConfigs,
   httpListAutoRollPostedCharges,
   httpSuspendAutoGenRule,
@@ -98,7 +97,6 @@ const listPostedChargesRequest = useRequest(httpListAutoRollPostedCharges, {
 const cancelExecuteRequest = useRequest(httpCancelNurseStationOrderExecutions, { manual: true });
 const createRuleRequest = useRequest(httpCreateAutoGenRule, { manual: true });
 const updateRuleRequest = useRequest(httpUpdateAutoGenRule, { manual: true });
-const deleteRuleRequest = useRequest(httpDeleteAutoGenRule, { manual: true });
 const activateRuleRequest = useRequest(httpActivateAutoGenRule, { manual: true });
 const suspendRuleRequest = useRequest(httpSuspendAutoGenRule, { manual: true });
 
@@ -481,7 +479,7 @@ async function handleConfigSaved(payload: ConfigSavedPayload) {
   await loadAutoRollConfigs();
 }
 
-/** 构造启停/删除所需的 mutation 请求体。 */
+/** 构造启停所需的 mutation 请求体。 */
 function buildMutationBody(row: AutoRollConfigTableRow) {
   const { encounterId, patientId } = resolvePatientIds();
   return {
@@ -524,30 +522,6 @@ async function handleSuspend(row: AutoRollConfigTableRow) {
   try {
     await suspendRuleRequest.run(buildMutationBody(row));
     ElMessage.success('已停用配置');
-    await loadAutoRollConfigs();
-  } finally {
-    mutationLoading.value = false;
-  }
-}
-
-/** 删除配置（软删）。 */
-async function handleDelete(row: AutoRollConfigTableRow) {
-  if (!props.canOperateBilling) {
-    return;
-  }
-  try {
-    await ElMessageBox.confirm(
-      `确认删除「${row.activityName}」？删除后不再参与滚费，历史已滚费用不会回滚。`,
-      '删除配置',
-      { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' },
-    );
-  } catch {
-    return;
-  }
-  mutationLoading.value = true;
-  try {
-    await deleteRuleRequest.run(buildMutationBody(row));
-    ElMessage.success('已删除配置');
     await loadAutoRollConfigs();
   } finally {
     mutationLoading.value = false;
@@ -669,7 +643,7 @@ defineExpose({ reload });
 <template>
   <div class="auto-roll-panel flex min-h-0 flex-1 flex-col">
     <ElAlert
-      title="下方配置的诊疗项目参与每日自动滚费；护理费取自医嘱校对（不可在此配置）。展开护理/配置行可查看已滚费用，待结算记录可在此取消（不影响配置与次日滚费）。业务日为空查看全住院期间，选择日期后展开仅展示当天费用。"
+      title="下方配置的诊疗项目参与每日自动滚费；护理费取自医嘱校对（不可在此配置）。展开护理/配置行仅展示待结算已滚费用（已结算冻结行不展示）；取消后费用直接移除，不影响配置与次日滚费。业务日为空查看全住院期间，选择日期后展开仅展示当天费用。"
       type="info"
       :closable="false"
       show-icon
@@ -731,7 +705,6 @@ defineExpose({ reload });
                 v-loading="isPostedChargesLoading(row.ruleId)"
                 :data="resolvePostedCharges(row.ruleId)"
                 border
-                size="small"
                 empty-text="暂无已滚费用记录"
               >
                 <ElTableColumn
@@ -784,7 +757,7 @@ defineExpose({ reload });
           </template>
         </ElTableColumn>
         <ElTableColumn prop="activityName" label="项目名称" min-width="160" show-overflow-tooltip />
-        <ElTableColumn prop="quantityValue" label="数量" width="72" align="center" />
+        <ElTableColumn prop="quantityText" label="数量" width="88" align="center" />
         <ElTableColumn
           prop="businessTime"
           label="业务时间"
@@ -811,7 +784,7 @@ defineExpose({ reload });
           </template>
         </ElTableColumn>
         <ElTableColumn prop="remark" label="备注" min-width="120" show-overflow-tooltip />
-        <ElTableColumn label="操作" width="196" align="center" fixed="right">
+        <ElTableColumn label="操作" width="140" align="center" fixed="right">
           <template #default="{ row }">
             <ElButton
               link
@@ -838,9 +811,6 @@ defineExpose({ reload });
               @click="handleActivate(row)"
             >
               启用
-            </ElButton>
-            <ElButton link type="danger" :disabled="!canOperateBilling" @click="handleDelete(row)">
-              删除
             </ElButton>
           </template>
         </ElTableColumn>

@@ -1,14 +1,13 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 打印管理 · 打印模板列表（L2）：删 TableLayout，换 L2ListShell。
+ */
 import type { PrtTemplateListItem, QueryPrtTemplatePageParams } from '#/api/print/print-template';
 
-import { computed, onActivated, onMounted, ref, useTemplateRef } from 'vue';
+import { onActivated, onMounted, ref, useTemplateRef } from 'vue';
 import { useRouter } from 'vue-router';
 
 import { Page } from '@zxplat/common-ui';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import {
   ElButton,
@@ -18,7 +17,11 @@ import {
   ElInput,
   ElMessage,
   ElMessageBox,
+  ElOption,
+  ElSelect,
   ElSpace,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
 
@@ -37,6 +40,9 @@ import { buildPreviewPrintData } from '#/hiprint/utils/print-data';
 import { readPrintJsonFromTemplateDto, validatePrintJson } from '#/hiprint/utils/print-json';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import { PRINT_SCENARIO_ITEMS } from '#/utils/print/constants/print-scenario-labels';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'BasicPrintTemplateIndex' });
 
@@ -60,54 +66,25 @@ const tableData = ref<PrtTemplateListItem[]>([]);
 const loading = ref(false);
 const total = ref(0);
 
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 58, align: 'center' },
-  { prop: 'busNo', label: '模板编号', minWidth: 140, showOverflowTooltip: true },
-  {
-    prop: 'scenarioCode',
-    label: '场景码',
-    minWidth: 160,
-    showOverflowTooltip: true,
-    slot: 'scenarioCode',
-  },
-  { prop: 'name', label: '名称', minWidth: 140, showOverflowTooltip: true },
-  { prop: 'status', label: '状态', width: 100, align: 'center', slot: 'status' },
-  { prop: 'version', label: '发布版本', width: 88, align: 'center', slot: 'version' },
-  { prop: 'schemaVersion', label: '结构版本', width: 90, align: 'center' },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 440,
-    align: 'center',
-  },
-];
-
 const scenarioPresetOptions = PRINT_SCENARIO_ITEMS.map((item) => ({
   label: `${item.label} (${item.scenarioCode})`,
   value: item.scenarioCode,
 }));
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '编号 / 场景码 / 名称',
-    clearable: true,
-    width: '220px',
-  },
-  {
-    type: 'select',
-    prop: 'status',
-    label: '状态',
-    clearable: true,
-    width: '160px',
-    options: STATUS_OPTIONS.map((o) => ({ label: o.label, value: o.value })),
-  },
-]);
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.value.pageNo - 1) * (queryParams.value.pageSize || 20) + index + 1;
+}
 
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+/** 状态 Tag 类型 */
 function statusTagType(status?: string): 'info' | 'success' | 'warning' {
   switch (status) {
     case 'draft': {
@@ -122,7 +99,8 @@ function statusTagType(status?: string): 'info' | 'success' | 'warning' {
   }
 }
 
-function statusLabel(status?: string, hasDraft?: boolean, version?: number): string {
+/** 状态展示文案 */
+function statusLabel(status?: string, _hasDraft?: boolean, version?: number): string {
   switch (status) {
     case 'archived': {
       return '已归档';
@@ -137,11 +115,12 @@ function statusLabel(status?: string, hasDraft?: boolean, version?: number): str
       return `已发布 v${version ?? '-'}`;
     }
     default: {
-      return status ?? '-';
+      return status ?? '--';
     }
   }
 }
 
+/** 分页拉模板列表 */
 async function loadData() {
   loading.value = true;
   try {
@@ -165,11 +144,23 @@ async function loadData() {
   }
 }
 
-function handleQuery(params: Record<string, unknown>) {
-  queryParams.value = { ...queryParams.value, ...params } as QueryPrtTemplatePageParams;
-  loadData();
+/** 查询回第一页 */
+function handleSearch() {
+  queryParams.value.pageNo = 1;
+  void loadData();
 }
 
+/** 关键词回车 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 状态下拉变更即搜 */
+function handleFilterChange() {
+  handleSearch();
+}
+
+/** 重置筛选 */
 function handleReset() {
   queryParams.value = {
     pageNo: 1,
@@ -177,13 +168,14 @@ function handleReset() {
     keyword: '',
     status: '',
   };
-  loadData();
+  void loadData();
 }
 
+/** 底栏分页 */
 function handlePagination(pagination: { limit: number; page: number }) {
   queryParams.value.pageNo = pagination.page;
   queryParams.value.pageSize = pagination.limit;
-  loadData();
+  void loadData();
 }
 
 const createVisible = ref(false);
@@ -426,81 +418,165 @@ onActivated(() => {
 </script>
 
 <template>
-  <Page auto-content-height>
-    <TableLayout
-      :form-items="formItems"
-      :loading="loading"
-      :query-params="queryParams"
-      :table-columns="tableColumns"
-      :table-data="tableData"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      show-pagination
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize || 20"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @query="handleQuery"
-      @reset="handleReset"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="编号 / 场景码 / 名称"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="queryParams.status"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="item in STATUS_OPTIONS"
+                :key="item.value || 'all'"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新建模板</ElButton>
       </template>
 
-      <template #status="{ row }">
-        <ElTag :type="statusTagType(row.status)" size="small">
-          {{ statusLabel(row.status, row.hasDraft, row.version) }}
-        </ElTag>
-      </template>
-
-      <template #version="{ row }">
-        {{ row.version != null ? `v${row.version}` : '-' }}
-      </template>
-
-      <template #scenarioCode="{ row }">
-        <span>{{ row.scenarioCode || '-' }}</span>
-      </template>
-
-      <template #action="{ row }">
-        <ElSpace wrap>
-          <ElButton
-            link
-            type="primary"
-            :loading="previewLoadingBusNo === row.busNo"
-            @click="handlePreview(row)"
-          >
-            预览
-          </ElButton>
-          <ElButton
-            link
-            type="primary"
-            :disabled="row.status === 'archived'"
-            @click="openScenarioDialog(row)"
-          >
-            场景码
-          </ElButton>
-          <ElButton
-            link
-            type="primary"
-            :disabled="row.status === 'archived'"
-            @click="goDesign(row)"
-          >
-            设计
-          </ElButton>
-          <ElButton
-            link
-            type="primary"
-            :loading="jsonEditLoadingBusNo === row.busNo"
-            :disabled="row.status === 'archived' || jsonSaveLoading"
-            @click="handleEditJson(row)"
-          >
-            编辑 JSON
-          </ElButton>
-          <ElButton link type="warning" :disabled="!row.hasDraft" @click="handlePublish(row)">
-            发布
-          </ElButton>
-          <ElButton link type="danger" :disabled="!row.deletable" @click="handleDelete(row)">
-            删除
-          </ElButton>
-        </ElSpace>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="busNo"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="busNo"
+          label="模板编号"
+          min-width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.busNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="scenarioCode"
+          label="场景码"
+          min-width="160"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.scenarioCode) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="name" label="名称" min-width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.name) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="status" label="状态" width="160" align="center">
+          <template #default="{ row }">
+            <ElTag :type="statusTagType(row.status)" effect="plain">
+              {{ statusLabel(row.status, row.hasDraft, row.version) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="version" label="发布版本" width="88" align="center">
+          <template #default="{ row }">
+            {{ row.version != null ? `v${row.version}` : '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="schemaVersion" label="结构版本" width="90" align="center">
+          <template #default="{ row }">
+            {{ row.schemaVersion ?? '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="440" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElSpace wrap>
+              <ElButton
+                link
+                type="primary"
+                :loading="previewLoadingBusNo === row.busNo"
+                @click="handlePreview(row)"
+              >
+                预览
+              </ElButton>
+              <ElButton
+                link
+                type="primary"
+                :disabled="row.status === 'archived'"
+                @click="openScenarioDialog(row)"
+              >
+                场景码
+              </ElButton>
+              <ElButton
+                link
+                type="primary"
+                :disabled="row.status === 'archived'"
+                @click="goDesign(row)"
+              >
+                设计
+              </ElButton>
+              <ElButton
+                link
+                type="primary"
+                :loading="jsonEditLoadingBusNo === row.busNo"
+                :disabled="row.status === 'archived' || jsonSaveLoading"
+                @click="handleEditJson(row)"
+              >
+                编辑 JSON
+              </ElButton>
+              <ElButton link type="warning" :disabled="!row.hasDraft" @click="handlePublish(row)">
+                发布
+              </ElButton>
+              <ElButton link type="danger" :disabled="!row.deletable" @click="handleDelete(row)">
+                删除
+              </ElButton>
+            </ElSpace>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog v-model="createVisible" title="新建空白模板" width="480px" destroy-on-close>
       <ElForm label-width="88px">
@@ -538,7 +614,6 @@ onActivated(() => {
             <ElButton
               v-for="item in scenarioPresetOptions"
               :key="item.value"
-              size="small"
               @click="scenarioForm.scenarioCode = item.value"
             >
               {{ item.label }}

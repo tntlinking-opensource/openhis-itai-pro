@@ -9,11 +9,16 @@ import com.zxplat.application.mrms.caserecord.homepage.dto.DiagnosisLineDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.HomepageDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.HomepagePageDto;
 import com.zxplat.application.mrms.caserecord.homepage.dto.ProcedureLineDto;
-import com.zxplat.application.mrms.upload.weistat.WeistatN041Columns;
-import com.zxplat.application.mrms.upload.weistat.WeistatN041Constants;
+import com.zxplat.application.mrms.upload.support.HomepageDiagLineJoinSupport;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
+import com.zxplat.domain.clinical.allergyintolerance.queries.model.AllergyIntoleranceRecordQueryModel;
+import com.zxplat.domain.clinical.allergyintolerance.service.AllergyIntoleranceQueryService;
+import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefinition;
+import com.zxplat.domain.medication.medicationdefinition.service.MedicationDefinitionQueryService;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.MrmsConstants;
+import com.zxplat.domain.share.enums.AllergyRecordType;
+import com.zxplat.domain.share.enums.ClinicalStatus;
 import com.zxplat.domain.share.enums.HomepageDiagType;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.framework.core.application.util.StringUtils;
@@ -26,14 +31,18 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 /**
  * 病案首页聚合 → 卫统 N041 一行（232 列 Map）。
  *
  * <p>诊断出站<strong>西医国临/ICD</strong>（中医目录码不进 ZYZD/JBDM）；手术操作码出站首页
  * {@code oprnOprtCode}（国临）。本管道不出医保手术码；4401/4101A 才读同一条 PD 的 {@code yb_no}。
+ * 病理 {@code pathology} 允许多行，BLZD/JBMM 经 {@code HomepageDiagLineJoinSupport} 逗号拼接。
  * 禁止用诊疗目录 {@code wkf_activity_definition.yb_no}（费用码）。I助/II助取首页 {@code asit1Name}/{@code asit2Name}。
  * 费用取 {@code homepage.fees}；科别出站机构 {@code caty}（卫统科别，禁止医保 yb_no）。
  * 对照文档：{@code 11-卫统N041导出-字段对照.md}。</p>
@@ -45,6 +54,10 @@ public class WeistatN041RowAssembler {
     private final OrganizationQueryService organizationQueryService;
 
     private final WeistatRegionNameResolver weistatRegionNameResolver;
+
+    private final AllergyIntoleranceQueryService allergyIntoleranceQueryService;
+
+    private final MedicationDefinitionQueryService medicationDefinitionQueryService;
 
     /**
      * 组装一行 N041。
@@ -83,28 +96,33 @@ public class WeistatN041RowAssembler {
         row.put("XB", text(hp.getGendCode()));
         row.put("CSRQ", formatCompactDate(hp.getBrdy()));
         row.put("NL", intText(hp.getAgeYear()));
-        row.put("GJ", text(hp.getNtlyCode()));
+        // 国籍：院内 156 → 直报 CHN（拒收数字国标）
+        row.put("GJ", WeistatN041Constants.toN041Nationality(hp.getNtlyCode()));
         row.put("BZYZSNL", intText(hp.getAgeMonth()));
         // XSECSTZ / XSERYTZ：缺口 G1，保持空
-        // 出生地/籍贯：地名连续拼接（禁止逗号码串，避免 Excel 拆列成 220,000）
-        row.put("CSD", preferPlaceName(hp.getBirplcName(), hp.getBirplcCodes()));
-        row.put("GG", preferPlaceName(hp.getNaplName(), hp.getNaplCodes()));
+        // 出生地/籍贯：地名；空则 "-"（文本占位，非字典码）
+        row.put("CSD", dashIfEmpty(preferPlaceName(hp.getBirplcName(), hp.getBirplcCodes())));
+        row.put("GG", dashIfEmpty(preferPlaceName(hp.getNaplName(), hp.getNaplCodes())));
         row.put("MZ", text(hp.getNatyCode()));
         row.put("SFZH", excelTextProtect(upperTailX(hp.getCertno())));
+        // 职业：院内 prfs 已与卫统同码，直出；空不瞎填
         row.put("ZY", text(hp.getPrfsCode()));
-        row.put("HY", text(hp.getMrgStasCode()));
-        row.put("XZZ", resolveCurrAddr(hp));
+        // 婚姻：纸表 1/2/3/4/9 → 卫统 10/20/30/40/90（对齐国基老导出）
+        row.put("HY", WeistatN041Constants.toN041Marital(hp.getMrgStasCode()));
+        row.put("XZZ", dashIfEmpty(resolveCurrAddr(hp)));
         row.put("DH", excelTextProtect(text(hp.getPsnTel())));
         row.put("YB1", excelTextProtect(text(hp.getCurrAddrPoscode())));
-        row.put("HKDZ", resolveResdAddr(hp));
+        row.put("HKDZ", dashIfEmpty(resolveResdAddr(hp)));
         row.put("YB2", excelTextProtect(text(hp.getResdAddrPoscode())));
-        row.put("GZDWJDZ", text(hp.getEmprAddr()));
-        row.put("DWDH", excelTextProtect(text(hp.getEmprTel())));
-        row.put("YB3", excelTextProtect(text(hp.getEmprPoscode())));
-        row.put("LXRXM", text(hp.getConerName()));
-        row.put("GX", text(hp.getConerRltsCode()));
-        row.put("DZ", text(hp.getConerAddr()));
-        row.put("DH2", excelTextProtect(text(hp.getConerTel())));
+        // 工作单位三列：对齐国基空→"-"
+        row.put("GZDWJDZ", dashIfEmpty(text(hp.getEmprAddr())));
+        row.put("DWDH", dashIfEmpty(excelTextProtect(text(hp.getEmprTel()))));
+        row.put("YB3", dashIfEmpty(excelTextProtect(text(hp.getEmprPoscode()))));
+        // 联系人：文本空→"-"；关系医保两位 → GB/T4761 一位
+        row.put("LXRXM", dashIfEmpty(text(hp.getConerName())));
+        row.put("GX", WeistatN041Constants.toN041ContactRelation(hp.getConerRltsCode()));
+        row.put("DZ", dashIfEmpty(text(hp.getConerAddr())));
+        row.put("DH2", dashIfEmpty(excelTextProtect(text(hp.getConerTel()))));
         // —— 入出院 ——
         row.put("RYTJ", text(hp.getAdmWayCode()));
         row.put("RYSJ", formatCompactDateTime(hp.getAdmTime()));
@@ -112,7 +130,7 @@ public class WeistatN041RowAssembler {
         // 科别：卫统 caty（非 4401 医保码）
         row.put("RYKB", organizationQueryService.resolveWeistatCatyCode(hp.getAdmCatyCode()));
         row.put("RYBF", joinWardBed(hp.getAdmWard(), hp.getAdmBed()));
-        row.put("ZKKB", text(hp.getTransferDeptSummary()));
+        row.put("ZKKB", dashIfEmpty(text(hp.getTransferDeptSummary())));
         row.put("CYSJ", formatCompactDateTime(hp.getDscgTime()));
         row.put("CYSJS", formatHour(hp.getDscgTime()));
         row.put("CYKB", organizationQueryService.resolveWeistatCatyCode(hp.getDscgCatyCode()));
@@ -123,13 +141,18 @@ public class WeistatN041RowAssembler {
         // —— 诊断 ——
         fillDiagnoses(row, hp.getDiagnoses());
         row.put("BLH", text(hp.getPathologyNo()));
-        row.put("YWGM", text(hp.getDrugAllergyCode()));
-        row.put("GMYW", text(hp.getAllergyDrugName()));
+        // 药物过敏：优先首页药名；空则从皮试/主诉过敏史回补；「无」字样清掉；无真药名一律 YWGM=1
+        String allergyDrugName =
+                WeistatN041Constants.normalizeN041AllergyDrugName(resolveN041AllergyDrugName(hp, cr));
+        row.put("YWGM", WeistatN041Constants.toN041DrugAllergyByDrugName(allergyDrugName));
+        row.put("GMYW", allergyDrugName);
         row.put("SWHZSJ", text(hp.getAutopsyCode()));
-        row.put("XX", text(hp.getAboCode()));
+        // ABO：医保未查 9 → 纸表/卫统 6
+        row.put("XX", WeistatN041Constants.toN041Abo(hp.getAboCode()));
         row.put("RH", text(hp.getRhCode()));
         // —— 医护 ——
-        row.put("KZR", text(hp.getDeptDirectorName()));
+        // 科主任：姓名文本，空→"-"（过直报 BLANK；非字典码）
+        row.put("KZR", dashIfEmpty(text(hp.getDeptDirectorName())));
         row.put("ZRYS", text(hp.getChfdrName()));
         row.put("ZZYS", text(hp.getAtddrName()));
         row.put("ZYYS", text(hp.getIptDrName()));
@@ -147,7 +170,8 @@ public class WeistatN041RowAssembler {
         row.put("LYFS", text(hp.getDscgWayCode()));
         row.put("YZZY_YLJG", text(hp.getAcpMedinsName()));
         row.put("WSY_YLJG", text(hp.getAcpCommunityName()));
-        row.put("SFZZYJH", text(hp.getRinp31Flag()));
+        // 31 天再住院：空→1；标有但无目的→降为1（直报联锁 MD 必填）
+        row.put("SFZZYJH", WeistatN041Constants.toN041Rinp31(hp.getRinp31Flag(), hp.getRinp31Purpose()));
         row.put("MD", text(hp.getRinp31Purpose()));
         WeistatComaDurationSplitter.Parts bf = WeistatComaDurationSplitter.split(hp.getBrnDamgBfadmComaDura());
         row.put("RYQ_T", bf.days());
@@ -219,10 +243,15 @@ public class WeistatN041RowAssembler {
             row.put("WBYY", text(injury.getDiagName()));
             row.put("H23", text(injury.getDiagCode()));
         }
-        DiagnosisLineDto pathology = firstByType(list, HomepageDiagType.PATHOLOGY.getCode());
-        if (pathology != null) {
-            row.put("BLZD", text(pathology.getDiagName()));
-            row.put("JBMM", text(pathology.getDiagCode()));
+        // 病理：允许多行；BLZD/JBMM 逗号拼接（对齐老 EMR 多选 + 自由文本）
+        String pathologyNames = HomepageDiagLineJoinSupport.joinDiagNames(
+            list, HomepageDiagType.PATHOLOGY.getCode());
+        String pathologyCodes = HomepageDiagLineJoinSupport.joinDiagCodes(
+            list, HomepageDiagType.PATHOLOGY.getCode());
+        // 有名称或编码任一非空则写出
+        if (StringUtils.isNotEmpty(pathologyNames) || StringUtils.isNotEmpty(pathologyCodes)) {
+            row.put("BLZD", text(pathologyNames));
+            row.put("JBMM", text(pathologyCodes));
         }
     }
 
@@ -327,8 +356,11 @@ public class WeistatN041RowAssembler {
             // I助/II助：对齐国基 asistantI/II；空则留空（卫统不写 -）
             row.put("YZ" + n, text(p.getAsit1Name()));
             row.put("EZ" + n, text(p.getAsit2Name()));
-            row.put("QKDJ" + n, text(p.getOprnIncisionCode()));
-            row.put("QKYHLB" + n, text(p.getHealGradeCode()));
+            // 切口/愈合：医保组合码拆成 N041 分列（拒收 10/11 等两位码）
+            WeistatN041Constants.IncisionHealSplit ih =
+                    WeistatN041Constants.toN041IncisionHeal(p.getOprnIncisionCode(), p.getHealGradeCode());
+            row.put("QKDJ" + n, ih.qkdj());
+            row.put("QKYHLB" + n, ih.qkyhlb());
             row.put("MZFS" + n, text(p.getAnstWayCode()));
             row.put("MZYS" + n, text(p.getAnstDrName()));
         }
@@ -379,13 +411,20 @@ public class WeistatN041RowAssembler {
         row.put("LCZDXMF", money(map.get("clnc_dise_fee")));
         row.put("FSSZLXMF", money(map.get("nsrgtrt_item_fee")));
         row.put("WLZLF", money(map.get("clnc_phys_trt_fee")));
-        row.put("SSZLF", money(map.get("rgtrt_trt_fee")));
-        row.put("MAF", money(map.get("anst_fee")));
-        row.put("SSF", money(map.get("rgtrt_fee")));
+        // 手术治疗费：父项至少 = 麻醉费+手术费（与快照同口径；旧快照再兜一层）
+        BigDecimal maf = map.get("anst_fee");
+        BigDecimal ssf = map.get("rgtrt_fee");
+        BigDecimal sszlf = WeistatN041Constants.resolveN041SurgicalTrtFee(map.get("rgtrt_trt_fee"), maf, ssf);
+        row.put("SSZLF", money(sszlf));
+        row.put("MAF", money(maf));
+        row.put("SSF", money(ssf));
         row.put("KFF", money(map.get("rhab_fee")));
         row.put("ZYZLF", money(map.get("tcm_trt_fee")));
-        row.put("XYF", money(map.get("wm_fee")));
-        row.put("KJYWF", money(map.get("abtl_medn_fee")));
+        // 西药费：父项 = 西药(16)+抗菌(17)（与快照同口径；旧快照再兜一层）
+        BigDecimal kjywf = map.get("abtl_medn_fee");
+        BigDecimal xyf = WeistatN041Constants.resolveN041WmFee(map.get("wm_fee"), kjywf);
+        row.put("XYF", money(xyf));
+        row.put("KJYWF", money(kjywf));
         row.put("ZCYF", money(map.get("tcmpat_fee")));
         row.put("ZCYF1", money(map.get("tcmherb_fee")));
         row.put("XF", money(map.get("blo_fee")));
@@ -647,5 +686,88 @@ public class WeistatN041RowAssembler {
             return "";
         }
         return t;
+    }
+
+    /**
+     * 解析 N041 过敏药物名：首页有则直出；否则从患者过敏史（阳性皮试/主诉）回补药品名。
+     *
+     * <p>国基样例：首页 {@code drug_allergy_code=2} 但 {@code allergy_drug_name} 空，
+     * 皮试阳性已落 {@code cln_allergy_intolerance.medication_id}（如头孢呋辛钠）。</p>
+     *
+     * @param hp 首页；可空
+     * @param cr 病案主档（取 patientId）；可空
+     * @return 过敏药名（多药英文逗号）；无则空串
+     */
+    private String resolveN041AllergyDrugName(HomepageDto hp, CaseRecordDetailDto cr) {
+        // 首页已填过敏药：直出
+        if (hp != null) {
+            String fromHomepage = text(hp.getAllergyDrugName());
+            if (!fromHomepage.isEmpty()) {
+                return fromHomepage;
+            }
+        }
+        // 无患者无法回补
+        if (cr == null || cr.getPatientId() == null) {
+            return "";
+        }
+        List<AllergyIntoleranceRecordQueryModel> history =
+                allergyIntoleranceQueryService.listPatientAllergyHistory(cr.getPatientId());
+        Set<String> names = new LinkedHashSet<>();
+        for (AllergyIntoleranceRecordQueryModel row : history) {
+            if (row == null) {
+                continue;
+            }
+            // NKDA / 非 active 不计入「有过敏」
+            if (AllergyRecordType.NKDA.getCode().equals(row.getTypeEnum())) {
+                continue;
+            }
+            if (!ClinicalStatus.ACTIVE.getCode().equals(row.getClinicalStatusEnum())) {
+                continue;
+            }
+            String name = text(row.getDescription());
+            // 皮试阳性常只落 medication_id，description 空 → 回查药品目录名
+            if (name.isEmpty() && row.getMedicationId() != null) {
+                Optional<MedicationDefinition> med =
+                        medicationDefinitionQueryService.findOptionalMedicationDefinitionEntityById(
+                                row.getMedicationId());
+                if (med.isPresent()) {
+                    name = text(med.get().getName());
+                }
+            }
+            if (!name.isEmpty()) {
+                names.add(name);
+            }
+        }
+        if (names.isEmpty()) {
+            return "";
+        }
+        return String.join(",", names);
+    }
+
+    /**
+     * 文本空则写 {@link WeistatN041Constants#EMPTY_PLACEHOLDER}（仅非字典码字段）。
+     *
+     * @param value 已 trim 文本
+     * @return 非空原文或 {@code -}
+     */
+    private String dashIfEmpty(String value) {
+        if (value == null || value.isBlank()) {
+            return WeistatN041Constants.EMPTY_PLACEHOLDER;
+        }
+        return value;
+    }
+
+    /**
+     * 空则回落默认码（如联系人关系 {@code 8}）。
+     *
+     * @param value        已 trim 文本
+     * @param defaultValue 缺省码
+     * @return 非空原文或默认
+     */
+    private String defaultIfEmpty(String value, String defaultValue) {
+        if (value == null || value.isBlank()) {
+            return defaultValue;
+        }
+        return value;
     }
 }

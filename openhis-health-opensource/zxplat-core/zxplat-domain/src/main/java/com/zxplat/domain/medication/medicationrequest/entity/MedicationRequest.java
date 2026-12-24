@@ -190,6 +190,9 @@ public class MedicationRequest extends BaseAuditedEntity {
     @Column(name = "trace_no", length = 50000)
     private String traceNo;
 
+    /**
+     * 皮试标志（医生站手勾落库真源；默认不选、不跟药典预勾；追加成组行不继承上一行）。
+     */
     @Column(name = "skin_test_flag")
     private Boolean skinTestFlag;
 

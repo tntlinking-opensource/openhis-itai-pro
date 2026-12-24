@@ -5,6 +5,8 @@ import { inject, toRef } from 'vue';
 
 import { DArrowLeft, DArrowRight, FullScreen, Refresh } from '@element-plus/icons-vue';
 
+import { formatInsutypeCashierLabel } from '#/chs/constants/reconciliation';
+
 import {
   encounterStatusToNurseStationLabel,
   isPatientAdmittedToday,
@@ -27,6 +29,16 @@ if (!injectedContext) {
   throw new Error('PatientListPanel context not provided');
 }
 const context = injectedContext;
+
+/** 队列副标题：费用性质后接职工医保/居民医保 */
+function formatFeeMeta(row: { feeType?: string; insutype?: string }) {
+  const fee = (row.feeType ?? '').trim();
+  const category = formatInsutypeCashierLabel(row.insutype);
+  if (fee && category) {
+    return `${fee} · ${category}`;
+  }
+  return fee || category || '—';
+}
 const {
   admissionFilter,
   admissionOptions,
@@ -352,12 +364,8 @@ function isTodayAdmission(row: (typeof filteredPatients.value)[number]): boolean
         <div class="nurse-main">
           <div v-loading="queueLoading" class="nurse-patient-panel">
             <div class="nurse-table">
-              <template v-if="!queueLoading && filteredPatients.length === 0">
-                <div class="flex min-h-80 items-center justify-center">
-                  <ElEmpty description="暂无符合条件的患者" />
-                </div>
-              </template>
-              <template v-else-if="filteredPatients.length > 0">
+              <!-- 有数据时始终挂载卡片：loading 只遮罩，避免定时/搜索刷新拆掉列表闪一下 -->
+              <template v-if="filteredPatients.length > 0">
                 <div
                   v-if="selectionPolicy === 'multiple'"
                   class="nurse-select-all"
@@ -402,18 +410,8 @@ function isTodayAdmission(row: (typeof filteredPatients.value)[number]): boolean
                       <div class="nurse-patient-card__name-block">
                         <div class="nurse-patient-card__name-row">
                           <span class="nurse-patient-card__name">{{ row.name }}</span>
-                          <span
-                            v-if="formatPatientNursingLevelLabel(row)"
-                            class="nurse-patient-card__level-wrap"
-                            :title="formatPatientNursingLevelLabel(row)"
-                          >
-                            <span class="nurse-patient-card__level-dot">·</span>
-                            <span class="nurse-patient-card__level truncate">{{
-                              formatPatientNursingLevelLabel(row)
-                            }}</span>
-                          </span>
                           <span class="nurse-patient-card__meta"
-                            >{{ row.gender }} / {{ row.age }}岁 · {{ row.feeType }}</span
+                            >{{ row.gender }} / {{ row.age }}岁 · {{ formatFeeMeta(row) }}</span
                           >
                         </div>
                         <div class="nurse-patient-card__sub-row">
@@ -423,6 +421,13 @@ function isTodayAdmission(row: (typeof filteredPatients.value)[number]): boolean
                               :class="`is-${resolvePatientStatusTone(row)}`"
                             >
                               {{ formatPatientStatusLabel(row) }}
+                            </span>
+                            <span
+                              v-if="formatPatientNursingLevelLabel(row)"
+                              class="nurse-patient-card__level truncate"
+                              :title="formatPatientNursingLevelLabel(row)"
+                            >
+                              {{ formatPatientNursingLevelLabel(row) }}
                             </span>
                             <span
                               v-if="isTodayAdmission(row)"
@@ -498,7 +503,12 @@ function isTodayAdmission(row: (typeof filteredPatients.value)[number]): boolean
                   </div>
                 </div>
               </template>
-              <!-- 加载中占位：保证 v-loading 有可视区域 -->
+              <template v-else-if="!queueLoading">
+                <div class="flex min-h-80 items-center justify-center">
+                  <ElEmpty description="暂无符合条件的患者" />
+                </div>
+              </template>
+              <!-- 加载中且尚无数据：占位保证 v-loading 有可视区域；有数据时不拆列表 -->
               <template v-else>
                 <div class="nurse-table__loading-placeholder"></div>
               </template>
@@ -940,22 +950,13 @@ function isTodayAdmission(row: (typeof filteredPatients.value)[number]): boolean
   line-height: 1;
   padding: 2px 5px;
 }
-.nurse-patient-card__level-wrap {
-  align-items: center;
-  display: flex;
-  flex: 1;
-  font-size: 12px;
-  line-height: 1.4;
-  min-width: 0;
-}
-.nurse-patient-card__level-dot {
-  color: #9ca3af;
-  flex-shrink: 0;
-}
 .nurse-patient-card__level {
   color: #2563eb;
-  flex: 1;
-  font-weight: 500;
+  flex-shrink: 1;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  max-width: 7em;
   min-width: 0;
 }
 .nurse-patient-card__meta {

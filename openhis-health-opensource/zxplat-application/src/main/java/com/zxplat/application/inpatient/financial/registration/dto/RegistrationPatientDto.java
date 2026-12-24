@@ -103,4 +103,32 @@ public class RegistrationPatientDto {
     /** 联系人电话。 */
     @Schema(description = "联系人电话")
     private String linkTelcom;
+
+    /** 联系人地址（紧急联系人住址；→ 病案 {@code coner_addr}）。 */
+    @Schema(description = "联系人地址")
+    private String linkAddr;
+
+    /** 出生地省市区 codes（斜杠；自 address_extend）。 */
+    @Schema(description = "出生地省市区 codes")
+    private String birplcCodes;
+
+    /** 出生地中文地名。 */
+    @Schema(description = "出生地中文地名")
+    private String birplcName;
+
+    /** 户口地址省市区 codes。 */
+    @Schema(description = "户口地址省市区 codes")
+    private String resdAddrCodes;
+
+    /** 户口详细地址。 */
+    @Schema(description = "户口详细地址")
+    private String resdAddrDetail;
+
+    /** 户口邮编。 */
+    @Schema(description = "户口邮编")
+    private String resdAddrPoscode;
+
+    /** 现住址邮编（自 address_extend，对齐病案 curr_addr_poscode）。 */
+    @Schema(description = "现住址邮编")
+    private String currAddrPoscode;
 }

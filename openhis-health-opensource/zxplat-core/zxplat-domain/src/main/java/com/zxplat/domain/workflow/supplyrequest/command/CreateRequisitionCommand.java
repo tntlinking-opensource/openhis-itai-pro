@@ -56,10 +56,22 @@ public class CreateRequisitionCommand extends BatchCommand<CreateRequisitionComm
         private String sourceTypeEnum;
         /** 源位置主键。 */
         private Long sourceLocationId;
+        /**
+         * 源货位主键（源库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+         *
+         * <p>落库 {@code wkf_supply_request.source_location_store_id}。</p>
+         */
+        private Long sourceLocationStoreId;
         /** 目标位置类型持久化码。 */
         private String purposeTypeEnum;
         /** 目标位置主键。 */
         private Long purposeLocationId;
+        /**
+         * 目标货位主键（目的库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}；目的侧入账匹配/新建用。</p>
+         */
+        private Long purposeLocationStoreId;
         /** 供应商主键（药房入库入账等）。 */
         private Long supplierId;
         /** 批号。 */

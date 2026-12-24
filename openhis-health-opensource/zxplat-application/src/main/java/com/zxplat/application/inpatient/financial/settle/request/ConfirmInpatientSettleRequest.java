@@ -84,8 +84,33 @@ public class ConfirmInpatientSettleRequest {
     private List<InpatientSettleClientRefundItemDto> clientRefundResults;
 
     /**
-     * 款员所选折扣率 (0,1]；须与预结算一致；仅已配置有效折扣时可传（BR-IP-STL-020～025）。
+     * 款员所选折扣率 (0,1]；须与预结算一致；折率类时传；未选折扣时勿传（BR-IP-STL-020～021）。
      */
     @Schema(description = "款员所选折扣率")
     private BigDecimal cashierDiscountRate;
+
+    /**
+     * 折扣套餐编号；须与预结算一致；有折扣时必填；未选折扣时勿传。
+     */
+    @Schema(description = "折扣套餐编号")
+    private String discountPackageBusNo;
+
+    /**
+     * 款员优惠额（元）；须与预结算一致；金额类时传；未选折扣时勿传。
+     */
+    @Schema(description = "款员优惠金额")
+    private BigDecimal cashierDiscountAmount;
+
+    /**
+     * 预结算成功后刷新的就诊凭证类型（吉林 FMI 卡密短时效；可选）。
+     * <p>有值时覆盖预结算快照内旧串，供 2304 使用。</p>
+     */
+    @Schema(description = "就诊凭证类型（确认前刷新卡密时传）")
+    private String mdtrtCertType;
+
+    /**
+     * 预结算成功后刷新的就诊凭证号/卡密（可选）。
+     */
+    @Schema(description = "就诊凭证号/卡密（确认前刷新卡密时传）")
+    private String mdtrtCertNo;
 }

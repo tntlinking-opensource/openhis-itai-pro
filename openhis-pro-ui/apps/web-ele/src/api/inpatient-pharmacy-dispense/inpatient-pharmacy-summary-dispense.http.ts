@@ -7,6 +7,8 @@ import type {
   PagePendingMedicationSummarySlipsResponse,
   RejectSummaryDispenseRequest,
   RejectSummaryDispenseResponse,
+  SupplementSummaryDispenseTracesRequest,
+  SupplementSummaryDispenseTracesResponse,
 } from './inpatient-pharmacy-summary-dispense.types';
 
 import { publicRequestClient } from '#/api/request';
@@ -49,6 +51,16 @@ export async function httpRejectSummaryDispense(
 ): Promise<RejectSummaryDispenseResponse> {
   return publicRequestClient.post<RejectSummaryDispenseResponse>(
     `${BASE}/rejectSummaryDispense`,
+    body,
+  );
+}
+
+/** IF-IPS-07：已发药汇总补扫追溯码（空→有；已扫跳过） */
+export async function httpSupplementSummaryDispenseTraces(
+  body: SupplementSummaryDispenseTracesRequest,
+): Promise<SupplementSummaryDispenseTracesResponse> {
+  return publicRequestClient.post<SupplementSummaryDispenseTracesResponse>(
+    `${BASE}/supplementSummaryDispenseTraces`,
     body,
   );
 }

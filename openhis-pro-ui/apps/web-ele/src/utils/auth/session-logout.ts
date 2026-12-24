@@ -1,6 +1,12 @@
 import { LOGIN_PATH } from '@zxplat/constants';
 import { useTabbarStore } from '@zxplat/stores';
 
+import {
+  getCurrentRoutePath,
+  MOBILE_LOGIN_PATH,
+  resolveLoginPathForContext,
+} from '#/constants/app';
+
 const AUTH_LOCAL_KEYS = [
   'userInfo',
   'tenantList',
@@ -58,22 +64,26 @@ export function clearTabbarPersistedState() {
   sessionStorage.removeItem(`${namespace}-core-tabbar`);
 }
 
-/** 不依赖 vue-router 模块，避免 logout 时动态 import router 触发循环依赖挂起 */
+/** 拼登录页绝对地址；移动业务路径回 /m/login，否则 /auth/login */
 export function buildLoginPageHref(redirectPath?: string) {
+  const loginPath = resolveLoginPathForContext(redirectPath || getCurrentRoutePath());
   const base = import.meta.env.VITE_BASE || '/';
   const origin = window.location.origin;
   const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  const redirectPure = redirectPath ? redirectPath.split('?')[0] || '' : '';
+  const skipRedirect =
+    !redirectPath ||
+    redirectPure === LOGIN_PATH ||
+    redirectPure === MOBILE_LOGIN_PATH;
   const query =
-    redirectPath && redirectPath !== LOGIN_PATH
-      ? `?redirect=${encodeURIComponent(redirectPath)}`
-      : '';
+    redirectPath && !skipRedirect ? `?redirect=${encodeURIComponent(redirectPath)}` : '';
 
   if (import.meta.env.VITE_ROUTER_HISTORY === 'hash') {
-    return `${origin}${normalizedBase}#${LOGIN_PATH}${query}`;
+    return `${origin}${normalizedBase}#${loginPath}${query}`;
   }
 
   const pathPrefix = normalizedBase === '/' ? '' : normalizedBase.replace(/\/$/, '');
-  return `${origin}${pathPrefix}${LOGIN_PATH}${query}`;
+  return `${origin}${pathPrefix}${loginPath}${query}`;
 }
 
 function isAlreadyOnLoginPage(targetHref: string) {
@@ -81,8 +91,14 @@ function isAlreadyOnLoginPage(targetHref: string) {
   if (href === targetHref) {
     return true;
   }
-  const loginHash = `#${LOGIN_PATH}`;
-  return hash === loginHash || hash.startsWith(`${loginHash}?`) || pathname === LOGIN_PATH;
+  const loginPaths = [LOGIN_PATH, MOBILE_LOGIN_PATH];
+  for (const loginPath of loginPaths) {
+    const loginHash = `#${loginPath}`;
+    if (hash === loginHash || hash.startsWith(`${loginHash}?`) || pathname === loginPath) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function hardRedirectToLogin(redirectPath?: string) {

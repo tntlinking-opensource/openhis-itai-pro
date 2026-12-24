@@ -51,4 +51,18 @@ public class PractitionerWorkloadSummaryTotalsDto {
     /** 诊疗项目总数量合计。 */
     @Schema(description = "诊疗项目总数量合计")
     private Integer activityItemCountTotal;
+
+    /**
+     * 结算人次合计（已结患者去重；与各科室结算人次行加总一致；**BR-RPT-WKL-022**）。
+     */
+    @Schema(description = "结算人次合计")
+    private Integer settlementPersonTimesTotal;
+
+    /**
+     * 药品售价合计（独立块；{@code service_table=med_medication_request} 账单行代数和）。
+     *
+     * <p>已含于 {@link #saleAmountTotal}，本字段便于护士站/财务对照「药品一块」；不从总合计剔除。</p>
+     */
+    @Schema(description = "药品售价合计（独立块，已含于售价合计）")
+    private BigDecimal medicationSaleTotal;
 }

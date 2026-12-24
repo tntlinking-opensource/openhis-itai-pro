@@ -79,8 +79,63 @@ public class PreSettleChargeLinePreviewDto {
     private String feeNatureDisplay;
 
     /**
+     * 本行记账账户的医保险种码（310 职工 / 390 居民 / 340 离休）。
+     * <p>与待收费列表同口径，只取该行账户；自费户无码则结算窗不打职工/居民标签。</p>
+     */
+    @Schema(description = "本行账户医保险种码（310 职工 / 390 居民 / 340 离休）")
+    private String insutype;
+
+    /**
      * 本行有效折扣率；未打折为空（已配置有效折扣且命中时）。
      */
     @Schema(description = "本行有效折扣率")
     private BigDecimal discountRate;
+
+    /**
+     * 2204 自付比例（selfpay_prop，0～1；只读，供行级报销估算）。
+     */
+    @Schema(description = "2204 自付比例（只读）")
+    private BigDecimal ybSelfpayProp;
+
+    /**
+     * 2204 符合政策范围金额（inscp_scp_amt；只读）。
+     */
+    @Schema(description = "2204 符合政策范围金额（只读）")
+    private BigDecimal ybInscpScpAmt;
+
+    /**
+     * 2204 全自费金额（只读）。
+     */
+    @Schema(description = "2204 全自费金额（只读）")
+    private BigDecimal ybFulamtOwnpayAmt;
+
+    /**
+     * 2204 先行自付金额（只读）。
+     */
+    @Schema(description = "2204 先行自付金额（只读）")
+    private BigDecimal ybPreselfpayAmt;
+
+    /**
+     * 2204 超限价金额（只读）。
+     */
+    @Schema(description = "2204 超限价金额（只读）")
+    private BigDecimal ybOverlmtAmt;
+
+    /**
+     * 2204 收费项目等级（甲乙丙等；只读）。
+     */
+    @Schema(description = "2204 收费项目等级（只读）")
+    private String ybChrgitmLv;
+
+    /**
+     * 行级基金报销估算金额：组内按「符合范围×(1−自付比例)」权重分摊 fund_pay；仅参考。
+     */
+    @Schema(description = "行级基金报销估算金额（参考）")
+    private BigDecimal estimatedFundPay;
+
+    /**
+     * 行级基金报销估算比例 = estimatedFundPay / 行原价；仅参考。
+     */
+    @Schema(description = "行级基金报销估算比例（参考）")
+    private BigDecimal estimatedFundRatio;
 }

@@ -29,6 +29,8 @@ export const WORKBENCH_MENU_ICONS: Record<string, string> = {
   InpatientDoctorStation: 'lucide:building-2',
   InpatientFeeDetail: 'lucide:receipt',
   InpatientNurseStation: 'lucide:bed',
+  InpatientSurgeryWorkstation: 'lucide:scissors',
+  InpatientAnesthesiaWorkstation: 'lucide:syringe',
   InvStockList: 'lucide:rows-3',
   Medicine: 'lucide:pill',
   MedicineReturnIp: 'lucide:rotate-ccw',

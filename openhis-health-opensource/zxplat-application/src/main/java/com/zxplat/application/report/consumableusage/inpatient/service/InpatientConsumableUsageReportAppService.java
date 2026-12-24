@@ -32,6 +32,7 @@ import com.zxplat.application.report.consumableusage.inpatient.support.Inpatient
 import com.zxplat.application.report.consumableusage.support.ConsumableUsageReportQueryFilter;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.report.ReportDateTimeWindowSupport;
+import com.zxplat.application.shared.report.ReportExportSaleAmountAlignSupport;
 import com.zxplat.application.shared.report.ReportPatientSettlementContextAssembler;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
 import com.zxplat.domain.administration.location.entity.Location;
@@ -299,6 +300,11 @@ public class InpatientConsumableUsageReportAppService {
                     exportRows.add(
                         this.inpatientConsumableUsageReportMapper.toExportRowFromDetail(row));
                 }
+                // Asm：明细售价总价两位与 sumThenSettle 对齐
+                ReportExportSaleAmountAlignSupport.alignDetailSaleAmounts(
+                    exportRows,
+                    InpatientConsumableUsageExportRowDto::getSaleAmount,
+                    InpatientConsumableUsageExportRowDto::setSaleAmount);
             }
             // Asm：并集导出行 + 前端 exportColumns 裁剪列头
             byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
@@ -333,12 +339,14 @@ public class InpatientConsumableUsageReportAppService {
             .setSummaryDimension(request.getSummaryDimension())
             .setSourceCode(request.getSourceCode())
             .setLocationId(request.getLocationId())
-            .setFeeNatureContractNo(request.getFeeNatureContractNo())
-            .setRecordTypeCode(request.getRecordTypeCode())
+            .setLocationStoreId(request.getLocationStoreId())
+            .setFeeNatureContractNo(StringUtils.trimToNull(request.getFeeNatureContractNo()))
+            .setRecordTypeCode(StringUtils.trimToNull(request.getRecordTypeCode()))
             .setDeviceCategoryCodes(request.getDeviceCategoryCodes())
             .setPerformerPractitionerId(request.getPerformerPractitionerId())
-            .setDeviceKeyword(request.getDeviceKeyword())
-            .setPatientKeyword(request.getPatientKeyword())
+            // Pre：耗材/患者关键字空白归一，避免空白串绕过「有筛选」预解析
+            .setDeviceKeyword(StringUtils.trimToNull(request.getDeviceKeyword()))
+            .setPatientKeyword(StringUtils.trimToNull(request.getPatientKeyword()))
             .setOrganizationId(request.getOrganizationId());
     }
 
@@ -355,12 +363,14 @@ public class InpatientConsumableUsageReportAppService {
             .setDateTo(request.getDateTo())
             .setSourceCode(request.getSourceCode())
             .setLocationId(request.getLocationId())
-            .setFeeNatureContractNo(request.getFeeNatureContractNo())
-            .setRecordTypeCode(request.getRecordTypeCode())
+            .setLocationStoreId(request.getLocationStoreId())
+            .setFeeNatureContractNo(StringUtils.trimToNull(request.getFeeNatureContractNo()))
+            .setRecordTypeCode(StringUtils.trimToNull(request.getRecordTypeCode()))
             .setDeviceCategoryCodes(request.getDeviceCategoryCodes())
             .setPerformerPractitionerId(request.getPerformerPractitionerId())
-            .setDeviceKeyword(request.getDeviceKeyword())
-            .setPatientKeyword(request.getPatientKeyword())
+            // Pre：耗材关键字无命中时须空结果（BR-RPT-ICU-010），禁止展示其它品名
+            .setDeviceKeyword(StringUtils.trimToNull(request.getDeviceKeyword()))
+            .setPatientKeyword(StringUtils.trimToNull(request.getPatientKeyword()))
             .setOrganizationId(request.getOrganizationId())
             .setLineMergeMode(request.getLineMergeMode());
     }
@@ -379,12 +389,13 @@ public class InpatientConsumableUsageReportAppService {
             .setSummaryDimension(request.getSummaryDimension())
             .setSourceCode(request.getSourceCode())
             .setLocationId(request.getLocationId())
-            .setFeeNatureContractNo(request.getFeeNatureContractNo())
-            .setRecordTypeCode(request.getRecordTypeCode())
+            .setLocationStoreId(request.getLocationStoreId())
+            .setFeeNatureContractNo(StringUtils.trimToNull(request.getFeeNatureContractNo()))
+            .setRecordTypeCode(StringUtils.trimToNull(request.getRecordTypeCode()))
             .setDeviceCategoryCodes(request.getDeviceCategoryCodes())
             .setPerformerPractitionerId(request.getPerformerPractitionerId())
-            .setDeviceKeyword(request.getDeviceKeyword())
-            .setPatientKeyword(request.getPatientKeyword())
+            .setDeviceKeyword(StringUtils.trimToNull(request.getDeviceKeyword()))
+            .setPatientKeyword(StringUtils.trimToNull(request.getPatientKeyword()))
             .setOrganizationId(request.getOrganizationId())
             .setLineMergeMode(request.getLineMergeMode());
     }
@@ -442,6 +453,9 @@ public class InpatientConsumableUsageReportAppService {
         options.add(this.option(
             ConsumableUsageReportConstants.SUMMARY_DIMENSION_DEPARTMENT,
             ConsumableUsageReportConstants.SUMMARY_DIMENSION_DEPARTMENT_LABEL));
+        options.add(this.option(
+            ConsumableUsageReportConstants.SUMMARY_DIMENSION_PATIENT,
+            ConsumableUsageReportConstants.SUMMARY_DIMENSION_PATIENT_LABEL));
         return options;
     }
 

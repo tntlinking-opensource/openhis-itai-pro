@@ -37,4 +37,14 @@ public class ConfirmDirectNurseStationPricingRequest {
     @Schema(description = "整批划价客户可见时刻；空则取当前时刻")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)
     private LocalDateTime pricingTime;
+
+    /**
+     * Charge 分轨码（可选）。
+     *
+     * <p>空：护士站直接划价，Charge 默认 {@code nurse-pricing}。
+     * 麻醉工作站直接划价传 {@code anesthesia-pricing}（无父项，与手术挂靠补费无关）。
+     * 非法码由写核忽略并回落默认。</p>
+     */
+    @Schema(description = "Charge 分轨：空=nurse-pricing；麻醉站直接划价传 anesthesia-pricing")
+    private String pricingChargeSourceEnum;
 }

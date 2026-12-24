@@ -296,7 +296,13 @@ public class NurseStationDispenseSummaryListAssembler {
         DispenseStatus status = dispense.getStatusEnum();
         if (status != null) {
             line.setRefundStatusEnum(status.getCode());
-            line.setRefundStatusEnumText(status.getDisplay());
+            // 枚举展示是「拒绝发药」，住院退药驳回对护士展示「已驳回」
+            if (DispenseStatus.DECLINED.equals(status)) {
+                line.setRefundStatusEnumText("已驳回");
+                line.setRejectReasonText(dispense.getNotPerformedReasonEnum());
+            } else {
+                line.setRefundStatusEnumText(status.getDisplay());
+            }
         }
         // 取消执行人 + 时间点时刻：取 CANCEL Procedure
         if (cancelProcedureById != null && dispense.getProcedureId() != null) {

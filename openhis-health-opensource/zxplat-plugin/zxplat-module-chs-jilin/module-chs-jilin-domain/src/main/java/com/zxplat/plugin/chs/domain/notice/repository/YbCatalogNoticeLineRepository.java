@@ -11,6 +11,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * 医保文件通知明细行仓储；仅本聚合访问。
@@ -55,5 +56,26 @@ public interface YbCatalogNoticeLineRepository
     long countPendingApplyLines(
         @Param("docId") Long docId,
         @Param("lineStatus") String lineStatus);
+
+    /**
+     * 按文件头 + 国家目录编码取一条明细（待办展示回填名称/项目码）。
+     */
+    Optional<YbCatalogNoticeLine> findFirstByDocIdAndHilistCodeAndIsDeletedFalseOrderByIdDesc(
+        Long docId, String hilistCode);
+
+    /**
+     * 已应用文件中的 STOP 明细（一明细对应一条停用待办）。
+     */
+    @Query("""
+        select l from YbCatalogNoticeLine l, YbCatalogNoticeDoc d
+        where l.docId = d.id
+          and d.tenantId = :tenantId
+          and d.isDeleted = false
+          and l.isDeleted = false
+          and upper(trim(l.action)) = 'STOP'
+          and d.applyStatus in ('APPLIED', 'PARTIAL')
+        order by l.id asc
+        """)
+    List<YbCatalogNoticeLine> findAppliedStopLinesForTodos(@Param("tenantId") Long tenantId);
 }
-
+

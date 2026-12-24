@@ -29,7 +29,7 @@ public class DocumentContentDto {
      */
     private String status;
     /**
-     * 文档正文 JSON（Tiptap/ProseMirror）
+     * 文档正文 JSON（Canvas 信封）
      */
     private String content;
     /**

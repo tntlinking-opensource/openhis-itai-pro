@@ -27,4 +27,12 @@ public class SupplierOptionDto {
     /** 供应商类型 supplierType。 */
     @Schema(description = "供应商类型 supplierType")
     private String supplierType;
+
+    /** 拼音检索码 pyStr（前端 filterable）。 */
+    @Schema(description = "拼音检索码 pyStr")
+    private String pyStr;
+
+    /** 五笔检索码 wbStr（前端 filterable）。 */
+    @Schema(description = "五笔检索码 wbStr")
+    private String wbStr;
 }

@@ -56,6 +56,20 @@ public class ProductDefinitionPageQuery extends AbstractPageQuery {
      */
     private List<String> excludeCategoryCodes;
 
+    /**
+     * 是否包含已被套餐引用的诊疗子项（下推 {@code ProductDefinitionCatalogPageQuery}）。
+     *
+     * <p>开立目录默认 false/空；调价选品须 true，否则子项不可检索却又禁调父项。</p>
+     */
+    private Boolean includeReferencedPackageChildren;
+
+    /**
+     * 按是否绑定套餐子项筛选（下推目录分页；仅诊疗表）。
+     *
+     * <p>{@code false}=仅叶子项（调价可选）；{@code true}=仅父项；空=不收窄。</p>
+     */
+    private Boolean childrenFlag;
+
     /** 启用标志。 */
     private Boolean activeFlag;
 

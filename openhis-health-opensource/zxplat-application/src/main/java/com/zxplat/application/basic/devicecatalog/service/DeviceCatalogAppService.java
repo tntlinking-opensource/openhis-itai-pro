@@ -10,12 +10,16 @@ import com.zxplat.domain.share.constants.CatalogEditabilityConstants;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.PriceType;
 import com.zxplat.application.shared.pricing.ChargePricingCommandAssembler;
-import com.zxplat.application.shared.option.OptionDtoAssembler;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.catalog.CatalogLotPriceRowDto;
 import com.zxplat.application.shared.catalog.CatalogEditWriteGate;
 import com.zxplat.application.shared.catalog.CatalogLotPriceAssembler;
+import com.zxplat.application.shared.catalog.CatalogSalePriceEditSupport;
 import com.zxplat.application.shared.catalog.DeviceCatalogEditMutation;
+import com.zxplat.application.shared.pricing.CatalogReferencePriceSyncSupport;
+import com.zxplat.application.shared.pricing.PackageUnitPriceScaleGate;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
+import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.application.basic.devicecatalog.dto.DeviceCatalogDto;
 import com.zxplat.application.basic.devicecatalog.dto.DeviceCatalogImportFileResponse;
 import com.zxplat.application.basic.devicecatalog.dto.DeviceCatalogImportProgressResponse;
@@ -54,6 +58,8 @@ import com.zxplat.domain.administration.devicedefinition.command.*;
 import com.zxplat.domain.administration.devicedefinition.entity.DeviceDefinition;
 import com.zxplat.domain.administration.devicedefinition.service.DeviceDefinitionDomainService;
 import com.zxplat.domain.administration.devicedefinition.service.DeviceDefinitionQueryService;
+import com.zxplat.domain.administration.practitioner.entity.Practitioner;
+import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.custom.supplier.queries.model.SupplierListItemQueryModel;
 import com.zxplat.domain.custom.supplier.service.SupplierQueryService;
 import com.zxplat.domain.share.enums.SupplierType;
@@ -67,8 +73,9 @@ import com.zxplat.framework.core.application.exception.ValidationException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.zxplat.framework.core.application.util.StringUtils;
-import com.zxplat.framework.core.infrastructure.util.ChineseConvertUtils;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -76,9 +83,11 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -115,10 +124,18 @@ public class DeviceCatalogAppService {
     private final TerminologyOptionLoader terminologyOptionLoader;
     /** 供应商主数据列表 → 生产厂家/供应商下拉（与药品目录初始化一致）。 */
     private final SupplierQueryService supplierQueryService;
+    /** 医务人员读侧：操作人下拉与审计姓名 enrich。 */
+    private final PractitionerQueryService practitionerQueryService;
     /** 目录编辑业务码读侧编排。 */
     private final CatalogEditabilityResolver catalogEditabilityResolver;
     /** 目录写侧 immutable 字段门禁。 */
     private final CatalogEditWriteGate catalogEditWriteGate;
+    /** 全院药耗售价策略（0 批号 / 1 目录）。 */
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
+    /** 策略=1 时目录改 SALE 的待签发/调价门禁。 */
+    private final CatalogSalePriceEditSupport catalogSalePriceEditSupport;
+    /** 策略=1 时仅同步维护态 SALE。 */
+    private final CatalogReferencePriceSyncSupport catalogReferencePriceSyncSupport;
     /** 写路径操作人门控（B.6.5）。 */
     private final CurrentPractitionerResolver currentPractitionerResolver;
     /** 会话科室收窄（导入写路径绑定机构）。 */
@@ -168,9 +185,31 @@ public class DeviceCatalogAppService {
             terminologyOptionLoader.loadLegacyRows(TerminologyCodeSystemNameConstants.CHRGITM_LV));
         dto.setMrSettlementTypeCodeOptions(
             terminologyOptionLoader.loadLegacyRows(TerminologyCodeSystemNameConstants.MR_SETTLEMENT_TYPE_CODE));
+        // 操作人：在职且已绑定系统账号的医务人员（列表筛选）
+        dto.setOperatorOptions(this.loadOperatorOptions());
 
         // Asm：映射维护页初始化 DTO
         return dto;
+    }
+
+    /**
+     * 加载操作人下拉（在职且已绑定系统用户；value=practitionerId）。
+     *
+     * @return 选项列表；无数据时为空列表
+     */
+    private List<OptionDto> loadOperatorOptions() {
+        Page<Practitioner> page = practitionerQueryService.pageActivePractitionersForPosition(
+            null, null, PageRequest.of(0, 500, Sort.by(Sort.Direction.ASC, "name")), true);
+        List<OptionDto> options = new ArrayList<>();
+        long sort = 0L;
+        for (Practitioner practitioner : page.getContent()) {
+            if (practitioner == null || practitioner.getId() == null) {
+                continue;
+            }
+            sort++;
+            options.add(new OptionDto(sort, String.valueOf(practitioner.getId()), practitioner.getName()));
+        }
+        return options;
     }
 
     /**
@@ -179,13 +218,11 @@ public class DeviceCatalogAppService {
      * @return 供应商下拉行列表，无数据时为空列表
      */
     private List<Map<String, Object>> loadSupplierLegacyRows() {
-        List<SupplierListItemQueryModel> suppliers = supplierQueryService.listSuppliers();
-        List<OptionDto> options = OptionDtoAssembler.toOptions(
-            suppliers,
-            SupplierListItemQueryModel::getId,
-            SupplierListItemQueryModel::getName,
-            0L);
-        return OptionDtoLegacyRowUtil.toLabelValueRows(options);
+        // 透出拼音/五笔，供耗材目录供应商下拉按拼音检索
+        List<OptionDto> options =
+            com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.toNameOptions(
+                supplierQueryService.listSuppliers());
+        return OptionDtoLegacyRowUtil.toSearchableLabelValueRows(options);
     }
 
     /**
@@ -196,68 +233,11 @@ public class DeviceCatalogAppService {
      * @return 生产厂家下拉行列表；无数据时为空列表
      */
     private List<Map<String, Object>> loadManufacturerLegacyRows() {
-        List<SupplierListItemQueryModel> manufacturers =
-            supplierQueryService.listSuppliersByTypeAndActive(SupplierType.MANUFACTURER.getCode());
-        List<OptionDto> options = new ArrayList<>();
-        if (manufacturers == null || manufacturers.isEmpty()) {
-            return OptionDtoLegacyRowUtil.toSearchableLabelValueRows(options);
-        }
-        // Loop：装配可检索厂家选项（名称 + 拼音/五笔 + 编号）
-        for (SupplierListItemQueryModel item : manufacturers) {
-            if (item == null || item.getId() == null) {
-                continue;
-            }
-            OptionDto option = new OptionDto();
-            option.setValue(String.valueOf(item.getId()));
-            option.setLabel(item.getName());
-            option.setBusNo(item.getBusNo());
-            option.setPyStr(this.resolveManufacturerPyStr(item));
-            option.setWbStr(this.resolveManufacturerWbStr(item));
-            options.add(option);
-        }
+        // 与供应商下拉同源：名称 + 拼音/五笔（含 MFG 占位重算）
+        List<OptionDto> options =
+            com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.toNameOptions(
+                supplierQueryService.listSuppliersByTypeAndActive(SupplierType.MANUFACTURER.getCode()));
         return OptionDtoLegacyRowUtil.toSearchableLabelValueRows(options);
-    }
-
-    /**
-     * 解析厂家拼音检索码：空或迁移占位 {@code MFG} 时按名称重算。
-     *
-     * @param item 厂家列表行
-     * @return 拼音码；名称也空时返回原值（可空）
-     */
-    private String resolveManufacturerPyStr(SupplierListItemQueryModel item) {
-        if (item == null) {
-            return null;
-        }
-        String pyStr = item.getPyStr();
-        if (StringUtils.isNotEmpty(pyStr) && !"MFG".equals(pyStr)) {
-            return pyStr;
-        }
-        String name = item.getName();
-        if (StringUtils.isEmpty(name)) {
-            return pyStr;
-        }
-        return ChineseConvertUtils.toPinyinFirstLetter(name.trim());
-    }
-
-    /**
-     * 解析厂家五笔检索码：空或迁移占位 {@code MFG} 时按名称重算。
-     *
-     * @param item 厂家列表行
-     * @return 五笔码；名称也空时返回原值（可空）
-     */
-    private String resolveManufacturerWbStr(SupplierListItemQueryModel item) {
-        if (item == null) {
-            return null;
-        }
-        String wbStr = item.getWbStr();
-        if (StringUtils.isNotEmpty(wbStr) && !"MFG".equals(wbStr)) {
-            return wbStr;
-        }
-        String name = item.getName();
-        if (StringUtils.isEmpty(name)) {
-            return wbStr;
-        }
-        return ChineseConvertUtils.toWBFirstLetter(name.trim());
     }
 
     /**
@@ -289,15 +269,29 @@ public class DeviceCatalogAppService {
         String categoryCode = null;
         String typeCode = null;
         String statusEnum = null;
+        Boolean ybMatchFlag = null;
+        String ybNo = null;
+        Long operatorId = null;
+        Long operatorUserId = null;
         if (request != null) {
             keyword = request.getKeyword();
             categoryCode = request.getCategoryCode();
             typeCode = request.getTypeCode();
             statusEnum = request.getStatusEnum();
+            ybMatchFlag = request.getYbMatchFlag();
+            ybNo = request.getYbNo();
+            operatorId = request.getOperatorId();
+            if (operatorId != null) {
+                Practitioner operator = practitionerQueryService.findById(operatorId);
+                if (operator != null && operator.getUserId() != null) {
+                    operatorUserId = operator.getUserId();
+                }
+            }
         }
         // Pre：读侧分页并 enrich 定价与字典文案
         Page<DeviceDefinition> page = deviceDefinitionQueryService.pageDeviceDefinition(
-            pageNo - 1, pageSize, keyword, categoryCode, typeCode, statusEnum);
+            pageNo - 1, pageSize, keyword, categoryCode, typeCode, statusEnum, ybMatchFlag, ybNo,
+            operatorId, operatorUserId);
         List<DeviceCatalogDto> content = page.getContent().stream()
             .filter(Objects::nonNull)
             .map(deviceCatalogMapper::toDto)
@@ -336,7 +330,9 @@ public class DeviceCatalogAppService {
             catalogEditabilityResolver.resolveDeviceEditability(deviceId);
         dto.setEditabilityCode(editability.getEditabilityCode());
         dto.setEditabilityMessage(editability.getEditabilityMessage());
-        // Asm：映射详情 DTO
+        // Asm：策略=1 时前端放开售价录入；待签发/pending 仅在「售价确实变更并保存」时拦
+        dto.setSalePriceEditable(
+            this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy());
         return dto;
     }
 
@@ -398,17 +394,17 @@ public class DeviceCatalogAppService {
     }
 
     /**
-     * 编辑耗材目录（编辑路径不维护定价行）。
+     * 编辑耗材目录。
      *
-     * <p>定价仅在 {@link #createDeviceCatalog} 写入维护态 {@code PURCHASE}/{@code SALE}/{@code LIMIT}；
-     * 编辑若调用 {@link #replacePriceLines} 会误删进货入库写入的 {@code LOT_NUMBER_PRICE}，导致医生站无价。
-     * 批号售价须经入库同意或调价流程维护，不在目录编辑页改价。</p>
+     * <p>{@code OK}（无业务引用）：请求带齐进/售价时重建维护态 {@code PURCHASE}/{@code SALE}/{@code LIMIT}
+     *（对齐 AS-BAS-CAT-001；无入库则无批号价可误删）。锁定态策略 {@code 0} 不落价；
+     * 策略 {@code 1} 请求带 {@code retailPrice} 时只同步 {@code SALE}（门禁见
+     * {@link CatalogSalePriceEditSupport}）。</p>
      *
-     * @param request 更新请求（须含字符串 {@code id} 及名称等）
+     * @param request 更新请求（须含字符串 {@code id} 及名称等；OK 可含参考价；策略 1 可含零售价）
      * @return 最新详情（含定价行）
      * @throws ValidationException 参数不合法
      */
-
     public DeviceCatalogDto editDeviceCatalog(UpdateDeviceCatalogRequest request) {
         // Gate：更新入参校验
         if (request == null || request.getId() == null || request.getId().trim().isEmpty()) {
@@ -460,9 +456,123 @@ public class DeviceCatalogAppService {
         this.normalizeManufacturerSupplyForWrite(request);
         UpdateDeviceDefinitionCommand cmd = deviceCatalogMapper.toUpdateCommand(request);
         cmd.getItems().get(0).setEditabilityCode(editability.getEditabilityCode());
+        // Cmd：领域更新主数据
         deviceDefinitionDomainService.updateDeviceDefinition(cmd);
-        // Asm：回读最新详情（编辑路径不维护定价行）
+        // 业务分支：OK 重建维护态价；锁定态仅策略1可 sync SALE
+        if (!CatalogEditabilityConstants.isLocked(editability.getEditabilityCode())) {
+            this.applyMaintenancePricesWhenUnlocked(id, request);
+        } else {
+            this.applyCatalogSalePriceIfStrategyEnabled(id, request);
+        }
+        // Asm：回读最新详情
         return this.getDeviceCatalog(String.valueOf(id));
+    }
+
+    /**
+     * 无业务引用时按请求重建维护态进/售/限价；进售未齐则跳过以免半截擦价。
+     *
+     * @param deviceDefinitionId 耗材主键
+     * @param request            更新请求
+     */
+    private void applyMaintenancePricesWhenUnlocked(
+        long deviceDefinitionId,
+        UpdateDeviceCatalogRequest request) {
+        if (request == null) {
+            return;
+        }
+        // Gate：旧客户端未带齐进/售价 → 不擦维护态定价
+        if (request.getPurchasePrice() == null || request.getRetailPrice() == null) {
+            return;
+        }
+        // Gate：进/售/限价位数（耗材进价按非中药 ≤2 位）
+        PackageUnitPriceScaleGate.assertPurchasePackagePriceScale(
+            request.getPurchasePrice(), false, "更新耗材失败");
+        PackageUnitPriceScaleGate.assertSalePackagePriceScale(
+            request.getRetailPrice(), "更新耗材失败");
+        PackageUnitPriceScaleGate.assertSalePackagePriceScale(
+            request.getMaximumRetailPrice(), "更新耗材失败");
+        String typeCode = request.getItemTypeCode();
+        // Pre：请求未带财务类型时回落现有定价行
+        if (StringUtils.isEmpty(typeCode)) {
+            typeCode = this.existingTypeCodeFromPriceLines(deviceDefinitionId);
+        }
+        if (StringUtils.isEmpty(typeCode)) {
+            throw new ValidationException("更新耗材失败：财务类型不能为空");
+        }
+        // Cmd：无入库事实下 rebuild 维护态 PURCHASE/SALE/LIMIT
+        this.replacePriceLines(
+            deviceDefinitionId,
+            typeCode,
+            request.getYbType(),
+            request.getPurchasePrice(),
+            request.getRetailPrice(),
+            request.getMaximumRetailPrice());
+    }
+
+    /**
+     * 目录售价策略下将请求零售价写入维护态 {@code SALE}；策略为批号售价或未传价则跳过。
+     *
+     * @param deviceDefinitionId 耗材主键
+     * @param request            更新请求
+     */
+    private void applyCatalogSalePriceIfStrategyEnabled(
+        long deviceDefinitionId,
+        UpdateDeviceCatalogRequest request) {
+        if (request == null) {
+            return;
+        }
+        // Gate：仅目录售价策略
+        if (!this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+            return;
+        }
+        if (request.getRetailPrice() == null) {
+            return;
+        }
+        // Gate：售价刻度
+        PackageUnitPriceScaleGate.assertSalePackagePriceScale(
+            request.getRetailPrice(), "更新耗材失败");
+        BigDecimal targetSale = MonetaryAmountSupport.scaleSaleUnitPrice(request.getRetailPrice());
+        BigDecimal currentSale = this.chargeItemDefinitionQueryService.resolveFirstSalePriceValue(
+            TableNameConstants.ADM_DEVICE_DEFINITION, deviceDefinitionId);
+        // 业务分支：售价未变 → 不触待签发门禁、不写 SALE
+        if (currentSale != null && currentSale.compareTo(targetSale) == 0) {
+            return;
+        }
+        // Gate：仅「售价确实变更」时拦待签发 / pending 调价
+        this.catalogSalePriceEditSupport.assertMayEditDeviceCatalogSale(deviceDefinitionId);
+        Long operatorId = this.currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.DEVICE_DEFINITION_INVALID_ARGUMENT, "请先登录后再改耗材售价");
+        String typeCode = request.getItemTypeCode();
+        if (StringUtils.isEmpty(typeCode)) {
+            typeCode = this.existingTypeCodeFromPriceLines(deviceDefinitionId);
+        }
+        // Cmd：只动 SALE
+        this.catalogReferencePriceSyncSupport.syncSaleIfChanged(
+            TableNameConstants.ADM_DEVICE_DEFINITION,
+            deviceDefinitionId,
+            typeCode,
+            targetSale,
+            operatorId);
+    }
+
+    /**
+     * 从现有定价行回落财务类型。
+     *
+     * @param deviceDefinitionId 耗材主键
+     * @return 财务类型；无则空串
+     */
+    private String existingTypeCodeFromPriceLines(long deviceDefinitionId) {
+        List<ChargeItemDefinition> lines = this.loadPriceLines(deviceDefinitionId);
+        if (lines == null || lines.isEmpty()) {
+            return "";
+        }
+        for (ChargeItemDefinition line : lines) {
+            if (line == null || StringUtils.isEmpty(line.getTypeCode())) {
+                continue;
+            }
+            return line.getTypeCode();
+        }
+        return "";
     }
 
     /**
@@ -476,9 +586,13 @@ public class DeviceCatalogAppService {
         GatewayIdParseUtil.requireNonEmptyParsableLongStrings(ids,
             "启用耗材目录失败：ids 不能为空",
             "启用耗材目录失败：ids 存在非法值");
+        // Gate 续：写路径操作人（启用清空停用审计）
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.DEVICE_DEFINITION_INVALID_ARGUMENT, "请先登录后再启用耗材目录");
         // Cmd：领域批量启用
         ActivateDeviceDefinitionsCommand cmd = new ActivateDeviceDefinitionsCommand();
         cmd.setItems(deviceCatalogMapper.toActivateItems(ids));
+        cmd.setOperatorId(operatorId);
         deviceDefinitionDomainService.activateDeviceDefinitions(cmd);
     }
 
@@ -493,9 +607,13 @@ public class DeviceCatalogAppService {
         GatewayIdParseUtil.requireNonEmptyParsableLongStrings(ids,
             "停用耗材目录失败：ids 不能为空",
             "停用耗材目录失败：ids 存在非法值");
+        // Gate 续：写路径操作人（停用审计写入 stopped_by）
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.DEVICE_DEFINITION_INVALID_ARGUMENT, "请先登录后再停用耗材目录");
         // Cmd：领域批量停用
         RetireDeviceDefinitionsCommand cmd = new RetireDeviceDefinitionsCommand();
         cmd.setItems(deviceCatalogMapper.toRetireItems(ids));
+        cmd.setOperatorId(operatorId);
         deviceDefinitionDomainService.retireDeviceDefinitions(cmd);
     }
 
@@ -519,9 +637,13 @@ public class DeviceCatalogAppService {
                 throw new ValidationException("删除耗材目录失败：已发生业务引用，不允许删除");
             }
         }
+        // Gate 续：写路径操作人（deleted_by）
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.DEVICE_DEFINITION_INVALID_ARGUMENT, "请先登录后再删除耗材目录");
         // Cmd：领域批量逻辑删除
         DeleteDeviceDefinitionsCommand cmd = new DeleteDeviceDefinitionsCommand();
         cmd.setItems(deviceCatalogMapper.toDeleteItems(ids));
+        cmd.setOperatorId(operatorId);
         deviceDefinitionDomainService.deleteDeviceDefinitions(cmd);
     }
 
@@ -619,7 +741,15 @@ public class DeviceCatalogAppService {
         if (safeRequest == null) {
             safeRequest = new ExportDeviceCatalogRequest();
         }
-        // Pre：与列表同口径分页取前 N+1 条，用于判定截断
+        // Pre：与列表同口径分页取前 N+1 条，用于判定截断（含操作人）
+        Long operatorId = safeRequest.getOperatorId();
+        Long operatorUserId = null;
+        if (operatorId != null) {
+            Practitioner operator = practitionerQueryService.findById(operatorId);
+            if (operator != null && operator.getUserId() != null) {
+                operatorUserId = operator.getUserId();
+            }
+        }
         int fetchLimit = DeviceCatalogImportConstants.EXPORT_MAX_ROWS + 1;
         Page<DeviceDefinition> page = deviceDefinitionQueryService.pageDeviceDefinition(
             0,
@@ -627,7 +757,11 @@ public class DeviceCatalogAppService {
             safeRequest.getKeyword(),
             safeRequest.getCategoryCode(),
             safeRequest.getTypeCode(),
-            safeRequest.getStatusEnum());
+            safeRequest.getStatusEnum(),
+            safeRequest.getYbMatchFlag(),
+            safeRequest.getYbNo(),
+            operatorId,
+            operatorUserId);
         List<DeviceDefinition> details = page.getContent();
         boolean truncated = false;
         List<DeviceDefinition> exportDetails = details;
@@ -950,6 +1084,50 @@ public class DeviceCatalogAppService {
                 }
             }
         }
+        // 创建/更新/停用人姓名
+        this.enrichAuditOperatorNamesOnPageRows(rows);
+    }
+
+    /**
+     * 列表行批量回填创建人/更新人/停用人展示名。
+     *
+     * <p>创建/更新存 {@code zxplat_users.id}，经医务人员绑定反查姓名；停用存 {@code adm_practitioner.id}。</p>
+     *
+     * @param rows 耗材列表 DTO
+     */
+    private void enrichAuditOperatorNamesOnPageRows(List<DeviceCatalogDto> rows) {
+        Set<Long> userIds = new HashSet<>();
+        Set<Long> stoppedPractitionerIds = new HashSet<>();
+        for (DeviceCatalogDto dto : rows) {
+            if (dto == null) {
+                continue;
+            }
+            if (dto.getCreatedBy() != null) {
+                userIds.add(dto.getCreatedBy());
+            }
+            if (dto.getUpdatedBy() != null) {
+                userIds.add(dto.getUpdatedBy());
+            }
+            if (dto.getStoppedBy() != null) {
+                stoppedPractitionerIds.add(dto.getStoppedBy());
+            }
+        }
+        Map<Long, String> nameByUserId = practitionerQueryService.mapNamesByBoundUserIds(userIds);
+        Map<Long, String> nameByPractitionerId = practitionerQueryService.mapNamesByIds(stoppedPractitionerIds);
+        for (DeviceCatalogDto dto : rows) {
+            if (dto == null) {
+                continue;
+            }
+            if (dto.getCreatedBy() != null) {
+                dto.setCreatedByName(nameByUserId.get(dto.getCreatedBy()));
+            }
+            if (dto.getUpdatedBy() != null) {
+                dto.setUpdatedByName(nameByUserId.get(dto.getUpdatedBy()));
+            }
+            if (dto.getStoppedBy() != null) {
+                dto.setStoppedByName(nameByPractitionerId.get(dto.getStoppedBy()));
+            }
+        }
     }
 
     /**
@@ -1124,7 +1302,8 @@ public class DeviceCatalogAppService {
     }
 
     /**
-     * 一次性重建设备实例下的定价行：先清空实例维度旧定价，再按页面传入的非空金额写入新行。
+     * 一次性重建设备实例下的定价行：先将当前 ACTIVE 停为 INACTIVE，再按页面非空金额写入新 ACTIVE 行
+     * （禁止软删历史定价，保证账单 definition_id 可回查 fin_type；BR-CHGDEF-WR-003）。
      *
      * @param instanceId        设备定义主键
      * @param itemTypeCode      财务分类编码（fin_type_code，必填）
@@ -1140,7 +1319,7 @@ public class DeviceCatalogAppService {
         BigDecimal purchasePrice,
         BigDecimal retailPrice,
         BigDecimal maximumRetailPrice) {
-        // 步骤一：移除该设备实例下全部旧定价，避免重复 priceType 行叠加。
+        // 步骤一：停用该设备实例下当前 ACTIVE 定价，避免新旧 ACTIVE 同价类并存。
         RemovePricingByInstanceCommand removeCmd = new RemovePricingByInstanceCommand();
         removeCmd.setInstanceTable(TableNameConstants.ADM_DEVICE_DEFINITION);
         removeCmd.setInstanceId(instanceId);

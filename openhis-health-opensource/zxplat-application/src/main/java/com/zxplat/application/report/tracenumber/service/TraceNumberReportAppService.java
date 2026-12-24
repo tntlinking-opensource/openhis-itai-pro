@@ -52,6 +52,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -160,9 +161,12 @@ public class TraceNumberReportAppService {
             Map<Long, String> locationNameById = this.loadLocationNameByIdForReportRows(rows);
             // Pre：指定库房时把所选库房名并入映射，保证「当前所在库房」必有值
             this.putSelectedLocationName(locationNameById, request.getQueryScope(), request.getLocationId());
+            this.putSelectedLocationStoreName(locationNameById, request.getLocationStoreId());
             traceNumberReportEnrichmentEnricher.enrichListRows(
                 rows, medicationById, locationNameById, request.getQueryScope());
             this.fillSelectedLocationNameWhenMissing(rows, request.getQueryScope(), request.getLocationId(), locationNameById);
+            this.fillCurrentLocationStoreNameWhenFiltered(
+                rows, request.getQueryScope(), request.getLocationStoreId(), locationNameById);
             // Asm：分页壳 + deep link 回显
             PageTraceNumberReportResponse response = traceNumberReportMapper.toPageResponse(page, rows);
             this.applyDeepLinkFields(response, request);
@@ -242,7 +246,7 @@ public class TraceNumberReportAppService {
             List<TraceNumberRecordQueryModel> models = traceNumberQueryService.listRecordsByTraceNo(traceNo);
             List<TraceNumberRecordRowDto> rows =
                 traceNumberReportMapper.toRecordRowDtoList(models);
-            // Pre：库位名 + 患者 enrich
+            // Pre：库位/货位名 + 患者 enrich
             Map<Long, String> locationNameById = this.loadLocationNameByIdForRecords(rows);
             traceNumberReportPatientEnricher.enrichPatientNames(rows);
             traceNumberReportEnrichmentEnricher.enrichFlowLabels(rows, locationNameById);
@@ -323,10 +327,13 @@ public class TraceNumberReportAppService {
             Map<Long, MedicationDefinition> medicationById = this.loadMedicationByIdForRows(rows);
             Map<Long, String> locationNameById = this.loadLocationNameByIdForReportRows(rows);
             this.putSelectedLocationName(locationNameById, request.getQueryScope(), request.getLocationId());
+            this.putSelectedLocationStoreName(locationNameById, request.getLocationStoreId());
             traceNumberReportEnrichmentEnricher.enrichListRows(
                 rows, medicationById, locationNameById, request.getQueryScope());
             this.fillSelectedLocationNameWhenMissing(
                 rows, request.getQueryScope(), request.getLocationId(), locationNameById);
+            this.fillCurrentLocationStoreNameWhenFiltered(
+                rows, request.getQueryScope(), request.getLocationStoreId(), locationNameById);
             for (TraceNumberReportRowDto row : rows) {
                 if (allRows.size() >= TraceNumberReportExportConstants.EXPORT_MAX_ROWS) {
                     truncated = true;
@@ -375,6 +382,25 @@ public class TraceNumberReportAppService {
      * @param queryScope       查询范围
      * @param locationId       所选库房
      */
+    /**
+     * 预置所选货位名，供流水/列表 enrich 命中。
+     *
+     * @param locationNameById 库位/货位名映射
+     * @param locationStoreId  货位 id
+     */
+    private void putSelectedLocationStoreName(Map<Long, String> locationNameById, Long locationStoreId) {
+        if (locationStoreId == null || locationNameById == null) {
+            return;
+        }
+        if (locationNameById.containsKey(locationStoreId)) {
+            return;
+        }
+        String name = locationQueryService.findNameById(locationStoreId);
+        if (trimToNull(name) != null) {
+            locationNameById.put(locationStoreId, name);
+        }
+    }
+
     private void putSelectedLocationName(
         Map<Long, String> locationNameById,
         String queryScope,
@@ -455,29 +481,65 @@ public class TraceNumberReportAppService {
     }
 
     /**
-     * 批量加载流水行库位名。
+     * 批量加载流水行库位/货位名（货位与库位同用 Location 主数据名）。
      *
      * @param rows 流水 DTO
-     * @return 库位 id → 名称
+     * @return 库位/货位 id → 名称
      */
     private Map<Long, String> loadLocationNameByIdForRecords(
         List<TraceNumberRecordRowDto> rows) {
-        Map<Long, String> locationNameById = new LinkedHashMap<>();
-        if (rows == null) {
-            return locationNameById;
+        Set<Long> locationIds = new LinkedHashSet<>();
+        if (rows != null) {
+            for (TraceNumberRecordRowDto row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                if (row.getLocationId() != null) {
+                    locationIds.add(row.getLocationId());
+                }
+                if (row.getLocationStoreId() != null) {
+                    locationIds.add(row.getLocationStoreId());
+                }
+            }
         }
-        for (TraceNumberRecordRowDto row : rows) {
-            if (row == null || row.getLocationId() == null) {
+        if (locationIds.isEmpty()) {
+            return new LinkedHashMap<>();
+        }
+        return new LinkedHashMap<>(locationQueryService.mapNamesByIds(locationIds));
+    }
+
+    /**
+     * 指定库房且筛选货位时，列表行回填当前货位展示名。
+     *
+     * @param rows               列表行
+     * @param queryScope         查询范围
+     * @param locationStoreId    所选货位
+     * @param locationNameById   id → 名称（含货位）
+     */
+    private void fillCurrentLocationStoreNameWhenFiltered(
+        List<TraceNumberReportRowDto> rows,
+        String queryScope,
+        Long locationStoreId,
+        Map<Long, String> locationNameById) {
+        if (!TraceNumberConstants.REPORT_QUERY_SCOPE_LOCATION.equals(trimToNull(queryScope))) {
+            return;
+        }
+        if (rows == null || locationStoreId == null || locationNameById == null) {
+            return;
+        }
+        String storeName = locationNameById.get(locationStoreId);
+        if (trimToNull(storeName) == null) {
+            storeName = locationQueryService.findNameById(locationStoreId);
+        }
+        if (trimToNull(storeName) == null) {
+            return;
+        }
+        for (TraceNumberReportRowDto row : rows) {
+            if (row == null) {
                 continue;
             }
-            if (locationNameById.containsKey(row.getLocationId())) {
-                continue;
-            }
-            locationQueryService.findOptionalById(row.getLocationId()).ifPresent(location -> {
-                locationNameById.put(location.getId(), location.getName());
-            });
+            row.setCurrentLocationStoreName(storeName.trim());
         }
-        return locationNameById;
     }
 
     /**

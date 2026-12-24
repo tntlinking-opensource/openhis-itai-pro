@@ -1,17 +1,16 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 检验设备列表（L2）：L2ListShell + 多条件分页查询。
+ */
 import type { LabDeviceItem, PageLabDeviceParams } from '#/api/basic/lab-device';
 import type { ApiOptionItem, ApiResponse, PageApiResponse } from '#/types/api-response';
 
-import { computed, onMounted, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 import { formatDateTime } from '@zxplat/utils';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage, ElMessageBox, ElSpace, ElTag } from 'element-plus';
+import { ElButton, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect, ElTable, ElTableColumn, ElTag } from 'element-plus';
 
 import {
   deleteLabDeviceApi,
@@ -22,15 +21,17 @@ import {
   LAB_DEVICE_STATUS_ENUM,
   pageLabDeviceApi,
 } from '#/api/basic/lab-device';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
 import EditDialog from './edit-dialog.vue';
 
 defineOptions({ name: 'BasicLabDeviceIndex' });
 
 const queryParams = ref<PageLabDeviceParams>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
   keyword: '',
   statusEnum: undefined,
   categoryCode: undefined,
@@ -45,54 +46,18 @@ const categoryCodeOptions = ref<ApiOptionItem[]>([]);
 const statusEnumOptions = ref<ApiOptionItem[]>([]);
 const organizationOptions = ref<ApiOptionItem[]>([]);
 
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 58, align: 'center' },
-  {
-    prop: 'busNo',
-    label: '业务编码',
-    width: 130,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'name',
-    label: '设备名称',
-    minWidth: 140,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'categoryCodeText',
-    label: '设备分类',
-    width: 120,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'orgName',
-    label: '归属科室',
-    width: 140,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'statusEnumText',
-    label: '状态',
-    width: 90,
-    align: 'center',
-    slot: 'statusEnum',
-  },
-  {
-    prop: 'updatedAt',
-    label: '更新时间',
-    width: 170,
-    slot: 'updatedAt',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 200,
-    align: 'center',
-  },
-];
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.value.pageNo - 1) * (queryParams.value.pageSize || 20) + index + 1;
+}
+
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
 /** 判断检验设备是否为启用态 */
 function isLabDeviceActive(row: LabDeviceItem): boolean {
@@ -120,7 +85,7 @@ function statusTagType(statusEnum?: string): 'danger' | 'info' | 'success' | 'wa
 /** 格式化列表中的更新时间 */
 function formatUpdatedAt(value?: string): string {
   if (!value) {
-    return '-';
+    return '--';
   }
   return formatDateTime(value) || value;
 }
@@ -153,44 +118,6 @@ async function loadInitOptions() {
   }
 }
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '名称 | 编码 | 拼音 | 五笔',
-    clearable: true,
-    width: '240px',
-  },
-  {
-    type: 'select',
-    prop: 'categoryCode',
-    label: '设备分类',
-    placeholder: '全部',
-    clearable: true,
-    width: '160px',
-    options: categoryCodeOptions.value,
-  },
-  {
-    type: 'select',
-    prop: 'orgId',
-    label: '归属科室',
-    placeholder: '全部',
-    clearable: true,
-    width: '160px',
-    options: organizationOptions.value,
-  },
-  {
-    type: 'select',
-    prop: 'statusEnum',
-    label: '状态',
-    placeholder: '全部',
-    clearable: true,
-    width: '140px',
-    options: statusEnumOptions.value,
-  },
-]);
-
 /** 按当前分页与筛选条件拉取列表 */
 async function loadData() {
   loading.value = true;
@@ -210,34 +137,40 @@ async function loadData() {
   }
 }
 
-/** 触发查询（TableLayout 回传筛选条件） */
-function handleQuery(params: Record<string, unknown>) {
-  queryParams.value = {
-    ...queryParams.value,
-    ...params,
-    pageNo: 1,
-  } as PageLabDeviceParams;
-  loadData();
+/** 查询（回到第一页） */
+function handleSearch() {
+  queryParams.value.pageNo = 1;
+  void loadData();
+}
+
+/** 关键词回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 下拉筛选变更即搜 */
+function handleFilterChange() {
+  handleSearch();
 }
 
 /** 重置筛选条件并刷新列表 */
 function handleReset() {
   queryParams.value = {
     pageNo: 1,
-    pageSize: queryParams.value.pageSize,
+    pageSize: queryParams.value.pageSize || 20,
     keyword: '',
     statusEnum: undefined,
     categoryCode: undefined,
     orgId: undefined,
   };
-  loadData();
+  void loadData();
 }
 
 /** 分页变更后重新查询 */
-function handlePagination(pagination: { limit: number; page: number }) {
-  queryParams.value.pageNo = pagination.page;
-  queryParams.value.pageSize = pagination.limit;
-  loadData();
+function handlePagination(payload: { limit: number; page: number }) {
+  queryParams.value.pageNo = payload.page;
+  queryParams.value.pageSize = payload.limit;
+  void loadData();
 }
 
 const dialogVisible = ref(false);
@@ -267,7 +200,7 @@ async function handleEdit(row: LabDeviceItem) {
 
 /** 保存成功后刷新列表 */
 function handleDialogSuccess() {
-  loadData();
+  void loadData();
 }
 
 /** 启用检验设备 */
@@ -280,7 +213,7 @@ async function handleEnable(row: LabDeviceItem) {
   try {
     await enableLabDeviceApi(id);
     ElMessage.success('已启用');
-    loadData();
+    void loadData();
   } catch {
     ElMessage.error('启用失败，请稍后重试');
   }
@@ -301,7 +234,7 @@ async function handleDisable(row: LabDeviceItem) {
     );
     await disableLabDeviceApi(id);
     ElMessage.success('已停用');
-    loadData();
+    void loadData();
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error('停用失败，请稍后重试');
@@ -325,7 +258,7 @@ async function handleDelete(row: LabDeviceItem) {
     loading.value = true;
     await deleteLabDeviceApi(id);
     ElMessage.success('删除成功');
-    loadData();
+    void loadData();
   } catch (error) {
     if (error !== 'cancel') {
       ElMessage.error('删除失败，请稍后重试');
@@ -342,61 +275,174 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-side-query="false"
-      :show-pagination="true"
-      row-key="id"
-      stripe
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize || 20"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="名称 | 编码 | 拼音 | 五笔"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="设备分类">
+            <ElSelect
+              v-model="queryParams.categoryCode"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="item in categoryCodeOptions"
+                :key="String(item.value)"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="归属科室">
+            <ElSelect
+              v-model="queryParams.orgId"
+              clearable
+              filterable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="item in organizationOptions"
+                :key="String(item.value)"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="queryParams.statusEnum"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="item in statusEnumOptions"
+                :key="String(item.value)"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="handleAdd">新增</ElButton>
       </template>
 
-      <template #statusEnum="{ row }">
-        <ElTag :type="statusTagType(row.statusEnum)" size="small" effect="plain">
-          {{ row.statusEnumText || '-' }}
-        </ElTag>
-      </template>
-
-      <template #updatedAt="{ row }">
-        {{ formatUpdatedAt(row.updatedAt) }}
-      </template>
-
-      <template #action="{ row }">
-        <ElSpace wrap :size="4">
-          <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
-          <ElButton
-            v-if="!isLabDeviceActive(row)"
-            type="primary"
-            link
-            @click.stop="handleEnable(row)"
-          >
-            启用
-          </ElButton>
-          <ElButton
-            v-if="isLabDeviceActive(row)"
-            type="warning"
-            link
-            @click.stop="handleDisable(row)"
-          >
-            停用
-          </ElButton>
-          <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
-        </ElSpace>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        empty-text="--"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="58"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn prop="busNo" label="业务编码" width="130" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.busNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="name" label="设备名称" min-width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.name) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="categoryCodeText"
+          label="设备分类"
+          width="120"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.categoryCodeText) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="orgName"
+          label="归属科室"
+          width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.orgName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="statusEnumText" label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag :type="statusTagType(row.statusEnum)" effect="plain">
+              {{ cellText(row.statusEnumText) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="updatedAt" label="更新时间" width="170" align="center">
+          <template #default="{ row }">
+            {{ formatUpdatedAt(row.updatedAt) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="200" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+            <ElButton
+              v-if="!isLabDeviceActive(row)"
+              type="primary"
+              link
+              @click.stop="handleEnable(row)"
+            >
+              启用
+            </ElButton>
+            <ElButton
+              v-if="isLabDeviceActive(row)"
+              type="warning"
+              link
+              @click.stop="handleDisable(row)"
+            >
+              停用
+            </ElButton>
+            <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <EditDialog
       v-model:visible="dialogVisible"

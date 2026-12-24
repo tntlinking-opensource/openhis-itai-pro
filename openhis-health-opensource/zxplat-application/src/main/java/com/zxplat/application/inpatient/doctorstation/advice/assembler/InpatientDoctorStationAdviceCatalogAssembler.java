@@ -7,6 +7,7 @@ package com.zxplat.application.inpatient.doctorstation.advice.assembler;
 import com.zxplat.application.shared.product.ClinicalCatalogInventoryPageBatch;
 import com.zxplat.application.shared.product.ClinicalCatalogInventoryPageBatchLoader;
 import com.zxplat.application.shared.product.ClinicalCatalogPriceResolver;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.application.shared.product.ClinicalCatalogUnitPriceQuery;
 import com.zxplat.application.shared.product.DoctorStationAdviceInventoryUnitQuantityHelper;
 import com.zxplat.application.shared.product.ProductTableNameHelper;
@@ -15,8 +16,11 @@ import com.zxplat.application.inpatient.doctorstation.advice.dto.InpatientDoctor
 import com.zxplat.application.inpatient.doctorstation.advice.request.PageInpatientDoctorStationAdviceCatalogRequest;
 import com.zxplat.domain.administration.chargeitemdefinition.entity.ChargeItemDefinition;
 import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemDefinitionQueryService;
+import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientEncounterContextQueryModel;
+import com.zxplat.domain.medication.medicationdefinition.queries.model.MedicationKeyDrugFlagQueryModel;
+import com.zxplat.domain.medication.medicationdefinition.service.MedicationDefinitionQueryService;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
@@ -45,10 +49,9 @@ import java.util.Set;
 /**
  * IF-IP-DOR-11：医嘱开立目录分页装配（Asm：产品定义读模型 + 取药模板库位 ∩ 库存 + 同就诊发放预减 + 定价表选中单价）。
  * <p>复合业务键与读模型服务一致，使用 {@link GeneralSharedConstants#PRODUCT_DEFINITION_COMPOSITE_KEY_SEPARATOR}，避免与表名/编号中常见字符碰撞。</p>
- * <p><b>计价价型分流</b>：诊疗（{@link TableNameConstants#WKF_ACTIVITY_DEFINITION}）仅 {@link PriceType#SALE}；
- * 药品/耗材仅 {@link PriceType#LOT_NUMBER_PRICE}，且目录库存明细 {@link InpatientDoctorStationAdviceInventoryRowDto} 上单价按
- * {@code lot_no} 与库存 {@link InpatientDoctorStationAdviceInventoryRowDto#getLotNumber()} 对齐；汇总行的 {@link InpatientDoctorStationAdviceCatalogRowDto#getUnitPrice()}
- * 与首条可用库存批号一致。</p>
+ * <p><b>计价价型分流</b>：诊疗仅 {@link PriceType#SALE}；药耗按全院策略——{@code 0} 取
+ * {@link PriceType#LOT_NUMBER_PRICE}（库存行按批号对齐），{@code 1} 统一取目录 {@link PriceType#SALE}
+ *（批号仅库存，禁止用批号价冒充开立/回显单价）。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -59,6 +62,7 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
 
     /** 临床目录统一单价解析（诊疗 SALE / 药耗批号售价）。 */
     private final ClinicalCatalogPriceResolver clinicalCatalogPriceResolver;
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
 
     /** 当前页药耗库存/库位/预占批量预取（消 N+1）。 */
     private final ClinicalCatalogInventoryPageBatchLoader clinicalCatalogInventoryPageBatchLoader;
@@ -68,6 +72,9 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
 
     /** 诊疗活动定义只读：目录行挂载带子项目录（选品列表不展示，签发打印用）。 */
     private final ActivityDefinitionQueryService activityDefinitionQueryService;
+
+    /** 药典重点药标识：当前页批量回填基药标记（消 N+1）。 */
+    private final MedicationDefinitionQueryService medicationDefinitionQueryService;
 
     /**
      * IF-IP-TCM-35：装配饮片目录分页（不下发库存明细/可开量；单价仍按 FIFO 首条可用批号匹配批号售价）。
@@ -142,11 +149,18 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
                     && !PriceType.SALE.getCode().equals(fallback.getPriceTypeCode())) {
                     fallback = null;
                 }
-                // 药耗兜底：允许批号售价或参考零售价 SALE
-                if (fallback != null && ProductTableNameHelper.isMedicationOrDevice(productRow.getProductTableName())
-                    && !PriceType.LOT_NUMBER_PRICE.getCode().equals(fallback.getPriceTypeCode())
-                    && !PriceType.SALE.getCode().equals(fallback.getPriceTypeCode())) {
-                    fallback = null;
+                // 药耗兜底：策略1 仅 SALE；策略0 允许批号售价或参考零售价
+                boolean catalogSaleStrategyForFallback =
+                    this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy();
+                if (fallback != null && ProductTableNameHelper.isMedicationOrDevice(productRow.getProductTableName())) {
+                    if (catalogSaleStrategyForFallback) {
+                        if (!PriceType.SALE.getCode().equals(fallback.getPriceTypeCode())) {
+                            fallback = null;
+                        }
+                    } else if (!PriceType.LOT_NUMBER_PRICE.getCode().equals(fallback.getPriceTypeCode())
+                        && !PriceType.SALE.getCode().equals(fallback.getPriceTypeCode())) {
+                        fallback = null;
+                    }
                 }
                 if (fallback != null) {
                     dto.setChargeItemDefinitionId(fallback.getId());
@@ -160,20 +174,22 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
             if (catalogPriceLine != null) {
                 catalogPriceTypeCode = catalogPriceLine.getPriceTypeCode();
             }
+            boolean catalogSaleStrategy = this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy();
             String bandPricingUnitCode = ProductDefinitionCatalogUnitBandsAssembler.resolveDoctorStationBandPricingUnitCode(
-                productRow, catalogPriceTypeCode);
+                productRow, catalogPriceTypeCode, catalogSaleStrategy);
             dto.setUnitBands(ProductDefinitionCatalogUnitBandsAssembler.buildDoctorStationBands(
                 productRow, bandPricingUnitCode, dto.getUnitPrice()));
             rows.add(dto);
         }
         enrichDefaultPerformOrgNames(rows);
+        this.enrichBasicFlags(rows);
         this.attachPackageChildren(rows);
         return rows;
     }
 
     /**
-     * 药耗目录单价：优先用预取库存中 FIFO 首条净可用批号匹配 {@link PriceType#LOT_NUMBER_PRICE}；
-     * 无可用库存（或批号对不上价）时取 {@link PriceType#SALE} 参考零售价展示。
+     * 药耗目录单价：策略 {@code 1} 仅目录 {@link PriceType#SALE}；策略 {@code 0} 优先 FIFO 首条净可用批号
+     * 匹配 {@link PriceType#LOT_NUMBER_PRICE}，对不上或无库存时取 {@link PriceType#SALE} 参考价。
      *
      * @param productRow           产品读模型
      * @param lines                已批量加载的定价行
@@ -205,6 +221,9 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
                 .productRowForOccupancy(productRow)
                 .build();
             return clinicalCatalogPriceResolver.resolveCatalogUnitPrice(priceCmd);
+        }
+        if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+            return clinicalCatalogPriceResolver.selectReferenceSalePriceLine(lines);
         }
         // 药耗：FIFO 首条净可用批号 → LOT_NUMBER_PRICE；对不上或无库存 → SALE 参考价
         String leadingLot = findLeadingNetAvailableLotNumber(inventoryBatch, productCompositeKey);
@@ -352,51 +371,73 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
                 }
             }
 
-            // Asm：单价来自批量定价；药耗有库存时按批号对齐
+            // Asm：单价来自批量定价；策略1 目录 SALE；策略0 有库存按批号对齐
             List<ChargeItemDefinition> lines = priceByKey.getOrDefault(productCompositeKey, List.of());
+            boolean catalogSaleStrategy = this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy();
             boolean headerPriceFromInventoryLots = false;
             ChargeItemDefinition catalogPriceLine = null;
             List<InpatientDoctorStationAdviceInventoryRowDto> inventoryRows = dto.getInventoryList();
             if (ProductTableNameHelper.isMedicationOrDevice(productRow.getProductTableName())
                 && inventoryRows != null && !inventoryRows.isEmpty()) {
-                Map<String, ChargeItemDefinition> lotPriceIndex = clinicalCatalogPriceResolver.indexLotNumberPriceRows(lines);
-                for (InpatientDoctorStationAdviceInventoryRowDto invRow : inventoryRows) {
-                    ChargeItemDefinition rowPriceLine = clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
-                        lotPriceIndex, invRow.getLotNumber());
-                    if (rowPriceLine != null) {
-                        invRow.setPrice(rowPriceLine.getPriceValue());
-                        invRow.setChargeItemDefinitionId(rowPriceLine.getId());
+                // 策略1：库存行单价与行头一律目录 SALE，禁止再取批号价回显
+                if (catalogSaleStrategy) {
+                    ChargeItemDefinition saleLine = clinicalCatalogPriceResolver.selectReferenceSalePriceLine(lines);
+                    if (saleLine != null) {
+                        for (InpatientDoctorStationAdviceInventoryRowDto invRow : inventoryRows) {
+                            invRow.setPrice(saleLine.getPriceValue());
+                            invRow.setChargeItemDefinitionId(saleLine.getId());
+                        }
+                        dto.setChargeItemDefinitionId(saleLine.getId());
+                        dto.setUnitPrice(saleLine.getPriceValue());
+                        catalogPriceLine = saleLine;
+                        headerPriceFromInventoryLots = true;
                     }
-                }
-                InpatientDoctorStationAdviceInventoryRowDto firstInv = inventoryRows.get(0);
-                ChargeItemDefinition headerLine = clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
-                    lotPriceIndex, firstInv.getLotNumber());
-                if (headerLine != null) {
-                    dto.setChargeItemDefinitionId(headerLine.getId());
-                    dto.setUnitPrice(headerLine.getPriceValue());
-                    catalogPriceLine = headerLine;
-                    headerPriceFromInventoryLots = true;
+                } else {
+                    Map<String, ChargeItemDefinition> lotPriceIndex =
+                        clinicalCatalogPriceResolver.indexLotNumberPriceRows(lines);
+                    for (InpatientDoctorStationAdviceInventoryRowDto invRow : inventoryRows) {
+                        ChargeItemDefinition rowPriceLine = clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
+                            lotPriceIndex, invRow.getLotNumber());
+                        if (rowPriceLine != null) {
+                            invRow.setPrice(rowPriceLine.getPriceValue());
+                            invRow.setChargeItemDefinitionId(rowPriceLine.getId());
+                        }
+                    }
+                    InpatientDoctorStationAdviceInventoryRowDto firstInv = inventoryRows.get(0);
+                    ChargeItemDefinition headerLine = clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
+                        lotPriceIndex, firstInv.getLotNumber());
+                    if (headerLine != null) {
+                        dto.setChargeItemDefinitionId(headerLine.getId());
+                        dto.setUnitPrice(headerLine.getPriceValue());
+                        catalogPriceLine = headerLine;
+                        headerPriceFromInventoryLots = true;
+                    }
                 }
             }
             if (!headerPriceFromInventoryLots) {
                 ChargeItemDefinition selected;
                 if (ProductTableNameHelper.isMedicationOrDevice(productRow.getProductTableName())) {
-                    String leadingLot = null;
-                    if (inventoryRows != null && !inventoryRows.isEmpty()) {
-                        leadingLot = inventoryRows.get(0).getLotNumber();
-                    }
-                    if (StringUtils.isNotEmpty(leadingLot)) {
-                        // 有 FIFO 批号：按批号匹配 LOT_NUMBER_PRICE；对不上则参考零售价 SALE
-                        Map<String, ChargeItemDefinition> lotPriceIndex =
-                            clinicalCatalogPriceResolver.indexLotNumberPriceRows(lines);
-                        selected = clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
-                            lotPriceIndex, leadingLot);
-                        if (selected == null) {
+                    // 策略1：无库存亦只认 SALE
+                    if (catalogSaleStrategy) {
+                        selected = clinicalCatalogPriceResolver.selectReferenceSalePriceLine(lines);
+                    } else {
+                        String leadingLot = null;
+                        if (inventoryRows != null && !inventoryRows.isEmpty()) {
+                            leadingLot = inventoryRows.get(0).getLotNumber();
+                        }
+                        if (StringUtils.isNotEmpty(leadingLot)) {
+                            // 有 FIFO 批号：按批号匹配 LOT_NUMBER_PRICE；对不上则参考零售价 SALE
+                            Map<String, ChargeItemDefinition> lotPriceIndex =
+                                clinicalCatalogPriceResolver.indexLotNumberPriceRows(lines);
+                            selected = clinicalCatalogPriceResolver.resolveLotNumberPriceLineForLot(
+                                lotPriceIndex, leadingLot);
+                            if (selected == null) {
+                                selected = clinicalCatalogPriceResolver.selectReferenceSalePriceLine(lines);
+                            }
+                        } else {
+                            // 无可用库存：展示参考零售价 SALE（开不出，不按批号 priority）
                             selected = clinicalCatalogPriceResolver.selectReferenceSalePriceLine(lines);
                         }
-                    } else {
-                        // 无可用库存：展示参考零售价 SALE（开不出，不按批号 priority）
-                        selected = clinicalCatalogPriceResolver.selectReferenceSalePriceLine(lines);
                     }
                 } else {
                     ClinicalCatalogUnitPriceQuery priceCmd = ClinicalCatalogUnitPriceQuery.builder()
@@ -425,11 +466,16 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
                         && !PriceType.SALE.getCode().equals(fallback.getPriceTypeCode())) {
                         fallback = null;
                     }
-                    // 药耗兜底：允许批号售价或参考零售价 SALE
-                    if (fallback != null && ProductTableNameHelper.isMedicationOrDevice(productRow.getProductTableName())
-                        && !PriceType.LOT_NUMBER_PRICE.getCode().equals(fallback.getPriceTypeCode())
-                        && !PriceType.SALE.getCode().equals(fallback.getPriceTypeCode())) {
-                        fallback = null;
+                    // 药耗兜底：策略1 仅 SALE；策略0 允许批号售价或参考零售价
+                    if (fallback != null && ProductTableNameHelper.isMedicationOrDevice(productRow.getProductTableName())) {
+                        if (catalogSaleStrategy) {
+                            if (!PriceType.SALE.getCode().equals(fallback.getPriceTypeCode())) {
+                                fallback = null;
+                            }
+                        } else if (!PriceType.LOT_NUMBER_PRICE.getCode().equals(fallback.getPriceTypeCode())
+                            && !PriceType.SALE.getCode().equals(fallback.getPriceTypeCode())) {
+                            fallback = null;
+                        }
                     }
                     if (fallback != null) {
                         dto.setChargeItemDefinitionId(fallback.getId());
@@ -445,7 +491,7 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
                 catalogPriceTypeCode = catalogPriceLine.getPriceTypeCode();
             }
             String bandPricingUnitCode = ProductDefinitionCatalogUnitBandsAssembler.resolveDoctorStationBandPricingUnitCode(
-                productRow, catalogPriceTypeCode);
+                productRow, catalogPriceTypeCode, catalogSaleStrategy);
             dto.setUnitBands(ProductDefinitionCatalogUnitBandsAssembler.buildDoctorStationBands(
                 productRow, bandPricingUnitCode, dto.getUnitPrice()));
             // Asm：库存列展示对齐库存明细（满包整数+拆零余量）；数值 availableQuantity 仍换算包装单位供对比
@@ -460,12 +506,51 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
             rows.add(dto);
         }
         enrichDefaultPerformOrgNames(rows);
+        this.enrichBasicFlags(rows);
         this.attachPackageChildren(rows);
         return rows;
     }
 
     /**
+     * 批量回填基药标识（药典 {@code basic_flag}；仅药品行）。
+     *
+     * @param rows 当前页目录行
+     */
+    private void enrichBasicFlags(List<InpatientDoctorStationAdviceCatalogRowDto> rows) {
+        // Pre：收集当前页药品定义主键，一次批量取重点药投影
+        LinkedHashSet<Long> medicationIds = new LinkedHashSet<>();
+        for (InpatientDoctorStationAdviceCatalogRowDto row : rows) {
+            if (row == null
+                || !TableNameConstants.MED_MEDICATION_DEFINITION.equals(row.getProductTableName())
+                || row.getProductDefinitionId() == null) {
+                continue;
+            }
+            medicationIds.add(row.getProductDefinitionId());
+        }
+        if (medicationIds.isEmpty()) {
+            return;
+        }
+        Map<Long, MedicationKeyDrugFlagQueryModel> flagsById =
+            medicationDefinitionQueryService.mapKeyDrugFlagsByIds(medicationIds);
+        // Loop：按定义主键回填；无投影时保持 null（界面按非基药展示）
+        for (InpatientDoctorStationAdviceCatalogRowDto row : rows) {
+            if (row == null
+                || !TableNameConstants.MED_MEDICATION_DEFINITION.equals(row.getProductTableName())
+                || row.getProductDefinitionId() == null) {
+                continue;
+            }
+            MedicationKeyDrugFlagQueryModel flags = flagsById.get(row.getProductDefinitionId());
+            if (flags == null) {
+                continue;
+            }
+            row.setBasicFlag(Boolean.TRUE.equals(flags.getBasicFlag()));
+        }
+    }
+
+    /**
      * 批量回填默认执行科室展示名（{@code defaultPerformOrgId} 为机构主键，非库位）。
+     *
+     * <p>活动目录 {@code org_id} 常挂医院根；医院根不得作默认执行科室，清空后由开立侧回落就诊科室。</p>
      *
      * @param rows 当前页目录行
      */
@@ -479,12 +564,21 @@ public class InpatientDoctorStationAdviceCatalogAssembler {
         if (orgIds.isEmpty()) {
             return;
         }
-        Map<Long, String> orgNameById = organizationQueryService.mapNamesByIds(orgIds);
+        // Pre：一次拉实体，按科室口径过滤医院根
+        Map<Long, Organization> organizationById = organizationQueryService.mapByIds(orgIds);
         for (InpatientDoctorStationAdviceCatalogRowDto row : rows) {
-            if (row.getDefaultPerformOrgId() == null) {
+            Long defaultPerformOrgId = row.getDefaultPerformOrgId();
+            if (defaultPerformOrgId == null) {
                 continue;
             }
-            String name = orgNameById.get(row.getDefaultPerformOrgId());
+            Organization organization = organizationById.get(defaultPerformOrgId);
+            if (!organizationQueryService.isUsableAsPerformDepartment(organization)) {
+                // 医院根 / 非科室：禁止下发默认执行科室，避免嘱托/护理落成院名
+                row.setDefaultPerformOrgId(null);
+                row.setDefaultPerformOrgName(null);
+                continue;
+            }
+            String name = organization.getName();
             if (StringUtils.isNotEmpty(name)) {
                 row.setDefaultPerformOrgName(name);
             }

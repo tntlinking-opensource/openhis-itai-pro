@@ -24,13 +24,15 @@ export const FEE_DETAIL_SUMMARY_DISPLAY = [
   label: string;
 }>;
 
-/** 汇总 Tab 页脚字段展示配置（本轮不展示实收/行数）。 */
+/** 汇总 Tab 页脚字段展示配置（优惠=支付头去重，不摊到维度行）。 */
 export const SUMMARY_FOOTER_DISPLAY = [
   { key: 'quantityTotal', label: '数量合计', kind: 'qty' },
   { key: 'purchaseAmountTotal', label: '进价合计', kind: 'money' },
   { key: 'saleAmountTotal', label: '售价合计', kind: 'money' },
+  { key: 'discountAmountTotal', label: '优惠合计', kind: 'money', discountOnly: true },
 ] as const satisfies ReadonlyArray<{
   key: keyof FeeDetailReportSummaryFooterDto;
   label: string;
   kind: 'count' | 'money' | 'qty';
+  discountOnly?: boolean;
 }>;

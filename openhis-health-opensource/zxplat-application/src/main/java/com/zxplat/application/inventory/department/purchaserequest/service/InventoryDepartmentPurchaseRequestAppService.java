@@ -4,6 +4,9 @@
  */
 package com.zxplat.application.inventory.department.purchaserequest.service;
 
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+
 import com.zxplat.application.shared.practitioner.PractitionerRoleScopeLoader;
 import com.zxplat.application.inventory.department.purchaserequest.dto.DeptPurchaseRequestDetailLineDto;
 import com.zxplat.application.inventory.department.purchaserequest.dto.DeptPurchaseRequestListRowDto;
@@ -38,6 +41,7 @@ import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAs
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionPageQuery;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -128,6 +132,9 @@ public class InventoryDepartmentPurchaseRequestAppService {
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     /** 科室采购申请装配器。 */
     private final InventoryDepartmentPurchaseRequestMapper purchaseRequestMapper;
+    private final LocationStoreSupport locationStoreSupport;
+    /** 供应明细行货位名称 enrich（详情只读列）。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 科室采购申请页初始化（IF-DEP-CPR-01）。
@@ -230,6 +237,12 @@ public class InventoryDepartmentPurchaseRequestAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：按 bus_no 去重分页查询供应请求行
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -320,6 +333,11 @@ public class InventoryDepartmentPurchaseRequestAppService {
         // Asm：与 IF-DEP-CPR-03 同构，从产品读模型回填品名/规格/厂家与多单位目录提示
         this.enrichDeptPurchaseRequestDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichDeptPurchaseRequestDetailLines(res.getLines());
+        // Asm：货位 id→名称，供前端只读列在下拉未就绪时仍回显已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichPurposeSideNames(
+            res.getLines(),
+            DeptPurchaseRequestDetailLineDto::getPurposeLocationStoreId,
+            DeptPurchaseRequestDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -352,6 +370,8 @@ public class InventoryDepartmentPurchaseRequestAppService {
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEP_CPR_101, "机构上下文缺失");
         Set<Long> allowedDepartmentPharmacies = this.resolveGatedDepartmentPharmacyLocationIdsForGate();
         this.assertDepartmentPharmacyLocationAllowed(request.getPurposeLocationId(), allowedDepartmentPharmacies);
+        this.locationStoreSupport.assertStoreForWrite(
+            request.getPurposeLocationId(), request.getPurposeLocationStoreId(), "科室药房");
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.DEP_CPR_101, "用户未登录");
         Long applicantId = currentPractitionerResolver.requirePractitionerId(
             ErrorCodeConstants.DEP_CPR_101, "当前用户未绑定医务人员档案，无法制单");
@@ -403,6 +423,8 @@ public class InventoryDepartmentPurchaseRequestAppService {
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEP_CPR_101, "机构上下文缺失");
         Set<Long> allowedDepartmentPharmacies = this.resolveGatedDepartmentPharmacyLocationIdsForGate();
         this.assertDepartmentPharmacyLocationAllowed(request.getPurposeLocationId(), allowedDepartmentPharmacies);
+        this.locationStoreSupport.assertStoreForWrite(
+            request.getPurposeLocationId(), request.getPurposeLocationStoreId(), "科室药房");
         SupplyByBusNoQuery q = new SupplyByBusNoQuery();
         q.setBusNo(request.getBusNo().trim());
         List<SupplyRequestModel> existing = supplyRequestQueryService.getSupplyByBusNo(q);

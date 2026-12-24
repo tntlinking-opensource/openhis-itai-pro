@@ -24,8 +24,12 @@ export interface TraceFlowDisplayRow {
   createdAt?: string;
   /** 从哪出。 */
   fromLocation: string;
+  /** 从货位。 */
+  fromLocationStore: string;
   /** 到哪入。 */
   toLocation: string;
+  /** 到货位。 */
+  toLocationStore: string;
   /** 单据文案（类型 + 单号）。 */
   documentText: string;
   /** 类别文案。 */
@@ -131,7 +135,9 @@ function toHospitalIoDisplayRow(row: TraceNumberRecordRowDto, index: number): Tr
     key: `hospital-${rowKey(row, index)}`,
     createdAt: row.createdAt,
     fromLocation,
+    fromLocationStore: dash(row.locationStoreName),
     toLocation,
+    toLocationStore: dash(row.locationStoreName),
     documentText: formatDocumentText(row),
     categoryText: formatCategoryText(row),
     quantity: row.quantity,
@@ -163,7 +169,9 @@ function toInternalPairDisplayRow(
     key: `pair-${rowKey(outRow, index)}-${rowKey(inRow, index)}`,
     createdAt: outRow.createdAt || inRow.createdAt,
     fromLocation: dash(outRow.locationName),
+    fromLocationStore: dash(outRow.locationStoreName),
     toLocation: dash(inRow.locationName),
+    toLocationStore: dash(inRow.locationStoreName),
     documentText: formatDocumentText(documentSource),
     categoryText: '院内流转',
     quantity: outRow.quantity ?? inRow.quantity,
@@ -178,20 +186,28 @@ function toInternalSingleDisplayRow(
   index: number,
 ): TraceFlowDisplayRow {
   const location = dash(row.locationName);
+  const store = dash(row.locationStoreName);
   let fromLocation = '—';
   let toLocation = '—';
+  let fromLocationStore = '—';
+  let toLocationStore = '—';
   if (isOut(row)) {
     fromLocation = location;
+    fromLocationStore = store;
   } else if (isIn(row)) {
     toLocation = location;
+    toLocationStore = store;
   } else {
     fromLocation = location;
+    fromLocationStore = store;
   }
   return {
     key: `internal-single-${rowKey(row, index)}`,
     createdAt: row.createdAt,
     fromLocation,
+    fromLocationStore,
     toLocation,
+    toLocationStore,
     documentText: formatDocumentText(row),
     categoryText: '院内流转',
     quantity: row.quantity,

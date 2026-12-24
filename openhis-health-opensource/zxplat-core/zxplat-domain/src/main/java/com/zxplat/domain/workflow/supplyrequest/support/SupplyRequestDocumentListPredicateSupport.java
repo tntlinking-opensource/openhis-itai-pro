@@ -86,6 +86,21 @@ public final class SupplyRequestDocumentListPredicateSupport {
                 predicates.add(cb.equal(root.get(FieldNameConstants.PURPOSE_LOCATION_ID), query.getPurposeLocationId()));
             }
         }
+        if (query.getLocationStoreId() != null) {
+            // 侧栏单货位：源或目的任一侧命中即可
+            predicates.add(cb.or(
+                cb.equal(root.get(FieldNameConstants.SOURCE_LOCATION_STORE_ID), query.getLocationStoreId()),
+                cb.equal(root.get(FieldNameConstants.PURPOSE_LOCATION_STORE_ID), query.getLocationStoreId())));
+        } else {
+            if (query.getSourceLocationStoreId() != null) {
+                predicates.add(cb.equal(
+                    root.get(FieldNameConstants.SOURCE_LOCATION_STORE_ID), query.getSourceLocationStoreId()));
+            }
+            if (query.getPurposeLocationStoreId() != null) {
+                predicates.add(cb.equal(
+                    root.get(FieldNameConstants.PURPOSE_LOCATION_STORE_ID), query.getPurposeLocationStoreId()));
+            }
+        }
         if (query.getSupplierId() != null) {
             predicates.add(cb.equal(root.get(FieldNameConstants.SUPPLIER_ID), query.getSupplierId()));
         }

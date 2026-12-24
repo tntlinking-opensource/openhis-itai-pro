@@ -2,9 +2,9 @@
 
 > **文档职责**：基于 AS-IP-PHA-003 业务契约，给出可直接指导代码实现的详细设计，包括包路径、接口契约、编排序列、事务边界与测试矩阵。
 >
-> **来源权威**：AS-IP-PHA-003 v1.5（业务意图）、DM-MED-002 / DM-MED-003 / DM-ADM-002 / DM-CLN-004 / DM-CUS-010、对应 DM §6.2。**本页仅药品退药；无拒绝退药；与汇总发药无页面耦合。**
+> **来源权威**：AS-IP-PHA-003 v1.11（业务意图）、DM-MED-002 / DM-MED-003 / DM-ADM-002 / DM-CLN-004 / DM-CUS-010、对应 DM §6.2。**本页仅药品退药；待退可驳回；与汇总发药无页面耦合。**
 >
-> **编码**：AS-IP-PHA-003-SDD · **版本**：v1.6 · **日期**：2026-08-19 · **实现阶段口径**：**目标态全量契约**（应用层 `InpatientPharmacyReturnMedicineAppService` 及配套类待生成；领域 QueryService / 写侧 **已落地**）
+> **编码**：AS-IP-PHA-003-SDD · **版本**：v1.9 · **日期**：2026-12-01 · **实现阶段口径**：**已落地**（队列/明细双时段 UI + 明细按药品 id/批号/单价汇总 + 驳回待退）
 
 ---
 
@@ -15,10 +15,10 @@
 | 维度 | 内容 |
 | --- | --- |
 | **模块** | 住院药房退药管理（InpatientPharmacyReturnMedicine） |
-| **边界** | 加载初始化；分页查询**在院**退药患者；查询**单条**退药发放明细；**确认退药**（仅 REFUND 待退行改态 + 库存回补 + 追溯入库）。上游待退单由 **AS-IP-NUR-012** 生成；**原 COMPLETED 正向行不改态** |
+| **边界** | 加载初始化；分页查询**在院**退药患者；查询**单条**退药发放明细；**确认退药**（仅 REFUND 待退行改态 + 库存回补 + 追溯入库）；**驳回待退**（`DECLINED` + 软删本次 CANCEL + 还原计划点占用 + 软删待结算冲销负向）。上游待退单由 **AS-IP-NUR-012** 生成；**原 COMPLETED 正向行不改态** |
 | **编排权威** | AS-IP-PHA-003 §4 |
 | **方法权威** | DM-MED-002 §6.1 / §6.2.13；DM-MED-003 §6.2；DM-CLN-004 §6.2；`EncounterContextReader` |
-| **严格对齐** | IF 编号 **IF-IPR-01～04**；状态 **PENDING_REFUND → REFUNDED**；**无** `DECLINED`；**不写** ChargeItem；**不**调用 `completeMedicationRequestAfterRefund` |
+| **严格对齐** | IF 编号 **IF-IPR-01～05**；确认 **PENDING_REFUND → REFUNDED** 且不写 ChargeItem；驳回 **PENDING_REFUND → DECLINED** 并软删本次 CANCEL 与待结算冲销负向；**不**调用 `completeMedicationRequestAfterRefund` |
 | **实现阶段口径** | 目标态全量契约；领域层 `pageEncounterIdsForInpatientPharmacyReturn`、`listInpatientReturnMedicationDispensesForDetail`、`mapAggregatedInpatientRefundStatusCodeByEncounterIds`、`createPendingRefundDispense`（批号/追溯拷贝）**已存在** |
 
 ### 1.2 术语口径
@@ -62,6 +62,7 @@ com/openhis/health/application/inpatient/pharmacy/returnmedicine/
     InpatientPharmacyReturnMedicineMapperImpl.java
   support/
     InpatientReturnMedicineDetailLoader.java
+    InpatientReturnMedicineDetailAggregateSupport.java
 ```
 
 > **`ReturnMedicineDetailReadRow`** 可复用 `zxplat-domain` 已有读行模型；住院明细 Loader 独立于门诊 `ReturnMedicineDetailLoader`（锚点：原药嘱 + Procedure 链，非负向药嘱）。
@@ -83,6 +84,7 @@ com/openhis/health/application/inpatient/pharmacy/returnmedicine/
 | `TraceNumberDomainService` | TraceNumberDomainService | IF-IPR-04 追溯入库 |
 | `ProductDefinitionBatchLoader` | productDefinitionBatchLoader | IF-IPR-04 单位换算 |
 | `InpatientReturnMedicineDetailLoader` | inpatientReturnMedicineDetailLoader | IF-IPR-03 明细跨聚合装配 |
+| `InpatientReturnMedicineDetailAggregateSupport` | inpatientReturnMedicineDetailAggregateSupport | IF-IPR-03 单价回落 + 按 id/批号/单价汇总 |
 | `InpatientReturnMedicinePatientQueueAssembler` | inpatientReturnMedicinePatientQueueAssembler | IF-IPR-02 队列行 |
 | `EncounterContractDisplayAssembler` | encounterContractDisplayAssembler | IF-IPR-02：本页就诊批量回填 `contractDisplay`（与门诊发药/医生站卡片同口径） |
 | `InpatientPharmacyReturnMedicineMapper` | returnMedicineMapper | Request→Query / 读行→DTO |
@@ -144,6 +146,7 @@ com/openhis/health/application/inpatient/pharmacy/returnmedicine/
 | IF-IPR-02 | `pageInpatientReturnPatientQueue` | 分页查询退药患者列表 | `POST /api/app/inpatientPharmacyReturnMedicine/pageInpatientReturnPatientQueue` |
 | IF-IPR-03 | `getInpatientReturnMedicineDetail` | 查询退药明细 | `POST /api/app/inpatientPharmacyReturnMedicine/getInpatientReturnMedicineDetail` |
 | IF-IPR-04 | `confirmInpatientMedicineReturn` | 确认退药 | `POST /api/app/inpatientPharmacyReturnMedicine/confirmInpatientMedicineReturn` |
+| IF-IPR-05 | `rejectInpatientMedicineReturn` | 驳回待退 | `POST /api/app/inpatientPharmacyReturnMedicine/rejectInpatientMedicineReturn` |
 
 #### 3.1.1 编排约定（应用层如何实现 AS §4）
 
@@ -214,6 +217,8 @@ List<OptionDto> mapToRefundStatusOptions();
 | `wardId` | Long | 否 | 病区过滤（仅传入时生效，同 **BR-IPP-001**） |
 | `keyword` | String | 否 | 姓名 / 住院号 / 床号模糊 |
 | `queueTab` | String | 否 | `PENDING`（默认）：有待退；`COMPLETED`：仅已退且无待退 |
+| `startDate` | LocalDateTime | 否 | 申请退药时间下限（含）；按发放行 **`created_at`**（退药单生成）；**UI 左侧队列默认近 15 天**，避免全量在院患者 |
+| `endDate` | LocalDateTime | 否 | 申请退药时间上限（含）；按 **`created_at`** |
 | `pageNo` | Integer | 是 | 页码，**1-based**（**B.10.11**） |
 | `pageSize` | Integer | 是 | 每页条数，默认 10，最大 100 |
 
@@ -267,7 +272,7 @@ InpatientReturnPatientRowDto toReturnPatientRow(InpatientEncounterContextQueryMo
 | 1 | Gate | 参数校验 + `CurrentOperatorResolver#requireOperatorId` | `pageNo`/`pageSize` | 非法分页 → EX-IPR-102 |
 | 2 | Pre | `CurrentManagedLocationIdsResolver#listManagedLocationIdsOrEmpty` | — | 非空 → `InpatientPharmacyReturnEncounterPageQuery#locationIds` |
 | 3 | Pre | `Mapper#toPageQuery` | Request | 写入 `wardId`/`keyword`/分页 |
-| 4 | Pre | `PharmacyEncounterQueueLoader#pageEncounterIdsForInpatientPharmacyReturn` | ③ Query | 在院就诊 id 分页 |
+| 4 | Pre | `PharmacyEncounterQueueLoader#pageEncounterIdsForInpatientPharmacyReturn` | ③ Query（含 `created_at` 时段） | 在院就诊 id 分页；按最近 `created_at` 倒序 |
 | 5 | Pre | `EncounterContextReader#listInpatientContextsByEncounterIdsOrdered` | ④ content | 住院上下文 |
 | 6 | Pre | `MedicationDispenseQueryService#mapAggregatedInpatientRefundStatusCodeByEncounterIds` | ④ encounterIds | 聚合退药态 |
 | 7 | Pre | `InpatientReturnMedicinePatientQueueAssembler#buildRows` | ⑤⑥ + `queueTab` | **若** `queueTab=COMPLETED`：过滤掉仍有 `PENDING_REFUND` 的就诊；**若** `PENDING`：过滤掉无待退的就诊；**否则**不过滤 |
@@ -285,31 +290,40 @@ InpatientReturnPatientRowDto toReturnPatientRow(InpatientEncounterContextQueryMo
 | --- | --- | --- | --- |
 | `encounterId` | Long | 是 | 就诊标识 |
 | `refundStatus` | String | 否 | `PENDING_REFUND` / `REFUNDED`；空=默认子集 |
+| `startDate` | LocalDateTime | 否 | 申请退药时间下限（含，`created_at`）；与 IF-IPR-02 同口径；**UI 右侧默认可空**（在院期间全部，前端按申请日再筛亦可） |
+| `endDate` | LocalDateTime | 否 | 申请退药时间上限（含，`created_at`）；空=不按日收窄 |
 
 #### Response
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `items` | `List<InpatientReturnMedicineDetailRowDto>` | 退药明细（**逐发放行**） |
+| `items` | `List<InpatientReturnMedicineDetailRowDto>` | 退药明细（**按药品 id+批号+单价汇总后**） |
 
 **InpatientReturnMedicineDetailRowDto 字段表**：
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `dispenseId` | Long | 是 | 待退/已退发放行 id（操作主键） |
-| `requestId` | Long | 是 | 原药嘱 id（`med_req_id`） |
-| `itemId` | Long | 是 | 药品定义 id |
+| `dispenseId` | Long | 是 | 代表发放行 id（汇总时为首条） |
+| `dispenseIds` | `List<Long>` | 是 | 组内全部发放行 id；**确认退药须全部展开** |
+| `requestId` | Long | 是 | 原药嘱 id（`med_req_id`）；汇总取首条 |
+| `itemId` | Long | 是 | 药品定义 id（汇总键） |
+| `itemBusNo` | String | 否 | 药品业务编号（`MedicationDefinition.bus_no`） |
 | `itemName` | String | 是 | 药品名称 |
-| `lotNumber` | String | 否 | 批号（待退行；创建待退时已从原单复制） |
-| `quantity` | BigDecimal | 是 | 应退数量（绝对值） |
+| `lotNumber` | String | 否 | 批号（汇总键；创建待退时已从原单复制） |
+| `unitPrice` | BigDecimal | 否 | 账单单价（汇总键；原正向 ChargeItem 回落） |
+| `totalPrice` | BigDecimal | 否 | 应退总价（单价×数量；汇总时求和） |
+| `quantity` | BigDecimal | 是 | 应退数量（绝对值；汇总时求和） |
 | `unitCode` | String | 是 | 单位 code |
 | `unitCodeText` | String | 是 | 单位展示 |
 | `doctorName` | String | 是 | 开立医生 |
+| `applicantName` | String | 否 | 申请退药人（待退行 `created_by` 绑定医务人员） |
+| `applyTime` | LocalDateTime | 否 | 申请退药时间（`created_at`；前端按自然日分块；汇总键含日；右侧日筛选与打印同源） |
 | `refundEnum` | String | 是 | 发放状态 code |
 | `refundEnumText` | String | 是 | 状态展示 |
 | `serviceTable` | String | 是 | 固定 `med_medication_request` |
-| `traceNo` | String | 否 | 追溯码（逗号分隔） |
-| `selectable` | Boolean | 是 | 仅 `PENDING_REFUND` 为 true |
+| `traceNo` | String | 否 | 追溯码（逗号分隔；汇总去重拼接） |
+| `busNo` | String | 否 | 退药发放业务单号（码上放心上传键） |
+| `selectable` | Boolean | 是 | 组内全部为 `PENDING_REFUND` 时为 true |
 
 #### 关键校验
 
@@ -335,13 +349,19 @@ List<InpatientReturnMedicineDetailRowDto> toDetailRows(List<ReturnMedicineDetail
 | 1 | Gate | `CurrentOperatorResolver#requireOperatorId` | — | 未登录 → EX-IPR-103 |
 | 2 | Pre | 参数校验 | `encounterId` | 空 → EX-IPR-103 |
 | 3 | Pre | `EncounterContextReader#mustGetInpatientContextByEncounterId` | `encounterId` | 就诊门控 |
-| 4 | Pre | `InpatientReturnMedicineDetailLoader#listReturnMedicineDetails` | `ReturnMedicineDetailQuery` | 内部：`listInpatientReturnMedicationDispensesForDetail` + 原药嘱/医师/单位批量装配 |
-| 5 | Asm | `Mapper#toDetailRows` | ④ | 返回 `items` |
+| 4 | Pre | `InpatientReturnMedicineDetailLoader#listReturnMedicineDetails` | `ReturnMedicineDetailQuery`（含 `created_at` 时段） | 内部：`listInpatientReturnMedicationDispensesForDetail` + 原药嘱/医师/单位批量装配 |
+| 5 | Asm | `Mapper#toDetailRows` | ④ | 逐发放行 DTO |
+| 6 | Asm | `InpatientReturnMedicineDetailAggregateSupport#enrichUnitPriceAndAggregate` | ⑤ + encounterId | 原正向 ChargeItem 回落单价；按 id+批号+单价汇总；写回 `items` |
 
 **InpatientReturnMedicineDetailLoader 内部要点（应用层，非 IF）**：
 
-- 读 `MedicationDispense` 待退/已退行（批号/追溯码取自行自身，`createPendingRefundDispense` 已复制）；
+- 读 `MedicationDispense` 待退/已退行（批号/追溯码取自行自身，`createPendingRefundDispense` 已复制；可选 `created_at` 时段）；
 - **`med_req_id`**：`MedicationRequestQueryService#mapEntitiesByIds` 取原药嘱与开立医生。
+
+**InpatientReturnMedicineDetailAggregateSupport 要点**：
+
+- 经同 `med_req_id`+批号的正向发放锚点读 ChargeItem 单价（含待结算/已退费态）；
+- 汇总键：`itemId|lotNumber|unitPrice(stripTrailingZeros)`；确认须展开 `dispenseIds`。
 
 ---
 
@@ -372,7 +392,7 @@ List<InpatientReturnMedicineDetailRowDto> toDetailRows(List<ReturnMedicineDetail
 - `items` 非空（**BR-IPR-003**）
 - 每项须 **PENDING_REFUND**（**BR-IPR-004** 幂等拒绝已 REFUNDED）
 - 全量数量（**BR-IPR-005**）
-- **禁止**拒绝退药分支（**BR-IPR-010**）
+- 驳回走 **IF-IPR-05**（**BR-IPR-010**），不在本确认接口内拒绝退药
 
 #### 失败码口径
 
@@ -403,6 +423,25 @@ List<InpatientReturnMedicineDetailRowDto> toDetailRows(List<ReturnMedicineDetail
 
 **事务说明**：AppService **无** `@Transactional`；Cmd 7～9 建议同一 Spring 事务（`@Transactional` 置于 AppService 方法或协作 Facade，以实现为准）；任一步失败整批回滚。
 
+### 3.6 IF-IPR-05 `rejectInpatientMedicineReturn`（驳回待退）
+
+**HTTP**：`POST /api/app/inpatientPharmacyReturnMedicine/rejectInpatientMedicineReturn`
+
+**Request**：`items`（待退发放行，至少一项）、`rejectReasonText`（必填）。
+
+**Response**：`success`、`message`。
+
+**写顺序（同一 AppService 事务）**
+
+| 序号 | 调用 | 说明 |
+| --- | --- | --- |
+| 1 | `ProcedureDomainService#revokeCancelOffsetAfterReturnReject` | 软删本次 CANCEL；原终态执行 `occurrence_slot_active=true` |
+| 2 | `ChargeItemDomainService#voidPendingOffsetChargesAfterReturnReject` | 软删该执行上待结算冲销负向；已结算/退款中/已退款整批拒绝 |
+| 3 | 同计划点绑定取消 | 绑定诊疗、绑定耗材的 CANCEL 与负向账按 1、2 撤回；**不**重扣耗材库存 |
+| 4 | `MedicationDispenseDomainService#declinePendingRefundMedicationDispense` | 退药单 `PENDING_REFUND` → `DECLINED`，原因写入 `not_performed_reason_enum` |
+
+待退、已退护士站回显仍要求活 CANCEL。已驳回允许 CANCEL 已软删。药房已退队列与明细同时列出已驳回退药，明细字段 `rejectReasonText` 回显原因。
+
 ---
 
 ## 4. QueryService 与领域事件
@@ -424,7 +463,7 @@ List<InpatientReturnMedicineDetailRowDto> toDetailRows(List<ReturnMedicineDetail
 | `MedicationDispenseRefundedEvent` | IF-IPR-04 | 队列/明细状态 → REFUNDED；出院门禁 **BR-IP-ATD-011** 待退消除 |
 | `TraceNumberInboundedEvent`（若定义） | IF-IPR-04 | 追溯 QueryService |
 
-> **费用**：取消执行已发布 `ChargeItemExecutionCancelledEvent`；本模块 **不**重复冲费。
+> **费用**：确认退药不写账单。驳回只软删本次取消执行留下的待结算冲销负向，不新建账单。
 
 ---
 
@@ -533,6 +572,10 @@ List<InpatientReturnMedicineDetailRowDto> toDetailRows(List<ReturnMedicineDetail
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.9 | 2026-12-01 | **代码先行回写**：IF-IPR-05 `rejectInpatientMedicineReturn`；对齐 **AS v1.11 BR-IPR-010** |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v1.8 | 2026-10-20 | **UI 双时段**：IF-IPR-02 队列默认近 15 天；IF-IPR-03 明细右侧申请日可空（在院期间）与打印同源；对齐 **AS v1.10**（代码先行回写） |
+| v1.7 | 2026-10-20 | **IF-IPR-02/03**：申请退药时段 `created_at`；明细按药品 id+批号+单价汇总（`dispenseIds`）；代码先行回写对齐 **AS v1.8** |
 | v1.6 | 2026-08-19 | **IF-IPR-04**：回补量 **操作单位→拆零（五类）**；对齐 **AS v1.5 BR-IPR-006** |
 | v1.5 | 2026-07-31 | **IF-IPR-02**：队列回填 `contractDisplay`（`EncounterContractDisplayAssembler`，与门诊发药/医生站卡片同口径） |
 | v1.4 | 2026-07-02 | **IF-IPR-04**：追溯入库 **`location_type_enum`** 经 **`LocationQueryService#requireSupplyRequestTypeForLocationId`** |

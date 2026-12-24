@@ -1,4 +1,4 @@
-<!-- 退货入库单：只读壳单台账（退库 agree 自动生成）。 -->
+<!-- 閫€璐у叆搴撳崟锛氬彧璇诲３鍗曞彴璐︼紙閫€搴?agree 鑷姩鐢熸垚锛夈€?-->
 <script lang="ts" setup>
 import type { LocationOptionDto } from '#/api/inventory/warehouse/return-stock-in';
 
@@ -24,7 +24,7 @@ defineOptions({ name: 'InventoryWarehouseReturnStockInPage' });
 
 const route = useRoute();
 
-/** 侧栏默认日期：当月 1 号至当天 */
+/** 渚ф爮榛樿鏃ユ湡锛氬綋鏈?1 鍙疯嚦褰撳ぉ */
 function createDefaultMonthRange(): [string, string] {
   const d = new Date();
   const y = d.getFullYear();
@@ -42,7 +42,7 @@ const listKeywordModel = computed({
   },
 });
 
-const tableForm = ref<{ purposeLocationId?: number | string }>({
+const tableForm = ref<{ purposeLocationId?: number | string; locationStoreId?: number | string; }>({
   purposeLocationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
 
@@ -55,7 +55,7 @@ const selectedOrder = ref<null | Record<string, unknown>>(null);
 const mainPaneResetKey = ref(0);
 const LIST_PAGE_SIZE = 200;
 
-/** 从队列行解析业务单号 */
+/** 浠庨槦鍒楄瑙ｆ瀽涓氬姟鍗曞彿 */
 function resolveBusNo(row?: null | Record<string, unknown>): string | undefined {
   if (!row) return undefined;
   for (const k of ['busNo', 'supplyBusNo', 'orderBusNo']) {
@@ -68,7 +68,7 @@ function resolveBusNo(row?: null | Record<string, unknown>): string | undefined 
 }
 
 const selectedBusNo = computed(() => resolveBusNo(selectedOrder.value) ?? '');
-/** 壳单禁止草稿新建 */
+/** 澹冲崟绂佹鑽夌鏂板缓 */
 const isDraftOrder = computed(() => false);
 
 function toQueueRow(r: Record<string, unknown>): Record<string, unknown> {
@@ -78,7 +78,7 @@ function toQueueRow(r: Record<string, unknown>): Record<string, unknown> {
   });
 }
 
-/** 加载药库/药房/科室选项；侧栏默认「全部库房」 */
+/** 鍔犺浇鑽簱/鑽埧/绉戝閫夐」锛涗晶鏍忛粯璁ゃ€屽叏閮ㄥ簱鎴裤€?*/
 async function init() {
   try {
     const res = await loadReturnStockInFormInitApi();
@@ -105,7 +105,7 @@ async function init() {
   }
 }
 
-/** 刷新历史退货入库单队列（库位 0 = 全部可见药库） */
+/** 鍒锋柊鍘嗗彶閫€璐у叆搴撳崟闃熷垪锛堝簱浣?0 = 鍏ㄩ儴鍙鑽簱锛?*/
 async function getList() {
   const dr = listDateRange.value;
   try {
@@ -114,6 +114,7 @@ async function getList() {
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
       applyTimeEnd: dr?.[1],
+      locationStoreId: tableForm.value.locationStoreId,
       pageNo: 1,
       pageSize: LIST_PAGE_SIZE,
     });
@@ -123,7 +124,7 @@ async function getList() {
   }
 }
 
-/** 选中队列卡片 */
+/** 閫変腑闃熷垪鍗＄墖 */
 function handleOrderClick(order: Record<string, unknown>) {
   selectedOrder.value = order;
 }
@@ -163,6 +164,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:purpose-location-id="tableForm.purposeLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"
         :selected-order="selectedOrder"

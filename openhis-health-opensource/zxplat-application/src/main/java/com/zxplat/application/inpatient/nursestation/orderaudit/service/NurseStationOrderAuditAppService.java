@@ -7,6 +7,9 @@ package com.zxplat.application.inpatient.nursestation.orderaudit.service;
 import static com.zxplat.framework.core.application.util.StringUtils.trimToEmpty;
 
 import com.zxplat.application.shared.nursestation.InpatientNurseStationAnesthesiaApplyScopeSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
+import com.zxplat.application.shared.surgeryanesthworkstation.SurgeryAnesthWorkstationOrgScopeSupport;
+import com.zxplat.application.inpatient.surgeryworkstation.constants.InpatientSurgeryWorkstationConstants;
 import com.zxplat.application.shared.validator.CurrentManagedWardLocationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.application.shared.advice.InpatientAdviceRevokeGate;
@@ -44,6 +47,7 @@ import com.zxplat.application.shared.advice.InpatientOrderListMergeAssembler;
 import com.zxplat.application.shared.advice.InpatientOrderLookupLoader;
 import com.zxplat.domain.share.constants.CustomConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
+import com.zxplat.domain.share.constants.InpatientAdviceRevokeConstants;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.ReadModelOrderTypeConstants;
 import com.zxplat.domain.share.enums.EncounterClass;
@@ -121,6 +125,12 @@ public class NurseStationOrderAuditAppService {
     /** 麻醉申请范围：默认排除；勾选后仅麻醉申请内容。 */
     private final InpatientNurseStationAnesthesiaApplyScopeSupport anesthesiaApplyScopeSupport;
 
+    /** 手术申请范围：默认排除全部手术本体；手术站 true 仅手术本体（不含术前嘱托）。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
+
+    /** 手术工作站手麻科室管辖（巡回校对可见性）。 */
+    private final SurgeryAnesthWorkstationOrgScopeSupport surgeryAnesthWorkstationOrgScopeSupport;
+
     /** 出院校对：净生效费用客户可见时间不得晚于计划出院（BR-IP-AUD-017）。 */
     private final DischargeAuditChargeTimeGate dischargeAuditChargeTimeGate;
 
@@ -189,9 +199,15 @@ public class NurseStationOrderAuditAppService {
             // Pre：麻醉申请范围——仅 AA 前缀；默认排除，勾选后仅保留
             filtered = anesthesiaApplyScopeSupport.filterSkeletonByAnesthesiaApplyScope(
                 filtered, medDetailById, request.getAnesthesiaApplyOnly());
+            // Pre：手术申请范围——默认排除全部手术本体；true=手术站仅手术本体（不含术前嘱托）
+            Map<Long, ServiceRequestListModel> svcDetailById =
+                this.indexSvcDetailById(svcByEncounter);
+            filtered = surgeryApplyScopeSupport.filterSkeletonBySurgeryApplyScope(
+                filtered, svcDetailById, request.getSurgeryApplyOnly());
+            Map<Long, Long> encounterOrgIds = this.indexEncounterOrgIds(visibleRows);
             List<NurseStationOrderAuditPatientGroupDto> groups =
                 nurseStationOrderAuditListAssembler.assemblePatientGroups(
-                    filtered, medByEncounter, svcByEncounter, medicineCategoryTab);
+                    filtered, medByEncounter, svcByEncounter, medicineCategoryTab, encounterOrgIds);
             return nurseStationOrderAuditMapper.toListNurseStationOrderAuditResponse(groups);
         } catch (BusinessException ex) {
             throw ex;
@@ -230,7 +246,10 @@ public class NurseStationOrderAuditAppService {
         LocalDateTime checkTime = LocalDateTime.now();
         List<NurseStationOrderAuditWriteItemDto> items = request.getItems();
         // Pre：写项所属就诊须在护士站可见范围
-        Set<Long> visibleEncounterIds = this.resolveVisibleEncounterIdsForWrite(items, true);
+        boolean surgeryWorkstation =
+            Boolean.TRUE.equals(request.getSurgeryWorkstationVerify());
+        Set<Long> visibleEncounterIds =
+            this.resolveVisibleEncounterIdsForWrite(items, true, surgeryWorkstation);
         Map<Long, List<MedicationRequestListQueryModel>> medByEncounter = this.loadMedByEncounterForWrite(visibleEncounterIds);
         // Pre·药嘱写扩行：中药整方 / 西药成组一并扩成逐条校对（开嘱/停嘱校对均适用；Gate 条数按扩行前勾选计）
         List<NurseStationOrderAuditWriteItemDto> expandedItems =
@@ -239,7 +258,7 @@ public class NurseStationOrderAuditAppService {
             this.indexServiceRequestListById(visibleEncounterIds);
         // Gate：扩行后逐条校验可见性与开嘱/停嘱校对资格
         for (NurseStationOrderAuditWriteItemDto item : expandedItems) {
-            this.assertWriteItemVerifiableAndVisible(item, visibleEncounterIds);
+            this.assertWriteItemVerifiableAndVisible(item, visibleEncounterIds, surgeryWorkstation);
         }
         // Pre：出院开嘱校对前校验费用时间不得晚于计划出院（BR-IP-AUD-017；失败整批回滚）
         this.assertDischargeChargeTimesBeforeVerify(items, serviceDetailById);
@@ -350,8 +369,9 @@ public class NurseStationOrderAuditAppService {
         LocalDateTime checkTime = LocalDateTime.now();
         String reason = request.getReason();
         List<NurseStationOrderAuditWriteItemDto> items = request.getItems();
-        // Pre：写项所属就诊须在护士站可见范围
-        Set<Long> visibleEncounterIds = this.resolveVisibleEncounterIdsForWrite(items, false);
+        // Pre：写项所属就诊须在护士站可见范围（麻醉撤回逆流可选手麻旁路）
+        boolean surgeryAnesthScope = Boolean.TRUE.equals(request.getSurgeryAnesthWorkstationScope());
+        Set<Long> visibleEncounterIds = this.resolveVisibleEncounterIdsForWrite(items, false, surgeryAnesthScope);
         Map<Long, List<MedicationRequestListQueryModel>> medByEncounter = this.loadMedByEncounterForWrite(visibleEncounterIds);
         // Pre·药嘱写扩行：退回/取消停嘱校对须覆盖中药整方 / 西药成组全部成员行
         List<NurseStationOrderAuditWriteItemDto> expandedItems =
@@ -522,6 +542,31 @@ public class NurseStationOrderAuditAppService {
      *
      * @param request 列表请求
      */
+    /**
+     * 按诊疗申请主键索引明细（手术范围收窄回落 PD/类目）。
+     *
+     * @param svcByEncounter 就诊 → 诊疗明细
+     * @return 申请主键 → 明细
+     */
+    private Map<Long, ServiceRequestListModel> indexSvcDetailById(
+        Map<Long, List<ServiceRequestListModel>> svcByEncounter) {
+        Map<Long, ServiceRequestListModel> byId = new HashMap<>();
+        if (svcByEncounter == null || svcByEncounter.isEmpty()) {
+            return byId;
+        }
+        for (List<ServiceRequestListModel> rows : svcByEncounter.values()) {
+            if (rows == null) {
+                continue;
+            }
+            for (ServiceRequestListModel row : rows) {
+                if (row != null && row.getId() != null) {
+                    byId.put(row.getId(), row);
+                }
+            }
+        }
+        return byId;
+    }
+
     private void assertListAuditRequestValid(ListNurseStationOrderAuditRequest request) {
         if (request == null || request.getEncounterIds() == null || request.getEncounterIds().isEmpty()) {
             throw new BusinessException(
@@ -586,8 +631,8 @@ public class NurseStationOrderAuditAppService {
      */
     private Set<Long> resolveVisibleEncounterIdsForWrite(
         List<NurseStationOrderAuditWriteItemDto> items,
-        boolean verifyPath) {
-        List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
+        boolean verifyPath,
+        boolean surgeryWorkstation) {
         Set<Long> encounterIdsFromItems = new LinkedHashSet<>();
         for (NurseStationOrderAuditWriteItemDto item : items) {
             Long encounterId = this.resolveEncounterIdForWriteItem(item);
@@ -605,11 +650,46 @@ public class NurseStationOrderAuditAppService {
                 InpatientNurseStationConstants.EX_IP_AUD_302,
                 "无法解析医嘱所属就诊");
         }
+        // 巡回手术站：按手麻科室管辖收窄，不依赖护士病区岗
+        if (surgeryWorkstation) {
+            return this.resolveSurgeryWorkstationVisibleEncounterIds(encounterIdsFromItems, verifyPath);
+        }
+        List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
         InpatientEncounterPageQuery query = nurseStationOrderAuditMapper.toInpatientEncounterPageQueryForAudit(
             new ArrayList<>(encounterIdsFromItems), managedWardIds);
         List<InpatientEncounterContextQueryModel> visible =
             EncounterContextReader.listInpatientEncounterContexts(query);
         return new HashSet<>(this.extractEncounterIds(visible));
+    }
+
+    /**
+     * 手术工作站写路径可见就诊：入院科室 ∈ 手麻科室配置。
+     *
+     * @param encounterIds 写项解析出的就诊
+     * @param verifyPath   true=校对错误码轴
+     * @return 可见就诊集合
+     */
+    private Set<Long> resolveSurgeryWorkstationVisibleEncounterIds(
+        Set<Long> encounterIds,
+        boolean verifyPath) {
+        Long practitionerId = this.currentPractitionerResolver.requirePractitionerId(
+            InpatientSurgeryWorkstationConstants.EX_IP_SUR_WS_101,
+            "未绑定医务人员，无法操作手术工作站");
+        List<Long> orgIds = this.surgeryAnesthWorkstationOrgScopeSupport.requireSurgeryAnesthOrganizationIds(
+            practitionerId, InpatientSurgeryWorkstationConstants.EX_IP_SUR_WS_102);
+        InpatientEncounterPageQuery query = new InpatientEncounterPageQuery();
+        query.setOrganizationIds(orgIds);
+        query.setEncounterIdsIn(new ArrayList<>(encounterIds));
+        List<InpatientEncounterContextQueryModel> visible =
+            EncounterContextReader.listInpatientEncounterContexts(query);
+        Set<Long> visibleIds = new HashSet<>(this.extractEncounterIds(visible));
+        if (visibleIds.isEmpty()) {
+            String code = verifyPath
+                ? InpatientNurseStationConstants.EX_IP_AUD_202
+                : InpatientNurseStationConstants.EX_IP_AUD_302;
+            throw new BusinessException(code, "就诊不在手麻科室管辖范围");
+        }
+        return visibleIds;
     }
 
     /**
@@ -620,7 +700,8 @@ public class NurseStationOrderAuditAppService {
      */
     private void assertWriteItemVerifiableAndVisible(
         NurseStationOrderAuditWriteItemDto item,
-        Set<Long> visibleEncounters) {
+        Set<Long> visibleEncounters,
+        boolean surgeryWorkstation) {
         String notAllowedCode = InpatientNurseStationConstants.EX_IP_AUD_201;
         String notVisibleCode = InpatientNurseStationConstants.EX_IP_AUD_202;
         Long encounterId = this.resolveEncounterIdForWriteItem(item);
@@ -633,7 +714,7 @@ public class NurseStationOrderAuditAppService {
             return;
         }
         if (ReadModelOrderTypeConstants.SERVICE_REQUEST.equals(item.getOrderType())) {
-            this.assertServiceRequestVerifiable(item.getRequestId(), notAllowedCode);
+            this.assertServiceRequestVerifiable(item.getRequestId(), notAllowedCode, surgeryWorkstation);
             return;
         }
         throw new BusinessException(notAllowedCode, "不支持的医嘱类型");
@@ -674,10 +755,17 @@ public class NurseStationOrderAuditAppService {
      * @param requestId 诊疗申请主键
      * @param errorCode 业务语义码
      */
-    private void assertServiceRequestVerifiable(Long requestId, String errorCode) {
+    private void assertServiceRequestVerifiable(
+        Long requestId, String errorCode, boolean surgeryWorkstation) {
         ServiceRequestListModel detail = serviceRequestQueryService.getListModelById(requestId);
         if (detail == null) {
             throw new BusinessException(errorCode, "诊疗申请不存在");
+        }
+        // Gate：手术本体仅巡回手术站可校；普通护士站禁止（术前嘱托除外）
+        if (!surgeryWorkstation && surgeryApplyScopeSupport.matchesSurgeryApply(detail)) {
+            throw new BusinessException(
+                errorCode,
+                "手术医嘱须由巡回护士在手术工作站校对，普通护士站仅可只读查看");
         }
         String status = detail.getStatusEnum();
         // 分支：已发送 → 开嘱校对
@@ -775,12 +863,12 @@ public class NurseStationOrderAuditAppService {
             throw new BusinessException(errorCode, "仅未校对或已校对且执行/发药/费用已处理完毕的医嘱可退回");
         }
         this.assertDoctorPrescriptionMedicationRejectable(request, errorCode);
-        // 加载下游事实：经 Procedure/MedDispense/ChargeItem QS（B.6.4，与医生站签退同口径）
+        // 加载下游事实：经 Procedure/MedDispense/ChargeItem QS（B.6.4，与医生站签退同口径）；提示按原因拆分
         adviceRevokeGate.assertMedicationWithdrawAllowed(
             encounterId,
             List.of(requestId),
             errorCode,
-            InpatientNurseStationConstants.MSG_IP_AUD_REJECT_BLOCKED);
+            InpatientAdviceRevokeConstants.ACTION_REJECT);
     }
 
     /**
@@ -801,12 +889,12 @@ public class NurseStationOrderAuditAppService {
             throw new BusinessException(errorCode, "仅未校对或已校对且执行/费用已处理完毕的医嘱可退回");
         }
         this.assertDoctorPrescriptionServiceRejectable(detail, errorCode);
-        // 加载下游事实：净执行 + 不可回退费用（B.6.4）
+        // 加载下游事实：净执行 + 不可回退费用（B.6.4）；提示按原因拆分
         adviceRevokeGate.assertServiceRequestWithdrawAllowed(
             encounterId,
             List.of(requestId),
             errorCode,
-            InpatientNurseStationConstants.MSG_IP_AUD_REJECT_BLOCKED);
+            InpatientAdviceRevokeConstants.ACTION_REJECT);
     }
 
     /**
@@ -1180,6 +1268,25 @@ public class NurseStationOrderAuditAppService {
             }
         }
         return ids;
+    }
+
+    /**
+     * 可见就诊行 → encounterId → organizationId（开立科室回落执行科展示）。
+     *
+     * @param rows 住院就诊上下文行
+     * @return 就诊机构映射
+     */
+    private Map<Long, Long> indexEncounterOrgIds(List<InpatientEncounterContextQueryModel> rows) {
+        Map<Long, Long> map = new HashMap<>();
+        if (rows == null) {
+            return map;
+        }
+        for (InpatientEncounterContextQueryModel row : rows) {
+            if (row != null && row.getEncounterId() != null) {
+                map.put(row.getEncounterId(), row.getOrganizationId());
+            }
+        }
+        return map;
     }
 
     /**

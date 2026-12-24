@@ -9,10 +9,10 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * 住院互换床命令（DM-ADM-002 §6.1.18a / AS-IP-NUR-002 IF-IP-NUR-ATD-02）。
+ * 住院互换床命令（DM-ADM-002 §6.1.15a / AS-IP-NUR-002 IF-IP-NUR-ATD-02；**BR-ENC-023**）。
  *
- * <p>两名 {@code IMP + IN_PROGRESS} 就诊对调当前活动床位级 {@code adm_encounter_location}；
- * 轨迹时刻由领域服务取服务端当前时间。领域内发布两条
+ * <p>两名结算前在床的 {@code IMP} 就诊（{@code IN_PROGRESS}/{@code ON_HOLD}/{@code PENDING}）对调当前活动床位级
+ * {@code adm_encounter_location}，**双方保持原就诊状态**；轨迹时刻由领域服务取服务端当前时间。领域内发布两条
  * {@link com.zxplat.domain.share.events.administration.encounter.BedTransferredEvent}。
  * 床位 {@code operational_enum}（{@code IN_USE}/{@code NOT_IN_USE}）由应用层编排 Location {@code releaseBed}/{@code occupyBed}。</p>
  */

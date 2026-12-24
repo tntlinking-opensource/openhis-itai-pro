@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>04-总体架构设计</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="openhis-总体架构设计">OpenHIS 总体架构设计</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>系统边界、分层、部署、扩展机制</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>架构师、二开、运维</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>03-解决方案说明书</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>05-数据库设计说明</td>
+</tr>
+</tbody>
+</table>
+<p>实现细节以源码为准。本文只保留读懂产品所需要的结构。</p>
+<hr />
+<h2 id="目标与非目标">1. 目标与非目标</h2>
+<h3 id="目标">1.1 目标</h3>
+<ul>
+<li>一个 HIS 核心进程承载门诊、住院、库存和病案。</li>
+<li>框架提供身份、权限、租户、审计、菜单和任务。</li>
+<li>区域接口和单院差异通过插件与 <code>project-*</code> 隔开。</li>
+<li>前后端分离。前端在独立仓 <code>zxplat-ui</code>。</li>
+</ul>
+<h3 id="非目标">1.2 非目标</h3>
+<table>
+<thead>
+<tr>
+<th>非目标</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>运行时热插拔</td>
+<td>不做 OSGi / PF4J。扩展是构建期打进可执行包</td>
+</tr>
+<tr>
+<td>用核心吞单院逻辑</td>
+<td>单院差异在 <code>zxplat-projects/project-*</code></td>
+</tr>
+<tr>
+<td>本文替代功能方法表</td>
+<td>方法级入口在 功能详解</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="逻辑架构">2. 逻辑架构</h2>
+<pre class="text"><code>+------------------------------------------------------------------+
+|  zxplat-ui  apps/web-ele                                         |
+|  院点页面在该仓 projects/ 下做编译期覆盖                            |
++-------------------------------+----------------------------------+
+                                | HTTP / JSON
++-------------------------------v----------------------------------+
+|  Spring Boot（zxplat-app 或 project-openhis） :8081              |
+|  +------------------+    +------------------------------------+  |
+|  | zxplat-application| -&gt; | zxplat-module-* starter           |  |
+|  | + zxplat-domain   |    | bridge / domain / gateway         |  |
+|  +--------+----------+    +------------------------------------+  |
+|           | Extension / Port（未装配则 NoOp 或缺省实现）           |
+|  +--------v---------------------------------------------------+  |
+|  | zxplat-framework  身份 / 权限 / 租户 / 菜单 / 审计 / 任务    |  |
+|  +------------------------------------------------------------+  |
++-------------------------------+----------------------------------+
+                                | JDBC
+                         PostgreSQL（同库）</code></pre>
+<div class="mermaid">
+flowchart LR
+  Browser[浏览器] --> UI[zxplat-ui]
+  UI --> APP[zxplat 后端 :8081]
+  APP --> PG[(PostgreSQL)]
+</div>
+<table>
+<thead>
+<tr>
+<th>层</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Web</td>
+<td>业务页面。主栈 Element Plus</td>
+</tr>
+<tr>
+<td>Application</td>
+<td>用例编排，<code>*AppService</code></td>
+</tr>
+<tr>
+<td>Domain</td>
+<td>实体、领域服务、查询、仓储</td>
+</tr>
+<tr>
+<td>Infrastructure</td>
+<td>Flyway 链、集成 SPI、NoOp</td>
+</tr>
+<tr>
+<td>Plugin</td>
+<td>可选业务。经 starter 进入进程</td>
+</tr>
+<tr>
+<td>Framework</td>
+<td>登录会话、权限、租户、审计、菜单、定时任务</td>
+</tr>
+</tbody>
+</table>
+<p>应用服务的公开方法由框架注册成 HTTP，而不是每个用例手写一个
+Controller。</p>
+<hr />
+<h2 id="后端模块">3. 后端模块</h2>
+<h3 id="框架-zxplat-framework">3.1 框架
+<code>zxplat-framework</code></h3>
+<p>包根：<code>com.zxplat.framework</code>。</p>
+<table>
+<thead>
+<tr>
+<th>包</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>core</td>
+<td>统一返回、租户上下文、模块登记</td>
+</tr>
+<tr>
+<td>identity</td>
+<td>登录、令牌、会话</td>
+</tr>
+<tr>
+<td>permission</td>
+<td>权限定义与校验</td>
+</tr>
+<tr>
+<td>tenant</td>
+<td>租户</td>
+</tr>
+<tr>
+<td>setting</td>
+<td>系统设置</td>
+</tr>
+<tr>
+<td>menu</td>
+<td>菜单</td>
+</tr>
+<tr>
+<td>audit</td>
+<td>审计日志</td>
+</tr>
+<tr>
+<td>job</td>
+<td>Quartz 定时任务，表前缀 <code>zxplat_qrtz_</code></td>
+</tr>
+<tr>
+<td>web</td>
+<td>应用服务到 HTTP 的注册、OpenAPI</td>
+</tr>
+</tbody>
+</table>
+<p>平台表使用 <code>zxplat_</code> 前缀。</p>
+<h3 id="核心">3.2 核心</h3>
+<table>
+<thead>
+<tr>
+<th>模块</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat-share</code></td>
+<td>跨聚合枚举与常量，<code>com.zxplat.domain.share</code></td>
+</tr>
+<tr>
+<td><code>zxplat-domain</code></td>
+<td>业务聚合。Flyway 核心脚本在 <code>db/migration/health</code></td>
+</tr>
+<tr>
+<td><code>zxplat-infrastructure</code></td>
+<td>模块化 Flyway、集成扩展与 NoOp</td>
+</tr>
+<tr>
+<td><code>zxplat-application</code></td>
+<td>应用服务与 DTO，<code>com.zxplat.application</code></td>
+</tr>
+<tr>
+<td><code>zxplat-starter</code></td>
+<td>把上述模块收成运行时 jar</td>
+</tr>
+<tr>
+<td><code>zxplat-app</code></td>
+<td>开发启动壳，默认带 emr / booking / campus</td>
+</tr>
+</tbody>
+</table>
+<p>领域按包划分，例如
+<code>administration</code>、<code>clinical</code>、<code>financial</code>、<code>medication</code>、<code>workflow</code>、<code>custom</code>、<code>terminology</code>、<code>mrms</code>。</p>
+<p><strong>约束</strong>：<code>zxplat-application</code> 不依赖插件的
+bridge。当前允许的例外是编译期依赖
+<code>module-peis-domain</code>、<code>module-pacs-domain</code>
+的契约类型。插件的真正实现仍由 starter 提供。</p>
+<h3 id="插件">3.3 插件</h3>
+<p>推荐形态：</p>
+<pre class="text"><code>domain → gateway（需要对接外部协议时）→ bridge → application → starter
+         └─ 可选 host（独立进程）</code></pre>
+<table>
+<thead>
+<tr>
+<th>构件</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>domain</td>
+<td>插件自己的实体与领域服务</td>
+</tr>
+<tr>
+<td>gateway</td>
+<td>外部协议</td>
+</tr>
+<tr>
+<td>bridge</td>
+<td>实现核心侧的扩展点，避免核心反向依赖插件应用层</td>
+</tr>
+<tr>
+<td>application</td>
+<td>插件自己的应用服务</td>
+</tr>
+<tr>
+<td>starter</td>
+<td>条件装配，被 Profile 引用</td>
+</tr>
+<tr>
+<td>host</td>
+<td>医保、电子处方等的独立进程</td>
+</tr>
+</tbody>
+</table>
+<p>调用概念：</p>
+<pre class="text"><code>核心 AppService
+  → Extension / Port
+      → 插件 bridge（enabled=true 且 starter 在 classpath）
+          → 插件 domain / gateway</code></pre>
+<p>未启用时走 NoOp 或核心里的缺省实现，保证不选插件也能启动。</p>
+<p>开关：<code>zxplat.modules.{模块}.enabled</code>。登记文件：<code>META-INF/zxplat/flyway-module.json</code>。</p>
+<h3 id="开发壳默认-profile">3.4 开发壳默认 Profile</h3>
+<p><code>zxplat-app</code> 中 <code>activeByDefault</code> 的
+Profile：</p>
+<table>
+<thead>
+<tr>
+<th>Profile</th>
+<th>制品</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>with-emr</code></td>
+<td><code>module-emr-starter</code></td>
+</tr>
+<tr>
+<td><code>with-booking</code></td>
+<td><code>module-booking-starter</code></td>
+</tr>
+<tr>
+<td><code>with-campus</code></td>
+<td><code>module-campus-starter</code></td>
+</tr>
+</tbody>
+</table>
+<p>其余插件在 <code>zxplat-app</code> 或 <code>project-openhis</code>
+上按需
+<code>-Pwith-chs</code>、<code>-Pwith-peis</code>、<code>-Pwith-pacs</code>、<code>-Pwith-lis</code>
+等。同进程与 remote 的医保 / 电子处方 Profile 按部署二选一。</p>
+<hr />
+<h2 id="部署">4. 部署</h2>
+<h3 id="同进程">4.1 同进程</h3>
+<table>
+<thead>
+<tr>
+<th>节点</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td>一个 Spring Boot 进程，端口 8081</td>
+</tr>
+<tr>
+<td>PostgreSQL</td>
+<td>核心与已启用插件同库。history 表按模块分开</td>
+</tr>
+<tr>
+<td>前端</td>
+<td>静态资源或 Vite 开发服务，开发端口 5778</td>
+</tr>
+<tr>
+<td>配置</td>
+<td>数据源用环境变量。生产使用对应 Spring profile</td>
+</tr>
+</tbody>
+</table>
+<h3 id="独立-host">4.2 独立 host</h3>
+<p>吉林医保、电子处方支持 <code>zxplat.chs.deployment.mode</code> /
+<code>zxplat.elep.deployment.mode</code> 为 <code>remote</code>，由
+<code>module-*-host</code> 单独进程提供 HTTP，主进程只保留客户端。</p>
+<h3 id="院点工程">4.3 院点工程</h3>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 37%" />
+<col style="width: 37%" />
+</colgroup>
+<thead>
+<tr>
+<th>侧</th>
+<th>位置</th>
+<th>规则</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td><code>zxplat-projects/project-*</code></td>
+<td>单院逻辑停在这里</td>
+</tr>
+<tr>
+<td>前端</td>
+<td><code>zxplat-ui</code> 的 <code>projects/</code></td>
+<td>编译期覆盖，用 <code>ZXPLAT_PROJECT</code> 选择</td>
+</tr>
+<tr>
+<td>产品演示</td>
+<td><code>project-openhis</code></td>
+<td>无单院业务，用来验证主线加插件</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="横切能力">5. 横切能力</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>能力</th>
+<th>要点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>多租户</td>
+<td>同表 <code>tenant_id</code>。租户取自登录会话</td>
+</tr>
+<tr>
+<td>权限</td>
+<td>框架权限表 + 接口侧校验</td>
+</tr>
+<tr>
+<td>审计</td>
+<td>业务表上的创建/更新/软删字段；变更可进
+<code>zxplat_audit_logs</code></td>
+</tr>
+<tr>
+<td>乐观锁</td>
+<td>业务表常见 <code>version</code></td>
+</tr>
+<tr>
+<td>主键</td>
+<td><code>int8</code>。对外用字符串，避免 53 位浮点截断</td>
+</tr>
+<tr>
+<td>API 文档</td>
+<td>SpringDoc，<code>/swagger-ui.html</code></td>
+</tr>
+<tr>
+<td>迁移</td>
+<td>见 05-数据库设计说明</td>
+</tr>
+<tr>
+<td>定时任务</td>
+<td>JDBC JobStore，表前缀 <code>ZXPLAT_QRTZ_</code>（物理表
+<code>zxplat_qrtz_*</code>）</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="前端要点">6. 前端要点</h2>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>仓</td>
+<td><code>zxplat-ui</code>，pnpm workspace</td>
+</tr>
+<tr>
+<td>主应用</td>
+<td><code>apps/web-ele</code>：Vue 3、Vite、Element Plus</td>
+</tr>
+<tr>
+<td>另一壳</td>
+<td><code>apps/web-antd</code>，端口 5779</td>
+</tr>
+<tr>
+<td>与后端</td>
+<td>REST 调用 8081。菜单随权限数据</td>
+</tr>
+<tr>
+<td>院点</td>
+<td><code>projects/</code> 下的 env 与 overrides</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="质量约束">7. 质量约束</h2>
+<ul>
+<li>新插件沿用 domain / bridge / application / starter，核心不依赖
+bridge。</li>
+<li>新表走该模块自己的 Flyway 目录和 history 表。</li>
+<li>单院需求先落
+<code>project-*</code>。多院重复且稳定后，再评审是否进入核心。</li>
+<li>二开步骤见 06-二次开发指南。</li>
+</ul>
+</body></html>

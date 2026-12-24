@@ -40,4 +40,10 @@ public class LoadPendingChargeItemsResponse {
      * 本就诊全部成功支付的结算摘要列表（账单时间倒序）；供收费页切换支付单据。
      */
     private List<ChargeSettlementInsuranceSummaryDto> settlementInsuranceOptions;
+
+    /**
+     * 是否存在银联补收机会（医保 2207 已确认、支付草稿/已取消且收费项仍待收）。
+     * <p>只读探测，供收银台按需显示「银联补收」；正式补收仍走 prepareUnionPayMakeupCollect。</p>
+     */
+    private Boolean unionPayMakeupCollectEligible;
 }

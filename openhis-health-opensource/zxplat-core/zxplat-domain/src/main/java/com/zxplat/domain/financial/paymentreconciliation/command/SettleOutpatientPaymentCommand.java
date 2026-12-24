@@ -33,4 +33,19 @@ public class SettleOutpatientPaymentCommand {
     private BigDecimal displayAmount;
     /** 与 {@link #displayAmount} 同值写入 tendered；可空表示不改头表。 */
     private BigDecimal tenderedAmount;
+
+    /**
+     * 本笔折扣套餐编号；可空表示未用套餐。
+     */
+    private String discountPackageBusNo;
+
+    /**
+     * 本笔款员折率；可空。
+     */
+    private BigDecimal cashierDiscountRate;
+
+    /**
+     * 本笔优惠合计（元）：折率=行优惠之和，金额=整单抹零；可空表示未用折扣。
+     */
+    private BigDecimal cashierDiscountAmount;
 }

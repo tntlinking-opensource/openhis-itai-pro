@@ -58,16 +58,16 @@ export const YES_NO_SETTLE_OPTIONS: HomepageSelectOption[] = [
   { label: '未结算', value: '0' },
 ];
 
-/** 行内入口（临床/费用/手术等次要入口进「更多」） */
+/** 行内入口（临床/费用等次要入口进「更多」） */
 export type HomepageRowActionCode =
   | 'emr'
   | 'order'
+  | 'report'
   | 'homepage'
   | 'settle-list'
   | 'bill'
   | 'temperature'
-  | 'nursing'
-  | 'surgery';
+  | 'nursing';
 
 export interface HomepageRowActionDef {
   code: HomepageRowActionCode;
@@ -80,14 +80,14 @@ export const HOMEPAGE_PRIMARY_ACTIONS: HomepageRowActionDef[] = [
   { code: 'settle-list', label: '结算清单' },
 ];
 
-/** 次要入口：全部收进「更多」，避免操作列挤爆 */
+/** 次要入口收进「更多」；含「报告查询」供出院后调阅 LIS/PACS */
 export const HOMEPAGE_MORE_ACTIONS: HomepageRowActionDef[] = [
   { code: 'emr', label: '病历' },
   { code: 'order', label: '医嘱' },
+  { code: 'report', label: '报告查询' },
   { code: 'temperature', label: '体温单' },
   { code: 'nursing', label: '护理记录' },
   { code: 'bill', label: '费用清单' },
-  { code: 'surgery', label: '手术记录' },
 ];
 
 /** 全量（文案解析用） */
@@ -96,16 +96,26 @@ export const HOMEPAGE_ROW_ACTIONS: HomepageRowActionDef[] = [
   ...HOMEPAGE_MORE_ACTIONS,
 ];
 
-/** 上传医保入口（对齐老系统 InHosEmrDocList：4401 / 4101A / 4102 / 4103） */
+/**
+ * 医保业务入口码。
+ * 一键：4401 开→一键上报；关→一键上传(4101A→4102)。
+ * 上传分组 / 查询分组见 {@link HOMEPAGE_INS_UPLOAD_ACTIONS} / {@link HOMEPAGE_INS_QUERY_ACTIONS}。
+ */
 export type HomepageInsActionCode =
   | 'one-click-report'
+  | 'settle-upload-commit'
   | 'upload-homepage'
   | 'upload-settle'
-  /** 4101A 上传 + 4102 提交审核（4401 未开通时的主入口） */
-  | 'settle-upload-commit'
   | 'settle-submit'
   | 'settle-pending'
-  | 'query-settle';
+  | 'upload-order'
+  | 'upload-emr'
+  | 'query-settle'
+  | 'query-3604'
+  | 'query-3605'
+  | 'query-3606'
+  | 'query-3607'
+  | 'query-4104';
 
 export interface HomepageInsActionDef {
   code: HomepageInsActionCode;
@@ -114,10 +124,10 @@ export interface HomepageInsActionDef {
   infno: string;
 }
 
-/** 行内主入口：一键上报 = 4401 → 4101A → 4102 正式提交（须 4401 已开通） */
+/** 行内主入口：一键上报 = 4401 → 4101A → 4102（须院点开通 4401） */
 export const HOMEPAGE_INS_ONE_CLICK: HomepageInsActionDef = {
   code: 'one-click-report',
-  label: '一键上报',
+  label: '一键上传',
   infno: '4401→4101A→4102',
 };
 
@@ -129,22 +139,39 @@ export const HOMEPAGE_INS_SETTLE_PRIMARY: HomepageInsActionDef = {
 };
 
 /**
- * 医保「更多」分传（与一键并列；4102 提交/待提交、单侧 4401/4101A、4103 查询）。
- * 展示时须按 {@link MRMS_HOMEPAGE_4401_UPLOAD_ENABLED} 过滤掉 `upload-homepage`。
+ * 「上传」下拉固定/可选项（4401/4402/4701 由院点开关过滤；提交/撤回由行态二选一展示）。
  */
-export const HOMEPAGE_INS_MORE_ACTIONS: HomepageInsActionDef[] = [
-  { code: 'upload-homepage', label: '首页上传', infno: '4401' },
-  { code: 'upload-settle', label: '结算上传', infno: '4101A' },
+export const HOMEPAGE_INS_UPLOAD_ACTIONS: HomepageInsActionDef[] = [
+  { code: 'upload-homepage', label: '病案首页上传', infno: '4401' },
+  { code: 'upload-settle', label: '结算清单上传', infno: '4101A' },
   { code: 'settle-submit', label: '提交审核', infno: '4102→1' },
   { code: 'settle-pending', label: '撤回审核', infno: '4102→0' },
-  { code: 'query-settle', label: '查询结算', infno: '4103' },
+  { code: 'upload-order', label: '医嘱上传', infno: '4402' },
+  { code: 'upload-emr', label: '电子病历上传', infno: '4701' },
+];
+
+/**
+ * 「查询」下拉：4103 全院点；3604–07 仅通辽；4104 仅吉林。
+ */
+export const HOMEPAGE_INS_QUERY_ACTIONS: HomepageInsActionDef[] = [
+  { code: 'query-settle', label: '结算清单查询', infno: '4103' },
+  { code: 'query-3604', label: 'DRG审核意见与预结算基金', infno: '3604' },
+  { code: 'query-3605', label: 'DRG分组结果', infno: '3605' },
+  { code: 'query-3606', label: 'DIP分组结果', infno: '3606' },
+  { code: 'query-3607', label: '结算清单质控结果', infno: '3607' },
+  { code: 'query-4104', label: '结算清单质控查询', infno: '4104' },
 ];
 
 /** 全量（文案解析用） */
 export const HOMEPAGE_INS_ACTIONS: HomepageInsActionDef[] = [
   HOMEPAGE_INS_ONE_CLICK,
-  ...HOMEPAGE_INS_MORE_ACTIONS,
+  HOMEPAGE_INS_SETTLE_PRIMARY,
+  ...HOMEPAGE_INS_UPLOAD_ACTIONS,
+  ...HOMEPAGE_INS_QUERY_ACTIONS,
 ];
+
+/** 兼容旧引用：原「更多」= 上传项（不含一键） */
+export const HOMEPAGE_INS_MORE_ACTIONS: HomepageInsActionDef[] = HOMEPAGE_INS_UPLOAD_ACTIONS;
 
 export const UPLOAD_STATUS_LABEL: Record<string, string> = {
   none: '未上传',
@@ -213,4 +240,18 @@ export function settleUploadStatusLabel(code?: string): string {
     return label;
   }
   return fallback;
+}
+
+/**
+ * 解析医保入口文案（未知码回落 code 本身）。
+ *
+ * @param code 入口码
+ */
+export function insActionLabel(code: HomepageInsActionCode): string {
+  for (const action of HOMEPAGE_INS_ACTIONS) {
+    if (action.code === code) {
+      return action.label;
+    }
+  }
+  return code;
 }

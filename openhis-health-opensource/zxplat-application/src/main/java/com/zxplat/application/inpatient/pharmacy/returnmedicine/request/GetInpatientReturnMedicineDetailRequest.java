@@ -11,6 +11,7 @@ import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 
 import java.io.Serializable;
+import java.time.LocalDateTime;
 
 /**
  * 查询住院退药明细请求（IF-IPR-03）。
@@ -28,7 +29,20 @@ public class GetInpatientReturnMedicineDetailRequest implements Serializable {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long encounterId;
 
-    /** 退药状态过滤：PENDING_REFUND / REFUNDED；空表示默认子集。 */
-    @Schema(description = "退药状态过滤：PENDING_REFUND / REFUNDED；空表示默认子集")
+    /** 退药状态过滤：PENDING_REFUND / REFUNDED（已退同时含已驳回退药）；空表示默认子集。 */
+    @Schema(description = "退药状态过滤：PENDING_REFUND / REFUNDED（已退同时含已驳回退药）；空表示默认子集")
     private String refundStatus;
+
+    /**
+     * 申请退药时间下限（含）；对应退药发放行 {@code created_at}（退药单生成时刻）；
+     * 与队列 IF-IPR-02 {@code startDate} 同口径；空表示不下推。
+     */
+    @Schema(description = "申请退药时间下限（含，退药单生成 created_at）")
+    private LocalDateTime startDate;
+
+    /**
+     * 申请退药时间上限（含）；对应退药发放行 {@code created_at}；空表示不下推。
+     */
+    @Schema(description = "申请退药时间上限（含，退药单生成 created_at）")
+    private LocalDateTime endDate;
 }

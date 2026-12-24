@@ -188,14 +188,16 @@ export async function cancelRegisterEncounter(params: {
   });
 }
 
-/** 挂号记录修改科室。已医保挂号且未上传费用时，后端会撤销后按新科室重挂。 */
+/** 挂号记录修改科室与/或医生。已医保挂号且科室变化、未上传费用时，后端会撤销后按新科室重挂。 */
 export async function changeRegistrationDepartment(params: {
   departmentId: string;
   encounterId: string;
+  practitionerId?: null | string;
 }) {
   return httpChangeRegistrationDepartment({
     departmentId: params.departmentId,
     encounterId: params.encounterId,
+    practitionerId: params.practitionerId ?? null,
   });
 }
 

@@ -61,6 +61,14 @@ public interface ServiceRequestRepository extends JpaRepository<ServiceRequest, 
     List<ServiceRequest> findByEncounterIdAndGenerateSourceEnum(Long encounterId, String generateSourceEnum);
 
     /**
+     * 是否存在指向指定旧嘱的改错新嘱（未软删）。
+     *
+     * @param correctionOfId 旧嘱主键（新嘱上的 {@code correction_of_id} 反向锚）
+     * @return 已有改错产物时 true
+     */
+    boolean existsByCorrectionOfIdAndIsDeletedFalse(Long correctionOfId);
+
+    /**
      * 按就诊主键集合与生成来源批量过滤服务申请（护士站执行列表禁逐就诊打库）。
      *
      * @param encounterIds       就诊主键集合

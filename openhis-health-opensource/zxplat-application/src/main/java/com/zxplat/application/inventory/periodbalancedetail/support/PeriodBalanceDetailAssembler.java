@@ -25,12 +25,15 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 库房期初期末明细品种汇总、账平判定与动态列裁剪（BR-INV-SET-006/008/011/013）。
+ * 库房期初期末明细品种+货位汇总、账平判定与动态列裁剪（BR-INV-SET-006/008/011/013）。
  */
 @Component
 @RequiredArgsConstructor
@@ -40,15 +43,14 @@ public class PeriodBalanceDetailAssembler {
     private final PeriodBalanceDetailPricingAssembler pricingSupport;
 
     /**
-     * 快照批号行按品种 SUM 数量与冻结金额。
+     * 快照批号行按品种+货位 SUM 数量与冻结金额。
      *
      * @param rows 快照行
-     * @return itemId → 汇总块
+     * @return 品种+货位键 → 汇总块
      */
-    public Map<Long, PeriodBalanceDetailAssemblyContext.ItemSnapshotSum> sumSnapshotRowsByItemId(
-        List<DocInventoryItemSnapshotRowQueryModel> rows
-    ) {
-        Map<Long, PeriodBalanceDetailAssemblyContext.ItemSnapshotSum> map = new HashMap<>();
+    public Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAssemblyContext.ItemSnapshotSum>
+        sumSnapshotRowsByItemLocationKey(List<DocInventoryItemSnapshotRowQueryModel> rows) {
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAssemblyContext.ItemSnapshotSum> map = new HashMap<>();
         if (rows == null) {
             return map;
         }
@@ -56,11 +58,13 @@ public class PeriodBalanceDetailAssembler {
             if (row == null || row.getItemId() == null) {
                 continue;
             }
-            PeriodBalanceDetailAssemblyContext.ItemSnapshotSum sum = map.get(row.getItemId());
+            PeriodBalanceDetailItemLocationKey key =
+                PeriodBalanceDetailItemLocationKey.of(row.getItemId(), row.getLocationStoreId());
+            PeriodBalanceDetailAssemblyContext.ItemSnapshotSum sum = map.get(key);
             if (sum == null) {
                 sum = new PeriodBalanceDetailAssemblyContext.ItemSnapshotSum();
                 sum.setItemId(row.getItemId());
-                map.put(row.getItemId(), sum);
+                map.put(key, sum);
             }
             if (row.getQuantity() != null) {
                 sum.setQuantity(sum.getQuantity().add(row.getQuantity()));
@@ -101,7 +105,7 @@ public class PeriodBalanceDetailAssembler {
         List<SupplyRequestSettlementLineQueryModel> lines,
         Long locationId,
         String formEnum,
-        Map<Long, PeriodBalanceDetailAggregateRow> target
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> target
     ) {
         if (lines == null || locationId == null) {
             return;
@@ -110,7 +114,9 @@ public class PeriodBalanceDetailAssembler {
             if (line == null || line.getItemId() == null) {
                 continue;
             }
-            PeriodBalanceDetailAggregateRow row = this.resolveOrCreateAggregateRow(target, line.getItemId());
+            // 供应动账读模型暂无 location_store_id：归入 itemId+null 货位键
+            PeriodBalanceDetailItemLocationKey key = PeriodBalanceDetailItemLocationKey.of(line.getItemId(), null);
+            PeriodBalanceDetailAggregateRow row = this.resolveOrCreateAggregateRow(target, key);
             this.applySupplyLine(row, line, locationId, formEnum);
         }
     }
@@ -180,7 +186,7 @@ public class PeriodBalanceDetailAssembler {
         BigDecimal saleAmount,
         BigDecimal costPackageUnitPrice,
         BigDecimal salePackageUnitPrice,
-        Map<Long, PeriodBalanceDetailAggregateRow> target
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> target
     ) {
         if (line == null || line.getMedicationId() == null) {
             return;
@@ -189,7 +195,9 @@ public class PeriodBalanceDetailAssembler {
         if (splitQty == null) {
             return;
         }
-        PeriodBalanceDetailAggregateRow row = this.resolveOrCreateAggregateRow(target, line.getMedicationId());
+        // 发药结算读模型暂无货位：归入 itemId+null 货位键
+        PeriodBalanceDetailItemLocationKey key = PeriodBalanceDetailItemLocationKey.of(line.getMedicationId(), null);
+        PeriodBalanceDetailAggregateRow row = this.resolveOrCreateAggregateRow(target, key);
         BigDecimal qty = splitQty.abs();
         // 退药计入退药列，正向发药计入发药列
         if (line.getStatusEnum() == DispenseStatus.REFUNDED) {
@@ -219,12 +227,14 @@ public class PeriodBalanceDetailAssembler {
         DeviceDispenseSettlementLineQueryModel line,
         BigDecimal costAmount,
         BigDecimal saleAmount,
-        Map<Long, PeriodBalanceDetailAggregateRow> target
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> target
     ) {
         if (line == null || line.getDeviceDefId() == null || line.getQuantity() == null) {
             return;
         }
-        PeriodBalanceDetailAggregateRow row = this.resolveOrCreateAggregateRow(target, line.getDeviceDefId());
+        // 耗材发药结算读模型暂无货位：归入 itemId+null 货位键
+        PeriodBalanceDetailItemLocationKey key = PeriodBalanceDetailItemLocationKey.of(line.getDeviceDefId(), null);
+        PeriodBalanceDetailAggregateRow row = this.resolveOrCreateAggregateRow(target, key);
         BigDecimal qty = line.getQuantity().abs();
         // 退药计入退药列，正向发药计入发药列
         if (DispenseStatus.REFUNDED.getCode().equals(line.getStatusEnum())) {
@@ -239,13 +249,43 @@ public class PeriodBalanceDetailAssembler {
     }
 
     /**
-     * 将目录页品种装配为列表行并计算账平。
+     * 按聚合键列表装配列表行。
      *
-     * @param pageItemIds 当前页品种主键
-     * @param context     装配上下文
+     * @param rowKeys 品种+货位键
+     * @param context 装配上下文
      * @return 列表行
      */
     public List<PeriodBalanceDetailListRowDto> buildListRows(
+        List<PeriodBalanceDetailItemLocationKey> rowKeys,
+        PeriodBalanceDetailAssemblyContext context
+    ) {
+        List<PeriodBalanceDetailListRowDto> rows = new ArrayList<>();
+        if (rowKeys == null) {
+            return rows;
+        }
+        for (PeriodBalanceDetailItemLocationKey rowKey : rowKeys) {
+            if (rowKey == null) {
+                continue;
+            }
+            if (!this.matchesLocationStoreFilter(rowKey, context)) {
+                continue;
+            }
+            PeriodBalanceDetailListRowDto dto = this.buildSingleListRow(rowKey, context);
+            if (dto != null) {
+                rows.add(dto);
+            }
+        }
+        return rows;
+    }
+
+    /**
+     * 目录分页：单页品种展开为货位多行。
+     *
+     * @param pageItemIds 当前页品种主键
+     * @param context     装配上下文
+     * @return 列表行（同品多货位拆行）
+     */
+    public List<PeriodBalanceDetailListRowDto> buildListRowsForPageItems(
         List<Long> pageItemIds,
         PeriodBalanceDetailAssemblyContext context
     ) {
@@ -257,12 +297,45 @@ public class PeriodBalanceDetailAssembler {
             if (itemId == null) {
                 continue;
             }
-            PeriodBalanceDetailListRowDto dto = this.buildSingleListRow(itemId, context);
-            if (dto != null) {
-                rows.add(dto);
+            List<PeriodBalanceDetailItemLocationKey> keys = this.collectItemLocationKeysForItem(itemId, context);
+            for (PeriodBalanceDetailItemLocationKey rowKey : keys) {
+                if (!this.matchesLocationStoreFilter(rowKey, context)) {
+                    continue;
+                }
+                PeriodBalanceDetailListRowDto dto = this.buildSingleListRow(rowKey, context);
+                if (dto != null) {
+                    rows.add(dto);
+                }
             }
         }
         return rows;
+    }
+
+    /**
+     * 收集单品种在期初/期末/期间出现的全部货位键（稳定排序）。
+     *
+     * @param itemId  品种
+     * @param context 上下文
+     * @return 货位键列表
+     */
+    public List<PeriodBalanceDetailItemLocationKey> collectItemLocationKeysForItem(
+        Long itemId,
+        PeriodBalanceDetailAssemblyContext context
+    ) {
+        Set<PeriodBalanceDetailItemLocationKey> keys = new LinkedHashSet<>();
+        this.mergeKeysForItem(itemId, context.getBeginByItemLocationKey(), keys);
+        this.mergeKeysForItem(itemId, context.getEndSnapshotByItemLocationKey(), keys);
+        this.mergeKeysForItem(itemId, context.getEndRealtimeLotRowsByItemLocationKey(), keys);
+        this.mergeKeysForItem(itemId, context.getPeriodByItemLocationKey(), keys);
+        if (keys.isEmpty()) {
+            PeriodBalanceDetailItemLocationKey fallback = PeriodBalanceDetailItemLocationKey.of(itemId, null);
+            if (fallback != null) {
+                keys.add(fallback);
+            }
+        }
+        List<PeriodBalanceDetailItemLocationKey> sorted = new ArrayList<>(keys);
+        Collections.sort(sorted);
+        return sorted;
     }
 
     /**
@@ -384,15 +457,23 @@ public class PeriodBalanceDetailAssembler {
     }
 
     /**
-     * 单行品种装配。
+     * 单行品种+货位装配。
      *
-     * @param itemId  品种主键
+     * @param rowKey  聚合键
      * @param context 上下文
      * @return 列表行
      */
-    private PeriodBalanceDetailListRowDto buildSingleListRow(Long itemId, PeriodBalanceDetailAssemblyContext context) {
+    private PeriodBalanceDetailListRowDto buildSingleListRow(
+        PeriodBalanceDetailItemLocationKey rowKey,
+        PeriodBalanceDetailAssemblyContext context
+    ) {
+        if (rowKey == null || rowKey.getItemId() == null) {
+            return null;
+        }
+        Long itemId = rowKey.getItemId();
         PeriodBalanceDetailListRowDto dto = new PeriodBalanceDetailListRowDto();
         dto.setItemId(itemId);
+        dto.setLocationStoreId(rowKey.getLocationStoreId());
         ProductDefinitionDisplayDto product = null;
         if (context.getProductByItemId() != null) {
             product = context.getProductByItemId().get(itemId);
@@ -412,8 +493,8 @@ public class PeriodBalanceDetailAssembler {
             dto.setPackageUnitRatio(product.getPackageUnitRatio());
         }
         PeriodBalanceDetailAssemblyContext.ItemSnapshotSum begin = null;
-        if (context.getBeginByItemId() != null) {
-            begin = context.getBeginByItemId().get(itemId);
+        if (context.getBeginByItemLocationKey() != null) {
+            begin = context.getBeginByItemLocationKey().get(rowKey);
         }
         BigDecimal beginQty = BigDecimal.ZERO;
         BigDecimal beginCost = BigDecimal.ZERO;
@@ -440,15 +521,15 @@ public class PeriodBalanceDetailAssembler {
         BigDecimal endSale = BigDecimal.ZERO;
         PeriodBalanceDetailAssemblyContext.ItemSnapshotSum endSum = null;
         if (context.isEndUsesRealtime()) {
-            endSum = this.sumRealtimeEndForItem(itemId, context);
+            endSum = this.sumRealtimeEndForItemLocation(rowKey, context);
             if (endSum != null) {
                 endQty = endSum.getQuantity();
                 endCost = endSum.getCostAmount();
                 endSale = endSum.getSaleAmount();
             }
         } else {
-            if (context.getEndSnapshotByItemId() != null) {
-                endSum = context.getEndSnapshotByItemId().get(itemId);
+            if (context.getEndSnapshotByItemLocationKey() != null) {
+                endSum = context.getEndSnapshotByItemLocationKey().get(rowKey);
             }
             if (endSum != null) {
                 endQty = endSum.getQuantity();
@@ -466,8 +547,8 @@ public class PeriodBalanceDetailAssembler {
                 endSum.getSalePackageUnitPriceTracker().resolveForDisplay()));
         }
         PeriodBalanceDetailAggregateRow period = null;
-        if (context.getPeriodByItemId() != null) {
-            period = context.getPeriodByItemId().get(itemId);
+        if (context.getPeriodByItemLocationKey() != null) {
+            period = context.getPeriodByItemLocationKey().get(rowKey);
         }
         if (period != null) {
             this.copyPeriodFields(dto, period);
@@ -479,21 +560,25 @@ public class PeriodBalanceDetailAssembler {
     }
 
     /**
-     * 实时期末按批号定价汇总单品种数量与金额。
+     * 实时期末按批号定价汇总单品种单货位数量与金额。
      *
-     * @param itemId  品种主键
+     * @param rowKey  品种+货位键
      * @param context 上下文
      * @return 汇总块
      */
-    private PeriodBalanceDetailAssemblyContext.ItemSnapshotSum sumRealtimeEndForItem(
-        Long itemId,
+    private PeriodBalanceDetailAssemblyContext.ItemSnapshotSum sumRealtimeEndForItemLocation(
+        PeriodBalanceDetailItemLocationKey rowKey,
         PeriodBalanceDetailAssemblyContext context
     ) {
         List<DocInventoryItemSnapshotRowQueryModel> lotRows = null;
-        if (context.getEndRealtimeLotRowsByItemId() != null) {
-            lotRows = context.getEndRealtimeLotRowsByItemId().get(itemId);
+        if (context.getEndRealtimeLotRowsByItemLocationKey() != null) {
+            lotRows = context.getEndRealtimeLotRowsByItemLocationKey().get(rowKey);
         }
         PeriodBalanceDetailAssemblyContext.ItemSnapshotSum sum = new PeriodBalanceDetailAssemblyContext.ItemSnapshotSum();
+        Long itemId = null;
+        if (rowKey != null) {
+            itemId = rowKey.getItemId();
+        }
         sum.setItemId(itemId);
         if (lotRows == null) {
             return sum;
@@ -1102,16 +1187,63 @@ public class PeriodBalanceDetailAssembler {
      * @return 累加器
      */
     private PeriodBalanceDetailAggregateRow resolveOrCreateAggregateRow(
-        Map<Long, PeriodBalanceDetailAggregateRow> target,
-        Long itemId
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> target,
+        PeriodBalanceDetailItemLocationKey key
     ) {
-        PeriodBalanceDetailAggregateRow row = target.get(itemId);
+        if (key == null) {
+            return null;
+        }
+        PeriodBalanceDetailAggregateRow row = target.get(key);
         if (row == null) {
             row = new PeriodBalanceDetailAggregateRow();
-            row.setItemId(itemId);
-            target.put(itemId, row);
+            row.setItemId(key.getItemId());
+            row.setLocationStoreId(key.getLocationStoreId());
+            target.put(key, row);
         }
         return row;
+    }
+
+    /**
+     * 将某 Map 键中属于指定品种的货位键并入集合。
+     *
+     * @param itemId 品种
+     * @param source 源映射
+     * @param target 目标集合
+     */
+    private void mergeKeysForItem(
+        Long itemId,
+        Map<PeriodBalanceDetailItemLocationKey, ?> source,
+        Set<PeriodBalanceDetailItemLocationKey> target
+    ) {
+        if (itemId == null || source == null || target == null) {
+            return;
+        }
+        for (PeriodBalanceDetailItemLocationKey key : source.keySet()) {
+            if (key != null && itemId.equals(key.getItemId())) {
+                target.add(key);
+            }
+        }
+    }
+
+    /**
+     * 请求货位筛选与行键是否一致。
+     *
+     * @param rowKey  行键
+     * @param context 上下文
+     * @return 保留为 true
+     */
+    private boolean matchesLocationStoreFilter(
+        PeriodBalanceDetailItemLocationKey rowKey,
+        PeriodBalanceDetailAssemblyContext context
+    ) {
+        if (context == null || rowKey == null) {
+            return false;
+        }
+        Long filter = context.getLocationStoreId();
+        if (filter == null) {
+            return true;
+        }
+        return filter.equals(rowKey.getLocationStoreId());
     }
 
     /**

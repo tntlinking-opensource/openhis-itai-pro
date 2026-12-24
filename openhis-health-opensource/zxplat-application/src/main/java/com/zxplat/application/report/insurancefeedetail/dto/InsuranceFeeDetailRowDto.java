@@ -70,23 +70,29 @@ public class InsuranceFeeDetailRowDto {
     @Schema(description = "结算时间")
     private LocalDateTime setlTime;
 
-    /** 医疗费总额（结算 2 位展示）。 */
+    /**
+     * 医疗费总额（结算 2 位）：平台回执 {@code medfee_sumamt} + 本院全程自费（个人现金户已结 ROOT）。
+     */
     @Excel(name = "医疗费总额", sort = 7, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
-    @Schema(description = "医疗费总额")
+    @Schema(description = "医疗费总额（含院内全程自费）")
     private BigDecimal medfeeSumamt;
 
-    /** 基金支付总额。 */
+    /** 基金支付总额（平台回执；不含院内全程自费）。 */
     @Excel(name = "基金支付总额", sort = 8, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
     @Schema(description = "基金支付总额")
     private BigDecimal fundPaySumamt;
 
-    /** 个人账户支付。 */
+    /**
+     * 个人账户支付（医保个账 {@code acct_pay}；与现金支付互斥语义，不含院内现金自费）。
+     */
     @Excel(name = "个人账户支付", sort = 9, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
-    @Schema(description = "个人账户支付")
+    @Schema(description = "个人账户支付（医保个账）")
     private BigDecimal acctPay;
 
-    /** 现金支付。 */
+    /**
+     * 现金支付：平台 {@code psn_cash_pay} + 本院全程自费（个人现金户已结 ROOT）。
+     */
     @Excel(name = "现金支付", sort = 10, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
-    @Schema(description = "现金支付")
+    @Schema(description = "现金支付（含院内全程自费）")
     private BigDecimal psnCashPay;
 }

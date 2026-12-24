@@ -39,6 +39,7 @@ import com.zxplat.domain.custom.conditiontemplate.service.ConditionTemplateQuery
 import com.zxplat.application.inpatient.doctorstation.encountermanage.support.InpatientDoctorStationEncounterVisibilityResolver;
 import com.zxplat.application.shared.diagnosis.EncounterDiagnosisReferenceSupport;
 import com.zxplat.application.shared.diagnosis.EncounterDiagnosisSnapshotAssembler;
+import com.zxplat.application.shared.inpatient.AdmissionPrimaryDiagnosisRetentionGate;
 import com.zxplat.application.shared.inpatient.EncounterInpatientAdmissionOrchestrator;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientEncounterContextQueryModel;
 import com.zxplat.domain.share.constants.DoctorStationDiagnosisConstants;
@@ -70,6 +71,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.zxplat.domain.infrastructure.integration.emr.EmrAdmissionDiagnosisSyncExtension;
+import com.zxplat.domain.infrastructure.integration.insurance.inpatient.InpatientChargeInsuranceExtension;
+import com.zxplat.domain.infrastructure.integration.insurance.inpatient.ExtensionIn.InpatientChargeAdmissionExtensionIn;
+import com.zxplat.domain.infrastructure.integration.insurance.inpatient.ExtensionIn.InpatientChargeAdmissionPlatformQueryExtensionIn;
+import com.zxplat.domain.infrastructure.integration.insurance.inpatient.ExtensionOut.InpatientChargeAdmissionPlatformQueryExtensionOut;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -110,7 +115,10 @@ public class InpatientDoctorStationDiagnosisAppService {
     private final InpatientDoctorStationDiagnosisMapper inpatientDoctorStationDiagnosisMapper;
     private final PatientHistoryCommonDiagnosisAssembler patientHistoryCommonDiagnosisAssembler;
     private final EmrAdmissionDiagnosisSyncExtension emrAdmissionDiagnosisSyncExtension;
+    private final InpatientChargeInsuranceExtension inpatientChargeInsuranceExtension;
     private final EncounterDiagnosisReferenceSupport encounterDiagnosisReferenceSupport;
+    /** 删除后门禁：禁止删光唯一入院主诊（BR-IP-DOD-013）。 */
+    private final AdmissionPrimaryDiagnosisRetentionGate admissionPrimaryDiagnosisRetentionGate;
 
     /**
      * 加载住院就诊当前诊断列表（实时扫表，禁止仅依赖上下文 JSON）。
@@ -185,9 +193,9 @@ public class InpatientDoctorStationDiagnosisAppService {
     /**
      * 分页检索已发布诊断定义元数据。
      *
-     * @param request 关键字、中西医筛选与分页
+     * @param request 关键字、中西医筛选、可选显式目录来源与分页
      * @return 已发布定义分页行
-     * @throws BusinessException 中西医筛选码非法时抛出
+     * @throws BusinessException 中西医筛选码或显式来源非法时抛出
      */
     public ConditionDefinitionPageResponse getConditionDefinitionMetadata(PageConditionDefinitionRequest request) {
         // Gate：中西医筛选码须为合法枚举值
@@ -200,9 +208,8 @@ public class InpatientDoctorStationDiagnosisAppService {
                     "诊断中西医维度筛选参数非法");
             }
         }
-        // Pre：解析中西医筛选并分页查询定义
-        List<String> sourceIn =
-            inpatientDoctorStationDiagnosisMapper.parseDiagnosisKindSourceFilter(request.getDiagnosisKindCode());
+        // Pre：显式来源（病理 tumor_morph 等）优先；否则按中西医维度收敛
+        List<String> sourceIn = this.resolveConditionDefinitionSourceFilter(request);
         Page<DoctorStationConditionDefinitionRowModel> page =
             conditionDefinitionQueryService.pageActiveDoctorStationDefinitions(
                 request.getKeyword(),
@@ -221,16 +228,66 @@ public class InpatientDoctorStationDiagnosisAppService {
     }
 
     /**
+     * 解析诊断定义分页的目录来源过滤。
+     *
+     * <p>{@code sourceEnum} 非空时锁定单一目录（病案首页病理→{@code tumor_morph}）；
+     * 否则回落住院中西医维度默认（西医国临 / 中医疾病证候）。</p>
+     *
+     * @param request 分页请求
+     * @return 下推 SQL 的 sourceEnum IN 列表；null 表示不按来源收敛
+     * @throws BusinessException 显式来源不在白名单时抛出
+     */
+    private List<String> resolveConditionDefinitionSourceFilter(PageConditionDefinitionRequest request) {
+        // Gate：显式来源优先
+        if (request != null && StringUtils.isNotEmpty(request.getSourceEnum())) {
+            String source = request.getSourceEnum().trim();
+            if (!this.isAllowedExplicitCatalogSource(source)) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CONDITION_DEFINITION_INVALID_ARGUMENT,
+                    "诊断目录来源参数非法");
+            }
+            List<String> locked = new ArrayList<>();
+            locked.add(source);
+            return locked;
+        }
+        // Pre：无显式来源时按中西医维度
+        String kindCode = null;
+        if (request != null) {
+            kindCode = request.getDiagnosisKindCode();
+        }
+        return inpatientDoctorStationDiagnosisMapper.parseDiagnosisKindSourceFilter(kindCode);
+    }
+
+    /**
+     * 显式目录来源是否允许用于住院诊断定义检索。
+     *
+     * @param sourceEnum 术语目录来源码
+     * @return true 表示在西医白名单 / 国临 / 中医疾病证候内
+     */
+    private boolean isAllowedExplicitCatalogSource(String sourceEnum) {
+        if (DoctorStationDiagnosisConstants.CONDITION_SOURCE_CODES_WESTERN.contains(sourceEnum)) {
+            return true;
+        }
+        if (DoctorStationDiagnosisConstants.SOURCE_CLINICAL_V2.equals(sourceEnum)) {
+            return true;
+        }
+        return DoctorStationDiagnosisConstants.CONDITION_SOURCE_CODES_TCM.contains(sourceEnum);
+    }
+
+    /**
      * 批量保存住院诊断（仅维护 adm_encounter_diagnosis）。
      *
      * @param request 全量诊断批次（含主诊唯一、排序唯一等应用层校验）
      * @return 保存条数与 encounterDiagnosisId 列表
      * @throws BusinessException 门控失败或领域规则冲突时抛出
      */
+    @Transactional(rollbackFor = Exception.class)
     public SaveEncounterDiagnosisResponse saveDoctorDiagnosis(SaveEncounterDiagnosisRequest request) {
         // Gate：批次结构、住院类别、患者一致性（诊断允许后补，不按在院状态拦截）
         inpatientDoctorStationDiagnosisMapper.validateSaveEncounterDiagnosisRequest(request);
         inpatientDoctorStationDiagnosisMapper.validateIptDiseaseTypeCodesInBatch(request);
+        // Gate：入院主诊断必填（入院类型 + 主诊标记），否则医保 2403 与病案首页无入院诊断可用（BR-IP-DOD-013）
+        inpatientDoctorStationDiagnosisMapper.validateAdmissionPrimaryDiagnosisInBatch(request);
         InpatientEncounterContextQueryModel snapshot =
             this.inpatientDoctorStationEncounterVisibilityResolver.assertVisible(
                 request.getEncounterId(), request.getPatientId());
@@ -241,6 +298,8 @@ public class InpatientDoctorStationDiagnosisAppService {
             "请先选择患者");
         // Gate：将被移除或改定义的诊断若仍被引用则拒绝（DD §8.1）
         this.assertWesternBatchReferenceGate(request);
+        // Pre：保存前入院主诊定义（本页无原地编辑，改诊断=删旧行+新增行；前后对比才知道入院主诊是否变了）
+        Long admissionPrimaryBefore = this.resolveAdmissionPrimaryDefinitionId(request.getEncounterId());
         SaveEncounterDiagnosisResponse response;
         try {
             BatchUpsertEncounterDiagnosisAssociationCommand assocCmd =
@@ -255,6 +314,8 @@ public class InpatientDoctorStationDiagnosisAppService {
             log.warn("saveDoctorDiagnosis failed encounterId={}", request.getEncounterId(), ex);
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT, "保存失败，请稍后重试或联系管理员");
         }
+        // Cmd：入院主诊变了才向医保发 2403；出院诊断与非入院主诊不发，失败抛错并回滚本地诊断（与科室变更同策略）
+        this.syncAdmissionDiagnosisToInsuranceIfChanged(request.getEncounterId(), admissionPrimaryBefore);
         syncAdmissionDiagnosisToEmrIfEnabled(request.getEncounterId(), request.getPatientId());
         return response;
     }
@@ -446,6 +507,7 @@ public class InpatientDoctorStationDiagnosisAppService {
      * @return 删除结果与提示文案
      * @throws BusinessException 仍有医嘱引用或门控失败时抛出
      */
+    @Transactional(rollbackFor = Exception.class)
     public DeleteEncounterDiagnosisResponse delEncounterDiagnosis(DeleteEncounterDiagnosisRequest request) {
         Long encounterDiagnosisId = inpatientDoctorStationDiagnosisMapper.resolveDeleteEncounterDiagnosisId(request);
         // Gate：删除请求、住院类别、患者一致性（诊断允许后补，不按在院状态拦截）
@@ -469,9 +531,15 @@ public class InpatientDoctorStationDiagnosisAppService {
         inpatientDoctorStationDiagnosisMapper.validateInpatientEncounterWritableGate(snapshot);
         // Gate：医嘱/账单引用计数（DD §8.1）
         encounterDiagnosisReferenceSupport.assertNotReferenced(encounterDiagnosisId);
+        // Gate：禁止删光唯一入院主诊（BR-IP-DOD-013 / EX-IP-DOD-111）；须先新增并切主诊再删旧行
+        admissionPrimaryDiagnosisRetentionGate.assertDeleteKeepsAdmissionPrimary(
+            request.getEncounterId(),
+            List.of(encounterDiagnosisId));
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT,
             "请先选择患者");
+        // Pre：删除前入院主诊定义（删的是旧入院主诊且已有接替行时，删后对比才发得出去）
+        Long admissionPrimaryBeforeDelete = this.resolveAdmissionPrimaryDefinitionId(request.getEncounterId());
         try {
             RemoveEncounterDiagnosisAssociationCommand rmCmd = new RemoveEncounterDiagnosisAssociationCommand();
             RemoveEncounterDiagnosisAssociationCommand.RemoveEncounterDiagnosisAssociationItemCommand item =
@@ -494,6 +562,8 @@ public class InpatientDoctorStationDiagnosisAppService {
             log.warn("delEncounterDiagnosis failed encounterDiagnosisId={}", encounterDiagnosisId, ex);
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT, "删除失败，请稍后重试或联系管理员");
         }
+        // Cmd：删后入院主诊变了才发 2403（门禁已保证仍有入院主诊接替）；失败抛错并回滚本次删除
+        this.syncAdmissionDiagnosisToInsuranceIfChanged(request.getEncounterId(), admissionPrimaryBeforeDelete);
         syncAdmissionDiagnosisToEmrIfEnabled(request.getEncounterId(), gatePatientId);
         return inpatientDoctorStationDiagnosisMapper.toDeleteEncounterDiagnosisResponse(true, "删除成功");
     }
@@ -505,6 +575,7 @@ public class InpatientDoctorStationDiagnosisAppService {
      * @return 切换结果
      * @throws BusinessException 参数/可见性/持久化失败
      */
+    @Transactional(rollbackFor = Exception.class)
     public SwitchMainEncounterDiagnosisResponse switchMainEncounterDiagnosis(
         SwitchMainEncounterDiagnosisRequest request) {
         // Gate：主键必填
@@ -531,6 +602,8 @@ public class InpatientDoctorStationDiagnosisAppService {
         inpatientDoctorStationDiagnosisMapper.validateInpatientEncounterClassImp(snapshot);
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "请先登录后再操作");
+        // Pre：切换前入院主诊定义（目标行是入院类型时，切换后入院主诊即变）
+        Long admissionPrimaryBeforeSwitch = this.resolveAdmissionPrimaryDefinitionId(request.getEncounterId());
         // Cmd：领域切换主诊
         try {
             SwitchPrimaryEncounterDiagnosisCommand cmd = new SwitchPrimaryEncounterDiagnosisCommand();
@@ -545,6 +618,8 @@ public class InpatientDoctorStationDiagnosisAppService {
                 request.getEncounterDiagnosisId(), ex);
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT, "切换主诊断失败，请稍后重试或联系管理员");
         }
+        // Cmd：入院主诊变了才发 2403；切到出院类型行时入院主诊不变，不发；失败抛错并回滚本次切换
+        this.syncAdmissionDiagnosisToInsuranceIfChanged(request.getEncounterId(), admissionPrimaryBeforeSwitch);
         syncAdmissionDiagnosisToEmrIfEnabled(request.getEncounterId(), gatePatientId);
         // Asm：成功响应
         SwitchMainEncounterDiagnosisResponse response = new SwitchMainEncounterDiagnosisResponse();
@@ -618,6 +693,130 @@ public class InpatientDoctorStationDiagnosisAppService {
             emrAdmissionDiagnosisSyncExtension.syncAfterInpatientDiagnosisChanged(encounterId, patientId);
         } catch (RuntimeException ex) {
             log.warn("EMR admission diagnosis structured sync failed encounterId={}", encounterId, ex);
+        }
+    }
+
+    /**
+     * 解析当前入院主诊的诊断定义主键（入院类型 {@code 31}/{@code 3} 且带主诊标记的行）。
+     *
+     * <p>必须带主诊标记：2403 报文主诊来自「全就诊主诊标记行」，只有「标记行本身就是入院类型」时，
+     * 报文内容才等于入院主诊；标记行是出院类型/空类型、或「删了重下」中间态暂无标记行时一律返回 null，
+     * 调用方据此不发 2403，避免把出院诊断或回落行当入院诊断写进平台。</p>
+     *
+     * @param encounterId 就诊主键
+     * @return 入院主诊定义主键；无符合条件的行或定义为空时返回 null
+     */
+    private Long resolveAdmissionPrimaryDefinitionId(Long encounterId) {
+        // Pre：读本就诊全部有效诊断行（含西医与中医入院行，不按西医子集过滤）
+        List<EncounterDiagnosisQueryModel> rows = encounterQueryService.listEncounterDiagnoses(encounterId);
+        // Gate：无诊断行则无入院主诊，调用方据此跳过 2403
+        if (rows == null || rows.isEmpty()) {
+            return null;
+        }
+        List<EncounterDiagnosisQueryModel> admissionPrimaryRows = new ArrayList<>();
+        for (EncounterDiagnosisQueryModel row : rows) {
+            // Branch：只收「入院类型 + 主诊标记」行；空类型与出院类型行即使带标记也不算入院主诊
+            if (Boolean.TRUE.equals(row.getPrimaryFlag()) && this.isAdmissionDiagType(row.getDiagTypeCode())) {
+                admissionPrimaryRows.add(row);
+            }
+        }
+        // Gate：没有入院主诊行（未分型、主诊落在出院行、或删后待新增）则不参与同步
+        if (admissionPrimaryRows.isEmpty()) {
+            return null;
+        }
+        // Pre：中医病证组可能两行同标记，按 rank 升序（空排后）、主键兜底，保证前后两次取值稳定
+        admissionPrimaryRows.sort(Comparator
+            .comparing(EncounterDiagnosisQueryModel::getRank, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(EncounterDiagnosisQueryModel::getDiagnosisId, Comparator.nullsLast(Comparator.naturalOrder())));
+        // Asm：取排序首条的诊断定义
+        return admissionPrimaryRows.get(0).getConditionDefinitionId();
+    }
+
+    /**
+     * 判断诊断类型码是否为入院侧类型（入院诊断 {@code 31} / 入院初步诊断 {@code 3}）。
+     *
+     * @param diagTypeCode 诊断类型码（可为空）
+     * @return 入院侧类型为 true
+     */
+    private boolean isAdmissionDiagType(String diagTypeCode) {
+        // Pre：空码无法归桶，与首页 matchesScope「入院范围无类型码不匹配」一致
+        if (StringUtils.isBlank(diagTypeCode)) {
+            return false;
+        }
+        IptPatientDiseaseDiagType type = EnumUtil.fromCode(IptPatientDiseaseDiagType.class, diagTypeCode.trim());
+        // Branch：仅入院与入院初步进桶
+        if (type == null) {
+            return false;
+        }
+        return type == IptPatientDiseaseDiagType.ADMISSION
+            || type == IptPatientDiseaseDiagType.ADMISSION_PRELIMINARY;
+    }
+
+    /**
+     * 入院主诊变了才向医保发 2403（A 方案即时同步，不走结算兜底）。
+     *
+     * <p>仅当本次保存/切换/删除前后入院主诊定义不同、且删后仍有入院主诊时才发；未做过 2401 的就诊跳过，
+     * 2401 办理时会按最新诊断组装。2403 失败抛错，由调用方事务回滚本地诊断（与科室变更失败回滚同策略）。</p>
+     *
+     * @param encounterId 就诊主键
+     * @param beforeDefinitionId 保存前入院主诊定义主键（可为 null）
+     * @throws BusinessException 已平台入院但 2403 所需资料缺失或平台调用失败时抛出
+     */
+    private void syncAdmissionDiagnosisToInsuranceIfChanged(Long encounterId, Long beforeDefinitionId) {
+        // Pre：删后入院主诊（删了还没新增行的中间态为 null，此时不发，等新增行那次保存再发）
+        Long afterDefinitionId = this.resolveAdmissionPrimaryDefinitionId(encounterId);
+        // Gate：删后无入院主诊则无可同步内容
+        if (afterDefinitionId == null) {
+            return;
+        }
+        // Gate：入院主诊没变（只动了出院诊断或次诊）则不发 2403
+        if (beforeDefinitionId != null && beforeDefinitionId.equals(afterDefinitionId)) {
+            return;
+        }
+        // Gate：医保扩展未启用则只落本地，与 EMR 同步同策略
+        if (!inpatientChargeInsuranceExtension.isEnabled()) {
+            return;
+        }
+        // Pre：查平台入院快照（是否已 2401、人员编号、参保地、合同）
+        List<InpatientChargeAdmissionPlatformQueryExtensionOut> snapshots =
+            inpatientChargeInsuranceExtension.findAdmissionPlatformSnapshots(
+                new InpatientChargeAdmissionPlatformQueryExtensionIn().setEncounterIds(List.of(encounterId)));
+        InpatientChargeAdmissionPlatformQueryExtensionOut snapshot = null;
+        // Branch：命中已平台入院的那条快照
+        if (snapshots != null) {
+            for (InpatientChargeAdmissionPlatformQueryExtensionOut row : snapshots) {
+                if (row != null && Boolean.TRUE.equals(row.getPlatformAdmitted())) {
+                    snapshot = row;
+                    break;
+                }
+            }
+        }
+        // Gate：未做过 2401 则平台无入院记录可变更，2401 办理时自然带上最新诊断
+        if (snapshot == null) {
+            return;
+        }
+        // Gate：缺合同或人员编号时 2403 发不出去，抛错回滚本地诊断，避免院内已改、平台仍是旧值
+        if (snapshot.getContractId() == null || StringUtils.isBlank(snapshot.getPsnNo())) {
+            throw new BusinessException(
+                ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT,
+                "医保入院信息变更缺少合同或人员编号，诊断未保存，请稍后重试或联系管理员");
+        }
+        // Cmd：组装 2403 命令（人员编号取入院映射、身份证当就诊凭证、不重新读卡，报文按当前科室与主诊组装）
+        InpatientChargeAdmissionExtensionIn command = new InpatientChargeAdmissionExtensionIn();
+        command.setEncounterId(encounterId);
+        command.setContractId(snapshot.getContractId());
+        command.setInsuredPersonNo(snapshot.getPsnNo());
+        command.setInsuplcAdmdvs(snapshot.getInsuplcAdmdvs());
+        command.setIdCardAsMdtrtCert(Boolean.TRUE);
+        try {
+            inpatientChargeInsuranceExtension.changeInpatientInfo(command);
+        } catch (RuntimeException ex) {
+            // Asm：平台/组包失败抛错并带上原因原话（缺医保编码、缺身份证等），由调用方事务回滚本地诊断
+            log.warn("syncAdmissionDiagnosisToInsurance 2403 failed encounterId={}", encounterId, ex);
+            throw new BusinessException(
+                ErrorCodeConstants.ENCOUNTER_RULE_CONFLICT,
+                "医保入院信息变更失败，诊断未保存：" + ex.getMessage(),
+                ex);
         }
     }
 

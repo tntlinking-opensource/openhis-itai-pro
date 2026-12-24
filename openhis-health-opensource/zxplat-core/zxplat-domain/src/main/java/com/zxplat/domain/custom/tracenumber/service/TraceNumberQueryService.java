@@ -543,6 +543,41 @@ public class TraceNumberQueryService {
     }
 
     /**
+     * 按码过滤出主档已建档的追溯码（BR-TRC-020 按码分叉，不再按批号分叉）。
+     *
+     * <p>消耗侧（发药/核发）只对「本院建过主档的码」写 OUT 流水。
+     * 全院从未建档的码，即使同批号下别的码已建档，也一律按无码处理：
+     * 不参与覆盖判定、不写主表流水、更不因此阻断发药。</p>
+     *
+     * <p>编排层口径：本次扫码<strong>含任一未建档码</strong> → 不做整行盖住硬拦，有主档码实扣 =
+     * min(发药拆零需求, 已建档剩余合计)；码<strong>全部已建档</strong> → 仍须剩余盖住整行发药量。
+     * 本方法只负责按码滤出有主档集合。</p>
+     *
+     * <p>仅剔除「主档不存在」，不在此判断品项/批号是否匹配：已建档但品批不符的码仍留给
+     * 业务侧既有软/硬边界处理，避免静默跳过造成业务行留码而主档未扣。</p>
+     *
+     * @param traceCodes 已扫追溯码（逗号串须先展开）
+     * @return 保序的有主档码列表；全部未建档时为空列表
+     */
+    public List<String> filterTraceCodesWithMasterRecord(Collection<String> traceCodes) {
+        List<String> codes = this.normalizeTraceCodeList(traceCodes);
+        // 未扫：无有主档码
+        if (codes.isEmpty()) {
+            return codes;
+        }
+        Map<String, TraceNumber> masterByTraceNo = this.loadMastersByTraceNos(new HashSet<>(codes));
+        List<String> withMaster = new ArrayList<>();
+        for (String normalized : codes) {
+            // 全院未建档：该码跳过覆盖校验与写流水
+            if (masterByTraceNo.get(normalized) == null) {
+                continue;
+            }
+            withMaster.add(normalized);
+        }
+        return withMaster;
+    }
+
+    /**
      * 按品+批取主档贴码单位/比例快照（DD §4.3 结算；不限在院态）。
      *
      * <p>同品批多码时取首条 {@code trace_unit_ratio &gt; 0} 的快照；无主档或快照非法时 empty，
@@ -1010,6 +1045,18 @@ public class TraceNumberQueryService {
         if (locationScope) {
             List<TraceNumberRecord> locationRecords =
                 traceNumberRecordRepository.findAllByLocationIdAndIsDeletedFalse(effectiveQuery.getLocationId());
+            if (effectiveQuery.getLocationStoreId() != null) {
+                List<TraceNumberRecord> storeScoped = new ArrayList<>();
+                for (TraceNumberRecord record : locationRecords) {
+                    if (record == null) {
+                        continue;
+                    }
+                    if (effectiveQuery.getLocationStoreId().equals(record.getLocationStoreId())) {
+                        storeScoped.add(record);
+                    }
+                }
+                locationRecords = storeScoped;
+            }
             locationNetByTraceNo = TraceNumberLocationNetSupport.aggregateNetSplitByTraceNo(locationRecords);
             locationInStockTraceNos = new HashSet<>();
             for (Map.Entry<String, BigDecimal> entry : locationNetByTraceNo.entrySet()) {
@@ -1352,7 +1399,9 @@ public class TraceNumberQueryService {
     /**
      * 消耗侧剩余先出分摊（DD §3.2）：在已扫集合内按剩余升序扣减，同分比建档时间、再比码串。
      *
-     * <p>仅返回实扣 &gt; 0 的码；覆盖不足时返回 empty，禁止带着盖不住的码串写 OUT。</p>
+     * <p>仅返回实扣 &gt; 0 的码；覆盖不足时返回 empty，禁止带着盖不住的码串写 OUT
+     * （全已建档行仍须整行盖住）。混合行（含未建档码）请用
+     * {@link #allocateRemainingFirstSplitUpToRemainingForDispenseOut}。</p>
      *
      * @param traceCodes           已扫追溯码（顺序仅交互用，分摊不依赖扫序）
      * @param lineQuantity         行业务数量
@@ -1365,6 +1414,57 @@ public class TraceNumberQueryService {
         BigDecimal lineQuantity,
         String unitCode,
         MedicationProductUnitConversionSource unitConversionSource
+    ) {
+        return this.allocateRemainingFirstSplitForDispenseOutInternal(
+            traceCodes, lineQuantity, unitCode, unitConversionSource, false);
+    }
+
+    /**
+     * 消耗侧剩余先出分摊（混合行：实扣 = min(发药拆零需求, 已建档剩余合计)）。
+     *
+     * <p>供混合行（本次扫码含未建档码）：不做整行盖住硬拦，有主档码仍按剩余升序正常扣。
+     * <b>必须先看发药数</b>——实扣合计不得超过本次发药拆零需求，也不得超过已建档码剩余合计；
+     * 禁止无视发药量把主档剩余无脑扣光。发药数非法/无法换算 → empty，不扣主档。</p>
+     *
+     * @param traceCodes           已建档追溯码（调用方已剔除未建档码）
+     * @param lineQuantity         行发药业务数量（实扣上限之一）
+     * @param unitCode             行业务单位
+     * @param unitConversionSource 换算源
+     * @return 每码实扣拆零（有序）；发药数非法、无一码可扣或无法换算时 empty
+     */
+    public Optional<List<DispenseOutPerCodeSplit>> allocateRemainingFirstSplitUpToRemainingForDispenseOut(
+        Collection<String> traceCodes,
+        BigDecimal lineQuantity,
+        String unitCode,
+        MedicationProductUnitConversionSource unitConversionSource
+    ) {
+        // 无发药数：禁止无脑扣主档
+        if (lineQuantity == null || lineQuantity.compareTo(BigDecimal.ZERO) <= 0) {
+            return Optional.empty();
+        }
+        return this.allocateRemainingFirstSplitForDispenseOutInternal(
+            traceCodes, lineQuantity, unitCode, unitConversionSource, true);
+    }
+
+    /**
+     * 剩余先出分摊内核：待摊量始终来自发药拆零需求，每码实扣不超过该码剩余。
+     *
+     * <p>{@code allowPartial=false}：盖不住整行发药需求 → empty（禁止部分写）。
+     * {@code allowPartial=true}：返回 min(发药需求, 剩余合计) 已摊部分，仍不超出发药数。</p>
+     *
+     * @param traceCodes           追溯码集合
+     * @param lineQuantity         行发药业务数量（实扣上限来源）
+     * @param unitCode             行业务单位
+     * @param unitConversionSource 换算源
+     * @param allowPartial         true=允许部分扣；false=须整行盖住
+     * @return 每码实扣；无法分摊时 empty
+     */
+    private Optional<List<DispenseOutPerCodeSplit>> allocateRemainingFirstSplitForDispenseOutInternal(
+        Collection<String> traceCodes,
+        BigDecimal lineQuantity,
+        String unitCode,
+        MedicationProductUnitConversionSource unitConversionSource,
+        boolean allowPartial
     ) {
         Optional<BigDecimal> totalRequired = this.resolveDispenseOutRequiredSplit(
             traceCodes, lineQuantity, unitCode, unitConversionSource);
@@ -1433,8 +1533,8 @@ public class TraceNumberQueryService {
             allocated.add(row);
             remainToAllocate = remainToAllocate.subtract(take);
         }
-        // 盖不住：禁止部分写 OUT
-        if (remainToAllocate.compareTo(BigDecimal.ZERO) > 0) {
+        // 全已建档路径：盖不住禁止部分写 OUT
+        if (!allowPartial && remainToAllocate.compareTo(BigDecimal.ZERO) > 0) {
             return Optional.empty();
         }
         // 无一码实扣：视为未扫，软判定不足
@@ -1899,7 +1999,7 @@ public class TraceNumberQueryService {
      */
     public static final class DispenseOutPerCodeSplit {
 
-        /** 追溯码。 */
+        /** 追溯码（规范化后单码；与主档 {@code trace_no} 同值）。 */
         private String traceNo;
 
         /** 本码实扣拆零量。 */
@@ -2241,6 +2341,7 @@ public class TraceNumberQueryService {
         model.setRecordCategoryEnum(record.getRecordCategoryEnum());
         model.setRecordDirectionEnum(record.getRecordDirectionEnum());
         model.setLocationId(record.getLocationId());
+        model.setLocationStoreId(record.getLocationStoreId());
         model.setQuantity(record.getQuantity());
         model.setUnitCode(record.getUnitCode());
         model.setSplitQuantity(record.getSplitQuantity());

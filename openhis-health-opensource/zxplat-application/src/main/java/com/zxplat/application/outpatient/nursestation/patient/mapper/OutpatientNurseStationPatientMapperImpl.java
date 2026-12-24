@@ -82,7 +82,10 @@ public class OutpatientNurseStationPatientMapperImpl implements OutpatientNurseS
         }
         NurseStationPatientQueueItemDto dto = new NurseStationPatientQueueItemDto();
         dto.setEncounterId(row.getEncounterId());
+        dto.setPatientId(row.getPatientId());
         dto.setPatientName(row.getPatientName());
+        dto.setOrganizationName(row.getOrganizationName());
+        dto.setDoctorName(row.getDoctorName());
         dto.setGenderEnum(row.getGenderEnum());
         AdministrativeGender gender = EnumUtil.fromCode(AdministrativeGender.class, row.getGenderEnum());
         // 术语命中才写展示文案，避免把 code 当中文

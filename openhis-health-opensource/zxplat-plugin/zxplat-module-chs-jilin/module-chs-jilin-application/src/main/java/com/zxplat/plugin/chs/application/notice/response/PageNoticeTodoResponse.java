@@ -21,4 +21,6 @@ public class PageNoticeTodoResponse {
     private long total;
     /** 当前页待办行。 */
     private List<NoticeTodoRowDto> records = new ArrayList<>();
+    /** 当前租户+状态下全部不重复生效日（降序，供筛选下拉）。 */
+    private List<String> effectiveDateOptions = new ArrayList<>();
 }

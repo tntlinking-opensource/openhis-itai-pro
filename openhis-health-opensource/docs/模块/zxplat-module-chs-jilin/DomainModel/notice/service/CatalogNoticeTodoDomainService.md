@@ -15,12 +15,16 @@ doc_type: type_card
 
 | 方法 | 说明 |
 |------|------|
-| `closeTodo` | |
-| `upsertOpenTodo` | |
+| `closeTodo` | 人工关闭 OPEN（BR-06） |
+| `upsertOpenTodo` | 合规 upsert；同 line 去重（BR-13） |
+| `closeDuplicateOpenStopTodos` | 关闭同 line 多条 OPEN |
+| `closeOrphanOpenStopTodos` | 关闭不在应催办集合的 OPEN STOP |
+| `closeLegacyOpenStopTodosWithoutLine` | 关闭无 line_id 历史合并待办 |
+| `countOpenStopTodos` | OPEN STOP 计数 |
 
 ## 说明
 
-（L1 类型卡；与 domain 源码同路径。Mode B 迁移自动生成，细节见聚合 DM。）
+L1 类型卡。契约真源：DM-CHS-CAT-005 INV-6/7、BR-13。
 
 ## 导航
 

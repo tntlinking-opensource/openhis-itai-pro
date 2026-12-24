@@ -173,6 +173,8 @@ public class TcmDecoctionAssembler {
         // Pre：无有效 SR 时仅拦截已进入收费/结算的费用；取消后残留的 DRAFT/PLANNED 由后续 void 清理，不得误拦再补充
         List<ChargeItem> items = chargeItemQueryService.listChargeItemsByEncounterAndProduct(
             encounterId, TableNameConstants.WKF_ACTIVITY_DEFINITION, activityId);
+        // Pre：排除反结/半退已替代的源 SETTLED，避免冻结行误拦再补充（BR-IP-RVS-011）
+        items = chargeItemQueryService.filterOutSupersededSettledLines(encounterId, items);
         String trimmedPrescriptionNo = prescriptionNo.trim();
         Map<Long, String> prescriptionByServiceRequestId =
             this.mapServiceRequestPrescriptionNos(items);
@@ -220,6 +222,8 @@ public class TcmDecoctionAssembler {
         // Pre：按代煎产品拉本就诊收费行，经 based_on 反查方号后判收费态（不依赖 live companion SR）
         List<ChargeItem> items = chargeItemQueryService.listChargeItemsByEncounterAndProduct(
             encounterId, TableNameConstants.WKF_ACTIVITY_DEFINITION, activityId);
+        // Pre：排除反结已替代的源 SETTLED，仅认链末端有效叶（BR-IP-RVS-011）
+        items = chargeItemQueryService.filterOutSupersededSettledLines(encounterId, items);
         String trimmedPrescriptionNo = prescriptionNo.trim();
         Map<Long, String> prescriptionByServiceRequestId =
             this.mapServiceRequestPrescriptionNos(items);
@@ -616,15 +620,14 @@ public class TcmDecoctionAssembler {
     }
 
     /**
-     * 解析租户代煎诊疗项目主键（名称精确匹配 {@link DoctorStationTcmConstants#DECOCTION_ACTIVITY_NAME}）。
+     * 解析租户代煎诊疗项目主键（业务编码精确匹配 {@link DoctorStationTcmConstants#DECOCTION_ACTIVITY_BUS_NO}）。
      *
      * @return 代煎 activity 主键
      * @throws BusinessException 未配置或名称不唯一时
      */
     private Long requireDecoctionActivityId() {
         try {
-            return activityDefinitionQueryService.requireIdByExactName(
-                DoctorStationTcmConstants.DECOCTION_ACTIVITY_NAME);
+            return activityDefinitionQueryService.requireIdByExactBusNo(DoctorStationTcmConstants.DECOCTION_ACTIVITY_BUS_NO);
         } catch (RuntimeException ex) {
             throw new BusinessException(
                 ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT,

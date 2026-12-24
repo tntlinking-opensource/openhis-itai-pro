@@ -169,6 +169,28 @@
 | `historyFlag` | `Boolean` | 规则计算 | 是否存在有效过敏记录 |
 | `recordCount` | `Long` | 聚合计数 | 命中记录数 |
 
+#### 4.6.3 `SkinTestRecordReportLineQueryModel`（对应 `pageSkinTestRecordReport`）
+
+| 字段名（Java） | 类型 | 来源（表.列） | 说明 |
+| -------------- | ---- | ------------- | ---- |
+| `id` | `Long` | `cln_allergy_intolerance.id` | 皮试记录主键 |
+| `requestId` | `Long` | `request_id` | 皮试检查 SR 锚定 |
+| `encounterId` | `Long` | `encounter_id` | 就诊 |
+| `patientId` | `Long` | `patient_id` | 患者 |
+| `medicationId` | `Long` | `medication_id` | 药品定义 |
+| `lotNumber` | `String` | `lot_number` | 批号 |
+| `clinicalStatusEnum` | `String` | `clinical_status_enum` | 临床状态 code |
+| `verificationStatusEnum` | `String` | `verification_status_enum` | 验证状态 code |
+| `typeEnum` | `String` | `type_enum` | 来源类型 |
+| `description` | `String` | `description` | 反应描述 |
+| `note` | `String` | `note` | 备注 |
+| `recordedDate` | `LocalDateTime` | `recorded_date` | 开始时间 |
+| `lastReactionOccurrence` | `LocalDateTime` | `last_reaction_occurrence` | 结束时间 |
+| `practitionerId` | `Long` | `practitioner_id` | 执行护士 |
+| `checkPractitionerId` | `Long` | `check_practitioner_id` | 核对护士 |
+
+**入参** `SkinTestRecordReportPageQuery`：继承分页基类；`dateFrom`/`dateTo`；`resolvedEncounterClassCode`；`clinicalStatusEnum`；`resolvedPatientIds`；`resolvedEncounterIds`。
+
 ---
 
 ## 5. 写侧与读侧白名单（命令字段全集）
@@ -249,6 +271,7 @@
 | ---- | ---- | ------------------------- | -------- | ---------------- |
 | `getRecordInfo` | `Long encounterId` | `List<AllergyIntoleranceRecordQueryModel>` | 按就诊过滤并组装记录列表 | `TC-ALI-R-001` |
 | `getAllergyHistoryFlag` | `Long patientId, Long encounterId` | `AllergyHistoryFlagQueryModel` | 统计有效记录并派生布尔标记 | `TC-ALI-R-002` |
+| `pageSkinTestRecordReport` | `SkinTestRecordReportPageQuery` | `Page<SkinTestRecordReportLineQueryModel>` | 皮试来源 + 时间窗 + 可选 AMB/IMP EXISTS + 阴阳性 + 关键字 scope；`recorded_date DESC` | `TC-ALI-R-003` |
 
 **读方法注释锚点（统一）**：构建查询条件（含软删过滤）→ 单次 SQL/仓储调用并完成分页统计 → 组装 QueryModel（无写库）。
 
@@ -300,7 +323,7 @@
 - [ ] `§4.2` 字段表与 DM `§3.1` 完整对齐，无字段遗漏
 - [ ] `§5.1` 写方法数量为 2，与 DM `§6.1` 一致
 - [ ] 每个写方法均包含命令文件、字段全集、绑定项、方法契约摘要
-- [ ] `§5.2` 读方法数量为 2，与 DM `§6.2` 一致
+- [ ] `§5.2` 读方法含 `getRecordInfo` / `getAllergyHistoryFlag` / `pageSkinTestRecordReport`，与 DM `§6.2` 一致
 - [ ] `§6` BR 覆盖 BR-ALI-001 ~ BR-ALI-004
 - [ ] `§7` 事件数量为 2，与 DM `§5` 一致
 - [ ] 全文无“待确认/后续补充/占位实现”措辞

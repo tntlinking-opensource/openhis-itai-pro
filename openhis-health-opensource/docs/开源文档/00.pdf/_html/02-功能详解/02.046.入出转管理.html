@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>02.046.入出转管理</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="入出转管理">02.046 入出转管理</h1>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>编号</td>
+<td><code>02.046</code></td>
+</tr>
+<tr>
+<td>功能</td>
+<td>入出转管理</td>
+</tr>
+<tr>
+<td>应用服务</td>
+<td><code>NurseStationATDManagerAppService</code></td>
+</tr>
+<tr>
+<td>包</td>
+<td><code>com.zxplat.application.inpatient.nursestation.ATDManager.service</code></td>
+</tr>
+<tr>
+<td>源码位置</td>
+<td><code>zxplat-application/src/main/java/com/zxplat/application/inpatient/nursestation/ATDManager/service/NurseStationATDManagerAppService.java</code></td>
+</tr>
+<tr>
+<td>交付形态</td>
+<td>核心（<code>zxplat-application</code>）</td>
+</tr>
+<tr>
+<td>状态</td>
+<td>已有代码</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>02-功能清单 · 功能详解目录</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="功能概述">1. 功能概述</h2>
+<p><strong>入出转管理</strong> 由应用服务
+<code>NurseStationATDManagerAppService</code> 编排。
+框架按应用服务的公开方法注册 HTTP
+接口；本页列出这些入口，不展开请求字段。</p>
+<h2 id="公开方法">2. 公开方法</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>方法</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>listBedBoard</code></td>
+<td>IF-IP-NUR-ATD-01：床位列表查询（位置块 + 占床患者块）</td>
+</tr>
+<tr>
+<td><code>executeBedOperation</code></td>
+<td>IF-IP-NUR-ATD-02：分床/换床/互换提交</td>
+</tr>
+<tr>
+<td><code>listDischargePendingExecutions</code></td>
+<td>IF-IP-NUR-ATD-03：出院前待执行医嘱列表</td>
+</tr>
+<tr>
+<td><code>listDischargePendingMedications</code></td>
+<td>IF-IP-NUR-ATD-04：出院前待发/待退药列表</td>
+</tr>
+<tr>
+<td><code>executeInpatientDischarge</code></td>
+<td>IF-IP-NUR-ATD-05：办理出院（待出院 → 待结算）</td>
+</tr>
+<tr>
+<td><code>cancelInpatientNurseDischarge</code></td>
+<td>IF-IP-NUR-ATD-08：取消办理出院（待结算 → 待出院或已入科）</td>
+</tr>
+<tr>
+<td><code>clearDischargedBed</code></td>
+<td>IF-IP-NUR-ATD-06：清床离院（已结算 → 离院并释床）</td>
+</tr>
+<tr>
+<td><code>listMissingDispenseTraceTips</code></td>
+<td>IF-IP-NUR-ATD-06a：清床前缺追溯码软提示列表（读；不拦清床）</td>
+</tr>
+</tbody>
+</table>
+<h2 id="说明">3. 说明</h2>
+<ul>
+<li>方法说明取自源码 JavaDoc 首句；没有 JavaDoc
+的方法只保留方法名。</li>
+<li>未启用对应插件时，插件页中的能力不会进入运行进程。</li>
+<li>本页不链到本目录以外的文档。</li>
+</ul>
+</body></html>

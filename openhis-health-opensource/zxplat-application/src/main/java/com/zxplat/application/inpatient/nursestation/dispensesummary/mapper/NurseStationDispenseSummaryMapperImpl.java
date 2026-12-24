@@ -38,6 +38,7 @@ import com.zxplat.domain.share.enums.SupplyCategory;
 import com.zxplat.domain.share.enums.SupplyType;
 import com.zxplat.domain.share.enums.TherapyType;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateSummarySupplyRequestCommand;
+import com.zxplat.domain.workflow.supplyrequest.command.RejectRequestCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.RemoveByBusNoCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.SubmitApprovalCommand;
 import com.zxplat.domain.workflow.supplyrequest.queries.SupplyRequestDocumentListQuery;
@@ -153,7 +154,10 @@ public class NurseStationDispenseSummaryMapperImpl implements NurseStationDispen
     }
 
     /**
-     * 装配 IF-IP-SUM-02 汇总单头分页 Query：type 27、时间窗、关键字与药房门控。
+     * 装配 IF-IP-SUM-02 汇总单头分页 Query：type 27、制单时段、关键字与药房门控。
+     *
+     * <p>请求 {@code startDate}/{@code endDate} 映射为 {@code occurrenceTimeFrom}/{@code occurrenceTimeTo}
+     *（点汇总制单日），<strong>不</strong>写入 {@code apply_time} 窗——否则未发送（{@code apply_time} 空）单会被滤掉。</p>
      *
      * @param request            前端请求
      * @param purposeLocationIds  当前用户可操作药房 id（未指定单药房时使用）
@@ -166,9 +170,12 @@ public class NurseStationDispenseSummaryMapperImpl implements NurseStationDispen
         SupplyRequestDocumentListQuery query = new SupplyRequestDocumentListQuery();
         PageQueryBinder.bind(request, query);
         query.setTypeEnum(SupplyType.MEDICATION_SUMMARY_ORDER.getCode());
+        // 制单日口径：清空父类可能写入的 apply_time 窗，改写 occurrence 窗
+        query.setStartDate(null);
+        query.setEndDate(null);
         if (request != null) {
-            query.setStartDate(request.getStartDate());
-            query.setEndDate(request.getEndDate());
+            query.setOccurrenceTimeFrom(request.getStartDate());
+            query.setOccurrenceTimeTo(request.getEndDate());
             Long purposeLocationId = request.getPurposeLocationId();
             if (purposeLocationId != null && purposeLocationId.longValue() != 0L) {
                 query.setPurposeLocationId(purposeLocationId);
@@ -346,10 +353,11 @@ public class NurseStationDispenseSummaryMapperImpl implements NurseStationDispen
                 item.setApplyTime(null);
                 item.setOccurrenceTime(occurrenceTime);
                 Long dispensingPharmacyId = group.getLocationId();
-                // 业务含义：单端点 purpose 真源，仅写发放药房 purpose_*。
+                // 业务含义：单端点 purpose 真源，仅写发放药房 purpose_*（含货位自适应）。
                 String locationTypeCode = locationQueryService.requireSupplyRequestTypeForLocationId(
                     dispensingPharmacyId).getCode();
                 item.setPurposeLocationId(dispensingPharmacyId);
+                item.setPurposeLocationStoreId(group.getLocationStoreId());
                 item.setPurposeTypeEnum(locationTypeCode);
                 item.setCategoryEnum(SupplyCategory.STOCK_SUPPLY.getCode());
                 if (group.getDispenseIds() != null && !group.getDispenseIds().isEmpty()) {
@@ -382,7 +390,7 @@ public class NurseStationDispenseSummaryMapperImpl implements NurseStationDispen
     }
 
     /**
-     * 装配 IF-IP-SUM-04 写成功响应。
+     * 装配 IF-IP-SUM-04 写成功响应（保存后已同事务自动发送至药房）。
      */
     @Override
     public CreateMedicationSummaryResponse toCreateMedicationSummaryResponse(List<String> summaryNos) {
@@ -393,11 +401,11 @@ public class NurseStationDispenseSummaryMapperImpl implements NurseStationDispen
         }
         response.setSummaryNos(safeNos);
         if (safeNos.size() > 1) {
-            response.setMessage("已按药房拆分保存汇总单");
+            response.setMessage("已按药房拆分汇总并发送 " + safeNos.size() + " 张，等待药房核发");
         } else if (safeNos.isEmpty()) {
             response.setMessage("汇总保存失败，请检查所选明细状态");
         } else {
-            response.setMessage("汇总保存成功，请发送后等待药房核发");
+            response.setMessage("汇总已发送至药房，等待核发");
         }
         return response;
     }
@@ -446,6 +454,31 @@ public class NurseStationDispenseSummaryMapperImpl implements NurseStationDispen
         RemoveByBusNoCommand.RemoveByBusNoItemCommand item = new RemoveByBusNoCommand.RemoveByBusNoItemCommand();
         item.setBusNo(summaryNo);
         command.setItem(item);
+        return command;
+    }
+
+    /**
+     * 装配 IF-IP-SUM-08 已发送撤回命令（与药房 IF-IPS-04 驳回同构）。
+     *
+     * @param summaryNo        汇总单号
+     * @param approverId       撤回操作医务人员
+     * @param operatorId       操作人用户
+     * @param rejectReasonCode 撤回原因 code；可空
+     * @return 领域驳回命令
+     */
+    @Override
+    public RejectRequestCommand toRejectRequestCommand(
+        String summaryNo,
+        Long approverId,
+        Long operatorId,
+        String rejectReasonCode) {
+        RejectRequestCommand command = new RejectRequestCommand();
+        command.setOperatorId(operatorId);
+        RejectRequestCommand.RejectRequestItemCommand item = new RejectRequestCommand.RejectRequestItemCommand();
+        item.setBusNo(summaryNo);
+        item.setApproverId(approverId);
+        item.setChangeReasonCode(rejectReasonCode);
+        command.setItems(List.of(item));
         return command;
     }
 

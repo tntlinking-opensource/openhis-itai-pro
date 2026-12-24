@@ -229,29 +229,51 @@ export function getInpatientStatusTagStyles(status: string) {
  * @returns 包含背景色和文字颜色的样式对象
  */
 export function getOutpatientStatusTagStyles(status: string) {
+  /** 待诊黄 / 在诊绿 / 完诊蓝灰（结束态低对比，不与绿抢视觉） */
+  const waiting = { bgColor: '#E6A23C', textColor: '#FFFFFF' };
+  const inProgress = { bgColor: '#67C23A', textColor: '#FFFFFF' };
+  const completed = { bgColor: '#78909C', textColor: '#FFFFFF' };
+  const onHold = { bgColor: '#FF9800', textColor: '#FFFFFF' };
+
   const colorMap: Record<string, { bgColor: string; textColor: string }> = {
     // 中文名称
-    待诊: { bgColor: '#E6A23C', textColor: '#FFFFFF' },
-    在诊: { bgColor: '#67C23A', textColor: '#FFFFFF' },
-    暂离: { bgColor: '#FF9800', textColor: '#FFFFFF' },
-    诊毕: { bgColor: '#909399', textColor: '#FFFFFF' },
-    完成: { bgColor: '#4CAF50', textColor: '#FFFFFF' },
+    待诊: waiting,
+    待挂号: waiting,
+    已分诊: waiting,
+    在诊: inProgress,
+    就诊中: inProgress,
+    暂离: onHold,
+    诊毕: completed,
+    完诊: completed,
+    完成: completed,
     退号: { bgColor: '#F56C6C', textColor: '#FFFFFF' },
     已中断: { bgColor: '#9E9E9E', textColor: '#FFFFFF' },
     错误: { bgColor: '#F44336', textColor: '#FFFFFF' },
     未知: { bgColor: '#BDBDBD', textColor: '#FFFFFF' },
-    // 英文 code
-    draft: { bgColor: '#E6A23C', textColor: '#FFFFFF' },
-    'in-progress': { bgColor: '#67C23A', textColor: '#FFFFFF' },
-    'on-hold': { bgColor: '#FF9800', textColor: '#FFFFFF' },
-    'on-discharged': { bgColor: '#909399', textColor: '#FFFFFF' },
-    completed: { bgColor: '#4CAF50', textColor: '#FFFFFF' },
+    // 英文 / 持久化 code（大小写均挂）
+    draft: waiting,
+    planned: waiting,
+    registered: waiting,
+    triaged: waiting,
+    PLANNED: waiting,
+    REGISTERED: waiting,
+    TRIAGED: waiting,
+    'in-progress': inProgress,
+    IN_PROGRESS: inProgress,
+    'on-hold': onHold,
+    ON_HOLD: onHold,
+    'on-discharged': completed,
+    discharged: completed,
+    DISCHARGED: completed,
+    completed: completed,
+    COMPLETED: completed,
     cancelled: { bgColor: '#F56C6C', textColor: '#FFFFFF' },
     discontinued: { bgColor: '#9E9E9E', textColor: '#FFFFFF' },
     'entered-in-error': { bgColor: '#F44336', textColor: '#FFFFFF' },
     unknown: { bgColor: '#BDBDBD', textColor: '#FFFFFF' },
   };
-  return colorMap[status] || { bgColor: '#BDBDBD', textColor: '#FFFFFF' };
+  const key = (status ?? '').trim();
+  return colorMap[key] || colorMap[key.toUpperCase()] || { bgColor: '#BDBDBD', textColor: '#FFFFFF' };
 }
 
 /**

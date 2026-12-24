@@ -1,6 +1,6 @@
 # 门诊发药报表 · 应用服务详细设计（SDD）
 
-> **编码**：AS-RPT-003-SDD · **版本**：v1.15 · **日期**：2026-09-02
+> **编码**：AS-RPT-003-SDD · **版本**：v1.16 · **日期**：2026-11-26
 > **编排权威**：`AS-RPT-003-门诊发药报表.md`（v1.15）
 > **领域权威**：`DM-MED-002`、`DM-MED-001`、`DM-MED-003`、`DM-ADM-011`、`DM-WKF-006`  
 > **说明**：纯读；两路 = 患者发退药 ∪ 科室药品领用/退领；**禁止**在本文件写 Gap。
@@ -86,7 +86,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/report/me
 | --- | --- | --- | --- |
 | 记录类型 | `PharmacyDispenseRecordConstants.RECORD_TYPE_*` | DM-MED-002 发放状态/枚举 | 全部/发药/退药 |
 | 药品类型 | `SummarizeOutpatientMedicationDispenseReportRequest.medicationCategoryCodes` | DM-MED-001 `category_code` | 多选筛 |
-| 汇总维度 | `SummarizeOutpatientMedicationDispenseReportRequest.summaryDimension` | AS-RPT-003 §1.3 | `PHARMACY`/`ITEM`/`CATEGORY`/`DEPARTMENT`（见 `MedicationDispenseReportConstants`） |
+| 汇总维度 | `SummarizeOutpatientMedicationDispenseReportRequest.summaryDimension` | AS-RPT-003 §1.3 | `PHARMACY`/`ITEM`/`CATEGORY`/`DEPARTMENT`/`PATIENT`（见 `MedicationDispenseReportConstants`；`PATIENT` 仅患者发药源） |
 | 来源 | `PageOutpatientMedicationDispenseReportDetailRequest.sourceCode` | AS-RPT-003 §1.3 | ALL / PATIENT_DISPENSE / DEPT_ISSUE |
 | 领用类型 | Supply `type_enum` | DM-WKF-006；AS-INV-DEP-004/009 | DEPT_ISSUE / DEPT_ISSUE_RETURN |
 
@@ -186,6 +186,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/report/me
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.16 | 2026-11-26 | 明细导出前 `alignSettledLinesToSumThenSettle`；对齐 AS v1.18 BR-RPT-OMD-012 / DD v1.25 |
 | v1.15 | 2026-09-02 | 时间窗：`dateFrom`/`dateTo` 支持 `yyyy-MM-dd HH:mm:ss`（兼容仅日期）；`defaultDateFrom/To` 当日全日；对齐 AS v1.15 |
 | v1.14 | 2026-09-02 | 账批质检：明细分页 `chargeLotNumber`/`lotMismatch`；`mapChargeAnchorLotByDispenseId`；对齐 AS v1.14 |
 | v1.13 | 2026-08-28 | 导出改前端 `exportColumns` + 单 ExportRowDto 白名单（R-EXCEL-4/6）；对齐 util |

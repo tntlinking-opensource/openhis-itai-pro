@@ -711,6 +711,8 @@ com/openhis/health/application/inventory/warehouse/stockout/
 | `requisitionBusNo` | String | 展示用，同 `originalBusNo` |
 | `sourceLocationId` | Long | 出库源药库（请领 `source_location_id`） |
 | `purposeLocationId` | Long | 出库目的药房（请领 `purpose_location_id`） |
+| `sourceLocationStoreId` | Long | 源货位（请领 `source_location_store_id`；源库未启用货位时为空） |
+| `purposeLocationStoreId` | Long | 目的货位（请领 `purpose_location_store_id`；目的库未启用货位时为空） |
 | `categoryEnum` | String | 供应类别 code |
 | `practitionerId` | Long | 经手人 |
 | `lines` | `List<StockOutDetailLineDto>` | 从请领明细拷贝的出库行；含 **`productName`/`specification`/`manufacturer`/`unitCodeDictText`/`productCatalog`**（**行价保留请领落库价**） |
@@ -828,6 +830,8 @@ com/openhis/health/application/inventory/warehouse/stockout/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v1.16 | 2026-11-17 | **IF-WHS-SO-13**：Response 增 **`sourceLocationStoreId`/`purposeLocationStoreId`**（同向拷贝请领头货位；未启用则为空）；对齐 **DD-库存货位 v1.6** |
 | v1.15 | 2026-07-24 | **IF-WHS-SO-01/写路径目的门控**：目的下拉与 Gate 改 **`listAllActivePharmacyPartyLocations`**（药房+科室药房显式并集）；与药房业务线 **`listAllActivePharmacies`（仅药房）** 口径分离；对齐 **DM-ADM-003 v1.5** |
 | v1.14 | 2026-07-15 | **IF-WHS-SO-11**：Request 增可选 **`positiveQuantityOnly`**；下推 `InventoryItemPageQuery`（非必传；true=源库账面量>0） |
 | v1.13 | 2026-07-14 | **IF-WHS-SO-12**：可关联请领改为 **`bus_no` 聚合一行一单**（`countDistinctBusNo` 三件套 + `totalAmount`）；废止选单对 **`pageWarehouseDocumentDetail`** 的误用；与 **IF-WHS-IN-12** 同构；**`sourceLocationId=0`** 展开可见药库 id 集合（**`InventoryWarehouseConstants`**） |

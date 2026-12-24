@@ -24,7 +24,7 @@ ZXPlat 电子病历（EMR）扩展 Module（Wave3 M30）。
 
 | 层 | Maven 模块 | 职责 |
 |----|------------|------|
-| **domain** | `module-emr-domain` | 实体、仓储、DocumentManager、`EmrAdmissionContextLoader` / `EmrPdfRenderer` 端口 |
+| **domain** | `module-emr-domain` | 实体、仓储、DocumentManager、`EmrAdmissionContextLoader` 端口 |
 | **bridge** | `module-emr-bridge` | ContextLoaderImpl、诊断 Orchestrator、ExtensionImpl（`bridge.integration`） |
 | **application** | `module-emr-application` | EMR UI AppService、Flyway(emr)、PDF 适配器 |
 | **starter** | `module-emr-starter` | 安装入口（无业务源码） |

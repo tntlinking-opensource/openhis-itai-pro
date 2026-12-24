@@ -11,6 +11,7 @@ import {
   INV_ALL_WAREHOUSES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListSourceLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryWarehouseTransferOut';
@@ -90,6 +91,10 @@ export interface TransferOutDetailLineDto {
     totalVolume?: string;
     unitBands?: unknown;
   };
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string | null;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string | null;
 }
 
 export interface GetTransferOutDetailResponse {
@@ -98,6 +103,10 @@ export interface GetTransferOutDetailResponse {
   statusEnum?: string | number;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  /** 源货位；库房未启用货位时为空 */
+  sourceLocationStoreId?: number | string;
+  /** 目的货位；库房未启用货位时为空 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum?: string;
@@ -118,11 +127,17 @@ export interface TransferOutLineDto {
   totalPrice?: number;
   remake?: string;
   occurrenceTime?: string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
 }
 
 export interface CreateTransferOutRequest {
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 货位已下沉明细行 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 货位已下沉明细行 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum: string;
   purposeTypeEnum: string;
   categoryEnum: string;
@@ -135,6 +150,10 @@ export interface UpdateTransferOutRequest {
   busNo: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 货位已下沉明细行 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 货位已下沉明细行 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum: string;
   purposeTypeEnum: string;
   categoryEnum: string;
@@ -315,6 +334,7 @@ export async function pageTransferOutWorkbenchListApi(params: {
 }): Promise<{ records: TransferOutListRowDto[]; total: number }> {
   const sid = resolveWorkbenchListSourceLocationId(params.sourceLocationId);
   const res = await pageTransferOutsApi({
+    sourceLocationStoreId: resolveOptionalWorkbenchLocationStoreId(params?.sourceLocationStoreId),
     sourceLocationId: sid,
     typeEnum: params.typeEnum,
     keyword: params.keyword?.trim() || undefined,

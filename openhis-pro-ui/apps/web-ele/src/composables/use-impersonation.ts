@@ -131,7 +131,11 @@ function restoreAdminSession(): ImpersonatorBackup | null {
 
   accessStore.setAccessToken(backup.accessToken);
   accessStore.setRefreshToken(backup.refreshToken);
+  accessStore.setAccessTokenExpiresAt(null);
   accessStore.setAccessCodes(backup.accessCodes);
+  void import('#/utils/auth/token-keepalive').then(({ rescheduleTokenKeepAlive }) => {
+    rescheduleTokenKeepAlive();
+  });
   authStore.setSelectedTenant(backup.selectedTenantId);
   authStore.setSelectedHospital(backup.selectedHospitalId);
   authStore.setSelectedOrganization(backup.selectedOrganizationId);
@@ -168,6 +172,10 @@ export function useImpersonation() {
 
       accessStore.setAccessToken(data.accessToken);
       accessStore.setRefreshToken(data.refreshToken);
+      accessStore.setAccessTokenExpiresIn(data.expiresIn);
+      void import('#/utils/auth/token-keepalive').then(({ rescheduleTokenKeepAlive }) => {
+        rescheduleTokenKeepAlive();
+      });
       clearAccessMenusForIdentitySwitch();
 
       const effectiveTenantId =

@@ -62,11 +62,29 @@ const dialogTitle = computed(() => {
   return '插入复选框';
 });
 
-const needOptions = computed(() => props.kind === 'select' || props.kind === 'radio');
+/** 下拉 / 单选 / 复选都走选项表；复选允许只填 1 项 */
+const needOptions = computed(
+  () => props.kind === 'select' || props.kind === 'radio' || props.kind === 'checkbox',
+);
+/** 文本/数字/下拉/日期需要占位提示；复选纸面只画选项，不占槽 */
 const needPlaceholder = computed(
   () => props.kind === 'text' || props.kind === 'number' || props.kind === 'select' || props.kind === 'date',
 );
+/** 显示名称输入框占位：复选可空，纸面只画选项 */
+const namePlaceholder = computed(() => {
+  if (props.kind === 'text') return '如：主诉、现病史';
+  if (props.kind === 'checkbox') return '如：既往史（可空，纸面只显示选项）';
+  return '如：是否、性别、就诊日期';
+});
+/** 选项表下方说明：复选可勾多项，勿用手输逗号拼选项 */
+const optionsHint = computed(() => {
+  if (props.kind === 'checkbox') {
+    return '插入后为「□ 选项」横排，可勾选多项；只填一项就是单个复选框。文书存「存储值」，纸面显示「显示名」。';
+  }
+  return '文书存「存储值」，纸面显示「显示名」。不要用手输逗号拼选项。';
+});
 
+/** 按控件类型回填弹窗默认值；复选与下拉一样给两行空选项 */
 function resetForm() {
   if (props.kind === 'text') {
     label.value = '填写';
@@ -104,9 +122,13 @@ function resetForm() {
     options.value = [];
     return;
   }
+  // 复选：默认两行空选项，可删到 1 行或继续添加
   label.value = '';
   placeholder.value = '';
-  options.value = [];
+  options.value = [
+    { code: '', label: '' },
+    { code: '', label: '' },
+  ];
 }
 
 watch(
@@ -116,6 +138,7 @@ watch(
   },
 );
 
+/** 把是否/有无等预设写进选项表，空名称时带上预设名 */
 function applyPreset(key: string) {
   const preset = WIDGET_OPTION_PRESETS.find((item) => item.key === key);
   if (!preset) return;
@@ -126,10 +149,12 @@ function applyPreset(key: string) {
   }
 }
 
+/** 选项表末尾加一行空的存储值/显示名 */
 function addOptionRow() {
   options.value.push({ code: '', label: '' });
 }
 
+/** 删掉指定选项行；只剩一行时清空内容而不是删光 */
 function removeOptionRow(index: number) {
   if (options.value.length <= 1) {
     options.value[0] = { code: '', label: '' };
@@ -138,43 +163,40 @@ function removeOptionRow(index: number) {
   options.value.splice(index, 1);
 }
 
+/** 校验选项后插入；复选至少 1 项，下拉/单选至少 2 项 */
 function onConfirm() {
-  if (props.kind === 'checkbox') {
-    const text = label.value.trim();
-    if (!text) {
-      ElMessage.warning('请填写复选框旁显示的文字');
-      return;
-    }
-    emit('confirm', {
-      kind: props.kind,
-      label: text,
-      placeholder: '',
-      options: [{ code: '1', label: text }],
-    });
-    visible.value = false;
-    return;
-  }
-
-  const name = label.value.trim() || (props.kind === 'date' ? '日期' : '填写');
+  const name =
+    label.value.trim() ||
+    (props.kind === 'date' ? '日期' : props.kind === 'checkbox' ? '复选' : '填写');
   let tip = placeholder.value.trim();
   if (!tip) {
     if (props.kind === 'date') tip = '请选择日期';
     else if (props.kind === 'select') tip = '请选择';
+    else if (props.kind === 'checkbox') tip = '';
     else tip = `请在这里填写${name}`;
   }
 
   if (needOptions.value) {
+    // 存储值空则用显示名，显示名空则用存储值；两项都空的行丢掉
     const cleaned = options.value
       .map((item) => ({
         code: item.code.trim() || item.label.trim(),
         label: item.label.trim() || item.code.trim(),
       }))
       .filter((item) => item.code && item.label);
-    if (cleaned.length < 2) {
-      ElMessage.warning('请至少填写 2 个选项');
+    const minCount = props.kind === 'checkbox' ? 1 : 2;
+    if (cleaned.length < minCount) {
+      ElMessage.warning(
+        props.kind === 'checkbox' ? '请至少填写 1 个选项' : '请至少填写 2 个选项',
+      );
       return;
     }
-    emit('confirm', { kind: props.kind, label: name, placeholder: tip, options: cleaned });
+    emit('confirm', {
+      kind: props.kind,
+      label: name,
+      placeholder: tip,
+      options: cleaned,
+    });
     visible.value = false;
     return;
   }
@@ -193,32 +215,33 @@ function onConfirm() {
     append-to-body
   >
     <el-form label-width="96px" @submit.prevent>
-      <el-form-item v-if="kind === 'checkbox'" label="勾选文字" required>
-        <el-input v-model="label" maxlength="64" placeholder="如：同意以上条款、无药物过敏" clearable />
-        <p class="hint">插入后显示为「□ 勾选文字」。</p>
+      <el-form-item
+        :label="kind === 'text' || kind === 'number' ? '提示名称' : '显示名称'"
+        :required="kind !== 'checkbox'"
+      >
+        <el-input
+          v-model="label"
+          maxlength="64"
+          :placeholder="namePlaceholder"
+          clearable
+        />
       </el-form-item>
-      <template v-else>
-        <el-form-item :label="kind === 'text' || kind === 'number' ? '提示名称' : '显示名称'" required>
-          <el-input
-            v-model="label"
-            maxlength="64"
-            :placeholder="kind === 'text' ? '如：主诉、现病史' : '如：是否、性别、就诊日期'"
-            clearable
-          />
-        </el-form-item>
-        <el-form-item v-if="needPlaceholder" label="占位提示">
-          <el-input
-            v-model="placeholder"
-            maxlength="64"
-            :placeholder="kind === 'text' ? '空槽灰色提示，如：请在这里填写主诉' : '未选择时的灰色提示'"
-            clearable
-          />
-        </el-form-item>
-      </template>
+      <el-form-item v-if="needPlaceholder" label="占位提示">
+        <el-input
+          v-model="placeholder"
+          maxlength="64"
+          :placeholder="kind === 'text' ? '空槽灰色提示，如：请在这里填写主诉' : '未选择时的灰色提示'"
+          clearable
+        />
+      </el-form-item>
       <template v-if="needOptions">
         <el-form-item label="快捷预设">
           <div class="presets">
-            <el-button v-for="item in WIDGET_OPTION_PRESETS" :key="item.key" size="small" @click="applyPreset(item.key)">
+            <el-button
+              v-for="item in WIDGET_OPTION_PRESETS"
+              :key="item.key"
+              @click="applyPreset(item.key)"
+            >
               {{ item.name }}
             </el-button>
           </div>
@@ -238,7 +261,7 @@ function onConfirm() {
             <el-icon><Plus /></el-icon>
             添加选项
           </el-button>
-          <p class="hint">文书存「存储值」，纸面显示「显示名」。不要用手输逗号拼选项。</p>
+          <p class="hint">{{ optionsHint }}</p>
         </el-form-item>
       </template>
       <el-form-item v-else-if="kind === 'date'" label="说明">
@@ -271,7 +294,7 @@ function onConfirm() {
 .opt-head {
   margin-bottom: 4px;
   font-size: 12px;
-  color: #8c8c8c;
+  color: var(--el-text-color-secondary);
 }
 
 .hint {
@@ -279,7 +302,7 @@ function onConfirm() {
   width: 100%;
   font-size: 12px;
   line-height: 1.5;
-  color: #8c8c8c;
+  color: var(--el-text-color-secondary);
 }
 
 .hint--solo {

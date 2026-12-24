@@ -78,6 +78,8 @@ export interface RegistrationQueueItemDto {
   switchToInsuranceEnabled?: boolean;
   /** 是否允许医保转自费（IF-IP-REG-09） */
   switchToSelfPayEnabled?: boolean;
+  /** 是否允许登记后补录（病案已归档为 false） */
+  profileEditEnabled?: boolean;
   wardId?: string;
   wardName?: string;
 }
@@ -85,6 +87,10 @@ export interface RegistrationQueueItemDto {
 /** 登记上下文加载请求 */
 export interface LoadRegistrationContextParams {
   encounterId?: string;
+  /** 无就诊直登选人时回填住院次数 */
+  patientId?: string;
+  /** 手填身份证后回填住院次数 */
+  idCard?: string;
   organizationId?: string;
 }
 
@@ -120,6 +126,20 @@ export interface RegistrationPatientDto {
   linkRelationCode?: number | string;
   /** 联系人电话 */
   linkTelcom?: string;
+  /** 联系人地址（→ 病案 coner_addr） */
+  linkAddr?: string;
+  /** 出生地省市区 codes（斜杠） */
+  birplcCodes?: string;
+  /** 出生地中文地名 */
+  birplcName?: string;
+  /** 户口地址省市区 codes */
+  resdAddrCodes?: string;
+  /** 户口详细地址 */
+  resdAddrDetail?: string;
+  /** 户口邮编 */
+  resdAddrPoscode?: string;
+  /** 现住址邮编 */
+  currAddrPoscode?: string;
 }
 
 /** 登记弹窗住院就诊 */
@@ -131,6 +151,8 @@ export interface RegistrationEncounterDto {
   encounterId?: string;
   inWayCode?: string;
   inWayCodeText?: string;
+  /** 治疗类别字典码（医保 trt_type；→ 病案 trt_type_code） */
+  trtTypeCode?: string;
   organizationId?: string;
   organizationName?: string;
   /** 源门诊接诊医生姓名（门诊转住院只读展示） */
@@ -175,6 +197,8 @@ export interface LoadRegistrationContextResult {
   admitSourceCodeOptions?: OptionDto[];
   /** 患者病情下拉（术语 adm_cond_code） */
   admCondCodeOptions?: OptionDto[];
+  /** 本次住院次数（有效历史 +1） */
+  admissionCount?: number;
   contractOptions: OptionDto[];
   /** 入院科室下拉（类别=住院） */
   organizationOptions?: OptionDto[];
@@ -182,6 +206,8 @@ export interface LoadRegistrationContextResult {
   encounter?: RegistrationEncounterDto | null;
   patient?: RegistrationPatientDto | null;
   readOnly: boolean;
+  /** 是否允许登记后补录（病案已归档为 false） */
+  profileEditEnabled?: boolean;
   /** 是否允许自费转医保（IF-IP-REG-07） */
   switchToInsuranceEnabled?: boolean;
   /** 是否允许医保转自费（IF-IP-REG-09） */
@@ -202,7 +228,7 @@ export interface AdmissionDiagnosisSubmitDto {
   encounterDiagnosisId?: string;
   description?: string;
   primaryFlag: boolean;
-  /** 是否中医诊断；中医一病一症须两条均为 true */
+  /** 是否中医诊断；中医疾病/证候行均为 true */
   tcmFlag?: boolean;
   /** 中医病证组号（同组病+证共用；可空由后端分配） */
   tcmSyndromeGroup?: string;
@@ -222,6 +248,8 @@ export interface SubmitRegistrationParams {
   insuplcAdmdvs?: string;
   insutype?: string;
   inWayCode?: string;
+  /** 治疗类别字典码（医保 trt_type） */
+  trtTypeCode?: string;
   medType?: string;
   operatorId: string;
   organizationId: string;
@@ -246,6 +274,15 @@ export interface SubmitRegistrationParams {
   linkName?: string;
   linkRelationCode?: number;
   linkTelcom?: string;
+  /** 联系人地址 */
+  linkAddr?: string;
+  birplcCodes?: string;
+  birplcName?: string;
+  resdAddrCodes?: string;
+  resdAddrDetail?: string;
+  resdAddrPoscode?: string;
+  /** 现住址邮编 */
+  currAddrPoscode?: string;
   priorityEnum?: string;
   psnNo?: string;
   startTime: string;
@@ -413,6 +450,63 @@ export async function httpSubmitInpatientRegistration(
 ): Promise<SubmitRegistrationResult> {
   return publicRequestClient.post<SubmitRegistrationResult>(
     '/inpatientRegistration/submitInpatientRegistration',
+    body,
+  );
+}
+
+/** 登记后补录人口学/入院途径等（IF-IP-REG-10；查看弹窗继续编辑） */
+export interface UpdateInpatientRegistrationProfileParams {
+  address?: string;
+  addressCity?: string;
+  addressDistrict?: string;
+  addressProvince?: string;
+  addressStreet?: string;
+  attendingDoctorId?: string;
+  birplcCodes?: string;
+  birplcName?: string;
+  birthDate?: string;
+  countryCode?: string;
+  encounterId: string;
+  genderEnum?: string;
+  idCard?: string;
+  inWayCode?: string;
+  linkName?: string;
+  linkRelationCode?: number;
+  linkTelcom?: string;
+  /** 联系人地址 */
+  linkAddr?: string;
+  maritalStatusEnum?: string;
+  /** 治疗类别字典码 */
+  trtTypeCode?: string;
+  nationalityCode?: string;
+  nativePlace?: string;
+  operatorId: string;
+  patientId?: string;
+  patientName?: string;
+  phone?: string;
+  prfsEnum?: string;
+  priorityEnum?: string;
+  resdAddrCodes?: string;
+  resdAddrDetail?: string;
+  resdAddrPoscode?: string;
+  /** 现住址邮编 */
+  currAddrPoscode?: string;
+  workCompany?: string;
+}
+
+/** 登记后补录响应 */
+export interface UpdateInpatientRegistrationProfileResult {
+  encounterId?: string;
+  homepageSynced?: boolean;
+  patientId?: string;
+}
+
+/** 住院登记后补录（与病案首页人口学对齐） */
+export async function httpUpdateInpatientRegistrationProfile(
+  body: UpdateInpatientRegistrationProfileParams,
+): Promise<UpdateInpatientRegistrationProfileResult> {
+  return publicRequestClient.post<UpdateInpatientRegistrationProfileResult>(
+    '/inpatientRegistration/updateInpatientRegistrationProfile',
     body,
   );
 }

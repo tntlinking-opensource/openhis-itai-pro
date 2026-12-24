@@ -2,7 +2,7 @@
 
 > **文档职责**：工作台右侧「体温单」Tab——按 **AS-IP-NUR-001** 已选就诊加载三测单曲线与网格、录入/覆盖测量值、打印。**入科时点体征**在 **001/002** 维护，与本 Tab 共用 **DM-DIA-002** 事实表，**`type_enum=TEMPERATURE_SHEET`** 独立编排。
 >
-> **编码**：AS-IP-NUR-007 · **版本**：v1.1.1 · **日期**：2026-06-20
+> **编码**：AS-IP-NUR-007 · **版本**：v1.1.4 · **日期**：2026-11-01
 
 ---
 
@@ -21,8 +21,8 @@
 
 | 角色 | 关键动作 |
 | --- | --- |
-| **病区护士** | **001** 选中患者 → 体温单 Tab → 切换 3/7/14 天窗口、翻页 → 查看曲线与网格 → **填写体温单**抽屉选日期、按 6 时点录入主录入与补充项 → **保存并下一时次**（逐槽提交）；打印当前页/全部/PDF |
-| **系统** | 曲线读明细 TEMP；网格读主表+明细；同就诊+同记录时点+同类型 upsert 覆盖；补充项锚定当日 **22:00** 槽经 `detailItems` 一并保存 |
+| **病区护士** | **001** 选中患者 → 体温单 Tab → 切换 3/7/14 天窗口、翻页 → 查看曲线与网格 → **填写体温单**抽屉选日期、按 6 时点录入主录入与补充项 → **保存并下一时次**（逐槽提交）；或打开**按时间批量录入**对病区多名患者同日期/同时点批量填写 → **保存**；打印当前页/全部/PDF |
+| **系统** | 曲线读明细 TEMP；网格读主表+明细；同就诊+同记录时点+同类型 upsert 覆盖；补充项锚定当日 **22:00** 槽经 `detailItems` 一并保存；批量录入前端按 IF-IP-TMP-03 **逐条**提交，超 50 条请求**自动拆批**（不硬拦） |
 
 ### 1.3 术语与口径约定
 
@@ -31,6 +31,8 @@
 | **三测时点** | 固定 6 槽：`02/06/10/14/18/22`；`recorded_at = recordDate + timeSlot`（本地日期+整点） |
 | **主录入** | 抽屉「生命体征（主录入）」：体温、脉搏、呼吸、心率、收缩压、舒张压 |
 | **补充记录** | 抽屉「补充记录」：体重、小便次数、腹围、大便次数、身高、入量、皮试阳性、尿量、其他；**与当日 22:00 槽同单保存**（**BR-IP-TMP-011**） |
+| **按时间批量录入** | 前端对当前病区患者队列同 `recordDate`+录入时分批量填体征/补充项；UI「待保存 N 人」按**患者行**计；非 22 槽且填了补充项时，每人拆成「当前时点体征 + 另提 22:00 补充」**两条** IF-IP-TMP-03 请求，故请求条数可约等于 2N |
+| **批量保存拆批** | 前端 `TEMPERATURE_SHEET_BATCH_SAVE_LIMIT=50`：请求条数 ≤50 一次推进；**>50 自动分批逐条提交并展示进度**，禁止「单次最多 50 条」硬拦；口径对齐医嘱取消执行超 50 自动拆批 |
 | **覆盖写** | 同就诊+同 `recorded_at`+`TEMPERATURE_SHEET`：定位已有主表首条后带 id 覆盖（**BR-IP-TMP-005**）；明细按主表 id 全量覆盖（**BR-VS-005**） |
 | **体温** | 写明细 `term_code=vital_signs_code`、`item_code=TEMP`（**BR-VS-007**） |
 | **入科体征** | **002 ASSIGN** 写入，时点=`encounter.start_time`；本 Tab **可读**展示，录入不强制合并 |
@@ -112,8 +114,9 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | **001** 已选中患者；或切换窗口/翻页；或打开录入抽屉需回显 |
-| **主路径步骤** | 校验就诊可见 → 按窗口与页码计算 `dateFrom/dateTo` → 读曲线点（明细 `TEMP`，`TEMPERATURE_SHEET`）→ 读同时段主表与明细 → 组装日×6 槽宽表（`detailItems`）→ 结合入科日与手术记录派生住院天数、周次、术后天数 → 若请求带 `focusRecordDate`，额外返回该日 6 槽 `detailItems` 回显 |
-| **关键分支** | 无数据返回空结构；入科 `start_time` 时点数据纳入网格 |
+| **主路径步骤** | 校验就诊可见 → 按窗口与页码计算 `dateFrom/dateTo` → 读曲线点（明细 `TEMP`，`TEMPERATURE_SHEET`）→ 读同时段主表与明细 → 组装日×6 槽宽表（`detailItems`）→ 结合入科日与手术日派生**住院日序号**（入院日=1、次日=2…，`DAYS.between+1`）、周次、术后天数 → 手术日 = 已完成手术 `Procedure.procedureTime` ∪ 体温单手录「手术」事件日 → 回填 **`deathDischarge`**（出院方式=死亡时图表竖排显「死亡」而非「出院」）→ 若请求带 `focusRecordDate`，额外返回该日 6 槽 `detailItems` 回显 |
+| **口径说明** | 体温单「住院天数」列是**住院日序号**（含当日序号），**不是**业务总住院天数（即进不计出）。业务总天数见 `InpatientStayDaysCalculator` / 前端 `calcInpatientStayDays` |
+| **关键分支** | 无数据返回空结构；入科 `start_time` 时点数据纳入网格；死亡出院 → `deathDischarge=true` |
 | **失败分支** | 就诊不可见 → EX-IP-TMP-102 |
 | **查询侧说明** | 翻页/切窗口/刷新均重调本接口 |
 
@@ -172,6 +175,7 @@
 | **性能** | IF-IP-TMP-02 单次 7 天窗口 ≤2s；曲线查询禁止 join 明细 |
 | **一致性** | 写路径由领域层同一事务提交；事件 beforeCommit |
 | **幂等** | 同主表 id 重复保存为覆盖写 |
+| **批量录入前端** | 按时间批量保存：请求数 >50 时前端自动拆批（步长 50）逐条调 IF-IP-TMP-03，**不因超限拒绝整批**；后端仍单槽接口、无批量写 IF |
 
 ---
 
@@ -183,6 +187,7 @@
 | **覆盖** | 同槽二次保存更新；未提交 code 软删 |
 | **入科** | `start_time` 入科体征在网格可见 |
 | **边界** | 全空拒绝；未登录拒绝；非 22:00 槽不写入补充项 |
+| **按时间批量** | 二十余人同时填体温+入量/尿量等补充项：UI 待保存按人数，请求可超 50；须一次点保存并自动拆批成功，禁止硬拦提示「单次最多保存 50 条」 |
 | **舍弃** | 删除时点（本期无 UI） |
 
 ---
@@ -195,10 +200,13 @@
 | 并列 AS | `AS-IP-NUR-014` |
 | 领域 DM | `DM-DIA-002-VitalSign-生命体征记录.md` v2.0.3 |
 | SDD | `AS-IP-NUR-007-住院护士站体温单-SDD.md` |
-| **module-support** | `application.inpatient.nursestation.{feature}.support` · `NurseStationEncounterVisibilitysupport（就诊可见性 Gate） |
+| **module-support** | `application.inpatient.nursestation.{feature}.support` · `NurseStationEncounterVisibilitySupport`（就诊可见性 Gate） |
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
-| v1.1.1 | 2026-06-20 | **support 落点对齐**：`NurseStationEncounterVisibilitysupport → `module.querysupport.nursestation`；详见 **AS-SDD** |（已迁至 application.inpatient.nursestation.{feature}.support）（已迁至 application.shared / feature support（见 DISSOLUTION.md））
+| v1.1.4 | 2026-11-01 | **按时间批量录入**：澄清「待保存按人、请求可拆 2 条/人」；前端超 50 请求自动拆批不硬拦（对齐取消执行口径）；代码先行回写 |
+| v1.1.3 | 2026-10-26 | **IF-IP-TMP-02**：出参 `deathDischarge`；手术日含已完成 `procedureTime` + 手录手术事件；代码先行回写（成码 2026-10-18） |
+| v1.1.2 | 2026-10-23 | 澄清 IF-TMP-02 派生「住院天数」=**住院日序号**（`+1`），与全站业务住院天数（即进不计出）区分 |
+| v1.1.1 | 2026-06-20 | **support 落点对齐**：`NurseStationEncounterVisibilitySupport` → `module.querysupport.nursestation`；详见 **AS-SDD** |
 | v1.1.0 | 2026-06-19 | 对齐 UI 与老系统编排；删除移非目标；补充字段映射与 Gap；§4 去代码级方法名 |
 | v1.0.0 | 2026-06-19 | 初版 |

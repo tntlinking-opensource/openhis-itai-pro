@@ -4,7 +4,9 @@
  */
 package com.zxplat.application.inpatient.nursestation.ordercancelexecute.service;
 
+import com.zxplat.application.inpatient.surgeryworkstation.constants.InpatientSurgeryWorkstationConstants;
 import com.zxplat.application.shared.medicaltech.MedicalTechBilateralHomologySupport;
+import com.zxplat.application.shared.surgeryanesthworkstation.SurgeryAnesthWorkstationOrgScopeSupport;
 import com.zxplat.application.shared.validator.CurrentManagedWardLocationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.application.shared.validator.InpatientPendingSettlementClinicalGate;
@@ -49,7 +51,8 @@ import java.util.*;
  *
  * <p>职责边界：</p>
  * <ul>
- *   <li><b>IF-IP-CXL-01</b>：已执行 Tab 批量取消——绑定项回退 → CANCEL 对冲 → Dispense/Charge 分轨 → 汇总过滤重建</li>
+ *   <li><b>IF-IP-CXL-01</b>：已执行 Tab 批量取消——绑定项回退 → CANCEL 对冲 → Dispense/Charge 分轨 →
+ *       汇总过滤重建（重建后同事务自动发送，对齐 IF-IP-SUM-04）</li>
  *   <li>{@link EncounterContextReader} + 病区 Resolver：就诊可见性 Gate（BR-IP-CXL-001）</li>
  *   <li>{@link NurseStationOrderCancelExecuteWriteAssembler}：结算 Gate、绑定/Dispense/Charge/汇总重建写编排</li>
  * </ul>
@@ -64,7 +67,8 @@ public class NurseStationOrderCancelExecuteAppService {
 
     /** 写路径操作人门控（B.6.1）。 */
     private final CurrentPractitionerResolver currentPractitionerResolver;
-    /** 写路径医务人员/applicantId 解析（汇总重建建单）。 */
+    /** 手麻科室管辖（麻醉撤回逆流取消执行旁路）。 */
+    private final SurgeryAnesthWorkstationOrgScopeSupport surgeryAnesthWorkstationOrgScopeSupport;
     /** 护士站管辖病区收窄（BR-IP-CXL-001）。 */
     private final CurrentManagedWardLocationIdsResolver managedWardLocationIdsResolver;
     /** 住院就诊上下文可见性。 */
@@ -115,7 +119,8 @@ public class NurseStationOrderCancelExecuteAppService {
             List<Long> requestedEncounterIds = this.distinctEncounterIds(request.getEncounterIds());
             // Gate：就诊须在护士管辖病区可见范围内（BR-IP-CXL-001）
             List<InpatientEncounterContextQueryModel> visibleEncounterRows =
-                this.listVisibleEncounterRows(requestedEncounterIds);
+                this.listVisibleEncounterRows(
+                    requestedEncounterIds, request.getSurgeryAnesthWorkstationScope());
             Set<Long> visibleEncounterIds = this.retainVisibleEncounterIds(requestedEncounterIds, visibleEncounterRows);
             // Gate：待结算就诊禁止取消执行（EX-IP-CXL-206）
             inpatientPendingSettlementClinicalGate.assertEncountersAllowOrderClinicalMutation(
@@ -331,7 +336,7 @@ public class NurseStationOrderCancelExecuteAppService {
         if (request.getEncounterIds() == null || request.getEncounterIds().isEmpty()) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_CXL_201,
-                "请选择已执行且未取消的计划点");
+                "请先选择患者");
         }
         if (request.getProcedureIds() == null || request.getProcedureIds().isEmpty()) {
             throw new BusinessException(
@@ -352,17 +357,20 @@ public class NurseStationOrderCancelExecuteAppService {
         if (distinctProcedureIds.size() != nonNullCount) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_CXL_201,
-                "请选择已执行且未取消的计划点");
+                "同批取消执行不能包含重复计划点，请刷新后重试");
         }
+        // 单批上限：与前端分批提交对齐；超限须明示条数，禁止误报「未选中」
         if (distinctProcedureIds.size() > InpatientNurseStationConstants.ORDER_CANCEL_EXECUTE_BATCH_MAX) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_CXL_201,
-                "请选择已执行且未取消的计划点");
+                "单批取消执行不得超过 "
+                    + InpatientNurseStationConstants.ORDER_CANCEL_EXECUTE_BATCH_MAX
+                    + " 个计划点，请分批或由前端自动拆批后重试");
         }
         if (StringUtils.isEmpty(request.getStatusReasonText())) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_CXL_201,
-                "请选择已执行且未取消的计划点");
+                "取消原因不能为空");
         }
     }
 
@@ -372,7 +380,26 @@ public class NurseStationOrderCancelExecuteAppService {
      * @param requestedEncounterIds 前端勾选就诊
      * @return 可见就诊读模型
      */
-    private List<InpatientEncounterContextQueryModel> listVisibleEncounterRows(List<Long> requestedEncounterIds) {
+    private List<InpatientEncounterContextQueryModel> listVisibleEncounterRows(
+        List<Long> requestedEncounterIds,
+        Boolean surgeryAnesthWorkstationScope) {
+        // 麻醉工作站撤回逆流：手麻科室可见，不依赖护士病区岗
+        if (Boolean.TRUE.equals(surgeryAnesthWorkstationScope)) {
+            Long practitionerId = currentPractitionerResolver.requirePractitionerId(
+                InpatientSurgeryWorkstationConstants.EX_IP_SUR_WS_101,
+                "未绑定医务人员，无法取消麻醉执行");
+            List<Long> orgIds = surgeryAnesthWorkstationOrgScopeSupport.requireSurgeryAnesthOrganizationIds(
+                practitionerId, InpatientSurgeryWorkstationConstants.EX_IP_SUR_WS_102);
+            InpatientEncounterPageQuery orgQuery = new InpatientEncounterPageQuery();
+            orgQuery.setOrganizationIds(orgIds);
+            orgQuery.setEncounterIdsIn(requestedEncounterIds);
+            List<InpatientEncounterContextQueryModel> orgVisible =
+                EncounterContextReader.listInpatientEncounterContexts(orgQuery);
+            if (orgVisible == null) {
+                return Collections.emptyList();
+            }
+            return orgVisible;
+        }
         List<Long> managedWardIds = managedWardLocationIdsResolver.listManagedWardLocationIdsOrEmpty();
         InpatientEncounterPageQuery visibilityQuery =
             nurseStationOrderCancelExecuteMapper.toInpatientEncounterPageQuery(requestedEncounterIds, managedWardIds);
@@ -448,6 +475,15 @@ public class NurseStationOrderCancelExecuteAppService {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_CXL_202,
                 "该计划点不可取消，请刷新后重试");
+        }
+        // Gate：医技 TECH 侧执行须在医技站取消；护士站禁止对冲医技行（BR-IP-CXL-018 / 站内不串）
+        List<ProcedureRecordQueryModel> nurseSideOnly =
+            medicalTechBilateralHomologySupport.filterNurseSideProcedureRecords(List.of(row));
+        // Gate：过滤后为空 = 本行为 TECH org，拒绝护士站取消
+        if (nurseSideOnly == null || nurseSideOnly.isEmpty()) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_CXL_202,
+                "医技执行记录请在医技工作站取消");
         }
         return row;
     }
@@ -701,8 +737,11 @@ public class NurseStationOrderCancelExecuteAppService {
             return null;
         }
         List<ProcedureRecordQueryModel> rows = procedureQueryService.getProcedureRecords(requestId, requestTable);
+        // Pre：扩行候选仅护士侧 COMPLETED，禁把医技 TECH 行当护士取消目标
+        List<ProcedureRecordQueryModel> nurseSideRows =
+            medicalTechBilateralHomologySupport.filterNurseSideProcedureRecords(rows);
         Long candidate = null;
-        for (ProcedureRecordQueryModel row : rows) {
+        for (ProcedureRecordQueryModel row : nurseSideRows) {
             if (row == null || row.getId() == null) {
                 continue;
             }

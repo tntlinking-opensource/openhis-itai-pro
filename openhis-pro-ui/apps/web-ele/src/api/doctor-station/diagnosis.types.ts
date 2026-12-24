@@ -148,6 +148,10 @@ export interface GetConditionDefinitionMetadataRequest {
    */
   medicineTypeCode?: null | string;
   diagnosisKindCode?: null | string;
+  /**
+   * 显式目录来源（如病理诊断锁定 `tumor_morph`）；非空时覆盖中西医维度默认来源。
+   */
+  sourceEnum?: null | string;
   keyword?: null | string;
   pageNo: number;
   pageSize: number;

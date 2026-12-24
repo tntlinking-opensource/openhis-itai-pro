@@ -1,5 +1,7 @@
 import type { Ref } from 'vue';
 
+import { nextTick } from 'vue';
+
 import type { useInventoryDocGridEdit } from '#/composables/use-inventory-doc-grid-edit';
 
 export interface UseInvDocGridRowOpsOptions<TRow extends object> {
@@ -30,24 +32,38 @@ export function useInvDocGridRowOps<TRow extends object>(
     return !options.hasProduct(row);
   }
 
+  /** 解析 insertAt 返回的行引用（兼容 { row }；勿回退原始 record，vxe 可能已换对象） */
+  function resolveInsertedRow(
+    inserted: null | undefined | { row?: TRow },
+    $grid: { getInsertRecords?: () => TRow[] },
+  ): TRow | undefined {
+    const fromReturn = inserted?.row;
+    if (fromReturn) return fromReturn;
+    const inserts = $grid.getInsertRecords?.() ?? [];
+    return inserts.length > 0 ? inserts[inserts.length - 1] : undefined;
+  }
+
   /** 插入空行并进入选品列 */
   async function addItem(): Promise<void> {
     if (!isEditable()) return;
     const $grid = options.getGridApi()?.grid as
       | {
-          $nextTick?: () => Promise<void>;
-          insertAt?: (record: TRow, pos: null) => Promise<{ row?: TRow }>;
+          getInsertRecords?: () => TRow[];
+          insertAt?: (record: TRow, pos: null) => Promise<null | undefined | { row?: TRow }>;
           scrollToRow?: (row: TRow) => Promise<void>;
         }
       | undefined;
-    if (!$grid?.insertAt) return;
+    if (typeof $grid?.insertAt !== 'function') return;
     const record = options.createEmptyRow();
-    const { row } = await $grid.insertAt(record, null);
-    await $grid.$nextTick?.();
-    if (row) {
-      await $grid.scrollToRow?.(row);
-      await options.gridEdit.enterRowFormMode(row, newRowFocusField);
-    }
+    const inserted = await $grid.insertAt(record, null);
+    // 等表体挂上插入行；生产包勿依赖可能不存在的 $grid.$nextTick
+    await nextTick();
+    await nextTick();
+    const row = resolveInsertedRow(inserted, $grid);
+    if (!row) return;
+    await $grid.scrollToRow?.(row);
+    await nextTick();
+    await options.gridEdit.enterRowFormMode(row, newRowFocusField);
   }
 
   /** 删除勾选行或单行 */
@@ -59,7 +75,7 @@ export function useInvDocGridRowOps<TRow extends object>(
           remove?: (rows: TRow | TRow[]) => Promise<void>;
         }
       | undefined;
-    if (!$grid?.remove) return;
+    if (typeof $grid?.remove !== 'function') return;
     const checked = $grid.getCheckboxRecords?.() ?? [];
     if (row === 'select' && checked.length === 0) return;
     await $grid.remove(row === 'select' ? checked : row);
@@ -73,7 +89,7 @@ export function useInvDocGridRowOps<TRow extends object>(
           remove?: (rows: TRow[]) => Promise<void>;
         }
       | undefined;
-    if (!$grid?.getFullData || !$grid.remove) return;
+    if (typeof $grid?.getFullData !== 'function' || typeof $grid?.remove !== 'function') return;
     const rows = $grid.getFullData() ?? [];
     const emptyRows = rows.filter((r) => isRowWithoutProduct(r));
     if (emptyRows.length === 0) return;

@@ -6,7 +6,7 @@
 >
 > **交互清单来源**：产品裁决（2026-07-21）——列表不展示药品明细行；方头（诊断、单号、状态等）在列表；明细在详情；打印对齐药房。产品补裁（2026-07-23）：列表/筛增 **医保类别**（`med_type`）与 **电话号**；费用性质筛收敛为自费/省医保/市医保三档。产品补裁（2026-08-01）：列表/筛增 **开单科室**（药嘱 `org_id`）。产品补裁（2026-08-29）：筛增 **点评状态** / **是否合理**（Pre 读 **PrescriptionReview**）与 **药品类型**（药典 `medication_category_code` / 目录 `category_code`，方级）。
 >
-> **编码**：AS-OP-PHA-005 · **版本**：v1.8 · **日期**：2026-09-14
+> **编码**：AS-OP-PHA-005 · **版本**：v1.10 · **日期**：2026-11-28
 
 ---
 
@@ -41,12 +41,12 @@
 | **是否含输液（方级）** | **不读** `MedicationRequest.infusion_flag`；以药品目录 **`MedicationDefinition.inject_flag`** 为准：同一 `prescription_no` 下**任一行**对应目录 `inject_flag=true` → 方头「含输液=是」；筛选「含输液」时须返回该方**全部行**（含非注射药品行），不得只返回注射行 |
 | **收费状态** | 锚定本药品申请的 `ChargeItem`（`service_table=med_medication_request` + `service_id`）之 `status_enum`（**DM-ADM-011** / `ChargeItemStatus`）；无费用行时展示空，且不匹配非空收费状态筛 |
 | **发药状态** | 锚定本药品申请的 `MedicationDispense` 之 `status_enum`（**DM-MED-002** / `DispenseStatus`）；允许多段 FIFO 时取与业务一致的代表态（产品裁定方内一致，取任一有效发放行）；无发放行时展示空，且不匹配非空发药状态筛 |
-| **处方类别** | `rx_type_code`，术语 **355**（`rx_type_code` / 处方类别代码）；与医保类别无关（如门诊西药 / 门诊中药饮片） |
+| **处方类别** | `rx_type_code`，术语 **355**（`rx_type_code` / 处方类别代码）；与医保类别无关（如门诊西药 / 门诊中药饮片 / 中成药）；**init 不下发急诊/儿科轨（3/4/5/6/11/12）及饮片冗余码 9**（本院无此几类） |
 | **医保类别** | 药嘱 `encounter_diagnosis_ids` **首位** → `adm_encounter_diagnosis.med_type` → **`YbMedType`**（普通门诊 / 门诊慢病 / 急诊等）；同方诊断同族，方头取首位即可 |
 | **费用性质** | `MedicationRequest.contract_id` → **Contract.**`category_enum`（`ContractCategory` / 库内常见 `ChargeTypeCategory` 数字码）；**筛选项仅三档**：自费 / 省医保 / 市医保；筛选须双码并查；列表展示仍按存库分类码解析（存量公费/职工有值则如实显示） |
 | **电话号** | 就诊上下文患者联系电话（`Patient.phone` / 门诊上下文 `phone`） |
 | **开单科室** | 药嘱 **`org_id`**（`adm_organization.id`）；列表展示科室名；筛选等值匹配；**禁止**以 `perform_location` 冒充（**BR-MRQ-029**） |
-| **点评状态** | **PENDING（待点评）**=已发药（发放 COMPLETED）且无有效点评；**REVIEWED**=有效点评；未发药等不可评不计入待点评、列表展示「—」。筛选 PENDING 时 Pre 排除有效点评方并叠加 COMPLETED 发放收窄（B.6.4） |
+| **点评状态** | **PENDING（待点评）**=开立窗内已签发且无有效点评（**与发药/收费态无关**）；**REVIEWED**=有效点评。筛选 PENDING 时 Pre 取窗口方号减去有效点评（B.6.4；**不**叠加发放 COMPLETED） |
 | **是否合理** | 有效点评 `reasonable_flag`；单独筛或与已点评组合；与待点评叠用 → 空结果 |
 | **药品类型** | 药典术语 **`medication_category_code`** ↔ 目录 **`MedicationDefinition.category_code`**；**方级**：任一行命中则整方明细入选（同含输液 YES）；**≠** 处方类别 `rx_type_code`、**≠** 费用性质 `contractCategoryCode` |
 | **诊断** | 取该行绑定就诊诊断对应诊断定义名称并集；产品裁定分方后一方诊断集合有交集 |
@@ -86,12 +86,12 @@
 | **BR-OPQ-005** | 收费状态筛：可选；命中行关联 `ChargeItem.status_enum`；方内状态一致前提下按行过滤 | IF-OPQ-02 |
 | **BR-OPQ-006** | 发药状态筛：可选；命中行关联 `MedicationDispense.status_enum`；须能查出已收未发、未收未发、已收已发等组合（与收费筛独立 AND） | IF-OPQ-02 |
 | **BR-OPQ-007** | 含输液筛：可选三态（全部 / 是 / 否）；基于目录 **`inject_flag`** 的**方级**判定；「是」返回含注射目录药品之方的**全部明细行** | IF-OPQ-02 |
-| **BR-OPQ-008** | 处方类别筛：可选；`rx_type_code` 精确匹配（术语 355） | IF-OPQ-02 |
+| **BR-OPQ-008** | 处方类别筛：可选；`rx_type_code` 精确匹配（术语 355）；**init 仅下发产品可用码**（排除急诊/儿科与冗余码 9） | IF-OPQ-01、02 |
 | **BR-OPQ-009** | 费用性质筛：可选；经 `contract_id` → `Contract.category_enum`；init 仅下发自费/省医保/市医保三档 code；**库内数字码（ChargeTypeCategory `1`/`3`/`4`）与契约枚举名（`SELF_CHARGE`/`PROVINCIAL_INSURANCE`/`MUNICIPAL_INSURANCE`）双码并查** | IF-OPQ-01、02 |
 | **BR-OPQ-010** | 患者关键字可选；模糊匹配姓名/院内编码/**身份证**/拼音/五笔（与门诊队列关键字同族，**B.2.1** 先精确后模糊）；重名时可用身份证定位；与其它条件 AND | IF-OPQ-02 |
 | **BR-OPQ-015** | 医保类别筛：可选；经绑定诊断 `med_type`（`YbMedType` code）预解析药品申请 id（B.6.4，禁止跨根 EXISTS） | IF-OPQ-02 |
 | **BR-OPQ-016** | 开单科室筛：可选；药嘱 **`org_id`** 精确匹配；init 下发门诊启用科室；列表展示科室名（批量 `OrganizationQueryService#mapNamesByIds`） | IF-OPQ-01、02 |
-| **BR-OPQ-017** | 点评状态筛：可选 PENDING/REVIEWED；PENDING=**已发药待点评**（排除有效点评方 **且** 叠加发放 COMPLETED，未发药等不可评不入选）；REVIEWED=方号 IN 有效点评；Pre 调 `listActivePrescriptionNos`；**禁止** MR QS 跨根读点评表 | IF-OPQ-01、02 |
+| **BR-OPQ-017** | 点评状态筛：可选 PENDING/REVIEWED；PENDING=开立窗已签发方号 − 有效点评（**不**叠加发放 COMPLETED；与发药/收费态无关）；REVIEWED=方号 IN 有效点评；Pre 调点评聚合映射；**禁止** MR QS 跨根读点评表 | IF-OPQ-01、02 |
 | **BR-OPQ-018** | 是否合理筛：可选；与已点评组合或单独传时按有效点评 `reasonable_flag` 收窄方号；与待点评叠用 → 空结果 | IF-OPQ-01、02 |
 | **BR-OPQ-019** | 药品类型筛：可选；药典 `medication_category_code` → `MedicationDefinitionQueryService#listIdsByCategoryCodesIn` → 方级展开整方明细（同含输液 YES）；≠ `rx_type_code` / 费用性质 | IF-OPQ-01、02 |
 | **BR-OPQ-011** | **不**按药房 `location_id` / 管辖库房过滤（本期）；门诊 AMB / 患者关键字由应用层预写 `resolvedEncounterIds`，领域**不** EXISTS 就诊表 | IF-OPQ-01、02 |
@@ -127,7 +127,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 用户进入门诊处方查询页（发药管理菜单） |
-| **主路径步骤** | ① 计算默认开方日起止为**本年**首末日。② 加载收费状态选项（`ChargeItemStatus` 业务常用码，至少含待收费/已结算/退费中/已退费等，SDD 定全集）。③ 加载发药状态选项（`DispenseStatus` 业务常用码，至少含待配/配药中/已配/已发/已退等，须覆盖未发与已发）。④ 加载术语 **355** `rx_type_code` 处方类别选项。⑤ 加载**医保类别**选项（门诊向 `YbMedType`）。⑥ 加载费用性质分类选项（**仅**自费 / 省医保 / 市医保三档）。⑦ 加载含输液固定三态：全部 / 是 / 否。⑧ 加载**开单科室**选项（门诊启用科室）。⑨ 加载**点评状态**（PENDING/REVIEWED）与**是否合理**选项。⑩ 加载**药品类型**选项（术语 `medication_category_code`）。⑪ 返回上述下拉与默认日期 |
+| **主路径步骤** | ① 计算默认开方日起止为**本年**首末日。② 加载收费状态选项（`ChargeItemStatus` 业务常用码，至少含待收费/已结算/退费中/已退费等，SDD 定全集）。③ 加载发药状态选项（`DispenseStatus` 业务常用码，至少含待配/配药中/已配/已发/已退等，须覆盖未发与已发）。④ 加载术语 **355** `rx_type_code` 处方类别选项并**过滤急诊/儿科与冗余码 9**。⑤ 加载**医保类别**选项（门诊向 `YbMedType`）。⑥ 加载费用性质分类选项（**仅**自费 / 省医保 / 市医保三档）。⑦ 加载含输液固定三态：全部 / 是 / 否。⑧ 加载**开单科室**选项（门诊启用科室）。⑨ 加载**点评状态**（PENDING/REVIEWED）与**是否合理**选项。⑩ 加载**药品类型**选项（术语 `medication_category_code`）。⑪ 返回上述下拉与默认日期 |
 | **关键分支** | 术语或合同为空时仍返回空下拉，页面可打开 |
 | **失败分支** | 元数据加载失败 → EX-OPQ-101 |
 | **查询侧说明** | 只读元数据与术语，不写库 |
@@ -196,6 +196,8 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.10 | 2026-11-28 | **BR-OPQ-008**：init 处方类别下拉排除急诊/儿科轨与饮片冗余码 9（本院无此几类） |
+| v1.9 | 2026-11-27 | **BR-OPQ-017 改裁**：待点评筛与发药 COMPLETED 解耦；PENDING=开立窗已签发 − 有效点评（对齐 AS-OP-PHA-007 人工可评口径） |
 | v1.8 | 2026-09-14 | IF-OPQ-02 明细回传中药付数 `chineseHerbsDoseQuantity`；详情方头展示；**BR-OPQ-009** 费用性质筛双码并查（`PROVINCIAL_INSURANCE`↔`3` / `MUNICIPAL_INSURANCE`↔`4`） |
 | v1.7 | 2026-09-09 | **BR-OPQ-004**：init 默认开方窗改为**本年**首末日 |
 | v1.6 | 2026-08-29 | 筛增**点评状态**/**是否合理**（BR-OPQ-017/018）与**药品类型**药典 `category_code`（BR-OPQ-019，方级）；init 下发对应选项；跨 AS 协作 **AS-OP-PHA-007** |

@@ -77,15 +77,26 @@ export function resolveCatalogDetailSourceInfno(listType?: string | null): strin
   return '1301';
 }
 
-/** 收费项目等级展示 */
+/** 收费项目等级展示（国标 01/02/03、简码 1/2/3、中文甲乙丙） */
 export function formatChrgitmLv(code?: string): string {
   if (!code) return '-';
+  const trimmed = String(code).trim();
+  if (!trimmed) return '-';
   const map: Record<string, string> = {
     '01': '甲类',
     '02': '乙类',
     '03': '丙类',
+    '1': '甲类',
+    '2': '乙类',
+    '3': '丙类',
+    甲: '甲类',
+    乙: '乙类',
+    丙: '丙类',
+    甲类: '甲类',
+    乙类: '乙类',
+    丙类: '丙类',
   };
-  return map[code] ?? code;
+  return map[trimmed] ?? trimmed;
 }
 
 /** 有效标志展示 */

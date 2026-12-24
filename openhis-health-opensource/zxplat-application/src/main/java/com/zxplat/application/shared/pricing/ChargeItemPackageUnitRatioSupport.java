@@ -20,7 +20,7 @@ import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
 import com.zxplat.framework.core.application.util.StringUtils;
 
 /**
- * 报表读侧：ChargeItem 包装倍数、按操作单位计行进价、展示单价对齐。
+ * 包装锚行额与展示单价对齐（报表进价 / 日结 / 开立写售价共用公式）。
  *
  * <p><strong>行额口径（BR-MON-PKG-001，禁止踩雷）</strong>：
  * <ul>
@@ -28,7 +28,10 @@ import com.zxplat.framework.core.application.util.StringUtils;
  *   <li>操作单位是拆零最小单位：满包×包装价 + 零头（{@code 包装价×余量/ratio} 单步）；
  *       <strong>禁止</strong>包装价÷ratio 得拆零价再×数量。</li>
  * </ul>
- * 展示用拆零单价仅可展示，禁止再乘数量算行额。</p>
+ * 进价锚 {@code LOT_NUMBER_COST}、售价锚包装 {@code price_value}/{@code LOT_NUMBER_PRICE} 均走本公式；
+ * 方法名含 Purchase 为历史命名，售价写路径（{@code OrderChargePricingAssembler}）可同构调用或内联等价分支。
+ * 展示用拆零单价仅可展示，禁止再乘数量算行额。
+ * 契约：{@code prompts/代码生成通用规范/references/monetary-amount-contract.md} §3。</p>
  */
 @Component
 public class ChargeItemPackageUnitRatioSupport {

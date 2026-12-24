@@ -234,6 +234,20 @@
 | `unitTestCaseId` | `TC-WKF-SDL-CMD-006` |
 **方法契约摘要**：按请求批量删除/逻辑删除，库存冲正由编排先完成。
 
+---
+
+#### 5.1.7 `assignTraceNoToCompletedSummaryDeliveries(AssignTraceNoToCompletedSummaryDeliveryCommand cmd)` → `List<Long>`
+**命令文件**：`AssignTraceNoToCompletedSummaryDeliveryCommand.java`
+**字段全集**：`operatorId`；Item：`supplyRequestId,traceNo`
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `entityInvariantMethod` | `ensureTraceAssignableOnCompletedSummary`；`applyTraceNoOnlyIfEmpty` |
+| `statusTransitionMethod` | 无（不改状态） |
+| `repositoryChecks` | `findByRequestIdIn`；缺 Delivery → NOT_FOUND |
+| `eventPublishAnchor` | 无 |
+| `unitTestCaseId` | `TC-WKF-SDL-CMD-007` |
+**方法契约摘要**：已发药汇总 Delivery 补扫追溯码（空→有）；已有码跳过；返回本轮落码的 `request_id` 列表。
+
 ### 5.2 读侧 — `SupplyDeliveryQueryService`
 
 | 方法 | 入参 | 出参（类名，字段见 §4.6） | 关键实现 | `unitTestCaseId` |
@@ -287,7 +301,7 @@
 ## 10. 生成与验收清单
 
 - §4 字段表与 DM §3 主表字段逐项对齐，无遗漏（含 `statusEnum` 状态字段全量映射）
-- §5.1 共 6 个写方法小节，方法名与 DM §6.1 完全一致（含新建/发送/接收/完成/作废）
+- §5.1 共 7 个写方法小节，方法名与 DM §6.1 完全一致（含新建/发送/接收/完成/作废/补扫追溯）
 - 每个写方法均包含命令文件、字段全集表格、绑定项、方法契约摘要
 - §5.2 读方法 3 项与 DM §6.2 对齐，含发放单检索与明细查询
 - §6 BR 规则映射覆盖 BR-SUPDLV-001~006，均可追溯到方法实现

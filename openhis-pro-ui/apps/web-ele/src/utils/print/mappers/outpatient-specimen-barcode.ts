@@ -9,6 +9,8 @@ export interface OutpatientSpecimenBarcodePrintData {
   barcode: string;
   /** 加急字样「急」；非急为空串 */
   urgencyText: string;
+  /** 合管耗材采血管颜色文案（如「紫」）；模板 formatter 拼【紫】前缀 */
+  tubeColorText: string;
 }
 
 /**
@@ -27,6 +29,8 @@ export interface OutpatientSpecimenBarcodePrintSource {
   /** 医嘱优先级 code（EM=急）；也可直接传展示文案 urgencyText */
   priorityEnum?: null | string;
   urgencyText?: null | string;
+  /** 合管耗材采血管颜色文案（如「紫」） */
+  tubeColorText?: null | string;
 }
 
 function str(value: null | number | string | undefined): string {
@@ -49,5 +53,6 @@ export function buildOutpatientSpecimenBarcodePrintData(
     itemName: truncateSpecimenBarcodeItemName(source.itemName),
     barcode: str(source.barcode) || str(source.serviceRequestId),
     urgencyText,
+    tubeColorText: str(source.tubeColorText),
   };
 }

@@ -10,7 +10,7 @@
 >
 > **覆盖声明**：契约以 **§2 IF-OPC-01～08** 为准；**§1.4** 标明本期 UI 占位或舍弃的老能力；队列**分页候选就诊**须存在符合 **BR-OPC-014** 的收费事实，再以 **OutpatientEncounterContextQueryModel** 回补展示字段；队列行「待收费 / 已结算」**标签**仍由 **BillingStatement** 判定（**BR-OPC-012**）；待收明细与批量转账户对 **`adm_healthcare_service` 锚点**及**草稿**的排除与状态白名单见 **BR-OPC-013** / **BR-OPC-010** / **BR-OPC-014**。
 >
-> **编码**：AS-OP-FIN-002 · **版本**：v1.47 · **日期**：2026-10-16
+> **编码**：AS-OP-FIN-002 · **版本**：v1.66 · **日期**：2026-12-11
 
 ---
 
@@ -43,7 +43,7 @@
 | 术语 | 口径 |
 | --- | --- |
 | **待收/已结** | UI 队列标签与 **BR-OPC-012** 一致：以 **BillingStatement** 是否仍存在未结清/草稿待支付语义区分；列表过滤选项可与初始化下发的状态选项同源展示 |
-| **待收明细（门诊收银）** | IF-OPC-03 仅展示 **`ChargeItemStatus` 为 PLANNED 或 SETTLED** 的明细，**不展示 DRAFT（草稿）**；排除 `service_table=adm_healthcare_service` 挂号锚点后之集合；项目名称/分类展示规则仍按目录→定价回落；**按收费明细事实一行一条**（含 FIFO 跨批分段，不做展示合并）；收银台列表在金额前列示单价 |
+| **待收明细（门诊收银）** | IF-OPC-03 仅展示 **`ChargeItemStatus` 为 PLANNED 或 SETTLED** 的明细，**不展示 DRAFT（草稿）**；排除 `service_table=adm_healthcare_service` 挂号锚点后之集合；项目名称/分类展示规则仍按目录→定价回落；**数量单位**须转中文展示名（产品槽字典；诊疗常缺包装 ratio 时再回落目录主单位名，禁止拼裸码）；**按收费明细事实一行一条**（含 FIFO 跨批分段，不做展示合并）；收银台列表在金额前列示单价；诊疗行回填 **`performOrgId`/`performOrgName`** 与 **`prescriptionNo`**（**BR-OPC-037**）供导诊拆/合申请单 |
 | **预结算** | 基于所选收费项、就诊诊断、账户与可选合同锚点，落收费项预结算快照并**落草稿态支付流水主表及从表明细**；从表明细为按收费项记账账户汇总的占位分录（与应收合计一致）。正式结算时领域侧以收银回执为准**整表替换**从表明细；本期请求体仅携带渠道与金额时，**应用层须在结算前将草稿从表上的记账账户并入回执明细**，以满足从表 `account_id` 非空等业务约束 |
 | **正式结算** | 在草稿支付流水上完成医保正式结算、自付渠道入账、更新收费项状态、生成发票草稿并推进关联请求状态 |
 | **QueryService 能力** | 患者队列主数据为 **OutpatientEncounterContextQueryModel**；**待收费 / 已结算** 须在就诊维度关联 **BillingStatement**（`DM-FIN-002 §6.2 PaymentReconciliationQueryService` §2 支付状态、`kind_enum` 门诊口径等），依据是否存在**未收费/未结清**应收（含预结算产生的**草稿**账单行）决定是否展示在待收侧 |
@@ -87,7 +87,7 @@
 | **BR-OPC-003** | 收费项账户须归属当前就诊且可解析到有效费用性质合同 | IF-OPC-06 |
 | **BR-OPC-004** | 正式结算必须指向**草稿态**支付流水，且请求携带的收费项 ID 集合与草稿绑定集合**逐项一致** | IF-OPC-07 |
 | **BR-OPC-005** | 正式结算须防重：同一就诊已成功支付流水中**不得**再包含本次拟收的任一收费项 | IF-OPC-07 |
-| **BR-OPC-006** | 前台实付渠道拆分金额之和（按金额刻度对齐后）须与预结算结果中的**现金应付部分**一致 | IF-OPC-07 |
+| **BR-OPC-006** | 前台实付渠道拆分金额之和（按金额刻度对齐后）须与预结算结果中的**现金应付部分**一致。**组合收款（UI）**：IF-OPC-07 `paymentDetails` **可多条**（现金/微信/支付宝/银行卡/扫码等）；各行金额 &gt; 0；**扫码（`SCAN_PAY`）至多一条**，银联金额取该行；与挂号/住院预交金/住院结算同构 | IF-OPC-07 |
 | **BR-OPC-007** | 正式结算提交前，拟收收费项**不得**已处于已计费终态 | IF-OPC-07 |
 | **BR-OPC-008** | 转自费/转医保（含学生口径变体）须先解析到目标账户，否则拒绝并提示账户缺失语义 | IF-OPC-04 / IF-OPC-05 |
 | **BR-OPC-018** | 转自费/转医保**仅**在就诊同时存在默认**自费**与**医保**账户时允许（医保挂号双账户）；纯自费挂号仅单一 `PERSONAL_CASH_ACCOUNT` 时**禁止**切换并提示（**EX-OPC-210**） | IF-OPC-03 / IF-OPC-04 / IF-OPC-05 |
@@ -96,7 +96,7 @@
 | **BR-OPC-011** | 带价列表返回时对折扣率做离散化规整（按既定步进与阈值修正），仅影响展示型折扣率文案 | IF-OPC-03 |
 | **BR-OPC-012** | 待收/已结**队列标签**：对**已进入分页队列的每条就诊**（入选前提见 **BR-OPC-014**），按 **就诊标识** 关联 **BillingStatement** 判定——仍存在未结清或未正式收费成功的应收（含预结算产生的**草稿**账单语义，以该QueryService §2 `status_enum` / `kind_enum` 等字段为准）则该队列行 `queueLabelCode` 为「待收费」；否则为「已结算」 | IF-OPC-02 |
 | **BR-OPC-013** | 门诊收银「待收明细加载」「队列明细摘要」「批量转医保/转自费」所依据的收费明细集合**不包含** `adm_charge_item.service_table = adm_healthcare_service` 的锚点行（挂号费等）；与挂号环节金额展示解耦；`service_table <> 排除值` 须在**数据库查询层**下推（与 **BR-OPC-010** 状态条件组合），禁止应用层全量加载后再内存剔除 | IF-OPC-02 / IF-OPC-03 / IF-OPC-04 / IF-OPC-05 |
-| **BR-OPC-014** | 门诊收银队列**分页候选就诊**仅包含：在 `adm_charge_item` 上存在至少一条同时满足 **①** `status_enum ∈ {PLANNED, SETTLED}`、**②** `service_table <> adm_healthcare_service` 的明细之就诊；仅有草稿明细或仅有挂号锚点明细的就诊**不得**进入队列；关键字/日期过滤语义与 **OutpatientEncounterContextQueryModel** Q-OPI-001 一致；**`OutpatientChargeEncounterQueueLoader`** 预解析 AMB 就诊范围后委托 `ChargeItemQueryService`，**不按**会话机构收窄（**B.6.5**），**禁止**依赖调用方传入 `organizationId`；须在查询层与EncounterQueryService（OutpatientEncounterContextQueryModel）关联；分页与排序在查询层完成（按就诊内最近命中明细之业务时刻倒序等实现约定）；响应行可携带与 IF-OPC-03 同口径的收费明细摘要以供列表展示 | IF-OPC-02 |
+| **BR-OPC-014** | 门诊收银队列**分页候选就诊**仅包含：在 `adm_charge_item` 上存在至少一条同时满足 **①** `status_enum ∈ {PLANNED, SETTLED}`（页签可收窄）、**②** `service_table <> adm_healthcare_service`、**③** `occurrence_time` 落在请求日窗（开单/费用发生时刻；**不**按就诊挂号 `start_time`）的明细之就诊；仅有草稿明细或仅有挂号锚点明细的就诊**不得**进入队列；关键字在 occurrence 基线之上求交；**`OutpatientChargeEncounterQueueLoader`** 按 occurrence 预解析 AMB 后委托 `ChargeItemQueryService`，**不按**会话机构收窄（**B.6.5**）；分页按就诊内最近命中明细 `occurrence_time` 倒序；前端默认当天；右侧明细只传就诊 id、不按日期裁 | IF-OPC-02 |
 | **BR-OPC-015** | 正式结算成功且收费项已置 **SETTLED** 后，须按收费明细 `service_table`/`service_id` 锚点**幂等**推进关联医嘱（门诊口径）：**MedicationRequest** 由 **ACTIVE→COMPLETED**（不进住院核对 **VERIFIED**）；同批关联 **MedicationDispense** 中仍为 **DRAFT** 的一并 **DRAFT→PREPARATION**；**DeviceRequest** 由 **ACTIVE→COMPLETED**，同请求下 **DeviceDispense** 仍为 **DRAFT** 的一并 **DRAFT→PREPARATION**；**ServiceRequest** 由 **ACTIVE→COMPLETED**（与病区护士「校对」收口语义一致：持久化存 **`RequestStatus#getCode()`** 字符串，如 `ACTIVE`/`COMPLETED`，**勿**与枚举 sortOrder 数字混写）；编排由门诊收费应用在同一事务内**同步调用**各域写方法完成，事件驱动QueryService为投影路径；锚在发放单表上的收费项须先解析回对应请求主键再执行上述迁移 | IF-OPC-07 |
 | **BR-OPC-016** | 门诊/挂号 `settleChargeItems` 须将命令 `operatorId`（当前收费人 `adm_practitioner.id`）与 `billDate`（与 payment `bill_date` 同值）写入各收费明细 `enterer_id`/`entered_date`；**禁止**再写 `performer_id` 为收款人；IF-OPC-03 已结算行展示收费人读 `enterer_id` | IF-OPC-07 / IF-OPC-03 |
 | **BR-OPC-017** | IF-OPC-06/07 落支付草稿时须写入 `fin_payment_reconciliation.contract_no`（`fin_contract.bus_no`）：请求显式 `contractId` 优先；否则从所选收费项记账账户聚合解析（**BR-OPC-003**）；单账户或唯一 contract_no 时必写；自付与医保同时付费且 contract_no 无法唯一确定时可为空（**DM-FIN-002**）；IF-OPC-07 正式结算前对历史空 contract_no 草稿须补写后再落成功态 | IF-OPC-06 / IF-OPC-07 |
@@ -108,12 +108,19 @@
 | **BR-OPC-026** | **处方号结算快照**：药品业务真源为 `MedicationRequest.prescription_no`；签发挂费**不**预写 `ChargeItem.prescription_no`。IF-OPC-07 在 `settleChargeItems` **之前**须从药品请求（或发放→药品请求）抄写快照；诊疗侧**仅**申请单号（`ServiceRequest.prescription_no` 且前缀 **`AR`**）可盖到收费行（`OutpatientChargePrescriptionSnapshotStamper` → `stampPrescriptionSnapshots`）。**代煎 companion** 不以 SR 方号盖章（关联靠 `based_on`→药嘱，SR 自身处方号应空）。账单打印/统计可读快照；分方/取号/业务判断**禁止**以收费行为真源 | IF-OPC-07 |
 | **BR-OPC-024** | **权威个人现金口径（预结算 + 正式结算）**：公式恒为 `Σ psn_cash_pay + max(0, 收费合计−Σ medfee)`（`InsuranceSettlementCashAlignSupport#resolveTargetPatientCash`）。**IF-OPC-06**：混合医保预结算写支付草稿头 `displayAmount` 与占位明细时**必须**用该公式，**禁止**仅用 Extension `totalPsnCashPay`（=组现金+显式 `selfPayRollup`）——挂医保户但未进本次 `medfee` 的院内差额（如未上传明细）须并入待收，否则弹窗/银联少收、落账后再抬高微信。**IF-OPC-07（两阶段勾稽）**：2207 成功后写入基金/个账分项，并以同公式对齐自付渠道与头表 `display`/`tendered`。**阶段 A（医保 merge 后）**：自付渠道合计=权威个人现金，且全明细合计=收费项合计。**阶段 B（终态，扫码/账户拆行之后）**：再次校验全明细合计=收费项合计，覆盖**纯自费**少记渠道与混结拆行扰动；失败 → **EX-OPC-405**。禁止自付沿用过期草稿/前端金额导致「日结四渠道≠总收入」 | IF-OPC-06 / IF-OPC-07 |
 | **BR-OPC-025** | **半成功支付草稿禁止裸作废**：同支付仍存在未退货的银联 BPC `SUCCESS` 消费单时，预结算清草稿 / 签退清陈旧草稿**拒绝**作废（`CANCEL-BIZ-413`），须补结算或先银联退货；正式结算成功后清理其它草稿时对该类半成功草稿**跳过保留**（不回滚本笔 settle）。与挂号未收费取消半成功门禁同码。正常 settle / 原路退（先 Win R）不走本门禁 | IF-OPC-06 / IF-OPC-07 |
-| **BR-OPC-027** | **未配置有效折扣禁传率**：无 ACTIVE 未删折扣配置时，预结算/正式结算/列表试算**禁止**携带 `cashierDiscountRate`；未传率一律零侵入 | IF-OPC-06 / 07 / 08 |
-| **BR-OPC-028** | **打折三门禁**：仅同时满足「自费账户 + 款员已选折扣率 + 命中可打折配置」才走打折；未选折扣率、医保行、未命中配置 → **不校验、不折价、不拦收费**（与正常结算相同）。纯医保批即使传了折扣率也零侵入；自费批传了率却无一命中 → 拒绝 | IF-OPC-06 / 07 / 08 |
-| **BR-OPC-030** | **同批可折行有效率须一致**：进入打折路径后，同批可折行有效折扣率不一致须拆单结算 | IF-OPC-06 / 07 |
-| **BR-OPC-033** | **收费列表折后价试算只读**：门禁与预结算相同（**BR-OPC-028**）——未选折扣率/医保/未命中 → 折后=原价；进入打折后配置率 ∈ (0,1) 固定优惠优先，空率或 1（10 折）用款员所选率。**不**写收费折扣快照、**不**产生支付草稿 | IF-OPC-08 |
-| **BR-OPC-034** | **患者信息栏费用摘要**：未配置 ACTIVE 折扣内容时，「待收/已收」按未结/已结行 **原价** 分列，**不**展示折扣额。已配置时：「待收」=本屏明细 **原价合计**（含已结算行，收费后仍对照折前）；「已收」=已结算行 **折后应收**（`discount_amount`，空则回落原价）；「折扣」=已结算原价合计−已收；未命中配置的行（如未配西药）不产生折扣额 | IF-OPC-03 |
+| **BR-OPC-027** | **未配置有效折扣禁传折扣**：无 ACTIVE 未删折扣配置时，预结算/正式结算/列表试算**禁止**携带 `cashierDiscountRate` 或 `cashierDiscountAmount`；未传一律零侵入。折率与优惠额**互斥**；有折扣时**必须**带 `discountPackageBusNo` | IF-OPC-06 / 07 / 08 |
+| **BR-OPC-028** | **打折三门禁（折率/金额同构）**：仅同时满足「自费账户 + 已选套餐 + 折率或优惠额 + 命中**该套餐**可打折配置」才走行折价/整单优惠；未选折扣、医保行、未命中 → **不校验、不折价、不拦收费**。纯医保批零侵入；自费批传了折/额却无一命中 → 拒绝。**命中须按套餐 `bus_no` 隔离**：多套餐可配置同一大类/单项，建索引与择优（单项&gt;大类）**仅在所选套餐 ACTIVE 行内**进行，**禁止**跨套餐后写覆盖导致「已配检验却报无可参与优惠」 | IF-OPC-06 / 07 / 08 |
+| **BR-OPC-029** | **折扣两路径统一审计 + 金额不摊行**：（1）支付头两路径均写 `discount_package_bus_no` + **`cashier_discount_amount`（本笔优惠合计）**；折率另写 `cashier_discount_rate`，金额路径折率为空。（2）**折率**：行写折后价/`settle_discount_rate`/来源 CONFIG\|CASHIER/`settle_discount_package_bus_no`。（3）**金额/抹零**：命中自费行原价合计为上限，超额拒绝；行价**不改**；行仅写来源 **`AMOUNT`** + `settle_discount_package_bus_no`，**`settle_discount_rate` 必须空**（可用有无折率字段区分）。（4）**DISCOUNT** 旁证=支付头优惠合计；日结优先 Σ DISCOUNT（**BR-OP-DCL-031**）。（5）**统计禁则**：抹零单**禁止**用 Σ 行 `system_discount_price` 当优惠（行未摊）；折率单可用行差额交叉校验，真源仍以支付头/DISCOUNT 为准 | IF-OPC-06 / 07 / 08 |
+| **BR-OPC-030** | **同批可折行有效率须一致**：进入折率打折路径后，同批可折行有效折扣率不一致须拆单结算；一单一套餐（`discountPackageBusNo`） | IF-OPC-06 / 07 |
+| **BR-OPC-033** | **收费列表折后价试算只读**：折率门禁同 **BR-OPC-028**；金额模式下列折后价=原价、优惠合计取整单 gap（**BR-OPC-029**）。**不**写收费折扣快照、**不**产生支付草稿 | IF-OPC-08 |
+| **BR-OPC-034** | **患者信息栏费用摘要**：未配置 ACTIVE 折扣内容时，「待收/已收」按未结/已结行 **原价** 分列，**不**展示折扣额。已配置时：「待收」=**未结**行原价合计；折率「已收」=已结行折后应收（`discount_amount`，空则回落原价）；「折扣」=已结原价−已收。**金额/抹零（与折率硬区分）**：库内行价与行折后价**均不改**，列表「折后价」列=原价；**禁止**读侧把支付头优惠分摊回填到行；「已收」=已结行原价合计−Σ 相关支付头 `cashier_discount_amount`，「折扣」=支付头整单优惠（见 **BR-OPC-029**） | IF-OPC-03 |
+| **BR-OPC-037** | **导诊申请单拆合口径**：IF-OPC-03 待收父行写出（1）`performOrgId`/`performOrgName`（`ServiceRequest.org_id`，缺省 `location_id`；药/耗不填）；（2）`prescriptionNo`（`ChargeItem.prescription_no` 快照，诊疗申请为 `AR`）。导诊打印默认按**类目+执行科室**拆单；**国基**检查申请单开启院点开关后按 **`AR` 合打一张**（与开立侧 CT↔DR 共看同号一致，执行科室栏取组内首行即可）；检验/治疗及其他院点仍按执行科室拆 | IF-OPC-03 |
 | **BR-OPC-035** | **医保读卡人须等于当前就诊患者**：IF-OPC-06 走第三方医保预结算时，1101 返回的参保人身份证号（优先）或姓名须与就诊患者主档一致；不一致 → **EX-OPC-310**，禁止继续 2201/2206。前端读卡后先拦一层；应用层与 CHS 预结算/2201 再拦（防旁路）。历史错误平台映射与本次读卡 `psn_no` 不一致时须作废错 map 后重建，不得复用串账残留 | IF-OPC-06 |
+| **BR-OPC-036** | **落账后改自付渠道**：支付记录弹窗可对已 SUCCESS 支付单仅换自付 `pay_enum`（金额/笔数不动）；粒度=支付明细自付行（非收费明细）；单渠道整单改、多渠道分行改；委托共享改渠道契约，门禁同 **DM-FIN-002 · BR-PMR-018** | IF-OPC-09 |
+| **BR-OPC-039** | **已结算支付摘要与收费小票同口径**：IF-OPC-03 / 支付记录弹窗摘要区 `medfeeSumamt`、`psnCashPay` = 本支付 `fin_payment_rec_detail` 合计（全渠道加总 / 个人自付渠道合计），须与收费小票合计、现金实收一致。有医保回执时：`setlinfo` 承载 2206/2207 平台细项；摘要区统筹/个账可与回执同步；**禁止**用回执 `medfee_sumamt`/`psn_cash_pay` 覆盖摘要区医疗费总额与个人现金——医保+自费混收时回执仅含上传段，覆盖后会小于小票。「本次谁付的」只列基金分项 + **一行**个人现金（可加总=医疗费总额）。支付记录 2206 细项区展示时：`medfeeSumamt` / `psnPartAmt` / `psnCashPay` **用院内支付摘要覆盖回执上传段**（与摘要/小票一致）；统筹/个账等其余项仍取回执。前端**禁止**写死「银联实收」 | IF-OPC-03 |
+| **BR-OPC-038** | **医保正式结算防单边（2207）**：平台 2207 成功后，本地 `yb_settlement_record`（及基金分项/预结算 SETTLED）**必须**在独立事务（`REQUIRES_NEW`）提交，**禁止**仅挂在外层收银 UoW——外层回滚后不得出现「平台已扣、本地无回执、补偿空跑」。落库失败须**立即**紧急 2208；紧急 2208 成功后须独立事务写 `yb_settlement_correction`（`omsgid`=2207 msgid），防后续再误发 2601。自动补偿：先按支付单下 **CONFIRMED** 回执 2208（失败则 2601）；**无回执**时再按支付草稿下成功的 2207 `yb_invoke_log` 回落 2601（已冲正/已 REVOKED 幂等跳过）。仍失败 → **INS-013**。落点：`YbOutpatient2207ConfirmPersistService`、`Op2207Invoker`、`OrphanOutpatient2207CompensateService`、`OutpatientChargeInsuranceCompensationOrchestration`（通辽/吉林同构） | IF-OPC-07 |
+| **BR-OPC-040** | 目录医保等级=自费（`chrgitm_lv`=1，院内自费；**不是**医保国标自费=院内丙类，丙类仍可上传）的项目**全程自费**：开立/保存/签发由后端按目录等级强制费用性质=自费合同、账单挂个人现金户，不可改为医保；不进医保 2204/2206 明细上传；转医保跳过该类行。规则由目录字段驱动（`SelfPayCatalogChargePolicy`），**不**按项目写死（煎药费仍因门诊禁传/住院可传保留专项规则 BR-OPC-022）；转医保（IF-OPC-04）跳过目录自费等级行 | IF-OPC-04 / IF-DOR-14 / IF-DOR-15 |
+| **BR-OPC-041** | **院内自费且售价 0 元的收费行不在打印与发票上展示**：目录医保等级=院内自费（`chrgitm_lv`=1；丙类不适用）且收费行 `total_price`=0 的行，不进**收费小票明细**（`buildChargeItemLines`，含院点带子项重建明细）、**费用清单明细**（`fillFeeListSheet`）与**电子发票明细**（einvoice `EinvoiceChargeItemContextLoader#loadByIds`，住院/门诊同口径）；金额缺失不隐藏。发票处方号汇总、费用清单抬头开方科室/医生同样只按可见行取值；仅展示面剔除：收费行仍在账务内，合计/支付金额不变；判定为纯函数 `SelfPayZeroPriceLineSupport#isHiddenOnPrintAndInvoice`。已落库的历史发票明细行（`einv_boss_line`）不回改，重建明细时才生效 | IF-OPC-03 / 打印 / 开票 |
 
 
 ---
@@ -125,12 +132,13 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-OPC-01 | 进入门诊收费页 | 下发收费页初始化数据（含收费项状态下拉等） | 读 | — | — | ChargeItem（枚举元数据） | — |
 | IF-OPC-02 | 关键字/日期/队列状态筛选或点击刷新 | 分页查询门诊收银队列：**候选就诊**依 **BR-OPC-014** 由收费事实收敛；回补 **OutpatientEncounterContextQueryModel**；行内可含收费明细摘要；再按 **BillingStatement** 打 **BR-OPC-012** 标签并按页签过滤 | 读 | BR-OPC-012 / BR-OPC-013 / BR-OPC-014 | — | ChargeItem / Encounter / Patient / PaymentReconciliation（经 BillingStatement 投影） | OutpatientEncounterContextQueryModel；BillingStatement |
-| IF-OPC-03 | 点选队列中某一就诊 | 加载该就诊下收费项行表：**仅 PLANNED 与 SETTLED**（**BR-OPC-010**）；**不含**挂号费锚点（**BR-OPC-013**）；可选带价扩展列（含单价、折后应收）；响应携带 **`accountSwitchEnabled`**（**BR-OPC-018**，供 UI 禁用转账户按钮）；出参按收费明细事实一行一条；患者信息栏费用摘要见 **BR-OPC-034** | 读 | BR-OPC-010 / BR-OPC-011 / BR-OPC-013 / **BR-OPC-018** / **BR-OPC-034** | — | ChargeItem / Encounter / Account | — |
+| IF-OPC-03 | 点选队列中某一就诊 | 加载该就诊下收费项行表：**仅 PLANNED 与 SETTLED**（**BR-OPC-010**）；**不含**挂号费锚点（**BR-OPC-013**）；可选带价扩展列（含单价、折后应收）；响应携带 **`accountSwitchEnabled`**（**BR-OPC-018**，供 UI 禁用转账户按钮）；出参按收费明细事实一行一条；诊疗行含执行科室与申请单号快照（**BR-OPC-037**）；患者信息栏费用摘要见 **BR-OPC-034**；已结算支付摘要 / 支付记录弹窗见 **BR-OPC-039**（与小票同口径，禁回执盖总额） | 读 | BR-OPC-010 / BR-OPC-011 / BR-OPC-013 / **BR-OPC-018** / **BR-OPC-034** / **BR-OPC-037** / **BR-OPC-039** | — | ChargeItem / Encounter / Account / ServiceRequest / PaymentReconciliation | — |
 | IF-OPC-04 | 点击「转医保」 | 解析医保账户并将本就诊下收费项记账账户批量切换（明细集合与 IF-OPC-03 同口径：**BR-OPC-010/013**；**排除代煎**见 **BR-OPC-022**）；**须双账户**（**BR-OPC-018**） | 写 | BR-OPC-008 / **BR-OPC-018** / **BR-OPC-022** / BR-OPC-009 / BR-OPC-010 / BR-OPC-013 | 收费项关联账户切至医保（代煎除外） | Account / ChargeItem | 队列与明细刷新 |
 | IF-OPC-05 | 点击「转自费」 | 解析自费账户并将本就诊下收费项记账账户批量切换（明细集合与 IF-OPC-03 同口径：**BR-OPC-010/013**；**排除代煎**见 **BR-OPC-022**）；**须双账户**（**BR-OPC-018**） | 写 | BR-OPC-008 / **BR-OPC-018** / **BR-OPC-022** / BR-OPC-009 / BR-OPC-010 / BR-OPC-013 | 收费项关联账户切至自费（代煎除外） | Account / ChargeItem | 同上 |
 | IF-OPC-06 | 结算窗内触发预结算（打开窗或确认前一步） | 收费项预结算快照→落**草稿**支付流水**主表与从表明细**（从表按账户汇总占位；自费可与同一种医保混结一张 payment，**BR-OPC-020/021**；**`displayAmount`/占位明细现金=BR-OPC-024 权威公式**）→返回展示模型 | 写 | BR-OPC-001～003 / **BR-OPC-020** / **BR-OPC-021** / **BR-OPC-024** / **BR-OPC-035** | 产生草稿支付流水及至少一条支付明细事实；可伴随医保侧预结算登记语义 | Contract / Account / ChargeItem / PaymentReconciliation / 医保结算 | — |
-| IF-OPC-07 | 结算窗「确认收费」 | 校验草稿与收费项集合→医保正式结算→更新流水与明细→收费项置已计费→**同步编排**推进药/耗/服务请求与待发发放单（**BR-OPC-015**）→（实付 > 0 时）发票草稿 | 写 | BR-OPC-004～007、**BR-OPC-015**、**BR-OPC-019**、**BR-OPC-024** | 收费项→已计费；支付流水→成功；药/耗 **req：ACTIVE→COMPLETED**；药/耗 **dis：DRAFT→PREPARATION**；诊疗 **ServiceRequest：ACTIVE→COMPLETED**（`RequestStatus` code）；实付 > 0 时发票草稿创建 | 全 1.5 表列域 | 队列与明细刷新 |
-| IF-OPC-08 | 收费列表改折扣或刷新待收明细 | 按当前款员折扣率试算勾选/待收行折后价并回填列表「折后价」列 | 读 | **BR-OPC-033**（命中规则与预结算折扣一致；只读） | 无持久化 | ChargeItem / 收费折扣配置 | — |
+| IF-OPC-07 | 结算窗「确认收费」 | 校验草稿与收费项集合→医保正式结算→更新流水与明细→收费项置已计费→**同步编排**推进药/耗/服务请求与待发发放单（**BR-OPC-015**）→（实付 > 0 时）发票草稿 | 写 | BR-OPC-004～007、**BR-OPC-015**、**BR-OPC-019**、**BR-OPC-024**、**BR-OPC-038** | 收费项→已计费；支付流水→成功；药/耗 **req：ACTIVE→COMPLETED**；药/耗 **dis：DRAFT→PREPARATION**；诊疗 **ServiceRequest：ACTIVE→COMPLETED**（`RequestStatus` code）；实付 > 0 时发票草稿创建 | 全 1.5 表列域 | 队列与明细刷新 |
+| IF-OPC-08 | 收费列表改折扣或刷新待收明细 | 按当前套餐+折率/优惠额试算并回填列表「折后价」与优惠合计 | 读 | **BR-OPC-033** / **BR-OPC-029**（只读） | 无持久化 | ChargeItem / 收费折扣配置 | — |
+| IF-OPC-09 | 支付记录「改支付方式」 | 按支付明细自付行换渠道码（单渠道整单 / 多渠道分行；委托共享改渠道 IF） | 写 | **BR-OPC-036** / **BR-PMR-018** | 仅明细 `pay_enum` 变更 | PaymentReconciliation | 支付记录刷新 |
 
 
 ---
@@ -178,7 +186,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 已在队列中选定一条就诊 |
-| **主路径步骤** | 按就诊标识查询收费项行：**查询层**同时落实 **BR-OPC-010**（仅 `PLANNED`、`SETTLED`）与 **BR-OPC-013**（排除 `service_table=adm_healthcare_service`）；不包含草稿；装配收费状态展示文案；**项目名称与费用分类展示**优先按 `adm_charge_item.product_table`/`product_id` 解析三大目录QueryService（`query_product_definition`）；若明细未持久化产品锚点，回落 `adm_charge_item_definition.instance_table`/`instance_id`；再回落定价 `charge_name`/`type_code`。**就诊类型**按收费行绑定诊断有序串首位之医保医疗类别（`med_type` / `YbMedType`）装配 code 与展示文案，供收费项目列表「就诊类型」列。**收费人**仅以 `adm_charge_item.enterer_id` 及医务人员主档解析。**若界面需要应收/实收/优惠与折扣率**，带价扩展查询与基础列表同一状态白名单，并在服务端计算折扣率展示（**BR-OPC-011**）；行上同时回填折后应收（收费项 `discount_amount`）供患者信息栏「已收/折扣」（**BR-OPC-034**）与已结算「折后价」列。响应含行级单价供收银台「单价」列（置于金额列前）。出参按收费明细事实一行一条（含 FIFO 跨批分段，不做展示合并）。响应 **`accountSwitchEnabled`**：双账户门禁为 true 时允许 IF-OPC-04/05（**BR-OPC-018**） |
+| **主路径步骤** | 按就诊标识查询收费项行：**查询层**同时落实 **BR-OPC-010**（仅 `PLANNED`、`SETTLED`）与 **BR-OPC-013**（排除 `service_table=adm_healthcare_service`）；不包含草稿；装配收费状态展示文案；**项目名称与费用分类展示**优先按 `adm_charge_item.product_table`/`product_id` 解析三大目录QueryService（`query_product_definition`）；若明细未持久化产品锚点，回落 `adm_charge_item_definition.instance_table`/`instance_id`；再回落定价 `charge_name`/`type_code`。**就诊类型**按收费行绑定诊断有序串首位之医保医疗类别（`med_type` / `YbMedType`）装配 code 与展示文案，供收费项目列表「就诊类型」列。**收费人**仅以 `adm_charge_item.enterer_id` 及医务人员主档解析。**若界面需要应收/实收/优惠与折扣率**，带价扩展查询与基础列表同一状态白名单，并在服务端计算折扣率展示（**BR-OPC-011**）；行回填库内 `discount_amount`/`settle_discount_source_enum`（折率=折后价，金额/抹零行折后=原价，**禁止**支付头优惠分摊回填行）；患者信息栏「已收/折扣」按 **BR-OPC-034** 用支付头 `cashier_discount_amount`（经 `settlementInsuranceOptions`）。响应含行级单价供收银台「单价」列（置于金额列前）。出参按收费明细事实一行一条（含 FIFO 跨批分段，不做展示合并）。响应 **`accountSwitchEnabled`**：双账户门禁为 true 时允许 IF-OPC-04/05（**BR-OPC-018**） |
 | **关键分支** | 仅展示不含金额列时可走基础明细口径；与带价口径不得混用导致同一列语义漂移 |
 | **失败分支** | 就诊无效或无行（EX-OPC-103） |
 | **查询侧说明** | 无强依赖QueryService；以写模型联查结果刷新中间区与表格 |
@@ -220,7 +228,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 已选收费项集合非空；介质类型与用卡信息按机构策略可选传入 |
-| **主路径步骤** | 加载收费项→按各行 **`encounterDiagnosisIds`** 加载 **`adm_encounter_diagnosis`** 并校验绑定完整（及同批 **med_type** 一致）→可选费用性质合同锚点→**折扣试算（BR-OPC-027/028/030，未选率/医保零侵入）**→落库收费项预结算快照→汇总应收→**持久化草稿态支付流水主表**（就诊、患者、经办人、收费项 ID 串、展示/实收金额、**contract_no：显式合同或收费项账户 contract_no 聚合，见 BR-OPC-017**）→**按收费项记账账户汇总持久化支付从表明细**（占位渠道与草稿结果态，与应收合计一致）→返回支付草稿标识与弹窗预览（预览行**单价/金额为原价**，打折时另给折后应收与折扣率，不得把折后价写进单价列） |
+| **主路径步骤** | 加载收费项→按各行 **`encounterDiagnosisIds`** 加载 **`adm_encounter_diagnosis`** 并校验绑定完整（及同批 **med_type** 一致）→可选费用性质合同锚点→**折扣试算（BR-OPC-027/028/030，未选率/医保零侵入）**→落库收费项预结算快照→汇总应收→**持久化草稿态支付流水主表**（就诊、患者、经办人、收费项 ID 串、展示/实收金额、**contract_no：显式合同或收费项账户 contract_no 聚合，见 BR-OPC-017**）→**按收费项记账账户汇总持久化支付从表明细**（占位渠道与草稿结果态，与应收合计一致）→返回支付草稿标识与弹窗预览（预览行**单价/金额为原价**，打折时另给折后应收与折扣率，不得把折后价写进单价列；医保路径另回填 2206 setlinfo **只读报销分项** `ybHifes/Hifmi/Hifob/Maf/Hifdm` 与政策口径 `ybFulamtOwnpay/Overlmt/Preselfpay/InscpScp/PsnPart/HospPart`，供确认收费「报销详情」，**不**参与应收重算、**不**落预结算表；并按 **2204 detlcutinfo** 行分割权重（符合范围×(1−自付比例)）分摊各组 `fund_pay` 写回预览行 **`estimatedFundPay`/`estimatedFundRatio`**（行级报销(估)，仅参考，权威以组/整单基金为准）） |
 | **关键分支** | 收费项未显式绑定记账账户时，回落为就诊默认自费账户；多账户并存时从表多行、每行对应一账户金额小计；**未选折扣率或纯医保批不走打折、不拦收费** |
 | **失败分支** | 未选收费项；诊断缺失或关联不完整；医疗类型不一致；**同批多种第三方医保合同**（**EX-OPC-309**）；账户与就诊不匹配；**无法解析结算账户（含未开立默认自费账户）**；合同缺失；套餐子项解析或预结算核心失败（**EX-OPC-301～307、EX-OPC-308**） |
 | **查询侧说明** | 无；产生草稿支付事实供 IF-OPC-07 消费 |
@@ -359,11 +367,12 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **适用 IF** | **IF-OPC-07** 正式收费（含医保混合结算）；部分 confirm 失败时的补偿 |
+| **适用 IF** | **IF-OPC-07** 正式收费（含医保混合结算）；部分 confirm 失败时的补偿；对齐 **BR-OPC-038** |
 | **路径 A（落账后 2601）** | 本地 `settleOutpatientPayment` 成功并 **事务提交后** → `InsurancePaymentSettlementExtension#onPaymentSettled` → bridge `Op2601Invoker` |
-| **路径 B（收费补偿 2601）** | IF-OPC-07 医保 confirm **部分成功**时 → 对已落库正式结算逐条 2208；2208 失败且存在 2207 msgid → 2601；仍失败 → **INS-013** |
+| **路径 B（收费补偿）** | IF-OPC-07 医保 confirm **部分成功**或本地落账失败时 → `OutpatientChargeInsuranceCompensationOrchestration#compensateSettlementsByPayment`：（1）对支付单下非 `REVOKED` 正式结算逐条 2208；2208 失败且存在 2207 msgid → 2601；（2）**再**调 `compensateOrphanPlatformSettlesByPaymentDraft`：无耐久化回执时按成功 2207 `invoke_log` 2601；仍失败 → **INS-013** |
+| **路径 C（2207 当场防单边）** | bridge `Op2207Invoker`：平台成功 → `YbOutpatient2207ConfirmPersistService#persistConfirmedInNewTx`；落库失败 → 紧急 2208 + `yb_settlement_correction` 标记（**BR-OPC-038**） |
 | **health 落点（目标态）** | `zxplat-infrastructure/.../integration/financial/orchestration`（落账编排）；`…/insurance/settlement/assembler` + `…/orchestration`（拼装 + afterCommit）；`…/insurance/outpatient/orchestration`（补偿） |
-| **AppService 边界** | 正式结算入口调 **落账 orchestration**；confirm 异常分支调 **补偿 orchestration**；**禁止** AppService 内联 afterCommit / 2601 字段拼装 |
+| **AppService 边界** | 正式结算入口调 **落账 orchestration**；confirm 异常分支调 **补偿 orchestration**；**禁止** AppService 内联 afterCommit / 2601 字段拼装；**禁止**把 2207 本地回执副作用只挂在收银外层事务 |
 | **存量** | 编排已落 `com.zxplat.domain.infrastructure.integration`（模块 `zxplat-infrastructure`）；命名目标 `*Orchestration` / `*Assembler`（禁止新增 `*ExtensionSupport`） |
 
 ---
@@ -399,6 +408,25 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.66 | 2026-12-11 | **IF-OPC-03 / 小票**：数量单位展示对齐住院（槽失败→产品槽字典→诊疗主单位名，禁裸码）；对齐 **AS-SDD v1.50**；代码先行回写 |
+| v1.65 | 2026-12-01 | **BR-OPC-041**：目录医保等级=院内自费且售价 0 元的收费行不进收费小票明细、费用清单明细与电子发票明细（合计不变）；代码先行回写 |
+| v1.64 | 2026-12-01 | **BR-OPC-040**：目录医保等级=自费全程自费（合同强制自费、不上传医保、转医保跳过）；代码先行回写 |
+| v1.63 | 2026-11-30 | **IF-OPC-06**：预览行增补 `estimatedFundPay`/`estimatedFundRatio` 及 2204 分割只读字段；按分割权重分摊组基金供确认收费「报销(估)」；不改应收权威；代码先行回写 |
+| v1.62 | 2026-11-30 | **IF-OPC-06**：预结算响应增补 2206 setlinfo 只读报销分项（大病/大额/救助/伤残/企业补充及全自费/超限/先行自付/符合范围/个人·医院负担），供确认收费「报销详情」；不改应收；代码先行回写 |
+| v1.61 | 2026-11-20 | **BR-OPC-014**：队列日期轴改 `occurrence_time`（开单/费用发生），默认当天；导诊同轴；代码先行回写 |
+| v1.60 | 2026-11-13 | **BR-OPC-039**：支付记录/已结算摘要 `medfeeSumamt`/`psnCashPay` 保持支付明细合计（与小票一致），禁医保回执覆盖；「本次谁付的」禁并排医保口径现金与实收；前端文案跟实收渠道、禁写死银联；代码先行回写 |
+| v1.59 | 2026-11-10 | **BR-OPC-037**：IF-OPC-03 增 `prescriptionNo`；国基导诊检查申请单按 AR 合打（CT↔DR）；代码先行回写 |
+| v1.58 | 2026-11-02 | **IF-OPC-03** 主路径与 **BR-OPC-034** 对齐：行只回填库内折后/来源，抹零禁止摊行；患者栏用支付头；代码先行回写 |
+| v1.57 | 2026-11-02 | **BR-OPC-034**：金额/抹零禁止回填行折后价；患者栏已收/折扣改支付头整单扣减；与 **BR-OPC-029** 硬区分折率；代码先行回写 |
+| v1.56 | 2026-11-02 | **BR-OPC-034**：待收改未结原价；金额/抹零读侧按支付头优惠回填展示折后应收；代码先行回写 |
+| v1.55 | 2026-11-02 | **BR-OPC-028** 收口：命中按套餐 `bus_no` 隔离，禁多套餐同大类索引互踩；代码先行回写 `ChargeDiscountConfigQueryService#mapDiscountConfigsForProducts` |
+| v1.54 | 2026-10-28 | **BR-OPC-029** 收口：两路径均写支付头优惠合计；账单增套餐编号+金额来源 `AMOUNT`（无折率）；统计禁用行优惠合计对抹零单；退费冲优惠口径见 **AS-OP-FIN-003 · BR-REF-026** |
+| v1.53 | 2026-10-28 | **BR-OPC-027/028/029/033**：金额类整单优惠不摊行、超额拒绝、支付头套餐审计字段；IF-OPC-06/07/08 增 `discountPackageBusNo`/`cashierDiscountAmount`；日结折扣仍认 DISCOUNT 旁证；代码先行回写 |
+| v1.52 | 2026-10-27 | **BR-OPC-038** / IF-OPC-07 / §8.2：2207 独立事务落回执、落库失败紧急 2208、补偿回落 invoke_log 防单边；代码先行回写（通辽/吉林） |
+| v1.51 | 2026-10-26 | **BR-OPC-037** / IF-OPC-03：待收行回填 `performOrgId`/`performOrgName`（导诊按执行科室拆单）；代码先行回写（成码 2026-10-15） |
+| v1.50 | 2026-10-21 | **BR-OPC-036** / IF-OPC-09：补齐粒度口径（支付明细自付行；单渠道整单 / 多渠道分行） |
+| v1.49 | 2026-10-21 | 新增 **IF-OPC-09** / **BR-OPC-036**：支付记录落账后改自付渠道（委托共享改渠道；**BR-PMR-018**） |
+| v1.48 | 2026-10-21 | **BR-OPC-006** 增补：收费确认窗 UI 组合收款（多渠道 `paymentDetails`）；扫码至多一条；代码先行回写（对齐挂号/住院预交金/住院结算） |
 | v1.47 | 2026-10-16 | **BR-OPC-024** 前移到 IF-OPC-06：预结算 `displayAmount`/草稿占位现金与落账同用 `Σ psn_cash + max(0, 收费合计−Σ medfee)`，修复「医保户未进 medfee 差额」弹窗少收、小票抬高微信；前端待收提示跟 `displayAmount`；代码先行回写 |
 | v1.46 | 2026-10-12 | **BR-OPC-027/028/030/033**：打折三门禁——仅自费+已选折扣率+命中配置才折；未选率/医保零侵入不拦收费；代码先行回写 `ChargeDiscountApplySupport` |
 | v1.45 | 2026-10-10 | **BR-OPC-035 / EX-OPC-310**：医保读卡人须等于就诊患者（防串账）；IF-OPC-06 请求增 `payerCertno`/`payerPsnName`；队列行回填 `idCard`；代码先行回写 |

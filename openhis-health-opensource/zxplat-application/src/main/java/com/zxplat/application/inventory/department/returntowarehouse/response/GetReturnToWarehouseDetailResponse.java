@@ -31,6 +31,11 @@ public class GetReturnToWarehouseDetailResponse {
     private Long sourceLocationId;
     /** 目的库位主键。 */
     private Long purposeLocationId;
+
+    /** 源货位主键；源库房未启用货位时为空。 */
+    private Long sourceLocationStoreId;
+    /** 目的货位主键；目的库房未启用货位时为空。 */
+    private Long purposeLocationStoreId;
     /** 源位置类型持久化码。 */
     private Integer sourceTypeEnum;
     /** 目的位置类型持久化码。 */

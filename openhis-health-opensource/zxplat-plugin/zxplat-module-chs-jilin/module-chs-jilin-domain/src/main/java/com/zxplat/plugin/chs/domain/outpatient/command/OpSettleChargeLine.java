@@ -50,6 +50,11 @@ public class OpSettleChargeLine {
      * <p>仅用于 2204 失败提示，不上报平台。</p>
      */
     private String catalogKind;
+    /**
+     * 院内项目编码（产品 {@code bus_no}）。
+     * <p>仅用于 2204 失败提示，不上报平台。</p>
+     */
+    private String itemBusNo;
     /** 目录类别（3101 {@code hilist_type}）。 */
     private String hilistType;
     /** 收费类别（3101 {@code chrg_type}）。 */

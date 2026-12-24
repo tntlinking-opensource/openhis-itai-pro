@@ -93,8 +93,8 @@ function onPatientCardSelect(card: PatientCardPatient) {
           type="daterange"
           unlink-panels
           range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
+          start-placeholder="入院起"
+          end-placeholder="入院止"
           format="YYYY-MM-DD"
           value-format="YYYY-MM-DD"
           @change="emit('queueDateRangeChange', $event as [string, string] | null)"

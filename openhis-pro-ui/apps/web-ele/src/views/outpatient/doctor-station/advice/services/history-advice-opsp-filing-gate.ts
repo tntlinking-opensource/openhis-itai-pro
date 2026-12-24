@@ -76,7 +76,7 @@ export function findOpspFilingRowForHistoryDef(
 
 /**
  * 与诊断 Tab「慢病备案」导入同规则：仅省略医生点击。
- * - 历史非慢病：原样带回
+ * - 历史非慢病：落到本次时统一普通门诊（不沿用历史医保就诊类型）
  * - 历史慢病：须 CHS 启用 + 备案未过期 + matched/alreadyOnEncounter；unmatched 则自动补录目录
  */
 export async function resolveHistoryDefMedicalTypeViaOpspFiling(
@@ -86,7 +86,8 @@ export async function resolveHistoryDefMedicalTypeViaOpspFiling(
   patientId: string,
 ): Promise<HistoryDefMedicalTypeResolve> {
   if (!isChronicMedicalTypeCode(def.medicalTypeCode)) {
-    return { medicalTypeCode: def.medicalTypeCode, asChronic: false };
+    // 跨就诊引用：非慢病按普通门诊落本次，避免把历史医保医疗类别带到自费就诊
+    return { medicalTypeCode: GENERAL_OUTPATIENT_MEDICAL_TYPE_CODE, asChronic: false };
   }
 
   const dxName = def.conditionDefinitionName || def.conditionCode || '该诊断';

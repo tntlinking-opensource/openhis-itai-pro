@@ -47,6 +47,21 @@ public class PageDocumentDetailsRequest extends AbstractHealthPageRequest {
     @Schema(description = "目的库位 purposeLocationId")
     private Long purposeLocationId;
 
+    /** 侧栏单货位（源或目的 OR）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位 locationStoreId（源或目的 OR）")
+    private Long locationStoreId;
+
+    /** 源货位 sourceLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 目的货位 purposeLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /**
      * 供应商 supplierId；空则该维不过滤（BR-INV-DDC-004）。
      */

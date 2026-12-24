@@ -55,6 +55,13 @@ public class ReplaceFifoMedicationDispenseDraftsCommand {
         /** 发放库房库位主键。 */
         private Long locationId;
 
+        /**
+         * 发放货位主键（FIFO 命中库存行；可空=库房级）。
+         *
+         * <p>签发相位写入 {@code med_medication_dispense.location_store_id}，与批号同期落库。</p>
+         */
+        private Long locationStoreId;
+
         /** 占用批次批号（签发相位写入发放事实，供目录价 LOT_NUMBER_PRICE 与追溯衔接）。 */
         private String lotNumber;
 

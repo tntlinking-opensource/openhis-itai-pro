@@ -49,8 +49,20 @@ import {
   resolveDefaultInsuranceBusNo,
 } from '#/chs/constants/insurance-contract';
 import { ensureInsuranceSignIn } from '#/chs/utils/ensure-insurance-sign-in';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'ChsInventoryOpsPage' });
+
+const tableHeaderStyle = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+
+const tableCellStyle = { borderColor: '#b0b5bf' } as const;
 
 /** 主 Tab：本地补传 | 平台查询 | 3507 删除 */
 type MainTab = 'local' | 'platformQuery' | 'platformDelete3507';
@@ -269,6 +281,24 @@ function canRetryUpload(status?: string) {
 async function onContractBusNoChange() {
   localRecords.value = [];
   await loadLocalRecords();
+}
+
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+/** 本地流水查询（L2 搜索） */
+async function handleLocalSearch() {
+  await loadLocalRecords();
+}
+
+/** Input 回车搜索 */
+function handleKeywordEnter() {
+  void handleLocalSearch();
 }
 
 /**
@@ -575,6 +605,7 @@ async function submitDelete3507() {
     auto-content-height
     title="医保进销存运维"
     description="本地补传 3501–3506；平台查询 3508–3513；3507 按批次删除。业务单据页不提供补传。"
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
   >
     <ElCard shadow="never" class="mb-4">
       <ElForm inline>
@@ -616,70 +647,71 @@ async function submitDelete3507() {
             </ElRadioGroup>
           </div>
 
-          <ElForm inline class="mb-3">
-            <ElFormItem label="创建时间">
-              <ElDatePicker
-                v-model="localCreatedRange"
-                type="datetimerange"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                value-format="YYYY-MM-DD HH:mm:ss"
-                :clearable="true"
-                style="width: 360px"
-                @change="loadLocalRecords"
-              />
-            </ElFormItem>
-            <ElFormItem label="来源类型">
-              <ElSelect
-                v-model="localSourceType"
-                clearable
-                style="width: 140px"
-                @change="loadLocalRecords"
-              >
-                <ElOption
-                  v-for="opt in sourceTypeOptions"
-                  :key="opt.value || 'all-source'"
-                  :label="opt.label"
-                  :value="opt.value"
-                />
-              </ElSelect>
-            </ElFormItem>
-            <ElFormItem label="上报状态">
-              <ElSelect
-                v-model="localUploadStatus"
-                clearable
-                style="width: 140px"
-                @change="loadLocalRecords"
-              >
-                <ElOption
-                  v-for="opt in uploadStatusOptions"
-                  :key="opt.value || 'all-status'"
-                  :label="opt.label"
-                  :value="opt.value"
-                />
-              </ElSelect>
-            </ElFormItem>
-            <ElFormItem label="批次流水号">
-              <ElInput
-                v-model="localFixmedinsBchno"
-                clearable
-                placeholder="支持模糊"
-                style="width: 180px"
-                @keyup.enter="loadLocalRecords"
-                @clear="loadLocalRecords"
-              />
-            </ElFormItem>
-            <ElFormItem>
-              <ElButton type="primary" :loading="localLoading" @click="loadLocalRecords">
-                查询
-              </ElButton>
-              <ElButton @click="resetFilters">重置</ElButton>
-              <ElButton @click="handleRetryPending">批量重试失败/待传</ElButton>
-            </ElFormItem>
-          </ElForm>
+          <L2ListShell
+            class="inventory-local-l2 min-h-[480px]"
+            :show-pagination="false"
+            :total="localRecords.length"
+          >
+            <template #query>
+              <L2QueryBar :searching="localLoading" @search="handleLocalSearch" @reset="resetFilters">
+                <L2QueryField label="创建时间" wide>
+                  <ElDatePicker
+                    v-model="localCreatedRange"
+                    type="datetimerange"
+                    range-separator="至"
+                    start-placeholder="开始"
+                    end-placeholder="结束"
+                    value-format="YYYY-MM-DD HH:mm:ss"
+                    clearable
+                    @change="handleLocalSearch"
+                  />
+                </L2QueryField>
+                <L2QueryField label="来源类型">
+                  <ElSelect v-model="localSourceType" clearable @change="handleLocalSearch">
+                    <ElOption
+                      v-for="opt in sourceTypeOptions"
+                      :key="opt.value || 'all-source'"
+                      :label="opt.label"
+                      :value="opt.value"
+                    />
+                  </ElSelect>
+                </L2QueryField>
+                <L2QueryField label="上报状态">
+                  <ElSelect v-model="localUploadStatus" clearable @change="handleLocalSearch">
+                    <ElOption
+                      v-for="opt in uploadStatusOptions"
+                      :key="opt.value || 'all-status'"
+                      :label="opt.label"
+                      :value="opt.value"
+                    />
+                  </ElSelect>
+                </L2QueryField>
+                <L2QueryField label="批次流水号">
+                  <ElInput
+                    v-model="localFixmedinsBchno"
+                    clearable
+                    placeholder="支持模糊"
+                    @keyup.enter="handleKeywordEnter"
+                    @clear="handleLocalSearch"
+                  />
+                </L2QueryField>
+              </L2QueryBar>
+            </template>
 
-          <ElTable v-loading="localLoading" :data="localRecords" border stripe max-height="560">
+            <template #toolbar>
+              <ElButton @click="handleRetryPending">批量重试失败/待传</ElButton>
+            </template>
+
+            <ElTable
+              v-loading="localLoading"
+              class="h-full"
+              height="100%"
+              :data="localRecords"
+              border
+              stripe
+              :header-cell-style="tableHeaderStyle"
+              :cell-style="tableCellStyle"
+            >
             <ElTableColumn prop="infno" label="交易号" width="80" align="center" />
             <ElTableColumn
               prop="fixmedinsBchno"
@@ -693,8 +725,8 @@ async function submitDelete3507() {
             <ElTableColumn prop="retryCount" label="重试次数" width="90" align="center" />
             <ElTableColumn label="状态" width="130">
               <template #default="{ row }">
-                <ElTag :type="uploadStatusTagType(row.uploadStatus)" size="small">
-                  {{ row.uploadStatus }}
+                <ElTag :type="uploadStatusTagType(row.uploadStatus)" effect="light">
+                  {{ cellText(row.uploadStatus) }}
                 </ElTag>
               </template>
             </ElTableColumn>
@@ -731,6 +763,7 @@ async function submitDelete3507() {
               </template>
             </ElTableColumn>
           </ElTable>
+          </L2ListShell>
         </ElCard>
       </ElTabPane>
 
@@ -788,7 +821,7 @@ async function submitDelete3507() {
           <span>{{ viewTarget?.fixmedinsBchno }}</span>
         </ElFormItem>
         <ElFormItem label="状态">
-          <ElTag :type="uploadStatusTagType(viewTarget?.uploadStatus)" size="small">
+          <ElTag :type="uploadStatusTagType(viewTarget?.uploadStatus)" effect="plain">
             {{ viewTarget?.uploadStatus || '—' }}
           </ElTag>
         </ElFormItem>

@@ -9,6 +9,7 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -38,10 +39,12 @@ public class NurseWorkloadPageQuery extends AbstractPageQuery {
     private Long practitionerId;
 
     /**
-     * 默认登录科室下的护士主键集合（科室统计）。
+     * 工作科室下人员主键集合（护士科室统计 / 选人钻取）。
      *
-     * <p>{@code null} = 不按护士集合收窄；空列表 = 该科无护士，读侧须返回空结果（禁止回落全院）。
-     * 由应用层按 {@code Practitioner.org_id}（默认登录科室）解析后写入。</p>
+     * <p>{@code null} = 不按人员集合收窄；空列表 = 该科无人，读侧须返回空结果（禁止回落全院）。
+     * 护士报表：普通护士按岗位 {@code adm_pr_assign.org_id}，巡回护士按登录科室
+     * {@code Practitioner.org_id}（须 NS），剔平台 admin。
+     * 医技报表选科<strong>不</strong>写本字段——改写 {@link #serviceRequestOrganizationIds}（申请执行科室）。</p>
      */
     private List<Long> practitionerIds;
 
@@ -52,10 +55,19 @@ public class NurseWorkloadPageQuery extends AbstractPageQuery {
      */
     private Long requestingOrgId;
 
-    /** 解析后的就诊类别存储码（AMB / IMP）；由 Support 写入。 */
+    /**
+     * 解析后的就诊类别存储码（AMB / IMP）；由 Support 写入。
+     *
+     * <p>事实扫描优先按本字段做 Encounter.class EXISTS；有值时<strong>不</strong>依赖
+     * {@link #resolvedEncounterScope} 巨型 IN。</p>
+     */
     private String resolvedEncounterClassCode;
 
-    /** 解析后的就诊 id 集合（该域全部就诊，无科室收窄）；由 Support 写入。 */
+    /**
+     * 显式就诊 id 集合（回落路径；护士工作量主路径通常为空列表）。
+     *
+     * <p>仅当未写 {@link #resolvedEncounterClassCode} 时 Criteria 才用本集合做 {@code encounter_id IN}。</p>
+     */
     private List<Long> resolvedEncounterScope;
 
     /**
@@ -66,19 +78,59 @@ public class NurseWorkloadPageQuery extends AbstractPageQuery {
      */
     private Boolean deviceAutoInventoryDeductEnabled;
 
-    /** {@code serviceRequestId → category_enum}；Support 经 {@code ServiceRequestQueryService} 批量 enrich。 */
+    /**
+     * {@code serviceRequestId → category_enum}；Support 按净执行事实 requestId 批量 enrich（禁月窗全就诊 SR）。
+     */
     private Map<Long, String> categoryEnumByServiceRequestId;
 
     /** {@code deviceDefId → hvcm_flag}；Support 经 {@code DeviceDefinitionQueryService} 批量 enrich。 */
     private Map<Long, Boolean> hvcmFlagByDeviceDefId;
 
     /**
-     * 同窗内诊疗净执行事实缓存（{@code Procedure} 实体列表）。
+     * ServiceRequest 执行科 class 过滤模式（AS-RPT-002 / AS-RPT-019）。
+     *
+     * <p>{@link com.zxplat.domain.share.constants.NurseWorkloadConstants#SR_ORG_CLASS_MODE_EXCLUDE_TECH}：
+     * 排除 {@code org_id} 属 TECH 的申请（护士工作量默认）。
+     * {@link com.zxplat.domain.share.constants.NurseWorkloadConstants#SR_ORG_CLASS_MODE_ONLY_TECH}：
+     * 仅保留 TECH 归属申请（医技工作量）。空则按排除 TECH 处理。</p>
+     */
+    private String serviceRequestOrgClassMode;
+
+    /**
+     * 医技已选工作科室时：按申请<strong>执行科室</strong> {@code ServiceRequest.org_id} 收窄。
+     *
+     * <p>{@code null} = 不按具体执行科再收窄（总览：凡 ONLY_TECH 即计）；
+     * 非空 = {@code org_id ∈} 集合；空集合 = 恒空。
+     * <strong>禁止</strong>用医技岗执行人集合冒充执行科室过滤（护士代执行仍归该执行科）。</p>
+     */
+    private Collection<Long> serviceRequestOrganizationIds;
+
+    /**
+     * 耗材发放房挂靠科室收窄（医技工作量选工作科室时）。
+     *
+     * <p>{@code null} = 不按挂靠科再收窄（总览：凡发放房挂靠/父科为 TECH 即计）；
+     * 非空 = 发放房 {@code location.organization_id} 本级或父级命中集合；
+     * 空集合 = 恒空结果。</p>
+     *
+     * <p>医技耗材归属轴是发放房挂靠科，<strong>禁止</strong>再套医技岗执行人集合
+     * （护士在 TECH 房扣库仍归医技，不得进护士报表）。</p>
+     */
+    private Collection<Long> deviceDispenseLocationOrganizationIds;
+
+    /**
+     * 同窗内诊疗净执行事实缓存（{@code Procedure} 实体列表；{@code wkf_service_request}）。
      *
      * <p>由 {@link com.zxplat.domain.clinical.procedure.service.ProcedureQueryService}
      * 在首次加载后写入；同一次 HTTP 请求内汇总/页脚/卡片禁止重复扫库。禁止跨请求依赖。</p>
      */
     private transient List<?> cachedNetCompletedProceduresForRequest;
+
+    /**
+     * 同窗内药品执行净 COMPLETED 事实缓存（{@code request_table=med_medication_request}）。
+     *
+     * <p>与诊疗缓存分离，禁止混用；供药品合计独立块与页脚复用。</p>
+     */
+    private transient List<?> cachedNetCompletedMedicationProceduresForRequest;
 
     /**
      * 同窗内耗材候选发放事实缓存（{@code DeviceDispense} 实体列表）。

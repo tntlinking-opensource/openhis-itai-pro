@@ -260,18 +260,40 @@ public interface GeneralSharedConstants {
     String SETTING_SWITCH_ON = "1";
 
     /**
-     * 皮试检查诊疗项目名称（产品内置；与主数据 {@code ActivityDefinition.name} 精确匹配）。
+     * 药耗售价策略 {@link com.zxplat.framework.setting.domain.SettingDefinitionEnum#MEDICATION_DEVICE_SALE_PRICING_STRATEGY}
+     * 取值：批号售价（默认，与现网一致）。
+     */
+    String MEDICATION_DEVICE_SALE_PRICING_STRATEGY_LOT_NUMBER = "0";
+
+    /**
+     * 药耗售价策略 {@link com.zxplat.framework.setting.domain.SettingDefinitionEnum#MEDICATION_DEVICE_SALE_PRICING_STRATEGY}
+     * 取值：目录 {@code SALE} 为临床售价权威。
+     */
+    String MEDICATION_DEVICE_SALE_PRICING_STRATEGY_CATALOG = "1";
+
+    /**
+     * 皮试检查诊疗项目业务编码（产品内置身份；{@code wkf_activity_definition.bus_no} 精确匹配）。
      *
-     * <p>见 {@link BuiltInActivityDefinitionConstants}：禁止删/改名/改类型与类目。</p>
+     * <p>高位保留号，正常采番难碰撞。见 {@link BuiltInActivityDefinitionConstants}。</p>
+     */
+    String SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO = "AD99000001";
+
+    /**
+     * 皮试检查默认展示名（运维/种子对照用；<strong>不作</strong>运行时身份，改名不影响链路）。
      */
     String SKIN_TEST_INSPECTION_ACTIVITY_NAME = "皮试检查";
+
+    /**
+     * 皮试观察窗（分钟）：结束时间 = 开始时间 + 该间隔（护士站登记页与报表回填同口径）。
+     */
+    int SKIN_TEST_OBSERVE_MINUTES = 20;
 
     /**
      * 嘱托诊疗项目名称（产品内置；与主数据 {@code ActivityDefinition.name} 精确匹配；
      * {@code category_code=52} / {@code ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST}；
      * 对齐 AS-IP-DOR-003 · BR-IP-ORD-028）。
      *
-     * <p>见 {@link BuiltInActivityDefinitionConstants}：禁止删/改名/改类型与类目。</p>
+     * <p>见 {@link BuiltInActivityDefinitionConstants}：禁止删/停用、改名、改类型与类目。</p>
      */
     String ENTRUST_ACTIVITY_NAME = "嘱托";
     /**

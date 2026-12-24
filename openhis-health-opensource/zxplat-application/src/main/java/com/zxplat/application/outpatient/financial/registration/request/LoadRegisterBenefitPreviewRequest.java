@@ -70,6 +70,10 @@ public class LoadRegisterBenefitPreviewRequest {
     @Schema(description = "是否调用慢特病备案查询（5301 主查），默认 true")
     private Boolean runOpspFilingQuery;
 
+    /** 是否调用 5205 人员慢特病用药记录查询，默认 true。 */
+    @Schema(description = "是否调用 5205 人员慢特病用药记录查询，默认 true")
+    private Boolean runOpspDrugQuery;
+
     /** 是否调用 5206 人员累计查询，默认 true。 */
     @Schema(description = "是否调用 5206 人员累计查询，默认 true")
     private Boolean runCumulativeQuery;

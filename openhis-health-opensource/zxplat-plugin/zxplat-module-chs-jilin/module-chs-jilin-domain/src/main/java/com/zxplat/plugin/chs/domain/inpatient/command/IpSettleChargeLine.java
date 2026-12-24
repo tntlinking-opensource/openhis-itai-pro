@@ -34,6 +34,11 @@ public class IpSettleChargeLine {
      * <p>仅用于 2301 失败提示，不上报平台。</p>
      */
     private String catalogKind;
+    /**
+     * 院内项目编码（产品 {@code bus_no}）。
+     * <p>仅用于 2301 失败提示，不上报平台。</p>
+     */
+    private String itemBusNo;
     private BigDecimal detItemFeeSumamt;
     private BigDecimal cnt;
     private BigDecimal pric;

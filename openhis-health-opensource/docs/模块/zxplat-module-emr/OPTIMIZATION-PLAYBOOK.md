@@ -39,7 +39,7 @@
 | bridge 包 | `context/`、`diagnosis/` 部分切片 | `metadata/context/`、`diagnosis/workflow/`、`mrms/` Extension |
 | application | 多数页有 `request/response`；service 内局部 `*Dto` 构建 | 禁止包名 `dto`；统一 `{cap}/service|request|response` |
 | 元数据链 | `EmrMetadataContextBuilder` → loader | ✅ 保持 |
-| bridge→application PDF | `EmrDocumentExtensionImpl` 直依赖 application | ✅ domain `EmrPdfRenderer` + Enforcer |
+| bridge→application PDF | （历史）`EmrPdfRenderer` 已移除；纸面打印前端 | ✅ |
 | 文档 / 脚本 | 根 README | 各层 README + 本 playbook + `scripts/` |
 
 **成功标准**：住院诊断回写链 Extension → Orchestrator → DocumentManager 不超过 3 次点击。
@@ -54,7 +54,7 @@
 | **template** | 模板维护 | `TemplateRepository`、实体 | — | `template/service` |
 | **metadata** | 元数据字段、解析 | `metadata/`、`MetadataFieldDefRepository` | `EmrAdmissionContextLoaderImpl`、`EmrDiagnosisMetadataContributor` | `metadataField/`、`encounterMetadata/`、`metadata/support/` |
 | **diagnosis** | 住院诊断同步 | `DocumentManager` 写回 | `EmrDiagnosisSyncOrchestrator` + `EmrAdmissionDiagnosisSyncExtensionImpl` | —（zxplat-app 触发） |
-| **pdf** | 文档 PDF 渲染 | `document/access` `EmrPdfRenderer` | `EmrDocumentExtensionImpl` 注入端口 | `EmrPdfRendererAdapter` |
+| **pdf** | ~~文档 PDF 渲染~~ | （已移除服务端 OpenPDF） | — | — |
 | **mrms** | 病案相关 Extension | — | `EmrAdmissionConditionExtensionImpl` 等 | — |
 
 步骤链真源：`EmrAdmissionDiagnosisSyncExtensionImpl` → `EmrDiagnosisSyncOrchestrator` → `DocumentManager`。
@@ -153,7 +153,7 @@ zxplat-module-emr/scripts/
 
 - [ ] 脚本 + 层 README 更新
 - [ ] `mvn compile -pl zxplat-module-emr -am`
-- [x] bridge 无 `zxplat-module-support`、`module-emr-application` 依赖（PDF 经 domain `EmrPdfRenderer` 端口）
+- [x] bridge 无 `zxplat-module-support`、`module-emr-application` 依赖；服务端 OpenPDF/`EmrPdfRenderer` 已移除
 - [x] application Enforcer 禁 `module-emr-bridge`
 - [x] ArchitectureTest：application/bridge 互禁
 - [ ] 无 UTF-8 BOM 编译错误

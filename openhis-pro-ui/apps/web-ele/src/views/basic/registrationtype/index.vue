@@ -1,15 +1,22 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 基础数据 · 挂号类型列表（L2）：全量拉取 + 前端筛选分页。
+ */
 import type { RegistrationType } from '#/api/core/system/registration';
 
 import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage, ElMessageBox, ElTag } from 'element-plus';
+import {
+  ElButton,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
 import {
   activateRegistrationTypeApi,
@@ -19,8 +26,10 @@ import {
   isRegistrationTypeActive,
 } from '#/api/core/system/registration';
 import { formatMoneyDisplay } from '#/utils/format/money-scale';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
 import EditDialog from './edit-dialog.vue';
 
 defineOptions({
@@ -34,83 +43,40 @@ const total = ref(0);
 const editDialogVisible = ref(false);
 const editFormData = ref<null | Partial<RegistrationType>>(null);
 
-const queryParams = reactive<{
-  activeFlag?: number | undefined;
-  keyword?: string;
-}>({
+const initQueryParams = {
+  pageNo: 1,
+  pageSize: 20,
   keyword: '',
-  activeFlag: undefined,
-});
+};
+const queryParams = reactive({ ...initQueryParams });
 
-const formItems = ref<FormItemConfig[]>([
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '名称、诊查费或业务编码',
-    clearable: true,
-  },
-]);
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
 
-const tableColumns: TableColumn[] = [
-  {
-    type: 'index',
-    label: '序号',
-    width: 60,
-  },
-  {
-    prop: 'name',
-    label: '名称',
-    minWidth: 160,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'activityNames',
-    label: '诊查费',
-    minWidth: 220,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'busNo',
-    label: '业务编码',
-    width: 140,
-  },
-  {
-    prop: 'amount',
-    label: '金额',
-    width: 100,
-    align: 'right',
-    formatter: (_row, _column, cellValue) => {
-      if (cellValue === null || cellValue === undefined || cellValue === '') {
-        return formatMoneyDisplay(0);
-      }
-      return formatMoneyDisplay(cellValue);
-    },
-  },
-  {
-    prop: 'activeFlag',
-    label: '状态',
-    slot: 'activeFlag',
-    width: 100,
-    align: 'center',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 220,
-    align: 'center',
-  },
-];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
-/** 按关键词过滤本地列表（名称 / 诊查费摘要 / 业务编码） */
-const applyFilters = () => {
+/** 金额展示 */
+function formatAmount(cellValue: unknown): string {
+  if (cellValue === null || cellValue === undefined || cellValue === '') {
+    return formatMoneyDisplay(0);
+  }
+  return formatMoneyDisplay(cellValue);
+}
+
+/** 按关键词过滤本地列表并分页切片 */
+function applyFilters() {
   let filtered = [...allData.value];
 
   const keyword = queryParams.keyword?.toLowerCase().trim() || '';
   if (keyword) {
-    // 名称、诊查费绑定摘要、业务编码模糊匹配
     filtered = filtered.filter((item) => {
       return (
         item.name?.toLowerCase().includes(keyword) ||
@@ -120,12 +86,13 @@ const applyFilters = () => {
     });
   }
 
-  tableData.value = filtered;
   total.value = filtered.length;
-};
+  const start = (queryParams.pageNo - 1) * queryParams.pageSize;
+  tableData.value = filtered.slice(start, start + queryParams.pageSize);
+}
 
 /** 拉取挂号类型全量列表并应用筛选 */
-const loadAllData = async () => {
+async function loadAllData() {
   loading.value = true;
   try {
     const response = await getRegistrationTypeListApi();
@@ -139,45 +106,51 @@ const loadAllData = async () => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-/** 查询区触发筛选 */
-const handleQuery = (params: { activeFlag?: number; keyword?: string }) => {
-  if (params.keyword !== undefined) {
-    queryParams.keyword = params.keyword || '';
-  }
-  if (params.activeFlag !== undefined) {
-    queryParams.activeFlag = params.activeFlag;
-  }
+/** 查询（回到第一页） */
+function handleSearch() {
+  queryParams.pageNo = 1;
   applyFilters();
-};
+}
 
-/** 重置查询条件 */
-const handleReset = () => {
-  queryParams.keyword = '';
-  queryParams.activeFlag = undefined;
+/** 关键词回车 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 重置筛选 */
+function handleReset() {
+  Object.assign(queryParams, initQueryParams);
   applyFilters();
-};
+}
+
+/** 底栏分页 */
+function handlePagination(payload: { page: number; limit: number }) {
+  queryParams.pageNo = payload.page;
+  queryParams.pageSize = payload.limit;
+  applyFilters();
+}
 
 /** 打开新增弹窗 */
-const handleAdd = () => {
+function handleAdd() {
   editFormData.value = null;
   editDialogVisible.value = true;
-};
+}
 
 /** 打开编辑弹窗 */
-const handleEdit = (row: RegistrationType) => {
+function handleEdit(row: RegistrationType) {
   editFormData.value = { ...row };
   editDialogVisible.value = true;
-};
+}
 
 /** 新增/编辑成功后刷新 */
-const handleEditSuccess = () => {
-  loadAllData();
-};
+function handleEditSuccess() {
+  void loadAllData();
+}
 
 /** 启用或停用挂号类型 */
-const handleToggleStatus = async (row: RegistrationType) => {
+async function handleToggleStatus(row: RegistrationType) {
   if (!row.id) {
     ElMessage.error('缺少挂号类型ID');
     return;
@@ -212,10 +185,10 @@ const handleToggleStatus = async (row: RegistrationType) => {
   } finally {
     loading.value = false;
   }
-};
+}
 
 /** 删除挂号类型（后端启用态会先停用再作废） */
-const handleDelete = async (row: RegistrationType) => {
+async function handleDelete(row: RegistrationType) {
   if (!row.id) {
     ElMessage.error('缺少挂号类型ID');
     return;
@@ -228,7 +201,7 @@ const handleDelete = async (row: RegistrationType) => {
     });
     await deleteRegistrationTypeApi(row.id);
     ElMessage.success('删除成功');
-    loadAllData();
+    await loadAllData();
   } catch (error: unknown) {
     if (error !== 'cancel') {
       console.error('删除失败:', error);
@@ -236,50 +209,122 @@ const handleDelete = async (row: RegistrationType) => {
       ElMessage.error(err.msg || err.message || '删除失败，请稍后重试');
     }
   }
-};
+}
 
 onMounted(() => {
-  loadAllData();
+  void loadAllData();
 });
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-side-query="false"
-      :show-top-query="true"
-      :show-pagination="false"
-      row-key="id"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
+      @pagination="handlePagination"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="名称、诊查费或业务编码"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="handleAdd">新增</ElButton>
       </template>
-      <template #activeFlag="{ row }">
-        <ElTag :type="isRegistrationTypeActive(row) ? 'success' : 'warning'">
-          {{ isRegistrationTypeActive(row) ? '启用' : '停用' }}
-        </ElTag>
-      </template>
-      <template #action="{ row }">
-        <ElButton type="primary" link @click="handleEdit(row)">编辑</ElButton>
-        <ElButton
-          :type="isRegistrationTypeActive(row) ? 'warning' : 'success'"
-          link
-          @click="handleToggleStatus(row)"
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="name"
+          label="名称"
+          min-width="160"
+          align="center"
+          show-overflow-tooltip
         >
-          {{ isRegistrationTypeActive(row) ? '停用' : '启用' }}
-        </ElButton>
-        <ElButton type="danger" link @click="handleDelete(row)">删除</ElButton>
-      </template>
-    </TableLayout>
+          <template #default="{ row }">
+            {{ cellText(row.name) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="activityNames"
+          label="诊查费"
+          min-width="220"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.activityNames) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="busNo" label="业务编码" width="140" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.busNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="amount" label="金额" width="100" align="right" header-align="right">
+          <template #default="{ row }">
+            {{ formatAmount(row.amount) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="activeFlag" label="状态" width="100" align="center">
+          <template #default="{ row }">
+            <ElTag :type="isRegistrationTypeActive(row) ? 'success' : 'warning'">
+              {{ isRegistrationTypeActive(row) ? '启用' : '停用' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="220" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+            <ElButton
+              :type="isRegistrationTypeActive(row) ? 'warning' : 'success'"
+              link
+              @click.stop="handleToggleStatus(row)"
+            >
+              {{ isRegistrationTypeActive(row) ? '停用' : '启用' }}
+            </ElButton>
+            <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
+
     <EditDialog
       v-model:visible="editDialogVisible"
       :form-data="editFormData"

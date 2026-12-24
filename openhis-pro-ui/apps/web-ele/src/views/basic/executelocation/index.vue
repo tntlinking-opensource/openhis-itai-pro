@@ -1,6 +1,7 @@
 <script lang="ts" setup>
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 执行地点配置（L2）：左侧开立科室树 + 右侧 L2ListShell 行编辑表。
+ */
 import type { BatchAddConfirmPayload } from './batch-add-dialog.vue';
 
 import type {
@@ -16,9 +17,18 @@ import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElMessage, ElMessageBox } from 'element-plus';
+import {
+  ElButton,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+  ElTimePicker,
+  ElTree,
+} from 'element-plus';
 
 import {
   batchCreateExecuteLocationApi,
@@ -31,6 +41,7 @@ import {
   updateExecuteLocationApi,
 } from '#/api/basic/execute-location';
 import { useRequest } from '#/hooks/use-request';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
 
 import BatchAddDialog from './batch-add-dialog.vue';
 
@@ -351,55 +362,10 @@ const boundActivityDefinitionIds = computed(() =>
 /** 剪贴板是否有可粘贴规则 */
 const hasCopiedRules = computed(() => copiedRuleTemplates.value.length > 0);
 
-const tableColumns: TableColumn[] = [
-  {
-    type: 'index',
-    label: '序号',
-    width: '5%',
-    align: 'center',
-  },
-  {
-    prop: 'activityCategoryCode',
-    label: '诊疗大类',
-    width: '12%',
-    align: 'center',
-    slot: 'activityCategory',
-  },
-  {
-    prop: 'activityTypeCode',
-    label: '业务类型',
-    width: '12%',
-    align: 'center',
-    slot: 'activityType',
-  },
-  {
-    prop: 'activityDefinitionId',
-    label: '项目名称',
-    width: '14%',
-    align: 'center',
-    slot: 'activityDefinition',
-  },
-  {
-    prop: 'executionOrgId',
-    label: '执行科室',
-    width: '16%',
-    align: 'center',
-    slot: 'executionOrg',
-  },
-  {
-    prop: 'timeRange',
-    label: '生效时段',
-    width: '28%',
-    align: 'center',
-    slot: 'timeRange',
-  },
-  {
-    label: '操作',
-    width: '14%',
-    align: 'center',
-    slot: 'actions',
-  },
-];
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
 
 /** 初始化开立科室树、执行科室下拉与诊疗大类 */
 async function initPage() {
@@ -575,6 +541,7 @@ async function getList() {
   }
 }
 
+/** 底栏分页 */
 function handlePagination(pagination: { limit: number; page: number }) {
   queryParams.pageNo = pagination.page;
   queryParams.pageSize = pagination.limit;
@@ -1065,8 +1032,11 @@ onActivated(() => {
 </script>
 
 <template>
-  <Page>
-    <div class="flex h-full gap-3">
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <div class="flex h-full min-h-0 gap-3">
       <aside
         class="flex w-64 min-w-[220px] shrink-0 flex-col border-r border-[var(--el-border-color-light)] pr-2"
       >
@@ -1086,7 +1056,10 @@ onActivated(() => {
       </aside>
 
       <div class="execute-location-panel min-w-0 flex-1">
-        <div v-if="currentOrgId" class="mb-2 flex flex-wrap items-center gap-2 text-sm">
+        <div
+          v-if="currentOrgId"
+          class="mb-2 flex flex-shrink-0 flex-wrap items-center gap-2 text-sm"
+        >
           <span class="text-[var(--el-text-color-regular)]">
             当前开立科室：
             <span class="font-semibold text-[var(--el-text-color-primary)]">{{
@@ -1100,23 +1073,19 @@ onActivated(() => {
             }}
           </ElTag>
         </div>
-        <TableLayout
-          class="execute-location-table"
-          :table-data="list"
-          :loading="loading"
+        <L2ListShell
+          class="execute-location-table h-full min-h-0"
           :total="total"
-          :query-params="queryParams"
-          :table-columns="tableColumns"
-          :show-top-query="false"
-          :show-pagination="true"
-          row-key="_clientKey"
+          :page-no="queryParams.pageNo"
+          :page-size="queryParams.pageSize || 20"
+          :page-sizes="[10, 20, 50]"
           @pagination="handlePagination"
         >
-          <template #toolbar-actions>
-            <ElButton type="primary" @click="handleAddRow" :disabled="!currentOrgId">
+          <template #toolbar>
+            <ElButton type="primary" :disabled="!currentOrgId" @click="handleAddRow">
               添加新项目
             </ElButton>
-            <ElButton @click="openBatchDialog" :disabled="!currentOrgId"> 批量添加项目 </ElButton>
+            <ElButton :disabled="!currentOrgId" @click="openBatchDialog">批量添加项目</ElButton>
             <ElButton
               type="success"
               :disabled="!currentOrgId || !list.length"
@@ -1138,108 +1107,140 @@ onActivated(() => {
             </ElButton>
           </template>
 
-          <template #activityCategory="{ row }">
-            <ElSelect
-              v-model="row.activityCategoryCode"
-              placeholder="请选择诊疗大类"
-              clearable
-              class="cell-control"
-              @change="() => onActivityCategoryChange(row)"
-            >
-              <ElOption
-                v-for="item in activityCategoryOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #activityType="{ row }">
-            <ElSelect
-              v-model="row.activityTypeCode"
-              placeholder="可选，随大类联动"
-              clearable
-              filterable
-              class="cell-control"
-              :disabled="!row.activityCategoryCode"
-              :loading="!!rowActivityTypeLoading[row._clientKey]"
-              @visible-change="(visible: boolean) => visible && loadActivityTypeOptionsForRow(row)"
-              @change="() => onActivityTypeChange(row)"
-            >
-              <ElOption
-                v-for="item in getActivityTypeOptionsForRow(row)"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #activityDefinition="{ row }">
-            <ElSelect
-              v-model="row.activityDefinitionId"
-              filterable
-              remote
-              reserve-keyword
-              clearable
-              placeholder="可选，不选则按大类/类型"
-              class="cell-control"
-              :loading="!!rowActivityDefinitionLoading[row._clientKey]"
-              :remote-method="(q: string) => loadActivityDefinitionsForRow(row, q)"
-              @visible-change="(visible: boolean) => visible && loadActivityDefinitionsForRow(row)"
-            >
-              <ElOption
-                v-for="item in getActivityDefinitionOptionsForRow(row)"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #executionOrg="{ row }">
-            <ElSelect
-              v-model="row.executionOrgId"
-              filterable
-              clearable
-              placeholder="护士站或医技科室"
-              class="cell-control"
-            >
-              <ElOption
-                v-for="item in executionOrgOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #timeRange="{ row }">
-            <div class="execute-time-row">
-              <ElTimePicker
-                v-model="row.startTime"
-                placeholder="开始"
-                format="HH:mm:ss"
-                value-format="HH:mm:ss"
-                class="execute-time-input"
-              />
-              <span class="execute-time-sep">~</span>
-              <ElTimePicker
-                v-model="row.endTime"
-                placeholder="结束"
-                format="HH:mm:ss"
-                value-format="HH:mm:ss"
-                class="execute-time-input"
-              />
-            </div>
-          </template>
-
-          <template #actions="{ row, rowIndex }">
-            <ElButton link type="primary" @click="handleSaveRow(row)">保存</ElButton>
-            <ElButton link type="danger" @click="handleDeleteRow(row, rowIndex)">删除</ElButton>
-          </template>
-        </TableLayout>
+          <ElTable
+            v-loading="loading"
+            class="h-full execute-location-el-table"
+            height="100%"
+            :data="list"
+            border
+            stripe
+            row-key="_clientKey"
+            empty-text="--"
+            :header-cell-style="{
+              background: '#f5f7fa',
+              color: '#303133',
+              fontWeight: '600',
+              borderColor: '#b0b5bf',
+            }"
+            :cell-style="{ borderColor: '#b0b5bf' }"
+          >
+            <ElTableColumn
+              type="index"
+              label="序号"
+              width="56"
+              align="center"
+              :index="rowIndexMethod"
+            />
+            <ElTableColumn label="诊疗大类" min-width="140" align="center">
+              <template #default="{ row }">
+                <ElSelect
+                  v-model="row.activityCategoryCode"
+                  placeholder="请选择诊疗大类"
+                  clearable
+                  class="cell-control"
+                  @change="() => onActivityCategoryChange(row)"
+                >
+                  <ElOption
+                    v-for="item in activityCategoryOptions"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="业务类型" min-width="140" align="center">
+              <template #default="{ row }">
+                <ElSelect
+                  v-model="row.activityTypeCode"
+                  placeholder="可选，随大类联动"
+                  clearable
+                  filterable
+                  class="cell-control"
+                  :disabled="!row.activityCategoryCode"
+                  :loading="!!rowActivityTypeLoading[row._clientKey]"
+                  @visible-change="(visible: boolean) => visible && loadActivityTypeOptionsForRow(row)"
+                  @change="() => onActivityTypeChange(row)"
+                >
+                  <ElOption
+                    v-for="item in getActivityTypeOptionsForRow(row)"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="项目名称" min-width="160" align="center">
+              <template #default="{ row }">
+                <ElSelect
+                  v-model="row.activityDefinitionId"
+                  filterable
+                  remote
+                  reserve-keyword
+                  clearable
+                  placeholder="可选，不选则按大类/类型"
+                  class="cell-control"
+                  :loading="!!rowActivityDefinitionLoading[row._clientKey]"
+                  :remote-method="(q: string) => loadActivityDefinitionsForRow(row, q)"
+                  @visible-change="(visible: boolean) => visible && loadActivityDefinitionsForRow(row)"
+                >
+                  <ElOption
+                    v-for="item in getActivityDefinitionOptionsForRow(row)"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="执行科室" min-width="160" align="center">
+              <template #default="{ row }">
+                <ElSelect
+                  v-model="row.executionOrgId"
+                  filterable
+                  clearable
+                  placeholder="护士站或医技科室"
+                  class="cell-control"
+                >
+                  <ElOption
+                    v-for="item in executionOrgOptions"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="生效时段" min-width="280" align="center">
+              <template #default="{ row }">
+                <div class="execute-time-row">
+                  <ElTimePicker
+                    v-model="row.startTime"
+                    placeholder="开始"
+                    format="HH:mm:ss"
+                    value-format="HH:mm:ss"
+                    class="execute-time-input"
+                  />
+                  <span class="execute-time-sep">~</span>
+                  <ElTimePicker
+                    v-model="row.endTime"
+                    placeholder="结束"
+                    format="HH:mm:ss"
+                    value-format="HH:mm:ss"
+                    class="execute-time-input"
+                  />
+                </div>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="操作" width="140" align="center" fixed="right">
+              <template #default="{ row, $index }">
+                <ElButton link type="primary" @click="handleSaveRow(row)">保存</ElButton>
+                <ElButton link type="danger" @click="handleDeleteRow(row, $index)">删除</ElButton>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+        </L2ListShell>
       </div>
     </div>
 
@@ -1263,26 +1264,16 @@ onActivated(() => {
 
 .execute-location-table {
   flex: 1;
+  min-height: 0;
   min-width: 0;
   width: 100%;
-
-  :deep(.vxe-grid),
-  :deep(.vxe-table),
-  :deep(.vxe-table--render-wrapper),
-  :deep(.vxe-table--main-wrapper),
-  :deep(.vxe-table--header),
-  :deep(.vxe-table--body),
-  :deep(.vxe-table--header-wrapper table),
-  :deep(.vxe-table--body-wrapper table) {
-    width: 100% !important;
-  }
+  overflow: hidden;
 
   :deep(.cell-control) {
     width: 100%;
   }
 
-  :deep(.vxe-body--column),
-  :deep(.vxe-header--column) {
+  :deep(.execute-location-el-table .el-table__cell) {
     overflow: visible;
   }
 }

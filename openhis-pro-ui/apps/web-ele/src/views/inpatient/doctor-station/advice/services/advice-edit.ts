@@ -196,6 +196,8 @@ export function buildWesternProductSelectPatch(
   if (rc) patch.frequency = rc;
   // 目录注射/输液标志：驱动编辑卡「滴速」显隐
   patch.injectFlag = row.injectFlag === true;
+  // 皮试纯医生手选：选品/换品不跟药典预勾，默认不选
+  patch.skinTest = false;
   const bands = row.unitBands;
   patch.unitBands = bands;
   const catalogRaw = row.catalogUnitPrice ?? row.price;
@@ -235,7 +237,7 @@ export function buildWesternProductSelectPatch(
     patch.dosePresetKind = 'default';
   } else if (ratioK !== undefined && Number.isFinite(ratioK) && ratioK > 0) {
     patch.doseBandConvertK = ratioK;
-    // 剂量单位是落库真源：两侧都有时优先保留剂量，再反算两位最小单位
+    // 剂量单位是落库真源：两侧都有时优先保留剂量，再反算 6 位最小单位
     if (Number.isFinite(curDq) && curDq > 0) {
       patch.singleDose = roundMedicationSplitQty(curDq / ratioK);
       patch.doseConvertRatio = roundMedicationQty(curDq);

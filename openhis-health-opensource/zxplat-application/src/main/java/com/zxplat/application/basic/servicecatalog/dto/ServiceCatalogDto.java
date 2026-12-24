@@ -12,6 +12,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 /**
  * 诊疗目录列表行 DTO：分页场景下由活动定义读模型映射主键、业务号、名称与分类等；字典回显字段由接口或前端填充。
@@ -91,4 +92,47 @@ public class ServiceCatalogDto {
      */
     @Schema(description = "是否已绑定套餐子项")
     private Boolean childrenFlag;
+
+    /** 医保是否已对码。 */
+    @Schema(description = "医保是否已对码")
+    private Boolean ybMatchFlag;
+
+    /** 创建人（{@code zxplat_users.id}）。 */
+    @Schema(description = "创建人用户主键", type = "string")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long createdBy;
+
+    /** 创建人展示名。 */
+    @Schema(description = "创建人姓名")
+    private String createdByName;
+
+    /** 创建时间。 */
+    @Schema(description = "创建时间")
+    private LocalDateTime createdAt;
+
+    /** 更新人（{@code zxplat_users.id}）。 */
+    @Schema(description = "更新人用户主键", type = "string")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long updatedBy;
+
+    /** 更新人展示名。 */
+    @Schema(description = "更新人姓名")
+    private String updatedByName;
+
+    /** 更新时间。 */
+    @Schema(description = "更新时间")
+    private LocalDateTime updatedAt;
+
+    /** 停用人（{@code adm_practitioner.id}）。 */
+    @Schema(description = "停用人医务人员主键", type = "string")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long stoppedBy;
+
+    /** 停用人展示名。 */
+    @Schema(description = "停用人姓名")
+    private String stoppedByName;
+
+    /** 停用时间。 */
+    @Schema(description = "停用时间")
+    private LocalDateTime stoppedAt;
 }

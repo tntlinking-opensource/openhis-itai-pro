@@ -66,3 +66,108 @@ export function resolveOpspMedicalTypeCode(code?: null | string): string {
   }
   return '140104';
 }
+
+/** 慢特病备案行上的有效期，供诊断表与收费列表对齐展示 */
+export interface OpspFilingPeriodSource {
+  beginDate?: null | string;
+  endDate?: null | string;
+  conditionDefinitionId?: null | string;
+  conditionCode?: null | string;
+  conditionDefinitionName?: null | string;
+  opspDiseCode?: null | string;
+  opspDiseName?: null | string;
+}
+
+/** 就诊诊断或收费行，用来和备案行对上同一病种 */
+export interface OpspPeriodTarget {
+  medicalTypeCode?: null | string;
+  conditionDefinitionId?: null | string;
+  conditionCode?: null | string;
+  ybNo?: null | string;
+  conditionDefinitionName?: null | string;
+  diseName?: null | string;
+}
+
+/** 备案日期展示为 yyyy-MM-dd；空串表示没有日期 */
+export function formatOpspFilingDate(raw?: null | string): string {
+  const text = String(raw ?? '').trim();
+  if (!text) {
+    return '';
+  }
+  return text.length >= 10 ? text.slice(0, 10) : text;
+}
+
+/** 备案起止拼成一行；两端都空则返回空串 */
+export function formatOpspFilingDateRange(begin?: null | string, end?: null | string): string {
+  const beginText = formatOpspFilingDate(begin);
+  const endText = formatOpspFilingDate(end);
+  if (!beginText && !endText) {
+    return '';
+  }
+  return `${beginText || '—'} ~ ${endText || '—'}`;
+}
+
+/**
+ * 慢特病行对齐备案有效期。
+ * 非慢特病返回空日期。匹配顺序：目录主键、医保码、诊断编码、名称。
+ */
+export function resolveOpspFilingPeriod(
+  target: OpspPeriodTarget,
+  filingList: readonly OpspFilingPeriodSource[] | null | undefined,
+): { beginDate: string; endDate: string } {
+  const empty = { beginDate: '', endDate: '' };
+  if (!isChronicMedicalTypeCode(target.medicalTypeCode)) {
+    return empty;
+  }
+  const hit = matchOpspFilingLine(target, filingList ?? []);
+  if (!hit) {
+    return empty;
+  }
+  return {
+    beginDate: formatOpspFilingDate(hit.beginDate),
+    endDate: formatOpspFilingDate(hit.endDate),
+  };
+}
+
+function matchOpspFilingLine(
+  target: OpspPeriodTarget,
+  filingList: readonly OpspFilingPeriodSource[],
+): OpspFilingPeriodSource | undefined {
+  const definitionId = String(target.conditionDefinitionId ?? '').trim();
+  const ybNo = String(target.ybNo ?? '').trim();
+  const conditionCode = String(target.conditionCode ?? '').trim();
+  const names = [target.conditionDefinitionName, target.diseName]
+    .map((name) => String(name ?? '').trim())
+    .filter((name) => name !== '');
+  if (definitionId) {
+    const byId = filingList.find(
+      (row) => String(row.conditionDefinitionId ?? '').trim() === definitionId,
+    );
+    if (byId) {
+      return byId;
+    }
+  }
+  if (ybNo) {
+    const byYb = filingList.find((row) => String(row.opspDiseCode ?? '').trim() === ybNo);
+    if (byYb) {
+      return byYb;
+    }
+  }
+  if (conditionCode) {
+    const byCode = filingList.find(
+      (row) => String(row.opspDiseCode ?? '').trim() === conditionCode,
+    );
+    if (byCode) {
+      return byCode;
+    }
+  }
+  if (names.length === 0) {
+    return undefined;
+  }
+  return filingList.find((row) => {
+    const filingNames = [row.opspDiseName, row.conditionDefinitionName]
+      .map((name) => String(name ?? '').trim())
+      .filter((name) => name !== '');
+    return filingNames.some((name) => names.includes(name));
+  });
+}

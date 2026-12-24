@@ -3,19 +3,24 @@ import type { PreRegisterSettlementResult, RegisterConfirmDetail } from '../serv
 
 import { computed, nextTick, ref, watch } from 'vue';
 
-import { ElAlert, ElButton, ElInput, ElMessage, ElRadioButton, ElRadioGroup } from 'element-plus';
+import { ElAlert, ElButton, ElInput, ElMessage } from 'element-plus';
 
-import {
-  httpCompensateInsuranceSettlementsByPayment,
-  httpConfirmOutpatientInsuranceBeforeScan,
-} from '#/api/outpatient-charge/outpatient-charge.http';
+import { httpConfirmOutpatientInsuranceBeforeScan } from '#/api/outpatient-charge/outpatient-charge.http';
+import { httpAbortRegisterAfterUnionPayFailure } from '#/api/outpatient-registration';
+import InsutypeCashierTag from '#/chs/components/insutype-cashier-tag.vue';
 import AppDialog from '#/components/app-dialog.vue';
-import { isScanPayChannel } from '#/composables/payment/useUnionPayScanPay';
+import MultiPaymentDetailRows from '#/components/payment/multi-payment-detail-rows.vue';
 import { formatMoneyDisplay } from '#/utils/format/money-scale';
 import {
-  FALLBACK_DEFAULT_PAY_CHANNEL,
-  resolveCollectPayChannelCode,
-} from '#/utils/payment/payment-channel-options';
+  alignCashPaymentRowsToReceivable,
+  buildRegisterPaymentDetailsForSubmit,
+  type CashPaymentDetailRow,
+  hasScanPayInCashPaymentRows,
+  resolveExclusiveScanPayRowAmount,
+  seedCashPaymentDetailRows,
+  validateCashPaymentDetailsAgainstReceivable,
+} from '#/utils/payment/multi-payment-details';
+import { resolveCollectPayChannelCode } from '#/utils/payment/payment-channel-options';
 import {
   clearCachedClientScanResult,
   hasCachedClientScanSuccess,
@@ -26,6 +31,11 @@ import {
   settleWithScanRecovery,
 } from '#/utils/payment/scan-settle-recovery';
 import { submitScanPayment } from '#/utils/payment/submit-scan-payment';
+import {
+  isUncertainUnionPayScanFailure,
+  REGISTER_ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE,
+  UNION_PAY_SCAN_UNCERTAIN_MESSAGE,
+} from '#/utils/payment/union-pay-scan-failure';
 import {
   schedulePrintRegistrationReceipt,
   shouldSkipAutoPrintRegistrationReceipt,
@@ -61,9 +71,12 @@ type RescanRefreshHandler = (
 
 const visible = ref(false);
 const payLoading = ref(false);
+/** 本窗口已因扫码失败整单撤销：禁止再扫（须重新挂号） */
+const insuranceReversedLock = ref(false);
 const refreshLoading = ref(false);
 const credentialExpiredHint = ref(false);
-const payChannelCode = ref(FALLBACK_DEFAULT_PAY_CHANNEL);
+/** 组合收款明细行（合计须等于个人现金应收） */
+const paymentDetailRows = ref<CashPaymentDetailRow[]>([]);
 const scanCode = ref('');
 const scanStatusText = ref('');
 const scanCodeInputRef = ref<{ focus?: () => void } | null>(null);
@@ -75,6 +88,18 @@ const {
   refreshPayChannelsForDialog,
   refreshUnionPayCapabilities,
 } = useRegisterPayChannels();
+
+/**
+ * 按应收现金预填一条支付明细。
+ *
+ * @param cash 个人现金应收
+ */
+function seedPaymentDetailRows(cash: number) {
+  paymentDetailRows.value = seedCashPaymentDetailRows(
+    cash,
+    resolveCollectPayChannelCode(cash, effectivePayChannelOptions.value),
+  );
+}
 
 function focusScanCodeInput() {
   void nextTick(() => {
@@ -90,11 +115,15 @@ function onConfirmDialogOpened() {
   }
 }
 
-watch(payChannelCode, (code) => {
-  if (visible.value && isScanPayChannel(code)) {
-    focusScanCodeInput();
-  }
-});
+watch(
+  () => hasScanPayInCashPaymentRows(paymentDetailRows.value),
+  (hasScan) => {
+    // 含扫码行时自动聚焦付款码，便于窗口打开后直接扫
+    if (visible.value && hasScan) {
+      focusScanCodeInput();
+    }
+  },
+);
 
 const pendingPreSettlement = ref<null | PreRegisterSettlementResult>(null);
 const detail = ref<null | RegisterConfirmDetail>(null);
@@ -162,7 +191,9 @@ const payableCashAmount = computed(() => {
 const showCashPaySection = computed(() => payableCashAmount.value > 0.001);
 const showScanPaySection = computed(
   () =>
-    showCashPaySection.value && hasScanPayChannel.value && isScanPayChannel(payChannelCode.value),
+    showCashPaySection.value &&
+    hasScanPayChannel.value &&
+    hasScanPayInCashPaymentRows(paymentDetailRows.value),
 );
 const zeroPayHint = computed(() =>
   insurancePreSettled.value ? '医保已全额覆盖，无需额外现金支付' : '本单金额为 0，无需支付',
@@ -246,10 +277,7 @@ function applyPreSettlement(pre: PreRegisterSettlementResult) {
   if (detail.value) {
     detail.value = { ...detail.value, totalAmount: Number.isFinite(cash) ? cash : 0 };
   }
-  payChannelCode.value = resolveCollectPayChannelCode(
-    Number.isFinite(cash) ? cash : 0,
-    effectivePayChannelOptions.value,
-  );
+  seedPaymentDetailRows(Number.isFinite(cash) ? cash : 0);
   credentialExpiredHint.value = false;
 }
 
@@ -287,6 +315,7 @@ function resetState() {
   detail.value = null;
   pendingPreSettlement.value = null;
   rescanAndRefreshHandler.value = null;
+  insuranceReversedLock.value = false;
   credentialExpiredHint.value = false;
   workInjuryRegister.value = false;
   workInjuryContractId.value = undefined;
@@ -306,6 +335,7 @@ function onDialogClosed() {
   refreshLoading.value = false;
   scanCode.value = '';
   scanStatusText.value = '';
+  insuranceReversedLock.value = false;
   credentialExpiredHint.value = false;
 }
 
@@ -374,6 +404,11 @@ async function executeRegisterPayment() {
   if (!pre?.paymentDraftId || !d) {
     return;
   }
+  // 扫码失败已整单撤销：禁止同窗再扫，须重新挂号
+  if (insuranceReversedLock.value) {
+    ElMessage.warning(REGISTER_ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE);
+    return;
+  }
   if (!ensureCredentialFreshBeforePay()) {
     return;
   }
@@ -390,7 +425,8 @@ async function executeRegisterPayment() {
       return;
     }
   }
-  const needScanPay = showCashPaySection.value && isScanPayChannel(payChannelCode.value);
+  const needScanPay =
+    showCashPaySection.value && hasScanPayInCashPaymentRows(paymentDetailRows.value);
   const halfSuccessLocked = hasCachedClientScanSuccess(pre.paymentDraftId);
   if (needScanPay && !halfSuccessLocked && !scanCode.value.trim()) {
     ElMessage.warning('请输入付款码');
@@ -411,17 +447,38 @@ async function executeRegisterPayment() {
             ? undefined
             : String(pre.encounterId),
       });
+      if ((ybConfirm?.confirmedBatchCount ?? 0) < 1) {
+        insuranceReversedLock.value = true;
+        ElMessage.error('医保结算未确认，请关闭后重新挂号，勿扫码');
+        return;
+      }
       if (ybConfirm?.patientCashAmount != null && ybConfirm.patientCashAmount !== '') {
         const ybCash = Number(ybConfirm.patientCashAmount);
         if (Number.isFinite(ybCash)) {
           payCash = Math.max(0, ybCash);
         }
       }
+      // 2207 后个人现金可能变动：单行改写金额，多行须已对齐否则阻断
+      if (!alignCashPaymentRowsToReceivable(paymentDetailRows.value, payCash)) {
+        ElMessage.warning('医保确认后个人现金已变，请关闭后重新预结算并调整支付明细');
+        return;
+      }
       chs2207BeforeScanDone = true;
     }
 
+    // Gate：明细合计=应收；扫码至多一条
+    const detailError = validateCashPaymentDetailsAgainstReceivable(
+      paymentDetailRows.value,
+      payCash,
+    );
+    if (detailError) {
+      ElMessage.warning(detailError);
+      return;
+    }
+
+    const scanRowAmount = resolveExclusiveScanPayRowAmount(paymentDetailRows.value);
     let clientScanResult;
-    if (needScanPay && payCash > 0.001) {
+    if (needScanPay && scanRowAmount != null && scanRowAmount > 0.001) {
       await refreshUnionPayCapabilities();
       if (!scanPayEnabled.value) {
         ElMessage.error('请启动本地客户端（Zxplat.Win）并确认银联组件已安装');
@@ -431,19 +488,35 @@ async function executeRegisterPayment() {
       try {
         const scanOutcome = await submitScanPayment({
           paymentDraftId: pre.paymentDraftId,
-          amount: payCash,
+          amount: scanRowAmount,
           scanCode: scanCode.value,
         });
         clientScanResult = scanOutcome.clientScanResult;
       } catch (scanError) {
         if (chs2207BeforeScanDone) {
+          // 超时/查单未决：禁止整单回滚，避免已扣款却拆号
+          if (isUncertainUnionPayScanFailure(scanError)) {
+            insuranceReversedLock.value = true;
+            ElMessage.error(UNION_PAY_SCAN_UNCERTAIN_MESSAGE);
+            throw scanError;
+          }
           try {
-            await httpCompensateInsuranceSettlementsByPayment({
+            const abortResult = await httpAbortRegisterAfterUnionPayFailure({
+              encounterId: String(pre.encounterId),
               paymentDraftId: String(pre.paymentDraftId),
             });
-            ElMessage.warning('银联支付失败，已冲正医保结算；请重新缴费');
+            insuranceReversedLock.value = true;
+            clearCachedClientScanResult(pre.paymentDraftId);
+            const tip =
+              abortResult?.message?.trim() || REGISTER_ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE;
+            ElMessage.error(tip);
+            visible.value = false;
+            emit('cancel');
+            return;
           } catch {
-            ElMessage.error('银联支付失败，且医保冲正未完成，请联系医保办，勿重复收费');
+            ElMessage.error(
+              '网银收款失败，且本单撤销未完成，请联系信息科/医保办，勿重复扫码或重复收费',
+            );
           }
         }
         throw scanError;
@@ -451,14 +524,7 @@ async function executeRegisterPayment() {
     }
 
     const cashDetails =
-      payCash > 0.001
-        ? [
-            {
-              payAmount: payCash,
-              payChannelCode: payChannelCode.value,
-            },
-          ]
-        : [];
+      payCash > 0.001 ? buildRegisterPaymentDetailsForSubmit(paymentDetailRows.value) : [];
     const result = clientScanResult
       ? await settleWithScanRecovery(
           clientScanResult,
@@ -474,7 +540,8 @@ async function executeRegisterPayment() {
             }),
           {
             paymentDraftId: pre.paymentDraftId,
-            refundAmountYuan: payCash,
+            // 银联退货仅扫码段金额，勿把现金/微信分摊打进退货
+            refundAmountYuan: scanRowAmount ?? payCash,
           },
         )
       : await payRegisterFee({
@@ -551,112 +618,109 @@ defineExpose({
     @closed="onDialogClosed"
   >
     <div v-if="detail" class="register-confirm-dialog__body">
-      <div class="register-confirm-dialog__amount">
-        <span class="register-confirm-dialog__amount-label">应收金额</span>
-        <span class="register-confirm-dialog__amount-value">
+      <section class="register-confirm-dialog__block">
+        <div class="register-confirm-dialog__section-title">应收金额</div>
+        <div class="register-confirm-dialog__amount-value">
           ¥{{ formatMoneyDisplay(payableCashAmount) }}
-        </span>
-      </div>
+        </div>
+      </section>
 
-      <div class="register-confirm-dialog__meta">
-        <div class="register-confirm-dialog__meta-row">
-          <span>患者</span>
-          <span class="break-all font-medium">{{ patientSummary }}</span>
-        </div>
-        <div class="register-confirm-dialog__meta-row">
-          <span>科室 / 医生</span>
-          <span class="break-all">{{ deptDoctorSummary }}</span>
-        </div>
-        <div class="register-confirm-dialog__meta-row">
-          <span>费用性质</span>
-          <span class="break-all">{{ displayDash(detail.contractLabel) }}</span>
-        </div>
-        <div class="register-confirm-dialog__meta-row">
-          <span>挂号类型</span>
-          <span class="break-all">{{ displayDash(detail.serviceTypeLabel) }}</span>
-        </div>
-        <template v-if="insurancePreSettled">
+      <section class="register-confirm-dialog__block">
+        <div class="register-confirm-dialog__section-title">就诊信息</div>
+        <div class="register-confirm-dialog__meta">
           <div class="register-confirm-dialog__meta-row">
+            <span>患者</span>
+            <span class="break-all font-medium">{{ patientSummary }}</span>
+          </div>
+          <div class="register-confirm-dialog__meta-row">
+            <span>科室 / 医生</span>
+            <span class="break-all">{{ deptDoctorSummary }}</span>
+          </div>
+          <div class="register-confirm-dialog__meta-row">
+            <span>费用性质</span>
+            <span class="inline-flex flex-wrap items-center gap-1 break-all">
+              <span>{{ displayDash(detail.contractLabel) }}</span>
+              <InsutypeCashierTag :insutype="detail.insutype" />
+            </span>
+          </div>
+          <div class="register-confirm-dialog__meta-row">
+            <span>挂号类型</span>
+            <span class="break-all">{{ displayDash(detail.serviceTypeLabel) }}</span>
+          </div>
+        </div>
+      </section>
+
+      <section v-if="insurancePreSettled" class="register-confirm-dialog__block">
+        <div class="register-confirm-dialog__section-title">医保分担</div>
+        <div class="register-confirm-dialog__ins-grid">
+          <div class="register-confirm-dialog__ins-cell">
             <span>基金支付</span>
             <span>¥{{ formatMoneyDisplay(insuranceFundPay) }}</span>
           </div>
-          <div class="register-confirm-dialog__meta-row">
+          <div class="register-confirm-dialog__ins-cell">
             <span>个账支付</span>
             <span>¥{{ formatMoneyDisplay(insuranceAcctPay) }}</span>
           </div>
-          <div class="register-confirm-dialog__meta-row">
+          <div class="register-confirm-dialog__ins-cell">
             <span>起付线</span>
             <span>¥{{ formatMoneyDisplay(insuranceActPayDedc) }}</span>
           </div>
-          <template v-if="showConfirmCvlservBenefit">
-            <div class="register-confirm-dialog__meta-row">
-              <span>公务员待遇</span>
-              <span>是</span>
-            </div>
-            <div class="register-confirm-dialog__meta-row">
-              <span>公务员医疗补助</span>
-              <span>¥{{ formatMoneyDisplay(insuranceCvlservPay) }}</span>
-            </div>
-          </template>
-        </template>
-      </div>
-
-      <ElAlert
-        v-if="showRescanSection && (credentialStale || credentialExpiredHint)"
-        class="mt-3"
-        type="warning"
-        :closable="false"
-        show-icon
-        :title="credentialExpiredHintText"
-      />
-
-      <div v-if="showRescanSection" class="mt-3">
-        <ElButton
+          <div v-if="showConfirmCvlservBenefit" class="register-confirm-dialog__ins-cell">
+            <span>公务员待遇</span>
+            <span>是</span>
+          </div>
+          <div v-if="showConfirmCvlservBenefit" class="register-confirm-dialog__ins-cell">
+            <span>公务员医疗补助</span>
+            <span>¥{{ formatMoneyDisplay(insuranceCvlservPay) }}</span>
+          </div>
+        </div>
+        <ElAlert
+          v-if="showRescanSection && (credentialStale || credentialExpiredHint)"
+          class="register-confirm-dialog__alert"
           type="warning"
-          plain
-          :loading="refreshLoading"
-          :disabled="payLoading"
-          @click="handleRescanAndRefresh"
-        >
-          {{ credentialRescanButtonLabel }}
-        </ElButton>
-      </div>
-
-      <div class="register-confirm-dialog__pay">
-        <div class="register-confirm-dialog__section-title">支付方式</div>
-        <ElRadioGroup
-          v-if="showCashPaySection"
-          v-model="payChannelCode"
-          class="register-confirm-dialog__channels"
-        >
-          <ElRadioButton
-            v-for="opt in effectivePayChannelOptions"
-            :key="opt.value"
-            :value="opt.value"
-          >
-            {{ opt.label }}
-          </ElRadioButton>
-        </ElRadioGroup>
-        <p v-else class="register-confirm-dialog__zero-hint">{{ zeroPayHint }}</p>
-      </div>
-
-      <div v-if="showScanPaySection" class="register-confirm-dialog__scan">
-        <ElInput
-          ref="scanCodeInputRef"
-          v-model="scanCode"
-          size="large"
-          clearable
-          placeholder="请扫码或输入付款码，回车确认缴费"
-          @keyup.enter="executeRegisterPayment"
+          :closable="false"
+          show-icon
+          :title="credentialExpiredHintText"
         />
-        <p v-if="scanStatusText" class="register-confirm-dialog__scan-status">
-          {{ scanStatusText }}
-        </p>
-      </div>
+        <div v-if="showRescanSection" class="register-confirm-dialog__rescan">
+          <ElButton
+            plain
+            :loading="refreshLoading"
+            :disabled="payLoading"
+            @click="handleRescanAndRefresh"
+          >
+            {{ credentialRescanButtonLabel }}
+          </ElButton>
+        </div>
+      </section>
+
+      <section class="register-confirm-dialog__block">
+        <div class="register-confirm-dialog__section-title">支付方式</div>
+        <MultiPaymentDetailRows
+          v-if="showCashPaySection"
+          v-model="paymentDetailRows"
+          :pay-channel-options="effectivePayChannelOptions"
+          :receivable-amount="payableCashAmount"
+          :disabled="payLoading"
+        />
+        <p v-else class="register-confirm-dialog__zero-hint">{{ zeroPayHint }}</p>
+        <div v-if="showScanPaySection" class="register-confirm-dialog__scan">
+          <ElInput
+            ref="scanCodeInputRef"
+            v-model="scanCode"
+            clearable
+            placeholder="请扫码或输入付款码（仅扫码行金额），回车确认缴费"
+            @keyup.enter="executeRegisterPayment"
+          />
+          <p v-if="scanStatusText" class="register-confirm-dialog__scan-status">
+            {{ scanStatusText }}
+          </p>
+        </div>
+      </section>
     </div>
 
     <template #footer>
-      <div class="flex w-full items-center justify-between gap-2">
+      <div class="register-confirm-dialog__footer">
         <WorkInjuryFilingDetailAction
           v-if="showWorkInjuryFiling"
           link
@@ -664,8 +728,8 @@ defineExpose({
           :contract-id="workInjuryContractId"
           :injure-affirm-id-hint="workInjuryInjureAffirmId"
         />
-        <div v-else class="flex-1" />
-        <div class="flex shrink-0 justify-end gap-2">
+        <div v-else class="register-confirm-dialog__footer-spacer" />
+        <div class="register-confirm-dialog__footer-actions">
           <ElButton :disabled="payLoading || refreshLoading" @click="handleCancelDialog">
             取消
           </ElButton>
@@ -684,85 +748,181 @@ defineExpose({
 </template>
 
 <style scoped>
+/* 样式基线：字 ≥13、间距 8/16、线框 #b0b5bf、圆角 6、字重 ≤600、无 small */
 .register-confirm-dialog__body {
-  text-align: left;
+  max-height: min(520px, 64vh);
+  overflow-x: hidden;
+  overflow-y: auto;
   font-size: 14px;
-  line-height: 1.5;
-}
-
-.register-confirm-dialog__amount {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
-  margin-bottom: 12px;
-  background: var(--el-color-primary-light-9);
-  border-radius: 8px;
-}
-
-.register-confirm-dialog__amount-label {
-  font-size: 13px;
-  color: var(--el-text-color-regular);
-}
-
-.register-confirm-dialog__amount-value {
-  font-size: 26px;
-  font-weight: 700;
-  line-height: 1.2;
-  color: var(--el-color-primary);
-}
-
-.register-confirm-dialog__meta {
-  display: grid;
-  gap: 6px;
-}
-
-.register-confirm-dialog__meta-row {
-  display: grid;
-  grid-template-columns: 72px 1fr;
-  gap: 8px;
-  font-size: 13px;
-}
-
-.register-confirm-dialog__meta-row > span:first-child {
-  color: var(--el-text-color-secondary);
-}
-
-.register-confirm-dialog__meta-row > span:last-child {
+  line-height: 22px;
   color: var(--el-text-color-primary);
+  text-align: left;
 }
 
-.register-confirm-dialog__pay {
-  margin-top: 14px;
+.register-confirm-dialog__block {
+  padding-bottom: 16px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid #b0b5bf;
+}
+
+.register-confirm-dialog__block:last-child {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: 0;
 }
 
 .register-confirm-dialog__section-title {
   margin-bottom: 8px;
-  font-size: 13px;
+  font-size: 15px;
   font-weight: 600;
+  line-height: 24px;
   color: var(--el-text-color-primary);
 }
 
-.register-confirm-dialog__channels {
+.register-confirm-dialog__amount-value {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 28px;
+  color: var(--el-color-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.register-confirm-dialog__meta {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+}
+
+.register-confirm-dialog__meta-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.register-confirm-dialog__meta-row > span:first-child {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--el-text-color-regular);
+  text-align: left;
+}
+
+.register-confirm-dialog__meta-row > span:last-child {
+  min-width: 0;
+  color: var(--el-text-color-primary);
+  text-align: left;
+}
+
+.register-confirm-dialog__ins-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.register-confirm-dialog__ins-cell {
   display: flex;
-  flex-wrap: wrap;
   gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.register-confirm-dialog__ins-cell > span:first-child {
+  flex: 0 0 auto;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--el-text-color-regular);
+}
+
+.register-confirm-dialog__ins-cell > span:last-child {
+  min-width: 0;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  word-break: break-all;
+}
+
+@media (max-width: 420px) {
+  .register-confirm-dialog__ins-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.register-confirm-dialog__alert {
+  margin-top: 12px;
+}
+
+.register-confirm-dialog__rescan {
+  margin-top: 8px;
 }
 
 .register-confirm-dialog__zero-hint {
   margin: 0;
   font-size: 13px;
-  color: var(--el-text-color-secondary);
+  line-height: 20px;
+  color: var(--el-text-color-regular);
 }
 
 .register-confirm-dialog__scan {
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .register-confirm-dialog__scan-status {
   margin: 8px 0 0;
   font-size: 13px;
+  line-height: 20px;
   color: var(--el-color-primary);
+}
+
+.register-confirm-dialog__footer {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.register-confirm-dialog__footer-spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.register-confirm-dialog__footer-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+/* 弹层内录入控件边框与全站表单统一 */
+.register-confirm-dialog__body :deep(.el-input__wrapper),
+.register-confirm-dialog__body :deep(.el-select__wrapper) {
+  min-height: var(--form-control-height, var(--el-component-size));
+  box-shadow: 0 0 0 1px #b0b5bf inset;
+}
+
+.register-confirm-dialog__body :deep(.el-input__wrapper:hover),
+.register-confirm-dialog__body :deep(.el-select__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset;
+}
+
+.register-confirm-dialog__body :deep(.el-input__wrapper.is-focus),
+.register-confirm-dialog__body :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset;
+}
+
+.register-confirm-dialog__body :deep(.multi-pay-rows__hint) {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--el-text-color-regular);
+}
+
+.register-confirm-dialog__body :deep(.multi-pay-rows__footer) {
+  gap: 8px;
 }
 </style>

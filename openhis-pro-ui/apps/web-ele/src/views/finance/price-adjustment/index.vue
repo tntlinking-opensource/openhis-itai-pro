@@ -109,7 +109,10 @@ async function initPage() {
   }
 }
 
-/** 左侧列表：保留本地草稿 + 服务端分页（不传 statusEnum；操作科室仅后端会话 Gate，列表不收窄） */
+/**
+ * 刷新左侧历史调价单：保留本地未保存草稿，合并服务端分页结果。
+ * 不传 statusEnum；后端默认排除 deprecated，前端再兜底过滤。
+ */
 async function getList() {
   const dr = listDateRange.value;
   const draftRows = orderList.value.filter((r) => r._draft);
@@ -119,7 +122,11 @@ async function getList() {
       submitTimeFrom: dr?.[0] ? `${dr[0]}T00:00:00` : undefined,
       submitTimeTo: dr?.[1] ? `${dr[1]}T23:59:59` : undefined,
     });
-    orderList.value = [...draftRows, ...(data.records ?? [])];
+    // 兜底：已废弃不进历史队列（删/撤后不应再占位）
+    const serverRows = (data.records ?? []).filter(
+      (r) => String(r.statusEnum ?? '').toLowerCase() !== 'deprecated',
+    );
+    orderList.value = [...draftRows, ...serverRows];
   } catch {
     orderList.value = [...draftRows];
   }
@@ -178,7 +185,12 @@ function handleOrderClick(order: Record<string, unknown>) {
   void handleEdit(order);
 }
 
-/** 保存/提交/审批后刷新列表并回选 */
+/**
+ * 保存/提交/审批后刷新列表并回选当前单号。
+ * 单号已不在列表（如已废弃被排除）时清空主区，避免继续展示幽灵单据。
+ *
+ * @param payload.busNo 刚操作的调价单号；空则仅刷新并清空选中
+ */
 async function handleDocumentChanged(payload: { busNo?: string }) {
   orderList.value = orderList.value.filter((r) => !r._draft);
   isAddDisabled.value = false;
@@ -191,7 +203,12 @@ async function handleDocumentChanged(payload: { busNo?: string }) {
     return;
   }
   const row = orderList.value.find((item) => resolveBusNo(item) === busNo);
-  if (!row) return;
+  if (!row) {
+    selectedOrder.value = null;
+    resetFormAndTableData();
+    mainPaneResetKey.value += 1;
+    return;
+  }
   selectedOrder.value = row;
   await handleEdit(row);
   mainPaneResetKey.value += 1;

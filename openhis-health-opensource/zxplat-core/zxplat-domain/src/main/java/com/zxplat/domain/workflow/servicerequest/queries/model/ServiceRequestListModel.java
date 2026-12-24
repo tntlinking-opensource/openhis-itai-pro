@@ -67,6 +67,10 @@ public class ServiceRequestListModel {
     private String remark;
     /** 嘱托内容。 */
     private String entrustContent;
+    /**
+     * 嘱托细分类型（仅类目 52；{@code SURGERY}/{@code SELF_BROUGHT_MED}；空=普通嘱托）。
+     */
+    private String entrustTypeEnum;
     /** 执行/开立位置 id。 */
     private Long locationId;
     /** 执行科室组织 id。 */
@@ -79,6 +83,10 @@ public class ServiceRequestListModel {
     private String basedOnTable;
     /** 前置业务主键。 */
     private Long basedOnId;
+    /**
+     * 结算后改错指向的新嘱主键；有值表示本条已被替换（默认读侧应过滤）。
+     */
+    private Long correctionOfId;
     /** 父级诊疗请求主键（套餐子项等；出院门禁须 parent 为空）。 */
     private Long parentId;
     /** 计划结束时间（临床计划窗；非停嘱）。 */

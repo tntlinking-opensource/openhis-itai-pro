@@ -26,7 +26,9 @@ import com.zxplat.domain.share.enums.MedicationDispenseType;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
+import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
+import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
@@ -49,9 +51,8 @@ import java.util.Map;
  * 退药写路径<strong>不</strong>生成自身账单（设计），须按原正向发放补售价后再取负轧差
  * （与发退药记录 / 发药报表 {@link PharmacyDispenseRecordChargePricingAssembler} 同口径；
  * 同数量时总额绝对值与正向 {@code total_price} 一致）。
- * 原正向仍不可得（如住院取消执行逻辑删待结算行）时：回落批号 {@code LOT_NUMBER_PRICE}，
- * 同批号调价回放与进价同构，按发药 {@code unitCode} 分支计行额；
- * <strong>禁止</strong>回落目录 {@code SALE}。
+ * 原正向仍不可得（如住院取消执行未发路径逻辑删待结算行；已核发冲销留痕时正向仍在、计价读径排除负向）时：<strong>直接报错</strong>
+ *（独立修 bug：禁止回落批号 {@code LOT_NUMBER_PRICE} / 目录 {@code SALE}；与药耗售价策略无关）。
  * <strong>进价</strong>取批号 {@code LOT_NUMBER_COST}（包装锚），按发药 {@code unitCode} 分支计行额
  * （包装单位→包装价×数量；拆零→满包×包装价+零头单步，BR-MON-PKG-001）；
  * 仅当调价明细批号与发药批号一致时才做发药时刻回放；
@@ -92,7 +93,7 @@ public class PharmacyDailySettlementPricingSupport {
     /**
      * 按窗内发药事实汇总大类/品规进售净额与净数量（含已交挂载行）。
      *
-     * <p>售价 = 发放锚点账单行额（缺则批号 {@code LOT_NUMBER_PRICE} 同批号回放）；
+     * <p>售价 = 发放锚点账单行额（缺账报错，禁止批号售价回落）；
      * 进价 = 批号包装进价按 {@code unitCode} 分支计行额（同批号才调价回放）。
      * 品规按 {@code medicationId + 进价单价 + 售价单价} 分桶（单价一致才合并）。
      * {@code inpatientMode=true} 时收费态含住院 {@code PENDING_SETTLEMENT}。</p>
@@ -294,9 +295,9 @@ public class PharmacyDailySettlementPricingSupport {
     }
 
     /**
-     * 按批号包装进价 + 账单售价（缺则批号售价回落）装配明细行。
+     * 按批号包装进价 + 账单售价装配明细行。
      *
-     * <p>进价按 unitCode 分支计行额，可回放；售价有账单不回放，无账单回落批号售价并可回放。</p>
+     * <p>进价按 unitCode 分支计行额，可回放；售价有账单不回放，无账单抛错（禁止批号售价回落）。</p>
      *
      * @param slipRows       发放 slip
      * @param inpatientMode  住院时含待结算账单
@@ -354,7 +355,6 @@ public class PharmacyDailySettlementPricingSupport {
         Map<String, ProductDefinitionDisplayDto> productByCompositeKey =
             this.productDefinitionDisplayTerminologyAssembler.loadAsMap(productLookups);
         Map<String, BigDecimal> purchaseUnitCache = new HashMap<>();
-        Map<String, BigDecimal> saleUnitCache = new HashMap<>();
         for (MedicationDispenseSlipQueryModel slip : slipRows) {
             if (slip == null || slip.getDispenseId() == null) {
                 continue;
@@ -391,20 +391,9 @@ public class PharmacyDailySettlementPricingSupport {
             BigDecimal displayPurchaseUnit =
                 this.chargeItemPackageUnitRatioSupport.toAlignedPurchaseDisplayUnitPrice(
                     packagePurchaseUnit, packageUnitRatio, slip.getUnitCode(), product);
-            // 账单仍缺售价：回落批号 LOT_NUMBER_PRICE（同批号调价回放）+ unitCode 分支行额
+            // Gate：补正后仍无售价账单视为严重缺陷，禁止回落批号 LOT_NUMBER_PRICE（与售价策略无关）
             if (saleAmount == null) {
-                BigDecimal packageSaleUnit =
-                    this.resolveSaleUnitFromLotPrice(slip, saleUnitCache, lotSession);
-                if (packageSaleUnit != null) {
-                    saleUnit = this.chargeItemPackageUnitRatioSupport.toAlignedPurchaseDisplayUnitPrice(
-                        packageSaleUnit, packageUnitRatio, slip.getUnitCode(), product);
-                    saleAmount = this.chargeItemPackageUnitRatioSupport.computePurchaseLineAmount(
-                        packageSaleUnit,
-                        packageUnitRatio,
-                        signedQuantity,
-                        slip.getUnitCode(),
-                        product);
-                }
+                this.assertSaleChargePresentOrThrow(slip, product);
             }
             // 单价可空：禁止 scaleCalc(null)→0 伪装「零售价」
             if (saleUnit != null) {
@@ -619,40 +608,28 @@ public class PharmacyDailySettlementPricingSupport {
     }
 
     /**
-     * 批号包装售价单价：发药批号 {@code LOT_NUMBER_PRICE} + 发药时刻调价回放；无批号/无价则空（禁止 SALE 参考价）。
+     * 退药补正后仍无售价账单时抛业务异常（禁止回落批号售价；与药耗售价策略无关）。
      *
-     * <p>仅账单缺失回落路径调用（药房日结白名单）；有 {@code ChargeItem} 时不以本方法冒充账单实收。</p>
-     *
-     * @param slip          发放事实
-     * @param saleUnitCache 缓存
-     * @param lotSession    调价预取会话
-     * @return 包装单位售价单价；无法解析时 {@code null}
+     * @param slip    发放事实
+     * @param product 品规展示（拼错误文案）
      */
-    private BigDecimal resolveSaleUnitFromLotPrice(
+    private void assertSaleChargePresentOrThrow(
         MedicationDispenseSlipQueryModel slip,
-        Map<String, BigDecimal> saleUnitCache,
-        HistoricalChargeItemPurchasePriceSupport.LotPriceResolveSession lotSession) {
-        Long medicationId = slip.getMedicationId();
-        if (medicationId == null) {
-            return null;
+        ProductDefinitionDisplayDto product) {
+        String productLabel = "";
+        if (product != null && StringUtils.isNotEmpty(product.getProductName())) {
+            productLabel = product.getProductName().trim();
         }
-        String lotNumber = slip.getLotNumber();
-        String cacheKey = this.buildUnitCacheKey(medicationId, slip.getDispenseTime(), lotNumber);
-        if (saleUnitCache.containsKey(cacheKey)) {
-            return saleUnitCache.get(cacheKey);
+        Long dispenseId = null;
+        if (slip != null) {
+            dispenseId = slip.getDispenseId();
         }
-        BigDecimal unit = null;
-        if (!StringUtils.isEmpty(lotNumber)) {
-            // Pre：仅批号售价；禁止回落 SALE；无调价不查历史（与进价同构）
-            unit = this.historicalChargeItemPurchasePriceSupport.resolveLotSaleUnitPrice(
-                TableNameConstants.MED_MEDICATION_DEFINITION,
-                medicationId,
-                lotNumber,
-                slip.getDispenseTime(),
-                lotSession);
-        }
-        saleUnitCache.put(cacheKey, unit);
-        return unit;
+        throw new BusinessException(
+            ErrorCodeConstants.MEDICATION_DISPENSE_RULE_CONFLICT,
+            "药房日结缺少售价账单（严重缺陷，禁止回落批号售价）：发放="
+                + dispenseId
+                + " 品规="
+                + productLabel);
     }
 
     /**
@@ -707,11 +684,16 @@ public class PharmacyDailySettlementPricingSupport {
             ProductPurchaseSaleBucket productBucket = snapshot.productBuckets.computeIfAbsent(
                 productKey,
                 ignored -> new ProductPurchaseSaleBucket());
-            // Pre：桶身份字段只在首次写入
+            // Pre：桶身份字段只在首次写入（含目录类型码，供品规销售排名筛选）
             if (productBucket.getMedicationId() == null) {
                 productBucket.setMedicationId(medicationId);
                 productBucket.setPurchaseUnitPrice(detailLine.getPurchaseUnitPrice());
                 productBucket.setSaleUnitPrice(detailLine.getSaleUnitPrice());
+                String mappedCategory = categoryCodeByMedicationId.get(medicationId);
+                // 缺档类型码保持 null，前端筛选视为不命中任一类型
+                if (mappedCategory != null) {
+                    productBucket.setCategoryCode(mappedCategory);
+                }
             }
             BigDecimal signedQuantity = detailLine.getSignedQuantity();
             if (signedQuantity == null) {
@@ -821,9 +803,9 @@ public class PharmacyDailySettlementPricingSupport {
     }
 
     /**
-     * 回填品规展示字段（名称/编码/规格/厂家）与重点药四旗（供品规销售排名筛选）。
+     * 回填品规展示字段（名称/编码/规格/厂家）与重点药五旗（供品规销售排名筛选）。
      *
-     * <p>四旗经本聚合 {@link MedicationDefinitionQueryService#mapKeyDrugFlagsByIds} 批量解析，
+     * <p>五旗经本聚合 {@link MedicationDefinitionQueryService#mapKeyDrugFlagsByIds} 批量解析，
      * 禁止全库扫目录；与 AS-RPT-011 重点药类型口径同构。</p>
      *
      * @param snapshot 进/售汇总快照
@@ -847,7 +829,7 @@ public class PharmacyDailySettlementPricingSupport {
         }
         Map<String, ProductDefinitionDisplayDto> productByKey =
             this.productDefinitionDisplayTerminologyAssembler.loadAsMap(lookups);
-        // Pre：窗内药典主键 → 重点药四旗（仅未删除行）
+        // Pre：窗内药典主键 → 重点药五旗（仅未删除行）
         Map<Long, MedicationKeyDrugFlagQueryModel> keyDrugFlagsById =
             this.medicationDefinitionQueryService.mapKeyDrugFlagsByIds(medicationIds);
         for (ProductPurchaseSaleBucket bucket : snapshot.productBuckets.values()) {
@@ -872,6 +854,7 @@ public class PharmacyDailySettlementPricingSupport {
             bucket.nationalMonitorFlag = flags.getNationalMonitorFlag();
             bucket.centralPurchaseFlag = flags.getCentralPurchaseFlag();
             bucket.antibioticFlag = flags.getAntibioticFlag();
+            bucket.oneRetreatTwoAntiFlag = flags.getOneRetreatTwoAntiFlag();
             bucket.pharmacologyCategoryCode = flags.getPharmacologyCategoryCode();
         }
     }
@@ -1080,9 +1063,14 @@ public class PharmacyDailySettlementPricingSupport {
 
         /** 抗生素标识。 */
         private Boolean antibioticFlag;
+        /** 一退两抗标识（药典 one_retreat_two_anti_flag）。 */
+        private Boolean oneRetreatTwoAntiFlag;
 
         /** 药品性质码（药典 pharmacology_category_code）。 */
         private String pharmacologyCategoryCode;
+
+        /** 药品目录类型码（药典 category_code；西药/中成药等）。 */
+        private String categoryCode;
     }
 
     /**

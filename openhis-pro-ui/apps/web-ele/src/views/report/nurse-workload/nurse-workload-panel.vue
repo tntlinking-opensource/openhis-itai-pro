@@ -1,19 +1,22 @@
 <!--
-  护士工作量统计：每位护士一行信息条，行内 chip 展示处置与耗材，无表头。
+  护士工作量：先进各护士站卡片，点站进入该站护士；默认近一个月（前端组装传参）。
 -->
 <script setup lang="ts">
 import type {
   EncounterScope,
+  LoadNurseWorkloadFormInitRequest,
   NurseConsumableSummaryRowDto,
   NurseExecutionSummaryRowDto,
   NurseWorkloadNurseCardDto,
   NurseWorkloadQueryFilter,
+  NurseWorkloadStationCardDto,
 } from '#/api/report/nurse-workload';
 import type { ApiOptionItem } from '#/types/api-response';
 
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 
-import { Search } from '@element-plus/icons-vue';
+import dayjs from 'dayjs';
+import { ArrowLeft, Search } from '@element-plus/icons-vue';
 import {
   ElButton,
   ElDatePicker,
@@ -50,6 +53,7 @@ import {
 } from './nurse-workload-card-data';
 import NurseWorkloadNurseCard from './nurse-workload-nurse-card.vue';
 import NurseWorkloadNurseDetailDialog from './nurse-workload-nurse-detail-dialog.vue';
+import NurseWorkloadStationCard from './nurse-workload-station-card.vue';
 import NurseWorkloadTotalsBar from './nurse-workload-totals-bar.vue';
 
 defineOptions({ name: 'NurseWorkloadPanel' });
@@ -62,8 +66,8 @@ interface QueryState {
   encounterScope: EncounterScope;
   dateFrom: string;
   dateTo: string;
-  /** 工作科室；UI 用 ALL_ORG_VALUE 表示全部。 */
-  organizationId?: string;
+  /** 工作科室多选；空数组=护士站总览。 */
+  organizationIds: string[];
 }
 
 interface NurseWorkloadCardView {
@@ -82,6 +86,8 @@ interface NurseWorkloadCardView {
   executionPurchaseAmountTotal?: number | string | null;
   executionSummaryRows: NurseExecutionSummaryRowDto[];
   executionTotalCount: number;
+  /** 药品售价合计（已含于总售价）。 */
+  medicationSaleTotal?: number | string;
   practitionerId: string;
   practitionerName: string;
 }
@@ -94,6 +100,8 @@ const encounterScopeOptions = ref<ApiOptionItem[]>([]);
 const organizationOptions = ref<ApiOptionItem[]>([]);
 const nurseOptions = ref<ApiOptionItem[]>([]);
 const nurseCards = ref<NurseWorkloadCardView[]>([]);
+/** 各护士站汇总卡（未选工作科室时展示）。 */
+const stationCards = ref<NurseWorkloadStationCardDto[]>([]);
 const overallExecutionTotal = ref(0);
 const overallConsumableTotal = ref<number | string>(0);
 const overallExecutionSaleAmount = ref<number | string>(0);
@@ -102,23 +110,48 @@ const overallConsumableSaleAmount = ref<number | string>(0);
 const overallConsumableDiscountAmount = ref<number | string>(0);
 const overallConsumablePurchaseAmount = ref<number | string | null>(null);
 const overallExecutionDiscountAmount = ref<number | string>(0);
+/** 药品售价合计（页脚独立块；已含于售价合计）。 */
+const overallMedicationSaleAmount = ref<number | string>(0);
 const discountFeatureEnabled = ref(false);
+
+/** 仅门诊展示优惠/实收；住院不加。 */
+const showOutpatientDiscount = computed(
+  () =>
+    discountFeatureEnabled.value &&
+    queryParams.encounterScope === ENCOUNTER_SCOPE_OUTPATIENT,
+);
 const cardsLoading = ref(false);
 const detailDialogVisible = ref(false);
 const selectedNurse = ref<NurseWorkloadCardView | null>(null);
 const isInitializing = ref(true);
+/** 钻取护士站时展示名。 */
+const drilledStationName = ref('');
+/** 程序化改科室时跳过 change 双发。 */
+const suppressOrgChange = ref(false);
 
 const queryParams = reactive<QueryState>({
   encounterScope: ENCOUNTER_SCOPE_OUTPATIENT,
   dateFrom: '',
   dateTo: '',
+  organizationIds: [],
 });
-
-/** 工作科室「全部」哨兵值。 */
-const ALL_ORG_VALUE = '__ALL__';
 
 /** 是否已应用过后端返回的默认就诊范围（仅首次初始化）。 */
 const hasAppliedInitialScope = ref(false);
+
+/** 是否已写入默认近一个月（仅首次；切换科室不覆盖用户日期）。 */
+const hasAppliedInitialDates = ref(false);
+
+/**
+ * 页面默认统计窗：近一个月（今日往前 1 自然月～今日）；查询以前端传参为准。
+ */
+function buildDefaultDateWindow(): { dateFrom: string; dateTo: string } {
+  const today = dayjs();
+  return {
+    dateFrom: today.subtract(1, 'month').format('YYYY-MM-DD'),
+    dateTo: today.format('YYYY-MM-DD'),
+  };
+}
 
 const { run: runInit, loading: initLoading } = useRequest(loadNurseWorkloadFormInitApi, {
   manual: true,
@@ -131,13 +164,27 @@ const { run: runInit, loading: initLoading } = useRequest(loadNurseWorkloadFormI
         (data?.defaultEncounterScope as EncounterScope) ?? ENCOUNTER_SCOPE_OUTPATIENT;
       hasAppliedInitialScope.value = true;
     }
-    queryParams.dateFrom = data?.defaultDateFrom ?? queryParams.dateFrom;
-    queryParams.dateTo = data?.defaultDateTo ?? queryParams.dateTo;
+    // 仅首次写入近一个月
+    if (!hasAppliedInitialDates.value) {
+      const window = buildDefaultDateWindow();
+      queryParams.dateFrom = window.dateFrom;
+      queryParams.dateTo = window.dateTo;
+      hasAppliedInitialDates.value = true;
+    }
     discountFeatureEnabled.value = Boolean(data?.discountFeatureEnabled);
   },
 });
 
-const nurseCountLabel = computed(() => nurseCards.value.length);
+/** 未选工作科室 = 护士站总览。 */
+const isStationOverview = computed(() => queryParams.organizationIds.length === 0);
+
+const nurseCountLabel = computed(() => {
+  // 总览不展示护士人数（未拉个人卡列表展示）
+  if (isStationOverview.value) {
+    return 0;
+  }
+  return nurseCards.value.length;
+});
 
 const isListLoading = computed(() => initLoading.value || cardsLoading.value);
 
@@ -156,18 +203,34 @@ const dateRange = computed<[string, string] | undefined>({
   },
 });
 
-const baseQueryFilter = computed<NurseWorkloadQueryFilter>(() => {
-  const orgId = queryParams.organizationId;
-  // 「全部」或空值不传工作科室，避免哨兵串进后端 Long
-  const resolvedOrgId =
-    orgId && orgId !== ALL_ORG_VALUE ? preserveApiIdForRequest(orgId) : undefined;
-  return {
-    encounterScope: queryParams.encounterScope,
-    dateFrom: queryParams.dateFrom,
-    dateTo: queryParams.dateTo,
-    organizationId: resolvedOrgId,
+/**
+ * 将 UI 多选工作科室转为查询体：空=总览不传；单选时附带 legacy 单字段。
+ */
+function buildOrganizationFilterPayload(): Pick<
+  NurseWorkloadQueryFilter,
+  'organizationId' | 'organizationIds'
+> {
+  const ids = queryParams.organizationIds
+    .map((id) => preserveApiIdForRequest(id))
+    .filter((id): id is string => !!id);
+  if (ids.length === 0) {
+    return {};
+  }
+  const payload: Pick<NurseWorkloadQueryFilter, 'organizationId' | 'organizationIds'> = {
+    organizationIds: ids,
   };
-});
+  if (ids.length === 1) {
+    payload.organizationId = ids[0];
+  }
+  return payload;
+}
+
+const baseQueryFilter = computed<NurseWorkloadQueryFilter>(() => ({
+  encounterScope: queryParams.encounterScope,
+  dateFrom: queryParams.dateFrom,
+  dateTo: queryParams.dateTo,
+  ...buildOrganizationFilterPayload(),
+}));
 
 /** 组装查询筛选（不含单护士）。 */
 function buildQueryFilter(): NurseWorkloadQueryFilter {
@@ -175,37 +238,78 @@ function buildQueryFilter(): NurseWorkloadQueryFilter {
 }
 
 /**
+ * 同步钻取护士站标题：单站用名称，多选用顿号拼接或「已选 N 个科室」。
+ */
+function syncDrilledStationName() {
+  const ids = queryParams.organizationIds;
+  if (ids.length === 0) {
+    drilledStationName.value = '';
+    return;
+  }
+  if (ids.length === 1) {
+    const id = String(ids[0]);
+    const matched = organizationOptions.value.find((opt) => String(opt.value) === id);
+    drilledStationName.value = matched?.label || id;
+    return;
+  }
+  const labels = ids
+    .map((id) => {
+      const matched = organizationOptions.value.find((opt) => String(opt.value) === String(id));
+      return matched?.label || String(id);
+    })
+    .filter((label) => label.length > 0);
+  drilledStationName.value =
+    labels.length > 0 && labels.length <= 3 ? labels.join('、') : `已选${ids.length}个科室`;
+}
+
+/**
+ * 组装 init 请求的工作科室参数。
+ */
+function buildInitOrganizationPayload(): LoadNurseWorkloadFormInitRequest {
+  const ids = queryParams.organizationIds
+    .map((id) => preserveApiIdForRequest(id))
+    .filter((id): id is string => !!id);
+  const body: LoadNurseWorkloadFormInitRequest = {
+    encounterScope: queryParams.encounterScope,
+  };
+  if (ids.length > 0) {
+    body.organizationIds = ids;
+    if (ids.length === 1) {
+      body.organizationId = ids[0];
+    }
+  }
+  return body;
+}
+
+/**
  * 重新加载下拉（切换门诊/住院或工作科室时刷新人员列表）。
- * @param clearOrganization 是否重置科室为「全部」
+ *
+ * @param clearOrganization 是否重置科室为总览（空选）
  */
 async function reloadInitOptions(clearOrganization = false) {
   if (clearOrganization) {
-    queryParams.organizationId = ALL_ORG_VALUE;
+    queryParams.organizationIds = [];
+    drilledStationName.value = '';
   }
-  const orgId = queryParams.organizationId;
-  const resolvedOrgId =
-    orgId && orgId !== ALL_ORG_VALUE ? preserveApiIdForRequest(orgId) : undefined;
-  await runInit({
-    encounterScope: queryParams.encounterScope,
-    organizationId: resolvedOrgId,
-  });
+  await runInit(buildInitOrganizationPayload());
 }
 
-/** 工作科室变更：clearable 清空时回落「全部」，并刷新该科人员下拉后再查询。 */
-async function handleOrganizationChange(value?: string) {
-  if (!value) {
-    queryParams.organizationId = ALL_ORG_VALUE;
+/**
+ * 工作科室多选变更：清空=总览，并刷新人员下拉后再查询。
+ *
+ * @param value 多选值
+ */
+async function handleOrganizationChange(value?: string | string[]) {
+  if (suppressOrgChange.value) {
+    return;
   }
+  queryParams.organizationIds = Array.isArray(value) ? value : value ? [value] : [];
+  syncDrilledStationName();
   await reloadInitOptions(false);
   await handleQuery();
 }
 
-/** 判断全院合计是否存在有效数据。 */
-function hasOverallWorkloadData(executionTotal: number, consumableTotal: number | string) {
-  return executionTotal !== 0 || Number(consumableTotal) !== 0;
-}
-
-/** 清空页脚合计（无数据或查询前）。 */
+/** 清空页脚合计与护士站卡（无数据或查询前）。 */
 function resetOverallTotals() {
   overallExecutionTotal.value = 0;
   overallConsumableTotal.value = 0;
@@ -215,27 +319,8 @@ function resetOverallTotals() {
   overallConsumableSaleAmount.value = 0;
   overallConsumableDiscountAmount.value = 0;
   overallConsumablePurchaseAmount.value = null;
-}
-
-/** 用护士下拉生成零值行（无数据时仍展示全部护士）。 */
-function buildEmptyNurseCards() {
-  return nurseOptions.value.map((nurse) => ({
-    practitionerId: nurse.value,
-    practitionerName: nurse.label,
-    executionTotalCount: 0,
-    executionSaleAmountTotal: 0,
-    executionDiscountAmountTotal: 0,
-    executionPurchaseAmountTotal: null,
-    executionSummaryRows: [],
-    executionChips: [],
-    consumableTotalQuantity: 0,
-    consumableSaleAmountTotal: 0,
-    consumableDiscountAmountTotal: 0,
-    consumablePurchaseAmountTotal: null,
-    consumableSummaryRows: [],
-    consumableItemChips: [],
-    consumableItemCount: 0,
-  }));
+  overallMedicationSaleAmount.value = 0;
+  stationCards.value = [];
 }
 
 /** 将后端卡片 DTO 映射为面板视图（补齐姓名与 chip）。 */
@@ -269,39 +354,20 @@ function mapNurseCardView(
     consumableSummaryRows: card.consumableSummaryRows ?? [],
     consumableItemChips,
     consumableItemCount: consumableItemChips.length,
+    medicationSaleTotal: card.medicationSaleTotal ?? 0,
   };
 }
 
 /**
  * 一次拉卡片墙 + 页脚合计（同源事实，禁止再打 IF-02/04 全窗扫库）。
- * 下拉全员与零值行合并；有数据护士排前。
+ * 总览取 stationCards；钻取仅展示有处置/耗材的护士卡，禁止为无数据护士补零卡。
+ *
+ * @param filter 查询筛选
  */
 async function loadNurseCards(filter: NurseWorkloadQueryFilter) {
-  const nurses = nurseOptions.value;
-  if (nurses.length === 0) {
-    nurseCards.value = [];
-    resetOverallTotals();
-    return;
-  }
   cardsLoading.value = true;
   try {
     const data = await listNurseWorkloadNurseCardsApi(filter);
-    // 有数据的护士 id → 卡片
-    const cardByNurseId = new Map<string, NurseWorkloadCardView>();
-    for (const card of data?.cards ?? []) {
-      const nurseId = preserveApiIdForRequest(card.practitionerId);
-      if (!nurseId) {
-        continue;
-      }
-      const nurseName = nurses.find((nurse) => String(nurse.value) === nurseId)?.label ?? nurseId;
-      cardByNurseId.set(nurseId, mapNurseCardView(card, nurseName));
-    }
-    // Type B：页脚耗材进价=当次卡片行加总（与筛选同请求、与卡片进价一致）
-    const cardViews = [...cardByNurseId.values()];
-    const purchaseCorner = sumReportPurchaseCornerFromRows(
-      cardViews as unknown as Array<Record<string, unknown>>,
-      'consumablePurchaseAmountTotal',
-    );
     overallExecutionTotal.value = Number(data?.totalExecutionCount ?? 0);
     overallExecutionSaleAmount.value = data?.totalExecutionSaleAmount ?? 0;
     overallExecutionDiscountAmount.value = data?.totalExecutionDiscountAmount ?? 0;
@@ -309,43 +375,49 @@ async function loadNurseCards(filter: NurseWorkloadQueryFilter) {
     overallConsumableTotal.value = data?.totalConsumableQuantity ?? 0;
     overallConsumableSaleAmount.value = data?.totalConsumableSaleAmount ?? 0;
     overallConsumableDiscountAmount.value = data?.totalConsumableDiscountAmount ?? 0;
-    overallConsumablePurchaseAmount.value = purchaseCorner === '' ? null : purchaseCorner;
-    // 无业务数据：仍展示下拉全员零值卡
-    if (!hasOverallWorkloadData(overallExecutionTotal.value, overallConsumableTotal.value)) {
-      nurseCards.value = buildEmptyNurseCards();
+    overallMedicationSaleAmount.value = data?.totalMedicationSaleAmount ?? 0;
+    // Type B：总览进价优先站卡加总；钻取按护士卡加总
+    if (isStationOverview.value) {
+      stationCards.value = data?.stationCards ?? [];
+      nurseCards.value = [];
+      const purchaseCorner = sumReportPurchaseCornerFromRows(
+        stationCards.value as unknown as Array<Record<string, unknown>>,
+        'purchaseAmountTotal',
+      );
+      overallConsumablePurchaseAmount.value =
+        purchaseCorner === '' ? (data?.totalConsumablePurchaseAmount ?? null) : purchaseCorner;
       return;
     }
-    // 下拉全员展示：无命中补零值卡
-    const cards: NurseWorkloadCardView[] = nurses.map((nurse) => {
-      const nurseKey = String(nurse.value);
-      return (
-        cardByNurseId.get(nurseKey) ?? {
-          practitionerId: nurse.value,
-          practitionerName: nurse.label,
-          executionTotalCount: 0,
-          executionSaleAmountTotal: 0,
-          executionPurchaseAmountTotal: null,
-          executionSummaryRows: [],
-          executionChips: [],
-          consumableTotalQuantity: 0,
-          consumableSaleAmountTotal: 0,
-          consumablePurchaseAmountTotal: null,
-          consumableSummaryRows: [],
-          consumableItemChips: [],
-          consumableItemCount: 0,
-        }
-      );
-    });
-    // 有数据的护士排前，其余按姓名
-    nurseCards.value = cards.sort((left, right) => {
-      const leftHasData = left.executionTotalCount > 0 || left.consumableItemCount > 0;
-      const rightHasData = right.executionTotalCount > 0 || right.consumableItemCount > 0;
-      if (leftHasData !== rightHasData) {
-        if (leftHasData) {
-          return -1;
-        }
-        return 1;
+    stationCards.value = [];
+    const nurses = nurseOptions.value;
+    // 仅有数据护士出卡；零统计不补零值卡
+    const cardViews: NurseWorkloadCardView[] = [];
+    for (const card of data?.cards ?? []) {
+      const nurseId = preserveApiIdForRequest(card.practitionerId);
+      if (!nurseId) {
+        continue;
       }
+      const nurseName = nurses.find((nurse) => String(nurse.value) === nurseId)?.label ?? nurseId;
+      const view = mapNurseCardView(card, nurseName);
+      // 处置、耗材、药品皆零 → 不展示
+      if (
+        (view.executionTotalCount ?? 0) <= 0 &&
+        (view.consumableItemCount ?? 0) <= 0 &&
+        Number(view.consumableTotalQuantity ?? 0) <= 0 &&
+        Number(view.medicationSaleTotal ?? 0) === 0
+      ) {
+        continue;
+      }
+      cardViews.push(view);
+    }
+    const purchaseCorner = sumReportPurchaseCornerFromRows(
+      cardViews as unknown as Array<Record<string, unknown>>,
+      'consumablePurchaseAmountTotal',
+    );
+    overallConsumablePurchaseAmount.value =
+      purchaseCorner === '' ? (data?.totalConsumablePurchaseAmount ?? null) : purchaseCorner;
+    // 按处置次数降序，其次姓名
+    nurseCards.value = cardViews.sort((left, right) => {
       if (right.executionTotalCount !== left.executionTotalCount) {
         return right.executionTotalCount - left.executionTotalCount;
       }
@@ -368,6 +440,41 @@ async function handleQuery() {
   await loadNurseCards(filter);
 }
 
+/**
+ * 从护士站总览点进该站护士列表。
+ *
+ * @param row 护士站汇总卡
+ */
+async function openStationNurses(row: NurseWorkloadStationCardDto) {
+  const orgId = preserveApiIdForRequest(row.organizationId);
+  if (!orgId) {
+    ElMessage.warning('该站无工作科室，无法查看护士');
+    return;
+  }
+  drilledStationName.value = row.organizationName || orgId;
+  suppressOrgChange.value = true;
+  queryParams.organizationIds = [orgId];
+  try {
+    await reloadInitOptions(false);
+    await handleQuery();
+  } finally {
+    suppressOrgChange.value = false;
+  }
+}
+
+/** 返回各护士站总览。 */
+async function backToStationOverview() {
+  drilledStationName.value = '';
+  suppressOrgChange.value = true;
+  queryParams.organizationIds = [];
+  try {
+    await reloadInitOptions(false);
+    await handleQuery();
+  } finally {
+    suppressOrgChange.value = false;
+  }
+}
+
 /** 打开指定护士明细弹窗。 */
 function openNurseDetail(card: NurseWorkloadCardView) {
   selectedNurse.value = card;
@@ -386,7 +493,7 @@ watch(
 );
 
 onMounted(async () => {
-  queryParams.organizationId = ALL_ORG_VALUE;
+  queryParams.organizationIds = [];
   await reloadInitOptions(false);
   isInitializing.value = false;
   if (queryParams.dateFrom && queryParams.dateTo) {
@@ -422,14 +529,15 @@ onMounted(async () => {
         </ElFormItem>
         <ElFormItem label="工作科室">
           <ElSelect
-            v-model="queryParams.organizationId"
+            v-model="queryParams.organizationIds"
             clearable
             filterable
+            multiple
+            collapse-tags
             placeholder="全部"
             :class="REPORT_QUERY_CONTROL"
             @change="handleOrganizationChange"
           >
-            <ElOption label="全部" :value="ALL_ORG_VALUE" />
             <ElOption
               v-for="opt in organizationOptions"
               :key="opt.value"
@@ -442,6 +550,7 @@ onMounted(async () => {
           <ElDatePicker
             v-model="dateRange"
             type="daterange"
+            unlink-panels
             value-format="YYYY-MM-DD"
             range-separator="至"
             start-placeholder="开始日期"
@@ -457,9 +566,7 @@ onMounted(async () => {
         <ElButton
           type="primary"
           :icon="Search"
-          :loading="
-            initLoading || overallExecutionLoading || overallConsumableLoading || cardsLoading
-          "
+          :loading="initLoading || cardsLoading"
           @click="handleQuery"
         >
           查询
@@ -476,17 +583,56 @@ onMounted(async () => {
       :consumable-total-sale-amount="overallConsumableSaleAmount"
       :consumable-total-discount-amount="overallConsumableDiscountAmount"
       :consumable-total-purchase-amount="overallConsumablePurchaseAmount"
-      :discount-feature-enabled="discountFeatureEnabled"
+      :medication-sale-total="overallMedicationSaleAmount"
+      :discount-feature-enabled="showOutpatientDiscount"
       :nurse-count="nurseCountLabel"
+      :hide-nurse-count="isStationOverview"
     />
 
-    <div class="nurse-workload-panel__list-wrap">
+    <!-- 总览：各护士站卡片 -->
+    <div v-if="isStationOverview" class="nurse-workload-panel__list-wrap">
       <div class="nurse-workload-panel__list-head">
-        <span class="workload-panel__heading">护士工作量明细</span>
+        <span class="workload-panel__heading">各护士站工作量</span>
+        <span class="nurse-workload-panel__hint">点击护士站查看该站护士</span>
+      </div>
+      <div v-loading="isListLoading" class="nurse-workload-panel__station-cards">
+        <ElEmpty
+          v-if="!isListLoading && stationCards.length === 0"
+          description="当前条件暂无护士站工作量数据"
+        />
+        <NurseWorkloadStationCard
+          v-for="row in stationCards"
+          :key="String(row.organizationId ?? row.organizationName ?? '')"
+          :row="row"
+          @click="openStationNurses(row)"
+        />
+      </div>
+    </div>
+
+    <!-- 钻取：该站护士 -->
+    <div v-else class="nurse-workload-panel__list-wrap">
+      <div class="nurse-workload-panel__list-head">
+        <div class="nurse-workload-panel__drill-title">
+          <ElButton
+            text
+            type="primary"
+            :icon="ArrowLeft"
+            class="nurse-workload-panel__back"
+            @click="backToStationOverview"
+          >
+            返回各护士站
+          </ElButton>
+          <span class="workload-panel__heading">
+            {{ drilledStationName || '护士站' }} · 护士工作量
+          </span>
+        </div>
       </div>
 
       <div v-loading="isListLoading" class="nurse-workload-panel__list-body">
-        <ElEmpty v-if="!isListLoading && nurseCards.length === 0" description="当前暂无护士人员" />
+        <ElEmpty
+          v-if="!isListLoading && nurseCards.length === 0"
+          description="当前条件暂无护士工作量数据"
+        />
         <NurseWorkloadNurseCard
           v-for="card in nurseCards"
           :key="card.practitionerId"
@@ -498,7 +644,7 @@ onMounted(async () => {
           :consumable-item-count="card.consumableItemCount"
           :consumable-sale-amount-total="card.consumableSaleAmountTotal"
           :consumable-discount-amount-total="card.consumableDiscountAmountTotal"
-          :discount-feature-enabled="discountFeatureEnabled"
+          :discount-feature-enabled="showOutpatientDiscount"
           :consumable-item-chips="card.consumableItemChips"
           @view-detail="openNurseDetail(card)"
         />
@@ -521,7 +667,7 @@ onMounted(async () => {
       :consumable-sale-amount-total="selectedNurse.consumableSaleAmountTotal"
       :consumable-discount-amount-total="selectedNurse.consumableDiscountAmountTotal"
       :consumable-actual-received-amount-total="selectedNurse.consumableActualReceivedAmountTotal"
-      :discount-feature-enabled="discountFeatureEnabled"
+      :discount-feature-enabled="showOutpatientDiscount"
       :consumable-purchase-amount-total="selectedNurse.consumablePurchaseAmountTotal"
       :consumable-summary-rows="selectedNurse.consumableSummaryRows"
       :consumable-item-chips="selectedNurse.consumableItemChips"
@@ -575,6 +721,38 @@ onMounted(async () => {
   gap: 8px;
   flex-shrink: 0;
   padding-bottom: 8px;
+}
+
+.nurse-workload-panel__hint {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.nurse-workload-panel__drill-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nurse-workload-panel__back {
+  flex-shrink: 0;
+  padding: 0 4px;
+}
+
+.nurse-workload-panel__station-cards {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  align-content: start;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+
+.nurse-workload-panel--embedded .nurse-workload-panel__station-cards {
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
 }
 
 .nurse-workload-panel__list-body {

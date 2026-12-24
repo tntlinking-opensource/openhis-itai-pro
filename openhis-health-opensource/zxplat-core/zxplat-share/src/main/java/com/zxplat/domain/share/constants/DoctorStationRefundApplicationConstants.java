@@ -35,9 +35,19 @@ public interface DoctorStationRefundApplicationConstants {
     String SERVICE_REQUEST_CANCEL_REASON_OUTPATIENT_REFUND_APP = "门诊退费申请";
 
     /**
-     * 停止诊疗服务申请时的原因文本：门诊退费申请。
+     * 停止诊疗服务申请时的原因文本：门诊退费申请（「停嘱」仅长期医嘱；此处为停止）。
      */
     String SERVICE_REQUEST_STOP_REASON_OUTPATIENT_REFUND_APP = "门诊退费申请";
+
+    /**
+     * IF-DRA-03：诊疗请求未达可停止/已完成态，拒绝申请退费（与 AS EX-DRA-305 对齐）。
+     */
+    String MESSAGE_CODE_SERVICE_REQUEST_NOT_REFUNDABLE = "EX-DRA-305";
+
+    /**
+     * IF-DRA-03 用户提示：结算后诊疗请求应为已完成；状态有误时禁止申请退费（勿用「停嘱」文案）。
+     */
+    String MSG_SERVICE_REQUEST_NOT_REFUNDABLE = "诊疗请求未完成，状态有误，不能申请退费";
 
     /**
      * IF-DRA-02 拒绝语义码：耗材已执行（与 AS EX-DRA-201 对齐，供前端稳定分支）。
@@ -48,6 +58,13 @@ public interface DoctorStationRefundApplicationConstants {
      * IF-DRA-03 拒绝语义码：同一原支付禁止分次退费（与 AS EX-DRA-304 对齐）。
      */
     String MESSAGE_CODE_HALF_REFUND_NOT_SUPPORTED = "EX-DRA-304";
+
+    /**
+     * IF-DRA-03：同支付已有未完成退费申请（仍有 REFUNDING）时禁止再次申请（与 AS EX-DRA-306 对齐）。
+     *
+     * <p>半退后保留行仍为 SETTLED，不得据此再开第二笔申请；须先 IF-DRA-04 整单撤销。</p>
+     */
+    String MESSAGE_CODE_ACTIVE_REFUND_MUST_CANCEL_FIRST = "EX-DRA-306";
 
     /**
      * IF-DRA-04：已退款或已退药不可撤销（与 AS EX-DRA-501 对齐）。

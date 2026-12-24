@@ -83,8 +83,8 @@ public class SettleListProcedurePreviewDto {
     @Schema(description = "二助姓名")
     private String asit2Name;
 
-    /** 配合护士姓名。 */
-    @Schema(description = "配合护士姓名")
+    /** 巡回护士姓名（与病案首页手术行同字段口径）。 */
+    @Schema(description = "巡回护士姓名")
     private String nurseName;
 
     /** 麻醉医师姓名。 */

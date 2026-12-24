@@ -11,6 +11,7 @@ import {
   INV_ALL_DEPT_PHARMACIES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryDepartmentTransferIn';
@@ -53,6 +54,9 @@ export interface TransferInListRowDto {
 
 export interface PageTransferInsRequest {
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   sourceLocationId?: number | string;
   statusEnum?: string;
   keyword?: string;
@@ -105,6 +109,10 @@ export interface GetTransferInDetailResponse {
   statusEnum?: string | number;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  /** 源货位；库房未启用货位时为空 */
+  sourceLocationStoreId?: number | string;
+  /** 目的货位；库房未启用货位时为空 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum?: string;
@@ -154,6 +162,9 @@ function mapTransferInListRowToQueueCard(r: TransferInListRowDto): Record<string
 /** 工作站左侧列表（只读）：purposeLocationId=0 表示全部；日期/关键字在前端筛。 */
 export async function pageDepartmentTransferInWorkbenchListApi(params: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   typeEnum?: string;
   keyword?: string;
   applyTimeBegin?: string;
@@ -162,7 +173,12 @@ export async function pageDepartmentTransferInWorkbenchListApi(params: {
   pageSize?: number;
 }): Promise<{ records: Record<string, unknown>[]; total: number }> {
   const pid = resolveWorkbenchListPurposeLocationId(params.purposeLocationId);
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageTransferInsApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: pid,
     typeEnum: params.typeEnum ?? DEPT_TRANSFER_IN_TYPE_ENUM,
     keyword: params.keyword?.trim() || undefined,

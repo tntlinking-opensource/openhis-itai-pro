@@ -1,7 +1,7 @@
 # 住院护士站 · 护理记录 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-014-SDD  
-> 版本：v1.1.2 | 日期：2026-06-20
+> 版本：v1.1.5 | 日期：2026-11-28
 
 ## 1. 实现边界
 
@@ -11,8 +11,8 @@
 | --- | --- |
 | 模块 | 住院护士站 · **护理记录** Tab |
 | 实现阶段口径 | **目标态全量契约**（IF-IP-NRC-01～06）；包 `inpatient/nursestation/nursingrecord`；AppService **`NurseStationNursingRecordAppService`**；HTTP 前缀 **`nurseStationNursingRecord`** |
-| 编排权威 | `AS-IP-NUR-014-住院护士站护理记录.md` **v1.1.0** |
-| 方法权威 | `DM-DIA-002` v2.1.0 §6.1、§6.2、§9.1.3 |
+| 编排权威 | `AS-IP-NUR-014-住院护士站护理记录.md` **v1.1.5** |
+| 方法权威 | `DM-DIA-002` v2.2.2 §6.1、§6.2、§4.6、§9.1.3；单据种类 **`DM-DOC-002` / `DM-DOC-002-SDD`**（init） |
 | 严格对齐 | IF **IF-IP-NRC-01～06** |
 
 **Out of scope（AS §1.4）**：同步体温单；模板 CRUD；`reservedCol1/2`；Tab 内患者分页。
@@ -26,6 +26,9 @@
 | HTTP | 一律 **POST** |
 | 事务 | App **禁止** `@Transactional`；IF-IP-NRC-04 由领域层多次写或 App 编排单领域写事务（SDD 采用 **App 循环调用领域写，外层 `@AppService` 事务由框架统一**——与 **011** 一致，禁止 App 显式 `@Transactional`） |
 | `type_enum` | `NURSING_RECORD` |
+| `doc_kind` | `RECORD` / `ASSESSMENT` / `GLUCOSE` / `DRAINAGE`；写侧空→RECORD；列表空→按 RECORD 过滤 |
+| `DRAINAGE` 落库 | 主表日锚 `recorded_at`（时间 `00:00`）+ 明细 `item_json`←`drainagePayload`；读侧反序列化结构化出参，**禁 `*Json`** |
+| `DRAINAGE` 校验 | 引流量/颜色/性状/通畅/固定/敷料至少一项非空；闭式引流加收仅勾选落库；批量空行过滤须识别 `drainagePayload` |
 | skeleton | Request 带 `rowType=skeleton` 时 IF-04 **过滤** |
 
 ## 2. 代码结构
@@ -113,7 +116,25 @@ zxplat/health-application/.../application/inpatient/nursestation/{feature}/suppo
 
 ### 3.1.1 IF-IP-NRC-01 `loadNurseStationNursingRecordInit`
 
-**Response**：`viewModeOptions`、`vitalSignItemOptions`（`vital_signs_code` 护理子集）、`defaultWeekRangeDescription`
+**Response**：
+
+| 字段 | 说明 |
+| --- | --- |
+| `viewModeOptions` | 既有 |
+| `vitalSignItemOptions` | `vital_signs_code` 护理子集 |
+| `consciousnessOptions` | 既有（若已实现） |
+| `defaultWeekRangeDescription` | 既有 |
+| `docKindSwitchEnabled` | Boolean；有效 options > 1 时为 true |
+| `defaultDocKind` | String；默认子单据 code；域侧空则 RECORD |
+| `docKindOptions` | `{ code, label, uiKey }[]`；按组织启用，语义同 **AS-DOC-002** IF-DOC-KIND-01 |
+
+**编排序列（DocKind 段）**
+
+| 序号 | 阶段 | 调用 |
+| --- | --- | --- |
+| A | Pre | 解析护士站当前 `orgId`；可空则跳过 DocKind |
+| B | Qry | `listEnabledOptionsByOrgId`；空则 `OrganizationQueryService#resolveHospitalRootOrgId` 再查 |
+| C | Asm | 写入 Response 三字段；仍空则 `switch=false`、`defaultDocKind=RECORD`、`options=[]` |
 
 ### 3.2 IF-IP-NRC-02 `listNurseStationNursingRecords`
 
@@ -148,10 +169,11 @@ zxplat/health-application/.../application/inpatient/nursestation/{feature}/suppo
 | --- | --- | --- |
 | 1 | Gate | 可见性 |
 | 2 | Pre | `BloodPressureParser#parse` |
-| 3 | Pre | `NursingRecordMapper#toSaveCommand` |
-| 4 | Pre | 内容校验 **BR-IP-NRC-003** |
-| 5 | Cmd | `VitalSignDomainService#saveVitalSign` |
-| 6 | Asm | `NursingRecordRowDto` |
+| 3 | Pre | 内容校验 **BR-IP-NRC-003** |
+| 4 | Gate | `docKind` ∈ 当前组织启用集合（**BR-IP-NRC-013** / **BR-DOC-KIND-009**）；失败 → **EX-IP-NRC-206**；启用清单空则仅枚举 |
+| 5 | Pre | `NursingRecordMapper#toSaveCommand` |
+| 6 | Cmd | `VitalSignDomainService#saveVitalSign` |
+| 7 | Asm | `NursingRecordRowDto` |
 
 ### 3.4 IF-IP-NRC-04 `saveNurseStationNursingRecordsBatch`
 
@@ -228,6 +250,8 @@ zxplat/health-application/.../application/inpatient/nursestation/{feature}/suppo
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.1.5 | 2026-11-28 | IF-IP-NRC-01 扩展 DocKind options；引用 **DM-DOC-002** / **AS-DOC-002**；写侧落地 BR-IP-NRC-013 → EX-IP-NRC-206 |
+| v1.1.4 | 2026-11-28 | `DRAINAGE`：Mapper/Assembler 序列化分支；AppService payload 非空校验；IF `drainagePayload` |
 | v1.1.3 | 2026-06-20 | **落点对齐**：`BloodPressureParser` → `domain.share.utils`；`NursingRecordSaveFilter` 内联 `NurseStationNursingRecordAppService` |
 | v1.1.2 | 2026-06-20 | **support 落点对齐**：`NurseStationEncounterVisibilitysupport → `module.querysupport.nursestation`；对齐 **AS v1.1.2** |（已迁至 application.inpatient.nursestation.{feature}.support）（已迁至 application.shared / feature support（见 DISSOLUTION.md））
 | v1.1.1 | 2026-06-19 | 对齐成码：§2.1 依赖、§3 契约补全（patientId、IF-01/04/06、MapperImpl、领域常量） |

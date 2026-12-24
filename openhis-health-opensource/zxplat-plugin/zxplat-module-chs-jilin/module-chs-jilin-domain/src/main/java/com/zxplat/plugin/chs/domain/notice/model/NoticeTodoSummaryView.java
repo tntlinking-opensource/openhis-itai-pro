@@ -15,4 +15,6 @@ public class NoticeTodoSummaryView {
     private long stopOpenCount;
     /** OPEN 且类型 PAY_CLASS 的数量。 */
     private long payClassOpenCount;
+    /** 与当前筛选条件下待办匹配的院内项目数（表+主键去重）。 */
+    private long matchedHisProductCount;
 }

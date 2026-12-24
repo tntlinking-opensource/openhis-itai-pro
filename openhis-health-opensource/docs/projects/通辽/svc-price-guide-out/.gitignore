@@ -1,0 +1,3 @@
+# 大体积洗数产物本地生成，报告可提交时去掉下列忽略
+*.jsonl
+service_catalog_import_*.csv

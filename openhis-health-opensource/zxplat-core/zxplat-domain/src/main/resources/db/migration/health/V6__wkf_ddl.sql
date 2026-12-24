@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS "public"."wkf_activity_definition" (
     "def_inhospital_unit_code" varchar(255),
     "permitted_gender_enum" varchar(32) NOT NULL DEFAULT 'BOTH',
     "sort_order" int4,
+    "stopped_by" int8,
+    "stopped_at" timestamptz(6),
     CONSTRAINT "wkf_activity_definition_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE wkf_activity_definition IS '工作流 activity definition';
@@ -88,6 +90,8 @@ COMMENT ON COLUMN wkf_activity_definition.def_encounter_unit_code IS '默认门�
 COMMENT ON COLUMN wkf_activity_definition.def_inhospital_unit_code IS '默认住院单位编码';
 COMMENT ON COLUMN wkf_activity_definition.permitted_gender_enum IS '适用性别：BOTH不限 / MALE男 / FEMALE女（体检登记展开可过滤）';
 COMMENT ON COLUMN wkf_activity_definition.sort_order IS '目录展示顺序（数值越小越靠前；可空）';
+COMMENT ON COLUMN wkf_activity_definition.stopped_by IS '停用人（adm_practitioner.id）';
+COMMENT ON COLUMN wkf_activity_definition.stopped_at IS '停用时间';
 
 CREATE INDEX IF NOT EXISTS idx_wkf_act_def_tenant_cat_children_status
     ON wkf_activity_definition (tenant_id, category_code, children_flag, status_enum)
@@ -265,6 +269,7 @@ CREATE TABLE IF NOT EXISTS "public"."wkf_device_dispense" (
     "dispense_frequency_code" varchar(255),
     "trace_no" varchar(50000),
     "procedure_id" int8,
+    "location_store_id" int8,
     CONSTRAINT "wkf_device_dispense_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE wkf_device_dispense IS '工作流 device dispense';
@@ -307,6 +312,7 @@ COMMENT ON COLUMN wkf_device_dispense.usage_instruction IS '用法说明';
 COMMENT ON COLUMN wkf_device_dispense.dispense_frequency_code IS '发药频次编码';
 COMMENT ON COLUMN wkf_device_dispense.trace_no IS '追踪编号';
 COMMENT ON COLUMN wkf_device_dispense.procedure_id IS '处置标识';
+COMMENT ON COLUMN wkf_device_dispense.location_store_id IS '发放货位（adm_location.id，形态 STORE；库房未启用货位时可空）';
 
 -- from V56__wkf_device_request.sql
 -- wkf_device_request（建表）
@@ -710,6 +716,8 @@ CREATE TABLE IF NOT EXISTS "public"."wkf_service_request" (
     "anesthetist_id" int8,
     "nested_anesthesia_prescription_no" varchar(64),
     "procedure_definition_id" int8,
+    "entrust_type_enum" varchar(64),
+    "correction_of_id" int8,
     CONSTRAINT "wkf_service_request_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE wkf_service_request IS '工作流 service request';
@@ -794,10 +802,24 @@ COMMENT ON COLUMN wkf_service_request.nested_anesthesia_prescription_no IS
     '嵌套麻醉申请单号（手术 AR 关联麻醉 AR；可空）';
 COMMENT ON COLUMN wkf_service_request.procedure_definition_id IS
     '国临手术定义主键（cln_procedure_definition.id）；术式行必填，加收/麻醉行为空；临床真源，非计费锚';
+COMMENT ON COLUMN wkf_service_request.entrust_type_enum IS
+    '嘱托细分类型：SURGERY=手术嘱托；SELF_BROUGHT_MED=自带药；空=普通嘱托；仅 category=52 有意义';
+COMMENT ON COLUMN wkf_service_request.correction_of_id IS
+    '改错后新嘱主键；有值表示本条已被改错替换，默认读侧过滤';
 
 CREATE INDEX IF NOT EXISTS idx_wkf_sr_procedure_definition_id
     ON wkf_service_request (procedure_definition_id)
     WHERE is_deleted = FALSE AND procedure_definition_id IS NOT NULL;
+
+-- 结算后嘱托改错：默认列表 correction_of_id IS NULL；局部索引仅覆盖已改错旧嘱
+CREATE INDEX IF NOT EXISTS idx_wkf_sr_correction_of_id
+    ON wkf_service_request (correction_of_id)
+    WHERE correction_of_id IS NOT NULL;
+
+-- 医技队列：按 org + encounter + status 收窄
+CREATE INDEX IF NOT EXISTS idx_wkf_sr_org_enc_status
+    ON wkf_service_request (org_id, encounter_id, status_enum)
+    WHERE (is_deleted = false AND refund_service_id IS NULL);
 
 -- from V62__wkf_service_request_detail.sql
 -- wkf_service_request_detail（建表）
@@ -1047,6 +1069,8 @@ CREATE TABLE IF NOT EXISTS "public"."wkf_supply_request" (
     "profit_loss_price" numeric(19, 6),
     "invoice_no" varchar(255) DEFAULT '0',
     "consuming_organization_id" int8,
+    "source_location_store_id" int8,
+    "purpose_location_store_id" int8,
     CONSTRAINT "wkf_supply_request_pkey" PRIMARY KEY ("id")
 );
 COMMENT ON TABLE wkf_supply_request IS '工作流 supply request';
@@ -1097,6 +1121,8 @@ COMMENT ON COLUMN wkf_supply_request.remake IS '备注';
 COMMENT ON COLUMN wkf_supply_request.profit_loss_price IS '盘点盈亏金额；盘盈为正、盘亏为负；非盘点类型可空';
 COMMENT ON COLUMN wkf_supply_request.invoice_no IS '采购发票号（进销存 3503/3504 purc_invo_no；未填默认 0；同号多行共享）';
 COMMENT ON COLUMN wkf_supply_request.consuming_organization_id IS '领用科室（行政 Organization.id）；DEPT_ISSUE 客户端选择落库；DEPT_ISSUE_RETURN 自源领用单带出；历史单可空';
+COMMENT ON COLUMN wkf_supply_request.source_location_store_id IS '出方货位（adm_location.id，形态 STORE；库房未启用货位时可空）';
+COMMENT ON COLUMN wkf_supply_request.purpose_location_store_id IS '进方/目的货位（adm_location.id，形态 STORE；库房未启用货位时可空）';
 -- booking V10 · 门诊同日同患者同服务防重（GAP-BKG-001）
 COMMENT ON COLUMN wkf_appointment_queue.healthcare_service_id IS '冗余：门诊防重（同 patient+service+booking_date）';
 COMMENT ON COLUMN wkf_appointment_queue.booking_date IS '冗余：预约自然日（Asia/Shanghai）';
@@ -1165,6 +1191,16 @@ CREATE INDEX IF NOT EXISTS idx_rpt_wkf_supply_apply_time
     WHERE is_deleted = FALSE AND apply_time IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_rpt_wkf_supply_bus_no
+    ON wkf_supply_request (bus_no)
+    WHERE is_deleted = FALSE;
+
+-- IF-IP-SUM-02：按时段聚合 type=药品汇总单 bus_no（listAllDistinctBusNos / 制单日窗）
+CREATE INDEX IF NOT EXISTS idx_wkf_sr_type_occurrence_bus
+    ON wkf_supply_request (type_enum, occurrence_time, bus_no)
+    WHERE is_deleted = FALSE;
+
+-- IF-IP-SUM-02：按 bus_no 拉同行明细（与 idx_rpt_wkf_supply_bus_no 同列；保留业务名）
+CREATE INDEX IF NOT EXISTS idx_wkf_sr_bus_no
     ON wkf_supply_request (bus_no)
     WHERE is_deleted = FALSE;
 

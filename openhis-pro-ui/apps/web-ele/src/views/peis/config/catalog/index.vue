@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 体检目录配置列表（L2）。 */
 import type {
   PeisActivityDto,
   PeisObservationDefDto,
@@ -10,7 +9,10 @@ import type {
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import {
   deleteObservationDefApi,
@@ -40,6 +42,8 @@ import {
   ElSelect,
   ElTabPane,
   ElTabs,
+  ElTable,
+  ElTableColumn,
 } from 'element-plus';
 
 defineOptions({ name: 'PeisCatalogConfig' });
@@ -263,53 +267,18 @@ function formatPricingFlag(flag: unknown): string {
   return '—';
 }
 
-/**
- * 按当前 Tab 生成表格列。
- *
- * @param tab 目录页签
- */
-function columnsForTab(tab: CatalogTab): TableColumn[] {
-  if (tab === 'observation') {
-    return [
-      { prop: 'display', label: '名称', minWidth: 160 },
-      { prop: 'code', label: '编码', minWidth: 110 },
-      { prop: 'unitCode', label: '单位', width: 80 },
-      { prop: 'valueTypeEnum', label: '值类型', width: 90, slot: 'valueTypeEnum' },
-      { prop: 'categoryCode', label: '分类', width: 110, slot: 'categoryCode' },
-      { prop: 'orgName', label: '执行科室', minWidth: 120 },
-      { prop: 'linkedActivityCount', label: '引用项目数', width: 100 },
-      { prop: 'statusEnum', label: '状态', width: 80, slot: 'statusEnum' },
-      { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-    ];
-  }
-  if (tab === 'activity') {
-    return [
-      { prop: 'sortOrder', label: '顺序', width: 70 },
-      { prop: 'display', label: '名称', minWidth: 150 },
-      { prop: 'code', label: '业务号', minWidth: 100 },
-      { prop: 'pyStr', label: '拼音', width: 90 },
-      { prop: 'typeEnum', label: '类型', width: 80, slot: 'typeEnum' },
-      { prop: 'permittedGenderEnum', label: '适用性别', width: 90, slot: 'permittedGenderEnum' },
-      { prop: 'orgName', label: '执行科室', minWidth: 110 },
-      { prop: 'salePrice', label: '原价', width: 90, slot: 'salePrice' },
-      { prop: 'pricingFlag', label: '收费', width: 70, slot: 'pricingFlag' },
-      { prop: 'observationCount', label: '小项数', width: 80 },
-      { prop: 'statusEnum', label: '状态', width: 80, slot: 'statusEnum' },
-      { prop: 'actions', label: '操作', width: 90, slot: 'actions' },
-    ];
-  }
-  return [
-    { prop: 'display', label: '套餐名称', minWidth: 160 },
-    { prop: 'code', label: '业务号', minWidth: 120 },
-    { prop: 'typeEnum', label: '业务类型', width: 90, slot: 'typeEnum' },
-    { prop: 'salePrice', label: '套餐价', width: 90, slot: 'salePrice' },
-    { prop: 'childCount', label: '项目数', width: 90, slot: 'childCount' },
-    { prop: 'statusEnum', label: '状态', width: 90, slot: 'statusEnum' },
-    { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-  ];
+/** 序号列（随分页偏移） */
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
 }
 
-const columns = ref<TableColumn[]>(columnsForTab('observation'));
+/** 空单元格占位 */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
 async function loadByTab() {
   const params = {
@@ -344,6 +313,7 @@ function handleSearch() {
 function handleReset() {
   query.keyword = '';
   query.pageNo = 1;
+  query.pageSize = 20;
   void runLoad();
 }
 
@@ -353,8 +323,7 @@ function handlePagination(pagination: { limit: number; page: number }) {
   void runLoad();
 }
 
-watch(activeTab, (tab) => {
-  columns.value = columnsForTab(tab);
+watch(activeTab, () => {
   query.pageNo = 1;
   void runLoad();
 });
@@ -723,7 +692,7 @@ onMounted(() => {
   <Page
     title="体检目录"
     auto-content-height
-    content-class="!overflow-hidden flex h-full min-h-0 flex-col"
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
   >
     <ElTabs v-model="activeTab" class="mb-2 shrink-0">
       <ElTabPane label="体检小项" name="observation" />
@@ -731,70 +700,142 @@ onMounted(() => {
       <ElTabPane label="体检套餐" name="package" />
     </ElTabs>
 
-    <div class="catalog-query shrink-0">
-      <span class="catalog-query__label">关键词：</span>
-      <ElInput
-        v-model="query.keyword"
-        clearable
-        class="catalog-query__input"
-        placeholder="编码/名称"
-        @keyup.enter="handleSearch"
-      />
-      <ElButton type="primary" @click="handleSearch">搜索</ElButton>
-      <ElButton @click="handleReset">重置</ElButton>
-      <ElButton type="primary" @click="openCreate">新建</ElButton>
-    </div>
-
-    <TableLayout
+    <L2ListShell
       class="h-full min-h-0 flex-1"
-      v-model:query-params="query"
-      :table-columns="columns"
-      :table-data="list"
-      :show-top-query="false"
-      :loading="loading"
       :total="total"
-      :toolbar-config="{ enabled: false }"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #valueTypeEnum="{ row }">
-        {{ labelOf(valueTypeOptions, row.valueTypeEnum) }}
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="编码/名称"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-      <template #categoryCode="{ row }">
-        {{ labelOf(categoryLabelOptions, row.categoryCode) }}
+      <template #toolbar>
+        <ElButton type="primary" @click="openCreate">新建</ElButton>
       </template>
-      <template #typeEnum="{ row }">
-        {{ labelOf(typeOptions, row.typeEnum) }}
-      </template>
-      <template #permittedGenderEnum="{ row }">
-        {{ labelOf(genderOptions, row.permittedGenderEnum || 'BOTH') }}
-      </template>
-      <template #salePrice="{ row }">
-        {{ formatSalePrice(row.salePrice) }}
-      </template>
-      <template #pricingFlag="{ row }">
-        {{ formatPricingFlag(row.pricingFlag) }}
-      </template>
-      <template #statusEnum="{ row }">
-        {{ labelOf(statusOptions, row.statusEnum) }}
-      </template>
-      <template #childCount="{ row }">
-        {{ (row.childActivityIds ?? []).length }}
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-        <ElButton v-if="activeTab === 'package'" link type="primary" @click="openCopyPackage(row)">
-          复制
-        </ElButton>
-        <ElButton
-          v-if="activeTab === 'observation'"
-          link
-          type="danger"
-          @click="handleDeleteObservation(row)"
-        >
-          删除
-        </ElButton>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <template v-if="activeTab === 'observation'">
+          <ElTableColumn prop="display" label="名称" min-width="160" align="center">
+            <template #default="{ row }">{{ cellText(row.display) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="code" label="编码" min-width="110" align="center">
+            <template #default="{ row }">{{ cellText(row.code) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="unitCode" label="单位" width="80" align="center">
+            <template #default="{ row }">{{ cellText(row.unitCode) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="valueTypeEnum" label="值类型" width="90" align="center">
+            <template #default="{ row }">{{ labelOf(valueTypeOptions, row.valueTypeEnum) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="categoryCode" label="分类" width="110" align="center">
+            <template #default="{ row }">{{ labelOf(categoryLabelOptions, row.categoryCode) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="orgName" label="执行科室" min-width="120" align="center">
+            <template #default="{ row }">{{ cellText(row.orgName) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="linkedActivityCount" label="引用项目数" width="100" align="center">
+            <template #default="{ row }">{{ cellText(row.linkedActivityCount) }}</template>
+          </ElTableColumn>
+        </template>
+        <template v-else-if="activeTab === 'activity'">
+          <ElTableColumn prop="sortOrder" label="顺序" width="70" align="center">
+            <template #default="{ row }">{{ cellText(row.sortOrder) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="display" label="名称" min-width="150" align="center">
+            <template #default="{ row }">{{ cellText(row.display) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="code" label="业务号" min-width="100" align="center">
+            <template #default="{ row }">{{ cellText(row.code) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="pyStr" label="拼音" width="90" align="center">
+            <template #default="{ row }">{{ cellText(row.pyStr) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="typeEnum" label="类型" width="80" align="center">
+            <template #default="{ row }">{{ labelOf(typeOptions, row.typeEnum) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="permittedGenderEnum" label="适用性别" width="90" align="center">
+            <template #default="{ row }">{{
+              labelOf(genderOptions, row.permittedGenderEnum || 'BOTH')
+            }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="orgName" label="执行科室" min-width="110" align="center">
+            <template #default="{ row }">{{ cellText(row.orgName) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="salePrice" label="原价" width="90" align="center">
+            <template #default="{ row }">{{ formatSalePrice(row.salePrice) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="pricingFlag" label="收费" width="70" align="center">
+            <template #default="{ row }">{{ formatPricingFlag(row.pricingFlag) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="observationCount" label="小项数" width="80" align="center">
+            <template #default="{ row }">{{ cellText(row.observationCount) }}</template>
+          </ElTableColumn>
+        </template>
+        <template v-else>
+          <ElTableColumn prop="display" label="套餐名称" min-width="160" align="center">
+            <template #default="{ row }">{{ cellText(row.display) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="code" label="业务号" min-width="120" align="center">
+            <template #default="{ row }">{{ cellText(row.code) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="typeEnum" label="业务类型" width="90" align="center">
+            <template #default="{ row }">{{ labelOf(typeOptions, row.typeEnum) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="salePrice" label="套餐价" width="90" align="center">
+            <template #default="{ row }">{{ formatSalePrice(row.salePrice) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="childCount" label="项目数" width="90" align="center">
+            <template #default="{ row }">{{ (row.childActivityIds ?? []).length }}</template>
+          </ElTableColumn>
+        </template>
+        <ElTableColumn prop="statusEnum" label="状态" width="90" align="center">
+          <template #default="{ row }">{{ labelOf(statusOptions, row.statusEnum) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="140" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+            <ElButton v-if="activeTab === 'package'" link type="primary" @click="openCopyPackage(row)">
+              复制
+            </ElButton>
+            <ElButton
+              v-if="activeTab === 'observation'"
+              link
+              type="danger"
+              @click="handleDeleteObservation(row)"
+            >
+              删除
+            </ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog v-model="editVisible" title="编辑目录项" :width="editDialogWidth" destroy-on-close>
       <ElForm label-width="110px">
@@ -1114,25 +1155,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.catalog-query {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 0 2px;
-}
-
-.catalog-query__label {
-  color: var(--el-text-color-regular);
-  font-size: 14px;
-  white-space: nowrap;
-}
-
-.catalog-query__input {
-  width: 220px;
-}
-
 .activity-edit-grid {
   display: grid;
   grid-template-columns: 1.2fr 1fr 1fr;

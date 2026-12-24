@@ -36,10 +36,14 @@ public class PageOutpatientFeeDetailReportRequest extends AbstractHealthPageRequ
     @JsonSerialize(using = ToStringSerializer.class)
     private Long registrationDepartmentId;
 
-    /** 开立科室主键（账单 requesting_org_id）。 */
-    @Schema(description = "开立科室主键")
+    /** 开立科室主键（遗留单选；报表中心请用 {@link #requestingOrgIds}）。 */
+    @Schema(description = "开立科室主键（遗留单选）")
     @JsonSerialize(using = ToStringSerializer.class)
     private Long requestingOrgId;
+
+    /** 开立科室多选（账单 requesting_org_id）。 */
+    @Schema(description = "开立科室主键多选")
+    private List<Long> requestingOrgIds;
 
     /** 费用大类多选 code。 */
     @Schema(description = "费用大类 code 多选")

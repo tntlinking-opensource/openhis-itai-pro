@@ -31,5 +31,8 @@ public class CreateTenantRequest {
 
     private Boolean isActive;
 
+    /** 可选：创建时指定租户管理员（平台用户 id）。 */
+    private Long adminUserId;
+
     private String extraProperties;
 }

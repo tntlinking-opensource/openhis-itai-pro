@@ -28,7 +28,6 @@ const emit = defineEmits<{
     tabindex="0"
     class="workbench-shortcut-card"
     :class="{ 'workbench-shortcut-card--removable': removable }"
-    :style="{ '--card-tint': item.cardTint, '--card-accent': item.accentColor }"
     @click="emit('click', item)"
     @keydown.enter="emit('click', item)"
   >
@@ -41,13 +40,7 @@ const emit = defineEmits<{
     >
       ×
     </button>
-    <span
-      class="workbench-shortcut-card__icon"
-      :style="{
-        background: item.iconGradient,
-        color: item.iconColor,
-      }"
-    >
+    <span class="workbench-shortcut-card__icon">
       <IconifyIcon
         :icon="item.icon || 'lucide:layout-grid'"
         class="workbench-shortcut-card__icon-svg"
@@ -61,60 +54,35 @@ const emit = defineEmits<{
 .workbench-shortcut-card {
   position: relative;
   display: flex;
-  min-height: 76px;
+  width: 100%;
+  height: 56px;
+  min-width: 0;
   align-items: center;
-  gap: 14px;
-  padding: 16px 18px;
+  gap: 8px;
+  padding: 0 12px;
   overflow: hidden;
-  border: none;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #fff 0%, color-mix(in srgb, var(--card-tint) 9%, #fff) 100%);
-  box-shadow: 0 2px 10px rgb(15 23 42 / 4%);
-  cursor: pointer;
   text-align: left;
+  cursor: pointer;
+  /* 全站统一同强度主题渐变，避免各按钮深浅不一抢视线 */
+  background: linear-gradient(
+    180deg,
+    #fff 0%,
+    color-mix(in srgb, var(--el-color-primary) 10%, #fff) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 16%, var(--el-border-color-lighter));
+  border-radius: 6px;
   transition:
-    transform 0.2s ease,
-    box-shadow 0.2s ease;
-}
-
-.workbench-shortcut-card::before {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 3px;
-  height: 100%;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--card-accent) 65%, #fff) 0%,
-    color-mix(in srgb, var(--card-tint) 50%, var(--card-accent)) 100%
-  );
-  content: '';
-  pointer-events: none;
-}
-
-.workbench-shortcut-card::after {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 55%;
-  background: linear-gradient(
-    180deg,
-    transparent 0%,
-    color-mix(in srgb, var(--card-tint) 22%, transparent) 55%,
-    color-mix(in srgb, var(--card-accent) 5%, transparent) 100%
-  );
-  content: '';
-  pointer-events: none;
+    border-color 0.15s ease,
+    background 0.15s ease;
 }
 
 .workbench-shortcut-card:hover {
-  box-shadow: 0 6px 20px rgb(15 23 42 / 8%);
-  transform: translateY(-2px);
-}
-
-.workbench-shortcut-card:active {
-  transform: translateY(0);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--el-color-primary) 4%, #fff) 0%,
+    color-mix(in srgb, var(--el-color-primary) 14%, #fff) 100%
+  );
+  border-color: color-mix(in srgb, var(--el-color-primary) 32%, var(--el-border-color-lighter));
 }
 
 .workbench-shortcut-card--removable:hover .workbench-shortcut-card__remove {
@@ -123,24 +91,24 @@ const emit = defineEmits<{
 
 .workbench-shortcut-card__remove {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  top: 4px;
+  right: 4px;
   z-index: 2;
   display: flex;
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
   align-items: center;
   justify-content: center;
   padding: 0;
   border: none;
   border-radius: 999px;
   background: rgb(15 23 42 / 8%);
-  font-size: 16px;
+  font-size: 13px;
   line-height: 1;
   color: var(--el-text-color-regular);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 0.2s ease;
+  transition: opacity 0.15s ease;
 }
 
 .workbench-shortcut-card__remove:hover {
@@ -155,14 +123,17 @@ const emit = defineEmits<{
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  /* 图标底/色跟当前主题 primary，避免写死明青/拂晓蓝 */
+  background: color-mix(in srgb, var(--el-color-primary) 14%, #fff);
+  color: var(--el-color-primary);
 }
 
 .workbench-shortcut-card__icon-svg {
-  width: 22px;
-  height: 22px;
+  width: 16px;
+  height: 16px;
   color: currentColor;
 }
 
@@ -172,9 +143,9 @@ const emit = defineEmits<{
   overflow: hidden;
   min-width: 0;
   flex: 1;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1.4;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
   color: var(--el-text-color-primary);
   text-overflow: ellipsis;
   white-space: nowrap;

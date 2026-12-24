@@ -8,9 +8,9 @@
 >
 > **页面边界**：住院药房人员在**汇总发药** Tab 查询护士站已**发送**的 type **27** 汇总单 → 查看合并明细与底层发放行（含批号）→ 指定**领药人**、（可选）采集追溯码、选择**调配药师** → **核发**；或对待发单 **驳回**；支持打印。
 >
-> **覆盖声明**：契约以 **§2 IF-IPS-01～06** 为准；处理 **MedicationDispense** 汇总批次（`SUMMARIZED`）与 **SupplyRequest** type **27** 审批链；**不包含**逐行住院发药（**AS-IP-PHA-001**）、护士站汇总保存/发送（**AS-IP-NUR-010**）、退药、医保上传、ChargeItem 写操作。库存扣减**仅**按 **MedicationDispense** 发放行（执行时 FIFO 已写 lot/location），**禁止** SupplyDelivery COMPLETED 触发 `allocateAndDecrease`。
+> **覆盖声明**：契约以 **§2 IF-IPS-01～06** 为准；处理 **MedicationDispense** 汇总批次（`SUMMARIZED`）与 **SupplyRequest** type **27** 审批链；**不包含**逐行住院发药（**AS-IP-PHA-001**）、护士站汇总领药/撤回（**AS-IP-NUR-010**）、退药、医保上传、ChargeItem 写操作。库存扣减**仅**按 **MedicationDispense** 发放行（执行时 FIFO 已写 lot/location），**禁止** SupplyDelivery COMPLETED 触发 `allocateAndDecrease`。
 >
-> **编码**：AS-IP-PHA-002 · **版本**：v1.10 · **日期**：2026-10-16
+> **编码**：AS-IP-PHA-002 · **版本**：v1.18 · **日期**：2026-12-03
 
 ---
 
@@ -21,10 +21,10 @@
 | 维度 | 说明 |
 | --- | --- |
 | **在内** | IF-IPS-01 汇总单头分页（仅 **`summaryDispenseCompletedOnly`** + 发放表门控；待发固定 Supply **APPROVAL**）；IF-IPS-02 汇总单详情（合并 Supply 行 + 底层 **MedicationDispense** 发放行含批号/数量，供核对扣库；**已发药只读**）；IF-IPS-03 **核发**（批量 `summaryNo`：库存校验与扣减 → 发放行 **COMPLETED** → **创建并完成** SupplyDelivery（写 **receiverId**）→ Supply **AGREE**）；IF-IPS-04 **驳回**（`rejectRequest` + 释放发放行）；IF-IPS-05/06 打印（读侧/客户端） |
-| **在外** | 护士站汇总保存/发送（**AS-IP-NUR-010**）；逐行住院发药（**AS-IP-PHA-001**）；汇总单撤回（`withdrawApproval`，本期无 UI）；取消汇总 UI；住院退药；医保进销存/商品销售上传；ChargeItem 任何写操作；用户改批号/改数量/改库房 |
+| **在外** | 护士站汇总领药/自动发送/护士撤回（**AS-IP-NUR-010** IF-04/08）；逐行住院发药（**AS-IP-PHA-001**）；住院退药；医保进销存/商品销售上传；ChargeItem 任何写操作；用户改批号/改数量/改库房 |
 | **跨域** | **SupplyRequest**（type 27）；**SupplyDelivery**；**MedicationDispense**；**InventoryItem**；**TraceNoManage**；**MedicationDefinition** |
 | **编排权威** | 以本文 **§2、§4** 为准；**无** `PREPARATION→IN_PROGRESS` 保存配药步骤；追溯码/调配药师规则与 **AS-IP-PHA-001** 同族，在 **IF-IPS-03 核发**一并校验 |
-| **前置（摘要）** | **AS-IP-NUR-010** 已保存（发放行 **SUMMARIZED** + Supply **PENDING_APPROVAL**）并**发送**（Supply **APPROVAL**）；发放行上库房/批号/数量由护士执行侧写入，本场景**不修改** |
+| **前置（摘要）** | **AS-IP-NUR-010** 汇总领药后 Supply 已为 **APPROVAL**（发放行 **SUMMARIZED**；新品 IF-04 同事务自动发送）；护士亦可撤回待核发单（路径同本 AS **IF-IPS-04**）；发放行库房/批号/数量由执行侧写入，本场景**不修改** |
 | **后置（摘要）** | 核发成功 → 发放行 **COMPLETED**（写配药/发药人与时刻，**终态真源**）、Supply **AGREE**（审批链中转）、SupplyDelivery **COMPLETED**、库存扣减、追溯出库；驳回 → Supply **REJECT**、发放行回 **PREPARATION** 并清 `summary_no` |
 
 ### 1.2 角色与关键动作
@@ -43,7 +43,7 @@
 | **发放行明细（扣库真相源）** | 同一 `summaryNo` 下全部 **MedicationDispense**；核发前须 **SUMMARIZED**（**中间态**，以 `summary_no` 标识汇总路径）；核发后须 **COMPLETED**（**终态**）；各行保留 **location_id / lot_number / quantity / unit_code**（执行 FIFO 写入） |
 | **领药人（receiverId）** | **IF-IPS-03 核发时必填**；写入 **SupplyDelivery.receiver_id**（护士站不再采集） |
 | **调配药师** | 核发时指定，规则对齐 **BR-IPP-004**（不得与当前登录发药药师同人）；**无**独立「保存配药」接口 |
-| **追溯码** | **汇总路径**：核发前校验（对齐 **BR-IPP-003**）；**仅**写入 **`SupplyDelivery.trace_no`**（按供应行）；**不**写 **`MedicationDispense.trace_no`**；核发成功后 **`cus_trace_number` + `cus_trace_number_flow` OUT**（汇总单号 + 药房，不关联患者） |
+| **追溯码** | 摆药按患者扫，写入发放行并按行 OUT，不再分配。扫汇总追溯码时写供应行并按汇总单号 OUT，核发或补扫当时把码写到还没有码的患者发放行。同一药品两条路不能混用（**BR-IPS-004**）。写侧按码分叉（**BR-TRC-020**）：未建档码等同未扫，不参与覆盖、不写流水、不挡核发；已建档码剩余盖不住则硬拦 |
 | **库存扣减** | **仅**按 **MedicationDispense** 行：有 `lot_number` 则按批号扣减；无批号则 `allocateAndDecrease`（与 **AS-IP-PHA-001** 发药同族）；**禁止**对 SupplyDelivery 行扣库 |
 | **SupplyDelivery 创建时机** | **仅 IF-IPS-03 核发时**调用 `createSummarySupplyDelivery`，随后同事务推进 **COMPLETED**；护士站**不**预创建 |
 | **QueryService 能力** | 单头 **pageMedicationSummarySlips**（加 `statusEnum=APPROVAL`）；合并行 **listMedicationSummarySlipLinesByBusNo**；发放行 **listMedicationDispensesBySummaryNo** |
@@ -52,7 +52,7 @@
 
 | 类别 | 内容 |
 | --- | --- |
-| **本期** | IF-IPS-01～06：待核发列表、详情、核发、驳回、打印（汇总工作台工具栏 **「打印汇总单」**，待核发/已发药均可；客户端复用汇总领药单模板） |
+| **本期** | IF-IPS-01～07：待核发列表、详情、核发、驳回、打印、**已发药补扫追溯码**（汇总工作台工具栏 **「打印汇总单」**，待核发/已发药均可；客户端复用汇总领药单模板） |
 | **待接通** | —（前端汇总发药 Tab 与 IF-IPS-01～04/06 已接线） |
 | **非目标** | 逐行住院发药（**AS-IP-PHA-001**）；护士站汇总领药写路径（**AS-IP-NUR-010**）；汇总单撤回/取消汇总 UI；改批号/改数量；医保上传；ChargeItem 写；耗材 |
 
@@ -72,10 +72,10 @@
 
 | 规则 ID | 描述 | 绑定 IF |
 | --- | --- | --- |
-| **BR-IPS-001** | 列表仅 **type 27**；Tab 切换仅传 **`summaryDispenseCompletedOnly`**，由发放表收窄 `summary_no`（待发 **SUMMARIZED** / 已发药 **COMPLETED**）；待发另固定 Supply **APPROVAL**（服务端写死，不接受客户端审批态入参）；**管辖药房 id 集合非空**时 `purpose_location_id IN` 可操作药房；**集合为空且非 strict** 时不拼位置谓词（与 **IF-IP-SUM-02** 同族）；关键字/时段同族 | 01 |
-| **BR-IPS-002** | **写路径**（核发/驳回）：同 `summaryNo` 下全部发放行须 **SUMMARIZED** 且 `summary_no` 一致；Supply 同号行须 **APPROVAL**。**读路径**：仅以发放表门控——同号发放行全部 **SUMMARIZED** 为待核对、全部 **COMPLETED** 为已发药；待发详情另断言 Supply **APPROVAL**（拒绝脏数据可读） | 02、03、04 |
+| **BR-IPS-001** | 列表仅 **type 27**；Tab 切换仅传 **`summaryDispenseCompletedOnly`**，由发放表收窄 `summary_no`（待发 **SUMMARIZED** / 已发药 **COMPLETED**）；门控仅看**正向**发放行，**忽略** `dispense_enum=REFUND`（退药可挂同 `summary_no` 表示来源，不得使原单从列表消失）；待发另固定 Supply **APPROVAL**（服务端写死，不接受客户端审批态入参）；**管辖药房 id 集合非空**时 `purpose_location_id IN` 可操作药房；**集合为空且非 strict** 时不拼位置谓词（与 **IF-IP-SUM-02** 同族）；关键字/时段同族 | 01 |
+| **BR-IPS-002** | **写路径**（核发/驳回）：同 `summaryNo` 下全部**正向**发放行须 **SUMMARIZED** 且 `summary_no` 一致；Supply 同号行须 **APPROVAL**。**读路径**：仅以发放表门控——同号**正向**行全部 **SUMMARIZED** 为待核对、全部 **COMPLETED** 为已发药（**忽略 REFUND**）；待发详情另断言 Supply **APPROVAL**（拒绝脏数据可读） | 02、03、04 |
 | **BR-IPS-003** | **核发**须指定 **receiverId**（领药人） | 03 |
-| **BR-IPS-004** | **汇总追溯码**：核发前校验未出库冲突（对齐 **BR-IPP-003**）；**落库** **`wkf_supply_delivery.trace_no`**（按 **SupplyRequest** 行）；**禁止**写入 **`MedicationDispense.trace_no`**；**`cus_trace_number` + `cus_trace_number_flow` OUT** 以汇总单号 + 药房 **purpose_location_id** 为维度，**不**关联患者发放行 | 03 |
+| **BR-IPS-004** | **汇总追溯码**两条路，同一药品只能走一条。① **摆药按患者**：在本汇总单患者发放明细上扫码，核发写入该发放行 `trace_no`，按该行数量 OUT。同一药品须每个患者都扫上，缺一则整单失败。② **供应行**：不摆药时仍落 `wkf_supply_delivery.trace_no`，按供应行数量、汇总单号 OUT；OUT 写完后立刻把这些码按剩余先出写到还没有码的患者发放行。已按患者出库的药品不再按供应行重复 OUT。补扫供应行空码后同样当次归因。出院办理不再作为分配时点 | 03、07 |
 | **BR-IPS-005** | 调配药师：须指定且**不得**与当前登录发药药师同人（对齐 **BR-IPP-004**） | 03 |
 | **BR-IPS-006** | **库存扣减**仅按 **MedicationDispense** 持久化的 **location_id + lot_number（可空）+ quantity + unit_code**；数量先按 **BR-OPP-017** **操作单位→拆零（五类）** 再按 lot+location **合并**扣减（与 **AS-IP-PHA-001** 核发同族） | 03 |
 | **BR-IPS-007** | **禁止** `SupplyDelivery` COMPLETED 触发库存扣减；Delivery 仅承载领药人/发药时间/完成态 | 03 |
@@ -84,7 +84,9 @@
 | **BR-IPS-010** | 已 **AGREE/COMPLETED** 汇总单禁止重复核发；已非 **APPROVAL** 禁止驳回 | 03、04 |
 | **BR-IPS-011** | 本 AS **不读不写** ChargeItem 写模型；**不处理**医保、逐行发药、护士站汇总 | 01～06 |
 | **BR-IPS-012** | **合并行界面列**对齐住院「按患者发药」药品表：项目名称、数量（**`displayQuantityText`**，**BR-IP-SUM-015**）、规格、批次号（合并层 `—`）、金额、发放库房、**追溯码（合并层展示 SupplyDelivery；待发可扫）**、厂家；批号真相在 **dispenseItems**；**dispenseItems 不含追溯码**；合并行按拼音首字母序，单头回填 **申领科室**（与 **AS-IP-NUR-010 BR-IP-SUM-020** 同源） | 02、06 |
-| **BR-IPS-013** | 汇总 Tab 左侧列表与「按患者发药」同构：**待核对**（发放行 **SUMMARIZED** + Supply **APPROVAL**）/ **已发药**（发放行 **COMPLETED**，`summaryDispenseCompletedOnly=true`）；已发药详情只读（禁用核发/驳回/扫追溯码） | 01、02 |
+| **BR-IPS-013** | 汇总 Tab 左侧列表与「按患者发药」同构：**待核对**（发放行 **SUMMARIZED** + Supply **APPROVAL**）/ **已发药**（发放行 **COMPLETED**，`summaryDispenseCompletedOnly=true`）；已发药禁用核发/驳回；**允许补扫追溯码**（**IF-IPS-07**，仅空→有）；合并行展示已扫/未扫 | 01、02、07 |
+| **BR-IPS-014** | **已发药补扫**：仅更新空的 **`SupplyDelivery.trace_no`**（按供应行）；已有供应行码跳过不覆盖；写追溯 OUT（与 IF-IPS-03 同族）。OUT 写完后把这些码写到还没有码的患者发放行，已有患者行码不覆盖。发放行须全部 **COMPLETED** | 07 |
+| **BR-IPS-015** | **核发前批号同批净可用对账（GAP-EXE-011）**：IF-IPS-03 在库存 Gate/扣库前，对 `SUMMARIZED` 发放行按「同批物理 − 他单同批预占（排除本单 id）」FEFO 重绑 `lot_number`（原批仍够则保留）；再走 **BR-IPS-006** 同批断言与扣库。与护士站 **BR-IP-SUM-021** 同族安全网 | 03 |
 
 ---
 
@@ -94,10 +96,11 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-IPS-01 | 汇总 Tab：查询待核发 / 已发药 | 分页查询 type 27 汇总单头（待发 **APPROVAL**+**SUMMARIZED**；已发药 **`summaryDispenseCompletedOnly`**+**COMPLETED**） | 读 | BR-IPS-001、**013**、011 | 无 | SupplyRequest + MedDispense | **MedicationDispenseQueryService#listSummaryNosWhereAllDispenseRowsHaveStatus** + **pageMedicationSummarySlips** |
 | IF-IPS-02 | 点详情 | 汇总单**合并 Supply 行** + **发放行明细**（含批号/数量/患者锚点；合并行 **displayQuantityText**；已核发只读） | 读 | BR-IPS-002、011、**012**、**013** | 无 | SupplyRequest + MedDispense + MedDefinition | **listMedicationSummarySlipLinesByBusNo** + **listMedicationDispensesBySummaryNo** |
-| IF-IPS-03 | 勾选汇总单 → 核发 | **批量汇总核发**（扣库 + 完成发放 + 创建 Delivery + AGREE） | 写 | BR-IPS-003～008、010、011 | SUMMARIZED→COMPLETED；新建 Delivery COMPLETED；APPROVAL→AGREE | MedDispense + Supply + Delivery + Inventory | — |
+| IF-IPS-03 | 勾选汇总单 → 核发 | **批量汇总核发**（扣库 + 完成发放 + 创建 Delivery + AGREE） | 写 | BR-IPS-003～008、**015**、010、011 | SUMMARIZED→COMPLETED；新建 Delivery COMPLETED；APPROVAL→AGREE | MedDispense + Supply + Delivery + Inventory | — |
 | IF-IPS-04 | 勾选汇总单 → 驳回 | **批量驳回**（reject + 释放发放行） | 写 | BR-IPS-009、010、011 | APPROVAL→REJECT；SUMMARIZED→PREPARATION | SupplyRequest + MedDispense | — |
 | IF-IPS-05 | 打印待核发列表 | 客户端打印（复用 IF-IPS-01） | 读 | BR-IPS-011 | 无 | 同 IF-IPS-01 | 同 IF-IPS-01 |
 | IF-IPS-06 | 打印汇总单 | 客户端打印（复用 IF-IPS-02） | 读 | BR-IPS-011 | 无 | 同 IF-IPS-02 | 同 IF-IPS-02 |
+| IF-IPS-07 | 已发药 → 补扫追溯码 | **补扫**（空 `SupplyDelivery.trace_no`→有 + 追溯 OUT + 患者行空码归因） | 写 | BR-IPS-013、**014**、004、011 | Delivery.trace_no；空的患者行 trace_no | SupplyDelivery + MedDispense + Trace | — |
 
 ---
 
@@ -153,7 +156,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 已选至少一张 **APPROVAL** 汇总单；已指定 **receiverId**；可选追溯码、**调配药师** |
-| **主路径步骤** | ① 按 `summaryNo` 强加载 Supply 行，断言 **APPROVAL**（**BR-IPS-002/010**）→ ② 强加载全部 **SUMMARIZED** 发放行 → ③ 追溯码/调配药师校验（**BR-IPS-004/005**）→ ④ **合并**发放行按 lot+location 做库存充足校验 → ⑤ **统一扣库**（**BR-IPS-006**）→ ⑥ `completeSummaryDispense` → ⑦ `createSummarySupplyDelivery`（写 **receiverId**）→ ⑧ Delivery 批量 **COMPLETED** → ⑨ `agreeRequest` → ⑩ 追溯出库 → ⑪ **同一事务**提交（**BR-IPS-008**） |
+| **主路径步骤** | ① 按 `summaryNo` 强加载 Supply 行，断言 **APPROVAL**（**BR-IPS-002/010**）→ ② 强加载全部 **SUMMARIZED** 发放行 → ③ 追溯码/调配药师校验（**BR-IPS-004/005**）→ ③b **批号同批净可用对账**（**BR-IPS-015** / GAP-EXE-011）→ ④ **合并**发放行按 lot+location 做库存充足校验 → ⑤ **统一扣库**（**BR-IPS-006**）→ ⑥ `completeSummaryDispense` → ⑦ `createSummarySupplyDelivery`（写 **receiverId**）→ ⑧ Delivery 批量 **COMPLETED** → ⑨ `agreeRequest` → ⑩ 追溯出库 → ⑪ 供应行码当次写到还没有码的患者发放行（已写行先占预算，摆药已写入的行跳过）→ ⑫ **同一事务**提交（**BR-IPS-008**） |
 | **关键分支** | 支持批量多张 `summaryNo`（建议 ≤50）；**无**保存配药中间态 |
 | **失败分支** | 非 APPROVAL/已核发（EX-IPS-201）；库存不足（EX-IPS-203）；追溯/药师（EX-IPS-204）；其他域失败（EX-IPS-205） |
 | **查询侧说明** | 写前强加载发放行与 Supply |
@@ -177,6 +180,16 @@
 | **关键分支** | 无写操作 |
 | **失败分支** | — |
 | **查询侧说明** | 复用 IF-IPS-01 |
+
+### IF-IPS-07 已发药补扫追溯码
+
+| 维度 | 说明 |
+| --- | --- |
+| **触发前提** | 汇总单发放行已全部 **COMPLETED**；用户在「已发药」详情扫未扫行并保存 |
+| **主路径步骤** | ① 断言发放行全部 **COMPLETED** → ② 按供应行比对现有 `SupplyDelivery.trace_no`（已有码跳过）→ ③ 追溯门控（行内去重/主档耗尽/应扫上限，同 IF-IPS-03）→ ④ `assignTraceNoToCompletedSummaryDeliveries`（空→有）→ ⑤ 新增码行 `recordSummaryDispenseOutLine` → ⑥ 当次把新 OUT 码写到还没有码的患者发放行（已有患者行码不覆盖） |
+| **关键分支** | 提交行全为已扫或空码 → 成功提示「没有需要补扫的行」；**不**覆盖已扫码 |
+| **失败分支** | 非已发药（EX-IPS-103）；追溯冲突/超量（EX-IPS-204）；其他（EX-IPS-205） |
+| **查询侧说明** | 写前强加载 Supply 行 + Delivery 现有码 + 发放行 |
 
 ### IF-IPS-06 打印汇总单
 
@@ -262,7 +275,18 @@
 ### 9.2 变更历史
 
 | 版本 | 日期 | 摘要 |
+| v1.19 | 2026-12-06 | **BR-TRC-020 按码分叉**：汇总核发/补扫写 OUT 只对已建档码做覆盖判定与写流水；未建档码等同未扫，不写流水、不挡核发；已建档码盖不住硬拦 |
+| v1.18 | 2026-12-03 | **BR-IPS-014 / IF-IPS-07**：补扫 OUT 后写入还没有码的患者行；同单已写行先占预算。废止「补扫禁止写 MedicationDispense.trace_no」 |
+| v1.17 | 2026-12-03 | **BR-IPS-004**：供应行扫码/补扫在当次把码归因到患者发放行；出院不再作为分配时点 |
+| v1.16 | 2026-12-03 | **BR-IPS-004**：汇总单内摆药按患者扫码写入发放行并按行 OUT；同药禁止与供应行混扫 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v1.15 | 2026-11-19 | **货位（DD §6.2 v1.20）**：IF-IPS-03 扣库对齐逐行发药——传 preferredStoreId 收窄 + `applyLocationStoreIdsFromAllocation` 条件回写 |
+| v1.14 | 2026-10-30 | **BR-IPS-015 / GAP-EXE-011**：IF-IPS-03 核发前同批净可用批号对账重绑；对齐 **DM-MED-002 §6.1.21** / **BR-IP-SUM-021**；代码先行回写 |
+| v1.13 | 2026-10-22 | **IF-IPS-07 / BR-IPS-013/014**：已发药汇总允许补扫未扫追溯码（空→有 + OUT）；合并行已扫/未扫展示；禁用核发/驳回不变；代码先行回写 |
+| v1.12 | 2026-10-21 | **前置**：对齐护士站 **AS-IP-NUR-010 v1.24**——汇总后自动发送；护士可撤回待核发（同 IF-IPS-04 路径）；代码先行回写 |
+| v1.11 | 2026-10-20 | **BR-IPS-001/002**：汇总发药列表/详情同号门控**忽略 REFUND**；退药可挂 `summary_no` 作来源，原单仍按正向 COMPLETED/SUMMARIZED 可见（对齐 **DM-MED-002 v1.3.19**；代码先行回写） |
+| v1.11 | 2026-10-29 | **申领科室**对齐护士站 **BR-IP-SUM-020 v1.26**：优先 `consuming_organization_id`（申请方登录科室），历史单回落病区；代码先行回写 |
 | v1.10 | 2026-10-16 | **IF-IPS-02/06 / BR-IPS-012**：详情回填 **申领科室**、合并行拼音首字母序；打印与护士站 **BR-IP-SUM-020** 同源；代码先行回写 |
 | v1.9 | 2026-10-13 | **IF-IPS-02 / BR-IPS-012**：合并行 `displayQuantityText` 对齐 **BR-IP-SUM-015** 修订——行单位直显（禁止 `1盒5支`）；金额仍只读累加 |
 | v1.8 | 2026-10-12 | **IF-IPS-06 / UI**：药房汇总发药工作台接通「打印汇总单」（待核发/已发药均可）；关闭「待接通」过时表述 |

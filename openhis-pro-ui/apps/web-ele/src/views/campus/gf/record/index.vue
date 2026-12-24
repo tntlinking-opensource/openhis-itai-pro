@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
 
 import type { GfRatioRequestDto } from '#/api/campus/campus-gf-record';
 import type { GfChargeMode } from '#/api/campus/types';
@@ -7,7 +6,6 @@ import type { GfChargeMode } from '#/api/campus/types';
 import { onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import { createAdjustRequestApi, pageRequestsApi } from '#/api/campus/campus-gf-record';
 import { gfChargeModeLabel, gfRequestStatusLabel, unwrapCampusPage } from '#/api/campus/types';
@@ -21,8 +19,16 @@ import {
   ElInput,
   ElInputNumber,
   ElMessage,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'CampusGfRecord' });
 
@@ -39,31 +45,22 @@ const query = reactive({
   statusEnum: undefined as string | undefined,
 });
 
-const formItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '单号/项目编码' },
-  {
-    prop: 'statusEnum',
-    label: '状态',
-    type: 'select',
-    clearable: true,
-    options: [
-      { label: '待审批', value: 'PENDING' },
-      { label: '已通过', value: 'APPROVED' },
-      { label: '已驳回', value: 'REJECTED' },
-    ],
-  },
-];
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
 
-const columns: TableColumn[] = [
-  { prop: 'requestNo', label: '申请单号', minWidth: 140 },
-  { prop: 'itemCode', label: '项目编码', minWidth: 120 },
-  { prop: 'chargeModeLabel', label: '收费模式', width: 110 },
-  { prop: 'oldRatio', label: '原比例', width: 90 },
-  { prop: 'newRatio', label: '新比例', width: 90 },
-  { prop: 'statusEnum', label: '状态', width: 90, slot: 'statusEnum' },
-  { prop: 'applyTime', label: '申请时间', minWidth: 150 },
-  { prop: 'remark', label: '备注', minWidth: 120, showOverflowTooltip: true },
-];
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') return '--';
+  return String(v);
+}
+
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
+  query.statusEnum = undefined;
+  void runLoad();
+}
 
 async function loadList() {
   const res = await pageRequestsApi({
@@ -130,39 +127,106 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page title="申请记录" description="项目比例调整申请列表；可按收费模式与状态筛选。">
+  <Page
+    title="申请记录"
+    description="项目比例调整申请列表；可按收费模式与状态筛选。"
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
     <div class="mb-3">
       <ChargeModeSwitch v-model="chargeMode" />
     </div>
 
-    <TableLayout
-      v-model:query-params="query"
-      :table-columns="columns"
-      :table-data="list"
-      :form-items="formItems"
-      :loading="loading"
+    <L2ListShell
       :total="total"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @query="handleSearch"
-      @reset="handleSearch"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="单号/项目编码"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="query.statusEnum"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption label="待审批" value="PENDING" />
+              <ElOption label="已通过" value="APPROVED" />
+              <ElOption label="已驳回" value="REJECTED" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">发起申请</ElButton>
       </template>
-      <template #statusEnum="{ row }">
-        <ElTag
-          :type="
-            row.statusEnum === 'APPROVED'
-              ? 'success'
-              : row.statusEnum === 'REJECTED'
-                ? 'danger'
-                : 'warning'
-          "
-        >
-          {{ gfRequestStatusLabel(row.statusEnum) }}
-        </ElTag>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn prop="requestNo" label="申请单号" min-width="140" align="center">
+          <template #default="{ row }">{{ cellText(row.requestNo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="itemCode" label="项目编码" min-width="120" align="center">
+          <template #default="{ row }">{{ cellText(row.itemCode) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="chargeModeLabel" label="收费模式" width="110" align="center">
+          <template #default="{ row }">{{ cellText(row.chargeModeLabel) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="oldRatio" label="原比例" width="90" align="center">
+          <template #default="{ row }">{{ cellText(row.oldRatio) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="newRatio" label="新比例" width="90" align="center">
+          <template #default="{ row }">{{ cellText(row.newRatio) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag
+              :type="
+                row.statusEnum === 'APPROVED'
+                  ? 'success'
+                  : row.statusEnum === 'REJECTED'
+                    ? 'danger'
+                    : 'warning'
+              "
+            >
+              {{ gfRequestStatusLabel(row.statusEnum) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="applyTime" label="申请时间" min-width="150" align="center">
+          <template #default="{ row }">{{ cellText(row.applyTime) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="remark" label="备注" min-width="120" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.remark) }}</template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog v-model="createVisible" title="发起比例调整申请" width="480px" destroy-on-close>
       <ElForm label-width="90px">

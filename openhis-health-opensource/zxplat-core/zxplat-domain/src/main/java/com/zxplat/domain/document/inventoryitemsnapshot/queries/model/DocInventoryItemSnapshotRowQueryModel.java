@@ -43,6 +43,9 @@ public class DocInventoryItemSnapshotRowQueryModel {
     /** 库房主键。 */
     private Long warehouseId;
 
+    /** 货位主键（可空）。 */
+    private Long locationStoreId;
+
     /** 供应商标识。 */
     private Long supplierId;
 

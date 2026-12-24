@@ -23,6 +23,7 @@ import java.util.List;
  *
  * <p>图表仍按固定 6 槽 {@code 02/06/10/14/18/22} 分列；保存允许 {@code HH:mm} 或历史槽 code。
  * 体温/脉搏点与入院标记落格按 30 分界就近整点（09:40 → 10 槽）。
+ * 日界红线：当日 {@code 22:00~23:59} 落 22；次日 {@code 00:00~05:59}（含 00:34）落当日 02，不跨回前一日 22。
  */
 @Component
 public class TemperatureSheetRecordedAtResolver {
@@ -64,8 +65,9 @@ public class TemperatureSheetRecordedAtResolver {
     /**
      * 从记录时点反推图表三测槽（30 分界就近整点后再归桶）。
      *
-     * <p>会跨槽的半点仅六个：01:30、05:30、09:30、13:30、17:30、21:30。
+     * <p>会跨槽的半点：01:30、05:30、09:30、13:30、17:30、21:30。
      * 例如 09:40 落 10 槽，09:29 仍落 06 槽。
+     * {@code 23:30~23:59} 仍落当日 22；{@code 00:00~01:29}（含 00:34）落当日 02。
      *
      * @param recordedAt 记录时点
      * @return 槽 code；无法匹配时返回 {@code null}
@@ -147,6 +149,9 @@ public class TemperatureSheetRecordedAtResolver {
     /**
      * 按 30 分界就近整点后映射三测图表槽（与前端图表落格一致）。
      *
+     * <p>日界红线：当日 22:00~23:59 → 22；次日 00:00~05:59 → 当日 02。
+     * {@code 23:30~23:59} 进位后虽为 00:00，仍压回当日 22，不进 02。
+     *
      * @param clock 时分
      * @return 槽 code；clock 为空时返回 {@code null}
      */
@@ -154,9 +159,14 @@ public class TemperatureSheetRecordedAtResolver {
         if (clock == null) {
             return null;
         }
-        int hour = clock.getHour();
+        int originalHour = clock.getHour();
         int minute = clock.getMinute();
-        // 半点起进位；23:30 进到 00:00 仍落当日 22 槽
+        // 23:30~23:59：红线左侧仍落当日 22，不因进位到 00:00 而进 02
+        if (originalHour == 23 && minute >= 30) {
+            return "22";
+        }
+        int hour = originalHour;
+        // 半点起进位
         if (minute >= 30) {
             hour = (hour + 1) % 24;
         }
@@ -166,11 +176,14 @@ public class TemperatureSheetRecordedAtResolver {
     /**
      * 小时映射到三测图表槽（整点已就近处理后的归桶）。
      *
+     * <p>00~05 → 当日 02；22~23 → 当日 22（与日界红线一致）。
+     *
      * @param hour 小时 0～23
      * @return 槽 code
      */
     public String resolveChartTimeSlotFromHour(int hour) {
-        if (hour >= 2 && hour <= 5) {
+        // 业务分支：凌晨至晨间（含 00:34 就近后）落当日 02
+        if (hour >= 0 && hour <= 5) {
             return "02";
         }
         if (hour >= 6 && hour <= 9) {

@@ -48,7 +48,7 @@ const listKeywordModel = computed({
   },
 });
 
-const tableForm = ref<{ locationId?: number | string }>({
+const tableForm = ref<{ locationId?: number | string; purposeLocationStoreId?: number | string }>({
   locationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
 const cabinetListOptions = ref<Record<string, unknown>[]>([]);
@@ -144,6 +144,7 @@ async function getList() {
   try {
     const { records } = await pageInventoryOpeningWorkbenchListApi({
       locationId: normalizeSidebarLocationFilterValue(tableForm.value.locationId),
+      purposeLocationStoreId: tableForm.value.purposeLocationStoreId,
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
       applyTimeEnd: dr?.[1],
@@ -253,6 +254,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:location-id="tableForm.locationId"
+        v-model:purpose-location-store-id="tableForm.purposeLocationStoreId"
         :add-disabled="isAddDisabled || filterLocationClosed"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"

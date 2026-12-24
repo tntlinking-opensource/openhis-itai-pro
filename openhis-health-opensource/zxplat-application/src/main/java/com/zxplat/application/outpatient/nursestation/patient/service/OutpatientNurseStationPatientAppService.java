@@ -12,6 +12,7 @@ import com.zxplat.application.outpatient.nursestation.treatment.support.AdviceCh
 import com.zxplat.application.shared.advice.AdviceChargeDisplayStatusAssembler;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.shared.financial.EncounterContractDisplayAssembler;
+import com.zxplat.application.shared.financial.EncounterInsutypeDisplayAssembler;
 import com.zxplat.application.shared.medicaltech.DeviceSupplyTechVisibilitySupport;
 import com.zxplat.domain.administration.location.entity.Location;
 import com.zxplat.domain.administration.location.service.LocationQueryService;
@@ -59,6 +60,8 @@ public class OutpatientNurseStationPatientAppService {
     private final OutpatientNurseStationPatientMapper outpatientNurseStationPatientMapper;
     /** 费用性质展示：有医保账户优先合同名，供患者卡片区分医保/自费。 */
     private final EncounterContractDisplayAssembler encounterContractDisplayAssembler;
+    /** 队列险种码：账户优先，读卡缓存/预结算回落（与医生站同口径）。 */
+    private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
     /** 队列红点：本页耗材请求（已收费口径）。 */
     private final DeviceRequestQueryService deviceRequestQueryService;
     /** 队列红点：本页耗材发放态。 */
@@ -127,12 +130,22 @@ public class OutpatientNurseStationPatientAppService {
         }
         Map<Long, String> contractDisplayByEncounterId =
             encounterContractDisplayAssembler.mapContractDisplayByEncounterIds(encounterIds);
+        // Pre：险种码与费用性质同批回填，卡片在省/市医保旁展示职工医保/居民医保。
+        Map<Long, String> insutypeByEncounterId =
+            encounterInsutypeDisplayAssembler.mapInsutypeByEncounterIds(encounterIds);
         for (NurseStationPatientQueueItemDto row : resp.getContent()) {
             // 无就诊主键无法对齐合同 Map
             if (row == null || row.getEncounterId() == null) {
                 continue;
             }
             row.setContractDisplay(contractDisplayByEncounterId.get(row.getEncounterId()));
+            if (insutypeByEncounterId == null) {
+                continue;
+            }
+            String insutype = insutypeByEncounterId.get(row.getEncounterId());
+            if (StringUtils.isNotEmpty(insutype)) {
+                row.setInsutype(insutype.trim());
+            }
         }
     }
 

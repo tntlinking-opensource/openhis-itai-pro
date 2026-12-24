@@ -42,11 +42,20 @@ public class UpdatePharmacyRequisitionRequest {
     @Schema(description = "目的药房主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long purposeLocationId;
 
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     @NotNull(message = "sourceLocationId 不能为空")
     @JsonSerialize(using = ToStringSerializer.class)
     /** 来源药库主键。 */
     @Schema(description = "来源药库主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long sourceLocationId;
+
+    /** 源货位主键 sourceLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
 
     /** 源位置类型 SupplyRequestType#getCode，可空由后端按库位推导。 */
     @Schema(description = "源位置类型 SupplyRequestType#getCode，可空由后端按库位推导")

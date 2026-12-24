@@ -31,7 +31,8 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
  * <p>后四位按<strong>自然年</strong>连续递增、跨月不重置；换年只看当年 yy（如 27）的后四位最大值，
  * 与上年（如 26 已到 9999）无关，新年从 {@code 0001} 起。
  * 对齐主档：先按号中两位年过滤，再按后四位倒序 {@code LIMIT 1}；
- * 序列表按 {@code year_value=yyyy} 分行锁，跨年各算各的。</p>
+ * 序列表按 {@code year_value=yyyy} 分行锁，跨年各算各的。
+ * 取消入院时可 {@link #releaseIfTip} 仅回收流水尖端，避免空洞（与是否保存过首页无关）。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -105,6 +106,52 @@ public class MedcasnoGenerator {
         sequence.setUpdatedAt(LocalDateTime.now());
         medcasnoSequenceRepository.save(sequence);
         return this.formatMedcasno(yearTwoDigits, monthValue, nextSeq);
+    }
+
+    /**
+     * 取消入院回收：仅当 {@code medcasno} 恰为当年流水尖端时将 {@code last_seq} 回退 1。
+     *
+     * <p>中间空洞不回收（避免并发复用历史号）；号非法或非尖端则幂等跳过。</p>
+     *
+     * @param tenantId 租户主键（须非空）
+     * @param medcasno 待回收的病案号
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void releaseIfTip(Long tenantId, String medcasno) {
+        // Gate：缺租户或空号无法回收
+        if (tenantId == null) {
+            return;
+        }
+        String no = trimToNull(medcasno);
+        if (no == null) {
+            return;
+        }
+        // Pre：解析号中两位年与后四位流水；非法格式跳过
+        Integer yearTwoDigits = this.parseYearTwoDigits(no);
+        Integer seq = null;
+        if (yearTwoDigits != null) {
+            seq = this.parseYearSeq(no, yearTwoDigits);
+        }
+        if (yearTwoDigits == null || seq == null || seq <= 0) {
+            return;
+        }
+        int yearValue = this.resolveFullYearFromTwoDigits(yearTwoDigits);
+        // Pre：锁序列行；无行则无需回退
+        var existing = medcasnoSequenceRepository
+                .findByTenantIdAndYearValueAndIsDeletedFalse(tenantId, yearValue);
+        if (existing.isEmpty()) {
+            return;
+        }
+        MedcasnoSequence sequence = existing.get();
+        Integer lastSeq = sequence.getLastSeq();
+        // 仅尖端可回退：中间号留下空洞，防止把已占用号再次发出
+        if (lastSeq == null || lastSeq.intValue() != seq.intValue()) {
+            return;
+        }
+        // Cmd：尖端回退 1，下一发号可复用该序号
+        sequence.setLastSeq(seq - 1);
+        sequence.setUpdatedAt(LocalDateTime.now());
+        medcasnoSequenceRepository.save(sequence);
     }
 
     /**
@@ -185,7 +232,45 @@ public class MedcasnoGenerator {
     }
 
     /**
-     * 解析新规则病案号后四位流水；非当年或非法格式返回 null。
+     * 从新规则病案号解析两位年（yy）；非法格式返回 null。
+     *
+     * @param medcasno 病案号
+     * @return 两位年或 null
+     */
+    private Integer parseYearTwoDigits(String medcasno) {
+        String no = trimToNull(medcasno);
+        if (no == null || no.length() != MEDCASNO_LENGTH) {
+            return null;
+        }
+        if (!no.startsWith(AggregateTypeConstants.CASE_RECORD_MEDCASNO)) {
+            return null;
+        }
+        String yyPart = no.substring(2, 4);
+        if (!this.isTwoDigits(yyPart)) {
+            return null;
+        }
+        return this.digitsToInt(yyPart);
+    }
+
+    /**
+     * 两位年映射为序列表 {@code year_value}（按当前世纪推算，跨世纪回退 100 年）。
+     *
+     * @param yearTwoDigits 两位年
+     * @return 自然年 yyyy
+     */
+    private int resolveFullYearFromTwoDigits(int yearTwoDigits) {
+        int now = LocalDate.now().getYear();
+        int centuryBase = (now / 100) * 100;
+        int yearValue = centuryBase + yearTwoDigits;
+        // 例：当前 2026、yy=99 → 2099 过远，回落到 1999
+        if (yearValue > now + 1) {
+            yearValue = yearValue - 100;
+        }
+        return yearValue;
+    }
+
+    /**
+     * 解析新规则病案号后四位流水；非指定年或非法格式返回 null。
      *
      * @param medcasno       病案号
      * @param yearTwoDigits  期望两位年
@@ -258,6 +343,25 @@ public class MedcasnoGenerator {
             return "0" + value;
         }
         return String.valueOf(value);
+    }
+
+    /**
+     * 判断是否恰好两位数字字符。
+     *
+     * @param text 文本
+     * @return true 表示两位数字
+     */
+    private boolean isTwoDigits(String text) {
+        if (text == null || text.length() != 2) {
+            return false;
+        }
+        for (int i = 0; i < 2; i++) {
+            char ch = text.charAt(i);
+            if (ch < '0' || ch > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

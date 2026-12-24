@@ -79,6 +79,15 @@ public class RefundableChargeLineItemDto {
     @Schema(description = "计价数量")
     private BigDecimal quantity;
 
+    /**
+     * 申请退费拟退量（数量半退落库字段）。
+     *
+     * <p>仅 {@code REFUNDING} 行可能非空：有值且小于原量=数量半退；空=整行拟退。
+     * 供撤销态弹窗只读回显「当时退了多少」。</p>
+     */
+    @Schema(description = "申请拟退量；空=整行拟退")
+    private BigDecimal requestedRefundQuantity;
+
     /** 数量单位展示（如克/盒；由目录单位槽解析，供退费弹窗数量列拼接）。 */
     @Schema(description = "数量单位展示")
     private String quantityUnit;

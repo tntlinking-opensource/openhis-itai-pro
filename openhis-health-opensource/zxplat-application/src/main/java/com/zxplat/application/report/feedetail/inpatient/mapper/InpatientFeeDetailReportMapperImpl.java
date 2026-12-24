@@ -110,6 +110,7 @@ public class InpatientFeeDetailReportMapperImpl implements InpatientFeeDetailRep
         query.setPageSize(InpatientFeeDetailReportConstants.DEFAULT_PAGE_SIZE);
         this.applyFilterFields(query, request.getDateFrom(), request.getDateTo(),
             request.getRegistrationDepartmentId(), request.getRequestingOrgId(),
+            request.getRequestingOrgIds(),
             request.getFeeCategoryCodes(), request.getSubCategoryCodes(),
             request.getPatientKeyword(), request.getProductNameKeyword(), request.getProductCodeKeyword(),
             request.getCashierId(), OutpatientFeeDetailConstants.TRADE_DIRECTION_ALL,
@@ -132,6 +133,7 @@ public class InpatientFeeDetailReportMapperImpl implements InpatientFeeDetailRep
         PageQueryBinder.bind(request, query);
         this.applyFilterFields(query, request.getDateFrom(), request.getDateTo(),
             request.getRegistrationDepartmentId(), request.getRequestingOrgId(),
+            request.getRequestingOrgIds(),
             request.getFeeCategoryCodes(), request.getSubCategoryCodes(),
             request.getPatientKeyword(), request.getProductNameKeyword(), request.getProductCodeKeyword(),
             request.getCashierId(), request.getTradeDirection(), request.getFeeNatureContractNo(),
@@ -155,6 +157,7 @@ public class InpatientFeeDetailReportMapperImpl implements InpatientFeeDetailRep
         query.setPageSize(InpatientFeeDetailReportConstants.EXPORT_MAX_ROWS);
         this.applyFilterFields(query, request.getDateFrom(), request.getDateTo(),
             request.getRegistrationDepartmentId(), request.getRequestingOrgId(),
+            request.getRequestingOrgIds(),
             request.getFeeCategoryCodes(), request.getSubCategoryCodes(),
             request.getPatientKeyword(), request.getProductNameKeyword(), request.getProductCodeKeyword(),
             request.getCashierId(), request.getTradeDirection(), request.getFeeNatureContractNo(),
@@ -269,7 +272,8 @@ public class InpatientFeeDetailReportMapperImpl implements InpatientFeeDetailRep
      * @param dateFrom                 结算日起
      * @param dateTo                   结算日止
      * @param registrationDepartmentId 住院科室（遗留）
-     * @param requestingOrgId          开立科室（账单 requesting_org_id）
+     * @param requestingOrgId          开立科室单选（遗留）
+     * @param requestingOrgIds         开立科室多选（账单 requesting_org_id）
      * @param feeCategoryCodes         费用大类
      * @param subCategoryCodes         细分类
      * @param patientKeyword           患者关键字
@@ -286,6 +290,7 @@ public class InpatientFeeDetailReportMapperImpl implements InpatientFeeDetailRep
         String dateTo,
         Long registrationDepartmentId,
         Long requestingOrgId,
+        List<Long> requestingOrgIds,
         List<String> feeCategoryCodes,
         List<String> subCategoryCodes,
         String patientKeyword,
@@ -303,6 +308,7 @@ public class InpatientFeeDetailReportMapperImpl implements InpatientFeeDetailRep
         }
         query.setRegistrationDepartmentId(registrationDepartmentId);
         query.setRequestingOrgId(requestingOrgId);
+        query.setRequestingOrgIds(requestingOrgIds);
         query.setFeeCategoryCodes(feeCategoryCodes);
         query.setSubCategoryCodes(subCategoryCodes);
         query.setPatientKeyword(trimToNull(patientKeyword));
@@ -322,27 +328,21 @@ public class InpatientFeeDetailReportMapperImpl implements InpatientFeeDetailRep
     /**
      * 结算状态筛 → ChargeItem 状态白名单。
      *
-     * @param settlementStatus ALL / SETTLED / PENDING_SETTLEMENT；空默认 ALL
-     * @return 状态码列表
+     * @param settlementStatus {@code ALL} / {@code SETTLED} / {@code PENDING_SETTLEMENT}；空或非法码回落已结算
+     * @return 状态码列表（ALL=已结+待结；空默认仅已结）
      */
     private List<String> resolveAllowedChargeItemStatusCodes(String settlementStatus) {
         String normalized = trimToNull(settlementStatus);
-        if (normalized == null
-            || InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_ALL.equals(normalized)) {
+        if (InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_PENDING.equals(normalized)) {
+            return List.of(InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_PENDING);
+        }
+        if (InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_ALL.equals(normalized)) {
             return List.of(
                 InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_SETTLED,
                 InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_PENDING);
         }
-        if (InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_SETTLED.equals(normalized)) {
-            return List.of(InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_SETTLED);
-        }
-        if (InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_PENDING.equals(normalized)) {
-            return List.of(InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_PENDING);
-        }
-        // 非法值回落全部，避免空窗
-        return List.of(
-            InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_SETTLED,
-            InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_PENDING);
+        // 空 / 已结算 / 非法码 → 已结算（默认不扫待结）
+        return List.of(InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_SETTLED);
     }
 
     /**

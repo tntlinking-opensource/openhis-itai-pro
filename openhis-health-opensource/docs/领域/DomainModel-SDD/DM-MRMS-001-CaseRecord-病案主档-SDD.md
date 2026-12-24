@@ -97,7 +97,7 @@
 | tenantId | Long | 是 |  |
 | patientId | Long | 是 |  |
 | encounterId | Long | 是 | 唯一 |
-| medcasno | String | 否 | 发号 |
+| medcasno | String | 否 | 建档即发号；取消入院一律可清 |
 | statusEnum | CaseRecordStatus | 是 | status_code |
 | patnIptCnt | Integer | 否 |  |
 | psnName | String | 否 | 冗余 |
@@ -111,7 +111,7 @@
 | chfdrName | String | 否 |  |
 | atddrPractitionerId | Long | 否 |  |
 | atddrName | String | 否 |  |
-| mainDiagName | String | 否 |  |
+| mainDiagName | String | 否 | 出院主诊名称摘要（`discharge_main`）；列表「出院诊断」优先首页诊断子表再读本冗余 |
 | returnReason | String | 否 |  |
 | archivedAt | LocalDateTime | 否 |  |
 | archivedBy | Long | 否 |  |
@@ -135,13 +135,13 @@
 | iptMedcasHmpgSn | String | 否 | 首页流水 |
 | fieldSourcesJson | String | 否 | 来源 JSON |
 | psnName | String | 否 | 姓名 |
-| gendCode | String | 否 | 性别 |
+| gendCode | String | 否 | 性别（纸表 1男/2女） |
 | brdy | LocalDate | 否 | 出生日期 |
 | ntlyCode | String | 否 | 国籍 |
 | natyCode | String | 否 | 民族 |
 | certno | String | 否 | 证件 |
 | prfsCode | String | 否 | 职业 |
-| mrgStasCode | String | 否 | 婚姻 |
+| mrgStasCode | String | 否 | 婚姻（纸表 1未婚/2已婚/3丧偶/4离婚/9其他；4401 出站映 mrg_stas 10/20/30/40/90） |
 | currAddr | String | 否 | 现住址 |
 | psnTel | String | 否 | 电话 |
 | conerName | String | 否 | 联系人 |
@@ -159,7 +159,7 @@
 | scdNurscareDays | Integer | 否 | 二级护理 |
 | lv3NurscareDays | Integer | 否 | 三级护理 |
 | otpWmDise | String | 否 | 门急西医诊断 |
-| wmDiseCode | String | 否 | 西医码 |
+| wmDiseCode | String | 否 | 门急诊西医码（落库国临/目录码；4101A `setlinfo.wm_dise_code` 出站须对成医保 `yb_no`） |
 | otpTcmDise | String | 否 | 门急中医诊断 |
 | tcmDiseCode | String | 否 | 中医码 |
 | brnDamgBfadmComaDura | String | 否 | 入院前昏迷 |
@@ -182,7 +182,7 @@
 | atddrPractitionerId | Long | 否 | 主治 ID |
 | iptDrName | String | 否 | 住院医师 |
 | respNursName | String | 否 | 责任护士 |
-| payWayCode | String | 否 | 付费方式 |
+| payWayCode | String | 否 | 付费方式（纸表 1～9；4401 出站 8/9→medfee_paymtd 99） |
 | healthCardNo | String | 否 | 健康卡 |
 | ageYear | Integer | 否 | 年龄岁 |
 | ageMonth | Integer | 否 | 年龄月 |
@@ -203,7 +203,7 @@
 | admBed | String | 否 | 入院床 |
 | dscgWard | String | 否 | 出院病区 |
 | dscgBed | String | 否 | 出院床 |
-| drugAllergyCode | String | 否 | 过敏 |
+| drugAllergyCode | String | 否 | 过敏（纸表 1无/2有；医保 drug_dicm 0/1 仅出站） |
 | allergyDrugName | String | 否 | 过敏药 |
 | pathologyNo | String | 否 | 病理号 |
 | mainDiagCureCode | String | 否 | 主诊断治愈 |
@@ -215,8 +215,8 @@
 | diagMatchPrePost | String | 否 | 术前术后 |
 | diagMatchClinicPath | String | 否 | 临床病理 |
 | diagMatchRadioPath | String | 否 | 放射病理 |
-| autopsyCode | String | 否 | 尸检 |
-| aboCode | String | 否 | ABO |
+| autopsyCode | String | 否 | 尸检（纸表 1是/2否；医保 die_autp 0/1 仅出站） |
+| aboCode | String | 否 | ABO（纸表 1A/2B/3O/4AB/5不详/6未查；医保未查=9 出站再映） |
 | rhCode | String | 否 | Rh |
 | trainDrName | String | 否 | 进修 |
 | intnDrName | String | 否 | 实习 |
@@ -245,7 +245,7 @@
 | diagName | String | 否 |  |
 | admCondCode | String | 否 |  |
 | outIllStatusCode | String | 否 |  |
-| confirmTime | LocalDateTime | 否 |  |
+| confirmTime | LocalDateTime | 条件 | 入院/出院已填行必填（**BR-MRMS-HP-FILL-005**）；病理/损伤不校 |
 | diagRemark | String | 否 |  |
 | confirmDrId | Long | 否 |  |
 | confirmDrName | String | 否 |  |
@@ -269,13 +269,13 @@
 | oprnIncisionCode | String | 否 |  |
 | healGradeCode | String | 否 |  |
 | anstWayCode | String | 否 |  |
-| operDrName | String | 否 |  |
-| operDrCode | String | 否 |  |
+| operDrName | String | 否 | 术者姓名（首页下拉落姓名） |
+| operDrCode | String | 否 | 术者医保医师码；可空落库；4101A 出站空则按姓名回落 `Practitioner.ybNo` |
 | asit1Name | String | 否 |  |
 | asit2Name | String | 否 |  |
-| nurseName | String | 否 |  |
-| anstDrName | String | 否 |  |
-| anstDrCode | String | 否 |  |
+| nurseName | String | 否 | 巡回护士姓名；首页下拉池=激活 `ROLE_CIRCULATING_NURSE`（手麻 Init `circulatingNurseOptions`） |
+| anstDrName | String | 否 | 麻醉医师姓名 |
+| anstDrCode | String | 否 | 麻醉医师医保码；4101A 出站回落口径同 `operDrCode` |
 | anstStartTime | LocalDateTime | 否 |  |
 | anstEndTime | LocalDateTime | 否 |  |
 | specimen | String | 否 |  |
@@ -334,7 +334,7 @@
 | admCatyName | String | adm_caty_name |  |
 | dscgCatyName | String | dscg_caty_name |  |
 | chfdrName | String | chfdr_name |  |
-| mainDiagName | String | main_diag_name |  |
+| mainDiagName | String | main_diag_name | 出院主诊名称摘要（列表可优先首页 `discharge_main` 覆盖） |
 | statusCode | String | status_code |  |
 | chsUploadStatusCode | String | chs_upload_status_code |  |
 | settleUploadStatusCode | String | settle_upload_status_code |  |
@@ -366,7 +366,7 @@
 | `eventPublishAnchor` | CaseRecordCreatedEvent |
 | `unitTestCaseId` | TC-DM-MRMS-001-W-001 |
 
-**方法契约摘要**：幂等建档；uk 冲突回读。 **注释锚点**：校验 → 持久化 → 事件（若有）。
+**方法契约摘要**：幂等建档即发号；uk 冲突回读；历史缺号补发。 **注释锚点**：校验 → 持久化 → 发号 → 事件。
 
 ---
 
@@ -374,6 +374,8 @@
 #### 5.1.2 `bootstrapIfAbsent(Long tenantId, Long patientId, Long encounterId, Long operatorId) → Long`
 
 **命令文件**：无
+
+**触发（MODE-B 2026-11-28）**：住院登记提交 IF-IP-REG-03（与住院号同时机主触发）；款台 IF-IP-REG-10 补录、医生打开/保存首页、入科/离院幂等兜底。`createIfAbsent` 建档即发号。新建后 soft `mergeAutoFillFromHis(all,force=false)`；空值不挤已填（**BR-MRMS-HP-DEMO-002** 人口学软刷口径仍适用；建档时机已改入院即建）。
 
 **字段全集**：
 
@@ -392,7 +394,7 @@
 | `eventPublishAnchor` | createIfAbsent 事件 |
 | `unitTestCaseId` | TC-DM-MRMS-001-W-002 |
 
-**方法契约摘要**：建档+懒建首页+新建自动取值。 **注释锚点**：校验 → 持久化 → 事件（若有）。
+**方法契约摘要**：建档发号+懒建首页+新建自动取值。 **注释锚点**：校验 → 持久化 → 事件（若有）。
 
 ---
 
@@ -415,7 +417,26 @@
 | `eventPublishAnchor` | N/A |
 | `unitTestCaseId` | TC-DM-MRMS-001-W-003 |
 
-**方法契约摘要**：发号+save+refreshSummary。 **注释锚点**：校验 → 持久化 → 事件（若有）。
+**方法契约摘要**：缺号兜底发号 + save + refreshSummary（不打保存标；取消入院回收与是否保存无关）。 **注释锚点**：校验 → 持久化 → 事件（若有）。
+
+---
+
+
+#### 5.1.3a `releaseUnusedOnAdmissionCancelled(Long tenantId, Long encounterId, Long operatorId) → void`
+
+**命令文件**：无
+
+**触发（MODE-B 2026-11-28）**：IF-IP-REG-04 取消登记 / 医保退入院成功后，由 `InpatientRegistrationAppService` 同事务调用。
+
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `entityInvariantMethod` | clearMedcasnoAndSoftDeleteForUnusedCancel |
+| `statusTransitionMethod` | N/A |
+| `repositoryChecks` | CaseRecordRepository |
+| `eventPublishAnchor` | N/A |
+| `unitTestCaseId` | TC-DM-MRMS-001-W-003a |
+
+**方法契约摘要**：取消入院（调用方已过登记门禁）→ 一律清号软删 + `MedcasnoGenerator.releaseIfTip`；不区分是否保存过首页。 **注释锚点**：Gate → 持久化 → 回收尖端。
 
 ---
 
@@ -670,7 +691,7 @@
 ---
 
 
-#### 5.1.14 `mergeAutoFillFromHis(CaseRecord record, List<String> sections, boolean forceOverwrite, Long operatorId) → CaseRecordHomepage`
+#### 5.1.14 `mergeAutoFillFromHis(…, forceOverwrite, operatorId[, explicitClearFieldKeys]) → CaseRecordHomepage`
 
 **命令文件**：无
 
@@ -678,7 +699,9 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| 见方法签名 | — |  |
+| `sections` | `List<String>` | 合并分区；`fee` 须显式传入 |
+| `forceOverwrite` | boolean | 非空是否覆盖 `manual`；**空值永不挤已有非空** |
+| `explicitClearFieldKeys` | `Set<String>` | 可选；蛇形键，仅这些字段允许因 HIS 空而清空（款台补录显式叉掉） |
 
 | 绑定项 | 内容 |
 | ------ | ---- |
@@ -689,6 +712,36 @@
 | `unitTestCaseId` | TC-DM-MRMS-001-W-014 |
 
 **方法契约摘要**：自动取值写侧 **注释锚点**：校验 → 持久化 → 事件（若有）。
+
+> **MODE-B 2026-10-19（手术分区）**：
+> - `mergeProcedureSection`：空手术子表（无行或编码/名称皆空）上的 `procedures=manual` **不挡** HIS 带入（与诊断空壳同口径）。
+> - 打开页（应用层）：空手术时 `force=true` 再刷 `procedure` 分区，护士执行完成后打开即带入，无需点「导入本章」。
+> - `CaseRecordAutoFillSupport#listProcedures`：按手术行 `nestedAnesthesiaPrescriptionNo`（AA）回落麻醉方式/医师/起止抬头，不展开麻醉明细项目。
+>
+> **MODE-B 2026-10-26（诊断分区 · BR-MRMS-HP-DIAG-001）**：
+> - `mergeDiagnosisSection`：`diagnoses=manual` 时跳过子表全量替换，仍可按字段级锁带入门急诊四标量（`otp_wm_dise` 等独立键）。
+> - 返回值**仅**在诊断子表被 HIS 全量替换时为 true；调用方据此写 `diagnoses=auto`。
+> - **禁止**因门急诊带入成功而把 `diagnoses` 标成 `auto`，否则下次打开页软刷会用 HIS 冲掉人工出院诊断。
+>
+> **MODE-B 2026-10-27（诊断分区 · BR-MRMS-HP-DIAG-002）**：
+> - 首页诊断带入/回显按就诊已挂目录的**原码原名**直出；**禁止**再经 `resolveClinicalPresentationFromDefinition` 做医保→国临展示映射（门诊已是国临时映射会把不同目录映成同码叠影）。
+> - 落点：`CaseRecordAutoFillSupport#toDiagnosisSnapshot` / `#resolveOtpDiagCandidate`；回显 `HomepageMapper#toDiagnosisDtos`。
+>
+> **MODE-B 2026-10-31c / 2026-11-04（诊断·手术 · BR-MRMS-HP-DIAG-003）**：
+> - 打开页软刷：子表**已有有效编码**时禁止再整表软删+插入；仅空壳或「导入」`force=true` 才全量替换。
+> - **叠行自愈**：已出现同键多行时，**只就地软删多余行**（诊断：同类型+同编码；手术：同码+同名+同术日；均保留最早一条），**禁止**再走整表替换自愈——否则并发 `loadPage` 会再次叠双份。
+> - 落点：`CaseRecordHomepageDomainService#mergeDiagnosisSection` / `#mergeProcedureSection` / `#collapseDuplicateHomepageDiagnoses` / `#collapseDuplicateHomepageProcedures`。
+>
+> **MODE-B 2026-10-26b（人口学双向 · BR-MRMS-HP-DEMO-001）**：
+> - 打开页 `basic`：**force=false**（空位从主档补，`manual` 保留）；**禁止**每次进页 force 用空主档清空医生手填户口/现址。
+> - 医生 `saveHomepage`：人口学回写 `adm_patient`（含 `address_extend` 出生地/户口）。
+> - 款员 IF-IP-REG-10 补录后仍 **force** 刷首页 basic+inpatient（款员显式改主档优先）。
+>
+> **MODE-B 2026-11-04（填过不丢 · BR-MRMS-HP-DEMO-002）**：
+> - **非空保全**：HIS/合并路径空值**永不**挤掉首页已有非空（含 force）；显式清空须 `explicitClearFieldKeys` / 脏字段。
+> - **住院登记提交即建档发号**（与住院号同时机）；补录/打开首页/分床为幂等兜底（`bootstrapIfAbsent`）。取消入院（登记侧门禁通过）一律回收病案号尖端。
+> - `saveHomepage` **仅** `saveSection=all|inpatient` 回写人口学主档；诊断/手术等章不回写。
+> - 回写仅叠 `dirtyFields`；未传 dirty 走非空保全（空不消主档已有）。
 
 ---
 
@@ -711,7 +764,7 @@
 | `eventPublishAnchor` | N/A |
 | `unitTestCaseId` | TC-DM-MRMS-001-W-015 |
 
-**方法契约摘要**：费用 JSON **注释锚点**：校验 → 持久化 → 事件（若有）。
+**方法契约摘要**：按当前账单 `sumFeeSummary` 写入 `medfee_sumamt`/`selfpay_amt`/`fee_items_json` 并保存。`sumFeeSummary`：已再结成功 → 最近一次正向 SUCCESS 出院支付 `charge_item_ids` 本批；反结待重结/未结清 → 待结算+已结算去链（BR-REF-020）；`medfee_sumamt` 与分项同源（父行计总额）；累加后抬升 `rgtrt_trt_fee ≥ anst_fee+rgtrt_fee`（**BR-MRMS-HP-FEE-001**）与 `wm_fee = 西药(16)+抗菌(17)`（**BR-MRMS-HP-FEE-002**，纸表「其中」；目录 16/17 互斥）。调用方：`loadPage`（每次进入未冻结）、页内 `refreshAutoFill(fee)`、空快照时 `ensureFeeSnapshotSeeded`。冻结首页 `assertEditable` 拒绝。`readFeeSnapshot` 读旧快照时同口径再兜父项抬升。
 
 ---
 
@@ -734,7 +787,7 @@
 | `eventPublishAnchor` | N/A |
 | `unitTestCaseId` | TC-DM-MRMS-001-W-016 |
 
-**方法契约摘要**：费用补种 **注释锚点**：校验 → 持久化 → 事件（若有）。
+**方法契约摘要**：保存后/PDF/上报读侧空快照补种；有总额缺自付时仅补 `selfpay_amt`。**打开编辑页不再调用本方法**（改由 `loadPage` → `refreshFeeSnapshot` 全量覆盖）。
 
 ---
 
@@ -838,6 +891,7 @@
 | --- | --- | --- | --- |
 | requireById | caseRecordId | CaseRecord | TC-DM-MRMS-001-R-001 |
 | findByEncounterId | tenantId, encounterId | Optional<CaseRecord> | TC-DM-MRMS-001-R-002 |
+| listByEncounterIds | tenantId, encounterIds | List<CaseRecord> | TC-DM-MRMS-001-R-002b |
 | findOptionalByCaseRecordId | caseRecordId | Optional<Homepage> | TC-DM-MRMS-001-R-003 |
 | requireExistingByCaseRecordId | caseRecordId | CaseRecordHomepage | TC-DM-MRMS-001-R-004 |
 | hasFeeSnapshot / readFeeSnapshot | homepage | boolean / snapshot | TC-DM-MRMS-001-R-005 |
@@ -857,11 +911,27 @@
 | BR | 策略 |
 | --- | --- |
 | INV-1 | tenant+encounter 唯一 |
-| INV-2 | medcasno 租户唯一；首次保存发号 |
+| INV-2 | medcasno 租户唯一；建档即发号；未保存取消可回收尖端 |
 | INV-3 | ARCHIVED → frozen |
 | INV-4 | 仅 DRAFT 医生编辑 |
 | BR-MRMS-HP-PR-007 | 手术时间 / 麻醉起止落在入院～出院（有界才校；`EX-MRMS-HP-PR-204`） |
 | BR-MRMS-HP-PR-008 | 麻醉起止两端皆填时结束 ≥ 开始（`EX-MRMS-HP-PR-205`） |
+| BR-MRMS-HP-PR-009 | 空手术子表上的 manual 不挡自动取值；打开页空表强制 softRefresh；关联 AA 抬头回落进手术行（MODE-B 2026-10-19） |
+| BR-MRMS-HP-DIAG-001 | `diagnoses=auto` 仅当诊断子表被 HIS 全量替换；门急诊四标量带入不得解除 `diagnoses=manual`（MODE-B 2026-10-26） |
+| BR-MRMS-HP-DIAG-002 | 首页诊断按目录原码原名带入/回显，禁止医保→国临展示映射叠影（MODE-B 2026-10-27） |
+| BR-MRMS-HP-DIAG-003 | 打开页：已有有效诊断/手术内容禁止整表软删+插入；叠行只就地软删多余（保留最早），禁止整表替换自愈（MODE-B 2026-10-31c / 2026-11-04） |
+| BR-MRMS-HP-DEMO-001 | 人口学双向：进页 basic soft；医生保存回写主档；款员补录 force 刷首页（MODE-B 2026-10-26b） |
+| BR-MRMS-HP-DEMO-002 | 填过不丢：非空保全+脏清空；首次登记不建空壳；仅住院信息章/顶栏 all 回写人口学；补录 force 空不挤已填（MODE-B 2026-11-04） |
+| BR-MRMS-HP-FILL-001 | 门（急）诊诊断西医/中医至少一侧有值；保存与提交均校 |
+| BR-MRMS-HP-FILL-002 | 有出院诊断行则每行 `adm_cond`+`out_ill_status` 必填；无出院诊断不校；入院诊断病情本轮不校 |
+| BR-MRMS-HP-FILL-003 | 就诊态 ON_HOLD/PENDING/COMPLETED/DISCHARGED 时保存即须出院主诊；提交归档一律须 |
+| BR-MRMS-HP-FILL-004 | 有术式的手术行：级别、切口愈合等级（组合码）、麻醉方式必填 |
+| BR-MRMS-HP-FILL-005 | 有入院/出院诊断行则该行 `confirm_time` 必填；病理/损伤不校；空行不校（MODE-B 2026-10-31） |
+| BR-MRMS-HP-QLT-001 | 质控日期不得早于出院日（两侧皆填才校；保存/提交；MODE-B 2026-10-31） |
+| BR-MRMS-HP-INP-001 | 住院信息章/顶栏 all 保存：Wave1 身份·入出院·医师 + 4101A 首页同源（国籍/职业/**婚姻**/护理四天/联系人条件；护理四天 **0 合法、null 拒**；自动取值四档默认 0）；**出院时间/离院方式**仅出院医嘱已校对（`VERIFIED`/`COMPLETED`，不含开立 `ACTIVE`）或办理出院后轨才强制，提交归档一律必填；探针须含 `mrgStasCode`；MODE-B 2026-11-20 |
+| BR-MRMS-HP-PATH-001 | 病理诊断编码非必填（自由文本可无码）；有编码则名称必填；损伤仍成对；MODE-B 2026-10-31 |
+| BR-MRMS-HP-FEE-001 | 费用快照手术治疗费父项至少 = 麻醉费+手术费（纸表「其中」；有手术/麻醉不得父项为 0）；`sumFeeSummary` 落库抬升；卫统/HQMS 出站同口径兜旧快照；MODE-B 2026-11-17 |
+| BR-MRMS-HP-FEE-002 | 费用快照西药费父项盖住抗菌「其中」：未合并时 `wm+abtl`（对齐费用清单西药合计）；已盖住（`wm≥abtl`）禁止再加（防 353+186=539）；`sumFeeSummary`/`readFeeSnapshot`/4401/卫统/HQMS 同源幂等；MODE-B 2026-11-24 |
 
 ---
 
@@ -940,5 +1010,20 @@
 ---
 
 <!-- MODE-B 2026-10-14：回写 HomepageIcu/HomepageBld §4.4.2～4.4.3、仓储、listIcus/listBlds、saveHomepage 子表字段；对齐 V11 Flyway -->
+<!-- MODE-B 2026-10-19：mergeProcedureSection 空表不挡；打开页 shouldSoftRefreshProcedureOnOpen force；CaseRecordAutoFillSupport#listProcedures 回落 nestedAnesthesiaPrescriptionNo(AA) 抬头 -->
+<!-- MODE-B 2026-10-26：BR-MRMS-HP-DIAG-001 mergeDiagnosisSection 仅子表替换 return true；门急诊带入不得 diagnoses=auto -->
+<!-- MODE-B 2026-10-27：BR-MRMS-HP-DIAG-002 首页诊断原码原名直出，禁医保→国临展示映射叠影 -->
+<!-- MODE-B 2026-11-04：BR-MRMS-HP-DIAG-003 叠行就地收敛（禁整表替换自愈）；§5.1 mergeDiagnosis/Procedure + §6 表 -->
+<!-- MODE-B 2026-10-26b：BR-MRMS-HP-DEMO-001 进页 basic soft；saveHomepage 回写主档；款员补录 force -->
+<!-- MODE-B 2026-10-26c：autoFill 增 coner_addr←adm_patient.link_addr、trt_type_code←adm_encounter.trt_type_code（登记采集贯通） -->
+<!-- MODE-B 2026-10-20：§5.1.15 refreshFeeSnapshot 由 loadPage 每次进入调用；§5.1.16 ensureFeeSnapshotSeeded 仅保存后/PDF/上报空快照补种 -->
+<!-- MODE-B 2026-10-22：§5.1.15 sumFeeSummary 只认最近一次正向出院支付快照；反结待重结回落去链；对齐 DM-FIN-002 §6.2.2b / AS-IP-NUR-006 BR-IP-CDT-023 -->
+<!-- MODE-B 2026-11-17：§5.1.15 / BR-MRMS-HP-FEE-001 — sumFeeSummary 抬升 rgtrt_trt_fee≥anst+rgtrt；落点 CaseRecordAutoFillSupport / MrmsConstants#resolveSurgicalTrtFee -->
+<!-- MODE-B 2026-11-20：BR-MRMS-HP-INP-001 — 出院时间/离院方式仅已校对出院嘱才强制；开立未校对不拦；提交归档仍全量；落点 hasVerifiedDischargeAdvice + assertInpatientFillForSave(flag) -->
+<!-- MODE-B 2026-11-24：§5.1.15 / BR-MRMS-HP-FEE-002 — sumFeeSummary/readFeeSnapshot 抬升 wm_fee=西药+抗菌；落点 CaseRecordAutoFillSupport#applyWmFeeParentFloor / MrmsConstants#resolveWmFee；4401/卫统/HQMS 出站同口径 -->
+<!-- MODE-B 2026-10-20：§4.4.1 operDrCode/anstDrCode 说明补「4101A 按姓名回落 Practitioner.ybNo」（应用层 CaseRecord4101AMapper；领域仅存姓名亦可） -->
+<!-- MODE-B 2026-10-27：§4 homepage.wmDiseCode 注明 4101A setlinfo.wm_dise_code 出站须对医保 yb_no（应用层 CaseRecord4101AMapper；领域仍存国临） -->
+<!-- MODE-B 2026-10-23：§4 首页人口学/附页枚举改国标纸表落库（婚姻/付费/过敏/尸检/ABO 未查）；4401 CaseRecord4401Mapper 出站映医保 -->
+<!-- MODE-B 2026-10-31d：§4.4 HomepageProcedure.nurseName 口径改为巡回护士；下拉池 ROLE_CIRCULATING_NURSE（InitSurgeryAnesth#circulatingNurseOptions） -->
 
 **本 SDD 正文结束。**

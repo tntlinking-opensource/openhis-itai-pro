@@ -7,6 +7,7 @@ package com.zxplat.plugin.chs.bridge.settlement.invoker;
 import static com.zxplat.framework.core.application.util.StringUtils.isEmpty;
 
 import com.zxplat.plugin.chs.domain.settlement.YbSettlementVoucherStatus;
+import com.zxplat.plugin.chs.domain.settlement.access.SettlementCorrectInvoker;
 import com.zxplat.plugin.chs.domain.settlement.command.OnPaymentSettledCommand;
 import com.zxplat.plugin.chs.domain.settlement.command.SettlementCorrectionCommand;
 import com.zxplat.plugin.chs.domain.settlement.entity.YbSettlementRecord;
@@ -47,7 +48,7 @@ import java.util.List;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class Op2601Invoker {
+public class Op2601Invoker implements SettlementCorrectInvoker {
 
     private final InsuranceGatewayClient gatewayClient;
     private final PaymentSettledCorrectionQueryService correctionQueryService;
@@ -92,6 +93,7 @@ public class Op2601Invoker {
      *
      * @param command 含 omsgid、oinfno、psnNo、contractBusNo；缺必填项时抛 {@link BusinessException}
      */
+    @Override
     public void invoke(SettlementCorrectionCommand command) {
         if (command == null || isEmpty(command.getOmsgid())
             || isEmpty(command.getOinfno()) || isEmpty(command.getPsnNo())) {
@@ -103,8 +105,16 @@ public class Op2601Invoker {
         }
         YbSettlementRecord record = null;
         if (command.getSettlementRecordId() != null) {
+            // 人工冲正允许无本地回执（失败/超时 2207）；有 ID 但已软删或不存在时仍出站 2601
             record = settlementRecordDomainService.findByIdAndTenant(command.getSettlementRecordId(), tenantId)
-                .orElseThrow(() -> new BusinessException(ChsErrorCodes.PLATFORM_FAILED, "结算回执不存在"));
+                .orElse(null);
+            if (record == null) {
+                log.warn(
+                    "2601 跳过本地回执（不存在或已软删）settlementRecordId={} omsgid={}",
+                    command.getSettlementRecordId(),
+                    command.getOmsgid());
+                command.setSettlementRecordId(null);
+            }
         }
         if (isEmpty(command.getContractBusNo())) {
             resolveContractBusNo(command, tenantId);

@@ -58,7 +58,7 @@ export const PRINT_SCENARIO = {
   ipBedCardPrint: 'ip-bedCard-print',
   /** 住院预交金收据（收费处预交金） */
   ipPrepayReceiptPrint: 'ip-prepayReceipt-print',
-  /** 住院预交金找补收据（三联单二等分；收取=补，退费=退） */
+  /** 住院预交金找补收据（收取=补，退费=退；纸高由模板 panel 决定） */
   ipPrepayChangePrint: 'ip-prepayChange-print',
   /** 住院证（门诊办理入院 / 住院登记；A4） */
   ipAdmissionCertificatePrint: 'ip-admissionCertificate-print',
@@ -66,6 +66,8 @@ export const PRINT_SCENARIO = {
   ipInsuranceSettlementPrint: 'ip-insuranceSettlement-print',
   /** 住院退药单（药房住院退药；一名患者一张 A4） */
   ipReturnMedicinePrint: 'ip-returnMedicine-print',
+  /** 门诊退药单（药房门诊退药；一名患者一张 A4） */
+  opReturnMedicinePrint: 'op-returnMedicine-print',
   /** 住院口服药贴（护士站打印中心；30×40mm，内容旋 90° 横排） */
   ipOralMedLabelPrint: 'ip-oralMedLabel-print',
   /** 住院采血贴（护士站打印中心；30×50mm，内容旋 90° 横排；勿复用门诊 50×30 采血贴） */

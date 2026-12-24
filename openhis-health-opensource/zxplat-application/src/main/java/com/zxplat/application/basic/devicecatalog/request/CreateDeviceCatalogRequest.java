@@ -94,7 +94,9 @@ public class CreateDeviceCatalogRequest {
      */
     private BigDecimal purchasePrice;
     /**
-     * 销售参考价（维护态 {@code SALE}，元/包装单位；真正售价见批号 {@code LOT_NUMBER_PRICE}）。
+     * 销售参考价（维护态 {@code SALE}，元/包装单位）。
+     *
+     * <p>策略 {@code 0} 为参考价；策略 {@code 1} 为收费权威售价（更新须提交，禁止用批号价冒充）。</p>
      */
     private BigDecimal retailPrice;
     /** 最高零售价/限价（元）。 */

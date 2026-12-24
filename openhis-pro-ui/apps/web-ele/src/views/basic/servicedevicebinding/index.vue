@@ -1,6 +1,4 @@
 <script lang="ts" setup>
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
-
 import type { DeviceCatalogItem, ServiceCatalogItem } from '#/api';
 import type {
   ServiceDeviceBindingInitResponse,
@@ -14,8 +12,6 @@ import { computed, onActivated, onBeforeUnmount, onMounted, ref, watch } from 'v
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
 import {
   ElButton,
   ElEmpty,
@@ -27,6 +23,8 @@ import {
   ElSelect,
   ElTabPane,
   ElTabs,
+  ElTable,
+  ElTableColumn,
 } from 'element-plus';
 
 import { pageDeviceCatalogApi, pageServiceCatalogApi } from '#/api';
@@ -45,6 +43,7 @@ import {
   serviceDeviceBindingUnitOptionsByTargetApi,
 } from '#/api/basic/service-device-binding';
 import SelectTable from '#/components/select-table.vue';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
 import { PublicationStatusCode } from '#/constants/domain/publication-status';
 import { useRequest } from '#/hooks/use-request';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
@@ -94,7 +93,7 @@ const loading = ref(false);
 
 const queryParams = ref<PageServiceDeviceBindingParams>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
 });
 
 const editingRowKey = ref<string | undefined>(undefined);
@@ -168,59 +167,18 @@ const rangeSelectOptions = computed<ApiOptionItem[]>(() => {
   return DEFAULT_RANGE_OPTIONS;
 });
 
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 60, align: 'center' },
-  {
-    prop: 'rangeName',
-    label: '适用范围',
-    width: 120,
-    align: 'center',
-    slot: 'rangeCode',
-  },
-  {
-    prop: 'devActTableName',
-    label: '绑定目标类型',
-    minWidth: 140,
-    showOverflowTooltip: true,
-    slot: 'targetTable',
-  },
-  {
-    prop: 'devActName',
-    label: '绑定目标',
-    minWidth: 280,
-    showOverflowTooltip: true,
-    slot: 'targetId',
-  },
-  {
-    prop: 'quantity',
-    label: '数量',
-    width: 150,
-    align: 'center',
-    slot: 'quantity',
-  },
-  {
-    prop: 'unitName',
-    label: '单位',
-    width: 130,
-    align: 'center',
-    slot: 'unitCode',
-  },
-  {
-    prop: 'statusName',
-    label: '状态',
-    width: 120,
-    align: 'center',
-    slot: 'statusEnum',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    width: 160,
-    align: 'center',
-    slot: 'action',
-  },
-];
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.value.pageNo - 1) * (queryParams.value.pageSize || 20) + index + 1;
+}
+
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
 /** 诊疗选品列（对齐合管配置 / 诊疗目录列表信息密度） */
 const activityPickColumns = [
@@ -635,11 +593,12 @@ function cancelEditingIfAny() {
   }
 }
 
-const handlePagination = (pagination: { limit: number; page: number }) => {
+/** 底栏分页 */
+function handlePagination(pagination: { limit: number; page: number }) {
   queryParams.value.pageNo = pagination.page;
   queryParams.value.pageSize = pagination.limit;
-  loadData();
-};
+  void loadData();
+}
 
 /** 在当前来源项下新增一行绑定 */
 function addRow() {
@@ -913,7 +872,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Page auto-content-height>
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
     <div class="flex h-full min-h-0 gap-3">
       <aside
         class="flex w-72 shrink-0 flex-col border-r border-[var(--el-border-color-light)] pr-2"
@@ -953,21 +915,16 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <div class="min-w-0 flex-1">
-        <TableLayout
+      <div class="min-w-0 flex flex-1 flex-col min-h-0">
+        <L2ListShell
           v-if="selectedSourceId"
-          :table-data="tableData"
-          :loading="loading"
           :total="total"
-          :query-params="queryParams"
-          :form-items="[]"
-          :table-columns="tableColumns"
-          :show-top-query="false"
-          :show-side-query="false"
-          :show-pagination="true"
+          :page-no="queryParams.pageNo"
+          :page-size="queryParams.pageSize || 20"
+          :page-sizes="[10, 20, 50]"
           @pagination="handlePagination"
         >
-          <template #toolbar-actions>
+          <template #toolbar>
             <div class="flex flex-nowrap items-center gap-2">
               <ElButton type="primary" @click="addRow">添加绑定</ElButton>
               <span class="shrink-0 text-sm text-[var(--el-text-color-regular)]">适用范围</span>
@@ -989,136 +946,169 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
-          <template #rangeCode="{ row }">
-            <span :ref="(el) => setRowEl(row, el)"></span>
-            <template v-if="row.__editing">
-              <ElSelect v-model="row.rangeCode" placeholder="请选择" class="w-full">
-                <ElOption
-                  v-for="opt in rangeSelectOptions"
-                  :key="opt.value"
-                  :label="opt.label"
-                  :value="String(opt.value)"
-                />
-              </ElSelect>
-            </template>
-            <template v-else>
-              <span>{{ resolveRangeLabel(row) }}</span>
-            </template>
-          </template>
-
-          <template #targetTable="{ row }">
-            <template v-if="row.__editing">
-              <ElSelect
-                v-model="row.devActTable"
-                placeholder="请选择"
-                clearable
-                filterable
-                class="w-full"
-                @change="() => handleTargetTableChange(row)"
-              >
-                <ElOption
-                  v-for="opt in targetTableOptionsForTab"
-                  :key="opt.value"
-                  :label="opt.label"
-                  :value="String(opt.value)"
-                />
-              </ElSelect>
-            </template>
-            <template v-else>
-              <span>{{ row.devActTableName || row.devActTable || '' }}</span>
-            </template>
-          </template>
-
-          <template #targetId="{ row }">
-            <template v-if="row.__editing">
-              <SelectTable
-                :model-value="row.devActId"
-                :remote-method="(params) => searchTargetPick(row, params)"
-                :columns="pickColumnsForTargetTable(row.devActTable)"
-                value-key="id"
-                label-key="name"
-                :selected-label="row.__selectedLabel"
-                :placeholder="row.devActTable ? '请选择绑定目标' : '请先选择绑定目标类型'"
-                :disabled="!row.devActTable"
-                filterable
-                clearable
-                panel-width="920"
-                class="w-full"
-                :before-close="(item) => handleTargetPickClose(row, item)"
-                @update:model-value="(v) => handleTargetIdChange(row, v)"
-              />
-            </template>
-            <template v-else>
-              <span>{{ row.devActName || row.devActId || '' }}</span>
-            </template>
-          </template>
-
-          <template #quantity="{ row }">
-            <template v-if="row.__editing">
-              <div class="sdb-qty-wrap">
-                <ElInputNumber
-                  v-model="row.quantity"
-                  :min="1"
-                  :step="1"
-                  :precision="0"
-                  controls-position="right"
-                />
-              </div>
-            </template>
-            <template v-else>
-              <span>{{ row.quantity ?? '' }}</span>
-            </template>
-          </template>
-
-          <template #unitCode="{ row }">
-            <template v-if="row.__editing">
-              <ElSelect
-                v-model="row.unitCode"
-                placeholder="请选择"
-                clearable
-                class="w-full"
-                :disabled="!row.__unitOptions?.length"
-              >
-                <ElOption
-                  v-for="opt in row.__unitOptions ?? []"
-                  :key="opt.value"
-                  :label="opt.label"
-                  :value="String(opt.value)"
-                />
-              </ElSelect>
-            </template>
-            <template v-else>
-              <span>{{ row.unitName || row.unitCode || '' }}</span>
-            </template>
-          </template>
-
-          <template #statusEnum="{ row }">
-            <template v-if="row.__editing">
-              <ElSelect v-model="row.statusEnum" placeholder="请选择" class="w-full">
-                <ElOption
-                  v-for="opt in initOptions.statusOptions ?? []"
-                  :key="opt.value"
-                  :label="opt.label"
-                  :value="String(opt.value)"
-                />
-              </ElSelect>
-            </template>
-            <template v-else>
-              <span>{{ row.statusName || row.statusEnum || '' }}</span>
-            </template>
-          </template>
-
-          <template #action="{ row }">
-            <template v-if="row.__editing">
-              <ElButton type="primary" link @click="handleSave(row)">保存</ElButton>
-              <ElButton type="info" link @click="handleCancelEdit(row)">取消</ElButton>
-            </template>
-            <template v-else>
-              <ElButton type="primary" link @click="handleEdit(row)">编辑</ElButton>
-              <ElButton type="danger" link @click="handleDelete(row)">删除</ElButton>
-            </template>
-          </template>
-        </TableLayout>
+          <ElTable
+            v-loading="loading"
+            class="h-full"
+            height="100%"
+            :data="tableData"
+            border
+            stripe
+            row-key="__rowKey"
+            highlight-current-row
+            :header-cell-style="{
+              background: '#f5f7fa',
+              color: '#303133',
+              fontWeight: '600',
+              borderColor: '#b0b5bf',
+            }"
+            :cell-style="{ borderColor: '#b0b5bf' }"
+          >
+            <ElTableColumn
+              type="index"
+              label="序号"
+              width="56"
+              align="center"
+              :index="rowIndexMethod"
+            />
+            <ElTableColumn prop="rangeName" label="适用范围" width="120" align="center">
+              <template #default="{ row }">
+                <span :ref="(el) => setRowEl(row, el)"></span>
+                <template v-if="row.__editing">
+                  <ElSelect v-model="row.rangeCode" placeholder="请选择" class="w-full">
+                    <ElOption
+                      v-for="opt in rangeSelectOptions"
+                      :key="opt.value"
+                      :label="opt.label"
+                      :value="String(opt.value)"
+                    />
+                  </ElSelect>
+                </template>
+                <template v-else>
+                  {{ resolveRangeLabel(row) }}
+                </template>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn prop="devActTableName" label="绑定目标类型" min-width="140" align="center" show-overflow-tooltip>
+              <template #default="{ row }">
+                <template v-if="row.__editing">
+                  <ElSelect
+                    v-model="row.devActTable"
+                    placeholder="请选择"
+                    clearable
+                    filterable
+                    class="w-full"
+                    @change="() => handleTargetTableChange(row)"
+                  >
+                    <ElOption
+                      v-for="opt in targetTableOptionsForTab"
+                      :key="opt.value"
+                      :label="opt.label"
+                      :value="String(opt.value)"
+                    />
+                  </ElSelect>
+                </template>
+                <template v-else>
+                  {{ cellText(row.devActTableName || row.devActTable) }}
+                </template>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn prop="devActName" label="绑定目标" min-width="280" align="center" show-overflow-tooltip>
+              <template #default="{ row }">
+                <template v-if="row.__editing">
+                  <SelectTable
+                    :model-value="row.devActId"
+                    :remote-method="(params) => searchTargetPick(row, params)"
+                    :columns="pickColumnsForTargetTable(row.devActTable)"
+                    value-key="id"
+                    label-key="name"
+                    :selected-label="row.__selectedLabel"
+                    :placeholder="row.devActTable ? '请选择绑定目标' : '请先选择绑定目标类型'"
+                    :disabled="!row.devActTable"
+                    filterable
+                    clearable
+                    panel-width="920"
+                    class="w-full"
+                    :before-close="(item) => handleTargetPickClose(row, item)"
+                    @update:model-value="(v) => handleTargetIdChange(row, v)"
+                  />
+                </template>
+                <template v-else>
+                  {{ cellText(row.devActName || row.devActId) }}
+                </template>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn prop="quantity" label="数量" width="150" align="center">
+              <template #default="{ row }">
+                <template v-if="row.__editing">
+                  <div class="sdb-qty-wrap">
+                    <ElInputNumber
+                      v-model="row.quantity"
+                      :min="1"
+                      :step="1"
+                      :precision="0"
+                      controls-position="right"
+                    />
+                  </div>
+                </template>
+                <template v-else>
+                  {{ row.quantity ?? '--' }}
+                </template>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn prop="unitName" label="单位" width="130" align="center">
+              <template #default="{ row }">
+                <template v-if="row.__editing">
+                  <ElSelect
+                    v-model="row.unitCode"
+                    placeholder="请选择"
+                    clearable
+                    class="w-full"
+                    :disabled="!row.__unitOptions?.length"
+                  >
+                    <ElOption
+                      v-for="opt in row.__unitOptions ?? []"
+                      :key="opt.value"
+                      :label="opt.label"
+                      :value="String(opt.value)"
+                    />
+                  </ElSelect>
+                </template>
+                <template v-else>
+                  {{ cellText(row.unitName || row.unitCode) }}
+                </template>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn prop="statusName" label="状态" width="120" align="center">
+              <template #default="{ row }">
+                <template v-if="row.__editing">
+                  <ElSelect v-model="row.statusEnum" placeholder="请选择" class="w-full">
+                    <ElOption
+                      v-for="opt in initOptions.statusOptions ?? []"
+                      :key="opt.value"
+                      :label="opt.label"
+                      :value="String(opt.value)"
+                    />
+                  </ElSelect>
+                </template>
+                <template v-else>
+                  {{ cellText(row.statusName || row.statusEnum) }}
+                </template>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="操作" width="160" align="center" fixed="right">
+              <template #default="{ row }">
+                <template v-if="row.__editing">
+                  <ElButton type="primary" link @click="handleSave(row)">保存</ElButton>
+                  <ElButton type="info" link @click="handleCancelEdit(row)">取消</ElButton>
+                </template>
+                <template v-else>
+                  <ElButton type="primary" link @click="handleEdit(row)">编辑</ElButton>
+                  <ElButton type="danger" link @click="handleDelete(row)">删除</ElButton>
+                </template>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+        </L2ListShell>
 
         <ElEmpty v-else :description="`请在左侧选择${sourcePanelLabel}以维护绑定关系`" />
       </div>

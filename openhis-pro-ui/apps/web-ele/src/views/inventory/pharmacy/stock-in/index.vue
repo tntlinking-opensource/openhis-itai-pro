@@ -1,4 +1,4 @@
-<!-- 药房入库单：工作站 + 侧栏卡片队列 + 右侧明细；布局与药库出库单对齐。 -->
+<!-- 鑽埧鍏ュ簱鍗曪細宸ヤ綔绔?+ 渚ф爮鍗＄墖闃熷垪 + 鍙充晶鏄庣粏锛涘竷灞€涓庤嵂搴撳嚭搴撳崟瀵归綈銆?-->
 <script lang="ts" setup>
 import type { WarehouseOptionDto } from '#/api/inventory/pharmacy/stock-in';
 import type { ApiOptionItem } from '#/types/api-response';
@@ -58,6 +58,7 @@ const listKeywordModel = computed({
 const tableForm = ref<{
   purposeLocationId?: number | string;
   sourceLocationId?: number | string;
+  locationStoreId?: number | string;
 }>({
   purposeLocationId: INV_ALL_LOCATIONS_FILTER_ID,
   sourceLocationId: INV_ALL_LOCATIONS_FILTER_ID,
@@ -81,7 +82,7 @@ function handleAdd() {
   warnInventoryDocRestriction(INV_DOC_READONLY_SHELL_HINT.stockIn);
 }
 
-/** 侧栏卡片库房一行：草稿用当前筛选的源药库→目的药房名称（与出库单卡片同构）。 */
+/** 渚ф爮鍗＄墖搴撴埧涓€琛岋細鑽夌鐢ㄥ綋鍓嶇瓫閫夌殑婧愯嵂搴撯啋鐩殑鑽埧鍚嶇О锛堜笌鍑哄簱鍗曞崱鐗囧悓鏋勶級銆?*/
 function resolvePharmacyStockInQueueWarehouseLine(
   row: Record<string, unknown>,
 ): string | undefined {
@@ -105,13 +106,13 @@ function resolvePharmacyStockInQueueWarehouseLine(
   };
   const sn = labelOf(sid, [wh]);
   const pn = labelOf(pid, [ph]);
-  if (sn && pn && sn !== pn) return `${sn} → ${pn}`;
+  if (sn && pn && sn !== pn) return `${sn} 鈫?${pn}`;
   if (sn) return sn;
   if (pn) return pn;
   return undefined;
 }
 
-/** 从队列行解析入库单号。 */
+/** 浠庨槦鍒楄瑙ｆ瀽鍏ュ簱鍗曞彿銆?*/
 function resolvePharmacyStockInBusNo(row?: null | Record<string, unknown>): string | undefined {
   if (!row) return undefined;
   for (const k of ['busNo', 'supplyBusNo', 'orderBusNo']) {
@@ -131,7 +132,7 @@ const selectedBusNo = computed(() => {
 
 const isDraftOrder = computed(() => false);
 
-/** 初始化：药房入库 init 返回药库位、药房位及项目类型等下拉。 */
+/** 鍒濆鍖栵細鑽埧鍏ュ簱 init 杩斿洖鑽簱浣嶃€佽嵂鎴夸綅鍙婇」鐩被鍨嬬瓑涓嬫媺銆?*/
 async function init() {
   try {
     const wh = await initPharmacyStockInWorkbenchApi();
@@ -155,7 +156,7 @@ async function init() {
   }
 }
 
-/** 拉取左侧入库单列表。 */
+/** 鎷夊彇宸︿晶鍏ュ簱鍗曞垪琛ㄣ€?*/
 async function getList() {
   const dr = listDateRange.value;
   try {
@@ -163,6 +164,7 @@ async function getList() {
       keyword: queryParams.value.keyword,
       purposeLocationId: normalizeSidebarLocationFilterValue(tableForm.value.purposeLocationId),
       sourceLocationId: normalizeSidebarLocationFilterValue(tableForm.value.sourceLocationId),
+      locationStoreId: tableForm.value.locationStoreId,
       ...(dr?.[0] ? { applyTimeBegin: dr[0] } : {}),
       ...(dr?.[1] ? { applyTimeEnd: dr[1] } : {}),
     });
@@ -176,7 +178,7 @@ function handleOrderClick(order: Record<string, unknown>) {
   selectedOrder.value = order;
 }
 
-/** 删除成功：回到空选并刷新列表。 */
+/** 鍒犻櫎鎴愬姛锛氬洖鍒扮┖閫夊苟鍒锋柊鍒楄〃銆?*/
 async function handleDocumentRemoved() {
   selectedOrder.value = null;
   mainPaneResetKey.value += 1;
@@ -223,6 +225,7 @@ onMounted(async () => {
         v-model:keyword="listKeywordModel"
         v-model:purpose-location-id="tableForm.purposeLocationId"
         v-model:source-location-id="tableForm.sourceLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :add-disabled="isAddDisabled"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"

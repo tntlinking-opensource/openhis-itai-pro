@@ -11,6 +11,7 @@ import {
   INV_ALL_DEPT_PHARMACIES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryDepartmentDeptIssue';
@@ -60,6 +61,9 @@ export interface DeptIssueListRowDto {
 
 export interface PageDeptIssuesRequest {
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   keyword?: string;
   applyTimeFrom?: string;
@@ -101,12 +105,15 @@ export interface DeptIssueDetailLineDto {
   /** 行备注 remake */
   remake?: string;
   productCatalog?: { unitBands?: unknown; unitBandsJson?: unknown };
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 export interface GetDeptIssueDetailResponse {
   busNo?: string;
   statusEnum?: string | number;
   purposeLocationId?: number | string;
+  purposeLocationStoreId?: number | string;
   purposeLocationName?: string;
   consumingOrganizationId?: string;
   consumingOrganizationName?: string;
@@ -130,10 +137,12 @@ export interface DeptIssueLineDto {
   endTime?: string;
   /** 行备注 remake */
   remake?: string;
+  sourceLocationStoreId?: number | string;
 }
 
 export interface CreateDeptIssueRequest {
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   /** 领用科室行政 Organization 主键（与科室药房解耦） */
   consumingOrganizationId: number | string;
   practitionerId?: number | string;
@@ -145,6 +154,7 @@ export interface CreateDeptIssueRequest {
 export interface UpdateDeptIssueRequest {
   busNo: string;
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   /** 领用科室行政 Organization 主键（与科室药房解耦） */
   consumingOrganizationId: number | string;
   practitionerId?: number | string;
@@ -309,13 +319,21 @@ export function mapDeptIssueInitToCabinetRows(
 /** 工作站左侧列表：purposeLocationId=0 表示全部；日期/关键字在前端筛。 */
 export async function pageDeptIssueWorkbenchListApi(params: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
   pageNo?: number;
   pageSize?: number;
 }): Promise<{ records: DeptIssueListRowDto[]; total: number }> {
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageDeptIssuesApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: resolveWorkbenchListPurposeLocationId(params.purposeLocationId),
     keyword: params.keyword?.trim() || undefined,
     pageNo: params.pageNo ?? 1,

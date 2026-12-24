@@ -1,7 +1,7 @@
 # 追溯码流转 · 应用服务详细设计（SDD）
 
 > 编码：**AS-CUS-TRC-001-SDD**  
-> 版本：**v1.10** | 日期：**2026-08-19** | 作者：（待填）
+> 版本：**v1.15** | 日期：**2026-12-03** | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -35,8 +35,8 @@
 | **TRC-SDD-R-003** | HTTP 走各业务 App 自动注册前缀（如 **`inventoryWarehouseInboundReceipt`**、**`outpatientPharmacyDispense`**）；**禁止** `/api/app/traceNumber/` 独立前缀 |
 | **TRC-SDD-R-004** | 业务嵌入**不**新增独立 Controller；仍走各业务包现有 AppService |
 | **TRC-SDD-R-005** | 业务嵌入统一 **`TraceNumberDomainService#recordTraceRecords*`**；`tracenumberrecord` 包**已删除** |
-| **TRC-SDD-R-006** | **入库 IN**：异阶前填实入拆零（硬 Gate ceil 不变）。**发药 OUT**：**`TraceNumberQueryService#isRemainingSplitSufficientForDispenseOut`**（盖住判定，不抛）+ **`#allocateRemainingFirstSplitForDispenseOut`**（剩余升序，每码实扣落子表）；盖不住跳过写 OUT。**退药/退领 IN**：**`TraceNumberDispenseTraceOrchestrator#recordReturnInLines`** / **`TraceNumberSupplyAgreeTraceOrchestrator#recordDeptIssueReturnMirroredIn`** 镜像 OUT，禁止重算；退药行 `bus_no` 无 OUT 时按拷贝 `trace_no` 经 **`TraceNumberQueryService#listUnreturnedDispenseHospitalIoOutRecordsByTraceNos`** 回落 |
-| **TRC-SDD-R-007** | **BR-TRC-020 有码批/无码批**：以 **`existsMasterByItemLot`** 分叉**写流水**。保存配药：**不做**未建档/品批不匹配硬拦；**须**调用 **`assertMasterCodesNotExhaustedForDispense`**（主档存在且剩余≤0 硬拒）。有码批核发写流水须盖住，否则软跳过；无码批跳过写主表。发药 slip 回填 **`lotHasTraceMaster`** |
+| **TRC-SDD-R-006** | **入库 IN**：异阶前填实入拆零（硬 Gate ceil 不变）。**发药 OUT**：**`isRemainingSplitSufficientForDispenseOut`**（盖住判定）+ **`allocateRemainingFirstSplitForDispenseOut`**（剩余升序，分摊算法不变）；有码批盖不住由 **`TraceNumberDispenseTraceOrchestrator#recordDispenseOutLines` / `#recordSummaryDispenseOutLine` 硬拦发药**。汇总摆药按患者扫时，OUT 走患者发放行 `recordDispenseOutLines`，同药不再走供应行整量 OUT。供应行扫码在 OUT 写完后由 **`InpatientSummaryTraceAutoAssignSupport`** 当次写入还没有码的患者发放行，不再等到出院。同一汇总单已写上码的患者行先占用对应拆零预算，避免把同一码再分给别的患者。**退药/退领 IN**：镜像 OUT，禁止重算；有码按该码、按退量回落未回冲 OUT；待退行无码时按来源汇总单同药同批尚未退回 OUT 按数量回冲 |
+| **TRC-SDD-R-007** | **BR-TRC-020 按码分叉**：写侧以 **`filterTraceCodesWithMasterRecord`** 按**码**判定（废止 `existsMasterByItemLot` 按品批分叉）。保存配药：不做未建档/品批硬拦；须 **`assertMasterCodesNotExhaustedForDispense`**。已建档码核发已扫须盖住否则硬拦；未建档码不参与覆盖、不写流水、不挡发药；全部码未建档等同未扫。医保 3505/3506 只认 OUT/IN 流水（BR-INV-TRC-005） |
 | **TRC-SDD-R-008** | **BR-TRC-022 / IF-WHS-RT-13**：退供应商拉进货明细后，追溯码由 **`ReturnToSupplierRemainingTracePrefiller`** 按源药库本库净量优先（**`listInStockTraceNumbersByInventoryItemKey`** 须主档 `IN_HOSPITAL` 且剩余&gt;0）、空则全院在院剩余预填；截码 `min(可退余量, 源库可用量)` ceil；**禁止** Mapper 回放进货行 `trace_no`。无码批清空 |
 | **TRC-SDD-R-009** | **BR-TRC-021**：门诊发药 UI 不扫放行；已扫但个数不足 → **确认弹窗**；确认后不足行清空再提交（避免有码批核发码数硬 Gate），禁止静默 |
 
@@ -252,6 +252,11 @@ com/openhis/health/module/common/assembler/tracenumber/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.16 | 2026-12-06 | **TRC-SDD-R-007**：**BR-TRC-020 改按码分叉**（`filterTraceCodesWithMasterRecord`），废止按品批 `existsMasterByItemLot` 写侧分叉；未建档码不参与覆盖/不写流水/不挡发药。对齐 **AS** v2.18 |
+| v1.15 | 2026-12-03 | **TRC-SDD-R-006**：归因先扣已写患者行预算。对齐 **AS** v2.17 |
+| v1.14 | 2026-12-03 | **TRC-SDD-R-006**：供应行扫码核发当次归因；退药无码按汇总 OUT 数量回冲。对齐 **AS** v2.16 |
+| v1.13 | 2026-12-03 | **TRC-SDD-R-006**：汇总摆药按患者扫码按行 OUT；有码批退药先扫再镜像。对齐 **AS** v2.15 |
+| v1.12 | 2026-12-03 | **TRC-SDD-R-006/007**：有码批核发已扫盖不住硬拦；分摊算法不变；对齐 **AS** v2.13 / 医保 BR-INV-TRC-005 |
 | v1.11 | 2026-08-19 | **UI 盖住**：前端 `resolveDispenseOperationSplitQty` 须输出真拆零（对齐 **AS** v2.11 / **DD** v1.8）；同阶盒数禁止直接比主档片剩余 |
 | v1.10 | 2026-08-19 | 单位换算对齐 **DM-CUS-010 v2.0.10** / **BR-OPP-017**：五类优先，贴码倍数不覆盖同码包装单位做库存扣加；对齐 **AS** v2.10 |
 | v1.9 | 2026-08-12 | **TRC-SDD-R-007**：发药耗尽硬拦 `assertMasterCodesNotExhaustedForDispense`；对齐 **AS** v2.9 |

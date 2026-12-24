@@ -13,17 +13,26 @@ import { ElMessage } from 'element-plus';
 
 import { httpPageMedicalTechPatientQueue } from '#/api/medical-tech/medical-tech-execution.http';
 import {
-  formatLocalDateYmd,
+  getDateRangeQuick,
   getLocalDayRangeDateTimeStrings,
 } from '#/utils/format/date-range-quick';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { isExpectedEmptyResponseError } from '#/utils/http/expected-empty-response-errors';
 import { extractRequestErrorMessage } from '#/utils/http/stale-cross-role-error';
 
-/** 后端单页上限 100，按日期拉全量时逐页拼完 */
-const QUEUE_FETCH_PAGE_SIZE = 100;
-/** 防止 total 异常时死循环 */
-const QUEUE_FETCH_MAX_PAGES = 30;
+/** 后端医技队列单页上限 500；壳层按日期拼全量，尽量一页拉完减少往返 */
+const QUEUE_FETCH_PAGE_SIZE = 500;
+/** 防止 total 异常时死循环（500×6=3000，远超单科日队列） */
+const QUEUE_FETCH_MAX_PAGES = 6;
+/**
+ * 住院不在院：只拉一页，避免出院大基数 + 已执行净次 EXISTS 被 500×6 放大。
+ * 满页时侧栏提示缩日期/加关键字。
+ */
+export const NOT_IN_HOSPITAL_QUEUE_PAGE_SIZE = 100;
+/** 门诊队列默认近一周（筛结算 entered_date；rolling-days spanDays=7） */
+const OUTPATIENT_QUEUE_DEFAULT_SPAN_DAYS = 7;
+/** 住院队列默认近两个月（含今天；rolling-days spanDays=60），避免全量在院扫描 */
+const INPATIENT_QUEUE_DEFAULT_SPAN_DAYS = 60;
 
 export interface UseMedicalTechQueueOptions {
   encounterScope: Ref<MedicalTechEncounterScope>;
@@ -34,24 +43,26 @@ export interface UseMedicalTechQueueOptions {
 }
 
 /**
- * 医技工作站壳层患者队列：按日期一次拉全量，不在侧栏翻页。
+ * 医技工作站壳层患者队列：门诊/在院按日期拼全量；不在院只拉一页。
  * 非 TECH 科室由全局拦截器静默，列表保持空。
+ * 门诊默认近一周结算日；住院默认近两个月入院日（BR-MT-EXE-002）。
  */
 export function useMedicalTechQueue(options: UseMedicalTechQueueOptions) {
   const { encounterScope, selectedEncounterId, selectedPatientSummary, bumpContentReload } =
     options;
 
   const queueKeyword = ref('');
-  // 默认当天：对齐门诊护士站，避免无日期时扫出全库数百条
-  const todayYmd = formatLocalDateYmd();
-  const queueDateRange = ref<[string, string] | null>([todayYmd, todayYmd]);
+  // 壳层默认门诊：近一周结算窗；切住院时在 watch 里改成近两个月入院窗
+  const queueDateRange = ref<[string, string] | null>(defaultQueueDateRange('OUTPATIENT'));
   const pendingDeviceOnly = ref(false);
-  /** 队列执行态：默认待执行（门诊看项目+耗材，住院仅项目） */
+  /** 队列执行态：默认待执行（按项目分桶；门诊看项目+耗材，住院仅项目） */
   const executionQueueFilter = ref<MedicalTechExecutionQueueFilter>('PENDING');
   /** 住院在院态：默认在院（与历史队列同口径） */
   const inpatientStayFilter = ref<MedicalTechInpatientStayFilter>('IN_HOSPITAL');
   const queueRows = ref<MedicalTechPatientQueueItemDto[]>([]);
   const queueLoading = ref(false);
+  /** 不在院单页满额截断：侧栏提示缩日期/加关键字 */
+  const queueNotInHospitalCapped = ref(false);
   /**
    * 队列拉取代数：门诊/住院切换与刷新可能并发，只采纳最后一次结果，
    * 避免慢请求晚到把当前列表覆盖成空。
@@ -61,14 +72,13 @@ export function useMedicalTechQueue(options: UseMedicalTechQueueOptions) {
   /** 按当前筛选拉取队列；失败保留已有列表，禁止「一刷全没」。 */
   async function loadPatientQueue() {
     const generation = ++queueFetchGeneration;
-    // 住院不传就诊开始时间（在院跨日）；仅门诊按日期窗收窄
     const isOutpatient = encounterScope.value === 'OUTPATIENT';
-    const outpatientDateTimes = isOutpatient
-      ? resolveOutpatientQueueDateTimes(queueDateRange.value)
-      : undefined;
-    if (isOutpatient && (!outpatientDateTimes?.startDate || !outpatientDateTimes.endDate)) {
-      ElMessage.warning('请选择有效的就诊日期范围');
+    // 门诊=结算日、住院=入院日；传闭区间时刻给后端
+    const queueDateTimes = resolveQueueDateTimes(queueDateRange.value);
+    if (!queueDateTimes.startDate || !queueDateTimes.endDate) {
+      ElMessage.warning(isOutpatient ? '请选择有效的结算日期范围' : '请选择有效的入院日期范围');
       if (generation === queueFetchGeneration) {
+        queueNotInHospitalCapped.value = false;
         queueLoading.value = false;
       }
       return;
@@ -77,20 +87,24 @@ export function useMedicalTechQueue(options: UseMedicalTechQueueOptions) {
     const stayFilter = isOutpatient ? undefined : inpatientStayFilter.value;
     queueLoading.value = true;
     try {
-      const rows = await fetchQueueForDate({
-        encounterScope: encounterScope.value,
-        keyword: queueKeyword.value.trim() || undefined,
-        pendingDeviceOnly: pendingDeviceOnly.value || undefined,
-        executionQueueFilter: executionQueueFilter.value,
-        inpatientStayFilter: stayFilter,
-        startDate: outpatientDateTimes?.startDate,
-        endDate: outpatientDateTimes?.endDate,
-      });
+      const fetched = await fetchQueueForDate(
+        {
+          encounterScope: encounterScope.value,
+          keyword: queueKeyword.value.trim() || undefined,
+          pendingDeviceOnly: pendingDeviceOnly.value || undefined,
+          executionQueueFilter: executionQueueFilter.value,
+          inpatientStayFilter: stayFilter,
+          startDate: queueDateTimes.startDate,
+          endDate: queueDateTimes.endDate,
+        },
+        stayFilter,
+      );
       // 已有更新的拉取：丢弃本趟结果，避免门诊空窗覆盖住院队列
       if (generation !== queueFetchGeneration) {
         return;
       }
-      queueRows.value = rows;
+      queueRows.value = fetched.rows;
+      queueNotInHospitalCapped.value = fetched.capped;
       // 划价/冲销后重拉：同步刷新当前选中行余额等读模型（找不到则保留选中，避免刷新误清）
       const selectedId = preserveApiIdForRequest(selectedEncounterId.value);
       if (selectedId) {
@@ -159,9 +173,15 @@ export function useMedicalTechQueue(options: UseMedicalTechQueueOptions) {
     void loadPatientQueue();
   }
 
-  /** 日期变更：按新日期重查全部队列 */
+  /**
+   * 日期变更：空值回退默认窗（门诊近一周结算 / 住院近两个月入院），再重查。
+   */
   function handleQueueDateRangeChange(range: [string, string] | null) {
-    queueDateRange.value = range;
+    if (!range) {
+      queueDateRange.value = defaultQueueDateRange(encounterScope.value);
+    } else {
+      queueDateRange.value = range;
+    }
     void loadPatientQueue();
   }
 
@@ -207,9 +227,11 @@ export function useMedicalTechQueue(options: UseMedicalTechQueueOptions) {
     void loadPatientQueue();
   }
 
-  // 就诊类别变化：清空选中、复位在院筛并重查（执行态保持当前桶）
-  watch(encounterScope, () => {
+  // 就诊类别变化：复位在院筛与日期默认窗后重查（执行态保持当前桶）
+  watch(encounterScope, (scope) => {
     inpatientStayFilter.value = 'IN_HOSPITAL';
+    // 切 scope 时重置日期：门诊近一周结算、住院近两个月入院
+    queueDateRange.value = defaultQueueDateRange(scope);
     resetSelectionAndReloadQueue();
   });
 
@@ -221,6 +243,7 @@ export function useMedicalTechQueue(options: UseMedicalTechQueueOptions) {
     inpatientStayFilter,
     queueRows,
     queueLoading,
+    queueNotInHospitalCapped,
     loadPatientQueue,
     handleSelectPatient,
     handleQueueKeywordSearch,
@@ -234,10 +257,30 @@ export function useMedicalTechQueue(options: UseMedicalTechQueueOptions) {
 }
 
 /**
- * 门诊队列日历日 → 接口闭区间时刻（起日 00:00:00～止日 23:59:59）。
- * 只传 YYYY-MM-DD 会被后端当成当天 00:00:00，挂号时刻全部被滤掉。
+ * 按就诊类别给出队列默认日期窗：门诊=近一周结算；住院=近两个月入院。
+ *
+ * @param scope 门诊 / 住院
  */
-function resolveOutpatientQueueDateTimes(range: [string, string] | null): {
+function defaultQueueDateRange(scope: MedicalTechEncounterScope): [string, string] {
+  if (scope === 'INPATIENT') {
+    return getDateRangeQuick({
+      strategy: 'rolling-days',
+      spanDays: INPATIENT_QUEUE_DEFAULT_SPAN_DAYS,
+    });
+  }
+  return getDateRangeQuick({
+    strategy: 'rolling-days',
+    spanDays: OUTPATIENT_QUEUE_DEFAULT_SPAN_DAYS,
+  });
+}
+
+/**
+ * 队列日历日 → 接口闭区间时刻（起日 00:00:00～止日 23:59:59）。
+ * 只传 YYYY-MM-DD 会被后端当成当天 00:00:00，挂号/入院时刻全部被滤掉。
+ *
+ * @param range 起止日历日；空或非法时返回空起止
+ */
+function resolveQueueDateTimes(range: [string, string] | null): {
   endDate?: string;
   startDate?: string;
 } {
@@ -255,18 +298,28 @@ function resolveOutpatientQueueDateTimes(range: [string, string] | null): {
   };
 }
 
-/** 按日期条件逐页拼出全部队列行（单页上限 100） */
+/**
+ * 按日期拉队列行。
+ * 门诊/在院：最多 500×6 拼全量；住院不在院：只拉一页 100，避免出院大基数拖垮。
+ *
+ * @param filter 队列筛选项（不含分页）
+ * @param stayFilter 住院在院态；不在院时启用单页上限
+ */
 async function fetchQueueForDate(
   filter: Omit<PageMedicalTechPatientQueueRequest, 'pageNo' | 'pageSize'>,
-): Promise<MedicalTechPatientQueueItemDto[]> {
+  stayFilter: MedicalTechInpatientStayFilter | undefined,
+): Promise<{ capped: boolean; rows: MedicalTechPatientQueueItemDto[] }> {
+  const notInHospital = stayFilter === 'NOT_IN_HOSPITAL';
+  const pageSize = notInHospital ? NOT_IN_HOSPITAL_QUEUE_PAGE_SIZE : QUEUE_FETCH_PAGE_SIZE;
+  const maxPages = notInHospital ? 1 : QUEUE_FETCH_MAX_PAGES;
   const rows: MedicalTechPatientQueueItemDto[] = [];
   let pageNo = 1;
   let total = Number.POSITIVE_INFINITY;
-  while (pageNo <= QUEUE_FETCH_MAX_PAGES && rows.length < total) {
+  while (pageNo <= maxPages && rows.length < total) {
     const page = await httpPageMedicalTechPatientQueue({
       ...filter,
       pageNo,
-      pageSize: QUEUE_FETCH_PAGE_SIZE,
+      pageSize,
     });
     const content = page.content ?? [];
     // 本页追加到日期结果，空页即停
@@ -277,5 +330,7 @@ async function fetchQueueForDate(
     }
     pageNo += 1;
   }
-  return rows;
+  // 不在院满单页：提示用户缩窗/关键字（可能恰好 100 条无更多，提示仍无害）
+  const capped = notInHospital && rows.length >= NOT_IN_HOSPITAL_QUEUE_PAGE_SIZE;
+  return { capped, rows };
 }

@@ -465,7 +465,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryParams as Record<string, unknown>" label-width="96px">
@@ -497,20 +497,6 @@ onMounted(async () => {
                 />
               </ElSelect>
             </ElFormItem>
-            <ElFormItem label="计划发药日">
-              <ElDatePicker
-                v-model="plannedDateRange"
-                type="daterange"
-                value-format="YYYY-MM-DD"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                :clearable="false"
-                :shortcuts="dateRangeShortcuts"
-                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
-                @change="handleQuery"
-              />
-            </ElFormItem>
             <ElFormItem label="展示模式">
               <ElSelect
                 v-model="queryParams.presentationMode"
@@ -524,6 +510,22 @@ onMounted(async () => {
                   :value="item.value"
                 />
               </ElSelect>
+            </ElFormItem>
+            <!-- 宽日期沉 fields 末尾（08 §5 / §13.2） -->
+            <ElFormItem label="计划发药日">
+              <ElDatePicker
+                v-model="plannedDateRange"
+                type="daterange"
+                unlink-panels
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                :clearable="false"
+                :shortcuts="dateRangeShortcuts"
+                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
+                @change="handleQuery"
+              />
             </ElFormItem>
           </template>
           <template #actions>

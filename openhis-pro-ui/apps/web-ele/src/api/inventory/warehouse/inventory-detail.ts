@@ -14,6 +14,10 @@ const BASE = '/inventoryWarehouseInventoryDetail';
 export interface OptionDto {
   value?: string;
   label?: string;
+  /** 拼音检索码（供应商等 filterable 下拉） */
+  pyStr?: string;
+  /** 五笔检索码 */
+  wbStr?: string;
 }
 
 /** IF-INV-DTL-01 入参（当前无业务字段）。 */
@@ -59,6 +63,8 @@ export interface PageInventoryDetailCurrentRequest {
   medicationCategoryCodes?: string[];
   deviceCategoryCodes?: string[];
   warehouseIds?: string[];
+  /** 货位主键多选；仅收窄有货位的库存行 */
+  locationStoreIds?: string[];
   supplierIds?: string[];
   chrgitmLvList?: number[];
   /** 重点药类型（四旗 KeyDrugType code）；仅收窄药品行 */
@@ -93,6 +99,10 @@ export interface InventoryDetailListRowDto {
   lotNumber?: string;
   warehouseId?: string;
   warehouseName?: string;
+  /** 货位主键；无货位库房为空 */
+  locationStoreId?: string;
+  /** 货位名称；无货位时为空 */
+  locationStoreName?: string;
   supplierId?: string;
   supplierName?: string;
   productionDate?: string;
@@ -157,6 +167,8 @@ export interface SumInventoryDetailCurrentRequest {
   medicationCategoryCodes?: string[];
   deviceCategoryCodes?: string[];
   warehouseIds?: string[];
+  /** 货位主键多选；仅收窄有货位的库存行 */
+  locationStoreIds?: string[];
   supplierIds?: string[];
   chrgitmLvList?: number[];
   /** 重点药类型（四旗 KeyDrugType code）；仅收窄药品行 */

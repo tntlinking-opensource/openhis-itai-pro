@@ -19,6 +19,7 @@ import {
 
 import AppDialog from '#/components/app-dialog.vue';
 import { useRequest } from '#/hooks/use-request';
+import { resolveUserFacingApiMessage } from '#/utils/format/api-message';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 
 import { createInpatientDischargeAdvice } from '../advice/services/inpatient-advice-discharge';
@@ -99,7 +100,7 @@ watch(visible, (open) => {
   if (!open) {
     return;
   }
-  form.plannedDischargeTime = dayjs().format('YYYY-MM-DD HH:mm:ss');
+  form.plannedDischargeTime = dayjs().second(0).millisecond(0).format('YYYY-MM-DD HH:mm:ss');
   form.outWayCode = '';
   form.reasonText = '';
   form.deceasedDate = '';
@@ -115,7 +116,8 @@ watch(isDeathOutWay, (death) => {
   if (death) {
     if (!form.deceasedDate.trim()) {
       form.deceasedDate =
-        form.plannedDischargeTime.trim() || dayjs().format('YYYY-MM-DD HH:mm:ss');
+        form.plannedDischargeTime.trim() ||
+        dayjs().second(0).millisecond(0).format('YYYY-MM-DD HH:mm:ss');
     }
     return;
   }
@@ -171,10 +173,10 @@ async function handleSubmit() {
       sourceLocationId: resolveSourceLocationId(),
     });
     if (res.success === false) {
-      ElMessage.error(String(res.message || '').trim() || '开立出院医嘱失败');
+      ElMessage.error(resolveUserFacingApiMessage(res.message, '开立出院医嘱失败'));
       return;
     }
-    ElMessage.success(String(res.message || '').trim() || '出院医嘱已开立并签发');
+    ElMessage.success(resolveUserFacingApiMessage(res.message, '出院医嘱已开立并签发'));
     visible.value = false;
     emit('success');
   } catch (error: unknown) {
@@ -213,7 +215,8 @@ function handleCancel() {
           v-model="form.plannedDischargeTime"
           type="datetime"
           value-format="YYYY-MM-DD HH:mm:ss"
-          format="YYYY-MM-DD HH:mm"
+          format="YYYY-MM-DD HH:mm:ss"
+          time-format="HH:mm:ss"
           placeholder="默认当前时间"
           class="w-full"
           :disabled="dialogLoading"
@@ -248,7 +251,8 @@ function handleCancel() {
             v-model="form.deceasedDate"
             type="datetime"
             value-format="YYYY-MM-DD HH:mm:ss"
-            format="YYYY-MM-DD HH:mm"
+            format="YYYY-MM-DD HH:mm:ss"
+            time-format="HH:mm:ss"
             placeholder="请选择死亡时间"
             class="w-full"
             :disabled="dialogLoading"

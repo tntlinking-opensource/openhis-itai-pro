@@ -15,12 +15,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 /**
  * 菜单与 Navigation 权限自动同步：权限与可见页面一一对应。
  *
  * <p>目录不生成权限；隐藏/停用/删除的菜单撤销对应 Navigation 权限、清空角色/用户授权并清空 {@link Menu#getPermissionName()}；
- * 重新显示且启用后恢复权限定义与绑定。</p>
+ * 重新显示且启用后恢复权限定义与绑定（含软删行复活，避免 UNIQUE(name) 冲突）。</p>
  */
 @Component
 public class MenuViewPermissionProvisioner {
@@ -61,6 +62,8 @@ public class MenuViewPermissionProvisioner {
         String permissionName = resolvePermissionName(menu);
         ensureNavigationRootPermission();
         upsertViewPermission(permissionName, menu);
+        // 隐藏时级联软删的角色/用户授权一并恢复
+        permissionGrantService.restoreAllGrantsForPermission(permissionName);
         menu.setPermissionName(permissionName);
     }
 
@@ -77,10 +80,12 @@ public class MenuViewPermissionProvisioner {
 
     private void ensureNavigationRootPermission() {
         String rootName = MenuNavigationPermissionNames.ROOT;
-        if (permissionRepository.existsByName(rootName)) {
+        Permission root = findPermissionIncludingDeleted(rootName);
+        if (root != null) {
+            revivePermissionIfDeleted(root, "导航菜单", null);
             return;
         }
-        Permission root = new Permission();
+        root = new Permission();
         root.setName(rootName);
         root.setDisplayName("导航菜单");
         root.setDescription("由业务菜单自动生成的入口权限分组");
@@ -90,8 +95,8 @@ public class MenuViewPermissionProvisioner {
     }
 
     private void upsertViewPermission(String permissionName, Menu menu) {
-        Permission permission = permissionRepository.findByName(permissionName).orElse(null);
         String displayName = buildPermissionDisplayName(menu);
+        Permission permission = findPermissionIncludingDeleted(permissionName);
         if (permission == null) {
             permission = new Permission();
             permission.setName(permissionName);
@@ -102,6 +107,24 @@ public class MenuViewPermissionProvisioner {
             permissionRepository.save(permission);
             return;
         }
+        revivePermissionIfDeleted(permission, displayName, MenuNavigationPermissionNames.ROOT);
+    }
+
+    /**
+     * 含软删查询；name 唯一，至多一行。
+     */
+    private Permission findPermissionIncludingDeleted(String permissionName) {
+        List<Permission> rows = permissionRepository.findAllByName(permissionName);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        return rows.get(0);
+    }
+
+    /**
+     * 复活软删权限并刷新展示名/父级（已存活则仅在展示名变化时更新）。
+     */
+    private void revivePermissionIfDeleted(Permission permission, String displayName, String parentName) {
         boolean changed = false;
         if (Boolean.TRUE.equals(permission.getIsDeleted())) {
             permission.setIsDeleted(false);
@@ -111,6 +134,11 @@ public class MenuViewPermissionProvisioner {
         }
         if (displayName != null && !displayName.equals(permission.getDisplayName())) {
             permission.setDisplayName(displayName);
+            changed = true;
+        }
+        if (parentName != null
+            && (permission.getParentName() == null || !parentName.equals(permission.getParentName()))) {
+            permission.setParentName(parentName);
             changed = true;
         }
         if (changed) {
@@ -124,18 +152,17 @@ public class MenuViewPermissionProvisioner {
             return;
         }
         permissionGrantService.revokeAllGrantsForPermission(permissionName);
-        permissionRepository.findByName(permissionName).ifPresent(permission -> {
-            if (Boolean.TRUE.equals(permission.getIsDeleted())) {
-                return;
-            }
-            permission.setIsDeleted(true);
-            permission.setDeletedAt(LocalDateTime.now());
-            Long userId = currentUser.getCurrentUserId();
-            if (userId != null) {
-                permission.setDeletedBy(userId);
-            }
-            permissionRepository.save(permission);
-        });
+        Permission permission = findPermissionIncludingDeleted(permissionName);
+        if (permission == null || Boolean.TRUE.equals(permission.getIsDeleted())) {
+            return;
+        }
+        permission.setIsDeleted(true);
+        permission.setDeletedAt(LocalDateTime.now());
+        Long userId = currentUser.getCurrentUserId();
+        if (userId != null) {
+            permission.setDeletedBy(userId);
+        }
+        permissionRepository.save(permission);
     }
 
     private String resolveExistingPermissionName(Menu menu) {

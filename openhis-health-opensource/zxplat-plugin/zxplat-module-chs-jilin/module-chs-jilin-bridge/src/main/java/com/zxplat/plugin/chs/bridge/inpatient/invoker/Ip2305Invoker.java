@@ -7,18 +7,18 @@ package com.zxplat.plugin.chs.bridge.inpatient.invoker;
 import static com.zxplat.framework.core.application.util.StringUtils.isNotEmpty;
 
 import com.zxplat.plugin.chs.bridge.inpatient.assembler.InpatientSettleCommandAssembler;
+import com.zxplat.plugin.chs.bridge.inpatient.support.Ip2305LocalCommitSupport;
+import com.zxplat.plugin.chs.bridge.settlement.support.ChsActivityPackageFeeExpandSupport;
 import com.zxplat.plugin.chs.domain.inpatient.command.IpRevokeSettleCommand;
 import com.zxplat.plugin.chs.domain.inpatient.result.IpRevokeSettleResult;
 import com.zxplat.plugin.chs.domain.inpatient.command.IpSettleContext;
 import com.zxplat.plugin.chs.domain.inpatient.entity.YbInpatientPreSettle;
-import com.zxplat.plugin.chs.domain.inpatient.service.YbInpatientFeeUploadDomainService;
 import com.zxplat.plugin.chs.domain.inpatient.service.YbInpatientPreSettleDomainService;
 import com.zxplat.plugin.chs.domain.inpatient.service.YbInpatientPreSettleQueryService;
+import com.zxplat.plugin.chs.domain.settlement.support.ChargeItemIdsSupport;
 import com.zxplat.plugin.chs.domain.settlement.YbSettlementVoucherStatus;
 import com.zxplat.plugin.chs.domain.settlement.entity.YbSettlementRecord;
-import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementRecordDomainService;
 import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementRecordQueryService;
-import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementReversalDomainService;
 import com.zxplat.plugin.chs.domain.settlement.support.SetlinfoFieldSupport;
 import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.plugin.chs.gateway.observability.ChsInvokeLogContext;
@@ -35,26 +35,31 @@ import com.zxplat.plugin.chs.gateway.scheme.inpatient.assembler.IpInpatientSettl
 import com.zxplat.plugin.chs.bridge.outpatient.mapper.SetlinfoIntegrationMapper;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 
 /**
  * 【2305】撤销住院正式结算 Invoker。
  *
- * <p>出站：{@link InsuranceGatewayClient}；副作用：读 yb_settlement_record、yb_inpatient_pre_settle，写 yb_settlement_reversal、yb_settlement_record、yb_inpatient_pre_settle、yb_inpatient_fee_upload。</p>
+ * <p>出站：{@link InsuranceGatewayClient}；副作用：读 yb_settlement_record、yb_inpatient_pre_settle，
+ * 经 {@link Ip2305LocalCommitSupport} {@code REQUIRES_NEW} 写 yb_settlement_reversal /
+ * yb_settlement_record / 预结算与费用上传 / 支付桥表，避免后续 2405 失败回滚造成单边。</p>
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class Ip2305Invoker {
 
     private final InsuranceGatewayClient gatewayClient;
     private final YbSettlementRecordQueryService settlementRecordQueryService;
-    private final YbSettlementRecordDomainService settlementRecordDomainService;
-    private final YbSettlementReversalDomainService settlementReversalDomainService;
     private final YbInpatientPreSettleDomainService inpatientPreSettleDomainService;
     private final YbInpatientPreSettleQueryService inpatientPreSettleQueryService;
-    private final YbInpatientFeeUploadDomainService inpatientFeeUploadDomainService;
+    private final ChsActivityPackageFeeExpandSupport activityPackageFeeExpandSupport;
+    private final Ip2305LocalCommitSupport localCommitSupport;
 
     /**
      * 撤销住院正式结算并回写回执与预结算状态。
@@ -120,17 +125,35 @@ public class Ip2305Invoker {
         ChsSetlinfoOutput revokeSetlinfo = Ip2305OutputParser.requireSetlinfo(body2305);
         String setldetailJson = SetlinfoFieldSupport.extractSetldetailJson(body2305.getOutput());
 
-        settlementReversalDomainService.persistReversal(
-            record,
-            SetlinfoIntegrationMapper.toPlatformFields(revokeSetlinfo),
-            setldetailJson,
-            command.getOperatorId(),
-            ChsInvokeLogContextSupport.currentInvokeLogId());
-        settlementRecordDomainService.save(record);
+        // Pre：快照可能仍记父账单 id；上传行按子 id 唯一，先展开再进独立事务
+        List<Long> feeUploadChargeItemIds = Collections.emptyList();
+        Long preSettleId = null;
         if (pre != null) {
-            inpatientPreSettleDomainService.markRevokedAndSave(pre);
-            inpatientFeeUploadDomainService.markSettleRevokedByPreSettle(pre, tenantId);
+            preSettleId = pre.getId();
+            feeUploadChargeItemIds = activityPackageFeeExpandSupport.expandToFeeUploadChargeItemIds(
+                ChargeItemIdsSupport.parseIds(pre.getChargeItemIds()));
         }
+        // Cmd：平台已撤 → 本地 REQUIRES_NEW 同态提交，防外层 2405 失败回滚成单边
+        try {
+            localCommitSupport.commitAfterPlatformSuccess(
+                record.getId(),
+                tenantId,
+                SetlinfoIntegrationMapper.toPlatformFields(revokeSetlinfo),
+                setldetailJson,
+                command.getOperatorId(),
+                ChsInvokeLogContextSupport.currentInvokeLogId(),
+                preSettleId,
+                feeUploadChargeItemIds);
+        } catch (RuntimeException ex) {
+            log.error(
+                "2305 平台成功但本地同态落库失败，须运维核对；settlementRecordId={} setlId={}",
+                record.getId(),
+                record.getSetlId(),
+                ex);
+            throw ex;
+        }
+        // Asm：内存实体与独立事务对齐，供调用方读状态
+        record.setStatus(YbSettlementVoucherStatus.REVOKED);
 
         return new IpRevokeSettleResult()
             .setSettlementRecordId(record.getId())

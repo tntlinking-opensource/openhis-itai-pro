@@ -60,8 +60,49 @@ export function terminologyCodeByLabel(
   return '';
 }
 
+/** 是否「立即」频次项（展示名或 STAT） */
+export function isImmediateMedicationRateOption(
+  opt: Pick<TerminologyOptionDto, 'label' | 'value'> | null | undefined,
+): boolean {
+  if (!opt) return false;
+  const label = String(opt.label ?? '').trim();
+  const value = String(opt.value ?? '')
+    .trim()
+    .toUpperCase();
+  return label === '立即' || value === 'STAT';
+}
+
+/** 频次码是否「立即」（码本身或术语展示名） */
+export function isImmediateMedicationRateCode(
+  code: null | string | undefined,
+  options?: TerminologyOptionDto[],
+): boolean {
+  const c = String(code ?? '').trim();
+  if (!c) return false;
+  if (c.toUpperCase() === 'STAT') return true;
+  const hit = (options ?? []).find((o) => String(o.value ?? '').trim() === c);
+  if (hit && isImmediateMedicationRateOption(hit)) return true;
+  return String(hit?.label ?? '').trim() === '立即';
+}
+
 /**
- * 医嘱频次默认值：临时 →「立即」；其余 → 术语首项。
+ * 住院长期医嘱频次下拉：隐藏「立即」。
+ * 临时/出院带药等保持全量。
+ */
+export function filterMedicationRateOptionsForTherapy(
+  options: TerminologyOptionDto[] | undefined,
+  therapy?: null | string,
+): TerminologyOptionDto[] {
+  const list = options ?? [];
+  const therapyCode = String(therapy ?? '')
+    .trim()
+    .toUpperCase();
+  if (therapyCode !== 'LONG_TERM') return list;
+  return list.filter((opt) => !isImmediateMedicationRateOption(opt));
+}
+
+/**
+ * 医嘱频次默认值：临时 →「立即」；长期 → 非「立即」首项；其余 → 术语首项。
  * 「立即」未配置时回落首项，避免空频次。
  */
 export function defaultMedicationRateCode(
@@ -73,6 +114,9 @@ export function defaultMedicationRateCode(
     .toUpperCase();
   if (therapyCode === 'TEMPORARY') {
     return terminologyCodeByLabel(options, '立即') || firstTerminologyCode(options);
+  }
+  if (therapyCode === 'LONG_TERM') {
+    return firstTerminologyCode(filterMedicationRateOptionsForTherapy(options, 'LONG_TERM'));
   }
   return firstTerminologyCode(options);
 }

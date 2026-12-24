@@ -18,6 +18,7 @@ import com.zxplat.application.report.medicationdispense.inpatient.response.PageI
 import com.zxplat.application.report.medicationdispense.inpatient.response.SummarizeInpatientMedicationDispenseReportResponse;
 import com.zxplat.application.report.medicationdispense.inpatient.support.InpatientMedicationDispenseReportQuerySupport;
 import com.zxplat.application.shared.report.ReportDateTimeWindowSupport;
+import com.zxplat.application.shared.report.ReportExportSaleAmountAlignSupport;
 import com.zxplat.application.shared.report.ReportPatientSettlementContextAssembler;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -195,11 +196,12 @@ public class InpatientMedicationDispenseReportAppService {
             List<DeptIssueReportLineQueryModel> deptLines = List.of();
             Map<Long, Long> organizationIdByPurposeLocationId = null;
             Map<Long, String> categoryCodeByMedicationId = null;
-            // Pre：科室维仅领用侧有组织主键；类型维仅患者侧有 category；按来源+维度决定查哪一路
+            // Pre：科室维仅领用侧；类型/患者维仅患者侧；按来源+维度决定查哪一路
             boolean queryPatient = this.inpatientMedicationDispenseReportQuerySupport.includePatientDispense(sourceCode)
                 && !MedicationDispenseReportConstants.SUMMARY_DIMENSION_DEPARTMENT.equals(summaryDimension);
             boolean queryDept = this.inpatientMedicationDispenseReportQuerySupport.includeDeptIssue(sourceCode)
-                && !MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(summaryDimension);
+                && !MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(summaryDimension)
+                && !MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(summaryDimension);
             // 患者侧：一次扫描净数量分桶 + slip（金额复用 slip，禁止二次 findAll）
             if (queryPatient) {
                 MedicationDispenseRecordPageQuery recordQuery =
@@ -208,6 +210,7 @@ public class InpatientMedicationDispenseReportAppService {
                         request.getDispenseDateTo(),
                         request.getRecordTypeCode(),
                         request.getPharmacyLocationId(),
+                        request.getLocationStoreId(),
                         request.getDispenserPractitionerId(),
                         request.getMedicationCategoryCodes(),
                         request.getDrugKeyword(),
@@ -326,7 +329,7 @@ public class InpatientMedicationDispenseReportAppService {
             boolean queryDept = this.inpatientMedicationDispenseReportQuerySupport.includeDeptIssue(sourceCode);
             int pageNo = request.getPageNo();
             int pageSize = request.getPageSize();
-            // Pre：患者单源 → slip 领域分页，禁止 pageNo*pageSize 前缀预取
+            // Pre：患者单源 → 默认 BY_DEFINITION 合并分页；显式 LINE 走发放行真分页
             if (queryPatient && !queryDept) {
                 MedicationDispenseRecordPageQuery patientQuery =
                     this.inpatientMedicationDispenseReportQuerySupport.buildPatientRecordQuery(
@@ -334,6 +337,7 @@ public class InpatientMedicationDispenseReportAppService {
                         request.getDispenseDateTo(),
                         request.getRecordTypeCode(),
                         request.getPharmacyLocationId(),
+                        request.getLocationStoreId(),
                         request.getDispenserPractitionerId(),
                         request.getMedicationCategoryCodes(),
                         request.getDrugKeyword(),
@@ -343,6 +347,17 @@ public class InpatientMedicationDispenseReportAppService {
                         request.getKeyDrugType(),
                         pageNo,
                         pageSize);
+                // Pre：空/默认 BY_DEFINITION → 就诊+品规领域合并分页；显式 LINE 才逐条发放
+                if (this.inpatientMedicationDispenseReportQuerySupport.isMergeByDefinition(
+                    request.getLineMergeMode())) {
+                    Page<InpatientMedicationDispenseDetailRowDto> mergedPage =
+                        this.inpatientMedicationDispenseReportQuerySupport.pageMergedPatientDetailRows(
+                            patientQuery);
+                    // Asm：total=分组合计数，非发放行数
+                    return this.inpatientMedicationDispenseReportMapper.toPageDetailResponse(
+                        mergedPage.getContent(), mergedPage.getTotalElements(), pageNo, pageSize);
+                }
+                // Pre：显式 LINE → slip 领域真分页
                 Page<MedicationDispenseSlipQueryModel> slipPage =
                     this.inpatientMedicationDispenseReportQuerySupport.pagePatientSlips(patientQuery);
                 List<InpatientMedicationDispenseDetailRowDto> rows =
@@ -439,6 +454,11 @@ public class InpatientMedicationDispenseReportAppService {
                     exportRows.add(
                         this.inpatientMedicationDispenseReportMapper.toExportRowFromDetail(row));
                 }
+                // Asm：明细售价总价两位与 sumThenSettle 对齐，Excel SUM=汇总权威合计
+                ReportExportSaleAmountAlignSupport.alignDetailSaleAmounts(
+                    exportRows,
+                    InpatientMedicationDispenseExportRowDto::getSaleAmount,
+                    InpatientMedicationDispenseExportRowDto::setSaleAmount);
             }
             // Asm：并集导出行 + 前端 exportColumns 裁剪列头
             byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
@@ -472,7 +492,7 @@ public class InpatientMedicationDispenseReportAppService {
         boolean queryPatient =
             this.inpatientMedicationDispenseReportQuerySupport.includePatientDispense(sourceCode);
         boolean queryDept = this.inpatientMedicationDispenseReportQuerySupport.includeDeptIssue(sourceCode);
-        // 患者单源：有界 list
+        // 患者单源：有界 list；默认合并上限落在合并行
         if (queryPatient && !queryDept) {
             MedicationDispenseRecordPageQuery patientQuery =
                 this.inpatientMedicationDispenseReportQuerySupport.buildPatientRecordQuery(
@@ -480,6 +500,7 @@ public class InpatientMedicationDispenseReportAppService {
                     request.getDispenseDateTo(),
                     request.getRecordTypeCode(),
                     request.getPharmacyLocationId(),
+                    request.getLocationStoreId(),
                     request.getDispenserPractitionerId(),
                     request.getMedicationCategoryCodes(),
                     request.getDrugKeyword(),
@@ -489,6 +510,13 @@ public class InpatientMedicationDispenseReportAppService {
                     request.getKeyDrugType(),
                     1,
                     PharmacyDispenseRecordExportConstants.EXPORT_MAX_ROWS);
+            // Pre：默认合并时上限落在合并行，禁止先物化全窗发放再截断
+            if (this.inpatientMedicationDispenseReportQuerySupport.isMergeByDefinition(
+                request.getLineMergeMode())) {
+                return this.inpatientMedicationDispenseReportQuerySupport.listMergedPatientDetailRows(
+                    patientQuery);
+            }
+            // Pre：显式 LINE → 有界发放 list
             List<MedicationDispenseSlipQueryModel> slips =
                 this.inpatientMedicationDispenseReportQuerySupport.listPatientSlips(patientQuery);
             return this.inpatientMedicationDispenseReportQuerySupport.assemblePatientDetailRows(slips);

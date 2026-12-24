@@ -44,6 +44,10 @@ public class DoctorStationAdviceOrderBindRowDto {
     @Schema(description = "目标展示名")
     private String targetItemName;
 
+    /** 目标业务编码（目录 {@code bus_no}）。 */
+    @Schema(description = "目标业务编码 bus_no")
+    private String targetItemBusNo;
+
     /** 数量分子。 */
     @Schema(description = "数量分子")
     private BigDecimal quantityNumerator;

@@ -4,6 +4,12 @@ export type NurseStationCostDetailPresentationMode = 'DETAIL' | 'SUMMARY';
 /** 费用明细状态筛选（与 ChargeItemStatus code 一致） */
 export type NurseStationCostDetailStatusFilter = 'PENDING_SETTLEMENT' | 'SETTLED';
 
+/** 筛选项（与后端 OptionDto value/label 对齐） */
+export interface NurseStationCostDetailFilterOptionDto {
+  value?: string;
+  label?: string;
+}
+
 /** 费用明细页初始化响应 */
 export interface LoadNurseStationCostDetailPageInitResponse {
   dateFrom?: string;
@@ -12,6 +18,10 @@ export interface LoadNurseStationCostDetailPageInitResponse {
   presentationOptions?: NurseStationCostDetailPresentationOptionDto[];
   statusFilterOptions?: NurseStationCostDetailPresentationOptionDto[];
   expenseBlockOrder?: string[];
+  /** 类型（产品实际分类）筛选选项 */
+  categoryOptions?: NurseStationCostDetailFilterOptionDto[];
+  /** 病案结算项筛选选项 */
+  mrSettlementTypeOptions?: NurseStationCostDetailFilterOptionDto[];
 }
 
 /** 展示模式选项 */
@@ -30,14 +40,19 @@ export interface QueryNurseStationInpatientCostDetailRequest {
   statusEnum: NurseStationCostDetailStatusFilter;
   /** 项目关键字：名称或院内编码模糊（可选） */
   keyword?: string;
+  /** 类型（产品实际分类 code）多选；空不过滤 */
+  categoryCodes?: string[];
+  /** 病案结算项 code 多选；空不过滤；打印不输出该列 */
+  mrSettlementTypeCodes?: string[];
   /**
    * 费用清单打印：成对剔除冲销留痕（原行+冲销行均不返回；
    * 冲销可在日期窗外仍剔除窗内原行）。页面 Tab 勿传。
    */
   excludeOffsetPairs?: boolean;
   /**
-   * 业务单据打印：true 时**仅检验**费用清单/明细单出子账单、不出父项。
-   * 检查/治疗仍出父项。页面 Tab 勿传（默认 false）。国基打印入口传 true。
+   * 住院业务打印：true 时有诊疗子账单的费用清单/明细单只出子项、不出父项
+   * （检验/检查/治疗等同；父子不同时出）；并按目录执行次数拆成「数量=1」多行。
+   * 页面 Tab 勿传（默认 false）。院点住院打印入口传 true。
    */
   printExpandPackageChildren?: boolean;
   /**
@@ -45,6 +60,11 @@ export interface QueryNurseStationInpatientCostDetailRequest {
    * 明细/汇总/合计同一口径。未勾选勿传。
    */
   anesthesiaStatisticsOnly?: boolean;
+  /**
+   * 手术统计：true=仅手术相关费用 + 手麻计费中挂手术父项的划价费用；
+   * 明细/汇总/合计同一口径。与麻醉统计互斥；未勾选勿传。
+   */
+  surgeryStatisticsOnly?: boolean;
 }
 
 /** 查询住院费用明细响应 */
@@ -52,7 +72,17 @@ export interface QueryNurseStationInpatientCostDetailResponse {
   presentationMode?: NurseStationCostDetailPresentationMode | string;
   detailLines?: NurseStationCostDetailLineDto[];
   summaryLines?: NurseStationCostSummaryLineDto[];
+  /** 与明细/汇总行同口径合计（含手术/麻醉统计过滤） */
   totals?: NurseStationCostDetailTotalsDto;
+  /**
+   * 住院就诊合计（未做手术/麻醉统计域过滤）。
+   * 仅 surgeryStatisticsOnly / anesthesiaStatisticsOnly 场景返回。
+   */
+  encounterTotals?: NurseStationCostDetailTotalsDto;
+  /** 类型筛选项（本窗产品分类去重；优先于 init 术语） */
+  categoryOptions?: NurseStationCostDetailFilterOptionDto[];
+  /** 病案结算项筛选项（本窗目录去重） */
+  mrSettlementTypeOptions?: NurseStationCostDetailFilterOptionDto[];
 }
 
 /** 费用明细行 */
@@ -85,6 +115,10 @@ export interface NurseStationCostDetailLineDto {
   chrgitmLv?: number | string;
   /** 医保等级展示（甲类/乙类/丙类等） */
   chrgitmLvText?: string;
+  /** 病案结算类型 code（页面列/筛选；打印不输出） */
+  mrSettlementTypeCode?: string;
+  /** 病案结算项展示名（页面列；打印不输出） */
+  mrSettlementTypeDisplay?: string;
 }
 
 /** 费用汇总行 */
@@ -99,9 +133,18 @@ export interface NurseStationCostSummaryLineDto {
   chrgitmLv?: number | string;
   /** 医保等级展示（甲类/乙类/丙类等） */
   chrgitmLvText?: string;
+  /** 病案结算类型 code（页面列/筛选；打印不输出） */
+  mrSettlementTypeCode?: string;
+  /** 病案结算项展示名（页面列；打印不输出） */
+  mrSettlementTypeDisplay?: string;
   unitPrice?: number | string;
   lineTotalAmount?: number | string;
   packageQuantity?: number;
+  /**
+   * 诊疗子账单同一父套餐重复次数；仅同槽数量单位一致且 >1 时数量列缀「(×N)」；
+   * 各位数量不等时后端不回填，数量列改为合计。
+   */
+  packageRepeatCount?: number;
   splitUnitQuantity?: number | string;
   packageUnitCode?: string;
   packageUnitDisplay?: string;
@@ -134,7 +177,7 @@ export type NurseStationCostSummaryActivityType = 'EXECUTE' | 'PRICING' | 'AUTO_
 
 /** 费用合计 */
 export interface NurseStationCostDetailTotalsDto {
-  /** 预交金合计（库内账户余额；不计入 grandTotal） */
+  /** 预交金合计（本就诊原交预交金；不含退款；不计入 grandTotal） */
   prepayNetBalance?: number | string;
   medicationTotal?: number | string;
   serviceTotal?: number | string;

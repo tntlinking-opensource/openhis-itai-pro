@@ -101,4 +101,25 @@ public class NationalCatalogItemResult {
 
     @Schema(description = "1301 最小计价单位 min_prcunt（限价口径）")
     private String minPrcunt;
+
+    @Schema(description = "1305 计价单位 med_serv_pric_unit")
+    private String medServPricUnit;
+
+    @Schema(description = "1305 计价单位名称 med_serv_pric_unit_name")
+    private String medServPricUnitName;
+
+    @Schema(description = "1305 诊疗项目说明 med_serv_item_desc")
+    private String medServItemDesc;
+
+    @Schema(description = "1305 诊疗除外内容 med_serv_excluded")
+    private String medServExcluded;
+
+    @Schema(description = "1305 诊疗项目内涵 med_serv_connotation")
+    private String medServConnotation;
+
+    @Schema(description = "1305 服务项目类别 med_serv_category")
+    private String medServCategory;
+
+    @Schema(description = "1305 项目说明 med_serv_proj_note")
+    private String medServProjNote;
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { InpatientAdviceQuickAction } from './components/inpatient-advice-quick-action-bar.vue';
+import type { InpatientAdviceQuickAction } from './components/inpatient-advice-quick-action.types';
 
 import type { ServiceApplyDocumentGroup } from '#/views/outpatient/doctor-station/service-apply/service-apply-doc-groups';
 
@@ -23,6 +23,8 @@ const props = withDefaults(
     includeTcmPrescriptions?: boolean;
     /** 行操作「执行记录」（仅病案首页医嘱侧栏打开） */
     showExecutionRecord?: boolean;
+    /** 结算后嘱托改错（病案首页已结算且未归档） */
+    allowSettledEntrustCorrection?: boolean;
   }>(),
   {
     encounterId: '',
@@ -31,6 +33,7 @@ const props = withDefaults(
     defaultTimeSortOrder: undefined,
     includeTcmPrescriptions: false,
     showExecutionRecord: false,
+    allowSettledEntrustCorrection: false,
   },
 );
 
@@ -44,6 +47,10 @@ const workspaceRef = ref<InstanceType<typeof InpatientAdviceWorkspace> | null>(n
 defineExpose({
   loadAdviceInit: () => workspaceRef.value?.loadAdviceInit(),
   reload: () => workspaceRef.value?.reload(),
+  /** 总览快捷开立：打开医嘱编辑卡 */
+  openAdviceEditor: () => workspaceRef.value?.handleAdd(),
+  /** 当前开立时间正倒序（病案打印跟列表同序） */
+  getTimeSortOrder: (): 'asc' | 'desc' => workspaceRef.value?.getTimeSortOrder?.() ?? 'desc',
 });
 </script>
 

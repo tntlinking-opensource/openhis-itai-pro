@@ -31,6 +31,9 @@ public class PreviewNoticeApplyResponse {
     /** 预计未收费同步次数。 */
     private int unchargedSyncCount;
 
-    /** 样例行。 */
+    /** 样例行（当前页）。 */
     private List<ApplyPreviewSampleDto> samples = new ArrayList<>();
+
+    /** 样例总数（含关键字过滤后）。 */
+    private long sampleTotal;
 }

@@ -1,4 +1,5 @@
--- OpenHIS 产品演示院点专属迁移（当前无定点种子）。
--- 后续院点差异 DDL/DML 按 V2、V3… 追加本目录。
+-- OpenHIS 产品演示院点专属迁移占位。
+-- V2__seed_basic_catalog.sql：基础目录演示种子（药品/诊疗/耗材/诊断/科室库房等）。
+-- 手动补灌见同模块 db/manual/openhis_basic_seed.sql。
 
 SELECT 1;

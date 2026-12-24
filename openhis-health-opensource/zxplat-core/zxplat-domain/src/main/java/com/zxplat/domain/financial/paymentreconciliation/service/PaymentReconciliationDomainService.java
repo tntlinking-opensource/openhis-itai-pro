@@ -24,6 +24,7 @@ import com.zxplat.domain.share.enums.PaymentKind;
 import com.zxplat.domain.share.enums.PaymentStatus;
 import com.zxplat.domain.share.enums.PaymentType;
 import com.zxplat.domain.share.events.financial.paymentreconciliation.*;
+import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.domain.event.IDomainEventPublisher;
 import com.zxplat.framework.core.infrastructure.sequence.BusinessSequenceService;
@@ -37,7 +38,11 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 支付流水聚合写侧领域服务。
@@ -162,6 +167,10 @@ public class PaymentReconciliationDomainService {
         if (cmd.getTenderedAmount() != null) {
             payment.setTenderedAmount(cmd.getTenderedAmount());
         }
+        // Pre：折扣套餐审计字段（可空=本笔未用折扣）；停用套餐仍可按 bus_no 回查
+        payment.setDiscountPackageBusNo(cmd.getDiscountPackageBusNo());
+        payment.setCashierDiscountRate(cmd.getCashierDiscountRate());
+        payment.setCashierDiscountAmount(cmd.getCashierDiscountAmount());
         paymentRepository.save(payment);
         List<PaymentYbSettlementItemCommand> ybItems = this.persistYbSettlements(payment.getId(), cmd.getYbSettlements());
         if (cmd.getPayReceiptDetails() != null) {
@@ -190,6 +199,10 @@ public class PaymentReconciliationDomainService {
         payment.setStatusEnum(PaymentStatus.SUCCESS);
         payment.setOutcomeEnum(cmd.getOutcomeEnum());
         payment.setBillDate(cmd.getBillDate());
+        // Pre：折扣套餐审计（可空=本笔未用折扣，与正常结算落账无区别）；停用套餐仍可按 bus_no 回查
+        payment.setDiscountPackageBusNo(cmd.getDiscountPackageBusNo());
+        payment.setCashierDiscountRate(cmd.getCashierDiscountRate());
+        payment.setCashierDiscountAmount(cmd.getCashierDiscountAmount());
         paymentRepository.save(payment);
         List<PaymentYbSettlementItemCommand> ybItems = this.persistYbSettlements(payment.getId(), cmd.getYbSettlements());
         // 医保正式结算：覆盖为统筹/个账/现金明细（对齐门诊 payReceiptDetails）
@@ -238,6 +251,11 @@ public class PaymentReconciliationDomainService {
         payment.setKindEnum(cmd.getKindEnum());
         payment.setPaymentEnum(cmd.getPaymentEnum());
         payment.setContractNo(cmd.getContractNo());
+        // 前置：逆向头须落优惠（优先 DISCOUNT 旁证），与日结/费用明细冲折扣同口径（BR-REF-026）
+        payment.setCashierDiscountRate(cmd.getCashierDiscountRate());
+        payment.setCashierDiscountAmount(
+            this.resolveCashierDiscountAmountForReversePayment(
+                cmd.getCashierDiscountAmount(), cmd.getPaymentDetails()));
         payment.setPaymentNo(this.nextPaymentNo());
         payment.initDraft();
         // 逆向单进入退款受理中；收费原单保持 SUCCESS 不变
@@ -280,6 +298,45 @@ public class PaymentReconciliationDomainService {
         event.setRefundTime(payment.getBillDate());
         // Event：持久化完成后发布门诊退款完成事件
         domainEventPublisher.publish(event);
+    }
+
+    /**
+     * 医保半退第一步完成后：把待重收标记写入逆向单 {@code issuer_enum}，供第二步重收解析保留源。
+     *
+     * @param reversePaymentId 逆向支付主键（已 REFUNDED）
+     * @param pendingMarker      待重收标记全文；空则清空
+     */
+    public void markOutpatientHalfRefundPendingRecharge(Long reversePaymentId, String pendingMarker) {
+        // Gate：无逆向单则无法挂待重收标记。
+        if (reversePaymentId == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                "医保半退待重收标记须指定逆向支付单");
+        }
+        PaymentReconciliation reverse = this.mustGetPayment(reversePaymentId);
+        // Gate：仅已退款逆向单可挂待重收，避免处理中单被误标。
+        if (!PaymentStatus.REFUNDED.equals(reverse.getStatusEnum())) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                "仅已退款逆向单可标记医保半退待重收");
+        }
+        reverse.setIssuerEnum(pendingMarker);
+        paymentRepository.save(reverse);
+    }
+
+    /**
+     * 医保半退第二步重收完成后：清除逆向单待重收标记。
+     *
+     * @param reversePaymentId 逆向支付主键
+     */
+    public void clearOutpatientHalfRefundPendingRecharge(Long reversePaymentId) {
+        // Gate：无主键则跳过（重试幂等）。
+        if (reversePaymentId == null) {
+            return;
+        }
+        PaymentReconciliation reverse = this.mustGetPayment(reversePaymentId);
+        reverse.setIssuerEnum(null);
+        paymentRepository.save(reverse);
     }
 
     /**
@@ -394,6 +451,11 @@ public class PaymentReconciliationDomainService {
         payment.setKindEnum(cmd.getKindEnum());
         payment.setPaymentEnum(cmd.getPaymentEnum());
         payment.setContractNo(cmd.getContractNo());
+        // 前置：反结逆向头落优惠，与门诊退费同口径（优先 DISCOUNT 旁证）
+        payment.setCashierDiscountRate(cmd.getCashierDiscountRate());
+        payment.setCashierDiscountAmount(
+            this.resolveCashierDiscountAmountForReversePayment(
+                cmd.getCashierDiscountAmount(), cmd.getPaymentDetails()));
         payment.setPaymentNo(this.nextPaymentNo());
         payment.initDraft();
         payment.setStatusEnum(PaymentStatus.REFUND_PROCESSING);
@@ -509,6 +571,176 @@ public class PaymentReconciliationDomainService {
         }
         // Cmd：经 SoftDeleteAspect 落 is_deleted，读侧 deletedFilter 不可见
         paymentRepository.delete(payment);
+    }
+
+    /**
+     * 落账后仅改自付明细渠道码（DM-FIN-002 §6.1.15 / BR-PMR-018）。
+     *
+     * <p>主单须 {@link PaymentStatus#SUCCESS}、未挂交账、无有效逆向；请求 {@code detailId}
+     * 集合须与当前可改自付行一一对应；仅更新 {@code pay_enum}，金额/笔数/回执字段不动。</p>
+     *
+     * @param cmd 支付主键 + 可改行目标渠道映射
+     * @throws BusinessException 状态/交账/逆向/集合不对齐/非法渠道/银联回执行
+     */
+    public void reviseSelfPayChannelCodes(ReviseSelfPayChannelCodesCommand cmd) {
+        // 前置校验：命令与支付主键必填，否则无法定位支付单
+        if (cmd == null || cmd.getPaymentId() == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                "支付主键不能为空");
+        }
+        List<ReviseSelfPayChannelItemCommand> items = cmd.getItems();
+        // 前置校验：空明细无法满足「与可改行一一对应」
+        if (items == null || items.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                "改渠道明细不能为空");
+        }
+        // 加载/组装聚合：锁主单后校验 SUCCESS / 未交账 / 无有效逆向
+        PaymentReconciliation payment = this.mustGetPayment(cmd.getPaymentId());
+        // Gate：非 SUCCESS 禁止改，避免草稿/退费中流水被纠错
+        if (!PaymentStatus.SUCCESS.equals(payment.getStatusEnum())) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_STATUS,
+                "仅成功支付单可改支付方式");
+        }
+        // Gate：已挂日结交账则渠道已进交账口径，禁止再改
+        if (payment.getCashierSettlementId() != null) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                "已交账支付单不可改支付方式");
+        }
+        // Gate：有效逆向退费/退号占用原单，禁止切断对账链
+        if (this.existsActiveRefundByRelationId(payment.getId())) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                "已存在退费/退号关联，不可改支付方式");
+        }
+        // Pre：加载本单全部明细，筛出可改自付行（用户可选已落库且无银联回执号）
+        List<PaymentRecDetail> allDetails = detailRepository.findByReconciliationId(payment.getId());
+        Map<Long, PaymentRecDetail> revisableById = new HashMap<>();
+        for (PaymentRecDetail detail : allDetails) {
+            // 跳过空行，避免 NPE
+            if (detail == null || detail.getId() == null) {
+                continue;
+            }
+            // 医保/冲抵/银联回执行不进可改集合
+            if (!this.isRevisableSelfPayDetail(detail)) {
+                continue;
+            }
+            revisableById.put(detail.getId(), detail);
+        }
+        // Gate：无可改行则拒绝（例如仅医保或均已扫码回执）
+        if (revisableById.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                "当前支付单无可改自付渠道行");
+        }
+        // Gate：请求 detailId 集合须与可改行一一对应，禁止增删笔数
+        Set<Long> requestDetailIds = new HashSet<>();
+        for (ReviseSelfPayChannelItemCommand item : items) {
+            // 缺 detailId 无法对齐笔数
+            if (item == null || item.getDetailId() == null) {
+                throw new BusinessException(
+                    ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                    "改渠道明细主键不能为空");
+            }
+            // 重复 detailId 等价于隐式删行
+            if (!requestDetailIds.add(item.getDetailId())) {
+                throw new BusinessException(
+                    ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                    "改渠道明细主键不能重复");
+            }
+        }
+        // Gate：笔数不等即增删明细，违反 BR-PMR-018
+        if (requestDetailIds.size() != revisableById.size()) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                "改渠道明细须与当前可改自付行一一对应");
+        }
+        for (Long detailId : requestDetailIds) {
+            // Gate：请求含不可改或不存在的明细主键
+            if (!revisableById.containsKey(detailId)) {
+                throw new BusinessException(
+                    ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                    "改渠道明细须与当前可改自付行一一对应");
+            }
+        }
+        // 持久化：仅替换可改行 pay_enum；目标须可落库用户可选（禁止 SCAN_PAY）
+        List<PaymentRecDetail> toSave = new ArrayList<>();
+        for (ReviseSelfPayChannelItemCommand item : items) {
+            String targetCode = this.requirePersistableUserSelectableChannel(item.getPayChannelCode());
+            PaymentRecDetail detail = revisableById.get(item.getDetailId());
+            detail.setPayEnum(targetCode);
+            toSave.add(detail);
+        }
+        detailRepository.saveAll(toSave);
+    }
+
+    /**
+     * 判定明细是否属于落账后可改自付渠道行（BR-PMR-018）。
+     *
+     * <p>须为用户可选且可落库渠道，且 {@code pay_trans_no} 为空（银联回执行禁止改）。</p>
+     *
+     * @param detail 支付明细
+     * @return 可改时 {@code true}
+     */
+    private boolean isRevisableSelfPayDetail(PaymentRecDetail detail) {
+        PaymentChannel channel = PaymentChannel.fromCode(detail.getPayEnum());
+        // 未知渠道码不作可改自付行
+        if (channel == null) {
+            return false;
+        }
+        // 医保/冲抵/CASHIER 等非用户可选渠道不可改
+        if (!channel.isUserSelectable()) {
+            return false;
+        }
+        // SCAN_PAY 不落库；防御性排除
+        if (channel.isUiOnly()) {
+            return false;
+        }
+        // 已有银联回执号则禁止改，防切断对账
+        if (!StringUtils.isEmpty(detail.getPayTransNo())) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 校验目标渠道为可落库用户可选码（禁止 SCAN_PAY / 非用户可选）。
+     *
+     * @param payChannelCode 目标渠道 code
+     * @return trim 后的渠道码
+     * @throws BusinessException 空、未知、不可选或 UI-only
+     */
+    private String requirePersistableUserSelectableChannel(String payChannelCode) {
+        // 空目标无法落库 pay_enum
+        if (StringUtils.isEmpty(payChannelCode)) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                "目标支付方式不能为空");
+        }
+        String trimmed = payChannelCode.trim();
+        PaymentChannel channel = PaymentChannel.fromCode(trimmed);
+        // 未识别 code 拒绝，避免脏数据
+        if (channel == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                "目标支付方式无效");
+        }
+        // 禁止改成医保/冲抵等服务端渠道
+        if (!channel.isUserSelectable()) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                "目标支付方式不可选");
+        }
+        // 扫码仅 UI 入口，禁止作为改后落库码
+        if (channel.isUiOnly()) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                "扫码支付不可作为改后支付方式");
+        }
+        return trimmed;
     }
 
     /**
@@ -689,6 +921,45 @@ public class PaymentReconciliationDomainService {
         if (!toSave.isEmpty()) {
             this.recStaticRepository.saveAll(toSave);
         }
+    }
+
+    /**
+     * 解析逆向支付头优惠金额：优先 Σ {@link PaymentChannel#DISCOUNT} 旁证绝对值，否则命令头优惠。
+     *
+     * <p>与日结 {@code BR-OP-DCL-031}、费用明细页脚优惠读侧同口径；禁止只落 DISCOUNT 明细却空头字段。</p>
+     *
+     * @param commandHeadAmount 命令显式优惠（通常抄自原正向单头）
+     * @param paymentDetails    即将落库的逆向明细（须含原路 DISCOUNT）
+     * @return 结算刻度非负优惠；无优惠时 {@code null}（与正向未打折同形）
+     */
+    private BigDecimal resolveCashierDiscountAmountForReversePayment(
+        BigDecimal commandHeadAmount,
+        List<PaymentDetailItemCommand> paymentDetails) {
+        BigDecimal detailDiscountSum = BigDecimal.ZERO;
+        // 优先旁证：退费原路复制的 DISCOUNT 行即应冲优惠真源
+        if (paymentDetails != null) {
+            for (PaymentDetailItemCommand detail : paymentDetails) {
+                if (detail == null || StringUtils.isEmpty(detail.getPayEnum())) {
+                    continue;
+                }
+                if (!PaymentChannel.DISCOUNT.getCode().equals(detail.getPayEnum().trim())) {
+                    continue;
+                }
+                if (detail.getAmount() == null) {
+                    continue;
+                }
+                detailDiscountSum = detailDiscountSum.add(detail.getAmount().abs());
+            }
+        }
+        if (detailDiscountSum.compareTo(BigDecimal.ZERO) > 0) {
+            return MonetaryAmountSupport.scaleSettle(detailDiscountSum);
+        }
+        // 无 DISCOUNT 旁证时回落命令头（折率/抹零仅写头的历史单）
+        if (commandHeadAmount != null
+            && commandHeadAmount.abs().compareTo(BigDecimal.ZERO) > 0) {
+            return MonetaryAmountSupport.scaleSettle(commandHeadAmount.abs());
+        }
+        return null;
     }
 
     /**

@@ -113,7 +113,7 @@ onMounted(() => {
       <template #header>
         <span>甲乙丙自付比例（0～1）</span>
       </template>
-      <ElTable :data="rows" border size="small">
+      <ElTable :data="rows" border>
         <ElTableColumn label="类别" width="120">
           <template #default="{ row }">{{ gfClassLabel(row.classEnum) }}</template>
         </ElTableColumn>

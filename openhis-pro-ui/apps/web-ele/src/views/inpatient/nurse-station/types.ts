@@ -58,6 +58,10 @@ export interface PatientItem {
   arrearsAmount?: number | string;
   /** 诊断列表（读模型 diagnosisList）。 */
   diagnosisList?: string[];
+  /** 西医诊断列表。 */
+  westernDiagnosisList?: string[];
+  /** 中医诊断列表。 */
+  tcmDiagnosisList?: string[];
   /** 主要诊断描述。 */
   diagnosis: string;
   /** 主管医生姓名（读模型 attendingDoctorName）。 */
@@ -75,6 +79,8 @@ export interface PatientItem {
   pendingSettlementTotal?: number | string;
   /** 预缴/已缴金额（读模型 paidAmount）。 */
   paidAmount?: number | string;
+  /** 预交金净值（读模型 prepayNetBalance；大屏预交金优先展示）。 */
+  prepayNetBalance?: number | string;
   /** 病区位置 id（读模型 wardId）。 */
   regionId: string;
   /** 病区名称（读模型 wardName；优先于 id 反查）。 */
@@ -87,7 +93,7 @@ export interface PatientItem {
   bedNo: string;
   /**
    * 床号自然序预计算键（映射时写入；列表排序只比数字）。
-   * room → bed → extra（0 普通 / 1 加床）；未分床为极大值。
+   * room → bed → extra（0 普通 / 1 加床）；文字床 bed 极大、未分床更大。
    */
   bedSortRoom: number;
   bedSortBed: number;

@@ -30,8 +30,8 @@ import java.util.Set;
  * <p>日结交账 UI「自费/医保」筛选仅影响展示（BR-OP-DCL-009 / BR-IP-DCL-005），判定以合同主数据为准，
  * 不再依赖 {@code fin_payment_yb_settlement} 是否存在。</p>
  *
- * <p>处方笺 / 发药 slip / 医嘱列表「费用性质」分类文案与 AS-OP-PHA-005 口径一致
- * （{@link ContractCategory} → 自费/公费/省医保/市医保/工伤保险）。</p>
+ * <p>医嘱列表 / 处方笺 / 发药 slip 的「费用性质」展示优先取 {@code fin_contract.name}
+ * （与患者卡片、费用性质下拉一致）；分类码文案（省医保/市医保等）仅作名称空时回落或筛选判定。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -39,6 +39,44 @@ public class ContractExpenseNatureAssembler {
 
     /** 合同读侧：按 bus_no / 全量简表解析分类与医保标志。 */
     private final ContractQueryService contractQueryService;
+
+    /**
+     * 按合同主键批量解析费用性质展示文案（优先合同名）。
+     *
+     * <p>院点可将平台「省医保」槽位改名为「国家医保」等；医嘱/处方回显须跟 {@code name}，
+     * 勿直接暴露 {@code category_enum} 分类文案，避免与患者卡片不一致。</p>
+     *
+     * @param contractIds {@code med_medication_request.contract_id} 等；允许含 null
+     * @return 合同主键 → 合同名（空名时回落分类文案）；未命中时不在 Map 中
+     */
+    public Map<Long, String> mapContractNameByContractIdIn(Collection<Long> contractIds) {
+        if (contractIds == null || contractIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Set<Long> unique = new HashSet<>();
+        for (Long contractId : contractIds) {
+            if (contractId != null) {
+                unique.add(contractId);
+            }
+        }
+        if (unique.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, String> result = new HashMap<>(unique.size() * 2);
+        for (ContractListItemQueryModel contract : this.contractQueryService.listAllContracts()) {
+            if (contract == null || contract.getId() == null || !unique.contains(contract.getId())) {
+                continue;
+            }
+            String display = trimToNull(contract.getName());
+            if (display == null) {
+                display = trimToNull(this.resolveCategoryText(contract.getCategoryEnum()));
+            }
+            if (display != null) {
+                result.put(contract.getId(), display);
+            }
+        }
+        return result;
+    }
 
     /**
      * 按合同主键批量解析费用性质分类展示文案。

@@ -22,13 +22,14 @@
   "module": "./dist/index.mjs",
   "exports": {
     "./bem": {
+      "types": "./src/scss-bem/bem.scss",
       "development": "./src/scss-bem/bem.scss",
-      "default": "./dist/bem.scss"
+      "default": "./src/scss-bem/bem.scss"
     },
     ".": {
       "types": "./src/index.ts",
       "development": "./src/index.ts",
-      "default": "./dist/design.css"
+      "default": "./src/index.ts"
     }
   },
   "publishConfig": {

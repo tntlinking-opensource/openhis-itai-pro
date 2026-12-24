@@ -13,6 +13,7 @@ import com.zxplat.application.outpatient.nursestation.skintest.response.SaveOutp
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.clinical.allergyintolerance.command.DeleteSkinTestRecordCommand;
 import com.zxplat.domain.clinical.allergyintolerance.command.SaveSkinTestRecordCommand;
+import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.stereotype.Component;
@@ -111,6 +112,9 @@ public class OutpatientSkinTestMapperImpl implements OutpatientSkinTestMapper {
         } else {
             cmd.setRecordedDate(LocalDateTime.now());
         }
+        // 结束时间：开始 + 观察窗（与登记页「结束时间」同口径，写入 last_reaction_occurrence）
+        cmd.setLastReactionOccurrence(
+            cmd.getRecordedDate().plusMinutes(GeneralSharedConstants.SKIN_TEST_OBSERVE_MINUTES));
         return cmd;
     }
 

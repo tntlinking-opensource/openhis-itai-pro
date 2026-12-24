@@ -61,6 +61,7 @@ public class WarehouseMapperImpl implements WarehouseMapper {
         dto.setWbStr(entity.getWbStr());
         dto.setFormEnum(entity.getFormEnum());
         dto.setOrganizationId(entity.getOrganizationId());
+        dto.setParentId(entity.getParentId());
         dto.setDisplayOrder(entity.getDisplayOrder());
 
         LocationStatus status = EnumUtil.fromCode(LocationStatus.class, entity.getStatusEnum());
@@ -102,13 +103,19 @@ public class WarehouseMapperImpl implements WarehouseMapper {
         RegisterLocationCommand command = new RegisterLocationCommand();
         RegisterLocationCommand.RegisterLocationItemCommand item = new RegisterLocationCommand.RegisterLocationItemCommand();
         item.setName(request.getName());
-        item.setParentId(null);
-        item.setFormEnum(this.requireWarehouseFormCode(request.getFormEnum()));
+        String formCode = this.requireWarehouseFormCode(request.getFormEnum());
+        // 货位挂在父库房下并拼接 bus_no；库房/药房仍为根节点
+        if (LocationForm.STORE.getCode().equals(formCode)) {
+            item.setParentId(request.getParentId());
+        } else {
+            item.setParentId(null);
+        }
+        item.setFormEnum(formCode);
         item.setModeEnum(LocationMode.INSTANCE.getCode());
         item.setTypeJson(BasicWarehouseConstants.EMPTY_LOCATION_TYPE_JSON);
         item.setOrganizationId(organizationId);
         item.setDisplayOrder(0);
-        // 库房/药房为扁平主数据，登记即启用，无草稿态与层级子节点
+        // 库房/货位维护页登记即启用
         item.setRegisterAsActive(Boolean.TRUE);
         command.setItems(Collections.singletonList(item));
         return command;
@@ -184,11 +191,11 @@ public class WarehouseMapperImpl implements WarehouseMapper {
     }
 
     /**
-     * 校验请求形态为库房维护页支持的 {@link LocationForm}，并返回领域 code。
+     * 校验请求形态为库房维护页支持的 {@link LocationForm}（含货位），并返回领域 code。
      *
      * @param formCode 请求中的形态 code
      * @return 领域形态 code
-     * @throws ValidationException 形态为空、无法解析或不在药库/药房/科室药房范围时
+     * @throws ValidationException 形态为空、无法解析或不在维护范围时
      */
     private String requireWarehouseFormCode(String formCode) {
         if (StringUtils.isEmpty(formCode)) {
@@ -198,21 +205,22 @@ public class WarehouseMapperImpl implements WarehouseMapper {
         if (form == null) {
             throw new ValidationException("物理形式不合法");
         }
-        if (!this.isWarehouseMaintenanceForm(form.getCode())) {
+        if (!this.isWarehouseOrStoreForm(form.getCode())) {
             throw new ValidationException("物理形式不适用于库房维护");
         }
         return form.getCode();
     }
 
     /**
-     * 判断形态是否属于库房维护页（药库、药房、科室药房）。
+     * 判断形态是否属于库房维护页可登记形态（药库、药房、科室药房、货位）。
      *
      * @param formCode 领域形态 code
      * @return 是否库房维护形态
      */
-    private boolean isWarehouseMaintenanceForm(String formCode) {
+    private boolean isWarehouseOrStoreForm(String formCode) {
         return LocationForm.WAREHOUSE.getCode().equals(formCode)
             || LocationForm.PHARMACY.getCode().equals(formCode)
-            || LocationForm.DEPARTMENT_PHARMACY.getCode().equals(formCode);
+            || LocationForm.DEPARTMENT_PHARMACY.getCode().equals(formCode)
+            || LocationForm.STORE.getCode().equals(formCode);
     }
 }

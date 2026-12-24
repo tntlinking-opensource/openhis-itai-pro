@@ -12,8 +12,9 @@ import java.util.List;
 /**
  * 医嘱/目录开立分页入参（读主表；由应用层 {@code ProductDefinitionPageQuery} 转入）。
  *
- * <p>诊疗表 {@code pageForCatalog} 会排除已被套餐子表引用的子项目录行；
- * 组套/历史回填依赖 {@link #prepickedProductKeys} 豁免。</p>
+ * <p>诊疗表 {@code pageForCatalog} 默认排除已被套餐子表引用的子项目录行；
+ * 组套/历史回填依赖 {@link #prepickedProductKeys} 豁免。
+ * 调价等须选自项的场景传 {@link #includeReferencedPackageChildren}{@code =true}。</p>
  */
 @Getter
 @Setter
@@ -41,6 +42,22 @@ public class ProductDefinitionCatalogPageQuery extends AbstractPageQuery {
      * <p>仅作用于活动定义等使用本字段的 QueryService；药品侧仍用 {@link #excludeMedicationCategoryCodes}。</p>
      */
     private List<String> excludeCategoryCodes;
+
+    /**
+     * 是否包含「已被套餐父项引用」的诊疗子项（仅活动定义 {@code pageForCatalog} 消费）。
+     *
+     * <p>默认 {@code null}/{@code false}：开立/划价隐藏套餐明细子项。
+     * 调价选品须为 {@code true}（BR-PRC-CLIN：禁调父项、只调子项，子项须可检索）。</p>
+     */
+    private Boolean includeReferencedPackageChildren;
+
+    /**
+     * 按是否绑定套餐子项筛选（仅活动定义；以子表有效行为准，非主表 {@code children_flag}）。
+     *
+     * <p>{@code true}=仅套餐父项；{@code false}=仅叶子（无子项，含套餐明细子项与独立诊疗）；
+     * {@code null}=不按父子收窄。</p>
+     */
+    private Boolean childrenFlag;
 
     private Boolean activeFlag;
     /** 供应商主键（ProductDefinitionCatalogPageQuery）。 */

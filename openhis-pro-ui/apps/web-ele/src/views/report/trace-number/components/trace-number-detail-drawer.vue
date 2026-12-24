@@ -75,7 +75,6 @@ defineExpose({ open });
       :data="displayRows"
       border
       stripe
-      size="small"
       max-height="640"
       empty-text="暂无流转记录"
       row-key="key"
@@ -101,9 +100,25 @@ defineExpose({ open });
         show-overflow-tooltip
       />
       <ElTableColumn
+        prop="fromLocationStore"
+        label="从货位"
+        min-width="88"
+        align="center"
+        header-align="center"
+        show-overflow-tooltip
+      />
+      <ElTableColumn
         prop="toLocation"
         label="到"
         min-width="120"
+        align="center"
+        header-align="center"
+        show-overflow-tooltip
+      />
+      <ElTableColumn
+        prop="toLocationStore"
+        label="到货位"
+        min-width="88"
         align="center"
         header-align="center"
         show-overflow-tooltip

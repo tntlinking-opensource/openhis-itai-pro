@@ -34,7 +34,9 @@ public class MrmsHomepageSelfpayAmtResolverAdapter implements HomepageSelfpayAmt
     private final InsuranceSettlementRecordLookupExtension insuranceSettlementRecordLookupExtension;
 
     /**
-     * 解析病案首页自付：优先 Σ 已确认医保 {@code psn_part_amt}，否则纯自费取医疗费总额。
+     * 解析病案首页自付：优先最近一次正向出院结算的已确认医保 {@code psn_part_amt}，否则纯自费取医疗费总额。
+     *
+     * <p>反结再结后禁止把多轮 SUCCESS 的自付加总（与费用快照「只认最后一次结算」同口径）。</p>
      *
      * @param encounterId  就诊主键
      * @param medfeeSumamt 费用占用合计（charge item 汇总）
@@ -42,20 +44,24 @@ public class MrmsHomepageSelfpayAmtResolverAdapter implements HomepageSelfpayAmt
      */
     @Override
     public BigDecimal resolveByEncounterId(Long encounterId, BigDecimal medfeeSumamt) {
+        // Gate：无就诊无法解析自付
         if (encounterId == null) {
             return null;
         }
         List<PaymentReconciliationQueryModel> payments =
                 paymentReconciliationQueryService.findPaymentsByEncounter(encounterId);
-        List<Long> ybPaymentIds = new ArrayList<>();
-        boolean hasInpatientClinicSuccess = false;
+        // 只认最近一次正向出院 SUCCESS（与费用快照 medfee 同口径；禁止多轮结算 Σ 自付）
+        PaymentReconciliationQueryModel latestForwardSuccess = null;
         for (PaymentReconciliationQueryModel payment : payments) {
+            // 空头跳过
             if (payment == null || payment.getId() == null) {
                 continue;
             }
+            // Gate：非住院出院结算跳过
             if (!PaymentKind.INPATIENT_CLINIC.equals(payment.getKindEnum())) {
                 continue;
             }
+            // Gate：非 SUCCESS 跳过
             if (!PaymentStatus.SUCCESS.equals(payment.getStatusEnum())) {
                 continue;
             }
@@ -63,13 +69,21 @@ public class MrmsHomepageSelfpayAmtResolverAdapter implements HomepageSelfpayAmt
             if (payment.getRelationId() != null) {
                 continue;
             }
-            hasInpatientClinicSuccess = true;
-            if (PaymentYbSettlementSupport.hasConfirmed(payment.getYbSettlements())) {
-                ybPaymentIds.add(payment.getId());
+            // 支付主键更大者视为最近一次
+            if (latestForwardSuccess == null || payment.getId() > latestForwardSuccess.getId()) {
+                latestForwardSuccess = payment;
             }
+        }
+        boolean hasInpatientClinicSuccess = latestForwardSuccess != null;
+        List<Long> ybPaymentIds = new ArrayList<>();
+        // 最近一次结算已确认医保：只取该单 psn_part
+        if (latestForwardSuccess != null
+                && PaymentYbSettlementSupport.hasConfirmed(latestForwardSuccess.getYbSettlements())) {
+            ybPaymentIds.add(latestForwardSuccess.getId());
         }
         if (!ybPaymentIds.isEmpty() && insuranceSettlementRecordLookupExtension.isEnabled()) {
             BigDecimal fromYb = this.sumPsnPartAmtByPayments(ybPaymentIds);
+            // 回执可读：直接回自付
             if (fromYb != null) {
                 return MonetaryAmountSupport.scaleCalc(fromYb);
             }
@@ -82,6 +96,7 @@ public class MrmsHomepageSelfpayAmtResolverAdapter implements HomepageSelfpayAmt
         }
         // 纯自费出院结算：个人负担=医疗费总额
         if (hasInpatientClinicSuccess) {
+            // 优先用同源 medfee 快照
             if (medfeeSumamt != null && medfeeSumamt.compareTo(BigDecimal.ZERO) > 0) {
                 return MonetaryAmountSupport.scaleCalc(medfeeSumamt);
             }
@@ -89,6 +104,7 @@ public class MrmsHomepageSelfpayAmtResolverAdapter implements HomepageSelfpayAmt
                     paymentReconciliationQueryService.mapInpatientClinicSettledNetAmountByEncounterIds(
                             List.of(encounterId));
             BigDecimal net = netByEncounter.get(encounterId);
+            // 回落支付净额
             if (net != null) {
                 return net;
             }

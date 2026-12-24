@@ -8,7 +8,9 @@ import lombok.Getter;
 import lombok.Setter;
 
 /**
- * 按业务实例移除定价命令：根据实例表名与实例主键批量清理关联的收费项目定义/价表行。
+ * 按业务实例停用当前 ACTIVE 定价命令（目录重建清旧价）。
+ *
+ * <p>领域执行 {@code ACTIVE→INACTIVE}，禁止软删，以保留账单 {@code definition_id} 历史锚点（BR-CHGDEF-WR-003）。</p>
  */
 @Getter
 @Setter

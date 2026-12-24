@@ -77,6 +77,10 @@ public class NurseStationExecutionInventoryAssembler {
         private BigDecimal businessQuantity;
         /** 业务单位编码（一盒一点时为包装单位）。 */
         private String unitCode;
+        /**
+         * 本槽所属就诊患者姓名（EX-IP-EXE-302 缺货文案汇总「选中队列开立该药的患者」；可空）。
+         */
+        private String patientName;
     }
 
     /**
@@ -87,6 +91,12 @@ public class NurseStationExecutionInventoryAssembler {
     public static class MedicationFifoSegment {
         /** 发药库位主键。 */
         private Long locationId;
+        /**
+         * 发放货位主键（执行 FIFO 命中行；可空=库房级）。
+         *
+         * <p>写入 {@code GenerateDispenseFromExecutionCommand.locationStoreId}。</p>
+         */
+        private Long locationStoreId;
         /** 批号。 */
         private String lotNumber;
         /** 本段发放数量（与医嘱 {@code unit_code} 一致的业务单位）。 */
@@ -133,8 +143,9 @@ public class NurseStationExecutionInventoryAssembler {
     /**
      * 对批量药嘱执行需求做 FIFO 分段 dry-run；按需求行顺序扣减 working 库存，任一不足整批失败。
      *
-     * <p>不足时扫完整批需求行，汇总全部缺货药品展示名后再抛 {@code EX-IP-EXE-302}，
-     * 便于护士一次确认本批全部缺货项（多药缺货不截断为首条）。</p>
+     * <p>不足时扫完整批需求行，按药品定义主键去重汇总缺货项后再抛 {@code EX-IP-EXE-302}；
+     * 每项文案含药品名、{@code bus_no} 与本批选中队列中开立该药的患者姓名，
+     * 便于护士区分同名多规格并定位患者（多药缺货不截断为首条）。</p>
      *
      * @param demandLines 库存 Gate 需求行（与待执行药嘱槽位顺序一致）
      * @return 分段计划
@@ -170,8 +181,8 @@ public class NurseStationExecutionInventoryAssembler {
             this.buildGlobalOccupancyByItemLocationKey(candidateLocationIds, medicationIds);
         Map<Long, ProductDefinitionDisplayDto> productByMedicationId = this.batchLoadMedicationProducts(demandLines);
         List<List<MedicationFifoSegment>> plan = new ArrayList<>();
-        // 按出现顺序去重收集缺货药名，整批扫完后一次性提示
-        LinkedHashSet<String> insufficientMedicationNames = new LinkedHashSet<>();
+        // 按出现顺序去重收集缺货药品定义主键，整批扫完后拼编号+患者文案
+        LinkedHashSet<Long> insufficientMedicationIds = new LinkedHashSet<>();
         // Cmd：逐需求行 FIFO 分段并在 working 库存上扣减，供同批后续槽位继续分配
         for (InventoryGateDemandLine line : demandLines) {
             if (line == null || line.getMedicationId() == null) {
@@ -186,24 +197,93 @@ public class NurseStationExecutionInventoryAssembler {
             ProductDefinitionDisplayDto product = productByMedicationId.get(line.getMedicationId());
             List<MedicationFifoSegment> segments = this.allocateSegmentsForDemandLine(
                 line, workingPhysical, occupancyByItemLocationKey, product);
-            // 本行无法覆盖：记入缺货清单，不扣减 working，继续扫后续行以汇总全部缺货药
+            // 本行无法覆盖：记入缺货药品 id，不扣减 working，继续扫后续行以汇总全部缺货药
             if (segments.isEmpty()) {
-                insufficientMedicationNames.add(
-                    this.resolveMedicationDisplayName(line.getMedicationId(), product));
+                insufficientMedicationIds.add(line.getMedicationId());
                 plan.add(Collections.emptyList());
                 continue;
             }
             this.applySegmentDepletion(workingPhysical, product, line.getUnitCode(), segments);
             plan.add(segments);
         }
-        // Gate：任一行缺货则整批拒绝，文案列出全部缺货药品名
-        if (!insufficientMedicationNames.isEmpty()) {
+        // Gate：任一行缺货则整批拒绝，文案带 bus_no 与选中队列患者名
+        if (!insufficientMedicationIds.isEmpty()) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_EXE_302,
                 InpatientNurseStationConstants.MSG_EXE_STOCK_INSUFFICIENT_PREFIX
-                    + String.join("、", insufficientMedicationNames));
+                    + this.formatInsufficientMedicationHints(
+                        insufficientMedicationIds, demandLines, productByMedicationId));
         }
         return new MedicationFifoBatchPlan(plan);
+    }
+
+    /**
+     * 拼装缺货提示清单：药品名（编号：busNo；患者：甲、乙），多项顿号分隔。
+     *
+     * <p>患者取自本批 {@code demandLines} 中同 {@code medicationId} 的姓名去重（选中队列口径），
+     * 不限于「本行分配失败」的槽，便于护士看到本批所有涉及该缺货药的患者。</p>
+     *
+     * @param insufficientMedicationIds 缺货药品定义主键（出现顺序）
+     * @param demandLines               本批 Gate 需求行
+     * @param productByMedicationId     药品读模型
+     * @return 非空拼接串；无缺货 id 时为空串
+     */
+    private String formatInsufficientMedicationHints(
+        LinkedHashSet<Long> insufficientMedicationIds,
+        List<InventoryGateDemandLine> demandLines,
+        Map<Long, ProductDefinitionDisplayDto> productByMedicationId) {
+        if (insufficientMedicationIds == null || insufficientMedicationIds.isEmpty()) {
+            return "";
+        }
+        List<String> hints = new ArrayList<>();
+        for (Long medicationId : insufficientMedicationIds) {
+            if (medicationId == null) {
+                continue;
+            }
+            ProductDefinitionDisplayDto product = null;
+            if (productByMedicationId != null) {
+                product = productByMedicationId.get(medicationId);
+            }
+            hints.add(this.formatSingleInsufficientMedicationHint(medicationId, product, demandLines));
+        }
+        return String.join("、", hints);
+    }
+
+    /**
+     * 单条缺货药提示：展示名 + 可选编号 + 可选患者清单。
+     *
+     * @param medicationId 药品定义主键
+     * @param product      产品读模型；可为 null
+     * @param demandLines  本批需求行（汇总同药患者名）
+     * @return 非空单药文案
+     */
+    private String formatSingleInsufficientMedicationHint(
+        Long medicationId,
+        ProductDefinitionDisplayDto product,
+        List<InventoryGateDemandLine> demandLines) {
+        String displayName = this.resolveMedicationDisplayName(medicationId, product);
+        String busNo = this.resolveMedicationBusNo(product);
+        String patientNames = this.resolveSelectedQueuePatientNamesForMedication(medicationId, demandLines);
+        StringBuilder hint = new StringBuilder();
+        hint.append(displayName);
+        // 有编号或患者时才拼括号段，避免「药名（）」空括号
+        if (StringUtils.isEmpty(busNo) && StringUtils.isEmpty(patientNames)) {
+            return hint.toString();
+        }
+        hint.append("（");
+        boolean appendedPart = false;
+        if (StringUtils.isNotEmpty(busNo)) {
+            hint.append("编号：").append(busNo);
+            appendedPart = true;
+        }
+        if (StringUtils.isNotEmpty(patientNames)) {
+            if (appendedPart) {
+                hint.append("；");
+            }
+            hint.append("患者：").append(patientNames);
+        }
+        hint.append("）");
+        return hint.toString();
     }
 
     /**
@@ -224,6 +304,59 @@ public class NurseStationExecutionInventoryAssembler {
             return "未知药品";
         }
         return "药品#" + medicationId;
+    }
+
+    /**
+     * 解析药品业务编号（目录 {@code productBusNo}/{@code bus_no}）。
+     *
+     * @param product 产品读模型；可为 null
+     * @return trim 后编号；无则空串
+     */
+    private String resolveMedicationBusNo(ProductDefinitionDisplayDto product) {
+        if (product == null) {
+            return "";
+        }
+        if (StringUtils.isEmpty(product.getProductBusNo())) {
+            return "";
+        }
+        return product.getProductBusNo().trim();
+    }
+
+    /**
+     * 汇总本批选中队列中开立指定药品的患者姓名（按出现顺序去重）。
+     *
+     * @param medicationId 药品定义主键
+     * @param demandLines  本批 Gate 需求行
+     * @return 顿号分隔姓名；无有效姓名时为空串
+     */
+    private String resolveSelectedQueuePatientNamesForMedication(
+        Long medicationId,
+        List<InventoryGateDemandLine> demandLines) {
+        if (medicationId == null || demandLines == null || demandLines.isEmpty()) {
+            return "";
+        }
+        LinkedHashSet<String> names = new LinkedHashSet<>();
+        for (InventoryGateDemandLine line : demandLines) {
+            if (line == null) {
+                continue;
+            }
+            // 仅汇总同药品定义主键的槽位患者
+            if (!medicationId.equals(line.getMedicationId())) {
+                continue;
+            }
+            if (StringUtils.isEmpty(line.getPatientName())) {
+                continue;
+            }
+            String trimmed = line.getPatientName().trim();
+            if (StringUtils.isEmpty(trimmed)) {
+                continue;
+            }
+            names.add(trimmed);
+        }
+        if (names.isEmpty()) {
+            return "";
+        }
+        return String.join("、", names);
     }
 
     /**
@@ -272,6 +405,7 @@ public class NurseStationExecutionInventoryAssembler {
             }
             MedicationFifoSegment segment = new MedicationFifoSegment();
             segment.setLocationId(draft.getLocationId());
+            segment.setLocationStoreId(draft.getLocationStoreId());
             segment.setLotNumber(draft.getLotNumber());
             segment.setQuantity(draft.getQuantity());
             segments.add(segment);
@@ -323,6 +457,10 @@ public class NurseStationExecutionInventoryAssembler {
         if (!segment.getLocationId().equals(row.getLocationId())) {
             return false;
         }
+        // 货位：双方都空视为库房级同行；有值须精确匹配，避免同批跨货位误扣 working
+        if (!Objects.equals(segment.getLocationStoreId(), row.getLocationStoreId())) {
+            return false;
+        }
         return Objects.equals(StringUtils.defaultString(row.getLotNumber()), StringUtils.defaultString(segment.getLotNumber()));
     }
 
@@ -344,6 +482,7 @@ public class NurseStationExecutionInventoryAssembler {
             cloned.setItemTable(row.getItemTable());
             cloned.setItemId(row.getItemId());
             cloned.setLocationId(row.getLocationId());
+            cloned.setLocationStoreId(row.getLocationStoreId());
             cloned.setLotNumber(row.getLotNumber());
             cloned.setExpirationDate(row.getExpirationDate());
             cloned.setQuantity(row.getQuantity());

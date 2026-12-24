@@ -61,14 +61,27 @@ public class ExportReviewsRequest extends AbstractHealthPageRequest {
     /**
      * 重点药类型筛选（与列表 {@link PageReviewsRequest#getKeyDrugType()} 同口径）；空=不限。
      */
-    @Schema(description = "重点药类型 KeyDrugType code：BASIC/NATIONAL_MONITOR/CENTRAL_PURCHASE/ANTIBIOTIC；空=不限")
+    @Schema(description = "重点药类型 KeyDrugType code：BASIC/NATIONAL_MONITOR/CENTRAL_PURCHASE/ANTIBIOTIC/ONE_RETREAT_TWO_ANTI；空=不限")
     private String keyDrugType;
 
     /**
-     * 药品性质筛选（与列表 {@link PageReviewsRequest#getMedicinePropertyCode()} 同口径）；空=不限。
+     * 被点评处方类别筛选（与列表 {@link PageReviewsRequest#getRxTypeCode()} 同口径）；空=不限。
      */
-    @Schema(description = "药品性质 KeyDrugType code：NARCOTIC/PSYCH_ONE/PSYCH_TWO；空=不限")
-    private String medicinePropertyCode;
+    @Schema(description = "处方类别 rx_type_code（被点评处方类型）；空=不限")
+    private String rxTypeCode;
+
+    /**
+     * 是否随机抽取（与列表 {@link PageReviewsRequest#getRandomSampleFlag()} 同口径）；空/false=不抽。
+     */
+    @Schema(description = "是否随机抽取；true=在命中集上抽固定张数")
+    private Boolean randomSampleFlag;
+
+    /**
+     * 随机抽取种子（与列表 {@link PageReviewsRequest#getRandomSampleSeed()} 同口径）；
+     * 导出当前页时须与列表同批样本一致。
+     */
+    @Schema(description = "随机抽取种子；与 randomSampleFlag 成对")
+    private Long randomSampleSeed;
 
     /**
      * 导出列清单（field 须落在 ExportRowDto {@code @Excel} 白名单；title 用工作表表头）。

@@ -14,7 +14,15 @@ import {
 } from 'element-plus';
 
 import AppDialog from '#/components/app-dialog.vue';
-import { DETAIL_AUDIT_DSPO_WAY_OPTIONS, formatSevDeg } from '#/chs/constants/detail-audit-try';
+import {
+  DETAIL_AUDIT_DSPO_WAY_OPTIONS,
+  buildAuditViolationHumanHint,
+  formatSevDeg,
+  formatVolaBhvrType,
+  formatVolaEvidDisplay,
+  formatVolaItemType,
+  summarizeViolationItemNames,
+} from '#/chs/constants/detail-audit-try';
 import { gateFeedback3103Api } from '#/chs/api/detail-audit-gate';
 import { ensureInsuranceSignIn } from '#/chs/utils/ensure-insurance-sign-in';
 
@@ -36,13 +44,22 @@ const dspoWayRea = ref('');
 const submitting = ref(false);
 const runtimeContractBusNo = ref('');
 const runtimeContractId = ref<number | string | undefined>();
+/** undefined/true=出站 3103；false=通辽关闭，仅本地确认 */
+const runtimeFeedback3103Enabled = ref<boolean | undefined>(true);
 
 let resolvePromise: ((continued: boolean) => void) | null = null;
 
 const violations = computed(() => analyzeResult.value?.violations ?? []);
 const details = computed(() => selected.value?.details ?? []);
 const mdtrtId = computed(() => selected.value?.mdtrtId || violations.value[0]?.mdtrtId || '—');
+const selectedRuleName = computed(() => String(selected.value?.ruleName ?? '').trim());
 const selectedVolaCont = computed(() => String(selected.value?.volaCont ?? '').trim());
+const selectedVolaEvid = computed(() => formatVolaEvidDisplay(selected.value?.volaEvid));
+const selectedBhvrType = computed(() => formatVolaBhvrType(selected.value?.volaBhvrType));
+const selectedItemNames = computed(() => summarizeViolationItemNames(details.value));
+const selectedHumanHint = computed(() =>
+  buildAuditViolationHumanHint(selectedVolaCont.value, selectedItemNames.value),
+);
 const effectiveBusNo = computed(
   () => runtimeContractBusNo.value.trim() || props.contractBusNo?.trim() || '',
 );
@@ -63,7 +80,11 @@ watch(visible, (open) => {
  */
 function openAndWait(
   result: AuditAnalyzeResult,
-  meta?: { contractBusNo?: string; contractId?: number | string },
+  meta?: {
+    contractBusNo?: string;
+    contractId?: number | string;
+    feedback3103Enabled?: boolean;
+  },
 ): Promise<boolean> {
   analyzeResult.value = result;
   selected.value = result.violations?.[0] ?? null;
@@ -73,6 +94,8 @@ function openAndWait(
   if (meta?.contractId !== undefined) {
     runtimeContractId.value = meta.contractId;
   }
+  runtimeFeedback3103Enabled.value =
+    meta?.feedback3103Enabled === undefined ? true : meta.feedback3103Enabled;
   visible.value = true;
   return new Promise<boolean>((resolve) => {
     resolvePromise = resolve;
@@ -127,8 +150,8 @@ function buildWarns() {
 }
 
 /**
- * 提交 3103：continued=true 强制 dspo=1 且原因必填；false 强制 dspo=2。
- * 反馈成功后 finish；失败仅 Toast，保持阻断。
+ * 提交处置：continued=true 强制 dspo=1 且原因必填；false 强制 dspo=2。
+ * feedback3103Enabled=false（通辽 D9）时仅本地确认，不出站；否则调 3103，失败保持阻断。
  */
 async function submitFeedback(continued: boolean) {
   if (continued && dspoWay.value !== '1') {
@@ -139,6 +162,12 @@ async function submitFeedback(continued: boolean) {
   }
   if (dspoWay.value === '1' && !dspoWayRea.value.trim()) {
     ElMessage.warning('继续执行须填写处置原因');
+    return;
+  }
+  // 通辽默认关 3103：本地确认即放行，避免平台未开通交易时卡死主路径
+  if (runtimeFeedback3103Enabled.value === false) {
+    ElMessage.success(continued ? '已确认继续' : '已返回修改');
+    finish(continued);
     return;
   }
   const busNo = effectiveBusNo.value;
@@ -180,13 +209,13 @@ defineExpose({ openAndWait });
     :show-close="false"
     destroy-on-close
     title="医保事前提醒"
-    width="960px"
+    width="1080px"
   >
     <div class="audit-remind">
       <div class="audit-remind__summary">
         <div>
           发现 {{ violations.length }} 条规则提醒
-          <span class="audit-remind__muted">请处理后再继续。严重程度见列表。</span>
+          <span class="audit-remind__muted">点击列表行查看完整说明；请处理后再继续。</span>
         </div>
         <div class="audit-remind__mdtrt">就诊号 {{ mdtrtId }}</div>
       </div>
@@ -195,7 +224,7 @@ defineExpose({ openAndWait });
         :data="violations"
         class="audit-remind__table"
         highlight-current-row
-        max-height="220"
+        max-height="260"
         stripe
         @current-change="(row: AuditViolation | null) => (selected = row)"
       >
@@ -204,17 +233,47 @@ defineExpose({ openAndWait });
             {{ formatSevDeg(row.sevDeg) }}
           </template>
         </ElTableColumn>
-        <ElTableColumn label="规则名称" min-width="220">
+        <ElTableColumn label="规则名称" min-width="160">
           <template #default="{ row }">
             <div class="audit-remind__wrap">{{ row.ruleName || '—' }}</div>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="违规说明" min-width="280">
+          <template #default="{ row }">
+            <div class="audit-remind__wrap">{{ row.volaCont || '—' }}</div>
           </template>
         </ElTableColumn>
         <ElTableColumn label="违规金额" width="100" prop="volaAmt" align="right" />
       </ElTable>
 
-      <div class="audit-remind__section-title">选中行 · 违规内容</div>
+      <div class="audit-remind__section-title">选中行 · 完整说明</div>
       <div class="audit-remind__content">
-        {{ selectedVolaCont || '（无违规内容）' }}
+        <div v-if="selectedRuleName" class="audit-remind__block">
+          <div class="audit-remind__label">规则</div>
+          <div>{{ selectedRuleName }}</div>
+        </div>
+        <div class="audit-remind__block">
+          <div class="audit-remind__label">违规说明</div>
+          <div>{{ selectedVolaCont || '（平台未返回违规内容）' }}</div>
+        </div>
+        <div v-if="selectedVolaEvid" class="audit-remind__block">
+          <div class="audit-remind__label">违规依据</div>
+          <div>{{ selectedVolaEvid }}</div>
+        </div>
+        <div
+          v-if="selected?.volaBhvrType"
+          class="audit-remind__block audit-remind__block--inline"
+        >
+          <div class="audit-remind__label">行为分类</div>
+          <div>{{ selectedBhvrType }}</div>
+        </div>
+        <div v-if="selectedItemNames.length > 0" class="audit-remind__block">
+          <div class="audit-remind__label">涉及药品/项目</div>
+          <div>{{ selectedItemNames.join('、') }}</div>
+        </div>
+        <div v-if="selectedHumanHint" class="audit-remind__hint">
+          {{ selectedHumanHint }}
+        </div>
       </div>
 
       <div class="audit-remind__section-title">选中行 · 违规明细</div>
@@ -229,7 +288,11 @@ defineExpose({ openAndWait });
             <div class="audit-remind__wrap">{{ row.rxId || '—' }}</div>
           </template>
         </ElTableColumn>
-        <ElTableColumn label="类型" width="72" prop="volaItemType" align="center" />
+        <ElTableColumn label="类型" width="88" align="center">
+          <template #default="{ row }">
+            {{ formatVolaItemType(row.volaItemType) }}
+          </template>
+        </ElTableColumn>
         <ElTableColumn label="金额" width="96" prop="volaAmt" align="right" />
       </ElTable>
 
@@ -302,17 +365,47 @@ defineExpose({ openAndWait });
 }
 
 .audit-remind__content {
-  max-height: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 280px;
   overflow: auto;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 1px solid #e2e8f0;
   border-radius: 6px;
   background: #f8fafc;
   color: #0f172a;
   font-size: 13px;
   line-height: 1.55;
-  white-space: pre-wrap;
   word-break: break-word;
+}
+
+.audit-remind__block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.audit-remind__block--inline {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.audit-remind__label {
+  color: #64748b;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.audit-remind__hint {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fff7ed;
+  color: #9a3412;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .audit-remind__wrap {

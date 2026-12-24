@@ -261,7 +261,8 @@ public class SupplierAppService {
             int pageSize = request.getBoundedPageSize();
             // Pre：读侧分页查询
             Page<SupplierListItemQueryModel> page =
-                supplierQueryService.pageSuppliers(request.getKeyword(), pageIndex, pageSize);
+                supplierQueryService.pageSuppliers(
+                    request.getKeyword(), request.getTypeEnum(), pageIndex, pageSize);
             // Asm：映射分页 DTO
             return PagedResult.fromPage(page.map(supplierMapper::ConverterSupplierDto));
         } catch (Exception e) {

@@ -46,9 +46,11 @@ export interface DailySettlementSummaryPanelSource {
   /** 医保上传差额（零售−上传；勾稽项，不入总收入） */
   chsRetailUploadDiffAmount?: string;
   depositAmount?: string;
-  /** 退预交金合计（多退；住院） */
+  /** 出院人员预交金合计（出院结算就诊的本就诊原交；住院日结合计） */
+  dischargedPatientDepositAmount?: string;
+  /** 退款金额合计（多退；住院） */
   depositRefundAmount?: string;
-  /** 结算补收合计（结算渠道实付；非补预交金；住院） */
+  /** 补交金额合计（结算渠道实付；非补预交金；住院） */
   settleSupplementAmount?: string;
   physicalExamCount?: number;
   expenseNatureSummaries?: DailySettlementExpenseNatureSummaryDto[];
@@ -315,22 +317,30 @@ const channelMetrics = computed<MetricItem[]>(() => {
   if (summary.depositAmount !== undefined) {
     items.push({
       key: 'depositAmount',
-      label: '预交金',
+      label: '期间预交费',
       value: formatMoney(summary.depositAmount),
     });
   }
-  // 住院多退少补：有字段即展示（含 0.00），与预交金列同级独立
+  // 出院结算就诊的本就诊原交合计；日结合计专有（患者分项后端已剔除）
+  if (summary.dischargedPatientDepositAmount !== undefined) {
+    items.push({
+      key: 'dischargedPatientDepositAmount',
+      label: '出院人员预交金',
+      value: formatMoney(summary.dischargedPatientDepositAmount),
+    });
+  }
+  // 住院多退少补：有字段即展示（含 0.00）；展示名对齐院端台账
   if (summary.depositRefundAmount !== undefined) {
     items.push({
       key: 'depositRefundAmount',
-      label: '退预交金',
+      label: '退款金额',
       value: formatMoney(summary.depositRefundAmount),
     });
   }
   if (summary.settleSupplementAmount !== undefined) {
     items.push({
       key: 'settleSupplementAmount',
-      label: '结算补收',
+      label: '补交金额',
       value: formatMoney(summary.settleSupplementAmount),
     });
   }

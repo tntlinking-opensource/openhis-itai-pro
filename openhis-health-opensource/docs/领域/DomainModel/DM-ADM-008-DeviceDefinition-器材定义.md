@@ -2,7 +2,7 @@
 
 > **限界上下文**：管理域 · 器材目录主数据  
 > **聚合类型**：实体聚合（单表）  
-> **版本**：v1.17（规格锁定态可改）
+> **版本**：v1.20（国基耗材前端：取消收费必填校验，保留 21 位自动高值 + 粘贴去空格）
 
 ---
 
@@ -120,11 +120,11 @@ DeviceDefinition 聚合根的属性定义，对应 `adm_device_definition` 表�
 | 追溯码→拆零换算比 | `trace_unit_ratio`（`traceUnitRatio`） | `BigDecimal` | 否 | 1 个追溯码单位对应的拆零数量；与贴码单位成对；有值时须 &gt; 0。仅应扫码数、主档剩余盖住等**追溯域**使用 |
 | 批准文号 | `approval_number`（`approvalNumber`） | `String` | 否 | 批准文号 |
 | 批准文号 | `approval_number` | `String` | 否 | 注册证/批准文号 |
-| 医保标记 | `yb_flag` | `Boolean` | 否 | 是否纳入医保 |
-| 医保编码 | `yb_no` | `String` | 否 | 医保目录编码 |
-| 医药机构目录编码 | `yb_org_no` | `String` | 否 | 医药机构目录编码 |
-| 医保对码标记 | `yb_match_flag` | `Boolean` | 否 | 是否完成医保对码 |
-| 医保等级 | `chrgitm_lv` | `Integer` | 否 | 医保收费等级 |
+| 医保标记 | `yb_flag` | `Boolean` | 否 | 目录侧「按医保品维护」意图位；**非结算门闸**（结算读 `yb_no`）。产品维护页**不展示**该勾选（2026-11-14 起）；选国家目录/CHS 回写仍可静默写入。CHS 院内医保产品池纳入条件之一（与 `yb_match_flag` / `yb_no` 并列 OR） |
+| 医保编码 | `yb_no` | `String` | 否 | 医保目录编码（`hilist_code`）；**医保结算 / 3301 上行硬门槛** |
+| 医药机构目录编码 | `yb_org_no` | `String` | 否 | 医药机构目录编码（院内已废弃优先口径，结算/对照以 `yb_no` 为准） |
+| 医保对码标记 | `yb_match_flag` | `Boolean` | 否 | **3301 成功→true / 3302→false** 的对码状态，非用户偏好；列表可筛 |
+| 医保等级 | `chrgitm_lv` | `Integer` | 否 | 医保收费等级（甲乙丙等） |
 | 发布状态 | `status_enum` | `String` | 是 | 存 `PublicationStatus.code` |
 | 生产厂家标识 | `manufacturer_id` | `Long` | 否 | 关联生产厂家主数据 `cus_supplier.id`（`SupplierType.MANUFACTURER` / code=`1`）；展示名由应用层解析供应商名称，**不再**持久化 `manufacturer_text` |
 | 供应商标识 | `supply_id` | `Long` | 否 | 关联供应商 |
@@ -422,12 +422,17 @@ Organization / Location / Supplier / 术语
 | 最高零售价 | 可编辑 | 可编辑 | 可编辑 |
 | 厂家 / 批准文号等 | 可编辑 | 可编辑 | 可编辑 |
 
+> **UI / 快照边界（AS-BAS-CAT-001 BR-CAT-006）**：`chrgitmLv` 写入本聚合主档；**不**回写库存明细/入库快照历史等级。维护页 ElSelect 在 options/schema 刷新后须二次回写，避免「有值无文案」被误判未保存。
+
 应用层：`validateDeviceCatalogEdit`；详情 DTO 回填 `editabilityCode`+`editabilityMessage`；`editDeviceCatalog` 写前 immutable 断言。批号真实进价/售价辅读：`listDeviceLotPrices`。详见 **AS-BAS-CAT-001** / **AS-BAS-CAT-001-SDD**。
 
 ### 9.3 文档变更历史
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.21 | 2026-11-20 | **模式 B**：§9.2 补医保等级 UI 二次回写与库存快照边界（对齐 AS-BAS-CAT-001 v1.17 BR-CAT-006） |
+| v1.20 | 2026-11-17 | 前端国基耗材目录回更（非领域 BR）：取消收费耗材勾选后医保编码/等级必填与 27/21 位数弹窗；保留 21 位自动勾高值；医保码粘贴/输入当下清空白。见 `zxplat-ui/projects/project-H22010202493/README.md` |
+| v1.19 | 2026-11-14 | §3.1：澄清 `yb_flag`（产品 UI 隐藏、非结算门闸）与 `yb_match_flag`（3301/3302 状态）；`yb_no`/`chrgitm_lv` 为对码/结算主字段。前端国基院点行为见院点 README（v1.20 已回更） |
 | v1.18 | 2026-10-06 | §6.2.1：WH-BND001 耗材绑定目标选品改走 `pageDeviceCatalog`；`getDeviceManageInit` 仅兼容接口 |
 | v1.17 | 2026-09-22 | §9.2：规格 `totalVolume` 锁定态改为可编辑（对齐 AS-BAS-CAT-001 BR-CAT-013） |
 | v1.16 | 2026-09-10 | §9.2：病案结算类型锁定态改为可编辑（对齐 AS-BAS-CAT-001 BR-CAT-008） |

@@ -5,7 +5,7 @@
 package com.zxplat.application.outpatient.doctorstation.chinesemedicine.policy;
 
 /**
- * 中医病证组「成组完整性」策略：默认一病一证；院点可 {@code @Primary} 覆盖为允许单侧。
+ * 中医病证组「成组完整性」策略：产品默认允许单侧；院点可 {@code @Primary} 覆盖为更严或同等规则。
  *
  * <p>由门诊/住院 {@code *TcmAppService#saveTcmDiagnosisGroupsBatch} 在 Gate 阶段调用。</p>
  */

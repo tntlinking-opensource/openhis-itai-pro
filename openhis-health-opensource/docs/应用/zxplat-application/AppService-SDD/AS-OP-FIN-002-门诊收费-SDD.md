@@ -1,8 +1,8 @@
 # 门诊收费 · 应用服务详细设计（SDD）
 
 > 编码：AS-OP-FIN-002-SDD  
-> 版本：v1.41 | 日期：2026-10-16 | 作者：（待填）
-> 来源契约：`AS-OP-FIN-002-门诊收费.md` v1.45
+> 版本：v1.50 | 日期：2026-12-11 | 作者：（待填）
+> 来源契约：`AS-OP-FIN-002-门诊收费.md` v1.66
 
 ## 1. 实现边界
 
@@ -15,7 +15,7 @@
 | 边界     | 编排 Encounter / Patient / Account / Contract / ChargeItem / PaymentReconciliation / Invoice 及 **OutpatientEncounterContextQueryModel**、**BillingStatement** QueryService查询；预结算诊断校验按收费行 **`encounter_diagnosis_ids`**（**不**依赖 Condition）；不在应用层发明聚合不变式                                                                                                |
 | 编排权威   | `AS-OP-FIN-002-门诊收费.md` §2、§4、§8.1                                                                                                                                                                                                                                           |
 | 方法权威   | 对应 DM §6（`*DomainService` / `*QueryService`）与 **DM-ADM-002 §6.2 EncounterQueryService（OutpatientEncounterContextQueryModel）**、**DM-FIN-002 §6.2 PaymentReconciliationQueryService** §3                                                                                                                                                            |
-| 严格对齐   | IF 编号严格对齐 AS：`IF-OPC-01`～`IF-OPC-08`                                                                                                                                                                                                                                    |
+| 严格对齐   | IF 编号严格对齐 AS：`IF-OPC-01`～`IF-OPC-09`                                                                                                                                                                                                                                    |
 | 实现阶段口径 | **目标态全量契约**：与既有挂号收费的支付草稿/结算命令形态对齐（`CreatePaymentDraftFromPreSettleCommand` / `SettleOutpatientPaymentCommand`）；收费成功后 **就诊状态迁移语义** 在全门诊场景须与领域 DM **对齐扩展**（现行 `PaymentReconciliationDomainService#settleOutpatientPayment` 事件载荷中带就诊状态：挂号链路专用，门诊收费全场景实现时需按 DM/领域修订收口，见 §8） |
 
 
@@ -170,6 +170,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | IF-OPC-06 | `preSettleOutpatientCharges`            | 门诊预结算         | `POST /api/app/outpatientCharge/preSettleOutpatientCharges`            |
 | IF-OPC-07 | `confirmOutpatientChargeSettlement`     | 门诊正式结算（确认收费）  | `POST /api/app/outpatientCharge/confirmOutpatientChargeSettlement`     |
 | IF-OPC-08 | `previewOutpatientChargeDiscounts`      | 收费列表折后价试算        | `POST /api/app/outpatientCharge/previewOutpatientChargeDiscounts`      |
+| IF-OPC-09 | （共享）`listRevisableSelfPayChannels` / `reviseSelfPayChannelCodes` | 按支付明细自付行改渠道（单渠道整单 / 多渠道分行） | `POST /api/app/paymentChannelRevise/{method}` |
 
 
 ### 3.1.1 编排约定（应用层如何实现 AS §4）
@@ -357,11 +358,11 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `encounterId` | Long                            | 就诊 ID |
 | `items`       | `List<PendingChargeItemRowDto>` | 明细行   |
 | `accountSwitchEnabled` | Boolean | **BR-OPC-018**：`AccountQueryService#hasDualChargeAccounts`；纯自费挂号为 false，UI 禁用转医保/转自费 |
-| `settlementInsuranceSummary` | `ChargeSettlementInsuranceSummaryDto` | 当前选中/默认的已结算支付医保分摊摘要（患者信息栏；与收费小票结算单口径一致） |
+| `settlementInsuranceSummary` | `ChargeSettlementInsuranceSummaryDto` | 当前选中/默认的已结算支付摘要（患者信息栏 / 支付记录；**BR-OPC-039**，与收费小票同口径） |
 | `settlementInsuranceOptions` | `List<ChargeSettlementInsuranceSummaryDto>` | 本就诊可选已结算支付摘要列表（切换回显） |
 
 
-**DTO 字段表：ChargeSettlementInsuranceSummaryDto**（`ChargeReceiptPrintAssembler` 装配）
+**DTO 字段表：ChargeSettlementInsuranceSummaryDto**（`ChargeReceiptPrintAssembler#resolveSettlementInsuranceSummary` 装配）
 
 
 | 字段 | 类型 | 必填 | 说明 |
@@ -372,10 +373,15 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `cashierName` | String | N | 收款人姓名：支付流水 `enterer_id` → 医务人员主档姓名（与收费小票口径一致） |
 | `displayAmount` | BigDecimal | N | 支付主单展示金额（患者应付） |
 | `insuranceSettled` | boolean | Y | 是否含医保渠道（统筹/个账） |
-| `medfeeSumamt` / `fundPaySumamt` / `acctPay` / `psnCashPay` | BigDecimal | N | 医疗费总额 / 统筹 / 个账 / 个人自付合计 |
+| `medfeeSumamt` | BigDecimal | N | **医疗费总额**＝本支付 `fin_payment_rec_detail` 全渠道金额合计（**BR-OPC-039**；与小票合计一致） |
+| `fundPaySumamt` / `acctPay` | BigDecimal | N | 统筹 / 个账：先按支付明细 `INSURANCE_*` 汇总；有回执时 `fillSettlementSetlinfo` 可与平台同步 |
+| `psnCashPay` | BigDecimal | N | **个人自付合计**＝支付明细用户可选自付渠道合计（现金/微信/支付宝/银行卡等；**BR-OPC-039**；与小票现金实收一致；**禁止**被回执 `psn_cash_pay` 覆盖） |
+| `payMethodText` | String | N | 本支付非零渠道展示名（顿号拼接；供收费明细/实收文案） |
 | `chargeItemIds` | `List<Long>` | N | 本支付关联收费项主键 |
 | `chargeLines` | `List<ChargeSettlementPaymentLineDto>` | N | 本支付关联收费明细行（只读对照） |
-| `setlinfo` | `ChargeSettlementSetlinfoDto` | N | 2206/2207 setlinfo 分摊细项（无回执可空） |
+| `setlinfo` | `ChargeSettlementSetlinfoDto` | N | 2206/2207 setlinfo 分摊细项（无回执可空；**仅**细项区展示平台口径，**不**覆盖摘要区 `medfeeSumamt`/`psnCashPay`） |
+
+> **BR-OPC-039 / `fillSettlementSetlinfo`**：有有效回执时写入 `setlinfo`、置 `insuranceSettled=true`，并可同步摘要区统筹/个账；**不得**用回执 `medfee_sumamt`/`psn_cash_pay` 覆盖摘要区医疗费总额与个人现金（混收场景回执仅含医保上传段）。前端「本次谁付的」= 基金分项 + 一行个人现金；2206 细项展示时 `medfeeSumamt`/`psnPartAmt`/`psnCashPay` 用院内摘要覆盖回执上传段，其余项仍取回执。禁止写死银联。
 
 > **收费小票个账余额**（`ChargeReceiptSlipDto.accountBalanceText`，`ChargeReceiptPrintAssembler`）：展示**本笔扣款后**剩余。2207 `balc` 落库为平台原值（吉林等地实测为**结算后**）；装配时经 `InsuranceReceiptAccountBalanceSupport`：原样展示 `balc`，**禁止**再减 `acct_pay`（无回执 `balc` 时回落支付明细 `afterBalance`）。
 
@@ -391,13 +397,14 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `statusCode`          | String       | Y   | `ChargeItemStatus` code          |
 | `statusText`          | String       | N   | 展示文案                             |
 | `totalPrice`          | `BigDecimal` | N   | `includePriceExtension=true` 时必填 |
-| `discountAmount`      | `BigDecimal` | N   | 折后应收，`ChargeItem.discount_amount`；未打折可与 `totalPrice` 相同或空。供 **BR-OPC-034** 患者信息栏已收/折扣及已结算折后价列 |
+| `discountAmount`      | `BigDecimal` | N   | 折后应收，`ChargeItem.discount_amount`；**折率**路径为折后价；**金额/抹零**路径与 `totalPrice` 相同（行价不改）。列表「折后价」列：折率用本字段，抹零强制展示原价（**禁止**读侧分摊回填，**BR-OPC-029/034**） |
+| `settleDiscountSourceEnum` | String | N | 结算折扣来源 code：`NONE`/`CONFIG`/`CASHIER`/`AMOUNT`；`AMOUNT`=整单抹零不落行 |
 | `discountRateDisplay` | String       | N   | BR-OPC-011 离散化后的展示折扣率            |
 | `accountId`           | Long         | N   | 记账账户                             |
 | `busNo` | String | N | 收费明细业务流水号 |
 | `unitPrice` | `BigDecimal` | N | 单价 |
 | `quantityValue` | `BigDecimal` | N | 数量 |
-| `quantityUnit` | String | N | 数量单位 |
+| `quantityUnit` | String | N | 数量单位展示名：持久化单位码经产品槽字典转中文；诊疗常缺包装 ratio 时须再走产品各槽文案，并回落目录主单位名，禁止拼出裸码（如 `177`）；小票同口径 |
 | `quantityDisplay` | String | N | 数量展示（**仅数值**；单位见 `quantityUnit`） |
 | `chargeCategoryCode` / `chargeCategoryDisplay` | String | N | 费用分类：优先目录 `category_code`/`category_code_dict_text`（锚点同 `itemName`）；否则定价 `type_code` + `ChargeTypeCategory` 展示 |
 | `cashierUserId` / `cashierName` | Long / String | N | 仅 `adm_charge_item.enterer_id`（收费人 `adm_practitioner.id`，**BR-OPC-016**）及医务人员主档姓名；不以 `updated_by` / `performer_id` 代替 |
@@ -412,7 +419,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 - 就诊无效或无明细 → **EX-OPC-103**。
 - BR-OPC-010 / BR-OPC-011：`includePriceExtension` 为 true 时走带价扩展口径并在 Asm 计算折扣率展示。
-- **BR-OPC-034**：行始终回填 `discountAmount`（折后应收）；前端患者信息栏在 `discountFeatureEnabled=true` 时待收=原价合计、已收=已结折后应收、折扣=已结原价−已收。
+- **BR-OPC-034**：折率路径行回填库内 `discountAmount`；金额/抹零**禁止**把支付头优惠分摊回填行折后价（行折后价=原价）。患者信息栏 `discountFeatureEnabled=true` 时：待收=未结原价；已收=折率行折后 + 抹零行原价 − Σ 相关支付头 `cashier_discount_amount`；折扣=已结原价−已收。响应须带 `settlementInsuranceOptions[].cashierDiscountAmount` 供前端摘要。
+- **BR-OPC-039**：`settlementInsuranceSummary`/`Options` 的 `medfeeSumamt`/`psnCashPay` 保持支付明细合计；`fillSettlementSetlinfo` 只填 `setlinfo` 并可同步统筹/个账，**禁止**回执覆盖总额与个人现金。
 - **BR-OPC-010**：仅返回 `PLANNED`、`SETTLED` 行，不含 `DRAFT`；由 `ChargeItemQueryCommand.statusEnumIn` 与 **BR-OPC-013** 排除条件在 JPA `Specification` / 仓储组合查询中下推。
 - **BR-OPC-013**：返回的明细集合**不包含** `adm_charge_item.service_table = adm_healthcare_service` 的行；`excludedServiceTable` 与 `statusEnumIn` 同路径下推，禁止全量加载后内存过滤（表名对齐 `TableNameConstants.ADM_HEALTHCARE_SERVICE`）。
 - **BR-OPC-018**：响应 `accountSwitchEnabled` = 同时存在默认 `PERSONAL_CASH_ACCOUNT` 与 `MEDICAL_INSURANCE` 账户。
@@ -441,7 +449,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 4   | Pre  | `ChargeItemDefinitionQueryService#findAllDefinitionsByIdIn`（收集 `definition_id`） | ③ 收费项列表 | 批量定价行，避免 N+1 |
 | 5   | Pre  | `ProductDefinitionBatchLoader#loadAsMap` | 目录锚点：每行优先明细 `product_*`，否则定价 `instance_*` | 批量三大目录QueryService |
 | 6   | Pre  | `PractitionerQueryService#mapDisplayNameByEntererIds`（仅 `enterer_id` 去重集合） | ⑤ 装配收费人姓名（**BR-OPC-016**） | 未关联医务人员则姓名为空 |
-| 7   | Asm  | `OutpatientChargeAppService` 内装配 `PendingChargeItemRowDto`（含目录名、分类、单价、`discountAmount` 折后应收、`medTypeCode`/`medTypeDisplay` 就诊类型、`includePriceExtension` 时折扣率文案）；设置 `accountSwitchEnabled` | ③④⑤⑥ | 与 IF-OPC-06 预览同锚点口径；就诊类型按绑定诊断 ids 首位 `med_type` + `YbMedType`；事实一行一条；**BR-OPC-034** |
+| 7   | Asm  | `OutpatientChargeAppService` 内装配 `PendingChargeItemRowDto`（含目录名、分类、单价、库内 `discountAmount`/`settleDiscountSourceEnum`、`medTypeCode`/`medTypeDisplay`、`includePriceExtension` 时折扣率文案）+ `settlementInsuranceOptions`（含支付头 `cashierDiscountAmount`）；**禁止**对 AMOUNT 行分摊回填折后价；设置 `accountSwitchEnabled` | ③④⑤⑥ | 与 IF-OPC-06 预览同锚点口径；就诊类型按绑定诊断 ids 首位 `med_type` + `YbMedType`；事实一行一条；**BR-OPC-029/034** |
 
 
 ### 3.5 IF-OPC-04 `switchEncounterChargeItemsToInsurance`（转医保）
@@ -556,6 +564,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `ybActPayDedc` | `BigDecimal` | **只读展示**：实际支付起付线（2206 `act_pay_dedc`；混合结算多组求和；**不**参与本地应收重算、**不**落 `yb_clinic_pre_settle`） |
 | `ybCvlservFlag` | String | **只读展示**：公务员标志（2206 `cvlserv_flag`，0/1；混合结算取首笔非空） |
 | `ybCvlservPay` | `BigDecimal` | **只读展示**：公务员医疗补助资金支出（2206 `cvlserv_pay`；混合结算多组求和；**不**参与本地应收重算） |
+| `ybHifesPay` / `ybHifmiPay` / `ybHifobPay` / `ybMafPay` / `ybHifdmPay` | `BigDecimal` | **只读展示**：企业补充 / 居民大病 / 职工大额 / 医疗救助 / 伤残保障（2206 setlinfo；混合结算多组求和；供确认收费「报销详情」；**不**参与本地应收重算） |
+| `ybFulamtOwnpayAmt` / `ybOverlmtSelfpay` / `ybPreselfpayAmt` / `ybInscpScpAmt` / `ybPsnPartAmt` / `ybHospPartAmt` | `BigDecimal` | **只读展示**：全自费 / 超限价自费 / 先行自付 / 符合政策范围 / 个人负担 / 医院负担（2206；混合结算多组求和；供「报销详情」；**不**参与本地应收重算） |
 
 
 **DTO 字段表：PreSettleChargeLinePreviewDto**
@@ -573,6 +583,9 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `quantityDisplay` / `quantityUnit` | String | N | 数量数值 / 单位展示（与 IF-OPC-03 同口径） |
 | `chargeCategoryDisplay` | String | N | 费用分类展示（目录优先） |
 | `feeNatureDisplay` | String       | N   | 费用性质展示（账户 `contract_no` → `fin_contract` 名称，与 IF-OPC-03 同口径；结算窗「类型」列） |
+| `ybSelfpayProp` / `ybInscpScpAmt` / `ybFulamtOwnpayAmt` / `ybPreselfpayAmt` / `ybOverlmtAmt` | `BigDecimal` | N | 2204 detlcutinfo 分割只读（供行级报销(估)权重；**不**参与应收重算） |
+| `estimatedFundPay` | `BigDecimal` | N | 行级基金报销估算（按分割权重分摊组 `fund_pay`；末行吃残差；仅参考） |
+| `estimatedFundRatio` | `BigDecimal` | N | `estimatedFundPay / 行原价`（仅参考） |
 
 
 **关键校验**
@@ -633,7 +646,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `paymentDraftId` | Long                           | Y   | IF-OPC-06 返回的草稿 ID       |
 | `encounterId`    | Long                           | Y   | 就诊 ID（用于 Gate 与交叉校验）     |
 | `chargeItemIds`  | `List<Long>`                   | Y   | 须与草稿绑定集合逐项一致（BR-OPC-004） |
-| `paymentDetails` | `List<PaymentDetailSubmitDto>` | Y   | 渠道拆分实付                   |
+| `paymentDetails` | `List<PaymentDetailSubmitDto>` | Y   | 个人现金组合收款明细（**可多条**；合计=权威个人现金；`SCAN_PAY` 至多一条；**BR-OPC-006**）；零现金占位单行 0 |
 | `billDate`       | `LocalDateTime`                | Y   | 结算时间                     |
 | `ybSettleIds`    | String                         | N   | 医保结算号串                   |
 | `outcomeEnum`    | String                         | Y   | 支付结果枚举 code              |
@@ -800,7 +813,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 2 | Pre | `EncounterQueryService#mustGetEncounter` | `encounterId` | — |
 | 3 | Pre | `ChargeItemQueryService#loadChargeItemsByIds` | `chargeItemIds` | 缺失 → 收费项不存在 |
 | 4 | Pre | 归属校验 | 行 `encounterId` 须等于请求 | 跨就诊拒绝 |
-| 5 | Pre | `ChargeDiscountApplySupport#previewBatch` | 收费行 + `cashierDiscountRate` | **只读**；门禁与预结算 `resolveBatch` 相同（**BR-OPC-028**）：未选率/医保/未命中 → 折后=原价；进入打折后配置 ∈ (0,1) 固定优惠优先，否则用款员率。不因混医保拒绝整批（**BR-OPC-033**） |
+| 5 | Pre | `ChargeDiscountApplySupport#previewBatch` | 收费行 + 套餐/`cashierDiscountRate` 或优惠额 | **只读**；门禁与预结算 `resolveBatch` 相同（**BR-OPC-028**）：未选率/额、医保、未命中 → 折后=原价；命中须经 `ChargeDiscountConfigQueryService#mapDiscountConfigsForProducts(items, packageBusNo)` **按套餐编号过滤后再**单项&gt;大类择优，禁止跨套餐同大类索引互踩；进入折率后配置 ∈ (0,1) 固定优惠优先，否则用款员率。不因混医保拒绝整批（**BR-OPC-033**） |
 | 6 | Asm | 按请求主键顺序装配 `lines` | ⑤ 行结果 | 无 Cmd / 不写库 |
 
 
@@ -942,6 +955,15 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 | 版本   | 日期         | 变更摘要                                                                                                                                                                |
 | ---- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| v1.50 | 2026-12-11 | **IF-OPC-03 / 小票**：数量单位展示对齐住院——槽失败后再走产品槽字典文案，诊疗回落目录主单位名；对齐 **AS v1.66**；代码先行回写 |
+| v1.49 | 2026-11-30 | **IF-OPC-06**：`PreSettleChargeLinePreviewDto` 增补 2204 分割字段与 `estimatedFundPay`/`estimatedFundRatio`；`OpLineFundPayEstimateSupport` 按分割权重分摊组基金；对齐 **AS v1.63**（代码先行回写） |
+| v1.48 | 2026-11-30 | **IF-OPC-06**：Response 增补 2206 只读报销分项（`ybHifes/Hifmi/Hifob/Maf/Hifdm` + 政策口径金额），供确认收费「报销详情」；对齐 **AS v1.62**（代码先行回写） |
+| v1.47 | 2026-11-13 | **BR-OPC-039**：摘要区 `medfeeSumamt`/`psnCashPay` 保持支付明细合计，禁回执覆盖；「本次谁付的」禁并排医保口径现金与实收；前端禁写死银联；对齐 **AS v1.60**（代码先行回写） |
+| v1.46 | 2026-11-02 | **BR-OPC-034**：金额/抹零禁止回填行折后价；患者栏已收/折扣用支付头；对齐 **AS v1.58**（代码先行回写） |
+| v1.45 | 2026-11-02 | **BR-OPC-028**：折扣命中按套餐 `bus_no` 过滤后再单项&gt;大类；对齐 **AS v1.55** / `ChargeDiscountConfigQueryService#mapDiscountConfigsForProducts`（代码先行回写） |
+| v1.44 | 2026-10-21 | **IF-OPC-09**：补齐粒度口径（单渠道整单 / 多渠道分行）；对齐 **AS v1.50** |
+| v1.43 | 2026-10-21 | **IF-OPC-09**：落账后改自付渠道（共享 `paymentChannelRevise`；**BR-OPC-036** / **BR-PMR-018**）；对齐 **AS v1.49** |
+| v1.42 | 2026-10-21 | IF-OPC-07：`paymentDetails` 组合收款（可多条，扫码至多一条）；对齐 **AS v1.48 · BR-OPC-006**；代码先行回写 |
 | v1.41 | 2026-10-16 | **BR-OPC-024** 预结算：`displayAmount`/草稿占位=权威现金公式；对齐 **AS v1.47** / `OutpatientChargeAppService#applyMixedInsurancePreSettle`（代码先行回写） |
 | v1.40 | 2026-10-12 | **BR-OPC-027/028/033**：打折三门禁（自费+已选率+命中）；未选率/医保零侵入；对齐 **AS v1.46** / `ChargeDiscountApplySupport`（代码先行回写） |
 | v1.39 | 2026-10-10 | **BR-OPC-035 / EX-OPC-310**：IF-OPC-06 读卡人=就诊患者门禁；请求增 `payerCertno`/`payerPsnName`；队列 `idCard`；CHS `ChsOutpatientPayerPatientMatchGate`；对齐 **AS v1.45**（代码先行回写） |

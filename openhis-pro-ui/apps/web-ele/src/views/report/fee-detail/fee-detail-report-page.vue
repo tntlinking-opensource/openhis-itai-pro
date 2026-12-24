@@ -15,7 +15,8 @@ import type {
 import type { ApiOptionItem } from '#/types/api-response';
 import type { ReportPrintColumnDef } from '#/utils/print/print-report-list';
 
-import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 
 import { Page } from '@zxplat/common-ui';
 
@@ -25,13 +26,11 @@ import {
   ElDatePicker,
   ElFormItem,
   ElInput,
-  ElLoading,
   ElMessage,
   ElOption,
   ElRadioButton,
   ElRadioGroup,
   ElSelect,
-  ElSwitch,
   ElTableColumn,
   ElTag,
 } from 'element-plus';
@@ -41,7 +40,6 @@ import dayjs from 'dayjs';
 import {
   exportFeeDetailReportApi,
   LINE_MERGE_MODE_BY_DEFINITION,
-  LINE_MERGE_MODE_LINE,
   loadFeeDetailReportPageInitApi,
   pageFeeDetailReportApi,
   PRESENTATION_MODE_DETAIL,
@@ -49,8 +47,11 @@ import {
   SETTLEMENT_STATUS_ALL,
   SETTLEMENT_STATUS_PENDING,
   SETTLEMENT_STATUS_SETTLED,
+  SUMMARY_DIMENSION_DEPARTMENT,
+  SUMMARY_DIMENSION_FEE_CATEGORY,
   SUMMARY_DIMENSION_FIN_TYPE,
   SUMMARY_DIMENSION_ITEM,
+  SUMMARY_DIMENSION_PATIENT,
   summarizeFeeDetailPurchaseCornerApi,
   summarizeFeeDetailReportApi,
 } from '#/api/report/fee-detail';
@@ -118,7 +119,7 @@ interface FeeDetailSummaryColumn {
   align: 'center' | 'right';
   widthWeight: number;
   className?: string;
-  cellKind: 'dimension' | 'qty' | 'purchaseMoney' | 'saleMoney';
+  cellKind: 'dimension' | 'qty' | 'purchaseMoney' | 'saleMoney' | 'text';
 }
 
 interface Props {
@@ -134,7 +135,8 @@ interface QueryFormState {
   tradeDirection: string;
   /** 住院结算状态：ALL / SETTLED / PENDING_SETTLEMENT。 */
   settlementStatus: string;
-  requestingOrgId?: string;
+  /** 开立科室多选（账单 requesting_org_id）。 */
+  requestingOrgIds?: string[];
   feeCategoryCodes?: string[];
   subCategoryCodes?: string[];
   patientKeyword?: string;
@@ -145,13 +147,10 @@ interface QueryFormState {
   presentationMode: PresentationModeCode;
   /** 汇总维度（仅汇总 Tab）。 */
   summaryDimension: string;
-  /**
-   * 按患者维度合并（仅住院明细）：true → lineMergeMode=BY_DEFINITION（同就诊内同产品品规净合计）。
-   */
-  mergeByPatientDefinition: boolean;
 }
 
 const props = defineProps<Props>();
+const route = useRoute();
 
 const pageInit = ref<LoadFeeDetailReportPageInitResponse | null>(null);
 /**
@@ -177,8 +176,8 @@ const queryParams = reactive<QueryFormState>({
   dateFrom: '',
   dateTo: '',
   tradeDirection: 'ALL',
-  settlementStatus: SETTLEMENT_STATUS_ALL,
-  requestingOrgId: undefined,
+  settlementStatus: SETTLEMENT_STATUS_SETTLED,
+  requestingOrgIds: undefined,
   feeCategoryCodes: undefined,
   subCategoryCodes: undefined,
   patientKeyword: undefined,
@@ -188,8 +187,7 @@ const queryParams = reactive<QueryFormState>({
   feeNatureContractNo: undefined,
   /** 进入页默认明细 Tab（门/住院统一）。 */
   presentationMode: PRESENTATION_MODE_DETAIL,
-  summaryDimension: SUMMARY_DIMENSION_FIN_TYPE,
-  mergeByPatientDefinition: false,
+  summaryDimension: SUMMARY_DIMENSION_PATIENT,
 });
 
 const pageTitle = computed(() => (props.scope === 'outpatient' ? '门诊费用明细' : '住院费用明细'));
@@ -213,9 +211,11 @@ const patientKeywordPlaceholder = computed(() =>
 
 const isSummaryTab = computed(() => queryParams.presentationMode === PRESENTATION_MODE_SUMMARY);
 
-/** 住院明细且开启「按患者维度合并」。 */
+/**
+ * 住院明细默认按患者就诊块内同产品品规合并（AS-RPT-009 BR-RPT-IFD-007；无开关）。
+ */
 const isPatientDefinitionMerge = computed(
-  () => props.scope === 'inpatient' && !isSummaryTab.value && queryParams.mergeByPatientDefinition,
+  () => props.scope === 'inpatient' && !isSummaryTab.value,
 );
 
 const dateTimeRangeShortcuts = buildReportDateTimeRangeShortcuts();
@@ -247,17 +247,22 @@ const tradeDirectionOptions = computed<ApiOptionItem[]>(
 
 /** 住院结算状态筛：优先用 init；缺省本地兜底，保证筛选可见。 */
 const settlementStatusOptions = computed<ApiOptionItem[]>(() => {
-  const fromInit = pageInit.value?.settlementStatusOptions ?? [];
-  if (fromInit.length > 0) {
-    return fromInit;
-  }
   if (props.scope !== 'inpatient') {
     return [];
   }
+  const fromInit = (pageInit.value?.settlementStatusOptions ?? []).filter(
+    (item) =>
+      item.value === SETTLEMENT_STATUS_SETTLED ||
+      item.value === SETTLEMENT_STATUS_PENDING ||
+      item.value === SETTLEMENT_STATUS_ALL,
+  );
+  if (fromInit.length > 0) {
+    return fromInit;
+  }
   return [
-    { label: '全部', value: SETTLEMENT_STATUS_ALL },
     { label: '已结算', value: SETTLEMENT_STATUS_SETTLED },
     { label: '待结算', value: SETTLEMENT_STATUS_PENDING },
+    { label: '全部', value: SETTLEMENT_STATUS_ALL },
   ];
 });
 
@@ -332,25 +337,73 @@ const showFeeCategoryFilter = computed(() => feeCategoryOptions.value.length > 0
 /** ReportQueryBar 需要 Record 形态的 model。 */
 const queryBarModel = computed(() => queryParams as Record<string, unknown>);
 
+/** 汇总 Tab 仅「品规」维展示进/售单价。 */
+const showSummaryUnitPriceColumns = computed(
+  () => queryParams.summaryDimension === SUMMARY_DIMENSION_ITEM,
+);
+
+/** 汇总 Tab 是否按开立科室（数量列语义=结算人次）。 */
+const isDepartmentSummary = computed(
+  () => queryParams.summaryDimension === SUMMARY_DIMENSION_DEPARTMENT,
+);
+
+/** 汇总 Tab 是否按患者（按就诊分桶；挂医保分摊与就诊信息列）。 */
+const isPatientSummary = computed(
+  () => queryParams.summaryDimension === SUMMARY_DIMENSION_PATIENT,
+);
+
+/** 汇总数量列标题：科室维为结算人次，其它维为数量。 */
+const summaryQuantityColumnLabel = computed(() =>
+  isDepartmentSummary.value ? '结算人次' : '数量',
+);
+
+/** 汇总页脚数量标签：科室维为结算人次合计。 */
+const summaryQuantityFooterLabel = computed(() =>
+  isDepartmentSummary.value ? '结算人次合计' : '数量合计',
+);
+
 const footerSummaryItems = computed(() => {
   if (isSummaryTab.value) {
     const footer = summaryFooter.value;
     if (!footer) {
-      return SUMMARY_FOOTER_DISPLAY.map((item) => ({
-        label: item.label,
+      return SUMMARY_FOOTER_DISPLAY.filter((item) => {
+        // PATIENT 维无数量列
+        if (item.key === 'quantityTotal' && isPatientSummary.value) {
+          return false;
+        }
+        if ('discountOnly' in item && item.discountOnly) {
+          return showDiscountAmountColumns.value;
+        }
+        return true;
+      }).map((item) => ({
+        // 科室维数量页脚改「结算人次合计」
+        label: item.key === 'quantityTotal' ? summaryQuantityFooterLabel.value : item.label,
         value: '—',
       }));
     }
-    return SUMMARY_FOOTER_DISPLAY.map((item) => {
+    return SUMMARY_FOOTER_DISPLAY.filter((item) => {
+      // PATIENT 维无数量列，页脚同步隐藏数量合计
+      if (item.key === 'quantityTotal' && isPatientSummary.value) {
+        return false;
+      }
+      // 优惠合计仅在已配置有效折扣时展示（与明细页脚同显隐）
+      if ('discountOnly' in item && item.discountOnly) {
+        return showDiscountAmountColumns.value;
+      }
+      return true;
+    }).map((item) => {
       const raw = footer[item.key];
+      // 科室维：数量合计 → 结算人次合计（各科人次加总，跨科可重复）
+      const label =
+        item.key === 'quantityTotal' ? summaryQuantityFooterLabel.value : item.label;
       if (item.kind === 'qty') {
         return {
-          label: item.label,
+          label,
           value: raw === undefined || raw === null || raw === '' ? '—' : formatQuantity(raw),
         };
       }
       return {
-        label: item.label,
+        label,
         value:
           item.key === 'purchaseAmountTotal' ? formatPurchaseMoneyCell(raw) : formatMoneyCell(raw),
         primary: item.key === 'saleAmountTotal',
@@ -376,13 +429,148 @@ const footerSummaryItems = computed(() => {
   }));
 });
 
-/** 汇总 Tab 仅「品规」维展示进/售单价。 */
-const showSummaryUnitPriceColumns = computed(
-  () => queryParams.summaryDimension === SUMMARY_DIMENSION_ITEM,
-);
+/**
+ * 已配置折扣时，汇总表在售价后插入优惠/实收。
+ * 按患者：每行是该就诊支付头优惠。其它维行上不摊，导出末行抄页脚。
+ */
+function buildDiscountSummaryColumns(useMinWidth: boolean): FeeDetailSummaryColumn[] {
+  // 未配置有效折扣时汇总不出现优惠/实收，与明细列同显隐
+  if (!showDiscountAmountColumns.value) {
+    return [];
+  }
+  const size = useMinWidth ? { minWidth: 104 } : { width: 120 };
+  return [
+    {
+      prop: 'discountAmount',
+      label: '优惠金额',
+      ...size,
+      align: 'right',
+      widthWeight: 0.9,
+      className: REPORT_TABLE_NUM_CELL,
+      cellKind: 'saleMoney',
+    },
+    {
+      prop: 'actualReceivedAmount',
+      label: '实收金额',
+      ...size,
+      align: 'right',
+      widthWeight: 0.9,
+      className: REPORT_TABLE_NUM_CELL,
+      cellKind: 'saleMoney',
+    },
+  ];
+}
 
-/** 汇总表列（品规维才出单价；不含优惠/实收）。 */
+/** 汇总表列（品规维才出单价；PATIENT 增就诊/医保分摊列；折扣开启时含优惠/实收）。 */
 const summaryTableColumns = computed<FeeDetailSummaryColumn[]>(() => {
+  // PATIENT：全列 minWidth，按比例铺满容器；避免全定宽只占半屏、或单列 minWidth 独吞余宽
+  if (isPatientSummary.value) {
+    return [
+      {
+        prop: 'busNo',
+        label: '就诊编号',
+        minWidth: 148,
+        align: 'center',
+        widthWeight: 1.2,
+        cellKind: 'text',
+      },
+      {
+        prop: 'dimensionName',
+        label: '患者',
+        minWidth: 88,
+        align: 'center',
+        widthWeight: 0.8,
+        cellKind: 'dimension',
+      },
+      {
+        prop: 'settlementTime',
+        label: '结算日期',
+        minWidth: 148,
+        align: 'center',
+        widthWeight: 1.2,
+        cellKind: 'text',
+      },
+      {
+        prop: 'organizationName',
+        label: '就诊科室',
+        minWidth: 120,
+        align: 'center',
+        widthWeight: 1,
+        cellKind: 'text',
+      },
+      {
+        prop: 'insuranceCategoryDisplay',
+        label: '费用类别',
+        minWidth: 88,
+        align: 'center',
+        widthWeight: 0.8,
+        cellKind: 'text',
+      },
+      {
+        prop: 'personnelTypeDisplay',
+        label: '人员类别',
+        minWidth: 100,
+        align: 'center',
+        widthWeight: 0.9,
+        cellKind: 'text',
+      },
+      {
+        prop: 'purchaseAmountTotal',
+        label: '进价合计',
+        minWidth: 104,
+        align: 'right',
+        widthWeight: 0.9,
+        className: `${REPORT_TABLE_NUM_CELL} ${REPORT_TABLE_AMOUNT_CELL}`,
+        cellKind: 'purchaseMoney',
+      },
+      {
+        prop: 'saleAmountTotal',
+        label: '售价合计',
+        minWidth: 104,
+        align: 'right',
+        widthWeight: 0.9,
+        className: REPORT_TABLE_NUM_CELL,
+        cellKind: 'saleMoney',
+      },
+      ...buildDiscountSummaryColumns(true),
+      {
+        prop: 'medfeeSumamt',
+        label: '医疗费总额',
+        minWidth: 110,
+        align: 'right',
+        widthWeight: 0.95,
+        className: REPORT_TABLE_NUM_CELL,
+        cellKind: 'saleMoney',
+      },
+      {
+        prop: 'fundPaySumamt',
+        label: '基金支付',
+        minWidth: 104,
+        align: 'right',
+        widthWeight: 0.9,
+        className: REPORT_TABLE_NUM_CELL,
+        cellKind: 'saleMoney',
+      },
+      {
+        prop: 'acctPay',
+        label: '个账支付',
+        minWidth: 104,
+        align: 'right',
+        widthWeight: 0.9,
+        className: REPORT_TABLE_NUM_CELL,
+        cellKind: 'saleMoney',
+      },
+      {
+        prop: 'psnCashPay',
+        label: '现金支付',
+        minWidth: 104,
+        align: 'right',
+        widthWeight: 0.9,
+        className: REPORT_TABLE_NUM_CELL,
+        cellKind: 'saleMoney',
+      },
+    ];
+  }
   const cols: FeeDetailSummaryColumn[] = [
     {
       prop: 'dimensionName',
@@ -394,7 +582,7 @@ const summaryTableColumns = computed<FeeDetailSummaryColumn[]>(() => {
     },
     {
       prop: 'quantityTotal',
-      label: '数量',
+      label: summaryQuantityColumnLabel.value,
       minWidth: 100,
       align: 'right',
       widthWeight: 0.9,
@@ -444,6 +632,7 @@ const summaryTableColumns = computed<FeeDetailSummaryColumn[]>(() => {
       className: REPORT_TABLE_NUM_CELL,
       cellKind: 'saleMoney',
     },
+    ...buildDiscountSummaryColumns(false),
   );
   return cols;
 });
@@ -713,6 +902,13 @@ function mapSummaryPrintRows(): Record<string, string>[] {
         saleUnitPrice: (value) => formatMoneyCell(value),
         purchaseAmountTotal: (value) => formatPurchaseMoneyCell(value),
         saleAmountTotal: (value) => formatMoneyCell(value),
+        discountAmount: (value) => formatMoneyCell(value),
+        actualReceivedAmount: (value) => formatMoneyCell(value),
+        settlementTime: (value) => formatSettlementTimeDisplay(value),
+        medfeeSumamt: (value) => formatMoneyCell(value),
+        fundPaySumamt: (value) => formatMoneyCell(value),
+        acctPay: (value) => formatMoneyCell(value),
+        psnCashPay: (value) => formatMoneyCell(value),
       },
     ),
   );
@@ -821,7 +1017,7 @@ const { run: runPurchaseCorner } = useRequest(
 /** 本页明细行硬上限：按就诊块分页时长时段可展出数千行，超限截断防卡死。 */
 const DETAIL_TABLE_ROW_HARD_LIMIT = 500;
 
-/** 本页明细行软提示阈值：超过则提示缩窗或开启按患者维度合并。 */
+/** 本页明细行软提示阈值：超过则提示缩窗。 */
 const DETAIL_TABLE_ROW_SOFT_LIMIT = 300;
 
 const { run: runPage, loading: pageLoading } = useRequest(
@@ -830,17 +1026,17 @@ const { run: runPage, loading: pageLoading } = useRequest(
     manual: true,
     onSuccess: (data) => {
       const flattened = flattenEncounterBlocksToTableRows(data.content ?? []);
-      // 超硬限截断 DOM，避免浏览器假死；提示缩窗或开「按患者维度合并」
+      // 超硬限截断 DOM，避免浏览器假死；提示缩窗
       if (flattened.length > DETAIL_TABLE_ROW_HARD_LIMIT) {
         tableData.value = flattened.slice(0, DETAIL_TABLE_ROW_HARD_LIMIT);
         ElMessage.warning(
-          `本页明细约 ${flattened.length} 行，已截断展示前 ${DETAIL_TABLE_ROW_HARD_LIMIT} 行。请缩小业务时间或开启「按患者维度合并」。`,
+          `本页明细约 ${flattened.length} 行，已截断展示前 ${DETAIL_TABLE_ROW_HARD_LIMIT} 行。请缩小业务时间范围。`,
         );
       } else {
         tableData.value = flattened;
         if (flattened.length > DETAIL_TABLE_ROW_SOFT_LIMIT) {
           ElMessage.warning(
-            `本页明细约 ${flattened.length} 行，表格较重。建议缩小时间范围或开启「按患者维度合并」。`,
+            `本页明细约 ${flattened.length} 行，表格较重。建议缩小时间范围。`,
           );
         }
       }
@@ -874,29 +1070,16 @@ const { run: runExport, loading: exportLoading } = useRequest(
   },
 );
 
-const tableLoading = computed(() => {
-  // 开合并时用全屏 ElLoading，表格 loading 关掉，避免双圈
-  if (mergeFullscreenBusy.value) {
-    return false;
-  }
-  return (
+const tableLoading = computed(
+  () =>
     initLoading.value ||
     summarizeLoading.value ||
     pageLoading.value ||
-    printSubmitting.value ||
-    mergeQueryBusy.value
-  );
-});
-
-/** 按钮/开关忙态（含全屏合并查询）。 */
-const queryActionBusy = computed(
-  () => mergeFullscreenBusy.value || mergeQueryBusy.value || tableLoading.value,
+    printSubmitting.value,
 );
 
-/** 切换合并时先占住 loading，避免后端慢查询时界面像卡死。 */
-const mergeQueryBusy = ref(false);
-/** 开合并全屏 loading 中（与表格 loading 互斥）。 */
-const mergeFullscreenBusy = ref(false);
+/** 查询区按钮忙态。 */
+const queryActionBusy = computed(() => tableLoading.value);
 
 /** 解析默认 Tab：门/住院费用明细均固定明细（忽略后端 defaultActiveTab）。 */
 function resolveDefaultPresentationMode(
@@ -931,7 +1114,11 @@ function buildFilterPayload() {
     dateTo,
     // 汇总 Tab 不传收退方向，由后端强制净视角。
     tradeDirection: isSummaryTab.value ? undefined : queryParams.tradeDirection || 'ALL',
-    requestingOrgId: preserveApiIdForRequest(queryParams.requestingOrgId),
+    requestingOrgIds: queryParams.requestingOrgIds?.length
+      ? queryParams.requestingOrgIds
+          .map((id) => preserveApiIdForRequest(id))
+          .filter((id): id is string => !!id)
+      : undefined,
     feeCategoryCodes: queryParams.feeCategoryCodes?.length
       ? queryParams.feeCategoryCodes
       : undefined,
@@ -946,24 +1133,23 @@ function buildFilterPayload() {
     // 仅住院传结算状态；门诊忽略。
     settlementStatus:
       props.scope === 'inpatient'
-        ? queryParams.settlementStatus || SETTLEMENT_STATUS_ALL
+        ? queryParams.settlementStatus || SETTLEMENT_STATUS_SETTLED
         : undefined,
     summaryDimension: isSummaryTab.value
-      ? queryParams.summaryDimension || SUMMARY_DIMENSION_FIN_TYPE
+      ? queryParams.summaryDimension || SUMMARY_DIMENSION_PATIENT
       : undefined,
     lineMergeMode: resolveLineMergeModeForRequest(),
   };
 }
 
-/** 住院明细组装 lineMergeMode；门诊/汇总不传。 */
+/**
+ * 住院明细组装 lineMergeMode：固定 BY_DEFINITION（同就诊同品规净合计）；门诊/汇总不传。
+ */
 function resolveLineMergeModeForRequest(): string | undefined {
   if (props.scope !== 'inpatient' || isSummaryTab.value) {
     return undefined;
   }
-  if (queryParams.mergeByPatientDefinition) {
-    return LINE_MERGE_MODE_BY_DEFINITION;
-  }
-  return LINE_MERGE_MODE_LINE;
+  return LINE_MERGE_MODE_BY_DEFINITION;
 }
 
 /** 拉取当前 Tab 数据。 */
@@ -1024,45 +1210,6 @@ function handleQuery() {
   void getList();
 }
 
-/**
- * 切换「按患者维度合并」后立即查询（仅住院明细）。
- * 费用明细表行数多：开关会立刻改列显隐，若仍挂着当月数据，ElTable 同步重绘会卡主线程。
- * 先清空再出 loading，再请求。
- */
-async function handleMergeByPatientChange(enabled: string | number | boolean) {
-  // 先卸掉当前页大表，避免「改列 + 几百行」同帧重绘卡死
-  tableData.value = [];
-  queryParams.pageNo = 1;
-  mergeQueryBusy.value = true;
-  const mergeOn = enabled === true;
-  let fullscreenLoading: ReturnType<typeof ElLoading.service> | undefined;
-  if (mergeOn) {
-    mergeFullscreenBusy.value = true;
-    fullscreenLoading = ElLoading.service({
-      lock: true,
-      text: '按患者维度合并查询中，请稍候…',
-      background: 'rgba(0, 0, 0, 0.25)',
-    });
-  }
-  // 等空表 + loading 画出后再发请求
-  await nextTick();
-  await new Promise<void>((resolve) => {
-    requestAnimationFrame(() => resolve());
-  });
-  try {
-    await getList();
-    // 回包灌表也重，loading 多盖一帧，减少「查完又卡一下」的体感
-    await nextTick();
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => resolve());
-    });
-  } finally {
-    mergeQueryBusy.value = false;
-    mergeFullscreenBusy.value = false;
-    fullscreenLoading?.close();
-  }
-}
-
 /** 切换汇总/明细 Tab 后立即查询。 */
 function handleTabChange() {
   queryParams.pageNo = 1;
@@ -1085,16 +1232,16 @@ function handleReset() {
       ? 'ALL'
       : String(init.tradeDirectionOptions[0]?.value ?? 'ALL');
   }
-  queryParams.settlementStatus = SETTLEMENT_STATUS_ALL;
+  queryParams.settlementStatus = SETTLEMENT_STATUS_SETTLED;
   if (init?.settlementStatusOptions?.length) {
-    const hasAll = init.settlementStatusOptions.some(
-      (item) => item.value === SETTLEMENT_STATUS_ALL,
+    const hasSettled = init.settlementStatusOptions.some(
+      (item) => item.value === SETTLEMENT_STATUS_SETTLED,
     );
-    queryParams.settlementStatus = hasAll
-      ? SETTLEMENT_STATUS_ALL
-      : String(init.settlementStatusOptions[0]?.value ?? SETTLEMENT_STATUS_ALL);
+    queryParams.settlementStatus = hasSettled
+      ? SETTLEMENT_STATUS_SETTLED
+      : String(init.settlementStatusOptions[0]?.value ?? SETTLEMENT_STATUS_SETTLED);
   }
-  queryParams.requestingOrgId = undefined;
+  queryParams.requestingOrgIds = undefined;
   queryParams.feeCategoryCodes = undefined;
   queryParams.subCategoryCodes = undefined;
   queryParams.patientKeyword = undefined;
@@ -1104,9 +1251,8 @@ function handleReset() {
   queryParams.feeNatureContractNo = undefined;
   queryParams.presentationMode = resolveDefaultPresentationMode(init);
   queryParams.summaryDimension = String(
-    summaryDimensionOptions.value[0]?.value ?? SUMMARY_DIMENSION_FIN_TYPE,
+    summaryDimensionOptions.value[0]?.value ?? SUMMARY_DIMENSION_PATIENT,
   );
-  queryParams.mergeByPatientDefinition = false;
   queryParams.pageNo = 1;
   queryParams.pageSize = init?.defaultPageSize ?? 10;
   void getList();
@@ -1171,6 +1317,27 @@ function formatQuantityWithUnit(quantity: unknown, unit: unknown): string {
   return unitText ? `${qty}${unitText}` : qty;
 }
 
+/**
+ * PATIENT 结算日期展示：去秒，避免列被时间戳撑开。
+ *
+ * @param value 后端 LocalDateTime / 字符串
+ */
+function formatSettlementTimeDisplay(value: unknown): string {
+  const text = String(value).trim();
+  if (!text) {
+    return '—';
+  }
+  const parsed = dayjs(text);
+  if (parsed.isValid()) {
+    return parsed.format('YYYY-MM-DD HH:mm');
+  }
+  // 非法时间串原样截到分钟位，避免整行换行
+  if (text.length >= 16) {
+    return text.slice(0, 16);
+  }
+  return text;
+}
+
 /** 金额展示：2 位小数 + 元（BR-MON-001；售价/结算）。 */
 function formatMoneyCell(value: unknown): string {
   if (value === undefined || value === null || value === '') {
@@ -1213,6 +1380,17 @@ function formatSummaryCell(
   }
   if (col.cellKind === 'qty') {
     return formatQuantity(row.quantityTotal);
+  }
+  // PATIENT 文本列：空占位「—」；结算日期去秒，缩短列宽
+  if (col.cellKind === 'text') {
+    const textRaw = (row as Record<string, unknown>)[col.prop];
+    if (textRaw === undefined || textRaw === null || textRaw === '') {
+      return '—';
+    }
+    if (col.prop === 'settlementTime') {
+      return formatSettlementTimeDisplay(textRaw);
+    }
+    return String(textRaw);
   }
   const raw = (row as Record<string, unknown>)[col.prop];
   if (col.cellKind === 'purchaseMoney') {
@@ -1293,6 +1471,8 @@ function isFeeDetailSummaryRefundRow(row: FeeDetailReportSummaryRowDto): boolean
   return isReportRefundBySignedFields(row as Record<string, unknown>, [
     'purchaseAmountTotal',
     'saleAmountTotal',
+    'discountAmount',
+    'actualReceivedAmount',
   ]);
 }
 
@@ -1342,24 +1522,76 @@ async function loadPageInit() {
       ? 'ALL'
       : String(data.tradeDirectionOptions[0]?.value ?? 'ALL');
   }
-  queryParams.settlementStatus = SETTLEMENT_STATUS_ALL;
+  // 住院默认已结算；可选手动改「全部」（待结已改 occurrence 账单轴，并集可接受）
+  queryParams.settlementStatus = SETTLEMENT_STATUS_SETTLED;
   if (data.settlementStatusOptions?.length) {
-    const hasAll = data.settlementStatusOptions.some(
-      (item) => item.value === SETTLEMENT_STATUS_ALL,
+    const hasSettled = data.settlementStatusOptions.some(
+      (item) => item.value === SETTLEMENT_STATUS_SETTLED,
     );
-    queryParams.settlementStatus = hasAll
-      ? SETTLEMENT_STATUS_ALL
-      : String(data.settlementStatusOptions[0]?.value ?? SETTLEMENT_STATUS_ALL);
+    queryParams.settlementStatus = hasSettled
+      ? SETTLEMENT_STATUS_SETTLED
+      : String(data.settlementStatusOptions[0]?.value ?? SETTLEMENT_STATUS_SETTLED);
   }
   const firstDim = data.summaryDimensionOptions?.[0]?.value;
-  // init 首项为 FIN_TYPE；无选项时本地默认
-  queryParams.summaryDimension = String(firstDim ?? SUMMARY_DIMENSION_FIN_TYPE);
+  // init 首项为 PATIENT；无选项时本地默认按患者
+  queryParams.summaryDimension = String(firstDim ?? SUMMARY_DIMENSION_PATIENT);
   queryParams.cashierId = undefined;
+}
+
+/** 取路由 query 单值（数组取首项）。 */
+function readRouteQueryText(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return String(value ?? '').trim();
+}
+
+/**
+ * 工作台等入口经 URL 带回的筛选：日期窗、汇总/明细 Tab、汇总维、费用大类。
+ * 在 init 默认值之后覆盖，未传的字段保持 init。
+ */
+function applyFeeDetailRouteQuery() {
+  const dateFrom = readRouteQueryText(route.query.dateFrom);
+  const dateTo = readRouteQueryText(route.query.dateTo);
+  // 有起日才覆盖默认窗
+  if (dateFrom) {
+    queryParams.dateFrom = normalizeReportDateTime(dateFrom, 'start') || dateFrom;
+  }
+  if (dateTo) {
+    queryParams.dateTo = normalizeReportDateTime(dateTo, 'end') || dateTo;
+  }
+  const presentationMode = readRouteQueryText(route.query.presentationMode);
+  // 仅认汇总/明细白名单
+  if (
+    presentationMode === PRESENTATION_MODE_SUMMARY
+    || presentationMode === PRESENTATION_MODE_DETAIL
+  ) {
+    queryParams.presentationMode = presentationMode;
+  }
+  const summaryDimension = readRouteQueryText(route.query.summaryDimension);
+  const allowedDimensions = new Set([
+    SUMMARY_DIMENSION_PATIENT,
+    SUMMARY_DIMENSION_FIN_TYPE,
+    SUMMARY_DIMENSION_DEPARTMENT,
+    SUMMARY_DIMENSION_FEE_CATEGORY,
+    SUMMARY_DIMENSION_ITEM,
+  ]);
+  // 非法维忽略，保留 init 默认
+  if (summaryDimension && allowedDimensions.has(summaryDimension)) {
+    queryParams.summaryDimension = summaryDimension;
+  }
+  const feeCategoryRaw = readRouteQueryText(route.query.feeCategoryCodes);
+  // 空串表示不按大类收窄
+  if (feeCategoryRaw) {
+    queryParams.feeCategoryCodes = feeCategoryRaw
+      .split(',')
+      .map((code) => code.trim())
+      .filter((code) => code.length > 0);
+  }
 }
 
 onMounted(async () => {
   try {
     await loadPageInit();
+    applyFeeDetailRouteQuery();
     await getList();
   } catch {
     // init 失败时不自动查询
@@ -1368,10 +1600,29 @@ onMounted(async () => {
     pageInitReady.value = true;
   }
 });
+
+watch(
+  () =>
+    [
+      route.query.dateFrom,
+      route.query.dateTo,
+      route.query.presentationMode,
+      route.query.summaryDimension,
+      route.query.feeCategoryCodes,
+    ] as const,
+  async () => {
+    // init 未完成时由 onMounted 一次性应用，避免双查
+    if (!pageInitReady.value) {
+      return;
+    }
+    applyFeeDetailRouteQuery();
+    await getList();
+  },
+);
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryBarModel">
@@ -1380,6 +1631,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="businessDateRange"
                 type="datetimerange"
+                unlink-panels
                 value-format="YYYY-MM-DD HH:mm:ss"
                 format="YYYY-MM-DD HH:mm:ss"
                 range-separator="至"
@@ -1434,9 +1686,11 @@ onMounted(async () => {
             </ElFormItem>
             <ElFormItem :label="departmentFilterLabel">
               <ElSelect
-                v-model="queryParams.requestingOrgId"
+                v-model="queryParams.requestingOrgIds"
                 clearable
                 filterable
+                multiple
+                collapse-tags
                 placeholder="全部"
                 :class="REPORT_QUERY_CONTROL"
                 @change="handleQuery"
@@ -1551,22 +1805,6 @@ onMounted(async () => {
                 />
               </ElSelect>
             </ElFormItem>
-            <!-- 占满查询区第 4 列空位；长文案放 content，避免 88px label 竖排 -->
-            <ElFormItem
-              v-if="scope === 'inpatient' && !isSummaryTab"
-              label-width="0"
-              class="report-list-page__query-switch-item"
-            >
-              <div class="report-list-page__query-switch">
-                <!-- 开启后同住院就诊内相同项目编码（产品）数量/金额净合计；主项与加收项仍分行 -->
-                <span title="开启后：同一住院就诊内相同项目合并为一行，数量与金额相加；关闭后：按收费行原样展示（数量为开立/执行落库值，不一定为 1）">按患者维度合并</span>
-                <ElSwitch
-                  v-model="queryParams.mergeByPatientDefinition"
-                  :disabled="queryActionBusy"
-                  @change="handleMergeByPatientChange"
-                />
-              </div>
-            </ElFormItem>
           </template>
           <template #actions>
             <ElButton type="primary" :icon="Search" :loading="queryActionBusy" @click="handleQuery">
@@ -1618,7 +1856,8 @@ onMounted(async () => {
           <template #default="{ tableHeight }">
             <ReportElTable
               v-if="isSummaryTab"
-              :key="`fee-detail-summary-${queryParams.summaryDimension}`"
+              :key="`fee-detail-summary-${queryParams.summaryDimension}-${showDiscountAmountColumns ? 'discount' : 'plain'}`"
+              class="fee-detail-summary-table"
               :loading="tableLoading"
               :data="summaryRows"
               :height="tableHeight"
@@ -1709,6 +1948,27 @@ onMounted(async () => {
 </template>
 
 <style scoped lang="scss">
+/*
+ * PATIENT 汇总紧凑排版：压过 ReportElTable 固定 35px 行高与 10px 左右内边距，
+ * 单行不换行，避免短列被横向撑开后字漂在格子中间。
+ */
+.fee-detail-summary-table {
+  :deep(th.el-table__cell),
+  :deep(td.el-table__cell) {
+    height: 28px !important;
+    padding: 0 !important;
+  }
+
+  :deep(.cell) {
+    padding: 0 6px !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    line-height: 28px !important;
+    white-space: nowrap;
+    word-break: normal;
+  }
+}
+
 .fee-detail-report-table {
   /* 关闭默认斑马纹，改按就诊块着色，合并列与明细列底色一致。 */
   :deep(.el-table__body tr.fee-detail-block--even > td.el-table__cell),

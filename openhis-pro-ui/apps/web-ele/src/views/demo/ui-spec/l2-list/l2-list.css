@@ -1,0 +1,263 @@
+/**
+ * L2 通用列表（demo）
+ * 页灰底 + 白卡片面板；线框统一；选中/分页激活跟主题。
+ * 全局页签本轮不改，靠 Page 外边距与页签条拉开呼吸感。
+ */
+.l2-list-shell {
+  --l2-query-control-width: 168px;
+  --l2-query-label-width: 88px;
+  /* 线框统一：表网格 / 分区线 / 查询控件 / 默认按钮 / 分页钮 / 卡片外框
+   * 控件边框定稿色：比 EP 默认 #dcdfe6、试调 #c8ccd4 再深一档，劣质屏仍清晰 */
+  --l2-line: #b0b5bf;
+  --l2-table-grid-color: var(--l2-line);
+  --l2-panel-line: var(--l2-line);
+  --l2-control-border: var(--l2-line);
+  --l2-card-bg: #fff;
+  --l2-table-header-bg: #f5f7fa;
+  --l2-table-header-color: #303133;
+  --l2-table-body-bg: #fff;
+  --l2-table-row-pad-y: 5px;
+  --l2-pager-bg: #fff;
+
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--l2-line);
+  border-radius: 6px;
+  background: var(--l2-card-bg);
+}
+
+@media (min-width: 1680px) {
+  .l2-list-shell {
+    --l2-query-control-width: 200px;
+  }
+}
+
+@media (max-width: 1366px) {
+  .l2-list-shell {
+    --l2-query-control-width: 148px;
+  }
+}
+
+.l2-list-shell__query {
+  flex-shrink: 0;
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid var(--l2-panel-line);
+  background: var(--l2-card-bg);
+}
+
+.l2-list-shell__toolbar {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--l2-panel-line);
+  background: var(--l2-card-bg);
+}
+
+.l2-list-shell__table {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: none;
+  border-radius: 0;
+  background: var(--l2-table-body-bg);
+}
+
+.l2-list-shell__table > * {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+}
+
+/* —— 查询控件 / 默认按钮：线框与表网格同一档 —— */
+.l2-list-shell__query .el-input__wrapper,
+.l2-list-shell__query .el-select__wrapper,
+.l2-list-shell__query .el-textarea__inner,
+.l2-list-shell__pager .el-input__wrapper,
+.l2-list-shell__pager .el-select__wrapper {
+  box-shadow: 0 0 0 1px var(--l2-control-border) inset !important;
+}
+
+.l2-list-shell__query .el-input__wrapper:hover,
+.l2-list-shell__query .el-select__wrapper:hover,
+.l2-list-shell__pager .el-input__wrapper:hover,
+.l2-list-shell__pager .el-select__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.l2-list-shell__query .el-input__wrapper.is-focus,
+.l2-list-shell__query .el-select__wrapper.is-focused,
+.l2-list-shell__pager .el-input__wrapper.is-focus,
+.l2-list-shell__pager .el-select__wrapper.is-focused {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
+}
+
+.l2-list-shell__query .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning),
+.l2-list-shell__toolbar .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning) {
+  border-color: var(--l2-control-border);
+  background-color: #fff;
+  color: var(--el-text-color-primary);
+}
+
+.l2-list-shell__query .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning):hover,
+.l2-list-shell__toolbar .el-button:not(.el-button--primary):not(.el-button--danger):not(.el-button--success):not(.el-button--warning):hover {
+  border-color: var(--el-color-primary-light-5);
+  color: var(--el-color-primary);
+  background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff);
+}
+
+/* —— 表：浅灰表头 + 细网格；表体白底 —— */
+.l2-list-shell__table .el-table {
+  --el-table-border-color: var(--l2-table-grid-color);
+  --el-table-header-bg-color: var(--l2-table-header-bg);
+  --el-table-header-text-color: var(--l2-table-header-color);
+  --el-table-bg-color: var(--l2-table-body-bg);
+  --el-table-tr-bg-color: var(--l2-table-body-bg);
+  background-color: var(--l2-table-body-bg);
+}
+
+.l2-list-shell__table .el-table th.el-table__cell,
+.l2-list-shell__table .el-table__header th,
+.l2-list-shell__table .el-table__fixed-header-wrapper th,
+.l2-list-shell__table .el-table__fixed-right-header-wrapper th {
+  background-color: var(--l2-table-header-bg) !important;
+  color: var(--l2-table-header-color) !important;
+  font-weight: 600;
+}
+
+.l2-list-shell__table .el-table td.el-table__cell,
+.l2-list-shell__table .el-table th.el-table__cell {
+  padding-top: var(--l2-table-row-pad-y);
+  padding-bottom: var(--l2-table-row-pad-y);
+  border-color: var(--l2-table-grid-color) !important;
+}
+
+.l2-list-shell__table .el-table--border .el-table__inner-wrapper::after,
+.l2-list-shell__table .el-table--border::before,
+.l2-list-shell__table .el-table--border::after,
+.l2-list-shell__table .el-table__border-left-patch {
+  background-color: var(--l2-table-grid-color) !important;
+}
+
+/* 当前行：仅主题浅底，不要左侧色条 */
+.l2-list-shell__table .el-table__body tr.current-row > td.el-table__cell {
+  background-color: color-mix(in srgb, var(--el-color-primary) 12%, #fff) !important;
+  box-shadow: none !important;
+}
+
+.l2-list-shell__table .el-table__body tr:hover > td.el-table__cell {
+  background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff) !important;
+}
+
+/* —— 分页：卡片内底栏 —— */
+.l2-list-shell__pager {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 44px;
+  margin: 0;
+  padding: 8px 12px 12px;
+  border: none;
+  border-top: 1px solid var(--l2-panel-line);
+  border-radius: 0;
+  background: var(--l2-pager-bg);
+}
+
+.l2-list-shell__pager-total {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 28px;
+  white-space: nowrap;
+}
+
+.l2-list-shell__pager-ops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.l2-list-shell__pager-pages {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 28px;
+  white-space: nowrap;
+}
+
+.l2-list-shell__pager .el-pagination {
+  font-weight: 400;
+}
+
+.l2-list-shell__pager .el-pagination button,
+.l2-list-shell__pager .el-pager li {
+  min-width: 28px;
+  height: 28px;
+  margin: 0 2px;
+  border: 1px solid var(--l2-control-border);
+  border-radius: 4px;
+  background: #fff !important;
+  color: var(--el-text-color-regular);
+  font-weight: 400;
+  line-height: 26px;
+}
+
+.l2-list-shell__pager .el-pager li.is-active {
+  border-color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, #fff) !important;
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.l2-list-shell__pager .el-pagination button:hover:not(:disabled),
+.l2-list-shell__pager .el-pager li:hover {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+
+.l2-list-shell__pager .el-pagination__sizes {
+  margin-right: 0;
+}
+
+.l2-list-shell__pager .el-pagination__sizes .el-select {
+  width: 110px;
+}
+
+.l2-list-shell__pager .el-pagination__sizes .el-select__wrapper {
+  min-height: 28px;
+  border-radius: 4px;
+}
+
+.l2-list-shell__pager .el-pagination__jump {
+  margin-left: 4px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+
+.l2-list-shell__pager .el-pagination__editor.el-input {
+  width: 48px;
+  height: 28px;
+}
+
+.l2-list-shell__pager .el-pagination__editor .el-input__wrapper {
+  height: 28px;
+  padding: 0 4px;
+}

@@ -1,8 +1,11 @@
 -- OPS: 修复「平台 2208 已成功，但本地仍 CONFIRMED 且无撤销凭证」的孤儿结算
 -- 现象：3202 明细对账报「退费状态不一致」；本院显示有效，中心显示退费；金额常为 0。
--- 动作：settlement → REVOKED；补 yb_settlement_reversal；pre_settle/fee_upload → REVOKED。
+-- 动作：settlement → REVOKED；补 yb_settlement_reversal；pre_settle/fee_upload → REVOKED；
+--       fin_payment_yb_settlement → REVOKED（若有）。
 -- 幂等：仅处理仍 CONFIRMED 且无未删除撤销凭证的行。
--- 库：whale-pro（按环境改库名）
+-- 代码侧已用 Op2208LocalCommitSupport(REQUIRES_NEW) 防再发；本脚本仅洗存量。
+-- 单笔限定：在 targets WHERE 追加 AND s.setl_id = '...' 。
+-- 库：zxplat-pro / whale-pro（按环境改库名）
 
 WITH targets AS (
   SELECT s.id AS settlement_record_id,
@@ -97,10 +100,10 @@ ins_rev AS (
     COALESCE(NULLIF(btrim(t.mdtrt_id), ''), t.setl_id),
     COALESCE(NULLIF(btrim(t.psn_no), ''), 'UNKNOWN'),
     COALESCE(NULLIF(btrim(t.encounter_class), ''), 'AMB'),
-    t.medfee_sumamt,
-    t.fund_pay_sumamt,
-    t.acct_pay,
-    t.psn_cash_pay,
+    -ABS(COALESCE(t.medfee_sumamt, 0)),
+    -ABS(COALESCE(t.fund_pay_sumamt, 0)),
+    -ABS(COALESCE(t.acct_pay, 0)),
+    -ABS(COALESCE(t.psn_cash_pay, 0)),
     t.fund_breakdown_json,
     t.invoke_log_id,
     COALESCE(t.reversed_at, CURRENT_TIMESTAMP),
@@ -114,9 +117,20 @@ ins_rev AS (
     t.tenant_id
   FROM targets t
   RETURNING id
+),
+upd_bridge AS (
+  UPDATE fin_payment_yb_settlement y
+  SET status = 'REVOKED',
+      updated_at = COALESCE(t.reversed_at, CURRENT_TIMESTAMP)
+  FROM targets t
+  WHERE y.settlement_record_id = t.settlement_record_id
+    AND COALESCE(y.is_deleted, FALSE) = FALSE
+    AND y.status <> 'REVOKED'
+  RETURNING y.id
 )
 SELECT
   (SELECT COUNT(*) FROM upd_settle) AS updated_settlements,
   (SELECT COUNT(*) FROM upd_pre) AS updated_presettles,
   (SELECT COUNT(*) FROM upd_fee) AS updated_fee_uploads,
-  (SELECT COUNT(*) FROM ins_rev) AS inserted_reversals;
+  (SELECT COUNT(*) FROM ins_rev) AS inserted_reversals,
+  (SELECT COUNT(*) FROM upd_bridge) AS updated_payment_bridges;

@@ -457,3 +457,46 @@ package com.zxplat.framework.booking.application.support;
 package com.zxplat.framework.booking.application.share;
 public final class BookingOperatorResolver { }
 ```
+
+---
+
+## M. 金钱包装锚（BR-MON-PKG-001）
+
+> 契约全文：[monetary-amount-contract.md](monetary-amount-contract.md) §3 / **§3.5**。药耗进/售行额必须「整盒×盒价 + 余片×(盒价÷比)」再 settle；**禁止**拆零单价先舍入再 × 全量。  
+> **医保 2204/2301 同禁**：禁止用舍入后的展示 `unit_price × qty` 覆盖 `ChargeItem.total_price`；须权威行额反推 6 位 `pric`（chs-jilin / chs-tongliao **同口径**）。
+
+```java
+// BAD — 开立写账单：槽上已 2 位拆零售价 × 全量（尾差分钱～角）
+BigDecimal scaledUnitPrice = MonetaryAmountSupport.scaleSaleUnitPrice(bandSplitPrice);
+BigDecimal totalPrice = MonetaryAmountSupport.scaleSaleLineAmount(
+    MonetaryAmountSupport.lineTotal(scaledUnitPrice, quantity));
+
+// GOOD — unit_price 仅展示；total_price 走包装锚（与报表 computePurchaseLineAmount 同构）
+BigDecimal scaledUnitPrice = MonetaryAmountSupport.scaleSaleUnitPrice(bandSplitPrice);
+BigDecimal rawLine = packageUnitRatioSupport.computePurchaseLineAmount(
+    packageUnitPrice, packageUnitRatio, quantity, unitCode, productRow);
+BigDecimal totalPrice = MonetaryAmountSupport.scaleSaleLineAmount(rawLine);
+item.setUnitPrice(scaledUnitPrice);
+item.setTotalPrice(totalPrice);
+```
+
+```java
+// BAD — 报表用展示拆零进价再 × 数量
+BigDecimal displaySplit = ratioSupport.toSplitUnitDisplayPrice(pkgCost, ratio);
+row.setPurchaseAmount(MonetaryAmountSupport.lineTotal(displaySplit, qty));
+
+// GOOD — 行额只走包装锚
+row.setPurchaseAmount(ratioSupport.computePurchaseLineAmount(
+    pkgCost, ratio, qty, unitCode, product));
+```
+
+```java
+// BAD — 2204「已是片」：用舍入展示价 × 数量当 det（右佐匹克隆 7 片 → 3.85，院内应为 3.88）
+FeeUploadQtyPrice out = of(scaleUploadQty(cnt), scalePlatformPric(unitPrice), unit);
+line.setDetItemFeeSumamt(out.sumamtOr(slice.getDetItemFeeSumamt())); // sumamtOr 盖掉 3.88
+
+// GOOD — 权威行额进 convert；反推 6 位 pric，det 对齐 totalPrice
+FeeUploadQtyPrice out = SettlementFeeUnitConvertSupport.toSplitUnit(
+    med, unit, cnt, unitPrice, packHint, slice.getDetItemFeeSumamt());
+line.setDetItemFeeSumamt(out.sumamtOr(slice.getDetItemFeeSumamt())); // det=3.88，pric≈0.554286
+```

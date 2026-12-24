@@ -15,7 +15,7 @@ interface UseOutpatientDispenseQueuePollOptions {
 }
 
 /**
- * 国基等院点：进入门诊发药即静默轮询患者队列（与是否选中患者无关）；页隐藏或离开页签时暂停。
+ * 院点：进入门诊发药即静默轮询患者队列（与是否选中患者无关）；页隐藏或离开页签时暂停。
  */
 export function useOutpatientDispenseQueuePoll(options: UseOutpatientDispenseQueuePollOptions) {
   const { queueBootstrapped, queueLoading, silentReloadQueue } = options;

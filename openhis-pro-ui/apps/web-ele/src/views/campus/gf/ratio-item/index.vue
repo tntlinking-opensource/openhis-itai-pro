@@ -1,13 +1,11 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 公费项目比例列表（L2）。 */
 import type { GfItemRatioDto } from '#/api/campus/campus-gf-ratio';
 import type { GfChargeMode } from '#/api/campus/types';
 
 import { onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import {
   disableItemRatioApi,
@@ -26,7 +24,13 @@ import {
   ElInputNumber,
   ElMessage,
   ElMessageBox,
+  ElTable,
+  ElTableColumn,
 } from 'element-plus';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'CampusGfRatioItem' });
 
@@ -42,18 +46,23 @@ const query = reactive({
   keyword: '',
 });
 
-const formItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '项目编码' },
-];
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
 
-const columns: TableColumn[] = [
-  { prop: 'itemCode', label: '项目编码', minWidth: 140 },
-  { prop: 'chargeModeLabel', label: '收费模式', width: 110 },
-  { prop: 'ratio', label: '比例', width: 90 },
-  { prop: 'effectiveFrom', label: '生效起', minWidth: 150 },
-  { prop: 'effectiveTo', label: '生效止', minWidth: 150 },
-  { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-];
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
+  void runLoad();
+}
 
 async function loadList() {
   const res = await pageItemRatiosApi({
@@ -134,30 +143,80 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page title="项目比例" description="按收费模式维护项目级公费报销比例（0～1）。">
+  <Page
+    title="项目比例"
+    description="按收费模式维护项目级公费报销比例（0～1）。"
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
     <div class="mb-3">
       <ChargeModeSwitch v-model="chargeMode" />
     </div>
 
-    <TableLayout
-      v-model:query-params="query"
-      :table-columns="columns"
-      :table-data="list"
-      :form-items="formItems"
-      :loading="loading"
+    <L2ListShell
+      class="min-h-0 flex-1"
       :total="total"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @query="handleSearch"
-      @reset="handleSearch"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="项目编码"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新建</ElButton>
       </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-        <ElButton link type="primary" @click="handleDisable(row)">停用</ElButton>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn prop="itemCode" label="项目编码" min-width="140" align="center">
+          <template #default="{ row }">{{ cellText(row.itemCode) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="chargeModeLabel" label="收费模式" width="110" align="center">
+          <template #default="{ row }">{{ cellText(row.chargeModeLabel) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="ratio" label="比例" width="90" align="center">
+          <template #default="{ row }">{{ cellText(row.ratio) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="effectiveFrom" label="生效起" min-width="150" align="center">
+          <template #default="{ row }">{{ cellText(row.effectiveFrom) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="effectiveTo" label="生效止" min-width="150" align="center">
+          <template #default="{ row }">{{ cellText(row.effectiveTo) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="140" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+            <ElButton link type="primary" @click="handleDisable(row)">停用</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog v-model="editVisible" title="项目比例" width="480px" destroy-on-close>
       <ElForm label-width="90px">

@@ -355,13 +355,57 @@ public final class DailySettlementExpenseNatureSummarySupport {
             return BigDecimal.ZERO;
         }
         BigDecimal total = BigDecimal.ZERO;
-        total = total.add(nullToZero(finTypeAmounts.get(DailySettlementSharedConstants.WESTERN_MEDICINE_FIN_TYPE_CODE)));
-        total = total.add(nullToZero(finTypeAmounts.get(DailySettlementSharedConstants.PURCHASED_MEDICINE_FIN_TYPE_CODE)));
-        total = total.add(nullToZero(
-            finTypeAmounts.get(DailySettlementSharedConstants.CHINESE_HERBAL_MEDICINE_FIN_TYPE_CODE)));
-        total = total.add(nullToZero(
-            finTypeAmounts.get(DailySettlementSharedConstants.CHINESE_PATENT_MEDICINE_FIN_TYPE_CODE)));
+        total = total.add(sumWesternMedicineFinTypeAmounts(finTypeAmounts));
+        total = total.add(sumChineseHerbalMedicineFinTypeAmounts(finTypeAmounts));
+        total = total.add(sumChinesePatentMedicineFinTypeAmounts(finTypeAmounts));
         return total;
+    }
+
+    /**
+     * 西药折后合计（含外购药品 1002；导出行「西药」列口径）。
+     *
+     * @param finTypeAmounts fin_type_code → 带符号合计；可空
+     * @return 代数和；无命中为 0
+     */
+    public static BigDecimal sumWesternMedicineFinTypeAmounts(Map<String, BigDecimal> finTypeAmounts) {
+        // 无汇总时西药列为 0
+        if (finTypeAmounts == null || finTypeAmounts.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal total = BigDecimal.ZERO;
+        // 西药 1001
+        total = total.add(nullToZero(finTypeAmounts.get(DailySettlementSharedConstants.WESTERN_MEDICINE_FIN_TYPE_CODE)));
+        // 外购 1002 并入西药列，避免三列拆分后金额丢失
+        total = total.add(nullToZero(finTypeAmounts.get(DailySettlementSharedConstants.PURCHASED_MEDICINE_FIN_TYPE_CODE)));
+        return total;
+    }
+
+    /**
+     * 中成药折后合计（fin_type 2010）。
+     *
+     * @param finTypeAmounts fin_type_code → 带符号合计；可空
+     * @return 代数和；无命中为 0
+     */
+    public static BigDecimal sumChinesePatentMedicineFinTypeAmounts(Map<String, BigDecimal> finTypeAmounts) {
+        // 无汇总时中成药列为 0
+        if (finTypeAmounts == null || finTypeAmounts.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        return nullToZero(finTypeAmounts.get(DailySettlementSharedConstants.CHINESE_PATENT_MEDICINE_FIN_TYPE_CODE));
+    }
+
+    /**
+     * 中草药折后合计（fin_type 1003）。
+     *
+     * @param finTypeAmounts fin_type_code → 带符号合计；可空
+     * @return 代数和；无命中为 0
+     */
+    public static BigDecimal sumChineseHerbalMedicineFinTypeAmounts(Map<String, BigDecimal> finTypeAmounts) {
+        // 无汇总时中草药列为 0
+        if (finTypeAmounts == null || finTypeAmounts.isEmpty()) {
+            return BigDecimal.ZERO;
+        }
+        return nullToZero(finTypeAmounts.get(DailySettlementSharedConstants.CHINESE_HERBAL_MEDICINE_FIN_TYPE_CODE));
     }
 
     /**
@@ -375,12 +419,13 @@ public final class DailySettlementExpenseNatureSummarySupport {
      * @param insuranceCompensationAmount   医保统筹合计
      * @param insuranceAccountAmount        个人账户合计
      * @param chsRetailUploadDiffAmount     医保上传差额（零售−上传）；null 跳过
-     * @param depositAmount                 预交金（住院）；门诊传 null 跳过
-     * @param depositRefundAmount           退预交金（住院多退）；门诊传 null 跳过
-     * @param settleSupplementAmount        结算补收（住院少补渠道实付）；门诊传 null 跳过
-     * @param medicationTotalAmount         药品合计金额；null 跳过
-     * @param natures                       费用性质块
-     * @param physicalExamCount             体检人次；null 跳过
+     * @param depositAmount                     期间预交费（住院）；门诊传 null 跳过
+     * @param dischargedPatientDepositAmount    出院人员预交金（住院）；门诊传 null 跳过
+     * @param depositRefundAmount               退款金额（住院多退）；门诊传 null 跳过
+     * @param settleSupplementAmount            补交金额（住院少补渠道实付）；门诊传 null 跳过
+     * @param medicationTotalAmount             药品合计金额；null 跳过
+     * @param natures                           费用性质块
+     * @param physicalExamCount                 体检人次；null 跳过
      * @return 下半区扁平行
      */
     public static List<DailySettlementSummaryRowDto> buildSummaryRows(
@@ -393,6 +438,7 @@ public final class DailySettlementExpenseNatureSummarySupport {
         String insuranceAccountAmount,
         String chsRetailUploadDiffAmount,
         String depositAmount,
+        String dischargedPatientDepositAmount,
         String depositRefundAmount,
         String settleSupplementAmount,
         String medicationTotalAmount,
@@ -411,14 +457,23 @@ public final class DailySettlementExpenseNatureSummarySupport {
             rows.add(row("chsRetailUploadDiffAmount", "医保上传差额", chsRetailUploadDiffAmount, "元", 0));
         }
         if (depositAmount != null) {
-            rows.add(row("depositAmount", "预交金", depositAmount, "元", 0));
+            rows.add(row("depositAmount", "期间预交费", depositAmount, "元", 0));
         }
-        // 住院多退少补拆列：与 depositAmount 同为独立展示，不入总收入
+        // 出院结算就诊的本就诊原交合计；与期间预交费（窗内收款）并列独立展示，不入总收入
+        if (dischargedPatientDepositAmount != null) {
+            rows.add(row(
+                "dischargedPatientDepositAmount",
+                "出院人员预交金",
+                dischargedPatientDepositAmount,
+                "元",
+                0));
+        }
+        // 住院多退少补拆列：与 depositAmount 同为独立展示，不入总收入（展示名对齐院端台账）
         if (depositRefundAmount != null) {
-            rows.add(row("depositRefundAmount", "退预交金", depositRefundAmount, "元", 0));
+            rows.add(row("depositRefundAmount", "退款金额", depositRefundAmount, "元", 0));
         }
         if (settleSupplementAmount != null) {
-            rows.add(row("settleSupplementAmount", "结算补收", settleSupplementAmount, "元", 0));
+            rows.add(row("settleSupplementAmount", "补交金额", settleSupplementAmount, "元", 0));
         }
         // 药品合计：门/住院公共展示，不改变 totalIncome 加和口径；null 表示调用方跳过
         if (medicationTotalAmount != null) {

@@ -43,4 +43,23 @@ public class ActivityDefinitionPageQuery extends AbstractPageQuery {
      * 医保对码走独立查询，不经本字段。</p>
      */
     private Boolean includeReferencedPackageChildren;
+
+    /**
+     * 医保对码筛选。
+     * <p>{@code null} 不限；{@code true} 已对码；{@code false} 未对码（含尚未维护）。</p>
+     */
+    private Boolean ybMatchFlag;
+
+    /** 医保编码模糊；空表示不限。 */
+    private String ybNo;
+
+    /**
+     * 操作人医务人员主键筛选（可空表示不限）；命中创建人/更新人绑定用户或停用人。
+     */
+    private Long operatorId;
+
+    /**
+     * 操作人绑定的系统用户主键（由应用层按 {@link #operatorId} 解析）；用于匹配 {@code created_by}/{@code updated_by}。
+     */
+    private Long operatorUserId;
 }

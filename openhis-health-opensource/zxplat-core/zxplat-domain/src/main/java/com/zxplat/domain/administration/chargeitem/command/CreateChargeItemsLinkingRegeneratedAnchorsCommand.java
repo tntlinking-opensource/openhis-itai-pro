@@ -10,11 +10,15 @@ import com.zxplat.framework.core.application.exception.BusinessException;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 半退保留链：在已具备新上游与发放锚点后，批量落库新 {@code adm_charge_item} 行并链回源行（DM-ADM-011 §6.1.9a）。
+ * 半退保留链：在已具备新上游与发放锚点后，批量落库新 {@code adm_charge_item} 行并链回源行（DM-ADM-011 §6.1.9a / BR-CHG-015）。
+ *
+ * <p>项目半退：不传 {@code preservedQuantity}，整行复刻源数量/金额。
+ * 数量半退：传 {@code preservedQuantity}（保留量），数量与金额按保留量重算。</p>
  */
 @Getter
 @Setter
@@ -24,7 +28,7 @@ public class CreateChargeItemsLinkingRegeneratedAnchorsCommand extends BatchComm
     private Long operatorId;
 
     /**
-     * 单条：源结算行 + 再生后锚点。
+     * 单条：源结算行 + 再生后锚点；可选保留数量（数量半退）。
      */
     @Getter
     @Setter
@@ -44,6 +48,12 @@ public class CreateChargeItemsLinkingRegeneratedAnchorsCommand extends BatchComm
 
         /** 再生后发放主键，对应 adm_charge_item.dispense_id。 */
         private Long newDispenseId;
+
+        /**
+         * 数量半退保留数量；空=项目半退整行复刻。
+         * 须满足 {@code 0 < preservedQuantity < 源 quantity}（等于源量应走整行复刻路径）。
+         */
+        private BigDecimal preservedQuantity;
     }
 
     @Override

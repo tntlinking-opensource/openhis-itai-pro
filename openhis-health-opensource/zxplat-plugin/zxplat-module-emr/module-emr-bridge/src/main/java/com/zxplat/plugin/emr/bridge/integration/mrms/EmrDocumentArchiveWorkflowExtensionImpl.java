@@ -25,6 +25,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -153,6 +155,21 @@ public class EmrDocumentArchiveWorkflowExtensionImpl implements EmrDocumentArchi
         }
         out.setContent(rows);
         return out;
+    }
+
+    /**
+     * 按就诊集合列出草稿文书主键（自动提交归档候选）。
+     *
+     * @param encounterIds 就诊主键集合
+     * @return 草稿文书主键；空入参返回空列表
+     */
+    @Override
+    public List<Long> listDraftDocumentIdsByEncounterIds(Collection<Long> encounterIds) {
+        // Gate：空集合不查库
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return documentQueryService.listDraftIdsByEncounterIds(encounterIds);
     }
 
     /**

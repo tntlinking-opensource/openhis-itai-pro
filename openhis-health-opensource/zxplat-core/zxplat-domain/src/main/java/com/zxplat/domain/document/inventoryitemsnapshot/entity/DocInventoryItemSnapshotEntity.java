@@ -5,6 +5,7 @@
 package com.zxplat.domain.document.inventoryitemsnapshot.entity;
 
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -19,12 +20,14 @@ import java.time.LocalDateTime;
  *
  * <p>对应表 {@code doc_inventory_item_snapshot}；业务语义不可 UPDATE（BR-DOC-SNAP-003）。</p>
  * <p>与 WKF {@code InventoryItem} 无聚合从属关系；仅保留写入时刻 {@code inventory_item_id} 引用。</p>
+ *
+ * <p>实现 {@link IExcludeFromAudit}：批次快照行量大且本表已 append-only，不双写通用审计。</p>
  */
 @Getter
 @Setter
 @Entity
 @Table(name = "doc_inventory_item_snapshot")
-public class DocInventoryItemSnapshotEntity extends BaseAuditedEntity {
+public class DocInventoryItemSnapshotEntity extends BaseAuditedEntity implements IExcludeFromAudit {
 
     /** 批次单号（ABU + yyyyMMdd + 2 位序号，BR-DOC-SNAP-001）。 */
     @Column(name = "bus_no", nullable = false, length = 32)
@@ -50,9 +53,16 @@ public class DocInventoryItemSnapshotEntity extends BaseAuditedEntity {
     @Column(name = "charge_item_definition_id")
     private Long chargeItemDefinitionId;
 
-    /** 库房主键（不含货位，BR-DOC-SNAP-006）。 */
+    /** 库房主键（{@code adm_location.id}，药库/药房/科室药房）。 */
     @Column(name = "warehouse_id", nullable = false)
     private Long warehouseId;
+
+    /**
+     * 货位主键（{@code adm_location.id}，形态 STORE）。
+     * <p>与现库 {@code wkf_inventory_item.location_store_id} 对齐；库房未启用货位时可空。见 DD-库存货位。</p>
+     */
+    @Column(name = "location_store_id")
+    private Long locationStoreId;
 
     /** 供应商标识。 */
     @Column(name = "supplier_id", nullable = false)

@@ -14,11 +14,25 @@ export interface PageNurseStationPricingCatalogRequest extends PageParams {
   productTableNames?: string[];
   /** 类目 code；不传则不按类目收窄（自动计费查全部诊疗项目） */
   categoryCode?: string;
+  /**
+   * 取药模板键回落：护士站传患者住院科室；
+   * 手麻站传登录麻醉室/手术室（后端以 pricingChargeSourceEnum 为准）。
+   */
   organizationUnitId?: string;
   pharmacyLocationId?: string;
   sortMode?: string;
   /** 组套套用：按行 id 收窄目录（含价/库位） */
   prepickedProductKeys?: PrepickedProductKeyDto[];
+  /**
+   * true：耗材目录仅账面量>0（后端库存分页过滤，非前端筛）。
+   * false/不传：耗材含数量 0；诊疗忽略。
+   */
+  positiveQuantityOnly?: boolean;
+  /**
+   * Charge 分轨：麻醉/手术站传 anesthesia-pricing / surgery-pricing，
+   * 后端耗材取药模板改用登录科室；空则护士站仍跟患者住院科室。
+   */
+  pricingChargeSourceEnum?: NurseStationPricingChargeSourceEnum;
 }
 
 /** 目录行单位 band（与产品读模型对齐；各槽可含 unitPrice） */
@@ -50,6 +64,10 @@ export interface NurseStationPricingCatalogRowDto {
   unitBands?: NurseStationPricingCatalogUnitBandDto[];
   chargeItemDefinitionId?: string;
   unitPrice?: number | string;
+  /** 财务类型编码（定价行 type_code / fin_type_code；仅展示） */
+  itemTypeCode?: string;
+  /** 财务类型展示名（术语 fin_type_code） */
+  itemTypeCodeDictText?: string;
   /** 读模型 product_id；部分接口与 activityId/deviceDefId 同义 */
   productId?: string;
   activityId?: string;
@@ -106,11 +124,25 @@ export interface NurseStationPricingWriteItemDto {
   lotNumber?: string;
 }
 
+/**
+ * 已划价 / 直接划价 Charge 分轨（与后端 BR-IP-PRC-015/037 同码）。
+ * 空=护士站默认 nurse-pricing；手术/麻醉站显式传对应分码。
+ */
+export type NurseStationPricingChargeSourceEnum =
+  | 'nurse-pricing'
+  | 'surgery-pricing'
+  | 'anesthesia-pricing';
+
 /** 直接划价确认 */
 export interface ConfirmDirectNurseStationPricingRequest {
   items: NurseStationPricingWriteItemDto[];
   /** 整批划价客户可见时刻，YYYY-MM-DD HH:mm:ss；空则服务端取当前时刻 */
   pricingTime?: string;
+  /**
+   * Charge 分轨：空=护士站 nurse-pricing；
+   * 麻醉工作站直接划价传 anesthesia-pricing（无父项）。
+   */
+  pricingChargeSourceEnum?: NurseStationPricingChargeSourceEnum;
 }
 
 export interface ConfirmDirectNurseStationPricingResponse {
@@ -196,6 +228,8 @@ export interface ListNurseStationPricedOrdersRequest {
   pricedTimeFrom?: string;
   pricedTimeTo?: string;
   parentRequestId?: string;
+  /** Charge generate_source 分轨；空=护士站仅护士划价 */
+  pricingChargeSourceEnum?: NurseStationPricingChargeSourceEnum;
 }
 
 /** 已划价列表行 */
@@ -247,6 +281,8 @@ export interface NurseStationPricingCancelItemDto {
 /** 取消划价（IF-IP-PRC-06） */
 export interface CancelNurseStationPricingRequest {
   items: NurseStationPricingCancelItemDto[];
+  /** Charge generate_source 分轨；空=护士站仅冲护士划价 */
+  pricingChargeSourceEnum?: NurseStationPricingChargeSourceEnum;
 }
 
 export interface CancelNurseStationPricingResponse {
@@ -293,6 +329,10 @@ export interface NurseStationAutoRollConfigRowDto {
   chargeDefinitionName?: string;
   unitPrice?: number | string;
   quantityValue?: number | string;
+  /** 数量单位 code */
+  unitCode?: string;
+  /** 数量单位展示名（UNIT_CODE 术语翻译） */
+  unitName?: string;
   performingOrgId?: string;
   priority?: number;
   remark?: string;
@@ -351,6 +391,8 @@ export interface NurseStationAutoRollPostedChargeRowDto {
   occurrenceTime?: string;
   quantityValue?: number | string;
   quantityUnit?: string;
+  /** 数量单位展示名（UNIT_CODE 术语翻译；数量列优先） */
+  quantityUnitDisplay?: string;
   unitPrice?: number | string;
   totalPrice?: number | string;
   statusEnum?: string;

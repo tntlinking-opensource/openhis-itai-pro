@@ -12,6 +12,10 @@ const BASE = '/inventoryWarehouseInboundReceipt';
 export interface OptionDto {
   value?: string;
   label?: string;
+  /** 拼音检索码（供应商等 filterable 下拉） */
+  pyStr?: string;
+  /** 五笔检索码 */
+  wbStr?: string;
 }
 
 export interface LoadInboundReceiptFormInitRequest {}
@@ -38,6 +42,10 @@ export interface PageInboundReceiptsRequest {
   endDate?: string;
   pageNo: number;
   pageSize: number;
+  /** 侧栏货位筛（OR 源/目的行货位） */
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   /** 可空；非空须为 CABINET_INBOUND_RECEIPT */
   typeEnum?: string;
 }
@@ -81,6 +89,8 @@ export interface InboundReceiptDetailLineDto {
   /** 有效期至（效期止点，对应 wkf_supply_request.end_time） */
   endTime?: string;
   remake?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
   productName?: string;
   specification?: string;
   manufacturer?: string;
@@ -243,6 +253,8 @@ export interface InboundReceiptLineDto {
   /** 有效期至（效期止点） */
   endTime?: string;
   remake?: string;
+  /** 目的货位；库房启用货位时必填 */
+  purposeLocationStoreId?: number | string;
 }
 
 /** @deprecated 使用 {@link InboundReceiptLineDto} */
@@ -252,6 +264,8 @@ export interface CreateInboundReceiptRequestBody {
   originalBusNo?: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 行级 purposeLocationStoreId 为准，单头勿传 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum: string;
   categoryEnum: string;
@@ -427,6 +441,8 @@ export interface GetLinkablePurchaseOrderDetailResponse {
   purchaseOrderBusNo?: string;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   supplierId?: number | string;
   categoryEnum?: string;
   practitionerId?: number | string;

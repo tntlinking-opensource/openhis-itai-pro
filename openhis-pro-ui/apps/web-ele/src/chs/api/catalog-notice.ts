@@ -165,6 +165,8 @@ export interface PageNoticeLineParams {
   size?: number;
   action?: string;
   matchStatus?: string;
+  /** 模糊匹配名称、目录编码、项目代码 */
+  keyword?: string;
 }
 
 export interface PageResult<T> {
@@ -182,11 +184,16 @@ export interface ApplyPreviewSample {
   action?: string;
   hilistCode?: string;
   projectCode?: string;
+  hilistName?: string;
   effectSummary?: string;
 }
 
 export interface PreviewNoticeApplyParams {
   docId: number | string;
+  page?: number;
+  size?: number;
+  /** 模糊匹配名称、目录编码、项目代码 */
+  keyword?: string;
 }
 
 export interface PreviewNoticeApplyResult {
@@ -195,6 +202,7 @@ export interface PreviewNoticeApplyResult {
   skippedCount?: number;
   writebackCount?: number;
   unchargedSyncCount?: number;
+  sampleTotal?: number;
   samples?: ApplyPreviewSample[];
 }
 
@@ -263,11 +271,18 @@ export interface RerunNoticeComplianceResult {
   reportId?: number | string;
   issueCount?: number;
   ranAt?: string;
+  appliedStopLineCount?: number;
+  stopOpenCount?: number;
+  legacyStopTodosClosed?: number;
 }
 
 export interface NoticeTodoSummary {
   stopOpenCount?: number;
   payClassOpenCount?: number;
+  /** OPEN 待办全部不重复生效日（降序） */
+  effectiveDates?: string[];
+  /** 与当前筛选待办匹配的院内项目数（去重） */
+  matchedHisProductCount?: number;
 }
 
 export interface NoticeTodoRow {
@@ -276,6 +291,12 @@ export interface NoticeTodoRow {
   hilistCode?: string;
   projectCode?: string;
   productName?: string;
+  /** 催办说明（停用提前提醒等）；与名称分列展示 */
+  todoHint?: string;
+  /** 院内项目编码（基础目录 busNo，多条「、」） */
+  hisBusNo?: string;
+  /** 院内项目名称 */
+  hisProductName?: string;
   effectiveDate?: string;
   docId?: number | string;
   status?: string;
@@ -286,12 +307,16 @@ export interface PageNoticeTodoParams {
   size?: number;
   todoType?: string;
   status?: string;
+  /** 生效日多选（yyyy-MM-dd）；空表示不限 */
+  effectiveDates?: string[];
 }
 
 export interface PageNoticeTodoResult {
   summary?: NoticeTodoSummary;
   total: number;
   records: NoticeTodoRow[];
+  /** 全库不重复生效日（降序） */
+  effectiveDateOptions?: string[];
 }
 
 export interface CloseNoticeTodoParams {
@@ -471,23 +496,73 @@ export async function rerunNoticeComplianceApi(
   return res.data ?? {};
 }
 
+function normalizeEffectiveDateOptionList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const set = new Set<string>();
+  for (const item of raw) {
+    if (item == null) continue;
+    const s = String(item).trim();
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m?.[1]) set.add(m[1]);
+  }
+  return [...set].sort().reverse();
+}
+
+function extractEffectiveDateOptions(data: Record<string, unknown> | undefined): string[] {
+  if (!data) return [];
+  const top = normalizeEffectiveDateOptionList(
+    data.effectiveDateOptions ?? data.effective_date_options,
+  );
+  if (top.length > 0) return top;
+  const summary = data.summary;
+  if (summary && typeof summary === 'object') {
+    const sm = summary as Record<string, unknown>;
+    return normalizeEffectiveDateOptionList(sm.effectiveDates ?? sm.effective_dates);
+  }
+  return [];
+}
+
 /** 催办汇总与待办分页 */
 export async function pageNoticeTodosApi(
   params: PageNoticeTodoParams = {},
 ): Promise<PageNoticeTodoResult> {
-  const res = await requestClient.post<ApiResponse<PageNoticeTodoResult>>(
+  const res = await requestClient.post<ApiResponse<Record<string, unknown>>>(
     `${BASE}/pageNoticeTodos`,
     params,
+    chsLongRequestConfig(),
   );
   const data = res.data;
+  const summary = (data?.summary ?? {}) as NoticeTodoSummary;
   return {
-    summary: data?.summary ?? {},
+    summary,
     total: Number(data?.total ?? 0),
-    records: Array.isArray(data?.records) ? data.records : [],
+    records: Array.isArray(data?.records) ? (data.records as NoticeTodoRow[]) : [],
+    effectiveDateOptions: extractEffectiveDateOptions(data),
   };
 }
 
 /** 关闭待办（原因必填） */
+export interface BatchDisableNoticeTodoHisProductsParams {
+  busNos: string[];
+  operatorId?: number | string;
+}
+
+export interface BatchDisableNoticeTodoHisProductsResult {
+  disabledCount?: number;
+  notFoundCount?: number;
+  alreadyInactiveCount?: number;
+}
+
+export async function batchDisableNoticeTodoHisProductsApi(
+  params: BatchDisableNoticeTodoHisProductsParams,
+) {
+  const res = await requestClient.post<ApiResponse<BatchDisableNoticeTodoHisProductsResult>>(
+    `${BASE}/batchDisableNoticeTodoHisProducts`,
+    params,
+  );
+  return res.data ?? {};
+}
+
 export async function closeNoticeTodoApi(
   params: CloseNoticeTodoParams,
 ): Promise<CloseNoticeTodoResult> {

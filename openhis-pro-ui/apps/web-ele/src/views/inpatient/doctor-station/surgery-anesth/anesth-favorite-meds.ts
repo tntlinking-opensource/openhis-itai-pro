@@ -98,7 +98,7 @@ function seedMarkKey(userId: string, organizationId: string, kind: AnesthFavorit
   return `zxplat.anesth.fav-seed.v5.${kind}.${userId}.${organizationId || 'none'}`;
 }
 
-/** 国基曾预置过的麻醉药品编码；v4 起不再默认，迁移时从本机常用里拿掉 */
+/** 院点曾预置过的麻醉药品编码；v4 起不再默认，迁移时从本机常用里拿掉 */
 const RETIRED_MEDICATION_SEED_CODES = ['962', '980', '963', '964', '965'];
 
 function readStored(key: string): AnesthFavoriteMedSnapshot[] {

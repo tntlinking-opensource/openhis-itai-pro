@@ -93,9 +93,29 @@ public class Encounter extends BaseAuditedEntity {
     @Column(name = "display_order")
     private Integer displayOrder;
 
-    /** first 枚举值。 */
+    /**
+     * 初复诊标识（术语 {@code fstdiag}：{@code 1}=初诊，{@code 0}=复诊）。
+     *
+     * <p>门诊日志落库优先：已有非空值禁止自动重判覆盖（BR-ENC-022）。</p>
+     */
     @Column(name = "first_enum")
     private String firstEnum;
+
+    /**
+     * 门诊日志发病日期文本。
+     *
+     * <p>可为规范日期串（如 {@code yyyy-MM-dd}）或手写（如「3天前」）。</p>
+     */
+    @Column(name = "onset_text", length = 255)
+    private String onsetText;
+
+    /** 门诊日志治疗方法（纯文本）。 */
+    @Column(name = "treatment_method", length = 500)
+    private String treatmentMethod;
+
+    /** 门诊日志健康指导（纯文本）。 */
+    @Column(name = "health_guidance", length = 500)
+    private String healthGuidance;
 
     /** admitSource 代码。 */
     @Column(name = "admit_source_code")
@@ -104,6 +124,14 @@ public class Encounter extends BaseAuditedEntity {
     /** inWay 代码。 */
     @Column(name = "in_way_code")
     private String inWayCode;
+
+    /**
+     * 治疗类别字典码（医保 {@code trt_type}：1 西医 / 2.1 中医 / 2.2 民族医 / 3 中西医）。
+     *
+     * <p>住院登记采集，自动取值写入病案首页 {@code trt_type_code}。</p>
+     */
+    @Column(name = "trt_type_code", length = 16)
+    private String trtTypeCode;
 
     /** reception 时间。 */
     @Column(name = "reception_time")
@@ -295,33 +323,35 @@ public class Encounter extends BaseAuditedEntity {
     }
 
     /**
-     * 断言当前住院就诊允许转床或互换床（DM-ADM-002 §6.1.18 / §6.1.18a）。
+     * 断言当前住院就诊允许转床或互换床（DM-ADM-002 §6.1.15 / §6.1.15a；**BR-ENC-023**）。
      *
-     * <p>要求 {@code IMP} 且 {@code status_enum=IN_PROGRESS}（已入科在院）。</p>
+     * <p>要求 {@code IMP}，且 {@code status_enum} ∈ 结算前在床态
+     * {@link EncounterStatus#inpatientBedTransferAllowedStatusCodes()}
+     * （{@code IN_PROGRESS}/{@code ON_HOLD}/{@code PENDING}）。已结算 {@code COMPLETED}、清床后
+     * {@code DISCHARGED} 等禁止转床；本方法不改就诊状态。</p>
      *
-     * @throws BusinessException 类别非住院或状态非在院执行态时
+     * @throws BusinessException 类别非住院或状态不在结算前允许窗时
      */
     public void assertInpatientBedTransferAllowed() {
         this.assertClass(EncounterClass.IMP.getCode());
-        if (!EncounterStatus.IN_PROGRESS.getCode().equals(this.statusEnum)) {
+        // 结算前在床态可转/换；已结算或未分床等拒绝，避免出院结算后挪床
+        if (!EncounterStatus.inpatientBedTransferAllowedStatusCodes().contains(this.statusEnum)) {
             throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS, "当前状态不允许转床");
         }
     }
 
     /**
-     * 断言当前住院就诊允许取消登记（DM §6.1.23 {@code cancelInpatientAdmission}）。
+     * 断言当前住院就诊允许取消登记（DM §6.1.22 {@code cancelInpatientAdmission}）。
      *
-     * <p>允许 {@code PLANNED}（医生申请后未登记）、{@code REGISTERED}（已登记未分床）。</p>
-     *
-     * @param hasAssignedBed 是否存在活动 {@code BED} 形态位置
+     * <p>允许 {@code PLANNED}（待登记）、{@code REGISTERED}（待入科）、{@code IN_PROGRESS}（已入科）。
+     * 已入科时是否仍可取消由应用层校验「无费用、无医嘱」；活动床收口与释床由取消编排完成，本方法不因占床拒绝。</p>
      */
-    public void assertInpatientAdmissionCancelable(boolean hasAssignedBed) {
+    public void assertInpatientAdmissionCancelable() {
         this.assertClass(EncounterClass.IMP.getCode());
-        if (hasAssignedBed) {
-            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS, "已分床不可取消住院登记");
-        }
+        // 待登记 / 待入科 / 已入科：允许进入取消路径（费用与医嘱门禁在应用层）
         if (EncounterStatus.PLANNED.getCode().equals(this.statusEnum)
-            || EncounterStatus.REGISTERED.getCode().equals(this.statusEnum)) {
+            || EncounterStatus.REGISTERED.getCode().equals(this.statusEnum)
+            || EncounterStatus.IN_PROGRESS.getCode().equals(this.statusEnum)) {
             return;
         }
         throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_STATUS, "当前住院状态不允许取消");
@@ -331,7 +361,7 @@ public class Encounter extends BaseAuditedEntity {
      * 断言当前状态允许取消接诊（回退待诊，供窗口退号前由医生同意）。
      *
      * <p>门诊：仅 {@code IN_PROGRESS}/{@code ON_HOLD}/{@code DISCHARGED} 可取消接诊；
-     * 与账单无关，语义为「医生同意退号」。本诊病历/诊断/医嘱须已删净由应用层 IF-DOR-06 Pre 校验，
+     * 语义为「医生同意退号」。本诊非挂号费用须净清零由应用层 IF-DOR-06 Pre（BR-DOR-011）校验；
      * 本方法不跨聚合断言。</p>
      */
     public void assertCancelReceptionAllowed() {
@@ -367,7 +397,7 @@ public class Encounter extends BaseAuditedEntity {
      *
      * <p>PLANNED（待挂号/预结算未缴费）不走退号域动作，由应用侧引导完成缴费或清理草稿。</p>
      *
-     * <p>住院（IMP）取消登记须走 {@link #assertInpatientAdmissionCancelable(boolean)}，不在此方法内处理。</p>
+     * <p>住院（IMP）取消登记须走 {@link #assertInpatientAdmissionCancelable()}，不在此方法内处理。</p>
      */
     public void assertCancelable() {
         if (EncounterClass.IMP.getCode().equals(this.classEnum)) {

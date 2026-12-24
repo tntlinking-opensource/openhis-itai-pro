@@ -287,13 +287,25 @@ public class OrderTemplateAppService {
         );
         assertHeaderLinesMaintainable(existingModel);
         String templateKind = existingModel.getHeader().getTemplateKindEnum();
-        // Gate：PRICING 组套禁止药品行（BR-OTL-026 / EX-BAS-OTL-204），覆盖新增与保留行
+        // Gate：PRICING 禁止药品（BR-OTL-026）；SERVICE_APPLY 允许诊疗/耗材并校验类别（BR-OTL-033）
+        boolean serviceApplyHasServiceLine = false;
         for (OrderTemplateLineEditDto line : request.getLines()) {
             if (line == null || Boolean.TRUE.equals(line.getDeleted())) {
                 continue;
             }
             assertPricingLineKindAllowed(templateKind, line);
             assertServiceApplyLineAllowed(templateKind, line);
+            // 申请单组套须至少保留一条诊疗行，纯耗材无法作为申请单套用入口
+            if (OrderTemplateKind.SERVICE_APPLY.getCode().equals(templateKind)
+                && OrderTemplateLineKind.SERVICE.getCode().equals(line.getLineKindEnum())) {
+                serviceApplyHasServiceLine = true;
+            }
+        }
+        // Gate：申请单组套禁止「仅耗材」落库，否则医生站申请单套用无诊疗入口（BR-OTL-033）
+        if (OrderTemplateKind.SERVICE_APPLY.getCode().equals(templateKind) && !serviceApplyHasServiceLine) {
+            throw new BusinessException(
+                ErrorCodeConstants.ORDER_TEMPLATE_INVALID_ARGUMENT,
+                "申请单组套至少需要一条检查、检验或治疗项目");
         }
         // Gate：中药组套同一药品定义不可重复入组
         assertTcmMedicationUnique(templateKind, request.getLines());
@@ -695,7 +707,9 @@ public class OrderTemplateAppService {
     }
 
     /**
-     * 申请单组套只允许检查/检验/治疗诊疗行（类别码写在 groupKey：TEST/PROOF/TREATMENT）。
+     * 申请单组套允许诊疗行与耗材行，禁止药品（{@code BR-OTL-033}）。
+     * <p>整单类别码写在 {@code groupKey}（TEST/PROOF/TREATMENT），诊疗与耗材行均须携带；
+     * 部位/样本仅诊疗行落在 {@code dosageText}（前缀 DETAIL:），选填口径同 {@code BR-OTL-032}/{@code BR-REQ-005}。</p>
      *
      * @param templateKind 头种类
      * @param line 待校验行
@@ -707,12 +721,22 @@ public class OrderTemplateAppService {
         if (line == null) {
             return;
         }
-        if (!OrderTemplateLineKind.SERVICE.getCode().equals(line.getLineKindEnum())) {
+        String lineKind = line.getLineKindEnum();
+        // 药品行不得进入申请单组套；诊疗与耗材共用整单申请类别
+        if (OrderTemplateLineKind.MEDICATION.getCode().equals(lineKind)) {
             throw new BusinessException(
                 ErrorCodeConstants.ORDER_TEMPLATE_INVALID_ARGUMENT,
-                "申请单组套仅允许检查、检验、治疗项目");
+                "申请单组套不可包含药品");
+        }
+        // 未知行类型拒绝，避免脏数据绕过 BR-OTL-033
+        if (!OrderTemplateLineKind.SERVICE.getCode().equals(lineKind)
+            && !OrderTemplateLineKind.DEVICE.getCode().equals(lineKind)) {
+            throw new BusinessException(
+                ErrorCodeConstants.ORDER_TEMPLATE_INVALID_ARGUMENT,
+                "申请单组套仅允许检查、检验、治疗项目或耗材");
         }
         String categoryCode = line.getGroupKey();
+        // 缺类别则无法在医生站按检查/检验/治疗 Tab 过滤套用
         if (categoryCode == null || categoryCode.trim().isEmpty()) {
             throw new BusinessException(
                 ErrorCodeConstants.ORDER_TEMPLATE_INVALID_ARGUMENT,

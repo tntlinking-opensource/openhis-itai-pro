@@ -49,16 +49,8 @@ export {
   FALLBACK_PAY_CHANNEL_OPTIONS as PAY_CHANNEL_OPTIONS,
 } from '#/utils/payment/payment-channel-options';
 
-/** 民族（联调前静态选项） */
-export const ETHNICITY_OPTIONS = [
-  { label: '汉族', value: '汉族' },
-  { label: '蒙古族', value: '蒙古族' },
-  { label: '回族', value: '回族' },
-  { label: '藏族', value: '藏族' },
-  { label: '维吾尔族', value: '维吾尔族' },
-  { label: '苗族', value: '苗族' },
-  { label: '其他', value: '其他' },
-] as const;
+/** @deprecated 禁止使用中文当民族码；请用 {@link NATY_OPTIONS}（chs/demographics-dict）。 */
+export { NATY_OPTIONS as ETHNICITY_OPTIONS } from '#/chs/constants/demographics-dict';
 
 /** 住院医保医疗类别：普通住院（2401 默认 med_type=21）。 */
 export const INPATIENT_MED_TYPE = '21';
@@ -80,3 +72,14 @@ export const DEFAULT_ADMIT_SOURCE_CODE_ROUTINE = '6';
 
 /** 默认病情优先级码（与后端 adm_cond_code 术语 code=3「一般」对齐） */
 export const DEFAULT_ADM_COND_CODE_GENERAL = '3';
+
+/**
+ * 治疗类别（医保 trt_type；与病案首页 TRT_TYPE_OPTIONS 同码）。
+ * 登记采集后写入 adm_encounter.trt_type_code → 病案 autoFill。
+ */
+export const TRT_TYPE_OPTIONS = [
+  { label: '西医', value: '1' },
+  { label: '中医', value: '2.1' },
+  { label: '民族医', value: '2.2' },
+  { label: '中西医', value: '3' },
+] as const;

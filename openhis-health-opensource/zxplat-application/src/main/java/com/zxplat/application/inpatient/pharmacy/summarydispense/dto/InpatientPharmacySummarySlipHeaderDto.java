@@ -70,12 +70,12 @@ public class InpatientPharmacySummarySlipHeaderDto {
     private String applicantName;
 
     /**
-     * 申领科室名称（病区主挂靠科室；打印/详情展示）。
+     * 申领科室名称（申请方登录科室；打印/详情展示，BR-IP-SUM-020）。
      *
-     * <p>口径与护士站 IF-IP-SUM-03 同源：发放行就诊所属病区主挂靠科室名；
-     * 未挂靠时回落就诊当前科室；多科室顿号拼接。</p>
+     * <p>口径与护士站 IF-IP-SUM-03 同源：优先 {@code consumingOrganizationId} 对应科室名；
+     * 历史单无登录科室时回落病区主挂靠科室。</p>
      */
-    @Schema(description = "申领科室名称（病区所属科室）")
+    @Schema(description = "申领科室名称（申请方登录科室）")
     private String applicantDepartmentName;
 
     /** 领药人主键（核发后才有值）。 */

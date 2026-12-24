@@ -83,14 +83,14 @@ public class CatalogNoticeImportDomainService {
         // 加载/组装聚合：先落标准包，保证库内 URI 可回读
         String packUri;
         try {
-            String fileName = command.getPackFileName();
-            if (fileName == null || fileName.isBlank()) {
-                fileName = command.getSourceFileHash() + ".zip";
+            String packUriFileName = command.getPackFileName();
+            if (packUriFileName == null || packUriFileName.isBlank()) {
+                packUriFileName = command.getSourceFileHash() + ".zip";
             }
             packUri = packStorePort.storeCanonicalPack(
                 command.getTenantId(),
                 command.getSourceFileHash(),
-                fileName,
+                packUriFileName,
                 command.getPackBytes());
         } catch (BusinessException ex) {
             throw ex;
@@ -208,4 +208,3 @@ public class CatalogNoticeImportDomainService {
         return view;
     }
 }
-

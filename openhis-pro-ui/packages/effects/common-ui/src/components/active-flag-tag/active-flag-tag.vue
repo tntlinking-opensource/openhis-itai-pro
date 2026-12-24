@@ -27,7 +27,7 @@ const tagType = computed(() => {
 </script>
 
 <template>
-  <ElTag :type="tagType">
+  <ElTag :type="tagType" effect="plain">
     {{ displayText }}
   </ElTag>
 </template>

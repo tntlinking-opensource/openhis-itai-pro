@@ -78,6 +78,14 @@ public class InpatientPharmacySummaryDispenseItemDto {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long encounterId;
 
+    /**
+     * 药品申请主键。
+     * 摆药扫码与摆药单查询同一口径：同一患者下同 {@code medReqId} 合并成一行。
+     */
+    @Schema(description = "药品申请主键")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long medReqId;
+
     /** 患者主键。 */
     @Schema(description = "患者主键")
     @JsonSerialize(using = ToStringSerializer.class)

@@ -325,6 +325,31 @@ public class PatientQueryService {
     }
 
     /**
+     * 按身份证列出未终态患者主键（住院次数统计用；多档不抛冲突，由调用方合计）。
+     *
+     * @param idCard 身份证号
+     * @return 患者主键列表；无命中返回空列表
+     */
+    public List<Long> listActivePatientIdsByIdCard(String idCard) {
+        if (StringUtils.isEmpty(idCard)) {
+            return Collections.emptyList();
+        }
+        List<String> terminalStatus = Arrays.asList(PatientStatus.MERGED.getCode(), PatientStatus.CANCELLED.getCode());
+        List<Patient> patients = patientRepository.findAllByIdCardAndStatusEnumNotInOrderByCreatedAtDesc(
+            idCard.trim(), terminalStatus);
+        if (patients.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Long> ids = new ArrayList<>(patients.size());
+        for (Patient patient : patients) {
+            if (patient.getId() != null) {
+                ids.add(patient.getId());
+            }
+        }
+        return ids;
+    }
+
+    /**
      * 批量加载患者详情（读侧；主键过多时按 {@link IdInQueryChunkSupport} 分批 IN，不设 {@code BATCH_LIMIT} 硬拒）。
      *
      * @param patientIds 患者标识集合
@@ -431,10 +456,34 @@ public class PatientQueryService {
     }
 
     /**
-     * 批量加载住院信息读模型投影所需的患者人口学字段（DM-ADM-001 §6.2.9；读侧分批 IN）。
+     * 列出主档已标记死亡的患者主键（{@code deceased_date} 非空；DM-ADM-001 §6.2.7a）。
+     *
+     * <p>供报表等应用层预写 Encounter 查询的 {@code resolvedPatientIds}（B.6.4），
+     * 不跨聚合 join。</p>
+     *
+     * @return 未删除且已标记死亡的患者主键；无命中为空列表
+     */
+    public List<Long> listDeceasedPatientIds() {
+        Specification<Patient> specification = (root, criteriaQuery, criteriaBuilder) ->
+            criteriaBuilder.and(
+                criteriaBuilder.isFalse(root.get(FieldNameConstants.IS_DELETED)),
+                criteriaBuilder.isNotNull(root.get(FieldNameConstants.DECEASED_DATE)));
+        List<Patient> rows = this.patientRepository.findAll(specification);
+        List<Long> ids = new ArrayList<>();
+        for (Patient row : rows) {
+            // 仅收集有效主键
+            if (row != null && row.getId() != null) {
+                ids.add(row.getId());
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * 批量加载住院信息读模型投影所需的患者人口学字段（DM-ADM-001 §6.2.7；读侧分批 IN）。
      *
      * @param patientIds 患者主键集合；{@code null} 或空时返回空映射
-     * @return 患者 ID → 人口学快照
+     * @return 患者 ID → 人口学快照（含死亡时间）
      */
     public Map<Long, PatientInpatientProjectionSnapshot> mapInpatientProjectionSnapshotsByIds(
         Collection<Long> patientIds) {
@@ -462,6 +511,8 @@ public class PatientQueryService {
             PatientInpatientProjectionSnapshot snapshot = new PatientInpatientProjectionSnapshot();
             snapshot.setPatientName(StringUtils.defaultString(patient.getName()));
             snapshot.setGenderEnum(patient.getGenderEnum());
+            // 主档死亡时间：入出明细「是否死亡」真源
+            snapshot.setDeceasedDate(patient.getDeceasedDate());
             LocalDate birthLocal = patient.getBirthDate();
             if (birthLocal != null) {
                 snapshot.setBirthDate(birthLocal.atStartOfDay());
@@ -517,6 +568,12 @@ public class PatientQueryService {
         model.setBirthDate(patient.getBirthDate());
         model.setIdCard(patient.getIdCard());
         model.setPhone(patient.getPhone());
+        // 现住址全文：挂号选患者回显；无地址对象则空
+        if (patient.getAddress() == null) {
+            model.setAddress(null);
+        } else {
+            model.setAddress(patient.getAddress().getText());
+        }
         model.setStatusEnum(patient.getStatusEnum());
         model.setActiveFlag(patient.getActiveFlag());
         model.setTempFlag(patient.getTempFlag());
@@ -574,10 +631,12 @@ public class PatientQueryService {
             model.setLinkName(null);
             model.setLinkRelationCode(null);
             model.setLinkTelcom(null);
+            model.setLinkAddr(null);
         } else {
             model.setLinkName(patient.getLinkName().getName());
             model.setLinkRelationCode(patient.getLinkName().getRelationCode());
             model.setLinkTelcom(patient.getLinkName().getTelcom());
+            model.setLinkAddr(patient.getLinkName().getAddress());
         }
         model.setLinkJsons(patient.getLinkJsons());
         model.setStatusEnum(patient.getStatusEnum());

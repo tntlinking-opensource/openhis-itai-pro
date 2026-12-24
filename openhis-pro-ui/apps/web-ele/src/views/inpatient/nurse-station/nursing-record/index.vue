@@ -1,12 +1,15 @@
 <script setup lang="ts">
+/**
+ * 产品默认：护理记录单（RECORD）。
+ * 评估单 / 血糖等院点专属纸面由院点 override 整页或组件提供，不落本仓。
+ */
 import type { NurseStationModulePatient } from '../components/nurse-station-module-patient.types';
-
 import type {
   NursingRecordPaperHeader,
   NursingRecordViewRow,
 } from './components/nursing-record.types';
 
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import { useUserStore } from '@zxplat/stores';
 import { ElMessage } from 'element-plus';
@@ -19,6 +22,7 @@ import {
 } from '#/api/inpatient/nurse-station/inpatient-nurse-station-nursing-record.http';
 import { httpLoadNurseStationSkinTestInit } from '#/api/inpatient/nurse-station/inpatient-nurse-station-skin-test.http';
 import {
+  DEFAULT_FORM_KEYBOARD_SELECTORS,
   FORM_KEYBOARD_GRID_NAV_KEYS,
   useFormKeyboardNavigation,
 } from '#/hooks/use-form-keyboard-navigation';
@@ -34,12 +38,16 @@ import {
 
 import NursingRecordPaperTable from '#/views/inpatient/nurse-station/nursing-record/components/nursing-record-paper-table.vue';
 import { canDeleteNursingRecordRow } from '#/views/inpatient/nurse-station/nursing-record/components/nursing-record-row-state';
-
-import { loadPrintPendingRows } from '../print-center/load-print-pending';
-import { printInpatientPrintCenter } from '../print-center/print-center-print';
+import {
+  NURSING_RECORD_DOC_TYPE_OPTIONS,
+  NURSING_RECORD_DOC_TYPE_SWITCH_ENABLED,
+} from '#/views/inpatient/nurse-station/nursing-record/nursing-record-doc-type.config';
+import { NURSING_RECORD_PAPER_USE_WEEK_SKELETON } from '#/views/inpatient/nurse-station/nursing-record/nursing-record-paper.config';
+import { printNursingPaperElement } from '#/views/inpatient/nurse-station/nursing-record/services/nursing-record-browser-print';
 import { resolvePaperTableFocusIndex } from './services/nursing-record-paper-keyboard';
 import {
   applyBatchSavedRowsToViewRows,
+  buildNarrativePaperRows,
   buildWeekSkeletonRows,
   countInclusiveDays,
   createEmptyNursingRecordRow,
@@ -50,6 +58,13 @@ import {
   normalizeNursingRecordNurseSignatures,
   resolveCurrentWeekRange,
 } from './services/map-nurse-station-nursing-record';
+
+/** 纸质组件暴露的打印根节点。 */
+interface NursingPaperPrintExpose {
+  getPrintRoot: () => HTMLElement | null;
+}
+
+const DOC_KIND_RECORD = 'RECORD';
 
 interface Props {
   patients?: NurseStationModulePatient[];
@@ -91,6 +106,27 @@ const savingAll = ref(false);
 const deletingRowId = ref('');
 const pageInitialized = ref(false);
 
+/**
+ * 解析进入页默认单据类型；未开放切换时固定 RECORD。
+ *
+ * @returns 初始 docKind code
+ */
+function resolveInitialDocKind(): string {
+  // 未开放切换的院点始终进入护理记录单
+  if (!NURSING_RECORD_DOC_TYPE_SWITCH_ENABLED) {
+    return DOC_KIND_RECORD;
+  }
+  const first = NURSING_RECORD_DOC_TYPE_OPTIONS[0]?.code;
+  // 配置首项存在时作为进入默认；否则回落 RECORD
+  if (first) {
+    return first;
+  }
+  return DOC_KIND_RECORD;
+}
+
+/** 单据类型（院点开启下拉时可用；产品默认固定 RECORD） */
+const selectedDocKind = ref(resolveInitialDocKind());
+
 /** 解析嵌入场景首选日期区间；非法则回落本周 */
 function resolveInitialQueryRange(): [string, string] {
   const from = (props.preferredDateFrom ?? '').trim().slice(0, 10);
@@ -104,8 +140,9 @@ function resolveInitialQueryRange(): [string, string] {
 
 /** 查询区间（默认本周；病案嵌入可带入入院～出院/今日） */
 const queryDateRange = ref<[string, string]>(resolveInitialQueryRange());
-/** 护理记录打印中 */
-const printingRecord = ref(false);
+/** 当前纸面打印中 */
+const printingPaper = ref(false);
+const recordSheetRef = ref<NursingPaperPrintExpose | null>(null);
 
 const listRequest = useRequest(httpListNurseStationNursingRecords, { manual: true });
 const nurseInitRequest = useRequest(httpLoadNurseStationSkinTestInit, { manual: true });
@@ -113,10 +150,21 @@ const nursingRecordInitRequest = useRequest(httpLoadNurseStationNursingRecordIni
   manual: true,
 });
 const { handleFormKeydown } = useFormKeyboardNavigation(formAreaRef, {
+  // 纸质内容列为 contenteditable 时纳入网格导航（院点 override 纸面可能用到）
+  selectors: `${DEFAULT_FORM_KEYBOARD_SELECTORS},[contenteditable="true"]`,
   keys: FORM_KEYBOARD_GRID_NAV_KEYS,
   navigationMode: 'grid',
   gridTolerance: { row: 32, col: 48 },
   resolveFocusIndex: resolvePaperTableFocusIndex,
+  shouldIgnoreEvent: (event, target) => {
+    if (event.key !== 'Enter') {
+      return false;
+    }
+    if (target.tagName === 'TEXTAREA') {
+      return true;
+    }
+    return target.isContentEditable;
+  },
 });
 
 /** 护理记录仅支持左侧单选患者 */
@@ -210,15 +258,17 @@ async function loadNurseSignatureOptions() {
     .filter((opt): opt is NurseSignatureOption => opt !== null);
 }
 
-/** 加载查询区间内护理记录并与骨架行合并 */
+/** 加载查询区间内护理记录 */
 async function loadNursingRecords() {
   const context = selectedPatientContext.value;
+  // 未选患者时清空单据态，避免串患者
   if (!context) {
     recordList.value = [];
     paperHeaderInfo.value = null;
     return;
   }
 
+  // 首次进入页时拉取护士签名与术语下拉
   if (!pageInitialized.value) {
     await loadNurseSignatureOptions();
     pageInitialized.value = true;
@@ -231,13 +281,35 @@ async function loadNursingRecords() {
     recordedAtFrom,
     recordedAtTo,
     sortAsc: true,
+    docKind: selectedDocKind.value || DOC_KIND_RECORD,
   });
 
-  const skeletonRows = buildWeekSkeletonRows(queryDayCount.value);
-  recordList.value = mergePaperNursingRecordRows(skeletonRows, response.rows ?? []);
+  paperHeaderInfo.value = mapApiPaperHeaderToView(response.paperHeader);
+
+  // 周骨架院：预置行合并；叙事院：已存行 + 空白垫行
+  if (NURSING_RECORD_PAPER_USE_WEEK_SKELETON) {
+    const skeletonRows = buildWeekSkeletonRows(queryDayCount.value);
+    recordList.value = mergePaperNursingRecordRows(skeletonRows, response.rows ?? []);
+  } else {
+    recordList.value = buildNarrativePaperRows(response.rows ?? []);
+  }
   // 回显姓名对齐为下拉医务人员 id，便于签名可改选并回写
   normalizeNursingRecordNurseSignatures(recordList.value, nurseOptions.value);
-  paperHeaderInfo.value = mapApiPaperHeaderToView(response.paperHeader);
+}
+
+/**
+ * 单据类型切换：带 docKind 重查（产品默认无下拉；院点 override 页可扩展）。
+ *
+ * @param value 下拉选中的 docKind
+ */
+function handleDocKindChange(value: string) {
+  // 清空下拉时回落护理记录单，避免无 docKind 请求
+  if (value) {
+    selectedDocKind.value = value;
+  } else {
+    selectedDocKind.value = DOC_KIND_RECORD;
+  }
+  void loadNursingRecords();
 }
 
 /** 查询区间变更后重新加载 */
@@ -286,7 +358,13 @@ async function handlePaperSaveAll() {
   }
 
   const dirtyItems = recordList.value
-    .map((row) => mapViewRowToBatchSaveItem(row))
+    .map((row) => {
+      const item = mapViewRowToBatchSaveItem(row);
+      if (!item) {
+        return null;
+      }
+      return { ...item, docKind: DOC_KIND_RECORD };
+    })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
   if (dirtyItems.length === 0) {
@@ -375,46 +453,29 @@ async function handlePaperRefresh() {
   await loadNursingRecords();
 }
 
-/** 按当前查询区间打印护理记录单 */
-async function handlePrintNursingRecord() {
+/** 打印当前护理记录单纸面。 */
+async function handlePrintCurrentPaper() {
   if (!canOperateRecord.value || props.patients.length !== 1) {
     ElMessage.warning('请先从左侧选择一位患者');
     return;
   }
-  if (printingRecord.value) {
+  if (printingPaper.value) {
     return;
   }
-  const [dateFrom, dateTo] = queryDateRange.value;
-  if (!dateFrom || !dateTo) {
-    ElMessage.warning('请选择有效的查询日期');
-    return;
-  }
-  printingRecord.value = true;
+  printingPaper.value = true;
   try {
-    const selectedRows = await loadPrintPendingRows({
-      docType: 'nursing_record',
-      patients: props.patients,
-      dateFrom,
-      dateTo,
-      executionDeadline: `${dateTo} 23:59:59`,
-    });
-    if (selectedRows.length <= 0) {
-      ElMessage.warning('暂无「护理记录」可打印数据');
+    await nextTick();
+    const root = recordSheetRef.value?.getPrintRoot?.() ?? null;
+    if (!root) {
+      ElMessage.warning('护理记录单纸面未就绪');
       return;
     }
-    const result = await printInpatientPrintCenter({
-      docType: 'nursing_record',
-      patients: props.patients,
-      selectedRows,
-      dateFrom,
-      dateTo,
-      executionDeadline: `${dateTo} 23:59:59`,
-    });
-    if (result.ok) {
-      ElMessage.success(`已发送打印：护理记录，共 ${result.count} 份`);
-    }
+    await printNursingPaperElement(root);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '打印失败';
+    ElMessage.error(message);
   } finally {
-    printingRecord.value = false;
+    printingPaper.value = false;
   }
 }
 
@@ -427,10 +488,13 @@ onMounted(() => {
   void loadNursingRecords();
 });
 
-/** 仅在就诊切换时重载，避免患者卡片其它字段刷新导致未保存内容被冲掉 */
+/** 仅在就诊切换时重载；切换患者时默认回到护理记录单 */
 watch(
   () => selectedPatientContext.value?.encounterId,
   () => {
+    if (NURSING_RECORD_DOC_TYPE_SWITCH_ENABLED) {
+      selectedDocKind.value = DOC_KIND_RECORD;
+    }
     void loadNursingRecords();
   },
 );
@@ -470,6 +534,7 @@ watch(
       @keydown.capture="handleRecordAreaKeydown"
     >
       <NursingRecordPaperTable
+        ref="recordSheetRef"
         :paper-header="paperHeaderInfo"
         :rows="paperRecords"
         :nurse-options="nurseOptions"
@@ -485,10 +550,23 @@ watch(
         @save-all="handlePaperSaveAll"
       >
         <template #toolbar-main>
+          <ElSelect
+            v-if="NURSING_RECORD_DOC_TYPE_SWITCH_ENABLED"
+            :model-value="selectedDocKind"
+            class="nursing-record-doc-kind"
+            @update:model-value="handleDocKindChange"
+          >
+            <ElOption
+              v-for="opt in NURSING_RECORD_DOC_TYPE_OPTIONS"
+              :key="opt.code"
+              :label="opt.label"
+              :value="opt.code"
+            />
+          </ElSelect>
           <ElDatePicker
             v-model="queryDateRange"
             type="daterange"
-            size="small"
+            unlink-panels
             value-format="YYYY-MM-DD"
             format="YYYY-MM-DD"
             start-placeholder="开始日期"
@@ -497,10 +575,10 @@ watch(
             class="nursing-record-date-range"
             @change="handleQueryDateRangeChange"
           />
-          <ElButton size="small" plain @click="handleQueryCurrentWeek">本周</ElButton>
+          <ElButton plain @click="handleQueryCurrentWeek">本周</ElButton>
         </template>
         <template #toolbar-extra>
-          <ElButton size="small" plain :loading="printingRecord" @click="handlePrintNursingRecord">
+          <ElButton plain :loading="printingPaper" @click="handlePrintCurrentPaper">
             打印
           </ElButton>
         </template>
@@ -532,5 +610,10 @@ watch(
 
 .nursing-record-date-range {
   width: 260px;
+}
+
+.nursing-record-doc-kind {
+  width: 150px;
+  min-width: 150px;
 }
 </style>

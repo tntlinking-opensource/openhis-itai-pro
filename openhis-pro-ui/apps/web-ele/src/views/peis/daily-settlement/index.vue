@@ -278,6 +278,7 @@ onMounted(() => {
               <ElDatePicker
                 v-model="businessDateRange"
                 type="daterange"
+                unlink-panels
                 value-format="YYYY-MM-DD"
                 range-separator="至"
                 start-placeholder="开始"

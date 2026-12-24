@@ -1,10 +1,10 @@
 # 住院护士站 · 医嘱执行 · 应用服务设计（AS）
 
-> **文档职责**：工作台右侧「医嘱执行」Tab 契约——批量装载**已校对**医嘱与四类执行槽位；**执行**、**不执行**写操作；列表与写路径均预留**绑定项**结构（无配置时返回空列表/跳过写分支）。
+> **文档职责**：工作台右侧「医嘱执行」Tab 契约——批量装载**已校对**医嘱与四类执行槽位；**执行**、**不执行**、**取消不执行**写操作；列表与写路径均预留**绑定项**结构（无配置时返回空列表/跳过写分支）。
 >
-> **页面边界**：**本 Tab**——执行状态切换、长临嘱筛选、**截止时间**、查询刷新、槽位展示、勾选执行/不执行。**患者上下文**在 **AS-IP-NUR-001**；**医嘱校对**在 **AS-IP-NUR-003**；**取消执行**在 **AS-IP-NUR-012**（**IF-IP-CXL-01**，已执行 Tab）。**消费方**：住院医生站/病案临床侧栏「执行记录」只读弹窗复用 **IF-IP-EXE-01**（不写）。
+> **页面边界**：**本 Tab**——执行状态切换、长临嘱筛选、**截止时间**、查询刷新、槽位展示、勾选执行/不执行/取消不执行。**患者上下文**在 **AS-IP-NUR-001**；**医嘱校对**在 **AS-IP-NUR-003**；**取消执行**在 **AS-IP-NUR-012**（**IF-IP-CXL-01**，已执行 Tab）。**消费方**：住院医生站/病案临床侧栏「执行记录」只读弹窗复用 **IF-IP-EXE-01**（不写）。
 >
-> **编码**：AS-IP-NUR-004 · **版本**：v2.69 · **日期**：2026-10-15
+> **编码**：AS-IP-NUR-004 · **版本**：v2.82 · **日期**：2026-11-26
 
 ---
 
@@ -14,8 +14,9 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **在内** | IF-IP-EXE-01 执行列表（槽位 + **bindItems**）；IF-IP-EXE-02 **执行**（Procedure + 发药/账单 + **药嘱**库存 Gate + 绑定项写路径）；IF-IP-EXE-04 **不执行**（计划点 STOPPED） |
-| **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；**取消执行**（**AS-IP-NUR-012 IF-IP-CXL-01**）；医嘱校对（**AS-IP-NUR-003**）；账户余额/费别；UI「首日执行」筛选开关（若有，**本期后端不处理**；**首日用量/`first_dose` 槽位裁剪与换量见本期 BR-IP-EXE-004/032**）；**按周 / Q8H 等更复杂间隔**（待 **DM-CUS-008** 全量补全后再接）；修改计划执行时间；**LIS/PACS 外发协议与对码**（院点 L2 MedSync，见 **BR-IP-EXE-039**，**不入** health 核心写路径） |
+| **在内** | IF-IP-EXE-01 执行列表（槽位 + **bindItems**）；IF-IP-EXE-02 **执行**（Procedure + 发药/账单 + **药嘱**库存 Gate + 绑定项写路径）；IF-IP-EXE-04 **不执行**（计划点 STOPPED）；IF-IP-EXE-05 **取消不执行**（STOPPED → CANCEL 对冲，槽位回待执行） |
+| **在外** | 左侧患者树/列表/详情（**AS-IP-NUR-001**）；**取消执行**（**AS-IP-NUR-012 IF-IP-CXL-01**，已执行 Tab；**不含**取消不执行）；医嘱校对（**AS-IP-NUR-003**）；账户余额/费别；UI「首日执行」筛选开关（若有，**本期后端不处理**；**首日用量/`first_dose` 槽位裁剪与换量见本期 BR-IP-EXE-004/032**）；**按周 / Q8H 等更复杂间隔**（待 **DM-CUS-008** 全量补全后再接）；修改计划执行时间；**LIS/PACS 外发协议与对码**（院点 L2 MedSync，见 **BR-IP-EXE-039**，**不入** health 核心写路径）；**手术本体**执行（**AS-IP-SUR-WS-001**）；**麻醉**执行/发药（**AS-IP-ANES-WS-001**） |
+| **边界（v0.35）** | 护士站**目标态**去掉麻醉专用 UI；**麻醉**不在护士站执行；**手术本体**不在护士站执行（写路径拒）；医嘱执行列表对已签发手术本体**只读可见**（`surgeryApplyOnly` 轨合并 ACTIVE，清空 pending）；**术前嘱托**仍 **IF-IP-EXE-02**；**手术**列表筛选用**项目类型**。见 **`住院手术-已定业务口径` v0.35 §10/§12** |
 | **涉及域** | MedicationRequest；ServiceRequest；InpatientOrderLookupLoader · InpatientOrderListSkeleton；Frequency；**Procedure**；**MedicationDispense**；**ChargeItem**；**DeviceRequest / DeviceDispense**（绑定耗材）；**ServiceDeviceTemplate**（绑定查询）；Encounter |
 | **编排权威** | 以本文 **§2、§4** 为准；写侧对齐住院护士 `adviceExecute` / `adviceVoid` 业务语义 |
 
@@ -23,7 +24,7 @@
 
 | 角色 | 关键动作 |
 | --- | --- |
-| **病区护士** | 勾选患者 → 设截止时间/执行 Tab/长临嘱 → **查询** → 查看槽位与绑定项 → 勾选待执行槽位 → **执行**（可勾选绑定项）或 **不执行** |
+| **病区护士** | 勾选患者 → 设截止时间/执行 Tab/长临嘱 → **查询** → 查看槽位与绑定项 → 勾选待执行槽位 → **执行**（可勾选绑定项）或 **不执行**；在**不执行** Tab 勾选 → **取消不执行**（回待执行） |
 | **系统** | 装载 **VERIFIED** 医嘱 → 频次展开 + Procedure 槽位归并 → 批量挂载 **bindItems** → 执行时**药嘱**库存 Gate + FIFO 多段 → **长临统一**写 Procedure + 新建 Dispense（药，可跨批多行）+ 新建 **ORDER_EXECUTE** Charge（主医嘱）→ 绑定项有则按 **医嘱补费同构**落 **nurse-pricing**（绑定耗材**不**做药嘱库存 Gate） |
 
 ### 1.3 术语与口径约定
@@ -33,29 +34,30 @@
 | **执行状态 Tab（executeTab）** | 过滤**当前 Tab 对应类别的计划时间点（槽位）**：一律 `planTime ≤ executionDeadline` 且属于该 Tab 的槽位（**含长嘱不可拆一盒一点**，**禁止**为盒尾 bypass deadline，**BR-IP-EXE-010/035**）；**医嘱行集合与展示字段不因 Tab 切换而变化**；**无「全部」Tab**；**仅列表** |
 | **截止时间（executionDeadline）** | **仅 IF-IP-EXE-01**：列表展示窗口上界；与停嘱时间取 **min** 作为频次展开右边界；不可拆一盒一点时用于判定截止落在第几包装批次并选出第 1～N 盒**盒首锚点**（**BR-IP-EXE-035**）；**禁止**用于 IF-IP-EXE-02/04 写 Gate |
 | **开嘱日区间（reqOpenedTimeFrom / reqOpenedTimeTo）** | **仅 IF-IP-EXE-01 可选**：装载完成后按行 `reqOpenedTime`（空回落签发时刻）闭区间收窄医嘱行；两端皆空则不过滤（医嘱执行页默认）；打印中心检查/检验/采血贴按开嘱日查询时传当日 `00:00:00`～`23:59:59`；同时传时须 from ≤ to；缺开嘱时刻的行**保留**（**BR-IP-EXE-037**） |
-| **列表频次展开窗口** | 长期：先以开立日 **00:00:00**～`min(停嘱, executionDeadline)` 调用 `computeExecutionTimePoints`（频次时钟**可配置**，禁止写死）；再对**开嘱自然日**相对**开嘱时刻**做首次槽裁剪（**BR-IP-EXE-004/032**，承接 **AS-IP-DOR-003 BR-IP-ORD-030⑥**）；**全局 `inpatientStandingOrderSplittable=0` 且满足一盒一点资格**（长期 + 目录 `injectFlag≠true` + 包装≠拆零 + 口服类）时再切盒取盒首锚点（**BR-IP-EXE-035**）；**否则**若单槽临床拆零量 &lt; 1 且非「输液开瓶即弃」（输液目录默认排除，**皮下注射用法放行**），按满 1 拆零单位切批取单位首槽（**BR-IP-EXE-036**，产品默认）；临时：**不展开频次**；待执行单槽 `planTime` = 开立时刻；**嘱托**：**不展开频次**（与临嘱同构整单一次，**BR-IP-EXE-042**），`rate_code` 仅展示 |
+| **列表频次展开窗口** | 长期：先以开立日 **00:00:00**～`min(停嘱, executionDeadline)` 调用 `computeExecutionTimePoints`（频次时钟**可配置**，禁止写死）；再对**开嘱自然日**相对**开嘱时刻**做首次槽裁剪（**BR-IP-EXE-004/032**，承接 **AS-IP-DOR-003 BR-IP-ORD-030⑥**）；**全局 `inpatientStandingOrderSplittable=0` 且满足一盒一点资格**（长期 + 目录 `injectFlag≠true` + 包装≠拆零 + 口服类）时再切盒取盒首锚点（**BR-IP-EXE-035**）；**否则**若单槽临床拆零量 &lt; 1 且非「输液开瓶即弃」（输液目录默认排除，**药名含「胰岛素」放行**），按满 1 拆零单位切批取单位首槽（**BR-IP-EXE-036**，产品默认）；临时：**不展开频次**；待执行单槽 `planTime` = 开立时刻；**嘱托**：**不展开频次**（与临嘱同构整单一次，**BR-IP-EXE-042**），`rate_code` 仅展示 |
 | **首日用量（首次用量）** | 习惯称「首日」，语义为**首次执行**用量（`first_dose`）；**仅长期药品**；**仅开嘱日首次 `planTime` 槽**在填了首日量时换量；开嘱日其余点与后续日：有 `quantity_schedule` 则按槽取段，否则用常规 `quantity`；**不新建** occurrence（**BR-IP-EXE-032**）；不可拆切盒 / 拆零下限切批均在此口径之后累加拆零量 |
 | **分次用量不一致** | 长期药品 `dose_schedule`（计量串）/`quantity_schedule`（拆零串）；**皆空** → 算量完全走原 `quantity`（零改动）；**有值** → 当日频次点按**早→晚**序号取第 i 段作该槽临床量，再进一盒一点/拆零下限；**禁止**再用「单剂量×次数」估日总量（**BR-IP-EXE-040**；承接 **AS-IP-DOR-003 · BR-IP-ORD-037**）。与首日量正交：首次槽优先 `first_dose` |
 | **长嘱不可拆（一盒一点）** | 设置 `inpatientStandingOrderSplittable`：`1` 可拆（默认）/ `0` 不可拆。值为 `0` 且**同时**满足：长期药品、目录 **`injectFlag≠true`（非输液）**、`packageUnitCode ≠ splitUnitCode`、用法展示名以「口服」开头（含口服缓释/控释等）→ **一盒一点**（**BR-IP-EXE-035**，**院点特殊**）。输液目录即使用法误开口服也**不得**按箱切点/汇总领药。与产品拆零下限（**BR-IP-EXE-036**）正交；命中 035 时优先，不再叠 036 |
-| **单位领用剩余（一盒一点 / 拆零下限）** | 命中 **BR-IP-EXE-035** 一盒一点或 **BR-IP-EXE-036** 拆零下限时，读路径**实时**计算理论剩余（领入拆零 − 按医嘱理论吃掉的拆零），**不落表**；挂在对应医嘱行；并按**自然日总需求**抑制过早的下一单位 pending（**BR-IP-EXE-038**；PACKAGE 领入=`packageUnitRatio`，MIN_SPLIT 领入=1；裁决见 **DD-住院长嘱口服一盒一点剩余计数与改量-2026-08** / **DD-住院执行-拆零单位下限取整-2026-08 §3**）。药典输液默认不参与；**皮下注射用法放行**（胰岛素）。改量链见 **AS-IP-DOR-003 BR-IP-ORD-032** |
-| **拆零单位下限（产品默认）** | 单槽临床拆零量 &lt; 1，且**非**「输液开瓶即弃」时切批：列表按满 1 拆零单位回传单位首槽、pending 至多一个。药典 `injectFlag=true` 默认开瓶即弃（不切批/不续算）；**用法展示名以「皮下注射」开头时放行**（胰岛素等余量接着用，即使目录为输液）。写路径仍可抬到 `quantity=1` + `splitUnitCode`（**BR-IP-EXE-036**）。剩余/改量/出院叠加 **BR-IP-EXE-038 MIN_SPLIT**。详见 **DD-住院执行-拆零单位下限取整-2026-08** |
+| **单位领用剩余（一盒一点 / 拆零下限）** | 命中 **BR-IP-EXE-035** 一盒一点或 **BR-IP-EXE-036** 拆零下限时，读路径**实时**计算理论剩余（领入拆零 − 按医嘱理论吃掉的拆零），**不落表**；挂在对应医嘱行；并按**自然日总需求**抑制过早的下一单位 pending（**BR-IP-EXE-038**；PACKAGE 领入=`packageUnitRatio`，MIN_SPLIT 领入=1；裁决见 **DD-住院长嘱口服一盒一点剩余计数与改量-2026-08** / **DD-住院执行-拆零单位下限取整-2026-08 §3**）。药典输液默认不参与；**目录 `productName` 含「胰岛素」放行**。改量链见 **AS-IP-DOR-003 BR-IP-ORD-032** |
+| **拆零单位下限（产品默认）** | **列表**：单槽临床拆零量 &lt; 1，且**非**「输液开瓶即弃」时切批（满 1 拆零单位首槽、pending 至多一个）。药典 `injectFlag=true` 默认开瓶即弃（不切批/不续算）；**目录 `productName` 含「胰岛素」放行**。**写路径**：临床拆零量**非整数**时 **CEILING** 到整拆零单位（含 &lt;1→1、1.5→2；**BR-IP-EXE-036**）。剩余/改量/出院叠加 **BR-IP-EXE-038 MIN_SPLIT**（资格仍仅 `split&lt;1`）。详见 **DD-住院执行-拆零单位下限取整-2026-08** |
 | **计划点（planTime）** | **长期**：频次展开并裁剪后的槽位，写侧 = Procedure **`occurrence_time`**；**同时**写入发药 **`plannedDispenseTime`**、账单 Charge **`occurrence_time`**（**汇总领药勾选时间点/截止/归组、防重、月封顶等一切逻辑操作**均锚定本字段）。**临时**：待执行列表 `planTime` = 开立时刻；**执行写路径强制 `planTime = actualTime`**（见下「临嘱双轨收敛」） |
 | **实际执行时间（actualTime）** | 护士认定发生时刻 → Procedure **`recorded_time`**（及执行人登记时刻）；**默认**：开嘱日首次 pending 槽 = **开立时刻 + 2 分钟**（跨日钳开立日末）；**已停嘱**时停嘱日末 pending 槽 = 停嘱时刻（对称易用，同槽开嘱优先；列表 `defaultActualTime` / 写侧同口径）；其余槽 = `planTime`；**仅允许同自然日改 HH:mm**（**BR-IP-EXE-030**）。**长期**：**仅展示**，**禁止**改写 `plannedDispenseTime` / 账单 occurrence。**临时（临嘱双轨收敛）**：写侧 **`planTime` 与 `actualTime` 永远同值**——不改则默认同为开立+2 分钟，改 HH:mm 则 occurrence / recorded / 发药 `plannedDispenseTime` / 账单 occurrence **一起**变为改后时刻 |
 | **槽位匹配键** | **长期**：**一律 Procedure.`occurrence_time`（planTime）**；汇总领药时间点读 Dispense.`planned_dispense_time`（=planTime）。**禁止**用 `recorded_time` 做槽位归类、deadline、汇总勾选或写 Gate。**临时**：净态整单归并（**BR-IP-EXE-006**）；写后 occurrence=recorded，读侧已执行展示该同值时刻 |
 | **UI 时间列（单列）** | **双轨展示**：待执行优先 `defaultActualTime`（开嘱日首次=开立+2 分钟；已停嘱停嘱日末=停嘱；无则 `planTime`）；已执行优先 `recordedTime`（无则回落 `planTime`）；不执行/取消执行展示计划槽位时分（可拼 `operatorName`）。列名：待执行/不执行/取消=「计划时间」，已执行=「执行时间」。**禁止**双列并排计划+实际；**禁止**用 recorded/`defaultActualTime` 做勾选键/deadline/写 Gate（仍锚 `planTime`）。**已执行 / 不执行 / 取消执行**槽位标签在时刻后拼接 **`operatorName`**（如 `08:00 张三`），与汇总领药「时刻+数量」同构（**BR-IP-EXE-031**）；待执行仅时刻 |
 | **四类槽位（同构）** | `pendingSlots` / `executedSlots` / `skippedSlots`（STOPPED）/ `cancelledSlots`（CANCEL）；cancel 对冲口径同 **BR-NUR-005**；**执行-取消对冲**后净态为 **hedged pending**（见 **BR-IP-EXE-008**），**同时**写入 `pendingSlots` 与 `cancelledSlots` |
-| **hedged pending（执行-取消对冲净值）** | 某 occurrence 曾 COMPLETED 且已被 CANCEL（`refund_id` 指向）对冲，或末态为带 `refund_id` 的 CANCEL 行 → **净值仍为待执行**；读侧 **pending**（无 `procedureId`）+ **cancelled**（末态 CANCEL 行，含 `procedureId`）**双 Tab 展示**；写 Gate 与首次待执行同构（**BR-IP-EXE-014**） |
+| **hedged pending（对冲净值）** | **仅取消执行**：某 occurrence 曾 COMPLETED 且已被 CANCEL（`refund_id` 指向）对冲，或末态为带 `refund_id` 的 CANCEL（对冲 COMPLETED）→ **净值仍为待执行**；读侧 **pending** + **cancelled** **双 Tab**；写 Gate 与首次待执行同构（**BR-IP-EXE-014**）。**取消不执行**（对冲 STOPPED）**不是** hedged pending，见下 |
 | **长临嘱 / 频次 / PRN** | 长期须 `rate_code`；临时单槽；PRN 不预生成计划点、仅据已有 Procedure 拆分 |
 | **频次展开（护士站）** | **禁止** App 层写死「每天 + day_times」；长期计划点**统一**调用 `FrequencyQueryService#computeExecutionTimePoints`（**DM-CUS-008 §9.1**）；**须支持隔日（QOD / `interval` + `day_interval`）**；算法补全在频次域，护士站只消费结果 |
 | **医嘱基线** | `generate_source_enum = doctor-prescription`；`order_type ∈ {MED_REQUEST,SERVICE_REQUEST}`；`status_enum ∈ {VERIFIED, STOPPED}`；停嘱后仍在列表展示，行状态为「已停嘱」 |
 | **绑定项（bindItems）** | 列表行内数组，语义对齐老系统 `serviceBindDeviceList`：**诊疗绑耗材**（按 ServiceRequest 批量查）+ **药品用法绑诊疗/耗材**（按 MedicationRequest 批量查）；无模板配置时 **空数组**；执行写路径原样回传 |
-| **执行联动（药/诊）** | **长临统一**：每计划点 **新建** Dispense（药，FIFO **可多段/多行**）+ **新建** Charge（`generate_source = ORDER_EXECUTE`，**`PENDING_SETTLEMENT` 待结算**）；**禁止**挂接签发侧草稿 Dispense/Charge（住院开立不再预建） |
+| **执行联动（药/诊）** | **长临统一**：每计划点 **新建** Dispense（药，FIFO **可多段/多行**）+ **新建** Charge（普通 `order-execute`；麻醉申请 `anesthesia-execute`；手术申请类目 24 `surgery-execute`；**`PENDING_SETTLEMENT` 待结算**）；费用明细来源/活动类型与分码 display **同文**（麻醉执行/手术执行）；**禁止**挂接签发侧草稿 Dispense/Charge（住院开立不再预建） |
 | **库存 Gate** | 执行前 **App 层**组装（**仅药嘱**）：按 **开立机构** + **发放类别** 解析 `ServiceLocationTemplate` 候选药房顺位 → FIFO dry-run → 通过后写 Dispense `locationId` + `lotNumber`；可用量 = 批次可用量 − 全局待发预占（`listDispenseExeReserve`，**不限就诊**）；不足**整批失败**；**绑定耗材不参与** |
 | **发放类别（distributionCategoryCode）** | 与住院医生站目录同口径：按药品 `medicationId` 取 `query_product_definition.category_code`；空则回落 `MedicationCommonConstants.DEFAULT_SERVICE_LOCATION_DISTRIBUTION_CATEGORY_CODE`（`DEFAULT`）；与 `cus_service_location_template.distribution_category_code` **精确匹配** |
-| **不执行 vs 停嘱 vs 取消执行** | **不执行**：**仅**某 **planTime（occurrence）** 写 Procedure **STOPPED**，**不停** Request，**不**动发药/账单；**长期多计划点彼此独立**——跳过 08:00 **不得**清空同医嘱 16:00/22:00；临时虽仅单逻辑槽，语义仍是「该 occurrence」，不是废整条医嘱未来点。**停嘱**：Request → STOPPED；**取消执行**：见 **AS-IP-NUR-012**（CANCEL 对冲 + 联动回退） |
+| **不执行 vs 取消不执行 vs 停嘱 vs 取消执行** | **不执行**：**仅**某 **planTime（occurrence）** 写 Procedure **STOPPED**，**不停** Request，**不**动发药/账单。**取消不执行**（**IF-IP-EXE-05**）：对净 STOPPED 追加 CANCEL（`refund_id`=STOPPED）并释放槽 → 读侧净态 **pending（仅回待执行）**，**禁止**进 cancelled 双 Tab；**不**写 Dispense/Charge。**停嘱**：Request → STOPPED；**取消执行**：见 **AS-IP-NUR-012**（对 COMPLETED CANCEL 对冲 → **hedged pending** 双 Tab + 联动回退） |
 | **患者卡片** | 同校对 Tab，不重复 001 字段 |
 | **中西药 Tab（medicineCategoryTab）** | `west`（默认）/ `tcm`；`tcm` Tab 仅中药药嘱、不展示诊疗行（**BR-IP-NUR-004-TCM-001**） |
-| **麻醉申请范围（anesthesiaApplyOnly）** | `true`=仅麻醉申请（申请单号 **AA 前缀**）；`false`/空=排除麻醉申请（普通护士默认）。**无**类目 25 / 同单号池兼容。与校对/汇总领药/患者树执气泡同源（**BR-IP-NUR-004-ANES-001**） |
+| **麻醉申请范围（anesthesiaApplyOnly）** | **过渡期**同 **AS-IP-NUR-003**。**目标态（v0.28）**：护士站**移除**；麻醉执行迁 **AS-IP-ANES-WS-001**（**BR-IP-NUR-004-ANES-001**） |
+| **手术申请范围（surgeryApplyOnly）** | IF-IP-EXE-01 手术轨：`true` 仅手术本体；**含已签发 ACTIVE**（只读，`surgeryBodyReadOnly=true`，清空 pending）。`surgeryWorkstationList=true` 仅手术工作站：保留待执槽。手术本体执行迁 **AS-IP-SUR-WS-001**；术前嘱托仍 **IF-IP-EXE-02**（**BR-IP-NUR-004-SUR-001**） |
 | **中药方展示（一方一行）** | `tcm` Tab 同 `prescription_no` 折叠；`lineRequestIds` 承载方内 req；**代表行 `reqOpenedTime` 取方内最晚**（opened 空回落 authored；仅展示，库内各味时间不变；执行写 Gate **BR-IP-EXE-024** 仍按扩行后各味自身开立时间）（**BR-IP-NUR-004-TCM-002**） |
 | **整方写扩行** | 执行/不执行勾选中药方槽位 → 按 `prescription_no` 扩全方各味药行（**同 planTime**）；Gate ≤50 按扩行前计（**BR-IP-NUR-004-TCM-003**） |
 | **西药成组（与门诊护士站一致）** | 列表回传 `groupId` 且同组聚邻；前端同 `groupId` 连续行合并括线展示；**合并代表行展示开立时间取组内最晚**（待执行 `defaultActualTime` 不得早于该最晚开立，必要时抬到最晚+2 分钟；与中药方 **BR-IP-NUR-004-TCM-002** 同口径）；执行/不执行写路径按同就诊同 `group_id` **整组扩行（同 planTime）**；扩行后写前若共用 `actualTime` 早于某成员开立则抬到该成员开立（临嘱同步 plan=actual）；组员各自发药/账单，**自动带**耗材/诊疗整组共用一份（**BR-IP-NUR-004-GRP-001～003**） |
@@ -65,8 +67,8 @@
 
 | 类别 | 内容 |
 | --- | --- |
-| **本期** | IF-IP-EXE-01、IF-IP-EXE-02、IF-IP-EXE-04；**首日用量执行侧**（开嘱日首次槽裁剪、`defaultActualTime`、仅首次槽换量，**BR-IP-EXE-004/032**）；**分次用量不一致分槽算量**（**BR-IP-EXE-040**，承接医生站 **BR-IP-ORD-037**）；**口服一盒一点剩余展示与待执行按天抑制**（**BR-IP-EXE-038**，与医生站改量 **IF-IP-DOR-28** 协同） |
-| **非目标** | 取消执行写路径（**AS-IP-NUR-012**）；修改 occurrence_time；UI「首日执行」筛选开关后端；**按周 / 小时间隔（Q8H 等）**（频次域后续批次）；长期无 rateCode；账户余额/费别 |
+| **本期** | IF-IP-EXE-01、IF-IP-EXE-02、IF-IP-EXE-04、**IF-IP-EXE-05**；**首日用量执行侧**（开嘱日首次槽裁剪、`defaultActualTime`、仅首次槽换量，**BR-IP-EXE-004/032**）；**分次用量不一致分槽算量**（**BR-IP-EXE-040**，承接医生站 **BR-IP-ORD-037**）；**口服一盒一点剩余展示与待执行按天抑制**（**BR-IP-EXE-038**，与医生站改量 **IF-IP-DOR-28** 协同） |
+| **非目标** | 取消执行写路径（**AS-IP-NUR-012**，已执行 Tab）；修改 occurrence_time；UI「首日执行」筛选开关后端；**按周 / 小时间隔（Q8H 等）**（频次域后续批次）；长期无 rateCode；账户余额/费别 |
 
 ### 1.5 领域清单（聚合 + 职责 + DM 路径）
 
@@ -97,20 +99,22 @@
 | **BR-IP-EXE-032** | **首日用量（首次用量）执行侧**（承接 **BR-IP-ORD-030⑥**）：① `planTime` 仍为频次点，**不新建** occurrence；开嘱日首次 pending 槽列表回传 `defaultActualTime`=**开立时刻 + 2 分钟**（跨自然日钳开立日 `23:59:59`），写侧默认 `actualTime` 同口径（等同帮护士改执行时分）；**临时**单槽 planTime 仍锚开立，`defaultActualTime`/写侧默认同延后。② **仅**该首次槽在药品 `first_dose` 有值时 Dispense/Charge/库存 Gate 用量用首日量+单位；`first_dose` **已是最小单位**（开立侧由计量换算落库），与常规长嘱 `quantity`/`unit_code` **同口径、同执行路径**，执行侧**不再**做计量→拆零换算；其余槽：有 `quantity_schedule` 按 **BR-IP-EXE-040** 取段，否则用常规 `quantity`/`unit_code`。③ 空 `first_dose` → 首次槽用量仍用常规单次量或 schedule 首段（有 schedule 时），但**裁剪与 defaultActualTime 规则仍适用**。④ 发药/账单/防重锚 `planTime` **不变**。⑤ **停嘱日末槽对称易用（非换量）**：已停嘱时，停嘱自然日最后一个 `planTime ≤ stop_time` 的 pending 槽回传 `defaultActualTime`=停嘱时刻（写侧同口径）；停嘱早于当日首个频次点 → 当日无点；同槽既是开嘱日首次又是停嘱日末 → **开嘱优先**；**不**新建 occurrence、**不**改换量规则 | 01、02 |
 | **BR-IP-EXE-040** | **分次用量不一致 · 执行算量**（承接 **AS-IP-DOR-003 · BR-IP-ORD-037** / **DM-MED-003 · BR-MRQ-035**）：① **无痛切换**：`quantity_schedule`（及成对 `dose_schedule`）**空** → `InpatientMedicationRequestExecutionMeasureHelper` 等**仍只读** `quantity`/`unit_code`（及首次槽 `first_dose`），与上线前行为一致。② **有值**：将逗号串解析为正数列表；对当日（及跨日同频次序）有序 `planTime` 槽，第 i 槽临床拆零量取第 i 段（1-based 与早→晚点对齐；跨自然日重复使用同一日序列）；`unit_code` 不变。③ **首次槽优先**：若该槽同时命中 **BR-IP-EXE-032** 且 `first_dose` 有值 → **仍用首日量**，不读该段 schedule。④ **一盒一点 / 拆零下限（BR-IP-EXE-035/036）**：列表累加与写路径抬量的「单槽临床拆零量」改为来自②的分槽量，再走原切批/抬量算法；**禁止**用单一 `quantity`×日次数估算。⑤ **查询展示（IF-IP-EXE-01）**：长期药行回传 `doseSchedule`/`quantitySchedule`（与医生站同源）；有值时剂量列可拼序列；**不**改停嘱/不执行/取消执行/出院校验槽位集合规则本身。⑥ **非法串**：开立侧应已拒；执行侧若遇段数不足则该槽回落 `quantity` 并记可观测告警（产品接受兜底，不静默用 0） | 01、02 |
 | **BR-IP-EXE-035** | **住院长嘱不可拆 · 一盒一点**（设置 `inpatientStandingOrderSplittable`）：① 值为 `1`/缺省 → 与可拆现逻辑一致（按日频次槽逐点执行）。② 值为 `0` 且**同时**满足：**长期药品**、目录 **`injectFlag≠true`（药典非输液）**、目录 `packageUnitCode ≠ splitUnitCode`、用法展示名以「口服」开头（含口服缓释/控释等口服类）→ 启用一盒一点；**输液目录一律不启用**（即使用法误开口服）。③ **IF-IP-EXE-01 列表**：在 **BR-IP-EXE-004/032** 之后，按各槽发药量换算拆零累加；须**刚好等于**目录 `packageUnitRatio` 才切一盒；筛选 `executionDeadline` 落在第 N 盒 → 回传第 1～N 盒各**盒首 planTime**（每盒一个锚点，**禁止**展盒内全部频次点）；**同时最多一个 pending 锚点**（上一盒未执行/取消/不执行完前不出下一盒）；Tab 过滤用常规 `planTime ≤ executionDeadline`（**禁止**为盒尾 bypass deadline）。④ **IF-IP-EXE-02 写路径**：符合②时本槽 **`quantity=1`、`unitCode=packageUnitCode`**（对齐临嘱开一盒）→ **一条 Procedure、一条 Charge、一条 Dispense**；取消执行/不执行仍锚该单点。⑤ **停嘱**硬顶：不越过 `stop_time` 硬凑满盒；触及停嘱仍未凑满当前盒 → **仅回传已完整盒首**（无则空）；探测轮次耗尽仍未切出完整盒 → **空锚点收口**（`StandingOrderPackageBatchPlanTimeResolver#finishPackageBatchWhenCannotExtend` / `emptyResolvedPackageBatch`）；**禁止**降级可拆把开嘱～停嘱的日频次点再拆出来；已执行盒首由 Procedure 并集保留展示。⑥ 单槽超量、累加无法整除、缺包装比、单位换算失败、非口服类/包装拆零同码 → **降级可拆**。⑦ 出院门禁 ATD-03/05（`listLongTermStoppedPendingPlanTimes` / **BR-IP-ATD-011①′**）与 **Q-IP-EXE-001 / BR-IP-NUR-005** 同源启用一盒一点；硬顶空解析 = 无 pending = **不拦**出院；**禁止**再按可拆日频次点误拦已整包装执行的停嘱（含改量停旧嘱）。⑧ **口服剩余与按天抑制**：命中②时叠加 **BR-IP-EXE-038**（剩余展示 + 剩余够用的自然日不出下一盒 pending）；写路径④不变 | 01、02 |
-| **BR-IP-EXE-038** | **单位领用 · 剩余计数与待执行按天抑制**（**DD-住院长嘱口服一盒一点剩余计数与改量-2026-08**；**DD-住院执行-拆零单位下限取整-2026-08 §3**）：① **不落表**，IF-IP-EXE-01 / 医生站列表 / **出院门禁 pending** / **BR-IP-NUR-005** 同源 Support。② **改量链**：沿 `based_on_table=med_medication_request` + `based_on_id` 串同就诊、同 `medication_id` 的长嘱；无 basedOn 手停重开**不**续算。③ **两种领用模式（035 优先）**：**PACKAGE**=命中 **BR-IP-EXE-035②**，领入=净 COMPLETED 盒首次数 × `packageUnitRatio`；**MIN_SPLIT**=命中 **BR-IP-EXE-036**（未叠 035），领入=净 COMPLETED 单位首槽次数 × **1**。不执行/取消不计；取消后再执行整单位重计。④ **已吃**=自首领用执行当日起按责任医嘱频次×剂量累加至 asOf；护士站 asOf=**min(列表截止日, 当前业务日)**；**观察期不扣**；改量开新后从新嘱开立日起按新量扣。⑤ **改量当天** max(旧,新) 日总量。⑥ **剩余**=领入−已吃；**下次领用日**自首领用日起扣领入，首个「当日需求 &gt; 行走剩余」之日；pending 锚该日首频次点（抑制假锚后空窗须**补回**；**补点前须认 occurrence 终态：不执行 Procedure STOPPED 与净 COMPLETED 同为终态，禁止只认已执行**，已终态不得补回假 pending）；领用日之前自然日**抑制**下一单位 pending。⑦ **展示宿主**：链尾；观察期挂已停条；从未有效领用不回填 0/0；字段名沿用 `oralPackage*`。⑧ 出院 **BR-IP-ATD-011①′** 抑制后无 pending → **不拦** | 01 |
-| **BR-IP-EXE-036** | **拆零单位下限（产品默认）**（**DD-住院执行-拆零单位下限取整-2026-08**）：① 与 **BR-IP-EXE-035** 正交；命中 035 一盒一点时**不再**叠本规则。② **触发**：本槽**临床**发药量换算拆零后 `0 < split < 1`（长嘱常规单次；临嘱单槽同判写路径抬量），且**非**「输液开瓶即弃」——药典 `injectFlag=true` 默认排除列表切批/剩余；**用法展示名以「皮下注射」开头时放行**（胰岛素等，即使目录为输液）；半片等非输液目录仍按原规则。③ **IF-IP-EXE-01 列表（长嘱）**：在 **BR-IP-EXE-004/032** 之后按临床拆零累加，`>= 1` 切一单位，回传各单位**首槽 planTime**；硬顶未凑满当前单位仍回传该单位首槽；pending **同时最多一个**单位首槽；单槽 `>= 1` 或开瓶即弃输液 → 不触发、保持可拆日点。④ **IF-IP-EXE-02 写路径**：抬量后 **`quantity=1`、`unitCode=splitUnitCode`**，Charge/Dispense/库存 Gate **同源**（与列表切批正交）；药房配药期望量同抬量口径。⑤ **待执行计数（BR-IP-NUR-005）** 与列表同源切批。⑥ **剩余/改量/出院**：命中本规则列表切批时叠加 **BR-IP-EXE-038 MIN_SPLIT**（领入每次=1；改量 **IF-IP-DOR-28**；出院门禁同源抑制） | 01、02 |
+| **BR-IP-EXE-038** | **单位领用 · 剩余计数与待执行按天抑制**（**DD-住院长嘱口服一盒一点剩余计数与改量-2026-08**；**DD-住院执行-拆零单位下限取整-2026-08 §3**）：① **不落表**，IF-IP-EXE-01 / 医生站列表 / **出院门禁 pending** / **BR-IP-NUR-005** 同源 Support。② **改量链**：沿 `based_on_table=med_medication_request` + `based_on_id` 串同就诊、同 `medication_id` 的长嘱；无 basedOn 手停重开**不**续算。③ **两种领用模式（035 优先）**：**PACKAGE**=命中 **BR-IP-EXE-035②**，领入=净 COMPLETED 盒首次数 × `packageUnitRatio`；**MIN_SPLIT**=命中 **BR-IP-EXE-036**（未叠 035），领入=净 COMPLETED 单位首槽次数 × **1**。不执行/取消不计；取消后再执行整单位重计。④ **累计理论已吃**=自首领用执行当日起按责任医嘱频次×剂量累加至 asOf；护士站 asOf=**min(列表截止日, 当前业务日)**；**观察期不扣**；**链尾无后继停嘱日起不扣（含停嘱日）**；改量开新后从新嘱开立日起按新量扣。⑤ **改量当天**一律按**新嘱**日总量（开立最晚段；废止多→少按旧 max）。⑥ **剩余**=领入−累计理论已吃；**列表展示已吃**=单次领入−min(剩余,单次领入)（当前领用单位口径）；**下次领用日**自首领用日起扣领入，首个「当日需求 &gt; 行走剩余」之日；pending 锚该日首频次点（抑制假锚后空窗须**补回**；**补点前须认 occurrence 终态：不执行 Procedure STOPPED 与净 COMPLETED 同为终态，禁止只认已执行**，已终态不得补回假 pending）；领用日之前自然日**抑制**下一单位 pending。⑦ **展示宿主 vs 抑制**：剩余数字只挂链尾（观察期挂已停无子）；**多次改量中间/旧条不挂数字，但仍按整链抑制假 pending**；领用日补点**仅链尾**；从未有效领用不回填 0/0；字段名沿用 `oralPackage*`。⑧ 出院 **BR-IP-ATD-011①′** 抑制后无 pending → **不拦** | 01 |
+| **BR-IP-EXE-036** | **拆零单位下限 / 写路径向上取整（产品默认）**（**DD-住院执行-拆零单位下限取整-2026-08**）：① 与 **BR-IP-EXE-035** 正交；命中 035 一盒一点时**不再**叠本规则。② **列表/剩余触发**：本槽**临床**发药量换算拆零后 `0 < split < 1`，且**非**「输液开瓶即弃」——药典 `injectFlag=true` 默认排除列表切批/剩余；**目录 `productName` 含「胰岛素」放行**（**不**再按用法皮下注射）；半片等非输液仍按原规则。③ **IF-IP-EXE-01 列表（长嘱）**：按临床拆零累加，`>= 1` 切一单位，回传单位**首槽**；pending 至多一个；单槽 `>= 1` 或开瓶即弃输液 → 保持可拆日点。④ **IF-IP-EXE-02 写路径**：拆零量**非整数**时 **`quantity=ceil(split)`、`unitCode=splitUnitCode`**（含 0.5→1、1.5→2；已是整拆零保持临床量）；Charge/Dispense/库存 Gate **同源**；药房配药期望量同口径。⑤ **待执行计数（BR-IP-NUR-005）** 与列表同源切批。⑥ **剩余/改量/出院**：命中列表切批时叠加 **BR-IP-EXE-038 MIN_SPLIT** | 01、02 |
 | **BR-IP-EXE-023** | 写侧双轨（**长期**）：Procedure **`occurrence_time`**=planTime；发药 **`plannedDispenseTime`**=planTime；账单 Charge.**`occurrence_time`**=planTime（**逻辑**）；Procedure **`recorded_time`**=actualTime（**展示**）。**临时**：写前强制 `planTime=actualTime`，故 occurrence / recorded / 发药 / 账单 **同值**（**BR-IP-EXE-006**）。**`org_id`**=登录工作科室（与医技 TECH 侧隔离；取消对冲继承）。**禁止**写侧二次展开频次或复用 `executionDeadline` 做 Gate；允许勾选任意合法 planTime 补录/提前（不受列表 deadline 限制） | 02、04 |
 | **BR-IP-EXE-030** | **实际执行时分**：默认 — 开嘱日首次槽 = **开立 + 2 分钟**（`defaultActualTime`；跨日钳开立日末）；**已停嘱**停嘱日末槽 = 停嘱时刻；其余 = `planTime`（护士不改则按此登记，**禁止**默认落点击瞬间 now）；**仅允许**与（对齐前）planTime **同一自然日**调整 HH:mm；批量统一改时分仅当所选槽位计划 HH:mm 相同，否则须分批。**临时**：对齐后 plan=actual，改不改时分两字段永远相等（默认开立+2 分钟） | 02 |
 | **BR-IP-EXE-024** | 写路径时间边界：① 拒绝 `planTime` **晚于**停嘱时刻（药/诊统一 `stop_time`）；② 拒绝 `actualTime` **早于**开立时刻（优先 `req_opened_time`，空回落 `req_authored_time`；**秒级**；相等允许；缺开立字段不拦）；中药整方 / 西药成组扩行后写前可抬齐早于成员开立的共用 `actualTime`（**BR-IP-NUR-004-GRP-002**）；**不**用 deadline、当前时刻做写 Gate。前端工具栏提供「校验执行时间」只读扫选中患者当前列表全部槽位（与写 Gate 同口径，不写库；成组合并行开立取组内最晚） | 02、04 |
-| **BR-IP-EXE-006** | **临时**：不展开频次；**整单仅一个逻辑槽**——待执行 `planTime`=开立时刻；存在**净** COMPLETED → **executed**；无 Procedure → pending；执行-取消对冲 → **hedged pending**（**BR-IP-EXE-008**）；末态 STOPPED→skipped；孤立 CANCEL → cancelled。**临嘱双轨收敛（写）**：执行提交前强制 `planTime=actualTime`，Procedure occurrence / recorded、发药 `plannedDispenseTime`、账单 occurrence **永远同值**（不改=开立锚点，改 HH:mm=改后时刻）。**读**：已执行槽 `planTime`=`occurrence_time`（与 recorded 同值），展示优先 `recordedTime`（缺则回落 planTime），**须**回传 `procedureId`/`operatorName` 供取消。**不执行**：仍锚开立 `planTime`，recorded=登记时刻。**「整单」≠「不执行整条医嘱」**：不执行只占用该 occurrence；长期多 planTime 仍按 **BR-IP-EXE-008** 分槽 | 01 |
+| **BR-IP-EXE-006** | **临时**：不展开频次；**整单仅一个逻辑槽**——待执行 `planTime`=开立时刻；存在**净** COMPLETED → **executed**；无 Procedure → pending；执行-取消对冲 → **hedged pending**（**BR-IP-EXE-008**）；末态 STOPPED→skipped；孤立 CANCEL → cancelled。**净态 Procedure 集合须先按 BR-IP-EXE-044 收窄为护士侧**（医技 TECH 行不参与）。**临嘱双轨收敛（写）**：执行提交前强制 `planTime=actualTime`，Procedure occurrence / recorded、发药 `plannedDispenseTime`、账单 occurrence **永远同值**（不改=开立锚点，改 HH:mm=改后时刻）。**读**：已执行槽 `planTime`=`occurrence_time`（与 recorded 同值），展示优先 `recordedTime`（缺则回落 planTime），**须**回传 `procedureId`/`operatorName` 供取消。**不执行**：仍锚开立 `planTime`，recorded=登记时刻。**「整单」≠「不执行整条医嘱」**：不执行只占用该 occurrence；长期多 planTime 仍按 **BR-IP-EXE-008** 分槽 | 01 |
 | **BR-IP-EXE-007** | **长期**：Procedure 按 **occurrence_time** 分组；组内取**最后一条**为槽位最终态。**临时**：不按 occurrence 分组；取 id 最大为末态；净 COMPLETED 取**最后一条**未被 CANCEL 对冲的 COMPLETED | 01 |
-| **BR-IP-EXE-008** | **长期**槽位分类：无记录→pending；COMPLETED 且未被 cancel 对冲→executed；**执行-取消对冲**（COMPLETED 已被 CANCEL 对冲，或末态 CANCEL 且 `refund_id` 非空）→ **hedged pending**：**同时**写入 `pendingSlots`（`planTime`，无 `procedureId`）与 `cancelledSlots`（末态 CANCEL 行）；孤立 CANCEL（无 `refund_id`）→ cancelled；STOPPED→skipped。**临时**：有净 COMPLETED→executed；执行-取消对冲→ **hedged pending**（双 Tab）；末态 STOPPED→skipped；孤立 CANCEL→cancelled；均无→pending。**净态判定**：长期按 occurrence 分组、组内 id 最大为末态，再结合 `CANCEL.refund_id`；多次执行/取消往返时**禁止**按最早 COMPLETED 误判 | 01 |
+| **BR-IP-EXE-008** | **长期**槽位分类：无记录→pending；COMPLETED 且未被 cancel 对冲→executed；**执行-取消对冲**（COMPLETED 已被 CANCEL 对冲，或末态 CANCEL 且 `refund_id` 指向 COMPLETED）→ **hedged pending**（pending + cancelled 双 Tab）；**取消不执行对冲**（STOPPED 已被 CANCEL 对冲，或末态 CANCEL 且 `refund_id` 指向 STOPPED）→ **仅 pending**（**禁止** cancelled 双写，**BR-IP-EXE-043**）；孤立 CANCEL（无 `refund_id`）→ cancelled；净 STOPPED→skipped。**临时**同口径。**净态判定**：长期按 occurrence 分组、组内 id 最大为末态，再结合 `CANCEL.refund_id` 指向行状态 | 01 |
 | **BR-IP-EXE-008R** | **废止**：取消后再执行与首次执行**同构**（**BR-IP-EXE-014/016/018**），均新建 Dispense/Charge；**禁止**挂接/激活签发侧草稿 | 01、02 |
 | **BR-IP-EXE-009** | 列表装配阶段每条医嘱内部仍归并四类槽位；**响应**按 `executeTab` 仅回传当前 Tab 对应类别（其余三类为空数组） | 01 |
 | **BR-IP-EXE-010** | `executeTab` 过滤**计划时间点（槽位）**是否回传；**医嘱行始终保留**；一律 `planTime ≤ executionDeadline`（含长嘱不可拆一盒一点）；**禁止** `all` Tab | 01 |
 | **BR-IP-EXE-037** | **可选开嘱日收窄（仅 IF-IP-EXE-01）**：`reqOpenedTimeFrom`/`reqOpenedTimeTo` 任一非空时，按行 `reqOpenedTime` 闭区间过滤医嘱行；两端皆空原样返回；同时传须 from ≤ to（否则 Gate 拒绝）；缺开嘱时刻行保留；无行组丢弃。消费方：打印中心检查/检验/采血贴；医嘱执行页不传 | 01 |
+| **BR-IP-EXE-045** | **急采标记与采血贴拆急**：① IF-IP-EXE-01 / 打印中心待打行 / 校对列表**须下发**诊嘱 `priorityEnum`（`wkf_service_request.priority_enum`；加急=`EM`）。② 医嘱内容旁回显「急」角标（医生站列表、护士校对/执行、打印中心检验单/采血贴列）。③ 打印中心检验单「急采」筛选：仅保留 `priorityEnum=EM`。④ 采血贴：**急采高于合管**——`EM` 项单独成贴（`SPECIMEN_BARCODE_SPLIT_URGENT_FROM_MERGE=true`），即使「全选未打」也不与同合管非急项拼一张；贴面印「急」。⑤ 开立侧透传见 **AS-IP-DOR-003 · BR-IP-ORD-040** | 01 |
 | **BR-IP-EXE-011** | **禁止**用 `recorded_time` 做 deadline/Tab 过滤 | 01 |
-| **BR-IP-EXE-012** | 列表不返回余额、费别；**须返回 bindItems**（可为空数组）；药嘱行**须返回 `groupId`**（`med_medication_request.group_id`，与医生站列表同源，未成组可为 null）；**须返回 `performerCheckOrgDisplay`（执行科室，见 BR-IP-EXE-029）**；**须返回 `orderKindDisplay`（与校对 OrderView 同源；嘱托=`category_enum=52`→「嘱托」，禁止回落「诊疗」）**；**嘱托诊疗行** `adviceDisplayName` **优先** `entrust_content`（**BR-IP-ORD-028④**；**AS-IP-NUR-003-SDD §2.5** 同源）；**长期药行须回传 `firstDose`/`firstDoseUnitCode`/`firstDoseUnitName`（OrderView 同源；前端剂量列拼「首日…」，承接 **BR-IP-ORD-030**）**；**长期药行须回传 `doseSchedule`/`quantitySchedule`（有值时剂量列可拼序列，承接 **BR-IP-ORD-037** / **BR-IP-EXE-040**）**；终态槽位操作人见 **BR-IP-EXE-031**；命中一盒一点口服时**须**按 **BR-IP-EXE-038** 回传剩余/已吃/预计领盒日相关展示字段（未命中可空） | 01 |
+| **BR-IP-EXE-012** | 列表不返回余额、费别；**须返回 bindItems**（可为空数组）；药嘱行**须返回 `groupId`**（`med_medication_request.group_id`，与医生站列表同源，未成组可为 null）；**须返回 `performerCheckOrgDisplay`（校对病区科室，BR-IP-EXE-029）**与 **`executionOrgId`/`executionOrgName`（诊嘱 SR 执行科）**；前端「执行科室」列**诊嘱优先 `executionOrgName`**、药嘱回落 `performerCheckOrgDisplay`（防检验行误显病区名）；**须返回 `orderKindDisplay`（与校对 OrderView 同源；嘱托=`category_enum=52`→「嘱托」，禁止回落「诊疗」）**；**嘱托诊疗行** `adviceDisplayName` **优先** `entrust_content`（**BR-IP-ORD-028④**；**AS-IP-NUR-003-SDD §2.5** 同源）；**长期药行须回传 `firstDose`/`firstDoseUnitCode`/`firstDoseUnitName`（OrderView 同源；前端剂量列拼「首日…」，承接 **BR-IP-ORD-030**）**；**长期药行须回传 `doseSchedule`/`quantitySchedule`（有值时剂量列可拼序列，承接 **BR-IP-ORD-037** / **BR-IP-EXE-040**）**；终态槽位操作人见 **BR-IP-EXE-031**；命中一盒一点口服时**须**按 **BR-IP-EXE-038** 回传剩余/已吃/预计领盒日相关展示字段（未命中可空） | 01 |
+| **BR-IP-EXE-044** | **护士/医技站内不串（执行记录隔离）**：IF-IP-EXE-01 槽位净态、IF-IP-EXE-02/04 写 Gate 预热的 Procedure 集合，**须**经 `MedicalTechBilateralHomologySupport#filterNurseSideProcedureRecords` 收窄为护士侧（`Procedure.org_id` 空或组织 `class_enum≠TECH`）。医技站写的 TECH `COMPLETED`：**不得**进入护士「已执行」、**不得**挡护士计费执行、**不得**作护士取消目标（取消见 **AS-IP-NUR-012 BR-IP-CXL-018**）。住院 TECH 执行科医嘱仍可护士挂账执行（计费轨写 NS org）；医技临床执行另写 TECH org。协同 DD §2.1 | 01、02、04 |
 | **BR-IP-EXE-031** | **终态槽位操作人展示**：`executedSlots` / `skippedSlots` / `cancelledSlots` **须回传 `operatorName`**（有则前端拼「HH:mm 姓名」，同汇总领药时刻+数量）；**已执行**优先 `cln_procedure_performer` 主执行人姓名，**不执行/取消**无执行人时回落 Procedure `recorder_id` 姓名；`pendingSlots` 不回传；批量装配禁止 N+1 | 01 |
 | **BR-IP-EXE-013** | 绑定项批量装载：药嘱按 **`med_medication_request.method_code`**（术语 code，与 `cus_service_device_template.item_id` 精确匹配）查 **USAGE→目标** 模板；诊嘱按 **`activityId`** 查 **ACTIVITY→目标** 模板（**仅一层**，不级联）；经 `InpatientDoctorStationAdviceOrderBindQueryService#listBindingsBySourceItemKey`；行内回填 `bindingId`/`busNo`/`specificationText`/`unitPrice`/`chargeItemDefinitionId` 等。**合管**：检验已合管 → **空**（开立与执行均不带，**AS-BAS-CFG-001 §7.7** / **BR-IP-ORD-036**）。**未合管**：挂载住院范围模板目标（**含诊疗与耗材**）；医生开立不带（**BR-IP-ORD-036**）。**麻醉申请**（方号 AA 前缀）：列表/写路径**不挂、不落** bindItems（`InpatientNurseStationAnesthesiaApplyScopeSupport#shouldSkipAutoBind`） | 01 |
 | **BR-IP-EXE-013a** | **长期医嘱 bindItems 上次数量回显**：优先取上次执行自动带收费明细 **`quantityValue`**（现行 **`nurse-pricing`**；兼容历史 **`order-execute`**；纠正历史 SR 写死 1）；无账单时回落 Request **quantity**；冲销负向行跳过；**允许 0**（本趟不带出记忆；**负量**才跳过装载）；临时医嘱不覆盖模板量。写路径（IF-IP-EXE-02）：回传 `bindQuantity ≤ 0` 时 **continue**，**不**建补费行 | 01、02 |
@@ -120,7 +124,7 @@
 | **BR-IP-EXE-016** | **药品（长临）**执行：每计划点 `create→start→complete` → 库存 Gate + FIFO **分段** → 每段 `generateDispenseFromExecution` → 每段新建 Charge（`ORDER_EXECUTE`，**待结算**，挂 `procedureId`/`dispense_id`）；跨批须**多行** Dispense/Charge | 02 |
 | **BR-IP-EXE-026** | **药/诊嘱执行新建 Charge 金额**：`quantity_value`/`quantity_unit` 与对应 **`med_medication_request`/`wkf_service_request` 的 `quantity`/`unit_code`** 一致；`unit_price`/`total_price` 由 **`ChargeItemDefinition`**（**每包装单位**售价/批号售价，**DM-ADM-010 §1.6**）经 **`ProductDefinitionOrderChargePricingsupport** 以**包装价为唯一锚**换算至业务开立单位；**禁止**拆零锚再往回乘、默认「1 次」或复制签发模板整价（对齐 **BR-ORD-016**、**DM-ADM-011 BR-CHG-008**） | 02 |
 | **BR-IP-EXE-027** | **护理级别**（`ServiceRequest.category_enum=26`）：**禁止** IF-IP-EXE-02/04 写路径（执行/不执行）；列表剔除（与转科/出院同源）；读列表行下发 **`categoryEnum`**；费用由 **AS-IP-NUR-013** 滚费任务按校对后护理级别驱动 | 01、02、04 |
-| **BR-IP-EXE-028** | **出院结算轨就诊 Gate**：就诊 `status_enum ∈ {PENDING, COMPLETED, DISCHARGED}` 时**禁止** IF-IP-EXE-02/04 写路径；**仅** `IN_PROGRESS`/`ON_HOLD` 允许（`ON_HOLD` 待出院窗口仍可执行，见 **SYS-IMP-009 GAP-FLW-002**）；门禁看 **就诊态**，**不**看 `ChargeItem.PENDING_SETTLEMENT`；委托 `InpatientPendingSettlementClinicalGateSupport`（**BR-IP-FLW-008**） | 02、04 |
+| **BR-IP-EXE-028** | **出院结算轨就诊 Gate**：就诊 `status_enum ∈ {PENDING, COMPLETED, DISCHARGED}` 时**禁止** IF-IP-EXE-02/04/05 写路径；**仅** `IN_PROGRESS`/`ON_HOLD` 允许（`ON_HOLD` 待出院窗口仍可执行，见 **SYS-IMP-009 GAP-FLW-002**）；门禁看 **就诊态**，**不**看 `ChargeItem.PENDING_SETTLEMENT`；委托 `InpatientPendingSettlementClinicalGateSupport`（**BR-IP-FLW-008**） | 02、04、05 |
 | **BR-IP-EXE-017** | **废止**：原临时挂接 `linkDispenseProcedure` / `activateChargeByExe`；住院改由 **BR-IP-EXE-016** 统一 | 02 |
 | **BR-IP-EXE-018** | **诊疗（长临）**执行：每计划点 Procedure + **新建** Charge（`ORDER_EXECUTE`，**待结算**）；**嘱托例外见 BR-IP-EXE-033**；带子项落账见父+子同 `procedureId`/`service_id`，二次执行模板口径见 **BR-IP-EXE-041** | 02 |
 | **BR-IP-EXE-041** | **执行费用模板禁止命中子项账单**：① `findChargeTemplate` 仅选 `parent_id` 为空的父行（子项与父项共用 `service_id`，取消未回干净或医技取消不回滚账单后再执行时，禁止把子项当模板）。② 药/诊新建 Charge 的 `productId`/`productTable` **以医嘱锚点为准**，模板不得覆盖。③ 防止二次执行父账品名被盖成子项目录（费用清单只展示父行时出现「没开过的项目」） | 02 |
@@ -131,8 +135,10 @@
 | **BR-IP-EXE-019** | **绑定诊疗/耗材 = 医嘱补费同构**（`generate_source=nurse-pricing`，**based_on** 主医嘱；可进 **AS-IP-NUR-005** 已划价并冲销）：**绑定诊疗**（`activityId`）→ `createFromNursePricing` + `registerCompletedNursePricingProcedure`（occurrence=`planTime`）+ `priceByNurseStation`（**BR-IP-EXE-026** 价目）；**绑定耗材**（`deviceId`）：`unitCode` 优先 `bindItem.unitCode`，否则回落耗材目录；缺失拒绝（**EX-IP-EXE-304**）→ `createExecutedDeviceOrder`（**nurse-pricing** + **based_on** + **`performLocation`**）→ `generateDeviceDispenseFromTemporaryPath` → **`finalizeInpatientTemporaryPathDispense`**（**BR-IP-PRC-019**；**不**参与药嘱库存 Gate）→ **`priceByNurseStation`**（Charge.`procedure_id`=**主医嘱 Procedure**，供取消按槽冲销；有实发批号时**禁止**优先复用绑定项 `chargeItemDefinitionId`）。**禁止**再写 `order-execute` 派生绑定费（历史存量取消执行仍兼容） | 02 |
 | **BR-IP-EXE-020** | 写路径入参携带列表回传 **bindItems**；与主医嘱 executeTimes 对齐 | 02 |
 | **BR-IP-EXE-021** | **不执行**：入参**不得**带已有 `procedureId`；**每个勾选 planTime 各自**写 Procedure **STOPPED**（occurrence=planTime，recorded=当前）；Gate 同 BR-IP-EXE-023/024（occurrence 防重 + 不晚于停嘱）；净态须为 **pending 或 hedged pending**（**BR-IP-EXE-008**）；**不**写 Dispense/Charge/Request 停嘱；**禁止**因同 Request 已有其它 occurrence 的 STOPPED/COMPLETED 而拒绝或清空未勾选计划点 | 04 |
-| **BR-IP-EXE-022** | 写操作批量：**同一事务**；部分失败策略首期**整批回滚** | 02、04 |
+| **BR-IP-EXE-043** | **取消不执行**：入参为不执行 Tab 净 STOPPED `procedureId`（1～50，去重）+ 取消原因；中药整方按 `prescription_no` + occurrence 扩行；对每条 STOPPED 追加 CANCEL（`create→start→挂 PRIMARY→cancel`，`refund_id`=STOPPED）→ 释放 `occurrence_slot_active` → 读侧净态 **pending（仅回待执行）**，**禁止**进 cancelled 双 Tab（与取消执行 hedged pending 分轨）；**不**写 Dispense/Charge；已对冲 / 非 STOPPED / 不可见 → **EX-IP-EXE-501**；待结算门禁同 **BR-IP-EXE-028** | 05 |
+| **BR-IP-EXE-022** | 写操作批量：**同一事务**；部分失败策略首期**整批回滚** | 02、04、05 |
 | **BR-IP-NUR-004-ANES-001** | **麻醉申请范围**：IF-IP-EXE-01 入参 `anesthesiaApplyOnly`；`true` 仅保留申请单号 **AA 前缀** 的麻醉申请；`false`/空排除之。**无**类目 25 / 同单号池兼容。实现：`InpatientNurseStationAnesthesiaApplyScopeSupport`；与 **AS-IP-NUR-003 / 010 / 001** 对齐 | 01 |
+| **BR-IP-NUR-004-SUR-001** | **手术申请范围 / 可见性**：IF-IP-EXE-01 入参 `surgeryApplyOnly`；`true` 仅保留手术本体（类目 **24** / 挂靠 PD / `52+SURGERY`；**不含**术前嘱托）；并合并 **ACTIVE 已签发**手术本体。普通护士站装配 **`surgeryBodyReadOnly=true`**、清空 pending（只读）；`surgeryWorkstationList=true` 时保留待执槽（手术工作站）。写路径普通护士站拒手术本体（**EX-IP-EXE-303**，须巡回在 **AS-IP-SUR-WS-001** 校执）。实现：`InpatientNurseStationSurgeryApplyScopeSupport` + `NurseStationOrderExecuteListLoader#appendActiveSurgeryBodySkeleton`；内容展示同校对 **BR-IP-NUR-003-SUR-001**；**汇总领药不加手术筛选** | 01 |
 | **BR-IP-NUR-004-TCM-001** | 列表 `medicineCategoryTab`：`west`→非中药；`tcm`→中药；`tcm` Tab 排除 `SERVICE_REQUEST` | 01 |
 | **BR-IP-NUR-004-TCM-002** | `tcm` Tab 同 `prescription_no` **一方一行**；行内 `tcmFlag`/`prescriptionNo`/`lineRequestIds`/`sufferingFlag`/`chineseHerbsDoseQuantity`；**代表行展示开立时间取方内最晚**（写扩行后 **BR-IP-EXE-024** 仍按各味自身开立时间） | 01 |
 | **BR-IP-NUR-004-TCM-003** | 执行/不执行写：勾选中药方槽位 → 按 `prescription_no` **扩全方**各味药行（同 `planTime`） | 02、04 |
@@ -141,6 +147,7 @@
 | **BR-IP-NUR-004-GRP-003** | **成组自动带共用**：成组扩行后各组员**各自**写 Procedure/发药/账单；**自动带** bindItems（用法绑诊疗/耗材）**整组仅落一次**（挂扩行代表行；`based_on` 取该代表 req；绑定耗材 `package_id` 可与主药嘱 `package_id` 对齐）；**禁止**同组同 planTime 对同一 binding 重复派生 | 02 |
 | **BR-IP-TCM-008** | 方头代煎=是：执行该方按**当次付数刷新**代煎费（同方同 `planTime` void 未结算旧项后新建）；前端可回传 `lineRequestIds`/`prescriptionNo` 减轻扩行查库 | 02 |
 | **BR-IP-EXE-029** | **执行科室展示**：取医嘱**校对人**（`performer_check_id`）岗位绑定**病区** `adm_location`，回显其 **`organization_id` 对应科室名**；护士岗位通常无直属 `org_id`；多病区时优先与患者就诊病区一致；经共享 `PractitionerCheckOrgDisplayResolver` + `NurseStationOrderViewDisplayCore` 装配，**禁止**执行模块重复实现 | 01 |
+| **BR-IP-EXE-046** | **执行账户随医嘱，不随护士改**：IF-IP-EXE-02 新建 Charge 的 `account_id` 按**医嘱合同**（`med_medication_request`/`wkf_service_request` 的 `contract_id`）解析，护士执行**不得**改变医生开立所定账户；目录医保等级=自费的项目一律落个人现金自费户（**AS-OP-FIN-002 · BR-OPC-040**）；历史无合同医嘱回落就诊默认账户 | IF-IP-EXE-02 |
 
 ---
 
@@ -148,10 +155,11 @@
 
 | IF 编号 | 用户动作 | 接口语义 | 读/写 | 关键规则 | 状态变化 | 涉及领域 | 查询服务 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| IF-IP-EXE-01 | 切换 Tab/长临嘱/截止时间、点查询；打印中心可按开嘱日传区间 | 批量查询医嘱执行列表（槽位 + bindItems；中西药 Tab、麻醉申请范围、中药方折叠、西药成组聚邻；可选开嘱日收窄；一盒一点口服剩余展示；长期药 schedule 回显） | 读 | BR-IP-EXE-001～013、**013a**、**031**、**037**、**035**、**038**、**040**；**BR-IP-NUR-004-TCM-001～002**；**BR-IP-NUR-004-GRP-001**；**BR-IP-NUR-004-ANES-001** | 无 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + Frequency + Procedure + 绑定模板 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + 域查询 |
+| IF-IP-EXE-01 | 切换 Tab/长临嘱/截止时间、点查询；打印中心可按开嘱日传区间 | 批量查询医嘱执行列表（槽位 + bindItems；中西药 Tab、麻醉/手术申请范围、中药方折叠、西药成组聚邻；可选开嘱日收窄；一盒一点口服剩余展示；长期药 schedule 回显） | 读 | BR-IP-EXE-001～013、**013a**、**031**、**037**、**035**、**038**、**040**；**BR-IP-NUR-004-TCM-001～002**；**BR-IP-NUR-004-GRP-001**；**BR-IP-NUR-004-ANES-001**；**BR-IP-NUR-004-SUR-001** | 无 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + Frequency + Procedure + 绑定模板 | InpatientOrderLookupLoader · InpatientOrderListSkeleton + 域查询 |
 | IF-IP-EXE-02 | 勾选**待执行**或**取消执行** Tab 槽位（及绑定项）→ 执行 | 批量**执行**医嘱计划点（中药整方 / 西药成组扩行 + 代煎费；成组自动带共用） | 写 | BR-IP-EXE-014～020、022、023、024、**013a**、**041**；**BR-IP-NUR-004-TCM-003**；**BR-IP-NUR-004-GRP-002～003**；**BR-IP-TCM-008** | Procedure COMPLETED；长临新建 Dispense/Charge；绑定派生；代煎费 | Procedure + Med/Service + Dispense + Charge + Device | — |
 | IF-IP-EXE-03 | — | **已合并至 AS-IP-NUR-012 IF-IP-CXL-01** | — | — | — | — | — |
 | IF-IP-EXE-04 | 勾选待执行槽位 → 不执行 | 批量登记计划点**不执行**（中药整方 / 西药成组扩行） | 写 | BR-IP-EXE-021、022、023、024；**BR-IP-NUR-004-TCM-003**；**BR-IP-NUR-004-GRP-002** | Procedure STOPPED | Procedure | — |
+| IF-IP-EXE-05 | 勾选不执行槽位 → 取消不执行 | 批量**取消不执行**（STOPPED → CANCEL 对冲；中药整方扩行；回待执行） | 写 | **BR-IP-EXE-043**、022、028；**BR-IP-NUR-004-TCM-003** | STOPPED 释放槽；CANCEL 对冲行 | Procedure | — |
 
 ---
 
@@ -212,6 +220,16 @@
 | **失败分支** | EX-IP-EXE-401（occurrence 已占用）；EX-IP-EXE-402（携带 procedureId）；EX-IP-EXE-403（**晚于停嘱**或域 STOPPED 写失败） |
 | **查询侧说明** | Procedure STOPPED → 槽位迁入 skippedSlots |
 
+### IF-IP-EXE-05 取消不执行
+
+| 维度 | 说明 |
+| --- | --- |
+| **触发前提** | 用户在**不执行** Tab 勾选槽位 → 点**取消不执行**；入参为净 STOPPED `procedureId` + 取消原因 |
+| **主路径步骤** | Gate：可见性 + 结算轨（**BR-IP-EXE-028**）+ 净 STOPPED 未对冲（**BR-IP-EXE-043**）→ Pre：中药整方扩行 → Cmd：对每条 STOPPED `create→start→挂 PRIMARY→cancel(refund_id=STOPPED)` → 释放 occurrence 槽 → 同事务提交 |
+| **关键分支** | **不**写 Dispense/Charge；成功后净态 **pending（仅待执行）**，可再执行或不执行；**不**进取消执行 Tab |
+| **失败分支** | EX-IP-EXE-501（非净 STOPPED / 已对冲 / 不可见）；EX-IP-EXE-502（域写失败）；EX-IP-EXE-503（入参非法）；EX-IP-EXE-307（待结算） |
+| **查询侧说明** | STOPPED 释放后 → 仅 `pendingSlots`；CANCEL 行**不**入护士站 cancelled Tab（执行记录历史仍可按事实行展示） |
+
 ---
 
 ## 5. 业务异常与用户提示
@@ -228,6 +246,9 @@
 | EX-IP-EXE-401 | 不执行时 occurrence 已有终态 | 该计划点已执行或已登记不执行 | 是 |
 | EX-IP-EXE-402 | 不执行携带 procedureId | 不执行不支持对已执行记录操作 | 否 |
 | EX-IP-EXE-403 | 不执行域写失败或**晚于停嘱** | 不执行登记失败，或计划点晚于停嘱时间 | 是 |
+| EX-IP-EXE-501 | 取消不执行时非净 STOPPED / 已对冲 / 不可见 | 该计划点不可取消不执行，请刷新后重试 | 是 |
+| EX-IP-EXE-502 | 取消不执行域写失败 | 取消不执行失败，请稍后重试 | 是 |
+| EX-IP-EXE-503 | 取消不执行入参非法 | 请选择已登记不执行的计划点 / 取消原因不能为空 | 否 |
 | EX-IP-EXE-307 | 就诊已待结算/已结算/已离院 | 患者已办理出院或已结算，不可变更医嘱及费用 | 否 |
 
 ---
@@ -238,6 +259,7 @@
 | --- | --- | --- |
 | `ProcedureRecordCompletedEvent` | IF-IP-EXE-02 | 槽位 pending→executed；ProcedureQueryService 查询 |
 | `ProcedureRecordSkippedEvent` | IF-IP-EXE-04 | pending→skipped |
+| `ProcedureRecordCancelledEvent` | IF-IP-EXE-05（对 STOPPED 对冲）；**AS-IP-NUR-012**（对 COMPLETED） | skipped→pending（仅待执行）/ executed→hedged pending |
 | `DispenseProcedureLinkedEvent` | IF-IP-EXE-02 临时药品 | 草稿发放单挂 Procedure → PREPARATION |
 | `MedicationDispenseCreatedEvent` / 挂接推进事件 | IF-IP-EXE-02 长期/临时 | 发药单状态；药房待办 |
 | `ChargeItemActivatedByExecutionEvent` / 护士划价/执行新建事件 | IF-IP-EXE-02 | 住院**待结算**费用行增加；刷新展示余额 |
@@ -272,15 +294,17 @@
 | **分次用量不一致** | 日二次 schedule=`1,0.5`（拆零）：早槽用 1、晚槽用 0.5；一盒一点/拆零下限按各槽量累加；空 schedule 与上线前一致；停嘱/不执行/出院校验槽位集合不变 |
 | **写 Gate** | 22 日 8:00/16:00 各执行一次后不可重复；23 日 8:00 仍可执行；21 日补录可执行；planTime 晚于停嘱拒绝；**actualTime 须与 planTime 同一自然日**（时可不同，BR-IP-EXE-030）；不改则 actual=plan |
 | **长嘱不可拆一盒一点** | `inpatientStandingOrderSplittable=0` + 长期口服 + 非输液目录 + 包装≠拆零：TID 每槽 1 片/盒 24 片 → pending 仅盒首锚点（非盒内全部点）；同时最多一个 pending；执行后 Dispense/Charge 各 1 条、`quantity=1`+包装单位；下一盒锚点在上盒执行/取消/不执行后出现；非口服或包装=拆零或 **`injectFlag=true`（用法误开口服亦同）** → 与可拆一致；Tab/deadline 不 bypass 盒尾 |
-| **口服剩余 / 改量续算** | 盒 10 片 QD：执行后理论 3 天 → 已吃 3 剩余 7；改量 BID 后剩 7 时前 3 个新量服药日**无**下一盒 pending，第 4 日首点 pending，执行后剩余 9；观察期（已停未改量）不扣、剩余挂已停条；取消盒执行后未领重计；无 basedOn 手开新嘱不继承剩余（**BR-IP-EXE-038**） |
+| **口服剩余 / 改量续算** | 盒 10 片 QD：执行后理论 3 天 → 已吃 3 剩余 7；改量 BID 后剩 7 时前 3 个新量服药日**无**下一盒 pending，第 4 日首点 pending，执行后剩余 9；观察期（已停未改量）不扣、剩余挂已停条；取消盒执行后未领重计；无 basedOn 手开新嘱不继承剩余；**多次改量**中间条不挂剩余数字但仍抑制其开立日假 pending（**BR-IP-EXE-038⑦**）；**多→少当天按新量**；列表已吃为当盒口径（**BR-IP-EXE-038⑤⑥**） |
 | **写路径性能（回归）** | 同一长期医嘱一次勾选多 `planTime`（如 12 点）执行：Gate/Cmd 结果与优化前一致；Procedure/Charge/Dispense 条数与状态不变；仅读库次数下降 |
 | **执行·药嘱** | 长临每 plan 新建 Dispense(PREPARATION，可 FIFO 多段) + Charge(**待结算**)；Procedure occurrence=planTime |
 | **执行·诊疗** | 长临新建 **待结算** Charge |
 | **库存 Gate** | **药嘱**按开立机构 + 产品 `category_code` 命中模板；未命中或预占后不足整批失败；通过后可写；绑定耗材不参与 |
 | **绑定** | 勾选 bindItems 时按 **nurse-pricing 补费同构**落诊疗/耗材（可进医嘱计费已划价并冲销）；绑定耗材 → **`finalizeInpatientTemporaryPathDispense`**（开关 **关** PREPARED / **开** COMPLETED+扣库）；批次末合并扣库；**成组药嘱**：同组同 planTime 自动带只落一次（**BR-IP-NUR-004-GRP-003**）；**BR-IP-EXE-013a**：长期列表上次量以自动带账单 `quantityValue` 优先（nurse-pricing / 历史 order-execute）；写侧 `≤0` 不落费 |
 | **不执行** | STOPPED 槽位；Request 不停；无 Dispense/Charge |
-| **边界** | 非 VERIFIED/无 rateCode 不出现；cancel 对冲不出现在 executed；**hedged pending** 同时出现在 pending 与 cancelled Tab，不出现在 executed |
+| **取消不执行** | 对净 STOPPED 追加 CANCEL 对冲 → **仅 pending**（回待执行，不进取消 Tab）；无 Dispense/Charge 回退；中药整方扩行 |
+| **边界** | 非 VERIFIED/无 rateCode 不出现；cancel 对冲不出现在 executed；**取消执行**的 hedged pending 同时出现在 pending 与 cancelled Tab；**取消不执行**只进 pending |
 | **执行-取消对冲** | 某 planTime 执行后再取消 → **hedged pending**：待执行 Tab 与取消执行 Tab **均**展示该 planTime，两 Tab 勾选均可再执行；净值与 **BR-NUR-005** 一致 |
+| **取消不执行对冲** | 某 planTime 登记不执行后再取消不执行 → **仅待执行**；可再执行或不执行；**不**出现在取消执行 Tab |
 | **出院结算轨 Gate** | `ON_HOLD` 可执行；`PENDING`/`COMPLETED`/`DISCHARGED` → **EX-IP-EXE-307**；`IN_PROGRESS` + 大量待结算费用仍可执行 |
 
 ---
@@ -291,6 +315,11 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2.77 | 2026-12-01 | **BR-IP-EXE-046**：执行账户随医嘱合同，目录自费等级强制自费户；代码先行回写 |
+| v2.76 | 2026-10-22 | **代码先行回写**：**BR-IP-EXE-044** 护士/医技站内不串——列表净态与写 Gate 仅计护士侧 Procedure；**BR-IP-EXE-006/012** 交叉；对齐协同 DD §2.1 / `filterNurseSideProcedureRecords` |
+| v2.75 | 2026-10-22 | **代码先行回写**：执行入账 Charge 手麻分码——麻醉申请 `anesthesia-execute`、手术申请（类目 24）`surgery-execute`；费用明细来源/活动类型同文；对齐 **DM-ADM-011 v1.6.31** |
+| v2.74 | 2026-10-21 | **BR-IP-EXE-043/008**：取消不执行读侧改为**仅 pending**（禁止 cancelled 双 Tab）；与取消执行 hedged pending 分轨；对齐 `isRefundTargetStopped` |
+| v2.73 | 2026-10-21 | **IF-IP-EXE-05 取消不执行**（**BR-IP-EXE-043**）：不执行 Tab 对净 STOPPED 追加 CANCEL 对冲回待执行；无发药/账单回退；EX-IP-EXE-501/502/503；对齐 `cancelSkippedNurseStationOrderSlots` |
 | v2.26 | 2026-06-18 | **BR-IP-EXE-006/008/014/021**：执行-取消对冲净态 **hedged pending**（**BR-NUR-005** 净值仍待执行）；读侧 **pending+cancelled 双 Tab** 展示；写 Gate 允许 pending / hedged pending / 孤立 cancelled 再执行；对齐 `NurseStationOrderExecuteListReadAssembler` |
 | v2.25 | 2026-06-17 | **架构决议**：住院长临执行**同构**——执行时 FIFO 多段新建 Dispense/Charge；**废止 BR-IP-EXE-017/008R**（`linkDispenseProcedure`/`activateChargeByExe`）；对齐开立 **AS-IP-DOR-003 v1.14**；**AS-SDD v2.9** |
 | v2.24 | 2026-06-17 | **BR-IP-EXE-008R** 取消后再执行分轨（**已由 v2.25 废止，统一新建**） |
@@ -310,6 +339,7 @@
 | 执行列表骨架 | `ServiceRequestQueryService#listInpatientNurseStationExecuteOrders` | `InpatientOrderListSkeleton` **Q-IP-EXE-001** | 01 |
 | 计划点展开 | `FrequencyQueryService#computeExecutionTimePoints` | `DM-CUS-008` §9.1 | 01 |
 | 不执行写 | `ProcedureDomainService#skipProcedureRecord` | `DM-CLN-004` §6.1.6 | 04 |
+| 取消不执行写 | `create`→`start`→挂 PRIMARY→`cancelProcedureRecord`（refund=STOPPED） | `DM-CLN-004` §6.1.5（应用编排对冲 STOPPED） | 05 |
 | 执行完成写 | `createProcedureRecord` → `start` → `complete` | `DM-CLN-004` §6.1.1～4 | 02 |
 | 发药（长临） | `generateDispenseFromExecution`（FIFO 多段，含 `lotNumber`） | `DM-MED-002` §6.1.7 | 02 |
 | 新建账单（长临） | `createPlannedChargeItemFromOrderExecution` | `DM-ADM-011` §6.1.4d | 02 |
@@ -339,12 +369,21 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2.82 | 2026-11-26 | **代码先行回写**：**BR-IP-EXE-038④**：链尾无后继停嘱日起不扣（含停嘱日）；对齐口服 DD §4.3 / 验收 14 |
+| v2.81 | 2026-11-26 | **代码先行回写**：**BR-IP-EXE-038⑤⑥**：改量当天按新嘱；列表已吃按当前领用单位；对齐口服 DD §4.4～4.5 / **AS-SDD v2.63** |
+| v2.80 | 2026-11-20 | **代码先行回写**：**BR-IP-EXE-036/038**：输液开瓶即弃放行条件由用法「皮下注射」改为目录 `productName` 含「胰岛素」；对齐 **AS-SDD v2.62** / **DD v1.3** |
+| v2.78 | 2026-11-05 | **代码先行回写**：**BR-IP-NUR-004-SUR-001**：普通护士站医嘱执行列表 `surgeryApplyOnly` 合并 ACTIVE 已签发手术本体只读；校执仍 **AS-IP-SUR-WS-001**；对齐 **`住院手术-已定业务口径` v0.35** / **AS-SDD v2.61** |
+| v2.77 | 2026-10-29 | **v0.28 边界**：护士站去手麻专用执行 UI；手术/麻醉外迁工作站；对齐 **`住院手术-已定业务口径` v0.28** |
+| v2.73 | 2026-10-20 | **代码先行回写**：**BR-IP-EXE-038⑦**：多次改量非链尾行仍按整链抑制假 pending，剩余数字仅挂链尾，领用日补点仅链尾；对齐 **AS-SDD v2.57** / **DD** §4.6～4.7 |
+| v2.72 | 2026-10-19 | **代码先行回写**：**BR-IP-EXE-036** 写路径由「仅 &lt;1 抬到 1」扩展为拆零**非整数 CEILING**（1.5→2）；列表/剩余仍仅 `split&lt;1`；对齐 **AS-SDD v2.56** / **DD v1.1** |
 | v2.71 | 2026-10-16 | **代码先行回写**：**BR-IP-EXE-036/038**：输液目录默认开瓶即弃，但用法「皮下注射」放行拆零下限切批/剩余（胰岛素）；035 仍一律排除输液；对齐 **AS-SDD v2.55** / **DD** |
 | v2.70 | 2026-10-15 | **代码先行回写**：**BR-IP-EXE-035/036/038**：药典 `injectFlag=true`（输液）排除一盒一点与拆零下限列表切批/剩余续算（开瓶即弃；用法误开口服也不按箱）；写路径抬整拆零仍可；对齐 **AS-SDD v2.54** / **DD** 两份 |
 | v2.69 | 2026-10-15 | **代码先行回写**：**BR-IP-EXE-042 / BR-IP-ORD-028⑦**：嘱托执行无视频次、整单一次（与临嘱单槽同构）；列表/待执计数/写双轨收敛；对齐 **AS-SDD v2.53** |
 | v2.68 | 2026-10-15 | **代码先行回写**：**BR-IP-NUR-004-GRP-001/002**——西药成组合并展示开立取组内最晚、待执行 `defaultActualTime` 不得早于该最晚；写扩行后 `liftExpandedExecuteActualTimesNotBeforeOpened` 抬齐后开成员（与中药方 **TCM-002** 同口径防 **BR-IP-EXE-024**）；对齐 **AS-SDD v2.52** |
+| v2.68 | 2026-10-19 | **BR-IP-NUR-004-SUR-001**：IF-IP-EXE-01 `surgeryApplyOnly`（默认排除手术）+ 手术列表内容拼横表/关联麻醉；执行仍普通临嘱；代码先行回写 |
 | v2.67 | 2026-10-13 | **BR-IP-NUR-004-ANES-001 纠偏**：麻醉识别改为 **AA 前缀**；**BR-IP-EXE-013** 明确麻醉申请不走自动带；对齐 **AS-SDD v2.51** / **AS-IP-NUR-003 v1.31** |
 | v2.66 | 2026-10-13 | **BR-IP-NUR-004-ANES-001**：IF-IP-EXE-01 `anesthesiaApplyOnly`（默认排除麻醉申请）；对齐 **AS-SDD v2.50** / **AS-IP-NUR-003 v1.30** |
+| v2.79 | 2026-11-18 | **代码先行回写**：**BR-IP-EXE-045**：打印中心急采筛选/采血贴拆急依赖 `priorityEnum=EM`；交叉 **AS-IP-DOR-003 · BR-IP-ORD-040** |
 | v2.65 | 2026-10-12 | **剂量展示**：IF-IP-EXE-01 `dosageDisplay`/`dailyDoseDisplay` 随 OrderView——输液拆零&lt;1 主显计量单位；对齐 **AS-IP-NUR-003 v1.29** / **AS-SDD v2.49** |
 | v2.64 | 2026-10-11 | **代码先行回写**：**BR-IP-EXE-019/013a** 执行自动带诊疗/耗材改为 **nurse-pricing 医嘱补费同构**（可进医嘱计费已划价并冲销）；取消执行按槽冲销（**AS-IP-NUR-012**）；历史 order-execute 兼容 |
 | v2.63 | 2026-10-07 | **BR-IP-EXE-041**：执行费用模板跳过带子项子账单；药/诊 product 禁模板覆盖；代码先行回写 |

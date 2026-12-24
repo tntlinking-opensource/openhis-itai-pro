@@ -114,6 +114,16 @@ public final class WarehouseDocumentDetailPagePredicateSupport {
         } else if (query.getSourceLocationId() != null) {
             predicates.add(cb.equal(root.get(FieldNameConstants.SOURCE_LOCATION_ID), query.getSourceLocationId()));
         }
+        if (query.getLocationStoreId() != null) {
+            predicates.add(cb.or(
+                cb.equal(root.get(FieldNameConstants.SOURCE_LOCATION_STORE_ID), query.getLocationStoreId()),
+                cb.equal(root.get(FieldNameConstants.PURPOSE_LOCATION_STORE_ID), query.getLocationStoreId())));
+        } else {
+            if (query.getSourceLocationStoreId() != null) {
+                predicates.add(cb.equal(
+                    root.get(FieldNameConstants.SOURCE_LOCATION_STORE_ID), query.getSourceLocationStoreId()));
+            }
+        }
         if (query.getPurposeLocationIds() != null) {
             Collection<Long> purposeIds = query.getPurposeLocationIds();
             if (purposeIds.isEmpty()) {
@@ -123,6 +133,10 @@ public final class WarehouseDocumentDetailPagePredicateSupport {
             }
         } else if (query.getPurposeLocationId() != null) {
             predicates.add(cb.equal(root.get(FieldNameConstants.PURPOSE_LOCATION_ID), query.getPurposeLocationId()));
+        }
+        if (query.getLocationStoreId() == null && query.getPurposeLocationStoreId() != null) {
+            predicates.add(cb.equal(
+                root.get(FieldNameConstants.PURPOSE_LOCATION_STORE_ID), query.getPurposeLocationStoreId()));
         }
         // 供应商：等值筛 wkf_supply_request.supplier_id；空则该维不过滤
         if (query.getSupplierId() != null) {

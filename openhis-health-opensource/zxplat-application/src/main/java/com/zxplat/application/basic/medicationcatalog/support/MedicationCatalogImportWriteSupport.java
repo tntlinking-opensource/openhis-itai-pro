@@ -200,9 +200,14 @@ public class MedicationCatalogImportWriteSupport {
         request.setSelfFlag(row.getSelfFlag());
         request.setRestrictedFlag(row.getRestrictedFlag());
         request.setAntibioticFlag(row.getAntibioticFlag());
+        request.setDefaultMarkupRate(row.getDefaultMarkupRate());
         request.setRxFlag(row.getRxFlag());
         request.setNationalMonitorFlag(row.getNationalMonitorFlag());
         request.setCentralPurchaseFlag(row.getCentralPurchaseFlag());
+        request.setOneRetreatTwoAntiFlag(row.getOneRetreatTwoAntiFlag());
+        request.setEthnicMedicineTypeCode(row.getEthnicMedicineTypeCode());
+        request.setSurplusRetentionBatchCode(row.getSurplusRetentionBatchCode());
+        request.setActiveFlag(row.getActiveFlag());
         request.setDefinition(this.mergeDefinition(row.getDefinitionText(), row.getLegacyCode()));
         request.setSupplyId(null);
         return request;

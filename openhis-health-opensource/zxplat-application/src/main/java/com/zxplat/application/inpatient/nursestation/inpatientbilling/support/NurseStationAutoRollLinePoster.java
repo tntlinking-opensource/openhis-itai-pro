@@ -84,6 +84,8 @@ public class NurseStationAutoRollLinePoster {
             command.setQuantity(line.getQuantity());
             command.setQuantityUnit(line.getUnitCode());
             command.setPreferredDefinitionId(line.getChargeDefinitionId());
+            // Pre：配置 trigger / 护理医嘱 activity 写入 Spec，落账 product_id 不以滞后 SR 为准（BR-IP-ARG-022）
+            command.setActivityId(line.getActivityId());
             command.setOccurrenceTime(line.getOccurrenceTime());
             // 计费人同时写入 operator / performer（BR-IP-ARG-019/021）
             command.setPerformerId(billingPractitionerId);

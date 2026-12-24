@@ -21,6 +21,16 @@ const chsRoutes: RouteRecordRaw[] = [
     },
   },
   {
+    name: 'ChsSettlementCorrection',
+    path: '/chs/settlement-correction',
+    component: () => import('#/chs/settlement-correction/index.vue'),
+    meta: {
+      // 正式菜单由 health Flyway V13 注入；本路由作兜底直达
+      hideInMenu: true,
+      title: '冲正运维',
+    },
+  },
+  {
     name: 'ChsReconciliation',
     path: '/chs/reconciliation',
     component: () => import('#/chs/reconciliation/index.vue'),
@@ -63,15 +73,6 @@ const chsRoutes: RouteRecordRaw[] = [
     meta: {
       hideInMenu: true,
       title: '住院业务上报',
-    },
-  },
-  {
-    name: 'ChsHongqiResettle',
-    path: '/chs/hongqi-resettle',
-    component: () => import('#/chs/hongqi-resettle/index.vue'),
-    meta: {
-      hideInMenu: true,
-      title: '红旗合同重结',
     },
   },
 ];

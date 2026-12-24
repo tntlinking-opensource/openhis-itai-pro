@@ -42,8 +42,14 @@ public class InTransitCheckDto {
     private Long itemId;
 
     /**
-     * 48 小时内未签发草稿提示（须开立医生自行删除）；无则空。
+     * 未签发草稿提示（药/耗 48h 内须医生自删；诊疗为待签发 tip，可确认废弃）；无则空。
      */
-    @Schema(description = "48小时内未签发草稿提示列表")
+    @Schema(description = "未签发草稿提示列表")
     private List<FreshUnsignedDraftTipDto> freshUnsignedDraftTips;
+
+    /**
+     * 为 true 时前端可弹确认：废弃本单 tip 对应草稿后继续提交（诊疗待签发）。
+     */
+    @Schema(description = "是否允许确认废弃未签发草稿后继续提交")
+    private Boolean confirmAbandonAllowed;
 }

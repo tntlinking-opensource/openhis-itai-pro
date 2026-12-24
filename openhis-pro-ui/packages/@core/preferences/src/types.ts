@@ -228,9 +228,17 @@ interface TabbarPreferences {
   wheelable: boolean;
 }
 
+/** 顶栏横向菜单皮肤（产品试用切换） */
+type ChromeShellType = 'graphite' | 'mint' | 'mist';
+
 interface ThemePreferences {
   /** 内置主题名 */
   builtinType: BuiltinThemeType;
+  /**
+   * 顶栏壳层皮肤：mint 薄荷 / graphite 石墨 / mist 雾蓝
+   * 仅影响壳层顶栏与页签条，不改业务页主色语义
+   */
+  chromeShell: ChromeShellType;
   /** 错误色 */
   colorDestructive: string;
   /** 主题色 */
@@ -321,6 +329,7 @@ interface InitialOptions {
 export type {
   AppPreferences,
   BreadcrumbPreferences,
+  ChromeShellType,
   FooterPreferences,
   HeaderPreferences,
   InitialOptions,

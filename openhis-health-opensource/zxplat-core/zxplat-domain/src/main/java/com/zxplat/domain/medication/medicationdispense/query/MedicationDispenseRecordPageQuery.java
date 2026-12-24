@@ -37,6 +37,9 @@ public class MedicationDispenseRecordPageQuery extends AbstractPageQuery {
     /** 发药库房（库位）主键；{@code null} 表示不按库房过滤。 */
     private Long locationId;
 
+    /** 发放事实货位；{@code null} 表示不按货位过滤。 */
+    private Long locationStoreId;
+
     /** 发药人（核发药师）{@code practitioner_id}；{@code null} 表示不按发药人过滤。 */
     private Long practitionerId;
 

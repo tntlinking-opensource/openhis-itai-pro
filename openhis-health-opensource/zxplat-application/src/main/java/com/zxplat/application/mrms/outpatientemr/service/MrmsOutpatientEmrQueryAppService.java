@@ -12,6 +12,7 @@ import com.zxplat.application.mrms.outpatientemr.request.QueryOutpatientEmrListR
 import com.zxplat.application.mrms.outpatientemr.request.SubmitOutpatientDocumentArchiveBatchRequest;
 import com.zxplat.application.mrms.outpatientemr.request.SubmitOutpatientDocumentArchiveRequest;
 import com.zxplat.application.shared.mrms.MrmsClinicalCaseArchiveSupport;
+import com.zxplat.application.shared.mrms.OutpatientCaseAutoSubmitArchiveSettingResolver;
 import com.zxplat.application.shared.validator.MrmsOperatorResolver;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -39,6 +40,7 @@ import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.exception.ValidationException;
 import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -69,7 +71,11 @@ import java.util.Set;
  *
  * <p>前端编辑门禁：登录人须为接诊医生（活动 ADMITTER）且病例未归档；
  * 「归档病例 / 解档病例」仅 {@code ROLE_MRMS_ADMIN}。</p>
+ *
+ * <p>提交归档与系统设置 {@code outpatientCaseAutoSubmitArchiveSwitch} 配合：手工提交始终允许；
+ * 开关开启时另由 Job 在接诊满 24 小时自动提交草稿文书。</p>
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class MrmsOutpatientEmrQueryAppService {
@@ -106,6 +112,9 @@ public class MrmsOutpatientEmrQueryAppService {
 
     /** 文书编辑申请（增量创建申请）。 */
     private final EmrDocumentEditApplicationExtension documentEditApplicationExtension;
+
+    /** 门诊病例自动提交归档开关（与 Job 同口径；手工提交不因关闭而拒绝）。 */
+    private final OutpatientCaseAutoSubmitArchiveSettingResolver outpatientCaseAutoSubmitArchiveSettingResolver;
 
     /**
      * 分页检索门诊病历文书。
@@ -177,13 +186,18 @@ public class MrmsOutpatientEmrQueryAppService {
     /**
      * 单份文书提交归档审批（IF-MRMS-OEMR-03）。
      *
-     * <p><strong>增量</strong>：不改动 {@link #archiveClinicalCase}/{@link #unarchiveClinicalCase}。</p>
+     * <p><strong>增量</strong>：不改动 {@link #archiveClinicalCase}/{@link #unarchiveClinicalCase}。
+     * 查询 {@code outpatientCaseAutoSubmitArchiveSwitch} 仅作自动提交配合口径；手工提交不因开关关闭拒绝。</p>
      *
      * @param request 文书主键
      */
     public void submitDocumentArchive(SubmitOutpatientDocumentArchiveRequest request) {
-        // Gate：EMR 归档 SPI 可用 + 文书主键 + 登录操作人
+        // Gate：EMR 归档 SPI 可用 + 文书主键 + 登录操作人；读取自动提交开关配合 Job 口径
         assertArchiveWorkflowEnabled();
+        boolean autoSubmitEnabled = outpatientCaseAutoSubmitArchiveSettingResolver.isEnabled();
+        if (autoSubmitEnabled) {
+            log.debug("门诊自动提交归档已开启；本次为手工单份提交");
+        }
         if (request == null || request.getDocumentId() == null) {
             throw new ValidationException("文书主键不能为空");
         }
@@ -202,11 +216,17 @@ public class MrmsOutpatientEmrQueryAppService {
     /**
      * 批量文书提交归档（IF-MRMS-OEMR-04）。
      *
+     * <p>查询自动提交开关配合 Job；手工批量提交不因开关关闭拒绝。</p>
+     *
      * @param request 文书 id 列表
      */
     public void submitDocumentArchiveBatch(SubmitOutpatientDocumentArchiveBatchRequest request) {
-        // Gate：EMR 可用 + 列表非空
+        // Gate：EMR 可用 + 列表非空；读取自动提交开关配合 Job
         assertArchiveWorkflowEnabled();
+        boolean autoSubmitEnabled = outpatientCaseAutoSubmitArchiveSettingResolver.isEnabled();
+        if (autoSubmitEnabled) {
+            log.debug("门诊自动提交归档已开启；本次为手工批量提交");
+        }
         if (request == null || request.getDocumentIds() == null || request.getDocumentIds().isEmpty()) {
             throw new ValidationException("文书主键列表不能为空");
         }

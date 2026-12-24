@@ -2,7 +2,7 @@
  * 门诊处方查看（门诊处方查询）—
  * POST /api/app/outpatientPharmacyPrescriptionQuery/{methodName}
  *
- * 列表按处方号方级展示；详情抽屉按处方号精确筛重载整方明细；打印走门诊发药 slip 同款场景。
+ * 分页按处方张数；列表按处方号聚合成一张方一行；详情抽屉按处方号精确筛重载整方明细。
  */
 import { reportPost } from '#/constants/report-request-timeout';
 import type { PageParams } from '#/types/api-response';
@@ -177,14 +177,17 @@ export interface OutpatientPrescriptionSummaryRow {
 }
 
 export interface PageOutpatientPrescriptionViewResponse {
+  /** 处方张数（与 prescriptionCount / 分页 total 同口径） */
   total?: number;
+  /** 处方张数（pageSize 按张计） */
   totalCount?: number;
   pageNo?: number;
   pageSize?: number;
+  /** 本页各方全部药品明细行（前端再按方号聚合成一行） */
   content?: OutpatientPrescriptionDrugLineDto[];
-  /** 总处方量：筛选窗内处方号去重（后端 COUNT DISTINCT） */
+  /** 总处方量：筛选窗内处方号去重 */
   prescriptionCount?: number;
-  /** 就诊人数：筛选窗内就诊主键去重（后端 COUNT DISTINCT） */
+  /** 就诊人数：筛选窗内就诊主键去重 */
   visitPatientCount?: number;
 }
 
@@ -196,7 +199,7 @@ export async function loadOutpatientPrescriptionViewPageInitApi() {
   );
 }
 
-/** 分页查询门诊已签发处方药品平铺明细。 */
+/** 按处方张数分页；content 为本页各方明细，前端聚合成方级列表。 */
 export async function pageOutpatientPrescriptionViewApi(
   body: PageOutpatientPrescriptionViewRequest,
 ) {

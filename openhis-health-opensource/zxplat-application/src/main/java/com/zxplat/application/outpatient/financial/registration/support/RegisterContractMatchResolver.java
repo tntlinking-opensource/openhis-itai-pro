@@ -20,7 +20,8 @@ import java.util.List;
 /**
  * 参保地（1101）与费用性质医保通道（adm_vs）匹配与推荐。
  *
- * <p>规则：2201→市医保(4)/220199；其余有效参保地（省内异地/省本级/省外）→省医保(3)/229900。</p>
+ * <p>规则：2201→市医保(4)/220199；其余有效参保地→省医保(3)/229900 优先；
+ * 精确 adm_vs 未命中时回退同类合同或参保地最长前缀（兼容通辽等非吉林通道）。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -28,6 +29,18 @@ public class RegisterContractMatchResolver {
 
     private final InsuranceRegisterBenefitQueryExtension registerBenefitQueryExtension;
 
+    /**
+     * 按参保地评估当前费用性质通道是否匹配，并给出推荐合同。
+     *
+     * <p>供门诊挂号 / 住院登记 1101 后回写 {@code recommendedContractId}；
+     * 精确 {@code adm_vs} 未命中时回退同类合同或最长前缀（通辽等非吉林通道）。</p>
+     *
+     * @param insuplcAdmdvs             参保地医保区划
+     * @param selectedContractId        当前已选费用性质主键；可空
+     * @param selectedTreatmentAreaCode 当前通道就医地；可空
+     * @param availableContracts        可用费用性质列表
+     * @return 匹配状态、提示文案与推荐合同
+     */
     public RegisterContractMatchDto evaluate(
         String insuplcAdmdvs,
         Long selectedContractId,
@@ -35,6 +48,7 @@ public class RegisterContractMatchResolver {
         List<ContractListItemQueryModel> availableContracts) {
         RegisterContractMatchDto dto = new RegisterContractMatchDto();
         dto.setPatientInsuplcAdmdvs(StringUtils.trimToNull(insuplcAdmdvs));
+        // 业务分支：有已选合同时写入字符串主键，供前端与推荐项比对
         if (selectedContractId != null) {
             dto.setSelectedContractId(String.valueOf(selectedContractId));
         } else {
@@ -49,9 +63,11 @@ public class RegisterContractMatchResolver {
         dto.setHintMessage(areaHint.getHintMessage());
 
         Long recommendedId = recommendContractId(dto.getPatientInsuplcAdmdvs(), availableContracts);
+        // 业务分支：命中推荐合同时回填 id/名称/类别，供前端自动切费用性质
         if (recommendedId != null) {
             dto.setRecommendedContractId(String.valueOf(recommendedId));
             for (ContractListItemQueryModel row : availableContracts) {
+                // 业务分支：在可用列表中定位推荐行展示名与类别码
                 if (row != null && recommendedId.equals(row.getId())) {
                     dto.setRecommendedContractName(row.getName());
                     dto.setRecommendedCategoryCode(row.getCategoryEnum());
@@ -93,28 +109,59 @@ public class RegisterContractMatchResolver {
             + "」";
     }
 
+    /**
+     * 空参保地/通道文案用破折号占位，避免拼接出「null」。
+     *
+     * @param value 原始区划或通道文案
+     * @return 非空 trim 串；空入参返回「—」
+     */
     private static String nullToDash(String value) {
-        // 空参保地/通道文案用破折号占位，避免拼接出「null」
+        // 业务分支：空白入参用破折号，避免提示文案出现字面 null
         if (StringUtils.isEmpty(value)) {
             return "—";
         }
         return value.trim();
     }
 
+    /**
+     * 按参保地推荐费用性质主键。
+     *
+     * <p>顺序：类别+首选 adm_vs（吉林 220199/229900）→ 同类别任一启用合同 → 参保地与通道最长前缀（≥4）。
+     * 通辽等院点合同 {@code adm_vs} 非 229900 时依赖后两级回退，避免推荐恒空。</p>
+     *
+     * @param insuplcAdmdvs      参保地医保区划
+     * @param availableContracts 可用费用性质列表
+     * @return 推荐合同主键；无可用或参保地过短时 null
+     */
     public Long recommendContractId(String insuplcAdmdvs, List<ContractListItemQueryModel> availableContracts) {
+        // Gate：无可用合同则无法推荐
         if (availableContracts == null || availableContracts.isEmpty()) {
             return null;
         }
         String insu = normalizeAdmdvs(insuplcAdmdvs);
+        // Gate：参保地不足 4 位无法推断市/省通道
         if (insu.length() < 4) {
             return null;
         }
         String preferredCategory = inferPreferredCategory(insu);
         String preferredAdmVs = inferPreferredAdmVs(insu);
+        // 先按「类别 + 首选 adm_vs」精确匹配（吉林市/省通道）；
+        // 非吉林院点（如通辽 adm_vs=150502）精确未命中时回退：同类合同 → 参保地最长前缀。
         if (preferredCategory != null) {
-            return findContract(availableContracts, preferredCategory, preferredAdmVs);
+            Long byCategoryAndAdmVs = this.findContract(
+                availableContracts, preferredCategory, preferredAdmVs);
+            // 业务分支：吉林默认通道精确命中则直接推荐
+            if (byCategoryAndAdmVs != null) {
+                return byCategoryAndAdmVs;
+            }
+            Long byCategoryOnly = this.findContract(availableContracts, preferredCategory, null);
+            // 业务分支：同类别有启用合同（adm_vs 可与吉林首选不同）则回退该类首条
+            if (byCategoryOnly != null) {
+                return byCategoryOnly;
+            }
         }
-        return findByLongestTreatmentAreaPrefix(insu, availableContracts);
+        // Asm：类别路径皆空时按参保地与合同 treatmentArea 最长公共前缀推荐
+        return this.findByLongestTreatmentAreaPrefix(insu, availableContracts);
     }
 
     /**

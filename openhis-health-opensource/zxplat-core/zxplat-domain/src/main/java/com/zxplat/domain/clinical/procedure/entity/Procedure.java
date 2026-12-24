@@ -8,6 +8,7 @@ import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.enums.EventStatus;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -19,12 +20,15 @@ import java.time.LocalDateTime;
 
 /**
  * 执行记录聚合根。
+ *
+ * <p>实现 {@link IExcludeFromAudit}：执行登记/取消等高频 CUD 不写入 {@code zxplat_audit_logs}，
+ * 业务追溯以本表及关联请求为准。</p>
  */
 @Getter
 @Setter
 @Entity
 @Table(name = "cln_procedure")
-public class Procedure extends BaseAuditedEntity {
+public class Procedure extends BaseAuditedEntity implements IExcludeFromAudit {
     @Column(name = "request_id", nullable = false)
     /** 请求主键。 */
     private Long requestId;
@@ -236,15 +240,13 @@ public class Procedure extends BaseAuditedEntity {
     }
 
     /**
-     * 断言满足完成条件（执行中且已有结果或报告）。
+     * 断言满足完成条件（须为执行中；{@code resultText}/{@code reportJson} 可选）。
      *
-     * @throws BusinessException 规则不满足
+     * @throws BusinessException 状态不允许完成
      */
     public void assertCompletable() {
+        // Gate：仅 IN_PROGRESS 可完成；结果/报告字段可选（BR-PRO-004）
         this.assertStateTransitionAllowed(EventStatus.IN_PROGRESS.getCode());
-        if (StringUtils.isEmpty(this.resultText) && StringUtils.isEmpty(this.reportJson)) {
-            throw new BusinessException(ErrorCodeConstants.PROCEDURE_RULE_CONFLICT, "完成执行需要结果或报告");
-        }
     }
 
     /**

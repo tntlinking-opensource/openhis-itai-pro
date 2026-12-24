@@ -15,6 +15,7 @@ import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
 import com.zxplat.domain.administration.chargeitem.query.InpatientNurseStationCostDetailChargeRow;
 import com.zxplat.domain.administration.encounter.queries.InpatientEncounterPageQuery;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
+import com.zxplat.framework.core.application.dto.OptionDto;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -64,15 +65,21 @@ public interface NurseStationCostDetailMapper {
     /**
      * 装配查询响应（IF-IP-CDT-02 Asm）。
      *
-     * @param presentationMode 展示模式
-     * @param detailLines      明细行；DETAIL 模式非空
-     * @param summaryLines     汇总行；SUMMARY 模式非空
-     * @param totals           合计块
+     * @param presentationMode          展示模式
+     * @param detailLines               明细行；DETAIL 模式非空
+     * @param summaryLines              汇总行；SUMMARY 模式非空
+     * @param totals                    与行同口径合计块（含统计域过滤）
+     * @param encounterTotals           住院就诊合计；非手麻统计场景传 null
+     * @param categoryOptions           类型筛选项（本窗产品分类去重）
+     * @param mrSettlementTypeOptions   病案结算项筛选项（本窗目录去重）
      * @return 查询响应
      */
     QueryNurseStationInpatientCostDetailResponse toQueryResponse(
         String presentationMode,
         List<NurseStationCostDetailLineDto> detailLines,
         List<NurseStationCostSummaryLineDto> summaryLines,
-        NurseStationCostDetailTotalsDto totals);
+        NurseStationCostDetailTotalsDto totals,
+        NurseStationCostDetailTotalsDto encounterTotals,
+        List<OptionDto> categoryOptions,
+        List<OptionDto> mrSettlementTypeOptions);
 }

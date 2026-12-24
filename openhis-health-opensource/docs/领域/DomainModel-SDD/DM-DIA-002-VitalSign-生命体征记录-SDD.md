@@ -162,6 +162,17 @@
 
 持久化列 `type_enum` 存上表 **code** 字符串；Java 枚举提供 `fromCode` / `getCode`。
 
+### 4.4.1 护理子单据 `NursingDocKindEnum`（主表 `doc_kind`）
+
+仅 `type_enum=NURSING_RECORD` 使用；体温单为空。持久化存 **code** 字符串。
+
+| code | 中文 | 说明 |
+| ---- | ---- | ---- |
+| `RECORD` | 护理记录单 | 默认 |
+| `ASSESSMENT` | 护理评估单 | 结构化 `item_json` → IF `assessmentPayload` |
+| `GLUCOSE` | 血糖监测表 | 一天一行；七时段 `item_json` → IF `glucosePayload` |
+| `DRAINAGE` | 引流管护理记录单 | 一天一行；管抬头+日观测 `item_json` → IF `drainagePayload` |
+
 ### 4.5 仓储接口
 
 **`VitalSignRepository extends JpaRepository<VitalSign, Long>`**

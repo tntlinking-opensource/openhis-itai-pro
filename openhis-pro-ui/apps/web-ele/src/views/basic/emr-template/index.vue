@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /**
- * 平台菜单 path=/basic/emr-template，正文走 Canvas 模板页。
- * 入口必须走 `#/`，院点 override 才能稳定命中。
+ * 兼容旧菜单 path=/basic/emr-template：统一进 Canvas 病历模板管理页。
+ * 正式入口为 /basic/emr-canvas-template；本文件不再保留旧列表 UI。
  */
 import EmrCanvasTemplatePage from '#/views/basic/emr-canvas-template/EmrCanvasTemplatePage.vue';
 

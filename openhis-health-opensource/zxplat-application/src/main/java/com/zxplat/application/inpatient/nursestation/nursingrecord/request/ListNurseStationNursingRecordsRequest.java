@@ -48,4 +48,10 @@ public class ListNurseStationNursingRecordsRequest {
     /** 是否升序排序。 */
     @Schema(description = "是否升序排序")
     private Boolean sortAsc;
+
+    /**
+     * 护理子单据种类（RECORD/ASSESSMENT/GLUCOSE/DRAINAGE）；空则应用层按 RECORD 过滤，避免其它子单据混入记录列表。
+     */
+    @Schema(description = "护理子单据种类 RECORD/ASSESSMENT/GLUCOSE/DRAINAGE")
+    private String docKind;
 }

@@ -122,7 +122,7 @@ Gate/Pre/Cmd/Asm 四类；Pre 失败不进 Cmd。
 
 **序列**：
 1. 医生站则 App 解析会话写入 `CreateTemplateCommand`；否则组装 Command（含 scope）
-2. Cmd **`TemplateDomainService#createTemplate`** 写库点（编码唯一 + 范围校验）
+2. Cmd **`TemplateDomainService#createTemplate`** 写库点（code 空则分配 `TPL`+UUID；非空则唯一 + 范围校验）
 3. Asm toTemplateDto(true)
 
 **失败码**：IllegalArgumentException 编码重复；ValidationException 医生站 scope / 范围组合
@@ -147,9 +147,9 @@ Gate/Pre/Cmd/Asm 四类；Pre 失败不进 Cmd。
 
 ### 3.10 IF-EMR-TPL-09 `copyTemplate`
 
-**CopyTemplateRequest**：sourceTemplateId*, newName, newCode
+**CopyTemplateRequest**：sourceTemplateId*, newName, newCode（newCode 可空，空则领域重新分配）
 
-**序列**：→ **`TemplateDomainService#copyTemplate`** → toTemplateDto
+**序列**：→ **`TemplateDomainService#copyTemplate`**（code 空则分配，不再用 `_copy` 后缀）→ toTemplateDto
 
 ### 3.11 IF-EMR-TPL-10 `getDocumentTypes`
 
@@ -196,3 +196,4 @@ P0：listForStation 可见性；fromDoctorStation 仅 PERSONAL/DEPARTMENT；code
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
 | v1.0 | 2026-09-24 | Mode B 全 IF |
+| v1.1 | 2026-12-02 | **代码先行回写**：create/copy 时 code 可空并分配 |

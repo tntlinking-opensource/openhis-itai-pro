@@ -243,6 +243,14 @@ public class PatientQueueItemDto implements InpatientAccountBalanceDisplayDtoApp
     @Schema(description = "诊断展示列表（由读模型快照解析，非 JSON）")
     private List<String> diagnosisList;
 
+    /** 西医诊断展示列表（不含中医）。 */
+    @Schema(description = "西医诊断展示列表")
+    private List<String> westernDiagnosisList;
+
+    /** 中医诊断展示列表（病证组合并为「病名（证候）」）。 */
+    @Schema(description = "中医诊断展示列表")
+    private List<String> tcmDiagnosisList;
+
     /** 拼音码。 */
     @Schema(description = "拼音码")
     private String pinyinCode;

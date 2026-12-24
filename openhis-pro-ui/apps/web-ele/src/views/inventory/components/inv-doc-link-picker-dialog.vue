@@ -1,5 +1,5 @@
 <!--
-  库房关联单据选择弹窗：AppDialog + TableLayout，与系统 T2/T3 列表样式一致。
+  库房关联单据选择弹窗：L2ListShell + ElTable。
 -->
 <script setup lang="ts">
 import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
@@ -7,14 +7,15 @@ import type { ApiOptionItem } from '#/types/api-response';
 
 import { computed, useSlots, watch } from 'vue';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
 import AppDialog from '#/components/app-dialog.vue';
+import L2FormItemsQuery from '#/components/l2/l2-form-items-query.vue';
+import L2SchemaElTable from '#/components/l2/l2-schema-el-table.vue';
 import {
   resolveInvDocLinkPickerAmount,
   resolveInvDocLinkPickerCreator,
   resolveInvDocLinkPickerWarehouse,
 } from '#/utils/inventory/inv-doc-link-picker-display';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
 
 defineOptions({ name: 'InvDocLinkPickerDialog' });
 
@@ -85,9 +86,16 @@ const formItems = computed<FormItemConfig[]>(() => {
   ];
 });
 
+/** 查询区与列表共用同一 queryParams 引用，避免弹窗内状态分叉 */
+const localQueryParams = computed(() => props.queryParams);
+
+function handleSearch() {
+  emit('query', { ...props.queryParams });
+}
+
 /** 顶部查询 */
-function handleQuery(params: Record<string, unknown>) {
-  emit('query', params);
+function handleQueryFromBar() {
+  handleSearch();
 }
 
 /** 重置查询 */
@@ -130,39 +138,49 @@ watch(
 <template>
   <AppDialog v-model="visible" :title="title" :width="width" destroy-on-close top="5vh">
     <div class="inv-doc-link-picker-dialog">
-      <TableLayout
-        :table-data="tableData"
-        :loading="loading"
+      <L2ListShell
         :total="total"
-        :query-params="queryParams"
-        :form-items="formItems"
-        :table-columns="tableColumns"
-        row-key="id"
-        border
-        stripe
-        highlight-current-row
-        :max-height="maxHeight"
-        @query="handleQuery"
-        @reset="handleReset"
+        :page-no="localQueryParams.pageNo"
+        :page-size="localQueryParams.pageSize"
+        :page-sizes="[10, 20, 50]"
         @pagination="handlePagination"
-        @row-click="handleRowClick"
       >
-        <template #linkPickerCreator="{ row }">
-          <slot v-if="$slots.linkPickerCreator" name="linkPickerCreator" :row="row" />
-          <span v-else>{{ formatLinkPickerCreator(row) }}</span>
+        <template #query>
+          <L2FormItemsQuery
+            :form-items="formItems"
+            :query-params="localQueryParams"
+            :searching="loading"
+            @search="handleQueryFromBar"
+            @reset="handleReset"
+          />
         </template>
-        <template #linkPickerAmount="{ row }">
-          <slot v-if="$slots.linkPickerAmount" name="linkPickerAmount" :row="row" />
-          <span v-else>{{ formatLinkPickerAmount(row) }}</span>
-        </template>
-        <template #linkPickerWarehouse="{ row }">
-          <slot v-if="$slots.linkPickerWarehouse" name="linkPickerWarehouse" :row="row" />
-          <span v-else>{{ formatLinkPickerWarehouse(row) }}</span>
-        </template>
-        <template v-for="name in forwardedSlotNames" :key="name" #[name]="slotData">
-          <slot :name="name" v-bind="slotData ?? {}" />
-        </template>
-      </TableLayout>
+
+        <L2SchemaElTable
+          :data="tableData"
+          :loading="loading"
+          :columns="tableColumns"
+          :max-height="maxHeight"
+          row-key="id"
+          highlight-current-row
+          @row-click="handleRowClick"
+        >
+          <template #linkPickerCreator="{ row }">
+            <slot v-if="$slots.linkPickerCreator" name="linkPickerCreator" :row="row" />
+            <span v-else>{{ formatLinkPickerCreator(row) }}</span>
+          </template>
+          <template #linkPickerAmount="{ row }">
+            <slot v-if="$slots.linkPickerAmount" name="linkPickerAmount" :row="row" />
+            <span v-else>{{ formatLinkPickerAmount(row) }}</span>
+          </template>
+          <template #linkPickerWarehouse="{ row }">
+            <slot v-if="$slots.linkPickerWarehouse" name="linkPickerWarehouse" :row="row" />
+            <span v-else>{{ formatLinkPickerWarehouse(row) }}</span>
+          </template>
+          <template v-for="name in forwardedSlotNames" :key="name" #[name]="slotData">
+            <slot :name="name" v-bind="slotData ?? {}" />
+          </template>
+        </L2SchemaElTable>
+      </L2ListShell>
     </div>
   </AppDialog>
 </template>
@@ -170,5 +188,13 @@ watch(
 <style scoped lang="scss">
 .inv-doc-link-picker-dialog {
   min-height: 520px;
+  height: min(70vh, 640px);
+  display: flex;
+  flex-direction: column;
+}
+
+.inv-doc-link-picker-dialog :deep(.l2-list-shell) {
+  height: 100%;
+  min-height: 0;
 }
 </style>

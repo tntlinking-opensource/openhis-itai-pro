@@ -41,7 +41,7 @@ function onMoreCommand(code: string | number, row: HomepageListRow) {
     >
       {{ action.label }}
     </ElButton>
-    <ElDropdown trigger="click" @command="(c) => onMoreCommand(c, row)">
+    <ElDropdown trigger="hover" @command="(c) => onMoreCommand(c, row)">
       <ElButton link type="primary">
         更多
         <ElIcon class="hp-row-actions__caret"><ArrowDown /></ElIcon>
@@ -66,7 +66,7 @@ function onMoreCommand(code: string | number, row: HomepageListRow) {
   display: inline-flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
   white-space: nowrap;
 }
 

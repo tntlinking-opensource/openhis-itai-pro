@@ -14,5 +14,6 @@ export function toDispensePatientCardModel(p: DispenseQueuePatient): OutpatientP
     startTime: p.visitTimeLabel,
     phone: p.patientPhone,
     contractDisplay: p.feeNatureLabel,
+    insutype: p.insutype,
   };
 }

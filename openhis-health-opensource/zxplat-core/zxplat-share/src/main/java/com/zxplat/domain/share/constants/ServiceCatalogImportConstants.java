@@ -42,11 +42,11 @@ public interface ServiceCatalogImportConstants {
      */
     int OPTION_DATA_START_ROW_INDEX = 1;
 
-    /** 单文件有效行上限。 */
-    int IMPORT_MAX_ROWS = 3000;
+    /** 单文件有效行上限（与 {@link ExportLimitConstants#IMPORT_MAX_ROWS} 统一）。 */
+    int IMPORT_MAX_ROWS = ExportLimitConstants.IMPORT_MAX_ROWS;
 
-    /** 数据验证下拉覆盖的 Excel 最大行号（1-based）。 */
-    int VALIDATION_END_ROW = 3004;
+    /** 数据验证下拉覆盖的 Excel 最大行号（1-based；与 {@link ExportLimitConstants#IMPORT_VALIDATION_END_ROW} 统一）。 */
+    int VALIDATION_END_ROW = ExportLimitConstants.IMPORT_VALIDATION_END_ROW;
 
     /** 示例行诊疗名称前缀。 */
     String EXAMPLE_NAME_PREFIX = "[示例]";
@@ -89,8 +89,8 @@ public interface ServiceCatalogImportConstants {
         "最高零售价"
     };
 
-    /** 单次导出最大行数。 */
-    int EXPORT_MAX_ROWS = 3000;
+    /** 单次导出最大行数（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一；导入仍用 {@link #IMPORT_MAX_ROWS}）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** xlsx MIME。 */
     String XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";

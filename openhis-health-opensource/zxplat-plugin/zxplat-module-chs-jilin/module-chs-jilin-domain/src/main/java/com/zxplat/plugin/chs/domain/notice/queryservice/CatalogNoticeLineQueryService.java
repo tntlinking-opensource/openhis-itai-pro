@@ -63,6 +63,13 @@ public class CatalogNoticeLineQueryService {
             if (query.getMatchStatus() != null && !query.getMatchStatus().isBlank()) {
                 predicates.add(cb.equal(root.get("matchStatus"), query.getMatchStatus()));
             }
+            if (query.getKeyword() != null && !query.getKeyword().isBlank()) {
+                String pattern = "%" + query.getKeyword().trim() + "%";
+                predicates.add(cb.or(
+                    cb.like(root.get("hilistName"), pattern),
+                    cb.like(root.get("hilistCode"), pattern),
+                    cb.like(root.get("projectCode"), pattern)));
+            }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
     }

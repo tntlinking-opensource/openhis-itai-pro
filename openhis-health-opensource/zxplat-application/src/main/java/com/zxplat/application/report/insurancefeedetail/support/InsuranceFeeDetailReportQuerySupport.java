@@ -39,14 +39,17 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-/**
- * 医保费用明细报表查询编排（门诊/住院共用：时间窗、互斥、合同/就诊预解析、SPI 调用）。
- *
- * <p>禁止依赖 feature Request/Response；入参为原始筛选字段。</p>
- */
-@Component
-@RequiredArgsConstructor
-public class InsuranceFeeDetailReportQuerySupport {
+    /**
+     * 医保费用明细报表查询编排（门诊/住院共用：时间窗、互斥、合同/就诊预解析、SPI 调用）。
+     *
+     * <p>禁止依赖 feature Request/Response；入参为原始筛选字段。</p>
+     *
+     * <p>金额口径：平台回执四列为基础；挂个人现金户、未上传 2301 的全程自费行并入
+     * {@code 医疗费总额} 与 {@code 现金支付}（个账/基金不变）；列表/页脚/导出同命中集。</p>
+     */
+    @Component
+    @RequiredArgsConstructor
+    public class InsuranceFeeDetailReportQuerySupport {
 
     /** 合同分类 → 合同 id。 */
     private final ContractQueryService contractQueryService;
@@ -68,6 +71,9 @@ public class InsuranceFeeDetailReportQuerySupport {
 
     /** busNo enrich。 */
     private final InsuranceFeeDetailReportEnricher enricher;
+
+    /** 院内全程自费并入总额/现金。 */
+    private final InsuranceFeeDetailSelfPayAmountSupport selfPayAmountSupport;
 
     /**
      * 工伤 Module 是否启用（init 下发 workInjuryEnabled）。
@@ -224,7 +230,7 @@ public class InsuranceFeeDetailReportQuerySupport {
     }
 
     /**
-     * 明细分页 + 页脚合计（DB 分页 + SQL SUM）。
+     * 明细分页 + 页脚合计（DB 分页 + SQL SUM；院内全程自费并入总额/现金）。
      *
      * @param encounterClass         AMB/IMP
      * @param dateFromInclusive      窗起
@@ -274,13 +280,16 @@ public class InsuranceFeeDetailReportQuerySupport {
             pageNo,
             pageSize,
             exInvalid);
-        // Cmd：SPI 明细分页
+        // Cmd：SPI 明细分页（平台回执金额）
         InsuranceSettlementFeeDetailPageExtensionOut pageOut =
             this.settlementRecordLookupExtension.pageConfirmedFeeDetailLines(query);
-        // Cmd：同筛选 SQL 合计
+        // Cmd：同筛选平台四列 SQL 合计
         InsuranceSettlementFeeDetailSummaryExtensionOut summaryOut =
             this.settlementRecordLookupExtension.summarizeConfirmedFeeDetailAmounts(query);
-        List<InsuranceFeeDetailRowDto> rows = this.enricher.enrichRows(this.toLineList(pageOut));
+        List<InsuranceSettlementFeeDetailLineExtensionOut> lines = this.toLineList(pageOut);
+        // Cmd：本页支付快照内个人现金户已结 ROOT 并入行上总额/现金
+        this.selfPayAmountSupport.applySelfPayToLines(lines);
+        List<InsuranceFeeDetailRowDto> rows = this.enricher.enrichRows(lines);
         long total = 0L;
         if (pageOut != null) {
             total = pageOut.getTotalCount();
@@ -289,7 +298,12 @@ public class InsuranceFeeDetailReportQuerySupport {
             rows,
             PageRequest.of(pageNo - 1, pageSize),
             total);
-        return new InsuranceFeeDetailPageBundle(page, this.toFooter(summaryOut));
+        InsuranceFeeDetailFooterDto footer = this.toFooter(summaryOut);
+        // Cmd：同筛选全窗支付主键投影 → 自费合计并入页脚（与列表同口径）
+        List<Long> filterPaymentIds =
+            this.settlementRecordLookupExtension.listConfirmedFeeDetailPaymentIds(query);
+        this.selfPayAmountSupport.applySelfPayToFooter(footer, filterPaymentIds);
+        return new InsuranceFeeDetailPageBundle(page, footer);
     }
 
     /**
@@ -351,6 +365,8 @@ public class InsuranceFeeDetailReportQuerySupport {
             if (content.isEmpty()) {
                 break;
             }
+            // Cmd：导出页与列表同口径——并入院内全程自费后再 enrich
+            this.selfPayAmountSupport.applySelfPayToLines(content);
             List<InsuranceFeeDetailRowDto> pageRows = this.enricher.enrichRows(content);
             for (InsuranceFeeDetailRowDto row : pageRows) {
                 if (exportRows.size() >= InsuranceFeeDetailReportConstants.EXPORT_MAX_ROWS) {
@@ -367,6 +383,7 @@ public class InsuranceFeeDetailReportQuerySupport {
             }
             pageNo = pageNo + 1;
         }
+        // Asm：仅回发明细行（与改前同路径；禁止导出再调 SPI 合计/拨行拖慢）
         return new InsuranceFeeDetailExportBundle(exportRows, truncated);
     }
 

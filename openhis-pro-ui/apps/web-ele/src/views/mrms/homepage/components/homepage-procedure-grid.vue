@@ -3,18 +3,28 @@ import type { ProcedureLineDto } from '#/api/mrms/types';
 import type { ApiOptionItem } from '#/types/api-response';
 import type { ProcedurePickPayload } from './mrms-procedure-picker.vue';
 
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 
 import {
   ElButton,
   ElDatePicker,
+  ElInput,
   ElOption,
   ElSelect,
   ElTable,
   ElTableColumn,
 } from 'element-plus';
 
-import { MAIN_OPRN_FLAG_OPTIONS } from '../../mrms.constants';
+import {
+  ANST_MTD_OPTIONS,
+  MAIN_OPRN_FLAG_OPTIONS,
+  OPRN_LEVEL_OPTIONS,
+  resolveIncisionHealDisplay,
+  resolveOptionLabel,
+  SINC_HEAL_LV_PAPER_LABEL,
+} from '../../mrms.constants';
+import { useSelectOptionKeywordFilter } from '#/composables/use-select-option-keyword-filter';
+
 import { HOMEPAGE_EMPTY_DISPLAY } from '../homepage.constants';
 import { displayHomepageEmpty, newProcedureRow } from '../homepage-form.util';
 import { loadHomepageProcedureOptions } from '../services/load-homepage-procedure-options';
@@ -24,7 +34,7 @@ defineOptions({ name: 'HomepageProcedureGrid' });
 
 interface Props {
   readonly?: boolean;
-  /** 住院就诊主键；用于拉麻醉室医师下拉 */
+  /** 住院就诊主键；用于拉麻醉室医师下拉（与开麻醉医嘱 Init 同池） */
   encounterId?: string;
 }
 
@@ -45,17 +55,39 @@ const anesthesiaMethodOptions = ref<ApiOptionItem[]>([]);
 const practitionerOptions = ref<ApiOptionItem[]>([]);
 const nurseOptions = ref<ApiOptionItem[]>([]);
 const anesthetistOptions = ref<ApiOptionItem[]>([]);
+/** 麻醉医师：按姓名/拼音/五笔过滤（局麻可选临床住院医生） */
+const {
+  displayedOptions: displayedAnesthetistOptions,
+  filterMethod: filterAnesthetistOptions,
+  onVisibleChange: onAnesthetistSelectVisibleChange,
+} = useSelectOptionKeywordFilter(anesthetistOptions);
+/** 已成功用非空 encounterId 拉过麻醉室池则不再因同值重入 */
+const loadedAnesthEncounterId = ref('');
 
-/** 进页加载字典 + 术者/护士/麻醉室医师下拉 */
-onMounted(async () => {
+/** 手术选码弹窗 */
+const procedurePickerVisible = ref(false);
+/** 当前正在选码的手术行 */
+const procedurePickTarget = ref<null | ProcedureLineDto>(null);
+
+/**
+ * 加载手术行字典与人员下拉；有就诊主键时巡回护士/麻醉医师与手麻 Init 同池。
+ *
+ * @param encounterId 住院就诊主键；可空（空时缺巡回护士池，麻醉医师回落出诊医生）
+ */
+async function refreshProcedureOptions(encounterId?: string) {
   try {
-    const bundle = await loadHomepageProcedureOptions(props.encounterId);
+    const bundle = await loadHomepageProcedureOptions(encounterId);
     levelOptions.value = bundle.levelOptions;
     incisionHealOptions.value = bundle.incisionHealOptions;
     anesthesiaMethodOptions.value = bundle.anesthesiaMethodOptions;
     practitionerOptions.value = bundle.practitionerOptions;
     nurseOptions.value = bundle.nurseOptions;
     anesthetistOptions.value = bundle.anesthetistOptions;
+    const key = String(encounterId ?? '').trim();
+    // 仅在本次确实带就诊拉过麻醉池时记键，便于主档回填 encounterId 后补拉
+    if (key) {
+      loadedAnesthEncounterId.value = key;
+    }
   } catch {
     levelOptions.value = [];
     incisionHealOptions.value = [];
@@ -64,7 +96,28 @@ onMounted(async () => {
     nurseOptions.value = [];
     anesthetistOptions.value = [];
   }
+}
+
+/** 进页先拉一版（encounterId 可能尚未从主档回填） */
+onMounted(async () => {
+  await refreshProcedureOptions(props.encounterId);
 });
+
+// 按 caseRecordId 打开时 encounterId 常晚于挂载才从主档回填，须补拉麻醉室医师池
+watch(
+  () => String(props.encounterId ?? '').trim(),
+  async (next) => {
+    // 空就诊：保持当前选项（可能是出诊医生回落），不反复清空
+    if (!next) {
+      return;
+    }
+    // 同就诊已拉过：避免无谓重入
+    if (next === loadedAnesthEncounterId.value) {
+      return;
+    }
+    await refreshProcedureOptions(next);
+  },
+);
 
 /** 标记脏数据 */
 function markDirty() {
@@ -134,12 +187,29 @@ function handleOprnTimeChange(row: ProcedureLineDto) {
 }
 
 /**
- * 点选国临手术码：同步编码与名称，禁止手填术式。
+ * 打开手术选码弹窗（绑定当前行）。
  *
  * @param row 手术行
+ */
+function openProcedurePicker(row: ProcedureLineDto) {
+  if (props.readonly) {
+    return;
+  }
+  procedurePickTarget.value = row;
+  procedurePickerVisible.value = true;
+}
+
+/**
+ * 弹窗确认：同步编码与名称到目标行。
+ *
  * @param payload 选码结果
  */
-function handleProcedurePick(row: ProcedureLineDto, payload: ProcedurePickPayload) {
+function handleProcedureConfirm(payload: ProcedurePickPayload) {
+  const row = procedurePickTarget.value;
+  procedurePickTarget.value = null;
+  if (!row) {
+    return;
+  }
   row.oprnOprtCode = payload.code;
   row.oprnOprtName = payload.name;
   markDirty();
@@ -177,25 +247,13 @@ function handleMainOprnChange(row: ProcedureLineDto, value: string) {
 }
 
 /**
- * 切口类别变更：与手术申请同源组合码；同步愈合列供 4401 sinc_heal_lv_code。
+ * 切口愈合等级变更：国标纸表单列组合码（医保 sinc_heal_lv_code）。
+ * 同时写入 healGradeCode（4401 真源）与 oprnIncisionCode（历史双列兼容）。
  *
  * @param row 手术行
  * @param value 选中码
  */
-function handleIncisionChange(row: ProcedureLineDto, value: null | string | undefined) {
-  const code = String(value ?? '').trim();
-  row.oprnIncisionCode = code;
-  row.healGradeCode = code;
-  markDirty();
-}
-
-/**
- * 愈合等级变更：终改真源；同步切口列保持与申请/导入口径一致。
- *
- * @param row 手术行
- * @param value 选中码
- */
-function handleHealChange(row: ProcedureLineDto, value: null | string | undefined) {
+function handleIncisionHealChange(row: ProcedureLineDto, value: null | string | undefined) {
   const code = String(value ?? '').trim();
   row.healGradeCode = code;
   row.oprnIncisionCode = code;
@@ -203,12 +261,17 @@ function handleHealChange(row: ProcedureLineDto, value: null | string | undefine
 }
 
 /**
- * 选项码 → 展示名；未知码回落原文（兼容历史手填）。
+ * 选项码 → 展示名；未知码回落纸表/静态字典，再回落原文。
  *
  * @param code 字典码或姓名
  * @param options 下拉
+ * @param kind 手术规范字段种类（用于静态回落）
  */
-function displayOptionLabel(code?: string, options: ApiOptionItem[] = []): string {
+function displayOptionLabel(
+  code?: string,
+  options: ApiOptionItem[] = [],
+  kind?: 'anst' | 'heal' | 'level',
+): string {
   const raw = String(code ?? '').trim();
   if (!raw) {
     return HOMEPAGE_EMPTY_DISPLAY;
@@ -217,7 +280,44 @@ function displayOptionLabel(code?: string, options: ApiOptionItem[] = []): strin
   if (hit?.label) {
     return hit.label;
   }
+  // 术语未加载时：切口愈合用纸表 I/甲；级别/麻醉用静态表
+  if (kind === 'heal') {
+    const paper = SINC_HEAL_LV_PAPER_LABEL[raw];
+    if (paper) {
+      return paper;
+    }
+  }
+  if (kind === 'level') {
+    const label = resolveOptionLabel(OPRN_LEVEL_OPTIONS, raw);
+    if (label && label !== raw) {
+      return label;
+    }
+  }
+  if (kind === 'anst') {
+    const label = resolveOptionLabel(ANST_MTD_OPTIONS, raw);
+    if (label && label !== raw) {
+      return label;
+    }
+  }
   return raw;
+}
+
+/**
+ * 切口愈合等级只读展示：组合码单值，禁止 11/11。
+ *
+ * @param row 手术行
+ */
+function displayIncisionHeal(row: ProcedureLineDto): string {
+  const text = resolveIncisionHealDisplay(row.oprnIncisionCode, row.healGradeCode);
+  if (!text) {
+    return HOMEPAGE_EMPTY_DISPLAY;
+  }
+  const code = String(row.healGradeCode || row.oprnIncisionCode || '').trim();
+  const fromDict = incisionHealOptions.value.find((opt) => String(opt.value) === code);
+  if (fromDict?.label) {
+    return fromDict.label;
+  }
+  return text;
 }
 
 /**
@@ -258,8 +358,8 @@ function displayMainOprn(flag?: string): string {
     <div v-if="!props.readonly" class="mb-2 flex justify-end">
       <ElButton type="primary" size="small" @click="handleAdd">新增手术</ElButton>
     </div>
-    <ElTable :data="rows" border size="small">
-      <ElTableColumn type="index" label="序号" width="52" align="center" />
+    <ElTable :data="rows" border>
+      <ElTableColumn type="index" label="序号" width="72" align="center" class-name="hp-col-index" label-class-name="hp-col-index" />
       <ElTableColumn label="编码" width="140" align="center">
         <template #default="{ row }">
           <span>{{ displayHomepageEmpty(row.oprnOprtCode) }}</span>
@@ -267,11 +367,15 @@ function displayMainOprn(flag?: string): string {
       </ElTableColumn>
       <ElTableColumn label="手术操作名称" min-width="220">
         <template #default="{ row }">
-          <MrmsProcedurePicker
+          <ElInput
             v-if="!props.readonly"
-            :model-value="row.oprnOprtCode"
-            :selected-label="row.oprnOprtName"
-            @pick="(payload) => handleProcedurePick(row, payload)"
+            :model-value="row.oprnOprtName"
+            readonly
+            clearable
+            size="small"
+            :placeholder="HOMEPAGE_EMPTY_DISPLAY"
+            class="cursor-pointer"
+            @click="openProcedurePicker(row)"
             @clear="handleProcedureClear(row)"
           />
           <span v-else>{{ displayHomepageEmpty(row.oprnOprtName) }}</span>
@@ -338,51 +442,32 @@ function displayMainOprn(flag?: string): string {
               :value="String(opt.value)"
             />
           </ElSelect>
-          <span v-else>{{ displayOptionLabel(row.oprnLevelCode, levelOptions) }}</span>
+          <span v-else>{{ displayOptionLabel(row.oprnLevelCode, levelOptions, 'level') }}</span>
         </template>
       </ElTableColumn>
-      <ElTableColumn label="切口" width="168" align="center">
+      <ElTableColumn label="切口愈合等级" width="200" align="center">
         <template #default="{ row }">
           <ElSelect
             v-if="!props.readonly"
-            :model-value="row.oprnIncisionCode"
+            :model-value="row.healGradeCode || row.oprnIncisionCode"
             size="small"
             clearable
             filterable
             :placeholder="HOMEPAGE_EMPTY_DISPLAY"
             class="w-full"
-            @change="(v: string) => handleIncisionChange(row, v)"
+            @change="(v: string) => handleIncisionHealChange(row, v)"
           >
             <ElOption
-              v-for="opt in optionsWithCurrent(row.oprnIncisionCode, incisionHealOptions)"
-              :key="'inc-' + opt.value"
-              :label="opt.label"
-              :value="String(opt.value)"
-            />
-          </ElSelect>
-          <span v-else>{{ displayOptionLabel(row.oprnIncisionCode, incisionHealOptions) }}</span>
-        </template>
-      </ElTableColumn>
-      <ElTableColumn label="愈合" width="168" align="center">
-        <template #default="{ row }">
-          <ElSelect
-            v-if="!props.readonly"
-            :model-value="row.healGradeCode"
-            size="small"
-            clearable
-            filterable
-            :placeholder="HOMEPAGE_EMPTY_DISPLAY"
-            class="w-full"
-            @change="(v: string) => handleHealChange(row, v)"
-          >
-            <ElOption
-              v-for="opt in optionsWithCurrent(row.healGradeCode, incisionHealOptions)"
+              v-for="opt in optionsWithCurrent(
+                row.healGradeCode || row.oprnIncisionCode,
+                incisionHealOptions,
+              )"
               :key="'heal-' + opt.value"
               :label="opt.label"
               :value="String(opt.value)"
             />
           </ElSelect>
-          <span v-else>{{ displayOptionLabel(row.healGradeCode, incisionHealOptions) }}</span>
+          <span v-else>{{ displayIncisionHeal(row) }}</span>
         </template>
       </ElTableColumn>
       <ElTableColumn label="麻醉" width="120" align="center">
@@ -404,7 +489,9 @@ function displayMainOprn(flag?: string): string {
               :value="String(opt.value)"
             />
           </ElSelect>
-          <span v-else>{{ displayOptionLabel(row.anstWayCode, anesthesiaMethodOptions) }}</span>
+          <span v-else>{{
+            displayOptionLabel(row.anstWayCode, anesthesiaMethodOptions, 'anst')
+          }}</span>
         </template>
       </ElTableColumn>
       <ElTableColumn label="术者" width="110" align="center">
@@ -473,7 +560,7 @@ function displayMainOprn(flag?: string): string {
           <span v-else>{{ displayHomepageEmpty(row.asit2Name) }}</span>
         </template>
       </ElTableColumn>
-      <ElTableColumn label="护士" width="110" align="center">
+      <ElTableColumn label="巡回护士" width="120" align="center">
         <template #default="{ row }">
           <ElSelect
             v-if="!props.readonly"
@@ -505,10 +592,12 @@ function displayMainOprn(flag?: string): string {
             filterable
             :placeholder="HOMEPAGE_EMPTY_DISPLAY"
             class="w-full"
+            :filter-method="filterAnesthetistOptions"
+            @visible-change="onAnesthetistSelectVisibleChange"
             @change="markDirty"
           >
             <ElOption
-              v-for="opt in optionsWithCurrent(row.anstDrName, anesthetistOptions)"
+              v-for="opt in optionsWithCurrent(row.anstDrName, displayedAnesthetistOptions)"
               :key="'an-' + opt.value"
               :label="opt.label"
               :value="opt.value"
@@ -554,5 +643,10 @@ function displayMainOprn(flag?: string): string {
         </template>
       </ElTableColumn>
     </ElTable>
+
+    <MrmsProcedurePicker
+      v-model="procedurePickerVisible"
+      @confirm="handleProcedureConfirm"
+    />
   </div>
 </template>

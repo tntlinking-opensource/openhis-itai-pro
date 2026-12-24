@@ -1,7 +1,7 @@
 # 门诊挂号 · 应用服务详细设计（SDD）
 
 > 编码：AS-OP-FIN-001-SDD  
-> 版本：v3.39 | 日期：2026-10-13 | 作者：（待填）
+> 版本：v3.44 | 日期：2026-10-21 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -103,7 +103,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 类型 | 方法 | 用于 IF |
 | --- | --- | --- |
 | `PatientQueryService` | `searchPatientsPaged`、`checkRegistrationDuplicatePatient`、`loadPatientDetail`、`findPatientByIdCard` | IF-REG-02/03/06 |
-| `PatientDomainService` | `registerPatient`、`updatePatientPhone`、`updatePatientAddress` | IF-REG-06（未命中建档 / 复用时回写联系电话 **BR-REG-018**、地址全文 **BR-REG-019**） |
+| `PatientDomainService` | `registerPatient`、`updatePatientPhone`、`updatePatientAddress`、`updatePatientName` | IF-REG-06（未命中建档 / 复用时回写联系电话 **BR-REG-018**、地址全文 **BR-REG-019**、姓名 **BR-REG-026**） |
 | `OrganizationQueryService` | `listOrganizationsForOutpatientRegistration`、`loadOrganizationByIdForDisplay` | IF-REG-01/04/06 |
 | `PractitionerQueryService` | `listActivePractitionersByResolvedRoleScope`、`findById` | IF-REG-01/05/06 |
 | `PractitionerRoleQueryService` | （经 **`PractitionerRoleScopeLoader`**）`listPractitionerIdsWithActiveRoleId`、`listPractitionerIdsWithActiveRoleIdInOrganizations` | IF-REG-01/05 Pre |
@@ -169,7 +169,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | IF-REG-09 | `validateCancelable` | 退号可否校验 | `POST /api/app/outpatientRegistration/validateCancelable` |
 | IF-REG-10 | `cancelWithRefund` | 退号提交并联动退费 | `POST /api/app/outpatientRegistration/cancelWithRefund` |
 | IF-REG-11 | `printRegisterTicket` | 补打挂号单 | `POST /api/app/outpatientRegistration/printRegisterTicket` |
-| IF-REG-15 | `changeRegistrationDepartment` | 修改挂号科室 | `POST /api/app/outpatientRegistration/changeRegistrationDepartment` |
+| IF-REG-15 | `changeRegistrationDepartment` | 修改挂号科室/医生 | `POST /api/app/outpatientRegistration/changeRegistrationDepartment` |
+| IF-REG-16 | （共享）`listRevisableSelfPayChannels` / `reviseSelfPayChannelCodes` | 按支付明细自付行改渠道（单渠道整单 / 多渠道分行） | `POST /api/app/paymentChannelRevise/{method}` |
 
 ### 3.1.1 编排约定（应用层如何实现 AS §4）
 
@@ -346,6 +347,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `organizationId` | Long | N | 科室筛选 |
+| `healthcareServiceId` | Long | N | 号源类型；传入时仅返回可接诊该号源的医师（改科室弹窗，**BR-REG-014**） |
 | `keyword` | String | N | 医生关键字 |
 
 **Response**
@@ -365,6 +367,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 **关键校验**
 
 - 若传 `organizationId` 则按该挂号科室过滤；未传则仅在**门诊科室（`OrganizationClassification.CLINIC`）**范围内解析激活医师岗，**排除**仅在住院科室挂医师岗的人员。
+- 若传 `healthcareServiceId`，在科室收窄结果上再按医师可接诊号源过滤（与挂号下拉 **BR-REG-014** 同口径）。
 
 **Mapper 接口方法签名**
 
@@ -374,9 +377,10 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 | 序号 | 阶段 | 调用 | 输入要点 | 说明 |
 | --- | --- | --- | --- | --- |
-| 1 | Gate | 参数门禁 | `organizationId` 可空 | 参数结构非法直接失败 |
+| 1 | Gate | 参数门禁 | `organizationId` / `healthcareServiceId` 可空 | 参数结构非法直接失败 |
 | 2 | Pre | `PractitionerRoleScopeLoader#listActivePractitionersForOutpatientRegistration(ROLE_DOCTOR, organizationId)` → 内部 `OrganizationQueryService#listOrganizationsForOutpatientRegistration`（未传科室时）→ `PractitionerRoleQueryService#listPractitionerIdsWithActiveRoleIdInOrganizations` / `#listPractitionerIdsWithActiveRoleId` → `PractitionerQueryService#listActivePractitionersByResolvedRoleScope` | 门诊科室 + 医师岗位 | 仅读路径 |
-| 3 | Asm | `OutpatientRegistrationMapper#toListPractitionersResponse` | ②结果 | 仅 DTO 装配 |
+| 2b | Pre | （可选）`PractitionerHealthcareServiceResolver#loadHealthcareServiceIdsByPractitioner` 按 `healthcareServiceId` 过滤 | 号源类型 | 改科室弹窗收窄 |
+| 3 | Asm | `OutpatientRegistrationMapper#toListPractitionersResponse` | ②/②b 结果 | 仅 DTO 装配 |
 
 ### 3.7 IF-REG-06 `preRegisterSettlement`（确认挂号预结算）
 
@@ -387,7 +391,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `patientId` | Long | N | 已选患者ID（有值时直接复用） |
-| `name` | String | N | 患者姓名（仅 `patientId` 为空且需新建时必填） |
+| `name` | String | N | 患者姓名（仅 `patientId` 为空且需新建时必填）；复用既有患者时非空且与主档不同则 `updatePatientName` 回写（**BR-REG-026**）；空串不覆盖 |
 | `gender` | String | N | 性别（仅 `patientId` 为空且需新建时必填） |
 | `idCardNo` | String | N | 身份证号（可选；有值时用于先查后建） |
 | `phone` | String | N | 联系电话：新建时写入主档；复用既有患者时非空且与主档不同则 `updatePatientPhone` 回写（**BR-REG-018**） |
@@ -423,7 +427,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 **关键校验**
 
-- 先执行患者分流（有 `patientId` 直用 / 无则 `idCardNo` 命中复用 / 未命中新建）；**复用路径**若 `phone` 非空且与主档不一致，则 **`PatientDomainService#updatePatientPhone`** 回写主档（**BR-REG-018**，列表 `contactPhone` 读主档）；若 `address` 非空且与主档不一致，则 **`PatientDomainService#updatePatientAddress`** 回写主档地址全文（**BR-REG-019**，患者管理「详细地址」读 `Patient.address`）；再按 **`OutpatientSameDaySameDeptDuplicatePolicy`** 决定是否做 **BR-REG-011** 重复挂号校验（`EncounterQueryService#checkOutpatientDuplicateRegistration`：`OutpatientDuplicateCheckQuery` 含 **`patientId`、`organizationId`（挂号科室）**、**`registrationDate`**（与本次开立 `occurredAt` 同一日历日，通常取预结算编排起始时刻））；**产品默认**命中则 **`REG-BIZ-409`**；院点以常量启动注入 `allowsSameDaySameDeptMultiple=true` 时跳过读侧校验，并在开立命令置 **`skipSameDaySameDeptDuplicateCheck=true`**（领域同步跳过 **BR-ENC-011**；**禁止 yml**）。
+- 先执行患者分流（有 `patientId` 直用 / 无则 `idCardNo` 命中复用 / 未命中新建）；**复用路径**若 `phone` 非空且与主档不一致，则 **`PatientDomainService#updatePatientPhone`** 回写主档（**BR-REG-018**，列表 `contactPhone` 读主档）；若 `address` 非空且与主档不一致，则 **`PatientDomainService#updatePatientAddress`** 回写主档地址全文（**BR-REG-019**，患者管理「详细地址」读 `Patient.address`）；若 `name` 非空且与主档不一致，则 **`PatientDomainService#updatePatientName`** 回写主档姓名及检索码（**BR-REG-026**，列表/历史就诊读主档姓名）；再按 **`OutpatientSameDaySameDeptDuplicatePolicy`** 决定是否做 **BR-REG-011** 重复挂号校验（`EncounterQueryService#checkOutpatientDuplicateRegistration`：`OutpatientDuplicateCheckQuery` 含 **`patientId`、`organizationId`（挂号科室）**、**`registrationDate`**（与本次开立 `occurredAt` 同一日历日，通常取预结算编排起始时刻））；**产品默认**命中则 **`REG-BIZ-409`**；院点以常量启动注入 `allowsSameDaySameDeptMultiple=true` 时跳过读侧校验，并在开立命令置 **`skipSameDaySameDeptDuplicateCheck=true`**（领域同步跳过 **BR-ENC-011**；**禁止 yml**）。
 - **BR-REG-020**：号源展示名「复诊0元号」（`HealthcareServiceConstants.NAME_HISTORICAL_FOLLOW_UP`；**按 `name` trim 精确匹配**，不按 `bus_no`）时，主数据加载后调用 **`OutpatientHistoricalFollowUpRegistrationGate#assertEligibleForHistoricalFollowUpRegistration`**；`EncounterQueryService#existsQualifyingHistoricalFollowUpPriorVisit` 判定同患者同科室、`reception_time` 起 72h 内、已接诊（`IN_PROGRESS`/`ON_HOLD`/`DISCHARGED`），排除复诊0元号自身；不满足 → **`REG-BIZ-420`**。
 - **BR-REG-001**：`practitionerId` 可空（未选则挂到科室）；指定医师时须写活动 `REGISTRATION_DOCTOR`。
 - 指定 `practitionerId` 时须 **`PractitionerHealthcareServiceSupport#assertPractitionerAcceptsHealthcareService`**（**BR-REG-014**）；未配置可接诊号源或号源越界 → **`PRACTITIONER_ROLE_RULE_CONFLICT`**。
@@ -448,6 +452,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 - `toRegisterPatientCommand(PreRegisterSettlementRequest): RegisterPatientCommand`
 - `toUpdatePatientPhoneCommand(Long patientId, String phone): UpdatePatientPhoneCommand`
 - `toUpdatePatientAddressCommand(Long patientId, String address): UpdatePatientAddressCommand`
+- `toUpdatePatientNameCommand(Long patientId, String name): UpdatePatientNameCommand`
 - `toRegisterOutpatientEncounterCommand(PreRegisterSettlementRequest, Organization, HealthcareService, PatientCoreQueryModel, Long, String, LocalDateTime, String registrationPractitionerDisplayName): RegisterOutpatientEncounterCommand`
 - `toCreateChargeItemCommand(PreRegisterSettlementRequest, ChargeItemDefinition, Long encounterId): CreateChargeItemCommand`
 - `toCreatePaymentDraftFromPreSettleCommand(PreRegisterSettlementRequest, Long encounterId, Long chargeItemId, java.math.BigDecimal chargeItemAmount, List<PaymentDetailItemCommand> details): CreatePaymentDraftFromPreSettleCommand`（`chargeItemAmount` 须与已落库 `ChargeItem.amount` 一致）
@@ -460,6 +465,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 2 | Pre | 患者分流（应用层编排） | `patientId/idCardNo/name/gender/phone/address` | 有 `patientId` 则直用；无则 `idCardNo` 有值时按 `PatientQueryService#findPatientByIdCard` 命中复用；未命中或未传 `idCardNo` 走步骤3 |
 | 2a | Cmd | `PatientDomainService#updatePatientPhone(UpdatePatientPhoneCommand)`（条件） | `OutpatientRegistrationMapper#toUpdatePatientPhoneCommand(patientId, phone)` | **BR-REG-018**：仅步骤2复用既有患者且表单 `phone` 非空且与主档不一致时执行；写库点：Patient.phone |
 | 2b | Cmd | `PatientDomainService#updatePatientAddress(UpdatePatientAddressCommand)`（条件） | `OutpatientRegistrationMapper#toUpdatePatientAddressCommand(patientId, address)` | **BR-REG-019**：仅步骤2复用既有患者且 `address` 非空且与主档不一致时执行；写库点：Patient.address（全文） |
+| 2c | Cmd | `PatientDomainService#updatePatientName(UpdatePatientNameCommand)`（条件） | `OutpatientRegistrationMapper#toUpdatePatientNameCommand(patientId, name)` | **BR-REG-026**：仅步骤2复用既有患者且表单 `name` 非空且与主档不一致时执行；写库点：Patient.name / py_str / wb_str |
 | 3 | Cmd | `PatientDomainService#registerPatient(RegisterPatientCommand)` | `name/gender/idCardNo/phone/address/birthDate` + `CurrentManagedOrganizationIdsResolver#requireSessionOrganizationUnitId` | 仅当步骤2未命中患者时执行，建档命令的 `organizationId` 由会话机构解析，写库点：Patient（含可选地址全文） |
 | 4 | Pre | `OutpatientSameDaySameDeptDuplicatePolicy` →（默认）`EncounterQueryService#checkOutpatientDuplicateRegistration` | 策略默认：`OutpatientDuplicateCheckQuery`：`patientId`、`organizationId`（挂号科室）、`registrationDate`（与本次 `occurredAt` 同日）；院点常量注入 `allowsSameDaySameDeptMultiple=true` 时整步跳过 | 默认口径见 **DM-ADM-002** §6.2.9 / **BR-ENC-011**；命中则失败；国基等放宽院点跳过 **REG-BIZ-409**（不配 yml） |
 | 5 | Pre | `ContractQueryService#findContractById` | `contractId` | 不存在则失败 |
@@ -486,7 +492,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `paymentDraftId` | Long | Y | 支付草稿ID |
-| `paymentDetails` | `List<PaymentDetailDto>` | Y | 支付明细 |
+| `paymentDetails` | `List<PaymentDetailDto>` | Y | 个人现金组合收款明细（**可多条**；合计=权威个人现金；`SCAN_PAY` 至多一条；**BR-REG-024**）；零现金可空 |
 
 **Response**
 
@@ -741,7 +747,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 1 | Gate | 参数门禁 | `encounterId/cancelReason/refundRequestId` | 缺失直接失败 |
 | 2 | Pre | 复用 IF-REG-09 序号 2~5 | `encounterId` | 若可退校验失败则终止并返回 `REFUND-BIZ-403` |
 | 3 | Cmd | `EncounterDomainService#cancelOutpatientRegistration(CancelOutpatientRegistrationCommand)` | 就诊+原因+`cancelAt` | 第一写库点：就诊取消；发布后 `OutpatientRegistrationCancelledEvent` 须含 `statusEnum`/`cancelledAt`，供门诊信息/挂号列表/挂号单QueryService更新就诊状态与结束时刻 |
-| 4 | Cmd | `PaymentReconciliationDomainService#requestOutpatientRefund(RequestOutpatientRefundCommand)` | 原单 `contractNo` + **原路渠道明细**（`listPaymentRecDetailsByPaymentId` → `toRegistrationCancelRefundPaymentDetails`） | 第二写库点：逆向单 `REFUND_PROCESSING`+`relation_id`+`paymentDetails`（含统筹/个账/自付）；原单保持 `SUCCESS`；**非零元**无渠道明细 → `PAYMENT_RECONCILIATION_INVALID_ARGUMENT`；**零元号**允许空明细 |
+| 4 | Cmd | `PaymentReconciliationDomainService#requestOutpatientRefund(RequestOutpatientRefundCommand)` | 原单 `contractNo` + **原路渠道明细**（`listPaymentRecDetailsByPaymentId` → `toRegistrationCancelRefundPaymentDetails`）；**`enterer_id`=退号当前操作员**（谁退记谁的账，**BR-REF-022**） | 第二写库点：逆向单 `REFUND_PROCESSING`+`relation_id`+`paymentDetails`（含统筹/个账/自付）；原单保持 `SUCCESS`；**非零元**无渠道明细 → `PAYMENT_RECONCILIATION_INVALID_ARGUMENT`；**零元号**允许空明细 |
 | 5 | Cmd | `PaymentReconciliationDomainService#completeRegistrationCancelRefund(CompleteRegistrationCancelRefundCommand)` | 原单+逆向单主键 | 第三写库点：逆向单 `REFUNDED`，**唯一** `OutpatientRefundCompletedEvent` |
 | 6 | Cmd | `ChargeItemDomainService#returnRegistrationRefundChargeItems(ReturnRegistrationRefundChargeItemsCommand)` | 就诊上下文 | 第四写库点：收费项回退 |
 | 7 | Cmd | `InvoiceDomainService#writeoffInvoiceAndCreateRedRecord(WriteoffInvoiceAndCreateRedRecordCommand)` | 发票上下文 | 若存在已开票记录则执行；否则跳至步骤8 |
@@ -819,7 +825,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 4 | Asm | `OutpatientRegistrationMapper#toPrintRegisterTicketResponse` | ②或③结果 | 仅 DTO 装配 |
 | 5 | — | — | — | 打印计数由 `RegistrationSlipPrintedEvent` 驱动QueryService最终一致更新（本 IF 无同步写库 Cmd） |
 
-### 3.13 IF-REG-15 `changeRegistrationDepartment`（修改挂号科室）
+### 3.13 IF-REG-15 `changeRegistrationDepartment`（修改挂号科室/医生）
 
 **HTTP**：`POST /api/app/outpatientRegistration/changeRegistrationDepartment`
 
@@ -828,32 +834,35 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `encounterId` | Long | Y | 门诊就诊 |
-| `departmentId` | Long | Y | 目标门诊科室 |
+| `departmentId` | Long | Y | 目标门诊科室（可与当前相同） |
+| `practitionerId` | Long | N | 目标挂号医生；空/不传表示清空 |
 
 **Response**
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `success` | Boolean | 院内科室已改 |
+| `success` | Boolean | 院内修改成功 |
 | `insurancePlatformChanged` | Boolean | 已撤销并按新科室重挂 2201 时为 true |
 
 **关键校验（BR-REG-023）**
 
 - 就诊须为 `AMB`，状态仅 `PLANNED`/`REGISTERED`/`TRIAGED`/`IN_PROGRESS`/`ON_HOLD`。
-- 目标须在启用门诊科室列表中，且与当前 `organizationId` 不同。
-- 同日同科防重沿用 **BR-REG-011**；院点放宽时命令 `skipSameDaySameDeptDuplicateCheck=true`。
-- 已平台挂号且预结算/正式结算存在 → `REG-BIZ-409`，提示先取消或退号。
-- 已平台挂号时目标科室 `yb_no` 必填；人员编号取平台映射；参保地取当日人员缓存，空则拒绝并提示重新读卡。
+- 目标须在启用门诊科室列表中；科室或医生至少一项相对当前有变化。
+- 非空 `practitionerId` 须属目标科室可挂号门诊医生范围，否则 `REG-BIZ-404`。
+- 非空 `practitionerId` 且就诊已有 `serviceTypeId` 时，须可接诊该号源类型（`PractitionerHealthcareServiceResolver#assertPractitionerAcceptsHealthcareService`，与 **BR-REG-014** 同口径）；**不改** `serviceTypeId`、**不重占** Slot。
+- 科室变化时同日同科防重沿用 **BR-REG-011**；院点放宽时命令 `skipSameDaySameDeptDuplicateCheck=true`。
+- **仅科室变化**且已平台挂号时：预结算/正式结算存在 → `REG-BIZ-409`；目标科室 `yb_no` 必填；人员编号取平台映射；参保地取当日人员缓存。
+- **仅改医生**不触发医保重挂，也不做已结算科室门禁。
 
 **领域编排序列（严格顺序）**
 
 | 序号 | 阶段 | 调用 | 说明 |
 | --- | --- | --- | --- |
 | 1 | Gate | 参数与门诊类别、状态 | 缺参 `REG-VAL-001`；状态不允许 `REG-BIZ-409` |
-| 2 | Pre | 启用门诊科室、平台挂号快照 | 非门诊科室 `REG-BIZ-404`；已上传费用或已结算拒绝 |
-| 3 | Cmd | `EncounterDomainService#correctOutpatientRegistrationDepartment` | 只写就诊 `organization_id` |
-| 4 | Cmd | `ChargeItemDomainService#retargetRegistrationFeeDepartment` | 仅号源锚点挂号费行的开单/执行/成本科室 |
-| 5 | Cmd | 已平台挂号时先 2202（11 与 12）再 2201（11） | 身份证凭证；参保地用当日人员缓存；失败回滚步骤 3～4 |
+| 2 | Pre | 启用门诊科室、可选医生属科且可接诊本单号源、（科室变时）平台挂号快照 | 非门诊科室/医生不属科 `REG-BIZ-404`；号源不在医师可接诊范围则拒绝；科室变且已上传费用或已结算拒绝 |
+| 3 | Cmd | `EncounterDomainService#correctOutpatientRegistrationDepartment` | 条件写 `organization_id` 与/或 `REGISTRATION_DOCTOR`；不改 `service_type_id` |
+| 4 | Cmd | （科室变）`ChargeItemDomainService#retargetRegistrationFeeDepartment` | 仅号源锚点挂号费行的开单/执行/成本科室 |
+| 5 | Cmd | （科室变且已平台挂号）先 2202（11 与 12）再 2201（11） | 身份证凭证；参保地用当日人员缓存；失败回滚步骤 3～4 |
 
 ## 4. QueryService 与事件刷新
 
@@ -874,7 +883,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | IF-REG-07 | `payRegisterFee` | 3→8 | `AccountDomainService#openEncounterAccounts` → `ChargeItemQueryService#loadChargeItemsByIds`（草稿关联 ID 门禁）→ `PaymentReconciliationDomainService#settleOutpatientPayment` → `ChargeItemDomainService#settleChargeItems` → `InvoiceAfterPaymentOrchestration#createDraftAndScheduleIssueIfPayable`（**BR-REG-017** / **BR-INV-008**）→ `InvoiceDomainService#issueElectronicInvoice`（博思回写，条件） | Account → Payment → ChargeItem（结算态）→ Invoice（条件） |
 | IF-REG-10 | `cancelWithRefund` | 3→7 | `EncounterDomainService#cancelOutpatientRegistration` → `PaymentReconciliationDomainService#requestOutpatientRefund` → `PaymentReconciliationDomainService#completeRegistrationCancelRefund` → `ChargeItemDomainService#returnRegistrationRefundChargeItems` → `InvoiceDomainService#writeoffInvoiceAndCreateRedRecord(条件)` | Encounter → Payment → ChargeItem → Invoice |
 | IF-REG-11 | `printRegisterTicket` | — | 无同步写库 Cmd（仅读查询 + QueryService 最终一致） | — |
-| IF-REG-15 | `changeRegistrationDepartment` | 3→5 | `EncounterDomainService#correctOutpatientRegistrationDepartment` → `ChargeItemDomainService#retargetRegistrationFeeDepartment` →（已平台挂号）2202 再 2201 | Encounter → ChargeItem（挂号费科室）→ 医保挂号 |
+| IF-REG-15 | `changeRegistrationDepartment` | 3→5 | `EncounterDomainService#correctOutpatientRegistrationDepartment` →（科室变）`ChargeItemDomainService#retargetRegistrationFeeDepartment` →（科室变且已平台挂号）2202 再 2201 | Encounter（科室/挂号医生）→ ChargeItem（条件）→ 医保挂号（条件） |
 
 ### 5.2 事务边界与失败回滚
 
@@ -974,6 +983,12 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
+| v3.45 | 2026-11-04 | **IF-REG-15**：指定医生须可接诊本单原号源类型（**BR-REG-014**）；**IF-REG-05** 可选 `healthcareServiceId` 收窄。对齐 **AS v2.53 / BR-REG-023**。 |
+| v3.44 | 2026-10-21 | **IF-REG-15**：支持可选挂号医生、允许科室不变只改医生；列表增 `practitionerId`。对齐 **AS v2.50 / BR-REG-023**、**DM-ADM-002 v1.64**。 |
+| v3.43 | 2026-10-21 | **IF-REG-16**：补齐粒度口径（单渠道整单 / 多渠道分行）；对齐 **AS v2.49** |
+| v3.42 | 2026-10-21 | **IF-REG-16**：落账后改自付渠道（共享 `paymentChannelRevise`；**BR-REG-025** / **BR-PMR-018**）；对齐 **AS v2.48** |
+| v3.41 | 2026-10-21 | IF-REG-10：逆向 UN_PAY `enterer_id`=退号当前操作员（**BR-REF-022** 谁退记谁的账）；对齐 **AS-OP-FIN-003 v1.0.21** |
+| v3.40 | 2026-10-21 | IF-REG-07：`paymentDetails` 组合收款（可多条，扫码至多一条）；对齐 **AS v2.46 · BR-REG-024**；代码先行回写 |
 | v3.39 | 2026-10-13 | 新增 **IF-REG-15** `changeRegistrationDepartment`。列表行增 `organizationId`。对齐 **AS v2.45 / BR-REG-023**、**DM-ADM-002 v1.51**。 |
 | v3.38 | 2026-10-12 | IF-REG-06：**BR-REG-011** 院点放宽（`OutpatientSameDaySameDeptDuplicatePolicy` + 院点常量注入；命令 `skipSameDaySameDeptDuplicateCheck`；不配 yml）。对齐 **AS v2.43**、国基 H22010202493。 |
 | v3.37 | 2026-10-09 | IF-REG-01：响应增补 `serviceTypeFeeById`；**先**全量 `buildServiceTypeFeeById`（绑定 AD SALE）、**再**按医师收窄下拉（**BR-REG-022**）。对齐 **AS v2.42**。 |
@@ -984,6 +999,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | v3.33 | 2026-08-22 | **BR-REG-020**：历史号复诊资格 Gate（`OutpatientHistoricalFollowUpRegistrationGate` + `EncounterQueryService#existsQualifyingHistoricalFollowUpPriorVisit`）；平台种子 `V2__adm_ddl`（`HS_HIST_FOLLOW_UP`）；失败码 `REG-BIZ-420`。对齐 **AS v2.38**。 |
 | v3.32 | 2026-08-06 | **BR-REG-008**：IF-REG-09 可退状态收窄为 `REGISTERED`/`TRIAGED`；已接诊/暂离/完诊 → `CANCEL-BIZ-416`。对齐 **AS v2.36**、**DM-ADM-002 v1.41**、**AS-OP-DOR-001 IF-DOR-06**。 |
 | v3.31 | 2026-08-03 | 退役 `registrationDoctorRequired`：IF-REG-01 不再下发；IF-REG-06 删除必选医生 Gate；**BR-REG-001** 固定医生可选。对齐 **AS v2.35**、**AS-OP-DOR-001 v1.17**。 |
+| v3.46 | 2026-12-02 | IF-REG-06：**BR-REG-026** 复用回写姓名：步骤 2c `updatePatientName`；Mapper 增 `toUpdatePatientNameCommand`；前端读卡后勿聚焦姓名并剥尾部长数字。对齐 **AS v2.54**、**DM-ADM-001**。 |
 | v3.30 | 2026-08-02 | IF-REG-06：**BR-REG-019** 地址全文：Request 增 `address`；新建 `registerPatient` 写入；复用步骤 2b `updatePatientAddress`；Mapper 增 `toUpdatePatientAddressCommand`。对齐 **AS v2.34**。 |
 | v3.29 | 2026-08-01 | IF-REG-06 / 刷新预结算响应增补 **只读展示** `ybActPayDedc` / `ybCvlservFlag` / `ybCvlservPay`（2206 内存透传，不改 totalAmount）；§3.11.1：退号扫码退货金额=BPC `txnAmtFen`；半成功缓存/等额幂等对齐 **AS-OP-FIN-003-SDD v1.0.11**；对齐 **AS v2.32** |
 | v3.28 | 2026-07-30 | **BR-REG-015** 收敛：IF-REG-09 门禁仅账单三态（`CANCEL-BIZ-410`～`412`）；撤销药耗发放门禁 `413`～`415` 与 §2.2 Medication/Device Dispense QS 依赖；药耗收口改由 **AS-OP-FIN-003 IF-REF-04**。对齐 **AS v2.31**。 |

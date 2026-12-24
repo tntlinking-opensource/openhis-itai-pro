@@ -13,6 +13,7 @@ import type {
 
 import type {
   ConditionDefinitionRowResponse,
+  DiagnosisOptionDto,
   EncounterDiagnosisRowDto,
 } from '#/api/doctor-station/diagnosis.types';
 
@@ -51,8 +52,15 @@ const props = withDefaults(
   defineProps<{
     /** 打开时默认西医(1)/中医(2)；中药处方页传 2 */
     defaultMedicineTypeCode?: '1' | '2';
+    /** 弹窗标题；空则「新增诊断」 */
+    dialogTitle?: string;
     encounterId?: string;
     existingDiagnosisList?: EncounterDiagnosisRowDto[];
+    /**
+     * 住院患者疾病诊断类型下拉（`ipt_dise_type_code`）。
+     * 后端全量保存要求批次内必须有「入院诊断/入院初步诊断 + 主诊断」行，新增行须在此选定类型。
+     */
+    iptDiseaseTypeOptions?: DiagnosisOptionDto[];
     modelValue: boolean;
     patientDiagnoses?: DiagnosisItem[];
     patientId?: string;
@@ -60,15 +68,22 @@ const props = withDefaults(
      * 仅选目录回传（病案首页等）：与住院开诊断同一检索弹窗，确定时不写就诊诊断。
      */
     pickOnly?: boolean;
+    /**
+     * 锁定目录来源（如病理 `tumor_morph`）；非空时隐藏中西医切换并下推后端 sourceEnum。
+     */
+    sourceEnum?: string;
     stationScope?: DoctorStationDiagnosisScope;
   }>(),
   {
     defaultMedicineTypeCode: '1',
+    dialogTitle: '',
     encounterId: '',
     existingDiagnosisList: () => [],
+    iptDiseaseTypeOptions: () => [],
     patientDiagnoses: () => [],
     patientId: '',
     pickOnly: false,
+    sourceEnum: '',
     stationScope: 'outpatient',
   },
 );
@@ -109,6 +124,8 @@ const records = ref<ConditionDefinitionRowResponse[]>([]);
 const tableLoading = ref(false);
 const saveLoading = ref(false);
 const selectedRow = ref<ConditionDefinitionRowResponse | null>(null);
+/** 住院新增行的诊断类型（ipt_dise_type_code）；默认空，由医生在弹窗内选定 */
+const appendIptDiseaseTypeCode = ref('');
 const tcmDiseasePick = ref<null | TcmDiagnosisPick>(null);
 const tcmSyndromePick = ref<null | TcmDiagnosisPick>(null);
 /** 中医目录角色：疾病 / 证候分开展示，避免合并列表把证候挤到后面 */
@@ -117,29 +134,54 @@ const catalogTableRef = ref<{ setCurrentRow: (row?: unknown) => void } | null>(n
 
 const isTcmMode = computed(() => medicineTypeCode.value === '2');
 
+/** 是否住院上下文：住院新增行须选患者疾病诊断类型，门诊不展示该下拉 */
+const isInpatientScope = computed(() => props.stationScope === 'inpatient');
+
 const tcmSearchPlaceholder = computed(() =>
   tcmCatalogKind.value === 'syndrome' ? '证候名称或编码' : '疾病名称或编码',
 );
 
+/** 锁定单一目录来源（病理肿瘤形态学等） */
+const lockedSourceEnum = computed(() => String(props.sourceEnum ?? '').trim());
+
+/** 已锁定目录：强制西医检索 UI，不展示中西医切换 */
+const isSourceLocked = computed(() => lockedSourceEnum.value.length > 0);
+
 /**
- * 西医国临选码：住院医生站 + 病案首页 pickOnly（后端 inpatient 接口已收敛 clinical_v2）。
+ * 西医国临选码：住院医生站 + 病案首页 pickOnly（后端 inpatient 默认 clinical_v2）。
+ * 显式锁定其它目录（如 tumor_morph）时不算国临。
  * 门诊西医仍走院内/医保目录。
  */
 const isClinicalV2WesternPick = computed(
-  () => !isTcmMode.value && (props.pickOnly === true || props.stationScope === 'inpatient'),
+  () =>
+    !isTcmMode.value &&
+    !isSourceLocked.value &&
+    (props.pickOnly === true || props.stationScope === 'inpatient'),
 );
 
-/** 编码列标题：国临选码用「国临码」，门诊目录仍用「诊断编码」 */
+/** 弹窗标题 */
+const resolvedDialogTitle = computed(() => {
+  const custom = String(props.dialogTitle ?? '').trim();
+  if (custom) {
+    return custom;
+  }
+  return '新增诊断';
+});
+
+/** 编码列标题：国临选码用「国临码」；锁定目录用「编码」；门诊仍用「诊断编码」 */
 const catalogCodeColumnLabel = computed(() => {
+  if (isSourceLocked.value) {
+    return '编码';
+  }
   if (isClinicalV2WesternPick.value) {
     return '国临码';
   }
   return '诊断编码';
 });
 
-/** 表格名称列标题：中医「名称」；国临「国临诊断名称」；门诊「诊断名称」 */
+/** 表格名称列标题：中医「名称」；国临「国临诊断名称」；锁定目录「名称」；门诊「诊断名称」 */
 const catalogNameColumnLabel = computed(() => {
-  if (isTcmMode.value) {
+  if (isTcmMode.value || isSourceLocked.value) {
     return '名称';
   }
   if (isClinicalV2WesternPick.value) {
@@ -171,17 +213,18 @@ async function loadTcmCatalogPage() {
   selectedRow.value = null;
 }
 
-/** 拉取当前页诊断定义目录（住院/病案首页国临；门诊西医院内医保；中医按病/证切换） */
+/** 拉取当前页诊断定义目录（住院/病案首页国临；病理锁定 tumor_morph；门诊西医院内医保；中医按病/证切换） */
 async function loadDefinitionPage() {
   tableLoading.value = true;
   try {
-    if (isTcmMode.value) {
+    if (isTcmMode.value && !isSourceLocked.value) {
       await loadTcmCatalogPage();
       return;
     }
-    // 住院站 / pickOnly 走 inpatient 前缀 → 后端仅 clinical_v2；门诊走门诊前缀
+    // 住院站 / pickOnly 走 inpatient 前缀 → 默认 clinical_v2；sourceEnum 锁定时覆盖
     const res = await diagnosisHttp.value.httpGetConditionDefinitionMetadata({
       diagnosisKindCode: '1',
+      sourceEnum: lockedSourceEnum.value || undefined,
       keyword: keyword.value.trim() || undefined,
       pageNo: pageNo.value,
       pageSize: pageSize.value,
@@ -251,6 +294,39 @@ function toTcmPick(row: ConditionDefinitionRowResponse): TcmDiagnosisPick {
   };
 }
 
+/** 中医是否至少选了疾病或证候一侧 */
+function hasAnyTcmPick(
+  disease: null | TcmDiagnosisPick,
+  syndrome: null | TcmDiagnosisPick,
+): boolean {
+  return Boolean(disease?.conditionDefinitionId || syndrome?.conditionDefinitionId);
+}
+
+/** 组装中医 confirm 选中项（展示名允许仅一侧） */
+function buildTcmConfirmSelected(
+  disease: null | TcmDiagnosisPick,
+  syndrome: null | TcmDiagnosisPick,
+): DiagnosisItem | null {
+  if (!hasAnyTcmPick(disease, syndrome)) {
+    return null;
+  }
+  const displayName = formatTcmDiagnosisDisplayName(
+    disease?.conditionName,
+    syndrome?.conditionName,
+  );
+  const primary = disease?.conditionDefinitionId ? disease : syndrome;
+  if (!primary?.conditionDefinitionId) {
+    return null;
+  }
+  return {
+    id: primary.conditionDefinitionId,
+    code: primary.conditionCode,
+    name: displayName,
+    medicineType: 'tcm',
+    conditionDefinitionId: primary.conditionDefinitionId,
+  };
+}
+
 /** 切到另一侧目录：清空关键字并加载，已选病/证保留 */
 function switchTcmCatalogIfNeeded(next: TcmCatalogKind) {
   if (tcmCatalogKind.value === next) return;
@@ -309,7 +385,10 @@ function onDialogOpen() {
   saveAsMainDiagnosis.value = false;
   saveAsPersonal.value = false;
   saveAsDepartment.value = false;
-  const defaultCode = props.defaultMedicineTypeCode === '2' ? '2' : '1';
+  appendIptDiseaseTypeCode.value = '';
+  // 锁定目录（病理）强制西医；否则按 defaultMedicineTypeCode
+  const defaultCode =
+    isSourceLocked.value || props.defaultMedicineTypeCode !== '2' ? '1' : '2';
   medicineTypeCode.value = defaultCode;
   medicineType.value = defaultCode === '2' ? 'tcm' : 'western';
   if (encounterMode.value) {
@@ -372,12 +451,9 @@ function handleEncounterRowDblclick(row: ConditionDefinitionRowResponse) {
   if (!row) return;
   selectedRow.value = row;
   applyEncounterRowPick(row);
-  // 中医须病+证齐备才保存；未齐备时双击仅写入当前侧候选
+  // 中医不强制一病一症：当前已选疾病或证候即可保存
   if (isTcmMode.value) {
-    if (
-      !tcmDiseasePick.value?.conditionDefinitionId ||
-      !tcmSyndromePick.value?.conditionDefinitionId
-    ) {
+    if (!hasAnyTcmPick(tcmDiseasePick.value, tcmSyndromePick.value)) {
       return;
     }
     void handleEncounterConfirmSave();
@@ -391,38 +467,33 @@ function buildEncounterAppendRow(): EncounterDiagnosisRowDto | null {
   if (isTcmMode.value) return null;
   const resolved = selectedRow.value;
   if (!resolved) return null;
-  return {
+  const row: EncounterDiagnosisRowDto = {
     conditionDefinitionId: resolved.conditionDefinitionId,
     conditionCode: resolved.conditionCode ?? '',
     conditionDefinitionName: resolved.conditionName ?? '',
     medicineType: resolved.medicineType,
     ybNo: resolved.ybNo ?? undefined,
   };
+  // 住院才带诊断类型；门诊走医保医疗类别，不写该字段
+  if (isInpatientScope.value) {
+    const typeCode = appendIptDiseaseTypeCode.value.trim();
+    row.iptDiseaseTypeCode = typeCode || undefined;
+    const typeOption = props.iptDiseaseTypeOptions.find((opt) => opt.value === typeCode);
+    row.iptDiseaseTypeText = typeOption?.label ?? undefined;
+  }
+  return row;
 }
 
 /** pickOnly：组装 confirm 载荷并关闭（不落就诊诊断） */
 async function handlePickOnlyConfirm() {
   if (isTcmMode.value) {
-    if (!tcmDiseasePick.value?.conditionDefinitionId) {
-      ElMessage.warning('请先选择中医疾病');
+    const selected = buildTcmConfirmSelected(tcmDiseasePick.value, tcmSyndromePick.value);
+    if (!selected) {
+      ElMessage.warning('请先选择中医疾病或证候');
       return;
     }
-    if (!tcmSyndromePick.value?.conditionDefinitionId) {
-      ElMessage.warning('请先选择中医证候');
-      return;
-    }
-    const displayName = formatTcmDiagnosisDisplayName(
-      tcmDiseasePick.value.conditionName,
-      tcmSyndromePick.value.conditionName,
-    );
     emit('confirm', {
-      selected: {
-        id: tcmDiseasePick.value.conditionDefinitionId,
-        code: tcmDiseasePick.value.conditionCode,
-        name: displayName,
-        medicineType: 'tcm',
-        conditionDefinitionId: tcmDiseasePick.value.conditionDefinitionId,
-      },
+      selected,
       saveAsMainDiagnosis: saveAsMainDiagnosis.value,
       saveAsCommon: false,
       saveAsPersonal: false,
@@ -452,6 +523,17 @@ async function handlePickOnlyConfirm() {
   closeDialog();
 }
 
+/** 住院批次里是否已有「入院诊断/入院初步诊断 + 主诊断」行（与后端 BR-IP-DOD-013 同口径） */
+function hasAdmissionPrimaryInBatch(rows: EncounterDiagnosisRowDto[]): boolean {
+  // 入院侧类型码：31 入院诊断、3 入院初步诊断
+  const admissionTypeCodes = new Set(['31', '3']);
+  return rows.some((row) => {
+    const typeCode = String(row.iptDiseaseTypeCode ?? '').trim();
+    // 只有带主诊断标记且类型属入院侧才算入院主诊
+    return Number(row.mainDiagnosisFlag) === 1 && admissionTypeCodes.has(typeCode);
+  });
+}
+
 /** 选中定义并入列表并提交保存；中医走病证组批次，西医走就诊诊断批次 */
 async function handleEncounterConfirmSave(pick?: ConditionDefinitionRowResponse | null) {
   if (pick) {
@@ -473,12 +555,8 @@ async function handleEncounterConfirmSave(pick?: ConditionDefinitionRowResponse 
   }
 
   if (isTcmMode.value) {
-    if (!tcmDiseasePick.value?.conditionDefinitionId) {
-      ElMessage.warning('请先选择中医疾病');
-      return;
-    }
-    if (!tcmSyndromePick.value?.conditionDefinitionId) {
-      ElMessage.warning('请先选择中医证候');
+    if (!hasAnyTcmPick(tcmDiseasePick.value, tcmSyndromePick.value)) {
+      ElMessage.warning('请先选择中医疾病或证候');
       return;
     }
     saveLoading.value = true;
@@ -492,14 +570,22 @@ async function handleEncounterConfirmSave(pick?: ConditionDefinitionRowResponse 
         props.stationScope,
       );
       if (result === 'duplicate') {
-        ElMessage.info('该病证组已在当前列表中');
+        ElMessage.info('该中医诊断已在当前列表中');
         return;
       }
+      const commonDefinitionId =
+        tcmDiseasePick.value?.conditionDefinitionId ||
+        tcmSyndromePick.value?.conditionDefinitionId;
+      const commonSyndromeId =
+        tcmDiseasePick.value?.conditionDefinitionId &&
+        tcmSyndromePick.value?.conditionDefinitionId
+          ? tcmSyndromePick.value.conditionDefinitionId
+          : undefined;
       await bindCommonIfNeeded({
-        conditionDefinitionId: tcmDiseasePick.value.conditionDefinitionId,
-        syndromeDefinitionId: tcmSyndromePick.value.conditionDefinitionId,
+        conditionDefinitionId: commonDefinitionId,
+        syndromeDefinitionId: commonSyndromeId,
       });
-      ElMessage.success('中医病证已保存');
+      ElMessage.success('中医诊断已保存');
       emit('saved');
       closeDialog();
     } finally {
@@ -532,6 +618,11 @@ async function handleEncounterConfirmSave(pick?: ConditionDefinitionRowResponse 
     merged = [...cleared, append];
   } else {
     merged = [...props.existingDiagnosisList, append];
+  }
+  // 住院：最终批次必须含「入院诊断/入院初步诊断 + 主诊断」行，否则后端直接拒绝保存
+  if (isInpatientScope.value && !hasAdmissionPrimaryInBatch(merged)) {
+    ElMessage.warning('住院诊断须有一条入院诊断（或入院初步诊断）并设为主诊断，请选择诊断类型后重试');
+    return;
   }
   saveLoading.value = true;
   try {
@@ -571,31 +662,29 @@ function applyLegacyRowPick(row: DiagnosisItem | undefined) {
 /** 本地候选确认：先落常用模板，再回传选中结果 */
 async function handleLegacyConfirm() {
   if (legacyIsTcmMode.value) {
-    if (!legacyTcmDiseasePick.value?.conditionDefinitionId) {
-      ElMessage.warning('请先选择中医疾病');
+    const selected = buildTcmConfirmSelected(
+      legacyTcmDiseasePick.value,
+      legacyTcmSyndromePick.value,
+    );
+    if (!selected) {
+      ElMessage.warning('请先选择中医疾病或证候');
       return;
     }
-    if (!legacyTcmSyndromePick.value?.conditionDefinitionId) {
-      ElMessage.warning('请先选择中医证候');
-      return;
-    }
+    const commonDefinitionId =
+      legacyTcmDiseasePick.value?.conditionDefinitionId ||
+      legacyTcmSyndromePick.value?.conditionDefinitionId;
+    const commonSyndromeId =
+      legacyTcmDiseasePick.value?.conditionDefinitionId &&
+      legacyTcmSyndromePick.value?.conditionDefinitionId
+        ? legacyTcmSyndromePick.value.conditionDefinitionId
+        : undefined;
     const commonOk = await bindCommonIfNeeded({
-      conditionDefinitionId: legacyTcmDiseasePick.value.conditionDefinitionId,
-      syndromeDefinitionId: legacyTcmSyndromePick.value.conditionDefinitionId,
+      conditionDefinitionId: commonDefinitionId,
+      syndromeDefinitionId: commonSyndromeId,
     });
     if (!commonOk) return;
-    const displayName = formatTcmDiagnosisDisplayName(
-      legacyTcmDiseasePick.value.conditionName,
-      legacyTcmSyndromePick.value.conditionName,
-    );
     emit('confirm', {
-      selected: {
-        id: legacyTcmDiseasePick.value.conditionDefinitionId,
-        code: legacyTcmDiseasePick.value.conditionCode,
-        name: displayName,
-        medicineType: 'tcm',
-        conditionDefinitionId: legacyTcmDiseasePick.value.conditionDefinitionId,
-      },
+      selected,
       saveAsMainDiagnosis: saveAsMainDiagnosis.value,
       saveAsCommon: saveAsPersonal.value || saveAsDepartment.value,
       saveAsPersonal: saveAsPersonal.value,
@@ -634,11 +723,8 @@ async function handleLegacyRowDblclick(row: DiagnosisItem | undefined) {
   if (!row) return;
   applyLegacyRowPick(row);
   if (legacyIsTcmMode.value) {
-    // 中医须病+证齐备；未齐备时仅写入，不强制弹警告
-    if (
-      !legacyTcmDiseasePick.value?.conditionDefinitionId ||
-      !legacyTcmSyndromePick.value?.conditionDefinitionId
-    ) {
+    // 中医不强制一病一症：当前已选疾病或证候即可确认
+    if (!hasAnyTcmPick(legacyTcmDiseasePick.value, legacyTcmSyndromePick.value)) {
       return;
     }
     await handleLegacyConfirm();
@@ -667,20 +753,15 @@ watch(medicineType, (next) => {
 
 const encounterConfirmDisabled = computed(() => {
   if (isTcmMode.value) {
-    // 主线：一病一症，疾病与证候均须选定
-    return (
-      !tcmDiseasePick.value?.conditionDefinitionId || !tcmSyndromePick.value?.conditionDefinitionId
-    );
+    // 主线：不再强制一病一症，疾病或证候选一侧即可
+    return !hasAnyTcmPick(tcmDiseasePick.value, tcmSyndromePick.value);
   }
   return !selectedRow.value;
 });
 
 const legacyConfirmDisabled = computed(() => {
   if (legacyIsTcmMode.value) {
-    return (
-      !legacyTcmDiseasePick.value?.conditionDefinitionId ||
-      !legacyTcmSyndromePick.value?.conditionDefinitionId
-    );
+    return !hasAnyTcmPick(legacyTcmDiseasePick.value, legacyTcmSyndromePick.value);
   }
   return !selectedDiagnosis.value;
 });
@@ -690,14 +771,17 @@ const legacyConfirmDisabled = computed(() => {
   <ElDialog
     :model-value="modelValue"
     :width="encounterMode ? '920px' : '880px'"
-    :title="encounterMode ? '新增诊断' : '新增诊断'"
+    :title="resolvedDialogTitle"
     append-to-body
     @update:model-value="onDialogModelValue"
     @open="onDialogOpen"
   >
     <!-- 就诊站：分页检索已发布定义 -->
     <div v-if="encounterMode" class="dx-picker-dialog diagnosis-dialog flex flex-col gap-3">
-      <div class="toolbar-row flex items-center justify-between gap-3">
+      <div
+        v-if="!isSourceLocked"
+        class="toolbar-row flex items-center justify-between gap-3"
+      >
         <ElRadioGroup v-model="medicineTypeCode" class="dx-picker-dialog__kind kind-radio-group">
           <ElRadioButton label="1">西医诊断</ElRadioButton>
           <ElRadioButton label="2">中医诊断</ElRadioButton>
@@ -761,10 +845,7 @@ const legacyConfirmDisabled = computed(() => {
       </div>
       <template v-if="isTcmMode">
         <div class="dx-picker-dialog__form-row form-row flex items-center gap-2">
-          <span
-            class="dx-picker-dialog__label label is-required required w-[70px] shrink-0 text-right"
-            >疾病</span
-          >
+          <span class="dx-picker-dialog__label label w-[70px] shrink-0 text-right">疾病</span>
           <ElInput
             class="min-w-0 flex-1"
             readonly
@@ -773,10 +854,7 @@ const legacyConfirmDisabled = computed(() => {
           />
         </div>
         <div class="dx-picker-dialog__form-row form-row flex items-center gap-2">
-          <span
-            class="dx-picker-dialog__label label is-required required w-[70px] shrink-0 text-right"
-            >证候</span
-          >
+          <span class="dx-picker-dialog__label label w-[70px] shrink-0 text-right">证候</span>
           <ElInput
             class="min-w-0 flex-1"
             readonly
@@ -793,6 +871,24 @@ const legacyConfirmDisabled = computed(() => {
           :model-value="selectedRow?.conditionName || ''"
           placeholder="请先在上方列表中选择诊断"
         />
+      </div>
+      <!-- 住院：新增行须指定患者疾病诊断类型，后端全量保存据此判定入院主诊 -->
+      <div v-if="isInpatientScope" class="dx-picker-dialog__form-row form-row flex items-center gap-2">
+        <span class="dx-picker-dialog__label label w-[70px] shrink-0 text-right">诊断类型</span>
+        <ElSelect
+          v-model="appendIptDiseaseTypeCode"
+          class="min-w-0 flex-1"
+          clearable
+          filterable
+          placeholder="请选择诊断类型"
+        >
+          <ElOption
+            v-for="opt in iptDiseaseTypeOptions"
+            :key="opt.value ?? opt.label"
+            :label="opt.label ?? opt.value"
+            :value="opt.value ?? ''"
+          />
+        </ElSelect>
       </div>
       <div class="form-row checkbox-row flex flex-wrap items-center gap-5">
         <ElCheckbox v-model="saveAsMainDiagnosis">主诊断</ElCheckbox>
@@ -869,10 +965,7 @@ const legacyConfirmDisabled = computed(() => {
       </div>
       <template v-if="legacyIsTcmMode">
         <div class="dx-picker-dialog__form-row form-row flex items-center gap-2">
-          <span
-            class="dx-picker-dialog__label label is-required required w-[70px] shrink-0 text-right"
-            >疾病</span
-          >
+          <span class="dx-picker-dialog__label label w-[70px] shrink-0 text-right">疾病</span>
           <ElInput
             class="min-w-0 flex-1"
             readonly
@@ -881,10 +974,7 @@ const legacyConfirmDisabled = computed(() => {
           />
         </div>
         <div class="dx-picker-dialog__form-row form-row flex items-center gap-2">
-          <span
-            class="dx-picker-dialog__label label is-required required w-[70px] shrink-0 text-right"
-            >证候</span
-          >
+          <span class="dx-picker-dialog__label label w-[70px] shrink-0 text-right">证候</span>
           <ElInput
             class="min-w-0 flex-1"
             readonly

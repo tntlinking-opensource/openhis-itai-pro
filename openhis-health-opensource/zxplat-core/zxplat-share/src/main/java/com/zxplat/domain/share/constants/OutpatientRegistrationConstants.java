@@ -36,12 +36,12 @@ public interface OutpatientRegistrationConstants {
         "存在退费处理中的账单，请待退费完成后再退号";
 
     /**
-     * 退号校验：已接诊/暂离/完诊，须医生先取消接诊（与账单门禁无关，表示医生同意退号）。
+     * 退号校验：已接诊/暂离/完诊，须医生先取消接诊（医生同意退号；取消接诊侧另有非挂号费用清零门禁 BR-DOR-011）。
      */
     String CANCEL_REASON_CODE_NEED_CANCEL_RECEPTION = "CANCEL-BIZ-416";
 
     /**
-     * 已接诊不可直接退号：引导患者回医生站取消接诊。
+     * 已接诊不可直接退号：引导患者回医生站取消接诊（费用先退清后再取消接诊）。
      */
     String CANCEL_MESSAGE_NEED_CANCEL_RECEPTION =
         "请让患者去医生处取消接诊后再退号";
@@ -81,4 +81,21 @@ public interface OutpatientRegistrationConstants {
      */
     String REG_MESSAGE_HISTORICAL_FOLLOW_UP_INELIGIBLE =
         "该患者在本科室近72小时内无已接诊记录，不能使用复诊0元号";
+
+    /**
+     * 医保 2207 后银联明确失败：整单撤销待挂号（IF-REG 扫码失败收口）。
+     */
+    String ABORT_AFTER_UNION_PAY_FAILURE_REASON_CODE = "REG-BIZ-430";
+
+    /**
+     * 银联已扣款（半成功）时禁止按「扫码失败」整单撤销。
+     */
+    String ABORT_AFTER_UNION_PAY_FAILURE_HALF_SUCCESS_MESSAGE =
+        "银联已扣款但挂号未落成，不能按失败撤销：请补结算完成挂号，或先银联退货后再取消";
+
+    /**
+     * 窗口固定提示：网银明确失败且本单已整单回滚。
+     */
+    String ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE =
+        "网银收款失败，本单已撤销，请重新挂号";
 }

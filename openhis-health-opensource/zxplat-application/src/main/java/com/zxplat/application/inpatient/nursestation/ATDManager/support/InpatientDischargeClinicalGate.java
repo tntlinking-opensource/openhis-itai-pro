@@ -4,6 +4,8 @@
  */
 package com.zxplat.application.inpatient.nursestation.ATDManager.support;
 
+import com.zxplat.application.shared.advice.policy.InpatientPendingDispenseClinicalBindingPolicy;
+import com.zxplat.application.shared.advice.policy.InpatientPendingRefundClinicalBindingPolicy;
 import com.zxplat.application.shared.medicaltech.MedicalTechBilateralHomologySupport;
 import com.zxplat.application.inpatient.nursestation.orderexecute.support.NurseStationOrderExecuteListReadAssembler;
 import com.zxplat.domain.administration.organization.entity.Organization;
@@ -40,8 +42,12 @@ import java.util.Set;
 /**
  * 住院出院临床门禁（AS-IP-NUR-002 ATD-03/04/05 与 AS-IP-FIN-003 出院全结 Pre 共用）。
  *
- * <p>口径：长期未停嘱、临时未完结（诊疗仅护士侧 Procedure）、待发/待退药须清零，
+ * <p>口径：长期未停嘱、长期已停嘱未停嘱校对、临时未完结（诊疗仅护士侧 Procedure）、待取/待退按院点策略，
  * 且医技执行科项目须医技侧净剩执行（非自动扣库时医技划价耗材须已发放），方可办理出院或出院全结。
+ * 长期「真正停嘱」= {@code STOPPED} 且 {@code stop_performer_check_id} 非空（护士停嘱校对完成）。
+ * 出 Tab ATD-04 <strong>恒展示</strong>待取/待退行；是否<strong>硬拦</strong>办理出院分别由
+ * {@link InpatientPendingDispenseClinicalBindingPolicy}、{@link InpatientPendingRefundClinicalBindingPolicy}
+ * 决定（产品默认硬拦；院点如国基可放开）。拦与看解耦。
  * 已核发缺追溯码改为前端软提示（{@code listMissingDispenseTraceTips}），本门禁不再硬拦。</p>
  */
 @Component
@@ -57,12 +63,16 @@ public class InpatientDischargeClinicalGate {
     private final MedicalTechBilateralHomologySupport medicalTechBilateralHomologySupport;
     /** 组织只读：临时净态仅计护士侧 Procedure。 */
     private final OrganizationQueryService organizationQueryService;
+    /** 待发药（待取）是否硬拦办理出院（院点可 @Primary 放开；不影响 ATD-04 列表可见）。 */
+    private final InpatientPendingDispenseClinicalBindingPolicy pendingDispenseClinicalBindingPolicy;
+    /** 待退药是否硬拦办理出院（院点可 @Primary 放开；不影响 ATD-04 列表可见）。 */
+    private final InpatientPendingRefundClinicalBindingPolicy pendingRefundClinicalBindingPolicy;
 
     /**
      * 断言就诊已通过出院临床门禁（办理出院 / 出院全结结算写路径）。
      *
      * @param encounterId 就诊主键
-     * @throws BusinessException EX-IP-ATD-301/302/303/307/309
+     * @throws BusinessException EX-IP-ATD-301/302/303/307/309/312
      */
     public void assertDischargeClinicalGatePassed(Long encounterId) {
         if (encounterId == null) {
@@ -74,7 +84,8 @@ public class InpatientDischargeClinicalGate {
         if (blockingReason != null) {
             this.throwDischargeGateExceptionForBlockingReason(blockingReason);
         }
-        if (!this.listDischargePendingMedicationRows(encounterId).isEmpty()) {
+        // Gate：仅策略仍绑定的待取/待退未清零则拒绝；ATD-04 列表可见与是否硬拦解耦
+        if (this.hasDischargeBlockingMedicationRows(encounterId)) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_ATD_303,
                 "患者有待取的药品，请先取药");
@@ -108,10 +119,13 @@ public class InpatientDischargeClinicalGate {
     }
 
     /**
-     * ATD-04/05 共用：出院前待发/待退药行（BR-IP-ATD-015）。
+     * ATD-04 读列表：出院前待发/待退药行（BR-IP-ATD-015）。
+     *
+     * <p>恒展示 {@code PREPARATION}/{@code SUMMARIZED}/{@code PENDING_REFUND}，
+     * <strong>不</strong>受院点「是否硬拦出院」策略影响——拦与看解耦。</p>
      *
      * @param encounterId 就诊主键
-     * @return 阻塞出院的发放行；无则空列表
+     * @return 待发/待退展示行；无则空列表
      */
     public List<MedicationDispenseListQueryModel> listDischargePendingMedicationRows(Long encounterId) {
         List<MedicationDispenseListQueryModel> dispenseRows =
@@ -121,12 +135,34 @@ public class InpatientDischargeClinicalGate {
             if (row == null || row.getStatusEnum() == null) {
                 continue;
             }
-            if (!this.isPendingDischargeDispenseStatus(row.getStatusEnum().getCode())) {
+            // 仅读展示口径：待取/已汇总待发/待退一律可见
+            if (!this.isVisibleDischargePendingDispenseStatus(row.getStatusEnum().getCode())) {
                 continue;
             }
             pendingRows.add(row);
         }
         return pendingRows;
+    }
+
+    /**
+     * 办理出院 / 出院全结：是否存在策略仍绑定的待发/待退行。
+     *
+     * @param encounterId 就诊主键
+     * @return true 表示应抛 EX-IP-ATD-303
+     */
+    private boolean hasDischargeBlockingMedicationRows(Long encounterId) {
+        List<MedicationDispenseListQueryModel> dispenseRows =
+            medicationDispenseQueryService.listMedicationDispensesByEncounter(encounterId);
+        for (MedicationDispenseListQueryModel row : dispenseRows) {
+            if (row == null || row.getStatusEnum() == null) {
+                continue;
+            }
+            // 仅硬拦口径：待发/待退分别受院点策略
+            if (this.isBlockingDischargeDispenseStatus(row.getStatusEnum().getCode())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -180,7 +216,7 @@ public class InpatientDischargeClinicalGate {
     }
 
     /**
-     * 待执行列表阻塞原因：长期未停嘱、长期已停嘱仍有待执行时点、或临时未完结。
+     * 待执行列表阻塞原因：长期未停嘱、长期未停嘱校对、长期已停嘱仍有待执行时点、或临时未完结。
      *
      * @param therapyEnum            长临 code
      * @param statusEnum             状态 code
@@ -201,9 +237,15 @@ public class InpatientDischargeClinicalGate {
         MedicationRequestListQueryModel medRow,
         ServiceRequestListModel svcRow,
         LocalDateTime executionDeadline) {
+        // Gate：长期仍在执（未 STOPPED）→ 出 Tab 标未停嘱，办理出院拒
         if (this.isLongTermNotStopped(therapyEnum, statusEnum)) {
             return InpatientNurseStationConstants.DISCHARGE_BLOCKING_LONG_NOT_STOPPED;
         }
+        // Gate：医生点停不够，须护士停嘱校对写 stop_performer_check_id 才算真正停嘱
+        if (this.isLongTermStoppedWithoutStopAudit(therapyEnum, statusEnum, medRow, svcRow)) {
+            return InpatientNurseStationConstants.DISCHARGE_BLOCKING_LONG_STOP_AUDIT_PENDING;
+        }
+        // Gate：已停嘱校对后仍有停嘱前 pending 槽 → 须先执行/不执行
         if (this.isLongTermStoppedWithPendingExecutionSlots(
             medRow,
             svcRow,
@@ -211,6 +253,7 @@ public class InpatientDischargeClinicalGate {
             executionDeadline)) {
             return InpatientNurseStationConstants.DISCHARGE_BLOCKING_LONG_PENDING_SLOTS;
         }
+        // Gate：临时医嘱净态未完结 → 须先执行
         if (this.isTemporaryNotCompleted(
             therapyEnum, requestTable, requestId, proceduresByRequestKey, svcRow)) {
             return InpatientNurseStationConstants.DISCHARGE_BLOCKING_TEMP_NOT_COMPLETED;
@@ -269,24 +312,34 @@ public class InpatientDischargeClinicalGate {
      * 阻塞原因码 → 业务异常（与 ATD-03 blockingReason 一一对应）。
      *
      * @param blockingReason {@link InpatientNurseStationConstants#DISCHARGE_BLOCKING_*} 码
-     * @throws BusinessException EX-IP-ATD-301/302/307
+     * @throws BusinessException EX-IP-ATD-301/302/307/312
      */
     public void throwDischargeGateExceptionForBlockingReason(String blockingReason) {
+        // 长期未停嘱 → EX-IP-ATD-301
         if (InpatientNurseStationConstants.DISCHARGE_BLOCKING_LONG_NOT_STOPPED.equals(blockingReason)) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_ATD_301,
                 "长期医嘱需要先停嘱");
         }
+        // 长期已停嘱未停嘱校对 → EX-IP-ATD-312
+        if (InpatientNurseStationConstants.DISCHARGE_BLOCKING_LONG_STOP_AUDIT_PENDING.equals(blockingReason)) {
+            throw new BusinessException(
+                InpatientNurseStationConstants.EX_IP_ATD_312,
+                "长期医嘱需要先完成停嘱校对");
+        }
+        // 长期已停嘱仍有 pending 槽 → EX-IP-ATD-307
         if (InpatientNurseStationConstants.DISCHARGE_BLOCKING_LONG_PENDING_SLOTS.equals(blockingReason)) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_ATD_307,
                 "长期医嘱仍有待执行时点，请先执行或不执行登记");
         }
+        // 临时未完结 → EX-IP-ATD-302
         if (InpatientNurseStationConstants.DISCHARGE_BLOCKING_TEMP_NOT_COMPLETED.equals(blockingReason)) {
             throw new BusinessException(
                 InpatientNurseStationConstants.EX_IP_ATD_302,
                 "存在未执行或未完成的临时医嘱，请先执行");
         }
+        // 未知阻塞码：回落通用出院失败，避免静默放行
         throw new BusinessException(
             InpatientNurseStationConstants.EX_IP_ATD_306,
             "出院失败，请刷新后重试");
@@ -464,12 +517,55 @@ public class InpatientDischargeClinicalGate {
      * @return true 表示长期未停
      */
     private boolean isLongTermNotStopped(String therapyEnum, String statusEnum) {
+        // 非长期：不参与「未停嘱」门禁
         if (!TherapyType.LONG_TERM.getCode().equals(therapyEnum)) {
             return false;
         }
+        // 已 STOPPED：交给停嘱校对/pending 槽后续判定
         if (RequestStatus.STOPPED.getCode().equals(statusEnum)) {
             return false;
         }
+        // 长期非 STOPPED（含 VERIFIED）：视为未停嘱
+        return true;
+    }
+
+    /**
+     * 长期已停嘱但护士尚未停嘱校对（{@code stop_performer_check_id} 为空）。
+     *
+     * <p>医生点停只落 {@code STOPPED}；出院认真正停嘱须停嘱校对完成。</p>
+     *
+     * @param therapyEnum 长临 code
+     * @param statusEnum  状态 code
+     * @param medRow      药品请求；非药嘱传 null
+     * @param svcRow      诊疗请求；非诊嘱传 null
+     * @return true 表示停嘱待校，阻塞出院
+     */
+    private boolean isLongTermStoppedWithoutStopAudit(
+        String therapyEnum,
+        String statusEnum,
+        MedicationRequestListQueryModel medRow,
+        ServiceRequestListModel svcRow) {
+        // 非长期：不参与停嘱校对门禁
+        if (!TherapyType.LONG_TERM.getCode().equals(therapyEnum)) {
+            return false;
+        }
+        // 未停嘱：由 isLongTermNotStopped 拦，此处不重复
+        if (!RequestStatus.STOPPED.getCode().equals(statusEnum)) {
+            return false;
+        }
+        Long stopPerformerCheckId = null;
+        // 药嘱：停嘱校对人取 MedicationRequest.stopPerformerCheckId
+        if (medRow != null) {
+            stopPerformerCheckId = medRow.getStopPerformerCheckId();
+        } else if (svcRow != null) {
+            // 诊嘱：停嘱校对人取 ServiceRequest.stopPerformerCheckId
+            stopPerformerCheckId = svcRow.getStopPerformerCheckId();
+        }
+        // 已写停嘱校对痕迹：真正停嘱完成，本条不拦
+        if (stopPerformerCheckId != null) {
+            return false;
+        }
+        // STOPPED 且未停嘱校对：阻塞出院 / 出 Tab 待办
         return true;
     }
 
@@ -549,12 +645,12 @@ public class InpatientDischargeClinicalGate {
     }
 
     /**
-     * 是否为出院门禁关注的待发/待退药状态。
+     * ATD-04 展示：是否为待发/待退可见状态（与是否硬拦无关）。
      *
      * @param statusCode 发放状态 code
-     * @return true 表示阻塞出院
+     * @return true 表示进入出 Tab 待发/待退列表
      */
-    private boolean isPendingDischargeDispenseStatus(String statusCode) {
+    private boolean isVisibleDischargePendingDispenseStatus(String statusCode) {
         if (DispenseStatus.PREPARATION.getCode().equals(statusCode)) {
             return true;
         }
@@ -563,6 +659,33 @@ public class InpatientDischargeClinicalGate {
         }
         if (DispenseStatus.PENDING_REFUND.getCode().equals(statusCode)) {
             return true;
+        }
+        return false;
+    }
+
+    /**
+     * 办理出院硬拦：待发/待退是否纳入门禁（受院点策略）。
+     *
+     * <p>{@code PREPARATION}/{@code SUMMARIZED} 读
+     * {@link InpatientPendingDispenseClinicalBindingPolicy#blocksDischargeOnPendingDispense()}；
+     * {@code PENDING_REFUND} 读
+     * {@link InpatientPendingRefundClinicalBindingPolicy#blocksDischargeOnPendingRefund()}。</p>
+     *
+     * @param statusCode 发放状态 code
+     * @return true 表示该态未清零时拒绝办理出院
+     */
+    private boolean isBlockingDischargeDispenseStatus(String statusCode) {
+        // 待取：产品默认硬拦；国基等院点可放开后置发药，列表仍可见
+        if (DispenseStatus.PREPARATION.getCode().equals(statusCode)) {
+            return this.pendingDispenseClinicalBindingPolicy.blocksDischargeOnPendingDispense();
+        }
+        // 已汇总待发：与 PREPARATION 同硬拦策略
+        if (DispenseStatus.SUMMARIZED.getCode().equals(statusCode)) {
+            return this.pendingDispenseClinicalBindingPolicy.blocksDischargeOnPendingDispense();
+        }
+        // 待退：产品默认硬拦；国基等院点可放开后置确认，列表仍可见
+        if (DispenseStatus.PENDING_REFUND.getCode().equals(statusCode)) {
+            return this.pendingRefundClinicalBindingPolicy.blocksDischargeOnPendingRefund();
         }
         return false;
     }

@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import type { VxePagerEvents } from 'vxe-pc-ui';
 import type { VxeGridInstance } from 'vxe-table';
 
 import type { AdviceProductOption, ProductQueryParams } from '../services/advice.types';
 
-import { computed, nextTick, onBeforeUnmount, reactive, ref, useSlots, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useSlots, watch } from 'vue';
 
 import { Search, Star, StarFilled } from '@element-plus/icons-vue';
 import { useDebounceFn } from '@vueuse/core';
-import { ElButton, ElIcon, ElMessage, ElSwitch } from 'element-plus';
+import { ElButton, ElIcon, ElMessage, ElPagination, ElSwitch } from 'element-plus';
 import { VxeInput, VxePulldown } from 'vxe-pc-ui';
 import { VxeGrid } from 'vxe-table';
 
@@ -91,27 +90,74 @@ const props = withDefaults(
       content: AdviceProductOption[];
       totalElements: number;
     }>;
+    /**
+     * true：选品结果嵌在开立卡行内展开（不浮层）；
+     * false：Vxe 下拉（手术/麻醉等）。
+     */
+    useDialog?: boolean;
+    /** 外部控制目录分类；未传时组件内自管 */
+    category?: AdviceCategory;
+    /** 嵌入态是否自绘分类 Tab；默认 true，锁类目/出院带药时仍按 visibleCategoryTabs 收窄 */
+    showCategoryTabs?: boolean;
+    /** 父级递增时强制打开下拉；已开则只重拉 */
+    reopenNonce?: number;
   }>(),
   {
     displayLabel: '',
     expandNonce: 0,
     focusTriggerNonce: 0,
+    reopenNonce: 0,
     catalogScope: 'ALL',
     lockCategory: undefined,
     categoryEnum: '',
     keepSelectedLabelOnOpen: false,
     disabled: false,
     favoriteKind: undefined,
+    useDialog: false,
+    category: undefined,
+    showCategoryTabs: true,
   },
 );
 
 const emit = defineEmits<{
   select: [row: AdviceProductOption];
   'update:modelValue': [value: string];
+  'update:category': [value: AdviceCategory];
 }>();
 
-const activeCategory = ref<AdviceCategory>('ALL');
+const internalCategory = ref<AdviceCategory>('ALL');
+
+const activeCategory = computed({
+  get: (): AdviceCategory => {
+    if (props.lockCategory === 'MEDICATION') {
+      return 'MEDICATION';
+    }
+    if (props.lockCategory === 'SERVICE') {
+      return 'SERVICE';
+    }
+    if (props.catalogScope === 'MEDICATION_ONLY') {
+      return 'MEDICATION';
+    }
+    return props.category ?? internalCategory.value;
+  },
+  set: (value: AdviceCategory) => {
+    internalCategory.value = value;
+    emit('update:category', value);
+  },
+});
+
+watch(
+  () => props.category,
+  (value) => {
+    if (value == null) return;
+    if (internalCategory.value === value) return;
+    internalCategory.value = value;
+  },
+);
+
 const showPopup = ref(false);
+/** 嵌入态点击外侧判定用宿主根节点 */
+const rootHostRef = ref<HTMLElement | null>(null);
 const keyword = ref('');
 /** 只看库存>0；默认开=后端分页过滤，关则含零库存 */
 const onlyPositiveStock = ref(true);
@@ -119,7 +165,23 @@ const loading = ref(false);
 const options = ref<AdviceProductOption[]>([]);
 const pageNo = ref(1);
 const pageSize = ref(20);
+const pageSizes = [10, 20, 50] as const;
 const total = ref(0);
+
+const DROPDOWN_VISIBLE_ROWS = 5;
+const DROPDOWN_ROW_HEIGHT = 36;
+const DROPDOWN_HEADER_HEIGHT = 36;
+function resolveDropdownGridHeight(rowCount: number): number {
+  const rows =
+    rowCount > 0 ? Math.min(rowCount, DROPDOWN_VISIBLE_ROWS) : DROPDOWN_VISIBLE_ROWS;
+  return DROPDOWN_HEADER_HEIGHT + rows * DROPDOWN_ROW_HEIGHT;
+}
+
+const pageCountText = computed(() => {
+  const size = Math.max(1, pageSize.value || 1);
+  const pages = Math.max(1, Math.ceil((total.value || 0) / size));
+  return `共 ${pages} 页`;
+});
 /** 远程拉取代数：忽略关闭后/连续打开时的过期响应 */
 let loadGeneration = 0;
 
@@ -193,8 +255,10 @@ const visibleCategoryTabs = computed(() => {
   return ADVICE_CATEGORY_TABS;
 });
 
-/** 锁定类目时不展示「全部/药品/诊疗」切页 */
-const showCategoryTabs = computed(() => visibleCategoryTabs.value.length > 0);
+/** 锁定类目 / 出院带药单药品 / 父级关闭 Tab 时不展示类目切页 */
+const effectiveShowCategoryTabs = computed(
+  () => props.showCategoryTabs !== false && visibleCategoryTabs.value.length > 1,
+);
 
 /** 诊疗锁定时无库存过滤；药品锁定/普通选品保留「只看库存>0」 */
 const showStockFilter = computed(() => props.lockCategory !== 'SERVICE');
@@ -205,7 +269,7 @@ const hasToolbarLeading = computed(() => Boolean(slots['toolbar-leading']));
 
 /** 工具条：有 Tab、库存开关或自定义左侧槽才显示 */
 const showCatalogToolbar = computed(
-  () => showCategoryTabs.value || showStockFilter.value || hasToolbarLeading.value,
+  () => effectiveShowCategoryTabs.value || showStockFilter.value || hasToolbarLeading.value,
 );
 
 function productTableNamesForCategory(cat: AdviceCategory): string[] | undefined {
@@ -289,8 +353,6 @@ function resetEphemeralSearchState() {
   options.value = [];
   gridOptions.data = [];
   total.value = 0;
-  gridOptions.pagerConfig.currentPage = 1;
-  gridOptions.pagerConfig.total = 0;
   keyboardRowIndex.value = -1;
 }
 
@@ -336,6 +398,12 @@ function prepareOpenKeyword() {
   resetEphemeralSearchState();
 }
 
+/** 仅收起选品列表，不清已选药品 */
+function closePopup() {
+  if (!showPopup.value) return;
+  showPopup.value = false;
+}
+
 /** 点击输入框打开下拉 */
 function openPopup() {
   if (props.disabled) {
@@ -356,12 +424,38 @@ function togglePopup() {
     return;
   }
   if (showPopup.value) {
-    showPopup.value = false;
+    closePopup();
     return;
   }
   prepareOpenKeyword();
   showPopup.value = true;
 }
+
+/**
+ * 嵌入态：点选品区外收起列表（分页/开关仍在宿主内，不会误关）。
+ */
+function onDocumentPointerDown(event: MouseEvent) {
+  if (!props.useDialog || !showPopup.value) return;
+  const host = rootHostRef.value;
+  if (!host) return;
+  const target = event.target;
+  if (target instanceof Node && host.contains(target)) return;
+  closePopup();
+}
+
+/** 嵌入态：Esc 只关列表 */
+function onDocumentKeydown(event: KeyboardEvent) {
+  if (!props.useDialog || !showPopup.value) return;
+  if (event.key !== 'Escape') return;
+  if (event.isComposing) return;
+  event.preventDefault();
+  closePopup();
+}
+
+onMounted(() => {
+  document.addEventListener('mousedown', onDocumentPointerDown, true);
+  document.addEventListener('keydown', onDocumentKeydown, true);
+});
 
 /** 下拉打开时绑定检索关键字；收起时回显已选名称（与 `select-table.vue` 同源，否则 `keyword` 不随输入变化、远程搜索不触发） */
 const inputValue = computed({
@@ -440,13 +534,16 @@ const panelPlacement = ref<'bottom' | 'top'>('bottom');
 const gridOptions = reactive({
   autoResize: true,
   border: true,
-  height: DEFAULT_GRID_HEIGHT,
-  rowConfig: { keyField: 'id', isHover: true, isCurrent: true },
+  stripe: true,
+  height: props.useDialog ? resolveDropdownGridHeight(0) : DEFAULT_GRID_HEIGHT,
+  rowConfig: {
+    keyField: 'id',
+    isHover: true,
+    isCurrent: true,
+    height: props.useDialog ? DROPDOWN_ROW_HEIGHT : undefined,
+  },
   pagerConfig: {
-    enabled: true,
-    currentPage: pageNo.value,
-    pageSize: pageSize.value,
-    total: total.value,
+    enabled: false,
   },
   data: [] as AdviceProductOption[],
 });
@@ -455,6 +552,10 @@ const gridOptions = reactive({
  * 按触发器相对视口位置决定弹出方向与表格高度，避免上下被裁切。
  */
 function applyDropdownViewportLayout() {
+  if (props.useDialog) {
+    gridOptions.height = resolveDropdownGridHeight(gridOptions.data.length);
+    return;
+  }
   const el = triggerWrapRef.value;
   if (!el) {
     panelPlacement.value = 'bottom';
@@ -504,6 +605,9 @@ const syncGridCurrentRow = async () => {
 /** 把 options 同步到表格并重置键盘高亮（库存过滤已在后端分页完成）。 */
 function syncGridDataFromOptions() {
   gridOptions.data = options.value;
+  if (props.useDialog) {
+    gridOptions.height = resolveDropdownGridHeight(options.value.length);
+  }
   keyboardRowIndex.value = options.value.length > 0 ? 0 : -1;
 }
 
@@ -773,9 +877,6 @@ const loadOptions = async () => {
     options.value = list;
     syncGridDataFromOptions();
     total.value = Math.max(parsed.totalCount, list.length);
-    gridOptions.pagerConfig.currentPage = pageNo.value;
-    gridOptions.pagerConfig.pageSize = pageSize.value;
-    gridOptions.pagerConfig.total = total.value;
   } finally {
     if (generation === loadGeneration) {
       loading.value = false;
@@ -847,6 +948,21 @@ watch(
   },
 );
 
+/** 头栏切换目录等：打开下拉；已开则保持并重拉 */
+const lastHandledReopenNonce = ref(0);
+
+watch(
+  () => props.reopenNonce ?? 0,
+  async (n) => {
+    if (n <= 0) return;
+    if (n === lastHandledReopenNonce.value) return;
+    lastHandledReopenNonce.value = n;
+    if (props.disabled) return;
+    openPopup();
+    await focusTriggerInput();
+  },
+);
+
 watch(
   () => showPopup.value,
   async (visible) => {
@@ -892,7 +1008,6 @@ watch(
       options.value = [];
       gridOptions.data = [];
       total.value = 0;
-      gridOptions.pagerConfig.total = 0;
       activeCategory.value = resolveActiveCategoryForReset();
     }
     void nextTick(() => gridRef.value?.clearCurrentRow());
@@ -900,6 +1015,8 @@ watch(
 );
 
 onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onDocumentPointerDown, true);
+  document.removeEventListener('keydown', onDocumentKeydown, true);
   window.removeEventListener('resize', onWindowResizeWhileOpen);
   window.clearTimeout(movingFavoriteTimer);
 });
@@ -960,6 +1077,11 @@ const handleSelect = ({ row }: { row: AdviceProductOption }) => {
 const handleInputKeydown = (params: { $event: KeyboardEvent }) => {
   const e = params.$event;
   if (e.isComposing) return;
+  if (e.key === 'Escape' && showPopup.value) {
+    e.preventDefault();
+    closePopup();
+    return;
+  }
   if (e.key === 'Enter' && !showPopup.value) {
     e.preventDefault();
     openPopup();
@@ -993,17 +1115,43 @@ const handleInputKeydown = (params: { $event: KeyboardEvent }) => {
   }
 };
 
-const handlePageChange: VxePagerEvents.PageChange = ({ currentPage, pageSize: size }) => {
-  pageNo.value = currentPage;
+function handlePagerCurrentChange(page: number) {
+  pageNo.value = page;
+  void loadOptions();
+}
+
+function handlePagerSizeChange(size: number) {
   pageSize.value = size;
-  loadOptions();
-};
+  pageNo.value = 1;
+  void loadOptions();
+}
+
+/** 检索条切换药品 / 诊疗 / 耗材类目 */
+function selectEmbeddedCategory(code: AdviceCategory) {
+  if (activeCategory.value === code) {
+    return;
+  }
+  activeCategory.value = code;
+}
 
 /**
  * 清空按钮：开立编辑卡已选药品时只清检索词，保留 selectedId 与下方明细表单；
  * 其它场景仍清空选中项。
  */
 function handleInputClear() {
+  if (props.useDialog) {
+    if (showPopup.value && props.keepSelectedLabelOnOpen && props.modelValue) {
+      markSearchingToReplaceSelection();
+      keyword.value = '';
+      pageNo.value = 1;
+      loadOptions();
+      return;
+    }
+    keyword.value = '';
+    showPopup.value = false;
+    emit('update:modelValue', '');
+    return;
+  }
   if (props.keepSelectedLabelOnOpen && props.modelValue) {
     markSearchingToReplaceSelection();
     keyword.value = '';
@@ -1019,21 +1167,15 @@ function handleInputClear() {
 </script>
 
 <template>
-  <!-- 触发区宽度固定 400px（scoped 规则），避免与父级合并的 w-full 在 Tailwind 顺序上覆盖 w-[400px] -->
-  <div class="advice-order-select-trigger-host min-w-0">
-    <!-- Vue 传给 VxePulldown 的 class 未落到根结点；宽度靠下方 :deep + !important 覆盖 vxe 默认 180px / inline-block -->
-    <VxePulldown
-      v-model="showPopup"
-      transfer
-      :placement="panelPlacement"
-      :z-index="6000"
-    >
-      <template #default>
-        <div ref="triggerWrapRef" class="advice-order-select-input-wrap relative w-full">
-          <span
-            class="pointer-events-none absolute left-2.5 top-1/2 z-[1] -translate-y-1/2 text-neutral-500"
-            aria-hidden="true"
-          >
+  <div
+    ref="rootHostRef"
+    class="advice-order-select-trigger-host min-w-0"
+    :class="{ 'advice-order-select-trigger-host--embedded': useDialog }"
+  >
+    <template v-if="useDialog">
+      <div class="advice-order-select-toolbar">
+        <div ref="triggerWrapRef" class="advice-order-select-input-wrap relative min-w-0 flex-1">
+          <span class="advice-order-select-search-ico" aria-hidden="true">
             <ElIcon :size="16">
               <Search />
             </ElIcon>
@@ -1050,47 +1192,57 @@ function handleInputClear() {
             @keydown="handleInputKeydown"
           />
         </div>
-      </template>
-      <template #dropdown>
         <div
-          class="advice-order-select-dropdown w-[min(100vw-24px,1080px)] min-w-[960px] border border-[#dcdfe6] bg-white p-2 shadow-[0_6px_16px_rgb(0_0_0_/_12%)]"
+          v-if="showPopup && effectiveShowCategoryTabs"
+          class="advice-order-select-cat-tabs"
+          role="tablist"
+          aria-label="目录类型"
         >
-          <div
-            v-if="showCatalogToolbar"
-            class="mb-2 flex items-center gap-1 rounded border border-[#d7e4f2] bg-[#f6fbff] p-1"
+          <button
+            v-for="tab in visibleCategoryTabs"
+            :key="tab.code"
+            type="button"
+            role="tab"
+            class="advice-order-select-cat-tab"
+            :class="{ 'is-active': activeCategory === tab.code }"
+            :aria-selected="activeCategory === tab.code"
+            @click="selectEmbeddedCategory(tab.code)"
           >
-            <slot name="toolbar-leading" />
-            <ElButton
-              v-for="tab in visibleCategoryTabs"
-              :key="tab.code"
-              size="small"
-              :type="activeCategory === tab.code ? 'primary' : 'default'"
-              @click="activeCategory = tab.code"
-            >
-              {{ tab.label }}
-            </ElButton>
-            <div
-              v-if="showStockFilter"
-              class="ml-auto flex shrink-0 items-center gap-2 px-2 text-sm text-[var(--el-text-color-regular)]"
-            >
-              <span class="whitespace-nowrap">只看库存&gt;0</span>
-              <ElSwitch v-model="onlyPositiveStock" size="small" />
-            </div>
+            {{ tab.label }}
+          </button>
+        </div>
+        <div v-if="showStockFilter" class="advice-order-select-dropdown__stock">
+          <span class="whitespace-nowrap">只看库存&gt;0</span>
+          <ElSwitch v-model="onlyPositiveStock" />
+        </div>
+        <ElButton
+          v-if="showPopup"
+          link
+          type="primary"
+          class="advice-order-select-collapse-btn shrink-0"
+          @click="closePopup"
+        >
+          收起
+        </ElButton>
+        <div class="advice-order-select-toolbar__extra shrink-0">
+          <slot name="toolbar-leading" />
+        </div>
+      </div>
+      <div v-show="showPopup" class="advice-order-select-embedded-panel advice-order-select-grid--l2">
+        <div v-if="showFavoriteBlock" class="advice-order-select-fav">
+          <div class="advice-order-select-fav__title">常用</div>
+          <div class="advice-order-select-fav__head">
+            <span>序号</span>
+            <span>编码</span>
+            <span>项目名称</span>
+            <span>规格</span>
+            <span>库存</span>
+            <span>操作</span>
           </div>
-          <div v-if="showFavoriteBlock" class="advice-order-select-fav">
-            <div class="advice-order-select-fav__title">常用</div>
-            <div class="advice-order-select-fav__head">
-              <span>序号</span>
-              <span>编码</span>
-              <span>项目名称</span>
-              <span>规格</span>
-              <span>库存</span>
-              <span>操作</span>
-            </div>
-            <div v-if="favoritesHiddenByStock" class="advice-order-select-fav__empty">
-              常用项当前无库存，已隐藏
-            </div>
-            <TransitionGroup name="fav-list" tag="div" class="advice-order-select-fav__list">
+          <div v-if="favoritesHiddenByStock" class="advice-order-select-fav__empty">
+            常用项当前无库存，已隐藏
+          </div>
+          <TransitionGroup name="fav-list" tag="div" class="advice-order-select-fav__list">
             <div
               v-for="item in visibleFavorites"
               :key="item.id"
@@ -1152,6 +1304,186 @@ function handleInputClear() {
                 </button>
               </span>
             </div>
+          </TransitionGroup>
+        </div>
+        <VxeGrid
+          ref="gridRef"
+          v-bind="gridOptions"
+          :columns="gridColumns"
+          :loading="loading"
+          @cell-click="onGridCellClick"
+        >
+          <template #availableQuantity="{ row }">
+            <span
+              :class="{
+                'advice-order-select-stock-zero': isAdviceCatalogZeroStock(row),
+              }"
+            >
+              {{ formatAdviceCatalogStockCellText(row) }}
+            </span>
+          </template>
+          <template #merchandiseName="{ row }">
+            <span>{{ String(row.merchandiseName ?? '').trim() || '—' }}</span>
+          </template>
+          <template #favoriteStar="{ row }">
+            <button
+              type="button"
+              class="advice-order-select-star"
+              :class="{ 'is-on': rowIsFavorite(row) }"
+              :title="rowIsFavorite(row) ? '取消常用' : '设为常用'"
+              @click="onToggleFavorite(row, $event)"
+            >
+              <ElIcon :size="16">
+                <StarFilled v-if="rowIsFavorite(row)" />
+                <Star v-else />
+              </ElIcon>
+            </button>
+          </template>
+        </VxeGrid>
+        <div class="advice-order-select-pager">
+          <div class="advice-order-select-pager__total">共 {{ total }} 条</div>
+          <div class="advice-order-select-pager__ops">
+            <span class="advice-order-select-pager__pages">{{ pageCountText }}</span>
+            <ElPagination
+              :current-page="pageNo"
+              :page-size="pageSize"
+              :page-sizes="[...pageSizes]"
+              :total="total"
+              layout="sizes, prev, pager, next, jumper"
+              @current-change="handlePagerCurrentChange"
+              @size-change="handlePagerSizeChange"
+            />
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <VxePulldown
+      v-else
+      v-model="showPopup"
+      transfer
+      :placement="panelPlacement"
+      :z-index="6000"
+    >
+      <template #default>
+        <div ref="triggerWrapRef" class="advice-order-select-input-wrap relative w-full">
+          <span class="advice-order-select-search-ico" aria-hidden="true">
+            <ElIcon :size="16">
+              <Search />
+            </ElIcon>
+          </span>
+          <VxeInput
+            v-model="inputValue"
+            clearable
+            class="advice-order-select-vxe-input w-full"
+            :placeholder="displayPlaceholder"
+            :disabled="disabled"
+            @click="openPopup"
+            @clear="handleInputClear"
+            @suffix-click="togglePopup"
+            @keydown="handleInputKeydown"
+          />
+        </div>
+      </template>
+      <template #dropdown>
+        <div
+          class="advice-order-select-dropdown advice-order-select-grid--l2 w-[min(100vw-24px,1080px)] min-w-[960px] border border-[#b0b5bf] bg-white p-2 shadow-[0_6px_16px_rgb(0_0_0_/_12%)]"
+        >
+          <div
+            v-if="showCatalogToolbar"
+            class="advice-order-select-dropdown__toolbar mb-2 rounded border border-[#d7e4f2] bg-[#f6fbff] p-1"
+          >
+            <slot name="toolbar-leading" />
+            <div v-if="effectiveShowCategoryTabs" class="advice-order-select-dropdown__tabs">
+              <ElButton
+                v-for="tab in visibleCategoryTabs"
+                :key="tab.code"
+                :type="activeCategory === tab.code ? 'primary' : 'default'"
+                @click="activeCategory = tab.code"
+              >
+                {{ tab.label }}
+              </ElButton>
+            </div>
+            <div v-if="showStockFilter" class="advice-order-select-dropdown__stock">
+              <span class="whitespace-nowrap">只看库存&gt;0</span>
+              <ElSwitch v-model="onlyPositiveStock" />
+            </div>
+          </div>
+          <div v-if="showFavoriteBlock" class="advice-order-select-fav">
+            <div class="advice-order-select-fav__title">常用</div>
+            <div class="advice-order-select-fav__head">
+              <span>序号</span>
+              <span>编码</span>
+              <span>项目名称</span>
+              <span>规格</span>
+              <span>库存</span>
+              <span>操作</span>
+            </div>
+            <div v-if="favoritesHiddenByStock" class="advice-order-select-fav__empty">
+              常用项当前无库存，已隐藏
+            </div>
+            <TransitionGroup name="fav-list" tag="div" class="advice-order-select-fav__list">
+              <div
+                v-for="item in visibleFavorites"
+                :key="item.id"
+                class="advice-order-select-fav__row"
+                :class="{
+                  'is-disabled': favoriteClickDisabled(item),
+                  'is-moving': movingFavoriteId === item.id,
+                }"
+                role="button"
+                tabindex="0"
+                @click="onFavoriteClick(item)"
+                @keydown.enter.prevent="onFavoriteClick(item)"
+              >
+                <span class="advice-order-select-fav__no">{{ favoriteSortNo(item) }}</span>
+                <span class="advice-order-select-fav__code" :title="favoriteCode(item)">
+                  {{ favoriteCode(item) }}
+                </span>
+                <span class="advice-order-select-fav__name" :title="favoriteName(item)">
+                  {{ favoriteName(item) }}
+                </span>
+                <span class="advice-order-select-fav__spec" :title="favoriteSpec(item)">
+                  {{ favoriteSpec(item) }}
+                </span>
+                <span
+                  class="advice-order-select-fav__stock"
+                  :class="{
+                    'is-missing': favoriteLive[item.id] === 'missing',
+                    'is-zero': favoriteIsZeroStock(item),
+                  }"
+                >
+                  {{ favoriteStockLabel(item) }}
+                </span>
+                <span class="advice-order-select-fav__ops" @click.stop>
+                  <button
+                    type="button"
+                    class="advice-order-select-fav__link"
+                    :disabled="!canShiftFavorite(item, -1)"
+                    @click="onShiftFavorite(item, -1, $event)"
+                  >
+                    上移
+                  </button>
+                  <button
+                    type="button"
+                    class="advice-order-select-fav__link"
+                    :disabled="!canShiftFavorite(item, 1)"
+                    @click="onShiftFavorite(item, 1, $event)"
+                  >
+                    下移
+                  </button>
+                  <button
+                    type="button"
+                    class="advice-order-select-fav__star"
+                    title="取消常用"
+                    @click="onUnpinFavorite(item, $event)"
+                  >
+                    <ElIcon :size="16">
+                      <StarFilled />
+                    </ElIcon>
+                  </button>
+                </span>
+              </div>
             </TransitionGroup>
           </div>
           <VxeGrid
@@ -1160,7 +1492,6 @@ function handleInputClear() {
             :columns="gridColumns"
             :loading="loading"
             @cell-click="onGridCellClick"
-            @page-change="handlePageChange"
           >
             <template #availableQuantity="{ row }">
               <span
@@ -1189,6 +1520,21 @@ function handleInputClear() {
               </button>
             </template>
           </VxeGrid>
+          <div class="advice-order-select-pager">
+            <div class="advice-order-select-pager__total">共 {{ total }} 条</div>
+            <div class="advice-order-select-pager__ops">
+              <span class="advice-order-select-pager__pages">{{ pageCountText }}</span>
+              <ElPagination
+                :current-page="pageNo"
+                :page-size="pageSize"
+                :page-sizes="[...pageSizes]"
+                :total="total"
+                layout="sizes, prev, pager, next, jumper"
+                @current-change="handlePagerCurrentChange"
+                @size-change="handlePagerSizeChange"
+              />
+            </div>
+          </div>
         </div>
       </template>
     </VxePulldown>
@@ -1201,6 +1547,237 @@ function handleInputClear() {
   width: 400px;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+.advice-order-select-trigger-host--embedded {
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+
+.advice-order-select-toolbar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding-bottom: 6px;
+}
+
+.advice-order-select-toolbar__extra {
+  display: inline-flex;
+  align-items: center;
+}
+
+.advice-order-select-embedded-panel {
+  margin-top: 0;
+  padding: 0;
+  border: none;
+  border-top: 1px solid #b0b5bf;
+  background: #fff;
+  color: var(--el-text-color-primary);
+  box-sizing: border-box;
+}
+
+.advice-order-select-grid--l2 {
+  --l2-line: #b0b5bf;
+  --l2-table-header-bg: #f5f7fa;
+  --l2-table-header-color: #303133;
+  --l2-table-body-bg: #fff;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-grid),
+.advice-order-select-grid--l2 :deep(.vxe-table) {
+  width: 100%;
+  --vxe-ui-table-border-color: var(--l2-line);
+  --vxe-ui-table-header-background-color: var(--l2-table-header-bg);
+  --vxe-ui-table-header-font-color: var(--l2-table-header-color);
+  --vxe-ui-table-body-background-color: var(--l2-table-body-bg);
+  --vxe-table-border-color: var(--l2-line);
+  --vxe-table-header-background-color: var(--l2-table-header-bg);
+  --vxe-table-header-font-color: var(--l2-table-header-color);
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-header--column) {
+  background-color: var(--l2-table-header-bg) !important;
+  color: var(--l2-table-header-color) !important;
+  font-weight: 600 !important;
+  font-size: 13px;
+  border-color: var(--l2-line) !important;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-body--column) {
+  font-size: 13px;
+  color: var(--el-text-color-primary) !important;
+  border-color: var(--l2-line) !important;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-table--border-line) {
+  display: block !important;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-body--row.row--hover .vxe-body--column) {
+  background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff) !important;
+}
+
+.advice-order-select-grid--l2 :deep(.vxe-body--row.row--current .vxe-body--column) {
+  background-color: color-mix(in srgb, var(--el-color-primary) 12%, #fff) !important;
+}
+
+.advice-order-select-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  padding: 4px 8px;
+  border-top: 1px solid #b0b5bf;
+  background: #fff;
+}
+
+.advice-order-select-pager__total {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.advice-order-select-pager__ops {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.advice-order-select-pager__pages {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+}
+
+.advice-order-select-pager :deep(.el-pagination) {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.advice-order-select-pager :deep(.el-pagination button),
+.advice-order-select-pager :deep(.el-pager li) {
+  min-width: 28px;
+  height: 28px;
+  margin: 0 2px;
+  border: 1px solid #b0b5bf;
+  border-radius: 4px;
+  background: #fff !important;
+  color: var(--el-text-color-regular);
+  line-height: 26px;
+}
+
+.advice-order-select-pager :deep(.el-pager li.is-active) {
+  border-color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 10%, #fff) !important;
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.advice-order-select-pager :deep(.el-pagination button:hover:not(:disabled)),
+.advice-order-select-pager :deep(.el-pager li:hover) {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+}
+
+.advice-order-select-pager :deep(.el-pagination__sizes .el-select__wrapper),
+.advice-order-select-pager :deep(.el-pagination__editor .el-input__wrapper) {
+  box-shadow: 0 0 0 1px #b0b5bf inset !important;
+}
+
+.advice-order-select-search-ico {
+  pointer-events: none;
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  z-index: 1;
+  display: inline-flex;
+  color: var(--el-text-color-primary);
+  transform: translateY(-50%);
+}
+
+.advice-order-select-dropdown__toolbar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  min-width: 0;
+}
+
+.advice-order-select-dropdown__tabs {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.advice-order-select-cat-tabs {
+  box-sizing: border-box;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: stretch;
+  gap: 0;
+  height: var(--el-component-size, 32px);
+  padding: 2px;
+  border: 1px solid var(--el-border-color-dark, #b0b5bf);
+  border-radius: 8px;
+  background: var(--el-bg-color);
+}
+
+.advice-order-select-cat-tab {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.advice-order-select-cat-tab:hover:not(.is-active) {
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 8%, var(--el-bg-color));
+}
+
+.advice-order-select-cat-tab.is-active {
+  color: var(--el-color-primary);
+  font-weight: 600;
+  background: var(--el-color-primary-light-9);
+}
+
+.advice-order-select-cat-tab:focus-visible {
+  outline: 2px solid var(--el-color-primary);
+  outline-offset: 1px;
+}
+
+.advice-order-select-dropdown__stock {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.advice-order-select-dropdown__toolbar .advice-order-select-dropdown__stock {
+  margin-left: auto;
 }
 
 /**
@@ -1227,10 +1804,24 @@ function handleInputClear() {
   box-sizing: border-box;
 }
 
+.advice-order-select-input-wrap :deep(.vxe-input) {
+  border-color: #b0b5bf !important;
+}
+
+.advice-order-select-input-wrap :deep(.vxe-input:not(.is--disabled):hover) {
+  border-color: var(--el-color-primary-light-5) !important;
+}
+
+.advice-order-select-input-wrap :deep(.vxe-input.is--active),
+.advice-order-select-input-wrap :deep(.vxe-input:focus-within) {
+  border-color: var(--el-color-primary) !important;
+}
+
 /* 为左侧搜索图标留出空间（VxeInput 内部为原生 input） */
 .advice-order-select-input-wrap :deep(.vxe-input--inner),
 .advice-order-select-input-wrap :deep(input) {
   padding-left: 30px;
+  color: var(--el-text-color-primary);
 }
 
 /* 下拉内表格横向占满面板，避免列宽总和小于容器时出现右侧留白 */

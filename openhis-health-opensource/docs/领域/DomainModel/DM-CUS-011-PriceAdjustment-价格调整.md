@@ -174,9 +174,9 @@
 | ---- | ------ | ---- | ---- | ---- |
 | 明细标识 | `id` | `Long` | 是 | 雪花 ID |
 | 项目行标识 | `adjustment_id` | `Long` | 是 | 主表行 `id` |
-| 库位 | `location_id` | `Long` | 否 | 物流有可用库存时落库；诊疗/未入库/无库位可空；**仅查询与日结按库过滤**，不参与盈亏公式与审批写价 |
+| 库位 | `location_id` | `Long` | 否 | **仅药品/耗材**有可用库存时落库；**诊疗一对一子表恒空**；物流未入库可空；**仅查询与日结按库过滤**，不参与盈亏公式与审批写价 |
 | 批号 | `lot_number` | `String` | 是 | 物流真实批号；诊疗占位 `-`（`CustomConstants.PriceAdjustment.CLINICAL_DETAIL_LOT_PLACEHOLDER`） |
-| 影响数量 | `quantity` | `BigDecimal` | 是 | 物流为该库（或全院回落）库存快照数量；诊疗固定 `1` |
+| 影响数量 | `quantity` | `BigDecimal` | 是 | 物流为该库（或全院回落）库存快照的**包装量**（库存账面拆零 ÷ `packageUnitRatio`，与每包装调前价同阶）；诊疗固定 `1` |
 | 调前进价 | `old_purchase_amount` | `BigDecimal` | 否 | 物流批号进价；诊疗为空 |
 | 调前售价 | `old_selling_amount` | `BigDecimal` | 否 | 物流批号售价；**诊疗必填（唯一调前价）** |
 | 进价盈亏 | `purchase_impact` | `BigDecimal` | 否 | 提交时固化；诊疗为空 |
@@ -189,6 +189,8 @@ purchase_impact = (主行.new_purchase_amount - old_purchase_amount) × quantity
 selling_impact  = (主行.new_selling_amount   - old_selling_amount)   × quantity
 ```
 
+> **单位同阶（物流）**：`quantity` 为包装量；`old_*` / 主行目标价为**每包装**价。禁止用拆零账面量直接乘包装价（否则盈亏按包装拆零比放大）。
+
 **单据盈亏合计**（不落主表，查询时聚合）：
 
 ```text
@@ -198,9 +200,10 @@ SUM(detail.selling_impact)
 
 **回显 vs 日结**：
 
-- **调价单详情**：应用层按 `lot_number` **合并**同批多库行（数量/盈亏相加），界面仍为全院按批号。
-- **库房日结**：按所选 `location_id` 过滤子表（loc 空不计），进价盈亏参与金额账平。
-- **审批写价**：按批号**去重**写 `LOT_NUMBER_*`，同批多库不重复落价。
+- **调价单详情 · 药品/耗材**：按 **库房+批号** 细行回显（展开列：药房、批号、本库数量与分项盈亏）；**同一项目子表多于 1 行时展开末行展示「小计」**（数量/盈亏求和；单价列不汇总）；仅 1 行不展示小计。主行「影响数量」与单据底部盈亏合计仍为全量汇总。
+- **调价单详情 · 诊疗**：一对一子表，**无 `location_id`**，展开仅调前售价/售价盈亏，不展示药房列；单行无小计。
+- **库房日结**：按所选 `location_id` 过滤子表（loc 空不计），进价盈亏参与金额账平（仅物流）。
+- **审批写价**：物流按批号**去重**写 `LOT_NUMBER_*`；诊疗写 `SALE`；同批多库不重复落价。
 
 ---
 
@@ -319,6 +322,8 @@ SUM(detail.selling_impact)
 | `countDistinctBusNo` | 列表：按过滤条件统计不重复 `bus_no`（对齐进货单列表；**含财务审批扩展过滤**，见下） |
 | `listDistinctBusNoPage` | 列表：按 `bus_no` 分组分页；排序键 `COALESCE(submit_time, adjustment_time)` 降序 |
 | `listLinesByBusNosWithFilter` | 列表：加载当前页单号下全部主行 |
+
+**列表 Query 补充**：`PriceAdjustmentDocumentListQuery.excludeStatusEnums` — 非空时 `status_enum NOT IN (...)`。应用层历史列表（未显式传 `statusEnum`）默认排除 `deprecated`，撤销后不再占历史队列。
 | `listDocumentsByBusNos` | 按单号列表组装单据读模型（应用层列表装配） |
 | `existsPendingByItem` | `item_table + item_id` 是否有 pending（互斥 / 临床阻断） |
 | `existsPendingByAnyItem` | 同表多 `item_id` 任一存在 pending（签发前批量互斥，BR-PRC-LOCK-007） |
@@ -523,6 +528,10 @@ SUM(detail.selling_impact)
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v2.1.11 | 2026-11-12 | 界面：同一项目子表 **>1 行** 时展开追加「小计」（数量/盈亏）；单行不展示 |
+| v2.1.10 | 2026-11-12 | 明确 **诊疗无 `location_id`**；库房分列仅药品/耗材；回显/enrich/落库均强制诊疗 loc 空 |
+| v2.1.9 | 2026-11-12 | 调价单详情回显改为**库房+批号**细行（不再按批号合并）；界面展开分列药房影响，底部合计仍全量 |
+| v2.1.8 | 2026-11-12 | 物流子表 `quantity` 明确为**包装量**（拆零÷`packageUnitRatio`）；列表 Query 增 `excludeStatusEnums`，历史列表默认排除 `deprecated`（模式 B 代码先行回写） |
 | v2.1.7 | 2026-09-16 | **BR-PRC-SUB-003a**：取消定时任务；本单项目 48h 提示 / 超 48h 静默 CANCELLED；对齐 AS-FIN-PRC-001 v0.12 |
 | v2.1.6 | 2026-09-16 | （已由 v2.1.7 取代）开立满 7 天药/耗/诊 DRAFT→CANCELLED；软在途 confirmAbandon；对齐 AS v0.11 |
 | v2.1.5 | 2026-09-16 | §6.2 `existsPendingByAnyItem`；**BR-PRC-LOCK-007** 签发门禁与陈旧草稿清理配套（AS-FIN-PRC-001 v0.10） |

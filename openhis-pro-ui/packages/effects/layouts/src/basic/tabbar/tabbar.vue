@@ -60,6 +60,7 @@ if (!preferences.tabbar.persist) {
       @update:active="handleClick"
     />
     <div class="flex-center shrink-0 self-stretch">
+      <slot name="tools-before"></slot>
       <TabsToolMore v-if="preferences.tabbar.showMore" :menus="menus" />
       <TabsToolScreen
         v-if="preferences.tabbar.showMaximize"

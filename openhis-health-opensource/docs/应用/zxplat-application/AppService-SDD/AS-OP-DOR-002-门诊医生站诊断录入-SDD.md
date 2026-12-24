@@ -141,6 +141,7 @@ health-application/src/main/java/com/openhis/health/application/
 | IF-DOR-06A | `getConditionDefinitionBusinessClass` | 查询诊断定义业务分类数据 | `POST /api/app/doctorStationDiagnosis/getConditionDefinitionBusinessClass` |
 | IF-DOR-06B | `getPatientOpspFilingDiagnosis`       | 查询慢特病备案可导入诊断 | `POST /api/app/doctorStationDiagnosis/getPatientOpspFilingDiagnosis`       |
 | IF-DOR-06C | `ensureOpspFilingDiagnosis`           | 未匹配慢病备案补录目录 | `POST /api/app/doctorStationDiagnosis/ensureOpspFilingDiagnosis`           |
+| IF-DOR-06D | `listPatientDiagnosisTimeline`        | 患者门诊诊断时间轴   | `POST /api/app/doctorStationDiagnosis/listPatientDiagnosisTimeline`        |
 | IF-DOR-07  | `getConditionDefinitionMetadata`      | 查询诊断定义列表     | `POST /api/app/doctorStationDiagnosis/getConditionDefinitionMetadata`      |
 | IF-DOR-08  | `saveDoctorDiagnosis`                 | 医生保存诊断       | `POST /api/app/doctorStationDiagnosis/saveDoctorDiagnosis`                 |
 | IF-DOR-09  | `delEncounterDiagnosis`               | 删除就诊诊断信息     | `POST /api/app/doctorStationDiagnosis/delEncounterDiagnosis`               |

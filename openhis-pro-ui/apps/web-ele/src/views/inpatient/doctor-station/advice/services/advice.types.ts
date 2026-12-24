@@ -69,7 +69,10 @@ export interface AdviceDrugItem extends AdviceEditForm {
   totalUnitSalesCode?: string;
   totalUnitSalesName?: string;
   totalAmountSplitToSalesK?: number;
-  /** 住院临时医嘱拆分属性（OrderCalcRule code "1"~"4"） */
+  /**
+   * 住院临时医嘱拆分属性（OrderCalcRule code "1"~"4"）。
+   * 选品时由目录 {@code thoPartAttributeEnum} 归一写入，不是门诊 partAttributeEnum。
+   */
   partAttributeEnum?: string;
   /** 频次模块计算得到的计划执行次数（供前端推算总量） */
   frequencyExecutionCount?: number;
@@ -100,6 +103,12 @@ export interface AdviceDrugItem extends AdviceEditForm {
   priorityEnum?: string;
   /** 嘱托正文（servicePayload.entrustContent；BR-IP-ORD-028） */
   entrustContent?: string;
+  /** 嘱托细分类型（SURGERY / SELF_BROUGHT_MED；空=普通嘱托） */
+  entrustTypeEnum?: string;
+  /** 麻醉方法字典码（手术嘱托） */
+  anesthesiaMethodCode?: string;
+  /** 麻醉医师主键（手术嘱托） */
+  anesthetistId?: string;
   /** 医嘱备注（药嘱/诊嘱 remark；与嘱托正文分立） */
   remark?: string;
   /** 目录/列表注射输液标志；为 true 时编辑卡展示滴速 */
@@ -155,6 +164,11 @@ export interface AdviceProductOption {
   methodCode?: string;
   /** 目录注射/输液标志（inject_flag）；开立卡用于展示滴速 */
   injectFlag?: boolean;
+  /**
+   * 药典皮试标记（目录 skin_test_flag）。
+   * 目录维护字段；医生站开立皮试默认不选，须医生手勾，不跟本字段预勾。
+   */
+  skinTestFlag?: boolean;
   productDefinitionId?: string;
   productTableName?: string;
   unitBands?: DoctorStationMedicationUnitBandDto[];
@@ -166,7 +180,10 @@ export interface AdviceProductOption {
   categoryCode?: string;
   /** 目录原始单价（SALES 带） */
   catalogUnitPrice?: number;
-  /** 门诊/住院临时医嘱拆分属性（OrderCalcRule code "1"~"4"） */
+  /**
+   * 住院侧选品后的拆分属性（OrderCalcRule code "1"~"4"）。
+   * 选品映射已优先写入目录「住院临时医嘱拆分属性」thoPartAttributeEnum。
+   */
   partAttributeEnum?: string;
   /** 默认单次剂量（剂量单位） */
   dose?: number;
@@ -218,12 +235,21 @@ export interface AdviceRowItem {
   skinTestOutcomeCode?: string;
   /** 皮试检查锚定的皮试药请求主键；非空表示伴随行，复制时排除 */
   basedOnMedicationRequestId?: string;
+  /** 术前嘱托锚定的术式 requestId；普通嘱托为空 */
+  basedOnServiceRequestId?: string;
   /** 长嘱皮试药换批提示：建议追加皮试检查 */
   needAppendSkinTestFlag?: boolean;
   dosageText?: string;
   groupItems?: Array<AdviceDrugItem | DrugGroupDisplayItem>;
   mergedAdviceRows?: AdviceRowItem[];
+  /**
+   * 申请单主行下挂的派生辅助行（耗材 / 采血费等诊疗费用）。
+   * 仅展示用；签发等资源操作经 flatten 展开。
+   */
+  serviceApplyBoundRows?: AdviceRowItem[];
   productTableName?: string;
+  /** 产品业务编码（采血费等按此识别） */
+  productBusNo?: string;
   sortNumber?: number;
   skinTestFlag?: boolean;
   resourceType?: string;
@@ -236,6 +262,14 @@ export interface AdviceRowItem {
   therapyTypeText?: string;
   /** 嘱托正文回显（列表内容列优先） */
   entrustContent?: string;
+  /** 嘱托细分类型回显 */
+  entrustTypeEnum?: string;
+  /** 是否当前登录医师开立（结算后嘱托改错按钮预判） */
+  isAuthoredByCurrentUser?: boolean;
+  /** 麻醉方法字典码（手术嘱托） */
+  anesthesiaMethodCode?: string;
+  /** 麻醉医师主键（手术嘱托） */
+  anesthetistId?: string;
   /** 医嘱备注回显（编辑卡 / 暂存） */
   remark?: string;
   /** 列表行频次 code（诊疗/药品编辑回填） */

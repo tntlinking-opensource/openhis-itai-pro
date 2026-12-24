@@ -196,11 +196,11 @@ CREATE TABLE IF NOT EXISTS mrms_case_record (
     quality_grade_code  VARCHAR(16),
     chs_upload_status_code VARCHAR(32),
     chs_upload_at       TIMESTAMP,
-    chs_upload_error    VARCHAR(500),
+    chs_upload_error    TEXT,
     settle_upload_status_code VARCHAR(8),
     setl_list_id        VARCHAR(64),
     settle_upload_at    TIMESTAMP,
-    settle_upload_error VARCHAR(500),
+    settle_upload_error TEXT,
     unarchive_reason    VARCHAR(500),
     certno              VARCHAR(32)
 );
@@ -982,7 +982,7 @@ CREATE TABLE IF NOT EXISTS mrms_upload_log (
     msgid               VARCHAR(64),
     request_digest      VARCHAR(128),
     response_snapshot   TEXT,
-    err_msg             VARCHAR(500),
+    err_msg             TEXT,
     infcode             VARCHAR(16),
     created_at          TIMESTAMP    NOT NULL,
     updated_at          TIMESTAMP,

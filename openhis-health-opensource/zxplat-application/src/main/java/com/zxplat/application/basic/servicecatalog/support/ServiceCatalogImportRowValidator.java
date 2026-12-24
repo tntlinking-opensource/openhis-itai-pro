@@ -203,7 +203,7 @@ public class ServiceCatalogImportRowValidator {
     }
 
     /**
-     * 解析业务类型为 typeEnum 字符串（术语 activity_type_code，存量码 1~7）。
+     * 解析业务类型为 typeEnum 字符串（术语 {@code activity_type_code}，含细类扩展码）。
      */
     private void resolveActivityType(
         ServiceCatalogImportRow row,

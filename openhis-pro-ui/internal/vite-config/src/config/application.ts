@@ -31,7 +31,8 @@ function defineApplicationConfig(userConfigPromise?: DefineApplicationOptions) {
       archiverPluginOptions: {},
       compress: false,
       compressTypes: ['brotli', 'gzip'],
-      devtools: true,
+      // 开发态默认关；可由 .env 的 VITE_DEVTOOLS / VITE_NITRO_MOCK / VITE_PWA 或 application 覆盖打开
+      devtools: false,
       env,
       extraAppConfig: true,
       html: true,
@@ -42,13 +43,13 @@ function defineApplicationConfig(userConfigPromise?: DefineApplicationOptions) {
       isBuild,
       license: true,
       mode,
-      nitroMock: !isBuild,
+      nitroMock: false,
       nitroMockOptions: {},
       print: !isBuild,
       printInfoMap: {
         'Vben Admin Docs': 'https://doc.vben.pro',
       },
-      pwa: true,
+      pwa: false,
       pwaOptions: getDefaultPwaOptions(appTitle),
       vxeTableLazyImport: true,
       ...envConfig,
@@ -83,13 +84,9 @@ function defineApplicationConfig(userConfigPromise?: DefineApplicationOptions) {
       server: {
         host: true,
         port,
+        // 默认不 warmup；业务 app 若需可自行配置（mergeConfig 会对 clientFiles 做数组合并）
         warmup: {
-          // 预热文件（含嵌套 views，避免首次进入业务页时 Vite 发现新依赖触发整页刷新）
-          clientFiles: [
-            './index.html',
-            './src/bootstrap.ts',
-            './src/{views,layouts,router,store,api,adapter}/**/*',
-          ],
+          clientFiles: [],
         },
       },
     };

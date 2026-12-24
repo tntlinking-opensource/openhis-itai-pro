@@ -2,7 +2,7 @@
 
 > **限界上下文**：CLN（临床域）\
 > **聚合类型**：实体聚合（单表）\
-> **版本**：v1.0.1 · **日期**：2026-05-28
+> **版本**：v1.1.0 · **日期**：2026-11-05
 
 ## 1. 概述
 
@@ -235,6 +235,18 @@ AllergyIntolerance 聚合根的属性定义，对应 `cln_allergy_intolerance` �
 - **组装规则**：按“是否存在有效记录”派生布尔值。
 - **返回约束**：无记录返回 `false`。
 
+#### 6.2.3 皮试记录报表明细分页（`pageSkinTestRecordReport`）
+
+- **业务意义**：按皮试开始时间窗分页查询已登记皮试记录，供报表中心「皮试记录报表」（**AS-RPT-017**）列表与导出；**一行一条皮试记录**，同就诊允许多行。
+- **边界说明**：只读；仅本聚合 `cln_allergy_intolerance` 事实 + 可选 Encounter.class EXISTS；姓名/床位/科室名/开立医生等展示由应用层 Enrich；禁止写库。
+- **入参**：`SkinTestRecordReportPageQuery`（`dateFrom`/`dateTo` 闭区间锚 `recorded_date`；`resolvedEncounterClassCode`=`AMB`/`IMP` 或空=不限；`clinicalStatusEnum`=`active`/`inactive` 或空=不限；`resolvedPatientIds`/`resolvedEncounterIds` 关键字预解析，非 null 时走 OR，两臂皆空则空页；分页键）。
+- **出参**：`Page<SkinTestRecordReportLineQueryModel>`（记录主键、就诊/患者/药品/申请锚定、批号、临床/验证状态、双签人、开始/结束时间、反应描述/备注等本表字段）。
+- **查询范围（读库，无写入）**：`cln_allergy_intolerance`；门诊/住院类经 `adm_encounter` EXISTS（禁止月窗预装巨型 encounter_id IN）。
+- **过滤口径**：未软删；皮试来源（`type_enum=skin_test`，或历史空类型且 `request_id` 非空，与实体 `isSkinTestRecord` 同口径）；`recorded_date` ∈ 窗；可选阴阳性；可选就诊类；可选患者/就诊关键字 scope。
+- **组装规则**：实体字段投影；默认排序 `recorded_date DESC, id DESC`。
+- **返回约束**：无命中返回空页（total=0）；日期窗缺失视为空页。
+- **实现锚点**：`AllergyIntoleranceQueryService#pageSkinTestRecordReport`；规约 `SkinTestRecordReportCriteriaSupport`。
+
 ### 6.3 领域边界说明
 
 - 本聚合仅负责皮试过敏记录事实（保存、删除、查询口径定义），不直接编排医嘱拦截、收费、库存等跨域流程；
@@ -295,6 +307,7 @@ ServiceRequest/Encounter/Patient/MedicationDefinition
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.1.0 | 2026-11-05 | §6.2.3：`pageSkinTestRecordReport`（AS-RPT-017 皮试记录报表；关 GAP-RPT-STR-001） |
 | v1.0.1 | 2026-05-28 | **M1**：§6.1/§6.2 与 `AllergyIntoleranceDomainService`/`AllergyIntoleranceQueryService` 白名单对齐（2写+2读） |
 | v1.0 | — | 初版 |
 
@@ -328,4 +341,5 @@ ServiceRequest/Encounter/Patient/MedicationDefinition
 | `listPatientAllergyHistory` |
 | `mustGetRecordById` |
 | `getAllergyHistoryFlag` |
+| `pageSkinTestRecordReport` |
 

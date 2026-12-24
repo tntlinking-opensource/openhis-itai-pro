@@ -17,10 +17,17 @@ import dayjs from 'dayjs';
 import { ElMessage } from 'element-plus';
 
 import {
+  resolveTemperatureSheetPreviousDayTipNames,
+  TEMPERATURE_SHEET_EXTRA_INPUT_LABELS,
+  TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES,
   TEMPERATURE_SHEET_SHOW_ALLERGY_DRUG_INPUT,
   TEMPERATURE_SHEET_SHOW_DRAINAGE_INPUT,
   TEMPERATURE_SHEET_SHOW_OTHER_INPUT,
+  TEMPERATURE_SHEET_SHOW_OUTPUT_INPUT,
+  TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT,
   TEMPERATURE_SHEET_SHOW_REMARK_INPUT,
+  TEMPERATURE_SHEET_SHOW_URINE_VOL_INPUT,
+  TEMPERATURE_SHEET_SHOW_WAIST_INPUT,
 } from '#/views/inpatient/nurse-station/temperature-sheet/temperature-sheet-footer.config';
 import {
   httpDeleteNurseStationTemperatureSheet,
@@ -34,6 +41,7 @@ import { useRequest } from '#/hooks/use-request';
 import {
   applyFillSlotsToEditableDraft,
   applySavedVitalSignIdsToFillRows,
+  buildPostoperativeDaysByDateForWindow,
   clearTemperatureSheetPreviousDaySupplementFields,
   collectTemperatureSheetClearedVitalSignIds,
   collectTemperatureSheetSaveRequests,
@@ -50,9 +58,18 @@ import {
   syncFillRowChartTimeSlot,
 } from '../services/map-nurse-station-temperature-sheet';
 import {
+  collectDailyFourHighTempDates,
+  formatDailyFourReasonLabels,
+  resolveDailyFourHighTempLookbackStartDate,
+  resolveDailyFourPrefabricateTimes,
+  resolveDailyFourStatus,
+  resolveTemperatureSheetPageIndexForRecordDate,
+} from '../services/temperature-sheet-daily-four';
+import {
   buildSpecialEventLabelMap,
   buildSpecialEventSelectOptions,
   buildSpecialEventStoreFromGridRows,
+  collectSurgeryDatesFromSpecialEventStore,
   createEmptySpecialEventStore,
   extractSlotFlagsFromFillRows,
   mergeSlotFlagsForDate,
@@ -81,6 +98,8 @@ export interface TemperatureSheetSingleFillPatient {
   encounterId: string;
   gender?: string;
   name: string;
+  /** 护理级别展示名（一级护理每日日四） */
+  nurseLevel?: string;
   patientId: string;
 }
 
@@ -152,6 +171,9 @@ const isAdmissionDayRecord = computed(() =>
   isTemperatureSheetAdmissionRecordDate(recordDate.value, currentPatient.value?.admissionAt),
 );
 
+/** 前一日统计项名称（随院点底部行变化） */
+const previousDayTipNames = computed(() => resolveTemperatureSheetPreviousDayTipNames());
+
 /** 入院日 YYYY-MM-DD；无入院时间时为空 */
 const admissionDateYmd = computed(() => resolveAdmissionDateYmd(currentPatient.value?.admissionAt));
 
@@ -159,6 +181,17 @@ const admissionDateYmd = computed(() => resolveAdmissionDateYmd(currentPatient.v
 const minRecordHm = computed(() =>
   resolveMinRecordHmForDate(recordDate.value, currentPatient.value?.admissionAt),
 );
+
+/** 当前录入日的日四状态（入院后三天/术后三天/体温偏高后三天/一级护理） */
+const dailyFourStatus = ref(resolveDailyFourStatus({ recordDate: '' }));
+
+/** 日四原因文案（工具栏提示） */
+const dailyFourHintText = computed(() => {
+  if (!dailyFourStatus.value.required) {
+    return '';
+  }
+  return `日四体温：${formatDailyFourReasonLabels(dailyFourStatus.value.reasons).join('、')}（已预制 06/10/14/18）`;
+});
 
 /** 上一天是否可点（不可早于入院日） */
 const canShiftToPreviousDay = computed(() => {
@@ -247,6 +280,30 @@ function resolveActiveSlotIndex(
   return index >= 0 ? index : 0;
 }
 
+/** 按派生 meta + 护理级别 + 高热日解析当前录入日是否日四，并得到预制时分 */
+function resolveDailyFourPrefabricateForLoad(
+  recordDateYmd: string,
+  admissionAt: string | undefined,
+  nurseLevel: string | undefined,
+  hospitalizationDay: null | number | undefined,
+  postoperativeDay: null | number | undefined,
+  highTempDates: string[] = [],
+): string[] {
+  const status = resolveDailyFourStatus({
+    recordDate: recordDateYmd,
+    admissionAt,
+    hospitalizationDay,
+    postoperativeDay,
+    nurseLevel,
+    highTempDates,
+  });
+  dailyFourStatus.value = status;
+  if (!status.required) {
+    return [];
+  }
+  return resolveDailyFourPrefabricateTimes(recordDateYmd, admissionAt);
+}
+
 /** 加载指定患者、日期的录入回显 */
 async function loadFillDrawerSlots(): Promise<void> {
   const patient = currentPatient.value;
@@ -254,24 +311,80 @@ async function loadFillDrawerSlots(): Promise<void> {
     tempRecordRows.value = createDefaultEditableFillRows();
     extraRecord.value = createEmptyExtraRecord();
     specialEventStore.value = createEmptySpecialEventStore();
+    dailyFourStatus.value = resolveDailyFourStatus({ recordDate: '' });
     shiftingDayOffset.value = null;
     return;
   }
 
   try {
+    const dateYmd = recordDate.value;
+    const pageIndex = resolveTemperatureSheetPageIndexForRecordDate(
+      dateYmd,
+      patient.admissionAt,
+      WINDOW_DAY_COUNT,
+    );
     const response = await dataRequest.run({
       encounterId: patient.encounterId,
       patientId: patient.patientId,
       windowRange: WINDOW_RANGE,
-      pageIndex: 0,
-      focusRecordDate: recordDate.value,
+      pageIndex,
+      focusRecordDate: dateYmd,
     });
 
     const sheetGridRows = resolveMergedTemperatureSheetGridRows(response, WINDOW_DAY_COUNT);
     specialEventStore.value = buildSpecialEventStoreFromGridRows(sheetGridRows);
 
+    const hospitalizationDay =
+      response.derivedMeta?.hospitalizationDaysByDate?.[dateYmd] ?? null;
+    // 术后天数优先用体温单「手术」事件（与图表一致），否则回落派生 meta
+    const surgeryDates = collectSurgeryDatesFromSpecialEventStore(specialEventStore.value);
+    let postoperativeDay = response.derivedMeta?.postoperativeDaysByDate?.[dateYmd] ?? null;
+    if (surgeryDates.length > 0) {
+      const postOpByDate = buildPostoperativeDaysByDateForWindow(surgeryDates, dateYmd, 1);
+      postoperativeDay = postOpByDate[dateYmd] ?? null;
+    }
+    // 高热日四需回溯录入日前 3 天；跨页时补载上一页体温点
+    let highTempDates = collectDailyFourHighTempDates({
+      temperaturePoints: response.temperaturePoints,
+      gridRows: response.gridRows,
+    });
+    const lookbackStart = resolveDailyFourHighTempLookbackStartDate(dateYmd);
+    const windowFrom = (response.pagination?.dateFrom ?? '').trim();
+    if (pageIndex > 0 && windowFrom && lookbackStart && lookbackStart < windowFrom) {
+      try {
+        // 直调 http，避免覆盖 dataRequest 主回显状态
+        const prevResponse = await httpGetNurseStationTemperatureSheetData({
+          encounterId: patient.encounterId,
+          patientId: patient.patientId,
+          windowRange: WINDOW_RANGE,
+          pageIndex: pageIndex - 1,
+        });
+        highTempDates = [
+          ...new Set([
+            ...highTempDates,
+            ...collectDailyFourHighTempDates({
+              temperaturePoints: prevResponse.temperaturePoints,
+              gridRows: prevResponse.gridRows,
+            }),
+          ]),
+        ].sort();
+      } catch {
+        // 上一页补载失败不影响主回显
+      }
+    }
+    const prefabricateTimes = resolveDailyFourPrefabricateForLoad(
+      dateYmd,
+      patient.admissionAt,
+      patient.nurseLevel,
+      hospitalizationDay,
+      postoperativeDay,
+      highTempDates,
+    );
+
     if (response.fillSlots) {
-      const draft = applyFillSlotsToEditableDraft(response.fillSlots);
+      const draft = applyFillSlotsToEditableDraft(response.fillSlots, {
+        dailyFourPrefabricateTimes: prefabricateTimes,
+      });
       // 回显后同步特殊事件快捷字段与时间
       draft.rows.forEach((row) => {
         syncSpecialEventTimesOnSelectionChange(row);
@@ -288,7 +401,10 @@ async function loadFillDrawerSlots(): Promise<void> {
       return;
     }
 
-    tempRecordRows.value = createDefaultEditableFillRows();
+    const emptyDraft = applyFillSlotsToEditableDraft([], {
+      dailyFourPrefabricateTimes: prefabricateTimes,
+    });
+    tempRecordRows.value = emptyDraft.rows;
     extraRecord.value = createEmptyExtraRecord();
   } finally {
     shiftingDayOffset.value = null;
@@ -390,9 +506,15 @@ async function handleRemoveFillRow(index: number): Promise<void> {
     }
   }
 
-  // 末行：清空为空白待填；多行：直接移除
+  // 末行：清空为空白待填（日四日仍预制四时点）；多行：直接移除
   if (tempRecordRows.value.length <= 1) {
-    tempRecordRows.value = createDefaultEditableFillRows();
+    const prefabricateTimes = dailyFourStatus.value.required
+      ? resolveDailyFourPrefabricateTimes(recordDate.value, currentPatient.value?.admissionAt)
+      : [];
+    tempRecordRows.value =
+      prefabricateTimes.length > 0
+        ? applyFillSlotsToEditableDraft([], { dailyFourPrefabricateTimes: prefabricateTimes }).rows
+        : createDefaultEditableFillRows();
     activeFillSlotIndex.value = 0;
   } else {
     tempRecordRows.value.splice(index, 1);
@@ -407,12 +529,14 @@ async function handleRemoveFillRow(index: number): Promise<void> {
   }
 }
 
-/** 打开后聚焦首个体温输入框 */
+/** 打开后聚焦首个体温输入框（避开时间列，避免误打开时间下拉） */
 async function focusFirstInput(): Promise<void> {
   await nextTick();
   const rows = fillFormAreaRef.value?.querySelectorAll<HTMLElement>('.fill-row');
   const activeRow = rows?.[activeFillSlotIndex.value];
-  const firstInput = activeRow?.querySelector<HTMLInputElement>('.el-input input');
+  const firstInput = activeRow?.querySelector<HTMLInputElement>(
+    '.nav-cell[data-nav-col="0"] .el-input input',
+  );
   firstInput?.focus();
 }
 
@@ -481,6 +605,7 @@ function copyPrevRow(index: number): void {
     Boolean(prev.temp.trim()) ||
     Boolean(prev.pulse.trim()) ||
     Boolean(prev.respiratory.trim()) ||
+    Boolean((prev.oxygenPercent ?? '').trim()) ||
     Boolean(prev.systolic.trim()) ||
     Boolean(prev.diastolic.trim());
   if (!hasPrevVital) {
@@ -493,6 +618,7 @@ function copyPrevRow(index: number): void {
     temp: prev.temp,
     pulse: prev.pulse,
     respiratory: prev.respiratory,
+    oxygenPercent: prev.oxygenPercent,
     heartRate: prev.pulse,
     systolic: prev.systolic,
     diastolic: prev.diastolic,
@@ -541,6 +667,7 @@ function fillSameFromFirstRow(): void {
     row.temp = firstRow.temp;
     row.pulse = firstRow.pulse;
     row.respiratory = firstRow.respiratory;
+    row.oxygenPercent = firstRow.oxygenPercent ?? '';
     row.heartRate = firstRow.pulse;
   });
 }
@@ -729,6 +856,7 @@ defineExpose({
             </ElButton>
           </div>
           <ElTag v-if="patientTitleText" type="info">{{ patientTitleText }}</ElTag>
+          <ElTag v-if="dailyFourHintText" type="warning">{{ dailyFourHintText }}</ElTag>
           <ElTag type="info">键盘快捷：←/→ 切换，↑/↓ 同列切换，Enter 下一项</ElTag>
         </div>
         <div class="fill-toolbar-right">
@@ -750,11 +878,15 @@ defineExpose({
               >快捷项：出院/物理降温/药物降温/体温不升；图表竖排仅展示入院/转科/手术/回室/分娩/出院/死亡；手术/回室/转科/死亡/分娩/出院须选时间；入院由患者入院时间自动带入</span
             >
           </header>
-          <div class="fill-grid-head">
+          <div
+            class="fill-grid-head"
+            :class="{ 'has-oxygen-pct': TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT }"
+          >
             <span>时间</span>
             <span>体温(℃)</span>
             <span>脉搏</span>
             <span>呼吸</span>
+            <span v-if="TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT">摄氧%</span>
             <span>收缩压</span>
             <span>舒张压</span>
             <span>特殊</span>
@@ -765,7 +897,10 @@ defineExpose({
               v-for="(row, index) in tempRecordRows"
               :key="row.rowUid"
               class="fill-row"
-              :class="{ 'is-active-slot': index === activeFillSlotIndex }"
+              :class="{
+                'is-active-slot': index === activeFillSlotIndex,
+                'has-oxygen-pct': TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT,
+              }"
               @click="activeFillSlotIndex = index"
             >
               <div
@@ -796,7 +931,23 @@ defineExpose({
                   <template #suffix>次/分</template>
                 </ElInput>
               </div>
-              <div class="nav-cell" :data-nav-col="3" data-nav-group="vital" :data-nav-row="index">
+              <div
+                v-if="TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT"
+                class="nav-cell"
+                :data-nav-col="3"
+                data-nav-group="vital"
+                :data-nav-row="index"
+              >
+                <ElInput v-model="row.oxygenPercent" placeholder="摄氧">
+                  <template #suffix>%</template>
+                </ElInput>
+              </div>
+              <div
+                class="nav-cell"
+                :data-nav-col="TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT ? 4 : 3"
+                data-nav-group="vital"
+                :data-nav-row="index"
+              >
                 <ElInput
                   v-model="row.systolic"
                   :disabled="isBloodPressureInputDisabled(row, tempRecordRows)"
@@ -805,7 +956,12 @@ defineExpose({
                   <template #suffix>mmHg</template>
                 </ElInput>
               </div>
-              <div class="nav-cell" :data-nav-col="4" data-nav-group="vital" :data-nav-row="index">
+              <div
+                class="nav-cell"
+                :data-nav-col="TEMPERATURE_SHEET_SHOW_OXYGEN_PCT_INPUT ? 5 : 4"
+                data-nav-group="vital"
+                :data-nav-row="index"
+              >
                 <ElInput
                   v-model="row.diastolic"
                   :disabled="isBloodPressureInputDisabled(row, tempRecordRows)"
@@ -848,79 +1004,147 @@ defineExpose({
           <header class="fill-card-title">
             补充记录
             <span v-if="isAdmissionDayRecord" class="fill-card-tip">
-              入院当日不填大便次数、小便次数、总入量、引流量、尿量；次日录入后显示在入院日列
+              入院当日不填{{ previousDayTipNames }}；次日录入后显示在入院日列
             </span>
             <span v-else class="fill-card-tip">
-              大便次数、小便次数、总入量、引流量、尿量为前一日（{{
+              {{ previousDayTipNames }}为前一日（{{
                 supplementStatisticalDateLabel || '—'
               }}）统计，保存后显示在前一日列
             </span>
           </header>
           <div class="extra-grid">
             <div class="extra-item">
-              <span class="extra-label">体重</span>
-              <ElInput v-model="extraRecord.weight" placeholder="体重">
-                <template #suffix>kg</template>
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.weight }}</span>
+              <ElInput
+                v-model="extraRecord.weight"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.weight"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.weight" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.weight }}
+                </template>
               </ElInput>
             </div>
             <div v-if="!isAdmissionDayRecord" class="extra-item">
-              <span class="extra-label">小便次数</span>
-              <ElInput v-model="extraRecord.urineCount" placeholder="次数">
-                <template #suffix>次</template>
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.urineCount }}</span>
+              <ElInput
+                v-model="extraRecord.urineCount"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.urineCount"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.urineCount" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.urineCount }}
+                </template>
+              </ElInput>
+            </div>
+            <div v-if="TEMPERATURE_SHEET_SHOW_WAIST_INPUT" class="extra-item">
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.waist }}</span>
+              <ElInput
+                v-model="extraRecord.abdominalCircumference"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.waist"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.waist" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.waist }}
+                </template>
+              </ElInput>
+            </div>
+            <div v-if="!isAdmissionDayRecord" class="extra-item">
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.stoolCount }}</span>
+              <ElInput
+                v-model="extraRecord.stoolCount"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.stoolCount"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.stoolCount" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.stoolCount }}
+                </template>
               </ElInput>
             </div>
             <div class="extra-item">
-              <span class="extra-label">腹围</span>
-              <ElInput v-model="extraRecord.abdominalCircumference" placeholder="腹围">
-                <template #suffix>cm</template>
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.height }}</span>
+              <ElInput
+                v-model="extraRecord.height"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.height"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.height" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.height }}
+                </template>
               </ElInput>
             </div>
             <div v-if="!isAdmissionDayRecord" class="extra-item">
-              <span class="extra-label">大便次数</span>
-              <ElInput v-model="extraRecord.stoolCount" placeholder="次数">
-                <template #suffix>次</template>
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.intake }}</span>
+              <ElInput
+                v-model="extraRecord.intake"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.intake"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.intake" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.intake }}
+                </template>
               </ElInput>
             </div>
-            <div class="extra-item">
-              <span class="extra-label">身高</span>
-              <ElInput v-model="extraRecord.height" placeholder="身高">
-                <template #suffix>cm</template>
+            <div
+              v-if="!isAdmissionDayRecord && TEMPERATURE_SHEET_SHOW_OUTPUT_INPUT"
+              class="extra-item"
+            >
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.output }}</span>
+              <ElInput
+                v-model="extraRecord.output"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.output"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.output" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.output }}
+                </template>
               </ElInput>
             </div>
-            <div v-if="!isAdmissionDayRecord" class="extra-item">
-              <span class="extra-label">入量</span>
-              <ElInput v-model="extraRecord.intake" placeholder="入量">
-                <template #suffix>ml</template>
-              </ElInput>
-            </div>
-            <div v-if="!isAdmissionDayRecord" class="extra-item">
-              <span class="extra-label">尿量</span>
-              <ElInput v-model="extraRecord.urine" placeholder="尿量">
-                <template #suffix>ml</template>
+            <div
+              v-if="!isAdmissionDayRecord && TEMPERATURE_SHEET_SHOW_URINE_VOL_INPUT"
+              class="extra-item"
+            >
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.urine }}</span>
+              <ElInput
+                v-model="extraRecord.urine"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.urine"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.urine" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.urine }}
+                </template>
               </ElInput>
             </div>
             <div
               v-if="!isAdmissionDayRecord && TEMPERATURE_SHEET_SHOW_DRAINAGE_INPUT"
               class="extra-item"
             >
-              <span class="extra-label">引流量</span>
-              <ElInput v-model="extraRecord.drainage" placeholder="引流量">
-                <template #suffix>ml</template>
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.drainage }}</span>
+              <ElInput
+                v-model="extraRecord.drainage"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.drainage"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.drainage" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.drainage }}
+                </template>
               </ElInput>
             </div>
             <div v-if="TEMPERATURE_SHEET_SHOW_ALLERGY_DRUG_INPUT" class="extra-item">
-              <span class="extra-label">过敏药物</span>
-              <ElInput v-model="extraRecord.allergyDrug" placeholder="过敏药物" />
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.allergyDrug }}</span>
+              <ElInput
+                v-model="extraRecord.allergyDrug"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.allergyDrug"
+              />
             </div>
             <div v-if="TEMPERATURE_SHEET_SHOW_OTHER_INPUT" class="extra-item">
-              <span class="extra-label">其他</span>
-              <ElInput v-model="extraRecord.other" placeholder="其他">
-                <template #suffix>ml</template>
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.other }}</span>
+              <ElInput
+                v-model="extraRecord.other"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.other"
+              >
+                <template v-if="TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.other" #suffix>
+                  {{ TEMPERATURE_SHEET_EXTRA_INPUT_SUFFIXES.other }}
+                </template>
               </ElInput>
             </div>
             <div v-if="TEMPERATURE_SHEET_SHOW_REMARK_INPUT" class="extra-item">
-              <span class="extra-label">备注</span>
-              <ElInput v-model="extraRecord.remark" placeholder="备注" />
+              <span class="extra-label">{{ TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.remark }}</span>
+              <ElInput
+                v-model="extraRecord.remark"
+                :placeholder="TEMPERATURE_SHEET_EXTRA_INPUT_LABELS.remark"
+              />
             </div>
           </div>
         </section>
@@ -1012,6 +1236,10 @@ defineExpose({
   grid-template-columns: 120px repeat(5, 160px) minmax(520px, 1fr) 120px;
   gap: 8px;
   align-items: start;
+}
+.fill-grid-head.has-oxygen-pct,
+.fill-row.has-oxygen-pct {
+  grid-template-columns: 120px repeat(6, 160px) minmax(520px, 1fr) 120px;
 }
 .fill-grid-head {
   padding: 6px 8px;

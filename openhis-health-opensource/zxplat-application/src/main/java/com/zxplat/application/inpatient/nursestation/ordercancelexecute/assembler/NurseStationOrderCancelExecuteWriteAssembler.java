@@ -15,6 +15,7 @@ import com.zxplat.application.inpatient.pharmacy.dispense.support.InpatientMedic
 import com.zxplat.application.shared.nursestation.DeviceDispenseNurseWorkflowOrchestrator;
 import com.zxplat.application.shared.nursestation.ProcedureExecutionPerformerOrchestrator;
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
+import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.administration.chargeitem.command.OffsetNursePricingChargeItemsByServiceAnchorsCommand;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
@@ -33,6 +34,7 @@ import com.zxplat.domain.share.enums.ChargeItemStatus;
 import com.zxplat.domain.share.enums.DispenseStatus;
 import com.zxplat.domain.share.enums.EventStatus;
 import com.zxplat.domain.share.enums.GenerateSource;
+import com.zxplat.domain.share.enums.MedicationDispenseType;
 import com.zxplat.domain.share.enums.SupplyStatus;
 import com.zxplat.domain.share.enums.SupplyType;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
@@ -67,6 +69,8 @@ import java.util.Set;
  *
  * <p>Cmd 顺序遵循 BR-IP-CXL-006：绑定回退 → CANCEL 对冲 → Dispense/Charge 回退 → 汇总重建。</p>
  * <p>CANCEL 对冲编排同构执行：{@code create→start→挂主执行人→cancel}（操作人为主执行人）。</p>
+ * <p>汇总过滤重建与 <b>IF-IP-SUM-04</b> 同构：建单后同事务 {@code submitApproval}→{@code APPROVAL}，
+ * 药房「待核对」即可见；禁止只落 {@code PENDING_APPROVAL} 草稿导致发放行已汇总而药房无单。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -82,7 +86,7 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
     private final MedicationDispenseDomainService medicationDispenseDomainService;
     /** 药品发放读侧：汇总行预读与重建分组。 */
     private final MedicationDispenseQueryService medicationDispenseQueryService;
-    /** Charge 写侧：执行族（order-execute / anesthesia-execute）按 procedureId 逻辑删。 */
+    /** Charge 写侧：执行族按 procedureId 未发逻辑删 / 已核发冲销留痕。 */
     private final ChargeItemDomainService chargeItemDomainService;
     /** Charge 读侧：结算 Gate 再生链过滤。 */
     private final ChargeItemQueryService chargeItemQueryService;
@@ -102,12 +106,14 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
     private final NurseStationInpatientBillingMapper nurseStationInpatientBillingMapper;
     /** Supply 读侧：汇总单态乐观校验。 */
     private final SupplyRequestQueryService supplyRequestQueryService;
-    /** Supply 写侧：撤单/驳回/重建建单。 */
+    /** Supply 写侧：撤单/驳回/重建建单与自动发送。 */
     private final SupplyRequestDomainService supplyRequestDomainService;
     /** 汇总过滤重建合并组（复用 AS-IP-NUR-010）。 */
     private final NurseStationDispenseSummaryWriteAssembler nurseStationDispenseSummaryWriteAssembler;
     /** 药品定义批量加载（重建分组展示校验）。 */
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
+    /** 登录科室：重建建单/自动发送写入申领科室（与 IF-IP-SUM-04 同口径）。 */
+    private final CurrentManagedOrganizationIdsResolver managedOrganizationIdsResolver;
     /** Request/QueryModel → Command 字段映射。 */
     private final NurseStationOrderCancelExecuteMapper nurseStationOrderCancelExecuteMapper;
 
@@ -422,7 +428,7 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
             if (charge == null) {
                 continue;
             }
-            // 护士划价/麻醉划价/医嘱执行/麻醉执行/医技划价正向待结算可作 occurrence 回落证据
+            // 护士/手术/麻醉划价与医嘱/手术/麻醉执行、医技划价正向待结算可作 occurrence 回落证据
             if (!GenerateSource.isNurseStationPricingFamilyCode(charge.getGenerateSourceEnum())
                 && !GenerateSource.isOrderExecuteFamilyCode(charge.getGenerateSourceEnum())
                 && !GenerateSource.MEDICAL_TECH_PRICING.getCode().equals(charge.getGenerateSourceEnum())) {
@@ -684,55 +690,63 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
     }
 
     /**
-     * 汇总过滤重建：按 summaryNo 撤整单后剔除取消行并重建 PENDING_APPROVAL 汇总单。
+     * 汇总过滤重建：按 summaryNo 撤整单后剔除取消行，再按药房重建并同事务自动发送至药房。
+     *
+     * <p>建单初态 {@code PENDING_APPROVAL} 后立即 {@code submitApproval}→{@code APPROVAL}（对齐 IF-IP-SUM-04 /
+     * BR-IP-SUM-011），避免发放行已 {@code SUMMARIZED} 而药房待核对因草稿态/空 {@code apply_time} 不可见。</p>
      *
      * @param ctx         重建上下文
      * @param operatorId  操作人
      * @param applicantId 汇总申请人（医务人员）
-     * @return 新生成的 summaryNo 列表
+     * @return 新生成且已发送的 summaryNo 列表
      */
     public List<String> withdrawAndRebuildSummaryIfNeeded(
         CancelExecutionSummaryRebuildContext ctx,
         Long operatorId,
         Long applicantId) {
         List<String> rebuiltSummaryNos = new ArrayList<>();
+        // Gate：无剔除登记则无需撤单/重建（本批无 SUMMARIZED 发放）
         if (ctx == null || ctx.getExcludedDispenseIdsBySummaryNo().isEmpty()) {
             return rebuiltSummaryNos;
         }
+        // Cmd：按旧 summaryNo 去重撤单，再按药房过滤重建并自动发送
         for (Map.Entry<String, Set<Long>> entry : ctx.getExcludedDispenseIdsBySummaryNo().entrySet()) {
             String summaryNo = entry.getKey();
             Set<Long> excludedIds = entry.getValue();
+            // 空单号无法定位 Supply，跳过本登记
             if (StringUtils.isEmpty(summaryNo)) {
                 continue;
             }
-            // 18a：乐观读 Supply 态快照
+            // Pre 18a：乐观读 Supply 态快照（写前再比对，防并发核发）
             SupplyByBusNoQuery busNoQuery = new SupplyByBusNoQuery();
             busNoQuery.setBusNo(summaryNo.trim());
             List<SupplyRequestModel> supplyLines = supplyRequestQueryService.getSupplyByBusNo(busNoQuery);
             String snapshotStatus = this.resolveUniformSupplyStatus(supplyLines);
             ctx.getSupplyStatusSnapshotBySummaryNo().put(summaryNo, snapshotStatus);
-            // 撤单前预读全量发放行 id（cancel 后会清 summary_no）
+            // Pre：撤单前预读全量发放行 id（cancel 后会清 summary_no，须提前缓存）
             List<MedicationDispenseSummaryItemQueryModel> allSummaryItems =
                 medicationDispenseQueryService.listMedicationDispensesBySummaryNo(summaryNo);
             List<Long> allDispenseIds = new ArrayList<>();
             boolean anyCompletedDispense = false;
             for (MedicationDispenseSummaryItemQueryModel item : allSummaryItems) {
+                // 空行跳过，避免 NPE 污染 id 集合
                 if (item == null || item.getId() == null) {
                     continue;
                 }
                 allDispenseIds.add(item.getId());
+                // 任一行已核发终态 → 本单不可再撤重建（应走退药轨）
                 if (item.getStatusEnum() != null
                     && DispenseStatus.COMPLETED.equals(item.getStatusEnum())) {
                     anyCompletedDispense = true;
                 }
             }
-            // 18b：发放表已 COMPLETED → 拒绝撤单重建
+            // Gate 18b：发放表已 COMPLETED → 拒绝撤单重建（BR-IP-CXL-012）
             if (anyCompletedDispense) {
                 throw new BusinessException(
                     InpatientNurseStationConstants.EX_IP_CXL_204,
                     "汇总单状态已变更，请刷新后重试");
             }
-            // 写前再次读 Supply 态，并发改态则拒绝
+            // Pre：写前再次读 Supply 态，并发改态则整批回滚提示刷新
             List<SupplyRequestModel> recheckLines = supplyRequestQueryService.getSupplyByBusNo(busNoQuery);
             String currentStatus = this.resolveUniformSupplyStatus(recheckLines);
             String priorSnapshot = ctx.getSupplyStatusSnapshotBySummaryNo().get(summaryNo);
@@ -741,13 +755,15 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
                     InpatientNurseStationConstants.EX_IP_CXL_204,
                     "汇总单状态已变更，请刷新后重试");
             }
-            // 18c / 18d：按 Supply 态撤整单；APPROVAL 驳回后须再逻辑删 Supply，否则驳回残单仍含已取消药
+            // Cmd 18c/18d：按 Supply 态撤整单；APPROVAL 驳回后须再逻辑删，否则驳回残单仍含已取消药
             if (SupplyStatus.PENDING_APPROVAL.getCode().equals(currentStatus)) {
+                // 待发送草稿：释放发放行 + 逻辑删 Supply
                 medicationDispenseDomainService.cancelMedicationDispenseSummary(
                     nurseStationOrderCancelExecuteMapper.toCancelMedicationDispenseSummaryCommand(summaryNo, operatorId));
                 supplyRequestDomainService.removeByBusNo(
                     nurseStationOrderCancelExecuteMapper.toRemoveByBusNoCommand(summaryNo, operatorId));
             } else if (SupplyStatus.APPROVAL.getCode().equals(currentStatus)) {
+                // 已发送待核发：驳回 → 释放发放 → 删驳回残单
                 supplyRequestDomainService.rejectRequest(
                     nurseStationOrderCancelExecuteMapper.toRejectRequestCommand(summaryNo, operatorId));
                 medicationDispenseDomainService.cancelMedicationDispenseSummary(
@@ -756,38 +772,44 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
                 supplyRequestDomainService.removeByBusNo(
                     nurseStationOrderCancelExecuteMapper.toRemoveByBusNoCommand(summaryNo, operatorId));
             } else {
+                // AGREE 等终态：不可再走过滤重建
                 throw new BusinessException(
                     InpatientNurseStationConstants.EX_IP_CXL_204,
                     "汇总单状态已变更，请刷新后重试");
             }
-            // 18e.1：撤汇总后剔除行已回 PREPARATION，须按长临嘱删/回退，避免待发池残留重复行（BR-IP-CXL-007）
+            // Cmd 18e.1：撤汇总后剔除行已回 PREPARATION，须按长临嘱删/回退（BR-IP-CXL-007）
             this.rollbackExcludedDispensesAfterSummaryWithdrawal(excludedIds, operatorId);
-            // 18e：剔除取消行后剩余发放行（取消行不得进入重建）
+            // Pre 18e：剩余发放行 = 旧单全量 − 本次取消剔除集
             Set<Long> excludedSafe = excludedIds;
             if (excludedSafe == null) {
                 excludedSafe = new HashSet<>();
             }
             List<Long> remainingDispenseIds = new ArrayList<>();
             for (Long dispenseId : allDispenseIds) {
+                // 空 id 跳过
                 if (dispenseId == null) {
                     continue;
                 }
+                // 本次取消行不得进入重建
                 if (!excludedSafe.contains(dispenseId)) {
                     remainingDispenseIds.add(dispenseId);
                 }
             }
+            // 剩余为空：整单因取消清空，无需重建
             if (remainingDispenseIds.isEmpty()) {
                 continue;
             }
-            // 18f：过滤重建（定价口径同 IF-IP-SUM-04：PENDING_SETTLEMENT + dispenseId）
+            // Pre 18f：过滤重建候选（定价口径同 IF-IP-SUM-04：PENDING_SETTLEMENT + dispenseId）
             List<MedicationDispense> remainingDispenses =
                 this.filterRemainingDispensesForRebuild(
                     medicationDispenseQueryService.listMedicationDispensesByIds(remainingDispenseIds),
                     excludedSafe);
+            // 防御二次过滤后仍空：跳过建单
             if (remainingDispenses.isEmpty()) {
                 continue;
             }
             Map<Long, List<Long>> dispenseIdsByEncounter = new HashMap<>();
+            // Pre：按就诊聚合发放行，供定价 Loader 批量取待结算 Charge
             for (MedicationDispense dispense : remainingDispenses) {
                 if (dispense.getEncounterId() == null) {
                     continue;
@@ -803,6 +825,7 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
                 inpatientMedicationDispenseChargePricingLoader.mapPendingSettlementChargeByDispenseIds(
                     dispenseIdsByEncounter);
             List<ProductDefinitionBatchLookup> lookups = new ArrayList<>();
+            // Pre：收集药品定义批量键，供 unitBands 校验
             for (MedicationDispense dispense : remainingDispenses) {
                 if (dispense.getMedicationId() == null) {
                     continue;
@@ -817,9 +840,11 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
             Map<Long, List<SummaryMergeGroup>> groupsByLocation =
                 nurseStationDispenseSummaryWriteAssembler.buildMergeGroupsByLocationAndPrice(
                     remainingDispenses, chargeByDispenseId, productByMedId);
+            // Cmd：跨药房拆单；每药房一组新 summaryNo，建单后立即发送
             for (Map.Entry<Long, List<SummaryMergeGroup>> locEntry : groupsByLocation.entrySet()) {
                 Long locationId = locEntry.getKey();
                 List<SummaryMergeGroup> locationGroups = locEntry.getValue();
+                // Pre：拆零 unitBands 与 IF-IP-SUM-04 同校验，失败整批回滚
                 for (SummaryMergeGroup group : locationGroups) {
                     String productKey = ProductDefinitionKeyUtil.buildCompositeKey(
                         TableNameConstants.MED_MEDICATION_DEFINITION, group.getMedicationId());
@@ -834,12 +859,19 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
                 }
                 String newSummaryNo = supplyRequestDomainService.allocateBusNoForType(
                     SupplyType.MEDICATION_SUMMARY_ORDER.getCode());
+                // Cmd：发放行重新绑定新 summary_no → SUMMARIZED
                 medicationDispenseDomainService.summarizeMedicationDispenses(
                     nurseStationOrderCancelExecuteMapper.toSummarizeMedicationDispensesCommand(
                         locationId, locationDispenseIds, operatorId, newSummaryNo));
+                Long loginOrganizationId = managedOrganizationIdsResolver.resolveOrganizationUnitIdForQuery();
+                // Cmd：Supply type 27 建单（初态 PENDING_APPROVAL；apply_time 仍空）
                 supplyRequestDomainService.createSummarySupplyRequest(
                     nurseStationOrderCancelExecuteMapper.toCreateSummarySupplyRequestCommand(
-                        newSummaryNo, locationGroups, applicantId, operatorId));
+                        newSummaryNo, locationGroups, applicantId, operatorId, loginOrganizationId));
+                // Cmd：同事务自动发送 → APPROVAL 并写 apply_time（对齐 IF-IP-SUM-04 / BR-IP-SUM-011；药房待核对可见）
+                supplyRequestDomainService.submitApproval(
+                    nurseStationOrderCancelExecuteMapper.toSubmitApprovalCommand(
+                        newSummaryNo, applicantId, operatorId, loginOrganizationId));
                 rebuiltSummaryNos.add(newSummaryNo);
             }
         }
@@ -847,10 +879,10 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
     }
 
     /**
-     * 按 procedureId 逻辑删除执行族待结算 Charge（长临同构，BR-IP-CXL-008）。
+     * 按 procedureId 回退执行族待结算 Charge（长临同构，BR-IP-CXL-008）。
      *
-     * <p>域方法按 {@code order-execute}/{@code anesthesia-execute} 执行族 void；
-     * 实际删行以 procedureId 域查询为准，不依赖编排预载列表是否含麻醉执行费。</p>
+     * <p>已核发（同 procedure 仍存在 COMPLETED 正向发放）：冲销留痕（原账保留 + 负向行）。
+     * 未发/无发放：逻辑删待结算执行族正向行。源 {@code SETTLED} 冻结；禁止改成待收费。</p>
      *
      * @param operatorId           操作人
      * @param completedProcedureId 执行记录主键；空则跳过
@@ -860,12 +892,48 @@ public class NurseStationOrderCancelExecuteWriteAssembler {
         if (completedProcedureId == null) {
             return;
         }
-        // 主医嘱 Charge：按 procedureId 逻辑删执行族待结算行（含 anesthesia-execute，BR-IP-CXL-008）
         List<Long> procedureIds = new ArrayList<>();
         procedureIds.add(completedProcedureId);
+        // Pre：同槽发放态决定费用分流（已核发冲销 / 未发逻辑删）
+        if (this.hasCompletedForwardDispenseOnProcedure(completedProcedureId)) {
+            // Cmd：已核发 → 冲销留痕（与划价 IF-IP-PRC-06 同构）
+            chargeItemDomainService.offsetOrderExecuteChargeItemsByProcedureIds(
+                nurseStationOrderCancelExecuteMapper.toOffsetOrderExecuteChargeItemsByProcedureIdsCommand(
+                    procedureIds, operatorId));
+            return;
+        }
+        // Cmd：未发/无发放 → 逻辑删待结算执行族行
         chargeItemDomainService.voidOrderExecuteChargeItemsByProcedureIds(
             nurseStationOrderCancelExecuteMapper.toVoidOrderExecuteChargeItemsByProcedureIdsCommand(
                 procedureIds, operatorId));
+    }
+
+    /**
+     * 判断执行槽是否仍挂有已核发正向药品发放（取消执行费用冲销分流）。
+     *
+     * @param completedProcedureId COMPLETED 执行记录主键
+     * @return true 表示存在未软删的 COMPLETED 非退药发放
+     */
+    private boolean hasCompletedForwardDispenseOnProcedure(Long completedProcedureId) {
+        List<MedicationDispense> dispenses =
+            medicationDispenseQueryService.listMedicationDispensesByProcedureIds(List.of(completedProcedureId));
+        if (dispenses == null || dispenses.isEmpty()) {
+            return false;
+        }
+        for (MedicationDispense dispense : dispenses) {
+            if (dispense == null) {
+                continue;
+            }
+            // Gate：退药行不算已核发正向
+            if (MedicationDispenseType.REFUND.equals(dispense.getDispenseEnum())) {
+                continue;
+            }
+            // Gate：仅 COMPLETED 核发态走冲销留痕
+            if (DispenseStatus.COMPLETED.equals(dispense.getStatusEnum())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

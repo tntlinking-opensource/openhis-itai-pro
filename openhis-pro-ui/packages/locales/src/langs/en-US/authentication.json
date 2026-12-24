@@ -57,6 +57,7 @@
   "google": "Google",
   "loginAgainTitle": "Please Log In Again",
   "loginAgainSubTitle": "Your login session has expired. Please log in again to continue.",
+  "loginAgainToLoginPage": "Sign out to login page",
   "layout": {
     "center": "Align Center",
     "alignLeft": "Align Left",

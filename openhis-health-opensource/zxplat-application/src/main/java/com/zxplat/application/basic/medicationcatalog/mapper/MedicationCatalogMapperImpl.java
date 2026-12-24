@@ -71,6 +71,8 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         item.setMethodCode(request.getMethodCode());
         item.setRateCode(request.getRateCode());
         item.setYbNo(request.getYbNo());
+        // 民族药类型：空串归一为 null 写入主档
+        item.setEthnicMedicineTypeCode(this.normalizeEthnicMedicineTypeCode(request.getEthnicMedicineTypeCode()));
         item.setYbMatchFlag(request.getYbMatchFlag());
         item.setChrgitmLv(request.getChrgitmLv());
         item.setMrSettlementTypeCode(request.getMrSettlementTypeCode());
@@ -98,6 +100,7 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         item.setBasicFlag(request.getBasicFlag());
         item.setNationalMonitorFlag(request.getNationalMonitorFlag());
         item.setCentralPurchaseFlag(request.getCentralPurchaseFlag());
+        item.setOneRetreatTwoAntiFlag(request.getOneRetreatTwoAntiFlag());
         item.setSkinTestFlag(request.getSkinTestFlag());
         item.setInjectFlag(request.getInjectFlag());
         item.setChildrenFlag(request.getChildrenFlag());
@@ -105,6 +108,7 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         item.setActiveFlag(request.getActiveFlag());
         item.setRestrictedFlag(request.getRestrictedFlag());
         item.setAntibioticFlag(request.getAntibioticFlag());
+        item.setDefaultMarkupRate(request.getDefaultMarkupRate());
         item.setRxFlag(request.getRxFlag());
         item.setDrug69Code(request.getDrug69Code());
         item.setDefinition(request.getDefinition());
@@ -154,6 +158,8 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         item.setRateCode(request.getRateCode());
         item.setDosageInstruction(request.getDosageInstruction());
         item.setYbNo(request.getYbNo());
+        // 民族药类型：空串归一为 null 写入主档
+        item.setEthnicMedicineTypeCode(this.normalizeEthnicMedicineTypeCode(request.getEthnicMedicineTypeCode()));
         item.setYbMatchFlag(request.getYbMatchFlag());
         item.setChrgitmLv(request.getChrgitmLv());
         item.setMrSettlementTypeCode(request.getMrSettlementTypeCode());
@@ -180,6 +186,7 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         item.setBasicFlag(request.getBasicFlag());
         item.setNationalMonitorFlag(request.getNationalMonitorFlag());
         item.setCentralPurchaseFlag(request.getCentralPurchaseFlag());
+        item.setOneRetreatTwoAntiFlag(request.getOneRetreatTwoAntiFlag());
         item.setSkinTestFlag(request.getSkinTestFlag());
         item.setInjectFlag(request.getInjectFlag());
         item.setChildrenFlag(request.getChildrenFlag());
@@ -187,6 +194,7 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         item.setActiveFlag(request.getActiveFlag());
         item.setRestrictedFlag(request.getRestrictedFlag());
         item.setAntibioticFlag(request.getAntibioticFlag());
+        item.setDefaultMarkupRate(request.getDefaultMarkupRate());
         item.setRxFlag(request.getRxFlag());
         item.setDrug69Code(request.getDrug69Code());
         item.setDefinition(request.getDefinition());
@@ -323,7 +331,15 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         dto.setManufacturerId(model.getManufacturerId());
         dto.setManufacturerText(model.getManufacturerText());
         dto.setYbNo(model.getYbNo());
-        dto.setYbMatchFlag(CatalogPresentationUtil.insuranceMatchedFlag(model.getYbNo()));
+        dto.setEthnicMedicineTypeCode(model.getEthnicMedicineTypeCode());
+        // 列表「是否对码」与医保对码筛选同口径：取主表 ybMatchFlag，不用医保编码是否为空代替
+        dto.setYbMatchFlag(model.getYbMatchFlag());
+        dto.setCreatedBy(model.getCreatedBy());
+        dto.setCreatedAt(model.getCreatedAt());
+        dto.setUpdatedBy(model.getUpdatedBy());
+        dto.setUpdatedAt(model.getUpdatedAt());
+        dto.setStoppedBy(model.getStoppedBy());
+        dto.setStoppedAt(model.getStoppedAt());
         dto.setSpecification(model.getTotalVolume());
         dto.setRxFlag(model.getRxFlag());
         dto.setPurchaseUnitCode(model.getPurchaseUnitCode());
@@ -363,6 +379,7 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         dto.setBusNo(model.getBusNo());
         dto.setName(model.getName());
         dto.setYbNo(model.getYbNo());
+        dto.setEthnicMedicineTypeCode(model.getEthnicMedicineTypeCode());
         dto.setDoseFormCode(model.getDoseFormCode());
         dto.setDosageInstruction(model.getDosageInstruction());
         dto.setStatusEnum(model.getStatusEnum());
@@ -378,11 +395,13 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
         dto.setBasicFlag(Boolean.TRUE.equals(model.getBasicFlag()));
         dto.setNationalMonitorFlag(Boolean.TRUE.equals(model.getNationalMonitorFlag()));
         dto.setCentralPurchaseFlag(Boolean.TRUE.equals(model.getCentralPurchaseFlag()));
+        dto.setOneRetreatTwoAntiFlag(Boolean.TRUE.equals(model.getOneRetreatTwoAntiFlag()));
         dto.setSkinTestFlag(Boolean.TRUE.equals(model.getSkinTestFlag()));
         dto.setInjectFlag(Boolean.TRUE.equals(model.getInjectFlag()));
         dto.setChildrenFlag(Boolean.TRUE.equals(model.getChildrenFlag()));
         dto.setSelfFlag(Boolean.TRUE.equals(model.getSelfFlag()));
         dto.setAntibioticFlag(Boolean.TRUE.equals(model.getAntibioticFlag()));
+        dto.setDefaultMarkupRate(model.getDefaultMarkupRate());
         dto.setAntibioticCode(model.getAntibioticCode());
         dto.setMinRateCode(model.getMinRateCode());
         dto.setMaxRateCode(model.getMaxRateCode());
@@ -443,6 +462,23 @@ public class MedicationCatalogMapperImpl implements MedicationCatalogMapper {
                 model.getActiveFlag(), dto::setActiveFlag, dto::setActiveFlagText);
         }
         return dto;
+    }
+
+    /**
+     * 民族药类型 code 归一：trim；空串→null；非法值按原样 trim 后大写交给领域（前端仅传 ZI01/02/03）。
+     *
+     * @param raw 请求入参
+     * @return 可写入主档的值；空返回 null
+     */
+    private String normalizeEthnicMedicineTypeCode(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        return trimmed.toUpperCase();
     }
 
 }

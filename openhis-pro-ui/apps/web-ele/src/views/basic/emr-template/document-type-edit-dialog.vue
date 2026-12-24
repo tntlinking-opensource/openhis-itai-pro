@@ -45,7 +45,6 @@ const form = reactive({
 });
 
 const categoryOptions = [
-  { label: '国基病历', value: 'GUOJI' },
   { label: '门诊病历', value: 'OUTPATIENT' },
   { label: '住院病历', value: 'INPATIENT' },
   { label: '告知书', value: 'NOTICE' },
@@ -139,12 +138,7 @@ async function openEdit(row: DocumentTypeDto) {
 
 /** 校验并提交新建或更新 */
 async function handleSubmit() {
-  const code = form.code.trim();
   const name = form.name.trim();
-  if (!code) {
-    ElMessage.warning('请输入文书类型编码');
-    return;
-  }
   if (!name) {
     ElMessage.warning('请输入文书类型名称');
     return;
@@ -153,8 +147,8 @@ async function handleSubmit() {
   saving.value = true;
   try {
     if (mode.value === 'create') {
+      // 类型编码由后端分配，前端不传 code
       await createDocumentTypeApi({
-        code,
         name,
         isEnabled: form.isEnabled,
         sortOrder: form.sortOrder,
@@ -218,17 +212,12 @@ defineExpose({
   >
     <div v-loading="loading">
       <ElForm label-position="top">
-        <ElFormItem label="类型编码" required>
-          <ElInput
-            v-model="form.code"
-            placeholder="如 ADMISSION_NOTE"
-            maxlength="32"
-            show-word-limit
-            :disabled="mode === 'edit'"
-          />
-        </ElFormItem>
         <ElFormItem label="类型名称" required>
           <ElInput v-model="form.name" placeholder="如 入院记录" maxlength="64" show-word-limit />
+        </ElFormItem>
+        <ElFormItem v-if="mode === 'edit'" label="类型编码">
+          <ElInput v-model="form.code" disabled />
+          <p class="document-type-form-hint">后端自动生成，模板按此编码绑定，不可修改</p>
         </ElFormItem>
         <ElFormItem label="分类">
           <ElSelect v-model="form.categoryCode" placeholder="选择分类" class="w-full">
@@ -270,3 +259,12 @@ defineExpose({
     </template>
   </ElDialog>
 </template>
+
+<style scoped>
+.document-type-form-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--el-text-color-regular);
+}
+</style>

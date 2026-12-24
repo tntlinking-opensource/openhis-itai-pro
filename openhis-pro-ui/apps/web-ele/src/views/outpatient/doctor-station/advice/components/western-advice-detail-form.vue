@@ -412,7 +412,7 @@ function handleDiagnosisDialogVisibleChange(visible: boolean) {
   display: flex;
   align-items: center;
   gap: 12px;
-  border-bottom: 1px dashed #dbeafe;
+  border-bottom: 1px dashed #b0b5bf;
   padding-bottom: 8px;
   width: 100%;
   min-width: 0;

@@ -17,6 +17,7 @@ import com.zxplat.application.outpatient.financial.registration.request.*;
 import com.zxplat.application.outpatient.financial.registration.response.*;
 import com.zxplat.application.shared.financial.EncounterChargeAccountOpener;
 import com.zxplat.application.shared.financial.EncounterContractDisplayAssembler;
+import com.zxplat.application.shared.financial.EncounterInsutypeDisplayAssembler;
 import com.zxplat.application.shared.financial.InsuranceSettlementCashAlignSupport;
 import com.zxplat.application.shared.healthcareservice.HealthcareServiceActivityBindingSupport;
 import com.zxplat.domain.administration.account.entity.Account;
@@ -55,6 +56,7 @@ import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.administration.patient.command.RegisterPatientCommand;
 import com.zxplat.domain.administration.patient.command.UpdatePatientAddressCommand;
+import com.zxplat.domain.administration.patient.command.UpdatePatientNameCommand;
 import com.zxplat.domain.administration.patient.command.UpdatePatientPhoneCommand;
 import com.zxplat.domain.administration.patient.queries.PatientPagedQuery;
 import com.zxplat.domain.administration.patient.queries.model.PatientCoreQueryModel;
@@ -129,12 +131,15 @@ import com.zxplat.domain.infrastructure.integration.insurance.outpatient.Extensi
 import com.zxplat.domain.infrastructure.integration.insurance.outpatient.ExtensionIn.OutpatientChargeRevokeSettleExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.InsuranceRegisterBenefitQueryExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceCumulativeQueryExtensionIn;
+import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceOpspDrugQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceOpspFilingQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsurancePersonQueryExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionIn.InsuranceTreatmentCheckExtensionIn;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceCumulativeLineSnapshot;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceCumulativeQueryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceCoverageLineSnapshot;
+import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspDrugLineSnapshot;
+import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspDrugQueryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspFilingLineSnapshot;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsuranceOpspFilingQueryExtensionOut;
 import com.zxplat.domain.infrastructure.integration.insurance.benefit.ExtensionOut.InsurancePersonQueryExtensionOut;
@@ -158,7 +163,10 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -232,6 +240,8 @@ public class OutpatientRegistrationAppService {
     private final EncounterChargeAccountOpener encounterChargeAccountOpener;
     /** 就诊费用性质展示（优先医保账户合同，挂号身份口径）。 */
     private final EncounterContractDisplayAssembler encounterContractDisplayAssembler;
+    /** 就诊险种展示（医保账户优先，读卡缓存/预结算回落）。 */
+    private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
     /** 收费定义查询服务。 */
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     /** 号源诊查费绑定解析（activity_ids → AD SALE；与挂号类型维护共用）。 */
@@ -310,6 +320,11 @@ public class OutpatientRegistrationAppService {
     private final RegistrationReceiptPrintAssembler registrationReceiptPrintAssembler;
 
     /**
+     * 事务管理器：医保待遇预览 HTTP 须挂起外层 UoW，避免占用连接池。
+     */
+    private final PlatformTransactionManager platformTransactionManager;
+
+    /**
      * 加载挂号表单初始化数据。
      *
      * @param request 初始化请求
@@ -373,6 +388,9 @@ public class OutpatientRegistrationAppService {
 
     /**
      * 加载挂号待遇预览（医保 1101 / 学生公费学籍）。
+     *
+     * <p>医保分支在 {@code PROPAGATION_NOT_SUPPORTED} 下执行：挂起 AppService 外层读写 UoW，
+     * 使 1101/2001/5206 等平台 HTTP 不占用 Hikari 连接；超时由网关硬限制并回业务错误，重试为新请求。</p>
      */
     public LoadRegisterBenefitPreviewResponse loadRegisterBenefitPreview(LoadRegisterBenefitPreviewRequest request) {
         // Gate：费用性质必填，否则无法判定待遇分支。
@@ -394,7 +412,10 @@ public class OutpatientRegistrationAppService {
             return buildStudentBenefitPreview(request, response);
         }
         if (isInsuranceContract(contract)) {
-            return buildInsuranceBenefitPreview(request, response);
+            // 挂起外层事务：平台 HTTP 期间不得持有 DB 连接（池耗尽根因）
+            TransactionTemplate noTx = new TransactionTemplate(this.platformTransactionManager);
+            noTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
+            return noTx.execute(status -> buildInsuranceBenefitPreview(request, response));
         }
         response.setBenefitKind("NONE");
         return response;
@@ -484,6 +505,8 @@ public class OutpatientRegistrationAppService {
     /**
      * 查询科室下可挂号医生列表。
      *
+     * <p>可选按号源类型收窄：仅保留可接诊该号源的医师（与 BR-REG-014 / 改科室 BR-REG-023 同口径）。</p>
+     *
      * @param request 医生查询请求
      * @return 医生下拉结果
      */
@@ -491,6 +514,25 @@ public class OutpatientRegistrationAppService {
         // Pre：按科室加载可挂号医生（ROLE_DOCTOR 岗位范围）。
         List<Practitioner> practitioners = practitionerRoleScopeLoader.listActivePractitionersForOutpatientRegistration(
             PlatformRoleCodeConstants.ROLE_DOCTOR, request.getOrganizationId());
+        // Pre：传 healthcareServiceId 时按医师可接诊号源再收窄（改科室弹窗）
+        if (request != null
+            && request.getHealthcareServiceId() != null
+            && practitioners != null
+            && !practitioners.isEmpty()) {
+            Long healthcareServiceId = request.getHealthcareServiceId();
+            List<Practitioner> filtered = new ArrayList<>();
+            for (Practitioner practitioner : practitioners) {
+                if (practitioner == null || practitioner.getId() == null) {
+                    continue;
+                }
+                if (practitionerHealthcareServiceResolver
+                    .loadHealthcareServiceIdsByPractitioner(practitioner.getId())
+                    .contains(healthcareServiceId)) {
+                    filtered.add(practitioner);
+                }
+            }
+            practitioners = filtered;
+        }
         // Asm：映射为医生下拉响应。
         return outpatientRegistrationMapper.toListPractitionersResponse(outpatientRegistrationMapper.toPractitionerOptionList(practitioners));
     }
@@ -1087,18 +1129,19 @@ public class OutpatientRegistrationAppService {
     }
 
     /**
-     * 修改已生成挂号记录的就诊科室。
+     * 修改已生成挂号记录的就诊科室与/或挂号医生。
      *
-     * <p>先改院内就诊科室和挂号费归属科室。已有 2201 且尚未上传费用时，撤销后按新科室重挂；
-     * 已医保预结算或正式结算则整单拒绝。平台调用失败时本事务回滚院内修改。</p>
+     * <p>允许科室不变只改医生；医生可空（清空挂号医生）。指定医生时须属目标科室且可接诊本单原号源类型
+     * （不改 {@code serviceTypeId}、不重占号源）。科室变化时同步挂号费归属科室；
+     * 已有 2201 且尚未上传费用时，仅科室变化才撤销后按新科室重挂。平台调用失败时本事务回滚。</p>
      *
-     * @param request 就诊与目标门诊科室
+     * @param request 就诊、目标门诊科室，以及可选挂号医生
      * @return 是否成功，以及是否重挂了医保挂号
      */
     @Transactional
     public ChangeRegistrationDepartmentResponse changeRegistrationDepartment(
         ChangeRegistrationDepartmentRequest request) {
-        // Gate：就诊与目标科室必填
+        // Gate：就诊与目标科室必填；医生可选
         if (request == null || request.getEncounterId() == null || request.getDepartmentId() == null) {
             throw new BusinessException("REG-VAL-001", "请选择挂号记录和目标科室");
         }
@@ -1107,7 +1150,7 @@ public class OutpatientRegistrationAppService {
             request.getEncounterId(),
             EncounterClass.AMB.getCode(),
             ErrorCodeConstants.ENCOUNTER_INVALID_STATUS,
-            "当前就诊不是门诊类别，无法修改科室");
+            "当前就诊不是门诊类别，无法修改科室或医生");
         String status = encounter.getStatusEnum();
         boolean allowed = EncounterStatus.PLANNED.getCode().equals(status)
             || EncounterStatus.REGISTERED.getCode().equals(status)
@@ -1115,35 +1158,46 @@ public class OutpatientRegistrationAppService {
             || EncounterStatus.IN_PROGRESS.getCode().equals(status)
             || EncounterStatus.ON_HOLD.getCode().equals(status);
         if (!allowed) {
-            throw new BusinessException("REG-BIZ-409", "当前状态不能修改挂号科室");
-        }
-        if (request.getDepartmentId().equals(encounter.getOrganizationId())) {
-            throw new BusinessException("REG-BIZ-409", "挂号科室未变化");
+            throw new BusinessException("REG-BIZ-409", "当前状态不能修改挂号科室或医生");
         }
         Organization target = this.requireActiveOutpatientDepartment(request.getDepartmentId());
+        if (request.getPractitionerId() != null) {
+            this.requireOutpatientRegistrationDoctor(
+                request.getDepartmentId(), request.getPractitionerId());
+            // Gate：指定医生时须可接诊本单原号源类型（与挂号 BR-REG-014 同口径；号源类型本身不变）
+            if (encounter.getServiceTypeId() != null) {
+                practitionerHealthcareServiceResolver.assertPractitionerAcceptsHealthcareService(
+                    request.getPractitionerId(), encounter.getServiceTypeId());
+            }
+        }
+        boolean departmentChanged = !request.getDepartmentId().equals(encounter.getOrganizationId());
         Long previousDepartmentId = encounter.getOrganizationId();
         OutpatientRegistrationPlatformQueryExtensionOut platformSnap =
             this.findRegistrationPlatformSnapshot(request.getEncounterId());
         boolean platformRegistered = platformSnap != null
             && Boolean.TRUE.equals(platformSnap.getPlatformRegistered());
-        if (platformRegistered) {
+        // Pre：仅科室变化且已医保挂号时，校验可重挂条件与目标科医保码
+        if (departmentChanged && platformRegistered) {
             this.assertRegistrationDepartmentInsuranceChangeable(request.getEncounterId(), platformSnap);
             if (StringUtils.isBlank(target.getYbNo())) {
                 throw new BusinessException("REG-BIZ-409", "目标科室未维护医保编码，不能修改已医保挂号的科室");
             }
         }
-        // Cmd：院内科室与挂号费归属
+        // Cmd：院内科室与/或挂号医生
         CorrectOutpatientRegistrationDepartmentCommand departmentCommand =
             new CorrectOutpatientRegistrationDepartmentCommand();
         departmentCommand.setEncounterId(request.getEncounterId());
         departmentCommand.setDepartmentId(request.getDepartmentId());
+        departmentCommand.setPractitionerId(request.getPractitionerId());
         departmentCommand.setSkipSameDaySameDeptDuplicateCheck(
             outpatientSameDaySameDeptDuplicatePolicy.allowsSameDaySameDeptMultiple());
         encounterDomainService.correctOutpatientRegistrationDepartment(departmentCommand);
-        chargeItemDomainService.retargetRegistrationFeeDepartment(
-            request.getEncounterId(), previousDepartmentId, request.getDepartmentId());
+        if (departmentChanged) {
+            chargeItemDomainService.retargetRegistrationFeeDepartment(
+                request.getEncounterId(), previousDepartmentId, request.getDepartmentId());
+        }
         boolean insuranceChanged = false;
-        if (platformRegistered) {
+        if (departmentChanged && platformRegistered) {
             // Cmd：科室已落库后再 2202/2201，组装才能读到新科室医保码
             this.reregisterInsuranceAfterDepartmentChange(
                 request.getEncounterId(), platformSnap.getContractId(), platformSnap.getPsnNo());
@@ -1152,6 +1206,25 @@ public class OutpatientRegistrationAppService {
         return new ChangeRegistrationDepartmentResponse()
             .setSuccess(Boolean.TRUE)
             .setInsurancePlatformChanged(insuranceChanged);
+    }
+
+    /**
+     * 目标医生须属于目标科室下可挂号的门诊医生岗位范围。
+     *
+     * @param departmentId   目标科室
+     * @param practitionerId 目标医生
+     */
+    private void requireOutpatientRegistrationDoctor(Long departmentId, Long practitionerId) {
+        List<Practitioner> doctors = practitionerRoleScopeLoader.listActivePractitionersForOutpatientRegistration(
+            PlatformRoleCodeConstants.ROLE_DOCTOR, departmentId);
+        if (doctors != null) {
+            for (Practitioner doctor : doctors) {
+                if (doctor != null && practitionerId.equals(doctor.getId())) {
+                    return;
+                }
+            }
+        }
+        throw new BusinessException("REG-BIZ-404", "目标医生不是该科室下可挂号的门诊医生");
     }
 
     /**
@@ -1285,6 +1358,53 @@ public class OutpatientRegistrationAppService {
      * @param request 含 encounterId、可选 cancelReason
      * @return 取消后状态与是否曾撤平台挂号
      */
+    /**
+     * 医保 2207 后银联<strong>明确失败</strong>：冲正医保并整单撤销待挂号。
+     *
+     * <p>禁止用于超时/查单未确认（可能已扣款）——前端须先区分；若本草稿已有 BPC SUCCESS
+     * 则拒绝本接口，引导半成功补结算或银联退货。</p>
+     * <p>成功后就诊 {@code ENTERED_IN_ERROR}、支付草稿作废；二次扫码须重新挂号拿新草稿。</p>
+     *
+     * @param request 就诊与支付草稿
+     * @return 撤销结果与窗口提示
+     */
+    public AbortRegisterAfterUnionPayFailureResponse abortRegisterAfterUnionPayFailure(
+        AbortRegisterAfterUnionPayFailureRequest request) {
+        // Gate：须同时具备就诊与支付草稿（2207 挂在草稿上）
+        if (request == null || request.getEncounterId() == null || request.getPaymentDraftId() == null) {
+            throw new BusinessException("CANCEL-VAL-001", "请先选择挂号记录");
+        }
+        Long encounterId = request.getEncounterId();
+        Long paymentDraftId = request.getPaymentDraftId();
+        PaymentReconciliationQueryModel paymentDraft =
+            paymentReconciliationQueryService.mustGetPayment(paymentDraftId);
+        if (!encounterId.equals(paymentDraft.getEncounterId())) {
+            throw new BusinessException("CANCEL-VAL-001", "支付草稿与就诊不一致");
+        }
+        // Gate：银联已扣成功 → 半成功，禁止当「扫码失败」整单拆掉
+        if (thirdPartyPaymentExtension.isEnabled()
+            && thirdPartyPaymentExtension.hasSuccessfulConsumerScanOrder(paymentDraftId)) {
+            throw new BusinessException(
+                OutpatientRegistrationConstants.CANCEL_REASON_CODE_HALF_SUCCESS,
+                OutpatientRegistrationConstants.ABORT_AFTER_UNION_PAY_FAILURE_HALF_SUCCESS_MESSAGE);
+        }
+        // Cmd：先 2208 冲正（无 CONFIRMED 则编排内幂等跳过）
+        outpatientChargeInsuranceCompensationOrchestration.compensateSettlementsByPayment(paymentDraftId);
+        String cancelReason = request.getCancelReason();
+        if (cancelReason == null || cancelReason.isBlank()) {
+            cancelReason = OutpatientRegistrationConstants.ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE;
+        }
+        // Cmd：整单撤销待挂号（作废草稿 / 2205 / 2202 / ENTERED_IN_ERROR）
+        CancelPlannedRegistrationResponse cancelled = this.cancelPlannedRegistration(
+            new CancelPlannedRegistrationRequest()
+                .setEncounterId(encounterId)
+                .setCancelReason(cancelReason));
+        return new AbortRegisterAfterUnionPayFailureResponse()
+            .setEncounterStatus(cancelled.getEncounterStatus())
+            .setInsurancePlatformRevoked(cancelled.getInsurancePlatformRevoked())
+            .setMessage(OutpatientRegistrationConstants.ABORT_AFTER_UNION_PAY_FAILURE_MESSAGE);
+    }
+
     public CancelPlannedRegistrationResponse cancelPlannedRegistration(CancelPlannedRegistrationRequest request) {
         // Gate：须指定待取消的未收费挂号就诊
         if (request.getEncounterId() == null) {
@@ -1679,7 +1799,8 @@ public class OutpatientRegistrationAppService {
      * 校验当前挂号记录是否允许退号。
      *
      * <p>先执行 BR-REG-015 收费全收口门禁（非挂号锚点无待收/已收/退费中），再校验就诊可退状态（BR-REG-008）。
-     * 已接诊/暂离/完诊须先经医生取消接诊（与账单无关）；退药/退耗由门诊退费 IF-REF-04 在资金退费前收口，本接口不再查发放态。</p>
+     * 已接诊/暂离/完诊须先经医生取消接诊（取消接诊侧另有非挂号费用清零门禁 BR-DOR-011）；
+     * 退药/退耗由门诊退费 IF-REF-04 在资金退费前收口，本接口不再查发放态。</p>
      *
      * @param request 退号校验请求
      * @return 退号可行性结果
@@ -1799,12 +1920,14 @@ public class OutpatientRegistrationAppService {
                     ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
                     "原挂号支付无渠道明细，无法退号退费");
             }
+            // Pre：逆向 UN_PAY 经办人取退号操作员（谁退记谁的账，BR-REF-022）；渠道原路拷贝
             RequestOutpatientRefundCommand requestRefundCommand =
                 outpatientRegistrationMapper.toRequestOutpatientRefundCommand(
-                    request, originalPayment, refundPaymentDetails);
+                    request, originalPayment, refundPaymentDetails, operatorId);
             Long originalPaymentId = originalPayment.getId();
             Long reversePaymentId = null;
             try {
+                // Cmd：创建逆向退款单（enterer_id=operatorId）；原单保持 SUCCESS
                 reversePaymentId = paymentReconciliationDomainService.requestOutpatientRefund(requestRefundCommand);
                 // Cmd：退号整单全退专用收口（非门诊账单半退编排）；仅逆向单 REFUNDED 并发布一次退费完成事件。
                 paymentReconciliationDomainService.completeRegistrationCancelRefund(
@@ -2247,28 +2370,8 @@ public class OutpatientRegistrationAppService {
             && workInjuryModuleExtension.supportsContract(contractId);
     }
 
-    /** 吉林省级医保区划前缀（与定稿「跨省=前两位≠22」一致）。 */
-    private static final String JILIN_INSUPLC_PROVINCE_PREFIX = "22";
-
     /**
-     * 参保地是否跨省（相对吉林）。空或过短无法判定时返回 false。
-     *
-     * @param insuplcAdmdvs 参保地医保区划
-     * @return true=跨省
-     */
-    private boolean isCrossProvinceInsuplc(String insuplcAdmdvs) {
-        if (StringUtils.isBlank(insuplcAdmdvs)) {
-            return false;
-        }
-        String digits = insuplcAdmdvs.replaceAll("\\D", "");
-        if (digits.length() < 2) {
-            return false;
-        }
-        return !digits.startsWith(JILIN_INSUPLC_PROVINCE_PREFIX);
-    }
-
-    /**
-     * 解析挂号费是否走医保：跨省参保强制自费并回写请求，防止前端绕过。
+     * 解析挂号费是否走医保：跨省参保（相对当前合同就医地）强制自费并回写请求，防止前端绕过。
      *
      * @param request 预结算请求
      * @return 实际是否医保挂号费
@@ -2278,11 +2381,12 @@ public class OutpatientRegistrationAppService {
         if (!ybRegisterFee) {
             return false;
         }
-        if (this.isCrossProvinceInsuplc(request.getInsuplcAdmdvs())) {
+        if (this.isCrossProvinceTreatmentArea(request.getInsuplcAdmdvs(), request.getContractId())) {
             log.info(
-                "跨省参保强制挂号费自费 psnNo={} insuplc={}",
+                "跨省参保强制挂号费自费 psnNo={} insuplc={} contractId={}",
                 request.getPsnNo(),
-                request.getInsuplcAdmdvs());
+                request.getInsuplcAdmdvs(),
+                request.getContractId());
             request.setYbRegisterFee(Boolean.FALSE);
             return false;
         }
@@ -2408,6 +2512,11 @@ public class OutpatientRegistrationAppService {
             effectiveContractId,
             preview.getInsuplcAdmdvs(),
             request.getRunOpspFilingQuery() == null || Boolean.TRUE.equals(request.getRunOpspFilingQuery()));
+        attachOpspDrugIfNeeded(
+            preview,
+            effectiveContractId,
+            preview.getInsuplcAdmdvs(),
+            request.getRunOpspDrugQuery() == null || Boolean.TRUE.equals(request.getRunOpspDrugQuery()));
         attachAreaHintIfNeeded(preview, effectiveContractId, preview.getInsuplcAdmdvs());
         attachCumulativeQueryIfNeeded(
             preview,
@@ -2608,6 +2717,87 @@ public class OutpatientRegistrationAppService {
     }
 
     /**
+     * 可选执行 5205 人员慢特病用药记录查询并写入预览（默认近 90 天；失败仅 warn）。
+     *
+     * @param preview         医保预览
+     * @param contractId      合同 id
+     * @param insuplcAdmdvs   参保地
+     * @param runOpspDrugQuery 是否执行查询
+     */
+    private void attachOpspDrugIfNeeded(
+        YbRegisterBenefitPreviewDto preview,
+        Long contractId,
+        String insuplcAdmdvs,
+        boolean runOpspDrugQuery) {
+        if (!runOpspDrugQuery || !registerBenefitQueryExtension.isEnabled() || preview == null) {
+            return;
+        }
+        if (StringUtils.isBlank(preview.getPsnNo()) || contractId == null) {
+            return;
+        }
+        try {
+            LocalDateTime end = LocalDateTime.now();
+            LocalDateTime begin = end.minusDays(90).withHour(0).withMinute(0).withSecond(0).withNano(0);
+            InsuranceOpspDrugQueryExtensionIn queryCommand = new InsuranceOpspDrugQueryExtensionIn();
+            queryCommand.setContractId(contractId);
+            queryCommand.setPsnNo(preview.getPsnNo());
+            queryCommand.setInsurancePoolAreaCode(
+                StringUtils.isNotBlank(insuplcAdmdvs) ? insuplcAdmdvs : preview.getInsuplcAdmdvs());
+            queryCommand.setBegntime(begin.format(GeneralSharedConstants.DATE_TIME_FORMATTER));
+            queryCommand.setEndtime(end.format(GeneralSharedConstants.DATE_TIME_FORMATTER));
+            appendOpspDrugPreview(preview, registerBenefitQueryExtension.queryOpspDrug(queryCommand));
+        } catch (RuntimeException ex) {
+            log.warn("5205 慢特病用药记录查询失败 contractId={} psnNo={}: {}", contractId, preview.getPsnNo(), ex.getMessage());
+        }
+    }
+
+    /**
+     * 5205 用药查询结果 → 预览 opspDrugList。
+     *
+     * @param preview  医保预览 DTO
+     * @param response 5205 查询结果
+     */
+    private void appendOpspDrugPreview(YbRegisterBenefitPreviewDto preview, InsuranceOpspDrugQueryExtensionOut response) {
+        preview.getOpspDrugList().clear();
+        if (response == null || response.getDrugLines() == null) {
+            return;
+        }
+        for (InsuranceOpspDrugLineSnapshot row : response.getDrugLines()) {
+            YbOpspDrugPreviewDto item = new YbOpspDrugPreviewDto();
+            item.setFeeOcurTime(row.getFeeOcurTime());
+            item.setHilistCode(row.getHilistCode());
+            item.setHilistName(row.getHilistName());
+            // 数量/单价/金额：仅透传 5205，缺值保持空串字段为 null
+            String cntText = null;
+            if (row.getCnt() != null) {
+                cntText = row.getCnt().stripTrailingZeros().toPlainString();
+            }
+            item.setCnt(cntText);
+            String pricText = null;
+            if (row.getPric() != null) {
+                pricText = row.getPric().stripTrailingZeros().toPlainString();
+            }
+            item.setPric(pricText);
+            // 金额只落 5205 回传值，不推算、不目录补全
+            String amtText = null;
+            if (row.getAmt() != null) {
+                amtText = row.getAmt().stripTrailingZeros().toPlainString();
+            }
+            item.setAmt(amtText);
+            item.setChrgitmLv(row.getChrgitmLv());
+            item.setFixmedinsName(row.getFixmedinsName());
+            item.setMedType(row.getMedType());
+            item.setProdname(row.getProdname());
+            item.setSpec(row.getSpec());
+            item.setDosformName(row.getDosformName());
+            item.setMedinsListName(row.getMedinsListName());
+            item.setUnt(row.getUnt());
+            item.setPrdrName(row.getPrdrName());
+            preview.getOpspDrugList().add(item);
+        }
+    }
+
+    /**
      * 可选执行 2001 待遇检查并写入预览。
      *
      * <p>跨省失败：只 warn，写入「暂不可查」提示且不弹错；省内失败：写入提示并标记
@@ -2785,6 +2975,7 @@ public class OutpatientRegistrationAppService {
      * <ul>
      *   <li>表单非空联系电话与主档不一致 → {@link PatientDomainService#updatePatientPhone}（BR-REG-018）</li>
      *   <li>读卡/表单非空地址全文与主档不一致 → {@link PatientDomainService#updatePatientAddress}（BR-REG-019）</li>
+     *   <li>表单非空姓名与主档不一致 → {@link PatientDomainService#updatePatientName}（BR-REG-026）</li>
      * </ul>
      *
      * @param request 预结算请求
@@ -2792,19 +2983,21 @@ public class OutpatientRegistrationAppService {
      * @throws BusinessException 新建患者时姓名/性别未补齐，或当前登录机构不可用时抛出
      */
     private Long resolvePatientIdForPreRegister(PreRegisterSettlementRequest request) {
-        // 已选中既有患者时，直接复用前端指定患者，并按需回写电话与地址。
+        // 已选中既有患者时，直接复用前端指定患者，并按需回写电话、地址与姓名。
         if (request.getPatientId() != null) {
             this.syncPatientPhoneFromPreRegisterIfNeeded(request.getPatientId(), request.getPhone());
             this.syncPatientAddressFromPreRegisterIfNeeded(request.getPatientId(), request.getAddress());
+            this.syncPatientNameFromPreRegisterIfNeeded(request.getPatientId(), request.getName());
             return request.getPatientId();
         }
         // 未传身份证号时跳过同人识别，直接按最小建档字段走后续建档流程。
         if (request.getIdCardNo() != null && !request.getIdCardNo().isBlank()) {
-            // 按身份证精确命中既有患者，命中后复用该患者并回写电话与地址。
+            // 按身份证精确命中既有患者，命中后复用该患者并回写电话、地址与姓名。
             PatientSimpleQueryModel matchedPatient = patientQueryService.findPatientByIdCard(request.getIdCardNo());
             if (matchedPatient != null) {
                 this.syncPatientPhoneFromPreRegisterIfNeeded(matchedPatient.getId(), request.getPhone());
                 this.syncPatientAddressFromPreRegisterIfNeeded(matchedPatient.getId(), request.getAddress());
+                this.syncPatientNameFromPreRegisterIfNeeded(matchedPatient.getId(), request.getName());
                 return matchedPatient.getId();
             }
         }
@@ -2888,6 +3081,37 @@ public class OutpatientRegistrationAppService {
         UpdatePatientAddressCommand command =
             outpatientRegistrationMapper.toUpdatePatientAddressCommand(patientId, trimmedAddress);
         patientDomainService.updatePatientAddress(command);
+    }
+
+    /**
+     * 复用既有患者时，将挂号表单非空姓名回写主档（与主档相同则跳过）。
+     *
+     * <p>挂号列表/历史就诊读 {@code Patient.name}；仅新建分支会在建档命令写入姓名。
+     * 复用分支若表单已纠偏（剥掉读卡后外设楔入的卡号/电话后缀），须显式回写，否则删掉后缀再挂仍回显脏名（BR-REG-026）。</p>
+     *
+     * @param patientId 既有患者主键
+     * @param formName 挂号表单患者姓名；空则不改主档
+     */
+    private void syncPatientNameFromPreRegisterIfNeeded(Long patientId, String formName) {
+        // Pre：表单未填姓名则不改主档，避免空串覆盖既有姓名。
+        if (formName == null || formName.isBlank()) {
+            return;
+        }
+        String trimmedName = formName.trim();
+        PatientDetailQueryModel detail = patientQueryService.loadPatientDetail(patientId);
+        // Pre：主档不存在时跳过回写，后续开立就诊再暴露错误。
+        if (detail == null || detail.getPatient() == null) {
+            return;
+        }
+        String currentName = detail.getPatient().getName();
+        // Pre：主档已是同一姓名则跳过写库与领域事件。
+        if (Objects.equals(trimmedName, currentName)) {
+            return;
+        }
+        // Cmd：回写主档姓名及检索码，供挂号列表/历史就诊回显（BR-REG-026）。
+        UpdatePatientNameCommand command =
+            outpatientRegistrationMapper.toUpdatePatientNameCommand(patientId, trimmedName);
+        patientDomainService.updatePatientName(command);
     }
 
     /**
@@ -3324,7 +3548,13 @@ public class OutpatientRegistrationAppService {
                     "INS-015",
                     "医保就诊凭证已失效（电子凭证或读卡卡密超时），请重新读卡/展码并刷新预结算后再缴费");
             }
-            throw new BusinessException("INS-013", "挂号费医保结算失败，请勿重复收费，联系医保办处理");
+            String reason = StringUtils.trimToEmpty(ex.getMessage());
+            if (StringUtils.isBlank(reason)) {
+                throw new BusinessException("INS-013", "挂号费医保结算失败，请勿重复收费，联系医保办处理");
+            }
+            throw new BusinessException(
+                "INS-013",
+                "挂号费医保结算失败，请勿重复收费，联系医保办处理；原因：" + reason);
         }
         // Pre：本请求 2207 成功后仍兜底合并草稿上其它 CONFIRMED，避免部分批次漏 merge
         return this.mergeRegisterConfirmedInsuranceResults(request.getPaymentDraftId(), results);
@@ -3741,6 +3971,9 @@ public class OutpatientRegistrationAppService {
         // Pre：费用性质 = 挂号身份（优先医保账户），非个人现金户/账单挂账
         Map<Long, String> contractNameByEncounter =
             encounterContractDisplayAssembler.mapContractDisplayByEncounterIds(encounterIds);
+        // Pre：险种跟同一就诊医保账户，列表在费用性质旁区分职工/居民
+        Map<Long, String> insutypeByEncounter =
+            encounterInsutypeDisplayAssembler.mapInsutypeByEncounterIds(encounterIds);
         Map<Long, OutpatientRegistrationPlatformQueryExtensionOut> platformByEncounter = new HashMap<>();
         if (outpatientRegistrationInsuranceExtension.isEnabled()) {
             for (OutpatientRegistrationPlatformQueryExtensionOut snap :
@@ -3760,6 +3993,11 @@ public class OutpatientRegistrationAppService {
             String contractName = contractNameByEncounter.get(row.getEncounterId());
             if (StringUtils.isNotBlank(contractName)) {
                 row.setContractName(contractName);
+            }
+            // 无险种码不打标签：自费、工伤、历史空账户保持只显示合同名
+            String insutype = insutypeByEncounter.get(row.getEncounterId());
+            if (StringUtils.isNotBlank(insutype)) {
+                row.setInsutype(insutype.trim());
             }
             if (row.getPaymentId() != null) {
                 Long entererId = entererIdByPaymentId.get(row.getPaymentId());

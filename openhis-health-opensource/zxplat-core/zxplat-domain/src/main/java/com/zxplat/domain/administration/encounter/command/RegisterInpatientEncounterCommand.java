@@ -48,6 +48,10 @@ public class RegisterInpatientEncounterCommand extends BatchCommand<RegisterInpa
         private String admitSourceCode;
         /** 入院途径编码。 */
         private String inWayCode;
+        /**
+         * 治疗类别字典码（医保 {@code trt_type}）；非空时写入就诊头表。
+         */
+        private String trtTypeCode;
         /** 病情优先级编码。 */
         private String priorityCode;
         /**

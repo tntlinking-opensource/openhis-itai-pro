@@ -28,7 +28,7 @@ public class InpatientMedicationDispenseSummaryRowDto
     @Schema(description = "汇总维度 code")
     private String summaryDimension;
 
-    /** 维度展示名称（药房名/品规名/类型文案/科室名）。 */
+    /** 维度展示名称（药房名/品规名/类型文案/科室名/患者姓名）。 */
     @Schema(description = "维度名称")
     private String dimensionName;
 
@@ -50,6 +50,11 @@ public class InpatientMedicationDispenseSummaryRowDto
     @Schema(description = "科室组织主键")
     @JsonSerialize(using = ToStringSerializer.class)
     private Long organizationId;
+
+    /** 患者主键；非患者维可为 null。 */
+    @Schema(description = "患者主键")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long patientId;
 
     /** 净数量（发/领为正，退为负）。 */
     @Schema(description = "净数量")
@@ -78,7 +83,7 @@ public class InpatientMedicationDispenseSummaryRowDto
     @Schema(description = "进价单价")
     private BigDecimal purchaseUnitPrice;
 
-    /** 售价单价（账单/批号售价同明细 enrich；同桶不一致则为空）。 */
+    /** 售价单价（账单 enrich；同桶不一致则为空）。 */
     @Schema(description = "售价单价")
     private BigDecimal saleUnitPrice;
 

@@ -6,6 +6,7 @@ package com.zxplat.application.inpatient.nursestation.ordercancelexecute.mapper;
 
 import com.zxplat.application.inpatient.nursestation.dispensesummary.assembler.NurseStationDispenseSummaryWriteAssembler.SummaryMergeGroup;
 import com.zxplat.application.inpatient.nursestation.ordercancelexecute.response.CancelNurseStationOrderExecutionsResponse;
+import com.zxplat.domain.administration.chargeitem.command.OffsetOrderExecuteChargeItemsByProcedureIdsCommand;
 import com.zxplat.domain.administration.chargeitem.command.VoidOrderExecuteChargeItemsByProcedureIdsCommand;
 import com.zxplat.domain.administration.encounter.queries.InpatientEncounterPageQuery;
 import com.zxplat.domain.clinical.procedure.command.CancelProcedureRecordCommand;
@@ -21,6 +22,7 @@ import com.zxplat.domain.workflow.servicerequest.command.RemoveExecutedServiceRe
 import com.zxplat.domain.workflow.supplyrequest.command.CreateSummarySupplyRequestCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.RejectRequestCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.RemoveByBusNoCommand;
+import com.zxplat.domain.workflow.supplyrequest.command.SubmitApprovalCommand;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -81,13 +83,24 @@ public interface NurseStationOrderCancelExecuteMapper {
         Long operatorId);
 
     /**
-     * 长期执行新建 Charge 逻辑删命令。
+     * 未发/无核发：执行族待结算 Charge 逻辑删命令。
      *
      * @param procedureIds 执行记录主键集合
      * @param operatorId   操作人
      * @return 逻辑删命令
      */
     VoidOrderExecuteChargeItemsByProcedureIdsCommand toVoidOrderExecuteChargeItemsByProcedureIdsCommand(
+        Collection<Long> procedureIds,
+        Long operatorId);
+
+    /**
+     * 已核发取消执行：执行族待结算 Charge 冲销留痕命令。
+     *
+     * @param procedureIds 被对冲 COMPLETED 执行记录主键集合
+     * @param operatorId   操作人
+     * @return 冲销命令
+     */
+    OffsetOrderExecuteChargeItemsByProcedureIdsCommand toOffsetOrderExecuteChargeItemsByProcedureIdsCommand(
         Collection<Long> procedureIds,
         Long operatorId);
 
@@ -170,19 +183,36 @@ public interface NurseStationOrderCancelExecuteMapper {
         String summaryNo);
 
     /**
-     * 创建汇总 SupplyRequest 命令（初态 PENDING_APPROVAL）。
+     * 创建汇总 SupplyRequest 命令（初态 PENDING_APPROVAL；同事务随后须 {@link #toSubmitApprovalCommand}）。
      *
-     * @param summaryNo   汇总单号
-     * @param groups      合并组
-     * @param applicantId 申请人（医务人员）
-     * @param operatorId  操作人
+     * @param summaryNo            汇总单号
+     * @param groups               合并组
+     * @param applicantId          申请人（医务人员）
+     * @param operatorId           操作人
+     * @param loginOrganizationId  登录科室（申领科室；可空）
      * @return 创建命令
      */
     CreateSummarySupplyRequestCommand toCreateSummarySupplyRequestCommand(
         String summaryNo,
         List<SummaryMergeGroup> groups,
         Long applicantId,
-        Long operatorId);
+        Long operatorId,
+        Long loginOrganizationId);
+
+    /**
+     * 重建单自动发送命令（{@code PENDING_APPROVAL}→{@code APPROVAL}；与 IF-IP-SUM-04 同构）。
+     *
+     * @param summaryNo            汇总单号
+     * @param applicantId          申请人（医务人员）
+     * @param operatorId           操作人
+     * @param loginOrganizationId  登录科室（申领科室；可空）
+     * @return 提交审批命令
+     */
+    SubmitApprovalCommand toSubmitApprovalCommand(
+        String summaryNo,
+        Long applicantId,
+        Long operatorId,
+        Long loginOrganizationId);
 
     /**
      * 库存回补命令。

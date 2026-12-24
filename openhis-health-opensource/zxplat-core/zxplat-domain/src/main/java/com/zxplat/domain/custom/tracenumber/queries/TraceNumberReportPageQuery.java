@@ -26,6 +26,9 @@ public class TraceNumberReportPageQuery extends AbstractPageQuery {
     /** 指定库位（queryScope=LOCATION 时必填）。 */
     private Long locationId;
 
+    /** 货位主键；LOCATION 范围下收窄流水轧差口径。 */
+    private Long locationStoreId;
+
     /** 全院在院状态筛选。 */
     private String inHospitalStatusEnum;
 

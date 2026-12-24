@@ -37,6 +37,11 @@ export interface PreviewOutpatientDailySettlementRequest {
   /** 多选收款人（展示软筛；空表示不按人过滤） */
   cashierIds?: string[];
   expenseProperty?: string;
+  /**
+   * 是否装配患者分项；默认 false（月窗只出日结合计）。
+   * 切「患者分项」Tab / 打印患者分项时传 true。
+   */
+  includePatientSummaries?: boolean;
 }
 
 /** 上半区：fin_type_code 字典驱动的财务类别行。 */
@@ -129,7 +134,7 @@ export interface DailySettlementSummaryDto {
 }
 
 /**
- * 门诊日结患者分项块（只读统计；各块加总勾回合计；不含预交金；不影响交账）。
+ * 门诊日结患者分项块（只读统计；按结算单拆块；各块加总勾回合计；不含预交金；不影响交账）。
  */
 export interface OutpatientDailySettlementPatientSummaryDto {
   seqNo?: number;
@@ -137,7 +142,9 @@ export interface OutpatientDailySettlementPatientSummaryDto {
   patientId?: string;
   patientName?: string;
   encounterBusNo?: string;
-  /** 收费日期（yyyy-MM-dd；桶内首笔 billDate） */
+  /** 结算单号（payment.paymentNo / busNo） */
+  paymentBusNo?: string;
+  /** 收费日期（yyyy-MM-dd；该结算单 billDate） */
   chargeDate?: string;
   /** 是否住院 */
   hospitalized?: boolean;
@@ -153,7 +160,7 @@ export interface PreviewOutpatientDailySettlementResponse {
   items?: DailySettlementHandoverPaymentItemDto[];
   rows?: DailySettlementChannelRowDto[];
   summary?: DailySettlementSummaryDto;
-  /** 患者分项（只读；与 summary 同源口径按就诊拆分） */
+  /** 患者分项（只读；与 summary 同源口径按结算单拆分） */
   patientSummaries?: OutpatientDailySettlementPatientSummaryDto[];
   /** 本次待交账合计上半区（仅未交账；全选时弹窗底部与之对齐）。 */
   handoverRows?: DailySettlementHandoverChannelRowDto[];
@@ -304,6 +311,24 @@ export async function exportOutpatientDailySettlementPatientSummariesApi(
 ) {
   return publicRequestClient.post<ExportOutpatientDailySettlementPatientResponse>(
     `${BASE}/exportOutpatientDailySettlementPatientSummaries`,
+    body,
+    dailySettlementLongRequestConfig(),
+  );
+}
+
+/** 导出门诊日结合计 Excel（后端 POI 真 xlsx；四列网格版式；与预览同筛）。 */
+export interface ExportOutpatientDailySettlementSummaryResponse {
+  fileName?: string;
+  contentType?: string;
+  body?: string;
+  rowCount?: number;
+}
+
+export async function exportOutpatientDailySettlementSummaryApi(
+  body: PreviewOutpatientDailySettlementRequest,
+) {
+  return publicRequestClient.post<ExportOutpatientDailySettlementSummaryResponse>(
+    `${BASE}/exportOutpatientDailySettlementSummary`,
     body,
     dailySettlementLongRequestConfig(),
   );

@@ -25,6 +25,10 @@ import com.zxplat.domain.workflow.devicerequest.queries.model.DeviceRequestQuery
 import com.zxplat.domain.workflow.devicerequest.queries.model.StaleUnsignedDeviceRequestDraftQueryModel;
 import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestDomainService;
 import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestQueryService;
+import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
+import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestQueryModel;
+import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestDomainService;
+import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
 import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -37,9 +41,10 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 未签发药/耗医嘱草稿废弃（DRAFT→CANCELLED，不软删）。
+ * 未签发医嘱草稿废弃（药/耗：DRAFT→CANCELLED 不软删；诊疗：软删草稿，与医生站删除同径）。
  *
- * <p>供调价保存/提交：仅废弃开立超过 48h 新鲜窗口的草稿；窗口内仅提示、由医生自行删除。
+ * <p>供调价保存/提交：药/耗仅废弃开立超过 48h 新鲜窗口的草稿；窗口内仅提示、由医生自行删除。
+ * 诊疗待签发草稿由财务在提交预检确认后废弃本单调价项目上的 DRAFT。
  * 写前再确认仍为未签发 DRAFT，已签发医嘱一律跳过，禁止误伤。</p>
  */
 @Slf4j
@@ -54,6 +59,8 @@ public class UnsignedOrderDraftAbandonSupport {
     private final MedicationRequestDomainService medicationRequestDomainService;
     private final DeviceRequestQueryService deviceRequestQueryService;
     private final DeviceRequestDomainService deviceRequestDomainService;
+    private final ServiceRequestQueryService serviceRequestQueryService;
+    private final ServiceRequestDomainService serviceRequestDomainService;
     private final ChargeItemDomainService chargeItemDomainService;
     private final DoctorStationSkinTestSyncOrchestrator doctorStationSkinTestSyncOrchestrator;
     private final PriceAdjustmentQueryService priceAdjustmentQueryService;
@@ -296,6 +303,94 @@ public class UnsignedOrderDraftAbandonSupport {
     }
 
     /**
+     * 按调价单号列出本单诊疗项目上未软删的待签发草稿。
+     *
+     * @param busNo 调价单号
+     * @return 诊疗 DRAFT 列表；无则空
+     */
+    public List<ServiceRequestListModel> listUnsignedServiceDraftsByBusNo(String busNo) {
+        if (StringUtils.isEmpty(busNo)) {
+            return new ArrayList<>();
+        }
+        PriceAdjustmentDocumentQueryModel document =
+            this.priceAdjustmentQueryService.getDocumentByBusNo(busNo.trim());
+        return this.listUnsignedServiceDraftsForLines(document.getLines());
+    }
+
+    /**
+     * 按调价项目行列出本单诊疗项目上未软删的待签发草稿。
+     *
+     * @param lines 调价项目行
+     * @return 诊疗 DRAFT 列表；无则空
+     */
+    public List<ServiceRequestListModel> listUnsignedServiceDraftsForLines(
+        List<PriceAdjustmentLineQueryModel> lines
+    ) {
+        List<ServiceRequestListModel> result = new ArrayList<>();
+        if (lines == null || lines.isEmpty()) {
+            return result;
+        }
+        Set<Long> activityIds = this.collectClinicalActivityIds(lines);
+        for (Long activityId : activityIds) {
+            List<ServiceRequestListModel> drafts =
+                this.serviceRequestQueryService.listUnsignedDraftsByActivityId(activityId);
+            if (drafts == null || drafts.isEmpty()) {
+                continue;
+            }
+            result.addAll(drafts);
+        }
+        return result;
+    }
+
+    /**
+     * 废弃单条诊疗待签发草稿（作废未计费草稿费 + 软删 SR，与医生站删草稿同径）。
+     *
+     * <p>写前再确认仍为未软删 DRAFT；已签发/已删则跳过，避免误伤。</p>
+     *
+     * @param draft      诊疗草稿读模型（须含 id / encounterId）
+     * @param operatorId 操作人
+     */
+    public void abandonServiceDraft(ServiceRequestListModel draft, Long operatorId) {
+        // 业务分支：空行跳过
+        if (draft == null || draft.getId() == null) {
+            return;
+        }
+        // Gate：写前再读，确认仍是未软删 DRAFT
+        ServiceRequestQueryModel current = this.serviceRequestQueryService.loadServiceRequestById(draft.getId());
+        if (current == null || !RequestStatus.DRAFT.getCode().equals(current.getStatusEnum())) {
+            log.info("跳过废弃诊疗草稿（已非 DRAFT），requestId={}", draft.getId());
+            return;
+        }
+        // Cmd：作废锚定本诊疗申请的未计费草稿费用
+        this.chargeItemDomainService.voidUnbilledDraftChargeItemsByServiceAnchor(
+            ServiceAdviceCommandAssembler.toVoidDraftChargeAnchor(
+                draft.getEncounterId(),
+                TableNameConstants.WKF_SERVICE_REQUEST,
+                draft.getId(),
+                operatorId));
+        // Cmd：软删诊疗草稿（不改 status；读侧须按 is_deleted 过滤）
+        this.serviceRequestDomainService.removeServiceRequestDraft(
+            ServiceAdviceCommandAssembler.toRemoveServiceRequestDraftCommand(draft.getId(), operatorId));
+    }
+
+    /**
+     * 按调价单诊疗行确认废弃全部未签发草稿（财务提交预检二次确认）。
+     *
+     * @param busNo      调价单号
+     * @param operatorId 操作人
+     * @return 实际废弃条数
+     */
+    public int abandonUnsignedServiceDraftsByBusNo(String busNo, Long operatorId) {
+        List<ServiceRequestListModel> drafts = this.listUnsignedServiceDraftsByBusNo(busNo);
+        int abandoned = 0;
+        for (ServiceRequestListModel draft : drafts) {
+            this.abandonServiceDraft(draft, operatorId);
+            abandoned++;
+        }
+        return abandoned;
+    }
+
+    /**
      * 从调价行收集药/耗定义主键（仅物流表）。
      *
      * @param lines          项目行
@@ -324,6 +419,30 @@ public class UnsignedOrderDraftAbandonSupport {
                 deviceDefIds.add(line.getItemId());
             }
         }
+    }
+
+    /**
+     * 从调价行收集诊疗定义主键（仅诊疗表）。
+     *
+     * @param lines 项目行
+     * @return 诊疗定义主键集合
+     */
+    private Set<Long> collectClinicalActivityIds(List<PriceAdjustmentLineQueryModel> lines) {
+        Set<Long> activityIds = new HashSet<>();
+        if (lines == null || lines.isEmpty()) {
+            return activityIds;
+        }
+        for (PriceAdjustmentLineQueryModel line : lines) {
+            // 业务分支：空行或非诊疗表跳过
+            if (line == null || line.getItemId() == null || StringUtils.isEmpty(line.getItemTable())) {
+                continue;
+            }
+            if (!PriceAdjustmentItemTableSupport.isClinicalItemTable(line.getItemTable())) {
+                continue;
+            }
+            activityIds.add(line.getItemId());
+        }
+        return activityIds;
     }
 
     /**

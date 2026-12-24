@@ -42,6 +42,13 @@ public class GetStocktakeDetailResponse {
     @Schema(description = "盘点科室药房名称 purposeLocationName")
     private String purposeLocationName;
 
+    /**
+     * 盘点货位主键 purposeLocationStoreId。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "盘点货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 经手人。 */
     @JsonSerialize(using = ToStringSerializer.class)
     /** 经手人 practitionerId。 */

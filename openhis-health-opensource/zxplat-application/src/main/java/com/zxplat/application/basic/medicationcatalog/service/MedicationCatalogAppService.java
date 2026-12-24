@@ -12,7 +12,10 @@ import com.zxplat.domain.share.enums.PriceType;
 import com.zxplat.application.shared.catalog.CatalogLotPriceRowDto;
 import com.zxplat.application.shared.catalog.CatalogEditWriteGate;
 import com.zxplat.application.shared.catalog.CatalogLotPriceAssembler;
+import com.zxplat.application.shared.catalog.CatalogSalePriceEditSupport;
 import com.zxplat.application.shared.catalog.MedicationCatalogEditMutation;
+import com.zxplat.application.shared.pricing.CatalogReferencePriceSyncSupport;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.application.basic.medicationcatalog.dto.ExportMedicationCatalogResponse;
 import com.zxplat.application.basic.medicationcatalog.dto.MedicationCatalogImportFileResponse;
 import com.zxplat.application.basic.medicationcatalog.dto.MedicationCatalogImportProgressResponse;
@@ -20,14 +23,18 @@ import com.zxplat.application.basic.medicationcatalog.dto.MedicationDetailDto;
 import com.zxplat.application.basic.medicationcatalog.dto.MedicationDto;
 import com.zxplat.application.basic.medicationcatalog.dto.MedicationManageInitDto;
 import com.zxplat.application.basic.medicationcatalog.dto.StartMedicationCatalogImportResponse;
+import com.zxplat.application.basic.medicationcatalog.dto.StartYbHerbalImportResponse;
+import com.zxplat.application.basic.medicationcatalog.dto.YbHerbalImportProgressResponse;
 import com.zxplat.application.basic.medicationcatalog.mapper.MedicationCatalogMapper;
 import com.zxplat.application.basic.medicationcatalog.request.CreateMedicationCatalogRequest;
 import com.zxplat.application.basic.medicationcatalog.request.DownloadMedicationCatalogImportErrorRequest;
 import com.zxplat.application.basic.medicationcatalog.request.ExportMedicationCatalogRequest;
 import com.zxplat.application.basic.medicationcatalog.request.GetMedicationCatalogImportProgressRequest;
+import com.zxplat.application.basic.medicationcatalog.request.GetYbHerbalImportProgressRequest;
 import com.zxplat.application.basic.medicationcatalog.request.ImportMedicationCatalogRequest;
 import com.zxplat.application.basic.medicationcatalog.request.ListMedicationLotPriceRequest;
 import com.zxplat.application.basic.medicationcatalog.request.QueryMedicationCatalogRequest;
+import com.zxplat.application.basic.medicationcatalog.request.StartYbHerbalImportRequest;
 import com.zxplat.application.basic.medicationcatalog.request.UpdateMedicationCatalogRequest;
 import com.zxplat.domain.share.constants.DailySettlementSharedConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
@@ -53,6 +60,8 @@ import com.zxplat.application.basic.medicationcatalog.support.MedicationCatalogI
 import com.zxplat.application.basic.medicationcatalog.support.MedicationCatalogImportJob;
 import com.zxplat.application.basic.medicationcatalog.support.MedicationCatalogImportTemplateBuilder;
 import com.zxplat.application.basic.medicationcatalog.support.MedicationCatalogImportTerminologyIndex;
+import com.zxplat.application.basic.medicationcatalog.support.YbHerbalMedicationCatalogImportAsyncWorkflow;
+import com.zxplat.application.basic.medicationcatalog.support.YbHerbalMedicationCatalogImportJob;
 import com.zxplat.domain.administration.chargeitemdefinition.command.RemovePricingByInstanceCommand;
 import com.zxplat.domain.administration.chargeitemdefinition.command.SaveAllChargeItemDefinitionsCommand;
 import com.zxplat.domain.administration.chargeitemdefinition.entity.ChargeItemDefinition;
@@ -61,6 +70,8 @@ import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemD
 import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemDefinitionQueryService;
 import com.zxplat.domain.administration.location.entity.Location;
 import com.zxplat.domain.administration.location.service.LocationQueryService;
+import com.zxplat.domain.administration.practitioner.entity.Practitioner;
+import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.custom.supplier.queries.model.SupplierListItemQueryModel;
 import com.zxplat.domain.custom.supplier.service.SupplierQueryService;
 import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefinition;
@@ -78,7 +89,6 @@ import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.dto.PagedResult;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.exception.ValidationException;
-import com.zxplat.framework.core.infrastructure.util.ChineseConvertUtils;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.zxplat.framework.core.application.util.StringUtils;
@@ -93,9 +103,11 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -141,6 +153,12 @@ public class MedicationCatalogAppService {
     private final CatalogEditabilityResolver catalogEditabilityResolver;
     /** 目录写侧 immutable 字段门禁。 */
     private final CatalogEditWriteGate catalogEditWriteGate;
+    /** 全院药耗售价策略（0 批号 / 1 目录）。 */
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
+    /** 策略=1 时目录改 SALE 的待签发/调价门禁。 */
+    private final CatalogSalePriceEditSupport catalogSalePriceEditSupport;
+    /** 策略=1 时仅同步维护态 SALE（不停用批号价）。 */
+    private final CatalogReferencePriceSyncSupport catalogReferencePriceSyncSupport;
     /** 导入模板生成（AS-BAS-CAT-002 IMP-01 / EXP-01 共用列骨架）。 */
     private final MedicationCatalogImportTemplateBuilder medicationCatalogImportTemplateBuilder;
     /** 导出行：详情+维护态价 → 模板 56 列中文。 */
@@ -151,10 +169,14 @@ public class MedicationCatalogAppService {
     private final MedicationCatalogImportErrorFileService medicationCatalogImportErrorFileService;
     /** 异步导入工作流（进度轮询）。 */
     private final MedicationCatalogImportAsyncWorkflow medicationCatalogImportAsyncWorkflow;
+    /** 医保饮片镜像异步导入工作流。 */
+    private final YbHerbalMedicationCatalogImportAsyncWorkflow ybHerbalMedicationCatalogImportAsyncWorkflow;
     /** 手工新建前对齐 MD 业务序号。 */
     private final MedicationCatalogBusNoSequenceSync medicationCatalogBusNoSequenceSync;
     /** 生产厂家主数据：下拉与展示名解析（type=生产厂家）。 */
     private final SupplierQueryService supplierQueryService;
+    /** 医务人员读侧：操作人下拉与审计姓名 enrich。 */
+    private final PractitionerQueryService practitionerQueryService;
 
     /**
      * 药品目录维护页初始化：返回各字典下拉项（术语编码系统）及频次、库房等选项。
@@ -221,8 +243,30 @@ public class MedicationCatalogAppService {
         dto.setLocationOptions(this.loadLocationOptions(managedOrganizationIdsResolver.resolveOrganizationUnitIdForQuery()));
         // 生产厂家：仅 type=1 启用主数据，与进货供应商（type=2）分离
         dto.setManufacturerOptions(this.loadManufacturerOptions());
+        // 操作人：在职且已绑定系统账号的医务人员（列表筛选）
+        dto.setOperatorOptions(this.loadOperatorOptions());
         // Asm：映射维护页初始化 DTO
         return dto;
+    }
+
+    /**
+     * 加载操作人下拉（在职且已绑定系统用户；value=practitionerId）。
+     *
+     * @return 选项列表；无数据时为空列表
+     */
+    private List<OptionDto> loadOperatorOptions() {
+        Page<Practitioner> page = practitionerQueryService.pageActivePractitionersForPosition(
+            null, null, PageRequest.of(0, 500, Sort.by(Sort.Direction.ASC, "name")), true);
+        List<OptionDto> options = new ArrayList<>();
+        long sort = 0L;
+        for (Practitioner practitioner : page.getContent()) {
+            if (practitioner == null || practitioner.getId() == null) {
+                continue;
+            }
+            sort++;
+            options.add(new OptionDto(sort, String.valueOf(practitioner.getId()), practitioner.getName()));
+        }
+        return options;
     }
 
     /**
@@ -234,69 +278,9 @@ public class MedicationCatalogAppService {
      * @return 选项列表；无数据时为空列表
      */
     private List<OptionDto> loadManufacturerOptions() {
-        List<SupplierListItemQueryModel> manufacturers =
-            supplierQueryService.listSuppliersByTypeAndActive(SupplierType.MANUFACTURER.getCode());
-        List<OptionDto> options = new ArrayList<>();
-        if (manufacturers == null || manufacturers.isEmpty()) {
-            return options;
-        }
-        // Loop：装配可检索厂家选项（名称 + 拼音/五笔 + 编号）
-        for (SupplierListItemQueryModel item : manufacturers) {
-            if (item == null || item.getId() == null) {
-                continue;
-            }
-            OptionDto option = new OptionDto();
-            option.setValue(String.valueOf(item.getId()));
-            option.setLabel(item.getName());
-            option.setBusNo(item.getBusNo());
-            option.setPyStr(this.resolveManufacturerPyStr(item));
-            option.setWbStr(this.resolveManufacturerWbStr(item));
-            options.add(option);
-        }
-        return options;
-    }
-
-    /**
-     * 解析厂家拼音检索码：空或迁移占位 {@code MFG} 时按名称重算。
-     *
-     * @param item 厂家列表行
-     * @return 拼音码；名称也空时返回原值（可空）
-     */
-    private String resolveManufacturerPyStr(SupplierListItemQueryModel item) {
-        if (item == null) {
-            return null;
-        }
-        String pyStr = item.getPyStr();
-        // 正常拼音直接用；迁移脚本曾把 py 写成 MFG
-        if (StringUtils.isNotEmpty(pyStr) && !"MFG".equals(pyStr)) {
-            return pyStr;
-        }
-        String name = item.getName();
-        if (StringUtils.isEmpty(name)) {
-            return pyStr;
-        }
-        return ChineseConvertUtils.toPinyinFirstLetter(name.trim());
-    }
-
-    /**
-     * 解析厂家五笔检索码：空或迁移占位 {@code MFG} 时按名称重算。
-     *
-     * @param item 厂家列表行
-     * @return 五笔码；名称也空时返回原值（可空）
-     */
-    private String resolveManufacturerWbStr(SupplierListItemQueryModel item) {
-        if (item == null) {
-            return null;
-        }
-        String wbStr = item.getWbStr();
-        if (StringUtils.isNotEmpty(wbStr) && !"MFG".equals(wbStr)) {
-            return wbStr;
-        }
-        String name = item.getName();
-        if (StringUtils.isEmpty(name)) {
-            return wbStr;
-        }
-        return ChineseConvertUtils.toWBFirstLetter(name.trim());
+        // 透出拼音/五笔（含 MFG 占位重算），供药品目录厂家下拉按拼音检索
+        return com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.toNameOptions(
+            supplierQueryService.listSuppliersByTypeAndActive(SupplierType.MANUFACTURER.getCode()));
     }
 
     /**
@@ -327,7 +311,16 @@ public class MedicationCatalogAppService {
         pageQuery.setStatusEnum(query.getStatusEnum());
         pageQuery.setYbMatchFlag(query.getYbMatchFlag());
         pageQuery.setYbNo(query.getYbNo());
+        pageQuery.setEthnicMedicineTypeCode(query.getEthnicMedicineTypeCode());
         pageQuery.setKeyword(query.getKeyword());
+        // 操作人：医务人员主键 + 绑定用户主键（匹配创建/更新/停用）
+        if (query.getOperatorId() != null) {
+            pageQuery.setOperatorId(query.getOperatorId());
+            Practitioner operator = practitionerQueryService.findById(query.getOperatorId());
+            if (operator != null && operator.getUserId() != null) {
+                pageQuery.setOperatorUserId(operator.getUserId());
+            }
+        }
         // Pre：读侧分页查询主表
         Page<MedicationDefinitionPageQueryModel> pageResult = medicationDefinitionQueryService.pageMedicationCatalog(
             pageQuery, PageRequest.of(pageQuery.springPageIndex(), pageQuery.getBoundedPageSize(), sort));
@@ -414,13 +407,15 @@ public class MedicationCatalogAppService {
     }
 
     /**
-     * 修改药品目录主数据（编辑路径不维护定价行）。
+     * 修改药品目录主数据。
      *
-     * <p>定价仅在 {@link #createMedicationCatalog} 写入维护态 {@code PURCHASE}/{@code SALE}/{@code LIMIT}；
-     * 编辑若调用 {@link #replacePriceLines} 会误删进货入库写入的 {@code LOT_NUMBER_PRICE}，导致医生站无价。
-     * 批号售价须经入库同意或调价流程维护，不在目录编辑页改价。</p>
+     * <p>{@code OK}（无业务引用）：请求带齐进/售价时重建维护态 {@code PURCHASE}/{@code SALE}/{@code LIMIT}
+     *（对齐 AS-BAS-CAT-001；无入库则无 {@code LOT_NUMBER_*} 可误删）。锁定态策略 {@code 0} 不落价；
+     * 策略 {@code 1} 请求带 {@code retailPrice} 时经
+     * {@link CatalogReferencePriceSyncSupport#syncSaleIfChanged} 只动 {@code SALE}，门禁见
+     * {@link CatalogSalePriceEditSupport}。</p>
      *
-     * @param request 药品目录信息（须含主键）
+     * @param request 药品目录信息（须含主键；OK 可含参考价；策略 1 可含零售价）
      * @return 最新详情（含定价回填）
      * @throws ValidationException 校验失败
      */
@@ -439,10 +434,114 @@ public class MedicationCatalogAppService {
             editability.getEditabilityCode());
         // Pre：药品目录不再采集供应商，写路径清空 supplyId（忽略请求入参与历史回显）
         request.setSupplyId(null);
-        // Cmd：领域更新主数据（编辑路径不维护定价行）
+        // Cmd：领域更新主数据
         medicationDefinitionDomainService.editMedicationDefinition(medicationCatalogMapper.toEditCommand(request));
+        // 业务分支：OK 重建维护态价；锁定态仅策略1可 sync SALE
+        if (!CatalogEditabilityConstants.isLocked(editability.getEditabilityCode())) {
+            this.applyMaintenancePricesWhenUnlocked(request);
+        } else {
+            this.applyCatalogSalePriceIfStrategyEnabled(request);
+        }
         // Asm：回读最新详情
         return this.getMedicationCatalog(request.getId());
+    }
+
+    /**
+     * 无业务引用时按请求重建维护态进/售/限价；进售未齐则跳过以免半截擦价。
+     *
+     * @param request 更新请求
+     */
+    private void applyMaintenancePricesWhenUnlocked(UpdateMedicationCatalogRequest request) {
+        if (request == null || request.getId() == null) {
+            return;
+        }
+        // Gate：旧客户端未带齐进/售价 → 不擦维护态定价
+        if (request.getPurchasePrice() == null || request.getRetailPrice() == null) {
+            return;
+        }
+        // Gate：进/售/限价位数
+        this.assertMedicationPriceScale(request, "更新药品目录失败");
+        String typeCode = this.resolveMedicationFinTypeCodeForPricing(
+            request.getTypeCode(), request.getCategoryCode());
+        // Pre：请求未解析出财务类型时回落现有定价行
+        if (StringUtils.isEmpty(typeCode)) {
+            typeCode = this.existingTypeCodeFromPriceLines(request.getId());
+        }
+        if (StringUtils.isEmpty(typeCode)) {
+            throw new ValidationException("更新药品目录失败：财务类型不能为空");
+        }
+        // Cmd：无入库事实下 rebuild 维护态 PURCHASE/SALE/LIMIT
+        this.replacePriceLines(
+            request.getId(),
+            typeCode,
+            request.getYbType(),
+            request.getCategoryCode(),
+            request.getPurchasePrice(),
+            request.getRetailPrice(),
+            request.getMaximumRetailPrice());
+    }
+
+    /**
+     * 目录售价策略下将请求零售价写入维护态 {@code SALE}；策略为批号售价或未传价则跳过。
+     *
+     * @param request 更新请求（含可选 {@code retailPrice}）
+     */
+    private void applyCatalogSalePriceIfStrategyEnabled(UpdateMedicationCatalogRequest request) {
+        if (request == null || request.getId() == null) {
+            return;
+        }
+        // Gate：仅目录售价策略改 SALE
+        if (!this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+            return;
+        }
+        if (request.getRetailPrice() == null) {
+            return;
+        }
+        // Gate：售价刻度 ≤2 位
+        PackageUnitPriceScaleGate.assertSalePackagePriceScale(
+            request.getRetailPrice(), "更新药品目录失败");
+        BigDecimal targetSale = MonetaryAmountSupport.scaleSaleUnitPrice(request.getRetailPrice());
+        BigDecimal currentSale = this.chargeItemDefinitionQueryService.resolveFirstSalePriceValue(
+            TableNameConstants.MED_MEDICATION_DEFINITION, request.getId());
+        // 业务分支：售价未变 → 不触待签发门禁、不写 SALE（改其它字段照常保存）
+        if (currentSale != null && currentSale.compareTo(targetSale) == 0) {
+            return;
+        }
+        // Gate：仅「售价确实变更」时拦待签发 / pending 调价
+        this.catalogSalePriceEditSupport.assertMayEditMedicationCatalogSale(request.getId());
+        Long operatorId = this.currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.MEDICATION_DEFINITION_INVALID_ARGUMENT, "请先登录后再改药品售价");
+        String typeCode = request.getTypeCode();
+        if (StringUtils.isEmpty(typeCode)) {
+            typeCode = existingTypeCodeFromPriceLines(request.getId());
+        }
+        // Cmd：停用旧 SALE 后新增（不动 LOT_NUMBER_*）
+        this.catalogReferencePriceSyncSupport.syncSaleIfChanged(
+            TableNameConstants.MED_MEDICATION_DEFINITION,
+            request.getId(),
+            typeCode,
+            targetSale,
+            operatorId);
+    }
+
+    /**
+     * 从现有定价行回落财务类型（请求未带 typeCode 时供 SALE 写入）。
+     *
+     * @param medicationId 药品主键
+     * @return 财务类型 code；无则空串
+     */
+    private String existingTypeCodeFromPriceLines(Long medicationId) {
+        List<ChargeItemDefinition> lines = this.loadPriceLines(medicationId);
+        if (lines == null || lines.isEmpty()) {
+            return "";
+        }
+        for (ChargeItemDefinition line : lines) {
+            if (line == null || StringUtils.isEmpty(line.getTypeCode())) {
+                continue;
+            }
+            return line.getTypeCode();
+        }
+        return "";
     }
 
     /**
@@ -454,8 +553,13 @@ public class MedicationCatalogAppService {
     public void stopMedicationCatalog(List<Long> ids) {
         // Gate：批量主键非空
         GatewayIdParseUtil.requireNonEmptyLongIds(ids, "停用药品目录失败：ids 不能为空");
+        // Gate 续：写路径操作人（停用审计写入 stopped_by）
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.MEDICATION_DEFINITION_INVALID_ARGUMENT, "请先登录后再停用药品目录");
+        var command = medicationCatalogMapper.toRetireCommand(ids);
+        command.setOperatorId(operatorId);
         // Cmd：领域批量停用
-        medicationDefinitionDomainService.retireMedicationDefinitions(medicationCatalogMapper.toRetireCommand(ids));
+        medicationDefinitionDomainService.retireMedicationDefinitions(command);
     }
 
     /**
@@ -467,8 +571,13 @@ public class MedicationCatalogAppService {
     public void startMedicationCatalog(List<Long> ids) {
         // Gate：批量主键非空
         GatewayIdParseUtil.requireNonEmptyLongIds(ids, "启用药品目录失败：ids 不能为空");
+        // Gate 续：写路径操作人（启用清空停用审计）
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.MEDICATION_DEFINITION_INVALID_ARGUMENT, "请先登录后再启用药品目录");
+        var command = medicationCatalogMapper.toActivateCommand(ids);
+        command.setOperatorId(operatorId);
         // Cmd：领域批量启用
-        medicationDefinitionDomainService.activateMedicationDefinitions(medicationCatalogMapper.toActivateCommand(ids));
+        medicationDefinitionDomainService.activateMedicationDefinitions(command);
     }
 
     /**
@@ -490,6 +599,52 @@ public class MedicationCatalogAppService {
         }
         // Cmd：领域批量废弃
         medicationDefinitionDomainService.discardMedicationDefinition(medicationCatalogMapper.toDiscardCommand(ids));
+    }
+
+    /**
+     * 启动医保饮片目录异步导入（本地镜像 list_type=102 → 药品目录 category=4）。
+     *
+     * @param request 可指定 listType；默认 102
+     * @return jobId
+     */
+    public StartYbHerbalImportResponse startImportYbHerbalCatalog(StartYbHerbalImportRequest request) {
+        Long orgId = managedOrganizationIdsResolver.requireSessionHospitalId(
+            "MED-CAT-YB-HERB-ORG",
+            "从医保导入饮片失败：未选择医院上下文，请先登录并选择医院");
+        StartYbHerbalImportRequest safe = request == null ? new StartYbHerbalImportRequest() : request;
+        String jobId = ybHerbalMedicationCatalogImportAsyncWorkflow.startImport(
+            safe.getListType(),
+            orgId,
+            createRequest -> this.createOneForImport(createRequest));
+        StartYbHerbalImportResponse response = new StartYbHerbalImportResponse();
+        response.setJobId(jobId);
+        return response;
+    }
+
+    /**
+     * 查询医保饮片目录异步导入进度。
+     *
+     * @param request 含 jobId
+     * @return 进度快照
+     */
+    public YbHerbalImportProgressResponse getImportYbHerbalCatalogProgress(
+        GetYbHerbalImportProgressRequest request) {
+        if (request == null || request.getJobId() == null || request.getJobId().isBlank()) {
+            throw new ValidationException("查询导入进度失败：jobId 不能为空");
+        }
+        YbHerbalMedicationCatalogImportJob job =
+            ybHerbalMedicationCatalogImportAsyncWorkflow.getJob(request.getJobId());
+        YbHerbalImportProgressResponse response = new YbHerbalImportProgressResponse();
+        response.setJobId(job.getJobId());
+        response.setStatus(job.getStatus());
+        response.setStage(job.getStage());
+        response.setPercent(job.getPercent());
+        response.setTotal(job.getTotal());
+        response.setProcessed(job.getProcessed());
+        response.setSuccessCount(job.getSuccessCount());
+        response.setSkippedCount(job.getSkippedCount());
+        response.setMessage(job.getMessage());
+        return response;
     }
 
     /**
@@ -600,6 +755,13 @@ public class MedicationCatalogAppService {
         pageQuery.setStatusEnum(safeRequest.getStatusEnum());
         pageQuery.setYbMatchFlag(safeRequest.getYbMatchFlag());
         pageQuery.setYbNo(safeRequest.getYbNo());
+        if (safeRequest.getOperatorId() != null) {
+            pageQuery.setOperatorId(safeRequest.getOperatorId());
+            Practitioner operator = practitionerQueryService.findById(safeRequest.getOperatorId());
+            if (operator != null && operator.getUserId() != null) {
+                pageQuery.setOperatorUserId(operator.getUserId());
+            }
+        }
         int fetchLimit = MedicationCatalogImportConstants.EXPORT_MAX_ROWS + 1;
         List<MedicationDefinitionDetailQueryModel> details =
             medicationDefinitionQueryService.listMedicationCatalogForExport(pageQuery, fetchLimit);
@@ -736,6 +898,9 @@ public class MedicationCatalogAppService {
             catalogEditabilityResolver.resolveMedicationEditability(medicationDefinitionId);
         dto.setEditabilityCode(editability.getEditabilityCode());
         dto.setEditabilityMessage(editability.getEditabilityMessage());
+        // Asm：策略=1 时前端放开售价录入；待签发/pending 仅在「售价确实变更并保存」时拦
+        dto.setSalePriceEditable(
+            this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy());
         return dto;
     }
 
@@ -809,6 +974,50 @@ public class MedicationCatalogAppService {
         }
         // 厂家展示名：按 manufacturerId 批量解析，避免 N+1
         this.enrichManufacturerTextOnPageRows(rows);
+        // 创建/更新/停用人姓名
+        this.enrichAuditOperatorNamesOnPageRows(rows);
+    }
+
+    /**
+     * 列表行批量回填创建人/更新人/停用人展示名。
+     *
+     * <p>创建/更新存 {@code zxplat_users.id}，经医务人员绑定反查姓名；停用存 {@code adm_practitioner.id}。</p>
+     *
+     * @param rows 药品列表 DTO
+     */
+    private void enrichAuditOperatorNamesOnPageRows(List<MedicationDto> rows) {
+        Set<Long> userIds = new HashSet<>();
+        Set<Long> stoppedPractitionerIds = new HashSet<>();
+        for (MedicationDto dto : rows) {
+            if (dto == null) {
+                continue;
+            }
+            if (dto.getCreatedBy() != null) {
+                userIds.add(dto.getCreatedBy());
+            }
+            if (dto.getUpdatedBy() != null) {
+                userIds.add(dto.getUpdatedBy());
+            }
+            if (dto.getStoppedBy() != null) {
+                stoppedPractitionerIds.add(dto.getStoppedBy());
+            }
+        }
+        Map<Long, String> nameByUserId = practitionerQueryService.mapNamesByBoundUserIds(userIds);
+        Map<Long, String> nameByPractitionerId = practitionerQueryService.mapNamesByIds(stoppedPractitionerIds);
+        for (MedicationDto dto : rows) {
+            if (dto == null) {
+                continue;
+            }
+            if (dto.getCreatedBy() != null) {
+                dto.setCreatedByName(nameByUserId.get(dto.getCreatedBy()));
+            }
+            if (dto.getUpdatedBy() != null) {
+                dto.setUpdatedByName(nameByUserId.get(dto.getUpdatedBy()));
+            }
+            if (dto.getStoppedBy() != null) {
+                dto.setStoppedByName(nameByPractitionerId.get(dto.getStoppedBy()));
+            }
+        }
     }
 
     /**
@@ -1013,7 +1222,8 @@ public class MedicationCatalogAppService {
     }
 
     /**
-     * 重建药品实例维度定价：先删后增，写入项由 {@link ChargePricingCommandAssembler} 按非空金额生成。
+     * 重建药品实例维度定价：先将当前 ACTIVE 停为 INACTIVE，再写入新 ACTIVE 行
+     * （禁止软删历史定价，保证账单 definition_id 可回查 fin_type；BR-CHGDEF-WR-003）。
      *
      * @param instanceId         药品定义主键
      * @param typeCode           财务分类编码
@@ -1031,6 +1241,7 @@ public class MedicationCatalogAppService {
         BigDecimal purchasePrice,
         BigDecimal retailPrice,
         BigDecimal maximumRetailPrice) {
+        // Pre：停用当前 ACTIVE 旧价，保留历史主键供账单锚点
         RemovePricingByInstanceCommand removeCommand = new RemovePricingByInstanceCommand();
         removeCommand.setInstanceTable(TableNameConstants.MED_MEDICATION_DEFINITION);
         removeCommand.setInstanceId(instanceId);

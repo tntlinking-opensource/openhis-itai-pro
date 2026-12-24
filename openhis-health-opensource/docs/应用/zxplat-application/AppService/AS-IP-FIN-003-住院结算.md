@@ -10,7 +10,7 @@
 >
 > **覆盖声明**：完整契约以 **§2 IF-IP-STL-01～07** 为准；写侧编排对齐既有住院预结算/结算业务节奏（支付草稿 `DRAFT` → 住院支付结算收口 → 收费项结算 → 发票草稿 → **出院全结预交金轧差 P/O/C 与原路退**）；医保平台协议细节在 **CHS 扩展**（见 `docs/模块/zxplat-module-chs-jilin/04`），本 AS 约定扩展钩子下的分项回填口径；**住院反结**见 **AS-IP-FIN-004**（**同 App 包** `inpatient.financial.settle`，**独立 IF**）。
 >
-> **编码**：AS-IP-FIN-003 · **版本**：v1.22 · **日期**：2026-08-17  
+> **编码**：AS-IP-FIN-003 · **版本**：v1.43 · **日期**：2026-12-14  
 > **文档链路**：AS → `AS-IP-FIN-003-住院结算-SDD.md` → App `inpatient.financial.settle` | DM `DM-ADM-002` §6.1.23 / `DM-ADM-011` §6.1.9b·§6.1.12 | `InpatientEncounterContextQueryModel` **Q-IPI-007** | 领域事件 `InpatientFinancialSettlementCompletedEvent` | **出院召回**见 **AS-IP-FIN-004** **IF-IP-RCL-01**（同 App 包）
 
 ---
@@ -48,6 +48,7 @@
 | **金额摘要** | **待结算合计**、**库内账户余额 D**、**本次选中合计**、自费预估 **P/O/C/应退**（医保须预结算后取准）；`balanceHint` 仅调试；展示余额 = 库内余额 − 待结算 |
 | **预交金冲抵与多退少补** | **自费=医保同一套**（**DOC-CONFLICT→已按 DD「住院预交金结算口径纠错」收敛**）：结算 payment 主单金额恒为个人现金应付 **P**；明细冲抵 **O**（`pay_enum=DEPOSIT_OFFSET`）+ 渠道实付 **C**（`P=O+C`）；仅 **O>0** 时 `balance −= O`；有余按原路退（可部分退则退 **D−P**，含银联则全退 **D** + 重收 **P**）。**废除**少补收预交金、自费现金占位多退、医保「永不冲抵一律全退」双轨 |
 | **发票** | 正式结算成功后，**票面（收费项合计）> 0** 时创建**发票草稿**；真正零元不开票（**BR-INV-008**；医保全报仍开票）；纸质/电子票开具不在本 AS |
+| **住院天数（票面）** | **即进不计出**：入院日计、止点日不计；同日至少 1；有出院日止点=出院日，无出院日止点=今天。真源 `InpatientStayDaysCalculator#calcDisplayStayDays`（与入出明细/病案首页/医生站大屏同口径） |
 | **IMP 状态** | 完整语义见 **`DM-ADM-002` §2.3.1** |
 
 ### 1.4 本期范围与非目标
@@ -81,9 +82,9 @@
 | **BR-IP-STL-002** | 可被选入本次结算的 ChargeItem 须为 **`PENDING_SETTLEMENT`**，且归属当前就诊 | IF-IP-STL-04、05、06 |
 | **BR-IP-STL-003** | **出院全结**：就诊 `status_enum = PENDING`，且本次 `chargeItemIds` 等于该就诊**全部**剩余 `PENDING_SETTLEMENT`；成功后 → **`COMPLETED`** | IF-IP-STL-06 |
 | **BR-IP-STL-004** | **结算写路径门禁**：**仅** `PENDING` + **全选**待结算可结算；`ON_HOLD` / `IN_PROGRESS` / 部分勾选 / `MID_SETTLE` **一律拒绝**（须先 **AS-IP-NUR-002** 办理出院） | IF-IP-STL-05、06 |
-| **BR-IP-STL-018** | **出院全结临床 Pre 门禁**（**BR-IP-FLW-008 v1.2**）：`PENDING` 且判定为出院全结时，预结算/正式结算前须通过 **`InpatientDischargeClinicalGateSupport`**（与 ATD-05 同源：长期未停 EX-IP-ATD-301、临时未完结 EX-IP-ATD-302、待发/待退药 EX-IP-ATD-303、长期待执行时点 EX-IP-ATD-307） | IF-IP-STL-05、06 |
+| **BR-IP-STL-018** | **出院全结临床 Pre 门禁**（**BR-IP-FLW-008 v1.2**）：`PENDING` 且判定为出院全结时，预结算/正式结算前须通过 **`InpatientDischargeClinicalGate#assertDischargeClinicalGatePassed`**（与 ATD-05 / **BR-IP-ATD-011** 同源：长期未停 EX-IP-ATD-301、长期未停嘱校对 EX-IP-ATD-312、临时未完结 EX-IP-ATD-302、待发/待退药 EX-IP-ATD-303、长期待执行时点 EX-IP-ATD-307、医技未做 EX-IP-ATD-309） | IF-IP-STL-05、06 |
 | **BR-IP-STL-005** | 预结算/正式结算的 `chargeItemIds` 集合须与支付草稿绑定集合**逐项一致**；草稿须为 **`DRAFT`** | IF-IP-STL-05、06 |
-| **BR-IP-STL-006** | 正式结算：渠道明细金额之和须等于轧差计划 **渠道实付 C**（C=0 时明细可空；**禁止**再与「本批费用合计」或旧少补语义交叉校验）；医保正式落账时支付从表明细由后端写入 **统筹 / 个账 / 冲抵 O / 渠道实付 C**（覆盖草稿占位；**禁止** SUCCESS 残留 `CASHIER`） | IF-IP-STL-06 |
+| **BR-IP-STL-006** | 正式结算：渠道明细金额之和须等于轧差计划 **渠道实付 C**（C=0 时明细可空；**禁止**再与「本批费用合计」或旧少补语义交叉校验）；医保正式落账时支付从表明细由后端写入 **统筹 / 个账 / 冲抵 O / 渠道实付 C**（覆盖草稿占位；**禁止** SUCCESS 残留 `CASHIER`）。**组合收款（UI）**：确认窗 `paymentDetails` **可多条**（现金/微信/支付宝/银行卡/扫码等）；各行金额 &gt; 0；**扫码（`SCAN_PAY`）至多一条**，银联金额取该行；与住院预交金/门诊挂号收费同构 | IF-IP-STL-06 |
 | **BR-IP-STL-006a** | **补收渠道落库硬约束（与门诊同源）**：C>0 时须对**即将落库**的 `payReceiptDetails` 调用 `ThirdPartyPaymentSettleOrchestrator#applyScanBeforeSettle`（`SCAN_PAY`→微信/支付宝/银行卡）；**禁止**另拷一份明细做扫码（否则银联已成功、落库仍为草稿占位）。落库前 Gate：患者补收行须为可展示渠道（`CASH`/`WECHAT`/`ALIPAY`/`BANK_CARD` 等），**禁止** `CASHIER`/`SCAN_PAY`；扫码成功可将银联 `trade_no` 写入补收行 `pay_trans_no` 供查阅回显。违规 → **EX-IP-STL-106** | IF-IP-STL-06 |
 | **BR-IP-STL-007** | 正式结算前，拟结 ChargeItem **不得**已为 `SETTLED`；同一就诊已成功 `INPATIENT_CLINIC` 流水**不得**重复挂载同一 chargeItemId | IF-IP-STL-06 |
 | **BR-IP-STL-007a** | `settleInpatientChargeItems` 须将 `operatorId`（收费人 `adm_practitioner.id`）与 `billDate`（与 payment `bill_date` 同值）写入各收费明细 `enterer_id`/`entered_date`；**禁止**再写 `performer_id` 为收款人（与门诊 **BR-OPC-016** 同源，见 **DM-ADM-011** §6.1.12） | IF-IP-STL-06 |
@@ -98,8 +99,11 @@
 | **BR-IP-STL-016** | IF-IP-STL-05/06 落支付草稿时须写入 `fin_payment_reconciliation.contract_no`（`fin_contract.bus_no`）：请求显式 `contractId` 优先；否则从所选收费项**记账账户**（自费/医保，非预交金登记户）聚合解析；单账户或唯一 contract_no 时必写；自付与医保同时付费且 contract_no 无法唯一确定时可为空（**DM-FIN-002**）；支付从表明细须按收费项记账账户分桶占位，**禁止**一律挂登记个人现金户；IF-IP-STL-06 正式结算前对历史空 contract_no 草稿须补写后再落成功态 | IF-IP-STL-05 / IF-IP-STL-06 |
 | **BR-IP-STL-019** | **住院挂账与结算口径（本期）**：医保入院费用默认全挂 `MEDICAL_INSURANCE`（与 **BR-IP-NUR-018** 同构）；医保转自费停用医保户后，未结费用与后续费用挂个人现金户并按自费结算。个人现金户同时承载**预交金余额**（自费结算冲抵/医保出院原路退清仍读此户）。收费项缺 `account_id` 时回落默认挂账账户（医保优先），**禁止**一律回落自费户 | IF-IP-STL-05 / IF-IP-STL-06；上游写路径 **AS-IP-NUR-004/005/013** |
 | **BR-IP-STL-017** | 队列「已结算」：**同一住院号（`bus_no`）仅展示一行**；冲突时保留 **`lastSettleTime` 较新**者；分页 **`totalCount` = 不重复住院号数**；多次结算/反结记录在 **IF-IP-STL-07** 历史列表查阅 | IF-IP-STL-02、07 |
-| **BR-IP-STL-020** | **未配置有效折扣禁传率**（与门诊 **BR-OPC-027** 同构）：无 ACTIVE 折扣配置时禁止携带 `cashierDiscountRate`；未传率零侵入 | IF-IP-STL-05 / 06 |
-| **BR-IP-STL-021** | **打折三门禁**（与门诊 **BR-OPC-028** 同构）：仅「自费 + 已选折扣率 + 命中配置」才折；未选率/医保行不校验不折价不拦结算 | IF-IP-STL-05 / 06 |
+| **BR-IP-STL-020** | **未配置有效折扣禁传折/额**（与门诊 **BR-OPC-027** 同构）：无 ACTIVE 折扣配置时禁止携带 `cashierDiscountRate`/`cashierDiscountAmount`；折率与优惠额互斥；有折扣时**必须**带 `discountPackageBusNo`；**未选折扣/未选套餐一律零侵入**（与正常结算无区别） | IF-IP-STL-05 / 06 |
+| **BR-IP-STL-021** | **打折三门禁 + 两路径审计**（与门诊 **BR-OPC-028/029** 同构）：仅「自费 + 已选套餐 + 折率或优惠额 + 命中该套餐配置」才折；未选折扣/医保行不校验不折价不拦结算；折率改行价，金额整单优惠不摊行；支付头写套餐+优惠合计（两路径），金额路径行仅 `AMOUNT` 参与审计；DISCOUNT 旁证=优惠合计。**命中按套餐 `bus_no` 隔离**（与 **BR-OPC-028** 同）：多套餐同大类不得跨套餐抢占索引 | IF-IP-STL-05 / 06 |
+| **BR-IP-STL-022** | **落账后改自付渠道**：已结清正向结算单可改自付 `pay_enum`（金额/笔数不动；反结/已反结不可改）；粒度=支付明细自付行（非收费明细）；单渠道整单改、多渠道分行改；委托共享改渠道契约，门禁同 **DM-FIN-002 · BR-PMR-018** | IF-IP-STL-08 |
+| **BR-IP-STL-023** | **目录自费等级 / 个人现金户项目与医保切割**（承接 **AS-OP-FIN-002 · BR-OPC-040**）：挂个人现金户（含目录医保等级=自费）的收费行**不进**医保费用明细上传（2301/2303 入参）与 2302 撤销集合；预结算个人现金 **P** = 医保 2303 个人现金 + 自费行合计，医保户桶与自费户桶明细分别回填；确认结算沿用草稿 `displayAmount`。**自费仅表示不上传医保，仍须进院内费用合计/大类/明细/发票票面**；已结算查阅与结算页「住院总费用 / 个人自费」禁止只用 `ybMedfeeSumamt` / `ybPsnCashPay` 冒充（会漏自费切割行） | IF-IP-STL-05 / 06 / 07 |
+| **BR-IP-STL-024** | **冲销留痕行展示**：IF-IP-STL-04/07 明细行对数量或金额为负的冲销留痕（取消执行已核发 / 划价冲销等）回传 `offsetChargeLine=true`，`sourceText=冲销`；收银台明细/确认窗须标「冲销」，避免误读成仍应收；合计仍按 `total_price` 代数净额，**禁止**把冲销行剔出勾选集导致出院全结漏选 | IF-IP-STL-04、07 |
 
 ---
 
@@ -114,6 +118,7 @@
 | IF-IP-STL-05 | 预结算（结算前核对后触发） | 按所选 `chargeItemIds` 生成住院结算支付草稿并返回预览金额 | 写 | BR-IP-STL-002、005、010 | 新增 `INPATIENT_CLINIC` `DRAFT` 支付单 | PaymentReconciliation / ChargeItem | 支付草稿预览 |
 | IF-IP-STL-06 | 「确认结算」+ 支付方式/金额 | 正式结算：校验草稿与渠道金额 → 扫码替换落库明细 → 支付 `SUCCESS` → 收费项 `SETTLED`（写 `enterer_*`，**BR-IP-STL-007a**）→ 发票草稿；条件 `PENDING→COMPLETED` | 写 | BR-IP-STL-003～008、006a、007a | 所选 ChargeItem→`SETTLED`；出院全结时 Encounter→`COMPLETED` | PaymentReconciliation / ChargeItem / Encounter / Invoice | 队列/摘要刷新 |
 | IF-IP-STL-07 | 选中「已结算」队列患者 | 按结算单（支付成功 `INPATIENT_CLINIC`）查阅摘要与绑定费用快照 | 读 | BR-IP-STL-009 | 无 | PaymentReconciliation / ChargeItem | 支付查询读口径；ChargeItem 按单 |
+| IF-IP-STL-08 | 结算历史「改支付方式」 | 按支付明细自付行换渠道码（单渠道整单 / 多渠道分行；委托共享改渠道 IF） | 写 | **BR-IP-STL-022** / **BR-PMR-018** | 仅明细 `pay_enum` 变更 | PaymentReconciliation | 历史/查阅刷新 |
 
 ---
 
@@ -168,7 +173,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 已选待结算患者；切换明细/大类 Tab、调整勾选、点「刷新费用」 |
-| **主路径步骤** | 按就诊 + **入院日～当日** 加载 **`PENDING_SETTLEMENT`** 行（**BR-IP-STL-012**；排除挂号锚点）→ 关联产品QueryService补全名称/规格/类目 → **明细模式**：一行一 ChargeItem，含勾选态、单价、数量、行合计、费用状态、来源可读文案 → **大类模式**：按费用大类（药品/诊疗/耗材映射）汇总选中或全部待结算行金额 → 返回合计块（与选中集一致） |
+| **主路径步骤** | 按就诊 + **入院日～当日** 加载 **`PENDING_SETTLEMENT`** 行（**BR-IP-STL-012**；排除挂号锚点）→ 关联产品QueryService补全名称/规格/类目 → **明细模式**：一行一 ChargeItem，含勾选态、单价、数量、行合计、费用状态、来源可读文案；冲销留痕负向行标 `offsetChargeLine`/`sourceText=冲销`（**BR-IP-STL-024**）→ **大类模式**：按费用大类（药品/诊疗/耗材映射）汇总选中或全部待结算行金额 → 返回合计块（与选中集一致，代数净额） |
 | **关键分支** | 首次加载默认 **全选** 待结算行；**禁止**取消勾选做子集结算 |
 | **失败分支** | 缺产品类目等展示必填 → EX-IP-STL-104；就诊无权或不存在 → EX-IP-STL-102 |
 | **查询侧说明** | 纯展示 |
@@ -180,9 +185,9 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 已选患者；`chargeItemIds` 非空；每条满足 **BR-IP-STL-002** |
-| **主路径步骤** | 校验就诊非 `COMPLETED`/`DISCHARGED`/`CANCELLED` → 判定出院全结模式 → **出院全结临床 Pre**（**BR-IP-STL-018**，复用 ATD-03/04/05 同源 Gate）→ 校验收费项归属与状态 → 作废旧 `INPATIENT_CLINIC` 草稿（**BR-IP-STL-010**）→ 汇总选中金额 → 落 **`INPATIENT_CLINIC` 支付草稿（`DRAFT`）**（含 **contract_no** 与**按收费项记账账户分桶**的占位明细，见 **BR-IP-STL-016**）→ **自费**回填少补 **`displayAmount`/`prepayNetBalance`**；**医保**扩展开启时走第三方预结算并回填基金分项，**`displayAmount`=全额个人现金**（不冲抵）→ 返回草稿主键、应收合计、预览文案 |
-| **关键分支** | **仅** `PENDING` + 全选待结算；**不**支持中途子集；医护站显式 `MID_SETTLE` 仅试算（跳过平台 2402，平台 `mid_setl_flag` 恒 0） |
-| **失败分支** | 未选费用 → EX-IP-STL-001；草稿冲突 → EX-IP-STL-105；金额≤0 → EX-IP-STL-001 |
+| **主路径步骤** | 校验就诊非 `COMPLETED`/`DISCHARGED`/`CANCELLED` → 判定出院全结模式 → **出院全结临床 Pre**（**BR-IP-STL-018**，复用 ATD-03/04/05 同源 Gate）→ 校验收费项归属与状态 → 作废旧 `INPATIENT_CLINIC` 草稿（**BR-IP-STL-010**）→ 汇总选中金额 → 落 **`INPATIENT_CLINIC` 支付草稿（`DRAFT`）**（含 **contract_no** 与**按收费项记账账户分桶**的占位明细，见 **BR-IP-STL-016**）→ **自费**回填少补 **`displayAmount`/`prepayNetBalance`**；**医保**扩展开启时：读卡后 **2301 费用上传 → 2303 预结算**；上下文缺就诊凭证时 CHS **按人缓存/历史预结/患者身份证回补**（禁止仅有人员编号就早退抛「就诊凭证不能为空」），再回填基金分项（含统筹/其他/公务员，以及 **只读报销详情** 用的大病/大额/救助/伤残/企业补充与全自费/超限/先行自付/符合范围/个人·医院负担）。**个账口径**：`acct_pay` 为本次个账支出（含共济），不是余额；须回填共济分项与支付前本人个账余额（2303 `balc` 为试算后剩余，应用层加回本人本次支出）。并按 **2301 detlcutinfo** 行分割权重（符合范围×(1−自付比例)，套餐多 feedetl 按 `chargeItemId` 聚合）分摊 `fund_pay` 写回 **`lineEstimates`**（行级报销(估)，仅参考，权威以整单基金为准），**`displayAmount`=全额个人现金**（不冲抵）→ 返回草稿主键、应收合计、预览文案、行级估算 |
+| **关键分支** | **仅** `PENDING` + 全选待结算；**不**支持中途子集；医护站显式 `MID_SETTLE` 仅试算（跳过平台 2402，平台 `mid_setl_flag` 恒 0；无卡试算凭证回补身份证 02）。**CHS 费用对齐（准/过优先）**：`MID_SETTLE` 与出院全结同一策略——每次预结按当前院内待结账单 2302(`0000`) 全撤后重传再 2303；同就诊历史 ACTIVE 预结快照先取消；enrich 现装金额；轧差从未上传不空撤（见模块 `04` §5.2 v1.16） |
+| **失败分支** | 未选费用 → EX-IP-STL-001；草稿冲突 → EX-IP-STL-105；金额≤0 → EX-IP-STL-001；医保平台 2301/2303 失败 → 透传平台/扩展文案（可预期的明细≠医疗费由 CHS 编排内全撤重传兜底，不得以缓存/指纹跳过挡准） |
 | **查询侧说明** | 供 IF-IP-STL-06 正式结算引用 |
 
 ---
@@ -204,10 +209,10 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 在「已结算」队列选中**存在住院临床结算历史**的患者（**BR-IP-STL-017**；不限当前 `COMPLETED`/`DISCHARGED`） |
-| **主路径步骤** | **`InpatientSettleAppService#loadSettledInpatientPaymentView`**（读 **`InpatientSettleReadLoader`**）→ 列出 **`INPATIENT_CLINIC`** 结算/反结流水（**FIN-004** 增量含 **SUCCESS+REFUNDED**、**一正一负**、**`netSettleTotal`**）→ 默认最近正向单 → **以 payment 为主**回显绑定 `charge_item_ids` 快照与本批合计对齐后的费用明细/大类（少补为 0 时本批合计回落收费项合计）→ 医保扩展开启时按支付单回填 2303/2304 基金分项 |
+| **主路径步骤** | **`InpatientSettleAppService#loadSettledInpatientPaymentView`**（读 **`InpatientSettleReadLoader`**）→ 列出 **`INPATIENT_CLINIC`** 结算/反结流水（**FIN-004** 增量含 **SUCCESS+REFUNDED**、**一正一负**、**`netSettleTotal`**）→ 默认最近正向单 → **以 payment 为主**回显绑定 `charge_item_ids` 快照；**费用票面合计 / 明细行对齐 / 大类快照**认**收费项合计**（含自费户行，与发票票面、费用清单同口径）；**禁止**用个人现金 **P**（`tendered`/`display`）冒充总费用去压明细（否则自费切割行从统计消失）→ 摘要条仍回填 **P / O / C** 与同秒出院退预交金**应退金额**（供已结页「应付个人现金」；禁止冲抵后渠道实收为 0 时误写「无需收退」）→ 医保扩展开启时按支付单回填 2303/2304 基金分项（回执字段；结算页「住院总费用」展示=报销+P，**非**单用 `ybMedfeeSumamt`）。**反结流水**无独立 2303：用关联正向支付单查 **SETTLED，没有则 REVOKED** 快照，禁止历史金额空白 → 票面补全：`idCardNo`/`nationalityCode`/`employerName`/`admissionDiagnosisText`/`dischargeDiagnosisText`/`doctorCode`/`admissionDate`/`dischargeDate`/`visitCountText`/`stayDaysText`（**即进不计出**，见 §1.3） |
 | **关键分支** | 正向 **`SUCCESS`** 且未反结、就诊 **`DISCHARGED`** 时 **`recallEnabled=true`**，可点 **`recallInpatientDischarge`**（**IF-IP-RCL-01**，**AS-IP-FIN-004**）；就诊**非** **`DISCHARGED`** 时 **`reverseEnabled=true`**，可点 **`reverseInpatientSettle`**（**IF-IP-RVS-01**） |
-| **失败分支** | 无结算记录 → EX-IP-STL-110 |
-| **查询侧说明** | 纯展示 + 反结/召回入口（写见 **AS-IP-FIN-004**；**召回在结算页**，非护士站） |
+| **失败分支** | 就诊无效 → EX-IP-STL-102；**无结算记录 → 空视图 200**（`payments`/`lines` 空，**不**抛 EX-IP-STL-110；待结算 Tab 历史区正常态） |
+| **查询侧说明** | 纯展示 + 反结/召回入口（写见 **AS-IP-FIN-004**；**召回在结算页**，非护士站）；待结算 Tab 与已结算 Tab 共用本 IF 拉历史 |
 
 ---
 
@@ -226,7 +231,7 @@
 | EX-IP-STL-111 | 待出院（`ON_HOLD`）发起结算 | 请先办理护士出院后再结算 | 否 |
 | EX-IP-STL-112 | 显式中途结算或产品不支持的中途语义 | 本期不支持中途结算，请办理护士出院后全选待结算费用结算 | 否 |
 | EX-IP-STL-109 | 支付结算失败 | 以支付流水为准，引导核对后重试 | 视原因 |
-| EX-IP-STL-110 | 已结患者无结算记录 | 提示无历史结算单 | 否 |
+| EX-IP-STL-110 | （废弃抛出）历史曾表示无结算记录；现 IF-07 改空视图 200 | 旧前端可仍按空态识别本码 | — |
 | EX-IP-STL-101 | 队列或初始化失败 | 稍后重试 | 是 |
 
 ---
@@ -304,6 +309,24 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.43 | 2026-12-14 | **BR-IP-STL-018**：出院全结 Pre 同源纳入长期停嘱校对门禁（**EX-IP-ATD-312** / **AS-IP-NUR-002 v2.35 BR-IP-ATD-011①a**）；代码先行回写 |
+| v1.42 | 2026-12-11 | **IF-IP-STL-05**：2303 个账拆「本次支出（含共济）/共济分项/支付前本人余额」；**IF-IP-STL-07**：反结流水回落正向支付单，预结算快照 SETTLED 或 REVOKED；代码先行回写 |
+| v1.41 | 2026-12-10 | **IF-IP-STL-07 / BR-IP-STL-023**：已结算费用票面合计与明细/大类对齐改认收费项（含自费户行），禁止用个人现金 P 压明细；结算页住院总费用/个人自费展示=报销+P / P，禁止单用医保 medfee/psnCash；发票/费用清单本就按收费项合计，口径对齐；代码先行回写 |
+| v1.40 | 2026-12-07 | **BR-IP-STL-024**：结算明细冲销留痕行回传 `offsetChargeLine` + 来源「冲销」；交叉取消执行已核发留痕；代码先行回写 |
+| v1.39 | 2026-12-01 | **BR-IP-STL-023**：目录自费等级收费行不上传医保，预结算/落账 P 含自费行合计；代码先行回写 |
+| v1.38 | 2026-11-30 | **IF-IP-STL-05**：医保预结算 Response 增补 `lineEstimates`（2301 分割权重分摊 `fund_pay` 的行级报销(估)；`InpatientPreSettleLineEstimateDto`）；确认结算窗按 `chargeItemId` 展示「报销(估)/报销比例(估)」；不改轧差权威；代码先行回写 |
+| v1.37 | 2026-11-30 | **IF-IP-STL-05**：预结算响应增补 2303 setlinfo 只读报销分项（大病/大额/救助/伤残/企业补充及政策口径金额），供费用合计卡/确认结算「报销详情」；不改轧差应收；代码先行回写 |
+| v1.36 | 2026-11-02 | **BR-IP-STL-021** 对齐门诊 **BR-OPC-028**：命中按套餐 `bus_no` 隔离，禁多套餐同大类索引互踩；代码先行回写 |
+| v1.35 | 2026-10-30 | **IF-IP-STL-05 医保预结**：CHS 统一「院内账单为准」——MID/出院全结一律 0000 全清重传；就诊级取消 ACTIVE；enrich 现装；对齐模块 `04` §5.2 v1.16；代码先行回写 |
+| v1.34 | 2026-10-30 | **IF-IP-STL-05 医保**：2301/预结缺 `mdtrtCert*` 时由 CHS 人缓存/历史预结/身份证回补，修复收费处「就诊凭证不能为空」阻断费用上传；代码先行回写 |
+| v1.33 | 2026-10-30 | **IF-IP-STL-07**：无 SUCCESS/REFUNDED 历史时返回空视图 200，不再抛 EX-IP-STL-110（待结患者打开结算页不再误报）；代码先行回写 |
+| v1.32 | 2026-10-28 | **BR-IP-STL-020/021** 对齐门诊套餐+折率/金额两路径；IF-IP-STL-01 下发 `discountPackages`；IF-05/06 增 `discountPackageBusNo`/`cashierDiscountAmount`；**未选折扣零侵入**；支付头折扣审计；代码先行回写 |
+| v1.31 | 2026-10-28 | **IF-IP-STL-07**：已结摘要回填出院多退应退金额；已结页「应付个人现金」须展示「退现金」，禁止冲抵后渠道实收为 0 时误写「无需收退」；代码先行回写 |
+| v1.30 | 2026-10-26 | **IF-IP-STL-07** 医保结算单票面字段补全（证件/民族/单位/入出院诊断与日期/医生代码/住院次数等）；代码先行回写（成码 2026-10-16） |
+| v1.29 | 2026-10-23 | **IF-IP-STL-07** 票面 **`stayDaysText`**：改走 `InpatientStayDaysCalculator#calcDisplayStayDays`（即进不计出；同日至少 1）；代码先行回写 |
+| v1.28 | 2026-10-21 | **BR-IP-STL-022** / IF-IP-STL-08：补齐粒度口径（支付明细自付行；单渠道整单 / 多渠道分行） |
+| v1.27 | 2026-10-21 | 新增 **IF-IP-STL-08** / **BR-IP-STL-022**：结算历史落账后改自付渠道（委托共享改渠道；**BR-PMR-018**） |
+| v1.26 | 2026-10-21 | **BR-IP-STL-006** 增补：确认结算 UI 组合收款（多渠道 `paymentDetails`）；扫码至多一条；代码先行回写（对齐住院预交金/门诊挂号收费） |
 | v1.25 | 2026-10-12 | **BR-IP-STL-020/021**：打折三门禁与门诊 **BR-OPC-027/028** 同构；`ChargeDiscountApplySupport` 代码先行回写 |
 | v1.24 | 2026-08-31 | **BR-IP-STL-010** 增补：旧草稿挂未退货 BPC SUCCESS 时禁止裸作废（同门诊 **BR-OPC-025**）；对齐 `PaymentDraftHalfSuccessAbortGate` |
 | v1.23 | 2026-08-21 | **BR-IP-STL-006a**：补收扫码须作用在即将落库的 `payReceiptDetails`；禁止 SUCCESS 残留 `CASHIER`/`SCAN_PAY`；IF-06/EX-106 同步；**BR-IP-STL-014** 多退一律现金（对齐 DD v1.5）；现场脏数据订正见 ops `fix-zhao-guiying-settle-cashier-to-wechat-pro-20260821.sql` |

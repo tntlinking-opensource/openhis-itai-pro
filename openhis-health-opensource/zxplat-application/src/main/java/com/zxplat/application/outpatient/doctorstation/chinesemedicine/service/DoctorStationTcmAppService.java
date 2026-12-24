@@ -20,6 +20,7 @@ import com.zxplat.application.outpatient.doctorstation.chinesemedicine.response.
 import com.zxplat.application.shared.diagnosis.EncounterDiagnosisReferenceSupport;
 import com.zxplat.application.shared.diagnosis.EncounterDiagnosisSnapshotAssembler;
 import com.zxplat.application.shared.financial.EncounterChargeAccountOpener;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemDomainService;
 import com.zxplat.domain.financial.contract.queries.model.ContractDetailQueryModel;
 import com.zxplat.domain.financial.contract.service.ContractQueryService;
@@ -56,8 +57,10 @@ import com.zxplat.application.outpatient.doctorstation.advice.support.Outpatient
 import com.zxplat.application.outpatient.financial.charge.support.OutpatientPaymentDraftLifecycleOrchestrator;
 import com.zxplat.application.shared.option.FrequencyOptionLoader;
 import com.zxplat.application.shared.product.ClinicalCatalogPriceResolver;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
+import com.zxplat.application.shared.validator.OutpatientEncounterClinicalWriteGate;
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.shared.pricing.PendingPriceAdjustmentSignGate;
 import com.zxplat.application.outpatient.doctorstation.advice.support.OrderRequestFifoSignContextLoader;
@@ -96,7 +99,7 @@ public class DoctorStationTcmAppService {
     private final DoctorStationTcmMapper tcmMapper;
     /** 病证组聚合。 */
     private final TcmDiagnosisAssembler diagnosisAssembler;
-    /** 病证组成组完整性策略（默认一病一证；院点可 @Primary 放宽）。 */
+    /** 病证组成组完整性策略（产品默认允许单侧；院点可 @Primary 覆盖）。 */
     private final TcmDiagnosisGroupPairingPolicy tcmDiagnosisGroupPairingPolicy;
     /** 处方列表 enrich。 */
     private final TcmRxListAssembler prescriptionListAssembler;
@@ -126,6 +129,9 @@ public class DoctorStationTcmAppService {
     private final ChargeItemDomainService chargeItemDomainService;
     /** 就诊挂账账户解析（饮片默认医保户；代煎 preferInsurance=false 挂个人现金自费户）。 */
     private final EncounterChargeAccountOpener encounterChargeAccountOpener;
+
+    /** 目录医保等级=自费时强制自费合同（不上传医保）。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
     /** 合同读侧：方头 contractId → bus_no，供挂账账户解析。 */
     private final ContractQueryService contractQueryService;
     /** 业务序列。 */
@@ -142,6 +148,8 @@ public class DoctorStationTcmAppService {
     private final OrderRequestFifoSignContextLoader orderRequestFifoSignContextLoader;
     /** 定价解析（暂存挂费）。 */
     private final ClinicalCatalogPriceResolver clinicalCatalogPriceResolver;
+    /** 全院药耗售价策略：无价异常文案（批号 vs 目录）。 */
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
     /** 门诊药品签发 FIFO 分段挂费（与 IF-DOR-15 共用）。 */
     private final OutpatientMedicationSignChargeOrchestrator outpatientMedicationSignChargeOrchestrator;
     /** BR-PRC-LOCK-007：pending 调价窗口禁止签发中药饮片。 */
@@ -156,6 +164,8 @@ public class DoctorStationTcmAppService {
     private final FrequencyOptionLoader frequencyOptionLoader;
     /** 签退后作废陈旧预结算草稿（GAP-STALE-001）。 */
     private final OutpatientPaymentDraftLifecycleOrchestrator outpatientPaymentDraftLifecycleOrchestrator;
+    /** 接诊自然日起 2 天收费开立有效期（BR-DOR-012；病证/签退/取消代煎不经此 Gate）。 */
+    private final OutpatientEncounterClinicalWriteGate outpatientEncounterClinicalWriteGate;
 
     /**
      * 中医 Tab 页初始化：下发中药用法与用药频次下拉。
@@ -193,7 +203,7 @@ public class DoctorStationTcmAppService {
         // Gate：患者与就诊须同属一次接诊
         tcmMapper.validatePatientEncounter(snapshot, request.getPatientId());
         String diagnosisJson = encounterDiagnosisSnapshotAssembler.buildSnapshot(request.getEncounterId()).diagnosisJson();
-        // Asm：按 tcm_syndrome_group 聚合一病一证
+        // Asm：按 tcm_syndrome_group 聚合病证组（允许仅病或仅证）
         List<TcmDiagnosisGroupRowDto> groups = diagnosisAssembler.groupTcmDiagnosisRows(request.getEncounterId(), diagnosisJson);
         return tcmMapper.toListTcmDiagnosisGroupsResponse(groups);
     }
@@ -215,7 +225,7 @@ public class DoctorStationTcmAppService {
         } else if (DoctorStationTcmConstants.CATALOG_ROLE_SYNDROME.equals(request.getCatalogRole())) {
             sourceIn = DoctorStationTcmConstants.TCM_SYNDROME_SOURCES;
         } else {
-            throw new BusinessException(ErrorCodeConstants.CONDITION_INVALID_ARGUMENT, "每组须同时选择病名与证候");
+            throw new BusinessException(ErrorCodeConstants.CONDITION_INVALID_ARGUMENT, "请选择病名或证候目录");
         }
         // Pre：仅 ACTIVE 目录分页读
         Page<DoctorStationConditionDefinitionRowModel> page = conditionDefinitionQueryService.pageActiveDoctorStationDefinitions(
@@ -237,7 +247,7 @@ public class DoctorStationTcmAppService {
     }
 
     /**
-     * IF-DOR-32：全量保存中医病证组（一病一证成组）。
+     * IF-DOR-32：全量保存中医病证组（允许仅病、仅证或两者成组）。
      *
      * @param request 全量病证组批次；空组拒绝
      * @return 保存后的组号列表
@@ -248,8 +258,9 @@ public class DoctorStationTcmAppService {
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         // Gate：患者就诊一致
         tcmMapper.validatePatientEncounter(snapshot, request.getPatientId());
+        // BR-DOR-012：中医病证不产生收费项，过期不经收费开立 Gate
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "请先登录后再操作");
-        // Gate：成组完整性由 TcmDiagnosisGroupPairingPolicy 决定（默认一病一证；院点可放宽）
+        // Gate：成组完整性由 TcmDiagnosisGroupPairingPolicy 决定（产品默认允许单侧）
         validateTcmDiagnosisBatch(request);
         String diagnosisJson = encounterDiagnosisSnapshotAssembler.buildSnapshot(request.getEncounterId()).diagnosisJson();
         List<TcmDiagnosisGroupRowDto> existing = diagnosisAssembler.groupTcmDiagnosisRows(request.getEncounterId(), diagnosisJson);
@@ -281,6 +292,7 @@ public class DoctorStationTcmAppService {
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         // Gate：患者就诊一致
         tcmMapper.validatePatientEncounter(snapshot, request.getPatientId());
+        // BR-DOR-012：删除中医病证不产生收费项，过期不经收费开立 Gate
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "请先登录后再操作");
         String diagnosisJson = encounterDiagnosisSnapshotAssembler.buildSnapshot(request.getEncounterId()).diagnosisJson();
         List<TcmDiagnosisGroupRowDto> existing = diagnosisAssembler.groupTcmDiagnosisRows(request.getEncounterId(), diagnosisJson);
@@ -358,12 +370,33 @@ public class DoctorStationTcmAppService {
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         // Gate：患者就诊一致
         tcmMapper.validatePatientEncounter(snapshot, request.getPatientId());
+        // Gate（BR-DOR-012）：接诊自然日起满 2 天禁止暂存中药方
+        outpatientEncounterClinicalWriteGate.assertClinicalWriteAllowed(snapshot);
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         Long orgId = snapshot.getOrganizationId();
         Set<String> validGroups = loadValidTcmGroupKeys(request.getEncounterId(), request.getPatientId());
         // Pre：病证组 → 同源字段 encounter_diagnosis_ids（病+证 有序 ids 串，主诊病名优先；与西医开嘱同一列）
         Map<String, String> encounterDiagnosisIdsByGroup =
             this.buildEncounterDiagnosisIdsByTcmGroup(request.getEncounterId(), request.getPatientId());
+        // Pre：整批非删除行的饮片目录医保等级一次读取，避免逐行读目录
+        Set<Long> batchDefinitionIds = new LinkedHashSet<>();
+        // 遍历各方头，逐方收集饮片定义
+        for (TcmRxDraftHeaderRequest header : request.getPrescriptions()) {
+            // 方头无明细行则无饮片需判定
+            if (header.getLines() == null) {
+                continue;
+            }
+            // 遍历方内饮片行，收集需读目录等级的药品定义
+            for (TcmRxDraftLineRequest line : header.getLines()) {
+                // 删除行不再挂费，不参与等级判定
+                if (!DoctorStationAdviceConstants.LINE_OP_DELETE.equals(
+                    trimToEmpty(line.getLineOp()).toUpperCase(java.util.Locale.ROOT))) {
+                    batchDefinitionIds.add(line.getMedicationDefinitionId());
+                }
+            }
+        }
+        Map<Long, Integer> chrgitmLvByDefinitionId =
+            selfPayCatalogChargePolicy.loadMedicationChrgitmLvByDefinitionId(batchDefinitionIds);
         List<Long> newIds = new ArrayList<>();
         for (TcmRxDraftHeaderRequest header : request.getPrescriptions()) {
             // Gate：每张方须绑定已存在的病证组
@@ -403,8 +436,16 @@ public class DoctorStationTcmAppService {
                 BigDecimal quantity = line.getDose().multiply(header.getChineseHerbsDoseQuantity());
                 // Pre：以行为主解析挂账账户（行 contractId 优先，空回落方头；双账户默认医保户）
                 Long lineContractId = line.getContractId();
+                // 行未选费用性质时回落方头所选合同
                 if (lineContractId == null) {
                     lineContractId = header.getContractId();
+                }
+                // Cmd：目录医保等级=自费的饮片强制自费合同，并回写行合同供落库（mapper 行优先）
+                if (selfPayCatalogChargePolicy.isSelfPayLevel(
+                    chrgitmLvByDefinitionId.get(line.getMedicationDefinitionId()))) {
+                    lineContractId = selfPayCatalogChargePolicy.enforceContractId(
+                        chrgitmLvByDefinitionId.get(line.getMedicationDefinitionId()), lineContractId);
+                    line.setContractId(lineContractId);
                 }
                 Long accountId = this.resolveTcmChargeAccountId(request.getEncounterId(), lineContractId);
                 // Cmd：按 lineOp 执行 CREATE / UPDATE
@@ -460,6 +501,8 @@ public class DoctorStationTcmAppService {
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         // Gate：患者就诊一致
         tcmMapper.validatePatientEncounter(snapshot, request.getPatientId());
+        // Gate（BR-DOR-012）：接诊自然日起满 2 天禁止签发中药方
+        outpatientEncounterClinicalWriteGate.assertClinicalWriteAllowed(snapshot);
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         Long orgId = snapshot.getOrganizationId();
         // Pre：按 prescriptionGroupKey 分组，并断言均为 tcm_flag 草稿
@@ -491,6 +534,9 @@ public class DoctorStationTcmAppService {
         // Gate（BR-PRC-LOCK-007）：pending 调价窗口禁止签发饮片
         this.pendingPriceAdjustmentSignGate.assertNoPendingForMedications(herbalDefinitionIds);
         outpatientMedicationSignChargeOrchestrator.prefetchMedicationCatalogReads(signChargeReadCache, herbalDefinitionIds);
+        // Pre：批量读饮片目录医保等级，签发挂账时自费等级固定走自费合同
+        Map<Long, Integer> chrgitmLvByHerbalDefinitionId =
+            selfPayCatalogChargePolicy.loadMedicationChrgitmLvByDefinitionId(herbalDefinitionIds);
         Map<String, List<Long>> groupKeyToIds = new LinkedHashMap<>();
         for (SignTcmRxTargetRequest target : request.getSignTargets()) {
             MedicationRequestListQueryModel row = herbalListById.get(target.getMedicationRequestId());
@@ -540,6 +586,9 @@ public class DoctorStationTcmAppService {
             if (herbalRow != null) {
                 lineContractId = herbalRow.getContractId();
             }
+            // Pre：目录医保等级=自费的饮片兜底改挂自费合同（含历史草稿已落医保合同的行）
+            lineContractId = selfPayCatalogChargePolicy.enforceContractId(
+                chrgitmLvByHerbalDefinitionId.get(fifoCtx.getMedicationId()), lineContractId);
             Long lineAccountId = this.resolveTcmChargeAccountId(request.getEncounterId(), lineContractId);
             // Cmd：FIFO 发放 + 分段挂费 + PLANNED（与 IF-DOR-15 药线共用 Support；FIFO 仍逐条）
             outpatientMedicationSignChargeOrchestrator.replaceFifoDispenseAndPlanChargesAfterMedicationSigned(
@@ -580,6 +629,7 @@ public class DoctorStationTcmAppService {
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         // Gate：患者就诊一致
         tcmMapper.validatePatientEncounter(snapshot, request.getPatientId());
+        // BR-DOR-012：撤回/删除中药方不产生正向收费，过期不经收费开立 Gate
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         for (Long medReqId : request.getMedicationRequestIds()) {
             // Cmd：签退路径——费用回退、signOff、释放预占
@@ -643,6 +693,7 @@ public class DoctorStationTcmAppService {
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         // Gate：患者就诊一致
         tcmMapper.validatePatientEncounter(snapshot, request.getPatientId());
+        // BR-DOR-012：取消代煎不产生正向收费（退费类），过期不经收费开立 Gate
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         // Pre：按方标识定位当前就诊中药方
@@ -710,6 +761,8 @@ public class DoctorStationTcmAppService {
             EncounterContextReader.mustGetOutpatientContextByEncounterId(request.getEncounterId());
         // Gate：患者就诊一致
         tcmMapper.validatePatientEncounter(snapshot, request.getPatientId());
+        // Gate（BR-DOR-012）：补代煎费会产生正向收费项，过期拒绝
+        outpatientEncounterClinicalWriteGate.assertClinicalWriteAllowed(snapshot);
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
         Long orgId = snapshot.getOrganizationId();
@@ -948,7 +1001,7 @@ public class DoctorStationTcmAppService {
     private void validateTcmDiagnosisBatch(SaveTcmDiagnosisGroupsBatchRequest request) {
         int primaryCount = 0;
         for (TcmDiagnosisGroupItemRequest group : request.getGroups()) {
-            // Gate：默认一病一证；朝阳等院点可通过 @Primary 策略允许单侧
+            // Gate：产品默认允许单侧；院点可通过 @Primary 策略收紧或保持放宽
             tcmDiagnosisGroupPairingPolicy.assertGroupAcceptable(
                 group.getDiseaseDefinitionId(), group.getSyndromeDefinitionId());
             if (group.getPrimaryFlag() != null
@@ -1200,9 +1253,16 @@ public class DoctorStationTcmAppService {
             line.getDispenseLocationId(),
             header.getMethodCode());
         if (priceLine == null) {
+            // Gate：无开立口径价阻断中药草稿挂费；文案随全院药耗售价策略
+            String missingPriceMessage =
+                "未配置符合开立规则的收费定价（诊疗须零售价 SALE，药品/耗材须批号售价 LOT_NUMBER_PRICE）。请先维护收费项定价后再保存医嘱。";
+            if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+                missingPriceMessage =
+                    "未配置符合开立规则的收费定价（诊疗须零售价 SALE，药品/耗材须目录售价 SALE）。请先维护收费项定价后再保存医嘱。";
+            }
             throw new BusinessException(
                 ErrorCodeConstants.CHARGE_ITEM_DEFINITION_INVALID_ARGUMENT,
-                "未配置符合开立规则的收费定价（诊疗须零售价 SALE，药品/耗材须批号售价 LOT_NUMBER_PRICE）。请先维护收费项定价后再保存医嘱。");
+                missingPriceMessage);
         }
         chargeItemDomainService.createDraftChargeItemFromOrder(
             doctorStationAdviceMapper.toCreateChargeItemDraftFromOrder(

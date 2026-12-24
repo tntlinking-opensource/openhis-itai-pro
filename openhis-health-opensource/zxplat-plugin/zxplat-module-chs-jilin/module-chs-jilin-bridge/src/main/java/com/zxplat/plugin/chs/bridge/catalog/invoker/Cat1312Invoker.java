@@ -11,6 +11,8 @@ import com.zxplat.plugin.chs.bridge.catalog.support.CatalogPlatformSupport;
 import com.zxplat.plugin.chs.domain.share.constants.ChsCatalogConstants;
 import com.zxplat.plugin.chs.domain.catalog.access.ChsInsuranceContractReader;
 import com.zxplat.plugin.chs.domain.catalog.command.Refresh1312Command;
+import com.zxplat.plugin.chs.domain.catalog.command.UpsertNationalCatalogRowCommand;
+import com.zxplat.plugin.chs.domain.catalog.result.Refresh1312Result;
 import com.zxplat.plugin.chs.domain.catalog.service.YbNationalCatalogDomainService;
 import com.zxplat.plugin.chs.domain.catalog.service.YbNationalCatalogQueryService;
 import com.zxplat.plugin.chs.domain.contract.ChsContractSnapshot;
@@ -27,7 +29,9 @@ import com.zxplat.framework.core.infrastructure.multitenancy.TenantUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
-/** 【1312】国家目录分页拉取出站（gateway invoke → domain upsert）。 */
+import java.util.List;
+
+/** 【1312】国家目录分页拉取出站（gateway invoke → domain upsert → 回传本页行）。 */
 @Component
 @RequiredArgsConstructor
 public class Cat1312Invoker implements com.zxplat.plugin.chs.domain.catalog.access.Cat1312Invoker {
@@ -41,7 +45,7 @@ public class Cat1312Invoker implements com.zxplat.plugin.chs.domain.catalog.acce
     private final CatalogPlatformSupport catalogPlatformSupport;
 
     @Override
-    public int invoke(Refresh1312Command command) {
+    public Refresh1312Result invoke(Refresh1312Command command) {
         ChsContractSnapshot contract = contractReader.requireContract(
             command.getContractBusNo(), command.getContractId());
         String contractBusNo = contractReader.requireContractBusNo(contract);
@@ -49,12 +53,17 @@ public class Cat1312Invoker implements com.zxplat.plugin.chs.domain.catalog.acce
         Long operatorId = catalogPlatformSupport.requireOperatorId("请先登录后再刷新医保目录");
         String insuAdmdvs = catalogPlatformSupport.requireAdmVs(contractBusNo);
 
+        int pageNum = command.getPlatformPageNum() != null ? command.getPlatformPageNum() : 1;
+        int pageSize = command.getPlatformPageSize() != null
+            ? command.getPlatformPageSize()
+            : ChsCatalogConstants.DEFAULT_PLATFORM_PAGE_SIZE;
+
         Cat1312Input input = catalog1312InputAssembler.assemble(
             insuAdmdvs,
             command,
             resolveUpdtTime(contractId, command.getUpdtTime()),
-            command.getPlatformPageNum(),
-            command.getPlatformPageSize());
+            pageNum,
+            pageSize);
 
         ResultBody body = gatewayClient.invoke(
             contractBusNo,
@@ -63,11 +72,21 @@ public class Cat1312Invoker implements com.zxplat.plugin.chs.domain.catalog.acce
             catalogPlatformSupport.buildInvokeContext(operatorId));
 
         assertPlatformSuccess(body);
-        return catalogDomainService.upsertRows(
+        List<UpsertNationalCatalogRowCommand> rows =
+            catalogPlatformMapper.toUpsertCommands(Cat1312OutputParser.parseRows(body));
+        if (rows.isEmpty()) {
+            return Refresh1312Result.empty(pageNum, pageSize);
+        }
+        int upsertCount = catalogDomainService.upsertRows(
             contractId,
             TenantUtils.getCurrentTenantId(),
             operatorId,
-            catalogPlatformMapper.toUpsertCommands(Cat1312OutputParser.parseRows(body)));
+            rows);
+        return new Refresh1312Result()
+            .setUpsertCount(upsertCount)
+            .setRows(rows)
+            .setPlatformPageNum(pageNum)
+            .setPlatformPageSize(pageSize);
     }
 
     private String resolveUpdtTime(Long contractId, String requestUpdtTime) {

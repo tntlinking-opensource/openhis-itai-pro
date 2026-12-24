@@ -24,6 +24,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -128,7 +129,7 @@ public class SpecimenTubeMergeBindResolveSupport {
      * <p>采血费类目虽锁定为检验（22），仅计费、不打采血贴；护士站 TECH 检验例外与前端条码打印须排除。</p>
      *
      * @param activityId 诊疗活动主键
-     * @return 名称精确匹配「采血费」且唯一解析成功时为 true
+     * @return 业务编码匹配采血费保留号且解析成功时为 true
      */
     public boolean isBloodCollectionFeeActivityId(Long activityId) {
         if (activityId == null) {
@@ -221,14 +222,13 @@ public class SpecimenTubeMergeBindResolveSupport {
     }
 
     /**
-     * 解析采血费 activity 主键（名称精确匹配「采血费」）。
+     * 解析采血费 activity 主键（业务编码精确匹配保留号）。
      *
-     * @return 采血费 activity 主键；未配置或名称不唯一时 null
+     * @return 采血费 activity 主键；未配置或编号不唯一时 null
      */
     public Long resolveBloodCollectionFeeActivityId() {
         try {
-            return activityDefinitionQueryService.requireIdByExactName(
-                SpecimenTubeMergeConstants.BLOOD_COLLECTION_FEE_ACTIVITY_NAME);
+            return activityDefinitionQueryService.requireIdByExactBusNo(SpecimenTubeMergeConstants.BLOOD_COLLECTION_FEE_ACTIVITY_BUS_NO);
         } catch (RuntimeException ex) {
             return null;
         }
@@ -282,6 +282,211 @@ public class SpecimenTubeMergeBindResolveSupport {
                     unitLabels, row.getUnitCode(), product));
             }
         }
+    }
+
+    /**
+     * 批量解析合管组 → 采血管颜色文案（取组内耗材名中的颜色字，如「紫」）。
+     *
+     * <p>键格式 {@code deviceId:groupNo}；无耗材或名称不含颜色字时不写入 Map。</p>
+     *
+     * @param groupRefs 合管分组引用集合（可含重复）
+     * @return 合管组键 → 颜色文案
+     */
+    public Map<String, String> mapTubeColorTextByGroupRefs(
+        Collection<SpecimenTubeMergeGroupQueryModel> groupRefs
+    ) {
+        Map<String, String> result = new HashMap<>();
+        if (groupRefs == null || groupRefs.isEmpty()) {
+            return result;
+        }
+        Set<String> seenKeys = new LinkedHashSet<>();
+        for (SpecimenTubeMergeGroupQueryModel ref : groupRefs) {
+            if (ref == null || ref.getDeviceId() == null || ref.getGroupNo() == null) {
+                continue;
+            }
+            String groupKey = this.buildTubeColorGroupKey(ref.getDeviceId(), ref.getGroupNo());
+            if (!seenKeys.add(groupKey)) {
+                continue;
+            }
+            String colorText = this.resolveTubeColorTextByDeviceIdAndGroupNo(
+                ref.getDeviceId(), ref.getGroupNo());
+            if (StringUtils.isNotEmpty(colorText)) {
+                result.put(groupKey, colorText);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 解析合管组上的采血管颜色文案（对齐合管配备页：管色在「组」上，不在检验项目上）。
+     *
+     * <p>合管配备页结构：设备 → 组 →（绑定耗材=采血管，如「采血蓝」）+（绑定检验项目）。
+     * 检验项目与采血管无直接外键；采血贴须先用项目反查所在组，再读该组耗材名取色。</p>
+     *
+     * @param deviceId 合管设备主键
+     * @param groupNo  合管组序号
+     * @return 颜色文案（如「蓝」）；组内无耗材或无法识别时空串
+     */
+    public String resolveTubeColorTextByDeviceIdAndGroupNo(Long deviceId, Integer groupNo) {
+        if (deviceId == null || groupNo == null) {
+            return "";
+        }
+        // 只读组内耗材行（adm_device_definition）；不含检验项目、不含采血费 activity
+        List<SpecimenTubeMergeLineQueryModel> lines =
+            specimenTubeMergeQueryService.listByDeviceIdAndGroupNo(deviceId, groupNo);
+        List<SpecimenTubeMergeDerivedBindQueryModel> consumables = new ArrayList<>();
+        for (SpecimenTubeMergeLineQueryModel line : lines) {
+            if (line == null || line.getTargetId() == null || StringUtils.isEmpty(line.getTargetTable())) {
+                continue;
+            }
+            if (!TableNameConstants.ADM_DEVICE_DEFINITION.equals(line.getTargetTable().trim())) {
+                continue;
+            }
+            consumables.add(this.toDerivedModel(line));
+        }
+        if (consumables.isEmpty()) {
+            return "";
+        }
+        this.enrichDerivedBindRows(consumables);
+        return this.resolveTubeColorTextFromDerivedBinds(consumables);
+    }
+
+    /**
+     * 组装合管组颜色 Map 键。
+     *
+     * @param deviceId 设备主键
+     * @param groupNo  组序号
+     * @return {@code deviceId:groupNo}
+     */
+    public String buildTubeColorGroupKey(Long deviceId, Integer groupNo) {
+        return String.valueOf(deviceId) + ":" + String.valueOf(groupNo);
+    }
+
+    /**
+     * 从组内耗材行提取采血管颜色文案（入参须已是耗材行）。
+     *
+     * @param consumables 组内耗材（adm_device_definition）
+     * @return 颜色文案；无可识别颜色时空串
+     */
+    private String resolveTubeColorTextFromDerivedBinds(
+        List<SpecimenTubeMergeDerivedBindQueryModel> consumables
+    ) {
+        if (consumables == null || consumables.isEmpty()) {
+            return "";
+        }
+        List<SpecimenTubeMergeDerivedBindQueryModel> sorted = new ArrayList<>(consumables);
+        sorted.sort(Comparator
+            .comparing(
+                SpecimenTubeMergeDerivedBindQueryModel::getDisplayOrder,
+                Comparator.nullsLast(Integer::compareTo))
+            .thenComparing(
+                SpecimenTubeMergeDerivedBindQueryModel::getTargetId,
+                Comparator.nullsLast(Long::compareTo)));
+        LinkedHashSet<String> colors = new LinkedHashSet<>();
+        for (SpecimenTubeMergeDerivedBindQueryModel row : sorted) {
+            String color = this.extractTubeColorWord(row.getTargetName());
+            if (StringUtils.isEmpty(color)) {
+                color = this.extractTubeColorWord(row.getSpecificationText());
+            }
+            if (StringUtils.isNotEmpty(color)) {
+                colors.add(color);
+            }
+        }
+        if (!colors.isEmpty()) {
+            return String.join("、", colors);
+        }
+        // 名称无色字时回落首个耗材简称，贴面至少能看到管型提示
+        SpecimenTubeMergeDerivedBindQueryModel first = sorted.get(0);
+        return this.shortenConsumableLabel(first == null ? null : first.getTargetName());
+    }
+
+    /**
+     * 从组内耗材名称/规格提取颜色字（对齐合管配备「采血蓝/采血紫」等命名）。
+     *
+     * @param text 耗材名或规格
+     * @return 单个颜色字；未命中空串
+     */
+    private String extractTubeColorWord(String text) {
+        if (StringUtils.isEmpty(text)) {
+            return "";
+        }
+        String source = text.trim();
+        // 合管配备常见命名：采血蓝 / 采血紫 / 采血红…
+        if (source.startsWith("采血") && source.length() >= 3) {
+            String tail = source.substring(2);
+            String fromTail = this.matchColorWord(tail);
+            if (StringUtils.isNotEmpty(fromTail)) {
+                return fromTail;
+            }
+        }
+        String direct = this.matchColorWord(source);
+        if (StringUtils.isNotEmpty(direct)) {
+            return direct;
+        }
+        // 临床别名 → 帽色
+        String upper = source.toUpperCase();
+        if (upper.contains("EDTA") || source.contains("乙二胺")) {
+            return "紫";
+        }
+        if (source.contains("肝素")) {
+            return "绿";
+        }
+        if (source.contains("分离胶") || upper.contains("SST")) {
+            return "黄";
+        }
+        if (source.contains("枸橼酸") || source.contains("柠檬酸")) {
+            return "蓝";
+        }
+        if (source.contains("氟化钠") || source.contains("草酸钾")) {
+            return "灰";
+        }
+        if (source.contains("血沉") || upper.contains("ESR")) {
+            return "黑";
+        }
+        if (source.contains("促凝") || source.contains("干燥管")) {
+            return "红";
+        }
+        return "";
+    }
+
+    /**
+     * 在文案中匹配帽色/颜色字。
+     *
+     * @param source 待匹配文案
+     * @return 颜色字；未命中空串
+     */
+    private String matchColorWord(String source) {
+        if (StringUtils.isEmpty(source)) {
+            return "";
+        }
+        String[] colorWords = {
+            "紫色", "红色", "黄色", "蓝色", "绿色", "黑色", "灰色", "橙色", "白色", "粉色", "棕色", "青色",
+            "紫帽", "红帽", "黄帽", "蓝帽", "绿帽", "黑帽", "灰帽", "橙帽", "白帽", "粉帽", "棕帽",
+            "紫", "红", "黄", "蓝", "绿", "黑", "灰", "橙", "白", "粉", "棕", "青"
+        };
+        for (String word : colorWords) {
+            if (source.contains(word)) {
+                return word.substring(0, 1);
+            }
+        }
+        return "";
+    }
+
+    /**
+     * 耗材展示简称（无色字回落用；过长截断以免撑破采血贴）。
+     *
+     * @param name 耗材名
+     * @return 简称；空名则空串
+     */
+    private String shortenConsumableLabel(String name) {
+        if (StringUtils.isEmpty(name)) {
+            return "";
+        }
+        String trimmed = name.trim();
+        if (trimmed.length() <= 6) {
+            return trimmed;
+        }
+        return trimmed.substring(0, 6);
     }
 
     /**

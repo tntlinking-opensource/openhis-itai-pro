@@ -1,6 +1,6 @@
 # 医保文件管理 · 应用服务详细设计（SDD）
 
-> 编码：**AS-CHS-CAT-005-SDD** · **版本**：v0.2 · **日期**：2026-07-14  
+> 编码：**AS-CHS-CAT-005-SDD** · **版本**：v0.3 · **日期**：2026-11-30  
 > **应用服务编号**：AS-CHS-CAT-005
 > **成稿编号**：DM-CHS-CAT-005
 
@@ -290,7 +290,7 @@ com.zxplat.plugin.chs.domain.notice/
 | 序号 | 阶段 | 调用 | 输入要点 | 说明 |
 |------|------|------|----------|------|
 | 1 | Gate | 权限 | | |
-| 2 | Cmd | CatalogNoticeComplianceDomainService#runCompliance(RunComplianceCommand) | 过滤条件 | **写库点**（报告） |
+| 2 | Cmd | CatalogNoticeComplianceDomainService#runCompliance(RunComplianceCommand) | 覆盖报告；closeDuplicate → 仅对码 STOP upsert → closeOrphan（BR-13） | **写库点** |
 | 3 | Asm | Mapper#toRerunResponse | | |
 
 ---
@@ -331,20 +331,22 @@ com.zxplat.plugin.chs.domain.notice/
 
 ### 3.10 IF-CHS-CAT-005-R-04 `pageNoticeTodos`（查询催办汇总与待办）
 
-**Request**：`page,size,todoType,status`（默认 OPEN）
+**Request**：`page,size,todoType,status`（默认 OPEN）,`effectiveDates`（可选多选）
 
-**Response**：`summary: NoticeTodoSummaryResponse{stopOpenCount,payClassOpenCount}, total, records: List<NoticeTodoRowDto>`
+**Response**：`summary: NoticeTodoSummaryResponse{stopOpenCount,payClassOpenCount,matchedHisProductCount,effectiveDates}, total, records, effectiveDateOptions`
 
-**NoticeTodoRowDto**：`id,todoType,hilistCode,projectCode,productName,effectiveDate,docId,status`
+**NoticeTodoRowDto**：`id,todoType,hilistCode,projectCode,productName,todoHint,hisBusNo,hisProductName,effectiveDate,docId,status`
 
 **编排序列**
 
 | 序号 | 阶段 | 调用 | 说明 |
 |------|------|------|------|
-| 1 | Gate | | |
-| 2 | Pre | CatalogNoticeTodoQueryService#summarizeTodos | 汇总 |
-| 3 | Pre | CatalogNoticeTodoQueryService#pageTodos | 列表 |
-| 4 | Asm | Mapper 合并 summary+page | 仅读 |
+| 1 | Gate | 补全 page/size | |
+| 2 | Pre | CatalogNoticeTodoQueryService#summarizeTodos | OPEN 分计 |
+| 3 | Cmd | CatalogNoticeTodoQueryService#pageTodos | 分页；当前页院内对码回填 |
+| 4 | Asm | Mapper 合并 summary+page | |
+| 5 | Asm | countDistinctMatchedHisProducts | **倒排索引**计匹配院内项（BR-14；禁止嵌套全扫） |
+| 6 | Asm | listDistinctEffectiveDates | 生效日下拉 |
 
 ---
 
@@ -400,7 +402,7 @@ CAT-002 入库成功后由 `NoticeComplianceWorkflow.runAfterImport` 调 `runCom
 | W-02 | confirmNoticeImport | §3.3 序号 3 | persistImportedDoc | PackStore → Doc → Lines |
 | W-03 | applyNoticeDoc | §3.4 序号 3 | applyDoc | Overlay/Map → ProductLv → UnchargedLines → ApplyLog → Doc.apply_status → Todo 重算 |
 | W-04 | closeNoticeTodo | §3.5 序号 2 | closeTodo | Todo |
-| W-05 | rerunNoticeCompliance | §3.6 序号 2 | runCompliance | Report |
+| W-05 | rerunNoticeCompliance | §3.6 序号 2 | runCompliance | Report + STOP/PAY_CLASS 待办重算（BR-13） |
 
 ### 5.2 事务边界 / 失败回滚
 
@@ -489,3 +491,4 @@ CAT-002 入库成功后由 `NoticeComplianceWorkflow.runAfterImport` 调 `runCom
 |------|------|------|
 | v0.1 | 2026-07-14 | 简版（未过 SDD SKILL：含 GET、缺字段表/编排序列） |
 | v0.2 | 2026-07-14 | 按应用服务 SDD SKILL 重写；全 IF POST；锚定 DM-CHS-CAT-005；§2.3 目标态锚点 |
+| v0.3 | 2026-11-30 | 代码先行回写：R-04 倒排匹配院内项（BR-14）；W-05 STOP 待办仅院内对码+同 line 唯一（BR-13/INV-6/7） |

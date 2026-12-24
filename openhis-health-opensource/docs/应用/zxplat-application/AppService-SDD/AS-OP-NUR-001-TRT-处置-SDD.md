@@ -58,6 +58,7 @@ com.zxplat.domain.application.outpatient.nursestation.treatment/
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.0.8 | 2026-10-20 | IF-NUR-02 采血贴合管：执行行须带 `encounterId`（见上级 SDD / **AS-BAS-CFG-001 §7.4**）；代码先行回写 |
 | v1.0.7 | 2026-10-12 | IF-NUR-02 / **BR-NUR-002**：TECH 检验例外排除合管派生「采血费」；代码先行回写 |
 | v1.0.6 | 2026-10-09 | IF-NUR-02：TECH 检验仅采血贴；耗材按挂靠科室及祖先 TECH 轴排除（`DeviceSupplyTechVisibilitySupport`）；代码先行回写 |
 | v1.0.5 | 2026-06-25 | IF-NUR-03 彻底移除 content_json / performer_list_json 加载与解析；HTTP 仅下发展示列 |

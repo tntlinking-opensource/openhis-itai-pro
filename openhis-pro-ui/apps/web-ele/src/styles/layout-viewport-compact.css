@@ -40,13 +40,13 @@ html.layout-viewport-compact {
   --table-row-min-height: 34px;
   --table-cell-padding-x: 10px;
   --table-cell-padding-y: 6px;
-  --table-font-size: 13px;
+  --table-font-size: 14px;
   --tab-item-height: 32px;
   --tab-item-padding-x: 12px;
   --pagination-btn-height: 28px;
 
   /* VxeGrid small 档（adapter 默认 size: small） */
-  --vxe-ui-font-size-small: 13px;
+  --vxe-ui-font-size-small: 14px;
   --vxe-ui-table-row-height-small: 34px;
 
   /* SectionTitle 通用（section-title.vue 读变量；default 16 / bar 14） */
@@ -72,8 +72,9 @@ html.layout-viewport-compact
   min-height: var(--layout-shell-tabbar-height) !important;
 }
 
-/* 顶栏横向菜单项（窄屏统一 13px） */
-html.layout-viewport-compact .header-menu-scroll .vben-menu.is-horizontal {
+/* 顶栏横向菜单项（窄屏统一 13px；含固定「工作台」） */
+html.layout-viewport-compact .header-menu-scroll .vben-menu.is-horizontal,
+html.layout-viewport-compact .header-workbench .vben-menu.is-horizontal {
   --menu-item-height: 34px;
   --menu-item-padding-x: 8px;
   --menu-font-size: 13px;

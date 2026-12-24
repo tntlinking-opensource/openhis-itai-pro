@@ -50,7 +50,9 @@ const activeOperationTab = ref<OperationTab>(OPERATION_TAB.ORDER_EXECUTE);
 let pruneStaleSelectionAfterQueue: (() => void) | undefined;
 const {
   bootstrapPatientWorkbench,
+  changeKeyword,
   filteredPatients,
+  keyword,
   loadPatientQueue,
   patients,
   patientListPanelDataContext,
@@ -85,6 +87,7 @@ const {
   setActivePatient,
   setSelectionPolicy,
   syncPatientSelectedFlags,
+  togglePatientSelection,
 } = useNurseStationSelection({
   filteredPatients,
   patients,
@@ -447,9 +450,50 @@ function handleLargeScreenShortcut(payload: { patientId: string; tab: OperationT
   void handleOperationTabClick(payload.tab);
 }
 
+/** 大屏「详细信息」：打开患者体征卡弹窗（不收起大屏）。 */
+function handleLargeScreenOpenDetail(payload: { patientId: string }) {
+  const patient = patients.value.find((row) => row.id === payload.patientId);
+  if (!patient) {
+    return;
+  }
+  selectedPatientIds.value = new Set([payload.patientId]);
+  setActivePatient(payload.patientId);
+  openAdmissionBedDialog(patient, null);
+}
+
 /** 大屏内刷新：复用队列筛选刷新。 */
 function handleLargeScreenRefresh() {
   void refreshPatientFilters();
+}
+
+/** 大屏卡片勾选：同步左侧队列多选，不收起大屏。 */
+function handleLargeScreenToggleSelect(payload: { patientId: string; selected: boolean }) {
+  togglePatientSelection(payload.patientId, payload.selected);
+}
+
+/** 大屏全选/取消全选当前展示列表。 */
+function handleLargeScreenSelectAll(payload: { patientIds: string[]; selected: boolean }) {
+  if (!payload.selected) {
+    const next = new Set(selectedPatientIds.value);
+    for (const id of payload.patientIds) {
+      next.delete(id);
+    }
+    selectedPatientIds.value = next;
+    if (activePatientId.value && !next.has(activePatientId.value)) {
+      activePatientId.value = [...next][0] ?? null;
+    }
+    syncPatientSelectedFlags();
+    return;
+  }
+  const next = new Set(selectedPatientIds.value);
+  for (const id of payload.patientIds) {
+    next.add(id);
+  }
+  selectedPatientIds.value = next;
+  if (!activePatientId.value || !next.has(activePatientId.value)) {
+    activePatientId.value = payload.patientIds[0] ?? [...next][0] ?? null;
+  }
+  syncPatientSelectedFlags();
 }
 
 /** 向患者列表子组件提供工作站上下文。 */
@@ -491,7 +535,9 @@ onMounted(async () => {
     <PatientListPanel />
 
     <NurseStationTaskNotifyStack
+      v-if="taskNotifyItems.length > 0"
       :items="taskNotifyItems"
+      :lift-above-footer="activeOperationTab === OPERATION_TAB.PRINT_CENTER"
       @open="handleTaskNotifyOpen"
       @dismiss="dismissTaskNotify"
     />
@@ -507,15 +553,21 @@ onMounted(async () => {
 
     <PatientLargeScreen
       v-model="largeScreenVisible"
+      :keyword="keyword"
       :patients="filteredPatients"
       :total-patient-count="totalPatientCount"
       :pending-audit-count="pendingAuditCount"
       :pending-execute-count="pendingExecuteCount"
       :region-name-by-id="regionNameByIdRecord"
       :ward-name-by-id="wardNameByIdRecord"
+      :block-escape="admissionBedDialogVisible"
+      @update:keyword="changeKeyword"
       @select="handleLargeScreenSelect"
       @shortcut="handleLargeScreenShortcut"
+      @open-detail="handleLargeScreenOpenDetail"
       @refresh="handleLargeScreenRefresh"
+      @toggle-select="handleLargeScreenToggleSelect"
+      @select-all="handleLargeScreenSelectAll"
     />
 
     <div class="nurse-workbench__operation">

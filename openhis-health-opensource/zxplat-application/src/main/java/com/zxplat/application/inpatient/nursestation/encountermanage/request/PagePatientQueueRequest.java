@@ -35,8 +35,14 @@ public class PagePatientQueueRequest extends AbstractHealthPageRequest {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long houseId;
 
-    /** 任务筛选：pending-audit / pending-execute / processed。 */
-    @Schema(description = "任务筛选：pending-audit / pending-execute / processed")
+    /**
+     * 任务筛选 code：pending-audit / pending-execute / processed。
+     *
+     * <p>仍做白名单 Gate；<strong>不再</strong>触发服务端全员预扫收窄（与「全部」同本页计校/执）。
+     * 传 pending-execute/processed 时与 {@link #includePendingExecuteCount} 一样会对本页展待执行槽；
+     * BR-IP-NUR-007 列表收窄由护士站侧栏拉齐后本地过滤。</p>
+     */
+    @Schema(description = "任务筛选：pending-audit / pending-execute / processed（不再服务端全员预收窄）")
     private String nurseStationTaskFilter;
 
     /**

@@ -4,6 +4,10 @@
  */
 package com.zxplat.application.inventory.warehouse.stockout.service;
 
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.ProductSelectionPurposeLocationStoreEnrichSupport;
+
 import com.zxplat.application.shared.product.ProductDefinitionCatalogEditorHintsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
@@ -20,6 +24,7 @@ import com.zxplat.application.inventory.warehouse.stockout.dto.StockOutListRowDt
 import com.zxplat.application.inventory.warehouse.stockout.mapper.InventoryWarehouseStockOutMapper;
 import com.zxplat.application.inventory.warehouse.stockout.request.*;
 import com.zxplat.application.inventory.warehouse.stockout.response.*;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
@@ -128,6 +133,12 @@ public class InventoryWarehouseStockOutAppService {
     private final InventoryWarehouseInboundReceiptMapper inboundReceiptMapper;
     private final TraceNumberSupplyAgreeTraceOrchestrator traceNumberSupplyAgreeTraceOrchestrator;
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
+    /** 库房货位写前校验（DD-库存货位自适应）。 */
+    private final LocationStoreSupport locationStoreSupport;
+    /** 选品默认目的货位回填。 */
+    private final ProductSelectionPurposeLocationStoreEnrichSupport productSelectionPurposeLocationStoreEnrichSupport;
+    /** 详情行货位名称 enrich。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载库房单据页主数据（管辖药库、枚举选项、制单人员等）。
@@ -225,6 +236,13 @@ public class InventoryWarehouseStockOutAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏单货位 OR：源/目的任一侧命中
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getSourceLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：领域分页查询供应请求
             // —— 聚合路径：先按 bus_no 去重计数与分页取号，再批量拉行交给 Mapper 聚合成列表头。——
@@ -304,7 +322,13 @@ public class InventoryWarehouseStockOutAppService {
         GetStockOutDetailResponse res = stockOutMapper.toGetStockOutDetailResponse(lines, hints);
         this.enrichStockOutDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichStockOutDetailLines(res.getLines());
-        // Asm：Mapper 映射详情并增强展示字段
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            StockOutDetailLineDto::getSourceLocationStoreId,
+            StockOutDetailLineDto::getPurposeLocationStoreId,
+            StockOutDetailLineDto::setSourceLocationStoreName,
+            StockOutDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -329,6 +353,8 @@ public class InventoryWarehouseStockOutAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.WHS_SO_101, "机构上下文缺失");
         this.assertStockOutLocationGate(request.getSourceLocationId(), request.getPurposeLocationId());
+        this.assertStockOutLinesLocationStoresForWrite(
+            request.getSourceLocationId(), request.getPurposeLocationId(), request.getLines());
         this.assertStockOutTraceNosWithinWideLimit(request.getLines(), ErrorCodeConstants.WHS_SO_001);
         // —— 源库可用量与草稿行拆零量汇总比较。——
         this.assertStockOutDraftLinesWithinSourceAvailableInventory(request.getSourceLocationId(), request.getLines());
@@ -379,6 +405,8 @@ public class InventoryWarehouseStockOutAppService {
         // —— 机构 + 源/目的库位形态（修订与新建门控同口径）。——
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.WHS_SO_101, "机构上下文缺失");
         this.assertStockOutLocationGate(request.getSourceLocationId(), request.getPurposeLocationId());
+        this.assertStockOutLinesLocationStoresForWrite(
+            request.getSourceLocationId(), request.getPurposeLocationId(), request.getLines());
         // —— 同号待审核可编辑态（verifyAbleEdit 与域状态机一致）。——
         VerifyAbleEditQuery editQuery = new VerifyAbleEditQuery();
         editQuery.setBusNo(request.getBusNo().trim());
@@ -593,6 +621,11 @@ public class InventoryWarehouseStockOutAppService {
             }
             Long sourceLocationId = line.getSourceLocationId();
             Long purposeLocationId = line.getPurposeLocationId();
+            Long sourceLocationStoreId = line.getSourceLocationStoreId();
+            Long purposeLocationStoreId = line.getPurposeLocationStoreId();
+            // Gate：源/目的货位自适应校验（无启用禁止带货位；有启用可空或须归属该库）
+            locationStoreSupport.assertStoreForWrite(sourceLocationId, sourceLocationStoreId, "源库房");
+            locationStoreSupport.assertStoreForWrite(purposeLocationId, purposeLocationStoreId, "目的库房");
             String productName = this.resolveProductName(line, productByKey);
             String key = ProductDefinitionKeyUtil.buildCompositeKey(line.getItemTable(), line.getItemId());
             ProductDefinitionDisplayDto product = productByKey.get(key);
@@ -607,9 +640,16 @@ public class InventoryWarehouseStockOutAppService {
             // 源库与发药同一口径：同批多供应商按 FEFO 拆分扣，数量为 0 的历史行不占额度
             List<BatchAllocationResult> sourceSlices;
             try {
+                // 源侧按所选货位扣减；未启用货位时 sourceLocationStoreId 为空则同库不收窄
                 sourceSlices = inventoryItemDomainService.allocateWarehouseMovement(
-                    operatorId, line.getSupplierId(), sourceLocationId, line.getItemTable(), line.getItemId(),
-                    resolvedLot, splitQty);
+                    operatorId,
+                    line.getSupplierId(),
+                    sourceLocationId,
+                    sourceLocationStoreId,
+                    line.getItemTable(),
+                    line.getItemId(),
+                    resolvedLot,
+                    splitQty);
             } catch (BusinessException ex) {
                 throw new BusinessException(ErrorCodeConstants.WHS_SO_104, "源库库存扣减失败：" + ex.getMessage());
             }
@@ -617,6 +657,7 @@ public class InventoryWarehouseStockOutAppService {
                 StockOutDestIncr op = new StockOutDestIncr();
                 op.line = line;
                 op.purposeLocationId = purposeLocationId;
+                op.purposeLocationStoreId = purposeLocationStoreId;
                 op.splitQty = slice.getAllocatedQuantity();
                 op.resolvedLot = resolvedLot;
                 op.productName = productName;
@@ -653,6 +694,8 @@ public class InventoryWarehouseStockOutAppService {
             dstKey.setSupplierId(op.sourceInventorySupplierId);
             dstKey.setLotNumber(op.resolvedLot);
             dstKey.setLocationId(op.purposeLocationId);
+            // 目的货位：与供应行 purposeLocationStoreId 对齐匹配/新建
+            dstKey.setLocationStoreId(op.purposeLocationStoreId);
             dstKey.setItemTable(line.getItemTable());
             dstKey.setItemId(line.getItemId());
             Long destInventoryId = inventoryItemQueryService.findFirstIdByInventoryMatchKey(dstKey).orElse(null);
@@ -677,6 +720,7 @@ public class InventoryWarehouseStockOutAppService {
                         op.sourceInventorySupplierId);
                     // —— 供应行未带效期时承袭源库库存生产日期/效期（出库行常不落 start_time/end_time）。——
                     if (createCmd.getItem() != null) {
+                        createCmd.getItem().setLocationStoreId(op.purposeLocationStoreId);
                         if (createCmd.getItem().getProductionDate() == null
                             && op.sourceInventoryProductionDate != null) {
                             createCmd.getItem().setProductionDate(op.sourceInventoryProductionDate);
@@ -876,6 +920,12 @@ public class InventoryWarehouseStockOutAppService {
                         inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
                 }
                 dto.setPurchaseUnitPrice(lotCostUnit);
+                BigDecimal retailUnit = null;
+                if (StringUtils.isNotEmpty(inv.getLotNumber())) {
+                    retailUnit = this.chargeItemDefinitionQueryService.resolveFirstLotNumberPriceValue(
+                        inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
+                }
+                dto.setRetailPrice(retailUnit);
                 ProductDefinitionCatalogEditorHintsDto hints =
                     ProductDefinitionCatalogEditorHintsAssembler.fromDisplayDto(pr, terminologyMaps);
                 if (hints != null) {
@@ -885,8 +935,24 @@ public class InventoryWarehouseStockOutAppService {
                     ProductDefinitionCatalogUnitBandsAssembler.applyInboundWarehouseBandPrices(
                         bands, pr, lotCostUnit);
                 }
+                this.productSelectionPurposeLocationStoreEnrichSupport.enrichDefaultPurposeLocationStoreIdIfAbsent(
+                    request.getPurposeLocationId(),
+                    inv.getItemTable(),
+                    inv.getItemId(),
+                    inv.getLotNumber(),
+                    dto.getPurposeLocationStoreId(),
+                    dto::setPurposeLocationStoreId);
                 records.add(dto);
             }
+            // Asm：选品分页行货位 id/名称 enrich
+            this.supplyLineLocationStoreNameEnrichSupport.enrichPickRows(
+                records,
+                InventorySupplyLineLocationStoreNameEnrichSupport.pickRowStoreIdGetter(
+                    ProductDefinitionItemDto::getSourceLocationStoreId,
+                    ProductDefinitionItemDto::getPurposeLocationStoreId,
+                    ProductDefinitionItemDto::getLocationStoreId),
+                ProductDefinitionItemDto::setLocationStoreId,
+                ProductDefinitionItemDto::setLocationStoreName);
             // Asm：映射选品分页并增强价格
             // —— B.10.11：行已映射为 DTO，分页元数据仍取自同一 Spring Page（禁止手写 getNumber()+1）。——
             return PagedResultBuilder.build(new PageProductsForStockOutResponse(), records, page);
@@ -1052,6 +1118,13 @@ public class InventoryWarehouseStockOutAppService {
             stockOutMapper.toGetLinkablePharmacyRequisitionDetailResponse(reqLines, hints);
         this.enrichStockOutDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichStockOutDetailLines(res.getLines());
+        // Asm：货位 id→名称，与 getStockOutDetail 同口径，避免前端下拉未就绪时只显示裸主键
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            StockOutDetailLineDto::getSourceLocationStoreId,
+            StockOutDetailLineDto::getPurposeLocationStoreId,
+            StockOutDetailLineDto::setSourceLocationStoreName,
+            StockOutDetailLineDto::setPurposeLocationStoreName);
         // Asm：映射出库预填响应（行价保留请领落库价）
         return res;
     }
@@ -1365,6 +1438,31 @@ public class InventoryWarehouseStockOutAppService {
         String notLoggedInMessage,
         String noPractitionerMessage) {
         return this.currentPractitionerResolver.requirePractitionerId(notLoggedInErrorCode, noPractitionerMessage);
+    }
+
+    /**
+     * 出库明细行货位门禁：源库+行源货位、目的库+行目的货位；无启用货位则行货位须为空。
+     *
+     * @param sourceLocationId  单头源库房
+     * @param purposeLocationId 单头目的库房
+     * @param lines             明细行
+     */
+    private void assertStockOutLinesLocationStoresForWrite(
+        Long sourceLocationId,
+        Long purposeLocationId,
+        List<StockOutLineDto> lines) {
+        if (lines == null) {
+            return;
+        }
+        for (StockOutLineDto line : lines) {
+            if (line == null) {
+                continue;
+            }
+            this.locationStoreSupport.assertStoreForWrite(
+                sourceLocationId, line.getSourceLocationStoreId(), "源库房");
+            this.locationStoreSupport.assertStoreForWrite(
+                purposeLocationId, line.getPurposeLocationStoreId(), "目的库房");
+        }
     }
 
     /**
@@ -1991,17 +2089,19 @@ public class InventoryWarehouseStockOutAppService {
     private static final class StockOutDestIncr {
         private SupplyRequestModel line;
         private Long purposeLocationId;
+        /** 目的货位主键（可空；与 purposeLocationId 成对用于六元组匹配）。 */
+        private Long purposeLocationStoreId;
         private BigDecimal splitQty;
         private String resolvedLot;
         private String productName;
         private String splitUnitCode;
-    /** 目的侧新建库存行时冗余分类/检索码；与 agree 循环内批量读模型快照一致。 */
+        /** 目的侧新建库存行时冗余分类/检索码；与 agree 循环内批量读模型快照一致。 */
         private ProductDefinitionDisplayDto productDefinition;
-    /** 源库命中行上的供应商标识，用于目的库五元组定位与首次建账 {@code supplier_id}。 */
+        /** 源库命中行上的供应商标识，用于目的库六元组定位与首次建账 {@code supplier_id}。 */
         private Long sourceInventorySupplierId;
-    /** 源库命中行生产日期，目的库新建时供应行未带 {@code start_time} 则承袭。 */
+        /** 源库命中行生产日期，目的库新建时供应行未带 {@code start_time} 则承袭。 */
         private LocalDateTime sourceInventoryProductionDate;
-    /** 源库命中行效期，目的库新建时供应行未带 {@code end_time} 则承袭。 */
+        /** 源库命中行效期，目的库新建时供应行未带 {@code end_time} 则承袭。 */
         private LocalDateTime sourceInventoryExpirationDate;
     }
 }

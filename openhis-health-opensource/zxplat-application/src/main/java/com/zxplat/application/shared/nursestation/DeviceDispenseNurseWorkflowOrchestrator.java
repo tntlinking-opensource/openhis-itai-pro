@@ -34,6 +34,7 @@ import com.zxplat.domain.administration.product.support.ProductDefinitionDisplay
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestDomainService;
 import com.zxplat.domain.workflow.devicerequest.service.DeviceRequestQueryService;
+import com.zxplat.domain.workflow.inventoryitem.queries.model.InventoryItemModel;
 import com.zxplat.domain.workflow.inventoryitem.service.InventoryItemQueryService;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
@@ -862,6 +863,13 @@ public class DeviceDispenseNurseWorkflowOrchestrator {
         }
         Long inventoryItemId = this.inventoryItemQueryService.requireInventoryItemIdForDeviceDispenseBatch(
             TableNameConstants.ADM_DEVICE_DEFINITION, deviceDefId, locationId, lotTrim);
+        // Asm：FEFO 命中库存行货位回写发放事实（无货位库房则为 null）
+        InventoryItemModel invRow = this.inventoryItemQueryService.getInventoryItemById(inventoryItemId);
+        if (invRow != null) {
+            Map<Long, Long> storeByDispenseId = new HashMap<>();
+            storeByDispenseId.put(dispenseId, invRow.getLocationStoreId());
+            this.deviceDispenseDomainService.applyLocationStoreIdsFromAllocation(storeByDispenseId);
+        }
         BigDecimal decQty = this.resolveDispenseRestoreQuantity(after);
         if (decQty == null || decQty.compareTo(BigDecimal.ZERO) <= 0) {
             return;

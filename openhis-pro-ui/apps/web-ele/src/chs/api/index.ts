@@ -10,6 +10,7 @@ export * from './inventory';
 export * from './medical-info-query';
 export * from './platform-dict';
 export * from './invoke-log';
+export * from './settlement-correction';
 export * from './detail-audit-try';
 export * from './detail-audit-gate';
 export * from './detail-audit-stats';

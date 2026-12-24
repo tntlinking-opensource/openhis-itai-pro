@@ -482,6 +482,42 @@ export function collectRemovedAdviceDraftDeleteLines(
   return lines;
 }
 
+/**
+ * 草稿 UPDATE 不改药品定义：相对初始组若已换品，清空 requestId 走 CREATE；
+ * 配合 {@link collectRemovedAdviceDraftDeleteLines} 发出旧行 DELETE（同 groupId 可保留成组）。
+ */
+export function clearRequestIdForReplacedMedicationDefinitions(
+  initialGroup: AdviceDrugItem[],
+  currentItems: AdviceDrugItem[],
+): AdviceDrugItem[] {
+  const initialDefByRequestId = new Map<string, string>();
+  for (const item of initialGroup) {
+    const rid = String(item.medicationRequestId ?? '').trim();
+    if (!rid || inferAdviceLineEditorKind(item) !== 'MEDICATION') {
+      continue;
+    }
+    const defId = parseMedicationDefinitionId(item.selectedId);
+    if (defId) {
+      initialDefByRequestId.set(rid, defId);
+    }
+  }
+  if (initialDefByRequestId.size === 0) {
+    return currentItems;
+  }
+  return currentItems.map((item) => {
+    const rid = String(item.medicationRequestId ?? '').trim();
+    if (!rid || inferAdviceLineEditorKind(item) !== 'MEDICATION') {
+      return item;
+    }
+    const newDef = parseMedicationDefinitionId(item.selectedId);
+    const oldDef = initialDefByRequestId.get(rid);
+    if (newDef && oldDef && newDef !== oldDef) {
+      return { ...item, medicationRequestId: undefined };
+    }
+    return item;
+  });
+}
+
 export function buildAdviceDraftLines(
   items: AdviceDrugItem[],
   patientDiagnoses: DiagnosisItem[],

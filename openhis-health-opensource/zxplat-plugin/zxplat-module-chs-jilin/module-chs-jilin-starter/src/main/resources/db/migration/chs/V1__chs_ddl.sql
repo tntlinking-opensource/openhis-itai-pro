@@ -186,6 +186,13 @@ CREATE TABLE IF NOT EXISTS yb_national_catalog_item (
     min_pacunt          VARCHAR(30),
     min_prepunt         VARCHAR(30),
     min_prcunt          VARCHAR(50),
+    med_serv_pric_unit VARCHAR(30),
+    med_serv_pric_unit_name VARCHAR(50),
+    med_serv_item_desc VARCHAR(500),
+    med_serv_excluded VARCHAR(500),
+    med_serv_connotation VARCHAR(1000),
+    med_serv_category VARCHAR(100),
+    med_serv_proj_note VARCHAR(500),
 
     created_at          TIMESTAMP    NOT NULL,
     updated_at          TIMESTAMP,
@@ -246,6 +253,14 @@ COMMENT ON COLUMN yb_national_catalog_item.min_pac_cnt IS '1301 最小包装数�
 COMMENT ON COLUMN yb_national_catalog_item.min_pacunt IS '1301 最小包装单位（规范第43列 / raw_json 下标42）';
 COMMENT ON COLUMN yb_national_catalog_item.min_prepunt IS '1301 最小制剂单位（规范第44列 / raw_json 下标43）';
 COMMENT ON COLUMN yb_national_catalog_item.min_prcunt IS '1301 最小计价单位（规范第49列 / raw_json 下标48）';
+COMMENT ON COLUMN yb_national_catalog_item.med_serv_pric_unit IS '1305 计价单位（TXT 第2列 / raw[1]）';
+COMMENT ON COLUMN yb_national_catalog_item.med_serv_pric_unit_name IS '1305 计价单位名称（第3列 / raw[2]）';
+COMMENT ON COLUMN yb_national_catalog_item.med_serv_item_desc IS '1305 诊疗项目说明（第4列 / raw[3]）';
+COMMENT ON COLUMN yb_national_catalog_item.med_serv_excluded IS '1305 诊疗除外内容（第5列 / raw[4]）';
+COMMENT ON COLUMN yb_national_catalog_item.med_serv_connotation IS '1305 诊疗项目内涵（第6列 / raw[5]）';
+COMMENT ON COLUMN yb_national_catalog_item.med_serv_category IS '1305 服务项目类别（第9列 / raw[8]）';
+COMMENT ON COLUMN yb_national_catalog_item.med_serv_proj_note IS '1305 项目说明（第11列 / raw[10]）';
+-- 1305 med_serv_* 列在目录 import 时自 raw_json 写入；已上线库历史回填见原 V3 DO$$（空库重建无需）。
 COMMENT ON COLUMN yb_national_catalog_item.created_at IS '创建时间';
 COMMENT ON COLUMN yb_national_catalog_item.updated_at IS '最后更新时间';
 COMMENT ON COLUMN yb_national_catalog_item.created_by IS '创建人';
@@ -616,7 +631,8 @@ CREATE TABLE IF NOT EXISTS yb_inpatient_fee_upload (
     det_item_fee_sumamt     NUMERIC(18, 4)
 );
 
--- 套餐子项共用父收费项主键，2301 须按 feedetl_sn 各留一行（勿按 charge_item_id 唯一）
+-- 套餐子项各落子账单 charge_item_id（一行一收费项）；另按 feedetl_sn 保证流水不重复。
+-- 现网历史库另有 uk_yb_ip_fee_upload_charge_item；本条仅声明流水号唯一。
 CREATE UNIQUE INDEX IF NOT EXISTS uk_yb_ip_fee_upload_feedetl
     ON yb_inpatient_fee_upload (tenant_id, feedetl_sn)
     WHERE is_deleted = FALSE;

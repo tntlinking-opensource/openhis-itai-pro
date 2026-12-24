@@ -1,11 +1,11 @@
 <!--
-  药库退货入库单左侧：历史退货入库单检索 + 卡片队列（只读壳单，无新增）。
--->
+  鑽簱閫€璐у叆搴撳崟宸︿晶锛氬巻鍙查€€璐у叆搴撳崟妫€绱?+ 鍗＄墖闃熷垪锛堝彧璇诲３鍗曪紝鏃犳柊澧烇級銆?-->
 <script setup lang="ts">
 import { ref } from 'vue';
 
 import { RotateCw, Search } from '@zxplat/icons';
 
+import InvAsideLocationStoreFilter from '@inventory/components/inv-aside-location-store-filter.vue';
 import InvAsideShell from '@inventory/components/inv-aside-shell.vue';
 import InvQueueCards from '@inventory/components/inv-queue-cards.vue';
 import dayjs from 'dayjs';
@@ -28,6 +28,7 @@ const emit = defineEmits<{
 }>();
 
 const purposeLocationId = defineModel<number | string | undefined>('purposeLocationId');
+const locationStoreId = defineModel<number | string | undefined>('locationStoreId');
 const keyword = defineModel<string>('keyword', { default: '' });
 const dateRange = defineModel<[string, string] | null>('dateRange', { default: null });
 
@@ -35,25 +36,25 @@ dayjs.extend(isoWeek);
 
 const rangeShortcuts = [
   {
-    text: '今天',
+    text: '浠婂ぉ',
     value: () => {
       const d = dayjs();
       return [d.toDate(), d.toDate()];
     },
   },
   {
-    text: '昨天',
+    text: '鏄ㄥぉ',
     value: () => {
       const d = dayjs().subtract(1, 'day');
       return [d.toDate(), d.toDate()];
     },
   },
   {
-    text: '本周',
+    text: '鏈懆',
     value: () => [dayjs().startOf('isoWeek').toDate(), dayjs().endOf('isoWeek').toDate()],
   },
   {
-    text: '本月',
+    text: '鏈湀',
     value: () => [dayjs().startOf('month').toDate(), dayjs().endOf('month').toDate()],
   },
   {
@@ -67,29 +68,29 @@ const rangeShortcuts = [
 
 const isRefreshing = ref(false);
 
-/** 下拉 option value */
+/** 涓嬫媺 option value */
 function cabinetOptionValue(item: Record<string, unknown>): number | string {
   const v = item.id ?? item.value;
   if (typeof v === 'number' || typeof v === 'string') return v;
   return String(v ?? '');
 }
 
-/** 药库筛选变更 → 刷新列表 */
+/** 鑽簱绛涢€夊彉鏇?鈫?鍒锋柊鍒楄〃 */
 function handleLocationFiltersChange() {
   emit('search');
 }
 
-/** 关键字回车/清空 → 检索 */
+/** 鍏抽敭瀛楀洖杞?娓呯┖ 鈫?妫€绱?*/
 function handleSearchEmit() {
   emit('search');
 }
 
-/** 日期范围变更 → 检索 */
+/** 鏃ユ湡鑼冨洿鍙樻洿 鈫?妫€绱?*/
 function handleDateRangeChange() {
   emit('search');
 }
 
-/** 刷新按钮 */
+/** 鍒锋柊鎸夐挳 */
 function handleRefreshClick() {
   isRefreshing.value = true;
   emit('search');
@@ -98,7 +99,7 @@ function handleRefreshClick() {
   }, 500);
 }
 
-/** 选中队列卡片 */
+/** 閫変腑闃熷垪鍗＄墖 */
 function handleQueueSelect(row: Record<string, unknown>) {
   emit('select', row);
 }
@@ -156,6 +157,11 @@ function handleQueueSelect(row: Record<string, unknown>) {
             <RotateCw class="h-4 w-4" :class="{ 'animate-spin': isRefreshing }" />
           </ElButton>
         </div>
+        <InvAsideLocationStoreFilter
+          v-model:location-store-id="locationStoreId"
+          :warehouse-location-id="purposeLocationId"
+          @change="handleLocationFiltersChange"
+        />
       </div>
     </template>
 

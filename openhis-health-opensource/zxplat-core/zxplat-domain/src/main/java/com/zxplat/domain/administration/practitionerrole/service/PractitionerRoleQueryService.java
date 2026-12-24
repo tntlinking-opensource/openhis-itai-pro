@@ -74,6 +74,8 @@ public class PractitionerRoleQueryService {
             model.setRoleId(role.getRoleId());
             model.setOrgId(role.getOrgId());
             model.setLocationId(role.getLocationId());
+            // 手麻科室等块靠 specialty_code 与登录岗区分
+            model.setSpecialtyCode(role.getSpecialtyCode());
             model.setServiceIds(serviceIdsByAssignmentId.get(role.getId()));
             result.add(model);
         }
@@ -143,6 +145,87 @@ public class PractitionerRoleQueryService {
         List<PractitionerRole> rows =
             repository.findAllByRoleIdAndOrgIdInAndActiveFlagTrue(roleId, distinctOrgIds);
         return this.extractActivePractitionerIds(rows);
+    }
+
+    /**
+     * 收集指定平台角色激活岗位上的机构主键（去重；跳过软删与空 org）。
+     *
+     * <p>供护士工作量并入巡回护士手麻科室（手术室等）：手麻岗挂 {@code org_id}，未必落在 NS/TECH 工作科室清单。</p>
+     *
+     * @param roleId 平台角色主键
+     * @return 机构主键集合；角色空或无命中时空集合
+     */
+    public Set<Long> listOrgIdsWithActiveRoleId(Long roleId) {
+        if (roleId == null) {
+            return Collections.emptySet();
+        }
+        List<PractitionerRole> rows = repository.findAllByRoleIdAndActiveFlagTrue(roleId);
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptySet();
+        }
+        LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
+        for (PractitionerRole row : rows) {
+            // 软删或无科室跳过
+            if (row == null || Boolean.TRUE.equals(row.getIsDeleted()) || row.getOrgId() == null) {
+                continue;
+            }
+            orgIds.add(row.getOrgId());
+        }
+        return orgIds;
+    }
+
+    /**
+     * 按科室分组：指定平台角色在给定科室集合内的激活岗位人员主键。
+     *
+     * <p>一次 {@code role_id + org_id IN} 扫岗，供报表「各护士站」等场景禁止按科室循环查岗（N+1）。
+     * 软删行跳过；同一人同科室多岗只计一次。</p>
+     *
+     * @param roleId 平台角色主键
+     * @param orgIds 科室主键集合；空则空 Map
+     * @return {@code orgId → practitionerIds}；无命中科室不入键
+     */
+    public Map<Long, Set<Long>> mapPractitionerIdsByOrgIdForActiveRole(
+        Long roleId,
+        Collection<Long> orgIds) {
+        if (roleId == null || orgIds == null || orgIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        LinkedHashSet<Long> distinctOrgIds = new LinkedHashSet<>();
+        for (Long orgId : orgIds) {
+            // 空主键不进 IN
+            if (orgId != null) {
+                distinctOrgIds.add(orgId);
+            }
+        }
+        // 无有效科室 → 空
+        if (distinctOrgIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<PractitionerRole> rows =
+            repository.findAllByRoleIdAndOrgIdInAndActiveFlagTrue(roleId, distinctOrgIds);
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, Set<Long>> result = new LinkedHashMap<>();
+        for (PractitionerRole row : rows) {
+            // 软删或关键键缺失跳过
+            if (row == null || Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            Long orgId = row.getOrgId();
+            Long practitionerId = row.getPractitionerId();
+            if (orgId == null || practitionerId == null) {
+                continue;
+            }
+            Set<Long> nurseIds = result.get(orgId);
+            // 该科首次出现 → 新建集合
+            if (nurseIds == null) {
+                nurseIds = new LinkedHashSet<>();
+                result.put(orgId, nurseIds);
+            }
+            nurseIds.add(practitionerId);
+        }
+        return result;
     }
 
     /**
@@ -300,6 +383,7 @@ public class PractitionerRoleQueryService {
 
     /**
      * 收集登录可选科室主键（仅 org_id，不含 location 形态分类）。
+     * <p>排除手麻科室岗（{@code specialty_code=SURGERY_ANESTH_ORG}），避免进登录切换。</p>
      *
      * @param practitionerId 医务人员主键
      * @return 去重后的机构主键列表
@@ -307,11 +391,51 @@ public class PractitionerRoleQueryService {
     public List<Long> collectLoginOrganizationUnitIds(Long practitionerId) {
         LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
         for (PractitionerRoleAssignmentQueryModel row : this.listAssignmentsByPractitioner(practitionerId)) {
-            if (row != null && row.getOrgId() != null) {
-                orgIds.add(row.getOrgId());
+            if (row == null || row.getOrgId() == null) {
+                continue;
             }
+            // 手麻科室仅管辖读范围，不进入可登录科室列表
+            if (isSurgeryAnesthOrgSpecialty(row.getSpecialtyCode())) {
+                continue;
+            }
+            orgIds.add(row.getOrgId());
         }
         return new ArrayList<>(orgIds);
+    }
+
+    /**
+     * 收集手麻科室管辖主键（{@code specialty_code=SURGERY_ANESTH_ORG} 的 org_id）。
+     * <p>供麻醉/手术工作站患者范围；不与登录科室混用。</p>
+     *
+     * @param practitionerId 医务人员主键
+     * @return 去重后的手麻科室主键列表
+     */
+    public List<Long> collectSurgeryAnesthOrganizationIds(Long practitionerId) {
+        LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
+        for (PractitionerRoleAssignmentQueryModel row : this.listAssignmentsByPractitioner(practitionerId)) {
+            if (row == null || row.getOrgId() == null) {
+                continue;
+            }
+            // 仅认手麻块标记，避免把出诊/工作科室误作手麻管辖
+            if (!isSurgeryAnesthOrgSpecialty(row.getSpecialtyCode())) {
+                continue;
+            }
+            orgIds.add(row.getOrgId());
+        }
+        return new ArrayList<>(orgIds);
+    }
+
+    /**
+     * 是否手麻科室岗位块标记。
+     *
+     * @param specialtyCode {@code adm_pr_assign.specialty_code}
+     * @return 为 {@code SURGERY_ANESTH_ORG} 时 true
+     */
+    private static boolean isSurgeryAnesthOrgSpecialty(String specialtyCode) {
+        if (specialtyCode == null || specialtyCode.isBlank()) {
+            return false;
+        }
+        return "SURGERY_ANESTH_ORG".equals(specialtyCode.trim());
     }
 
     /**

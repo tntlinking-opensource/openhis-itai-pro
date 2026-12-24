@@ -1,6 +1,6 @@
 # DM-MED-003 MedicationRequest 药品申请 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-MED-003-MedicationRequest-药品申请.md`（**v1.3.29**）  
+> **对应 DM**：`docs/领域/DomainModel/DM-MED-003-MedicationRequest-药品申请.md`（**v1.3.45**）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：medication  
 > **聚合**：MedicationRequest（子实体见 §4）  
@@ -127,7 +127,7 @@
 | `therapyEnum` | `String` | 是 | `TherapyType#getCode()`（`LONG_TERM`/`TEMPORARY`/`DISCHARGE_MEDICATION`，BR-MRQ-009） |
 | `effectiveDoseStart` | `LocalDateTime` | 否 | 服药开始时间 |
 | `effectiveDoseEnd` | `LocalDateTime` | 否 | 服药结束时间（停嘱时写入，BR-MRQ-006） |
-| `quantity` | `BigDecimal` | 是 | 数量（长期=单次用量，临时=总量，BR-MRQ-009/010） |
+| `quantity` | `BigDecimal` | 是 | 数量（长期=单次用量，临时=总量，BR-MRQ-009/010；拆零**最高 6 位**，库列 `numeric(18,6)`；开立 UI 默认两位观感） |
 | `executeNum` | `Integer` | 否 | 执行次数（长期医嘱累计） |
 | `unitCode` | `String` | 是 | 数量单位（字典码） |
 | `methodCode` | `String` | 是 | 用法编码（字典码） |
@@ -145,7 +145,7 @@
 | `dispensePerDuration` | `Integer` | 否 | 用药天数/配药供应天数（门诊临时配合，BR-MRQ-010） |
 | `lotNumber` | `String` | 否 | 产品批号 |
 | `traceNo` | `String` | 否 | 追溯码 |
-| `skinTestFlag` | `Boolean` | 否 | 皮试标志 |
+| `skinTestFlag` | `Boolean` | 否 | 皮试标志（医生手勾落库真源；默认不选、不跟药典预勾） |
 | `infusionFlag` | `Boolean` | 否 | 输液标志（成组输液标识） |
 | `speedCode` | `String` | 否 | 输液滴速编码（字典码） |
 | `contractId` | `Long` | 否 | 费用性质标识（Contract 外键，DM-FIN-001） |
@@ -553,7 +553,7 @@
 | `repositoryChecks` | 源行 `mustGet` |
 | `eventPublishAnchor` | `MedicationOrderDraftCreatedEvent` |
 | `unitTestCaseId` | `TC-MEDREQ-WS-018` |
-**方法契约摘要**：门诊半退保留链正向克隆；`based_on_*` 指向源单；与 **DM-ADM-011 §6.1.9a**、**AS-OP-DOR-004** 对齐。
+**方法契约摘要**：门诊半退保留链正向克隆；`based_on_*` 指向源单；新开 `prescription_no`（CP 日序，禁空/禁沿用源号）；**不**继承 `group_id`/`package_id`（防与已退费源行医生站并组）；**复刻** `execute_num`（计划次数），数量半退按保留量比例缩放（至少 1）；与 **DM-ADM-011 §6.1.9a**、**AS-OP-FIN-003** IF-REF-05 对齐。
 
 ### 5.2 读侧 — `MedicationRequestQueryService`（`domain.queries`）
 
@@ -726,7 +726,7 @@
 
 | 下游 | 协作方式 | 触发事件 | 本聚合职责 |
 | ---- | -------- | -------- | ---------- |
-| MedicationDispense（发药） | 应用编排 + 事件 | `MedicationOrderSignedEvent`；医生站临时由 **IF-IP-DOR-15 / IF-DOR-15** 调用 `replaceFifoDraftDispensesAfterDoctorStationSign`（**暂存不**调用 `generateDispenseFromTemporaryOrder`，BR-MRQ-028） | 签发后 FIFO 建发放；长期住院医生站不建发放 |
+| MedicationDispense（发药） | 应用编排 + 事件 | `MedicationOrderSignedEvent`；**门诊**临时由 **IF-DOR-15** 调用 `replaceFifoDraftDispensesAfterDoctorStationSign`；**住院药品** **IF-IP-DOR-15** 仅签 Request、**不**调 replaceFifo（BR-IP-ORD-018；执行相位建发放） | 门诊签发 FIFO 建发放；住院药品执行建发放；长期住院医生站不建发放 |
 | ChargeItem（收费） | 应用编排 + 事件 | 临时：暂存 `createChargeIfPossible`（**`resolveDraftChargePriceLine`** + 载荷 **`dispenseLocationId`**，**BR-MRQ-030**；金额仍经 **`ProductDefinitionOrderChargePricingsupport**，**`quantity`/`unit_code` + 产品读模型**；见 **AS-OP/IP-DOR-003 BR-ORD-016**）；签发升位；长期住院医生站暂存不挂费（BR-MRQ-028） | 费用锚定请求或发放表主键 |
 | Procedure（执行） | 事件订阅 | `MedicationOrderVerifiedEvent` | 校对后驱动执行登记 |
 | MedicationDefinition（药品目录） | 上游引用 | — | 通过 `medicationId` 只读引用 |
@@ -795,7 +795,12 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-22 | **代码先行回写**：§5.1.18 半退克隆复刻/按保留量缩放 `execute_num`；对齐 DM **v1.3.47** |
+| 2026-11-22 | **代码先行回写**：§5.1.18 半退克隆**不**继承 `group_id`/`package_id`；对齐 DM **v1.3.46** |
+| 2026-11-22 | **代码先行回写**：§5.1.18 半退克隆新开 `prescription_no`（CP）；对齐 DM **v1.3.45** / **AS-OP-FIN-003 v1.1.12** |
+| 2026-10-27 | **代码先行回写**：§4 `skinTestFlag` 取消药典预勾口径；对齐 DM **v1.3.40** / **AS-OP/IP-DOR-003** |
 | 2026-10-08 | **代码先行回写**：§5.1.1 `CreateMedicationOrderDraftCommand` 增补可选 `prescriptionNo`（手麻麻醉药品与麻醉 SR 同 AR） |
+| 2026-10-25 | **代码先行回写**：`quantity` 拆零刻度 6 位（对齐 **DM v1.3.39** / Flyway `V12__med_medication_request_quantity_scale6` / 开立前端） |
 | 2026-09-23 | **分次用量不一致（BR-MRQ-035）**：§4.2 实体增 `doseSchedule`/`quantitySchedule`；Create/Change Command 透传；对齐 **DM v1.3.38** / **AS-IP-DOR-003 · BR-IP-ORD-037** |
 | 2026-09-09 | **住院中药长临**：`CreateHerbalMedicationOrderDraftCommand.therapyEnum`（未传回落临时）；对齐 **AS-IP-DOR-006 v1.7** |
 | 2026-08-20 | **中药饮片类别同义（BR-MRQ-034）**：规范码 `2`，停用冗余码 `9`；对齐 **DM v1.3.32** |

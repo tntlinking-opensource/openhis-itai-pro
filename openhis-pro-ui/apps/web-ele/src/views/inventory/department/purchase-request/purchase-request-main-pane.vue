@@ -54,6 +54,16 @@ import {
   type PurchaseOrderTableColWidthPreset,
 } from '#/constants/layout/inventory-doc-compact-presets';
 import { formatInventoryLineTotal, formatPurchaseMoneyDisplay } from '#/utils/format/money-scale';
+import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  useInvDocLinePurposeStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import { inboundReceiptPickMedicineCell } from '#/utils/inventory/inbound-receipt-product-pick-list';
 import {
   applyInboundBandKindToRow,
@@ -187,6 +197,7 @@ interface OrderPreviewRow {
   unitPrice: number;
   totalAmount: string;
   remark: string;
+  purposeLocationStoreId?: number | string;
 }
 
 function defaultHeadForm(): HeadFormModel {
@@ -242,11 +253,32 @@ const headForm = ref<HeadFormModel>(defaultHeadForm());
 const headFormRef = ref<FormInstance>();
 const detailRowVersion = ref<number | string | undefined>(undefined);
 
-const headFormRules = computed(() =>
-  buildInventoryLocationHeadFormRules({
-    warehouseId: '科室药房',
-  }),
+const purposeWarehouseId = ref<number | string | undefined>(undefined);
+watch(
+  () => headForm.value.warehouseId,
+  (wid) => {
+    purposeWarehouseId.value = wid;
+  },
+  { immediate: true },
 );
+const {
+  purposeStoreOptions,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  sourceStoreOptions,
+  sourceStoreColumnVisible,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLinePurposeStoreOptions(purposeWarehouseId);
+
+const headFormRules = computed(() => {
+  const rules = {
+    ...buildInventoryLocationHeadFormRules({
+      warehouseId: '科室药房',
+    }),
+  } as Record<string, unknown>;
+  return rules;
+});
 
 /** 保存/保存并提交进行中：置灰防双击并发建单或软删重插出重复明细 */
 const saving = ref(false);
@@ -413,7 +445,7 @@ function mapDetailLineToGrid(
   const categoryCode =
     String(catalog?.categoryCode ?? (ln as { categoryCode?: string }).categoryCode ?? '').trim() ||
     undefined;
-  return {
+  const row: OrderPreviewRow = {
     id: idStr,
     medicinePick: name
       ? {
@@ -442,6 +474,13 @@ function mapDetailLineToGrid(
     remark: String(ln.remake ?? ''),
     categoryCode,
   };
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
+  return row;
 }
 
 function recalcOrderLineTotal(row: OrderPreviewRow) {
@@ -494,6 +533,7 @@ function syncRowFromProductPick(pick: Record<string, unknown>, row: OrderPreview
     row.purchaseUnit = inventoryPickStringField(pick, 'unitCode');
     row.unitPrice = inventoryPickNumberField(pick, 'purchasePrice');
   }
+  applyProductPickToInvDocLineLocationStores(pick, row);
   recalcOrderLineTotal(row);
 }
 
@@ -547,8 +587,8 @@ const headFormLabelWidth = computed(() => (isCompactViewport.value ? '72px' : '8
 /** 单头栅格：窄屏缩小列间距，仍保持 xl 五列 */
 const headFormGridClass = computed(() =>
   isCompactViewport.value
-    ? 'grid grid-cols-1 gap-x-2 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
-    : 'grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4',
+    ? 'grid grid-cols-1 gap-x-2 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5'
+    : 'grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5',
 );
 
 /** 按视口预设组装订货单明细列（结构不变，仅宽/minWidth 切换） */
@@ -625,6 +665,13 @@ function buildPurchaseOrderColumns(w: PurchaseOrderTableColWidthPreset): VxeGrid
         props: { amountField: 'totalAmount' },
       },
     },
+    ...buildInvDocLineLocationStoreColumns({
+      sourceStoreOptions,
+      purposeStoreOptions,
+      sourceVisible: sourceStoreColumnVisible,
+      purposeVisible: purposeStoreColumnVisible,
+      mode: 'purpose-only',
+    }),
     {
       field: 'remark',
       title: '备注',
@@ -646,8 +693,20 @@ function buildPurchaseOrderColumns(w: PurchaseOrderTableColWidthPreset): VxeGrid
   ];
 }
 
-const ORDER_EDITABLE_COLUMN_FIELDS = new Set(['_qtyUnit', 'medicinePick', 'remark', 'unitPrice']);
-const ORDER_EDIT_FIELD_ORDER = ['medicinePick', '_qtyUnit', 'unitPrice', 'remark'] as const;
+const ORDER_EDITABLE_COLUMN_FIELDS = new Set([
+  '_qtyUnit',
+  'medicinePick',
+  'remark',
+  'unitPrice',
+  'purposeLocationStoreId',
+]);
+const ORDER_EDIT_FIELD_ORDER = [
+  'medicinePick',
+  '_qtyUnit',
+  'purposeLocationStoreId',
+  'unitPrice',
+  'remark',
+] as const;
 type OrderEditField = (typeof ORDER_EDIT_FIELD_ORDER)[number];
 const ORDER_VERTICAL_NAV_FIELDS = new Set<OrderEditField>(['_qtyUnit', 'unitPrice', 'remark']);
 
@@ -682,12 +741,11 @@ const {
 
 /** 视口切换时同步明细列宽到 vxe（不改列结构） */
 watch(
-  orderTableColWidth,
-  (w) => {
+  [orderTableColWidth, storeColumnsLayoutRevision],
+  ([w]) => {
     const next = buildPurchaseOrderColumns(w);
     gridOptions.columns = next;
-    const grid = gridApi?.grid as { loadColumn?: (cols: VxeGridPropTypes.Column[]) => void } | null;
-    grid?.loadColumn?.(next);
+    reloadInvDocGridColumns(gridApi, next);
   },
   { deep: true },
 );
@@ -734,17 +792,25 @@ interface OrderDraftSnap {
 const parentSync = useInvDocParentSyncSession<OrderDraftSnap>();
 
 /** 将父级详情写入主区（含 loadGen 防异步串扰） */
-function applyPersistedDetailFromParent(loadGen?: number) {
+async function applyPersistedDetailFromParent(loadGen?: number) {
   if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
   const detail = props.orderDetail;
   if (detail?.busNo) {
     syncHeadFromDetail(detail);
+    await reloadStoreOptionsForWarehouse(
+      preserveApiIdForRequest(headForm.value.warehouseId),
+      'purpose',
+    );
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     const gridRows = (detail.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchOrderGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    const nextCols = buildPurchaseOrderColumns(orderTableColWidth.value);
+    gridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchOrderGridEditConfig();
     triggerPaneFlash();
     return;
   }
@@ -781,7 +847,7 @@ async function syncFromParentContext() {
         applyEmptyState();
       },
       loadByBusNo: async (_busNo, gen) => {
-        applyPersistedDetailFromParent(gen);
+        await applyPersistedDetailFromParent(gen);
       },
     },
   );
@@ -842,12 +908,14 @@ function buildLinesPayload(): DeptPurchaseRequestLineDto[] {
       price: r.unitPrice,
       totalPrice: r.totalAmount === '' ? undefined : Number(r.totalAmount),
       remake: r.remark,
+      ...packInvDocLineLocationStoresForApi(r),
     };
   });
 }
 
 async function validateBeforeSave(): Promise<boolean> {
-  if (!(await validateInventoryHeadFormFields(headFormRef.value, ['warehouseId']))) {
+  const headFields = ['warehouseId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return false;
   }
   if (!String(headForm.value.itemTableType ?? '').trim()) {
@@ -863,12 +931,13 @@ async function validateBeforeSave(): Promise<boolean> {
     ElMessage.warning('请至少添加一行申请明细');
     return false;
   }
-  for (const ln of lines) {
-    if (!ln.itemTable || ln.itemId === undefined) {
+  const rows = collectGridRows();
+  for (const [i, r] of rows.entries()) {
+    if (!r.itemTable || r.itemId === undefined) {
       ElMessage.warning('明细中存在未选择项目的行');
       return false;
     }
-    if (!String(ln.unitCode ?? '').trim()) {
+    if (!String(r.purchaseUnit ?? '').trim()) {
       ElMessage.warning('明细中存在未选择单位的行');
       return false;
     }
@@ -1216,15 +1285,17 @@ async function handlePrint(payload?: { preview?: boolean }) {
         @mousedown="orderGridEdit.onSurfaceMouseDown"
       >
         <div class="shrink-0">
-          <div class="mb-1 flex min-w-0 items-center justify-between gap-2">
+          <div class="inv-doc-head-meta">
             <SectionTitle title="采购申请单信息" class="min-w-0" />
-            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-              <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-              <span
-                :class="isCompactViewport ? 'text-xs' : 'text-sm'"
-                style="color: var(--el-text-color-primary)"
-                >{{ orderHeaderStatusText }}</span
-              >
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span
+                  :class="isCompactViewport ? 'text-xs' : 'text-sm'"
+                  style="color: var(--el-text-color-primary)"
+                  >{{ orderHeaderStatusText }}</span
+                >
+              </div>
             </div>
           </div>
           <ElForm

@@ -13,6 +13,7 @@ import lombok.Setter;
 import lombok.experimental.Accessors;
 
 import java.time.LocalDate;
+import java.util.List;
 
 /**
  * 护士工作量卡片墙批量查询入参（与汇总同筛选；不含单护士收窄）。
@@ -47,11 +48,19 @@ public class ListNurseWorkloadNurseCardsRequest {
     private Long requestingOrgId;
 
     /**
-     * 工作科室主键（可选；岗位 {@code adm_pr_assign.org_id}）。
+     * 工作科室主键（遗留单选；报表中心请用 {@link #organizationIds}）。
      *
-     * <p>已选时仅汇总该科下护士/医技岗位人员卡片。</p>
+     * <p>已选时仅汇总该科下护士岗位人员卡片。</p>
      */
     @JsonSerialize(using = ToStringSerializer.class)
-    @Schema(description = "工作科室主键（可选；岗位 adm_pr_assign.org_id）")
+    @Schema(description = "工作科室主键（遗留单选；请用 organizationIds）")
     private Long organizationId;
+
+    /**
+     * 工作科室多选（岗位 {@code adm_pr_assign.org_id}）。
+     *
+     * <p>空/null = 护士站总览；非空 = 所选科护士卡片墙（并集）。多选优先于遗留单选。</p>
+     */
+    @Schema(description = "工作科室主键多选（岗位 adm_pr_assign.org_id）")
+    private List<Long> organizationIds;
 }

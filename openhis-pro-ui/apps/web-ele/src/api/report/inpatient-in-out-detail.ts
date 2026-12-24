@@ -42,6 +42,8 @@ export interface InpatientInOutDetailQueryFilter {
   dateFrom: string;
   dateTo: string;
   movementStatus: MovementStatusCode | string;
+  /** true=是；false=否；缺省不传=全部（主档 deceased_date）。 */
+  deceasedOnly?: boolean;
   organizationId?: string;
   wardLocationId?: string;
 }
@@ -53,27 +55,47 @@ export interface InpatientInOutDetailRowDto {
   patientName?: string;
   genderText?: string;
   ageText?: string;
+  /** 身份证号（主档 id_card）。 */
+  idCard?: string;
+  /** 手机号（主档 phone）。 */
+  phone?: string;
+  /** 住址（主档地址全文）。 */
+  address?: string;
   admissionOrganizationName?: string;
   admissionWardName?: string;
+  /** 病区展示（当前/末次，空则入院病区）。 */
   wardName?: string;
   houseName?: string;
   bedName?: string;
+  /** 病房床位合并展示（如 518-60）。 */
+  houseBedText?: string;
+  /** 入院诊断展示。 */
+  admissionDiagnosisText?: string;
+  /** 出院诊断展示。 */
+  dischargeDiagnosisText?: string;
+  /** 是否死亡（主档 deceased_date 非空）。 */
+  deceased?: boolean;
+  /** 是否死亡展示（是/否）。 */
+  deceasedText?: string;
   startTime?: string;
   endTime?: string;
-  /** 住院天数（即进不计出；在院含当日）。 */
+  /** 住院天数（即进不计出；在院亦不计当日）。 */
   inpatientDays?: number | null;
   transferTargetText?: string;
   /** 费用性质合同业务号（入院身份）。 */
   feeNatureContractNo?: string;
   /** 费用性质展示（入院身份：用什么入院就是什么）。 */
   feeNatureDisplay?: string;
-  settledFeeAmount?: number | string | null;
+  /** 住院费用占用合计；空表示无费用占用。 */
+  inpatientFeeAmount?: number | string | null;
   transferred?: boolean;
 }
 
 export interface InpatientInOutDetailFooterDto {
   admissionPersonTimes?: number;
   dischargePersonTimes?: number;
+  /** 当前筛选下全部明细行住院天数合计（忽略分页）。 */
+  totalInpatientDays?: number;
 }
 
 export interface PageInpatientInOutDetailReportRequest

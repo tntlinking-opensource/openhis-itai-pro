@@ -303,6 +303,7 @@ public class BasicInventoryOpeningMapperImpl implements BasicInventoryOpeningMap
         res.setTypeEnum(head.getTypeEnum());
         res.setStatusEnum(head.getStatusEnum());
         res.setLocationId(head.getPurposeLocationId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setPractitionerId(head.getPractitionerId());
         res.setOccurrenceTime(head.getOccurrenceTime());
         res.setApplyTime(head.getApplyTime());
@@ -386,6 +387,7 @@ public class BasicInventoryOpeningMapperImpl implements BasicInventoryOpeningMap
             applicantId,
             openingTypeCode,
             purposeTypeCode,
+            request.getPurposeLocationStoreId(),
             busNo);
     }
 
@@ -419,6 +421,7 @@ public class BasicInventoryOpeningMapperImpl implements BasicInventoryOpeningMap
             applicantId,
             openingTypeCode,
             purposeTypeCode,
+            request.getPurposeLocationStoreId(),
             busNo);
     }
 
@@ -446,6 +449,7 @@ public class BasicInventoryOpeningMapperImpl implements BasicInventoryOpeningMap
         Long applicantId,
         String openingTypeCode,
         String purposeTypeCode,
+        Long purposeLocationStoreId,
         String busNo) {
         CreateOpeningCommand cmd = new CreateOpeningCommand();
         cmd.setOperatorId(operatorId);
@@ -472,6 +476,7 @@ public class BasicInventoryOpeningMapperImpl implements BasicInventoryOpeningMap
                 item.setCategoryEnum(SupplyCategory.STOCK_SUPPLY.getCode());
                 item.setPurposeTypeEnum(purposeTypeCode);
                 item.setPurposeLocationId(locationId);
+                item.setPurposeLocationStoreId(purposeLocationStoreId);
                 item.setLotNumber(line.getLotNumber());
                 item.setStartTime(line.getStartTime());
                 item.setEndTime(line.getEndTime());
@@ -678,6 +683,8 @@ public class BasicInventoryOpeningMapperImpl implements BasicInventoryOpeningMap
         item.setQuantity(quantity);
         item.setLotNumber(lotNumber);
         item.setLocationId(purposeLocationId);
+        // 货位：自供应行目的货位透传（未启用货位时为 null）
+        item.setLocationStoreId(line.getPurposeLocationStoreId());
         item.setProductionDate(line.getStartTime());
         item.setExpirationDate(line.getEndTime());
         if (product != null) {
@@ -722,6 +729,7 @@ public class BasicInventoryOpeningMapperImpl implements BasicInventoryOpeningMap
                 row.setUnitCode(p.getPurchaseUnitCode());
             }
             row.setManufacturer(p.getManufacturer());
+            row.setDefaultMarkupRate(p.getDefaultMarkupRate());
             // 选品透出药典追溯单位+比，并装配含 TRACE 槽的 unitBands
             row.setTraceUnitCode(p.getTraceUnitCode());
             row.setTraceUnitRatio(p.getTraceUnitRatio());

@@ -71,8 +71,30 @@ public class ProductDefinitionItemDto {
     @Schema(description = "采购单价 purchaseUnitPrice")
     private BigDecimal purchaseUnitPrice;
 
+    /** 批号维零售价展示（LOT_NUMBER_PRICE，随 lotNumber；无命中为 null）。 */
+    @Schema(description = "批号维零售价 retailPrice")
+    private BigDecimal retailPrice;
+
+    /** 批准文号（产品定义）。 */
+    @Schema(description = "批准文号 approvalNumber")
+    private String approvalNumber;
+
     /** 库存项主键 inventoryItemId。 */
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "库存项主键 inventoryItemId")
     private Long inventoryItemId;
+
+    /** 账面货位 purposeLocationStoreId（只读回填）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "账面货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
+    /** 库存行货位主键（可空=库房级）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "库存行货位 locationStoreId")
+    private Long locationStoreId;
+
+    /** 货位名称；空货位为「库房级」。 */
+    @Schema(description = "货位名称 locationStoreName")
+    private String locationStoreName;
 }

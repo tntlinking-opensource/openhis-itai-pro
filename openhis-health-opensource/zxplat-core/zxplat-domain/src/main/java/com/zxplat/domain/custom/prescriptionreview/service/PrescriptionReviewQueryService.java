@@ -150,6 +150,42 @@ public class PrescriptionReviewQueryService {
     }
 
     /**
+     * 列出当前筛选下命中的有效点评处方号（去重；供应用层随机抽样本 Pre）。
+     *
+     * <p>条件与 {@link #pageReviews} 同源（含方号 IN / 关键字等）；不排序、不分页。
+     * 筛 {@code PENDING} 时返回空列表。</p>
+     *
+     * @param query 筛选条件；可为 null（仅软删有效行）
+     * @return 去重处方号；无命中为空列表（非 null）
+     */
+    public List<String> listMatchingPrescriptionNos(PrescriptionReviewPageQuery query) {
+        // 待点评无落库行：与 pageReviews 一致返回空
+        if (query != null
+            && PrescriptionReviewStatus.PENDING.getCode().equals(query.getStatusEnum())) {
+            return Collections.emptyList();
+        }
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<String> cq = cb.createQuery(String.class);
+        Root<PrescriptionReview> root = cq.from(PrescriptionReview.class);
+        // 只投影处方号并去重，避免把整行实体拉进内存后再抽
+        cq.select(root.get(FieldNameConstants.PRESCRIPTION_NO)).distinct(true);
+        cq.where(this.buildPredicates(root, cb, query).toArray(new Predicate[0]));
+        List<String> nos = this.entityManager.createQuery(cq).getResultList();
+        // 库侧不应出 null 号；防御性再滤空白
+        if (nos == null || nos.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<String> cleaned = new ArrayList<>(nos.size());
+        for (String no : nos) {
+            if (StringUtils.isBlank(no)) {
+                continue;
+            }
+            cleaned.add(no.trim());
+        }
+        return cleaned;
+    }
+
+    /**
      * 有效点评分页（点评记录页 / 导出同源）。
      *
      * @param query    筛选条件；可为 null

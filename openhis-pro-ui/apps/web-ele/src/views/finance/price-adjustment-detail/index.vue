@@ -228,6 +228,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="approveTimeRange"
                 type="datetimerange"
+                unlink-panels
                 value-format="YYYY-MM-DD HH:mm:ss"
                 range-separator="至"
                 start-placeholder="开始"

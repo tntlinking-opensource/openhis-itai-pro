@@ -1,9 +1,20 @@
-﻿/** canvas-editor 存盘信封，与旧 Tiptap `{ type: 'doc' }` 区分 */
+/** canvas-editor 存盘信封 */
 
 import type { IEditorData } from '@hufe921/canvas-editor';
 
-import { EMR_LETTERHEAD_ID, pageHeader } from '#/emr-canvas/templates/canvas-kit';
-import { applyControlChromeInElements } from '#/emr-canvas/utils/canvas-controls';
+import {
+  getEmrMetadataAllowDeleteMap,
+  getEmrMetadataEditableMap,
+  getEmrMetadataRequiredMap,
+} from '#/emr-canvas/composables/use-emr-metadata-catalog';
+import { EMR_LETTERHEAD_ID } from '#/emr-canvas/templates/canvas-kit';
+import {
+  applyControlChromeInElements,
+  applyMetadataAllowDeleteInElements,
+  applyMetadataEditableInElements,
+  applyMetadataRequiredInElements,
+  clearMetadataRuntimeLocksInElements,
+} from '#/emr-canvas/utils/canvas-controls';
 
 export const CANVAS_ENGINE = 'canvas-editor';
 
@@ -33,7 +44,13 @@ function isBlankMain(main: IEditorData['main']): boolean {
   return true;
 }
 
-/** 空白纸面，供新建或覆盖旧 Tiptap 模板；页眉不写业务占位 */
+/** 页眉/正文/页脚都无业务内容时视为空白纸（假 dirty 草稿判断用） */
+export function isBlankCanvasData(data: IEditorData | null | undefined): boolean {
+  if (!data) return true;
+  return isBlankMain(data.main ?? []) && isBlankMain(data.header ?? []) && isBlankMain(data.footer ?? []);
+}
+
+/** 空白纸面；页眉不写业务占位 */
 export function emptyCanvasData(): IEditorData {
   return {
     header: [],
@@ -42,18 +59,24 @@ export function emptyCanvasData(): IEditorData {
   };
 }
 
-/** 模板管理新建：页眉「医院名称」+ 文书标题，正文留空 */
-export function defaultCanvasTemplateData(documentTitle: string): IEditorData {
-  const title = documentTitle.trim() || '病历';
-  return {
-    header: pageHeader(title),
-    main: emptyMain(),
-    footer: [],
-  };
+/** 模板管理新建：空白纸（页眉/正文/页脚都不预填；页眉由设计器自行插入） */
+export function defaultCanvasTemplateData(_documentTitle?: string): IEditorData {
+  return emptyCanvasData();
+}
+
+export interface ToPlainEditorDataOptions {
+  /**
+   * 写病历运行时：不可删 + 只读锁。
+   * 模版设计：false，清掉删/只读锁（可自由改槽）；必填红/绿点两边都按目录回填。
+   */
+  enforceMetadataRuntimeLocks?: boolean;
 }
 
 /** 去掉 Vue Proxy，canvas-editor 内部 structuredClone 才能过 */
-export function toPlainEditorData(data: IEditorData | undefined): IEditorData {
+export function toPlainEditorData(
+  data: IEditorData | undefined,
+  options?: ToPlainEditorDataOptions,
+): IEditorData {
   const source = data ?? emptyCanvasData();
   const cloned = JSON.parse(JSON.stringify(source)) as IEditorData;
   if (!Array.isArray(cloned.main) || isBlankMain(cloned.main)) {
@@ -64,6 +87,25 @@ export function toPlainEditorData(data: IEditorData | undefined): IEditorData {
   applyControlChromeInElements(cloned.header);
   applyControlChromeInElements(cloned.main);
   applyControlChromeInElements(cloned.footer);
+  // 必填点：模版设计 / 写病历都按目录回填（设计时也要看见红绿点）
+  const requiredByKey = getEmrMetadataRequiredMap();
+  applyMetadataRequiredInElements(cloned.header, requiredByKey);
+  applyMetadataRequiredInElements(cloned.main, requiredByKey);
+  applyMetadataRequiredInElements(cloned.footer, requiredByKey);
+  if (options?.enforceMetadataRuntimeLocks) {
+    const allowDeleteByKey = getEmrMetadataAllowDeleteMap();
+    applyMetadataAllowDeleteInElements(cloned.header, allowDeleteByKey);
+    applyMetadataAllowDeleteInElements(cloned.main, allowDeleteByKey);
+    applyMetadataAllowDeleteInElements(cloned.footer, allowDeleteByKey);
+    const editableByKey = getEmrMetadataEditableMap();
+    applyMetadataEditableInElements(cloned.header, editableByKey);
+    applyMetadataEditableInElements(cloned.main, editableByKey);
+    applyMetadataEditableInElements(cloned.footer, editableByKey);
+  } else {
+    clearMetadataRuntimeLocksInElements(cloned.header);
+    clearMetadataRuntimeLocksInElements(cloned.main);
+    clearMetadataRuntimeLocksInElements(cloned.footer);
+  }
   enableTableBorderDrag(cloned.header);
   enableTableBorderDrag(cloned.main);
   enableTableBorderDrag(cloned.footer);
@@ -101,11 +143,6 @@ export function isCanvasPayload(value: unknown): value is CanvasEditorPayload {
   return isRecord(value.data) && Array.isArray(value.data.main);
 }
 
-/** 判断是否为历史 Tiptap 文书 JSON */
-export function isTiptapDoc(value: unknown): boolean {
-  return isRecord(value) && value.type === 'doc';
-}
-
 /** 接口 content（对象或 JSON 字符串）→ 可解析对象 */
 export function parseTemplateContent(raw: unknown): unknown {
   if (raw === undefined || raw === null) return null;
@@ -121,32 +158,27 @@ export function parseTemplateContent(raw: unknown): unknown {
   return raw;
 }
 
-/** 打开模板：Canvas 信封取出 data；旧稿或空稿给空白纸 */
-export function toCanvasEditorData(raw: unknown): {
-  data: IEditorData;
-  legacyTiptap: boolean;
-} {
-  const parsed = parseTemplateContent(raw);
-  if (isCanvasPayload(parsed)) {
-    return { data: parsed.data, legacyTiptap: false };
+/** 打开模板：Canvas 信封取出 data；无法识别则空白纸 */
+export function toCanvasEditorData(raw: unknown): IEditorData {
+  let parsed = parseTemplateContent(raw);
+  // 兼容历史「JSON 字符串再包一层字符串」；只解一层不够会落到空白纸
+  if (typeof parsed === 'string') {
+    parsed = parseTemplateContent(parsed);
   }
-  if (isTiptapDoc(parsed)) {
-    return { data: emptyCanvasData(), legacyTiptap: true };
+  if (isCanvasPayload(parsed)) {
+    return parsed.data;
   }
   if (isRecord(parsed) && Array.isArray(parsed.main)) {
     return {
-      data: {
-        header: Array.isArray(parsed.header) ? (parsed.header as IEditorData['header']) : [],
-        main: parsed.main as IEditorData['main'],
-        footer: Array.isArray(parsed.footer) ? (parsed.footer as IEditorData['footer']) : [],
-      },
-      legacyTiptap: false,
+      header: Array.isArray(parsed.header) ? (parsed.header as IEditorData['header']) : [],
+      main: parsed.main as IEditorData['main'],
+      footer: Array.isArray(parsed.footer) ? (parsed.footer as IEditorData['footer']) : [],
     };
   }
-  return { data: emptyCanvasData(), legacyTiptap: false };
+  return emptyCanvasData();
 }
 
-/** 把画布 data 打成存盘信封。模板页只依赖本函数，避免拉入国基文书预设包 */
+/** 把画布 data 打成存盘信封。模板页只依赖本函数，避免拉入院点文书预设包 */
 export function wrapCanvasPayload(data: IEditorData): CanvasEditorPayload {
   return {
     engine: CANVAS_ENGINE,

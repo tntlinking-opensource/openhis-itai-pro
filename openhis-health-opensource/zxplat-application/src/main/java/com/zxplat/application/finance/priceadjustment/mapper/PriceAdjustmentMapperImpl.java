@@ -69,7 +69,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -115,7 +114,7 @@ public class PriceAdjustmentMapperImpl implements PriceAdjustmentMapper {
         PriceAdjustmentDocumentListQuery query = new PriceAdjustmentDocumentListQuery();
         // null：历史调价单不按科室收窄；非 null：调用方显式收窄
         query.setOrgId(orgId);
-        // 仅 Request 显式传 statusEnum 时过滤；空/未传则全状态可见
+        // 仅 Request 显式传 statusEnum 时过滤；空/未传由 AppService 默认排除 deprecated
         if (StringUtils.isNotEmpty(request.getStatusEnum())) {
             query.setStatusEnum(request.getStatusEnum().trim());
         }
@@ -275,6 +274,9 @@ public class PriceAdjustmentMapperImpl implements PriceAdjustmentMapper {
     /**
      * 选品搜索请求转产品目录分页 Query。
      *
+     * <p>诊疗 Tab：放开套餐子项检索、仅叶子（{@code childrenFlag=false}），
+     * 与保存门禁「禁调套餐父项、只调子项」对齐；药/耗不受该两字段影响。</p>
+     *
      * @param request 选品请求；调用方保证非空
      * @return 产品目录分页 Query
      */
@@ -286,6 +288,9 @@ public class PriceAdjustmentMapperImpl implements PriceAdjustmentMapper {
         query.setPageNo(request.getPageNo());
         query.setPageSize(request.getPageSize());
         query.setActiveFlag(Boolean.TRUE);
+        // 业务：调价禁父项只调子项 → 选品必须能出子项，并隐藏有子表的父项
+        query.setIncludeReferencedPackageChildren(Boolean.TRUE);
+        query.setChildrenFlag(Boolean.FALSE);
         return query;
     }
 
@@ -352,6 +357,8 @@ public class PriceAdjustmentMapperImpl implements PriceAdjustmentMapper {
                 }
                 LogisticsSnapshotRowDto target = new LogisticsSnapshotRowDto();
                 target.setItemId(row.getItemId());
+                target.setLocationId(row.getLocationId());
+                target.setLocationName(row.getLocationName());
                 target.setLotNumber(row.getLotNumber());
                 target.setQuantity(row.getQuantity());
                 target.setOldPurchaseAmount(row.getOldPurchaseAmount());
@@ -808,12 +815,12 @@ public class PriceAdjustmentMapperImpl implements PriceAdjustmentMapper {
             }
         }
         List<PriceAdjustmentDetailDto> detailDtos = new ArrayList<>();
+        // 物流（药/耗）才按库房+批号细行；诊疗一对一、无 location
+        boolean logisticsLine = PriceAdjustmentItemTableSupport.isLogisticsItemTable(line.getItemTable());
         if (line.getDetails() != null) {
-            // 调价单回显：同批号多库房行合并为全院一条（数量/盈亏相加）
-            List<PriceAdjustmentDetailQueryModel> mergedDetails =
-                this.mergeDetailModelsByLotForDisplay(line.getDetails());
-            for (PriceAdjustmentDetailQueryModel detail : mergedDetails) {
-                PriceAdjustmentDetailDto detailDto = this.toDetailDto(detail);
+            for (PriceAdjustmentDetailQueryModel detail : line.getDetails()) {
+                PriceAdjustmentDetailDto detailDto = this.toDetailDto(detail, logisticsLine);
+                // 空明细：跳过
                 if (detailDto != null) {
                     detailDtos.add(detailDto);
                 }
@@ -821,84 +828,6 @@ public class PriceAdjustmentMapperImpl implements PriceAdjustmentMapper {
         }
         dto.setDetails(detailDtos);
         return dto;
-    }
-
-    /**
-     * 按批号合并子表读模型（调价单全院展示口径；不暴露 locationId）。
-     *
-     * @param details 库房+批号细行；可空
-     * @return 按批号合并后的展示行；入参空时为空列表
-     */
-    private List<PriceAdjustmentDetailQueryModel> mergeDetailModelsByLotForDisplay(
-        List<PriceAdjustmentDetailQueryModel> details
-    ) {
-        List<PriceAdjustmentDetailQueryModel> merged = new ArrayList<>();
-        if (details == null || details.isEmpty()) {
-            return merged;
-        }
-        Map<String, PriceAdjustmentDetailQueryModel> byLot = new LinkedHashMap<>();
-        for (PriceAdjustmentDetailQueryModel detail : details) {
-            // 空子表行不参与合并
-            if (detail == null) {
-                continue;
-            }
-            String lotKey = detail.getLotNumber();
-            // 空批号并入同一桶，避免拆成多条空白批号
-            if (lotKey == null) {
-                lotKey = "";
-            } else {
-                lotKey = lotKey.trim();
-            }
-            PriceAdjustmentDetailQueryModel existing = byLot.get(lotKey);
-            // 同批号首行：作为合并载体（展示不带 loc）
-            if (existing == null) {
-                PriceAdjustmentDetailQueryModel row = new PriceAdjustmentDetailQueryModel();
-                row.setId(detail.getId());
-                row.setLocationId(null);
-                row.setLotNumber(detail.getLotNumber());
-                row.setQuantity(detail.getQuantity());
-                row.setOldPurchaseAmount(detail.getOldPurchaseAmount());
-                row.setOldSellingAmount(detail.getOldSellingAmount());
-                row.setPurchaseImpact(detail.getPurchaseImpact());
-                row.setSellingImpact(detail.getSellingImpact());
-                byLot.put(lotKey, row);
-                continue;
-            }
-            // 同批号后续行：数量与盈亏累加；调前价保留首行非空值
-            if (detail.getQuantity() != null) {
-                BigDecimal qty = existing.getQuantity();
-                if (qty == null) {
-                    existing.setQuantity(detail.getQuantity());
-                } else {
-                    existing.setQuantity(qty.add(detail.getQuantity()));
-                }
-            }
-            if (detail.getPurchaseImpact() != null) {
-                BigDecimal impact = existing.getPurchaseImpact();
-                if (impact == null) {
-                    existing.setPurchaseImpact(detail.getPurchaseImpact());
-                } else {
-                    existing.setPurchaseImpact(impact.add(detail.getPurchaseImpact()));
-                }
-            }
-            if (detail.getSellingImpact() != null) {
-                BigDecimal impact = existing.getSellingImpact();
-                if (impact == null) {
-                    existing.setSellingImpact(detail.getSellingImpact());
-                } else {
-                    existing.setSellingImpact(impact.add(detail.getSellingImpact()));
-                }
-            }
-            // 首行缺调前价时用后续行补齐（同批同价）
-            if (existing.getOldPurchaseAmount() == null && detail.getOldPurchaseAmount() != null) {
-                existing.setOldPurchaseAmount(detail.getOldPurchaseAmount());
-            }
-            if (existing.getOldSellingAmount() == null && detail.getOldSellingAmount() != null) {
-                existing.setOldSellingAmount(detail.getOldSellingAmount());
-            }
-        }
-        merged.addAll(byLot.values());
-        return merged;
     }
 
     /**
@@ -949,15 +878,29 @@ public class PriceAdjustmentMapperImpl implements PriceAdjustmentMapper {
     /**
      * 子表读模型转 DTO。
      *
-     * @param detail 子表读模型
+     * <p>物流（药/耗）透出 {@code locationId}；诊疗强制清空库位字段，避免误展示药房列。</p>
+     *
+     * @param detail         子表读模型
+     * @param logisticsLine  是否物流项目行（药/耗）
      * @return 子表 DTO；null 时返回 null
      */
-    private PriceAdjustmentDetailDto toDetailDto(PriceAdjustmentDetailQueryModel detail) {
+    private PriceAdjustmentDetailDto toDetailDto(
+        PriceAdjustmentDetailQueryModel detail,
+        boolean logisticsLine
+    ) {
+        // 空读模型：无 DTO
         if (detail == null) {
             return null;
         }
         PriceAdjustmentDetailDto dto = new PriceAdjustmentDetailDto();
         dto.setId(detail.getId());
+        // 仅药/耗透出库位；诊疗一对一子表无药房维度
+        if (logisticsLine) {
+            dto.setLocationId(detail.getLocationId());
+        } else {
+            dto.setLocationId(null);
+            dto.setLocationName(null);
+        }
         dto.setLotNumber(detail.getLotNumber());
         dto.setQuantity(detail.getQuantity());
         dto.setOldPurchaseAmount(detail.getOldPurchaseAmount());

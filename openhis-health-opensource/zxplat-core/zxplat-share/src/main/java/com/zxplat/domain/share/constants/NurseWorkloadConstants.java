@@ -46,4 +46,18 @@ public interface NurseWorkloadConstants {
 
     /** hvcm_flag 未 enrich 时的展示兜底。 */
     String HVCM_UNKNOWN_DISPLAY = "未知";
+
+    /**
+     * ServiceRequest 执行科过滤：排除 TECH（护士工作量；AS-RPT-002）。
+     *
+     * <p>按 {@code wkf_service_request.org_id} 对应组织 {@code class_enum} 判定，非执行人角色。</p>
+     */
+    String SR_ORG_CLASS_MODE_EXCLUDE_TECH = "EXCLUDE_TECH";
+
+    /**
+     * ServiceRequest 执行科过滤：仅 TECH（医技工作量；AS-RPT-019）。
+     *
+     * <p>护士代执行的 TECH 归属项目仍计入医技、不计入护士。</p>
+     */
+    String SR_ORG_CLASS_MODE_ONLY_TECH = "ONLY_TECH";
 }

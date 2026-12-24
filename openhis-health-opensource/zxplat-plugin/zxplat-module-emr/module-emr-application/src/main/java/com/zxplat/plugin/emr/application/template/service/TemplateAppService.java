@@ -192,8 +192,9 @@ public class TemplateAppService {
         int size = EmrQuerySupport.resolvePageSize(request.getPageSize());
         // Pre：组装过滤 Specification
         Specification<Template> spec = buildTemplateSpec(request);
-        // Cmd：分页查模板
-        var templatePage = templateRepository.findAll(spec, PageRequest.of(pageNo - 1, size));
+        // Cmd：分页查模板。按名称+id 固定次序，避免无 Sort 时保存后 updated_at 变化导致列表跳动
+        var templatePage = templateRepository.findAll(
+                spec, PageRequest.of(pageNo - 1, size, Sort.by(Sort.Direction.ASC, "name", "id")));
         // Asm：映射分页响应（列表不含 content，避免医生站树回退 getList 时拖垮接口）
         TemplatePageResponse response = new TemplatePageResponse();
         response.setContent(templatePage.getContent().stream()
@@ -225,10 +226,11 @@ public class TemplateAppService {
     /**
      * 新建模板 → {@code POST /api/app/template/createTemplate}
      *
-     * @param request 名称、文书类型、范围与 content
+     * @param request 名称、文书类型、范围与 content；code 可空（空则领域层自动生成）
      * @return 持久化后的模板（含 content）
      */
     public TemplateDto createTemplate(@Valid CreateTemplateRequest request) {
+        // Gate：请求体由校验注解约束；code 可空，空则领域分配
         // Pre：组装领域命令；医生站范围取当前登录会话（避免前端雪花精度问题）
         CreateTemplateCommand cmd = new CreateTemplateCommand();
         cmd.setName(request.getName());
@@ -238,7 +240,10 @@ public class TemplateAppService {
         cmd.setContent(request.getContent());
         cmd.setEnabled(request.getEnabled());
         cmd.setEncounterClassCode(request.getEncounterClassCode());
+        cmd.setFolder(request.getFolder());
+        cmd.setParentId(parseOptionalLongId(request.getParentId(), "parentId"));
         if (Boolean.TRUE.equals(request.getFromDoctorStation())) {
+            // 医生站另存：所有者/科室取会话，避免前端雪花精度问题（BR-EMR-TPL-005）
             applyDoctorStationScopeOnCreate(cmd, request);
         } else {
             cmd.setScopeLevel(resolveScopeLevelForCreate(request.getScopeLevel()));
@@ -278,6 +283,10 @@ public class TemplateAppService {
             cmd.setOwnerPractitionerIdSpecified(true);
             cmd.setOwnerPractitionerId(parseOptionalLongId(request.getOwnerPractitionerId(), "ownerPractitionerId"));
         }
+        if (Boolean.TRUE.equals(request.getParentIdSpecified())) {
+            cmd.setParentIdSpecified(true);
+            cmd.setParentId(parseOptionalLongId(request.getParentId(), "parentId"));
+        }
         // Cmd + Asm
         return toTemplateDto(templateDomainService.updateTemplate(cmd), true);
     }
@@ -316,13 +325,21 @@ public class TemplateAppService {
      * @return 副本模板
      */
     public TemplateDto copyTemplate(@Valid CopyTemplateRequest request) {
+        // Pre：源 id 与可选新名称/编码转入 Command；新 code 空则领域分配
         CopyTemplateCommand cmd = new CopyTemplateCommand();
         cmd.setSourceTemplateId(parseTemplateId(request.getSourceTemplateId()));
         cmd.setNewName(request.getNewName());
         cmd.setNewCode(request.getNewCode());
+        // Cmd + Asm：复制写库后映射含 content 的 DTO
         return toTemplateDto(templateDomainService.copyTemplate(cmd), true);
     }
 
+    /**
+     * 创建请求的范围空则回退全院。
+     *
+     * @param raw 请求范围
+     * @return PERSONAL / DEPARTMENT / HOSPITAL
+     */
     private String resolveScopeLevelForCreate(String raw) {
         String normalized = TemplateScopeValidator.normalizeScopeLevel(raw);
         if (normalized != null) {
@@ -370,6 +387,12 @@ public class TemplateAppService {
         throw new ValidationException("医生站仅支持另存为个人模板或科室模板");
     }
 
+    /**
+     * 个人模板所有者：请求有值用请求，否则取当前登录医务人员。
+     *
+     * @param requestedOwner 请求中的 owner
+     * @return 所有者 id，均空则 null
+     */
     private Long resolveOwnerForCreate(Long requestedOwner) {
         if (requestedOwner != null) {
             return requestedOwner;
@@ -380,6 +403,12 @@ public class TemplateAppService {
         return null;
     }
 
+    /**
+     * 解析必填模板雪花 id 字符串；空或非数字拒绝。
+     *
+     * @param raw 请求 id
+     * @return Long 主键
+     */
     private static Long parseTemplateId(String raw) {
         if (!StringUtils.hasText(raw)) {
             throw new ValidationException("模板 ID 不能为空");
@@ -403,6 +432,12 @@ public class TemplateAppService {
         }
     }
 
+    /**
+     * 医生站树排序：个人 → 科室 → 全院。
+     *
+     * @param scopeLevel 范围 code
+     * @return 越小越靠前
+     */
     private static int scopeSortOrder(String scopeLevel) {
         if (TemplateScopeLevel.PERSONAL.getCode().equals(scopeLevel)) {
             return 0;
@@ -416,6 +451,15 @@ public class TemplateAppService {
         return 3;
     }
 
+    /**
+     * 医生站可见性：未删 + 站别就诊类别 + 启用 + 全院/本科室/本人 OR。
+     *
+     * @param stationKind     站别
+     * @param practitionerId  当前医务人员
+     * @param organizationId  当前登录科室
+     * @param request         可选类型/启用过滤
+     * @return Specification
+     */
     private Specification<Template> buildStationSpec(
             TemplateStationKind stationKind,
             Long practitionerId,
@@ -450,6 +494,12 @@ public class TemplateAppService {
         };
     }
 
+    /**
+     * 维护页分页过滤：软删 + 类型/范围/就诊类别/科室/启用/关键字。
+     *
+     * @param request 查询条件
+     * @return Specification
+     */
     private Specification<Template> buildTemplateSpec(QueryTemplateRequest request) {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
@@ -488,17 +538,26 @@ public class TemplateAppService {
         };
     }
 
+    /**
+     * 模板实体 → 维护/医生站 DTO；列表路径不带 content。
+     *
+     * @param t               实体
+     * @param includeContent  是否带正文
+     * @return DTO
+     */
     private TemplateDto toTemplateDto(Template t, boolean includeContent) {
         TemplateDto dto = new TemplateDto();
         dto.setId(t.getId());
         dto.setName(t.getName());
         dto.setCode(t.getCode());
         dto.setDocumentTypeCode(t.getDocumentTypeCode());
-        try {
-            documentManager.getDocumentTypeByCode(t.getDocumentTypeCode())
-                    .ifPresent(dt -> dto.setDocumentTypeName(dt.getName()));
-        } catch (RuntimeException ignored) {
-            // 分类列迁移未落地等场景：列表仍可用，仅缺少类型中文名
+        if (StringUtils.hasText(t.getDocumentTypeCode())) {
+            try {
+                documentManager.getDocumentTypeByCode(t.getDocumentTypeCode())
+                        .ifPresent(dt -> dto.setDocumentTypeName(dt.getName()));
+            } catch (RuntimeException ignored) {
+                // 分类列迁移未落地等场景：列表仍可用，仅缺少类型中文名
+            }
         }
         dto.setScopeLevel(t.getScopeLevel());
         TemplateScopeLevel scopeLevel = TemplateScopeLevel.fromCode(t.getScopeLevel());
@@ -509,6 +568,8 @@ public class TemplateAppService {
         }
         dto.setOrganizationId(t.getOrganizationId());
         dto.setOwnerPractitionerId(t.getOwnerPractitionerId());
+        dto.setParentId(t.getParentId());
+        dto.setFolder(Boolean.TRUE.equals(t.getFolder()));
         dto.setEncounterClassCode(t.getEncounterClassCode());
         dto.setEncounterClassName(resolveEncounterClassDisplay(t.getEncounterClassCode()));
         dto.setEncounterClassEnum(t.getEncounterClassEnum());
@@ -525,6 +586,12 @@ public class TemplateAppService {
         return dto;
     }
 
+    /**
+     * 就诊类别 code → 中文名；未知 code 原样返回。
+     *
+     * @param code AMB/IMP/OBSENC
+     * @return 展示名或原 code
+     */
     private static String resolveEncounterClassDisplay(String code) {
         if (!StringUtils.hasText(code)) {
             return null;
@@ -532,6 +599,12 @@ public class TemplateAppService {
         return ENCOUNTER_CLASS_DISPLAY.getOrDefault(code.trim().toUpperCase(), code);
     }
 
+    /**
+     * 文书类型维护 DTO → 模板页下拉项（仅 code/name）。
+     *
+     * @param dto 类型 DTO
+     * @return 下拉项
+     */
     private DocumentTypeItemDto toDocumentTypeItemDtoFromDto(DocumentTypeDto dto) {
         DocumentTypeItemDto item = new DocumentTypeItemDto();
         item.setCode(dto.getCode());

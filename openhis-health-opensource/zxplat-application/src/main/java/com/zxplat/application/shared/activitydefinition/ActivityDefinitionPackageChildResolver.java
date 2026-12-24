@@ -99,7 +99,8 @@ public class ActivityDefinitionPackageChildResolver {
      * 将单条父 charge 展开为对外逻辑行。
      *
      * <p>只读账单子行冻价，不查定价表。目录有子项但无子账单时拒绝。
-     * 有子项时<strong>仅</strong>返回子项行；各行之和必须等于父 {@code totalPrice}。</p>
+     * 有子项时<strong>仅</strong>返回子项行（目录执行次数对应多条物理子账单，各出一行）；
+     * 各行之和必须等于父 {@code totalPrice}。</p>
      *
      * @param chargeItem    院内收费明细（父项）
      * @param parentProduct 与 charge 锚定一致的父目录读模型

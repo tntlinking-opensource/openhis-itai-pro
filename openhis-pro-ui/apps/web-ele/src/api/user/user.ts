@@ -28,6 +28,8 @@ export interface UserInfo {
   lockoutEnd: null | string;
   name: null | string;
   phoneNumber: null | string;
+  /** 列表 getList 批量回填的角色展示名（顿号拼接） */
+  roleNames?: null | string;
   surname: null | string;
   tenantId: string;
   updatedAt: string;

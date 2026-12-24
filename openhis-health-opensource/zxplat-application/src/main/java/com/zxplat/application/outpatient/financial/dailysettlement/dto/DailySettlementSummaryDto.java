@@ -36,6 +36,24 @@ public class DailySettlementSummaryDto {
     @Schema(description = "药品合计金额（折后；西药/外购/中草药/中成药）")
     private String medicationTotalAmount;
 
+    /**
+     * 西药金额（折后；fin_type 1001+外购 1002；供患者分项导出行拆列，**BR-OP-DCL-032**）。
+     */
+    @Schema(description = "西药金额（折后；含外购）")
+    private String westernMedicineAmount;
+
+    /**
+     * 中成药金额（折后；fin_type 2010；供患者分项导出行拆列，**BR-OP-DCL-032**）。
+     */
+    @Schema(description = "中成药金额（折后）")
+    private String chinesePatentMedicineAmount;
+
+    /**
+     * 中草药金额（折后；fin_type 1003；供患者分项导出行拆列，**BR-OP-DCL-032**）。
+     */
+    @Schema(description = "中草药金额（折后）")
+    private String chineseHerbalMedicineAmount;
+
     /** 应收（折后总收入 + 折扣合计）。 */
     @Schema(description = "应收（折后总收入+折扣）")
     private String receivableAmount;

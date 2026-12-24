@@ -1,14 +1,13 @@
 <script lang="ts" setup>
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 取药科室配置（L2）：左侧开立科室树 + 右侧 L2ListShell 行编辑表。
+ */
 import type { ServiceLocationItem } from '#/api/basic/service-location';
 import type { ApiOptionItem } from '#/types/api-response';
 
 import { computed, nextTick, onActivated, onMounted, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import { CopyDocument, Delete, DocumentCopy, Plus } from '@element-plus/icons-vue';
 
@@ -19,6 +18,8 @@ import {
   ElMessageBox,
   ElOption,
   ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTag,
   ElTree,
 } from 'element-plus';
@@ -33,6 +34,7 @@ import {
   resolveMethodOptionsForRule,
   saveServiceLocationConfigApi,
 } from '#/api/basic/service-location';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
 
 import AddItemRuleDialog, { type AddItemRuleConfirmPayload } from './add-item-rule-dialog.vue';
 import {
@@ -73,7 +75,7 @@ const draftRows = ref<DraftRow[]>([]);
 const loading = ref(false);
 const addItemDialogVisible = ref(false);
 
-const tableLayoutRef = ref<InstanceType<typeof TableLayout> | null>(null);
+const elTableRef = ref<InstanceType<typeof ElTable> | null>(null);
 const selectedRows = ref<DraftRow[]>([]);
 const copiedRuleTemplates = ref<CopiedRuleTemplate[]>([]);
 const copiedFromOrgName = ref('');
@@ -128,81 +130,24 @@ const rowUiMetaByKey = computed(() => {
   return meta;
 });
 
-const tableColumns: TableColumn[] = [
-  { type: 'selection', width: 48, align: 'center', fixed: 'left', headerAlign: 'center' },
-  {
-    prop: 'priority',
-    label: '优先级',
-    width: 64,
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'priority',
-  },
-  {
-    prop: 'itemTable',
-    label: '物品类型',
-    width: '10%',
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'itemTable',
-  },
-  {
-    prop: 'distributionCategoryCode',
-    label: '发放类别',
-    width: '10%',
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'distributionCategory',
-  },
-  {
-    prop: 'itemDefinitionId',
-    label: '具体物品',
-    width: '12%',
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'itemDefinition',
-  },
-  {
-    prop: 'typeCode',
-    label: '耗材种类',
-    width: '9%',
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'typeCode',
-  },
-  {
-    prop: 'methodCode',
-    label: '给药途径',
-    width: '9%',
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'methodCode',
-  },
-  {
-    prop: 'defLocationId',
-    label: '取药药房',
-    width: '12%',
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'defLocation',
-  },
-  {
-    prop: 'timeRange',
-    label: '生效时段',
-    width: '22%',
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'timeRange',
-  },
-  {
-    label: '操作',
-    width: 168,
-    fixed: 'right',
-    align: 'center',
-    headerAlign: 'center',
-    slot: 'actions',
-  },
-];
+/** 当前页草稿行（客户端分页） */
+const pagedDraftRows = computed(() => {
+  const pageNo = queryParams.value.pageNo;
+  const pageSize = queryParams.value.pageSize || 20;
+  const start = (pageNo - 1) * pageSize;
+  return draftRows.value.slice(start, start + pageSize);
+});
+
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.value.pageNo - 1) * (queryParams.value.pageSize || 20) + index + 1;
+}
+
+/** 底栏分页（客户端切片，不重新请求） */
+function handlePagination(payload: { page: number; limit: number }) {
+  queryParams.value.pageNo = payload.page;
+  queryParams.value.pageSize = payload.limit;
+}
 
 /** 生成行草稿唯一键 */
 function nextClientKey() {
@@ -584,16 +529,11 @@ async function initPage() {
 }
 
 /** 清空表格勾选状态 */
+/** 清空表格勾选 */
 async function clearSelection() {
   selectedRows.value = [];
   await nextTick();
-  const gridApi = tableLayoutRef.value?.gridApi;
-  if (gridApi) {
-    const grid = gridApi.grid || gridApi;
-    if (typeof grid.clearCheckboxRow === 'function') {
-      grid.clearCheckboxRow();
-    }
-  }
+  elTableRef.value?.clearSelection();
 }
 
 /** 加载当前科室全部规则 */
@@ -604,6 +544,7 @@ async function loadRulesForCurrentOrg() {
     await clearSelection();
     return;
   }
+  queryParams.value.pageNo = 1;
   loading.value = true;
   try {
     let rows: ServiceLocationItem[] = [];
@@ -968,8 +909,11 @@ onActivated(() => {
 </script>
 
 <template>
-  <Page>
-    <div class="flex h-full gap-3">
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <div class="flex h-full min-h-0 gap-3">
       <aside
         class="flex w-64 min-w-[220px] shrink-0 flex-col border-r border-[var(--el-border-color-light)] pr-2"
       >
@@ -1013,22 +957,15 @@ onActivated(() => {
           1。耗材日常用「种类」拆房，单品仅作例外；「不限种类」作大类兜底，勿与种类行同房重复配置。
         </p>
 
-        <TableLayout
-          ref="tableLayoutRef"
-          class="slt-table"
-          :table-data="draftRows"
-          :loading="loading"
+        <L2ListShell
+          class="slt-table min-h-0 flex-1"
           :total="draftRows.length"
-          :query-params="queryParams"
-          :form-items="[]"
-          :table-columns="tableColumns"
-          :show-top-query="false"
-          :show-pagination="true"
-          :is-all-data="true"
-          row-key="_clientKey"
-          @selection-change="handleSelectionChange"
+          :page-no="queryParams.pageNo"
+          :page-size="queryParams.pageSize || 20"
+          :page-sizes="[10, 20, 50]"
+          @pagination="handlePagination"
         >
-          <template #toolbar-actions>
+          <template #toolbar>
             <ElButton
               type="primary"
               :icon="Plus"
@@ -1077,179 +1014,208 @@ onActivated(() => {
             </ElButton>
           </template>
 
-          <template #priority="{ row }">
-            <span class="slt-priority-badge">{{ resolveGroupPriority(row) ?? '-' }}</span>
-          </template>
-
-          <template #itemTable="{ row }">
-            <span v-if="isItemSpecificRule(row)" class="slt-readonly-cell">
-              {{ optionLabel(itemTableOptions, row.itemTable) }}
-            </span>
-            <ElSelect
-              v-else
-              v-model="row.itemTable"
-              placeholder="必选"
-              class="cell-control"
-              @change="handleItemTableChange(row)"
-            >
-              <ElOption
-                v-for="item in itemTableOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #distributionCategory="{ row }">
-            <span v-if="isItemSpecificRule(row)" class="slt-readonly-cell">
-              {{
-                optionLabel(
-                  categoryOptionsForItemTable(row.itemTable),
-                  row.distributionCategoryCode,
-                )
-              }}
-            </span>
-            <ElSelect
-              v-else
-              :key="`${row._clientKey}-${row.itemTable ?? ''}`"
-              v-model="row.distributionCategoryCode"
-              :disabled="!row.itemTable"
-              :placeholder="row.itemTable ? '必选' : '请先选择物品类型'"
-              class="cell-control"
-              @change="handleDistributionCategoryChange(row)"
-            >
-              <ElOption
-                v-for="item in categoryOptionsForItemTable(row.itemTable)"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #itemDefinition="{ row }">
-            <span v-if="isItemSpecificRule(row)" class="slt-readonly-cell">
-              {{ row.itemDefinitionName || row.itemDefinitionId || '-' }}
-            </span>
-            <span v-else class="slt-readonly-cell slt-readonly-cell--muted">
-              {{ isMedicationItemTable(row.itemTable) || row.itemTable ? '全部' : '-' }}
-            </span>
-          </template>
-
-          <template #typeCode="{ row }">
-            <!-- 单品/非耗材只展示文案，避免每行挂一整棵 ElSelect 选项树 -->
-            <span
-              v-if="isItemSpecificRule(row) || !isDeviceItemTable(row.itemTable)"
-              class="slt-readonly-cell"
-              :class="{ 'slt-readonly-cell--muted': !isDeviceItemTable(row.itemTable) }"
-            >
-              {{ typeCodeReadonlyText(row) }}
-            </span>
-            <ElSelect
-              v-else
-              v-model="row.typeCode"
-              clearable
-              placeholder="不限种类"
-              class="cell-control"
-            >
-              <ElOption
-                v-for="item in deviceTypeCodeOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #methodCode="{ row }">
-            <span
-              v-if="
-                isItemSpecificRule(row) ||
-                !isMedicationItemTable(row.itemTable) ||
-                !row.distributionCategoryCode
-              "
-              class="slt-readonly-cell"
-              :class="{
-                'slt-readonly-cell--muted':
-                  !isMedicationItemTable(row.itemTable) || !row.distributionCategoryCode,
-              }"
-            >
-              {{ methodCodeReadonlyText(row) }}
-            </span>
-            <ElSelect
-              v-else
-              v-model="row.methodCode"
-              clearable
-              placeholder="不限"
-              class="cell-control"
-            >
-              <ElOption
-                v-for="item in methodOptionsForRow(row)"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #defLocation="{ row }">
-            <ElSelect
-              v-model="row.defLocationId"
-              filterable
-              placeholder="取药药房"
-              class="cell-control"
-            >
-              <ElOption
-                v-for="item in defLocationSelectOptions"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </ElSelect>
-          </template>
-
-          <template #timeRange="{ row }">
-            <!-- 不用 ElTimePicker：每行两个弹层组件会把表格拖死 -->
-            <div class="slt-time-row">
-              <ElInput
-                v-model="row.startTime"
-                clearable
-                placeholder="HH:mm:ss"
-                class="slt-time-input"
-              />
-              <span class="slt-time-sep">~</span>
-              <ElInput
-                v-model="row.endTime"
-                clearable
-                placeholder="HH:mm:ss"
-                class="slt-time-input"
-              />
-            </div>
-          </template>
-
-          <template #actions="{ row }">
-            <div class="slt-row-actions">
-              <ElButton
-                link
-                type="primary"
-                :disabled="!canMoveRowUp(row)"
-                @click="handleMoveRow(row, -1)"
-              >
-                上移
-              </ElButton>
-              <ElButton
-                link
-                type="primary"
-                :disabled="!canMoveRowDown(row)"
-                @click="handleMoveRow(row, 1)"
-              >
-                下移
-              </ElButton>
-              <ElButton link type="danger" @click="handleRemoveRow(row)">删除</ElButton>
-            </div>
-          </template>
-        </TableLayout>
+          <ElTable
+            ref="elTableRef"
+            v-loading="loading"
+            class="h-full slt-el-table"
+            height="100%"
+            :data="pagedDraftRows"
+            border
+            stripe
+            row-key="_clientKey"
+            empty-text="--"
+            :header-cell-style="{
+              background: '#f5f7fa',
+              color: '#303133',
+              fontWeight: '600',
+              borderColor: '#b0b5bf',
+            }"
+            :cell-style="{ borderColor: '#b0b5bf' }"
+            @selection-change="handleSelectionChange"
+          >
+            <ElTableColumn type="selection" width="48" align="center" fixed="left" />
+            <ElTableColumn label="优先级" width="64" align="center">
+              <template #default="{ row }">
+                <span class="slt-priority-badge">{{ resolveGroupPriority(row) ?? '--' }}</span>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="物品类型" min-width="110" align="center">
+              <template #default="{ row }">
+                <span v-if="isItemSpecificRule(row)" class="slt-readonly-cell">
+                  {{ optionLabel(itemTableOptions, row.itemTable) }}
+                </span>
+                <ElSelect
+                  v-else
+                  v-model="row.itemTable"
+                  placeholder="必选"
+                  class="cell-control"
+                  @change="handleItemTableChange(row)"
+                >
+                  <ElOption
+                    v-for="item in itemTableOptions"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="发放类别" min-width="110" align="center">
+              <template #default="{ row }">
+                <span v-if="isItemSpecificRule(row)" class="slt-readonly-cell">
+                  {{
+                    optionLabel(
+                      categoryOptionsForItemTable(row.itemTable),
+                      row.distributionCategoryCode,
+                    )
+                  }}
+                </span>
+                <ElSelect
+                  v-else
+                  :key="`${row._clientKey}-${row.itemTable ?? ''}`"
+                  v-model="row.distributionCategoryCode"
+                  :disabled="!row.itemTable"
+                  :placeholder="row.itemTable ? '必选' : '请先选择物品类型'"
+                  class="cell-control"
+                  @change="handleDistributionCategoryChange(row)"
+                >
+                  <ElOption
+                    v-for="item in categoryOptionsForItemTable(row.itemTable)"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="具体物品" min-width="120" align="center">
+              <template #default="{ row }">
+                <span v-if="isItemSpecificRule(row)" class="slt-readonly-cell">
+                  {{ row.itemDefinitionName || row.itemDefinitionId || '--' }}
+                </span>
+                <span v-else class="slt-readonly-cell slt-readonly-cell--muted">
+                  {{ isMedicationItemTable(row.itemTable) || row.itemTable ? '全部' : '--' }}
+                </span>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="耗材种类" min-width="100" align="center">
+              <template #default="{ row }">
+                <span
+                  v-if="isItemSpecificRule(row) || !isDeviceItemTable(row.itemTable)"
+                  class="slt-readonly-cell"
+                  :class="{ 'slt-readonly-cell--muted': !isDeviceItemTable(row.itemTable) }"
+                >
+                  {{ typeCodeReadonlyText(row) }}
+                </span>
+                <ElSelect
+                  v-else
+                  v-model="row.typeCode"
+                  clearable
+                  placeholder="不限种类"
+                  class="cell-control"
+                >
+                  <ElOption
+                    v-for="item in deviceTypeCodeOptions"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="给药途径" min-width="100" align="center">
+              <template #default="{ row }">
+                <span
+                  v-if="
+                    isItemSpecificRule(row) ||
+                    !isMedicationItemTable(row.itemTable) ||
+                    !row.distributionCategoryCode
+                  "
+                  class="slt-readonly-cell"
+                  :class="{
+                    'slt-readonly-cell--muted':
+                      !isMedicationItemTable(row.itemTable) || !row.distributionCategoryCode,
+                  }"
+                >
+                  {{ methodCodeReadonlyText(row) }}
+                </span>
+                <ElSelect
+                  v-else
+                  v-model="row.methodCode"
+                  clearable
+                  placeholder="不限"
+                  class="cell-control"
+                >
+                  <ElOption
+                    v-for="item in methodOptionsForRow(row)"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="取药药房" min-width="120" align="center">
+              <template #default="{ row }">
+                <ElSelect
+                  v-model="row.defLocationId"
+                  filterable
+                  placeholder="取药药房"
+                  class="cell-control"
+                >
+                  <ElOption
+                    v-for="item in defLocationSelectOptions"
+                    :key="item.value"
+                    :label="item.label"
+                    :value="item.value"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="生效时段" min-width="220" align="center">
+              <template #default="{ row }">
+                <div class="slt-time-row">
+                  <ElInput
+                    v-model="row.startTime"
+                    clearable
+                    placeholder="HH:mm:ss"
+                    class="slt-time-input"
+                  />
+                  <span class="slt-time-sep">~</span>
+                  <ElInput
+                    v-model="row.endTime"
+                    clearable
+                    placeholder="HH:mm:ss"
+                    class="slt-time-input"
+                  />
+                </div>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="操作" width="168" align="center" fixed="right">
+              <template #default="{ row }">
+                <div class="slt-row-actions">
+                  <ElButton
+                    link
+                    type="primary"
+                    :disabled="!canMoveRowUp(row)"
+                    @click="handleMoveRow(row, -1)"
+                  >
+                    上移
+                  </ElButton>
+                  <ElButton
+                    link
+                    type="primary"
+                    :disabled="!canMoveRowDown(row)"
+                    @click="handleMoveRow(row, 1)"
+                  >
+                    下移
+                  </ElButton>
+                  <ElButton link type="danger" @click="handleRemoveRow(row)">删除</ElButton>
+                </div>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+        </L2ListShell>
       </section>
     </div>
 
@@ -1282,23 +1248,11 @@ onActivated(() => {
   min-width: 0;
   width: 100%;
 
-  :deep(.vxe-grid),
-  :deep(.vxe-table),
-  :deep(.vxe-table--render-wrapper),
-  :deep(.vxe-table--main-wrapper),
-  :deep(.vxe-table--header),
-  :deep(.vxe-table--body),
-  :deep(.vxe-table--header-wrapper table),
-  :deep(.vxe-table--body-wrapper table) {
-    width: 100% !important;
-  }
-
   :deep(.cell-control) {
     width: 100%;
   }
 
-  :deep(.vxe-body--column),
-  :deep(.vxe-header--column) {
+  :deep(.slt-el-table .el-table__cell) {
     overflow: visible;
   }
 }

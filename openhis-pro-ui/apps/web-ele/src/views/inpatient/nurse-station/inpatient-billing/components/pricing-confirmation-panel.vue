@@ -172,6 +172,7 @@ function handleInlinePricingTimeVisible(visible: boolean) {
         <ElDatePicker
           v-model="pricingTimeRangeModel"
           type="daterange"
+          unlink-panels
           start-placeholder="开始时间"
           end-placeholder="结束时间"
           value-format="YYYY-MM-DD"
@@ -273,7 +274,6 @@ function handleInlinePricingTimeVisible(visible: boolean) {
               :ref="bindInlinePickerRef"
               v-model="inlineEditValue"
               type="datetime"
-              size="small"
               value-format="YYYY-MM-DD HH:mm"
               format="YYYY-MM-DD HH:mm"
               time-format="HH:mm"

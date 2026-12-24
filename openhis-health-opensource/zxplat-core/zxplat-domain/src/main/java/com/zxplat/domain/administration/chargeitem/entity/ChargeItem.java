@@ -5,8 +5,10 @@
 package com.zxplat.domain.administration.chargeitem.entity;
 
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
+import com.zxplat.domain.share.enums.SettleDiscountSource;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Table;
@@ -19,12 +21,15 @@ import java.time.LocalDateTime;
 
 /**
  * 收费明细聚合根（DM-ADM-011 §3.1，表 adm_charge_item）。
+ *
+ * <p>实现 {@link IExcludeFromAudit}：滚费/划价等高频行变更不写入 {@code zxplat_audit_logs}，
+ * 避免通用审计与业务抢连接池；收费真源仍为本表。</p>
  */
 @Getter
 @Setter
 @Entity
 @Table(name = "adm_charge_item")
-public class ChargeItem extends BaseAuditedEntity {
+public class ChargeItem extends BaseAuditedEntity implements IExcludeFromAudit {
 
     /** 收费明细状态存储码（DM status_enum）。 */
     @Column(name = "status_enum", nullable = false)
@@ -91,6 +96,16 @@ public class ChargeItem extends BaseAuditedEntity {
     @Column(name = "quantity_value", nullable = false)
     private BigDecimal quantityValue;
 
+    /**
+     * 申请退费拟退量（DM requested_refund_quantity）。
+     *
+     * <p>仅门诊数量半退在 {@code SETTLED→REFUNDING} 时写入；空=整行拟退。
+     * 保留量 = {@link #quantityValue} − 本字段；与退药/退耗临床量无关（BR-CHG-015 / BR-DRA-005）。
+     * 半退再生新行不得继承本字段。</p>
+     */
+    @Column(name = "requested_refund_quantity")
+    private BigDecimal requestedRefundQuantity;
+
     /** 数量单位（DM quantity_unit）。 */
     @Column(name = "quantity_unit", nullable = false)
     private String quantityUnit;
@@ -138,10 +153,17 @@ public class ChargeItem extends BaseAuditedEntity {
     private BigDecimal settleDiscountRate;
 
     /**
-     * 结算折扣来源（DM settle_discount_source_enum）：NONE / CONFIG / CASHIER。
+     * 结算折扣来源（DM settle_discount_source_enum）：NONE / CONFIG / CASHIER / AMOUNT。
      */
     @Column(name = "settle_discount_source_enum")
     private String settleDiscountSourceEnum;
+
+    /**
+     * 结算时命中的折扣套餐业务编号；空=本行未参与折扣。
+     * <p>折率路径通常同时有 {@link #settleDiscountRate}；金额路径（AMOUNT）有本字段、折率为空且行价不改。</p>
+     */
+    @Column(name = "settle_discount_package_bus_no", length = 32)
+    private String settleDiscountPackageBusNo;
 
     /** 改价原因码（DM override_reason_code）。 */
     @Column(name = "override_reason_code")
@@ -216,7 +238,7 @@ public class ChargeItem extends BaseAuditedEntity {
      *
      * <p>同字段承载两类关系，须结合数量符号区分：
      * <ul>
-     *   <li>冲销负向行：数量非正，{@code refund_id} 指向被冲的正向源行；</li>
+     *   <li>冲销负向行：数量非正，{@code refund_id} 指向被冲的<strong>正向</strong>源行（反结再生后优先挂同批正向再生叶，禁止挂另一负行）；</li>
      *   <li>反结/半退再生正向行：数量为正，{@code refund_id} 指向源 {@code SETTLED} 行（血缘，非已冲销）。</li>
      * </ul>
      * 判定冲销留痕请用 {@link #isPricingOffsetLine()}，禁止仅凭 {@code refund_id != null} 排除正向再生行。</p>
@@ -283,40 +305,70 @@ public class ChargeItem extends BaseAuditedEntity {
     }
 
     /**
-     * 是否划价冲销负向留痕行（数量非正且 {@code refund_id} 链回被冲源行）。
+     * 是否划价冲销负向留痕行（{@code refund_id} 链回被冲源行，且数量非正或金额为负）。
      *
-     * <p>与反结/半退再生正向行区分：后者亦写 {@code refund_id} 指向源 {@code SETTLED}，但数量为正，
+     * <p>与反结/半退再生正向行区分：后者亦写 {@code refund_id} 指向源 {@code SETTLED}，但数量与金额均为正，
      * 仍可作为再次冲销源（DM-ADM-011 §6.1.3a / §6.1.12a）。</p>
+     *
+     * <p>金额为负、数量仍为正的脏冲销（历史漏取反数量）亦视为冲销留痕，避免反结按血缘误克隆。
+     * 判定口径与 {@code ChargeItemOffsetChainSupport#isOffsetChargeLine} 对齐（另要求 {@code refund_id}）。</p>
      *
      * @return true=冲销负向留痕行；false=无 refund 链或为再生/普通正向行
      */
     public boolean isPricingOffsetLine() {
+        // Gate：无 refund 链则不是冲销留痕（亦非再生血缘）
         if (this.refundId == null) {
             return false;
         }
-        if (this.quantityValue == null) {
-            return false;
-        }
         // 数量非正：冲销负向事实（含异常零量冲销残留）
-        return this.quantityValue.signum() <= 0;
+        if (this.quantityValue != null && this.quantityValue.signum() <= 0) {
+            return true;
+        }
+        // 金额为负：数量漏取反的脏冲销仍按冲销语义（反结须走冲销 remap，禁止当再生血缘）
+        if (this.totalPrice != null && this.totalPrice.signum() < 0) {
+            return true;
+        }
+        // 有 refund_id 且数量/金额均为正 → 反结/半退再生正向，非冲销
+        return false;
     }
 
     /**
-     * 写入收费折扣结算快照（BR-OPC-029/032 / BR-IP-STL-022/025）。
+     * 是否为反结/半退再生后的可操作正向叶（血缘 {@code refund_id}→源行，非冲销负向）。
      *
-     * <p>{@code discountAmount}=折后应收；{@code systemDiscountPrice}=优惠额（原价−折后）；
+     * <p>与 {@link #isPricingOffsetLine()} 互斥：读侧/取消执行/再执行须优先认本方法，
+     * <strong>禁止</strong>仅凭 {@code refund_id != null} 当冲销跳过再生叶。</p>
+     *
+     * @return 再生正向叶时为 true
+     */
+    public boolean isReverseSettleWorkingLeaf() {
+        if (this.refundId == null) {
+            return false;
+        }
+        // 冲销负向留痕不是再生叶
+        if (this.isPricingOffsetLine()) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 写入折率类收费折扣结算快照（BR-OPC-032 / BR-IP-STL-025）。
+     *
+     * <p>{@code discountAmount}=折后应收；{@code systemDiscountPrice}=行优惠额（原价−折后）；
      * {@code totalPrice}/{@code baseAmount} 保持原价不变。</p>
      *
      * @param discountedReceivable 折后应收（结算 2 位）
-     * @param discountGap          优惠额（结算 2 位）
-     * @param settleRate           有效折扣率
+     * @param discountGap          行优惠额（结算 2 位）
+     * @param settleRate           有效折扣率 (0,1]
      * @param sourceEnum           来源 code（CONFIG/CASHIER）
+     * @param packageBusNo         本笔套餐编号；可空
      */
     public void applySettleDiscountSnapshot(
         BigDecimal discountedReceivable,
         BigDecimal discountGap,
         BigDecimal settleRate,
-        String sourceEnum
+        String sourceEnum,
+        String packageBusNo
     ) {
         // 折后应收写入 discount_amount（与费用明细应收口径一致）
         this.discountAmount = discountedReceivable;
@@ -324,5 +376,20 @@ public class ChargeItem extends BaseAuditedEntity {
         this.systemDiscountPrice = discountGap;
         this.settleDiscountRate = settleRate;
         this.settleDiscountSourceEnum = sourceEnum;
+        this.settleDiscountPackageBusNo = packageBusNo;
+    }
+
+    /**
+     * 写入金额/抹零参与审计（BR-OPC-029）：不改行价与行优惠额，仅标记套餐与来源 AMOUNT。
+     *
+     * <p>{@code settle_discount_rate} 保持空——金额路径无行折率。</p>
+     *
+     * @param packageBusNo 本笔套餐编号；不可空
+     */
+    public void applySettleAmountParticipationAudit(String packageBusNo) {
+        this.settleDiscountSourceEnum = SettleDiscountSource.AMOUNT.getCode();
+        this.settleDiscountPackageBusNo = packageBusNo;
+        // 金额路径禁止写折率，避免统计误把抹零单当折率单
+        this.settleDiscountRate = null;
     }
 }

@@ -35,7 +35,7 @@ public class DocumentDataItemIndex extends BaseAuditedEntity {
     private String nodeType;
 
     /**
-     * 数据项名，对应节点 attrs.name
+     * 数据项名 / 控件 conceptId
      */
     @Size(max = 128)
     @Column(name = "data_item_name", length = 128, nullable = false)

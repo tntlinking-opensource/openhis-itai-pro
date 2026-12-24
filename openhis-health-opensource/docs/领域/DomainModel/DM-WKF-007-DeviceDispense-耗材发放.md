@@ -2,7 +2,7 @@
 
 > **限界上下文**：WKF 域 · 耗材发放管理  
 > **聚合类型**：实体聚合  
-> **版本**：v1.2.11
+> **版本**：v1.2.18
 
 ---
 
@@ -144,6 +144,7 @@ DeviceDispense 聚合根的属性定义，对应 `wkf_device_dispense` 表。
 | 就诊标识    | `encounter_id`              | `Long`       | 是   | 就诊                       |
 | 发放人标识   | `performer_id`              | `Long`       | 否   | 发药人                      |
 | 发放器材房标识 | `location_id`               | `Long`       | 否   | 器材房                      |
+| 发放货位标识 | `location_store_id`         | `Long`       | 否   | 发放事实货位（**STORE** 子节点）；器材房已启用货位时落库非空；开立 **DeviceRequest 不选货位**（**DD-库存货位**） |
 | 发放类型编码  | `part_type_code`            | `String`     | 否   | 历史字段；耗材侧未使用                 |
 | 已发放数量   | `dispense_quantity`         | `BigDecimal` | 否   | 实际已发放量                   |
 | 配药人标识   | `preparer_id`               | `Long`       | 否   | 配药人                      |
@@ -219,7 +220,7 @@ DeviceDispense 聚合根的属性定义，对应 `wkf_device_dispense` 表。
 | 名称              | 职责                                                                                       |
 | --------------- | ---------------------------------------------------------------------------------------- |
 | **发放状态快照**      | 联合 `status_enum` 与 `not_performed_reason_enum`，统一终态判断与可否继续发放的门禁。                         |
-| **库存扣减口径（五元组）** | `device_def_id` + `lot_number` + `quantity` + `unit_code` + `location_id`，与库存域扣减/回补请求一致。 |
+| **库存扣减口径（条件六元组）** | 基座：`device_def_id` + `lot_number` + `quantity` + `unit_code` + `location_id`；器材房已启用货位时再叠加发放行 **`location_store_id`**（与库存域扣减/回补及 **DD-库存货位** 一致）。 |
 | **追溯标识打包**      | 逗号分隔 `trace_no` 的拆分、规范化；无实物码时的**占位生成**须闭合应发数量且不削弱 **BR-DD-002**（策略以落库与交互契约为准）。           |
 
 
@@ -720,7 +721,7 @@ DeviceDispense 聚合根的属性定义，对应 `wkf_device_dispense` 表。
 
 #### 6.2.16 医嘱开立目录占用（`listDeviceDispensesForOrderCatalogOccupancy`）
 
-- **业务意义**：IF-DOR-11 候选库位×目录耗材定义批量规格查询（**不限就诊**；`DRAFT`/`PREPARATION` **不**按 `limitTime` 过期，直至执行或取消释放；与药品侧 24h 窗不同，见 **BR-DD-QRY-003**）。
+- **业务意义**：IF-DOR-11 候选库位×目录耗材定义批量规格查询（**不限就诊**；`DRAFT` 须 `now < limitTime`（约 2h）；`PREPARATION` **不**按 `limitTime` 过期，直至执行或取消释放；与药品待发约 24h 窗不同，见 **BR-DD-QRY-003**）。
 
 #### 6.2.17 发放→请求反查（`mapDeviceDispenseIdsToDeviceReqIds`）
 
@@ -798,14 +799,14 @@ DeviceDispense 聚合根的属性定义，对应 `wkf_device_dispense` 表。
 | BR-DD-003     | 停止/作废须写原因     | `not_performed_reason_enum` 必填；**作废未发**进入 `DECLINED`，**停发/退费终止未发**进入 `STOPPED`；准入状态集合以实现状态机为准。                                                     |
 | BR-DD-004     | 库存校验通过后才能完成发放 | 发放确认前须通过库存可用性校验；含**同批号停供**（如库存态 `RETIRED`）禁发；**应发量折算最小单位**后不得大于可用量；失败则整单不进入完成态。                                                                    |
 | BR-DD-005     | 配药人与发药人分离     | 工作台发放须满足双人规则；若同时传入 `preparer_id` 与当前发药人，**二者不得相同**。                                                                                                |
-| BR-DD-006     | 限制时间窗口        | 草稿与执行生成行的 `limit_time` 窗口不同（如 `+2h` / `+24h`，以落库与交互契约为准；耗材预减读侧忽略过期，见 **BR-DD-QRY-003**）                                                                                           |
+| BR-DD-006     | 限制时间窗口        | 草稿与执行生成行的 `limit_time` 窗口不同（如 `+2h` / `+24h`，以落库与交互契约为准）；目录预减读侧：草稿须未过期，待发忽略过期（见 **BR-DD-QRY-003**）                                                                                           |
 | BR-DD-007     | 追溯与批号一致       | 追加至 `cus_trace_number` + `cus_trace_number_flow`（**DM-CUS-011**）的轨迹须与发放行 `lot_number`、`trace_no`、业务单据锚点一致；**有码**时逐码 OUT/IN 语义闭合；**无码**时占位策略须满足数量闭合且不削弱 **BR-DD-002**。 |
 | BR-DD-008     | 退耗材幂等         | `REFUNDED` 终态不得重复退；重复请求须拒绝或可安全忽略（以落库与交互契约为准）。                                                                                                      |
 | BR-DD-009     | 取消执行回退保留签发批号 | `COMPLETED`/`PREPARED` → `PREPARATION` 类回退须**保留**签发 `lot_number`（护士不重跑 FIFO）；清空 `trace_no`，`dispense_quantity` 归零并清空拣配/发放操作字段。待退行/回退草稿亦**不得**置空已锁定批号。 |
 | BR-DD-017     | 查询/校验/写入分层    | 读侧不写库；写前 `mustGet`* / `validate`* 与QueryService 列表查询分层，不得以工作台 SQL 替代领域写模型为唯一事实源。                                                                                |
 | BR-DD-QRY-001 | 写前必回写模型       | 批量写前须按主键重新加载写模型并逐条校验，**不得**仅以列表/投影结果作为唯一事实源。                                                                                                       |
 | BR-DD-QRY-002 | 待发核对发放展示合并    | 工作台可将 `PREPARATION` / `PREPARED` / `IN_PROGRESS` 合并为「待发核对发放」列表口径展示，与 **§4.3** 脚注中「待发药」合并展示**同指**（集成层须显式映射）。                                        |
-| BR-DD-QRY-003 | 预减占用口径        | 预减统计仅计入 `DRAFT` / `PREPARATION` 且未逻辑删除的行；**不**按 `limit_time` 过期释放（与药品目录预减约 24h 窗不同）。须护士执行推进或签退/取消释放后才不再计入可用量预减。                                                                              |
+| BR-DD-QRY-003 | 预减占用口径        | 预减统计计入未逻辑删除的 `DRAFT` / `PREPARATION`：`DRAFT` 须 `now < limit_time`（约 2h，与药品草稿同窗）；`PREPARATION` **不**按 `limit_time` 过期（与药品待发约 24h 不同），须执行推进或签退/取消后才不再计入。                                                                              |
 
 
 ### 7.1 过程约定（PR-DD）
@@ -907,7 +908,7 @@ DeviceRequest ──触发──> DeviceDispense（DRAFT / PREPARATION）
 | 条件    | 说明                                                 |
 | ----- | -------------------------------------------------- |
 | 状态范围  | 仅 `DRAFT` 与 `PREPARATION`                          |
-| 时间窗   | **无过期窗**：待发一直预占至执行或取消（`limit_time` 仍可落库作审计/兼容，读侧预减忽略） |
+| 时间窗   | **草稿**：`now < limit_time`（约 2h）；**待发**：一直预占至执行或取消（`limit_time` 仍落库作审计/兼容，读侧预减忽略） |
 | 聚合维度  | 以耗材定义、库房/位置、批号等五元组口径与库存域对齐（见 **§4.3** 值对象说明）       |
 | 与真实库存 | 预减为读侧/统计语义；**实际扣减以库存域校验与发放确认写路径为准**（**BR-DD-004**） |
 
@@ -935,6 +936,8 @@ DeviceRequest ──触发──> DeviceDispense（DRAFT / PREPARATION）
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.2.18 | 2026-11-30 | **BR-DD-QRY-003 / §6.2.16 / §9.3（代码先行回写）**：耗材草稿预占约 2h（`now < limitTime`）；待发一直占至执行或取消；对齐 `DeviceDispenseQueryService#listDeviceDispensesForOrderCatalogOccupancy` / **AS-OP-DOR-003 · BR-ORD-011** |
+| v1.2.17 | 2026-11-19 | **展示口径（DD §6.2 v1.22）**：空 `location_store_id` 不写「库房级」占位；与药品发放对称 |
 | v1.2.16 | 2026-10-18 | **模式 B**：§9.1 临时路径自动扣库——请求有 `lotNumber` 锁批定批，空则 FIFO；同事务待扣预减；对齐 **AS-IP-NUR-005 v2.25** / **DM-WKF-003 v1.2.15** |
 | v1.2.15 | 2026-08-24 | 交叉文案：药品待发预占窗对照 **12h→24h**（耗材不过期不变）；对齐 **AS-OP-DOR-003 v1.67** / **DM-MED-002** |
 | v1.2.14 | 2026-08-24 | **BR-DD-QRY-003 / §6.2.16 / §9.3**：耗材目录预占**不过期**（待发一直占至执行或取消）；与药品约 12h `limitTime` 窗分流；交叉 **AS-OP-DOR-003 · BR-ORD-011** |

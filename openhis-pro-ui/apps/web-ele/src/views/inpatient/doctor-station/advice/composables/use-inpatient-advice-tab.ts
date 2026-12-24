@@ -37,11 +37,13 @@ import { formatDateTime } from '@zxplat/utils';
 import dayjs from 'dayjs';
 import { ElMessage, ElTable } from 'element-plus';
 
+import { resolveUserFacingApiMessage } from '#/utils/format/api-message';
 import {
   httpCancelStopLongTermInpatientDoctorStationAdvice,
   httpChangeInpatientDoctorStationAdviceBusinessTime,
   httpAppendSkinTestCompanionForLongTermMedication,
   httpChangeLongTermMedicationDoseInpatientDoctorStationAdvice,
+  httpCorrectSettledEntrustInpatientDoctorStationAdvice,
   httpInitInpatientDoctorStationAdvice,
   httpListInpatientDoctorStationAdvice,
   httpPageInpatientDoctorStationAdviceCatalog,
@@ -60,6 +62,7 @@ import { isEncounterClinicalOrderMutationBlocked } from '#/utils/inpatient/encou
 import {
   validateChangeOpenedBusinessTime,
   validateChangeStopBusinessTime,
+  validateSettledEntrustCorrectionExecuteNotAfterDischarge,
 } from '#/utils/inpatient/encounter-order-time-bounds';
 
 import { useInpatientDoctorPatientStore } from '../../doctorPatientStore';
@@ -81,12 +84,23 @@ import { getChargeTypeListApi } from '#/api/core/common';
 import type { AdviceListTimeSortOrder } from '../services/advice-list';
 import {
   flattenAdviceRowsForResourceOps,
+  getAdviceStatusTagClass,
   getAdviceStatusTagType,
+  isEntrustAdviceRow,
   mapCatalogRowToOption,
   mergeMedicationAdviceRowsForListDisplay,
+  prepareInpatientAdviceListWithServiceApplyBoundChildren,
 } from '../services/advice-list';
-import { buildAdviceDraftLines } from '../services/advice-medication-draft';
-import { saveInpatientAdviceDraftBatchWithManualUsageBind } from '../services/inpatient-advice-draft-save.service';
+import {
+  buildAdviceDraftDeleteLineFromDrugItem,
+  buildAdviceDraftLines,
+  clearRequestIdForReplacedMedicationDefinitions,
+  collectRemovedAdviceDraftDeleteLines,
+} from '../services/advice-medication-draft';
+import {
+  saveInpatientAdviceDraftBatchDirect,
+  saveInpatientAdviceDraftBatchWithManualUsageBind,
+} from '../services/inpatient-advice-draft-save.service';
 import {
   inferAdviceLineEditorKind,
   isEntrustAdviceDrugItem,
@@ -144,6 +158,11 @@ export interface UseInpatientAdviceTabProps {
    * 列表行展示「执行记录」入口（病案首页医嘱侧栏为 true；医生站开立不传）。
    */
   showExecutionRecord?: boolean;
+  /**
+   * 结算后嘱托改错入口（病案首页已结算且病案未归档时为 true）。
+   * 与 forceWriteDisabled 独立：只读会话仍可对本开立人的嘱托行改错。
+   */
+  allowSettledEntrustCorrection?: boolean;
 }
 
 /** 住院医生站「开立医嘱」页签：与门诊同构的独立实现，对接住院医嘱开立应用服务 */
@@ -193,7 +212,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
   const changeDoseSourceRequestId = ref('');
   /** 改量且源嘱在用：可编辑停嘱时间（默认当前） */
   const changeDoseStopTimeEditable = ref(false);
-  /** 改量停嘱时间（DatePicker：YYYY-MM-DD HH:mm） */
+  /** 改量停嘱时间（DatePicker：YYYY-MM-DD HH:mm:ss） */
   const changeDoseStopTime = ref('');
   /** 改量源嘱开立时刻（校验停嘱时间用） */
   const changeDoseSourceOpenedTimeRaw = ref('');
@@ -307,8 +326,8 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     return 'selectedId' in item;
   }
 
-  /** 表格数据：编辑模式时在首行插入占位 editor 行 */
-  const getTableRows = () => {
+  /** 表格数据：编辑模式插入占位 editor 行；工作区按双击锚点决定插在哪一行 */
+  const tableRowsWithEditor = computed((): AdviceRowItem[] => {
     if (!showEditor.value) return rows.value;
     return [
       {
@@ -327,7 +346,8 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
       } as AdviceRowItem,
       ...rows.value,
     ];
-  };
+  });
+  const getTableRows = () => tableRowsWithEditor.value;
 
   /** Element 合并单元格：editor 行占满除选择列外的所有列 */
   const handleSpanMethod = ({ columnIndex, row }: { columnIndex: number; row: AdviceRowItem }) => {
@@ -344,12 +364,75 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
   };
 
   /** 退出改量编辑态（不清编辑卡本身） */
+  /** 结算后嘱托改错：锚定源嘱主键（非空即改错编辑态） */
+  const entrustCorrectionRequestId = ref('');
+  /** 改错开立时间（编辑卡顶栏 / 保存提交） */
+  const entrustCorrectionOpenedTimeRaw = ref('');
+  /** 改错停嘱时间（已停嘱可改；空表示不传停嘱） */
+  const entrustCorrectionStopTimeRaw = ref('');
+  /** 改错是否展示停嘱时间（源嘱已停嘱） */
+  const entrustCorrectionStopTimeEditable = ref(false);
+  /** 改错源行正文快照（仅行内改时提交时回填） */
+  const entrustCorrectionContentRaw = ref('');
+  const entrustCorrectionMode = computed(() =>
+    Boolean(entrustCorrectionRequestId.value.trim()),
+  );
+
+  /** 清空改量态 */
   const clearChangeDoseMode = () => {
     changeDoseSourceRequestId.value = '';
     changeDoseStopTimeEditable.value = false;
     changeDoseStopTime.value = '';
     changeDoseSourceOpenedTimeRaw.value = '';
   };
+
+  /** 清空结算后嘱托改错态 */
+  const clearEntrustCorrectionMode = () => {
+    entrustCorrectionRequestId.value = '';
+    entrustCorrectionOpenedTimeRaw.value = '';
+    entrustCorrectionStopTimeRaw.value = '';
+    entrustCorrectionStopTimeEditable.value = false;
+    entrustCorrectionContentRaw.value = '';
+  };
+
+  /**
+   * 当前行是否允许结算后嘱托改错（病案入口 + 嘱托 + 本人开立）。
+   *
+   * @param row 列表行
+   * @return 是否可改错
+   */
+  function isSettledEntrustCorrectionEligible(row: AdviceRowItem): boolean {
+    if (!props.allowSettledEntrustCorrection || row.isEditor) {
+      return false;
+    }
+    if (!isEntrustAdviceRow(row)) {
+      return false;
+    }
+    return Boolean(row.isAuthoredByCurrentUser);
+  }
+
+  /**
+   * 编辑卡插在表首行：列表滚到底再点「新增」时滚回顶部，避免看不见开立区。
+   */
+  function scrollAdviceTableToFirstRow() {
+    const table = adviceTableRef.value as
+      | (InstanceType<typeof ElTable> & {
+          $el?: HTMLElement;
+          setScrollTop?: (top: number) => void;
+        })
+      | undefined;
+    if (!table) return;
+    table.setScrollTop?.(0);
+    const root = table.$el;
+    if (!root) return;
+    root
+      .querySelectorAll<HTMLElement>(
+        '.el-table__body-wrapper, .el-table__body-wrapper .el-scrollbar__wrap',
+      )
+      .forEach((el) => {
+        el.scrollTop = 0;
+      });
+  }
 
   /** 打开空白西药编辑卡片 */
   const handleAdd = async () => {
@@ -362,6 +445,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
       if (!ok) return;
     }
     clearChangeDoseMode();
+    clearEntrustCorrectionMode();
     editingAdviceResourceType.value = '';
     editorInitialGroup.value = [];
     showEditor.value = true;
@@ -370,7 +454,12 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
       resolveDefaultInpatientAdviceTherapyType(listTherapyFilter.value),
     );
     void nextTick(() => {
+      scrollAdviceTableToFirstRow();
       bumpOrderSelectExpand();
+      // 编辑卡撑高后 EP 可能重算滚动，再钉一次到顶
+      void nextTick(() => {
+        scrollAdviceTableToFirstRow();
+      });
     });
   };
 
@@ -422,8 +511,12 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     const catalogRate = String(catalogOpt.rateCode ?? '').trim();
     const uCode = String(catalogOpt.defaultUnitCode ?? '').trim() || '次';
     const uName = String(catalogOpt.defaultUnitName ?? '').trim() || uCode;
-    const orgId = String(catalogOpt.defaultPerformOrgId ?? '').trim();
-    const orgName = String(catalogOpt.defaultPerformOrgName ?? '').trim();
+    // 目录默认执行科室若为空（后端已剔除医院根），回落当前就诊开立科室
+    const catalogOrgId = String(catalogOpt.defaultPerformOrgId ?? '').trim();
+    const orgId = catalogOrgId || String(organizationUnitId ?? '').trim();
+    const orgName = catalogOrgId
+      ? String(catalogOpt.defaultPerformOrgName ?? '').trim()
+      : '';
     const seedBase = createAdviceDrugItem(
       {
         selectedId: String(catalogOpt.id ?? '').trim(),
@@ -462,10 +555,14 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     };
     editingAdviceResourceType.value = 'SERVICE';
     clearChangeDoseMode();
+    clearEntrustCorrectionMode();
     editorInitialGroup.value = [seed];
     showEditor.value = true;
     editorSessionNonce.value += 1;
     editorForm.value = createEditForm(therapy);
+    void nextTick(() => {
+      scrollAdviceTableToFirstRow();
+    });
   };
 
   /** 过滤虚拟 editor 行 */
@@ -529,23 +626,23 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
           signTargets: targets,
         });
         if (res.success === false) {
-          ElMessage.error(String(res.message || '').trim() || '签发失败');
+          ElMessage.error(resolveUserFacingApiMessage(res.message, '签发失败'));
           return;
         }
-        ElMessage.success(String(res.message || '').trim() || '签发成功');
+        ElMessage.success(resolveUserFacingApiMessage(res.message, '签发成功'));
         clearAdviceTableSelection();
         await loadAdviceList();
       } catch (error: unknown) {
-        const msg =
+        const raw =
           error && typeof error === 'object' && 'message' in error
-            ? String((error as { message?: unknown }).message)
-            : '签发失败';
-        ElMessage.error(msg);
+            ? (error as { message?: unknown }).message
+            : '';
+        ElMessage.error(resolveUserFacingApiMessage(raw, '签发失败'));
       }
     });
   };
 
-  /** 将勾选行批量签退 */
+  /** 将勾选行批量撤回（签退） */
   const handleWithdraw = async () => {
     if (showEditor.value && editorDirty.value) {
       ElMessage.warning('请先保存或关闭当前编辑卡片');
@@ -563,11 +660,11 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
       .map((r) => resourceKeyFromRow(r))
       .filter(Boolean) as DoctorStationAdviceResourceKeyDto[];
     if (targets.length === 0) {
-      ElMessage.warning('请勾选至少一条已签发且可签退的医嘱');
+      ElMessage.warning('请勾选至少一条已签发且可撤回的医嘱');
       return;
     }
     if (targets.length < flatSel.length) {
-      ElMessage.warning('已跳过不可签退行');
+      ElMessage.warning('已跳过不可撤回行');
     }
     await withAdviceMutationLoading(async () => {
       try {
@@ -577,10 +674,10 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
           targets,
         });
         if (res.success === false) {
-          ElMessage.error(String(res.message || '').trim() || '签退失败');
+          ElMessage.error(resolveUserFacingApiMessage(res.message, '撤回失败'));
           return;
         }
-        ElMessage.success(String(res.message || '').trim() || '签退成功');
+        ElMessage.success(resolveUserFacingApiMessage(res.message, '撤回成功'));
         clearAdviceTableSelection();
         await loadAdviceList();
       } catch (error: unknown) {
@@ -588,11 +685,11 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
           await loadAdviceList();
           return;
         }
-        const msg =
+        const raw =
           error && typeof error === 'object' && 'message' in error
-            ? String((error as { message?: unknown }).message)
-            : '签退失败';
-        ElMessage.error(msg);
+            ? (error as { message?: unknown }).message
+            : '';
+        ElMessage.error(resolveUserFacingApiMessage(raw, '撤回失败'));
       }
     });
   };
@@ -632,7 +729,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
       selectedPatient?.startTime ?? selectedPatient?.admissionTime ?? '',
     ).trim();
     const dischargeTime = String(selectedPatient?.endTime ?? '').trim();
-    const stopNow = dayjs().format('YYYY-MM-DD HH:mm:ss');
+    const stopNow = dayjs().second(0).millisecond(0).format('YYYY-MM-DD HH:mm:ss');
     for (const row of stoppable) {
       // 仅用接口原始开立时刻，避免列表展示分钟文案丢秒导致误拦
       const openedRaw = String(row.openedTimeRaw ?? '').trim();
@@ -814,7 +911,9 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     // 在用改量须传停嘱时间；已停源嘱后端忽略 stopTime
     const sourceStopped = rowLooksStopped(row);
     changeDoseStopTimeEditable.value = !sourceStopped;
-    changeDoseStopTime.value = sourceStopped ? '' : dayjs().format('YYYY-MM-DD HH:mm');
+    changeDoseStopTime.value = sourceStopped
+      ? ''
+      : dayjs().second(0).millisecond(0).format('YYYY-MM-DD HH:mm:ss');
     changeDoseSourceOpenedTimeRaw.value = String(row.openedTimeRaw ?? '').trim();
     editorOpening.value = true;
     try {
@@ -834,12 +933,12 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     }
   };
 
-  /** 起止时间就地改时（点时间展开 DatePicker；精确到分钟） */
+  /** 起止时间就地改时（点时间展开 DatePicker；精确到秒，缺省秒为 00） */
   const inlineBusinessTimeEdit = reactive({
     rowKey: '',
     timeKind: 'OPENED' as 'OPENED' | 'STOP',
     title: '',
-    /** DatePicker 值：YYYY-MM-DD HH:mm */
+    /** DatePicker 值：YYYY-MM-DD HH:mm:ss */
     value: '',
     requestId: '',
     productTableName: '',
@@ -896,7 +995,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     return `${matched[1]}T${matched[2]}:${sec}`;
   };
 
-  /** 原始/展示时间 → DatePicker 用 YYYY-MM-DD HH:mm */
+  /** 原始/展示时间 → DatePicker 用 YYYY-MM-DD HH:mm:ss（缺秒补 00） */
   const toBusinessTimePickerValue = (raw?: string, displayFallback?: string): string => {
     const fromRaw = String(raw ?? '').trim();
     let source = '';
@@ -909,23 +1008,31 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     if (!source) {
       source = String(displayFallback ?? '').trim();
     }
-    const matched = source.match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2})/);
+    const matched = source.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(?::(\d{2}))?/);
     if (matched) {
-      return String(matched[1] ?? '').replaceAll('T', ' ');
+      return `${matched[1]} ${matched[2]}:${matched[3] || '00'}`;
     }
     return source;
   };
 
-  /** 当前行是否可点选改开立时间 */
+  /** 当前行是否可点选改开立时间（改错走编辑卡顶栏，列表起止时间只读） */
   const canEditOpenedBusinessTime = (row: AdviceRowItem): boolean => {
+    // 病案改错入口：列表起止时间禁止点选，时间改在编辑卡内
+    if (props.allowSettledEntrustCorrection) {
+      return false;
+    }
     if (adviceWriteDisabled.value || row.isEditor) {
       return false;
     }
     return Boolean(String(row.requestId ?? '').trim() && productTableNameForAdviceRow(row));
   };
 
-  /** 当前行是否可点选改停嘱时间（仅已停嘱长期） */
+  /** 当前行是否可点选改停嘱时间（仅已停嘱长期；改错走编辑卡顶栏） */
   const canEditStopBusinessTime = (row: AdviceRowItem): boolean => {
+    // 病案改错入口：列表起止时间禁止点选，时间改在编辑卡内
+    if (props.allowSettledEntrustCorrection) {
+      return false;
+    }
     if (adviceWriteDisabled.value) {
       return false;
     }
@@ -1057,6 +1164,43 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     }
     // 先退出编辑再提交，避免面板关闭事件清空状态；targets 已快照
     cancelInlineBusinessTimeEdit();
+    // 结算后嘱托改错：改时走 IF-IP-DOR-29（同步校对/停嘱校对/执行），不走 IF-IP-DOR-26
+    if (editRow && isSettledEntrustCorrectionEligible(editRow)) {
+      const requestId = String(editRow.requestId ?? '').trim();
+      const content = String(
+        editRow.entrustContent ?? entrustCorrectionContentRaw.value ?? editRow.content ?? '',
+      ).trim();
+      const openedRaw =
+        timeKind === 'OPENED'
+          ? newTime
+          : String(editRow.openedTimeRaw ?? entrustCorrectionOpenedTimeRaw.value ?? '').trim();
+      const stopRaw =
+        timeKind === 'STOP'
+          ? newTime
+          : String(editRow.stopTimeRaw ?? entrustCorrectionStopTimeRaw.value ?? '').trim();
+      await withAdviceMutationLoading(async () => {
+        const ok = await submitSettledEntrustCorrection({
+          requestId,
+          entrustContent: content,
+          newOpenedTime: openedRaw,
+          ...(stopRaw ? { newStopTime: stopRaw } : {}),
+        });
+        if (!ok) {
+          await loadAdviceList();
+          return;
+        }
+        // 改错态下同步源行时间快照，便于随后保存正文
+        if (timeKind === 'OPENED') {
+          entrustCorrectionOpenedTimeRaw.value = toBusinessTimePickerValue(newTime, newTime);
+        } else {
+          entrustCorrectionStopTimeRaw.value = toBusinessTimePickerValue(newTime, newTime);
+        }
+        ElMessage.success(`${title}成功`);
+        clearAdviceTableSelection();
+        await loadAdviceList();
+      });
+      return;
+    }
     await withAdviceMutationLoading(async () => {
       let failMsg = '';
       // 后端无成组扩写；同一 newTime 对组内每条 request 逐行提交
@@ -1122,7 +1266,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
 
   /**
    * 批量改开立时间：勾选行统一写成同一时刻（IF-IP-DOR-26 逐行调用）。
-   * @param pickerValue DatePicker 值 YYYY-MM-DD HH:mm
+   * @param pickerValue DatePicker 值 YYYY-MM-DD HH:mm:ss
    */
   const handleBatchChangeOpenedBusinessTime = async (pickerValue: string) => {
     if (showEditor.value && editorDirty.value) {
@@ -1230,7 +1374,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
 
   /**
    * 批量改停嘱时间：勾选行统一写成同一时刻（IF-IP-DOR-26 逐行调用）。
-   * @param pickerValue DatePicker 值 YYYY-MM-DD HH:mm
+   * @param pickerValue DatePicker 值 YYYY-MM-DD HH:mm:ss
    */
   const handleBatchChangeStopBusinessTime = async (pickerValue: string) => {
     if (showEditor.value && editorDirty.value) {
@@ -1525,11 +1669,13 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
 
   /** 按当前时间排序方向，用缓存的原始行重算列表 */
   function applyAdviceListFromSource() {
-    rows.value = mergeMedicationAdviceRowsForListDisplay(
+    const merged = mergeMedicationAdviceRowsForListDisplay(
       adviceListSourceDtos.value,
       timeSortOrder.value,
       { includeTcmPrescriptions: props.includeTcmPrescriptions === true },
     );
+    // 同申请单一行；耗材/采血费等挂主行辅助行（对齐门诊）
+    rows.value = prepareInpatientAdviceListWithServiceApplyBoundChildren(merged);
   }
 
   /** 表头切换开立时间升序 / 倒序（仅两种状态） */
@@ -1683,11 +1829,15 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     }
   }
 
-  async function hydrateAdviceDrugItemsForEdit(rows: AdviceRowItem[]): Promise<AdviceDrugItem[]> {
+  async function hydrateAdviceDrugItemsForEdit(
+    rows: AdviceRowItem[],
+    options?: { skipCatalog?: boolean },
+  ): Promise<AdviceDrugItem[]> {
     const keys = rows
       .map((row) => prepickedKeyFromListRow(row))
       .filter((k): k is PrepickedProductKeyDto => k !== null);
-    const catalogList = await fetchCatalogOptionsByPrepickedKeys(keys);
+    // 目录分页查询较重（库存库位/定价）；仅用列表行回填时跳过
+    const catalogList = options?.skipCatalog ? [] : await fetchCatalogOptionsByPrepickedKeys(keys);
     const catalogMap = new Map<string, AdviceProductOption>();
     for (const opt of catalogList) {
       const id = String(opt.productDefinitionId ?? '').trim();
@@ -1740,8 +1890,160 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     editorDirty.value = false;
     editingAdviceResourceType.value = '';
     clearChangeDoseMode();
+    clearEntrustCorrectionMode();
     editorInitialGroup.value = [];
   };
+
+  /**
+   * 结算后嘱托改错：打开编辑卡改正文 + 顶栏开立/停嘱时间，一次保存提交。
+   *
+   * @param row 本人开立的嘱托行
+   */
+  const handleOpenSettledEntrustCorrection = async (row: AdviceRowItem) => {
+    if (!isSettledEntrustCorrectionEligible(row)) {
+      ElMessage.warning('仅本人开立的嘱托医嘱可改错');
+      return;
+    }
+    if (showEditor.value && editorDirty.value) {
+      ElMessage.warning('请先保存或关闭当前编辑卡片');
+      return;
+    }
+    const requestId = String(row.requestId ?? '').trim();
+    if (!requestId) {
+      ElMessage.warning('缺少医嘱主键');
+      return;
+    }
+    clearChangeDoseMode();
+    editingAdviceResourceType.value = (row.resourceType || 'SERVICE').trim();
+    entrustCorrectionRequestId.value = requestId;
+    // 与行内改时同一归一：避免列表展示串无法过保存校验
+    entrustCorrectionOpenedTimeRaw.value = toBusinessTimePickerValue(
+      row.openedTimeRaw,
+      row.startTime,
+    );
+    const stopPicker = toBusinessTimePickerValue(row.stopTimeRaw, row.endTime);
+    const stopped =
+      rowLooksStopped(row) || Boolean(String(row.stopTimeRaw ?? '').trim());
+    entrustCorrectionStopTimeEditable.value = stopped;
+    entrustCorrectionStopTimeRaw.value = stopped ? stopPicker : '';
+    entrustCorrectionContentRaw.value = String(row.entrustContent ?? row.content ?? '').trim();
+    editorOpening.value = true;
+    try {
+      // 改错只动正文/频次/时间，目录的单价与单位用不上，直接用列表行回填
+      const hydrated = await hydrateAdviceDrugItemsForEdit([row], { skipCatalog: true });
+      editorInitialGroup.value = hydrated.map((item, index) => ({
+        ...item,
+        // 资格已按嘱托判定；列表行类目可能只落在 serviceCategoryEnum，保存门禁按此识别嘱托
+        catalogCategoryCode: INPATIENT_ENTRUST_CATEGORY_CODE,
+        expanded: index === 0,
+      }));
+      showEditor.value = true;
+      clearAdviceTableSelection();
+    } catch {
+      clearEntrustCorrectionMode();
+      ElMessage.error('加载嘱托编辑数据失败');
+    } finally {
+      editorOpening.value = false;
+    }
+  };
+
+  /**
+   * 提交结算后嘱托改错（IF-IP-DOR-29）。
+   *
+   * @param params 正文与开立/停嘱时间
+   */
+  async function submitSettledEntrustCorrection(params: {
+    entrustContent: string;
+    newOpenedTime: string;
+    newStopTime?: string;
+    rateCode?: string;
+    requestId: string;
+  }): Promise<boolean> {
+    const encounterId = props.encounterId?.trim() || '';
+    const patientId = props.patientId?.trim() || '';
+    if (!encounterId || !patientId) {
+      ElMessage.warning('缺少就诊或患者信息');
+      return false;
+    }
+    const content = String(params.entrustContent ?? '').trim();
+    if (!content) {
+      ElMessage.warning('请填写嘱托内容');
+      return false;
+    }
+    const opened = normalizeBusinessTimeInput(params.newOpenedTime);
+    if (!opened) {
+      ElMessage.warning('请选择有效开立时间');
+      return false;
+    }
+    let stopIso: string | undefined;
+    const stopRaw = String(params.newStopTime ?? '').trim();
+    if (stopRaw) {
+      const stopNorm = normalizeBusinessTimeInput(stopRaw);
+      if (!stopNorm) {
+        ElMessage.warning('请选择有效停嘱时间');
+        return false;
+      }
+      stopIso = stopNorm;
+    }
+    // 与 IF-IP-DOR-26 同口径：开立/停嘱不得早于入院、不得晚于出院；停嘱须晚于开立
+    const selectedPatient = doctorPatientStore.selectedPatient;
+    const admissionTime = String(
+      selectedPatient?.startTime ?? selectedPatient?.admissionTime ?? '',
+    ).trim();
+    const dischargeTime = String(selectedPatient?.endTime ?? '').trim();
+    const openedBoundErr = validateChangeOpenedBusinessTime(opened, {
+      admissionTime,
+      dischargeTime,
+    });
+    if (openedBoundErr) {
+      ElMessage.warning(openedBoundErr);
+      return false;
+    }
+    // 代执行=开立+2分钟，亦不得晚于出院
+    const executeBoundErr = validateSettledEntrustCorrectionExecuteNotAfterDischarge(
+      opened,
+      dischargeTime,
+    );
+    if (executeBoundErr) {
+      ElMessage.warning(executeBoundErr);
+      return false;
+    }
+    if (stopIso) {
+      const stopBoundErr = validateChangeStopBusinessTime(stopIso, {
+        admissionTime,
+        dischargeTime,
+        openedTime: opened,
+      });
+      if (stopBoundErr) {
+        ElMessage.warning(stopBoundErr);
+        return false;
+      }
+    }
+    try {
+      const rateCode = String(params.rateCode ?? '').trim();
+      const res = await httpCorrectSettledEntrustInpatientDoctorStationAdvice({
+        encounterId,
+        patientId,
+        requestId: params.requestId,
+        entrustContent: content,
+        newOpenedTime: opened,
+        ...(stopIso ? { newStopTime: stopIso } : {}),
+        ...(rateCode ? { rateCode } : {}),
+      });
+      if (res.success === false) {
+        ElMessage.error(String(res.message || '').trim() || '改错失败');
+        return false;
+      }
+      return true;
+    } catch (error: unknown) {
+      const msg =
+        error && typeof error === 'object' && 'message' in error
+          ? String((error as { message?: unknown }).message)
+          : '改错失败';
+      ElMessage.error(msg);
+      return false;
+    }
+  }
 
   function isInAdviceEscOverlay(target: EventTarget | null): boolean {
     const el = target instanceof HTMLElement ? target : null;
@@ -1820,6 +2122,44 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
             : `第${n}条药品医嘱：请完善费用性质、用法、频次、单次用量、总量与单位等必填项`,
         );
       }
+      return;
+    }
+
+    // 结算后嘱托改错：正文 + 顶栏开立/停嘱时间一次提交（IF-IP-DOR-29）
+    const correctionRequestId = entrustCorrectionRequestId.value.trim();
+    if (correctionRequestId) {
+      const first = groupItems[0];
+      if (!first || !isEntrustAdviceDrugItem(first)) {
+        ElMessage.warning('改错仅支持嘱托医嘱');
+        return;
+      }
+      const content = String(first.entrustContent ?? '').trim();
+      const rateCode = String(first.frequency ?? '').trim();
+      const openedRaw = String(entrustCorrectionOpenedTimeRaw.value ?? '').trim();
+      // 仅源嘱已停嘱时提交停嘱时间
+      const stopRaw = entrustCorrectionStopTimeEditable.value
+        ? String(entrustCorrectionStopTimeRaw.value ?? '').trim()
+        : '';
+      if (entrustCorrectionStopTimeEditable.value && !stopRaw) {
+        ElMessage.warning('请选择有效停嘱时间');
+        return;
+      }
+      await withAdviceMutationLoading(async () => {
+        const ok = await submitSettledEntrustCorrection({
+          requestId: correctionRequestId,
+          entrustContent: content,
+          newOpenedTime: openedRaw,
+          ...(stopRaw ? { newStopTime: stopRaw } : {}),
+          ...(rateCode ? { rateCode } : {}),
+        });
+        if (!ok) {
+          return;
+        }
+        ElMessage.success('改错成功');
+        handleCloseEditor();
+        clearAdviceTableSelection();
+        await loadAdviceList();
+      });
       return;
     }
 
@@ -1905,7 +2245,16 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
 
     let lines: InpatientDoctorStationAdviceDraftLineRequest[];
     try {
-      lines = buildAdviceDraftLines(groupItems);
+      // 换药：UPDATE 不改 medicationId → 清空 requestId 走 CREATE，并由 removed 发出旧行 DELETE
+      const itemsForSave = clearRequestIdForReplacedMedicationDefinitions(
+        editorInitialGroup.value,
+        groupItems,
+      );
+      const removedDeleteLines = collectRemovedAdviceDraftDeleteLines(
+        editorInitialGroup.value,
+        itemsForSave,
+      );
+      lines = [...removedDeleteLines, ...buildAdviceDraftLines(itemsForSave)];
     } catch (error) {
       ElMessage.error(error instanceof Error ? error.message : '请求组包失败');
       return;
@@ -1942,6 +2291,59 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     });
   };
 
+  /** 编辑卡删除已保存行：立即以 DELETE 行提交暂存批次 */
+  const handleDeleteDrugInEditor = async (index: number, item: AdviceDrugItem) => {
+    const line = buildAdviceDraftDeleteLineFromDrugItem(item);
+    if (!line) {
+      return;
+    }
+    const encounterId = props.encounterId?.trim() || '';
+    const patientId = props.patientId?.trim() || '';
+    if (!encounterId || !patientId) {
+      ElMessage.warning('缺少就诊或患者信息，无法删除');
+      return;
+    }
+    const deletedRequestId = String(item.medicationRequestId ?? '').trim();
+    await withAdviceMutationLoading(async () => {
+      try {
+        const res = await saveInpatientAdviceDraftBatchDirect({
+          encounterId,
+          patientId,
+          lines: [line],
+        });
+        if (res.success === false) {
+          ElMessage.error(String(res.message || '').trim() || '删除失败');
+          return;
+        }
+        ElMessage.success('删除成功');
+        const nextGroup = editorInitialGroup.value.filter(
+          (row) => String(row.medicationRequestId ?? '').trim() !== deletedRequestId,
+        );
+        if (nextGroup.length === 0) {
+          showEditor.value = false;
+          editorDirty.value = false;
+          editingAdviceResourceType.value = '';
+          editorInitialGroup.value = [];
+          clearChangeDoseMode();
+        } else {
+          editorInitialGroup.value = nextGroup.map((row, rowIndex) => ({
+            ...row,
+            expanded: rowIndex === Math.min(index, nextGroup.length - 1),
+          }));
+          editorDirty.value = nextGroup.some((row) => Boolean(row.selectedId));
+        }
+        clearAdviceTableSelection();
+        await loadAdviceList();
+      } catch (error: unknown) {
+        const msg =
+          error && typeof error === 'object' && 'message' in error
+            ? String((error as { message?: unknown }).message)
+            : '删除失败';
+        ElMessage.error(msg);
+      }
+    });
+  };
+
   const handleEditorDirtyChange = (dirty: boolean) => {
     editorDirty.value = dirty;
   };
@@ -1968,6 +2370,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     }
     editingAdviceResourceType.value = (row.resourceType || '').trim();
     clearChangeDoseMode();
+    clearEntrustCorrectionMode();
     const members = row.mergedAdviceRows;
     editorOpening.value = true;
     try {
@@ -2097,6 +2500,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     editorOpening,
     editorSessionNonce,
     encounterId: computed(() => props.encounterId ?? ''),
+    getAdviceStatusTagClass,
     getAdviceStatusTagType,
     getCellClassName,
     getTableRows,
@@ -2104,6 +2508,7 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     handleAddEntrust,
     handleCloseEditor,
     handleDelete,
+    handleDeleteDrugInEditor,
     handleEditorDirtyChange,
     handleMedicationAssignGroup,
     handleMedicationUngroup,
@@ -2118,6 +2523,12 @@ export function useInpatientAdviceTab(props: UseInpatientAdviceTabProps) {
     handleCancelStopLongTerm,
     handleAppendSkinTest,
     handleChangeDose,
+    handleOpenSettledEntrustCorrection,
+    isSettledEntrustCorrectionEligible,
+    entrustCorrectionMode,
+    entrustCorrectionOpenedTimeRaw,
+    entrustCorrectionStopTimeRaw,
+    entrustCorrectionStopTimeEditable,
     changeDoseMode,
     changeDoseStopTime,
     changeDoseStopTimeEditable,

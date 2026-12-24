@@ -437,6 +437,10 @@ public class EncounterContextQueryService {
             model.setStartTime(encounter.getStartTime());
             model.setEndTime(encounter.getEndTime());
             model.setInWayCode(encounter.getInWayCode());
+            // 入院类型：日结按患者导出「来源」列
+            model.setAdmitSourceCode(encounter.getAdmitSourceCode());
+            // 治疗类别：登记弹窗回显，autoFill 写入病案 trt_type_code
+            model.setTrtTypeCode(encounter.getTrtTypeCode());
             // 医生办理意向：供登记队列/弹窗提示款台（非真实费用性质）
             model.setChargeIntent(encounter.getChargeIntent());
             model.setOutWayCode(encounter.getOutWayCode());
@@ -450,6 +454,8 @@ public class EncounterContextQueryService {
                 // 信息条回显：与门诊上下文同轴投影手机号/身份证
                 model.setPhone(patient.getPhone());
                 model.setIdCard(patient.getIdCard());
+                // 患者病历号：登记按身份证命中主档时的 busNo（评估单「病历号」取此值）
+                model.setPatientBusNo(patient.getBusNo());
                 if (patient.getBirthDate() != null) {
                     model.setBirthDate(patient.getBirthDate().atStartOfDay());
                     Date birthDate = Date.from(

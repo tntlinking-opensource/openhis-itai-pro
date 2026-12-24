@@ -7,8 +7,8 @@ import { ElMessage, ElMessageBox, ElRadioButton, ElRadioGroup } from 'element-pl
 
 import { httpGetInsurancePersonInfo } from '#/chs/api/insurance-person';
 import {
-  DEFAULT_CARD_READER_HOST,
-  DEFAULT_CARD_READER_PORT,
+  getCardReaderHost,
+  getCardReaderPort,
   DEFAULT_SFZ_DRIVER_TYPE,
   formatYbPluginError,
   invokeIdCardRead,
@@ -23,6 +23,7 @@ import {
   isSelfPayContractCategory,
   isWorkInjuryContractCategory,
 } from '#/views/outpatient/charge/register/services/charge-type-category';
+import { IDENTITY_CARD_READER_ENABLED } from '#/views/outpatient/charge/register/constants/identity-card-reader.config';
 import { readYbEcVoucherSnapshot } from '#/views/outpatient/charge/register/services/read-yb-ec-voucher';
 
 /** 收费医保凭证：身份证(02) / 社保卡(03) / 医保码(01) */
@@ -348,6 +349,18 @@ export function countInsuranceSettleGroups(rows: PendingChargeItemRowDto[]): num
 }
 
 /**
+ * 待收行是否「自费」费用性质（按项目账户合同分类，不是按人）。
+ * <p>有 {@code contractCategoryCode} 时只认自费类码；缺码时无 {@code insutype} 视为自费。</p>
+ */
+export function isPendingChargeItemSelfPayFeeNature(row: PendingChargeItemRowDto): boolean {
+  const contractCat = String(row.contractCategoryCode ?? '').trim();
+  if (contractCat) {
+    return isSelfPayContractCategory(contractCat);
+  }
+  return !String(row.insutype ?? '').trim();
+}
+
+/**
  * 是否包含医保/工伤记账项。
  * <p>必须以账户绑定的费用性质为准（{@code contractCategoryCode} / 费用性质名），
  * 禁止用药品目录 {@code chargeCategoryCode}（否则会漏读卡触发 EX-OPC-306）。</p>
@@ -471,11 +484,17 @@ export async function chooseOutpatientChargeInsuranceMedium(): Promise<null | Ou
                 selected.value = value as OutpatientChargeInsuranceMedium;
               },
             },
-            () => [
-              h(ElRadioButton, { value: 'id' }, () => '身份证'),
-              h(ElRadioButton, { value: 'yb-card' }, () => '社保卡'),
-              h(ElRadioButton, { value: 'yb-ec' }, () => '医保码'),
-            ],
+            () => {
+              const radios = [
+                h(ElRadioButton, { value: 'yb-card' }, () => '社保卡'),
+                h(ElRadioButton, { value: 'yb-ec' }, () => '医保码'),
+              ];
+              // 院点可关读身份证介质（手填证件号不受影响）
+              if (IDENTITY_CARD_READER_ENABLED) {
+                radios.unshift(h(ElRadioButton, { value: 'id' }, () => '身份证'));
+              }
+              return radios;
+            },
           ),
         ]),
       confirmButtonText: '确定',
@@ -493,8 +512,8 @@ async function resolveIdCardCredential(): Promise<null | SocialCard1101Credentia
   // 与挂号一致：用 invokeIdCardRead 解析 SignBuff；市医保 2207 对 02 明文证件号会解密失败
   const card = await invokeIdCardRead({
     FunctionId: YB_PLUGIN_FUNCTION_ID.ID_CARD,
-    IP: DEFAULT_CARD_READER_HOST,
-    PORT: DEFAULT_CARD_READER_PORT,
+    IP: getCardReaderHost(),
+    PORT: getCardReaderPort(),
     TIMEOUT: 60,
     LOG_PATH: 'C:/neu_log/',
     SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -524,8 +543,8 @@ async function resolveSocialCardCredential(): Promise<{
 } | null> {
   const card = await invokeSocialCardRead({
     FunctionId: YB_PLUGIN_FUNCTION_ID.SOCIAL_CARD,
-    IP: DEFAULT_CARD_READER_HOST,
-    PORT: DEFAULT_CARD_READER_PORT,
+    IP: getCardReaderHost(),
+    PORT: getCardReaderPort(),
     TIMEOUT: 60,
     LOG_PATH: 'C:/neu_log/',
     SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,
@@ -625,6 +644,8 @@ export async function resolveOutpatientChargeInsuranceContext(
       cardSn: credential.cardSn,
       certno: credential.certno,
       contractId,
+      // 电子凭证参保地/发卡地：省外 1101 报文头路由（空则后端回落就医地）
+      insuplcAdmdvs: issuingAdmdvs,
       mdtrtCertType: credential.mdtrtCertType,
       mdtrtCertNo: credential.mdtrtCertNo,
       psnCertType: credential.psnCertType,

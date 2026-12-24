@@ -31,7 +31,7 @@ public class DeviceCatalogEditMutation {
     /** 耗材分类。 */
     private String categoryCode;
 
-    /** 耗材类型。 */
+    /** 耗材种类（{@code device_type_code}）；入库/发药后仍可改，写侧不入 immutable。 */
     private String typeCode;
 
     /** 财务类别。 */

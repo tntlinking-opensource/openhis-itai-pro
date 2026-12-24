@@ -23,6 +23,16 @@ public interface IpSettleContextLoader {
     IpSettleContext enrichPreSettle(IpPreSettleCommand command);
 
     /**
+     * 组装出院办理上下文（2402/2405）：就诊、科室、诊断、参保身份。
+     *
+     * <p>不加载收费明细。2402 报文不含费用行，禁止走 {@link #enrichPreSettle} 的套餐/目录装载。</p>
+     *
+     * @param command 预结算快照上的就诊、契约、险种与结算模式
+     * @return 费用行为空的出院上下文
+     */
+    IpSettleContext enrichDischargeForSettle(IpPreSettleCommand command);
+
+    /**
      * 补全住院入院登记编排上下文（2401 前置）。
      *
      * @param command 调用方已填写的入院命令

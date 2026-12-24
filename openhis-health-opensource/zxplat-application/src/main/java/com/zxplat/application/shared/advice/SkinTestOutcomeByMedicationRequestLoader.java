@@ -7,16 +7,13 @@ package com.zxplat.application.shared.advice;
 import com.zxplat.domain.clinical.allergyintolerance.queries.model.AllergyIntoleranceRecordQueryModel;
 import com.zxplat.domain.clinical.allergyintolerance.service.AllergyIntoleranceQueryService;
 import com.zxplat.domain.medication.medicationrequest.queries.model.MedicationRequestListQueryModel;
-import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.ClinicalStatus;
 import com.zxplat.domain.share.enums.EnumInterface;
 import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.utils.EnumUtil;
-import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
 import com.zxplat.domain.workflow.servicerequest.entity.ServiceRequest;
 import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
-import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -38,10 +35,7 @@ import java.util.Set;
 @RequiredArgsConstructor
 public class SkinTestOutcomeByMedicationRequestLoader {
 
-    /** 皮试检查活动定义解析。 */
-    private final ActivityDefinitionQueryService activityDefinitionQueryService;
-
-    /** companion 皮试检查 SR 批量查询。 */
+    /** companion 皮试检查 SR 批量查询（按挂皮试药识别，不绑诊疗项）。 */
     private final ServiceRequestQueryService serviceRequestQueryService;
 
     /** 就诊维度过敏/皮试登记读模型。 */
@@ -90,16 +84,9 @@ public class SkinTestOutcomeByMedicationRequestLoader {
         if (skinTestMedicationRequestIds.isEmpty()) {
             return outcomeByMedicationRequestId;
         }
-        Long skinTestActivityId;
-        try {
-            skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-                GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
-        } catch (BusinessException ex) {
-            return outcomeByMedicationRequestId;
-        }
         List<ServiceRequest> companionServiceRequests = serviceRequestQueryService.listServiceRequestsByBasedOnAnchors(
             TableNameConstants.MED_MEDICATION_REQUEST, skinTestMedicationRequestIds);
-        // BR 最新覆盖：索引该皮试药下全部 companion SR id（禁止 putIfAbsent 只留首条）
+        // BR 最新覆盖：索引该皮试药下全部 companion SR id（不绑诊疗项；禁止 putIfAbsent 只留首条）
         Map<Long, Set<Long>> companionSrIdsByMedicationRequestId = new HashMap<>();
         String doctorPrescriptionSource = GenerateSource.DOCTOR_PRESCRIPTION.getCode();
         for (ServiceRequest companion : companionServiceRequests) {
@@ -107,9 +94,6 @@ public class SkinTestOutcomeByMedicationRequestLoader {
                 continue;
             }
             if (!doctorPrescriptionSource.equals(companion.getGenerateSourceEnum())) {
-                continue;
-            }
-            if (!skinTestActivityId.equals(companion.getActivityId())) {
                 continue;
             }
             if (companion.getBasedOnId() == null || companion.getId() == null) {

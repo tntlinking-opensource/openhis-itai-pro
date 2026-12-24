@@ -50,6 +50,10 @@ export interface DetailAuditGateResult {
   mdtrtId?: string;
   trigScen?: string;
   contractBusNo?: string;
+  /**
+   * 通辽 D9：是否出站 3103。false=本地确认即放行；未返回时按 true（吉林等始终反馈）。
+   */
+  feedback3103Enabled?: boolean;
   analyzeResult?: AuditAnalyzeResult;
 }
 

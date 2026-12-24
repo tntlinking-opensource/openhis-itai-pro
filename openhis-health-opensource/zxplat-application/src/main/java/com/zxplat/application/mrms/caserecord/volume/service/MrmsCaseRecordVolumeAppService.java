@@ -5,18 +5,14 @@
 package com.zxplat.application.mrms.caserecord.volume.service;
 
 import com.zxplat.application.mrms.caserecord.volume.dto.VolumeCatalogDto;
-import com.zxplat.application.mrms.caserecord.volume.dto.VolumePdfResultDto;
 import com.zxplat.application.mrms.caserecord.volume.mapper.VolumeMapper;
 import com.zxplat.application.mrms.caserecord.volume.request.GetVolumeCatalogRequest;
-import com.zxplat.application.mrms.caserecord.volume.request.PreviewVolumeRequest;
-import com.zxplat.application.mrms.caserecord.volume.support.VolumePdfComposer;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordDomainService;
 import com.zxplat.domain.share.constants.MrmsErrorCodes;
 import com.zxplat.domain.share.enums.CaseRecordStatus;
 import com.zxplat.domain.infrastructure.integration.emr.EmrDocumentExtension;
 import com.zxplat.domain.infrastructure.integration.emr.ExtensionIn.EmrDocumentListExtensionIn;
-import com.zxplat.application.shared.validator.MrmsOperatorResolver;
 import com.zxplat.domain.infrastructure.integration.emr.ExtensionOut.EmrDocumentQueryExtensionOut;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.exception.ValidationException;
@@ -28,8 +24,8 @@ import java.util.List;
 /**
  * 病案卷宗应用服务（IF-MR-Volume）。
  *
- * <p>路由前缀 {@code POST /api/app/mrmsCaseRecordVolume/*}。提供卷宗目录（首页虚拟项 + EMR 文书）
- * 与合并 PDF 预览；仅质控中/已归档病案可访问。</p>
+ * <p>路由前缀 {@code POST /api/app/mrmsCaseRecordVolume/*}。提供卷宗目录（首页虚拟项 + EMR 文书）；
+ * 仅质控中/已归档病案可访问。纸面打印改由前端 hiprint / Canvas，不再服务端出 PDF。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -37,8 +33,6 @@ public class MrmsCaseRecordVolumeAppService {
 
     private final CaseRecordDomainService caseRecordDomainService;
     private final VolumeMapper volumeMapper;
-    private final VolumePdfComposer volumePdfComposer;
-    private final MrmsOperatorResolver operatorResolver;
     private final EmrDocumentExtension emrDocumentExtension;
 
     /**
@@ -63,22 +57,6 @@ public class MrmsCaseRecordVolumeAppService {
         }
         // Asm：映射目录 DTO
         return volumeMapper.toCatalog(record, documents);
-    }
-
-    /**
-     * 卷宗 PDF 预览：合并首页 PDF 与选定/全部 EMR 文书。
-     *
-     * @param request 预览选项（是否含首页、文书 id 列表）
-     * @return 合并 PDF Base64 与页数
-     */
-    public VolumePdfResultDto previewVolumePdf(PreviewVolumeRequest request) {
-        // Gate：病案主键必填、状态允许、操作人已登录
-        Long caseRecordId = requireCaseRecordId(request.getCaseRecordId());
-        CaseRecord record = caseRecordDomainService.requireById(caseRecordId);
-        assertVolumeAccessible(record);
-        operatorResolver.requireOperatorId();
-        // Pre+Asm：卷宗编排器合并 PDF 段
-        return volumePdfComposer.compose(request, operatorResolver.resolveOperatorIdOrNull());
     }
 
     /**

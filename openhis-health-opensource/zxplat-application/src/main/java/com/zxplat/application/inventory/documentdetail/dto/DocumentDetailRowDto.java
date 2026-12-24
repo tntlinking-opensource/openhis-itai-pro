@@ -62,6 +62,15 @@ public class DocumentDetailRowDto {
     private String sourceLocationName;
 
     @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    /** 源货位 sourceLocationStoreId。 */
+    private Long sourceLocationStoreId;
+
+    @Schema(description = "源货位名称 sourceLocationStoreName")
+    /** 源货位名称 sourceLocationStoreName。 */
+    private String sourceLocationStoreName;
+
+    @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "目的库位 purposeLocationId")
     /** 目的库位 purposeLocationId。 */
     private Long purposeLocationId;
@@ -69,6 +78,15 @@ public class DocumentDetailRowDto {
     @Schema(description = "目的库位名称 purposeLocationName")
     /** 目的库位名称 purposeLocationName。 */
     private String purposeLocationName;
+
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    /** 目的货位 purposeLocationStoreId。 */
+    private Long purposeLocationStoreId;
+
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    /** 目的货位名称 purposeLocationStoreName。 */
+    private String purposeLocationStoreName;
 
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "领用科室 consumingOrganizationId")

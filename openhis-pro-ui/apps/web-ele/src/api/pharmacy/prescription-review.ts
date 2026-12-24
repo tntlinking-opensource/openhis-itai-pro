@@ -31,8 +31,8 @@ export interface LoadPrescriptionReviewPageInitResponse {
   reasonableOptions?: ApiOptionItem[];
   /** 重点药类型（基药/监控/集采/抗生素） */
   keyDrugTypeOptions?: ApiOptionItem[];
-  /** 药品性质（麻醉/精一/精二） */
-  medicinePropertyOptions?: ApiOptionItem[];
+  /** 被点评处方类别（术语 355 rx_type_code；已排除急诊/儿科） */
+  rxTypeOptions?: ApiOptionItem[];
   defaultReviewedDateFrom?: string;
   defaultReviewedDateTo?: string;
 }
@@ -56,9 +56,18 @@ export interface PagePrescriptionReviewsRequest extends PageParams {
    */
   keyDrugType?: string;
   /**
-   * 药品性质 KeyDrugType code：NARCOTIC/PSYCH_ONE/PSYCH_TWO；空=不限
+   * 被点评处方类别 rx_type_code（术语 355）；空=不限
    */
-  medicinePropertyCode?: string;
+  rxTypeCode?: string;
+  /**
+   * 是否在当前筛选命中集上随机抽取固定张数（后端默认 100）；空/false=不抽
+   */
+  randomSampleFlag?: boolean;
+  /**
+   * 随机抽取种子；与 randomSampleFlag 成对。
+   * 同筛选 + 同种子 → 同批样本（翻页/导出须保持）；每次点搜索应换新种子。
+   */
+  randomSampleSeed?: number;
 }
 
 /** 列表行：与工作表数据列同构（字段名我方命名）；id/busNo 等供行键与详情。 */

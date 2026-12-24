@@ -26,11 +26,15 @@ import {
   SERVICE_APPLY_TEMPLATE_CATEGORY_TREATMENT,
 } from '#/api/basic/order-template';
 import {
+  getDeviceCatalogApi,
+  getServiceCatalogApi,
   pageDeviceCatalogApi,
   pageMedicationCatalogApi,
   pageServiceCatalogApi,
 } from '#/api/core/system/catalog';
+import { PublicationStatusCode } from '#/constants/domain/publication-status';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
+import { calcMoneyLineTotal, formatMoneyYuanWithSymbol } from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import {
   SERVICE_CATEGORY_PROOF,
@@ -65,6 +69,8 @@ export interface DraftLine extends MedicationLineDraftSlice, OrderTemplateLineRo
   _clientKey: string;
   _deleted?: boolean;
   _productLabel?: string;
+  /** 目录零售价，仅前端展示单价/总价，不落库 */
+  _retailPrice?: number;
 }
 
 export interface CatalogSelectRow extends ApiOptionItem {
@@ -89,6 +95,7 @@ const serviceProductSelectColumns = [
   { prop: 'busNo', label: '编码', width: 96 },
   { prop: 'label', label: '名称', minWidth: 180 },
   { prop: 'catalogUnitDisplay', label: '单位', width: 72 },
+  { prop: 'retailPrice', label: '单价', width: 72 },
 ];
 
 const deviceProductSelectColumns = [
@@ -96,7 +103,25 @@ const deviceProductSelectColumns = [
   { prop: 'label', label: '名称', minWidth: 180 },
   { prop: 'size', label: '规格', minWidth: 88 },
   { prop: 'catalogUnitDisplay', label: '单位', width: 72 },
+  { prop: 'retailPrice', label: '单价', width: 72 },
 ];
+
+/** 从目录项写入草稿行展示用零售价 */
+function applyCatalogRetailPriceToLine(
+  line: DraftLine,
+  catalogItem: Record<string, unknown> | undefined,
+) {
+  if (!catalogItem) {
+    line._retailPrice = undefined;
+    return;
+  }
+  const priceRaw = Number(catalogItem.retailPrice);
+  if (Number.isFinite(priceRaw)) {
+    line._retailPrice = priceRaw;
+    return;
+  }
+  line._retailPrice = undefined;
+}
 
 /** 项目类型选项展示：去掉后端枚举 display 末尾「行」字 */
 export function formatLineKindOptionLabel(label: string | undefined): string {
@@ -217,7 +242,8 @@ export function useOrderTemplateLines(options: {
 
   const lineKindOptions = computed(() => {
     const all = buildLineKindSelectOptions(options.initOptions()?.lineKindOptions ?? []);
-    if (isPricingKind.value) {
+    // 划价 / 申请单组套均禁止药品行，仅保留诊疗与耗材
+    if (isPricingKind.value || isServiceApplyKind.value) {
       return all.filter((item) => item.value !== ORDER_TEMPLATE_LINE_KIND_MEDICATION);
     }
     return all;
@@ -453,17 +479,20 @@ export function useOrderTemplateLines(options: {
       const category = String(options.applyCategoryCode?.() ?? '').trim();
       const detailLabel = category === SERVICE_APPLY_TEMPLATE_CATEGORY_LAB ? '样本' : '部位';
       return [
-        { type: 'index', label: '序号', width: '8%', align: 'center' },
+        { type: 'index', label: '序号', width: '5%', align: 'center' },
+        { prop: 'lineKindEnum', label: '项目类型', width: '10%', slot: 'lineKind' },
         {
           prop: 'productName',
           label: '项目名称',
-          width: '38%',
+          width: '22%',
           showOverflowTooltip: true,
           slot: 'product',
         },
-        { prop: 'defaultQuantity', label: '数量', width: '16%', slot: 'serviceQuantity' },
-        { prop: 'dosageText', label: detailLabel, width: '26%', slot: 'applyDetail' },
-        { label: '操作', width: '12%', slot: 'actions', align: 'center' },
+        { prop: 'defaultQuantity', label: '数量', width: '14%', slot: 'quantityWithUnit' },
+        { prop: 'unitPrice', label: '单价', width: '10%', slot: 'unitPrice', align: 'right' },
+        { prop: 'lineTotal', label: '总价', width: '10%', slot: 'lineTotal', align: 'right' },
+        { prop: 'dosageText', label: detailLabel, width: '17%', slot: 'applyDetail' },
+        { label: '操作', width: '8%', slot: 'actions', align: 'center' },
       ];
     }
     if (isPricingKind.value) {
@@ -623,6 +652,7 @@ export function useOrderTemplateLines(options: {
     line.productName = undefined;
     line._unitBands = undefined;
     line.defaultUnitCode = undefined;
+    line._retailPrice = undefined;
     clearLineDoseFields(line);
     line.routeCode = undefined;
     line.frequencyId = undefined;
@@ -631,9 +661,14 @@ export function useOrderTemplateLines(options: {
     line.defaultPerformOrgId = undefined;
     line.defaultPerformOrgName = undefined;
     line.groupKey = undefined;
+    line.dosageText = undefined;
     switch (line.lineKindEnum) {
       case ORDER_TEMPLATE_LINE_KIND_DEVICE: {
         line.defaultQuantity = 1;
+        // 申请单组套耗材行仍挂整单申请类别，便于套用按类别过滤
+        if (isServiceApplyKind.value) {
+          line.groupKey = options.applyCategoryCode?.() || undefined;
+        }
 
         break;
       }
@@ -646,6 +681,9 @@ export function useOrderTemplateLines(options: {
       case ORDER_TEMPLATE_LINE_KIND_SERVICE: {
         line.defaultQuantity = 1;
         line.defaultDays = 1;
+        if (isServiceApplyKind.value) {
+          line.groupKey = options.applyCategoryCode?.() || undefined;
+        }
 
         break;
       }
@@ -715,7 +753,7 @@ export function useOrderTemplateLines(options: {
     };
   }
 
-  /** 按行类型分页检索目录项 */
+  /** 按行类型分页检索目录项（仅启用项，停用/废弃不可选入组套） */
   async function searchProductPage(
     row: DraftLine,
     params: { keyword?: string; pageNo: number; pageSize: number },
@@ -725,6 +763,7 @@ export function useOrderTemplateLines(options: {
       pageNo: params.pageNo,
       pageSize: params.pageSize,
       keyword: params.keyword?.trim() || undefined,
+      statusEnum: PublicationStatusCode.ACTIVE,
     };
     try {
       if (line.lineKindEnum === ORDER_TEMPLATE_LINE_KIND_MEDICATION) {
@@ -790,6 +829,7 @@ export function useOrderTemplateLines(options: {
       line.productName = undefined;
       line._unitBands = undefined;
       line.defaultUnitCode = undefined;
+      line._retailPrice = undefined;
       clearLineDoseFields(line);
       return;
     }
@@ -803,6 +843,7 @@ export function useOrderTemplateLines(options: {
           } else {
             applyDeviceCatalogSelectionToLine(line, catalogItem);
           }
+          applyCatalogRetailPriceToLine(line, catalogItem);
         }
 
         break;
@@ -814,10 +855,7 @@ export function useOrderTemplateLines(options: {
             hydrateFromDosageText: isTcmKind.value,
           });
           if (isTcmKind.value) {
-            const priceRaw = Number(catalogItem.retailPrice);
-            if (Number.isFinite(priceRaw)) {
-              (line as DraftLine & { _retailPrice?: number })._retailPrice = priceRaw;
-            }
+            applyCatalogRetailPriceToLine(line, catalogItem);
           }
         }
 
@@ -831,6 +869,7 @@ export function useOrderTemplateLines(options: {
           } else {
             applyServiceCatalogSelectionToLine(line, catalogItem);
           }
+          applyCatalogRetailPriceToLine(line, catalogItem);
         }
 
         break;
@@ -905,16 +944,14 @@ export function useOrderTemplateLines(options: {
       ElMessage.error(`${label}：划价组套不允许药品行`);
       return false;
     }
+    if (isServiceApplyKind.value && row.lineKindEnum === ORDER_TEMPLATE_LINE_KIND_MEDICATION) {
+      ElMessage.error(`${label}：申请单组套不允许药品行`);
+      return false;
+    }
     if (isServiceApplyKind.value) {
+      // 申请单组套：类别写入 groupKey；检查部位/检验样本/治疗部位均选填（与开诊疗 BR-REQ-005 同口径）
       const category = String(options.applyCategoryCode?.() ?? '').trim();
       row.groupKey = category || undefined;
-      if (
-        category === SERVICE_APPLY_TEMPLATE_CATEGORY_EXAM &&
-        decodeServiceApplyDetailIds(row.dosageText).length === 0
-      ) {
-        ElMessage.error(`${label}：请选择部位`);
-        return false;
-      }
     }
     if (isServiceLineRow(row)) {
       const qty = Number(row.defaultQuantity);
@@ -924,7 +961,8 @@ export function useOrderTemplateLines(options: {
       }
       const execCount = Number(row.defaultDays);
       if (!Number.isFinite(execCount) || execCount <= 0) {
-        if (isPricingKind.value) {
+        // 申请单/划价组套不展示执行次数列，缺省按 1 次落库
+        if (isPricingKind.value || isServiceApplyKind.value) {
           row.defaultDays = 1;
         } else {
           ElMessage.error(`${label}：诊疗执行次数须大于 0`);
@@ -973,6 +1011,11 @@ export function useOrderTemplateLines(options: {
       ElMessage.warning('请至少添加一条组套明细');
       return false;
     }
+    // 申请单组套须至少一条诊疗行，纯耗材无法作为申请单套用入口
+    if (isServiceApplyKind.value && !activeLines.some((line) => isServiceLineRow(line))) {
+      ElMessage.error('申请单组套至少需要一条检查、检验或治疗项目');
+      return false;
+    }
     for (const [index, row] of activeLines.entries()) {
       if (!validateLine(row, index)) {
         return false;
@@ -994,16 +1037,38 @@ export function useOrderTemplateLines(options: {
       }
       row.groupKey = category || undefined;
       row.activityDefinitionId = undefined;
+      row.deviceDefinitionId = undefined;
       row._productLabel = '';
       row.productName = undefined;
       row.defaultUnitCode = undefined;
+      row.defaultUnitName = undefined;
+      row._unitBands = undefined;
+      row._retailPrice = undefined;
       row.dosageText = undefined;
     }
   }
 
-  /** 申请单行写入样本或部位主键（检查部位必填，检验样本与治疗部位选填） */
+  /** 申请单行写入样本或部位主键（检查部位 / 检验样本 / 治疗部位均选填） */
   function writeServiceApplyDetailIds(row: DraftLine, ids: null | string[] | undefined) {
     resolveDraftLine(row).dosageText = encodeServiceApplyDetailIds(Array.isArray(ids) ? ids : []);
+  }
+
+  /**
+   * 组装提交用剂量/部位文本：申请单仅诊疗行保留 DETAIL；耗材行不落 dosageText。
+   * 申请单清空部位/样本时须传空串：领域层 update 对 null 跳过，不会清空已有 dosageText。
+   *
+   * @param row 草稿行
+   * @returns 剂量文本或申请单 DETAIL 串；耗材为 undefined；申请单空明细为 ''
+   */
+  function resolveSubmitDosageText(row: DraftLine): string | undefined {
+    if (isServiceApplyKind.value) {
+      if (!isServiceLineRow(row)) {
+        return undefined;
+      }
+      const encoded = encodeServiceApplyDetailIds(decodeServiceApplyDetailIds(row.dosageText));
+      return encoded ?? '';
+    }
+    return buildDosageText(row);
   }
 
   function buildSubmitLines(): OrderTemplateLineEditItem[] {
@@ -1026,15 +1091,46 @@ export function useOrderTemplateLines(options: {
       defaultDays: row.defaultDays,
       frequencyId: preserveApiIdForRequest(row.frequencyId),
       routeCode: row.routeCode,
-      dosageText: isServiceApplyKind.value
-        ? encodeServiceApplyDetailIds(decodeServiceApplyDetailIds(row.dosageText))
-        : buildDosageText(row),
+      dosageText: resolveSubmitDosageText(row),
       defaultPerformOrgId: isServiceLineRow(row)
         ? undefined
         : preserveApiIdForRequest(row.defaultPerformOrgId),
       chineseHerbsDoseQuantity: row.chineseHerbsDoseQuantity,
       sufferingFlag: row.sufferingFlag,
     }));
+  }
+
+  /** 申请单/划价行从目录补零售价，供单价/总价列展示 */
+  async function enrichLineRetailPrices(lines: DraftLine[]): Promise<void> {
+    await Promise.all(
+      lines.map(async (line) => {
+        if (line.lineKindEnum === ORDER_TEMPLATE_LINE_KIND_SERVICE) {
+          const id = preserveApiIdForRequest(line.activityDefinitionId);
+          if (!id) {
+            return;
+          }
+          try {
+            const res = await getServiceCatalogApi({ id });
+            applyCatalogRetailPriceToLine(line, res?.data as Record<string, unknown> | undefined);
+          } catch {
+            // 单行目录失败不阻断整单回填
+          }
+          return;
+        }
+        if (line.lineKindEnum === ORDER_TEMPLATE_LINE_KIND_DEVICE) {
+          const id = preserveApiIdForRequest(line.deviceDefinitionId);
+          if (!id) {
+            return;
+          }
+          try {
+            const res = await getDeviceCatalogApi(id);
+            applyCatalogRetailPriceToLine(line, res?.data as Record<string, unknown> | undefined);
+          } catch {
+            // 单行目录失败不阻断整单回填
+          }
+        }
+      }),
+    );
   }
 
   /** 从详情接口回填行 */
@@ -1066,6 +1162,9 @@ export function useOrderTemplateLines(options: {
       syncAllGroupSharedFields();
     }
     await enrichMedicationLinesUnitBands(draftLines.value, options.unitCodeOptions());
+    if (isServiceApplyKind.value || isPricingKind.value) {
+      await enrichLineRetailPrices(draftLines.value);
+    }
     if (visibleLines.value.length === 0) {
       handleAddLine();
     }
@@ -1180,6 +1279,25 @@ export function useOrderTemplateLines(options: {
     return unitLabel ? `${qty}${unitLabel}` : String(qty);
   }
 
+  /** 申请单组套单价展示（目录零售价，仅预览） */
+  function formatLineUnitPriceText(row: DraftLine): string {
+    const price = Number(row._retailPrice);
+    if (!Number.isFinite(price)) {
+      return '—';
+    }
+    return formatMoneyYuanWithSymbol(price);
+  }
+
+  /** 申请单组套总价展示：单价 × 数量（仅预览，入账以后端为准） */
+  function formatLineTotalPriceText(row: DraftLine): string {
+    const price = Number(row._retailPrice);
+    const qty = Number(row.defaultQuantity);
+    if (!Number.isFinite(price) || !Number.isFinite(qty) || qty <= 0) {
+      return '—';
+    }
+    return formatMoneyYuanWithSymbol(calcMoneyLineTotal(price, qty));
+  }
+
   /** 项目名称列成组括线样式（虚线跨行，不合并单元格） */
   function getProductGroupCellClass(row: DraftLine): string {
     const pos = getGroupLinePosition(row);
@@ -1240,6 +1358,8 @@ export function useOrderTemplateLines(options: {
     formatLineServiceExecutionCountText,
     formatLineDeviceQuantityText,
     formatLinePricingQuantityText,
+    formatLineUnitPriceText,
+    formatLineTotalPriceText,
     getProductGroupCellClass,
   };
 }

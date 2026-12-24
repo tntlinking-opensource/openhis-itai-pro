@@ -1,7 +1,7 @@
 # 医技工作站 · 医技执行 · 应用服务详细设计（SDD）
 
-> **编码**：AS-MT-EXE-001-SDD · **版本**：v1.3.7 · **日期**：2026-10-17
-> **上级 AS**：`health/AppService/AS-MT-EXE-001-医技工作站医技执行.md`（v1.5.8）
+> **编码**：AS-MT-EXE-001-SDD · **版本**：v1.3.20 · **日期**：2026-11-30
+> **上级 AS**：`docs/应用/zxplat-application/AppService/AS-MT-EXE-001-医技工作站医技执行.md`（v1.5.24）
 > **实现阶段口径**：**应用层已落地** IF-MT-EXE-01～05/03B（`MedicalTechExecutionAppService`）；领域队列 `EncounterQueryService#pageMedicalTechWorkstationQueue` 已落地（**GAP-MT-EXE-001 已关闭**）
 
 ---
@@ -26,7 +26,7 @@
 | **字段口径** | Long 主键不转 Number；`encounterScope` = `OUTPATIENT` \| `INPATIENT`；分页继承 `PagedResult`：`content` + `totalCount`（**禁止** `total`/`records`） |
 | **QueryService 口径** | 队列走 Encounter 医技队列方法；禁止 App 直查 Repository |
 | **事务口径** | IF-04 / IF-05 单请求单事务；读 IF 无写库 |
-| **执行侧隔离** | 医技写 `Procedure.org_id` = 登录 TECH；护士执行计数侧 `org_id` 为 null |
+| **执行侧隔离** | 医技写 `Procedure.org_id` = 登录 TECH（回显/次数仅计 TECH/共看）；护士写登录 NS（`class≠TECH`；历史空 org 兼容）；**站内不串** |
 | **软落地取消** | 医技/护士取消本侧均不互卡；EX-214 / EX-IP-CXL-207 **不抛**；出院仅卡医技相关费用确费（EX-IP-ATD-309） |
 
 ---
@@ -73,6 +73,7 @@ com.zxplat.domain.application.medicaltech.execution/
 | --- | --- |
 | 菜单 | `MedicalTechWorkstation` · path `/medical-tech/workstation` · `V29__seed_medical_tech_workstation_menu.sql` |
 | 页 | `views/medical-tech/workstation/`（壳 + Tab 医技执行 / 费用清单 / 医技计费） |
+| 医技执行·诊疗表 | 列含开方医生/科室、数量（只显示总数+单位，如 `7 次`；临嘱开立总数 / 长嘱账单反查总数）、单价/总价、已执行/计划、**执行人/执行时间**、收费状态；顶栏「项目名/拼音」前端筛（汉字子串+拼音） |
 | HTTP | `api/medical-tech/medical-tech-execution.*` → `/medicalTechExecution/*` |
 
 ### 2.2 依赖注入与领域方法白名单
@@ -122,9 +123,9 @@ com.zxplat.domain.application.medicaltech.execution/
 | 就诊类别 scope | `PageMedicalTechPatientQueueRequest.encounterScope` | DM-ADM-002 §3 就诊类别 | `OUTPATIENT`/`INPATIENT` |
 | 组织分类 TECH | `com.zxplat.domain.share.enums.OrganizationClassification` | DM-ADM-004 §3 `class_enum` | 登录科须 TECH |
 | 就诊 class | `com.zxplat.domain.share.enums.EncounterClass` | DM-ADM-002 §3 | AMB/IMP 与 scope 对齐 |
-| 服务申请状态 | `com.zxplat.domain.share.enums.RequestStatus` | DM-WKF-004 §5 | 门诊 COMPLETED；住院 VERIFIED；停嘱 STOPPED |
+| 服务申请状态 | `com.zxplat.domain.share.enums.RequestStatus` | DM-WKF-004 §5 | 门诊 COMPLETED；住院 VERIFIED+STOPPED（停嘱仍可见可操作） |
 | 执行记录状态 | `com.zxplat.domain.share.enums.EventStatus` | DM-CLN-004 §5 / BR-PRO-005 | COMPLETED / CANCEL |
-| Procedure 执行科室 | `CreateProcedureRecordCommand.orgId` / `Procedure.orgId` | DM-CLN-004 §3 `org_id` | 医技=登录 TECH；护士侧 null |
+| Procedure 执行科室 | `CreateProcedureRecordCommand.orgId` / `Procedure.orgId` | DM-CLN-004 §3 `org_id` | 医技=登录 TECH；护士=登录 NS（历史空 org 兼容护士侧） |
 | 耗材发放状态 | `com.zxplat.domain.share.enums.DispenseStatus` | DM-WKF-007 §5 | PREPARATION/PREPARED/COMPLETED |
 | 收费状态 | `com.zxplat.domain.share.enums.ChargeItemStatus` | DM-ADM-011 §5 | 门诊门控 PLANNED/SETTLED |
 | 扣库开关 | `DeviceAutoInventoryDeductSettingResolver`（与护士站同常量） | AS-OP-NUR-001 BR-NUR-014 | `"1"`/`"0"` |
@@ -166,10 +167,10 @@ com.zxplat.domain.application.medicaltech.execution/
 | --- | --- | --- | --- |
 | `encounterScope` | String | Y | `OUTPATIENT` / `INPATIENT` |
 | `keyword` | String | N | 姓名/拼音/五笔 |
-| `startDate` | LocalDateTime | N | 就诊开始下界（**仅门诊**；住院忽略） |
-| `endDate` | LocalDateTime | N | 就诊开始上界（**仅门诊**；住院忽略） |
-| `pendingDeviceOnly` | Boolean | N | true=仅本站待发耗材 |
-| `executionQueueFilter` | String | N | `PENDING`（待执行）/ `EXECUTED`（已执行）；空=不按执行态收窄。门诊按本站诊疗项目+耗材整单；住院仅按诊疗项目（BR-MT-EXE-023） |
+| `startDate` | LocalDateTime | N | 就诊开始下界（`Encounter.start_time`；门诊=挂号日，住院=入院日；前端门诊默认当天、住院默认近一个月） |
+| `endDate` | LocalDateTime | N | 就诊开始上界（同上闭区间） |
+| `pendingDeviceOnly` | Boolean | N | true=仅本站待发耗材（单开本站待发亦可；对齐 **BR-MT-EXE-002/003**） |
+| `executionQueueFilter` | String | N | `PENDING`（待执行）/ `EXECUTED`（已执行）；空=不按执行态收窄。按项目分桶：待执行=仍有尚可执行诊疗（门诊另含待发耗材）；已执行=仍有已做满诊疗（门诊另含非待发耗材）；住院仅诊疗；同一就诊可同时进两桶（BR-MT-EXE-023） |
 | `inpatientStayFilter` | String | N | 仅住院：`IN_HOSPITAL`（默认/空）/ `NOT_IN_HOSPITAL`（已清床离院）；门诊忽略 |
 | `pageNo` | Integer | N | 默认 1 |
 | `pageSize` | Integer | N | 页大小 |
@@ -238,7 +239,7 @@ com.zxplat.domain.application.medicaltech.execution/
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `serviceLines` | List\<MedicalTechExecutionLineDto\> | 诊疗 |
-| `deviceLines` | List\<MedicalTechExecutionLineDto\> | 耗材 |
+| `deviceLines` | List\<MedicalTechExecutionLineDto\> | 耗材（**按发放行拆卡**，一请求可多行；**BR-MT-EXE-026**） |
 
 **DTO `MedicalTechExecutionLineDto`**（两列表同构）
 
@@ -248,11 +249,13 @@ com.zxplat.domain.application.medicaltech.execution/
 | `requestTable` | String | 来源表 |
 | `itemName` / `itemCode` | String | 名称/编码 |
 | `specification` | String | 规格 |
-| `quantity` | BigDecimal | 数量 |
+| `quantity` | BigDecimal | 诊疗=开立单次；耗材=本卡发放量（无发放回落请求量；**BR-MT-EXE-026**） |
+| `totalQuantity` | BigDecimal | 总数：临嘱=单次×计划；长嘱=本嘱账单 `quantity_value` 合计（无账单回落单次；**BR-MT-EXE-024**） |
+| `therapyEnum` | String | 长临 code（LONG_TERM/TEMPORARY；供前端单次/共展示） |
 | `unitName` | String | 单位 |
 | `plannedExecutionCount` | Integer | 计划次数（诊疗） |
 | `completedCount` / `cancelledCount` | Integer | 完成/取消次数（仅计 loginTech `org_id`） |
-| `chargeAmount` | BigDecimal | 金额合计：有账单用落库合计；无账单用目录现价×数量预览 |
+| `chargeAmount` | BigDecimal | 金额合计：有账单用落库合计；无账单用目录现价×**totalQuantity** 预览 |
 | `chargeStatusEnum` / `chargeStatusEnumText` | String | 首条收费状态（无账单可空） |
 | `dispenseStatusEnum` / `dispenseStatusEnumText` | String | 发放态（耗材） |
 | `lotNumber` | String | 签发批号（耗材） |
@@ -261,7 +264,10 @@ com.zxplat.domain.application.medicaltech.execution/
 | `serviceRequestDetails` | List | 部位/样本（申请单） |
 | `remark` | String | 备注 |
 | `selectable` | Boolean | 是否可勾选（**BR-MT-EXE-018**）：诊疗=尚可执行或净剩可取消；耗材=待发放或已配药/已发放可取消；满额执行后仍为 true 以便取消 |
-| `dispenseId` | Long | **主发放行主键（耗材勾选执行用）** |
+| `dispenseId` | Long | **本卡发放行主键**（FIFO 拆批后各卡独立；无发放可空；耗材勾选执行/取消用；**BR-MT-EXE-026**） |
+| `lastPerformerId` | Long | 最近净剩 COMPLETED 主执行人主键（诊疗；未执行可空） |
+| `lastPerformerName` | String | 最近净剩 COMPLETED 主执行人展示名（诊疗；未执行可空） |
+| `lastExecutedTime` | LocalDateTime | 最近净剩 COMPLETED 的 `recorded_time`（诊疗；未执行可空） |
 
 **关键校验**：就诊存在；类别匹配 scope；对本站有可见行或允许空单。
 
@@ -278,10 +284,11 @@ com.zxplat.domain.application.medicaltech.execution/
 | 3 | Pre | `ChargeItemQueryService#listChargeItemsByEncounterId` | encounterId | 金额聚合 |
 | 4 | Pre | `ServiceRequestQueryService#listServiceRequestsByEncounter` | encounterId | |
 | 5 | Pre | `DeviceRequestQueryService#listDeviceRequestsByEncounter` + Dispense | encounterId | |
-| 6 | Pre | 内存按 loginTechOrgId 过滤 + 行状态同轴 | DD 轴 | BR-MT-EXE-004；**无药品**；诊疗 `org_id`=loginTech；耗材房上级=loginTech；**门诊 COMPLETED / 住院 VERIFIED** |
+| 6 | Pre | 内存按 loginTechOrgId 过滤 + 行状态同轴；**耗材按发放行拆卡** | DD 轴 | BR-MT-EXE-004 / **026**；**无药品**；诊疗 `org_id`=loginTech；耗材房上级=loginTech；**门诊 COMPLETED / 住院 VERIFIED+STOPPED**；FIFO 多发放→多卡，金额按 `dispenseId` 账单 |
 | 7 | Pre | Procedure 次数（仅 loginTech org） | 诊疗请求 | BR-MT-EXE-007 |
-| 8 | Asm | `applyExecutionQueueFilterToSheetLines` | `executionQueueFilter` + scope | **BR-MT-EXE-023** 行级收窄；空/非法码跳过 |
-| 9 | Asm | `MedicalTechExecutionMapper#toSheetResponse` | 聚合结果 | 含 `dispenseId` |
+| 8 | Asm | `enrichServiceLineLastPerformer` | 共看可见净剩 COMPLETED | 回填 `lastPerformer*` / `lastExecutedTime`（批量主执行人；禁 N+1） |
+| 9 | Asm | `applyExecutionQueueFilterToSheetLines` | `executionQueueFilter` + scope | **BR-MT-EXE-023** 行级收窄（按各卡发放态）；空/非法码跳过 |
+| 10 | Asm | `MedicalTechExecutionMapper#toSheetResponse` | 聚合结果 | 各卡含本行 `dispenseId` |
 
 ---
 
@@ -375,7 +382,8 @@ com.zxplat.domain.application.medicaltech.execution/
 | 3 | Pre | 校验每条诊疗 `org_id`=loginTech；耗材 `dispenseId` 本站 | | 否则拒绝 |
 | 4 | Pre | **若** outpatient → 已计费门控（BR-009）→ 失败 EX-201；**若** inpatient → BR-010，写医技侧 Procedure、**禁止**建诊疗 Charge；**不做**执行同态、**不抛** EX-202 | scope | |
 | 5 | Pre | `ProcedurePerformCountGate#assertPerformCountBelowPlanned`（带 loginTech org） | 诊疗项 | BR-MT-EXE-011 → EX-203 |
-| 6 | Cmd | `ProcedureDomainService`：`create→start→ProcedureExecutionPerformerOrchestrator#registerPrimaryPerformer→complete`；`createCmd.orgId=loginTech` | 每条诊疗 | **写库点1**；与护士站执行同构挂 PRIMARY |
+| 6 | Cmd | `ProcedureDomainService`：`create→start→ProcedureExecutionPerformerOrchestrator#registerPrimaryPerformer→complete`；`createCmd.orgId=loginTech` | 每条诊疗 | **写库点1**；与护士站执行同构挂 PRIMARY；门诊/住院均写执行记录 |
+| 6b | Cmd | **若** outpatient → `ChargeItemDomainService#attachProcedureIdByServiceAnchors`（本趟 SR↔procedureId；仅空行） | 诊疗成功项 | **写库点1b**；**BR-MT-EXE-025**；不改收费状态；住院跳过 |
 | 7 | Cmd | `DeviceDispenseNurseWorkflowOrchestrator#applyOutpatientNurseDeviceDispenses` + 条件 `InventoryItemDomainService#decreaseQuantitiesMerged` | 耗材项 + 可选房 | **写库点2**；库存不足 EX-204；并发 EX-205 |
 | 8 | Asm | Response | | |
 
@@ -437,6 +445,7 @@ com.zxplat.domain.application.medicaltech.execution/
 | IF | App 方法 | Cmd 序号 | 调用 | 聚合顺序 |
 | --- | --- | --- | --- | --- |
 | 04 | `batchPerformMedicalTechExecution` | 6 | Procedure 完成链 create→start→挂 PRIMARY→complete（orgId=loginTech） | Procedure |
+| 04 | `batchPerformMedicalTechExecution` | 6b | 门诊 `attachProcedureIdByServiceAnchors`（仅空 `procedure_id`） | ChargeItem |
 | 04 | 同上 | 7 | 耗材发放 Orchestrator → 条件库存 | DeviceDispense → InventoryItem |
 | 05 | `batchCancelMedicalTechExecution` | 4 | Procedure 取消链 create→start→挂 PRIMARY→cancel（orgId=loginTech） | Procedure |
 | 05 | 同上 | 5 | 耗材回退 Orchestrator → 条件库存 | DeviceDispense → InventoryItem |
@@ -534,6 +543,19 @@ com.zxplat.domain.application.medicaltech.execution/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.3.20 | 2026-11-30 | IF-02 耗材按发放行拆卡（对齐 **AS v1.5.24** / **BR-MT-EXE-026**）；`dispenseId`/数量口径同步；代码先行回写 |
+| v1.3.19 | 2026-11-27 | IF-01 队列有活=诊疗或本站待发耗材（对齐 **AS v1.5.23** / **BR-MT-EXE-002**）；`pendingDeviceOnly` 口径同步 |
+| v1.3.18 | 2026-11-24 | IF-04 增门诊 `attachProcedureIdByServiceAnchors`（对齐 **AS v1.5.22** / **BR-MT-EXE-025**）；代码先行回写 |
+| v1.3.17 | 2026-11-20 | IF-01 门诊默认窗恢复当天（对齐 **AS v1.5.19**）；代码先行回写 |
+| v1.3.16 | 2026-11-20 | IF-01 曾试门诊默认近一个月；已由 v1.3.17 撤回 |
+| v1.3.15 | 2026-11-14 | 数量列只显示总数（对齐 **AS v1.5.17** / **BR-MT-EXE-024**）；代码先行回写 |
+| v1.3.14 | 2026-11-14 | 长嘱 `totalQuantity` 改为账单 `quantity_value` 合计（对齐 **AS v1.5.16** / **BR-MT-EXE-024**）；代码先行回写 |
+| v1.3.13 | 2026-11-14 | 住院诊疗有活/执行单纳入 STOPPED；IF-02 行增 `therapyEnum`/`totalQuantity`（对齐 **AS v1.5.15** / **BR-MT-EXE-002/004/024**）；代码先行回写 |
+| v1.3.12 | 2026-10-30 | IF-01 前端住院默认窗近一个月、门诊当天（对齐 **AS v1.5.14** / **BR-MT-EXE-002**）；代码先行回写 |
+| v1.3.11 | 2026-10-23 | IF-02 行 DTO 增 `lastPerformerId`/`lastPerformerName`/`lastExecutedTime`；前端诊疗表合并数量单位、展示执行人/时间、项目名拼音筛；代码先行回写 |
+| v1.3.10 | 2026-10-23 | IF-01 队列 `executionQueueFilter` 改为按项目分桶（对齐 **AS v1.5.12** / **BR-MT-EXE-023**）；代码先行回写 |
+| v1.3.9 | 2026-10-23 | IF-01 `startDate`/`endDate` 住院亦按入院日收窄（对齐 **AS v1.5.11** / **BR-MT-EXE-002**）；代码先行回写 |
+| v1.3.8 | 2026-10-22 | **站内不串**：护士侧写登录 NS（纠偏「org_id 恒 null」）；医技仅计 TECH/共看；对齐 **AS v1.5.10** / 协同 DD §2.1 |
 | v1.3.7 | 2026-10-17 | 耗材可见轴撤销「任意 TECH 互看」；与 AS **BR-MT-EXE-004** / `DeviceSupplyTechVisibilitySupport` 对齐；代码先行回写 |
 | v1.3.6 | 2026-10-16 | IF-02 Request 增 `executionQueueFilter`；装载后按 **BR-MT-EXE-023** 收窄右侧诊疗/门诊耗材；代码先行回写 |
 | v1.3.5 | 2026-10-14 | IF-01 增 `executionQueueFilter`（待执行/已执行整单分桶；门诊项目+耗材，住院仅项目；**BR-MT-EXE-023**）；代码先行回写 |

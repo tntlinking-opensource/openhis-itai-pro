@@ -13,6 +13,8 @@ import type { ApiOptionItem } from '#/types/api-response';
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 
+import { useSelectOptionKeywordFilter } from '#/composables/use-select-option-keyword-filter';
+
 import { Page } from '@zxplat/common-ui';
 import { formatDateTime } from '@zxplat/utils';
 
@@ -75,8 +77,8 @@ const DOCUMENT_KIND_PRICE = FINANCE_APPROVAL_TYPE_PRICE;
 const PAGE_TITLE = '财务审批';
 /** 导出单次拉取页大小 */
 const EXPORT_PAGE_SIZE = 200;
-/** 导出上限，避免一次拉爆 */
-const EXPORT_MAX_ROWS = 5000;
+/** 导出上限（与后端 ExportLimitConstants.EXPORT_MAX_ROWS=50000 对齐） */
+const EXPORT_MAX_ROWS = 50000;
 
 /** 单据类型 → 业务工作站路径 */
 const DETAIL_ROUTE_BY_TYPE: Record<string, string> = {
@@ -145,6 +147,12 @@ const typeOptions = ref<ApiOptionItem[]>([]);
 const statusOptions = ref<ApiOptionItem[]>([]);
 const locationOptions = ref<ApiOptionItem[]>([]);
 const supplierOptions = ref<ApiOptionItem[]>([]);
+/** 供应商下拉：名称 / 拼音 / 五笔过滤 */
+const {
+  displayedOptions: displayedSupplierOptions,
+  filterMethod: filterSupplierOptions,
+  onVisibleChange: onSupplierSelectVisibleChange,
+} = useSelectOptionKeywordFilter(supplierOptions);
 const itemTableOptions = ref<ApiOptionItem[]>([]);
 const applicantOptions = ref<ApiOptionItem[]>([]);
 const approverOptions = ref<ApiOptionItem[]>([]);
@@ -198,12 +206,17 @@ const approvalDateRange = computed({
   },
 });
 
-/** 下拉选项规范化 */
+/** 下拉选项规范化（保留拼音/五笔） */
 function toSelectOptions(items?: ApiOptionItem[]): ApiOptionItem[] {
-  return (items ?? []).map((item) => ({
-    label: String(item.label ?? ''),
-    value: String(item.value ?? ''),
-  }));
+  return (items ?? []).map((item) => {
+    const row: ApiOptionItem = {
+      label: String(item.label ?? ''),
+      value: String(item.value ?? ''),
+    };
+    if (item.pyStr) row.pyStr = item.pyStr;
+    if (item.wbStr) row.wbStr = item.wbStr;
+    return row;
+  });
 }
 
 /** YYYY-MM-DD → 后端 LocalDateTime 边界 */
@@ -538,6 +551,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="approvalDateRange"
                 type="daterange"
+                unlink-panels
                 value-format="YYYY-MM-DD"
                 range-separator="至"
                 start-placeholder="开始"
@@ -552,12 +566,14 @@ onMounted(async () => {
                 v-model="queryParams.supplierId"
                 clearable
                 filterable
-                placeholder="全部"
+                placeholder="全部（支持拼音）"
                 :class="REPORT_QUERY_CONTROL"
+                :filter-method="filterSupplierOptions"
+                @visible-change="onSupplierSelectVisibleChange"
                 @change="handleQuery"
               >
                 <ElOption
-                  v-for="item in supplierOptions"
+                  v-for="item in displayedSupplierOptions"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"

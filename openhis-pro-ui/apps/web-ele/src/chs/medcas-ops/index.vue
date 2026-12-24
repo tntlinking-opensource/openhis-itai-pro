@@ -26,7 +26,6 @@ import {
   ElMessage,
   ElMessageBox,
   ElOption,
-  ElPagination,
   ElRadioButton,
   ElRadioGroup,
   ElSelect,
@@ -62,8 +61,20 @@ import {
   formatFieldCodeValue,
   stasTypeTagType,
 } from '#/views/mrms/components/mrms-settle-query-4103.util';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'ChsInpatientMedcasOps' });
+
+const tableHeaderStyle = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+
+const tableCellStyle = { borderColor: '#b0b5bf' } as const;
 
 /** 主 Tab：本地上报 | 平台查询 4103 */
 type MainTab = 'local' | 'platformQuery4103';
@@ -325,12 +336,30 @@ async function loadLocalRecords() {
   }
 }
 
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (pageNo.value - 1) * (pageSize.value || 20) + index + 1;
+}
+
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
 /**
  * 查询：回到第一页再拉列表。
  */
 async function handleQuery() {
   pageNo.value = 1;
   await loadLocalRecords();
+}
+
+/** Input 回车搜索 */
+function handleKeywordEnter() {
+  void handleQuery();
 }
 
 /**
@@ -348,20 +377,10 @@ async function onContractBusNoChange() {
   await handleQuery();
 }
 
-/**
- * 分页变更。
- */
-async function onPageChange(no: number) {
-  pageNo.value = no;
-  await loadLocalRecords();
-}
-
-/**
- * 每页条数变更。
- */
-async function onPageSizeChange(size: number) {
-  pageSize.value = size;
-  pageNo.value = 1;
+/** 底栏分页 */
+async function handleLocalPagination(payload: { page: number; limit: number }) {
+  pageNo.value = payload.page;
+  pageSize.value = payload.limit;
   await loadLocalRecords();
 }
 
@@ -697,6 +716,7 @@ onMounted(async () => {
     auto-content-height
     title="住院业务上报"
     description="本地查询/补传 4101A·4102（4401 未开通时已隐藏）；平台查询 4103。日常上报请用「病案首页」。"
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
   >
     <ElCard shadow="never" class="mb-4">
       <ElForm inline>
@@ -738,69 +758,75 @@ onMounted(async () => {
             </ElRadioGroup>
           </div>
 
-          <ElForm inline class="mb-3">
-            <ElFormItem label="出院时间">
-              <ElDatePicker
-                v-model="dscgRange"
-                type="datetimerange"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                value-format="YYYY-MM-DD HH:mm:ss"
-                :clearable="true"
-                style="width: 360px"
-                @change="handleQuery"
-              />
-            </ElFormItem>
-            <ElFormItem label="上报状态">
-              <ElSelect
-                v-model="uploadStatusCode"
-                clearable
-                style="width: 140px"
-                @change="handleQuery"
-              >
-                <ElOption
-                  v-for="opt in uploadStatusOptions"
-                  :key="opt.value || 'all-status'"
-                  :label="opt.label"
-                  :value="opt.value"
-                />
-              </ElSelect>
-            </ElFormItem>
-            <ElFormItem label="结算">
-              <ElSelect
-                v-model="settleFlag"
-                clearable
-                disabled
-                style="width: 120px"
-                placeholder="暂未接入"
-              >
-                <ElOption
-                  v-for="opt in settleFlagOptions"
-                  :key="opt.value || 'all-settle'"
-                  :label="opt.label"
-                  :value="opt.value"
-                />
-              </ElSelect>
-            </ElFormItem>
-            <ElFormItem label="关键字">
-              <ElInput
-                v-model="keyword"
-                clearable
-                placeholder="病案号/姓名"
-                style="width: 200px"
-                @keyup.enter="handleQuery"
-                @clear="handleQuery"
-              />
-            </ElFormItem>
-            <ElFormItem>
-              <ElButton type="primary" :loading="loading" @click="handleQuery">查询</ElButton>
-              <ElButton @click="resetFilters">重置</ElButton>
-              <ElButton @click="handleBatchRetry">批量补传失败/待传</ElButton>
-            </ElFormItem>
-          </ElForm>
+          <L2ListShell
+            class="medcas-local-l2 min-h-[480px]"
+            :total="total"
+            :page-no="pageNo"
+            :page-size="pageSize"
+            :page-sizes="[10, 20, 50]"
+            @pagination="handleLocalPagination"
+          >
+            <template #query>
+              <L2QueryBar :searching="loading" @search="handleQuery" @reset="resetFilters">
+                <L2QueryField label="出院时间" wide>
+                  <ElDatePicker
+                    v-model="dscgRange"
+                    type="datetimerange"
+                    range-separator="至"
+                    start-placeholder="开始"
+                    end-placeholder="结束"
+                    value-format="YYYY-MM-DD HH:mm:ss"
+                    clearable
+                    @change="handleQuery"
+                  />
+                </L2QueryField>
+                <L2QueryField label="上报状态">
+                  <ElSelect v-model="uploadStatusCode" clearable @change="handleQuery">
+                    <ElOption
+                      v-for="opt in uploadStatusOptions"
+                      :key="opt.value || 'all-status'"
+                      :label="opt.label"
+                      :value="opt.value"
+                    />
+                  </ElSelect>
+                </L2QueryField>
+                <L2QueryField label="结算">
+                  <ElSelect v-model="settleFlag" clearable disabled placeholder="暂未接入">
+                    <ElOption
+                      v-for="opt in settleFlagOptions"
+                      :key="opt.value || 'all-settle'"
+                      :label="opt.label"
+                      :value="opt.value"
+                    />
+                  </ElSelect>
+                </L2QueryField>
+                <L2QueryField label="关键字">
+                  <ElInput
+                    v-model="keyword"
+                    clearable
+                    placeholder="病案号/姓名"
+                    @keyup.enter="handleKeywordEnter"
+                    @clear="handleQuery"
+                  />
+                </L2QueryField>
+              </L2QueryBar>
+            </template>
 
-          <ElTable v-loading="loading" :data="tableData" border stripe max-height="560">
+            <template #toolbar>
+              <ElButton @click="handleBatchRetry">批量补传失败/待传</ElButton>
+            </template>
+
+            <ElTable
+              v-loading="loading"
+              class="h-full"
+              height="100%"
+              :data="tableData"
+              border
+              stripe
+              :header-cell-style="tableHeaderStyle"
+              :cell-style="tableCellStyle"
+            >
+            <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
             <ElTableColumn
               prop="medcasno"
               label="病案号"
@@ -840,7 +866,7 @@ onMounted(async () => {
             </ElTableColumn>
             <ElTableColumn label="状态" width="110" align="center">
               <template #default="{ row }">
-                <ElTag :type="uploadStatusTagType(rowDisplayStatusCode(row))" size="small">
+                <ElTag :type="uploadStatusTagType(rowDisplayStatusCode(row))" effect="light">
                   {{ formatUploadStatus(rowDisplayStatusCode(row)) }}
                 </ElTag>
               </template>
@@ -864,19 +890,7 @@ onMounted(async () => {
               </template>
             </ElTableColumn>
           </ElTable>
-
-          <div class="mt-3 flex justify-end">
-            <ElPagination
-              v-model:current-page="pageNo"
-              v-model:page-size="pageSize"
-              background
-              layout="total, sizes, prev, pager, next"
-              :total="total"
-              :page-sizes="[10, 20, 50, 100]"
-              @current-change="onPageChange"
-              @size-change="onPageSizeChange"
-            />
-          </div>
+          </L2ListShell>
         </ElCard>
       </ElTabPane>
 
@@ -967,7 +981,10 @@ onMounted(async () => {
             </ElTableColumn>
             <ElTableColumn label="平台状态" width="120" align="center">
               <template #default="{ row }">
-                <ElTag :type="stasTypeTagType(row.setlStatusCode, row.setlStatusText)" size="small">
+                <ElTag
+                  :type="stasTypeTagType(row.setlStatusCode, row.setlStatusText)"
+                  effect="plain"
+                >
                   {{ formatFieldCodeValue('stas_type', row.setlStatusCode || row.setlStatusText) }}
                 </ElTag>
               </template>
@@ -1041,7 +1058,7 @@ onMounted(async () => {
           <span>{{ formatSettleFlag(viewRow?.settleUploadStatusCode) }}</span>
         </ElFormItem>
         <ElFormItem label="状态">
-          <ElTag :type="uploadStatusTagType(rowDisplayStatusCode(viewRow))" size="small">
+          <ElTag :type="uploadStatusTagType(rowDisplayStatusCode(viewRow))" effect="plain">
             {{ formatUploadStatus(rowDisplayStatusCode(viewRow)) }}
           </ElTag>
         </ElFormItem>
@@ -1058,7 +1075,7 @@ onMounted(async () => {
     </ElDialog>
 
     <ElDialog v-model="logsDialogVisible" title="上传日志" width="820px">
-      <ElTable v-loading="logsLoading" :data="uploadLogs" size="small" border>
+      <ElTable v-loading="logsLoading" :data="uploadLogs" border>
         <ElTableColumn label="时间" width="170" align="center">
           <template #default="{ row }">
             {{ formatTime(row.createdAt) }}

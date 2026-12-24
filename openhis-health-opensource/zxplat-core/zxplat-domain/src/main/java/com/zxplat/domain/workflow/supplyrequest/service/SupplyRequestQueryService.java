@@ -320,6 +320,33 @@ public class SupplyRequestQueryService {
     }
 
     /**
+     * 各类供应单据列表：在相同过滤条件下取出全部去重 {@code bus_no}（有硬上限，供应用层先时段候选再二次门控）。
+     *
+     * <p>排序与 {@link #listDistinctBusNoPage} 一致（组内最大 {@code apply_time} 降序）。
+     * 用于护士站 IF-IP-SUM-02：先按制单时段取候选单号，再与管辖病区求交，避免扫全病区历史就诊。</p>
+     *
+     * @param query   业务收窄条件；为 null 时返回空列表
+     * @param maxRows 返回上限（含）；≤0 时返回空列表
+     * @return 去重业务单号；条数不超过 {@code maxRows}
+     */
+    public List<String> listAllDistinctBusNos(SupplyRequestDocumentListQuery query, int maxRows) {
+        if (query == null || maxRows <= 0) {
+            return Collections.emptyList();
+        }
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<String> cq = cb.createQuery(String.class);
+        Root<SupplyRequest> root = cq.from(SupplyRequest.class);
+        cq.select(root.get(FieldNameConstants.BUS_NO));
+        cq.where(SupplyRequestDocumentListPredicateSupport.collectPredicates(root, cb, query).toArray(new Predicate[0]));
+        // 同号多行：按组内最新申请时刻排序，便于截断时优先保留较新单
+        cq.groupBy(root.get(FieldNameConstants.BUS_NO));
+        cq.orderBy(cb.desc(cb.max(root.get(FieldNameConstants.APPLY_TIME))));
+        TypedQuery<String> tq = this.entityManager.createQuery(cq);
+        tq.setMaxResults(maxRows);
+        return tq.getResultList();
+    }
+
+    /**
      * 各类供应单据列表：按 {@code bus_no} 分组分页（组内最大 {@code apply_time} 降序）。
      * 分页下标与页大小取自 {@link SupplyRequestDocumentListQuery#getBoundedPageSize()} 与 {@link com.zxplat.domain.share.query.AbstractPageQuery#springPageIndex()}（B.10.11）。
      *
@@ -439,8 +466,10 @@ public class SupplyRequestQueryService {
         model.setCategoryEnum(entity.getCategoryEnum());
         model.setSourceTypeEnum(entity.getSourceTypeEnum());
         model.setSourceLocationId(entity.getSourceLocationId());
+        model.setSourceLocationStoreId(entity.getSourceLocationStoreId());
         model.setPurposeTypeEnum(entity.getPurposeTypeEnum());
         model.setPurposeLocationId(entity.getPurposeLocationId());
+        model.setPurposeLocationStoreId(entity.getPurposeLocationStoreId());
         model.setConsumingOrganizationId(entity.getConsumingOrganizationId());
         model.setSupplierId(entity.getSupplierId());
         model.setItemTable(entity.getItemTable());
@@ -489,8 +518,10 @@ public class SupplyRequestQueryService {
         model.setDeliverId(entity.getDeliverId());
         model.setSourceTypeEnum(entity.getSourceTypeEnum());
         model.setSourceLocationId(entity.getSourceLocationId());
+        model.setSourceLocationStoreId(entity.getSourceLocationStoreId());
         model.setPurposeTypeEnum(entity.getPurposeTypeEnum());
         model.setPurposeLocationId(entity.getPurposeLocationId());
+        model.setPurposeLocationStoreId(entity.getPurposeLocationStoreId());
         // 领用/退领：落库领用科室带出，供单据详情报表回显
         model.setConsumingOrganizationId(entity.getConsumingOrganizationId());
         model.setItemTable(entity.getItemTable());
@@ -904,6 +935,7 @@ public class SupplyRequestQueryService {
         model.setItemQuantity(row.getItemQuantity());
         model.setUnitCode(row.getUnitCode());
         model.setPurposeLocationId(row.getPurposeLocationId());
+        model.setPurposeLocationStoreId(row.getPurposeLocationStoreId());
         model.setConsumingOrganizationId(row.getConsumingOrganizationId());
         model.setLotNumber(row.getLotNumber());
         model.setPrice(row.getPrice());

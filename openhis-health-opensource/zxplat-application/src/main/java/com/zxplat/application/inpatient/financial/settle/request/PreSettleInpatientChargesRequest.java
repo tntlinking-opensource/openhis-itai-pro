@@ -79,10 +79,23 @@ public class PreSettleInpatientChargesRequest {
     private String settleMode;
 
     /**
-     * 款员所选折扣率 (0,1]；仅已配置有效折扣时可传（BR-IP-STL-020～023）。
+     * 款员所选折扣率 (0,1]；折率类套餐时传；与 {@link #cashierDiscountAmount} 互斥；
+     * 未选折扣时勿传（BR-IP-STL-020～021，与门诊 BR-OPC-027 同构）。
      */
     @Schema(description = "款员所选折扣率")
     private BigDecimal cashierDiscountRate;
+
+    /**
+     * 折扣套餐编号；有折率或优惠额时必填；未选折扣时勿传（零侵入）。
+     */
+    @Schema(description = "折扣套餐编号")
+    private String discountPackageBusNo;
+
+    /**
+     * 款员优惠额（元）；金额类套餐时传；与 {@link #cashierDiscountRate} 互斥；未选折扣时勿传。
+     */
+    @Schema(description = "款员优惠金额")
+    private BigDecimal cashierDiscountAmount;
 
     /**
      * 医护站完整预结算无卡试算。为 true 时不要求当次读卡，人员编号与险种从入院映射、账户和人员缓存回填；

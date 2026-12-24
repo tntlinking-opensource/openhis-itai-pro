@@ -614,10 +614,12 @@ public class InventoryUploadContextLoader {
     }
 
     /**
-     * 在同药嘱收费行中挑选主键最大的冲销/再生行（{@code refund_id} 非空）。
+     * 在同药嘱收费行中挑选主键最大的<strong>冲销负向</strong>行（{@code isPricingOffsetLine}）。
+     *
+     * <p>反结再生正向叶亦带 {@code refund_id}，不得当冲销反查原单（DM-ADM-011 {@code refund_id} 双义）。</p>
      *
      * @param rows 同就诊药嘱锚点下的收费行
-     * @return 最新冲销行；无则 null
+     * @return 最新冲销负向行；无则 null
      */
     private ChargeItem pickLatestOffsetCharge(List<ChargeItem> rows) {
         if (rows == null || rows.isEmpty()) {
@@ -625,8 +627,8 @@ public class InventoryUploadContextLoader {
         }
         ChargeItem chosen = null;
         for (ChargeItem row : rows) {
-            // 仅冲销/再生行带 refund_id
-            if (row == null || row.getRefundId() == null) {
+            // 仅冲销负向；反结再生正向跳过
+            if (row == null || !row.isPricingOffsetLine()) {
                 continue;
             }
             if (chosen == null) {
@@ -864,14 +866,35 @@ public class InventoryUploadContextLoader {
     }
 
     /**
-     * 加载发药出库追溯码。
+     * 加载发药出库追溯码（BR-INV-TRC-005：只认本单 HOSPITAL_IO OUT 流水）。
      *
      * @param dispense 发药行
-     * @return 追溯码列表
+     * @return 已出库流水上的追溯码；无流水则空列表（禁止回落发放行 trace_no）
      */
     private List<String> loadOutboundTraceCodes(MedicationDispense dispense) {
-        if (isEmpty(dispense.getLotNumber())) {
-            return ChsTraceCodeExtractAssembler.splitTraceNoCommaString(dispense.getTraceNo());
+        if (dispense == null) {
+            return new ArrayList<>();
+        }
+        String busNo = trimToNull(dispense.getBusNo());
+        // 优先按发药单号取本单 OUT（与库位无关，避免库房间流转未扫漏流水）
+        if (busNo != null) {
+            List<TraceNumberRecordQueryModel> byBusNo =
+                traceNumberQueryService.listDispenseHospitalIoOutRecordsByBusNo(busNo);
+            List<String> fromBus = ChsTraceCodeExtractAssembler.extractOutboundCodes(
+                null,
+                byBusNo,
+                TraceDirection.OUT.getCode(),
+                busNo);
+            // 本单已有 OUT：直接上报实扣码
+            if (!fromBus.isEmpty()) {
+                return fromBus;
+            }
+        }
+        // 无单号或单号下无 OUT：再按品批库位扫流水（旧数据兼容）；仍禁止回落业务行码
+        if (dispense.getLocationId() == null
+            || dispense.getMedicationId() == null
+            || isEmpty(dispense.getLotNumber())) {
+            return new ArrayList<>();
         }
         List<TraceNumberRecordQueryModel> flowRecords = traceNumberQueryService.listFlowRecordsByInventoryItemKey(
             dispense.getLocationId(),
@@ -879,21 +902,28 @@ public class InventoryUploadContextLoader {
             dispense.getMedicationId(),
             dispense.getLotNumber());
         return ChsTraceCodeExtractAssembler.extractOutboundCodes(
-            dispense.getTraceNo(),
+            null,
             flowRecords,
             TraceDirection.OUT.getCode(),
-            dispense.getBusNo());
+            busNo);
     }
 
     /**
-     * 加载退药入库追溯码。
+     * 加载退药入库追溯码（只认本单退药 IN 流水）。
      *
      * @param dispense 发药行
-     * @return 追溯码列表
+     * @return 已回库流水上的追溯码；无流水则空列表
      */
     private List<String> loadReturnTraceCodes(MedicationDispense dispense) {
-        if (isEmpty(dispense.getLotNumber())) {
-            return ChsTraceCodeExtractAssembler.splitTraceNoCommaString(dispense.getTraceNo());
+        if (dispense == null) {
+            return new ArrayList<>();
+        }
+        String busNo = trimToNull(dispense.getBusNo());
+        // 无库位/品批：无法按库存键查流水，且禁止回落业务行码
+        if (dispense.getLocationId() == null
+            || dispense.getMedicationId() == null
+            || isEmpty(dispense.getLotNumber())) {
+            return new ArrayList<>();
         }
         List<TraceNumberRecordQueryModel> flowRecords = traceNumberQueryService.listFlowRecordsByInventoryItemKey(
             dispense.getLocationId(),
@@ -901,11 +931,11 @@ public class InventoryUploadContextLoader {
             dispense.getMedicationId(),
             dispense.getLotNumber());
         return ChsTraceCodeExtractAssembler.extractReturnInCodes(
-            dispense.getTraceNo(),
+            null,
             flowRecords,
             TraceDirection.IN.getCode(),
             TraceNumberRecordOperationType.MEDICATION_RETURN_IN.getCode(),
-            dispense.getBusNo());
+            busNo);
     }
 
     /**

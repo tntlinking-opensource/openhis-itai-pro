@@ -11,7 +11,10 @@ import com.zxplat.application.outpatient.financial.charge.response.*;
 import com.zxplat.application.shared.chargediscount.ChargeDiscountApplySupport;
 import com.zxplat.application.shared.chargediscount.ChargeDiscountBatchResult;
 import com.zxplat.application.shared.chargediscount.ChargeDiscountLineResult;
+import com.zxplat.application.shared.chargediscount.ChargeDiscountSettleInput;
+import com.zxplat.application.shared.chargediscount.dto.ChargeDiscountCashierPackageOptionDto;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
+import com.zxplat.application.shared.report.ChargeItemOrderingDoctorFromRequestSupport;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
@@ -19,12 +22,16 @@ import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
 import com.zxplat.application.shared.financial.OutpatientTcmDecoctionChargeItemRecognizer;
 import com.zxplat.application.shared.financial.PaymentChannelOptionProvider;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
+import com.zxplat.application.shared.financial.EncounterContractDisplayAssembler;
+import com.zxplat.application.shared.financial.EncounterInsutypeDisplayAssembler;
 import com.zxplat.application.shared.financial.InsuranceSettlementCashAlignSupport;
 import com.zxplat.application.shared.validator.PaymentChannelGate;
 import com.zxplat.application.shared.payment.ThirdPartyPaymentSettleOrchestrator;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.application.outpatient.financial.charge.support.ChargeReceiptPrintAssembler;
+import com.zxplat.application.outpatient.financial.charge.support.OpLineFundPayEstimateSupport;
 import com.zxplat.application.outpatient.financial.charge.support.OutpatientChargePrescriptionSnapshotStamper;
 import com.zxplat.application.outpatient.financial.charge.support.OutpatientChargeSettlementGate;
 import com.zxplat.application.outpatient.financial.charge.support.OutpatientPaymentDraftLifecycleOrchestrator;
@@ -155,8 +162,15 @@ public class OutpatientChargeAppService {
     private final EncounterContextReader EncounterContextReader;
     private final AccountQueryService accountQueryService;
     private final ContractQueryService contractQueryService;
+    /** 收费队列费用性质：优先医保账户合同名。 */
+    private final EncounterContractDisplayAssembler encounterContractDisplayAssembler;
+    /** 收费队列险种：医保账户优先，读卡缓存/预结算回落。 */
+    private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
     /** 门诊代煎费识别：转账户跳过账单行；预结算防御性拆出自费（挂个人现金户后通常已按账户拆分）。 */
     private final OutpatientTcmDecoctionChargeItemRecognizer outpatientTcmDecoctionChargeItemRecognizer;
+
+    /** 目录医保等级=自费的项目禁止转医保。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
     private final ChargeItemDomainService chargeItemDomainService;
     private final ChargeItemQueryService chargeItemQueryService;
     private final OutpatientChargeEncounterQueueLoader outpatientChargeEncounterQueueLoader;
@@ -177,6 +191,8 @@ public class OutpatientChargeAppService {
     private final ServiceRequestQueryService serviceRequestQueryService;
     /** 执行科室名称批量解析。 */
     private final OrganizationQueryService organizationQueryService;
+    /** 待收费行开立人：医生开立 Request.requester_id 批量回源。 */
+    private final ChargeItemOrderingDoctorFromRequestSupport chargeItemOrderingDoctorFromRequestSupport;
     private final OutpatientChargeInsuranceExtension chargeInsuranceExtension;
 
     private final WorkInjuryOutpatientSettlementExtension workInjurySettleExtension;
@@ -208,10 +224,14 @@ public class OutpatientChargeAppService {
             List<OptionDto> paymentChannels = paymentChannelOptionProvider.loadUserSelectableOptions();
             // Pre：是否已配置有效折扣（BR-OPC-027）；未配置时 false，UI 不展示折扣相关控件
             boolean discountFeatureEnabled = chargeDiscountApplySupport.isDiscountFeatureEnabled();
+            // Pre：折率类 ACTIVE 套餐供收银台下拉（金额类暂不进收款）
+            List<ChargeDiscountCashierPackageOptionDto> discountPackages =
+                chargeDiscountApplySupport.listActiveRatePackagesForCashier();
             // Asm：装配初始化响应
             LoadChargePageInitResponse response =
                 outpatientChargeMapper.toLoadChargePageInitResponse(options, paymentChannels);
             response.setDiscountFeatureEnabled(discountFeatureEnabled);
+            response.setDiscountPackages(discountPackages);
             return response;
         } catch (BusinessException ex) {
             throw ex;
@@ -283,6 +303,8 @@ public class OutpatientChargeAppService {
         List<OutpatientEncounterContextQueryModel> infos =
             EncounterContextReader.listOutpatientContextsByEncounterIdsOrdered(encounterIds);
         List<ChargeQueueRowDto> records = outpatientChargeMapper.toChargeQueueRowDtoList(infos, null);
+        // Pre：患者栏展示费用性质与职工/居民，不要求收费前再读卡
+        this.enrichChargeQueueInsuranceDisplay(records);
         // 队列行挂载与本就诊收银口径一致的收费明细摘要，避免前端二次请求。
         this.attachCashierChargeItemBriefsToQueueRows(records);
         // BR-OPC-012：结合收银明细状态与 BillingStatement，避免「挂号已结、医嘱待收」误入已结算页签。
@@ -301,6 +323,54 @@ public class OutpatientChargeAppService {
             }
         }
         return filtered;
+    }
+
+    /**
+     * 收费队列回填费用性质与险种，供患者栏区分职工医保与居民医保。
+     *
+     * <p>与挂号列表同源：费用性质优先医保账户合同名，险种优先账户码。无码的自费就诊不写险种。</p>
+     *
+     * @param rows 本批队列行
+     */
+    private void enrichChargeQueueInsuranceDisplay(List<ChargeQueueRowDto> rows) {
+        // 空页不查账户
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<Long> encounterIds = new ArrayList<>();
+        // 收集本批就诊主键，后面一次查出合同名和险种
+        for (ChargeQueueRowDto row : rows) {
+            // 没有就诊主键的行对不上账户，跳过
+            if (row != null && row.getEncounterId() != null) {
+                encounterIds.add(row.getEncounterId());
+            }
+        }
+        // 本批没有就诊主键时无法对上账户
+        if (encounterIds.isEmpty()) {
+            return;
+        }
+        // Pre：费用性质与险种批量装配，避免按行查账户
+        Map<Long, String> contractByEncounter =
+            encounterContractDisplayAssembler.mapContractDisplayByEncounterIds(encounterIds);
+        Map<Long, String> insutypeByEncounter =
+            encounterInsutypeDisplayAssembler.mapInsutypeByEncounterIds(encounterIds);
+        // 按就诊回写展示字段，缺键的行保持空
+        for (ChargeQueueRowDto row : rows) {
+            // 没有就诊主键无法挂费用性质和险种
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            String contractDisplay = contractByEncounter.get(row.getEncounterId());
+            // 无合同名时患者栏费用性质留空，前端显示破折号
+            if (StringUtils.isNotBlank(contractDisplay)) {
+                row.setContractDisplay(contractDisplay);
+            }
+            String insutype = insutypeByEncounter.get(row.getEncounterId());
+            // 自费或历史空账户不打职工/居民标签
+            if (StringUtils.isNotBlank(insutype)) {
+                row.setInsutype(insutype.trim());
+            }
+        }
     }
 
     /**
@@ -334,13 +404,19 @@ public class OutpatientChargeAppService {
             // Pre：双账户门禁标志供前端禁用转医保/转自费（纯自费挂号不可互转）。
             response.setAccountSwitchEnabled(accountQueryService.hasDualChargeAccounts(request.getEncounterId()));
             // Asm：映射明细行并返回（事实粒度，含单价供收银台列展示）。
-            response.setItems(this.toPendingRows(rows, Boolean.TRUE.equals(request.getIncludePriceExtension())));
+            List<PendingChargeItemRowDto> pendingRows =
+                this.toPendingRows(rows, Boolean.TRUE.equals(request.getIncludePriceExtension()));
             // Asm：已结算支付分摊列表 + 当前选中摘要（多笔时可切换）。
             List<ChargeSettlementInsuranceSummaryDto> settlementOptions =
                 chargeReceiptPrintAssembler.listSettlementInsuranceSummaries(request.getEncounterId());
+            // Asm：金额/抹零禁止回填行折后价（BR-OPC-029/034）；整单优惠只在支付头与患者栏摘要
+            response.setItems(pendingRows);
             response.setSettlementInsuranceOptions(settlementOptions);
             response.setSettlementInsuranceSummary(
                 this.resolveSelectedSettlementInsuranceSummary(settlementOptions, request.getPaymentId()));
+            // Asm：孤儿 2207 / 半成功草稿时才提示银联补收入口（只读探测，不建草稿）。
+            response.setUnionPayMakeupCollectEligible(
+                this.probeUnionPayMakeupCollectEligible(request.getEncounterId(), rows));
             return response;
         } catch (BusinessException ex) {
             throw ex;
@@ -382,8 +458,12 @@ public class OutpatientChargeAppService {
             request.getEncounterId(),
             OutpatientChargeConstants.MESSAGE_CODE_PRESETTLE_DIAGNOSIS_MISMATCH);
         // Pre：只读试算；不落折扣快照、不产生支付草稿
+        ChargeDiscountSettleInput discountInput = this.toChargeDiscountSettleInput(
+            request.getDiscountPackageBusNo(),
+            request.getCashierDiscountRate(),
+            request.getCashierDiscountAmount());
         ChargeDiscountBatchResult discountBatch =
-            chargeDiscountApplySupport.previewBatch(chargeItems, request.getCashierDiscountRate());
+            chargeDiscountApplySupport.previewBatch(chargeItems, discountInput);
         // Cmd：无写库（列表展示用试算，正式折扣仍走预结算/结算）
         // Asm：按请求主键顺序回填折后价，与列表行对齐
         PreviewOutpatientChargeDiscountsResponse response = new PreviewOutpatientChargeDiscountsResponse();
@@ -570,13 +650,17 @@ public class OutpatientChargeAppService {
             outpatientChargeMapper.toBatchChargeItemIdsCommand(request.getChargeItemIds(), operatorId);
         // 预结算前先作废同就诊遗留草稿（BR-OPC-012）；半成功 BPC SUCCESS 草稿拒绝作废（BR-OPC-025）。
         this.outpatientPaymentDraftLifecycleOrchestrator.cancelAllDraftsForEncounter(request.getEncounterId(), null);
-        // Gate：未配折扣禁传率（BR-OPC-027）；未选率/医保/未命中零侵入；仅自费+已选率+命中才折（BR-OPC-028/033）
-        chargeDiscountApplySupport.assertCashierRateAllowedWhenDiscountConfigured(request.getCashierDiscountRate());
+        // Gate：未配折扣禁传折率/金额；折率与金额互斥；有折扣须带套餐编号
+        ChargeDiscountSettleInput discountInput = this.toChargeDiscountSettleInput(
+            request.getDiscountPackageBusNo(),
+            request.getCashierDiscountRate(),
+            request.getCashierDiscountAmount());
+        chargeDiscountApplySupport.assertCashierDiscountInputAllowed(discountInput);
         ChargeDiscountBatchResult discountBatch =
-            chargeDiscountApplySupport.resolveBatch(chargeItems, request.getCashierDiscountRate());
+            chargeDiscountApplySupport.resolveBatch(chargeItems, discountInput);
         // 先落收费项预结算快照，再创建支付草稿，保证“费用事实在前、支付草稿在后”的时序。
         chargeItemDomainService.preSettleChargeItems(preSettleCommand);
-        // 折后应收合计；未打折时与原价 totalPrice 合计一致
+        // 折后应收合计：折率=行折后合计；金额=原价合计−优惠额；未打折=原价合计
         BigDecimal totalAmount;
         if (discountBatch.isApplied()) {
             totalAmount = discountBatch.getDiscountedReceivableTotal();
@@ -642,6 +726,10 @@ public class OutpatientChargeAppService {
                 String feeNature = contractNameByBusNoForPreview.get(contractBusNo);
                 preview.setFeeNatureDisplay(feeNature);
             }
+            // 结算窗标签跟本行账户：自费户无险种码则不标职工/居民
+            if (previewAccount != null && StringUtils.isNotBlank(previewAccount.getInsutype())) {
+                preview.setInsutype(previewAccount.getInsutype().trim());
+            }
             previews.add(preview);
         }
         PreSettleOutpatientChargesResponse response =
@@ -658,6 +746,83 @@ public class OutpatientChargeAppService {
         // 本迭代仅预留字段与注释，不改草稿金额。
         // Asm：返回预结算响应（草稿 ID、预览金额与医保分组）。
         return response;
+    }
+
+    /**
+     * 只读探测：本就诊是否存在银联补收机会（不改挂、不建草稿）。
+     *
+     * <p>条件：医保启用；存在 DRAFT/CANCELLED 支付单上挂 CONFIRMED 回执，且回执批次收费项仍全部为 PLANNED。</p>
+     *
+     * @param encounterId 就诊主键
+     * @param rows        本就诊收银明细（含已结行亦可，方法内只取 PLANNED）
+     * @return 有补收机会为 true
+     */
+    private boolean probeUnionPayMakeupCollectEligible(Long encounterId, List<ChargeItem> rows) {
+        if (encounterId == null || !chargeInsuranceExtension.isEnabled()) {
+            return false;
+        }
+        Set<Long> plannedIds = new LinkedHashSet<>();
+        if (rows != null) {
+            for (ChargeItem row : rows) {
+                if (row == null || row.getId() == null) {
+                    continue;
+                }
+                if (ChargeItemStatus.PLANNED.getCode().equals(row.getStatusEnum())) {
+                    plannedIds.add(row.getId());
+                }
+            }
+        }
+        if (plannedIds.isEmpty()) {
+            return false;
+        }
+        for (PaymentReconciliationQueryModel payment :
+            paymentReconciliationQueryService.findPaymentsByEncounter(encounterId)) {
+            if (payment == null || payment.getId() == null) {
+                continue;
+            }
+            PaymentStatus status = payment.getStatusEnum();
+            if (!PaymentStatus.DRAFT.equals(status) && !PaymentStatus.CANCELLED.equals(status)) {
+                continue;
+            }
+            if (this.hasConfirmedMakeupSettlementForPlanned(payment, plannedIds)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 支付单上是否存在整批收费项仍待收的 CONFIRMED 医保回执（银联补收候选）。
+     */
+    private boolean hasConfirmedMakeupSettlementForPlanned(
+        PaymentReconciliationQueryModel payment,
+        Set<Long> plannedIds) {
+        List<Long> paymentBoundIds = this.parseIds(payment.getChargeItemIds());
+        List<OutpatientChargeSettlementRecordExtensionOut> records =
+            chargeInsuranceExtension.listSettlementsByPayment(payment.getId());
+        if (records == null || records.isEmpty()) {
+            return false;
+        }
+        for (OutpatientChargeSettlementRecordExtensionOut row : records) {
+            if (row == null || row.getSettlementRecordId() == null) {
+                continue;
+            }
+            if (!"CONFIRMED".equalsIgnoreCase(StringUtils.trimToEmpty(row.getStatus()))) {
+                continue;
+            }
+            List<Long> batchChargeIds = row.getChargeItemIds();
+            if (batchChargeIds == null || batchChargeIds.isEmpty()) {
+                batchChargeIds = paymentBoundIds;
+            }
+            if (batchChargeIds == null || batchChargeIds.isEmpty()) {
+                continue;
+            }
+            // 整批仍待收才可补收（与 prepare 整批勾选门禁一致）
+            if (plannedIds.containsAll(batchChargeIds)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -977,6 +1142,10 @@ public class OutpatientChargeAppService {
                 String contractBusNo = previewAccount.getContractNo().trim();
                 preview.setFeeNatureDisplay(contractNameByBusNoForPreview.get(contractBusNo));
             }
+            // 补收预览与正式预结算同口径：险种只取本行账户
+            if (previewAccount != null && StringUtils.isNotBlank(previewAccount.getInsutype())) {
+                preview.setInsutype(previewAccount.getInsutype().trim());
+            }
             previews.add(preview);
         }
         PreSettleOutpatientChargesResponse response =
@@ -1064,18 +1233,25 @@ public class OutpatientChargeAppService {
         this.assertNotSettledChargeItems(chargeItems);
         // Gate（GAP-STALE-001）：须 PLANNED 且锚点医嘱/发放仍可收费；须在支付落账前执行。
         this.outpatientChargeSettlementGate.assertChargeItemsSettleable(chargeItems);
-        // Gate/Pre：未选率/医保/未命中零侵入；仅自费+已选率+命中才折（BR-OPC-027/028/033）
-        chargeDiscountApplySupport.assertCashierRateAllowedWhenDiscountConfigured(request.getCashierDiscountRate());
+        // Gate/Pre：折率或金额折扣试算（金额模式不改行价）
+        ChargeDiscountSettleInput discountInput = this.toChargeDiscountSettleInput(
+            request.getDiscountPackageBusNo(),
+            request.getCashierDiscountRate(),
+            request.getCashierDiscountAmount());
+        chargeDiscountApplySupport.assertCashierDiscountInputAllowed(discountInput);
         ChargeDiscountBatchResult discountBatch =
-            chargeDiscountApplySupport.resolveBatch(chargeItems, request.getCashierDiscountRate());
-        // Cmd：正式结算前落行折后与折扣快照；未打折跳过
+            chargeDiscountApplySupport.resolveBatch(chargeItems, discountInput);
+        // Cmd：折率写行折后快照；金额仅写参与审计（不改行价）
         chargeDiscountApplySupport.persistLineDiscounts(discountBatch);
-        // 落快照后重载，使应收口径与 discount_amount 一致
+        // 落快照后重载：折率模式应收跟 discount_amount；金额模式行价未变但可带出套餐审计
         if (discountBatch.isApplied()) {
             chargeItems = chargeItemQueryService.loadChargeItemsByIds(chargeItemQueryCommand);
         }
-        // 计算收费项总金额作为预期金额基准；医保预结算后以草稿 displayAmount 为准。
+        // 计算收费项总金额作为预期金额基准；金额模式下应付=原价合计−优惠额
         BigDecimal expected = this.resolveExpectedPayableAmount(payment, chargeItems);
+        if (discountBatch.isApplied() && discountBatch.isAmountMode()) {
+            expected = discountBatch.getDiscountedReceivableTotal();
+        }
         // 医保权威现金与过期草稿分桶漂移时先重刷草稿，再做金额门禁
         details = this.resyncInsuranceDraftCashIfDrifted(
             request.getPaymentDraftId(), details, expected);
@@ -1164,9 +1340,16 @@ public class OutpatientChargeAppService {
                 settleCommand.getPayReceiptDetails().add(discountRecDetail);
             }
             // Gate：扫码/账户拆行后的终态勾稽；纯自费与医保混结均须明细合计=收费项（BR-OPC-024 终态）
-            this.assertSettleCommandDetailSumMatchedCharge(
-                settleCommand,
-                this.sumChargeItemAmount(chargeItems));
+            // 勾稽：折率模式 chargeSum=行折后；金额模式 chargeSum=原价−优惠（行未改价）
+            BigDecimal chargeSumForMatch = this.sumChargeItemAmount(chargeItems);
+            if (discountBatch.isApplied() && discountBatch.isAmountMode()) {
+                chargeSumForMatch = discountBatch.getDiscountedReceivableTotal();
+            }
+            this.assertSettleCommandDetailSumMatchedCharge(settleCommand, chargeSumForMatch);
+            // Pre：支付头写入套餐编号与当时折率/优惠额，停用后仍可回查
+            settleCommand.setDiscountPackageBusNo(discountBatch.getPackageBusNo());
+            settleCommand.setCashierDiscountRate(discountBatch.getCashierDiscountRate());
+            settleCommand.setCashierDiscountAmount(discountBatch.getCashierDiscountAmount());
             Long paymentId = paymentReconciliationSettleOrchestration.settleOutpatientPayment(settleCommand);
             if (workInjurySettle) {
                 this.bindWorkInjuryPaymentAfterLocalSettle(request, paymentId, ybConfirmResults);
@@ -1183,8 +1366,11 @@ public class OutpatientChargeAppService {
                 request.getEncounterId(), paymentId);
             // 收费项已结算：按锚点推进关联医嘱/申请及发放草稿，患者方可进入发药/执行后续环节。
             this.syncAdviceStatesAfterChargeSettlement(chargeItems, operatorId);
-            // Cmd：票面按收费项合计开票（含医保已付）；现金 displayAmount=0 仍开票（BR-INV-008）
+            // Cmd：票面按实收口径开票；金额模式=原价−优惠，折率模式=行折后合计（BR-INV-008）
             BigDecimal invoiceFaceAmount = MonetaryAmountSupport.scaleSettle(this.sumChargeItemAmount(chargeItems));
+            if (discountBatch.isApplied() && discountBatch.isAmountMode()) {
+                invoiceFaceAmount = MonetaryAmountSupport.scaleSettle(discountBatch.getDiscountedReceivableTotal());
+            }
             Long invoiceId = invoiceAfterPaymentOrchestration.createDraftAndScheduleIssueIfPayable(
                 outpatientChargeMapper.toCreateDraftInvoiceCommand(payment, paymentId, operatorId, invoiceFaceAmount));
             // Asm：装配正式结算成功响应（支付主键、票据主键）。
@@ -1343,7 +1529,7 @@ public class OutpatientChargeAppService {
         List<ChargeItem> rows = chargeItemQueryService.listChargeItemsByEncounterId(queryCommand);
         // Pre：用户勾选时仅保留命中行；未传则整批可切换
         List<ChargeItem> scopedRows = this.filterChargeItemsByOptionalIds(rows, chargeItemIds);
-        List<ChargeItem> switchableRows = this.filterSwitchableChargeItems(scopedRows);
+        List<ChargeItem> switchableRows = this.filterSwitchableChargeItems(scopedRows, insurance);
         // 已结算/已退款行不可再切账户，无待切换行则拒绝
         if (switchableRows.isEmpty()) {
             return outpatientChargeMapper.toSwitchAccountResponse(false, OutpatientChargeConstants.MESSAGE_CODE_SWITCH_FAILED);
@@ -1467,7 +1653,10 @@ public class OutpatientChargeAppService {
     }
 
     /**
-     * 为队列行批量挂载与 IF-OPC-03 同口径的收费明细摘要（单次批量加载，满足 A.9.1）。
+     * 为队列行批量挂载与 IF-OPC-03 同口径的收费明细摘要，并回填费用总额/已付（单次批量加载，满足 A.9.1）。
+     *
+     * <p>就诊上下文读模型不带费用面；卡片「待收」由前端按 {@code totalAmount − paidAmount} 推算，
+     * 须在此按本批收银父行原价汇总写入，否则队列恒显 ¥0.00。</p>
      *
      * @param rows 队列行（须已填充 encounterId）
      */
@@ -1503,15 +1692,21 @@ public class OutpatientChargeAppService {
         }
         Map<Long, ChargeItemDefinition> definitionMap = this.buildChargeDefinitionMapByDefinitionId(lines);
         Map<String, ProductDefinitionDisplayDto> productMap = this.buildProductDefinitionMapByChargeItems(lines, definitionMap);
+        String settledCode = ChargeItemStatus.SETTLED.getCode();
         for (ChargeQueueRowDto row : rows) {
             List<ChargeItem> bucket = byEncounter.get(row.getEncounterId());
             if (bucket == null || bucket.isEmpty()) {
                 row.setCashierChargeItems(Collections.emptyList());
                 row.setCashierChargeRollupStatusCode(null);
                 row.setCashierChargeRollupStatusText(null);
+                // 无收银明细时费用面置零，避免上下文未填金额时前端显示空白/NaN
+                row.setTotalAmount(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
+                row.setPaidAmount(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
                 continue;
             }
             List<ChargeQueueChargeItemBriefDto> briefs = new ArrayList<>(bucket.size());
+            BigDecimal totalAmount = BigDecimal.ZERO;
+            BigDecimal paidAmount = BigDecimal.ZERO;
             for (ChargeItem chargeLine : bucket) {
                 // 子项账单不进队列摘要，避免与父行双计
                 if (chargeLine.getParentId() != null) {
@@ -1529,8 +1724,19 @@ public class OutpatientChargeAppService {
                 brief.setTotalPrice(chargeLine.getTotalPrice());
                 brief.setItemLabel(this.resolveOutpatientChargeLineDisplayLabel(chargeLine, definitionMap, productMap));
                 briefs.add(brief);
+                // 队列卡片待收/已收：与收银口径同批父行原价汇总（上下文读模型不带费用面）
+                BigDecimal lineTotal = chargeLine.getTotalPrice();
+                if (lineTotal == null) {
+                    continue;
+                }
+                totalAmount = totalAmount.add(lineTotal);
+                if (settledCode.equals(chargeLine.getStatusEnum())) {
+                    paidAmount = paidAmount.add(lineTotal);
+                }
             }
             row.setCashierChargeItems(briefs);
+            row.setTotalAmount(MonetaryAmountSupport.scaleSettle(totalAmount));
+            row.setPaidAmount(MonetaryAmountSupport.scaleSettle(paidAmount));
             this.applyCashierChargeRollupStatus(row, bucket);
         }
     }
@@ -1699,7 +1905,29 @@ public class OutpatientChargeAppService {
                 performOrgIds.add(performOrgId);
             }
         }
-        Map<Long, String> performOrgNameById = this.organizationQueryService.mapNamesByIds(performOrgIds);
+        // Pre：开立科室（ChargeItem.org_id / requesting_org_id）与开立人（医生开立 Request）批量解析
+        LinkedHashSet<Long> orderingOrgIds = new LinkedHashSet<>();
+        for (ChargeItem row : rows) {
+            Long orderingOrgId = this.resolveChargeItemOrderingOrgId(row);
+            if (orderingOrgId != null) {
+                orderingOrgIds.add(orderingOrgId);
+            }
+        }
+        LinkedHashSet<Long> orgIdsForName = new LinkedHashSet<>(performOrgIds);
+        orgIdsForName.addAll(orderingOrgIds);
+        Map<Long, String> orgNameById = this.organizationQueryService.mapNamesByIds(orgIdsForName);
+        Map<Long, ChargeItemOrderingDoctorFromRequestSupport.OrderingDoctorAnchor> orderingAnchorByChargeItemId =
+            this.chargeItemOrderingDoctorFromRequestSupport.mapOrderingDoctorAnchorByChargeItemId(rows);
+        LinkedHashSet<Long> orderingPractitionerIds = new LinkedHashSet<>();
+        for (ChargeItemOrderingDoctorFromRequestSupport.OrderingDoctorAnchor anchor
+            : orderingAnchorByChargeItemId.values()) {
+            if (anchor != null && anchor.requesterId() != null) {
+                orderingPractitionerIds.add(anchor.requesterId());
+            }
+        }
+        Map<Long, String> orderingPractitionerNameById = orderingPractitionerIds.isEmpty()
+            ? Collections.emptyMap()
+            : this.practitionerQueryService.mapDisplayNameByEntererIds(orderingPractitionerIds);
         List<PendingChargeItemRowDto> items = new ArrayList<>();
         for (ChargeItem row : rows) {
             // 子项账单不入院内收银明细（与合计口径一致；子行仅结算/医保）
@@ -1728,8 +1956,9 @@ public class OutpatientChargeAppService {
                 item.setStatusText(row.getStatusEnum());
             }
             item.setTotalPrice(row.getTotalPrice());
-            // 折后应收给患者信息栏已收/折扣及已结算折后价列；未打折时库值可与原价相同或为空
+            // 库内折后应收：折率=折后价；抹零=原价。患者栏已收/折扣另取支付头（BR-OPC-034）
             item.setDiscountAmount(row.getDiscountAmount());
+            item.setSettleDiscountSourceEnum(row.getSettleDiscountSourceEnum());
             // 收银展示收费人：仅以 adm_charge_item.enterer_id 为口径（BR-OPC-016），不做 updated_by 回落。
             Long cashierPractitionerId = row.getEntererId();
             if (cashierPractitionerId != null) {
@@ -1748,6 +1977,10 @@ public class OutpatientChargeAppService {
                 item.setFeeNatureDisplay(feeNature);
                 item.setContractId(contractIdByBusNo.get(contractBusNo));
                 item.setContractCategoryCode(contractCategoryByBusNo.get(contractBusNo));
+            }
+            // 同一就诊可混挂自费与医保：职工/居民只打在有险种码的账户行上
+            if (accBind != null && StringUtils.isNotBlank(accBind.getInsutype())) {
+                item.setInsutype(accBind.getInsutype().trim());
             }
             // 就诊类型与病种：按收费行绑定诊断 ids 串首位解析。
             Long primaryDxId = firstEncounterDiagnosisIdFromIds(row.getEncounterDiagnosisIds());
@@ -1772,7 +2005,11 @@ public class OutpatientChargeAppService {
                 item.setChrgitmLv(product.getChrgitmLv());
                 item.setChrgitmLvText(product.getChrgitmLvText());
             }
-            this.applyPendingChargePerformOrgFields(item, row, serviceRequestById, performOrgNameById);
+            // Asm：盖章申请单/处方号供导诊合单（国基 CT↔DR 同 AR 合打一张）
+            item.setPrescriptionNo(row.getPrescriptionNo());
+            this.applyPendingChargePerformOrgFields(item, row, serviceRequestById, orgNameById);
+            this.applyPendingChargeOrderingFields(
+                item, row, orgNameById, orderingAnchorByChargeItemId, orderingPractitionerNameById);
             items.add(item);
         }
         return items;
@@ -1823,13 +2060,13 @@ public class OutpatientChargeAppService {
      * @param item 待收费行
      * @param row 收费明细
      * @param serviceRequestById 本批诊疗申请
-     * @param performOrgNameById 执行科室名称
+     * @param orgNameById 机构名称（执行/开立科室共用）
      */
     private void applyPendingChargePerformOrgFields(
         PendingChargeItemRowDto item,
         ChargeItem row,
         Map<Long, ServiceRequestListModel> serviceRequestById,
-        Map<Long, String> performOrgNameById
+        Map<Long, String> orgNameById
     ) {
         if (row.getServiceId() == null) {
             return;
@@ -1846,7 +2083,56 @@ public class OutpatientChargeAppService {
             return;
         }
         item.setPerformOrgId(performOrgId);
-        item.setPerformOrgName(performOrgNameById.get(performOrgId));
+        item.setPerformOrgName(orgNameById.get(performOrgId));
+    }
+
+    /**
+     * 收费行开立科室：优先 {@code org_id}，缺省 {@code requesting_org_id}（与小票开方科室同轴）。
+     *
+     * @param row 收费明细
+     * @return 开立科室主键；都空时为 null
+     */
+    private Long resolveChargeItemOrderingOrgId(ChargeItem row) {
+        if (row == null) {
+            return null;
+        }
+        if (row.getOrgId() != null) {
+            return row.getOrgId();
+        }
+        return row.getRequestingOrgId();
+    }
+
+    /**
+     * 待收费行开立科室 / 开立人回填（导诊台开立内容列）。
+     *
+     * @param item                           待收费行
+     * @param row                            收费明细
+     * @param orgNameById                    机构名称
+     * @param orderingAnchorByChargeItemId   开立人锚点
+     * @param orderingPractitionerNameById   开立人姓名
+     */
+    private void applyPendingChargeOrderingFields(
+        PendingChargeItemRowDto item,
+        ChargeItem row,
+        Map<Long, String> orgNameById,
+        Map<Long, ChargeItemOrderingDoctorFromRequestSupport.OrderingDoctorAnchor> orderingAnchorByChargeItemId,
+        Map<Long, String> orderingPractitionerNameById
+    ) {
+        Long orderingOrgId = this.resolveChargeItemOrderingOrgId(row);
+        if (orderingOrgId != null) {
+            item.setOrderingOrgId(orderingOrgId);
+            item.setOrderingOrgName(orgNameById.get(orderingOrgId));
+        }
+        if (row.getId() == null || orderingAnchorByChargeItemId == null) {
+            return;
+        }
+        ChargeItemOrderingDoctorFromRequestSupport.OrderingDoctorAnchor anchor =
+            orderingAnchorByChargeItemId.get(row.getId());
+        if (anchor == null || anchor.requesterId() == null) {
+            return;
+        }
+        item.setOrderingPractitionerId(anchor.requesterId());
+        item.setOrderingPractitionerName(orderingPractitionerNameById.get(anchor.requesterId()));
     }
 
     /**
@@ -2086,28 +2372,49 @@ public class OutpatientChargeAppService {
     }
 
     /**
-     * 门诊收银数量单位展示：按产品读模型各槽单位码精确匹配展示名；未命中时返回持久化 code。
+     * 门诊收银数量单位展示：持久化单位码 → 中文名（与住院结算/护士费用明细同口径）。
+     *
+     * <p>诊疗项目常无 {@code package_unit_ratio}，进货四槽会跳过包装槽；故在槽匹配失败后须再走
+     * 产品各槽字典文案，并对诊疗回落目录主单位名，避免数量列拼出裸码（如 {@code 177}）。</p>
      *
      * @param quantityUnit 持久化单位 code
      * @param product      产品读模型，可空
      * @return 展示用单位；无法解析时回落持久化 code
      */
     private String resolveOutpatientCashierQuantityUnit(String quantityUnit, ProductDefinitionDisplayDto product) {
+        // Gate：无单位码则原样返回，前端数量列不再拼单位。
         if (StringUtils.isBlank(quantityUnit)) {
             return quantityUnit;
         }
         String normalized = quantityUnit.trim();
-        if (product != null) {
-            List<ProductDefinitionCatalogUnitBandDto> bands =
-                ProductDefinitionCatalogUnitBandsAssembler.buildInboundSelectionBands(product);
-            for (ProductDefinitionCatalogUnitBandDto band : bands) {
-                if (band == null || StringUtils.isBlank(band.getUnitCode())) {
-                    continue;
-                }
-                if (normalized.equalsIgnoreCase(band.getUnitCode().trim())
-                    && StringUtils.isNotBlank(band.getUnitName())) {
-                    return band.getUnitName();
-                }
+        // Gate：无目录读模型时无法转义，回落原码。
+        if (product == null) {
+            return normalized;
+        }
+        // Asm：先按进货四槽 unitCode→unitName（药耗有 ratio 时包装槽可用）。
+        List<ProductDefinitionCatalogUnitBandDto> bands =
+            ProductDefinitionCatalogUnitBandsAssembler.buildInboundSelectionBands(product);
+        for (ProductDefinitionCatalogUnitBandDto band : bands) {
+            if (band == null || StringUtils.isBlank(band.getUnitCode())) {
+                continue;
+            }
+            if (normalized.equalsIgnoreCase(band.getUnitCode().trim())
+                && StringUtils.isNotBlank(band.getUnitName())) {
+                return band.getUnitName();
+            }
+        }
+        // Asm：槽未挂上（诊疗常缺 ratio）时，直接读产品各槽字典文案。
+        String fromProductSlots =
+            ProductDefinitionCatalogUnitBandsAssembler.resolveUnitDisplayNameFromProduct(product, normalized);
+        if (StringUtils.isNotBlank(fromProductSlots)) {
+            return fromProductSlots.trim();
+        }
+        // Asm：诊疗单单位项目再回落包装主单位展示名。
+        if (TableNameConstants.WKF_ACTIVITY_DEFINITION.equals(product.getProductTableName())) {
+            String primaryName =
+                ProductDefinitionCatalogUnitBandsAssembler.resolveCatalogPrimaryUnitName(product);
+            if (StringUtils.isNotBlank(primaryName)) {
+                return primaryName.trim();
             }
         }
         return normalized;
@@ -2155,6 +2462,70 @@ public class OutpatientChargeAppService {
             }
         }
         return total;
+    }
+
+    /**
+     * 组装折扣试算入参；字段均可空（表示未用折扣）。
+     *
+     * @param packageBusNo 套餐编号
+     * @param rate         折率
+     * @param amount       优惠额
+     * @return 入参对象
+     */
+    private ChargeDiscountSettleInput toChargeDiscountSettleInput(
+        String packageBusNo,
+        BigDecimal rate,
+        BigDecimal amount
+    ) {
+        ChargeDiscountSettleInput input = new ChargeDiscountSettleInput();
+        input.setPackageBusNo(packageBusNo);
+        input.setCashierDiscountRate(rate);
+        input.setCashierDiscountAmount(amount);
+        return input;
+    }
+
+    /**
+     * 金额模式：从账户金额桶中扣减整单优惠额（优先扣金额最大的桶），保证合计=原价−优惠。
+     *
+     * @param amountByAccountId 账户→金额
+     * @param gap               优惠额
+     */
+    private void subtractAmountModeGapFromSelfPayBuckets(
+        Map<Long, BigDecimal> amountByAccountId,
+        BigDecimal gap
+    ) {
+        if (amountByAccountId == null || amountByAccountId.isEmpty()) {
+            return;
+        }
+        if (gap == null || gap.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        BigDecimal remain = MonetaryAmountSupport.scaleSettle(gap);
+        // 按金额降序扣减，避免小桶扣成负数
+        List<Map.Entry<Long, BigDecimal>> ordered = new ArrayList<>(amountByAccountId.entrySet());
+        ordered.sort((left, right) -> right.getValue().compareTo(left.getValue()));
+        for (Map.Entry<Long, BigDecimal> entry : ordered) {
+            if (remain.compareTo(BigDecimal.ZERO) <= 0) {
+                break;
+            }
+            BigDecimal bucket = entry.getValue();
+            if (bucket == null || bucket.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            if (bucket.compareTo(remain) >= 0) {
+                amountByAccountId.put(entry.getKey(), MonetaryAmountSupport.scaleSettle(bucket.subtract(remain)));
+                remain = BigDecimal.ZERO;
+            } else {
+                amountByAccountId.put(entry.getKey(), BigDecimal.ZERO);
+                remain = MonetaryAmountSupport.scaleSettle(remain.subtract(bucket));
+            }
+        }
+        // 扣减后仍有剩余：与 resolveAmountBatch 超额门禁冲突，防御拒绝
+        if (remain.compareTo(BigDecimal.ZERO) > 0) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_DISCOUNT_APPLY_RULE_CONFLICT,
+                "优惠金额超出本批自费应收，无法生成支付草稿");
+        }
     }
 
     /**
@@ -2228,8 +2599,8 @@ public class OutpatientChargeAppService {
                         "收费项未绑定结算账户且就诊未开立默认自费账户，无法生成支付草稿"));
             }
             BigDecimal linePrice = chargeLine.getTotalPrice();
-            // 打折：按试算折后替换行额
-            if (discountBatch != null && discountBatch.isApplied()) {
+            // 折率打折：按试算折后替换行额；金额模式行价保持原价，整单优惠稍后从自费桶扣减
+            if (discountBatch != null && discountBatch.isApplied() && !discountBatch.isAmountMode()) {
                 ChargeDiscountLineResult discountLine =
                     discountBatch.getLineByChargeItemId().get(chargeLine.getId());
                 if (discountLine != null && discountLine.getDiscountedReceivable() != null) {
@@ -2245,6 +2616,11 @@ public class OutpatientChargeAppService {
             } else {
                 amountByAccountId.put(accountId, prior.add(linePrice));
             }
+        }
+        // 金额模式：从自费账户桶扣减整单优惠额（不摊到行），保证草稿现金=原价−优惠
+        if (discountBatch != null && discountBatch.isApplied() && discountBatch.isAmountMode()) {
+            this.subtractAmountModeGapFromSelfPayBuckets(
+                amountByAccountId, discountBatch.getDiscountGapTotal());
         }
         // 一次性拉取就诊下账户主数据，用于回填 accountCode；未命中仅影响展示与对账可读性，不阻断落库。
         List<Account> encounterAccounts = accountQueryService.getAccountListByEncounter(encounterId);
@@ -2781,14 +3157,37 @@ public class OutpatientChargeAppService {
     /**
      * 过滤允许切换账户的收费项。
      *
-     * <p>门诊代煎挂个人现金自费户（BR-OPC-022），转医保/转自费均跳过该账单行，不改 Account。</p>
+     * <p>门诊代煎挂个人现金自费户（BR-OPC-022），转医保/转自费均跳过该账单行，不改 Account。
+     * 目录医保等级=自费的项目不得转医保（仅转医保方向跳过，转自费不受限）。</p>
      *
      * @param chargeItems 就诊下收费项列表
-     * @return 可切账户收费项列表（非结算/非退款终态，且非代煎）
+     * @param insurance   true=转医保；false=转自费
+     * @return 可切账户收费项列表（非结算/非退款终态，非代煎，转医保时另排除目录自费等级）
      */
-    private List<ChargeItem> filterSwitchableChargeItems(List<ChargeItem> chargeItems) {
+    private List<ChargeItem> filterSwitchableChargeItems(List<ChargeItem> chargeItems, boolean insurance) {
         List<ChargeItem> result = new ArrayList<>();
+        Map<Long, ChargeItemDefinition> definitionMap = null;
+        Map<String, ProductDefinitionDisplayDto> productMap = Collections.emptyMap();
+        // Pre：仅转医保方向需读目录医保等级，批量装载避免逐行读库
+        if (insurance && !chargeItems.isEmpty()) {
+            definitionMap = this.buildChargeDefinitionMapByDefinitionId(chargeItems);
+            productMap = this.buildProductDefinitionMapByChargeItems(chargeItems, definitionMap);
+        }
         for (ChargeItem chargeItem : chargeItems) {
+            // 目录医保等级=自费的项目不得转医保，须保持个人现金自费户不上传医保
+            if (insurance) {
+                ChargeItemDefinition definitionRow = null;
+                // 定价定义可能缺失，缺失时由产品锚点自行定位目录
+                if (definitionMap != null && chargeItem.getDefinitionId() != null) {
+                    definitionRow = definitionMap.get(chargeItem.getDefinitionId());
+                }
+                ProductDefinitionDisplayDto product =
+                    this.resolveProductForChargeItem(chargeItem, productMap, definitionRow);
+                // 命中自费等级：该行保持自费户，不进入转医保集合
+                if (selfPayCatalogChargePolicy.isSelfPayLevel(product)) {
+                    continue;
+                }
+            }
             // 已结算不可再切账户
             if (ChargeItemStatus.SETTLED.getCode().equals(chargeItem.getStatusEnum())) {
                 continue;
@@ -3554,12 +3953,25 @@ public class OutpatientChargeAppService {
         BigDecimal totalFund = BigDecimal.ZERO;
         BigDecimal totalAcct = BigDecimal.ZERO;
         BigDecimal totalAcctMulaid = BigDecimal.ZERO;
+        BigDecimal totalWltPay = BigDecimal.ZERO;
+        BigDecimal totalWltAcctMulaid = BigDecimal.ZERO;
         BigDecimal totalPsnCash = BigDecimal.ZERO;
         BigDecimal totalMedfee = BigDecimal.ZERO;
         BigDecimal totalActPayDedc = BigDecimal.ZERO;
         BigDecimal totalCvlservPay = BigDecimal.ZERO;
         BigDecimal totalHifpPay = BigDecimal.ZERO;
         BigDecimal totalOthPay = BigDecimal.ZERO;
+        BigDecimal totalHifesPay = BigDecimal.ZERO;
+        BigDecimal totalHifmiPay = BigDecimal.ZERO;
+        BigDecimal totalHifobPay = BigDecimal.ZERO;
+        BigDecimal totalMafPay = BigDecimal.ZERO;
+        BigDecimal totalHifdmPay = BigDecimal.ZERO;
+        BigDecimal totalFulamtOwnpayAmt = BigDecimal.ZERO;
+        BigDecimal totalOverlmtSelfpay = BigDecimal.ZERO;
+        BigDecimal totalPreselfpayAmt = BigDecimal.ZERO;
+        BigDecimal totalInscpScpAmt = BigDecimal.ZERO;
+        BigDecimal totalPsnPartAmt = BigDecimal.ZERO;
+        BigDecimal totalHospPartAmt = BigDecimal.ZERO;
         String firstCvlservFlag = null;
         List<String> chrgBchnos = new ArrayList<>();
         for (OutpatientChargePreSettleGroupExtensionOut group : batchResult.getGroups()) {
@@ -3575,6 +3987,8 @@ public class OutpatientChargeAppService {
             totalAcct = this.addAmount(totalAcct, group.getAcctPay());
             // 展示汇总：共济分项按组求和，供确认窗与个账对照
             totalAcctMulaid = this.addAmount(totalAcctMulaid, group.getAcctMulaidPay());
+            totalWltPay = this.addAmount(totalWltPay, group.getWltPay());
+            totalWltAcctMulaid = this.addAmount(totalWltAcctMulaid, group.getWltAcctMulaidPay());
             totalPsnCash = this.addAmount(totalPsnCash, group.getPsnCashPay());
             totalMedfee = this.addAmount(totalMedfee, group.getMedfeeSumamt());
             // 展示汇总：起付线/公务员补助/统筹分项/其他支出按组求和；标志取首笔非空
@@ -3582,6 +3996,18 @@ public class OutpatientChargeAppService {
             totalCvlservPay = this.addAmount(totalCvlservPay, group.getCvlservPay());
             totalHifpPay = this.addAmount(totalHifpPay, group.getHifpPay());
             totalOthPay = this.addAmount(totalOthPay, group.getOthPay());
+            // 展示汇总：大病/救助等基金与政策口径按组求和，供确认收费「报销详情」
+            totalHifesPay = this.addAmount(totalHifesPay, group.getHifesPay());
+            totalHifmiPay = this.addAmount(totalHifmiPay, group.getHifmiPay());
+            totalHifobPay = this.addAmount(totalHifobPay, group.getHifobPay());
+            totalMafPay = this.addAmount(totalMafPay, group.getMafPay());
+            totalHifdmPay = this.addAmount(totalHifdmPay, group.getHifdmPay());
+            totalFulamtOwnpayAmt = this.addAmount(totalFulamtOwnpayAmt, group.getFulamtOwnpayAmt());
+            totalOverlmtSelfpay = this.addAmount(totalOverlmtSelfpay, group.getOverlmtSelfpay());
+            totalPreselfpayAmt = this.addAmount(totalPreselfpayAmt, group.getPreselfpayAmt());
+            totalInscpScpAmt = this.addAmount(totalInscpScpAmt, group.getInscpScpAmt());
+            totalPsnPartAmt = this.addAmount(totalPsnPartAmt, group.getPsnPartAmt());
+            totalHospPartAmt = this.addAmount(totalHospPartAmt, group.getHospPartAmt());
             if (firstCvlservFlag == null) {
                 String flag = group.getCvlservFlag();
                 if (flag != null && !flag.isBlank()) {
@@ -3593,12 +4019,29 @@ public class OutpatientChargeAppService {
         response.setSettlementComposition(this.resolveSettlementComposition(groupDtos, selfPayRollup));
         response.setInsuranceGroups(groupDtos);
         response.setSelfPayRollup(selfPayRollup);
+        // Asm：2204 行分割写回预览，并按符合范围×(1−自付比例)分摊组基金 → 行级报销(估)
+        OpLineFundPayEstimateSupport.applyFeeCutsAndFundEstimates(
+            response.getPreviews(),
+            batchResult.getGroups());
         response.setYbMedfeeSumamt(totalMedfee);
         response.setYbFundPaySumamt(totalFund);
         response.setYbHifpPay(totalHifpPay);
         response.setYbOthPay(totalOthPay);
+        response.setYbHifesPay(totalHifesPay);
+        response.setYbHifmiPay(totalHifmiPay);
+        response.setYbHifobPay(totalHifobPay);
+        response.setYbMafPay(totalMafPay);
+        response.setYbHifdmPay(totalHifdmPay);
+        response.setYbFulamtOwnpayAmt(totalFulamtOwnpayAmt);
+        response.setYbOverlmtSelfpay(totalOverlmtSelfpay);
+        response.setYbPreselfpayAmt(totalPreselfpayAmt);
+        response.setYbInscpScpAmt(totalInscpScpAmt);
+        response.setYbPsnPartAmt(totalPsnPartAmt);
+        response.setYbHospPartAmt(totalHospPartAmt);
         response.setYbAcctPay(totalAcct);
         response.setYbAcctMulaidPay(totalAcctMulaid);
+        response.setYbWltPay(totalWltPay);
+        response.setYbWltAcctMulaidPay(totalWltAcctMulaid);
         response.setYbPsnCashPay(totalPsnCash);
         response.setYbActPayDedc(totalActPayDedc);
         response.setYbCvlservFlag(firstCvlservFlag);
@@ -4183,7 +4626,13 @@ public class OutpatientChargeAppService {
                     "INS-015",
                     "医保就诊凭证已失效（电子凭证或读卡卡密超时），请重新读卡/展码并刷新预结算后再缴费");
             }
-            throw new BusinessException("INS-013", "部分医保结算失败，请勿重复收费，联系医保办处理");
+            String reason = StringUtils.trimToEmpty(ex.getMessage());
+            if (StringUtils.isBlank(reason)) {
+                throw new BusinessException("INS-013", "部分医保结算失败，请勿重复收费，联系医保办处理");
+            }
+            throw new BusinessException(
+                "INS-013",
+                "部分医保结算失败，请勿重复收费，联系医保办处理；原因：" + reason);
         }
         return new InsuranceConfirmCollectResult(
             this.mergeConfirmedInsuranceResults(request.getPaymentDraftId(), results),
@@ -4873,6 +5322,8 @@ public class OutpatientChargeAppService {
         dto.setAcctPay(group.getAcctPay());
         // 共济分项随组透出，确认窗可明示「家庭共济」
         dto.setAcctMulaidPay(group.getAcctMulaidPay());
+        dto.setWltPay(group.getWltPay());
+        dto.setWltAcctMulaidPay(group.getWltAcctMulaidPay());
         dto.setPsnCashPay(group.getPsnCashPay());
         // 单病种一笔的起付线与统筹，给确认窗展示；与小票同一笔 2207
         dto.setActPayDedc(group.getActPayDedc());

@@ -1,7 +1,7 @@
 # 医保文件通知 · 领域模型（DM）
 
-> **编码**：DM-CHS-CAT-005 · **版本**：v0.1 · **日期**：2026-07-14  
-> **状态**：目标态（支撑 AS-CHS-CAT-005；尚未成码）  
+> **编码**：DM-CHS-CAT-005 · **版本**：v0.2 · **日期**：2026-11-30  
+> **状态**：已成码回写（模式 B）  
 > **关联方案**：[24-医保文件与目录通知管理-方案.md](../24-医保文件与目录通知管理-方案.md)  
 > **关联 AS**：AS-CHS-CAT-005
 
@@ -39,6 +39,7 @@
 | yb_service_project_map | status | MAPPED/PENDING |
 | yb_catalog_notice_todo | todo_type | STOP / PAY_CLASS |
 |  | status | OPEN / CLOSED |
+|  | line_id | STOP 明细主键；OPEN 且非空时 `(tenant_id, todo_type, line_id)` 唯一（uk_yb_cat_notice_todo_open_line） |
 
 ---
 
@@ -51,6 +52,8 @@
 | INV-3 | STOP 生效日起对命中医保结算行硬阻断（门禁） |
 | INV-4 | 有效限价下单价 `>` 限价硬阻断；无限价放行并标记 UNKNOWN |
 | INV-5 | SET_PAY_CLASS 应用时同步改院内目录 lv 与未收费明细 lv；已收费明细不改 |
+| INV-6 | STOP 催办仅对「已应用 STOP 明细」且目录/物价码命中院内已启用医保项落 OPEN；无对码不催办 |
+| INV-7 | 同一 `(tenant_id, todo_type, line_id)` 至多一条 OPEN；合规重算关闭重复与 orphan |
 
 | 事件 | 触发 | 消费方语义 |
 |------|------|------------|
@@ -67,7 +70,11 @@
 | `CatalogNoticeImportDomainService#persistImportedDoc(PersistNoticeDocCommand)` | 落 doc+lines+标准包 URI；hash 幂等 |
 | `CatalogNoticeApplyDomainService#applyDoc(ApplyNoticeDocCommand)` | 应用 overlay / map / 回写 lv / 未收费同步 / apply_log |
 | `CatalogNoticeTodoDomainService#closeTodo(CloseNoticeTodoCommand)` | 关闭待办（不解除未满足门禁） |
-| `CatalogNoticeComplianceDomainService#runCompliance(RunComplianceCommand)` | 生成/覆盖校验报告 |
+| `CatalogNoticeTodoDomainService#upsertOpenTodo(...)` | 合规重算 upsert OPEN；同 line 去重保留最早 |
+| `CatalogNoticeTodoDomainService#closeDuplicateOpenStopTodos(Long)` | 关闭同 line 多条 OPEN |
+| `CatalogNoticeTodoDomainService#closeOrphanOpenStopTodos(Long, Set<Long>)` | 关闭不在「应催办 line」集合的 OPEN STOP |
+| `CatalogNoticeTodoDomainService#closeLegacyOpenStopTodosWithoutLine(Long)` | 关闭无 line_id 的历史合并 STOP |
+| `CatalogNoticeComplianceDomainService#runCompliance(RunComplianceCommand)` | 生成/覆盖校验报告；按 INV-6/7 重算 STOP/PAY_CLASS 待办 |
 | `CatalogNoticeComplianceGate#evaluate(ComplianceGateCommand): ComplianceGateResult` | 硬阻断判定（开单/上传消费） |
 
 Port（领域端口，bridge 实现）：
@@ -89,15 +96,28 @@ Port（领域端口，bridge 实现）：
 | `CatalogNoticeDocQueryService#getDocById(Long): NoticeDocView` | 详情 |
 | `CatalogNoticeLineQueryService#pageLines(PageNoticeLineQuery): PageResult<NoticeLineView>` | 明细 |
 | `CatalogNoticeComplianceQueryService#getLatestReport(GetComplianceReportQuery): ComplianceReportView` | 报告 |
-| `CatalogNoticeTodoQueryService#summarizeTodos(SummarizeNoticeTodoQuery): NoticeTodoSummaryView` | 首页汇总 |
-| `CatalogNoticeTodoQueryService#pageTodos(PageNoticeTodoQuery): PageResult<NoticeTodoView>` | 待办列表 |
+| `CatalogNoticeTodoQueryService#summarizeTodos(...): NoticeTodoSummaryView` | 首页 OPEN 分计 |
+| `CatalogNoticeTodoQueryService#pageTodos(PageNoticeTodoQuery): PageResult<NoticeTodoView>` | 待办分页；当前页回填院内对码展示 |
+| `CatalogNoticeTodoQueryService#countDistinctMatchedHisProducts(PageNoticeTodoQuery): long` | 筛选条件下匹配院内项去重计数（倒排索引，禁嵌套全扫） |
+| `CatalogNoticeTodoQueryService#listDistinctEffectiveDates(...)` | 生效日下拉 |
 | `CatalogNoticeApplyPreviewQueryService#previewApply(PreviewApplyQuery): ApplyPreviewView` | 应用差异预览 |
 | `NationalCatalogOverlayQueryService#getOverlay(GetOverlayQuery): OverlayView` | 选码合成（CAT-001 可复用） |
 
 ---
 
-## 7. 修订记录
+## 7. 业务规则（BR）
+
+| BR | 规则 |
+|----|------|
+| BR-06 | 关闭待办不绕过仍成立的硬阻断 |
+| BR-13 | STOP 催办：仅「已应用 STOP + 院内已启用医保项对码命中」落 OPEN；同 `line_id` 至多一条 OPEN；重算关闭重复与无对码 orphan |
+| BR-14 | `pageNoticeTodos` 的 `matchedHisProductCount` 须用院内 yb_no 倒排索引匹配，禁止对待办×院内项线性嵌套全表扫描 |
+
+---
+
+## 9. 修订记录
 
 | 版本 | 日期 | 说明 |
 |------|------|------|
 | v0.1 | 2026-07-14 | 目标态初稿，供 AS/SDD 锚点 |
+| v0.2 | 2026-11-30 | 代码先行回写：INV-6/7、BR-13/14、待办写方法与 Query 倒排计数；对齐 jilin/tongliao 实现 |

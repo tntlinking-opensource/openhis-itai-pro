@@ -47,6 +47,19 @@ public interface YbInpatientPreSettleRepository extends JpaRepository<YbInpatien
         Long paymentDraftId, String status, Long tenantId);
 
     /**
+     * 列出指定就诊与状态下的预结算快照（按创建时间升序）。
+     *
+     * <p>供预结算入口取消同就诊下历史 ACTIVE，避免多草稿叠 ACTIVE 读到陈旧 2303 金额。</p>
+     *
+     * @param encounterId 就诊主键
+     * @param status      快照状态
+     * @param tenantId    租户 ID
+     * @return 预结算快照列表
+     */
+    List<YbInpatientPreSettle> findAllByEncounterIdAndStatusAndTenantIdAndIsDeletedFalseOrderByCreatedAtAsc(
+        Long encounterId, String status, Long tenantId);
+
+    /**
      * 查询指定时间段内已正式结算的住院预结算快照（左闭右开）。
      *
      * @param tenantId     租户 ID

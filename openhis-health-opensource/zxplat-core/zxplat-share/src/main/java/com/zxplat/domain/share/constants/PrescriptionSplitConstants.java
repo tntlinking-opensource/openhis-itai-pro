@@ -172,4 +172,64 @@ public interface PrescriptionSplitConstants {
         }
         return trimmed;
     }
+
+    /**
+     * 是否急诊/儿科处方类别（术语 355：3/4/5/6/11/12）。
+     *
+     * <p>本院产品线不下发、不按此轨筛选；入参先 {@link #normalizeRxTypeCode}。</p>
+     *
+     * @param rxTypeCode 原始或已归一码（可空）
+     * @return true=急诊或儿科轨
+     */
+    static boolean isEmergencyOrPediatricRxTypeCode(String rxTypeCode) {
+        String normalized = normalizeRxTypeCode(rxTypeCode);
+        if (normalized == null) {
+            return false;
+        }
+        // 急诊西药 / 急诊饮片 / 儿科西药 / 儿科饮片 / 急诊中成药 / 儿科中成药
+        if (RX_TYPE_EMERGENCY_WESTERN.equals(normalized)) {
+            return true;
+        }
+        if (RX_TYPE_EMERGENCY_HERBAL.equals(normalized)) {
+            return true;
+        }
+        if (RX_TYPE_PEDIATRIC_WESTERN.equals(normalized)) {
+            return true;
+        }
+        if (RX_TYPE_PEDIATRIC_HERBAL.equals(normalized)) {
+            return true;
+        }
+        if (RX_TYPE_EMERGENCY_PATENT.equals(normalized)) {
+            return true;
+        }
+        if (RX_TYPE_PEDIATRIC_PATENT.equals(normalized)) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 产品可选的处方类别下拉码：排除急诊/儿科，并排除历史饮片冗余码 {@code 9}（下拉只保留规范码 {@code 2}）。
+     *
+     * @param rxTypeCode 术语选项 value（可空）
+     * @return true=可进门诊处方查询/点评记录筛选项
+     */
+    static boolean isProductSelectableRxTypeCode(String rxTypeCode) {
+        if (rxTypeCode == null) {
+            return false;
+        }
+        String trimmed = rxTypeCode.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        // 历史冗余「中药饮片」9：下拉只保留规范码 2，避免双条目
+        if (RX_TYPE_HERBAL_LEGACY_ALIAS.equals(trimmed)) {
+            return false;
+        }
+        // 本院无急诊/儿科处方类别，不下发
+        if (isEmergencyOrPediatricRxTypeCode(trimmed)) {
+            return false;
+        }
+        return true;
+    }
 }

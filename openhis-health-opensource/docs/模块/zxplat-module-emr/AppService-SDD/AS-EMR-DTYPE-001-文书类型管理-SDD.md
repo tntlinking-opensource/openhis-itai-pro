@@ -151,7 +151,7 @@ zxplat-plugin/zxplat-module-emr/module-emr-application/src/main/java/com/zxplat/
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| code | String | 是 | ≤32 |
+| code | String | 否 | 空则服务端生成 `DT`+UUID（18 位）；手填 ≤32 |
 | name | String | 是 | ≤64 |
 | defaultTemplateId | Long | 否 | 须匹配 type |
 | isEnabled | Boolean | 否 | 默认 true |
@@ -166,7 +166,7 @@ zxplat-plugin/zxplat-module-emr/module-emr-application/src/main/java/com/zxplat/
 
 | 序号 | 阶段 | 调用 | 说明 |
 | --- | --- | --- | --- |
-| 1 | Gate | code/name 校验、`existsByCode` | — |
+| 1 | Gate | name 必填；code 空则 `allocateDocumentTypeCode`，非空则 `existsByCode` | — |
 | 2 | Pre | 组装 `DocumentType` | — |
 | 3 | Pre | `validateAndApplyDefaultTemplate` | 模板校验 |
 | 4 | Cmd | `DocumentTypeRepository#save` | **写库点** insert |
@@ -268,3 +268,4 @@ zxplat-plugin/zxplat-module-emr/module-emr-application/src/main/java/com/zxplat/
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
 | v1.0 | 2026-09-24 | Mode B 初版；对齐 DocumentTypeAppService |
+| v1.1 | 2026-12-02 | **代码先行回写**：create 时 code 可空并分配 |

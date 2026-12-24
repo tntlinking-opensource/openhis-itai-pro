@@ -9,19 +9,19 @@ import static com.zxplat.framework.core.application.util.StringUtils.isNotEmpty;
 
 import com.zxplat.plugin.chs.bridge.outpatient.mapper.SetlinfoIntegrationMapper;
 import com.zxplat.plugin.chs.bridge.outpatient.assembler.OutpatientSettleCommandAssembler;
+import com.zxplat.plugin.chs.bridge.outpatient.support.Op2208LocalCommitSupport;
+import com.zxplat.plugin.chs.domain.invoke.entity.YbInvokeLog;
+import com.zxplat.plugin.chs.domain.invoke.repository.YbInvokeLogRepository;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpPreSettleCommand;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpRevokeFeeDetailCommand;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpRevokeSettleCommand;
 import com.zxplat.plugin.chs.domain.outpatient.result.OpRevokeSettleResult;
 import com.zxplat.plugin.chs.domain.outpatient.entity.YbClinicPreSettle;
-import com.zxplat.plugin.chs.domain.outpatient.service.YbClinicFeeUploadDomainService;
 import com.zxplat.plugin.chs.domain.outpatient.service.YbClinicPreSettleDomainService;
 import com.zxplat.plugin.chs.domain.outpatient.service.YbClinicPreSettleQueryService;
 import com.zxplat.plugin.chs.domain.settlement.YbSettlementVoucherStatus;
 import com.zxplat.plugin.chs.domain.settlement.entity.YbSettlementRecord;
-import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementRecordDomainService;
 import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementRecordQueryService;
-import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementReversalDomainService;
 import com.zxplat.plugin.chs.domain.settlement.support.SetlinfoFieldSupport;
 import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.plugin.chs.gateway.observability.ChsInvokeLogContext;
@@ -42,12 +42,14 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.List;
+
 /**
  * 【2208】撤销门诊正式结算 Invoker。
  *
- * <p>出站：{@link InsuranceGatewayClient}；副作用：读 yb_settlement_record、yb_clinic_pre_settle，写
- * yb_settlement_reversal、yb_settlement_record、yb_clinic_pre_settle、yb_clinic_fee_upload。
- * 2208 成功后尽力 2205 清平台未结明细；2205 失败不回滚已成功退费。</p>
+ * <p>出站：{@link InsuranceGatewayClient}；平台成功后经 {@link Op2208LocalCommitSupport}
+ * {@code REQUIRES_NEW} 写 yb_settlement_reversal / 回执 REVOKED / 预结算与费用行 / 支付桥表，
+ * 防外层收银回滚造成「中心已退、本地仍 CONFIRMED」单边。2208 成功后尽力 2205；2205 失败不回滚已退费。</p>
  */
 @Slf4j
 @Component
@@ -56,11 +58,10 @@ public class Op2208Invoker {
 
     private final InsuranceGatewayClient gatewayClient;
     private final YbSettlementRecordQueryService settlementRecordQueryService;
-    private final YbSettlementRecordDomainService settlementRecordDomainService;
-    private final YbSettlementReversalDomainService settlementReversalDomainService;
     private final YbClinicPreSettleDomainService clinicPreSettleDomainService;
     private final YbClinicPreSettleQueryService clinicPreSettleQueryService;
-    private final YbClinicFeeUploadDomainService clinicFeeUploadDomainService;
+    private final Op2208LocalCommitSupport localCommitSupport;
+    private final YbInvokeLogRepository invokeLogRepository;
     private final Op2205Invoker op2205Invoker;
     private final ChsCurrentOperatorResolver currentOperatorResolver;
 
@@ -86,6 +87,30 @@ public class Op2208Invoker {
             tenantId);
         // 幂等：本地已 REVOKED（含上次 2208 已成功、后续 2202/退费失败后的重试）时直接成功，禁止再打平台。
         if (YbSettlementVoucherStatus.REVOKED.equals(record.getStatus())) {
+            return new OpRevokeSettleResult()
+                .setSettlementRecordId(record.getId())
+                .setSetlId(record.getSetlId())
+                .setMdtrtId(record.getMdtrtId());
+        }
+        // Pre：平台已 2208 成功但本地仍 CONFIRMED → 只补本地同态，禁止再打平台
+        YbInvokeLog prior2208 = findSuccessful2208Log(record.getId(), tenantId);
+        if (prior2208 != null) {
+            log.warn(
+                "检测到平台已成功 2208 而本地仍 CONFIRMED，补齐本地同态 settlementRecordId={} setlId={} invokeLogId={}",
+                record.getId(),
+                record.getSetlId(),
+                prior2208.getId());
+            YbClinicPreSettle pre = resolvePreSettleForRevoke(record, command, tenantId);
+            Long preSettleId = pre != null ? pre.getId() : record.getPreSettleId();
+            localCommitSupport.commitAfterPlatformSuccess(
+                record.getId(),
+                tenantId,
+                null,
+                null,
+                command.getOperatorId(),
+                prior2208.getId(),
+                preSettleId,
+                record.getChrgBchno());
             return new OpRevokeSettleResult()
                 .setSettlementRecordId(record.getId())
                 .setSetlId(record.getSetlId())
@@ -134,17 +159,29 @@ public class Op2208Invoker {
         ChsSetlinfoOutput revokeSetlinfo = Op2208OutputParser.requireSetlinfo(body2208);
         String setldetailJson = SetlinfoFieldSupport.extractSetldetailJson(body2208.getOutput());
 
-        settlementReversalDomainService.persistReversal(
-            record,
-            SetlinfoIntegrationMapper.toPlatformFields(revokeSetlinfo),
-            setldetailJson,
-            command.getOperatorId(),
-            ChsInvokeLogContextSupport.currentInvokeLogId());
-        settlementRecordDomainService.save(record);
-        if (pre != null) {
-            clinicPreSettleDomainService.markRevokedAndSave(pre);
+        Long preSettleId = pre != null ? pre.getId() : record.getPreSettleId();
+        // Cmd：平台已撤 → 本地 REQUIRES_NEW 同态提交，防外层收银/补偿回滚成单边
+        try {
+            localCommitSupport.commitAfterPlatformSuccess(
+                record.getId(),
+                tenantId,
+                SetlinfoIntegrationMapper.toPlatformFields(revokeSetlinfo),
+                setldetailJson,
+                command.getOperatorId(),
+                ChsInvokeLogContextSupport.currentInvokeLogId(),
+                preSettleId,
+                record.getChrgBchno());
+        } catch (RuntimeException ex) {
+            log.error(
+                "2208 平台成功但本地同态落库失败，须运维核对；settlementRecordId={} setlId={}",
+                record.getId(),
+                record.getSetlId(),
+                ex);
+            throw ex;
         }
-        clinicFeeUploadDomainService.markSettleRevokedByChrgBchno(record.getChrgBchno(), tenantId);
+        // Asm：内存实体与独立事务对齐，供调用方读状态
+        record.setStatus(YbSettlementVoucherStatus.REVOKED);
+
         // Pre：2208 只撤结算，平台费用明细常回落到未结态；尽力 2205，失败不挡已退费
         this.bestEffortRevokeFeeDetailsAfterSettleRevoke(
             record, ctx, contractBusNo, tenantId, command.getOperatorId());
@@ -153,6 +190,32 @@ public class Op2208Invoker {
             .setSettlementRecordId(record.getId())
             .setSetlId(record.getSetlId())
             .setMdtrtId(record.getMdtrtId());
+    }
+
+    /**
+     * 查找该回执上已成功的 2208 调用日志（平台已退、本地可能仍 CONFIRMED）。
+     *
+     * @param settlementRecordId 结算回执 ID
+     * @param tenantId           租户
+     * @return 最近一条成功 2208；无则 null
+     */
+    private YbInvokeLog findSuccessful2208Log(Long settlementRecordId, Long tenantId) {
+        if (settlementRecordId == null || tenantId == null) {
+            return null;
+        }
+        List<YbInvokeLog> rows = invokeLogRepository
+            .findAllBySettlementRecordIdAndTenantIdAndIsDeletedFalseOrderByCreatedAtDesc(
+                settlementRecordId, tenantId);
+        for (YbInvokeLog row : rows) {
+            if (row == null || !ChsInfNo.OUTPATIENT_SETTLE_REVOKE.equals(row.getInfno())) {
+                continue;
+            }
+            String code = row.getInfcode();
+            if (code == null || code.isBlank() || "0".equals(code.trim())) {
+                return row;
+            }
+        }
+        return null;
     }
 
     /**

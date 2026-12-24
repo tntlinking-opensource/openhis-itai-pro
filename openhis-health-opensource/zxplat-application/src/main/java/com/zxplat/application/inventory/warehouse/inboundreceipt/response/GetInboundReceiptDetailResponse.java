@@ -59,6 +59,10 @@ public class GetInboundReceiptDetailResponse {
     @Schema(description = "目的药库 purposeLocationId")
     private Long purposeLocationId;
 
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 源位置类型 sourceTypeEnum。 */
     @Schema(description = "源位置类型 sourceTypeEnum")
     private String sourceTypeEnum;

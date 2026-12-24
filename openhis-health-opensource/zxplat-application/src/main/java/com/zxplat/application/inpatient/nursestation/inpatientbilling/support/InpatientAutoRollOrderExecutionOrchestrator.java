@@ -148,7 +148,11 @@ public class InpatientAutoRollOrderExecutionOrchestrator {
                 billDate);
             return Outcome.FAILED;
         }
-        Long activityId = serviceOrder.getActivityId();
+        // Pre：产品锚点优先配置/护理传入的 activityId；空则回落长期 SR（存量未同步场景）
+        Long activityId = command.getActivityId();
+        if (activityId == null) {
+            activityId = serviceOrder.getActivityId();
+        }
         if (activityId == null) {
             return Outcome.FAILED;
         }

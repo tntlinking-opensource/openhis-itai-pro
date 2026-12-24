@@ -12,7 +12,7 @@ import lombok.Setter;
 import java.util.List;
 
 /**
- * 文书结构项（与 Tiptap 节点对应）。用于 parseStructure 返回，应用层可映射为 StructureItemDto。
+ * 文书结构项。用于 parseStructure 返回，应用层可映射为 StructureItemDto。
  */
 @Getter
 @Setter

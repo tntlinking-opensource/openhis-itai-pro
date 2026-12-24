@@ -14,6 +14,7 @@ import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.financial.paymentreconciliation.queries.model.OutpatientFeeDetailChargePaymentLinkQueryModel;
 import com.zxplat.domain.financial.paymentreconciliation.queries.model.OutpatientFeeDetailPaymentContextQueryModel;
+import com.zxplat.domain.financial.paymentreconciliation.service.PaymentReconciliationQueryService;
 import com.zxplat.application.shared.report.ChargeItemOrderingDoctorFromRequestSupport;
 import com.zxplat.application.shared.report.ReportChargeBillSummarizeScopeSupport;
 import com.zxplat.domain.share.constants.PractitionerWorkloadConstants;
@@ -27,6 +28,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -36,9 +38,12 @@ import java.util.Set;
  * 科室/医生工作量读路径 scope 预解析（application/report/practitionerworkload/support；AS-RPT-001 IF-RPT-WKL-02～04）。
  *
  * <p>跨聚合编排 Organization / Encounter / ChargeItem 读侧；不写库。
- * <strong>明细/汇总/导出统一 ChargeItem-only</strong>（账单 {@code entered_date} 窗 + 仅 {@code SETTLED} + 合成链路），
- * 禁止扫 Payment；开立科室筛 {@code ChargeItem.requesting_org_id}
- * （DD-报表中心-进售价口径，与门诊费用明细同净口径）。</p>
+ * <strong>明细/汇总/导出统一 ChargeItem-only</strong>（账单 {@code entered_date} 窗 + 仅 {@code SETTLED}
+ * + 仅父行/普通行（{@code parent_id} 空）+ 合成链路），
+ * 禁止用 Payment 定候选行；开立科室筛 {@code ChargeItem.requesting_org_id}
+ * （DD-报表中心-进售价口径；子项金额已含于父行，禁止双计）。
+ * 住院另剔同窗反结源 SETTLED（对齐住院费用明细 **BR-RPT-IFD-013** / **BR-IP-RVS-011**），
+ * 否则售价高于费用明细页脚。</p>
  * <p>挂号净人次仍按 {@code Encounter.organization_id}（方案 C），与费用开立科室筛选值同源但语义不同。</p>
  */
 @Component
@@ -48,6 +53,7 @@ public class PractitionerWorkloadLoader {
     private final OrganizationQueryService organizationQueryService;
     private final EncounterQueryService encounterQueryService;
     private final ChargeItemQueryService chargeItemQueryService;
+    private final PaymentReconciliationQueryService paymentReconciliationQueryService;
     private final ReportChargeBillSummarizeScopeSupport reportChargeBillSummarizeScopeSupport;
     private final ChargeItemOrderingDoctorFromRequestSupport chargeItemOrderingDoctorFromRequestSupport;
 
@@ -110,9 +116,21 @@ public class PractitionerWorkloadLoader {
             this.clearChargeScopes(query);
             return;
         }
+        // Pre：住院同窗反结源一次批量（HashSet 含判断 O(1)；无反结则空集，零额外过滤成本）
+        Set<Long> inpatientReverseSourceIds =
+            this.resolveInpatientReverseSettledSourceIds(query, encounterClassCode);
         List<ChargeItem> scopedChargeItems = new ArrayList<>();
         for (ChargeItem chargeItem : windowChargeItems) {
             if (chargeItem == null || chargeItem.getId() == null || chargeItem.getEncounterId() == null) {
+                continue;
+            }
+            // Pre：子项金额已含于父行 total_price（DM-ADM-011 §9.1）；计入则页脚售价父子双计
+            if (chargeItem.getParentId() != null) {
+                continue;
+            }
+            // Pre：住院反结源仍为 SETTLED，费用明细已剔；工作量不剔则高于页脚收入
+            if (!inpatientReverseSourceIds.isEmpty()
+                && inpatientReverseSourceIds.contains(chargeItem.getId())) {
                 continue;
             }
             // Pre：就诊域 class 不匹配则跳过（住院行不进门诊工作量）
@@ -227,39 +245,57 @@ public class PractitionerWorkloadLoader {
     }
 
     /**
-     * 开立科室筛：已选 {@code requestingOrgId}（或遗留 organizationId 归一后）须等于账单开立科室。
+     * 开立科室筛：已选科室集合须包含账单 {@code requesting_org_id}；未显式选科则须落在域内 resolved 列表。
      *
      * @param query      已归一请求
      * @param chargeItem 账单行
-     * @return 未选科室或命中为 true
+     * @return 命中为 true
      */
     private boolean matchesRequestingOrgFilter(PractitionerWorkloadPageQuery query, ChargeItem chargeItem) {
-        Long requestingOrgId = query.getRequestingOrgId();
-        if (requestingOrgId == null) {
-            // 未选开立科室：仍须落在域内 resolved 科室内（与挂号科室列表同域）
-            List<Long> resolvedOrganizationIds = query.getResolvedOrganizationIds();
-            if (resolvedOrganizationIds == null || resolvedOrganizationIds.isEmpty()) {
-                return false;
-            }
-            Long chargeRequestingOrgId = chargeItem.getRequestingOrgId();
-            if (chargeRequestingOrgId == null) {
-                return false;
-            }
-            return resolvedOrganizationIds.contains(chargeRequestingOrgId);
+        Long chargeRequestingOrgId = chargeItem.getRequestingOrgId();
+        if (chargeRequestingOrgId == null) {
+            return false;
         }
-        return requestingOrgId.equals(chargeItem.getRequestingOrgId());
+        List<Long> selectedOrgIds = query.resolveRequestingOrgIdsForFilter();
+        // 已显式选科（单选或多选）：账单开立科室须 ∈ 已选集合
+        if (!selectedOrgIds.isEmpty()) {
+            return selectedOrgIds.contains(chargeRequestingOrgId);
+        }
+        // 未选开立科室：仍须落在域内 resolved 科室内（与挂号科室列表同域）
+        List<Long> resolvedOrganizationIds = query.getResolvedOrganizationIds();
+        if (resolvedOrganizationIds == null || resolvedOrganizationIds.isEmpty()) {
+            return false;
+        }
+        return resolvedOrganizationIds.contains(chargeRequestingOrgId);
     }
 
     /**
-     * 报表中心开立科室优先；仅传遗留 organizationId 时回填 requestingOrgId。
+     * 报表中心开立科室优先；遗留 organization* 与 requesting* 互相同步（含多选）。
      *
      * @param query 工作量查询
      */
     private void normalizeRequestingOrgFilter(PractitionerWorkloadPageQuery query) {
+        List<Long> selected = query.resolveRequestingOrgIdsForFilter();
+        // 已解析出已选集合 → 回填多选字段，保证后续读侧只认列表
+        if (!selected.isEmpty()) {
+            query.setRequestingOrgIds(selected);
+            query.setOrganizationIds(selected);
+            // 恰好一科时同步遗留单选，便于挂号净人次等仍读单字段的路径
+            if (selected.size() == 1) {
+                Long only = selected.get(0);
+                query.setRequestingOrgId(only);
+                query.setOrganizationId(only);
+            } else {
+                // 多选：清空单选，避免误按第一科收窄
+                query.setRequestingOrgId(null);
+                query.setOrganizationId(null);
+            }
+            return;
+        }
+        // 未选：保持原样（Loader 展开域内全量）
         if (query.getRequestingOrgId() == null && query.getOrganizationId() != null) {
             query.setRequestingOrgId(query.getOrganizationId());
         }
-        // 挂号净人次仍用 organizationId 解析科室列表；与开立科室同值时保持一致
         if (query.getOrganizationId() == null && query.getRequestingOrgId() != null) {
             query.setOrganizationId(query.getRequestingOrgId());
         }
@@ -283,7 +319,7 @@ public class PractitionerWorkloadLoader {
     }
 
     /**
-     * 解析报表科室 id 列表：已选科室须与门诊/住院 class 一致；未选则全量 ACTIVE 科室。
+     * 解析报表科室 id 列表：已选（可多选）须与门诊/住院 class 一致；未选则全量 ACTIVE 科室。
      *
      * @param query              分页入参
      * @param encounterClassCode IMP/AMB code
@@ -291,21 +327,24 @@ public class PractitionerWorkloadLoader {
      * @throws IllegalArgumentException 科室不存在或 class 不匹配
      */
     private List<Long> resolveOrganizationIds(PractitionerWorkloadPageQuery query, String encounterClassCode) {
-        Long selectedOrgId = query.getOrganizationId();
-        if (selectedOrgId == null) {
-            selectedOrgId = query.getRequestingOrgId();
-        }
-        if (selectedOrgId != null) {
-            Organization organization =
-                this.organizationQueryService.loadOrganizationByIdForDisplay(selectedOrgId);
-            if (organization == null) {
-                throw new IllegalArgumentException("organization not found or not in tenant scope");
+        List<Long> selectedOrgIds = query.resolveRequestingOrgIdsForFilter();
+        if (!selectedOrgIds.isEmpty()) {
+            OrganizationClassification expected = this.expectedOrganizationClassification(encounterClassCode);
+            List<Long> validated = new ArrayList<>();
+            for (Long selectedOrgId : selectedOrgIds) {
+                Organization organization =
+                    this.organizationQueryService.loadOrganizationByIdForDisplay(selectedOrgId);
+                // 已选科室不存在或不在租户 → 拒绝（BR-RPT-WKL-004a）
+                if (organization == null) {
+                    throw new IllegalArgumentException("organization not found or not in tenant scope");
+                }
+                // 已选科室须与门诊/住院域 class_enum 一致
+                if (!expected.equals(organization.getClassEnum())) {
+                    throw new IllegalArgumentException("organization class does not match encounterScope");
+                }
+                validated.add(selectedOrgId);
             }
-            // 已选科室须与门诊/住院域 class_enum 一致（BR-RPT-WKL-004a）
-            if (!this.expectedOrganizationClassification(encounterClassCode).equals(organization.getClassEnum())) {
-                throw new IllegalArgumentException("organization class does not match encounterScope");
-            }
-            return List.of(selectedOrgId);
+            return validated;
         }
         // 未选科室：门诊挂号科室 / 住院入院科室全量 ACTIVE 列表
         List<Organization> organizations;
@@ -334,5 +373,38 @@ public class PractitionerWorkloadLoader {
             return OrganizationClassification.INPATIENT;
         }
         return OrganizationClassification.CLINIC;
+    }
+
+    /**
+     * 住院工作量：同窗反结源收费主键（对齐费用明细页脚剔源）。
+     *
+     * <p>仅住院域查询；一次 {@code INPATIENT_CLINIC+REFUNDED+relation_id} 快照，禁止 N+1。
+     * 门诊返回空集（门诊退费不走住院反结源口径）。</p>
+     *
+     * @param query              已含日期窗
+     * @param encounterClassCode AMB/IMP
+     * @return 须排除的 chargeItemId；无反结或门诊为空集
+     */
+    private Set<Long> resolveInpatientReverseSettledSourceIds(
+        PractitionerWorkloadPageQuery query,
+        String encounterClassCode) {
+        // 门诊不走住院反结源剔除
+        if (!EncounterClass.IMP.getCode().equals(encounterClassCode)) {
+            return Set.of();
+        }
+        if (query == null || query.getBillDateFrom() == null || query.getBillDateTo() == null) {
+            return Set.of();
+        }
+        // Pre：与费用明细同闭区间（止日 23:59:59）；QueryService 内再 +1s 转开区间
+        LocalDateTime billDateFromInclusive = query.getBillDateFrom().atStartOfDay();
+        LocalDateTime billDateToInclusive = query.getBillDateTo().atTime(23, 59, 59);
+        Set<Long> sourceIds =
+            this.paymentReconciliationQueryService.listInpatientReverseSettledSourceChargeItemIdsByBillDateWindow(
+                billDateFromInclusive, billDateToInclusive);
+        // 无反结 → 空集，调用方跳过 contains
+        if (sourceIds == null || sourceIds.isEmpty()) {
+            return Set.of();
+        }
+        return new HashSet<>(sourceIds);
     }
 }

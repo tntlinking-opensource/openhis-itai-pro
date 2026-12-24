@@ -2,7 +2,7 @@
 
 > **限界上下文**：费用域 · 支付流水管理  
 > **聚合类型**：实体聚合  
-> **版本**：v1.4.14
+> **版本**：v1.4.32
 
 ---
 
@@ -21,7 +21,7 @@
 | ------ | -------------------------------------------- |
 | 支付事实记录 | 记录每笔收费/退费的实际支付行为，包括支付金额、找零、支付时间              |
 | 多渠道分摊  | 管理支付流水子明细（PaymentRecDetail），支持多账户、多支付方式的统一落账 |
-| 退费链路追溯 | 退款单通过 `relation_id` 追溯原支付。**产品「半退」**：同一笔支付（`charge_item_ids` 快照）下用户仅退其中部分收费项时，**资金侧对该 payment 整单冲退**；应用层对**未选退的明细**做**重开**（新建 `PLANNED` 行并链 `refund_id`，再接续预结算/结算），详见 **BR-PMR-017**、**DM-ADM-011** **BR-CHG-015**。**正常全退**：该支付快照内拟退集合 = 全部行，无重开保留项。一次退费操作可编排多个 `paymentId`，**全退/半退由后台依据所选行是否覆盖各支付快照全集判定**。支付终态 **`PARTIAL_REFUNDED`** 表示「原支付仍有可分次/可分笔冲退的余量语义」，**不等价**于产品口语「半退」，见 §2.3 表下说明 |
+| 退费链路追溯 | 退款单通过 `relation_id` 追溯原支付。**门诊半退（唯一口径）**：同一笔收费（`charge_item_ids` 快照）中只退部分内容；**机制本质 = 全退 + 重开**——**资金侧对该 payment 整单冲退**，保留内容由应用层**重开**（新 `PLANNED` + `refund_id`，再预结算/结算）；含**项目半退**与**数量半退**；与「结算 → 反结 → 再结算」同构；**不是**在原支付上做会计意义的部分冲正。详见 **BR-PMR-017**、**DM-ADM-011** **BR-CHG-015**、**AS-OP-FIN-003 §1.3**。**全退**：快照内无保留重开。多 `paymentId` 按笔分别判定。**`PARTIAL_REFUNDED`** = 支付域「仍可分次冲退」余量语义，**不是半退**，见 §2.3 |
 | 医保结算对接 | 承载医保结算号与反结算号，支撑医保日对账/月对账                     |
 | 对账基础   | 按操作员/窗口/支付方式/时间维度汇总，支撑窗口日结与交班对账              |
 | 统计快照   | 通过 PaymentRecStatic 记录付款按费用分类的统计快照，支撑报表与费用分析 |
@@ -112,11 +112,11 @@
 | `SUCCESS` | 支付成功 | 支付结算完成，已形成支付成功事实，允许发起退费 |
 | `CANCELLED` | 支付取消 | 支付已取消（放弃预结算等） |
 | `REFUNDED` | 全部退款 | 全额退款完成 |
-| `PARTIAL_REFUNDED` | 部分退款 | **支付域终态**：本原支付仍存在「可分次/可分笔」继续冲退的剩余有效实收或未冲尽义务（与 §5.2 再次进入 `REFUND_PROCESSING` 组合使用）。**不是**「仅对 `charge_item_ids` 快照内部分行冲实付、其余行仍挂在原支付下」的含义。**禁止**与产品「半退」（整单冲 + 未选行重开，**BR-PMR-017**）混读 |
+| `PARTIAL_REFUNDED` | 部分退款 | **支付域终态**：本原支付仍存在「可分次/可分笔」继续冲退的剩余有效实收或未冲尽义务。**不是门诊半退**。门诊半退走整单冲 + 保留重开（**BR-PMR-017**），完成后原单仍为 `SUCCESS` |
 | `REFUND_PROCESSING` | 退款中 | 退款处理中，防止并发重复退款，允许退款完成 |
 | `ERROR` | 错误 | 支付处理出错或误录 |
 
-> **术语区分（必守）**：`PARTIAL_REFUNDED` 仅描述 **PaymentReconciliation** 状态机上的「仍可继续退」的收口语义；产品「半退」指**同一 payment 下只退部分收费项**时的编排（**整单资金冲正 + 未选退行重开**），权威口径 **BR-PMR-017**。ChargeItem 侧重开行与 `refund_id` 链见 **DM-ADM-011** **BR-CHG-015**。
+> **术语区分（必守）**：`PARTIAL_REFUNDED` ≠ 门诊半退。门诊半退 = 同一 payment 内只退部分内容，机制为**整单资金冲正 + 保留重开**（项目半退 / 数量半退），权威 **BR-PMR-017** + **AS-OP-FIN-003 §1.3**。ChargeItem 重开见 **DM-ADM-011** **BR-CHG-015**。
 
 ---
 
@@ -173,7 +173,7 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 | 付款类别     | `payment_enum`              | `String`（`PaymentType`）    | 是   | 见 §4.3（存枚举 code）               |
 | 付款实体关联标识 | `payment_reconciliation_id` | `Long`                      | 否   | 历史兼容字段                        |
 | 支付业务类型   | `kind_enum`                 | `Integer`（`PaymentKind`）    | 是   | 见 §4.2                        |
-| 收费员标识    | `enterer_id`                | `Long`                      | 是   | 收费员/经办人 ID                    |
+| 收费员标识    | `enterer_id`                | `Long`                      | 是   | 收费员/经办人 ID。正向 `PAY`=收款窗口操作员；逆向 `UN_PAY`=**退费/退号窗口当前操作员**（谁退记谁的账，**AS-OP-FIN-003 · BR-REF-022**），不得继承原正向收费员 |
 | 支付发起人类型  | `issuer_enum`               | `Integer`                   | 否   | 见 §4.5                        |
 | 患者标识     | `patient_id`                | `Long`                      | 是   | 关联患者聚合根 ID                    |
 | 责任医师标识   | `practitioner_id`           | `Long`                      | 否   | 责任医务人员 ID                     |
@@ -192,6 +192,9 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 | 账户标识     | `account_id`                | `Long`                      | 否   | 关联就诊账户聚合根 ID；自付与医保同时付费时可为空    |
 | 医保清算标识   | `yb_clear_flag`             | `Boolean`                   | 否   | `false`=未清算，`true`=已清算        |
 | 交账批次标识   | `cashier_settlement_id`     | `Long`                      | 否   | 非空 = 已纳入收费员交账；逻辑指向 **DM-FIN-003** `fin_cashier_settlement.id`（无物理外键） |
+| 折扣套餐编号   | `discount_package_bus_no`   | `String`                    | 否   | 本笔结算所用折扣套餐 `bus_no`；空=未用套餐；套餐仅停用不删，历史编号可回查 |
+| 款员折率     | `cashier_discount_rate`     | `BigDecimal`                | 否   | 本笔折率类折扣快照 (0,1]；金额类为空 |
+| 款员优惠额    | `cashier_discount_amount`   | `BigDecimal`                | 否   | 本笔**优惠合计**（元）：折率=行优惠之和，金额=整单抹零额；与 `DISCOUNT` 旁证一致；两路径结算成功后均应有值；**逆向 UN_PAY 亦须落值**（优先旁证回写，**AS-OP-FIN-003 · BR-REF-026**） |
 
 
 > 通用审计字段（`createdAt/updatedAt/createdBy/updatedBy`）、租户字段（`tenantId`）、逻辑删除字段（`isDeleted/deletedAt/deletedBy`）继承自 `BaseAuditedEntity`，遵循统一约定。
@@ -474,11 +477,11 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 
 - **业务意义**：完成门诊侧支付事实落账，并将支付结果与结算号回写到主从记录。
 - **边界说明**：支付域内完成状态与明细收口；ChargeItem 推进由应用层连续动作编排（见 §6.3）。
-- **入参**：门诊结算命令。
+- **入参**：门诊结算命令（可含折扣审计：`discountPackageBusNo` / `cashierDiscountRate` / `cashierDiscountAmount`；优惠合计两路径均写，见 **AS-OP-FIN-002 · BR-OPC-029**）。
 - **出参**：支付流水标识。
 - **前置条件**：主记录状态为 `DRAFT`；渠道回执满足完成条件。
 - **状态变化**：`DRAFT` → `SUCCESS`（见 §2.3 / §5.2）。
-- **聚合内影响**：明细结果更新为 `PAID`；回写结算号；与 `BR-PMR-010` 收敛。
+- **聚合内影响**：明细结果更新为 `PAID`（含可选 **DISCOUNT** 旁证）；回写结算号；可选回写折扣套餐编号与优惠合计/折率；与 `BR-PMR-010` 收敛。
 - **事件输出**：`OutpatientPaymentSettledEvent`（连续动作：推进 ChargeItem 为已收费/BILLED 由应用编排）。
 - **与挂号正式结算用例协同**：同一业务用例内，应用层在 `settleOutpatientPayment` 成功后编排 `completeOutpatientRegistration`（写模型 `REGISTERED`）；读侧 `REGISTERED` 展示以 **`OutpatientRegistrationConfirmedEvent`** 为投影锚点（见 §5.1.1），**非** `OutpatientPaymentSettledEvent`。
 - **失败语义**：状态非法、回执缺失或并发冲突时拒绝结算。
@@ -487,11 +490,11 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 
 - **业务意义**：完成住院出院（或中途）结算的支付主记录落账，并承载医保住院结算号回写。
 - **边界说明**：不展开医保报文协议；住院就诊状态联动由应用编排。
-- **入参**：住院结算命令。
+- **入参**：住院结算命令（可含折扣审计：`discountPackageBusNo` / `cashierDiscountRate` / `cashierDiscountAmount`；未用折扣时均可空，与正常结算落账无区别；优惠合计两路径均写，见 **AS-IP-FIN-003 · BR-IP-STL-021** / **AS-OP-FIN-002 · BR-OPC-029**）。
 - **出参**：支付流水标识。
 - **前置条件**：主记录状态为 `DRAFT`。
 - **状态变化**：`DRAFT` → `SUCCESS`。
-- **聚合内影响**：回写医保住院结算号；更新明细结果；主状态推进为成功。
+- **聚合内影响**：回写医保住院结算号；更新明细结果；主状态推进为成功；可空回写折扣套餐审计三字段。
 - **事件输出**：`InpatientPaymentSettledEvent`。
 - **失败语义**：医保回写失败、状态非法或金额口径不一致时拒绝或按失败语义回滚（以落库与交互契约为准）。
 
@@ -499,11 +502,11 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 
 - **业务意义**：基于原支付单生成逆向退款单及负向明细，创建时写入 `relation_id` 追溯原单。
 - **边界说明**：生成新支付主从记录表达退费，不在原明细上做不可追踪覆盖（`BR-PMR-011`）；**原收费主单状态不变**（保持 `SUCCESS`）。
-- **入参**：退费申请命令（须含 `relationId`、`contractNo`、**`paymentDetails` 原路渠道副本**——含医保统筹/个账与自付；空明细禁止落库，供日结交账弹窗与渠道汇总回显）。
+- **入参**：退费申请命令（须含 `relationId`、`contractNo`、**`paymentDetails` 原路渠道副本**——含医保统筹/个账/自付/**DISCOUNT**；空明细禁止落库，供日结交账弹窗与渠道汇总回显；可选 `cashierDiscountAmount`/`cashierDiscountRate`）。
 - **出参**：支付流水标识（退款单）。
 - **前置条件**：原支付单处于 `SUCCESS`（或 `PARTIAL_REFUNDED`）；满足 `BR-PMR-007` / `BR-PMR-008`；原单尚无未删除的 `REFUND_PROCESSING`/`REFUNDED` 逆向单。
 - **状态变化**：逆向退款单新建为 `REFUND_PROCESSING`；原单保持 `SUCCESS`。
-- **聚合内影响**：生成关联退款单（`PaymentType = UN_PAY`）；`relation_id` 指向原单；**按命令 `paymentDetails` 落逆向明细**（应用层须按原单 `fin_payment_rec_detail` 原路装配，账单退费 **BR-REF-011** / 退号 **IF-REG-10** 同口径）；新建主单落库前须通过 `initDraft` 等价初始化（如 `print_count=0`、`yb_clear_flag=false`）再置为 `REFUND_PROCESSING`，以满足库非空约束。**并发防重（硬）**：先对原单加悲观写锁再判重落库；库层部分唯一索引 `uk_fin_payment_rec_active_unpay_relation`（`relation_id`，条件：未删 + `UN_PAY` + `REFUND_PROCESSING`/`REFUNDED`）兜底；唯一冲突视为「原单已存在退款单」。`abortOutpatientRefundAttempt` 清空 `relation_id` 后不占唯一坑，允许重试。
+- **聚合内影响**：生成关联退款单（`PaymentType = UN_PAY`）；`relation_id` 指向原单；**`enterer_id` 取命令经办人（退费/退号当前操作员，谁退记谁的账，**BR-REF-022**）**，不回写原正向收费员；**按命令 `paymentDetails` 落逆向明细**（应用层须按原单 `fin_payment_rec_detail` 原路装配，账单退费 **BR-REF-011** / 退号 **IF-REG-10** 同口径）；**支付头 `cashier_discount_amount` 须同步落库**：优先 Σ 命令明细中 **DISCOUNT** 旁证绝对值，否则命令头优惠（**BR-REF-026**；禁只写旁证空头，否则费用明细页脚冲不回优惠）；**门诊账单退费（含半退）**：命令 `charge_item_ids` 须为**原支付全量快照**（拟退+保留源），与资金整单冲退一致；**禁止**只挂拟退行导致费用明细/日结少冲（**AS-OP-FIN-003 · BR-REF-007** / **BR-PMR-017**）；新建主单落库前须通过 `initDraft` 等价初始化（如 `print_count=0`、`yb_clear_flag=false`）再置为 `REFUND_PROCESSING`，以满足库非空约束。**并发防重（硬）**：先对原单加悲观写锁再判重落库；库层部分唯一索引 `uk_fin_payment_rec_active_unpay_relation`（`relation_id`，条件：未删 + `UN_PAY` + `REFUND_PROCESSING`/`REFUNDED`）兜底；唯一冲突视为「原单已存在退款单」。`abortOutpatientRefundAttempt` 清空 `relation_id` 后不占唯一坑，允许重试。
 - **事件输出**：`OutpatientRefundRequestedEvent`。
 - **失败语义**：原单状态非法或已存在进行中/已完成逆向单时拒绝申请；并发第二笔插入唯一索引冲突时同口拒绝。
 
@@ -537,7 +540,7 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 
 #### 6.1.8 退号联动退费完成（`completeRegistrationCancelRefund`）
 
-- **业务意义**：**挂号退号**场景下，在 `requestOutpatientRefund` 之后，将**逆向单**收口为 `REFUNDED`；**仅整单全退**，无产品半退、无保留链再生。
+- **业务意义**：**挂号退号**场景下，在 `requestOutpatientRefund` 之后，将**逆向单**收口为 `REFUNDED`；**仅整单全退**，无门诊半退、无保留链再生。
 - **边界说明**：与 **§6.1.5～6.1.6**（门诊账单退费执行）**编排隔离**；收费明细收口由 **DM-ADM-011** `returnRegistrationRefundChargeItems` 承担；**原收费单保持 `SUCCESS`**。调用本方法前，应用层 **`requestOutpatientRefund` 须已写入原路 `contractNo` + `paymentDetails`**（对齐 **AS-OP-FIN-001 IF-REG-10** / **AS-OP-FIN-003 BR-REF-011**）；本方法不补写渠道明细。
 - **入参**：原单主键、逆向单主键。
 - **出参**：—。
@@ -654,6 +657,22 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 - **事件输出**：无（应用层编排侧处理可见性）。
 - **失败语义**：非住院预交金或非 DRAFT/CANCELLED 时拒绝。
 
+#### 6.1.15 落账后改自付渠道码（`reviseSelfPayChannelCodes`）
+
+- **业务意义**：对已 `SUCCESS` 的支付单，按 **`fin_payment_rec_detail` 自付渠道行**纠错 `pay_enum`（供日结前改方式）；**不**改金额、**不**增删明细笔数、**不**动收费项。
+- **粒度口径（产品）**：
+  - **改的是支付明细渠道行**，不是收费明细（ChargeItem）逐行；收费明细「支付方式」列为支付单级文案回填，改后刷新即可。
+  - **一次收款仅一种自付渠道**（可改行 1 条，如整单微信）→ 整单改成另一渠道（如支付宝）。
+  - **一次收款组合自付**（可改行多条，如支付宝 100 + 微信 150）→ 弹窗按明细行分别改渠道（如 100 改微信、150 改现金）；各行金额仍为原值。
+- **边界说明**：医保统筹/个账、预交金冲抵、`CASHIER` 占位不在可改集合；带银联回执号（`pay_trans_no` 非空）的行禁止改；已挂交账（`cashier_settlement_id` 非空）或已有有效逆向退费关联时拒绝。目标码须为可落库用户可选渠道（**禁止** `SCAN_PAY`）。
+- **入参**：`ReviseSelfPayChannelCodesCommand`（`paymentId` + `{detailId, payChannelCode}[]`）。
+- **出参**：—。
+- **前置条件**：主单 `SUCCESS`；请求 `detailId` 集合与当前可改自付行 **一一对应**；各目标渠道合法；**BR-PMR-018**。
+- **状态变化**：主状态不变；仅更新对应明细 `pay_enum`。
+- **聚合内影响**：按主键更新 `PaymentRecDetail.pay_enum`；金额/账户/回执字段保持原值。
+- **事件输出**：无（读侧按明细现算即可）。
+- **失败语义**：状态/交账/逆向/集合不对齐/非法渠道/银联回执行 → 拒绝。
+
 #### 6.1.14 预交金退还（`refundAdvanceDeposit`）
 
 - **业务意义**：按账户余额退还住院预交金，先落 **DRAFT**，由应用层再调 `settleInpatientPayment` 收口为 `SUCCESS`。
@@ -686,6 +705,13 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 - **边界说明**：只读；`kind_enum = HOSPITAL_DEPOSIT` 且 `status_enum = DRAFT`；多条时 `findLatest*` 取主键较大者。
 - **查询范围（读库，无写入）**：`fin_payment_reconciliation` 按 `encounter_id` + 状态 DRAFT。
 - **返回约束**：无草稿时 Optional 空 / 空列表；不挂载明细与医保子表。
+
+#### 6.2.2b 最近一次住院出院结算收费快照（`findLatestForwardInpatientClinicSuccessChargeItemIds`）
+
+- **业务意义**：病案首页费用快照 / 费用清单「已结算」只认**最后一次**正向出院结算本批收费主键，避免反结再结后两代 SETTLED 混计（对齐 **AS-IP-NUR-006 BR-IP-CDT-023** / **DM-MRMS-001** `sumFeeSummary`）。
+- **边界说明**：只读；`kind_enum = INPATIENT_CLINIC` 且 `status_enum = SUCCESS` 且 `relation_id` 为空；多笔时取支付主键最大者；展开其 `charge_item_ids`。
+- **查询范围（读库，无写入）**：`fin_payment_reconciliation` 按 `encounter_id`。
+- **返回约束**：无正向出院成功单时返回空列表（调用方回落待结算+已结算去链口径）；不挂载明细子表。
 
 #### 6.2.2 按就诊查询支付主记录（`findPaymentsByEncounter`）
 
@@ -802,7 +828,7 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 
 #### 6.2.14 预览收费员交账未挂载候选（`previewUnsettledPaymentsForCashierSettlement`）
 
-- **业务意义**：按交账类型、经办人与业务日窗预览**尚未挂载** `cashier_settlement_id` 的 payment，供门诊/住院日结 IF 展示候选明细与 `paymentCount`（**AS-OP-FIN-004** IF-OP-DCL-02、**AS-IP-FIN-005** IF-IP-DCL-02）。
+- **业务意义**：按交账类型、经办人与业务日窗预览**尚未挂载** `cashier_settlement_id` 的 payment，供交账**提交写侧**锁定候选与历史路径复用；**日结查询 IF**（**AS-OP-FIN-004** IF-OP-DCL-02、**AS-IP-FIN-005** IF-IP-DCL-02）优先走 **§6.2.14a** 一次装载切分，避免同窗未交账二次实体扫描。
 - **边界说明**：只读查询，不写库；渠道/病区/费用性质汇总由应用层在候选集之上 enrichment（**BR-OP-DCL-009** / **BR-IP-DCL-005** 仅过滤展示）。
 - **入参**：`PreviewCashierSettlementQuery`（`typeEnum`、`cashierId`、`dateFrom`、`dateTo`；字段全集见 **DM-FIN-003** §5.2/§5.3）。
 - **出参**：`PreviewCashierSettlementQueryModel`（`items` + `paymentCount`；见 **DM-FIN-003** §4.6.1～4.6.2）。
@@ -816,6 +842,15 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
   - `kind_enum`：`typeEnum=OUTPATIENT` → `OUTPATIENT_CLINIC`；`typeEnum=INPATIENT` → `INPATIENT_CLINIC` + `HOSPITAL_DEPOSIT`。
 - **组装规则**：实体映射为 `UnsettledPaymentPreviewItemQueryModel` 列表；`paymentCount = items.size()`；按 `bill_date` 降序。
 - **返回约束**：无候选时 `items` 为空、`paymentCount=0`；条件非法抛 `CASHIER_SETTLEMENT_INVALID_ARGUMENT`。
+
+#### 6.2.14a 日结展示窗一次装载与未交账切分（`loadPaymentsForCashierSettlementSummary` / `toUnsettledPreviewModelFromSummaryBundle`）
+
+- **业务意义**：按交账类型、经办人与业务日窗一次装载**含已交账**的展示口径 payment（预览行 + 读模型），并在同批结果上切出未交账子集供 `paymentCount`/`items`（**BR-OP-DCL-014** / 住院对称）。
+- **边界说明**：只读；`CashierSettlementSummaryPaymentBundle` 含 `previewItems`（全量）、`unsettledPreviewItems`（`cashier_settlement_id IS NULL`）、`paymentModels`；日结查询**禁止**再对本窗调用 **§6.2.14** 扫实体。
+- **性能约束**：`listDistinctEntererIdsInCashierSettlementWindow` / `findEarliestUnsettledPaymentBillTimeBeforeWindow` 须与交账候选**同 Specification 路径**（含体检 EXISTS），在结果上**内存**去重 / 求最早；**禁止** Criteria `DISTINCT` / `least` 与 EXISTS 硬拼（部分 Hibernate 方言异常或空结果，日结表现为「全部」查空）。
+- **辅助（可选）**：`collectEntererIdsFromPaymentModels`、`filterSummaryBundleByEntererMatchIds` 供应用层在一次装载结果上内存收窄（当前日结 AppService 未强制改走此路径）。
+- **入参/出参**：入参同交账预览 Query；出参 Bundle / `PreviewCashierSettlementQueryModel`（由 Bundle 装配）。
+- **返回约束**：空窗时列表为空、`paymentCount=0`；条件非法抛 `CASHIER_SETTLEMENT_INVALID_ARGUMENT`。
 
 #### 6.2.15 统计收费员交账未挂载条数（`countUnsettledPaymentsForCashierSettlement`）
 
@@ -873,6 +908,27 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 - **出参**：`Map<Long, BigDecimal>`（缺省键=无有效净额）。
 - **实现锚点**：`PaymentReconciliationQueryService#mapInpatientClinicSettledNetAmountByEncounterIds`。
 
+#### 6.2.21 门住结算台账按就诊组分页（`pageSettlementRecordLedger`）
+
+- **业务意义**：**AS-RPT-018**：门诊结算记录 / 出院病人费用统计台账真源。按 Payment **`bill_date` 闭区间**命中临床结算流水，**按就诊组分页**（一页不拆散同一就诊的多笔结算）；组内结算行供应用层插「小计」与装 fin_type/医保列。
+- **边界说明**：只读；**与交账无关**（不按 `cashier_settlement_id` 空非空过滤）；仅本聚合 Criteria + EXISTS `Encounter`（排除体检就诊 class=`PE`、可选科室收窄）；**禁止**注入 Encounter 仓储；工伤排除由应用层合同判定（非本方法职责）；预交金 `HOSPITAL_DEPOSIT` **不纳入**。
+- **查询范围（读库，无写入）**：`fin_payment_reconciliation`；分页键=`encounter_id`（`GROUP BY encounter_id ORDER BY MAX(bill_date) DESC`）；本页再按就诊 IN 装载命中流水。
+- **过滤口径**：
+  - 未软删（**BR-PMR-015**）；
+  - `status_enum ∈ {SUCCESS, REFUNDED}`；
+  - `kind_enum`：`reportScope=AMB` → `OUTPATIENT_CLINIC`；`reportScope=IMP` → `INPATIENT_CLINIC`；
+  - `bill_date` 非空且落在 `[dateFrom, dateTo]` 闭区间（止时刻按秒：`dateTo` 含整秒，实现可用 `< dateTo+1s`）；
+  - **排除** Encounter.`class_enum=PE`（体检，与日结同精神）；
+  - 可选：`organizationId` → Encounter 当前科室 EXISTS；
+  - 可选：`practitionerId` → 就诊参与者 EXISTS（ACTIVE∪COMPLETED；门诊角色 ADMITTER/REGISTRATION_DOCTOR；住院另含 ATTENDING_DOCTOR）**或** payment.`practitioner_id` 回落（与 **AS-RPT-018** 医生列同锚）；
+  - 可选关键字：应用预解析 `resolvedPatientIds` / `resolvedEncounterIds`（两臂 OR；两臂皆空列表→空页）。
+- **组装规则**：每个就诊组含 `encounterId`、组内最晚 `billDate`、组内支付行投影（`paymentId`/`paymentNo`/`patientId`/`status`/`kind`/`billDate`/`contractNo`/`entererId`/`practitionerId`/`accountId`/`chargeItemIds`/`tenderedAmount`/`returnedAmount`/`displayAmount`/`cashierDiscountAmount` 等主表展示锚）；组内按 `billDate` 倒序、同刻按 `paymentId` 倒序；组间按最晚 `billDate` 倒序。
+- **入参**：`SettlementRecordLedgerPageQuery`（`dateFrom`/`dateTo`/`reportScope`/可选科室医生/关键字 scope/分页）。
+- **出参**：`Page<SettlementRecordLedgerEncounterGroupQueryModel>`；`totalElements`=命中就诊组数。
+- **返回约束**：日期或 `reportScope` 非法/缺失 → 空页；无命中 → 空页；页码越界钳回末页。
+- **实现锚点**：`PaymentReconciliationQueryService#pageSettlementRecordLedger`；规约辅助 `SettlementRecordLedgerCriteriaSupport`。
+- **全窗扁平变体**：`listSettlementRecordLedgerLines` — 同过滤口径一次返回结算行投影（无就诊组 GROUP BY），触顶 `EXPORT_MAX_ROWS`；供 **AS-RPT-018** 全窗页脚求和，避免分页二次扫窗。
+
 ### 6.3 领域边界说明
 
 - `PaymentReconciliation` 描述支付主记录、支付明细、医保结算关联与统计快照；不展开医保平台、第三方支付渠道、发票平台协议细节。
@@ -891,7 +947,7 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 | BR-PMR-002 | 支付状态迁移遵循生命周期约束：DRAFT→SUCCESS→REFUNDING→REFUND_ALL/REFUND_PART | 终态（REFUND_ALL、CANCEL、ERROR）后不得逆向回退                       |
 | BR-PMR-003 | 同一支付单下流水明细必须可追溯渠道交易号                                          | 非现金支付的明细必须记录 `payTransNo`                                |
 | BR-PMR-004 | 支付成功后必须联动 ChargeItem 状态推进为"已收费"                               | 由应用编排保证连续动作一致性                                           |
-| BR-PMR-005 | 退费完成后必须联动 ChargeItem 状态推进                                     | **全退**：拟退行均 `REFUNDED`。**半退（BR-PMR-017）**：拟退行 `REFUNDED`；**未选退行**以新建 `PLANNED` 承接并 `refund_id` 链回（**BR-CHG-015**）。**住院反结**：对支付单快照内源 `SETTLED` 行**复制插入** `PENDING_SETTLEMENT` 再生行（**BR-IP-RVS-011** / **DM-ADM-011** `revertInpatientSettledChargeItems`）；源行保持 `SETTLED`                       |
+| BR-PMR-005 | 退费完成后必须联动 ChargeItem 状态推进                                     | **全退**：拟退行均 `REFUNDED`。**门诊半退（BR-PMR-017）**：拟退行 `REFUNDED`；保留内容以新建 `PLANNED` 承接并 `refund_id` 链回（**BR-CHG-015**；项目半退整行 / 数量半退按保留量）。**住院反结**：对支付单快照内源 `SETTLED` 行**复制插入** `PENDING_SETTLEMENT` 再生行（**BR-IP-RVS-011**）；源行保持 `SETTLED`                       |
 | BR-PMR-006 | 同一收费明细不得重复收费                                                  | 结算前按就诊已成功支付记录做幂等校验                                       |
 | BR-PMR-007 | 退款单必须通过 `relationId` 追溯原支付单                                   | 退款单的 `relationId` 不允许为空                                  |
 | BR-PMR-008 | 同一原支付单不得重复发起退款                                                | 发起退费前：原单悲观锁 + 未删有效逆向（`REFUND_PROCESSING`/`REFUNDED`）判重；库部分唯一索引 `uk_fin_payment_rec_active_unpay_relation` 兜底并发双写 |
@@ -903,7 +959,8 @@ PaymentReconciliation 聚合根的属性定义，对应 `fin_payment_reconciliat
 | BR-PMR-014 | 应收金额不允许为负数（退费方向通过 PaymentType 区分）                             | 金额层面校验                                                   |
 | BR-PMR-015 | 软删过滤作为默认查询更新口径                                                | 默认仅查询/更新未逻辑删除数据，遵循 `BaseAuditedEntity` 对 `isDeleted` 的约定 |
 | BR-PMR-016 | 凡新建支付主记录落库前必须具备 `print_count`、`yb_clear_flag` 等持久化非空字段的明确取值 | 与草稿创建共用 `initDraft` 再按需覆盖状态，避免逆向单路径遗漏导致约束违反 |
-| BR-PMR-017 | 门诊**产品「半退」**编排（按 payment 粒度）                                | 对某一 `paymentId`：若用户所选拟退行 **未覆盖** 该支付在 `charge_item_ids` 中的**全集**，则判定为半退——**资金侧对该 payment 执行整单冲退**（与逆向退款单、`BR-PMR-011` 一致）；同时对**未选退**的收费明细执行 **ChargeItem 重开**（`PLANNED` 新行 + `refund_id` 指向原行，**BR-CHG-015**），再接续预结算/结算。**全退**：所选行覆盖该 payment 快照全集，无重开保留项。多 `paymentId` 在同一操作中**按笔分别**判定与编排 |
+| BR-PMR-017 | 门诊**半退**编排（按 payment 粒度；唯一口径）                                | **本质 = 全退 + 重开**（非会计半冲；与反结再结同构）。对某一 `paymentId`：若存在保留内容（**项目半退**：快照内部分行未拟退；**数量半退**：某行仅退部分数量），则——**资金侧对该 payment 整单冲退**（逆向 `UN_PAY` 全额，`BR-PMR-011`）；逆向单 **`charge_item_ids`=原支付全量快照**（拟退+保留源，**禁止**只挂拟退）；保留内容 **ChargeItem 重开**（`PLANNED` + `refund_id`→源 + `generate_source=half-refund-reopen`，**BR-CHG-015**），再预结算/结算（医保场景各环节对接医保）。**全退**：无保留重开。多 `paymentId` **按笔分别**判定。**禁止**与 `PARTIAL_REFUNDED` / 分次退费混读 |
+| BR-PMR-018 | 落账后改自付渠道：按支付明细自付行改 `pay_enum`；金额与笔数不变 | 粒度=`fin_payment_rec_detail`（非 ChargeItem）；单渠道整单改、多渠道分行改；仅 `SUCCESS`；未交账；无有效逆向；可改行=用户可选已落库且 `pay_trans_no` 空；请求 detailId 与可改行一一对应；禁止 `SCAN_PAY`；不动医保/冲抵/`CASHIER` |
 
 
 ---
@@ -1042,6 +1099,23 @@ ChargeItem            Account                 PaymentReconciliation           In
 
 | 版本 | 日期 | 说明 |
 | ---- | ---- | ---- |
+| v1.4.33 | 2026-12-04 | **§6.1.5 / §3.1**：逆向 UN_PAY 须落 `cashier_discount_amount`（优先 DISCOUNT 旁证）；对齐 **AS-OP-FIN-003 · BR-REF-026** / **AS-OP-FIN-005 · BR-OP-FDT-018**；代码先行回写 |
+| v1.4.32 | 2026-11-22 | **§6.1.5 / BR-PMR-017**：门诊退费逆向 `charge_item_ids`=原支付全量快照（禁只挂拟退）；对齐 **AS-OP-FIN-003 v1.1.7 · BR-REF-007** |
+| v1.4.31 | 2026-11-20 | **门诊半退唯一口径**：§1.2 / §2.3 / **BR-PMR-017** / **BR-PMR-005** 对齐 **AS-OP-FIN-003 §1.3**（全退+重开；项目半退 + 数量半退；≠`PARTIAL_REFUNDED`） |
+| v1.4.30 | 2026-11-11 | §6.2.14a：纠正 enterer/漏交为 Specification+内存（禁 Criteria DISTINCT/`least`+EXISTS）；补可选内存辅助方法；代码先行回写 |
+| v1.4.29 | 2026-11-11 | §6.2.14a：日结展示窗一次装载切未交账；供 **AS-OP-FIN-004/IP-FIN-005** 月窗性能；代码先行回写 |
+| v1.4.28 | 2026-11-10 | 增 `mapSuccessfulHospitalDepositCollectedByEncounterIds`（批量原交预交金；**AS-RPT-018** / 护士站同源） |
+| v1.4.27 | 2026-11-10 | §6.2.21 增 `listSettlementRecordLedgerLines`（全窗页脚扁平装载；**AS-RPT-018** 性能） |
+| v1.4.26 | 2026-11-10 | §6.2.21 医生筛改为参与者展示口径 ∪ payment.`practitioner_id` 回落（对齐 **AS-RPT-018** v1.4） |
+| v1.4.25 | 2026-11-06 | 新增 **§6.2.21** `pageSettlementRecordLedger`（**AS-RPT-018** 门住结算台账按就诊组分页；关 GAP-RPT-SSL-001） |
+| v1.4.24 | 2026-10-28 | §6.1.3 `settleInpatientPayment` 对齐门诊：可空回写折扣套餐审计三字段（未用折扣=零侵入） |
+| v1.4.23 | 2026-10-28 | §6.1.2 写明结算命令回写折扣审计三字段；读模型同步 `discountPackageBusNo`/`cashierDiscountRate`/`cashierDiscountAmount` |
+| v1.4.22 | 2026-10-28 | §3.1 `cashier_discount_amount` 口径改为两路径统一优惠合计（折率亦写）；与 **AS-OP-FIN-002 · BR-OPC-029** 对齐 |
+| v1.4.21 | 2026-10-28 | §3.1 新增 `discount_package_bus_no` / `cashier_discount_rate` / `cashier_discount_amount`（折扣套餐审计；金额类整单优惠不摊行）；代码先行回写（health Flyway V25） |
+| v1.4.20 | 2026-10-22 | **代码先行回写**：新增 §6.2.2b `findLatestForwardInpatientClinicSuccessChargeItemIds`（病案费用快照 / 费用清单已结算只认最后一次出院结算） |
+| v1.4.19 | 2026-10-21 | §6.1.15 / **BR-PMR-018**：明确粒度=支付明细自付行（非 ChargeItem）；单渠道整单改、多渠道分行改 |
+| v1.4.18 | 2026-10-21 | 新增 §6.1.15 `reviseSelfPayChannelCodes` / **BR-PMR-018**：落账后仅改自付渠道码；代码先行回写 |
+| v1.4.17 | 2026-10-21 | §3 `enterer_id` / §6.1.5：逆向 UN_PAY 经办人=退费/退号当前操作员（**BR-REF-022** 谁退记谁的账）；代码先行回写 |
 | v1.4.16 | 2026-10-11 | 新增 §6.1.13a `softDeleteAdvanceDepositDraft`：意向/作废预交金草稿软删；登记取消/重建与预交金页清理对齐（代码先行回写） |
 | v1.4.15 | 2026-10-11 | §6.1.13：意向预交金允许无明细 DRAFT；新增 §6.2.2a 住院预交金草稿读侧（门诊转住院 / 登记回显与取消作废） |
 | v1.4.14 | 2026-08-05 | §6.1.5 / **BR-PMR-008**：门诊/住院逆向 UN_PAY 并发防重（原单锁 + 部分唯一索引）；对齐 **AS-OP-FIN-003 v1.0.18** |
@@ -1090,6 +1164,7 @@ ChargeItem            Account                 PaymentReconciliation           In
 | `refreshRegistrationPaymentDraft` |
 | `closeSinglePaymentResult` |
 | `finalizePaymentDetailReceipt` |
+| `reviseSelfPayChannelCodes` |
 | `collectAdvanceDeposit` |
 | `softDeleteAdvanceDepositDraft` |
 | `refundAdvanceDeposit` |
@@ -1126,6 +1201,9 @@ ChargeItem            Account                 PaymentReconciliation           In
 | `previewPaymentsForCashierSettlementSummary` |
 | `findPaymentQueryModelsForCashierSettlementSummary` |
 | `loadPaymentsForCashierSettlementSummary` |
+| `toUnsettledPreviewModelFromSummaryBundle` |
+| `collectEntererIdsFromPaymentModels` |
+| `filterSummaryBundleByEntererMatchIds` |
 | `findPaymentQueryModelsByCashierSettlementId` |
 | `previewPaymentsByCashierSettlementId` |
 | `loadMountedPaymentsByCashierSettlementId` |
@@ -1147,4 +1225,8 @@ ChargeItem            Account                 PaymentReconciliation           In
 | `listPractitionerWorkloadChargeItemIdsByPaymentFilter` |
 | `mapOutpatientFeeDetailPaymentContextByChargeItemIds` |
 | `mapInpatientClinicSettledNetAmountByEncounterIds` |
+| `pageSettlementRecordLedger` |
+| `listSettlementRecordLedgerLines` |
+| `sumSuccessfulHospitalDepositCollected` |
+| `mapSuccessfulHospitalDepositCollectedByEncounterIds` |
 

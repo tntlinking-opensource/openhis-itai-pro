@@ -3,7 +3,8 @@
  * 缺数量时再回落后端 dosageDisplay。
  * 最小单位为主，括号内附计量单位；单位一致时不拼括号。
  * 输液（injectFlag）：一律主显计量单位（如 250ml），禁止「一次1瓶 / 0.1瓶」。
- * 小数位：计量（剂量单位）3 位，恰好 .000 时不展示小数；最小单位 2 位。
+ * 小数位：计量（剂量单位）展示 3 位，恰好 .000 时不展示小数；
+ * 最小单位（拆零）默认两位观感，超过两位的有效小数才展开至最多 6 位并去尾零。
  * 列表/收起摘要在剂量段后保留「/次」。
  * 长期药剂量位见 formatLongTermMedicationDoseLine（单次 + 日总量）。
  * 首日用量见 formatFirstDoseDisplay / appendFirstDoseToDoseLine（BR-IP-ORD-030）。
@@ -11,9 +12,12 @@
  */
 
 import {
+  resolveMedicationSplitQtyInputPrecision,
   roundMedicationDoseDisplayQty,
   roundMedicationSplitQty,
 } from '#/utils/doctor-station/medication-unit-band-query';
+
+export { resolveMedicationSplitQtyInputPrecision };
 
 export interface MedicationDoseDisplayParts {
   /** 后端已拼好的单次剂量展示串（仅缺结构化数量时回落） */
@@ -90,14 +94,18 @@ export function formatDoseQtyDisplayText(value: unknown): string {
   return text;
 }
 
-/** 最小单位展示串：2 位小数并去尾零。 */
+/**
+ * 最小单位展示串：常规两位去尾零（与旧版无感）；
+ * 仅当 6 位落库值无法用两位表达时才展开（最多 6 位去尾零）。
+ */
 export function formatSplitQtyDisplayText(value: unknown): string {
   const n = parsePositiveQty(value);
   if (n === undefined) {
     return '';
   }
   const rounded = roundMedicationSplitQty(n);
-  return String(Number(rounded.toFixed(2)));
+  const precision = resolveMedicationSplitQtyInputPrecision(rounded);
+  return String(Number(rounded.toFixed(precision)));
 }
 
 /** 计量单位与最小单位是否同一：优先比 code，缺则比展示名 */
@@ -121,7 +129,7 @@ export function isSameMedicationDoseUnit(
 }
 
 /**
- * 单次剂量主文案：有结构化数量时按 2/3 位重拼；
+ * 单次剂量主文案：有结构化数量时按拆零动态位 / 计量展示 3 位重拼；
  * 否则回落 dosageDisplay。
  */
 export function formatMedicationDoseDisplay(parts: MedicationDoseDisplayParts): string {
@@ -137,6 +145,21 @@ export function formatMedicationDoseDisplay(parts: MedicationDoseDisplayParts): 
   const splitPart = splitQtyText ? (splitUnit ? `${splitQtyText}${splitUnit}` : splitQtyText) : '';
 
   if (splitPart || dosePart) {
+    // 输液/注射：优先后端已换成剂量单位的文案（4支×20 → 80毫克），禁止再收成支/瓶
+    if (shouldPreferDoseUnitForInfusion(parts)) {
+      const backendCore = infusionDoseCoreFromDisplay(parts.dosageDisplay);
+      if (backendCore) {
+        return backendCore;
+      }
+      if (dosePart && !isSameMedicationDoseUnit(
+        parts.doseUnitCode,
+        parts.doseUnitName || doseUnit,
+        parts.splitDoseUnitCode,
+        parts.splitDoseUnitName || splitUnit,
+      )) {
+        return dosePart;
+      }
+    }
     // 无拆零侧：仅回计量段
     if (!splitPart) {
       return dosePart;
@@ -153,10 +176,6 @@ export function formatMedicationDoseDisplay(parts: MedicationDoseDisplayParts): 
     ) {
       return splitPart;
     }
-    // 输液/注射：主显计量（与后端 MedicationDosageDisplayAssembler 同口径）
-    if (shouldPreferDoseUnitForInfusion(parts)) {
-      return dosePart;
-    }
     return `${splitPart}(${dosePart})`;
   }
 
@@ -168,6 +187,24 @@ export function formatMedicationDoseDisplay(parts: MedicationDoseDisplayParts): 
  */
 function shouldPreferDoseUnitForInfusion(parts: MedicationDoseDisplayParts): boolean {
   return parts.injectFlag === true;
+}
+
+/**
+ * 输液展示核：去掉 /次；旧回包「4支(80毫克)」取括号内剂量段。
+ */
+function infusionDoseCoreFromDisplay(dosageDisplay?: null | string): string {
+  const backend = normalizeDoseDisplayText(dosageDisplay ?? '').replace(/\/次$/u, '');
+  if (!backend) {
+    return '';
+  }
+  const parenIdx = backend.indexOf('(');
+  if (parenIdx >= 0) {
+    const closeIdx = backend.indexOf(')', parenIdx);
+    if (closeIdx > parenIdx) {
+      return trimText(backend.slice(parenIdx + 1, closeIdx));
+    }
+  }
+  return backend;
 }
 
 /**

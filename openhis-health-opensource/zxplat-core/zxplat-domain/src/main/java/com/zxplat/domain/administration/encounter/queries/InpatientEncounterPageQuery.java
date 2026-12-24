@@ -29,6 +29,12 @@ public class InpatientEncounterPageQuery extends AbstractPageQuery {
      * <p>与医生站会话科室收窄无关；仅当调用方显式传入时生效。</p>
      */
     private Long organizationId;
+    /**
+     * 住院科室主键集合；手麻工作站按配置「手麻科室」多选收窄（{@code organization_id IN}）。
+     *
+     * <p>与 {@link #organizationId} 并存时优先本集合；空则不按多科收窄。</p>
+     */
+    private List<Long> organizationIds;
     /** 患者主键；按患者精确检索时使用。 */
     private Long patientId;
     /** 就诊状态持久化码（{@code status_enum}）；单状态筛选。 */
@@ -85,8 +91,22 @@ public class InpatientEncounterPageQuery extends AbstractPageQuery {
      * <p>空=默认在院；历史 {@code SETTLED_DISCHARGED} 已迁出，应用层应置 null。</p>
      */
     private String nurseStationStatusFilter;
-    /** 就诊状态持久化码集合（{@code status_enum IN}）；护士站由应用层预解析；预交金队列与资格态求交（在院/不在院）。 */
+    /**
+     * 就诊状态持久化码集合（{@code status_enum IN}）。
+     *
+     * <p>护士站由应用层预解析；预交金与资格态求交；手麻工作站由 {@code stayScope} 解析后传入
+     * （通用 {@code pageInpatientEncounterContexts} 路径须消费本字段，不可忽略）。</p>
+     */
     private Collection<String> statusEnumIn;
+    /**
+     * 手麻「有手术」门槛：非空时 EXISTS 手术本体 ServiceRequest，状态须落在本集合。
+     *
+     * <p>手术站典型 {@code ACTIVE}/{@code VERIFIED}/{@code COMPLETED}；
+     * 麻醉站典型 {@code VERIFIED}/{@code COMPLETED}。谓词对齐手术本体
+     * （{@code procedureDefinitionId} 非空 / 类目 24 / 类目 52+{@code entrust_type=SURGERY}）。
+     * 禁止再先扫全历史 IMP 再灌全量 SR 实体。</p>
+     */
+    private Collection<String> surgeryPresenceStatusEnumIn;
     /** 为 {@code true} 时仅返回结算队列候选就诊。 */
     private Boolean settleQueue;
     /** 结算队列页签码（与 {@code domain.share.constants} 队列 tab 常量对齐）。 */

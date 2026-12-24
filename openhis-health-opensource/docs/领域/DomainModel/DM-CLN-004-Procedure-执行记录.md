@@ -290,11 +290,11 @@ Procedure（聚合根）
 - **边界说明**：仅完成聚合内状态与结果收口，不展开费用结算和病历归档。
 - **入参**：执行记录标识、结果文本、报告载荷、**操作人（`adm_practitioner.id`，可选）**。
 - **出参**：—。
-- **前置条件**：当前状态必须为 `IN_PROGRESS`；完成时至少具备 `resultText` 或 `reportJson` 之一。
+- **前置条件**：当前状态必须为 `IN_PROGRESS`；`resultText` / `reportJson` **可选**。
 - **状态变化**：`IN_PROGRESS -> COMPLETED`。
-- **聚合内影响**：更新结果字段；**补写 `recorder_id`/`recorded_time`（若命令携带 operatorId 且 recorded_time 仍空）**；收口活动执行人记录。
+- **聚合内影响**：可写结果字段（空亦可）；**补写 `recorder_id`/`recorded_time`（若命令携带 operatorId 且 recorded_time 仍空）**；收口活动执行人记录。
 - **事件输出**：`ProcedureRecordCompletedEvent`。
-- **失败语义**：状态不匹配或结果语义缺失时拒绝完成。
+- **失败语义**：状态不匹配时拒绝完成。
 
 #### 6.1.5 取消执行（`cancelProcedureRecord`）
 
@@ -305,14 +305,25 @@ Procedure（聚合根）
 - **前置条件**：当前状态必须为 `PREPARATION` 或 `IN_PROGRESS`；`statusReasonText` 必填。
 - **状态变化**：`PREPARATION` / `IN_PROGRESS -> CANCEL`（`EventStatus.code=CANCEL`，取消执行终态）。
 - **聚合内影响**：更新主状态、取消原因、`refundId` 关联并收口活动执行人。
-- **应用编排约束（取消对冲新建行）**：护士站取消执行 / 取消划价 / 门诊取消 / 医技取消须 **`create→start→挂主执行人 PRIMARY（操作人）→cancel`**，与执行 `create→start→挂人→complete` 同构；**禁止**终态后再挂执行人。
+- **应用编排约束（取消对冲新建行）**：护士站取消执行 / **取消不执行** / 取消划价 / 门诊取消 / 医技取消须 **`create→start→挂主执行人 PRIMARY（操作人）→cancel`**，与执行 `create→start→挂人→complete` 同构；**禁止**终态后再挂执行人。
+- **取消不执行（应用编排）**：**AS-IP-NUR-004 IF-IP-EXE-05** 对净 **STOPPED** 行追加 CANCEL，`refund_id` 指向 STOPPED；`cancelProcedureRecord` 内 `releaseOccurrenceSlotIfRefunded` 释放被对冲行 occurrence 槽；护士站读侧净态 **pending（仅回待执行，不对 cancelled 双写，BR-IP-EXE-043）**——与取消执行 hedged pending 分轨；**不**另开领域写方法。
 - **事件输出**：`ProcedureRecordCancelledEvent`。
 - **失败语义**：已完成记录不可取消；跨请求链路关联非法时拒绝写入。
+
+#### 6.1.5b 退药驳回撤回取消对冲（`revokeCancelOffsetAfterReturnReject`）
+
+- **业务意义**：药房驳回待退时，逻辑删除本次 CANCEL 对冲，并把被对冲执行的 `occurrence_slot_active` 设回 true。原执行状态不改。
+- **边界说明**：不物理删除。计划点占用以该标记为准，删除 CANCEL 本身不恢复占用。
+- **入参**：取消执行主键、操作人。
+- **出参**：被对冲的原执行主键。
+- **前置条件**：目标为未删除的 `CANCEL` 且 `refund_id` 非空。
+- **状态变化**：CANCEL 行 `is_deleted=true`；原终态行占用标记 true。
+- **失败语义**：不是取消执行或缺少对冲目标时拒绝。
 
 #### 6.1.6 登记计划点不执行（`skipProcedureRecord`）
 
 - **业务意义**：住院护士站对某一**计划执行时刻**登记「不执行」事实，槽位迁入 skipped；**不同于停嘱**（Request 仍 VERIFIED）与**取消执行**（CANCEL 对冲）。
-- **边界说明**：仅写 Procedure 聚合；**不**写 Dispense、Charge、Request 停嘱；长期多计划点须 **`skipDuplicateRequestAnchorCheck=true`**（**AS-IP-NUR-004 BR-IP-EXE-015**）。
+- **边界说明**：仅写 Procedure 聚合；**不**写 Dispense、Charge、Request 停嘱；长期多计划点须 **`skipDuplicateRequestAnchorCheck=true`**（**AS-IP-NUR-004 BR-IP-EXE-015**）。逆操作见 **§6.1.5 取消不执行编排**（**IF-IP-EXE-05**）。
 - **入参**：`SkipProcedureRecordCommand`——`requestId`、`requestTable`、`encounterId`、`patientId`、`categoryEnum`、`occurrenceTime`（计划点）、`recordedTime`（登记时刻）、`operatorId`（必填，兼主执行人）、可选 `statusReasonText`、`skipDuplicateRequestAnchorCheck`。
 - **出参**：执行记录标识。
 - **前置条件**：请求锚点、就诊、患者、类别、`occurrenceTime`、`operatorId` 必填；默认同 request 仅允许一条 Procedure，多计划点须显式放开重复门禁。
@@ -322,9 +333,16 @@ Procedure（聚合根）
 - **失败语义**：同 request 已存在 Procedure 且未放开重复门禁时拒绝；操作人为空拒绝。
 - **代码先行回写**：2026-09-29 — `Procedure#skip` 允许 `PREPARATION`/`IN_PROGRESS`；`skipProcedureRecord` 内挂 PRIMARY。
 
+#### 6.1.7a 按来源申请软删执行记录（`softDeleteProceduresByRequest`）
+
+- **业务意义**：**AS-IP-DOR-003 IF-IP-DOR-29** 结算后嘱托改错：旧嘱执行痕迹整批逻辑删除，供新嘱重建净 COMPLETED。
+- **边界说明**：不走取消执行业务 IF；释放 `occurrence_slot_active`；默认读侧跳过 `is_deleted`。
+- **入参**：`requestId`、`requestTable`、`operatorId`。
+- **聚合内影响**：同锚点未删 Procedure 置软删。
+
 #### 6.1.7 修正客户可见记录时刻（`amendProcedureRecordedTime`）
 
-- **业务意义**：护士站划价「修改划价客户可见时间」（**AS-IP-NUR-005 · IF-IP-PRC-07**）仅修正已完成执行记录的客户可见时刻；**只改** `recorded_time`。
+- **业务意义**：护士站划价「修改划价客户可见时间」（**AS-IP-NUR-005 · IF-IP-PRC-07**）仅修正已完成执行记录的客户可见时刻；**只改** `recorded_time`。**IF-IP-DOR-29** 现改为废旧开新：旧执行走软删、新嘱重建 COMPLETED（recorded=开立+2 分钟），**不再**对本方法改旧行展示时刻。
 - **边界说明**：仅写本聚合 `recorded_time`；**不改** `occurrence_time`、状态、执行人、结果；**不**写 Charge / Request；不发布额外领域事件（展示轴修正，非状态迁移）。
 - **入参**：`AmendProcedureRecordedTimeCommand`——`procedureId`、`recordedTime`（新客户可见时刻）、`operatorId`。
 - **出参**：—。
@@ -381,7 +399,7 @@ Procedure（聚合根）
 - **组装规则**：按固定顺序执行并汇总校验结果（全部通过才可完成）：
   - 记录存在且可见（非逻辑删除、租户权限可见）；
   - 主状态必须是 `IN_PROGRESS`（`PREPARATION` / `CANCEL` / `COMPLETED` 等均失败）；
-  - 结果语义满足最小门槛（`resultText` 与 `reportJson` 至少一项非空）；
+  - `resultText` / `reportJson` 可选，不作为完成门槛；
   - 若存在活动执行人记录，则活动记录可收口（时间区间合法、可写回结束时间）；
   - 并发版本未冲突（版本号/更新时间未被他人写入覆盖）。
 - **返回约束**：返回 `pass + failCode + failReason`；任一校验失败即阻断完成动作。
@@ -437,6 +455,10 @@ Procedure（聚合根）
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.1.8 | 2026-12-01 | **代码先行回写**：§6.1.5b `revokeCancelOffsetAfterReturnReject`；读侧 `listByIdsIncludingDeleted`、`listByRequestIdAndRequestTable`（**AS-IP-PHA-003** IF-IPR-05） |
+| v1.1.7 | 2026-11-12 | **产品口径变更**：**BR-PRO-004** 完成不再强制 `resultText`/`reportJson`；§6.1.4 / §6.2.5 同步 |
+| v1.1.6 | 2026-11-12 | **代码先行回写**：§6.1.7 边界澄清 **IF-IP-DOR-29** 改为旧执行软删+新嘱重建，不再 amend 旧行 |
+| v1.1.5 | 2026-11-12 | **代码先行回写**：§6.1.7 边界增补 **IF-IP-DOR-29** 嘱托改错顺延执行展示时刻（新开立 + 2 分钟） |
 | v1.1.4 | 2026-09-29 | §3.1 `org_id`：登录工作科室分侧（NS/TECH）；历史空值兼容护士侧；对齐协同 DD / **BR-IP-ATD-011⑤** |
 | v1.1.3 | 2026-08-06 | §6.1.7 `amendProcedureRecordedTime`（仅改 COMPLETED `recorded_time`；**AS-IP-NUR-005 IF-IP-PRC-07**） |
 | v1.1.2 | 2026-07-03 | §6.2.10～6.2.11 护士工作量读侧（**AS-RPT-002**） |
@@ -454,7 +476,7 @@ Procedure（聚合根）
 | BR-PRO-001 | 执行记录必须绑定来源请求    | `requestId + requestTable` 不可为空       |
 | BR-PRO-002 | 执行记录必须绑定就诊与患者   | `encounterId`、`patientId` 不可为空        |
 | BR-PRO-003 | 执行记录终态后不可回退到非终态 | `COMPLETED`、`CANCEL`（`EventStatus`）不可回退          |
-| BR-PRO-004 | 完成动作必须具备结果语义    | 至少具备 `resultText` 或 `reportJson` 之一   |
+| BR-PRO-004 | 完成动作须为执行中；结果/报告可选 | 仅要求 `IN_PROGRESS`；`resultText`/`reportJson` 可空 |
 | BR-PRO-005 | 取消动作必须可追溯       | `statusReasonText` 必填，`refundId` 链路合法 |
 | BR-PRO-006 | 聚合写入必须先查后改      | 写动作前必须加载主记录并校验状态                      |
 | BR-PRO-007 | 并发写入必须具备冲突保护    | 禁止覆盖式并发更新                             |
@@ -516,6 +538,8 @@ ServiceRequest/MedicationRequest      Procedure               ChargeItem        
 
 | 日期 | 说明 |
 |------|------|
+| 2026-10-21 | **代码先行回写**：§6.1.5 **取消不执行**（IF-IP-EXE-05）复用 `cancelProcedureRecord` 对冲净 STOPPED；读侧仅 pending（不对 cancelled 双写，**BR-IP-EXE-043**），与取消执行 hedged pending 分轨 |
+| 2026-10-21 | **代码先行回写**：§6.1.5 明确取消不执行编排落点（初版；读侧分轨见上条） |
 | 2026-09-29 | **代码先行回写**：列表终态槽位操作人展示（**BR-IP-EXE-031**）**仅** `cln_procedure_performer` PRIMARY；`recorder_id` 仍写审计、**不**作展示回落 |
 | 2026-09-29 | **代码先行回写**：取消对冲新建行须 `create→start→挂 PRIMARY→cancel`（护士站取消执行/取消划价/门诊取消/医技取消同构）；`skipProcedureRecord` 改为 `create→start→挂 PRIMARY→STOPPED`，`Procedure#skip` 允许 PREPARATION/IN_PROGRESS；禁止 CANCEL/STOPPED 行无主执行人 |
 
@@ -534,6 +558,7 @@ ServiceRequest/MedicationRequest      Procedure               ChargeItem        
 | `appendProcedurePerformer` |
 | `completeProcedureRecord` |
 | `cancelProcedureRecord` |
+| `revokeCancelOffsetAfterReturnReject` |
 | `skipProcedureRecord` |
 | `amendProcedureRecordedTime` |
 
@@ -545,6 +570,8 @@ ServiceRequest/MedicationRequest      Procedure               ChargeItem        
 | `mapProcedureRecordsByRequestAnchorForEncounters` |
 | `listByEncounterIds` |
 | `listByIds` |
+| `listByIdsIncludingDeleted` |
+| `listByRequestIdAndRequestTable` |
 | `mapNetCompletedOccurrenceTimeByEncounterId` |
 | `mapNetCompletedRecordedTimeByServiceRequestIds` |
 | `findNetCompletedProcedureIdByServiceRequest` |

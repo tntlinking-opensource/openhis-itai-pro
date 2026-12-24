@@ -1,7 +1,7 @@
 # 住院护士站 · 费用明细 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-006-SDD  
-> 版本：v1.16 | 日期：2026-10-17 | 作者：（待填）
+> 版本：v1.27 | 日期：2026-12-07 | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -11,7 +11,7 @@
 | --- | --- |
 | 模块 | 住院护士站工作台 · **费用明细** Tab（明细 / 汇总 + 合计区） |
 | 实现阶段口径 | **目标态全量契约**（IF-IP-CDT-01～02）；**领域读查询**（`ChargeItemQueryService#listInpatientNurseStationCostDetailChargeRows`、`ProcedureQueryService#mapNetCompletedOccurrenceTimeByEncounterId`）**已落地**；**应用层**目标落包 `inpatient/nursestation/costdetail`，AppService **`NurseStationCostDetailAppService`**，HTTP 前缀 **`nurseStationCostDetail`** |
-| 编排权威 | `AS-IP-NUR-006-住院护士站费用明细.md`（**v1.18**）§1.3、§1.6、§4 |
+| 编排权威 | `AS-IP-NUR-006-住院护士站费用明细.md`（**v1.37**）§1.3、§1.6、§4 |
 | 方法权威 | `DM-ADM-011` §6.2.15；`DM-CLN-004` §6.2.6、§6.2.8～6.2.9；`DM-MED-001 / DM-WKF-001 / DM-ADM-008 §6.2 目录 QueryService` §2、§3 |
 | 严格对齐 | IF 编号 **IF-IP-CDT-01、IF-IP-CDT-02**，不得增删改号 |
 | 读侧方案 | **`adm_charge_item` 业务表** + **`ProductDefinitionBatchLoader#loadAsMap`**；**禁止** `InpatientChargeDetail QueryService（已删除）` / QueryService Repository |
@@ -95,7 +95,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 > 包名：`com.zxplat.domain.application.inpatient.nursestation.costdetail`  
 > AppService Bean 名 → HTTP 前缀：`nurseStationCostDetail`
 
-**前端打印（BR-IP-CDT-021，非本包 Java）**：`zxplat-ui/.../print-center/build-print-source.ts` 的 `buildFeeListPrintSource` / `buildFeeDetailPrintSource`，及 `load-print-pending.ts` 费用待打——与页同参调 IF-02；单头 `totalAmountText`←`grandTotal`，`prepaidAmountText`←`prepayNetBalance`，`balanceAmountText`←二者之差。
+**前端打印（BR-IP-CDT-021，非本包 Java）**：`zxplat-ui/.../print-center/build-print-source.ts` 的 `buildFeeListPrintSource` / `buildFeeDetailPrintSource`，及 `load-print-pending.ts` 费用待打——与页同参调 IF-02；单头 `totalAmountText`←`grandTotal`，`prepaidAmountText`←`totals.prepayNetBalance`（原交预交金合计），`balanceAmountText`←打印前重拉详情的 `availableBalance`（库内余额−待结算；**禁止**原交预交金−grandTotal）；`feeTypeText`←合同性质 + 险种短标（310 职工 / 390 居民；自费无后缀）。国基库模板 `ip-feeList-print`/`ip-feeDetail-print` 绑 `feeTypeText`。
 
 ### 2.1 依赖注入表
 
@@ -109,7 +109,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 | `ProductDefinitionBatchLoader` | **`loadAsMap`**、复合键（`application.shared.product`） |
 | `NurseStationCostDetailMapper` | Request ↔ Command/DTO |
 | `NurseStationCostDetailAssembler` | 明细/汇总行、合计、组套父项解析 |
-| `NurseStationCostDetailQuantityAssembler` | 汇总包装/拆零数量（**BR-IP-CDT-011**） |
+| `NurseStationCostDetailQuantityAssembler` | 汇总包装/拆零数量（**BR-IP-CDT-011**；`injectFlag=true` 禁止拼盒、拆零直出） |
 | `PractitionerQueryService` | 汇总展开明细操作人批量 `findAllByIds`（**BR-IP-CDT-018**） |
 
 > **不注入** `InpatientChargeDetail QueryService（已删除）`。  
@@ -191,6 +191,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 | `dateTo` | `LocalDate` | 默认**当日**（与 `dateFrom` 相同） |
 | `presentationOptions` | `List<NurseStationCostDetailPresentationOptionDto>` | `DETAIL`、`SUMMARY` |
 | `expenseBlockOrder` | `List<String>` | 固定 `["MEDICATION","SERVICE","DEVICE"]` |
+| `categoryOptions` | `List<OptionDto>` | 类型筛选：合并药/诊/材类目术语（**BR-IP-CDT-025**） |
+| `mrSettlementTypeOptions` | `List<OptionDto>` | 病案结算项筛选：术语 `mr_settlement_type_code`（**BR-IP-CDT-026**） |
 
 **DTO：`NurseStationCostDetailPresentationOptionDto`**
 
@@ -237,8 +239,10 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 | `presentationMode` | `String` | Y | `DETAIL` 或 `SUMMARY` |
 | `statusEnum` | `String` | Y | `PENDING_SETTLEMENT` 或 `SETTLED` |
 | `keyword` | `String` | N | 项目关键字：展示产品名称 / 院内编码模糊（**BR-IP-CDT-019**）；空白不过滤 |
+| `categoryCodes` | `List<String>` | N | 产品实际分类（类型）多选（**BR-IP-CDT-025**）；空不过滤 |
+| `mrSettlementTypeCodes` | `List<String>` | N | 病案结算类型多选（**BR-IP-CDT-026**）；空不过滤 |
 | `excludeOffsetPairs` | `Boolean` | N | 可选：成对剔除冲销留痕。页面 Tab **不传**；护士站费用清单/明细单打印**禁止传**（**BR-IP-CDT-021**） |
-| `printExpandPackageChildren` | `Boolean` | N | 可选：**仅检验**出子账单、隐藏父账单。页面 Tab **不传**；护士站费用清单/明细单打印**禁止传**（**BR-IP-CDT-021**）；其它单据（如国基收费小票）可按院点文档传 |
+| `printExpandPackageChildren` | `Boolean` | N | 可选：有诊疗子账单时只出子账单、隐藏父账单；物理子账单原样出（不虚拟拆行）。页面 Tab **不传**；产品默认打印**不传**；**国基住院**可传 true（**BR-IP-CDT-021** 院点例外） |
 
 **Response**
 
@@ -272,6 +276,12 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 | `refundHighlight` | `Boolean` | `REFUNDING`/`REFUNDED` 为 true（**BR-IP-CDT-013**） |
 | `serviceTable` | `String` | 费用大类映射源 |
 | `expenseBlockCode` | `String` | `MEDICATION`/`SERVICE`/`DEVICE` |
+| `categoryCode` | `String` | 产品实际分类 code |
+| `categoryDisplay` | `String` | 产品实际分类展示名 |
+| `chrgitmLv` | `Integer` | 医保等级 code |
+| `chrgitmLvText` | `String` | 医保等级展示 |
+| `mrSettlementTypeCode` | `String` | 病案结算类型 code（**BR-IP-CDT-026**；打印不输出） |
+| `mrSettlementTypeDisplay` | `String` | 病案结算项展示（页面列；打印不输出） |
 
 **DTO：`NurseStationCostSummaryLineDto`（汇总行）**
 
@@ -283,6 +293,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 | `itemSpec` | `String` | 规格 |
 | `categoryCode` | `String` | 分类 code |
 | `categoryDisplay` | `String` | 分类展示名 |
+| `mrSettlementTypeCode` | `String` | 病案结算类型 code（**BR-IP-CDT-026**；打印不输出） |
+| `mrSettlementTypeDisplay` | `String` | 病案结算项展示（页面列；打印不输出） |
 | `unitPrice` | `BigDecimal` | 组内任一条 `unit_price`（**BR-IP-CDT-012**） |
 | `lineTotalAmount` | `BigDecimal` | 组内 `total_price` **净额**合计 |
 | `packageQuantity` | `Integer` | 满包装整数数量（**BR-IP-CDT-011**） |
@@ -320,7 +332,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 | `deviceTotal` | `BigDecimal` | 耗材类 **净额** |
 | `categoryTotals` | `List<NurseStationCostCategoryTotalDto>` | 按 `category_code` 净额小计 |
 | `grandTotal` | `BigDecimal` | 总合计（净额）；打印单头「费用总额」同源（**BR-IP-CDT-021**） |
-| `prepayNetBalance` | `BigDecimal` | 登记个人现金户库内预交金合计；**不计入** `grandTotal`；打印单头「预缴金额」同源；预缴余额=`prepayNetBalance − grandTotal`（**BR-IP-CDT-021**） |
+| `prepayNetBalance` | `BigDecimal` | 本就诊 SUCCESS 正向 `HOSPITAL_DEPOSIT` 原交合计（不含退款）；**不计入** `grandTotal`；打印单头「预缴金额」同源；预缴余额**不**由此字段减 grandTotal，而取患者详情 `availableBalance`（**BR-IP-CDT-021**） |
 
 **DTO：`NurseStationCostCategoryTotalDto`**
 
@@ -338,14 +350,17 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 | **BR-IP-CDT-002** | 日期合法 |
 | **BR-IP-CDT-003/015/016** | 域查询内净 Procedure / 划价时间；Procedure 对冲孤儿行闭区间外跳过 |
 | **BR-IP-CDT-004～005** | 状态 + 挂号排除 + 日期（域 §6.2.15） |
-| **BR-IP-CDT-006** | 组套父项 product |
+| **BR-IP-CDT-006** | 组套父项 product；诊疗子账单 SUMMARY **按类目分流**——仅检查按父产品+子产品+槽位拆行；检验/治疗等按父产品+子产品同品归并；数量单位一致才缀「(×N)」，否则数量列合计（`isExamActivityDefinitionChildForSummarySplit` / `isActivityDefinitionSlotQuantityUniform`） |
 | **BR-IP-CDT-007/009** | `product_id`、`category_code` 非空 |
 | **BR-IP-CDT-008** | 明细倒序；汇总块顺序 |
 | **BR-IP-CDT-010～013** | 净额合计 vs 行展示 |
-| **BR-IP-CDT-018** | 汇总 `activityLines`：组内倒序；划价 / 自动计费 / 执行类型分流；操作人/取消标红；护士划价负向行展示「冲销」；明细来源列冲销行「护士冲销」 |
+| **BR-IP-CDT-018** | 汇总 `activityLines`：组内倒序；划价 / 自动计费 / 执行类型分流；操作人/取消标红（`isOffsetChargeLine`，**禁止**仅凭 `refund_id`）；护士划价负向行展示「冲销」；明细来源列冲销行「护士冲销」 |
+| **BR-IP-CDT-023** | 已结算只认最近一次正向出院 SUCCESS 支付 `charge_item_ids`（`retainLatestInpatientSettleSnapshotRows`）；反结待重结回落去链；病案侧栏同口径 |
 | **BR-IP-CDT-019** | 可选 `keyword`：`productName` / `productBusNo` 忽略大小写包含，OR；组套按父项产品；过滤后装配行与合计 |
 | **BR-IP-CDT-020** | 排除嘱托：展示产品 `category_code=52` 或名「嘱托」；明细/汇总/合计均不含 |
-| **BR-IP-CDT-021** | 费用清单/明细单打印所见即所打：与页同参复用本 IF；禁止打印传 `excludeOffsetPairs`/`printExpandPackageChildren`；单头余额=`prepayNetBalance − grandTotal` |
+| **BR-IP-CDT-025** | 可选 `categoryCodes`：展示产品 `categoryCode` 精确命中；空不过滤；过滤后装配行与合计 |
+| **BR-IP-CDT-026** | 可选 `mrSettlementTypeCodes`：展示产品 `mrSettlementTypeCode` 精确命中；空不过滤；行回填病案结算项；**打印不输出该列** |
+| **BR-IP-CDT-021** | 费用清单/明细单打印：与页同参复用本 IF（含 keyword/类型/病案结算项）；禁止传 `excludeOffsetPairs`；产品默认不传 `printExpandPackageChildren`；国基住院可传展开（只出子、藏父；SUMMARY 按 **BR-IP-CDT-006** 类目分流——仅检查拆行、检验/治疗同品「(×N)」；不虚拟拆行；总额一致）；单头预缴金额=`prepayNetBalance`（原交合计）；单头预缴余额=`availableBalance`（库内余额−待结算；打印前重拉详情）；单头费用类型 `feeTypeText`＝合同性质 + 居民/职工；纸面不打病案结算项 |
 
 **失败码**
 
@@ -368,10 +383,13 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 
 - `buildDetailLines(List<InpatientNurseStationCostDetailChargeRow> rows, Map<String, ProductDefinitionDisplayDto> productByKey, Map<Long, ChargeItem> parentChargeById): List<NurseStationCostDetailLineDto>`
 - `buildSummaryLines(List<InpatientNurseStationCostDetailChargeRow> rows, Map<String, ProductDefinitionDisplayDto> productByKey, Map<Long, ChargeItem> parentChargeById, Map<Long, String> practitionerNameById): List<NurseStationCostSummaryLineDto>`
-- `filterChargeRowsByItemKeyword(List<InpatientNurseStationCostDetailChargeRow> rows, Map<String, ProductDefinitionDisplayDto> productByKey, Map<Long, ChargeItem> parentChargeById, String keyword): List<InpatientNurseStationCostDetailChargeRow>`（**BR-IP-CDT-019**）
+- `filterChargeRowsByItemKeyword(... String keyword)`（**BR-IP-CDT-019**；保留兼容）
+- `filterChargeRowsByKeywordAndCatalog(... keyword, categoryCodes, mrSettlementTypeCodes)`（**BR-IP-CDT-019/025/026** 单遍过滤，无筛选时返回原列表引用）
+- `filterChargeRowsByCategoryCodes(... List<String> categoryCodes)`（**BR-IP-CDT-025**；委托 KeywordAndCatalog）
+- `filterChargeRowsByMrSettlementTypeCodes(... List<String> mrSettlementTypeCodes)`（**BR-IP-CDT-026**；委托 KeywordAndCatalog）
 - `filterOutEntrustChargeRows(List<InpatientNurseStationCostDetailChargeRow> rows, Map<String, ProductDefinitionDisplayDto> productByKey, Map<Long, ChargeItem> parentChargeById): List<InpatientNurseStationCostDetailChargeRow>`（**BR-IP-CDT-020**）
 - `filterOutPackageChildChargeRows(...)`：页面默认隐藏全部 `parent_id` 子账单
-- `filterChargeRowsForActivityDefinitionChildrenPrint(...)`：`printExpandPackageChildren=true` 时**仅检验**出子账单、隐藏对应父账单（须产品 Map；检查/治疗仍父项）
+- `filterChargeRowsForActivityDefinitionChildrenPrint(...)`：`printExpandPackageChildren=true` 时有诊疗子账单只出子账单、隐藏父账单（检验/检查/治疗；禁止父子同出；不虚拟拆行）
 - `collectOperatorIdsForChargeRows(List<InpatientNurseStationCostDetailChargeRow> rows): Set<Long>`
 - `buildTotals(List<InpatientNurseStationCostDetailChargeRow> rows, Map<String, ProductDefinitionDisplayDto> productByKey, Map<Long, ChargeItem> parentChargeById): NurseStationCostDetailTotalsDto`
 - `resolveDisplayProductId(ChargeItem charge, Map<Long, ChargeItem> parentChargeById): Long`
@@ -393,12 +411,12 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/clinical/procedure/
 | 8 | Pre | `NurseStationCostDetailMapper#toProductBatchLookups` | ⑤⑦ + 父项 product | 含父项 `product_table`+`product_id` |
 | 9 | Pre | `ProductDefinitionBatchLoader#loadAsMap` | ⑧ lookups | 批量 IN |
 | 10 | Pre | Assembler 校验 | ⑨ Map | 每条展示 product 须存在且 `categoryCode` 非空；未知 `service_table` → **EX-IP-CDT-203** |
-| 10y | Pre | 打印展开过滤 | ⑤⑨⑦ + `printExpandPackageChildren` | 为 true 时 `filterChargeRowsForActivityDefinitionChildrenPrint`：**仅检验**（父产品类目 22）出子账单 |
+| 10y | Pre | 打印展开过滤 | ⑤⑨⑦ + `printExpandPackageChildren` | 为 true 时 `filterChargeRowsForActivityDefinitionChildrenPrint`：有诊疗子账单只出子、藏父 |
 | 10z | Pre | `NurseStationCostDetailAssembler#filterOutEntrustChargeRows` | ⑤⑨⑦ | **BR-IP-CDT-020**：排除嘱托活动账单 |
-| 10a | Pre | `NurseStationCostDetailAssembler#filterChargeRowsByItemKeyword` | 10z + `keyword` | **BR-IP-CDT-019**；空白不过滤；后续 Asm 均用过滤结果 |
-| 11 | Asm | `NurseStationCostDetailAssembler#buildTotals` | 10a | **净额**合计（**BR-IP-CDT-010**）；**两种 presentationMode 均执行** |
-| 12 | Asm | 若 `presentationMode=DETAIL`：`#buildDetailLines` | 10a | 行单价/行合计原样；`refundHighlight` |
-| 13 | Asm | 若 `presentationMode=SUMMARY`：Pre `PractitionerQueryService#findAllByIds` + `#buildSummaryLines` | 10a + 操作人 Map + `NurseStationCostDetailQuantityAssembler` | 按父 `product_id` 分组；块顺序药→诊→材；**BR-IP-CDT-011/018** |
+| 10a | Pre | `filterChargeRowsByKeywordAndCatalog` | 10z + keyword/categoryCodes/mrSettlementTypeCodes | **BR-IP-CDT-019/025/026** 单遍；皆空则返回原列表；后续 Asm 用过滤结果 |
+| 11 | Asm | `NurseStationCostDetailAssembler#buildTotals` | 10a | **净额**合计（**BR-IP-CDT-010**）；**两种 presentationMode 均执行**；按收费行合计 |
+| 12 | Asm | 若 `presentationMode=DETAIL`：`#buildDetailLines` | 10a | 行单价/行合计原样（多条物理子账单即多行）；`refundHighlight` |
+| 13 | Asm | 若 `presentationMode=SUMMARY`：Pre `PractitionerQueryService#findAllByIds` + `#buildSummaryLines` | 10a + 操作人 Map + `NurseStationCostDetailQuantityAssembler` | 普通行按展示产品分组；**诊疗子账单按类目分流**（仅检查槽位拆行；检验/治疗同品归并；数量一致→样本+`packageRepeatCount`「(×N)」；不一致→数量合计；`isExamActivityDefinitionChildForSummarySplit` / `resolveSummaryGroupKey`）；块顺序药→诊→材；**BR-IP-CDT-006/011/018/021** |
 | 14 | Asm | `NurseStationCostDetailMapper#toQueryResponse` | 11～13 | 空列表允许；合计为 0 |
 | — | — | — | — | **仅读路径**；**无 Cmd** |
 
@@ -519,6 +537,16 @@ ProductDefinition 投影 → med_medication_definition / adm_device_definition /
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.26 | 2026-12-03 | **代码先行回写**：SUMMARY 按类目分流（仅检查槽位拆行；检验/治疗同品「(×N)」）；对齐 **AS v1.36** |
+| v1.25 | 2026-11-24 | **代码先行回写**：**BR-IP-CDT-021** 单头预缴余额=`availableBalance`；废止 prepay−grandTotal；对齐 **AS v1.34** |
+| v1.24 | 2026-11-18 | **代码先行回写**：(×N) 同槽数量一致门禁；不一致数量列合计；对齐 **AS v1.33** |
+| v1.23 | 2026-11-17 | **代码先行回写**：SUMMARY 诊疗子账单按槽位归并+数量列「(×N)」；对齐 **AS v1.32** |
+| v1.22 | 2026-11-05 | **代码先行回写**：SUMMARY 诊疗子账单不按同品归并（`resolveSummaryGroupKey`）；对齐 **AS v1.31** |
+| v1.21 | 2026-11-05 | **代码先行回写**：取消打印虚拟拆行（删步骤 12a/13a / `expandActivityDefinition*ByExecutionCountForPrint`）；物理子账单原样出；对齐 **AS v1.30** |
+| v1.20 | 2026-11-05 | **代码先行回写**：打印按目录执行次数拆「数量=1」多行（步骤 12a/13a）；对齐 **AS v1.29** |
+| v1.19 | 2026-11-05 | **代码先行回写**：**BR-IP-CDT-021** 单头 `feeTypeText`（自费 / 省市医保+居民·职工）；对齐 **AS v1.28** / 国基 print README |
+| v1.18 | 2026-11-05 | **代码先行回写**：`printExpandPackageChildren` 扩展为有诊疗子账单只出子项（不限检验）；**BR-IP-CDT-021** 国基住院可传展开；对齐 **AS v1.27** |
+| v1.17 | 2026-10-22 | **代码先行回写**：**BR-IP-CDT-018** 取消标红禁仅凭 `refund_id`；新增 **BR-IP-CDT-023** 已结算收口最近一次出院支付快照；对齐 **AS v1.21** / **DM-FIN-002 §6.2.2b** |
 | v1.16 | 2026-10-17 | **代码先行回写**：**BR-IP-CDT-021**；Request 两可选打印旗标对护士站清单/明细单打印禁止传；前端 `buildFeeListPrintSource`/`buildFeeDetailPrintSource` 与页同参、单头余额=`预交金−grandTotal`；对齐 **AS v1.18** |
 | v1.15 | 2026-10-15 | **代码先行回写**：`NurseStationCostSummaryActivityLineDto.totalPrice`；Assembler 原样透出 `ChargeItem.total_price`；前端汇总展开子表「总价」列；对齐 **AS v1.17** |
 | v1.14 | 2026-10-11 | **代码先行回写**：**BR-IP-CDT-016** 划价诊疗冲销留痕例外；Loader 按 `procedure_id` 回查原 COMPLETED.`recordedTime`；对齐 **AS v1.16** |

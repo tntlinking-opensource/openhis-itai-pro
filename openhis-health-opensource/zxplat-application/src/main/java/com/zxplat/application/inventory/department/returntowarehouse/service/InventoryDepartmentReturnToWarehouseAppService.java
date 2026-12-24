@@ -6,13 +6,19 @@ package com.zxplat.application.inventory.department.returntowarehouse.service;
 
 import com.zxplat.application.inventory.department.returntowarehouse.dto.LinkableStockInListRowDto;
 import com.zxplat.application.inventory.department.returntowarehouse.dto.ProductDefinitionItemDto;
+import com.zxplat.application.inventory.department.returntowarehouse.dto.ReturnableStockInLineDto;
+import com.zxplat.application.inventory.department.returntowarehouse.dto.ReturnToWarehouseDetailLineDto;
 import com.zxplat.application.inventory.department.returntowarehouse.dto.ReturnToWarehouseLineDto;
 import com.zxplat.application.inventory.department.returntowarehouse.dto.ReturnToWarehouseListRowDto;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
 import com.zxplat.application.inventory.department.returntowarehouse.mapper.InventoryDepartmentReturnToWarehouseMapper;
 import com.zxplat.application.inventory.department.returntowarehouse.request.*;
 import com.zxplat.application.inventory.department.returntowarehouse.response.*;
 import com.zxplat.application.inventory.department.returntowarehouse.support.ReturnToWarehouseStockInLineHelper;
 import com.zxplat.application.shared.inventory.InventoryItemProductSelectionPageLoader;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.supplyrequest.SupplyRequestPricedWriteOrchestrator;
 import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemDefinitionQueryService;
 import com.zxplat.domain.administration.location.entity.Location;
@@ -157,6 +163,12 @@ public class InventoryDepartmentReturnToWarehouseAppService {
     private final InventoryListPractitionerNameResolver listPractitionerNameResolver;
     /** 选单/列表库位展示名批量解析。 */
     private final InventoryListLocationNameResolver listLocationNameResolver;
+    /** 货位主数据校验与下拉（按库房自适应）。 */
+    private final LocationStoreSupport locationStoreSupport;
+    /** 供应明细行货位写门禁。 */
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    /** 选品分页行库存货位 enrich。 */
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
 
     /**
      * 加载页主数据（库位、人员、状态等下拉）。
@@ -237,6 +249,12 @@ public class InventoryDepartmentReturnToWarehouseAppService {
         PageQueryBinder.bind(request, listQuery);
         listQuery.setStartDate(request.getApplyTimeFrom());
         listQuery.setEndDate(request.getApplyTimeTo());
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreIdFromSource(
+                request.getLocationStoreId(),
+                request.getSourceLocationStoreId()));
         try {
             // Cmd：按 bus_no 聚合分页查询科室退库单
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -313,7 +331,16 @@ public class InventoryDepartmentReturnToWarehouseAppService {
             }
         }
         // Asm：映射详情头与明细行（品名/规格/厂家 + productCatalog）
-        return this.returnToWarehouseMapper.toGetReturnToWarehouseDetailResponse(lines, products, hints);
+        GetReturnToWarehouseDetailResponse res =
+            this.returnToWarehouseMapper.toGetReturnToWarehouseDetailResponse(lines, products, hints);
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            ReturnToWarehouseDetailLineDto::getSourceLocationStoreId,
+            ReturnToWarehouseDetailLineDto::getPurposeLocationStoreId,
+            ReturnToWarehouseDetailLineDto::setSourceLocationStoreName,
+            ReturnToWarehouseDetailLineDto::setPurposeLocationStoreName);
+        return res;
     }
 
     /**
@@ -336,6 +363,12 @@ public class InventoryDepartmentReturnToWarehouseAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEPT_RTW_101, "机构上下文缺失");
         this.assertReturnToWarehouseLocationGate(request.getSourceLocationId(), request.getPurposeLocationId());
+        this.supplyLineLocationStoreAssertSupport.assertDualSideLinesStoresForWriteWhenPresent(
+            request.getSourceLocationId(),
+            request.getPurposeLocationId(),
+            request.getLines(),
+            ReturnToWarehouseLineDto::getSourceLocationStoreId,
+            ReturnToWarehouseLineDto::getPurposeLocationStoreId);
         this.validateSupplierOptional(request.getSupplierId());
         this.assertReturnToWarehouseTraceNosWithinWideLimit(request.getLines(), ErrorCodeConstants.DEPT_RTW_001);
         // Pre：有关联入库单时校验可退余量；无关联时允许自由选品，仅靠源科室药房可用库存门禁
@@ -396,6 +429,12 @@ public class InventoryDepartmentReturnToWarehouseAppService {
         }
         this.managedOrganizationIdsResolver.requireSessionOrganizationUnitId(ErrorCodeConstants.DEPT_RTW_101, "机构上下文缺失");
         this.assertReturnToWarehouseLocationGate(request.getSourceLocationId(), request.getPurposeLocationId());
+        this.supplyLineLocationStoreAssertSupport.assertDualSideLinesStoresForWriteWhenPresent(
+            request.getSourceLocationId(),
+            request.getPurposeLocationId(),
+            request.getLines(),
+            ReturnToWarehouseLineDto::getSourceLocationStoreId,
+            ReturnToWarehouseLineDto::getPurposeLocationStoreId);
 
         SupplyByBusNoQuery q = new SupplyByBusNoQuery();
         q.setBusNo(request.getBusNo().trim());
@@ -649,9 +688,16 @@ public class InventoryDepartmentReturnToWarehouseAppService {
             // 源库与发药同一口径：同批多供应商按 FEFO 拆分扣，数量为 0 的历史行不占额度
             List<BatchAllocationResult> sourceSlices;
             try {
+                // 源侧按供应行已落库货位扣减；未启用货位时 sourceLocationStoreId 为空则同库不收窄
                 sourceSlices = this.inventoryItemDomainService.allocateWarehouseMovement(
-                    operatorId, line.getSupplierId(), sourceLocationId, line.getItemTable(), line.getItemId(),
-                    resolvedLot, splitQty);
+                    operatorId,
+                    line.getSupplierId(),
+                    sourceLocationId,
+                    line.getSourceLocationStoreId(),
+                    line.getItemTable(),
+                    line.getItemId(),
+                    resolvedLot,
+                    splitQty);
             } catch (BusinessException ex) {
                 throw new BusinessException(ErrorCodeConstants.DEPT_RTW_104, "源科室药房库存扣减失败：" + ex.getMessage());
             }
@@ -704,6 +750,11 @@ public class InventoryDepartmentReturnToWarehouseAppService {
             dstKey.setSupplierId(op.supplierId);
             dstKey.setLotNumber(op.resolvedLot);
             dstKey.setLocationId(op.purposeLocationId);
+            Long purposeStoreId = null;
+            if (op.line != null) {
+                purposeStoreId = op.line.getPurposeLocationStoreId();
+            }
+            dstKey.setLocationStoreId(purposeStoreId);
             dstKey.setItemTable(line.getItemTable());
             dstKey.setItemId(line.getItemId());
             Long destInventoryId = this.inventoryItemQueryService.findFirstIdByInventoryMatchKey(dstKey).orElse(null);
@@ -725,6 +776,8 @@ public class InventoryDepartmentReturnToWarehouseAppService {
                         operatorId,
                         op.productDefinition);
                     if (createCmd.getItem() != null) {
+                        // 目的货位：与供应行 purposeLocationStoreId 对齐
+                        createCmd.getItem().setLocationStoreId(purposeStoreId);
                         if (createCmd.getItem().getProductionDate() == null
                             && op.sourceInventoryProductionDate != null) {
                             createCmd.getItem().setProductionDate(op.sourceInventoryProductionDate);
@@ -926,6 +979,12 @@ public class InventoryDepartmentReturnToWarehouseAppService {
                         inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
                 }
                 dto.setPurchaseUnitPrice(lotCostUnit);
+                BigDecimal retailUnit = null;
+                if (StringUtils.isNotEmpty(inv.getLotNumber())) {
+                    retailUnit = this.chargeItemDefinitionQueryService.resolveFirstLotNumberPriceValue(
+                        inv.getItemTable(), inv.getItemId(), inv.getLotNumber().trim());
+                }
+                dto.setRetailPrice(retailUnit);
                 ProductDefinitionCatalogEditorHintsDto hints =
                     ProductDefinitionCatalogEditorHintsAssembler.fromDisplayDto(pr, terminologyMaps);
                 if (hints != null) {
@@ -937,6 +996,15 @@ public class InventoryDepartmentReturnToWarehouseAppService {
                 }
                 records.add(dto);
             }
+            // Asm：选品分页行货位 id/名称 enrich
+            this.supplyLineLocationStoreNameEnrichSupport.enrichPickRows(
+                records,
+                InventorySupplyLineLocationStoreNameEnrichSupport.pickRowStoreIdGetter(
+                    ProductDefinitionItemDto::getSourceLocationStoreId,
+                    null,
+                    ProductDefinitionItemDto::getLocationStoreId),
+                ProductDefinitionItemDto::setLocationStoreId,
+                ProductDefinitionItemDto::setLocationStoreName);
             // Asm：映射选品分页
             return PagedResultBuilder.build(new PageProductsForReturnToWarehouseResponse(), records, page);
         } catch (RuntimeException ex) {
@@ -1102,8 +1170,16 @@ public class InventoryDepartmentReturnToWarehouseAppService {
             }
         }
         // Asm：映射退库预填响应
-        return this.returnToWarehouseMapper.toGetLinkableStockInDetailResponse(
+        GetLinkableStockInDetailResponse res = this.returnToWarehouseMapper.toGetLinkableStockInDetailResponse(
             stockInLines, returnableByKey, returnedByKey, availableByKey, products);
+        // Asm：货位 id→名称，与 getReturnToWarehouseDetail 同口径，避免前端下拉未就绪时只显示裸主键
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            ReturnableStockInLineDto::getSourceLocationStoreId,
+            ReturnableStockInLineDto::getPurposeLocationStoreId,
+            ReturnableStockInLineDto::setSourceLocationStoreName,
+            ReturnableStockInLineDto::setPurposeLocationStoreName);
+        return res;
     }
 
     /**

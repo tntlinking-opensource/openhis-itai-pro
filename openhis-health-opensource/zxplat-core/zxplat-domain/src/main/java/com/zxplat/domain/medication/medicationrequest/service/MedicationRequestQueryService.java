@@ -908,6 +908,53 @@ public class MedicationRequestQueryService {
     }
 
     /**
+     * 按处方类别投影已签发处方号（去重；不限开立日）。
+     *
+     * <p>入参经 {@link PrescriptionSplitConstants#normalizeRxTypeCode}；饮片规范码 {@code 2} 时同时匹配历史冗余码 {@code 9}。
+     * 供点评记录等跨聚合方号 IN 预解析（B.6.4）。</p>
+     *
+     * @param rxTypeCode 术语 355 处方类别码；空则返回空列表（调用方应跳过本方法）
+     * @return 处方号列表；无命中为空列表
+     */
+    public List<String> listSignedPrescriptionNosByRxTypeCode(String rxTypeCode) {
+        String normalized = PrescriptionSplitConstants.normalizeRxTypeCode(
+            StringUtils.trimToNull(rxTypeCode));
+        // 空码：调用方应跳过；此处空列表避免全表投影
+        if (normalized == null) {
+            return List.of();
+        }
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<String> cq = cb.createQuery(String.class);
+        Root<MedicationRequest> root = cq.from(MedicationRequest.class);
+        cq.select(root.get(FieldNameConstants.PRESCRIPTION_NO));
+        cq.distinct(true);
+        List<Predicate> predicates = new ArrayList<>();
+        predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+        predicates.add(cb.isNotNull(root.get(FieldNameConstants.PRESCRIPTION_NO)));
+        predicates.add(cb.notEqual(root.get(FieldNameConstants.PRESCRIPTION_NO), ""));
+        // 饮片：库内可能仍存历史冗余码 9，与规范码 2 同义一并命中
+        if (PrescriptionSplitConstants.RX_TYPE_OUTPATIENT_HERBAL.equals(normalized)) {
+            predicates.add(root.get(FieldNameConstants.RX_TYPE_CODE).in(
+                PrescriptionSplitConstants.RX_TYPE_OUTPATIENT_HERBAL,
+                PrescriptionSplitConstants.RX_TYPE_HERBAL_LEGACY_ALIAS));
+        } else {
+            predicates.add(cb.equal(root.get(FieldNameConstants.RX_TYPE_CODE), normalized));
+        }
+        cq.where(predicates.toArray(new Predicate[0]));
+        List<String> nos = this.entityManager.createQuery(cq).getResultList();
+        if (nos == null || nos.isEmpty()) {
+            return List.of();
+        }
+        List<String> cleaned = new ArrayList<>();
+        for (String no : nos) {
+            if (StringUtils.isNotEmpty(no)) {
+                cleaned.add(no.trim());
+            }
+        }
+        return cleaned;
+    }
+
+    /**
      * 按开立时间窗投影已签发处方号（去重）。
      *
      * <p>时间轴：{@code COALESCE(req_opened_time, req_authored_time)}；仅本聚合；起止可一侧空。</p>
@@ -1569,6 +1616,121 @@ public class MedicationRequestQueryService {
             models.add(this.toListModel(row));
         }
         return new PageImpl<>(models, pageable, page.getTotalElements());
+    }
+
+    /**
+     * 门诊已签发处方「按方」分页，再展开本页各方的全部药品明细行（AS-OP-PHA-005 · IF-OPQ-02 列表口径）。
+     *
+     * <p>筛选规约与 {@link #pageOutpatientSignedPrescriptionDrugLines} 相同；分页窗口按
+     * {@code prescription_no} 去重（{@code pageSize}=方数，{@code totalElements}=方数）。
+     * 本页 content 为各方全部明细行（行数可大于 pageSize），供应用层聚合成「一张方一行」。</p>
+     *
+     * <p>抽查等仍须按明细行分页的场景继续用 {@link #pageOutpatientSignedPrescriptionDrugLines}，勿混用。</p>
+     *
+     * @param query 分页与预解析筛选；{@code null} 时按空条件分页（仍要求已签发）
+     * @return 本页各方明细行；{@code totalElements} = 处方号去重数
+     */
+    public Page<MedicationRequestListQueryModel> pageOutpatientSignedPrescriptionsAsDrugLines(
+        OutpatientSignedPrescriptionDrugLinePageQuery query) {
+        OutpatientSignedPrescriptionDrugLinePageQuery effectiveQuery = query;
+        // 入参空时仍走已签发基础口径，避免 NPE
+        if (effectiveQuery == null) {
+            effectiveQuery = new OutpatientSignedPrescriptionDrugLinePageQuery();
+        }
+        int pageNo = effectiveQuery.springPageIndex();
+        int pageSize = effectiveQuery.getBoundedPageSize();
+        PageRequest pageable = PageRequest.of(pageNo, pageSize);
+        Specification<MedicationRequest> specification =
+            this.buildOutpatientSignedPrescriptionDrugLineSpecification(effectiveQuery);
+        // total = 方数（与页脚 prescriptionCount 同口径）
+        long totalPrescriptions = this.countDistinctPrescriptionNoAndEncounterId(specification)[0];
+        if (totalPrescriptions <= 0L) {
+            return new PageImpl<>(List.of(), pageable, 0L);
+        }
+        // Pre：本页处方号（按方开立时刻倒序）
+        List<String> pagePrescriptionNos =
+            this.listPagedDistinctPrescriptionNos(specification, pageNo, pageSize);
+        if (pagePrescriptionNos.isEmpty()) {
+            return new PageImpl<>(List.of(), pageable, totalPrescriptions);
+        }
+        // Pre：展开本页各方全部明细行（同规约 + 方号 IN）
+        Specification<MedicationRequest> pageLinesSpec = specification.and(
+            (root, criteriaQuery, cb) -> root.get(FieldNameConstants.PRESCRIPTION_NO).in(pagePrescriptionNos));
+        Sort lineSort = Sort.by(
+            Sort.Order.desc(FieldNameConstants.REQ_OPENED_TIME),
+            Sort.Order.asc(FieldNameConstants.PRESCRIPTION_NO),
+            Sort.Order.asc(FieldNameConstants.SORT_NUMBER),
+            Sort.Order.asc(FieldNameConstants.ID));
+        List<MedicationRequest> lines =
+            this.medicationRequestRepository.findAll(pageLinesSpec, lineSort);
+        // 方序与「按方分页」一致，避免 IN 查询打乱页内处方先后
+        Map<String, Integer> prescriptionOrder = new HashMap<>();
+        for (int i = 0; i < pagePrescriptionNos.size(); i++) {
+            prescriptionOrder.put(pagePrescriptionNos.get(i), Integer.valueOf(i));
+        }
+        lines.sort(Comparator
+            .comparingInt((MedicationRequest row) -> {
+                Integer order = prescriptionOrder.get(row.getPrescriptionNo());
+                if (order == null) {
+                    return Integer.MAX_VALUE;
+                }
+                return order.intValue();
+            })
+            .thenComparing(MedicationRequest::getSortNumber, Comparator.nullsLast(Integer::compareTo))
+            .thenComparing(MedicationRequest::getId, Comparator.nullsLast(Long::compareTo)));
+        List<MedicationRequestListQueryModel> models = new ArrayList<>();
+        for (MedicationRequest row : lines) {
+            models.add(this.toListModel(row));
+        }
+        return new PageImpl<>(models, pageable, totalPrescriptions);
+    }
+
+    /**
+     * 按规约对处方号去重分页：开立轴 MAX 倒序，同开立再按方号升序。
+     *
+     * @param specification 与列表相同的已签发规约
+     * @param pageIndex     Spring 0-based 页下标
+     * @param pageSize      每页方数
+     * @return 本页处方号（有序）；无命中为空列表
+     */
+    private List<String> listPagedDistinctPrescriptionNos(
+        Specification<MedicationRequest> specification,
+        int pageIndex,
+        int pageSize) {
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Object[]> cq = cb.createQuery(Object[].class);
+        Root<MedicationRequest> root = cq.from(MedicationRequest.class);
+        jakarta.persistence.criteria.Expression<LocalDateTime> openedAxis = cb.coalesce(
+            root.get(FieldNameConstants.REQ_OPENED_TIME),
+            root.get(FieldNameConstants.REQ_AUTHORED_TIME));
+        // CriteriaBuilder#max 仅支持 Number；开立时刻用 SQL max 聚合
+        jakarta.persistence.criteria.Expression<LocalDateTime> maxOpened =
+            cb.function("max", LocalDateTime.class, openedAxis);
+        cq.multiselect(root.get(FieldNameConstants.PRESCRIPTION_NO), maxOpened);
+        cq.groupBy(root.get(FieldNameConstants.PRESCRIPTION_NO));
+        if (specification != null) {
+            Predicate predicate = specification.toPredicate(root, cq, cb);
+            if (predicate != null) {
+                cq.where(predicate);
+            }
+        }
+        cq.orderBy(cb.desc(maxOpened), cb.asc(root.get(FieldNameConstants.PRESCRIPTION_NO)));
+        List<Object[]> rows = this.entityManager.createQuery(cq)
+            .setFirstResult(pageIndex * pageSize)
+            .setMaxResults(pageSize)
+            .getResultList();
+        List<String> prescriptionNos = new ArrayList<>();
+        for (Object[] row : rows) {
+            if (row == null || row.length < 1 || row[0] == null) {
+                continue;
+            }
+            String prescriptionNo = String.valueOf(row[0]).trim();
+            if (prescriptionNo.isEmpty()) {
+                continue;
+            }
+            prescriptionNos.add(prescriptionNo);
+        }
+        return prescriptionNos;
     }
 
     /**

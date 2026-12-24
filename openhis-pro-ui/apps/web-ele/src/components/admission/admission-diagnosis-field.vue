@@ -94,8 +94,8 @@ const tcmSummaryText = computed(() =>
 const showTcmSummary = computed(
   () =>
     isTcmMode.value &&
-    Boolean(props.modelValue.tcmDiseaseDefinitionId) &&
-    Boolean(props.modelValue.tcmSyndromeDefinitionId) &&
+    (Boolean(props.modelValue.tcmDiseaseDefinitionId) ||
+      Boolean(props.modelValue.tcmSyndromeDefinitionId)) &&
     Boolean(tcmSummaryText.value),
 );
 
@@ -220,16 +220,13 @@ function handleWesternChange(value: string) {
   });
 }
 
-/** 选中中医疾病后清空证候并刷新证候目录 */
+/** 选中中医疾病（不清空已选证候，疾病与证候可独立维护） */
 function handleTcmDiseaseChange(value: string) {
   const hit = tcmDiseaseOptions.value.find((item) => item.value === value);
   patchModelValue({
     tcmDiseaseDefinitionId: value,
     tcmDiseaseName: hit?.label ?? '',
-    tcmSyndromeDefinitionId: '',
-    tcmSyndromeName: '',
   });
-  void loadTcmCatalogOptions('syndrome', '');
 }
 
 /** 选中中医证候 */
@@ -393,7 +390,7 @@ watch(
             clearable
             placeholder="检索并选择证候"
             class="admission-diagnosis-field__control"
-            :disabled="disabled || !modelValue.tcmDiseaseDefinitionId"
+            :disabled="disabled"
             :loading="tcmSyndromeLoading"
             :remote-method="handleTcmSyndromeRemoteSearch"
             @update:model-value="(val) => handleTcmSyndromeChange(String(val ?? ''))"

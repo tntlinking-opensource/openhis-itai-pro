@@ -7,15 +7,22 @@ package com.zxplat.application.outpatient.financial.refund.service;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
+import com.zxplat.application.shared.financial.EncounterContractDisplayAssembler;
+import com.zxplat.application.shared.financial.EncounterInsutypeDisplayAssembler;
 import com.zxplat.application.shared.financial.OutpatientTcmDecoctionChargeItemRecognizer;
 import com.zxplat.application.shared.advice.OutpatientTcmDecoctionRefundDoctorStationSync;
 import com.zxplat.application.shared.financial.PaymentChannelOptionProvider;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
 import com.zxplat.application.shared.validator.PaymentChannelGate;
+import com.zxplat.application.outpatient.financial.refund.support.OutpatientHalfRefundPendingRechargeMarkerSupport;
+import com.zxplat.application.outpatient.financial.refund.support.OutpatientHalfRefundPreservedClinicalSyncSupport;
+import com.zxplat.application.outpatient.financial.refund.support.OutpatientHalfRefundPreservedLineRegenerator;
 import com.zxplat.application.outpatient.financial.refund.support.PaymentChannelRefundOrchestrator;
 import com.zxplat.application.shared.payment.ThirdPartyPaymentRefundOrchestrator;
 import com.zxplat.application.outpatient.financial.charge.dto.PaymentDetailSubmitDto;
 import com.zxplat.application.outpatient.financial.charge.request.ConfirmOutpatientChargeSettlementRequest;
 import com.zxplat.application.outpatient.financial.charge.request.PreSettleOutpatientChargesRequest;
+import com.zxplat.application.outpatient.financial.charge.response.ConfirmOutpatientChargeSettlementResponse;
 import com.zxplat.application.outpatient.financial.charge.response.PreSettleOutpatientChargesResponse;
 import com.zxplat.application.outpatient.financial.charge.service.OutpatientChargeAppService;
 import com.zxplat.domain.share.constants.OutpatientRefundConstants;
@@ -27,6 +34,8 @@ import com.zxplat.application.outpatient.financial.refund.dto.OutpatientRefundQu
 import com.zxplat.application.outpatient.financial.refund.dto.RefundPaymentDetailSubmitDto;
 import com.zxplat.application.outpatient.financial.refund.mapper.OutpatientRefundMapper;
 import com.zxplat.application.outpatient.financial.refund.request.ExecuteOutpatientBillRefundByPaymentRequest;
+import com.zxplat.application.outpatient.financial.refund.request.CompleteOutpatientHalfRefundRechargeRequest;
+import com.zxplat.application.outpatient.financial.refund.request.PrepareOutpatientHalfRefundRechargeRequest;
 import com.zxplat.application.outpatient.financial.refund.request.ListOriginalPayChannelCodesRequest;
 import com.zxplat.application.outpatient.financial.refund.request.LoadOutpatientRefundExecutionDetailRequest;
 import com.zxplat.application.outpatient.financial.refund.request.LoadOutpatientRefundPageInitRequest;
@@ -35,6 +44,8 @@ import com.zxplat.application.outpatient.financial.refund.request.SwitchPreserve
 import com.zxplat.application.outpatient.financial.refund.request.SwitchPreservedChargeItemsToSelfPayRequest;
 import com.zxplat.application.outpatient.financial.refund.request.VerifyRefundableBeforeExecutionRequest;
 import com.zxplat.application.outpatient.financial.refund.response.ExecuteOutpatientBillRefundByPaymentResponse;
+import com.zxplat.application.outpatient.financial.refund.response.CompleteOutpatientHalfRefundRechargeResponse;
+import com.zxplat.application.outpatient.financial.refund.response.PrepareOutpatientHalfRefundRechargeResponse;
 import com.zxplat.application.outpatient.financial.refund.response.LoadOutpatientRefundExecutionDetailResponse;
 import com.zxplat.application.outpatient.financial.refund.response.LoadOutpatientRefundPageInitResponse;
 import com.zxplat.application.outpatient.financial.refund.response.PageOutpatientRefundQueueResponse;
@@ -47,6 +58,7 @@ import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
 import com.zxplat.domain.administration.chargeitem.query.OutpatientChargeQueueEncounterQuery;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemDomainService;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
+import com.zxplat.domain.administration.chargeitem.support.ChargeItemOffsetChainSupport;
 import com.zxplat.domain.administration.chargeitemdefinition.entity.ChargeItemDefinition;
 import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemDefinitionQueryService;
 import com.zxplat.domain.administration.account.service.AccountQueryService;
@@ -55,6 +67,7 @@ import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.outpatient.financial.charge.support.OutpatientChargeEncounterQueueLoader;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.administration.account.entity.Account;
+import com.zxplat.domain.financial.contract.service.ContractQueryService;
 import com.zxplat.domain.financial.paymentreconciliation.command.CompleteOutpatientRefundCommand;
 import com.zxplat.domain.financial.paymentreconciliation.command.PaymentDetailItemCommand;
 import com.zxplat.domain.financial.paymentreconciliation.command.RequestOutpatientRefundCommand;
@@ -68,6 +81,7 @@ import com.zxplat.domain.medication.medicationrequest.entity.MedicationRequest;
 import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestQueryService;
 import com.zxplat.domain.administration.encounter.queries.model.OutpatientEncounterContextQueryModel;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
+import com.zxplat.application.shared.product.ProductDefinitionCatalogUnitBandsAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
@@ -104,6 +118,7 @@ import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -123,7 +138,12 @@ import java.util.Map;
  * <p>职责边界：</p>
  * <ul>
  *   <li>队列与执行明细只读编排，写侧经支付域与收费明细域收口。</li>
- *   <li>半退保留行再结算委托 {@link OutpatientChargeAppService}，不重复 IF-OPC-06/07 编排。</li>
+ *   <li>自费半退：原单整单全退后，经 {@link OutpatientHalfRefundPreservedLineRegenerator} 系统自动重开保留项
+ *       （来源 {@code half-refund-reopen}），再委托 {@link OutpatientChargeAppService}
+ *       对新行预结算/结算；任一步失败 UoW 全回滚。</li>
+ *   <li>医保半退：拆两步——① IF-REF-05 等同医保全退（2208 冲正 + 整单冲退 + 账单收口 + 整行保留临床撤销/回库），
+ *       <strong>禁止</strong>掺重开再结；② IF-REF-07 款台「重收」= 系统自动重开 + 读卡预结算/收费 + 整行保留自动再发；
+ *       禁止医生手开；第二步失败时本笔仅等价一次退费。</li>
  * </ul>
  *
  * <p>接入说明：由 AppServiceControllerRegistrar 注册为
@@ -168,6 +188,9 @@ public class OutpatientRefundAppService {
     /** 支付流水写侧（退费链）。 */
     private final PaymentReconciliationDomainService paymentReconciliationDomainService;
 
+    /** 费用性质读侧（医保半退重收解析原支付合同主键）。 */
+    private final ContractQueryService contractQueryService;
+
     /** 药品申请读侧（IF-REF-04）。 */
     private final MedicationRequestQueryService medicationRequestQueryService;
 
@@ -179,6 +202,9 @@ public class OutpatientRefundAppService {
 
     /** 门诊代煎费识别：半退保留行转账户时排除，保持自费费用性质。 */
     private final OutpatientTcmDecoctionChargeItemRecognizer outpatientTcmDecoctionChargeItemRecognizer;
+
+    /** 目录医保等级=自费的保留行禁止转医保。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
 
     /** 代煎退款终态后同步医生站方头代煎勾选与停嘱 companion。 */
     private final OutpatientTcmDecoctionRefundDoctorStationSync outpatientTcmDecoctionRefundDoctorStationSync;
@@ -194,6 +220,19 @@ public class OutpatientRefundAppService {
 
     /** 半退保留行预结算与正式结算。 */
     private final OutpatientChargeAppService outpatientChargeAppService;
+
+    /** 半退保留链再生（执行侧全退后重开）。 */
+    private final OutpatientHalfRefundPreservedLineRegenerator outpatientHalfRefundPreservedLineRegenerator;
+
+    /**
+     * 半退保留项临床先撤销再重做。
+     *
+     * <p>整行保留：系统自动退药/退耗并再发/再执行。拟退药/耗不经此自动确认——须药房/护士窗口收口后过 IF-REF-04。</p>
+     */
+    private final OutpatientHalfRefundPreservedClinicalSyncSupport outpatientHalfRefundPreservedClinicalSyncSupport;
+
+    /** 医保半退待重收标记编解码（挂逆向单 issuer_enum）。 */
+    private final OutpatientHalfRefundPendingRechargeMarkerSupport outpatientHalfRefundPendingRechargeMarkerSupport;
 
     /** 票据写侧（退费后 DRAFT 作废 / ISSUED 冲红）。 */
     private final InvoiceDomainService invoiceDomainService;
@@ -212,6 +251,12 @@ public class OutpatientRefundAppService {
 
     /** Request/Response 与 Command 装配。 */
     private final OutpatientRefundMapper outpatientRefundMapper;
+
+    /** 就诊费用性质（合同名）批量装配，与收费队列同源。 */
+    private final EncounterContractDisplayAssembler encounterContractDisplayAssembler;
+
+    /** 就诊医保险种码批量装配，与收费队列同源。 */
+    private final EncounterInsutypeDisplayAssembler encounterInsutypeDisplayAssembler;
 
     /**
      * IF-REF-01：加载退费页初始化数据。
@@ -280,6 +325,8 @@ public class OutpatientRefundAppService {
                     filtered.add(record);
                 }
             }
+            // 回填费用性质/险种，供左侧队列与收费页同壳展示。
+            this.enrichRefundQueueInsuranceDisplay(filtered);
             // Asm：封装分页响应。
             return this.toQueuePageResponse(pageShell, filtered);
         } catch (BusinessException ex) {
@@ -478,7 +525,12 @@ public class OutpatientRefundAppService {
             request.getEncounterId(),
             request.getOriginalPaymentId(),
             request.getRefundingChargeItemIds());
-        // Gate：退药/退耗门禁与实退金额须等于应退合计。
+        // Cmd：清理申请侧误再生 PLANNED（源仍 SETTLED/REFUNDING），避免半退复用脏叶。
+        this.chargeItemDomainService.voidOrphanPreservedRegenerationPlannedLines(request.getEncounterId());
+        // Pre：提前解析半退保留规格（整行保留走系统自动临床同步；拟退药/耗须人工窗口，不过自动确认）。
+        List<OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec> preservedSpecs =
+            this.resolvePreservedSourceSpecsForExecute(request, refundingRows);
+        // Gate：拟退已发药/耗须药房退药或护士退耗完成后再资金退费（IF-REF-04）；禁止款台代确认。
         String gateReject = this.runRefundableGate(refundingRows);
         if (gateReject != null) {
             if (OutpatientRefundConstants.MESSAGE_CODE_MEDICATION_RETURN_PENDING.equals(gateReject)) {
@@ -505,9 +557,7 @@ public class OutpatientRefundAppService {
                 this.buildMessage(OutpatientRefundConstants.MESSAGE_CODE_REFUND_AMOUNT_MISMATCH, "实退合计与应退不符"));
         }
         // Pre：工伤/医保撤销须在本地逆向落账之前完成。
-        boolean hadInsuranceSettlement =
-            chargeInsuranceExtension.isEnabled()
-                && !chargeInsuranceExtension.listSettlementsByPayment(request.getOriginalPaymentId()).isEmpty();
+        boolean hadInsuranceSettlement = this.resolveHadInsuranceSettlement(request.getOriginalPaymentId());
         this.runWorkInjuryRevokeBeforeRefund(request.getOriginalPaymentId());
         this.runInsuranceRevokeBeforeRefund(
             request.getOriginalPaymentId(),
@@ -538,44 +588,84 @@ public class OutpatientRefundAppService {
         // Pre：前端仅提交渠道与实退额；落库前须写回 accountId，避免领域明细自检「支付明细账户标识不能为空」。
         this.attachOriginalPaymentAccountsToRefundPaymentDetails(
             refundPaymentDetailCommands, originalPaymentDetails, request.getEncounterId(), refundingRows);
+        // Pre：逆向单 charge_item_ids 须挂原支付全量快照（拟退+保留源）。
+        // 半退=整单全退再重开：若只挂拟退行，费用明细/日结会少冲保留项（少退）。
+        List<Long> originalSnapshotIds = this.resolvePaymentSnapshotChargeItemIds(request.getOriginalPaymentId());
+        List<Long> reverseChargeItemIds = originalSnapshotIds;
+        // Gate：原单头快照缺失时回落拟退 ids，避免逆向单空挂载；正常半退不应走到此分支。
+        if (reverseChargeItemIds == null || reverseChargeItemIds.isEmpty()) {
+            reverseChargeItemIds = request.getRefundingChargeItemIds();
+        }
         RequestOutpatientRefundCommand refundCommand = outpatientRefundMapper.toRequestOutpatientRefundCommand(
             request,
             originalPayment,
             operatorId,
-            this.joinIds(request.getRefundingChargeItemIds()),
+            this.joinIds(reverseChargeItemIds),
             expectedRefund,
             refundPaymentDetailCommands);
         Long reversePaymentId = null;
         try {
-            // Cmd：创建逆向单（REFUND_PROCESSING + relation_id）；原收费单保持 SUCCESS
+            // Cmd：创建逆向单（REFUND_PROCESSING + relation_id）；原收费单保持 SUCCESS。
             reversePaymentId = paymentReconciliationDomainService.requestOutpatientRefund(refundCommand);
-            CompleteOutpatientRefundCommand completeCommand =
-                outpatientRefundMapper.toCompleteOutpatientRefundCommand(reversePaymentId, outcomeEnum, billDate);
-            // 逆向桥表：拷贝原单 setl 为 REVOKED，与 2208 后原单同态，供日结行级过滤
-            PaymentReconciliationQueryModel originalForYb =
-                paymentReconciliationQueryService.mustGetPayment(request.getOriginalPaymentId());
-            completeCommand.setYbSettlements(
-                PaymentYbSettlementSupport.copyAsRevoked(originalForYb.getYbSettlements()));
-            // Cmd：逆向单收口 REFUNDED 并发布唯一退费完成事件
-            paymentReconciliationDomainService.completeOutpatientRefund(completeCommand);
-            List<Long> snapshotIds = this.resolvePaymentSnapshotChargeItemIds(request.getOriginalPaymentId());
-            List<Long> completionIds = chargeItemQueryService.resolveChargeItemIdsForOutpatientRefundBillCompletion(
-                request.getEncounterId(), snapshotIds);
+            // Gate：医保半退拆两步——本事务只做干净全退，禁止掺重开/再结（重收失败时本笔仅等价一次退费）。
+            boolean insuranceHalfRefundSplit =
+                this.isInsuranceHalfRefundSplit(hadInsuranceSettlement, preservedSpecs);
+            List<Long> regeneratedPreservedIds = Collections.emptyList();
+            OutpatientHalfRefundPreservedClinicalSyncSupport.PreservedClinicalRedoPlan clinicalRedoPlan =
+                new OutpatientHalfRefundPreservedClinicalSyncSupport.PreservedClinicalRedoPlan();
+            if (!preservedSpecs.isEmpty()) {
+                // Cmd：整行保留临床撤销/回库（全退业务的一部分；自费/医保同走）。
+                clinicalRedoPlan = this.outpatientHalfRefundPreservedClinicalSyncSupport.captureAndUndoPreservedClinical(
+                    request.getEncounterId(), preservedSpecs, operatorId);
+                // Gate：仅自费半退在本事务重开；医保半退留给 IF-REF-07（系统自动重开+读卡收费）。
+                if (!insuranceHalfRefundSplit) {
+                    // Cmd：抄签发 FIFO 落发放后挂新 PLANNED（仅 generate_source=half-refund-reopen 不同）。
+                    regeneratedPreservedIds = this.outpatientHalfRefundPreservedLineRegenerator.regenerateOrReuse(
+                        request.getEncounterId(), operatorId, preservedSpecs);
+                    request.setPreservedNewChargeItemIds(regeneratedPreservedIds);
+                }
+            }
+            // Pre：账单收口 ids 与逆向挂载同源快照；空则再读一次头字段兜底。
+            List<Long> snapshotIds = originalSnapshotIds;
+            if (snapshotIds == null || snapshotIds.isEmpty()) {
+                snapshotIds = this.resolvePaymentSnapshotChargeItemIds(request.getOriginalPaymentId());
+            }
+            List<Long> completionIds;
+            // Gate：医保半退=干净全退——快照内拟退+保留源一律收口 REFUNDED（否则保留行挂 SETTLED 却钱已退）。
+            if (insuranceHalfRefundSplit) {
+                completionIds = new ArrayList<>();
+                if (snapshotIds != null) {
+                    for (Long snapshotId : snapshotIds) {
+                        if (snapshotId != null) {
+                            completionIds.add(snapshotId);
+                        }
+                    }
+                }
+            } else {
+                completionIds = chargeItemQueryService.resolveChargeItemIdsForOutpatientRefundBillCompletion(
+                    request.getEncounterId(), snapshotIds);
+            }
             BatchChargeItemIdsCommand billRefundCommand =
                 outpatientRefundMapper.toBatchChargeItemIdsCommand(completionIds, operatorId);
-            // Cmd：退费完成覆盖 ChargeItem 收费人/收费时间（与逆向 payment 同源）
+            // Cmd：原账单拟退/被替代源收口 REFUNDED（历史终态，不参与后续重收）。
             billRefundCommand.setBillDate(billDate);
             chargeItemDomainService.completeOutpatientBillRefund(billRefundCommand);
             // Cmd：代煎费退款终态后同步医生站（清 suffering_flag + 软删 STOPPED companion；BR-TCM-RX-009 / BR-REF-025）
             this.outpatientTcmDecoctionRefundDoctorStationSync.syncAfterDecoctionChargesRefunded(
                 request.getEncounterId(), completionIds, operatorId);
-            // 资金退费成功后收口原支付关联票据：DRAFT 本地作废；ISSUED 冲红（半退再结算会另开新票）。
+            // Cmd：原支付关联票据 DRAFT 作废 / ISSUED 冲红（半退再结算另开新票）。
             this.voidOrWriteOffInvoiceLinkedToPayment(
                 request.getOriginalPaymentId(),
                 operatorId,
                 "门诊退费");
             boolean halfRefundExecuted = false;
-            if (request.getPreservedNewChargeItemIds() != null && !request.getPreservedNewChargeItemIds().isEmpty()) {
+            boolean needManualRecharge = false;
+            List<Long> preservedSourceIdsForResponse = Collections.emptyList();
+            // Gate：医保半退——跳过内嵌再结；款台再点「重收」走 IF-REF-07（自动重开+读卡收费）。
+            if (insuranceHalfRefundSplit) {
+                needManualRecharge = true;
+                preservedSourceIdsForResponse = this.listPreservedSourceIds(preservedSpecs);
+            } else if (regeneratedPreservedIds != null && !regeneratedPreservedIds.isEmpty()) {
                 halfRefundExecuted = true;
                 if (outcomeEnum == null) {
                     throw new BusinessException(
@@ -584,24 +674,241 @@ public class OutpatientRefundAppService {
                             OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_SETTLE_FAILED,
                             "原支付结果码缺失，无法半退再结算"));
                 }
-                // Cmd：半退保留行当场预结算并正式结算（委托收费域 IF-OPC-06/07）。
+                // Cmd：自费半退——对新开 PLANNED 行走正常预结算+正式结算（IF-OPC-06/07）；失败则整笔回滚。
                 this.preSettleAndConfirmPreservedLines(request, billDate, outcomeEnum, originalPaymentDetails);
+                // Cmd：整行保留项再收费后按计划系统自动再发/再执行；数量半退拟退源不在计划内（须药房/护士人工）。
+                this.outpatientHalfRefundPreservedClinicalSyncSupport.redoPreservedClinicalAfterResettle(
+                    request.getEncounterId(),
+                    regeneratedPreservedIds,
+                    clinicalRedoPlan,
+                    operatorId);
+            }
+            CompleteOutpatientRefundCommand completeCommand =
+                outpatientRefundMapper.toCompleteOutpatientRefundCommand(reversePaymentId, outcomeEnum, billDate);
+            // 逆向桥表：拷贝原单 setl 为 REVOKED，与 2208 后原单同态，供日结行级过滤
+            PaymentReconciliationQueryModel originalForYb =
+                paymentReconciliationQueryService.mustGetPayment(request.getOriginalPaymentId());
+            completeCommand.setYbSettlements(
+                PaymentYbSettlementSupport.copyAsRevoked(originalForYb.getYbSettlements()));
+            // Cmd：全退收口（自费半退则重收已成功）；医保半退此时仅全退完成，逆向单即可 REFUNDED。
+            paymentReconciliationDomainService.completeOutpatientRefund(completeCommand);
+            // Cmd：医保半退挂待重收标记（保留源+自动再发计划），供 IF-REF-07 解析；禁止医生手开。
+            if (insuranceHalfRefundSplit && reversePaymentId != null) {
+                String pendingMarker = this.outpatientHalfRefundPendingRechargeMarkerSupport.encode(
+                    preservedSpecs, clinicalRedoPlan);
+                paymentReconciliationDomainService.markOutpatientHalfRefundPendingRecharge(
+                    reversePaymentId, pendingMarker);
             }
             log.info(
-                "outpatient refund executed encounterId={} originalPaymentId={} reversePaymentId={} refundingCount={}",
+                "outpatient refund executed encounterId={} originalPaymentId={} reversePaymentId={} refundingCount={} insuranceHalfSplit={} needManualRecharge={}",
                 request.getEncounterId(),
                 request.getOriginalPaymentId(),
                 reversePaymentId,
-                request.getRefundingChargeItemIds().size());
-            // Asm：返回逆向支付单 ID 与半退标志。
+                request.getRefundingChargeItemIds().size(),
+                insuranceHalfRefundSplit,
+                needManualRecharge);
+            // Asm：返回逆向支付单 ID、自费半退再结标志、医保半退须款台重收标志与保留源。
             return outpatientRefundMapper.toExecuteOutpatientBillRefundByPaymentResponse(
-                reversePaymentId, request.getOriginalPaymentId(), halfRefundExecuted);
+                reversePaymentId,
+                request.getOriginalPaymentId(),
+                halfRefundExecuted,
+                needManualRecharge,
+                preservedSourceIdsForResponse);
         } catch (BusinessException businessException) {
-            this.rollbackOutpatientRefundAttempt(reversePaymentId);
+            // Rollback：半退/全退本地写库同一 UoW——任一步失败整笔回滚（含重开、账单收口、再收费草稿）。
+            this.markRefundLocalUnitOfWorkRollbackOnly();
+            this.safeAbortOutpatientRefundAttempt(reversePaymentId);
             throw this.wrapLocalRefundFailureAfterExternalReverse(businessException, externalReverseCompleted);
         } catch (RuntimeException runtimeException) {
-            this.rollbackOutpatientRefundAttempt(reversePaymentId);
+            this.markRefundLocalUnitOfWorkRollbackOnly();
+            this.safeAbortOutpatientRefundAttempt(reversePaymentId);
             throw this.wrapLocalRefundFailureAfterExternalReverse(runtimeException, externalReverseCompleted);
+        }
+    }
+
+    /**
+     * IF-REF-07 prepare：医保半退第二步仅系统自动重开保留项为待收。
+     *
+     * <p>读卡/预结算弹窗/正式结算走收费同构 IF-OPC-06/07；禁止本方法内嵌收费。禁止医生手开。</p>
+     *
+     * @param request 就诊与原支付
+     * @return 重开后的待收收费行与合同主键
+     */
+    public PrepareOutpatientHalfRefundRechargeResponse prepareOutpatientHalfRefundRecharge(
+        PrepareOutpatientHalfRefundRechargeRequest request
+    ) {
+        // Gate：会话操作人须可解析，否则无法落再生人戳。
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.PRACTITIONER_INVALID_ARGUMENT,
+            "当前会话操作人不能为空");
+        // Gate：入参主键必填。
+        if (request == null || request.getEncounterId() == null || request.getOriginalPaymentId() == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                this.buildMessage(
+                    OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_FAILED,
+                    "医保半退重收缺少就诊或原支付"));
+        }
+        // Pre：定位第一步逆向单与待重收标记。
+        PaymentReconciliationQueryModel reversePayment =
+            paymentReconciliationQueryService.findReturnPayment(request.getOriginalPaymentId());
+        if (reversePayment == null
+            || !PaymentStatus.REFUNDED.equals(reversePayment.getStatusEnum())
+            || !this.outpatientHalfRefundPendingRechargeMarkerSupport.isPendingMarker(reversePayment.getIssuerEnum())) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                this.buildMessage(
+                    OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_NOT_PENDING,
+                    "当前原支付无医保半退待重收，请确认已完成半退第一步"));
+        }
+        List<OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec> preservedSpecs =
+            this.outpatientHalfRefundPendingRechargeMarkerSupport.parsePreservedSpecs(reversePayment.getIssuerEnum());
+        // Gate：标记损坏或无保留源则无法重开。
+        if (preservedSpecs.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                this.buildMessage(
+                    OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_NOT_PENDING,
+                    "医保半退待重收保留源缺失"));
+        }
+        // Cmd：系统自动重开（或复用已有叶），与自费半退 regenerator 同路径。
+        List<Long> regeneratedPreservedIds = this.outpatientHalfRefundPreservedLineRegenerator.regenerateOrReuse(
+            request.getEncounterId(), operatorId, preservedSpecs);
+        // Gate：无新开/复用行则无法进入收费预结算。
+        if (regeneratedPreservedIds == null || regeneratedPreservedIds.isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_ITEM_RULE_CONFLICT,
+                this.buildMessage(
+                    OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_FAILED,
+                    "医保半退自动重开未生成待收行"));
+        }
+        // Pre：读卡合同主键由原支付 contract_no 解析。
+        Long contractId = null;
+        PaymentReconciliationQueryModel originalPayment =
+            paymentReconciliationQueryService.mustGetPayment(request.getOriginalPaymentId());
+        if (StringUtils.isNotEmpty(originalPayment.getContractNo())) {
+            contractId = contractQueryService.findOptionalContractEntityByBusNo(originalPayment.getContractNo())
+                .map(contract -> contract.getId())
+                .orElse(null);
+        }
+        log.info(
+            "outpatient half-refund recharge prepared encounterId={} originalPaymentId={} rechargedCount={}",
+            request.getEncounterId(),
+            request.getOriginalPaymentId(),
+            regeneratedPreservedIds.size());
+        // Asm：回传待收行，供前端收费同构预结算弹窗。
+        return outpatientRefundMapper.toPrepareOutpatientHalfRefundRechargeResponse(
+            request.getOriginalPaymentId(), regeneratedPreservedIds, contractId);
+    }
+
+    /**
+     * IF-REF-07 complete：收费正式结算成功后自动再发并清待重收标记。
+     *
+     * @param request 就诊、原支付与已 SETTLED 的重开行
+     * @return 收口结果
+     */
+    public CompleteOutpatientHalfRefundRechargeResponse completeOutpatientHalfRefundRecharge(
+        CompleteOutpatientHalfRefundRechargeRequest request
+    ) {
+        // Gate：会话操作人须可解析（再发人戳）。
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.PRACTITIONER_INVALID_ARGUMENT,
+            "当前会话操作人不能为空");
+        // Gate：入参主键与重收行必填。
+        if (request == null
+            || request.getEncounterId() == null
+            || request.getOriginalPaymentId() == null
+            || request.getRechargedChargeItemIds() == null
+            || request.getRechargedChargeItemIds().isEmpty()) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_INVALID_ARGUMENT,
+                this.buildMessage(
+                    OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_FAILED,
+                    "医保半退重收收口缺少就诊、原支付或已收费行"));
+        }
+        // Pre：定位待重收标记与再发计划。
+        PaymentReconciliationQueryModel reversePayment =
+            paymentReconciliationQueryService.findReturnPayment(request.getOriginalPaymentId());
+        if (reversePayment == null
+            || !PaymentStatus.REFUNDED.equals(reversePayment.getStatusEnum())
+            || !this.outpatientHalfRefundPendingRechargeMarkerSupport.isPendingMarker(reversePayment.getIssuerEnum())) {
+            throw new BusinessException(
+                ErrorCodeConstants.PAYMENT_RECONCILIATION_RULE_CONFLICT,
+                this.buildMessage(
+                    OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_NOT_PENDING,
+                    "当前原支付无医保半退待重收，请确认已完成半退第一步"));
+        }
+        OutpatientHalfRefundPreservedClinicalSyncSupport.PreservedClinicalRedoPlan clinicalRedoPlan =
+            this.outpatientHalfRefundPendingRechargeMarkerSupport.parseRedoPlan(reversePayment.getIssuerEnum());
+        // Gate：重开行须已正式结算，禁止未收费就清标记。
+        ChargeItemQueryCommand loadCmd = new ChargeItemQueryCommand();
+        loadCmd.setIds(request.getRechargedChargeItemIds());
+        List<ChargeItem> rechargedRows = chargeItemQueryService.loadChargeItemsByIds(loadCmd);
+        if (rechargedRows.size() != request.getRechargedChargeItemIds().size()) {
+            throw new BusinessException(
+                ErrorCodeConstants.CHARGE_ITEM_NOT_FOUND,
+                this.buildMessage(
+                    OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_FAILED,
+                    "医保半退重收收费行不完整"));
+        }
+        for (ChargeItem row : rechargedRows) {
+            if (row == null || !request.getEncounterId().equals(row.getEncounterId())) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_ITEM_RULE_CONFLICT,
+                    this.buildMessage(
+                        OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_FAILED,
+                        "医保半退重收收费行不属于当前就诊"));
+            }
+            if (!ChargeItemStatus.SETTLED.getCode().equals(row.getStatusEnum())) {
+                throw new BusinessException(
+                    ErrorCodeConstants.CHARGE_ITEM_RULE_CONFLICT,
+                    this.buildMessage(
+                        OutpatientRefundConstants.MESSAGE_CODE_HALF_REFUND_RECHARGE_FAILED,
+                        "请先完成确认收费后再收口重收"));
+            }
+        }
+        // Cmd：整行保留自动再发/再执行（数量半退不在计划内，须药房手发）。
+        this.outpatientHalfRefundPreservedClinicalSyncSupport.redoPreservedClinicalAfterResettle(
+            request.getEncounterId(),
+            request.getRechargedChargeItemIds(),
+            clinicalRedoPlan,
+            operatorId);
+        // Cmd：清待重收标记，避免重复点重收。
+        paymentReconciliationDomainService.clearOutpatientHalfRefundPendingRecharge(reversePayment.getId());
+        log.info(
+            "outpatient half-refund recharge completed encounterId={} originalPaymentId={} rechargedCount={}",
+            request.getEncounterId(),
+            request.getOriginalPaymentId(),
+            request.getRechargedChargeItemIds().size());
+        // Asm：回传收口成功。
+        return outpatientRefundMapper.toCompleteOutpatientHalfRefundRechargeResponse(
+            request.getOriginalPaymentId());
+    }
+
+    /**
+     * 将当前 AppService UoW 标为仅回滚，防止后续误提交半成品。
+     */
+    private void markRefundLocalUnitOfWorkRollbackOnly() {
+        try {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+        } catch (RuntimeException ignored) {
+            // 无活动事务时忽略（防御）；正常由 AppServiceAspect 开启 UoW。
+        }
+    }
+
+    /**
+     * 安全 abort 逆向单：失败只记日志，不掩盖主异常；UoW 回滚时本写入一并撤销。
+     *
+     * @param reversePaymentId 逆向支付主键；可空
+     */
+    private void safeAbortOutpatientRefundAttempt(Long reversePaymentId) {
+        try {
+            this.rollbackOutpatientRefundAttempt(reversePaymentId);
+        } catch (RuntimeException abortEx) {
+            log.warn(
+                "abort outpatient refund attempt failed reversePaymentId={}",
+                reversePaymentId,
+                abortEx);
         }
     }
 
@@ -816,10 +1123,30 @@ public class OutpatientRefundAppService {
             ErrorCodeConstants.PRACTITIONER_INVALID_ARGUMENT,
             "当前会话操作人不能为空"));
         List<SwitchChargeItemAccountCommand.Item> items = new ArrayList<>();
+        Map<Long, ChargeItemDefinition> definitionMap = null;
+        Map<String, ProductDefinitionDisplayDto> productMap = Collections.emptyMap();
+        // Pre：仅转医保方向需读目录医保等级，批量装载避免逐行读库
+        if (insurance) {
+            definitionMap = this.buildChargeDefinitionMapByDefinitionId(preservedRows);
+            productMap = this.buildProductDefinitionMap(preservedRows, definitionMap);
+        }
         for (ChargeItem row : preservedRows) {
             // 代煎挂个人现金自费户，半退保留行转账户时跳过（BR-REF-010）
             if (outpatientTcmDecoctionChargeItemRecognizer.isDecoctionChargeItem(row)) {
                 continue;
+            }
+            // 目录医保等级=自费的保留行全程自费，不得转医保
+            if (insurance) {
+                ChargeItemDefinition definitionRow = null;
+                // 定价定义可能缺失，缺失时由产品锚点自行定位目录
+                if (definitionMap != null && row.getDefinitionId() != null) {
+                    definitionRow = definitionMap.get(row.getDefinitionId());
+                }
+                ProductDefinitionDisplayDto product = this.resolveProductForChargeItem(row, productMap, definitionRow);
+                // 命中自费等级：该行保持自费户，不转医保
+                if (selfPayCatalogChargePolicy.isSelfPayLevel(product)) {
+                    continue;
+                }
             }
             SwitchChargeItemAccountCommand.Item item = new SwitchChargeItemAccountCommand.Item();
             item.setChargeItemId(row.getId());
@@ -921,7 +1248,7 @@ public class OutpatientRefundAppService {
     }
 
     /**
-     * 构建 IF-REF-03 待执行支付分组（拟退 REFUNDING + 半退保留 PLANNED）。
+     * 构建 IF-REF-03 待执行支付分组（拟退 REFUNDING + 半退保留源 SETTLED；执行前尚未再生 PLANNED）。
      *
      * @param encounterId 就诊主键
      * @return 分组列表
@@ -984,7 +1311,8 @@ public class OutpatientRefundAppService {
                     paymentRows.add(row);
                 }
             }
-            paymentRows = chargeItemQueryService.filterOutSupersededSettledLines(encounterId, paymentRows);
+            // 半退待执行：禁止 filterOutSupersededSettledLines。
+            // 否则历史脏 PLANNED 再生叶会把仍待重收的源 SETTLED 滤掉，款台半退 Tab 只剩拟退行、分不清半退。
             List<ChargeItem> refundingLines = new ArrayList<>();
             List<ChargeItem> settledForPreserved = new ArrayList<>();
             for (ChargeItem row : paymentRows) {
@@ -998,12 +1326,13 @@ public class OutpatientRefundAppService {
             if (refundingLines.isEmpty()) {
                 continue;
             }
-            LinkedHashSet<Long> sourceIds = new LinkedHashSet<>();
+            // 申请后、执行前：保留项仍为源 SETTLED；若历史脏数据已再生出 PLANNED 叶则一并展示。
+            LinkedHashSet<Long> settledSourceIds = new LinkedHashSet<>();
             for (ChargeItem settled : settledForPreserved) {
-                sourceIds.add(settled.getId());
+                settledSourceIds.add(settled.getId());
             }
             Map<Long, Long> preservedMap =
-                chargeItemQueryService.mapPreservedNewChargeItemIdBySourceId(encounterId, sourceIds);
+                chargeItemQueryService.mapPreservedNewChargeItemIdBySourceId(encounterId, settledSourceIds);
             LinkedHashSet<Long> missingPreservedIds = new LinkedHashSet<>();
             for (Long newId : preservedMap.values()) {
                 if (newId != null && !chargeById.containsKey(newId)) {
@@ -1019,30 +1348,58 @@ public class OutpatientRefundAppService {
                 }
             }
             List<ChargeItem> preservedLines = new ArrayList<>();
-            for (Long newId : preservedMap.values()) {
-                ChargeItem preserved = chargeById.get(newId);
-                if (preserved != null && ChargeItemStatus.PLANNED.getCode().equals(preserved.getStatusEnum())) {
-                    preservedLines.add(preserved);
+            for (ChargeItem settled : settledForPreserved) {
+                Long leafId = preservedMap.get(settled.getId());
+                if (leafId != null) {
+                    ChargeItem leaf = chargeById.get(leafId);
+                    if (leaf != null && ChargeItemStatus.PLANNED.getCode().equals(leaf.getStatusEnum())) {
+                        // 历史申请侧已再生：展示 PLANNED 叶。
+                        preservedLines.add(leaf);
+                        continue;
+                    }
                 }
+                // 正常路径：展示仍待执行再生的源 SETTLED。
+                preservedLines.add(settled);
             }
-            boolean halfRefund = !preservedLines.isEmpty();
+            Map<Long, BigDecimal> quantityHalfPreservedByChargeId =
+                this.resolveQuantityHalfPreservedQuantityByChargeId(refundingLines);
+            boolean quantityHalfOnPayment = !quantityHalfPreservedByChargeId.isEmpty();
+            boolean halfRefund = !preservedLines.isEmpty() || quantityHalfOnPayment;
             List<OutpatientRefundLineItemDto> refundingDtos = new ArrayList<>();
             for (ChargeItem row : refundingLines) {
                 String label = this.resolveLineDisplayLabel(row, definitionMap, productMap);
-                refundingDtos.add(outpatientRefundMapper.toOutpatientRefundLineItemDto(row, payment.getId(), label));
+                String quantityUnit = this.resolveLineQuantityUnitDisplay(row, definitionMap, productMap);
+                OutpatientRefundLineItemDto dto =
+                    outpatientRefundMapper.toOutpatientRefundLineItemDto(
+                        row, payment.getId(), label, quantityUnit);
+                // Asm：拟退行角色，供款台区分拟退/重收。
+                dto.setLineRoleEnum(OutpatientRefundConstants.LINE_ROLE_REFUNDING);
+                refundingDtos.add(dto);
             }
             List<OutpatientRefundLineItemDto> preservedDtos = new ArrayList<>();
             for (ChargeItem row : preservedLines) {
                 String label = this.resolveLineDisplayLabel(row, definitionMap, productMap);
-                preservedDtos.add(outpatientRefundMapper.toOutpatientRefundLineItemDto(row, payment.getId(), label));
+                String quantityUnit = this.resolveLineQuantityUnitDisplay(row, definitionMap, productMap);
+                OutpatientRefundLineItemDto dto =
+                    outpatientRefundMapper.toOutpatientRefundLineItemDto(
+                        row, payment.getId(), label, quantityUnit);
+                // Asm：半退保留待重收行角色。
+                dto.setLineRoleEnum(OutpatientRefundConstants.LINE_ROLE_RECHARGE);
+                preservedDtos.add(dto);
             }
-            BigDecimal refundableAmount = this.sumChargeItemAmount(refundingLines);
+            // Asm：数量半退在款台拆成「拟退额/量」+「待重开额/量」两行，避免只显示整行金额。
+            this.applyQuantityHalfSplitToExecutionLineDtos(
+                refundingLines, refundingDtos, preservedDtos, quantityHalfPreservedByChargeId);
+            BigDecimal refundableAmount = this.sumLineDtoAmounts(refundingDtos);
+            BigDecimal rechargeAmount = this.sumLineDtoAmounts(preservedDtos);
             String collectorName = null;
             if (payment.getEntererId() != null) {
                 collectorName = collectorNameByEntererId.get(payment.getEntererId());
             }
-            groups.add(outpatientRefundMapper.toOutpatientRefundPaymentGroupDto(
-                payment, refundingDtos, preservedDtos, refundableAmount, halfRefund, collectorName));
+            OutpatientRefundPaymentGroupDto group = outpatientRefundMapper.toOutpatientRefundPaymentGroupDto(
+                payment, refundingDtos, preservedDtos, refundableAmount, halfRefund, collectorName);
+            group.setRechargeAmount(rechargeAmount);
+            groups.add(group);
         }
         this.enrichPaymentGroupsWithOriginalPayChannelCodes(groups);
         return groups;
@@ -1050,6 +1407,11 @@ public class OutpatientRefundAppService {
 
     /**
      * 构建 IF-REF-03 已退费支付分组（终态 REFUNDED 只读查询）。
+     *
+     * <p>半退完成后（全退+重开口径，**BR-REF-003**）：原支付快照内<strong>全部</strong>已退源行进「已退」
+     *（含保留源，便于款台回看当时冲退了哪些项目）；沿 {@code refund_id} 再生叶（再结后多为 SETTLED）
+     * 另进「已重收」，并标 {@code halfRefundOnPayment=true}。底栏全退=已退合计、净退=全退−已重收，
+     * <strong>禁止</strong>再把保留源从已退表剔除（否则全保留半退会出现「已退空表、只见已重收」）。</p>
      *
      * @param encounterId 就诊主键
      * @return 分组列表；无已退明细时返回空表
@@ -1103,6 +1465,33 @@ public class OutpatientRefundAppService {
         for (ChargeItem row : snapshotRows) {
             chargeById.put(row.getId(), row);
         }
+        // Pre：半退再生叶不在原支付快照内，先按已退源主键解析叶主键再补装，供「已重收」表展示。
+        LinkedHashSet<Long> refundedSourceIdsForChain = new LinkedHashSet<>();
+        for (ChargeItem row : snapshotRows) {
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            if (ChargeItemStatus.REFUNDED.getCode().equals(row.getStatusEnum())) {
+                refundedSourceIdsForChain.add(row.getId());
+            }
+        }
+        Map<Long, Long> preservedLeafBySourceId =
+            chargeItemQueryService.mapPreservedNewChargeItemIdBySourceId(encounterId, refundedSourceIdsForChain);
+        LinkedHashSet<Long> missingLeafIds = new LinkedHashSet<>();
+        for (Long leafId : preservedLeafBySourceId.values()) {
+            if (leafId != null && !chargeById.containsKey(leafId)) {
+                missingLeafIds.add(leafId);
+            }
+        }
+        if (!missingLeafIds.isEmpty()) {
+            ChargeItemQueryCommand leafBulkLoad = new ChargeItemQueryCommand();
+            leafBulkLoad.setIds(new ArrayList<>(missingLeafIds));
+            List<ChargeItem> leafRows = chargeItemQueryService.loadChargeItemsByIds(leafBulkLoad);
+            for (ChargeItem leafRow : leafRows) {
+                chargeById.put(leafRow.getId(), leafRow);
+                snapshotRows.add(leafRow);
+            }
+        }
         Map<Long, ChargeItemDefinition> definitionMap = this.buildChargeDefinitionMapByDefinitionId(snapshotRows);
         Map<String, ProductDefinitionDisplayDto> productMap = this.buildProductDefinitionMap(snapshotRows, definitionMap);
         Map<Long, String> collectorNameByEntererId = this.buildCollectorDisplayNameByEntererId(completedPayments);
@@ -1130,27 +1519,119 @@ public class OutpatientRefundAppService {
                 continue;
             }
             List<OutpatientRefundLineItemDto> refundedDtos = new ArrayList<>();
+            LinkedHashSet<Long> refundedIdsOnPayment = new LinkedHashSet<>();
+            for (ChargeItem row : refundedLines) {
+                if (row.getId() != null) {
+                    refundedIdsOnPayment.add(row.getId());
+                }
+            }
+            // Asm：本支付快照内已退源 → 半退再生叶，装配「已重收」行（含再结 SETTLED / 未再结 PLANNED）。
+            List<OutpatientRefundLineItemDto> rechargedDtos = new ArrayList<>();
+            LinkedHashSet<Long> appendedLeafIds = new LinkedHashSet<>();
+            for (Long sourceId : refundedIdsOnPayment) {
+                Long leafId = preservedLeafBySourceId.get(sourceId);
+                // Gate：无再生叶则非保留源，不进已重收。
+                if (leafId == null) {
+                    continue;
+                }
+                // Gate：同一叶只挂一次，避免多源误指向时重复展示。
+                if (!appendedLeafIds.add(leafId)) {
+                    continue;
+                }
+                ChargeItem leaf = chargeById.get(leafId);
+                if (leaf == null) {
+                    continue;
+                }
+                // Gate：冲销负向不是重收结果，跳过。
+                if (ChargeItemOffsetChainSupport.isOffsetChargeLine(leaf)) {
+                    continue;
+                }
+                String leafStatus = leaf.getStatusEnum();
+                // Gate：仅展示仍有效的重收叶（已重收 SETTLED / 待再收 PLANNED）。
+                if (!ChargeItemStatus.SETTLED.getCode().equals(leafStatus)
+                    && !ChargeItemStatus.PLANNED.getCode().equals(leafStatus)) {
+                    continue;
+                }
+                String label = this.resolveLineDisplayLabel(leaf, definitionMap, productMap);
+                String quantityUnit = this.resolveLineQuantityUnitDisplay(leaf, definitionMap, productMap);
+                OutpatientRefundLineItemDto dto =
+                    outpatientRefundMapper.toOutpatientRefundLineItemDto(
+                        leaf, payment.getId(), label, quantityUnit);
+                dto.setLineRoleEnum(OutpatientRefundConstants.LINE_ROLE_RECHARGE);
+                // Asm：已退费口径把再结叶标成「已重收」，避免款台仍读「已缴费/待重收」。
+                if (ChargeItemStatus.SETTLED.getCode().equals(leafStatus)) {
+                    dto.setChargeItemStatusEnumText("已重收");
+                }
+                rechargedDtos.add(dto);
+            }
+            // Pre：医保半退第一步已完成、第二步未做——逆向单挂待重收标记且尚无再生叶时，用保留源充「待重收」表。
+            boolean pendingHalfRefundRecharge = false;
+            PaymentReconciliationQueryModel reverseForPending =
+                paymentReconciliationQueryService.findReturnPayment(payment.getId());
+            if (reverseForPending != null
+                && this.outpatientHalfRefundPendingRechargeMarkerSupport.isPendingMarker(
+                    reverseForPending.getIssuerEnum())
+                && rechargedDtos.isEmpty()) {
+                List<OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec> pendingSpecs =
+                    this.outpatientHalfRefundPendingRechargeMarkerSupport.parsePreservedSpecs(
+                        reverseForPending.getIssuerEnum());
+                for (OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec spec : pendingSpecs) {
+                    if (spec == null || spec.getSourceChargeItemId() == null) {
+                        continue;
+                    }
+                    ChargeItem pendingSource = chargeById.get(spec.getSourceChargeItemId());
+                    if (pendingSource == null) {
+                        continue;
+                    }
+                    String label = this.resolveLineDisplayLabel(pendingSource, definitionMap, productMap);
+                    String quantityUnit =
+                        this.resolveLineQuantityUnitDisplay(pendingSource, definitionMap, productMap);
+                    OutpatientRefundLineItemDto pendingDto =
+                        outpatientRefundMapper.toOutpatientRefundLineItemDto(
+                            pendingSource, payment.getId(), label, quantityUnit);
+                    pendingDto.setLineRoleEnum(OutpatientRefundConstants.LINE_ROLE_RECHARGE);
+                    pendingDto.setChargeItemStatusEnumText("待重收");
+                    rechargedDtos.add(pendingDto);
+                }
+                pendingHalfRefundRecharge = !rechargedDtos.isEmpty();
+            }
+            // Asm：已退表挂快照内全部 REFUNDED 源行（含保留源），款台可回看「当时冲退了哪些」。
             for (ChargeItem row : refundedLines) {
                 String label = this.resolveLineDisplayLabel(row, definitionMap, productMap);
-                refundedDtos.add(outpatientRefundMapper.toOutpatientRefundLineItemDto(row, payment.getId(), label));
+                String quantityUnit = this.resolveLineQuantityUnitDisplay(row, definitionMap, productMap);
+                OutpatientRefundLineItemDto dto =
+                    outpatientRefundMapper.toOutpatientRefundLineItemDto(
+                        row, payment.getId(), label, quantityUnit);
+                // Asm：已退行角色，款台「已退项目」表与待执行拟退同构。
+                dto.setLineRoleEnum(OutpatientRefundConstants.LINE_ROLE_REFUNDING);
+                refundedDtos.add(dto);
             }
-            BigDecimal refundedAmount = this.sumChargeItemAmount(refundedLines);
+            // Gate：既无已退源行也无已重收叶则本支付无可读明细。
+            if (refundedDtos.isEmpty() && rechargedDtos.isEmpty()) {
+                continue;
+            }
+            boolean halfRefundOnPayment = !rechargedDtos.isEmpty();
+            BigDecimal refundedAmount = this.sumLineDtoAmounts(refundedDtos);
             if (refundedAmount.compareTo(BigDecimal.ZERO) < 0) {
                 refundedAmount = refundedAmount.abs();
             }
+            BigDecimal rechargeAmount = this.sumLineDtoAmounts(rechargedDtos);
             String collectorName = null;
             if (payment.getEntererId() != null) {
                 collectorName = collectorNameByEntererId.get(payment.getEntererId());
             }
-            groups.add(outpatientRefundMapper.toOutpatientRefundPaymentGroupDto(
-                payment, refundedDtos, Collections.emptyList(), refundedAmount, false, collectorName));
+            OutpatientRefundPaymentGroupDto group = outpatientRefundMapper.toOutpatientRefundPaymentGroupDto(
+                payment, refundedDtos, rechargedDtos, refundedAmount, halfRefundOnPayment, collectorName);
+            group.setRechargeAmount(rechargeAmount);
+            group.setPendingHalfRefundRecharge(pendingHalfRefundRecharge);
+            groups.add(group);
         }
         this.enrichPaymentGroupsWithOriginalPayChannelCodes(groups);
         return groups;
     }
 
     /**
-     * 为支付分组补充原支付落库渠道码与分桶金额（供前端原路退判定与费用明细展示）。
+     * 为支付分组补充原支付落库渠道码、展示文案与分桶金额（供前端原路退判定、明细表支付方式列与费用拆分展示）。
      *
      * @param groups 按原支付分组列表
      */
@@ -1173,8 +1654,11 @@ public class OutpatientRefundAppService {
             if (group.getPaymentId() == null) {
                 continue;
             }
-            group.setOriginalPayChannelCodes(
-                codesByPaymentId.getOrDefault(group.getPaymentId(), Collections.emptyList()));
+            List<String> channelCodes =
+                codesByPaymentId.getOrDefault(group.getPaymentId(), Collections.emptyList());
+            group.setOriginalPayChannelCodes(channelCodes);
+            // Asm：列表「支付方式」列只读展示，与渠道码同源、排除折扣旁证
+            group.setOriginalPayChannelDisplayText(this.buildOriginalPayChannelDisplayText(channelCodes));
             List<PaymentRecDetailQueryModel> details =
                 paymentReconciliationQueryService.listPaymentRecDetailsByPaymentId(group.getPaymentId());
             BigDecimal fundPay = BigDecimal.ZERO;
@@ -1201,7 +1685,72 @@ public class OutpatientRefundAppService {
             group.setYbFundPaySumamt(fundPay);
             group.setYbAcctPay(acctPay);
             group.setSelfPayAmount(selfPay);
+            // Asm：与 IF-REF-05 拆分判定同源——桥表有结算事实才标医保半退两步，禁止前端用分桶金额猜。
+            group.setHadInsuranceSettlement(this.resolveHadInsuranceSettlement(group.getPaymentId()));
+            // Asm：医保半退重收读卡须合同主键；由原支付 contract_no 解析。
+            if (Boolean.TRUE.equals(group.getHadInsuranceSettlement())
+                || Boolean.TRUE.equals(group.getPendingHalfRefundRecharge())) {
+                PaymentReconciliationQueryModel payHead =
+                    paymentReconciliationQueryService.mustGetPayment(group.getPaymentId());
+                if (StringUtils.isNotEmpty(payHead.getContractNo())) {
+                    contractQueryService.findOptionalContractEntityByBusNo(payHead.getContractNo())
+                        .ifPresent(contract -> group.setInsuranceContractId(contract.getId()));
+                }
+            }
         }
+    }
+
+    /**
+     * 原支付是否存在医保正式结算桥表事实（与 execute 侧 {@code hadInsuranceSettlement} 同口径）。
+     *
+     * @param paymentId 原支付主键
+     * @return true=存在未空结算列表且扩展已启用
+     */
+    private boolean resolveHadInsuranceSettlement(Long paymentId) {
+        // Gate：扩展未启用或主键空 → 非医保结算路径。
+        if (!chargeInsuranceExtension.isEnabled() || paymentId == null) {
+            return false;
+        }
+        return !chargeInsuranceExtension.listSettlementsByPayment(paymentId).isEmpty();
+    }
+
+    /**
+     * 将原支付落库渠道码拼成明细表「支付方式」展示文案（顿号分隔）。
+     * 排除 {@link PaymentChannel#DISCOUNT}（非患者实付）；未识别码原样回显。
+     *
+     * @param channelCodes 原支付 {@code pay_enum} 去重列表
+     * @return 展示文案；无可用渠道时返回 {@code null}
+     */
+    private String buildOriginalPayChannelDisplayText(List<String> channelCodes) {
+        if (channelCodes == null || channelCodes.isEmpty()) {
+            return null;
+        }
+        List<String> labels = new ArrayList<>();
+        LinkedHashSet<String> seenLabels = new LinkedHashSet<>();
+        for (String rawCode : channelCodes) {
+            if (StringUtils.isEmpty(rawCode)) {
+                continue;
+            }
+            String channelCode = rawCode.trim();
+            // 折扣旁证不是患者付款方式，明细表不展示
+            if (PaymentChannel.DISCOUNT.getCode().equals(channelCode)) {
+                continue;
+            }
+            PaymentChannel channel = PaymentChannel.fromCode(channelCode);
+            String label;
+            if (channel != null) {
+                label = channel.getDisplay();
+            } else {
+                label = channelCode;
+            }
+            if (seenLabels.add(label)) {
+                labels.add(label);
+            }
+        }
+        if (labels.isEmpty()) {
+            return null;
+        }
+        return String.join("、", labels);
     }
 
     /**
@@ -1239,6 +1788,214 @@ public class OutpatientRefundAppService {
             return null;
         }
         return trimmed;
+    }
+
+    /**
+     * 是否走医保半退两步拆分：原支付已有医保结算事实，且本笔存在半退保留源。
+     *
+     * <p>为 true 时 IF-REF-05 只做干净全退（含 2208/临床撤销），重收留给 IF-REF-07；
+     * 为 false（自费半退 / 纯全退）仍同事务重开+再结（有保留源时）。</p>
+     *
+     * @param hadInsuranceSettlement 原支付是否存在医保结算桥表事实
+     * @param preservedSpecs         半退保留源规格；空=非半退
+     * @return true=医保半退拆两步
+     */
+    private boolean isInsuranceHalfRefundSplit(
+        boolean hadInsuranceSettlement,
+        List<OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec> preservedSpecs
+    ) {
+        // Gate：无医保结算事实 → 自费路径（可同事务再结）。
+        if (!hadInsuranceSettlement) {
+            return false;
+        }
+        // Gate：无保留源 → 纯全退，非半退拆分。
+        if (preservedSpecs == null || preservedSpecs.isEmpty()) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 提取保留源收费明细主键列表（供退费响应与待重收展示）。
+     *
+     * @param preservedSpecs 保留源规格
+     * @return 主键列表；空规格返回空表
+     */
+    private List<Long> listPreservedSourceIds(
+        List<OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec> preservedSpecs
+    ) {
+        if (preservedSpecs == null || preservedSpecs.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Long> ids = new ArrayList<>();
+        for (OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec spec : preservedSpecs) {
+            if (spec != null && spec.getSourceChargeItemId() != null) {
+                ids.add(spec.getSourceChargeItemId());
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * 组装执行侧半退保留源规格：项目半退取请求中的源主键（整行复刻）；数量半退由收费行申请拟退量推保留量。
+     *
+     * @param request       执行请求（preservedNewChargeItemIds 申请阶段为源主键）
+     * @param refundingRows 本批拟退收费行
+     * @return 保留源规格列表；无半退时为空
+     */
+    private List<OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec> resolvePreservedSourceSpecsForExecute(
+        ExecuteOutpatientBillRefundByPaymentRequest request,
+        List<ChargeItem> refundingRows
+    ) {
+        LinkedHashMap<Long, OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec> bySource =
+            new LinkedHashMap<>();
+        // Pre：数量半退——拟退量严格小于源量时按剩余量再生。
+        Map<Long, BigDecimal> quantityHalfPreservedByChargeId =
+            this.resolveQuantityHalfPreservedQuantityByChargeId(refundingRows);
+        for (Map.Entry<Long, BigDecimal> entry : quantityHalfPreservedByChargeId.entrySet()) {
+            bySource.put(
+                entry.getKey(),
+                new OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec(
+                    entry.getKey(), entry.getValue()));
+        }
+        // Pre：项目半退——请求中的保留源主键（SETTLED 兄弟行）整行复刻。
+        if (request.getPreservedNewChargeItemIds() != null) {
+            for (Long sourceId : request.getPreservedNewChargeItemIds()) {
+                if (sourceId == null) {
+                    continue;
+                }
+                // 已按数量半退登记的源不再覆盖为整行复刻。
+                if (bySource.containsKey(sourceId)) {
+                    continue;
+                }
+                bySource.put(
+                    sourceId,
+                    new OutpatientHalfRefundPreservedLineRegenerator.PreservedSourceSpec(sourceId, null));
+            }
+        }
+        return new ArrayList<>(bySource.values());
+    }
+
+    /**
+     * 本批拟退行是否存在数量半退（收费行 {@code requested_refund_quantity} 严格小于源量）。
+     *
+     * @param refundingRows 拟退收费行
+     * @return 存在数量半退时 true
+     */
+    private boolean hasQuantityHalfRefundingLines(List<ChargeItem> refundingRows) {
+        Map<Long, BigDecimal> map = this.resolveQuantityHalfPreservedQuantityByChargeId(refundingRows);
+        return !map.isEmpty();
+    }
+
+    /**
+     * 按拟退收费行推导数量半退保留量。
+     *
+     * <p>真源：申请落库的 {@code requested_refund_quantity}（与退药/退耗临床量脱钩）。
+     * 兼容回落：存量未盖戳行仍可从负向退药申请数量反推（迁移前在途数据）。</p>
+     *
+     * @param refundingRows 拟退收费行
+     * @return 收费行主键 → 保留量；无数量半退时为空 Map
+     */
+    private Map<Long, BigDecimal> resolveQuantityHalfPreservedQuantityByChargeId(List<ChargeItem> refundingRows) {
+        Map<Long, BigDecimal> result = new LinkedHashMap<>();
+        if (refundingRows == null || refundingRows.isEmpty()) {
+            return result;
+        }
+        // Pre：优先读收费行申请拟退量（药/耗/诊通用）。
+        LinkedHashSet<Long> unresolvedChargeIds = new LinkedHashSet<>();
+        for (ChargeItem row : refundingRows) {
+            if (row == null || row.getId() == null || row.getQuantityValue() == null) {
+                continue;
+            }
+            BigDecimal requestedRefundQty = row.getRequestedRefundQuantity();
+            // 无申请拟退量：留给负向药嘱兼容回落。
+            if (requestedRefundQty == null) {
+                unresolvedChargeIds.add(row.getId());
+                continue;
+            }
+            BigDecimal sourceQty = row.getQuantityValue();
+            // Gate：拟退量须为正且严格小于源量，保留量=源量−拟退量。
+            if (requestedRefundQty.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            if (requestedRefundQty.compareTo(sourceQty) >= 0) {
+                continue;
+            }
+            result.put(row.getId(), sourceQty.subtract(requestedRefundQty));
+        }
+        // 兼容：迁移前在途 REFUNDING 无字段时，仍可从负向退药申请反推药品行。
+        if (unresolvedChargeIds.isEmpty()) {
+            return result;
+        }
+        this.mergeLegacyQuantityHalfPreservedFromRefundMedicationRequests(
+            refundingRows, unresolvedChargeIds, result);
+        return result;
+    }
+
+    /**
+     * 兼容回落：用负向退药申请数量绝对值反推数量半退保留量（仅药品锚点、且收费行尚未盖拟退量）。
+     *
+     * @param refundingRows        拟退收费行
+     * @param unresolvedChargeIds  尚未由 {@code requested_refund_quantity} 解析的收费行主键
+     * @param result               输出：收费行 → 保留量（就地写入）
+     */
+    private void mergeLegacyQuantityHalfPreservedFromRefundMedicationRequests(
+        List<ChargeItem> refundingRows,
+        LinkedHashSet<Long> unresolvedChargeIds,
+        Map<Long, BigDecimal> result
+    ) {
+        LinkedHashMap<Long, ChargeItem> medChargeByOriginReqId = new LinkedHashMap<>();
+        for (ChargeItem row : refundingRows) {
+            if (row == null || row.getId() == null || !unresolvedChargeIds.contains(row.getId())) {
+                continue;
+            }
+            if (row.getQuantityValue() == null) {
+                continue;
+            }
+            // 仅药品申请锚点可走负向药嘱反推。
+            if (!TableNameConstants.MED_MEDICATION_REQUEST.equals(row.getServiceTable()) || row.getServiceId() == null) {
+                continue;
+            }
+            medChargeByOriginReqId.put(row.getServiceId(), row);
+        }
+        if (medChargeByOriginReqId.isEmpty()) {
+            return;
+        }
+        List<MedicationRequest> refundMedicineRequests =
+            this.medicationRequestQueryService.listByRefundMedicineIdIn(
+                new ArrayList<>(medChargeByOriginReqId.keySet()));
+        Map<Long, BigDecimal> refundQtyByOrigin = new HashMap<>();
+        for (MedicationRequest refundRequest : refundMedicineRequests) {
+            if (refundRequest == null || refundRequest.getRefundMedicineId() == null) {
+                continue;
+            }
+            if (refundRequest.getQuantity() == null) {
+                continue;
+            }
+            BigDecimal absQty = refundRequest.getQuantity().abs();
+            BigDecimal current = refundQtyByOrigin.get(refundRequest.getRefundMedicineId());
+            // 同原药嘱多条负向单时累加拟退量绝对值。
+            if (current == null) {
+                refundQtyByOrigin.put(refundRequest.getRefundMedicineId(), absQty);
+            } else {
+                refundQtyByOrigin.put(refundRequest.getRefundMedicineId(), current.add(absQty));
+            }
+        }
+        for (Map.Entry<Long, ChargeItem> entry : medChargeByOriginReqId.entrySet()) {
+            BigDecimal refundQty = refundQtyByOrigin.get(entry.getKey());
+            if (refundQty == null) {
+                continue;
+            }
+            ChargeItem charge = entry.getValue();
+            BigDecimal sourceQty = charge.getQuantityValue();
+            if (sourceQty == null) {
+                continue;
+            }
+            // 拟退量严格小于源量 → 数量半退，保留剩余量。
+            if (refundQty.compareTo(sourceQty) < 0 && refundQty.compareTo(BigDecimal.ZERO) > 0) {
+                result.put(charge.getId(), sourceQty.subtract(refundQty));
+            }
+        }
     }
 
     /**
@@ -1461,7 +2218,7 @@ public class OutpatientRefundAppService {
     }
 
     /**
-     * 列举半退保留再生 PLANNED 行（refund_id 非空）。
+     * 列举半退保留行供 IF-REF-06 转账户：优先已再生 PLANNED；否则取与 REFUNDING 同就诊并存的 SETTLED 源行。
      *
      * @param encounterId 就诊主键
      * @return 保留行列表
@@ -1470,28 +2227,44 @@ public class OutpatientRefundAppService {
         ChargeItemQueryCommand queryCommand = new ChargeItemQueryCommand();
         queryCommand.setEncounterId(encounterId);
         List<ChargeItem> allRows = chargeItemQueryService.listChargeItemsByEncounterId(queryCommand);
-        List<ChargeItem> preserved = new ArrayList<>();
+        List<ChargeItem> plannedPreserved = new ArrayList<>();
+        List<ChargeItem> settledRows = new ArrayList<>();
+        boolean hasRefunding = false;
         for (ChargeItem row : allRows) {
-            if (!ChargeItemStatus.PLANNED.getCode().equals(row.getStatusEnum())) {
-                continue;
+            if (ChargeItemStatus.REFUNDING.getCode().equals(row.getStatusEnum())) {
+                hasRefunding = true;
             }
-            if (row.getRefundId() == null) {
-                continue;
+            if (ChargeItemStatus.PLANNED.getCode().equals(row.getStatusEnum()) && row.getRefundId() != null) {
+                plannedPreserved.add(row);
             }
-            preserved.add(row);
+            if (ChargeItemStatus.SETTLED.getCode().equals(row.getStatusEnum())) {
+                settledRows.add(row);
+            }
         }
-        return preserved;
+        // 已再生 PLANNED 优先（含历史脏数据与执行中瞬时态）。
+        if (!plannedPreserved.isEmpty()) {
+            return plannedPreserved;
+        }
+        // 申请后、执行前：保留源仍为 SETTLED，与拟退 REFUNDING 并存时允许转账户（再生时复刻 account_id）。
+        if (hasRefunding) {
+            return settledRows;
+        }
+        return Collections.emptyList();
     }
 
     /**
-     * 解析支付快照挂载的收费明细主键。
+     * 解析支付主单头 {@code charge_item_ids} 全量快照主键。
      *
-     * @param paymentId 支付主键
-     * @return 主键列表
+     * <p>IF-REF-05 半退逆向 {@code UN_PAY} 须挂本快照（拟退+保留源），禁止只挂拟退行，
+     * 否则费用明细/日结会少冲保留项（少退）。账单收口 completionIds 亦同源。</p>
+     *
+     * @param paymentId 支付主键（通常为原正向 {@code PAY}）
+     * @return 快照主键列表；无挂载时为空表
      */
     private List<Long> resolvePaymentSnapshotChargeItemIds(Long paymentId) {
         List<ChargeItemIdsCollectionQueryModel> collections =
             paymentReconciliationQueryService.getChargeItemIdsByPayments(List.of(paymentId));
+        // Gate：无快照或空字段时按空表回落，调用方再决定是否用拟退 ids 兜底。
         if (collections.isEmpty() || collections.get(0).getChargeItemIds() == null) {
             return Collections.emptyList();
         }
@@ -1988,6 +2761,41 @@ public class OutpatientRefundAppService {
     }
 
     /**
+     * IF-REF-03：明细行数量单位展示（与医生站可退行 / 收费小票同口径）。
+     *
+     * <p>目录单位槽优先解析展示名；否则回落收费行 {@code quantity_unit} 原码。</p>
+     *
+     * @param row 收费行
+     * @param definitionMap 定价映射
+     * @param productMap 产品映射
+     * @return 单位展示文案；无单位时 {@code null}
+     */
+    private String resolveLineQuantityUnitDisplay(
+        ChargeItem row,
+        Map<Long, ChargeItemDefinition> definitionMap,
+        Map<String, ProductDefinitionDisplayDto> productMap) {
+        // Gate：无收费行或无单位码则不展示单位。
+        if (row == null || StringUtils.isEmpty(row.getQuantityUnit())) {
+            return null;
+        }
+        String unitCode = row.getQuantityUnit().trim();
+        ChargeItemDefinition definition = null;
+        if (definitionMap != null && row.getDefinitionId() != null) {
+            definition = definitionMap.get(row.getDefinitionId());
+        }
+        ProductDefinitionDisplayDto product = this.resolveProductForChargeItem(row, productMap, definition);
+        if (product != null) {
+            String fromProduct = ProductDefinitionCatalogUnitBandsAssembler.resolveUnitDisplayNameFromProduct(
+                product,
+                unitCode);
+            if (StringUtils.isNotEmpty(fromProduct)) {
+                return fromProduct.trim();
+            }
+        }
+        return unitCode;
+    }
+
+    /**
      * 汇总拟退/已退收费行金额（先 6 位加总再 settle，供应退展示与支付校验）。
      *
      * @param rows 收费行
@@ -2003,6 +2811,107 @@ public class OutpatientRefundAppService {
             }
         }
         return MonetaryAmountSupport.sumThenSettle(amounts);
+    }
+
+    /**
+     * 合计明细 DTO 行金额（拟退合计 / 待重收合计）。
+     *
+     * @param lines 行 DTO
+     * @return 结算刻度合计；空为 0
+     */
+    private BigDecimal sumLineDtoAmounts(List<OutpatientRefundLineItemDto> lines) {
+        List<BigDecimal> amounts = new ArrayList<>();
+        // Gate：空表合计为 0，避免 NPE。
+        if (lines != null) {
+            // Asm：只累加有金额的行，供拟退合计 / 重收合计 / 净退展示。
+            for (OutpatientRefundLineItemDto line : lines) {
+                if (line != null && line.getLineTotalAmount() != null) {
+                    amounts.add(line.getLineTotalAmount());
+                }
+            }
+        }
+        return MonetaryAmountSupport.sumThenSettle(amounts);
+    }
+
+    /**
+     * 数量半退：把拟退行金额/数量改成拟退段，并追加一条同锚点的待重收展示行（款台必须拆开看）。
+     *
+     * @param refundingRows                   拟退收费实体
+     * @param refundingDtos                   拟退 DTO（就地改写）
+     * @param preservedDtos                   待重收 DTO（追加数量半退合成行）
+     * @param quantityHalfPreservedByChargeId 收费行 → 保留量
+     */
+    private void applyQuantityHalfSplitToExecutionLineDtos(
+        List<ChargeItem> refundingRows,
+        List<OutpatientRefundLineItemDto> refundingDtos,
+        List<OutpatientRefundLineItemDto> preservedDtos,
+        Map<Long, BigDecimal> quantityHalfPreservedByChargeId
+    ) {
+        // Gate：无数量半退则跳过。
+        if (quantityHalfPreservedByChargeId == null || quantityHalfPreservedByChargeId.isEmpty()) {
+            return;
+        }
+        Map<Long, ChargeItem> chargeById = new HashMap<>();
+        for (ChargeItem row : refundingRows) {
+            if (row != null && row.getId() != null) {
+                chargeById.put(row.getId(), row);
+            }
+        }
+        // Pre：已有项目半退保留行的源主键，避免数量半退合成行与 SETTLED 保留行重复。
+        LinkedHashSet<Long> existingPreservedChargeIds = new LinkedHashSet<>();
+        for (OutpatientRefundLineItemDto preserved : preservedDtos) {
+            if (preserved != null && preserved.getChargeItemId() != null) {
+                existingPreservedChargeIds.add(preserved.getChargeItemId());
+            }
+        }
+        for (OutpatientRefundLineItemDto refundingDto : refundingDtos) {
+            if (refundingDto == null || refundingDto.getChargeItemId() == null) {
+                continue;
+            }
+            BigDecimal preservedQty = quantityHalfPreservedByChargeId.get(refundingDto.getChargeItemId());
+            if (preservedQty == null) {
+                continue;
+            }
+            ChargeItem source = chargeById.get(refundingDto.getChargeItemId());
+            if (source == null || source.getQuantityValue() == null) {
+                continue;
+            }
+            BigDecimal sourceQty = source.getQuantityValue();
+            // Gate：源量无效或保留量不合法则跳过该行。
+            if (sourceQty.compareTo(BigDecimal.ZERO) <= 0 || preservedQty.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            if (preservedQty.compareTo(sourceQty) >= 0) {
+                continue;
+            }
+            BigDecimal refundQty = sourceQty.subtract(preservedQty);
+            BigDecimal sourceAmount = MonetaryAmountSupport.nullToZero(source.getTotalPrice());
+            // Asm：拟退段金额按量比例，结算刻度。
+            // 拟退额 = 拟退量 × 源金额 / 源量（结算刻度）。
+            BigDecimal refundAmount = MonetaryAmountSupport.scaleSettle(
+                MonetaryAmountSupport.proportionAtCalcScale(refundQty, sourceAmount, sourceQty));
+            BigDecimal rechargeAmount = MonetaryAmountSupport.scaleSettle(sourceAmount.subtract(refundAmount));
+            refundingDto.setQuantityValue(refundQty);
+            refundingDto.setLineTotalAmount(refundAmount);
+            // 同主键已在项目半退保留列表：只改拟退段，不再追加合成重收行。
+            if (existingPreservedChargeIds.contains(refundingDto.getChargeItemId())) {
+                continue;
+            }
+            OutpatientRefundLineItemDto rechargeDto = new OutpatientRefundLineItemDto();
+            rechargeDto.setChargeItemId(refundingDto.getChargeItemId());
+            rechargeDto.setPaymentId(refundingDto.getPaymentId());
+            rechargeDto.setItemDisplayName(refundingDto.getItemDisplayName());
+            rechargeDto.setLineRoleEnum(OutpatientRefundConstants.LINE_ROLE_RECHARGE);
+            rechargeDto.setQuantityValue(preservedQty);
+            // Asm：合成重收行沿用拟退行单位展示，避免数量列缺单位。
+            rechargeDto.setQuantityUnit(refundingDto.getQuantityUnit());
+            rechargeDto.setLineTotalAmount(rechargeAmount);
+            // 展示：执行前尚未落库再生叶，状态文案标「待重开」。
+            rechargeDto.setChargeItemStatusEnum(ChargeItemStatus.SETTLED.getCode());
+            rechargeDto.setChargeItemStatusEnumText("待重开");
+            preservedDtos.add(rechargeDto);
+            existingPreservedChargeIds.add(rechargeDto.getChargeItemId());
+        }
     }
 
     /**
@@ -2223,6 +3132,52 @@ public class OutpatientRefundAppService {
         Page<OutpatientEncounterContextQueryModel> page,
         List<OutpatientRefundQueueRowDto> records) {
         return PagedResultBuilder.buildList(new PageOutpatientRefundQueueResponse(), records);
+    }
+
+    /**
+     * 退费队列回填费用性质与险种，与收费队列 {@code enrichChargeQueueInsuranceDisplay} 同口径。
+     *
+     * @param rows 本批队列行
+     */
+    private void enrichRefundQueueInsuranceDisplay(List<OutpatientRefundQueueRowDto> rows) {
+        // 空页不查账户
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        List<Long> encounterIds = new ArrayList<>();
+        // 收集本批就诊主键，后面一次查出合同名和险种
+        for (OutpatientRefundQueueRowDto row : rows) {
+            // 没有就诊主键的行对不上账户，跳过
+            if (row != null && row.getEncounterId() != null) {
+                encounterIds.add(row.getEncounterId());
+            }
+        }
+        // 本批没有就诊主键时无法对上账户
+        if (encounterIds.isEmpty()) {
+            return;
+        }
+        // Pre：费用性质与险种批量装配，避免按行查账户
+        Map<Long, String> contractByEncounter =
+            this.encounterContractDisplayAssembler.mapContractDisplayByEncounterIds(encounterIds);
+        Map<Long, String> insutypeByEncounter =
+            this.encounterInsutypeDisplayAssembler.mapInsutypeByEncounterIds(encounterIds);
+        // 按就诊回写展示字段，缺键的行保持空
+        for (OutpatientRefundQueueRowDto row : rows) {
+            // 没有就诊主键无法挂费用性质和险种
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            String contractDisplay = contractByEncounter.get(row.getEncounterId());
+            // 无合同名时患者栏费用性质留空，前端显示破折号
+            if (StringUtils.isNotBlank(contractDisplay)) {
+                row.setContractDisplay(contractDisplay);
+            }
+            String insutype = insutypeByEncounter.get(row.getEncounterId());
+            // 自费或历史空账户不打职工/居民标签
+            if (StringUtils.isNotBlank(insutype)) {
+                row.setInsutype(insutype.trim());
+            }
+        }
     }
 
     /**

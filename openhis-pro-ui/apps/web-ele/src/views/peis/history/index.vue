@@ -229,6 +229,7 @@ onMounted(() => {
         <ElDatePicker
           v-model="query.dateRange"
           type="daterange"
+          unlink-panels
           value-format="YYYY-MM-DD"
           start-placeholder="开始"
           end-placeholder="结束"
@@ -247,7 +248,7 @@ onMounted(() => {
       <ElTableColumn prop="idCardNo" label="身份证" min-width="160" show-overflow-tooltip />
       <ElTableColumn label="个检/团检" width="100">
         <template #default="{ row }">
-          <ElTag :type="isGroupRow(row) ? 'warning' : 'success'" size="small" effect="plain">
+          <ElTag :type="isGroupRow(row) ? 'warning' : 'success'" effect="plain">
             {{ isGroupRow(row) ? '团检' : '个检' }}
           </ElTag>
         </template>
@@ -267,14 +268,14 @@ onMounted(() => {
       <ElTableColumn prop="createdAt" label="体检时间" min-width="160" />
       <ElTableColumn prop="finalReport" label="总检定稿" width="90">
         <template #default="{ row }">
-          <ElTag :type="row.finalReport ? 'success' : 'info'" size="small">
+          <ElTag :type="row.finalReport ? 'success' : 'info'">
             {{ row.finalReport ? '是' : '否' }}
           </ElTag>
         </template>
       </ElTableColumn>
       <ElTableColumn label="收费" width="80">
         <template #default="{ row }">
-          <ElTag :type="row.paid ? 'success' : 'info'" size="small">
+          <ElTag :type="row.paid ? 'success' : 'info'">
             {{ row.paid ? '已收' : '未收' }}
           </ElTag>
         </template>
@@ -348,7 +349,7 @@ onMounted(() => {
           <ElTableColumn prop="display" label="项目" min-width="180" />
           <ElTableColumn label="执行状态" width="100">
             <template #default="{ row }">
-              <ElTag size="small" :type="execTagType(row.execStatusCode)">
+              <ElTag :type="execTagType(row.execStatusCode)">
                 {{ labelExec(row.execStatusCode) }}
               </ElTag>
             </template>

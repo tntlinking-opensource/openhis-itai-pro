@@ -8,6 +8,7 @@ import AutoImport from 'unplugin-auto-import/vite';
 import ElementPlus from 'unplugin-element-plus/vite';
 
 import { canvasEditorHighlightPatch } from './vite.canvas-editor-patch';
+import { devPerformanceConfig } from './vite.dev-performance';
 import { zxplatWinDownloadsDevPlugin } from './vite.zxplat-win-downloads';
 import {
   createOpenHisProjectOverridePlugin,
@@ -36,16 +37,18 @@ const extraPlugins = [
         ],
       },
     ],
-    dts: true,
+    // 已有 auto-imports.d.ts / .eslintrc-auto-import.json 时不必每次启动重写
+    dts: false,
     eslintrc: {
-      enabled: true,
+      enabled: false,
       filepath: './.eslintrc-auto-import.json',
       globalsPropValue: true,
     },
   }),
   ElementPlus({
     format: 'esm',
-    useSource: true, // 使用源码以便支持 SCSS 变量覆盖
+    // 开发态用预编译 CSS，避免启动时编译 Element Plus SCSS（可砍数秒～十几秒）
+    useSource: false,
   }),
 ] as PluginOption[];
 
@@ -56,7 +59,12 @@ export default defineConfig(async () => {
   const projectOverridePlugin = createOpenHisProjectOverridePlugin(import.meta.dirname);
 
   return {
-    application: {},
+    // 覆盖 @zxplat/vite-config 默认：开发态不挂 Vue DevTools / PWA / Nitro Mock，加快 ready
+    application: {
+      devtools: false,
+      nitroMock: false,
+      pwa: false,
+    },
     vite: {
       assetsInclude: ['**/*.md'],
       css: {
@@ -86,18 +94,11 @@ export default defineConfig(async () => {
         },
       },
       optimizeDeps: {
-        include: ['jquery', 'vue-plugin-hiprint'],
+        ...devPerformanceConfig.optimizeDeps,
         exclude: ['@hufe921/canvas-editor'],
       },
       server: {
-        warmup: {
-          // 与 @zxplat/vite-config 一致，但排除 views 内文档类 .md，避免被当作 JS 预转换
-          clientFiles: [
-            './index.html',
-            './src/bootstrap.ts',
-            './src/{views,layouts,router,store,api,adapter}/**/*.{vue,ts,tsx,js,scss,css}',
-          ],
-        },
+        ...devPerformanceConfig.server,
         proxy: {
           // iMEC 监护仪 API 代理（必须放在通用 /api 之前，优先匹配）
           // 前端 requestClient baseURL=/api，实际请求路径为 /api/imec/xxx
@@ -106,7 +107,7 @@ export default defineConfig(async () => {
             rewrite: (path: string) => path.replace(/^\/api/, ''),
             target: 'http://localhost:8081',
           },
-          // iMEC WebSocket STOMP 代理
+          // iMEC SockJS/STOMP：仅此路径开 ws。勿给 `/api` 开 ws:true，易与 Vite HMR upgrade 抢监听。
           '/ws': {
             changeOrigin: true,
             target: 'http://localhost:8081',
@@ -124,7 +125,6 @@ export default defineConfig(async () => {
               return path.replace(/^\/api/, '/api/app');
             },
             target: 'http://localhost:8081',
-            ws: true,
           },
           '/uploads': {
             changeOrigin: true,

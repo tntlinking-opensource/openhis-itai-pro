@@ -48,4 +48,9 @@ public class SupplyRequestSettlementWindowQuery implements Serializable {
 
     /** 可选租户；非空时等值过滤 {@code tenant_id}。 */
     private Long tenantId;
+
+    /**
+     * 货位主键；非空时库位命中侧须同时匹配对应 {@code source_location_store_id} 或 {@code purpose_location_store_id}。
+     */
+    private Long locationStoreId;
 }

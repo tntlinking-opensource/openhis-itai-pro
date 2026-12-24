@@ -227,6 +227,7 @@ com/openhis/health/application/basic/inventoryopening/
 | `departmentPharmacyOptions` | `List<LocationOpeningOptionDto>` | 耗材房/科室药房 |
 | `statusOptions` | `List<OptionDto>` | SupplyStatus |
 | `practitionerOptions` | `List<OptionDto>` | 经手人（可选） |
+| `supplierOptions` | `List<OptionDto>` | 启用供应商；**须透出 `pyStr`/`wbStr`**（`SupplierSearchOptionSupport#toNameOptions`）供明细行下拉拼音/五笔过滤 |
 
 **LocationOpeningOptionDto**
 
@@ -653,6 +654,7 @@ com/openhis/health/application/basic/inventoryopening/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v0.7 | 2026-10-22 | 代码先行回写：IF-01 `supplierOptions` 透出 `pyStr`/`wbStr`（拼音检索） |
 | v0.6 | 2026-07-31 | **R-014** + §1.3.1：期初后上线清库保留表；边界注明已同意明细查询/导出走 **AS-INV-RPT-002**；对齐 AS v0.7 BR-023 |
 | v0.1 | 2026-07-21 | 初稿目标态 SDD；对齐 AS v0.1；注明成码依赖 AS Gap-001～004 关闭；§2.3 含目标态 SupplyType/Location 关闭标志 |
 | v0.2 | 2026-07-21 | Gap-002 改为独立表+仅三房可写；对齐 AS v0.2 裁决 |

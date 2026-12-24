@@ -1,6 +1,7 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 科室列表（L2）：树表 + 筛选，无分页。
+ */
 import type {
   Department,
   DepartmentClassOption,
@@ -11,13 +12,21 @@ import type {
   QueryDepartmentListParams,
 } from '#/api';
 
-import { computed, onActivated, onMounted, reactive, ref } from 'vue';
+import { onActivated, onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage, ElMessageBox, ElTag } from 'element-plus';
+import {
+  ElButton,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
 import {
   activeDepartmentApi,
@@ -27,8 +36,10 @@ import {
   pageDepartmentApi,
 } from '#/api';
 import { PublicationStatusCode } from '#/constants/domain/publication-status';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
 import EditDialog from './edit-dialog.vue';
 
 defineOptions({ name: 'BasicDepartment' });
@@ -86,102 +97,6 @@ const departmentClassOptions = ref<DepartmentClassOption[]>([]);
 const departmentTypeOptions = ref<DepartmentTypeOption[]>([]);
 const departmentOptions = ref<DepartmentOption[]>([]);
 const practitionerOptions = ref<PractitionerOption[]>([]);
-
-// 列表：名称列保留树层级；编号紧随其后。
-const tableColumns: TableColumn[] = [
-  { type: 'selection', fixed: 'left', width: 48, align: 'center', headerAlign: 'center' },
-  {
-    prop: 'name',
-    label: '科室名称',
-    treeNode: true,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'busNo',
-    label: '编号',
-    minWidth: 140,
-    showOverflowTooltip: true,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'typeEnum_dictText',
-    label: '类型',
-    showOverflowTooltip: true,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'classEnum_dictText',
-    label: '类别',
-    showOverflowTooltip: true,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'displayOrder',
-    label: '排序号',
-    width: 88,
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'statusEnum_dictText',
-    label: '状态',
-    slot: 'statusEnum',
-    align: 'center',
-    headerAlign: 'center',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 168,
-    align: 'center',
-    headerAlign: 'center',
-  },
-];
-
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '请输入名称、医保信息、拼音、五笔等',
-    clearable: true,
-  },
-  {
-    type: 'select',
-    prop: 'typeEnum',
-    label: '类型',
-    placeholder: '请选择类型',
-    clearable: true,
-    multiple: false,
-    options: departmentTypeOptions.value.map((item) => ({ label: item.label, value: item.value })),
-  },
-  {
-    type: 'select',
-    prop: 'classEnum',
-    label: '类别',
-    placeholder: '请选择类别',
-    clearable: true,
-    multiple: false,
-    options: departmentClassOptions.value.map((item) => ({ label: item.label, value: item.value })),
-  },
-  {
-    type: 'select',
-    prop: 'statusEnum',
-    label: '状态',
-    placeholder: '请选择状态',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '启用', value: PublicationStatusCode.ACTIVE },
-      { label: '停用', value: PublicationStatusCode.INACTIVE },
-    ],
-  },
-]);
 
 const selectedRows = ref<Department[]>([]);
 const dialogVisible = ref(false);
@@ -262,23 +177,15 @@ function buildListQueryParams(): QueryDepartmentListParams {
   return params;
 }
 
-function syncQueryParams(params?: {
-  classEnum?: string;
-  keyword?: string;
-  statusEnum?: string;
-  typeEnum?: string;
-}) {
-  if (!params) {
-    return;
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
   }
-  if (params.keyword !== undefined) {
-    queryParams.keyword = params.keyword || '';
-  }
-  queryParams.typeEnum = normalizeOptionalFilter(params.typeEnum);
-  queryParams.classEnum = normalizeOptionalFilter(params.classEnum);
-  queryParams.statusEnum = normalizeOptionalFilter(params.statusEnum);
+  return String(v);
 }
 
+/** 拉取科室树表数据 */
 const loadAllData = async () => {
   loading.value = true;
   try {
@@ -376,15 +283,19 @@ async function loadInitOptions() {
   }
 }
 
-/** 搜索：同步表单条件并请求列表接口 */
-function handleQuery(params?: {
-  classEnum?: string;
-  keyword?: string;
-  statusEnum?: string;
-  typeEnum?: string;
-}) {
-  syncQueryParams(params);
+/** 查询 */
+function handleSearch() {
   void loadAllData();
+}
+
+/** 关键词回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 下拉筛选变更即搜 */
+function handleFilterChange() {
+  handleSearch();
 }
 
 /** 重置：清空条件并重新请求列表接口 */
@@ -393,20 +304,24 @@ function handleReset() {
   void loadAllData();
 }
 
-const handleSelectionChange = (selection: Department[] | Record<string, unknown>[]) => {
+/** 表格勾选变更 */
+const handleSelectionChange = (selection: Department[]) => {
   selectedRows.value = selection.filter(isDepartmentRow);
 };
 
+/** 打开新增弹窗 */
 const handleAdd = () => {
   dialogFormData.value = {};
   dialogVisible.value = true;
 };
 
+/** 打开编辑弹窗 */
 const handleEdit = (row: Department) => {
   dialogFormData.value = { ...row };
   dialogVisible.value = true;
 };
 
+/** 弹窗保存成功后刷新 */
 const handleDialogSuccess = async () => {
   await loadInitOptions();
   await loadAllData();
@@ -436,6 +351,7 @@ const handleDelete = async (row: Department) => {
   }
 };
 
+/** 启用科室 */
 const handleStart = async (row: Department) => {
   if (!row.id) {
     ElMessage.warning('缺少组织ID');
@@ -451,6 +367,7 @@ const handleStart = async (row: Department) => {
   }
 };
 
+/** 停用科室 */
 const handleStop = async (row: Department) => {
   if (!row.id) {
     ElMessage.warning('缺少组织ID');
@@ -466,6 +383,7 @@ const handleStop = async (row: Department) => {
   }
 };
 
+/** 批量启用 */
 const handleBatchStart = async () => {
   if (selectedRows.value.length === 0) {
     ElMessage.warning('请先选择要启用的组织');
@@ -489,6 +407,7 @@ const handleBatchStart = async () => {
   }
 };
 
+/** 批量停用 */
 const handleBatchStop = async () => {
   if (selectedRows.value.length === 0) {
     ElMessage.warning('请先选择要停用的组织');
@@ -531,58 +450,156 @@ onActivated(() => {
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
-      :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-side-query="false"
-      :show-top-query="true"
-      :show-pagination="false"
-      :tree="true"
-      :tree-config="{
-        children: 'children',
-        indent: 20,
-        line: false,
-        expandAll: true,
-        accordion: false,
-        trigger: 'default',
-      }"
-      row-key="id"
-      @query="handleQuery"
-      @reset="handleReset"
-      @selection-change="handleSelectionChange"
-    >
-      <template #toolbar-actions>
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell :total="total" :show-pagination="false">
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="请输入名称、医保信息、拼音、五笔等"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="类型">
+            <ElSelect
+              v-model="queryParams.typeEnum"
+              clearable
+              placeholder="请选择类型"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="item in departmentTypeOptions"
+                :key="String(item.value)"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="类别">
+            <ElSelect
+              v-model="queryParams.classEnum"
+              clearable
+              placeholder="请选择类别"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="item in departmentClassOptions"
+                :key="String(item.value)"
+                :label="item.label"
+                :value="item.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="queryParams.statusEnum"
+              clearable
+              placeholder="请选择状态"
+              @change="handleFilterChange"
+            >
+              <ElOption label="启用" :value="PublicationStatusCode.ACTIVE" />
+              <ElOption label="停用" :value="PublicationStatusCode.INACTIVE" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="handleAdd">新增</ElButton>
         <ElButton type="success" @click="handleBatchStart">批量启用</ElButton>
         <ElButton type="warning" @click="handleBatchStop">批量停用</ElButton>
       </template>
 
-      <template #statusEnum="{ row }">
-        <ElTag :type="departmentStatusTagType(row.statusEnum)">
-          {{ row.statusEnum_dictText || row.statusEnum }}
-        </ElTag>
-      </template>
-
-      <template #action="{ row }">
-        <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
-        <ElButton
-          v-if="row.statusEnum === PublicationStatusCode.ACTIVE"
-          type="warning"
-          link
-          @click.stop="handleStop(row)"
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        default-expand-all
+        :tree-props="{ children: 'children', hasChildren: 'hasChildren' }"
+        highlight-current-row
+        empty-text="--"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+        @selection-change="handleSelectionChange"
+      >
+        <ElTableColumn type="selection" width="48" align="center" fixed="left" />
+        <ElTableColumn
+          prop="name"
+          label="科室名称"
+          min-width="200"
+          align="left"
+          header-align="left"
+          show-overflow-tooltip
         >
-          停用
-        </ElButton>
-        <ElButton v-else type="success" link @click.stop="handleStart(row)">启用</ElButton>
-        <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
-      </template>
-    </TableLayout>
+          <template #default="{ row }">
+            {{ cellText(row.name) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="busNo"
+          label="编号"
+          min-width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.busNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="typeEnum_dictText" label="类型" width="120" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.typeEnum_dictText) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="classEnum_dictText" label="类别" width="120" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.classEnum_dictText) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="displayOrder" label="排序号" width="88" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.displayOrder) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="statusEnum_dictText" label="状态" width="100" align="center">
+          <template #default="{ row }">
+            <ElTag :type="departmentStatusTagType(row.statusEnum)" effect="plain">
+              {{ cellText(row.statusEnum_dictText || row.statusEnum) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="168" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+            <ElButton
+              v-if="row.statusEnum === PublicationStatusCode.ACTIVE"
+              type="warning"
+              link
+              @click.stop="handleStop(row)"
+            >
+              停用
+            </ElButton>
+            <ElButton v-else type="success" link @click.stop="handleStart(row)">启用</ElButton>
+            <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <EditDialog
       v-model:visible="dialogVisible"

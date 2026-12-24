@@ -22,6 +22,21 @@ public class ChargeDiscountConfigQueryModel {
     private Long id;
 
     /**
+     * 折扣套餐业务编号。
+     */
+    private String busNo;
+
+    /**
+     * 折扣套餐名称。
+     */
+    private String packageName;
+
+    /**
+     * 套餐方案 code。
+     */
+    private String schemeEnum;
+
+    /**
      * 产品定义表名。
      */
     private String productTable;
@@ -37,9 +52,14 @@ public class ChargeDiscountConfigQueryModel {
     private Long productId;
 
     /**
-     * 折扣率；空=款员定率。
+     * 折扣率；固定折扣有值，其余为空。
      */
     private BigDecimal discountRate;
+
+    /**
+     * 优惠金额；固定金额有值，其余为空。
+     */
+    private BigDecimal discountAmount;
 
     /**
      * 状态 code。

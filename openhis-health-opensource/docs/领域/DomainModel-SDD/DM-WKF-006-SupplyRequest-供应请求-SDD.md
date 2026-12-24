@@ -251,6 +251,7 @@
 - `createDeptIssue` → `CreateDeptIssueCommand.java`
 - `createDeptIssueReturn` → `CreateDeptIssueReturnCommand.java`
 - `createDeptPurchaseRequest` → `CreateDeptPurchaseRequestCommand.java`
+- `createLocationAllocation` → `CreateLocationAllocationCommand.java`（**DM §6.1.22** · **已实现** 2026-11-19）
 
 **建单字段全集（通用）**：
 
@@ -298,6 +299,23 @@
 | `profitLossPrice` | `BigDecimal` | 否 | 盈亏金额（随盈亏符号可负） |
 | `purposeTypeEnum` | `String` | 是 | 损益库房类型 |
 | `purposeLocationId` | `Long` | 是 | 损益库房主键 |
+
+**`createLocationAllocation` 行字段补充（DM §6.1.22 / BR-SR-022）**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| ---- | ---- | ---- | ---- |
+| `typeEnum` | `String` | 是 | `CABINET_LOCATION_ALLOCATION` / `PHARMACY_LOCATION_ALLOCATION` / `DEPT_LOCATION_ALLOCATION` |
+| `itemQuantity` | `BigDecimal` | 是 | 分配数量（拆零，**>0**） |
+| `sourceLocationId` | `Long` | 是 | 本库房；须 = `purposeLocationId` |
+| `purposeLocationId` | `Long` | 是 | 本库房 |
+| `sourceLocationStoreId` | `Long` | 否 | 源货位（空=库房级）；选库存带回 |
+| `purposeLocationStoreId` | `Long` | 否 | 目的货位（空=回库房级）；用户填；**不得**与源货位相同（含皆空） |
+| `lotNumber` / `supplierId` | `String`/`Long` | 条件 | 与源库存自然键一致 |
+| `price` / `totalPrice` | `BigDecimal` | 写价后必填 | 落库前由 **`applyLocationAllocationCommand`** 按批号进价重写（**BR-SR-023** / **BR-MON-001**） |
+
+**修订路径（`createLocationAllocation`）**：首行 `busNo` 非空 → `assertLocationAllocationLinesRevisable` → 旧行软删 → 全量重插；**不**发 `SupplyRequestCreatedEvent`。
+
+**写价前置（`createLocationAllocation`）**：持久化前调用 **`SupplyRequestWritePricingSupport#applyLocationAllocationCommand`**（同调拨批号进价口径）；缺失 `LOT_NUMBER_COST` 拒绝落库。
 
 **`createInboundReceipt`（进货）行字段补充**：
 
@@ -708,6 +726,10 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-11-19 | **应用层货位闭环（DD v1.21/v1.22）**：行级落库优先、镜像门禁、禁「库房级」展示占位；对齐 AS-INV-* 2026.11.19-loc / DM v1.32 |
+| 2026-11-19 | **§5.1 `createLocationAllocation`**：写价前置 **`applyLocationAllocationCommand`**（**BR-SR-023**）；`price`/`totalPrice` 落库必填；代码先行回写 |
+| 2026-11-19 | **§5.1 `createLocationAllocation`**：**已实现**回写（模式 B）— 命令行字段表对齐 Java；修订 **`assertLocationAllocationLinesRevisable`**；对齐 **AS-INV-WHS-016** / **AS-INV-PHA-012** / **AS-INV-DEP-015** |
+| 2026-11-19 | **§5.1 `createLocationAllocation`**：增补命令行字段表（**DM §6.1.22** / **BR-SR-022**）— `typeEnum`、`itemQuantity`、`sourceLocationId`/`purposeLocationId`（同库）、`sourceLocationStoreId`（只读选带）/`purposeLocationStoreId`、`lotNumber`/`supplierId`；修订路径 **`assertLocationAllocationLinesRevisable`**；对齐 **AS-INV-WHS-016** / **AS-INV-PHA-012** / **AS-INV-DEP-015**（文档先行） |
 | 2026-09-03 | **修订门控补齐**：§4.3 / §5.1 **`createTransfer`** 开放药房/科室调出修订（**`assertPharmacyTransferOutLinesRevisable`** / **`assertDeptTransferOutLinesRevisable`**）；**`createRequisition`** 开放科室请领修订（**`assertDeptRequisitionLinesRevisable`**），与应用层二次保存同构 |
 | 2026-08-11 | 对齐 DM **v1.27**：§5.1 **`createReturn`** 主动退库 **`originalBusNo` 可空**；修订门控 **`assertDeptReturnLinesRevisable`**；**AS-INV-PHA-003 v0.2** / **AS-INV-DEP-003** |
 | 2026-07-26 | 对齐 DM **v1.25**：§4.2/§4.6.1 增 **`consumingOrganizationId`**；§5.1 **`createDeptIssue`/`createDeptIssueReturn`** 命令行补充 |

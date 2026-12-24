@@ -4,6 +4,8 @@
  */
 package com.zxplat.plugin.chs.bridge.outpatient.invoker;
 
+import static com.zxplat.framework.core.application.util.StringUtils.isNotEmpty;
+
 import com.zxplat.plugin.chs.bridge.outpatient.mapper.SetlinfoIntegrationMapper;
 import com.zxplat.plugin.chs.bridge.outpatient.assembler.OutpatientSettleCommandAssembler;
 import com.zxplat.plugin.chs.domain.invoke.command.LinkYbInvokeLogSettlementCommand;
@@ -12,16 +14,16 @@ import com.zxplat.plugin.chs.domain.outpatient.command.OpConfirmSettleCommand;
 import com.zxplat.plugin.chs.domain.outpatient.result.OpConfirmSettleResult;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpPreSettleCommand;
 import com.zxplat.plugin.chs.domain.outpatient.entity.YbClinicPreSettle;
-import com.zxplat.plugin.chs.domain.outpatient.service.YbClinicFeeUploadDomainService;
 import com.zxplat.plugin.chs.domain.outpatient.service.YbClinicPreSettleDomainService;
+import com.zxplat.plugin.chs.domain.outpatient.service.YbOutpatient2207ConfirmPersistService;
 import com.zxplat.plugin.chs.domain.settlement.model.PlatformSetlinfoFields;
 import com.zxplat.plugin.chs.domain.settlement.SettlementAmountValidator;
 import com.zxplat.plugin.chs.domain.settlement.SettlementInvariantException;
+import com.zxplat.plugin.chs.domain.settlement.command.SettlementCorrectionCommand;
 import com.zxplat.plugin.chs.domain.settlement.entity.YbSettlementRecord;
 import com.zxplat.plugin.chs.domain.settlement.model.ChargeBatch;
 import com.zxplat.plugin.chs.domain.settlement.model.SettlementAmounts;
-import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementFundDetailDomainService;
-import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementRecordDomainService;
+import com.zxplat.plugin.chs.domain.settlement.service.YbSettlementCorrectionDomainService;
 import com.zxplat.plugin.chs.domain.settlement.support.SetlinfoFieldSupport;
 import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.plugin.chs.gateway.observability.ChsInvokeLogContextHolder;
@@ -32,29 +34,35 @@ import com.zxplat.plugin.chs.gateway.client.ResultBody;
 import com.zxplat.plugin.chs.domain.share.constants.ChsInfNo;
 import com.zxplat.plugin.chs.gateway.scheme.common.model.ChsSetlinfoOutput;
 import com.zxplat.plugin.chs.gateway.scheme.outpatient.model.Op2207Input;
+import com.zxplat.plugin.chs.gateway.scheme.outpatient.model.Op2208Input;
 import com.zxplat.plugin.chs.gateway.scheme.outpatient.assembler.Op2207InputAssembler;
+import com.zxplat.plugin.chs.gateway.scheme.outpatient.assembler.Op2208InputAssembler;
 import com.zxplat.plugin.chs.gateway.scheme.outpatient.parser.Op2207OutputParser;
 import com.zxplat.plugin.chs.gateway.support.ChargeBatchInvokeLogSupport;
 import com.zxplat.plugin.chs.gateway.support.ChsCurrentOperatorResolver;
+import com.zxplat.plugin.chs.gateway.support.ChsPlatformResponseSupport;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.infrastructure.multitenancy.TenantUtils;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
  * 【2207】门诊医保正式结算 Invoker。
  *
- * <p>出站：{@link InsuranceGatewayClient}；副作用：读 yb_clinic_pre_settle，写 yb_settlement_record、yb_settlement_fund_detail、yb_clinic_fee_upload、yb_clinic_pre_settle、yb_invoke_log。</p>
+ * <p>出站：{@link InsuranceGatewayClient}。平台成功后以独立事务落
+ * {@code yb_settlement_record} 等；外层收银回滚时回执仍在，补偿可 2208。
+ * 若独立落库失败，立即尝试平台 2208 防止单边扣款。</p>
  */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class Op2207Invoker {
 
     private final InsuranceGatewayClient gatewayClient;
     private final YbClinicPreSettleDomainService clinicPreSettleDomainService;
-    private final YbSettlementRecordDomainService settlementRecordDomainService;
-    private final YbSettlementFundDetailDomainService fundDetailDomainService;
-    private final YbClinicFeeUploadDomainService clinicFeeUploadDomainService;
+    private final YbOutpatient2207ConfirmPersistService confirmPersistService;
+    private final YbSettlementCorrectionDomainService settlementCorrectionDomainService;
     private final YbInvokeLogDomainService invokeLogDomainService;
     private final ChsCurrentOperatorResolver currentOperatorResolver;
 
@@ -123,15 +131,31 @@ public class Op2207Invoker {
         validateSettlementAmounts(platformSetlinfo2207, pre);
 
         String msgid2207 = ChsInvokeLogContextSupport.currentMsgid();
-        YbSettlementRecord record = settlementRecordDomainService.saveOutpatientConfirmed(
-            pre, platformSetlinfo2207, setldetailJson, command.getPaymentDraftId(), msgid2207);
+        YbSettlementRecord record;
+        try {
+            // Pre：独立事务落回执，外层收银失败仍可自动/人工冲正
+            record = confirmPersistService.persistConfirmedInNewTx(
+                pre.getId(),
+                platformSetlinfo2207,
+                setldetailJson,
+                command.getPaymentDraftId(),
+                msgid2207,
+                batch.batchKey(),
+                tenantId);
+        } catch (RuntimeException persistEx) {
+            log.error(
+                "2207 平台成功但本地落库失败，尝试紧急 2208 encounterId={} msgid={} setlId={}: {}",
+                pre.getEncounterId(),
+                msgid2207,
+                platformSetlinfo2207 != null ? platformSetlinfo2207.getSetlId() : null,
+                persistEx.getMessage());
+            this.emergencyRevoke2208(ctx, platformSetlinfo2207, invokeContext, msgid2207, tenantId);
+            throw persistEx;
+        }
         invokeLogDomainService.linkSettlementRecord(new LinkYbInvokeLogSettlementCommand()
             .setInvokeLogId(ChsInvokeLogContextSupport.currentInvokeLogId())
             .setSettlementRecordId(record.getId()));
-        fundDetailDomainService.persistFromSetldetail(record.getId(), setldetailJson, record.getTenantId());
-        clinicFeeUploadDomainService.markSettledByChrgBchno(batch.batchKey(), tenantId);
         ChsInvokeLogContextHolder.merge(logCtx -> logCtx.setSettlementRecordId(record.getId()));
-        clinicPreSettleDomainService.markSettledAndSave(pre);
 
         return new OpConfirmSettleResult()
             .setSettlementRecordId(record.getId())
@@ -143,6 +167,67 @@ public class Op2207Invoker {
             .setFundPaySumamt(record.getFundPaySumamt())
             .setAcctPay(record.getAcctPay())
             .setPsnCashPay(record.getPsnCashPay());
+    }
+
+    /**
+     * 本地耐久化失败时尽力撤销平台 2207，避免单边扣款；成功后落冲正标记，防止补偿再发 2601。
+     */
+    private void emergencyRevoke2208(
+            OpPreSettleCommand ctx,
+            PlatformSetlinfoFields setlinfo,
+            InvokeContext invokeContext,
+            String msgid2207,
+            Long tenantId) {
+        if (ctx == null || setlinfo == null) {
+            return;
+        }
+        String setlId = setlinfo.getSetlId();
+        String mdtrtId = setlinfo.getMdtrtId();
+        String psnNo = setlinfo.getPsnNo();
+        if (!isNotEmpty(setlId) || !isNotEmpty(mdtrtId) || !isNotEmpty(psnNo) || !isNotEmpty(ctx.getContractBusNo())) {
+            log.error("紧急 2208 缺少 setlId/mdtrtId/psnNo/contractBusNo，无法自动回滚平台结算");
+            return;
+        }
+        try {
+            Op2208Input input2208 = Op2208InputAssembler.assemble(mdtrtId.trim(), setlId.trim(), psnNo.trim());
+            ResultBody body2208 = gatewayClient.invoke(
+                ctx.getContractBusNo().trim(),
+                ChsInfNo.OUTPATIENT_SETTLE_REVOKE,
+                input2208,
+                invokeContext);
+            ChsPlatformResponseSupport.requireSuccess(body2208, ChsInfNo.OUTPATIENT_SETTLE_REVOKE);
+            log.warn("紧急 2208 已回滚平台结算 setlId={} mdtrtId={}", setlId, mdtrtId);
+            markEmergencyRevokeAsCorrected(msgid2207, psnNo, tenantId);
+        } catch (RuntimeException revokeEx) {
+            log.error(
+                "紧急 2208 失败，平台可能仍扣款 setlId={} mdtrtId={}: {}",
+                setlId,
+                mdtrtId,
+                revokeEx.getMessage());
+        }
+    }
+
+    /**
+     * 紧急 2208 成功后独立事务写入 correction（omsgid=2207 msgid），供孤儿补偿幂等跳过。
+     */
+    private void markEmergencyRevokeAsCorrected(String msgid2207, String psnNo, Long tenantId) {
+        if (!isNotEmpty(msgid2207) || !isNotEmpty(psnNo)) {
+            return;
+        }
+        try {
+            SettlementCorrectionCommand marker = new SettlementCorrectionCommand()
+                .setOmsgid(msgid2207.trim())
+                .setOinfno(ChsInfNo.OUTPATIENT_SETTLE)
+                .setPsnNo(psnNo.trim())
+                .setTenantId(tenantId)
+                .setOperatorId(currentOperatorResolver.findOperatorIdOrNull());
+            settlementCorrectionDomainService.persistLocalAfterPlatformSuccess(
+                marker,
+                ChsInvokeLogContextSupport.currentInvokeLogId(),
+                tenantId);
+        } catch (RuntimeException ex) {
+            log.error("紧急 2208 冲正标记落库失败 omsgid={}: {}", msgid2207, ex.getMessage());
+        }
     }
 
     /**

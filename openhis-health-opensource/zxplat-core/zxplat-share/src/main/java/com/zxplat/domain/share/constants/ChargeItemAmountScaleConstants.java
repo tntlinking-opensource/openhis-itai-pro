@@ -39,7 +39,11 @@ public interface ChargeItemAmountScaleConstants {
      * 前端展示刻度（与 {@link #CHARGE_MONETARY_SETTLE_SCALE} 同为 2 位；仅 UI format /
      * <strong>Excel 售价/收费金额列</strong>，非入账权威）。
      *
-     * <p>xlsx <strong>售价 / 收费 / 实收</strong>列 {@code scale=}{@link #CHARGE_MONETARY_DISPLAY_SCALE} + {@code HALF_UP}。
+     * <p>xlsx <strong>售价单价 / 售价总价 / 汇总售价合计 / 优惠 / 实收</strong>列
+     * {@code scale=}本常量 + {@code HALF_UP}。
+     * 明细「售价总价」导出前须
+     * {@link com.zxplat.domain.share.utils.MonetaryAmountSupport#alignSettledLinesToSumThenSettle}
+     * 与 {@code sumThenSettle} 对齐，使 Excel SUM=权威合计；<strong>禁止</strong>为对账改写 6 位长尾。
      * <strong>进价单价 / 进价总额</strong>列见 {@link #CHARGE_MONETARY_TCM_UNIT_PRICE_DISPLAY_SCALE}。</p>
      */
     int CHARGE_MONETARY_DISPLAY_SCALE = 2;

@@ -7,8 +7,8 @@ import { useUserStore } from '@zxplat/stores';
 import { ElMessage } from 'element-plus';
 
 import {
-  DEFAULT_CARD_READER_HOST,
-  DEFAULT_CARD_READER_PORT,
+  getCardReaderHost,
+  getCardReaderPort,
   DEFAULT_SFZ_DRIVER_TYPE,
   formatYbPluginError,
   formatYbPluginOfflineMessage,
@@ -71,8 +71,8 @@ export async function readYbEcVoucherSnapshot(options?: {
       officeId,
       officeName,
       deviceType: '',
-      IP: DEFAULT_CARD_READER_HOST,
-      PORT: DEFAULT_CARD_READER_PORT,
+      IP: getCardReaderHost(),
+      PORT: getCardReaderPort(),
       TIMEOUT: 60,
       LOG_PATH: 'C:/neu_log/',
       SFZ_DRIVER_TYPE: DEFAULT_SFZ_DRIVER_TYPE,

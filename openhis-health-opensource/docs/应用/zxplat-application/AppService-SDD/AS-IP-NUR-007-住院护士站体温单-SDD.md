@@ -1,7 +1,7 @@
 # 住院护士站 · 体温单 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-007-SDD  
-> 版本：v1.2.0 | 日期：2026-06-20
+> 版本：v1.2.1 | 日期：2026-11-01
 
 ## 1. 实现边界
 
@@ -11,7 +11,7 @@
 | --- | --- |
 | 模块 | 住院护士站 · **体温单** Tab |
 | 实现阶段口径 | **目标态全量契约**（IF-IP-TMP-01～04）；包 `inpatient/nursestation/temperaturesheet`；AppService **`NurseStationTemperatureSheetAppService`**；HTTP 前缀 **`nurseStationTemperatureSheet`** |
-| 编排权威 | `AS-IP-NUR-007-住院护士站体温单.md` **v1.1.0** §1.3、§4 |
+| 编排权威 | `AS-IP-NUR-007-住院护士站体温单.md` **v1.1.4** §1.3、§4、§7 |
 | 方法权威 | `DM-DIA-002` §6.1、§6.2 |
 | 严格对齐 | IF **IF-IP-TMP-01～04** |
 | 读侧 | **禁止** App 注入 Repository |
@@ -251,6 +251,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | 性能 | IF-02：`listDetailsByEncounterId` 一次批量，禁止 N+1 |
 | 幂等 | 同 `vitalSignId` 覆盖写 |
 | 登录 | 写路径须 `CurrentPractitionerResolver`（等价 SDD 原 SecurityUtils 表述） |
+| 按时间批量前端 | UI `temperature-sheet-batch-fill`：收集请求后调 IF-03 逐条保存；`TEMPERATURE_SHEET_BATCH_SAVE_LIMIT=50`，超限**自动拆批+进度**，禁止硬拦/静默截断；非 22 槽有补充项时额外提交 22:00 槽（单人抽屉仍仅当前槽） |
 
 ## 7. 测试要点
 
@@ -258,7 +259,9 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | --- | --- |
 | 6 槽逐次保存 | 网格对应槽有值 |
 | 22:00+补充 | 补充项在 `detailItems` 中随 22:00 槽提交 |
-| 非 22 槽带补充 | 前端不提交补充 code；后端按槽覆盖写 |
+| 非 22 槽带补充（单人抽屉） | 前端不随当前槽提交补充 code；后端按槽覆盖写 |
+| 非 22 槽带补充（按时间批量） | 前端另提 22:00 槽请求写入补充项；请求条数按人可 ×2 |
+| 批量超 50 请求 | 自动分批提交成功；无「单次最多保存 50 条」拦截 |
 | 覆盖 | 同槽二次保存更新 |
 | 曲线 | 明细 `TEMP` 有值才出现 |
 
@@ -266,6 +269,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.2.1 | 2026-11-01 | 代码先行回写：按时间批量录入超 50 请求自动拆批不硬拦；澄清批量 vs 单人抽屉对非 22 槽补充项的提交差异 |
 | v1.2.0 | 2026-06-20 | 对齐成码：IF-02/03 统一 `detailItems`；删 `dailySupplement` 与扁平 Request 字段；补 `TemperatureSheetDetailItemsupport（落点 `module.common.assembler.nursestation`） |
 | v1.1.3 | 2026-06-20 | **落点对齐**：`TemperatureSheetRecordedAtsupport → `module.common.assembler.nursestation` |
 | v1.1.2 | 2026-06-20 | **support 落点对齐**：`NurseStationEncounterVisibilitysupport → `module.querysupport.nursestation`；对齐 **AS v1.1.1** |（已迁至 application.inpatient.nursestation.{feature}.support）（已迁至 application.shared / feature support（见 DISSOLUTION.md））

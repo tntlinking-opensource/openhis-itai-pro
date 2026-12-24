@@ -64,6 +64,8 @@ export interface DocumentDetailQueryFilter {
   pageSize?: number;
   typeEnum?: string;
   sourceLocationId?: string;
+  sourceLocationStoreId?: string;
+  purposeLocationStoreId?: string;
   purposeLocationId?: string;
   /** 供应商主键；空=该维不过滤 */
   supplierId?: string;
@@ -83,7 +85,9 @@ export interface DocumentDetailRowDto {
   typeEnum?: string;
   typeEnumText?: string;
   sourceLocationName?: string;
+  sourceLocationStoreName?: string;
   purposeLocationName?: string;
+  purposeLocationStoreName?: string;
   /** 领用科室（行政 Organization；领用/退领有值） */
   consumingOrganizationName?: string;
   supplierName?: string;

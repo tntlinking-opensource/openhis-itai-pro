@@ -2,20 +2,20 @@
 import type { NurseStationModulePatient } from '../components/nurse-station-module-patient.types';
 import type {
   InfusionTherapyFilter,
+  LabApplyUrgentFilter,
   OrderEntrustFilter,
   TempOrderSurgeryAnesthFilter,
 } from './doc-registry';
 import type { PrintDocType, PrintPendingRow } from './print-center.types';
 
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
+import type { TableColumnCtx, TableInstance } from 'element-plus';
 
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, unref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
 import dayjs from 'dayjs';
-import { ElMessage, ElProgress } from 'element-plus';
+import { ElMessage, ElProgress, ElTable, ElTableColumn, ElTag } from 'element-plus';
 
 import InpatientPatientInfoHeader from '#/components/inpatient/patient-info-header.vue';
-import RegisterStyleTableLayout from '#/components/layouts/register-style-table-layout.vue';
 import SectionTitle from '#/components/layouts/section-title.vue';
 import { PRINT_CENTER_HIDDEN_DOC_TYPES } from '#/views/inpatient/nurse-station/print-center/print-center-doc.config';
 
@@ -24,22 +24,29 @@ import {
   buildNurseStationStickyPatientInfoPlaceholder,
 } from '../components/build-nurse-station-sticky-patient-info';
 import {
+  collectServiceApplyExecuteDeptOptions,
   filterInfusionRowsByTherapy,
+  filterLabApplyRowsByUrgent,
   filterOrderRowsByEntrust,
+  filterServiceApplyRowsByExecuteDept,
   filterTempOrderRowsBySurgeryAnesth,
   getPrintDocColumns,
+  getPrintDocItemColumns,
   isDayQueryDocType,
   isPrintDocVisibleInCenter,
   listAllVisiblePrintDocs,
   needsFrequencySplitSwitch,
   needsInfusionTherapyFilter,
+  needsLabApplyUrgentFilter,
   needsOralMedInfusionFilter,
   needsOrderEntrustFilter,
+  needsServiceApplyExecuteDeptFilter,
   needsTempOrderSurgeryAnesthFilter,
   resolveDefaultPrintDocType,
   resolvePrintCenterScenarioCode,
   resolvePrintEmptyDescription,
   resolveScopeGuide,
+  usesPrintCenterPatientGroupList,
 } from './doc-registry';
 import { loadPrintPendingRows } from './load-print-pending';
 import {
@@ -47,6 +54,7 @@ import {
   printInpatientPrintCenter,
   type PrintCenterProgress,
 } from './print-center-print';
+import PrintCenterPatientGroupPanel from './print-center-patient-group-panel.vue';
 import { usePrintCenterPrinters } from './use-print-center-printers';
 import { findPrintDocType, resolvePrintScopeLabel } from './print-center.types';
 import { buildDefaultDateRangeShortcuts } from '#/utils/format/date-picker-shortcuts';
@@ -97,20 +105,30 @@ const dateRangeShortcuts = buildDefaultDateRangeShortcuts();
 const oralMedInfusionFilter = ref<'all' | 'infusion' | 'non_infusion'>('all');
 /** 输液贴 / 输液巡视卡长临筛选：all 全部 / long 长期 / temp 临时 */
 const infusionTherapyFilter = ref<InfusionTherapyFilter>('all');
-/** 临时医嘱筛选：all 全部 / surgery 手术 / anesthesia 麻醉 / entrust 嘱托（互斥） */
+/** 临时医嘱筛选：all 全部 / surgery 手术 / entrust 嘱托（互斥） */
 const tempOrderSurgeryAnesthFilter = ref<TempOrderSurgeryAnesthFilter>('all');
 /** 长期/临时医嘱筛选：all 全部 / entrust 嘱托 */
 const orderEntrustFilter = ref<OrderEntrustFilter>('all');
+/** 检查/检验单执行科室筛选：勾选的组织主键；空=全部 */
+const serviceApplyExecuteDeptFilter = ref<string[]>([]);
+/** 检验单 / 采血贴急采筛选：all 全部 / urgent 急采 */
+const labApplyUrgentFilter = ref<LabApplyUrgentFilter>('all');
 /** 巡视卡：按频次打印（默认开；关则每患者一张） */
 const patrolSplitByFrequency = ref(true);
 const copies = ref(1);
 const selectedRowIds = ref<string[]>([]);
+/** L2 表格头/格线样式（08 基线） */
+const L2_TABLE_HEADER_CELL_STYLE = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+const L2_TABLE_CELL_STYLE = { borderColor: '#b0b5bf' } as const;
+
 /** 挂号皮肤表：程序化勾选时忽略 selection-change，避免 clear 冲掉已选 */
 let syncingSelection = false;
-const pendingTableRef = ref<{
-  clearSelection?: () => void | Promise<void>;
-  gridApi?: unknown;
-} | null>(null);
+const pendingTableRef = ref<TableInstance | null>(null);
 const printing = ref(false);
 /** 批量打印进度（采血贴等） */
 const printProgressVisible = ref(false);
@@ -127,8 +145,6 @@ const loadingPending = ref(false);
 const pendingRows = ref<PrintPendingRow[]>([]);
 /** 待打列表加载序号：快速切页签时丢弃过期响应 */
 let pendingLoadSeq = 0;
-/** RegisterStyleTableLayout 必填分页占位（本页不分页） */
-const pendingQueryParams = reactive({ pageNo: 1, pageSize: 500 });
 /** 打印前确认抽屉（清单确认，不改打印装载语义） */
 const confirmVisible = ref(false);
 
@@ -168,6 +184,14 @@ const panelTitle = computed(() => activeDoc.value?.label ?? '待打清单');
 /** 表列（按单据语义） */
 const tableColumns = computed(() => getPrintDocColumns(activeDocType.value));
 
+/** 多患者一人多行：走患者分组视图 */
+const usePatientGroupList = computed(() =>
+  usesPrintCenterPatientGroupList(activeDocType.value),
+);
+
+/** 分组视图项目列（不含床号/患者） */
+const itemTableColumns = computed(() => getPrintDocItemColumns(activeDocType.value));
+
 /** 输液贴 / 巡视卡 / 采血贴内容列折行（覆盖挂号表 nowrap） */
 const WRAP_TITLE_DOC_TYPES = new Set<PrintDocType>([
   'infusion_label',
@@ -175,27 +199,18 @@ const WRAP_TITLE_DOC_TYPES = new Set<PrintDocType>([
   'specimen_barcode',
 ]);
 
-/** 挂号皮肤列：勾选列 + 单据语义列 */
-const registerTableColumns = computed<TableColumn[]>(() => {
-  const wrapTitle = WRAP_TITLE_DOC_TYPES.has(activeDocType.value);
-  // 内容列走插槽折行，其余列保持溢出提示
-  return [
-    { type: 'selection', width: 48, align: 'center', headerAlign: 'center' },
-    ...tableColumns.value.map((col) => ({
-      prop: col.key,
-      label: col.label,
-      width: col.width,
-      minWidth: col.minWidth,
-      align: col.key === 'title' && wrapTitle ? 'left' : (col.align ?? 'left'),
-      headerAlign: col.align === 'left' || (col.key === 'title' && wrapTitle) ? 'left' : 'center',
-      showOverflowTooltip: !(col.key === 'title' && wrapTitle),
-      ...(col.key === 'statusText' ? { slot: 'statusText' } : {}),
-      ...(col.key === 'therapyTypeText' ? { slot: 'therapyTypeText' } : {}),
-      ...(col.key === 'printStatusText' ? { slot: 'printStatusText' } : {}),
-      ...(col.key === 'title' && wrapTitle ? { slot: 'titleText' } : {}),
-    })),
-  ];
-});
+/** 分组视图内容列是否折行 */
+const wrapTitleInGroup = computed(() => WRAP_TITLE_DOC_TYPES.has(activeDocType.value));
+
+/** 平铺表列对齐（内容列折行时左对齐） */
+function resolvePendingColumnAlign(
+  col: (typeof tableColumns.value)[number],
+): 'center' | 'left' | 'right' {
+  if (col.key === 'title' && WRAP_TITLE_DOC_TYPES.has(activeDocType.value)) {
+    return 'left';
+  }
+  return col.align ?? 'center';
+}
 
 /**
  * 输液贴长临标记颜色：长期蓝、临时橙，其余灰。
@@ -212,22 +227,6 @@ function infusionTherapyTagType(code?: string): 'info' | 'primary' | 'warning' {
     return 'warning';
   }
   return 'info';
-}
-
-/** 解析 RegisterStyle / TableLayout 透出的 vxe grid 实例 */
-function resolvePendingGrid(): null | {
-  clearCheckboxRow?: () => void;
-  setCheckboxRow?: (row: PrintPendingRow, checked: boolean) => void;
-} {
-  const exposed = pendingTableRef.value;
-  if (!exposed) {
-    return null;
-  }
-  const gridApi = unref(exposed.gridApi as { value?: unknown } | unknown);
-  return unref(gridApi) as typeof gridApi as null | {
-    clearCheckboxRow?: () => void;
-    setCheckboxRow?: (row: PrintPendingRow, checked: boolean) => void;
-  };
 }
 
 /** 查询日起止（非法时回退当天） */
@@ -451,6 +450,14 @@ function expandSpecimenBarcodePrintRows(rows: PrintPendingRow[]): PrintPendingRo
   return expanded;
 }
 
+/** 检查/检验单：当前已开项目中的去重执行科室 */
+const serviceApplyExecuteDeptOptions = computed(() => {
+  if (!needsServiceApplyExecuteDeptFilter(activeDocType.value)) {
+    return [];
+  }
+  return collectServiceApplyExecuteDeptOptions(pendingRows.value);
+});
+
 /** 列表展示行（患者用药单按输液筛选；临时医嘱按手术/麻醉筛选；长/临按嘱托筛选；采血贴按合管折叠） */
 const displayRows = computed(() => {
   let rows = pendingRows.value;
@@ -472,56 +479,17 @@ const displayRows = computed(() => {
   if (needsOrderEntrustFilter(activeDocType.value)) {
     rows = filterOrderRowsByEntrust(rows, orderEntrustFilter.value);
   }
+  if (needsServiceApplyExecuteDeptFilter(activeDocType.value)) {
+    rows = filterServiceApplyRowsByExecuteDept(rows, serviceApplyExecuteDeptFilter.value);
+  }
+  if (needsLabApplyUrgentFilter(activeDocType.value)) {
+    rows = filterLabApplyRowsByUrgent(rows, labApplyUrgentFilter.value);
+  }
   // 采血贴：合管组折叠为一行，与实际贴签张数对齐
   if (activeDocType.value === 'specimen_barcode') {
     return collapseSpecimenBarcodeDisplayRows(rows);
   }
   return rows;
-});
-
-/** 连续行合并信息：isFirst + rowspan（仅输液贴按患者用） */
-function buildConsecutiveSpanByRowId(
-  rows: PrintPendingRow[],
-  groupKeyOf: (row: PrintPendingRow) => string,
-): Map<string, { isFirst: boolean; rowspan: number; groupKey: string }> {
-  const map = new Map<string, { isFirst: boolean; rowspan: number; groupKey: string }>();
-  let i = 0;
-  while (i < rows.length) {
-    const head = rows[i];
-    if (!head) {
-      break;
-    }
-    const groupKey = groupKeyOf(head);
-    let j = i + 1;
-    while (j < rows.length) {
-      const next = rows[j];
-      if (!next || groupKeyOf(next) !== groupKey) {
-        break;
-      }
-      j += 1;
-    }
-    const rowspan = j - i;
-    for (let k = i; k < j; k += 1) {
-      const row = rows[k];
-      if (!row) {
-        continue;
-      }
-      map.set(row.id, { isFirst: k === i, rowspan, groupKey });
-    }
-    i = j;
-  }
-  return map;
-}
-
-/** 输液贴：按患者合并床号/姓名列，方便多患者批量时一眼分清 */
-const infusionPatientSpanByRowId = computed(() => {
-  if (activeDocType.value !== 'infusion_label') {
-    return new Map<string, { isFirst: boolean; rowspan: number; groupKey: string }>();
-  }
-  return buildConsecutiveSpanByRowId(
-    displayRows.value,
-    (row) => String(row.encounterId ?? '').trim() || `row:${row.id}`,
-  );
 });
 
 /** 采血贴：勾选行对应的检验项数（折叠行计成员数） */
@@ -549,7 +517,7 @@ const specimenMergeLabelCount = computed(() => {
   return total;
 });
 
-/** 当前列表涉及患者数（输液贴分组提示） */
+/** 当前列表涉及患者数（分组视图角标） */
 const displayPatientCount = computed(() => {
   const ids = new Set<string>();
   for (const row of displayRows.value) {
@@ -560,28 +528,6 @@ const displayPatientCount = computed(() => {
   }
   return ids.size;
 });
-
-/** VxeGrid spanMethod：仅输液贴按患者合并床号/姓名 */
-function handlePrintCenterSpanMethod(params: {
-  column: { field?: string; property?: string; type?: string };
-  row: PrintPendingRow;
-}) {
-  if (activeDocType.value !== 'infusion_label') {
-    return undefined;
-  }
-  const field = String(params.column.field ?? params.column.property ?? '').trim();
-  if (field !== 'bedNo' && field !== 'patientName') {
-    return undefined;
-  }
-  const info = infusionPatientSpanByRowId.value.get(params.row.id);
-  if (!info) {
-    return undefined;
-  }
-  if (info.isFirst) {
-    return { rowspan: info.rowspan, colspan: 1 };
-  }
-  return { rowspan: 0, colspan: 0 };
-}
 
 /** 已勾选行 */
 const selectedRows = computed(() =>
@@ -596,7 +542,11 @@ const estimatedPages = computed(() => {
     return estimatePatrolSheetCount(rows, patrolSplitByFrequency.value);
   }
   // 与 buildServiceApplyPrintSources 一致：一张单一就诊，不能按勾选行数估页
-  if (activeDocType.value === 'exam_apply' || activeDocType.value === 'lab_apply') {
+  if (
+    activeDocType.value === 'exam_apply' ||
+    activeDocType.value === 'lab_apply' ||
+    activeDocType.value === 'treatment_apply'
+  ) {
     return estimateServiceApplySheetCount(rows);
   }
   if (activeDocType.value === 'specimen_barcode') {
@@ -628,6 +578,12 @@ const emptyDescription = computed(() =>
     tempOrderSurgeryAnesthFilter: tempOrderSurgeryAnesthFilter.value,
     orderEntrustFilter: orderEntrustFilter.value,
     infusionTherapyFilter: infusionTherapyFilter.value,
+    serviceApplyExecuteDeptFilter: serviceApplyExecuteDeptFilter.value,
+    serviceApplyExecuteDeptLabel: serviceApplyExecuteDeptOptions.value
+      .filter((opt) => serviceApplyExecuteDeptFilter.value.includes(opt.id))
+      .map((opt) => opt.label)
+      .join('、'),
+    labApplyUrgentFilter: labApplyUrgentFilter.value,
     patientScopeOk: patientScopeOk.value,
     scope: activeDoc.value?.scope,
   }),
@@ -636,7 +592,7 @@ const emptyDescription = computed(() =>
 /** 范围引导文案 */
 const scopeGuideText = computed(() => resolveScopeGuide(activeDoc.value?.scope));
 
-/** 检查/检验申请单预估张数：按就诊合并，一张单对应一个就诊 */
+/** 检查/检验/治疗申请单预估张数：按就诊合并，一张单对应一个就诊 */
 function estimateServiceApplySheetCount(rows: PrintPendingRow[]): number {
   const encounterIds = new Set<string>();
   for (const row of rows) {
@@ -682,19 +638,21 @@ function estimatePatrolSheetCount(rows: PrintPendingRow[], splitByFrequency: boo
   return Math.max(1, sheetCount);
 }
 
-/** 按 id 列表同步表格勾选态（挂号皮肤 vxe checkbox） */
+/** 按 id 列表同步勾选态（分组视图直接改 ids；平铺表同步 ElTable 勾选） */
 async function syncTableSelection(ids: string[]) {
   syncingSelection = true;
   selectedRowIds.value = ids;
   try {
-    // 等 RegisterStyle 在 tableData 变更后的自动 clear 跑完
+    if (usePatientGroupList.value) {
+      return;
+    }
     await nextTick();
     await nextTick();
-    const grid = resolvePendingGrid();
-    grid?.clearCheckboxRow?.();
+    const table = pendingTableRef.value;
+    table?.clearSelection?.();
     for (const row of displayRows.value) {
       if (ids.includes(row.id)) {
-        grid?.setCheckboxRow?.(row, true);
+        table?.toggleRowSelection?.(row, true);
       }
     }
     selectedRowIds.value = ids;
@@ -702,6 +660,14 @@ async function syncTableSelection(ids: string[]) {
     await nextTick();
     syncingSelection = false;
   }
+}
+
+/** 分组视图勾选变更 */
+function handleGroupSelectedIds(ids: string[]) {
+  if (syncingSelection) {
+    return;
+  }
+  selectedRowIds.value = ids;
 }
 
 /** 勾选当前可见未打印行；无未打印则全选 */
@@ -713,10 +679,15 @@ function selectUnprintedOrAllRows() {
   void syncTableSelection(fallbackIds);
 }
 
-/** 默认勾选：巡视卡全选，其余优先未打印行 */
+/** 默认勾选：巡视卡全选，输液贴不默认勾选，其余优先未打印行 */
 function selectDefaultPendingRows() {
   if (activeDocType.value === 'patrol_card') {
     void syncTableSelection(displayRows.value.map((row) => row.id));
+    return;
+  }
+  // 输液贴条目多，避免刷新后默认勾上导致误打
+  if (activeDocType.value === 'infusion_label') {
+    void syncTableSelection([]);
     return;
   }
   selectUnprintedOrAllRows();
@@ -797,6 +768,14 @@ function handleDocTypeChange(docType: PrintDocType) {
   if (!needsOrderEntrustFilter(docType)) {
     orderEntrustFilter.value = 'all';
   }
+  // 切离检查/检验单时复位执行科室筛选
+  if (!needsServiceApplyExecuteDeptFilter(docType)) {
+    serviceApplyExecuteDeptFilter.value = [];
+  }
+  // 切离检验单 / 采血贴时复位急采筛选
+  if (!needsLabApplyUrgentFilter(docType)) {
+    labApplyUrgentFilter.value = 'all';
+  }
 }
 
 /** 表格勾选变化时同步已选 id */
@@ -805,6 +784,21 @@ function handleSelectionChange(rows: PrintPendingRow[]) {
     return;
   }
   selectedRowIds.value = rows.map((row) => row.id);
+}
+
+/** 平铺表：点行切换勾选（点勾选列时 ElTable 已处理，避免二次翻转） */
+function handlePendingCellClick(
+  row: PrintPendingRow,
+  column: TableColumnCtx<PrintPendingRow>,
+) {
+  if (!row?.id) {
+    return;
+  }
+  if (column.type === 'selection') {
+    return;
+  }
+  const nextChecked = !selectedRowIds.value.includes(row.id);
+  pendingTableRef.value?.toggleRowSelection(row, nextChecked);
 }
 
 /** 查询：按当前条件重新拉业务数据 */
@@ -1001,12 +995,41 @@ watch(orderEntrustFilter, () => {
   selectDefaultPendingRows();
 });
 
-/** 临时医嘱手术/麻醉筛选变化：麻醉与正常取数口径不同，需重新拉列表 */
+/** 临时医嘱手术筛选变化：与正常取数口径不同，需重新拉列表 */
 watch(tempOrderSurgeryAnesthFilter, () => {
   if (!needsTempOrderSurgeryAnesthFilter(activeDocType.value)) {
     return;
   }
   void refreshPendingRows({ silent: true });
+});
+
+/** 检查/检验执行科室筛选变化时仅重勾选，不重新请求 */
+watch(
+  serviceApplyExecuteDeptFilter,
+  () => {
+    if (!needsServiceApplyExecuteDeptFilter(activeDocType.value)) {
+      return;
+    }
+    selectDefaultPendingRows();
+  },
+  { deep: true },
+);
+
+/** 列表刷新后：去掉已不存在的勾选科室 */
+watch(serviceApplyExecuteDeptOptions, (options) => {
+  const valid = new Set(options.map((opt) => opt.id));
+  const next = serviceApplyExecuteDeptFilter.value.filter((id) => valid.has(id));
+  if (next.length !== serviceApplyExecuteDeptFilter.value.length) {
+    serviceApplyExecuteDeptFilter.value = next;
+  }
+});
+
+/** 检验单 / 采血贴急采筛选变化时仅重勾选，不重新请求 */
+watch(labApplyUrgentFilter, () => {
+  if (!needsLabApplyUrgentFilter(activeDocType.value)) {
+    return;
+  }
+  selectDefaultPendingRows();
 });
 </script>
 
@@ -1020,7 +1043,7 @@ watch(tempOrderSurgeryAnesthFilter, () => {
         <div class="print-center-task__main min-w-0">
           <span class="print-center-task__label">当前任务</span>
           <span class="print-center-task__doc">{{ panelTitle }}</span>
-          <ElTag size="small" effect="plain" type="info">
+          <ElTag effect="plain" type="info">
             {{ resolvePrintScopeLabel(activeDoc?.scope ?? 'single') }}
           </ElTag>
           <span class="print-center-task__sep" aria-hidden="true">·</span>
@@ -1031,7 +1054,6 @@ watch(tempOrderSurgeryAnesthFilter, () => {
             <span class="print-center-task__hint truncate">{{ scopeGuideText }}</span>
             <ElButton
               v-if="activeDoc?.scope === 'single' && patients.length > 1 && onKeepFirstPatient"
-              size="small"
               type="primary"
               plain
               @click="handleKeepFirstPatient"
@@ -1040,7 +1062,6 @@ watch(tempOrderSurgeryAnesthFilter, () => {
             </ElButton>
             <ElButton
               v-if="onClearPatients && patients.length > 0"
-              size="small"
               plain
               @click="handleClearPatients"
             >
@@ -1112,6 +1133,7 @@ watch(tempOrderSurgeryAnesthFilter, () => {
             <ElDatePicker
               v-model="dayQueryRange"
               type="daterange"
+              unlink-panels
               size="default"
               value-format="YYYY-MM-DD"
               range-separator="至"
@@ -1153,7 +1175,6 @@ watch(tempOrderSurgeryAnesthFilter, () => {
           >
             <ElRadio value="all">全部</ElRadio>
             <ElRadio value="surgery">手术</ElRadio>
-            <ElRadio value="anesthesia">麻醉</ElRadio>
             <ElRadio value="entrust">嘱托</ElRadio>
           </ElRadioGroup>
 
@@ -1165,6 +1186,14 @@ watch(tempOrderSurgeryAnesthFilter, () => {
             <ElRadio value="all">全部</ElRadio>
             <ElRadio value="entrust">嘱托</ElRadio>
           </ElRadioGroup>
+
+          <template v-if="needsLabApplyUrgentFilter(activeDocType)">
+            <span class="print-center-filters__hint">急采</span>
+            <ElRadioGroup v-model="labApplyUrgentFilter" size="default">
+              <ElRadio value="all">全部</ElRadio>
+              <ElRadio value="urgent">急采</ElRadio>
+            </ElRadioGroup>
+          </template>
 
           <label
             v-if="needsFrequencySplitSwitch(activeDocType)"
@@ -1201,9 +1230,31 @@ watch(tempOrderSurgeryAnesthFilter, () => {
         <div class="print-center-panel flex min-h-0 flex-1 flex-col">
           <div class="print-center-panel__head">
             <SectionTitle :title="panelTitle" />
+            <ElFormItem
+              v-if="
+                needsServiceApplyExecuteDeptFilter(activeDocType) &&
+                serviceApplyExecuteDeptOptions.length > 0
+              "
+              label="执行科室"
+              label-width="auto"
+              class="print-center-panel__dept"
+            >
+              <ElCheckboxGroup
+                v-model="serviceApplyExecuteDeptFilter"
+                class="print-center-panel__dept-filter"
+              >
+                <ElCheckbox
+                  v-for="opt in serviceApplyExecuteDeptOptions"
+                  :key="opt.id"
+                  :value="opt.id"
+                >
+                  {{ opt.label }}
+                </ElCheckbox>
+              </ElCheckboxGroup>
+            </ElFormItem>
             <span v-if="displayRows.length > 0" class="print-center-panel__count">
               共 {{ displayRows.length }} 条
-              <template v-if="activeDocType === 'infusion_label' && displayPatientCount > 0">
+              <template v-if="usePatientGroupList && displayPatientCount > 0">
                 · {{ displayPatientCount }} 位患者
               </template>
               <template v-if="activeDocType === 'specimen_barcode'">
@@ -1239,65 +1290,97 @@ watch(tempOrderSurgeryAnesthFilter, () => {
               </div>
             </div>
             <div
+              v-else-if="!loadingPending && usePatientGroupList"
+              class="print-center-panel__table min-h-0 flex-1 overflow-hidden"
+            >
+              <PrintCenterPatientGroupPanel
+                :rows="displayRows"
+                :columns="itemTableColumns"
+                :selected-ids="selectedRowIds"
+                :wrap-title="wrapTitleInGroup"
+                @update:selected-ids="handleGroupSelectedIds"
+              />
+            </div>
+            <div
               v-else-if="!loadingPending"
               class="print-center-panel__table min-h-0 flex-1 overflow-hidden"
             >
-              <RegisterStyleTableLayout
+              <ElTable
                 ref="pendingTableRef"
-                class="print-center-register-table h-full min-h-0 flex-1 !p-0"
+                class="print-center-register-table h-full min-h-0 flex-1"
                 :class="{
-                  'print-center-register-table--patient-group': activeDocType === 'infusion_label',
                   'print-center-register-table--specimen-merge':
                     activeDocType === 'specimen_barcode',
                 }"
-                :table-data="displayRows"
-                :loading="false"
-                :total="displayRows.length"
-                :query-params="pendingQueryParams"
-                :table-columns="registerTableColumns"
-                :show-top-query="false"
-                :show-pagination="false"
+                :data="displayRows"
+                border
+                stripe
                 row-key="id"
-                :highlight-current-row="true"
-                :span-method="handlePrintCenterSpanMethod"
+                height="100%"
+                highlight-current-row
+                :header-cell-style="L2_TABLE_HEADER_CELL_STYLE"
+                :cell-style="L2_TABLE_CELL_STYLE"
                 @selection-change="handleSelectionChange"
+                @cell-click="handlePendingCellClick"
               >
-                <template #titleText="{ row }">
-                  <span class="print-center-cell-wrap">{{ row.title }}</span>
-                </template>
-                <template #therapyTypeText="{ row }">
-                  <ElTag
-                    v-if="row.therapyTypeText"
-                    size="small"
-                    :type="infusionTherapyTagType(row.therapyTypeCode)"
-                  >
-                    {{ row.therapyTypeText }}
-                  </ElTag>
-                  <span v-else>—</span>
-                </template>
-                <template #statusText="{ row }">
-                  <ElTag
-                    size="small"
-                    :type="
-                      row.statusCode === 'pending' ||
-                      row.statusCode === 'ready' ||
-                      row.statusCode === 'executable'
-                        ? 'warning'
-                        : 'info'
-                    "
-                  >
-                    {{ row.statusText }}
-                  </ElTag>
-                </template>
-                <template #printStatusText="{ row }">
-                  <ElTag
-                    size="small"
-                    :type="row.printStatusCode === 'printed' ? 'success' : 'warning'"
-                  >
-                    {{ row.printStatusText || '未打印' }}
-                  </ElTag>
-                </template>
-              </RegisterStyleTableLayout>
+                <ElTableColumn type="selection" width="48" align="center" />
+                <ElTableColumn
+                  v-for="col in tableColumns"
+                  :key="col.key"
+                  :prop="col.key"
+                  :label="col.label"
+                  :width="col.width"
+                  :min-width="col.minWidth"
+                  :align="resolvePendingColumnAlign(col)"
+                  header-align="center"
+                  :show-overflow-tooltip="
+                    !(col.key === 'title' && WRAP_TITLE_DOC_TYPES.has(activeDocType))
+                  "
+                >
+                  <template #default="{ row }">
+                    <span
+                      v-if="col.key === 'title' && WRAP_TITLE_DOC_TYPES.has(activeDocType)"
+                      class="print-center-cell-wrap"
+                    >
+                      {{ row.title || '--' }}
+                    </span>
+                    <template v-else-if="col.key === 'therapyTypeText'">
+                      <ElTag
+                        v-if="row.therapyTypeText"
+                        :type="infusionTherapyTagType(row.therapyTypeCode)"
+                      >
+                        {{ row.therapyTypeText }}
+                      </ElTag>
+                      <span v-else>--</span>
+                    </template>
+                    <template v-else-if="col.key === 'urgencyText'">
+                      <ElTag v-if="row.urgencyText" type="danger">
+                        {{ row.urgencyText }}
+                      </ElTag>
+                      <span v-else>--</span>
+                    </template>
+                    <ElTag
+                      v-else-if="col.key === 'statusText'"
+                      :type="
+                        row.statusCode === 'pending' ||
+                        row.statusCode === 'ready' ||
+                        row.statusCode === 'executable'
+                          ? 'warning'
+                          : 'info'
+                      "
+                    >
+                      {{ row.statusText || '--' }}
+                    </ElTag>
+                    <ElTag
+                      v-else-if="col.key === 'printStatusText'"
+                      :type="row.printStatusCode === 'printed' ? 'success' : 'warning'"
+                    >
+                      {{ row.printStatusText || '未打印' }}
+                    </ElTag>
+                    <span v-else>{{ row[col.key as keyof PrintPendingRow] ?? '--' }}</span>
+                  </template>
+                </ElTableColumn>
+              </ElTable>
             </div>
             <!-- 加载中占位：保证 v-loading 有可视区域 -->
             <div v-else class="print-center-panel__loading-placeholder min-h-0 flex-1" />
@@ -1364,7 +1447,6 @@ watch(tempOrderSurgeryAnesthFilter, () => {
                 v-model="copies"
                 :min="1"
                 :max="9"
-                size="small"
                 controls-position="right"
                 class="print-center-copies"
               />

@@ -14,7 +14,9 @@ import type { DrugGroupDisplayItem, DrugGroupKey } from '#/utils/doctor-station/
 
 import { formatDateTime } from '@zxplat/utils';
 
+import { resolveInpatientTempOrderCalcRuleCode } from '#/constants/domain/order-calc-rule';
 import {
+  resolveAdviceStatusTagClassFromCode,
   resolveAdviceStatusTagTypeFromCode,
   resolveSkinTestTagTypeFromCode,
 } from '#/utils/advice/advice-status-display';
@@ -32,9 +34,18 @@ import { convertProductUnitPriceForDisplay } from '#/utils/doctor-station/produc
 import { SERVICE_CATEGORY_DISCHARGE } from '#/utils/print/constants/service-request-category-codes';
 import { sumMoneyThenCalc } from '#/utils/format/money-scale';
 import { buildServiceApplyFormExtensionText } from '#/utils/service-apply-display';
-import { resolveServiceApplyFormNo } from '#/utils/service-apply-form-group-display';
-import { TCM_DECOCTION_ACTIVITY_NAME } from '#/components/doctor-station/tcm-advice/services/tcm-prescription.service';
+import {
+  resolveServiceApplyFormNo,
+  resolveServiceApplyFormSortKey,
+} from '#/utils/service-apply-form-group-display';
+import {
+  TCM_DECOCTION_ACTIVITY_BUS_NO,
+  TCM_DECOCTION_ACTIVITY_NAME,
+} from '#/components/doctor-station/tcm-advice/services/tcm-prescription.service';
 import { simplifyTcmHerbDoseDisplay } from '#/utils/tcm-prescription-display';
+
+import type { AdviceRowItem as OutpatientAdviceRowItem } from '#/views/outpatient/doctor-station/advice/services/advice.types';
+import { prepareAdviceListRowsWithServiceApplyBoundChildren } from '#/views/outpatient/doctor-station/advice/services/advice-list';
 
 import { formatUnitPriceYuan } from './advice-format';
 import { isInpatientLongTermMedicationTherapy } from './advice-row';
@@ -44,17 +55,21 @@ import {
   INPATIENT_ENTRUST_CATEGORY_CODE,
   INPATIENT_NURSING_LEVEL_CATEGORY_CODE,
 } from './advice-tab.constants';
+import { ENTRUST_TYPE_SURGERY } from './entrust-type.constants';
 import { normalizeCatalogUnitBands } from './medication-unit-bands';
 
 /** 医嘱列表映射、成组合并、目录选品、库存展示、旧行回填 */
 
 // —— 列表 DTO → 表格行 ——
 
-/** 列表起止时间展示到分钟（YYYY-MM-DD HH:mm） */
-function formatAdviceListTimeMinute(raw: string): string {
+/** 列表时间展示到秒（YYYY-MM-DD HH:mm:ss；缺秒默认 00） */
+function formatAdviceListTimeSecond(raw: string): string {
   const full = formatDateTime(raw);
-  const matched = String(full ?? '').match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/);
-  return matched ? matched[1]! : String(full ?? '').trim();
+  const matched = String(full ?? '').match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2})(?::(\d{2}))?/);
+  if (!matched) {
+    return String(full ?? '').trim();
+  }
+  return `${matched[1]}:${matched[2] || '00'}`;
 }
 
 function resourceTypeToTypeLabel(resourceType: string): string {
@@ -65,11 +80,26 @@ function resourceTypeToTypeLabel(resourceType: string): string {
   return resourceType || '医嘱';
 }
 
+/**
+ * 列表行资源类型：住院后端以 `productTableName` 为锚（不下发 resourceType），
+ * 须与门诊同构回落，否则诊疗行无法识别 → 扩展行执行科室名被跳过（BR-IP-ORD-038）。
+ */
 export function inferAdviceRowResourceType(dto: DoctorStationAdviceRowDto): string {
   const raw = String(dto.resourceType ?? '').trim();
   if (raw) return raw.toUpperCase();
-  const tbl = String(dto.productTableName ?? '').toLowerCase();
-  if (tbl.includes('medication')) return 'MEDICATION';
+  const tbl = String(dto.productTableName ?? '')
+    .trim()
+    .toLowerCase();
+  if (tbl.includes('medication') || tbl.includes('med_')) return 'MEDICATION';
+  // 诊疗：wkf_activity_definition / service 等（住院列表真源）
+  if (tbl.includes('activity') || tbl.includes('service') || tbl.includes('wkf_')) {
+    return 'SERVICE';
+  }
+  if (tbl.includes('device') || tbl.includes('adm_')) return 'DEVICE';
+  const cat = String(dto.catalogCategoryCode ?? '').trim();
+  if (cat === '11') return 'DEVICE';
+  if (cat === '21' || cat.startsWith('21')) return 'SERVICE';
+  if (cat === '2' || cat === '3' || cat === '4') return 'MEDICATION';
   return '';
 }
 
@@ -86,8 +116,38 @@ export function isEntrustAdviceDto(
   return String(dto.adviceDisplayName ?? '').trim() === INPATIENT_ENTRUST_ACTIVITY_NAME;
 }
 
+/** 是否手术申请开立的术前嘱托（52 + basedOn 术式；与普通嘱托分轨） */
+export function isSurgeryLinkedEntrustAdviceDto(
+  dto: Pick<DoctorStationAdviceRowDto, 'basedOnServiceRequestId' | 'serviceCategoryEnum' | 'catalogCategoryCode'>,
+): boolean {
+  if (!String(dto.basedOnServiceRequestId ?? '').trim()) {
+    return false;
+  }
+  const cat =
+    String(dto.serviceCategoryEnum ?? '').trim() || String(dto.catalogCategoryCode ?? '').trim();
+  return cat === INPATIENT_ENTRUST_CATEGORY_CODE;
+}
+
+/** 是否术式行（类目 24 或类型列「手术」） */
+export function isSurgeryProcedureAdviceDto(
+  dto: Pick<DoctorStationAdviceRowDto, 'serviceCategoryEnum' | 'catalogCategoryCode' | 'catalogCategoryName'>,
+): boolean {
+  const cat =
+    String(dto.serviceCategoryEnum ?? '').trim() || String(dto.catalogCategoryCode ?? '').trim();
+  if (cat === '24') return true;
+  return String(dto.catalogCategoryName ?? '').trim() === '手术';
+}
+
 function buildAdviceContentTitle(dto: DoctorStationAdviceRowDto): string {
-  // 嘱托：内容列优先医生录入正文，禁止只显示目录名「嘱托」
+  // 术前嘱托：后端已拼「正文（关联：术式名）」，优先 contentSummary / adviceDisplayName
+  if (isSurgeryLinkedEntrustAdviceDto(dto)) {
+    const linked =
+      String(dto.contentSummary ?? '').trim() ||
+      String(dto.adviceDisplayName ?? '').trim() ||
+      String(dto.entrustContent ?? '').trim();
+    if (linked) return linked;
+  }
+  // 普通嘱托：内容列优先医生录入正文，禁止只显示目录名「嘱托」
   if (isEntrustAdviceDto(dto)) {
     const entrust = String(dto.entrustContent ?? '').trim();
     if (entrust) return entrust;
@@ -221,7 +281,8 @@ function buildAdviceListExtensionLine(dto: DoctorStationAdviceRowDto): string {
     extras.push(techLine);
   }
   // 诊疗行：扩展行展示执行科室名（与门诊同构；TECH 行与医技进度并列，如「医技已执行；检验科」）
-  if (inferAdviceRowResourceType(dto) === 'SERVICE') {
+  // 护理级别仅展示级别名称（BR-IP-ORD-026）；禁止拼执行科/院名
+  if (inferAdviceRowResourceType(dto) === 'SERVICE' && !isNursingLevelAdviceDto(dto)) {
     const dept = String(dto.performLocationName ?? '').trim();
     if (dept) {
       extras.push(dept);
@@ -260,7 +321,7 @@ function buildDischargeAdviceExtensionParts(dto: DoctorStationAdviceRowDto): str
   }
   const plannedRaw = String(ip.plannedDischargeTime ?? '').trim();
   if (plannedRaw) {
-    const plannedDisplay = formatAdviceListTimeMinute(plannedRaw) || plannedRaw;
+    const plannedDisplay = formatAdviceListTimeSecond(plannedRaw) || plannedRaw;
     // 死亡出院：扩展行展示「死亡时间」，与患者表 deceased_date 开立同步口径一致
     const timeLabel =
       String(ip.outWayCode ?? '').trim() === OUT_WAY_CODE_DEATH ? '死亡时间' : '出院时间';
@@ -365,6 +426,21 @@ export function isNursingLevelAdviceRow(
   return catalogCat === INPATIENT_NURSING_LEVEL_CATEGORY_CODE;
 }
 
+/** 列表行是否嘱托（结算后改错按钮等） */
+export function isEntrustAdviceRow(
+  row: Pick<AdviceRowItem, 'catalogCategoryCode' | 'serviceCategoryEnum' | 'type'>,
+): boolean {
+  const serviceCat = String(row.serviceCategoryEnum ?? '').trim();
+  if (serviceCat === INPATIENT_ENTRUST_CATEGORY_CODE) {
+    return true;
+  }
+  const catalogCat = String(row.catalogCategoryCode ?? '').trim();
+  if (catalogCat === INPATIENT_ENTRUST_CATEGORY_CODE) {
+    return true;
+  }
+  return String(row.type ?? '').trim() === INPATIENT_ENTRUST_ACTIVITY_NAME;
+}
+
 /** 护理级别须固定展示在医嘱列表第一行（AS-IP-DOR-003 展示习惯） */
 export function pinNursingLevelAdviceRowsToFirst(rows: readonly AdviceRowItem[]): AdviceRowItem[] {
   if (rows.length <= 1) return [...rows];
@@ -397,17 +473,30 @@ export function mapAdviceListRowDto(dto: DoctorStationAdviceRowDto): AdviceRowIt
   // 起止时间列：时间与人名分行展示（BR-IP-ORD-031）；原始值供点选改时回填
   const orderingDoctor = (dto.authoredByName || '').trim() || '—';
   const stopperName = String(dto.stopperName ?? '').trim();
+  // 开立/停嘱展示到秒（缺秒默认 00）
   const openedRaw = String(dto.reqOpenedTime ?? '').trim();
-  const startTime = openedRaw ? formatAdviceListTimeMinute(openedRaw) : '';
+  const startTime = openedRaw ? formatAdviceListTimeSecond(openedRaw) : '';
   const stopRaw = String(dto.stopTime ?? '').trim();
-  const endTime = stopRaw ? formatAdviceListTimeMinute(stopRaw) : undefined;
+  const endTime = stopRaw ? formatAdviceListTimeSecond(stopRaw) : undefined;
   const content = buildAdviceContentTitle(dto);
   const dosageLine = buildAdviceDosageSummaryLine(dto);
   const extension = buildAdviceListExtensionLine(dto);
-  // 嘱托类型列展示「嘱托」类目名（与长/临 therapy 文案并列）
-  const typeLabel = isEntrustAdviceDto(dto)
-    ? INPATIENT_ENTRUST_ACTIVITY_NAME
-    : String(dto.catalogCategoryName ?? '').trim() || resourceTypeToTypeLabel(resourceType);
+  // 类型列：术前嘱托 / 手术嘱托→手术 / 普通嘱托 / 术式行 / 其它目录名
+  let typeLabel = String(dto.catalogCategoryName ?? '').trim();
+  if (isSurgeryLinkedEntrustAdviceDto(dto)) {
+    typeLabel = '术前嘱托';
+  } else if (
+    isEntrustAdviceDto(dto) &&
+    String(dto.entrustTypeEnum ?? '').trim() === ENTRUST_TYPE_SURGERY
+  ) {
+    typeLabel = '手术';
+  } else if (isEntrustAdviceDto(dto)) {
+    typeLabel = INPATIENT_ENTRUST_ACTIVITY_NAME;
+  } else if (isSurgeryProcedureAdviceDto(dto)) {
+    typeLabel = '手术';
+  } else if (!typeLabel) {
+    typeLabel = resourceTypeToTypeLabel(resourceType);
+  }
 
   return {
     key,
@@ -435,6 +524,7 @@ export function mapAdviceListRowDto(dto: DoctorStationAdviceRowDto): AdviceRowIt
     skinTestText: skinTestDisplayText(dto),
     skinTestOutcomeCode: String(dto.skinTestOutcomeCode ?? '').trim() || undefined,
     basedOnMedicationRequestId: String(dto.basedOnMedicationRequestId ?? '').trim() || undefined,
+    basedOnServiceRequestId: String(dto.basedOnServiceRequestId ?? '').trim() || undefined,
     needAppendSkinTestFlag: Boolean(dto.needAppendSkinTestFlag),
     dosageText: dosageLine || undefined,
     oralPackageBatchInventoryApplied: Boolean(
@@ -442,6 +532,7 @@ export function mapAdviceListRowDto(dto: DoctorStationAdviceRowDto): AdviceRowIt
     ),
     oralPackageRemainText: buildOralPackageRemainExtensionLine(dto) || undefined,
     productTableName: String(dto.productTableName ?? '').trim() || undefined,
+    productBusNo: String(dto.productBusNo ?? '').trim() || undefined,
     sortNumber: normalizedListSortNumber(dto.sortNumber),
     skinTestFlag: dto.skinTestFlag,
     resourceType,
@@ -454,6 +545,10 @@ export function mapAdviceListRowDto(dto: DoctorStationAdviceRowDto): AdviceRowIt
       therapyTypeLabel(String(dto.therapyTypeCode ?? '')) ||
       undefined,
     entrustContent: String(dto.entrustContent ?? '').trim() || undefined,
+    entrustTypeEnum: String(dto.entrustTypeEnum ?? '').trim() || undefined,
+    isAuthoredByCurrentUser: Boolean(dto.isAuthoredByCurrentUser),
+    anesthesiaMethodCode: String(dto.anesthesiaMethodCode ?? '').trim() || undefined,
+    anesthetistId: String(dto.anesthetistId ?? '').trim() || undefined,
     remark: String(dto.remark ?? '').trim() || undefined,
     rateCode: String(dto.rateCode ?? '').trim() || undefined,
     productDefinitionId: String(dto.productDefinitionId ?? '').trim() || undefined,
@@ -495,6 +590,7 @@ export function mapAdviceListRowDto(dto: DoctorStationAdviceRowDto): AdviceRowIt
     performOrgId: String(dto.performLocationId ?? '').trim() || undefined,
     performOrgName: String(dto.performLocationName ?? '').trim() || undefined,
     applyFormNo: resolveServiceApplyFormNo(dto.prescriptionNo),
+    encounterDiagnosisIds: String(dto.encounterDiagnosisIds ?? '').trim() || undefined,
     serviceRequestDetails: dto.serviceRequestDetails ?? undefined,
     serviceCategoryEnum: String(dto.serviceCategoryEnum ?? '').trim() || undefined,
     catalogCategoryCode: String(dto.catalogCategoryCode ?? '').trim() || undefined,
@@ -594,6 +690,7 @@ export function mapCatalogRowToOption(row: DoctorStationAdviceCatalogRowDto): Ad
     rateCode: row.rateCode ? String(row.rateCode).trim() : undefined,
     methodCode: row.methodCode ? String(row.methodCode).trim() : undefined,
     injectFlag: row.injectFlag === true,
+    ...(row.skinTestFlag === true ? { skinTestFlag: true } : {}),
     productDefinitionId: defId,
     productTableName: tbl,
     categoryCode: String(row.categoryCode ?? '').trim() || undefined,
@@ -602,10 +699,9 @@ export function mapCatalogRowToOption(row: DoctorStationAdviceCatalogRowDto): Ad
     ...(orgName ? { defaultPerformOrgName: orgName } : {}),
     ...(uCode ? { defaultUnitCode: uCode } : {}),
     ...(uName ? { defaultUnitName: uName } : {}),
-    // 住院临嘱用目录「住院临时医嘱拆分属性」；缺省回落门诊拆分属性
+    // 住院临嘱总量规则：thoPartAttributeEnum（住院临时医嘱拆分属性）优先，归一到 partAttributeEnum
     ...(() => {
-      const partAttr =
-        String(row.thoPartAttributeEnum ?? '').trim() || String(row.partAttributeEnum ?? '').trim();
+      const partAttr = resolveInpatientTempOrderCalcRuleCode(row);
       return partAttr ? { partAttributeEnum: partAttr } : {};
     })(),
     ...(row.chrgitmLv !== null && row.chrgitmLv !== undefined && String(row.chrgitmLv).trim() !== ''
@@ -643,8 +739,13 @@ function pickPositiveCatalogDoseField(
 
 export function getAdviceStatusTagType(
   row: AdviceRowItem,
-): 'danger' | 'info' | 'primary' | 'success' | 'warning' {
+): 'danger' | 'info' | 'primary' | 'success' | 'warning' | undefined {
   return resolveAdviceStatusTagTypeFromCode(row.statusEnum);
+}
+
+/** 签发状态列自定义 class：仅 COMPLETED 为黑白灰，其余 undefined */
+export function getAdviceStatusTagClass(row: AdviceRowItem): string | undefined {
+  return resolveAdviceStatusTagClassFromCode(row.statusEnum);
 }
 
 /** 皮试列 Tag 类型：仅认 skinTestOutcomeCode / skinTestFlag */
@@ -665,8 +766,23 @@ export function flattenAdviceRowsForResourceOps(rows: AdviceRowItem[]): AdviceRo
     } else {
       out.push(r);
     }
+    const bound = r.serviceApplyBoundRows;
+    if (bound !== undefined && bound.length > 0) {
+      out.push(...bound);
+    }
   }
   return out;
+}
+
+/**
+ * 开立列表：同申请单合并后，耗材/采血费等派生项挂主行辅助行（复用门诊挂载口径）。
+ */
+export function prepareInpatientAdviceListWithServiceApplyBoundChildren(
+  mergedRows: readonly AdviceRowItem[],
+): AdviceRowItem[] {
+  return prepareAdviceListRowsWithServiceApplyBoundChildren(
+    mergedRows as unknown as OutpatientAdviceRowItem[],
+  ) as unknown as AdviceRowItem[];
 }
 
 /** 医嘱列表开立时间排序：升序=先开在上，倒序=后开在上（默认） */
@@ -675,7 +791,8 @@ export type AdviceListTimeSortOrder = 'asc' | 'desc';
 /**
  * 列表排序：按开立时间（reqOpenedTime）；
  * 成组药聚邻——倒序用组内最晚、升序用组内最早作为簇位置，组内再按各自开立时间排；
- * 皮试检查 companion 与 based_on 皮试药同簇（药在前）。
+ * 皮试检查 companion 与 based_on 皮试药同簇（药在前）；
+ * 术前嘱托与 based_on 术式同簇（术式在前）。
  * @param timeSortOrder 默认倒序（后开的在上）
  */
 function sortDoctorStationAdviceRowsStable(
@@ -684,8 +801,12 @@ function sortDoctorStationAdviceRowsStable(
 ): DoctorStationAdviceRowDto[] {
   // 成组药簇位置：倒序取组内最晚、升序取组内最早，避免同组被拆开
   const groupClusterOpenedAt = new Map<string, string>();
+  // 同申请单号聚邻：簇位置取组内最早/最晚开立时刻
+  const applyFormClusterOpenedAt = new Map<string, string>();
   // 皮试药 requestId → 开立时刻，供 companion 同簇
   const medicationOpenedAt = new Map<string, string>();
+  // 术式 requestId → 开立时刻，供术前嘱托同簇
+  const surgeryOpenedAt = new Map<string, string>();
   for (const row of rows) {
     const openedAt = resolveAdviceOpenedAtSortKey(row);
     const groupKey = medicationGroupMergeKey(row);
@@ -701,17 +822,48 @@ function sortDoctorStationAdviceRowsStable(
         groupClusterOpenedAt.set(String(groupKey), openedAt);
       }
     }
+    const formNo = resolveServiceApplyFormNo(row.prescriptionNo);
+    if (formNo && openedAt !== '') {
+      const existing = applyFormClusterOpenedAt.get(formNo);
+      if (existing === undefined) {
+        applyFormClusterOpenedAt.set(formNo, openedAt);
+      } else if (timeSortOrder === 'asc') {
+        if (openedAt.localeCompare(existing) < 0) {
+          applyFormClusterOpenedAt.set(formNo, openedAt);
+        }
+      } else if (openedAt.localeCompare(existing) > 0) {
+        applyFormClusterOpenedAt.set(formNo, openedAt);
+      }
+    }
     if (inferAdviceRowResourceType(row) === 'MEDICATION' && openedAt !== '') {
       const rid = String(row.requestId ?? '').trim();
       if (rid) {
         medicationOpenedAt.set(rid, openedAt);
       }
     }
+    if (isSurgeryProcedureAdviceDto(row) && openedAt !== '') {
+      const rid = String(row.requestId ?? '').trim();
+      if (rid) {
+        surgeryOpenedAt.set(rid, openedAt);
+      }
+    }
   }
 
   return rows.toSorted((a, b) => {
-    const aTime = resolveAdviceClusterOpenedAtSortKey(a, groupClusterOpenedAt, medicationOpenedAt);
-    const bTime = resolveAdviceClusterOpenedAtSortKey(b, groupClusterOpenedAt, medicationOpenedAt);
+    const aTime = resolveAdviceClusterOpenedAtSortKey(
+      a,
+      groupClusterOpenedAt,
+      medicationOpenedAt,
+      surgeryOpenedAt,
+      applyFormClusterOpenedAt,
+    );
+    const bTime = resolveAdviceClusterOpenedAtSortKey(
+      b,
+      groupClusterOpenedAt,
+      medicationOpenedAt,
+      surgeryOpenedAt,
+      applyFormClusterOpenedAt,
+    );
     // 无开立时刻的草稿排后（升/倒序均靠后）
     if (aTime === '' && bTime !== '') return 1;
     if (aTime !== '' && bTime === '') return -1;
@@ -719,6 +871,14 @@ function sortDoctorStationAdviceRowsStable(
       timeSortOrder === 'asc' ? aTime.localeCompare(bTime) : bTime.localeCompare(aTime);
     if (timeCompare !== 0) {
       return timeCompare;
+    }
+
+    // 同簇时刻下申请单号聚邻，保证连续合并
+    const formCmp = resolveServiceApplyFormSortKey(a.prescriptionNo).localeCompare(
+      resolveServiceApplyFormSortKey(b.prescriptionNo),
+    );
+    if (formCmp !== 0) {
+      return formCmp;
     }
 
     const ag = medicationGroupMergeKey(a);
@@ -738,6 +898,16 @@ function sortDoctorStationAdviceRowsStable(
     // 皮试药在前、companion 在后（同簇内）
     const rankCmp = resolveSkinTestCompanionRank(a) - resolveSkinTestCompanionRank(b);
     if (rankCmp !== 0) return rankCmp;
+
+    const aSurg = resolveSurgeryClusterKey(a);
+    const bSurg = resolveSurgeryClusterKey(b);
+    const aSurgSort = aSurg === '' ? '\uFFFF' : aSurg;
+    const bSurgSort = bSurg === '' ? '\uFFFF' : bSurg;
+    const surgCmp = aSurgSort.localeCompare(bSurgSort);
+    if (surgCmp !== 0) return surgCmp;
+
+    const surgRankCmp = resolveSurgeryClusterRank(a) - resolveSurgeryClusterRank(b);
+    if (surgRankCmp !== 0) return surgRankCmp;
 
     // 同组成组药：再按各自开立时间排（与列表升/倒序一致）
     const aOpened = resolveAdviceOpenedAtSortKey(a);
@@ -759,17 +929,33 @@ function resolveAdviceOpenedAtSortKey(dto: DoctorStationAdviceRowDto): string {
   return String(dto.reqOpenedTime ?? '').trim();
 }
 
-/** 簇排序键：成组药用组内最早/最晚（由调用方预计算）；皮试 companion 用锚定药开立时刻。 */
+/** 簇排序键：申请单/成组药用组内最早/最晚；皮试 companion / 术前嘱托用锚定开立时刻。 */
 function resolveAdviceClusterOpenedAtSortKey(
   dto: DoctorStationAdviceRowDto,
   groupClusterOpenedAt: ReadonlyMap<string, string>,
   medicationOpenedAt: ReadonlyMap<string, string>,
+  surgeryOpenedAt: ReadonlyMap<string, string> = new Map(),
+  applyFormClusterOpenedAt: ReadonlyMap<string, string> = new Map(),
 ): string {
+  const formNo = resolveServiceApplyFormNo(dto.prescriptionNo);
+  if (formNo) {
+    const formCluster = applyFormClusterOpenedAt.get(formNo);
+    if (formCluster) {
+      return formCluster;
+    }
+  }
   const basedOnMed = String(dto.basedOnMedicationRequestId ?? '').trim();
   if (basedOnMed) {
     const linked = medicationOpenedAt.get(basedOnMed);
     if (linked !== undefined && linked !== '') {
       return linked;
+    }
+  }
+  const basedOnSr = String(dto.basedOnServiceRequestId ?? '').trim();
+  if (basedOnSr && isSurgeryLinkedEntrustAdviceDto(dto)) {
+    const linkedSurgery = surgeryOpenedAt.get(basedOnSr);
+    if (linkedSurgery !== undefined && linkedSurgery !== '') {
+      return linkedSurgery;
     }
   }
   const groupKey = medicationGroupMergeKey(dto);
@@ -799,12 +985,39 @@ function resolveSkinTestCompanionRank(dto: DoctorStationAdviceRowDto): number {
   return 2;
 }
 
+/** 手术簇聚邻键：术式=自身；术前嘱托=basedOn；其它空。 */
+function resolveSurgeryClusterKey(dto: DoctorStationAdviceRowDto): string {
+  if (isSurgeryLinkedEntrustAdviceDto(dto)) {
+    return String(dto.basedOnServiceRequestId ?? '').trim();
+  }
+  if (isSurgeryProcedureAdviceDto(dto)) {
+    return String(dto.requestId ?? '').trim();
+  }
+  return '';
+}
+
+/** 同手术簇内次序：术式 0，术前嘱托 1，其它 2。 */
+function resolveSurgeryClusterRank(dto: DoctorStationAdviceRowDto): number {
+  if (isSurgeryLinkedEntrustAdviceDto(dto)) return 1;
+  if (isSurgeryProcedureAdviceDto(dto)) return 0;
+  return 2;
+}
+
 function medicationGroupMergeKey(dto: DoctorStationAdviceRowDto): DrugGroupKey {
   if (inferAdviceRowResourceType(dto) !== 'MEDICATION') return '';
   // 中药饮片按方合并，不走西药 groupId 成组
   if (isTcmHerbAdviceDto(dto)) return '';
   const gid = String(dto.groupId ?? '').trim();
   return gid === '' ? '' : gid;
+}
+
+/** 列表合并键：同申请单号成组；药品仍按 groupId（对齐门诊） */
+function adviceListGroupMergeKey(dto: DoctorStationAdviceRowDto): DrugGroupKey {
+  const formNo = resolveServiceApplyFormNo(dto.prescriptionNo);
+  if (formNo) {
+    return `apply:${formNo}`;
+  }
+  return medicationGroupMergeKey(dto);
 }
 
 function doctorStationAdviceRowDtoToDrugGroupItem(
@@ -889,6 +1102,19 @@ function pickGroupSpeedFromAdviceSlice(slice: readonly DoctorStationAdviceRowDto
   return {};
 }
 
+/** 成组同备注：取组内首条非空 remark（备注常写在加药行，溶媒首行可能为空） */
+function pickGroupRemarkFromAdviceSlice(
+  slice: readonly DoctorStationAdviceRowDto[],
+): string | undefined {
+  for (const dto of slice) {
+    const remark = String(dto.remark ?? '').trim();
+    if (remark) {
+      return remark;
+    }
+  }
+  return undefined;
+}
+
 /** 病案首页医嘱列表：中药方标题（与纸质/旧系统汤剂块一致） */
 const TCM_LIST_PRESCRIPTION_TITLE = '中药汤剂';
 
@@ -937,7 +1163,7 @@ function isMedicationProductAdviceDto(dto: DoctorStationAdviceRowDto): boolean {
 
 /**
  * 是否代煎 companion。
- * 活动名对齐后端 DECOCTION_ACTIVITY_NAME；皮试 hint 会改展示名，故同时认 basedOn / 同方处方号。
+ * 优先按保留 bus_no；皮试 hint 会改展示名，故同时认 basedOn / 同方处方号。
  */
 function isDecoctionCompanionDto(
   dto: DoctorStationAdviceRowDto,
@@ -947,10 +1173,7 @@ function isDecoctionCompanionDto(
   if (isTcmHerbAdviceDto(dto) || isMedicationProductAdviceDto(dto)) {
     return false;
   }
-  const name = stripAdviceLinkedHint(
-    String(dto.adviceDisplayName ?? dto.contentSummary ?? '').trim(),
-  );
-  if (name === TCM_DECOCTION_ACTIVITY_NAME) {
+  if (String(dto.productBusNo ?? '').trim() === TCM_DECOCTION_ACTIVITY_BUS_NO) {
     return true;
   }
   const basedOn = String(dto.basedOnMedicationRequestId ?? '').trim();
@@ -1218,7 +1441,7 @@ export function mergeMedicationAdviceRowsForListDisplay(
   }
   const sorted = sortDoctorStationAdviceRowsStable(restDtos, timeSortOrder);
   const westernMerged = mergeConsecutiveRowsByDrugGroup(sorted, {
-    getGroupKey: medicationGroupMergeKey,
+    getGroupKey: adviceListGroupMergeKey,
     toGroupItem: doctorStationAdviceRowDtoToDrugGroupItem,
     buildMergedRow: ({ slice, groupItems }) => {
       const members = slice.map((d) => mapAdviceListRowDto(d));
@@ -1230,18 +1453,26 @@ export function mergeMedicationAdviceRowsForListDisplay(
       if (slice.length === 1) {
         return { ...firstMember };
       }
+      const formNo = resolveServiceApplyFormNo(headDto.prescriptionNo);
       const gid = String(headDto.groupId ?? '').trim();
       const idPart = slice.map((d) => String(d.requestId ?? '').trim()).join('&');
-      // 并组后扩展行不能只看首行：溶媒常无滴速，加药行才有
+      const key = formNo
+        ? `merged-apply-${formNo}-${idPart}`
+        : gid
+          ? `merged-med-${gid}-${idPart}`
+          : `merged-med-${idPart}`;
+      // 并组后扩展行不能只看首行：溶媒常无滴速/备注，加药行才有
       const groupSpeed = pickGroupSpeedFromAdviceSlice(slice);
+      const groupRemark = pickGroupRemarkFromAdviceSlice(slice);
       const extensionDto: DoctorStationAdviceRowDto = {
         ...headDto,
         speedCode: groupSpeed.speedCode ?? headDto.speedCode,
         speedName: groupSpeed.speedName ?? headDto.speedName,
+        remark: groupRemark ?? headDto.remark,
       };
       return {
         ...firstMember,
-        key: gid ? `merged-med-${gid}-${idPart}` : `merged-med-${idPart}`,
+        key,
         lineTotalAmount: sumSliceLinePriceY(slice),
         groupItems,
         mergedAdviceRows: members,

@@ -75,6 +75,21 @@ public class EncounterMedicationDispenseSlipRowDto {
     @Schema(description = "发放库房名称")
     private String dispenseLocationName;
 
+    /**
+     * 发放事实货位主键（{@code med_medication_dispense.location_store_id}）。
+     *
+     * <p>住院不可手调；核发 FIFO 命中后回写。可空=库房级。前端只读展示扣减货位。</p>
+     */
+    @Schema(description = "发放货位主键")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long locationStoreId;
+
+    /**
+     * 发放货位展示名；{@link #locationStoreId} 为空且库房有启用货位时为「库房级」。
+     */
+    @Schema(description = "发放货位名称")
+    private String locationStoreName;
+
     /** 批号。 */
     @Schema(description = "批号")
     private String lotNumber;

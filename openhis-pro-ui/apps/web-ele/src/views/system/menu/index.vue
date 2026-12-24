@@ -1,17 +1,25 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 菜单树列表（L2）：服务端分页 + 树表，对齐原树表展开与操作（已弃 TableLayout）。
+ */
 import type { Menu, PageMenuParams, UpdateMenuParams } from '#/api/core/system/menu.types';
 
-import { computed, onMounted, ref } from 'vue';
+import { onMounted, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 import { useAccessStore } from '@zxplat/stores';
 import { IconifyIcon } from '@zxplat/icons';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage, ElMessageBox, ElSwitch, ElTag } from 'element-plus';
+import {
+  ElButton,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElSwitch,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
 import {
   deleteMenuApi,
@@ -21,9 +29,11 @@ import {
   pageMenuApi,
   updateMenuApi,
 } from '#/api/core/system/menu';
-
 import { resetAndRefreshAccessRoutes } from '#/router/access-init';
 import { router } from '#/router';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 import EditDialog from './edit-dialog.vue';
 
@@ -35,101 +45,30 @@ const accessStore = useAccessStore();
 
 const queryParams = ref<PageMenuParams>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
   keyword: '',
 });
 
 const tableData = ref<Menu[]>([]);
-const allMenus = ref<Menu[]>([]); // 存储所有菜单树，用于编辑对话框的父菜单选择
+/** 全量菜单树，供编辑弹窗父级选择 */
+const allMenus = ref<Menu[]>([]);
 const loading = ref(false);
 const total = ref(0);
 
-const tableColumns: TableColumn[] = [
-  {
-    type: 'index',
-    label: '序号',
-  },
-  {
-    prop: 'name',
-    label: '菜单名称',
-    treeNode: true,
-    width: 200,
-  },
-  {
-    prop: 'displayName',
-    label: '显示名称',
-    width: 200,
-  },
-  {
-    prop: 'icon',
-    label: '图标',
-    width: 80,
-    slot: 'icon',
-    align: 'center',
-  },
-  {
-    prop: 'path',
-    label: '路由路径',
-    width: 200,
-  },
-  {
-    prop: 'component',
-    label: '组件路径',
-  },
+const dialogVisible = ref(false);
+const dialogFormData = ref<Partial<Menu>>({});
+const hiddenUpdatingIds = ref<Set<string>>(new Set());
 
-  {
-    prop: 'sortOrder',
-    label: '排序',
-    width: 80,
-    align: 'center',
-  },
-  {
-    prop: 'isHidden',
-    label: '是否隐藏',
-    slot: 'isHidden',
-    align: 'center',
-    width: 100,
-  },
-  {
-    prop: 'isEnabled',
-    label: '状态',
-    slot: 'isEnabled',
-    align: 'center',
-    width: 100,
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-    width: 250,
-  },
-];
-
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '请输入菜单名称或路径',
-    clearable: true,
-  },
-]);
-
-// 加载所有菜单树（用于编辑对话框的父菜单选择）
-const loadAllMenus = async () => {
-  try {
-    const response = await getMenuTreeApi();
-    const data = (response as unknown as { data?: Menu[] }).data || (response as Menu[]);
-    allMenus.value = Array.isArray(data) ? data : [];
-  } catch (error) {
-    console.error('加载菜单树失败:', error);
-    allMenus.value = [];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
   }
-};
+  return String(v);
+}
 
-// 递归排序树形数据
-const sortTreeData = (data: Menu[]): Menu[] => {
+/** 递归按 sortOrder 排序子树 */
+function sortTreeData(data: Menu[]): Menu[] {
   return data
     .map((item) => ({
       ...item,
@@ -140,10 +79,22 @@ const sortTreeData = (data: Menu[]): Menu[] => {
       const bOrder = b.sortOrder ?? 0;
       return aOrder - bOrder;
     });
-};
+}
 
-// 加载分页数据
-const loadData = async () => {
+/** 加载全量菜单树（编辑弹窗父级） */
+async function loadAllMenus() {
+  try {
+    const response = await getMenuTreeApi();
+    const data = (response as unknown as { data?: Menu[] }).data || (response as Menu[]);
+    allMenus.value = Array.isArray(data) ? data : [];
+  } catch (error: unknown) {
+    console.error('加载菜单树失败:', error);
+    allMenus.value = [];
+  }
+}
+
+/** 分页拉取菜单树 */
+async function loadData() {
   loading.value = true;
   try {
     const response = await pageMenuApi({
@@ -153,8 +104,7 @@ const loadData = async () => {
     });
     const content = response.content || [];
     tableData.value = sortTreeData(content);
-    const responseData = response;
-    total.value = responseData.totalCount;
+    total.value = Number(response.totalCount) || 0;
   } catch {
     ElMessage.error('加载数据失败，请稍后重试');
     tableData.value = [];
@@ -162,53 +112,70 @@ const loadData = async () => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-// 查询处理
-const handleQuery = (params: { keyword?: string }) => {
-  if (params.keyword !== undefined) {
-    queryParams.value.keyword = params.keyword || '';
-  }
+/** 查询（回到第一页） */
+function handleSearch() {
   queryParams.value.pageNo = 1;
-  loadData();
-};
+  void loadData();
+}
 
-const handleReset = () => {
+/** 关键词回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 重置筛选 */
+function handleReset() {
   queryParams.value = {
     pageNo: 1,
-    pageSize: 50,
+    pageSize: 20,
     keyword: '',
   };
-  loadData();
-};
+  void loadData();
+}
 
-const handlePagination = (pagination: { limit: number; page: number }) => {
-  queryParams.value.pageNo = pagination.page;
-  queryParams.value.pageSize = pagination.limit;
-  loadData();
-};
+/** 底栏分页 */
+function handlePagination(payload: { page: number; limit: number }) {
+  queryParams.value.pageNo = payload.page;
+  queryParams.value.pageSize = payload.limit;
+  void loadData();
+}
 
-const dialogVisible = ref(false);
-const dialogFormData = ref<Partial<Menu>>({});
-
-const handleAdd = () => {
+/** 打开新增根菜单 */
+function handleAdd() {
   dialogFormData.value = {};
   dialogVisible.value = true;
-};
+}
 
-const handleAddChild = (row: Menu) => {
+/** 打开新增子菜单 */
+function handleAddChild(row: Menu) {
   dialogFormData.value = {
     parentId: row.id,
   };
   dialogVisible.value = true;
-};
+}
 
-const handleEdit = (row: Menu) => {
+/** 打开编辑 */
+function handleEdit(row: Menu) {
   dialogFormData.value = { ...row };
   dialogVisible.value = true;
-};
+}
 
-const handleEnable = async (row: Menu) => {
+/** 菜单变更后刷新动态路由 */
+async function refreshRoutesAfterMenuChange() {
+  if (!accessStore.accessToken) {
+    return;
+  }
+  try {
+    await resetAndRefreshAccessRoutes(router);
+  } catch (error: unknown) {
+    console.error('[MenuList] refresh routes after menu change failed', error);
+  }
+}
+
+/** 启用菜单 */
+async function handleEnable(row: Menu) {
   if (!row.id) {
     ElMessage.warning('缺少菜单ID');
     return;
@@ -222,34 +189,27 @@ const handleEnable = async (row: Menu) => {
     });
     await enableMenuApi({ id: row.id });
     ElMessage.success('启用成功');
-    loadData();
-  } catch (error: any) {
+    void loadData();
+  } catch (error: unknown) {
     if (error !== 'cancel') {
+      const err = error as {
+        message?: string;
+        msg?: string;
+        response?: { data?: { message?: string; msg?: string } };
+      };
       const errorMessage =
-        error?.response?.data?.msg ||
-        error?.response?.data?.message ||
-        error?.message ||
-        error?.msg ||
+        err.response?.data?.msg ||
+        err.response?.data?.message ||
+        err.message ||
+        err.msg ||
         '启用失败，请稍后重试';
       ElMessage.error(errorMessage);
     }
   }
-};
+}
 
-const hiddenUpdatingIds = ref<Set<string>>(new Set());
-
-const refreshRoutesAfterMenuChange = async () => {
-  if (!accessStore.accessToken) {
-    return;
-  }
-  try {
-    await resetAndRefreshAccessRoutes(router);
-  } catch (error) {
-    console.error('[MenuList] refresh routes after menu change failed', error);
-  }
-};
-
-const handleToggleHidden = async (row: Menu, value: boolean) => {
+/** 切换是否隐藏 */
+async function handleToggleHidden(row: Menu, value: boolean) {
   if (!row.id) {
     ElMessage.warning('缺少菜单ID');
     return;
@@ -271,21 +231,27 @@ const handleToggleHidden = async (row: Menu, value: boolean) => {
     });
     ElMessage.success(value ? '已隐藏' : '已取消隐藏');
     await refreshRoutesAfterMenuChange();
-  } catch (error: any) {
+  } catch (error: unknown) {
     row.isHidden = previous;
+    const err = error as {
+      message?: string;
+      msg?: string;
+      response?: { data?: { message?: string; msg?: string } };
+    };
     const errorMessage =
-      error?.response?.data?.msg ||
-      error?.response?.data?.message ||
-      error?.message ||
-      error?.msg ||
+      err.response?.data?.msg ||
+      err.response?.data?.message ||
+      err.message ||
+      err.msg ||
       '更新隐藏状态失败，请稍后重试';
     ElMessage.error(errorMessage);
   } finally {
     hiddenUpdatingIds.value.delete(row.id);
   }
-};
+}
 
-const handleDisable = async (row: Menu) => {
+/** 停用菜单 */
+async function handleDisable(row: Menu) {
   if (!row.id) {
     ElMessage.warning('缺少菜单ID');
     return;
@@ -299,21 +265,27 @@ const handleDisable = async (row: Menu) => {
     });
     await disableMenuApi({ id: row.id });
     ElMessage.success('停用成功');
-    loadData();
-  } catch (error: any) {
+    void loadData();
+  } catch (error: unknown) {
     if (error !== 'cancel') {
+      const err = error as {
+        message?: string;
+        msg?: string;
+        response?: { data?: { message?: string; msg?: string } };
+      };
       const errorMessage =
-        error?.response?.data?.msg ||
-        error?.response?.data?.message ||
-        error?.message ||
-        error?.msg ||
+        err.response?.data?.msg ||
+        err.response?.data?.message ||
+        err.message ||
+        err.msg ||
         '停用失败，请稍后重试';
       ElMessage.error(errorMessage);
     }
   }
-};
+}
 
-const handleDelete = async (row: Menu) => {
+/** 删除菜单 */
+async function handleDelete(row: Menu) {
   if (!row.id) {
     ElMessage.warning('缺少菜单ID');
     return;
@@ -327,95 +299,171 @@ const handleDelete = async (row: Menu) => {
     });
     await deleteMenuApi({ id: row.id });
     ElMessage.success('删除成功');
-    loadData();
-  } catch (error: any) {
+    void loadData();
+  } catch (error: unknown) {
     if (error !== 'cancel') {
+      const err = error as {
+        message?: string;
+        msg?: string;
+        response?: { data?: { message?: string; msg?: string } };
+      };
       const errorMessage =
-        error?.response?.data?.msg ||
-        error?.response?.data?.message ||
-        error?.message ||
-        error?.msg ||
+        err.response?.data?.msg ||
+        err.response?.data?.message ||
+        err.message ||
+        err.msg ||
         '删除失败，请稍后重试';
       ElMessage.error(errorMessage);
     }
   }
-};
+}
 
-const handleDialogSuccess = async () => {
-  loadData();
-  loadAllMenus();
+/** 弹窗保存成功后刷新 */
+async function handleDialogSuccess() {
+  void loadData();
+  void loadAllMenus();
   await refreshRoutesAfterMenuChange();
-};
+}
 
 onMounted(() => {
-  loadAllMenus();
-  loadData();
+  void loadAllMenus();
+  void loadData();
 });
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams as any"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :expand-all="true"
-      :show-side-query="false"
-      :show-top-query="true"
-      :show-pagination="true"
-      :tree="true"
-      :tree-config="{
-        children: 'children',
-        indent: 20,
-        line: false,
-        expandAll: true,
-        accordion: false,
-        trigger: 'default',
-      }"
-      row-key="id"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize || 20"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="请输入菜单名称或路径"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="handleAdd">新增</ElButton>
       </template>
 
-      <template #icon="{ row }">
-        <IconifyIcon v-if="row.icon" :icon="row.icon" class="mx-auto size-5" />
-        <span v-else class="text-gray-400">-</span>
-      </template>
-
-      <template #isHidden="{ row }">
-        <ElSwitch
-          :model-value="row.isHidden"
-          :disabled="hiddenUpdatingIds.has(row.id)"
-          @click.stop
-          @change="(value) => handleToggleHidden(row, value === true)"
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        default-expand-all
+        :tree-props="{ children: 'children', hasChildren: 'hasChildren' }"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          prop="name"
+          label="菜单名称"
+          width="200"
+          align="left"
+          header-align="left"
+          show-overflow-tooltip
         />
-      </template>
-
-      <template #isEnabled="{ row }">
-        <ElTag :type="row.isEnabled ? 'success' : 'warning'">
-          {{ row.isEnabled ? '启用' : '停用' }}
-        </ElTag>
-      </template>
-
-      <template #action="{ row }">
-        <ElButton type="primary" link @click.stop="handleEdit(row)"> 编辑 </ElButton>
-        <ElButton type="success" link @click.stop="handleAddChild(row)"> 新增 </ElButton>
-        <ElButton v-if="!row.isEnabled" type="success" link @click.stop="handleEnable(row)">
-          启用
-        </ElButton>
-        <ElButton v-if="row.isEnabled" type="warning" link @click.stop="handleDisable(row)">
-          停用
-        </ElButton>
-        <ElButton type="danger" link @click.stop="handleDelete(row)"> 删除 </ElButton>
-      </template>
-    </TableLayout>
+        <ElTableColumn
+          prop="displayName"
+          label="显示名称"
+          width="200"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.displayName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="icon" label="图标" width="80" align="center">
+          <template #default="{ row }">
+            <IconifyIcon v-if="row.icon" :icon="row.icon" class="mx-auto size-5" />
+            <span v-else class="text-gray-400">--</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="path"
+          label="路由路径"
+          width="200"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.path) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="component"
+          label="组件路径"
+          min-width="160"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.component) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="sortOrder" label="排序" width="80" align="center">
+          <template #default="{ row }">
+            {{ row.sortOrder ?? '--' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="isHidden" label="是否隐藏" width="100" align="center">
+          <template #default="{ row }">
+            <ElSwitch
+              :model-value="row.isHidden"
+              :disabled="hiddenUpdatingIds.has(row.id)"
+              @click.stop
+              @change="(value) => handleToggleHidden(row, value === true)"
+            />
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="isEnabled" label="状态" width="100" align="center">
+          <template #default="{ row }">
+            <ElTag :type="row.isEnabled ? 'success' : 'warning'" effect="plain">
+              {{ row.isEnabled ? '启用' : '停用' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="250" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+            <ElButton type="success" link @click.stop="handleAddChild(row)">新增</ElButton>
+            <ElButton v-if="!row.isEnabled" type="success" link @click.stop="handleEnable(row)">
+              启用
+            </ElButton>
+            <ElButton v-if="row.isEnabled" type="warning" link @click.stop="handleDisable(row)">
+              停用
+            </ElButton>
+            <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <EditDialog
       v-model:visible="dialogVisible"

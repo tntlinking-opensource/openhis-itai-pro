@@ -68,9 +68,15 @@ public class InventoryItemDomainService {
         }
         CreateInventoryItemCommand.CreateInventoryItemItemCommand item = items.get(0);
 
-        if (this.existsNonDeletedInventoryByQuintuple(
-            item.getSupplierId(), item.getLotNumber(), item.getLocationId(), item.getItemTable(), item.getItemId())) {
-            throw new BusinessException(ErrorCodeConstants.INVENTORY_ITEM_INVALID_ARGUMENT, "五元组已存在匹配库存项，禁止重复新建");
+        // 前置校验：同库同品同批同供应商且同货位（无货位则同为 null）已有未删行则禁止重复新建
+        if (this.existsNonDeletedInventoryByMatchKey(
+            item.getSupplierId(),
+            item.getLotNumber(),
+            item.getLocationId(),
+            item.getLocationStoreId(),
+            item.getItemTable(),
+            item.getItemId())) {
+            throw new BusinessException(ErrorCodeConstants.INVENTORY_ITEM_INVALID_ARGUMENT, "库存匹配键已存在匹配库存项，禁止重复新建");
         }
 
         InventoryItem entity = new InventoryItem();
@@ -259,6 +265,19 @@ public class InventoryItemDomainService {
         boolean includeExpired = Boolean.TRUE.equals(item.getIncludeExpired());
         List<InventoryItem> candidates = this.findAvailableCandidates(
             item.getItemTable(), item.getItemId(), item.getLocationId(), now, item.getSupplierId(), includeExpired);
+        // 指定货位时只扣该货位行；未指定则同库可跨货位 FEFO（发药）
+        if (item.getLocationStoreId() != null) {
+            List<InventoryItem> sameStoreCandidates = new ArrayList<>();
+            for (InventoryItem row : candidates) {
+                if (row == null) {
+                    continue;
+                }
+                if (this.sameLocationStoreId(row.getLocationStoreId(), item.getLocationStoreId())) {
+                    sameStoreCandidates.add(row);
+                }
+            }
+            candidates = sameStoreCandidates;
+        }
         // 有批号，或库房单据要求按批号字面（含空白批号）：收窄到同批，供多供应商 FEFO 拆分
         boolean literalLot = Boolean.TRUE.equals(item.getLiteralLot());
         if (literalLot || StringUtils.isNotEmpty(item.getLotNumber())) {
@@ -340,27 +359,53 @@ public class InventoryItemDomainService {
     /**
      * 库房调拨、出库、退库、退货、领用的源库扣减：与发药共用 FEFO 拆分，但允许已过期批。
      *
-     * <p>供应商为空时同批各供应商有量行按效期、创建时间依次扣，数量为 0 的历史行不参与。
-     * 供应商非空时只扣该供应商。批号价不含供应商，同批视为同价。</p>
+     * <p>不按货位收窄（{@code locationStoreId=null}）；已启用货位的库房写操作请用带货位重载。</p>
      *
-     * @param operatorId 操作人
-     * @param supplierId 供应商；可空
-     * @param locationId 源库位
-     * @param itemTable  物品表
-     * @param itemId     物品主键
-     * @param lotNumber  批号
+     * @param operatorId  操作人
+     * @param supplierId  供应商；可空
+     * @param locationId  源库位
+     * @param itemTable   物品表
+     * @param itemId      物品主键
+     * @param lotNumber   批号
      * @param requiredQty 需求拆零数量
      * @return 各账面行分配结果
      * @throws BusinessException 无候选或可用量不足时
      */
     public List<BatchAllocationResult> allocateWarehouseMovement(Long operatorId, Long supplierId, Long locationId,
         String itemTable, Long itemId, String lotNumber, BigDecimal requiredQty) {
+        return this.allocateWarehouseMovement(
+            operatorId, supplierId, locationId, null, itemTable, itemId, lotNumber, requiredQty);
+    }
+
+    /**
+     * 库房写操作源侧扣减（可指定货位）：与发药共用 FEFO，允许已过期批。
+     *
+     * @param operatorId      操作人
+     * @param supplierId      供应商；可空
+     * @param locationId      源库房
+     * @param locationStoreId 源货位；非空则只扣该货位；空则同库不按货位收窄
+     * @param itemTable       物品表
+     * @param itemId          物品主键
+     * @param lotNumber       批号
+     * @param requiredQty     需求拆零数量
+     * @return 各账面行分配结果
+     */
+    public List<BatchAllocationResult> allocateWarehouseMovement(
+        Long operatorId,
+        Long supplierId,
+        Long locationId,
+        Long locationStoreId,
+        String itemTable,
+        Long itemId,
+        String lotNumber,
+        BigDecimal requiredQty) {
         AllocateAndDecreaseCommand command = new AllocateAndDecreaseCommand();
         command.setOperatorId(operatorId);
         AllocateAndDecreaseCommand.AllocateAndDecreaseItemCommand item =
             new AllocateAndDecreaseCommand.AllocateAndDecreaseItemCommand();
         item.setItemId(itemId);
         item.setLocationId(locationId);
+        item.setLocationStoreId(locationStoreId);
         item.setLotNumber(lotNumber);
         item.setRequiredQty(requiredQty);
         item.setSupplierId(supplierId);
@@ -665,17 +710,61 @@ public class InventoryItemDomainService {
     }
 
     /**
-     * 新建前：同五元组是否已有未逻辑删除的占用行（与读侧 {@code findFirstIdByInventoryMatchKey} 五元组口径一致）。
+     * 将指定库房下尚未分货位的库存行一次性归入目标货位。
      *
-     * @param supplierId 供应商；空则无法判定五元组占用，视为不存在（由实体 assertCreatable 拦供应商必填）
-     * @param lotNumber  批号
-     * @param locationId 库位
-     * @param itemTable  物品表
-     * @param itemId     物品主键
+     * <p><strong>仅运维或显式数据迁移调用</strong>；建货位、启用货位等主数据路径<strong>不得</strong>调用本方法。
+     * 日常须通过入库、调拨等业务把数量落到具体货位（DD-库存货位 §5.2/§5.3）。</p>
+     *
+     * @param locationId      库房主键
+     * @param locationStoreId 目标货位主键（非空）
+     * @return 更新行数
+     */
+    public int assignLocationStoreToUnassignedRows(Long locationId, Long locationStoreId) {
+        // 前置校验：两端主键必填，避免把全库库存误归并
+        if (locationId == null || locationStoreId == null) {
+            throw new BusinessException(ErrorCodeConstants.INVENTORY_ITEM_INVALID_ARGUMENT, "归并货位缺少库房或货位主键");
+        }
+        List<InventoryItem> rows = inventoryItemRepository.findByLocationIdAndIsDeletedFalse(locationId);
+        if (rows == null || rows.isEmpty()) {
+            return 0;
+        }
+        List<InventoryItem> toSave = new ArrayList<>();
+        for (InventoryItem row : rows) {
+            if (row == null) {
+                continue;
+            }
+            // 仅迁移尚未分货位的行；已有货位的不动
+            if (row.getLocationStoreId() != null) {
+                continue;
+            }
+            row.setLocationStoreId(locationStoreId);
+            toSave.add(row);
+        }
+        if (toSave.isEmpty()) {
+            return 0;
+        }
+        inventoryItemRepository.saveAll(toSave);
+        return toSave.size();
+    }
+
+    /**
+     * 新建前：同匹配键是否已有未逻辑删除的占用行（与读侧 {@code findFirstIdByInventoryMatchKey} 口径一致）。
+     *
+     * @param supplierId       供应商；空则无法判定占用，视为不存在（由实体 assertCreatable 拦供应商必填）
+     * @param lotNumber        批号
+     * @param locationId       库房
+     * @param locationStoreId  货位；null 表示无货位行
+     * @param itemTable        物品表
+     * @param itemId           物品主键
      * @return 已存在未删占用行时为 true
      */
-    private boolean existsNonDeletedInventoryByQuintuple(Long supplierId, String lotNumber, Long locationId,
-        String itemTable, Long itemId) {
+    private boolean existsNonDeletedInventoryByMatchKey(
+        Long supplierId,
+        String lotNumber,
+        Long locationId,
+        Long locationStoreId,
+        String itemTable,
+        Long itemId) {
         if (supplierId == null || locationId == null || itemId == null || StringUtils.isEmpty(itemTable)) {
             return false;
         }
@@ -690,10 +779,31 @@ public class InventoryItemDomainService {
             inventoryItemRepository.findBySupplierIdAndLotNumberAndLocationIdAndItemTableAndItemIdOrderByIdAsc(
                 supplierId, lot, locationId, itemTable.trim(), itemId);
         for (InventoryItem row : rows) {
-            if (row != null && !Boolean.TRUE.equals(row.getIsDeleted())) {
+            if (row == null || Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            // 货位维度：两端同为 null 或同 id 才视为同一匹配键占用
+            if (this.sameLocationStoreId(row.getLocationStoreId(), locationStoreId)) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * 比较两行货位主键是否同属一个匹配键维度（均 null 或数值相等）。
+     *
+     * @param left  行上货位
+     * @param right 命令货位
+     * @return 相同则为 true
+     */
+    private boolean sameLocationStoreId(Long left, Long right) {
+        if (left == null && right == null) {
+            return true;
+        }
+        if (left == null || right == null) {
+            return false;
+        }
+        return left.equals(right);
     }
 }

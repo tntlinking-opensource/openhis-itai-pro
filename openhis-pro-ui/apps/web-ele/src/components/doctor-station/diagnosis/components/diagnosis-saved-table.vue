@@ -1,22 +1,22 @@
 <script setup lang="ts">
-import type { TableColumn } from '@zxplat-core/table-layout-ui';
-
 import type {
   DiagnosisOptionDto,
   EncounterDiagnosisRowDto,
+  OpspFilingDiagnosisRowDto,
 } from '#/api/doctor-station/diagnosis.types';
 
 import { computed } from 'vue';
 
-import { ElButton, ElOption, ElSelect, ElTag } from 'element-plus';
-import { Table } from '@zxplat-core/table-layout-ui';
+import { ElButton, ElOption, ElSelect, ElTable, ElTableColumn, ElTag } from 'element-plus';
 
 import type { DoctorStationDiagnosisScope } from '../services/encounter-diagnosis.service';
 
 import {
   FALLBACK_OUTPATIENT_DIAGNOSIS_MEDICAL_TYPE_OPTIONS,
   GENERAL_OUTPATIENT_MEDICAL_TYPE_CODE,
+  isChronicMedicalTypeCode,
   resolveChronicMedicalTypeTag,
+  resolveOpspFilingPeriod,
 } from '#/utils/chronic-medical-type';
 
 import {
@@ -32,6 +32,8 @@ const props = defineProps<{
   iptDiseaseTypeOptions?: DiagnosisOptionDto[];
   /** 门诊：诊断类型（医保医疗类别）下拉 */
   medicalTypeOptions?: DiagnosisOptionDto[];
+  /** 门诊慢特病备案，用于回填病种开始/结束时间 */
+  opspFilingList?: OpspFilingDiagnosisRowDto[] | null;
   /** 正在切换主诊的就诊诊断行主键 */
   switchingMainId?: string;
 }>();
@@ -49,6 +51,32 @@ const emit = defineEmits<{
 }>();
 
 const isInpatient = computed(() => props.stationScope === 'inpatient');
+
+/** 当前列表含慢特病时才出病种起止列 */
+const showOpspPeriodColumns = computed(
+  () =>
+    !isInpatient.value &&
+    (props.rows ?? []).some((row) => isChronicMedicalTypeCode(row.medicalTypeCode)),
+);
+
+/** 住院西医落国临：列头「国临码」；门诊仍「诊断编码」 */
+const codeColumnLabel = computed(() => (isInpatient.value ? '国临码' : '诊断编码'));
+
+/** 慢特病行对齐备案日期；其它行与未匹配备案显示「—」 */
+function opspPeriodText(row: EncounterDiagnosisRowDto, which: 'begin' | 'end'): string {
+  const period = resolveOpspFilingPeriod(
+    {
+      medicalTypeCode: row.medicalTypeCode,
+      conditionDefinitionId: row.conditionDefinitionId,
+      conditionCode: row.conditionCode,
+      ybNo: row.ybNo,
+      conditionDefinitionName: row.conditionDefinitionName,
+    },
+    props.opspFilingList,
+  );
+  const text = which === 'begin' ? period.beginDate : period.endDate;
+  return text || '—';
+}
 
 /** 主诊永远排第一，其余保持相对顺序 */
 function sortMainFirst(rows: EncounterDiagnosisRowDto[]): EncounterDiagnosisRowDto[] {
@@ -219,67 +247,6 @@ const displayGroups = computed<MedicalTypeGroup[]>(() => {
   return medicalTypeGroups.value;
 });
 
-const tableColumns = computed<TableColumn[]>(() => {
-  // 住院西医落国临：列头「国临码」；门诊仍「诊断编码」
-  const codeColumnLabel = isInpatient.value ? '国临码' : '诊断编码';
-  const cols: TableColumn[] = [
-    { type: 'index', label: '#', width: 52, align: 'center', headerAlign: 'center' },
-    { prop: 'conditionCode', label: codeColumnLabel, width: 160 },
-    {
-      prop: 'ybNo',
-      label: '医保码',
-      width: 160,
-      slot: 'ybNo',
-    },
-    { prop: 'conditionDefinitionName', label: '诊断名称', minWidth: 200, slot: 'dxName' },
-    {
-      prop: 'diagnosisKindText',
-      label: '类别',
-      width: 100,
-      align: 'center',
-      headerAlign: 'center',
-    },
-  ];
-  if (isInpatient.value) {
-    cols.push({
-      prop: 'iptDiseaseTypeCode',
-      label: '诊断类型',
-      width: 168,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'iptType',
-    });
-  } else {
-    cols.push({
-      prop: 'medicalTypeCode',
-      label: '诊断类型',
-      width: 168,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'medType',
-    });
-  }
-  cols.push(
-    {
-      prop: 'mainDiagnosisFlag',
-      label: '主诊',
-      width: 72,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'mainFlag',
-    },
-    {
-      label: '操作',
-      // 住院含上移/下移，门诊仅删除
-      width: isInpatient.value ? 200 : 100,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'actions',
-    },
-  );
-  return cols;
-});
-
 function rowKeyOf(row: EncounterDiagnosisRowDto) {
   return (
     row.tcmSyndromeGroup?.trim() ||
@@ -326,192 +293,302 @@ function onMedicalTypeSelectChange(
   const code = val === undefined || val === null || val === '' ? undefined : String(val);
   emit('medical-type-change', row, code);
 }
+
+/** 空单元格统一 — */
+function cellText(value: unknown): string {
+  const text = String(value ?? '').trim();
+  return text || '—';
+}
 </script>
 
 <template>
-  <section class="diagnosis-table-wrap">
-    <div class="diagnosis-list-header">
-      <ElButton type="primary" class="mb-2" @click="emit('add-click')">新增诊断</ElButton>
+  <!-- 工作站诊断：工具条左缘与表左缘对齐（非标准 L2 工具条内边距） -->
+  <section class="diagnosis-l2-shell">
+    <div class="diagnosis-l2-shell__toolbar">
+      <ElButton type="primary" @click="emit('add-click')">新增诊断</ElButton>
     </div>
 
     <div
-      class="diagnosis-med-type-groups min-h-0 flex-1"
+      class="diagnosis-l2-shell__groups"
       :class="{ 'is-flat': !shouldGroupByMedicalType }"
     >
       <div
         v-for="group in displayGroups"
         :key="group.key"
-        class="diagnosis-med-type-group"
+        class="diagnosis-l2-group"
         :class="{ 'is-flat': !shouldGroupByMedicalType }"
       >
-        <div v-if="shouldGroupByMedicalType" class="diagnosis-med-type-group__title">
+        <div v-if="shouldGroupByMedicalType" class="diagnosis-l2-group__title">
           {{ group.label }}
-          <span class="diagnosis-med-type-group__count">{{ group.rows.length }}</span>
+          <span class="diagnosis-l2-group__count">{{ group.rows.length }}</span>
         </div>
-        <Table
-          class="min-h-0"
-          :class="{ 'flex-1': !shouldGroupByMedicalType }"
-          :row-key="rowKeyOf"
-          :table-data="group.rows"
-          :table-columns="tableColumns"
-          :show-pagination="false"
-          :toolbar-config="{
-            // 全部工具关闭时须 enabled:false，否则 Vxe 仍渲染空工具条（线上多出一行空白）
-            enabled: false,
-            custom: false,
-            export: false,
-            refresh: false,
-            zoom: false,
-          }"
-          border
-        >
-          <template #ybNo="{ row }">
-            <span :class="{ 'text-red-500': !hasDiagnosisYbNo(row.ybNo) }">
-              {{ formatDiagnosisYbNoDisplay(row.ybNo) }}
-            </span>
-          </template>
-          <template #dxName="{ row }">
-            <span class="dx-name-cell">
-              <span class="dx-name-cell__text" :title="row.conditionDefinitionName">
-                {{ row.conditionDefinitionName }}
-              </span>
-              <span v-if="medicalTypeTagOf(row)" class="dx-chronic-tag">
-                {{ medicalTypeTagOf(row) }}
-              </span>
-            </span>
-          </template>
-          <template #iptType="{ row }">
-            <ElSelect
-              :model-value="row.iptDiseaseTypeCode ?? ''"
-              clearable
-              filterable
-              placeholder="选择诊断类型"
-              class="w-full"
-              @change="(val) => onIptTypeSelectChange(row, val)"
+        <div class="diagnosis-l2-shell__table" :class="{ 'is-flex': !shouldGroupByMedicalType }">
+          <ElTable
+            :data="group.rows"
+            :row-key="rowKeyOf"
+            border
+            stripe
+            height="100%"
+            class="diagnosis-l2-table"
+            empty-text="暂无诊断"
+          >
+            <ElTableColumn type="index" label="#" width="52" align="center" header-align="center" />
+            <ElTableColumn
+              prop="conditionCode"
+              :label="codeColumnLabel"
+              width="160"
+              show-overflow-tooltip
             >
-              <ElOption
-                v-for="opt in props.iptDiseaseTypeOptions ?? []"
-                :key="opt.value ?? opt.label"
-                :label="opt.label ?? opt.value"
-                :value="opt.value ?? ''"
-              />
-            </ElSelect>
-          </template>
-          <template #medType="{ row }">
-            <ElSelect
-              :model-value="resolveMedicalTypeSelectValue(row)"
-              filterable
-              placeholder="选择诊断类型"
-              class="w-full"
-              @change="(val) => onMedicalTypeSelectChange(row, val)"
+              <template #default="{ row }">
+                {{ cellText(row.conditionCode) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn prop="ybNo" label="医保码" width="160" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span :class="{ 'is-yb-missing': !hasDiagnosisYbNo(row.ybNo) }">
+                  {{ formatDiagnosisYbNoDisplay(row.ybNo) }}
+                </span>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              prop="conditionDefinitionName"
+              label="诊断名称"
+              min-width="200"
+              show-overflow-tooltip
             >
-              <ElOption
-                v-for="opt in resolveMedicalTypeSelectOptions(row)"
-                :key="opt.value ?? opt.label"
-                :label="opt.label ?? opt.value"
-                :value="opt.value ?? ''"
-              />
-            </ElSelect>
-          </template>
-          <template #mainFlag="{ row }">
-            <button
-              type="button"
-              class="dx-main-tag-btn"
-              :class="{
-                'is-main': isMainRow(row),
-                'is-loading': isSwitchingMainRow(row),
-              }"
-              :disabled="Boolean(props.switchingMainId) && !isSwitchingMainRow(row)"
-              :title="isMainRow(row) ? '当前主诊断' : '点击设为主诊断'"
-              @click="onMainTagClick(row)"
+              <template #default="{ row }">
+                <span class="dx-name-cell">
+                  <span class="dx-name-cell__text">
+                    {{ cellText(row.conditionDefinitionName) }}
+                  </span>
+                  <span v-if="medicalTypeTagOf(row)" class="dx-chronic-tag">
+                    {{ medicalTypeTagOf(row) }}
+                  </span>
+                </span>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              prop="diagnosisKindText"
+              label="类别"
+              width="100"
+              align="center"
+              header-align="center"
             >
-              <ElTag
-                size="small"
-                effect="dark"
-                :type="isMainRow(row) ? 'primary' : 'info'"
-                class="dx-main-tag"
-                :class="{ 'is-main': isMainRow(row) }"
+              <template #default="{ row }">
+                {{ cellText(row.diagnosisKindText) }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              v-if="isInpatient"
+              prop="iptDiseaseTypeCode"
+              label="诊断类型"
+              width="168"
+              align="center"
+              header-align="center"
+            >
+              <template #default="{ row }">
+                <ElSelect
+                  :model-value="row.iptDiseaseTypeCode ?? ''"
+                  clearable
+                  filterable
+                  placeholder="选择诊断类型"
+                  class="w-full"
+                  @change="(val) => onIptTypeSelectChange(row, val)"
+                >
+                  <ElOption
+                    v-for="opt in props.iptDiseaseTypeOptions ?? []"
+                    :key="opt.value ?? opt.label"
+                    :label="opt.label ?? opt.value"
+                    :value="opt.value ?? ''"
+                  />
+                </ElSelect>
+              </template>
+            </ElTableColumn>
+            <template v-else>
+              <ElTableColumn
+                prop="medicalTypeCode"
+                label="诊断类型"
+                width="168"
+                align="center"
+                header-align="center"
               >
-                主
-              </ElTag>
-            </button>
-          </template>
-          <template #actions="{ row }">
-            <template v-if="isInpatient">
-              <ElButton
-                link
-                type="primary"
-                :disabled="!canMoveUp(row)"
-                @click="emit('move', row, 'up')"
+                <template #default="{ row }">
+                  <ElSelect
+                    :model-value="resolveMedicalTypeSelectValue(row)"
+                    filterable
+                    placeholder="选择诊断类型"
+                    class="w-full"
+                    @change="(val) => onMedicalTypeSelectChange(row, val)"
+                  >
+                    <ElOption
+                      v-for="opt in resolveMedicalTypeSelectOptions(row)"
+                      :key="opt.value ?? opt.label"
+                      :label="opt.label ?? opt.value"
+                      :value="opt.value ?? ''"
+                    />
+                  </ElSelect>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                v-if="showOpspPeriodColumns"
+                prop="diseBeginDate"
+                label="病种开始时间"
+                width="128"
+                align="center"
+                header-align="center"
               >
-                上移
-              </ElButton>
-              <ElButton
-                link
-                type="primary"
-                :disabled="!canMoveDown(row)"
-                @click="emit('move', row, 'down')"
+                <template #default="{ row }">
+                  {{ opspPeriodText(row, 'begin') }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                v-if="showOpspPeriodColumns"
+                prop="diseEndDate"
+                label="病种结束时间"
+                width="128"
+                align="center"
+                header-align="center"
               >
-                下移
-              </ElButton>
+                <template #default="{ row }">
+                  {{ opspPeriodText(row, 'end') }}
+                </template>
+              </ElTableColumn>
             </template>
-            <ElButton link type="danger" @click="emit('remove', row)">删除</ElButton>
-          </template>
-        </Table>
+            <ElTableColumn
+              prop="mainDiagnosisFlag"
+              label="主诊"
+              width="72"
+              align="center"
+              header-align="center"
+            >
+              <template #default="{ row }">
+                <button
+                  type="button"
+                  class="dx-main-tag-btn"
+                  :class="{
+                    'is-main': isMainRow(row),
+                    'is-loading': isSwitchingMainRow(row),
+                  }"
+                  :disabled="Boolean(props.switchingMainId) && !isSwitchingMainRow(row)"
+                  :title="isMainRow(row) ? '当前主诊断' : '点击设为主诊断'"
+                  @click="onMainTagClick(row)"
+                >
+                  <ElTag
+                    effect="dark"
+                    :type="isMainRow(row) ? 'primary' : 'info'"
+                    class="dx-main-tag"
+                    :class="{ 'is-main': isMainRow(row) }"
+                  >
+                    主
+                  </ElTag>
+                </button>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn
+              label="操作"
+              :width="isInpatient ? 200 : 100"
+              align="center"
+              header-align="center"
+              fixed="right"
+            >
+              <template #default="{ row }">
+                <template v-if="isInpatient">
+                  <ElButton
+                    link
+                    type="primary"
+                    :disabled="!canMoveUp(row)"
+                    @click="emit('move', row, 'up')"
+                  >
+                    上移
+                  </ElButton>
+                  <ElButton
+                    link
+                    type="primary"
+                    :disabled="!canMoveDown(row)"
+                    @click="emit('move', row, 'down')"
+                  >
+                    下移
+                  </ElButton>
+                </template>
+                <ElButton link type="danger" @click="emit('remove', row)">删除</ElButton>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+        </div>
       </div>
     </div>
   </section>
 </template>
 
 <style scoped>
-.diagnosis-list-header {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-}
+.diagnosis-l2-shell {
+  --l2-line: #b0b5bf;
+  --l2-table-header-bg: #f5f7fa;
+  --l2-table-header-color: #303133;
+  --l2-table-row-pad-y: 5px;
 
-.diagnosis-table-wrap {
-  border: 1px solid var(--el-border-color);
-  border-radius: 8px;
-  padding: 10px;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+  background: #fff;
 }
 
-.diagnosis-med-type-groups {
+.diagnosis-l2-shell__toolbar {
   display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  /* 工作站特例：左右 0，与表左缘齐平 */
+  padding: 8px 0;
+  background: #fff;
+}
+
+.diagnosis-l2-shell__toolbar :deep(.el-button:not(.el-button--primary):not(.el-button--danger)) {
+  border-color: var(--l2-line);
+}
+
+.diagnosis-l2-shell__groups {
+  display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
+  padding: 0;
   overflow: auto;
 }
 
-.diagnosis-med-type-groups.is-flat {
+.diagnosis-l2-shell__groups.is-flat {
   gap: 0;
   overflow: hidden;
 }
 
-.diagnosis-med-type-group.is-flat {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
+.diagnosis-l2-group {
+  flex-shrink: 0;
 }
 
-.diagnosis-med-type-group__title {
+.diagnosis-l2-group.is-flat {
   display: flex;
-  align-items: center;
+  flex: 1;
+  flex-direction: column;
+  flex-shrink: 1;
+  min-height: 0;
+}
+
+.diagnosis-l2-group__title {
+  display: flex;
   gap: 8px;
-  margin-bottom: 8px;
+  align-items: center;
+  padding: 10px 12px 0;
   color: var(--el-text-color-primary);
   font-size: 14px;
   font-weight: 600;
 }
 
-.diagnosis-med-type-group__count {
+.diagnosis-l2-group__count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -520,9 +597,83 @@ function onMedicalTypeSelectChange(
   padding: 0 6px;
   border-radius: 10px;
   background: var(--el-fill-color);
-  color: var(--el-text-color-secondary);
+  color: var(--el-text-color-primary);
   font-size: 12px;
   font-weight: 500;
+}
+
+.diagnosis-l2-shell__table {
+  min-height: 200px;
+  min-width: 0;
+  overflow: hidden;
+  background: #fff;
+}
+
+.diagnosis-l2-shell__table.is-flex {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.diagnosis-l2-shell__table.is-flex :deep(.diagnosis-l2-table) {
+  flex: 1;
+}
+
+.diagnosis-l2-table {
+  --el-table-border-color: var(--l2-line);
+  --el-table-header-bg-color: var(--l2-table-header-bg);
+  --el-table-header-text-color: var(--l2-table-header-color);
+  --el-table-bg-color: #fff;
+  --el-table-tr-bg-color: #fff;
+  width: 100%;
+  background: #fff;
+}
+
+.diagnosis-l2-table :deep(th.el-table__cell),
+.diagnosis-l2-table :deep(.el-table__header th) {
+  background-color: var(--l2-table-header-bg) !important;
+  color: var(--l2-table-header-color) !important;
+  font-weight: 600;
+}
+
+.diagnosis-l2-table :deep(td.el-table__cell),
+.diagnosis-l2-table :deep(th.el-table__cell) {
+  padding-top: var(--l2-table-row-pad-y);
+  padding-bottom: var(--l2-table-row-pad-y);
+  border-color: var(--l2-line) !important;
+}
+
+.diagnosis-l2-table :deep(.el-table--border .el-table__inner-wrapper::after),
+.diagnosis-l2-table :deep(.el-table--border::before),
+.diagnosis-l2-table :deep(.el-table--border::after),
+.diagnosis-l2-table :deep(.el-table__border-left-patch) {
+  background-color: var(--l2-line) !important;
+}
+
+.diagnosis-l2-table :deep(.el-table__body tr:hover > td.el-table__cell) {
+  background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff) !important;
+}
+
+.diagnosis-l2-table :deep(.el-table__body tr.current-row > td.el-table__cell) {
+  background-color: color-mix(in srgb, var(--el-color-primary) 12%, #fff) !important;
+  box-shadow: none !important;
+}
+
+.diagnosis-l2-table :deep(.el-select__wrapper) {
+  box-shadow: 0 0 0 1px var(--l2-line) inset !important;
+}
+
+.diagnosis-l2-table :deep(.el-select__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.diagnosis-l2-table :deep(.el-select__wrapper.is-focused) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
+}
+
+.is-yb-missing {
+  color: var(--el-color-danger);
 }
 
 .dx-main-tag-btn {
@@ -548,8 +699,8 @@ function onMedicalTypeSelectChange(
 
 .dx-main-tag:not(.is-main) {
   background: var(--el-fill-color);
-  border-color: var(--el-border-color);
-  color: var(--el-text-color-secondary);
+  border-color: var(--l2-line);
+  color: var(--el-text-color-primary);
 }
 
 .dx-main-tag-btn:not(.is-main):not(:disabled):hover .dx-main-tag {
@@ -580,10 +731,10 @@ function onMedicalTypeSelectChange(
   min-width: 18px;
   height: 18px;
   padding: 0 4px;
-  border: 1.5px solid #0f766e;
+  border: 1.5px solid var(--el-color-primary);
   border-radius: 3px;
   background: transparent;
-  color: #0f766e;
+  color: var(--el-color-primary);
   font-size: 11px;
   font-weight: 700;
   line-height: 1;

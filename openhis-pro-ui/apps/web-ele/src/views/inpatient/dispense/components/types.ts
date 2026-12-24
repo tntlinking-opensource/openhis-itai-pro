@@ -13,4 +13,6 @@ export interface InpatientDispenseQueuePatient {
   statusText: string;
   /** 费用性质展示名（队列 contractDisplay；卡片底栏胶囊） */
   feeNatureLabel?: string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: string;
 }

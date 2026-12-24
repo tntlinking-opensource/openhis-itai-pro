@@ -1,13 +1,11 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/** 学院管理列表（L2）。 */
 import type { CampusCollegeDto } from '#/api/campus/campus-college';
 import type { CampusSiteDto } from '#/api/campus/campus-site';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import {
   changeCollegeActiveApi,
@@ -29,8 +27,14 @@ import {
   ElMessageBox,
   ElOption,
   ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'CampusCollegeManage' });
 
@@ -49,39 +53,25 @@ const query = reactive({
   activeFlag: undefined as boolean | undefined,
 });
 
-const formItems = computed<FormItemConfig[]>(() => [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '编码/名称' },
-  {
-    prop: 'campusSiteId',
-    label: '校区',
-    type: 'select',
-    clearable: true,
-    multiple: false,
-    options: campusSites.value.map((s) => ({
-      label: s.campusName || s.campusCode || '',
-      value: toIdString(s.id),
-    })),
-  },
-  {
-    prop: 'activeFlag',
-    label: '状态',
-    type: 'select',
-    clearable: true,
-    multiple: false,
-    options: [
-      { label: '启用', value: true },
-      { label: '停用', value: false },
-    ],
-  },
-]);
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
 
-const columns: TableColumn[] = [
-  { prop: 'collegeName', label: '学院名称', minWidth: 140 },
-  { prop: 'collegeCode', label: '编码', minWidth: 100 },
-  { prop: 'campusName', label: '所属校区', minWidth: 120 },
-  { prop: 'activeFlag', label: '状态', width: 90, slot: 'activeFlag' },
-  { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-];
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
+
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
+  query.campusSiteId = undefined;
+  query.activeFlag = undefined;
+  void runLoad();
+}
 
 async function loadCampusSites() {
   const res = await listActiveCampusSitesApi();
@@ -187,33 +177,104 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page title="学院管理" description="维护教学院系/部，可绑定所属校区。">
-    <TableLayout
-      v-model:query-params="query"
-      :table-columns="columns"
-      :table-data="list"
-      :form-items="formItems"
-      :loading="loading"
+  <Page
+    title="学院管理"
+    description="维护教学院系/部，可绑定所属校区。"
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @query="handleSearch"
-      @reset="handleSearch"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="编码/名称"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="校区">
+            <ElSelect
+              v-model="query.campusSiteId"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption
+                v-for="s in campusSites"
+                :key="toIdString(s.id)"
+                :label="s.campusName || s.campusCode"
+                :value="toIdString(s.id)"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="query.activeFlag"
+              clearable
+              placeholder="全部"
+              @change="handleSearch"
+            >
+              <ElOption label="启用" :value="true" />
+              <ElOption label="停用" :value="false" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新建</ElButton>
       </template>
-      <template #activeFlag="{ row }">
-        <ElTag :type="row.activeFlag ? 'success' : 'warning'">
-          {{ row.activeFlag ? '启用' : '停用' }}
-        </ElTag>
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-        <ElButton link type="primary" @click="toggleActive(row)">
-          {{ row.activeFlag ? '停用' : '启用' }}
-        </ElButton>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <ElTableColumn prop="collegeName" label="学院名称" min-width="140" align="center">
+          <template #default="{ row }">{{ cellText(row.collegeName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="collegeCode" label="编码" min-width="100" align="center">
+          <template #default="{ row }">{{ cellText(row.collegeCode) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="campusName" label="所属校区" min-width="120" align="center">
+          <template #default="{ row }">{{ cellText(row.campusName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag :type="row.activeFlag ? 'success' : 'warning'">
+              {{ row.activeFlag ? '启用' : '停用' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="140" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+            <ElButton link type="primary" @click="toggleActive(row)">
+              {{ row.activeFlag ? '停用' : '启用' }}
+            </ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog
       v-model="editVisible"

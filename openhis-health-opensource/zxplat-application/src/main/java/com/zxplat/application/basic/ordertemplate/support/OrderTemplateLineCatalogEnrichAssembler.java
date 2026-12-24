@@ -77,12 +77,14 @@ public class OrderTemplateLineCatalogEnrichAssembler {
         // Pre：经 Organization QS 批量读科室名（B.6.4）
         Map<Long, String> orgNameMap = organizationQueryService.mapNamesByIds(performOrgIds);
         Map<String, String> routeNameMap = loadRouteNameMap();
+        // Pre：计量单位术语（UNIT_CODE）码 → 展示名，供行上已存 defaultUnitCode 回填
+        Map<String, String> unitNameMap = loadUnitNameMap();
         // Asm：逐行回填产品/频次/科室/途径展示
         for (OrderTemplateLineEnrichRow line : lines) {
             if (line == null) {
                 continue;
             }
-            applyProductDisplay(line, productMap);
+            applyProductDisplay(line, productMap, unitNameMap);
             if (line.getFrequencyId() != null) {
                 line.setFrequencyText(frequencyNameMap.get(line.getFrequencyId()));
             }
@@ -137,11 +139,17 @@ public class OrderTemplateLineCatalogEnrichAssembler {
 
     /**
      * 将批量读到的产品展示回填到模板行（名称、规格、类目、默认单位）。
+     * <p>单位名须跟行上 {@code defaultUnitCode} 走；禁止在已存「支/瓶」时用产品默认就诊单位文案「盒」顶掉。
      *
-     * @param line       待回填行（就地修改）
-     * @param productMap 产品复合键 → 展示 DTO
+     * @param line        待回填行（就地修改）
+     * @param productMap  产品复合键 → 展示 DTO
+     * @param unitNameMap 计量单位术语码 → 展示名
      */
-    private void applyProductDisplay(OrderTemplateLineEnrichRow line, Map<String, ProductDefinitionDisplayDto> productMap) {
+    private void applyProductDisplay(
+        OrderTemplateLineEnrichRow line,
+        Map<String, ProductDefinitionDisplayDto> productMap,
+        Map<String, String> unitNameMap
+    ) {
         String tableName = line.getProductTableName();
         Long definitionId = null;
         OrderTemplateLineKind kind = EnumUtil.fromCode(OrderTemplateLineKind.class, line.getLineKindEnum());
@@ -164,11 +172,25 @@ public class OrderTemplateLineCatalogEnrichAssembler {
         line.setProductName(display.getProductName());
         line.setProductSpec(display.getTotalVolume());
         line.setCategoryCode(display.getCategoryCode());
+        boolean filledCodeFromEncounter = false;
         if (StringUtils.isEmpty(line.getDefaultUnitCode()) && StringUtils.isNotEmpty(display.getDefEncounterUnitCode())) {
             // 行未指定默认单位时回填产品定义默认就诊单位
             line.setDefaultUnitCode(display.getDefEncounterUnitCode());
+            filledCodeFromEncounter = true;
         }
-        if (StringUtils.isEmpty(line.getDefaultUnitName()) && StringUtils.isNotEmpty(display.getDefEncounterUnitCodeDictText())) {
+        if (StringUtils.isNotEmpty(line.getDefaultUnitName())) {
+            return;
+        }
+        // 优先按行上单位码解析展示名（与已存支/瓶等一致）
+        if (StringUtils.isNotEmpty(line.getDefaultUnitCode()) && unitNameMap != null) {
+            String fromCode = unitNameMap.get(line.getDefaultUnitCode().trim());
+            if (StringUtils.isNotEmpty(fromCode)) {
+                line.setDefaultUnitName(fromCode);
+                return;
+            }
+        }
+        // 仅当本轮刚用产品默认就诊单位填了码时，才回落其字典文案
+        if (filledCodeFromEncounter && StringUtils.isNotEmpty(display.getDefEncounterUnitCodeDictText())) {
             line.setDefaultUnitName(display.getDefEncounterUnitCodeDictText());
         }
     }
@@ -216,5 +238,22 @@ public class OrderTemplateLineCatalogEnrichAssembler {
             routeNameMap.put(option.getValue(), option.getLabel());
         }
         return routeNameMap;
+    }
+
+    /**
+     * 加载计量单位术语（UNIT_CODE）码 → 展示名，供模板行 defaultUnitName 按已存码回填。
+     *
+     * @return unitCode → 术语展示名
+     */
+    private Map<String, String> loadUnitNameMap() {
+        Map<String, String> unitNameMap = new HashMap<>();
+        List<OptionDto> options = terminologyOptionLoader.loadOptions(TerminologyCodeSystemNameConstants.UNIT_CODE);
+        for (OptionDto option : options) {
+            if (option == null || option.getValue() == null) {
+                continue;
+            }
+            unitNameMap.put(option.getValue(), option.getLabel());
+        }
+        return unitNameMap;
     }
 }

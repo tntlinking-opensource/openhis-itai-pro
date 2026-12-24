@@ -52,14 +52,24 @@
 
 ---
 
-## 3. MedcasHomepageUploadExtension（4401）
+## 3. MedcasHomepageUploadExtension（4401 / 4402 / 4701 / 4101A / 4102 / 4103）
 
 | 项 | 说明 |
 |----|------|
 | **接口** | `com.zxplat.domain.integration.insurance.medcas.MedcasHomepageUploadExtension` |
-| **载荷** | `MedcasHomepagePayload` |
-| **实现** | `MedcasHomepageUploadExtensionImpl`（`chs-jilin-bridge`） |
+| **载荷** | `MedcasHomepagePayload`；4701 入参为 `MedcasEmrUploadExtensionIn.inputJson`（节点 JSON） |
+| **实现** | `MedcasHomepageUploadExtensionImpl`（`chs-jilin-bridge` / `chs-tongliao-bridge`）；4701 → `uploadEmr` → `Med4701Invoker` |
 | **消费方** | `MrmsCaseRecordUploadAppService` |
+
+### 3.1 EmrChsUploadAssembleExtension（4701 EMR 抽取）
+
+| 项 | 说明 |
+|----|------|
+| **接口** | `com.zxplat.domain.infrastructure.integration.emr.EmrChsUploadAssembleExtension` |
+| **入/出参** | `EmrChsUploadAssembleExtensionIn`（patientId、encounterId）/ `EmrChsUploadAssembleExtensionOut`（`adminfo` 单行 + 六个多行节点 + `sourceDocumentCount`） |
+| **实现** | `EmrChsUploadAssembleExtensionImpl`（`module-emr-bridge/.../integration/mrms`），按元数据 `chsKeys` 解析就诊下文书（不限归档状态）Canvas JSON |
+| **默认** | `NoOpEmrChsUploadAssembleExtension`（`isEnabled()=false`，空结果） |
+| **消费方** | `CaseRecord4701Mapper` |
 
 ---
 

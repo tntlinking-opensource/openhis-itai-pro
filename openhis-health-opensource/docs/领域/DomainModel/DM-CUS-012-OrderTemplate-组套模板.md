@@ -10,7 +10,7 @@
 
 ### 1.1 业务定义
 
-组套模板（OrderTemplate）表达医疗机构内可复用的**组套模板头**及其**组套模板行**。通过头表 **`template_kind_enum`** 区分三类组套，**共用** `cus_order_template` / `cus_order_template_line` 主从表与同一套 DomainService / QueryService：
+组套模板（OrderTemplate）表达医疗机构内可复用的**组套模板头**及其**组套模板行**。通过头表 **`template_kind_enum`** 区分四类组套，**共用** `cus_order_template` / `cus_order_template_line` 主从表与同一套 DomainService / QueryService：
 
 | 种类 | code | 套用消费方 |
 |---|---|---|
@@ -45,6 +45,7 @@
 | 个人经验组套 | 医生沉淀个人模板 |
 | 全院标准化方案 | 管理部门发布全院通用组套 |
 | **划价组套**（`template_kind_enum = PRICING`） | 护士站成套划价：行仅 SERVICE / DEVICE（不含药品）；套用走护士划价写路径（§6.4.6） |
+| **申请单组套**（`template_kind_enum = SERVICE_APPLY`） | 医生站检查/检验/治疗申请单快捷方案：行允许 SERVICE / DEVICE（不含药品）；整单类别（TEST/PROOF/TREATMENT）记在行 `group_key`；套用时诊疗进申请单、耗材进 DeviceRequest 草稿 |
 | 与诊疗定义的弱关联 | `ActivityDefinition` 可选引用推荐组套；权威定义以本 DM 为准 |
 
 ### 1.4 与关键上下游及交换边界的关系
@@ -148,7 +149,7 @@ OrderTemplate 为聚合根，对应 `cus_order_template` 表。
 | 归属对象标识 | `object_id` | `Long` | 是 | 语义由 `binding_enum` 决定，见 §4.1 |
 | 绑定类型 | `binding_enum` | `Integer`（`OrderTemplateBinding`） | 是 | 个人 / 科室 / 全院 / 协定处方 |
 | 适用场景 | `scene_enum` | `Integer`（`OrderTemplateScene`） | 是 | 门诊 / 住院 / 通用，见 §4.2 |
-| 组套种类 | `template_kind_enum` | `String`（`OrderTemplateKind`） | 是 | GENERAL / TCM / PRICING，见 §4.6；默认 GENERAL |
+| 组套种类 | `template_kind_enum` | `String`（`OrderTemplateKind`） | 是 | GENERAL / TCM / PRICING / SERVICE_APPLY，见 §4.6；默认 GENERAL |
 | 模板来源 | `template_source_enum` | `String`（`OrderTemplateSource`） | 是 | MAINTAINED / FROM_ADVICE，见 §4.7；默认 MAINTAINED；**创建后不可变更**（**BR-OTL-031**） |
 | 模板编码 | `template_code` | `String` | 否 | 院内唯一编码；非空时建议在租户内唯一，见 **BR-OTL-003** |
 | 模板名称 | `name` | `String` | 是 | 展示名称 |
@@ -244,9 +245,9 @@ OrderTemplateLine 为聚合内子实体，对应 `cus_order_template_line` 表�
 |---|---|---|---|
 | 1 | `MEDICATION` | 药品行 | 引用 `medication_definition_id`；套用目标为 **MedicationRequest** 草稿素材 |
 | 2 | `SERVICE` | 非药品行 | 引用 `activity_definition_id`；套用目标为 **ServiceRequest** 草稿素材 |
-| 3 | `DEVICE` | 耗材行 | 引用 `device_definition_id`；GENERAL/TCM → **DeviceRequest**；PRICING → 护士划价 **DeviceRequest** |
+| 3 | `DEVICE` | 耗材行 | 引用 `device_definition_id`；GENERAL/TCM → **DeviceRequest**；PRICING → 护士划价 **DeviceRequest**；SERVICE_APPLY → 医生站 **DeviceRequest** 草稿 |
 
-> **种类与行类型约束**：`template_kind_enum = PRICING` 时**禁止** MEDICATION 行（**BR-OTL-026**）；GENERAL/TCM 允许三种行类型。
+> **种类与行类型约束**：`template_kind_enum = PRICING` 时**禁止** MEDICATION 行（**BR-OTL-026**）；`SERVICE_APPLY` 允许 SERVICE / DEVICE、**禁止** MEDICATION，且须至少一条 SERVICE（**BR-OTL-033**）；GENERAL/TCM 允许三种行类型。
 
 ### 4.5 模板列表优先级（隐含规则）
 
@@ -269,6 +270,7 @@ OrderTemplateLine 为聚合内子实体，对应 `cus_order_template_line` 表�
 | 1 | `GENERAL` | 通用组套 | 西医/通用；医生站套用 |
 | 2 | `TCM` | 中医组套 | 协定处方；套用须 **BR-OTL-023**～**025** |
 | 3 | `PRICING` | 划价组套 | 护士站套用；`scene_enum` 仅 INPATIENT 或 COMMON（**BR-OTL-027**）；行仅 SERVICE/DEVICE |
+| 4 | `SERVICE_APPLY` | 申请单组套 | 维护端申请单 Tab；仅 `MAINTAINED`（**BR-OTL-030** 同类禁止 FROM_ADVICE）；行允许 SERVICE/DEVICE（**BR-OTL-033**） |
 
 ### 4.7 模板来源（`OrderTemplateSource` → `template_source_enum`）
 
@@ -572,6 +574,7 @@ OrderTemplateLine 为聚合内子实体，对应 `cus_order_template_line` 表�
 | BR-OTL-APY-002 | 套用 scene/kind 须与当前就诊/前端上下文一致 | 防止错场景套用 |
 | BR-OTL-APY-003 | 同 `group_key` 多行套用后须处于同一 `group_id` | GENERAL/TCM 药品成组 |
 | BR-OTL-026 | `template_kind_enum = PRICING` 时禁止 MEDICATION 行；增行/发布校验 | 划价组套 |
+| BR-OTL-033 | `template_kind_enum = SERVICE_APPLY` 时允许 SERVICE / DEVICE、禁止 MEDICATION；保存须至少一条 SERVICE；整单类别（TEST/PROOF/TREATMENT）落在行 `group_key`（诊疗与耗材同行）；诊疗行部位/样本仍按 **BR-OTL-032** 选填；套用期诊疗→申请单、耗材→ DeviceRequest 草稿 | 申请单组套 |
 | BR-OTL-027 | PRICING 组套 `scene_enum` 仅允许 INPATIENT 或 COMMON | 与护士划价场景一致 |
 | BR-OTL-028 | 组套表**不存**单价/总价；**IF-08 预览不查价**；套用期与目录 IF **共用** `ClinicalCatalogPriceResolvesupport（诊疗 SALE；药耗 FIFO 批号→LOT_NUMBER_PRICE）；库位读侧由目录 IF 解析、写侧前端回传 `dispenseLocationId`/`performLocation` | 与 IF-DOR-11 / IF-IP-DOR-11 / IF-IP-PRC-01 一致 |
 | BR-OTL-029 | `template_source_enum` 必填且为已定义枚举值 | 来源可查询 |
@@ -666,7 +669,7 @@ MedicationDefinition / ActivityDefinition / DeviceDefinition
 
 ~~PRICING 套用可在 `wkf_service_request` / `wkf_device_request` 增加可空 `source_template_id`~~ **本期不落地**；护士划价快捷开嘱**不写** `source_template_id`。原 **Gap-OTL-002** 关闭（产品不要求追溯）。
 
-### 9.6 三类组套一览
+### 9.6 四类组套一览
 
 | kind | source | 维护端 | 套用端 | 允许行类型 |
 |---|---|---|---|---|
@@ -674,6 +677,7 @@ MedicationDefinition / ActivityDefinition / DeviceDefinition
 | GENERAL | FROM_ADVICE | 医生站另存 | 医生站 | 同上 |
 | TCM | MAINTAINED / FROM_ADVICE | 同上 | 医生站 | 同上 + 中医字段 |
 | PRICING | MAINTAINED only | 组套维护（划价 Tab） | 护士站 | SERVICE / DEVICE |
+| SERVICE_APPLY | MAINTAINED only | 组套维护（申请单 Tab） | 医生站申请单 | SERVICE / DEVICE（须含 ≥1 SERVICE） |
 
 ---
 
@@ -683,6 +687,7 @@ MedicationDefinition / ActivityDefinition / DeviceDefinition
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.4.6 | 2026-10-20 | **BR-OTL-033**：申请单组套（`SERVICE_APPLY`）允许维护耗材行（SERVICE/DEVICE）；禁止药品；保存须至少一条诊疗行；代码先行回写 |
 | v1.4.5 | 2026-06-18 | **`OrderTemplateBinding` 增补 `AGREEMENT`（协定处方）**；`object_id` 与 HOSPITAL 同为顶层机构；IF-07/11 列表响应四段（`agreementList`）；**BR-OTL-QRY-001** 顺序扩展 |
 | v1.4.4 | 2026-06-12 | **IF-BAS-OTL-10**：医嘱模板另存支持 PERSONAL / DEPARTMENT（默认科室）；IF-07 列表按归属分段合并（科室 + 个人 + 全院） |
 | v1.4.3 | 2026-06-11 | **IF-BAS-OTL-08**：预览仅结构、不 enrich/查价；废止 IF-OT-APP-03/04 后端代套用；套用期 prepicked 目录 IF + 写路径库位透传；**BR-OTL-028** 收窄至套用期 |

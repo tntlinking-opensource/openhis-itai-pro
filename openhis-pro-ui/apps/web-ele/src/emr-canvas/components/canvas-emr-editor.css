@@ -36,6 +36,60 @@
   display: none !important;
 }
 
+/**
+ * 纸面 SELECT 下拉：贴元数据底边；顶条主色示意归属；对齐产品主色。
+ * popup 挂在编辑器外层，须全局类名覆盖。
+ */
+.ce-select-control-popup {
+  z-index: 3200 !important;
+  min-width: 80px !important;
+  max-width: 280px !important;
+  max-height: 280px !important;
+  /* 库默认 margin:5px 造成割裂；贴紧槽底 */
+  margin: 0 !important;
+  overflow: hidden !important;
+  overflow-y: auto !important;
+  background: var(--el-bg-color-overlay, #fff) !important;
+  border: 1px solid #b0b5bf !important;
+  /* 顶边主色条：一眼看出挂在当前元数据下 */
+  border-top: 3px solid var(--el-color-primary) !important;
+  border-radius: 0 0 4px 4px !important;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12) !important;
+  transform: translateY(1px);
+}
+
+.ce-select-control-popup ul {
+  margin: 0 !important;
+  padding: 2px 0 4px !important;
+  list-style: none !important;
+}
+
+.ce-select-control-popup ul li {
+  box-sizing: border-box !important;
+  height: 32px !important;
+  padding: 0 12px !important;
+  overflow: hidden !important;
+  font-size: 13px !important;
+  font-weight: 400 !important;
+  line-height: 32px !important;
+  color: var(--el-text-color-primary, #303133) !important;
+  text-align: left !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+  cursor: pointer !important;
+}
+
+.ce-select-control-popup ul li:hover {
+  color: var(--el-color-primary) !important;
+  background-color: var(--el-fill-color-light, #f5f7fa) !important;
+}
+
+.ce-select-control-popup ul li.active {
+  font-weight: 600 !important;
+  color: var(--el-color-primary) !important;
+  background-color: var(--el-color-primary-light-9, #e6fffb) !important;
+}
+
 .canvas-emr-editor .ce-table-tool__row,
 .canvas-emr-editor .ce-table-tool__col {
   background: transparent !important;
@@ -63,25 +117,18 @@
   z-index: 2;
 }
 
-.catalog-pane,
-.find-pane {
+.catalog-pane {
   display: flex;
   flex-direction: column;
   gap: 8px;
   width: 220px;
   padding: 10px;
   overflow: auto;
-  border-left: 1px solid #e4e7ed;
+  border-right: 1px solid #e4e7ed;
   background: #fff;
 }
 
-.catalog-pane {
-  border-right: 1px solid #e4e7ed;
-  border-left: 0;
-}
-
-.catalog-pane__title,
-.find-pane__title {
+.catalog-pane__title {
   font-weight: 600;
 }
 
@@ -97,11 +144,6 @@
   background: none;
   border: 0;
   cursor: pointer;
-}
-
-.find-pane__nav {
-  font-size: 12px;
-  color: #909399;
 }
 
 .canvas-emr-status {

@@ -19,4 +19,10 @@ public class RunComplianceResult {
     private int issueCount;
     /** 跑批完成时间。 */
     private LocalDateTime ranAt;
+    /** 已应用文件中参与同步的 STOP 明细行数。 */
+    private long appliedStopLineCount;
+    /** 重算后 OPEN 停用待办条数。 */
+    private long stopOpenCount;
+    /** 本次关闭的无 line_id 历史合并待办数。 */
+    private int legacyStopTodosClosed;
 }

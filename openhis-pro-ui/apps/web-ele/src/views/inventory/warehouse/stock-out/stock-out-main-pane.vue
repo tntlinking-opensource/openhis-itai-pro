@@ -65,7 +65,10 @@ import {
   formatPurchaseMoneyDisplay,
   inventoryLineTotalNumber,
 } from '#/utils/format/money-scale';
-import { resolveLoginPractitionerIdForRequest } from '#/utils/format/preserve-api-id';
+import {
+  preserveApiIdForRequest,
+  resolveLoginPractitionerIdForRequest,
+} from '#/utils/format/preserve-api-id';
 import {
   INV_ALL_LOCATIONS_FILTER_ID,
   INV_ALL_WAREHOUSES_LABEL,
@@ -93,13 +96,14 @@ import {
 import { resolvePrintHospitalName } from '#/utils/print/resolve-print-hospital-name';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import {
+  applyWarehouseNonInboundBandKindToRow,
+  canConvertDisplayQtyToSplitForBands,
   convertInboundQtyBetweenBandKinds,
   inboundUnitBandSelectOptions,
   normalizeInboundProductUnitBands,
-  canConvertDisplayQtyToSplitForBands,
   persistDisplayQtyAsSplitForBands,
-  applyWarehouseNonInboundBandKindToRow,
   resolveInboundLinePersistUnitCodeForBands,
+  resolveWarehouseOpBandAfterConvert,
   warehouseNonInboundDefaultBandKind,
 } from '#/utils/inventory/inbound-product-unit-bands';
 import {
@@ -111,6 +115,7 @@ import {
 } from '#/utils/inventory/stock-out-doc-actions';
 import {
   inventoryPickAvailableQtyAsStockDisplay,
+  inventoryPickAvailableQtyUnitForOp,
   inventoryPickMedicineCell,
   inventoryPickNumberField,
   inventoryPickStringField,
@@ -122,6 +127,16 @@ import {
   applyHydratedInventoryDetailQtyToRow,
   hydrateInventoryDetailLineQtyForGrid,
 } from '#/utils/inventory/inventory-doc-grid-common';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  reloadInvDocGridColumns,
+  resolveInvDocLineStoreLabel,
+  useInvDocLineWarehouseStoreOptions,
+} from '#/utils/inventory/inv-doc-line-location-store';
 
 defineOptions({ name: 'InventoryWarehouseStockOutMainPane' });
 
@@ -159,6 +174,10 @@ interface StockOutboundPreviewRow {
   /** 与后端 {@code StockOutLineDto.traceNo} 一致 */
   traceNo: string;
   remark: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
   /** 详情接口带回，列表不单独开列 */
   _occurrenceTime?: string;
   _reason?: string;
@@ -207,7 +226,9 @@ const emit = defineEmits<{
     payload: {
       originalBusNo?: string;
       purposeLocationId?: number | string;
+      purposeLocationStoreId?: number | string;
       sourceLocationId?: number | string;
+      sourceLocationStoreId?: number | string;
     },
   ];
 }>();
@@ -288,6 +309,20 @@ const headerBusNo = ref<string | undefined>(undefined);
 const originalBusNo = ref<string | undefined>(undefined);
 const detailSourceLocationId = ref<number | string | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+
+const lineStoreOptions = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: detailSourceLocationId,
+  purposeWarehouseId: purposeLocationId,
+});
+const {
+  sourceStoreOptions,
+  purposeStoreOptions,
+  sourceStoreColumnVisible,
+  purposeStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  reloadStoreOptionsForWarehouse,
+  noteDetailLinesHaveStores,
+} = lineStoreOptions;
 
 const headFormRef = ref<FormInstance>();
 
@@ -449,7 +484,7 @@ function applyStockOutboundBandKindToRow(row: StockOutboundPreviewRow, kind: str
 }
 
 function handleStockOutboundUnitBandChanged(row: StockOutboundPreviewRow) {
-  const newK = String(row.selectedBandKind ?? '')
+  let newK = String(row.selectedBandKind ?? '')
     .trim()
     .toUpperCase();
   const oldK = String(row.__prevBandKind ?? '')
@@ -457,9 +492,16 @@ function handleStockOutboundUnitBandChanged(row: StockOutboundPreviewRow) {
     .toUpperCase();
   const bands = row.unitBands ?? [];
   if (oldK && newK && oldK !== newK && oldK !== 'LEGACY' && newK !== 'LEGACY' && bands.length > 0) {
-    const nq = convertInboundQtyBetweenBandKinds(row.itemQuantity, oldK, newK, bands);
-    if (nq !== undefined) {
-      row.itemQuantity = nq;
+    const resolved = resolveWarehouseOpBandAfterConvert(
+      bands,
+      oldK,
+      newK,
+      Number(row.itemQuantity),
+    );
+    if (resolved) {
+      newK = resolved.bandKind;
+      row.selectedBandKind = resolved.bandKind;
+      row.itemQuantity = resolved.displayQty;
     }
   }
   applyStockOutboundBandKindToRow(row, newK);
@@ -490,22 +532,35 @@ function syncRowFromStockOutboundMedicinePick(
   applyInventoryRowCategoryCode(row as unknown as Record<string, unknown>, pick);
   const bands = normalizeInboundProductUnitBands(pick.unitBands);
   row.unitBands = bands.length > 0 ? bands : undefined;
+  const packagePurchase = (() => {
+    const a = inventoryPickNumberField(pick, 'purchaseUnitPrice');
+    if (Number.isFinite(a)) return a;
+    const b = inventoryPickNumberField(pick, 'purchasePrice');
+    return Number.isFinite(b) ? b : undefined;
+  })();
+  // 不满整包装时默认最小单位，与选品下拉库存数量列一致（如 6 支而非 0.75 盒）
+  const opQtyUnit =
+    bands.length > 0
+      ? inventoryPickAvailableQtyUnitForOp(pick)
+      : { bandKind: 'LEGACY', displayQty: inventoryPickAvailableQtyAsStockDisplay(pick) };
   if (bands.length > 0) {
-    const kind = warehouseNonInboundDefaultBandKind(bands);
+    const kind = opQtyUnit.bandKind || warehouseNonInboundDefaultBandKind(bands);
     row.selectedBandKind = kind;
     row.unitList = inboundUnitBandSelectOptions(bands);
     row.__prevBandKind = kind;
-    applyStockOutboundBandKindToRow(row, kind);
+    // 包装进价优先换算，避免槽价两位舍入（中药第三位）
+    applyWarehouseNonInboundBandKindToRow(row, kind, packagePurchase);
   } else {
     row.selectedBandKind = 'LEGACY';
     row.unitList = [{ value: 'LEGACY', label: '单位' }];
     row.__prevBandKind = 'LEGACY';
     row.unitCode = '';
-    row.price = inventoryPickNumberField(pick, 'purchaseUnitPrice');
+    row.price = packagePurchase;
   }
   row.lotNumber = inventoryPickStringField(pick, 'lotNumber');
-  const availQty = inventoryPickAvailableQtyAsStockDisplay(pick);
+  const availQty = opQtyUnit.displayQty;
   row.itemQuantity = Number.isFinite(availQty) ? availQty : undefined;
+  applyProductPickToInvDocLineLocationStores(pick, row);
   recalcStockOutboundLineTotal(row);
 }
 
@@ -630,6 +685,12 @@ function mapStockOutDetailLineToGrid(
       },
     ];
   }
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    base,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
 
   return base;
 }
@@ -652,7 +713,24 @@ function handleStockOutProductPick(row: StockOutboundPreviewRow) {
   scheduleInventoryProductPickFocus(stockOutGridEdit, row);
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+/** 组装出库明细列（含自适应货位列）。 */
+function resolveStockOutGridColumns(): VxeGridPropTypes.Column[] {
+  const tail: VxeGridPropTypes.Column = {
+    slots: { default: 'action' },
+    title: '操作',
+    align: 'center',
+    fixed: 'right',
+    field: 'action',
+    width: 88,
+  };
+  const locationCols = buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: purposeStoreColumnVisible,
+    mode: 'both',
+  });
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -744,6 +822,7 @@ const columns: VxeGridPropTypes.Column[] = [
     minWidth: 140,
     editRender: { name: 'InventoryTraceNoCell', props: { maxlength: 512, clearable: true } },
   },
+  ...locationCols,
   {
     field: 'remark',
     title: '备注',
@@ -754,19 +833,27 @@ const columns: VxeGridPropTypes.Column[] = [
       props: { maxlength: 200, clearable: true },
     },
   },
-  {
-    slots: { default: 'action' },
-    title: '操作',
-    align: 'center',
-    fixed: 'right',
-    field: 'action',
-    width: 88,
-  },
-];
+  tail,
+  ];
+}
 
-const STOCK_OUT_EDITABLE_COLUMN_FIELDS = new Set(['_qtyUnit', 'medicinePick', 'remark', 'traceNo']);
+const columns: VxeGridPropTypes.Column[] = resolveStockOutGridColumns();
 
-const STOCK_OUT_EDIT_FIELD_ORDER = ['medicinePick', '_qtyUnit', 'traceNo', 'remark'] as const;
+const STOCK_OUT_EDITABLE_COLUMN_FIELDS = new Set([
+  '_qtyUnit',
+  'medicinePick',
+  'purposeLocationStoreId',
+  'remark',
+  'traceNo',
+]);
+
+const STOCK_OUT_EDIT_FIELD_ORDER = [
+  'medicinePick',
+  '_qtyUnit',
+  'purposeLocationStoreId',
+  'traceNo',
+  'remark',
+] as const;
 
 type StockOutEditField = (typeof STOCK_OUT_EDIT_FIELD_ORDER)[number];
 
@@ -775,6 +862,7 @@ const STOCK_OUT_VERTICAL_NAV_FIELDS = new Set<StockOutEditField>(['_qtyUnit', 'r
 const {
   Grid,
   gridApi,
+  gridOptions: stockOutGridOptions,
   bindGridWrap,
   gridEdit: stockOutGridEdit,
   collectGridRows,
@@ -794,6 +882,12 @@ const {
     hasProduct: (row) => isPresentItemId(row.itemId),
     isRowComplete: isStockOutRowComplete,
   },
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  const next = resolveStockOutGridColumns();
+  stockOutGridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
 });
 
 const {
@@ -865,8 +959,13 @@ async function loadDetail(busNo: string, loadGen?: number) {
     headerBusNo.value = data.busNo;
     originalBusNo.value = data.originalBusNo ?? undefined;
     detailStatusEnum.value = normalizeStockOutStatusSort(data.statusEnum);
-    detailSourceLocationId.value = data.sourceLocationId ?? undefined;
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    detailSourceLocationId.value = preserveApiIdForRequest(data.sourceLocationId) ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    await Promise.all([
+      reloadStoreOptionsForWarehouse(detailSourceLocationId.value, 'source'),
+      reloadStoreOptionsForWarehouse(purposeLocationId.value, 'purpose'),
+    ]);
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
 
     let headOt = '';
     for (const ln of data.lines ?? []) {
@@ -883,11 +982,14 @@ async function loadDetail(busNo: string, loadGen?: number) {
       : formatDateTime(new Date());
 
     const gridRows = mapDetailLinesToGridRows(data.lines ?? []);
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchStockOutGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    const nextCols = resolveStockOutGridColumns();
+    stockOutGridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchStockOutGridEditConfig();
   } catch {
     if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     void nextTick(() => {
@@ -943,6 +1045,7 @@ function buildLinesPayload(rows: StockOutboundPreviewRow[]): StockOutLineDto[] {
       occurrenceTime: resolveStockOutOccurrenceTimeForApi(),
       reason: r._reason?.trim() || undefined,
       remake: composeStockOutRemake(r),
+      ...packInvDocLineLocationStoresForApi(r),
     };
   });
 }
@@ -1431,6 +1534,9 @@ async function applyLinkablePharmacyRequisition(row: StockOutListRowDto) {
   await applyLinkablePharmacyRequisitionToDraft(row);
 }
 
+/**
+ * 将可关联请领单明细写入当前出库草稿（单头库位/货位与 getStockOutDetail 同序回填）。
+ */
 async function applyLinkablePharmacyRequisitionToDraft(row: StockOutListRowDto) {
   const qlNo = row.busNo?.trim();
   if (!qlNo) return;
@@ -1446,20 +1552,68 @@ async function applyLinkablePharmacyRequisitionToDraft(row: StockOutListRowDto) 
     }
     originalBusNo.value = data.originalBusNo ?? data.requisitionBusNo ?? qlNo;
     if (data.sourceLocationId !== undefined && data.sourceLocationId !== null) {
-      detailSourceLocationId.value = data.sourceLocationId;
+      detailSourceLocationId.value =
+        preserveApiIdForRequest(data.sourceLocationId) ?? data.sourceLocationId;
     }
     if (data.purposeLocationId !== undefined && data.purposeLocationId !== null) {
-      purposeLocationId.value = data.purposeLocationId;
+      purposeLocationId.value =
+        preserveApiIdForRequest(data.purposeLocationId) ?? data.purposeLocationId;
     }
-    const gridRows = (data.lines ?? []).map((ln, i) =>
-      mapStockOutDetailLineToGrid(ln as StockOutDetailLineDto, i),
-    );
+    // 先探测源/目的货位下拉，再组行，避免目的货位只显示裸 id
+    await Promise.all([
+      reloadStoreOptionsForWarehouse(detailSourceLocationId.value, 'source'),
+      reloadStoreOptionsForWarehouse(purposeLocationId.value, 'purpose'),
+    ]);
+    const headSourceStoreId = preserveApiIdForRequest(data.sourceLocationStoreId);
+    const headPurposeStoreId = preserveApiIdForRequest(data.purposeLocationStoreId);
+    const gridRows = (data.lines ?? []).map((ln, i) => {
+      const gridRow = mapStockOutDetailLineToGrid(ln as StockOutDetailLineDto, i);
+      // 行无货位时回落请领头级货位（与历史口径一致）
+      if (!normalizeInvDocLineStoreId(gridRow.sourceLocationStoreId) && headSourceStoreId) {
+        gridRow.sourceLocationStoreId = headSourceStoreId;
+        gridRow.sourceLocationStoreName =
+          resolveInvDocLineStoreLabel(
+            headSourceStoreId,
+            sourceStoreOptions.value,
+            gridRow.sourceLocationStoreName,
+          ) || gridRow.sourceLocationStoreName;
+      }
+      if (!normalizeInvDocLineStoreId(gridRow.purposeLocationStoreId) && headPurposeStoreId) {
+        gridRow.purposeLocationStoreId = headPurposeStoreId;
+        gridRow.purposeLocationStoreName =
+          resolveInvDocLineStoreLabel(
+            headPurposeStoreId,
+            purposeStoreOptions.value,
+            gridRow.purposeLocationStoreName,
+          ) || gridRow.purposeLocationStoreName;
+      }
+      // 下拉已就绪时补名称，防止只读态/表单态显示裸主键
+      if (normalizeInvDocLineStoreId(gridRow.sourceLocationStoreId)) {
+        gridRow.sourceLocationStoreName =
+          resolveInvDocLineStoreLabel(
+            gridRow.sourceLocationStoreId,
+            sourceStoreOptions.value,
+            gridRow.sourceLocationStoreName,
+          ) || gridRow.sourceLocationStoreName;
+      }
+      if (normalizeInvDocLineStoreId(gridRow.purposeLocationStoreId)) {
+        gridRow.purposeLocationStoreName =
+          resolveInvDocLineStoreLabel(
+            gridRow.purposeLocationStoreId,
+            purposeStoreOptions.value,
+            gridRow.purposeLocationStoreName,
+          ) || gridRow.purposeLocationStoreName;
+      }
+      return gridRow;
+    });
     stockOutGridEdit.resetFormMode();
     stockOutGridEdit.clearGridEdit();
-    void nextTick(() => {
-      gridApi?.grid?.loadData(gridRows);
-      patchStockOutGridEditConfig();
-    });
+    await nextTick();
+    const nextCols = resolveStockOutGridColumns();
+    stockOutGridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchStockOutGridEditConfig();
     linkQlVisible.value = false;
     emit('draftHeadSynced', {
       sourceLocationId: detailSourceLocationId.value,
@@ -1479,12 +1633,8 @@ defineExpose({
 
 async function addItem() {
   if (!documentEditable.value) return;
-  if (
-    !(await validateInventoryHeadFormFields(headFormRef.value, [
-      'detailSourceLocationId',
-      'purposeLocationId',
-    ]))
-  ) {
+  const headFields = ['detailSourceLocationId', 'purposeLocationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return;
   }
   await addStockOutRow();
@@ -1616,12 +1766,16 @@ watch(
         @mousedown="stockOutGridEdit.onSurfaceMouseDown"
       >
         <div class="shrink-0">
-          <SectionTitle title="出库单信息" />
-          <div class="mt-1 flex flex-wrap items-center gap-2">
-            <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
-            <span class="text-sm" style="color: var(--el-text-color-primary)">{{
-              headerStatusText || '—'
-            }}</span>
+          <div class="inv-doc-head-meta">
+            <SectionTitle title="出库单信息" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText || '—'
+                }}</span>
+              </div>
+            </div>
           </div>
           <ElForm
             ref="headFormRef"
@@ -1697,28 +1851,27 @@ watch(
                   />
                 </ElSelect>
               </ElFormItem>
-              <ElFormItem
-                label="关联请领"
-                class="stock-out-head-form__ql sm:col-span-2 lg:col-span-2 xl:col-span-2"
-              >
-                <div class="stock-out-head-form__ql-inner flex min-w-0 items-center gap-2">
+              <div class="inv-doc-head-link-wrap">
+                <ElFormItem label="关联请领" class="inv-doc-head-link-field">
                   <ElInput
                     v-model="originalBusNo"
-                    class="min-w-0 flex-1"
+                    class="w-full"
                     clearable
                     maxlength="64"
                     placeholder="可选，已同意的请领单号"
                     :disabled="!canEditOriginalBusNo"
                   />
-                  <ElButton
-                    class="shrink-0"
-                    :disabled="!canEditOriginalBusNo"
-                    @click="openLinkQlDialog"
-                  >
-                    从请领单选择
-                  </ElButton>
-                </div>
-              </ElFormItem>
+                </ElFormItem>
+                <ElButton
+                  link
+                  type="primary"
+                  class="inv-doc-head-link-action"
+                  :disabled="!canEditOriginalBusNo"
+                  @click="openLinkQlDialog"
+                >
+                  从请领单选择
+                </ElButton>
+              </div>
             </div>
           </ElForm>
         </div>
@@ -1807,15 +1960,6 @@ watch(
 </template>
 
 <style scoped lang="scss">
-.stock-out-head-form__ql {
-  margin-bottom: 0;
-}
-
-.stock-out-head-form__ql-inner {
-  width: 100%;
-  max-width: 22rem;
-}
-
 .compact-head-form :deep(.el-form-item) {
   margin-bottom: 0;
 }

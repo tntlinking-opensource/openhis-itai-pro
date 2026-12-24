@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 
 /**
- * 医保正式结算成功后的自动补偿（2208 → 失败则 2601）。
+ * 医保正式结算成功后的自动补偿（2208 → 失败则 2601；无本地回执则按 invoke_log 2601）。
  *
  * <p>触发点：
  * <ul>
@@ -45,11 +45,12 @@ public class OutpatientChargeInsuranceCompensationOrchestration {
         }
         List<OutpatientChargeSettlementRecordExtensionOut> records =
             chargeInsuranceExtension.listSettlementsByPayment(paymentId);
-        if (records.isEmpty()) {
-            return;
-        }
         for (OutpatientChargeSettlementRecordExtensionOut record : records) {
             if (record == null || record.getSettlementRecordId() == null) {
+                continue;
+            }
+            // 已撤销回执无需再 2208；孤儿无回执场景走下方 invoke_log 回落
+            if (StringUtils.equalsIgnoreCase(record.getStatus(), "REVOKED")) {
                 continue;
             }
             OutpatientChargeRevokeSettleExtensionIn command = new OutpatientChargeRevokeSettleExtensionIn();
@@ -82,6 +83,13 @@ public class OutpatientChargeInsuranceCompensationOrchestration {
                     throw compensationFailed(paymentId, record.getSettlementRecordId(), ex2);
                 }
             }
+        }
+        // 无耐久化回执的成功 2207（外层回滚孤儿）→ invoke_log 回落 2601
+        try {
+            chargeInsuranceExtension.compensateOrphanPlatformSettlesByPaymentDraft(paymentId);
+        } catch (RuntimeException ex) {
+            log.error("orphan 2207 compensate failed paymentId={}", paymentId, ex);
+            throw compensationFailed(paymentId, null, ex);
         }
     }
 

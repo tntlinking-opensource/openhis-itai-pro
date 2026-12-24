@@ -57,7 +57,7 @@
 | `model` | `StructureItem` |
 | `repository` | `DocumentRepository`、`DocumentTypeRepository`、`DocumentVersionRepository` |
 | `service` | `DocumentManager`、`DocumentStructureManager` |
-| `access` | `EmrPdfRenderer` 端口（应用层适配；本 SDD 不展开 PDF） |
+| `access` | （已移除 `EmrPdfRenderer`；纸面打印前端） |
 
 **存储口径**：状态/分类为 String code；软删 `isDeleted`；多租户 `IMultiTenant`。
 
@@ -98,7 +98,7 @@
 | `encounterId` | `String` | 是 | HIS 就诊 |
 | `documentTypeCode` | `String` | 是 | 文书类型编码 |
 | `title` | `String` | 否 | 标题 |
-| `content` | `String` | 否 | Tiptap JSON TEXT |
+| `content` | `String` | 否 | Canvas 信封 JSON TEXT |
 | `status` | `String` | 是 | DRAFT/SUBMITTED/LOCKED/ARCHIVED |
 | `sourceTemplateId` | `Long` | 否 | 源模板 |
 | `isDeleted` | `Boolean` | 系统 | 软删 |
@@ -407,7 +407,7 @@
 ## 9. 框架优先适配规则
 
 - 遵循项目级成码门禁；插件包名保持 `com.zxplat.plugin.emr.*`。  
-- PDF 端口 `EmrPdfRenderer` 由 application 适配，领域仅声明 access。  
+- 服务端 OpenPDF / `EmrPdfRenderer` 已移除；纸面打印由前端 Canvas/hiprint。  
 - `patientId`/`encounterId` 保持 String，禁止强行改 Long。
 
 ---

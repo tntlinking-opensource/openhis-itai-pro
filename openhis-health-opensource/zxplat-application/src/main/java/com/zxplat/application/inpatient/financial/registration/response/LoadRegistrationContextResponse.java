@@ -29,6 +29,12 @@ public class LoadRegistrationContextResponse {
     @Schema(description = "住院就诊/申请信息；无 encounterId 时为 null")
     private RegistrationEncounterDto encounter;
 
+    /**
+     * 本次住院次数（按身份证有效历史 IMP 次数 +1；取消/删除/未办结申请不计）。
+     */
+    @Schema(description = "本次住院次数")
+    private Integer admissionCount;
+
     /** 费用性质下拉。 */
     @Schema(description = "费用性质下拉")
     private List<OptionDto> contractOptions;
@@ -53,11 +59,23 @@ public class LoadRegistrationContextResponse {
     @Schema(description = "查看模式为 true 时不可编辑")
     private Boolean readOnly;
 
+    /**
+     * 是否允许登记后补录（IF-IP-REG-10）。
+     *
+     * <p>病案已归档时为 false；无病案主档时仍允许（登记后补录可建同步）。</p>
+     */
+    @Schema(description = "是否允许登记后补录编辑信息")
+    private Boolean profileEditEnabled;
+
     /** 是否允许自费转医保（BR-IP-REG-019）。 */
     @Schema(description = "是否允许自费转医保")
     private Boolean switchToInsuranceEnabled;
 
-    /** 是否允许医保转自费（IF-IP-REG-09）。 */
+    /**
+     * 是否允许医保转自费（IF-IP-REG-09 / BR-IP-REG-021）。
+     *
+     * <p>待入科/在院/待出院/待结算且仍为医保入院、无生效已结算时为 true。</p>
+     */
     @Schema(description = "是否允许医保转自费")
     private Boolean switchToSelfPayEnabled;
 }

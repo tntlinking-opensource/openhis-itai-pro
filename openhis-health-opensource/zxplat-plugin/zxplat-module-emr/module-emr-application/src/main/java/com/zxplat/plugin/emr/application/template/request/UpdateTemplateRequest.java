@@ -32,8 +32,12 @@ public class UpdateTemplateRequest {
     private String encounterClassCode;
     /** 就诊类型枚举（扩展） */
     private Integer encounterTypeEnum;
-    /** Tiptap/ProseMirror 正文 JSON */
+    /** 正文 JSON（Canvas 信封） */
     private String content;
     /** 是否启用 */
     private Boolean enabled;
+    /** 父文件夹 id（雪花字符串）；配合 parentIdSpecified 覆盖（空串清空） */
+    private String parentId;
+    /** 为 true 时应用 parentId */
+    private Boolean parentIdSpecified;
 }

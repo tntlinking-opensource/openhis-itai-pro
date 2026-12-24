@@ -20,7 +20,7 @@
 >
 > **读侧架构**：复用 **`SupplyRequestQueryService#pageWarehouseDocumentDetail`**（查 `wkf_supply_request` 明细行）；应用层批量 enrich 头字段、产品展示、人员/库位/供应商名；**禁止**新建跨域读包。
 >
-> **编码**：AS-INV-RPT-002 · **版本**：v1.7 · **日期**：2026-09-02
+> **编码**：AS-INV-RPT-002 · **版本**：v1.8 · **日期**：2026-11-19
 
 ---
 
@@ -110,6 +110,7 @@
 | | `CABINET_TRANSFER_IN` | 调入壳单 |
 | | `CABINET_TRANSFER_OUT` | 调出单 |
 | | `CABINET_OPENING` | 药库期初单（仅 `purpose_*`；筛库房用「目的库位」） |
+| | `CABINET_LOCATION_ALLOCATION` | 药库货位分配单（同库房源货位→目的货位；AS-INV-WHS-016） |
 
 #### 1.6.2 药房域白名单（`domainScope=PHARMACY`）
 
@@ -123,6 +124,7 @@
 | | `PHARMACY_TRANSFER_IN` | 调入壳单 |
 | | `PHARMACY_TRANSFER_OUT` | 调出单 |
 | | `PHARMACY_OPENING` | 药房期初单（仅 `purpose_*`；筛库房用「目的库位」） |
+| | `PHARMACY_LOCATION_ALLOCATION` | 药房货位分配单（同药房源货位→目的货位；AS-INV-PHA-012） |
 
 #### 1.6.3 科室药房域白名单（`domainScope=DEPARTMENT`）
 
@@ -138,6 +140,7 @@
 | | `DEPT_ISSUE` | 领用单 |
 | | `DEPT_ISSUE_RETURN` | 退领单 |
 | | `DEPT_OPENING` | 科室药房期初单（仅 `purpose_*`；筛库房用「目的库位」） |
+| | `DEPT_LOCATION_ALLOCATION` | 科室货位分配单（同科室药房源货位→目的货位；AS-INV-DEP-015） |
 
 ### 1.7 读侧复用与拼装（应用编排）
 
@@ -275,6 +278,7 @@
 | **按品规汇总** | 同筛选；无售价；同桶单价不一致单价空；筛选变更后汇总与明细一致 |
 | **三域** | 白名单分别正确；init **`defaultTypeEnum`** 仅为建议；§八 类型不在 init 下拉 |
 | **期初单** | 药库/药房/科室分别仅见本域 `*_OPENING`；选「目的库位」可筛；审核中+已同意可同条件导出；草稿不出 |
+| **货位分配单** | 药库/药房/科室分别仅见本域 `*_LOCATION_ALLOCATION`；同意态可查可导出；源/目的库位与货位名可展 |
 | **盘点/损益** | 账面/实盘/盈亏列亦按操作单位展示 |
 
 ---
@@ -295,6 +299,7 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | **v1.0** | **2026-07-03** | 初稿：三域单据详情报表；明细行平铺；操作单位数量换算；换算失败精确报错；全量合计与导出；无权限 Gate |
 | **v1.1** | **2026-07-03** | 关闭 GAP-INV-DDC-001～003；补 **BR-INV-DDC-011** 盘点盘前 = `total_quantity − item_quantity` |
 | **v1.3** | **2026-07-15** | **BR-INV-DDC-002** 改口径：未传 `typeEnum` 查本域白名单全部；默认类型仅前端用 init `defaultTypeEnum` 回填 |
@@ -303,3 +308,4 @@
 | **v1.5** | **2026-07-31** | **BR-INV-DDC-003** 期初例外：显式选 `*_OPENING` 时含 **`APPROVAL`**，时间窗走 **`apply_time`**；其它类型仍仅 `AGREE` |
 | **v1.6** | **2026-08-28** | **BR-INV-DDC-013**：列表/导出并列包装单位数量与最小单位数量；操作单位数量保留与单价同口径 |
 | **v1.7** | **2026-09-02** | **BR-INV-DDC-014**：汇总 Tab / IF-03 返回按品规汇总行；导出支持 `presentationMode=SUMMARY`；仅进价无售价；聚合自 supply 明细 |
+| **v1.8** | **2026-11-19** | §1.6 白名单纳入三房货位分配：`CABINET_LOCATION_ALLOCATION` / `PHARMACY_LOCATION_ALLOCATION` / `DEPT_LOCATION_ALLOCATION`；与列表同条件可查可导出 |

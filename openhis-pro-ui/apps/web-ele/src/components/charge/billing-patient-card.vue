@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import type { BillingPatientCardPatient } from './billing-patient-card.types';
+import type {
+  BillingPatientCardPatient,
+  BillingPatientFeeTone,
+} from './billing-patient-card.types';
 
 import { computed } from 'vue';
 
 import { ElTag } from 'element-plus';
+
+import InsutypeCashierTag from '#/chs/components/insutype-cashier-tag.vue';
+
+import './billing-patient-card.css';
 
 defineOptions({ name: 'BillingPatientCard' });
 
@@ -23,41 +30,85 @@ const emit = defineEmits<{
 
 const isInpatient = computed(() => props.patient.visitType === 'inpatient');
 
-const departmentLabel = computed(() => (isInpatient.value ? '所在科室' : '挂号科室'));
-
-const timeLabel = computed(() => (isInpatient.value ? '入院时间' : '挂号时间'));
-
 const showChargeStatus = computed(() =>
   Boolean(props.patient.chargeStatusCode ?? props.patient.chargeStatus),
 );
 
-/** 待处理态（待收费 / 待退费）用橙色系，已结算用绿色系 */
+/** 待处理态（待收费 / 待退费）；已结为 settled */
 const isPendingChargeLike = computed(() => {
   const code = props.patient.chargeStatusCode;
   return code === 'PLANNED' || code === 'REFUNDING';
 });
 
-/** 左侧色条：有收费状态时待处理橙、已结算绿；否则中性灰 */
-const statusBarClass = computed(() => {
-  if (!showChargeStatus.value) return 'bg-slate-300';
-  return isPendingChargeLike.value ? 'bg-orange-500' : 'bg-emerald-500';
-});
-
-/** 与色条一致：warning≈橙、success≈绿 */
-const chargeStatusTagType = computed(() => (isPendingChargeLike.value ? 'warning' : 'success'));
-
-/** 选中态边框/底与色条同色组 */
-const selectedFrameClass = computed(() => {
-  if (!showChargeStatus.value) {
-    return 'border-[var(--el-color-primary)] bg-[var(--el-color-primary-light-9)] ring-1 ring-[var(--el-color-primary-light-7)]';
-  }
-  return isPendingChargeLike.value
-    ? 'border-orange-500 bg-orange-50/45 ring-1 ring-orange-200/70'
-    : 'border-emerald-500 bg-emerald-50/40 ring-1 ring-emerald-200/70';
-});
-
 const kindBadgeTagType = computed(() => (props.patient.kindBadge === '团' ? 'primary' : 'info'));
 
+/** 性别·年龄一行 */
+const genderAgeText = computed(() => {
+  const gender = String(props.patient.gender ?? '').trim() || '—';
+  const age =
+    String(props.patient.ageText ?? '').trim() ||
+    (props.patient.age != null ? `${props.patient.age}岁` : '—');
+  return `${gender} · ${age}`;
+});
+
+/**
+ * 次要信息：业务号 / 科室 / 医生（有则拼；时间挪到费用性质行）。
+ */
+const metaLineText = computed(() => {
+  const parts: string[] = [];
+  const busNo = String(props.patient.encounterBusNo ?? '').trim();
+  if (busNo) {
+    parts.push(busNo);
+  }
+  const inpatientNo = String(props.patient.inpatientNo ?? '').trim();
+  if (inpatientNo && inpatientNo !== busNo) {
+    parts.push(isInpatient.value ? `住院号 ${inpatientNo}` : inpatientNo);
+  }
+  const dept = String(props.patient.visitDepartment ?? '').trim();
+  if (dept && dept !== '—') {
+    parts.push(dept);
+  }
+  const doctor = String(props.patient.doctorName ?? '').trim();
+  if (doctor) {
+    parts.push(doctor);
+  }
+  return parts.join(' · ');
+});
+
+/** 就诊/入院时间：与费用性质同一行右端 */
+const visitTimeText = computed(() => {
+  const raw = String(props.patient.visitTime ?? '').trim();
+  return raw && raw !== '—' ? raw : '';
+});
+
+const feeLines = computed(() => props.patient.feeLines ?? []);
+
+const feeNatureText = computed(
+  () => String(props.patient.insuranceType ?? '').trim() || '',
+);
+
+/** 费用性质行：有性质/险种/时间任一即展示；时间与性质两端布局 */
+const showFeeNatureRow = computed(() =>
+  Boolean(feeNatureText.value || props.patient.insutype || visitTimeText.value),
+);
+
+const showAccountBalance = computed(() => Boolean(props.patient.accountBalanceSummary));
+
+/** 费用行金额色 class */
+function feeToneClass(tone: BillingPatientFeeTone | undefined) {
+  if (tone === 'pending') {
+    return 'is-pending';
+  }
+  if (tone === 'refund') {
+    return 'is-refund';
+  }
+  if (tone === 'settled') {
+    return 'is-settled';
+  }
+  return 'is-muted';
+}
+
+/** 点击行选中患者 */
 const handleClick = () => {
   emit('select', props.patient);
 };
@@ -65,97 +116,96 @@ const handleClick = () => {
 
 <template>
   <div
-    class="billing-patient-card flex cursor-pointer overflow-hidden rounded-lg border text-left shadow-sm transition-all duration-200"
-    :class="
-      selected
-        ? selectedFrameClass
-        : 'border-gray-200 bg-white hover:border-gray-300 hover:bg-slate-50/80'
-    "
+    class="billing-patient-card"
+    :class="{ 'is-selected': selected }"
     role="button"
     tabindex="0"
     @click="handleClick"
     @keydown.enter.prevent="handleClick"
   >
-    <div
-      class="w-1 shrink-0 self-stretch sm:w-1.5"
-      :class="statusBarClass"
-      aria-hidden="true"
-    ></div>
-
-    <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-1 px-2 py-1.5">
-      <div class="flex min-w-0 items-start justify-between gap-2">
-        <div class="min-w-0 flex-1 truncate leading-tight">
-          <ElTag
-            v-if="patient.kindBadge"
-            :type="kindBadgeTagType"
-            size="small"
-            effect="plain"
-            class="mr-1 !px-1 align-middle !font-semibold"
-          >
-            {{ patient.kindBadge }}
-          </ElTag>
-          <span class="text-base font-semibold text-gray-900">{{ patient.patientName }}</span>
-          <span class="ml-1 text-sm font-normal text-gray-500">
-            {{ patient.gender }}·{{
-              patient.ageText ?? (patient.age != null ? `${patient.age}岁` : '—')
-            }}
-          </span>
-        </div>
+    <!--
+      两行网格：上行 姓名/状态 ↔ 待收|已收 label；
+      下行 科室医生 ↔ 金额。费用状态仍在姓名行，不动。
+    -->
+    <div class="billing-patient-card__body">
+      <div class="billing-patient-card__name-line">
         <ElTag
+          v-if="patient.kindBadge"
+          :type="kindBadgeTagType"
+          effect="plain"
+          class="!px-1 !text-[13px] !font-semibold !leading-5"
+        >
+          {{ patient.kindBadge }}
+        </ElTag>
+        <span class="billing-patient-card__name">{{ patient.patientName }}</span>
+        <span class="billing-patient-card__ga">{{ genderAgeText }}</span>
+        <span
           v-if="showChargeStatus"
-          :type="chargeStatusTagType"
-          size="small"
-          effect="dark"
-          class="shrink-0 !font-normal"
+          class="billing-patient-card__status"
+          :class="{ 'is-settled': !isPendingChargeLike }"
         >
           {{ patient.chargeStatus }}
-        </ElTag>
+        </span>
       </div>
 
-      <div class="space-y-0.5 text-xs leading-tight text-gray-600">
-        <div v-if="patient.inpatientNo" class="min-w-0 truncate">
-          <span class="text-gray-400">住院号</span>
-          {{ patient.inpatientNo }}
-        </div>
-        <div class="min-w-0 truncate">
-          <span class="text-gray-400">{{ timeLabel }}</span>
-          {{ patient.visitTime }}
-        </div>
+      <div
+        v-if="feeLines.length > 0"
+        class="billing-patient-card__amt"
+      >
         <div
-          v-if="patient.insuranceType"
-          class="flex min-w-0 items-baseline justify-between gap-2 leading-tight text-gray-600"
+          v-for="(line, index) in feeLines"
+          :key="`${line.label}-${index}`"
+          class="billing-patient-card__fee"
         >
-          <div class="min-w-0 flex-1 truncate text-xs">
-            <span class="text-gray-400">{{ departmentLabel }}</span>
-            {{ patient.visitDepartment }}
-          </div>
-          <span class="shrink-0 pl-2 text-right text-sm font-medium text-gray-800">
-            {{ patient.insuranceType }}
-          </span>
-        </div>
-        <div v-else class="min-w-0 truncate text-xs leading-tight text-gray-600">
-          <span class="text-gray-400">{{ departmentLabel }}</span>
-          {{ patient.visitDepartment }}
-        </div>
-        <div
-          v-if="patient.accountBalanceSummary"
-          class="flex min-w-0 items-start justify-between gap-2 text-xs leading-tight"
-        >
-          <span class="shrink-0 text-gray-400">账户余额</span>
-          <span
-            class="min-w-0 text-right font-medium"
-            :class="patient.lowBalanceWarning ? 'text-red-600' : 'text-gray-800'"
-          >
-            <span>{{ patient.accountBalanceSummary }}</span>
-            <span
-              v-if="patient.accountBalanceSub"
-              class="mt-0.5 block text-[11px] font-normal text-gray-500"
-            >
-              {{ patient.accountBalanceSub }}
-            </span>
+          <span class="billing-patient-card__fee-lab">{{ line.label }}</span>
+          <span class="billing-patient-card__fee-amt" :class="feeToneClass(line.tone)">
+            {{ line.amountText }}
           </span>
         </div>
       </div>
+      <div
+        v-else-if="showAccountBalance"
+        class="billing-patient-card__amt"
+      >
+        <div class="billing-patient-card__balance">
+          <span class="billing-patient-card__balance-lab">账户余额</span>
+          <span
+            class="billing-patient-card__balance-val"
+            :class="{ 'is-low': patient.lowBalanceWarning }"
+          >
+            {{ patient.accountBalanceSummary }}
+          </span>
+          <span v-if="patient.accountBalanceSub" class="billing-patient-card__balance-sub">
+            {{ patient.accountBalanceSub }}
+          </span>
+        </div>
+      </div>
+
+      <div
+        v-if="metaLineText"
+        class="billing-patient-card__meta"
+        :title="metaLineText"
+      >
+        {{ metaLineText }}
+      </div>
+      <div v-else class="billing-patient-card__meta billing-patient-card__meta--empty" />
+    </div>
+
+    <!-- 通栏：费用性质左、时间右 -->
+    <div v-if="showFeeNatureRow" class="billing-patient-card__ins">
+      <div class="billing-patient-card__ins-left">
+        <span class="billing-patient-card__ins-nature">
+          {{ feeNatureText || '—' }}
+        </span>
+        <InsutypeCashierTag :insutype="patient.insutype" />
+      </div>
+      <span
+        v-if="visitTimeText"
+        class="billing-patient-card__ins-time"
+        :title="visitTimeText"
+      >
+        {{ visitTimeText }}
+      </span>
     </div>
   </div>
 </template>

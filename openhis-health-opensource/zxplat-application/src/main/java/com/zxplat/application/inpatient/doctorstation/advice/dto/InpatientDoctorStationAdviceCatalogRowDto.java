@@ -182,9 +182,15 @@ public class InpatientDoctorStationAdviceCatalogRowDto {
     @Schema(description = "诊疗业务类型展示名")
     private String activityTypeDictText;
 
-    /** 皮试标志。 */
-    @Schema(description = "皮试标志")
+    /** 药典皮试标记（目录维护字段；医生站开立默认不选，须医生手勾，不跟本字段预勾）。 */
+    @Schema(description = "药典皮试标记（目录维护；开立不预勾）")
     private Boolean skinTestFlag;
+
+    /**
+     * 基药标识（药典 {@code basic_flag}；只读提示，医生站不可改）。
+     */
+    @Schema(description = "是否基药（目录维护；开立只读提示）")
+    private Boolean basicFlag;
 
     /** 注射标志。 */
     @Schema(description = "注射标志")

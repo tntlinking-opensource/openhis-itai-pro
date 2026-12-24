@@ -109,6 +109,7 @@ const defaultPreferences: Preferences = {
   },
   theme: {
     builtinType: 'default',
+    chromeShell: 'mist',
     colorDestructive: 'hsl(348 100% 61%)',
     colorPrimary: 'hsl(212 100% 45%)',
     colorSuccess: 'hsl(144 57% 58%)',

@@ -4,7 +4,10 @@
  */
 package com.zxplat.application.inventory.warehouse.purchaseorder.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogEditorHintsDto;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -68,4 +71,13 @@ public class PurchaseOrderDetailLineDto {
      * 产品目录编辑提示（单位槽与参考价）；AppService enrich 后供前端行内编辑与 slot 价展示。
      */
     private ProductDefinitionCatalogEditorHintsDto productCatalog;
+
+    /** 目的货位 purposeLocationStoreId。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
+    /** 目的货位名称（详情 enrich，供前端只读展示）。 */
+    @Schema(description = "目的货位名称 purposeLocationStoreName")
+    private String purposeLocationStoreName;
 }

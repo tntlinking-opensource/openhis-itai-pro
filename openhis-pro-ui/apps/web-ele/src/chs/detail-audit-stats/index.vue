@@ -1,4 +1,7 @@
 <script setup lang="ts">
+/**
+ * 事前提醒统计（L2）：已落库 3101 违规只读查询。
+ */
 import type { DetailAuditStatsHitRow, DetailAuditStatsLineRow } from '#/chs/api/detail-audit-stats';
 
 import { computed, onMounted, reactive, ref } from 'vue';
@@ -7,15 +10,11 @@ import { Page } from '@zxplat/common-ui';
 
 import dayjs from 'dayjs';
 import {
-  ElButton,
   ElDatePicker,
   ElDrawer,
-  ElForm,
-  ElFormItem,
   ElInput,
   ElMessage,
   ElOption,
-  ElPagination,
   ElSelect,
   ElTable,
   ElTableColumn,
@@ -29,6 +28,9 @@ import {
   formatSevDeg,
 } from '#/chs/constants/detail-audit-try';
 import { useRequest } from '#/hooks/use-request';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'ChsDetailAuditStatsPage' });
 
@@ -67,11 +69,33 @@ const drawerVisible = ref(false);
 const drawerJrId = ref('');
 const drawerLines = ref<DetailAuditStatsLineRow[]>([]);
 
+const tableHeaderStyle = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+
+const tableCellStyle = { borderColor: '#b0b5bf' } as const;
+
 /** 默认近 7 天（含今天）创建时间窗。 */
 function defaultDateRange(): string[] {
   const end = dayjs().endOf('day');
   const start = dayjs().subtract(6, 'day').startOf('day');
   return [start.format('YYYY-MM-DD HH:mm:ss'), end.format('YYYY-MM-DD HH:mm:ss')];
+}
+
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (pager.pageNo - 1) * (pager.pageSize || 20) + index + 1;
+}
+
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
 }
 
 /** 末次 3103 处置展示。 */
@@ -85,7 +109,7 @@ function formatDspoWay(code?: string | null) {
 /** trig_scen 码 → 文案。 */
 function formatTrig(code?: string | null) {
   const hit = DETAIL_AUDIT_TRIG_SCEN_OPTIONS.find((o) => o.value === code);
-  return hit?.label ?? code ?? '—';
+  return hit?.label ?? code ?? '--';
 }
 
 /** 金额两位小数展示。 */
@@ -135,6 +159,21 @@ function handleSearch() {
   void loadPage();
 }
 
+/** Input 回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 下拉变更即搜 */
+function handleFilterChange() {
+  handleSearch();
+}
+
+/** 创建时间变更即搜 */
+function handleDateRangeChange() {
+  handleSearch();
+}
+
 /** 重置筛选为默认时间窗并查询。 */
 function handleReset() {
   filters.dateRange = defaultDateRange();
@@ -146,6 +185,13 @@ function handleReset() {
   filters.dspoWay = '';
   filters.keyword = '';
   pager.pageNo = 1;
+  void loadPage();
+}
+
+/** 底栏分页 */
+function handlePagination(payload: { page: number; limit: number }) {
+  pager.pageNo = payload.page;
+  pager.pageSize = payload.limit;
   void loadPage();
 }
 
@@ -174,138 +220,205 @@ onMounted(() => {
 
 <template>
   <Page
+    auto-content-height
     title="事前提醒统计"
     description="只读查询已落库的 3101 违规，供医保办/质控研讨（不调平台）"
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
   >
-    <ElForm class="mb-3 flex flex-wrap gap-2" inline @submit.prevent="handleSearch">
-      <ElFormItem label="创建时间">
-        <ElDatePicker
-          v-model="filters.dateRange"
-          type="datetimerange"
-          value-format="YYYY-MM-DD HH:mm:ss"
-          range-separator="至"
-          start-placeholder="起"
-          end-placeholder="止"
-          :clearable="false"
-        />
-      </ElFormItem>
-      <ElFormItem label="医生姓名">
-        <ElInput
-          v-model="filters.drNameKeyword"
-          clearable
-          placeholder="模糊"
-          style="width: 120px"
-        />
-      </ElFormItem>
-      <ElFormItem label="医生编码">
-        <ElInput v-model="filters.drCodg" clearable placeholder="精确" style="width: 120px" />
-      </ElFormItem>
-      <ElFormItem label="科室编码">
-        <ElInput v-model="filters.deptCodg" clearable style="width: 120px" />
-      </ElFormItem>
-      <ElFormItem label="触发场景">
-        <ElSelect v-model="filters.trigScen" clearable placeholder="全部" style="width: 160px">
-          <ElOption
-            v-for="opt in DETAIL_AUDIT_TRIG_SCEN_OPTIONS"
-            :key="opt.value"
-            :label="opt.label"
-            :value="opt.value"
-          />
-        </ElSelect>
-      </ElFormItem>
-      <ElFormItem label="严重程度">
-        <ElSelect v-model="filters.sevDeg" clearable placeholder="全部" style="width: 140px">
-          <ElOption
-            v-for="opt in SEV_OPTIONS"
-            :key="opt.value"
-            :label="opt.label"
-            :value="opt.value"
-          />
-        </ElSelect>
-      </ElFormItem>
-      <ElFormItem label="处置">
-        <ElSelect v-model="filters.dspoWay" clearable placeholder="全部" style="width: 130px">
-          <ElOption
-            v-for="opt in DETAIL_AUDIT_DSPO_WAY_OPTIONS"
-            :key="opt.value"
-            :label="opt.label"
-            :value="opt.value"
-          />
-        </ElSelect>
-      </ElFormItem>
-      <ElFormItem label="关键字">
-        <ElInput
-          v-model="filters.keyword"
-          clearable
-          placeholder="规则名/违规内容"
-          style="width: 180px"
-        />
-      </ElFormItem>
-      <ElFormItem>
-        <ElButton type="primary" :loading="loading" @click="handleSearch">查询</ElButton>
-        <ElButton @click="handleReset">重置</ElButton>
-      </ElFormItem>
-    </ElForm>
+    <L2ListShell
+      :total="pager.total"
+      :page-no="pager.pageNo"
+      :page-size="pager.pageSize"
+      :page-sizes="[10, 20, 50]"
+      @pagination="handlePagination"
+    >
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="创建时间" wide>
+            <ElDatePicker
+              v-model="filters.dateRange"
+              type="datetimerange"
+              value-format="YYYY-MM-DD HH:mm:ss"
+              range-separator="至"
+              start-placeholder="起"
+              end-placeholder="止"
+              :clearable="false"
+              @change="handleDateRangeChange"
+            />
+          </L2QueryField>
+          <L2QueryField label="医生姓名">
+            <ElInput
+              v-model="filters.drNameKeyword"
+              clearable
+              placeholder="模糊"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="医生编码">
+            <ElInput
+              v-model="filters.drCodg"
+              clearable
+              placeholder="精确"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="科室编码">
+            <ElInput
+              v-model="filters.deptCodg"
+              clearable
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="触发场景">
+            <ElSelect
+              v-model="filters.trigScen"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in DETAIL_AUDIT_TRIG_SCEN_OPTIONS"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="严重程度">
+            <ElSelect
+              v-model="filters.sevDeg"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in SEV_OPTIONS"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="处置">
+            <ElSelect
+              v-model="filters.dspoWay"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption
+                v-for="opt in DETAIL_AUDIT_DSPO_WAY_OPTIONS"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="关键字">
+            <ElInput
+              v-model="filters.keyword"
+              clearable
+              placeholder="规则名/违规内容"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
 
-    <div class="mb-2 text-sm text-[var(--el-text-color-regular)]">{{ summaryText }}</div>
+      <template #toolbar>
+        <span class="detail-audit-stats-summary">{{ summaryText }}</span>
+      </template>
 
-    <ElTable v-loading="loading" :data="rows" stripe border max-height="560" @row-click="openLines">
-      <ElTableColumn label="时间" prop="createdAt" min-width="160" show-overflow-tooltip />
-      <ElTableColumn label="医生" min-width="120" show-overflow-tooltip>
-        <template #default="{ row }">
-          {{ row.drName || row.drCodg || '—' }}
-        </template>
-      </ElTableColumn>
-      <ElTableColumn label="科室" min-width="100" show-overflow-tooltip>
-        <template #default="{ row }">
-          {{ row.deptName || row.deptCodg || '—' }}
-        </template>
-      </ElTableColumn>
-      <ElTableColumn label="就诊号" prop="mdtrtId" min-width="120" show-overflow-tooltip />
-      <ElTableColumn label="规则" prop="ruleName" min-width="140" show-overflow-tooltip />
-      <ElTableColumn label="严重程度" min-width="100">
-        <template #default="{ row }">
-          <ElTag size="small">{{ formatSevDeg(row.sevDeg) }}</ElTag>
-        </template>
-      </ElTableColumn>
-      <ElTableColumn label="违规内容" prop="volaCont" min-width="200" show-overflow-tooltip />
-      <ElTableColumn label="金额" min-width="90" align="right">
-        <template #default="{ row }">¥{{ formatMoney(row.volaAmt) }}</template>
-      </ElTableColumn>
-      <ElTableColumn label="场景" min-width="120" show-overflow-tooltip>
-        <template #default="{ row }">{{ formatTrig(row.trigScen) }}</template>
-      </ElTableColumn>
-      <ElTableColumn label="处置" min-width="90">
-        <template #default="{ row }">{{ formatDspoWay(row.latestDspoWay) }}</template>
-      </ElTableColumn>
-    </ElTable>
-
-    <div class="mt-3 flex justify-end">
-      <ElPagination
-        v-model:current-page="pager.pageNo"
-        v-model:page-size="pager.pageSize"
-        :total="pager.total"
-        layout="total, sizes, prev, pager, next"
-        :page-sizes="[10, 20, 50, 100]"
-        @current-change="loadPage"
-        @size-change="
-          () => {
-            pager.pageNo = 1;
-            loadPage();
-          }
-        "
-      />
-    </div>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="rows"
+        border
+        stripe
+        :header-cell-style="tableHeaderStyle"
+        :cell-style="tableCellStyle"
+        @row-click="openLines"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn label="时间" prop="createdAt" min-width="160" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.createdAt) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="医生" min-width="120" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.drName || row.drCodg) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="科室" min-width="100" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.deptName || row.deptCodg) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="就诊号" prop="mdtrtId" min-width="120" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.mdtrtId) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="规则" prop="ruleName" min-width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.ruleName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="严重程度" min-width="100" align="center">
+          <template #default="{ row }">
+            <ElTag effect="plain">{{ formatSevDeg(row.sevDeg) }}</ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="违规内容" prop="volaCont" min-width="200" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.volaCont) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="金额" min-width="90" align="right" header-align="right">
+          <template #default="{ row }">¥{{ formatMoney(row.volaAmt) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="场景" min-width="120" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ formatTrig(row.trigScen) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="处置" min-width="90" align="center">
+          <template #default="{ row }">{{ formatDspoWay(row.latestDspoWay) }}</template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDrawer v-model="drawerVisible" :title="`违规明细 · ${drawerJrId}`" size="480px">
-      <ElTable :data="drawerLines" stripe border>
-        <ElTableColumn label="jrdId" prop="jrdId" min-width="160" show-overflow-tooltip />
-        <ElTableColumn label="类型" prop="volaItemType" width="80" />
-        <ElTableColumn label="处方/医嘱" prop="rxId" min-width="120" show-overflow-tooltip />
-        <ElTableColumn label="金额" width="90" align="right">
+      <ElTable
+        :data="drawerLines"
+        stripe
+        border
+        :header-cell-style="tableHeaderStyle"
+        :cell-style="tableCellStyle"
+      >
+        <ElTableColumn label="jrdId" prop="jrdId" min-width="160" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.jrdId) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="类型" prop="volaItemType" width="80" align="center">
+          <template #default="{ row }">{{ cellText(row.volaItemType) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="处方/医嘱" prop="rxId" min-width="120" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ cellText(row.rxId) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="金额" width="90" align="right" header-align="right">
           <template #default="{ row }">¥{{ formatMoney(row.volaAmt) }}</template>
         </ElTableColumn>
       </ElTable>
     </ElDrawer>
   </Page>
 </template>
+
+<style scoped>
+.detail-audit-stats-summary {
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
+}
+</style>

@@ -42,6 +42,9 @@ public class TraceNumberSupplyAgreeTraceOrchestrator {
     /**
      * 单端供应行写追溯（进货 IN、退供应商 OUT、科室领用 OUT、退领 IN 等）。
      *
+     * <p>消耗侧 OUT 按码分叉（BR-TRC-020）：只对已建档码做覆盖判定与写流水；
+     * 本行码全未建档 → 等同未扫，仅保留业务行码，不写主表流水、不挡同意。</p>
+     *
      * @param cmd 供应写编排命令；traceNos 空白时跳过
      */
     public void recordSingleEndLine(RecordTraceFromSupplyLineSpec cmd) {
@@ -56,16 +59,21 @@ public class TraceNumberSupplyAgreeTraceOrchestrator {
         if (!hasExplicit && trimToNull(cmd.getTraceNos()) == null) {
             return;
         }
-        // OUT 且无码批：业务行可有码，不写主表流水（与发药 Option A 一致）
-        if (TraceDirection.OUT.getCode().equals(cmd.getRecordDirectionEnum())
-            && !this.traceNumberQueryService.existsMasterByItemLot(
-                cmd.getItemTable(), cmd.getItemId(), cmd.getLotNumber())) {
-            return;
+        // OUT 侧按码分叉：未建档码不写主表流水（与发药 Option A 一致）；显式每码镜像路径不重算码串
+        if (!hasExplicit && TraceDirection.OUT.getCode().equals(cmd.getRecordDirectionEnum())) {
+            List<String> masterCodes = this.traceNumberQueryService.filterTraceCodesWithMasterRecord(
+                this.traceNumberRecordOrchestrator.splitTraceNos(cmd.getTraceNos()));
+            // 本行码全未建档：等同未扫，只留业务行码
+            if (masterCodes.isEmpty()) {
+                return;
+            }
+            // 写侧只落已建档码
+            cmd.setTraceNos(String.join(",", masterCodes));
         }
         // 领用等消耗 OUT：盖不住则跳过写追溯，不挡同意
         if (this.isConsumeOutSoftSkipCandidate(cmd) && !hasExplicit) {
             List<String> codes = this.traceNumberRecordOrchestrator.splitTraceNos(cmd.getTraceNos());
-            // 已扫集合剩余合计盖不住本次拆零：软跳过
+            // 已建档码剩余合计盖不住本次拆零：软跳过
             if (!this.traceNumberQueryService.isRemainingSplitSufficientForDispenseOut(
                 codes, cmd.getQuantity(), cmd.getUnitCode(), cmd.getUnitConversionSource())) {
                 return;
@@ -110,9 +118,10 @@ public class TraceNumberSupplyAgreeTraceOrchestrator {
         if (returnSplitQty == null || returnSplitQty.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
-        // 无码批：不写主表
-        if (!this.traceNumberQueryService.existsMasterByItemLot(
-            cmd.getItemTable(), cmd.getItemId(), cmd.getLotNumber())) {
+        // 行上码全未建档：原领用未建码，不写主表
+        List<String> masterCodes = this.traceNumberQueryService.filterTraceCodesWithMasterRecord(
+            this.traceNumberRecordOrchestrator.splitTraceNos(cmd.getTraceNos()));
+        if (masterCodes.isEmpty()) {
             return;
         }
         List<TraceNumberRecordQueryModel> outRecords =
@@ -150,7 +159,7 @@ public class TraceNumberSupplyAgreeTraceOrchestrator {
     /**
      * 调拨/出库/退库成对 OUT+IN 写追溯（IF-TRC-07～11）。
      *
-     * <p>仅保留主表已有该品批码的行；无码批只落供应单业务 {@code trace_no}。</p>
+     * <p>按码分叉：只保留主档已建档的码；本行码全未建档则整行跳过（无码批只落供应单业务 {@code trace_no}）。</p>
      *
      * @param cmd 成对写编排命令
      */
@@ -163,11 +172,13 @@ public class TraceNumberSupplyAgreeTraceOrchestrator {
             if (line == null) {
                 continue;
             }
-            // 无码批跳过主表成对写
-            if (!this.traceNumberQueryService.existsMasterByItemLot(
-                line.getItemTable(), line.getItemId(), line.getLotNumber())) {
+            // 未建档码不写主表成对（领域要求调拨码主档须已存在）
+            List<String> masterCodes = this.traceNumberQueryService.filterTraceCodesWithMasterRecord(
+                this.traceNumberRecordOrchestrator.splitTraceNos(line.getTraceNo()));
+            if (masterCodes.isEmpty()) {
                 continue;
             }
+            line.setTraceNo(String.join(",", masterCodes));
             hardLines.add(line);
         }
         if (hardLines.isEmpty()) {
@@ -206,13 +217,14 @@ public class TraceNumberSupplyAgreeTraceOrchestrator {
         if (codes.isEmpty()) {
             return lines;
         }
-        // 无码批：不写主表成对（调用方仍可落业务码）
-        if (!this.traceNumberQueryService.existsMasterByItemLot(itemTable, itemId, lotNumber)) {
+        // 按码分叉：只对已建档码做剩余先出；全未建档则整行不写主表成对
+        List<String> masterCodes = this.traceNumberQueryService.filterTraceCodesWithMasterRecord(codes);
+        if (masterCodes.isEmpty()) {
             return lines;
         }
         Optional<List<TraceNumberQueryService.DispenseOutPerCodeSplit>> allocated =
             this.traceNumberQueryService.allocateRemainingFirstSplitForDispenseOut(
-                codes, splitQuantity, splitUnitCode, unitConversionSource);
+                masterCodes, splitQuantity, splitUnitCode, unitConversionSource);
         // 盖不住：软跳过，不挡调拨同意
         if (allocated.isEmpty()) {
             return lines;

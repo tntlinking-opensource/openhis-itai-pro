@@ -23,6 +23,13 @@ public class InsuranceSettlementFeeDetailLineExtensionOut {
     /** 就诊主键。 */
     private Long encounterId;
 
+    /**
+     * 院内支付单主键（{@code yb_settlement_record.payment_id}）。
+     *
+     * <p>用于报表并入「挂个人现金户、未上传 2301」的全程自费行；可空（历史缺链时不并）。</p>
+     */
+    private Long paymentId;
+
     /** 平台人员姓名（psn_name）；可空。 */
     private String patientName;
 

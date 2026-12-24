@@ -11,6 +11,7 @@ import {
   INV_ALL_DEPT_PHARMACIES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryDepartmentDeptIssueReturn';
@@ -54,6 +55,9 @@ export interface DeptIssueReturnListRowDto {
 
 export interface PageDeptIssueReturnsRequest {
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   keyword?: string;
   applyTimeFrom?: string;
@@ -95,6 +99,8 @@ export interface DeptIssueReturnDetailLineDto {
   /** 行备注 remake */
   remake?: string;
   productCatalog?: { unitBands?: unknown; unitBandsJson?: unknown };
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 export interface GetDeptIssueReturnDetailResponse {
@@ -102,6 +108,8 @@ export interface GetDeptIssueReturnDetailResponse {
   originalBusNo?: string;
   statusEnum?: string | number;
   purposeLocationId?: number | string;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  purposeLocationStoreId?: number | string;
   purposeLocationName?: string;
   consumingOrganizationName?: string;
   practitionerId?: number | string;
@@ -123,11 +131,14 @@ export interface DeptIssueReturnLineDto {
   endTime?: string;
   /** 行备注 remake */
   remake?: string;
+  sourceLocationStoreId?: number | string;
 }
 
 export interface CreateDeptIssueReturnRequest {
   originalBusNo: string;
   purposeLocationId: number | string;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   lines: DeptIssueReturnLineDto[];
 }
@@ -135,6 +146,8 @@ export interface CreateDeptIssueReturnRequest {
 export interface UpdateDeptIssueReturnRequest {
   busNo: string;
   purposeLocationId: number | string;
+  /** @deprecated 行级 sourceLocationStoreId 为准 */
+  purposeLocationStoreId?: number | string;
   practitionerId?: number | string;
   lines: DeptIssueReturnLineDto[];
 }
@@ -229,12 +242,15 @@ export interface LinkableIssueReturnLineDto {
   productCatalog?: { unitBands?: unknown; unitBandsJson?: unknown };
   unitBands?: unknown;
   unitBandsJson?: unknown;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 export interface GetLinkableIssueDetailResponse {
   originalBusNo?: string;
   purposeLocationId?: string;
   purposeLocationName?: string;
+  purposeLocationStoreId?: number | string;
   consumingOrganizationName?: string;
   lines: LinkableIssueReturnLineDto[];
 }
@@ -335,13 +351,21 @@ export function mapDeptIssueReturnInitToCabinetRows(
 /** 工作站左侧列表：purposeLocationId=0 表示全部；日期/关键字在前端筛。 */
 export async function pageDeptIssueReturnWorkbenchListApi(params: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
   pageNo?: number;
   pageSize?: number;
 }): Promise<{ records: DeptIssueReturnListRowDto[]; total: number }> {
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageDeptIssueReturnsApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: resolveWorkbenchListPurposeLocationId(params.purposeLocationId),
     keyword: params.keyword?.trim() || undefined,
     pageNo: params.pageNo ?? 1,

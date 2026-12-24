@@ -20,8 +20,8 @@ import java.util.Objects;
  * 全局开关 {@code inpatientStandingOrderSplittable=0} 由调用方另行判定。</p>
  *
  * <p>药典 {@code inject_flag=true}（输液）开瓶即弃：即使用法误开「口服」，也<strong>不得</strong>按箱一盒一点。
- * 拆零下限列表切批/剩余续算（**BR-IP-EXE-036/038**）对输液默认排除，但用法为「皮下注射」时放行
- * （胰岛素等余量接着用；见 {@link #shouldSkipMinSplitReuseForOpenDiscardInfusion}）。</p>
+ * 拆零下限列表切批/剩余续算（**BR-IP-EXE-036/038**）对输液默认排除，但目录药名含「胰岛素」时放行
+ * （余量接着用；见 {@link #shouldSkipMinSplitReuseForOpenDiscardInfusion}）。</p>
  */
 public final class StandingOrderPackageBatchEligibilitySupport {
 
@@ -61,7 +61,7 @@ public final class StandingOrderPackageBatchEligibilitySupport {
      * 目录是否输液药品（药典 {@code med_medication_definition.inject_flag=true}）。
      *
      * <p>产品口径：该标记为输液。一盒一点（035）一律排除；拆零下限续算见
-     * {@link #shouldSkipMinSplitReuseForOpenDiscardInfusion}（皮下注射可放行）。</p>
+     * {@link #shouldSkipMinSplitReuseForOpenDiscardInfusion}（药名含胰岛素可放行）。</p>
      *
      * @param product 药品目录展示；可空
      * @return true=输液目录
@@ -74,54 +74,45 @@ public final class StandingOrderPackageBatchEligibilitySupport {
     }
 
     /**
-     * 用法是否属皮下注射类：术语展示名以
-     * {@link InpatientNurseStationConstants#SUBCUTANEOUS_METHOD_DISPLAY_PREFIX} 开头。
+     * 目录药名是否属胰岛素类：{@code productName} 包含
+     * {@link InpatientNurseStationConstants#INSULIN_PRODUCT_NAME_KEYWORD}。
      *
-     * @param methodCode        用法 code
-     * @param methodLabelByCode code → 展示名
-     * @return true=皮下注射类
+     * <p>仅看通用名/项目名称，不看商品名；不因用法（如皮下注射）放行。</p>
+     *
+     * @param product 药品目录；可空
+     * @return true=药名含「胰岛素」
      */
-    public static boolean isSubcutaneousMethodClass(
-        String methodCode,
-        Map<String, String> methodLabelByCode) {
-        if (StringUtils.isEmpty(methodCode)) {
+    public static boolean isInsulinProductName(ProductDefinitionDisplayDto product) {
+        if (product == null) {
             return false;
         }
-        if (methodLabelByCode == null || methodLabelByCode.isEmpty()) {
+        String productName = product.getProductName();
+        if (StringUtils.isEmpty(productName)) {
             return false;
         }
-        String label = methodLabelByCode.get(methodCode.trim());
-        if (StringUtils.isEmpty(label)) {
-            return false;
-        }
-        return label.trim().startsWith(
-            InpatientNurseStationConstants.SUBCUTANEOUS_METHOD_DISPLAY_PREFIX);
+        return productName.contains(InpatientNurseStationConstants.INSULIN_PRODUCT_NAME_KEYWORD);
     }
 
     /**
      * 拆零下限列表切批/剩余续算是否因「输液开瓶即弃」而跳过。
      *
      * <p>非输液目录不跳过（半片等仍走 036）；输液目录默认跳过；
-     * 用法为皮下注射时不跳过（胰岛素等余量接着用）。</p>
+     * 药名含「胰岛素」时不跳过（余量接着用）。</p>
      *
-     * @param product           药品目录；可空
-     * @param methodCode        医嘱用法 code
-     * @param methodLabelByCode 用法 code → 展示名
+     * @param product 药品目录；可空
      * @return true=应跳过 MIN_SPLIT 切批与剩余
      */
     public static boolean shouldSkipMinSplitReuseForOpenDiscardInfusion(
-        ProductDefinitionDisplayDto product,
-        String methodCode,
-        Map<String, String> methodLabelByCode) {
+        ProductDefinitionDisplayDto product) {
         if (!isInfusionCatalog(product)) {
             // 非输液：半片等仍可走拆零下限续算
             return false;
         }
-        if (isSubcutaneousMethodClass(methodCode, methodLabelByCode)) {
-            // 输液目录但皮下注射：余量接着用（胰岛素），不跳过
+        if (isInsulinProductName(product)) {
+            // 输液目录但药名含胰岛素：余量接着用，不跳过
             return false;
         }
-        // 输液且非皮下（静滴/净推等）：开瓶即弃
+        // 输液且非胰岛素：开瓶即弃
         return true;
     }
 

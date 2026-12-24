@@ -86,6 +86,13 @@ public interface InpatientNurseStationConstants {
      */
     String EX_IP_ATD_309 = "EX-IP-ATD-309";
 
+    /**
+     * 出院门禁：长期已停嘱但尚未停嘱校对（IF-IP-NUR-ATD-05）。
+     *
+     * <p>与 {@link #DISCHARGE_BLOCKING_LONG_STOP_AUDIT_PENDING} 同口径；须护士完成停嘱校对后方可办理出院。</p>
+     */
+    String EX_IP_ATD_312 = "EX-IP-ATD-312";
+
     /** 取消办理出院：状态不允许（IF-IP-NUR-ATD-08；须 PENDING）。 */
     String EX_IP_ATD_310 = "EX-IP-ATD-310";
 
@@ -138,6 +145,13 @@ public interface InpatientNurseStationConstants {
 
     /** 出院待办：长期医嘱未停嘱阻塞原因（IF-IP-NUR-ATD-03）。 */
     String DISCHARGE_BLOCKING_LONG_NOT_STOPPED = "LONG_NOT_STOPPED";
+
+    /**
+     * 出院待办：长期已停嘱但尚未停嘱校对阻塞原因（IF-IP-NUR-ATD-03）。
+     *
+     * <p>医生点停仅写 {@code STOPPED}；护士停嘱校对写 {@code stop_performer_check_id} 后才算真正停嘱。</p>
+     */
+    String DISCHARGE_BLOCKING_LONG_STOP_AUDIT_PENDING = "LONG_STOP_AUDIT_PENDING";
 
     /** 出院待办：长期已停嘱仍有待执行时点阻塞原因（IF-IP-NUR-ATD-03）。 */
     String DISCHARGE_BLOCKING_LONG_PENDING_SLOTS = "LONG_PENDING_SLOTS";
@@ -223,8 +237,14 @@ public interface InpatientNurseStationConstants {
     /** 护士站医嘱列表类型列：护理医嘱（category_enum=26）。 */
     String ORDER_KIND_DISPLAY_NURSING = "护理";
 
-    /** 护士站医嘱列表类型列：嘱托医嘱（category_enum=52；BR-IP-ORD-028）。 */
+    /** 护士站医嘱列表类型列：普通嘱托（category_enum=52 且 basedOn 空；BR-IP-ORD-028）。 */
     String ORDER_KIND_DISPLAY_ENTRUST = "嘱托";
+
+    /**
+     * 护士站医嘱列表类型列：手术申请术前嘱托（category_enum=52 + basedOn 术式 SR）。
+     * <p>与 {@link #ORDER_KIND_DISPLAY_ENTRUST} 分轨：仅勾选「手术」可见，禁止混入「嘱托」筛选。</p>
+     */
+    String ORDER_KIND_DISPLAY_SURGERY_LINKED_ENTRUST = "术前嘱托";
 
     /** 护士站医嘱列表类型列：检验（category_enum=22）。 */
     String ORDER_KIND_DISPLAY_PROOF = "检验";
@@ -240,6 +260,58 @@ public interface InpatientNurseStationConstants {
 
     /** 护士站医嘱列表类型列：麻醉（category_enum=25）。 */
     String ORDER_KIND_DISPLAY_ANESTHESIA = "麻醉";
+
+    /** 手术列表医嘱内容段分隔（主句与护士站详情段）。 */
+    String SURGERY_ADVICE_DISPLAY_SEGMENT_SEPARATOR = "｜";
+
+    /**
+     * 手术主内容固定句式前缀：拟于{拟手术时间}在{麻醉方式}下行{术式}。
+     */
+    String SURGERY_ADVICE_SENTENCE_PLANNED_PREFIX = "拟于";
+
+    /** 手术主内容固定句式：在{麻醉方式}。 */
+    String SURGERY_ADVICE_SENTENCE_METHOD_INFIX = "在";
+
+    /** 手术主内容固定句式：下行{术式}。 */
+    String SURGERY_ADVICE_SENTENCE_UNDERGO = "下行";
+
+    /** 手术主内容拟手术时间展示格式（仅年月日，不含时分秒）。 */
+    String SURGERY_ADVICE_SENTENCE_TIME_PATTERN = "yyyy-MM-dd";
+
+    /** 手术列表展示：主刀前缀（护士站详情段）。 */
+    String SURGERY_ADVICE_DISPLAY_SURGEON_PREFIX = "主刀：";
+
+    /** 手术列表展示：一助前缀。 */
+    String SURGERY_ADVICE_DISPLAY_FIRST_ASSISTANT_PREFIX = "一助：";
+
+    /** 手术列表展示：二助前缀。 */
+    String SURGERY_ADVICE_DISPLAY_SECOND_ASSISTANT_PREFIX = "二助：";
+
+    /** 手术列表展示：配合护士前缀。 */
+    String SURGERY_ADVICE_DISPLAY_NURSE_PREFIX = "配合护士：";
+
+    /** 手术列表展示：手术级别前缀。 */
+    String SURGERY_ADVICE_DISPLAY_LEVEL_PREFIX = "手术级别：";
+
+    /** 手术列表展示：切口类别前缀。 */
+    String SURGERY_ADVICE_DISPLAY_INCISION_PREFIX = "切口：";
+
+    /** 手术列表展示：拟手术时间前缀（旧串兼容；主内容已并入固定句式）。 */
+    String SURGERY_ADVICE_DISPLAY_PROCEDURE_TIME_PREFIX = "拟手术：";
+
+    /**
+     * 手术列表展示：麻醉方式前缀（旧串兼容；主内容已并入固定句式）。
+     */
+    String SURGERY_ADVICE_DISPLAY_LINKED_ANESTHESIA_PREFIX = "麻醉方式：";
+
+    /** 手术列表展示：麻醉方式前缀（与 {@link #SURGERY_ADVICE_DISPLAY_LINKED_ANESTHESIA_PREFIX} 同值）。 */
+    String SURGERY_ADVICE_DISPLAY_ANESTHESIA_METHOD_PREFIX = "麻醉方式：";
+
+    /** 手术列表展示：麻醉方式段内方法/医师分隔（旧串兼容）。 */
+    String SURGERY_ADVICE_DISPLAY_LINKED_ANESTHESIA_INNER_SEPARATOR = " / ";
+
+    /** 手术列表展示：麻醉医师前缀（护士站详情段）。 */
+    String SURGERY_ADVICE_DISPLAY_ANESTHETIST_PREFIX = "麻醉医生：";
 
     /** 医嘱校对列表查询失败（IF-IP-AUD-01）。 */
     String EX_IP_AUD_101 = "EX-IP-AUD-101";
@@ -278,9 +350,16 @@ public interface InpatientNurseStationConstants {
     /** 退回：就诊不可见（IF-IP-AUD-03）。 */
     String EX_IP_AUD_302 = "EX-IP-AUD-302";
 
-    /** 退回写路径 Gate 用户提示（BR-IP-AUD-013；与 {@link #EX_IP_AUD_301} 成对）。 */
+    /**
+     * 退回写路径 Gate 兜底提示（BR-IP-AUD-013；与 {@link #EX_IP_AUD_301} 成对）。
+     *
+     * <p>运行时由 {@code InpatientAdviceRevokeGate} 按已执行/待发药/已发未退完/费用分因拼装；
+     * 本常量仅作文档与极端兜底，<strong>不再</strong>混写「待退」。</p>
+     *
+     * @see InpatientAdviceRevokeConstants
+     */
     String MSG_IP_AUD_REJECT_BLOCKED =
-        "该医嘱仍存在执行记录、待发/待退药或不可回退费用，无法退回";
+        "该医嘱仍有已执行、待发药、已发药未退完或不可回退费用，无法退回";
 
     /**
      * 转科/出院 {@code ON_HOLD} 回滚成功后废弃对齐里程碑的原因文案（GAP-ATD-008；
@@ -335,10 +414,10 @@ public interface InpatientNurseStationConstants {
     String ORAL_METHOD_DISPLAY_PREFIX = "口服";
 
     /**
-     * 皮下注射类用法展示名前缀（术语 {@code method_code} 展示名以本前缀开头，
-     * 含「皮下注射」；胰岛素等输液目录余量接着用时走 **BR-IP-EXE-036/038**）。
+     * 胰岛素类药品名称关键字（目录 {@code productName} 包含本串即视为胰岛素类；
+     * 输液目录命中时余量接着用，走 **BR-IP-EXE-036/038** 拆零下限切批/剩余）。
      */
-    String SUBCUTANEOUS_METHOD_DISPLAY_PREFIX = "皮下注射";
+    String INSULIN_PRODUCT_NAME_KEYWORD = "胰岛素";
 
     /** 医嘱执行列表查询失败（IF-IP-EXE-01）。 */
     String EX_IP_EXE_101 = "EX-IP-EXE-101";
@@ -370,10 +449,19 @@ public interface InpatientNurseStationConstants {
     /** 不执行域写失败（IF-IP-EXE-04）。 */
     String EX_IP_EXE_403 = "EX-IP-EXE-403";
 
+    /** 取消不执行时槽位非净 STOPPED / 已对冲 / 不可见（IF-IP-EXE-05）。 */
+    String EX_IP_EXE_501 = "EX-IP-EXE-501";
+
+    /** 取消不执行域写失败（IF-IP-EXE-05）。 */
+    String EX_IP_EXE_502 = "EX-IP-EXE-502";
+
+    /** 取消不执行入参非法（空批 / 原因空）（IF-IP-EXE-05）。 */
+    String EX_IP_EXE_503 = "EX-IP-EXE-503";
+
     /** 护理级别医嘱禁止护士站执行/不执行（IF-IP-EXE-02/04 · BR-IP-EXE-027）。 */
     String EX_IP_EXE_306 = "EX-IP-EXE-306";
 
-    /** 就诊待结算禁止执行/不执行（IF-IP-EXE-02/04）。 */
+    /** 就诊待结算禁止执行/不执行/取消不执行（IF-IP-EXE-02/04/05）。 */
     String EX_IP_EXE_307 = "EX-IP-EXE-307";
 
     /** 非手术/麻醉类目误调执行弹窗（IF-IP-SAE-01/02 · BR-IP-SAE-001）。 */
@@ -410,7 +498,10 @@ public interface InpatientNurseStationConstants {
     String MSG_NURSING_LEVEL_NOT_EXECUTABLE = "护理级别医嘱仅允许校对，不允许护士站执行";
 
     /**
-     * 批量执行库存不足提示前缀（IF-IP-EXE-02 / EX-IP-EXE-302）；后接顿号分隔的药品展示名清单。
+     * 批量执行库存不足提示前缀（IF-IP-EXE-02 / EX-IP-EXE-302）。
+     *
+     * <p>后接顿号分隔的缺货项；每项为「药品名（编号：busNo；患者：甲、乙）」，
+     * 编号取药品定义 {@code bus_no}，患者为本批选中队列中开立该药的姓名去重清单。</p>
      */
     String MSG_EXE_STOCK_INSUFFICIENT_PREFIX = "以下药品库存不足，无法执行所选计划点：";
 
@@ -507,6 +598,12 @@ public interface InpatientNurseStationConstants {
     /** 补费父医嘱非法或不可补（IF-IP-PRC-04）。 */
     String EX_IP_PRC_301 = "EX-IP-PRC-301";
 
+    /**
+     * 手麻计费父项尚未校对执行（IF-IP-PRC-04 / **BR-IP-PRC-036**）。
+     * <p>手术（类目 24 / 挂靠 PD）或麻醉申请（AA）补费父锚点须存在净剩 COMPLETED Procedure。</p>
+     */
+    String EX_IP_PRC_302 = "EX-IP-PRC-302";
+
     /** 取消划价未选行或同批重复 (orderType, requestId)（IF-IP-PRC-06）。 */
     String EX_IP_PRC_401 = "EX-IP-PRC-401";
 
@@ -585,6 +682,35 @@ public interface InpatientNurseStationConstants {
     /** 费用大类块展示：耗材（BR-IP-CDT-008）。 */
     String COST_DETAIL_EXPENSE_BLOCK_DEVICE_DISPLAY = "耗材";
 
+    /**
+     * 诊疗子账单 SUMMARY 分组键前缀（**仅检查**）：父产品 + 子产品 + 同父同品槽位（BR-IP-CDT-006）。
+     *
+     * <p>检查类目执行次数拆槽各成一行；同一检查套餐多次开立按槽位归并后数量列缀「(×N)」。</p>
+     */
+    String COST_DETAIL_SUMMARY_AD_SLOT_KEY_PREFIX = "AD_SLOT#";
+
+    /**
+     * 诊疗子账单 SUMMARY 分组键前缀（检验/治疗等非检查）：父产品 + 子产品（BR-IP-CDT-006）。
+     *
+     * <p>同品多物理行归并一行；数量单位一致时数量列缀「(×N)」。</p>
+     */
+    String COST_DETAIL_SUMMARY_AD_CHILD_PRODUCT_KEY_PREFIX = "AD_PROD#";
+
+    /**
+     * 诊疗子账单 SUMMARY 无父产品时回落分组键前缀：按收费主键一行一键（BR-IP-CDT-006）。
+     */
+    String COST_DETAIL_SUMMARY_AD_CHILD_FALLBACK_KEY_PREFIX = "AD_CHILD#";
+
+    /**
+     * 诊疗子账单 SUMMARY：数量列重复次数展示后缀左段（如「1项(×2)」的「(×」）。
+     */
+    String COST_DETAIL_SUMMARY_PACKAGE_REPEAT_SUFFIX_LEFT = "(×";
+
+    /**
+     * 诊疗子账单 SUMMARY：同一父套餐重复次数展示后缀右段（如「(×2)」的「)」）。
+     */
+    String COST_DETAIL_SUMMARY_PACKAGE_REPEAT_SUFFIX_RIGHT = ")";
+
     /** 汇总展开明细活动类型：划价（BR-IP-CDT-018）。 */
     String COST_DETAIL_ACTIVITY_TYPE_PRICING = "PRICING";
 
@@ -600,11 +726,17 @@ public interface InpatientNurseStationConstants {
     /** 汇总展开明细活动展示：麻醉划价（generate_source=anesthesia-pricing）。 */
     String COST_DETAIL_ACTIVITY_TYPE_ANESTHESIA_PRICING_DISPLAY = "麻醉划价";
 
+    /** 汇总展开明细活动展示：手术划价（generate_source=surgery-pricing）。 */
+    String COST_DETAIL_ACTIVITY_TYPE_SURGERY_PRICING_DISPLAY = "手术划价";
+
     /** 汇总展开明细活动展示：执行（BR-IP-CDT-018）。 */
     String COST_DETAIL_ACTIVITY_TYPE_EXECUTE_DISPLAY = "执行";
 
     /** 汇总展开明细活动展示：麻醉执行（generate_source=anesthesia-execute）。 */
     String COST_DETAIL_ACTIVITY_TYPE_ANESTHESIA_EXECUTE_DISPLAY = "麻醉执行";
+
+    /** 汇总展开明细活动展示：手术执行（generate_source=surgery-execute）。 */
+    String COST_DETAIL_ACTIVITY_TYPE_SURGERY_EXECUTE_DISPLAY = "手术执行";
 
     /** 汇总展开明细活动展示：自动计费（BR-IP-CDT-018）。 */
     String COST_DETAIL_ACTIVITY_TYPE_AUTO_ROLL_DISPLAY = "自动计费";
@@ -615,6 +747,9 @@ public interface InpatientNurseStationConstants {
     /** 汇总展开明细活动展示：麻醉冲销（麻醉划价负向留痕）。 */
     String COST_DETAIL_ACTIVITY_TYPE_CANCEL_ANESTHESIA_PRICING_DISPLAY = "麻醉冲销";
 
+    /** 汇总展开明细活动展示：手术冲销（手术划价负向留痕）。 */
+    String COST_DETAIL_ACTIVITY_TYPE_CANCEL_SURGERY_PRICING_DISPLAY = "手术冲销";
+
     /**
      * 费用明细「来源」列：护士划价冲销行展示文案（BR-IP-CDT-018；
      * {@code generate_source} 仍为 {@code nurse-pricing}，仅展示覆盖）。
@@ -623,9 +758,15 @@ public interface InpatientNurseStationConstants {
 
     /**
      * 费用明细「来源」列：麻醉划价冲销行展示文案
-     *（{@code generate_source} 仍为 {@code anesthesia-pricing}，仅展示覆盖）。
+     *（{@code generate_source} 仍为 {@code anesthesia-pricing}，仅展示覆盖；与活动类型「麻醉冲销」同文）。
      */
     String COST_DETAIL_GENERATE_SOURCE_ANESTHESIA_OFFSET_DISPLAY = "麻醉冲销";
+
+    /**
+     * 费用明细「来源」列：手术划价冲销行展示文案
+     *（{@code generate_source} 仍为 {@code surgery-pricing}，仅展示覆盖；与活动类型「手术冲销」同文）。
+     */
+    String COST_DETAIL_GENERATE_SOURCE_SURGERY_OFFSET_DISPLAY = "手术冲销";
 
     /**
      * 费用明细「来源」列：医技划价冲销行展示文案
@@ -638,6 +779,9 @@ public interface InpatientNurseStationConstants {
 
     /** 汇总展开明细活动展示：取消麻醉执行。 */
     String COST_DETAIL_ACTIVITY_TYPE_CANCEL_ANESTHESIA_EXECUTE_DISPLAY = "取消麻醉执行";
+
+    /** 汇总展开明细活动展示：取消手术执行。 */
+    String COST_DETAIL_ACTIVITY_TYPE_CANCEL_SURGERY_EXECUTE_DISPLAY = "取消手术执行";
 
     /** 汇总展开明细活动展示：取消自动计费（BR-IP-CDT-018；冲销/退费类留痕）。 */
     String COST_DETAIL_ACTIVITY_TYPE_CANCEL_AUTO_ROLL_DISPLAY = "取消自动计费";
@@ -670,6 +814,11 @@ public interface InpatientNurseStationConstants {
 
     /** 汇总领药写路径单批上限（AS-IP-NUR-010 §7 NFR）。 */
     int SUMMARY_WRITE_BATCH_MAX = 500;
+
+    /**
+     * IF-IP-SUM-02：制单时段内候选汇总单号上限（先按时段取候选再病区门控；超限截断防内存放大）。
+     */
+    int SUMMARY_LIST_CANDIDATE_BUS_NO_MAX = 5000;
 
     /** 汇总领药拆零数量换算小数位（HALF_UP，对齐 BR-IP-SUM-008）。 */
     int SUMMARY_SPLIT_QUANTITY_SCALE = 6;
@@ -721,6 +870,11 @@ public interface InpatientNurseStationConstants {
 
     /** 撤销汇总失败或状态不允许（IF-IP-SUM-08）。 */
     String EX_IP_SUM_206 = "EX-IP-SUM-206";
+
+    /**
+     * 护士撤回已发送汇总单写入 Supply {@code change_reason} 的原因码（与药房驳回同路径；IF-IP-SUM-08）。
+     */
+    String IP_SUM_NURSE_WITHDRAW_REASON_CODE = "NURSE_WITHDRAW";
 
     /**
      * 汇总领药：勾选含出院带药发放行（IF-IP-SUM-04；**BR-IP-SUM-016** /
@@ -805,8 +959,8 @@ public interface InpatientNurseStationConstants {
     /** 取消执行成功默认提示（IF-IP-CXL-01）。 */
     String ORDER_CANCEL_EXECUTE_SUCCESS_MESSAGE = "取消执行成功";
 
-    /** 取消执行成功且自动重建汇总单提示（IF-IP-CXL-01）。 */
-    String ORDER_CANCEL_EXECUTE_REBUILD_SUCCESS_MESSAGE = "取消执行成功，已自动重建汇总单";
+    /** 取消执行成功且自动重建并发送汇总单提示（IF-IP-CXL-01；重建对齐 IF-IP-SUM-04 汇总即发送）。 */
+    String ORDER_CANCEL_EXECUTE_REBUILD_SUCCESS_MESSAGE = "取消执行成功，已自动重建并发送汇总单";
 
     /** 取消执行自动撤汇总时 Supply 驳回原因码（APPROVAL 路径，BR-IP-CXL-011）。 */
     String ORDER_CANCEL_EXECUTE_SUPPLY_REJECT_REASON_CODE = "AUTO_CANCEL_EXECUTE";
@@ -891,6 +1045,11 @@ public interface InpatientNurseStationConstants {
 
     /** 护理记录批量保存：第 N 行失败（IF-IP-NRC-04 · BR-IP-NRC-009）。 */
     String EX_IP_NRC_205 = "EX-IP-NRC-205";
+
+    /**
+     * 护理记录保存：docKind 不在当前组织启用集合（IF-IP-NRC-03/04 · BR-IP-NRC-013 / BR-DOC-KIND-009）。
+     */
+    String EX_IP_NRC_206 = "EX-IP-NRC-206";
 
     /** 护理记录删除：记录不存在（IF-IP-NRC-05）。 */
     String EX_IP_NRC_301 = "EX-IP-NRC-301";

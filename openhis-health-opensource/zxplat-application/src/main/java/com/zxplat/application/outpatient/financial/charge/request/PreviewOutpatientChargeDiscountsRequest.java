@@ -34,10 +34,20 @@ public class PreviewOutpatientChargeDiscountsRequest {
     private List<Long> chargeItemIds;
 
     /**
-     * 款员所选折扣率 (0,1]；仅已配置有效折扣时可传。
-     *
-     * <p>空表示未选手动折扣：固定率配置行仍按配置折，款员定率行按原价返回。</p>
+     * 款员所选折扣率 (0,1]；折率类时传；与优惠额互斥。
      */
     @Schema(description = "款员所选折扣率")
     private BigDecimal cashierDiscountRate;
+
+    /**
+     * 所选折扣套餐业务编号；有折率或优惠额时必填。
+     */
+    @Schema(description = "折扣套餐编号")
+    private String discountPackageBusNo;
+
+    /**
+     * 款员优惠额（元）；金额类时传；超额拒绝。
+     */
+    @Schema(description = "款员优惠额")
+    private BigDecimal cashierDiscountAmount;
 }

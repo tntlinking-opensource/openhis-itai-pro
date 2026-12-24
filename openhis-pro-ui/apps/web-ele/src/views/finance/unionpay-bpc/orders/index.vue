@@ -1,21 +1,26 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 银联 BPC 订单列表（L2）：L2ListShell + L2QueryBar。
+ */
 import type { BpcOrderListItemDto, PageBpcOrdersRequest } from '#/api/payment/union-pay-bpc';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
 import {
   ElButton,
+  ElDatePicker,
   ElDescriptions,
   ElDescriptionsItem,
   ElDrawer,
+  ElInput,
   ElMessage,
   ElMessageBox,
+  ElOption,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTag,
 } from 'element-plus';
 
@@ -29,6 +34,9 @@ import {
   httpRetrySettleFromBpcOrder,
 } from '#/api/payment/union-pay-bpc';
 import { useRequest } from '#/hooks/use-request';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({
   name: 'UnionPayBpcOrders',
@@ -54,10 +62,26 @@ const posQueryLoading = ref(false);
 const settleCheckLoading = ref(false);
 const orphanRefundLoading = ref(false);
 
-const queryParams = reactive<PageBpcOrdersRequest & { dateRange?: string[] }>({
+const queryParams = reactive<
+  PageBpcOrdersRequest & {
+    dateRange?: string[];
+    merTradeNo?: string;
+    tradeNo?: string;
+    status?: string;
+    payType?: string;
+    tranType?: string;
+    paymentId?: string | number;
+  }
+>({
   pageNo: 1,
   pageSize: 20,
   dateRange: defaultDateRange(),
+  merTradeNo: '',
+  tradeNo: '',
+  status: '',
+  payType: '',
+  tranType: '',
+  paymentId: '',
 });
 
 const { run: runList, loading: listLoading } = useRequest(httpPageBpcOrders, { manual: true });
@@ -65,92 +89,31 @@ const { run: runSnapshot, loading: snapshotLoading } = useRequest(httpQueryBpcOr
   manual: true,
 });
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    label: '交易日期',
-    prop: 'dateRange',
-    type: 'daterange',
-    startPlaceholder: '开始日期',
-    endPlaceholder: '结束日期',
-  },
-  { label: '支付单号', prop: 'paymentId', type: 'input', placeholder: 'paymentId' },
-  { label: '商户流水', prop: 'merTradeNo', type: 'input', placeholder: 'merTradeNo' },
-  { label: '银联流水', prop: 'tradeNo', type: 'input', placeholder: 'tradeNo' },
-  {
-    label: '状态',
-    prop: 'status',
-    type: 'select',
-    clearable: true,
-    options: [
-      { label: '待支付', value: 'PENDING' },
-      { label: '成功', value: 'SUCCESS' },
-      { label: '失败', value: 'FAILED' },
-      { label: '已退货', value: 'REFUNDED' },
-    ],
-  },
-  {
-    label: '渠道',
-    prop: 'payType',
-    type: 'select',
-    clearable: true,
-    options: [
-      { label: '微信', value: 'WEIX' },
-      { label: '支付宝', value: 'ZFBA' },
-      { label: '银联', value: 'UPAY' },
-    ],
-  },
-  {
-    label: '交易类型',
-    prop: 'tranType',
-    type: 'select',
-    clearable: true,
-    options: [
-      { label: '消费 C', value: 'C' },
-      { label: '查单 G', value: 'G' },
-      { label: '退货 R', value: 'R' },
-    ],
-  },
-  {
-    label: '待补结算',
-    prop: 'pendingSettleOnly',
-    type: 'select',
-    clearable: true,
-    options: [{ label: '仅待补结算', value: true }],
-  },
-  {
-    label: '孤儿补退',
-    prop: 'orphanRefundOnly',
-    type: 'select',
-    clearable: true,
-    options: [{ label: '仅 HIS已退·银联未退', value: true }],
-  },
-]);
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
 
-const tableColumns: TableColumn[] = [
-  { prop: 'createdAt', label: '创建时间', minWidth: 160, slot: 'createdAt' },
-  { prop: 'merTradeNo', label: '商户流水号', minWidth: 180, showOverflowTooltip: true },
-  { prop: 'tradeNo', label: '银联交易号', minWidth: 180, showOverflowTooltip: true },
-  { prop: 'paymentId', label: '支付单号', width: 120 },
-  { prop: 'txnAmtFen', label: '金额(元)', width: 100, slot: 'amount' },
-  { prop: 'payType', label: '渠道', width: 90, slot: 'payType' },
-  { prop: 'tranType', label: '类型', width: 72, slot: 'tranType' },
-  { prop: 'status', label: 'BPC状态', width: 96, slot: 'status' },
-  { prop: 'paymentStatus', label: 'HIS支付', width: 96, slot: 'paymentStatus' },
-  { prop: 'pendingSettle', label: '补结算', width: 88, slot: 'pendingSettle' },
-  { prop: 'orphanRefund', label: '孤儿补退', width: 100, slot: 'orphanRefund' },
-  { prop: 'action', label: '操作', fixed: 'right', width: 100, align: 'center', slot: 'action' },
-];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
+/** 格式化列表时间 */
 function formatDateTime(value?: string) {
   if (!value) {
-    return '-';
+    return '--';
   }
   return value.replace('T', ' ').slice(0, 19);
 }
 
+/** 分转元展示 */
 function formatAmountYuan(fen?: number) {
   if (fen == null || Number.isNaN(fen)) {
-    return '-';
+    return '--';
   }
   return formatMoneyDisplay(fen / 100);
 }
@@ -166,7 +129,7 @@ function statusLabel(status?: string) {
     case 'REFUNDED':
       return '已退货';
     default:
-      return status || '-';
+      return status ? String(status) : '--';
   }
 }
 
@@ -194,7 +157,7 @@ function payTypeLabel(payType?: string) {
     case 'UPAY':
       return '银联';
     default:
-      return payType || '-';
+      return payType ? String(payType) : '--';
   }
 }
 
@@ -207,7 +170,7 @@ function tranTypeLabel(tranType?: string) {
     case 'R':
       return '退货';
     default:
-      return tranType || '-';
+      return tranType ? String(tranType) : '--';
   }
 }
 
@@ -220,7 +183,7 @@ function paymentStatusLabel(status?: string) {
     case 'FAILED':
       return '失败';
     default:
-      return status || '-';
+      return status ? String(status) : '--';
   }
 }
 
@@ -237,33 +200,47 @@ function paymentStatusTagType(status?: string) {
   }
 }
 
-async function getList(params?: PageBpcOrdersRequest & { dateRange?: string[] }) {
-  const p = { ...queryParams, ...(params ?? {}) };
+/** 分页拉列表 */
+async function getList() {
   const result = await runList({
-    dateFrom: p.dateRange?.[0],
-    dateTo: p.dateRange?.[1],
-    pendingSettleOnly: p.pendingSettleOnly === true ? true : undefined,
-    orphanRefundOnly: p.orphanRefundOnly === true ? true : undefined,
-    paymentId: p.paymentId ? String(p.paymentId).trim() || undefined : undefined,
-    merTradeNo: p.merTradeNo?.trim() || undefined,
-    tradeNo: p.tradeNo?.trim() || undefined,
-    status: p.status || undefined,
-    payType: p.payType || undefined,
-    tranType: p.tranType || undefined,
-    pageNo: p.pageNo,
-    pageSize: p.pageSize,
+    dateFrom: queryParams.dateRange?.[0],
+    dateTo: queryParams.dateRange?.[1],
+    pendingSettleOnly: queryParams.pendingSettleOnly === true ? true : undefined,
+    orphanRefundOnly: queryParams.orphanRefundOnly === true ? true : undefined,
+    paymentId: queryParams.paymentId
+      ? String(queryParams.paymentId).trim() || undefined
+      : undefined,
+    merTradeNo: queryParams.merTradeNo?.trim() || undefined,
+    tradeNo: queryParams.tradeNo?.trim() || undefined,
+    status: queryParams.status || undefined,
+    payType: queryParams.payType || undefined,
+    tranType: queryParams.tranType || undefined,
+    pageNo: queryParams.pageNo,
+    pageSize: queryParams.pageSize,
   });
   tableData.value = result?.rows ?? [];
   total.value = Number(result?.total ?? 0);
 }
 
-function handleQuery(params: PageBpcOrdersRequest & { dateRange?: string[] }) {
-  Object.assign(queryParams, params);
-  void getList(params);
+/** 查询回到第一页 */
+function handleSearch() {
+  queryParams.pageNo = 1;
+  void getList();
 }
 
+/** Input 回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 下拉/日期变更即搜 */
+function handleFilterChange() {
+  handleSearch();
+}
+
+/** 重置筛选 */
 function handleReset() {
-  queryParams.paymentId = undefined;
+  queryParams.paymentId = '';
   queryParams.merTradeNo = '';
   queryParams.tradeNo = '';
   queryParams.status = '';
@@ -276,7 +253,7 @@ function handleReset() {
   void getList();
 }
 
-/** 分页变更（TableLayout 契约为 page/limit） */
+/** 底栏分页 */
 function handlePagination(pagination: { page: number; limit: number }) {
   queryParams.pageNo = pagination.page;
   queryParams.pageSize = pagination.limit;
@@ -459,59 +436,227 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page auto-content-height>
-    <TableLayout
-      v-model:query-params="queryParams"
-      :table-columns="tableColumns"
-      :table-data="tableData"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :loading="listLoading"
-      :form-items="formItems"
-      row-key="orderId"
-      show-index
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #createdAt="{ row }">
-        {{ formatDateTime(row.createdAt) }}
+      <template #query>
+        <L2QueryBar :searching="listLoading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="交易日期" wide>
+            <ElDatePicker
+              v-model="queryParams.dateRange"
+              clearable
+              end-placeholder="结束日期"
+              range-separator="至"
+              start-placeholder="开始日期"
+              type="daterange"
+              value-format="YYYY-MM-DD"
+              @change="handleFilterChange"
+            />
+          </L2QueryField>
+          <L2QueryField label="支付单号">
+            <ElInput
+              v-model="queryParams.paymentId"
+              clearable
+              placeholder="paymentId"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="商户流水">
+            <ElInput
+              v-model="queryParams.merTradeNo"
+              clearable
+              placeholder="merTradeNo"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="银联流水">
+            <ElInput
+              v-model="queryParams.tradeNo"
+              clearable
+              placeholder="tradeNo"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="queryParams.status"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption label="待支付" value="PENDING" />
+              <ElOption label="成功" value="SUCCESS" />
+              <ElOption label="失败" value="FAILED" />
+              <ElOption label="已退货" value="REFUNDED" />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="渠道">
+            <ElSelect
+              v-model="queryParams.payType"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption label="微信" value="WEIX" />
+              <ElOption label="支付宝" value="ZFBA" />
+              <ElOption label="银联" value="UPAY" />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="交易类型">
+            <ElSelect
+              v-model="queryParams.tranType"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption label="消费 C" value="C" />
+              <ElOption label="查单 G" value="G" />
+              <ElOption label="退货 R" value="R" />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="待补结算">
+            <ElSelect
+              v-model="queryParams.pendingSettleOnly"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption label="仅待补结算" :value="true" />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="孤儿补退">
+            <ElSelect
+              v-model="queryParams.orphanRefundOnly"
+              clearable
+              placeholder="全部"
+              @change="handleFilterChange"
+            >
+              <ElOption label="仅 HIS已退·银联未退" :value="true" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-      <template #amount="{ row }">
-        {{ formatAmountYuan(row.txnAmtFen) }}
-      </template>
-      <template #payType="{ row }">
-        {{ payTypeLabel(row.payType) }}
-      </template>
-      <template #tranType="{ row }">
-        {{ tranTypeLabel(row.tranType) }}
-      </template>
-      <template #status="{ row }">
-        <ElTag :type="statusTagType(row.status)" size="small">
-          {{ statusLabel(row.status) }}
-        </ElTag>
-      </template>
-      <template #paymentStatus="{ row }">
-        <ElTag :type="paymentStatusTagType(row.paymentStatus)" size="small">
-          {{ paymentStatusLabel(row.paymentStatus) }}
-        </ElTag>
-      </template>
-      <template #pendingSettle="{ row }">
-        <ElTag v-if="row.pendingSettle" type="warning" size="small">待补</ElTag>
-        <span v-else>-</span>
-      </template>
-      <template #orphanRefund="{ row }">
-        <ElTag v-if="row.orphanRefund" type="danger" size="small">待补退</ElTag>
-        <span v-else>-</span>
-      </template>
-      <template #action="{ row }">
-        <ElButton link type="primary" @click="openDetail(row)">详情</ElButton>
-      </template>
-    </TableLayout>
+
+      <ElTable
+        v-loading="listLoading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="orderId"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn prop="createdAt" label="创建时间" min-width="160" align="center">
+          <template #default="{ row }">
+            {{ formatDateTime(row.createdAt) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="merTradeNo"
+          label="商户流水号"
+          min-width="180"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.merTradeNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="tradeNo"
+          label="银联交易号"
+          min-width="180"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.tradeNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="paymentId" label="支付单号" width="120" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.paymentId) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="txnAmtFen" label="金额(元)" width="100" align="right" header-align="right">
+          <template #default="{ row }">
+            {{ formatAmountYuan(row.txnAmtFen) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="payType" label="渠道" width="90" align="center">
+          <template #default="{ row }">
+            {{ payTypeLabel(row.payType) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="tranType" label="类型" width="72" align="center">
+          <template #default="{ row }">
+            {{ tranTypeLabel(row.tranType) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="status" label="BPC状态" width="96" align="center">
+          <template #default="{ row }">
+            <ElTag :type="statusTagType(row.status)" effect="plain">
+              {{ statusLabel(row.status) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="paymentStatus" label="HIS支付" width="96" align="center">
+          <template #default="{ row }">
+            <ElTag :type="paymentStatusTagType(row.paymentStatus)" effect="plain">
+              {{ paymentStatusLabel(row.paymentStatus) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="pendingSettle" label="补结算" width="88" align="center">
+          <template #default="{ row }">
+            <ElTag v-if="row.pendingSettle" type="warning" effect="plain">待补</ElTag>
+            <span v-else>--</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="orphanRefund" label="孤儿补退" width="100" align="center">
+          <template #default="{ row }">
+            <ElTag v-if="row.orphanRefund" type="danger" effect="plain">待补退</ElTag>
+            <span v-else>--</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="100" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openDetail(row)">详情</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDrawer v-model="drawerOpen" title="银联订单详情" size="480px">
       <template v-if="drawerRow">
-        <ElDescriptions :column="1" border size="small" class="mb-4">
-          <ElDescriptionsItem label="订单 ID">{{ drawerRow.orderId ?? '-' }}</ElDescriptionsItem>
+        <ElDescriptions :column="1" border class="mb-4">
+          <ElDescriptionsItem label="订单 ID">{{ drawerRow.orderId ?? '--' }}</ElDescriptionsItem>
           <ElDescriptionsItem label="支付单号">
             <span>{{ drawerRow.paymentId ?? '-' }}</span>
             <ElButton
@@ -558,15 +703,15 @@ onMounted(() => {
             tranTypeLabel(drawerRow.tranType)
           }}</ElDescriptionsItem>
           <ElDescriptionsItem label="BPC 状态">
-            <ElTag :type="statusTagType(drawerRow.status)" size="small">
+            <ElTag :type="statusTagType(drawerRow.status)" effect="plain">
               {{ statusLabel(drawerRow.status) }}
             </ElTag>
           </ElDescriptionsItem>
           <ElDescriptionsItem label="HIS 支付状态">
-            <ElTag :type="paymentStatusTagType(drawerRow.paymentStatus)" size="small">
+            <ElTag :type="paymentStatusTagType(drawerRow.paymentStatus)" effect="plain">
               {{ paymentStatusLabel(drawerRow.paymentStatus) }}
             </ElTag>
-            <ElTag v-if="drawerRow.pendingSettle" type="warning" size="small" class="ml-2">
+            <ElTag v-if="drawerRow.pendingSettle" type="warning" effect="plain" class="ml-2">
               待补结算
             </ElTag>
           </ElDescriptionsItem>

@@ -11,14 +11,20 @@ import com.zxplat.application.inpatient.nursestation.orderaudit.support.NurseSta
 import com.zxplat.application.inpatient.nursestation.orderaudit.dto.NurseStationOrderViewDisplayContext;
 import com.zxplat.application.inpatient.nursestation.orderaudit.dto.NurseStationOrderViewDisplayCore;
 import com.zxplat.application.inpatient.nursestation.orderaudit.dto.NurseStationOrderViewListDetailIndex;
+import com.zxplat.domain.administration.organization.entity.Organization;
+import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.medication.medicationrequest.queries.model.MedicationRequestListQueryModel;
 import com.zxplat.application.shared.advice.AdviceExtensionJsonParser;
 import com.zxplat.application.shared.advice.AdviceExtensionJsonParser.AdvicePackageChildItemDto;
 import com.zxplat.application.shared.advice.InpatientOrderListSkeleton;
+import com.zxplat.application.shared.medicaltech.MedicalTechExecutionProgressSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
 import com.zxplat.domain.share.constants.ReadModelOrderTypeConstants;
+import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.workflow.activitydefinition.queries.model.ActivityDefinitionChildQueryModel;
 import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
+import com.zxplat.framework.core.application.util.StringUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -53,6 +59,15 @@ public class NurseStationOrderAuditListAssembler {
     /** 诊疗活动定义只读：校对行挂载带子项目录（列表不展示，供医嘱单打印）。 */
     private final ActivityDefinitionQueryService activityDefinitionQueryService;
 
+    /** 组织只读：诊嘱执行科室展示名。 */
+    private final OrganizationQueryService organizationQueryService;
+
+    /** 医技执行进度：TECH 诊疗行回填 tech*（与医生站 BR-IP-ORD-038 同轴）。 */
+    private final MedicalTechExecutionProgressSupport medicalTechExecutionProgressSupport;
+
+    /** 手术本体只读标记（普通护士站不可校）。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
+
     /**
      * OrderInfo 骨架 + 域明细 → 按就诊分组且组内已排序的列表。
      *
@@ -60,13 +75,15 @@ public class NurseStationOrderAuditListAssembler {
      * @param medByEncounter       就诊 → 药品明细列表
      * @param svcByEncounter       就诊 → 诊疗明细列表
      * @param medicineCategoryTab  west / tcm
+     * @param encounterOrgIds      就诊 → 开立科室组织主键（医院根执行科回落）
      * @return 患者分组列表（BR-IP-AUD-005）
      */
     public List<NurseStationOrderAuditPatientGroupDto> assemblePatientGroups(
         List<InpatientOrderListSkeleton> skeleton,
         Map<Long, List<MedicationRequestListQueryModel>> medByEncounter,
         Map<Long, List<ServiceRequestListModel>> svcByEncounter,
-        String medicineCategoryTab) {
+        String medicineCategoryTab,
+        Map<Long, Long> encounterOrgIds) {
         if (skeleton == null || skeleton.isEmpty()) {
             return new ArrayList<>();
         }
@@ -95,6 +112,9 @@ public class NurseStationOrderAuditListAssembler {
             }
             bucket.add(line);
         }
+        // Asm：诊嘱执行科室名 + TECH 医技进度（医院根回落开立科；对齐 BR-IP-ORD-038）
+        this.fillServiceRequestExecutionOrgAndTechProgress(
+            rowsByEncounter, index.getSvcDetailById(), encounterOrgIds);
         List<NurseStationOrderAuditPatientGroupDto> groups = new ArrayList<>();
         Map<Long, MedicationRequestListQueryModel> medDetailById =
             inpatientNurseStationTcmOrchestrator.indexMedDetailById(medByEncounter);
@@ -219,6 +239,16 @@ public class NurseStationOrderAuditListAssembler {
             // 诊疗申请号：手术/麻醉行带出方号，与同单药品对齐
             if (svc != null) {
                 line.setPrescriptionNo(svc.getPrescriptionNo());
+                // 执行科室：优先 org_id，空则回落 locationId（与执行列表 / 医生站同口径）
+                Long executionOrgId = svc.getOrgId();
+                if (executionOrgId == null) {
+                    executionOrgId = svc.getLocationId();
+                }
+                line.setExecutionOrgId(executionOrgId);
+                // 手术本体：普通护士站校对轨本不返回；若手术站旁路带出则只读标记防误校
+                if (this.surgeryApplyScopeSupport.matchesSurgeryApply(svc)) {
+                    line.setSurgeryBodyReadOnly(Boolean.TRUE);
+                }
             }
             List<AdvicePackageChildItemDto> found = null;
             if (svc != null && svc.getActivityId() != null && packageChildrenByActivityId != null) {
@@ -230,6 +260,110 @@ public class NurseStationOrderAuditListAssembler {
             }
         }
         return line;
+    }
+
+    /**
+     * Asm：批量回填诊嘱执行科室名与 TECH 医技进度（禁逐行打库）。
+     *
+     * @param rowsByEncounter 就诊 → 已装配校对行
+     * @param svcDetailById   诊疗明细索引
+     */
+    private void fillServiceRequestExecutionOrgAndTechProgress(
+        Map<Long, List<NurseStationOrderAuditRowDto>> rowsByEncounter,
+        Map<Long, ServiceRequestListModel> svcDetailById,
+        Map<Long, Long> encounterOrgIds) {
+        if (rowsByEncounter == null || rowsByEncounter.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
+        for (List<NurseStationOrderAuditRowDto> rows : rowsByEncounter.values()) {
+            if (rows == null) {
+                continue;
+            }
+            for (NurseStationOrderAuditRowDto row : rows) {
+                if (row == null || row.getExecutionOrgId() == null) {
+                    continue;
+                }
+                orgIds.add(row.getExecutionOrgId());
+            }
+        }
+        if (encounterOrgIds != null) {
+            for (Long encounterOrgId : encounterOrgIds.values()) {
+                if (encounterOrgId != null) {
+                    orgIds.add(encounterOrgId);
+                }
+            }
+        }
+        Map<Long, Organization> orgById = Collections.emptyMap();
+        if (!orgIds.isEmpty()) {
+            orgById = organizationQueryService.mapByIds(orgIds);
+        }
+        for (Map.Entry<Long, List<NurseStationOrderAuditRowDto>> entry : rowsByEncounter.entrySet()) {
+            List<NurseStationOrderAuditRowDto> rows = entry.getValue();
+            if (rows == null) {
+                continue;
+            }
+            Long encounterOrgId = null;
+            if (encounterOrgIds != null) {
+                encounterOrgId = encounterOrgIds.get(entry.getKey());
+            }
+            for (NurseStationOrderAuditRowDto row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                Long displayOrgId = row.getExecutionOrgId();
+                String category = StringUtils.trimToNull(row.getCategoryEnum());
+                boolean entrustOrNursing =
+                    ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(category)
+                        || ServiceRequestCategoryConstants.SERVICE_CATEGORY_NURSING.equals(category);
+                // Asm：嘱托/护理级别一律开立科；其它行医院根/非科室 → 开立科（禁止院名）
+                boolean forceEncounter =
+                    entrustOrNursing
+                        || (displayOrgId != null
+                            && !organizationQueryService.isUsableAsPerformDepartment(
+                                orgById.get(displayOrgId)));
+                if (forceEncounter
+                    && organizationQueryService.isUsableAsPerformDepartment(orgById.get(encounterOrgId))) {
+                    displayOrgId = encounterOrgId;
+                    row.setExecutionOrgId(displayOrgId);
+                }
+                if (displayOrgId == null) {
+                    continue;
+                }
+                Organization org = orgById.get(displayOrgId);
+                if (org != null && StringUtils.isNotEmpty(org.getName())) {
+                    row.setExecutionOrgName(org.getName().trim());
+                }
+            }
+        }
+        if (svcDetailById == null || svcDetailById.isEmpty()) {
+            return;
+        }
+        // Asm：TECH 医技进度（计划/完成/取消）批量回填
+        Map<Long, MedicalTechExecutionProgressSupport.Progress> progressByRequestId =
+            medicalTechExecutionProgressSupport.mapProgressByServiceRequestId(
+                rowsByEncounter.keySet(), svcDetailById.values());
+        if (progressByRequestId.isEmpty()) {
+            return;
+        }
+        for (List<NurseStationOrderAuditRowDto> rows : rowsByEncounter.values()) {
+            if (rows == null) {
+                continue;
+            }
+            for (NurseStationOrderAuditRowDto row : rows) {
+                if (row == null || row.getRequestId() == null) {
+                    continue;
+                }
+                MedicalTechExecutionProgressSupport.Progress progress =
+                    progressByRequestId.get(row.getRequestId());
+                if (progress == null) {
+                    continue;
+                }
+                row.setTechPlannedExecutionCount(Integer.valueOf(progress.planned()));
+                row.setTechCompletedCount(Integer.valueOf(progress.completed()));
+                row.setTechCancelledCount(Integer.valueOf(progress.cancelled()));
+            }
+        }
     }
 
     /**
@@ -281,6 +415,8 @@ public class NurseStationOrderAuditListAssembler {
         line.setTherapyEnum(core.getTherapyEnum());
         line.setTherapyDisplay(core.getTherapyDisplay());
         line.setCategoryEnum(core.getCategoryEnum());
+        // 药品目录分类：供打印中心按西药/中成药收窄，诊嘱为 null
+        line.setCatalogCategoryCode(core.getCatalogCategoryCode());
         line.setOrderKindDisplay(core.getOrderKindDisplay());
         line.setAdviceDisplayName(core.getAdviceDisplayName());
         line.setRemark(core.getRemark());
@@ -288,6 +424,8 @@ public class NurseStationOrderAuditListAssembler {
         line.setPartPercent(core.getPartPercent());
         line.setPackageSplitRatioText(core.getPackageSplitRatioText());
         line.setDosageDisplay(core.getDosageDisplay());
+        // 临时/出院带药开立总量：与 OrderView 内核同字段，供校对列表拼「共…」
+        line.setQuantityDisplay(core.getQuantityDisplay());
         line.setDailyDoseDisplay(core.getDailyDoseDisplay());
         // 首日用量：与 OrderView 内核同字段拷贝，供校对列表剂量列展示
         line.setFirstDose(core.getFirstDose());
@@ -314,8 +452,12 @@ public class NurseStationOrderAuditListAssembler {
         line.setGroupId(core.getGroupId());
         line.setGroupNo(core.getGroupNo());
         line.setSortNumber(core.getSortNumber());
+        // Asm：检验/检查加急 EM，校对列表回显「急」（BR-IP-ORD-040）
+        line.setPriorityEnum(core.getPriorityEnum());
         line.setSkinTestFlag(core.getSkinTestFlag());
         line.setBasedOnMedicationRequestId(core.getBasedOnMedicationRequestId());
+        line.setBasedOnServiceRequestId(core.getBasedOnServiceRequestId());
+        line.setEntrustTypeEnum(core.getEntrustTypeEnum());
         line.setSkinTestOutcomeCode(core.getSkinTestOutcomeCode());
         line.setSkinTestOutcomeText(core.getSkinTestOutcomeText());
         // 出院医嘱：计划出院时间与原因（医生填写；校对列表内容扩展行展示）
@@ -325,7 +467,8 @@ public class NurseStationOrderAuditListAssembler {
 
     /**
      * 组内排序：开立时间（{@code reqOpenedTime}，空回落签发）倒序；成组药按组内最晚开立时刻聚邻；
-     * 皮试检查 companion 与 based_on 皮试药同簇（药在前）。
+     * 皮试检查 companion 与 based_on 皮试药同簇（药在前）；
+     * 术前嘱托与 based_on 术式同簇（术式在前）。
      *
      * @param rows 未排序行
      * @return 排序后列表
@@ -337,6 +480,7 @@ public class NurseStationOrderAuditListAssembler {
         List<NurseStationOrderAuditRowDto> copy = new ArrayList<>(rows);
         Map<Long, LocalDateTime> groupMaxOpenedTime = new HashMap<>();
         Map<Long, LocalDateTime> medicationOpenedTimeByRequestId = new HashMap<>();
+        Map<Long, LocalDateTime> surgeryOpenedTimeByRequestId = new HashMap<>();
         for (NurseStationOrderAuditRowDto row : copy) {
             LocalDateTime sortTime = this.resolveRowOpenedTimeForSort(row);
             Long groupId = row.getGroupId();
@@ -352,36 +496,53 @@ public class NurseStationOrderAuditListAssembler {
                 && sortTime != null) {
                 medicationOpenedTimeByRequestId.put(row.getRequestId(), sortTime);
             }
+            if (this.isSurgeryAuditRow(row) && row.getRequestId() != null && sortTime != null) {
+                surgeryOpenedTimeByRequestId.put(row.getRequestId(), sortTime);
+            }
         }
         copy.sort(Comparator
             .comparing((NurseStationOrderAuditRowDto row) ->
-                    this.resolveAuditClusterOpenedTime(row, groupMaxOpenedTime, medicationOpenedTimeByRequestId),
+                    this.resolveAuditClusterOpenedTime(
+                        row, groupMaxOpenedTime, medicationOpenedTimeByRequestId, surgeryOpenedTimeByRequestId),
                 Comparator.nullsLast(Comparator.reverseOrder()))
             .thenComparing(NurseStationOrderAuditRowDto::getGroupId, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(this::resolveAuditSkinTestClusterKey, Comparator.nullsLast(Comparator.naturalOrder()))
             .thenComparing(this::resolveAuditSkinTestCompanionRank)
+            .thenComparing(this::resolveAuditSurgeryClusterKey, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(this::resolveAuditSurgeryLinkedEntrustRank)
             .thenComparing(NurseStationOrderAuditRowDto::getRequestId, Comparator.nullsLast(Comparator.naturalOrder())));
         return copy;
     }
 
     /**
-     * 校对列表簇排序键：成组药用组内最晚开立时刻；皮试 companion 用锚定皮试药开立时刻。
+     * 校对列表簇排序键：成组药用组内最晚开立时刻；皮试 companion 用锚定皮试药开立时刻；
+     * 术前嘱托用锚定术式开立时刻。
      *
      * @param row                              校对行
      * @param groupMaxOpenedTime               成组 groupId → 最晚开立时刻
      * @param medicationOpenedTimeByRequestId  药品 requestId → 开立时刻
+     * @param surgeryOpenedTimeByRequestId     术式 requestId → 开立时刻
      * @return 簇排序时刻；无时刻时为 null
      */
     private LocalDateTime resolveAuditClusterOpenedTime(
         NurseStationOrderAuditRowDto row,
         Map<Long, LocalDateTime> groupMaxOpenedTime,
-        Map<Long, LocalDateTime> medicationOpenedTimeByRequestId) {
+        Map<Long, LocalDateTime> medicationOpenedTimeByRequestId,
+        Map<Long, LocalDateTime> surgeryOpenedTimeByRequestId) {
         // companion：跟锚皮试药同簇
         if (row != null && row.getBasedOnMedicationRequestId() != null
             && medicationOpenedTimeByRequestId != null) {
             LocalDateTime linked = medicationOpenedTimeByRequestId.get(row.getBasedOnMedicationRequestId());
             if (linked != null) {
                 return linked;
+            }
+        }
+        // 术前嘱托：跟锚术式同簇
+        if (row != null && row.getBasedOnServiceRequestId() != null
+            && surgeryOpenedTimeByRequestId != null) {
+            LocalDateTime linkedSurgery = surgeryOpenedTimeByRequestId.get(row.getBasedOnServiceRequestId());
+            if (linkedSurgery != null) {
+                return linkedSurgery;
             }
         }
         if (row != null && row.getGroupId() != null) {
@@ -411,6 +572,61 @@ public class NurseStationOrderAuditListAssembler {
             return row.getRequestId();
         }
         return null;
+    }
+
+    /**
+     * 手术聚邻键：术式=自身；术前嘱托=basedOn 术式；其它 null。
+     *
+     * @param row 校对行
+     * @return 聚邻键
+     */
+    private Long resolveAuditSurgeryClusterKey(NurseStationOrderAuditRowDto row) {
+        if (row == null) {
+            return null;
+        }
+        if (row.getBasedOnServiceRequestId() != null) {
+            return row.getBasedOnServiceRequestId();
+        }
+        if (this.isSurgeryAuditRow(row)) {
+            return row.getRequestId();
+        }
+        return null;
+    }
+
+    /**
+     * 同手术簇内次序：术式 0，术前嘱托 1，其它 2。
+     *
+     * @param row 校对行
+     * @return 次序
+     */
+    private int resolveAuditSurgeryLinkedEntrustRank(NurseStationOrderAuditRowDto row) {
+        if (row == null) {
+            return 2;
+        }
+        if (this.isSurgeryAuditRow(row)) {
+            return 0;
+        }
+        if (row.getBasedOnServiceRequestId() != null) {
+            return 1;
+        }
+        return 2;
+    }
+
+    /**
+     * 是否术式/手术申请行（类目 24）。
+     *
+     * @param row 校对行
+     * @return true=手术行
+     */
+    private boolean isSurgeryAuditRow(NurseStationOrderAuditRowDto row) {
+        if (row == null || !ReadModelOrderTypeConstants.SERVICE_REQUEST.equals(row.getOrderType())) {
+            return false;
+        }
+        String category = row.getCategoryEnum();
+        if (category == null) {
+            return false;
+        }
+        return ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(category.trim());
     }
 
     /**

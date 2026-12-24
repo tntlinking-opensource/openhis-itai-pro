@@ -94,13 +94,19 @@ public class ConsumableUsageReportFilterLoader {
     /**
      * 按耗材类型与/或关键字解析 device_def_id；两者同时存在时取交集。
      *
+     * <p><b>空命中契约（BR-RPT-OCU-010 / BR-RPT-ICU-010）</b>：只要类型或关键字任一有值，
+     * 返回列表（可空）供领域 {@code resolvedDeviceDefIds}/{@code resolvedItemIds} 收窄；
+     * <strong>空列表 = 强制无结果</strong>，禁止回落为「未筛选全量」而露出其它品名。</p>
+     *
      * @param deviceCategoryCodes 类型多选
-     * @param deviceKeyword       名称/拼音/编码
-     * @return 预解析 id；无筛选 null；有筛选无命中空列表
+     * @param deviceKeyword       名称/拼音/编码；空白视为未传
+     * @return 预解析 id；无筛选 null；有筛选无命中空列表（拒查）
      */
     public List<Long> resolveDeviceDefIds(List<String> deviceCategoryCodes, String deviceKeyword) {
         boolean hasCategory = deviceCategoryCodes != null && !deviceCategoryCodes.isEmpty();
-        boolean hasKeyword = StringUtils.isNotEmpty(deviceKeyword);
+        // Pre：关键字先 trimToNull，空白不参与品规预解析
+        String normalizedKeyword = StringUtils.trimToNull(deviceKeyword);
+        boolean hasKeyword = normalizedKeyword != null;
         // 无类型且无关键字：不写 resolved，领域不过滤品规
         if (!hasCategory && !hasKeyword) {
             return null;
@@ -113,10 +119,10 @@ public class ConsumableUsageReportFilterLoader {
             union.addAll(byCategory);
             initialized = true;
         }
-        // 关键字 → 目录模糊；与类型同时存在时取交集
+        // 关键字 → 目录模糊；与类型同时存在时取交集；无命中保留空集拒查
         if (hasKeyword) {
             List<Long> byKeyword =
-                this.deviceDefinitionQueryService.listIdsByInventoryDetailKeyword(deviceKeyword.trim());
+                this.deviceDefinitionQueryService.listIdsByInventoryDetailKeyword(normalizedKeyword);
             if (!initialized) {
                 if (byKeyword != null) {
                     union.addAll(byKeyword);

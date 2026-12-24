@@ -184,9 +184,15 @@ public class DoctorStationAdviceCatalogRowDto {
     @Schema(description = "诊疗业务类型展示名")
     private String activityTypeDictText;
 
-    /** 皮试标志。 */
-    @Schema(description = "皮试标志")
+    /** 药典皮试标记（目录维护字段；医生站开立默认不选，须医生手勾，不跟本字段预勾）。 */
+    @Schema(description = "药典皮试标记（目录维护；开立不预勾）")
     private Boolean skinTestFlag;
+
+    /**
+     * 基药标识（药典 {@code basic_flag}；只读提示，医生站不可改）。
+     */
+    @Schema(description = "是否基药（目录维护；开立只读提示）")
+    private Boolean basicFlag;
 
     /** 注射标志。 */
     @Schema(description = "注射标志")
@@ -231,10 +237,10 @@ public class DoctorStationAdviceCatalogRowDto {
     private List<DoctorStationAdviceInventoryRowDto> inventoryList;
 
     /**
-     * 目录展示单价（元）：诊疗等为择优定价行；药品/耗材在存在 {@link #inventoryList} 时与<strong>首条库存行批号</strong>对应的
-     * {@code LOT_NUMBER_PRICE} 一致（批号不同价不同）；无库存行时仍为实例级择优口径。
+     * 目录展示单价（元）：诊疗为 {@code SALE}；药耗策略 {@code 0} 有库存时对齐首条批号
+     * {@code LOT_NUMBER_PRICE}，策略 {@code 1} 一律目录 {@code SALE}（禁止批号价冒充回显）。
      */
-    @Schema(description = "目录展示单价（元）；药耗有库存时与首条库存批号的批号售价一致")
+    @Schema(description = "目录展示单价（元）；策略1=目录SALE，策略0=批号售价/参考SALE")
     private BigDecimal unitPrice;
 
     /** 收费项定义主键。 */

@@ -58,7 +58,11 @@ const listKeywordModel = computed({
   },
 });
 
-const tableForm = ref<{ applyTime?: string; sourceLocationId?: number | string }>({
+const tableForm = ref<{
+  applyTime?: string;
+  sourceLocationId?: number | string;
+  locationStoreId?: number | string;
+}>({
   sourceLocationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
 
@@ -182,6 +186,7 @@ async function getList() {
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
       applyTimeEnd: dr?.[1],
+      locationStoreId: tableForm.value.locationStoreId,
     });
     orderList.value = [...draftRows, ...records.map((r) => toQueueRow(r))];
   } catch {
@@ -277,6 +282,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:source-location-id="tableForm.sourceLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"
         :selected-order="selectedOrder"

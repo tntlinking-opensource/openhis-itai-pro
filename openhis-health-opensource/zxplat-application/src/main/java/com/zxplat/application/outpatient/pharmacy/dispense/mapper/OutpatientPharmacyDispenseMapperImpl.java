@@ -348,6 +348,7 @@ public class OutpatientPharmacyDispenseMapperImpl implements OutpatientPharmacyD
                 item.setId(line.getDispenseId());
                 item.setPreparerId(preparerId);
                 item.setLocationId(line.getDispenseLocationId());
+                item.setLocationStoreId(line.getLocationStoreId());
                 item.setLotNumber(line.getLotNumber());
                 item.setTraceNo(line.getTraceNo());
                 item.setQuantity(line.getQuantity());

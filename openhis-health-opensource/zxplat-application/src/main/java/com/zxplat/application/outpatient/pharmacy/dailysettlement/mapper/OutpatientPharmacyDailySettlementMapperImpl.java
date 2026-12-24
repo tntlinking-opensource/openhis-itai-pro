@@ -35,6 +35,7 @@ public class OutpatientPharmacyDailySettlementMapperImpl implements OutpatientPh
      * @param practitionerOptions  药师岗发药人下拉
      * @param keyDrugTypeOptions      重点药类型下拉
      * @param medicinePropertyOptions 药品性质下拉（麻/精）
+     * @param categoryOptions         药品目录类型下拉（西药/中成药等）
      * @return 初始化响应
      */
     @Override
@@ -44,7 +45,8 @@ public class OutpatientPharmacyDailySettlementMapperImpl implements OutpatientPh
         List<OptionDto> pharmacyOptions,
         List<OptionDto> practitionerOptions,
         List<OptionDto> keyDrugTypeOptions,
-        List<OptionDto> medicinePropertyOptions) {
+        List<OptionDto> medicinePropertyOptions,
+        List<OptionDto> categoryOptions) {
         LoadOutpatientPharmacyDailySettlementPageInitResponse response =
             new LoadOutpatientPharmacyDailySettlementPageInitResponse();
         response.setDefaultDateFrom(defaultDateFrom);
@@ -53,6 +55,7 @@ public class OutpatientPharmacyDailySettlementMapperImpl implements OutpatientPh
         response.setPractitionerOptions(practitionerOptions);
         response.setKeyDrugTypeOptions(keyDrugTypeOptions);
         response.setMedicinePropertyOptions(medicinePropertyOptions);
+        response.setCategoryOptions(categoryOptions);
         return response;
     }
 

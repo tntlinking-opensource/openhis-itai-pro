@@ -5,7 +5,8 @@ import { computed, reactive, ref } from 'vue';
 
 import { Plus, Refresh } from '@element-plus/icons-vue';
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import L2SchemaElTable from '#/components/l2/l2-schema-el-table.vue';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
 import {
   ElButton,
   ElDatePicker,
@@ -379,47 +380,44 @@ refreshTable();
     </section>
 
     <section class="section-card mt-3">
-      <TableLayout
-        :table-data="tableData"
-        :loading="loading"
+      <L2ListShell
         :total="total"
-        :query-params="queryParams"
-        :table-columns="tableColumns"
-        :show-top-query="false"
-        :show-pagination="true"
-        border
-        stripe
+        :page-no="queryParams.pageNo"
+        :page-size="queryParams.pageSize"
         @pagination="handlePagination"
-        @selection-change="handleSelectionChange"
       >
-        <template #toolbar-actions>
-          <div class="mb-2 flex w-full items-center gap-1">
-            <ElButton :icon="Plus" type="primary" @click="handleAdd">新增</ElButton>
-            <ElButton :icon="Refresh" plain @click="handleRefresh">刷新</ElButton>
-            <ElButton type="primary" @click="handleBatchExecute">批量执行</ElButton>
-            <ElButton type="warning" plain @click="handleBatchRevoke">批量撤回</ElButton>
-          </div>
-        </template>
-        <template #toolbar-tools>
+        <template #toolbar>
+          <ElButton :icon="Plus" type="primary" @click="handleAdd">新增</ElButton>
+          <ElButton :icon="Refresh" plain @click="handleRefresh">刷新</ElButton>
+          <ElButton type="primary" @click="handleBatchExecute">批量执行</ElButton>
+          <ElButton type="warning" plain @click="handleBatchRevoke">批量撤回</ElButton>
           <ElSwitch
             v-model="errorMode"
+            class="ml-auto"
             active-text="错误态"
             inactive-text="正常态"
             @change="handleRefresh"
           />
         </template>
-        <template #status="{ row }">
-          <ElTag :type="getStatusTagType(row.status)" effect="light">{{ row.status }}</ElTag>
-        </template>
-        <template #actions="{ row }">
-          <div class="flex items-center justify-center gap-2">
-            <ElButton link type="primary" @click="handleView(row)">查看</ElButton>
-            <ElButton link type="primary" @click="handleExecute(row)">执行</ElButton>
-            <ElButton link type="warning" @click="handleRevoke(row)">撤回</ElButton>
-            <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
-          </div>
-        </template>
-      </TableLayout>
+        <L2SchemaElTable
+          :data="tableData"
+          :loading="loading"
+          :columns="tableColumns"
+          @selection-change="handleSelectionChange"
+        >
+          <template #status="{ row }">
+            <ElTag :type="getStatusTagType(row.status)" effect="light">{{ row.status }}</ElTag>
+          </template>
+          <template #actions="{ row }">
+            <div class="flex items-center justify-center gap-2">
+              <ElButton link type="primary" @click="handleView(row)">查看</ElButton>
+              <ElButton link type="primary" @click="handleExecute(row)">执行</ElButton>
+              <ElButton link type="warning" @click="handleRevoke(row)">撤回</ElButton>
+              <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
+            </div>
+          </template>
+        </L2SchemaElTable>
+      </L2ListShell>
     </section>
   </Page>
 </template>

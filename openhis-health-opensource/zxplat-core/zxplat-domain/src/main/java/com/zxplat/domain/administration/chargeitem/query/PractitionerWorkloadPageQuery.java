@@ -13,6 +13,8 @@ import lombok.Getter;
 import lombok.Setter;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,18 +43,30 @@ public class PractitionerWorkloadPageQuery extends AbstractPageQuery {
     private String encounterScope;
 
     /**
-     * 遗留科室筛（挂号净人次 Encounter.organization_id）；报表中心请用 {@link #requestingOrgId}。
+     * 遗留科室筛单选（挂号净人次 Encounter.organization_id）；报表中心请用 {@link #requestingOrgIds}。
      *
-     * <p>Loader 会与 requestingOrgId 互相同步。</p>
+     * <p>Loader 会与 requesting* 互相同步；多选见 {@link #organizationIds}。</p>
      */
     private Long organizationId;
 
     /**
-     * 开立科室（可选；{@code ChargeItem.requesting_org_id}）。
+     * 遗留科室筛多选；与 {@link #requestingOrgIds} 同义时优先认 requesting。
+     */
+    private List<Long> organizationIds;
+
+    /**
+     * 开立科室单选（遗留；{@code ChargeItem.requesting_org_id}）。
      *
-     * <p>未选 = 域内全部 ACTIVE 科室开立行合并。</p>
+     * <p>{@link #resolveRequestingOrgIdsForFilter()} 在多选为空时回落本字段。</p>
      */
     private Long requestingOrgId;
+
+    /**
+     * 开立科室多选（账单 {@code ChargeItem.requesting_org_id}）。
+     *
+     * <p>空/null = 域内全部 ACTIVE 科室开立行合并；非空 = IN 收窄。</p>
+     */
+    private List<Long> requestingOrgIds;
 
     /** 可选医生（费用 Request {@code requester_id}；挂号 {@code REGISTRATION_DOCTOR} 参与者）。 */
     private Long practitionerId;
@@ -93,4 +107,38 @@ public class PractitionerWorkloadPageQuery extends AbstractPageQuery {
 
     /** Encounter 读侧批量 enrich：encounterId → 挂号科室/号源/状态。 */
     private Map<Long, PractitionerWorkloadEncounterContextQueryModel> encounterContextByEncounterId;
+
+    /**
+     * 解析开立科室过滤集合：优先 {@link #requestingOrgIds}，否则回落单选 {@link #requestingOrgId}；
+     * 再回落遗留 {@link #organizationIds}/{@link #organizationId}。
+     *
+     * @return 非空则须 {@code requesting_org_id IN}；空集合表示未显式选科（由 Loader 展开为域内全量）
+     */
+    public List<Long> resolveRequestingOrgIdsForFilter() {
+        LinkedHashSet<Long> out = new LinkedHashSet<>();
+        if (this.requestingOrgIds != null) {
+            for (Long orgId : this.requestingOrgIds) {
+                // 跳过空元素
+                if (orgId != null) {
+                    out.add(orgId);
+                }
+            }
+        }
+        // 多选未填时回落遗留单选
+        if (out.isEmpty() && this.requestingOrgId != null) {
+            out.add(this.requestingOrgId);
+        }
+        // 再回落遗留 organization*（与报表中心同值场景）
+        if (out.isEmpty() && this.organizationIds != null) {
+            for (Long orgId : this.organizationIds) {
+                if (orgId != null) {
+                    out.add(orgId);
+                }
+            }
+        }
+        if (out.isEmpty() && this.organizationId != null) {
+            out.add(this.organizationId);
+        }
+        return new ArrayList<>(out);
+    }
 }

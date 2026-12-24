@@ -316,6 +316,7 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v0.4 | 2026-07-26 | **IF-PHA-QL-02/03**：列表 enrich 制单人/审批人/总金额（**BR-PHA-QL-012**）；建改单持久化 **`end_time`** 效期（**BR-PHA-QL-013** / **BR-SR-020**）；复用 **`InventoryListPractitionerNameResolver`** |
 | v0.3 | 2026-07-24 | **目的库位三分**：目的仅 `PHARMACY`（`listAllActivePharmacies`）；与科室请领/药库出库目的「药房族」口径分离；对齐 **DM-ADM-003 v1.5** |
 | v0.2 | 2026-07-15 | **IF-PHA-QL-11**：**`positiveQuantityOnly`** 改为请求可选（非必传）；与出库等同构 |

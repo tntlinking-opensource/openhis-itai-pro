@@ -11,7 +11,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 /**
- * IF-IP-TCM-30：中医病证组展示行（一病一证成组）。
+ * IF-IP-TCM-30：中医病证组展示行（允许仅病、仅证或两者）。
  */
 @Data
 @Accessors(chain = true)

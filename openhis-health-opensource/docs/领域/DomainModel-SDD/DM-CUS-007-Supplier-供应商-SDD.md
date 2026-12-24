@@ -322,7 +322,7 @@
 | `findSupplierById` | `criteria/pageable` | `Supplier1QueryModel` | 组合条件查询 + 稳定排序 | `TC-DM-CUS-007-R-001` |
 | `listSuppliers` | `criteria/pageable` | `Supplier2QueryModel` | 组合条件查询 + 稳定排序 | `TC-DM-CUS-007-R-002` |
 | `listSuppliersByTypeAndActive` | `criteria/pageable` | `Supplier3QueryModel` | 组合条件查询 + 稳定排序 | `TC-DM-CUS-007-R-003` |
-| `pageSuppliers` | `criteria/pageable` | `Supplier4QueryModel` | 组合条件查询 + 稳定排序 | `TC-DM-CUS-007-R-004` |
+| `pageSuppliers` | `name`（关键字，null→空串）+ `pageNo`/`pageSize` | `SupplierListItemQueryModel` 分页 | 同一关键字对 **name / pyStr / wbStr** OR `ContainingIgnoreCase`；空关键字不收窄；默认 `createdAt` DESC | `TC-DM-CUS-007-R-004` |
 
 **读方法注释锚点（统一）**：构建查询条件（含软删过滤）→ 单次 SQL/仓储调用并完成分页统计 → 组装 QueryModel（无写库）。
 
@@ -433,6 +433,7 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-10-22 | 代码先行回写：§5.2 `pageSuppliers` 关键字扩展为 name/pyStr/wbStr OR 模糊（对齐仓储新方法） |
 | 2026-05-28 | **对账收口**：与 `zxplat-core/zxplat-domain` 现行实现一致；本聚合**无** InpatientInfo/OutpatientInfo/OrderInfo ReadModel 消费（跨聚合读组装见 **DM-ADM-002** §6.2.18～20 · `EncounterContextFacade`）。 |（已迁至 EncounterContextReader / application.shared.encounter）
 
 ---

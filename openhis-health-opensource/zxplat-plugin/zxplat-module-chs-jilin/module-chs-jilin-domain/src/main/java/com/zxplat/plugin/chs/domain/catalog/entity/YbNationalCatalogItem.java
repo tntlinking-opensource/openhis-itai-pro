@@ -100,4 +100,25 @@ public class YbNationalCatalogItem extends BaseAuditedEntity implements IExclude
     /** 1301 最小计价单位（规范第 49 列 / raw_json 下标 48）。 */
     @Column(name = "min_prcunt", length = 50)
     private String minPrcunt;
+
+    @Column(name = "med_serv_pric_unit", length = 30)
+    private String medServPricUnit;
+
+    @Column(name = "med_serv_pric_unit_name", length = 50)
+    private String medServPricUnitName;
+
+    @Column(name = "med_serv_item_desc", length = 500)
+    private String medServItemDesc;
+
+    @Column(name = "med_serv_excluded", length = 500)
+    private String medServExcluded;
+
+    @Column(name = "med_serv_connotation", length = 1000)
+    private String medServConnotation;
+
+    @Column(name = "med_serv_category", length = 100)
+    private String medServCategory;
+
+    @Column(name = "med_serv_proj_note", length = 500)
+    private String medServProjNote;
 }

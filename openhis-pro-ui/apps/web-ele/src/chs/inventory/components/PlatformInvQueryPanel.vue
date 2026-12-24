@@ -390,6 +390,7 @@ queryDateRange.value = defaultQueryDateRange();
         <ElDatePicker
           v-model="queryDateRange"
           type="daterange"
+          unlink-panels
           range-separator="至"
           start-placeholder="开始"
           end-placeholder="结束"
@@ -402,6 +403,7 @@ queryDateRange.value = defaultQueryDateRange();
         <ElDatePicker
           v-model="queryDateRange"
           type="daterange"
+          unlink-panels
           range-separator="至"
           start-placeholder="开始"
           end-placeholder="结束"

@@ -29,14 +29,15 @@ const { run: runSummary } = useRequest(loadInventoryWarningWorkbenchSummaryApi, 
   },
 });
 
-const visible = computed(() => Boolean(summary.value.visible));
-
 const expireCount = computed(() => Number(summary.value.expireWarningCount ?? 0));
 const lowStockCount = computed(() => Number(summary.value.lowStockWarningCount ?? 0));
 const expireDays = computed(() => summary.value.expireWarningDays ?? 180);
 const minPackageQty = computed(() => summary.value.minPackageQuantityWarning ?? 30);
 
-const showSection = computed(() => visible.value);
+/**
+ * 先渲染 DOM，不堵在接口回调；仅当接口明确 visible=false 时再隐藏。
+ */
+const showSection = computed(() => summary.value.visible !== false);
 
 /** 跳转库存明细，并带上预警模式及对应可见筛选项。 */
 function navigateWarning(
@@ -59,7 +60,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <template v-if="showSection">
+  <div v-if="showSection" class="workbench-stats-chunk">
     <WorkbenchStatCard
       title="效期预警"
       :hint="`剩余效期 ≤ ${expireDays} 天`"
@@ -67,9 +68,9 @@ onMounted(() => {
       icon="lucide:calendar-clock"
       icon-gradient="linear-gradient(135deg, #fed7aa 0%, #fdba74 100%)"
       icon-color="#c2410c"
-      card-tint="#fff7ed"
-      accent-color="#ea580c"
-      value-color="#dc2626"
+      card-tint="#f7e6d4"
+      accent-color="#d46b08"
+      value-color="#b45309"
       @click="navigateWarning(INVENTORY_WARNING_MODE_EXPIRE)"
     />
     <WorkbenchStatCard
@@ -79,10 +80,10 @@ onMounted(() => {
       icon="lucide:package-minus"
       icon-gradient="linear-gradient(135deg, #fecaca 0%, #fca5a5 100%)"
       icon-color="#b91c1c"
-      card-tint="#fef2f2"
-      accent-color="#dc2626"
-      value-color="#dc2626"
+      card-tint="#f5dddf"
+      accent-color="#cf1322"
+      value-color="#a8071a"
       @click="navigateWarning(INVENTORY_WARNING_MODE_LOW_STOCK)"
     />
-  </template>
+  </div>
 </template>

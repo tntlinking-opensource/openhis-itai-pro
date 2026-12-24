@@ -9,6 +9,7 @@ import com.zxplat.domain.administration.account.service.AccountQueryService;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.ChargeItemQueryCommand;
 import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryService;
+import com.zxplat.domain.financial.paymentreconciliation.service.PaymentReconciliationQueryService;
 import com.zxplat.domain.administration.devicedefinition.entity.DeviceDefinition;
 import com.zxplat.domain.administration.devicedefinition.service.DeviceDefinitionQueryService;
 import com.zxplat.domain.administration.encounter.entity.Encounter;
@@ -24,11 +25,11 @@ import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.administration.patient.entity.Patient;
 import com.zxplat.domain.administration.patient.service.PatientQueryService;
+import com.zxplat.domain.administration.patient.support.PatientAddressExtendSupport;
 import com.zxplat.domain.administration.patient.valueobject.Address;
 import com.zxplat.domain.administration.patient.valueobject.ContactPerson;
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
-import com.zxplat.domain.clinical.conditiondefinition.queries.model.ClinicalDiagnosisPresentationQueryModel;
 import com.zxplat.domain.clinical.conditiondefinition.queries.model.ConditionDefinitionBatchItemQueryModel;
 import com.zxplat.domain.clinical.conditiondefinition.service.ConditionDefinitionQueryService;
 import com.zxplat.domain.clinical.procedure.entity.Procedure;
@@ -45,11 +46,13 @@ import com.zxplat.domain.mrms.caserecord.vo.DiagnosisLineSnapshot;
 import com.zxplat.domain.mrms.caserecord.vo.EncounterSnapshot;
 import com.zxplat.domain.mrms.caserecord.vo.FeeSummarySnapshot;
 import com.zxplat.domain.mrms.caserecord.vo.NursingCareDaysSnapshot;
+import com.zxplat.domain.mrms.caserecord.vo.OutpatientEmergencyDiagnosisSnapshot;
 import com.zxplat.domain.mrms.caserecord.vo.PatientSnapshot;
 import com.zxplat.domain.mrms.caserecord.vo.ProcedureLineSnapshot;
 import com.zxplat.domain.mrms.caserecord.vo.TransferLineSnapshot;
 import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefinition;
 import com.zxplat.domain.medication.medicationdefinition.service.MedicationDefinitionQueryService;
+import com.zxplat.domain.share.constants.AggregateTypeConstants;
 import com.zxplat.domain.share.constants.ClinicalProcedureConstants;
 import com.zxplat.domain.share.constants.CustomConstants;
 import com.zxplat.domain.share.constants.DoctorStationDiagnosisConstants;
@@ -60,6 +63,7 @@ import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.ChargeItemStatus;
 import com.zxplat.domain.share.enums.EncounterParticipantRole;
+import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.enums.IptPatientDiseaseDiagType;
 import com.zxplat.domain.share.enums.LocationForm;
 import com.zxplat.domain.share.utils.AdministrativeGenderOutboundUtil;
@@ -120,6 +124,7 @@ public class CaseRecordAutoFillSupport {
     private final MedicationDefinitionQueryService medicationDefinitionQueryService;
     private final DeviceDefinitionQueryService deviceDefinitionQueryService;
     private final ChargeItemQueryService chargeItemQueryService;
+    private final PaymentReconciliationQueryService paymentReconciliationQueryService;
     private final Optional<AdmissionConditionResolver> admissionConditionResolver;
 
     private final Optional<HomepageSelfpayAmtResolver> homepageSelfpayAmtResolver;
@@ -160,14 +165,30 @@ public class CaseRecordAutoFillSupport {
         snap.setNativePlace(nativePlace);
         // 籍贯存省市区 code 斜杠串时写入 napl_codes，供首页级联回填
         snap.setNaplCodes(this.asRegionCodesSlash(nativePlace));
+        // 出生地/户口：登记补录 / 首页保存回写均落 address_extend；进页 soft 合并尊重 manual
+        String extendJson = patient.getAddressExtendJson();
+        snap.setBirplcCodes(trimToNull(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_BIRPLC_CODES)));
+        snap.setBirplcName(trimToNull(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_BIRPLC_NAME)));
+        snap.setResdAddrCodes(trimToNull(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_RESD_ADDR_CODES)));
+        snap.setResdAddrDetail(trimToNull(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_RESD_ADDR_DETAIL)));
+        snap.setResdAddrPoscode(trimToNull(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_RESD_ADDR_POSCODE)));
+        // 现住邮编：与户口邮编并列，供首页 curr_addr_poscode 自动带入
+        snap.setCurrAddrPoscode(trimToNull(PatientAddressExtendSupport.get(
+            extendJson, PatientAddressExtendSupport.KEY_CURR_ADDR_POSCODE)));
         ContactPerson contact = patient.getLinkName();
-        // 联系人：姓名/电话/关系
+        // 联系人：姓名/电话/关系/地址（地址→病案 coner_addr）
         if (contact != null) {
             snap.setContactName(trimToNull(contact.getName()));
             snap.setContactPhone(trimToNull(contact.getTelcom()));
             if (contact.getRelationCode() != null) {
                 snap.setContactRelationCode(String.valueOf(contact.getRelationCode()));
             }
+            snap.setContactAddress(trimToNull(contact.getAddress()));
         }
         return snap;
     }
@@ -199,6 +220,8 @@ public class CaseRecordAutoFillSupport {
         snap.setDscgTime(this.resolveBusinessDischargeTime(encounterId, encounter.getEndTime()));
         // 入院途径：in_way 与 4401 adm_way 同码（V28）；禁止拷贝入院类型 admit_source（如 6=常规）
         snap.setAdmWayCode(MrmsConstants.mapInWayCodeToAdmWayCode(encounter.getInWayCode()));
+        // 治疗类别：登记写入 adm_encounter.trt_type_code → 首页 trt_type_code
+        snap.setTrtTypeCode(trimToNull(encounter.getTrtTypeCode()));
         // 付费方式：入院登记已开户；无医保户→全自费，有户按 insutype 映射国标 1～9
         snap.setPayWayCode(this.resolvePayWayCode(encounterId));
         applyDepartments(snap, encounter);
@@ -250,31 +273,42 @@ public class CaseRecordAutoFillSupport {
     /**
      * 按护理级别医嘱累计特级/一/二/三级护理天数。
      *
-     * <p>起点：校对日（含）；止点：停嘱日或出院日/今日（不含止点日，记进不计出）；至少 1 天。</p>
+     * <p>起点：校对日（含）；止点：停嘱日或出院日/今日（不含止点日，记进不计出）；至少 1 天。
+     * 四档一律回写整数（含 0）：有医嘱带汇总天数，无医嘱/无该级别则 0，避免首页空值拦保存。</p>
      *
      * @param encounterId 就诊主键
      * @param dscgTime    出院时间；空则止于今日
-     * @return 天数快照；无护理医嘱时各字段为 null
+     * @return 天数快照；四档均为非 null 整数（默认 0）
      */
     public NursingCareDaysSnapshot sumNursingCareDays(Long encounterId, LocalDateTime dscgTime) {
         NursingCareDaysSnapshot snap = new NursingCareDaysSnapshot();
+        // Pre：四档先置 0——首页 INP-001 拒 null、认 0；无医嘱/无就诊也带回可保存默认
+        snap.setSpgaNurscareDays(0);
+        snap.setLv1NurscareDays(0);
+        snap.setScdNurscareDays(0);
+        snap.setLv3NurscareDays(0);
+        // Gate：无就诊主键无法查护理医嘱，直接返回全 0
         if (encounterId == null) {
             return snap;
         }
         List<NursingLevelOrderLineQueryModel> lines =
                 serviceRequestQueryService.listNursingLevelOrderLinesForCaseRecord(encounterId);
+        // Gate：无护理级别医嘱则四档保持 0（不再回 null，避免首页「护理天数未填写完全」）
         if (lines.isEmpty()) {
             return snap;
         }
         Set<Long> activityIds = new HashSet<>();
         for (NursingLevelOrderLineQueryModel line : lines) {
+            // Pre：只收集有诊疗定义的行，无名医嘱无法分档
             if (line.getActivityId() != null) {
                 activityIds.add(line.getActivityId());
             }
         }
         Map<Long, String> activityNameById = new HashMap<>();
+        // Pre：批量解析 activity 名称，供级别桶识别（禁循环内单查）
         if (!activityIds.isEmpty()) {
             for (ActivityDefinition def : activityDefinitionQueryService.findAllByIds(activityIds)) {
+                // 跳过脏数据：定义缺失或无主键则不入名称表
                 if (def != null && def.getId() != null) {
                     activityNameById.put(def.getId(), def.getName());
                 }
@@ -292,16 +326,17 @@ public class CaseRecordAutoFillSupport {
         for (NursingLevelOrderLineQueryModel line : lines) {
             LocalDate start = line.getCheckTime().toLocalDate();
             LocalDate stopExclusive = endExclusive;
-            // 已停嘱：止于停嘱日
+            // 已停嘱：止于停嘱日（不含停嘱当日）
             if (line.getStopTime() != null) {
                 stopExclusive = line.getStopTime().toLocalDate();
             }
             int days = this.countInclusiveExclusiveDays(start, stopExclusive);
+            // 起止同日或倒挂：不计天，避免负/零天污染汇总
             if (days <= 0) {
                 continue;
             }
             String level = this.resolveNursingLevelBucket(activityNameById.get(line.getActivityId()));
-            // 按级别桶累加
+            // 按级别桶累加；无法识别级别的行丢弃（不摊到「其他」）
             if ("spga".equals(level)) {
                 spga += days;
             } else if ("lv1".equals(level)) {
@@ -312,26 +347,25 @@ public class CaseRecordAutoFillSupport {
                 lv3 += days;
             }
         }
-        if (spga > 0) {
-            snap.setSpgaNurscareDays(spga);
-        }
-        if (lv1 > 0) {
-            snap.setLv1NurscareDays(lv1);
-        }
-        if (scd > 0) {
-            snap.setScdNurscareDays(scd);
-        }
-        if (lv3 > 0) {
-            snap.setLv3NurscareDays(lv3);
-        }
+        // Asm：有汇总天数照带；未命中的级别保持 0（与首页默认/上传 null→0 同口径）
+        snap.setSpgaNurscareDays(spga);
+        snap.setLv1NurscareDays(lv1);
+        snap.setScdNurscareDays(scd);
+        snap.setLv3NurscareDays(lv3);
         return snap;
     }
 
     /**
      * 按就诊收费明细汇总医疗费总额与 4401 费用分项（供费用快照重算写库）。
      *
-     * <p>口径：待结算+已结算占用（与住院费用占用合计一致）；分项按目录
-     * {@code mr_settlement_type_code} 映射，未维护归入 {@code oth_fee}。
+     * <p>口径：</p>
+     * <ul>
+     *   <li>已再次出院结算成功：只认<strong>最近一次</strong>正向 SUCCESS 出院支付单
+     *       {@code charge_item_ids} 本批（含组套子项），避免反结再结后两代 SETTLED 混计；</li>
+     *   <li>反结待重结 / 未出院结算：待结算+已结算，并排除再生链祖先（BR-REF-020）；</li>
+     *   <li>{@code medfee_sumamt} 与分项同源行汇总（父行计总额；禁止再用未去链占用 SUM）。</li>
+     * </ul>
+     * <p>分项按目录 {@code mr_settlement_type_code} 映射，未维护归入 {@code oth_fee}。
      * 调用方：{@code CaseRecordHomepageDomainService}「重新统计」/ 空快照补种。</p>
      *
      * @param encounterId 就诊主键
@@ -344,8 +378,6 @@ public class CaseRecordAutoFillSupport {
         if (encounterId == null) {
             return snap;
         }
-        BigDecimal total = chargeItemQueryService.sumInpatientChargedOccupancyTotalPriceByEncounterId(encounterId);
-        snap.setMedfeeSumamt(MonetaryAmountSupport.scaleCalc(total));
         // 预置 1～28 分项为 0，保证首页费用区完整回填
         Map<String, BigDecimal> feeItems = new LinkedHashMap<>();
         for (int i = 1; i < MrmsConstants.MR_SETTLEMENT_TO_4401_FEE_KEY.length; i++) {
@@ -355,21 +387,22 @@ public class CaseRecordAutoFillSupport {
             }
         }
         snap.setFeeItems(feeItems);
-        ChargeItemQueryCommand cmd = new ChargeItemQueryCommand();
-        cmd.setEncounterId(encounterId);
-        cmd.setStatusEnumIn(List.of(
-                ChargeItemStatus.PENDING_SETTLEMENT.getCode(),
-                ChargeItemStatus.SETTLED.getCode()));
-        cmd.setExcludeSupersededSettledLines(Boolean.TRUE);
-        List<ChargeItem> rows = chargeItemQueryService.listChargeItemsByEncounterId(cmd);
+        List<ChargeItem> rows = this.loadFeeSummaryChargeRows(encounterId);
         if (rows == null || rows.isEmpty()) {
             return snap;
         }
+        BigDecimal total = BigDecimal.ZERO;
         Map<String, Map<Long, String>> mrCodeByTableAndProductId = this.loadMrSettlementTypeByProduct(rows);
         for (ChargeItem row : rows) {
             if (row == null || row.getTotalPrice() == null) {
                 continue;
             }
+            // 总额与分项都只计父行：组套子项金额已含在父行，再累加会令分项合计 > medfee_sumamt
+            // （国基 N041 直报审核：ZFY≠分项和，差额恰为子项合计，如 371）
+            if (row.getParentId() != null) {
+                continue;
+            }
+            total = total.add(row.getTotalPrice());
             String mrCode = this.resolveMrSettlementTypeCode(row, mrCodeByTableAndProductId);
             String feeKey = MrmsConstants.to4401FeeExtensionKey(mrCode);
             BigDecimal previous = feeItems.get(feeKey);
@@ -378,11 +411,115 @@ public class CaseRecordAutoFillSupport {
             }
             feeItems.put(feeKey, MonetaryAmountSupport.scaleCalc(previous.add(row.getTotalPrice())));
         }
+        // 纸表「其中」：手术治疗费父项至少 = 麻醉费+手术费（目录常落 12/13，父项 11 为 0）
+        this.applySurgicalTrtFeeParentFloor(feeItems);
+        // 纸表「其中」：西药费父项 = 西药(16)+抗菌药(17)（两桶互斥；否则会出现西药费&lt;抗菌药费）
+        this.applyWmFeeParentFloor(feeItems);
+        snap.setMedfeeSumamt(MonetaryAmountSupport.scaleCalc(total));
         snap.setFeeItems(feeItems);
         homepageSelfpayAmtResolver
                 .map(resolver -> resolver.resolveByEncounterId(encounterId, snap.getMedfeeSumamt()))
                 .ifPresent(snap::setSelfpayAmt);
         return snap;
+    }
+
+    /**
+     * 抬升费用快照中的手术治疗费父项，使至少等于麻醉费 + 手术费。
+     *
+     * <p>国标纸表「（10）手术治疗费（其中：麻醉费 / 手术费）」要求父项盖住子项；
+     * 目录 {@code mr_settlement_type_code} 常把金额落到 12/13，父项 11 为 0，
+     * 若不抬升则首页打印/4401 会出现有手术麻醉却「手术治疗费=0」。</p>
+     *
+     * @param feeItems 已按病案结算类型累加的分项 Map（就地改写父项键）
+     */
+    private void applySurgicalTrtFeeParentFloor(Map<String, BigDecimal> feeItems) {
+        // 无分项 Map：无需抬升
+        if (feeItems == null || feeItems.isEmpty()) {
+            return;
+        }
+        BigDecimal resolved = MrmsConstants.resolveSurgicalTrtFee(
+                feeItems.get(MrmsConstants.FEE_KEY_RGTRT_TRT),
+                feeItems.get(MrmsConstants.FEE_KEY_ANST),
+                feeItems.get(MrmsConstants.FEE_KEY_RGTRT));
+        // 子项皆空且父项空：保持预置 0，不写入 null
+        if (resolved == null) {
+            return;
+        }
+        feeItems.put(MrmsConstants.FEE_KEY_RGTRT_TRT, MonetaryAmountSupport.scaleCalc(resolved));
+    }
+
+    /**
+     * 抬升费用快照中的西药费父项，使盖住抗菌药物「其中」（与费用清单西药合计一致）。
+     *
+     * <p>国标纸表「（13）西药费（抗菌药物费用）」要求父项含「其中」；
+     * 目录 16/17 互斥时未合并会出现「西药费 &lt; 抗菌药费」。
+     * 抬升须幂等：已盖住则不得再加抗菌桶（防 353.19+186.69=539.88）。</p>
+     *
+     * @param feeItems 已按病案结算类型累加的分项 Map（就地改写西药费键）
+     */
+    private void applyWmFeeParentFloor(Map<String, BigDecimal> feeItems) {
+        // 无分项 Map：无需抬升
+        if (feeItems == null || feeItems.isEmpty()) {
+            return;
+        }
+        BigDecimal resolved = MrmsConstants.resolveWmFee(
+                feeItems.get(MrmsConstants.FEE_KEY_WM),
+                feeItems.get(MrmsConstants.FEE_KEY_ABTL_MEDN));
+        // 两侧皆空：保持预置，不写入 null
+        if (resolved == null) {
+            return;
+        }
+        feeItems.put(MrmsConstants.FEE_KEY_WM, MonetaryAmountSupport.scaleCalc(resolved));
+    }
+
+    /**
+     * 装载病案费用快照候选收费行：优先最近一次出院结算支付快照；否则待结算+已结算去链。
+     *
+     * @param encounterId 就诊主键
+     * @return 候选行；无费用时为空列表
+     */
+    private List<ChargeItem> loadFeeSummaryChargeRows(Long encounterId) {
+        ChargeItemQueryCommand cmd = new ChargeItemQueryCommand();
+        cmd.setEncounterId(encounterId);
+        cmd.setStatusEnumIn(List.of(
+                ChargeItemStatus.PENDING_SETTLEMENT.getCode(),
+                ChargeItemStatus.SETTLED.getCode()));
+        cmd.setExcludeSupersededSettledLines(Boolean.TRUE);
+        List<ChargeItem> rows = chargeItemQueryService.listChargeItemsByEncounterId(cmd);
+        // 无费用行：快照保持 0
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        // Gate：反结后尚未再结 → 不能用仍 SUCCESS 的旧支付快照（会把再生 PENDING 滤空）
+        Set<Long> reversedPending =
+                paymentReconciliationQueryService.filterReversedPendingResettleEncounterIds(List.of(encounterId));
+        if (reversedPending.contains(encounterId)) {
+            return rows;
+        }
+        List<Long> latestSettleChargeIds =
+                paymentReconciliationQueryService.findLatestForwardInpatientClinicSuccessChargeItemIds(encounterId);
+        // 无出院成功结算：保持待结算+已结算去链口径（在院滚费中）
+        if (latestSettleChargeIds == null || latestSettleChargeIds.isEmpty()) {
+            return rows;
+        }
+        Set<Long> snapshotIdSet = new HashSet<>(latestSettleChargeIds);
+        List<ChargeItem> scoped = new ArrayList<>();
+        for (ChargeItem row : rows) {
+            // 空行跳过
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            // 支付快照本批父行
+            if (snapshotIdSet.contains(row.getId())) {
+                scoped.add(row);
+                continue;
+            }
+            // 组套子项：父行在快照内则一并纳入分项
+            if (row.getParentId() != null && snapshotIdSet.contains(row.getParentId())) {
+                scoped.add(row);
+            }
+        }
+        return scoped;
     }
 
     /**
@@ -716,9 +853,157 @@ public class CaseRecordAutoFillSupport {
     }
 
     /**
+     * 解析门（急）诊诊断四字段：与首页入院诊断同源。
+     *
+     * <p>源：本住院就诊 {@code adm_encounter_diagnosis} 入院范围（与
+     * {@link #listAdmissionDiagnoses} 同池，主要类型码 {@code 31}）；
+     * 西医 / 中医各取一条主诊（{@code primary_flag}；无主诊回落该侧排序首条）写入
+     * {@code otp_wm_*}/{@code otp_tcm_*}。直登无门诊锚点亦可带入。</p>
+     *
+     * @param inpatientEncounterId 住院就诊主键
+     * @return 快照；永非 null（可 {@link OutpatientEmergencyDiagnosisSnapshot#hasAny()} 判空）
+     */
+    public OutpatientEmergencyDiagnosisSnapshot resolveOutpatientEmergencyDiagnosis(
+            Long inpatientEncounterId) {
+        OutpatientEmergencyDiagnosisSnapshot empty = new OutpatientEmergencyDiagnosisSnapshot();
+        if (inpatientEncounterId == null) {
+            return empty;
+        }
+        // 与入院诊断子表同池：本住院就诊入院范围行
+        List<EncounterDiagnosisQueryModel> associations =
+                resolveActiveAssociations(inpatientEncounterId);
+        if (associations.isEmpty()) {
+            return empty;
+        }
+        sortAssociations(associations);
+        boolean hasTypedDischarge = hasTypedDischarge(associations);
+        boolean hasTypedAdmission = hasTypedAdmission(associations);
+        List<EncounterDiagnosisQueryModel> admissionRows = new ArrayList<>();
+        for (EncounterDiagnosisQueryModel row : associations) {
+            if (matchesScope(
+                    row.getDiagTypeCode(),
+                    DiagnosisScope.ADMISSION,
+                    hasTypedDischarge,
+                    hasTypedAdmission)) {
+                admissionRows.add(row);
+            }
+        }
+        if (admissionRows.isEmpty()) {
+            return empty;
+        }
+        DiagnosisContext ctx = loadDiagnosisContext(admissionRows);
+        // 西/中医各取主诊；无主诊标记时回落该侧排序首条
+        OtpDiagCandidate wmMain = null;
+        OtpDiagCandidate tcmMain = null;
+        OtpDiagCandidate wmFallback = null;
+        OtpDiagCandidate tcmFallback = null;
+        for (EncounterDiagnosisQueryModel row : admissionRows) {
+            OtpDiagCandidate candidate = resolveOtpDiagCandidate(row, ctx);
+            if (candidate == null) {
+                continue;
+            }
+            if (candidate.tcm) {
+                // 中医主诊优先；无主诊时留首条作回落
+                if (candidate.main && tcmMain == null) {
+                    tcmMain = candidate;
+                } else if (tcmFallback == null) {
+                    tcmFallback = candidate;
+                }
+                continue;
+            }
+            // 西医主诊优先；无主诊时留首条作回落
+            if (candidate.main && wmMain == null) {
+                wmMain = candidate;
+            } else if (wmFallback == null) {
+                wmFallback = candidate;
+            }
+        }
+        OtpDiagCandidate wm = wmMain;
+        if (wm == null) {
+            wm = wmFallback;
+        }
+        OtpDiagCandidate tcm = tcmMain;
+        if (tcm == null) {
+            tcm = tcmFallback;
+        }
+        OutpatientEmergencyDiagnosisSnapshot snap = new OutpatientEmergencyDiagnosisSnapshot();
+        if (wm != null) {
+            snap.setOtpWmDise(wm.name);
+            snap.setWmDiseCode(wm.code);
+        }
+        if (tcm != null) {
+            snap.setOtpTcmDise(tcm.name);
+            snap.setTcmDiseCode(tcm.code);
+        }
+        return snap;
+    }
+
+    /**
+     * 解析单条入院诊断的码/名/中西医/主诊标记（供门急诊四字段挑选）。
+     *
+     * @param row 就诊诊断关联
+     * @param ctx 目录上下文
+     * @return 候选；皆空时 null
+     */
+    private OtpDiagCandidate resolveOtpDiagCandidate(
+            EncounterDiagnosisQueryModel row, DiagnosisContext ctx) {
+        ConditionDefinitionBatchItemQueryModel definition = null;
+        if (row.getConditionDefinitionId() != null) {
+            definition = ctx.defById.get(row.getConditionDefinitionId());
+        }
+        String diagCode = null;
+        String diagName = null;
+        boolean isTcm = false;
+        // 目录缺失时回落自由文本描述
+        if (definition == null) {
+            diagName = trimToNull(row.getDescription());
+            if (diagName == null) {
+                return null;
+            }
+            OtpDiagCandidate fallback = new OtpDiagCandidate();
+            fallback.name = diagName;
+            fallback.code = null;
+            fallback.tcm = false;
+            fallback.main = Boolean.TRUE.equals(row.getPrimaryFlag());
+            return fallback;
+        }
+        // 门诊已是国临（或目录原码）：按目录原码原名带入，禁止再走医保→国临展示映射叠影（BR-MRMS-HP-DIAG-002）
+        diagCode = trimToNull(definition.getConditionCode());
+        diagName = trimToNull(definition.getName());
+        String sourceEnum = trimToNull(definition.getSourceEnum());
+        isTcm = sourceEnum != null
+                && DoctorStationDiagnosisConstants.CONDITION_SOURCE_CODES_TCM.contains(sourceEnum);
+        if (diagName == null) {
+            diagName = trimToNull(row.getDescription());
+        }
+        if (diagCode == null && diagName == null) {
+            return null;
+        }
+        OtpDiagCandidate candidate = new OtpDiagCandidate();
+        candidate.code = diagCode;
+        candidate.name = diagName;
+        candidate.tcm = isTcm;
+        candidate.main = Boolean.TRUE.equals(row.getPrimaryFlag());
+        return candidate;
+    }
+
+    /** 门急诊诊断挑选候选（内部）。 */
+    private static final class OtpDiagCandidate {
+        /** 诊断编码。 */
+        private String code;
+        /** 诊断名称。 */
+        private String name;
+        /** 是否中医。 */
+        private boolean tcm;
+        /** 是否主诊。 */
+        private boolean main;
+    }
+
+    /**
      * 列出就诊已完成手术/操作快照（国临 PD 术式行；纯加收不占行）。
      *
-     * <p>对齐 DM-MRMS-001 §7 BR-MRMS-HP-PR-002～006；手术时间优先 procedure_time。</p>
+     * <p>对齐 DM-MRMS-001 §7 BR-MRMS-HP-PR-002～006；手术时间优先 procedure_time。
+     * 关联 {@code nestedAnesthesiaPrescriptionNo}（AA）仅补抬头：麻醉方式/医师/起止，不展开麻醉明细。</p>
      *
      * @param encounterId 就诊主键
      * @return 手术快照列表
@@ -750,6 +1035,14 @@ public class CaseRecordAutoFillSupport {
                 serviceRequestQueryService.mapListModelsByIds(serviceRequestIds);
         Map<Long, List<ProcedurePerformerQueryModel>> performersByProcedureId =
                 procedureQueryService.mapPerformersByProcedureIds(procedureIds);
+        // Pre：按 nestedAnesthesiaPrescriptionNo 装载关联 AA 抬头（方法/麻醉医师/时间回落）
+        LinkedAnesthesiaApplyIndex linkedAnesthesiaIndex =
+                this.mapLinkedAnesthesiaAppliesByPrescriptionNo(encounterId, serviceRequestById);
+        Map<String, ServiceRequestListModel> anesthesiaApplyByPrescriptionNo =
+                linkedAnesthesiaIndex.representativeByPrescriptionNo;
+        Map<Long, Procedure> anesthesiaProcedureByRequestId =
+                this.indexCompletedProceduresByRequestId(
+                        completedRows, procedureById, linkedAnesthesiaIndex.allRequestIds);
 
         // 收集术式 PD（主表真源）与人员 id
         Set<Long> procedureDefinitionIds = new LinkedHashSet<>();
@@ -770,6 +1063,13 @@ public class CaseRecordAutoFillSupport {
             addPractitionerId(practitionerIds, sr.getSecondAssistantId());
             addPractitionerId(practitionerIds, sr.getNurseId());
             addPractitionerId(practitionerIds, sr.getAnesthetistId());
+        }
+        // 关联麻醉申请抬头上的麻醉医师一并解析姓名
+        for (ServiceRequestListModel aa : anesthesiaApplyByPrescriptionNo.values()) {
+            if (aa == null) {
+                continue;
+            }
+            addPractitionerId(practitionerIds, aa.getAnesthetistId());
         }
         for (List<ProcedurePerformerQueryModel> performers : performersByProcedureId.values()) {
             if (performers == null) {
@@ -820,8 +1120,21 @@ public class CaseRecordAutoFillSupport {
             }
             Procedure procedure = procedureById.get(row.getId());
             List<ProcedurePerformerQueryModel> performers = performersByProcedureId.get(row.getId());
+            ServiceRequestListModel linkedAnesthesia =
+                    this.resolveLinkedAnesthesiaApply(serviceRequest, anesthesiaApplyByPrescriptionNo);
+            Procedure linkedAnesthesiaProcedure = this.resolveLinkedAnesthesiaProcedure(
+                    linkedAnesthesia,
+                    linkedAnesthesiaIndex.requestIdsByPrescriptionNo,
+                    anesthesiaProcedureByRequestId);
             ProcedureLineSnapshot snap = toProcedureSnapshot(
-                    row, serviceRequest, procedure, pd, performers, practitionerNameById);
+                    row,
+                    serviceRequest,
+                    procedure,
+                    pd,
+                    performers,
+                    practitionerNameById,
+                    linkedAnesthesia,
+                    linkedAnesthesiaProcedure);
             if (snap != null) {
                 result.add(snap);
             }
@@ -896,10 +1209,11 @@ public class CaseRecordAutoFillSupport {
         }
         sortAssociations(associations);
         boolean hasTypedDischarge = hasTypedDischarge(associations);
+        boolean hasTypedAdmission = hasTypedAdmission(associations);
         List<EncounterDiagnosisQueryModel> scoped = new ArrayList<>();
         for (EncounterDiagnosisQueryModel row : associations) {
             // 按出院/入院范围过滤诊断关联
-            if (matchesScope(row.getDiagTypeCode(), scope, hasTypedDischarge)) {
+            if (matchesScope(row.getDiagTypeCode(), scope, hasTypedDischarge, hasTypedAdmission)) {
                 scoped.add(row);
             }
         }
@@ -956,19 +1270,49 @@ public class CaseRecordAutoFillSupport {
     }
 
     /**
-     * 诊断类型码是否匹配出院/入院范围（无类型码时出院范围默认归入）。
+     * 关联列表中是否存在显式入院类型诊断。
+     *
+     * <p>已有入院分型时，无类型码行不得再默认归入出院——现场常见「门诊同病国临克隆行」无
+     * {@code diag_type_code}，否则会在首页出院区再出一条同码诊断。</p>
+     *
+     * @param associations 诊断关联
+     * @return 含入院类型为 true
+     */
+    private boolean hasTypedAdmission(List<EncounterDiagnosisQueryModel> associations) {
+        for (EncounterDiagnosisQueryModel row : associations) {
+            IptPatientDiseaseDiagType type = parseDiagType(row.getDiagTypeCode());
+            if (type != null && isAdmissionDiagType(type)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 诊断类型码是否匹配出院/入院范围。
+     *
+     * <p>无类型码：仅当整单既无显式出院、也无显式入院时，才默认归入出院（纯未分型遗留数据）；
+     * 已有入院分型则丢弃无类型码行，禁止门诊同病克隆线进出院区。</p>
      *
      * @param diagTypeCode        诊断类型 code
      * @param scope               目标范围
      * @param hasTypedDischarge   是否存在显式出院诊断
+     * @param hasTypedAdmission   是否存在显式入院诊断
      * @return 匹配为 true
      */
-    private boolean matchesScope(String diagTypeCode, DiagnosisScope scope, boolean hasTypedDischarge) {
+    private boolean matchesScope(
+            String diagTypeCode,
+            DiagnosisScope scope,
+            boolean hasTypedDischarge,
+            boolean hasTypedAdmission) {
         IptPatientDiseaseDiagType type = parseDiagType(diagTypeCode);
         if (scope == DiagnosisScope.DISCHARGE) {
-            // 无类型码且无显式出院诊断时，未分型关联默认归入出院
+            // 无类型码：仅纯未分型就诊才默认出院；已有入院分型则不带（防门诊克隆叠出院）
             if (type == null) {
-                return !hasTypedDischarge;
+                if (hasTypedDischarge || hasTypedAdmission) {
+                    return false;
+                }
+                return true;
             }
             return isDischargeDiagType(type);
         }
@@ -1063,39 +1407,9 @@ public class CaseRecordAutoFillSupport {
             snap.setMain(Boolean.TRUE.equals(row.getPrimaryFlag()));
             return snap;
         }
-        String diagCode = null;
-        String diagName = null;
-        if (definition != null) {
-            ClinicalDiagnosisPresentationQueryModel presentation =
-                    conditionDefinitionQueryService.resolveClinicalPresentationFromDefinition(definition);
-            if (presentation != null) {
-                diagCode = trimToNull(presentation.getClinicCode());
-                diagName = trimToNull(presentation.getClinicName());
-                boolean isTcm = DoctorStationDiagnosisConstants.DIAGNOSIS_KIND_TAG_TCM.equals(
-                        presentation.getDiagnosisKind());
-                // 中医：主列落目录码/名（兼容仅填了 yb 的旧口径）
-                if (isTcm) {
-                    if (diagCode == null) {
-                        diagCode = trimToNull(presentation.getYbCode());
-                    }
-                    if (diagName == null) {
-                        diagName = trimToNull(presentation.getYbName());
-                    }
-                } else if (diagCode == null) {
-                    // 西医医保无国临绑码：首页仅一码字段，仍落目录码，避免入院诊断被刷成空行
-                    diagCode = trimToNull(presentation.getYbCode());
-                    if (diagName == null) {
-                        diagName = trimToNull(presentation.getYbName());
-                    }
-                }
-            }
-            if (diagCode == null) {
-                diagCode = trimToNull(definition.getConditionCode());
-            }
-            if (diagName == null) {
-                diagName = trimToNull(definition.getName());
-            }
-        }
+        // 按就诊已挂目录原码原名落首页（门诊/住院已是国临则直接带；禁止再 resolve 成国临展示码叠影）
+        String diagCode = trimToNull(definition.getConditionCode());
+        String diagName = trimToNull(definition.getName());
         if (diagName == null) {
             diagName = trimToNull(row.getDescription());
         }
@@ -1188,14 +1502,18 @@ public class CaseRecordAutoFillSupport {
     }
 
     /**
-     * 已完成手术记录 → 首页手术行快照（国临 PD + performer + SR 横表）。
+     * 已完成手术记录 → 首页手术行快照（国临 PD + performer + SR 横表 + 关联 AA 抬头）。
      *
-     * @param row                  手术记录读模型
-     * @param serviceRequest       关联申请
-     * @param procedure            手术实体（可空）
-     * @param pd                   国临手术定义（必有）
-     * @param performers           执行人列表（可空）
-     * @param practitionerNameById 人员姓名索引
+     * <p>关联 AA 麻醉申请仅补抬头：麻醉方式、麻醉医师、麻醉起止；不展开麻醉明细项目。</p>
+     *
+     * @param row                       手术记录读模型
+     * @param serviceRequest            关联申请
+     * @param procedure                 手术实体（可空）
+     * @param pd                        国临手术定义（必有）
+     * @param performers                执行人列表（可空）
+     * @param practitionerNameById      人员姓名索引
+     * @param linkedAnesthesia          关联 AA 申请代表行（可空）
+     * @param linkedAnesthesiaProcedure 关联 AA 已完成执行记录（可空，供麻醉时间回落）
      * @return 手术行；编码名称均空时 null
      */
     private ProcedureLineSnapshot toProcedureSnapshot(
@@ -1204,7 +1522,9 @@ public class CaseRecordAutoFillSupport {
             Procedure procedure,
             ProcedureDefinitionSearchItemQueryModel pd,
             List<ProcedurePerformerQueryModel> performers,
-            Map<Long, String> practitionerNameById) {
+            Map<Long, String> practitionerNameById,
+            ServiceRequestListModel linkedAnesthesia,
+            Procedure linkedAnesthesiaProcedure) {
         String oprnCode = trimToNull(pd.getProcedureCode());
         String oprnName = trimToNull(pd.getName());
         // 编码与名称均为空时丢弃该行
@@ -1228,9 +1548,18 @@ public class CaseRecordAutoFillSupport {
             snap.setOprnDate(oprnTime.toLocalDate());
         }
 
+        // 麻醉方式：手术横表优先，缺则回落关联 AA 抬头
+        String anstWayCode = null;
+        if (serviceRequest != null) {
+            anstWayCode = trimToNull(serviceRequest.getAnesthesiaMethodCode());
+        }
+        if (anstWayCode == null && linkedAnesthesia != null) {
+            anstWayCode = trimToNull(linkedAnesthesia.getAnesthesiaMethodCode());
+        }
+        snap.setAnstWayCode(anstWayCode);
+
         if (serviceRequest != null) {
             snap.setOprnLevelCode(trimToNull(serviceRequest.getProcedureLevelCode()));
-            snap.setAnstWayCode(trimToNull(serviceRequest.getAnesthesiaMethodCode()));
             if (Boolean.TRUE.equals(serviceRequest.getMainProcedureFlag())) {
                 snap.setMain(Boolean.TRUE);
             } else if (Boolean.FALSE.equals(serviceRequest.getMainProcedureFlag())) {
@@ -1254,8 +1583,18 @@ public class CaseRecordAutoFillSupport {
             snap.setNote(trimToNull(procedure.getNote()));
             snap.setSendLabFlag(procedure.getSendLabFlag());
         }
+        // 麻醉起止：手术执行未填时回落关联 AA 执行记录，再回落 AA 申请拟手术时间作开始
+        if (snap.getAnstStartTime() == null && linkedAnesthesiaProcedure != null) {
+            snap.setAnstStartTime(linkedAnesthesiaProcedure.getAnesthesiaStartTime());
+        }
+        if (snap.getAnstEndTime() == null && linkedAnesthesiaProcedure != null) {
+            snap.setAnstEndTime(linkedAnesthesiaProcedure.getAnesthesiaEndTime());
+        }
+        if (snap.getAnstStartTime() == null && linkedAnesthesia != null) {
+            snap.setAnstStartTime(linkedAnesthesia.getProcedureTime());
+        }
 
-        // 人员：performer 优先，缺则回落 SR 预填 id
+        // 人员：performer 优先，缺则回落 SR 预填 id；麻醉医师再回落关联 AA
         Long surgeonId = null;
         Long firstAssistantId = null;
         Long secondAssistantId = null;
@@ -1267,6 +1606,9 @@ public class CaseRecordAutoFillSupport {
             secondAssistantId = serviceRequest.getSecondAssistantId();
             nurseId = serviceRequest.getNurseId();
             anesthetistId = serviceRequest.getAnesthetistId();
+        }
+        if (anesthetistId == null && linkedAnesthesia != null) {
+            anesthetistId = linkedAnesthesia.getAnesthetistId();
         }
         snap.setOperDrName(resolveRoleName(
                 performers,
@@ -1294,6 +1636,194 @@ public class CaseRecordAutoFillSupport {
                 anesthetistId,
                 practitionerNameById));
         return snap;
+    }
+
+    /**
+     * 关联 AA 申请装载结果：代表行（抬头）+ 同单全部 requestId（供执行时间回落）。
+     */
+    private static final class LinkedAnesthesiaApplyIndex {
+        /** 单号 → 代表行（方法/医师/拟手术时间）。 */
+        private final Map<String, ServiceRequestListModel> representativeByPrescriptionNo = new LinkedHashMap<>();
+        /** 单号 → 同单全部 AA SR 主键（含明细行）。 */
+        private final Map<String, List<Long>> requestIdsByPrescriptionNo = new LinkedHashMap<>();
+        /** 全部 AA SR 主键集合。 */
+        private final Set<Long> allRequestIds = new HashSet<>();
+    }
+
+    /**
+     * 按手术申请上的嵌套麻醉单号批量装载 AA 申请（同单首条作代表行，并收集同单全部 requestId）。
+     *
+     * @param encounterId        就诊主键
+     * @param surgeryRequestById 已装载的手术 SR
+     * @return AA 索引；无嵌套时各集合为空
+     */
+    private LinkedAnesthesiaApplyIndex mapLinkedAnesthesiaAppliesByPrescriptionNo(
+            Long encounterId,
+            Map<Long, ServiceRequestListModel> surgeryRequestById) {
+        LinkedAnesthesiaApplyIndex index = new LinkedAnesthesiaApplyIndex();
+        if (encounterId == null || surgeryRequestById == null || surgeryRequestById.isEmpty()) {
+            return index;
+        }
+        Set<String> nestedNos = new LinkedHashSet<>();
+        for (ServiceRequestListModel surgery : surgeryRequestById.values()) {
+            if (surgery == null) {
+                continue;
+            }
+            String nestedNo = trimToNull(surgery.getNestedAnesthesiaPrescriptionNo());
+            // 仅 AA 前缀麻醉申请单号进入后续装载
+            if (nestedNo == null || !this.isAnesthesiaApplicationPrescriptionNo(nestedNo)) {
+                continue;
+            }
+            nestedNos.add(nestedNo);
+        }
+        String generateSource = GenerateSource.DOCTOR_PRESCRIPTION.getCode();
+        for (String nestedNo : nestedNos) {
+            List<ServiceRequestListModel> rows =
+                    serviceRequestQueryService.listByEncounterAndPrescriptionNo(
+                            encounterId, nestedNo, generateSource);
+            if (rows == null || rows.isEmpty()) {
+                continue;
+            }
+            for (ServiceRequestListModel row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                String prescriptionNo = trimToNull(row.getPrescriptionNo());
+                if (prescriptionNo == null || !this.isAnesthesiaApplicationPrescriptionNo(prescriptionNo)) {
+                    continue;
+                }
+                // 同单保留首条作抬头代表行
+                if (!index.representativeByPrescriptionNo.containsKey(prescriptionNo)) {
+                    index.representativeByPrescriptionNo.put(prescriptionNo, row);
+                }
+                if (row.getId() == null) {
+                    continue;
+                }
+                index.allRequestIds.add(row.getId());
+                List<Long> ids = index.requestIdsByPrescriptionNo.get(prescriptionNo);
+                if (ids == null) {
+                    ids = new ArrayList<>();
+                    index.requestIdsByPrescriptionNo.put(prescriptionNo, ids);
+                }
+                ids.add(row.getId());
+            }
+        }
+        return index;
+    }
+
+    /**
+     * 将已完成执行记录按 requestId 索引，且仅保留关联 AA 申请对应的行。
+     *
+     * @param completedRows     净态完成行
+     * @param procedureById     执行记录实体索引
+     * @param anesthesiaRequestIds AA 全部 requestId
+     * @return AA requestId → 执行记录
+     */
+    private Map<Long, Procedure> indexCompletedProceduresByRequestId(
+            List<ProcedureRecordQueryModel> completedRows,
+            Map<Long, Procedure> procedureById,
+            Set<Long> anesthesiaRequestIds) {
+        Map<Long, Procedure> byRequestId = new HashMap<>();
+        if (completedRows == null
+                || procedureById == null
+                || anesthesiaRequestIds == null
+                || anesthesiaRequestIds.isEmpty()) {
+            return byRequestId;
+        }
+        for (ProcedureRecordQueryModel row : completedRows) {
+            if (row == null || row.getRequestId() == null) {
+                continue;
+            }
+            if (!TableNameConstants.WKF_SERVICE_REQUEST.equals(row.getRequestTable())) {
+                continue;
+            }
+            if (!anesthesiaRequestIds.contains(row.getRequestId())) {
+                continue;
+            }
+            Procedure procedure = procedureById.get(row.getId());
+            if (procedure == null) {
+                continue;
+            }
+            // 同 request 多行时保留首条即可（麻醉时间抬头）
+            if (!byRequestId.containsKey(row.getRequestId())) {
+                byRequestId.put(row.getRequestId(), procedure);
+            }
+        }
+        return byRequestId;
+    }
+
+    /**
+     * 解析手术申请关联的 AA 麻醉申请代表行。
+     *
+     * @param surgeryRequest                  手术申请
+     * @param anesthesiaApplyByPrescriptionNo AA 索引
+     * @return AA 代表行；无则 null
+     */
+    private ServiceRequestListModel resolveLinkedAnesthesiaApply(
+            ServiceRequestListModel surgeryRequest,
+            Map<String, ServiceRequestListModel> anesthesiaApplyByPrescriptionNo) {
+        if (surgeryRequest == null || anesthesiaApplyByPrescriptionNo == null) {
+            return null;
+        }
+        String nestedNo = trimToNull(surgeryRequest.getNestedAnesthesiaPrescriptionNo());
+        if (nestedNo == null) {
+            return null;
+        }
+        return anesthesiaApplyByPrescriptionNo.get(nestedNo);
+    }
+
+    /**
+     * 解析关联 AA 申请对应的已完成执行记录（供麻醉起止回落）。
+     *
+     * <p>优先代表行 requestId；空壳无执行时回落同单任一明细行的完成记录。</p>
+     *
+     * @param linkedAnesthesia               AA 代表行
+     * @param requestIdsByPrescriptionNo     单号 → 同单全部 requestId
+     * @param anesthesiaProcedureByRequestId AA 执行索引
+     * @return 执行记录；无则 null
+     */
+    private Procedure resolveLinkedAnesthesiaProcedure(
+            ServiceRequestListModel linkedAnesthesia,
+            Map<String, List<Long>> requestIdsByPrescriptionNo,
+            Map<Long, Procedure> anesthesiaProcedureByRequestId) {
+        if (linkedAnesthesia == null || anesthesiaProcedureByRequestId == null) {
+            return null;
+        }
+        if (linkedAnesthesia.getId() != null) {
+            Procedure direct = anesthesiaProcedureByRequestId.get(linkedAnesthesia.getId());
+            if (direct != null) {
+                return direct;
+            }
+        }
+        String prescriptionNo = trimToNull(linkedAnesthesia.getPrescriptionNo());
+        if (prescriptionNo == null || requestIdsByPrescriptionNo == null) {
+            return null;
+        }
+        List<Long> ids = requestIdsByPrescriptionNo.get(prescriptionNo);
+        if (ids == null || ids.isEmpty()) {
+            return null;
+        }
+        for (Long requestId : ids) {
+            Procedure procedure = anesthesiaProcedureByRequestId.get(requestId);
+            if (procedure != null) {
+                return procedure;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 判断是否为麻醉申请单号（{@code AA} 前缀）。
+     *
+     * @param prescriptionNo 处方/申请单号
+     * @return true=AA 麻醉申请
+     */
+    private boolean isAnesthesiaApplicationPrescriptionNo(String prescriptionNo) {
+        String no = trimToNull(prescriptionNo);
+        if (no == null) {
+            return false;
+        }
+        return no.startsWith(AggregateTypeConstants.ANESTHESIA_APPLICATION);
     }
 
     /**

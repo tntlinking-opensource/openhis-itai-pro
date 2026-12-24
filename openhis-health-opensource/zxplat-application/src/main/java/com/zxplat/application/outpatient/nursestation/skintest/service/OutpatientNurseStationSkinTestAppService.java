@@ -36,7 +36,6 @@ import com.zxplat.domain.medication.medicationdispense.service.MedicationDispens
 import com.zxplat.domain.medication.medicationrequest.entity.MedicationRequest;
 import com.zxplat.domain.medication.medicationrequest.service.MedicationRequestQueryService;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
-import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.OutpatientNurseStationConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.constants.PlatformRoleCodeConstants;
@@ -44,7 +43,6 @@ import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
-import com.zxplat.domain.workflow.activitydefinition.service.ActivityDefinitionQueryService;
 import com.zxplat.domain.workflow.inventoryitem.queries.model.InventoryCatalogAvailabilityRowModel;
 import com.zxplat.domain.workflow.inventoryitem.service.InventoryItemQueryService;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
@@ -79,7 +77,6 @@ public class OutpatientNurseStationSkinTestAppService {
     private final OutpatientSkinTestMapper outpatientSkinTestMapper;
     private final EncounterQueryService encounterQueryService;
     private final PatientEncounterConsistencyGate patientEncounterConsistencyGate;
-    private final ActivityDefinitionQueryService activityDefinitionQueryService;
     private final ServiceRequestQueryService serviceRequestQueryService;
     private final MedicationRequestQueryService medicationRequestQueryService;
     private final MedicationDispenseQueryService medicationDispenseQueryService;
@@ -131,17 +128,13 @@ public class OutpatientNurseStationSkinTestAppService {
                 request.getEncounterId(),
                 request.getPatientId());
 
-            // Pre：皮试检查 SR（已收费 COMPLETED）及关联药嘱、批号、已登记过敏记录
-            Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-                GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
-
-            List<ServiceRequestListModel> skinTestServiceRequests =
-                this.filterSkinTestCompletedServiceRequests(
-                    serviceRequestQueryService.listServiceRequestsByEncounter(request.getEncounterId()),
-                    skinTestActivityId);
+            // Pre：皮试 companion SR = 医生处方 + 挂皮试药（不绑诊疗项 activityId；结果与项目解耦）
+            List<ServiceRequestListModel> companionCandidates =
+                this.filterDoctorPrescriptionMedicationBasedCompletedServiceRequests(
+                    serviceRequestQueryService.listServiceRequestsByEncounter(request.getEncounterId()));
 
             Set<Long> medicationRequestIds = new LinkedHashSet<>();
-            for (ServiceRequestListModel serviceRequest : skinTestServiceRequests) {
+            for (ServiceRequestListModel serviceRequest : companionCandidates) {
                 if (serviceRequest.getBasedOnId() != null) {
                     medicationRequestIds.add(serviceRequest.getBasedOnId());
                 }
@@ -154,6 +147,9 @@ public class OutpatientNurseStationSkinTestAppService {
                     medicationRequestById.put(medicationRequest.getId(), medicationRequest);
                 }
             }
+
+            List<ServiceRequestListModel> skinTestServiceRequests =
+                this.retainCompanionsBasedOnSkinTestMedication(companionCandidates, medicationRequestById);
 
             Map<Long, Long> locationIdByMedicationRequestId =
                 medicationDispenseQueryService.mapMedicationRequestToPrimaryDispenseLocationId(medicationRequestIds);
@@ -232,23 +228,26 @@ public class OutpatientNurseStationSkinTestAppService {
 
         this.validateSaveRequestFields(request);
 
-        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
         ServiceRequestListModel skinTestServiceRequest =
             serviceRequestQueryService.mustGetListModelById(request.getServiceRequestId());
 
-        // Gate：皮试 SR 须归属同一就诊、活动定义匹配且基于药嘱
+        // Gate：皮试 companion SR 须同就诊、已结算、医生处方且挂皮试药（不校验 activityId）
         if (!request.getEncounterId().equals(skinTestServiceRequest.getEncounterId())) {
             throw new BusinessException(OutpatientNurseStationConstants.EX_OP_STK_202, "皮试费未结算或医嘱不可登记，请刷新");
         }
         if (!RequestStatus.COMPLETED.getCode().equals(skinTestServiceRequest.getStatusEnum())) {
             throw new BusinessException(OutpatientNurseStationConstants.EX_OP_STK_202, "皮试费未结算或医嘱不可登记，请刷新");
         }
-        if (!skinTestActivityId.equals(skinTestServiceRequest.getActivityId())) {
+        if (!GenerateSource.DOCTOR_PRESCRIPTION.getCode().equals(skinTestServiceRequest.getGenerateSourceEnum())) {
             throw new BusinessException(OutpatientNurseStationConstants.EX_OP_STK_202, "皮试费未结算或医嘱不可登记，请刷新");
         }
         if (!TableNameConstants.MED_MEDICATION_REQUEST.equals(skinTestServiceRequest.getBasedOnTable())
             || skinTestServiceRequest.getBasedOnId() == null) {
+            throw new BusinessException(OutpatientNurseStationConstants.EX_OP_STK_202, "皮试费未结算或医嘱不可登记，请刷新");
+        }
+        MedicationRequest basedOnMedication =
+            medicationRequestQueryService.findById(skinTestServiceRequest.getBasedOnId());
+        if (basedOnMedication == null || !Boolean.TRUE.equals(basedOnMedication.getSkinTestFlag())) {
             throw new BusinessException(OutpatientNurseStationConstants.EX_OP_STK_202, "皮试费未结算或医嘱不可登记，请刷新");
         }
 
@@ -373,24 +372,19 @@ public class OutpatientNurseStationSkinTestAppService {
     }
 
     /**
-     * 从就诊下全部诊疗申请中筛出「皮试检查活动、已完成、医生处方、基于药品请求」的 companion 行。
+     * 从就诊下全部诊疗申请中筛出「已完成、医生处方、基于药品请求」的 companion 候选（尚未按皮试药旗过滤）。
      *
      * @param allServiceRequests 就诊下诊疗申请列表
-     * @param skinTestActivityId 皮试检查活动定义 ID
-     * @return 符合条件的列表读模型
+     * @return 符合形态的列表读模型
      */
-    private List<ServiceRequestListModel> filterSkinTestCompletedServiceRequests(
-        List<ServiceRequestListModel> allServiceRequests,
-        Long skinTestActivityId) {
+    private List<ServiceRequestListModel> filterDoctorPrescriptionMedicationBasedCompletedServiceRequests(
+        List<ServiceRequestListModel> allServiceRequests) {
         List<ServiceRequestListModel> filtered = new ArrayList<>();
-        if (allServiceRequests == null || skinTestActivityId == null) {
+        if (allServiceRequests == null) {
             return filtered;
         }
         for (ServiceRequestListModel serviceRequest : allServiceRequests) {
             if (serviceRequest == null) {
-                continue;
-            }
-            if (!skinTestActivityId.equals(serviceRequest.getActivityId())) {
                 continue;
             }
             if (!RequestStatus.COMPLETED.getCode().equals(serviceRequest.getStatusEnum())) {
@@ -408,6 +402,33 @@ public class OutpatientNurseStationSkinTestAppService {
             filtered.add(serviceRequest);
         }
         return filtered;
+    }
+
+    /**
+     * 仅保留 based_on 皮试药（{@code skinTestFlag=true}）的 companion；皮试结果不绑诊疗项。
+     *
+     * @param companions            companion 候选
+     * @param medicationRequestById 药品请求索引
+     * @return 皮试管理列表行对应的 SR
+     */
+    private List<ServiceRequestListModel> retainCompanionsBasedOnSkinTestMedication(
+        List<ServiceRequestListModel> companions,
+        Map<Long, MedicationRequest> medicationRequestById) {
+        List<ServiceRequestListModel> retained = new ArrayList<>();
+        if (companions == null || medicationRequestById == null) {
+            return retained;
+        }
+        for (ServiceRequestListModel serviceRequest : companions) {
+            if (serviceRequest == null || serviceRequest.getBasedOnId() == null) {
+                continue;
+            }
+            MedicationRequest medicationRequest = medicationRequestById.get(serviceRequest.getBasedOnId());
+            if (medicationRequest == null || !Boolean.TRUE.equals(medicationRequest.getSkinTestFlag())) {
+                continue;
+            }
+            retained.add(serviceRequest);
+        }
+        return retained;
     }
 
     /**

@@ -1,6 +1,6 @@
 # 门诊耗材使用报表 · 应用服务详细设计（SDD）
 
-> **编码**：AS-RPT-005-SDD · **版本**：v1.10 · **日期**：2026-09-02  
+> **编码**：AS-RPT-005-SDD · **版本**：v1.11 · **日期**：2026-11-22  
 > **编排权威**：`AS-RPT-005-门诊耗材使用报表.md`（v1.10）  
 > **说明**：两路事实（DeviceDispense ∪ Supply）；汇总维耗材房/品规/类型/科室；筛选对齐发药报表（耗材关键字等）；明细/导出含 **执行人**（发耗材人）；明细分页含 **账批质检**。
 
@@ -66,15 +66,17 @@ QuerySupport 内经：`DeviceDispenseQueryService`、`SupplyRequestQueryService`
 
 **账批质检**：明细分页 `enrichPatientDispenseAmounts(lines, true)` → `applyChargeDispenseLotMismatch`；账批 `mapChargeAnchorLotByDispenseId`；退耗 `basedOnDispenseId` 回挂；汇总须 `false`。
 
+**进售价 enrich（`ConsumableUsageReportAmountEnricher`）**：仅发放精确锚；`basedOn` 退药回挂**不**写入 `consumedChargeItemIds`（与源 COMPLETED 共账）；直锚占用消费集合防多条 COMPLETED 抢账；跳过 `isPricingOffsetLine`；退药售价单价用 `quantity.abs()`（BR-RPT-OCU-004）。
+
 ### 2.3 枚举、字典与值集（DM 与代码可追溯）
 
 | 类别 | 代码实现锚点 | DM 追溯锚点 | 说明 |
 | --- | --- | --- | --- |
 | 来源 | `*Request.sourceCode` | AS-RPT-005 §1.3 | PATIENT_DISPENSE / DEPT_ISSUE（`ALL` 拒绝） |
-| 汇总维 | `Summarize*Request.summaryDimension` | AS-RPT-005 | LOCATION / ITEM / CATEGORY / DEPARTMENT |
+| 汇总维 | `Summarize*Request.summaryDimension` | AS-RPT-005 | LOCATION / ITEM / CATEGORY / DEPARTMENT / PATIENT（`PATIENT` 仅患者使用源） |
 | 记录类型 | `*Request.recordTypeCode` | AS §1.3 | ALL / DISPENSE / REFUND；仅患者侧 |
 | 耗材类型 | `*Request.deviceCategoryCodes` | DM-ADM-008 `category_code` | 多选；患者+领用 |
-| 耗材关键字 | `*Request.deviceKeyword` | DM-ADM-008 | → `resolvedDeviceDefIds` / `resolvedItemIds` |
+| 耗材关键字 | `*Request.deviceKeyword` | DM-ADM-008；**BR-RPT-OCU-010** | → `resolvedDeviceDefIds` / `resolvedItemIds`；空列表拒查，禁止回落全量 |
 | 患者关键字 | `*Request.patientKeyword` | DM-ADM-001/002 | 仅患者侧 encounter 取交 |
 | 科室 | `*Request.organizationId` | AS §1.3 | 患者=开立；领用=领用科室 |
 | 发耗材人 | `*Request.performerPractitionerId` | DM-WKF-007 | 仅患者侧 `performer_id` |
@@ -151,6 +153,8 @@ QuerySupport 内经：`DeviceDispenseQueryService`、`SupplyRequestQueryService`
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.12 | 2026-12-02 | **BR-RPT-OCU-010**：品规空命中拒查短电路；对齐 AS v1.14 |
+| v1.11 | 2026-11-22 | 进售价 enrich：退耗共账 / 跳过冲销负向 / 退药单价绝对值；对齐 AS-RPT-005 v1.12 |
 | v1.10 | 2026-09-02 | 时间窗：`dateFrom`/`dateTo` 支持 `yyyy-MM-dd HH:mm:ss`（兼容仅日期）；`defaultDateFrom/To` 当日全日；对齐 AS v1.10 |
 | v1.9 | 2026-09-02 | 账批质检：明细分页 `chargeLotNumber`/`lotMismatch`；对齐 AS-RPT-005 v1.9 |
 | v1.8 | 2026-08-28 | 导出改前端 `exportColumns` + 单 ExportRowDto 白名单（R-EXCEL-4/6） |

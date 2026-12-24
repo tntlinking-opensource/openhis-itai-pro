@@ -10,18 +10,31 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * 修改收费折扣配置命令（DM-CUS-016 §6.1.2 / SDD §5.1.2）。
- *
- * <p>命中键与折扣率按表单全量覆盖：应用层须提交完整行形态字段；{@code discountRate=null} 表示改为款员定率。</p>
+ * 修改收费折扣配置命令（DM-CUS-016）：语义为停用旧行后按本命令新建 ACTIVE 行。
  */
 @Getter
 @Setter
 public class ModifyChargeDiscountConfigCommand {
 
     /**
-     * 配置主键。
+     * 被停用的旧配置主键。
      */
     private Long id;
+
+    /**
+     * 折扣套餐业务编号（必填；编辑时沿用旧号）。
+     */
+    private String busNo;
+
+    /**
+     * 折扣套餐名称（必填）。
+     */
+    private String packageName;
+
+    /**
+     * 套餐方案 code。
+     */
+    private String schemeEnum;
 
     /**
      * 产品定义表名。
@@ -39,9 +52,14 @@ public class ModifyChargeDiscountConfigCommand {
     private Long productId;
 
     /**
-     * 折扣率；null=款员定率。
+     * 折扣率；仅固定折扣必填。
      */
     private BigDecimal discountRate;
+
+    /**
+     * 优惠金额；仅固定金额必填。
+     */
+    private BigDecimal discountAmount;
 
     /**
      * 备注。

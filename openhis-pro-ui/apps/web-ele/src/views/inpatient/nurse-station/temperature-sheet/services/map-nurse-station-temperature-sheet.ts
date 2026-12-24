@@ -29,6 +29,7 @@ import {
   parseDateTimeYmdHm,
   resolveAdmissionDateYmd as resolveAdmissionDateYmdFromAt,
   resolveTemperatureSheetChartTimeSlotFromHm,
+  resolveTemperatureSheetChartXFromHm,
 } from './temperature-sheet-time-format';
 
 export {
@@ -45,14 +46,26 @@ export const TEMPERATURE_SHEET_TIME_SLOTS: TemperatureSheetTimeSlot[] = [
   '22',
 ];
 
+/** 底部血压左格（上午半日）：02 / 06 / 10 */
+const TEMPERATURE_SHEET_BP_MORNING_SLOTS: TemperatureSheetTimeSlot[] = ['02', '06', '10'];
+
+/** 底部血压右格（下午半日）：14 / 18 / 22 */
+const TEMPERATURE_SHEET_BP_AFTERNOON_SLOTS: TemperatureSheetTimeSlot[] = ['14', '18', '22'];
+
 /** 单人主录入行 Vue key 序号（避免改时间后 key 冲突） */
 let temperatureSheetFillRowUidSeq = 0;
 
 export interface TemperatureSheetChartPoint {
+  /** 曲线横轴精确位置；缺省时回退槽中心 index+0.5 */
+  chartX?: number;
   date: string;
   fullDate: string;
   heartRate?: number;
+  /** 摄氧浓度 %（按时点底部行） */
+  oxygenPercent?: string;
   pulse?: number;
+  /** 实际测量时分 HH:mm（tooltip / 精确描点） */
+  recordTime?: string;
   respiratory?: string;
   temp?: number;
   timeSlot: TemperatureSheetTimeSlot;
@@ -65,6 +78,8 @@ export interface TemperatureSheetFillRowDraft {
   heartRate: string;
   medicationCooledTemperature: string;
   medicationCoolingEnabled: boolean;
+  /** 摄氧浓度 % */
+  oxygenPercent: string;
   physicalCoolingEnabled: boolean;
   pulse: string;
   /** 实际测量时间 HH:mm（保存提交值） */
@@ -89,6 +104,7 @@ export interface TemperatureSheetExtraRecordDraft {
   height: string;
   intake: string;
   other: string;
+  output: string;
   remark: string;
   stoolCount: string;
   urine: string;
@@ -105,6 +121,7 @@ export interface TemperatureSheetFooterDayCell {
   height: string;
   intake: string;
   other: string;
+  output: string;
   remark: string;
   stoolCount: string;
   urine: string;
@@ -596,14 +613,15 @@ function parseChartNumber(value?: null | string): number | undefined {
   return Number.isFinite(num) ? num : undefined;
 }
 
-/** 由网格行构建曲线展示点序列（描点按测量时分就近落格） */
+/** 由网格行构建日×6 槽布局点（表头/呼吸/特殊事件对齐；脉搏取同槽合并值并按 recordTime 精确定位） */
 export function buildChartPointsFromGridRows(
   gridRows: TemperatureSheetGridRowDto[],
 ): TemperatureSheetChartPoint[] {
   const points: TemperatureSheetChartPoint[] = [];
   const chartRows = rebucketTemperatureSheetGridRowsByNearestSlot(gridRows);
 
-  // 按日×6 槽展开为图表横轴点
+  // 按日×6 槽展开为图表横轴点（dayIndex 仅计有效日期行，与表头列对齐）
+  let dayIndex = 0;
   for (const gridRow of chartRows) {
     const fullDate = (gridRow.recordDate ?? '').trim();
     if (!fullDate) {
@@ -614,12 +632,19 @@ export function buildChartPointsFromGridRows(
       (gridRow.slotCells ?? []).map((slot) => [(slot.timeSlot ?? '').trim(), slot]),
     );
     // 固定 02→22 时次顺序，与表头/底部呼吸列对齐
-    for (const timeSlot of TEMPERATURE_SHEET_TIME_SLOTS) {
+    TEMPERATURE_SHEET_TIME_SLOTS.forEach((timeSlot, slotIndex) => {
       const slot = slotMap.get(timeSlot);
+      const recordTime =
+        (slot?.recordTime ?? '').trim() || formatTemperatureSheetTimeSlotHm(timeSlot);
+      const chartX =
+        resolveTemperatureSheetChartXFromHm(recordTime, dayIndex) ??
+        dayIndex * TEMPERATURE_SHEET_TIME_SLOTS.length + slotIndex + 0.5;
       points.push({
         fullDate,
         date: displayDate,
         timeSlot,
+        recordTime,
+        chartX,
         temp: parseChartNumber(
           readVitalValueFromDetailItems(slot?.detailItems, VITAL_ITEM_CODE.TEMP),
         ),
@@ -634,14 +659,70 @@ export function buildChartPointsFromGridRows(
         ),
         respiratory:
           readVitalValueFromDetailItems(slot?.detailItems, VITAL_ITEM_CODE.RESP) || undefined,
+        oxygenPercent:
+          readVitalValueFromDetailItems(slot?.detailItems, VITAL_ITEM_CODE.OXYGEN_PCT) || undefined,
       });
-    }
+    });
+    dayIndex += 1;
   }
 
   return points;
 }
 
-/** 由接口响应构建图表点，优先网格，兜底曲线点 */
+/**
+ * 由接口体温曲线点构建精确描点（写几条画几条，横轴用实际时分）。
+ * 窗口外或无法解析的点跳过；无曲线点时回退网格槽体温。
+ */
+export function buildTemperatureCurvePointsFromTemperaturePoints(
+  temperaturePoints: TemperatureSheetTemperaturePointDto[] | null | undefined,
+  windowStartDate: string,
+  dayCount: number,
+  fallbackGridPoints?: TemperatureSheetChartPoint[],
+): TemperatureSheetChartPoint[] {
+  const startDate = (windowStartDate ?? '').trim();
+  const points: TemperatureSheetChartPoint[] = [];
+  if (startDate && dayCount > 0) {
+    for (const item of temperaturePoints ?? []) {
+      const parsed = parseDateTimeYmdHm(item.recordedAt ?? undefined);
+      if (!parsed) {
+        continue;
+      }
+      const dayIndex = diffDaysBetweenYmd(startDate, parsed.dateYmd);
+      if (dayIndex < 0 || dayIndex >= dayCount) {
+        continue;
+      }
+      const temp = parseChartNumber(item.temperature);
+      if (temp === undefined) {
+        continue;
+      }
+      const chartX = resolveTemperatureSheetChartXFromHm(parsed.hm, dayIndex);
+      if (chartX == null) {
+        continue;
+      }
+      points.push({
+        fullDate: parsed.dateYmd,
+        date: formatTemperatureSheetDisplayDate(parsed.dateYmd),
+        timeSlot: resolveTemperatureSheetChartTimeSlotFromHm(parsed.hm),
+        recordTime: parsed.hm,
+        chartX,
+        temp,
+      });
+    }
+  }
+  if (points.length > 0) {
+    points.sort((left, right) => (left.chartX ?? 0) - (right.chartX ?? 0));
+    return points;
+  }
+  return (fallbackGridPoints ?? [])
+    .filter((point) => point.temp !== undefined)
+    .map((point, index) => ({
+      ...point,
+      chartX: point.chartX ?? index + 0.5,
+      recordTime: point.recordTime ?? formatTemperatureSheetTimeSlotHm(point.timeSlot),
+    }));
+}
+
+/** 由接口响应构建日×6 布局点，优先网格，兜底曲线点骨架 */
 export function buildChartPointsFromSheetData(
   response: GetNurseStationTemperatureSheetDataResponse,
   expectedDayCount?: number,
@@ -656,37 +737,16 @@ export function buildChartPointsFromSheetData(
     return buildChartPointsFromGridRows(gridRows);
   }
 
-  const points: TemperatureSheetChartPoint[] = [];
-  for (const item of response.temperaturePoints ?? []) {
-    const recordedAt = (item.recordedAt ?? '').trim();
-    if (!recordedAt) {
-      continue;
-    }
-    const [fullDate, timeText] = recordedAt.split(' ');
-    const timeHm = (timeText ?? '').slice(0, 5);
-    if (!fullDate || !/^\d{2}:\d{2}$/.test(timeHm)) {
-      continue;
-    }
-    const timeSlot = resolveTemperatureSheetChartTimeSlotFromHm(timeHm);
-    points.push({
-      fullDate,
-      date: formatTemperatureSheetDisplayDate(fullDate),
-      timeSlot,
-      temp: parseChartNumber(item.temperature),
-    });
+  const startDate = resolveTemperatureSheetWindowStartDate(response);
+  const dayCount =
+    expectedDayCount != null && expectedDayCount > 0
+      ? expectedDayCount
+      : Math.max(1, (response.temperaturePoints ?? []).length > 0 ? 7 : 0);
+  if (dayCount > 0) {
+    const skeletonRows = buildTemperatureSheetSkeletonGridRows(startDate, dayCount);
+    return buildChartPointsFromGridRows(skeletonRows);
   }
-  if (expectedDayCount != null && expectedDayCount > 0) {
-    const startDate = resolveTemperatureSheetWindowStartDate(response);
-    const skeletonRows = buildTemperatureSheetSkeletonGridRows(startDate, expectedDayCount);
-    return buildChartPointsFromGridRows(skeletonRows).map((skeletonPoint) => {
-      const matched = points.find(
-        (point) =>
-          point.fullDate === skeletonPoint.fullDate && point.timeSlot === skeletonPoint.timeSlot,
-      );
-      return matched ?? skeletonPoint;
-    });
-  }
-  return points;
+  return [];
 }
 
 /** 合并接口网格与窗口骨架，供图表与底部网格共用 */
@@ -714,6 +774,22 @@ function formatFooterBloodPressureDisplay(
     return `${sbp}/${dbp}`;
   }
   return sbp || dbp;
+}
+
+/** 半日内按时次顺序取首个已填血压槽（上午→左格，下午→右格） */
+function resolveFooterBloodPressureSlot(
+  slotMap: Map<string, TemperatureSheetGridSlotCellDto>,
+  halfDaySlots: readonly TemperatureSheetTimeSlot[],
+): TemperatureSheetGridSlotCellDto | undefined {
+  for (const timeSlot of halfDaySlots) {
+    const slot = slotMap.get(timeSlot);
+    const sbp = readVitalValueFromDetailItems(slot?.detailItems, VITAL_ITEM_CODE.SBP);
+    const dbp = readVitalValueFromDetailItems(slot?.detailItems, VITAL_ITEM_CODE.DBP);
+    if (sbp || dbp) {
+      return slot;
+    }
+  }
+  return undefined;
 }
 
 /** 判断该时次是否已填写血压（收缩压或舒张压任一有值） */
@@ -812,15 +888,15 @@ export function buildFooterDayCellsFromGridRows(
       ? gridRowByDate.get(addDaysToYmd(recordDate, 1))
       : undefined;
     const previousDayDetailItems22 = resolveSlot22DetailItems(previousDayEntryRow?.slotCells);
-    const bpSlots = TEMPERATURE_SHEET_TIME_SLOTS.map((timeSlot) => slotMap.get(timeSlot)).filter(
-      (slot) => {
-        const sbp = readVitalValueFromDetailItems(slot?.detailItems, VITAL_ITEM_CODE.SBP);
-        const dbp = readVitalValueFromDetailItems(slot?.detailItems, VITAL_ITEM_CODE.DBP);
-        return Boolean(sbp || dbp);
-      },
+    // 按半日时次落格：上午 02/06/10 → 左格，下午 14/18/22 → 右格（勿按「当日前两条」塞左）
+    const firstBpSlot = resolveFooterBloodPressureSlot(
+      slotMap,
+      TEMPERATURE_SHEET_BP_MORNING_SLOTS,
     );
-    const firstBpSlot = bpSlots[0];
-    const secondBpSlot = bpSlots[1];
+    const secondBpSlot = resolveFooterBloodPressureSlot(
+      slotMap,
+      TEMPERATURE_SHEET_BP_AFTERNOON_SLOTS,
+    );
     return {
       bloodPressureFirst: formatFooterBloodPressureDisplay(
         readVitalValueFromDetailItems(firstBpSlot?.detailItems, VITAL_ITEM_CODE.SBP),
@@ -836,6 +912,7 @@ export function buildFooterDayCellsFromGridRows(
         VITAL_ITEM_CODE.URINE_FREQ,
       ),
       intake: readVitalValueFromDetailItems(previousDayDetailItems22, VITAL_ITEM_CODE.INTAKE),
+      output: readVitalValueFromDetailItems(previousDayDetailItems22, VITAL_ITEM_CODE.OUTPUT),
       other: readVitalValueFromDetailItems(previousDayDetailItems22, VITAL_ITEM_CODE.OTHER),
       drainage: readVitalValueFromDetailItems(previousDayDetailItems22, VITAL_ITEM_CODE.DRAIN_VOL),
       urine: readVitalValueFromDetailItems(previousDayDetailItems22, VITAL_ITEM_CODE.URINE_VOL),
@@ -869,6 +946,7 @@ export function createEmptyFillRow(
     temp: '',
     pulse: '',
     respiratory: '',
+    oxygenPercent: '',
     heartRate: '',
     systolic: '',
     diastolic: '',
@@ -891,6 +969,38 @@ export function createEmptyFillRows(): TemperatureSheetFillRowDraft[] {
 /** 单人主录入默认：仅 1 条待填写 */
 export function createDefaultEditableFillRows(): TemperatureSheetFillRowDraft[] {
   return [createEmptyFillRow()];
+}
+
+/** 按指定 HH:mm 创建空白录入行 */
+export function createEmptyFillRowAtRecordTime(recordTimeHm: string): TemperatureSheetFillRowDraft {
+  const row = createEmptyFillRow();
+  row.recordTime = normalizeTemperatureSheetRecordTime(recordTimeHm);
+  syncFillRowChartTimeSlot(row);
+  return row;
+}
+
+/**
+ * 日四日：补齐缺失的 06/10/14/18 空行；已有数据行保留。
+ * 非日四日原样返回；日四且无任何行时预制全部应测时点。
+ */
+export function ensureDailyFourEditableRows(
+  rows: TemperatureSheetFillRowDraft[],
+  prefabricateTimes: string[],
+): TemperatureSheetFillRowDraft[] {
+  if (prefabricateTimes.length === 0) {
+    return rows;
+  }
+  const nextRows = [...rows];
+  const existingTimes = new Set(nextRows.map((row) => row.recordTime));
+  for (const hm of prefabricateTimes) {
+    if (existingTimes.has(hm)) {
+      continue;
+    }
+    nextRows.push(createEmptyFillRowAtRecordTime(hm));
+    existingTimes.add(hm);
+  }
+  nextRows.sort((a, b) => a.recordTime.localeCompare(b.recordTime));
+  return nextRows;
 }
 
 /** 时次转 HH:mm（录入时间展示） */
@@ -958,6 +1068,7 @@ export function createEmptyExtraRecord(): TemperatureSheetExtraRecordDraft {
     weight: '',
     height: '',
     intake: '',
+    output: '',
     urine: '',
     stoolCount: '',
     abdominalCircumference: '',
@@ -995,13 +1106,20 @@ export function applyFillSlotsToDraft(fillSlots: TemperatureSheetFillSlotDto[]):
   return { rows, extraRecord };
 }
 
-/** 将接口回显转为单人可编辑行：按实际时分逐条；无数据时默认 1 空行 */
-export function applyFillSlotsToEditableDraft(fillSlots: TemperatureSheetFillSlotDto[]): {
+/**
+ * 将接口回显转为单人可编辑行：按实际时分逐条。
+ * 传入日四预制时分时补齐空行；否则无数据默认 1 空行。
+ */
+export function applyFillSlotsToEditableDraft(
+  fillSlots: TemperatureSheetFillSlotDto[],
+  options?: { dailyFourPrefabricateTimes?: string[] },
+): {
   extraRecord: TemperatureSheetExtraRecordDraft;
   rows: TemperatureSheetFillRowDraft[];
 } {
   const extraRecord = createEmptyExtraRecord();
   const rows: TemperatureSheetFillRowDraft[] = [];
+  const prefabricateTimes = options?.dailyFourPrefabricateTimes ?? [];
 
   // 每条回显对应一行，保留用户自选时分
   for (const slot of fillSlots) {
@@ -1017,6 +1135,12 @@ export function applyFillSlotsToEditableDraft(fillSlots: TemperatureSheetFillSlo
   }
 
   rows.sort((a, b) => a.recordTime.localeCompare(b.recordTime));
+  if (prefabricateTimes.length > 0) {
+    return {
+      rows: ensureDailyFourEditableRows(rows, prefabricateTimes),
+      extraRecord,
+    };
+  }
   if (rows.length === 0) {
     return {
       rows: createDefaultEditableFillRows(),

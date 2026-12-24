@@ -21,6 +21,13 @@ public final class CatalogRowFieldNormalizer {
     public static final int LEN_MIN_PACUNT = 30;
     public static final int LEN_MIN_PREPUNT = 30;
     public static final int LEN_MIN_PRCUNT = 50;
+    public static final int LEN_MED_SERV_PRIC_UNIT = 30;
+    public static final int LEN_MED_SERV_PRIC_UNIT_NAME = 50;
+    public static final int LEN_MED_SERV_ITEM_DESC = 500;
+    public static final int LEN_MED_SERV_EXCLUDED = 500;
+    public static final int LEN_MED_SERV_CONNOTATION = 1000;
+    public static final int LEN_MED_SERV_CATEGORY = 100;
+    public static final int LEN_MED_SERV_PROJ_NOTE = 500;
 
     /** 工具类禁止实例化 */
     private CatalogRowFieldNormalizer() {

@@ -72,12 +72,17 @@ public class ChargeQueueRowDto {
     @Schema(description = "队列标签编码")
     private String queueLabelCode;
 
-    /** 本就诊费用总额。 */
-    @Schema(description = "费用总额")
+    /**
+     * 本就诊收银口径费用总额（父行原价合计：待收费+已结算；不含挂号锚点/子项）。
+     * <p>卡片「待收」= {@code totalAmount − paidAmount}。</p>
+     */
+    @Schema(description = "费用总额（收银口径父行原价合计）")
     private BigDecimal totalAmount;
 
-    /** 本就诊已支付金额。 */
-    @Schema(description = "已支付金额")
+    /**
+     * 本就诊已结算金额（收银口径 SETTLED 父行原价合计）。
+     */
+    @Schema(description = "已支付金额（收银口径已结算父行原价合计）")
     private BigDecimal paidAmount;
 
     /** 本就诊下符合门诊收银口径的收费明细摘要（待收费/已结算；不含草稿；不含挂号锚点）。 */
@@ -95,4 +100,18 @@ public class ChargeQueueRowDto {
     /** 最近一次成功支付流水主键（补打收费小票）。 */
     @Schema(description = "最近一次成功支付流水ID")
     private Long paymentId;
+
+    /**
+     * 费用性质展示名（优先医保账户合同名，与挂号列表、医生站卡片同口径）。
+     * <p>自费就诊为自费合同名；无账户时为空。</p>
+     */
+    @Schema(description = "费用性质展示名（优先医保账户合同）")
+    private String contractDisplay;
+
+    /**
+     * 医保险种码（310 职工 / 390 居民 / 340 离休）。
+     * <p>来自就诊医保账户，账户空时回落读卡缓存或预结算；自费不返回。</p>
+     */
+    @Schema(description = "医保险种码（310 职工 / 390 居民 / 340 离休）")
+    private String insutype;
 }

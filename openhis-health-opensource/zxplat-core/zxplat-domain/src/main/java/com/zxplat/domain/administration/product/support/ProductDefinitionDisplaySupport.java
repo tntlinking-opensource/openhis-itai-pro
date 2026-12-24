@@ -77,6 +77,8 @@ public final class ProductDefinitionDisplaySupport {
         dto.setPyStr(definition.getPyStr());
         dto.setWbStr(definition.getWbStr());
         dto.setChrgitmLv(definition.getChrgitmLv());
+        // 病案结算类型：费用明细「病案结算项」列 / 筛选同源
+        dto.setMrSettlementTypeCode(definition.getMrSettlementTypeCode());
         dto.setRateCode(definition.getRateCode());
         dto.setMethodCode(definition.getMethodCode());
         dto.setDoseFormCode(definition.getDoseFormCode());
@@ -91,6 +93,7 @@ public final class ProductDefinitionDisplaySupport {
         dto.setThoPartAttributeEnum(definition.getThoPartAttributeEnum());
         dto.setSkinTestFlag(definition.getSkinTestFlag());
         dto.setInjectFlag(definition.getInjectFlag());
+        dto.setDefaultMarkupRate(definition.getDefaultMarkupRate());
         return dto;
     }
 
@@ -120,6 +123,8 @@ public final class ProductDefinitionDisplaySupport {
         dto.setWbStr(definition.getWbStr());
         // 医保等级：诊疗目录维护字段，供医生站开立选品展示
         dto.setChrgitmLv(definition.getChrgitmLv());
+        // 病案结算类型：诊疗目录与药/材共用术语
+        dto.setMrSettlementTypeCode(definition.getMrSettlementTypeCode());
         dto.setActivityTypeCode(definition.getTypeEnum());
         dto.setLocationId(definition.getOrgId());
         dto.setPackageUnitRatio(BigDecimal.ONE);
@@ -175,6 +180,8 @@ public final class ProductDefinitionDisplaySupport {
         dto.setPyStr(definition.getPyStr());
         dto.setWbStr(definition.getWbStr());
         dto.setChrgitmLv(definition.getChrgitmLv());
+        // 病案结算类型：耗材目录与药/诊共用术语
+        dto.setMrSettlementTypeCode(definition.getMrSettlementTypeCode());
         return dto;
     }
 

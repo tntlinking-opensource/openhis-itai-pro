@@ -9,7 +9,6 @@ import type {
   CaseRecordListItemDto,
   HomepageDto,
   HomepagePageDto,
-  PdfGenerateResultDto,
   QueryCaseRecordParams,
   RefreshAutoFillParams,
   ReturnHomepageParams,
@@ -26,6 +25,8 @@ function toSaveHomepageBody(params: SaveHomepageParams) {
   return {
     caseRecordId: params.caseRecordId ? preserveApiIdForRequest(params.caseRecordId) : undefined,
     encounterId: params.encounterId ? preserveApiIdForRequest(params.encounterId) : undefined,
+    saveSection: params.saveSection,
+    dirtyFields: params.dirtyFields,
     psnName: params.psnName,
     gendCode: params.gendCode,
     brdy: params.brdy,
@@ -122,6 +123,8 @@ function toSaveHomepageBody(params: SaveHomepageParams) {
     rinp31Purpose: params.rinp31Purpose,
     diagnoses: params.diagnoses,
     procedures: params.procedures,
+    icus: params.icus,
+    blds: params.blds,
   };
 }
 
@@ -177,12 +180,6 @@ export async function returnHomepageApi(params: ReturnHomepageParams) {
   return publicRequestClient.post<CaseRecordDetailDto>(`${BASE}/returnToDoctor`, {
     caseRecordId: preserveApiIdForRequest(params.caseRecordId),
     returnReason: params.returnReason,
-  });
-}
-
-export async function generateHomepagePdfApi(caseRecordId: string) {
-  return publicRequestClient.post<PdfGenerateResultDto>(`${BASE}/generateHomepagePdf`, {
-    caseRecordId: preserveApiIdForRequest(caseRecordId),
   });
 }
 

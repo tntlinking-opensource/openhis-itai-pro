@@ -18,6 +18,7 @@ import lombok.Setter;
 import com.zxplat.framework.core.application.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 
 /**
  * 器材定义聚合根（DM-ADM-008 §3.1，SDD §4.2）。
@@ -192,6 +193,18 @@ public class DeviceDefinition extends BaseAuditedEntity {
     private Boolean activeFlag;
 
     /**
+     * 停用人（{@code adm_practitioner.id}）；启用后清空。
+     */
+    @Column(name = "stopped_by")
+    private Long stoppedBy;
+
+    /**
+     * 停用时间；启用后清空。
+     */
+    @Column(name = "stopped_at")
+    private LocalDateTime stoppedAt;
+
+    /**
      * 医保对码标识。
      *
      * <p>DOC-CONFLICT：DM/SDD 定义的医保回写字段为 ybFlag/ybNo/ybMatchFlag/chrgitmLv；
@@ -278,14 +291,17 @@ public class DeviceDefinition extends BaseAuditedEntity {
     }
 
     /**
-     * 迁移到停用（ACTIVE -> INACTIVE）（SDD §5.1.3）。
+     * 停用（ACTIVE → INACTIVE），并写入停用审计（SDD §5.1.3）。
      *
+     * @param operatorId 停用人（{@code adm_practitioner.id}）
      * @throws BusinessException 状态不允许
      */
-    public void transitToInactive() {
+    public void retire(Long operatorId) {
         this.assertRetirable();
         this.statusEnum = PublicationStatus.INACTIVE.getCode();
         this.activeFlag = Boolean.FALSE;
+        this.stoppedBy = operatorId;
+        this.stoppedAt = LocalDateTime.now();
     }
 
     /**
@@ -300,14 +316,16 @@ public class DeviceDefinition extends BaseAuditedEntity {
     }
 
     /**
-     * 迁移到启用（INACTIVE -> ACTIVE）（SDD §5.1.4）。
+     * 启用（INACTIVE → ACTIVE），并清空停用审计（SDD §5.1.4）。
      *
      * @throws BusinessException 状态不允许
      */
-    public void transitToActive() {
+    public void activate() {
         this.assertActivatable();
         this.statusEnum = PublicationStatus.ACTIVE.getCode();
         this.activeFlag = Boolean.TRUE;
+        this.stoppedBy = null;
+        this.stoppedAt = null;
     }
 
     /**

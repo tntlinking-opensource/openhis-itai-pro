@@ -4,8 +4,6 @@ const inpatientAdviceHttp = createInpatientDoctorStationAdviceHttpClient();
 
 export const httpInitInpatientDoctorStationAdvice =
   inpatientAdviceHttp.httpInitInpatientDoctorStationAdvice;
-export const httpComputeInpatientMedicationFrequencyExecutions =
-  inpatientAdviceHttp.httpComputeMedicationFrequencyExecutions;
 export const httpResolveInpatientDoctorStationAdviceDraftBinds =
   inpatientAdviceHttp.httpResolveInpatientDoctorStationAdviceDraftBinds;
 export const httpListInpatientDoctorStationAdvice =
@@ -30,6 +28,8 @@ export const httpCancelStopLongTermInpatientDoctorStationAdvice =
   inpatientAdviceHttp.httpCancelStopLongTermInpatientDoctorStationAdvice;
 export const httpChangeInpatientDoctorStationAdviceBusinessTime =
   inpatientAdviceHttp.httpChangeInpatientDoctorStationAdviceBusinessTime;
+export const httpCorrectSettledEntrustInpatientDoctorStationAdvice =
+  inpatientAdviceHttp.httpCorrectSettledEntrustInpatientDoctorStationAdvice;
 export const httpAppendSkinTestCompanionForLongTermMedication =
   inpatientAdviceHttp.httpAppendSkinTestCompanionForLongTermMedication;
 export const httpChangeLongTermMedicationDoseInpatientDoctorStationAdvice =

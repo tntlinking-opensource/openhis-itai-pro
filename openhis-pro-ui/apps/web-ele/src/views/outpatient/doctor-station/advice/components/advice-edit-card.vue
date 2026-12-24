@@ -28,6 +28,7 @@ import {
   rememberEncounterDiagnosisSession,
 } from '#/components/doctor-station/diagnosis/services/encounter-diagnosis-session';
 import { fetchEncounterDiagnosisDisplayList } from '#/components/doctor-station/diagnosis/services/encounter-diagnosis.service';
+import { ADVICE_MEDICATION_SESSION_DEFAULT_DIAGNOSIS } from '#/views/outpatient/doctor-station/advice/constants/advice-medication-session-default-diagnosis.config';
 
 import { useAdviceDrugFormKeyboard } from '../composables/use-advice-drug-form-keyboard';
 import { calcAdviceTotalFee } from '../composables/use-advice-drug-list';
@@ -56,7 +57,12 @@ import {
 } from '../services/advice-format';
 import { isAdviceCatalogZeroStock } from '../services/advice-list';
 import { validateMedicationGroupSharedFields } from '../services/advice-medication-draft';
-import { inferAdviceLineEditorKind, validateWesternEditLineItem } from '../services/advice-row';
+import {
+  formatWesternEditLineMissingMessage,
+  inferAdviceLineEditorKind,
+  validateWesternEditLineItem,
+} from '../services/advice-row';
+import { totalUnitSelectOptions } from '../services/medication-unit-bands';
 import {
   convertTotalAmountWhenUnitChanges,
   resolveAdviceLineUnitPrice,
@@ -90,6 +96,8 @@ const props = withDefaults(
     }>;
     /** 顶栏「保存」提交中（由父级写接口期间传入） */
     saveLoading?: boolean;
+    /** 侧栏/工具条「输液」入口：打开即进入输液会话 */
+    startInfusion?: boolean;
     tcmGroupNo?: string;
     validateRow?: (item: AdviceDrugItem) => boolean;
     variant?: 'tcm' | 'western';
@@ -105,6 +113,7 @@ const props = withDefaults(
     orderSelectFocusNonce: 0,
     patientId: '',
     saveLoading: false,
+    startInfusion: false,
     tcmGroupNo: '',
     variant: 'western',
   },
@@ -233,10 +242,24 @@ const getInitialDrugItems = () => {
 
 const drugItems = ref<AdviceDrugItem[]>(getInitialDrugItems());
 
-/** 输液会话：同卡多组，仅「结束并保存」落库 */
-const infusionMode = ref(false);
+/** 输液会话：同卡多组，仅「结束并保存」落库；可由工具条「输液」入口带入 */
+const infusionMode = ref(Boolean(props.startInfusion));
 /** 当前操作组（组内加药写入此 groupId） */
 const activeGroupId = ref(String(drugItems.value[0]?.groupId ?? '').trim() || String(Date.now()));
+
+type AdviceCatalogCategory = 'ALL' | 'DEVICE' | 'MEDICATION';
+
+/** 头栏目录筛选：全部 / 西药 / 耗材（不再含诊疗独立 Tab） */
+const HEADER_CATEGORY_TABS: Array<{ code: AdviceCatalogCategory; label: string }> = [
+  { code: 'ALL', label: '全部' },
+  { code: 'MEDICATION', label: '西药' },
+  { code: 'DEVICE', label: '耗材' },
+];
+
+/** 选品目录（与头栏 Tab、AdviceOrderSelect 同步） */
+const catalogCategory = ref<AdviceCatalogCategory>(
+  props.startInfusion ? 'MEDICATION' : 'ALL',
+);
 
 /** 输液会话内组数（用于顶栏展示） */
 const infusionGroupCount = computed(() => {
@@ -258,9 +281,13 @@ function rememberEncounterDiagnosisSelection(ids: string[] | undefined) {
   emit('update:lastSelectedEncounterDiagnosisIds', parsed);
 }
 
-/** 按「已选 > 上次 > 唯一诊断」解析行诊断绑定。 */
+/**
+ * 按「已选 > 上次 > 唯一诊断」解析行诊断绑定。
+ * @param useSessionDefault 为 false 时不回落会话/唯一诊断（仅保留行上已有）
+ */
 function resolveRowDiagnosisBinding(
   item: Pick<AdviceDrugItem, 'diagnosis' | 'encounterDiagnosisIds'>,
+  useSessionDefault = true,
 ) {
   const propLast = parseEncounterDiagnosisIds(props.lastSelectedEncounterDiagnosisIds);
   const lastSelectedIds =
@@ -270,19 +297,34 @@ function resolveRowDiagnosisBinding(
     item.diagnosis,
     encounterDiagnosisSnapshot.value,
     lastSelectedIds,
+    { useSessionDefault },
   );
 }
 
-/** 就诊诊断加载后：空白行按上次选择 / 唯一诊断默认（耗材行跳过）。 */
+/** 药品行：受院点开关控制是否会话默认；诊疗始终可会话默认。 */
+function resolveKindDiagnosisBinding(
+  item: AdviceDrugItem,
+  kind = inferAdviceLineEditorKind(item),
+) {
+  if (kind === 'DEVICE') {
+    return { diagnosis: '', encounterDiagnosisIds: [] as string[] };
+  }
+  const useSessionDefault =
+    kind === 'MEDICATION' ? ADVICE_MEDICATION_SESSION_DEFAULT_DIAGNOSIS : true;
+  return resolveRowDiagnosisBinding(item, useSessionDefault);
+}
+
+/** 就诊诊断加载后：空白行按上次 / 唯一诊断默认（药品可读院点关；耗材跳过）。 */
 function applyMainDiagnosisDefaultToDrugRowsAfterLoad() {
   const snapshot = encounterDiagnosisSnapshot.value;
   if (snapshot.length === 0) return;
   drugItems.value = drugItems.value.map((item) => {
+    const kind = inferAdviceLineEditorKind(item);
     // 耗材不绑定就诊诊断
-    if (inferAdviceLineEditorKind(item) === 'DEVICE') {
+    if (kind === 'DEVICE') {
       return item;
     }
-    const binding = resolveRowDiagnosisBinding(item);
+    const binding = resolveKindDiagnosisBinding(item, kind);
     rememberEncounterDiagnosisSelection(binding.encounterDiagnosisIds);
     return {
       ...item,
@@ -296,13 +338,46 @@ function ensureAdviceRowsDiagnosisBeforeSave() {
   const snapshot = encounterDiagnosisSnapshot.value;
   if (snapshot.length === 0) return;
   drugItems.value = drugItems.value.map((item) => {
-    if (inferAdviceLineEditorKind(item) === 'DEVICE') {
+    const kind = inferAdviceLineEditorKind(item);
+    if (kind === 'DEVICE') {
       return item;
     }
     return {
       ...item,
-      ...resolveRowDiagnosisBinding(item),
+      ...resolveKindDiagnosisBinding(item, kind),
     };
+  });
+}
+
+/**
+ * 保存前补齐费用性质：只读「自费」展示可能未写入 contractId，
+ * 按医保等级从下拉取默认可选项，避免假通过 UI、真缺合同。
+ */
+function ensureAdviceRowsContractBeforeSave() {
+  const options = props.feeNatureOptions ?? [];
+  if (options.length === 0) return;
+  drugItems.value = drugItems.value.map((item) => {
+    if (String(item.contractId ?? '').trim()) return item;
+    const sel = resolveContractForChrgitmLv(options, item.chrgitmLv, item.contractId);
+    if (!sel.contractId) return item;
+    return {
+      ...item,
+      contractId: sel.contractId,
+      feeNature: sel.feeNature || item.feeNature,
+    };
+  });
+}
+
+/**
+ * 保存前补齐总量单位：计量带有单位但选品未写入 totalAmountUnit 时，
+ * 取下拉首项，避免界面已显示「支」而字段仍为空。
+ */
+function ensureAdviceRowsTotalUnitBeforeSave() {
+  drugItems.value = drugItems.value.map((item) => {
+    if (String(item.totalAmountUnit ?? '').trim()) return item;
+    const first = totalUnitSelectOptions(item)[0]?.value;
+    if (!first) return item;
+    return { ...item, totalAmountUnit: first };
   });
 }
 
@@ -368,14 +443,14 @@ function applySplitDoseToDoseSide(index: number, singleDose: number) {
   const k = item?.doseBandConvertK;
   if (k === undefined || !Number.isFinite(k) || k <= 0) return;
   const currentDose = Number(item.doseConvertRatio);
-  // 剂量侧改完会同步左侧片数；若片数只是剂量反算结果，禁止再用两位片数反推剂量（否则 35.625→0.75→35.63）
+  // 剂量侧改完会同步左侧拆零；若拆零只是剂量反算结果，禁止再反推剂量（避免往返抖一位）
   if (Number.isFinite(currentDose) && currentDose > 0) {
     const splitFromDose = roundMedicationSplitQty(currentDose / k);
     if (roundMedicationSplitQty(singleDose) === splitFromDose) {
       return;
     }
   }
-  // 剂量侧落库口径保留 6 位；界面另按 3 位展示
+  // 剂量侧落库/换算 6 位；界面另按 3 位展示
   setField(index, 'doseConvertRatio', roundMedicationQty(singleDose * k));
 }
 
@@ -513,7 +588,8 @@ const handleProductSelect = (index: number, row: AdviceProductOption) => {
     if (!uCode) {
       ElMessage.warning('该诊疗项目未维护销售/计价单位，请先在「基础数据 > 诊疗目录」维护后再开立');
     }
-    const diagnosisBinding = resolveRowDiagnosisBinding(prev);
+    // 诊疗：保持会话上次 / 唯一诊断默认
+    const diagnosisBinding = resolveRowDiagnosisBinding(prev, true);
     mergeDrugRow(index, {
       ...base,
       selectedDrugPrice: row.price ?? '',
@@ -542,7 +618,8 @@ const handleProductSelect = (index: number, row: AdviceProductOption) => {
       totalAmount: 1,
     });
   } else {
-    const diagnosisBinding = resolveRowDiagnosisBinding(prev);
+    // 药品：院点可关会话默认；行上已有（成组/追加带入）仍保留
+    const diagnosisBinding = resolveKindDiagnosisBinding(prev, 'MEDICATION');
     mergeDrugRow(index, {
       ...base,
       ...diagnosisBinding,
@@ -643,7 +720,7 @@ const handleEditDrug = (index: number) => {
   if (currentEditingIndex !== -1 && currentEditingIndex !== index) {
     const editingItem = drugItems.value[currentEditingIndex];
     if (editingItem && !assertRowValid(editingItem)) {
-      ElMessage.warning(`请先完善第${currentEditingIndex + 1}条医嘱的必填项`);
+      ElMessage.warning(formatWesternEditLineMissingMessage(editingItem, currentEditingIndex + 1));
       return;
     }
   }
@@ -779,36 +856,36 @@ function resolveInfusionGroupHeaderLabel(index: number): string {
   return `第 ${ordinal} 组`;
 }
 
-/** 进入输液模式：支持同卡多组，结束时一次保存 */
-async function handleEnterInfusionMode() {
-  if (isTcm.value) {
+/** 头栏切换目录时递增，选品组件打开/保持下拉 */
+const categoryReopenNonce = ref(0);
+
+/**
+ * 西药 / 耗材（及全部）互切时清空已选明细，避免品类与表单错位。
+ * 输液会话不在此清（目录固定药品）。
+ */
+function clearComposerFormOnCategorySwitch() {
+  if (infusionMode.value || isTcm.value) {
     return;
   }
-  if (infusionMode.value) {
+  if (!hasSelectedDrugContent()) {
     return;
   }
-  if (hasSelectedDrugContent()) {
-    try {
-      await ElMessageBox.confirm('进入输液将清空当前编辑卡内容，是否继续？', '进入输液', {
-        type: 'warning',
-        confirmButtonText: '进入',
-        cancelButtonText: '取消',
-      });
-    } catch {
-      return;
-    }
-  }
-  const gid = createNewGroupId();
-  infusionMode.value = true;
-  activeGroupId.value = gid;
+  const gid = String(drugItems.value[0]?.groupId ?? '').trim() || createNewGroupId();
   drugItems.value = [
     createDrugItem({
-      ...props.modelValue,
       groupId: gid,
       expanded: true,
     }),
   ];
-  ElMessage.success('已进入输液，请开立后点击「结束并保存」');
+  activeGroupId.value = gid;
+}
+
+function handleHeaderCategoryClick(code: AdviceCatalogCategory) {
+  if (catalogCategory.value !== code) {
+    catalogCategory.value = code;
+    clearComposerFormOnCategorySwitch();
+  }
+  categoryReopenNonce.value += 1;
 }
 
 /** 退出输液模式（可丢弃未保存内容） */
@@ -865,15 +942,13 @@ async function handleAddWithinInfusionGroup() {
     return;
   }
   if (!assertRowValid(lastItem)) {
-    ElMessage.warning('请先完善上一条医嘱的必填项后再添加');
+    ElMessage.warning(formatWesternEditLineMissingMessage(lastItem, Math.max(lastInGroupIndex, 0) + 1));
     return;
   }
 
+  // 组内追加：显式带上一行诊断（不依赖会话默认，院点关默认后仍可跟组）
   rememberEncounterDiagnosisSelection(lastItem.encounterDiagnosisIds);
-  const diagnosisBinding = resolveRowDiagnosisBinding({
-    diagnosis: '',
-    encounterDiagnosisIds: [],
-  });
+  const diagnosisBinding = resolveRowDiagnosisBinding(lastItem, false);
   const nextItems = drugItems.value.map((item, index) => ({
     ...item,
     expanded: false,
@@ -887,7 +962,7 @@ async function handleAddWithinInfusionGroup() {
       encounterDiagnosisIds: diagnosisBinding.encounterDiagnosisIds,
       contractId: lastItem.contractId,
       feeNature: lastItem.feeNature,
-      skinTest: lastItem.skinTest,
+      // 皮试不继承上一行；默认不选，须医生手勾
       pharmacy: lastItem.pharmacy,
       usage: lastItem.usage,
       frequency: lastItem.frequency,
@@ -909,7 +984,8 @@ async function handleStartNewInfusionGroup() {
   }
   const invalidIndex = filled.findIndex((item) => !assertRowValid(item));
   if (invalidIndex !== -1) {
-    ElMessage.warning(`请先完善第${invalidIndex + 1}条医嘱的必填项`);
+    const invalidItem = filled[invalidIndex]!;
+    ElMessage.warning(formatWesternEditLineMissingMessage(invalidItem, invalidIndex + 1));
     return;
   }
   const groupValidationError = validateMedicationGroupSharedFields(drugItems.value);
@@ -919,11 +995,11 @@ async function handleStartNewInfusionGroup() {
   }
 
   const lastFilled = filled[filled.length - 1];
+  // 输液新开一组：带上一组末行诊断，避免组间漏改时整空
   rememberEncounterDiagnosisSelection(lastFilled?.encounterDiagnosisIds);
-  const diagnosisBinding = resolveRowDiagnosisBinding({
-    diagnosis: '',
-    encounterDiagnosisIds: [],
-  });
+  const diagnosisBinding = lastFilled
+    ? resolveRowDiagnosisBinding(lastFilled, false)
+    : { diagnosis: '', encounterDiagnosisIds: [] as string[] };
   const gid = createNewGroupId(1);
   activeGroupId.value = gid;
   drugItems.value = [
@@ -935,7 +1011,7 @@ async function handleStartNewInfusionGroup() {
         encounterDiagnosisIds: diagnosisBinding.encounterDiagnosisIds,
         contractId: lastFilled?.contractId,
         feeNature: lastFilled?.feeNature,
-        skinTest: lastFilled?.skinTest,
+        // 皮试不继承上一行；默认不选，须医生手勾
         pharmacy: lastFilled?.pharmacy,
         usage: lastFilled?.usage,
         frequency: lastFilled?.frequency,
@@ -962,22 +1038,21 @@ const handleAddDrug = async () => {
     return;
   }
   if (!assertRowValid(lastItem)) {
-    ElMessage.warning('请先完善上一条医嘱的必填项后再添加');
+    ElMessage.warning(
+      formatWesternEditLineMissingMessage(lastItem, drugItems.value.length),
+    );
     return;
   }
+  // 成组追加：从上一行带诊断（不走会话默认，院点关默认后仍跟组）
   rememberEncounterDiagnosisSelection(lastItem.encounterDiagnosisIds);
-  // 新行优先继承会话上次诊断；无上次且唯一诊断时由 resolve 填入
-  const diagnosisBinding = resolveRowDiagnosisBinding({
-    diagnosis: '',
-    encounterDiagnosisIds: [],
-  });
+  const diagnosisBinding = resolveRowDiagnosisBinding(lastItem, false);
   const base: Partial<AdviceEditForm> = {
     orderType: lastItem.orderType,
     diagnosis: diagnosisBinding.diagnosis,
     encounterDiagnosisIds: diagnosisBinding.encounterDiagnosisIds,
     contractId: lastItem.contractId,
     feeNature: lastItem.feeNature,
-    skinTest: lastItem.skinTest,
+    // 皮试不继承上一行；默认不选，须医生手勾
     pharmacy: lastItem.pharmacy,
     usage: lastItem.usage,
     frequency: lastItem.frequency,
@@ -1048,6 +1123,8 @@ async function commitDrugFormPendingInputs() {
 const handleSaveGroup = async () => {
   await commitDrugFormPendingInputs();
   ensureAdviceRowsDiagnosisBeforeSave();
+  ensureAdviceRowsContractBeforeSave();
+  ensureAdviceRowsTotalUnitBeforeSave();
   // 丢掉未选品空行（新开一组后未填的尾行）
   const toSave = drugItems.value.filter((item) => Boolean(String(item.selectedId ?? '').trim()));
   if (toSave.length === 0) {
@@ -1056,7 +1133,8 @@ const handleSaveGroup = async () => {
   }
   const invalidIndex = toSave.findIndex((item) => !assertRowValid(item));
   if (invalidIndex !== -1) {
-    ElMessage.warning(`第${invalidIndex + 1}条医嘱必填项未完成`);
+    const invalidItem = toSave[invalidIndex]!;
+    ElMessage.warning(formatWesternEditLineMissingMessage(invalidItem, invalidIndex + 1));
     return;
   }
   const groupValidationError = validateMedicationGroupSharedFields(toSave);
@@ -1112,13 +1190,33 @@ watch(
   () => props.initialGroup,
   () => {
     drugItems.value = getInitialDrugItems();
-    infusionMode.value = false;
+    const editingExisting = drugItems.value.some((item) =>
+      Boolean(String(item.medicationRequestId ?? '').trim()),
+    );
+    // 编辑已有行退出输液；工具条「输液」新增保持会话
+    infusionMode.value = Boolean(props.startInfusion) && !editingExisting;
+    if (infusionMode.value) {
+      catalogCategory.value = 'MEDICATION';
+    }
     activeGroupId.value = String(drugItems.value[0]?.groupId ?? '').trim() || createNewGroupId();
     void nextTick(() => {
       applyMainDiagnosisDefaultToDrugRowsAfterLoad();
     });
   },
   { deep: true },
+);
+
+watch(
+  () => props.startInfusion,
+  (value) => {
+    const editingExisting = drugItems.value.some((item) =>
+      Boolean(String(item.medicationRequestId ?? '').trim()),
+    );
+    infusionMode.value = Boolean(value) && !editingExisting;
+    if (infusionMode.value) {
+      catalogCategory.value = 'MEDICATION';
+    }
+  },
 );
 
 watch(
@@ -1149,22 +1247,38 @@ onMounted(() => {
 
 <template>
   <div class="advice-card rounded-xl border">
-    <div class="advice-card-header flex items-center justify-between px-3 py-2 text-white">
-      <div class="flex items-center gap-2 text-sm">
+    <div class="advice-card-header flex items-center justify-between gap-2 px-3 py-2 text-white">
+      <div class="flex min-w-0 flex-1 items-center gap-2 text-sm">
         <span v-if="isTcm && tcmGroupNo">组号 {{ tcmGroupNo }}</span>
         <span v-else-if="infusionMode">输液中 · 共 {{ infusionGroupCount }} 组</span>
+        <div
+          v-else-if="!isTcm"
+          class="advice-card-header__tabs"
+          role="tablist"
+          aria-label="选品目录"
+        >
+          <ElButton
+            v-for="tab in HEADER_CATEGORY_TABS"
+            :key="tab.code"
+            link
+            class="card-header-btn advice-card-header__tab"
+            :class="{ 'is-active': catalogCategory === tab.code }"
+            @click="handleHeaderCategoryClick(tab.code)"
+          >
+            {{ tab.label }}
+          </ElButton>
+        </div>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex shrink-0 items-center gap-2">
         <template v-if="infusionMode">
-          <ElButton size="small" link class="card-header-btn" @click="handleAddWithinInfusionGroup">
+          <ElButton link class="card-header-btn" @click="handleAddWithinInfusionGroup">
             组内加药
           </ElButton>
-          <ElButton size="small" link class="card-header-btn" @click="handleStartNewInfusionGroup">
+          <ElButton link class="card-header-btn" @click="handleStartNewInfusionGroup">
             新开一组
           </ElButton>
           <ElButton
             ref="headerSaveButtonRef"
-            size="small"
             link
             class="card-header-btn"
             :loading="saveLoading"
@@ -1172,26 +1286,12 @@ onMounted(() => {
           >
             结束并保存
           </ElButton>
-          <ElButton size="small" link class="card-header-btn" @click="handleExitInfusionMode">
-            退出
-          </ElButton>
+          <ElButton link class="card-header-btn" @click="handleExitInfusionMode">退出</ElButton>
         </template>
         <template v-else>
-          <ElButton
-            v-if="!isTcm"
-            size="small"
-            link
-            class="card-header-btn"
-            @click="handleEnterInfusionMode"
-          >
-            输液
-          </ElButton>
-          <ElButton size="small" link class="card-header-btn" @click="handleAddDrug">
-            追加输液药品
-          </ElButton>
+          <ElButton link class="card-header-btn" @click="handleAddDrug">追加药品</ElButton>
           <ElButton
             ref="headerSaveButtonRef"
-            size="small"
             link
             class="card-header-btn"
             :loading="saveLoading"
@@ -1199,7 +1299,7 @@ onMounted(() => {
           >
             保存
           </ElButton>
-          <ElButton size="small" link class="card-header-btn" @click="emit('close')">关闭</ElButton>
+          <ElButton link class="card-header-btn" @click="emit('close')">关闭</ElButton>
         </template>
       </div>
     </div>
@@ -1218,16 +1318,25 @@ onMounted(() => {
           :class="
             item.selectedId && !item.expanded && !isTcm
               ? 'drug-entry-top-row--western-collapsed'
-              : 'drug-entry-top-row--flex-only flex flex-wrap'
+              : 'drug-entry-top-row--search'
           "
         >
           <AdviceOrderSelect
-            class="advice-order-select-cell min-w-0 shrink-0"
+            class="advice-order-select-cell min-w-0"
+            :class="
+              item.selectedId && !item.expanded && !isTcm
+                ? 'advice-order-select-cell--compact shrink-0'
+                : 'advice-order-select-cell--hero'
+            "
             :expand-nonce="item.expanded && !isTcm ? (props.orderSelectExpandNonce ?? 0) : 0"
             :focus-trigger-nonce="item.expanded && !isTcm ? (props.orderSelectFocusNonce ?? 0) : 0"
+            :reopen-nonce="item.expanded ? categoryReopenNonce : 0"
             :model-value="item.selectedId"
             :display-label="item.selectedDrugName"
             keep-selected-label-on-open
+            use-dialog
+            :show-category-tabs="false"
+            :category="catalogCategory"
             :placeholder="infusionMode ? '请选择药品' : '请选择药品/诊疗项目/耗材'"
             :columns="productColumns"
             :remote-method="queryProductOptions"
@@ -1261,7 +1370,6 @@ onMounted(() => {
           <div class="drug-entry-actions shrink-0">
             <ElButton
               v-if="item.selectedId && !item.expanded"
-              size="small"
               link
               class="entry-action-btn"
               @click="handleEditDrug(index)"
@@ -1270,7 +1378,6 @@ onMounted(() => {
             </ElButton>
             <ElButton
               v-if="drugItems.length > 1 || item.medicationRequestId"
-              size="small"
               link
               class="entry-action-btn danger"
               :loading="saveLoading"
@@ -1348,16 +1455,20 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 线框 / 控件边：对齐 09 §2.4、01 §4.4 → #b0b5bf */
 .advice-card {
-  border-color: #cfe3f5;
+  --advice-form-line: #b0b5bf;
+  --advice-control-border: #b0b5bf;
+  border-color: var(--advice-form-line);
   border-radius: 14px;
   box-shadow: 0 6px 14px rgb(15 23 42 / 10%);
   overflow: visible;
-  background: #fff;
+  background: var(--el-bg-color);
 }
 
 .advice-card-header {
-  background: linear-gradient(90deg, #5aa9cf 0%, #3a8fbe 55%, #2f74b5 100%);
+  /* 取消渐变：统一原渐变最右侧色，左右对比一致 */
+  background: var(--el-color-primary-dark-2);
   border-top-left-radius: 14px;
   border-top-right-radius: 14px;
 }
@@ -1365,16 +1476,35 @@ onMounted(() => {
 .advice-card-body {
   border-bottom-left-radius: 14px;
   border-bottom-right-radius: 14px;
+  background: var(--el-bg-color);
 }
 
 .infusion-group-header {
-  color: var(--el-text-color-regular);
-  border-bottom: 1px dashed var(--el-border-color);
+  color: var(--el-text-color-primary);
+  border-bottom: 1px dashed var(--advice-form-line);
   padding-bottom: 4px;
 }
 
 .card-header-btn {
-  color: rgb(255 255 255 / 95%) !important;
+  color: var(--el-color-white) !important;
+}
+
+.advice-card-header__tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.advice-card-header__tab {
+  font-weight: 500;
+}
+
+.advice-card-header__tab.is-active {
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-color: #fff;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
 }
 
 .drug-entry-actions {
@@ -1384,11 +1514,11 @@ onMounted(() => {
 }
 
 .entry-action-btn {
-  color: #2563eb !important;
+  color: var(--el-color-primary) !important;
 }
 
 .entry-action-btn.danger {
-  color: #dc2626 !important;
+  color: var(--el-color-danger) !important;
 }
 
 .advice-card :deep(.vxe-pulldown--panel) {
@@ -1398,13 +1528,13 @@ onMounted(() => {
 .drug-entry + .drug-entry {
   margin-top: 10px;
   padding-top: 10px;
-  border-top: 1px dashed #d1e4ff;
+  border-top: 1px dashed var(--advice-form-line);
 }
 
 .drug-form-panel {
-  border: 1px solid #dbeafe;
+  border: 1px solid var(--advice-form-line);
   border-radius: 10px;
-  background: #f8fbff;
+  background: var(--el-color-primary-light-9);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
@@ -1415,10 +1545,28 @@ onMounted(() => {
 }
 
 .collapsed-summary {
-  border: 1px dashed #cbd5e1;
+  border: 1px dashed var(--advice-form-line);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--el-fill-color-blank);
   padding: 8px 10px;
+}
+
+/* 录入控件默认边 #b0b5bf；hover → 主色 light-5；focus → 主色 */
+.advice-card :deep(.el-input__wrapper),
+.advice-card :deep(.el-select__wrapper),
+.advice-card :deep(.el-textarea__inner) {
+  box-shadow: 0 0 0 1px var(--advice-control-border) inset !important;
+}
+
+.advice-card :deep(.el-input__wrapper:hover),
+.advice-card :deep(.el-select__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.advice-card :deep(.el-input__wrapper.is-focus),
+.advice-card :deep(.el-select__wrapper.is-focused),
+.advice-card :deep(.el-textarea__inner:focus) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 
 .collapsed-summary--inline {
@@ -1430,7 +1578,7 @@ onMounted(() => {
   overflow: hidden;
   font-size: 13px;
   line-height: 1.35;
-  color: var(--el-text-color-regular);
+  color: var(--el-text-color-primary);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1442,6 +1590,13 @@ onMounted(() => {
 
 .collapsed-summary--one-line .collapsed-rest {
   font-weight: 400;
+}
+
+.drug-entry-top-row--search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
 }
 
 .drug-entry-top-row--western-collapsed {
@@ -1456,5 +1611,18 @@ onMounted(() => {
 
 .drug-entry-top-row {
   min-width: 0;
+}
+
+.advice-order-select-cell--hero {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  max-width: 100%;
+}
+
+.advice-order-select-cell--compact {
+  width: 400px;
+  max-width: 100%;
 }
 </style>

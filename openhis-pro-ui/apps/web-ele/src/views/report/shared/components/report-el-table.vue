@@ -18,7 +18,7 @@ withDefaults(defineProps<Props>(), {
 
 /**
  * 表头对齐：优先列 headerAlign / align；未声明时默认 center。
- * 费用、数量列应与单元格同向 right（见 frontend-report-query-search）。
+ * 费用、数量列应与单元格同向 right（见 style-baseline/05-对齐、08-数据列表）。
  */
 function resolveHeaderCellStyle({
   column,
@@ -35,7 +35,7 @@ function resolveHeaderCellStyle({
     v-bind="$attrs"
     v-loading="loading"
     :stripe="stripe"
-    border
+    :border="false"
     empty-text="暂无数据"
     :header-cell-style="resolveHeaderCellStyle"
     :class="REPORT_TABLE_CLASS"
@@ -46,11 +46,22 @@ function resolveHeaderCellStyle({
 
 <style scoped lang="scss">
 .report-list-page__table {
-  /* 固定列表头走 EP 变量；打包后选择器优先级变化时避免回落白底 */
+  /*
+   * L3 纸表：
+   * - 主题浅头（跟肤）
+   * - 无竖线；浅横线（须同时锁 --el-table-border，EP 用该复合变量画底边）
+   * - 行高略紧凑扫读；禁止深色悬停/选中
+   */
   --el-table-header-bg-color: var(--el-color-primary-light-9);
+  --l3-row-line: #d0d3da;
+  --el-table-border-color: var(--l3-row-line);
+  --el-table-border: 1px solid var(--l3-row-line);
+  --l3-stripe-bg: color-mix(in srgb, var(--el-color-primary) 4%, #fff);
+  --l3-row-pad-y: 6px;
 
   width: 100%;
   font-size: 13px;
+  background: #fff;
 
   :deep(.el-table__inner-wrapper) {
     &::before,
@@ -64,67 +75,65 @@ function resolveHeaderCellStyle({
   }
 
   :deep(th.el-table__cell) {
-    height: 36px;
-    padding: 0;
+    height: auto;
+    padding: var(--l3-row-pad-y) 0;
     font-size: 13px;
     font-weight: 600;
-    letter-spacing: 0.02em;
     color: var(--el-text-color-primary);
     background: var(--el-color-primary-light-9);
     border-top: none;
     border-right: none !important;
-    border-bottom: 2px solid var(--el-color-primary-light-5);
+    border-bottom: 1px solid var(--el-color-primary-light-5);
   }
 
-  /* 与 EP `.el-table__header-wrapper tr th.el-table-fixed-column--*` 同级，避免打包后回落白底 */
+  /* 与 EP 固定列表头同级，避免打包后回落白底 */
   :deep(.el-table__header-wrapper tr th.el-table-fixed-column--left),
   :deep(.el-table__header-wrapper tr th.el-table-fixed-column--right) {
     background-color: var(--el-color-primary-light-9);
   }
 
   :deep(td.el-table__cell) {
-    height: 35px;
-    padding: 0;
+    height: auto;
+    padding: var(--l3-row-pad-y) 0;
     color: var(--el-text-color-regular);
+    background-color: #fff;
     border-right: none !important;
-    border-bottom: 1px solid var(--el-border-color-lighter);
+    /* EP 默认 border-bottom: var(--el-table-border)；再强制一遍防被主题盖掉 */
+    border-bottom: var(--el-table-border) !important;
   }
 
-  :deep(.el-table__body tr:last-child td.el-table__cell) {
-    border-bottom: none;
+  :deep(.el-table__body tr.el-table__row--striped > td.el-table__cell) {
+    background: var(--l3-stripe-bg);
   }
 
-  :deep(.el-table__body tr.el-table__row--striped td.el-table__cell) {
-    background: var(--el-fill-color-light);
+  :deep(.el-table__body tr.el-table__row--striped > td.el-table-fixed-column--left),
+  :deep(.el-table__body tr.el-table__row--striped > td.el-table-fixed-column--right) {
+    background: var(--l3-stripe-bg);
   }
 
-  :deep(.el-table__body tr.el-table__row--striped td.el-table-fixed-column--left),
-  :deep(.el-table__body tr.el-table__row--striped td.el-table-fixed-column--right) {
-    background: var(--el-fill-color-light);
-  }
-
-  /* 关闭行悬停变色：保持当前行背景（含斑马纹、业务行着色）。 */
+  /* 关闭行悬停变色：保持斑马 / 业务行底 */
   :deep(.el-table__body tr:hover > td.el-table__cell),
   :deep(.el-table__body tr:hover > td.el-table-fixed-column--left),
   :deep(.el-table__body tr:hover > td.el-table-fixed-column--right) {
-    background-color: var(--el-table-tr-bg-color, var(--el-bg-color)) !important;
+    background-color: #fff !important;
   }
 
   :deep(.el-table__body tr.el-table__row--striped:hover > td.el-table__cell),
   :deep(.el-table__body tr.el-table__row--striped:hover > td.el-table-fixed-column--left),
   :deep(.el-table__body tr.el-table__row--striped:hover > td.el-table-fixed-column--right) {
-    background-color: var(--el-table-tr-bg-color, var(--el-fill-color-light)) !important;
+    background-color: var(--l3-stripe-bg) !important;
   }
 
   :deep(.cell) {
-    padding-right: 10px;
-    padding-left: 10px;
-    line-height: 1.35;
+    padding-right: 8px;
+    padding-left: 8px;
+    line-height: 1.4;
   }
 
+  /* L3 无竖线：列组也不画左边线 */
   :deep(th.report-list-page__col-group-start),
   :deep(td.report-list-page__col-group-start) {
-    border-left: 1px solid var(--el-border-color-lighter) !important;
+    border-left: none !important;
   }
 
   :deep(.report-list-page__num-cell .cell) {
@@ -184,31 +193,27 @@ function resolveHeaderCellStyle({
 @use '../report-list-page-table-cells.scss';
 
 /*
- * 表头字段间小竖条分割线（不满格，避免整列竖线）。
- * 不走 SFC scoped：院点打包曾丢失 scoped，须随 REPORT_TABLE_CLASS 外挂生效。
+ * 外挂双保险：院点打包可能丢 scoped。
+ * L3 纸表：表头不再画短竖隔，避免「格子纸」感。
  */
 .report-list-page__table {
-  th.el-table__cell:not(.gutter):not(:last-child)::after {
-    position: absolute;
-    top: 50%;
-    right: 0;
-    z-index: 1;
-    width: 1px;
-    height: 14px;
-    pointer-events: none;
-    background: var(--el-color-primary-light-5);
-    content: '';
-    transform: translateY(-50%);
-  }
+  --l3-row-line: #d0d3da;
+  --el-table-border-color: var(--l3-row-line);
+  --el-table-border: 1px solid var(--l3-row-line);
 
-  th.el-table__cell:has(+ .gutter)::after,
-  th.el-table__cell:has(+ .report-list-page__col-group-start)::after {
+  th.el-table__cell:not(.gutter):not(:last-child)::after {
     display: none;
   }
 
-  /*
-   * 账批≠实发批底色（外挂双保险：院点打包可能丢 scoped）。
-   */
+  /* 无竖线 + 浅横线：覆盖 EP / 主题，含固定列 */
+  .el-table__body td.el-table__cell,
+  .el-table__body td.el-table-fixed-column--left,
+  .el-table__body td.el-table-fixed-column--right,
+  .el-table__footer td.el-table__cell {
+    border-right: none !important;
+    border-bottom: 1px solid var(--l3-row-line) !important;
+  }
+
   .el-table__body tr.report-list-page__lot-mismatch-row > td.el-table__cell,
   .el-table__body tr.report-list-page__lot-mismatch-row > td.el-table-fixed-column--left,
   .el-table__body tr.report-list-page__lot-mismatch-row > td.el-table-fixed-column--right {

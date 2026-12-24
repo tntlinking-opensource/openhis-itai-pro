@@ -294,6 +294,15 @@ public class Patient extends BaseAuditedEntity {
     }
 
     /**
+     * 校验是否允许窄写更新姓名（挂号复用纠偏等，不走全档案修改）。
+     */
+    public void assertNameUpdatable() {
+        if (!PatientStatus.ACTIVE.getCode().equals(this.statusEnum)) {
+            throw new BusinessException(ErrorCodeConstants.PATIENT_INVALID_STATUS, "仅活跃患者允许更新姓名");
+        }
+    }
+
+    /**
      * 校验是否允许同步患者证件。
      */
     public void assertIdentifierSyncAllowed() {

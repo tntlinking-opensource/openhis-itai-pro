@@ -63,7 +63,7 @@ import java.util.Map;
  *      （缓存 chargeRows 供多维分桶）；进价列角 IF-05 独立异步回填。</li>
  *   <li>Cmd：无写库（只读报表）。</li>
  *   <li>Asm：{@link FeeDetailReportFinTypeSummaryAssembler#assembleSummaryRows} 按
- *       {@code summaryDimension}（FIN_TYPE / DEPARTMENT / FEE_CATEGORY / ITEM）分桶与页脚结算刻度。</li>
+ *       {@code summaryDimension}（FIN_TYPE / DEPARTMENT / FEE_CATEGORY / ITEM / PATIENT）分桶与页脚结算刻度。</li>
  * </ul>
  *
  * <p>接入：{@code AppServiceControllerRegistrar} →
@@ -149,7 +149,7 @@ public class OutpatientFeeDetailReportAppService {
      * IF-RPT-OFD-02：费用明细多维净汇总。
      *
      * <p>收退 Tab 强制 ALL（净视角，BR-RPT-OFD-003）；与明细同日期/科室等筛选。
-     * 汇总维度默认 FIN_TYPE；亦可 DEPARTMENT / FEE_CATEGORY / ITEM。</p>
+     * 汇总维度默认 FIN_TYPE；亦可 DEPARTMENT / FEE_CATEGORY / ITEM / PATIENT。</p>
      *
      * @param request 筛选条件（收退方向忽略，强制 ALL）+ 可选 summaryDimension
      * @return 汇总行 + 页脚
@@ -186,9 +186,13 @@ public class OutpatientFeeDetailReportAppService {
                     finTypeLabelByCode,
                     OutpatientFeeDetailReportConstants.EX_RPT_OFD_103,
                     "统计数据不完整，请联系管理员核对收费项目配置");
-            // Asm：页脚先加总再 2 位结算刻度
+            // Pre：支付头优惠去重合计（禁摊到维度行；与明细页脚同口径）
+            BigDecimal discountAmountTotal =
+                this.chargeItemQueryService.summarizeOutpatientFeeDetailCashierDiscountFromPreloadedScope(query);
+            // Asm：页脚金额行加总；科室维人次全窗患者去重（禁各科加总虚高）
             FeeDetailReportSummaryFooterDto footer =
-                this.feeDetailReportFinTypeSummaryAssembler.assembleFooter(rows);
+                this.feeDetailReportFinTypeSummaryAssembler.assembleFooter(
+                    rows, discountAmountTotal, summaryDimension, query);
             return this.outpatientFeeDetailReportMapper.toSummarizeResponse(rows, footer);
         } catch (BusinessException businessException) {
             throw businessException;
@@ -320,10 +324,10 @@ public class OutpatientFeeDetailReportAppService {
                 this.toSummarizeRequestFromExport(request);
             SummarizeOutpatientFeeDetailReportResponse summarizeResponse =
                 this.summarizeOutpatientFeeDetailReport(summarizeRequest);
-            List<FeeDetailReportSummaryRowDto> exportRows = summarizeResponse.getRows();
+            List<FeeDetailReportSummaryRowDto> exportRows = new ArrayList<>();
             // 无命中时仍导出表头空表，便于财务对账
-            if (exportRows == null) {
-                exportRows = List.of();
+            if (summarizeResponse.getRows() != null) {
+                exportRows.addAll(summarizeResponse.getRows());
             }
             boolean truncated = false;
             // 触顶截断：保留前 N 行并标记 truncated，避免 OOM
@@ -331,6 +335,11 @@ public class OutpatientFeeDetailReportAppService {
                 truncated = true;
                 exportRows = new ArrayList<>(
                     exportRows.subList(0, OutpatientFeeDetailReportConstants.EXPORT_MAX_ROWS));
+            }
+            // 按患者：优惠已在各就诊行。其它维不摊行，未截断时末行抄页面页脚优惠/实收
+            if (!truncated) {
+                this.feeDetailReportFinTypeSummaryAssembler.appendNonPatientSummaryFooterExportRow(
+                    exportRows, summarizeResponse.getFooter());
             }
             // Asm：AnnotatedExcelExporter 按 @Excel 列导出（前端 exportColumns 裁剪）
             byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
@@ -460,6 +469,7 @@ public class OutpatientFeeDetailReportAppService {
         summarizeRequest.setDateTo(request.getDateTo());
         summarizeRequest.setRegistrationDepartmentId(request.getRegistrationDepartmentId());
         summarizeRequest.setRequestingOrgId(request.getRequestingOrgId());
+        summarizeRequest.setRequestingOrgIds(request.getRequestingOrgIds());
         summarizeRequest.setFeeCategoryCodes(request.getFeeCategoryCodes());
         summarizeRequest.setSubCategoryCodes(request.getSubCategoryCodes());
         summarizeRequest.setPatientKeyword(request.getPatientKeyword());
@@ -471,12 +481,16 @@ public class OutpatientFeeDetailReportAppService {
     }
 
     /**
-     * 构造汇总维度下拉（FIN_TYPE / DEPARTMENT / FEE_CATEGORY / ITEM）。
+     * 构造汇总维度下拉（默认 PATIENT 为首项；其余 FIN_TYPE / DEPARTMENT / FEE_CATEGORY / ITEM）。
      *
      * @return 汇总维度选项
      */
     private List<OptionDto> buildSummaryDimensionOptions() {
         List<OptionDto> options = new ArrayList<>();
+        // 默认按患者（就诊分桶）；前端 init 取首项
+        options.add(this.buildOption(
+            FeeDetailReportConstants.SUMMARY_DIMENSION_PATIENT,
+            FeeDetailReportConstants.SUMMARY_DIMENSION_PATIENT_LABEL));
         options.add(this.buildOption(
             FeeDetailReportConstants.SUMMARY_DIMENSION_FIN_TYPE,
             FeeDetailReportConstants.SUMMARY_DIMENSION_FIN_TYPE_LABEL));
@@ -493,13 +507,13 @@ public class OutpatientFeeDetailReportAppService {
     }
 
     /**
-     * 汇总维度规范化与白名单校验；空回落 FIN_TYPE，非法码拒绝。
+     * 汇总维度规范化与白名单校验；空回落 PATIENT，非法码拒绝。
      *
      * @param summaryDimension 请求维度
      * @return 规范化维度 code
      */
     private String normalizeAndValidateSummaryDimension(String summaryDimension) {
-        // 未传汇总维时回落 FIN_TYPE（非 UI 客户端可空）
+        // 未传汇总维时回落 PATIENT（与 init 首项一致）
         if (StringUtils.isEmpty(summaryDimension)) {
             return FeeDetailReportConstants.DEFAULT_SUMMARY_DIMENSION;
         }
@@ -534,6 +548,10 @@ public class OutpatientFeeDetailReportAppService {
         }
         // 品规/项目（definition）
         if (FeeDetailReportConstants.SUMMARY_DIMENSION_ITEM.equals(summaryDimension)) {
+            return true;
+        }
+        // 患者（同患者净进价/净售价）
+        if (FeeDetailReportConstants.SUMMARY_DIMENSION_PATIENT.equals(summaryDimension)) {
             return true;
         }
         return false;

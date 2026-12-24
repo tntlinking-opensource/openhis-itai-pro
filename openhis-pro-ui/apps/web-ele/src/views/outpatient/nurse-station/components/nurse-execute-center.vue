@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import type { NurseAdviceExecuteRow, NursePatient } from './types';
 
-import type { PatientInfoBarPayload } from '#/components/outpatient/patient-card.types';
-
 import { computed, nextTick, ref } from 'vue';
 
 import { ElButton, ElTable, ElTableColumn, ElTag } from 'element-plus';
 
 import SectionTitle from '#/components/layouts/section-title.vue';
 import AdviceOrderDisplayCell from '#/components/outpatient/advice-order-display-cell.vue';
-import PatientInfoBar from '#/components/outpatient/patient-info-bar.vue';
 import {
   isNurseExecuteRowCompleted,
   resolveNurseExecuteStatusTagType,
@@ -43,10 +40,8 @@ const emit = defineEmits<{
 interface Props {
   executeItems: NurseAdviceExecuteRow[];
   executeTableLoading: boolean;
+  /** 未选患者时表格区展示引导空态 */
   currentPatient: null | NursePatient;
-  /** 与门诊患者信息条字段一致 */
-  patient: PatientInfoBarPayload;
-  doctorName: string;
   canExecuteSelected: boolean;
 }
 
@@ -55,12 +50,18 @@ const executeTableRef = ref<InstanceType<typeof ElTable> | null>(null);
 /** 院点拆急：合管内加急项单独出贴 */
 const splitUrgentFromMerge = SPECIMEN_BARCODE_SPLIT_URGENT_FROM_MERGE;
 
-/** 医技列表行的合管聚类键 merge:deviceId:groupNo（拆急院点：急项视为无合管） */
+/**
+ * 医技列表行的合管聚类键（与打印同源：device+groupNo+encounter；拆急院点急项视为无合管）。
+ *
+ * @param row 医技/执行表行
+ * @returns 合管聚类键；无合管时为空串
+ */
 function labMergeId(row: NurseAdviceExecuteRow): string {
   return resolveSpecimenBarcodeMergeClusterKey(
     row.specimenTubeMergeDeviceId,
     row.specimenTubeMergeGroupNo,
     row.priorityEnum,
+    row.encounterId,
   );
 }
 
@@ -255,29 +256,30 @@ defineExpose({
 
 <template>
   <div class="flex h-full min-h-0 min-w-0 flex-1 flex-col">
-    <div class="bg-background flex flex-col gap-2 px-2 pb-1.5 pt-2">
-      <SectionTitle title="项目列表" />
-      <div class="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <div class="min-w-0 flex-1">
-          <PatientInfoBar v-if="currentPatient" :patient="patient" :doctor-name="doctorName" />
-          <div v-else class="text-text-sub py-2 text-sm">请选择患者</div>
-        </div>
-        <ElButton
-          type="primary"
-          size="default"
-          class="execute-primary-btn shrink-0"
-          :disabled="!canExecuteSelected"
-          @click="emit('execute')"
-        >
-          执行并记录
-        </ElButton>
-      </div>
+    <div class="bg-background flex shrink-0 items-center justify-between gap-2 px-2 pb-1.5 pt-2">
+      <SectionTitle title="项目列表" class="min-w-0 flex-1" />
+      <ElButton
+        type="primary"
+        size="default"
+        class="execute-primary-btn shrink-0"
+        :disabled="!canExecuteSelected"
+        @click="emit('execute')"
+      >
+        执行并记录
+      </ElButton>
     </div>
 
     <div
       class="execute-el-table-wrap nurse-execute-advice-table bg-background flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-2 pb-1.5 pt-0 sm:px-2.5 sm:pb-2 sm:pt-0.5"
     >
+      <div
+        v-if="!currentPatient"
+        class="text-text-sub flex h-full min-h-[120px] items-center justify-center text-sm"
+      >
+        请选择患者后查看待执行项目
+      </div>
       <ElTable
+        v-else
         ref="executeTableRef"
         v-loading="executeTableLoading"
         :data="pendingExecuteItems"
@@ -368,6 +370,7 @@ defineExpose({
     </div>
 
     <div
+      v-if="currentPatient"
       class="bg-background flex max-h-[40%] min-h-0 shrink-0 flex-col overflow-hidden border-t border-[var(--el-border-color-lighter)] px-2 py-2"
     >
       <div class="mb-1">
@@ -428,77 +431,3 @@ defineExpose({
     </div>
   </div>
 </template>
-
-<style scoped>
-/* 与医生站医嘱 `advice/index.vue` 中 `.advice-table` 表头一致（Element Plus） */
-.nurse-execute-advice-table :deep(.el-table__header-wrapper th.el-table__cell),
-.nurse-lab-print-table :deep(.el-table__header-wrapper th.el-table__cell) {
-  background: #eaf4ff !important;
-}
-
-/* 药品行不展示勾选框（仅参考展示） */
-.nurse-execute-advice-table
-  :deep(
-    .el-table__body
-      tr.is-nurse-execute-med-display-only-row
-      td.el-table-column--selection
-      .el-checkbox
-  ) {
-  display: none !important;
-}
-
-/* 同一申请单多行：浅底 + 四边框成一组；组间顶部分隔；组内无横线 */
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell) {
-  background-color: var(--el-color-primary-light-9) !important;
-}
-
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-edge-left) {
-  border-left: 2px solid var(--el-color-primary-light-5) !important;
-}
-
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-edge-right) {
-  border-right: 2px solid var(--el-color-primary-light-5) !important;
-}
-
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-start) {
-  border-top: 2px solid var(--el-color-primary-light-5) !important;
-}
-
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-end) {
-  border-bottom: 2px solid var(--el-color-primary-light-5) !important;
-}
-
-/* 组内续行：去掉行间横线，避免组内虚线/断框 */
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-continue) {
-  border-top: none !important;
-}
-
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell:not(.is-group-end)) {
-  border-bottom: none !important;
-}
-
-/* 组框圆角（仅四角单元格） */
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-start.is-group-edge-left) {
-  border-top-left-radius: 4px;
-}
-
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-start.is-group-edge-right) {
-  border-top-right-radius: 4px;
-}
-
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-end.is-group-edge-left) {
-  border-bottom-left-radius: 4px;
-}
-
-.nurse-execute-advice-table :deep(td.nurse-apply-form-cell.is-group-end.is-group-edge-right) {
-  border-bottom-right-radius: 4px;
-}
-
-.execute-order-content-wrap.is-apply-form-block {
-  padding-left: 8px;
-}
-
-.nurse-apply-form-group-label {
-  margin-bottom: 4px;
-}
-</style>

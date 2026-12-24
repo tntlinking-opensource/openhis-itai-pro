@@ -1,7 +1,7 @@
 # DM-ADM-003 Location 位置 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-ADM-003-Location-位置.md`（**v1.4**，本 SDD 假定该 DM 为当期锁定版本）  
-> **SDD 版本**：v1.2.0 · **日期**：2026-07-02（M4 已对齐）  
+> **对应 DM**：`docs/领域/DomainModel/DM-ADM-003-Location-位置.md`（**v1.7**，本 SDD 假定该 DM 为当期锁定版本）  
+> **SDD 版本**：v1.3.0 · **日期**：2026-11-19  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：Administration（管理域 · 位置管理）  
 > **聚合**：Location（子实体见 §4）
@@ -485,7 +485,10 @@
 | `listAllActivePharmacyPartyLocations` | — | `List<Location>` | `PHARMACY` + `DEPARTMENT_PHARMACY` + `ACTIVE`（药库出库目的等显式并集） | `TC-LOC-R-015b` |
 | `listAllActiveWarehouses` | — | `List<Location>` | `WAREHOUSE` + `ACTIVE` | `TC-LOC-R-016` |
 | `listAllActiveDepartmentPharmacies` | — | `List<Location>` | 仅 `DEPARTMENT_PHARMACY` + `ACTIVE` | `TC-LOC-R-016b` |
-| `listAllWarehouseAndPharmacyLocations` | — | `List<Location>` | `WAREHOUSE` + `PHARMACY` + `DEPARTMENT_PHARMACY`（不限状态） | `TC-LOC-R-017` |
+| `listAllWarehouseAndPharmacyLocations` | — | `List<Location>` | `WAREHOUSE` + `PHARMACY` + `DEPARTMENT_PHARMACY`（不限状态；**不含** STORE） | `TC-LOC-R-017` |
+| `listStoresByParentLocationId` | `Long parentLocationId` | `List<Location>` | `parent_id` + `STORE`（各启停态）；空父 → 空表 | `TC-LOC-R-017a` |
+| `listActiveStoresByParentLocationId` | `Long parentLocationId` | `List<Location>` | `parent_id` + `STORE` + `ACTIVE`；空父 → 空表 | `TC-LOC-R-017b` |
+| `hasActiveStoreUnder` | `Long parentLocationId` | `boolean` | 委托 `listActiveStoresByParentLocationId` 非空；**DD-库存货位** / **AS-INV-*-货位分配** init | `TC-LOC-R-017c` |
 | `findActivePharmaciesByIds` | `Collection<Long> locationIds` | `List<Location>` | `id IN` + `PHARMACY`/`DEPARTMENT_PHARMACY` + `ACTIVE` | `TC-LOC-R-018` |
 | `findActiveWarehousesByIds` | `Collection<Long> locationIds` | `List<Location>` | `id IN` + `WAREHOUSE` + `ACTIVE` | `TC-LOC-R-019` |
 | `listLocationsByType` | `Long organizationId`, `int typeSortOrder` | `List<Location>` | `2`→`WARD`；`16`→`listPharmacyPartyByOrganization`（药房族）；`17`→`WAREHOUSE` | `TC-LOC-R-021` |
@@ -609,6 +612,8 @@
 
 | SDD 版本 | 日期 | 摘要 |
 | -------- | ---- | ---- |
+| v1.3.1 | 2026-11-19 | 交叉引用 **DD v1.21/v1.22**：应用层禁「库房级」展示；`hasActiveStoreUnder` 仍为列显隐权威 |
+| v1.3.0 | 2026-11-19 | §5.2 补货位读三件套：`listStoresByParentLocationId` / `listActiveStoresByParentLocationId` / `hasActiveStoreUnder`（对齐 DM v1.7 / 已实现代码） |
 | v1.0 | — | 首版 |
 | v1.1 | 2026-05-20 | 对齐 DM v1.1：`bus_no` 采番、住院三级读查询、管理病区跨聚合编排、仓储派生方法表 |
 

@@ -23,6 +23,7 @@ import com.zxplat.domain.workflow.activitydefinition.command.CreateActivityDefin
 import com.zxplat.domain.workflow.activitydefinition.command.ImportActivityCatalogCommand;
 import com.zxplat.domain.workflow.activitydefinition.command.ImportActivityCatalogResult;
 import com.zxplat.domain.workflow.activitydefinition.command.DeleteActivityDefinitionsCommand;
+import com.zxplat.domain.workflow.activitydefinition.command.RebindBuiltInActivityBusNoCommand;
 import com.zxplat.domain.workflow.activitydefinition.command.RetireActivityDefinitionsCommand;
 import com.zxplat.domain.workflow.activitydefinition.command.SyncActivityYbMappingCommand;
 import com.zxplat.domain.workflow.activitydefinition.command.UpdateActivityDefinitionCommand;
@@ -52,7 +53,8 @@ import lombok.RequiredArgsConstructor;
  *
  * <p>边界：本服务仅对 ActivityDefinition 聚合内写模型落库与事件发布负责；收费定价事实、医保网关交互等跨域事务由应用服务编排。</p>
  *
- * <p>产品内置项（{@link BuiltInActivityDefinitionConstants}）：禁止删除/停用、改名、改 {@code type_enum}/类目。</p>
+ * <p>产品内置项（{@link BuiltInActivityDefinitionConstants}）：皮试/代煎/采血费按 {@code bus_no} 识别（可改名，禁改编号/类型/类目/删停）；
+ * 嘱托按名称识别（禁改名/类型/类目/删停）。换编码见 {@link #rebindBuiltInActivityBusNo}（BR-ACTDEF-013）。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -81,7 +83,7 @@ public class ActivityDefinitionDomainService {
         Map<String, List<CreateActivityDefinitionCommand.ActivityDefinitionChildItemCommand>> childrenByBusNo = new HashMap<>();
 
         for (CreateActivityDefinitionCommand.CreateActivityDefinitionItemCommand item : items) {
-            // Gate：产品内置名已存在则禁止再建（按名解析须唯一）
+            // Gate：嘱托名已存在则禁止再建（嘱托仍按名唯一）
             this.assertCreateBuiltInNameAllowed(item.getName());
 
             ActivityDefinition definition = new ActivityDefinition();
@@ -161,6 +163,80 @@ public class ActivityDefinitionDomainService {
     }
 
     /**
+     * 换编码：将产品内置角色的保留 {@code bus_no} 换绑到目标目录项（类比换床）。
+     *
+     * <p>与日常编辑不同：本方法<strong>允许</strong>改写内置三项的编号身份；原持有者与目标对调
+     * {@code bus_no}。历史医嘱仍挂旧主键；后续皮试/代煎/采血费链路按保留号解析新主键（BR-ACTDEF-013）。</p>
+     *
+     * @param command 角色码 + 目标主键
+     */
+    public void rebindBuiltInActivityBusNo(RebindBuiltInActivityBusNoCommand command) {
+        // 前置校验：命令与角色码
+        if (command == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "换编码命令不能为空");
+        }
+        String roleCode = trimToNull(command.getRoleCode());
+        String reservedBusNo = BuiltInActivityDefinitionConstants.resolveBusNoByRole(roleCode);
+        if (reservedBusNo == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
+                "未知内置角色，仅支持皮试/代煎/采血费换编码");
+        }
+        Long targetId = command.getTargetActivityDefinitionId();
+        if (targetId == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "请选择要绑定的诊疗项目");
+        }
+
+        // 加载/组装聚合：目标项须存在且未删
+        ActivityDefinition target = activityDefinitionRepository.findById(targetId)
+            .orElseThrow(() -> new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_NOT_FOUND, "目标诊疗项目不存在或已删除"));
+        // 嘱托按名识别，禁止占用写死编号身份
+        if (BuiltInActivityDefinitionConstants.isBuiltInNameOnly(target.getName())) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
+                "嘱托项目不能绑定为皮试/代煎/采血费编码身份");
+        }
+        // 目标已是该角色则幂等返回
+        if (reservedBusNo.equals(trimToNull(target.getBusNo()))) {
+            return;
+        }
+
+        ActivityDefinition holder = activityDefinitionRepository.findByBusNo(reservedBusNo).orElse(null);
+        // 目标已持有该号（软删过滤后不应走到此，双检）
+        if (holder != null && Objects.equals(holder.getId(), target.getId())) {
+            return;
+        }
+
+        String targetOldBusNo = trimToNull(target.getBusNo());
+        if (targetOldBusNo == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "目标诊疗项目业务编码为空，无法换绑");
+        }
+
+        List<ActivityDefinition> toSave = new ArrayList<>();
+        // 原持有者存在：对调编号（类比换床互换）
+        if (holder != null) {
+            holder.setBusNo(targetOldBusNo);
+            toSave.add(holder);
+        }
+        target.setBusNo(reservedBusNo);
+        toSave.add(target);
+
+        // 持久化
+        activityDefinitionRepository.saveAll(toSave);
+        activityDefinitionRepository.flush();
+
+        // 发布事件：两侧 busNo 变更通知读模型
+        for (ActivityDefinition definition : toSave) {
+            domainEventPublisher.publish(
+                new ActivityDefinitionUpdatedEvent(definition.getId(), FieldNameConstants.BUS_NO));
+        }
+    }
+
+    /**
      * 维护诊疗项目。
      *
      * @param command 命令（支持 item/items）
@@ -183,9 +259,9 @@ public class ActivityDefinitionDomainService {
             }
 
             ActivityDefinition definition = this.loadActivityDefinition(item.getId());
-            // Gate：产品内置项禁止改名/改类型/改类目；非内置禁止抢占内置名
+            // Gate：内置项身份门禁（编号三项可改名；嘱托禁改名）；维护命令不改 bus_no，传 null
             this.assertBuiltInIdentityUpdateAllowed(
-                definition, item.getName(), item.getCategoryCode(), item.getTypeEnum());
+                definition, item.getName(), item.getCategoryCode(), item.getTypeEnum(), null);
             List<String> changedFields = new ArrayList<>();
 
             // 逐字段更新：命令字段为空时不覆盖历史值（与“可编辑字段集合”语义一致）。
@@ -445,7 +521,7 @@ public class ActivityDefinitionDomainService {
         for (ActivityDefinition definition : definitions) {
             // Gate：产品内置诊疗项目禁止停用
             this.assertBuiltInNotRemovable(definition, "停用");
-            definition.retire();
+            definition.retire(command.getOperatorId());
         }
 
         activityDefinitionRepository.saveAll(definitions);
@@ -632,9 +708,9 @@ public class ActivityDefinitionDomainService {
                     // 子项写入依赖聚合根主键，落库后再构建并保存。
                 } else {
                     ActivityDefinition updated = target;
-                    // Gate：产品内置项禁止改名/改类型/改类目；导入同口径
+                    // Gate：导入同口径内置身份门禁（编号三项可改名；嘱托禁改名）
                     this.assertBuiltInIdentityUpdateAllowed(
-                        updated, row.getName(), row.getCategoryCode(), row.getTypeEnum());
+                        updated, row.getName(), row.getCategoryCode(), row.getTypeEnum(), row.getBusNo());
                     updated.setCategoryCode(row.getCategoryCode());
                     updated.setName(row.getName());
                     updated.setPackageUnitCode(row.getPackageUnitCode());
@@ -784,16 +860,16 @@ public class ActivityDefinitionDomainService {
     }
 
     /**
-     * 新建门禁：产品内置名称若已存在未删行，禁止再建（按名解析须唯一）。
+     * 新建门禁：嘱托名若已存在未删行，禁止再建（嘱托仍按名解析）。
      *
      * @param name 拟创建名称
      */
     private void assertCreateBuiltInNameAllowed(String name) {
         String trimmed = trimToNull(name);
-        if (trimmed == null || !BuiltInActivityDefinitionConstants.isBuiltInName(trimmed)) {
+        if (trimmed == null || !BuiltInActivityDefinitionConstants.isBuiltInNameOnly(trimmed)) {
             return;
         }
-        // 内置名已落库则拒绝再建，避免「名称不唯一」拖垮皮试/嘱托等链路
+        // 嘱托已落库则拒绝再建，避免「名称不唯一」拖垮嘱托链路
         if (activityDefinitionRepository.existsByNameAndIsDeletedFalse(trimmed)) {
             throw new BusinessException(
                 ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
@@ -802,35 +878,82 @@ public class ActivityDefinitionDomainService {
     }
 
     /**
-     * 维护/导入门禁：内置项禁止改名、改类型、改类目；非内置禁止改名为内置保留名。
+     * 新建门禁：保留编号若已存在未删行，禁止再建（皮试/代煎/采血费按编号唯一）。
+     *
+     * @param busNo 拟写入业务编码；空则跳过（采番路径）
+     */
+    private void assertCreateBuiltInBusNoAllowed(String busNo) {
+        String trimmed = trimToNull(busNo);
+        if (trimmed == null || !BuiltInActivityDefinitionConstants.isBuiltInBusNo(trimmed)) {
+            return;
+        }
+        if (activityDefinitionRepository.existsByBusNo(trimmed)) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
+                "系统内置诊疗项目编号「" + trimmed + "」已存在，禁止重复创建");
+        }
+    }
+
+    /**
+     * 维护/导入门禁：编号内置可改名、禁改编号/类型/类目；嘱托禁改名/类型/类目；非内置禁止抢占。
      *
      * @param existing         当前聚合根
      * @param nextName         命令拟写名称（null 表示不改）
      * @param nextCategoryCode 命令拟写类目（null 表示不改）
      * @param nextTypeEnum     命令拟写类型（null 表示不改）
+     * @param nextBusNo        命令拟写编号（null 表示不改；导入可能带回）
      */
     private void assertBuiltInIdentityUpdateAllowed(
         ActivityDefinition existing,
         String nextName,
         String nextCategoryCode,
-        String nextTypeEnum) {
+        String nextTypeEnum,
+        String nextBusNo) {
         String currentName = trimToNull(existing.getName());
+        String currentBusNo = trimToNull(existing.getBusNo());
         String trimmedNextName = trimToNull(nextName);
+        String trimmedNextBusNo = trimToNull(nextBusNo);
+        boolean builtInByBusNo = BuiltInActivityDefinitionConstants.isBuiltInBusNo(currentBusNo);
+        boolean builtInByName = BuiltInActivityDefinitionConstants.isBuiltInNameOnly(currentName);
 
-        if (!BuiltInActivityDefinitionConstants.isBuiltInName(currentName)) {
-            // 非内置：禁止抢占内置保留名
+        if (!builtInByBusNo && !builtInByName) {
+            // 非内置：禁止抢占嘱托保留名
             if (trimmedNextName != null
-                && BuiltInActivityDefinitionConstants.isBuiltInName(trimmedNextName)
+                && BuiltInActivityDefinitionConstants.isBuiltInNameOnly(trimmedNextName)
                 && !trimmedNextName.equals(currentName)) {
                 throw new BusinessException(
                     ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
                     "「" + trimmedNextName + "」为系统内置诊疗项目名称，禁止占用");
             }
+            // 非内置：禁止抢占皮试/代煎/采血费保留编号
+            if (trimmedNextBusNo != null
+                && BuiltInActivityDefinitionConstants.isBuiltInBusNo(trimmedNextBusNo)
+                && !trimmedNextBusNo.equals(currentBusNo)) {
+                throw new BusinessException(
+                    ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
+                    "「" + trimmedNextBusNo + "」为系统内置诊疗项目编号，禁止占用");
+            }
             return;
         }
 
-        // 内置：名称不可变
-        if (trimmedNextName != null && !trimmedNextName.equals(currentName)) {
+        // 报错展示优先用名称，无名称则用业务编码
+        String display = currentBusNo;
+        if (currentName != null) {
+            display = currentName;
+        }
+
+        // 编号内置：业务编码不可改（身份锚点）
+        if (builtInByBusNo
+            && trimmedNextBusNo != null
+            && !trimmedNextBusNo.equals(currentBusNo)) {
+            throw new BusinessException(
+                ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
+                "系统内置诊疗项目「" + display + "」禁止修改业务编码");
+        }
+        // 嘱托：名称不可变（仍按名识别）
+        if (builtInByName
+            && trimmedNextName != null
+            && !trimmedNextName.equals(currentName)) {
             throw new BusinessException(
                 ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
                 "系统内置诊疗项目「" + currentName + "」禁止改名");
@@ -839,13 +962,13 @@ public class ActivityDefinitionDomainService {
         if (nextTypeEnum != null && !Objects.equals(existing.getTypeEnum(), nextTypeEnum)) {
             throw new BusinessException(
                 ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
-                "系统内置诊疗项目「" + currentName + "」禁止修改类型");
+                "系统内置诊疗项目「" + display + "」禁止修改类型");
         }
-        // 内置：类目不可变（嘱托 category=52 等与写死链路绑定）
+        // 内置：类目不可变（嘱托 category=52、采血费/皮试 22、代煎 31）
         if (nextCategoryCode != null && !Objects.equals(existing.getCategoryCode(), nextCategoryCode)) {
             throw new BusinessException(
                 ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
-                "系统内置诊疗项目「" + currentName + "」禁止修改类目");
+                "系统内置诊疗项目「" + display + "」禁止修改类目");
         }
     }
 
@@ -857,22 +980,35 @@ public class ActivityDefinitionDomainService {
      */
     private void assertBuiltInNotRemovable(ActivityDefinition definition, String actionLabel) {
         String name = trimToNull(definition.getName());
-        if (!BuiltInActivityDefinitionConstants.isBuiltInName(name)) {
+        String busNo = trimToNull(definition.getBusNo());
+        if (!BuiltInActivityDefinitionConstants.isBuiltIn(busNo, name)) {
             return;
+        }
+        // 报错展示优先用名称，无名称则用业务编码
+        String display = busNo;
+        if (name != null) {
+            display = name;
         }
         throw new BusinessException(
             ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT,
-            "系统内置诊疗项目「" + name + "」禁止" + actionLabel);
+            "系统内置诊疗项目「" + display + "」禁止" + actionLabel);
     }
 
     /**
      * 采番一条未被占用的诊疗业务编码；冲突则继续取下一号。
+     *
+     * <p>仅跳过产品写死内置三项（皮试/代煎/采血费，BR-ACTDEF-012）；不封死整段 {@code AD99…}。
+     * 自然递增若到达该区段，跳过这三项后从 {@code AD99000004} 继续。</p>
      *
      * @return 未占用的业务编码
      */
     private String allocateUniqueBusNo() {
         for (int attempt = 0; attempt < BUS_NO_ALLOCATE_MAX_ATTEMPTS; attempt++) {
             String busNo = this.generateBusNo();
+            // 跳过写死内置三项，避免撞上皮试/代煎/采血费身份锚点；不排除其它 AD99…
+            if (BuiltInActivityDefinitionConstants.isBuiltInBusNo(busNo)) {
+                continue;
+            }
             if (!activityDefinitionRepository.existsByBusNo(busNo)) {
                 return busNo;
             }

@@ -1,4 +1,6 @@
 import type {
+  AwaitHookCompleteDecisionRequest,
+  AwaitHookCompleteDecisionResponse,
   CancelOutpatientReceptionRequest,
   CancelOutpatientReceptionResponse,
   CompleteOutpatientEncounterRequest,
@@ -43,7 +45,28 @@ export async function httpCompleteOutpatientEncounter(
       operatorId: preserveApiIdForRequest(body.operatorId),
       completedAt: body.completedAt,
       summary: body.summary,
+      approvedDecisionRequestId: body.approvedDecisionRequestId,
     },
+  );
+}
+
+/**
+ * 医生站：单次长等待 WPF 合规决策（HIS DeferredResult 推送终态）。
+ *
+ * @param body 待确认会话
+ * @param timeoutMs 应 ≥ 剩余 TTL + 余量（默认 130s）
+ */
+export async function httpAwaitHookCompleteDecision(
+  body: AwaitHookCompleteDecisionRequest,
+  timeoutMs = 130_000,
+): Promise<AwaitHookCompleteDecisionResponse> {
+  return publicRequestClient.post<AwaitHookCompleteDecisionResponse>(
+    '/cqsHookCompleteDecision/awaitDecision',
+    {
+      decisionRequestId: body.decisionRequestId,
+      awaitToken: body.awaitToken,
+    },
+    { timeout: timeoutMs },
   );
 }
 

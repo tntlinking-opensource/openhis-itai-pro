@@ -18,7 +18,9 @@ import java.time.LocalDateTime;
 /**
  * 药库盘点单写模型明细行（IF-WHS-ST-04/05）。
  *
- * <p>{@code profitLossQuantity} 映射持久化 {@code item_quantity}（盈亏，可负可零）；{@code actualQuantity} 映射 {@code total_quantity}。</p>
+ * <p>{@code profitLossQuantity} 映射持久化 {@code item_quantity}（盈亏，可负可零，拆零量）；
+ * {@code actualQuantity} 映射 {@code total_quantity}（实盘，拆零量）；
+ * {@code unitCode} 为操作单位（录入/展示单位），详情按该码把拆零量换回操作单位回显。</p>
  */
 @Data
 @Accessors(chain = true)
@@ -34,12 +36,12 @@ public class StocktakeLineDto {
     @Schema(description = "物品定义主键", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long itemId;
 
-    /** 盈亏数量 profitLossQuantity。 */
-    @Schema(description = "盈亏数量 profitLossQuantity", requiredMode = Schema.RequiredMode.REQUIRED)
+    /** 盈亏数量（拆零量；盈正亏负，可零）。 */
+    @Schema(description = "盈亏数量（拆零量；盈正亏负，可零）", requiredMode = Schema.RequiredMode.REQUIRED)
     private BigDecimal profitLossQuantity;
 
-    /** 实盘数量 actualQuantity。 */
-    @Schema(description = "实盘数量 actualQuantity")
+    /** 实盘数量（拆零量，≥0）。 */
+    @Schema(description = "实盘数量（拆零量，≥0）")
     private BigDecimal actualQuantity;
 
     /** 实盘金额 actualAmount。 */
@@ -50,8 +52,8 @@ public class StocktakeLineDto {
     @Schema(description = "盈亏金额 profitLossAmount")
     private BigDecimal profitLossAmount;
 
-    /** 计量单位编码。 */
-    @Schema(description = "计量单位编码", requiredMode = Schema.RequiredMode.REQUIRED)
+    /** 操作单位编码（录入/展示单位；数量字段仍为拆零量）。 */
+    @Schema(description = "操作单位编码（录入/展示单位；数量字段仍为拆零量）", requiredMode = Schema.RequiredMode.REQUIRED)
     private String unitCode;
 
     /** 批号。 */
@@ -79,4 +81,14 @@ public class StocktakeLineDto {
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = GeneralSharedConstants.DATE_TIME_PATTERN)
     @Schema(description = "业务发生时间 occurrenceTime")
     private LocalDateTime occurrenceTime;
+    /** 源货位主键（行级；选品只读）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 目的货位主键（行级）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
 }

@@ -39,16 +39,16 @@ public class ActivityExecutionLocationQueryService {
     private final ActivityExecutionLocationRepository repository;
 
     /**
-     * 按开立科室 + 诊疗定义解析可命中的执行规则：单品 + 匹配业务类型层 + 同大类默认。
+     * 按开立科室 + 诊疗定义解析可命中的执行规则：单品 + 匹配业务类型层 + 同大类默认（评核时刻为当前时钟）。
      *
-     * <p>医生站开立诊疗时消费。未维护业务类型层时行为与仅「单品 + 大类默认」一致。
-     * 其它业务类型（如开 DR 时配的 CT 室）不进入候选，避免串科室。</p>
+     * <p>等价于 {@link #listExecutionRulesForActivityResolution(Long, Long, String, String, LocalTime)}
+     * 传入 {@code atTime = null}。</p>
      *
      * @param organizationId 开立科室标识（就诊科室）
      * @param activityDefinitionId 诊疗定义标识
      * @param activityCategoryCode 活动类别编码；为空时仅返回项目级规则
      * @param activityTypeCode 业务类型码（AD {@code type_enum}）；可空，空则不叠加类型层
-     * @return 合并去重后的规则列表（排序：单品优先于类型层优先于大类，再按优先级）
+     * @return 当前时刻生效的规则列表（排序：单品优先于类型层优先于大类，再按优先级）
      * @throws BusinessException 开立科室或诊疗定义标识为空
      */
     public List<ExecutionRuleListQueryModel> listExecutionRulesForActivityResolution(
@@ -57,6 +57,33 @@ public class ActivityExecutionLocationQueryService {
         String activityCategoryCode,
         String activityTypeCode
     ) {
+        return this.listExecutionRulesForActivityResolution(
+            organizationId, activityDefinitionId, activityCategoryCode, activityTypeCode, null);
+    }
+
+    /**
+     * 按开立科室 + 诊疗定义解析可命中的执行规则：单品 + 匹配业务类型层 + 同大类默认，并按当日时段过滤。
+     *
+     * <p>医生站开立诊疗 / 申请单落库消费。未维护业务类型层时行为与仅「单品 + 大类默认」一致。
+     * 其它业务类型（如开 DR 时配的 CT 室）不进入候选，避免串科室。
+     * 仅返回 {@code start_time}/{@code end_time} 覆盖评核时刻的行；双空时段视为全天。
+     * 时段外无命中时返回空列表，由应用层按 BR-ACT-EXEC-005 回落开立科室。</p>
+     *
+     * @param organizationId 开立科室标识（就诊科室）
+     * @param activityDefinitionId 诊疗定义标识
+     * @param activityCategoryCode 活动类别编码；为空时仅返回项目级规则
+     * @param activityTypeCode 业务类型码（AD {@code type_enum}）；可空，空则不叠加类型层
+     * @param atTime 评核时刻；{@code null} 时使用当前时刻（与取药科室 {@code ServiceLocationTemplate} 同口径）
+     * @return 合并去重且时段命中的规则列表（排序：单品优先于类型层优先于大类，再按优先级）
+     * @throws BusinessException 开立科室或诊疗定义标识为空
+     */
+    public List<ExecutionRuleListQueryModel> listExecutionRulesForActivityResolution(
+        Long organizationId,
+        Long activityDefinitionId,
+        String activityCategoryCode,
+        String activityTypeCode,
+        LocalTime atTime
+    ) {
         // Gate：开立科室为空则无法按就诊科室过滤规则
         if (organizationId == null) {
             throw new BusinessException(ErrorCodeConstants.ACTIVITY_EXECUTION_LOCATION_INVALID_ARGUMENT, "开立科室标识不能为空");
@@ -64,6 +91,11 @@ public class ActivityExecutionLocationQueryService {
         // Gate：诊疗定义为空则无法定位单品层与上层回退上下文
         if (activityDefinitionId == null) {
             throw new BusinessException(ErrorCodeConstants.ACTIVITY_EXECUTION_LOCATION_INVALID_ARGUMENT, "诊疗定义标识不能为空");
+        }
+        // 未传评核时刻时按服务器当前时钟，保证时段窗与取药科室一致
+        LocalTime effectiveAt = atTime;
+        if (effectiveAt == null) {
+            effectiveAt = LocalTime.now();
         }
         Map<Long, ActivityExecutionLocation> uniqueRules = new HashMap<>();
         // Loop：先收项目级规则（最细粒度，覆盖类型层与大类）
@@ -92,7 +124,13 @@ public class ActivityExecutionLocationQueryService {
                 }
             }
         }
-        List<ActivityExecutionLocation> rules = new ArrayList<>(uniqueRules.values());
+        List<ActivityExecutionLocation> rules = new ArrayList<>();
+        // Loop：丢掉评核时刻不在生效时段内的规则，时段外由应用层回落开立科
+        for (ActivityExecutionLocation rule : uniqueRules.values()) {
+            if (this.hitAt(rule, effectiveAt)) {
+                rules.add(rule);
+            }
+        }
         this.sortRulesForDisplay(rules);
         List<ExecutionRuleListQueryModel> result = new ArrayList<>();
         // Loop：实体投影为列表读模型

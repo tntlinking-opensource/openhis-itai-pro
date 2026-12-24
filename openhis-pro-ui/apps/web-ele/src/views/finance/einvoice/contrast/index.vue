@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 博思收费对照列表（L2）：L2ListShell + L2QueryBar。
+ */
 import type { ChargeContrastDto, PageContrastsRequest } from '#/api/einvoice-boss/contrast';
 
 import { computed, onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 import { useAccess } from '@zxplat/access';
-
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import {
   ElButton,
@@ -18,10 +17,15 @@ import {
   ElInput,
   ElMessage,
   ElMessageBox,
+  ElTable,
+  ElTableColumn,
 } from 'element-plus';
 
 import { deleteContrastApi, pageContrastsApi, saveContrastApi } from '#/api/einvoice-boss/contrast';
 import { useRequest } from '#/hooks/use-request';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({
   name: 'EinvoiceContrast',
@@ -38,6 +42,7 @@ const editingId = ref<string | undefined>();
 const queryParams = reactive<PageContrastsRequest>({
   pageNo: 1,
   pageSize: 20,
+  keyword: '',
 });
 
 const formModel = reactive({
@@ -51,32 +56,28 @@ const { run: runList, loading: listLoading } = useRequest(pageContrastsApi, { ma
 const { run: runSave, loading: saveLoading } = useRequest(saveContrastApi, { manual: true });
 const { run: runDelete, loading: deleteLoading } = useRequest(deleteContrastApi, { manual: true });
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    label: '关键词',
-    prop: 'keyword',
-    type: 'input',
-    placeholder: '院内编码 / 博思编码 / 名称',
-  },
-]);
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
 
-const tableColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 58, fixed: 'left' },
-  { prop: 'internalCode', label: '院内编码', minWidth: 120, showOverflowTooltip: true },
-  { prop: 'bossChargeCode', label: '博思收费编码', minWidth: 140, showOverflowTooltip: true },
-  { prop: 'bossChargeName', label: '博思收费名称', minWidth: 160, showOverflowTooltip: true },
-  { prop: 'orgId', label: '机构', width: 100, slot: 'orgId' },
-  { prop: 'updatedAt', label: '更新时间', minWidth: 150, slot: 'updatedAt' },
-  { prop: 'action', label: '操作', fixed: 'right', width: 140, align: 'center', slot: 'action' },
-];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
+/** 格式化列表时间 */
 function formatDateTime(value?: string) {
   if (!value) {
-    return '-';
+    return '--';
   }
   return value.replace('T', ' ').slice(0, 16);
 }
 
+/** 清空弹窗表单 */
 function resetFormModel() {
   formModel.internalCode = '';
   formModel.bossChargeCode = '';
@@ -84,41 +85,50 @@ function resetFormModel() {
   formModel.orgId = '';
 }
 
-async function getList(params?: PageContrastsRequest) {
-  const p = { ...queryParams, ...(params ?? {}) };
+/** 分页拉列表 */
+async function getList() {
   const result = await runList({
-    keyword: p.keyword?.trim() || undefined,
-    pageNo: p.pageNo,
-    pageSize: p.pageSize,
+    keyword: queryParams.keyword?.trim() || undefined,
+    pageNo: queryParams.pageNo,
+    pageSize: queryParams.pageSize,
   });
   tableData.value = result?.rows ?? [];
   total.value = Number(result?.total ?? 0);
 }
 
-function handleQuery(params: PageContrastsRequest) {
-  Object.assign(queryParams, params);
-  void getList(params);
+/** 查询回到第一页 */
+function handleSearch() {
+  queryParams.pageNo = 1;
+  void getList();
 }
 
+/** 关键词回车搜索 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 重置筛选 */
 function handleReset() {
   queryParams.keyword = '';
   queryParams.pageNo = 1;
   void getList();
 }
 
-/** 分页变更（TableLayout 契约为 page/limit） */
+/** 底栏分页 */
 function handlePagination(pagination: { page: number; limit: number }) {
   queryParams.pageNo = pagination.page;
   queryParams.pageSize = pagination.limit;
   void getList();
 }
 
+/** 打开新增 */
 function openCreate() {
   editingId.value = undefined;
   resetFormModel();
   dialogVisible.value = true;
 }
 
+/** 打开编辑 */
 function openEdit(row: ChargeContrastDto) {
   editingId.value = row.id;
   formModel.internalCode = row.internalCode ?? '';
@@ -128,6 +138,7 @@ function openEdit(row: ChargeContrastDto) {
   dialogVisible.value = true;
 }
 
+/** 保存对照 */
 async function handleSave() {
   const internalCode = formModel.internalCode.trim();
   const bossChargeCode = formModel.bossChargeCode.trim();
@@ -149,6 +160,7 @@ async function handleSave() {
   await getList();
 }
 
+/** 删除对照 */
 async function handleDelete(row: ChargeContrastDto) {
   if (!row.id) {
     return;
@@ -169,41 +181,115 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page auto-content-height>
-    <TableLayout
-      v-model:query-params="queryParams"
-      :table-columns="tableColumns"
-      :table-data="tableData"
-      :form-items="formItems"
-      :loading="listLoading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      show-pagination
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template v-if="canManage" #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="listLoading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词" wide>
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="院内编码 / 博思编码 / 名称"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template v-if="canManage" #toolbar>
         <ElButton type="primary" @click="openCreate">新增对照</ElButton>
       </template>
 
-      <template #orgId="{ row }">
-        {{ row.orgId || '租户默认' }}
-      </template>
-
-      <template #updatedAt="{ row }">
-        {{ formatDateTime(row.updatedAt) }}
-      </template>
-
-      <template #action="{ row }">
-        <template v-if="canManage">
-          <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-          <ElButton link type="danger" :loading="deleteLoading" @click="handleDelete(row)">
-            删除
-          </ElButton>
-        </template>
-        <span v-else class="text-[var(--el-text-color-placeholder)]">-</span>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="listLoading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="internalCode"
+          label="院内编码"
+          min-width="120"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.internalCode) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="bossChargeCode"
+          label="博思收费编码"
+          min-width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.bossChargeCode) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="bossChargeName"
+          label="博思收费名称"
+          min-width="160"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.bossChargeName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="orgId" label="机构" width="100" align="center">
+          <template #default="{ row }">
+            {{ row.orgId ? cellText(row.orgId) : '租户默认' }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="updatedAt" label="更新时间" min-width="150" align="center">
+          <template #default="{ row }">
+            {{ formatDateTime(row.updatedAt) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="140" align="center" fixed="right">
+          <template #default="{ row }">
+            <template v-if="canManage">
+              <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+              <ElButton link type="danger" :loading="deleteLoading" @click="handleDelete(row)">
+                删除
+              </ElButton>
+            </template>
+            <span v-else class="text-[var(--el-text-color-placeholder)]">--</span>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog
       v-model="dialogVisible"

@@ -59,6 +59,12 @@ public class CreateInboundReceiptCommand extends BatchCommand<CreateInboundRecei
         private String purposeTypeEnum;
         /** 目标位置主键。 */
         private Long purposeLocationId;
+        /**
+         * 目标货位主键（目的库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}；同意入账时写入库存自然键货位维。</p>
+         */
+        private Long purposeLocationStoreId;
         /** 供应商主键。 */
         private Long supplierId;
         /** 批号。 */

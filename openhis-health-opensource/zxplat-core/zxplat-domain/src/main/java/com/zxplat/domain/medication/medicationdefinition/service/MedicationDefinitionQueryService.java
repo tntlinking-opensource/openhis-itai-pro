@@ -299,6 +299,13 @@ public class MedicationDefinitionQueryService {
         model.setActiveFlag(definition.getActiveFlag());
         model.setYbMatchFlag(definition.getYbMatchFlag());
         model.setYbNo(definition.getYbNo());
+        model.setEthnicMedicineTypeCode(definition.getEthnicMedicineTypeCode());
+        model.setCreatedBy(definition.getCreatedBy());
+        model.setCreatedAt(definition.getCreatedAt());
+        model.setUpdatedBy(definition.getUpdatedBy());
+        model.setUpdatedAt(definition.getUpdatedAt());
+        model.setStoppedBy(definition.getStoppedBy());
+        model.setStoppedAt(definition.getStoppedAt());
         model.setTotalVolume(definition.getTotalVolume());
         model.setMinUnit(definition.getMinUnit());
         model.setMaxUnit(definition.getMaxUnit());
@@ -336,7 +343,7 @@ public class MedicationDefinitionQueryService {
                 if (StringUtils.isNotEmpty(query.getCategoryCode())) {
                     predicates.add(cb.equal(root.get(FieldNameConstants.CATEGORY_CODE), query.getCategoryCode().trim()));
                 }
-                // 重点药类型（四旗）：null/空不限
+                // 重点药类型（五旗）：null/空不限
                 Predicate keyDrugPredicate =
                     this.buildKeyDrugTypePredicate(root, cb, query.getKeyDrugType());
                 if (keyDrugPredicate != null) {
@@ -362,6 +369,18 @@ public class MedicationDefinitionQueryService {
                 if (StringUtils.isNotEmpty(query.getYbNo())) {
                     String ybLike = SearchCodeUtil.toCaseInsensitiveLikePattern(query.getYbNo().trim());
                     predicates.add(cb.like(cb.lower(root.get(FieldNameConstants.YB_NO)), ybLike));
+                }
+                // 民族药类型精确：空不限（ZI01/ZI02/ZI03）
+                if (StringUtils.isNotEmpty(query.getEthnicMedicineTypeCode())) {
+                    predicates.add(cb.equal(
+                        root.get("ethnicMedicineTypeCode"),
+                        query.getEthnicMedicineTypeCode().trim()));
+                }
+                // 操作人：创建/更新（用户主键）或停用（医务人员主键）任一命中
+                Predicate operatorPredicate = this.buildOperatorPredicate(
+                    root, cb, query.getOperatorId(), query.getOperatorUserId());
+                if (operatorPredicate != null) {
+                    predicates.add(operatorPredicate);
                 }
                 if (StringUtils.isNotEmpty(query.getKeyword())) {
                     String trimmed = query.getKeyword().trim();
@@ -393,6 +412,34 @@ public class MedicationDefinitionQueryService {
             }
             return cb.and(predicates.toArray(Predicate[]::new));
         };
+    }
+
+    /**
+     * 操作人筛选谓词：命中创建人/更新人（用户主键）或停用人（医务人员主键）。
+     *
+     * @param root             药典 root
+     * @param cb               CriteriaBuilder
+     * @param operatorId       停用人医务人员主键；可空
+     * @param operatorUserId   绑定系统用户主键；可空
+     * @return 谓词；二者皆空时 null
+     */
+    private Predicate buildOperatorPredicate(
+        Root<MedicationDefinition> root,
+        CriteriaBuilder cb,
+        Long operatorId,
+        Long operatorUserId) {
+        List<Predicate> parts = new ArrayList<>();
+        if (operatorUserId != null) {
+            parts.add(cb.equal(root.get("createdBy"), operatorUserId));
+            parts.add(cb.equal(root.get("updatedBy"), operatorUserId));
+        }
+        if (operatorId != null) {
+            parts.add(cb.equal(root.get("stoppedBy"), operatorId));
+        }
+        if (parts.isEmpty()) {
+            return null;
+        }
+        return cb.or(parts.toArray(Predicate[]::new));
     }
 
     /**
@@ -683,6 +730,7 @@ public class MedicationDefinitionQueryService {
         model.setBusNo(definition.getBusNo());
         model.setName(definition.getName());
         model.setYbNo(definition.getYbNo());
+        model.setEthnicMedicineTypeCode(definition.getEthnicMedicineTypeCode());
         model.setDoseFormCode(definition.getDoseFormCode());
         model.setDosageInstruction(definition.getDosageInstruction());
         model.setStatusEnum(definition.getStatusEnum());
@@ -691,11 +739,13 @@ public class MedicationDefinitionQueryService {
         model.setBasicFlag(definition.getBasicFlag());
         model.setNationalMonitorFlag(definition.getNationalMonitorFlag());
         model.setCentralPurchaseFlag(definition.getCentralPurchaseFlag());
+        model.setOneRetreatTwoAntiFlag(definition.getOneRetreatTwoAntiFlag());
         model.setSkinTestFlag(definition.getSkinTestFlag());
         model.setInjectFlag(definition.getInjectFlag());
         model.setChildrenFlag(definition.getChildrenFlag());
         model.setSelfFlag(definition.getSelfFlag());
         model.setAntibioticFlag(definition.getAntibioticFlag());
+        model.setDefaultMarkupRate(definition.getDefaultMarkupRate());
         model.setAntibioticCode(definition.getAntibioticCode());
         model.setMinRateCode(definition.getMinRateCode());
         model.setMaxRateCode(definition.getMaxRateCode());
@@ -790,6 +840,58 @@ public class MedicationDefinitionQueryService {
             return Collections.emptyList();
         }
         return medicationDefinitionRepository.findByOrgIdInAndBusNoIn(List.of(orgId), busNos);
+    }
+
+    /**
+     * 批量查询机构内已存在的医保编码（未删除；医保饮片导入幂等跳过）。
+     *
+     * <p>医保码过多时按 {@link GeneralSharedConstants#ID_IN_QUERY_CHUNK_SIZE} 分批 IN。</p>
+     *
+     * @param orgId 机构主键
+     * @param ybNos 待比对医保编码集合
+     * @return 库内已存在的医保编码子集；入参无效时返回空集
+     */
+    public Set<String> findExistingYbNosByOrgId(Long orgId, Collection<String> ybNos) {
+        if (orgId == null || ybNos == null || ybNos.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Set<String> normalized = new HashSet<>();
+        for (String ybNo : ybNos) {
+            String trimmed = StringUtils.trimToNull(ybNo);
+            if (trimmed != null) {
+                normalized.add(trimmed);
+            }
+        }
+        if (normalized.isEmpty()) {
+            return Collections.emptySet();
+        }
+        List<String> ybNoList = new ArrayList<>(normalized);
+        Set<String> existing = new HashSet<>();
+        int chunkSize = GeneralSharedConstants.ID_IN_QUERY_CHUNK_SIZE;
+        int from = 0;
+        while (from < ybNoList.size()) {
+            int to = from + chunkSize;
+            if (to > ybNoList.size()) {
+                to = ybNoList.size();
+            }
+            List<String> slice = new ArrayList<>(ybNoList.subList(from, to));
+            Specification<MedicationDefinition> specification = (root, criteriaQuery, cb) -> cb.and(
+                cb.equal(root.get(FieldNameConstants.ORG_ID), orgId),
+                root.get(FieldNameConstants.YB_NO).in(slice),
+                cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+            List<MedicationDefinition> rows = this.medicationDefinitionRepository.findAll(specification);
+            for (MedicationDefinition row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                String hit = StringUtils.trimToNull(row.getYbNo());
+                if (hit != null) {
+                    existing.add(hit);
+                }
+            }
+            from = to;
+        }
+        return existing;
     }
 
     /**
@@ -1186,7 +1288,7 @@ public class MedicationDefinitionQueryService {
     /**
      * 按主键批量解析重点药标识（AS-RPT-011 性能路径：仅窗内出现的 productId，禁止全库扫目录）。
      *
-     * <p>投影含四旗布尔与药品性质码，供基药/监控/集采/抗生素/麻/精一/精二分桶。</p>
+     * <p>投影含五旗布尔与药品性质码，供基药/监控/集采/抗生素/一退两抗/麻/精一/精二分桶。</p>
      *
      * @param ids 药典主键集合；空返回空 Map
      * @return id → 重点药投影；已软删行不写入
@@ -1210,6 +1312,7 @@ public class MedicationDefinitionQueryService {
             flags.setNationalMonitorFlag(row.getNationalMonitorFlag());
             flags.setCentralPurchaseFlag(row.getCentralPurchaseFlag());
             flags.setAntibioticFlag(row.getAntibioticFlag());
+            flags.setOneRetreatTwoAntiFlag(row.getOneRetreatTwoAntiFlag());
             flags.setPharmacologyCategoryCode(row.getPharmacologyCategoryCode());
             result.put(row.getId(), flags);
         }
@@ -1378,6 +1481,10 @@ public class MedicationDefinitionQueryService {
         // 抗生素与基药等同构：筛 antibiotic_flag = true
         if (type == KeyDrugType.ANTIBIOTIC) {
             return FieldNameConstants.ANTIBIOTIC_FLAG;
+        }
+        // 一退两抗与基药等同构：筛 one_retreat_two_anti_flag = true
+        if (type == KeyDrugType.ONE_RETREAT_TWO_ANTI) {
+            return FieldNameConstants.ONE_RETREAT_TWO_ANTI_FLAG;
         }
         return null;
     }

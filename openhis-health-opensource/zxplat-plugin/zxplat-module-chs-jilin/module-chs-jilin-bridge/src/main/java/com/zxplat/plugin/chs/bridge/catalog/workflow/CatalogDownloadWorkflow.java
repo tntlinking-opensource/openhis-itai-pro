@@ -91,10 +91,13 @@ public class CatalogDownloadWorkflow implements CatalogDownloadAccess {
         log.info("[catalog-dl][phase1-done] versionCount={} 提交异步入库", manifests.size());
 
         if (manifests.isEmpty()) {
+            String emptyMsg = phase1.platformAlreadyLatest()
+                ? "目录已是最新数据，无需下载新包"
+                : "无新版本 ZIP，未提交入库任务";
             return new CatalogDownloadJobStartResult()
                 .setInfno(ctx.infno())
                 .setTotalVersions(0)
-                .setMessage("无新版本 ZIP，未提交入库任务");
+                .setMessage(emptyMsg);
         }
 
         String jobId = catalogDownloadImportService.submitImport(
@@ -106,11 +109,14 @@ public class CatalogDownloadWorkflow implements CatalogDownloadAccess {
                 ctx.startVer(),
                 manifests));
 
+        String startMsg = phase1.platformAlreadyLatest()
+            ? "ZIP 拉取完成（已追至平台最新），正在后台解压、解析并入库，请轮询进度"
+            : "ZIP 拉取完成，正在后台解压、解析并入库，请轮询进度";
         return new CatalogDownloadJobStartResult()
             .setJobId(jobId)
             .setInfno(ctx.infno())
             .setTotalVersions(manifests.size())
-            .setMessage("ZIP 拉取完成，正在后台解压、解析并入库，请轮询进度");
+            .setMessage(startMsg);
     }
 
     @Override

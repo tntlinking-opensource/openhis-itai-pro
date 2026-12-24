@@ -29,6 +29,17 @@ public final class ChsErrorCodes {
      * <p>防止门诊收费扫错电子凭证/社保卡后，把他人医保挂到本就诊（串账）。</p>
      */
     public static final String PAYER_PATIENT_MISMATCH = "INS-C11";
+    /**
+     * 住院 2404/2405/2302 等须带入院参保地，禁止回落合同就医地（如 229900）冒充。
+     *
+     * <p>省异地患者入院登记参保地与清算经办不一致；报文头误送就医地会平台拒收，
+     * 若发生在 2305 成功之后还会造成本地反结回滚单边。</p>
+     */
+    public static final String INSUPLC_ADMDVS_REQUIRED = "INS-C12";
+    /**
+     * 医保平台 HTTP 连接/读超时（挂号待遇预览等查询硬超时后回前端可重试）。
+     */
+    public static final String PLATFORM_TIMEOUT = "INS-C13";
 
     /** 医保文件格式不支持或损坏，须院外洗成标准落地包后再导入 */
     public static final String NOTICE_FILE_UNSUPPORTED = "NOTICE_FILE_UNSUPPORTED";

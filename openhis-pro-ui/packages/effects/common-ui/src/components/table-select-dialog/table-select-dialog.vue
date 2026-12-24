@@ -3,7 +3,7 @@ import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
 
 import { computed, nextTick, ref, watch } from 'vue';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import { Filter, Table } from '@zxplat-core/table-layout-ui';
 
 import { ElButton, ElDialog, ElIcon, ElInput, ElTabPane, ElTabs } from 'element-plus';
 
@@ -65,7 +65,7 @@ const tableData = ref<TableSelectItem[]>([]);
 const loading = ref(false);
 const total = ref(0);
 const selectedRows = ref<TableSelectItem[]>([]);
-const tableLayoutRef = ref<any>(null);
+const tableLayoutRef = ref<InstanceType<typeof Table> | null>(null);
 
 // 是否启用前端全数据模式（只要传入 data 不为 null 即启用，允许空数组）
 const isClientMode = computed(() => props.data !== null && props.data !== undefined);
@@ -595,31 +595,32 @@ defineExpose({
     >
       <ElTabs v-model="activeTab" v-if="multiple" class="h-full">
         <ElTabPane label="选择列表" name="list" class="h-full">
-          <TableLayout
-            ref="tableLayoutRef"
-            :table-data="tableData"
-            :loading="loading"
-            :total="total"
-            :query-params="queryParams"
-            :form-items="formItems"
-            :table-columns="tableColumnsWithSelection"
-            :show-top-query="true"
-            :show-side-query="showSideQuery"
-            :show-pagination="true"
-            :sider-data="siderData"
-            row-key="id"
-            border
-            size="default"
-            @query="handleQuery"
-            @reset="handleReset"
-            @pagination="handlePagination"
-            @selection-change="handleSelectionChange"
-            @row-click="handleRowClick"
-            :toolbar-config="{
-              zoom: false,
-              custom: false,
-            }"
-          />
+          <div class="table-select-dialog__list-shell">
+            <Filter
+              :query-params="queryParams"
+              :form-items="formItems"
+              @query="handleQuery"
+              @reset="handleReset"
+            />
+            <Table
+              ref="tableLayoutRef"
+              :table-data="tableData"
+              :loading="loading"
+              :total="total"
+              :query-params="queryParams"
+              :table-columns="tableColumnsWithSelection"
+              :show-pagination="true"
+              row-key="id"
+              border
+              @pagination="handlePagination"
+              @selection-change="handleSelectionChange"
+              @row-click="handleRowClick"
+              :toolbar-config="{
+                zoom: false,
+                custom: false,
+              }"
+            />
+          </div>
         </ElTabPane>
         <ElTabPane :label="`已选择(${selectedList.length})`" name="selected" class="h-full">
           <div class="flex h-full flex-col">
@@ -627,7 +628,7 @@ defineExpose({
               <span class="text-sm">已选择 {{ selectedList.length }} 项</span>
               <ElButton type="danger" link @click="handleClearSelected"> 清空全部 </ElButton>
             </div>
-            <TableLayout
+            <Table
               :table-data="selectedList"
               :loading="false"
               :total="selectedList.length"
@@ -635,51 +636,48 @@ defineExpose({
                 pageNo: 1,
                 pageSize: selectedList.length || 10,
               }"
-              :form-items="[]"
               :table-columns="selectedTableColumns"
-              :show-top-query="false"
               :show-pagination="false"
               :row-key="valueField"
               border
-              size="default"
               :toolbar-config="{
                 zoom: false,
                 custom: false,
               }"
-              :pagination="false"
             >
               <template #action="{ row }">
                 <ElButton type="danger" link @click="handleRemoveSelected(row)"> 删除 </ElButton>
               </template>
-            </TableLayout>
+            </Table>
           </div>
         </ElTabPane>
       </ElTabs>
-      <TableLayout
-        v-else
-        :table-data="tableData"
-        :loading="loading"
-        :total="total"
-        :query-params="queryParams"
-        :form-items="formItems"
-        :table-columns="tableColumnsWithSelection"
-        :show-top-query="true"
-        :show-side-query="showSideQuery"
-        :show-pagination="true"
-        :sider-data="siderData"
-        row-key="id"
-        border
-        size="default"
-        @query="handleQuery"
-        @reset="handleReset"
-        @pagination="handlePagination"
-        @selection-change="handleSelectionChange"
-        @row-click="handleRowClick"
-        :toolbar-config="{
-          zoom: false,
-          custom: false,
-        }"
-      />
+      <div v-else class="table-select-dialog__list-shell">
+        <Filter
+          :query-params="queryParams"
+          :form-items="formItems"
+          @query="handleQuery"
+          @reset="handleReset"
+        />
+        <Table
+          ref="tableLayoutRef"
+          :table-data="tableData"
+          :loading="loading"
+          :total="total"
+          :query-params="queryParams"
+          :table-columns="tableColumnsWithSelection"
+          :show-pagination="true"
+          row-key="id"
+          border
+          @pagination="handlePagination"
+          @selection-change="handleSelectionChange"
+          @row-click="handleRowClick"
+          :toolbar-config="{
+            zoom: false,
+            custom: false,
+          }"
+        />
+      </div>
       <template #footer>
         <div class="flex justify-end">
           <ElButton @click="dialogVisible = false">取消</ElButton>
@@ -691,6 +689,26 @@ defineExpose({
 </template>
 
 <style scoped>
+.table-select-dialog__list-shell {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  border: 1px solid #b0b5bf;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.table-select-dialog__list-shell :deep(.filter-container),
+.table-select-dialog__list-shell :deep(.query-filter) {
+  flex-shrink: 0;
+}
+
+.table-select-dialog__list-shell > :deep(.flex.min-h-0) {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 :deep(.vxe-table--body .vxe-body--row:hover) {
   cursor: pointer;
   background-color: #f5f7fa !important;

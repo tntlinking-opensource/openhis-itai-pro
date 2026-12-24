@@ -10,9 +10,12 @@ import type {
 import type { ApiOptionItem } from '#/types/api-response';
 import type { ReportPrintColumnDef } from '#/utils/print/print-report-list';
 
-import { computed, nextTick, onMounted, reactive, ref } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, toRef } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
+
+import { useAdaptiveLocationStoreFilter } from '#/composables/use-adaptive-location-store-filter';
+import { useSelectOptionKeywordFilter } from '#/composables/use-select-option-keyword-filter';
 
 import { Download, Printer, Refresh, Search, Setting } from '@element-plus/icons-vue';
 import {
@@ -85,7 +88,9 @@ interface QueryState {
   presentationMode: string;
   typeEnum?: string;
   sourceLocationId?: string;
+  sourceLocationStoreId?: string;
   purposeLocationId?: string;
+  purposeLocationStoreId?: string;
   /** 供应商主键；空=全部 */
   supplierId?: string;
   approvalTimeStart?: string;
@@ -105,7 +110,7 @@ interface DocumentDetailTableRow extends DocumentDetailRowDto {
 const props = defineProps<Props>();
 
 /** 列表列总数；仅单据号列（下标 0）按同 busNo 纵向合并。 */
-const TABLE_COLUMN_COUNT = 19;
+const TABLE_COLUMN_COUNT = 21;
 /** 仅合并「单据号」列。 */
 const DOC_LEVEL_COLUMN_INDEXES = new Set([0]);
 
@@ -114,7 +119,9 @@ const DETAIL_PRINT_COLUMNS: ReportPrintColumnDef[] = [
   { field: 'busNo', title: '单据号', align: 'center', widthWeight: 1.2 },
   { field: 'typeEnumText', title: '单据类型', align: 'center', widthWeight: 0.9 },
   { field: 'sourceLocationName', title: '源库位', align: 'center', widthWeight: 1 },
+  { field: 'sourceLocationStoreName', title: '源货位', align: 'center', widthWeight: 1 },
   { field: 'purposeLocationName', title: '目的库位', align: 'center', widthWeight: 1 },
+  { field: 'purposeLocationStoreName', title: '目的货位', align: 'center', widthWeight: 1 },
   { field: 'consumingOrganizationName', title: '领用科室', align: 'center', widthWeight: 1 },
   { field: 'supplierName', title: '供应商', align: 'center', widthWeight: 1 },
   { field: 'productName', title: '品名', align: 'center', widthWeight: 1.2 },
@@ -153,10 +160,21 @@ const sumItemQuantity = ref('');
 const sumRowCount = ref(0);
 const tableScrollRef = ref<InstanceType<typeof ReportTableScroll> | null>(null);
 
+/**
+ * 查询序号：快速改筛/切 Tab 时丢弃过期分页与合计回包。
+ */
+let querySeq = 0;
+
 const typeEnumOptions = ref<ApiOptionItem[]>([]);
 const sourceLocationOptions = ref<ApiOptionItem[]>([]);
 const purposeLocationOptions = ref<ApiOptionItem[]>([]);
 const supplierOptions = ref<ApiOptionItem[]>([]);
+/** 供应商下拉：名称 / 拼音 / 五笔过滤 */
+const {
+  displayedOptions: displayedSupplierOptions,
+  filterMethod: filterSupplierOptions,
+  onVisibleChange: onSupplierSelectVisibleChange,
+} = useSelectOptionKeywordFilter(supplierOptions);
 /** init 回包：重置/清空审批时间时回填默认当月。 */
 const pageInit = ref<LoadDocumentDetailFormInitResponse | null>(null);
 
@@ -165,6 +183,32 @@ const queryParams = reactive<QueryState>({
   pageSize: 20,
   presentationMode: DOCUMENT_DETAIL_PRESENTATION_DETAIL,
 });
+
+const sourceStoreFilter = useAdaptiveLocationStoreFilter({
+  resolveParentLocationIds: () => {
+    const id = String(queryParams.sourceLocationId ?? '').trim();
+    return id ? [id] : [];
+  },
+  locationStoreIdRef: toRef(queryParams, 'sourceLocationStoreId'),
+});
+
+const purposeStoreFilter = useAdaptiveLocationStoreFilter({
+  resolveParentLocationIds: () => {
+    const id = String(queryParams.purposeLocationId ?? '').trim();
+    return id ? [id] : [];
+  },
+  locationStoreIdRef: toRef(queryParams, 'purposeLocationStoreId'),
+});
+
+async function handleSourceLocationChange() {
+  await sourceStoreFilter.reload();
+  handleQuery();
+}
+
+async function handlePurposeLocationChange() {
+  await purposeStoreFilter.reload();
+  handleQuery();
+}
 
 /** 是否汇总 Tab。 */
 const isSummaryTab = computed(
@@ -378,6 +422,12 @@ function buildFilterRequest() {
     purposeLocationId: queryParams.purposeLocationId
       ? preserveApiIdForRequest(queryParams.purposeLocationId)
       : undefined,
+    sourceLocationStoreId: sourceStoreFilter.visible.value
+      ? sourceStoreFilter.preserveForRequest()
+      : undefined,
+    purposeLocationStoreId: purposeStoreFilter.visible.value
+      ? purposeStoreFilter.preserveForRequest()
+      : undefined,
     supplierId: queryParams.supplierId
       ? preserveApiIdForRequest(queryParams.supplierId)
       : undefined,
@@ -505,24 +555,40 @@ const { run: runInit, loading: initLoading } = useRequest(loadDocumentDetailForm
   },
 });
 
-const { run: runPage, loading: pageLoading } = useRequest(pageDocumentDetailsApi, {
-  manual: true,
-  onSuccess: (data) => {
-    applyTableRecords(data?.records ?? []);
-    total.value = Number(data?.total ?? 0);
+const { run: runPage, loading: pageLoading } = useRequest(
+  (body: Parameters<typeof pageDocumentDetailsApi>[0], seq: number) =>
+    pageDocumentDetailsApi(body).then((data) => ({ data, seq })),
+  {
+    manual: true,
+    onSuccess: (payload) => {
+      // 过期明细分页回包：丢弃
+      if (payload.seq !== querySeq) {
+        return;
+      }
+      applyTableRecords(payload.data?.records ?? []);
+      total.value = Number(payload.data?.total ?? 0);
+    },
   },
-});
+);
 
-const { run: runSum, loading: sumLoading } = useRequest(summarizeDocumentDetailsApi, {
-  manual: true,
-  onSuccess: (data) => {
-    sumTotalPrice.value = fmtReportNumber(data?.totalPriceSum, 2);
-    sumItemQuantity.value = formatQtyNatural(data?.itemQuantitySum);
-    sumRowCount.value = Number(data?.rowCount ?? 0);
-    // 汇总 Tab 用同一次合计回包的品规行，避免二次请求
-    summaryRows.value = data?.records ?? [];
+const { run: runSum, loading: sumLoading } = useRequest(
+  (body: Parameters<typeof summarizeDocumentDetailsApi>[0], seq: number) =>
+    summarizeDocumentDetailsApi(body).then((data) => ({ data, seq })),
+  {
+    manual: true,
+    onSuccess: (payload) => {
+      // 过期合计回包：丢弃，避免旧筛选项合计盖住新结果
+      if (payload.seq !== querySeq) {
+        return;
+      }
+      sumTotalPrice.value = fmtReportNumber(payload.data?.totalPriceSum, 2);
+      sumItemQuantity.value = formatQtyNatural(payload.data?.itemQuantitySum);
+      sumRowCount.value = Number(payload.data?.rowCount ?? 0);
+      // 汇总 Tab 用同一次合计回包的品规行，避免二次请求
+      summaryRows.value = payload.data?.records ?? [];
+    },
   },
-});
+);
 
 const { run: runExport, loading: exportLoading } = useRequest(exportDocumentDetailsApi, {
   manual: true,
@@ -582,7 +648,9 @@ function mapDetailPrintRows(source: DocumentDetailTableRow[]) {
         busNo: (v, row) => formatPrintDetailText(v, row),
         typeEnumText: (v, row) => formatPrintDetailText(v, row),
         sourceLocationName: (v, row) => formatPrintDetailText(v, row),
+        sourceLocationStoreName: (v, row) => formatPrintDetailText(v, row),
         purposeLocationName: (v, row) => formatPrintDetailText(v, row),
+        purposeLocationStoreName: (v, row) => formatPrintDetailText(v, row),
         consumingOrganizationName: (v, row) => formatPrintDetailText(v, row),
         supplierName: (v, row) => formatPrintDetailText(v, row),
         productName: (v) => formatPrintProductName(v),
@@ -655,15 +723,24 @@ async function getList() {
   if (!filter) {
     return;
   }
+  const seq = ++querySeq;
   if (isSummaryTab.value) {
+    // Pre：切汇总时清空明细，并先清空汇总行避免旧品规残留
     tableData.value = [];
     total.value = 0;
-    await runSum(filter);
-  } else {
     summaryRows.value = [];
+    sumTotalPrice.value = '';
+    sumItemQuantity.value = '';
+    sumRowCount.value = 0;
+    await runSum(filter, seq);
+  } else {
+    // Pre：切明细/重查时清空对侧汇总行与本页明细，避免关键字无命中仍显示旧行
+    summaryRows.value = [];
+    tableData.value = [];
+    total.value = 0;
     await Promise.all([
-      runPage({ ...filter, pageNo: queryParams.pageNo, pageSize: queryParams.pageSize }),
-      runSum(filter),
+      runPage({ ...filter, pageNo: queryParams.pageNo, pageSize: queryParams.pageSize }, seq),
+      runSum(filter, seq),
     ]);
   }
   await nextTick();
@@ -697,6 +774,8 @@ function handleReset() {
   queryParams.busNo = undefined;
   queryParams.sourceLocationId = undefined;
   queryParams.purposeLocationId = undefined;
+  sourceStoreFilter.clear();
+  purposeStoreFilter.clear();
   queryParams.supplierId = undefined;
   queryParams.pageNo = 1;
   void runInit({ domainScope: props.domainScope }).then(() => getList());
@@ -763,7 +842,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryParams as Record<string, unknown>">
@@ -793,13 +872,30 @@ onMounted(async () => {
                 filterable
                 placeholder="全部"
                 :class="REPORT_QUERY_CONTROL"
-                @change="handleQuery"
+                @change="handleSourceLocationChange"
               >
                 <ElOption
                   v-for="item in toSelectOptions(sourceLocationOptions)"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem v-if="sourceStoreFilter.visible.value" label="源货位">
+              <ElSelect
+                v-model="queryParams.sourceLocationStoreId"
+                clearable
+                filterable
+                placeholder="全部"
+                :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+              >
+                <ElOption
+                  v-for="item in sourceStoreFilter.locationStoreOptions.value"
+                  :key="String(item.value)"
+                  :label="item.label"
+                  :value="String(item.value)"
                 />
               </ElSelect>
             </ElFormItem>
@@ -810,7 +906,7 @@ onMounted(async () => {
                 filterable
                 placeholder="全部"
                 :class="REPORT_QUERY_CONTROL"
-                @change="handleQuery"
+                @change="handlePurposeLocationChange"
               >
                 <ElOption
                   v-for="item in toSelectOptions(purposeLocationOptions)"
@@ -820,9 +916,9 @@ onMounted(async () => {
                 />
               </ElSelect>
             </ElFormItem>
-            <ElFormItem label="供应商">
+            <ElFormItem v-if="purposeStoreFilter.visible.value" label="目的货位">
               <ElSelect
-                v-model="queryParams.supplierId"
+                v-model="queryParams.purposeLocationStoreId"
                 clearable
                 filterable
                 placeholder="全部"
@@ -830,28 +926,31 @@ onMounted(async () => {
                 @change="handleQuery"
               >
                 <ElOption
-                  v-for="item in toSelectOptions(supplierOptions)"
+                  v-for="item in purposeStoreFilter.locationStoreOptions.value"
+                  :key="String(item.value)"
+                  :label="item.label"
+                  :value="String(item.value)"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem label="供应商">
+              <ElSelect
+                v-model="queryParams.supplierId"
+                clearable
+                filterable
+                placeholder="全部（支持拼音）"
+                :class="REPORT_QUERY_CONTROL"
+                :filter-method="filterSupplierOptions"
+                @visible-change="onSupplierSelectVisibleChange"
+                @change="handleQuery"
+              >
+                <ElOption
+                  v-for="item in displayedSupplierOptions"
                   :key="item.value"
                   :label="item.label"
                   :value="item.value"
                 />
               </ElSelect>
-            </ElFormItem>
-            <ElFormItem label="审批时间">
-              <ElDatePicker
-                v-model="approvalDateRange"
-                type="datetimerange"
-                value-format="YYYY-MM-DD HH:mm:ss"
-                format="YYYY-MM-DD HH:mm:ss"
-                range-separator="至"
-                start-placeholder="开始时间"
-                end-placeholder="结束时间"
-                :clearable="false"
-                :default-time="approvalDateTimeDefaultTime"
-                :shortcuts="dateTimeRangeShortcuts"
-                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATETIMERANGE]"
-                @change="handleApprovalDateChange"
-              />
             </ElFormItem>
             <ElFormItem label="项目分类">
               <ElSelect
@@ -897,6 +996,23 @@ onMounted(async () => {
                 :class="REPORT_QUERY_CONTROL"
                 @keyup.enter="handleQuery"
                 @clear="handleQuery"
+              />
+            </ElFormItem>
+            <!-- 宽日期沉底：勿插在查询区中间，避免撑破列对齐 -->
+            <ElFormItem label="审批时间">
+              <ElDatePicker
+                v-model="approvalDateRange"
+                type="datetimerange"
+                value-format="YYYY-MM-DD HH:mm:ss"
+                format="YYYY-MM-DD HH:mm:ss"
+                range-separator="至"
+                start-placeholder="开始时间"
+                end-placeholder="结束时间"
+                :clearable="false"
+                :default-time="approvalDateTimeDefaultTime"
+                :shortcuts="dateTimeRangeShortcuts"
+                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATETIMERANGE]"
+                @change="handleApprovalDateChange"
               />
             </ElFormItem>
           </template>
@@ -1020,69 +1136,154 @@ onMounted(async () => {
               :span-method="tableSpanMethod"
               :row-class-name="tableRowClassName"
             >
-              <ElTableColumn label="单据号" min-width="136" fixed="left" show-overflow-tooltip>
+              <!--
+                列宽策略（L3 密表）：
+                - 短枚举/人名字/数量金额：定宽 width，禁止均分抢空间
+                - 品名：较大 min-width，吃剩余宽度
+                - 空值统一 --，减少「空洞列」观感
+              -->
+              <ElTableColumn
+                label="单据号"
+                width="148"
+                fixed="left"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
                   <span v-if="!isSubtotalRow(row)" :class="REPORT_TABLE_BUSNO">{{
-                    row.busNo
+                    row.busNo || '--'
                   }}</span>
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="单据类型" min-width="100" show-overflow-tooltip>
+              <ElTableColumn
+                label="单据类型"
+                width="96"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.typeEnumText }}
+                  {{ isSubtotalRow(row) ? '' : row.typeEnumText || '--' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="源库位" min-width="100" show-overflow-tooltip>
+              <ElTableColumn
+                label="源库位"
+                width="100"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.sourceLocationName }}
+                  {{ isSubtotalRow(row) ? '' : row.sourceLocationName || '--' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="目的库位" min-width="100" show-overflow-tooltip>
+              <ElTableColumn
+                label="源货位"
+                width="88"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.purposeLocationName }}
+                  {{ isSubtotalRow(row) ? '' : row.sourceLocationStoreName || '--' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="领用科室" min-width="100" show-overflow-tooltip>
+              <ElTableColumn
+                label="目的库位"
+                width="100"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.consumingOrganizationName }}
+                  {{ isSubtotalRow(row) ? '' : row.purposeLocationName || '--' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="供应商" min-width="108" show-overflow-tooltip>
+              <ElTableColumn
+                label="目的货位"
+                width="88"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.supplierName }}
+                  {{ isSubtotalRow(row) ? '' : row.purposeLocationStoreName || '--' }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                label="领用科室"
+                width="88"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ isSubtotalRow(row) ? '' : row.consumingOrganizationName || '--' }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn
+                label="供应商"
+                width="100"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
+                <template #default="{ row }">
+                  {{ isSubtotalRow(row) ? '' : row.supplierName || '--' }}
                 </template>
               </ElTableColumn>
               <ElTableColumn
                 label="品名"
-                min-width="132"
+                min-width="168"
+                align="center"
+                header-align="center"
                 show-overflow-tooltip
                 :class-name="REPORT_TABLE_COL_GROUP_START"
                 :label-class-name="REPORT_TABLE_COL_GROUP_START"
               >
                 <template #default="{ row }">
                   <span :class="{ 'document-detail-subtotal-label': isSubtotalRow(row) }">
-                    {{ row.productName }}
+                    {{ row.productName || '--' }}
                   </span>
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="编码" min-width="92" show-overflow-tooltip>
+              <ElTableColumn
+                label="编码"
+                width="100"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.productBusNo }}
+                  {{ isSubtotalRow(row) ? '' : row.productBusNo || '--' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="规格" min-width="92" show-overflow-tooltip>
+              <ElTableColumn
+                label="规格"
+                width="108"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.specification }}
+                  {{ isSubtotalRow(row) ? '' : row.specification || '--' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="批号" min-width="88" show-overflow-tooltip>
+              <ElTableColumn
+                label="批号"
+                width="96"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.lotNumber }}
+                  {{ isSubtotalRow(row) ? '' : row.lotNumber || '--' }}
                 </template>
               </ElTableColumn>
               <ElTableColumn
                 label="包装单位数量"
-                min-width="112"
+                width="108"
                 align="right"
                 header-align="right"
                 :class-name="`${REPORT_TABLE_NUM_CELL} ${REPORT_TABLE_COL_GROUP_START}`"
@@ -1092,7 +1293,7 @@ onMounted(async () => {
               </ElTableColumn>
               <ElTableColumn
                 label="最小单位数量"
-                min-width="112"
+                width="108"
                 align="right"
                 header-align="right"
                 :class-name="REPORT_TABLE_NUM_CELL"
@@ -1101,7 +1302,7 @@ onMounted(async () => {
               </ElTableColumn>
               <ElTableColumn
                 label="单价"
-                min-width="96"
+                width="92"
                 align="right"
                 header-align="right"
                 :class-name="REPORT_TABLE_NUM_CELL"
@@ -1110,8 +1311,9 @@ onMounted(async () => {
               </ElTableColumn>
               <ElTableColumn
                 label="金额"
-                min-width="108"
+                width="104"
                 align="right"
+                header-align="right"
                 :class-name="`${REPORT_TABLE_NUM_CELL} ${REPORT_TABLE_AMOUNT_CELL}`"
               >
                 <template #default="{ row }">
@@ -1122,8 +1324,9 @@ onMounted(async () => {
               </ElTableColumn>
               <ElTableColumn
                 label="账面"
-                min-width="76"
+                width="72"
                 align="right"
+                header-align="right"
                 :class-name="`${REPORT_TABLE_NUM_CELL} ${REPORT_TABLE_COL_GROUP_START}`"
                 :label-class-name="REPORT_TABLE_COL_GROUP_START"
               >
@@ -1135,8 +1338,9 @@ onMounted(async () => {
               </ElTableColumn>
               <ElTableColumn
                 label="实盘"
-                min-width="76"
+                width="72"
                 align="right"
+                header-align="right"
                 :class-name="REPORT_TABLE_NUM_CELL"
               >
                 <template #default="{ row }">
@@ -1149,8 +1353,9 @@ onMounted(async () => {
               </ElTableColumn>
               <ElTableColumn
                 label="盈亏量"
-                min-width="76"
+                width="72"
                 align="right"
+                header-align="right"
                 :class-name="REPORT_TABLE_NUM_CELL"
               >
                 <template #default="{ row }">
@@ -1163,21 +1368,35 @@ onMounted(async () => {
               </ElTableColumn>
               <ElTableColumn
                 label="制单人"
-                min-width="88"
+                width="72"
+                align="center"
+                header-align="center"
                 show-overflow-tooltip
                 :class-name="REPORT_TABLE_COL_GROUP_START"
                 :label-class-name="REPORT_TABLE_COL_GROUP_START"
               >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.applicantName }}
+                  {{ isSubtotalRow(row) ? '' : row.applicantName || '--' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="审批人" min-width="88" show-overflow-tooltip>
+              <ElTableColumn
+                label="审批人"
+                width="72"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
-                  {{ isSubtotalRow(row) ? '' : row.approverName }}
+                  {{ isSubtotalRow(row) ? '' : row.approverName || '--' }}
                 </template>
               </ElTableColumn>
-              <ElTableColumn label="审批时间" min-width="118" show-overflow-tooltip>
+              <ElTableColumn
+                label="审批时间"
+                width="156"
+                align="center"
+                header-align="center"
+                show-overflow-tooltip
+              >
                 <template #default="{ row }">
                   {{ formatApprovalTime(row.approvalTime, row) }}
                 </template>
@@ -1209,22 +1428,22 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-/* 小计行与明细同行高（ReportElTable td 35px） */
+/* 小计行：主题极浅底，与斑马区分但不抢戏 */
 :deep(.document-detail-subtotal-row > td.el-table__cell) {
-  height: 35px;
-  padding: 0;
+  height: auto;
+  padding: 6px 0;
   font-weight: 600;
-  background: var(--el-fill-color) !important;
+  background: color-mix(in srgb, var(--el-color-primary) 8%, #fff) !important;
 }
 
 :deep(.document-detail-subtotal-row > td.el-table__cell .cell) {
-  line-height: 1.35;
+  line-height: 1.4;
 }
 
 :deep(.el-table__body tr.document-detail-subtotal-row:hover > td.el-table__cell),
 :deep(.el-table__body tr.document-detail-subtotal-row:hover > td.el-table-fixed-column--left),
 :deep(.el-table__body tr.document-detail-subtotal-row:hover > td.el-table-fixed-column--right) {
-  background: var(--el-fill-color) !important;
+  background: color-mix(in srgb, var(--el-color-primary) 8%, #fff) !important;
 }
 
 :deep(.document-detail-subtotal-label),

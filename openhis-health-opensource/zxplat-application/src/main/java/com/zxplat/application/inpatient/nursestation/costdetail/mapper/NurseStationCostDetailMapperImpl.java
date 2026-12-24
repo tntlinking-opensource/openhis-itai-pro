@@ -18,6 +18,7 @@ import com.zxplat.application.inpatient.nursestation.inpatientbilling.support.Nu
 import com.zxplat.domain.administration.encounter.queries.InpatientEncounterPageQuery;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.constants.InpatientNurseStationConstants;
+import com.zxplat.framework.core.application.dto.OptionDto;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -131,10 +132,13 @@ public class NurseStationCostDetailMapperImpl implements NurseStationCostDetailM
     /**
      * 装配查询响应（IF-IP-CDT-02 Asm）。
      *
-     * @param presentationMode 展示模式
-     * @param detailLines      明细行；DETAIL 模式非空
-     * @param summaryLines     汇总行；SUMMARY 模式非空
-     * @param totals           合计块
+     * @param presentationMode          展示模式
+     * @param detailLines               明细行；DETAIL 模式非空
+     * @param summaryLines              汇总行；SUMMARY 模式非空
+     * @param totals                    与行同口径合计块（含统计域过滤）
+     * @param encounterTotals           住院就诊合计；非手麻统计场景传 null
+     * @param categoryOptions           类型筛选项
+     * @param mrSettlementTypeOptions   病案结算项筛选项
      * @return 查询响应
      */
     @Override
@@ -142,7 +146,10 @@ public class NurseStationCostDetailMapperImpl implements NurseStationCostDetailM
         String presentationMode,
         List<NurseStationCostDetailLineDto> detailLines,
         List<NurseStationCostSummaryLineDto> summaryLines,
-        NurseStationCostDetailTotalsDto totals) {
+        NurseStationCostDetailTotalsDto totals,
+        NurseStationCostDetailTotalsDto encounterTotals,
+        List<OptionDto> categoryOptions,
+        List<OptionDto> mrSettlementTypeOptions) {
         QueryNurseStationInpatientCostDetailResponse response = new QueryNurseStationInpatientCostDetailResponse();
         response.setPresentationMode(presentationMode);
         if (detailLines != null) {
@@ -156,6 +163,19 @@ public class NurseStationCostDetailMapperImpl implements NurseStationCostDetailM
             response.setSummaryLines(new ArrayList<>());
         }
         response.setTotals(totals);
+        // 手麻统计场景并列回填住院合计；护士站普通查询保持 null
+        response.setEncounterTotals(encounterTotals);
+        // 筛选项：本窗产品去重，避免术语空表导致下拉无项
+        if (categoryOptions != null) {
+            response.setCategoryOptions(categoryOptions);
+        } else {
+            response.setCategoryOptions(new ArrayList<>());
+        }
+        if (mrSettlementTypeOptions != null) {
+            response.setMrSettlementTypeOptions(mrSettlementTypeOptions);
+        } else {
+            response.setMrSettlementTypeOptions(new ArrayList<>());
+        }
         return response;
     }
 }

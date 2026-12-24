@@ -55,4 +55,9 @@ public class InventoryItemModel {
 
     /** 库房位置主键。 */
     private Long locationId;
+
+    /**
+     * 货位主键；可空（库房级无货位行；未启用货位时须空；DD-库存货位）。
+     */
+    private Long locationStoreId;
 }

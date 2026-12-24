@@ -631,10 +631,10 @@ public class TraceNumberRecordOrchestrator {
     }
 
     /**
-     * 逗号串拆分为单码列表（去空白）。
+     * 逗号串拆分为单码列表（去空白；跳过「-」「—」空槽占位）。
      *
      * @param traceNos 逗号串
-     * @return 非空码列表
+     * @return 非空有效码列表
      */
     public List<String> splitTraceNos(String traceNos) {
         List<String> result = new ArrayList<>();
@@ -644,11 +644,21 @@ public class TraceNumberRecordOrchestrator {
         String[] parts = traceNos.split(GeneralSharedConstants.COMMA);
         for (String part : parts) {
             String normalized = trimToNull(part);
-            if (normalized != null) {
+            if (normalized != null && !TraceNumberRecordOrchestrator.isTraceCodePlaceholder(normalized)) {
                 result.add(normalized);
             }
         }
         return result;
+    }
+
+    /**
+     * 是否为界面空槽占位（半角/全角破折号），不应视为真实追溯码。
+     *
+     * @param code 已 trim 的单码
+     * @return 占位则 true
+     */
+    public static boolean isTraceCodePlaceholder(String code) {
+        return "-".equals(code) || "—".equals(code);
     }
 
     /**

@@ -157,6 +157,9 @@ public class TraceNumberReportEnrichmentEnricher {
             if (row.getLocationId() != null) {
                 row.setLocationName(safeLocationNameById.get(row.getLocationId()));
             }
+            if (row.getLocationStoreId() != null) {
+                row.setLocationStoreName(safeLocationNameById.get(row.getLocationStoreId()));
+            }
             TraceRecordCategory flowCategory = EnumUtil.fromCode(TraceRecordCategory.class, row.getFlowCategoryEnum());
             if (flowCategory != null) {
                 row.setFlowCategoryLabel(flowCategory.getDisplay());

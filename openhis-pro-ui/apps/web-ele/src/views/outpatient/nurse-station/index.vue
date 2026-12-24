@@ -51,7 +51,7 @@ import { usePrintClientWarmup } from '#/composables/use-print-client-warmup';
 import StationTriPaneLayout from '#/components/layouts/station-tri-pane-layout.vue';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
 import {
-  formatLocalDateYmd,
+  getDateRangeQuick,
   getLocalDayRangeDateTimeStrings,
 } from '#/utils/format/date-range-quick';
 import { NURSE_SUPPLY_ROOM_REQUIRED } from '#/views/outpatient/nurse-station/constants/nurse-supply-room.config';
@@ -120,11 +120,11 @@ function resolveEncounterIdForApi(raw: string): string {
 const userStore = useUserStore();
 
 const keyword = ref('');
-const defaultQueueListDay = formatLocalDateYmd();
-const selectedQueueListDateRange = ref<[string, string] | null>([
-  defaultQueueListDay,
-  defaultQueueListDay,
-]);
+/** 护士站队列默认近一周（筛结算 ChargeItem.entered_date） */
+const QUEUE_DEFAULT_SPAN_DAYS = 7;
+const selectedQueueListDateRange = ref<[string, string] | null>(
+  getDateRangeQuick({ strategy: 'rolling-days', spanDays: QUEUE_DEFAULT_SPAN_DAYS }),
+);
 /** 开立科室筛选：空串=全部（默认） */
 const selectedOrgId = ref('');
 /** 仅看待发耗材患者 */
@@ -819,11 +819,14 @@ const handleSelectPatient = (patient: { id: string }) => {
   selectedPatientId.value = id;
 };
 
-/** 日期范围变更：清空时回落到当天，避免队列无起止条件 */
+/** 日期范围变更：清空时回落到近一周结算窗，避免队列无起止条件 */
 const handleQueueListDateRangeChange = (range: [string, string] | null) => {
-  // 清空控件时回落到当天，保持与进入页面默认一致
+  // 清空控件时回落到近一周，保持与进入页面默认一致
   if (!range || range.length !== 2) {
-    selectedQueueListDateRange.value = [defaultQueueListDay, defaultQueueListDay];
+    selectedQueueListDateRange.value = getDateRangeQuick({
+      strategy: 'rolling-days',
+      spanDays: QUEUE_DEFAULT_SPAN_DAYS,
+    });
     return;
   }
   selectedQueueListDateRange.value = range;
@@ -1062,6 +1065,7 @@ async function handlePrintLabRows(rows: NurseAdviceExecuteRow[]) {
         itemName: target.itemName,
         labelCount: target.labelCount,
         priorityEnum: target.priorityEnum,
+        tubeColorText: target.tubeColorText,
         memberServiceRequestIds: target.memberServiceRequestIds,
       })),
     });
@@ -1216,6 +1220,7 @@ async function handlePrint(actionCode: NursePrintActionCode) {
           itemName: target.itemName,
           labelCount: target.labelCount,
           priorityEnum: target.priorityEnum,
+          tubeColorText: target.tubeColorText,
           memberServiceRequestIds: target.memberServiceRequestIds,
         })),
       });

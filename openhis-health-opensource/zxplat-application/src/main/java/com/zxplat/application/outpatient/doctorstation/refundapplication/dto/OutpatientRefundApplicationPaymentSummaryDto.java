@@ -18,15 +18,18 @@ import java.util.List;
 @Schema(description = "门诊医生站-申请退费-按支付分组的执行衔接摘要")
 public class OutpatientRefundApplicationPaymentSummaryDto {
 
+    /** 原支付主单主键。 */
     @Schema(description = "原支付主单主键")
-    /** 拟退收费明细主键列表。 */
     private Long paymentId;
 
+    /** 拟退收费明细主键列表。 */
     @Schema(description = "拟退收费明细主键列表")
     private List<Long> refundingChargeItemIds;
 
-    /** 保留再生 PLANNED 收费明细主键列表。 */
-    @Schema(description = "保留再生 PLANNED 收费明细主键列表")
+    /**
+     * 半退保留源收费明细主键（申请阶段）；执行侧再生后对应新 PLANNED。
+     */
+    @Schema(description = "半退保留源收费明细主键列表（执行侧再生前）")
     private List<Long> preservedNewChargeItemIds;
 
     /** 是否产品半退。 */

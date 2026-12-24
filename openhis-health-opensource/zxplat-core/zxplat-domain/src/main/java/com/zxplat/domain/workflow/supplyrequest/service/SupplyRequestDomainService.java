@@ -26,6 +26,7 @@ import com.zxplat.domain.workflow.supplyrequest.command.CreateDeptPurchaseReques
 import com.zxplat.domain.workflow.supplyrequest.command.CreateDeviceSummarySupplyRequestCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateGainLossCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateInboundReceiptCommand;
+import com.zxplat.domain.workflow.supplyrequest.command.CreateLocationAllocationCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateOpeningCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreatePurchaseOrderCommand;
 import com.zxplat.domain.workflow.supplyrequest.command.CreateRequisitionCommand;
@@ -224,6 +225,9 @@ public class SupplyRequestDomainService {
         entity.setRemake(item.getRemake());
         entity.setPrice(item.getPrice());
         entity.setTotalPrice(item.getTotalPrice());
+        // 货位：订货双端均可带货位，落库 source/purpose_location_store_id
+        entity.setSourceLocationStoreId(item.getSourceLocationStoreId());
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         entity.setStatusEnum(SupplyStatus.PENDING_APPROVAL.getCode());
         return entity;
     }
@@ -407,6 +411,8 @@ public class SupplyRequestDomainService {
 
         entity.setPurposeTypeEnum(item.getPurposeTypeEnum().trim());
         entity.setPurposeLocationId(item.getPurposeLocationId());
+        // 货位：科室采购申请单端点落 purpose_location_store_id
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         entity.setApplicantId(item.getApplicantId());
         entity.setPractitionerId(item.getPractitionerId());
         entity.setApplyTime(item.getApplyTime());
@@ -513,6 +519,8 @@ public class SupplyRequestDomainService {
         SupplyRequest entity = this.buildCommonEntity(busNo, typeForRow, item.getItemTable(), item.getItemId(),
             item.getItemQuantity(), item.getUnitCode(), item.getCategoryEnum(), item.getSourceTypeEnum(), item.getSourceLocationId(),
             item.getPurposeTypeEnum(), item.getPurposeLocationId(), item.getApplicantId(), item.getApplyTime());
+        // 货位：进货仅目的侧落 purpose_location_store_id（源侧供应商无货位）
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         entity.setOriginalBusNo(item.getOriginalBusNo());
         entity.setSupplierId(item.getSupplierId());
         entity.setLotNumber(item.getLotNumber());
@@ -628,6 +636,8 @@ public class SupplyRequestDomainService {
             item.getItemQuantity(), item.getUnitCode(), item.getCategoryEnum(), item.getSourceTypeEnum(), item.getSourceLocationId(),
             item.getPurposeTypeEnum(), item.getPurposeLocationId(), item.getApplicantId(), item.getApplyTime());
         entity.setOriginalBusNo(item.getOriginalBusNo());
+        // 货位：退供应商仅源侧落 source_location_store_id（目的为供应商无货位）
+        entity.setSourceLocationStoreId(item.getSourceLocationStoreId());
         entity.setSupplierId(item.getSupplierId());
         entity.setPractitionerId(item.getPractitionerId());
         entity.setOccurrenceTime(item.getOccurrenceTime());
@@ -708,6 +718,9 @@ public class SupplyRequestDomainService {
         SupplyRequest entity = this.buildCommonEntity(busNo, rowType, item.getItemTable(), item.getItemId(),
             item.getItemQuantity(), item.getUnitCode(), item.getCategoryEnum(), item.getSourceTypeEnum(), item.getSourceLocationId(),
             item.getPurposeTypeEnum(), item.getPurposeLocationId(), item.getApplicantId(), item.getApplyTime());
+        // 货位：出库双端均可带货位，同意时按源货位扣减、目的货位入账
+        entity.setSourceLocationStoreId(item.getSourceLocationStoreId());
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         entity.setOriginalBusNo(item.getOriginalBusNo());
         entity.setOccurrenceTime(item.getOccurrenceTime());
         entity.setPractitionerId(item.getPractitionerId());
@@ -808,6 +821,9 @@ public class SupplyRequestDomainService {
             item.getItemQuantity(), item.getUnitCode(), item.getCategoryEnum(), item.getSourceTypeEnum(), item.getSourceLocationId(),
             item.getPurposeTypeEnum(), item.getPurposeLocationId(), item.getApplicantId(), item.getApplyTime());
         entity.setOriginalBusNo(item.getOriginalBusNo());
+        // 货位：退库双端均可带货位，同意时按源货位扣减、目的货位入账
+        entity.setSourceLocationStoreId(item.getSourceLocationStoreId());
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         entity.setSupplierId(item.getSupplierId());
         entity.setLotNumber(item.getLotNumber());
         entity.setTraceNo(item.getTraceNo());
@@ -1203,6 +1219,71 @@ public class SupplyRequestDomainService {
     }
 
     /**
+     * 创建货位分配执行单多行：同库房整理货位；审批通过后由应用层
+     * {@code createTransferDelivery} + 库存源减目增；初态待审核。
+     *
+     * <p><b>写价</b>：持久化前 {@link SupplyRequestWritePricingSupport#applyLocationAllocationCommand}
+     * 强制批号进价并重算 {@code total_price}（BR-SR-023 / BR-MON-001）。</p>
+     *
+     * <p><b>修订路径</b>：首行传入既有 {@code busNo} 时，对该单号下未删除行批量逻辑删除后按命令全量重插。
+     * 门控 {@link SupplyRequest#assertLocationAllocationLinesRevisable(List)}；修订路径<strong>不</strong>发布
+     * {@link com.zxplat.domain.workflow.supplyrequest.event.SupplyRequestCreatedEvent}。</p>
+     *
+     * @param command 货位分配明细与操作人
+     * @return 业务单号（新建为新号，修订为既有号）
+     * @throws BusinessException 不变式失败时
+     */
+    public String createLocationAllocation(CreateLocationAllocationCommand command) {
+        // 前置：批号进价权威重算行金额（BR-SR-023 / BR-MON-001），禁止前端传价落库
+        this.writePricingSupport.applyLocationAllocationCommand(command);
+        List<CreateLocationAllocationCommand.CreateLocationAllocationItemCommand> items = command.resolveItems();
+        CreateLocationAllocationCommand.CreateLocationAllocationItemCommand head = items.get(0);
+        // 前置：整单仅允许同一货位分配子类型（禁止 CLA/PLA/DLA 混单）
+        String homogeneousTypeEnum = this.requireHomogeneousLocationAllocationTypeEnum(items);
+        String requestedBusNo = head.getBusNo();
+        boolean revisionRequested = requestedBusNo != null && !requestedBusNo.trim().isEmpty();
+
+        if (revisionRequested) {
+            // 修订路径：首行带 busNo，逻辑删旧行后全量重插
+            String busNo = requestedBusNo.trim();
+            List<SupplyRequest> existingLines = supplyRequestRepository.findByBusNoAndIsDeletedFalse(busNo);
+            SupplyRequest.assertLocationAllocationLinesRevisable(existingLines);
+            // 修订不得切换子类型（例如药库单改成药房单）
+            String existingTypeEnum = existingLines.get(0).getTypeEnum();
+            if (existingTypeEnum == null || !existingTypeEnum.equals(homogeneousTypeEnum)) {
+                throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                    "货位分配单修订禁止变更单据子类型");
+            }
+
+            // 先删后增：逻辑删除旧行并 flush，再由后续 saveAll 重插同号明细
+            this.softDeleteExistingLinesForRevision(existingLines);
+
+            List<SupplyRequest> toInsert = new ArrayList<>();
+            for (CreateLocationAllocationCommand.CreateLocationAllocationItemCommand item : items) {
+                SupplyRequest entity = this.buildLocationAllocationEntityFromItem(busNo, item);
+                entity.assertCreatableMinimumFields();
+                toInsert.add(entity);
+            }
+            supplyRequestRepository.saveAll(toInsert);
+            return busNo;
+        }
+
+        String busNo = this.generateSupplyBusNo(homogeneousTypeEnum);
+
+        // 新建路径：生成新 busNo 并批量插入待审核行
+        List<SupplyRequest> toSave = new ArrayList<>();
+        for (CreateLocationAllocationCommand.CreateLocationAllocationItemCommand item : items) {
+            SupplyRequest entity = this.buildLocationAllocationEntityFromItem(busNo, item);
+            entity.assertCreatableMinimumFields();
+            toSave.add(entity);
+        }
+
+        List<SupplyRequest> saved = supplyRequestRepository.saveAll(toSave);
+        this.publishCreated(saved.get(0), command.getOperatorId(), items.size());
+        return busNo;
+    }
+
+    /**
      * 将已同意期初单全行置为 {@link SupplyStatus#EXPIRED_INVALIDATED}（GAP-OPN-003 供应侧）。
      *
      * <p>不回滚库存/追溯；由应用层 {@code InventoryOpeningVoidOrchestrator} 先 decrease + T1 冲销再调本方法
@@ -1343,6 +1424,9 @@ public class SupplyRequestDomainService {
         SupplyRequest entity = this.buildCommonEntity(busNo, item.getTypeEnum(), item.getItemTable(), item.getItemId(),
             item.getItemQuantity(), item.getUnitCode(), item.getCategoryEnum(), item.getSourceTypeEnum(), item.getSourceLocationId(),
             item.getPurposeTypeEnum(), item.getPurposeLocationId(), item.getApplicantId(), item.getApplyTime());
+        // 货位：调拨双端均可带货位（同库换货位时 location 同、store 不同）
+        entity.setSourceLocationStoreId(item.getSourceLocationStoreId());
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         entity.setOriginalBusNo(item.getOriginalBusNo());
         entity.setOccurrenceTime(item.getOccurrenceTime());
         entity.setReason(item.getReason());
@@ -1363,8 +1447,20 @@ public class SupplyRequestDomainService {
             entity.setApprovalTime(item.getApprovalTime());
         }
 
-        if (entity.getSourceLocationId() != null && entity.getPurposeLocationId() != null) {
-            if (entity.getSourceLocationId().equals(entity.getPurposeLocationId())) {
+        // 同库房不同货位视为合法换货位；仅当库房相同且货位也相同（或皆空）时拒绝
+        if (entity.getSourceLocationId() != null && entity.getPurposeLocationId() != null
+            && entity.getSourceLocationId().equals(entity.getPurposeLocationId())) {
+            Long srcStore = entity.getSourceLocationStoreId();
+            Long dstStore = entity.getPurposeLocationStoreId();
+            boolean sameStore;
+            if (srcStore == null && dstStore == null) {
+                sameStore = true;
+            } else if (srcStore == null || dstStore == null) {
+                sameStore = false;
+            } else {
+                sameStore = srcStore.equals(dstStore);
+            }
+            if (sameStore) {
                 throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT, "调拨源位置与目标位置不能相同");
             }
         }
@@ -1470,6 +1566,9 @@ public class SupplyRequestDomainService {
         SupplyRequest entity = this.buildCommonEntity(busNo, item.getTypeEnum(), item.getItemTable(), item.getItemId(),
             item.getItemQuantity(), item.getUnitCode(), item.getCategoryEnum(), item.getSourceTypeEnum(), item.getSourceLocationId(),
             item.getPurposeTypeEnum(), item.getPurposeLocationId(), item.getApplicantId(), item.getApplyTime());
+        // 货位：请领/入库双端均可带货位，同意时按源货位扣减、目的货位入账
+        entity.setSourceLocationStoreId(item.getSourceLocationStoreId());
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         entity.setOriginalBusNo(item.getOriginalBusNo());
         entity.setSupplierId(item.getSupplierId());
         entity.setLotNumber(item.getLotNumber());
@@ -1527,6 +1626,8 @@ public class SupplyRequestDomainService {
             SupplyRequest entity = this.buildCommonEntity(busNo, item.getTypeEnum(), item.getItemTable(), item.getItemId(),
                 item.getItemQuantity(), item.getUnitCode(), item.getCategoryEnum(), null, null,
                 item.getPurposeTypeEnum(), item.getPurposeLocationId(), item.getApplicantId(), null);
+            // 货位：汇总单端点落 purpose_location_store_id（由发放事实带入）
+            entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
             entity.setSummaryId(item.getSummaryId());
             entity.setPatientId(item.getPatientId());
             entity.setLotNumber(item.getLotNumber());
@@ -1569,6 +1670,8 @@ public class SupplyRequestDomainService {
             SupplyRequest entity = this.buildCommonEntity(busNo, item.getTypeEnum(), item.getItemTable(), item.getItemId(),
                 item.getItemQuantity(), item.getUnitCode(), item.getCategoryEnum(), null, null,
                 item.getPurposeTypeEnum(), item.getPurposeLocationId(), item.getApplicantId(), item.getApplyTime());
+            // 货位：耗材汇总单端点落 purpose_location_store_id
+            entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
             entity.setOccurrenceTime(item.getOccurrenceTime());
             entity.setReason(item.getReason());
             entity.setStatusEnum(SupplyStatus.PENDING_APPROVAL.getCode());
@@ -1984,6 +2087,8 @@ public class SupplyRequestDomainService {
         Long purposeLocationId = item.getPurposeLocationId();
         entity.setPurposeTypeEnum(purposeType);
         entity.setPurposeLocationId(purposeLocationId);
+        // 货位：盘点单端点落 purpose_location_store_id，入账时按该货位匹配库存
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
 
         entity.setApplicantId(item.getApplicantId());
         entity.setPractitionerId(item.getPractitionerId());
@@ -2034,6 +2139,8 @@ public class SupplyRequestDomainService {
 
         entity.setPurposeTypeEnum(item.getPurposeTypeEnum().trim());
         entity.setPurposeLocationId(item.getPurposeLocationId());
+        // 货位：领用单端点落 purpose_location_store_id，同意时按该货位扣减
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         // 领用科室：与药房解耦，须由应用层传入非空 Organization 主键
         if (item.getConsumingOrganizationId() == null) {
             throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT, "领用科室不能为空");
@@ -2094,6 +2201,8 @@ public class SupplyRequestDomainService {
 
         entity.setPurposeTypeEnum(item.getPurposeTypeEnum().trim());
         entity.setPurposeLocationId(item.getPurposeLocationId());
+        // 货位：退领单端点落 purpose_location_store_id，同意时按该货位加回
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
         // 领用科室：须自源领用单带出，与药房解耦
         if (item.getConsumingOrganizationId() == null) {
             throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT, "退领领用科室不能为空");
@@ -2156,6 +2265,8 @@ public class SupplyRequestDomainService {
 
         entity.setPurposeTypeEnum(item.getPurposeTypeEnum().trim());
         entity.setPurposeLocationId(item.getPurposeLocationId());
+        // 货位：期初单端点落 purpose_location_store_id，入账时写入库存自然键货位维
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
 
         Long applicantId = item.getApplicantId();
         if (applicantId == null) {
@@ -2170,6 +2281,134 @@ public class SupplyRequestDomainService {
         entity.setLotNumber(item.getLotNumber());
         entity.setTraceNo(item.getTraceNo());
         entity.setOccurrenceTime(item.getOccurrenceTime());
+        entity.setReason(item.getReason());
+        entity.setRemake(item.getRemake());
+        entity.setStatusEnum(SupplyStatus.PENDING_APPROVAL.getCode());
+        return entity;
+    }
+
+    /**
+     * 断言命令行均为货位分配类且 type_enum 完全一致（DM §6.1.22 禁止混单）。
+     *
+     * @param items 货位分配命令行
+     * @return 唯一合法的 type_enum 持久化码
+     * @throws BusinessException 空行、非货位分配类或同单混用子类型
+     */
+    private String requireHomogeneousLocationAllocationTypeEnum(
+        List<CreateLocationAllocationCommand.CreateLocationAllocationItemCommand> items) {
+        if (items == null || items.isEmpty()) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                "货位分配明细不能为空");
+        }
+        String homogeneous = null;
+        for (CreateLocationAllocationCommand.CreateLocationAllocationItemCommand item : items) {
+            // 空行或缺类型直接拒绝，避免生成错误前缀单号
+            if (item == null || item.getTypeEnum() == null || item.getTypeEnum().trim().isEmpty()) {
+                throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                    "createLocationAllocation 行 type_enum 不能为空");
+            }
+            String typeEnum = item.getTypeEnum().trim();
+            if (!SupplyType.isLocationAllocationTypeCode(typeEnum)) {
+                throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                    "createLocationAllocation 仅允许货位分配类 type_enum");
+            }
+            if (homogeneous == null) {
+                homogeneous = typeEnum;
+            } else if (!homogeneous.equals(typeEnum)) {
+                throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                    "货位分配单禁止混用不同子类型");
+            }
+        }
+        return homogeneous;
+    }
+
+    /**
+     * 由货位分配命令行组装待持久化实体（新建与修订共用；BR-SR-022）。
+     *
+     * @param busNo 业务单号
+     * @param item  货位分配命令行
+     * @return 待持久化实体（未保存）
+     * @throws BusinessException 库房/货位/数量非法
+     */
+    private SupplyRequest buildLocationAllocationEntityFromItem(
+        String busNo,
+        CreateLocationAllocationCommand.CreateLocationAllocationItemCommand item) {
+
+        // 前置：源/目库房类型与主键必填且同值（同库整理）
+        if (item.getSourceTypeEnum() == null || item.getSourceTypeEnum().trim().isEmpty()) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT, "源库房类型不能为空");
+        }
+        if (item.getPurposeTypeEnum() == null || item.getPurposeTypeEnum().trim().isEmpty()) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT, "目的库房类型不能为空");
+        }
+        if (item.getSourceLocationId() == null) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT, "源库房不能为空");
+        }
+        if (item.getPurposeLocationId() == null) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT, "目的库房不能为空");
+        }
+        // 跨库房禁止：货位分配仅整理本库
+        if (!item.getSourceLocationId().equals(item.getPurposeLocationId())) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                "货位分配单源库房与目的库房必须相同");
+        }
+        if (!item.getSourceTypeEnum().trim().equals(item.getPurposeTypeEnum().trim())) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                "货位分配单源/目库房类型必须一致");
+        }
+        // 分配量必须为正：零量或负量无业务意义
+        if (item.getItemQuantity() == null || item.getItemQuantity().compareTo(java.math.BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                "货位分配数量必须大于 0");
+        }
+        // 源/目货位不得相同（含皆空）：否则无实际挪移
+        Long sourceStoreId = item.getSourceLocationStoreId();
+        Long purposeStoreId = item.getPurposeLocationStoreId();
+        boolean storesEqual = false;
+        if (sourceStoreId == null && purposeStoreId == null) {
+            storesEqual = true;
+        } else if (sourceStoreId != null && sourceStoreId.equals(purposeStoreId)) {
+            storesEqual = true;
+        }
+        if (storesEqual) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLY_REQUEST_INVALID_ARGUMENT,
+                "货位分配源货位与目的货位不得相同（含皆空）");
+        }
+
+        SupplyRequest entity = new SupplyRequest();
+        entity.setBusNo(busNo);
+        entity.setTypeEnum(item.getTypeEnum());
+        entity.setItemTable(item.getItemTable());
+        entity.setItemId(item.getItemId());
+        entity.setItemQuantity(item.getItemQuantity());
+        entity.setUnitCode(item.getUnitCode());
+        entity.setPrice(item.getPrice());
+        entity.setTotalPrice(item.getTotalPrice());
+        entity.setSupplierId(item.getSupplierId());
+
+        if (item.getCategoryEnum() == null) {
+            entity.setCategoryEnum(SupplyCategory.STOCK_SUPPLY.getCode());
+        } else {
+            entity.setCategoryEnum(item.getCategoryEnum());
+        }
+
+        String locationType = item.getPurposeTypeEnum().trim();
+        Long locationId = item.getPurposeLocationId();
+        entity.setSourceTypeEnum(locationType);
+        entity.setSourceLocationId(locationId);
+        entity.setSourceLocationStoreId(sourceStoreId);
+        entity.setPurposeTypeEnum(locationType);
+        entity.setPurposeLocationId(locationId);
+        entity.setPurposeLocationStoreId(purposeStoreId);
+
+        entity.setApplicantId(item.getApplicantId());
+        entity.setPractitionerId(item.getPractitionerId());
+        entity.setApplyTime(item.getApplyTime());
+        entity.setLotNumber(item.getLotNumber());
+        entity.setTraceNo(item.getTraceNo());
+        entity.setOccurrenceTime(item.getOccurrenceTime());
+        entity.setStartTime(item.getStartTime());
+        entity.setEndTime(item.getEndTime());
         entity.setReason(item.getReason());
         entity.setRemake(item.getRemake());
         entity.setStatusEnum(SupplyStatus.PENDING_APPROVAL.getCode());
@@ -2217,6 +2456,8 @@ public class SupplyRequestDomainService {
         Long purposeLocationId = item.getPurposeLocationId();
         entity.setPurposeTypeEnum(purposeType);
         entity.setPurposeLocationId(purposeLocationId);
+        // 货位：损益单端点落 purpose_location_store_id，入账时按该货位匹配库存
+        entity.setPurposeLocationStoreId(item.getPurposeLocationStoreId());
 
         entity.setApplicantId(item.getApplicantId());
         entity.setPractitionerId(item.getPractitionerId());

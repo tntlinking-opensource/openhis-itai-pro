@@ -22,7 +22,7 @@
 | **实现裁决：WHS-IN-SDD-R-004** | **IF-WHS-IN-08**：**`SupplyRequestDomainService#agreeRequest(AgreeRequestCommand)`** 成功后必须以 **Cmd** 接续：**`SupplyDeliveryDomainService#createSupplyDelivery(CreateSupplyDeliveryCommand)`**（逐行）、**批号维定价写库**（**WHS-IN-SDD-R-006**）及 **`InventoryItemDomainService#createInventoryItem` / `#increaseQuantity`**（**WHS-IN-SDD-R-007**；**`createInventoryItem`** 新建路径冗余列见 **WHS-IN-SDD-R-012**；五元组分支见 §3.9）；**InventoryItem** 成功后须按 **WHS-IN-SDD-R-009** 追加 **`cus_trace_number` + `cus_trace_number_flow`**；**禁止**在 **AS-INV-WHS-001**（订货单）**审批同意**路径内执行本条编排。 |
 | **实现裁决：WHS-IN-SDD-R-005** | **IF-WHS-IN-11 选品列表**：**`purchasePrice`** 真源为定价表 **`PURCHASE`**（**每包装单位进价**）；经 **`#resolveFirstPurchasePriceValue`**。**`unitBands`[].`unitPrice`** 仅以该价为包装锚，经 **`#applyInboundWarehouseBandPrices`** 写四槽（**`P_pkg × R_slot / R_pkg`**，采购槽与包装单位不同时由比例推算）。**禁止**取 **`SALE`**；**`availableQuantity`** 恒 **`null`**。 |
 | **实现裁决：WHS-IN-SDD-R-006** | **IF-WHS-IN-08 批号维定价补录**：**`priceValue`** 为**每包装单位**单价。供应行 **`price`** 须经 **`#resolveLotNumberPackageUnitPriceForInboundAgree`** 归一后写入 **`LOT_NUMBER_COST`** 与 **`LOT_NUMBER_PRICE`**（同值）。同价跳过；异价（**R-018** 门禁已过）先 **`deactivateActivePriceLinesByCommand`** 再写入；无价首次写入。**`LOT_NUMBER_COST`** 为库房后续读锚；**`LOT_NUMBER_PRICE`** **仅写库**，供门诊/收费下游，**库房读路径不消费**。维护态 **`PURCHASE`** 亦为每包装价。目录参考价回写见 **WHS-IN-SDD-R-019**（与批号写库同序号 **8**，批号同价跳过时仍执行）。 |
-| **实现裁决：WHS-IN-SDD-R-019** | **IF-WHS-IN-08 目录参考价跟随（对齐 AS BR-WHS-IN-019）**：批号维写价之后（批号同价跳过时亦执行），经 **`CatalogReferencePriceSyncSupport#syncPurchaseAndSaleIfChanged`** 以本行归一包装进价回写实例级 ACTIVE **`PURCHASE`** 与 **`SALE`**（同值；异值先停用再 **`addItemPurchasePrice`/`addItemRetailPrice`**；同值跳过）。参考价仅供 **IF-WHS-IN-11** 选品默认与目录展示，**禁止**当作报表/账单真价（**BR-PRICE-SRC-001**）。同单多行同品后行覆盖。院点中草药加价 after 钩子在抬高 **`LOT_NUMBER_PRICE`** 后须 **`syncSaleIfChanged`** 对齐 **`SALE`**（不改 **`PURCHASE`**）。 |
+| **实现裁决：WHS-IN-SDD-R-019** | **IF-WHS-IN-08 目录参考价跟随（对齐 AS BR-WHS-IN-019）**：批号维写价之后（批号同价跳过时亦执行），经 **`CatalogReferencePriceSyncSupport#syncPurchaseAndSaleIfChanged`** 以本行归一包装进价回写实例级 ACTIVE **`PURCHASE`** 与 **`SALE`**（同值；异值先停用再 **`addItemPurchasePrice`/`addItemRetailPrice`**；同值跳过）。参考价仅供 **IF-WHS-IN-11** 选品默认与目录展示，**禁止**当作报表/账单真价（**BR-PRICE-SRC-001**）。同单多行同品后行覆盖。产品按品规 **`default_markup_rate`** 抬高 **`LOT_NUMBER_PRICE`** 后须 **`syncSaleIfChanged`** 对齐 **`SALE`**（不改 **`PURCHASE`**）。 |
 | **实现裁决：WHS-IN-SDD-R-007** | **IF-WHS-IN-08 库存拆零入账**：**`wkf_supply_request.item_quantity`** 已与 **`wkf_inventory_item.quantity`** 同为**拆零（最小）单位**持久化；**`createInventoryItem` / `increaseQuantity`** 的增量数量取 **`SupplyPersistedSplitQuantity#requireSupplyLineItemQuantityAsPersistedSplitUnit(SupplyRequestModel, …)`**（或等价：物品表白名单 + **`item_quantity` > 0**），**禁止**再按行上 **`unit_code`** 调用 **`MedicationProductQuantityToSplitUnitConverter`**（该换算器仅用于发药等业务单位语义）。**`unitCode`** 落 **`ProductDefinitionDisplayDto#getSplitUnitCode`**：先 **`ProductDefinitionBatchLoader#loadAsMap`**，缺投影或 **`splitUnitCode` 空白** → **WHS_IN_104**；**新建**库存行 **`unitCode`** = **`splitUnitCode`**。 |
 | **实现裁决：WHS-IN-SDD-R-011** | **库房单据读锚（最终）**：选品/详情槽价计算**仅** **`PURCHASE`**（无批号，每包装）与 **`LOT_NUMBER_COST`**（有批号，每包装）两档；经 **`#applyInboundWarehouseBandPrices`** / **`#applyInboundWarehouseDetailLineBandPrices`**。**禁止**读 **`SALE`**、**`LOT_NUMBER_PRICE`** 及采购锚传播。 |
 | **实现裁决：WHS-IN-SDD-R-008** | **TRC-WIDE-R-001（列宽）**：凡承载「原始追溯扫码串」之 **`trace_no` 物理列**（至少 **`wkf_supply_request.trace_no`**、**`cus_trace_number_record.trace_no`**）及 **HTTP/DTO 同源 `traceNo`** 之契约最大长度，目标 DDL 统一 **VARCHAR(50000)**；**不得**以 **VARCHAR(255)** 作为目标宽度；超长入参须在 **IF-WHS-IN-04/05** **Gate** 或 **Cmd** 前拒绝（对齐 **`WHS_IN_001`/`WHS_IN_004`** 系业务失败口径，见 §3.5/§3.6）。 |
@@ -248,7 +248,7 @@ com/openhis/health/application/inventory/warehouse/inboundreceipt/
 | --- | --- | --- |
 | `pharmacyLocationOptions` | `List<OptionDto>` | 可选**药房**位置：`LocationQueryService#listAllActivePharmacies`（启用态、**不按机构过滤**）后经 **`CurrentManagedLocationIdsResolver#narrowActiveLocationsByManaged`**（**管辖 empty 则不收窄**，否则有交仅辖内） |
 | `warehouseLocationOptions` | `List<OptionDto>` | 可选**药库**位置：`LocationQueryService#listAllActiveWarehouses` + 同上 **`narrowActiveLocationsByManaged`**（**药房与药库分列、独立收窄**） |
-| `supplierOptions` | `List<OptionDto>` | 供应商下拉 |
+| `supplierOptions` | `List<OptionDto>` | 供应商下拉（`value`=id，`label`=「名称（类型）」；**须透出 `pyStr`/`wbStr`/`busNo`**，供前端 filterable 拼音/五笔检索；装配见 `SupplierSearchOptionSupport`） |
 | `pharmacistOptions` | `List<OptionDto>` | 经手人（药师） |
 | `warehouseKeeperOptions` | `List<OptionDto>` | 库管人员 |
 | `inboundItemTableTypeOptions` | `List<OptionDto>` | 入库项目类型（**仅**两档，见下表） |
@@ -260,7 +260,7 @@ com/openhis/health/application/inventory/warehouse/inboundreceipt/
 | --- | --- | --- |
 | `pharmacyLocationOptions` | 位置 `locationId` | 位置展示名 |
 | `warehouseLocationOptions` | 位置 `locationId` | 位置展示名 |
-| `supplierOptions` | `supplierId` | 供应商名称 |
+| `supplierOptions` | `supplierId` | 供应商名称（类型）；另填 `pyStr`/`wbStr`/`busNo` |
 | `pharmacistOptions` | `practitionerId`（药师） | 姓名 |
 | `warehouseKeeperOptions` | `practitionerId`（库管） | 姓名 |
 | `inboundItemTableTypeOptions` | **药品定义表** / **耗材定义表**（与持久化 `item_table`、**IF-WHS-IN-11** `productTableName` 白名单 **`med_medication_definition`** / **`adm_device_definition`** 一致） | **药品** / **耗材** |
@@ -1084,6 +1084,8 @@ com/openhis/health/application/inventory/warehouse/inboundreceipt/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v2.44 | 2026-10-22 | 代码先行回写：IF-WHS-IN-01 `supplierOptions` 须透出 `pyStr`/`wbStr`/`busNo`（`SupplierSearchOptionSupport`） |
 | v2.43 | 2026-08-24 | **WHS-IN-SDD-R-018 / BR-WHS-IN-018**：同批号异价仅零库存且无收费/发药发耗时允许；同意写路径停用旧 ACTIVE 再写入；同价跳过；编排权威 **AS v0.41** |
 | v2.41 | 2026-07-26 | **WHS-IN-SDD-R-017**：库房族数量单位 UI 同码同倍合并与 TRACE 不进下拉（对齐 **AS BR-WHS-IN-015**）；后端 `unitBands`/落库口径不变 |
 | v* | 2026-05-28 | **ReadModel 弃用对齐**：§2.1/§2.2 增补 `module.querysupport（`EncounterContextFacade`、`*Loader`）；就诊上下文改 `*EncounterContextQueryModel` + Facade；医嘱列表骨架改 `InpatientOrderListSkeleton` + `InpatientOrderListMergeAssembler`/`InpatientOrderLookupLoader`；§3/§4 序列与 QueryService 口径与 `zxplat` 一致 |（已迁至 application.shared / feature support（见 DISSOLUTION.md））（已迁至 EncounterContextReader / application.shared.encounter）

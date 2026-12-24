@@ -12,19 +12,19 @@ import lombok.RequiredArgsConstructor;
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 /**
- * 产品药库进货 AOP：中草药同批号进价门禁与同意后批号售价 ×1.25。
+ * 产品药库进货 AOP：同意后按品规 {@code default_markup_rate} 抬批号售价。
  *
  * <p>切 health {@code InventoryWarehouseInboundReceiptAppService} 公开方法；规则在
- * {@link HerbalInboundReceiptSupport}。包路径与 health
- * {@code application.inventory.warehouse.inboundreceipt} 同构。</p>
- *
- * <p>挂接方式参考院点 MedSync 类 AOP；本类已落在 health 产品包。</p>
+ * {@link HerbalInboundReceiptSupport}。空或 ≤1 倍率不加价；无写死 ×1.25/×1.15。
+ * 院点「不加价清单」等切面可用更小 {@code @Order} 在本切面之后覆盖售价。</p>
  */
 @Aspect
 @Component
+@Order(1000)
 @RequiredArgsConstructor
 public class HerbalInboundReceiptAspect {
 
@@ -67,7 +67,7 @@ public class HerbalInboundReceiptAspect {
     }
 
     /**
-     * IF-WHS-IN-08：同意入库成功后，将中草药批号售价调整为进价 ×1.25 并写审计单。
+     * IF-WHS-IN-08：同意入库成功后，按品规 {@code default_markup_rate} 抬批号售价并写审计单。
      *
      * <p>加价与审计在 {@code proceed()} 之后、同请求线程内执行，与核心同意同事务；失败则整次同意回滚。</p>
      *

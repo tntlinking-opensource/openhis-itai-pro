@@ -5,7 +5,15 @@ import { ref } from 'vue';
 
 import { RotateCw, Search } from '@zxplat/icons';
 
-import { ElButton, ElInput, ElOption, ElRadio, ElRadioGroup, ElSelect } from 'element-plus';
+import {
+  ElButton,
+  ElDatePicker,
+  ElInput,
+  ElOption,
+  ElRadio,
+  ElRadioGroup,
+  ElSelect,
+} from 'element-plus';
 
 import type { PatientCardPatient } from '#/components/outpatient/patient-card.types';
 
@@ -31,11 +39,14 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
+  queueDateRangeChange: [range: [string, string] | null];
   refresh: [];
   selectPatient: [patient: { id: string }];
 }>();
 
 const keyword = defineModel<string>('keyword', { required: true });
+/** 申请退药时段：收窄左侧在院患者队列，避免全量列出 */
+const queueDateRange = defineModel<[string, string] | null>('queueDateRange', { required: true });
 const queueScope = defineModel<'completed' | 'pending'>('queueScope', { required: true });
 const selectedWardId = defineModel<string | undefined>('selectedWardId', { required: true });
 
@@ -77,6 +88,20 @@ function onPatientCardSelect(card: PatientCardPatient) {
           :value="opt.value"
         />
       </ElSelect>
+      <div class="inpatient-return-daterange-row w-full min-w-0">
+        <ElDatePicker
+          v-model="queueDateRange"
+          class="inpatient-return-daterange w-full"
+          type="daterange"
+          unlink-panels
+          range-separator="至"
+          start-placeholder="申请开始"
+          end-placeholder="申请结束"
+          format="YYYY-MM-DD"
+          value-format="YYYY-MM-DD"
+          @change="emit('queueDateRangeChange', $event as [string, string] | null)"
+        />
+      </div>
       <div class="flex items-center gap-1.5">
         <ElInput v-model="keyword" clearable placeholder="姓名 / 住院号 / 床号" class="flex-1">
           <template #prefix>
@@ -105,3 +130,12 @@ function onPatientCardSelect(card: PatientCardPatient) {
     </div>
   </div>
 </template>
+
+<style scoped lang="scss">
+.inpatient-return-daterange-row :deep(.el-date-editor.el-date-editor--daterange) {
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  --el-date-editor-daterange-width: 100%;
+}
+</style>

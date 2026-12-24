@@ -18,7 +18,11 @@ import lombok.experimental.Accessors;
 @Schema(description = "住院自费转医保请求")
 public class SwitchInpatientToInsuranceRequest {
 
-    /** 住院就诊 ID。 */
+    /**
+     * 住院就诊 ID。
+     *
+     * <p>须为待入科 / 在院 / 待出院（{@code ON_HOLD}）/ 待结算（{@code PENDING}），且当前为自费入院。</p>
+     */
     @Schema(description = "住院就诊 ID", requiredMode = Schema.RequiredMode.REQUIRED)
     @JsonSerialize(using = ToStringSerializer.class)
     private Long encounterId;

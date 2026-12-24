@@ -36,6 +36,10 @@ public class AdmissionVitalSignSubmitDto {
     @Schema(description = "脉搏")
     private String pulse;
 
+    /** 呼吸（次/分），映射明细 {@code vital_signs_code=RESP}。 */
+    @Schema(description = "呼吸(次/分)")
+    private String respiratory;
+
     /** 收缩压（mmHg），映射明细 {@code vital_signs_code=SBP}。 */
     @Schema(description = "收缩压(mmHg)")
     private String bloodPressureHigh;

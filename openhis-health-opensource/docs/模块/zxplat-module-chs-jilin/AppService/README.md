@@ -37,10 +37,11 @@
 | **AS-CHS-FND-001** | [人员读卡](./AS-CHS-FND-001-人员读卡.md) | [SDD](../AppService-SDD/AS-CHS-FND-001-人员读卡-SDD.md) | 嵌入读卡/挂号 | `insurancePerson` | 1101 |
 | **AS-CHS-FND-002** | [医保签到](./AS-CHS-FND-002-医保签到.md) | [SDD](../AppService-SDD/AS-CHS-FND-002-医保签到-SDD.md) | 签到插件/运维 | `insuranceSign` | 9001 |
 | **AS-CHS-FND-003** | [平台字典同步](./AS-CHS-FND-003-平台字典同步.md) | [SDD](../AppService-SDD/AS-CHS-FND-003-平台字典同步-SDD.md) | `/chs/platform-dict` | `insurancePlatformDict` | 1901 |
+| **AS-CHS-SET-001** | [冲正运维](./AS-CHS-SET-001-冲正运维.md) | — | `/chs/settlement-correction` | `insuranceSettlementCorrection` | 2601（人工） |
 
 **兼容入口**：`insuranceSession/signIn` → 委托 **AS-CHS-FND-002**（deprecated 路由，不单独 AS）。
 
-**不在本目录（bridge Extension）**：2201–2601 结算、3505/3506 发药异步上报、4401 病案等 — 见 [13-实现状态与文档对照.md](../13-实现状态与文档对照.md)。
+**不在本目录（bridge Extension）**：2201–2208/230x 结算主路径、落账后自动 2601、3505/3506 发药异步上报、4401 病案等 — 见 [13-实现状态与文档对照.md](../13-实现状态与文档对照.md)。人工冲正清单见 **AS-CHS-SET-001**。
 
 ---
 
@@ -64,5 +65,6 @@
 | v0.3 | 2026-07-11 | P1–P3 落地：包路径、reconciliation request/response |
 | v0.4 | 2026-07-11 | P7：取消强制 Orchestrator 层；application 用 `support/*Workflow` 或 AppService 直调 Invoker |
 | v0.5 | 2026-07-11 | P8：去掉 `orchestration/` 目录段 → 页内 `invoker/` + `support/` |
+| v0.8 | 2026-10-27 | 增 **AS-CHS-SET-001** 冲正运维（人工 2601；菜单 health V13） |
 | v0.7 | 2026-07-24 | 增 **AUD-002** 门禁、**AUD-003** 统计研讨 |
 | v0.6 | 2026-07-23 | 增 **AS-CHS-AUD-001** 事前提醒试调（3101/3103） |

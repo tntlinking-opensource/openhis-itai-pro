@@ -27,8 +27,8 @@ public interface PractitionerWorkloadConstants {
     /** 导出循环分页步长（AS-RPT-001-SDD RPT-WKL-SDD-R-005）。 */
     int EXPORT_PAGE_SIZE = 500;
 
-    /** 导出最大行数（AS-RPT-001 §7）。 */
-    int EXPORT_MAX_ROWS = 100000;
+    /** 导出最大行数（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** 页初始化默认激活 Tab：汇总（AS-RPT-001 BR-RPT-WKL-014）。 */
     String DEFAULT_ACTIVE_TAB_SUMMARY = "SUMMARY";

@@ -57,9 +57,10 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Collection;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -85,6 +86,34 @@ public class DeviceDispenseDomainService {
     /** 耗材发放 busNo：业务流水按日递增，前缀 {@link AggregateTypeConstants#DEVICE_DISPENSE}。 */
     private final BusinessSequenceService businessSequenceService;
 
+
+    /**
+     * 将 FIFO/FEFO 命中库存行的货位写回发放行并持久化（DD-库存货位）。
+     *
+     * <p>仅更新 {@code location_store_id}，不改变发放状态；调用方须在扣库成功后、同事务内调用。</p>
+     *
+     * @param locationStoreIdByDispenseId 发放行 id → 货位主键（值可空，表示明确无货位）
+     */
+    public void applyLocationStoreIdsFromAllocation(Map<Long, Long> locationStoreIdByDispenseId) {
+        // Gate：无映射则跳过，避免空 save
+        if (locationStoreIdByDispenseId == null || locationStoreIdByDispenseId.isEmpty()) {
+            return;
+        }
+        List<DeviceDispense> toSave = new ArrayList<>();
+        for (Map.Entry<Long, Long> entry : locationStoreIdByDispenseId.entrySet()) {
+            if (entry.getKey() == null) {
+                continue;
+            }
+            DeviceDispense dispense = this.mustGetById(entry.getKey());
+            // Cmd：FEFO 命中行货位回写发放事实
+            dispense.setLocationStoreId(entry.getValue());
+            toSave.add(dispense);
+        }
+        if (toSave.isEmpty()) {
+            return;
+        }
+        deviceDispenseRepository.saveAll(toSave);
+    }
 
     /**
      * 拣配：准备态下写入拣配人、批号/追溯码与数量，发布已准备事件。
@@ -416,6 +445,8 @@ public class DeviceDispenseDomainService {
             dispense.setUnitCode(command.getUnitCode());
             dispense.setLocationId(segment.getLocationId());
             dispense.setLotNumber(signedLot.trim());
+            // Cmd：签发 FIFO 货位与批号同期落库（可空=库房级）
+            dispense.setLocationStoreId(segment.getLocationStoreId());
             dispense.initDraft();
             created.add(dispense);
         }

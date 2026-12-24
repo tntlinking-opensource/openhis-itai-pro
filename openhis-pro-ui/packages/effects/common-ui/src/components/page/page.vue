@@ -3,7 +3,7 @@ import type { StyleValue } from 'vue';
 
 import type { PageProps } from './types';
 
-import { computed, nextTick, onMounted, ref, useTemplateRef } from 'vue';
+import { computed, nextTick, onActivated, onMounted, ref, useTemplateRef } from 'vue';
 
 import { CSS_VARIABLE_LAYOUT_CONTENT_HEIGHT } from '@zxplat-core/shared/constants';
 import { cn } from '@zxplat-core/shared/utils';
@@ -45,6 +45,15 @@ async function calcContentHeight() {
 
 onMounted(() => {
   calcContentHeight();
+});
+
+/** keep-alive 切回时重算高度，避免内容区高度为 0 看起来「空白」 */
+onActivated(() => {
+  void calcContentHeight();
+  // 布局 CSS 变量偶发停在旧值，延一帧再算一次
+  setTimeout(() => {
+    void calcContentHeight();
+  }, 80);
 });
 </script>
 

@@ -48,6 +48,10 @@ export interface TraceBatchScanLine {
   traceUnitRatio?: number;
   /** 操作（录入）单位；与 traceUnitCode 相同时应扫数 = ceil(操作量) */
   operationUnitCode?: string;
+  /** 摆药按患者扫时的患者键；空表示不按患者分组 */
+  patientKey?: string;
+  /** 摆药单上的床号和姓名 */
+  patientName?: string;
 }
 
 export interface TraceIdentityResolveItemDto {

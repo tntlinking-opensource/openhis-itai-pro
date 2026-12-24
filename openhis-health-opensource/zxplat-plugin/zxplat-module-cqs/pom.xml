@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.zxplat</groupId>
+        <artifactId>zxplat-plugin</artifactId>
+        <version>2.1.1</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+    <artifactId>zxplat-module-cqs</artifactId>
+    <packaging>pom</packaging>
+    <name>ZXPlat Module CQS</name>
+    <description>CQS L4 Hook 出站 Module（bridge→starter；Port 在 zxplat-share）</description>
+    <modules>
+        <module>module-cqs-bridge</module>
+        <module>module-cqs-starter</module>
+    </modules>
+</project>

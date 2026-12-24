@@ -17,6 +17,7 @@ import com.zxplat.application.inventory.periodbalancedetail.response.PagePeriodB
 import com.zxplat.application.inventory.periodbalancedetail.support.PeriodBalanceDetailAggregateRow;
 import com.zxplat.application.inventory.periodbalancedetail.support.PeriodBalanceDetailAssemblyContext;
 import com.zxplat.application.inventory.periodbalancedetail.support.PeriodBalanceDetailAssembler;
+import com.zxplat.application.inventory.periodbalancedetail.support.PeriodBalanceDetailItemLocationKey;
 import com.zxplat.application.inventory.periodbalancedetail.support.PeriodBalanceDetailPricingAssembler;
 import com.zxplat.application.inventory.periodbalancedetail.support.PeriodBalanceDetailLocationItemTableResolver;
 import com.zxplat.application.inventory.periodbalancedetail.support.PeriodBalanceDetailTypeWhitelistHelper;
@@ -232,6 +233,7 @@ public class InventoryPeriodBalanceDetailAppService {
         } else {
             filteredSlice = this.pageCatalogRows(request, assemblyContext);
         }
+        this.enrichLocationStoreNames(filteredSlice.rows);
         return this.periodBalanceDetailMapper.toPageResponse(
             filteredSlice.rows,
             filteredSlice.totalElements,
@@ -295,7 +297,7 @@ public class InventoryPeriodBalanceDetailAppService {
                 this.enrichProductsForItems(assemblyContext, slice.itemIds, pageRequest.getItemTable());
                 this.loadPriceHistoryForItems(assemblyContext, pageRequest.getItemTable(), slice.itemIds);
                 List<PeriodBalanceDetailListRowDto> batchRows =
-                    this.assemblySupport.buildListRows(slice.itemIds, assemblyContext);
+                    this.assemblySupport.buildListRowsForPageItems(slice.itemIds, assemblyContext);
                 batchRows = this.assemblySupport.applyRowFilters(
                     batchRows, pageRequest.getKeyword(), pageRequest.getIsBus(), pageRequest.getIsBalance());
                 for (PeriodBalanceDetailListRowDto row : batchRows) {
@@ -314,6 +316,7 @@ public class InventoryPeriodBalanceDetailAppService {
                 pageNo = pageNo + 1;
             }
         }
+        this.enrichLocationStoreNames(allRows);
         List<PeriodBalanceDetailExportRowDto> exportRows = new ArrayList<>();
         for (PeriodBalanceDetailListRowDto row : allRows) {
             exportRows.add(this.periodBalanceDetailMapper.toExportRowDto(row));
@@ -367,6 +370,7 @@ public class InventoryPeriodBalanceDetailAppService {
     ) {
         PeriodBalanceDetailAssemblyContext context = new PeriodBalanceDetailAssemblyContext();
         context.setLocationId(location.getId());
+        context.setLocationStoreId(request.getLocationStoreId());
         context.setLocationFormEnum(formEnum);
         context.setItemTable(request.getItemTable());
         context.setEndUsesRealtime(windowContext.isEndUsesRealtime());
@@ -381,7 +385,7 @@ public class InventoryPeriodBalanceDetailAppService {
             if (beginRows == null || beginRows.isEmpty()) {
                 throw new BusinessException(ErrorCodeConstants.INV_SET_204, "该库房没有备份库存数据");
             }
-            context.setBeginByItemId(this.assemblySupport.sumSnapshotRowsByItemId(beginRows));
+            context.setBeginByItemLocationKey(this.assemblySupport.sumSnapshotRowsByItemLocationKey(beginRows));
             context.setSnapshotPriceFallbackByKey(this.buildSnapshotPriceFallbackByKey(beginRows));
             // Pre：期末快照或实时库存
             if (windowContext.isEndUsesRealtime()) {
@@ -393,7 +397,8 @@ public class InventoryPeriodBalanceDetailAppService {
                             request, tenantId, request.getEndBackupBusNo(), location.getId()),
                         InventoryPeriodBalanceDetailConstants.SNAPSHOT_SUM_MAX_ROWS
                     );
-                context.setEndSnapshotByItemId(this.assemblySupport.sumSnapshotRowsByItemId(endRows));
+                context.setEndSnapshotByItemLocationKey(
+                    this.assemblySupport.sumSnapshotRowsByItemLocationKey(endRows));
                 this.mergeSnapshotPriceFallback(context, endRows);
             }
             // Pre：期间供应动账
@@ -402,7 +407,7 @@ public class InventoryPeriodBalanceDetailAppService {
                 this.supplyRequestQueryService.listAgreedLinesByWarehouseAndApprovalWindow(
                     this.periodBalanceDetailMapper.toSupplyWindowQuery(request, windowContext, typeWhitelist, tenantId)
                 );
-            Map<Long, PeriodBalanceDetailAggregateRow> periodMap = new HashMap<>();
+            Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> periodMap = new HashMap<>();
             this.assemblySupport.accumulateSupplyLines(supplyLines, location.getId(), formEnum, periodMap);
             // Pre：期间本库调价进价盈亏（仅 location_id 匹配子表；loc 空不计）
             this.accumulatePriceAdjustmentCostByLocation(
@@ -417,7 +422,7 @@ public class InventoryPeriodBalanceDetailAppService {
             } else if (TableNameConstants.ADM_DEVICE_DEFINITION.equals(request.getItemTable())) {
                 this.accumulateDeviceDispenseWithHistory(request, windowContext, periodMap, context);
             }
-            context.setPeriodByItemId(periodMap);
+            context.setPeriodByItemLocationKey(periodMap);
         } catch (BusinessException ex) {
             throw ex;
         } catch (RuntimeException ex) {
@@ -441,7 +446,7 @@ public class InventoryPeriodBalanceDetailAppService {
         String itemTable,
         Long locationId,
         PeriodBalanceDetailWindowContext windowContext,
-        Map<Long, PeriodBalanceDetailAggregateRow> periodMap
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> periodMap
     ) {
         // Gate：缺表名/库位/累加器则无法落调价盈亏
         if (StringUtils.isEmpty(itemTable) || locationId == null || periodMap == null) {
@@ -474,12 +479,15 @@ public class InventoryPeriodBalanceDetailAppService {
             if (itemId == null || impact == null) {
                 continue;
             }
-            PeriodBalanceDetailAggregateRow aggregate = periodMap.get(itemId);
+            // 调价子表仅有库位无货位：归入 itemId+null 货位键
+            PeriodBalanceDetailItemLocationKey rowKey = PeriodBalanceDetailItemLocationKey.of(itemId, null);
+            PeriodBalanceDetailAggregateRow aggregate = periodMap.get(rowKey);
             // 仅调价无动账：补建累加器，保证主表能带出调价列
             if (aggregate == null) {
                 aggregate = new PeriodBalanceDetailAggregateRow();
                 aggregate.setItemId(itemId);
-                periodMap.put(itemId, aggregate);
+                aggregate.setLocationStoreId(null);
+                periodMap.put(rowKey, aggregate);
             }
             BigDecimal current = aggregate.getPriceAdjustmentCostAmount();
             // 空视为 0 再累加（避免 NPE）
@@ -502,23 +510,31 @@ public class InventoryPeriodBalanceDetailAppService {
         Long locationId,
         String itemTable
     ) {
+        Long locationStoreId = null;
+        if (context != null && context.getLocationStoreId() != null) {
+            locationStoreId = context.getLocationStoreId();
+        }
         List<InventoryItemModel> inventoryItems =
-            this.inventoryItemQueryService.getBatchInventoryByWarehouse(locationId, itemTable);
-        Map<Long, List<DocInventoryItemSnapshotRowQueryModel>> lotRowsByItem = new HashMap<>();
+            this.inventoryItemQueryService.getBatchInventoryByWarehouse(locationId, itemTable, locationStoreId);
+        Map<PeriodBalanceDetailItemLocationKey, List<DocInventoryItemSnapshotRowQueryModel>> lotRowsByKey =
+            new LinkedHashMap<>();
         LinkedHashSet<ChargeItemDefinitionLotBatchKey> pricingKeys = new LinkedHashSet<>();
         for (InventoryItemModel item : inventoryItems) {
             if (item == null || item.getItemId() == null) {
                 continue;
             }
+            PeriodBalanceDetailItemLocationKey rowKey =
+                PeriodBalanceDetailItemLocationKey.of(item.getItemId(), item.getLocationStoreId());
             DocInventoryItemSnapshotRowQueryModel lotRow = new DocInventoryItemSnapshotRowQueryModel();
             lotRow.setItemTable(itemTable);
             lotRow.setItemId(item.getItemId());
+            lotRow.setLocationStoreId(item.getLocationStoreId());
             lotRow.setLotNumber(item.getLotNumber());
             lotRow.setQuantity(item.getQuantity());
-            List<DocInventoryItemSnapshotRowQueryModel> list = lotRowsByItem.get(item.getItemId());
+            List<DocInventoryItemSnapshotRowQueryModel> list = lotRowsByKey.get(rowKey);
             if (list == null) {
                 list = new ArrayList<>();
-                lotRowsByItem.put(item.getItemId(), list);
+                lotRowsByKey.put(rowKey, list);
             }
             list.add(lotRow);
             ChargeItemDefinitionLotBatchKey lotKey =
@@ -527,7 +543,7 @@ public class InventoryPeriodBalanceDetailAppService {
                 pricingKeys.add(lotKey);
             }
         }
-        context.setEndRealtimeLotRowsByItemId(lotRowsByItem);
+        context.setEndRealtimeLotRowsByItemLocationKey(lotRowsByKey);
         if (pricingKeys.isEmpty()) {
             return;
         }
@@ -559,7 +575,7 @@ public class InventoryPeriodBalanceDetailAppService {
     private void accumulateMedicationDispenseWithHistory(
         PagePeriodBalanceDetailRequest request,
         PeriodBalanceDetailWindowContext windowContext,
-        Map<Long, PeriodBalanceDetailAggregateRow> periodMap,
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> periodMap,
         PeriodBalanceDetailAssemblyContext context
     ) {
         MedicationDispenseRecordPageQuery outpatientQuery =
@@ -740,7 +756,7 @@ public class InventoryPeriodBalanceDetailAppService {
     private void accumulateDeviceDispenseWithHistory(
         PagePeriodBalanceDetailRequest request,
         PeriodBalanceDetailWindowContext windowContext,
-        Map<Long, PeriodBalanceDetailAggregateRow> periodMap,
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> periodMap,
         PeriodBalanceDetailAssemblyContext context
     ) {
         List<DeviceDispenseSettlementLineQueryModel> lines =
@@ -896,7 +912,7 @@ public class InventoryPeriodBalanceDetailAppService {
         this.enrichProductsForItems(assemblyContext, pageItemIds, request.getItemTable());
         this.loadPriceHistoryForItems(assemblyContext, request.getItemTable(), pageItemIds);
         List<PeriodBalanceDetailListRowDto> rows =
-            this.assemblySupport.buildListRows(pageItemIds, assemblyContext);
+            this.assemblySupport.buildListRowsForPageItems(pageItemIds, assemblyContext);
         rows = this.assemblySupport.applyRowFilters(
             rows, request.getKeyword(), request.getIsBus(), request.getIsBalance());
         FilteredPageSlice slice = new FilteredPageSlice();
@@ -916,37 +932,87 @@ public class InventoryPeriodBalanceDetailAppService {
         PagePeriodBalanceDetailRequest request,
         PeriodBalanceDetailAssemblyContext assemblyContext
     ) {
-        List<Long> candidateItemIds = this.collectPeriodBusinessItemIds(assemblyContext);
-        if (candidateItemIds.isEmpty()) {
+        List<PeriodBalanceDetailItemLocationKey> candidateKeys = this.collectPeriodBusinessRowKeys(assemblyContext);
+        if (candidateKeys.isEmpty()) {
             return new ArrayList<>();
         }
+        List<Long> candidateItemIds = this.distinctItemIdsFromRowKeys(candidateKeys);
         this.enrichProductsForItems(assemblyContext, candidateItemIds, request.getItemTable());
         this.loadPriceHistoryForItems(assemblyContext, request.getItemTable(), candidateItemIds);
         List<PeriodBalanceDetailListRowDto> rows =
-            this.assemblySupport.buildListRows(candidateItemIds, assemblyContext);
+            this.assemblySupport.buildListRows(candidateKeys, assemblyContext);
         return this.assemblySupport.applyRowFilters(
             rows, request.getKeyword(), request.getIsBus(), request.getIsBalance());
     }
 
     /**
-     * 期间业务 Map 中的品种主键（按 id 升序，稳定分页）。
+     * 期间业务 Map 中的品种+货位键（稳定排序）。
      *
      * @param assemblyContext 装配上下文
-     * @return 候选品种 id
+     * @return 候选聚合键
      */
-    private List<Long> collectPeriodBusinessItemIds(PeriodBalanceDetailAssemblyContext assemblyContext) {
-        List<Long> itemIds = new ArrayList<>();
-        Map<Long, PeriodBalanceDetailAggregateRow> periodByItemId = assemblyContext.getPeriodByItemId();
-        if (periodByItemId == null || periodByItemId.isEmpty()) {
-            return itemIds;
+    private List<PeriodBalanceDetailItemLocationKey> collectPeriodBusinessRowKeys(
+        PeriodBalanceDetailAssemblyContext assemblyContext
+    ) {
+        List<PeriodBalanceDetailItemLocationKey> keys = new ArrayList<>();
+        Map<PeriodBalanceDetailItemLocationKey, PeriodBalanceDetailAggregateRow> periodByKey =
+            assemblyContext.getPeriodByItemLocationKey();
+        if (periodByKey == null || periodByKey.isEmpty()) {
+            return keys;
         }
-        for (Long itemId : periodByItemId.keySet()) {
-            if (itemId != null) {
-                itemIds.add(itemId);
+        for (PeriodBalanceDetailItemLocationKey key : periodByKey.keySet()) {
+            if (key != null) {
+                keys.add(key);
             }
         }
-        Collections.sort(itemIds);
-        return itemIds;
+        Collections.sort(keys);
+        return keys;
+    }
+
+    /**
+     * 聚合键列表去重提取品种 id。
+     *
+     * @param rowKeys 聚合键
+     * @return 品种 id 列表
+     */
+    private List<Long> distinctItemIdsFromRowKeys(List<PeriodBalanceDetailItemLocationKey> rowKeys) {
+        LinkedHashSet<Long> itemIds = new LinkedHashSet<>();
+        if (rowKeys == null) {
+            return new ArrayList<>();
+        }
+        for (PeriodBalanceDetailItemLocationKey key : rowKeys) {
+            if (key != null && key.getItemId() != null) {
+                itemIds.add(key.getItemId());
+            }
+        }
+        return new ArrayList<>(itemIds);
+    }
+
+    /**
+     * 批量回填货位名称（与库存明细列表同一读侧）。
+     *
+     * @param rows 列表行
+     */
+    private void enrichLocationStoreNames(List<PeriodBalanceDetailListRowDto> rows) {
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> locationStoreIds = new LinkedHashSet<>();
+        for (PeriodBalanceDetailListRowDto row : rows) {
+            if (row != null && row.getLocationStoreId() != null) {
+                locationStoreIds.add(row.getLocationStoreId());
+            }
+        }
+        if (locationStoreIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> names = this.locationQueryService.mapNamesByIds(new ArrayList<>(locationStoreIds));
+        for (PeriodBalanceDetailListRowDto row : rows) {
+            if (row == null || row.getLocationStoreId() == null) {
+                continue;
+            }
+            row.setLocationStoreName(names.get(row.getLocationStoreId()));
+        }
     }
 
     /**
@@ -1210,6 +1276,7 @@ public class InventoryPeriodBalanceDetailAppService {
         pageRequest.setKeyword(request.getKeyword());
         pageRequest.setIsBus(request.getIsBus());
         pageRequest.setIsBalance(request.getIsBalance());
+        pageRequest.setLocationStoreId(request.getLocationStoreId());
         return pageRequest;
     }
 
@@ -1228,6 +1295,7 @@ public class InventoryPeriodBalanceDetailAppService {
         copy.setKeyword(source.getKeyword());
         copy.setIsBus(source.getIsBus());
         copy.setIsBalance(source.getIsBalance());
+        copy.setLocationStoreId(source.getLocationStoreId());
         return copy;
     }
 

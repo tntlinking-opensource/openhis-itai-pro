@@ -21,7 +21,9 @@ doc_type: type_card
 | `markRevokedAndSave` | |
 | `markCancelledAndSave` | |
 | `cancelActivePreSettlesForDraft` | |
-| `refreshActiveFrom2303` | |
+| `cancelActivePreSettlesForEncounter` | 同就诊历史 ACTIVE 一律取消 |
+| `refreshActiveFrom2303` | 换号后用 2303 刷新 ACTIVE 快照 |
+| `alignMdtrtIdAndSave` | 仅对齐 ACTIVE 快照 `mdtrt_id`（确认结算前纠偏） |
 | `findById` | |
 | `findOptionalByIdAndTenant` | |
 | `findLatestByPaymentDraftId` | |

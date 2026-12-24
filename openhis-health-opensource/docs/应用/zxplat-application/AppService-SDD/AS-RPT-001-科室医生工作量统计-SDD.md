@@ -1,8 +1,8 @@
 # 科室医生工作量统计 · 应用服务详细设计（SDD）
 
 > **编码**：AS-RPT-001-SDD  
-> **版本**：v1.9 | **日期**：2026-10-06  
-> **编排权威**：`AS-RPT-001-科室医生工作量统计.md`（**v1.14**）  
+> **版本**：v1.15 | **日期**：2026-11-24  
+> **编排权威**：`AS-RPT-001-科室医生工作量统计.md`（**v1.20**）  
 > **领域权威**：`DM-ADM-011`、`DM-FIN-002`、`DM-ADM-002`、`DM-ADM-004`、`DM-ADM-010`  
 > **说明**：本 SDD **不维护 Gap 表**；领域读能力见 AS §3（**GAP-RPT-WKL-001～003 已关闭**）；**应用层** `report/practitionerworkload/**` **已落地**（2026-07-11 明细链路粒度与净收入展示移除）。
 
@@ -43,7 +43,7 @@
 
 | 裁决 ID | 内容 |
 | --- | --- |
-| **RPT-WKL-SDD-R-001** | IF-02 响应 **禁止** `departmentBlocks[]`；须为 **`finTypeRows[]` + `registrationRows[]` + `summaryTotals`**（**BR-RPT-WKL-016**） |
+| **RPT-WKL-SDD-R-001** | IF-02 响应 **禁止** fin_type `departmentBlocks[]`；须为 **`finTypeRows[]` + `registrationRows[]` + `departmentSettlementRows[]` + `summaryTotals`**（**BR-RPT-WKL-016** / **BR-RPT-WKL-022**；结算人次可按开立科室列行，不拆 fin_type） |
 | **RPT-WKL-SDD-R-002** | 领域层 fin_type / 号源读模型保留 **org 粒度**；**应用层**按 `fin_type_code` / `serviceTypeId` **跨 org SUM** 后输出 |
 | **RPT-WKL-SDD-R-003** | 点「查询」前端 **并行** IF-02 + IF-03（page=1）；明细翻页 **仅 IF-03**（**BR-RPT-WKL-015**） |
 | **RPT-WKL-SDD-R-004** | 导出 **仅明细 sheet**；与 IF-03 **同筛选、同口径、同排序**（**BR-RPT-WKL-013**） |
@@ -245,7 +245,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `encounterScope` | `String` | 否 | 默认 **`OUTPATIENT`**；决定科室列表源 |
-| `organizationId` | `Long` | 否 | 可选；传入时收窄 **医生下拉** 至该科室有岗医生 |
+| `organizationId` | `Long` | 否 | 遗留单选；请优先 `organizationIds` |
+| `organizationIds` | `List<Long>` | 否 | 可选多选；传入时收窄 **医生下拉** 至所选科有岗医生并集 |
 
 **Response `LoadPractitionerWorkloadPageInitResponse`**
 
@@ -255,8 +256,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `defaultEncounterScope` | `String` | **`OUTPATIENT`** |
 | `organizationOptions` | `List<OptionDto>` | 当前 `encounterScope` 下 ACTIVE 科室（含「全部」占位由前端处理，**不传** sentinel id） |
 | `practitionerOptions` | `List<OptionDto>` | 随 `encounterScope` + 可选 `organizationId` 级联；未传科室 = 域内全部有岗医生 |
-| `defaultDateFrom` | `String` | 当日 `yyyy-MM-dd` |
-| `defaultDateTo` | `String` | 当日 `yyyy-MM-dd` |
+| `defaultDateFrom` | `String` | 占位日起 `yyyy-MM-dd`（当日；近一个月由前端组装） |
+| `defaultDateTo` | `String` | 占位日止 `yyyy-MM-dd`（当日） |
 | `defaultActiveTab` | `String` | **`SUMMARY`** |
 
 **Mapper 方法签名**
@@ -273,7 +274,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 2 | Gate | 校验 `encounterScope` 枚举 | 默认 OUTPATIENT | 非法 → **EX-RPT-WKL-102** |
 | 3 | Pre | `OrganizationQueryService#listOrganizationsForOutpatientRegistration` 或 `#listOrganizationsForInpatientAdmission` | 按 encounterScope | IF-01 科室下拉 |
 | 4 | Pre | `PractitionerQueryService#pageActivePractitionersForPosition` | organizationId 可选 | 医生下拉；position 口径对齐日结/费用明细 |
-| 5 | Asm | `PractitionerWorkloadMapper#toLoadPractitionerWorkloadPageInitResponse` | org/practitioner 列表 | 默认日期=当日 |
+| 5 | Asm | `PractitionerWorkloadMapper#toLoadPractitionerWorkloadPageInitResponse` | org/practitioner 列表 | 日期占位=当日；近一个月由前端组装后传查询 |
 
 **失败码**
 
@@ -297,7 +298,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `encounterScope` | `String` | 是 | **`OUTPATIENT`** / **`INPATIENT`**（**BR-RPT-WKL-001**） |
 | `dateFrom` | `String` | 是 | `yyyy-MM-dd` |
 | `dateTo` | `String` | 是 | `yyyy-MM-dd`；`dateFrom ≤ dateTo` |
-| `organizationId` | `Long` | 否 | 单选科室；未选=域内全部科室合并 |
+| `requestingOrgIds` / `organizationIds` | `List<Long>` | 否 | 开立科室多选；未选=域内全部科室合并；遗留单选 `requestingOrgId`/`organizationId` 兼容 |
 | `practitionerId` | `Long` | 否 | 选医生时收窄 Request `requester_id` / REGISTRATION_DOCTOR（**非** ChargeItem.`enterer_id`） |
 
 **Response `QueryPractitionerWorkloadSummaryResponse`**
@@ -309,7 +310,8 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `organizationName` | `String` | 已选科室时回显 |
 | `finTypeRows` | `List<PractitionerWorkloadFinTypeRowDto>` | **跨 org 合并**后的 fin_type 表（**禁止** departmentBlocks） |
 | `registrationRows` | `List<PractitionerWorkloadRegistrationRowDto>` | **跨 org 合并**后的号源表 |
-| `summaryTotals` | `PractitionerWorkloadSummaryTotalsDto` | 应收/实收/成本三列 + 挂号净笔数合计（**无净收入展示**） |
+| `summaryTotals` | `PractitionerWorkloadSummaryTotalsDto` | 应收/实收/成本三列 + 挂号净笔数 + **结算人次合计** + **`medicationSaleTotal`**（**BR-RPT-WKL-019a**；**无净收入展示**） |
+| `departmentSettlementRows` | `List<PractitionerWorkloadDepartmentSettlementRowDto>` | 各开立科室工作量（**BR-RPT-WKL-022**：结算人次 + 售价 + 进价；对齐费用明细按科室；加总人次=合计） |
 
 **DTO `PractitionerWorkloadFinTypeRowDto`**
 
@@ -410,7 +412,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `totalCount` | `Long` | 总条数 |
 | `pageNo` | `Integer` | 当前页 |
 | `pageSize` | `Integer` | 页大小 |
-| `summaryTotals` | `PractitionerWorkloadSummaryTotalsDto` | 可选；与 IF-02 同口径 digest（前端页脚） |
+| `summaryTotals` | `PractitionerWorkloadSummaryTotalsDto` | **必填 digest**：与 IF-02 同口径（含 **`medicationSaleTotal`**）；落点 `assembleDetailPageSummaryTotals`（复用本趟 advice 收费行，禁止再扫 Payment） |
 
 **DTO `PractitionerWorkloadDetailLineDto`**
 
@@ -664,7 +666,9 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 内存匹配 | 就诊 / 科室 scope 用 **HashSet**，禁止对每条 payment 链路线性扫列表 |
 | 批量读 | Organization / Practitioner / HealthcareService / 三类 Request / Product **IN 批量** |
 | 导出 | 步长 **500** 循环分页；上限 **100000** |
-| IF-05 卡片墙 | **一次**加载 scope charge 行后按人分桶；挂号医生 `mapActiveRegistrationDoctorByEncounterIds`；**禁止** N×IF-02；卡片仅 `summaryTotals`，fin_type/号源弹窗懒加载 IF-02 |
+| IF-05 卡片墙 | **一次**加载 scope charge 行后按人分桶；挂号医生 `mapActiveRegistrationDoctorByEncounterIds`；**禁止** N×IF-02；卡片仅 `summaryTotals`（**不含** `departmentSettlementRows`），fin_type/号源/科室人次弹窗懒加载 IF-02 |
+| IF-02 各科室工作量 | 复用已加载 `chargeRows` + `purchaseByChargeItemId` 单次 O(n)（人次+售价+进价同趟）；**禁止**另查库、禁止二次翻转；科室名仅结果行 `mapNamesByIds`（**BR-RPT-WKL-022**；对齐费用明细按科室） |
+| 前端总览 | 未选科室只拉 IF-02 科室表；**禁止**总览拉 IF-05；点科室后再拉卡片 |
 
 ### 6.3 一致性
 
@@ -712,6 +716,13 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.16 | 2026-11-24 | 对齐 **AS-RPT-001 v1.21**：IF-03 `summaryTotals` 必填含 `medicationSaleTotal` |
+| v1.15 | 2026-11-24 | 对齐 **AS-RPT-001 v1.20**：`summaryTotals.medicationSaleTotal`（**BR-RPT-WKL-019a**） |
+| v1.14 | 2026-11-03 | 对齐 **AS-RPT-001 v1.19**：查询日期以前端为准；近一个月默认前端组装 |
+| v1.13 | 2026-11-03 | 对齐 **AS-RPT-001 v1.18**：IF-01 默认近一个月 |
+| v1.12 | 2026-11-02 | 对齐 **AS-RPT-001 v1.17**：科室行售价/进价；前端先科室后医生；总览不拉 IF-05 |
+| v1.11 | 2026-11-02 | 对齐 **AS-RPT-001 v1.16**：结算人次性能约束（单次内存聚合、有人次科室批量查名） |
+| v1.10 | 2026-11-02 | 对齐 **AS-RPT-001 v1.15**：**BR-RPT-WKL-022** 各科室结算人次 |
 | v1.9 | 2026-10-06 | 对齐 **AS-RPT-001 v1.14**：**BR-RPT-WKL-021** 优惠列；售价保持 `total_price` 原价 |
 | v1.8 | 2026-09-06 | **BR-RPT-WKL-019**：处方数量真源改为药品请求；对齐 **AS-RPT-001 v1.13** |
 | v1.7 | 2026-08-06 | 诊疗/挂号成本改账单价（不回放）；对齐 **AS-RPT-001 v1.11** |

@@ -27,6 +27,8 @@ import {
   ElMessage,
   ElMessageBox,
   ElOption,
+  ElRadioButton,
+  ElRadioGroup,
   ElRow,
   ElSelect,
   ElStep,
@@ -84,7 +86,10 @@ import {
   DATE_PICKER_SHORTCUTS_BOTTOM_POPPER_CLASS,
 } from '#/utils/format/date-picker-shortcuts';
 import { isWorkInjuryContractCategory } from '#/views/outpatient/charge/register/services/charge-type-category';
-import { isWorkInjuryUiEnabled } from '#/utils/project-optional-modules';
+import {
+  isChsJilinClearUiEnabled,
+  isWorkInjuryUiEnabled,
+} from '#/utils/project-optional-modules';
 import AppDialog from '#/components/app-dialog.vue';
 import SectionTitle from '#/components/layouts/section-title.vue';
 import DailyLedgerList from '#/chs/reconciliation/components/daily-ledger-list.vue';
@@ -103,6 +108,8 @@ defineOptions({ name: 'ChsReconciliationPage' });
 const activeTab = ref<'clear' | 'daily' | 'workInjury'>('daily');
 /** 月清算子分段：申请主路径 / 记录与撤销 */
 const clearSubTab = ref<'apply' | 'records'>('apply');
+/** 吉林 3203A 月清算 Tab（通辽等院点关闭） */
+const jilinClearEnabled = isChsJilinClearUiEnabled();
 /** 日对账本地记录默认收起，避免抢主表视线 */
 const dailyLocalExpanded = ref(false);
 const contractBusNo = ref<string>();
@@ -192,17 +199,22 @@ function openDetailDrawer(row: LocalReconDailyRecord) {
 }
 
 // —— 日对账本地记录 ——
-const dailyLocalRecords = ref<LocalReconDailyRecord[]>([]);
+/** 原始流水（含不平），侧栏按筛选展示 */
+const dailyLocalRecordsAll = ref<LocalReconDailyRecord[]>([]);
+const dailyLocalHistoryFilter = ref<'balanced' | 'all' | 'unbalanced'>('balanced');
 const detailLocalRecords = ref<LocalReconDetailRecord[]>([]);
 /** 与左侧对账区间对齐，供本地记录按月过滤 */
 const dailyReconRange = ref<[string, string]>();
 const dailyReconDate = ref<string>();
 
-/** 同一对账维度只保留最新一条「平」记录，避免重复对账刷屏 */
-function pickLatestBalancedPerDim(rows: LocalReconDailyRecord[]): LocalReconDailyRecord[] {
+/** 同一对账维度只保留最新一条，按日期倒序 */
+function pickLatestPerDim(
+  rows: LocalReconDailyRecord[],
+  predicate: (row: LocalReconDailyRecord) => boolean,
+): LocalReconDailyRecord[] {
   const best = new Map<string, LocalReconDailyRecord>();
   for (const row of rows) {
-    if (!isStmtBalanced(row.stmtRslt)) continue;
+    if (!predicate(row)) continue;
     const begin = (row.stmtBegndate || '').slice(0, 10);
     const end = (row.stmtEnddate || begin).slice(0, 10);
     const key = `${begin}|${end}|${row.insutype || ''}|${row.clrType || ''}`;
@@ -212,11 +224,30 @@ function pickLatestBalancedPerDim(rows: LocalReconDailyRecord[]): LocalReconDail
     }
   }
   return [...best.values()].sort((a, b) => {
-    const byDay = (a.stmtBegndate || '').localeCompare(b.stmtBegndate || '');
+    const byDay = (b.stmtBegndate || '').localeCompare(a.stmtBegndate || '');
     if (byDay !== 0) return byDay;
     return (a.insutype || '').localeCompare(b.insutype || '');
   });
 }
+
+const dailyLocalRecords = computed(() => {
+  const mode = dailyLocalHistoryFilter.value;
+  if (mode === 'balanced') {
+    return pickLatestPerDim(dailyLocalRecordsAll.value, (row) => isStmtBalanced(row.stmtRslt));
+  }
+  if (mode === 'unbalanced') {
+    return pickLatestPerDim(dailyLocalRecordsAll.value, (row) => !isStmtBalanced(row.stmtRslt));
+  }
+  return pickLatestPerDim(dailyLocalRecordsAll.value, () => true);
+});
+
+const dailyLocalHistoryCounts = computed(() => ({
+  balanced: pickLatestPerDim(dailyLocalRecordsAll.value, (row) => isStmtBalanced(row.stmtRslt))
+    .length,
+  unbalanced: pickLatestPerDim(dailyLocalRecordsAll.value, (row) => !isStmtBalanced(row.stmtRslt))
+    .length,
+  all: pickLatestPerDim(dailyLocalRecordsAll.value, () => true).length,
+}));
 function pad2(n: number) {
   return String(n).padStart(2, '0');
 }
@@ -1383,7 +1414,7 @@ const { run: loadDailyLocalRecords, loading: loadingDailyRecords } = useRequest(
       byId.set(String(row.id ?? `${row.stmtBegndate}-${row.insutype}-${row.clrType}`), row);
     }
   }
-  dailyLocalRecords.value = pickLatestBalancedPerDim([...byId.values()]);
+  dailyLocalRecordsAll.value = [...byId.values()];
 });
 
 const { run: loadDetailLocalRecords } = useRequest(async () => {
@@ -1555,8 +1586,15 @@ function onClearContractChange() {
 onMounted(async () => {
   await loadChargeTypes();
   await loadWorkInjuryReconInit();
+  if (!jilinClearEnabled && activeTab.value === 'clear') {
+    activeTab.value = 'daily';
+  }
   if (contractBusNo.value) {
-    await Promise.all([loadDailyLocalRecords(), loadDetailLocalRecords(), loadClearLocalRecords()]);
+    const tasks: Promise<unknown>[] = [loadDailyLocalRecords(), loadDetailLocalRecords()];
+    if (jilinClearEnabled) {
+      tasks.push(loadClearLocalRecords());
+    }
+    await Promise.all(tasks);
   }
 });
 </script>
@@ -1568,8 +1606,8 @@ onMounted(async () => {
         <!-- ========== 日对账 ========== -->
         <ElTabPane label="日对账" name="daily" lazy>
           <div class="recon-a11y">
-            <ElRow :gutter="12">
-              <ElCol :xs="24" :lg="dailyLocalExpanded ? 15 : 24">
+            <ElRow :gutter="12" class="recon-daily-row">
+              <ElCol :xs="24" :lg="dailyLocalExpanded ? 15 : 24" class="recon-daily-main">
                 <div class="mb-3">
                   <div class="mb-2 flex items-center justify-between gap-2">
                     <SectionTitle title="对总账" class="recon-section-title !mb-0" />
@@ -1577,7 +1615,7 @@ onMounted(async () => {
                       {{
                         dailyLocalExpanded
                           ? '收起本地记录'
-                          : `本地记录（最新已平 ${dailyLocalRecords.length}）`
+                          : `本地记录（已平 ${dailyLocalHistoryCounts.balanced}）`
                       }}
                     </ElButton>
                   </div>
@@ -1598,15 +1636,28 @@ onMounted(async () => {
                 <div class="mb-3">
                   <SectionTitle title="本地记录" class="recon-section-title mb-2" />
                   <div v-loading="loadingDailyRecords" class="recon-panel recon-local-records">
-                    <div
-                      class="recon-local-records__filter mb-2 text-sm"
-                      style="color: var(--el-text-color-regular)"
-                    >
-                      仅展示各维度最新一条已平记录
+                    <div class="recon-local-records__filter mb-2 flex flex-wrap items-center gap-2">
+                      <ElRadioGroup v-model="dailyLocalHistoryFilter" size="small">
+                        <ElRadioButton value="balanced">
+                          已平 {{ dailyLocalHistoryCounts.balanced }}
+                        </ElRadioButton>
+                        <ElRadioButton value="unbalanced">
+                          不平 {{ dailyLocalHistoryCounts.unbalanced }}
+                        </ElRadioButton>
+                        <ElRadioButton value="all">
+                          全部 {{ dailyLocalHistoryCounts.all }}
+                        </ElRadioButton>
+                      </ElRadioGroup>
                     </div>
                     <ElEmpty
                       v-if="dailyLocalRecords.length === 0"
-                      description="暂无已平对账记录"
+                      :description="
+                        dailyLocalHistoryFilter === 'balanced'
+                          ? '暂无已平对账记录'
+                          : dailyLocalHistoryFilter === 'unbalanced'
+                            ? '暂无不平记录'
+                            : '暂无本地对账流水'
+                      "
                       :image-size="64"
                     />
                     <div v-else class="flex flex-col gap-2">
@@ -1636,7 +1687,11 @@ onMounted(async () => {
                               </span>
                             </div>
                           </div>
-                          <ElTag type="success" size="default" effect="light">
+                          <ElTag
+                            :type="isStmtBalanced(row.stmtRslt) ? 'success' : 'danger'"
+                            size="default"
+                            effect="light"
+                          >
                             {{ formatStmtRslt(row.stmtRslt) }}
                           </ElTag>
                         </div>
@@ -1676,9 +1731,13 @@ onMounted(async () => {
                         <div
                           v-else
                           class="recon-local-record-sub mt-1.5"
-                          style="color: var(--el-color-success)"
+                          :style="{
+                            color: isStmtBalanced(row.stmtRslt)
+                              ? 'var(--el-color-success)'
+                              : 'var(--el-color-danger)',
+                          }"
                         >
-                          对总账已平
+                          {{ isStmtBalanced(row.stmtRslt) ? '对总账已平' : '对总账不平' }}
                         </div>
                       </div>
                     </div>
@@ -1689,8 +1748,8 @@ onMounted(async () => {
           </div>
         </ElTabPane>
 
-        <!-- ========== 月清算 ========== -->
-        <ElTabPane label="月清算" name="clear" lazy>
+        <!-- ========== 月清算（吉林 3203A；通辽院点关闭） ========== -->
+        <ElTabPane v-if="jilinClearEnabled" label="月清算" name="clear" lazy>
           <div class="recon-a11y">
             <ElTabs v-model="clearSubTab" class="recon-sub-tabs">
               <ElTabPane label="清算申请" name="apply">
@@ -2416,11 +2475,23 @@ onMounted(async () => {
   --section-title-bar-height: 14px;
 }
 
+.recon-daily-row {
+  min-width: 0;
+}
+
+.recon-daily-main {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .recon-panel {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: var(--el-border-radius-base);
   background: var(--el-bg-color);
   padding: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
 }
 
 .recon-local-records {

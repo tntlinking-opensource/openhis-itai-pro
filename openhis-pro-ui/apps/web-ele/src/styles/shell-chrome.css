@@ -1,0 +1,355 @@
+/**
+ * 顶栏横向菜单三套皮肤（头像菜单切换）
+ * data-chrome-shell = mist（默认）| mint | graphite
+ *
+ * 强调色一律跟主题 --primary 走（切换明青/拂晓蓝/松柏绿等即跟着变）
+ */
+
+/* ========== 结构共性 ========== */
+
+/* 左上角医院图标：位图当蒙版，填充主题色（切换主题跟着变）
+ * 仅主线闪电走 mask；院点 data-app-brand=zx 用内联 ZxLogo，不套 mask */
+html[data-chrome-shell]:not([data-app-brand='zx']) header.bg-header a > .relative.rounded-none.bg-transparent {
+  background-color: hsl(var(--primary)) !important;
+  -webkit-mask: var(--app-logo-mask, url('/favicon.ico')) center / contain no-repeat;
+  mask: var(--app-logo-mask, url('/favicon.ico')) center / contain no-repeat;
+  -webkit-mask-source-type: alpha;
+  mask-mode: alpha;
+}
+
+html[data-chrome-shell]:not([data-app-brand='zx']) header.bg-header a > .relative.rounded-none.bg-transparent img,
+html[data-chrome-shell]:not([data-app-brand='zx']) header.bg-header a > .relative.rounded-none.bg-transparent span {
+  opacity: 0 !important;
+}
+
+/* 院点顶栏 ZX：跟主题主色 */
+html[data-app-brand='zx'] header.bg-header a .zx-logo {
+  color: hsl(var(--primary));
+  flex-shrink: 0;
+}
+
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal {
+  align-items: stretch;
+  height: 100%;
+}
+
+/* 顶栏菜单项：小圆角块；选中/悬停统一「白底 + 描边」
+ * 注意：带下拉的一级是 HoverCard 包一层，.vben-sub-menu-content 不是 li 的直接子节点，须用后代选择器 */
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-menu-item,
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu .vben-sub-menu-content,
+html[data-chrome-shell] header.bg-header .header-workbench .vben-menu.is-horizontal > .vben-menu-item {
+  margin-top: 8px !important;
+  margin-bottom: 8px !important;
+  border-radius: 6px !important;
+  height: auto !important;
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  font-weight: 600;
+  box-shadow: none;
+}
+
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu {
+  height: auto !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* 悬停 / 仅展开下拉：轻微提亮，不描边、不变成选中块 */
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-menu-item:not(.is-active):hover,
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu:not(.is-active) .vben-sub-menu-content:hover,
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu.is-opened:not(.is-active) .vben-sub-menu-content,
+html[data-chrome-shell] header.bg-header .header-workbench .vben-menu.is-horizontal > .vben-menu-item:not(.is-active):hover {
+  color: hsl(var(--primary)) !important;
+  background: rgba(255, 255, 255, 0.35) !important;
+  box-shadow: none !important;
+}
+
+/* 仅路由选中：白底 + 主题描边 */
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-menu-item.is-active,
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu.is-active .vben-sub-menu-content,
+html[data-chrome-shell] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu .vben-sub-menu-content.is-active,
+html[data-chrome-shell] header.bg-header .header-workbench .vben-menu.is-horizontal > .vben-menu-item.is-active {
+  font-weight: 700;
+  color: hsl(var(--primary)) !important;
+  background: #ffffff !important;
+  box-shadow: inset 0 0 0 1px hsl(var(--primary)) !important;
+}
+
+/* 下拉：浅底深字，hover/active 跟主题色 */
+html[data-chrome-shell] .vben-menu__popup-container.is-dark,
+html[data-chrome-shell] .vben-menu__popup-container.is-light {
+  --menu-background-color: #ffffff;
+  --menu-item-background-color: #ffffff;
+  --menu-item-color: #102428;
+  --menu-item-hover-color: hsl(var(--primary));
+  --menu-item-hover-background-color: color-mix(in srgb, hsl(var(--primary)) 10%, #fff);
+  --menu-item-active-color: hsl(var(--primary));
+  --menu-item-active-background-color: color-mix(in srgb, hsl(var(--primary)) 14%, #fff);
+  --menu-submenu-hover-color: hsl(var(--primary));
+  --menu-submenu-hover-background-color: color-mix(in srgb, hsl(var(--primary)) 10%, #fff);
+  --menu-submenu-active-color: hsl(var(--primary));
+  --menu-submenu-active-background-color: color-mix(in srgb, hsl(var(--primary)) 14%, #fff);
+  --menu-submenu-background-color: #ffffff;
+  background: #ffffff !important;
+  color: #102428;
+  border: 1px solid color-mix(in srgb, hsl(var(--primary)) 18%, #d0d5d8);
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(16, 36, 40, 0.12);
+  /* 圆角裁切用 auto 即可；hidden 会盖掉组件 overflow-auto，长菜单无法滚动 */
+  overflow: auto;
+}
+
+html[data-chrome-shell] .vben-menu__popup-container .vben-menu {
+  background: #ffffff !important;
+}
+
+html[data-chrome-shell] .vben-menu__popup-container .vben-menu-item,
+html[data-chrome-shell] .vben-menu__popup-container .vben-sub-menu-content {
+  color: #102428 !important;
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+html[data-chrome-shell] .vben-menu__popup-container .vben-menu-item.is-active,
+html[data-chrome-shell] .vben-menu__popup-container .vben-menu-item:hover,
+html[data-chrome-shell] .vben-menu__popup-container .vben-sub-menu-content:hover {
+  color: hsl(var(--primary)) !important;
+  background: color-mix(in srgb, hsl(var(--primary)) 10%, #fff) !important;
+}
+
+/* ========== mist 雾青（默认 · D3：白底抬起选中） ========== */
+html[data-chrome-shell='mist'] header.bg-header {
+  background-color: color-mix(in srgb, hsl(var(--primary)) 14%, #eef2f4) !important;
+  border-top: none;
+  border-bottom: 1px solid color-mix(in srgb, hsl(var(--primary)) 24%, #c5d0d4);
+  box-shadow: none;
+}
+
+html[data-chrome-shell='mist'] header.bg-header .text-foreground {
+  color: #123041;
+  font-weight: 700;
+}
+
+html[data-chrome-shell='mist'] header.bg-header .text-muted-foreground,
+html[data-chrome-shell='mist'] header.bg-header button {
+  color: #1e3a4c;
+}
+
+/* 顶栏图标跟主题色（菜单/工具区）；文字保持深色 */
+html[data-chrome-shell='mist'] header.bg-header .lucide,
+html[data-chrome-shell='mist'] header.bg-header svg {
+  color: hsl(var(--primary));
+}
+
+html[data-chrome-shell='mist'] header.bg-header .vben-menu.is-horizontal {
+  --menu-item-color: #1e3a4c;
+  --menu-item-hover-color: hsl(var(--primary));
+  --menu-item-hover-background-color: rgba(255, 255, 255, 0.35);
+  --menu-item-active-color: hsl(var(--primary));
+  --menu-item-active-background-color: #ffffff;
+  --menu-submenu-hover-color: hsl(var(--primary));
+  --menu-submenu-hover-background-color: rgba(255, 255, 255, 0.35);
+  --menu-submenu-active-color: hsl(var(--primary));
+  --menu-submenu-active-background-color: #ffffff;
+  color: #1e3a4c;
+}
+
+html[data-chrome-shell='mist'] header.bg-header .md\:bg-accent {
+  background-color: #ffffff !important;
+  color: #1e3a4c;
+  border: 1px solid color-mix(in srgb, hsl(var(--primary)) 22%, #c5d0d4);
+}
+
+html[data-chrome-shell='mist'] header.bg-header .md\:bg-accent .text-muted-foreground,
+html[data-chrome-shell='mist'] header.bg-header .md\:bg-accent .group-hover\:text-foreground {
+  color: #1e3a4c;
+}
+
+html[data-chrome-shell='mist'] header.bg-header .md\:bg-accent .bg-background {
+  background-color: rgba(255, 255, 255, 0.72);
+  border-color: color-mix(in srgb, hsl(var(--primary)) 22%, #c5d0d4);
+  color: #5b6a6c;
+}
+
+html[data-chrome-shell='mist'] header.bg-header + section {
+  background-color: color-mix(in srgb, hsl(var(--primary)) 8%, #f1f4f5);
+  border-bottom: 1px solid color-mix(in srgb, hsl(var(--primary)) 16%, #d0d6d8);
+}
+
+html[data-chrome-shell='mist'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-content {
+  background-color: #fff !important;
+  box-shadow: inset 0 2px 0 hsl(var(--primary));
+}
+
+html[data-chrome-shell='mist'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-before,
+html[data-chrome-shell='mist'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-after {
+  fill: #fff !important;
+}
+
+html[data-chrome-shell='mist'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__item-main {
+  color: hsl(var(--primary));
+  font-weight: 700;
+}
+
+/* ========== mint 薄荷（备选） ========== */
+html[data-chrome-shell='mint'] header.bg-header {
+  background-color: color-mix(in srgb, hsl(var(--primary)) 16%, #eef6f5) !important;
+  border-bottom: 1px solid color-mix(in srgb, hsl(var(--primary)) 28%, #c5d9d7);
+}
+
+html[data-chrome-shell='mint'] header.bg-header .text-foreground {
+  color: #0b3d40;
+  font-weight: 700;
+}
+
+html[data-chrome-shell='mint'] header.bg-header .text-muted-foreground,
+html[data-chrome-shell='mint'] header.bg-header button {
+  color: #1d4044;
+}
+
+html[data-chrome-shell='mint'] header.bg-header .lucide,
+html[data-chrome-shell='mint'] header.bg-header svg {
+  color: hsl(var(--primary));
+}
+
+html[data-chrome-shell='mint'] header.bg-header .vben-menu.is-horizontal {
+  --menu-item-color: #1d4044;
+  --menu-item-hover-color: hsl(var(--primary));
+  --menu-item-hover-background-color: rgba(255, 255, 255, 0.35);
+  --menu-item-active-color: hsl(var(--primary));
+  --menu-item-active-background-color: #ffffff;
+  --menu-submenu-hover-color: hsl(var(--primary));
+  --menu-submenu-hover-background-color: rgba(255, 255, 255, 0.35);
+  --menu-submenu-active-color: hsl(var(--primary));
+  --menu-submenu-active-background-color: #ffffff;
+  color: #1d4044;
+}
+
+html[data-chrome-shell='mint'] header.bg-header .md\:bg-accent {
+  background-color: rgba(255, 255, 255, 0.55) !important;
+  color: #1d4044;
+  border: 1px solid color-mix(in srgb, hsl(var(--primary)) 28%, #c5d9d7);
+}
+
+html[data-chrome-shell='mint'] header.bg-header .md\:bg-accent .text-muted-foreground,
+html[data-chrome-shell='mint'] header.bg-header .md\:bg-accent .group-hover\:text-foreground {
+  color: #1d4044;
+}
+
+html[data-chrome-shell='mint'] header.bg-header .md\:bg-accent .bg-background {
+  background-color: rgba(255, 255, 255, 0.72);
+  border-color: color-mix(in srgb, hsl(var(--primary)) 28%, #c5d9d7);
+  color: #5b6570;
+}
+
+html[data-chrome-shell='mint'] header.bg-header + section {
+  background-color: color-mix(in srgb, hsl(var(--primary)) 10%, #f0f5f4);
+  border-bottom: 1px solid color-mix(in srgb, hsl(var(--primary)) 18%, #d0d9d7);
+}
+
+html[data-chrome-shell='mint'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-content {
+  background-color: #fff !important;
+  box-shadow: inset 0 2px 0 hsl(var(--primary));
+}
+
+html[data-chrome-shell='mint'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-before,
+html[data-chrome-shell='mint'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-after {
+  fill: #fff !important;
+}
+
+html[data-chrome-shell='mint'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__item-main {
+  color: hsl(var(--primary));
+  font-weight: 700;
+}
+
+/* ========== graphite 石墨（备选 / 后续暗黑） ========== */
+html[data-chrome-shell='graphite'] header.bg-header {
+  background-color: #1a222c !important;
+  border-bottom: 1px solid #2a3442;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header .text-foreground {
+  color: #f0f5f5;
+  font-weight: 700;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header .text-muted-foreground,
+html[data-chrome-shell='graphite'] header.bg-header button,
+html[data-chrome-shell='graphite'] header.bg-header .lucide,
+html[data-chrome-shell='graphite'] header.bg-header svg {
+  color: #b7c6c8;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header .vben-menu.is-horizontal {
+  --menu-item-color: #b7c6c8;
+  --menu-item-hover-color: #ffffff;
+  --menu-item-hover-background-color: rgba(255, 255, 255, 0.08);
+  --menu-item-active-color: color-mix(in srgb, hsl(var(--primary)) 55%, #fff);
+  --menu-item-active-background-color: #252e3a;
+  --menu-submenu-hover-color: #ffffff;
+  --menu-submenu-hover-background-color: rgba(255, 255, 255, 0.08);
+  --menu-submenu-active-color: color-mix(in srgb, hsl(var(--primary)) 55%, #fff);
+  --menu-submenu-active-background-color: #252e3a;
+  color: #b7c6c8;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header .vben-menu.is-horizontal > .vben-menu-item:not(.is-active):hover,
+html[data-chrome-shell='graphite'] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu:not(.is-active) .vben-sub-menu-content:hover,
+html[data-chrome-shell='graphite'] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu.is-opened:not(.is-active) .vben-sub-menu-content,
+html[data-chrome-shell='graphite'] header.bg-header .header-workbench .vben-menu.is-horizontal > .vben-menu-item:not(.is-active):hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  box-shadow: none !important;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header .vben-menu.is-horizontal > .vben-menu-item.is-active,
+html[data-chrome-shell='graphite'] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu.is-active .vben-sub-menu-content,
+html[data-chrome-shell='graphite'] header.bg-header .vben-menu.is-horizontal > .vben-sub-menu .vben-sub-menu-content.is-active,
+html[data-chrome-shell='graphite'] header.bg-header .header-workbench .vben-menu.is-horizontal > .vben-menu-item.is-active {
+  color: color-mix(in srgb, hsl(var(--primary)) 55%, #fff) !important;
+  background: #252e3a !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, hsl(var(--primary)) 70%, #fff) !important;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header .md\:bg-accent {
+  background-color: #252e3a !important;
+  color: #e2e8e8;
+  border: 1px solid #3a4654;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header .md\:bg-accent .text-muted-foreground,
+html[data-chrome-shell='graphite'] header.bg-header .md\:bg-accent .group-hover\:text-foreground {
+  color: #e2e8e8;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header .md\:bg-accent .bg-background {
+  background-color: #1a222c;
+  border-color: #3a4654;
+  color: #b7c6c8;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header + section {
+  background-color: #222b36;
+  border-bottom: 1px solid #2a3442;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-content {
+  background-color: #2c3644 !important;
+  box-shadow: inset 0 2px 0 color-mix(in srgb, hsl(var(--primary)) 70%, #fff);
+}
+
+html[data-chrome-shell='graphite'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-before,
+html[data-chrome-shell='graphite'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__background-after {
+  fill: #2c3644 !important;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header + section .tabs-chrome__item.is-active .tabs-chrome__item-main {
+  color: color-mix(in srgb, hsl(var(--primary)) 55%, #fff);
+  font-weight: 700;
+}
+
+html[data-chrome-shell='graphite'] header.bg-header + section .tabs-chrome__item-main {
+  color: #93a3a8;
+}

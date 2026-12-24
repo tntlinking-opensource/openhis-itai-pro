@@ -13,6 +13,7 @@ import {
   resolveSlipStatusTagType,
   resolveSlipStatusText,
 } from '../services/map-nurse-station-dispense-summary';
+import { NURSE_STATION_ORDER_LIST_DEEP_BORDER } from '#/views/inpatient/nurse-station/nurse-station-order-list-border.config';
 
 defineOptions({
   name: 'DispenseSummaryPatientPickupDialog',
@@ -127,6 +128,7 @@ function handleClose() {
           <ElTable
             :data="tableRows"
             class="order-table order-table--horizontal-only w-full"
+            :class="{ 'order-table--soft-border': !NURSE_STATION_ORDER_LIST_DEEP_BORDER }"
             stripe
             height="100%"
             row-key="rowKey"

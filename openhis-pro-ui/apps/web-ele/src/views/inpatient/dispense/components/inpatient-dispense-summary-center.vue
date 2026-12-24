@@ -6,7 +6,7 @@ import type {
   SummaryMergedLineDisplayRow,
 } from '../services/map-summary-dispense-ui';
 
-import { computed, ref, watch } from 'vue';
+import { computed } from 'vue';
 
 import {
   ElButton,
@@ -22,9 +22,11 @@ import SectionTitle from '#/components/layouts/section-title.vue';
 import { formatMoneyDisplay } from '#/utils/format/money-scale';
 
 import {
+  countSummaryMergedLinesMissingTrace,
   formatSummaryApplyTime,
   formatSummaryMergedLineQuantity,
-  formatSummaryPatientDispenseLineText,
+  isSummaryMergedLineTraceScanned,
+  resolveSummaryMergedLineEffectiveTrace,
 } from '../services/map-summary-dispense-ui';
 
 defineOptions({
@@ -54,9 +56,20 @@ const emit = defineEmits<{
   batchDispense: [];
   batchReject: [];
   batchTraceScan: [];
+  /** 对当前展开的患者做摆药扫码 */
+  patientTraceScan: [group: SummaryDispensePatientGroup];
+  /** 打开同一个扫码窗，里面按患者点姓名 */
+  openPatientScan: [];
+  /** 已发药：保存补扫追溯码（IF-IPS-07） */
+  saveSupplementTraces: [];
   /** 打印当前汇总领药单（待核发 / 已发药均可） */
   printSummary: [];
 }>();
+
+/** 未扫供应行数（漏扫角标） */
+const missingTraceCount = computed(() =>
+  countSummaryMergedLinesMissingTrace(props.mergedLines, props.traceCodeByLineId),
+);
 
 const selectedDispenserId = defineModel<string | undefined>('selectedDispenserId', {
   required: true,
@@ -68,58 +81,6 @@ const selectedReceiverId = defineModel<string | undefined>('selectedReceiverId',
 const autoPrintEnabled = defineModel<boolean>('autoPrintEnabled', {
   default: false,
 });
-/** 当前向上展开的患者 key */
-const expandedPatientKey = ref<null | string>(null);
-
-/** 当前展开患者的药品明细 */
-const expandedPatientGroup = computed(() => {
-  const key = expandedPatientKey.value;
-  if (!key) return null;
-  return props.patientGroups.find((g) => g.groupKey === key) ?? null;
-});
-
-/** 展开区药品文案（药名+数量，顿号连接） */
-const expandedDrugText = computed(() => {
-  const items = expandedPatientGroup.value?.items ?? [];
-  if (items.length === 0) return '';
-  return items.map((item) => formatSummaryPatientDispenseLineText(item)).join('、');
-});
-
-/** 切换汇总单时收起患者展开区 */
-watch(
-  () => props.selectedSummaryNo,
-  () => {
-    expandedPatientKey.value = null;
-  },
-);
-
-/** 患者列表变化时校验展开项是否仍存在 */
-watch(
-  () => props.patientGroups,
-  (groups) => {
-    const key = expandedPatientKey.value;
-    if (!key) return;
-    if (!groups.some((g) => g.groupKey === key)) {
-      expandedPatientKey.value = null;
-    }
-  },
-);
-
-/** 床号+姓名展示 */
-function buildCompactPatientLabel(bedDisplay: string, patientName: string): string {
-  const bed = String(bedDisplay ?? '')
-    .trim()
-    .replace(/号床$/, '床');
-  const name = String(patientName ?? '').trim();
-  if (bed && name) return `${bed}·${name}`;
-  return bed || name || '—';
-}
-
-/** 点击患者条：同项收起，异项切换展开 */
-function togglePatientExpand(groupKey: string) {
-  expandedPatientKey.value = expandedPatientKey.value === groupKey ? null : groupKey;
-}
-
 /** 单头摘要文案 */
 const headerSummaryText = computed(() => {
   const h = props.header;
@@ -159,14 +120,31 @@ const headerSummaryText = computed(() => {
             驳回
           </ElButton>
           <ElButton
+            :disabled="!props.selectedSummaryNo || props.patientGroups.length === 0"
+            @click="emit('openPatientScan')"
+          >
+            摆药扫码
+          </ElButton>
+          <ElButton
             type="primary"
             plain
-            :disabled="
-              props.readOnly || !props.selectedSummaryNo || props.patientGroups.length === 0
-            "
+            :disabled="!props.selectedSummaryNo || props.patientGroups.length === 0"
             @click="emit('batchTraceScan')"
           >
-            扫追溯码
+            {{ props.readOnly ? '补扫追溯码' : '扫追溯码' }}
+          </ElButton>
+          <ElButton
+            v-if="props.readOnly"
+            type="success"
+            plain
+            :disabled="
+              !props.selectedSummaryNo ||
+              props.batchSubmitting ||
+              props.patientGroups.length === 0
+            "
+            @click="emit('saveSupplementTraces')"
+          >
+            保存补扫
           </ElButton>
           <ElButton
             type="primary"
@@ -176,6 +154,12 @@ const headerSummaryText = computed(() => {
           >
             打印汇总单
           </ElButton>
+          <span
+            v-if="props.selectedSummaryNo && props.mergedLines.length > 0"
+            class="text-xs text-[var(--el-text-color-secondary)]"
+          >
+            未扫 {{ missingTraceCount }} / {{ props.mergedLines.length }} 行
+          </span>
         </div>
         <div class="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
           <span class="text-xs text-[var(--el-text-color-secondary)]">调配药师</span>
@@ -315,8 +299,17 @@ const headerSummaryText = computed(() => {
                 }}
               </template>
             </ElTableColumn>
-            <ElTableColumn label="追溯码" min-width="88" align="center" header-align="center">
-              <template #default>—</template>
+            <ElTableColumn label="追溯码" min-width="120" align="center" header-align="center">
+              <template #default="{ row }">
+                <span
+                  v-if="isSummaryMergedLineTraceScanned(row, props.traceCodeByLineId)"
+                  class="text-[var(--el-color-success)]"
+                  :title="resolveSummaryMergedLineEffectiveTrace(row, props.traceCodeByLineId)"
+                >
+                  已扫
+                </span>
+                <span v-else class="text-[var(--el-color-warning)]">未扫</span>
+              </template>
             </ElTableColumn>
             <ElTableColumn
               prop="manufacturerName"
@@ -334,30 +327,6 @@ const headerSummaryText = computed(() => {
         </div>
       </section>
 
-      <section class="summary-patient-dock shrink-0">
-        <div v-if="expandedDrugText" class="patient-drug-panel" :title="expandedDrugText">
-          {{ expandedDrugText }}
-        </div>
-
-        <div class="patient-bar">
-          <span class="patient-bar__title">患者发放明细</span>
-          <span v-if="props.patientGroups.length === 0" class="patient-bar__empty">
-            暂无发放明细
-          </span>
-          <div v-else class="patient-bar__list">
-            <button
-              v-for="group in props.patientGroups"
-              :key="group.groupKey"
-              type="button"
-              class="patient-tag"
-              :class="{ 'patient-tag--active': expandedPatientKey === group.groupKey }"
-              @click="togglePatientExpand(group.groupKey)"
-            >
-              {{ buildCompactPatientLabel(group.bedDisplay, group.patientName) }}
-            </button>
-          </div>
-        </div>
-      </section>
     </div>
   </div>
 </template>
@@ -374,11 +343,6 @@ const headerSummaryText = computed(() => {
 :deep(.summary-merged-table .el-table__header .cell) {
   color: var(--el-text-color-primary);
   font-weight: 500;
-}
-
-.summary-patient-dock {
-  margin-top: 8px;
-  border-top: 1px solid var(--el-border-color-lighter);
 }
 
 .patient-drug-panel {

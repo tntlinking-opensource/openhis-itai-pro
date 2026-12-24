@@ -637,6 +637,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="submittedDateRange"
                 type="daterange"
+                unlink-panels
                 value-format="YYYY-MM-DD"
                 range-separator="至"
                 start-placeholder="开始"
@@ -769,7 +770,7 @@ onMounted(async () => {
 
     <Drawer title="交账详情" class="w-[960px]" :loading="detailLoading" :footer="false">
       <template v-if="detailData?.header">
-        <ElDescriptions :column="2" border size="small" class="mb-4">
+        <ElDescriptions :column="2" border class="mb-4">
           <ElDescriptionsItem label="交账单号">{{
             detailData.header.busNo ?? '—'
           }}</ElDescriptionsItem>
@@ -821,7 +822,7 @@ onMounted(async () => {
         <!-- 收款日结体现算 -->
         <template v-if="detailData.paymentRows?.length">
           <h4 class="mb-2 text-sm font-medium">费用科目</h4>
-          <ElTable :data="detailData.paymentRows" border size="small" class="mb-3" max-height="240">
+          <ElTable :data="detailData.paymentRows" border class="mb-3" max-height="240">
             <ElTableColumn prop="category" label="科目" min-width="140" align="center" />
             <ElTableColumn prop="amount" label="金额" width="120" align="right" />
             <ElTableColumn prop="unit" label="单位" width="80" align="center" />
@@ -838,7 +839,6 @@ onMounted(async () => {
           <ElTable
             :data="detailPharmacyCategoryRows"
             border
-            size="small"
             class="mb-3"
             max-height="220"
           >
@@ -860,7 +860,6 @@ onMounted(async () => {
           <ElTable
             :data="detailPharmacyProductRows"
             border
-            size="small"
             class="mb-3"
             max-height="280"
           >

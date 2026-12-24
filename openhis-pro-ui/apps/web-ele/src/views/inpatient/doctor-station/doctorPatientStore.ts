@@ -28,6 +28,8 @@ export const useInpatientDoctorPatientStore = defineStore('inpatientDoctorStatio
         medicalRecordNo: '',
         idCard: '',
         serviceTypeName: '',
+        contractDisplay: '',
+        insutype: '',
         startTime: '',
         statusEnum: undefined,
       };
@@ -42,6 +44,8 @@ export const useInpatientDoctorPatientStore = defineStore('inpatientDoctorStatio
       medicalRecordNo: (p.encounterBusNo ?? '').trim(),
       idCard: (p.idCard ?? '').trim(),
       serviceTypeName: wardBed || (p.organizationName ?? '').trim(),
+      contractDisplay: (p.contractDisplay ?? '').trim(),
+      insutype: (p.insutype ?? '').trim(),
       startTime: p.admissionTime ?? p.startTime,
       statusEnum: p.statusEnum,
     };

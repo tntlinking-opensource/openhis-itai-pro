@@ -34,6 +34,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -77,6 +78,7 @@ public class CatalogNoticeApplyDomainService {
     private static final String ACTION_MODIFY = "MODIFY";
     private static final String ACTION_PROVINCE_MODIFY = "PROVINCE_MODIFY";
     private static final String ACTION_SET_PAY_CLASS = "SET_PAY_CLASS";
+    private static final String TODO_STOP = "STOP";
     private static final String EMPTY_REFS_JSON = "[]";
     private static final Long CONTRACT_FALLBACK = 0L;
     private static final int DEFAULT_BATCH_SIZE = 200;
@@ -89,6 +91,7 @@ public class CatalogNoticeApplyDomainService {
     private final YbNationalCatalogItemRepository nationalCatalogItemRepository;
     private final CatalogNoticeHisProductPort hisProductPort;
     private final CatalogNoticeHisChargePort hisChargePort;
+    private final CatalogNoticeTodoDomainService todoDomainService;
     private final PlatformTransactionManager transactionManager;
 
     /**
@@ -373,6 +376,9 @@ public class CatalogNoticeApplyDomainService {
                 line.setApplyResult(RESULT_SKIPPED);
             }
             lineRepository.save(line);
+            if (!RESULT_SKIPPED.equals(line.getApplyResult())) {
+                openStopTodo(doc, line, null);
+            }
             return LineApplyOutcome.ok();
         }
         YbNationalCatalogNoticeOverlay overlay = upsertOverlayShell(doc, line, hilist, now, ctx);
@@ -397,7 +403,30 @@ public class CatalogNoticeApplyDomainService {
         line.setMatchStatus("HIT");
         line.setApplyResult(RESULT_PATCHED);
         lineRepository.save(line);
+        openStopTodo(doc, line, hilist);
         return LineApplyOutcome.ok();
+    }
+
+    private void openStopTodo(YbCatalogNoticeDoc doc, YbCatalogNoticeLine line, String hilist) {
+        String name = trimToNull(line.getHilistName());
+        if (name == null) {
+            name = hilist;
+        }
+        if (name == null) {
+            name = trimToNull(line.getProjectCode());
+        }
+        LocalDate end = line.getEndDate();
+        LocalDate today = LocalDate.now();
+        LocalDate ref = end != null ? end : today;
+        todoDomainService.upsertOpenTodo(
+            doc.getTenantId(),
+            TODO_STOP,
+            hilist,
+            trimToNull(line.getProjectCode()),
+            name,
+            ref,
+            doc.getId(),
+            line.getId());
     }
 
     private LineApplyOutcome applyAdd(

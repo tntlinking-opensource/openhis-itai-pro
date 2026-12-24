@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>README</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="zxplat-his-开源文档">ZXPlat HIS 开源文档</h1>
+<p>面向开源社区与合作伙伴的 <strong>OpenHIS</strong>
+产品文档。技术平台是 <strong>ZXPlat</strong>。</p>
+<p><strong>本目录自包含</strong>：正文和链接只指向本目录内的文件。单独拿走本目录，也能读通产品主张、功能范围、架构和库表。</p>
+<p>关联源码（名称，不是本目录链接）：</p>
+<table>
+<thead>
+<tr>
+<th>仓</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat</code></td>
+<td>后端 monorepo：框架、HIS 核心、插件、启动壳、产品演示工程</td>
+</tr>
+<tr>
+<td><code>zxplat-ui</code></td>
+<td>前端，独立仓库。主应用 <code>apps/web-ele</code></td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>本目录是产品、方案、架构和数据说明，不包含逐步安装手册。构建与启动以源码仓根
+README 为准。</p>
+</blockquote>
+<p>版本参照：后端 <code>3.0.0-SNAPSHOT</code>。</p>
+<hr />
+<h2 id="文档清单">文档清单</h2>
+<table>
+<colgroup>
+<col style="width: 16%" />
+<col style="width: 16%" />
+<col style="width: 16%" />
+<col style="width: 16%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>序号</th>
+<th>文档</th>
+<th>文件</th>
+<th>读者</th>
+<th>一句话说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>01</td>
+<td>产品白皮书</td>
+<td>01-产品白皮书.md</td>
+<td>决策者、售前、新贡献者</td>
+<td>产品定位、能力边界、技术底座</td>
+</tr>
+<tr>
+<td>02</td>
+<td>功能清单</td>
+<td>02-功能清单.md</td>
+<td>实施、售前、产品</td>
+<td>按域汇总当前代码里的能力</td>
+</tr>
+<tr>
+<td>02.xx</td>
+<td>功能详解</td>
+<td>02-功能详解/</td>
+<td>售前、实施、开发</td>
+<td>每个应用服务一页，公开方法来自源码</td>
+</tr>
+<tr>
+<td>03</td>
+<td>解决方案说明书</td>
+<td>03-解决方案说明书.md</td>
+<td>售前、实施</td>
+<td>门诊、住院、医保等场景怎么装配</td>
+</tr>
+<tr>
+<td>04</td>
+<td>总体架构设计</td>
+<td>04-总体架构设计.md</td>
+<td>架构师、二开、运维</td>
+<td>分层、部署、扩展机制</td>
+</tr>
+<tr>
+<td>05</td>
+<td>数据库设计说明</td>
+<td>05-数据库设计说明.md</td>
+<td>开发、实施、DBA</td>
+<td>域划分、迁移链、命名</td>
+</tr>
+<tr>
+<td>05.表</td>
+<td>表设计说明</td>
+<td>05.表设计说明/</td>
+<td>开发、实施、DBA</td>
+<td>逐表字段，由当前 Flyway DDL 生成</td>
+</tr>
+<tr>
+<td>05.关联</td>
+<td>表关联关系</td>
+<td>05.表设计说明/00-表关联关系.md</td>
+<td>开发、DBA</td>
+<td>显式外键与按字段名对齐的逻辑引用</td>
+</tr>
+<tr>
+<td>06</td>
+<td>二次开发指南</td>
+<td>06-二次开发指南.md</td>
+<td>二开工程师</td>
+<td>院点、插件、核心三条路径</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="推荐阅读顺序">推荐阅读顺序</h2>
+<pre class="text"><code>产品白皮书 → 功能清单 / 功能详解 → 解决方案说明书
+                ↓
+         总体架构设计 → 数据库设计说明 → 二次开发指南</code></pre>
+<ul>
+<li>先确认卖什么、代码里有什么：01 → 02 → 03</li>
+<li>再改代码或加模块：04 → 05 → 06</li>
+</ul>
+<hr />
+<h2 id="维护约定">维护约定</h2>
+<ol type="1">
+<li>本目录 Markdown
+不使用指向目录外的相对链接。需要点名外部材料时，只写仓名或模块名。</li>
+<li>对外口径以本目录为准。</li>
+<li><strong>功能详解</strong>和<strong>表设计说明</strong>由脚本根据源码再生，不要手改生成页。</li>
+<li>功能清单、白皮书、架构、方案、二开指南是手写总览。再生详解后，若编号变化，核对清单里的示例链接。</li>
+<li>正文使用简体中文。插图优先 mermaid。</li>
+<li>不收录院点 <code>project-H*</code>
+的脚本和页面差异。产品演示工程名是 <code>project-openhis</code>。</li>
+</ol>
+<p>再生表设计与功能详解（在本目录执行）：</p>
+<div class="sourceCode" id="cb2"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">python</span> _gen_from_code.py</span></code></pre></div>
+<p>脚本读取仓库内 Flyway <code>CREATE TABLE</code> 与
+<code>*AppService.java</code>。中文功能名维护在
+<code>feature_titles.py</code>。</p>
+<p>PDF 发布包在 00.pdf/。再生：<code>python _publish_pdf.py</code>（需
+pandoc 与 Playwright Chromium）。</p>
+</body></html>

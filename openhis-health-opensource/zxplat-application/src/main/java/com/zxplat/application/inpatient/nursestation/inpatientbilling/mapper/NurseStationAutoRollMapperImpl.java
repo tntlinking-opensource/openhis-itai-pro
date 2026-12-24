@@ -6,14 +6,13 @@ package com.zxplat.application.inpatient.nursestation.inpatientbilling.mapper;
 
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.ActivateAutoGenRuleRequest;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.CreateAutoGenRuleRequest;
-import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.DeleteAutoGenRuleRequest;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.SuspendAutoGenRuleRequest;
 import com.zxplat.application.inpatient.nursestation.inpatientbilling.request.UpdateAutoGenRuleRequest;
 import com.zxplat.domain.custom.chargeitemautogen.command.ActivateAutoGenRuleCommand;
 import com.zxplat.domain.custom.chargeitemautogen.command.CreateAutoGenRuleCommand;
-import com.zxplat.domain.custom.chargeitemautogen.command.DeleteAutoGenRuleCommand;
 import com.zxplat.domain.custom.chargeitemautogen.command.SuspendAutoGenRuleCommand;
 import com.zxplat.domain.custom.chargeitemautogen.command.UpdateAutoGenRuleCommand;
+import com.zxplat.domain.custom.chargeitemautogen.queries.model.ChargeItemAutoGenRuleQueryModel;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.workflow.servicerequest.command.EnsureAutoRollBedLongTermServiceRequestCommand;
 import org.springframework.stereotype.Component;
@@ -79,21 +78,6 @@ public class NurseStationAutoRollMapperImpl implements NurseStationAutoRollMappe
     }
 
     /**
-     * 删除配置请求 → 领域命令。
-     *
-     * @param request    HTTP 请求
-     * @param operatorId 操作人
-     * @return 领域命令
-     */
-    @Override
-    public DeleteAutoGenRuleCommand toDeleteAutoGenRuleCommand(DeleteAutoGenRuleRequest request, Long operatorId) {
-        DeleteAutoGenRuleCommand command = new DeleteAutoGenRuleCommand();
-        command.setRuleId(request.getRuleId());
-        command.setOperatorId(operatorId);
-        return command;
-    }
-
-    /**
      * 启用配置请求 → 领域命令。
      *
      * @param request    HTTP 请求
@@ -142,6 +126,30 @@ public class NurseStationAutoRollMapperImpl implements NurseStationAutoRollMappe
         command.setPatientId(request.getPatientId());
         command.setActivityId(request.getActivityId());
         command.setQuantity(request.getQuantityValue());
+        command.setRequesterId(operatorId);
+        command.setOperatorId(operatorId);
+        return command;
+    }
+
+    /**
+     * 更新后配置读模型 → ensure/同步长期滚费 SR 命令（类目与单位由 AppService 回填）。
+     *
+     * @param rule       更新后的配置行
+     * @param patientId  患者主键
+     * @param operatorId 操作人
+     * @return ensure 命令
+     */
+    @Override
+    public EnsureAutoRollBedLongTermServiceRequestCommand toEnsureAutoRollBedLongTermServiceRequestCommand(
+        ChargeItemAutoGenRuleQueryModel rule,
+        Long patientId,
+        Long operatorId) {
+        EnsureAutoRollBedLongTermServiceRequestCommand command = new EnsureAutoRollBedLongTermServiceRequestCommand();
+        command.setRuleId(rule.getId());
+        command.setEncounterId(rule.getEncounterId());
+        command.setPatientId(patientId);
+        command.setActivityId(rule.getTriggerSourceId());
+        command.setQuantity(rule.getQuantityValue());
         command.setRequesterId(operatorId);
         command.setOperatorId(operatorId);
         return command;

@@ -1,8 +1,8 @@
 # 住院结算 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-FIN-003-SDD  
-> 版本：v1.17 | 日期：2026-08-17 | 作者：（待填）
-> 来源契约：`AS-IP-FIN-003-住院结算.md` v1.22
+> 版本：v1.30 | 日期：2026-12-14 | 作者：（待填）
+> 来源契约：`AS-IP-FIN-003-住院结算.md` v1.43
 
 ## 1. 实现边界
 
@@ -77,7 +77,10 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
     InpatientSettleChargeLineDto.java
     InpatientSettleCategorySummaryDto.java
     InpatientSettlePaymentDetailDto.java
+    InpatientPreSettleLineEstimateDto.java   # IF-IP-STL-05 行级基金报销(估)
     SettledPaymentBriefDto.java
+  support/
+    IpLineFundPayEstimateSupport.java        # 2301 分割权重分摊 fund_pay
   mapper/
     InpatientSettleMapper.java
     InpatientSettleMapperImpl.java
@@ -193,7 +196,7 @@ zxplat/health-module-support/.../querysupport/financial/
 | --- | --- | --- |
 | 结算队列 | IF-IP-STL-02 | **`pageInpatientSettleQueue`** 已实现；`PENDING_SETTLE` 页签：仅 **`status_enum = PENDING`**（召回后 `REGISTERED` 不入队）；`SETTLED` 页签：存在 **`INPATIENT_CLINIC` + SUCCESS/REFUNDED** 流水（**`applySettleQueueFilter` EXISTS**）；**Asm 按 `bus_no` 去重** + **`countInpatientSettleQueueDistinctBusNo`** |
 | 住院预结算门禁 | IF-IP-STL-05 | **`preSettleInpatientChargeItems`** 仅接受 **`PENDING_SETTLEMENT`**；**零元出院全结**允许 `chargeItemIds=[]`（就诊 `PENDING` 且无待结算行）并**跳过**步骤 8 |
-| 出院全结临床 Pre | IF-IP-STL-05/06 | 出院全结判定后调用 **`InpatientDischargeClinicalGateSupport#assertDischargeClinicalGatePassed`**（与 ATD-05 同源；**BR-IP-STL-018** / **BR-IP-FLW-008 v1.2**） |
+| 出院全结临床 Pre | IF-IP-STL-05/06 | 出院全结判定后调用 **`InpatientDischargeClinicalGate#assertDischargeClinicalGatePassed`**（与 ATD-05 / **BR-IP-ATD-011** 同源，含长期停嘱校对 **EX-IP-ATD-312**；**BR-IP-STL-018** / **BR-IP-FLW-008 v1.2**） |
 | 出院财务终态 | IF-IP-STL-06 | **`completeInpatientFinancialSettlement`** 仅 `IMP+PENDING`；**有活动床** → `COMPLETED`；**无活动床**（召回未占床轨）→ **`DISCHARGED`** 并收口活动 WARD（**跳过** ATD-06 清床）；**零元全结**允许空 `chargeItemIds` |
 | 队列 `patient_id` 兜底 | IF-IP-STL-02 | 与预交金同：`EncounterQueryService#mapPatientIdByEncounterIds` |
 | 支付明细合计 | IF-IP-STL-05/06 | **`sum(paymentDetails)` = 轧差计划渠道实付 C**（自费=医保同一套；C=0 可空）；医保正式落账后从表明细由后端写入统筹/个账/冲抵/渠道；SUCCESS 补收行禁止 `CASHIER`/`SCAN_PAY`（**BR-IP-STL-006a**）；不等或渠道未落成 → **EX-IP-STL-106** |
@@ -243,6 +246,7 @@ zxplat/health-module-support/.../querysupport/financial/
 | IF-IP-STL-05 | `preSettleInpatientCharges` | 住院预结算 | `POST /api/app/inpatientSettle/preSettleInpatientCharges` |
 | IF-IP-STL-06 | `confirmInpatientSettle` | 确认住院结算 | `POST /api/app/inpatientSettle/confirmInpatientSettle` |
 | IF-IP-STL-07 | `loadSettledInpatientPaymentView` | 已结算单查阅 | `POST /api/app/inpatientSettle/loadSettledInpatientPaymentView` |
+| IF-IP-STL-08 | （共享）`listRevisableSelfPayChannels` / `reviseSelfPayChannelCodes` | 按支付明细自付行改渠道（单渠道整单 / 多渠道分行） | `POST /api/app/paymentChannelRevise/{method}` |
 
 ### 3.1.1 编排约定（应用层如何实现 AS §4）
 
@@ -571,10 +575,25 @@ zxplat/health-module-support/.../querysupport/financial/
 | `depositSettleRuleCode` | String | 分支 R1～R7 |
 | `prepayNetBalance` | BigDecimal | 预结算时点库内预交金余额 D（登记个人现金户） |
 | `insurancePreSettled` | Boolean | 是否已完成医保预结算 |
-| `ybMedfeeSumamt` / `ybFundPaySumamt` / `ybAcctPay` / `ybPsnCashPay` | BigDecimal | 医保 setlinfo 主金额（只读） |
+| `ybMedfeeSumamt` / `ybFundPaySumamt` / `ybAcctPay` / `ybPsnCashPay` | BigDecimal | 医保 setlinfo 主金额（只读）。`ybAcctPay`=本次个账支出（含共济），**不是**余额 |
+| `ybAcctMulaidPay` | BigDecimal | 家庭共济支出（2303 `acct_mulaid_pay`；已含在 `ybAcctPay`；只读，不参与应收重算） |
+| `ybBalc` | BigDecimal | 医保个账余额（**支付前**本人账户）。2303 `balc` 为试算后剩余，App 加回本人本次支出（`acct_pay−共济`） |
 | `ybHifpPay` / `ybOthPay` / `ybActPayDedc` / `ybCvlservPay` | BigDecimal | 2303 基金分项（只读展示） |
+| `ybHifesPay` / `ybHifmiPay` / `ybHifobPay` / `ybMafPay` / `ybHifdmPay` | BigDecimal | 2303 只读报销分项（企业补充/大病/大额/救助/伤残；供「报销详情」；不参与轧差） |
+| `ybFulamtOwnpayAmt` / `ybOverlmtSelfpay` / `ybPreselfpayAmt` / `ybInscpScpAmt` / `ybPsnPartAmt` / `ybHospPartAmt` | BigDecimal | 2303 政策口径金额（只读；供「报销详情」） |
 | `ybCvlservFlag` | String | 公务员标志（只读） |
 | `previewText` | String | 预览文案（如「患者实付：…」或「预交金冲抵，应收合计：…」） |
+| `lineEstimates` | `List<InpatientPreSettleLineEstimateDto>` | 行级基金报销估算（2301 detlcutinfo 权重分摊 `fund_pay`；仅参考；权威以整单基金为准） |
+
+**DTO 字段表：InpatientPreSettleLineEstimateDto**（IF-IP-STL-05；确认结算窗按 `chargeItemId` 合并展示「报销(估)」）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `chargeItemId` | Long | 收费明细 ID |
+| `ybSelfpayProp` | BigDecimal | 2301 自付比例（聚合展示；套餐多 feedetl 可空） |
+| `ybInscpScpAmt` / `ybFulamtOwnpayAmt` / `ybPreselfpayAmt` / `ybOverlmtAmt` | BigDecimal | 2301 分割金额合计（同 chargeItemId 多 feedetl 求和） |
+| `estimatedFundPay` | BigDecimal | 行级基金报销估算（按权重分摊；末行吃残差对齐整单 `fund_pay`） |
+| `estimatedFundRatio` | BigDecimal | `estimatedFundPay / 行金额`（仅参考） |
 
 **DTO 字段表：InpatientSettlePaymentDetailDto**（预填正式结算，可选随 Response 返回草稿渠道占位）
 
@@ -590,6 +609,7 @@ zxplat/health-module-support/.../querysupport/financial/
 - 就诊 `COMPLETED`/`CANCELLED`/`DISCHARGED` → 拒绝。
 - 含非 `PENDING_SETTLEMENT` 或非本就诊 → **EX-IP-STL-001** / 领域拒绝。
 - 作废旧草稿失败 → **EX-IP-STL-105**。
+- **医保 2301/2303**：请求缺 `ybMediumType`/`ybCardInfo`（映射 `mdtrtCert*`）时，CHS `backfillInsuredIdentity` **须**按历史预结 → 人缓存 → 患者身份证（类型 02）回补；**禁止**仅因已有 `psnNo` 早退导致「就诊凭证不能为空」。
 
 **失败码口径**
 
@@ -620,7 +640,7 @@ zxplat/health-module-support/.../querysupport/financial/
 | 9 | Cmd | `ChargeItemDomainService#preSettleInpatientChargeItems` | `BatchChargeItemIdsCommand` | **非零元**才执行；**写库点 ②** 预结算事件 |
 | 10 | Pre | App 装配草稿占位 `paymentDetails` | 单行 CASHIER 占位 | 合计= `receivableTotal`（零元时为 0） |
 | 11 | Cmd | `PaymentReconciliationDomainService#createPaymentDraftFromPreSettle` | `CreatePaymentDraftFromPreSettleCommand` | **写库点 ③** 新 `DRAFT` |
-| 12 | Pre | App `applyInsurancePreSettleIfNeeded` / `applySelfPayChannelPayableOnPreSettle` | P/D/含银联 + 2303 | 回填 `personalCashPayable`/`depositOffsetAmount`/`displayAmount=C`/`prepayRefund*`/`depositSettleRuleCode`/`prepayNetBalance`/`previewText`；医保另回填基金分项 |
+| 12 | Pre | App `applyInsurancePreSettleIfNeeded` / `applySelfPayChannelPayableOnPreSettle` | P/D/含银联 + 2303 | 回填 `personalCashPayable`/`depositOffsetAmount`/`displayAmount=C`/`prepayRefund*`/`depositSettleRuleCode`/`prepayNetBalance`/`previewText`；医保另回填基金分项；`IpLineFundPayEstimateSupport#buildLineEstimates` 写 `lineEstimates` |
 | 13 | Asm | `InpatientSettleMapper#toPreSettleInpatientChargesResponse` | draftId、合计 | — |
 
 ---
@@ -637,7 +657,7 @@ zxplat/health-module-support/.../querysupport/financial/
 | `patientId` | Long | Y | 患者 ID |
 | `paymentDraftId` | Long | Y | IF-IP-STL-05 返回的草稿 ID |
 | `chargeItemIds` | `List<Long>` | Y | 须与草稿绑定集合一致（**BR-IP-STL-005**）；**零元出院全结**可为空数组 |
-| `paymentDetails` | `List<InpatientSettlePaymentDetailDto>` | Y | 渠道实付明细；**预交金充足/零元全结**可为空数组 |
+| `paymentDetails` | `List<InpatientSettlePaymentDetailDto>` | Y | 渠道实付组合收款明细（**可多条**；合计=轧差计划 C；`SCAN_PAY` 至多一条；**BR-IP-STL-006**）；**预交金充足/零元全结**可为空数组 |
 | `billDate` | LocalDateTime | N | 结算时间；缺省服务端当前时刻 |
 
 **Response**
@@ -735,10 +755,14 @@ zxplat/health-module-support/.../querysupport/financial/
 | `activePaymentId` | Long | 当前展示的单据 ID |
 | `settleTime` | LocalDateTime | 结算时间 |
 | `operatorName` | String | 操作员 |
-| `receivableTotal` | BigDecimal | 当前单展示合计：优先 payment `tendered`/`display`（**个人现金 P**）；P≤0 时费用行对齐回落收费项合计（票面，非渠道 C） |
+| `receivableTotal` | BigDecimal | **费用票面合计**：绑定收费项 `totalPrice` 合计（**含自费户行**，与发票票面/费用清单同口径）；明细行按此合计对齐；**禁止**用个人现金 P（`tendered`/`display`）冒充。无绑项时才回落 P |
 | `payMethodText` | String | 渠道展示（优先用户实收渠道，跳过冲抵/基金占位；首条明细回落） |
 | `lines` | `List<InpatientSettleChargeLineDto>` | 费用快照（**不可勾选**，`selected` 固定 false；数量单位输出中文展示名） |
 | `categories` | `List<InpatientSettleCategorySummaryDto>` | 大类快照 |
+| `admissionDate` / `dischargeDate` | LocalDateTime | 票面入/出院时间（上下文 `start_time` / `end_time`） |
+| `stayDaysText` | String | 票面住院天数：**即进不计出**（`InpatientStayDaysCalculator#calcDisplayStayDays`；同日至少 1；有出院日不计出院日，无出院日止点取今天亦不计当日） |
+| `admissionDiagnosisText` / `dischargeDiagnosisText` | String | 票面入/出院诊断摘要 |
+| `idCardNo` / `doctorCode` / `visitCountText` 等 | String | 票面补全字段（详见 Response Java） |
 
 **DTO 字段表：SettledPaymentBriefDto**
 
@@ -751,26 +775,29 @@ zxplat/health-module-support/.../querysupport/financial/
 | `personalCashPayable` | BigDecimal | N | **个人现金应付 P**（与主单 display 一致） |
 | `depositOffsetAmount` | BigDecimal | N | **冲抵 O**（明细 `DEPOSIT_OFFSET` 合计；无则 0） |
 | `channelPayable` | BigDecimal | N | **渠道实收 C**（现金/微信等；不含冲抵与医保基金） |
+| `prepayRefundAmount` | BigDecimal | N | **应退预交金**（同就诊 `HOSPITAL_DEPOSIT`/`UN_PAY`/`SUCCESS` 按与结单相同 `bill_date` 合计；无多退 / 逆向 / 已反结为 0） |
+| `prepayFullRefund` | Boolean | N | **是否全额退**（R6：P=0 且应退>0）；仅影响已结页「全额退现金」文案 |
 | `signedAmount` | BigDecimal | N | 带符号展示（认 P；逆向为负） |
 | `payMethodText` | String | N | 渠道展示 |
 | `insuranceSettled` | Boolean | N | 是否已关联医保正式结算回执 |
-| `ybMedfeeSumamt` / `ybFundPaySumamt` / `ybHifpPay` / `ybOthPay` / `ybAcctPay` / `ybPsnCashPay` / `ybActPayDedc` / `ybCvlservPay` | BigDecimal | N | 2303/2304 基金分项（只读回填） |
+| `ybMedfeeSumamt` / `ybFundPaySumamt` / `ybHifpPay` / `ybOthPay` / `ybAcctPay` / `ybPsnCashPay` / `ybActPayDedc` / `ybCvlservPay` | BigDecimal | N | 2303/2304 基金分项（只读回填）。反结流水用 `relationId` 查正向支付单；预结算快照 **SETTLED 或 REVOKED** |
 
 **关键校验**
 
 - 就诊须住院 `IMP`，且 **`status_enum ∉ { CANCELLED, PLANNED }`**（**v1.3 / FIN-004 §3.2**：含反结后 `IN_PROGRESS`、召回后 `REGISTERED`、已清床 `DISCHARGED` 等）；**队列入选**见 **BR-IP-STL-017**（按流水存在性 + 住院号去重，**非**仅 `COMPLETED`）。
-- 无 `INPATIENT_CLINIC` 且 SUCCESS/REFUNDED 流水 → **EX-IP-STL-110**（待结算 Tab 前端对无历史静默为空）。
+- 无 `INPATIENT_CLINIC` 且 SUCCESS/REFUNDED 流水 → **空视图 200**（`payments`/`lines` 空、`activePaymentId` 空；**不**抛 EX-IP-STL-110）。待结算 Tab 与已结算 Tab 共用本读口。
 
 **失败码口径**
 
 | 语义码 | 场景 | 用户提示方向 |
 | --- | --- | --- |
 | EX-IP-STL-102 | 就诊无效 | 重新选择 |
-| EX-IP-STL-110 | 无结算记录 | 无历史结算单 |
+| EX-IP-STL-110 | （废弃抛出）历史无结算记录码；现改空视图 | 旧前端可仍识别为空态 |
 
-**Mapper 接口方法签名**
+**Mapper / Assembler 方法签名**
 
-- `toSettledPaymentBriefDtoList(List<PaymentReconciliationQueryModel>, Map<Long, String> payMethodTexts): List<SettledPaymentBriefDto>`
+- `toSettledPaymentBriefDtoList(List<PaymentReconciliationQueryModel>, Map<Long, String> payMethodTexts, ...): List<SettledPaymentBriefDto>`
+- `InpatientSettleReadAssembler#fillPrepayRefundAmounts(List<SettledPaymentBriefDto>, List<PaymentReconciliationQueryModel>): void` — 按同 `bill_date` 回填应退
 - `toLoadSettledInpatientPaymentViewResponse(...): LoadSettledInpatientPaymentViewResponse`
 
 **领域编排序列（严格顺序）**
@@ -782,13 +809,15 @@ zxplat/health-module-support/.../querysupport/financial/
 | 3 | Pre | App 状态 | 非 `CANCELLED`/`PLANNED` 的 IMP | **FIN-004 v1.3**：反结/召回后仍可读历史；**IF-02 已结算队列**按流水存在性，见 **BR-IP-STL-017** |
 | 4 | Pre | `PatientEncounterConsistencyGate` | patientId | — |
 | 5 | Pre | `PaymentReconciliationQueryService#findPaymentsByEncounter` | encounterId | App 过滤 `INPATIENT_CLINIC` + `SUCCESS`（**基线**）；**FIN-004** 扩展为 **SUCCESS/REFUNDED** 见 **FIN-004-SDD §3.2** |
-| 6 | Pre | — | 步骤 5 为空 | → EX-IP-STL-110 |
-| 7 | Pre | App 解析 `activePaymentId` | **若** request.paymentId 非空则用；**否则** 取步骤 5 中 **最近正向结单**（`relation_id` 为空；反结后避免默认落到逆向条） | — |
+| 6 | Pre | — | 步骤 5 为空 | **空视图 200**（`payments`/`lines` 空、`activePaymentId` 空；**不**抛 EX-IP-STL-110）；后续步骤跳过 |
+| 7 | Pre | App 解析 `activePaymentId` | **若** request.paymentId 非空则用；**否则** 取步骤 5 中 **最近正向结单**（`relation_id` 为空；反结后避免默认落到逆向条） | 步骤 5 非空时 |
 | 8 | Pre | `PaymentReconciliationQueryService#mustGetPayment` | activePaymentId | — |
 | 9 | Pre | `ChargeItemQueryService#loadChargeItemsByIds` | 支付单绑定 chargeItemIds | 快照明细 |
 | 10 | Pre | `ProductDefinitionBatchLoader#loadAsMap` | 产品锚点 | 展示装配 |
 | 11 | Pre | `PractitionerQueryService#mapDisplayNameByEntererIds` + `mapFirstPayEnumByPaymentIds` | entererId、paymentId | 操作员名、渠道文案 |
-| 12 | Asm | Mapper | lines/categories | `selected=false`；**IF-IP-STL-07 历史以 payment 为主**：明细锚 `charge_item_ids`，行金额按 payment 本批合计对齐；大类优先 `fin_payment_rec_static` |
+| 12 | Asm | `InpatientSettleReadAssembler#toSettledPaymentBriefDtoList` + **`fillPrepayRefundAmounts`** | 历史摘要 + 同就诊全量流水 | 回填 O/C；再按同 `bill_date` 的 `HOSPITAL_DEPOSIT`/`UN_PAY`/`SUCCESS` 回填 **`prepayRefundAmount`/`prepayFullRefund`**（历史列表不含预交金单，须另扫） |
+| 13 | Asm | `InpatientSettleReadLoader` / Assembler | lines/categories | `selected=false`；明细锚 `charge_item_ids`；**费用票面合计=收费项合计（含自费）**，行金额按票面对齐（**禁止**按个人现金 P 压明细）；大类优先 `fin_payment_rec_static`（快照合计须对齐票面，非对齐 P） |
+| 14 | Asm | `fillInsuranceSettlementPrintHeader` | 上下文 start/end | 票面 `stayDaysText`=`InpatientStayDaysCalculator#calcDisplayStayDays`（即进不计出） |
 
 ## 4. QueryService 与事件刷新
 
@@ -941,6 +970,18 @@ QueryService：`EncounterQueryService 全结后状态刷新（`InpatientFinancia
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.30 | 2026-12-14 | **BR-IP-STL-018**：出院全结 Pre 同源纳入 **EX-IP-ATD-312**（长期停嘱校对）；对齐 **AS v1.43** / **AS-IP-NUR-002 v2.35**（代码先行回写） |
+| v1.29 | 2026-12-11 | **IF-IP-STL-05**：Response 增 `ybAcctMulaidPay`/`ybBalc`（支付前本人余额）；**IF-IP-STL-07**：反结回落正向单 + SETTLED/REVOKED 快照；对齐 **AS v1.42**（代码先行回写） |
+| v1.28 | 2026-12-10 | **IF-IP-STL-07**：`receivableTotal`/明细对齐/大类快照改认收费项票面（含自费户行），禁止用个人现金 P 压明细；对齐 **AS v1.41 · BR-IP-STL-023**（代码先行回写） |
+| v1.27 | 2026-11-30 | **IF-IP-STL-05**：Response 增补 `lineEstimates` / `InpatientPreSettleLineEstimateDto`；`IpLineFundPayEstimateSupport` 按 2301 分割权重分摊 `fund_pay`；对齐 **AS v1.38**（代码先行回写） |
+| v1.26 | 2026-11-30 | **IF-IP-STL-05**：Response 增补 2303 只读报销分项（大病/大额/救助等 + 政策口径），供费用合计卡/确认结算「报销详情」；对齐 **AS v1.37**（代码先行回写） |
+| v1.25 | 2026-10-30 | **IF-IP-STL-05 医保**：`backfillInsuredIdentity` 缺 `mdtrtCert*` 时回补人缓存/历史预结/身份证；对齐 **AS v1.34**（代码先行） |
+| v1.24 | 2026-10-30 | **IF-IP-STL-07**：无历史结单返回空视图 200，废止抛 EX-IP-STL-110；对齐 **AS v1.33**（代码先行） |
+| v1.23 | 2026-10-28 | **IF-IP-STL-07**：`SettledPaymentBriefDto` 增 `prepayRefundAmount`/`prepayFullRefund`；`fillPrepayRefundAmounts` 按同 `bill_date` 退预交金回填；对齐 **AS v1.31**（代码先行） |
+| v1.22 | 2026-10-23 | IF-IP-STL-07 票面 **`stayDaysText`**：`InpatientStayDaysCalculator#calcDisplayStayDays`；Response 字段表补全；对齐 **AS v1.29** |
+| v1.21 | 2026-10-21 | **IF-IP-STL-08**：补齐粒度口径（单渠道整单 / 多渠道分行）；对齐 **AS v1.28** |
+| v1.20 | 2026-10-21 | **IF-IP-STL-08**：落账后改自付渠道（共享 `paymentChannelRevise`；**BR-IP-STL-022** / **BR-PMR-018**）；对齐 **AS v1.27** |
+| v1.19 | 2026-10-21 | IF-IP-STL-06：确认结算 UI 组合收款（多渠道 `paymentDetails`）；对齐 **AS v1.26 · BR-IP-STL-006**；代码先行回写 |
 | v1.18 | 2026-08-21 | **BR-IP-STL-006a**：IF-06 编排序列 13b～13d（`applyScanBeforeSettle` 作用同一份落库明细 + 禁 `CASHIER`/`SCAN_PAY` + 挂 `trade_no`）；步骤 18 多退一律现金；对齐 AS v1.23 / DD v1.6 |
 | v1.17 | 2026-08-17 | **DD 预交金轧差读侧**：IF-03 透出自费 P/O/C 预估（医保挂账户不臆造）；IF-05/06 与 Planner/冲抵明细对齐；IF-07 `SettledPaymentBriefDto` 回填 O/C；废除少补收预交金编排序列 |
 | v1.16 | 2026-08-17 | IF-IP-STL-02/03 透出 `attendingDoctorName`；前端结算抬头绑定队列/摘要字段（对齐 **DM-ADM-002 v1.43**） |

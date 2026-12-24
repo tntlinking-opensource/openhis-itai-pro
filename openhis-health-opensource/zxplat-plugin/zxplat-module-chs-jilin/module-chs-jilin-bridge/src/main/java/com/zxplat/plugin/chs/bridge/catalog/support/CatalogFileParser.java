@@ -10,6 +10,7 @@ import static com.zxplat.framework.core.application.util.StringUtils.isEmpty;
 import com.alibaba.fastjson2.JSON;
 import com.zxplat.plugin.chs.domain.catalog.command.UpsertNationalCatalogRowCommand;
 import com.zxplat.plugin.chs.domain.catalog.support.NationalCatalog1301FieldExtractor;
+import com.zxplat.plugin.chs.domain.catalog.support.NationalCatalog1305FieldExtractor;
 import com.zxplat.plugin.chs.domain.catalog.support.NationalCatalogPackFieldExtractor;
 import com.zxplat.plugin.chs.domain.share.constants.ChsCatalogConstants;
 import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
@@ -418,7 +419,24 @@ public final class CatalogFileParser {
         cmd.setMinPacunt(pack.minPacunt());
         cmd.setMinPrepunt(pack.minPrepunt());
         cmd.setMinPrcunt(pack.minPrcunt());
+        apply1305Fields(spec, cols, cmd);
         return cmd;
+    }
+
+    private static void apply1305Fields(
+            CatalogFileParserSpec spec, String[] cols, UpsertNationalCatalogRowCommand cmd) {
+        if (!ChsInfNo.MEDICAL_SERVICE_CATALOG_DOWNLOAD.equals(spec.infno())) {
+            return;
+        }
+        NationalCatalog1305FieldExtractor.ServiceFields svc =
+            NationalCatalog1305FieldExtractor.fromColumns(cols);
+        cmd.setMedServPricUnit(svc.pricUnit());
+        cmd.setMedServPricUnitName(svc.pricUnitName());
+        cmd.setMedServItemDesc(svc.itemDesc());
+        cmd.setMedServExcluded(svc.excluded());
+        cmd.setMedServConnotation(svc.connotation());
+        cmd.setMedServCategory(svc.category());
+        cmd.setMedServProjNote(svc.projNote());
     }
 
     private static String peekLastColumn(InputStream inputStream, int columnIndex) throws IOException {

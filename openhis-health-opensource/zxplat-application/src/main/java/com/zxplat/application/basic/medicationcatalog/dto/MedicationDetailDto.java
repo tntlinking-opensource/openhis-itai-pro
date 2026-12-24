@@ -302,9 +302,12 @@ public class MedicationDetailDto extends MedicationDto {
     private BigDecimal purchasePrice;
 
     /**
-     * 销售参考价（维护态 {@code SALE}，元/包装单位；真正售价见批号 {@code LOT_NUMBER_PRICE}）。
+     * 销售参考价（维护态 {@code SALE}，元/包装单位）。
      *
-     * <p>落库 6 位；中药饮片维护页 UI 展示/录入允许 3 位小数。</p>
+     * <p>策略 {@code 0}：维护参考价；临床真正售卖价见批号 {@code LOT_NUMBER_PRICE}。
+     * 策略 {@code 1}（目录售价）：本字段即收费权威售价，编辑回显/保存只认 {@code SALE}，禁止再取批号价。</p>
+     *
+     * <p>落库 6 位；中药饮片维护页 UI 展示/录入允许 3 位小数（售价展示仍 2 位）。</p>
      */
     @Schema(description = "销售参考价（元/包装单位；中药 UI 可 3 位）", example = "15.8")
     private BigDecimal retailPrice;
@@ -485,8 +488,12 @@ public class MedicationDetailDto extends MedicationDto {
     @Schema(description = "是否集采药品 1-是 0-否", example = "0", allowableValues = {"0", "1"})
     private Boolean centralPurchaseFlag;
 
+    /** 是否一退两抗；勾选=是，口径对齐基药标识。 */
+    @Schema(description = "是否一退两抗 1-是 0-否", example = "0", allowableValues = {"0", "1"})
+    private Boolean oneRetreatTwoAntiFlag;
 
-    @Schema(description = "是否需要皮试 1-是 0-否", example = "0", allowableValues = {"0", "1"})
+    /** 药典皮试标记（目录维护字段；医生站开立默认不选，须医生手勾）。 */
+    @Schema(description = "药典皮试标记（目录维护；开立不预勾）", example = "0", allowableValues = {"0", "1"})
     private Boolean skinTestFlag;
 
     /** 是否为注射类药物 1-是 0-否。 */
@@ -513,6 +520,12 @@ public class MedicationDetailDto extends MedicationDto {
     @Schema(description = "是否为抗生素 1-是 0-否", example = "1", allowableValues = {"0", "1"})
     private Boolean antibioticFlag;
 
+    /**
+     * 默认加价倍率：进货/期初同意后批号售价=进价×本值；空或 1 不加价。
+     */
+    @Schema(description = "默认加价倍率（进货/期初同意用；空或1不加价）", example = "1.15")
+    private java.math.BigDecimal defaultMarkupRate;
+
     /** 编辑业务码。 */
     @Schema(description = "编辑业务码")
     private String editabilityCode;
@@ -520,4 +533,14 @@ public class MedicationDetailDto extends MedicationDto {
     /** 编辑业务码说明。 */
     @Schema(description = "编辑业务码说明")
     private String editabilityMessage;
+
+    /**
+     * 目录售价策略（设置 {@code 1}）下销售参考价是否可编辑；与结构 {@code LOCK_*} 解耦。
+     *
+     * <p>为 true 表示策略={@code 1}、前端可放开录入；待签发/pending 调价门禁仅在
+     * <strong>售价确实变更并保存</strong>时由写侧触发（打开编辑不预拦）。为 true 时
+     * <strong>更新请求必须携带</strong>{@code retailPrice}（不得按策略0习惯整段剥离价字段）。</p>
+     */
+    @Schema(description = "目录售价策略下售价是否可编辑")
+    private Boolean salePriceEditable;
 }

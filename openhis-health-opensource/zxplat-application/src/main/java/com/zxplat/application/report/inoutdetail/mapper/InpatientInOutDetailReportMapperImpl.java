@@ -147,6 +147,8 @@ public class InpatientInOutDetailReportMapperImpl implements InpatientInOutDetai
         if (personTimes == null) {
             footer.setAdmissionPersonTimes(0L);
             footer.setDischargePersonTimes(0L);
+            // 住院总天数由 AppService 另填；此处缺省 0 防 NPE
+            footer.setTotalInpatientDays(0L);
             return footer;
         }
         Long admission = personTimes.getAdmissionPersonTimes();
@@ -163,6 +165,8 @@ public class InpatientInOutDetailReportMapperImpl implements InpatientInOutDetai
         } else {
             footer.setDischargePersonTimes(discharge);
         }
+        // 住院总天数默认 0，AppService 按源行合计后覆盖
+        footer.setTotalInpatientDays(0L);
         return footer;
     }
 

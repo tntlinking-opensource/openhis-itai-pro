@@ -68,6 +68,8 @@ export interface PendingDispenseEncounterQueueRowDto {
   patientPhone?: null | string;
   /** 费用性质展示名（就诊优先合同名；与医生站卡片同口径） */
   contractDisplay?: null | string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: null | string;
 }
 
 export interface PagePendingDispenseEncounterQueueResponse {
@@ -88,6 +90,10 @@ export interface PageEncounterMedicationDispenseSlipsRequest {
 export interface MedicationDispenseInventoryDetailDto {
   pharmacyOrganizationId: string;
   pharmacyDisplayName?: null | string;
+  /** 货位主键；空=库房级 */
+  locationStoreId?: null | string;
+  /** 货位名；空 id 时后端回「库房级」 */
+  locationStoreName?: null | string;
   lotNumber?: null | string;
   /**
    * 剩余库存（最小/拆零单位）。有值时优先于 availableQuantity。
@@ -108,6 +114,10 @@ export interface EncounterMedicationDispenseSlipRowDto {
   medicationId: string;
   dispenseLocationId: string;
   dispenseLocationName?: null | string;
+  /** 发放事实货位；核发 FIFO / 门诊手选回写 */
+  locationStoreId?: null | string;
+  /** 发放货位名；空 id 为「库房级」 */
+  locationStoreName?: null | string;
   lotNumber?: null | string;
   traceNo?: null | string;
   orderingDepartmentId?: null | string;
@@ -224,6 +234,7 @@ export interface PageEncounterMedicationDispenseSlipsResponse {
 export interface SavePrepareDispenseLineSubmitDto {
   dispenseId: string;
   dispenseLocationId: string;
+  locationStoreId?: null | string;
   lotNumber?: null | string;
   traceNo?: null | string;
   quantity: string;
@@ -243,7 +254,10 @@ export interface SavePrepareOutpatientMedicationDispenseResponse {
 
 export interface DispenseMedicationLineSubmitDto {
   dispenseId: string;
-  /** 核发前最终追溯码；已配药重试改扫时须带上，否则仍按旧码扣主档 */
+  /**
+   * 核发前最终追溯码，三态：null/未传＝不改动已落库码；空串＝清空（界面已删码）；
+   * 非空＝覆盖为最新扫码。已配药重试改扫或清码必须带此字段，否则仍按旧码校验。
+   */
   traceNo?: null | string;
 }
 

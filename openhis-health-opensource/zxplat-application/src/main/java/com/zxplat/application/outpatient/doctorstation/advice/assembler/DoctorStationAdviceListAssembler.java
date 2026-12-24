@@ -80,6 +80,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -134,7 +135,7 @@ public class DoctorStationAdviceListAssembler {
     private final LocationQueryService locationQueryService;
     /** 机构/科室名称批量解析（诊疗执行科室 org_id 展示）。 */
     private final OrganizationQueryService organizationQueryService;
-    /** 费用性质：药嘱 contract_id → ContractCategory 分类文案（处方笺展示）。 */
+    /** 费用性质：药嘱 contract_id → 合同名（医嘱列表 / 处方笺展示）。 */
     private final ContractExpenseNatureAssembler contractExpenseNatureAssembler;
     /** 合同读侧：耗材 contract_code（bus_no）→ contractId，供列表费用性质回显。 */
     private final ContractQueryService contractQueryService;
@@ -193,20 +194,26 @@ public class DoctorStationAdviceListAssembler {
         Long orderingDepartmentId,
         List<String> requestStatusEnumIn,
         boolean excludeTcmMedication) {
-        // 前置：三类医嘱按医生站生成来源拉平（与 AS BR-ORD-010 一致：药/材/诊疗均使用医生站来源常量过滤）
-        List<MedicationRequestListQueryModel> medicationRows =
+        // Pre：医生手开 + 半退系统重开一并入表（HALF_REFUND_REOPEN 等同医生重开，禁止只查 doctor-prescription 漏掉重收行）
+        List<MedicationRequestListQueryModel> medicationRows = this.mergeMedicationRowsById(
             medicationRequestQueryService.listMedicationRequestsByEncounterForDoctorStation(
-                encounterId, GenerateSource.DOCTOR_PRESCRIPTION.getCode());
+                encounterId, GenerateSource.DOCTOR_PRESCRIPTION.getCode()),
+            medicationRequestQueryService.listMedicationRequestsByEncounterForDoctorStation(
+                encounterId, GenerateSource.HALF_REFUND_REOPEN.getCode()));
         // Pre：开立 Tab 与中医 Tab 分域，排除 tcm_flag=true 饮片行（IF-DOR-10；IF-DOR-20 不过滤）
         if (excludeTcmMedication) {
             medicationRows = excludeTcmMedicationRows(medicationRows);
         }
-        List<ServiceRequestListModel> serviceRows =
+        List<ServiceRequestListModel> serviceRows = this.mergeServiceRowsById(
             serviceRequestQueryService.listServiceRequestsByGenerateSource(
-                encounterId, GenerateSource.DOCTOR_PRESCRIPTION.getCode());
-        List<DeviceRequestListModel> deviceRows =
+                encounterId, GenerateSource.DOCTOR_PRESCRIPTION.getCode()),
+            serviceRequestQueryService.listServiceRequestsByGenerateSource(
+                encounterId, GenerateSource.HALF_REFUND_REOPEN.getCode()));
+        List<DeviceRequestListModel> deviceRows = this.mergeDeviceRowsById(
             deviceRequestQueryService.listDeviceRequestsByEncounterForDoctorStation(
-                encounterId, GenerateSource.DOCTOR_PRESCRIPTION.getCode());
+                encounterId, GenerateSource.DOCTOR_PRESCRIPTION.getCode()),
+            deviceRequestQueryService.listDeviceRequestsByEncounterForDoctorStation(
+                encounterId, GenerateSource.HALF_REFUND_REOPEN.getCode()));
 
         // 前置：本就诊全部收费行，用于按发放锚点归并到「申请」维度（患者账单与列表态一致）
         ChargeItemQueryCommand chargeQuery = new ChargeItemQueryCommand();
@@ -309,9 +316,9 @@ public class DoctorStationAdviceListAssembler {
         Map<Long, String> servicePerformOrgNameById = organizationQueryService.mapNamesByIds(servicePerformOrgIds);
         Map<Long, String> conditionDefinitionDisplayByDefinitionId =
             loadConditionDefinitionDisplayNames(adviceConditionDefinitionIds);
-        // Pre：费用性质分类文案（contract_id → 自费/公费/省医保/市医保/工伤保险）
+        // Pre：费用性质展示文案（contract_id → fin_contract.name，与患者卡片/下拉一致）
         Map<Long, String> feeNatureTextByContractId =
-            this.contractExpenseNatureAssembler.mapCategoryTextByContractIdIn(medicationContractIds);
+            this.contractExpenseNatureAssembler.mapContractNameByContractIdIn(medicationContractIds);
 
         Map<String, String> unitLabelByCode =
             terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.UNIT_CODE);
@@ -452,6 +459,10 @@ public class DoctorStationAdviceListAssembler {
             line.setSpeedName(OrderCatalogDisplayAssembler.resolveCategoryDisplay(speedLabelByCode, medicationRow.getSpeedCode()));
             line.setSkinTestFlag(medicationRow.getSkinTestFlag());
             line.setSkinTestFlagText(formatYesNoChinese(medicationRow.getSkinTestFlag()));
+            // 基药：药典只读提示，供开立编辑卡展示（医生不可改）
+            if (def != null) {
+                line.setBasicFlag(Boolean.TRUE.equals(def.getBasicFlag()));
+            }
             // 皮试结果回填：锚 med_medication_request.skin_test_flag，结果来自护士登记 AllergyIntolerance（非 SR 本身）
             if (Boolean.TRUE.equals(medicationRow.getSkinTestFlag()) && medicationRow.getId() != null) {
                 AllergyIntoleranceRecordQueryModel skinTestOutcome =
@@ -532,6 +543,7 @@ public class DoctorStationAdviceListAssembler {
             ActivityDefinition def = activityDefinitionById.get(serviceRow.getActivityId());
             if (def != null) {
                 line.setAdviceDisplayName(def.getName());
+                line.setProductBusNo(def.getBusNo());
                 List<AdvicePackageChildItemDto> packageChildren =
                     AdviceExtensionJsonParser.toPackageChildItems(packageChildrenByActivityId.get(def.getId()));
                 line.setPackageChildren(packageChildren);
@@ -724,14 +736,6 @@ public class DoctorStationAdviceListAssembler {
         if (skinTestMedicationRequestIds.isEmpty()) {
             return outcomeByMedicationRequestId;
         }
-        Long skinTestActivityId;
-        try {
-            skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-                GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
-        } catch (BusinessException ex) {
-            // 主数据未配置「皮试检查」时列表仍可读，仅不回填皮试结果列
-            return outcomeByMedicationRequestId;
-        }
         List<ServiceRequest> companionServiceRequests = serviceRequestQueryService.listServiceRequestsByBasedOnAnchors(
             TableNameConstants.MED_MEDICATION_REQUEST, skinTestMedicationRequestIds);
         Map<Long, Long> skinTestServiceRequestIdByMedicationRequestId = new HashMap<>();
@@ -741,9 +745,6 @@ public class DoctorStationAdviceListAssembler {
                 continue;
             }
             if (!doctorPrescriptionSource.equals(companion.getGenerateSourceEnum())) {
-                continue;
-            }
-            if (!skinTestActivityId.equals(companion.getActivityId())) {
                 continue;
             }
             if (companion.getBasedOnId() != null && companion.getId() != null) {
@@ -1485,6 +1486,129 @@ public class DoctorStationAdviceListAssembler {
             .comparing(this::resolveAdviceOpenedInstantForSort, Comparator.nullsLast(Comparator.reverseOrder()))
             .thenComparing(DoctorStationAdviceRowDto::getEncounterId, Comparator.nullsLast(Comparator.reverseOrder())));
         return merged;
+    }
+
+    /**
+     * 合并医生手开与半退重开药品行（按主键去重，后者覆盖同 id）。
+     *
+     * @param doctorRows     {@code doctor-prescription} 行
+     * @param halfRefundRows {@code half-refund-reopen} 行
+     * @return 合并后列表
+     */
+    private List<MedicationRequestListQueryModel> mergeMedicationRowsById(
+        List<MedicationRequestListQueryModel> doctorRows,
+        List<MedicationRequestListQueryModel> halfRefundRows
+    ) {
+        LinkedHashMap<Long, MedicationRequestListQueryModel> byId = new LinkedHashMap<>();
+        this.putMedicationRowsById(byId, doctorRows);
+        this.putMedicationRowsById(byId, halfRefundRows);
+        return new ArrayList<>(byId.values());
+    }
+
+    /**
+     * 将药品行写入主键索引（空 id 跳过）。
+     *
+     * @param byId 输出索引
+     * @param rows 待并入行
+     */
+    private void putMedicationRowsById(
+        LinkedHashMap<Long, MedicationRequestListQueryModel> byId,
+        List<MedicationRequestListQueryModel> rows
+    ) {
+        // Gate：空批不写索引，避免 NPE。
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        // Asm：按主键写入；同 id 后写覆盖前写（半退重开批后并入）。
+        for (MedicationRequestListQueryModel row : rows) {
+            // Skip：无主键行无法与手开行对齐。
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            byId.put(row.getId(), row);
+        }
+    }
+
+    /**
+     * 合并医生手开与半退重开诊疗行（按主键去重）。
+     *
+     * @param doctorRows     {@code doctor-prescription} 行
+     * @param halfRefundRows {@code half-refund-reopen} 行
+     * @return 合并后列表
+     */
+    private List<ServiceRequestListModel> mergeServiceRowsById(
+        List<ServiceRequestListModel> doctorRows,
+        List<ServiceRequestListModel> halfRefundRows
+    ) {
+        LinkedHashMap<Long, ServiceRequestListModel> byId = new LinkedHashMap<>();
+        this.putServiceRowsById(byId, doctorRows);
+        this.putServiceRowsById(byId, halfRefundRows);
+        return new ArrayList<>(byId.values());
+    }
+
+    /**
+     * 将诊疗行写入主键索引（空 id 跳过）。
+     *
+     * @param byId 输出索引
+     * @param rows 待并入行
+     */
+    private void putServiceRowsById(
+        LinkedHashMap<Long, ServiceRequestListModel> byId,
+        List<ServiceRequestListModel> rows
+    ) {
+        // Gate：空批不写索引，避免 NPE。
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        // Asm：按主键写入；同 id 后写覆盖前写。
+        for (ServiceRequestListModel row : rows) {
+            // Skip：无主键行无法与手开行对齐。
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            byId.put(row.getId(), row);
+        }
+    }
+
+    /**
+     * 合并医生手开与半退重开耗材行（按主键去重）。
+     *
+     * @param doctorRows     {@code doctor-prescription} 行
+     * @param halfRefundRows {@code half-refund-reopen} 行
+     * @return 合并后列表
+     */
+    private List<DeviceRequestListModel> mergeDeviceRowsById(
+        List<DeviceRequestListModel> doctorRows,
+        List<DeviceRequestListModel> halfRefundRows
+    ) {
+        LinkedHashMap<Long, DeviceRequestListModel> byId = new LinkedHashMap<>();
+        this.putDeviceRowsById(byId, doctorRows);
+        this.putDeviceRowsById(byId, halfRefundRows);
+        return new ArrayList<>(byId.values());
+    }
+
+    /**
+     * 将耗材行写入主键索引（空 id 跳过）。
+     *
+     * @param byId 输出索引
+     * @param rows 待并入行
+     */
+    private void putDeviceRowsById(
+        LinkedHashMap<Long, DeviceRequestListModel> byId,
+        List<DeviceRequestListModel> rows
+    ) {
+        // Gate：空批不写索引，避免 NPE。
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
+        // Asm：按主键写入；同 id 后写覆盖前写。
+        for (DeviceRequestListModel row : rows) {
+            // Skip：无主键行无法与手开行对齐。
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            byId.put(row.getId(), row);
+        }
     }
 
     /**

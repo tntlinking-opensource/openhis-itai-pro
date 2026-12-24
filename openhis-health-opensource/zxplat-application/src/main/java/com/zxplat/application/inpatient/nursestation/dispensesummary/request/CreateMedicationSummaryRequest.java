@@ -29,4 +29,10 @@ public class CreateMedicationSummaryRequest {
     /** 勾选发放行。 */
     @Schema(description = "勾选发放行", required = true)
     private List<CreateMedicationSummaryDispenseItemDto> dispenseItems;
+
+    /**
+     * 麻醉工作站手麻科室可见性旁路（签发后自动汇总）。
+     */
+    @Schema(description = "手麻工作站范围：true=按手麻科室可见")
+    private Boolean surgeryAnesthWorkstationScope;
 }

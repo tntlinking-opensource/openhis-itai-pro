@@ -1,7 +1,7 @@
 # 住院护士站 · 入出转管理 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-NUR-002-SDD  
-> 版本：v2.19 | 日期：2026-09-11 | 作者：（待填）
+> 版本：v2.26 | 日期：2026-12-14 | 作者：（待填）
 
 **配套文档**
 
@@ -168,6 +168,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `LocationQueryService`        | `findOptionalById`                                                | ATD-02 Pre 目标床/病房校验                           |
 | `EncounterQueryService`       | `mustGetEncounterOfClass`                                         | ATD-02                                        |
 | `EncounterQueryService`       | `mapActiveBedEncounterIdByLocationIds`                            | ATD-01（**已落地**）                   |
+| `EncounterQueryService`       | `mapBedlessEncounterIdByLastCompletedBedLocationIds`              | ATD-01 出 Tab 原床（**BR-IP-ATD-010a**） |
 | `EncounterQueryService`       | `requireActiveLocationId`（`formEnum`=`BED`/`HOUSE`，调用方传 errorCode） | ATD-02/06 Pre（**已落地**） |
 | `LocationQueryService`        | `mapNamesByIds`                                                   | ATD-01/04 |
 | `ActivityDefinitionQueryService` | `findAllByIds`                                                 | ATD-03 |
@@ -205,7 +206,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 床列表面板      | `ListBedBoardRequest.panel` + `InpatientNurseStationConstants.ATD_PANEL_*` | `AS-IP-NUR-002` **BR-IP-ATD-010** | `admission` / `discharge` |
 | 诊疗类目排除    | `InpatientNurseStationConstants.SERVICE_CATEGORY_*` | `DM-WKF-004` §4.3 `category_enum` | 转科 `32`、出院 `34`、护理 `26` |
 | 请求状态/长临/来源 | `RequestStatus` / `TherapyType` / `GenerateSource` | `DM-MED-003` §3、`DM-WKF-004` §3 | ATD-03/05 过滤与门禁 |
-| 发放状态        | `com.zxplat.domain.share.enums.DispenseStatus` | `DM-MED-002` §3 `status_enum` | ATD-04/05：`PREPARATION`/`SUMMARIZED`/`PENDING_REFUND` |
+| 发放状态        | `com.zxplat.domain.share.enums.DispenseStatus` | `DM-MED-002` §3 `status_enum` | ATD-04 展示恒含 `PREPARATION`/`SUMMARIZED`/`PENDING_REFUND`；ATD-05 硬拦分策略 |
 | 执行终态        | `com.zxplat.domain.share.enums.EventStatus` | `DM-CLN-004` §3 `status_enum` | 临时嘱净态判定同 **AS-IP-NUR-004 BR-IP-EXE-006/008**（净 COMPLETED/STOPPED/CANCEL 为终态） |
 | 出院类型        | `CustomConstants.EncounterHistoryMilestoneName.DISCHARGE` | `DM-ADM-002` §2.3.2、`InpatientEncounterContextQueryModel.discharge_type_enum` | 待出院分流 |
 | 参与者行   | `ParticipantSubmitDto` / `AssignInpatientBedCommand.ParticipantLine`                          | `DM-ADM-002` §3 `adm_encounter_participant`          | 分床 **全量**收口+INSERT                                          |
@@ -293,7 +294,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 字段         | 类型                         | 说明                             |
 | ---------- | -------------------------- | ------------------------------ |
 | `location` | `BedBoardLocationBlockDto` | 位置块（**必返**）                    |
-| `occupant` | `BedBoardOccupantDto`      | 占床患者块；**仅**当 `location.operationalEnum=IN_USE` 且反查到就诊（并经 **BR-IP-ATD-010** 过滤）时非 null；`NOT_IN_USE` 时**强制** null |
+| `occupant` | `BedBoardOccupantDto`      | 患者块：`IN_USE`+活动占床（经 **BR-IP-ATD-010**）；**`panel=discharge`** 时 `NOT_IN_USE` 可挂末次原床无活动床就诊（**BR-IP-ATD-010a**）；**`panel=admission`** 时 `NOT_IN_USE` **强制** null |
 
 
 `**BedBoardLocationBlockDto`**
@@ -355,11 +356,12 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 3   | Pre  | App 内联                                                       | 步骤 2 床位列表                                   | 按 `Location.busNo` 升序排序（固定段位层级编码；**禁止**用 `displayOrder` 排列表）                                                                                                                    |
 | 4   | Pre  | `LocationQueryService#mapNamesByIds`                         | 全部床的 `parentId`（病房 id）                        | 批量解析 `houseName`                                                                                                                                                  |
 | 5   | Pre  | `EncounterQueryService#mapActiveBedEncounterIdByLocationIds` | 全部 `bedId`                                    | **BR-IP-ATD-009**；一床一患反查（**不**替代空床判定）                                                                                                                                                              |
-| 6   | Pre  | `EncounterContextReader#listInpatientContextsByEncounterIdsOrdered` | 步骤 5 中 **`operational_enum=IN_USE`** 床的占床就诊 id | **禁止** `listInpatientEncounterContexts`（`encounterIdsIn` 仍套用登记列表默认 `PLANNED/REGISTERED/IN_PROGRESS`，会漏 `ON_HOLD`/`PENDING`/`COMPLETED` 占床）；与 001 同源组装器；禁止 N+1 |
-| 7   | Pre  | `AccountQueryService#mapRegistrationAccountsByEncounterIds`  | 步骤 6 占床 ids（**若**返回余额）                             | **BR-IP-ATD-007**                                                                                                                                                               |
+| 5′  | Pre  | `EncounterQueryService#mapBedlessEncounterIdByLastCompletedBedLocationIds` | 全部 `bedId`（**仅** `panel=discharge`） | **BR-IP-ATD-010a**：无活动床 + 末次 COMPLETED BED ∈ 本板；主档 `ON_HOLD`/`PENDING`/`COMPLETED` |
+| 6   | Pre  | `EncounterContextReader#listInpatientContextsByEncounterIdsOrdered` | 步骤 5 的 `IN_USE` 占床 id **∪** 步骤 5′ 原床无活动床 id | **禁止** `listInpatientEncounterContexts`；与 001 同源组装器；禁止 N+1 |
+| 7   | Pre  | `AccountQueryService#mapRegistrationAccountsByEncounterIds`  | 步骤 6 就诊 ids（**若**返回余额）                             | **BR-IP-ATD-007**                                                                                                                                                               |
 | 8   | Pre  | `InpatientInfoQueueDisplayAssembler#buildOverlay`            | QueryService行列表                                        | 与 001 列表同源                                                                                                                                                                      |
-| 9   | Asm  | App 合并 + Mapper                                              | 每床位置块 + 占床块 | **BR-IP-ATD-001**：空床/占床以 `operational_enum` 为准；`NOT_IN_USE` 强制 occupant=null（活动位置残留 → warn）；`IN_USE` 无 encounter → warn + occupant=null |
-| 10  | Asm  | App 内联 `filterOccupantForPanel`                            | `panel` + QueryService行 | **若** `panel=discharge`（**BR-IP-ATD-010**）：仅保留 `ON_HOLD` 且 `transfer_org_id` 为空且（`discharge_type_enum` 非空 **或** 主档 `out_way_code` 非空），或 `PENDING`，或 `COMPLETED`；否则 occupant 置 **null**（床位置块仍返）。**若** `panel=admission`：不过滤 |
+| 9   | Asm  | App 合并 + Mapper                                              | 每床位置块 + 患者块 | **BR-IP-ATD-001**：`IN_USE` 挂活动占床；**admission** 下 `NOT_IN_USE` 强制 occupant=null（活动位置残留 → warn）；**discharge** 下 `NOT_IN_USE` 可挂步骤 5′ 原床患者（不改 `operational_enum`） |
+| 10  | Asm  | App 内联 `isOccupantVisibleForPanel`                            | `panel` + QueryService行 | **若** `panel=discharge`（**BR-IP-ATD-010**）：仅保留待出院/待结算/已结算；否则 occupant 置 **null**。**若** `panel=admission`：不过滤活动占床 |
 | 11  | Asm  | `NurseStationATDManagerMapper#toListBedBoardResponse`         | 步骤 9～10                                          |                                                                                                                                                                                 |
 
 
@@ -463,7 +465,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 1   | Gate | `CurrentOperatorResolver#requireOperatorId`        | —                                                   |                         |
 | 2   | Gate | App 校验 `operationType`                             | `BED_OPERATION_TRANSFER`                            |                         |
 | 3   | Pre  | `EncounterQueryService#mustGetEncounterOfClass`    | `IMP`                                               |                         |
-| 4   | Pre  | App 校验                                             | `status_enum=IN_PROGRESS`                           | **EX-IP-ATD-201**       |
+| 4   | Pre  | App 校验 **BR-IP-ATD-004** / **BR-ENC-023**          | `status_enum` ∈ `IN_PROGRESS`/`ON_HOLD`/`PENDING` | **EX-IP-ATD-201**       |
 | 5   | Pre  | `EncounterQueryService#requireActiveLocationId`（`BED`） | `encounterId` → `fromLocationId`                    | `DM-ADM-002` §6.2.13         |
 | 6   | Pre  | 目标床 `NOT_IN_USE`                                   | `bedLocationId`                                     | **EX-IP-ATD-201**       |
 | 7   | Cmd  | `LocationDomainService#occupyBed`                  | 新 `bedLocationId`                                   | **悲观行锁** + `assertVacantForOccupy`（GAP-ATD-001） |
@@ -480,7 +482,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 1   | Gate | `CurrentOperatorResolver#requireOperatorId`          | —                                             |                         |
 | 2   | Gate | App 校验 `operationType`                               | `BED_OPERATION_SWAP`                          |                         |
 | 3   | Pre  | `EncounterQueryService#mustGetEncounterOfClass`      | A=`encounterId`，B=`encounterIdB`，均 `IMP`      |                         |
-| 4   | Pre  | App 校验                                               | 双方 `IN_PROGRESS` 且 A≠B                        |                         |
+| 4   | Pre  | App 校验 **BR-IP-ATD-005** / **BR-ENC-023**            | 双方 `status_enum` ∈ `IN_PROGRESS`/`ON_HOLD`/`PENDING` 且 A≠B | **EX-IP-ATD-201** |
 | 5   | Pre  | `EncounterQueryService#requireActiveLocationId`（`BED`） | A→`bedIdA`，B→`bedIdB`                         | `DM-ADM-002` §6.2.13         |
 | 6   | Pre  | `EncounterQueryService#requireActiveLocationId`（`HOUSE`） | A→`toHouseLocationIdA`，B→`toHouseLocationIdB` | `DM-ADM-002` §6.2.13         |
 | 7   | Pre  | 目标床均已 `IN_USE`                                       | `bedIdA`/`bedIdB`                             | 互换语义（**BR-IP-ATD-005**） |
@@ -519,7 +521,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | `reqOpenedTime` | `LocalDateTime` | 开立时间（`req_opened_time`；未签发可 null；空回落 `req_authored_time`） |
 | `rateCode` | `String` | 频次 code（有则返） |
 | `doseText` | `String` | 剂量/数量展示（App 组装） |
-| `blockingReason` | `String` | 阻塞说明：`DISCHARGE_BLOCKING_LONG_NOT_STOPPED` / `DISCHARGE_BLOCKING_LONG_PENDING_SLOTS` / `DISCHARGE_BLOCKING_TEMP_NOT_COMPLETED` |
+| `blockingReason` | `String` | 阻塞说明：`LONG_NOT_STOPPED` / `LONG_STOP_AUDIT_PENDING` / `LONG_PENDING_SLOTS` / `TEMP_NOT_COMPLETED`（常量 `DISCHARGE_BLOCKING_*`） |
 | `pendingPlanTimes` | `List<LocalDateTime>` | **仅** `LONG_PENDING_SLOTS`：与门禁 / **Q-IP-EXE-001** 同源的 pending 计划时刻（`listLongTermStoppedPendingPlanTimes`）；其它阻塞原因空列表；**禁止**另算日频次点 |
 
 **失败码口径**
@@ -544,8 +546,9 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 4 | Pre | `ServiceRequestQueryService#listServiceRequestsByEncounter` | `encounterId` | 仅读 |
 | 5 | Pre | App 内联 `filterDischargePendingRequests` | 步骤 3～4 | **BR-IP-ATD-014**：`status_enum ∈ {VERIFIED, STOPPED}`；`generate_source_enum=doctor-prescription`；诊疗 `parent_id` 为空；**排除** `category_enum` ∈ {转科/出院/护理}；**排除**退药子行 |
 | 6 | Pre | `ProcedureQueryService#listByEncounterIds` | `encounterId` | 按 `requestId`+`requestTable` 分组 |
-| 7 | Pre | App 内联 | 步骤 5～6 | **长期未停**：`therapy_enum=LONG_TERM` 且未 `STOPPED` → `blockingReason=LONG_NOT_STOPPED` |
-| 8 | Pre | `NurseStationOrderExecuteListReadAssembler#listLongTermStoppedPendingPlanTimes`（经 `InpatientDischargeClinicalGate`） | 步骤 5～6；`executionDeadline=now` | **长期已停嘱** pending 非空（与 **Q-IP-EXE-001** / **BR-IP-EXE-035** 槽位分桶同源）→ `blockingReason=LONG_PENDING_SLOTS`；Asm 回填 `pendingPlanTimes` |
+| 7 | Pre | App 内联（`InpatientDischargeClinicalGate#resolveDischargeListBlockingReason`） | 步骤 5～6 | **长期未停**：`therapy_enum=LONG_TERM` 且未 `STOPPED` → `blockingReason=LONG_NOT_STOPPED` |
+| 7a | Pre | 同上 Gate | 步骤 5～6 | **长期已停嘱未停嘱校对**：`STOPPED` 且 `stop_performer_check_id` 空 → `blockingReason=LONG_STOP_AUDIT_PENDING`（**BR-IP-ATD-011①a**；真正停嘱须护士停嘱校对） |
+| 8 | Pre | `NurseStationOrderExecuteListReadAssembler#listLongTermStoppedPendingPlanTimes`（经 `InpatientDischargeClinicalGate`） | 步骤 5～6；`executionDeadline=now` | **长期已停嘱且已停嘱校对** pending 非空（与 **Q-IP-EXE-001** / **BR-IP-EXE-035** 槽位分桶同源）→ `blockingReason=LONG_PENDING_SLOTS`；Asm 回填 `pendingPlanTimes` |
 | 9 | Pre | App 内联 | 步骤 5～6 | **临时**：无 Procedure 或整单净态仍为 pending（**BR-IP-EXE-006/008**）→ `blockingReason=TEMP_NOT_COMPLETED`（`pendingPlanTimes` 空） |
 | 10 | Pre | `MedicationDefinitionQueryService#findAllByIds` / `ActivityDefinitionQueryService` 批量 | 活动/药品 id 集合 | 展示名；禁止 N+1 |
 | 10a | Asm | **`InpatientEntrustOrderGateSupport#resolveServiceAdviceDisplayName`** | 诊疗行 `category_enum` + 目录名 + `entrust_content` | **嘱托行** `displayName` 优先正文（**BR-IP-ORD-028④**）；与 **OrderView** 同源 |
@@ -601,7 +604,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 1 | Gate | App 校验 `encounterId` 非空 | — | |
 | 2 | Pre | `mustGetInpatientInfoForDischargeTab`（封装 §2.5） | `encounterId` | 出 Tab 可见；不可见 → **EX-IP-ATD-104** |
 | 3 | Pre | `MedicationDispenseQueryService#listMedicationDispensesByEncounter` | `encounterId` | |
-| 4 | Pre | App 内联 | 步骤 3 | **BR-IP-ATD-015**：`status_enum` ∈ {`PREPARATION`,`SUMMARIZED`,`PENDING_REFUND`} |
+| 4 | Pre | `InpatientDischargeClinicalGate#listDischargePendingMedicationRows` | 步骤 3 | **BR-IP-ATD-015**：恒展示 `PREPARATION`/`SUMMARIZED`/`PENDING_REFUND`（与硬拦策略解耦） |
 | 5 | Pre | `MedicationDefinitionQueryService#findAllByIds` | 药品 id 集合 | 批量名称 |
 | 6 | Pre | `LocationQueryService#mapNamesByIds` | `performLocationId` 集合 | 库房名（可选） |
 | 7 | Asm | Mapper；`statusEnumText` 经 `EnumUtil.fromCode(DispenseStatus.class, code).getDisplay()` | 步骤 4～6 | |
@@ -628,6 +631,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 错误码 | 场景 | 用户提示 |
 | --- | --- | --- |
 | `EX-IP-ATD-301` | 长期未停 | 长期医嘱需要先停嘱 |
+| `EX-IP-ATD-312` | 长期已停嘱未停嘱校对 | 长期医嘱需要先完成停嘱校对 |
 | `EX-IP-ATD-307` | 长期已停嘱仍有待执行时点 | 长期医嘱仍有待执行时点，请先执行或不执行登记 |
 | `EX-IP-ATD-302` | 临时未完结 | 存在未执行或未完成的临时医嘱，请先执行 |
 | `EX-IP-ATD-303` | 待发/待退药 | 患者有待取的药品，请先取药 |
@@ -650,7 +654,7 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | 5 | Pre | `EncounterQueryService#mustGetEncounterOfClass` | `IMP` | |
 | 8 | Pre | App 判断幂等 | `encounter.status_enum` | **若** 已 `PENDING`：**跳至步骤 11**（须在步骤 4 之前执行，避免误触发 305） |
 | 4 | Pre | App 内联 `assertDischargeHoldReady` | QueryService | **BR-IP-ATD-011④** → **EX-IP-ATD-305** |
-| 6 | Pre | App 内联 `assertDischargeGatePassed` | 批量读 | **BR-IP-ATD-011**①～③ → **301/302/303/307**；槽位判定委托 `NurseStationOrderExecuteListReadAssembler` |
+| 6 | Pre | `InpatientDischargeClinicalGate#assertDischargeClinicalGatePassed` | 批量读 | **BR-IP-ATD-011**①/①a/①′/②/③/⑤ → **301/312/307/302/303/309**；①a 停嘱校对；③ 待发/待退硬拦分策略（`hasDischargeBlockingMedicationRows`）；槽位判定委托 `NurseStationOrderExecuteListReadAssembler` |
 | 7 | Pre | App 解析 `dischargedAt` | `listServiceRequestsByEncounter` | `SERVICE_CATEGORY_DISCHARGE` 的 `occurrence_start_time`；无则 `now()` |
 | 9 | Pre | App 判断 | `encounter.status_enum` | 非 `ON_HOLD` 且非 `PENDING` → **EX-IP-ATD-304** |
 | 10 | Cmd | `EncounterDomainService#executeInpatientNurseDischarge` | `encounterId`、`dischargedAt`、`operatorId` | `ON_HOLD→PENDING`；`HospitalDischargedEvent`（`PENDING`） |
@@ -836,8 +840,9 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 | ------------------ | -------------------------------------------------- | --- |
 | 选病区返回全部床位          | 含 `IN_USE` 与 `NOT_IN_USE`；占床格有 occupant            | P0  |
 | 选病房窄于病区            | 仅该病房床                                              | P0  |
-| 空床 occupant 为 null | 仅位置块；**且** `operationalEnum=NOT_IN_USE`；不得因活动 `adm_encounter_location` 展示患者块 | P0  |
-| `NOT_IN_USE` 仍有活动位置 | 日志告警；occupant 仍为 null | P1  |
+| 空床 occupant 为 null（入科） | **panel=admission**：仅位置块；`operationalEnum=NOT_IN_USE`；不得因活动位置展示患者块 | P0  |
+| 出 Tab 原床无活动床可见 | **panel=discharge**：召回后 `ON_HOLD`/`PENDING`/`COMPLETED` 无活动床时，挂末次原床格（床可为 `NOT_IN_USE`） | P0  |
+| `NOT_IN_USE` 仍有活动位置 | 日志告警；不得当活动占床展示；出 Tab 亦不抢挂原床块 | P1  |
 | 首次分床               | `REGISTERED→IN_PROGRESS`；HOUSE+BED 轨迹；目标床 `IN_USE`；可选写入院体征 | P0  |
 | 入院体征 ASSIGN        | 部分项落库；`recorded_at=start_time`；换床/互换不改体征 | P0  |
 | 换空床                | 原床 `NOT_IN_USE`、新床 `IN_USE`；参与者不变                  | P0  |
@@ -901,6 +906,11 @@ zxplat/zxplat-domain/src/main/java/com/openhis/health/domain/share/constants/
 
 | 版本   | 日期         | 说明                                                                                                                    |
 | ---- | ---------- | --------------------------------------------------------------------------------------------------------------------- |
+| v2.26 | 2026-12-14 | **BR-IP-ATD-011①a**：长期真正停嘱须 `stop_performer_check_id`；ATD-03 `LONG_STOP_AUDIT_PENDING`、ATD-05 **EX-IP-ATD-312**；对齐 **AS v2.35**（代码先行回写） |
+| v2.25 | 2026-11-19 | **BR-IP-ATD-015 / ATD-04**：列表与硬拦解耦，恒展示待发/待退；ATD-05 步骤 6 硬拦走策略；对齐 **AS v2.34**（代码先行回写） |
+| v2.24 | 2026-11-19 | **BR-IP-ATD-011③**：待取是否硬拦改由 `InpatientPendingDispenseClinicalBindingPolicy`（默认硬拦；国基与待退一并放开）；对齐 **AS v2.33**（代码先行回写） |
+| v2.23 | 2026-11-11 | §3.3.2/§3.3.3：**BR-IP-ATD-004/005** 换床/互换允许窗放宽为结算前 `IN_PROGRESS`/`ON_HOLD`/`PENDING`；对齐 **AS v2.32** / **DM v1.73 BR-ENC-023**（代码先行回写） |
+| v2.22 | 2026-10-20 | **BR-IP-ATD-010a**：出 Tab 按末次原床挂无活动床出院轨患者；ATD-01 步骤 5′/`mapBedlessEncounterIdByLastCompletedBedLocationIds`；对齐 **AS v2.30** / **DM v1.62** |
 | v2.21 | 2026-09-23 | **BR-IP-ATD-011①′**：交叉 **AS-IP-NUR-004 v2.60**——预计领用日补点认不执行终态，禁止假 pending 误拦出院 |
 | v2.20 | 2026-09-14 | **BR-IP-ATD-011①′**：`listLongTermStoppedPendingPlanTimes` 叠加 **BR-IP-EXE-038**（含拆零下限 MIN_SPLIT）抑制；对齐 **AS v2.22** / **AS-IP-NUR-004 v2.57** |
 | v2.19 | 2026-09-11 | **ATD-03**：`DischargePendingExecutionItemDto.pendingPlanTimes`；步骤 8 改 `listLongTermStoppedPendingPlanTimes`（与门禁 / **BR-IP-EXE-035⑤** 硬顶空收口同源）；对齐 **AS v2.21** |

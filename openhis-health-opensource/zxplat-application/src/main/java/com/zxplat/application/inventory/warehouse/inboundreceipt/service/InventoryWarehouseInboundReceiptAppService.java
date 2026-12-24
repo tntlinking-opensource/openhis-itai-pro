@@ -4,6 +4,11 @@
  */
 package com.zxplat.application.inventory.warehouse.inboundreceipt.service;
 
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreAssertSupport;
+import com.zxplat.application.inventory.shared.support.InventorySupplyLineLocationStoreNameEnrichSupport;
+import com.zxplat.application.inventory.shared.support.InventoryWorkbenchListLocationStoreFilterSupport;
+import com.zxplat.application.inventory.shared.support.ProductSelectionPurposeLocationStoreEnrichSupport;
+
 import com.zxplat.application.inventory.warehouse.inboundreceipt.dto.InboundReceiptDetailLineDto;
 import com.zxplat.application.inventory.warehouse.inboundreceipt.dto.ProductDefinitionItemDto;
 import com.zxplat.application.inventory.warehouse.inboundreceipt.dto.TraceIdentityResolveFailItemDto;
@@ -16,6 +21,7 @@ import com.zxplat.application.inventory.warehouse.inboundreceipt.mapper.Inventor
 import com.zxplat.application.inventory.warehouse.purchaseorder.mapper.InventoryWarehousePurchaseOrderMapper;
 import com.zxplat.application.inventory.warehouse.inboundreceipt.request.*;
 import com.zxplat.application.inventory.warehouse.inboundreceipt.response.*;
+import com.zxplat.application.shared.location.LocationStoreSupport;
 import com.zxplat.application.shared.validator.CurrentManagedLocationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
@@ -40,6 +46,7 @@ import com.zxplat.domain.administration.chargeitemdefinition.service.ChargeItemD
 import com.zxplat.domain.custom.tracenumber.queries.model.TraceNumberIdentityQueryModel;
 import com.zxplat.domain.custom.tracenumber.service.TraceNumberQueryService;
 import com.zxplat.application.shared.tracenumber.TraceNumberBatchIdentityResolver;
+import com.zxplat.application.shared.tracenumber.TraceNumberRecordOrchestrator;
 import com.zxplat.application.shared.tracenumber.TraceNumberSupplyAgreeTraceOrchestrator;
 import com.zxplat.application.shared.tracenumber.RecordTraceFromSupplyLineSpec;
 import com.zxplat.application.shared.tracenumber.TraceScanCountSupport;
@@ -89,6 +96,7 @@ import com.zxplat.framework.core.application.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import com.zxplat.domain.infrastructure.integration.insurance.inventory.InventoryThirdPartyUploadExtension;
 import com.zxplat.domain.infrastructure.integration.insurance.inventory.ExtensionIn.InventoryUploadAfterInboundExtensionIn;
+import com.zxplat.domain.infrastructure.integration.msfx.MsfxTraceUploadExtension;
 import lombok.extern.slf4j.Slf4j;
 import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -118,6 +126,8 @@ import java.util.Set;
 public class InventoryWarehouseInboundReceiptAppService {
 
     private final InventoryThirdPartyUploadExtension inventoryUploadExtension;
+    /** 码上放心 102：进货同意后自动上传（拉单草稿不传）。 */
+    private final MsfxTraceUploadExtension msfxTraceUploadExtension;
 
     private final CurrentManagedOrganizationIdsResolver managedOrganizationIdsResolver;
     private final CurrentPractitionerResolver currentPractitionerResolver;
@@ -141,9 +151,19 @@ public class InventoryWarehouseInboundReceiptAppService {
     private final ChargeItemDefinitionDomainService chargeItemDefinitionDomainService;
     private final ChargeItemDefinitionQueryService chargeItemDefinitionQueryService;
     private final CatalogReferencePriceSyncSupport catalogReferencePriceSyncSupport;
+    /** 药耗售价策略：策略1 入库不盖 SALE、不写 ACTIVE 批号售价。 */
+    private final com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver
+        medicationDeviceSalePricingStrategyResolver;
     private final LotNumberPurchasePriceConsistencyGate lotNumberPurchasePriceConsistencyGate;
     private final TraceNumberSupplyAgreeTraceOrchestrator traceNumberSupplyAgreeTraceOrchestrator;
     private final TraceNumberQueryService traceNumberQueryService;
+    /** 库房货位写前校验（DD-库存货位自适应）。 */
+    private final LocationStoreSupport locationStoreSupport;
+    /** 供应明细行货位写门禁。 */
+    private final InventorySupplyLineLocationStoreAssertSupport supplyLineLocationStoreAssertSupport;
+    private final InventorySupplyLineLocationStoreNameEnrichSupport supplyLineLocationStoreNameEnrichSupport;
+    /** 选品默认目的货位回填。 */
+    private final ProductSelectionPurposeLocationStoreEnrichSupport productSelectionPurposeLocationStoreEnrichSupport;
     /**
      * 加载库房单据页主数据（管辖药库、枚举选项、制单人员等）。
      *
@@ -265,6 +285,12 @@ public class InventoryWarehouseInboundReceiptAppService {
             rangeEnd = request.getEndDate();
         }
         listQuery.setEndDate(rangeEnd);
+        // 侧栏货位筛：空则不限
+        InventoryWorkbenchListLocationStoreFilterSupport.applyEitherSideLocationStoreFilter(
+            listQuery,
+            InventoryWorkbenchListLocationStoreFilterSupport.resolveSidebarLocationStoreId(
+                request.getLocationStoreId(),
+                request.getPurposeLocationStoreId()));
         try {
             // Cmd：领域分页查询供应请求
             long mergedTotal = this.supplyRequestQueryService.countDistinctBusNo(listQuery);
@@ -331,7 +357,13 @@ public class InventoryWarehouseInboundReceiptAppService {
         GetInboundReceiptDetailResponse res = inboundReceiptMapper.toGetInboundReceiptDetailResponse(lines, products);
         this.enrichInboundReceiptDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichInboundReceiptDetailLines(res.getLines());
-        // Asm：Mapper 映射详情并增强展示字段
+        // Asm：货位 id→名称，供前端只读/下拉未就绪时仍显示已落库货位
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            InboundReceiptDetailLineDto::getSourceLocationStoreId,
+            InboundReceiptDetailLineDto::getPurposeLocationStoreId,
+            InboundReceiptDetailLineDto::setSourceLocationStoreName,
+            InboundReceiptDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -424,6 +456,10 @@ public class InventoryWarehouseInboundReceiptAppService {
         Set<Long> allowed = this.resolveGatedWarehouseLocationIdsForInboundGate();
         this.assertLocationAllowed(request.getSourceLocationId(), allowed);
         this.assertLocationAllowed(request.getPurposeLocationId(), allowed);
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWrite(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            InboundReceiptLineDto::getPurposeLocationStoreId);
 
         // —— 业务门禁：供应商启用态；追溯码仅拦长度上限。个数/跨行重复改到提审（允许中途半扫保存）。——
         this.validateSupplierOptional(request.getSupplierId());
@@ -491,6 +527,10 @@ public class InventoryWarehouseInboundReceiptAppService {
         Set<Long> allowed = this.resolveGatedWarehouseLocationIdsForInboundGate();
         this.assertLocationAllowed(request.getSourceLocationId(), allowed);
         this.assertLocationAllowed(request.getPurposeLocationId(), allowed);
+        this.supplyLineLocationStoreAssertSupport.assertPurposeSideLinesStoresForWrite(
+            request.getPurposeLocationId(),
+            request.getLines(),
+            InboundReceiptLineDto::getPurposeLocationStoreId);
 
         // —— 目标单据须存在、类型为药库进货，且 verifyAbleEdit 为真（非待审核等状态直接拒绝）。——
         SupplyByBusNoQuery q = new SupplyByBusNoQuery();
@@ -734,7 +774,7 @@ public class InventoryWarehouseInboundReceiptAppService {
         }
 
         // —— 6. 批号维进价/售价补录 + 目录参考价回写：同批号进价同值跳过批号写；异价（门禁已过）先停用再写；
-        // —— 售价占位恒 ≤2 位；中草药 Herbal AOP 加价后再抬 LOT_NUMBER_PRICE 与目录 SALE。——
+        // —— 售价占位恒 ≤2 位；Herbal AOP 按 default_markup_rate 再抬 LOT_NUMBER_PRICE 与目录 SALE。——
         SupplyRequestModel head = agreedLines.get(0);
         for (SupplyRequestModel line : agreedLines) {
             if (line == null || line.getId() == null) {
@@ -763,7 +803,7 @@ public class InventoryWarehouseInboundReceiptAppService {
                         + ", itemId="
                         + line.getItemId());
             }
-            // Gate：进价按中药/西药刻度；批号售价占位恒 ≤2 位（禁止三位进价写入售价槽）
+            // Gate：进价按中药/西药刻度；策略0 批号售价占位 ≤2 位（禁止三位进价写入售价槽）
             PackageUnitPriceScaleGate.LotWritePricePair lotPrices =
                 PackageUnitPriceScaleGate.resolveAndAssertCoreLotWritePrices(
                     product, priceVal, "进货同意失败");
@@ -773,6 +813,7 @@ public class InventoryWarehouseInboundReceiptAppService {
             }
             BigDecimal purchaseWrite = lotPrices.purchasePackagePrice();
             BigDecimal saleWrite = lotPrices.salePackagePrice();
+            boolean catalogSaleStrategy = this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy();
             // 同批号进价已相同：跳过批号写价，仍回写目录参考价（避免参考价落后于历史进价）
             boolean skipLotWrite = existingPurchase != null && existingPurchase.compareTo(purchaseWrite) == 0;
             if (!skipLotWrite) {
@@ -791,6 +832,7 @@ public class InventoryWarehouseInboundReceiptAppService {
                     costDeact.setPriceTypeCode(PriceType.LOT_NUMBER_COST.getCode());
                     costDeact.setLotNo(resolvedLot);
                     deactivateItems.add(costDeact);
+                    // 策略0：改价前停用旧批号售价；策略1：停用残留批号售价（批号价失效，不参与取价）
                     DeactivateActivePriceLinesCommand.Item saleDeact = new DeactivateActivePriceLinesCommand.Item();
                     saleDeact.setInstanceTable(line.getItemTable().trim());
                     saleDeact.setInstanceId(line.getItemId());
@@ -813,31 +855,61 @@ public class InventoryWarehouseInboundReceiptAppService {
                     costCmd.setItem(costItem);
                     chargeItemDefinitionDomainService.addLotPurchasePrice(costCmd);
 
-                    // —— LOT_NUMBER_PRICE：售价占位 ≤2 位；中草药 Herbal AOP 同事务再抬为 ×1.25。——
-                    SavePriceLineCommand saleCmd = new SavePriceLineCommand();
-                    saleCmd.setOperatorId(operatorId);
-                    SavePriceLineCommand.Item saleItem = new SavePriceLineCommand.Item();
-                    saleItem.setInstanceTable(line.getItemTable().trim());
-                    saleItem.setInstanceId(line.getItemId());
-                    saleItem.setTypeCode(pricingTypeCode);
-                    saleItem.setPriceTypeCode(PriceType.LOT_NUMBER_PRICE.getCode());
-                    saleItem.setLotNo(resolvedLot);
-                    saleItem.setPriceValue(saleWrite);
-                    saleCmd.setItem(saleItem);
-                    chargeItemDefinitionDomainService.addLotSalePrice(saleCmd);
+                    // 策略1：不写 ACTIVE LOT_NUMBER_PRICE（批号仅库存）；策略0：写售价占位供加价/取价
+                    if (!catalogSaleStrategy) {
+                        // —— LOT_NUMBER_PRICE：售价占位 ≤2 位；Herbal AOP 同事务按 default_markup_rate 再抬。——
+                        SavePriceLineCommand saleCmd = new SavePriceLineCommand();
+                        saleCmd.setOperatorId(operatorId);
+                        SavePriceLineCommand.Item saleItem = new SavePriceLineCommand.Item();
+                        saleItem.setInstanceTable(line.getItemTable().trim());
+                        saleItem.setInstanceId(line.getItemId());
+                        saleItem.setTypeCode(pricingTypeCode);
+                        saleItem.setPriceTypeCode(PriceType.LOT_NUMBER_PRICE.getCode());
+                        saleItem.setLotNo(resolvedLot);
+                        saleItem.setPriceValue(saleWrite);
+                        saleCmd.setItem(saleItem);
+                        chargeItemDefinitionDomainService.addLotSalePrice(saleCmd);
+                    }
                 } catch (BusinessException ex) {
                     throw new BusinessException(ErrorCodeConstants.WHS_IN_104, "批号维定价补录失败：" + ex.getMessage());
                 }
+            } else if (catalogSaleStrategy) {
+                // 进价未变：仍停用残留 ACTIVE 批号售价（策略1 批号价失效）
+                ChargeItemDefinitionQueryCommand residualSaleQuery = new ChargeItemDefinitionQueryCommand();
+                residualSaleQuery.setInstanceTable(line.getItemTable().trim());
+                residualSaleQuery.setInstanceId(line.getItemId());
+                residualSaleQuery.setLotNo(resolvedLot);
+                if (chargeItemDefinitionQueryService.existsLotNumberCostOrLotNumberPriceForInstanceAndLot(
+                    residualSaleQuery)) {
+                    DeactivateActivePriceLinesCommand.Item saleDeact = new DeactivateActivePriceLinesCommand.Item();
+                    saleDeact.setInstanceTable(line.getItemTable().trim());
+                    saleDeact.setInstanceId(line.getItemId());
+                    saleDeact.setPriceTypeCode(PriceType.LOT_NUMBER_PRICE.getCode());
+                    saleDeact.setLotNo(resolvedLot);
+                    DeactivateActivePriceLinesCommand deactivate = new DeactivateActivePriceLinesCommand();
+                    deactivate.setOperatorId(operatorId);
+                    deactivate.setItems(List.of(saleDeact));
+                    chargeItemDefinitionDomainService.deactivateActivePriceLinesByCommand(deactivate);
+                }
             }
             try {
-                // Cmd：目录参考价跟本行包装进/售占位（中草药 AOP after 再抬 SALE）
-                this.catalogReferencePriceSyncSupport.syncPurchaseAndSaleIfChanged(
-                    line.getItemTable().trim(),
-                    line.getItemId(),
-                    pricingTypeCode,
-                    purchaseWrite,
-                    saleWrite,
-                    operatorId);
+                // Cmd：策略1 仅 sync PURCHASE，禁止盖 SALE；策略0 跟进行价
+                if (catalogSaleStrategy) {
+                    this.catalogReferencePriceSyncSupport.syncPurchaseIfChanged(
+                        line.getItemTable().trim(),
+                        line.getItemId(),
+                        pricingTypeCode,
+                        purchaseWrite,
+                        operatorId);
+                } else {
+                    this.catalogReferencePriceSyncSupport.syncPurchaseAndSaleIfChanged(
+                        line.getItemTable().trim(),
+                        line.getItemId(),
+                        pricingTypeCode,
+                        purchaseWrite,
+                        saleWrite,
+                        operatorId);
+                }
             } catch (BusinessException ex) {
                 throw new BusinessException(ErrorCodeConstants.WHS_IN_104, "目录参考价回写失败：" + ex.getMessage());
             }
@@ -853,6 +925,7 @@ public class InventoryWarehouseInboundReceiptAppService {
                 continue;
             }
             Long purposeLocationId = line.getPurposeLocationId();
+            Long purposeLocationStoreId = line.getPurposeLocationStoreId();
             Long supplierId = line.getSupplierId();
             if (supplierId == null) {
                 supplierId = head.getSupplierId();
@@ -873,10 +946,15 @@ public class InventoryWarehouseInboundReceiptAppService {
             }
             String splitUnitCode = product.getSplitUnitCode().trim();
 
+            // Gate：目的库房货位自适应——无启用货位禁止带货位；有启用货位可空（挂库房级）或须归属该库
+            locationStoreSupport.assertStoreForWrite(purposeLocationId, purposeLocationStoreId, "目的库房");
+
             InventoryMatchKey key = new InventoryMatchKey();
             key.setSupplierId(supplierId);
             key.setLotNumber(resolvedLot);
             key.setLocationId(purposeLocationId);
+            // 货位进自然键（六元组条件匹配）：有货位精确匹配，无货位只匹配无货位行
+            key.setLocationStoreId(purposeLocationStoreId);
             key.setItemTable(line.getItemTable());
             key.setItemId(line.getItemId());
 
@@ -896,7 +974,7 @@ public class InventoryWarehouseInboundReceiptAppService {
                 throw new BusinessException(ErrorCodeConstants.WHS_IN_104, "库存入账失败：" + ex.getMessage());
             }
 
-            if (StringUtils.isNotEmpty(line.getTraceNo())) {
+            if (this.hasInboundTraceCodes(line.getTraceNo())) {
                 String lt = this.resolvePurposeLocationTypeCode(line, head);
                 String traceUnitCode = this.resolveInboundTraceUnitCode(product);
                 // 有码必须能解析贴码单位，禁止静默跳过个数 Gate
@@ -1013,6 +1091,7 @@ public class InventoryWarehouseInboundReceiptAppService {
     ) {
         List<Long> lineIds = new ArrayList<>();
         for (SupplyRequestModel line : agreedLines) {
+            // 无主键行无法组医保/药监出站载荷
             if (line != null && line.getId() != null) {
                 lineIds.add(line.getId());
             }
@@ -1028,6 +1107,9 @@ public class InventoryWarehouseInboundReceiptAppService {
                 .setContractBusNo(request.getContractBusNo());
             inventoryUploadExtension.uploadAfterInboundAgree(command);
         });
+        // Cmd：码上放心 102（同意后自动；失败不回滚入库）
+        msfxTraceUploadExtension.runUploadIfEnabled(
+            () -> msfxTraceUploadExtension.uploadAfterInboundAgree(request.getBusNo()));
     }
 
     /**
@@ -1118,7 +1200,7 @@ public class InventoryWarehouseInboundReceiptAppService {
             Page<ProductDefinitionDisplayDto> page = productDefinitionPurchasePageLoader.pageForPurchase(query);
             PageProductsForInboundReceiptResponse res = inboundReceiptMapper.toPageProductsForInboundReceiptResponse(page);
             // —— B.10.11：PagedResult 使用 getContent() 获取列表数据。——
-            this.enrichInboundProductSelectionRows(res.getContent());
+            this.enrichInboundProductSelectionRows(res.getContent(), request.getPurposeLocationId());
             // Asm：映射选品分页并增强价格
             return res;
         } catch (RuntimeException ex) {
@@ -1133,7 +1215,7 @@ public class InventoryWarehouseInboundReceiptAppService {
      *
      * @param rows 当前页 DTO 列表（已由 Mapper 将 {@code availableQuantity} 置空）
      */
-    private void enrichInboundProductSelectionRows(List<ProductDefinitionItemDto> rows) {
+    private void enrichInboundProductSelectionRows(List<ProductDefinitionItemDto> rows, Long purposeLocationId) {
         if (rows == null || rows.isEmpty()) {
             return;
         }
@@ -1183,14 +1265,25 @@ public class InventoryWarehouseInboundReceiptAppService {
                     row.setCategoryCodeDictText(pr.getCategoryCodeDictText());
                     row.setPartAttributeEnum(pr.getPartAttributeEnum());
                     row.setPartAttributeEnumDictText(pr.getPartAttributeEnumDictText());
+                    row.setDefaultMarkupRate(pr.getDefaultMarkupRate());
                 }
             } else {
                 // —— 缺主键行：清空采购价，避免分页残留旧值误导。——
                 row.setPurchasePrice(null);
+                row.setDefaultMarkupRate(null);
                 row.setPurchaseSplitRatioText(null);
             }
             // —— 与「不关联库存」契约一致：字段保留于 DTO 以兼容旧客户端，值恒为空。——
             row.setAvailableQuantity(null);
+            if (StringUtils.isNotEmpty(row.getProductTableName()) && row.getProductDefinitionId() != null) {
+                this.productSelectionPurposeLocationStoreEnrichSupport.enrichDefaultPurposeLocationStoreIdIfAbsent(
+                    purposeLocationId,
+                    row.getProductTableName().trim(),
+                    row.getProductDefinitionId(),
+                    null,
+                    row.getPurposeLocationStoreId(),
+                    row::setPurposeLocationStoreId);
+            }
         }
     }
 
@@ -1375,6 +1468,13 @@ public class InventoryWarehouseInboundReceiptAppService {
             inboundReceiptMapper.toGetLinkablePurchaseOrderDetailResponse(poLines, products);
         this.enrichInboundReceiptDetailProductDisplay(res.getLines(), products, terminologyMaps);
         this.enrichInboundReceiptDetailLines(res.getLines());
+        // Asm：货位 id→名称，与 getInboundReceiptDetail 同口径，避免前端下拉未就绪时只显示裸主键
+        this.supplyLineLocationStoreNameEnrichSupport.enrichDualSideNames(
+            res.getLines(),
+            InboundReceiptDetailLineDto::getSourceLocationStoreId,
+            InboundReceiptDetailLineDto::getPurposeLocationStoreId,
+            InboundReceiptDetailLineDto::setSourceLocationStoreName,
+            InboundReceiptDetailLineDto::setPurposeLocationStoreName);
         return res;
     }
 
@@ -2038,7 +2138,7 @@ public class InventoryWarehouseInboundReceiptAppService {
         List<ProductDefinitionBatchLookup> lookups = new ArrayList<>();
         Set<String> lookupKeys = new HashSet<>();
         for (InboundReceiptLineDto line : lines) {
-            if (line == null || StringUtils.isEmpty(line.getTraceNo())) {
+            if (line == null || !this.hasInboundTraceCodes(line.getTraceNo())) {
                 continue;
             }
             if (line.getItemId() == null || StringUtils.isEmpty(line.getItemTable())) {
@@ -2059,7 +2159,7 @@ public class InventoryWarehouseInboundReceiptAppService {
         Map<String, ProductDefinitionDisplayDto> productByKey =
             productDefinitionDisplayTerminologyAssembler.loadAsMap(lookups);
         for (InboundReceiptLineDto line : lines) {
-            if (line == null || StringUtils.isEmpty(line.getTraceNo())) {
+            if (line == null || !this.hasInboundTraceCodes(line.getTraceNo())) {
                 continue;
             }
             BigDecimal splitQty = SupplyPersistedSplitQuantity.requireMedicationOrDeviceTableAndPositiveSplitQuantity(
@@ -2101,7 +2201,7 @@ public class InventoryWarehouseInboundReceiptAppService {
         }
         Set<String> seen = new HashSet<>();
         for (InboundReceiptLineDto line : lines) {
-            if (line == null || StringUtils.isEmpty(line.getTraceNo())) {
+            if (line == null || !this.hasInboundTraceCodes(line.getTraceNo())) {
                 continue;
             }
             for (String code : this.splitInboundTraceCodes(line.getTraceNo())) {
@@ -2126,7 +2226,7 @@ public class InventoryWarehouseInboundReceiptAppService {
         }
         Set<String> seen = new HashSet<>();
         for (SupplyRequestModel line : lines) {
-            if (line == null || StringUtils.isEmpty(line.getTraceNo())) {
+            if (line == null || !this.hasInboundTraceCodes(line.getTraceNo())) {
                 continue;
             }
             for (String code : this.splitInboundTraceCodes(line.getTraceNo())) {
@@ -2181,10 +2281,20 @@ public class InventoryWarehouseInboundReceiptAppService {
     }
 
     /**
-     * 逗号串拆分为追溯码列表。
+     * 逗号串是否含有效追溯码（跳过「-」「—」空槽占位）。
      *
      * @param traceNosRaw 逗号串
-     * @return 非空码列表
+     * @return 有有效码则 true
+     */
+    private boolean hasInboundTraceCodes(String traceNosRaw) {
+        return !this.splitInboundTraceCodes(traceNosRaw).isEmpty();
+    }
+
+    /**
+     * 逗号串拆分为追溯码列表（跳过「-」「—」空槽占位）。
+     *
+     * @param traceNosRaw 逗号串
+     * @return 非空有效码列表
      */
     private List<String> splitInboundTraceCodes(String traceNosRaw) {
         List<String> result = new ArrayList<>();
@@ -2193,7 +2303,8 @@ public class InventoryWarehouseInboundReceiptAppService {
         }
         for (String part : traceNosRaw.split(GeneralSharedConstants.COMMA)) {
             String normalized = StringUtils.trimToNull(part);
-            if (normalized != null) {
+            if (normalized != null
+                && !TraceNumberRecordOrchestrator.isTraceCodePlaceholder(normalized)) {
                 result.add(normalized);
             }
         }

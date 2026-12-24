@@ -15,6 +15,10 @@ import java.util.List;
  *
  * <p>在院就诊经 {@code resolvedEncounterScope} 收窄；发放事实按住院退药类型子集与
  * {@code PENDING_REFUND}/{@code REFUNDED} 状态收敛；不按汇总单号聚合。</p>
+ *
+ * <p>时段谓词（父类 {@code startDate}/{@code endDate}）按退药单<strong>申请生成时间</strong>
+ * {@code created_at} 收窄（护士站取消执行写出 {@code PENDING_REFUND} 行落库时刻），
+ * 与确认退药后改写的 {@code status_changed_time} 区分。</p>
  */
 @Getter
 @Setter

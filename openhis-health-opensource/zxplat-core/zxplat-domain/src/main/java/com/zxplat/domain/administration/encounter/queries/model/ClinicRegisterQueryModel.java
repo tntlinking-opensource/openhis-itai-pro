@@ -34,7 +34,12 @@ public class ClinicRegisterQueryModel {
     private Long organizationId;
     /** 挂号科室名称。 */
     private String organizationName;
-    /** 挂号医生姓名。 */
+    /**
+     * 活动挂号医生主键（仅 {@code REGISTRATION_DOCTOR}；供改科室/医生回显）。
+     * <p>列表「医生」列展示名仍可能优先接诊医生，与本字段可不一致。</p>
+     */
+    private Long practitionerId;
+    /** 医生姓名（展示：优先接诊/挂号医生）。 */
     private String doctorName;
     /** 就诊状态持久化码。 */
     private String statusEnum;

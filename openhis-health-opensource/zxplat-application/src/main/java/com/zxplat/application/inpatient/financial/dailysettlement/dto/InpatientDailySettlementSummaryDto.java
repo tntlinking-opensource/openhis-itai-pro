@@ -88,22 +88,30 @@ public class InpatientDailySettlementSummaryDto {
     @Schema(description = "医保上传差额合计（零售−上传）")
     private String chsRetailUploadDiffAmount;
 
-    /** 预交金小计（住院特有；独立汇总，不参与 totalIncome 及其他下半区加和）。 */
-    @Schema(description = "预交金小计（独立展示，不参与总收入加和）")
+    /** 期间预交费小计（住院特有；窗内正向预交金原交合计，不与退款轧差；不参与 totalIncome）。 */
+    @Schema(description = "期间预交费小计（原交金额，独立展示，不参与总收入加和）")
     private String depositAmount;
 
     /**
-     * 退预交金合计（多退）：窗内 {@code HOSPITAL_DEPOSIT} 逆向流水绝对值代数和；
+     * 出院人员预交金小计（住院特有）：日结窗内有住院结算（出院结算）的就诊，
+     * 其本就诊正向预交金原交合计（不限日结窗、不与退款轧差）之和；
+     * 独立展示，不参与 totalIncome；与 {@code depositAmount}（窗内收款）语义不同。
+     */
+    @Schema(description = "出院人员预交金小计（出院结算就诊的本就诊原交合计；独立展示，不参与总收入）")
+    private String dischargedPatientDepositAmount;
+
+    /**
+     * 退款金额合计（多退）：窗内 {@code HOSPITAL_DEPOSIT} 逆向流水绝对值代数和；
      * 含出院结算多退现金与预交金页手工退；独立展示，不参与 totalIncome。
      */
-    @Schema(description = "退预交金合计（多退；不参与总收入）")
+    @Schema(description = "退款金额合计（多退；不参与总收入）")
     private String depositRefundAmount;
 
     /**
-     * 结算补收合计（少补）：住院结算单上自付渠道实付代数和（DD 的 C；现金/微信/银联等）；
+     * 补交金额合计（少补）：住院结算单上自付渠道实付代数和（DD 的 C；现金/微信/银联等）；
      * 不是补预交金；排除统筹/个账/冲抵；独立展示，不参与 totalIncome。
      */
-    @Schema(description = "结算补收合计（结算渠道实付；不参与总收入）")
+    @Schema(description = "补交金额合计（结算渠道实付；不参与总收入）")
     private String settleSupplementAmount;
 
     /** 退还合计。 */

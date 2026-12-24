@@ -1,6 +1,6 @@
 <!--
   门诊处方查看：筛选 + 方级列表（一张方一行）+ 详情抽屉看药品明细；打印与药房处方一致。
-  支持已发药待点评（行内点评 / 批量点评）、已点评撤销。
+  支持待点评（行内点评 / 批量点评，与发药/收费态无关）、已点评撤销。
   主类型：T3 带操作列表（点评 / 批量点评 / 撤销点评）；附加：详情 Drawer / 打印。
 -->
 <script setup lang="ts">
@@ -87,9 +87,6 @@ interface QueryState {
   medicationCategoryCode?: string;
 }
 
-/** 发药完成态 code（可选行 / 批量点评门槛）。 */
-const DISPENSE_STATUS_COMPLETED = 'COMPLETED';
-
 const PAGE_TITLE = '门诊处方查看';
 
 const tableScrollRef = ref<InstanceType<typeof ReportTableScroll> | null>(null);
@@ -138,17 +135,11 @@ function isReviewed(row: OutpatientPrescriptionSummaryRow) {
   return String(row.reviewStatusEnum ?? '').trim() === PRESCRIPTION_REVIEW_STATUS.REVIEWED;
 }
 
-/** 是否已发药完成（可评门槛，禁止用中文文案判断）。 */
-function isDispensedCompleted(row: OutpatientPrescriptionSummaryRow) {
-  return String(row.dispenseStatusEnum ?? '').trim() === DISPENSE_STATUS_COMPLETED;
-}
-
 /**
- * 行是否可选 / 可评：已发药完成且未点评（= 业务「待点评」）。
- * 未发药等不可评行不算待点评。
+ * 行是否可选 / 可评：未点评即可（与收费/发药状态无关）。
  */
 function isRowSelectable(row: OutpatientPrescriptionSummaryRow) {
-  return isDispensedCompleted(row) && !isReviewed(row);
+  return !isReviewed(row);
 }
 
 /** 不合理点评行：整行 danger 标红。 */
@@ -277,14 +268,14 @@ function buildPrescriptionSummaryRows(
       contractCategoryText: line.contractCategoryText,
       infusionPrescriptionFlag: line.infusionPrescriptionFlag,
       lineCount: 1,
-      // 点评态由 enrichment 按「已发药待点评 / 已点评 / 不可评」回填，此处不默认待点评
+      // 点评态由 enrichment 按「待点评 / 已点评」回填，此处不默认待点评
     });
     order.push(rxNo);
   }
   return order.map((key) => byRx.get(key)!);
 }
 
-/** 用有效点评映射回填本页方级行；无点评时仅已发药标待点评。 */
+/** 用有效点评映射回填本页方级行；无点评一律标待点评（与发药态无关）。 */
 async function enrichRowsWithActiveReviews(rows: OutpatientPrescriptionSummaryRow[]) {
   // 本页去重处方号
   const prescriptionNos = [
@@ -297,7 +288,7 @@ async function enrichRowsWithActiveReviews(rows: OutpatientPrescriptionSummaryRo
   }
   const data = await runMapActive({ prescriptionNos });
   const map = data?.reviewsByPrescriptionNo ?? {};
-  // 按处方号合并点评字段；无映射则仅已发药写待点评，其余不可评不标待点评
+  // 按处方号合并点评字段；无映射 → 待点评（待收费/待配药/已发药均可）
   for (const row of rows) {
     const active = map[row.prescriptionNo];
     if (active) {
@@ -315,14 +306,9 @@ async function enrichRowsWithActiveReviews(rows: OutpatientPrescriptionSummaryRo
       row.reviewedAt = active.reviewedAt;
       continue;
     }
-    // 已发药且无有效点评 → 待点评；未发药等不可评 → 留空（展示 —）
-    if (isDispensedCompleted(row)) {
-      row.reviewStatusEnum = PRESCRIPTION_REVIEW_STATUS.PENDING;
-      row.reviewStatusText = '待点评';
-    } else {
-      row.reviewStatusEnum = undefined;
-      row.reviewStatusText = undefined;
-    }
+    // 无有效点评 → 待点评
+    row.reviewStatusEnum = PRESCRIPTION_REVIEW_STATUS.PENDING;
+    row.reviewStatusText = '待点评';
   }
   tableData.value = [...rows];
 }
@@ -332,7 +318,7 @@ async function applyTableRecords(records: OutpatientPrescriptionDrugLineDto[]) {
   const rows = buildPrescriptionSummaryRows(records);
   tableData.value = rows;
   selectedRows.value = [];
-  // 筛「待点评」时本页均为已发药待点评，跳过二次 enrichment RTT
+  // 筛「待点评」时本页均为待点评，跳过二次 enrichment RTT
   const reviewFilter = String(queryParams.reviewStatusEnum ?? '').trim();
   if (reviewFilter === PRESCRIPTION_REVIEW_STATUS.PENDING) {
     for (const row of rows) {
@@ -421,16 +407,15 @@ const { run: runRevoke, loading: revokeLoading } = useRequest(revokePrescription
   },
 });
 
-/** 拉取平铺明细后聚合成方级列表并 enrichment。 */
+/** 拉取本页各方明细后聚合成方级列表并 enrichment。 */
 async function getList() {
   if (!ensureQueryReady()) {
     return;
   }
   const data = await runPage(buildPageRequest());
   await applyTableRecords(data?.records ?? []);
-  // 分页 total = 明细行条数（与列表聚合后的「方」条数可不同）
+  // 分页 total = 处方张数（与页脚总处方量同口径）
   total.value = Number(data?.total ?? 0);
-  // 页脚总处方量 = COUNT DISTINCT prescription_no，禁止与分页 total 混用
   prescriptionCount.value = Number(data?.prescriptionCount ?? 0);
   visitPatientCount.value = Number(data?.visitPatientCount ?? 0);
   await nextTick();
@@ -465,7 +450,7 @@ async function handleReset() {
   await getList();
 }
 
-/** 切换每页条数（按明细行条数分页）。 */
+/** 切换每页条数（按处方张数分页）。 */
 function handlePageSizeChange(size: number) {
   queryParams.pageSize = size;
   queryParams.pageNo = 1;
@@ -493,12 +478,12 @@ function toReviewDialogItem(row: OutpatientPrescriptionSummaryRow): BatchCreateR
 
 /** 打开批量点评弹窗（勾选行）。 */
 function handleOpenBatchReview() {
-  // 仅保留已发药且待点评的勾选行
+  // 仅保留未点评的勾选行（与发药/收费态无关）
   const items = selectedRows.value
     .filter((row) => isRowSelectable(row))
     .map((row) => toReviewDialogItem(row));
   if (items.length === 0) {
-    ElMessage.warning('请先勾选已发药且待点评的处方');
+    ElMessage.warning('请先勾选待点评的处方');
     return;
   }
   reviewDialogItems.value = items;
@@ -508,7 +493,7 @@ function handleOpenBatchReview() {
 /** 行内单条点评：复用批量弹窗，入参仅当前行。 */
 function handleOpenSingleReview(row: OutpatientPrescriptionSummaryRow) {
   if (!isRowSelectable(row)) {
-    ElMessage.warning('仅已发药且待点评的处方可点评');
+    ElMessage.warning('仅待点评的处方可点评');
     return;
   }
   reviewDialogItems.value = [toReviewDialogItem(row)];
@@ -567,7 +552,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryParams as Record<string, unknown>">
@@ -622,20 +607,6 @@ onMounted(async () => {
                   :value="item.value"
                 />
               </ElSelect>
-            </ElFormItem>
-            <ElFormItem label="开方日期">
-              <ElDatePicker
-                v-model="openedDateRange"
-                type="daterange"
-                value-format="YYYY-MM-DD"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                :clearable="false"
-                :shortcuts="dateRangeShortcuts"
-                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
-                @change="handleQuery"
-              />
             </ElFormItem>
             <ElFormItem label="处方类别">
               <ElSelect
@@ -764,6 +735,22 @@ onMounted(async () => {
                 :class="REPORT_QUERY_CONTROL"
                 @keyup.enter="handleQuery"
                 @clear="handleQuery"
+              />
+            </ElFormItem>
+            <!-- 宽日期沉 fields 末尾（08 §5 / §13.2） -->
+            <ElFormItem label="开方日期">
+              <ElDatePicker
+                v-model="openedDateRange"
+                type="daterange"
+                unlink-panels
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                :clearable="false"
+                :shortcuts="dateRangeShortcuts"
+                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
+                @change="handleQuery"
               />
             </ElFormItem>
           </template>

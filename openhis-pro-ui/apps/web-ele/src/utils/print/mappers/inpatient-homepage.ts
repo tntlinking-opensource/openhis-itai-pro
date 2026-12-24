@@ -13,10 +13,14 @@ import dayjs from 'dayjs';
 import rawRegionData from 'province-city-china/dist/level.json';
 
 import {
+  ANST_MTD_OPTIONS,
   CONER_RLTS_OPTIONS,
   NATY_OPTIONS,
   NTLY_OPTIONS,
+  OPRN_LEVEL_OPTIONS,
   PRFS_OPTIONS,
+  resolveIncisionHealDisplay,
+  resolveOptionLabel,
 } from '#/views/mrms/mrms.constants';
 
 import { invPrintAmountText } from './inv-common';
@@ -82,6 +86,8 @@ export interface InpatientHomepagePrintData {
   admM: string;
   admD: string;
   admH: string;
+  /** 入院分钟 */
+  admMin: string;
   admCatyName: string;
   admBed: string;
   transferDeptSummary: string;
@@ -89,6 +95,8 @@ export interface InpatientHomepagePrintData {
   dscgM: string;
   dscgD: string;
   dscgH: string;
+  /** 出院分钟 */
+  dscgMin: string;
   dscgCatyName: string;
   dscgBed: string;
   iptDays: string;
@@ -128,6 +136,24 @@ export interface InpatientHomepagePrintData {
   qcY: string;
   qcM: string;
   qcD: string;
+  /** 主要诊断治愈好转（纸表 1/2/3） */
+  mainDiagCureMark: string;
+  /** 诊断符合：门诊与出院（纸表 0/1/2/3；库 9→0） */
+  diagMatchOpDscgMark: string;
+  /** 诊断符合：入院与出院 */
+  diagMatchAdmDscgMark: string;
+  /** 诊断符合：术前与术后 */
+  diagMatchPrePostMark: string;
+  /** 诊断符合：临床与病理 */
+  diagMatchClinicPathMark: string;
+  /** 诊断符合：放射与病理 */
+  diagMatchRadioPathMark: string;
+  /** 抢救次数 */
+  rescueCountMark: string;
+  /** 抢救成功次数 */
+  rescueSuccessCountMark: string;
+  /** 临床路径管理（纸表 1/2/3/4） */
+  clinicPathManageMark: string;
   dscgWayMark: string;
   transferHosp1: string;
   transferHosp2: string;
@@ -251,21 +277,140 @@ function genderMark(code?: string): string {
   return raw;
 }
 
-/** 拆日期为年/月/日/时 */
-function dateParts(raw?: string): { d: string; h: string; m: string; y: string } {
+/**
+ * 婚姻勾选码：医保 mrg_stas → 纸表一位，供方框打印。
+ *
+ * @param code 落库或医保存量码
+ * @returns 纸表 1/2/3/4/9；无法识别则原样
+ */
+function toMarriagePaperMark(code?: string): string {
+  const raw = str(code);
+  // 医保未婚
+  if (raw === '10') {
+    return '1';
+  }
+  // 医保已婚
+  if (raw === '20') {
+    return '2';
+  }
+  // 医保丧偶
+  if (raw === '30') {
+    return '3';
+  }
+  // 医保离婚
+  if (raw === '40') {
+    return '4';
+  }
+  // 医保未说明
+  if (raw === '90') {
+    return '9';
+  }
+  return raw;
+}
+
+/**
+ * 付费方式勾选码：医保 90/99/01～07 → 纸表 1～9。
+ *
+ * @param code 落库或医保存量码
+ * @returns 纸表码
+ */
+function toPayWayPaperMark(code?: string): string {
+  const raw = str(code);
+  // 城乡居民归纸表「城镇居民」
+  if (raw === '90' || raw === '02') {
+    return '2';
+  }
+  // 医保其他 → 纸表 9
+  if (raw === '99') {
+    return '9';
+  }
+  // 01～07 去前导 0
+  if (raw.length === 2 && raw.startsWith('0')) {
+    return raw.slice(1);
+  }
+  return raw;
+}
+
+/**
+ * 药物过敏勾选码：医保 0否 → 纸表 1无。
+ *
+ * @param code 落库码
+ * @returns 纸表 1/2
+ */
+function toAllergyPaperMark(code?: string): string {
+  const raw = str(code);
+  // 医保否
+  if (raw === '0') {
+    return '1';
+  }
+  return raw;
+}
+
+/**
+ * 诊断符合纸表勾选码：医保 9无对照 → 纸表 0未做；其余原样。
+ *
+ * @param code 首页诊断符合码（1/2/3/9 或遗留 0）
+ */
+function toDiagMatchPaperMark(code?: string): string {
+  const raw = str(code);
+  if (raw === '9') {
+    return '0';
+  }
+  return raw;
+}
+
+/**
+ * 尸检勾选码：医保 0否 → 纸表 2否。
+ *
+ * @param code 落库码
+ * @returns 纸表 1/2
+ */
+function toAutopsyPaperMark(code?: string): string {
+  const raw = str(code);
+  // 医保否
+  if (raw === '0') {
+    return '2';
+  }
+  return raw;
+}
+
+/**
+ * ABO 勾选码：医保未查 9 → 纸表 6。
+ *
+ * @param code 落库码
+ * @returns 纸表码
+ */
+function toAboPaperMark(code?: string): string {
+  const raw = str(code);
+  // 医保未查
+  if (raw === '9') {
+    return '6';
+  }
+  return raw;
+}
+
+/** 拆日期为年/月/日/时/分（出生等无时分时 min/h 为空串） */
+function dateParts(raw?: string): {
+  d: string;
+  h: string;
+  m: string;
+  min: string;
+  y: string;
+} {
   const text = str(raw);
   if (!text) {
-    return { y: '', m: '', d: '', h: '' };
+    return { y: '', m: '', d: '', h: '', min: '' };
   }
   const parsed = dayjs(text);
   if (!parsed.isValid()) {
-    return { y: '', m: '', d: '', h: '' };
+    return { y: '', m: '', d: '', h: '', min: '' };
   }
   return {
     y: parsed.format('YYYY'),
     m: parsed.format('MM'),
     d: parsed.format('DD'),
     h: parsed.format('HH'),
+    min: parsed.format('mm'),
   };
 }
 
@@ -503,19 +648,19 @@ function buildDiagFields(
   return out;
 }
 
-/** 切口愈合两码合一（模板单列） */
+/**
+ * 切口愈合等级打印文案：医保组合码单值 → 纸表「I/甲」；
+ * 禁止把同码双写再拼成「11/11」。
+ *
+ * @param row 手术行
+ */
 function incisionHealText(row: ProcedureLineDto): string {
-  const incision = str(row.oprnIncisionCode);
-  const heal = str(row.healGradeCode);
-  if (incision && heal) {
-    return `${incision}/${heal}`;
-  }
-  return incision || heal;
+  return resolveIncisionHealDisplay(row.oprnIncisionCode, row.healGradeCode);
 }
 
 /**
  * 手术表最多 8 行：无手术仅首行横杠；有手术则只填有数据的行，下方空白行不印「-」。
- * （Ⅰ助/Ⅱ助详情无字段，有手术行时助栏仍印横杠）
+ * Ⅰ助/Ⅱ助取首页手术行 {@code asit1Name}/{@code asit2Name}，灌模板 {@code opAssist1_n}/{@code opAssist2_n}。
  */
 function buildOpFields(rows: ProcedureLineDto[]): Record<string, string> {
   const sorted = [...rows]
@@ -524,6 +669,7 @@ function buildOpFields(rows: ProcedureLineDto[]): Record<string, string> {
   const out: Record<string, string> = {};
   const fillCount = sorted.length > 0 ? Math.min(sorted.length, OP_ROW_COUNT) : 1;
   for (let i = 0; i < OP_ROW_COUNT; i += 1) {
+    // 槽位超出有数据行：空白不印横杠，避免下方空行占版
     if (i >= fillCount) {
       out[`opCode${i}`] = '';
       out[`opDate${i}`] = '';
@@ -538,6 +684,7 @@ function buildOpFields(rows: ProcedureLineDto[]): Record<string, string> {
       continue;
     }
     const row = sorted[i];
+    // 排序后槽位异常空：按空值印横杠，与无手术首行口径一致
     if (!row) {
       out[`opCode${i}`] = EMPTY;
       out[`opDate${i}`] = EMPTY;
@@ -556,13 +703,17 @@ function buildOpFields(rows: ProcedureLineDto[]): Record<string, string> {
       dateText && dayjs(dateText).isValid() ? dayjs(dateText).format('YYYY-MM-DD') : '';
     out[`opCode${i}`] = dash(row.oprnOprtCode);
     out[`opDate${i}`] = dash(parsed);
-    out[`opLevel${i}`] = dash(row.oprnLevelCode);
+    // 手术级别：码 → 中文（与编辑页「四级手术」、麻醉方式同口径，勿印裸码 4）
+    out[`opLevel${i}`] = dash(resolveOptionLabel(OPRN_LEVEL_OPTIONS, row.oprnLevelCode));
     out[`opName${i}`] = dash(row.oprnOprtName);
     out[`opSurgeon${i}`] = dash(row.operDrName);
-    out[`opAssist1_${i}`] = EMPTY;
-    out[`opAssist2_${i}`] = EMPTY;
+    // 一助/二助：与详情手术行同字段，空则横杠
+    out[`opAssist1_${i}`] = dash(row.asit1Name);
+    out[`opAssist2_${i}`] = dash(row.asit2Name);
+    // 切口愈合：组合码转 I/甲，勿再拼 code/code
     out[`opIncisionHeal${i}`] = dash(incisionHealText(row));
-    out[`opAnesth${i}`] = dash(row.anstWayCode);
+    // 麻醉方式：码 → 中文名（模板自由文本列）
+    out[`opAnesth${i}`] = dash(resolveOptionLabel(ANST_MTD_OPTIONS, row.anstWayCode));
     out[`opAnesthDr${i}`] = dash(row.anstDrName);
   }
   return out;
@@ -586,13 +737,12 @@ export function buildInpatientHomepagePrintData(
   const pathology = findSpecialDiag(diagnoses, 'pathology');
   const comaBf = parseDuration(form.brnDamgBfadmComaDura);
   const comaAf = parseDuration(form.brnDamgAfadmComaDura);
-  const allergyCode = str(form.drugAllergyCode);
   // 现住址/户口地址：只取表单省市区级联三栏，不拼详址
 
   return {
     hospitalName: dash(source.hospitalName),
     orgCode: dash(source.orgCode),
-    payMethodMark: mark(form.payWayCode),
+    payMethodMark: mark(toPayWayPaperMark(form.payWayCode)),
     healthCardNo: dash(form.healthCardNo),
     iptCount: dash(form.visitTimes),
     medcasno: dash(form.medcasno),
@@ -614,7 +764,7 @@ export function buildInpatientHomepagePrintData(
     nation: dash(optionLabel(NATY_OPTIONS, form.natyCode)),
     certno: dash(form.certno),
     occupation: dash(optionLabel(PRFS_OPTIONS, form.prfsCode)),
-    marriageMark: mark(form.mrgStasCode),
+    marriageMark: mark(toMarriagePaperMark(form.mrgStasCode)),
     currProv: dash(currAddr.prov),
     currCity: dash(currAddr.city),
     currCounty: dash(currAddr.county),
@@ -637,6 +787,7 @@ export function buildInpatientHomepagePrintData(
     admM: dash(adm.m),
     admD: dash(adm.d),
     admH: dash(adm.h),
+    admMin: dash(adm.min),
     admCatyName: dash(form.admCatyName),
     admBed: dash(form.admBed),
     transferDeptSummary: dash(form.transferDeptSummary),
@@ -644,6 +795,7 @@ export function buildInpatientHomepagePrintData(
     dscgM: dash(dscg.m),
     dscgD: dash(dscg.d),
     dscgH: dash(dscg.h),
+    dscgMin: dash(dscg.min),
     dscgCatyName: dash(form.dscgCatyName),
     dscgBed: dash(form.dscgBed),
     iptDays: dash(form.iptDays),
@@ -662,10 +814,11 @@ export function buildInpatientHomepagePrintData(
     pathologyName: dash(pathology?.diagName),
     pathologyCode: dash(pathology?.diagCode),
     pathologyNo: dash(form.pathologyNo),
-    allergyMark: mark(allergyCode),
-    allergyDrug: allergyCode === '2' ? dash(form.allergyDrugName) : EMPTY,
-    autopsyMark: mark(form.autopsyCode),
-    bloodTypeMark: mark(form.aboCode),
+    allergyMark: mark(toAllergyPaperMark(form.drugAllergyCode)),
+    allergyDrug:
+      toAllergyPaperMark(form.drugAllergyCode) === '2' ? dash(form.allergyDrugName) : EMPTY,
+    autopsyMark: mark(toAutopsyPaperMark(form.autopsyCode)),
+    bloodTypeMark: mark(toAboPaperMark(form.aboCode)),
     rhMark: mark(form.rhCode),
     deptDirectorName: dash(form.deptDirectorName),
     chfdrName: dash(form.chfdrName),
@@ -681,6 +834,15 @@ export function buildInpatientHomepagePrintData(
     qcY: dash(qc.y),
     qcM: dash(qc.m),
     qcD: dash(qc.d),
+    mainDiagCureMark: mark(form.mainDiagCureCode),
+    diagMatchOpDscgMark: mark(toDiagMatchPaperMark(form.diagMatchOpDscg)),
+    diagMatchAdmDscgMark: mark(toDiagMatchPaperMark(form.diagMatchAdmDscg)),
+    diagMatchPrePostMark: mark(toDiagMatchPaperMark(form.diagMatchPrePost)),
+    diagMatchClinicPathMark: mark(toDiagMatchPaperMark(form.diagMatchClinicPath)),
+    diagMatchRadioPathMark: mark(toDiagMatchPaperMark(form.diagMatchRadioPath)),
+    rescueCountMark: mark(form.rescueCount),
+    rescueSuccessCountMark: mark(form.rescueSuccessCount),
+    clinicPathManageMark: mark(form.clinicPathManageCode),
     dscgWayMark: mark(form.dscgWayCode),
     transferHosp1: dash(form.acpMedinsName),
     transferHosp2: dash(form.acpCommunityName),

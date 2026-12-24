@@ -10,8 +10,8 @@
 >
 > **覆盖声明**：完整契约以 **§2 IF-IP-RVS-01** 为准；写侧编排与 **IF-IP-STL-06** 对称（逆向支付单 → ChargeItem **复制再生** → 条件就诊/预交金/发票回退 → **软删出院医嘱**）；**本期无医保结算撤销（2305）**；进销存清床汇总冲销 **3506** 见主路径 afterCommit。
 >
-> **编码**：AS-IP-FIN-004 · **版本**：v1.8 · **日期**：2026-10-09  
-> **文档链路**：AS → `AS-IP-FIN-004-住院反结-SDD.md` v1.10（**已建**）→ App **`inpatient.financial.settle`**（与 **AS-IP-FIN-003** **同包**；**IF-IP-RVS-01** 反结 + **IF-IP-RCL-01** 出院召回）| 对称 **AS-IP-FIN-003** | 召回**仅**收银台已结算历史（**非**护士站）
+> **编码**：AS-IP-FIN-004 · **版本**：v1.9 · **日期**：2026-10-20  
+> **文档链路**：AS → `AS-IP-FIN-004-住院反结-SDD.md` v1.12（**已建**）→ App **`inpatient.financial.settle`**（与 **AS-IP-FIN-003** **同包**；**IF-IP-RVS-01** 反结 + **IF-IP-RCL-01** 出院召回）| 对称 **AS-IP-FIN-003** | 召回**仅**收银台已结算历史（**非**护士站）
 
 ---
 
@@ -21,7 +21,7 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **在内** | **IF-IP-RVS-01**：按**单笔**成功 `INPATIENT_CLINIC` 支付单执行住院反结——逆向支付单、本批 ChargeItem **复制再生**（源 `SETTLED` 保持终态，新行 `PENDING_SETTLEMENT` + `refund_id`）、条件对称回退出院全结项（就诊 **`COMPLETED→IN_PROGRESS`**、清空 `end_time`/`out_way_code`、发票作废/冲红）、**软删出院医嘱**（`DRAFT`/`ACTIVE`/`VERIFIED`/`COMPLETED` → **逻辑删除**、列表不再展示，医生须**重新开立**；**禁止**留 `CANCELLED`）。**IF-IP-RCL-01**：收银台已结算历史对 **`DISCHARGED`** 患者执行**出院召回**——复用反结内核（`allowDischarged=true`）+ 领域 `recallInpatientDischarge`（**`DISCHARGED→IN_PROGRESS`** + INSERT 活动 **WARD**，**无**活动床、`requiresBedAssignment=false`） |
+| **在内** | **IF-IP-RVS-01**：按**单笔**成功 `INPATIENT_CLINIC` 支付单执行住院反结——逆向支付单、本批 ChargeItem **复制再生**（源 `SETTLED` 保持终态，新行 `PENDING_SETTLEMENT` + `refund_id`）、条件对称回退出院全结项（就诊 **`COMPLETED→IN_PROGRESS`**、清空 `end_time`/`out_way_code`、发票作废/冲红）、**软删出院医嘱**（`DRAFT`/`ACTIVE`/`VERIFIED`/`COMPLETED` → **逻辑删除**、列表不再展示，医生须**重新开立**；**禁止**留 `CANCELLED`）。**IF-IP-RCL-01**：收银台已结算历史对 **`DISCHARGED`** 患者执行**出院召回**——复用反结内核（`allowDischarged=true`）+ 领域 `recallInpatientDischarge`（**`DISCHARGED→IN_PROGRESS`** + INSERT 活动 **WARD** + **恢复清床收口参与者**，**无**活动床、`requiresBedAssignment=false`） |
 | **在读侧复用（不写 IF）** | **AS-IP-FIN-003** **IF-IP-STL-02**（队列）、**IF-IP-STL-07**（已结算单查阅与切换 `paymentId`；**`reverseEnabled`/`recallEnabled`** 门禁）——写操作前须先定位目标支付单 |
 | **在外** | 住院登记（**AS-IP-FIN-001**）；预交金续收/退费（**AS-IP-FIN-002**）；正向预结算/结算（**AS-IP-FIN-003** IF-IP-STL-05/06）；护士站清床（**AS-IP-NUR-002** ATD-06）；**护士站召回写入口已废止**（产品入口迁至本 AS **IF-IP-RCL-01**）；医保预结/正式结/平台撤销（**§1.4 非目标**）；电子发票开具与三类打印；住院日结（另 AS）；第三方支付协议细节 |
 | **涉及域** | PaymentReconciliation（逆向单 `UN_PAY`/`REFUNDED`；原正向单保持 `SUCCESS`）；ChargeItem（本批回退）；Encounter（**仅本笔为出院全结时** `COMPLETED→IN_PROGRESS`）；Account（出院全结多退预交金对称回补）；Invoice（作废草稿/冲红已开）；ServiceRequest（出院类诊疗**取消**）；ProductDefinition（读，仅经 FIN-003 费用快照） |
@@ -46,7 +46,7 @@
 | **出院全结反结** | 原单对应 FIN-003 **出院全结**（当次结清全部剩余待结算项并推进 `COMPLETED`）；反结须**对称**回退：**`COMPLETED→IN_PROGRESS`**（清空 `end_time`/`out_way_code`，**保留**活动床/参与者）、发票作废/冲红；**不**自动回到 `PENDING` 待结算窗口 |
 | **判定本笔是否出院全结** | 以支付单 **`kind_enum`** 为准：本期 **`INPATIENT_CLINIC` = 出院结算**；中途结算（后续）为独立 `kind_enum`；**禁止**仅用就诊 `COMPLETED` 推断 |
 | **账户余额（反结）** | **出院结算反结**（`INPATIENT_CLINIC`）：有冲抵明细 **O>0** 时须 **`adjustAdvanceDepositBalance(+O)`** 回冲个人现金户（**DOC-CONFLICT→已按 DD §3.5 收敛**；禁止再结重复计收）；本轮不强制追回已退预交金 UN_PAY。**中途结算反结**（后续大类）：**回冲**本批已结扣款 `balance += 回退合计` |
-| **ChargeItem 再生** | 源 `SETTLED` **保持终态**；插入 `PENDING_SETTLEMENT` 新行并 `refund_id` 链回源行（**BR-IP-RVS-011**）；可再次进入 FIN-003 结算 |
+| **ChargeItem 再生** | 源 `SETTLED` **保持终态**；插入 `PENDING_SETTLEMENT` 新行（**BR-IP-RVS-011**）：正向行 `refund_id` 链回源（血缘）；冲销负向行 `refund_id` 挂被冲正向（同批优先挂新正行，禁止负挂负）；可再次进入 FIN-003 结算；支持多轮反结与中间加费/冲销 |
 | **逆向支付** | 新建 `UN_PAY`、关联原单的逆向 `INPATIENT_CLINIC` 流水 → 逆向单收口 **`REFUNDED`**；原正向单保持 **`SUCCESS`**；语义见 **DM-FIN-002** §6.1.7～§6.1.7a |
 | **软删出院医嘱** | 出院类诊疗（`category_enum=34`）**逻辑删除**（**DM-WKF-004** `softDeleteDischargeServiceRequestForReverseSettle`；含草稿/已发送/已校对/已完成）；**不**迁 `CANCELLED`；清空就诊 `end_time`/`out_way_code`；业务出院时间解析**不再认**软删/草稿嘱（仅生效态）；医生须**重新开立**；**归反结编排**，**不归**护士站召回 |
 | **未清床反结入口** | 就诊 `COMPLETED` 且仍占床 → **仅**收银台已结算历史 **IF-IP-RVS-01**（**`reverseEnabled=true`**） |
@@ -91,7 +91,7 @@
 | **BR-IP-RVS-008** | 就诊 **`DISCHARGED`** **禁止** IF-IP-RVS-01 反结（**EX-IP-RVS-003**：**已离院请先召回**）；须同页 **IF-IP-RCL-01** | IF-IP-RVS-01 |
 | **BR-IP-RCL-001** | **出院召回门禁**：就诊 `IMP` 且 **`status_enum = DISCHARGED`**；`COMPLETED`（未清床）**禁止**召回，须 **IF-IP-RVS-01** 反结 | IF-IP-RCL-01 |
 | **BR-IP-RCL-002** | **召回内嵌反结**：IF-IP-RCL-01 **须**先复用 **IF-IP-RVS-01** 反结内核（`allowDischarged=true`；按该就诊末次正向 SUCCESS 出院全结单）；**反结成功前禁止**改 `Encounter`/`adm_encounter_location` | IF-IP-RCL-01 |
-| **BR-IP-RCL-003** | **召回位置恢复**（反结成功后）：`DISCHARGED→IN_PROGRESS`；末次 `COMPLETED` **WARD** 处 **INSERT** 新 `ACTIVE` **WARD**；**不** INSERT 活动床；**不**恢复参与者；`requiresBedAssignment=false` | IF-IP-RCL-01 |
+| **BR-IP-RCL-003** | **召回位置与参与者恢复**（反结成功后）：`DISCHARGED→IN_PROGRESS`；末次 `COMPLETED` **WARD** 处 **INSERT** 新 `ACTIVE` **WARD**；**不** INSERT 活动床；**按清床收口最近 COMPLETED 批次恢复活动参与者**（含 **`ADMITTER`**，同角色已有 ACTIVE 则跳过；对齐 **DM-ADM-002 §6.1.25 / BR-ENC-004**）；`requiresBedAssignment=false` | IF-IP-RCL-01 |
 | **BR-IP-RVS-009** | 反结成功后本批 ChargeItem 为 `PENDING_SETTLEMENT` 再生行，**可再次参与** FIN-003 结算；**不**因仅有待结算费用即入 IF-02「待结算」队列（队列仅 `PENDING`）；须医生**重新开立**出院嘱 → 护士校对/办理出院 → `PENDING` 后方可结算 | IF-IP-RVS-01 |
 | **BR-IP-RVS-010** | 判定是否执行 **BR-IP-RVS-006** 须依据**本支付单**是否为出院全结，**不得**因就诊当前为 `COMPLETED` 而对中途结算单误做就诊回退 | IF-IP-RVS-01 |
 
@@ -165,7 +165,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 用户在 **FIN-003 已结算 Tab** 选中 **`DISCHARGED`** 患者；已通过 **IF-IP-STL-07** 加载结算历史；正向 **`SUCCESS`** 且未反结；`encounterId`、`patientId` 齐备 |
-| **主路径步骤** | ① Gate：三主键非空（**BR-IP-RCL-001**）。② Pre：就诊 `IMP` 且 **`DISCHARGED`**（`COMPLETED` → **EX-IP-RCL-001** 未清床请直接反结）。③ Pre：解析末次 `COMPLETED` **WARD**（无则 **EX-IP-RCL-004**）。④ Pre：解析末次正向 SUCCESS 出院全结 `paymentId`（请求指定或自动解析；无则 **EX-IP-RCL-002**）。⑤ Cmd：复用 **IF-IP-RVS-01** 反结内核（`allowDischarged=true`；**跳过** `revertInpatientFinancialSettlement`；**BR-IP-RCL-002**）。⑥ Cmd：`EncounterDomainService#recallInpatientDischarge`：`DISCHARGED→IN_PROGRESS` + **INSERT** 活动 **WARD**（**不**占床；**BR-IP-RCL-003**）。⑦ 返回 `targetStatusEnum=IN_PROGRESS`、`requiresBedAssignment=false` |
+| **主路径步骤** | ① Gate：三主键非空（**BR-IP-RCL-001**）。② Pre：就诊 `IMP` 且 **`DISCHARGED`**（`COMPLETED` → **EX-IP-RCL-001** 未清床请直接反结）。③ Pre：解析末次 `COMPLETED` **WARD**（无则 **EX-IP-RCL-004**）。④ Pre：解析末次正向 SUCCESS 出院全结 `paymentId`（请求指定或自动解析；无则 **EX-IP-RCL-002**）。⑤ Cmd：复用 **IF-IP-RVS-01** 反结内核（`allowDischarged=true`；**跳过** `revertInpatientFinancialSettlement`；**BR-IP-RCL-002**）。⑥ Cmd：`EncounterDomainService#recallInpatientDischarge`：`DISCHARGED→IN_PROGRESS` + **INSERT** 活动 **WARD**（**不**占床）+ **恢复清床收口参与者**（含 `ADMITTER`；**BR-IP-RCL-003**）。⑦ 返回 `targetStatusEnum=IN_PROGRESS`、`requiresBedAssignment=false` |
 | **关键分支** | ⑤～⑥ **同事务**；任一步失败整单回滚；**不**须护士 **ATD-02** 二次分床 |
 | **失败分支** | 状态/三主键 → **EX-IP-RCL-001**；反结失败 → **EX-IP-RCL-002**；无出院嘱 → **EX-IP-RCL-003**；持久化 → **EX-IP-RCL-004** |
 | **查询侧说明** | 成功后刷新 FIN-003 已结算/待结算队列；患者 **`IN_PROGRESS`** 可再办出院→结算；**无活动床**时二次全结直接 **`DISCHARGED`**（**FIN-003** IF-IP-STL-06） |
@@ -232,6 +232,7 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.9 | 2026-10-20 | **BR-IP-RCL-003**：出院召回恢复清床收口活动参与者（含 `ADMITTER`）；对齐 **DM-ADM-002 v1.61** / **AS-SDD v1.12**（代码先行回写） |
 | v1.8 | 2026-10-09 | **BR-IP-RVS-007**：反结出院嘱改为 **`softDeleteDischargeServiceRequestForReverseSettle`** 逻辑删除（列表不再展示；禁止 `CANCELLED` 留痕）；对齐 **AS-SDD v1.11** / **DM-WKF-004** |
 | v1.7 | 2026-10-09 | **BR-IP-RVS-007**：反结出院嘱由退回草稿改为 **`cancelServiceRequest`→`CANCELLED`**（医生重新开立）；业务出院时间仅认生效态嘱；对齐 **AS-SDD v1.10** / **DM-WKF-004** |
 | v1.6 | 2026-07-19 | **IF-IP-RVS-01 / RCL-01**：afterCommit 冲销清床汇总销售 **3506**（仅已成功清床 3505；未清床 no-op）；对齐 **09** / **AS-IP-NUR-002** |

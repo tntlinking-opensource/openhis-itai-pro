@@ -1,0 +1,70 @@
+/**
+ * L4 demo：护士站划价弹窗 — 只叠右侧已选清单（行编辑表）皮肤，不加外框。
+ * AppDialog 常 teleport 到 body，故同时打 dialog 根 class。
+ */
+.demo-ui-spec-l4-pricing {
+  --l4-line: #b0b5bf;
+  --l4-control-border: var(--l4-line);
+  --l4-table-header-bg: #f5f7fa;
+  --l4-table-header-color: #303133;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 12px;
+  border: 1px solid var(--l4-line);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.demo-ui-spec-l4-pricing__hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.demo-ui-spec-l4-pricing__title {
+  color: var(--el-text-color-primary);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.demo-ui-spec-l4-pricing__desc {
+  margin: 6px 0 0;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* 已选清单 ElTable（弹窗 teleport 后仍可命中组件内 class） */
+.batch-pricing-dialog .batch-pricing-panel__table .el-table {
+  --el-table-border-color: #b0b5bf;
+  --el-table-header-bg-color: #f5f7fa;
+  --el-table-header-text-color: #303133;
+}
+
+.batch-pricing-dialog .batch-pricing-panel__table .el-table th.el-table__cell {
+  background-color: #f5f7fa !important;
+  color: #303133 !important;
+  font-weight: 600 !important;
+}
+
+.batch-pricing-dialog .batch-pricing-panel__table .el-table td.el-table__cell,
+.batch-pricing-dialog .batch-pricing-panel__table .el-table th.el-table__cell {
+  border-color: #b0b5bf !important;
+}
+
+.batch-pricing-dialog .batch-pricing-panel__table .el-input__wrapper,
+.batch-pricing-dialog .batch-pricing-panel__table .el-select__wrapper,
+.batch-pricing-dialog .batch-pricing-qty-input .el-input__wrapper {
+  box-shadow: 0 0 0 1px #b0b5bf inset !important;
+}
+
+.batch-pricing-dialog .batch-pricing-panel__table .el-input__wrapper.is-focus,
+.batch-pricing-dialog .batch-pricing-panel__table .el-select__wrapper.is-focused,
+.batch-pricing-dialog .batch-pricing-qty-input .el-input__wrapper.is-focus {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
+}

@@ -62,19 +62,130 @@ export function fill(label: string, conceptId?: string, minWidth?: number, place
   };
 }
 
-export function meta(fieldKey: string, label: string, editable = false): IElement {
+/** 元数据 controlType → 纸面控件（与维护页 text/date/datetime/select/multi_select 对齐） */
+export interface MetaControlAttrs {
+  required?: boolean;
+  allowDelete?: boolean;
+  /** text / date / datetime / select / multi_select（后两者为选项类，展示方式另见 choiceDisplay） */
+  controlType?: string;
+  /** select / multi_select 静态选项；须可取 name+code */
+  options?: Array<{ code?: string; label?: string; [key: string]: unknown }>;
+  /** 日期展示格式；缺省按 date / datetime 默认 */
+  formatPattern?: string;
+  /**
+   * 选项类落纸面展示：下拉 or 方块复选（默认下拉；侧栏/纸面右键可改；
+   * 与定义层 select/multi_select 分离——定义只管选项与单多选语义）
+   */
+  choiceDisplay?: 'select' | 'checkbox';
+}
+
+function metaValueSets(
+  options?: Array<{ code?: string; label?: string; [key: string]: unknown }>,
+): { value: string; code: string }[] {
+  if (!options?.length) return [];
+  return options
+    .map((item, index) => {
+      const value = String(item.label ?? item.code ?? '').trim();
+      if (!value) return null;
+      const code = String(item.code ?? '').trim() || String(index + 1);
+      return { value, code };
+    })
+    .filter((item): item is { value: string; code: string } => item != null);
+}
+
+/** 复选框选项末尾留空格，方块之间才有落点 */
+function withCheckboxTrailingSpace(sets: { value: string; code: string }[]) {
+  return sets.map((item) => {
+    if (item.value.endsWith(' ')) return item;
+    return { ...item, value: `${item.value} ` };
+  });
+}
+
+function resolveMetaDateFormat(controlType: string, formatPattern?: string): string {
+  const custom = String(formatPattern ?? '').trim();
+  if (custom) return custom;
+  return controlType === 'datetime' ? 'yyyy-MM-dd HH:mm' : 'yyyy-MM-dd';
+}
+
+export function meta(
+  fieldKey: string,
+  label: string,
+  editable = false,
+  attrs?: MetaControlAttrs,
+): IElement {
+  const controlType = String(attrs?.controlType ?? 'text').trim().toLowerCase() || 'text';
+  const hasOptions = Array.isArray(attrs?.options) && attrs.options.length > 0;
+  const isChoice =
+    controlType === 'select' || controlType === 'multi_select' || hasOptions;
+  // 模版设计传入 editable=true；写病历再按目录回填 disabled / 不可删。必填点插入时即带上，打开时也会按目录回填。
+  const shared = {
+    value: null as null,
+    placeholder: label,
+    conceptId: fieldKey,
+    underline: false,
+    border: false,
+    disabled: !editable,
+    ...(attrs?.required ? { required: true as const } : {}),
+  };
+
+  if (controlType === 'date' || controlType === 'datetime') {
+    return {
+      type: ElementType.CONTROL,
+      value: '',
+      control: {
+        type: ControlType.DATE,
+        dateFormat: resolveMetaDateFormat(controlType, attrs?.formatPattern),
+        ...FILL_CONTROL_CHROME,
+        ...shared,
+      },
+    };
+  }
+
+  if (isChoice) {
+    const valueSets = metaValueSets(attrs?.options);
+    const multi = controlType === 'multi_select';
+    const display = attrs?.choiceDisplay === 'checkbox' ? 'checkbox' : 'select';
+
+    if (display === 'checkbox') {
+      return {
+        type: ElementType.CONTROL,
+        value: '',
+        control: {
+          type: ControlType.CHECKBOX,
+          code: null,
+          valueSets: withCheckboxTrailingSpace(valueSets),
+          flexDirection: FlexDirection.ROW,
+          // 单选语义：最多勾 1 项（视觉方块，等同单选）
+          ...(multi ? {} : { max: 1 }),
+          prefix: CHOICE_CONTROL_BOUNDARY,
+          postfix: CHOICE_CONTROL_BOUNDARY,
+          ...shared,
+        },
+      };
+    }
+
+    return {
+      type: ElementType.CONTROL,
+      value: '',
+      control: {
+        type: ControlType.SELECT,
+        code: null,
+        valueSets,
+        ...(multi ? { isMultiSelect: true, multiSelectDelimiter: '、' } : {}),
+        // 与文本元数据同款纸质填空认槽（非工具栏裸下拉）
+        ...FILL_CONTROL_CHROME,
+        ...shared,
+      },
+    };
+  }
+
   return {
     type: ElementType.CONTROL,
     value: '',
     control: {
       type: ControlType.TEXT,
-      value: null,
-      placeholder: label,
-      conceptId: fieldKey,
       ...FILL_CONTROL_CHROME,
-      underline: false,
-      border: false,
-      disabled: !editable,
+      ...shared,
     },
   };
 }
@@ -276,6 +387,39 @@ export function replaceHeaderHospitalTitle(header: IElement[], hospital: string)
     el.font = 'SimHei';
     el.size = 29;
     el.bold = true;
+    el.rowFlex = RowFlex.CENTER;
+    replaced = true;
+    return true;
+  });
+  return replaced ? next : header;
+}
+
+/** 页眉是否带文书标题槽（宋体 21 / emrDocumentTitle） */
+export function headerHasDocumentTitleSlot(header: IElement[] | undefined): boolean {
+  if (!header?.length) return false;
+  return walkElements(header, (el) => {
+    if (el.id === DOCUMENT_TITLE_ID) return true;
+    return el.font === 'SimSun' && el.size === 21 && typeof el.value === 'string' && el.value.trim() !== '';
+  });
+}
+
+/** 只改页眉文书标题；空白纸不插入 */
+export function replaceHeaderDocumentTitle(header: IElement[], title: string): IElement[] {
+  const text = title.trim();
+  if (!text || !headerHasDocumentTitleSlot(header)) return header;
+  const next = JSON.parse(JSON.stringify(header)) as IElement[];
+  let replaced = false;
+  walkElements(next, (el) => {
+    if (
+      el.id !== DOCUMENT_TITLE_ID &&
+      !(el.font === 'SimSun' && el.size === 21 && typeof el.value === 'string' && el.value.trim() !== '')
+    ) {
+      return false;
+    }
+    el.value = text;
+    el.id = DOCUMENT_TITLE_ID;
+    el.font = 'SimSun';
+    el.size = 21;
     el.rowFlex = RowFlex.CENTER;
     replaced = true;
     return true;

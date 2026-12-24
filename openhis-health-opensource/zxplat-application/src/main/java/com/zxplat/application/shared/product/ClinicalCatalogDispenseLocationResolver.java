@@ -17,6 +17,7 @@ import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,6 +29,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>模板 {@code distribution_category_code} 与产品目录 {@code categoryCode} 对齐（药品/耗材类别）；
  * 候选库位经 calcScore（具体项 → 种类 → 用法 → 仅发放类别）过滤后按粒度→{@code priority}→{@code id} 排序；
  * 默认库位在候选序上按 {@code BR-SLT-005} 有库存下探（1 先试，无正库存再试下一档）。</p>
+ *
+ * <p><strong>时段</strong>：匹配/候选/默认库位及模板库位汇总均按服务器当前 {@code LocalTime}
+ * 过滤 {@code start_time}/{@code end_time}（双空=全天，与执行科室同口径）；
+ * 领域 {@code ServiceLocationTemplateQueryService} 入参 {@code atTime=null} 即 now。
+ * 绝大部分模板配全天，特殊分时段发药房时本解析器才会收窄到当前生效库位。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -347,10 +353,11 @@ public class ClinicalCatalogDispenseLocationResolver {
     }
 
     /**
-     * 汇总机构取药科室模板上的全部 {@code def_location_id}（去重），供「只看库存&gt;0」分页 EXISTS 收窄。
+     * 汇总机构取药科室模板上当前时刻生效的 {@code def_location_id}（去重），供「只看库存&gt;0」分页 EXISTS 收窄。
      *
      * <p>与目录行可开立量展示同属模板库位空间；可选 {@code pharmacyLocationId} 在模板集合内时收窄为单点。
-     * 不按单品 calcScore 过滤（分页前尚无当前页产品），略宽于单品候选，但仍排除药库等非模板库位账面。</p>
+     * 不按单品 calcScore 过滤（分页前尚无当前页产品），略宽于单品候选，但仍排除药库等非模板库位账面。
+     * 仅纳入 {@link ServiceLocationTemplate#isEffectiveAt} 命中当前时刻的模板，避免时段外库位进入 EXISTS。</p>
      *
      * @param organizationId     开立/接诊科室
      * @param pharmacyLocationId 可选指定药房
@@ -362,8 +369,14 @@ public class ClinicalCatalogDispenseLocationResolver {
         }
         List<ServiceLocationTemplate> organizationRows = this.loadOrganizationTemplateRows(organizationId);
         LinkedHashSet<Long> locationIds = new LinkedHashSet<>();
+        LocalTime now = LocalTime.now();
+        // Loop：汇总当前时刻仍生效的模板库位，时段外行不进目录 EXISTS
         for (ServiceLocationTemplate row : organizationRows) {
             if (row == null || row.getDefLocationId() == null) {
+                continue;
+            }
+            // 软删或时段外模板不参与库存 EXISTS 收窄
+            if (Boolean.TRUE.equals(row.getIsDeleted()) || !row.isEffectiveAt(now)) {
                 continue;
             }
             locationIds.add(row.getDefLocationId());
@@ -372,10 +385,10 @@ public class ClinicalCatalogDispenseLocationResolver {
     }
 
     /**
-     * 汇总住院科室取药模板中<strong>耗材</strong>候选库位（{@code item_table=adm_device_definition}）。
+     * 汇总住院科室取药模板中<strong>耗材</strong>且当前时刻生效的候选库位（{@code item_table=adm_device_definition}）。
      *
      * <p>供护士划价耗材选品库存分页：按入院/当前住院科室配置的取药科室，
-     * <strong>不</strong>按登录人岗位管辖药房收窄。</p>
+     * <strong>不</strong>按登录人岗位管辖药房收窄；时段过滤同 {@link #listOrganizationTemplateDefLocationIds}。</p>
      *
      * @param organizationId     住院科室（就诊 organizationId）
      * @param pharmacyLocationId 可选指定库房；须落在模板集合内
@@ -387,6 +400,8 @@ public class ClinicalCatalogDispenseLocationResolver {
         }
         List<ServiceLocationTemplate> organizationRows = this.loadOrganizationTemplateRows(organizationId);
         LinkedHashSet<Long> locationIds = new LinkedHashSet<>();
+        LocalTime now = LocalTime.now();
+        // Loop：仅耗材表且当前时刻生效的模板库位
         for (ServiceLocationTemplate row : organizationRows) {
             if (row == null || row.getDefLocationId() == null) {
                 continue;
@@ -397,6 +412,10 @@ public class ClinicalCatalogDispenseLocationResolver {
             }
             // 仅耗材表模板（排除药品取药模板）
             if (!TableNameConstants.ADM_DEVICE_DEFINITION.equals(row.getItemTable())) {
+                continue;
+            }
+            // 时段外不进划价耗材库存 EXISTS
+            if (!row.isEffectiveAt(now)) {
                 continue;
             }
             locationIds.add(row.getDefLocationId());

@@ -1,6 +1,6 @@
 # DM-WKF-004 ServiceRequest 服务申请 · DomainModel-SDD
 
-> **对应 DM**：`docs/领域/DomainModel/DM-WKF-004-ServiceRequest-服务申请.md`（**v1.1.29**）  
+> **对应 DM**：`docs/领域/DomainModel/DM-WKF-004-ServiceRequest-服务申请.md`（**v1.1.44**）  
 > **目标工程**：`zxplat-core/zxplat-domain`  
 > **限界上下文**：workflow（WKF）  
 > **聚合**：ServiceRequest（子实体见 §4）  
@@ -124,6 +124,8 @@
 | `basedOnId` | `Long` | 否 | 来源 ID |
 | `generateSourceEnum` | `String` | 否 | `"1"`～`"5"`（**`ChargeItemDmConstants`**） |
 | `therapyEnum` | `String` | 否 | 长/临时 code（与主数据枚举一致，存字符串） |
+| `entrustContent` | `String` | 否 | 嘱托正文（类目 52） |
+| `entrustTypeEnum` | `String` | 否 | 嘱托细分：`SURGERY`/`SELF_BROUGHT_MED`；空=普通嘱托；仅类目 52 |
 | `printCount` | `Integer` | 否 | 打印次数 |
 
 ### 4.3 子实体 `ServiceRequestDetail`
@@ -239,6 +241,33 @@
 | `eventPublishAnchor` | `ServiceRequestDraftEditedEvent` |
 | `unitTestCaseId` | `TC-WKF-SRQ-CMD-002` |
 **方法契约摘要**：仅 DRAFT 可改；`quantity`/`unit_code` 按命令项原样持久化（**禁止** `normalizeQuantityForTherapy` 类强制归 1）。
+
+---
+
+#### 5.1.2a `stampNestedAnesthesiaPrescriptionNo(Long serviceRequestId, String nestedAnesthesiaPrescriptionNo, Long operatorId)` → `void`
+
+> **MODE-B 2026-10-19**：先开手术后开麻醉；表单级关联，不写 basedOn。  
+> **MODE-B 2026-10-20**：仅麻醉→手术调用；手术开立不再嵌套写本字段；手术编辑重存须保留既有值。
+
+**命令文件**：无（直参）
+
+**字段全集**：
+
+| 字段 | 类型 | 必填 | 说明 |
+| ---- | ---- | ---- | ---- |
+| `serviceRequestId` | `Long` | 是 | 手术类申请主键 |
+| `nestedAnesthesiaPrescriptionNo` | `String` | 否 | 麻醉 AA 单号；空/null=清空 |
+| `operatorId` | `Long` | 否 | 非空写审计 |
+
+| 绑定项 | 内容 |
+| ------ | ---- |
+| `entityInvariantMethod` | 手术类目 + 非 `CANCELLED`（**不**调用 `assertDraftEditable`） |
+| `statusTransitionMethod` | `N/A` |
+| `repositoryChecks` | `requireServiceRequest` |
+| `eventPublishAnchor` | N/A |
+| `unitTestCaseId` | TC-WKF-SRQ-CMD-002a |
+
+**方法契约摘要**：仅写 `nested_anesthesia_prescription_no`；`ACTIVE`/`VERIFIED`/`COMPLETED` 等可写；已取消拒绝；调用方为麻醉侧编排。
 
 ---
 
@@ -432,7 +461,7 @@
 | `repositoryChecks` | `mustGetById`；`findByRefundServiceIdIn` 幂等 |
 | `eventPublishAnchor` | `new ServiceOrderRefundRequestedEvent(refundId, sourceId)` |
 | `unitTestCaseId` | `TC-WKF-SRQ-CMD-009a` |
-**方法契约摘要**：前置为源单 **COMPLETED** 且为正向单；**已有未完结负向单则幂等返回已有主键**；否则持久化生成负向单：全量拷贝头表/明细、`refund_service_id` 关联、**`markAsRefundFromPrescription`（`T`+原号）**、`quantity` 取反、`initAsRefundNegativeOrder`（**`CANCELLED`**）；失败为原单已是负向单或源单非已完成。**典型调用方**：**AS-OP-DOR-004** `DoctorStationRefundApplicationAppService#executeServiceRefundBranch`。
+**方法契约摘要**：前置为源单 **COMPLETED** 且为正向单；**已有未完结负向单则幂等返回已有主键**；否则持久化生成负向单：全量拷贝头表/明细、`refund_service_id` 关联、**`markAsRefundFromPrescription`（`T`+原号）**、`quantity` 取反、`initAsRefundNegativeOrder`（**`CANCELLED`**）；失败为原单已是负向单或源单非已完成。**典型调用方**：**AS-OP-DOR-004** `DoctorStationRefundApplicationAppService#executeServiceRefundBranch`（已完成路径）；未完成路径走 `stopServiceRequest`（称停止；「停嘱」仅长期医嘱；不可停止态 **EX-DRA-305**）。
 
 ---
 
@@ -460,7 +489,7 @@
 | `repositoryChecks` | 重复门控 + 时长余量门控 |
 | `eventPublishAnchor` | `DischargeRequestCreatedEvent` |
 | `unitTestCaseId` | `TC-WKF-SRQ-CMD-011` |
-**方法契约摘要**：创建出院申请草稿。
+**方法契约摘要**：创建出院申请草稿；`occurrence_start_time` 与 `req_opened_time` 均写计划出院时间（空则当前时刻），开立列与出院计划同源。
 
 ---
 
@@ -571,7 +600,7 @@
 | `resolveActivityIdByServiceRequestId` | `Long serviceRequestId` | `Long`（可 null） | 主表取 `activity_id`；已删/不存在 → null | TC-WKF-SRQ-QRY-014 |
 | `mapListModelsByIds` | `Collection<Long> serviceRequestIds` | `Map<Long, ServiceRequestListModel>` | 批量 IN 主键；IF-IP-PRC-05 回源 | TC-WKF-SRQ-QRY-015 |
 | `sumQuantityHoursByEncounterAndActivity` | `encounterId, activityDefinitionId, occurrenceDate?` | `long` | 汇总 `wkf_service_request.quantity` | TC-WKF-SRQ-QRY-016 |
-| `listInpatientDoctorStationOrders` | `encounterId, therapyEnum?` | `List<ServiceRequestListModel>` | 住院医生站医嘱 Tab：排除 category 24/25；另排除挂靠术式的术前嘱托（52 + basedOn 术式 SR）；**禁止**一刀切排除全部 52 | TC-WKF-SRQ-QRY-017 |
+| `listInpatientDoctorStationOrders` | `encounterId, therapyEnum?` | `List<ServiceRequestListModel>` | 住院医生站医嘱 Tab：**仅排除** category 25 麻醉；**展示**术式 24 与挂靠术式术前嘱托（52+basedOn）；普通嘱托（空 basedOn）必须返回；与手麻页同 SR | TC-WKF-SRQ-QRY-017 |
 | `listInpatientNurseStationAuditOrders` | 见 DM §6.2.18 | `List<ServiceRequestListModel>` | 护士校对列表 | TC-WKF-SRQ-QRY-018 |
 | `listInpatientNurseStationExecuteOrders` | 见 DM §6.2.19 | `List<ServiceRequestListModel>` | 护士执行列表 | TC-WKF-SRQ-QRY-019 |
 | `listInpatientNurseStationSupplementOrders` | 见 DM §6.2.20 | `List<ServiceRequestListModel>` | 补费父医嘱 | TC-WKF-SRQ-QRY-020 |
@@ -697,6 +726,11 @@
 
 | 日期 | 摘要 |
 | --- | --- |
+| 2026-10-29 | **代码先行回写**：§4.2 增补 `entrustContent`/`entrustTypeEnum`；对齐 **DM v1.1.47** / 住院手术口径 v0.24 |
+| 2026-10-27 | **代码先行回写**：§5.1.9a 调用方口径——已完成走本方法、未完成走 stop（称停止；停嘱仅长期）；对齐 **DM v1.1.46** / **AS-OP-DOR-004 v1.3.3** |
+| 2026-10-26 | **代码先行回写**：§5.2 `listInpatientDoctorStationOrders` 仅排除麻醉 25、展示术式+术前嘱托；对齐 DM v1.1.45 / 口径 v0.21 |
+| 2026-10-20 | **代码先行回写**：§5.1.2a 关联仅麻醉→手术；对齐 DM v1.1.44 / 住院手术口径 v0.19 |
+| 2026-10-19 | **代码先行回写**：§5.2 `listInpatientDoctorStationOrders` 排除挂靠术式术前嘱托须 `based_on_id IS NOT NULL`（防误剔普通嘱托）；对齐 DM v1.1.43 / 口径 v0.16 |
 | 2026-10-08 | **代码先行回写**：§5.2 `listInpatientDoctorStationOrders` 排除 24/25 + 挂靠术式术前嘱托（禁止全排 52）；对齐口径 v0.10 |
 | 2026-10-08 | **代码先行回写**：§4.2 术前嘱托 basedOn 术式；麻醉平级无 basedOn；对齐 DM v1.1.37 / 住院手术口径 v0.7 |
 | 2026-10-08 | **代码先行回写**：§4.2 `procedureDefinitionId` 注明加收由护士划价；对齐 DM v1.1.36 / 住院手术口径 v0.6（开立禁止附加） |

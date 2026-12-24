@@ -2,7 +2,7 @@
 
 > **文档职责**：报表中心「门诊费用明细」只读契约。**承接 AS-OP-FIN-005**：保留就诊块明细 + 财务金额列；**汇总 Tab**支持多维净额（费用类型 / 开立科室 / 费用大类 / 品规）。
 >
-> **编码**：AS-RPT-008 · **版本**：v1.17 · **日期**：2026-10-06  
+> **编码**：AS-RPT-008 · **版本**：v1.35 · **日期**：2026-12-05  
 > **族边界**：`health/设计决策/DD-报表中心-发药耗材挂号费用汇总明细族.md`  
 > **进售价真源**：`health/设计决策/DD-报表中心-进售价口径与开立科室-2026-08.md`  
 > **前身**：`AS-OP-FIN-005-门诊费用明细.md`（迁移期内双文档并存；以本文为报表中心目标态权威）
@@ -18,7 +18,7 @@
 | **在内** | IF-RPT-OFD-01 初始化（含 `summaryDimensionOptions`）；IF-RPT-OFD-02 **多维净汇总**；IF-RPT-OFD-03 **就诊块明细分页**；IF-RPT-OFD-04 导出当前 Tab；IF-RPT-OFD-05 **明细分页进价列角**（异步） |
 | **在外** | 收费/退费/日结写路径；住院费用明细（**AS-RPT-009**）；医生工作量（**AS-RPT-001**） |
 | **涉及域** | **ChargeItem**（行额）；**PaymentReconciliation**（`bill_date`/收退 Tab，与日结同轴）；**Encounter** / **Patient**；**ProductDefinition**；**Practitioner**；**ChargeItemDefinition**（fin_type） |
-| **编排权威** | 明细+汇总同 Payment 日窗净口径；汇总维 `FIN_TYPE`（默认）/ `DEPARTMENT` / `FEE_CATEGORY` / `ITEM` |
+| **编排权威** | 明细+汇总同 Payment 日窗净口径；汇总维 `PATIENT`（默认）/ `FIN_TYPE` / `DEPARTMENT` / `FEE_CATEGORY` / `ITEM` |
 | **数据锚点** | Payment **`bill_date`**；ChargeItem **`SETTLED`∪`REFUNDING`∪`REFUNDED`**；退费 payment 负号冲减（BR-OP-FDT-012）；`REFUNDING` 计已收直至退费 Payment 冲减（与日结 static 对账） |
 
 ### 1.2 角色与关键动作
@@ -32,7 +32,7 @@
 | 术语 | 口径 |
 | --- | --- |
 | **明细** | 按就诊块；金额列 **进价单价/总价、售价单价/总价**；**已配置有效折扣**（`discountFeatureEnabled`，ACTIVE 配置&gt;0）时另展示 **优惠金额 / 实收金额**（优惠=`|total_price|−|discount_amount|`，实收=折后应收；**BR-RPT-OFD-008** / **BR-OP-FDT-018**）；售价=`ChargeItem` 账单；药耗进价=批号 `LOT_NUMBER_COST` 同批号回放+包装锚行合计；**诊疗/挂号无进价** |
-| **汇总** | 按所选汇总维：**数量**、**进价合计/售价合计**；**进价单价/售价单价仅 `ITEM`（品规）维展示**（批号/账单同源）；其它维不展示单价；**不展示行数** |
+| **汇总** | 按所选汇总维：**数量**（非科室维=收费行 `quantityValue` 带符号代数和）、**进价合计/售价合计**；**`DEPARTMENT`（按科室）数量列=结算人次**（**仅已结**，待结算不计；一人归属净售价最大开立科室；各科加总=页脚）；**进价单价/售价单价仅 `ITEM`（品规）维展示**（批号/账单同源）；`ITEM` 分桶键为「产品锚点（product_table + product_id）+ 销售单价」：同品规同价合并、调价分行，同名不同品规在名称后附产品编码；其它维不展示单价；**不展示行数**。**`PATIENT`（按患者）按 `encounterId` 分桶**（展示名仍为患者姓名；同患者多就诊分行），额外列：就诊编号、结算日期、就诊科室、费用类别（自费/省医保/市医保）、人员类别（职工/居民）、医疗费总额/基金支付总额/个人账户支付/现金支付（**BR-RPT-OFD-010**）；折扣开启时售价后另有优惠金额/实收金额（本就诊支付头去重，不摊到收费行）；自费无回执时基金/个账=0、医疗费与现金=售价合计 |
 | **筛选** | 时间窗（Payment `bill_date`；前端 `datetimerange`）、**开立科室**（`ChargeItem.requesting_org_id`）、大类/细分类、患者、项目、收费人、费用性质、收退 Tab |
 | **读价真源** | `health/设计决策/DD-报表中心-进售价口径与开立科室-2026-08.md`（覆盖旧「诊疗进价=账单价 / 实收列 / 挂号科室筛」） |
 | **导出** | 仅当前 Tab；列集与当前 Tab 一致 |
@@ -55,12 +55,15 @@
 | 规则 ID | 描述 | 绑定 IF |
 | --- | --- | --- |
 | **BR-RPT-OFD-001** | 明细规则继承 **AS-OP-FIN-005 BR-OP-FDT-***（状态、payment、金额列、就诊块分页） | 03、04 |
-| **BR-RPT-OFD-002** | 汇总按所选维净金额（默认 `FIN_TYPE`；另支持 `DEPARTMENT` / `FEE_CATEGORY` / `ITEM`）；退费冲减 | 02、04 |
+| **BR-RPT-OFD-002** | 汇总按所选维净金额（默认 `PATIENT`；另支持 `FIN_TYPE` / `DEPARTMENT` / `FEE_CATEGORY` / `ITEM`）；退费冲减 | 02、04 |
+| **BR-RPT-OFD-009** | **`DEPARTMENT` 汇总数量列=结算人次**：只计已结/退费中/已退收费行，**待结算一律不计**（即使筛选「全部」金额含待结，人次仍只认已结）。全窗按患者净售价（带收退符号）&gt; 0 计 1 人；跨多开立科室时**归属净售价最大的一科**（一人一科），故各科行加总=页脚。优先 `patientId`。**禁止**再累加 `quantityValue`。其它汇总维数量仍为 `quantityValue` 代数和 | 02、04 |
+| **BR-RPT-OFD-010** | **`PATIENT` 汇总按就诊分桶**（`dimensionKey=encounterId`，展示名=患者姓名；**默认汇总维**；init 首项）。列序：就诊编号 → 患者 → 结算日期 → 就诊科室 → 费用类别 → 人员类别 → 进/售价合计 → 优惠金额/实收金额（折扣开启时；本就诊支付头去重，退费取负，各行之和=页脚优惠） → 医疗费总额/基金/个账/现金（**无数量列**）。**一个就诊一行**：窗内跨日收退合并，结算日期=桶内最大 bill_date，**禁止**再按结算日拆行。金额口径：CONFIRMED 回执四列；无回执自费基金/个账=0、医疗费与现金=售价合计。**带项目级检索**（项目名称/编码、项目类别、费用大类）时行金额只含命中项目，整单回执无法分摊：医疗费总额=本行售价合计，基金/个账/现金留空，费用类别/人员类别仍随合同。**禁止**为 enrichment 再扫全窗 ChargeItem；**不改**医保费用明细 AS-RPT-012；**不改**明细分页主路径 | 02、04 |
 | **BR-RPT-OFD-003** | 汇总与明细同筛选日期/科室等（收退 Tab 对汇总=净视角，明细仍可切 CHARGE/REFUND/ALL） | 02、03 |
 | **BR-RPT-OFD-004** | 导出仅当前 Tab | 04 |
+| **BR-RPT-OFD-011** | 明细导出就是页面的复制：明细行与页脚须同命中集（含 `REFUNDING`/`REFUNDED` 退费冲减行，继承 **BR-OP-FDT-002/016**）；未截断时末行「合计」抄页面页脚的售价/优惠/实收；支付头抹零按就诊追加「优惠抹零」独立行使 Σ 优惠/实收=末行（**禁止**怼进诊查费等普通项目；售价另做长尾/`sumThenSettle` 对齐）。进价合计仍只走页面异步列角，**禁止**导出接口再算历史进价。截断则不附全窗页脚 | 04 DETAIL |
 | **BR-RPT-OFD-005** | 时间窗必填且 `dateFrom≤dateTo`；前端 `datetimerange`；Request 仍为 `String dateFrom/dateTo`（`yyyy-MM-dd HH:mm:ss`，兼容仅日期）；仅日期时起补 `00:00:00`、止补 `23:59:59`；默认当日 `00:00:00～23:59:59` | 01～05 |
 | **BR-RPT-OFD-007** | 进价列角：明细 Tab=Type A（IF-05 与 page 同筛选）；汇总 Tab=Type B（页脚=当次汇总行进价加总）；口径见 DD §2.4 / BR-RPT-PUR-CORNER-* | 02、03、05 |
-| **BR-RPT-OFD-008** | 已配置 ACTIVE `cus_charge_discount_config` 时展示折扣相关列（配置本身即开关）。IF-01 下发 `discountFeatureEnabled`；true 时明细 Tab / 导出可见列含 **优惠金额、实收金额**（口径 **AS-OP-FIN-005 §1.3.1 / BR-OP-FDT-018**）；false 时不展示。汇总 Tab 仍只进/售价 | 01、03、04 |
+| **BR-RPT-OFD-008** | 已配置 ACTIVE `cus_charge_discount_config` 时展示折扣相关列（配置本身即开关）。IF-01 下发 `discountFeatureEnabled`；true 时明细 Tab / 导出可见行级优惠（折率）及页脚/就诊小计 **优惠合计、实收**（金额/抹零取支付头去重，**页面禁止摊行**，口径 **AS-OP-FIN-005 §1.3.1～1.3.2 / BR-OP-FDT-018**；**明细导出**另见 **BR-RPT-OFD-011** 拨齐 Σ 行=末行）；汇总 Tab 页脚另出 **优惠合计**（同支付头去重）。**PATIENT** 各就诊行带本单优惠与实收（不摊到收费明细行，各行之和=页脚）；其它汇总维行上不摊，未截断的汇总导出末行抄页脚优惠/实收；false 时不展示 | 01～04 |
 
 ---
 
@@ -69,7 +72,7 @@
 | IF 编号 | 用户动作 | 接口语义 | 读/写 | 关键规则 | 关键状态变化 | 涉及领域 | 查询服务 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-RPT-OFD-01 | 进入页 | 默认时间窗、大类细分类、科室、收费人、Tab、`discountFeatureEnabled` | 读 | BR-RPT-OFD-005、008 | 无 | 主数据 / 折扣配置 | 同 OP-FIN-005 init + `ChargeDiscountApplySupport` |
-| IF-RPT-OFD-02 | 汇总 | 多维净金额表 + 页脚（`summaryDimension`）；进价页脚=行加总（Type B） | 读 | BR-RPT-OFD-002～003、005、007 | 无 | ChargeItem / Payment / Definition | `summarizeOutpatientFeeDetailByFinType` + 应用层多维装配（已落地） |
+| IF-RPT-OFD-02 | 汇总 | 多维净金额表 + 页脚（`summaryDimension`）；进价页脚=行加总（Type B）；科室维数量=结算人次（**BR-RPT-OFD-009**） | 读 | BR-RPT-OFD-002～003、005、007、009 | 无 | ChargeItem / Payment / Definition | `summarizeOutpatientFeeDetailByFinType` + 应用层多维装配（已落地） |
 | IF-RPT-OFD-03 | 明细 | 就诊块分页 + summary（售价列角；进价可空）+ `discountFeatureEnabled`（与 init 同真源） | 读 | BR-RPT-OFD-001、003、005、007、008 | 无 | 同 OP-FIN-005 | `pageOutpatientFeeDetailEncounterBlocks` |
 | IF-RPT-OFD-04 | 导出 | 当前 Tab | 读 | BR-RPT-OFD-004、008 | 无 | 同上 | 同当前 Tab |
 | IF-RPT-OFD-05 | 明细进价列角 | 与 IF-03 **同筛选**回填全命中 scope 进价合计（Type A） | 读 | BR-RPT-OFD-007、005 | 无 | ChargeItem / 调价 / 批号进价 | `FeeDetailMatchedScopePurchaseTotalSupport` |
@@ -163,7 +166,7 @@
 
 - Support 先解析就诊白名单（日窗 distinct `encounter_id` 仅选 Long → AMB + 患者/挂号科室等；行级硬筛用 ChargeItem **轻量投影**，**禁止**为第 1 页预载满月 `ChargeItem` 实体）。
 - 域层 **DB** `GROUP BY encounter_id ORDER BY MAX(entered_date) DESC` 分页（金标准对齐门诊收银队列 `pageEncounterIdsForOutpatientChargeQueue`），再 **仅对本页 encounter IN** 装实体并组块。
-- 页脚售价：与分页同谓词的 SQL `SUM(total_price)`（或硬筛投影代数和）；**禁止**为页脚满月实体 / `listOutpatientFeeDetailChargeRows`。
+- 页脚售价：与分页同谓词的 SQL `SUM(total_price)`（或硬筛投影代数和）；**禁止**为页脚满月实体 / `listOutpatientFeeDetailChargeRows`。日窗谓词 **`parent_id IS NULL`**（只计父行，对齐 **DM-ADM-011 §9.1** / **AS-RPT-009 BR-RPT-IFD-012**），避免带子项诊疗父子双计。
 - **汇总 Tab / 导出**可继续走全日窗候选路径（与 page 分叉），不得拖慢明细分页。
 
 **进价列角（DD §2.4）**：
@@ -194,6 +197,24 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.35 | 2026-12-05 | **BR-RPT-OFD-011**：导出支付头抹零按就诊拆「优惠抹零」独立行（禁止怼进普通项目）；对齐 AS-OP-FIN-005 v1.21；代码先行回写 |
+| v1.34 | 2026-12-05 | **BR-RPT-OFD-011**：导出明细售价/优惠/实收全部拨齐页脚（禁止只对齐售价；抹零差额挂末条）；对齐 AS-OP-FIN-005 v1.20；代码先行回写 |
+| v1.33 | 2026-12-05 | **BR-RPT-OFD-011**：明细导出翻页 Query 须保留状态白名单（对齐 **BR-OP-FDT-016**），导出行与末行合计同含退费冲减；售价长尾对齐；代码先行回写 |
+| v1.32 | 2026-12-04 | **BR-RPT-OFD-008/010**：按患者汇总行与导出带本就诊优惠/实收；其它维汇总导出末行抄页脚优惠，不摊行；代码先行回写 |
+| v1.31 | 2026-12-04 | **BR-RPT-OFD-011**：导出末行抄页面页脚（含优惠/实收/进价），明细行不改写；代码先行回写 |
+| v1.30 | 2026-12-04 | **BR-RPT-OFD-011**：导出回退仅售价长尾两位对齐（去掉页脚拨行/二次合计，保大窗导出性能）；代码先行回写 |
+| v1.29 | 2026-12-04 | **BR-RPT-OFD-011**：导出明细行对齐页脚（Σ明细=合计行）；抹零优惠尾差导出拨行；截断合计跟本文件；代码先行回写 |
+| v1.28 | 2026-12-04 | **BR-RPT-OFD-011**：明细导出末行追加与页面页脚同口径合计（优惠/实收复用 `buildGlobalSummary`）；与日结/医保费用明细三方对账；代码先行回写 |
+| v1.27 | 2026-12-04 | 汇总口径：`ITEM` 分桶键=产品锚点+销售单价（同品规同价合并、调价分行、同名不同品规附产品编码）；**全 0 抵消行过滤**（数量=0 且进/售价合计=0 不展示）；**BR-RPT-OFD-010** `PATIENT` 改为一就诊一行（不再按结算日拆行）、带项目级检索时医疗费总额=本行售价合计且基金/个账/现金留空；代码先行回写 |
+| v1.26 | 2026-11-26 | **BR-RPT-OFD-011**：明细导出售价总价仍 2 位，导出前对齐 `sumThenSettle`；对齐 DD v1.25 |
+| v1.25 | 2026-11-10 | §7：页脚/日窗 SQL 排除 `parent_id` 子项（共享谓词，对齐 **AS-RPT-009 BR-RPT-IFD-012**）；代码先行回写 |
+| v1.24 | 2026-11-03 | 汇总默认 `PATIENT`；PATIENT 列序编码→患者、去掉数量列；代码先行回写 |
+| v1.23 | 2026-11-03 | **BR-RPT-OFD-010**：`PATIENT` 按就诊分桶并挂医保分摊四列/费用类别/人员类别/就诊号·结算日期·科室；导出跟可见列；代码先行回写 |
+| v1.22 | 2026-11-02 | **BR-RPT-OFD-009**：结算人次禁计待结算；一人归属净售价最大开立科室（各科加总=页脚）；代码先行回写 |
+| v1.21 | 2026-11-02 | **BR-RPT-OFD-009** 纠偏：结算人次按患者去重；页脚全窗去重禁止各科加总虚高；代码先行回写 |
+| v1.20 | 2026-11-02 | **BR-RPT-OFD-009**：按科室汇总数量列改为结算人次（净售价&gt;0 的 distinct 就诊）；其它维仍为数量代数和；FE 列名/页脚随维切换；代码先行回写 |
+| v1.19 | 2026-11-02 | **BR-RPT-OFD-008**：金额/抹零优惠不摊行；明细页脚/就诊小计与汇总页脚优惠=支付头 `cashier_discount_amount` 去重；代码先行回写 |
+| v1.18 | 2026-10-22 | 汇总维增 `PATIENT`（按患者净进价/净售价）；init `summaryDimensionOptions` |
 | v1.17 | 2026-10-06 | IF-03 分页响应同步 `discountFeatureEnabled`，避免明细表先挂后补列失败 |
 | v1.16 | 2026-10-06 | **BR-RPT-OFD-008**：折扣相关列显隐只认是否已配置 ACTIVE 折扣内容 |
 | v1.15 | 2026-10-06 | **BR-RPT-OFD-008**：已配置有效折扣时明细 Tab/导出展示优惠金额、实收金额；init `discountFeatureEnabled`；对齐 AS-OP-FIN-005 **BR-OP-FDT-018** |

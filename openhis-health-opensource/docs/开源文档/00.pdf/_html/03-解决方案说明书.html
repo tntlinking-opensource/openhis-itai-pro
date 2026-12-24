@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>03-解决方案说明书</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="openhis-解决方案说明书">OpenHIS 解决方案说明书</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>按场景说明如何用现有模块落地</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>售前、实施、医院信息化</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>02-功能清单</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>04-总体架构设计</td>
+</tr>
+</tbody>
+</table>
+<p>本文描述<strong>装配组合</strong>。单功能入口见
+功能详解。未出现在详解中的能力不要写进方案的交付范围。</p>
+<hr />
+<h2 id="方案怎么读">1. 方案怎么读</h2>
+<p>一次交付 = <strong>HIS 核心</strong> + 按场景勾选的 <strong>插件
+Profile</strong> + <strong>Web</strong>。</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>原则</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>核心可独立跑</td>
+<td>不启用医保、票据、支付插件时，门诊住院主路径仍由核心编排</td>
+</tr>
+<tr>
+<td>插件构建期决定</td>
+<td><code>-Pwith-*</code> 把 starter 打进进程。运行时再用
+<code>zxplat.modules.*.enabled</code> 关闭已编入的模块</td>
+</tr>
+<tr>
+<td>同库</td>
+<td>核心和插件默认共用一个 PostgreSQL</td>
+</tr>
+<tr>
+<td>单院差异另仓路径</td>
+<td><code>zxplat-projects/project-*</code>，不改产品主干来迁就一家医院</td>
+</tr>
+</tbody>
+</table>
+<p>开发壳 <code>zxplat-app</code>
+默认带上电子病历、预约、校医院。产品演示工程
+<code>project-openhis</code> 的插件 Profile 需要显式加上。</p>
+<hr />
+<h2 id="场景">2. 场景</h2>
+<h3 id="综合门诊与住院">2.1 综合门诊与住院</h3>
+<p><strong>目标</strong>：挂号、医生站、收费、发药、入院、护士站、住院结算、药库药房进销存。</p>
+<table>
+<colgroup>
+<col style="width: 25%" />
+<col style="width: 75%" />
+</colgroup>
+<thead>
+<tr>
+<th>包含</th>
+<th>不含（除非另选）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat-starter</code>
+中的门诊、住院、医技、财务、库存、基础数据、病案、报表、打印</td>
+<td>医保结算、电子票据、银联、体检、影像工作站</td>
+</tr>
+</tbody>
+</table>
+<p>Web 使用 <code>zxplat-ui</code> 的 <code>web-ele</code>。</p>
+<p>数据主线：患者与就诊（<code>adm_</code>）→
+医嘱与申请（<code>med_</code>、<code>wkf_</code>）→
+费用与支付（<code>adm_charge_item</code>、<code>fin_</code>）→
+发放与库存（<code>wkf_</code> 供应、库存单据）。</p>
+<h3 id="电子病历">2.2 电子病历</h3>
+<p>在 2.1 上增加 <code>-Pwith-emr</code>。</p>
+<p>医生站书写病历文书、维护模板。病案首页仍在核心病案应用服务中，不依赖本插件才存在。</p>
+<h3 id="吉林省医保">2.3 吉林省医保</h3>
+<p>在 2.1 上增加 <code>-Pwith-chs</code>（同进程）或
+<code>-Pwith-chs-remote</code>（独立 host）。</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>配置要点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>同进程</td>
+<td><code>zxplat.chs.deployment.mode=embedded</code></td>
+</tr>
+<tr>
+<td>分机</td>
+<td><code>mode=remote</code>，并配置 <code>remote.base-url</code></td>
+</tr>
+</tbody>
+</table>
+<p>能力包括签到、人员信息、目录、门诊/住院费用上传与结算协同、对账、进销存上传、明细审核。基金分项等落在
+<code>yb_*</code> 表。</p>
+<p><code>project-openhis</code> 为了编译费用性质等相关模型，会依赖医保
+domain；<strong>运行时注册</strong>仍要 <code>-Pwith-chs</code>。</p>
+<h3 id="电子处方工伤电子票据银联">2.4
+电子处方、工伤、电子票据、银联</h3>
+<table style="width:100%;">
+<colgroup>
+<col style="width: 28%" />
+<col style="width: 42%" />
+<col style="width: 28%" />
+</colgroup>
+<thead>
+<tr>
+<th>场景</th>
+<th>Profile</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>吉林电子处方</td>
+<td><code>with-elep</code> 或 <code>with-elep-remote</code></td>
+<td>处方上传与目录检索。remote 时配置
+<code>zxplat.elep.deployment</code></td>
+</tr>
+<tr>
+<td>吉林工伤</td>
+<td><code>with-work-injury</code></td>
+<td>登记、收费、退费、对账。出站不在 HIS 页面进程里模拟外部专网</td>
+</tr>
+<tr>
+<td>财政电子票据</td>
+<td><code>with-einvoice-boss</code></td>
+<td>开票、冲红、对照、对账</td>
+</tr>
+<tr>
+<td>银联 BPC</td>
+<td><code>with-unionpay-bpc</code></td>
+<td>收单订单。本机 POS / 扫码设备不在 Java 进程内</td>
+</tr>
+</tbody>
+</table>
+<p>这四类都是区域或渠道能力。方案里写「启用插件」，不要写成核心自带。</p>
+<h3 id="预约与叫号">2.5 预约与叫号</h3>
+<p><code>-Pwith-booking</code>。</p>
+<p>覆盖门诊排班、号源、预约挂号、叫号、床位预约、医技预约和体检号源。现场挂号仍走核心的
+门诊挂号；预约转挂号是挂号服务上的一组方法，预约数据在预约插件。</p>
+<h3 id="体检">2.6 体检</h3>
+<p><code>-Pwith-peis</code>（产品演示工程的 Profile 名）。</p>
+<p>个检登记、分科诊台、总检、团检、体检收费与日结、报告打印与发放、复查和健康档案。小程序侧另有
+<code>with-miniapp</code> 的体检入口。</p>
+<h3 id="影像">2.7 影像</h3>
+<p><code>-Pwith-pacs</code>。</p>
+<p>登记、检查执行、报告书写与审核、阅片地址、设备与模态、集成日志。核心应用层依赖影像
+domain 契约；工作站页面随 starter 进入进程。</p>
+<h3 id="检验">2.8 检验</h3>
+<p><code>-Pwith-lis</code>。</p>
+<p>当前代码交付的是检验工单领域（<code>LisWorkItemDomainService</code>）和表
+<code>lis_work_item</code>、<code>lis_work_item_order</code>。方案写到工单与并管数据。采样、审核、仪器双向不在这组类里。</p>
+<h3 id="药品追溯码上放心">2.9 药品追溯（码上放心）</h3>
+<p><code>-Pwith-msfx</code>。</p>
+<p>上传工作台、箱码、上游入库、企业与供应商对照。库存发放上的追溯码分配在核心护士站/供应域，上传渠道在本插件。</p>
+<h3 id="校医院">2.10 校医院</h3>
+<p><code>-Pwith-campus</code>。开发壳默认启用。</p>
+<p>校区、学院、部门、学生和教职工档案、公费比例、公费审批与计费。临床就诊仍用
+HIS 核心的患者和费用模型，校务表前缀是 <code>cmp_</code>。</p>
+<h3 id="小程序">2.11 小程序</h3>
+<p><code>-Pwith-miniapp</code>。</p>
+<p>微信账号、会话、就诊人绑定。它是 BFF
+式入口，不替代窗口收费和医生站。</p>
+<hr />
+<h2 id="实施顺序建议">3. 实施顺序（建议）</h2>
+<pre class="text"><code>1. 空库 + 核心迁移（平台表与 adm/cln/fin/med/wkf/…）
+2. 基础数据：机构、人员、目录、库房、费用性质
+3. 门诊主路径：挂号 → 就诊 → 收费 → 发药
+4. 住院主路径：登记 → 医嘱 → 校对执行 → 发药 → 结算
+5. 按合同勾选插件，并核对 Profile 与 zxplat.modules.*.enabled
+6. 单院页面和规则放进 project-*，做完再谈是否回流核心</code></pre>
+<p>库存期初、打印模板、号别和执行科室属于上线主数据，不要等业务跑起来再补。</p>
+<hr />
+<h2 id="方案书写约束">4. 方案书写约束</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>要写清</th>
+<th>不要写</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>用了哪些 Profile</td>
+<td>把可选插件写成「开箱即有」</td>
+</tr>
+<tr>
+<td>医保/处方是 embedded 还是 remote</td>
+<td>两种模式各写一套互相矛盾的拓扑</td>
+</tr>
+<tr>
+<td>检验的实际边界（工单表 + 领域服务）</td>
+<td>完整 LIS 工作站、仪器双向、外送平台</td>
+</tr>
+<tr>
+<td>单院需求落在 project-*</td>
+<td>承诺改 <code>zxplat-application</code> 来做一家医院的特例</td>
+</tr>
+</tbody>
+</table>
+<p>架构边界见 04-总体架构设计。</p>
+</body></html>

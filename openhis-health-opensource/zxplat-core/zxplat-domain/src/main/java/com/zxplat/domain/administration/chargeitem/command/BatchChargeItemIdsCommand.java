@@ -8,6 +8,7 @@ import com.zxplat.domain.share.command.BatchCommand;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
@@ -15,6 +16,9 @@ import java.time.LocalDateTime;
  *
  * <p>结算/退费完成时：{@code operatorId} = 收费人（{@code adm_practitioner.id}），
  * {@code billDate} = 收费时间（与 payment {@code bill_date} 同值），写入 ChargeItem {@code enterer_*}。</p>
+ *
+ * <p>门诊申请退费（{@code requestOutpatientBillRefund}）：Item 可带 {@code requestedRefundQuantity}
+ * 写入收费行拟退量（数量半退）；空=整行拟退。</p>
  */
 @Getter
 @Setter
@@ -28,12 +32,20 @@ public class BatchChargeItemIdsCommand extends BatchCommand<BatchChargeItemIdsCo
     private LocalDateTime billDate;
 
     /**
-     * 单条：费用明细主键。
+     * 单条：费用明细主键；门诊申请退费时可附数量半退拟退量。
      */
     @Getter
     @Setter
     public static class Item {
         /** 费用明细主键。 */
         private Long chargeItemId;
+
+        /**
+         * 申请退费拟退量（数量半退）；仅 {@code requestOutpatientBillRefund} 使用。
+         *
+         * <p>空=整行拟退；非空须严格小于源行 {@code quantity_value}，写入
+         * {@code adm_charge_item.requested_refund_quantity}。</p>
+         */
+        private BigDecimal requestedRefundQuantity;
     }
 }

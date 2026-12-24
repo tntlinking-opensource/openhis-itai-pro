@@ -6,7 +6,7 @@
 >
 > **状态权威**：住院 `IMP` 状态机以 **`DM-ADM-002` §2.3.1～2.3.2** 为准（本 AS 不重复造态）。
 >
-> **编码**：AS-IP-NUR-002 · **版本**：v2.26 · **日期**：2026-09-23
+> **编码**：AS-IP-NUR-002 · **版本**：v2.35 · **日期**：2026-12-14
 
 **配套文档**
 
@@ -55,10 +55,10 @@
 | **办理出院** | 待出院 `ON_HOLD` → **`PENDING`**；**仅 `ON_HOLD` 可点**（`PENDING` 幂等由后端处理，前端禁用重复提交）；须满足 **BR-IP-ATD-011**；`end_time` 可取已校对出院医嘱计划时刻（无则服务端当前时刻） |
 | **取消办理出院** | 待结算 `PENDING` → **`ON_HOLD`**（仍有有效出院嘱）或 **`IN_PROGRESS`**（出院嘱已撤尽）；**仅 `PENDING` 可点**；清空 `end_time`；**不**撤嘱、**不**反结；已结算须走 **FIN-004** |
 | **清床** | 仅 **`COMPLETED`**（**AS-IP-FIN-003** 出院全结后）；前端 **仅 `COMPLETED` 启用清床按钮**；**展示账户余额须为 0**（同 **BR-IP-NUR-006** / `InpatientDisplayAccountBalanceAssembler`）；`clearDischargedBed` + 活动床 **`releaseBed`** → **`DISCHARGED`** |
-| **待执行（出院门禁）** | 已校对/已停嘱（`VERIFIED`/`STOPPED`）医生开立药品/诊疗；**长期**须已停嘱且停嘱时刻前**无待执行槽位**（槽位判定与 **AS-IP-NUR-004 Q-IP-EXE-001** / **BR-IP-EXE-035** 同源；一盒一点硬顶空解析=无点不拦）；**临时**须整单净态已完结（与 **BR-IP-EXE-006/008** 同源）。编排**禁止**含转科/出院/护理类诊疗 |
-| **待发/待退药（出院门禁）** | 该就诊下药品发放 `DispenseStatus ∈ { PREPARATION, SUMMARIZED, PENDING_REFUND }`（**不含** `IN_PROGRESS` 作门禁，配药中由发药站处理）；编排可查 **MedicationDispense** 读侧 |
+| **待执行（出院门禁）** | 已校对/已停嘱（`VERIFIED`/`STOPPED`）医生开立药品/诊疗；**长期真正停嘱** = `STOPPED` **且** `stop_performer_check_id` 非空（护士停嘱校对完成；医生点停不够）；且停嘱时刻前**无待执行槽位**（槽位判定与 **AS-IP-NUR-004 Q-IP-EXE-001** / **BR-IP-EXE-035** 同源；一盒一点硬顶空解析=无点不拦）；**临时**须整单净态已完结（与 **BR-IP-EXE-006/008** 同源）。编排**禁止**含转科/出院/护理类诊疗 |
+| **待发/待退药（出院门禁）** | **看**：出 Tab ATD-04 **恒展示** `PREPARATION`/`SUMMARIZED`/`PENDING_REFUND`（与是否硬拦无关）。**拦**：待取硬拦由 `InpatientPendingDispenseClinicalBindingPolicy`（**产品默认硬拦**；国基可放开）；待退硬拦由 `InpatientPendingRefundClinicalBindingPolicy`（**产品默认硬拦**；国基可放开）。**不含** `IN_PROGRESS` 作硬拦 |
 | **读侧** | 床位图 ATD-01；待办 ATD-03/04；详情 **IF-IP-NUR-03** |
-| **阻塞原因码（ATD-03）** | `LONG_NOT_STOPPED`（长期未停嘱）、`LONG_PENDING_SLOTS`（长期已停嘱仍有待执行时点）、`TEMP_NOT_COMPLETED`（临时未完结）；常量见 `InpatientNurseStationConstants.DISCHARGE_BLOCKING_*` |
+| **阻塞原因码（ATD-03）** | `LONG_NOT_STOPPED`（长期未停嘱）、`LONG_STOP_AUDIT_PENDING`（长期已停嘱未停嘱校对）、`LONG_PENDING_SLOTS`（长期已停嘱仍有待执行时点）、`TEMP_NOT_COMPLETED`（临时未完结）；常量见 `InpatientNurseStationConstants.DISCHARGE_BLOCKING_*` |
 | **pendingPlanTimes（ATD-03）** | 仅 `blockingReason=LONG_PENDING_SLOTS` 回传；与门禁 / **Q-IP-EXE-001** pending 槽 **同源**（`listLongTermStoppedPendingPlanTimes`）；其它阻塞原因空列表；**禁止**另算日频次点。出 Tab 可据此勾选批量不执行（复用 **IF-IP-EXE-04**） |
 | **反结** | 按**单笔成功结算单**逆向；**收银台已结算历史**（**AS-IP-FIN-004** IF-IP-RVS-01）。**未清床**（`COMPLETED` 仍占床）在**收银台**办理，**不叫召回** |
 | **出院召回** | **产品写入口在收银台**（**AS-IP-FIN-004** **IF-IP-RCL-01**）；**仅** **`DISCHARGED`**；**禁止**护士站列表/ATD 发起。召回 = 反结内核（`allowDischarged=true`）+ `DISCHARGED→IN_PROGRESS` + INSERT 活动 **WARD**（**无**活动床；`requiresBedAssignment=false`） |
@@ -148,25 +148,26 @@
 
 | 规则 ID | 描述 | 绑定 IF |
 | --- | --- | --- |
-| **BR-IP-ATD-001** | 床位列表：范围内**全部** `ACTIVE` 床位；**空床/占床判定以 `adm_location.operational_enum` 为准**（`NOT_IN_USE`=空床、`IN_USE`=占床）；**禁止**仅凭活动 `adm_encounter_location` 有无决定空床；`IN_USE` 且反查到就诊时必返占床患者块（经 **BR-IP-ATD-010** 过滤后可为 null）；`NOT_IN_USE` 时占床块**强制**为空；占床块批量装载**须** `EncounterContextReader#listInpatientContextsByEncounterIdsOrdered`（**禁止** `listInpatientEncounterContexts`+`encounterIdsIn`，否则会套用登记列表默认状态过滤漏 `ON_HOLD`/`PENDING`/`COMPLETED`） | IF-IP-NUR-ATD-01 |
-| **BR-IP-ATD-009** | 占床反查活动床位级 `adm_encounter_location`（**仅**用于 `IN_USE` 床组装患者块）；一床一患；`IN_USE` 无活动位置须告警；`NOT_IN_USE` 仍有活动位置须告警且不得展示占床块 | IF-IP-NUR-ATD-01 |
-| **BR-IP-ATD-010** | **`panel=discharge`**：占床患者仅当就诊满足 §1.3「出 Tab 可见患者」；**`panel=admission`**：不过滤（凡占床在院患者均展示，含 `IN_PROGRESS` 等） | IF-IP-NUR-ATD-01 |
+| **BR-IP-ATD-001** | 床位列表：范围内**全部** `ACTIVE` 床位；**空床/占床判定以 `adm_location.operational_enum` 为准**（`NOT_IN_USE`=空床、`IN_USE`=占床）；**禁止**仅凭活动 `adm_encounter_location` 有无决定空床；`IN_USE` 且反查到就诊时必返占床患者块（经 **BR-IP-ATD-010** 过滤后可为 null）；**`panel=admission`** 时 `NOT_IN_USE` 占床块**强制**为空（仍可分床）；**`panel=discharge`** 原床无活动床挂载见 **BR-IP-ATD-010a**；占床块批量装载**须** `EncounterContextReader#listInpatientContextsByEncounterIdsOrdered`（**禁止** `listInpatientEncounterContexts`+`encounterIdsIn`，否则会套用登记列表默认状态过滤漏 `ON_HOLD`/`PENDING`/`COMPLETED`） | IF-IP-NUR-ATD-01 |
+| **BR-IP-ATD-009** | 占床反查活动床位级 `adm_encounter_location`（**仅**用于 `IN_USE` 床组装患者块）；一床一患；`IN_USE` 无活动位置须告警；`NOT_IN_USE` 仍有活动位置须告警且不得展示**活动**占床块 | IF-IP-NUR-ATD-01 |
+| **BR-IP-ATD-010** | **`panel=discharge`**：患者块仅当就诊满足 §1.3「出 Tab 可见患者」；**`panel=admission`**：不过滤（凡占床在院患者均展示，含 `IN_PROGRESS` 等） | IF-IP-NUR-ATD-01 |
+| **BR-IP-ATD-010a** | **出 Tab 原床可见**：召回/清床后可无活动 BED，但存在**末次已完成 BED**（读模型「原房-床（未占床）」同源）时，**`panel=discharge`** 须将该患挂到末次原床格（床可为 `NOT_IN_USE`）；**不**强制召回占床、**不**改 `operational_enum`；原床已被他人 `IN_USE` 或仍有活动位置残留时**不**抢格；入科 Tab **不**挂原床块。反查：`EncounterQueryService#mapBedlessEncounterIdByLastCompletedBedLocationIds` | IF-IP-NUR-ATD-01 |
 | **BR-IP-ATD-002** | 首次分床：`IMP+REGISTERED`、目标床 `NOT_IN_USE` 等（同 v1.x） | IF-IP-NUR-ATD-02 |
 | **BR-IP-ATD-003** | 首次分床：`occupyBed` → `assignInpatientBed`（同事务）→ `IN_PROGRESS` | IF-IP-NUR-ATD-02 |
-| **BR-IP-ATD-004** | 换空床：`confirmBedTransfer` + `releaseBed`/`occupyBed` | IF-IP-NUR-ATD-02 |
-| **BR-IP-ATD-005** | 互换：`swapInpatientBeds` + 床态对调 | IF-IP-NUR-ATD-02 |
+| **BR-IP-ATD-004** | 换空床：就诊须结算前在床态（`IN_PROGRESS`/`ON_HOLD`/`PENDING`，**BR-ENC-023**）；`confirmBedTransfer` + `releaseBed`/`occupyBed`；**不**改就诊状态 | IF-IP-NUR-ATD-02 |
+| **BR-IP-ATD-005** | 互换：双方均须结算前在床态（同 **BR-ENC-023**）；`swapInpatientBeds` + 床态对调；**不**改双方就诊状态 | IF-IP-NUR-ATD-02 |
 | **BR-IP-ATD-006** | 写操作幂等：`encounterId+targetBedId+业务类型` | IF-IP-NUR-ATD-02 |
 | **BR-IP-ATD-007** | 占床余额展示公式同 **BR-IP-NUR-006**（可选） | IF-IP-NUR-ATD-01 |
 | **BR-IP-ATD-008** | 目标床 `IN_USE` 禁止普通分床/换床 | IF-IP-NUR-ATD-02 |
-| **BR-IP-ATD-011** | **出院门禁**（对齐老系统 `hospitalDischarge`）：① 存在**长期**未停嘱 → 拒绝；①′ 存在**长期已停嘱**且停嘱时刻前仍有待执行槽位（与 **Q-IP-EXE-001** / **BR-IP-EXE-035/036** 切批 + **BR-IP-EXE-038** 剩余按天抑制 **同源**：`listLongTermStoppedPendingPlanTimes` 非空才拦；硬顶空解析或剩余仍够抑制后**无假 pending**；**预计领用日补点须认不执行终态**，禁止不执行后仍补假 pending 误拦）→ 拒绝；② **临时**医嘱净态仍为 pending（与 **BR-IP-EXE-006/008** 同源；诊疗仅计**护士侧** Procedure；**执行科室 `class_enum=TECH` 的临时诊疗不计入本条**，改由⑤）→ 拒绝；③ 存在 `PREPARATION`/`SUMMARIZED`/`PENDING_REFUND` 药品发放 → 拒绝；④ 就诊须 **`ON_HOLD` 且待出院**（已校对出院医嘱，**非** `IN_PROGRESS`）；⑤ **医技执行**：医生开立且执行科室 `class_enum=TECH` 的诊疗须有该执行科医技侧净剩 COMPLETED Procedure；耗材 `medical-tech-pricing` 在自动扣库关时须发放 `COMPLETED`。**不再**读 `fee_confirmer_*`。真 pending 须执行或不执行（出 Tab / **IF-IP-EXE-04**） | IF-IP-NUR-ATD-05 |
+| **BR-IP-ATD-011** | **出院门禁**（对齐老系统 `hospitalDischarge`）：① 存在**长期**未停嘱（非 `STOPPED`）→ 拒绝；①a 存在**长期已停嘱**但尚未停嘱校对（`STOPPED` 且 `stop_performer_check_id` 空）→ 拒绝（**真正停嘱**须护士停嘱校对完成；`LONG_STOP_AUDIT_PENDING` / **EX-IP-ATD-312**）；①′ 存在**长期已停嘱且已停嘱校对**且停嘱时刻前仍有待执行槽位（与 **Q-IP-EXE-001** / **BR-IP-EXE-035/036** 切批 + **BR-IP-EXE-038** 剩余按天抑制 **同源**：`listLongTermStoppedPendingPlanTimes` 非空才拦；硬顶空解析或剩余仍够抑制后**无假 pending**；**预计领用日补点须认不执行终态**，禁止不执行后仍补假 pending 误拦）→ 拒绝；② **临时**医嘱净态仍为 pending（与 **BR-IP-EXE-006/008** 同源；诊疗仅计**护士侧** Procedure；**执行科室 `class_enum=TECH` 的临时诊疗不计入本条**，改由⑤）→ 拒绝；③ `PREPARATION`/`SUMMARIZED` **产品默认硬拦**，院点可由 `InpatientPendingDispenseClinicalBindingPolicy` 放开；`PENDING_REFUND` **产品默认硬拦**，院点可由 `InpatientPendingRefundClinicalBindingPolicy` 放开（国基 H22010202493 **待发+待退均不硬拦**；**放开硬拦不隐藏 ATD-04 列表**）；④ 就诊须 **`ON_HOLD` 且待出院**（已校对出院医嘱，**非** `IN_PROGRESS`）；⑤ **医技执行**：医生开立且执行科室 `class_enum=TECH` 的诊疗须有该执行科医技侧净剩 COMPLETED Procedure；耗材 `medical-tech-pricing` 在自动扣库关时须发放 `COMPLETED`。**不再**读 `fee_confirmer_*`。真 pending 须执行或不执行（出 Tab / **IF-IP-EXE-04**） | IF-IP-NUR-ATD-05 |
 | **BR-IP-ATD-012** | **办理出院**：门禁通过后 `ON_HOLD(待出院)→PENDING`；写 **`end_time`**（出院医嘱计划时刻优先） | IF-IP-NUR-ATD-05 |
 | **BR-IP-ATD-025** | **取消办理出院**：仅 `IMP+PENDING`；有生效态出院嘱（`ACTIVE`/`VERIFIED`/`COMPLETED`）→ `ON_HOLD` 保留 `out_way_code`；否则 → `IN_PROGRESS` 清 `out_way_code`；均清 `end_time`；与收银台结算并发时非 `PENDING` 拒绝（**EX-IP-ATD-310**） | IF-IP-NUR-ATD-08 |
 | **BR-IP-ATD-013** | **清床**：仅 `IMP+COMPLETED`；`clearDischargedBed`；活动床 **`releaseBed`**；就诊 → `DISCHARGED` | IF-IP-NUR-ATD-06 |
 | **BR-IP-ATD-016** | **清床余额门禁**：**展示余额**（库内 `balance` − 待结算，同 **BR-IP-NUR-006**）**须为 0**；非零拒绝清床 | IF-IP-NUR-ATD-06 |
 | **BR-IP-ATD-020** | **清床未冲销销售门禁**：存在成功清床汇总 3505 且对应 3506 未成功时拒绝再清床（**EX-IP-ATD-404**） | IF-IP-NUR-ATD-06 |
 | **BR-IP-ATD-021** | **缺追溯码软提示**：已核发正向行缺 `trace_no` 时前端 tip（发药日+药名），**不硬拦**办理出院/清床 | IF-IP-NUR-ATD-06a |
-| **BR-IP-ATD-014** | **待执行列表**：该就诊下已校对/已停嘱医生开立医嘱；**排除**转科/出院/护理类诊疗；阻塞项同 **BR-IP-ATD-011**①/①′/②；`LONG_PENDING_SLOTS` 行须回传 **`pendingPlanTimes`**（与①′同源） | IF-IP-NUR-ATD-03 |
-| **BR-IP-ATD-015** | **待发/待退药列表**：该就诊下发放状态 ∈ `PREPARATION`、`SUMMARIZED`、`PENDING_REFUND` | IF-IP-NUR-ATD-04 |
+| **BR-IP-ATD-014** | **待执行列表**：该就诊下已校对/已停嘱医生开立医嘱；**排除**转科/出院/护理类诊疗；阻塞项同 **BR-IP-ATD-011**①/①a/①′/②；`LONG_PENDING_SLOTS` 行须回传 **`pendingPlanTimes`**（与①′同源） | IF-IP-NUR-ATD-03 |
+| **BR-IP-ATD-015** | **待发/待退药列表（只读可见）**：`PREPARATION`/`SUMMARIZED`/`PENDING_REFUND` **恒纳入展示**；与门禁③是否硬拦**解耦**（院点放开硬拦后列表仍可见） | IF-IP-NUR-ATD-04 |
 | **BR-IP-ATD-017** | ~~**出院召回门禁**~~ **已迁** **AS-IP-FIN-004** **BR-IP-RCL-001** | ~~IF-IP-NUR-ATD-07~~ |
 | **BR-IP-ATD-018** | ~~**召回内嵌反结**~~ **已迁** **BR-IP-RCL-002** | ~~IF-IP-NUR-ATD-07~~ |
 | **BR-IP-ATD-019** | ~~**召回位置恢复**~~ **已迁** **BR-IP-RCL-003**（`DISCHARGED→IN_PROGRESS`+WARD，无床） | ~~IF-IP-NUR-ATD-07~~ |
@@ -182,7 +183,7 @@
 
 | IF 编号 | 用户动作 | 接口语义 | 读/写 | 关键规则 | 状态变化 | 涉及领域 |
 | --- | --- | --- | --- | --- | --- | --- |
-| IF-IP-NUR-ATD-01 | 进入入科/出 Tab、与左侧同范围 | **床位列表**（`panel`：入科/出） | 读 | BR-IP-ATD-001、007、009、010 | 无 | Location；EncounterLocation；InpatientEncounterContextQueryModel |
+| IF-IP-NUR-ATD-01 | 进入入科/出 Tab、与左侧同范围 | **床位列表**（`panel`：入科/出） | 读 | BR-IP-ATD-001、007、009、010、010a | 无 | Location；EncounterLocation；InpatientEncounterContextQueryModel |
 | IF-IP-NUR-ATD-02 | 入科 Tab 确认分床、换床/互换 | **分床/换床/互换**（**ASSIGN** 可携入院体征） | 写 | BR-IP-ATD-002～008、020～024 | `REGISTERED→IN_PROGRESS`；床态；**ASSIGN** 可选写 `dia_vital_sign` | Encounter；Location；VitalSign |
 | IF-IP-NUR-ATD-03 | 出 Tab 选患者查看待执行 | **出院前待执行医嘱**列表 | 读 | BR-IP-ATD-014 | 无 | Med/Service Request；Procedure |
 | IF-IP-NUR-ATD-04 | 出 Tab 选患者查看待发药 | **出院前待发/待退药**列表 | 读 | BR-IP-ATD-015 | 无 | MedicationDispense |
@@ -212,7 +213,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 进入入科或出 Tab；`wardId`/`houseId` 与左侧树一致；请求带 **`panel`**（`admission` \| `discharge`） |
-| **主路径步骤** | ① 收集范围内全部床位（同 v1.x：`listBedsUnderParent`、`busNo` 排序、`houseName` 批量解析）。② 批量反查活动床位级 `adm_encounter_location`。③ **仅 `operational_enum=IN_USE` 的床位**将其占床就诊 id 经 **`listInpatientContextsByEncounterIdsOrdered`** 批量装载 `InpatientEncounterContextQueryModel` 与 001 同源组装器（**BR-IP-ATD-001**；**禁止** `listInpatientEncounterContexts`+`encounterIdsIn`）。④ **`panel=discharge`**：占床块仅保留满足 **BR-IP-ATD-010** 的就诊；不满足者 occupant 置 null（床仍 `IN_USE` 时位置块保留运营态）。⑤ 合并位置块 + 占床患者块：`NOT_IN_USE` **强制** occupant=null（即使步骤②仍有活动位置行，记 **BR-IP-ATD-009** 告警） |
+| **主路径步骤** | ① 收集范围内全部床位（同 v1.x：`listBedsUnderParent`、`busNo` 排序、`houseName` 批量解析）。② 批量反查活动床位级 `adm_encounter_location`。③ **`IN_USE` 活动占床**就诊 id 经 **`listInpatientContextsByEncounterIdsOrdered`** 批量装载（**BR-IP-ATD-001**；**禁止** `listInpatientEncounterContexts`+`encounterIdsIn`）。③′ **`panel=discharge`**：另经 **`mapBedlessEncounterIdByLastCompletedBedLocationIds`** 装载「无活动床、末次原床落在本板」的出 Tab 可见就诊（**BR-IP-ATD-010a**）。④ 患者块仅保留满足 **BR-IP-ATD-010** 的就诊；不满足者 occupant 置 null。⑤ 合并：`IN_USE` 挂活动占床块；**`panel=admission`** 时 `NOT_IN_USE` **强制** occupant=null（活动位置残留记 **BR-IP-ATD-009**）；**`panel=discharge`** 时 `NOT_IN_USE` 可挂末次原床患者块（不改床运营态） |
 | **关键分支** | 入科 Tab 可拖拽分床/换床/互换；出 Tab 仅选患者、看待办与出院/清床，**不调** ATD-02 |
 | **失败分支** | EX-IP-ATD-101 |
 | **查询侧说明** | 纯展示；写操作后刷新本接口与 **001** |
@@ -232,7 +233,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 出 Tab 选中一名患者；`encounterId` 必填 |
-| **主路径步骤** | ① Gate：就诊 `IMP` 且属于出 Tab 可见范围。② 查询该就诊下**已校对/已停嘱**、**医生开立**的药品/诊疗请求；**排除**转科、出院、护理类诊疗及退药关联行。③ **长期未停** → `LONG_NOT_STOPPED`。④ **长期已停**：`listLongTermStoppedPendingPlanTimes`（与门禁 / **Q-IP-EXE-001** 同源）非空 → `LONG_PENDING_SLOTS`，并回填 **`pendingPlanTimes`**。⑤ **临时**：整单净态仍 pending → `TEMP_NOT_COMPLETED`（不回传计划点）。⑥ 返回阻塞行；UI 对 `LONG_PENDING_SLOTS` 可展示时点并批量不执行（**IF-IP-EXE-04**） |
+| **主路径步骤** | ① Gate：就诊 `IMP` 且属于出 Tab 可见范围。② 查询该就诊下**已校对/已停嘱**、**医生开立**的药品/诊疗请求；**排除**转科、出院、护理类诊疗及退药关联行。③ **长期未停** → `LONG_NOT_STOPPED`。③a **长期已停嘱未停嘱校对**（`STOPPED` 且 `stop_performer_check_id` 空）→ `LONG_STOP_AUDIT_PENDING`。④ **长期已停嘱且已停嘱校对**：`listLongTermStoppedPendingPlanTimes`（与门禁 / **Q-IP-EXE-001** 同源）非空 → `LONG_PENDING_SLOTS`，并回填 **`pendingPlanTimes`**。⑤ **临时**：整单净态仍 pending → `TEMP_NOT_COMPLETED`（不回传计划点）。⑥ 返回阻塞行；UI 对 `LONG_PENDING_SLOTS` 可展示时点并批量不执行（**IF-IP-EXE-04**） |
 | **失败分支** | EX-IP-ATD-103 |
 | **查询侧说明** | 非 `LONG_PENDING_SLOTS` 行 `pendingPlanTimes` 为空列表 |
 
@@ -250,9 +251,9 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 出 Tab；用户点击**出院**；`encounterId` 必填；就诊须满足 §1.9 可见性 |
-| **主路径步骤** | ① Gate：操作人登录、`encounterId` 非空。② Pre：QueryService + **出 Tab 可见**（否则 EX-IP-ATD-304）。③ Pre：`IMP` 就诊加载。④ Pre：若已 `PENDING` → **幂等成功**（不重复写库）。⑤ Pre：**待出院**（`ON_HOLD`+无转科+有 `discharge_type_enum`，否则 305）。⑥ Pre：**BR-IP-ATD-011** 门禁（301/302/303/307）。⑦ Pre：`dischargedAt` = 出院类诊疗 `occurrence_start_time`，无则当前时刻。⑧ Cmd：`executeInpatientNurseDischarge`（`ON_HOLD→PENDING`，`end_time`）。⑨ 发布 `HospitalDischargedEvent`（`status_enum=PENDING`）。⑩ 返回 `succeeded=true` |
+| **主路径步骤** | ① Gate：操作人登录、`encounterId` 非空。② Pre：QueryService + **出 Tab 可见**（否则 EX-IP-ATD-304）。③ Pre：`IMP` 就诊加载。④ Pre：若已 `PENDING` → **幂等成功**（不重复写库）。⑤ Pre：**待出院**（`ON_HOLD`+无转科+有 `discharge_type_enum`，否则 305）。⑥ Pre：**BR-IP-ATD-011** 门禁（301/302/303/307/312）。⑦ Pre：`dischargedAt` = 出院类诊疗 `occurrence_start_time`，无则当前时刻。⑧ Cmd：`executeInpatientNurseDischarge`（`ON_HOLD→PENDING`，`end_time`）。⑨ 发布 `HospitalDischargedEvent`（`status_enum=PENDING`）。⑩ 返回 `succeeded=true` |
 | **关键分支** | 已 `PENDING`：步骤 ④ 直接成功（幂等）；`COMPLETED` 未清床仍可见但办理出院应被 304/305 拦截 |
-| **失败分支** | EX-IP-ATD-301～306 |
+| **失败分支** | EX-IP-ATD-301～306、312 |
 | **查询侧说明** | 刷新 ATD-01（`panel=discharge`）、001 列表/详情；**AS-IP-FIN-003** 结算队列可出现该患 |
 
 ### IF-IP-NUR-ATD-08 取消办理出院
@@ -302,6 +303,7 @@
 | EX-IP-ATD-201 | 目标床已占 | 请选择空床或互换 | 是 |
 | EX-IP-ATD-202 | 分床失败 | 分床失败，请联系管理员 | 是 |
 | EX-IP-ATD-301 | 长期医嘱未停 | 长期医嘱需要先停嘱 | 否 |
+| EX-IP-ATD-312 | 长期已停嘱未停嘱校对（**BR-IP-ATD-011①a**） | 长期医嘱需要先完成停嘱校对 | 否 |
 | EX-IP-ATD-307 | 长期已停嘱仍有待执行时点 | 长期医嘱仍有待执行时点，请先执行或不执行登记 | 否 |
 | EX-IP-ATD-302 | 临时医嘱未执行完 | 存在未执行或未完成的临时医嘱，请先执行 | 否 |
 | EX-IP-ATD-303 | 待发/待退药未处理 | 患者有待取的药品，请先取药 | 否 |
@@ -369,6 +371,12 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2.35 | 2026-12-14 | **BR-IP-ATD-011①a**：长期真正停嘱须护士停嘱校对（`stop_performer_check_id`）；新增 `LONG_STOP_AUDIT_PENDING` / **EX-IP-ATD-312**；出 Tab ATD-03/05 与出院全结 Pre 同源；代码先行回写 |
+| v2.34 | 2026-11-19 | **BR-IP-ATD-015**：出 Tab 待发/待退列表与硬拦解耦——`PREPARATION`/`SUMMARIZED`/`PENDING_REFUND` 恒展示；策略仅控制办理出院是否硬拦；代码先行回写 |
+| v2.33 | 2026-11-19 | **BR-IP-ATD-011③**：待取是否硬拦改由 `InpatientPendingDispenseClinicalBindingPolicy`（默认仍硬拦；国基与待退一并放开，药房后置发药）；代码先行回写 |
+| v2.32 | 2026-11-11 | **BR-IP-ATD-004/005**：换床/互换允许窗放宽为结算前 `IN_PROGRESS`/`ON_HOLD`/`PENDING`（对齐 **DM-ADM-002 BR-ENC-023** / **DM v1.73**）；代码先行回写 |
+| v2.31 | 2026-10-21 | **BR-IP-ATD-011③ / BR-IP-ATD-015**：`PENDING_REFUND` 是否入出院门禁改由 `InpatientPendingRefundClinicalBindingPolicy`（默认仍纳入；国基院点可放开）；待取态不变；代码先行回写 |
+| v2.30 | 2026-10-20 | **BR-IP-ATD-010a**：出 Tab 按末次原床挂无活动床待出院/待结算/已结算患者（召回不强制占床）；**BR-IP-ATD-001** 入科空床仍强制无患者块；代码先行回写 |
 | v2.29 | 2026-10-17 | **IF-IP-NUR-ATD-08 / BR-IP-ATD-025**：取消办理出院（`PENDING→ON_HOLD/IN_PROGRESS`）；出 Tab 按钮；**EX-IP-ATD-310/311**；对齐 DM §6.1.19a |
 | v2.28 | 2026-09-29 | **BR-IP-ATD-011②**：TECH 执行科临时诊疗不计入护士临时净态（改由⑤ / EX-IP-ATD-309）；过滤后仅医技侧 Procedure 时护士临时不拦 |
 | v2.27 | 2026-09-29 | **BR-IP-ATD-011⑤**：出院改卡医技执行净态（+非自动扣库耗材发放）；不再读 `fee_confirmer_*`；临时净态仅计护士侧 Procedure |

@@ -3,8 +3,8 @@ import { PRINT_JSON_REWRITE_ENABLED } from '#/utils/print/print-json-rewrite.con
 
 /**
  * 住院输液贴：打印前改成固定高度的紧凑贴面。
- * 仅国基 override 打开 IP_INFUSION_LABEL_REWRITE_COMPACT 后才会改 JSON。
- * 红旗沿用库模板（姓名/年龄/入院时间，表头无「剂量」列）。
+ * 仅院点 override 打开 IP_INFUSION_LABEL_REWRITE_COMPACT 后才会改 JSON。
+ * 院点沿用库模板（姓名/年龄/入院时间，表头无「剂量」列）。
  */
 
 /** hiprint 坐标：1mm = 72/25.4 pt */
@@ -21,7 +21,7 @@ interface PrintPanelLike {
 
 /**
  * 药品表 formatter。
- * 按贴面剩余高度选字号，保证最多按两行药名排，行高固定，避免 hiprint 表格把第三支药打到下一张。
+ * 按贴面剩余高度选字号；药名/用法最多折两行，行高固定，避免第三支药被挤到下一张。
  */
 const INFUSION_LABEL_MEDS_FORMATTER = `function(title,value,options,printData){
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
@@ -37,32 +37,35 @@ for(var i=0;i<rows.length;i++){
 if(!clean.length){return '';}
 var boxH=Number(options&&options.height)||80;
 var boxW=Number(options&&options.width)||160;
-var nameW=Math.max(36, boxW*0.38-2);
-function nameLines(name,font){
+var nameW=Math.max(36, boxW*0.36-2);
+var usageW=Math.max(18, boxW*0.16-2);
+function wrapLines(text,font,colW){
   var width=0;
   var lines=1;
-  var raw=String(name||'');
+  var raw=String(text||'');
   for(var c=0;c<raw.length;c++){
     var cw=raw.charCodeAt(c)>255?font:font*0.55;
-    if(width>0&&width+cw>nameW){lines++;width=cw;}
+    if(width>0&&width+cw>colW){lines++;width=cw;}
     else{width+=cw;}
   }
   return lines;
 }
-function planOf(font,maxNameLines){
+function planOf(font,maxLines){
   var line=Math.round(font*1.15*10)/10;
   var header=line+1;
-  var row=line*maxNameLines+1;
-  return {font:font,line:line,header:header,row:row,total:header+clean.length*row,maxNameLines:maxNameLines};
+  var row=line*maxLines+1;
+  return {font:font,line:line,header:header,row:row,total:header+clean.length*row,maxLines:maxLines};
 }
 var font=9;
-var maxNameLines=2;
-var plan=planOf(font,maxNameLines);
+var plan=planOf(font,2);
 var guard=0;
 while(guard<12){
   var longest=1;
   for(var k=0;k<clean.length;k++){
-    var need=nameLines(clean[k].drugName,font);
+    var need=Math.max(
+      wrapLines(clean[k].drugName,font,nameW),
+      wrapLines(clean[k].usageText,font,usageW)
+    );
     if(need>longest){longest=need;}
   }
   var useLines=longest>2?2:longest;
@@ -73,9 +76,14 @@ while(guard<12){
   guard++;
 }
 var line=plan.line;
+var cellMaxH=line*plan.maxLines;
+var wrapDiv=function(align){
+  return 'padding:0 1pt;vertical-align:middle;overflow:hidden;text-align:'+align+';font-family:SimHei,黑体,sans-serif;font-weight:bold;';
+};
+var wrapInner='max-height:'+cellMaxH+'pt;overflow:hidden;word-break:break-all;line-height:'+line+'pt;font-family:SimHei,黑体,sans-serif;font-weight:bold;';
 var html='<div style="width:100%;height:100%;overflow:hidden;font-family:SimSun,宋体,sans-serif;color:#000;font-size:'+plan.font+'pt;line-height:'+line+'pt;">';
 html+='<table style="width:100%;border-collapse:collapse;table-layout:fixed;">';
-html+='<colgroup><col style="width:38%"><col style="width:22%"><col style="width:14%"><col style="width:12%"><col style="width:14%"></colgroup>';
+html+='<colgroup><col style="width:36%"><col style="width:20%"><col style="width:14%"><col style="width:14%"><col style="width:16%"></colgroup>';
 html+='<thead><tr style="height:'+plan.header+'pt;">';
 function th(text,align){return '<th style="border-bottom:0.6pt solid #000;padding:0 1pt;font-weight:normal;text-align:'+align+';white-space:nowrap;overflow:hidden;">'+text+'</th>';}
 html+=th('药品名称','left');
@@ -87,11 +95,11 @@ html+='</tr></thead><tbody style="font-family:SimHei,黑体,sans-serif;font-weig
 for(var r=0;r<clean.length;r++){
   var item=clean[r]||{};
   html+='<tr style="height:'+plan.row+'pt;">';
-  html+='<td style="padding:0 1pt;vertical-align:middle;overflow:hidden;font-family:SimHei,黑体,sans-serif;font-weight:bold;"><div style="max-height:'+(line*plan.maxNameLines)+'pt;overflow:hidden;word-break:break-all;line-height:'+line+'pt;font-family:SimHei,黑体,sans-serif;font-weight:bold;">'+esc(item.drugName)+'</div></td>';
+  html+='<td style="'+wrapDiv('left')+'"><div style="'+wrapInner+'">'+esc(item.drugName)+'</div></td>';
   html+='<td style="padding:0 1pt;vertical-align:middle;white-space:nowrap;overflow:hidden;text-align:left;font-family:SimHei,黑体,sans-serif;font-weight:bold;">'+esc(item.specText)+'</td>';
   html+='<td style="padding:0 1pt;vertical-align:middle;white-space:nowrap;overflow:hidden;text-align:center;font-family:SimHei,黑体,sans-serif;font-weight:bold;">'+esc(item.doseText)+'</td>';
   html+='<td style="padding:0 1pt;vertical-align:middle;white-space:nowrap;overflow:hidden;text-align:center;font-family:SimHei,黑体,sans-serif;font-weight:bold;">'+esc(item.totalQuantityText)+'</td>';
-  html+='<td style="padding:0 1pt;vertical-align:middle;white-space:nowrap;overflow:hidden;text-align:center;font-family:SimHei,黑体,sans-serif;font-weight:bold;">'+esc(item.usageText)+'</td>';
+  html+='<td style="'+wrapDiv('center')+'"><div style="'+wrapInner+'">'+esc(item.usageText)+'</div></td>';
   html+='</tr>';
 }
 html+='</tbody></table></div>';

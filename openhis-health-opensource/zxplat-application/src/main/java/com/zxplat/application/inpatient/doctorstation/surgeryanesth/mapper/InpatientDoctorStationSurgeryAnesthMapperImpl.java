@@ -86,6 +86,7 @@ public class InpatientDoctorStationSurgeryAnesthMapperImpl implements InpatientD
             header.setPrescriptionNo(entry.getKey());
             header.setStatusEnum(aggregateHeaderStatus(groupRows));
             header.setLineCount(groupRows.size());
+            header.setSurgerySourceKind(SurgeryAnesthApplyConstants.SURGERY_SOURCE_APPLY_FORM);
             if (carrier != null) {
                 header.setPlannedProcedureTime(carrier.getProcedureTime());
                 header.setNestedAnesthesiaPrescriptionNo(carrier.getNestedAnesthesiaPrescriptionNo());
@@ -435,7 +436,12 @@ public class InpatientDoctorStationSurgeryAnesthMapperImpl implements InpatientD
         item.setRateCode(trimToNull(rateCode));
         item.setExecutionCount(1);
         item.setCategoryEnum(ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST);
-        item.setTherapyEnum(TherapyType.TEMPORARY.getCode());
+        // 术前嘱托长/临：入参可空，默认临时（医嘱 Tab 分轨同源）
+        String therapyEnum = trimToNull(line.getTherapyEnum());
+        if (therapyEnum == null) {
+            therapyEnum = TherapyType.TEMPORARY.getCode();
+        }
+        item.setTherapyEnum(therapyEnum);
         item.setGenerateSourceEnum(GenerateSource.DOCTOR_PRESCRIPTION.getCode());
         item.setOrgId(context.getOrganizationId());
         item.setSortNumber(line.getSortNumber());

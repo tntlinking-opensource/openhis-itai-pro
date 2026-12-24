@@ -13,6 +13,7 @@ import {
   INV_ALL_DEPT_PHARMACIES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryDepartmentPurchaseRequest';
@@ -45,6 +46,10 @@ export interface LoadDeptPurchaseRequestFormInitResponse {
 export interface PageDeptPurchaseRequestsRequest {
   /** 目的科室药房；{@link DEP_CPR_ALL_DEPARTMENTS_PURPOSE_LOCATION_ID}（0）表示全部 */
   purposeLocationId: number | string;
+  /** 侧栏货位筛 */
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   statusEnum?: string;
   keyword?: string;
   applyTimeFrom?: string;
@@ -93,6 +98,8 @@ export interface DeptPurchaseRequestDetailLineDto {
   specification?: string;
   manufacturer?: string;
   productCatalog?: unknown;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string;
 }
 
 export interface GetDeptPurchaseRequestDetailResponse {
@@ -100,6 +107,7 @@ export interface GetDeptPurchaseRequestDetailResponse {
   typeEnum?: string;
   statusEnum?: string;
   purposeLocationId?: number | string;
+  purposeLocationStoreId?: number | string;
   purposeTypeEnum?: string;
   categoryEnum?: string;
   practitionerId?: number | string;
@@ -117,10 +125,13 @@ export interface DeptPurchaseRequestLineDto {
   price?: number;
   totalPrice?: number;
   remake?: string;
+  purposeLocationStoreId?: number | string;
 }
 
 export interface CreateDeptPurchaseRequestRequest {
   purposeLocationId: number | string;
+  /** @deprecated 行级 purposeLocationStoreId 为准 */
+  purposeLocationStoreId?: number | string;
   occurrenceTime: string;
   practitionerId?: number | string;
   categoryEnum?: string;
@@ -131,6 +142,8 @@ export interface CreateDeptPurchaseRequestRequest {
 export interface UpdateDeptPurchaseRequestRequest {
   busNo: string;
   purposeLocationId: number | string;
+  /** @deprecated 行级 purposeLocationStoreId 为准 */
+  purposeLocationStoreId?: number | string;
   occurrenceTime: string;
   practitionerId?: number | string;
   categoryEnum?: string;
@@ -236,6 +249,9 @@ export async function pageDeptPurchaseRequestsApi(body: PageDeptPurchaseRequests
 /** 工作站左侧列表：未选科室药房 → purposeLocationId=0；日期在前端按 occurrence/apply 筛。 */
 export async function pageDeptPurchaseRequestWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
   applyTimeEnd?: string;
@@ -243,7 +259,12 @@ export async function pageDeptPurchaseRequestWorkbenchListApi(params?: {
   pageSize?: number;
 }): Promise<{ records: DeptPurchaseRequestListRowDto[]; total: number }> {
   const pid = resolveWorkbenchListPurposeLocationId(params?.purposeLocationId);
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageDeptPurchaseRequestsApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId: pid,
     keyword: params?.keyword?.trim() || undefined,
     pageNo: params?.pageNo ?? 1,

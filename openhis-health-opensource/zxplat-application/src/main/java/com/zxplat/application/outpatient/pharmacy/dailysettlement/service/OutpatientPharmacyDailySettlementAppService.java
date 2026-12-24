@@ -158,6 +158,10 @@ public class OutpatientPharmacyDailySettlementAppService {
             this.pharmacyDailySettlementPreviewAssembler.buildKeyDrugTypeOptions();
         List<OptionDto> medicinePropertyOptions =
             this.pharmacyDailySettlementPreviewAssembler.buildMedicinePropertyOptions();
+        // Pre：药品目录类型（西药/中成药等；品规销售排名筛选，仅影响展示）
+        List<OptionDto> categoryOptions =
+            this.terminologyOptionLoader.loadOptions(
+                TerminologyCodeSystemNameConstants.MEDICATION_CATEGORY_CODE);
         String defaultDateFrom = defaultFrom.format(GeneralSharedConstants.DATE_TIME_FORMATTER);
         String defaultDateTo = defaultTo.format(GeneralSharedConstants.DATE_TIME_FORMATTER);
         // Asm：只读初始化
@@ -167,7 +171,8 @@ public class OutpatientPharmacyDailySettlementAppService {
             pharmacyOptions,
             practitionerOptions,
             keyDrugTypeOptions,
-            medicinePropertyOptions);
+            medicinePropertyOptions,
+            categoryOptions);
     }
 
     /**

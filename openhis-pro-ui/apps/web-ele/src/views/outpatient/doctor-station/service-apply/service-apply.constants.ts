@@ -33,3 +33,35 @@ export const SERVICE_APPLY_CATALOG_PAGE_SIZE = 50;
 export function isServiceApplyDetailRequired(_kind: ServiceApplyKind): boolean {
   return false;
 }
+
+/** 住院申请单行：临时医嘱 */
+export const SERVICE_APPLY_THERAPY_TEMPORARY = 'TEMPORARY';
+
+/** 住院申请单行：长期医嘱 */
+export const SERVICE_APPLY_THERAPY_LONG_TERM = 'LONG_TERM';
+
+/**
+ * 规范化申请单行治疗类型：仅识别长期，其余回落临时。
+ *
+ * @param raw 行上 therapyTypeCode
+ */
+export function resolveServiceApplyLineTherapyTypeCode(
+  raw: null | string | undefined,
+): string {
+  const code = String(raw ?? '')
+    .trim()
+    .toUpperCase();
+  if (code === SERVICE_APPLY_THERAPY_LONG_TERM) {
+    return SERVICE_APPLY_THERAPY_LONG_TERM;
+  }
+  return SERVICE_APPLY_THERAPY_TEMPORARY;
+}
+
+/**
+ * 当前行是否按长期医嘱开立（用 code，不用展示文案）。
+ *
+ * @param raw 行上 therapyTypeCode
+ */
+export function isServiceApplyLongTermLine(raw: null | string | undefined): boolean {
+  return resolveServiceApplyLineTherapyTypeCode(raw) === SERVICE_APPLY_THERAPY_LONG_TERM;
+}

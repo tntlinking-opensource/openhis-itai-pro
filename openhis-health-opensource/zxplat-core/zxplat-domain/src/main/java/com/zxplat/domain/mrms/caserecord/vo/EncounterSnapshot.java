@@ -52,6 +52,9 @@ public class EncounterSnapshot {
     /** 入院途径字典码（4401 adm_way；与登记 in_way_code 同口径）。 */
     private String admWayCode;
 
+    /** 治疗类别字典码（4401 trt_type；与登记 {@code adm_encounter.trt_type_code} 同口径）。 */
+    private String trtTypeCode;
+
     /**
      * 医疗付费方式码（国标 1～9）。
      *

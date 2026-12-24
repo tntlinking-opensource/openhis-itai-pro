@@ -18,8 +18,8 @@ public interface DocumentDetailExportConstants {
     /** 全量拉取/合计/导出分页步长。 */
     int EXPORT_PAGE_SIZE = 500;
 
-    /** 导出最大明细行数；超出失败 {@code INV_DDC_205}。 */
-    int EXPORT_MAX_ROWS = 100000;
+    /** 导出最大明细行数（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）；超出失败 {@code INV_DDC_205}。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /**
      * 导出/展示模式：明细行平铺（默认；与历史客户端兼容）。

@@ -5,6 +5,7 @@
 package com.zxplat.application.shared.advice;
 
 import com.zxplat.domain.share.constants.DoctorStationAdviceConstants;
+import com.zxplat.domain.share.constants.EntrustTypeConstants;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.enums.TherapyType;
@@ -132,5 +133,74 @@ public class InpatientEntrustOrderGateSupport {
                 DoctorStationAdviceConstants.EX_ORD_308,
                 DoctorStationAdviceConstants.MSG_OUTPATIENT_ENTRUST_FORBIDDEN);
         }
+    }
+
+    /**
+     * 是否手术嘱托（类目 52 + {@link EntrustTypeConstants#SURGERY}）。
+     *
+     * @param categoryEnum    类目 code
+     * @param activityName    活动名（可空）
+     * @param entrustTypeEnum 嘱托细分类型
+     * @return true=手术嘱托身份
+     */
+    public boolean isSurgeryEntrust(String categoryEnum, String activityName, String entrustTypeEnum) {
+        if (!isEntrustActivity(categoryEnum, activityName)) {
+            return false;
+        }
+        return EntrustTypeConstants.SURGERY.equals(StringUtils.trimToNull(entrustTypeEnum));
+    }
+
+    /**
+     * 手术嘱托写前 Gate：仅临时 therapy；类型码白名单。
+     *
+     * <p>非法类型码拒绝；手术嘱托非临时拒绝；非嘱托行带类型由领域层再拦。</p>
+     *
+     * @param categoryEnum    类目
+     * @param activityName    活动名
+     * @param entrustTypeEnum 细分类型
+     * @param therapyEnum     长临 therapy
+     * @throws BusinessException 手术嘱托非临时或类型非法
+     */
+    public void assertSurgeryEntrustRules(
+        String categoryEnum,
+        String activityName,
+        String entrustTypeEnum,
+        String therapyEnum
+    ) {
+        String type = StringUtils.trimToNull(entrustTypeEnum);
+        // 空类型：普通嘱托，本 Gate 放行
+        if (type == null) {
+            return;
+        }
+        // 白名单：手术 / 自带药
+        if (!EntrustTypeConstants.SURGERY.equals(type)
+            && !EntrustTypeConstants.SELF_BROUGHT_MED.equals(type)) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_306,
+                DoctorStationAdviceConstants.MSG_ENTRUST_TYPE_INVALID);
+        }
+        // 非嘱托行禁止带类型（与领域一致，应用层提前给出可读提示）
+        if (!isEntrustActivity(categoryEnum, activityName)) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_306,
+                DoctorStationAdviceConstants.MSG_ENTRUST_TYPE_ONLY_ON_ENTRUST);
+        }
+        // 手术嘱托强制临时（与申请单术式临嘱同口径）
+        if (EntrustTypeConstants.SURGERY.equals(type)
+            && !TherapyType.TEMPORARY.getCode().equals(StringUtils.trimToNull(therapyEnum))) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_306,
+                DoctorStationAdviceConstants.MSG_SURGERY_ENTRUST_TEMPORARY_ONLY);
+        }
+    }
+
+    /**
+     * 规范化嘱托细分类型：trim；非法已由 {@link #assertSurgeryEntrustRules} 拒绝。
+     *
+     * @param entrustTypeEnum 原始类型
+     * @return trim 后类型；空白为 null
+     */
+    public String normalizeEntrustTypeEnum(String entrustTypeEnum) {
+        return StringUtils.trimToNull(entrustTypeEnum);
     }
 }

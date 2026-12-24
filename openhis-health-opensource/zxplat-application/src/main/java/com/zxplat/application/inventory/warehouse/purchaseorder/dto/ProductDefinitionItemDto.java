@@ -4,7 +4,10 @@
  */
 package com.zxplat.application.inventory.warehouse.purchaseorder.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.domain.share.product.dto.ProductDefinitionCatalogUnitBandDto;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -98,4 +101,14 @@ public class ProductDefinitionItemDto {
 
     /** 五笔检索码：与读模型检索列一致。 */
     private String wbStr;
+    /** 源货位（库存行只读）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 目的货位默认/手选。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
 }

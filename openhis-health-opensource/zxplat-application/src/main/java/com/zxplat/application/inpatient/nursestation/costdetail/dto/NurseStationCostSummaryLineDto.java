@@ -58,6 +58,18 @@ public class NurseStationCostSummaryLineDto {
     @Schema(description = "医保等级展示名")
     private String chrgitmLvText;
 
+    /**
+     * 病案结算类型编码（术语 {@code mr_settlement_type_code}；汇总筛选与明细同源）。
+     */
+    @Schema(description = "病案结算类型编码")
+    private String mrSettlementTypeCode;
+
+    /**
+     * 病案结算类型展示名（页面「病案结算项」列；打印不输出本字段）。
+     */
+    @Schema(description = "病案结算类型展示名")
+    private String mrSettlementTypeDisplay;
+
     /** 展示单价。 */
     @Schema(description = "展示单价")
     private BigDecimal unitPrice;
@@ -69,6 +81,14 @@ public class NurseStationCostSummaryLineDto {
     /** 满包装整数数量。 */
     @Schema(description = "满包装整数数量")
     private Integer packageQuantity;
+
+    /**
+     * 诊疗子账单同一父套餐重复次数（SUMMARY；&gt;1 时数量列展示「(×N)」；普通行不填）。
+     *
+     * <p>仅同槽各位数量单位一致时回填；数量不等时不填，数量列改出组合计（与金额轧差自洽）。</p>
+     */
+    @Schema(description = "诊疗子账单父套餐重复次数；>1 且同槽数量一致时数量列缀 (×N)")
+    private Integer packageRepeatCount;
 
     /** 拆零余量。 */
     @Schema(description = "拆零余量")

@@ -2,6 +2,7 @@
 import type { NurseStationModulePatient } from '../components/nurse-station-module-patient.types';
 
 import type {
+  NurseStationCostDetailFilterOptionDto,
   NurseStationCostDetailLineDto,
   NurseStationCostDetailPresentationMode,
   NurseStationCostDetailPresentationOptionDto,
@@ -12,8 +13,9 @@ import type {
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
+import { useDebounceFn } from '@vueuse/core';
 import dayjs from 'dayjs';
-import { ElButton, ElMessage } from 'element-plus';
+import { ElMessage } from 'element-plus';
 
 import {
   httpLoadNurseStationCostDetailPageInit,
@@ -30,6 +32,7 @@ import InsuranceProgressDialog from '#/chs/components/insurance-progress-dialog.
 import type { DetailAuditRemindDialogExpose } from '#/chs/composables/use-detail-audit-gate';
 import {
   buildClinicalPreSettleInsuranceBreakdown,
+  resolveClinicalPreSettleHeroPayable,
   resolveClinicalPreSettlePrepayOffset,
   runInpatientClinicalPreSettle,
 } from '#/chs/composables/use-inpatient-clinical-pre-settle';
@@ -45,7 +48,6 @@ import {
 } from '../components/build-nurse-station-sticky-patient-info';
 import { loadPrintPendingRows } from '../print-center/load-print-pending';
 import { printInpatientPrintCenter } from '../print-center/print-center-print';
-import { INPATIENT_SURGERY_ANESTH_ENABLED } from '#/views/inpatient/surgery-anesth/inpatient-surgery-anesth.config';
 
 import {
   isCostDetailPresentationMode,
@@ -70,6 +72,11 @@ interface Props {
   preferredStatusEnum?: NurseStationCostDetailStatusFilter;
   /** 隐藏「完整预结算」工具条（病案费用清单等只读场景） */
   hideClinicalPreSettle?: boolean;
+  /**
+   * 手麻工作站费用域：强制手术/麻醉统计过滤（护士站勿传）。
+   * surgery → surgeryStatisticsOnly；anesthesia → anesthesiaStatisticsOnly。
+   */
+  statisticsDomain?: 'anesthesia' | 'none' | 'surgery';
 }
 
 defineOptions({
@@ -83,6 +90,7 @@ const props = withDefaults(defineProps<Props>(), {
   preferredDateTo: undefined,
   preferredStatusEnum: undefined,
   hideClinicalPreSettle: false,
+  statisticsDomain: 'none',
 });
 
 const DEFAULT_PRESENTATION_OPTIONS: NurseStationCostDetailPresentationOptionDto[] = [
@@ -100,9 +108,9 @@ const DEFAULT_STATUS_FILTER: NurseStationCostDetailStatusFilter = 'PENDING_SETTL
 const costDetailQuickDay = ref<CostDetailQuickDay>('');
 const costDetailDateRange = ref<string[]>([]);
 const costDetailKeyword = ref('');
+const costDetailCategoryCodes = ref<string[]>([]);
+const costDetailMrSettlementTypeCodes = ref<string[]>([]);
 const costDetailStatusEnum = ref<NurseStationCostDetailStatusFilter>(DEFAULT_STATUS_FILTER);
-/** 麻醉统计：默认关；勾选后仅麻醉申请执行费用 + 挂麻醉申请父项的手麻计费 */
-const costDetailAnesthesiaStatisticsOnly = ref(false);
 const presentationMode = ref<NurseStationCostDetailPresentationMode>('DETAIL');
 const presentationOptions = ref<NurseStationCostDetailPresentationOptionDto[]>(
   DEFAULT_PRESENTATION_OPTIONS,
@@ -110,9 +118,13 @@ const presentationOptions = ref<NurseStationCostDetailPresentationOptionDto[]>(
 const statusFilterOptions = ref<NurseStationCostDetailPresentationOptionDto[]>(
   DEFAULT_STATUS_FILTER_OPTIONS,
 );
+const categoryFilterOptions = ref<NurseStationCostDetailFilterOptionDto[]>([]);
+const mrSettlementTypeFilterOptions = ref<NurseStationCostDetailFilterOptionDto[]>([]);
 const detailLines = ref<NurseStationCostDetailLineDto[]>([]);
 const summaryLines = ref<NurseStationCostSummaryLineDto[]>([]);
 const totals = ref<NurseStationCostDetailTotalsDto | null>(null);
+/** 住院就诊合计（手麻统计场景由后端 encounterTotals 回填） */
+const encounterTotals = ref<NurseStationCostDetailTotalsDto | null>(null);
 const pageInitialized = ref(false);
 /** 费用清单打印中 */
 const printingFeeList = ref(false);
@@ -142,6 +154,25 @@ const queryRequest = useRequest(httpQueryNurseStationInpatientCostDetail, { manu
 
 /** 费用明细要求左侧患者单选。 */
 const canOperateCostDetail = computed(() => props.patients.length === 1);
+
+/** 与行同口径合计标签：手术/麻醉域过滤时区分「手术合计」「麻醉合计」。 */
+const domainGrandTotalLabel = computed(() => {
+  if (props.statisticsDomain === 'surgery') {
+    return '手术合计';
+  }
+  if (props.statisticsDomain === 'anesthesia') {
+    return '麻醉合计';
+  }
+  return '总合计';
+});
+
+/** 完整预结算工具条说明：手术站强调试算覆盖整次住院待结算，非仅手术明细。 */
+const clinicalPreSettleToolbarHint = computed(() => {
+  if (props.statisticsDomain === 'surgery') {
+    return '试算整次住院待结算医保金额（3101→2303），不落账；下方明细仍为手术费用；正式结算须护士出院后到收费处办理';
+  }
+  return '可随时试算医保金额（3101→2303），不落账；正式结算仍须护士出院后到收费处办理';
+});
 
 /** 当前选中就诊与患者主键（单选场景）。 */
 const selectedPatientContext = computed(() => {
@@ -201,13 +232,60 @@ function syncQuickDayFromDateRange() {
   costDetailQuickDay.value = '';
 }
 
-/** 将服务端默认日期与费用状态筛选写入查询条件。 */
+/**
+ * 住院期间费用默认日窗：入院日（无则入科日）～出院日；在院未出院则止于今日。
+ *
+ * @param patient 当前单选患者
+ */
+function resolveHospitalStayCostDateRange(
+  patient: NurseStationModulePatient,
+): [string, string] {
+  const today = dayjs().format('YYYY-MM-DD');
+  const admissionDay = String(patient.admissionAt ?? patient.inWardAt ?? '')
+    .trim()
+    .slice(0, 10);
+  const dischargeDay = String(patient.dischargeAt ?? '').trim().slice(0, 10);
+  const dateFrom = admissionDay || today;
+  let dateTo = today;
+  if (dischargeDay) {
+    // 已出院：止于出院日；出院日落在未来时回落今日，避免空窗
+    if (!dayjs(dischargeDay).isAfter(dayjs(today), 'day')) {
+      dateTo = dischargeDay;
+    }
+  }
+  if (dayjs(dateFrom).isAfter(dayjs(dateTo), 'day')) {
+    return [dateTo, dateTo];
+  }
+  return [dateFrom, dateTo];
+}
+
+/**
+ * 写入住院期间默认日窗；外嵌 preferredDateFrom/To（病案入院～出院）优先不覆盖。
+ *
+ * @param patient 当前单选患者
+ */
+function applyHospitalStayCostDateRange(patient: NurseStationModulePatient) {
+  const preferredFrom = props.preferredDateFrom?.trim().slice(0, 10);
+  const preferredTo = props.preferredDateTo?.trim().slice(0, 10);
+  if (preferredFrom && preferredTo) {
+    costDetailDateRange.value = [preferredFrom, preferredTo];
+  } else {
+    costDetailDateRange.value = resolveHospitalStayCostDateRange(patient);
+  }
+  syncQuickDayFromDateRange();
+}
+
+/** 将服务端默认状态筛选写入查询条件；日期改由住院期间日窗驱动。 */
 function applyPageInitDefaults(dateFrom?: string, dateTo?: string, defaultStatusEnum?: string) {
   const preferredFrom = props.preferredDateFrom?.trim().slice(0, 10);
   const preferredTo = props.preferredDateTo?.trim().slice(0, 10);
-  // 病案等外嵌场景：优先入院～出院日，避免默认「今日」查空
+  // 病案等外嵌：优先入院～出院；否则有单选患者用住院期间，无患者才回落 init/今日
   if (preferredFrom && preferredTo) {
     costDetailDateRange.value = [preferredFrom, preferredTo];
+  } else if (selectedPatientContext.value) {
+    costDetailDateRange.value = resolveHospitalStayCostDateRange(
+      selectedPatientContext.value.patient,
+    );
   } else {
     const from = dateFrom?.trim();
     const to = dateTo?.trim();
@@ -239,11 +317,13 @@ async function loadPageInit() {
     data.presentationOptions?.length > 0 ? data.presentationOptions : DEFAULT_PRESENTATION_OPTIONS;
   statusFilterOptions.value =
     data.statusFilterOptions?.length > 0 ? data.statusFilterOptions : DEFAULT_STATUS_FILTER_OPTIONS;
+  categoryFilterOptions.value = data.categoryOptions ?? [];
+  mrSettlementTypeFilterOptions.value = data.mrSettlementTypeOptions ?? [];
   applyPageInitDefaults(data.dateFrom, data.dateTo, data.defaultStatusEnum);
   pageInitialized.value = true;
 }
 
-/** 按快捷日切换日期区间。 */
+/** 按快捷日切换日期区间并即查（单选组属非文本控件，改了就查）。 */
 function handleCostDetailQuickDayChange(day: CostDetailQuickDay) {
   if (day !== 'today' && day !== 'yesterday') {
     return;
@@ -252,12 +332,61 @@ function handleCostDetailQuickDayChange(day: CostDetailQuickDay) {
   const targetDay = day === 'today' ? dayjs() : dayjs().subtract(1, 'day');
   const dateText = targetDay.format('YYYY-MM-DD');
   costDetailDateRange.value = [dateText, dateText];
+  // 未单选患者时只回填日期，不弹提示（等选患者后重置/查询再查）
+  if (!selectedPatientContext.value) {
+    return;
+  }
+  void handleCostDetailQuery();
 }
 
-/** 用户改日期区间：清掉「今日/昨日」高亮，打印按所选区间走。 */
+/** 用户改日期区间并即查：清掉「今日/昨日」高亮，打印按所选区间走。 */
 function handleCostDetailDateRangeChange(value: string[] | null) {
   costDetailDateRange.value = Array.isArray(value) ? value : [];
   syncQuickDayFromDateRange();
+  // 日期属非文本控件：区间选满（起止都有）才即查；清空/只选一边/起止倒置时不打扰
+  const [dateFrom, dateTo] = costDetailDateRange.value;
+  if (!dateFrom || !dateTo || !selectedPatientContext.value) {
+    return;
+  }
+  if (dayjs(dateFrom).isAfter(dayjs(dateTo))) {
+    return;
+  }
+  void handleCostDetailQuery();
+}
+
+/** 用户改费用状态筛选并即查（下拉属非文本控件，改了就查）。 */
+function handleCostDetailStatusEnumChange(value: NurseStationCostDetailStatusFilter) {
+  if (costDetailStatusEnum.value === value) {
+    return;
+  }
+  costDetailStatusEnum.value = value;
+  // 未单选患者时只记录状态，不弹提示
+  if (!selectedPatientContext.value) {
+    return;
+  }
+  void handleCostDetailQuery();
+}
+
+/**
+ * 多选筛选收口后防抖重查：连点勾选不连打 IF-02，等 400ms 静默再查。
+ */
+const debouncedCostDetailQueryAfterMultiFilter = useDebounceFn(() => {
+  if (!selectedPatientContext.value) {
+    return;
+  }
+  void handleCostDetailQuery();
+}, 400);
+
+/** 用户改类型筛选：只回写条件，防抖后再查（避免多选每次勾选都打接口）。 */
+function handleCostDetailCategoryCodesChange(value: string[]) {
+  costDetailCategoryCodes.value = Array.isArray(value) ? value : [];
+  debouncedCostDetailQueryAfterMultiFilter();
+}
+
+/** 用户改病案结算项筛选：只回写条件，防抖后再查。 */
+function handleCostDetailMrSettlementTypeCodesChange(value: string[]) {
+  costDetailMrSettlementTypeCodes.value = Array.isArray(value) ? value : [];
+  debouncedCostDetailQueryAfterMultiFilter();
 }
 
 /** 切换明细/汇总展示模式后重新查询。 */
@@ -269,19 +398,18 @@ function handlePresentationModeChange(mode: NurseStationCostDetailPresentationMo
   void handleCostDetailQuery();
 }
 
-/** 重置筛选条件为今日待结算并重查。 */
+/** 重置筛选条件：住院期间待结算（有患者）或今日，并重查。 */
 function handleCostDetailReset() {
-  handleCostDetailQuickDayChange('today');
+  const patient = selectedPatientContext.value?.patient;
+  if (patient) {
+    applyHospitalStayCostDateRange(patient);
+  } else {
+    handleCostDetailQuickDayChange('today');
+  }
   costDetailStatusEnum.value = DEFAULT_STATUS_FILTER;
   costDetailKeyword.value = '';
-  costDetailAnesthesiaStatisticsOnly.value = false;
-  void handleCostDetailQuery();
-}
-
-/** 麻醉统计勾选变化：立刻按全量/麻醉相关重查（无需再点查询）。 */
-function handleAnesthesiaStatisticsChange(value: boolean) {
-  // 显式落盘后再查，避免与 v-model 时序交错仍带旧开关
-  costDetailAnesthesiaStatisticsOnly.value = value === true;
+  costDetailCategoryCodes.value = [];
+  costDetailMrSettlementTypeCodes.value = [];
   void handleCostDetailQuery();
 }
 
@@ -310,8 +438,9 @@ function resolvePrintDateRange(): null | { dateFrom: string; dateTo: string } {
   return { dateFrom, dateTo };
 }
 
-/** 按当前日期区间打印住院费用清单 */
-async function handlePrintFeeList() {
+/** 按当前日期区间打印或预览住院费用清单 */
+async function handlePrintFeeList(payload?: { preview?: boolean }) {
+  const preview = payload?.preview === true;
   if (!canOperateCostDetail.value || props.patients.length !== 1) {
     ElMessage.warning('费用清单仅支持单选患者，请在左侧只勾选 1 位患者');
     return;
@@ -335,7 +464,6 @@ async function handlePrintFeeList() {
       dateTo,
       executionDeadline: `${dateTo} 23:59:59`,
       costStatusEnum: costDetailStatusEnum.value,
-      anesthesiaStatisticsOnly: costDetailAnesthesiaStatisticsOnly.value === true,
     });
     if (selectedRows.length <= 0) {
       ElMessage.warning('暂无「费用清单」可打印数据');
@@ -349,9 +477,16 @@ async function handlePrintFeeList() {
       dateTo,
       executionDeadline: `${dateTo} 23:59:59`,
       costStatusEnum: costDetailStatusEnum.value,
-      anesthesiaStatisticsOnly: costDetailAnesthesiaStatisticsOnly.value === true,
+      costKeyword: costDetailKeyword.value.trim() || undefined,
+      costCategoryCodes:
+        costDetailCategoryCodes.value.length > 0 ? [...costDetailCategoryCodes.value] : undefined,
+      costMrSettlementTypeCodes:
+        costDetailMrSettlementTypeCodes.value.length > 0
+          ? [...costDetailMrSettlementTypeCodes.value]
+          : undefined,
+      preview,
     });
-    if (result.ok) {
+    if (result.ok && !preview) {
       ElMessage.success(`已发送打印：费用清单，共 ${result.count} 份`);
     }
   } finally {
@@ -359,8 +494,9 @@ async function handlePrintFeeList() {
   }
 }
 
-/** 按当前日期区间打印住院费用明细单（DETAIL 流水，按分类分组，无分类合计） */
-async function handlePrintFeeDetail() {
+/** 按当前日期区间打印或预览住院费用明细单（DETAIL 流水，按分类分组，无分类合计） */
+async function handlePrintFeeDetail(payload?: { preview?: boolean }) {
+  const preview = payload?.preview === true;
   if (!canOperateCostDetail.value || props.patients.length !== 1) {
     ElMessage.warning('费用明细单仅支持单选患者，请在左侧只勾选 1 位患者');
     return;
@@ -383,7 +519,6 @@ async function handlePrintFeeDetail() {
       dateTo,
       executionDeadline: `${dateTo} 23:59:59`,
       costStatusEnum: costDetailStatusEnum.value,
-      anesthesiaStatisticsOnly: costDetailAnesthesiaStatisticsOnly.value === true,
     });
     if (selectedRows.length <= 0) {
       ElMessage.warning('暂无「费用明细单」可打印数据');
@@ -397,9 +532,16 @@ async function handlePrintFeeDetail() {
       dateTo,
       executionDeadline: `${dateTo} 23:59:59`,
       costStatusEnum: costDetailStatusEnum.value,
-      anesthesiaStatisticsOnly: costDetailAnesthesiaStatisticsOnly.value === true,
+      costKeyword: costDetailKeyword.value.trim() || undefined,
+      costCategoryCodes:
+        costDetailCategoryCodes.value.length > 0 ? [...costDetailCategoryCodes.value] : undefined,
+      costMrSettlementTypeCodes:
+        costDetailMrSettlementTypeCodes.value.length > 0
+          ? [...costDetailMrSettlementTypeCodes.value]
+          : undefined,
+      preview,
     });
-    if (result.ok) {
+    if (result.ok && !preview) {
       ElMessage.success(`已发送打印：费用明细单，共 ${result.count} 份`);
     }
   } finally {
@@ -433,6 +575,11 @@ function resolveQueryPayload() {
   }
   // 关键字 trim 后空串不传，避免后端无意义过滤
   const keyword = costDetailKeyword.value.trim();
+  const categoryCodes = costDetailCategoryCodes.value.filter((code) => String(code ?? '').trim());
+  const mrSettlementTypeCodes = costDetailMrSettlementTypeCodes.value.filter((code) =>
+    String(code ?? '').trim(),
+  );
+  const domain = props.statisticsDomain;
   return {
     encounterId: context.encounterId,
     patientId: context.patientId,
@@ -441,8 +588,107 @@ function resolveQueryPayload() {
     presentationMode: presentationMode.value,
     statusEnum: costDetailStatusEnum.value,
     keyword: keyword || undefined,
-    anesthesiaStatisticsOnly:
-      costDetailAnesthesiaStatisticsOnly.value === true ? true : undefined,
+    categoryCodes: categoryCodes.length > 0 ? categoryCodes : undefined,
+    mrSettlementTypeCodes:
+      mrSettlementTypeCodes.length > 0 ? mrSettlementTypeCodes : undefined,
+    // 手术站/麻醉站费用清单强制域过滤
+    ...(domain === 'surgery' ? { surgeryStatisticsOnly: true } : {}),
+    ...(domain === 'anesthesia' ? { anesthesiaStatisticsOnly: true } : {}),
+  };
+}
+
+/**
+ * 合并筛选项：按 value 去重，后写不覆盖先写（保留已展示文案）。
+ *
+ * @param current 当前下拉
+ * @param incoming 新选项
+ */
+function mergeFilterOptions(
+  current: NurseStationCostDetailFilterOptionDto[],
+  incoming: NurseStationCostDetailFilterOptionDto[] | undefined,
+): NurseStationCostDetailFilterOptionDto[] {
+  if (!incoming || incoming.length <= 0) {
+    return current;
+  }
+  const byValue = new Map<string, NurseStationCostDetailFilterOptionDto>();
+  for (const option of current) {
+    const value = String(option.value ?? '').trim();
+    if (!value) {
+      continue;
+    }
+    byValue.set(value, option);
+  }
+  for (const option of incoming) {
+    const value = String(option.value ?? '').trim();
+    if (!value || byValue.has(value)) {
+      continue;
+    }
+    byValue.set(value, {
+      value,
+      label: String(option.label ?? value).trim() || value,
+    });
+  }
+  return [...byValue.values()];
+}
+
+/**
+ * 从本页合计/行数据兜底拼类型与病案结算项选项（init 术语空、旧后端未回筛选项时仍有下拉）。
+ */
+function collectFilterOptionsFromLoadedRows(
+  nextTotals: NurseStationCostDetailTotalsDto | null,
+  nextDetailLines: NurseStationCostDetailLineDto[],
+  nextSummaryLines: NurseStationCostSummaryLineDto[],
+): {
+  categoryOptions: NurseStationCostDetailFilterOptionDto[];
+  mrSettlementTypeOptions: NurseStationCostDetailFilterOptionDto[];
+} {
+  const categoryByCode = new Map<string, NurseStationCostDetailFilterOptionDto>();
+  const mrByCode = new Map<string, NurseStationCostDetailFilterOptionDto>();
+  for (const item of nextTotals?.categoryTotals ?? []) {
+    const value = String(item.categoryCode ?? '').trim();
+    if (!value || categoryByCode.has(value)) {
+      continue;
+    }
+    categoryByCode.set(value, {
+      value,
+      label: String(item.categoryDisplay ?? value).trim() || value,
+    });
+  }
+  for (const line of nextDetailLines) {
+    const categoryCode = String(line.categoryCode ?? '').trim();
+    if (categoryCode && !categoryByCode.has(categoryCode)) {
+      categoryByCode.set(categoryCode, {
+        value: categoryCode,
+        label: String(line.categoryDisplay ?? categoryCode).trim() || categoryCode,
+      });
+    }
+    const mrCode = String(line.mrSettlementTypeCode ?? '').trim();
+    if (mrCode && !mrByCode.has(mrCode)) {
+      mrByCode.set(mrCode, {
+        value: mrCode,
+        label: String(line.mrSettlementTypeDisplay ?? mrCode).trim() || mrCode,
+      });
+    }
+  }
+  for (const line of nextSummaryLines) {
+    const categoryCode = String(line.categoryCode ?? '').trim();
+    if (categoryCode && !categoryByCode.has(categoryCode)) {
+      categoryByCode.set(categoryCode, {
+        value: categoryCode,
+        label: String(line.categoryDisplay ?? categoryCode).trim() || categoryCode,
+      });
+    }
+    const mrCode = String(line.mrSettlementTypeCode ?? '').trim();
+    if (mrCode && !mrByCode.has(mrCode)) {
+      mrByCode.set(mrCode, {
+        value: mrCode,
+        label: String(line.mrSettlementTypeDisplay ?? mrCode).trim() || mrCode,
+      });
+    }
+  }
+  return {
+    categoryOptions: [...categoryByCode.values()],
+    mrSettlementTypeOptions: [...mrByCode.values()],
   };
 }
 
@@ -459,12 +705,28 @@ async function handleCostDetailQuery() {
   detailLines.value = data.detailLines ?? [];
   summaryLines.value = data.summaryLines ?? [];
   totals.value = data.totals ?? null;
+  // 手麻统计响应才有住院合计；护士站普通查询保持空
+  encounterTotals.value = data.encounterTotals ?? null;
   if (isCostDetailPresentationMode(data.presentationMode)) {
     presentationMode.value = data.presentationMode;
   }
+  // 下拉优先用查询响应本窗选项；再合并行/合计兜底，避免术语空表「没有下拉」
+  const fromRows = collectFilterOptionsFromLoadedRows(
+    totals.value,
+    detailLines.value,
+    summaryLines.value,
+  );
+  categoryFilterOptions.value = mergeFilterOptions(
+    mergeFilterOptions(categoryFilterOptions.value, data.categoryOptions),
+    fromRows.categoryOptions,
+  );
+  mrSettlementTypeFilterOptions.value = mergeFilterOptions(
+    mergeFilterOptions(mrSettlementTypeFilterOptions.value, data.mrSettlementTypeOptions),
+    fromRows.mrSettlementTypeOptions,
+  );
 }
 
-/** 左侧患者切换为单选时自动刷新费用数据。 */
+/** 左侧患者切换为单选时：按该患者住院期间重置日窗并刷新费用。 */
 watch(
   () => selectedPatientContext.value?.encounterId,
   (encounterId, prevEncounterId) => {
@@ -472,6 +734,9 @@ watch(
       detailLines.value = [];
       summaryLines.value = [];
       totals.value = null;
+      encounterTotals.value = null;
+      costDetailCategoryCodes.value = [];
+      costDetailMrSettlementTypeCodes.value = [];
       return;
     }
     // 挂载首帧由 onMounted 查询，避免与 watch 重复弹错
@@ -481,6 +746,10 @@ watch(
     if (encounterId === prevEncounterId) {
       return;
     }
+    const patient = selectedPatientContext.value?.patient;
+    if (patient) {
+      applyHospitalStayCostDateRange(patient);
+    }
     void handleCostDetailQuery();
   },
 );
@@ -488,6 +757,8 @@ watch(
 onMounted(async () => {
   await loadPageInit();
   if (selectedPatientContext.value) {
+    // 单选已在：按住院期间覆盖 init 的「当日」，再查全住院费用
+    applyHospitalStayCostDateRange(selectedPatientContext.value.patient);
     await handleCostDetailQuery();
   }
   document.addEventListener('visibilitychange', handleCostDetailVisibilityChange);
@@ -511,7 +782,20 @@ function handleCostDetailVisibilityChange() {
   void handleCostDetailQuery();
 }
 
-/** 完整预结算：不读卡，3101→2301→2303 仅展示金额 */
+/**
+ * 完整预结算前：住院期间日起 + 止日外延 2 年并静默重查，
+ * 盖住次日已落账待结，使页面总合计与预结算/上传同源。
+ */
+async function widenCostDetailDateWindowForClinicalPreSettle(patient: NurseStationModulePatient) {
+  applyHospitalStayCostDateRange(patient);
+  const [dateFrom] = costDetailDateRange.value;
+  const dateTo = dayjs().add(2, 'year').format('YYYY-MM-DD');
+  costDetailDateRange.value = [dateFrom || dayjs().format('YYYY-MM-DD'), dateTo];
+  syncQuickDayFromDateRange();
+  await handleCostDetailQuery();
+}
+
+/** 完整预结算：不读卡，3101→2301→2303 仅展示金额；费用行复用本页护士站明细查询 */
 async function handleClinicalPreSettle() {
   const context = selectedPatientContext.value;
   if (!context) {
@@ -521,6 +805,9 @@ async function handleClinicalPreSettle() {
   clinicalPreSettleLoading.value = true;
   let openPreviewAfterProgress = false;
   try {
+    // Pre：先对齐日窗并重查，页面总合计与随后上传同源
+    await widenCostDetailDateWindowForClinicalPreSettle(context.patient);
+    const [dateFrom, dateTo] = costDetailDateRange.value;
     const result = await runInpatientClinicalPreSettle({
       params: {
         encounterId: context.encounterId,
@@ -529,6 +816,8 @@ async function handleClinicalPreSettle() {
         statusEnum: context.patient.statusEnum,
         contractDisplay: context.patient.feeType,
         insutype: context.patient.insutype,
+        costDateFrom: dateFrom,
+        costDateTo: dateTo,
       },
       dialogRef: detailAuditDialogRef,
       progress: clinicalPreSettleProgress,
@@ -566,37 +855,35 @@ const clinicalPreSettlePrepayOffset = computed(() =>
 <template>
   <div class="cost-details-page flex min-h-0 flex-1 flex-col">
     <InpatientPatientInfoHeader v-if="!hidePatientHeader" :patient-info="stickyPatientInfo" />
-    <div v-if="!hideClinicalPreSettle" class="cost-details-toolbar">
-      <ElButton
-        type="primary"
-        :disabled="!canOperateCostDetail"
-        :loading="clinicalPreSettleLoading"
-        @click="handleClinicalPreSettle"
-      >
-        完整预结算
-      </ElButton>
-      <span class="cost-details-toolbar__hint">
-        可随时试算医保金额（3101→2303），不落账；正式结算仍须护士出院后到收费处办理
-      </span>
-    </div>
     <CostDetailPanel
-      v-model:anesthesia-statistics-only="costDetailAnesthesiaStatisticsOnly"
       v-model:keyword="costDetailKeyword"
-      v-model:status-enum="costDetailStatusEnum"
+      :category-codes="costDetailCategoryCodes"
+      :mr-settlement-type-codes="costDetailMrSettlementTypeCodes"
+      :status-enum="costDetailStatusEnum"
+      @update:status-enum="handleCostDetailStatusEnumChange"
+      @update:category-codes="handleCostDetailCategoryCodesChange"
+      @update:mr-settlement-type-codes="handleCostDetailMrSettlementTypeCodesChange"
+      :category-options="categoryFilterOptions"
+      :clinical-pre-settle-disabled="!canOperateCostDetail"
+      :clinical-pre-settle-hint="clinicalPreSettleToolbarHint"
+      :clinical-pre-settle-loading="clinicalPreSettleLoading"
       :date-range="costDetailDateRange"
       :detail-lines="detailLines"
+      :domain-grand-total-label="domainGrandTotalLabel"
+      :encounter-totals="encounterTotals"
       :loading="queryRequest.loading.value || initRequest.loading.value"
+      :mr-settlement-type-options="mrSettlementTypeFilterOptions"
       :printing="printingFeeList"
       :printing-detail="printingFeeDetail"
       :presentation-mode="presentationMode"
       :presentation-options="presentationOptions"
       :quick-day="costDetailQuickDay"
-      :show-anesthesia-statistics="INPATIENT_SURGERY_ANESTH_ENABLED"
+      :show-clinical-pre-settle="!hideClinicalPreSettle"
       :status-filter-options="statusFilterOptions"
       :summary-lines="summaryLines"
       :totals="totals"
       @update:date-range="handleCostDetailDateRangeChange"
-      @on-anesthesia-statistics-change="handleAnesthesiaStatisticsChange"
+      @on-clinical-pre-settle="handleClinicalPreSettle"
       @on-presentation-mode-change="handlePresentationModeChange"
       @on-print="handlePrintFeeList"
       @on-print-detail="handlePrintFeeDetail"
@@ -617,7 +904,7 @@ const clinicalPreSettlePrepayOffset = computed(() =>
     />
     <InpatientClinicalPreSettlePreviewDialog
       v-model="clinicalPreSettleVisible"
-      :display-amount="clinicalPreSettleSnapshot?.displayAmount ?? 0"
+      :display-amount="resolveClinicalPreSettleHeroPayable(clinicalPreSettleSnapshot)"
       :receivable-total="clinicalPreSettleSnapshot?.receivableTotal ?? 0"
       :prepay-net-balance="clinicalPreSettleSnapshot?.prepayNetBalance"
       :prepay-offset-amount="clinicalPreSettlePrepayOffset"
@@ -645,18 +932,5 @@ const clinicalPreSettlePrepayOffset = computed(() =>
 
 .cost-details-page :deep(.inpatient-patient-info-header) {
   margin-bottom: 0;
-}
-
-.cost-details-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 12px 0;
-}
-
-.cost-details-toolbar__hint {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
 }
 </style>

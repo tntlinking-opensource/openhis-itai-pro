@@ -73,6 +73,14 @@ public class NurseStationAutoRollConfigRowDto {
     @Schema(description = "生成数量")
     private BigDecimal quantityValue;
 
+    /** 数量单位 code（诊疗活动包装单位）。 */
+    @Schema(description = "数量单位 code")
+    private String unitCode;
+
+    /** 数量单位展示名（UNIT_CODE 术语翻译）。 */
+    @Schema(description = "数量单位展示名")
+    private String unitName;
+
     /** 执行科室主键。 */
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "执行科室主键")

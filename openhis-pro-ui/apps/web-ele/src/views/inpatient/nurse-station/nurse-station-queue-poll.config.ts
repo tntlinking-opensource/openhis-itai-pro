@@ -1,7 +1,9 @@
 /**
  * 住院护士站患者队列静默轮询开关（院点可经 `#/` override 本文件）。
  *
- * <p>进入护士站即轮询，与是否勾选患者无关；刷新「校/执」供页签气泡。</p>
+ * <p>进入护士站即轮询，与是否勾选患者无关；静默重拉无 loading、原地 patch 校/执。</p>
+ * <p>待校对在队列里始终会算；待执行须请求 {@code includePendingExecuteCount}
+ *（静默轮询开启后才会带），否则顶栏/页签/卡片「执」恒为 0。</p>
  */
 
 export interface NurseStationQueuePollConfig {
@@ -11,11 +13,9 @@ export interface NurseStationQueuePollConfig {
   intervalMs: number;
 }
 
-/** 国基院点默认开启；其它院点关闭（仍可被 overrides 覆盖） */
-const projectId = String(import.meta.env.VITE_ZXPLAT_PROJECT ?? '').trim();
-
+/** 产品默认关闭；需开启的院点用 `#/` override 本文件。 */
 export const NURSE_STATION_QUEUE_POLL: NurseStationQueuePollConfig = {
-  enabled: projectId === 'H22010202493',
-  /** 国基联调暂用 5s；验收后改回 15_000 */
+  enabled: false,
+  /** 联调暂用 5s；验收后改回 15_000 */
   intervalMs: 5_000,
 };

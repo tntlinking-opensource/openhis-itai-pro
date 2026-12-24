@@ -48,4 +48,11 @@ public class SurgeryApplyFormHeaderDto {
     /** 开单医生姓名。 */
     @Schema(description = "开单医生姓名")
     private String requesterName;
+
+    /**
+     * 手术来源：{@code APPLY_FORM}=申请单术式；{@code SURGERY_ENTRUST}=医嘱手术嘱托。
+     * <p>手术 Tab 队列仅展示 APPLY_FORM；麻醉「关联手术」两者均可选。</p>
+     */
+    @Schema(description = "手术来源 APPLY_FORM/SURGERY_ENTRUST")
+    private String surgerySourceKind;
 }

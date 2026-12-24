@@ -67,13 +67,13 @@ public class PatientAppService {
         // Pre：加载人口学与学籍相关枚举下拉
         // Asm：映射页初始化响应
         PatientInitDto dto = new PatientInitDto();
-        // 人口学与健康相关枚举：婚姻、职业、性别、血型、亲属关系、证件类型、是否类。
-        dto.setMaritalStatus(codeSystemQueryService.getOptionListByEnum(MaritalStatus.class));
-        dto.setOccupationType(codeSystemQueryService.getOptionListByEnum(OccupationType.class));
+        // 人口学：婚姻/职业/血型/关系一律走医保口径术语（与入院登记、病案首页同码）；性别仍用 HIS AdministrativeGender。
+        dto.setMaritalStatus(codeSystemQueryService.getOptionListByCodeSystemName("marital_status_enum"));
+        dto.setOccupationType(codeSystemQueryService.getOptionListByCodeSystemName("prfs_enum"));
         dto.setSex(codeSystemQueryService.getOptionListByEnum(AdministrativeGender.class));
-        dto.setBloodTypeABO(codeSystemQueryService.getOptionListByEnum(BloodTypeAbo.class));
-        dto.setBloodTypeRH(codeSystemQueryService.getOptionListByEnum(BloodTypeRh.class));
-        dto.setFamilyRelationshipType(codeSystemQueryService.getOptionListByEnum(FamilyRelationshipType.class));
+        dto.setBloodTypeABO(codeSystemQueryService.getOptionListByCodeSystemName("blotype_abo"));
+        dto.setBloodTypeRH(codeSystemQueryService.getOptionListByCodeSystemName("blotype_rh"));
+        dto.setFamilyRelationshipType(codeSystemQueryService.getOptionListByCodeSystemName("patn_rlts"));
         dto.setIdentityDocumentType(codeSystemQueryService.getOptionListByEnum(IdentityDocumentType.class));
         dto.setWhetherStatus(codeSystemQueryService.getOptionListByEnum(Whether.class));
         // 学籍子域专用枚举：学历、学习形式、在校状态、体检结论。

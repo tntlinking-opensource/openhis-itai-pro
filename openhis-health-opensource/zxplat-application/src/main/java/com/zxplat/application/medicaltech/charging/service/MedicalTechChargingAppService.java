@@ -29,7 +29,10 @@ import com.zxplat.application.medicaltech.charging.response.PageMedicalTechDevic
 import com.zxplat.application.medicaltech.charging.response.PageMedicalTechServiceCatalogResponse;
 import com.zxplat.application.medicaltech.charging.support.MedicalTechChargingProcedureOrchestrator;
 import com.zxplat.application.shared.activitydefinition.ActivityDefinitionPackageChargePersistSupport;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
 import com.zxplat.application.shared.inventory.InventoryItemProductSelectionPageLoader;
+import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
+import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
 import com.zxplat.application.shared.nursestation.DeviceDispenseNurseWorkflowOrchestrator;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
@@ -135,6 +138,9 @@ public class MedicalTechChargingAppService {
 
     /** 就诊挂账账户（默认医保户/现金户）。 */
     private final AccountQueryService accountQueryService;
+
+    /** 目录医保等级=自费的医技划价行挂自费户。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
 
     /** 库存批号选品分页（关键字预解析）。 */
     private final InventoryItemProductSelectionPageLoader inventoryItemProductSelectionPageLoader;
@@ -413,6 +419,27 @@ public class MedicalTechChargingAppService {
                 item.setPatientId(patientId);
                 item.setAccountId(accountId);
             }
+            // Pre：目录医保等级=自费的耗材改挂个人现金自费户，全程自费不上传医保
+            Long deviceSelfPayAccountId = accountQueryService.getSelfPayAccount(request.getEncounterId());
+            // 就诊无个人现金户时保持默认挂账户，避免落空 account_id
+            if (deviceSelfPayAccountId != null) {
+                List<ProductDefinitionBatchLookup> deviceLookups = new ArrayList<>();
+                // 收集耗材定义键，批量读医保等级
+                for (MedicalTechDevicePricingWriteItemDto item : request.getItems()) {
+                    deviceLookups.add(this.buildCatalogLookup(
+                        TableNameConstants.ADM_DEVICE_DEFINITION, item.getDefinitionId()));
+                }
+                Map<String, Integer> deviceLvByKey = selfPayCatalogChargePolicy.loadChrgitmLvByProductKey(deviceLookups);
+                // Cmd：逐行按目录等级决定是否改挂自费户
+                for (MedicalTechDevicePricingWriteItemDto item : request.getItems()) {
+                    Integer chrgitmLv = deviceLvByKey.get(ProductDefinitionKeyUtil.buildCompositeKey(
+                        TableNameConstants.ADM_DEVICE_DEFINITION, item.getDefinitionId()));
+                    // 自费等级耗材：行账户改为自费户
+                    if (selfPayCatalogChargePolicy.isSelfPayLevel(chrgitmLv)) {
+                        item.setAccountId(deviceSelfPayAccountId);
+                    }
+                }
+            }
             // Pre：权威定价重算
             this.medicalTechChargingWriteAssembler.reapplyAuthoritativeWritePricing(
                 request.getItems(), loginTechOrgId, request.getEncounterId());
@@ -522,6 +549,28 @@ public class MedicalTechChargingAppService {
             for (MedicalTechServicePricingWriteItemDto item : request.getItems()) {
                 item.setPatientId(patientId);
                 item.setAccountId(accountId);
+            }
+            // Pre：目录医保等级=自费的诊疗改挂个人现金自费户，全程自费不上传医保
+            Long serviceSelfPayAccountId = accountQueryService.getSelfPayAccount(request.getEncounterId());
+            // 就诊无个人现金户时保持默认挂账户，避免落空 account_id
+            if (serviceSelfPayAccountId != null) {
+                List<ProductDefinitionBatchLookup> serviceLookups = new ArrayList<>();
+                // 收集诊疗活动键，批量读医保等级
+                for (MedicalTechServicePricingWriteItemDto item : request.getItems()) {
+                    serviceLookups.add(this.buildCatalogLookup(
+                        TableNameConstants.WKF_ACTIVITY_DEFINITION, item.getActivityId()));
+                }
+                Map<String, Integer> serviceLvByKey =
+                    selfPayCatalogChargePolicy.loadChrgitmLvByProductKey(serviceLookups);
+                // Cmd：逐行按目录等级决定是否改挂自费户
+                for (MedicalTechServicePricingWriteItemDto item : request.getItems()) {
+                    Integer chrgitmLv = serviceLvByKey.get(ProductDefinitionKeyUtil.buildCompositeKey(
+                        TableNameConstants.WKF_ACTIVITY_DEFINITION, item.getActivityId()));
+                    // 自费等级诊疗：行账户改为自费户
+                    if (selfPayCatalogChargePolicy.isSelfPayLevel(chrgitmLv)) {
+                        item.setAccountId(serviceSelfPayAccountId);
+                    }
+                }
             }
             // Pre：权威 SALE 定价重算
             this.medicalTechChargingWriteAssembler.reapplyAuthoritativeServiceWritePricing(
@@ -842,7 +891,7 @@ public class MedicalTechChargingAppService {
     }
 
     /**
-     * 诊疗划价 Gate：活动定义执行科室须等于登录 TECH（对齐护士 BR-IP-PRC-034 反面）。
+     * 诊疗划价 Gate：活动定义 {@code org_id} 须等于登录 TECH（医技本科选品边界；与护士站是否可划无关）。
      *
      * @param items          诊疗写行
      * @param loginTechOrgId 登录 TECH
@@ -983,5 +1032,19 @@ public class MedicalTechChargingAppService {
             return;
         }
         throw new BusinessException(errorCode, "医技计费仅支持住院就诊");
+    }
+
+    /**
+     * 组装目录批量读取键（划价行目录医保等级判定用）。
+     *
+     * @param tableName    目录定义物理表名
+     * @param definitionId 目录定义主键；可空（空则读不到等级，视同非自费）
+     * @return 目录定位键
+     */
+    private ProductDefinitionBatchLookup buildCatalogLookup(String tableName, Long definitionId) {
+        ProductDefinitionBatchLookup lookup = new ProductDefinitionBatchLookup();
+        lookup.setProductTableName(tableName);
+        lookup.setProductDefinitionId(definitionId);
+        return lookup;
     }
 }

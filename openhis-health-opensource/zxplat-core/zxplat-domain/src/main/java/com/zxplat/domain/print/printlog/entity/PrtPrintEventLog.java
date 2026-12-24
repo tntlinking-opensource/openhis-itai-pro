@@ -5,6 +5,7 @@
 package com.zxplat.domain.print.printlog.entity;
 
 import com.zxplat.framework.core.domain.BaseAuditedEntity;
+import com.zxplat.framework.core.domain.IExcludeFromAudit;
 import com.zxplat.framework.core.domain.IMultiTenant;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -18,12 +19,14 @@ import org.hibernate.type.SqlTypes;
  * 打印审计日志聚合根（DM-PRT-002 · PrintLog，append-only）。
  *
  * <p>对应表 {@code prt_print_event_log}；仅 INSERT，禁止 UPDATE/DELETE API。</p>
+ *
+ * <p>实现 {@link IExcludeFromAudit}：本表即为打印审计真源，禁止再双写 {@code zxplat_audit_logs}。</p>
  */
 @Getter
 @Setter
 @Entity
 @Table(name = "prt_print_event_log")
-public class PrtPrintEventLog extends BaseAuditedEntity implements IMultiTenant {
+public class PrtPrintEventLog extends BaseAuditedEntity implements IMultiTenant, IExcludeFromAudit {
 
     /** 机构主键。 */
     @Column(name = "organization_id")

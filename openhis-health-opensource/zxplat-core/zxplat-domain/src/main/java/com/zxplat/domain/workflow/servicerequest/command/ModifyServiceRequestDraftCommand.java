@@ -55,6 +55,10 @@ public class ModifyServiceRequestDraftCommand extends BatchCommand<ModifyService
         private String remark;
         /** 嘱托内容；非空时覆盖。 */
         private String entrustContent;
+        /**
+         * 嘱托细分类型；非 null 时覆盖（空串表示清空为普通嘱托；仅类目 52）。
+         */
+        private String entrustTypeEnum;
         /** 明细引用全量替换列表；非 null 时软删旧明细后重建。 */
         private List<DetailItemCommand> detailItems;
         /** 计划执行开始时刻；非空时覆盖。 */

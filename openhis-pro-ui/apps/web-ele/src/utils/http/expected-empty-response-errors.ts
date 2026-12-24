@@ -5,7 +5,10 @@ import {
 
 /** 业务空态：调用方自行处理，全局拦截器不弹错误 toast */
 export const EXPECTED_EMPTY_RESPONSE_ERROR_CODES = new Set<string>([
-  /** 住院结算 IF-IP-STL-07：尚无历史结算单（待结算页签正常态） */
+  /**
+   * 住院结算 IF-IP-STL-07：旧后端「无历史结算单」业务码（待结算页签正常态）。
+   * 新后端改为空视图 200，不再抛本码；保留以便混部/旧包兼容。
+   */
   'EX-IP-STL-110',
 ]);
 

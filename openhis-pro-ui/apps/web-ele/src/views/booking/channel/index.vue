@@ -1,21 +1,13 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 预约渠道配置列表（L2）：L2ListShell + L2QueryBar。
+ */
 import type { ChannelConfigDto } from '#/api/booking/channel-booking';
 
 import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import {
-  deleteChannelConfigApi,
-  loadChannelConfigApi,
-  pageChannelConfigsApi,
-  saveChannelConfigApi,
-} from '#/api/booking/channel-booking';
-import { useRequest } from '#/hooks/use-request';
 import {
   ElButton,
   ElDialog,
@@ -26,7 +18,20 @@ import {
   ElMessage,
   ElMessageBox,
   ElSwitch,
+  ElTable,
+  ElTableColumn,
 } from 'element-plus';
+
+import {
+  deleteChannelConfigApi,
+  loadChannelConfigApi,
+  pageChannelConfigsApi,
+  saveChannelConfigApi,
+} from '#/api/booking/channel-booking';
+import { useRequest } from '#/hooks/use-request';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'BookingChannel' });
 
@@ -41,18 +46,18 @@ const query = reactive({
   keyword: '',
 });
 
-const formItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '渠道编码/名称' },
-];
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
 
-const columns: TableColumn[] = [
-  { prop: 'channelCode', label: '渠道编码', minWidth: 120 },
-  { prop: 'channelName', label: '渠道名称', minWidth: 140 },
-  { prop: 'enabledFlag', label: '启用', width: 80, slot: 'enabledFlag' },
-  { prop: 'quotaPercent', label: '配额(%)', width: 90 },
-  { prop: 'remarkText', label: '备注', minWidth: 160 },
-  { prop: 'actions', label: '操作', width: 140, slot: 'actions' },
-];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
 const { run: runPage, loading } = useRequest(pageChannelConfigsApi, {
   manual: true,
@@ -72,6 +77,13 @@ async function loadData() {
 
 function handleSearch() {
   query.pageNo = 1;
+  void loadData();
+}
+
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
   void loadData();
 }
 
@@ -128,28 +140,100 @@ onMounted(loadData);
 </script>
 
 <template>
-  <Page auto-content-height>
-    <TableLayout
-      v-model:query-params="query"
-      :form-items="formItems"
-      :table-columns="columns"
-      :table-data="list"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :loading="loading"
-      @search="handleSearch"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="渠道编码/名称"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新建渠道</ElButton>
       </template>
-      <template #enabledFlag="{ row }">
-        {{ row.enabledFlag ? '是' : '否' }}
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-        <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
-      </template>
-    </TableLayout>
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="channelCode"
+          label="渠道编码"
+          min-width="120"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.channelCode) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="channelName"
+          label="渠道名称"
+          min-width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.channelName) }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="enabledFlag" label="启用" width="80" align="center">
+          <template #default="{ row }">{{ row.enabledFlag ? '是' : '否' }}</template>
+        </ElTableColumn>
+        <ElTableColumn prop="quotaPercent" label="配额(%)" width="90" align="center">
+          <template #default="{ row }">{{ cellText(row.quotaPercent) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="remarkText"
+          label="备注"
+          min-width="160"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ cellText(row.remarkText) }}</template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="140" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+            <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog v-model="editVisible" :title="editForm.id ? '编辑渠道' : '新建渠道'" width="480px">
       <ElForm label-width="96px">

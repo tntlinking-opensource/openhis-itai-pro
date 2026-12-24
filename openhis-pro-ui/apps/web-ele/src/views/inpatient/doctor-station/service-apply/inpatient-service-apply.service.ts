@@ -68,6 +68,7 @@ export async function loadServiceApplyInitOptions(
   return {
     bodyStructureOptions: res.bodyStructureOptions ?? [],
     specimenDefinitionOptions: res.specimenDefinitionOptions ?? [],
+    medicationRateOptions: res.medicationRateOptions ?? [],
   };
 }
 
@@ -141,8 +142,8 @@ export async function mergeServiceApplyOrgOptions(params?: {
         .filter((id) => id.length > 0),
     ),
   ];
-  // 并行拉各项目规则，避免整单多项目时串行 N 次
-  const responses = await Promise.all(
+  // 并行拉各项目规则；单条失败不拖垮整单（否则下拉「无数据」、有大类也出不来）
+  const settled = await Promise.allSettled(
     uniqueIds.map((activityDefinitionId) =>
       httpListInpatientActivityExecutionLocations({
         encounterId,
@@ -151,7 +152,22 @@ export async function mergeServiceApplyOrgOptions(params?: {
       }),
     ),
   );
-  return unionPerformOrgOptions(responses.map((res) => res.rules));
+  const ruleGroups = settled.map((item) =>
+    item.status === 'fulfilled' ? item.value.rules : undefined,
+  );
+  const merged = unionPerformOrgOptions(ruleGroups);
+  if (merged.length === 0 && settled.some((item) => item.status === 'rejected')) {
+    const firstReject = settled.find(
+      (item): item is PromiseRejectedResult => item.status === 'rejected',
+    );
+    const reason = firstReject?.reason;
+    const message =
+      reason instanceof Error && reason.message.trim()
+        ? reason.message.trim()
+        : '执行科室规则加载失败';
+    throw new Error(message);
+  }
+  return merged;
 }
 
 /** 保存住院申请单（可按执行科室拆多张 AR） */

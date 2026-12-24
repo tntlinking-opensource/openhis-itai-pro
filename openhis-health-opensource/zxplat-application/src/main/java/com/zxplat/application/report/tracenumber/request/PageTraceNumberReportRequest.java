@@ -4,6 +4,8 @@
  */
 package com.zxplat.application.report.tracenumber.request;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.domain.share.query.AbstractPageQuery;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
@@ -26,6 +28,11 @@ public class PageTraceNumberReportRequest extends AbstractPageQuery {
     /** 指定库位主键。 */
     @Schema(description = "指定库位主键")
     private Long locationId;
+
+    /** 货位主键；空则该维不过滤。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "货位主键 locationStoreId")
+    private Long locationStoreId;
 
     /** 在院状态筛选。 */
     @Schema(description = "在院状态筛选")

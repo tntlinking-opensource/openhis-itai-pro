@@ -27,7 +27,7 @@
 
 | 术语 | 口径 |
 | --- | --- |
-| **code** | 创建后不可通过 update 修改 |
+| **code** | 创建时可空（空则服务端生成 `DT`+UUID）；创建后不可通过 update 修改 |
 | **categoryCode** | OUTPATIENT / INPATIENT / SURGERY 等分类 |
 
 ### 1.4 本期范围与非目标
@@ -47,7 +47,7 @@
 
 | 规则 ID | 描述 | 绑定 IF |
 | --- | --- | --- |
-| **BR-EMR-DTYPE-001** | code 唯一 | IF-EMR-DTYPE-03 |
+| **BR-EMR-DTYPE-001** | code 唯一；空则服务端分配 | IF-EMR-DTYPE-03 |
 | **BR-EMR-DTYPE-002** | 默认模板须启用且 documentTypeCode 一致 | IF-EMR-DTYPE-03 / 04 |
 | **BR-EMR-DTYPE-003** | 仍被模板或文书引用不可删 | IF-EMR-DTYPE-05 |
 
@@ -59,7 +59,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-EMR-DTYPE-01 | 类型列表 | enabled/keyword 过滤，sortOrder 排序 | 读 | — | 无 | DocumentType | Repository |
 | IF-EMR-DTYPE-02 | 类型详情 | 按 id，含默认模板名 | 读 | — | 无 | DocumentType | Repository |
-| IF-EMR-DTYPE-03 | 新建类型 | code/name 等 | 写 | BR-001/002 | insert | DocumentType | — |
+| IF-EMR-DTYPE-03 | 新建类型 | name 必填；code 可空 | 写 | BR-001/002 | insert | DocumentType | — |
 | IF-EMR-DTYPE-04 | 更新类型 | 增量；可清默认模板 | 写 | BR-002 | update | DocumentType | — |
 | IF-EMR-DTYPE-05 | 删除类型 | 引用检查后物理删 | 写 | BR-003 | delete | DocumentType | Template/Document count |
 
@@ -99,10 +99,10 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | code、name |
-| **主路径步骤** | 唯一与长度校验 → 组装实体 → 校验默认模板 → save |
-| **关键分支** | isEnabled 默认 true |
-| **失败分支** | 编码重复；模板不匹配 |
+| **触发前提** | name 必填；code 可空 |
+| **主路径步骤** | name 校验 → code 空则分配否则唯一校验 → 组装实体 → 校验默认模板 → save |
+| **关键分支** | isEnabled 默认 true；code 空则 `DT`+UUID |
+| **失败分支** | 编码重复；模板不匹配；分配冲突耗尽 |
 | **查询侧说明** | — |
 
 ### IF-EMR-DTYPE-04 更新
@@ -176,3 +176,4 @@
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
 | v1.0 | 2026-09-24 | Mode B 对齐 DocumentTypeAppService |
+| v1.1 | 2026-12-02 | **代码先行回写**：IF-03 code 可空，服务端分配 `DT`+UUID |

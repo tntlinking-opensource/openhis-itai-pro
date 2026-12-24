@@ -18,6 +18,7 @@ import com.zxplat.application.report.medicationdispense.outpatient.response.Page
 import com.zxplat.application.report.medicationdispense.outpatient.response.SummarizeOutpatientMedicationDispenseReportResponse;
 import com.zxplat.application.report.medicationdispense.outpatient.support.OutpatientMedicationDispenseReportQuerySupport;
 import com.zxplat.application.shared.report.ReportDateTimeWindowSupport;
+import com.zxplat.application.shared.report.ReportExportSaleAmountAlignSupport;
 import com.zxplat.application.shared.report.ReportPatientSettlementContextAssembler;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -195,11 +196,12 @@ public class OutpatientMedicationDispenseReportAppService {
             List<DeptIssueReportLineQueryModel> deptLines = List.of();
             Map<Long, Long> organizationIdByPurposeLocationId = null;
             Map<Long, String> categoryCodeByMedicationId = null;
-            // Pre：科室维仅领用侧有组织主键；类型维仅患者侧有 category；按来源+维度决定查哪一路
+            // Pre：科室维仅领用侧；类型/患者维仅患者侧；按来源+维度决定查哪一路
             boolean queryPatient = this.outpatientMedicationDispenseReportQuerySupport.includePatientDispense(sourceCode)
                 && !MedicationDispenseReportConstants.SUMMARY_DIMENSION_DEPARTMENT.equals(summaryDimension);
             boolean queryDept = this.outpatientMedicationDispenseReportQuerySupport.includeDeptIssue(sourceCode)
-                && !MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(summaryDimension);
+                && !MedicationDispenseReportConstants.SUMMARY_DIMENSION_CATEGORY.equals(summaryDimension)
+                && !MedicationDispenseReportConstants.SUMMARY_DIMENSION_PATIENT.equals(summaryDimension);
             // 患者侧：一次扫描净数量分桶 + slip（金额复用 slip，禁止二次 findAll）
             if (queryPatient) {
                 MedicationDispenseRecordPageQuery recordQuery =
@@ -208,6 +210,7 @@ public class OutpatientMedicationDispenseReportAppService {
                         request.getDispenseDateTo(),
                         request.getRecordTypeCode(),
                         request.getPharmacyLocationId(),
+                        request.getLocationStoreId(),
                         request.getDispenserPractitionerId(),
                         request.getMedicationCategoryCodes(),
                         request.getDrugKeyword(),
@@ -334,6 +337,7 @@ public class OutpatientMedicationDispenseReportAppService {
                         request.getDispenseDateTo(),
                         request.getRecordTypeCode(),
                         request.getPharmacyLocationId(),
+                        request.getLocationStoreId(),
                         request.getDispenserPractitionerId(),
                         request.getMedicationCategoryCodes(),
                         request.getDrugKeyword(),
@@ -439,6 +443,11 @@ public class OutpatientMedicationDispenseReportAppService {
                     exportRows.add(
                         this.outpatientMedicationDispenseReportMapper.toExportRowFromDetail(row));
                 }
+                // Asm：明细售价总价两位与 sumThenSettle 对齐，Excel SUM=汇总权威合计
+                ReportExportSaleAmountAlignSupport.alignDetailSaleAmounts(
+                    exportRows,
+                    OutpatientMedicationDispenseExportRowDto::getSaleAmount,
+                    OutpatientMedicationDispenseExportRowDto::setSaleAmount);
             }
             // Asm：并集导出行 + 前端 exportColumns 裁剪列头
             byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
@@ -480,6 +489,7 @@ public class OutpatientMedicationDispenseReportAppService {
                     request.getDispenseDateTo(),
                     request.getRecordTypeCode(),
                     request.getPharmacyLocationId(),
+                    request.getLocationStoreId(),
                     request.getDispenserPractitionerId(),
                     request.getMedicationCategoryCodes(),
                     request.getDrugKeyword(),

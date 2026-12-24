@@ -1,7 +1,7 @@
 # 住院发药 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-PHA-001-SDD  
-> 版本：v2.9 | 日期：2026-08-31 | 作者：（待填）  
+> 版本：v2.11 | 日期：2026-11-20 | 作者：（待填）  
 > 来源契约：`AS-IP-PHA-001-住院发药.md` v2.9 · DM：`DM-MED-002`、`DM-MED-003`、`DM-CLN-004`、`DM-ADM-002`、`DM-ADM-003` §1.5、`DM-ADM-004` §1.5、`DM-ADM-011` · QueryService：`DM-MED-002 §6.2 MedicationDispenseQueryService 发药单分页`、`DM-ADM-002 §6.2 EncounterQueryService（InpatientEncounterContextQueryModel）`、`ProductDefinition`（`med_medication_definition / adm_device_definition / wkf_activity_definition（主表）`，发放 **操作单位→拆零**；五类优先，同码禁止贴码倍数覆盖）
 
 ## 1. 实现边界
@@ -238,7 +238,7 @@ com/openhis/health/application/inpatient/pharmacy/dispense/
 
 **库房收敛（服务端）**：**`CurrentManagedLocationIdsResolver#listManagedLocationIdsOrEmpty()`** → 非空写入 **`InpatientPharmacyPendingEncounterPageQuery#locationIds`**；**empty 不拼** `location_id` 谓词（过渡，待身份模型注入管辖集合）。**禁止**以 **`listPharmaciesByOrganization(organizationUnitId)`** 替代。
 
-**队列时间与排序（服务端）**：**禁止**以 `status_changed_time` 作时间窗谓词（应用层 bind 后清空 `startDate`/`endDate`）；就诊分页排序为同一就诊下命中发放行的 **`max(created_at) DESC`**（`MedicationDispenseQueryService#pageEncounterIdsForInpatientPharmacyPending`）。
+**队列时间与排序（服务端）**：可选 `startDate`/`endDate` 按入院 **`Encounter.start_time`** 收窄（`PharmacyEncounterQueueLoader` → `filterEncounterIdsByAdmissionStartTimeWindow`）；**禁止**以发放行 `status_changed_time` 作时间轴、**禁止** bind 后清空日期。就诊分页排序为同一就诊下命中发放行的 **`max(created_at) DESC`**（`MedicationDispenseQueryService#pageEncounterIdsForInpatientPharmacyPending`）。前端默认近 15 天。
 
 **Request**
 
@@ -246,6 +246,8 @@ com/openhis/health/application/inpatient/pharmacy/dispense/
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `keyword` | String | N | 姓名/住院号/床号（**BR-IPP-001**） |
+| `startDate` | LocalDateTime | N | 入院日起（含）；与 `endDate` 组成闭区间 |
+| `endDate` | LocalDateTime | N | 入院日止（含，通常当日 23:59:59） |
 | `wardId` | Long | N | 病区主键；**未传或 null** 表示不按病区过滤 |
 | `dispenseStatusEnumIn` | `List<String>` | N | 空表示不按发放状态过滤；待发 Tab 传 `PREPARATION`+`IN_PROGRESS`；已发 Tab 传 `COMPLETED` |
 | `pageNo` | Integer | Y | **1-based** |
@@ -777,6 +779,8 @@ com/openhis/health/application/inpatient/pharmacy/dispense/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v2.11 | 2026-11-20 | **IF-IPP-02**：接入院 `start_time` 日窗（禁清空前端日期）；对齐 **AS v2.12** |
 | v2.10 | 2026-10-14 | **IF-IPP-05**：有批号扣库改 **`allocateAndDecrease(lotNumber)`** 同批 FEFO 拆分；对齐 **DM-WKF-008 v1.0.9** / 门诊 SDD **v2.19** |
 | v2.9 | 2026-08-31 | **IF-IPP-03**：`EncounterMedicationDispenseSlipRowDto` 增 **`packageSplitRatioText`**；住院 `EncounterMedicationDispenseSlipReadAssembler` 经 **`MedicationPackageSplitQuantityDisplayAssembler#buildInventoryPackageSplitRatioText`**；对齐 **AS v2.9** |
 | v2.8 | 2026-08-19 | **IF-IPP-05**：扣库换算收口 **操作单位→拆零（五类）**，**禁止**追溯码倍数；对齐 **AS v2.8 BR-IPP-015** / 门诊 **BR-OPP-017** |

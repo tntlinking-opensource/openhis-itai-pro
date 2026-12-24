@@ -54,7 +54,18 @@ public final class SupplyRequestSettlementWindowPredicateSupport {
         if (query.getWarehouseId() != null) {
             Predicate sourceHit = cb.equal(root.get(FieldNameConstants.SOURCE_LOCATION_ID), query.getWarehouseId());
             Predicate purposeHit = cb.equal(root.get(FieldNameConstants.PURPOSE_LOCATION_ID), query.getWarehouseId());
-            predicates.add(cb.or(sourceHit, purposeHit));
+            if (query.getLocationStoreId() != null) {
+                // 货位筛：库房命中侧须对齐对应货位列
+                Predicate sourceSide = cb.and(
+                    sourceHit,
+                    cb.equal(root.get(FieldNameConstants.SOURCE_LOCATION_STORE_ID), query.getLocationStoreId()));
+                Predicate purposeSide = cb.and(
+                    purposeHit,
+                    cb.equal(root.get(FieldNameConstants.PURPOSE_LOCATION_STORE_ID), query.getLocationStoreId()));
+                predicates.add(cb.or(sourceSide, purposeSide));
+            } else {
+                predicates.add(cb.or(sourceHit, purposeHit));
+            }
         }
         if (query.getApprovalWindowStartInclusive() != null) {
             predicates.add(cb.greaterThanOrEqualTo(

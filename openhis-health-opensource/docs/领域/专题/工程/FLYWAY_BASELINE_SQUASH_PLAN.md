@@ -22,7 +22,7 @@
 | booking | `module-booking-application/.../booking/` | 13 | `flyway_schema_history_booking` |
 | chs | `module-chs-jilin-starter/.../chs/` | 12 | `flyway_schema_history_chs` |
 | emr | `module-emr-application/.../emr/` | 6 | `flyway_schema_history_emr` |
-| elep | `module-elep-jilin-application/.../elep/` | 3 | `flyway_schema_history_elep` |
+| elep | `module-elep-application/.../elep/` | 3 | `flyway_schema_history_elep` |
 | einvoice-boss | `module-einv-boss-application/.../einvoice_boss/` | 2 | `flyway_schema_history_einvoice_boss` |
 | unionpay-bpc | `module-bpc-application/.../unionpay_bpc/` | 3 | `flyway_schema_history_unionpay_bpc` |
 | crb | `module-crb-application/.../crb/` | 1 | `flyway_schema_history_crb` |
@@ -192,7 +192,7 @@ db/migration/health/
 ├── （V8 已迁出）                   # peis_* → ModularFlyway `db/migration/peis/V1__peis_ddl.sql`
 ├── V9__mrms_prt_ddl.sql            # CREATE mrms_* + prt_* + whale_qrtz 等
 ├── V10__seed_platform.sql          # INSERT：platform 必要种子（§7.1）
-└── V99__seed_whale_sequence.sql    # INSERT whale_sequence（必须最后）
+└── V99__seed_zxplat_sequence.sql   # INSERT zxplat_sequence（必须最后）
 ```
 
 ### 6.2 health-app 专属（仅开发环境 classpath）
@@ -317,7 +317,7 @@ project-H22010402403/db/migration/project-H22010402403/
 | ~~`V8__peis_ddl.sql`~~ → **`peis/V1__peis_ddl.sql`** | 原 V78–V84；ModularFlyway `flyway_schema_history_peis` |
 | `V9__mrms_prt_ddl.sql` | V73, V86–V97 表结构 |
 | `V10__seed_platform.sql` | V1 框架 seed（精简）+ 术语 + fin_contract + mrms_qc_rule + 菜单终态 + admin practitioner |
-| `V99__seed_whale_sequence.sql` | 原 V99（改为显式 INSERT） |
+| `V99__seed_zxplat_sequence.sql` | 原 V99（改为显式 INSERT；表 `zxplat_sequence`） |
 | **health-dev/** | V1 演示用户 + V4/V5/V15/V16/V23 + V57 + peis + V98 mrms_menu + V102 prt + booking V8/V13 |
 
 ---
@@ -341,7 +341,7 @@ project-H22010402403/db/migration/project-H22010402403/
 
 1. 新建 V1–V9 DDL 文件，删除旧 V2–V102
 2. 编写 `V10__seed_platform.sql`（admin-only + 术语 + 菜单终态）
-3. 编写 `V99__seed_whale_sequence.sql`（显式 INSERT）
+3. 编写 `V99__seed_zxplat_sequence.sql`（显式 INSERT）
 4. 更新 `health/.../README.md`
 5. 空库验证：project classpath 模拟（无 dev-seed）
 
@@ -459,18 +459,18 @@ GRANT ALL ON SCHEMA public TO public;
 ## 附录 C：V99 sequence 改写示例
 
 ```sql
--- V99__seed_whale_sequence.sql（platform 版，仅 admin 相关最小编号）
-INSERT INTO whale_sequence (seq_key, current_value, updated_at)
+-- V99__seed_zxplat_sequence.sql（platform 版，仅 admin 相关最小编号）
+INSERT INTO zxplat_sequence (seq_key, current_value, updated_at)
 VALUES
     ('1:AD', 1, CURRENT_TIMESTAMP),
     ('1:PR', 1, CURRENT_TIMESTAMP)
     -- ... 按 platform seed 实际最大 bus_no 预填
 ON CONFLICT (seq_key) DO UPDATE
-    SET current_value = GREATEST(whale_sequence.current_value, EXCLUDED.current_value),
+    SET current_value = GREATEST(zxplat_sequence.current_value, EXCLUDED.current_value),
         updated_at = CURRENT_TIMESTAMP;
 ```
 
-dev 版在 `V98__seed_whale_sequence_dev.sql` 或使用更高 `current_value` 覆盖 platform 值（仍在 V99 之前执行 dev seed，V99 用 GREATEST 兜底）。
+dev 版在 health-dev 种子或使用更高 `current_value` 覆盖 platform 值（仍在 V99 之前执行 dev seed，V99 用 GREATEST 兜底）。
 
 ---
 

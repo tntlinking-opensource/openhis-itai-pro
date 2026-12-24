@@ -45,6 +45,20 @@ public class GetLinkableStockInDetailResponse {
     @Schema(description = "目的药库 purposeLocationId")
     private Long purposeLocationId;
 
+    /**
+     * 退库源科室药房货位：取入库单头 {@code purpose_location_store_id}，未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /**
+     * 退入药库货位：取入库单头 {@code source_location_store_id}，未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 供应商 supplierId。 */
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "供应商 supplierId")

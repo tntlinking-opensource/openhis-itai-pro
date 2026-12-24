@@ -1,3 +1,6 @@
+<!--
+  护士工作量页脚合计：单网格流排布（对齐医生站），避免分行固定列留下空白格。
+-->
 <script setup lang="ts">
 import { computed } from 'vue';
 
@@ -17,6 +20,10 @@ interface Props {
   executionTotalDiscountAmount?: number | string;
   executionTotalPurchaseAmount?: number | string | null;
   executionTotalSaleAmount?: number | string;
+  /** 药品售价合计（已含于售价合计，仅拆分展示）。 */
+  medicationSaleTotal?: number | string;
+  /** 护士站总览层未拉个人卡时隐藏「护士人数」。 */
+  hideNurseCount?: boolean;
   nurseCount?: number;
 }
 
@@ -30,11 +37,17 @@ const props = withDefaults(defineProps<Props>(), {
   executionTotalDiscountAmount: 0,
   executionTotalPurchaseAmount: null,
   executionTotalSaleAmount: 0,
+  medicationSaleTotal: 0,
+  hideNurseCount: false,
   nurseCount: 0,
 });
 
+/** 售价合计 = 处置 + 耗材 + 药品（药品已含，禁止再减）。 */
 const saleTotal = computed(
-  () => Number(props.executionTotalSaleAmount ?? 0) + Number(props.consumableTotalSaleAmount ?? 0),
+  () =>
+    Number(props.executionTotalSaleAmount ?? 0) +
+    Number(props.consumableTotalSaleAmount ?? 0) +
+    Number(props.medicationSaleTotal ?? 0),
 );
 
 const discountTotal = computed(
@@ -58,8 +71,12 @@ const purchaseTotal = computed(() => {
 
 <template>
   <div class="nurse-workload-stats">
+    <!-- 同一 3 列网格流：隐藏项不占位，后续卡自动补上空位 -->
     <div class="nurse-workload-stats__row">
-      <div class="nurse-workload-stats__card nurse-workload-stats__card--nurse">
+      <div
+        v-if="!hideNurseCount"
+        class="nurse-workload-stats__card nurse-workload-stats__card--nurse"
+      >
         <span class="nurse-workload-stats__icon">
           <IconifyIcon icon="lucide:users" />
         </span>
@@ -90,9 +107,7 @@ const purchaseTotal = computed(() => {
           </span>
         </div>
       </div>
-    </div>
 
-    <div class="nurse-workload-stats__row nurse-workload-stats__row--amount">
       <div class="nurse-workload-stats__card nurse-workload-stats__card--amount">
         <span class="nurse-workload-stats__icon">
           <IconifyIcon icon="lucide:banknote" />
@@ -129,6 +144,18 @@ const purchaseTotal = computed(() => {
         </div>
       </div>
 
+      <div class="nurse-workload-stats__card nurse-workload-stats__card--amount">
+        <span class="nurse-workload-stats__icon">
+          <IconifyIcon icon="lucide:pill" />
+        </span>
+        <div class="nurse-workload-stats__content">
+          <span class="nurse-workload-stats__label">药品合计</span>
+          <span class="nurse-workload-stats__value nurse-workload-stats__value--amount">
+            {{ fmtReportNumber(medicationSaleTotal, 2) }}
+          </span>
+        </div>
+      </div>
+
       <div
         v-if="showDiscount"
         class="nurse-workload-stats__card nurse-workload-stats__card--amount-total"
@@ -143,9 +170,7 @@ const purchaseTotal = computed(() => {
           </span>
         </div>
       </div>
-    </div>
 
-    <div class="nurse-workload-stats__row nurse-workload-stats__row--amount">
       <div class="nurse-workload-stats__card nurse-workload-stats__card--amount">
         <span class="nurse-workload-stats__icon">
           <IconifyIcon icon="lucide:receipt" />
@@ -184,10 +209,6 @@ const purchaseTotal = computed(() => {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
-}
-
-.nurse-workload-stats__row--amount:last-child {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .nurse-workload-stats__card {

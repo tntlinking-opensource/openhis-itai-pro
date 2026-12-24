@@ -20,13 +20,21 @@ import {
   INV_ALL_WAREHOUSES_LABEL,
   coerceWorkbenchListLocationIdForApi,
   mapInitOptionsToCabinetRowsWithAll,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 function optionDtosToSupplierItems(list?: OptionDto[]): ApiOptionItem[] {
-  return (list ?? []).map((o) => ({
-    label: String(o.label ?? ''),
-    value: String(o.value ?? ''),
-  }));
+  return (list ?? []).map((o) => {
+    const item: ApiOptionItem = {
+      label: String(o.label ?? ''),
+      value: String(o.value ?? ''),
+    };
+    const py = String(o.pyStr ?? '').trim();
+    const wb = String(o.wbStr ?? '').trim();
+    if (py) item.pyStr = py;
+    if (wb) item.wbStr = wb;
+    return item;
+  });
 }
 
 function optionDtosToStatusItems(list?: OptionDto[]): ApiOptionItem[] {
@@ -148,6 +156,9 @@ export interface PurchaseInboundInitResponse {
 }
 
 export interface PurchaseInboundPageQuery {
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
   locationId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
@@ -172,7 +183,12 @@ export async function initPurchaseInboundApi() {
 
 export async function pagePurchaseInboundListApi(params?: PurchaseInboundPageQuery) {
   const sid = coerceWorkbenchListLocationIdForApi(params?.locationId);
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId);
   const res = await pageInboundReceiptsApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     sourceLocationId: sid,
     keyword: params?.keyword?.trim() || undefined,
     pageNo: 1,

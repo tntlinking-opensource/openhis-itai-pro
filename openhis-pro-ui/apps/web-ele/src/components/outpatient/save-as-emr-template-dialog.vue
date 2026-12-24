@@ -128,7 +128,23 @@ defineExpose({
 </template>
 
 <style scoped>
+.save-as-emr-template-form {
+  --ds-control-border: #b0b5bf;
+}
+
 .save-as-emr-template-form :deep(.el-form-item) {
   margin-bottom: 14px;
+}
+
+.save-as-emr-template-form :deep(.el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--ds-control-border) inset !important;
+}
+
+.save-as-emr-template-form :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.save-as-emr-template-form :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
 }
 </style>

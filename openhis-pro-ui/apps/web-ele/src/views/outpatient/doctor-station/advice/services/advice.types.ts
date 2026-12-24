@@ -110,6 +110,8 @@ export interface ProductQueryParams {
   pageSize: number;
   keyword?: string;
   productTableNames?: string[];
+  /** 诊疗类目过滤（检验 PROOF / 检查 TEST / 治疗 TREATMENT） */
+  categoryEnum?: string;
   /** 排除药品 medication_category_code（如开立西药医嘱传 ["4"] 排除中草药） */
   excludeMedicationCategoryCodes?: string[];
   /** 仅看库存>0；后端分页过滤，禁止前端筛当前页 */
@@ -157,6 +159,11 @@ export interface AdviceProductOption {
   chrgitmLvText?: string;
   /** 注射/输液药品标志（目录 inject_flag） */
   injectFlag?: boolean;
+  /**
+   * 药典皮试标记（目录 skin_test_flag）。
+   * 目录维护字段；医生站开立皮试默认不选，须医生手勾，不跟本字段预勾。
+   */
+  skinTestFlag?: boolean;
   /** 目录类目 code（检验 22/PROOF、检查 23/TEST） */
   categoryCode?: string;
   /** 中药特殊煎法术语码（目录 dosage_instruction） */
@@ -186,6 +193,11 @@ export interface AdviceRowItem {
   dosageText?: string;
   groupItems?: Array<AdviceDrugItem | DrugGroupDisplayItem>;
   mergedAdviceRows?: AdviceRowItem[];
+  /**
+   * 申请单主行下挂的派生辅助行（耗材 / 采血费等诊疗费用）。
+   * 仅展示用；签发等资源操作经 flattenAdviceRowsForResourceOps 展开。
+   */
+  serviceApplyBoundRows?: AdviceRowItem[];
   productTableName?: string;
   sortNumber?: number;
   skinTestFlag?: boolean;
@@ -201,6 +213,8 @@ export interface AdviceRowItem {
   /** 费用状态码（ChargeItemStatus） */
   chargeStatusEnum?: string;
   productDefinitionId?: string;
+  /** 产品业务编码（皮试/代煎/采血费按此识别） */
+  productBusNo?: string;
   adviceDisplayName?: string;
   specificationText?: string;
   conditionDefinitionName?: string;
@@ -208,6 +222,8 @@ export interface AdviceRowItem {
   encounterDiagnosisIds?: string;
   methodCode?: string;
   rateCode?: string;
+  /** 住院列表：LONG_TERM / TEMPORARY / DISCHARGE_MEDICATION（申请单回显长临） */
+  therapyTypeCode?: string;
   listDose?: number;
   listDoseUnitCode?: string;
   listUnitCode?: string;
@@ -240,7 +256,7 @@ export interface AdviceRowItem {
   /** 费用性质分类展示（自费/公费/省医保/市医保/工伤保险） */
   feeNatureText?: string;
   /**
-   * 带子项诊疗目录子项（列表不展示；国基**检验**申请单/医嘱单打印展开）。
+   * 带子项诊疗目录子项（列表不展示；院点**检验**申请单/医嘱单打印展开）。
    */
   packageChildren?: AdvicePackageChildItemDto[];
 }

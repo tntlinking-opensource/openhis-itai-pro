@@ -44,8 +44,12 @@ public class InventoryDetailBackupExportRowDto {
     @Excel(name = "仓库", sort = 5)
     private String warehouseName;
 
+    /** 货位（无货位时为空）。 */
+    @Excel(name = "货位", sort = 6)
+    private String locationStoreName;
+
     /** 规格。 */
-    @Excel(name = "规格", sort = 6)
+    @Excel(name = "规格", sort = 7)
     private String totalVolume;
 
     /** 厂家/产地。 */

@@ -11,14 +11,14 @@ interface PaginationInfo {
 const props = defineProps({
   total: {
     required: true,
-    type: Number,
+    type: [Number, String],
   },
   page: {
-    type: Number,
+    type: [Number, String],
     default: 1,
   },
   limit: {
-    type: Number,
+    type: [Number, String],
     default: 20,
   },
   pageSizes: {
@@ -55,9 +55,23 @@ const emit = defineEmits<{
   'update:limit': [number];
   'update:page': [number];
 }>();
+
+/** EP 要求 total/page/limit 为 number，字符串会导致分页整段不渲染 */
+function toSafeCount(raw: unknown, fallback = 0): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function toSafePage(raw: unknown, fallback = 1): number {
+  const n = Math.floor(Number(raw));
+  return Number.isFinite(n) && n >= 1 ? n : fallback;
+}
+
+const safeTotal = computed(() => toSafeCount(props.total, 0));
+
 const currentPage = computed({
   get() {
-    return props.page;
+    return toSafePage(props.page, 1);
   },
   set(val) {
     emit('update:page', val);
@@ -65,14 +79,14 @@ const currentPage = computed({
 });
 const pageSize = computed({
   get() {
-    return props.limit;
+    return toSafePage(props.limit, 20);
   },
   set(val) {
     emit('update:limit', val);
   },
 });
 function handleSizeChange(val) {
-  if (currentPage.value * val > props.total) {
+  if (currentPage.value * val > safeTotal.value) {
     currentPage.value = 1;
   }
   emit('pagination', { page: currentPage.value, limit: val });
@@ -97,7 +111,7 @@ function handleCurrentChange(val) {
       :layout="layout"
       :page-sizes="pageSizes"
       :pager-count="pagerCount"
-      :total="total"
+      :total="safeTotal"
       @size-change="handleSizeChange"
       @current-change="handleCurrentChange"
     />

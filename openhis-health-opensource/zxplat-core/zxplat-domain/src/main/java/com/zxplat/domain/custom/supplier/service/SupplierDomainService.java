@@ -64,13 +64,19 @@ public class SupplierDomainService {
             throw new BusinessException(ErrorCodeConstants.SUPPLIER_CREDIT_CODE_CONFLICT, "统一社会信用代码已存在");
         }
 
-        Supplier supplier = new Supplier();
-        supplier.setBusNo(busNo);
-        supplier.setName(command.getName().trim());
         String typeEnum = trimToEmpty(command.getTypeEnum());
         if (!StringUtils.hasText(typeEnum)) {
             typeEnum = SupplierType.SUPPLIER.getCode();
         }
+        String name = command.getName().trim();
+        // Gate：同类型下名称唯一，避免医保带入/手工重复建档
+        if (repository.existsByNameAndTypeEnum(name, typeEnum)) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLIER_NAME_CONFLICT, "同类型下供应商名称已存在");
+        }
+
+        Supplier supplier = new Supplier();
+        supplier.setBusNo(busNo);
+        supplier.setName(name);
         supplier.setTypeEnum(typeEnum);
         supplier.setCreditCode(creditCode);
         supplier.setLegalRepresentative(trimToNull(command.getLegalRepresentative()));
@@ -194,13 +200,24 @@ public class SupplierDomainService {
     public void maintainSupplierInfo(MaintainSupplierInfoCommand command) {
         Supplier supplier = this.requireSupplier(command.getSupplierId());
         supplier.assertInfoMaintainable();
-        // 命令传入名称时覆盖供应商名称。
+        // 命令传入名称时覆盖供应商名称（trim 后与注册口径一致）。
         if (command.getName() != null) {
-            supplier.setName(command.getName());
+            String nextName = command.getName().trim();
+            supplier.setName(StringUtils.hasText(nextName) ? nextName : command.getName());
         }
         // 命令传入类型时覆盖供应商类别。
         if (command.getTypeEnum() != null) {
             supplier.setTypeEnum(command.getTypeEnum());
+        }
+        // Gate：改名/改类型后同类型名称仍须唯一
+        String effectiveName = trimToNull(supplier.getName());
+        String effectiveType = trimToEmpty(supplier.getTypeEnum());
+        if (!StringUtils.hasText(effectiveType)) {
+            effectiveType = SupplierType.SUPPLIER.getCode();
+        }
+        if (StringUtils.hasText(effectiveName)
+            && repository.existsByNameAndTypeEnumAndIdNot(effectiveName, effectiveType, supplier.getId())) {
+            throw new BusinessException(ErrorCodeConstants.SUPPLIER_NAME_CONFLICT, "同类型下供应商名称已存在");
         }
         // 命令传入法定代表人时覆盖登记信息。
         if (command.getLegalRepresentative() != null) {

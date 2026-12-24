@@ -10,12 +10,7 @@ import com.zxplat.framework.core.application.exception.ValidationException;
 import com.zxplat.framework.core.infrastructure.security.ICurrentUser;
 import com.zxplat.plugin.emr.application.document.response.DocumentContentDto;
 import com.zxplat.plugin.emr.application.document.response.DocumentSummaryDto;
-import com.zxplat.plugin.emr.application.document.response.PdfGenerateResultDto;
 import com.zxplat.plugin.emr.application.document.response.EditorImageUploadDto;
-import com.zxplat.plugin.emr.application.pdf.OpenPdfRenderer;
-import com.zxplat.plugin.emr.application.pdf.PrintConfigResolver;
-import com.zxplat.plugin.emr.application.pdf.config.PrintConfig;
-import com.zxplat.plugin.emr.application.pdf.model.PdfRenderResult;
 import com.zxplat.plugin.emr.application.document.response.QualityResultDto;
 import com.zxplat.plugin.emr.application.document.request.UploadEditorImageRequest;
 import com.zxplat.plugin.emr.application.support.EmrEditorImageStore;
@@ -24,7 +19,6 @@ import com.zxplat.plugin.emr.application.document.response.StructureItemDto;
 import com.zxplat.plugin.emr.application.document.response.VersionDto;
 import com.zxplat.plugin.emr.application.document.request.ChangeLockStateRequest;
 import com.zxplat.plugin.emr.application.document.request.CreateDocumentRequest;
-import com.zxplat.plugin.emr.application.document.request.GeneratePdfRequest;
 import com.zxplat.plugin.emr.application.document.request.GetDocumentContentRequest;
 import com.zxplat.plugin.emr.application.document.request.GetQualityResultRequest;
 import com.zxplat.plugin.emr.application.document.request.GetStructureRequest;
@@ -32,7 +26,6 @@ import com.zxplat.plugin.emr.application.document.request.GetVersionContentReque
 import com.zxplat.plugin.emr.application.document.request.GetVersionListRequest;
 import com.zxplat.plugin.emr.application.document.request.InitEmrPageRequest;
 import com.zxplat.plugin.emr.application.document.request.LongValueRequest;
-import com.zxplat.plugin.emr.application.document.request.MergePdfRequest;
 import com.zxplat.plugin.emr.application.document.request.QueryDocumentRequest;
 import com.zxplat.plugin.emr.application.document.request.RollbackVersionRequest;
 import com.zxplat.plugin.emr.application.document.request.SaveAsDocumentRequest;
@@ -67,11 +60,10 @@ import org.springframework.validation.annotation.Validated;
 
 import java.util.*;
 import java.util.stream.Collectors;
-import java.util.Base64;
 
 /**
  * 电子病历文书 → {@code POST /api/app/document/*}。
- * 负责文书 CRUD、版本、结构解析、PDF 生成与锁定状态变更。
+ * 负责文书 CRUD、版本、结构解析与锁定状态变更。纸面打印由前端 Canvas 负责，不再服务端出 PDF。
  */
 @Service
 @Validated
@@ -79,8 +71,6 @@ public class DocumentAppService {
 
     private final DocumentManager documentManager;
     private final DocumentStructureManager documentStructureManager;
-    private final OpenPdfRenderer openPdfRenderer;
-    private final PrintConfigResolver printConfigResolver;
     private final EncounterMetadataAppService encounterMetadataAppService;
     private final EmrEditorImageStore emrEditorImageStore;
     private final EmrAdmissionContextLoader admissionContextLoader;
@@ -91,8 +81,6 @@ public class DocumentAppService {
     public DocumentAppService(
             DocumentManager documentManager,
             DocumentStructureManager documentStructureManager,
-            OpenPdfRenderer openPdfRenderer,
-            PrintConfigResolver printConfigResolver,
             EncounterMetadataAppService encounterMetadataAppService,
             EmrEditorImageStore emrEditorImageStore,
             EmrAdmissionContextLoader admissionContextLoader,
@@ -101,8 +89,6 @@ public class DocumentAppService {
             @Autowired(required = false) ICurrentUser currentUser) {
         this.documentManager = documentManager;
         this.documentStructureManager = documentStructureManager;
-        this.openPdfRenderer = openPdfRenderer;
-        this.printConfigResolver = printConfigResolver;
         this.encounterMetadataAppService = encounterMetadataAppService;
         this.emrEditorImageStore = emrEditorImageStore;
         this.admissionContextLoader = admissionContextLoader;
@@ -434,155 +420,6 @@ public class DocumentAppService {
     }
 
     /**
-     * 生成 PDF → {@code POST /api/app/document/generatePdf}
-     *
-     * @param request 文书 id 或内联 contentJson 与打印配置
-     * @return PDF 字节 Base64 与页数
-     */
-    public PdfGenerateResultDto generatePdf(@Valid GeneratePdfRequest request) {
-        // Pre：解析正文 JSON 并 enrich 打印元数据
-        String contentJson = resolveContentJson(request);
-        enrichRenderMetadata(request);
-        PrintConfig printConfig = printConfigResolver.resolve(request);
-        // Cmd：OpenPDF 渲染
-        PdfRenderResult result = openPdfRenderer.render(contentJson, request);
-        // Asm：Base64 + 页数
-        return toPdfResultDto(result, contentJson, printConfig);
-    }
-
-    /**
-     * 合并多份 PDF → {@code POST /api/app/document/mergePdf}
-     *
-     * @param request 多段 PDF Base64
-     * @return 合并后的 PDF
-     */
-    public PdfGenerateResultDto mergePdf(@Valid MergePdfRequest request) {
-        // Gate：无 documentIds 返回空结果
-        if (request.getDocumentIds() == null || request.getDocumentIds().isEmpty()) {
-            return new PdfGenerateResultDto();
-        }
-        // Pre：共用打印配置模板
-        GeneratePdfRequest single = new GeneratePdfRequest();
-        single.setPreviewMode(request.getPreviewMode());
-        single.setPrintConfig(request.getPrintConfig());
-        single.setPatientId(request.getPatientId());
-        single.setEncounterId(request.getEncounterId());
-        if (request.getMetadata() != null) {
-            single.setMetadata(new HashMap<>(request.getMetadata()));
-        }
-        List<byte[]> parts = new ArrayList<>();
-        int totalPages = 0;
-        // Cmd：逐份文书渲染 PDF 字节
-        for (String docIdRaw : request.getDocumentIds()) {
-            Long docId = parseOptionalLongId(docIdRaw, "documentId");
-            if (docId == null) {
-                continue;
-            }
-            GeneratePdfRequest partReq = copyPdfRequestBasics(single);
-            partReq.setDocumentId(String.valueOf(docId));
-            String content = resolveContentJson(partReq);
-            enrichRenderMetadata(partReq);
-            PdfRenderResult partResult = openPdfRenderer.render(content, partReq);
-            parts.add(partResult.getPdfBytes());
-            totalPages += partResult.getPageCount();
-        }
-        if (parts.isEmpty()) {
-            throw new ValidationException("没有可合并的有效文书");
-        }
-        // Asm：合并字节流并返回 Base64
-        byte[] merged = openPdfRenderer.mergePdfBytes(parts);
-        PdfRenderResult mergedResult = new PdfRenderResult(merged, totalPages, false);
-        return toPdfResultDto(mergedResult, null, printConfigResolver.resolve(single));
-    }
-
-    private String resolveContentJson(GeneratePdfRequest request) {
-        if (StringUtils.hasText(request.getContent())) {
-            return request.getContent();
-        }
-        Long documentId = parseOptionalLongId(request.getDocumentId(), "documentId");
-        if (documentId == null) {
-            throw new com.zxplat.framework.core.application.exception.BusinessException(
-                    "EMR_PDF_NO_CONTENT", "请提供 documentId 或 content");
-        }
-        Document doc = documentManager.findById(documentId)
-                .orElseThrow(() -> new com.zxplat.framework.core.application.exception.BusinessException(
-                        "EMR_DOCUMENT_NOT_FOUND", "文档不存在: " + request.getDocumentId()));
-        if (!StringUtils.hasText(doc.getContent())) {
-            throw new com.zxplat.framework.core.application.exception.BusinessException(
-                    "EMR_PDF_EMPTY", "文档内容为空");
-        }
-        if (!StringUtils.hasText(request.getDocumentTitle())) {
-            request.setDocumentTitle(doc.getTitle());
-        }
-        if (!StringUtils.hasText(request.getDocumentTypeName())) {
-            documentManager.getDocumentTypeByCode(doc.getDocumentTypeCode())
-                    .ifPresent(t -> request.setDocumentTypeName(t.getName()));
-        }
-        return doc.getContent();
-    }
-
-    private void enrichRenderMetadata(GeneratePdfRequest request) {
-        if (request.getMetadata() == null) {
-            request.setMetadata(new HashMap<>());
-        }
-        Long documentId = parseOptionalLongId(request.getDocumentId(), "documentId");
-        if (!StringUtils.hasText(toPatientId(request.getPatientId())) && documentId != null) {
-            documentManager.findById(documentId).ifPresent(doc -> {
-                if (!StringUtils.hasText(toPatientId(request.getPatientId()))) {
-                    request.setPatientId(doc.getPatientId());
-                }
-                if (!StringUtils.hasText(toEncounterId(request.getEncounterId()))) {
-                    request.setEncounterId(doc.getEncounterId());
-                }
-            });
-        }
-        String patientId = toPatientId(request.getPatientId());
-        String encounterId = toEncounterId(request.getEncounterId());
-        if (patientId != null) {
-            request.getMetadata().putIfAbsent("patientId", patientId);
-        }
-        if (encounterId != null) {
-            request.getMetadata().putIfAbsent("encounterId", encounterId);
-        }
-        if (StringUtils.hasText(patientId)) {
-            ResolveEncounterMetadataRequest resolveReq = new ResolveEncounterMetadataRequest();
-            resolveReq.setPatientId(patientId);
-            resolveReq.setEncounterId(encounterId);
-            resolveReq.setDocumentId(documentId);
-            resolveReq.setMetadataOverrides(new HashMap<>(request.getMetadata()));
-            Map<String, String> resolved = encounterMetadataAppService.resolveValues(resolveReq).getValues();
-            if (resolved != null) {
-                resolved.forEach(request.getMetadata()::putIfAbsent);
-            }
-        }
-    }
-
-    private static GeneratePdfRequest copyPdfRequestBasics(GeneratePdfRequest source) {
-        GeneratePdfRequest target = new GeneratePdfRequest();
-        target.setPreviewMode(source.getPreviewMode());
-        target.setPrintConfig(source.getPrintConfig());
-        target.setWatermark(source.getWatermark());
-        target.setHeaderTemplate(source.getHeaderTemplate());
-        target.setFooterTemplate(source.getFooterTemplate());
-        target.setIncludeTrackChanges(source.getIncludeTrackChanges());
-        target.setPreviewMaxPages(source.getPreviewMaxPages());
-        target.setMetadata(EmrQuerySupport.copyMetadataMap(source.getMetadata()));
-        return target;
-    }
-
-    private PdfGenerateResultDto toPdfResultDto(PdfRenderResult result, String contentJson, PrintConfig printConfig) {
-        PdfGenerateResultDto dto = new PdfGenerateResultDto();
-        dto.setPdfBase64(Base64.getEncoder().encodeToString(result.getPdfBytes()));
-        dto.setPageCount(result.getPageCount());
-        dto.setRenderedAt(result.getRenderedAt());
-        dto.setPreviewTruncated(result.isPreviewTruncated());
-        if (contentJson != null) {
-            dto.setContentHash(openPdfRenderer.computeContentHash(contentJson, printConfig));
-        }
-        return dto;
-    }
-
-    /**
      * 解析文书结构树 → {@code POST /api/app/document/getStructureList}
      *
      * @param request documentId 或内联 contentJson；可选 nodeTypes
@@ -604,7 +441,7 @@ public class DocumentAppService {
             nodeTypes = new HashSet<>(request.getNodeTypes());
         }
         boolean firstLevelOnly = Boolean.TRUE.equals(request.getFirstLevelOnly());
-        // Cmd：解析 ProseMirror 结构树
+        // Cmd：解析文书结构（Canvas 服务端解析未实现时返回空）
         List<StructureItem> items = documentStructureManager.parseStructure(contentJson, firstLevelOnly, nodeTypes);
         // Asm：映射 DTO 列表
         return items.stream().map(this::toStructureItemDto).collect(Collectors.toList());

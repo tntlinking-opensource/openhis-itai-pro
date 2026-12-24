@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>02.111.组套模板</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="组套模板">02.111 组套模板</h1>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>编号</td>
+<td><code>02.111</code></td>
+</tr>
+<tr>
+<td>功能</td>
+<td>组套模板</td>
+</tr>
+<tr>
+<td>应用服务</td>
+<td><code>OrderTemplateAppService</code></td>
+</tr>
+<tr>
+<td>包</td>
+<td><code>com.zxplat.application.basic.ordertemplate.service</code></td>
+</tr>
+<tr>
+<td>源码位置</td>
+<td><code>zxplat-application/src/main/java/com/zxplat/application/basic/ordertemplate/service/OrderTemplateAppService.java</code></td>
+</tr>
+<tr>
+<td>交付形态</td>
+<td>核心（<code>zxplat-application</code>）</td>
+</tr>
+<tr>
+<td>状态</td>
+<td>已有代码</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>02-功能清单 · 功能详解目录</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="功能概述">1. 功能概述</h2>
+<p><strong>组套模板</strong> 由应用服务
+<code>OrderTemplateAppService</code> 编排。 框架按应用服务的公开方法注册
+HTTP 接口；本页列出这些入口，不展开请求字段。</p>
+<h2 id="公开方法">2. 公开方法</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>方法</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>initOrderTemplateMaintenance</code></td>
+<td>IF-BAS-OTL-01：维护页初始化下拉选项</td>
+</tr>
+<tr>
+<td><code>pageMaintainedOrderTemplates</code></td>
+<td>IF-BAS-OTL-02：维护端分页查询（当前 Tab kind；来源默认含 MAINTAINED
+与 FROM_ADVICE）</td>
+</tr>
+<tr>
+<td><code>getOrderTemplateDetail</code></td>
+<td>IF-BAS-OTL-03：维护端详情（头 + 全部有效行 + enrich）</td>
+</tr>
+<tr>
+<td><code>saveMaintainedOrderTemplateHeader</code></td>
+<td>IF-BAS-OTL-04：维护端保存头（新建/更新，固定 MAINTAINED）</td>
+</tr>
+<tr>
+<td><code>saveMaintainedOrderTemplateLines</code></td>
+<td>IF-BAS-OTL-05：维护端保存行（全量对齐）</td>
+</tr>
+<tr>
+<td><code>changeOrderTemplateLifecycle</code></td>
+<td>IF-BAS-OTL-06：维护端发布 / 停用 / 重新启用 / 逻辑删除</td>
+</tr>
+<tr>
+<td><code>listDoctorStationOrderTemplates</code></td>
+<td>IF-BAS-OTL-07：医生站可套用组套/医嘱模板列表</td>
+</tr>
+<tr>
+<td><code>previewOrderTemplateApply</code></td>
+<td>IF-BAS-OTL-08：加载组套/模板明细（快捷开嘱/划价数据源）</td>
+</tr>
+<tr>
+<td><code>saveOrderTemplateFromAdvice</code></td>
+<td>IF-BAS-OTL-10：医生站另存为医嘱模板（FROM_ADVICE + 个人/科室 +
+发布）</td>
+</tr>
+<tr>
+<td><code>listNurseStationPricingOrderTemplates</code></td>
+<td>IF-BAS-OTL-11：护士站划价组套列表（PRICING + MAINTAINED +
+INPATIENT）</td>
+</tr>
+</tbody>
+</table>
+<h2 id="说明">3. 说明</h2>
+<ul>
+<li>方法说明取自源码 JavaDoc 首句；没有 JavaDoc
+的方法只保留方法名。</li>
+<li>未启用对应插件时，插件页中的能力不会进入运行进程。</li>
+<li>本页不链到本目录以外的文档。</li>
+</ul>
+</body></html>

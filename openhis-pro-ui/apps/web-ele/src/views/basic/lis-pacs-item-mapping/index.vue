@@ -1,6 +1,7 @@
 <script lang="ts" setup>
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * LIS/PACS 项目对照（L2）：未对码 / 已对码双 Tab，各套 L2ListShell。
+ */
 import type {
   BatchSaveLisPacsItemMappingResult,
   LisPacsItemMappingItem,
@@ -13,14 +14,17 @@ import { computed, onMounted, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
 import {
   ElButton,
   ElInput,
   ElMessage,
   ElMessageBox,
-  ElSpace,
+  ElOption,
+  ElRadio,
+  ElRadioGroup,
+  ElSelect,
+  ElTable,
+  ElTableColumn,
   ElTabPane,
   ElTabs,
   ElTag,
@@ -36,8 +40,10 @@ import {
   pageUnmappedActivityApi,
 } from '#/api/basic/lis-pacs-item-mapping';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
 import EditDialog from './edit-dialog.vue';
 
 defineOptions({ name: 'BasicLisPacsItemMappingIndex' });
@@ -46,7 +52,7 @@ const activeTab = ref<'mapped' | 'unmapped'>('unmapped');
 
 const mappedQuery = ref<PageLisPacsItemMappingParams>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
   keyword: '',
   categoryEnum: '',
   activeFlag: undefined,
@@ -54,7 +60,7 @@ const mappedQuery = ref<PageLisPacsItemMappingParams>({
 
 const unmappedQuery = ref<PageUnmappedActivityParams>({
   pageNo: 1,
-  pageSize: 50,
+  pageSize: 20,
   keyword: '',
   categoryEnum: '',
 });
@@ -90,81 +96,27 @@ const activeFlagOptions = [
   { label: '停用', value: 'false' },
 ];
 
-const mappedFormItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'radio',
-    prop: 'categoryEnum',
-    label: '业务类型',
-    options: mappedCategoryOptions,
-  },
-  {
-    type: 'select',
-    prop: 'activeFlag',
-    label: '状态',
-    options: activeFlagOptions,
-    clearable: true,
-    width: '120px',
-  },
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '院内码 / 名称 / 外发码',
-    clearable: true,
-    width: '260px',
-  },
-]);
-
-const unmappedFormItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'radio',
-    prop: 'categoryEnum',
-    label: '业务类型',
-    options: unmappedTypeOptions,
-  },
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '院内码 / 名称',
-    clearable: true,
-    width: '260px',
-  },
-]);
-
-const mappedColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 58, align: 'center' },
-  { prop: 'categoryLabel', label: '业务类型', width: 100, align: 'center' },
-  { prop: 'activityBusNo', label: '院内编码', width: 140, showOverflowTooltip: true },
-  { prop: 'activityName', label: '院内名称', minWidth: 160, showOverflowTooltip: true },
-  { prop: 'externalCode', label: '外发码', width: 140, showOverflowTooltip: true },
-  { prop: 'externalName', label: '外发名称', minWidth: 140, showOverflowTooltip: true },
-  { prop: 'activeFlag', label: '状态', width: 90, align: 'center', slot: 'activeFlag' },
-  { prop: 'action', label: '操作', fixed: 'right', slot: 'action', width: 200, align: 'center' },
-];
-
-const unmappedColumns: TableColumn[] = [
-  { type: 'index', label: '序号', width: 58, align: 'center' },
-  { prop: 'categoryLabel', label: '业务类型', width: 100, align: 'center' },
-  { prop: 'activityBusNo', label: '院内编码', width: 140, showOverflowTooltip: true },
-  { prop: 'activityName', label: '院内名称', minWidth: 180, showOverflowTooltip: true },
-  {
-    prop: 'draftExternalCode',
-    label: '外送码',
-    width: 180,
-    slot: 'draftExternalCode',
-  },
-  {
-    prop: 'suggestedExternalCode',
-    label: '建议外发码',
-    width: 140,
-    showOverflowTooltip: true,
-  },
-];
-
 const pendingSaveCount = computed(
   () => unmappedData.value.filter((row) => String(row.draftExternalCode ?? '').trim()).length,
 );
+
+/** 跨页连续序号（已对码） */
+function mappedRowIndexMethod(index: number) {
+  return (mappedQuery.value.pageNo - 1) * (mappedQuery.value.pageSize || 20) + index + 1;
+}
+
+/** 跨页连续序号（未对码） */
+function unmappedRowIndexMethod(index: number) {
+  return (unmappedQuery.value.pageNo - 1) * (unmappedQuery.value.pageSize || 20) + index + 1;
+}
+
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
 function normalizeId(value: null | number | string | undefined): string | undefined {
   if (value === undefined || value === null || value === '') {
@@ -183,6 +135,7 @@ function parseActiveFlag(raw: unknown): boolean | undefined {
   return undefined;
 }
 
+/** 拉取已对码分页 */
 async function loadMapped() {
   loading.value = true;
   try {
@@ -208,6 +161,7 @@ async function loadMapped() {
   }
 }
 
+/** 拉取未对码分页 */
 async function loadUnmapped() {
   loading.value = true;
   try {
@@ -239,6 +193,7 @@ async function loadUnmapped() {
   }
 }
 
+/** Tab 切换时刷新当前列表 */
 function refreshCurrentTab() {
   if (activeTab.value === 'mapped') {
     void loadMapped();
@@ -247,19 +202,27 @@ function refreshCurrentTab() {
   }
 }
 
-function handleMappedQuery(params: Record<string, unknown>) {
-  mappedQuery.value = {
-    ...mappedQuery.value,
-    ...params,
-    pageNo: 1,
-  } as PageLisPacsItemMappingParams;
+/** 已对码：查询回第一页 */
+function handleMappedSearch() {
+  mappedQuery.value.pageNo = 1;
   void loadMapped();
 }
 
+/** 已对码：Input 回车 */
+function handleMappedKeywordEnter() {
+  handleMappedSearch();
+}
+
+/** 已对码：筛选变更即搜 */
+function handleMappedFilterChange() {
+  handleMappedSearch();
+}
+
+/** 已对码：重置 */
 function handleMappedReset() {
   mappedQuery.value = {
     pageNo: 1,
-    pageSize: 50,
+    pageSize: 20,
     keyword: '',
     categoryEnum: '',
     activeFlag: undefined,
@@ -267,43 +230,55 @@ function handleMappedReset() {
   void loadMapped();
 }
 
-function handleUnmappedQuery(params: Record<string, unknown>) {
-  unmappedQuery.value = {
-    ...unmappedQuery.value,
-    ...params,
-    pageNo: 1,
-  } as PageUnmappedActivityParams;
+/** 未对码：查询回第一页 */
+function handleUnmappedSearch() {
+  unmappedQuery.value.pageNo = 1;
   void loadUnmapped();
 }
 
+/** 未对码：Input 回车 */
+function handleUnmappedKeywordEnter() {
+  handleUnmappedSearch();
+}
+
+/** 未对码：业务类型变更即搜 */
+function handleUnmappedFilterChange() {
+  handleUnmappedSearch();
+}
+
+/** 未对码：重置 */
 function handleUnmappedReset() {
   unmappedQuery.value = {
     pageNo: 1,
-    pageSize: 50,
+    pageSize: 20,
     keyword: '',
     categoryEnum: '',
   };
   void loadUnmapped();
 }
 
+/** 已对码分页 */
 function handleMappedPagination(pagination: { limit: number; page: number }) {
   mappedQuery.value.pageNo = pagination.page;
   mappedQuery.value.pageSize = pagination.limit;
   void loadMapped();
 }
 
+/** 未对码分页 */
 function handleUnmappedPagination(pagination: { limit: number; page: number }) {
   unmappedQuery.value.pageNo = pagination.page;
   unmappedQuery.value.pageSize = pagination.limit;
   void loadUnmapped();
 }
 
+/** 跳转未对码 Tab */
 function handleGoUnmapped() {
   activeTab.value = 'unmapped';
   void loadUnmapped();
   ElMessage.info('请在未对码清单中填写外送码后批量保存');
 }
 
+/** 编辑已对码行 */
 function handleEdit(row: LisPacsItemMappingItem) {
   dialogFormData.value = {
     ...row,
@@ -313,6 +288,7 @@ function handleEdit(row: LisPacsItemMappingItem) {
   dialogVisible.value = true;
 }
 
+/** 批量填充建议外发码 */
 function handleFillSuggested() {
   let filled = 0;
   for (const row of unmappedData.value) {
@@ -332,6 +308,7 @@ function handleFillSuggested() {
   ElMessage.success(`已填充 ${filled} 条建议外发码`);
 }
 
+/** 批量保存未对码外送码 */
 async function handleBatchSave() {
   const items = unmappedData.value
     .map((row) => {
@@ -383,6 +360,7 @@ async function handleBatchSave() {
   }
 }
 
+/** 启用对照 */
 async function handleActivate(row: LisPacsItemMappingItem) {
   const id = normalizeId(row.id);
   if (!id) {
@@ -397,6 +375,7 @@ async function handleActivate(row: LisPacsItemMappingItem) {
   }
 }
 
+/** 停用对照 */
 async function handleDeactivate(row: LisPacsItemMappingItem) {
   const id = normalizeId(row.id);
   if (!id) {
@@ -416,6 +395,7 @@ async function handleDeactivate(row: LisPacsItemMappingItem) {
   }
 }
 
+/** 删除对照 */
 async function handleDelete(row: LisPacsItemMappingItem) {
   const id = normalizeId(row.id);
   if (!id) {
@@ -435,6 +415,7 @@ async function handleDelete(row: LisPacsItemMappingItem) {
   }
 }
 
+/** 弹窗保存成功 */
 function handleDialogSuccess() {
   void loadMapped();
   if (activeTab.value === 'unmapped') {
@@ -448,101 +429,252 @@ onMounted(() => {
 </script>
 
 <template>
-  <Page>
-    <ElTabs v-model="activeTab" class="mb-2" @tab-change="refreshCurrentTab">
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <div class="flex min-h-0 flex-1 flex-col">
+    <ElTabs v-model="activeTab" class="lis-pacs-tabs shrink-0" @tab-change="refreshCurrentTab">
       <ElTabPane label="未对码清单" name="unmapped" />
       <ElTabPane label="已对码" name="mapped" />
     </ElTabs>
 
-    <TableLayout
+    <L2ListShell
       v-if="activeTab === 'unmapped'"
-      :table-data="unmappedData"
-      :loading="loading"
+      class="min-h-0 flex-1"
       :total="unmappedTotal"
-      :query-params="unmappedQuery"
-      :form-items="unmappedFormItems"
-      :table-columns="unmappedColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-side-query="false"
-      :show-pagination="true"
-      row-key="activityId"
-      stripe
-      @query="handleUnmappedQuery"
-      @reset="handleUnmappedReset"
+      :page-no="unmappedQuery.pageNo"
+      :page-size="unmappedQuery.pageSize || 20"
+      :page-sizes="[10, 20, 50]"
       @pagination="handleUnmappedPagination"
     >
-      <template #toolbar-actions>
-        <ElSpace wrap :size="8">
-          <ElButton @click="handleFillSuggested">填充建议码</ElButton>
-          <ElButton
-            type="primary"
-            :loading="batchSaving"
-            :disabled="pendingSaveCount === 0"
-            @click="handleBatchSave"
-          >
-            批量保存{{ pendingSaveCount > 0 ? `（${pendingSaveCount}）` : '' }}
-          </ElButton>
-        </ElSpace>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleUnmappedSearch" @reset="handleUnmappedReset">
+          <L2QueryField label="业务类型">
+            <ElRadioGroup v-model="unmappedQuery.categoryEnum" @change="handleUnmappedFilterChange">
+              <ElRadio v-for="opt in unmappedTypeOptions" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </ElRadio>
+            </ElRadioGroup>
+          </L2QueryField>
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="unmappedQuery.keyword"
+              clearable
+              placeholder="院内码 / 名称"
+              @keyup.enter="handleUnmappedKeywordEnter"
+              @clear="handleUnmappedSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
       </template>
 
-      <template #draftExternalCode="{ row }">
-        <ElInput
-          v-model="row.draftExternalCode"
-          placeholder="填写外送码"
-          clearable
-          size="small"
-          @click.stop
+      <template #toolbar>
+        <ElButton @click="handleFillSuggested">填充建议码</ElButton>
+        <ElButton
+          type="primary"
+          :loading="batchSaving"
+          :disabled="pendingSaveCount === 0"
+          @click="handleBatchSave"
+        >
+          批量保存{{ pendingSaveCount > 0 ? `（${pendingSaveCount}）` : '' }}
+        </ElButton>
+      </template>
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="unmappedData"
+        border
+        stripe
+        row-key="activityId"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="unmappedRowIndexMethod"
         />
-      </template>
-    </TableLayout>
+        <ElTableColumn prop="categoryLabel" label="业务类型" width="100" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.categoryLabel) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="activityBusNo" label="院内编码" width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.activityBusNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="activityName" label="院内名称" min-width="180" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.activityName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="draftExternalCode" label="外送码" width="180" align="center">
+          <template #default="{ row }">
+            <ElInput
+              v-model="row.draftExternalCode"
+              placeholder="填写外送码"
+              clearable
+              @click.stop
+            />
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="suggestedExternalCode"
+          label="建议外发码"
+          width="140"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.suggestedExternalCode) }}
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
-    <TableLayout
+    <L2ListShell
       v-else
-      :table-data="mappedData"
-      :loading="loading"
+      class="min-h-0 flex-1"
       :total="mappedTotal"
-      :query-params="mappedQuery"
-      :form-items="mappedFormItems"
-      :table-columns="mappedColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-top-query="true"
-      :show-side-query="false"
-      :show-pagination="true"
-      row-key="id"
-      stripe
-      @query="handleMappedQuery"
-      @reset="handleMappedReset"
+      :page-no="mappedQuery.pageNo"
+      :page-size="mappedQuery.pageSize || 20"
+      :page-sizes="[10, 20, 50]"
       @pagination="handleMappedPagination"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleMappedSearch" @reset="handleMappedReset">
+          <L2QueryField label="业务类型">
+            <ElRadioGroup v-model="mappedQuery.categoryEnum" @change="handleMappedFilterChange">
+              <ElRadio v-for="opt in mappedCategoryOptions" :key="opt.value" :value="opt.value">
+                {{ opt.label }}
+              </ElRadio>
+            </ElRadioGroup>
+          </L2QueryField>
+          <L2QueryField label="状态">
+            <ElSelect
+              v-model="mappedQuery.activeFlag"
+              clearable
+              placeholder="全部"
+              @change="handleMappedFilterChange"
+            >
+              <ElOption
+                v-for="opt in activeFlagOptions.filter((o) => o.value !== '')"
+                :key="opt.value"
+                :label="opt.label"
+                :value="opt.value"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="mappedQuery.keyword"
+              clearable
+              placeholder="院内码 / 名称 / 外发码"
+              @keyup.enter="handleMappedKeywordEnter"
+              @clear="handleMappedSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="handleGoUnmapped">去未对码补码</ElButton>
       </template>
 
-      <template #activeFlag="{ row }">
-        <ElTag :type="row.activeFlag ? 'success' : 'warning'" size="small" effect="plain">
-          {{ row.activeFlag ? '启用' : '停用' }}
-        </ElTag>
-      </template>
-
-      <template #action="{ row }">
-        <ElSpace wrap :size="4">
-          <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
-          <ElButton v-if="!row.activeFlag" type="primary" link @click.stop="handleActivate(row)">
-            启用
-          </ElButton>
-          <ElButton v-if="row.activeFlag" type="warning" link @click.stop="handleDeactivate(row)">
-            停用
-          </ElButton>
-          <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
-        </ElSpace>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="mappedData"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="mappedRowIndexMethod"
+        />
+        <ElTableColumn prop="categoryLabel" label="业务类型" width="100" align="center">
+          <template #default="{ row }">
+            {{ cellText(row.categoryLabel) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="activityBusNo" label="院内编码" width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.activityBusNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="activityName" label="院内名称" min-width="160" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.activityName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="externalCode" label="外发码" width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.externalCode) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="externalName" label="外发名称" min-width="140" align="center" show-overflow-tooltip>
+          <template #default="{ row }">
+            {{ cellText(row.externalName) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="activeFlag" label="状态" width="90" align="center">
+          <template #default="{ row }">
+            <ElTag :type="row.activeFlag ? 'success' : 'warning'" effect="plain">
+              {{ row.activeFlag ? '启用' : '停用' }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="200" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+            <ElButton v-if="!row.activeFlag" type="primary" link @click.stop="handleActivate(row)">
+              启用
+            </ElButton>
+            <ElButton v-if="row.activeFlag" type="warning" link @click.stop="handleDeactivate(row)">
+              停用
+            </ElButton>
+            <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <EditDialog
       v-model:visible="dialogVisible"
       :form-data="dialogFormData"
       @success="handleDialogSuccess"
     />
+    </div>
   </Page>
 </template>
+
+<style scoped>
+.lis-pacs-tabs {
+  margin-bottom: 8px;
+}
+</style>

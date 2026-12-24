@@ -1,8 +1,8 @@
 # 住院耗材使用报表 · 应用服务详细设计（SDD）
 
-> **编码**：AS-RPT-006-SDD · **版本**：v1.11 · **日期**：2026-09-09  
-> **编排权威**：`AS-RPT-006-住院耗材使用报表.md`（v1.11）  
-> **说明**：与 AS-RPT-005-SDD 同构；住院域（IMP）；筛选对齐发药报表；明细含住院号/病区/床号、**执行人**（发耗材人）；明细分页含 **账批质检**；可选 **按患者维度合并**。
+> **编码**：AS-RPT-006-SDD · **版本**：v1.13 · **日期**：2026-11-22  
+> **编排权威**：`AS-RPT-006-住院耗材使用报表.md`（v1.14）  
+> **说明**：与 AS-RPT-005-SDD 同构；住院域（IMP）；筛选对齐发药报表；明细含住院号/病区/床号、**执行人**（发耗材人）；明细分页含 **账批质检**；明细默认 **按患者维度合并**（前端无开关）。
 
 ---
 
@@ -21,8 +21,8 @@
 | 项 | 约定 |
 | --- | --- |
 | **HTTP** | `POST /api/app/inpatientConsumableUsageReport/{methodName}` |
-| **来源 / 汇总维** | 单源 `PATIENT_DISPENSE` / `DEPT_ISSUE`（实现拒绝 `ALL` 并集）；汇总维 `LOCATION` / `ITEM` / `CATEGORY` / `DEPARTMENT` |
-| **lineMergeMode** | `LINE` / `BY_DEFINITION`；合并仅患者源：`DeviceDispenseQueryService#pageConsumableUsageDispenseMergedByEncounterAndDevice`（Criteria GROUP BY encounter+deviceDef+unit）；金额对本页分组合键回载定价后累加（**先按精确键过滤再定价**，禁止 IN 笛卡尔多余行刷价）；**禁止**全窗物化再 `subList` |
+| **来源 / 汇总维** | 单源 `PATIENT_DISPENSE` / `DEPT_ISSUE`（实现拒绝 `ALL` 并集）；汇总维 `LOCATION` / `ITEM` / `CATEGORY` / `DEPARTMENT` / `PATIENT`（`PATIENT` 仅患者使用源） |
+| **lineMergeMode** | 空/不传默认 `BY_DEFINITION`；显式 `LINE` 不合并。合并仅患者源：`DeviceDispenseQueryService#pageConsumableUsageDispenseMergedByEncounterAndDevice`（Criteria GROUP BY encounter+deviceDef+unit）；金额对本页分组合键回载定价后累加（**先按精确键过滤再定价**，禁止 IN 笛卡尔多余行刷价）；**禁止**全窗物化再 `subList`；使用事实=库存消耗、不看账单结算 |
 | **时间窗** | 同 AS-RPT-005-SDD：Request `String dateFrom/dateTo`（`yyyy-MM-dd HH:mm:ss`，兼容仅日期）；`ReportDateTimeWindowSupport`；默认当日 `00:00:00～23:59:59` |
 
 ---
@@ -46,13 +46,15 @@
 
 同门诊耗材（含 `PractitionerQueryService` 执行人姓名）；QuerySupport 预写 **IMP** encounter scope；明细 Asm 含住院号/病区/床号、**执行人**（患者侧 `performerId` / 科室侧 `approverId`）。
 
+**进售价 enrich**：与门诊共用 `ConsumableUsageReportAmountEnricher`（退耗共账 / 跳过冲销负向 / 退药单价绝对值；见 AS-RPT-005-SDD §2.2、BR-RPT-ICU-004）。
+
 ### 2.3 枚举、字典与值集（DM 与代码可追溯）
 
 | 类别 | 代码实现锚点 | DM 追溯锚点 | 说明 |
 | --- | --- | --- | --- |
 | 来源 | `PageInpatientConsumableUsageReportDetailRequest.sourceCode` | AS-RPT-006 | 同门诊 |
-| 汇总维 | `SummarizeInpatientConsumableUsageReportRequest.summaryDimension` | AS-RPT-006 | LOCATION / ITEM / CATEGORY / DEPARTMENT |
-| 扩展筛 | `deviceKeyword` / `patientKeyword` / `deviceCategoryCodes` / `recordTypeCode` / `performerPractitionerId` / `organizationId` | AS-RPT-005 §1.3 | 同门诊；患者关键字收窄 IMP |
+| 汇总维 | `SummarizeInpatientConsumableUsageReportRequest.summaryDimension` | AS-RPT-006 | LOCATION / ITEM / CATEGORY / DEPARTMENT / PATIENT |
+| 扩展筛 | `deviceKeyword` / `patientKeyword` / `deviceCategoryCodes` / `recordTypeCode` / `performerPractitionerId` / `organizationId` | AS-RPT-005 §1.3；**BR-RPT-ICU-010** | 同门诊；患者关键字收窄 IMP；耗材关键字/类型预解析空列表拒查 |
 | 常量 | `ConsumableUsageReportConstants` | AS §5 EX | EX-RPT-ICU-101～104 |
 
 ### 2.4 领域方法白名单
@@ -109,6 +111,9 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v1.14 | 2026-12-02 | **BR-RPT-ICU-010**：品规空命中拒查短电路；对齐 AS v1.16 |
+| v1.13 | 2026-11-22 | 进售价 enrich 对齐 AS-RPT-005-SDD v1.11 / AS-RPT-006 v1.14（退耗共账等） |
+| v1.12 | 2026-11-02 | 对齐 AS v1.13：**BR-RPT-ICU-008** 默认 `BY_DEFINITION`（空同默认；前端无开关）；使用=库存消耗、不看账单结算；代码先行回写 |
 | v1.11 | 2026-09-09 | `lineMergeMode=BY_DEFINITION`：患者源 GROUP BY 真分页；对齐 AS v1.11 / BR-RPT-ICU-008 |
 | v1.10 | 2026-09-02 | 时间窗：`dateFrom`/`dateTo` 支持 `yyyy-MM-dd HH:mm:ss`（兼容仅日期）；默认当日全日；对齐 AS v1.10 |
 | v1.9 | 2026-09-02 | 账批质检对齐 AS-RPT-006 v1.9 / AS-RPT-005-SDD v1.9 |

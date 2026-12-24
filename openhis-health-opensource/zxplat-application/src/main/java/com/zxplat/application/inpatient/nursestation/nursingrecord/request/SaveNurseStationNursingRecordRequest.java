@@ -4,6 +4,9 @@
  */
 package com.zxplat.application.inpatient.nursestation.nursingrecord.request;
 
+import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingAssessmentPayloadDto;
+import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingDrainagePayloadDto;
+import com.zxplat.application.inpatient.nursestation.nursingrecord.dto.NursingGlucosePayloadDto;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
@@ -140,4 +143,29 @@ public class SaveNurseStationNursingRecordRequest {
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "记录人医务人员 id")
     private Long recorderId;
+
+    /**
+     * 护理子单据种类（{@code NursingDocKindEnum} code：RECORD/ASSESSMENT/GLUCOSE/DRAINAGE；可空视为 RECORD）。
+     */
+    @Schema(description = "护理子单据种类")
+    private String docKind;
+
+    /**
+     * 评估单结构化载荷；仅 {@code docKind=ASSESSMENT} 时序列化写入明细 {@code item_json}，
+     * IF 出参仍为结构化字段，禁止透出 JSON 串。
+     */
+    @Schema(description = "评估单结构化载荷")
+    private NursingAssessmentPayloadDto assessmentPayload;
+
+    /**
+     * 血糖监测表一日时段载荷；仅 {@code docKind=GLUCOSE} 时序列化写入明细 {@code item_json}。
+     */
+    @Schema(description = "血糖监测表一日时段载荷")
+    private NursingGlucosePayloadDto glucosePayload;
+
+    /**
+     * 引流管护理记录单一日载荷；仅 {@code docKind=DRAINAGE} 时序列化写入明细 {@code item_json}。
+     */
+    @Schema(description = "引流管护理记录单一日载荷")
+    private NursingDrainagePayloadDto drainagePayload;
 }

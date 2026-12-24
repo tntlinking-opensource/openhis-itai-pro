@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>bkg_schedule_change_policy</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="bkg_schedule_change_policy">bkg_schedule_change_policy</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>表名</td>
+<td><code>bkg_schedule_change_policy</code></td>
+</tr>
+<tr>
+<td>域</td>
+<td>预约（BKG）</td>
+</tr>
+<tr>
+<td>说明</td>
+<td>停诊与预约处置院点策略（07 §4.2）</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>05-数据库设计说明 · 表目录</td>
+</tr>
+<tr>
+<td>字段数</td>
+<td>21</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="字段一览">字段一览</h2>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>可空</th>
+<th>默认</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td><code>BIGINT</code></td>
+<td>否</td>
+<td></td>
+<td>主键</td>
+</tr>
+<tr>
+<td><code>tenant_id</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>租户标识</td>
+</tr>
+<tr>
+<td><code>organization_id</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>机构标识；空=租户默认</td>
+</tr>
+<tr>
+<td><code>on_practitioner_stop_mode</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>否</td>
+<td>'MANUAL'</td>
+<td>停诊默认处置：TRANSFER / RESCHEDULE / CANCEL / MANUAL</td>
+</tr>
+<tr>
+<td><code>transfer_match_rule</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>否</td>
+<td>'SAME_SERVICE_SAME_SLOT'</td>
+<td>转交匹配规则</td>
+</tr>
+<tr>
+<td><code>transfer_require_same_service</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>TRUE</td>
+<td>转交是否要求同号源类型</td>
+</tr>
+<tr>
+<td><code>transfer_allow_cross_practitioner</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>TRUE</td>
+<td>是否允许跨医师转交</td>
+</tr>
+<tr>
+<td><code>transfer_patient_confirm_mode</code></td>
+<td><code>VARCHAR(32)</code></td>
+<td>否</td>
+<td>'NONE'</td>
+<td>转交患者确认：NONE / SMS_CONFIRM / WINDOW_CONFIRM</td>
+</tr>
+<tr>
+<td><code>block_deactivate_if_unhandled</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>TRUE</td>
+<td>存在未处置预约时禁止完成停诊</td>
+</tr>
+<tr>
+<td><code>notify_on_transfer</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>TRUE</td>
+<td>转交后是否通知患者</td>
+</tr>
+<tr>
+<td><code>notify_on_cancel_stop</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>TRUE</td>
+<td>停诊取消预约时是否通知</td>
+</tr>
+<tr>
+<td><code>freeze_source_slot_on_preview</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>TRUE</td>
+<td>停诊预览后冻结源号源，防并发新约</td>
+</tr>
+<tr>
+<td><code>freeze_ttl_minutes</code></td>
+<td><code>INT</code></td>
+<td>否</td>
+<td>15</td>
+<td>冻结超时分钟数（TTL 自动释放）</td>
+</tr>
+<tr>
+<td><code>created_at</code></td>
+<td><code>TIMESTAMPTZ</code></td>
+<td>否</td>
+<td></td>
+<td>创建时间</td>
+</tr>
+<tr>
+<td><code>updated_at</code></td>
+<td><code>TIMESTAMPTZ</code></td>
+<td>是</td>
+<td></td>
+<td>最后更新时间</td>
+</tr>
+<tr>
+<td><code>created_by</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>创建人</td>
+</tr>
+<tr>
+<td><code>updated_by</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>最后更新人</td>
+</tr>
+<tr>
+<td><code>is_deleted</code></td>
+<td><code>BOOLEAN</code></td>
+<td>否</td>
+<td>FALSE</td>
+<td>软删标记</td>
+</tr>
+<tr>
+<td><code>deleted_at</code></td>
+<td><code>TIMESTAMPTZ</code></td>
+<td>是</td>
+<td></td>
+<td>删除时间</td>
+</tr>
+<tr>
+<td><code>deleted_by</code></td>
+<td><code>BIGINT</code></td>
+<td>是</td>
+<td></td>
+<td>删除人</td>
+</tr>
+<tr>
+<td><code>version</code></td>
+<td><code>INT</code></td>
+<td>否</td>
+<td>0</td>
+<td>乐观锁版本号</td>
+</tr>
+</tbody>
+</table>
+<h2 id="备注">备注</h2>
+<ul>
+<li>字段来自当前仓库 Flyway DDL；后续 <code>ADD COLUMN</code>
+已合并。</li>
+<li>枚举列存的是枚举 code，合法取值以对应枚举类型为准。</li>
+<li>本页只链到本开源文档目录。</li>
+</ul>
+</body></html>

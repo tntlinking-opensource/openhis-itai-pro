@@ -19,8 +19,10 @@ import com.zxplat.plugin.chs.domain.inpatient.command.IpRevokeFeeDetailCommand;
 import com.zxplat.plugin.chs.domain.inpatient.command.IpSettleChargeLine;
 import com.zxplat.plugin.chs.domain.inpatient.command.IpSettleContext;
 import com.zxplat.plugin.chs.domain.inpatient.entity.YbInpatientPreSettle;
+import com.zxplat.plugin.chs.domain.inpatient.service.YbInpatientFeeUploadQueryService;
 import com.zxplat.plugin.chs.domain.inpatient.service.YbInpatientPreSettleQueryService;
 import com.zxplat.plugin.chs.domain.inpatient.loader.IpSettleContextLoader;
+import com.zxplat.plugin.chs.domain.share.support.AcctUsedFlagPolicy;
 import com.zxplat.plugin.chs.domain.outpatient.entity.YbEncounterPlatformMap;
 import com.zxplat.plugin.chs.domain.outpatient.entity.YbPersonCache;
 import com.zxplat.plugin.chs.domain.outpatient.service.YbPersonCacheDomainService;
@@ -52,6 +54,7 @@ import com.zxplat.plugin.chs.domain.invoke.service.YbInvokeLogQueryService;
 import com.zxplat.plugin.chs.domain.share.enums.MdtrtCertType;
 import com.zxplat.plugin.chs.domain.share.enums.MedType;
 import com.zxplat.plugin.chs.domain.share.constants.ChsDetailAuditConstants;
+import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.plugin.chs.domain.share.constants.ChsInfNo;
 import com.zxplat.plugin.chs.domain.share.constants.ChsPlatformCodes;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
@@ -63,8 +66,10 @@ import com.zxplat.plugin.chs.bridge.catalog.ChsInsuranceContractReaderImpl;
 import com.zxplat.plugin.chs.bridge.notice.CatalogNoticeComplianceAssertSupport;
 import com.zxplat.plugin.chs.bridge.outpatient.assembler.InsuranceDiagnosisCodeAssembler;
 import com.zxplat.plugin.chs.bridge.settlement.support.ChsActivityPackageFeeExpandSupport;
+import com.zxplat.plugin.chs.bridge.settlement.support.ChsUnmappedCatalogMessageSupport;
 import com.zxplat.plugin.chs.bridge.settlement.support.ChsFeeRefundInitFeedetlSupport;
 import com.zxplat.plugin.chs.bridge.settlement.support.ChsFeeUploadSlice;
+import com.zxplat.plugin.chs.bridge.inpatient.support.IpSettleContextUploadSessionCache;
 import com.zxplat.plugin.chs.bridge.settlement.support.ChsSettlementDrugTraceRatioResolver;
 import com.zxplat.plugin.chs.bridge.settlement.support.SettlementFeeUnitConvertSupport;
 import com.zxplat.plugin.chs.bridge.settlement.support.TcmdrugUsedWayResolver;
@@ -95,7 +100,9 @@ import java.util.Set;
  * 国家目录编码、诊断、追溯码数量、契约行政区划等；
  * 依赖 health-domain Encounter/ChargeItem/ProductDefinition/Condition 等查询服务；
  * 实现 {@link IpSettleContextLoader}。
- * 带子项诊疗有子项时经 {@link ChsActivityPackageFeeExpandSupport} 只上传子项行。</p>
+ * 带子项诊疗有子项时经 {@link ChsActivityPackageFeeExpandSupport} 只上传子项行。
+ * {@link #enrichPreSettle}：先廉价装收费项，再按<strong>金额内容指纹</strong>命中会话缓存；
+ * 改价/冲销后指纹变则重做套餐展开/目录对照。禁止只按 chargeItemIds 复用。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -117,6 +124,8 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
     private final YbEncounterPlatformMapQueryService encounterPlatformMapQueryService;
     private final CatalogNoticeComplianceAssertSupport catalogNoticeComplianceAssertSupport;
     private final ChsActivityPackageFeeExpandSupport activityPackageFeeExpandSupport;
+    /** 住院费用上传只读：套餐展开前批量取子账单历史 feedetl 粘性。 */
+    private final YbInpatientFeeUploadQueryService inpatientFeeUploadQueryService;
     private final ChsSettlementDrugTraceRatioResolver settlementDrugTraceRatioResolver;
     private final YbNationalCatalogItemLookup nationalCatalogItemLookup;
     /** 出院医嘱计划时间（业务出院真源）。 */
@@ -129,12 +138,126 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
     private final YbPersonCacheDomainService personCacheDomainService;
     /** 2401 成功报文，供 2403/2404/2405 沿用入院时的参保地医保区划。 */
     private final YbInvokeLogQueryService invokeLogQueryService;
+    /** 分批上传会话缓存：键含收费项金额内容指纹。 */
+    private final IpSettleContextUploadSessionCache settleContextUploadSessionCache;
+    /** 预结算出站 {@code acct_used_flag} 策略（吉林主线 / 院点覆盖）。 */
+    private final AcctUsedFlagPolicy acctUsedFlagPolicy;
 
-    /** 单笔预结算上下文：加载收费项并组装完整 {@link IpSettleContext}。 */
+    /**
+     * 单笔预结算上下文：装收费项后按金额指纹复用或现装 {@link IpSettleContext}。
+     *
+     * <p>先查库得金额/数量/状态，再指纹命中缓存；费用未变时跳过套餐展开与目录对照。</p>
+     *
+     * @param command 预结算命令
+     * @return 结算上下文（草稿主键与命令对齐）
+     */
     @Override
     public IpSettleContext enrichPreSettle(IpPreSettleCommand command) {
+        // Pre：廉价装收费项（金额真源），供内容指纹
         List<ChargeItem> chargeItems = loadChargeItems(command.getChargeItemIds());
-        return buildContext(command, chargeItems);
+        String billFingerprint = IpSettleContextUploadSessionCache.fingerprintChargeItems(chargeItems);
+        // Cmd：指纹命中则复用 enrich；未命中则套餐/目录全量组装
+        return settleContextUploadSessionCache.getOrCompute(
+            command,
+            billFingerprint,
+            () -> buildContext(command, chargeItems));
+    }
+
+    /**
+     * 出院办理上下文：只装 2402/2405 的就诊、科室、诊断和参保身份，不展开收费明细。
+     *
+     * <p>确认时若用 {@link #enrichPreSettle} 组 2402，会把整单费用的套餐和目录再装一遍。
+     * 缓存键含医疗类别和账单指纹，确认成功后再补打 2402 必然未命中。2402 报文没有费用行。</p>
+     *
+     * @param command 预结算快照上的就诊、契约、险种与结算模式
+     * @return 费用行为空的出院上下文
+     */
+    @Override
+    public IpSettleContext enrichDischargeForSettle(IpPreSettleCommand command) {
+        Contract contract = contractReader.requireContractEntity(null, command.getContractId());
+        String contractBusNo = contractReader.requireContractBusNo(contract);
+        InpatientEncounterContextQueryModel encounter = encounterContextQueryService
+            .mustGetInpatientContextByEncounterId(command.getEncounterId());
+        DiagnosisHeader diagnosis = resolveDiagnosis(command.getEncounterId());
+        Organization organization = null;
+        // 无科室时 2402 科室码由组装器落成占位，不因此拒绝出院
+        if (encounter.getOrganizationId() != null) {
+            organization = organizationQueryService.loadOrganizationByIdForDisplay(encounter.getOrganizationId());
+        }
+        Practitioner doctor = null;
+        // 无主治或无医保码时诊断医生落成占位，与正式结算上下文一致
+        if (encounter.getAttendingDoctorId() != null) {
+            doctor = practitionerQueryService.findById(encounter.getAttendingDoctorId());
+        }
+        Long operatorId = currentOperatorResolver.requireOperatorId(
+            ErrorCodeConstants.PRACTITIONER_INVALID_ARGUMENT, "当前会话操作人不能为空");
+        String medType = MedType.GENERAL_HOSPITALIZATION.getCode();
+        // 快照带了医疗类别就沿用，避免 2402 报文头与入院 2401 不一致
+        if (isNotEmpty(command.getMedType())) {
+            medType = command.getMedType().trim();
+        }
+        String mdtrtareaAdmvs = contractPropertiesAccess.findAdmVs(contractBusNo).orElse(null);
+        String admDeptCodg = null;
+        String admDeptName = null;
+        String dscgDeptCodg = null;
+        String dscgDeptName = null;
+        if (organization != null) {
+            admDeptCodg = organization.getYbNo();
+            admDeptName = organization.getName();
+            dscgDeptCodg = organization.getYbNo();
+            dscgDeptName = organization.getName();
+        }
+        String atddrNo = null;
+        String chfpdrName = null;
+        if (doctor != null) {
+            atddrNo = doctor.getYbNo();
+            chfpdrName = doctor.getName();
+        }
+        IpSettleContext ctx = new IpSettleContext()
+            .setContractId(contract.getId())
+            .setContractBusNo(contractBusNo)
+            .setEncounterId(command.getEncounterId())
+            .setEncounterBusNo(encounter.getEncounterBusNo())
+            .setPatientId(encounter.getPatientId())
+            .setPatientName(encounter.getPatientName())
+            .setPatientGender(encounter.getGenderEnum())
+            .setBrdy(this.formatBirthDateFor3101(encounter))
+            .setAdmissionTime(encounter.getStartTime())
+            .setDischargeTime(this.resolveBusinessDischargeTime(encounter.getEncounterId(), encounter.getEndTime()))
+            .setSettleMode(command.getSettleMode())
+            .setAdmDeptCodg(admDeptCodg)
+            .setAdmDeptName(admDeptName)
+            .setDscgDeptCodg(dscgDeptCodg)
+            .setDscgDeptName(dscgDeptName)
+            .setAdmBed(encounter.getBedName())
+            .setDscgBed(encounter.getBedName())
+            .setDscgWay(encounter.getOutWayCode())
+            .setAtddrNo(atddrNo)
+            .setChfpdrName(chfpdrName)
+            .setMainDiagCode(diagnosis.code())
+            .setMainDiagName(diagnosis.name())
+            .setAdmDiagDscr(diagnosis.name())
+            .setCardlessTrial(command.getCardlessTrial())
+            .setMdtrtCertType(command.getMdtrtCertType())
+            .setMdtrtCertNo(command.getMdtrtCertNo())
+            .setPsnNo(command.getPsnNo())
+            .setInsuplcAdmdvs(command.getInsuplcAdmdvs())
+            .setInsutype(command.getInsutype())
+            .setMedType(medType)
+            .setMdtrtareaAdmvs(mdtrtareaAdmvs)
+            .setChargeLines(List.of())
+            .setMedfeeSumamt(BigDecimal.ZERO)
+            .setPaymentDraftId(command.getPaymentDraftId())
+            .setOperatorId(operatorId)
+            .setTenantId(TenantUtils.getCurrentTenantId())
+            .setPsnSetlway(command.getPsnSetlway());
+        // Pre：缺人员编号/险种/参保地时用入院资料补齐，2402 报文头才能和 2401 一致
+        this.backfillInsuredIdentity(ctx, encounter);
+        ctx.setAcctUsedFlag(acctUsedFlagPolicy.resolveForPreSettleOutbound(
+            command.getAcctUsedFlag(),
+            ctx.getInsuplcAdmdvs(),
+            ctx.getMdtrtareaAdmvs()));
+        return ctx;
     }
 
     /** 入院登记上下文：不含收费明细，medfeeSumamt=0。 */
@@ -176,6 +299,12 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
         if (isEmpty(insuplcAdmdvs)) {
             insuplcAdmdvs = this.resolveInsuplcFromPreSettle(
                 command.getEncounterId(), command.getContractId(), tenantId);
+        }
+        // Gate：2404/2405/2302 禁止空参保地出站（网关会回落合同就医地 229900 被省平台拒）
+        if (isEmpty(insuplcAdmdvs)) {
+            throw new BusinessException(
+                ChsErrorCodes.INSUPLC_ADMDVS_REQUIRED,
+                "无法解析入院参保地医保区划，禁止用就医地冒充；请核对 2401/预结算参保地后再撤销出院或费用");
         }
         return new IpEncounterPlatformCommand()
             .setEncounterId(command.getEncounterId())
@@ -479,8 +608,10 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
             doctor = practitionerQueryService.findById(encounter.getAttendingDoctorId());
         }
 
-        Map<Long, ChargeItemDefinition> definitionMap = buildDefinitionMap(chargeItems);
-        Map<String, ProductDefinitionCatalogQueryModel> productMap = loadProducts(chargeItems, definitionMap);
+        // Pre：父/子/混传统一归父根，只按根展开子冻价，禁止父+子双计
+        List<ChargeItem> expandRoots = activityPackageFeeExpandSupport.normalizeToExpandRoots(chargeItems);
+        Map<Long, ChargeItemDefinition> definitionMap = buildDefinitionMap(expandRoots);
+        Map<String, ProductDefinitionCatalogQueryModel> productMap = loadProducts(expandRoots, definitionMap);
         // Pre：国家目录包装/计价单位（2301 限价折算优先于院内药典）
         Map<String, NationalCatalogPackHint> packHintByYbNo = nationalCatalogItemLookup
             .loadPackHintsByHilistCodes(
@@ -489,25 +620,31 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
                 collectYbNos(productMap));
         // Pre：收费行→药品申请/发放批号，供 DD §4.3 主表比例优先
         ChsSettlementDrugTraceRatioResolver.SettlementDrugTraceBatchContext drugTraceContext =
-            settlementDrugTraceRatioResolver.prepare(chargeItems);
+            settlementDrugTraceRatioResolver.prepare(expandRoots);
         // Pre：父产品映射 → 套餐子表一次预取（仅判断是否套餐，不取定价）
         Map<Long, ProductDefinitionCatalogQueryModel> parentProductByItemId = new HashMap<>();
-        for (ChargeItem item : chargeItems) {
+        for (ChargeItem item : expandRoots) {
             if (item == null || item.getId() == null) {
                 continue;
             }
             parentProductByItemId.put(item.getId(), this.resolveProduct(item, productMap, definitionMap));
         }
         ChsActivityPackageFeeExpandSupport.PackageExpandBatchContext packageBatch =
-            activityPackageFeeExpandSupport.prepare(chargeItems, parentProductByItemId);
-        // Pre：冲销源收费项一次装载，供 2301 init_feedetl_sn
+            activityPackageFeeExpandSupport.prepare(expandRoots, parentProductByItemId);
+        // Pre：按就诊一次拉粘性流水（含 REVOKED），禁止再扫子账单树 + 大 IN
+        Map<Long, String> stickyFeedetlByChargeItemId =
+            inpatientFeeUploadQueryService.mapFeedetlSnByEncounterId(
+                command.getEncounterId(), TenantUtils.getCurrentTenantId());
+        packageBatch = packageBatch.withStickyFeedetl(stickyFeedetlByChargeItemId);
+        // Pre：冲销源收费项一次装载，供 2301 init_feedetl_sn（根+原子，覆盖反结链）
         Map<Long, ChargeItem> refundSourceById =
             ChsFeeRefundInitFeedetlSupport.loadRefundSources(chargeItemQueryService, chargeItems);
         // Pre：先展开全部 slice，收集 yb_no 后一次加载局文 overlay
         List<IpFeeSliceWork> sliceWorks = new ArrayList<>();
         LinkedHashSet<String> hilistCodes = new LinkedHashSet<>();
-        for (ChargeItem item : chargeItems) {
-            // 子项账单不单独上传：由父账单查子项账单分别上传
+        LinkedHashSet<String> missingCatalogParts = new LinkedHashSet<>();
+        for (ChargeItem item : expandRoots) {
+            // Gate：归并后仍出现子行则跳过，避免与父根展开重复计费
             if (item == null || item.getParentId() != null) {
                 continue;
             }
@@ -529,15 +666,24 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
                 if (isEmpty(itemDisplayName)) {
                     itemDisplayName = parentDisplayName;
                 }
-                // Gate：无国家目录编码禁止上传 2301
+                // Gate：无国家目录编码先记下项目编码，本批扫完再整单拒绝 2301
                 if (product == null || isEmpty(product.getYbNo())) {
-                    throw new BusinessException(
-                        "INS-011",
-                        buildMissingYbNoMessage(item, itemDisplayName, product));
+                    String itemCode = null;
+                    if (product != null) {
+                        itemCode = product.getProductBusNo();
+                    }
+                    missingCatalogParts.add(
+                        ChsUnmappedCatalogMessageSupport.formatItem(itemCode, itemDisplayName));
+                    continue;
                 }
                 hilistCodes.add(product.getYbNo().trim());
                 sliceWorks.add(new IpFeeSliceWork(item, slice, product, itemDisplayName, definitionForGate));
             }
+        }
+        // Gate：任一行未对码则整单不上传，提示带项目编码
+        String missingCatalogMessage = ChsUnmappedCatalogMessageSupport.joinBlockMessage(missingCatalogParts);
+        if (isNotEmpty(missingCatalogMessage)) {
+            throw new BusinessException("INS-011", missingCatalogMessage);
         }
         Map<String, YbNationalCatalogNoticeOverlay> overlayByHilist =
             catalogNoticeComplianceAssertSupport.preloadOverlays(
@@ -609,12 +755,18 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
                         product.getProductTableName(), slice.getCnt());
                 }
             }
-            // Pre：药品按盒收费时 cnt/pric 折成目录计价单位，对齐医保限价口径
+            // Pre：药品按盒收费时 cnt/pric 折成目录计价单位，对齐医保限价口径；
+            // 权威行额=totalPrice，禁止已是片时用舍入 unit×qty 盖掉（拆零包装锚分差）
             String fullYbNo = product.getYbNo().trim();
             NationalCatalogPackHint packHint = resolvePackHint(packHintByYbNo, fullYbNo, contract.getId());
             SettlementFeeUnitConvertSupport.FeeUploadQtyPrice uploadQtyPrice =
                 SettlementFeeUnitConvertSupport.toSplitUnit(
-                    medForFee, item.getQuantityUnit(), slice.getCnt(), slice.getPric(), packHint);
+                    medForFee,
+                    item.getQuantityUnit(),
+                    slice.getCnt(),
+                    slice.getPric(),
+                    packHint,
+                    slice.getDetItemFeeSumamt());
             IpSettleChargeLine line = new IpSettleChargeLine();
             line.setChargeItemId(slice.getChargeItemId());
             line.setFeedetlSn(slice.getFeedetlSn());
@@ -630,6 +782,10 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
             line.setMedinsListCodg(resolveMedinsListCodg(product, fullYbNo));
             line.setItemName(resolveChargeItemDisplayName(
                 itemDisplayName, product, work.definitionForGate()));
+            // Pre：平台拒付回写须带院内项目编码，避免只剩截断后的目录码
+            if (isNotEmpty(product.getProductBusNo())) {
+                line.setItemBusNo(product.getProductBusNo().trim());
+            }
             // Pre：失败提示须写明药品/耗材/诊疗，避免只剩平台截断码
             line.setCatalogKind(SettlementTraceCountSupport.catalogKindLabel(product.getProductTableName()));
             // Pre：折片后金额须与 pric×cnt 一致（2204/2301 费用分割校验；6 位单价平摊）
@@ -742,20 +898,24 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
             .setPaymentDraftId(command.getPaymentDraftId())
             .setOperatorId(operatorId)
             .setTenantId(TenantUtils.getCurrentTenantId())
-            .setAcctUsedFlag(command.getAcctUsedFlag())
             .setPsnSetlway(command.getPsnSetlway())
             .setMinpacuntDrugTracCnt(drugTracCnt)
             .setMcsTracCnt(mcsTracCnt);
-        // 缺人员编号/险种/参保地时用入院资料补齐；无卡试算不带回读卡卡密
+        // Pre：缺人员编号/险种/参保地/就诊凭证时用入院资料与人缓存补齐
         this.backfillInsuredIdentity(ctx, encounter);
+        // Pre：回填后再解析 acct_used_flag（省外主线可放开 3；院点策略可覆盖）
+        ctx.setAcctUsedFlag(acctUsedFlagPolicy.resolveForPreSettleOutbound(
+            command.getAcctUsedFlag(),
+            ctx.getInsuplcAdmdvs(),
+            ctx.getMdtrtareaAdmvs()));
         return ctx;
     }
 
     /**
-     * 预结算上下文缺参保身份时，从入院就诊映射、登记账户、历史预结算和人员缓存回填。
+     * 预结算/费用上传上下文缺参保身份或就诊凭证时，从入院映射、登记账户、历史预结算和人员缓存回填。
      *
-     * <p>医护站无卡试算不复用社保卡卡密。凭证类型补身份证（02），凭证号补患者身份证号；
-     * 凭证号留空时省平台接口认证会调用远程 FMI 并失败。</p>
+     * <p>收费处常已带回 {@code psnNo} 但漏传 {@code mdtrtCert*}：旧逻辑早退导致 2301 抛「就诊凭证不能为空」。
+     * 缺凭证时优先人缓存当日读卡结果，再回落患者身份证（类型 02）；无卡试算同样不复用社保卡卡密。</p>
      *
      * @param ctx       已写入请求字段的住院结算上下文
      * @param encounter 住院就诊投影（含身份证号）
@@ -764,8 +924,10 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
         boolean needPsn = isEmpty(ctx.getPsnNo());
         boolean needInsutype = isEmpty(ctx.getInsutype());
         boolean needAdmdvs = isEmpty(ctx.getInsuplcAdmdvs());
-        boolean cardless = Boolean.TRUE.equals(ctx.getCardlessTrial());
-        if (!needPsn && !needInsutype && !needAdmdvs && !cardless) {
+        boolean needCertType = isEmpty(ctx.getMdtrtCertType());
+        boolean needCertNo = isEmpty(ctx.getMdtrtCertNo());
+        // Gate：参保身份与就诊凭证都齐则无需回填
+        if (!needPsn && !needInsutype && !needAdmdvs && !needCertType && !needCertNo) {
             return;
         }
         Long tenantId = ctx.getTenantId();
@@ -790,7 +952,9 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
                 needInsutype = false;
             }
         }
-        if ((needPsn || needInsutype || needAdmdvs) && ctx.getEncounterId() != null && tenantId != null) {
+        if ((needPsn || needInsutype || needAdmdvs || needCertType || needCertNo)
+            && ctx.getEncounterId() != null
+            && tenantId != null) {
             List<YbInpatientPreSettle> preRows = inpatientPreSettleQueryService.listByEncounterIds(
                 List.of(ctx.getEncounterId()), tenantId);
             YbInpatientPreSettle matched = null;
@@ -817,9 +981,18 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
                     ctx.setInsuplcAdmdvs(matched.getInsuplcAdmdvs().trim());
                     needAdmdvs = false;
                 }
+                // Pre：历史预结曾落过就诊凭证，收费处漏传时先复用
+                if (needCertType && isNotEmpty(matched.getMdtrtCertType())) {
+                    ctx.setMdtrtCertType(matched.getMdtrtCertType().trim());
+                    needCertType = false;
+                }
+                if (needCertNo && isNotEmpty(matched.getMdtrtCertNo())) {
+                    ctx.setMdtrtCertNo(matched.getMdtrtCertNo().trim());
+                    needCertNo = false;
+                }
             }
         }
-        if ((needPsn || needInsutype || needAdmdvs)
+        if ((needPsn || needInsutype || needAdmdvs || needCertType || needCertNo)
             && ctx.getContractId() != null
             && tenantId != null
             && encounter != null
@@ -836,13 +1009,22 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
                 if (needAdmdvs && isNotEmpty(cache.getInsuplcAdmdvs())) {
                     ctx.setInsuplcAdmdvs(cache.getInsuplcAdmdvs().trim());
                 }
+                // Pre：人缓存当日读卡凭证优先于身份证兜底（含社保卡卡密）
+                if (needCertType && isNotEmpty(cache.getMdtrtCertType())) {
+                    ctx.setMdtrtCertType(cache.getMdtrtCertType().trim());
+                    needCertType = false;
+                }
+                if (needCertNo && isNotEmpty(cache.getMdtrtCertNo())) {
+                    ctx.setMdtrtCertNo(cache.getMdtrtCertNo().trim());
+                    needCertNo = false;
+                }
             }
         }
-        // 无卡试算不复用社保卡卡密；凭证类型用身份证，凭证号用患者身份证号
-        if (cardless && isEmpty(ctx.getMdtrtCertType())) {
+        // Pre：仍缺则用患者身份证（02）；无卡试算与收费处漏传同口径，避免省平台 FMI 空凭证失败
+        if (needCertType) {
             ctx.setMdtrtCertType(MdtrtCertType.ID_CARD.getCode());
         }
-        if (cardless && isEmpty(ctx.getMdtrtCertNo())
+        if (needCertNo
             && encounter != null
             && isNotEmpty(encounter.getIdCard())) {
             ctx.setMdtrtCertNo(encounter.getIdCard().trim());
@@ -1115,40 +1297,6 @@ public class ChsInpatientInsuranceContextLoader implements IpSettleContextLoader
             return String.valueOf(product.getProductDefinitionId());
         }
         return "";
-    }
-
-    /**
-     * 组装收费项缺国家医保码提示（含项目名/单据号，便于收费员定位）。
-     *
-     * @param item           收费项
-     * @param chargeItemName 收费项定义名称（可空）
-     * @param product        产品目录投影（可空）
-     * @return 非空提示文案
-     */
-    private static String buildMissingYbNoMessage(
-        ChargeItem item,
-        String chargeItemName,
-        ProductDefinitionCatalogQueryModel product) {
-        StringBuilder sb = new StringBuilder("收费项缺少国家医保编码(yb_no)");
-        String displayName = null;
-        if (isNotEmpty(chargeItemName)) {
-            displayName = chargeItemName.trim();
-        } else if (product != null && isNotEmpty(product.getProductName())) {
-            displayName = product.getProductName().trim();
-        }
-        if (isNotEmpty(displayName)) {
-            sb.append("：").append(displayName);
-        }
-        if (item != null && isNotEmpty(item.getBusNo())) {
-            sb.append("，单据号=").append(item.getBusNo().trim());
-        }
-        if (product != null && isNotEmpty(product.getProductBusNo())) {
-            sb.append("，院内产品编码=").append(product.getProductBusNo().trim());
-        }
-        if (item != null && item.getId() != null) {
-            sb.append("，chargeItemId=").append(item.getId());
-        }
-        return sb.toString();
     }
 
     /**

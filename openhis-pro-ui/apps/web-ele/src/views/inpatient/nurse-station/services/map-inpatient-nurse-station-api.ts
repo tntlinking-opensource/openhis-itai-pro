@@ -9,17 +9,22 @@ import { normalizeAdmCondTermCode } from '#/utils/terminology/resolve-adm-cond-c
 
 import type { PatientItem, PatientTaskFilter, RegionItem, WardItem } from '../types';
 
-import { applyNurseStationBedSortKeys } from './compare-nurse-station-bed-no';
+import {
+  applyNurseStationBedSortKeys,
+  compareNurseStationBedNo,
+} from './compare-nurse-station-bed-no';
 
 /**
- * 任务多选 → 后端单值筛选。
- * 空=全部；仅勾 1 项时下传该 code；多选时不下传（由前端按校/执 OR 过滤）。
+ * （已废弃下发）任务多选 → 曾映射为后端 nurseStationTaskFilter。
+ *
+ * <p>IF-IP-NUR-02 已与「全部」对齐为本页计数；侧栏一律拉齐后 {@link matchPatientTaskFilters} 本地过滤，
+ * 不再下传该字段。保留函数避免外部引用断裂，恒返回 undefined。</p>
+ *
+ * @param filters 任务多选；本函数忽略
+ * @returns 恒为 undefined
  */
-export function mapTaskFiltersToApiFilter(filters: PatientTaskFilter[]): string | undefined {
-  if (filters.length !== 1) {
-    return undefined;
-  }
-  return filters[0];
+export function mapTaskFiltersToApiFilter(_filters: PatientTaskFilter[]): string | undefined {
+  return undefined;
 }
 
 /** 患者是否命中任务多选（OR：待校对 / 待执行 / 已处理） */
@@ -72,7 +77,7 @@ export function mapWardTreeToRegionOptions(wardNodes: NurseStationWardTreeNodeDt
   return rows;
 }
 
-/** 病区树 → 左侧「病房」勾选项（病房挂到所属病区） */
+/** 病区树 → 左侧「病房」勾选项（病房挂到所属病区；按房号自然序） */
 export function mapWardTreeToWardOptions(wardNodes: NurseStationWardTreeNodeDto[]): WardItem[] {
   const rows: WardItem[] = [];
   for (const ward of wardNodes) {
@@ -93,6 +98,8 @@ export function mapWardTreeToWardOptions(wardNodes: NurseStationWardTreeNodeDto[
       });
     }
   }
+  // 接口树序不等于房号序（如 509 会排在 508 前），勾选列表按数字自然序
+  rows.sort((a, b) => compareNurseStationBedNo(a.name, b.name));
   return rows;
 }
 
@@ -191,6 +198,12 @@ export function mapQueueItemToPatientItem(
     diagnosisList: Array.isArray(dto.diagnosisList)
       ? dto.diagnosisList.map((line) => String(line ?? '').trim()).filter(Boolean)
       : undefined,
+    westernDiagnosisList: Array.isArray(dto.westernDiagnosisList)
+      ? dto.westernDiagnosisList.map((line) => String(line ?? '').trim()).filter(Boolean)
+      : undefined,
+    tcmDiagnosisList: Array.isArray(dto.tcmDiagnosisList)
+      ? dto.tcmDiagnosisList.map((line) => String(line ?? '').trim()).filter(Boolean)
+      : undefined,
     diagnosis: (dto.diagnosisSummary ?? '').trim() || '—',
     attendingDoctorName: (dto.attendingDoctorName ?? '').trim() || undefined,
     primaryNurseName: (dto.primaryNurseName ?? '').trim() || undefined,
@@ -202,6 +215,7 @@ export function mapQueueItemToPatientItem(
     availableBalance: dto.availableBalance,
     pendingSettlementTotal: dto.pendingSettlementTotal,
     paidAmount: dto.paidAmount,
+    prepayNetBalance: dto.prepayNetBalance,
     regionId,
     wardName: (dto.wardName ?? '').trim() || undefined,
     wardId: houseLocationId,

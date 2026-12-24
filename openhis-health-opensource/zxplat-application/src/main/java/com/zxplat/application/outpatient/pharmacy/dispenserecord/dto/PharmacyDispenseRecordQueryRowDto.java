@@ -36,6 +36,9 @@ public class PharmacyDispenseRecordQueryRowDto {
     /** 药房名称。 */
     private String pharmacyLocationName;
 
+    /** 发放事实货位主键。 */
+    private Long locationStoreId;
+
     /** 发药人主键。 */
     private Long dispenserPractitionerId;
 

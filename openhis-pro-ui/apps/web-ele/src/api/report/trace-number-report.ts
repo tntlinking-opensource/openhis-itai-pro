@@ -33,6 +33,7 @@ export interface LoadTraceNumberReportFormInitResponse {
 export interface TraceNumberReportFilter {
   queryScope: TraceNumberReportQueryScope;
   locationId?: string;
+  locationStoreId?: string;
   inHospitalStatusEnum?: string;
   traceNoKeyword?: string;
   medicationKeyword?: string;
@@ -60,6 +61,8 @@ export interface TraceNumberReportRowDto {
   traceUnitCode?: string;
   /** 当前所在库房名称（多个顿号拼接）。 */
   currentLocationNames?: string;
+  /** 当前货位（指定库房且筛选货位时）。 */
+  currentLocationStoreName?: string;
   locationNetSplitQuantity?: number | string;
   lastFlowAt?: string;
 }
@@ -119,6 +122,8 @@ export interface TraceNumberRecordRowDto {
   flowDirectionLabel?: string;
   locationId?: string;
   locationName?: string;
+  locationStoreId?: string;
+  locationStoreName?: string;
   quantity?: number | string;
   unitCode?: string;
   unitCodeLabel?: string;

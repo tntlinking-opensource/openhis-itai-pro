@@ -1,8 +1,8 @@
 # 住院汇总发药 · 应用服务详细设计（SDD）
 
 > 编码：AS-IP-PHA-002-SDD  
-> 版本：v1.12 | 日期：2026-10-16 | 作者：（待填）
-> 来源契约：`AS-IP-PHA-002-住院汇总发药.md` v1.10 · DM：`DM-MED-002`、`DM-WKF-005`、`DM-WKF-006`、`DM-MED-001`、`DM-ADM-011` · 上游：`AS-IP-NUR-010` v1.20
+> 版本：v1.15 | 日期：2026-10-22 | 作者：（待填）
+> 来源契约：`AS-IP-PHA-002-住院汇总发药.md` v1.13 · DM：`DM-MED-002`、`DM-WKF-005`、`DM-WKF-006`、`DM-MED-001`、`DM-ADM-011` · 上游：`AS-IP-NUR-010` v1.24
 
 ## 1. 实现边界
 
@@ -11,7 +11,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 模块 | 住院药房工作站 · **汇总发药** Tab（待核发列表、详情、批量核发、批量驳回；打印复用读接口） |
-| 实现阶段口径 | **目标态全量契约**（IF-IPS-01～04 后端；IF-IPS-05/06 无独立写接口）；**领域 Gap GAP-IPS-001～005 已关闭**；**应用层已落地** `inpatient/pharmacy/summarydispense`，AppService **`InpatientPharmacySummaryDispenseAppService`**（4 读写接口），HTTP 前缀 **`inpatientPharmacySummaryDispense`** |
+| 实现阶段口径 | **目标态全量契约**（IF-IPS-01～04、**07** 后端；IF-IPS-05/06 无独立写接口）；**领域 Gap GAP-IPS-001～005 已关闭**；**应用层已落地** `inpatient/pharmacy/summarydispense`，AppService **`InpatientPharmacySummaryDispenseAppService`**，HTTP 前缀 **`inpatientPharmacySummaryDispense`** |
 | 编排权威 | `AS-IP-PHA-002-住院汇总发药.md` §1.3、§4 |
 | 方法权威 | `DM-MED-002` §6.1.12 完成汇总发药、§6.1.11 取消汇总、§6.2.3 按汇总单号查发放行；`DM-WKF-005` §6.1.4/§6.1.5 汇总发放创建与完成；`DM-WKF-006` §6.1 agree/reject；`DM-MED-001` 目录单位槽；库存/追溯 QueryService 同族 **AS-IP-PHA-001** |
 | 严格对齐 | IF 编号 **IF-IPS-01～06**，不得增删改号；库存扣减**仅**按 **MedicationDispense** 行；**禁止** SupplyDelivery COMPLETED 触发扣库 |
@@ -20,7 +20,7 @@
 
 | 类别 | 内容 |
 | --- | --- |
-| 护士站汇总保存/发送 | **AS-IP-NUR-010** |
+| 护士站汇总领药（自动发送）/护士撤回 | **AS-IP-NUR-010**（IF-04/08；撤回待核发同本 AS IF-IPS-04） |
 | 逐行住院发药 | **AS-IP-PHA-001** |
 | 汇总单撤回 UI | 非目标 |
 | ChargeItem 写操作 | **BR-IPS-011** |
@@ -167,6 +167,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | IF-IPS-04 | `rejectSummaryDispense` | 批量汇总驳回 | `POST /api/app/inpatientPharmacySummaryDispense/rejectSummaryDispense` |
 | IF-IPS-05 | — | 打印待核发列表 | **无独立后端方法**；前端复用 IF-IPS-01 |
 | IF-IPS-06 | — | 打印汇总单 | **无独立后端方法**；前端复用 IF-IPS-02 |
+| IF-IPS-07 | `supplementSummaryDispenseTraces` | 已发药补扫追溯码 | `POST /api/app/inpatientPharmacySummaryDispense/supplementSummaryDispenseTraces` |
 
 ### 3.1.1 编排约定（应用层如何实现 AS §4）
 
@@ -220,15 +221,15 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | `receiverName` | `String` | 领药人姓名 |
 | `supplyStatusEnum` | `String` | 审批态 code（**APPROVAL** 待核对 / **AGREE** 已核发，仅展示） |
 | `supplyStatusEnumText` | `String` | 审批态展示 |
-| `summaryDispenseCompleted` | `Boolean` | 是否已发药（发放表同号行全部 **COMPLETED**） |
+| `summaryDispenseCompleted` | `Boolean` | 是否已发药（发放表同号**正向**行全部 **COMPLETED**；忽略 REFUND） |
 | `summaryDispenseStatusText` | `String` | 门控展示：待核对 / 已发药 |
 
 **关键校验**
 
 | 规则 | 说明 |
 | --- | --- |
-| **BR-IPS-001** | 固定 `typeEnum=27`；先按发放表 **`listSummaryNosWhereAllDispenseRowsHaveStatus`** 收窄 `busNoIn`（待发 **SUMMARIZED** / 已发药 **COMPLETED**）；待发另固定 Supply **APPROVAL**（服务端写死）；不含护士站 **PENDING_APPROVAL** 待发送单；解析出的 `purposeLocationIds` **非空**时 `purpose_location_id IN (...)`；**空且非 strict** 时不拼位置谓词（与 **IF-IP-SUM-02** 一致）；**空且 strict** → **EX-IPS-101** |
-| **BR-IPS-013** | 前端汇总 Tab：**待核对** / **已发药** 切换；已发药详情只读 |
+| **BR-IPS-001** | 固定 `typeEnum=27`；先按发放表 **`listSummaryNosWhereAllDispenseRowsHaveStatus`** 收窄 `busNoIn`（待发 **SUMMARIZED** / 已发药 **COMPLETED**；**仅正向行，忽略 REFUND**）；待发另固定 Supply **APPROVAL**（服务端写死）；不含护士站 **PENDING_APPROVAL** 待发送单；解析出的 `purposeLocationIds` **非空**时 `purpose_location_id IN (...)`；**空且非 strict** 时不拼位置谓词（与 **IF-IP-SUM-02** 一致）；**空且 strict** → **EX-IPS-101** |
+| **BR-IPS-013** | 前端汇总 Tab：**待核对** / **已发药** 切换；已发药禁用核发/驳回；**允许补扫**（IF-IPS-07）；合并行已扫/未扫 |
 | **BR-IPS-011** | 只读 |
 
 **失败码**
@@ -251,7 +252,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | 1 | Gate | `PageWindowGate#requirePositivePageWindow` | `pageNo`/`pageSize` | 与 AS 分页契约一致 |
 | 2 | Gate | `CurrentManagedLocationIdsResolver#listManagedActivePharmaciesOrEmpty` | — | 解析可操作药房 id 集合；**empty 且 strict** → **EX-IPS-101**；**empty 且非 strict** → 继续、Mapper **不**写 `purposeLocationIds` |
 | 3 | Pre | App 门控 | `purposeLocationId` | 非 0 且非空时须在②集合内（② 非空时）；否则 **EX-IPS-101** |
-| 3a | Pre | `MedicationDispenseQueryService#listSummaryNosWhereAllDispenseRowsHaveStatus` | ② ids + **SUMMARIZED**/**COMPLETED** | 发放表门控收窄 `busNoIn`；空则直接空页 |
+| 3a | Pre | `MedicationDispenseQueryService#listSummaryNosWhereAllDispenseRowsHaveStatus` | ② ids + **SUMMARIZED**/**COMPLETED** | 发放表门控收窄 `busNoIn`（**忽略 REFUND**）；空则直接空页 |
 | 4 | Pre | `Mapper#toSupplyRequestDocumentListQuery` | Request + ② ids | 固定 **`typeEnum=MEDICATION_SUMMARY_ORDER`**；待发 **`statusEnum=APPROVAL`**（写死）；已发药不设 Supply 态；写入 ③a `busNoIn` |
 | 5 | Pre | `MedicationSummarySlipQuerySupport#pageMedicationSummarySlips` | ④ Query | **BR-IPS-001** |
 | 6 | Asm | `Mapper#toSummarySlipHeaderDtos` + `enrichSummarySlipHeadersWithDispenseGate` | ⑤ | 展示字段 + `summaryDispenseCompleted` |
@@ -276,7 +277,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | `header` | `InpatientPharmacySummarySlipHeaderDto` | 单头（字段同 IF-IPS-01） |
 | `mergedLines` | `List<InpatientPharmacySummarySlipLineDto>` | 合并 Supply 行；**无 lotNumber** |
 | `dispenseItems` | `List<InpatientPharmacySummaryDispenseItemDto>` | 底层发放行（含批号/扣库字段） |
-| `summaryDispenseCompleted` | `Boolean` | 是否已发药（发放表同号行全部 **COMPLETED**） |
+| `summaryDispenseCompleted` | `Boolean` | 是否已发药（发放表同号**正向**行全部 **COMPLETED**；忽略 REFUND） |
 
 **DTO：`InpatientPharmacySummarySlipLineDto`**
 
@@ -455,7 +456,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/inpatient
 | 6d | Pre | 汇总追溯码索引 | Request.traceLines → supplyRequestId | **禁止**合并到 MedicationDispense；校验 OUT/在库 |
 | 6e | Pre | `TraceNumberRecordQueryService#assertCodesNotAlreadyOutbound` | 6d 全部码 | **BR-IPS-004** → **EX-IPS-204** |
 | 6f | Pre | `ProductDefinitionBatchLoader#loadAsMap` | 6c medicationIds | 单位换算源 |
-| 6g | Pre | **循环每条发放行** `assertSufficientForMedicationDispense` | 6c 行 | **BR-IPS-006** 预校验 → **EX-IPS-203** |
+| 6f2 | Pre | `MedicationDispenseLotReconcileSupport#reconcileLotNumbersForPendingDispenses` | 6c 实体 | **BR-IPS-015** / GAP-EXE-011：同批净可用 FEFO 重绑 |
+| 6g | Pre | **循环每条发放行** `assertSufficientForMedicationDispenseWithReserve` | 6c 行（对账后批号） | **BR-IPS-006** 预校验 → **EX-IPS-203** |
 | 6h | Cmd | App 内联扣库（同 **AS-IP-PHA-001** 合并逻辑） | 6c + 6f | **`InventoryItemDomainService#allocateAndDecrease`**（有批号同批拆分）；**写库点 ①** |
 | 6i | Cmd | `MedicationDispenseDomainService#completeSummaryDispense(CompleteSummaryDispenseCommand)` | summaryNo + 发药人 + 调配药师 | **SUMMARIZED→COMPLETED**；写 preparer/dispenser/时刻；**写库点 ②**（发放表终态真源） |
 | 6j | Cmd | `SupplyDeliveryDomainService#createSummarySupplyDelivery(CreateSummarySupplyDeliveryCommand)` | 6a 行 + receiverId | 首态 **PREPARATION**；**写库点 ③** |
@@ -650,7 +652,12 @@ IF-IPS-04：rejectRequest → cancelMedicationDispenseSummary（无 Delivery）
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
-| v1.12 | 2026-10-16 | **IF-IPS-02/06**：详情回填 `applicantDepartmentName`；合并行按 `pyStr` 首字母序；对齐 **AS v1.10** / **BR-IP-SUM-020**（代码先行回写） |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v1.16 | 2026-10-30 | **BR-IPS-015 / GAP-EXE-011**：IF-IPS-03 步骤 6f2 核发前批号同批净可用对账；对齐 **AS v1.14** / **DM-MED-002 §6.1.21**（代码先行回写） |
+| v1.15 | 2026-10-22 | **IF-IPS-07**：`supplementSummaryDispenseTraces` 已发药补扫（空→有 + OUT）；**BR-IPS-013/014**；对齐 **AS v1.13** / **DM-WKF-005** `assignTraceNoToCompletedSummaryDeliveries`（代码先行回写） |
+| v1.14 | 2026-10-21 | 上游对齐 **AS-IP-NUR-010 v1.24**：汇总后自动发送；护士可撤回待核发（同 IF-IPS-04）；对齐 **AS v1.12**（代码先行回写） |
+| v1.13 | 2026-10-20 | **IF-IPS-01/02 / BR-IPS-001**：同号门控**忽略 REFUND**；退药挂 `summary_no` 不影响原单可见；对齐 **AS v1.11** / **DM-MED-002 v1.3.19**（代码先行回写） |
+| v1.12 | 2026-10-16 | **IF-IPS-02/06**：详情回填 `applicantDepartmentName`；合并行按 `pyStr` 首字母序；对齐 **AS v1.10** / **BR-IP-SUM-020**（代码先行回写）
 | v1.11 | 2026-10-14 | **IF-IPS-03**：有批号扣库改 **`allocateAndDecrease(lotNumber)`** 同批 FEFO 拆分；对齐 **DM-WKF-008 v1.0.9** / **AS-IP-PHA-001-SDD v2.10** |
 | v1.10 | 2026-10-13 | **IF-IPS-02**：`displayQuantityText` 改为 `#buildPlainQuantityText` 行单位直显；对齐 **AS v1.9** / **BR-IP-SUM-015** |
 | v1.9 | 2026-10-12 | **IF-IPS-06 / UI**：药房汇总工作台接通「打印汇总单」（待核发/已发药）；对齐 **AS v1.8** |

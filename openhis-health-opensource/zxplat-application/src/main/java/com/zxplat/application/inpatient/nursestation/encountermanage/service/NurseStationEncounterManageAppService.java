@@ -12,6 +12,7 @@ import com.zxplat.application.shared.inpatient.InpatientInfoQueueDisplayAssemble
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.pagination.PageQueryBinder;
 import com.zxplat.application.shared.nursestation.InpatientNurseStationAnesthesiaApplyScopeSupport;
+import com.zxplat.application.shared.nursestation.InpatientNurseStationSurgeryApplyScopeSupport;
 import com.zxplat.application.shared.validator.CurrentManagedWardLocationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
 import com.zxplat.framework.core.application.paging.PageWindowGate;
@@ -198,6 +199,9 @@ public class NurseStationEncounterManageAppService {
     /** 麻醉申请范围：校/执气泡默认排除麻醉申请内容。 */
     private final InpatientNurseStationAnesthesiaApplyScopeSupport anesthesiaApplyScopeSupport;
 
+    /** 手术申请范围：校/执气泡默认排除手术申请内容。 */
+    private final InpatientNurseStationSurgeryApplyScopeSupport surgeryApplyScopeSupport;
+
     /** 频次展开（诊疗长期待执行计数；药嘱长嘱改走一盒一点解析器）。 */
     private final FrequencyQueryService frequencyQueryService;
 
@@ -301,6 +305,11 @@ public class NurseStationEncounterManageAppService {
     /**
      * IF-IP-NUR-02：在院患者列表分页查询。
      *
+     * <p>分页与「全部任务」同路径：只对本页计校/执，<strong>禁止</strong>因
+     * {@code nurseStationTaskFilter} 全员预扫再收窄（历史路径在待校对/待执行下会把整病区医嘱展槽算一遍，
+     * 多页并行时重复 N 次）。BR-IP-NUR-007 任务收窄由侧栏拉齐分页后本地过滤；
+     * 本接口仍接受筛选 code 白名单，并用于决定是否对本页展待执行槽。</p>
+     *
      * @param request 地理筛选、关键字、任务筛选与分页
      * @return 富字段患者卡片分页
      * @throws BusinessException 分页非法、任务筛选非法或查询失败
@@ -311,7 +320,7 @@ public class NurseStationEncounterManageAppService {
                 request,
                 InpatientNurseStationConstants.EX_IP_NUR_101,
                 "分页参数不合法，请检查页码与每页条数");
-            // Gate：任务筛选 code 须在白名单内或为空（BR-IP-NUR-007）。
+            // Gate：任务筛选 code 须在白名单内或为空（非法拒绝；收窄改前端本地，见方法 JavaDoc）。
             String taskFilterCode = this.resolveNurseStationTaskFilterFromRequest(request);
             this.assertTaskFilterAllowed(taskFilterCode);
             // Gate：列表状态筛选已废止（召回入口迁结算页）；非空一律拒绝。
@@ -320,31 +329,12 @@ public class NurseStationEncounterManageAppService {
             List<Long> managedWardIds = this.extractWardLocationIds(managedWards);
             Map<String, String> houseNameByBusNo = this.buildHouseNameByBusNoIndex(managedWards);
             LocalDate executionDate = this.resolveNurseStationExecutionDateFromRequest(request);
-            Collection<Long> encounterIdsIn = null;
             String taskFilter = taskFilterCode;
-            // Pre：任务筛选时会先对候选全集计任务数；本页可切片复用，避免二次扫医嘱（§2.1 #9）。
-            // Pre：默认「全部任务」不算待执行槽（极重）；pending-execute/processed 或显式 includePendingExecuteCount 才展开。
-            Map<Long, NurseStationTaskCountBundle> taskCountsFromFilterPass = null;
+            // Pre：与「全部」对齐——只对本页计校/执；默认不算待执行槽；pending-execute/processed
+            // 或显式 includePendingExecuteCount 才对本页展槽（禁全员候选预扫）。
             boolean includePendingExecute = this.shouldIncludePendingExecuteCounts(taskFilter, request);
-            if (StringUtils.isNotEmpty(taskFilter)) {
-                // Pre：任务筛选须先在同一地理范围内拉候选 encounter，再按计数收窄（BR-IP-NUR-007）。
-                InpatientEncounterPageQuery candidateQuery =
-                    nurseStationEncounterManageMapper.toInpatientEncounterPageQuery(request, managedWardIds, null);
-                PageQueryBinder.bind(request, candidateQuery);
-                List<InpatientEncounterContextQueryModel> candidates =
-                    EncounterContextReader.listInpatientEncounterContexts(candidateQuery);
-                Set<Long> candidateIds = new LinkedHashSet<>();
-                for (InpatientEncounterContextQueryModel row : candidates) {
-                    if (row != null && row.getEncounterId() != null) {
-                        candidateIds.add(row.getEncounterId());
-                    }
-                }
-                taskCountsFromFilterPass =
-                    this.buildTaskCountsForEncounters(candidateIds, executionDate, includePendingExecute);
-                encounterIdsIn = this.filterEncounterIdsByTaskFilter(candidateIds, taskCountsFromFilterPass, taskFilter);
-            }
             InpatientEncounterPageQuery pageQuery =
-                nurseStationEncounterManageMapper.toInpatientEncounterPageQuery(request, managedWardIds, encounterIdsIn);
+                nurseStationEncounterManageMapper.toInpatientEncounterPageQuery(request, managedWardIds, null);
             PageQueryBinder.bind(request, pageQuery);
             Page<InpatientEncounterContextQueryModel> page =
                 EncounterContextReader.pageInpatientNurseStationQueue(pageQuery);
@@ -365,21 +355,9 @@ public class NurseStationEncounterManageAppService {
             // Pre：病情优先级读模型未投影，批量查就诊主档回填列表卡片。
             Map<Long, String> priorityEnumByEncounterId =
                 encounterQueryService.mapPriorityEnumByEncounterIds(pageEncounterIds);
-            Map<Long, NurseStationTaskCountBundle> taskCounts;
-            if (taskCountsFromFilterPass != null) {
-                // Pre：筛选通道已对候选计过数，本页切片复用，禁止再跑一遍医嘱/执行计划扫描。
-                taskCounts = new HashMap<>();
-                for (Long encounterId : pageEncounterIds) {
-                    NurseStationTaskCountBundle fromFilter = taskCountsFromFilterPass.get(encounterId);
-                    if (fromFilter != null) {
-                        taskCounts.put(encounterId, fromFilter);
-                    }
-                }
-            } else {
-                // Pre：默认列表只算待校对；待执行明细由右侧页签按选中患者拉取（禁全员展槽）。
-                taskCounts =
-                    this.buildTaskCountsForEncounters(pageEncounterIds, executionDate, includePendingExecute);
-            }
+            // Pre：仅本页计校/执（待执行明细仍由右侧页签按选中患者拉取）。
+            Map<Long, NurseStationTaskCountBundle> taskCounts =
+                this.buildTaskCountsForEncounters(pageEncounterIds, executionDate, includePendingExecute);
             Map<Long, InpatientInfoQueueDisplayAssembler.InpatientQueueDisplayOverlay> displayOverlay =
                 inpatientInfoQueueDisplayAssembler.buildOverlay(page.getContent(), contractNoByEncounterId);
             Map<Long, NurseStationQueueDisplayEnrichment> enrichmentByEncounterId =
@@ -536,12 +514,13 @@ public class NurseStationEncounterManageAppService {
             if (chargeAccount != null) {
                 accountId = chargeAccount.getId();
             }
+            String priorityEnum = encounter.getPriorityEnum();
             PatientQueueItemDto base = nurseStationEncounterManageMapper.toPatientQueueItemDto(
                 contextRow,
                 counts,
                 enrichment,
                 rowOverlay,
-                encounter.getPriorityEnum(),
+                priorityEnum,
                 accountId);
             InpatientAccountBalanceDisplayDtoApplier.apply(base, accountBalanceDisplay);
             // Asm：详情 endTime 展示业务出院时间（与队列同源）
@@ -552,6 +531,12 @@ public class NurseStationEncounterManageAppService {
                 inpatientPatientQueueNursingLevelEnrichAssembler.enrichByEncounterIds(
                     singleEncounter, LocalDate.now());
             this.applyNursingLevelDisplay(base, nursingLevelByEncounterId.get(encounterId));
+            // Asm：入院状态文案（与队列 IF-IP-NUR-02 同口径）
+            if (!StringUtils.isEmpty(priorityEnum)) {
+                Map<String, String> admCondLabelByCode =
+                    terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.ADM_COND_CODE);
+                base.setPriorityEnumText(admCondLabelByCode.get(priorityEnum.trim()));
+            }
             // Pre：全角色展示参与者（活动优先，清床/召回后回落末次 COMPLETED）与患者扩展档补全详情增量字段。
             List<EncounterParticipantQueryModel> participantRows =
                 encounterQueryService.listDisplayEncounterParticipants(encounterId);
@@ -1255,7 +1240,12 @@ public class NurseStationEncounterManageAppService {
         if (row.getQuantity() != null && row.getQuantity().signum() < 0) {
             return true;
         }
-        return anesthesiaApplyScopeSupport.matchesAnesthesiaApply(row.getPrescriptionNo());
+        // 麻醉申请（AA）默认不计校气泡
+        if (anesthesiaApplyScopeSupport.matchesAnesthesiaApply(row.getPrescriptionNo())) {
+            return true;
+        }
+        // 手术本体（巡回护士工作站校对）不计普通护士校气泡；术前嘱托仍计
+        return surgeryApplyScopeSupport.matchesSurgeryApply(row);
     }
 
     /**
@@ -1590,15 +1580,17 @@ public class NurseStationEncounterManageAppService {
                 if (planTime == null) {
                     continue;
                 }
+                // 多次改量非链尾亦 applied：抑制开立日假 pending，避免 LONG_PENDING_SLOTS 误拦
                 if (standingOrderOralPackageInventorySupport.shouldSuppressPending(
                     snap, planTime.toLocalDate())) {
                     continue;
                 }
                 filtered.add(planTime);
             }
-            // 与 IF-IP-EXE-01 同源：038⑥ 领用日仅锚首频次一点（日点残留时收成单点）
+            // 与 IF-IP-EXE-01 同源：038⑥ 领用日仅锚首频次一点；仅展示宿主（链尾）可补点
             LocalDate nextClaim = snap.getNextClaimDate();
-            if (snap.getClaimedSplitQuantity() != null
+            if (snap.isDisplayHost()
+                && snap.getClaimedSplitQuantity() != null
                 && snap.getClaimedSplitQuantity().compareTo(BigDecimal.ZERO) > 0
                 && nextClaim != null
                 && !nextClaim.isAfter(asOf)) {
@@ -1797,6 +1789,10 @@ public class NurseStationEncounterManageAppService {
         if (anesthesiaApplyScopeSupport.matchesAnesthesiaApply(row.getPrescriptionNo())) {
             return true;
         }
+        // 手术本体由巡回护士执行，不计普通护士执气泡；术前嘱托仍计
+        if (surgeryApplyScopeSupport.matchesSurgeryApply(row)) {
+            return true;
+        }
         return false;
     }
 
@@ -1874,12 +1870,15 @@ public class NurseStationEncounterManageAppService {
             return true;
         }
         String status = finalRecord.getStatusEnum();
-        // 不执行是终态，不算待执行。
+        // 净不执行是终态；取消不执行对冲后仍待执行。
         if (EventStatus.STOPPED.getCode().equals(status)) {
+            if (this.isProcedureOffsetByCancel(procedures, finalRecord.getId())) {
+                return true;
+            }
             return false;
         }
         if (EventStatus.isCancelExecutionStatusCode(status)) {
-            // 带 refund 的取消 = 对冲后净值仍待执行。
+            // 带 refund 的取消（含取消执行 / 取消不执行）= 对冲后净值仍待执行。
             if (finalRecord.getRefundId() != null) {
                 return true;
             }
@@ -1921,8 +1920,11 @@ public class NurseStationEncounterManageAppService {
             }
             return false;
         }
-        // 不执行终态，不算待执行。
+        // 净不执行终态；取消不执行对冲后仍待执行。
         if (EventStatus.STOPPED.getCode().equals(status)) {
+            if (this.isProcedureOffsetByCancel(procedures, finalRecord.getId())) {
+                return true;
+            }
             return false;
         }
         if (EventStatus.isCancelExecutionStatusCode(status)) {
@@ -2079,7 +2081,10 @@ public class NurseStationEncounterManageAppService {
     }
 
     /**
-     * 按任务筛选 code 收窄候选就诊集合（BR-IP-NUR-007）。
+     * 按任务筛选 code 收窄候选就诊集合（BR-IP-NUR-007 口径）。
+     *
+     * <p>IF-IP-NUR-02 分页路径已改为与「全部」同本页计数，不再调用本方法做全员预收窄；
+     * 侧栏拉齐后由前端 {@code matchPatientTaskFilters} 本地过滤。方法保留供单测/工具复用同一计数判定。</p>
      *
      * @param candidateIds 候选 encounterId
      * @param counts       计数包

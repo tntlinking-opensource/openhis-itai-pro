@@ -42,4 +42,10 @@ public class OutpatientFeeDetailPaymentScopeQueryModel {
 
     /** 已确认医保结算的基金+个账合计（无医保时为 0）。 */
     private BigDecimal ybFundAndAcctTotal;
+
+    /**
+     * 本笔优惠合计（读侧已解析：优先 Σ DISCOUNT 旁证，否则支付头 {@code cashier_discount_amount}；
+     * 与日结 BR-OP-DCL-031 同口径；两路径均写，见 BR-OPC-029）。
+     */
+    private BigDecimal cashierDiscountAmount;
 }

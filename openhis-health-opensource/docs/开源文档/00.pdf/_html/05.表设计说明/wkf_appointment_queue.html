@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>wkf_appointment_queue</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="wkf_appointment_queue">wkf_appointment_queue</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>表名</td>
+<td><code>wkf_appointment_queue</code></td>
+</tr>
+<tr>
+<td>域</td>
+<td>工作流与供应（WKF）</td>
+</tr>
+<tr>
+<td>说明</td>
+<td>预约与候诊队列（FHIR Appointment 语义）</td>
+</tr>
+<tr>
+<td>上级</td>
+<td>05-数据库设计说明 · 表目录</td>
+</tr>
+<tr>
+<td>字段数</td>
+<td>37</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="字段一览">字段一览</h2>
+<table>
+<colgroup>
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>字段</th>
+<th>类型</th>
+<th>可空</th>
+<th>默认</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td><code>int8</code></td>
+<td>否</td>
+<td></td>
+<td>主键</td>
+</tr>
+<tr>
+<td><code>tenant_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>租户标识</td>
+</tr>
+<tr>
+<td><code>created_at</code></td>
+<td><code>timestamptz(6)</code></td>
+<td>否</td>
+<td></td>
+<td>创建时间</td>
+</tr>
+<tr>
+<td><code>updated_at</code></td>
+<td><code>timestamptz(6)</code></td>
+<td>是</td>
+<td></td>
+<td>最后更新时间</td>
+</tr>
+<tr>
+<td><code>created_by</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>创建人</td>
+</tr>
+<tr>
+<td><code>updated_by</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>最后更新人</td>
+</tr>
+<tr>
+<td><code>is_deleted</code></td>
+<td><code>bool</code></td>
+<td>否</td>
+<td>false</td>
+<td>软删标记</td>
+</tr>
+<tr>
+<td><code>deleted_at</code></td>
+<td><code>timestamptz(6)</code></td>
+<td>是</td>
+<td></td>
+<td>删除时间</td>
+</tr>
+<tr>
+<td><code>deleted_by</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>删除人</td>
+</tr>
+<tr>
+<td><code>version</code></td>
+<td><code>int4</code></td>
+<td>否</td>
+<td>0</td>
+<td>乐观锁版本号</td>
+</tr>
+<tr>
+<td><code>appointment_kind</code></td>
+<td><code>varchar(255)</code></td>
+<td>否</td>
+<td></td>
+<td>预约分类（OUTPATIENT_BOOKING / CHECK_IN_ONLY 等）</td>
+</tr>
+<tr>
+<td><code>bus_no</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>业务号</td>
+</tr>
+<tr>
+<td><code>patient_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>患者标识</td>
+</tr>
+<tr>
+<td><code>encounter_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>就诊标识</td>
+</tr>
+<tr>
+<td><code>organization_id</code></td>
+<td><code>int8</code></td>
+<td>否</td>
+<td></td>
+<td>机构标识</td>
+</tr>
+<tr>
+<td><code>destination_location_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>去向诊室/地点标识</td>
+</tr>
+<tr>
+<td><code>triage_level</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>分诊等级（文本）</td>
+</tr>
+<tr>
+<td><code>triage_priority_code</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>分诊优先级编码</td>
+</tr>
+<tr>
+<td><code>triage_time</code></td>
+<td><code>timestamptz(6)</code></td>
+<td>是</td>
+<td></td>
+<td>分诊时间</td>
+</tr>
+<tr>
+<td><code>display_order</code></td>
+<td><code>int4</code></td>
+<td>是</td>
+<td></td>
+<td>候诊显示顺序</td>
+</tr>
+<tr>
+<td><code>slot_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>号源标识（门诊预约）</td>
+</tr>
+<tr>
+<td><code>service_type_code</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>服务类型编码</td>
+</tr>
+<tr>
+<td><code>appointment_type_code</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>预约类型编码</td>
+</tr>
+<tr>
+<td><code>start_instant</code></td>
+<td><code>timestamptz(6)</code></td>
+<td>是</td>
+<td></td>
+<td>计划开始时间</td>
+</tr>
+<tr>
+<td><code>end_instant</code></td>
+<td><code>timestamptz(6)</code></td>
+<td>是</td>
+<td></td>
+<td>计划结束时间</td>
+</tr>
+<tr>
+<td><code>cancel_reason</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>取消/终态原因（文本）</td>
+</tr>
+<tr>
+<td><code>cancellation_reason_code</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>取消/终态原因编码</td>
+</tr>
+<tr>
+<td><code>cancellation_at</code></td>
+<td><code>timestamptz(6)</code></td>
+<td>是</td>
+<td></td>
+<td>取消/过号时间</td>
+</tr>
+<tr>
+<td><code>called_at</code></td>
+<td><code>timestamptz(6)</code></td>
+<td>是</td>
+<td></td>
+<td>最近叫号时间</td>
+</tr>
+<tr>
+<td><code>last_practitioner_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>最近叫号医师标识</td>
+</tr>
+<tr>
+<td><code>origin_channel</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>渠道编码（KIOSK/MINIAPP/COUNTER 等）</td>
+</tr>
+<tr>
+<td><code>origin_channel_session_id</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>渠道会话标识</td>
+</tr>
+<tr>
+<td><code>origin_source_device_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>来源设备标识</td>
+</tr>
+<tr>
+<td><code>origin_operator_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>代操作操作者标识</td>
+</tr>
+<tr>
+<td><code>origin_client_app_version</code></td>
+<td><code>varchar(255)</code></td>
+<td>是</td>
+<td></td>
+<td>客户端版本号</td>
+</tr>
+<tr>
+<td><code>healthcare_service_id</code></td>
+<td><code>int8</code></td>
+<td>是</td>
+<td></td>
+<td>冗余：门诊防重（同 patient+service+booking_date）</td>
+</tr>
+<tr>
+<td><code>booking_date</code></td>
+<td><code>date</code></td>
+<td>是</td>
+<td></td>
+<td>冗余：预约自然日（Asia/Shanghai）</td>
+</tr>
+</tbody>
+</table>
+<h2 id="备注">备注</h2>
+<ul>
+<li>字段来自当前仓库 Flyway DDL；后续 <code>ADD COLUMN</code>
+已合并。</li>
+<li>枚举列存的是枚举 code，合法取值以对应枚举类型为准。</li>
+<li>本页只链到本开源文档目录。</li>
+</ul>
+</body></html>

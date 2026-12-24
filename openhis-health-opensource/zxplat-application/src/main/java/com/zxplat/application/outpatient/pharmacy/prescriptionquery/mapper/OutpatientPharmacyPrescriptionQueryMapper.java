@@ -67,8 +67,10 @@ public interface OutpatientPharmacyPrescriptionQueryMapper {
     /**
      * 装配分页响应（含筛选窗去重汇总）。
      *
-     * @param page               领域分页壳
-     * @param rows               平铺行
+     * <p>{@code page.totalElements} 须为处方张数（与 {@code prescriptionCount} 同口径）。</p>
+     *
+     * @param page               领域分页壳（total=方数）
+     * @param rows               本页各方明细行
      * @param prescriptionCount  总处方量（处方号去重）
      * @param visitPatientCount  就诊人数（就诊主键去重）
      * @return 分页响应

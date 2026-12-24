@@ -113,6 +113,7 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -293,15 +294,6 @@ public class OutpatientNurseStationTreatmentAppService {
             this.deviceRequestQueryService.listDeviceRequestsByEncounter(request.getEncounterId());
         List<DeviceDispenseListModel> deviceDispenses =
             this.deviceDispenseQueryService.listDeviceDispensesByEncounter(request.getEncounterId());
-        List<Long> deviceReqIds = new ArrayList<>();
-        for (DeviceRequestListModel dr : deviceRequests) {
-            if (dr.getId() != null) {
-                deviceReqIds.add(dr.getId());
-            }
-        }
-        // Step：耗材医嘱→发放单 id 列表一次 IN 查询后内存分组（对齐 A.9.1，禁止按医嘱循环查库）
-        Map<Long, List<Long>> deviceDispenseIdsByDeviceRequest =
-            this.deviceDispenseQueryService.mapDeviceDispenseIdsByDeviceRequestIds(deviceReqIds);
         // Pre：批量预热诊疗/药品/耗材定义与类目术语，供三列表 itemName 与 medCategoryCodeText 等展示列装配（Q-ORD-006 §3.4.3）。
         OrderRequestCatalogWarmContext catalogContext =
             this.orderRequestCatalogWarmAssembler.prepareFromTreatmentSheetRows(
@@ -320,8 +312,7 @@ public class OutpatientNurseStationTreatmentAppService {
         }
         Map<Long, List<ServiceRequestDetailListModel>> applyFormDetailsByRequestId =
             this.serviceRequestDetailListAssembler.mapDetailListModelsByServiceRequestIds(applyFormServiceRequestIds);
-        Long skinTestActivityId = this.activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
+        Long skinTestActivityId = this.activityDefinitionQueryService.requireIdByExactBusNo(GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO);
         LinkedHashSet<Long> serviceActivityIds = new LinkedHashSet<>();
         for (ServiceRequestListModel serviceRow : serviceRequests) {
             if (serviceRow != null && serviceRow.getActivityId() != null) {
@@ -330,6 +321,10 @@ public class OutpatientNurseStationTreatmentAppService {
         }
         Map<Long, SpecimenTubeMergeGroupQueryModel> mergeGroupRefByActivityId =
             specimenTubeMergeBindResolveSupport.mapMergeGroupRefByActivityIds(serviceActivityIds);
+        // Pre：合管组 → 采血管颜色（耗材名），禁在装行时逐组打库
+        Map<String, String> tubeColorTextByGroupKey =
+            specimenTubeMergeBindResolveSupport.mapTubeColorTextByGroupRefs(
+                mergeGroupRefByActivityId.values());
         Map<Long, List<AdvicePackageChildItemDto>> packageChildrenByActivityId =
             this.loadPackageChildrenByActivityId(serviceRequests);
         // Pre：批量装载执行科室组织。TECH 诊疗不进护士站，检验（22）除外，仅供下方采血贴医技列表
@@ -406,6 +401,7 @@ public class OutpatientNurseStationTreatmentAppService {
                     chargeByAnchor,
                     catalogContext,
                     mergeGroupRefByActivityId,
+                    tubeColorTextByGroupKey,
                     medicationDisplayWarm,
                     packageChildrenByActivityId);
             this.applyServiceApplyFormLineDisplay(line, row, applyFormDetailsByRequestId);
@@ -433,6 +429,8 @@ public class OutpatientNurseStationTreatmentAppService {
                 this.pickLatestNetRemainingCompletedProcedureNurseSide(procedures, procedureOrgById);
             if (latestCompleted != null && latestCompleted.getId() != null) {
                 latestCompletedProcedureByLine.put(line, latestCompleted.getId());
+                // 最近执行时刻与主执行人同源：净剩 COMPLETED 的 occurrence_time
+                line.setLastPerformTime(latestCompleted.getOccurrenceTime());
             }
             this.finalizeNurseTreatmentLineDisplay(line);
             serviceLines.add(line);
@@ -462,10 +460,13 @@ public class OutpatientNurseStationTreatmentAppService {
                 this.pickLatestNetRemainingCompletedProcedure(medicationProcedures);
             if (latestMedicationCompleted != null && latestMedicationCompleted.getId() != null) {
                 latestCompletedProcedureByLine.put(medicationLine, latestMedicationCompleted.getId());
+                medicationLine.setLastPerformTime(latestMedicationCompleted.getOccurrenceTime());
             }
             this.finalizeNurseTreatmentLineDisplay(medicationLine);
             medicationLines.add(medicationLine);
         }
+        // Pre：发放锚点收费索引，供 FIFO 拆行后各卡回填本行总价/单价（避免仍用请求合计）
+        Map<Long, ChargeItem> chargeByDeviceDispenseId = this.indexChargeItemsByDeviceDispenseId(chargeItems);
         List<NurseStationTreatmentLineDto> deviceLines = new ArrayList<>();
         for (DeviceRequestListModel row : deviceRequests) {
             // 退单镜像（负向复制行）不进侧栏
@@ -487,24 +488,46 @@ public class OutpatientNurseStationTreatmentAppService {
                 row.getStatusEnum(), TableNameConstants.WKF_DEVICE_REQUEST, row.getId(), deviceChargeStatus)) {
                 continue;
             }
-            NurseStationTreatmentLineDto deviceLine = this.buildDeviceLine(
-                row,
-                request.getEncounterId(),
-                chargeByAnchor,
-                deviceDispenses,
-                deviceDispenseIdsByDeviceRequest,
-                catalogContext,
-                medicationDisplayWarm);
-            // 有效计费下的作废发放勿进侧栏；退费收费态下保留行以便展示待退费/已退费
-            if (AdviceChargeDisplayStatusAssembler.isActiveBillableChargeStatus(deviceChargeStatus)
-                && this.isExcludedNurseStationDeviceSupplyDispenseStatus(deviceLine.getDispenseStatusEnum())) {
+            // Pre：同请求正向发放行（FIFO 多批）；空则仍出一卡（已收费尚未生成发放）
+            List<DeviceDispenseListModel> dispensesForRequest =
+                this.listForwardDispensesForDeviceRequest(row.getId(), deviceDispenses);
+            // 分支：尚无发放单——侧栏一卡待发放，数量取请求
+            if (dispensesForRequest.isEmpty()) {
+                NurseStationTreatmentLineDto deviceLine = this.buildDeviceLine(
+                    row,
+                    request.getEncounterId(),
+                    chargeByAnchor,
+                    chargeByDeviceDispenseId,
+                    null,
+                    catalogContext,
+                    medicationDisplayWarm);
+                this.finalizeNurseTreatmentLineDisplay(deviceLine);
+                deviceLines.add(deviceLine);
                 continue;
             }
-            this.finalizeNurseTreatmentLineDisplay(deviceLine);
-            deviceLines.add(deviceLine);
+            // 业务：签发 FIFO 拆多批时按发放行各出一卡，状态/数量/批号各自独立，避免只展示主发放
+            for (DeviceDispenseListModel dispense : dispensesForRequest) {
+                NurseStationTreatmentLineDto deviceLine = this.buildDeviceLine(
+                    row,
+                    request.getEncounterId(),
+                    chargeByAnchor,
+                    chargeByDeviceDispenseId,
+                    dispense,
+                    catalogContext,
+                    medicationDisplayWarm);
+                // 有效计费下的作废发放勿进侧栏；退费收费态下保留行以便展示待退费/已退费
+                if (AdviceChargeDisplayStatusAssembler.isActiveBillableChargeStatus(deviceChargeStatus)
+                    && this.isExcludedNurseStationDeviceSupplyDispenseStatus(deviceLine.getDispenseStatusEnum())) {
+                    continue;
+                }
+                this.finalizeNurseTreatmentLineDisplay(deviceLine);
+                deviceLines.add(deviceLine);
+            }
         }
         // Asm：批量回填三列表最近主执行人展示名（cln_procedure_performer → lastPerformerDisplay）。
         this.applyLastPerformerDisplayFromProcedureIds(latestCompletedProcedureByLine);
+        // Asm：耗材行执行人展示名（wkf_device_dispense.performer_id / preparer_id）。
+        this.enrichLastPerformerDisplayNames(deviceLines);
         // Asm：诊疗列表按申请单号聚邻，便于护士识别同单多项目（IF-NUR-02 BR-NUR-015）。
         this.sortServiceLinesForApplyFormGrouping(serviceLines);
         // Asm：将三列表与就诊头信息包装为统一响应（encounter 头信息字段由前端自行使用 encounterId 二次查询时可省略）。
@@ -601,8 +624,7 @@ public class OutpatientNurseStationTreatmentAppService {
         // 过滤已计费诊疗与药品申请：仅保留存在已结算收费项的请求
         List<Long> retainedServiceIds = this.retainBillableRequestIds(request.getServiceRequestIds(), TableNameConstants.WKF_SERVICE_REQUEST, chargeItems);
         List<Long> retainedMedicationIds = this.retainBillableRequestIds(request.getMedicationRequestIds(), TableNameConstants.MED_MEDICATION_REQUEST, chargeItems);
-        Long skinTestActivityId = this.activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
+        Long skinTestActivityId = this.activityDefinitionQueryService.requireIdByExactBusNo(GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO);
         // 判断是否存在耗材执行项
         boolean hasDevice = request.getDeviceDispenseIds() != null && !request.getDeviceDispenseIds().isEmpty();
         // Gate：退费中/已退费耗材禁止再发放（对称 BR-NUR-018，避免侧栏脏勾选仍能执行）
@@ -1873,6 +1895,7 @@ public class OutpatientNurseStationTreatmentAppService {
      * @param chargeByAnchor          计费聚合索引
      * @param catalogContext          目录与类目展示预热上下文
      * @param mergeGroupRefByActivityId activity → 合管分组（设备 + 组序号）
+     * @param tubeColorTextByGroupKey 合管组键→采血管颜色；可空
      * @param medicationDisplayWarm   单位术语预热（复用步骤 8b 的 unit_code 映射，供处置单数量列展示）
      * @param packageChildrenByActivityId activity → 目录子项（处置单打印展开；列表不展示）
      * @return 处置行 DTO
@@ -1883,6 +1906,7 @@ public class OutpatientNurseStationTreatmentAppService {
         Map<String, AdviceChargeAnchorRollupHelper.RequestAnchorChargeAggregation> chargeByAnchor,
         OrderRequestCatalogWarmContext catalogContext,
         Map<Long, SpecimenTubeMergeGroupQueryModel> mergeGroupRefByActivityId,
+        Map<String, String> tubeColorTextByGroupKey,
         NurseStationMedicationDisplayWarmContext medicationDisplayWarm,
         Map<Long, List<AdvicePackageChildItemDto>> packageChildrenByActivityId) {
         NurseStationTreatmentLineDto line = new NurseStationTreatmentLineDto();
@@ -1932,6 +1956,17 @@ public class OutpatientNurseStationTreatmentAppService {
                 if (mergeGroupRef != null) {
                     line.setSpecimenTubeMergeDeviceId(mergeGroupRef.getDeviceId());
                     line.setSpecimenTubeMergeGroupNo(mergeGroupRef.getGroupNo());
+                    // Asm：采血贴管色来自合管组耗材名（预热 Map，禁逐行 QS）
+                    if (tubeColorTextByGroupKey != null
+                        && mergeGroupRef.getDeviceId() != null
+                        && mergeGroupRef.getGroupNo() != null) {
+                        String colorKey = specimenTubeMergeBindResolveSupport.buildTubeColorGroupKey(
+                            mergeGroupRef.getDeviceId(), mergeGroupRef.getGroupNo());
+                        String colorText = tubeColorTextByGroupKey.get(colorKey);
+                        if (StringUtils.isNotEmpty(colorText)) {
+                            line.setTubeColorText(colorText);
+                        }
+                    }
                 }
             }
         }
@@ -2182,30 +2217,36 @@ public class OutpatientNurseStationTreatmentAppService {
     }
 
     /**
-     * 构建耗材处置行（锚点、发放态与计费聚合字段）。
+     * 构建耗材侧栏行（目录/计费 + 指定发放行态；{@code dispense} 空表示尚未生成发放）。
      *
-     * @param row                        耗材申请列表行
-     * @param encounterId                就诊主键
-     * @param chargeByAnchor             计费聚合索引
-     * @param deviceDispenses            就诊下发放单行集合
-     * @param deviceDispenseIdsByRequest AS-SDD IF-NUR-02 步骤 8：{@code listDeviceDispenseIdsByDeviceRequest} 结果（主发放行取 id 最小）
-     * @param catalogContext             目录与类目展示预热上下文
-     * @param medicationDisplayWarm      单位术语预热（复用步骤 8b 的 unit_code 映射，供处置单数量列展示）
+     * <p>FIFO 多批时调用方按发放行各建一卡；数量/批号/发放态取自该发放行，避免只回主发放。</p>
+     *
+     * @param row                   耗材申请列表行
+     * @param encounterId           就诊主键
+     * @param chargeByAnchor        请求锚点计费聚合（收费态仍按请求，供 BR-NUR-018）
+     * @param chargeByDispenseId    发放 id→收费行（本行总价/单价）
+     * @param dispense              本卡对应发放行；空=已收费尚未生成发放
+     * @param catalogContext        目录与类目展示预热上下文
+     * @param medicationDisplayWarm 单位术语预热
      * @return 处置行 DTO
      */
     private NurseStationTreatmentLineDto buildDeviceLine(
         DeviceRequestListModel row,
         Long encounterId,
         Map<String, AdviceChargeAnchorRollupHelper.RequestAnchorChargeAggregation> chargeByAnchor,
-        List<DeviceDispenseListModel> deviceDispenses,
-        Map<Long, List<Long>> deviceDispenseIdsByRequest,
+        Map<Long, ChargeItem> chargeByDispenseId,
+        DeviceDispenseListModel dispense,
         OrderRequestCatalogWarmContext catalogContext,
         NurseStationMedicationDisplayWarmContext medicationDisplayWarm) {
         NurseStationTreatmentLineDto line = new NurseStationTreatmentLineDto();
         line.setEncounterId(encounterId);
         line.setRequestId(row.getId());
-        Long primaryDispenseId = this.resolvePrimaryDispenseId(row.getId(), deviceDispenses, deviceDispenseIdsByRequest);
-        line.setDispenseId(primaryDispenseId);
+        Long dispenseId = null;
+        // 分支：有发放行则本卡锚定该发放主键，供执行/取消勾选
+        if (dispense != null) {
+            dispenseId = dispense.getId();
+        }
+        line.setDispenseId(dispenseId);
         line.setRequestTable(OutpatientNurseStationConstants.REQUEST_TABLE_VIEW_DEVICE);
         line.setOrderType(OutpatientNurseStationConstants.REQUEST_TABLE_VIEW_DEVICE);
         DeviceDefinition deviceDef = null;
@@ -2250,7 +2291,12 @@ public class OutpatientNurseStationTreatmentAppService {
         }
         line.setMedCategoryCode(null);
         line.setMedCategoryCodeText(null);
-        line.setQuantity(row.getQuantity());
+        // 分支：有发放行用本行数量；无发放回落请求数量
+        if (dispense != null && dispense.getQuantity() != null) {
+            line.setQuantity(dispense.getQuantity());
+        } else {
+            line.setQuantity(row.getQuantity());
+        }
         line.setUnitCode(row.getUnitCode());
         // Asm：耗材单位展示名（术语 unit_code；无产品回落，对齐处置单打印数量列）
         if (medicationDisplayWarm != null) {
@@ -2266,49 +2312,230 @@ public class OutpatientNurseStationTreatmentAppService {
         line.setRefundPairRequestId(null);
         line.setGroupId(null);
         line.setSortNumber(row.getSortNumber());
-        this.applyChargeAggregation(line, TableNameConstants.WKF_DEVICE_REQUEST, row.getId(), chargeByAnchor);
-        line.setDispenseStatusEnum(this.resolveDispenseStatusForRequest(row.getId(), deviceDispenses, primaryDispenseId));
+        // Asm：收费态按请求；金额优先本发放账单，避免 FIFO 拆行后各卡显示请求合计
+        this.applyDeviceLineChargeFields(line, row.getId(), dispenseId, chargeByAnchor, chargeByDispenseId);
+        String dispenseStatusEnum = null;
+        // 分支：有发放行取该行状态；无发放侧栏按待发放（空码）
+        if (dispense != null) {
+            dispenseStatusEnum = dispense.getStatusEnum();
+        }
+        line.setDispenseStatusEnum(dispenseStatusEnum);
         DispenseStatus dispenseStatus = EnumUtil.fromCode(DispenseStatus.class, line.getDispenseStatusEnum());
         if (dispenseStatus != null) {
             line.setDispenseStatusEnumText(dispenseStatus.getDisplay());
         }
-        // Asm：侧栏耗材明细展示签发批号（主发放行）
-        line.setLotNumber(this.resolveLotNumberForPrimaryDispense(primaryDispenseId, deviceDispenses));
+        // Asm：本卡签发批号（占位批号不下发）
+        line.setLotNumber(this.resolveLotNumberForDispense(dispense));
+        // Asm：耗材执行人/时间——已发优先 performer+dispenseTime，已配药回落 preparer+prepareTime
+        this.applyDeviceDispensePerformerFields(line, dispense);
         return line;
     }
 
     /**
-     * 解析主发放行签发批号（护士站耗材侧栏展示；占位批号仍原样回传由前端空展示）。
+     * 从发放行回填耗材列表执行人与执行时间。
      *
-     * @param primaryDispenseId 主发放行主键
-     * @param deviceDispenses   就诊下发放行集合
-     * @return 批号；无发放或批号空时 null
+     * @param line     处置单耗材行
+     * @param dispense 发放摘要；空则跳过
      */
-    private String resolveLotNumberForPrimaryDispense(
-        Long primaryDispenseId,
-        List<DeviceDispenseListModel> deviceDispenses) {
-        // Gate：无主发放行则无批号
-        if (primaryDispenseId == null || deviceDispenses == null || deviceDispenses.isEmpty()) {
-            return null;
+    private void applyDeviceDispensePerformerFields(
+        NurseStationTreatmentLineDto line,
+        DeviceDispenseListModel dispense) {
+        if (line == null || dispense == null) {
+            return;
         }
-        for (DeviceDispenseListModel dispense : deviceDispenses) {
-            // Skip：非主发放行
-            if (dispense == null || !primaryDispenseId.equals(dispense.getId())) {
+        Long performerId = dispense.getPerformerId() != null
+            ? dispense.getPerformerId()
+            : dispense.getPreparerId();
+        LocalDateTime performTime = dispense.getDispenseTime() != null
+            ? dispense.getDispenseTime()
+            : dispense.getPrepareTime();
+        if (performerId != null) {
+            line.setLastPerformerPractitionerId(performerId);
+        }
+        if (performTime != null) {
+            line.setLastPerformTime(performTime);
+        }
+    }
+
+    /**
+     * 为已写入 {@code lastPerformerPractitionerId}、尚未有展示名的行批量回填姓名。
+     *
+     * @param lines 处置单行集合
+     */
+    private void enrichLastPerformerDisplayNames(Collection<NurseStationTreatmentLineDto> lines) {
+        if (lines == null || lines.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<Long> practitionerIds = new LinkedHashSet<>();
+        for (NurseStationTreatmentLineDto line : lines) {
+            if (line == null || line.getLastPerformerPractitionerId() == null) {
                 continue;
             }
-            String lot = dispense.getLotNumber();
-            // 分支：空白批号不写字段
-            if (StringUtils.isEmpty(lot)) {
-                return null;
+            if (StringUtils.isNotEmpty(line.getLastPerformerDisplay())) {
+                continue;
             }
-            String trimmed = lot.trim();
-            // 分支：护士占位批号对护士无意义，侧栏不展示
-            if (OutpatientNurseStationConstants.OUTPATIENT_NURSE_STATION_DEVICE_LOT_PLACEHOLDER.equals(trimmed)) {
-                return null;
-            }
-            return trimmed;
+            practitionerIds.add(line.getLastPerformerPractitionerId());
         }
-        return null;
+        if (practitionerIds.isEmpty()) {
+            return;
+        }
+        Map<Long, String> nameById =
+            this.procedurePerformerDisplayAssembler.mapDisplayNameByPractitionerIds(practitionerIds);
+        for (NurseStationTreatmentLineDto line : lines) {
+            if (line == null || line.getLastPerformerPractitionerId() == null) {
+                continue;
+            }
+            if (StringUtils.isNotEmpty(line.getLastPerformerDisplay())) {
+                continue;
+            }
+            String name = nameById.get(line.getLastPerformerPractitionerId());
+            if (StringUtils.isNotEmpty(name)) {
+                line.setLastPerformerDisplay(name);
+            }
+        }
+    }
+
+    /**
+     * 收集同请求下正向发放行（排除退费对冲 basedOn；按 id 升序对齐 FIFO 签发序）。
+     *
+     * @param deviceRequestId 耗材请求主键
+     * @param deviceDispenses 就诊下发放摘要
+     * @return 正向发放行；无则空表
+     */
+    private List<DeviceDispenseListModel> listForwardDispensesForDeviceRequest(
+        Long deviceRequestId,
+        List<DeviceDispenseListModel> deviceDispenses) {
+        List<DeviceDispenseListModel> result = new ArrayList<>();
+        // Gate：无请求或无发放集合则无需拆行
+        if (deviceRequestId == null || deviceDispenses == null || deviceDispenses.isEmpty()) {
+            return result;
+        }
+        for (DeviceDispenseListModel dispense : deviceDispenses) {
+            // Skip：脏行或非本请求
+            if (dispense == null || !deviceRequestId.equals(dispense.getDeviceReqId())) {
+                continue;
+            }
+            // Skip：退费对冲发放不进侧栏勾选（BR-NUR-003）
+            if (dispense.getBasedOnId() != null) {
+                continue;
+            }
+            // Skip：无发放主键无法执行/取消
+            if (dispense.getId() == null) {
+                continue;
+            }
+            result.add(dispense);
+        }
+        // Asm：按发放 id 升序，与签发拆批顺序一致
+        result.sort(Comparator.comparing(DeviceDispenseListModel::getId));
+        return result;
+    }
+
+    /**
+     * 按耗材发放主键索引未删收费行（同发放多账单取 id 最小，对齐单价首条口径）。
+     *
+     * @param chargeItems 就诊收费明细
+     * @return dispenseId → ChargeItem
+     */
+    private Map<Long, ChargeItem> indexChargeItemsByDeviceDispenseId(List<ChargeItem> chargeItems) {
+        Map<Long, ChargeItem> byDispenseId = new HashMap<>();
+        // Gate：无收费行则空索引
+        if (chargeItems == null || chargeItems.isEmpty()) {
+            return byDispenseId;
+        }
+        for (ChargeItem chargeItem : chargeItems) {
+            // Skip：软删/子项不参与侧栏金额
+            if (chargeItem == null || Boolean.TRUE.equals(chargeItem.getIsDeleted())) {
+                continue;
+            }
+            if (chargeItem.getParentId() != null) {
+                continue;
+            }
+            Long dispenseId = null;
+            // 分支：账单 dispense 锚在耗材发放
+            if (TableNameConstants.WKF_DEVICE_DISPENSE.equals(chargeItem.getDispenseTable())
+                && chargeItem.getDispenseId() != null) {
+                dispenseId = chargeItem.getDispenseId();
+            } else if (TableNameConstants.WKF_DEVICE_DISPENSE.equals(chargeItem.getServiceTable())
+                && chargeItem.getServiceId() != null) {
+                // 分支：少数路径 service 直接锚发放
+                dispenseId = chargeItem.getServiceId();
+            }
+            // Skip：非耗材发放锚点
+            if (dispenseId == null) {
+                continue;
+            }
+            ChargeItem existing = byDispenseId.get(dispenseId);
+            // 分支：同发放多账单取 id 升序首条
+            if (existing == null) {
+                byDispenseId.put(dispenseId, chargeItem);
+                continue;
+            }
+            if (chargeItem.getId() != null
+                && existing.getId() != null
+                && chargeItem.getId() < existing.getId()) {
+                byDispenseId.put(dispenseId, chargeItem);
+            }
+        }
+        return byDispenseId;
+    }
+
+    /**
+     * 回填耗材侧栏收费态与金额：态按请求锚点；金额优先本发放账单。
+     *
+     * @param line               处置行
+     * @param deviceRequestId    耗材请求主键
+     * @param dispenseId         本卡发放主键；可空
+     * @param chargeByAnchor     请求锚点聚合
+     * @param chargeByDispenseId 发放锚点收费
+     */
+    private void applyDeviceLineChargeFields(
+        NurseStationTreatmentLineDto line,
+        Long deviceRequestId,
+        Long dispenseId,
+        Map<String, AdviceChargeAnchorRollupHelper.RequestAnchorChargeAggregation> chargeByAnchor,
+        Map<Long, ChargeItem> chargeByDispenseId) {
+        // Asm：请求级收费态（退费中/已退费展示仍按请求汇总）
+        this.applyChargeAggregation(line, TableNameConstants.WKF_DEVICE_REQUEST, deviceRequestId, chargeByAnchor);
+        // Gate：无发放或无发放账单则保留请求合计
+        if (dispenseId == null || chargeByDispenseId == null) {
+            return;
+        }
+        ChargeItem dispenseCharge = chargeByDispenseId.get(dispenseId);
+        // Skip：本发放尚无独立账单（回落请求合计）
+        if (dispenseCharge == null) {
+            return;
+        }
+        // Asm：拆行后各卡展示本发放金额/单价
+        if (dispenseCharge.getTotalPrice() != null) {
+            line.setDisplayTotalPrice(dispenseCharge.getTotalPrice());
+        }
+        if (dispenseCharge.getUnitPrice() != null) {
+            line.setUnitPrice(dispenseCharge.getUnitPrice());
+        }
+    }
+
+    /**
+     * 解析发放行签发批号（护士站耗材侧栏；占位批号不下发）。
+     *
+     * @param dispense 发放行；可空
+     * @return 批号；无发放或批号空/占位时 null
+     */
+    private String resolveLotNumberForDispense(DeviceDispenseListModel dispense) {
+        // Gate：无发放行则无批号
+        if (dispense == null) {
+            return null;
+        }
+        String lot = dispense.getLotNumber();
+        // 分支：空白批号不写字段
+        if (StringUtils.isEmpty(lot)) {
+            return null;
+        }
+        String trimmed = lot.trim();
+        // 分支：护士占位批号对护士无意义，侧栏不展示
+        if (OutpatientNurseStationConstants.OUTPATIENT_NURSE_STATION_DEVICE_LOT_PLACEHOLDER.equals(trimmed)) {
+            return null;
+        }
+        return trimmed;
     }
 
     /**
@@ -2335,73 +2562,6 @@ public class OutpatientNurseStationTreatmentAppService {
             return true;
         }
         return false;
-    }
-
-    /**
-     * 解析某耗材医嘱对应的主发放行主键：优先 map；否则回落为同就诊同请求下 id 最小发放行。
-     *
-     * @param deviceRequestId            耗材请求主键
-     * @param deviceDispenseIdsByRequest 医嘱→发放单 id 列表（IF-NUR-02 步骤 8）；允许 null
-     * @param deviceDispenses            发放单行集合
-     * @return 发放行主键；可能为 null
-     */
-    private Long resolvePrimaryDispenseId(
-        Long deviceRequestId,
-        List<DeviceDispenseListModel> deviceDispenses,
-        Map<Long, List<Long>> deviceDispenseIdsByRequest) {
-        if (deviceRequestId == null) {
-            return null;
-        }
-        if (deviceDispenseIdsByRequest != null) {
-            List<Long> byReq = deviceDispenseIdsByRequest.get(deviceRequestId);
-            if (byReq != null && !byReq.isEmpty()) {
-                return Collections.min(byReq);
-            }
-        }
-        Long minId = null;
-        if (deviceDispenses != null) {
-            for (DeviceDispenseListModel d : deviceDispenses) {
-                if (!deviceRequestId.equals(d.getDeviceReqId())) {
-                    continue;
-                }
-                if (d.getId() == null) {
-                    continue;
-                }
-                if (minId == null || d.getId() < minId) {
-                    minId = d.getId();
-                }
-            }
-        }
-        return minId;
-    }
-
-    /**
-     * 解析耗材发放状态展示用持久化码：命中主发放行则取其状态，否则为空。
-     *
-     * @param deviceRequestId 耗材请求主键
-     * @param deviceDispenses 发放单行集合
-     * @param primaryDispenseId 主发放行主键
-     * @return 发放状态码；可能为 null
-     */
-    private String resolveDispenseStatusForRequest(
-        Long deviceRequestId,
-        List<DeviceDispenseListModel> deviceDispenses,
-        Long primaryDispenseId) {
-        if (primaryDispenseId != null && deviceDispenses != null) {
-            for (DeviceDispenseListModel d : deviceDispenses) {
-                if (primaryDispenseId.equals(d.getId())) {
-                    return d.getStatusEnum();
-                }
-            }
-        }
-        if (deviceDispenses != null) {
-            for (DeviceDispenseListModel d : deviceDispenses) {
-                if (deviceRequestId != null && deviceRequestId.equals(d.getDeviceReqId())) {
-                    return d.getStatusEnum();
-                }
-            }
-        }
-        return null;
     }
 
     /**
@@ -2475,10 +2635,11 @@ public class OutpatientNurseStationTreatmentAppService {
         }
         String requestTable = line.getRequestTable();
         if (OutpatientNurseStationConstants.REQUEST_TABLE_VIEW_SERVICE.equals(requestTable)) {
-            int planned = 1;
-            if (line.getPlannedPerformCount() != null) {
-                planned = line.getPlannedPerformCount().intValue();
+            // 与 Gate / resolvePlannedServicePerformCount 同轴：计划≤0 不可执行，不得默认成 1 误标「已完成」
+            if (line.getPlannedPerformCount() == null || line.getPlannedPerformCount().intValue() <= 0) {
+                return "待执行";
             }
+            int planned = line.getPlannedPerformCount().intValue();
             int performed = 0;
             if (line.getPerformCount() != null) {
                 performed = line.getPerformCount().intValue();

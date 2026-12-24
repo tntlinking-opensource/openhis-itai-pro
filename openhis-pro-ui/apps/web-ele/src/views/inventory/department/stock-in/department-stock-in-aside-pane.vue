@@ -1,6 +1,5 @@
 <!--
-  科室入库单左侧：历史入库单检索 + 卡片队列（只读台账，无新增）。
--->
+  绉戝鍏ュ簱鍗曞乏渚э細鍘嗗彶鍏ュ簱鍗曟绱?+ 鍗＄墖闃熷垪锛堝彧璇诲彴璐︼紝鏃犳柊澧烇級銆?-->
 <script setup lang="ts">
 import type { ApiOptionItem } from '#/types/api-response';
 
@@ -8,6 +7,7 @@ import { ref } from 'vue';
 
 import { RotateCw, Search } from '@zxplat/icons';
 
+import InvAsideLocationStoreFilter from '@inventory/components/inv-aside-location-store-filter.vue';
 import InvAsideShell from '@inventory/components/inv-aside-shell.vue';
 import InvQueueCards from '@inventory/components/inv-queue-cards.vue';
 import dayjs from 'dayjs';
@@ -22,7 +22,7 @@ withDefaults(
   defineProps<{
     cabinetListOptions: Record<string, unknown>[];
     orders: Record<string, unknown>[];
-    /** 制单人/审批人 id→姓名（init 药师+库管） */
+    /** 鍒跺崟浜?瀹℃壒浜?id鈫掑鍚嶏紙init 鑽笀+搴撶锛?*/
     practitionerOption?: ApiOptionItem[];
     selectedOrder?: null | Record<string, unknown>;
     warehouseListOptions?: Record<string, unknown>[];
@@ -40,6 +40,7 @@ const emit = defineEmits<{
 
 const purposeLocationId = defineModel<number | string | undefined>('purposeLocationId');
 const sourceLocationId = defineModel<number | string | undefined>('sourceLocationId');
+const locationStoreId = defineModel<number | string | undefined>('locationStoreId');
 const keyword = defineModel<string>('keyword', { default: '' });
 const dateRange = defineModel<[string, string] | null>('dateRange', { default: null });
 
@@ -47,25 +48,25 @@ dayjs.extend(isoWeek);
 
 const rangeShortcuts = [
   {
-    text: '今天',
+    text: '浠婂ぉ',
     value: () => {
       const d = dayjs();
       return [d.toDate(), d.toDate()];
     },
   },
   {
-    text: '昨天',
+    text: '鏄ㄥぉ',
     value: () => {
       const d = dayjs().subtract(1, 'day');
       return [d.toDate(), d.toDate()];
     },
   },
   {
-    text: '本周',
+    text: '鏈懆',
     value: () => [dayjs().startOf('isoWeek').toDate(), dayjs().endOf('isoWeek').toDate()],
   },
   {
-    text: '本月',
+    text: '鏈湀',
     value: () => [dayjs().startOf('month').toDate(), dayjs().endOf('month').toDate()],
   },
   {
@@ -150,6 +151,11 @@ function handleRefreshClick() {
             <RotateCw class="h-4 w-4" :class="{ 'animate-spin': isRefreshing }" />
           </ElButton>
         </div>
+        <InvAsideLocationStoreFilter
+          v-model:location-store-id="locationStoreId"
+          :warehouse-location-id="purposeLocationId"
+          @change="handleLocationFiltersChange"
+        />
         <ElSelect
           v-model="sourceLocationId"
           class="w-full"

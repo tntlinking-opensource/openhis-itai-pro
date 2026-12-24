@@ -41,8 +41,6 @@ public class CatalogNoticeApplyPreviewQueryService {
     private static final String ACTION_MODIFY = "MODIFY";
     private static final String ACTION_PROVINCE_MODIFY = "PROVINCE_MODIFY";
     private static final String ACTION_SET_PAY_CLASS = "SET_PAY_CLASS";
-    private static final int SAMPLE_LIMIT = 20;
-
     private final YbCatalogNoticeDocRepository docRepository;
     private final YbCatalogNoticeLineRepository lineRepository;
     private final YbServiceProjectMapRepository projectMapRepository;
@@ -84,35 +82,35 @@ public class CatalogNoticeApplyPreviewQueryService {
             if (ACTION_STOP.equals(action)) {
                 if (hilist != null) {
                     overlayUpsert++;
-                    effect = "overlay 停用 notice_avali_flag=0";
+                    effect = "在国家目录中标记该医保编码为停用";
                 } else if (project != null) {
                     pendingMap++;
-                    effect = "无 hilist：已映射则停 overlay，否则 PENDING map";
+                    effect = "按项目代码：已对照医保码则停用；未对照则进入待对照后再处理";
                 } else {
                     skipped++;
-                    effect = "缺少主键，跳过";
+                    effect = "缺少编码，应用时将跳过";
                 }
             } else if (ACTION_ADD.equals(action)) {
                 if (hilist != null) {
                     overlayUpsert++;
-                    effect = "overlay 可用+patch；若该码已停则保持停用";
+                    effect = "新增或更新国家目录信息（原先已停用的项目不会自动启用）";
                 } else if (project != null) {
                     pendingMap++;
-                    effect = "仅物价码 → ServiceProjectMap PENDING，不造国家码";
+                    effect = "按项目代码登记新增，待与医保编码对照（不自动生成国家码）";
                 } else {
                     skipped++;
-                    effect = "缺少主键，跳过";
+                    effect = "缺少编码，应用时将跳过";
                 }
             } else if (ACTION_MODIFY.equals(action) || ACTION_PROVINCE_MODIFY.equals(action)) {
                 if (hilist != null) {
                     overlayUpsert++;
-                    effect = "merge notice_patch_json（已停不复活）";
+                    effect = "按医保编码更新目录信息（已停用项目保持停用）";
                 } else if (project != null) {
                     pendingMap++;
-                    effect = "无 hilist：已映射则改 overlay，否则 PENDING map";
+                    effect = "按项目代码：已对照则更新目录；未对照则进入待对照";
                 } else {
                     skipped++;
-                    effect = "缺少主键，跳过";
+                    effect = "缺少编码，应用时将跳过";
                 }
             } else if (ACTION_SET_PAY_CLASS.equals(action)) {
                 String resolvedHilist = resolvePreviewHilist(doc.getTenantId(), hilist, project);
@@ -128,30 +126,47 @@ public class CatalogNoticeApplyPreviewQueryService {
                     doc.getTenantId(), project, resolvedHilist, List.of());
                 unchargedSync = unchargedSync + fees.size();
                 String lv = trimToNull(line.getChrgitmLv());
-                StringBuilder sb = new StringBuilder("SET_PAY_CLASS");
-                if (lv != null) {
-                    sb.append(" → chrgitm_lv=").append(lv);
+                String lvLabel = switch (lv == null ? "" : lv) {
+                    case "1" -> "甲类";
+                    case "2" -> "乙类";
+                    case "3" -> "丙类（自费）";
+                    default -> "";
+                };
+                StringBuilder sb = new StringBuilder("更新医保支付类别");
+                if (!lvLabel.isEmpty()) {
+                    sb.append("，设为").append(lvLabel);
                 }
+                sb.append("，并回写院内收费等级");
                 if (resolvedHilist != null) {
-                    sb.append("，写 overlay(").append(resolvedHilist).append(")+回写院内");
-                } else {
-                    sb.append("，PENDING map + 尝试按 yb_no/project 回写");
+                    sb.append("（医保编码 ").append(resolvedHilist).append("）");
+                } else if (project != null) {
+                    sb.append("（待对照项目代码）");
                 }
-                sb.append("，未收费估算 ").append(fees.size()).append(" 行");
+                if (!fees.isEmpty()) {
+                    sb.append("；预计同步未收费明细 ").append(fees.size()).append(" 条");
+                }
                 effect = sb.toString();
             } else {
                 skipped++;
-                effect = "未知动作，跳过";
+                effect = "未知动作，应用时将跳过";
             }
 
-            if (samples.size() < SAMPLE_LIMIT) {
-                ApplyPreviewSampleView sample = new ApplyPreviewSampleView();
-                sample.setAction(action);
-                sample.setHilistCode(hilist);
-                sample.setProjectCode(project);
-                sample.setEffectSummary(effect);
-                samples.add(sample);
-            }
+            ApplyPreviewSampleView sample = new ApplyPreviewSampleView();
+            sample.setAction(action);
+            sample.setHilistCode(hilist);
+            sample.setProjectCode(project);
+            sample.setHilistName(trimToNull(line.getHilistName()));
+            sample.setEffectSummary(effect);
+            samples.add(sample);
+        }
+
+        List<ApplyPreviewSampleView> filtered = filterSamples(samples, query.getKeyword());
+        int pageSize = query.boundedPageSize();
+        int from = query.springPageIndex() * pageSize;
+        int to = Math.min(from + pageSize, filtered.size());
+        List<ApplyPreviewSampleView> pageSamples = new ArrayList<>();
+        if (from < filtered.size()) {
+            pageSamples = new ArrayList<>(filtered.subList(from, to));
         }
 
         ApplyPreviewView view = new ApplyPreviewView();
@@ -160,8 +175,38 @@ public class CatalogNoticeApplyPreviewQueryService {
         view.setSkippedCount(skipped);
         view.setWritebackCount(writeback);
         view.setUnchargedSyncCount(unchargedSync);
-        view.setSamples(samples);
+        view.setSampleTotal(filtered.size());
+        view.setSamples(pageSamples);
         return view;
+    }
+
+    private static List<ApplyPreviewSampleView> filterSamples(
+        List<ApplyPreviewSampleView> samples,
+        String keyword) {
+        if (keyword == null || keyword.isBlank()) {
+            return samples;
+        }
+        String needle = keyword.trim().toLowerCase();
+        List<ApplyPreviewSampleView> out = new ArrayList<>();
+        for (ApplyPreviewSampleView sample : samples) {
+            if (matchesKeyword(sample, needle)) {
+                out.add(sample);
+            }
+        }
+        return out;
+    }
+
+    private static boolean matchesKeyword(ApplyPreviewSampleView sample, String needle) {
+        return containsIgnoreCase(sample.getHilistName(), needle)
+            || containsIgnoreCase(sample.getHilistCode(), needle)
+            || containsIgnoreCase(sample.getProjectCode(), needle);
+    }
+
+    private static boolean containsIgnoreCase(String value, String needle) {
+        if (value == null || value.isBlank()) {
+            return false;
+        }
+        return value.toLowerCase().contains(needle);
     }
 
     /**

@@ -4,11 +4,14 @@ import type { EncounterDiagnosisRowDto } from '#/api/doctor-station/diagnosis.ty
 import type { NurseStationTreatmentLineDto } from '#/api/outpatient-nurse-station/outpatient-nurse-station.types';
 import type { AdviceRowItem } from '#/views/outpatient/doctor-station/advice/services/advice.types';
 import type {
+  ServiceApplyBoundConsumable,
   ServiceApplyKind,
   ServiceApplyPatientSummary,
   ServiceApplySelectedItem,
 } from '#/views/outpatient/doctor-station/service-apply/service-apply.types';
 
+import { BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION } from '#/constants/domain/built-in-activity-definition';
+import { GUIDANCE_EXAM_APPLY_MERGE_BY_PRESCRIPTION_NO } from '#/utils/print/service-apply-guidance-merge.config';
 import {
   SERVICE_APPLY_BODY_STRUCTURE_TABLE,
   SERVICE_APPLY_SPECIMEN_TABLE,
@@ -18,7 +21,10 @@ import {
   SERVICE_APPLY_KIND_LABEL,
 } from '#/views/outpatient/doctor-station/service-apply/service-apply.constants';
 import { buildServiceApplyDiagnosisOptions } from '#/views/outpatient/doctor-station/service-apply/service-apply.service';
-import { rowLooksDraftForSign } from '#/views/outpatient/doctor-station/advice/services/advice-row';
+import {
+  isAdviceRowBoundConsumableFromService,
+  rowLooksDraftForSign,
+} from '#/views/outpatient/doctor-station/advice/services/advice-row';
 
 import type { ExaminationPrintSource } from './mappers/examination-print';
 import type { TestPrintSource } from './mappers/test-print';
@@ -81,6 +87,11 @@ export interface PrintServiceApplyFromAdviceRowsOptions {
   patientId: string;
   patient: ServiceApplyPatientSummary;
   rows: AdviceRowItem[];
+  /**
+   * 医生站：绑定耗材 / 采血费等附属行（不在勾选主行内）。
+   * 按 basedOn 挂到对应申请单；无锚点（独立采血费）并入第一张检验单。
+   */
+  companionRows?: AdviceRowItem[];
   printMeta?: ServiceApplyPrintMeta;
   /** 申请单纸张；缺省时读本地偏好，并在打印机弹窗中可选 */
   paperSize?: ServiceApplyPaperSize;
@@ -96,11 +107,17 @@ export interface PrintServiceApplyFromNurseTreatmentLinesOptions {
   patient: ServiceApplyPatientSummary;
   /** 当前就诊处置单 serviceLines（不按勾选过滤，按类目全打） */
   serviceLines: NurseStationTreatmentLineDto[];
+  /**
+   * 导诊：绑定耗材等附属行（无执行科室）。
+   * mergeByApplyKind 时并入同张申请单；不单独成单、不计入「有无可打」判断。
+   */
+  companionLines?: NurseStationTreatmentLineDto[];
   printMeta?: ServiceApplyPrintMeta;
   /** 开单日期展示（缺省取当天） */
   orderDateText?: string;
   /**
    * 导诊台：同一检查/检验/治疗类目且同一执行科室合并一张。
+   * 院点检查另开 `GUIDANCE_EXAM_APPLY_MERGE_BY_PRESCRIPTION_NO` 时按 AR 合打（CT↔DR）。
    * 护士站默认仍按 AR 单号合单，无 AR 则按 requestId 逐张。
    */
   mergeByApplyKind?: boolean;
@@ -224,17 +241,36 @@ function resolveInitialServiceApplyPaperSize(options: {
   return getServiceApplyPaperSizePreference();
 }
 
+/** 医嘱行是否为耗材（绑定耗材打印数量跟目录单位） */
+function isAdviceRowDeviceForPrint(row: AdviceRowItem): boolean {
+  if (isAdviceRowBoundConsumableFromService(row)) {
+    return true;
+  }
+  const resourceType = str(row.resourceType).toUpperCase();
+  if (resourceType === 'DEVICE') {
+    return true;
+  }
+  return str(row.productTableName).toLowerCase().includes('device');
+}
+
 function adviceRowToSelectedItem(row: AdviceRowItem): ServiceApplySelectedItem {
   const details = row.serviceRequestDetails ?? [];
+  const isDevice = isAdviceRowDeviceForPrint(row);
+  // 列表 quantity 已是账单总量；执行次数单独展示字段，打印数量不再二次相乘
   return {
     rowKey: row.key,
     catalogRowKey: '',
     activityDefinitionId: str(row.productDefinitionId),
     activityName: str(row.adviceDisplayName) || str(row.content),
+    activityBusNo: str(row.productBusNo) || undefined,
     quantity: row.listQuantity ?? 1,
+    executionCount: 1,
     unitCode: str(row.listUnitCode),
+    unitName: str(row.listUnitName) || undefined,
     unitPrice: 0,
     remark: row.remark,
+    // 耗材打印数量跟目录单位（支/个）；诊疗仍用「次」
+    printQuantityUseCatalogUnit: isDevice || undefined,
     detailItems: details
       .map((detail) => ({
         targetTable: str(detail.targetTable),
@@ -246,21 +282,93 @@ function adviceRowToSelectedItem(row: AdviceRowItem): ServiceApplySelectedItem {
   };
 }
 
+/** 卡内带出项是否按耗材打印（缺省表名按耗材；activity 为采血费等） */
+function isBoundConsumableDeviceForPrint(consumable: ServiceApplyBoundConsumable): boolean {
+  const table = str(consumable.targetProductTableName).toLowerCase();
+  if (table.includes('activity')) {
+    return false;
+  }
+  if (consumable.readOnly === true) {
+    return false;
+  }
+  if (str(consumable.targetItemBusNo) === BUILT_IN_ACTIVITY_BUS_NO_BLOOD_COLLECTION) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * 国基业务打印：仅检验申请单在多子项时拆成子项行；单子项仍打父项开立名；检查/治疗仍打父项。
+ * 医生站签发打印：把卡内绑定耗材/采血费并入申请单项目行（与导诊同口径）。
+ * 采血费等同目标跨主项只打一份；耗材按卡内行保留。
+ */
+function appendBoundConsumablesForPrint(
+  items: ServiceApplySelectedItem[],
+): ServiceApplySelectedItem[] {
+  const boundLines: ServiceApplySelectedItem[] = [];
+  const seenActivityKeys = new Set<string>();
+  for (const item of items) {
+    for (const consumable of item.boundConsumables ?? []) {
+      const name = str(consumable.targetItemName);
+      const targetId = str(consumable.targetItemId);
+      if (!name && !targetId) {
+        continue;
+      }
+      const isDevice = isBoundConsumableDeviceForPrint(consumable);
+      if (!isDevice) {
+        const activityKey =
+          str(consumable.targetItemBusNo) || targetId || name || 'bound-activity';
+        if (seenActivityKeys.has(activityKey)) {
+          continue;
+        }
+        seenActivityKeys.add(activityKey);
+      }
+      let quantity = 1;
+      if (
+        consumable.quantity !== null &&
+        consumable.quantity !== undefined &&
+        Number.isFinite(consumable.quantity) &&
+        consumable.quantity > 0
+      ) {
+        quantity = consumable.quantity;
+      }
+      boundLines.push({
+        rowKey: `${item.rowKey}-bound-${str(consumable.key) || targetId || name}`,
+        catalogRowKey: '',
+        activityDefinitionId: targetId || item.activityDefinitionId,
+        activityName: name || targetId,
+        activityBusNo: str(consumable.targetItemBusNo) || undefined,
+        quantity,
+        executionCount: 1,
+        unitCode: str(consumable.unitCode) || 'U',
+        unitName: str(consumable.unitName) || undefined,
+        unitPrice: 0,
+        detailItems: [],
+        printQuantityUseCatalogUnit: isDevice || undefined,
+      });
+    }
+  }
+  if (boundLines.length === 0) {
+    return items;
+  }
+  return [...items, ...boundLines];
+}
+
+/**
+ * 院点住院业务打印：申请单多子项时拆成子项行、不打父项；单子项仍打父项开立名。
+ * 检验/检查/治疗等同；绑定耗材/采血费在拆子项前收集，再追加到打印行末尾。
  *
  * @param items 申请单已选行（页面仍是父项）
- * @param applyKind 申请种类
+ * @param _applyKind 申请种类（保留入参；展开不再按种类收窄）
  * @return 打印用行
  */
 function expandServiceApplyItemsForPrint(
   items: ServiceApplySelectedItem[],
-  applyKind?: ServiceApplyKind,
+  _applyKind?: ServiceApplyKind,
 ): ServiceApplySelectedItem[] {
-  if (applyKind !== 'lab') {
-    return items;
-  }
-  return expandActivityDefinitionChildrenForPrint(
+  // 先收集绑定耗材/采血费，再对主项拆子项，避免子项重复带出
+  const withBounds = appendBoundConsumablesForPrint(items);
+  const boundOnly = withBounds.slice(items.length);
+  const expandedMains = expandActivityDefinitionChildrenForPrint(
     items,
     (item) => item.packageChildren,
     (item, child, childIndex) => {
@@ -276,9 +384,56 @@ function expandServiceApplyItemsForPrint(
         activityDefinitionId: childId || item.activityDefinitionId,
         activityName: childName || item.activityName,
         quantity,
+        boundConsumables: undefined,
       };
     },
   );
+  return boundOnly.length > 0 ? [...expandedMains, ...boundOnly] : expandedMains;
+}
+
+/**
+ * 医生站列表打印：把绑定耗材/采血费挂到对应 AR 单。
+ * 有 basedOn 时挂父诊疗所在单；无锚点（独立采血费）优先挂第一张检验单。
+ */
+function attachCompanionAdviceRowsToFormGroups(
+  formGroups: Map<string, AdviceRowItem[]>,
+  companionRows: AdviceRowItem[],
+): void {
+  const usable = companionRows.filter((row) => str(row.requestId) || str(row.key));
+  if (usable.length === 0 || formGroups.size === 0) {
+    return;
+  }
+  const requestIdToFormNo = new Map<string, string>();
+  let firstLabFormNo = '';
+  for (const [formNo, groupRows] of formGroups) {
+    for (const row of groupRows) {
+      const requestId = str(row.requestId);
+      if (requestId) {
+        requestIdToFormNo.set(requestId, formNo);
+      }
+      if (!firstLabFormNo && inferServiceApplyKindFromAdviceRow(row) === 'lab') {
+        firstLabFormNo = formNo;
+      }
+    }
+  }
+  const fallbackFormNo = firstLabFormNo || formGroups.keys().next().value || '';
+  if (!fallbackFormNo) {
+    return;
+  }
+  const seen = new Set<string>();
+  for (const companion of usable) {
+    const dedupeKey = str(companion.key) || str(companion.requestId);
+    if (!dedupeKey || seen.has(dedupeKey)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    const basedOn = str(companion.basedOnServiceRequestId);
+    const targetFormNo = (basedOn && requestIdToFormNo.get(basedOn)) || fallbackFormNo;
+    const bucket = formGroups.get(targetFormNo);
+    if (bucket) {
+      bucket.push(companion);
+    }
+  }
 }
 
 function buildFormPrintSource(
@@ -373,6 +528,8 @@ export async function printServiceApplyFromAdviceRows(
       formGroups.set(formNo, [row]);
     }
   }
+  // 医生站：绑定耗材/采血费并入对应 AR 单（与导诊 companionLines 同口径）
+  attachCompanionAdviceRowsToFormGroups(formGroups, options.companionRows ?? []);
 
   const results = [];
   for (const [prescriptionNo, groupRows] of formGroups) {
@@ -455,7 +612,11 @@ function isApplyFormPrescriptionNo(prescriptionNo?: null | string): boolean {
   return value.length > 0 && value.startsWith(APPLY_FORM_NO_PREFIX);
 }
 
-/** 申请单打印分组：导诊按类目+执行科室一张；护士站同 AR 一张，无 AR 则按 requestId 一张 */
+/**
+ * 申请单打印分组键。
+ * 导诊默认：类目+执行科室一张；院点检查且开启 AR 合单时同 AR 一张（CT↔DR 共看）。
+ * 护士站：同 AR 一张，无 AR 则按 requestId 一张。
+ */
 function resolveNurseServiceApplyPrintGroupKey(
   line: NurseStationTreatmentLineDto,
   options: Pick<
@@ -464,6 +625,14 @@ function resolveNurseServiceApplyPrintGroupKey(
   >,
 ): string {
   if (options.mergeByApplyKind) {
+    // 院点检查：开立侧 CT↔DR 已同 AR，导诊按号合打，避免再按 CT室/DR室拆两张
+    if (
+      options.applyKind === 'exam' &&
+      GUIDANCE_EXAM_APPLY_MERGE_BY_PRESCRIPTION_NO &&
+      isApplyFormPrescriptionNo(line.prescriptionNo)
+    ) {
+      return `kind:${options.applyKind}:rx:${str(line.prescriptionNo)}`;
+    }
     const orgKey = str(line.performOrgId) || 'none';
     return `kind:${options.applyKind}:org:${orgKey}`;
   }
@@ -485,7 +654,7 @@ function isRefundedNurseTreatmentLine(line: NurseStationTreatmentLineDto): boole
 
 /**
  * 护士站处置单中可打申请单的诊疗行（与打印过滤一致）。
- * 有 requestId、类目匹配、非退费；检验排除采血费；静脉采血并入检验单、不打治疗单。
+ * 有 requestId、类目匹配、非退费；采血费随检验单打印；静脉采血并入检验单、不打治疗单。
  */
 export function listPrintableNurseServiceApplyLines(
   serviceLines: NurseStationTreatmentLineDto[] | null | undefined,
@@ -502,14 +671,71 @@ export function listPrintableNurseServiceApplyLines(
     if (isVenousBloodCollectionPrintItem(line.itemName)) {
       return applyKind === 'lab';
     }
-    if (str(line.serviceCategoryCode) !== categoryCode) {
-      return false;
+    // 采血费：导诊/护士站均并入检验申请单（不再单独成单排除）
+    if (isBloodCollectionFeePrintItem(line.itemCode) || isBloodCollectionFeeByName(line.itemName)) {
+      return applyKind === 'lab';
     }
-    if (applyKind === 'lab' && isBloodCollectionFeePrintItem(line.itemName)) {
+    if (str(line.serviceCategoryCode) !== categoryCode) {
       return false;
     }
     return true;
   });
+}
+
+/** 按项目名识别采血费（收费行常无目录 bus_no） */
+function isBloodCollectionFeeByName(itemName?: null | string): boolean {
+  return str(itemName).includes('采血费');
+}
+
+/**
+ * 导诊合单：无执行科室的检验附属行（采血费等）并入已有执行科室的那张单，避免单独出一张纸。
+ */
+function coalesceOrphanPerformOrgLines(
+  formGroups: Map<string, NurseStationTreatmentLineDto[]>,
+  applyKind: ServiceApplyKind,
+): void {
+  const orphanKey = `kind:${applyKind}:org:none`;
+  const orphanLines = formGroups.get(orphanKey);
+  if (!orphanLines?.length) {
+    return;
+  }
+  const targetKeys = [...formGroups.keys()].filter((key) => key !== orphanKey);
+  if (targetKeys.length === 0) {
+    return;
+  }
+  // 有多执行科室时挂到第一张有科室的单，避免采血费重复印在每张上
+  const targetKey = targetKeys[0];
+  const target = formGroups.get(targetKey);
+  if (!target) {
+    return;
+  }
+  target.push(...orphanLines);
+  formGroups.delete(orphanKey);
+}
+
+/**
+ * 导诊：把绑定耗材并入申请单（与同执行科室内容同一张纸）。
+ * 无 basedOn 时挂到第一张有内容的单，避免多执行科室时耗材重复打印。
+ */
+function attachCompanionLinesToFormGroups(
+  formGroups: Map<string, NurseStationTreatmentLineDto[]>,
+  companionLines: NurseStationTreatmentLineDto[],
+): void {
+  const usable = companionLines.filter(
+    (line) => str(line.requestId) && !isRefundedNurseTreatmentLine(line),
+  );
+  if (usable.length === 0 || formGroups.size === 0) {
+    return;
+  }
+  const firstKey = formGroups.keys().next().value;
+  if (!firstKey) {
+    return;
+  }
+  const target = formGroups.get(firstKey);
+  if (!target) {
+    return;
+  }
+  target.push(...usable);
 }
 
 /** 当前患者是否有可打印的检查/检验/治疗申请单 */
@@ -533,6 +759,7 @@ function nurseTreatmentLineToSelectedItem(
       quantity = n;
     }
   }
+  const isDeviceCompanion = str(line.requestTable).toLowerCase().includes('device');
   return {
     rowKey: str(line.requestId) || `sr-${str(line.itemName)}`,
     catalogRowKey: '',
@@ -541,8 +768,11 @@ function nurseTreatmentLineToSelectedItem(
     quantity,
     executionCount: 1,
     unitCode: str(line.unitCode),
+    unitName: str(line.unitName) || undefined,
     unitPrice: 0,
     remark: str(line.remark) || undefined,
+    // 耗材打印数量跟目录单位（支/个）；诊疗仍用「次」
+    printQuantityUseCatalogUnit: isDeviceCompanion || undefined,
     detailItems: details
       .map((detail) => ({
         targetTable: str(detail.targetTable),
@@ -557,7 +787,7 @@ function nurseTreatmentLineToSelectedItem(
 /**
  * 门诊护士站：按患者处置单直打检查/检验/治疗申请单。
  * 不按勾选过滤；同 AR 单号多行合并一张；无 AR 时按 requestId 逐张。
- * 导诊台传 mergeByApplyKind 时，同类目且同一执行科室合并一张，单上带执行科室。
+ * 导诊台传 mergeByApplyKind 时，同类目且同一执行科室合并一张；采血费/绑定耗材并入同张。
  */
 export async function printServiceApplyFromNurseTreatmentLines(
   options: PrintServiceApplyFromNurseTreatmentLinesOptions,
@@ -587,6 +817,11 @@ export async function printServiceApplyFromNurseTreatmentLines(
     } else {
       formGroups.set(formNo, [line]);
     }
+  }
+  // 导诊：无执行科室的采血费并入有科室的同张；绑定耗材挂到各执行科室单
+  if (options.mergeByApplyKind) {
+    coalesceOrphanPerformOrgLines(formGroups, options.applyKind);
+    attachCompanionLinesToFormGroups(formGroups, options.companionLines ?? []);
   }
 
   const results = [];

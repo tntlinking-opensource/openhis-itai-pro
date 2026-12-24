@@ -82,11 +82,11 @@
 
 | 规则 ID | 描述 | 绑定 IF |
 | --- | --- | --- |
-| **BR-IPP-001** | **就诊队列**包含 **InpatientEncounterContextQueryModel 就诊状态 ∈ { IN_PROGRESS, ON_HOLD, PENDING, COMPLETED, DISCHARGED }** 的住院就诊（在院 + **办理出院后至清床离院**，便于待发核发与已发回查）；且存在 **药品 MedicationDispense**（**`summary_no` 为空**，见 **BR-IPP-012**），`DispenseStatus ∈ { PREPARATION, IN_PROGRESS, COMPLETED }`（默认不含 **PREPARED**）。**管辖库位非空**时 `location_id` ∈ **`CurrentManagedLocationIdsResolver#listManagedLocationIdsOrEmpty`** 并集；**管辖 empty** 时不拼 `location_id` 谓词（过渡，待身份模型注入）。**不按** `dispense_enum`（长期/临时）额外收窄。可选 **wardId**（仅前台传入时）：活动病区/床优先，**已清床**回落末次已完成病区/床。关键字模糊 **patient_name、encounter_bus_no、bed_name**（与预交金/护士站队列同族；清床后床号可命中末次床）。**队列不按** `status_changed_time` **时间窗筛选**；就诊排序按该就诊下命中发放行的 **`max(created_at)` 倒序**。**待发药**：就诊下仍有 `PREPARATION` 或 `IN_PROGRESS`；**已发药**：存在 `COMPLETED`（与明细 Tab 一致） | IF-IPP-02 |
+| **BR-IPP-001** | **就诊队列**包含 **InpatientEncounterContextQueryModel 就诊状态 ∈ { IN_PROGRESS, ON_HOLD, PENDING, COMPLETED, DISCHARGED }** 的住院就诊（在院 + **办理出院后至清床离院**，便于待发核发与已发回查）；且存在 **药品 MedicationDispense**（**`summary_no` 为空**，见 **BR-IPP-012**），`DispenseStatus ∈ { PREPARATION, IN_PROGRESS, COMPLETED }`（默认不含 **PREPARED**）。**管辖库位非空**时 `location_id` ∈ **`CurrentManagedLocationIdsResolver#listManagedLocationIdsOrEmpty`** 并集；**管辖 empty** 时不拼 `location_id` 谓词（过渡，待身份模型注入）。**不按** `dispense_enum`（长期/临时）额外收窄。可选 **wardId**（仅前台传入时）：活动病区/床优先，**已清床**回落末次已完成病区/床。关键字模糊 **patient_name、encounter_bus_no、bed_name**（与预交金/护士站队列同族；清床后床号可命中末次床）。可选 **`startDate`/`endDate` 按入院 `Encounter.start_time` 收窄**（前端默认近 15 天）；**禁止**以发放行 `status_changed_time` 作时间轴；就诊排序按该就诊下命中发放行的 **`max(created_at)` 倒序**。**待发药**：就诊下仍有 `PREPARATION` 或 `IN_PROGRESS`；**已发药**：存在 `COMPLETED`（与明细 Tab 一致） | IF-IPP-02 |
 | **BR-IPP-002** | **发药单列表**仅 **药品**（排除耗材；**排除** `summary_no` 非空行，见 **BR-IPP-012**）；按就诊、中药标识、`dispenseStatusEnumIn` 等过滤；**库房收敛与 BR-IPP-001 同源**：**管辖库位非空**且请求**未显式传** `locationId` 时，`MedicationDispense.location_id` ∈ **`CurrentManagedLocationIdsResolver#listManagedLocationIdsOrEmpty`**；**管辖 empty** 时不拼 `location_id` 谓词；**不装配**候选库房×批号库存；展示字段语义对齐门诊发药 SDD 发放行 DTO，**不含** `inventoryDetailList`；**批号**优先 **MedicationDispenseSlip** QueryService，领域聚合 **`lot_number` 非空时覆盖**；**单价/金额**只读展示，锚定 **ChargeItem** 且与发放分段 **1:1**（`dispense_table`+`dispense_id`，**不求和、不加权**；与门诊 IF-OPP-03 按 req 聚合口径**不同**）；枚举存 **String code**；出参须含 **`procedureId`/`recordedTime`**（护士执行锚点），供前端按日虚拟分单 | IF-IPP-03 |
 | **BR-IPP-014** | **按日虚拟发药单（展示口径）**：选定患者后，未发/已发 Tab 各自过滤后，前端按 **`recordedTime` 自然日**虚拟分多张发药单（**不落库日单号**，与 **AS-IP-PHA-002 / AS-IP-NUR-010** 无关）；工作站与门诊同构提供 **发药单笺面 + 列表明细** 双视图；同日同 **`medReqId`** 多次执行合并为一行累加数量，不同医嘱即使同药亦分行；扫码应扫量按合并数量，提交仍按底层多条 `dispenseId`（配药/核发/追溯与门诊同构） | IF-IPP-03 UI / IF-IPP-04～05 |
 | **BR-IPP-003** | **保存配药**前：追溯码与已出库追溯码求交非空则拒绝；追溯码写入 **`MedicationDispense.trace_no`** | IF-IPP-04 |
-| **BR-IPP-009a** | **发药**成功后须追加 **`cus_trace_number` + `cus_trace_number_flow` OUT**（**`TraceNumberDispenseTraceOrchestrator#recordDispenseOutLines`**；盖住写 OUT、盖不住软跳过，同门诊 **BR-OPP-014**） | IF-IPP-05 |
+| **BR-IPP-009a** | **发药**成功后须追加 **`cus_trace_number` + `cus_trace_number_flow` OUT**（**`TraceNumberDispenseTraceOrchestrator#recordDispenseOutLines`**；**BR-TRC-020 按码分叉**：未建档码等同未扫，不写流水、不挡发药；已建档码盖不住则硬拦，同门诊 **BR-OPP-014**） | IF-IPP-05 |
 | **BR-IPP-004** | **保存配药**须指定调配药师，且**不得**与当前登录药师同人 | IF-IPP-04 |
 | **BR-IPP-005** | **保存配药**仅允许 `PREPARATION` | IF-IPP-04 |
 | **BR-IPP-006** | **仅临时医嘱**（`TherapyType.TEMPORARY`）：同一 `MedicationRequest` 下拆分的多条 `MedicationDispense`，待发/在途行数量之和等于请求**总量**；**长期医嘱**按次生成多条发放，单次用量见 `DM-MED-003` §4.2，**不适用**本合计规则 | IF-IPP-04 |
@@ -108,7 +108,7 @@
 | IF 编号 | 用户动作 | 接口语义（业务） | 读/写 | 关键规则（BR） | 关键状态变化 | 涉及领域 | 查询服务 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-IPP-01 | 进入住院发药页 | 下发初始化枚举（**可操作药房 Location**、病区候选、已发/待发筛选值集、调配药师候选等） | 读 | — | — | **Location**（药房+病区）/ Practitioner | — |
-| IF-IPP-02 | 病区/关键字/已发待发筛选或刷新 | 分页查询**队列可见**就诊（在院 + 出院轨；存在药品发放且状态子集命中；**管辖库位非空时** `location_id IN`；可选病区） | 读 | BR-IPP-001 / BR-IPP-011 | — | Encounter / MedicationDispense | **InpatientEncounterContextQueryModel** |
+| IF-IPP-02 | 病区/关键字/入院日窗/已发待发筛选或刷新 | 分页查询**队列可见**就诊（在院 + 出院轨；存在药品发放且状态子集命中；**管辖库位非空时** `location_id IN`；可选病区；可选入院 `start_time` 日窗，前端默认近 15 天） | 读 | BR-IPP-001 / BR-IPP-011 | — | Encounter / MedicationDispense | **InpatientEncounterContextQueryModel** |
 | IF-IPP-03 | 选患者并切换中西药 | 分页加载就诊下**药品**发药单/发放行（**管辖库位非空时**服务端 `location_id IN`，与 IF-IPP-02 同源；只读批号数量；无候选库存） | 读 | BR-IPP-002 / BR-IPP-011 | — | MedicationRequest / MedicationDispense | MedicationDispenseSlip |
 | IF-IPP-04 | 勾选行、选调配药师、提交保存 | **保存配药**：追溯码/调配药师；库存与数量校验；**不改**库房批号数量 | 写 | BR-IPP-003～008 / BR-IPP-011 | PREPARATION→IN_PROGRESS | MedicationDispense / TraceNoManage | MedicationDispenseSlip |
 | IF-IPP-05 | 对已保存配药行点击发药 | **核发**：再校验库存→**拆零**扣库（**BR-IPP-015**）→追溯出库 | 写 | BR-IPP-009 / BR-IPP-011 / **BR-IPP-015** | IN_PROGRESS→COMPLETED；库存减 | 用药/库存/追溯 | MedicationDispenseSlip |
@@ -179,7 +179,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 勾选 `IN_PROGRESS` 行 |
-| **主路径步骤** | 发放前再次校验发放单所载库房+批号库存充足；按发放单扣减库存；`IN_PROGRESS→COMPLETED`；发药人/时间；**`recordDispenseOutLines`** 写追溯 OUT（盖住写、盖不住软跳过，**BR-OPP-014** 同构） |
+| **主路径步骤** | 发放前再次校验发放单所载库房+批号库存充足；按发放单扣减库存；`IN_PROGRESS→COMPLETED`；发药人/时间；**`recordDispenseOutLines`** 写追溯 OUT（**BR-TRC-020 按码分叉**：未建档码不写流水不挡发药，已建档码盖不住硬拦，**BR-OPP-014** 同构） |
 | **失败分支** | EX-IPP-203、EX-IPP-205 |
 | **查询侧说明** | MedicationDispenseSlip、库存与追溯投影 |
 
@@ -269,9 +269,15 @@
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2.13 | 2026-12-06 | **BR-IPP-009a / BR-TRC-020**：发药写 OUT 改**按码分叉**——未建档码等同未扫（不写流水、不挡发药）；已建档码盖不住才硬拦 |
+| v2.12 | 2026-11-20 | **BR-IPP-001 / IF-IPP-02**：按患者队列接入院 `start_time` 日窗（禁再清空前端日期）；前端默认近 15 天；代码先行回写 |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v2.9 | 2026-08-31 | **IF-IPP-03**：发放行增 **`packageSplitRatioText`**（包装最小单位换算比展示，如 `1盒/36片`；规格列后；与门诊/库存明细同族）；对齐 SDD **v2.9** |
 | v2.8 | 2026-08-19 | **BR-IPP-015**：住院发药库存断言/扣库与门诊 **BR-OPP-017** 同口径（操作单位→拆零，禁止追溯码倍数扣库）；对齐 SDD **v2.8** |
 | v2.7 | 2026-08-17 | **BR-IPP-001 / IF-IPP-02**：队列可见态扩至 **PENDING/COMPLETED/DISCHARGED**（办理出院后仍可待发核发与已发回查）；病区/床号对已清床回落末次位置；对齐 SDD **v2.7** |
+| v2.11 | 2026-11-19 | **货位纠偏（DD §6.2 v1.20）**：住院药品货位仅护士执行写入；IF-IPP-04 配药须从实体带回 `locationStoreId` 禁止冲空；IF-IPP-05 扣库传 preferredStoreId + 条件回写 |
+| v2.10 | 2026-11-19 | **货位硬口径（DD §6.2 v1.19）**：~~开药签发即写入~~（已由 v2.11 纠偏）；护士执行 FIFO（`generateDispenseFromExecution`）写入 `locationStoreId`；核发仅核对/覆盖 |
+| v2.7 | 2026-11-19 | **货位（DD-库存货位 §6.2）**：IF-IPP-03 只读装配 `inventoryDetailList`（品×批×货位）与发放行 `locationStoreId`/`Name`，剩余库存弹窗展示扣减货位；仍禁止手调批号/货位；核发 FIFO 回写发放事实货位 |
 | v2.6 | 2026-08-07 | **BR-IPP-014 / IF-IPP-03**：按患者发药 UI 改为按护士执行 **`recorded_time` 自然日**虚拟发药单，并启用与门诊同构的 **发药单笺面 + 列表明细**；同日同 `medReqId` 合并展示累加数量；出参补 **`procedureId`/`recordedTime`**；与汇总发药/汇总领药无关；对齐 SDD **v2.6** |
 | v2.5 | 2026-08-05 | **BR-IPP-013**：保存配药追溯码按行去重/扫多硬拦/跨行同码放行；对齐 **AS-CUS-TRC-001** v2.6 / **DD** v1.6 §3.4 / 门诊 **BR-OPP-016** |
 | v2.4 | 2026-08-02 | **IF-IPP-03 / UI**：slip 出参补贴码单位术语文案；批量扫码弹窗药品明细展示追溯码单位与码/拆零比；对齐 SDD **v2.4** / **AS-CUS-TRC-001** v2.4 |

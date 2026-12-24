@@ -1,24 +1,35 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
+/**
+ * 基础数据 · 收费类型列表（L2）：全量拉取 + 前端筛选分页。
+ */
 import type { ChargeType } from '#/api/core/system/charge-type';
 
 import { onMounted, reactive, ref } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
-
-import { ElButton, ElMessage, ElMessageBox, ElTag } from 'element-plus';
+import {
+  ElButton,
+  ElInput,
+  ElMessage,
+  ElMessageBox,
+  ElTable,
+  ElTableColumn,
+  ElTag,
+} from 'element-plus';
 
 import {
   CHARGE_TYPE_ACTIVE_FLAG,
   deleteChargeTypeApi,
   getChargeTypeListApi,
 } from '#/api/core/system/charge-type';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
-import { BASIC_TABLE_MAX_HEIGHT } from '../basic-table-max-height';
 import EditDialog from './edit-dialog.vue';
+
+defineOptions({ name: 'BasicChargeTypeIndex' });
 
 const allData = ref<ChargeType[]>([]);
 const tableData = ref<ChargeType[]>([]);
@@ -27,56 +38,28 @@ const total = ref(0);
 const editDialogVisible = ref(false);
 const editFormData = ref<null | Partial<ChargeType>>(null);
 
-const queryParams = reactive<{
-  keyword?: string;
-}>({
+const initQueryParams = {
+  pageNo: 1,
+  pageSize: 20,
   keyword: '',
-});
+};
+const queryParams = reactive({ ...initQueryParams });
 
-const formItems = ref<FormItemConfig[]>([
-  {
-    type: 'input',
-    prop: 'keyword',
-    label: '关键词',
-    placeholder: '请输入名称或编码',
-    clearable: true,
-  },
-]);
+/** 跨页连续序号 */
+function rowIndexMethod(index: number) {
+  return (queryParams.pageNo - 1) * (queryParams.pageSize || 20) + index + 1;
+}
 
-const tableColumns: TableColumn[] = [
-  {
-    type: 'index',
-    label: '序号',
-    width: 60,
-  },
-  {
-    prop: 'name',
-    label: '名称',
-    width: 200,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'busNo',
-    label: '编码',
-    width: 200,
-    showOverflowTooltip: true,
-  },
-  {
-    prop: 'activeFlag',
-    label: '状态',
-    width: 100,
-    slot: 'activeFlag',
-    align: 'center',
-  },
-  {
-    prop: 'action',
-    label: '操作',
-    fixed: 'right',
-    slot: 'action',
-  },
-];
+/** 空单元格统一 -- */
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') {
+    return '--';
+  }
+  return String(v);
+}
 
-const applyFilters = () => {
+/** 按关键字过滤并分页切片 */
+function applyFilters() {
   let filtered = [...allData.value];
 
   const keyword = queryParams.keyword?.toLowerCase().trim() || '';
@@ -88,11 +71,13 @@ const applyFilters = () => {
     });
   }
 
-  tableData.value = filtered;
   total.value = filtered.length;
-};
+  const start = (queryParams.pageNo - 1) * queryParams.pageSize;
+  tableData.value = filtered.slice(start, start + queryParams.pageSize);
+}
 
-const loadAllData = async () => {
+/** 加载收费类型全量数据 */
+async function loadAllData() {
   loading.value = true;
   try {
     const response = await getChargeTypeListApi();
@@ -106,31 +91,46 @@ const loadAllData = async () => {
   } finally {
     loading.value = false;
   }
-};
+}
 
-const handleQuery = (params: { keyword?: string }) => {
-  if (params.keyword !== undefined) {
-    queryParams.keyword = params.keyword || '';
-  }
+/** 查询（回到第一页） */
+function handleSearch() {
+  queryParams.pageNo = 1;
   applyFilters();
-};
+}
 
-const handleReset = () => {
-  queryParams.keyword = '';
+/** 关键词回车 */
+function handleKeywordEnter() {
+  handleSearch();
+}
+
+/** 重置筛选 */
+function handleReset() {
+  Object.assign(queryParams, initQueryParams);
   applyFilters();
-};
+}
 
-const handleAdd = () => {
+/** 底栏分页 */
+function handlePagination(payload: { page: number; limit: number }) {
+  queryParams.pageNo = payload.page;
+  queryParams.pageSize = payload.limit;
+  applyFilters();
+}
+
+/** 打开新增弹窗 */
+function handleAdd() {
   editFormData.value = null;
   editDialogVisible.value = true;
-};
+}
 
-const handleEdit = (row: ChargeType) => {
+/** 打开编辑弹窗 */
+function handleEdit(row: ChargeType) {
   editFormData.value = { ...row };
   editDialogVisible.value = true;
-};
+}
 
-const handleDelete = async (row: ChargeType) => {
+/** 删除收费类型 */
+async function handleDelete(row: ChargeType) {
   if (!row.id) {
     ElMessage.error('缺少收费类型ID');
     return;
@@ -143,59 +143,122 @@ const handleDelete = async (row: ChargeType) => {
     });
     await deleteChargeTypeApi(row.id);
     ElMessage.success('删除成功');
-    loadAllData();
-  } catch (error: any) {
+    await loadAllData();
+  } catch (error: unknown) {
     if (error !== 'cancel') {
       console.error('删除失败:', error);
-      const errorMessage = error.msg || error.message || '删除失败，请稍后重试';
-      ElMessage.error(errorMessage);
+      const err = error as { message?: string; msg?: string };
+      ElMessage.error(err.msg || err.message || '删除失败，请稍后重试');
     }
   }
-};
+}
 
-const handleEditSuccess = () => {
-  loadAllData();
-};
+/** 弹窗保存成功后刷新 */
+function handleEditSuccess() {
+  void loadAllData();
+}
 
 onMounted(() => {
-  loadAllData();
+  void loadAllData();
 });
 </script>
 
 <template>
-  <Page>
-    <TableLayout
-      :table-data="tableData"
-      :loading="loading"
+  <Page
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
+  >
+    <L2ListShell
       :total="total"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :max-height="BASIC_TABLE_MAX_HEIGHT"
-      :show-side-query="false"
-      :show-top-query="true"
-      :show-pagination="false"
-      row-key="id"
-      @query="handleQuery"
-      @reset="handleReset"
+      :page-no="queryParams.pageNo"
+      :page-size="queryParams.pageSize"
+      :page-sizes="[10, 20, 50]"
+      @pagination="handlePagination"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="queryParams.keyword"
+              clearable
+              placeholder="请输入名称或编码"
+              @keyup.enter="handleKeywordEnter"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+
+      <template #toolbar>
         <ElButton type="primary" @click="handleAdd">新增</ElButton>
       </template>
-      <template #activeFlag="{ row }">
-        <ElTag
-          v-if="row.activeFlag !== undefined"
-          :type="row.activeFlag === CHARGE_TYPE_ACTIVE_FLAG.ACTIVE ? 'success' : 'warning'"
+
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="tableData"
+        border
+        stripe
+        row-key="id"
+        highlight-current-row
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn
+          type="index"
+          label="序号"
+          width="56"
+          align="center"
+          :index="rowIndexMethod"
+        />
+        <ElTableColumn
+          prop="name"
+          label="名称"
+          min-width="200"
+          align="center"
+          show-overflow-tooltip
         >
-          {{ row.activeFlag === CHARGE_TYPE_ACTIVE_FLAG.ACTIVE ? '启用' : '停用' }}
-        </ElTag>
-        <span v-else>-</span>
-      </template>
-      <template #action="{ row }">
-        <ElButton type="primary" link @click="handleEdit(row)">编辑</ElButton>
-        <ElButton type="danger" link @click="handleDelete(row)">删除</ElButton>
-      </template>
-    </TableLayout>
+          <template #default="{ row }">
+            {{ cellText(row.name) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="busNo"
+          label="编码"
+          min-width="200"
+          align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            {{ cellText(row.busNo) }}
+          </template>
+        </ElTableColumn>
+        <ElTableColumn prop="activeFlag" label="状态" width="100" align="center">
+          <template #default="{ row }">
+            <ElTag
+              v-if="row.activeFlag !== undefined"
+              :type="row.activeFlag === CHARGE_TYPE_ACTIVE_FLAG.ACTIVE ? 'success' : 'warning'"
+            >
+              {{ row.activeFlag === CHARGE_TYPE_ACTIVE_FLAG.ACTIVE ? '启用' : '停用' }}
+            </ElTag>
+            <span v-else>--</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="操作" width="140" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton type="primary" link @click.stop="handleEdit(row)">编辑</ElButton>
+            <ElButton type="danger" link @click.stop="handleDelete(row)">删除</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
+
     <EditDialog
       v-model:visible="editDialogVisible"
       :form-data="editFormData"

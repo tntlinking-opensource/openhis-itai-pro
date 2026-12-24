@@ -19,6 +19,7 @@ import com.zxplat.domain.workflow.devicedispense.queries.model.DeviceDispenseOrd
 import com.zxplat.domain.workflow.devicedispense.service.DeviceDispenseQueryService;
 import com.zxplat.domain.workflow.inventoryitem.queries.model.InventoryCatalogAvailabilityRowModel;
 import com.zxplat.domain.workflow.inventoryitem.service.InventoryItemQueryService;
+import com.zxplat.application.shared.setting.MedicationDeviceSalePricingStrategyResolver;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import lombok.RequiredArgsConstructor;
 import com.zxplat.framework.core.application.util.StringUtils;
@@ -37,8 +38,9 @@ import java.util.Map;
  *
  * <p>口径：诊疗仅 {@link PriceType#SALE}；药品/耗材有 FIFO/执行批号时必须按批号匹配
  * {@link PriceType#LOT_NUMBER_PRICE}（{@link #selectExecutionPriceLineForChargeDraft} /
- * {@link #resolveCatalogUnitPrice}）；<strong>禁止</strong>在已给定批号时跨批号
- * {@code priority}/id 择优落账。无库存且无批号时才允许批号售价择优兜底。</p>
+ * {@link #resolveCatalogUnitPrice}）；策略 {@code 1} 时药耗统一锚 {@link PriceType#SALE}（见
+ * {@link MedicationDeviceSalePricingStrategyResolver}）。<strong>禁止</strong>在已给定批号时跨批号
+ * {@code priority}/id 择优落账（策略 {@code 0}）。无库存且无批号时才允许批号售价择优兜底（策略 {@code 0}）。</p>
  *
  * <p>暂存写路径可透传 {@code clientResolvedDispenseLocationId}，跳过模板二次 match。</p>
  */
@@ -61,6 +63,9 @@ public class ClinicalCatalogPriceResolver {
     /** 耗材发放占用读侧。 */
     private final DeviceDispenseQueryService deviceDispenseQueryService;
 
+    /** 药耗售价策略（批号 vs 目录 SALE）。 */
+    private final MedicationDeviceSalePricingStrategyResolver medicationDeviceSalePricingStrategyResolver;
+
     /**
      * 判断定价行在<strong>不查库存</strong>时是否已能给出目录单价。
      *
@@ -79,8 +84,11 @@ public class ClinicalCatalogPriceResolver {
         if (ProductTableNameHelper.isActivity(productTableName)) {
             return selectBestSalePriceLine(lines) != null;
         }
-        // 药耗：有批号售价或参考零售价即可展示（无库存时用 SALE）
+        // 药耗：策略1 仅 SALE；策略0 批号售价或参考零售价
         if (ProductTableNameHelper.isMedicationOrDevice(productTableName)) {
+            if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+                return selectBestSalePriceLine(lines) != null;
+            }
             if (selectBestLotNumberPriceLine(lines) != null) {
                 return true;
             }
@@ -170,6 +178,10 @@ public class ClinicalCatalogPriceResolver {
             return List.of(PriceType.SALE.getCode());
         }
         if (ProductTableNameHelper.isMedicationOrDevice(productTableName)) {
+            // 策略1：目录只认 SALE，不必拉批号售价行
+            if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+                return List.of(PriceType.SALE.getCode());
+            }
             return List.of(PriceType.SALE.getCode(), PriceType.LOT_NUMBER_PRICE.getCode());
         }
         return List.of(PriceType.SALE.getCode(), PriceType.LOT_NUMBER_PRICE.getCode());
@@ -198,6 +210,10 @@ public class ClinicalCatalogPriceResolver {
             return selectBestSalePriceLine(lines);
         }
         if (ProductTableNameHelper.isMedicationOrDevice(productTableName)) {
+            // 策略1：有无库存均取目录 SALE；禁止回落批号售价
+            if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+                return selectBestSalePriceLine(lines);
+            }
             String lotNumber = command.getLeadingInventoryLotNumber();
             if (StringUtils.isEmpty(lotNumber)) {
                 // 读/写侧：按 clientResolvedDispenseLocationId 或模板候选库位 FIFO 取首条批号
@@ -246,8 +262,11 @@ public class ClinicalCatalogPriceResolver {
         if (ProductTableNameHelper.isActivity(instanceTable)) {
             return selectBestSalePriceLine(lines);
         }
-        // 药耗：仅无库存/无批号兜底；有 FIFO 批号时禁止调用本方法落账
+        // 药耗：策略1 兜底 SALE；策略0 无库存/无批号时批号售价择优
         if (ProductTableNameHelper.isMedicationOrDevice(instanceTable)) {
+            if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+                return selectBestSalePriceLine(lines);
+            }
             return selectBestLotNumberPriceLine(lines);
         }
         return lines.get(0);
@@ -383,6 +402,10 @@ public class ClinicalCatalogPriceResolver {
             return selectBestSalePriceLine(lines);
         }
         if (ProductTableNameHelper.isMedicationOrDevice(instanceTable)) {
+            // 策略1：签发分段售价 uniform 目录 SALE，与 FIFO 批号无关
+            if (this.medicationDeviceSalePricingStrategyResolver.isCatalogSaleStrategy()) {
+                return selectBestSalePriceLine(lines);
+            }
             Map<String, ChargeItemDefinition> lotPriceIndex = indexLotNumberPriceRows(lines);
             // 有 FIFO/执行批号：只认该批号价；未命中不跨批回落
             if (StringUtils.isNotEmpty(executionLotNumber)) {

@@ -48,4 +48,20 @@ public class PageStockOutsRequest extends AbstractHealthPageRequest {
     /** 单据类型 typeEnum。 */
     @Schema(description = "单据类型 typeEnum")
     private String typeEnum;
+
+    /**
+     * 侧栏单货位（源或目的 OR）；优先于 {@link #sourceLocationStoreId}、{@link #purposeLocationStoreId}。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位（行源或目的任一匹配）")
+    private Long locationStoreId;
+
+    /** 侧栏货位筛选：目的货位主键；空表示不限（遗留，等同 {@link #locationStoreId}）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：目的货位主键；空表示不限")
+    private Long purposeLocationStoreId;
+    /** 侧栏货位筛选：源货位主键；空表示不限（遗留）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：源货位主键；空表示不限")
+    private Long sourceLocationStoreId;
 }

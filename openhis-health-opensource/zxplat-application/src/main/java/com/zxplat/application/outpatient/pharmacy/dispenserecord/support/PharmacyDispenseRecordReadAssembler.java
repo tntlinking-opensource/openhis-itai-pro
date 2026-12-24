@@ -226,6 +226,7 @@ public class PharmacyDispenseRecordReadAssembler {
         if (slip.getLocationId() != null) {
             row.setPharmacyLocationName(pharmacyNameByLocationId.get(slip.getLocationId()));
         }
+        row.setLocationStoreId(slip.getLocationStoreId());
         boolean refundRow = this.isRefundRecordRow(slip);
         if (refundRow) {
             row.setRecordTypeCode(PharmacyDispenseRecordConstants.RECORD_TYPE_REFUND);

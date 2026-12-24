@@ -117,6 +117,9 @@ public interface OutpatientDailySettlementConstants {
     /** 患者分项导出失败（EX-OP-DCL-108）。 */
     String EX_OP_DCL_108 = "EX-OP-DCL-108";
 
+    /** 日结合计导出失败（EX-OP-DCL-109）。 */
+    String EX_OP_DCL_109 = "EX-OP-DCL-109";
+
     /** 患者分项导出 xlsx MIME。 */
     String EXPORT_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -125,4 +128,13 @@ public interface OutpatientDailySettlementConstants {
 
     /** 患者分项导出文件名前缀。 */
     String EXPORT_FILE_PREFIX = "门诊日结患者分项_";
+
+    /** 日结合计导出工作表名。 */
+    String SUMMARY_EXPORT_SHEET_NAME = "门诊收费日结单";
+
+    /** 日结合计导出文件名前缀。 */
+    String SUMMARY_EXPORT_FILE_PREFIX = "门诊收费日结单_";
+
+    /** 日结合计导出单据标题。 */
+    String SUMMARY_EXPORT_DOCUMENT_TITLE = "门诊收费日结单";
 }

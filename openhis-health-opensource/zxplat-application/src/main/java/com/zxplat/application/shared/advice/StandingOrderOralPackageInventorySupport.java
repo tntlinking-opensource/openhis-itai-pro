@@ -72,13 +72,24 @@ public class StandingOrderOralPackageInventorySupport {
     public static final class OralPackageInventorySnapshot {
         /** 是否命中本规则。 */
         private boolean applied;
-        /** 是否为当前展示宿主行（链尾或观察期已停无子）。 */
+        /**
+         * 是否为剩余数字展示宿主行（链尾；观察期为已停无子那条）。
+         *
+         * <p>与 {@link #applied} 正交：多次改量后的中间/旧嘱仍可 {@code applied=true} 以按链抑制假 pending，
+         * 但 {@code displayHost=false}，列表不回填已吃/剩余数字。</p>
+         */
         private boolean displayHost;
-        /** 领入拆零量。 */
+        /** 领入拆零量（累计净领用次数 × 单次领入）。 */
         private BigDecimal claimedSplitQuantity;
-        /** 已吃拆零量。 */
+        /**
+         * 已吃拆零量（列表展示=当前领用单位内已消耗）。
+         *
+         * <p>剩余仍按「累计领入 − 累计理论消耗」计算；展示已吃改为
+         * {@code 单次领入 − min(剩余, 单次领入)}，使上一盒吃完并领新盒后为「已吃2 / 剩余28」，
+         * 而不是把跨盒累计消耗写成「已吃32」。</p>
+         */
         private BigDecimal consumedSplitQuantity;
-        /** 剩余拆零量（≥0）。 */
+        /** 剩余拆零量（≥0；累计领入 − 累计理论消耗，下限 0）。 */
         private BigDecimal remainSplitQuantity;
         /** 拆零单位展示名。 */
         private String splitUnitDisplay;
@@ -128,14 +139,14 @@ public class StandingOrderOralPackageInventorySupport {
         }
 
         /**
-         * @return 已吃拆零
+         * @return 已吃拆零（当前领用单位内）
          */
         public BigDecimal getConsumedSplitQuantity() {
             return consumedSplitQuantity;
         }
 
         /**
-         * @param consumedSplitQuantity 已吃拆零
+         * @param consumedSplitQuantity 已吃拆零（当前领用单位内）
          */
         public void setConsumedSplitQuantity(BigDecimal consumedSplitQuantity) {
             this.consumedSplitQuantity = consumedSplitQuantity;
@@ -303,7 +314,11 @@ public class StandingOrderOralPackageInventorySupport {
     }
 
     /**
-     * 按领用模式计算展示行剩余；可传入已预热的改量链，避免列表路径重复上溯/下溯。
+     * 按领用模式计算展示行剩余与抑制判定快照；可传入已预热的改量链，避免列表路径重复上溯/下溯。
+     *
+     * <p><strong>多次改量</strong>：非链尾行仍按整链算领入/已吃/下次领用日（{@code applied=true}），供按天抑制开立日假 pending；
+     * {@code displayHost} 仅链尾（或观察期已停无子）为 true，数字字段只挂宿主行。禁止「非链尾 early-return
+     * applied=false」导致中间历史条漏抑制。</p>
      *
      * @param displayRequest                 当前列表行对应药嘱
      * @param proceduresByRequestId          链上各嘱 Procedure
@@ -356,13 +371,9 @@ public class StandingOrderOralPackageInventorySupport {
             chain = List.of(displayRequest);
         }
         MedicationRequest tip = chain.get(chain.size() - 1);
+        // 展示宿主仅链尾；非链尾仍须 applied，否则多次改量中间条漏抑制开立日假点
         boolean displayHost = Objects.equals(displayRequest.getId(), tip.getId());
-        if (!displayHost) {
-            // 已被改量指走的旧嘱：不挂剩余展示，返回 applied=false 以免误抑制
-            snap.setDisplayHost(false);
-            return snap;
-        }
-        snap.setDisplayHost(true);
+        snap.setDisplayHost(displayHost);
         snap.setApplied(true);
         snap.setSplitUnitDisplay(this.resolveSplitUnitDisplay(product));
 
@@ -386,24 +397,50 @@ public class StandingOrderOralPackageInventorySupport {
             consumed = this.sumConsumedSplit(
                 chain, product, methodLabelByCode, consumeStart, effectiveAsOf);
         }
-        snap.setConsumedSplitQuantity(consumed);
+        // 剩余 / 下次领用日用累计理论消耗；列表「已吃」另转成当前领用单位口径
         BigDecimal remain = claimed.subtract(consumed);
         if (remain.compareTo(BigDecimal.ZERO) < 0) {
             // 理论算负：按 0，且应已出现领用点
             remain = BigDecimal.ZERO;
         }
         snap.setRemainSplitQuantity(remain);
+        snap.setConsumedSplitQuantity(
+            this.toCurrentUnitConsumedDisplay(claimPerExecution, remain));
 
         // 从未有效领用：不预估下次领用日（第一单位由开立 pending 负责）
         if (claimDays.isEmpty() || consumeStart == null) {
             snap.setNextClaimDate(null);
             return snap;
         }
-        // 下次领用日按「领入总量自首领用日起逐日扣」绝对推算；前瞻右界用钳后 asOf，与已吃口径一致
+        // 下次领用日按「领入总量自首领用日起逐日扣」绝对推算；与累计消耗口径一致
         snap.setNextClaimDate(
             this.resolveNextClaimDate(
                 chain, product, methodLabelByCode, consumeStart, claimed, effectiveAsOf));
         return snap;
+    }
+
+    /**
+     * 列表「已吃」按当前领用单位回显（已吃 + min(剩余, 单次领入) = 单次领入）。
+     *
+     * <p>累计理论消耗只用于算剩余与下次领用日；跨盒后禁止把历史消耗堆进「已吃」文案
+     * （例：上一盒已吃完，26 号领新盒后应为已吃 2 / 剩余 28，而不是已吃 32）。</p>
+     *
+     * @param claimPerExecution 单次领入拆零（盒规或 1）
+     * @param remain            累计剩余（≥0）
+     * @return 当前单位已吃拆零
+     */
+    private BigDecimal toCurrentUnitConsumedDisplay(BigDecimal claimPerExecution, BigDecimal remain) {
+        if (claimPerExecution == null || claimPerExecution.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        if (remain == null) {
+            return claimPerExecution;
+        }
+        if (remain.compareTo(claimPerExecution) >= 0) {
+            // 手头剩余不少于一整单位：当前单位尚未开始扣（含刚领完尚未吃）
+            return BigDecimal.ZERO;
+        }
+        return claimPerExecution.subtract(remain);
     }
 
     /**
@@ -447,8 +484,8 @@ public class StandingOrderOralPackageInventorySupport {
                 return null;
             }
             if (StandingOrderPackageBatchEligibilitySupport.shouldSkipMinSplitReuseForOpenDiscardInfusion(
-                product, measure.getMethodCode(), methodLabelByCode)) {
-                // 输液且非皮下：余量不接着用；皮下注射（胰岛素）不进此分支
+                product)) {
+                // 输液且药名不含胰岛素：余量不接着用；药名含胰岛素不进此分支
                 return null;
             }
             if (!TherapyType.LONG_TERM.getCode().equals(measure.getTherapyEnum())) {
@@ -532,7 +569,11 @@ public class StandingOrderOralPackageInventorySupport {
         }
         String status = finalRecord.getStatusEnum();
         if (EventStatus.STOPPED.getCode().equals(status)) {
-            // 不执行是终态，禁止补回假 pending
+            if (this.isCompletedOffsetByCancel(proceduresAtRequest, finalRecord.getId())) {
+                // 取消不执行（STOPPED 已被 CANCEL 对冲）：净值待执行，允许补点
+                return true;
+            }
+            // 净不执行是终态，禁止补回假 pending
             return false;
         }
         if (EventStatus.COMPLETED.getCode().equals(status)) {
@@ -545,7 +586,7 @@ public class StandingOrderOralPackageInventorySupport {
         }
         if (EventStatus.isCancelExecutionStatusCode(status)) {
             if (finalRecord.getRefundId() != null) {
-                // 末态 CANCEL 带对冲：净值待执行
+                // 末态 CANCEL 带对冲（含取消执行 / 取消不执行）：净值待执行
                 return true;
             }
             // 孤立取消：终态
@@ -798,7 +839,11 @@ public class StandingOrderOralPackageInventorySupport {
     }
 
     /**
-     * 某自然日理论需求拆零（观察期 0；改量当天取 max(旧,新)）。
+     * 某自然日理论需求拆零（观察期 0；改量当天按<strong>新嘱</strong>用量）。
+     *
+     * <p>同一自然日停旧+开新时，旧/新责任段可能同日并存；取开立时刻最晚的一段（新嘱）。
+     * <strong>链尾无后继</strong>时停嘱日起冻结（含停嘱日）——出院日点不执行不得再把当日量算进已吃
+     * （否则 28+2 会显示已吃 30 / 剩余 0）。</p>
      *
      * @param chain             链
      * @param product           目录
@@ -811,8 +856,8 @@ public class StandingOrderOralPackageInventorySupport {
         ProductDefinitionDisplayDto product,
         Map<String, String> methodLabelByCode,
         LocalDate day) {
-        BigDecimal maxDemand = BigDecimal.ZERO;
-        boolean anyActive = false;
+        BigDecimal chosenDemand = null;
+        LocalDateTime chosenOpenedAt = null;
         for (int i = 0; i < chain.size(); i++) {
             MedicationRequest mr = chain.get(i);
             if (mr == null || mr.getReqOpenedTime() == null) {
@@ -826,36 +871,41 @@ public class StandingOrderOralPackageInventorySupport {
             if (mr.getStopTime() != null) {
                 stopDay = mr.getStopTime().toLocalDate();
             }
-            // 观察期：已停且后继尚未开立（或本段停后到下一开立前）——停嘱日仍按旧量吃，次日起冻结
-            if (stopDay != null && day.isAfter(stopDay)) {
-                MedicationRequest next = null;
-                if (i + 1 < chain.size()) {
-                    next = chain.get(i + 1);
-                }
-                if (next == null || next.getReqOpenedTime() == null) {
-                    // 无后继：整段观察冻结
+            MedicationRequest next = null;
+            if (i + 1 < chain.size()) {
+                next = chain.get(i + 1);
+            }
+            boolean hasSuccessor =
+                next != null && next.getReqOpenedTime() != null;
+            if (stopDay != null && !day.isBefore(stopDay)) {
+                // day >= stopDay
+                if (!hasSuccessor) {
+                    // 链尾停嘱（出院/手停）：停嘱日起不扣，避免出院日虚增已吃
                     continue;
                 }
-                LocalDate nextOpen = next.getReqOpenedTime().toLocalDate();
-                if (day.isBefore(nextOpen)) {
-                    // 观察期中间日不扣
+                if (day.isAfter(stopDay)) {
+                    LocalDate nextOpen = next.getReqOpenedTime().toLocalDate();
+                    if (day.isBefore(nextOpen)) {
+                        // 观察期中间日不扣
+                        continue;
+                    }
+                    // 已过旧段停嘱且落到后继开立日之后：本段不再负责
                     continue;
                 }
+                // day == stopDay 且有后继：可与新嘱同日并存，下面按开立最晚取新嘱
             }
-            // 责任段：开立日～停嘱日（含）；若已被后继开立日覆盖，仍参与 max（改量当天）
-            if (stopDay != null && day.isAfter(stopDay)) {
-                continue;
-            }
-            anyActive = true;
             BigDecimal demand = this.computeOrderDailySplit(mr, product, day);
-            if (demand.compareTo(maxDemand) > 0) {
-                maxDemand = demand;
+            LocalDateTime openedAt = mr.getReqOpenedTime();
+            // 同日多段：开立更晚者=改量后的新嘱
+            if (chosenOpenedAt == null || openedAt.isAfter(chosenOpenedAt)) {
+                chosenOpenedAt = openedAt;
+                chosenDemand = demand;
             }
         }
-        if (!anyActive) {
+        if (chosenDemand == null) {
             return BigDecimal.ZERO;
         }
-        return maxDemand;
+        return chosenDemand;
     }
 
     /**

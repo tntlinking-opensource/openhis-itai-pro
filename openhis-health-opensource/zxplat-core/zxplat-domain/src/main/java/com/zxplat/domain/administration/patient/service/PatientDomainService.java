@@ -240,6 +240,39 @@ public class PatientDomainService {
     }
 
     /**
+     * 更新患者姓名并同步拼音/五笔检索码（挂号复用纠偏等窄写路径）。
+     *
+     * <p>不走 {@link #modifyPatientProfile}；空姓名拒绝。持久化先于 {@link PatientNameModifiedEvent}。</p>
+     *
+     * @param command 命令
+     */
+    public void updatePatientName(UpdatePatientNameCommand command) {
+        List<UpdatePatientNameCommand.UpdatePatientNameItemCommand> items = command.resolveItems();
+        this.assertBatchSize(items.size());
+        Map<Long, Patient> patientMap = loadPatientMap(
+            CommandBatchUtil.extractIds(items, UpdatePatientNameCommand.UpdatePatientNameItemCommand::getPatientId));
+        List<Patient> toSave = new ArrayList<>();
+        for (UpdatePatientNameCommand.UpdatePatientNameItemCommand item : items) {
+            Patient patient = this.requirePatient(patientMap, item.getPatientId());
+            patient.assertNameUpdatable();
+            // Gate：姓名为空则拒绝，避免空串覆盖主档
+            if (StringUtils.isEmpty(item.getName())) {
+                throw new BusinessException(ErrorCodeConstants.PATIENT_INVALID_ARGUMENT, "姓名不能为空");
+            }
+            String trimmedName = item.getName().trim();
+            // Cmd：窄写姓名，并按新姓名重算检索码，保证关键字检索与展示一致
+            patient.setName(trimmedName);
+            patient.setPyStr(this.buildPyStr(trimmedName));
+            patient.setWbStr(this.buildWbStr(trimmedName));
+            toSave.add(patient);
+        }
+        patientRepository.saveAll(toSave);
+        for (Patient patient : toSave) {
+            domainEventPublisher.publish(new PatientNameModifiedEvent(patient.getId(), patient.getName()));
+        }
+    }
+
+    /**
      * 更新患者地址全文（仅写 {@code Address.text}，保留已有省市区拆分字段）。
      *
      * @param command 命令
@@ -480,34 +513,35 @@ public class PatientDomainService {
                     existedByKey.put(this.buildIdentifierKey(existed.getTypeCode(), existed.getIdentifierNo()), existed);
                 }
             }
-            Set<String> incomingKeys = new HashSet<>();
-            // 命令显式传入该字段时才覆盖写，null 表示本条不变更
-            if (inputList != null) {
-                for (PatientIdentifierItemCommand item : inputList) {
-                    String key = this.buildIdentifierKey(item.getTypeCode(), item.getIdentifierNo());
-                    incomingKeys.add(key);
-                    PatientIdentifier entity = existedByKey.get(key);
-                    // 必填入参缺失时拒绝继续，避免写脏数据
-                    if (entity == null) {
-                        entity = this.buildIdentifierEntity(patientId, item, true);
-                    } else {
-                        entity.setTypeCode(item.getTypeCode());
-                        entity.setIdentifierNo(item.getIdentifierNo());
-                        entity.setStateEnum(item.getStateEnum());
-                        entity.setStartTime(item.getStartTime());
-                        entity.setEndTime(item.getEndTime());
-                    }
-                    entity.assertValid();
-                    this.assertIdentifierStatePriority(patientId, entity, existingMap);
-                    entity.markOldWhenExpired(LocalDateTime.now());
-                    toSave.add(entity);
-                }
+            // null = 本条不变更标识子表（登记/首页回写主档常不传证件）；禁止按空集误软删
+            if (inputList == null) {
+                continue;
             }
-            // 命令显式传入该字段时才覆盖写，null 表示本条不变更
+            Set<String> incomingKeys = new HashSet<>();
+            for (PatientIdentifierItemCommand item : inputList) {
+                String key = this.buildIdentifierKey(item.getTypeCode(), item.getIdentifierNo());
+                incomingKeys.add(key);
+                PatientIdentifier entity = existedByKey.get(key);
+                // 必填入参缺失时拒绝继续，避免写脏数据
+                if (entity == null) {
+                    entity = this.buildIdentifierEntity(patientId, item, true);
+                } else {
+                    entity.setTypeCode(item.getTypeCode());
+                    entity.setIdentifierNo(item.getIdentifierNo());
+                    entity.setStateEnum(item.getStateEnum());
+                    entity.setStartTime(item.getStartTime());
+                    entity.setEndTime(item.getEndTime());
+                }
+                entity.assertValid();
+                this.assertIdentifierStatePriority(patientId, entity, existingMap);
+                entity.markOldWhenExpired(LocalDateTime.now());
+                toSave.add(entity);
+            }
+            // 显式传入列表时：不在 incoming 中的旧证件软删（全量对齐）
             if (existedList != null) {
                 for (PatientIdentifier existed : existedList) {
                     String key = this.buildIdentifierKey(existed.getTypeCode(), existed.getIdentifierNo());
-                    // 业务条件分支：见相邻判断的业务后果
+                    // 本批未再提交的证件：软删并置 OLD，避免幽灵有效证件
                     if (!incomingKeys.contains(key)) {
                         existed.setIsDeleted(Boolean.TRUE);
                         existed.setDeletedAt(LocalDateTime.now());
@@ -706,6 +740,8 @@ public class PatientDomainService {
         person.setName(item.getLinkName());
         person.setRelationCode(item.getLinkRelationCode());
         person.setTelcom(item.getLinkTelcom());
+        // 联系人地址与姓名/关系/电话同 VO，供病案 coner_addr 自动取值
+        person.setAddress(item.getLinkAddr());
         return person;
     }
 
@@ -879,18 +915,22 @@ public class PatientDomainService {
         String oldLinkName;
         Object oldLinkRelationCode;
         String oldLinkTelcom;
+        String oldLinkAddr;
         if (patient.getLinkName() == null) {
             oldLinkName = null;
             oldLinkRelationCode = null;
             oldLinkTelcom = null;
+            oldLinkAddr = null;
         } else {
             oldLinkName = patient.getLinkName().getName();
             oldLinkRelationCode = patient.getLinkName().getRelationCode();
             oldLinkTelcom = patient.getLinkName().getTelcom();
+            oldLinkAddr = patient.getLinkName().getAddress();
         }
         this.addChangedField(changed, "linkName", oldLinkName, item.getLinkName());
         this.addChangedField(changed, "linkRelationCode", oldLinkRelationCode, item.getLinkRelationCode());
         this.addChangedField(changed, "linkTelcom", oldLinkTelcom, item.getLinkTelcom());
+        this.addChangedField(changed, "linkAddr", oldLinkAddr, item.getLinkAddr());
         this.addChangedField(changed, "linkJsons", patient.getLinkJsons(), item.getLinkJsons());
         // 提取血型各分量，BloodType 为 null 时各字段均为 null。
         Object oldBloodTypeAbo;

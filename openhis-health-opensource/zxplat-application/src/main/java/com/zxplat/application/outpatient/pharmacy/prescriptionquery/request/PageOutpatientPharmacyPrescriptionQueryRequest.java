@@ -88,11 +88,11 @@ public class PageOutpatientPharmacyPrescriptionQueryRequest extends AbstractHeal
     private String prescriptionNo;
 
     /**
-     * 点评状态筛：{@code PENDING}（已发药且待点评）/ {@code REVIEWED}（已点评）；空表示不限。
+     * 点评状态筛：{@code PENDING}（开立窗已签发且无有效点评）/ {@code REVIEWED}（已点评）；空表示不限。
      * <p>与 {@link #reasonableFlag} 组合：待点评且传是否合理 → 空结果；仅传是否合理视为已点评收窄。
-     * PENDING 另叠加发放 COMPLETED，排除未发药等不可评方。</p>
+     * PENDING <strong>不</strong>叠加发放 COMPLETED（与发药/收费态无关）。</p>
      */
-    @Schema(description = "点评状态 PENDING=已发药待点评 / REVIEWED；空=不限")
+    @Schema(description = "点评状态 PENDING=待点评（与发药态无关） / REVIEWED；空=不限")
     private String reviewStatusEnum;
 
     /**

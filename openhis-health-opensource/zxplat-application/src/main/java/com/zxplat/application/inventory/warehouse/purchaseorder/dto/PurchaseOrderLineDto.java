@@ -4,8 +4,9 @@
  */
 package com.zxplat.application.inventory.warehouse.purchaseorder.dto;
 
-
-
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 
 import lombok.Setter;
@@ -115,5 +116,15 @@ public class PurchaseOrderLineDto {
      */
 
     private String remake;
+
+    /** 源货位主键（行级；选品只读）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /** 目的货位主键（行级）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
 
 }

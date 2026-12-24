@@ -18,6 +18,7 @@ import {
   isAllLocationsFilterOptionValue,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryPharmacyStockIn';
@@ -60,6 +61,11 @@ export const PHA_STOCK_IN_CATEGORY_ENUM = 'STOCK_SUPPLY';
 export interface PagePharmacyStockInsRequest {
   /** 目的药房；SDD 允许 0 占位 */
   purposeLocationId: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  sourceLocationStoreId?: number | string;
   sourceLocationId?: number | string;
   statusEnum?: string;
   keyword?: string;
@@ -117,6 +123,8 @@ export interface PharmacyStockInDetailLineDto {
   startTime?: string;
   endTime?: string;
   productCatalog?: unknown;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
 }
 
 export interface GetPharmacyStockInDetailResponse {
@@ -124,7 +132,9 @@ export interface GetPharmacyStockInDetailResponse {
   typeEnum?: string;
   statusEnum?: string | number;
   sourceLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
   purposeLocationId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum?: string;
@@ -394,6 +404,11 @@ function mapPharmacyStockInListRowToQueueCard(
 /** 工作站左侧列表：服务端分页字段与 SDD IF-PHA-IN-02 对齐。 */
 export async function pagePharmacyStockInWorkbenchListApi(params?: {
   purposeLocationId?: number | string;
+  locationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  purposeLocationStoreId?: number | string;
+  /** @deprecated 过渡：请传 locationStoreId */
+  sourceLocationStoreId?: number | string;
   sourceLocationId?: number | string;
   keyword?: string;
   applyTimeBegin?: string;
@@ -410,8 +425,15 @@ export async function pagePharmacyStockInWorkbenchListApi(params?: {
       ? undefined
       : sourceRaw;
 
+  const unifiedStore =
+    resolveOptionalWorkbenchLocationStoreId(params?.locationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId) ??
+    resolveOptionalWorkbenchLocationStoreId(params?.sourceLocationStoreId);
   const res = await pagePharmacyStockInsApi({
+    locationStoreId: unifiedStore,
+    purposeLocationStoreId: unifiedStore,
     purposeLocationId,
+    sourceLocationStoreId: unifiedStore,
     sourceLocationId,
     keyword: params?.keyword?.trim() || undefined,
     typeEnum: PHA_STOCK_IN_TYPE_ENUM,

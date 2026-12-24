@@ -48,12 +48,12 @@ public class OutpatientPharmacyPrescriptionReviewMapperImpl implements Outpatien
     /**
      * 装配页初始化响应。
      *
-     * @param statusOptions           点评状态下拉；调用方保证非空
-     * @param reasonableOptions       是否合理下拉；调用方保证非空
-     * @param keyDrugTypeOptions      重点药类型下拉；调用方保证非空
-     * @param medicinePropertyOptions 药品性质下拉；调用方保证非空
-     * @param defaultFrom             默认点评日起
-     * @param defaultTo               默认点评日止
+     * @param statusOptions      点评状态下拉；调用方保证非空
+     * @param reasonableOptions  是否合理下拉；调用方保证非空
+     * @param keyDrugTypeOptions 重点药类型下拉；调用方保证非空
+     * @param rxTypeOptions      被点评处方类别下拉（已排除急诊/儿科）；调用方保证非空
+     * @param defaultFrom        默认点评日起
+     * @param defaultTo          默认点评日止
      * @return 初始化响应
      */
     @Override
@@ -61,14 +61,14 @@ public class OutpatientPharmacyPrescriptionReviewMapperImpl implements Outpatien
         List<OptionDto> statusOptions,
         List<OptionDto> reasonableOptions,
         List<OptionDto> keyDrugTypeOptions,
-        List<OptionDto> medicinePropertyOptions,
+        List<OptionDto> rxTypeOptions,
         String defaultFrom,
         String defaultTo) {
         LoadPageInitResponse response = new LoadPageInitResponse();
         response.setStatusOptions(statusOptions);
         response.setReasonableOptions(reasonableOptions);
         response.setKeyDrugTypeOptions(keyDrugTypeOptions);
-        response.setMedicinePropertyOptions(medicinePropertyOptions);
+        response.setRxTypeOptions(rxTypeOptions);
         response.setDefaultReviewedDateFrom(defaultFrom);
         response.setDefaultReviewedDateTo(defaultTo);
         return response;

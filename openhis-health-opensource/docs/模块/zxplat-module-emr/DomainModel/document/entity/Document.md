@@ -13,7 +13,7 @@ doc_type: type_card
 
 ## 说明
 
-电子病历文书聚合根；正文为 Tiptap JSON。
+电子病历文书聚合根；正文 `content` 为 Canvas 信封 JSON。
 
 ## 关联
 

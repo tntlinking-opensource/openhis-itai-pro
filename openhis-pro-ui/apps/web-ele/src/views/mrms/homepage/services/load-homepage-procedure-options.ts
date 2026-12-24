@@ -2,7 +2,6 @@ import type { ApiOptionItem } from '#/types/api-response';
 
 import { getCodeListApi, getConceptListApi } from '#/api/basic/code';
 import { httpInitSurgeryAnesth } from '#/api/inpatient/doctor-station/inpatient-doctor-station-surgery-anesth.http';
-import { httpLoadNurseStationSkinTestInit } from '#/api/inpatient/nurse-station/inpatient-nurse-station-skin-test.http';
 import { httpListPractitioners } from '#/api/outpatient-registration';
 import { TerminologyCodeSystemName } from '#/constants/domain/terminology-code-system';
 
@@ -19,7 +18,7 @@ interface ConceptRow {
   sortOrder?: number | string;
 }
 
-/** 病案首页手术行：级别 / 切口愈合 / 麻醉方法 / 术者助手 / 护士 / 麻醉医师 */
+/** 病案首页手术行：级别 / 切口愈合 / 麻醉方法 / 术者助手 / 巡回护士 / 麻醉医师 */
 export interface HomepageProcedureOptionsBundle {
   levelOptions: ApiOptionItem[];
   /** 切口类别与愈合等级共用医保组合码系 */
@@ -27,9 +26,9 @@ export interface HomepageProcedureOptionsBundle {
   anesthesiaMethodOptions: ApiOptionItem[];
   /** 术者 / 一助 / 二助（出诊医生） */
   practitionerOptions: ApiOptionItem[];
-  /** 配合护士（ROLE_NURSE） */
+  /** 巡回护士（ROLE_CIRCULATING_NURSE；与 initSurgeryAnesth 同池） */
   nurseOptions: ApiOptionItem[];
-  /** 麻醉医师（麻醉室医师岗；未配置时回落出诊医生） */
+  /** 麻醉医师（ROLE_ANESTHETIST ∪ 住院出诊 ROLE_DOCTOR；未配置时回落出诊医生） */
   anesthetistOptions: ApiOptionItem[];
 }
 
@@ -58,17 +57,33 @@ function unwrapConceptRows(response: unknown): ConceptRow[] {
 }
 
 /**
- * 人员选项：首页只落姓名，下拉 value 用姓名。
+ * 人员选项：首页只落姓名，下拉 value 用姓名；保留拼音/五笔供 filterable。
  *
  * @param raw 接口选项
  */
 function mapNameOptions(
-  raw: Array<{ label?: null | string; value?: null | number | string }> | undefined,
+  raw:
+    | Array<{
+        label?: null | string;
+        pyStr?: null | string;
+        value?: null | number | string;
+        wbStr?: null | string;
+      }>
+    | undefined,
 ): ApiOptionItem[] {
   return (raw ?? [])
     .map((item) => {
       const label = String(item.label ?? '').trim();
-      return { label, value: label };
+      const mapped: ApiOptionItem = { label, value: label };
+      const py = String(item.pyStr ?? '').trim();
+      const wb = String(item.wbStr ?? '').trim();
+      if (py) {
+        mapped.pyStr = py;
+      }
+      if (wb) {
+        mapped.wbStr = wb;
+      }
+      return mapped;
     })
     .filter((item) => item.label);
 }
@@ -110,21 +125,25 @@ async function loadOptionsByCodeSystemName(codeSystemName: string): Promise<ApiO
 
 /**
  * 加载病案首页手术行下拉。
- * 字典对齐手术申请；护士=护士岗；麻醉医师=麻醉室医师岗（同 initSurgeryAnesth）。
+ * 字典对齐手术申请；巡回护士 / 麻醉医师均来自 {@code initSurgeryAnesth}
+ *（ROLE_CIRCULATING_NURSE / ROLE_ANESTHETIST∪住院出诊 ROLE_DOCTOR）。
  *
- * @param encounterId 住院就诊主键；有则拉麻醉室医师池
+ * <p>须传入住院 {@code encounterId}，否则无法调 Init，巡回护士与麻醉室医师池皆空
+ *（麻醉医师会回落出诊医生）。按 caseRecordId 打开时须先从主档回填就诊主键。</p>
+ *
+ * @param encounterId 住院就诊主键；有则拉手麻 Init（巡回护士+麻醉医师）
  */
 export async function loadHomepageProcedureOptions(
   encounterId?: string,
 ): Promise<HomepageProcedureOptionsBundle> {
   const encounter = String(encounterId ?? '').trim();
-  const [levelOptions, incisionHealOptions, anesthesiaMethodOptions, practitionerRes, nurseInit, anesthInit] =
+  const [levelOptions, incisionHealOptions, anesthesiaMethodOptions, practitionerRes, anesthInit] =
     await Promise.all([
       loadOptionsByCodeSystemName(TerminologyCodeSystemName.OPRN_OPRT_LV_CODE),
       loadOptionsByCodeSystemName(TerminologyCodeSystemName.SINC_HEAL_LV_CODE),
       loadOptionsByCodeSystemName(TerminologyCodeSystemName.ANST_MTD_CODE),
       httpListPractitioners({}),
-      httpLoadNurseStationSkinTestInit().catch(() => null),
+      // 与开麻醉医嘱同 Init：巡回护士 + 麻醉医师；无就诊则跳过
       encounter
         ? httpInitSurgeryAnesth({ encounterId: encounter }).catch(() => null)
         : Promise.resolve(null),
@@ -132,11 +151,11 @@ export async function loadHomepageProcedureOptions(
   const practitionerOptions = mapNameOptions(practitionerRes.practitionerOptions).filter(
     (item) => item.label.trim().toLowerCase() !== 'admin',
   );
-  const nurseOptions = mapNameOptions(nurseInit?.nurseOptions ?? undefined).filter(
+  const nurseOptions = mapNameOptions(anesthInit?.circulatingNurseOptions ?? undefined).filter(
     (item) => item.label.trim().toLowerCase() !== 'admin',
   );
   const fromAnesthRoom = mapNameOptions(anesthInit?.anesthetistOptions ?? undefined);
-  // 与手术申请单同口径：麻醉室池空则回落出诊医生；业务下拉剔除平台 admin
+  // 与手术申请单同口径：麻醉室池非空用麻醉室；空（未配置/Init 失败）才回落出诊医生
   const pool = fromAnesthRoom.length > 0 ? fromAnesthRoom : practitionerOptions;
   const anesthetistOptions = pool.filter(
     (item) => item.label.trim().toLowerCase() !== 'admin',

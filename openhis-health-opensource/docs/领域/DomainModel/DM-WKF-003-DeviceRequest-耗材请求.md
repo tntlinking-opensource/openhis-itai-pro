@@ -2,7 +2,7 @@
 
 > **限界上下文**：WKF 域 · 耗材申请管理\
 > **聚合类型**：实体聚合\
-> **版本**：v1.2.11
+> **版本**：v1.2.19
 
 ## 1. 概述
 
@@ -420,17 +420,25 @@ DeviceRequest 聚合根的属性定义，对应 `wkf_device_request` 表。
 - **事件输出**：护士划价行 **`NursePricingDeviceRequestRemovedEvent`**（逐条，**§5.4**）；其它来源：**无**。
 - **失败语义**：状态不允许、来源不允许、不存在或入参为空 → `DEVICE_REQUEST_INVALID_ARGUMENT` / `DEVICE_REQUEST_NOT_FOUND`。
 
-#### 6.1.11 半退保留链正向克隆（`cloneDeviceRequestForPreservedChargeRegeneration`）
+#### 6.1.11 半退系统自动重开克隆（`cloneDeviceRequestForPreservedChargeRegeneration`）
 
-- **业务意义**：门诊半退「保留行」账单重生时，按源耗材请求事实在本聚合内插入**新主键**请求行，供后续执行/发放/计费锚定；与 **DM-ADM-011 §6.1.9a**、**AS-OP-DOR-004** IF-DRA-03 编排对齐。
-- **边界说明**：**正向克隆**；**禁止**以 `createDeviceOrderRefund` 等退费命令充当再生入口。
-- **入参**：`CloneDeviceRequestForPreservedChargeRegenerationCommand`（至少含 `sourceDeviceRequestId`、`operatorId`）。
+- **业务意义**：门诊半退自动化代开：按源耗材请求事实插入**新主键**请求，业务等同医生重开后再收费；与 **DM-ADM-011 §6.1.9a**、**AS-OP-FIN-003** IF-REF-05 对齐。
+- **边界说明**：**正向新开**；**禁止**以退费命令充当重开；**禁止**改写源单。新行落 **`ACTIVE`**、`generate_source=half-refund-reopen`；清空批号/追溯；**不**继承源 **`package_id`/`group_no`**；**不**发草稿事件。
+- **入参**：`CloneDeviceRequestForPreservedChargeRegenerationCommand`（`sourceDeviceRequestId`、`operatorId`；**可选** `preservedQuantity`）。
 - **出参**：新耗材请求主键。
-- **前置条件**：源请求可加载且未逻辑删除；`status_enum` **不得**为 `CANCELLED` / `HOLD`；`CloneDeviceRequestForPreservedChargeRegenerationCommand` 之 `sourceDeviceRequestId` 与 `operatorId` 均非空。
-- **状态变化**：新行 `status_enum = DRAFT`（`initDraft`）。
-- **聚合内影响**：按源行复制可对齐之业务字段；`prescription_no`、`refund_device_id` 清空；`based_on_table`=`wkf_device_request`、`based_on_id`=源主键；新 `bus_no`；`requester_id`=`operatorId`；`req_opened_time`=当前时刻、`req_authored_time`=空、`stop_time`=空；`is_deleted=false`；须通过 `assertRequiredForCreate`。
-- **事件输出**：**先** `save` **后**发布 **`DeviceOrderDraftCreatedEvent`**（**B.14**）。
-- **失败语义**：`DEVICE_REQUEST_INVALID_ARGUMENT`（入参或 `operatorId` 为空）；`DEVICE_REQUEST_NOT_FOUND`（源不存在）；`DEVICE_REQUEST_RULE_CONFLICT`（源已删或源状态为取消/暂挂等）。
+- **前置条件**：源可加载且未删；不得为 `CANCELLED` / `HOLD`；若传 `preservedQuantity` 须 `0 < preservedQuantity < 源 quantity`。
+- **状态变化**：新行 → **`ACTIVE`**（**禁止**拷贝源 `COMPLETED`）。
+- **聚合内影响**：复刻业务事实；`based_on_*` 仅血缘；新 `bus_no`；**`package_id`/`group_no` 置空**；`assertRequiredForCreate`。
+- **事件输出**：无草稿创建事件（**B.14**）。
+- **失败语义**：`DEVICE_REQUEST_INVALID_ARGUMENT` / `DEVICE_REQUEST_NOT_FOUND` / `DEVICE_REQUEST_RULE_CONFLICT`。
+
+#### 6.1.11a 作废半退保留误克隆耗材请求（`voidPreservedChargeRegenerationCloneRequests`）
+
+- **业务意义**：误再生清理配套——软删半退保留链克隆耗材请求（须 `based_on` 指向正向耗材请求）。
+- **入参**：克隆请求主键集合 + `operatorId`。
+- **出参**：无（`void`）。
+- **前置条件**：空批/无操作人/无 based_on 则跳过。
+- **状态变化**：逻辑删除。
 
 #### 6.1.12 退费收口完成耗材请求（`completeDeviceRequestAfterRefund`）
 
@@ -670,6 +678,10 @@ DeviceRequest（本聚合）  事件（§5.1）                              下
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.2.19 | 2026-11-22 | **§6.1.11**：半退自动重开**不**继承 `package_id`/`group_no`；代码先行回写 |
+| v1.2.18 | 2026-11-22 | **§6.1.11**：半退系统自动重开落 `ACTIVE`+`half-refund-reopen`；禁止拷贝源 `COMPLETED` |
+| v1.2.17 | 2026-11-20 | **§6.1.11a** `voidPreservedChargeRegenerationCloneRequests`；克隆归属 IF-REF-05 |
+| v1.2.16 | 2026-11-20 | **Gap 关闭**：§6.1.11 `preservedQuantity`（数量半退保留量克隆）；对齐 **AS-OP-FIN-003 / AS-OP-DOR-004** |
 | v1.2.15 | 2026-10-18 | **模式 B**：§6.1.9 `createExecutedDeviceOrder` 可选落目录选中 `lotNumber`（供临时路径自动扣库锁批）；医技划价同源；对齐 **AS-IP-NUR-005 v2.25** / **AS-MT-CHG-001** |
 | v1.2.14 | 2026-10-09 | **模式 B**：BR-DR-013 / §3 发材房——医生开立落默认配置；护士选房校验库存并与发放行一致；补 §6.1.16 `bindDispenseLocationsAfterDoctorStationFifoSign` |
 | v1.2.13 | 2026-09-16 | §6.1.3a / §6.2.11/12：按耗材列未签发草稿 + 硬在途；对齐 **AS-FIN-PRC-001 v0.12** |
@@ -712,6 +724,7 @@ DeviceRequest（本聚合）  事件（§5.1）                              下
 | `createExecutedDeviceOrder` |
 | `revokeExecutedDeviceOrder` |
 | `cloneDeviceRequestForPreservedChargeRegeneration` |
+| `voidPreservedChargeRegenerationCloneRequests` |
 | `bindLotNumberAfterDoctorStationFifoSign` |
 | `bindDispenseLocationsAfterDoctorStationFifoSign` |
 | `rebindPerformLocationForOutpatientNurseExecute` |

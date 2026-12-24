@@ -1,7 +1,7 @@
 # 住院医生站 · 医嘱开立 · 应用服务详细设计（SDD）
 
 > **编码**：AS-IP-DOR-003-SDD  
-> **版本**：v1.62 | **日期**：2026-10-15 | **作者**：（待填）
+> **版本**：v1.73 | **日期**：2026-12-11 | **作者**：（待填）
 
 ---
 
@@ -12,7 +12,7 @@
 | 项 | 内容 |
 | --- | --- |
 | **模块** | 住院医生站 · 医嘱开立应用服务（`inpatient/doctorstation/advice`） |
-| **边界** | 当前住院就诊**医生开立**药品+诊疗统一列表（**TherapyType** 长/临/**出院带药**筛选）；**全类型医嘱分页查询（IF-IP-DOR-22）**；开立页初始化；**仅药品+诊疗**目录分页（含**嘱托**固定项）；绑定规则；可执行科室规则；批次暂存/签发/签退；药品组号；**长期医嘱停嘱 / 取消停嘱**；**改开立/停嘱时间（IF-IP-DOR-26）**；**长期药品改量（IF-IP-DOR-28）**；**出院医嘱**；**检验/检查/治疗申请单（IF-IP-DOR-23/24**，仅临嘱）；**住院皮试联动**（**BR-IP-ORD-024**）；**嘱托医嘱**（**BR-IP-ORD-028**）；**出院带药**（**BR-IP-ORD-029**：`DISCHARGE_MEDICATION`；开立同临嘱；下游发放意图见护士/药房 AS）；**首日用量**（**BR-IP-ORD-030**：仅长期药 `firstDose*`；执行侧槽位意图见 **AS-IP-NUR-004**）；**三时间轴与人名**（**BR-IP-ORD-031**）；**长嘱改量链**（**BR-IP-ORD-032**）；列表口服剩余展示（与 **BR-IP-EXE-038** 同源）；**执行记录 UI**（只读复用 **IF-IP-EXE-01**，见 §1.3） |
+| **边界** | 当前住院就诊**医生开立**药品+诊疗统一列表（**TherapyType** 长/临/**出院带药**筛选）；**全类型医嘱分页查询（IF-IP-DOR-22）**；开立页初始化；**仅药品+诊疗**目录分页（含**嘱托**固定项）；绑定规则；可执行科室规则；批次暂存/签发/签退；药品组号；**长期医嘱停嘱 / 取消停嘱**；**改开立/停嘱时间（IF-IP-DOR-26）**；**长期药品改量（IF-IP-DOR-28）**；**出院医嘱**；**检验/检查/治疗申请单（IF-IP-DOR-23/24**，默认临时、行级可选长期）；**住院皮试联动**（**BR-IP-ORD-024**）；**嘱托医嘱**（**BR-IP-ORD-028**）；**出院带药**（**BR-IP-ORD-029**：`DISCHARGE_MEDICATION`；开立同临嘱；下游发放意图见护士/药房 AS）；**首日用量**（**BR-IP-ORD-030**：仅长期药 `firstDose*`；执行侧槽位意图见 **AS-IP-NUR-004**）；**三时间轴与人名**（**BR-IP-ORD-031**）；**长嘱改量链**（**BR-IP-ORD-032**）；列表口服剩余展示（与 **BR-IP-EXE-038** 同源）；**执行记录 UI**（只读复用 **IF-IP-EXE-01**，见 §1.3） |
 | **编排权威** | `AS-IP-DOR-003-住院医生站医嘱开立.md`（**v1.45**）§2 + §4 |
 | **方法权威** | `DM-MED-003`/`DM-MED-002` §6；`DM-WKF-004` §6；`DM-WKF-001`；`DM-ADM-011`/`DM-ADM-010`；`DM-CUS-004`；`DM-CUS-006`；`DM-MED-001 / DM-WKF-001 / DM-ADM-008 §6.2 目录 QueryService`；`ServiceRequestQueryService / MedicationRequestQueryService 等（DM §6.2）`（**Q-ORD-007**）；`DM-ADM-002 §6.2.19`（`InpatientEncounterContextQueryModel` · `EncounterContextReader`） |
 | **严格对齐** | IF **IF-IP-DOR-10～12、18～24、14～17、20～21、25、26、27、28** 与 AS 一致（**IF-IP-DOR-13** 废止，无 HTTP） |
@@ -273,6 +273,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | `ServiceRequestDomainService#stopServiceRequest(StopServiceRequestCommand)` | IF-IP-DOR-20 |
 | `ServiceRequestDomainService#cancelStopServiceRequest(CancelStopServiceRequestCommand)` | IF-IP-DOR-25 |
 | `ServiceRequestDomainService#changeServiceRequestBusinessTime(ChangeServiceRequestBusinessTimeCommand)` | IF-IP-DOR-26 |
+| `ServiceRequestDomainService#correctSettledEntrustAdvice(CorrectSettledEntrustAdviceCommand)` | IF-IP-DOR-29 |
+| `ProcedureDomainService#amendProcedureRecordedTime(AmendProcedureRecordedTimeCommand)` | IF-IP-DOR-29（执行展示顺延） |
 | `ServiceRequestDomainService#createDischargeRequest(CreateDischargeRequestCommand)` | IF-IP-DOR-21 |
 | `EncounterHistoryDomainService#recordDischargeMilestone(RecordDischargeMilestoneCommand)` | IF-IP-DOR-21 |
 | `PatientDomainService#markPatientDeceased(MarkPatientDeceasedCommand)` | IF-IP-DOR-21（仅 `outWayCode=5`） |
@@ -346,6 +348,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | IF-IP-DOR-26 | `changeInpatientDoctorStationAdviceBusinessTime` | 改开立/停嘱时间 | `POST /api/app/inpatientDoctorStationAdvice/changeInpatientDoctorStationAdviceBusinessTime` |
 | IF-IP-DOR-27 | `appendSkinTestCompanionForLongTermMedication` | 长期皮试药追加皮试检查 companion | `POST /api/app/inpatientDoctorStationAdvice/appendSkinTestCompanionForLongTermMedication` |
 | IF-IP-DOR-28 | `changeLongTermMedicationDoseInpatientDoctorStationAdvice` | 长期药品改量（停旧+同药草稿） | `POST /api/app/inpatientDoctorStationAdvice/changeLongTermMedicationDoseInpatientDoctorStationAdvice` |
+| IF-IP-DOR-29 | `correctSettledEntrustInpatientDoctorStationAdvice` | 结算后嘱托改错（正文+开立时间；同步校/执） | `POST /api/app/inpatientDoctorStationAdvice/correctSettledEntrustInpatientDoctorStationAdvice` |
 | IF-IP-DOR-21 | `createDischargeInpatientDoctorStationAdvice` | 开立出院医嘱 | `POST /api/app/inpatientDoctorStationAdvice/createDischargeInpatientDoctorStationAdvice` |
 | IF-IP-DOR-22 | `pageInpatientDoctorStationAdvice` | 分页查询患者全类型医嘱（当前医嘱/历史 Tab） | `POST /api/app/inpatientDoctorStationAdvice/pageInpatientDoctorStationAdvice` |
 | IF-IP-DOR-23 | `saveInpatientDoctorStationServiceApplyForm` | 保存申请单（整张） | `POST /api/app/inpatientDoctorStationAdvice/saveInpatientDoctorStationServiceApplyForm` |
@@ -662,6 +665,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | activityDefinitionId | Long | 是 | 诊疗定义 |
 | quantity | BigDecimal | 条件 | **CREATE**：**`#requireQuantity`**（显式载荷；禁止回落 `executionCount`；否则 **`MSG_SERVICE_QUANTITY_REQUIRED`**）；**UPDATE**：**`#resolveQuantityForModify`** |
 | unitCode | String | 条件 | **CREATE**：**`#requireUnitCode`**（显式 → 子 JSON → 目录主单位；否则 **`MSG_SERVICE_UNIT_CODE_REQUIRED`**）；**UPDATE**：**`#resolveUnitCodeForModify`** |
+| priorityEnum | String | 否 | 医嘱优先级（加急=`EM`；空=非急；落库 `priority_enum`；**BR-IP-ORD-040**；与门诊同口径） |
 | executionCount | Integer | 条件 | **CREATE**：**`#requireExecutionCount`**（显式 → 子 JSON；**临嘱**必填 **>0**；**长嘱**可空）；**UPDATE**：**`#resolveExecutionCountForModify`** |
 | performOrgId | Long | 否 | 执行科室 |
 | childOverridesJson | String | 否 | 套餐子项覆盖 JSON（`AdviceExtensionJsonSupport#parseServiceChildOverrides`） |
@@ -738,8 +742,9 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | --- | --- | --- | --- |
 | 1 | Gate/Pre | 住院门控 + 批次签署码生成；药品逐条取 **`COMPOSITE_PRESCRIPTION`** 处方号 | `BusinessSequenceService` |
 | 2 | Pre | **`DoctorStationSkinTestSyncOrchestrator#expandSignTargetsWithLinkedSkinTestServiceRequests(signTargets)`** | **BR-IP-ORD-024** |
+| 2b | Pre | **`expandSignTargetsWithLinkedSurgeryEntrust(signTargets)`**：本批术式挂靠术前嘱托 **DRAFT** 并入目标 | 住院手术口径 **v0.22** |
 | 3 | Cmd | 药品：**长/临/出院带药** `signMedicationOrder`；companion SR 经步骤 2 扩入后走步骤 4 **`signServiceRequest`** | **BR-IP-ORD-005/006/024/029** |
-| 4 | Cmd | 诊疗：**长临** `signServiceRequest`（出院带药无诊疗行） | |
+| 4 | Cmd | 诊疗：**长临** `signServiceRequest`（出院带药无诊疗行；术前嘱托经 2b 扩入） | |
 | 5 | Cmd | 外发 `LisPacsApplyGateway`（可选） | 同门诊 |
 
 ---
@@ -751,9 +756,9 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | 资源类型 | 长临 | 编排序列 |
 | --- | --- | --- |
 | 药品 | **长临** | **Pre**：`collectCompanionSkinTestServiceRequestIds` 同批去重 → `InpatientAdviceRevokeGateSupport#assertMedicationWithdrawAllowed`（**EX-IP-ORD-103**）→ `signOffMedicationOrder` + **`withdrawLinkedSkinTestServiceRequestIfPresent(medReqId)`**（**仅 ACTIVE**；**BR-IP-ORD-024**） |
-| 诊疗 | 不分轨 | **Pre**：`InpatientAdviceRevokeGateSupport#assertServiceRequestWithdrawAllowed`（**EX-IP-ORD-103**）→ 若 id 已在 companion 去重集则**跳过**；否则仅 `withdrawSignedServiceRequest`（**不** rollback 费用；**已是 DRAFT 幂等返回**，**DM-WKF-004** §6.1.5） |
+| 诊疗 | 不分轨 | **Pre**：`expandWithdrawTargetsWithLinkedSurgeryEntrust`（术式连带术前嘱托 ACTIVE）→ `InpatientAdviceRevokeGateSupport#assertServiceRequestWithdrawAllowed`（**EX-IP-ORD-103**）→ 若 id 已在 companion 去重集则**跳过**；否则仅 `withdrawSignedServiceRequest`（**不** rollback 费用；**已是 DRAFT 幂等返回**，**DM-WKF-004** §6.1.5） |
 
-**签退 Gate（GAP-STALE-005）**：签退前批量检查目标行无净剩余 `COMPLETED` Procedure；发药侧无在途/`SUMMARIZED`/`PART_COMPLETED`/`PENDING_REFUND`/`PART_REFUND`，且**净已发**（正向 `COMPLETED` 数量减去 `REFUND+REFUNDED` 数量）不大于 0（DM-MED-002 §6.1.4：退药确认不改正向态）；无 `PENDING_SETTLEMENT`/`SETTLED`/`REFUNDING` Charge；否则 **EX-IP-ORD-103**（已执行、已发药或费用不可回退，无法签退）。
+**签退 Gate（GAP-STALE-005）**：签退前批量检查目标行无净剩余 `COMPLETED` Procedure；发药侧无在途/`SUMMARIZED`/`PART_COMPLETED`（待退是否硬拦受 `InpatientPendingRefundClinicalBindingPolicy`；院点可放开），且**净已发**（正向 `COMPLETED` 数量减去退药对冲量）不大于 0（DM-MED-002 §6.1.4：退药确认不改正向态）；无 `PENDING_SETTLEMENT`/`SETTLED`/`REFUNDING` Charge；否则 **EX-IP-ORD-103**。用户提示由 `InpatientAdviceRevokeGate` **分因**拼装（已执行 / 待发药 / 已发药未退完 / 费用，尽量带业务日 `MM-dd`），动作词为「签退」；与 **AS-IP-NUR-003** 校对退回同构。
 
 ---
 
@@ -941,6 +946,19 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 > **依赖**：**AS G-IP-DOR-003-06**（`stopper_id` 与改时领域命令）。**门诊不提供**本 IF。
 
 ---
+
+### 3.12.2b IF-IP-DOR-29 `correctSettledEntrustInpatientDoctorStationAdvice`（结算后嘱托改错）
+
+| 项 | 说明 |
+| --- | --- |
+| **App** | `InpatientDoctorStationAdviceAppService#correctSettledEntrustInpatientDoctorStationAdvice` |
+| **HTTP** | `POST /api/app/inpatientDoctorStationAdvice/correctSettledEntrustInpatientDoctorStationAdvice` |
+| **Gate** | 可见性（非在科可写）；就诊 `COMPLETED`/`DISCHARGED`；病案非 `ARCHIVED`；类目 52；开立人；已改过错/改错产物拒绝；`newStopTime` 须已停嘱；**开立+2min ≤ 出院**（有 `endTime`）；**EX-IP-ORD-312** |
+| **Cmd** | `correctSettledEntrustAdvice`（废旧开新，旧写 `correction_of_id`）；`softDeleteProceduresByRequest`；新嘱 create→start→PRIMARY→complete（`recorded_time=开立+2min`；结果/报告可空，**BR-PRO-004**） |
+| **读/打印** | `correction_of_id IS NULL`；纸面只认新嘱正文与时间轴 |
+| **UI** | 改错→编辑卡改正文+频次+顶栏开立/停嘱；类型勾选只读；提交前入院/出院窗 + `validateSettledEntrustCorrectionExecuteNotAfterDischarge`（开立+2min 不得晚于出院）；`rateCode` 可传 |
+| **出参** | `newRequestId` |
+| **BR** | **BR-IP-ORD-039** / **BR-IP-ORD-031** / **BR-SRQ-016e** |
 
 ### 3.12.3 IF-IP-DOR-28 `changeLongTermMedicationDoseInpatientDoctorStationAdvice`（长期药品改量）
 
@@ -1139,15 +1157,16 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 | 项 | 口径 |
 | --- | --- |
 | 就诊门控 | `EncounterContextReader#mustGetInpatientContextByEncounterId` → **`InpatientEncounterContextQueryModel`** |
-| 长临 | **`therapy_enum=TEMPORARY`**（**BR-IP-REQ-007** 文档口径：长期无申请单入口） |
+| 长临 | 行级 `therapyTypeCode`：`TEMPORARY`（默认）或 `LONG_TERM`；长期须行级 `rateCode`，不写 `execution_count`；`quantity` 为单次用量。门诊保存忽略行上长临，仍固定临时（**BR-IP-REQ-007** 住院差） |
 | 费用 | **不**挂 `ChargeItem`；费用在护士执行落库 |
 | 取号 | **`BusinessSequenceService#getSeqByDay(REQUISITION_APPLICATION)`** → **`AR`** 前缀；**新建与编辑均取新号** |
 | 编辑 | 传 **`previousPrescriptionNo`**（旧 `AR` 号）→ **`removeServiceRequestDraft`**（连带 Detail）→ **再取新号**重建（**不沿用**旧号，**BR-IP-REQ-002**） |
 | 整单诊断 | 请求 **`encounterDiagnosisIds`**（有序 ids 串，主诊 id 第一）与 **`orgId` 同级**；编排透传至该单全部 `ServiceRequest`（契约见门诊 **§3.5.4**） |
+| 行级费用性质 | 同门诊 **BR-REQ-009**：空 `contractId` 时 `ContractFeeNatureOptionLoader#resolvePreferredContractId` 回填后再进编排；住院仍**不**挂费 |
 
 #### Request / Response
 
-类名：`SaveInpatientDoctorStationServiceApplyFormRequest` / `SaveInpatientDoctorStationServiceApplyFormResponse`；字段表与嵌套 **`ServiceApplyFormLineRequest`** / **`ServiceApplyFormDetailItemRequest`** 见门诊 **§3.5.4**（含整单 **`encounterDiagnosisIds`**）。
+类名：`SaveInpatientDoctorStationServiceApplyFormRequest` / `SaveInpatientDoctorStationServiceApplyFormResponse`；字段表与嵌套 **`ServiceApplyFormLineRequest`** / **`ServiceApplyFormDetailItemRequest`** 见门诊 **§3.5.4**（含整单 **`encounterDiagnosisIds`**、行级 **`contractId`**）。
 
 ---
 
@@ -1328,6 +1347,17 @@ zxplat/health-application/src/main/java/com/openhis/health/application/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v1.73 | 2026-12-11 | **IF-IP-DOR-23 / BR-IP-REQ-009**：申请单行 `contractId` 空则回填就诊默认费别（同门诊 **AS-OP-DOR-003-SDD v3.69**）；上游 **AS v1.77**；代码先行回写 |
+| v1.72 | 2026-12-03 | **IF-IP-DOR-23**：住院申请单行级长临（默认临时；长期须 `rateCode`）；`ServiceApplyFormLineRequest.therapyTypeCode`/`rateCode`；上游 **AS v1.76** |
+| v1.71 | 2026-11-18 | **代码先行回写**：**BR-IP-ORD-040**：`SaveInpatientServiceAdviceDraftLinePayload.priorityEnum` / 列表行回显；上游 **AS v1.72** |
+| v1.70 | 2026-11-12 | **代码先行回写**：**IF-IP-DOR-29** 提交前前端时间窗同改时（入院/出院/开立↔停嘱）；上游 **AS v1.71** / **BR-IP-ORD-039⑦** |
+| v1.69 | 2026-11-12 | **代码先行回写**：**IF-IP-DOR-29** 废旧开新（`correction_of_id`、旧执行软删、读/打印链尾）；上游 **AS v1.70** / **DM-WKF-004 v1.1.50** |
+| v1.68 | 2026-11-12 | **代码先行回写**：**IF-IP-DOR-29** 增补 `newStopTime`；UI 编辑卡+行内改时；上游 **AS v1.69** / **DM-WKF-004 v1.1.49** |
+| v1.67 | 2026-11-12 | **代码先行回写**：**IF-IP-DOR-29** `correctSettledEntrustInpatientDoctorStationAdvice`；§2.5/§3.1 白名单；上游 **AS v1.68** / **DM-WKF-004 v1.1.48** |
+| v1.66 | 2026-10-27 | **IF-IP-DOR-19 时段生效**：与门诊同构按当前时刻过滤执行科室规则；时段外回落开立科；对齐 **DM-CUS-001 v1.5.2** / **AS-OP-DOR-003-SDD v3.64** |
+| v1.65 | 2026-10-27 | **IF-IP-DOR-16 签退 Gate 提示**：分因（已执行/待发/已发未退完/费用+业务日）；上游 **AS v1.64** / **AS-IP-NUR-003 v1.36**；代码先行回写 |
+| v1.64 | 2026-10-26 | **代码先行回写**：§3.9/§3.10 医嘱 Tab 术式签发/签退连带术前嘱托；上游 **AS v1.62** / 住院手术口径 **v0.22** |
+| v1.63 | 2026-10-25 | **代码先行回写**：开立拆零最高 6 位、界面默认两位观感（前端动态 precision + Flyway V12）；上游 **AS v1.60** / **DM-MED-003 v1.3.39** |
 | v1.62 | 2026-10-15 | **代码先行回写**：**BR-IP-ORD-028⑦**：嘱托频次仅展示、执行整单一次（**BR-IP-EXE-042**）；§1.1 嘱托边界同步；上游 **AS v1.58** |
 | v1.61 | 2026-10-08 | **BR-IP-ORD-038**：§3.2 诊疗行 `performLocation*` 优先 `org_id` 组织名；扩展行「医技已执行/待执行」同段展示执行科室；Assembler `mapServiceOrderLine` 对齐门诊；上游 **AS v1.55** |
 | v1.60 | 2026-10-08 | **死亡出院**：§3.13 `deceasedDate`/`deceasedReason`；`outWayCode=5` Gate **EX-IP-ORD-311**；同事务 `PatientDomainService#markPatientDeceased`；列表 `adviceDisplayName`「死亡出院」；上游 **AS v1.54** / **DM-ADM-001** §6.1.9 |

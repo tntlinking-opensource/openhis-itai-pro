@@ -126,6 +126,12 @@ public class InpatientOrderListSkeleton {
     /** 记录创建时间（排序/审计）。 */
     private LocalDateTime createdAt;
 
+    /** 医生开立所选费用性质合同主键（药嘱/诊嘱 {@code contract_id}；材嘱无此列时为 null）。 */
+    private Long contractId;
+
+    /** 医生开立所选费用性质合同业务号（材嘱 {@code contract_code}；药/诊为 null）。 */
+    private String contractBusNo;
+
     /**
      * 药嘱主键别名（与历史 OrderInfo {@code medReqId} 对齐）。
      *
@@ -199,6 +205,7 @@ public class InpatientOrderListSkeleton {
         skeleton.setRefundMedicineId(request.getRefundMedicineId());
         skeleton.setPrescriptionNo(request.getPrescriptionNo());
         skeleton.setCreatedAt(request.getCreatedAt());
+        skeleton.setContractId(request.getContractId());
         return skeleton;
     }
 
@@ -239,6 +246,7 @@ public class InpatientOrderListSkeleton {
         skeleton.setBasedOnId(model.getBasedOnId());
         skeleton.setRefundMedicineId(model.getRefundMedicineId());
         skeleton.setPrescriptionNo(model.getPrescriptionNo());
+        skeleton.setContractId(model.getContractId());
         return skeleton;
     }
 
@@ -277,6 +285,7 @@ public class InpatientOrderListSkeleton {
         skeleton.setRefundServiceId(request.getRefundServiceId());
         skeleton.setPrescriptionNo(request.getPrescriptionNo());
         skeleton.setCreatedAt(request.getCreatedAt());
+        skeleton.setContractId(request.getContractId());
         return skeleton;
     }
 
@@ -314,6 +323,7 @@ public class InpatientOrderListSkeleton {
         skeleton.setBasedOnId(model.getBasedOnId());
         skeleton.setRefundServiceId(model.getRefundServiceId());
         skeleton.setPrescriptionNo(model.getPrescriptionNo());
+        skeleton.setContractId(model.getContractId());
         return skeleton;
     }
 
@@ -345,6 +355,7 @@ public class InpatientOrderListSkeleton {
         skeleton.setDevBasedOnTable(request.getBasedOnTable());
         skeleton.setDevBasedOnId(request.getBasedOnId());
         skeleton.setCreatedAt(request.getCreatedAt());
+        skeleton.setContractBusNo(request.getContractCode());
         return skeleton;
     }
 
@@ -375,6 +386,7 @@ public class InpatientOrderListSkeleton {
         skeleton.setStopperId(model.getStopperId());
         skeleton.setDevBasedOnTable(model.getBasedOnTable());
         skeleton.setDevBasedOnId(model.getBasedOnId());
+        skeleton.setContractBusNo(model.getContractCode());
         return skeleton;
     }
 }

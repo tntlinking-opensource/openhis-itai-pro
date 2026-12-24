@@ -23,7 +23,8 @@ import java.util.Map;
  *
  * <p>替代原术语 {@code rate_code} 字典；临床开立与列表展示均读启用态频次表。</p>
  *
- * <p>进程内短窗缓存启用频次列表，避免发药 slip 与选品连点反复全表扫描。</p>
+ * <p>进程内短窗缓存启用频次列表，避免发药 slip 与选品连点反复全表扫描；
+ * SQL 直改后经 {@link #evictAll()} 或频次维护「刷新缓存」立即失效。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -198,6 +199,14 @@ public class FrequencyOptionLoader {
             return null;
         }
         return count;
+    }
+
+    /**
+     * 清空启用频次软缓存（SQL/运维直改或维护页「刷新缓存」后调用，无需等 TTL）。
+     */
+    public void evictAll() {
+        // 写后或运维刷缓存：丢掉短窗快照，下次下拉回源 listActiveFrequencies
+        this.cachedFrequencies = null;
     }
 
     /**

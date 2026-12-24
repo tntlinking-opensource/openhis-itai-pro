@@ -60,6 +60,10 @@ public class StaffDetailDto {
 
     /** 出诊科室岗位列表。 */
     private List<StaffOrgLocationItemDto> doctorVisitOrgList;
+    /**
+     * 手麻科室岗位列表（麻醉师/巡回护士管辖临床科室；不进登录切换）。
+     */
+    private List<StaffOrgLocationItemDto> surgeryAnesthOrgList;
     /** 可操作药库岗位列表。 */
     private List<StaffOrgLocationItemDto> warehouseLocationList;
     /** 可操作药房岗位列表。 */

@@ -119,6 +119,13 @@ public class BuiltInBusinessRoleOptionLoader {
         if ("ROLE_MRMS_ADMIN".equals(normalized)) {
             return List.of(RoleAssignmentScopeConstants.ORG);
         }
+        // 麻醉师 / 巡回护士：科室岗 + 药房 + 库房（手麻耗材/请领）
+        if ("ROLE_ANESTHETIST".equals(normalized) || "ROLE_CIRCULATING_NURSE".equals(normalized)) {
+            return List.of(
+                RoleAssignmentScopeConstants.ORG,
+                RoleAssignmentScopeConstants.PHARMACY,
+                RoleAssignmentScopeConstants.WAREHOUSE);
+        }
         return List.of();
     }
 
@@ -149,6 +156,13 @@ public class BuiltInBusinessRoleOptionLoader {
             return List.of(
                 RoleStaffScopeConstants.WAREHOUSE_LOCATION,
                 RoleStaffScopeConstants.PHARMACY_LOCATION);
+        }
+        // 麻醉师 / 巡回护士：手麻科室（非登录）+ 管理药房/库房；无工作科室块
+        if ("ROLE_ANESTHETIST".equals(normalized) || "ROLE_CIRCULATING_NURSE".equals(normalized)) {
+            return List.of(
+                RoleStaffScopeConstants.SURGERY_ANESTH_ORG,
+                RoleStaffScopeConstants.PHARMACY_LOCATION,
+                RoleStaffScopeConstants.WAREHOUSE_LOCATION);
         }
         return List.of();
     }

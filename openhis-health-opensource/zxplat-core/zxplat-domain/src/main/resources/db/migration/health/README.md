@@ -15,7 +15,7 @@
 | V1 | `V1__zxplat_platform.sql` | 平台身份/权限/菜单/审计/序号 + Quartz |
 | V2–V7、V9 | 域 DDL | adm/cln/fin/med/wkf/ter/mrms…（**无 V8**；peis 独立 history） |
 | V10 | `V10__seed_platform.sql` | 平台种子（术语/菜单/打印模板等全量最终态） |
-| — | **无 V11+** | 新变更合入 V1–V10 后删库重建；禁止再往本目录放增补 |
+| V104 | `V104__active_login_session.sql` | JWT `loginSessionId` 活跃会话白名单（跨重启；接存量高水位，勿用 V11） |
 
 ## 既存 whale 库怎么办？
 

@@ -10,7 +10,7 @@ import lombok.Setter;
 import java.math.BigDecimal;
 
 /**
- * 耗材目录导入内部行模型（模板 v1.0，32 列）。
+ * 耗材目录导入内部行模型（模板 v1.1，36 列）。
  *
  * <p>术语列先存中文/原始文本，校验成功后由 {@link DeviceCatalogImportRowValidator} 回填 code 与数值/布尔。</p>
  */
@@ -60,6 +60,14 @@ public class DeviceCatalogImportRow {
     private String packageUnit;
     /** 包装/拆零倍数原文。 */
     private String packageUnitRatioText;
+    /** 追溯码单位原文。 */
+    private String traceUnit;
+    /** 追溯码/拆零倍数原文。 */
+    private String traceUnitRatioText;
+    /** 剂量单位原文。 */
+    private String doseUnit;
+    /** 剂量/拆零倍数原文。 */
+    private String doseUnitRatioText;
     /** 库存单位原文。 */
     private String stockUnit;
     /** 库存/拆零倍数原文。 */
@@ -116,6 +124,14 @@ public class DeviceCatalogImportRow {
     private String packageUnitCode;
     /** 包装相对拆零倍数。 */
     private BigDecimal packageUnitRatio;
+    /** 追溯码单位编码。 */
+    private String traceUnitCode;
+    /** 追溯码相对拆零倍数。 */
+    private BigDecimal traceUnitRatio;
+    /** 剂量单位编码。 */
+    private String doseUnitCode;
+    /** 剂量相对拆零倍数。 */
+    private BigDecimal doseUnitRatio;
     /** 库存单位编码。 */
     private String stockUnitCode;
     /** 库存相对拆零倍数。 */

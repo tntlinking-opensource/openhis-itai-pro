@@ -128,7 +128,7 @@ public class Op1101Invoker implements Op1101QueryInvoker {
         }
         String certno = command.getCertno().trim();
         Op1101Input input02 = Op1101InputAssembler.assemble(
-            "02", certno, null, command.getPsnCertType(), certno, null);
+            "02", certno, null, command.getPsnCertType(), certno, command.getPsnName());
         ResultBody retried = gatewayClient.invoke(
             command.getContractBusNo(), ChsInfNo.PERSON_INFO, input02, invokeContext);
         if (retried != null && ChsPlatformCodes.INFCODE_SUCCESS.equals(retried.getInfcode())) {

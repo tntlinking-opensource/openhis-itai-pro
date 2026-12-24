@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
-
 import type { ChargeType } from '#/api/core/common';
 import type {
   ClearAmountSummary,
@@ -12,9 +10,10 @@ import type {
 import type { DailyFeeRow, DailyMismatchDetail, ReconStatusCode } from './daily-ledger-types';
 import type { DetailCompareViewMode } from './detail-compare';
 
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+/** 3202 弹窗视图：列表 / 左右对照 / 冠新式上下双表 */
+type DetailDialogViewMode = DetailCompareViewMode | 'split';
 
-import { TableLayout } from '@zxplat-core/table-layout-ui';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import {
   classifyDetailMemo,
@@ -30,6 +29,7 @@ import {
   ElButtonGroup,
   ElDatePicker,
   ElEmpty,
+  ElInput,
   ElInputNumber,
   ElMessage,
   ElMessageBox,
@@ -44,9 +44,11 @@ import {
 } from 'element-plus';
 import {
   listLocalReconDailyRecordsApi,
+  previewReconDetailRowsApi,
   reconcileDailyLedgerApi,
   reconcileDetailLedgerApi,
   summarizeClearAmountsApi,
+  type ReconDetailRow,
 } from '#/chs/api';
 import {
   formatClearOrgCode,
@@ -54,6 +56,14 @@ import {
 } from '#/chs/reconciliation/format-clear-org';
 import { ensureInsuranceSignIn } from '#/chs/utils/ensure-insurance-sign-in';
 import AppDialog from '#/components/app-dialog.vue';
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
+
+import {
+  downloadDailyReconCsv,
+  downloadDetailMismatchCsv,
+} from '#/chs/reconciliation/export-daily-recon-csv';
 
 import { RECON_STATUS, RECON_STATUS_LABEL } from './daily-ledger-types';
 import {
@@ -65,6 +75,15 @@ import {
 } from './detail-compare';
 
 defineOptions({ name: 'DailyLedgerList' });
+
+/** L2 表格头/格线样式（08 基线） */
+const L2_TABLE_HEADER_CELL_STYLE = {
+  background: '#f5f7fa',
+  color: '#303133',
+  fontWeight: '600',
+  borderColor: '#b0b5bf',
+} as const;
+const L2_TABLE_CELL_STYLE = { borderColor: '#b0b5bf' } as const;
 
 interface Props {
   chargeTypeOptions?: ChargeType[];
@@ -262,10 +281,19 @@ const queried = ref(false);
 /** 金额默认只读，避免误改；「改金额」后可编辑 */
 const amountsEditable = ref(false);
 const tableData = ref<DailyFeeRow[]>([]);
+/** 汇总表状态筛选 */
+const statusFilter = ref<'all' | 'pending' | 'balanced' | 'unbalanced'>('all');
 /** 已发起明细对账的行 id */
 const detailDoneIds = ref<Set<string>>(new Set());
 /** 行 id → 最近一次 3202 差异明细 */
 const detailCache = ref<Map<string, DailyMismatchDetail[]>>(new Map());
+
+/** 对账明细浏览（本地结算正/反） */
+const browseVisible = ref(false);
+const browseLoading = ref(false);
+const browseRows = ref<ReconDetailRow[]>([]);
+const browseKeyword = ref('');
+const browseRefdFilter = ref<'all' | '0' | '1'>('all');
 
 const queryParams = reactive({
   pageNo: 1,
@@ -294,197 +322,7 @@ watch(
   },
 );
 
-const formItems = computed<FormItemConfig[]>(() => [
-  {
-    type: 'custom',
-    prop: 'contractBusNo',
-    label: '清算机构',
-    slot: 'contractSlot',
-  },
-  {
-    type: 'custom',
-    prop: 'dateRange',
-    label: '对账日期',
-    slot: 'reconDateSlot',
-  },
-  {
-    type: 'select',
-    prop: 'clrType',
-    label: '业务类型',
-    clearable: true,
-    multiple: false,
-    filterable: false,
-    width: '120px',
-    placeholder: '全部',
-    options: [
-      { label: '门诊', value: '11' },
-      { label: '住院', value: '21' },
-    ],
-    onChange: () => {
-      invalidateList();
-    },
-  },
-  {
-    type: 'select',
-    prop: 'sumMode',
-    label: '汇总方式',
-    clearable: false,
-    multiple: false,
-    filterable: false,
-    width: '120px',
-    options: [
-      { label: '按天', value: 'day' },
-      { label: '按月', value: 'range' },
-    ],
-    onChange: () => {
-      invalidateList();
-    },
-  },
-  {
-    type: 'custom',
-    prop: 'reconActions',
-    label: '',
-    slot: 'reconActionsSlot',
-  },
-]);
-
-const tableColumns = computed<TableColumn[]>(() => {
-  if (props.compact) {
-    // 侧栏宽度约 420～480：只保留关键列，禁止 fixed/minWidth 撑出横向滚动
-    return [
-      {
-        prop: '_seq',
-        label: '#',
-        width: 40,
-        align: 'center',
-        headerAlign: 'center',
-        slot: 'seqSlot',
-      },
-      {
-        prop: 'insutypeText',
-        label: '险种',
-        minWidth: 100,
-        align: 'left',
-        headerAlign: 'center',
-        showOverflowTooltip: true,
-      },
-      {
-        prop: 'medfeeSumamt',
-        label: '医疗费',
-        width: 78,
-        align: 'right',
-        headerAlign: 'center',
-        slot: 'medfeeSlot',
-      },
-      {
-        prop: 'status',
-        label: '状态',
-        width: 64,
-        align: 'center',
-        headerAlign: 'center',
-        slot: 'statusSlot',
-      },
-      {
-        prop: 'action',
-        label: '操作',
-        width: 88,
-        align: 'center',
-        headerAlign: 'center',
-        slot: 'actions',
-      },
-    ];
-  }
-  return [
-    {
-      prop: '_seq',
-      label: '序号',
-      minWidth: 56,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'seqSlot',
-    },
-    {
-      prop: 'stmtBegndate',
-      label: '对账日期',
-      minWidth: 200,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'reconDaySlot',
-    },
-    {
-      prop: 'insutypeText',
-      label: '险种',
-      minWidth: 220,
-      align: 'left',
-      headerAlign: 'center',
-      showOverflowTooltip: true,
-    },
-    {
-      prop: 'clrTypeText',
-      label: '业务类型',
-      minWidth: 96,
-      align: 'center',
-      headerAlign: 'center',
-    },
-    {
-      prop: 'medfeeSumamt',
-      label: '医疗费(可改)',
-      minWidth: 128,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'medfeeSlot',
-    },
-    {
-      prop: 'fundPaySumamt',
-      label: '基金(可改)',
-      minWidth: 120,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'fundSlot',
-    },
-    {
-      prop: 'cashPayamt',
-      label: '医保现金',
-      minWidth: 110,
-      align: 'right',
-      headerAlign: 'center',
-      slot: 'cashSlot',
-    },
-    {
-      prop: 'acctPay',
-      label: '个账(可改)',
-      minWidth: 120,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'acctSlot',
-    },
-    {
-      prop: 'setlCount',
-      label: '笔数(可改)',
-      minWidth: 120,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'setlCountSlot',
-    },
-    {
-      prop: 'status',
-      label: '状态',
-      minWidth: 96,
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'statusSlot',
-    },
-    {
-      prop: 'action',
-      label: '操作',
-      minWidth: 168,
-      fixed: 'right',
-      align: 'center',
-      headerAlign: 'center',
-      slot: 'actions',
-    },
-  ];
-});
+const editableAmtHint = computed(() => (amountsEditable.value ? '(可改)' : ''));
 
 const detailVisible = ref(false);
 const detailDialogTitle = ref('明细核对');
@@ -493,8 +331,8 @@ const detailList = ref<DailyMismatchDetail[]>([]);
 const detailResultDesc = ref('');
 /** 明细弹窗筛选：需关注（默认）/ 可忽略 / 全部 */
 const detailFilter = ref<'attention' | 'noise' | 'all'>('attention');
-/** 列表 | 左右对照 */
-const detailViewMode = ref<DetailCompareViewMode>('list');
+/** 列表 | 左右对照 | 上下双表（院内/医保） */
+const detailViewMode = ref<DetailDialogViewMode>('split');
 /** 当前选中结算号（字段对照 / 左右表联动） */
 const selectedSetlId = ref<string>('');
 
@@ -512,6 +350,46 @@ const detailFilteredList = computed(() => {
     return detailList.value.filter((row) => !isDetailAttention(row.kind));
   }
   return detailList.value;
+});
+
+/** 冠新式：院内侧有本地回执的差异行 */
+const detailHospitalPanelRows = computed(() =>
+  detailFilteredList.value.filter((row) => row.localExists !== false),
+);
+/** 冠新式：医保中心回写行（全量筛选结果） */
+const detailPlatformPanelRows = computed(() => detailFilteredList.value);
+
+const statusFilterCounts = computed(() => ({
+  all: tableData.value.length,
+  pending: tableData.value.filter((r) => r.status === RECON_STATUS.PENDING).length,
+  balanced: tableData.value.filter((r) => r.status === RECON_STATUS.BALANCED).length,
+  unbalanced: tableData.value.filter((r) => r.status === RECON_STATUS.UNBALANCED).length,
+}));
+
+const filteredFeeRows = computed(() => {
+  if (statusFilter.value === 'all') return tableData.value;
+  return tableData.value.filter((row) => row.status === statusFilter.value);
+});
+
+const browseFilteredRows = computed(() => {
+  const kw = browseKeyword.value.trim().toLowerCase();
+  return browseRows.value.filter((row) => {
+    if (browseRefdFilter.value !== 'all' && String(row.refdSetlFlag ?? '') !== browseRefdFilter.value) {
+      return false;
+    }
+    if (!kw) return true;
+    const hay = [
+      row.setlId,
+      row.mdtrtId,
+      row.psnNo,
+      row.psnName,
+      row.chrgBchno,
+      row.msgid,
+    ]
+      .map((v) => String(v ?? '').toLowerCase())
+      .join('|');
+    return hay.includes(kw);
+  });
 });
 
 const selectedDetail = computed(() => {
@@ -610,12 +488,12 @@ const unbalancedCount = computed(
   () => tableData.value.filter((row) => row.status === RECON_STATUS.UNBALANCED).length,
 );
 
-/** 查询结果 + 表尾合计行（改金额时随 data 重算） */
+/** 查询结果（含状态筛选）+ 表尾合计行 */
 const displayTableData = computed<DailyFeeRow[]>(() => {
-  if (!queried.value || tableData.value.length === 0) {
+  if (!queried.value || filteredFeeRows.value.length === 0) {
     return [];
   }
-  const rows = tableData.value;
+  const rows = filteredFeeRows.value;
   const summary: DailyFeeRow = {
     id: SUMMARY_ROW_ID,
     stmtBegndate: '',
@@ -630,6 +508,12 @@ const displayTableData = computed<DailyFeeRow[]>(() => {
     acctPay: sumMoney(rows, 'acctPay'),
     setlCount: sumSetlCount(rows),
     localSetlCount: rows.reduce((sum, row) => sum + (Number(row.localSetlCount) || 0), 0),
+    forwardSetlCount: rows.reduce((sum, row) => sum + (Number(row.forwardSetlCount) || 0), 0),
+    reverseSetlCount: rows.reduce((sum, row) => sum + (Number(row.reverseSetlCount) || 0), 0),
+    hifpPaySum: sumMoney(rows, 'hifpPaySum'),
+    hifmiPaySum: sumMoney(rows, 'hifmiPaySum'),
+    cvlservPaySum: sumMoney(rows, 'cvlservPaySum'),
+    othPaySum: sumMoney(rows, 'othPaySum'),
     status: RECON_STATUS.PENDING,
   };
   return [...rows, summary];
@@ -731,6 +615,12 @@ function mapSummaryToFeeRow(
     acctPay: toMoneyNumber(summary.acctPay),
     setlCount: Number(summary.setlCount ?? 0),
     localSetlCount: Number(summary.setlCount ?? 0),
+    forwardSetlCount: Number(summary.forwardSetlCount ?? 0),
+    reverseSetlCount: Number(summary.reverseSetlCount ?? 0),
+    hifpPaySum: toMoneyNumber(summary.hifpPaySum),
+    hifmiPaySum: toMoneyNumber(summary.hifmiPaySum),
+    cvlservPaySum: toMoneyNumber(summary.cvlservPaySum),
+    othPaySum: toMoneyNumber(summary.othPaySum),
     status: statusFromStmtRslt(local?.stmtRslt),
     resultDesc: local?.stmtRsltDscr || formatStmtRslt(local?.stmtRslt),
     localRecordId: local?.id,
@@ -830,6 +720,16 @@ async function loadFeeList() {
 }
 
 /** 点击查询 */
+/** 查询区重置：恢复默认筛选并作废列表 */
+function handleQueryReset() {
+  const d = props.initialReconDate?.trim() || defaultReconDate();
+  queryParams.dateRange = [d, d];
+  queryParams.clrType = props.defaultClrType ?? '11';
+  queryParams.sumMode = 'day';
+  statusFilter.value = 'all';
+  invalidateList();
+}
+
 function handleQuery() {
   void loadFeeList();
 }
@@ -889,6 +789,84 @@ function setDatePreset(preset: 'today' | 'yesterday' | 'week' | 'month' | 'lastM
   }
   emitReconDate();
   invalidateList();
+}
+
+/** 导出当前查询汇总表（不含合计行） */
+function handleExportCsv() {
+  if (tableData.value.length === 0) {
+    ElMessage.warning('暂无数据可导出');
+    return;
+  }
+  const [begin, end] = queryParams.dateRange ?? [];
+  const name = `医保日对账_${begin || ''}_${end || ''}.csv`.replaceAll('__', '_');
+  downloadDailyReconCsv(tableData.value, name);
+  ElMessage.success(`已导出 ${tableData.value.length} 行`);
+}
+
+/** 导出当前明细弹窗差异行 */
+function handleExportDetailCsv() {
+  if (detailList.value.length === 0) {
+    ElMessage.warning('暂无明细可导出');
+    return;
+  }
+  const label = detailRow.value
+    ? `${detailRow.value.insutypeText}_${detailRow.value.clrTypeText}`
+    : '明细';
+  downloadDetailMismatchCsv(detailList.value, `医保对账明细_${label}.csv`);
+  ElMessage.success(`已导出 ${detailList.value.length} 行明细`);
+}
+
+/** 打开对账明细浏览（本地结算正/反） */
+async function handleOpenBrowse() {
+  let begin: string;
+  let end: string;
+  try {
+    [begin, end] = requireDateRange();
+    requireContractBusNo();
+  } catch (error) {
+    ElMessage.warning(error instanceof Error ? error.message : '请先选择清算机构与日期');
+    return;
+  }
+  browseVisible.value = true;
+  browseLoading.value = true;
+  browseKeyword.value = '';
+  browseRefdFilter.value = 'all';
+  try {
+    browseRows.value = await previewReconDetailRowsApi({
+      contractBusNo: requireContractBusNo(),
+      begndate: begin,
+      enddate: end,
+      clrType: queryParams.clrType || undefined,
+    });
+  } catch (error) {
+    browseRows.value = [];
+    ElMessage.error(error instanceof Error ? error.message : '加载对账明细失败');
+  } finally {
+    browseLoading.value = false;
+  }
+}
+
+/** 从明细行定位汇总行并发起对总账 */
+async function handleBrowseReconcile(row: ReconDetailRow) {
+  const insutype = (row.insutype || '').trim();
+  const clrType = (row.clrType || queryParams.clrType || '').trim();
+  if (!queried.value) {
+    ElMessage.warning('请先点「查询」加载对总账列表');
+    return;
+  }
+  const feeRow = tableData.value.find(
+    (item) =>
+      (item.insutype || '') === insutype &&
+      (!clrType || (item.clrType || '') === clrType),
+  );
+  if (!feeRow) {
+    ElMessage.warning(
+      `未找到险种 ${formatInsutype(insutype)} / ${formatClrType(clrType || undefined)} 的汇总行，请先查询`,
+    );
+    return;
+  }
+  browseVisible.value = false;
+  await handleReconcileRow(feeRow);
 }
 
 /** 用 3201 出参更新行状态 */
@@ -953,12 +931,20 @@ async function handleReconcileRow(row: DailyFeeRow) {
     tableData.value = tableData.value.map((item) => (item.id === row.id ? next : item));
     emit('reconciled');
     if (next.status === RECON_STATUS.BALANCED) {
-      ElMessage.success(`${next.insutypeText}（${next.clrTypeText}）对账平`);
+      await ElMessageBox.alert(
+        `对账结果：平\n险种：${next.insutypeText}\n业务类型：${next.clrTypeText}${
+          next.resultDesc ? `\n说明：${next.resultDesc}` : ''
+        }`,
+        '医药机构费用结算对总账',
+        { type: 'success', confirmButtonText: '确定' },
+      );
     } else {
-      ElMessage.warning(
-        `${next.insutypeText}（${next.clrTypeText}）对账不平${
-          next.resultDesc ? `：${next.resultDesc}` : ''
-        }，正在对明细账…`,
+      await ElMessageBox.alert(
+        `对账结果：不平\n险种：${next.insutypeText}\n业务类型：${next.clrTypeText}${
+          next.resultDesc ? `\n说明：${next.resultDesc}` : ''
+        }\n将继续对明细账。`,
+        '医药机构费用结算对总账',
+        { type: 'warning', confirmButtonText: '确定' },
       );
       // 不平则自动 3202，拿到平台差异以便对齐口径
       reconciling.value = false;
@@ -1151,89 +1137,96 @@ onMounted(() => {
       'daily-ledger-list--placeholder': !queried && !loading,
     }"
   >
-    <TableLayout
-      class="daily-ledger-list__table !p-0"
-      :table-data="displayTableData"
-      :loading="loading || reconciling || detailReconciling"
+    <L2ListShell
+      class="daily-ledger-list__table"
       :total="queried ? tableData.length : 0"
-      :query-params="queryParams"
-      :form-items="formItems"
-      :table-columns="tableColumns"
-      :show-top-query="true"
-      :show-default-buttons="false"
       :show-pagination="false"
-      :border="false"
-      :stripe="false"
-      :max-height="compact ? 280 : 480"
-      :size="compact ? 'small' : 'default'"
-      :row-class-name="summaryRowClassName"
-      row-key="id"
-      @query="handleQuery"
     >
-      <template #contractSlot>
-        <ElSelect
-          v-model="contractBusNo"
-          class="recon-filter-control recon-filter-control--org"
-          placeholder="请选择清算机构"
-          filterable
-          :loading="loadingChargeTypes"
-          @change="handleContractChange"
+      <template #query>
+        <L2QueryBar
+          :searching="loading"
+          @search="handleQuery"
+          @reset="handleQueryReset"
         >
-          <ElOption
-            v-for="item in chargeTypeOptions"
-            :key="item.busNo"
-            :label="formatClearOrgOptionLabel(item.label, item.busNo)"
-            :value="item.busNo"
-          />
-        </ElSelect>
+          <L2QueryField label="清算机构">
+            <ElSelect
+              v-model="contractBusNo"
+              class="recon-filter-control recon-filter-control--org"
+              placeholder="请选择清算机构"
+              filterable
+              :loading="loadingChargeTypes"
+              @change="handleContractChange"
+            >
+              <ElOption
+                v-for="item in chargeTypeOptions"
+                :key="item.busNo"
+                :label="formatClearOrgOptionLabel(item.label, item.busNo)"
+                :value="item.busNo"
+              />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="对账日期">
+            <div class="flex flex-nowrap items-center gap-2">
+              <ElDatePicker
+                v-if="compact"
+                :model-value="queryParams.dateRange?.[0]"
+                type="date"
+                value-format="YYYY-MM-DD"
+                :clearable="false"
+                class="recon-filter-control recon-filter-control--date"
+                @update:model-value="handleCompactDateChange"
+              />
+              <ElDatePicker
+                v-else
+                :model-value="queryParams.dateRange"
+                type="daterange"
+                unlink-panels
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                :clearable="false"
+                class="recon-filter-control recon-filter-control--range"
+                @update:model-value="handleReconRangeChange"
+              />
+              <ElButtonGroup>
+                <ElButton @click="setDatePreset('yesterday')">昨天</ElButton>
+                <ElButton @click="setDatePreset('today')">今天</ElButton>
+                <ElButton v-if="!compact" @click="setDatePreset('week')">近7天</ElButton>
+                <ElButton v-if="!compact" @click="setDatePreset('month')">本月</ElButton>
+                <ElButton v-if="!compact" @click="setDatePreset('lastMonth')">上月</ElButton>
+              </ElButtonGroup>
+            </div>
+          </L2QueryField>
+          <L2QueryField label="业务类型">
+            <ElSelect
+              v-model="queryParams.clrType"
+              clearable
+              placeholder="全部"
+              class="recon-filter-control"
+              style="width: 120px"
+              @change="invalidateList"
+            >
+              <ElOption label="门诊" value="11" />
+              <ElOption label="住院" value="21" />
+            </ElSelect>
+          </L2QueryField>
+          <L2QueryField label="汇总方式">
+            <ElSelect
+              v-model="queryParams.sumMode"
+              placeholder="按天"
+              class="recon-filter-control"
+              style="width: 120px"
+              @change="invalidateList"
+            >
+              <ElOption label="按天" value="day" />
+              <ElOption label="按月" value="range" />
+            </ElSelect>
+          </L2QueryField>
+        </L2QueryBar>
       </template>
-
-      <template #reconDateSlot>
-        <div class="flex flex-nowrap items-center gap-2">
-          <ElDatePicker
-            v-if="compact"
-            :model-value="queryParams.dateRange?.[0]"
-            type="date"
-            value-format="YYYY-MM-DD"
-            :clearable="false"
-            class="recon-filter-control recon-filter-control--date"
-            @update:model-value="handleCompactDateChange"
-          />
-          <ElDatePicker
-            v-else
-            :model-value="queryParams.dateRange"
-            type="daterange"
-            value-format="YYYY-MM-DD"
-            range-separator="至"
-            start-placeholder="开始"
-            end-placeholder="结束"
-            :clearable="false"
-            class="recon-filter-control recon-filter-control--range"
-            @update:model-value="handleReconRangeChange"
-          />
-          <ElButtonGroup>
-            <ElButton @click="setDatePreset('yesterday')">昨天</ElButton>
-            <ElButton @click="setDatePreset('today')">今天</ElButton>
-            <ElButton v-if="!compact" @click="setDatePreset('week')">近7天</ElButton>
-            <ElButton v-if="!compact" @click="setDatePreset('month')">本月</ElButton>
-            <ElButton v-if="!compact" @click="setDatePreset('lastMonth')">上月</ElButton>
-          </ElButtonGroup>
-        </div>
-      </template>
-
-      <template #seqSlot="{ row }">
-        <span v-if="isSummaryRow(row)"></span>
-        <span v-else>{{ tableData.findIndex((item) => item.id === row.id) + 1 }}</span>
-      </template>
-
-      <template #reconDaySlot="{ row }">
-        <span v-if="isSummaryRow(row)"></span>
-        <span v-else>{{ formatDateRangeLabel(row.stmtBegndate, row.stmtEnddate) }}</span>
-      </template>
-
-      <template #reconActionsSlot>
+      <template #toolbar>
         <div class="flex flex-wrap items-center gap-2">
-          <ElButton type="primary" :loading="loading" @click="handleQuery">查询</ElButton>
           <span
             v-if="queried && unbalancedCount > 0"
             class="text-sm"
@@ -1258,142 +1251,372 @@ onMounted(() => {
           >
             {{ amountsEditable ? '锁定金额' : '改金额' }}
           </ElButton>
+          <ElButton
+            v-if="queried && !compact"
+            plain
+            :disabled="tableData.length === 0"
+            @click="handleExportCsv"
+          >
+            导出
+          </ElButton>
+          <ElButton v-if="!compact" plain :loading="browseLoading" @click="handleOpenBrowse">
+            对账明细
+          </ElButton>
+          <ElRadioGroup v-if="queried && !compact" v-model="statusFilter" class="ml-1">
+            <ElRadioButton value="all">全部 {{ statusFilterCounts.all }}</ElRadioButton>
+            <ElRadioButton value="pending">未对 {{ statusFilterCounts.pending }}</ElRadioButton>
+            <ElRadioButton value="balanced">已平 {{ statusFilterCounts.balanced }}</ElRadioButton>
+            <ElRadioButton value="unbalanced">
+              不平 {{ statusFilterCounts.unbalanced }}
+            </ElRadioButton>
+          </ElRadioGroup>
         </div>
       </template>
 
-      <template #medfeeSlot="{ row }">
-        <template v-if="isSummaryRow(row)">
-          <span class="daily-ledger-list__amt-text daily-ledger-list__summary-amt">{{
-            formatMoney(row.medfeeSumamt)
-          }}</span>
-        </template>
-        <ElInputNumber
-          v-else-if="compact || amountsEditable"
-          v-model="row.medfeeSumamt"
-          :precision="2"
-          :step="0.01"
-          :controls="false"
-          size="small"
-          class="daily-ledger-list__amt"
-        />
-        <span v-else class="daily-ledger-list__amt-text">{{ formatMoney(row.medfeeSumamt) }}</span>
-      </template>
-      <template #fundSlot="{ row }">
-        <template v-if="isSummaryRow(row)">
-          <span class="daily-ledger-list__amt-text daily-ledger-list__summary-amt">{{
-            formatMoney(row.fundPaySumamt)
-          }}</span>
-        </template>
-        <ElInputNumber
-          v-else-if="compact || amountsEditable"
-          v-model="row.fundPaySumamt"
-          :precision="2"
-          :step="0.01"
-          :controls="false"
-          size="small"
-          class="daily-ledger-list__amt"
-        />
-        <span v-else class="daily-ledger-list__amt-text">{{ formatMoney(row.fundPaySumamt) }}</span>
-      </template>
-      <template #cashSlot="{ row }">
-        <span
-          class="daily-ledger-list__amt-text"
-          :class="{ 'daily-ledger-list__summary-amt': isSummaryRow(row) }"
-          >{{ formatMoney(row.cashPayamt) }}</span
+      <ElTable
+        v-loading="loading || reconciling || detailReconciling"
+        class="l2-daily-ledger-table h-full"
+        :data="displayTableData"
+        border
+        stripe
+        row-key="id"
+        :max-height="compact ? 280 : 480"
+        :row-class-name="summaryRowClassName"
+        :header-cell-style="L2_TABLE_HEADER_CELL_STYLE"
+        :cell-style="L2_TABLE_CELL_STYLE"
+      >
+        <ElTableColumn
+          v-if="compact"
+          label="#"
+          width="40"
+          align="center"
+          header-align="center"
         >
-      </template>
-      <template #acctSlot="{ row }">
-        <template v-if="isSummaryRow(row)">
-          <span class="daily-ledger-list__amt-text daily-ledger-list__summary-amt">{{
-            formatMoney(row.acctPay)
-          }}</span>
-        </template>
-        <ElInputNumber
-          v-else-if="compact || amountsEditable"
-          v-model="row.acctPay"
-          :precision="2"
-          :step="0.01"
-          :controls="false"
-          size="small"
-          class="daily-ledger-list__amt"
+          <template #default="{ row }">
+            <span v-if="isSummaryRow(row)"></span>
+            <span v-else>{{ tableData.findIndex((item) => item.id === row.id) + 1 }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="序号"
+          width="52"
+          align="center"
+          header-align="center"
+        >
+          <template #default="{ row }">
+            <span v-if="isSummaryRow(row)"></span>
+            <span v-else>{{ tableData.findIndex((item) => item.id === row.id) + 1 }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="对账日期"
+          min-width="128"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">
+            <span v-if="isSummaryRow(row)"></span>
+            <span v-else>{{ formatDateRangeLabel(row.stmtBegndate, row.stmtEnddate) }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          prop="insutypeText"
+          label="险种"
+          :min-width="compact ? 100 : 120"
+          align="center"
+          header-align="center"
+          show-overflow-tooltip
         />
-        <span v-else class="daily-ledger-list__amt-text">{{ formatMoney(row.acctPay) }}</span>
-      </template>
-      <template #setlCountSlot="{ row }">
-        <template v-if="isSummaryRow(row)">
-          <span class="daily-ledger-list__amt-text daily-ledger-list__summary-amt">{{
-            row.setlCount
-          }}</span>
-        </template>
-        <template v-else>
-          <ElInputNumber
-            v-if="compact || amountsEditable"
-            v-model="row.setlCount"
-            :min="0"
-            :step="1"
-            :controls="false"
-            size="small"
-            class="daily-ledger-list__setl-count"
-            title="按平台明细笔数填写；本地缺收完即退测试单时可改大"
-          />
-          <span v-else class="daily-ledger-list__amt-text">{{ row.setlCount ?? '—' }}</span>
-          <div
-            v-if="row.setlCount !== row.localSetlCount"
-            class="text-xs"
-            style="color: var(--el-color-warning)"
-          >
-            本地 {{ row.localSetlCount }}
-          </div>
-        </template>
-      </template>
-
-      <template #statusSlot="{ row }">
-        <span v-if="isSummaryRow(row)"></span>
-        <ElTag v-else :type="statusTagType(row.status)" effect="light" size="small">
-          {{ formatReconStatusLabel(row.status) }}
-        </ElTag>
-      </template>
-
-      <template #actions="{ row }">
-        <div v-if="!isSummaryRow(row)" class="daily-ledger-list__actions">
-          <ElButton
-            v-if="row.status === RECON_STATUS.PENDING"
-            type="primary"
-            link
-            :loading="reconciling"
-            @click="handleReconcileRow(row)"
-          >
-            {{ compact ? '对账' : '发起对账' }}
-          </ElButton>
-          <ElButton
-            v-if="row.status === RECON_STATUS.UNBALANCED || row.status === RECON_STATUS.BALANCED"
-            type="primary"
-            link
-            :loading="reconciling"
-            @click="handleReconcileRow(row)"
-          >
-            {{ compact ? '重对' : '重新对账' }}
-          </ElButton>
-          <ElButton
-            v-if="row.status === RECON_STATUS.UNBALANCED && !isDetailDone(row.id)"
-            type="warning"
-            link
-            :loading="detailReconciling"
-            @click="handleDetailReconcile(row)"
-          >
-            {{ compact ? '明细' : '对明细账' }}
-          </ElButton>
-          <ElButton
-            v-if="row.status === RECON_STATUS.UNBALANCED && isDetailDone(row.id)"
-            type="primary"
-            link
-            @click="handleViewDetail(row)"
-          >
-            {{ compact ? '查看' : '查看明细' }}
-          </ElButton>
-        </div>
-      </template>
-    </TableLayout>
+        <ElTableColumn
+          v-if="!compact"
+          prop="clrTypeText"
+          label="业务"
+          width="64"
+          align="center"
+          header-align="center"
+        />
+        <ElTableColumn
+          label="医疗费"
+          :width="compact ? 78 : undefined"
+          :min-width="compact ? undefined : amountsEditable ? 118 : 100"
+          align="right"
+          header-align="center"
+        >
+          <template #header>
+            {{ compact ? '医疗费' : `医疗费${editableAmtHint}` }}
+          </template>
+          <template #default="{ row }">
+            <template v-if="isSummaryRow(row)">
+              <span class="daily-ledger-list__amt-text daily-ledger-list__summary-amt">{{
+                formatMoney(row.medfeeSumamt)
+              }}</span>
+            </template>
+            <ElInputNumber
+              v-else-if="compact || amountsEditable"
+              v-model="row.medfeeSumamt"
+              :precision="2"
+              :step="0.01"
+              :controls="false"
+              class="daily-ledger-list__amt"
+            />
+            <span v-else class="daily-ledger-list__amt-text">{{ formatMoney(row.medfeeSumamt) }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          align="right"
+          header-align="center"
+          :min-width="amountsEditable ? 110 : 92"
+        >
+          <template #header>基金{{ editableAmtHint }}</template>
+          <template #default="{ row }">
+            <template v-if="isSummaryRow(row)">
+              <span class="daily-ledger-list__amt-text daily-ledger-list__summary-amt">{{
+                formatMoney(row.fundPaySumamt)
+              }}</span>
+            </template>
+            <ElInputNumber
+              v-else-if="amountsEditable"
+              v-model="row.fundPaySumamt"
+              :precision="2"
+              :step="0.01"
+              :controls="false"
+              class="daily-ledger-list__amt"
+            />
+            <span v-else class="daily-ledger-list__amt-text">{{
+              formatMoney(row.fundPaySumamt)
+            }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="现金"
+          min-width="88"
+          align="right"
+          header-align="center"
+        >
+          <template #default="{ row }">
+            <span
+              class="daily-ledger-list__amt-text"
+              :class="{ 'daily-ledger-list__summary-amt': isSummaryRow(row) }"
+              >{{ formatMoney(row.cashPayamt) }}</span
+            >
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          align="right"
+          header-align="center"
+          :min-width="amountsEditable ? 110 : 92"
+        >
+          <template #header>个账{{ editableAmtHint }}</template>
+          <template #default="{ row }">
+            <template v-if="isSummaryRow(row)">
+              <span class="daily-ledger-list__amt-text daily-ledger-list__summary-amt">{{
+                formatMoney(row.acctPay)
+              }}</span>
+            </template>
+            <ElInputNumber
+              v-else-if="amountsEditable"
+              v-model="row.acctPay"
+              :precision="2"
+              :step="0.01"
+              :controls="false"
+              class="daily-ledger-list__amt"
+            />
+            <span v-else class="daily-ledger-list__amt-text">{{ formatMoney(row.acctPay) }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="正"
+          width="56"
+          align="center"
+          header-align="center"
+        >
+          <template #default="{ row }">
+            <span
+              class="daily-ledger-list__amt-text"
+              :class="{ 'daily-ledger-list__summary-amt': isSummaryRow(row) }"
+              >{{ row.forwardSetlCount ?? 0 }}</span
+            >
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="反"
+          width="56"
+          align="center"
+          header-align="center"
+        >
+          <template #default="{ row }">
+            <span
+              class="daily-ledger-list__amt-text"
+              :class="{ 'daily-ledger-list__summary-amt': isSummaryRow(row) }"
+              >{{ row.reverseSetlCount ?? 0 }}</span
+            >
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          align="center"
+          header-align="center"
+          :min-width="amountsEditable ? 100 : 72"
+        >
+          <template #header>笔数{{ editableAmtHint }}</template>
+          <template #default="{ row }">
+            <template v-if="isSummaryRow(row)">
+              <span class="daily-ledger-list__amt-text daily-ledger-list__summary-amt">{{
+                row.setlCount
+              }}</span>
+            </template>
+            <template v-else>
+              <ElInputNumber
+                v-if="amountsEditable"
+                v-model="row.setlCount"
+                :min="0"
+                :step="1"
+                :controls="false"
+                class="daily-ledger-list__setl-count"
+                title="按平台明细笔数填写；本地缺收完即退测试单时可改大"
+              />
+              <span v-else class="daily-ledger-list__amt-text">{{ row.setlCount ?? '--' }}</span>
+              <div
+                v-if="row.setlCount !== row.localSetlCount"
+                class="text-xs"
+                style="color: var(--el-color-warning)"
+              >
+                本地 {{ row.localSetlCount }}
+              </div>
+            </template>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="统筹"
+          min-width="80"
+          align="right"
+          header-align="center"
+        >
+          <template #default="{ row }">
+            <span
+              class="daily-ledger-list__amt-text"
+              :class="{ 'daily-ledger-list__summary-amt': isSummaryRow(row) }"
+              >{{ formatMoney(row.hifpPaySum) }}</span
+            >
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="大病"
+          min-width="72"
+          align="right"
+          header-align="center"
+        >
+          <template #default="{ row }">
+            <span
+              class="daily-ledger-list__amt-text"
+              :class="{ 'daily-ledger-list__summary-amt': isSummaryRow(row) }"
+              >{{ formatMoney(row.hifmiPaySum) }}</span
+            >
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="公务员"
+          min-width="72"
+          align="right"
+          header-align="center"
+        >
+          <template #default="{ row }">
+            <span
+              class="daily-ledger-list__amt-text"
+              :class="{ 'daily-ledger-list__summary-amt': isSummaryRow(row) }"
+              >{{ formatMoney(row.cvlservPaySum) }}</span
+            >
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="!compact"
+          label="其他"
+          min-width="72"
+          align="right"
+          header-align="center"
+        >
+          <template #default="{ row }">
+            <span
+              class="daily-ledger-list__amt-text"
+              :class="{ 'daily-ledger-list__summary-amt': isSummaryRow(row) }"
+              >{{ formatMoney(row.othPaySum) }}</span
+            >
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          label="状态"
+          :width="compact ? 64 : 72"
+          align="center"
+          header-align="center"
+          :fixed="compact ? undefined : 'right'"
+        >
+          <template #default="{ row }">
+            <span v-if="isSummaryRow(row)"></span>
+            <ElTag v-else :type="statusTagType(row.status)" effect="light">
+              {{ formatReconStatusLabel(row.status) }}
+            </ElTag>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          label="操作"
+          :width="compact ? 88 : 148"
+          align="center"
+          header-align="center"
+          :fixed="compact ? undefined : 'right'"
+        >
+          <template #default="{ row }">
+            <div v-if="!isSummaryRow(row)" class="daily-ledger-list__actions">
+              <ElButton
+                v-if="row.status === RECON_STATUS.PENDING"
+                type="primary"
+                link
+                :loading="reconciling"
+                @click="handleReconcileRow(row)"
+              >
+                {{ compact ? '对账' : '发起对账' }}
+              </ElButton>
+              <ElButton
+                v-if="row.status === RECON_STATUS.UNBALANCED || row.status === RECON_STATUS.BALANCED"
+                type="primary"
+                link
+                :loading="reconciling"
+                @click="handleReconcileRow(row)"
+              >
+                {{ compact ? '重对' : '重新对账' }}
+              </ElButton>
+              <ElButton
+                v-if="row.status === RECON_STATUS.UNBALANCED && !isDetailDone(row.id)"
+                type="warning"
+                link
+                :loading="detailReconciling"
+                @click="handleDetailReconcile(row)"
+              >
+                {{ compact ? '明细' : '对明细账' }}
+              </ElButton>
+              <ElButton
+                v-if="row.status === RECON_STATUS.UNBALANCED && isDetailDone(row.id)"
+                type="primary"
+                link
+                @click="handleViewDetail(row)"
+              >
+                {{ compact ? '查看' : '查看明细' }}
+              </ElButton>
+            </div>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <div v-if="!queried && !loading" class="daily-ledger-list__placeholder">
       <ElEmpty
@@ -1422,33 +1645,138 @@ onMounted(() => {
           v-if="detailList.length"
           class="mb-3 flex flex-wrap items-center justify-between gap-2"
         >
-          <ElRadioGroup v-model="detailFilter" size="small">
+          <ElRadioGroup v-model="detailFilter">
             <ElRadioButton value="attention"> 需关注 {{ detailAttentionCount }} </ElRadioButton>
             <ElRadioButton value="noise"> 可忽略 {{ detailNoiseCount }} </ElRadioButton>
             <ElRadioButton value="all"> 全部 {{ detailList.length }} </ElRadioButton>
           </ElRadioGroup>
-          <ElRadioGroup v-model="detailViewMode" size="small">
-            <ElRadioButton value="list">列表</ElRadioButton>
-            <ElRadioButton value="side">左右对照</ElRadioButton>
-          </ElRadioGroup>
+          <div class="flex flex-wrap items-center gap-2">
+            <ElRadioGroup v-model="detailViewMode">
+              <ElRadioButton value="split">院内|医保</ElRadioButton>
+              <ElRadioButton value="list">列表</ElRadioButton>
+              <ElRadioButton value="side">左右对照</ElRadioButton>
+            </ElRadioGroup>
+            <ElButton plain @click="handleExportDetailCsv">导出明细</ElButton>
+          </div>
+        </div>
+
+        <!-- 冠新式上下双表：院内记录 / 医保记录 -->
+        <div
+          v-if="detailViewMode === 'split' && detailList.length"
+          class="detail-split-panels flex flex-col gap-3"
+        >
+          <div class="detail-split-panel">
+            <div class="detail-split-panel__head">
+              <span class="font-medium">院内记录</span>
+              <span class="text-xs" style="color: var(--el-color-danger)">
+                （请根据提示信息处理异常数据）
+              </span>
+            </div>
+            <ElEmpty
+              v-if="detailHospitalPanelRows.length === 0"
+              description="没有查询到相关数据"
+              :image-size="56"
+            />
+            <ElTable
+              v-else
+              :data="detailHospitalPanelRows"
+              border
+              stripe
+              row-key="setlId"
+              max-height="240"
+              highlight-current-row
+              :current-row-key="selectedSetlId"
+              @row-click="selectDetailRow"
+              :header-cell-style="L2_TABLE_HEADER_CELL_STYLE"
+              :cell-style="L2_TABLE_CELL_STYLE"
+            >
+              <ElTableColumn prop="setlId" label="结算单号" min-width="200" show-overflow-tooltip />
+              <ElTableColumn prop="mdtrtId" label="医保就诊号" min-width="160" show-overflow-tooltip />
+              <ElTableColumn label="对账结果" width="72" align="center">
+                <template #default="{ row }">{{ formatStmtRslt(row.stmtRslt) }}</template>
+              </ElTableColumn>
+              <ElTableColumn prop="psnNo" label="人员编号" min-width="140" show-overflow-tooltip />
+              <ElTableColumn label="姓名" width="80" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.psnName || '—' }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="医疗费" width="88" align="right">
+                <template #default="{ row }">{{ formatMoney(row.localMedfeeSumamt) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="个账" width="80" align="right">
+                <template #default="{ row }">{{ formatMoney(row.localAcctPay) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="发送方流水号" min-width="160" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.msgid || '—' }}</template>
+              </ElTableColumn>
+            </ElTable>
+          </div>
+          <div class="detail-split-panel">
+            <div class="detail-split-panel__head">
+              <span class="font-medium">医保记录</span>
+              <span class="text-xs" style="color: var(--el-color-danger)">
+                （请根据提示信息处理异常数据）
+              </span>
+            </div>
+            <ElEmpty
+              v-if="detailPlatformPanelRows.length === 0"
+              description="没有查询到相关数据"
+              :image-size="56"
+            />
+            <ElTable
+              v-else
+              :data="detailPlatformPanelRows"
+              border
+              stripe
+              row-key="setlId"
+              max-height="240"
+              highlight-current-row
+              :current-row-key="selectedSetlId"
+              @row-click="selectDetailRow"
+              :header-cell-style="L2_TABLE_HEADER_CELL_STYLE"
+              :cell-style="L2_TABLE_CELL_STYLE"
+            >
+              <ElTableColumn label="操作" width="72" align="center" fixed="left">
+                <template #default="{ row }">
+                  <ElButton link type="primary" @click.stop="openDetailCompare(row)">
+                    对照
+                  </ElButton>
+                </template>
+              </ElTableColumn>
+              <ElTableColumn prop="mdtrtId" label="医保就诊号" min-width="160" show-overflow-tooltip />
+              <ElTableColumn prop="setlId" label="结算单号" min-width="200" show-overflow-tooltip />
+              <ElTableColumn label="对账结果" width="72" align="center">
+                <template #default="{ row }">{{ formatStmtRslt(row.stmtRslt) }}</template>
+              </ElTableColumn>
+              <ElTableColumn label="提示信息" min-width="180" show-overflow-tooltip>
+                <template #default="{ row }">
+                  {{ row.memo || row.kindLabel || formatDetailKindLabel(row.kind) || '—' }}
+                </template>
+              </ElTableColumn>
+              <ElTableColumn prop="psnNo" label="人员编号" min-width="140" show-overflow-tooltip />
+              <ElTableColumn label="退费标志" width="80" align="center">
+                <template #default="{ row }">{{ formatRefdFlag(row.refdSetlFlag) }}</template>
+              </ElTableColumn>
+            </ElTable>
+          </div>
         </div>
 
         <!-- 列表模式 -->
         <ElTable
-          v-if="detailViewMode === 'list' && detailFilteredList.length"
+          v-else-if="detailViewMode === 'list' && detailFilteredList.length"
           :data="detailFilteredList"
           border
           stripe
-          size="small"
           row-key="setlId"
           highlight-current-row
           :current-row-key="selectedSetlId"
           class="detail-mismatch-table"
           @row-click="selectDetailRow"
+          :header-cell-style="L2_TABLE_HEADER_CELL_STYLE"
+          :cell-style="L2_TABLE_CELL_STYLE"
         >
           <ElTableColumn label="分类" width="148" align="center">
             <template #default="{ row }">
-              <ElTag :type="detailKindTagType(row.kind)" size="small" effect="light">
+              <ElTag :type="detailKindTagType(row.kind)" effect="light">
                 {{ row.kindLabel || formatDetailKindLabel(row.kind) }}
               </ElTag>
             </template>
@@ -1512,7 +1840,7 @@ onMounted(() => {
           </ElTableColumn>
           <ElTableColumn label="操作" width="72" align="center" fixed="right">
             <template #default="{ row }">
-              <ElButton link type="primary" size="small" @click.stop="openDetailCompare(row)">
+              <ElButton link type="primary" @click.stop="openDetailCompare(row)">
                 对照
               </ElButton>
             </template>
@@ -1530,13 +1858,14 @@ onMounted(() => {
               :data="detailFilteredList"
               border
               stripe
-              size="small"
               row-key="setlId"
               highlight-current-row
               :current-row-key="selectedSetlId"
               max-height="280"
               class="detail-side-compare__table"
               @row-click="selectDetailRow"
+              :header-cell-style="L2_TABLE_HEADER_CELL_STYLE"
+              :cell-style="L2_TABLE_CELL_STYLE"
             >
               <ElTableColumn label="姓名" width="68" show-overflow-tooltip>
                 <template #default="{ row }">
@@ -1585,13 +1914,14 @@ onMounted(() => {
               :data="detailFilteredList"
               border
               stripe
-              size="small"
               row-key="setlId"
               highlight-current-row
               :current-row-key="selectedSetlId"
               max-height="280"
               class="detail-side-compare__table"
               @row-click="selectDetailRow"
+              :header-cell-style="L2_TABLE_HEADER_CELL_STYLE"
+              :cell-style="L2_TABLE_CELL_STYLE"
             >
               <ElTableColumn label="退费标志" width="72" align="center">
                 <template #default="{ row }">
@@ -1682,6 +2012,101 @@ onMounted(() => {
         <ElButton type="primary" @click="detailVisible = false">关闭</ElButton>
       </template>
     </AppDialog>
+
+    <!-- 对账明细浏览：本地结算正/反交易 -->
+    <AppDialog
+      v-model="browseVisible"
+      title="对账明细"
+      width="96%"
+      top="4vh"
+      class="browse-recon-dialog"
+    >
+      <template #default>
+        <div class="mb-3 flex flex-wrap items-center gap-2">
+          <ElInput
+            v-model="browseKeyword"
+            clearable
+            placeholder="结算号 / 就诊号 / 人员 / 批次 / 流水号"
+            class="recon-filter-control"
+            style="width: 280px"
+          />
+          <ElRadioGroup v-model="browseRefdFilter">
+            <ElRadioButton value="all">全部</ElRadioButton>
+            <ElRadioButton value="0">正交易</ElRadioButton>
+            <ElRadioButton value="1">反交易</ElRadioButton>
+          </ElRadioGroup>
+          <span class="text-sm" style="color: var(--el-text-color-secondary)">
+            共 {{ browseFilteredRows.length }} / {{ browseRows.length }} 笔
+          </span>
+        </div>
+        <div v-loading="browseLoading">
+          <ElEmpty
+            v-if="!browseLoading && browseFilteredRows.length === 0"
+            description="暂无本地结算明细"
+            :image-size="72"
+          />
+          <ElTable
+            v-else
+            :data="browseFilteredRows"
+            border
+            stripe
+            max-height="560"
+            row-key="setlId"
+            :header-cell-style="L2_TABLE_HEADER_CELL_STYLE"
+            :cell-style="L2_TABLE_CELL_STYLE"
+          >
+            <ElTableColumn label="交易标识" width="88" align="center">
+              <template #default="{ row }">
+                <ElTag
+                  :type="row.refdSetlFlag === '1' ? 'warning' : 'success'"
+                  effect="light"
+                >
+                  {{ formatRefdFlag(row.refdSetlFlag) }}
+                </ElTag>
+              </template>
+            </ElTableColumn>
+            <ElTableColumn label="业务类型" width="72" align="center">
+              <template #default="{ row }">
+                {{ row.source === 'IP' ? '住院' : '门诊' }}
+              </template>
+            </ElTableColumn>
+            <ElTableColumn prop="chrgBchno" label="收费批次号" min-width="160" show-overflow-tooltip />
+            <ElTableColumn prop="msgid" label="发送方流水号" min-width="180" show-overflow-tooltip />
+            <ElTableColumn prop="setlId" label="结算号" min-width="200" show-overflow-tooltip />
+            <ElTableColumn prop="mdtrtId" label="就诊号" min-width="160" show-overflow-tooltip />
+            <ElTableColumn label="姓名" width="80" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.psnName || '—' }}</template>
+            </ElTableColumn>
+            <ElTableColumn prop="psnNo" label="人员编号" min-width="140" show-overflow-tooltip />
+            <ElTableColumn label="结算时间" width="158" show-overflow-tooltip>
+              <template #default="{ row }">{{ row.setlTime || '—' }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="医疗费" width="96" align="right">
+              <template #default="{ row }">{{ formatMoney(Number(row.medfeeSumamt)) }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="基金" width="88" align="right">
+              <template #default="{ row }">{{ formatMoney(Number(row.fundPaySumamt)) }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="个账" width="88" align="right">
+              <template #default="{ row }">{{ formatMoney(Number(row.acctPay)) }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="现金" width="88" align="right">
+              <template #default="{ row }">{{ formatMoney(Number(row.psnCashPay)) }}</template>
+            </ElTableColumn>
+            <ElTableColumn label="操作" width="88" align="center" fixed="right">
+              <template #default="{ row }">
+                <ElButton link type="primary" @click="handleBrowseReconcile(row)">
+                  对总账
+                </ElButton>
+              </template>
+            </ElTableColumn>
+          </ElTable>
+        </div>
+      </template>
+      <template #footer>
+        <ElButton type="primary" @click="browseVisible = false">关闭</ElButton>
+      </template>
+    </AppDialog>
   </div>
 </template>
 
@@ -1703,6 +2128,14 @@ onMounted(() => {
   font-weight: 600;
   color: var(--el-color-danger);
   background-color: var(--el-color-danger-light-9);
+}
+
+.detail-split-panel__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin-bottom: 8px;
 }
 
 .detail-side-compare {
@@ -1758,7 +2191,7 @@ onMounted(() => {
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .detail-field-compare__table th,
@@ -1803,10 +2236,10 @@ onMounted(() => {
   display: none;
 }
 
-/* 筛选行：单行排列，不出现横向滚动；操作顶到最右 */
+/* 筛选行：优先单行，空间不足时换行，避免把表格挤出视口 */
 .daily-ledger-list__table :deep(.el-form) {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   width: 100%;
   overflow: visible;
@@ -1920,14 +2353,26 @@ onMounted(() => {
   width: 280px;
 }
 
+/* 全宽模式：表格可横向滚动，勿裁切右侧固定列 */
+.daily-ledger-list:not(.daily-ledger-list--compact) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.daily-ledger-list:not(.daily-ledger-list--compact) .daily-ledger-list__table {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 /* 对齐门诊挂号 history 列表视觉；勿用 height:100% 触发 Table 自测高度死循环 */
 .daily-ledger-list__table :deep(.vxe-grid) {
   --vxe-ui-table-border-color: #f0f4fa;
   --vxe-ui-table-header-background-color: #f7fafc;
   --vxe-ui-font-color: #1a2b3c;
-  --vxe-ui-font-size-small: 13px;
+  --vxe-ui-font-size-small: 14px;
   --vxe-ui-table-row-height-small: 34px;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .daily-ledger-list__table :deep(.vxe-table--header-wrapper) {
@@ -1936,7 +2381,7 @@ onMounted(() => {
 
 .daily-ledger-list__table :deep(.vxe-header--column) {
   height: 34px;
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 20px;
   color: #2c4054;
@@ -1945,8 +2390,11 @@ onMounted(() => {
 
 .daily-ledger-list__table :deep(.vxe-header--column .vxe-cell) {
   height: 34px;
-  padding: 6px 10px;
+  padding: 6px 8px;
   line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .daily-ledger-list__table :deep(.vxe-body--column) {
@@ -1988,25 +2436,25 @@ onMounted(() => {
 }
 
 .daily-ledger-list:not(.daily-ledger-list--compact) .daily-ledger-list__table :deep(.vxe-grid) {
-  --vxe-ui-font-size-small: 16px;
-  --vxe-ui-table-row-height-small: 48px;
-  font-size: 16px;
+  --vxe-ui-font-size-small: 14px;
+  --vxe-ui-table-row-height-small: 40px;
+  font-size: 14px;
 }
 
 .daily-ledger-list:not(.daily-ledger-list--compact)
   .daily-ledger-list__table
   :deep(.vxe-header--column) {
-  height: 48px;
-  font-size: 16px;
+  height: 40px;
+  font-size: 14px;
   font-weight: 600;
-  line-height: 24px;
+  line-height: 20px;
 }
 
 .daily-ledger-list:not(.daily-ledger-list--compact)
   .daily-ledger-list__table
   :deep(.vxe-body--column) {
-  height: 48px;
-  font-size: 17px;
+  height: 40px;
+  font-size: 14px;
 }
 
 .daily-ledger-list:not(.daily-ledger-list--compact)
@@ -2015,9 +2463,9 @@ onMounted(() => {
 .daily-ledger-list:not(.daily-ledger-list--compact)
   .daily-ledger-list__table
   :deep(.vxe-body--column .vxe-cell) {
-  height: 48px;
-  padding: 12px 10px;
-  line-height: 24px;
+  height: 40px;
+  padding: 8px;
+  line-height: 22px;
 }
 
 .daily-ledger-list__table :deep(.vxe-body--row) {
@@ -2042,7 +2490,7 @@ onMounted(() => {
 }
 
 .daily-ledger-list__amt {
-  width: 100px;
+  width: 92px;
 }
 
 .daily-ledger-list__amt-text {

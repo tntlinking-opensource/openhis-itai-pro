@@ -90,6 +90,7 @@ public interface InpatientRegistrationMapper {
      * @param admitSourceCodeOptions 入院类型下拉
      * @param admCondCodeOptions  患者病情下拉
      * @param readOnly            是否只读查看
+     * @param profileEditEnabled  是否允许登记后补录
      * @param switchToInsuranceEnabled 是否允许自费转医保
      * @param switchToSelfPayEnabled   是否允许医保转自费
      * @return 上下文响应
@@ -103,6 +104,7 @@ public interface InpatientRegistrationMapper {
         List<OptionDto> admitSourceCodeOptions,
         List<OptionDto> admCondCodeOptions,
         boolean readOnly,
+        boolean profileEditEnabled,
         boolean switchToInsuranceEnabled,
         boolean switchToSelfPayEnabled);
 
@@ -149,7 +151,7 @@ public interface InpatientRegistrationMapper {
      * 提交请求 → 修改患者档案命令（同身份证更新主档）。
      *
      * <p>以既有主档为底，叠写登记表单可编辑字段（姓名/性别/证件/电话/生日/婚姻/职业/现住址），
-     * 避免未在登记页展示的字段（血型、联系人等）被空值覆盖。</p>
+     * 避免未在登记页展示的字段（血型、联系人扩展等）被空值覆盖；联系人含地址 {@code linkAddr}。</p>
      *
      * @param request   登记请求
      * @param patientId 既有患者 ID

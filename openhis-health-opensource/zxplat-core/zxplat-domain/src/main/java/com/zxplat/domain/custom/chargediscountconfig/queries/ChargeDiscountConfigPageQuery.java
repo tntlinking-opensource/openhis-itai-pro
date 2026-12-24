@@ -18,6 +18,16 @@ public class ChargeDiscountConfigPageQuery extends AbstractPageQuery {
     private static final long serialVersionUID = 1L;
 
     /**
+     * 套餐名称模糊过滤（可空不限）。
+     */
+    private String packageName;
+
+    /**
+     * 套餐方案 code 过滤（可空不限）。
+     */
+    private String schemeEnum;
+
+    /**
      * 产品表名过滤（可空不限）。
      */
     private String productTable;
@@ -28,9 +38,14 @@ public class ChargeDiscountConfigPageQuery extends AbstractPageQuery {
     private String statusEnum;
 
     /**
-     * 行形态过滤：{@code CATEGORY} / {@code PRODUCT}（见 {@link com.zxplat.domain.share.constants.ChargeDiscountConfigConstants}）；空不限。
+     * 行形态过滤：{@code CATEGORY} / {@code PRODUCT}；空不限。
      */
     private String rowShape;
+
+    /**
+     * 关键字：匹配大类码或备注（可空不限）。
+     */
+    private String keyword;
 
     /**
      * 院区过滤（可空不限）。

@@ -9,9 +9,11 @@ import static com.zxplat.framework.core.application.util.StringUtils.isNotEmpty;
 
 import com.zxplat.plugin.chs.domain.inpatient.command.IpSettleChargeLine;
 import com.zxplat.plugin.chs.domain.outpatient.command.OpSettleChargeLine;
+import com.zxplat.plugin.chs.domain.share.constants.ChsInventoryConstants;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -25,7 +27,8 @@ import java.util.Set;
  *
  * <p>院内划价冲销在原行未上平台时，正负成对同批上传会触发长春
  * 「未查询到原费用流水号」。此时不传退单 {@code init_feedetl_sn}，只上传轧差后净量；
- * 被轧差吃掉的冲销行（及净量为 0 的原行）须本地记已上传，避免下次再当退单出站。
+ * 被轧差吃掉的冲销行（及净数量/净金额为 0 的原行）须本地记已上传，避免下次再当退单出站。
+ * 轧差后单价按净额重算，禁止沿用原单价导致 {@code det≠pric×cnt}。
  * 原行已在平台落库的退单仍保留负数行 + {@code init_feedetl_sn}。</p>
  */
 public final class ChsFeeUploadNettingSupport {
@@ -90,8 +93,13 @@ public final class ChsFeeUploadNettingSupport {
                 locallyClosedLines.add(refund);
             }
             markConsumed(consumedFeedetlSn, original.getFeedetlSn());
-            // 净量为 0：正负完全对冲，原行也只本地关闭
+            // 净数量为 0：正负完全对冲，原行也只本地关闭
             if (netCnt.signum() == 0) {
+                locallyClosedLines.add(original);
+                continue;
+            }
+            // Gate：净金额为 0 却仍有数量 → 禁止出站（历史 abs 丢符号会造成 0≠单价×数量）
+            if (netAmt.signum() == 0) {
                 locallyClosedLines.add(original);
                 continue;
             }
@@ -144,7 +152,13 @@ public final class ChsFeeUploadNettingSupport {
                 locallyClosedLines.add(refund);
             }
             markConsumed(consumedFeedetlSn, original.getFeedetlSn());
+            // 净数量为 0：正负完全对冲，原行也只本地关闭
             if (netCnt.signum() == 0) {
+                locallyClosedLines.add(original);
+                continue;
+            }
+            // Gate：净金额为 0 却仍有数量 → 禁止出站，避免费用分割失败
+            if (netAmt.signum() == 0) {
                 locallyClosedLines.add(original);
                 continue;
             }
@@ -275,9 +289,10 @@ public final class ChsFeeUploadNettingSupport {
         copy.setMedinsListCodg(original.getMedinsListCodg());
         copy.setItemName(original.getItemName());
         copy.setCatalogKind(original.getCatalogKind());
+        // Pre：金额/数量取轧差净量；单价按净额重算，禁止沿用原单价造成 det≠pric×cnt
         copy.setDetItemFeeSumamt(MonetaryAmountSupport.scaleCalc(netAmt));
         copy.setCnt(netCnt);
-        copy.setPric(original.getPric());
+        copy.setPric(repriceFromNet(netCnt, netAmt, original.getPric()));
         copy.setFeeOcurTime(original.getFeeOcurTime());
         copy.setDrordNo(original.getDrordNo());
         copy.setBilgDeptCodg(original.getBilgDeptCodg());
@@ -305,9 +320,10 @@ public final class ChsFeeUploadNettingSupport {
         copy.setInitFeedetlSn(null);
         copy.setMedListCodg(original.getMedListCodg());
         copy.setMedinsListCodg(original.getMedinsListCodg());
+        // Pre：金额/数量取轧差净量；单价按净额重算
         copy.setDetItemFeeSumamt(MonetaryAmountSupport.scaleCalc(netAmt));
         copy.setCnt(netCnt);
-        copy.setPric(original.getPric());
+        copy.setPric(repriceFromNet(netCnt, netAmt, original.getPric()));
         copy.setFeeOcurTime(original.getFeeOcurTime());
         copy.setRxno(original.getRxno());
         copy.setDiseCodg(original.getDiseCodg());
@@ -323,5 +339,28 @@ public final class ChsFeeUploadNettingSupport {
         copy.setSpec(original.getSpec());
         copy.setSpecUnt(original.getSpecUnt());
         return copy;
+    }
+
+    /**
+     * 轧差净量重算单价：|netAmt|/|netCnt|，保证 det = round(pric×cnt, 2)。
+     *
+     * @param netCnt       净数量（非 0）
+     * @param netAmt       净金额
+     * @param fallbackPric 无法重算时回落原单价
+     * @return 最多 6 位单价
+     */
+    private static BigDecimal repriceFromNet(
+            BigDecimal netCnt,
+            BigDecimal netAmt,
+            BigDecimal fallbackPric) {
+        // Gate：缺数量无法重算
+        if (netCnt == null || netCnt.signum() == 0) {
+            return SettlementFeeUnitConvertSupport.scalePlatformPric(fallbackPric);
+        }
+        BigDecimal absCnt = netCnt.abs();
+        BigDecimal absAmt = MonetaryAmountSupport.nullToZero(netAmt).abs();
+        // Pre：用绝对值平摊；符号留在数量与金额上
+        return SettlementFeeUnitConvertSupport.scalePlatformPric(
+            absAmt.divide(absCnt, ChsInventoryConstants.UPLOAD_PRICE_SCALE, RoundingMode.HALF_UP));
     }
 }

@@ -2,7 +2,7 @@
 
 > **限界上下文**：用药域 · 药品定义管理  
 > **聚合类型**：单表聚合（物理表 `med_medication_definition`）  
-> **版本**：v1.1.17（导入判重：旧编码优先，否则名称+规格+厂家主键）
+> **版本**：v1.1.23（一退两抗重点药旗；国基 UI 隐藏）
 
 ---
 
@@ -116,7 +116,7 @@ MedicationDefinition（聚合根，单表聚合）
 | 主键 | `id` | `Long` | 是 | 主键 |
 | 业务编码 | `bus_no`（`busNo`） | `String` | 是 | 药品编号（业务编码，由采番生成） |
 | 药品名称 | `name` | `String` | 是 | 药品名称 |
-| 适用范围 | `domain_enum`（`domainEnum`） | `Integer` | 否 | 适用范围 |
+| 适用范围 | `domain_enum`（`domainEnum`） | `String` | 否 | 适用范围编码；**创建/编辑写路径不落库**；产品维护页 **UI 隐藏**（无业务消费） |
 | 药品版本 | `version` | `String` | 否 | 药品版本 |
 | 英文药名 | `name_en`（`nameEn`） | `String` | 否 | 英文药名 |
 | 拼音码 | `py_str`（`pyStr`） | `String` | 否 | 药品名称拼音码 |
@@ -129,14 +129,16 @@ MedicationDefinition（聚合根，单表聚合）
 | 拆零单位 | `split_unit_code`（`splitUnitCode`） | `String` | 否 | 拆零单位 |
 | 销售单位 | `sales_unit_code`（`salesUnitCode`） | `String` | 否 | 销售单位 |
 | 库存单位 | `stock_unit_code`（`stockUnitCode`） | `String` | 否 | 库存单位 |
+| 默认加价倍率 | `default_markup_rate`（`defaultMarkupRate`） | `BigDecimal` | 否 | 进货/期初同意后批号售价=进价×本值；**空或 ≤1=不加价**；无分类写死回落。新建 UI 按分类预填（产品中草药 1.25；院点可追加西药/中成药等） |
 | 所含耗材 | `comprised_text`（`comprisedText`） | `String` | 否 | 所含耗材 |
 | 成分 | `ingredient` | `String` | 否 | 成分 |
 | 剂量形式 | `dose_from`（`doseFrom`） | `Integer` | 否 | 剂量形式（持久化字段名） |
 | 批准文号 | `approval_number`（`approvalNumber`） | `String` | 否 | 批准文号 |
 | 医保是否对码 | `yb_match_flag`（`ybMatchFlag`） | `Boolean` | 否 | 医保是否对码 |
 | 医保编码 | `yb_no`（`ybNo`） | `String` | 否 | 医保编码 |
+| 民族药类型 | `ethnic_medicine_type_code`（`ethnicMedicineTypeCode`） | `String` | 否 | 民族药类型 code：`ZI01`=藏药 / `ZI02`=蒙药 / `ZI03`=维药（对齐国家医保药品编码子类）；可空；落库以本字段为准。医保目录带入时前端可按医保码前缀快捷回填，可手改。**产品药典 UI 默认不展示**；院点（如通辽博德）经前端 override 打开筛选/列/维护 |
 | 药品性质 | `pharmacology_category_code`（`pharmacologyCategoryCode`） | `String` | 否 | 药品性质（术语 `medicine_properties`：普通/麻醉/毒性/精一/精二等）；**门诊分方特殊管理轨道以此为准**；勿与 `part_attribute_enum`（门诊拆分/拆零规则）混淆 |
-| 是否皮试 | `skin_test_flag`（`skinTestFlag`） | `Boolean` | 否 | 是否皮试 |
+| 是否皮试 | `skin_test_flag`（`skinTestFlag`） | `Boolean` | 否 | 药典皮试标记（**目录维护字段**）；医生站开立皮试**默认不选、须医生手勾**，**不**跟本字段预勾；医嘱是否皮试以 `MedicationRequest.skin_test_flag` 为准 |
 | 是否注射药物 | `inject_flag`（`injectFlag`） | `Boolean` | 否 | 是否为注射药物 |
 | 生产厂家 ID | `manufacturer_id`（`manufacturerId`） | `Long` | 否 | 生产厂家主键，关联 `cus_supplier.id`（`SupplierType.MANUFACTURER` / code=`1`）；展示名由应用层按 id 解析 `cus_supplier.name` |
 | 供应商 ID | `supply_id`（`supplyId`） | `Long` | 否 | 供应商 ID（进货供货方；与生产厂家分离；药品目录维护写路径不再写入） |
@@ -158,6 +160,7 @@ MedicationDefinition（聚合根，单表聚合）
 | 基药标识 | `basic_flag`（`basicFlag`） | `Boolean` | 否 | 基药标识 |
 | 国家重点监控药品 | `national_monitor_flag`（`nationalMonitorFlag`） | `Boolean` | 否 | 勾选=是；口径对齐基药标识 |
 | 集采药品 | `central_purchase_flag`（`centralPurchaseFlag`） | `Boolean` | 否 | 勾选=是；口径对齐基药标识 |
+| 一退两抗 | `one_retreat_two_anti_flag`（`oneRetreatTwoAntiFlag`） | `Boolean` | 否 | 勾选=是；口径对齐基药标识；进重点药筛选/统计 |
 | 住院临时医嘱拆分属性 | `tho_part_attribute_enum`（`thoPartAttributeEnum`） | `String` | 否 | 住院临时医嘱拆分属性编码 |
 | 剂量→拆零换算比 | `dose_unit_ratio`（`doseUnitRatio`） | `BigDecimal` | 否 | 剂量单位到拆零单位换算比 |
 | 采购→拆零换算比 | `purchase_unit_ratio`（`purchaseUnitRatio`） | `BigDecimal` | 否 | 采购单位到拆零单位换算比 |
@@ -390,7 +393,7 @@ MedicationDefinition（聚合根，单表聚合）
 
 #### 6.2.1 分页查询药品目录（`pageMedicationCatalog`）
 
-- **业务意义**：维护列表分页；两重重载：① `Specification` + `Pageable`（应用组装动态条件）；② `MedicationDefinitionCatalogPageQuery` + `Pageable`（维护页标准筛选）。
+- **业务意义**：维护列表分页；两重重载：① `Specification` + `Pageable`（应用组装动态条件）；② `MedicationDefinitionCatalogPageQuery` + `Pageable`（维护页标准筛选：分类 / 重点药类型 / 药品性质 / 发布状态 / 医保对码 / 医保编码模糊 / **民族药类型精确** / 操作人 / 关键字）。
 - **边界说明**：只读；映射 `MedicationDefinitionPageQueryModel`。
 - **过滤口径**：`keyword`、`categoryCode`、`keyDrugType`、可选 `statusEnum`（`ACTIVE`/`INACTIVE`；空=不限）；默认排除逻辑删除。
 - **返回约束**：`Page<MedicationDefinitionPageQueryModel>`。
@@ -478,9 +481,9 @@ MedicationDefinition（聚合根，单表聚合）
 
 #### 6.2.14 按重点药类型解析主键（`listIdsByKeyDrugType`）
 
-> **列表筛选口径**：药品目录与库存明细筛选项「重点药类型」入参 `keyDrugType`，枚举 `KeyDrugType`（`BASIC` / `NATIONAL_MONITOR` / `CENTRAL_PURCHASE` / `ANTIBIOTIC` / `NARCOTIC` / `PSYCH_ONE` / `PSYCH_TWO`）。前四类选中即筛对应布尔标识为 `true`；后三类筛 `pharmacology_category_code` 等值（术语 `medicine_properties`：麻醉 `2` / 精一 `4` / 精二 `5`）。
+> **列表筛选口径**：药品目录与库存明细筛选项「重点药类型」入参 `keyDrugType`，枚举 `KeyDrugType`（`BASIC` / `NATIONAL_MONITOR` / `CENTRAL_PURCHASE` / `ANTIBIOTIC` / `NARCOTIC` / `PSYCH_ONE` / `PSYCH_TWO`）。前四类选中即筛对应布尔标识为 `true`；后三类筛 `pharmacology_category_code` 等值（术语 `medicine_properties`：麻醉 `2` / 精一 `4` / 精二 `5`）。药品目录另支持 `ethnicMedicineTypeCode`（`ZI01`/`ZI02`/`ZI03` 精确等值）；产品 UI 默认不展示该筛选项。
 
-- **业务意义**：库存明细 / **AS-RPT-011** / 发药报表药品性质 / 处方点评特殊药等按重点药类型预解析目录主键（B.6.4：禁止他聚合 JOIN 药典表）。`keyDrugTypeCode` 对齐 `KeyDrugType`：`BASIC`→`basic_flag`；`NATIONAL_MONITOR`→`national_monitor_flag`；`CENTRAL_PURCHASE`→`central_purchase_flag`；`ANTIBIOTIC`→`antibiotic_flag`；`NARCOTIC`/`PSYCH_ONE`/`PSYCH_TWO`→`pharmacology_category_code`。仅未删除。
+- **业务意义**：库存明细 / **AS-RPT-011** / 发药报表药品性质 / 处方点评特殊药等按重点药类型预解析目录主键（B.6.4：禁止他聚合 JOIN 药典表）。`keyDrugTypeCode` 对齐 `KeyDrugType`：`BASIC`→`basic_flag`；`NATIONAL_MONITOR`→`national_monitor_flag`；`CENTRAL_PURCHASE`→`central_purchase_flag`；`ANTIBIOTIC`→`antibiotic_flag`；`ONE_RETREAT_TWO_ANTI`→`one_retreat_two_anti_flag`；`NARCOTIC`/`PSYCH_ONE`/`PSYCH_TWO`→`pharmacology_category_code`。仅未删除。
 - **边界说明**：空/未知 code 返回空列表（表示无命中，而非「不限」）。
 - **出参**：`List<Long>` 主键列表。
 - **实现锚点**：`MedicationDefinitionQueryService#listIdsByKeyDrugType`。
@@ -588,6 +591,8 @@ MedicationDefinition          ChargeItemDefinition        MedicationDefinitionQu
 | 最高零售价 | 可编辑 | 可编辑 | 可编辑 |
 | 厂家 / 批准文号等 | 可编辑 | 可编辑 | 可编辑 |
 
+> **UI / 快照边界（AS-BAS-CAT-001 BR-CAT-006）**：`chrgitmLv` 写入本聚合主档；**不**回写库存明细/入库快照历史等级。维护页 ElSelect 在 options/schema 刷新后须二次回写，避免「有值无文案」被误判未保存。
+
 应用层接口：`validateMedicationCatalogEdit` / 详情 DTO 回填 `editabilityCode`+`editabilityMessage`；`editMedicationCatalog` 写前执行 immutable 字段断言。
 
 **批号真实价格查询（维护页辅读）**：`MedicationCatalogAppService#listMedicationLotPrices` —— 按药品主键查询当前 ACTIVE 批号维 **`LOT_NUMBER_COST`（进价）** / **`LOT_NUMBER_PRICE`（售价）**；与详情中的采购参考价/销售参考价分离。`lotNumber` 可空（空=该药品全部批号）。
@@ -616,12 +621,17 @@ MedicationDefinition          ChargeItemDefinition        MedicationDefinitionQu
 - **维护页 UI 刻度（中药饮片）**：当 **`medication_category_code=4`（中草药）** 时，**采购参考价（进价）**允许 **展示与录入 3 位小数**（常量 `CHARGE_MONETARY_TCM_UNIT_PRICE_DISPLAY_SCALE` / 前端 `MONEY_TCM_UNIT_PRICE_DP`）；**销售参考价（售价）仍为 2 位**。西药/中成药等仍为 **2 位**展示。UI 3 位**不得**反推为售价或替代结算 2 位。批号进价 / 库房进价查询展示同进价三位口径；批号售价与收费不受影响。
 - **真正售卖/进货价**在批号维：**`LOT_NUMBER_COST`（进价）**、**`LOT_NUMBER_PRICE`（售价）**；目录页通过 `listMedicationLotPrices` 查询（**当前价**，BR-CHGDEF-QRY-004）。
 - **库房供应单据**（进货/出库/盘点/药房入库）选品与详情槽价计算之**读锚仅两档**：无批号取 **`PURCHASE`**，有批号取 **`LOT_NUMBER_COST`**。
-- 进货/期初同意后写入 **`LOT_NUMBER_COST`**（进价刻度）与 **`LOT_NUMBER_PRICE`（售价恒 ≤2 位占位）**；中草药同事务 AOP 再将批号售价覆盖为进价×1.25（两位）。包装价÷比除不尽**不**拒绝维护——收费侧 2 位 HALF_UP / BR-MON-PKG-001 消化。
+- 进货/期初同意后写入 **`LOT_NUMBER_COST`**（进价刻度）与 **`LOT_NUMBER_PRICE`（售价恒 ≤2 位占位）**；同事务产品 AOP（`HerbalInboundReceipt*` / `HerbalInventoryOpeningAspect`）按品规 **`default_markup_rate`** 抬批号售价（空或 ≤1 不加价；第三位起舍弃）。包装价÷比除不尽**不**拒绝维护——收费侧 2 位 HALF_UP / BR-MON-PKG-001 消化。
 
 ### 9.4 文档变更历史
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.1.23 | 2026-12-03 | **代码先行回写**：§3 增补 `one_retreat_two_anti_flag`；§6.2.14 `KeyDrugType.ONE_RETREAT_TWO_ANTI`；产品 UI 默认展示、国基 `medication-catalog-page.config` 隐藏；Flyway V5 + health-final V100 |
+| v1.1.22 | 2026-11-20 | **模式 B**：§9.1 补医保等级 UI 二次回写与库存快照边界（对齐 AS-BAS-CAT-001 v1.17 BR-CAT-006） |
+| v1.1.21 | 2026-11-16 | **代码先行回写**：§3 增补 `default_markup_rate`；§9.3 进货/期初加价改为只认本字段（去掉写死 ×1.25） |
+| v1.1.20 | 2026-11-14 | **代码先行回写**：§3 增补 `ethnic_medicine_type_code`（Flyway health V11）；§6.2.1 列表可按民族药类型精确筛；`domain_enum` 标明写路径不落库、产品 UI 隐藏；院点 UI 见通辽博德 `medication-catalog-page.config` override |
+| v1.1.19 | 2026-10-27 | **代码先行回写**：§3 `skin_test_flag` 改为目录维护字段，**不**驱动医生站选品预勾；对齐 **AS-OP/IP-DOR-003** / **DM-MED-003** |
 | v1.1.18 | 2026-10-10 | 代码先行回写 §9.3：售价落库/批号售价恒 2 位；中药仅进价 3 位；进货/期初售价占位不得写三位进价；除不尽不拦维护（对齐 BR-MON-001 / AS-BAS-CAT-001 BR-CAT-011） |
 | v1.1.17 | 2026-10-07 | 代码先行回写 §6.1.6：导入判重改为旧编码优先，否则名称+规格+厂家主键；文件内同键只保留首行（对齐 AS-BAS-CAT-002 v1.6） |
 | v1.1.16 | 2026-09-22 | §6.2.14：`KeyDrugType` 扩展麻醉/精一/精二（`pharmacology_category_code`）；§9.1：规格 `totalVolume` 锁定态改为可编辑（对齐 AS-BAS-CAT-001 BR-CAT-013） |

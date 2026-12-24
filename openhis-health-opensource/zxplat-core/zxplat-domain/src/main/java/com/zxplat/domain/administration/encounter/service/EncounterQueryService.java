@@ -11,16 +11,22 @@ import com.zxplat.domain.administration.encounter.entity.Encounter;
 import com.zxplat.domain.administration.encounter.entity.EncounterDiagnosis;
 import com.zxplat.domain.administration.encounter.entity.EncounterLocation;
 import com.zxplat.domain.administration.encounter.entity.EncounterParticipant;
+import com.zxplat.domain.administration.patient.entity.Patient;
 import com.zxplat.domain.administration.encounter.queries.EncounterProjectionQuery;
 import com.zxplat.domain.administration.encounter.queries.InpatientInOutDetailReportPageQuery;
 import com.zxplat.domain.administration.encounter.queries.HistoricalFollowUpEligibilityQuery;
 import com.zxplat.domain.administration.encounter.queries.MedicalTechWorkstationQueueQuery;
 import com.zxplat.domain.administration.encounter.queries.OutpatientDuplicateCheckQuery;
+import com.zxplat.domain.administration.encounter.queries.OutpatientLogReportPageQuery;
 import com.zxplat.domain.administration.encounter.queries.OutpatientRegistrationReportPageQuery;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientAutoRollEncounterQueryModel;
+import com.zxplat.domain.administration.encounter.queries.model.OutpatientLogQueryModel;
+import com.zxplat.domain.administration.encounter.queries.model.OutpatientLogReportLineQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterCompletionCheckQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterDetailQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterDiagnosisQueryModel;
+import com.zxplat.domain.administration.encounter.queries.model.EncounterPrimaryDiagnosisQueryModel;
+import com.zxplat.domain.administration.encounter.queries.model.InpatientAdmissionDischargeDiagnosisQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterLocationInfoQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterLocationQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.EncounterParticipantQueryModel;
@@ -28,6 +34,7 @@ import com.zxplat.domain.administration.encounter.queries.model.EncounterProject
 import com.zxplat.domain.administration.encounter.queries.model.EncounterSimpleQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientInOutDetailPersonTimesQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.InpatientInOutDetailReportLineQueryModel;
+import com.zxplat.domain.administration.encounter.queries.model.InpatientInOutDetailStayDaySourceQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.OpenInpatientLineQuery;
 import com.zxplat.domain.administration.encounter.queries.model.OutpatientDuplicateCheckQueryModel;
 import com.zxplat.domain.administration.encounter.queries.model.OutpatientRegistrationDetailStatsQueryModel;
@@ -50,6 +57,7 @@ import com.zxplat.domain.share.enums.EncounterActivityStatus;
 import com.zxplat.domain.share.enums.EncounterClass;
 import com.zxplat.domain.share.enums.EncounterParticipantRole;
 import com.zxplat.domain.share.enums.EncounterStatus;
+import com.zxplat.domain.share.enums.IptPatientDiseaseDiagType;
 import com.zxplat.domain.share.enums.LocationForm;
 import com.zxplat.domain.share.utils.EnumUtil;
 import com.zxplat.framework.core.application.exception.BusinessException;
@@ -67,6 +75,7 @@ import jakarta.persistence.criteria.CriteriaBuilder;
 import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -74,6 +83,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -330,6 +340,55 @@ public class EncounterQueryService {
     }
 
     /**
+     * 统计患者有效住院次数（IMP；未删除；状态为已真实办理）。
+     *
+     * <p>有效态见 {@link EncounterStatus#inpatientValidAdmissionStatusCodes()}；
+     * 不含待登记 {@code PLANNED}、取消 {@code CANCELLED}、错误录入等。</p>
+     *
+     * @param patientIds         患者主键集合（同身份证可多档合计）
+     * @param excludeEncounterId 排除的就诊（通常为当前登记线）；可空
+     * @return 历史有效次数（不含 exclude）；空入参返回 0
+     */
+    public int countValidInpatientAdmissions(Collection<Long> patientIds, Long excludeEncounterId) {
+        if (patientIds == null || patientIds.isEmpty()) {
+            return 0;
+        }
+        List<Long> ids = new ArrayList<>();
+        for (Long patientId : patientIds) {
+            if (patientId != null) {
+                ids.add(patientId);
+            }
+        }
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        List<String> validStatuses = EncounterStatus.inpatientValidAdmissionStatusCodes();
+        Specification<Encounter> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(root.get(FieldNameConstants.PATIENT_ID).in(ids));
+            predicates.add(cb.equal(root.get(FieldNameConstants.CLASS_ENUM), EncounterClass.IMP.getCode()));
+            predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+            predicates.add(root.get(FieldNameConstants.STATUS_ENUM).in(validStatuses));
+            if (excludeEncounterId != null) {
+                predicates.add(cb.notEqual(root.get(FieldNameConstants.ID), excludeEncounterId));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        return (int) encounterRepository.count(spec);
+    }
+
+    /**
+     * 本次住院次数 = 有效历史次数 + 1（登记弹窗/建档 {@code patnIptCnt} 同口径）。
+     *
+     * @param patientIds         患者主键集合
+     * @param excludeEncounterId 排除当前就诊；可空
+     * @return 至少为 1
+     */
+    public int resolveNextInpatientAdmissionCount(Collection<Long> patientIds, Long excludeEncounterId) {
+        return this.countValidInpatientAdmissions(patientIds, excludeEncounterId) + 1;
+    }
+
+    /**
      * 按主键加载指定就诊类别的详情（住院登记、门诊挂号等须与通用 {@link #mustGetEncounter(Long)} 隔离）。
      *
      * @param encounterId 就诊标识
@@ -446,6 +505,78 @@ public class EncounterQueryService {
     }
 
     /**
+     * 判断给定就诊集合中是否存在任一就诊落在指定病区（WARD 轨迹，含历史；软删过滤）。
+     *
+     * <p>供汇总单详情/越权断言：仅查入参就诊的位置轨迹，禁止为单号断言再扫全病区就诊。</p>
+     *
+     * @param encounterIds    待校验就诊主键；空则 false
+     * @param wardLocationIds 管辖病区 location id；空则 false
+     * @return 任一就诊存在未软删 WARD 轨迹且 locationId 命中病区集合时为 true
+     */
+    public boolean anyEncounterBelongsToWardLocations(
+        Collection<Long> encounterIds,
+        Collection<Long> wardLocationIds) {
+        return !this.retainEncounterIdsBelongingToWardLocations(encounterIds, wardLocationIds).isEmpty();
+    }
+
+    /**
+     * 从就诊集合中保留落在指定病区的就诊主键（WARD 轨迹，含历史；软删过滤）。
+     *
+     * <p>供 IF-IP-SUM-02：时段候选单号批量门控——只查候选发放行关联就诊，禁止扫全病区历史就诊。</p>
+     *
+     * @param encounterIds    待过滤就诊主键；空则空集
+     * @param wardLocationIds 管辖病区 location id；空则空集
+     * @return 命中病区的就诊主键集合（去重保序）
+     */
+    public Set<Long> retainEncounterIdsBelongingToWardLocations(
+        Collection<Long> encounterIds,
+        Collection<Long> wardLocationIds) {
+        LinkedHashSet<Long> retained = new LinkedHashSet<>();
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return retained;
+        }
+        if (wardLocationIds == null || wardLocationIds.isEmpty()) {
+            return retained;
+        }
+        LinkedHashSet<Long> wardIdSet = new LinkedHashSet<>();
+        for (Long wardId : wardLocationIds) {
+            if (wardId != null) {
+                wardIdSet.add(wardId);
+            }
+        }
+        if (wardIdSet.isEmpty()) {
+            return retained;
+        }
+        LinkedHashSet<Long> encounterIdSet = new LinkedHashSet<>();
+        for (Long encounterId : encounterIds) {
+            if (encounterId != null) {
+                encounterIdSet.add(encounterId);
+            }
+        }
+        if (encounterIdSet.isEmpty()) {
+            return retained;
+        }
+        List<EncounterLocation> rows = this.locationRepository.findAllByEncounterIdIn(encounterIdSet);
+        for (EncounterLocation row : rows) {
+            if (row == null || row.getEncounterId() == null || row.getLocationId() == null) {
+                continue;
+            }
+            // 软删轨迹不参与管辖病区可见性
+            if (Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            // 仅 WARD 形态；床位等子位置不单独当病区门控
+            if (!LocationForm.WARD.getCode().equals(row.getFormEnum())) {
+                continue;
+            }
+            if (wardIdSet.contains(row.getLocationId())) {
+                retained.add(row.getEncounterId());
+            }
+        }
+        return retained;
+    }
+
+    /**
      * 按病区位置主键反查曾挂靠该病区的就诊主键（WARD 轨迹，含已收口）。
      *
      * <p>供护士站汇总单列表按管辖病区收窄：发放行 {@code encounter_id} 与本结果求交后反查 {@code summary_no}。
@@ -558,6 +689,81 @@ public class EncounterQueryService {
     }
 
     /**
+     * 批量按角色优先级解析展示医生（ACTIVE 优先，否则末次 COMPLETED；同角色一条）。
+     *
+     * <p>供门住结算记录等报表：门诊优先接诊再挂号医生；住院优先主治再接诊再挂号医生。
+     * 角色列表空或某就诊无命中角色时不含该键。</p>
+     *
+     * @param encounterIds              就诊主键集合
+     * @param roleCodesInPriorityOrder  角色 code 优先级（先命中先生效）
+     * @return encounterId → practitionerId
+     */
+    public Map<Long, Long> mapDisplayPractitionerIdByEncounterIdsPreferringRoles(
+        Collection<Long> encounterIds,
+        List<String> roleCodesInPriorityOrder) {
+        Map<Long, Long> result = new HashMap<>();
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return result;
+        }
+        if (roleCodesInPriorityOrder == null || roleCodesInPriorityOrder.isEmpty()) {
+            return result;
+        }
+        List<String> roles = new ArrayList<>();
+        for (String roleCode : roleCodesInPriorityOrder) {
+            String trimmed = StringUtils.trimToNull(roleCode);
+            if (trimmed != null) {
+                roles.add(trimmed);
+            }
+        }
+        // Gate：无有效角色 → 空 Map，禁止误扫参与者
+        if (roles.isEmpty()) {
+            return result;
+        }
+        List<EncounterParticipant> displayRows =
+            this.listDisplayParticipantEntitiesByEncounterIds(encounterIds);
+        if (displayRows == null || displayRows.isEmpty()) {
+            return result;
+        }
+        Map<Long, Map<String, Long>> practitionerByEncounterAndRole = new HashMap<>();
+        for (EncounterParticipant row : displayRows) {
+            if (row == null || row.getEncounterId() == null || row.getPractitionerId() == null) {
+                continue;
+            }
+            String roleCode = StringUtils.trimToNull(row.getRoleCode());
+            if (roleCode == null) {
+                continue;
+            }
+            Map<String, Long> byRole = practitionerByEncounterAndRole.get(row.getEncounterId());
+            if (byRole == null) {
+                byRole = new HashMap<>();
+                practitionerByEncounterAndRole.put(row.getEncounterId(), byRole);
+            }
+            // 同角色展示行已由 listDisplay 收口为一条；后写不覆盖
+            if (!byRole.containsKey(roleCode)) {
+                byRole.put(roleCode, row.getPractitionerId());
+            }
+        }
+        for (Map.Entry<Long, Map<String, Long>> encounterEntry : practitionerByEncounterAndRole.entrySet()) {
+            if (encounterEntry == null || encounterEntry.getKey() == null) {
+                continue;
+            }
+            Map<String, Long> byRole = encounterEntry.getValue();
+            if (byRole == null || byRole.isEmpty()) {
+                continue;
+            }
+            for (String preferredRole : roles) {
+                Long practitionerId = byRole.get(preferredRole);
+                // 命中优先角色即定稿，不再看更低优先级
+                if (practitionerId != null) {
+                    result.put(encounterEntry.getKey(), practitionerId);
+                    break;
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
      * 门诊收银/退费队列：按 AMB、会话机构与就诊开始时段收敛就诊主键（不含患者文本关键字）。
      *
      * @param organizationId 会话机构；{@code null} 时不按机构收窄
@@ -584,6 +790,45 @@ public class EncounterQueryService {
         }
         if (endDate != null) {
             predicates.add(cb.lessThanOrEqualTo(root.get(FieldNameConstants.START_TIME), endDate));
+        }
+        cq.where(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
+        List<Long> ids = this.entityManager.createQuery(cq).getResultList();
+        if (ids == null || ids.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return IdInQueryChunkSupport.distinctNonNullIds(ids);
+    }
+
+    /**
+     * 门诊自动提交归档候选：AMB 且接诊时间落在闭区间内的就诊主键。
+     *
+     * <p>供病例自动提交 Job 使用：上界一般为「当前 − 24h」，下界为回看窗口，避免全历史扫描。</p>
+     *
+     * @param receptionFromInclusive 接诊时间下界（含）；{@code null} 时不设下界
+     * @param receptionToInclusive   接诊时间上界（含）；{@code null} 时返回空列表
+     * @return 去重后的就诊主键；无匹配时空列表
+     */
+    public List<Long> listAmbEncounterIdsByReceptionTimeBetween(
+            LocalDateTime receptionFromInclusive,
+            LocalDateTime receptionToInclusive) {
+        // 无上界则无法判定「已满自动提交时限」，直接空结果
+        if (receptionToInclusive == null) {
+            return Collections.emptyList();
+        }
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Long> cq = cb.createQuery(Long.class);
+        Root<Encounter> root = cq.from(Encounter.class);
+        cq.select(root.get(FieldNameConstants.ID));
+        List<jakarta.persistence.criteria.Predicate> predicates = new ArrayList<>();
+        predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+        predicates.add(cb.equal(root.get(FieldNameConstants.CLASS_ENUM), EncounterClass.AMB.getCode()));
+        predicates.add(cb.isNotNull(root.get(FieldNameConstants.RECEPTION_TIME)));
+        predicates.add(cb.lessThanOrEqualTo(
+                root.get(FieldNameConstants.RECEPTION_TIME), receptionToInclusive));
+        // 回看下界：只扫刚过期窗口，降低历史噪声
+        if (receptionFromInclusive != null) {
+            predicates.add(cb.greaterThanOrEqualTo(
+                    root.get(FieldNameConstants.RECEPTION_TIME), receptionFromInclusive));
         }
         cq.where(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
         List<Long> ids = this.entityManager.createQuery(cq).getResultList();
@@ -624,6 +869,32 @@ public class EncounterQueryService {
             cb.isFalse(root.get(FieldNameConstants.IS_DELETED)),
             cb.equal(root.get(FieldNameConstants.CLASS_ENUM), EncounterClass.IMP.getCode()),
             cb.equal(root.get(FieldNameConstants.ORGANIZATION_ID), organizationId));
+        return this.collectEncounterIds(this.encounterRepository.findAll(specification));
+    }
+
+    /**
+     * 住院手麻工作站：按多个入院科室收窄 IMP 就诊主键。
+     *
+     * @param organizationIds 入院科室主键集合
+     * @return 命中就诊主键；空入参返回空列表
+     */
+    public List<Long> listInpatientImpEncounterIdsByOrganizations(Collection<Long> organizationIds) {
+        if (organizationIds == null || organizationIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        LinkedHashSet<Long> distinct = new LinkedHashSet<>();
+        for (Long organizationId : organizationIds) {
+            if (organizationId != null) {
+                distinct.add(organizationId);
+            }
+        }
+        if (distinct.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Specification<Encounter> specification = (root, criteriaQuery, cb) -> cb.and(
+            cb.isFalse(root.get(FieldNameConstants.IS_DELETED)),
+            cb.equal(root.get(FieldNameConstants.CLASS_ENUM), EncounterClass.IMP.getCode()),
+            root.get(FieldNameConstants.ORGANIZATION_ID).in(distinct));
         return this.collectEncounterIds(this.encounterRepository.findAll(specification));
     }
 
@@ -753,6 +1024,35 @@ public class EncounterQueryService {
     }
 
     /**
+     * 保留 IMP 未删就诊主键（报表日窗 distinct 后的二次过滤）。
+     *
+     * <p>仓储侧 {@code id IN + class_enum=IMP}，禁止先装 AMB+IMP 全量实体再内存滤。</p>
+     *
+     * @param encounterIds 候选就诊主键
+     * @return 过滤后列表（稳定去重顺序）
+     */
+    public List<Long> filterInpatientImpEncounterIds(Collection<Long> encounterIds) {
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        LinkedHashSet<Long> distinct = new LinkedHashSet<>();
+        for (Long id : encounterIds) {
+            if (id != null) {
+                distinct.add(id);
+            }
+        }
+        if (distinct.isEmpty()) {
+            return Collections.emptyList();
+        }
+        // Pre：分批 IN + class 下推，十月窗 AMB 上千时避免全量 Encounter 水合
+        List<Encounter> rows = IdInQueryChunkSupport.loadByIdInChunks(
+            distinct,
+            chunkIds -> this.encounterRepository.findAllByIdInAndClassEnum(
+                new LinkedHashSet<>(chunkIds), EncounterClass.IMP.getCode()));
+        return this.collectEncounterIds(rows);
+    }
+
+    /**
      * 体检收银队列：按 PE、会话机构与就诊开始时段收敛就诊主键（不含患者文本关键字）。
      *
      * @param organizationId 会话机构；{@code null} 时不按机构收窄
@@ -832,6 +1132,61 @@ public class EncounterQueryService {
             cb.equal(root.get(FieldNameConstants.CLASS_ENUM), EncounterClass.IMP.getCode()),
             root.get(FieldNameConstants.STATUS_ENUM).in(this.pharmacyQueueVisibleEncounterStatusCodes()));
         return this.collectEncounterIds(this.encounterRepository.findAll(specification));
+    }
+
+    /**
+     * 按入院 {@code start_time} 闭区间收窄就诊主键（住院发药患者队列日窗；AS-IP-PHA-001）。
+     *
+     * <p>起止皆空则原样返回；仅一侧有值则只施该侧；{@code start_time} 为空的脏行不入结果。</p>
+     *
+     * @param encounterIds   候选就诊主键
+     * @param startInclusive 入院日起（含）；可空
+     * @param endInclusive   入院日止（含，通常 23:59:59）；可空
+     * @return 落在入院日窗内的主键（保持入参相对顺序）
+     */
+    public List<Long> filterEncounterIdsByAdmissionStartTimeWindow(
+        Collection<Long> encounterIds,
+        LocalDateTime startInclusive,
+        LocalDateTime endInclusive) {
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        if (startInclusive == null && endInclusive == null) {
+            return new ArrayList<>(encounterIds);
+        }
+        LinkedHashSet<Long> distinct = new LinkedHashSet<>();
+        for (Long id : encounterIds) {
+            if (id != null) {
+                distinct.add(id);
+            }
+        }
+        if (distinct.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Specification<Encounter> specification = (root, criteriaQuery, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(root.get(FieldNameConstants.ID).in(distinct));
+            predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+            predicates.add(cb.isNotNull(root.get(FieldNameConstants.START_TIME)));
+            if (startInclusive != null) {
+                predicates.add(cb.greaterThanOrEqualTo(
+                    root.get(FieldNameConstants.START_TIME), startInclusive));
+            }
+            if (endInclusive != null) {
+                predicates.add(cb.lessThanOrEqualTo(
+                    root.get(FieldNameConstants.START_TIME), endInclusive));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        LinkedHashSet<Long> hitIds = new LinkedHashSet<>(
+            this.collectEncounterIds(this.encounterRepository.findAll(specification)));
+        List<Long> ordered = new ArrayList<>();
+        for (Long id : encounterIds) {
+            if (id != null && hitIds.contains(id)) {
+                ordered.add(id);
+            }
+        }
+        return ordered;
     }
 
     /**
@@ -1458,6 +1813,237 @@ public class EncounterQueryService {
     }
 
     /**
+     * 批量解析就诊主诊断摘要（优先 {@code primaryFlag}，否则 rank 最小未软删行）。
+     *
+     * <p>供住院日结按患者导出「病种」等只读展示；不读病案首页。</p>
+     *
+     * @param encounterIds 就诊主键集合
+     * @return encounterId → 主诊断摘要；无诊断行则不含该键
+     */
+    public Map<Long, EncounterPrimaryDiagnosisQueryModel> mapPrimaryDiagnosisByEncounterIds(
+        Collection<Long> encounterIds) {
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        LinkedHashSet<Long> unique = new LinkedHashSet<>();
+        for (Long encounterId : encounterIds) {
+            if (encounterId != null) {
+                unique.add(encounterId);
+            }
+        }
+        if (unique.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<EncounterDiagnosis> rows = this.diagnosisRepository.findAllByEncounterIdIn(unique);
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, EncounterPrimaryDiagnosisQueryModel> primaryByEncounter = new HashMap<>();
+        Map<Long, EncounterPrimaryDiagnosisQueryModel> firstByEncounter = new HashMap<>();
+        for (EncounterDiagnosis row : rows) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            // 软删不参与主诊展示
+            if (Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            EncounterPrimaryDiagnosisQueryModel hint = new EncounterPrimaryDiagnosisQueryModel();
+            hint.setEncounterId(row.getEncounterId());
+            hint.setConditionDefinitionId(row.getConditionDefinitionId());
+            hint.setDescription(StringUtils.trimToNull(row.getDescription()));
+            Long encounterId = row.getEncounterId();
+            if (Boolean.TRUE.equals(row.getPrimaryFlag())) {
+                primaryByEncounter.put(encounterId, hint);
+                continue;
+            }
+            // 非主：仅记首条作回落（与 med_type 批量解析同构）
+            if (!firstByEncounter.containsKey(encounterId)) {
+                firstByEncounter.put(encounterId, hint);
+            }
+        }
+        Map<Long, EncounterPrimaryDiagnosisQueryModel> out = new HashMap<>(unique.size() * 2);
+        for (Long encounterId : unique) {
+            EncounterPrimaryDiagnosisQueryModel primary = primaryByEncounter.get(encounterId);
+            if (primary != null) {
+                out.put(encounterId, primary);
+                continue;
+            }
+            EncounterPrimaryDiagnosisQueryModel first = firstByEncounter.get(encounterId);
+            if (first != null) {
+                out.put(encounterId, first);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 批量解析住院就诊入院/出院主诊断（AS-RPT-010 回落源；优先真源见病案首页）。
+     *
+     * <p>入院仅显式入院类型（{@code 31}/{@code 3}）；出院仅显式出院类型（{@code 1}/中医出院类）。
+     * <strong>禁止</strong>用任意主诊互抄凑列：没有对应分型就空。各侧优先 {@code primaryFlag}，否则 {@code rank}/id 首条。</p>
+     *
+     * @param encounterIds 就诊主键集合
+     * @return encounterId → 入院/出院主诊投影；两侧皆空则不含该键
+     */
+    public Map<Long, InpatientAdmissionDischargeDiagnosisQueryModel> mapAdmissionDischargePrimaryDiagnosisByEncounterIds(
+        Collection<Long> encounterIds) {
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        LinkedHashSet<Long> unique = new LinkedHashSet<>();
+        for (Long encounterId : encounterIds) {
+            // 跳过空主键，避免批量 in 含 null
+            if (encounterId != null) {
+                unique.add(encounterId);
+            }
+        }
+        if (unique.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<EncounterDiagnosis> rows = this.diagnosisRepository.findAllByEncounterIdIn(unique);
+        // 无任何诊断行：整批空
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, List<EncounterDiagnosis>> rowsByEncounter = new HashMap<>();
+        for (EncounterDiagnosis row : rows) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            // 软删诊断不参与入出报表展示
+            if (Boolean.TRUE.equals(row.getIsDeleted())) {
+                continue;
+            }
+            rowsByEncounter
+                .computeIfAbsent(row.getEncounterId(), ignored -> new ArrayList<>())
+                .add(row);
+        }
+        Map<Long, InpatientAdmissionDischargeDiagnosisQueryModel> out = new HashMap<>(unique.size() * 2);
+        for (Long encounterId : unique) {
+            List<EncounterDiagnosis> encounterRows = rowsByEncounter.get(encounterId);
+            // 该就诊无有效诊断行则跳过
+            if (encounterRows == null || encounterRows.isEmpty()) {
+                continue;
+            }
+            // 入院/出院各自只取对应分型；无分型则该侧空，禁止互抄
+            EncounterDiagnosis admissionPrimary = this.pickTypedPrimaryDiagnosis(encounterRows, true);
+            EncounterDiagnosis dischargePrimary = this.pickTypedPrimaryDiagnosis(encounterRows, false);
+            // 两侧皆无：不占 Map 键
+            if (admissionPrimary == null && dischargePrimary == null) {
+                continue;
+            }
+            InpatientAdmissionDischargeDiagnosisQueryModel model =
+                new InpatientAdmissionDischargeDiagnosisQueryModel();
+            model.setEncounterId(encounterId);
+            // 有入院分型主诊才写入院字段
+            if (admissionPrimary != null) {
+                model.setAdmissionConditionDefinitionId(admissionPrimary.getConditionDefinitionId());
+                model.setAdmissionDescription(StringUtils.trimToNull(admissionPrimary.getDescription()));
+            }
+            // 有出院分型主诊才写出院字段
+            if (dischargePrimary != null) {
+                model.setDischargeConditionDefinitionId(dischargePrimary.getConditionDefinitionId());
+                model.setDischargeDescription(StringUtils.trimToNull(dischargePrimary.getDescription()));
+            }
+            out.put(encounterId, model);
+        }
+        return out;
+    }
+
+    /**
+     * 在显式入院或出院类型范围内挑选主诊断行。
+     *
+     * @param rows           就诊全部有效诊断行
+     * @param admissionScope true=入院类型；false=出院类型
+     * @return 范围内主诊行；无则 null
+     */
+    private EncounterDiagnosis pickTypedPrimaryDiagnosis(
+        List<EncounterDiagnosis> rows,
+        boolean admissionScope) {
+        List<EncounterDiagnosis> scoped = new ArrayList<>();
+        for (EncounterDiagnosis row : rows) {
+            IptPatientDiseaseDiagType type = this.parseIptDiagType(row.getDiagTypeCode());
+            // 无法解析类型：不进显式分型桶
+            if (type == null) {
+                continue;
+            }
+            // 入院桶只收入院/初步；出院桶只收出院/中医出院类
+            if (admissionScope) {
+                if (!this.isAdmissionIptDiagType(type)) {
+                    continue;
+                }
+            } else if (!this.isDischargeIptDiagType(type)) {
+                continue;
+            }
+            scoped.add(row);
+        }
+        return this.pickPrimaryFromSorted(scoped);
+    }
+
+    /**
+     * 排序后取 primaryFlag 行，否则首条。
+     *
+     * @param scoped 候选行（可空）
+     * @return 主诊；空列表则 null
+     */
+    private EncounterDiagnosis pickPrimaryFromSorted(List<EncounterDiagnosis> scoped) {
+        // 范围空：无主诊
+        if (scoped == null || scoped.isEmpty()) {
+            return null;
+        }
+        scoped.sort(Comparator
+            .comparing(EncounterDiagnosis::getRank, Comparator.nullsLast(Comparator.naturalOrder()))
+            .thenComparing(EncounterDiagnosis::getId, Comparator.nullsLast(Comparator.naturalOrder())));
+        for (EncounterDiagnosis row : scoped) {
+            // 主诊标记命中即定为主诊
+            if (Boolean.TRUE.equals(row.getPrimaryFlag())) {
+                return row;
+            }
+        }
+        return scoped.get(0);
+    }
+
+    /**
+     * 解析住院疾病诊断类型枚举。
+     *
+     * @param diagTypeCode 类型 code
+     * @return 枚举；空或非法为 null
+     */
+    private IptPatientDiseaseDiagType parseIptDiagType(String diagTypeCode) {
+        String code = StringUtils.trimToNull(diagTypeCode);
+        // 空码无法解析
+        if (code == null) {
+            return null;
+        }
+        return EnumUtil.fromCode(IptPatientDiseaseDiagType.class, code);
+    }
+
+    /**
+     * 是否为出院侧诊断类型（含中医出院类）。
+     *
+     * @param type 诊断类型
+     * @return 出院类型为 true
+     */
+    private boolean isDischargeIptDiagType(IptPatientDiseaseDiagType type) {
+        return type == IptPatientDiseaseDiagType.DISCHARGE
+            || type == IptPatientDiseaseDiagType.TCM_DISCHARGE_NAME
+            || type == IptPatientDiseaseDiagType.TCM_DISCHARGE_MAIN_DISEASE
+            || type == IptPatientDiseaseDiagType.TCM_DISCHARGE_MAIN_PATTERN;
+    }
+
+    /**
+     * 是否为入院侧诊断类型（入院/初步）。
+     *
+     * @param type 诊断类型
+     * @return 入院类型为 true
+     */
+    private boolean isAdmissionIptDiagType(IptPatientDiseaseDiagType type) {
+        return type == IptPatientDiseaseDiagType.ADMISSION
+            || type == IptPatientDiseaseDiagType.ADMISSION_PRELIMINARY;
+    }
+
+    /**
      * 按医保医疗类别与就诊范围列出未软删就诊诊断行主键（AS-OP-PHA-005 医保类别筛预解析）。
      *
      * @param medTypeCode  {@code YbMedType#getCode()}；空则返回空列表
@@ -1882,6 +2468,7 @@ public class EncounterQueryService {
         model.setClassEnum(encounter.getClassEnum());
         model.setStatusEnum(encounter.getStatusEnum());
         model.setOrganizationId(encounter.getOrganizationId());
+        model.setServiceTypeId(encounter.getServiceTypeId());
         model.setStartTime(encounter.getStartTime());
         model.setEndTime(encounter.getEndTime());
         model.setReceptionTime(encounter.getReceptionTime());
@@ -2080,6 +2667,178 @@ public class EncounterQueryService {
     }
 
     /**
+     * 出 Tab：按床位反查「当前无活动床、末次已完成床落在该床」的住院就诊（DM-ADM-002 §6.2.12a）。
+     *
+     * <p>召回/清床后物理床可为 {@code NOT_IN_USE}，但列表仍展示「原房-床」；出 Tab 须按末次 COMPLETED BED
+     * 挂患者块，不得因无活动占床而漏显。已有活动床的就诊不入本映射（仍走 {@link #mapActiveBedEncounterIdByLocationIds}）。
+     * 候选主档态限 {@code ON_HOLD}/{@code PENDING}/{@code COMPLETED}；同一床多条候选取末次 COMPLETED BED
+     * {@code end_time} 最大者。</p>
+     *
+     * @param locationIds 床位级 {@code adm_location.id} 集合（床位板范围内）
+     * @return 床位 id → 无活动床就诊 id；无命中则不包含该键
+     */
+    public Map<Long, Long> mapBedlessEncounterIdByLastCompletedBedLocationIds(Collection<Long> locationIds) {
+        if (locationIds == null || locationIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        LinkedHashSet<Long> distinctBedIds = new LinkedHashSet<>();
+        for (Long bedId : locationIds) {
+            // 跳过空主键，避免仓储 IN 含 null
+            if (bedId != null) {
+                distinctBedIds.add(bedId);
+            }
+        }
+        if (distinctBedIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // Pre：历史上曾挂在这些床上的 COMPLETED BED 轨迹（召回后活动床已收口）。
+        List<EncounterLocation> completedBedRows =
+            locationRepository.findAllByLocationIdInAndFormEnumAndStatusEnum(
+                distinctBedIds,
+                LocationForm.BED.getCode(),
+                EncounterActivityStatus.COMPLETED.getCode());
+        if (completedBedRows == null || completedBedRows.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        LinkedHashSet<Long> candidateEncounterIds = new LinkedHashSet<>();
+        for (EncounterLocation row : completedBedRows) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            candidateEncounterIds.add(row.getEncounterId());
+        }
+        if (candidateEncounterIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // Pre：仍有活动床者由活动占床轨展示，不得再挂「原床」块。
+        List<EncounterLocation> activeLocations =
+            locationRepository.findAllByEncounterIdInAndStatusEnum(
+                candidateEncounterIds, EncounterActivityStatus.ACTIVE.getCode());
+        LinkedHashSet<Long> encounterIdsWithActiveBed = new LinkedHashSet<>();
+        if (activeLocations != null) {
+            for (EncounterLocation row : activeLocations) {
+                if (row == null || row.getEncounterId() == null) {
+                    continue;
+                }
+                // 仅活动 BED 计为仍占床
+                if (!LocationForm.BED.getCode().equals(row.getFormEnum())) {
+                    continue;
+                }
+                encounterIdsWithActiveBed.add(row.getEncounterId());
+            }
+        }
+        LinkedHashSet<Long> bedlessCandidateIds = new LinkedHashSet<>();
+        for (Long encounterId : candidateEncounterIds) {
+            // 有活动床则排除
+            if (encounterIdsWithActiveBed.contains(encounterId)) {
+                continue;
+            }
+            bedlessCandidateIds.add(encounterId);
+        }
+        if (bedlessCandidateIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // Pre：主档收窄到出 Tab 可能可见态；ON_HOLD 待出院细则由应用层 BR-IP-ATD-010 再滤。
+        List<Encounter> encounterRows =
+            encounterRepository.findAllByIdInAndClassEnum(bedlessCandidateIds, EncounterClass.IMP.getCode());
+        LinkedHashSet<Long> dischargeTrackIds = new LinkedHashSet<>();
+        if (encounterRows != null) {
+            for (Encounter encounter : encounterRows) {
+                if (encounter == null || encounter.getId() == null) {
+                    continue;
+                }
+                String status = encounter.getStatusEnum();
+                if (EncounterStatus.ON_HOLD.getCode().equals(status)
+                    || EncounterStatus.PENDING.getCode().equals(status)
+                    || EncounterStatus.COMPLETED.getCode().equals(status)) {
+                    dischargeTrackIds.add(encounter.getId());
+                }
+            }
+        }
+        if (dischargeTrackIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        // Pre：以「末次」COMPLETED BED 为准，避免历史上多张床误挂到非末次床格。
+        Map<Long, Long> lastCompletedBedByEncounterId =
+            this.mapLastCompletedBedLocationIdByEncounterIds(dischargeTrackIds);
+        Map<Long, LocalDateTime> lastCompletedBedEndByEncounterId =
+            this.mapLastCompletedBedEndTimeByEncounterIds(dischargeTrackIds);
+        Map<Long, Long> bedIdToEncounterId = new HashMap<>();
+        Map<Long, LocalDateTime> chosenEndByBedId = new HashMap<>();
+        for (Long encounterId : dischargeTrackIds) {
+            Long lastBedId = lastCompletedBedByEncounterId.get(encounterId);
+            // 末次床不在本板范围内则跳过（转科/他区历史床）
+            if (lastBedId == null || !distinctBedIds.contains(lastBedId)) {
+                continue;
+            }
+            LocalDateTime endTime = lastCompletedBedEndByEncounterId.get(encounterId);
+            Long existingEncounterId = bedIdToEncounterId.get(lastBedId);
+            // 该床尚无候选：直接挂上
+            if (existingEncounterId == null) {
+                bedIdToEncounterId.put(lastBedId, encounterId);
+                chosenEndByBedId.put(lastBedId, endTime);
+                continue;
+            }
+            LocalDateTime existingEnd = chosenEndByBedId.get(lastBedId);
+            // 同床多候选：取末次 COMPLETED BED 收口更晚者，避免旧患盖住新召回
+            if (endTime != null && (existingEnd == null || endTime.isAfter(existingEnd))) {
+                bedIdToEncounterId.put(lastBedId, encounterId);
+                chosenEndByBedId.put(lastBedId, endTime);
+            }
+        }
+        return bedIdToEncounterId;
+    }
+
+    /**
+     * 批量解析无活动床就诊末次已完成 BED 的 {@code end_time}（供同床多候选择优）。
+     *
+     * @param encounterIds 就诊主键
+     * @return encounterId → 末次 COMPLETED BED 的 end_time；无则不包含该键
+     */
+    private Map<Long, LocalDateTime> mapLastCompletedBedEndTimeByEncounterIds(Collection<Long> encounterIds) {
+        LinkedHashSet<Long> distinct = this.distinctNonNullIds(encounterIds);
+        if (distinct.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<EncounterLocation> rows = locationRepository.findAllByEncounterIdInAndStatusEnum(
+            distinct, EncounterActivityStatus.COMPLETED.getCode());
+        Map<Long, EncounterLocation> lastCompletedBedByEncounterId = new HashMap<>();
+        for (EncounterLocation row : rows) {
+            if (row == null || row.getEncounterId() == null) {
+                continue;
+            }
+            if (!LocationForm.BED.getCode().equals(row.getFormEnum())) {
+                continue;
+            }
+            if (row.getLocationId() == null) {
+                continue;
+            }
+            EncounterLocation previous = lastCompletedBedByEncounterId.get(row.getEncounterId());
+            if (previous == null) {
+                lastCompletedBedByEncounterId.put(row.getEncounterId(), row);
+                continue;
+            }
+            LocalDateTime rowEnd = row.getEndTime();
+            LocalDateTime previousEnd = previous.getEndTime();
+            if (rowEnd == null) {
+                continue;
+            }
+            if (previousEnd == null || rowEnd.isAfter(previousEnd)) {
+                lastCompletedBedByEncounterId.put(row.getEncounterId(), row);
+            }
+        }
+        Map<Long, LocalDateTime> endByEncounterId = new HashMap<>(lastCompletedBedByEncounterId.size() * 2);
+        for (Map.Entry<Long, EncounterLocation> entry : lastCompletedBedByEncounterId.entrySet()) {
+            EncounterLocation bedRow = entry.getValue();
+            if (bedRow == null || bedRow.getEndTime() == null) {
+                continue;
+            }
+            endByEncounterId.put(entry.getKey(), bedRow.getEndTime());
+        }
+        return endByEncounterId;
+    }
+
+    /**
      * 解析就诊当前唯一活动位置 Location 主键（DM-ADM-002 §6.2.13；AS-IP-NUR-002 ATD-02 Pre）。
      *
      * <p>在全部 {@code status_enum=ACTIVE} 轨迹中按 {@code form_enum} 筛选；调用方传入错误码与文案
@@ -2133,13 +2892,17 @@ public class EncounterQueryService {
     /**
      * 医技工作站患者队列分页（仅 Encounter 实体页；人口学由应用层上下文组装）。
      *
-     * <p>对齐 AS-MT-EXE-001 IF-MT-EXE-01：按登录 TECH 与门诊/住院 scope 过滤本站可见诊疗有活；
-     * 可选在诊疗有活之上再收窄仅待发耗材（仅耗材无诊疗不进队）；
-     * 可选 {@code executionQueueFilter} 待执行/已执行分桶（门诊项目+耗材，住院仅项目，BR-MT-EXE-023）；
+     * <p>对齐 AS-MT-EXE-001 IF-MT-EXE-01 / BR-MT-EXE-002：按登录 TECH 与门诊/住院 scope 过滤本站有活
+     * （可见诊疗 <strong>或</strong> 挂靠登录 TECH 可见轴的待发耗材；单开耗材可进）；
+     * 可选再收窄仅待发耗材；可选 {@code executionQueueFilter} 待执行/已执行分桶
+     * （门诊项目+耗材，住院仅项目，BR-MT-EXE-023）；
      * 规约见 {@link EncounterContextCriteriaSupport#medicalTechWorkstationSpecification}。</p>
      *
+     * <p>性能：壳层按日期拼全量，同 Spec 的 COUNT 与内容查询几乎同价；本方法只查内容并用
+     * {@code pageSize+1} 推断是否还有下一页，避免双倍重 EXISTS。单页上限 500，便于一次拉完。</p>
+     *
      * @param query 医技队列入参；null 时返回空页
-     * @return 就诊实体分页
+     * @return 就诊实体分页（{@code totalElements} 在非末页为「至少还有下一页」下界，供续页；末页为精确值）
      */
     public Page<Encounter> pageMedicalTechWorkstationQueue(MedicalTechWorkstationQueueQuery query) {
         // Gate：空入参直接空页，避免缺 TECH 科扫全库
@@ -2151,21 +2914,106 @@ public class EncounterQueryService {
         if (query.getPageSize() != null && query.getPageSize() > 0) {
             pageSize = query.getPageSize();
         }
-        if (pageSize > 100) {
-            pageSize = 100;
+        // 医技壳层一次拉日期窗全量，放宽单页上限减少往返
+        if (pageSize > 500) {
+            pageSize = 500;
         }
         Sort sort = Sort.by(
             Sort.Order.desc(FieldNameConstants.START_TIME),
             Sort.Order.desc(FieldNameConstants.ID));
-        // B.2.1：关键字非空时无 Sort，保留 Spec 精确优先 ORDER BY
+        // B.2.1：关键字非空时不传 Sort，保留 Spec 精确优先 ORDER BY
+        boolean keywordSort = StringUtils.isNotEmpty(query.getKeyword());
+        Sort effectiveSort = Sort.unsorted();
+        if (!keywordSort) {
+            effectiveSort = sort;
+        }
+        Specification<Encounter> specification =
+            this.encounterContextCriteriaSupport.medicalTechWorkstationSpecification(query);
+        int offset = pageIndex * pageSize;
+        // Pre：多取 1 条判断 hasNext，跳过同 Spec COUNT
+        List<Encounter> window =
+            this.listEncounterEntitiesLimited(specification, effectiveSort, offset, pageSize + 1);
+        boolean hasNext = window.size() > pageSize;
+        List<Encounter> content;
+        if (hasNext) {
+            content = new ArrayList<>(window.subList(0, pageSize));
+        } else {
+            content = window;
+        }
+        long total;
+        if (hasNext) {
+            // 非末页：只保证「还有下一页」，前端续拉即可，不跑精确 COUNT
+            total = ((long) offset) + pageSize + 1L;
+        } else {
+            total = ((long) offset) + content.size();
+        }
         Pageable pageable;
-        if (StringUtils.isNotEmpty(query.getKeyword())) {
+        if (keywordSort) {
             pageable = PageRequest.of(pageIndex, pageSize);
         } else {
             pageable = PageRequest.of(pageIndex, pageSize, sort);
         }
-        return this.pageEncounterEntities(
-            this.encounterContextCriteriaSupport.medicalTechWorkstationSpecification(query), pageable);
+        return new PageImpl<>(content, pageable, total);
+    }
+
+    /**
+     * 读侧 Criteria 限量列表（无 COUNT；供医技队列等「壳层拼全量」场景）。
+     *
+     * <p>若 Spec 已在 {@code toPredicate} 内写入 ORDER BY（如关键字精确置顶），则不再叠加
+     * {@code sort}；否则按传入 Sort 排序。</p>
+     *
+     * @param specification JPA 规约；可空
+     * @param sort          排序；无序则不追加 order
+     * @param offset        跳过行数（≥0）
+     * @param limit         最多返回行数（≥1）
+     * @return 实体窗口（长度可能 &lt; limit）
+     */
+    private List<Encounter> listEncounterEntitiesLimited(
+        Specification<Encounter> specification,
+        Sort sort,
+        int offset,
+        int limit) {
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Encounter> cq = cb.createQuery(Encounter.class);
+        Root<Encounter> root = cq.from(Encounter.class);
+        cq.select(root);
+        if (specification != null) {
+            Predicate predicate = specification.toPredicate(root, cq, cb);
+            if (predicate != null) {
+                cq.where(predicate);
+            }
+        }
+        // Spec 未写 ORDER BY 时再叠 Sort（关键字精确置顶已由 Spec 写入）
+        boolean specOrdered = cq.getOrderList() != null && !cq.getOrderList().isEmpty();
+        if (!specOrdered && sort != null && sort.isSorted()) {
+            List<jakarta.persistence.criteria.Order> orders = new ArrayList<>();
+            for (Sort.Order order : sort) {
+                if (order == null || StringUtils.isEmpty(order.getProperty())) {
+                    continue;
+                }
+                if (order.isAscending()) {
+                    orders.add(cb.asc(root.get(order.getProperty())));
+                } else {
+                    orders.add(cb.desc(root.get(order.getProperty())));
+                }
+            }
+            if (!orders.isEmpty()) {
+                cq.orderBy(orders);
+            }
+        }
+        int safeOffset = offset;
+        if (safeOffset < 0) {
+            safeOffset = 0;
+        }
+        int safeLimit = limit;
+        if (safeLimit < 1) {
+            safeLimit = 1;
+        }
+        return this.entityManager
+            .createQuery(cq)
+            .setFirstResult(safeOffset)
+            .setMaxResults(safeLimit)
+            .getResultList();
     }
 
     /**
@@ -2807,7 +3655,8 @@ public class EncounterQueryService {
      * 护士/耗材报表：按就诊类别与业务日窗解析候选就诊 id（仅本聚合 Repository）。
      *
      * <p>日窗语义同 {@link #listEncounterIdsForPractitionerWorkloadScope} 相交口径；
-     * 供 AS-RPT-002 / AS-RPT-005/006 避免按 class 全表扫历史就诊。</p>
+     * 供 AS-RPT-002 / AS-RPT-005/006 避免按 class 全表扫历史就诊。
+     * <strong>只投影 id</strong>，禁止 {@code findAll} 装载实体（月窗 scope 可达数万）。</p>
      *
      * @param encounterClassCode 就诊类别存储码（AMB / IMP）
      * @param windowFrom         业务窗起（含）；可空
@@ -2821,20 +3670,21 @@ public class EncounterQueryService {
         if (StringUtils.isEmpty(encounterClassCode)) {
             return Collections.emptyList();
         }
-        Specification<Encounter> specification = (root, criteriaQuery, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
-            predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
-            predicates.add(cb.equal(root.get(FieldNameConstants.CLASS_ENUM), encounterClassCode));
-            this.appendEncounterActiveWindowPredicates(predicates, root, cb, windowFrom, windowTo);
-            return cb.and(predicates.toArray(new Predicate[0]));
-        };
-        List<Long> encounterIds = new ArrayList<>();
-        for (Encounter encounter : encounterRepository.findAll(specification)) {
-            if (encounter != null && encounter.getId() != null) {
-                encounterIds.add(encounter.getId());
-            }
+        // Pre：只选 id，禁止 findAll 实体（月窗门诊/住院 scope 可达数万，ORM 装载会拖垮报表）
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Long> cq = cb.createQuery(Long.class);
+        Root<Encounter> root = cq.from(Encounter.class);
+        cq.select(root.get(FieldNameConstants.ID));
+        List<Predicate> predicates = new ArrayList<>();
+        predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+        predicates.add(cb.equal(root.get(FieldNameConstants.CLASS_ENUM), encounterClassCode));
+        this.appendEncounterActiveWindowPredicates(predicates, root, cb, windowFrom, windowTo);
+        cq.where(predicates.toArray(new Predicate[0]));
+        List<Long> ids = this.entityManager.createQuery(cq).getResultList();
+        if (ids == null || ids.isEmpty()) {
+            return Collections.emptyList();
         }
-        return encounterIds;
+        return IdInQueryChunkSupport.distinctNonNullIds(ids);
     }
 
     /**
@@ -3031,6 +3881,87 @@ public class EncounterQueryService {
         List<OutpatientRegistrationReportLineQueryModel> models = new ArrayList<>();
         for (Encounter row : page.getContent()) {
             models.add(this.toOutpatientRegistrationReportLine(row, doctorByEncounter));
+        }
+        return new PageImpl<>(models, pageable, page.getTotalElements());
+    }
+
+    /**
+     * 门诊日志详情（DM-ADM-002 §6.2.38；AS-OP-DOR-012 IF-DOR-40）。
+     *
+     * <p>仅本聚合 Encounter / 活动 ADMITTER / 主诊摘要；患者与险种由应用层 enrich。</p>
+     *
+     * @param encounterId 就诊主键
+     * @return 日志读模型；就诊不存在或已软删时抛业务异常
+     */
+    public OutpatientLogQueryModel getOutpatientLogByEncounterId(Long encounterId) {
+        // Gate：缺主键无法定位
+        if (encounterId == null) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "门诊日志查询缺少就诊主键");
+        }
+        Encounter encounter = this.mustGetEncounterEntity(encounterId);
+        // Gate：仅门诊就诊
+        if (!EncounterClass.AMB.getCode().equals(encounter.getClassEnum())) {
+            throw new BusinessException(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "门诊日志仅支持门诊就诊");
+        }
+        OutpatientLogQueryModel model = new OutpatientLogQueryModel();
+        model.setEncounterId(encounter.getId());
+        model.setPatientId(encounter.getPatientId());
+        model.setOrganizationId(encounter.getOrganizationId());
+        model.setStartTime(encounter.getStartTime());
+        model.setReceptionTime(encounter.getReceptionTime());
+        model.setFirstEnum(StringUtils.trimToNull(encounter.getFirstEnum()));
+        model.setOnsetText(StringUtils.trimToNull(encounter.getOnsetText()));
+        model.setTreatmentMethod(StringUtils.trimToNull(encounter.getTreatmentMethod()));
+        model.setHealthGuidance(StringUtils.trimToNull(encounter.getHealthGuidance()));
+        // Pre：活动接诊医生
+        Map<Long, Long> admitterByEncounter = this.mapActiveAdmitterPractitionerIdByEncounterIds(
+            Collections.singletonList(encounterId));
+        model.setAdmitterPractitionerId(admitterByEncounter.get(encounterId));
+        // Pre：主诊摘要（目录名由应用层再解析）
+        Map<Long, EncounterPrimaryDiagnosisQueryModel> primaryByEncounter =
+            this.mapPrimaryDiagnosisByEncounterIds(Collections.singletonList(encounterId));
+        EncounterPrimaryDiagnosisQueryModel primary = primaryByEncounter.get(encounterId);
+        // 无主诊则保持空
+        if (primary != null) {
+            model.setPrimaryConditionDefinitionId(primary.getConditionDefinitionId());
+            model.setPrimaryDiagnosisDescription(StringUtils.trimToNull(primary.getDescription()));
+        }
+        return model;
+    }
+
+    /**
+     * 门诊日志报表明细分页（DM-ADM-002 §6.2.39；AS-RPT-016）。
+     *
+     * <p>仅 AMB；不写初复诊；接诊医生收窄须预写 {@code resolvedEncounterIds}。</p>
+     *
+     * @param query 分页与筛选
+     * @return 明细分页；业务日倒序
+     */
+    public Page<OutpatientLogReportLineQueryModel> pageOutpatientLogReport(OutpatientLogReportPageQuery query) {
+        if (query == null) {
+            query = new OutpatientLogReportPageQuery();
+        }
+        int pageNo = query.springPageIndex();
+        int pageSize = query.getBoundedPageSize();
+        // Gate：空预解析集合表示医生筛无命中，拒查防全表扫
+        if (query.getResolvedEncounterIds() != null && query.getResolvedEncounterIds().isEmpty()) {
+            Pageable emptyPageable = PageRequest.of(pageNo, pageSize);
+            return new PageImpl<>(Collections.emptyList(), emptyPageable, 0L);
+        }
+        Specification<Encounter> specification = this.buildOutpatientLogReportSpecification(query);
+        Sort sort = Sort.by(
+            Sort.Order.desc(FieldNameConstants.START_TIME),
+            Sort.Order.desc(FieldNameConstants.ID));
+        Pageable pageable = PageRequest.of(pageNo, pageSize, sort);
+        Page<Encounter> page = encounterRepository.findAll(specification, pageable);
+        List<Long> encounterIds = this.collectEncounterIds(page.getContent());
+        Map<Long, Long> admitterByEncounter =
+            this.mapActiveAdmitterPractitionerIdByEncounterIds(encounterIds);
+        Map<Long, EncounterPrimaryDiagnosisQueryModel> primaryByEncounter =
+            this.mapPrimaryDiagnosisByEncounterIds(encounterIds);
+        List<OutpatientLogReportLineQueryModel> models = new ArrayList<>();
+        for (Encounter row : page.getContent()) {
+            models.add(this.toOutpatientLogReportLine(row, admitterByEncounter, primaryByEncounter));
         }
         return new PageImpl<>(models, pageable, page.getTotalElements());
     }
@@ -3322,6 +4253,115 @@ public class EncounterQueryService {
     }
 
     /**
+     * 构建门诊日志报表规约（AMB + 业务日窗 + 科室 + 就诊 scope + 患者/初复诊）。
+     *
+     * @param query 筛选；接诊医生收窄须已写入 resolvedEncounterIds
+     * @return JPA 规约
+     */
+    private Specification<Encounter> buildOutpatientLogReportSpecification(OutpatientLogReportPageQuery query) {
+        return (root, criteriaQuery, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.isFalse(root.get(FieldNameConstants.IS_DELETED)));
+            predicates.add(cb.equal(root.get(FieldNameConstants.CLASS_ENUM), EncounterClass.AMB.getCode()));
+            jakarta.persistence.criteria.Expression<LocalDateTime> occurredAt = cb.coalesce(
+                root.get(FieldNameConstants.START_TIME),
+                root.get(FieldNameConstants.CREATED_AT));
+            if (query.getBusinessTimeFrom() != null) {
+                predicates.add(cb.greaterThanOrEqualTo(occurredAt, query.getBusinessTimeFrom()));
+            }
+            if (query.getBusinessTimeTo() != null) {
+                predicates.add(cb.lessThanOrEqualTo(occurredAt, query.getBusinessTimeTo()));
+            }
+            if (query.getOrganizationId() != null) {
+                predicates.add(cb.equal(
+                    root.get(FieldNameConstants.ORGANIZATION_ID), query.getOrganizationId()));
+            }
+            if (query.getResolvedEncounterIds() != null) {
+                predicates.add(root.get(FieldNameConstants.ID).in(query.getResolvedEncounterIds()));
+            }
+            // 患者姓名/拼音/五笔模糊（EXISTS Patient）
+            String patientNameKeyword = StringUtils.trimToNull(query.getPatientNameKeyword());
+            if (patientNameKeyword != null) {
+                String pattern = SearchCodeUtil.toCaseInsensitiveLikePattern(patientNameKeyword);
+                Subquery<Long> nameSq = criteriaQuery.subquery(Long.class);
+                Root<Patient> nameRoot = nameSq.from(Patient.class);
+                nameSq.select(nameRoot.get(FieldNameConstants.ID));
+                nameSq.where(cb.and(
+                    cb.equal(nameRoot.get(FieldNameConstants.ID), root.get(FieldNameConstants.PATIENT_ID)),
+                    cb.isFalse(nameRoot.get(FieldNameConstants.IS_DELETED)),
+                    cb.or(
+                        cb.like(cb.lower(nameRoot.get(FieldNameConstants.NAME)), pattern),
+                        cb.like(cb.lower(nameRoot.get(FieldNameConstants.PY_STR)), pattern),
+                        cb.like(cb.lower(nameRoot.get(FieldNameConstants.WB_STR)), pattern))));
+                predicates.add(cb.exists(nameSq));
+            }
+            // 身份证号模糊（EXISTS Patient）
+            String idCardLike = StringUtils.trimToNull(query.getIdCardLike());
+            if (idCardLike != null) {
+                String pattern = SearchCodeUtil.toCaseInsensitiveLikePattern(idCardLike);
+                Subquery<Long> idCardSq = criteriaQuery.subquery(Long.class);
+                Root<Patient> idCardRoot = idCardSq.from(Patient.class);
+                idCardSq.select(idCardRoot.get(FieldNameConstants.ID));
+                idCardSq.where(cb.and(
+                    cb.equal(idCardRoot.get(FieldNameConstants.ID), root.get(FieldNameConstants.PATIENT_ID)),
+                    cb.isFalse(idCardRoot.get(FieldNameConstants.IS_DELETED)),
+                    cb.like(cb.lower(idCardRoot.get(FieldNameConstants.ID_CARD)), pattern)));
+                predicates.add(cb.exists(idCardSq));
+            }
+            // 初复诊筛选：复诊精确匹配；初诊含未落库（与报表展示默认初诊一致）
+            String firstEnum = StringUtils.trimToNull(query.getFirstEnum());
+            if (firstEnum != null) {
+                // 筛初诊：码=1 或 first_enum 空白
+                if (EncounterConstants.FIRST_ENUM_FIRST_VISIT.equals(firstEnum)) {
+                    predicates.add(cb.or(
+                        cb.equal(root.get(FieldNameConstants.FIRST_ENUM), firstEnum),
+                        cb.isNull(root.get(FieldNameConstants.FIRST_ENUM)),
+                        cb.equal(root.get(FieldNameConstants.FIRST_ENUM), "")));
+                } else {
+                    predicates.add(cb.equal(root.get(FieldNameConstants.FIRST_ENUM), firstEnum));
+                }
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+    }
+
+    /**
+     * 就诊 → 门诊日志报表明细行。
+     *
+     * @param row                 就诊实体
+     * @param admitterByEncounter 活动接诊医生映射
+     * @param primaryByEncounter  主诊摘要映射
+     * @return 明细行
+     */
+    private OutpatientLogReportLineQueryModel toOutpatientLogReportLine(
+        Encounter row,
+        Map<Long, Long> admitterByEncounter,
+        Map<Long, EncounterPrimaryDiagnosisQueryModel> primaryByEncounter) {
+        OutpatientLogReportLineQueryModel model = new OutpatientLogReportLineQueryModel();
+        model.setEncounterId(row.getId());
+        model.setPatientId(row.getPatientId());
+        model.setOrganizationId(row.getOrganizationId());
+        LocalDateTime visitTime = row.getStartTime();
+        // 无开始时间则回落创建时间，与挂号报表业务日口径一致
+        if (visitTime == null) {
+            visitTime = row.getCreatedAt();
+        }
+        model.setVisitTime(visitTime);
+        model.setFirstEnum(StringUtils.trimToNull(row.getFirstEnum()));
+        model.setOnsetText(StringUtils.trimToNull(row.getOnsetText()));
+        model.setTreatmentMethod(StringUtils.trimToNull(row.getTreatmentMethod()));
+        model.setHealthGuidance(StringUtils.trimToNull(row.getHealthGuidance()));
+        model.setAdmitterPractitionerId(admitterByEncounter.get(row.getId()));
+        EncounterPrimaryDiagnosisQueryModel primary = primaryByEncounter.get(row.getId());
+        // 无主诊则留空供前端展示空列
+        if (primary != null) {
+            model.setPrimaryConditionDefinitionId(primary.getConditionDefinitionId());
+            model.setPrimaryDiagnosisDescription(StringUtils.trimToNull(primary.getDescription()));
+        }
+        return model;
+    }
+
+    /**
      * 构建门诊挂号报表规约（AMB + 时间窗 + 科室/就诊 scope + 可选状态）。
      *
      * @param query 筛选；医生收窄须已写入 resolvedEncounterIds；statusEnum 空则不按状态收窄
@@ -3488,8 +4528,9 @@ public class EncounterQueryService {
     /**
      * 住院患者入出明细报表人次计数（DM-ADM-002 §6.2.37；AS-RPT-010）。
      *
-     * <p>与明细分页同科室/病区/日期窗；<strong>忽略</strong> {@code movementStatus}，
-     * 入院人次=start_time∈窗，出院人次=end_time∈窗，可重叠计。</p>
+     * <p>与明细分页同科室/病区/日期窗/患者收窄；<strong>忽略</strong> {@code movementStatus}，
+     * 入院人次=start_time∈窗，出院人次=end_time∈窗，可重叠计。
+     * 死亡筛经应用层预写 {@code resolvedPatientIds}（主档已故患者）。</p>
      *
      * @param query 筛选（分页字段忽略）
      * @return 两侧人次
@@ -3530,6 +4571,48 @@ public class EncounterQueryService {
     }
 
     /**
+     * 住院患者入出明细报表住院天数合计源行（DM-ADM-002 §6.2.37a；AS-RPT-010）。
+     *
+     * <p>与明细分页<strong>同筛选</strong>（含 {@code movementStatus}/{@code resolvedPatientIds}），不分页；
+     * 仅投影就诊主键与入/出院时间，供应用层按业务出院日重算天数后求和。</p>
+     *
+     * @param query 筛选（分页字段忽略）
+     * @return 源行列表；无命中为空列表
+     */
+    public List<InpatientInOutDetailStayDaySourceQueryModel> listInpatientInOutDetailStayDaySources(
+        InpatientInOutDetailReportPageQuery query) {
+        List<InpatientInOutDetailStayDaySourceQueryModel> sources = new ArrayList<>();
+        if (query == null) {
+            query = new InpatientInOutDetailReportPageQuery();
+        }
+        // Gate：空预解析拒查 → 无源行
+        if (this.isEmptyResolvedScope(query)) {
+            return sources;
+        }
+        Set<Long> locationScopedEncounterIds = this.resolveInpatientInOutLocationScopedEncounterIds(query);
+        if (locationScopedEncounterIds != null && locationScopedEncounterIds.isEmpty()) {
+            return sources;
+        }
+        // Pre：与明细分页同规约拉全量（分页字段忽略）
+        Specification<Encounter> specification =
+            this.buildInpatientInOutDetailReportSpecification(query, locationScopedEncounterIds, true);
+        List<Encounter> rows = encounterRepository.findAll(specification);
+        for (Encounter row : rows) {
+            // 跳过空实体
+            if (row == null || row.getId() == null) {
+                continue;
+            }
+            InpatientInOutDetailStayDaySourceQueryModel source =
+                new InpatientInOutDetailStayDaySourceQueryModel();
+            source.setEncounterId(row.getId());
+            source.setStartTime(row.getStartTime());
+            source.setEndTime(row.getEndTime());
+            sources.add(source);
+        }
+        return sources;
+    }
+
+    /**
      * 预解析集合是否为空拒查（非 null 且 empty）。
      *
      * @param query 筛选
@@ -3541,6 +4624,13 @@ public class EncounterQueryService {
         }
         if (query.getResolvedAdmissionWardLocationIds() != null
             && query.getResolvedAdmissionWardLocationIds().isEmpty()) {
+            return true;
+        }
+        // 死亡等患者收窄：IN 空列表 → 拒查；NOT IN 空列表表示库中无已故，不拒查
+        if (query.getResolvedPatientIds() != null && query.getResolvedPatientIds().isEmpty()) {
+            if (Boolean.TRUE.equals(query.getExcludeResolvedPatientIds())) {
+                return false;
+            }
             return true;
         }
         return false;
@@ -3563,6 +4653,9 @@ public class EncounterQueryService {
         copy.setOrganizationId(source.getOrganizationId());
         copy.setWardLocationId(source.getWardLocationId());
         copy.setResolvedAdmissionWardLocationIds(source.getResolvedAdmissionWardLocationIds());
+        // 人次两侧保留患者收窄（含死亡筛预写的已故 patient_id / 排除标志）
+        copy.setResolvedPatientIds(source.getResolvedPatientIds());
+        copy.setExcludeResolvedPatientIds(source.getExcludeResolvedPatientIds());
         copy.setResolvedEncounterIds(source.getResolvedEncounterIds());
         return copy;
     }
@@ -3772,6 +4865,17 @@ public class EncounterQueryService {
             }
             if (query.getResolvedEncounterIds() != null) {
                 predicates.add(root.get(FieldNameConstants.ID).in(query.getResolvedEncounterIds()));
+            }
+            // 患者收窄（死亡筛：IN 已故 / NOT IN 已故）
+            if (query.getResolvedPatientIds() != null && !query.getResolvedPatientIds().isEmpty()) {
+                // 仅非死亡：排除已故 patient_id
+                if (Boolean.TRUE.equals(query.getExcludeResolvedPatientIds())) {
+                    predicates.add(cb.not(
+                        root.get(FieldNameConstants.PATIENT_ID).in(query.getResolvedPatientIds())));
+                } else {
+                    predicates.add(
+                        root.get(FieldNameConstants.PATIENT_ID).in(query.getResolvedPatientIds()));
+                }
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };

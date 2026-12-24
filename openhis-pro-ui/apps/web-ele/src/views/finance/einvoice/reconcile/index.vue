@@ -130,7 +130,7 @@ function handleReset() {
       </ElAlert>
 
       <div class="grid gap-4 md:grid-cols-2">
-        <ElDescriptions title="本地（ZXPlat）" :column="1" border size="small">
+        <ElDescriptions title="本地（ZXPlat）" :column="1" border>
           <ElDescriptionsItem label="已开具笔数">
             {{ result.localIssuedCount ?? 0 }}
           </ElDescriptionsItem>
@@ -142,7 +142,7 @@ function handleReset() {
           </ElDescriptionsItem>
         </ElDescriptions>
 
-        <ElDescriptions title="博思平台" :column="1" border size="small">
+        <ElDescriptions title="博思平台" :column="1" border>
           <ElDescriptionsItem label="总笔数">
             {{ result.bossTotalCount ?? 0 }}
           </ElDescriptionsItem>
@@ -150,7 +150,7 @@ function handleReset() {
             {{ formatAmount(result.bossTotalAmount) }}
           </ElDescriptionsItem>
           <ElDescriptionsItem label="查询状态">
-            <ElTag :type="result.bossSuccess ? 'success' : 'danger'" size="small">
+            <ElTag :type="result.bossSuccess ? 'success' : 'danger'" effect="plain">
               {{ result.bossSuccess ? '成功' : result.bossResultCode || '失败' }}
             </ElTag>
           </ElDescriptionsItem>

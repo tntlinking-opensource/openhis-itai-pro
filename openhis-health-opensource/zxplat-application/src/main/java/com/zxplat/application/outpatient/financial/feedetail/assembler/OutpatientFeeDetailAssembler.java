@@ -5,6 +5,8 @@
 package com.zxplat.application.outpatient.financial.feedetail.assembler;
 
 import com.zxplat.application.outpatient.financial.feedetail.dto.OutpatientFeeDetailAmountSummaryDto;
+import com.zxplat.application.outpatient.financial.feedetail.dto.OutpatientFeeDetailEncounterBlockDto;
+import com.zxplat.application.outpatient.financial.feedetail.dto.OutpatientFeeDetailExportRowDto;
 import com.zxplat.application.outpatient.financial.feedetail.dto.OutpatientFeeDetailLineDto;
 import com.zxplat.domain.administration.chargeitem.entity.ChargeItem;
 import com.zxplat.domain.administration.chargeitem.query.OutpatientFeeDetailChargeRowQueryModel;
@@ -18,6 +20,7 @@ import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -30,8 +33,9 @@ import java.util.Map;
  * <p>医保分摊 Gate 与
  * {@link com.zxplat.domain.financial.paymentreconciliation.support.PaymentYbSettlementSupport#hasConfirmed}
  * 口径一致：仅当 payment 上下文 {@code ybFundAndAcctTotal} 大于 0 时分摊（**BR-OP-FDT-011**）。</p>
- * <p>优惠金额 = {@code |total_price| − |discount_amount|}（优先 {@code system_discount_price} 差额）；
- * 实收/折后 = 折后应收 {@code discount_amount}（**BR-OP-FDT-010** / **BR-OP-FDT-018**）。禁止把优惠差额当成折后价。</p>
+ * <p>行级优惠金额 = {@code |total_price| − |discount_amount|}（优先 {@code system_discount_price}；折率路径）；
+ * 金额/抹零<strong>禁止摊行</strong>，整笔优惠仅就诊小计/页脚取支付头 {@code cashier_discount_amount} 去重
+ * （**BR-OP-FDT-018** / **BR-OPC-029**）。实收页脚=售价−优惠。禁止把优惠差额当成折后价。</p>
  */
 @Component
 public class OutpatientFeeDetailAssembler {
@@ -128,17 +132,19 @@ public class OutpatientFeeDetailAssembler {
         line.setDiscountAmount(MonetaryAmountSupport.applySignAtCalcScale(discountAmount, signMultiplier));
         line.setReceivableAmount(MonetaryAmountSupport.applySignAtCalcScale(receivableAmount, signMultiplier));
         line.setDiscountedAmount(MonetaryAmountSupport.applySignAtCalcScale(discountedAmount, signMultiplier));
+        // Asm：按绝对值取的金额列用 amountSign——退费支付取负；非退费支付里落库即负的冲销行保持为负
+        BigDecimal amountSign = this.resolveAmountSign(refundLine, lineAmountRaw, signMultiplier);
         BigDecimal signedSaleAmount =
-            MonetaryAmountSupport.applySignAtCalcScale(lineAmountRaw.abs(), signMultiplier);
+            MonetaryAmountSupport.applySignAtCalcScale(lineAmountRaw.abs(), amountSign);
         BigDecimal signedSaleUnit =
             MonetaryAmountSupport.applySignAtCalcScale(
                 MonetaryAmountSupport.nullToZero(chargeItem.getUnitPrice()), signMultiplier);
         // 售价：历史落库 ChargeItem 单价/行额（BR-PRICE-SRC-001）；退费行带符号
         line.setSaleUnitPrice(signedSaleUnit);
         line.setSaleAmount(signedSaleAmount);
-        line.setActualReceivedAmount(MonetaryAmountSupport.applySignAtCalcScale(actualReceivedRaw.abs(), signMultiplier));
-        line.setInsuranceAmount(MonetaryAmountSupport.applySignAtCalcScale(insuranceRaw, signMultiplier));
-        line.setSelfPayAmount(MonetaryAmountSupport.applySignAtCalcScale(selfPayRaw.abs(), signMultiplier));
+        line.setActualReceivedAmount(MonetaryAmountSupport.applySignAtCalcScale(actualReceivedRaw.abs(), amountSign));
+        line.setInsuranceAmount(MonetaryAmountSupport.applySignAtCalcScale(insuranceRaw, amountSign));
+        line.setSelfPayAmount(MonetaryAmountSupport.applySignAtCalcScale(selfPayRaw.abs(), amountSign));
         line.setDiscountRateDisplay(this.computeDiscountRateDisplay(lineAbsAmount, receivableAmount.abs()));
         return line;
     }
@@ -292,18 +298,20 @@ public class OutpatientFeeDetailAssembler {
                 MonetaryAmountSupport.applySignAtCalcScale(receivableAmount, signMultiplier));
             discountedSum = discountedSum.add(
                 MonetaryAmountSupport.applySignAtCalcScale(discountedAmount, signMultiplier));
+            // Asm：与单行装配同符号规则（退费取负；非退费支付里落库即负的冲销行保持为负）
+            BigDecimal amountSign = this.resolveAmountSign(refundLine, lineAmountRaw, signMultiplier);
             BigDecimal signedSaleAmount =
-                MonetaryAmountSupport.applySignAtCalcScale(lineAbsAmount, signMultiplier);
+                MonetaryAmountSupport.applySignAtCalcScale(lineAbsAmount, amountSign);
             lineSum = lineSum.add(signedSaleAmount);
             saleSum = saleSum.add(signedSaleAmount);
             purchaseSum = purchaseSum.add(
                 MonetaryAmountSupport.applySignAtCalcScale(purchaseAmount, signMultiplier));
             actualReceivedSum = actualReceivedSum.add(
-                MonetaryAmountSupport.applySignAtCalcScale(actualReceivedRaw.abs(), signMultiplier));
+                MonetaryAmountSupport.applySignAtCalcScale(actualReceivedRaw.abs(), amountSign));
             insuranceSum = insuranceSum.add(
-                MonetaryAmountSupport.applySignAtCalcScale(insuranceRaw, signMultiplier));
+                MonetaryAmountSupport.applySignAtCalcScale(insuranceRaw, amountSign));
             selfPaySum = selfPaySum.add(
-                MonetaryAmountSupport.applySignAtCalcScale(selfPayRaw.abs(), signMultiplier));
+                MonetaryAmountSupport.applySignAtCalcScale(selfPayRaw.abs(), amountSign));
         }
         // Asm：售价/支付列 2 位；进价合计 3 位
         summary.setBaseAmountTotal(MonetaryAmountSupport.scaleSettle(baseSum));
@@ -320,37 +328,193 @@ public class OutpatientFeeDetailAssembler {
     }
 
     /**
-     * 明细分页页脚：装配售价合计（2 位）+ 进价合计（3 位）。
+     * 明细分页页脚：装配售价合计（2 位）+ 优惠/实收合计 + 进价合计（3 位）。
      *
-     * <p>售价来自 SQL SUM / 投影代数和；进价来自命中 scope 批量历史进价（
-     * {@code FeeDetailMatchedScopePurchaseTotalSupport}）。
+     * <p>售价来自 SQL SUM / 投影代数和；优惠来自支付头 {@code cashier_discount_amount} 按 paymentId 去重加总
+     * （金额/抹零<strong>不摊行</strong>，BR-OPC-029 / BR-OP-FDT-018）；实收=售价−优惠。
+     * 进价来自命中 scope 批量历史进价（{@code FeeDetailMatchedScopePurchaseTotalSupport}）。
      * {@code purchaseAmountTotal == null} 表示进价列角延后（由独立 IF 回填），禁止写成 0 误导。</p>
      *
      * @param saleAmountTotal     全窗售价代数和（售价结算刻度；可为 null，按 0）
      * @param purchaseAmountTotal 全窗进价代数和（进价结算刻度；null=延后列角）
+     * @param discountAmountTotal 全窗支付头优惠代数和（结算刻度；可为 null，按 0）
      * @return 页脚 summary
      */
     public OutpatientFeeDetailAmountSummaryDto assembleDetailPageFooterSaleSummary(
         BigDecimal saleAmountTotal,
-        BigDecimal purchaseAmountTotal) {
+        BigDecimal purchaseAmountTotal,
+        BigDecimal discountAmountTotal) {
         OutpatientFeeDetailAmountSummaryDto summary = new OutpatientFeeDetailAmountSummaryDto();
         summary.setBaseAmountTotal(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
-        summary.setDiscountAmountTotal(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
         summary.setReceivableAmountTotal(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
         summary.setDiscountedAmountTotal(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
-        summary.setActualReceivedAmountTotal(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
         summary.setInsuranceAmountTotal(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
         summary.setSelfPayAmountTotal(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
         // Asm：售价 2 位；进价 null 表示列角另 IF 异步刷，有值则 3 位
         BigDecimal settledSale = MonetaryAmountSupport.scaleSettle(saleAmountTotal);
         summary.setSaleAmountTotal(settledSale);
         summary.setLineAmountTotal(settledSale);
+        // Asm：优惠取支付头去重合计，禁止用行差额冒充抹零（BR-OPC-029）
+        BigDecimal settledDiscount = MonetaryAmountSupport.scaleSettle(discountAmountTotal);
+        summary.setDiscountAmountTotal(settledDiscount);
+        // Asm：实收=售价−优惠（退费同号相减仍正确）
+        summary.setActualReceivedAmountTotal(
+            MonetaryAmountSupport.scaleSettle(settledSale.subtract(settledDiscount)));
         if (purchaseAmountTotal == null) {
             summary.setPurchaseAmountTotal(null);
         } else {
             summary.setPurchaseAmountTotal(MonetaryAmountSupport.scalePurchaseSettle(purchaseAmountTotal));
         }
         return summary;
+    }
+
+    /**
+     * 明细分页页脚（兼容旧调用）：无优惠合计时优惠/实收按 0。
+     *
+     * @param saleAmountTotal     全窗售价代数和
+     * @param purchaseAmountTotal 全窗进价代数和；null=延后列角
+     * @return 页脚 summary
+     */
+    public OutpatientFeeDetailAmountSummaryDto assembleDetailPageFooterSaleSummary(
+        BigDecimal saleAmountTotal,
+        BigDecimal purchaseAmountTotal) {
+        return this.assembleDetailPageFooterSaleSummary(saleAmountTotal, purchaseAmountTotal, BigDecimal.ZERO);
+    }
+
+    /**
+     * 导出专用：若本就诊支付头优惠大于行折率优惠之和，则生成「优惠抹零」独立行。
+     *
+     * <p>差额 = 就诊小计优惠（支付头去重）− Σ 行优惠；售价写 0、实收写 −差额，保证
+     * 售价=优惠+实收且不污染诊查费等普通项目行（**BR-OP-FDT-018** / **BR-RPT-OFD-011**）。</p>
+     *
+     * @param block 已装配就诊块（含 lines / subtotal）；可空
+     * @return 有差额则返回导出行，否则 {@code null}
+     */
+    public OutpatientFeeDetailExportRowDto buildCashierDiscountGapExportRowIfPresent(
+        OutpatientFeeDetailEncounterBlockDto block) {
+        if (block == null) {
+            return null;
+        }
+        OutpatientFeeDetailAmountSummaryDto subtotal = block.getSubtotal();
+        // 无小计或优惠空：无法相对支付头算差额
+        if (subtotal == null || subtotal.getDiscountAmountTotal() == null) {
+            return null;
+        }
+        BigDecimal lineDiscountSum = BigDecimal.ZERO;
+        OutpatientFeeDetailLineDto hintLine = null;
+        List<OutpatientFeeDetailLineDto> lines = block.getLines();
+        if (lines != null) {
+            for (OutpatientFeeDetailLineDto line : lines) {
+                if (line == null) {
+                    continue;
+                }
+                lineDiscountSum = lineDiscountSum.add(
+                    MonetaryAmountSupport.nullToZero(line.getDiscountAmount()));
+                // 末条收费行作结算时间/收费人回填锚点
+                hintLine = line;
+            }
+        }
+        BigDecimal headDiscount = MonetaryAmountSupport.scaleSettle(subtotal.getDiscountAmountTotal());
+        BigDecimal gap = MonetaryAmountSupport.scaleSettle(
+            headDiscount.subtract(MonetaryAmountSupport.scaleSettle(lineDiscountSum)));
+        // 无支付头相对行折率的差额：不生成独立行
+        if (gap.compareTo(BigDecimal.ZERO) == 0) {
+            return null;
+        }
+        OutpatientFeeDetailExportRowDto row = new OutpatientFeeDetailExportRowDto();
+        row.setPatientName(block.getPatientName());
+        row.setBusNo(block.getBusNo());
+        row.setRegistrationDepartmentName(block.getRegistrationDepartmentName());
+        row.setFeeNatureDisplay(block.getFeeNatureDisplay());
+        row.setMedTypeDisplay(block.getMedTypeDisplay());
+        row.setProductName(OutpatientFeeDetailConstants.EXPORT_CASHIER_DISCOUNT_GAP_PRODUCT_NAME);
+        // Asm：售价 0；优惠=差额；实收=−差额（Excel 可加总且不改普通项目行）
+        row.setSaleAmount(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
+        row.setDiscountAmount(gap);
+        row.setActualReceivedAmount(MonetaryAmountSupport.scaleSettle(gap.negate()));
+        if (hintLine != null) {
+            row.setCashierName(hintLine.getCashierName());
+            row.setBillDate(hintLine.getBillDate());
+            row.setOrderingDoctorName(hintLine.getOrderingDoctorName());
+        }
+        return row;
+    }
+
+    /**
+     * 就诊块小计：行加总后，用块内支付头优惠（paymentId 去重）覆盖优惠/实收。
+     *
+     * <p>金额/抹零行级优惠为 0（不摊行）；合并单元格小计须展示整笔支付头优惠。
+     * 若块内支付头优惠字段均空（历史数据），保留行加总优惠。</p>
+     *
+     * @param subtotal          已按行加总的就诊小计
+     * @param chargeRows        块内域层候选行（取 payment 上下文）
+     * @return 覆盖优惠/实收后的小计；入参空则原样返回
+     */
+    public OutpatientFeeDetailAmountSummaryDto overlayPaymentHeadDiscountOnSubtotal(
+        OutpatientFeeDetailAmountSummaryDto subtotal,
+        List<OutpatientFeeDetailChargeRowQueryModel> chargeRows) {
+        if (subtotal == null) {
+            return null;
+        }
+        BigDecimal headDiscount = this.sumSignedCashierDiscountFromChargeRows(chargeRows);
+        // 块内支付头均未落优惠字段：保留行加总（折率旧数据或无折扣）
+        if (headDiscount == null) {
+            return subtotal;
+        }
+        // Asm：合并单元格优惠=支付头去重合计；实收=售价−优惠
+        subtotal.setDiscountAmountTotal(MonetaryAmountSupport.scaleSettle(headDiscount));
+        BigDecimal sale = MonetaryAmountSupport.nullToZero(subtotal.getSaleAmountTotal());
+        subtotal.setActualReceivedAmountTotal(
+            MonetaryAmountSupport.scaleSettle(sale.subtract(headDiscount)));
+        return subtotal;
+    }
+
+    /**
+     * 块内支付头优惠按 paymentId 去重加总（退费取负）。
+     *
+     * @param chargeRows 块内候选行
+     * @return 带符号优惠合计；所有支付头优惠字段均为 null 时返回 null（表示无支付头真源）
+     */
+    public BigDecimal sumSignedCashierDiscountFromChargeRows(
+        List<OutpatientFeeDetailChargeRowQueryModel> chargeRows) {
+        if (chargeRows == null || chargeRows.isEmpty()) {
+            return null;
+        }
+        boolean anyHeadPresent = false;
+        Map<Long, BigDecimal> signedByPaymentId = new LinkedHashMap<>();
+        for (OutpatientFeeDetailChargeRowQueryModel row : chargeRows) {
+            if (row == null || row.getPaymentContext() == null) {
+                continue;
+            }
+            OutpatientFeeDetailPaymentContextQueryModel context = row.getPaymentContext();
+            Long paymentId = context.getPaymentId();
+            if (paymentId == null || signedByPaymentId.containsKey(paymentId)) {
+                continue;
+            }
+            // 支付头优惠字段未落：本支付不贡献，但不阻止其它支付
+            if (context.getCashierDiscountAmount() == null) {
+                signedByPaymentId.put(paymentId, BigDecimal.ZERO);
+                continue;
+            }
+            anyHeadPresent = true;
+            BigDecimal headAbs = MonetaryAmountSupport.nullToZero(context.getCashierDiscountAmount()).abs();
+            BigDecimal signMultiplier = BigDecimal.ONE;
+            if (Boolean.TRUE.equals(context.getRefundPayment())) {
+                signMultiplier = new BigDecimal("-1");
+            }
+            signedByPaymentId.put(
+                paymentId,
+                MonetaryAmountSupport.applySignAtCalcScale(headAbs, signMultiplier));
+        }
+        // 整块无任何支付头优惠字段 → null，调用方回落行加总
+        if (!anyHeadPresent) {
+            return null;
+        }
+        BigDecimal sum = BigDecimal.ZERO;
+        for (BigDecimal signed : signedByPaymentId.values()) {
+            sum = sum.add(MonetaryAmountSupport.nullToZero(signed));
+        }
+        return MonetaryAmountSupport.scaleSettle(sum);
     }
 
     /**
@@ -478,6 +642,31 @@ public class OutpatientFeeDetailAssembler {
             return false;
         }
         return context.getRefundPayment();
+    }
+
+    /**
+     * 解析「按绝对值取数」的金额列符号：退费支付单恒取负；非退费支付单沿用落库符号，
+     * 即同一张 PAY 支付单里取消执行产生的负数冲销行（total_price&lt;0）仍展示为负，
+     * 与汇总口径 {@code applyPaymentSign} 一致，避免冲销行被取绝对值后反向加总。
+     *
+     * @param refundLine     是否退费支付链路
+     * @param lineAmountRaw  收费行落库 total_price
+     * @param signMultiplier 退费链路符号（退费 -1，其余 1）
+     * @return 乘到绝对值上的符号（-1 或 1）
+     */
+    private BigDecimal resolveAmountSign(
+        boolean refundLine,
+        BigDecimal lineAmountRaw,
+        BigDecimal signMultiplier) {
+        // 退费支付单：统一取负
+        if (refundLine) {
+            return signMultiplier;
+        }
+        // 非退费支付单里落库即负的冲销行：保持负号
+        if (lineAmountRaw != null && lineAmountRaw.signum() < 0) {
+            return new BigDecimal("-1");
+        }
+        return BigDecimal.ONE;
     }
 
     /**

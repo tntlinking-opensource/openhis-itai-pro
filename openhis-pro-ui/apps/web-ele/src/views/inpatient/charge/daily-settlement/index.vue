@@ -9,7 +9,7 @@ import type {
 } from '#/api/inpatient/daily-settlement';
 import type { ApiOptionItem } from '#/types/api-response';
 
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
 import { formatDateTime } from '@zxplat/utils';
@@ -37,6 +37,7 @@ import {
 
 import {
   exportInpatientDailySettlementPatientSummariesApi,
+  exportInpatientDailySettlementSummaryApi,
   loadInpatientCashierSettlementVoucherApi,
   loadInpatientDailySettlementPageInitApi,
   normalizePreviewInpatientDailySettlementResponse,
@@ -45,7 +46,6 @@ import {
   submitInpatientDailySettlementApi,
   withdrawInpatientDailySettlementApi,
 } from '#/api/inpatient/daily-settlement';
-import DailySettlementChsReconPanel from '#/components/charge/daily-settlement-chs-recon-panel.vue';
 import DailySettlementHandoverDialog from '#/components/charge/daily-settlement-handover-dialog.vue';
 import DailySettlementSummaryPanel from '#/components/charge/daily-settlement-summary-panel.vue';
 import { usePrintClientWarmup } from '#/composables/use-print-client-warmup';
@@ -55,14 +55,13 @@ import { downloadBinaryExportFile } from '#/utils/export/download-binary-export'
 import { buildDefaultDateTimeRangeShortcuts } from '#/utils/format/date-picker-shortcuts';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import { printDailySettlement } from '#/utils/print/print-daily-settlement';
-
 defineOptions({
   name: 'ChargeIpDailySettlement',
 });
 
 usePrintClientWarmup();
 
-/** 费用性质「全部」（仅展示用，请求时不传） */
+/** 费用性质 / 院点款员「全部」哨兵（请求时不传具体 id，后端按窗内收费人收窄） */
 const FILTER_ALL_VALUE = '__ALL__';
 
 interface SummaryItem {
@@ -92,15 +91,6 @@ const queryForm = reactive<QueryFormState>({
   cashierIds: [],
 });
 
-/** 侧栏医保对账日：取日结窗起点自然日 */
-const chsReconDate = computed(() => {
-  const start = queryForm.dateRange?.[0];
-  if (!start) {
-    return undefined;
-  }
-  return dayjs(start).format('YYYY-MM-DD');
-});
-
 const pageInit = ref<LoadInpatientDailySettlementPageInitResponse | null>(null);
 const previewResult = ref<PreviewInpatientDailySettlementResponse | null>(null);
 const hasQueried = ref(false);
@@ -120,6 +110,7 @@ const { run: runInit, loading: initLoading } = useRequest(loadInpatientDailySett
 });
 const { run: runPreview, loading: queryLoading } = useRequest(previewInpatientDailySettlementApi, {
   manual: true,
+  showErrorMessage: true,
 });
 const { run: runSubmit, loading: submitLoading } = useRequest(submitInpatientDailySettlementApi, {
   manual: true,
@@ -143,16 +134,25 @@ const expensePropertyOptions = computed<ApiOptionItem[]>(() => {
 /** 款员下拉：页初始化为 ROLE_CASHIER 岗池，查询后再并入本窗有流水的人 */
 const cashierOptions = ref<ApiOptionItem[]>([]);
 
-/** 当前下拉选项中的全部收款人 id（保序） */
+/**
+ * 是否选中院点「全部」哨兵（不传 cashierIds，后端按窗内收费人收窄）。
+ *
+ * @param ids 当前多选值
+ */
+function isAllCashiersFilter(ids: string[]): boolean {
+  return ids.length === 1 && ids[0] === FILTER_ALL_VALUE;
+}
+
+/** 当前下拉选项中的真实收款人 id（保序；不含「全部」哨兵） */
 function listCashierOptionIds(): string[] {
   return cashierOptions.value
     .map((item) => preserveApiIdForRequest(item.value))
     .filter((value): value is string => Boolean(value));
 }
 
-/** 是否勾选了当前选项列表中的全部人（仅展示用，请求仍传明确 id） */
+/** 是否勾选了当前选项列表中的全部真实人（仅展示用） */
 const isAllSelectedCashiers = computed(() => {
-  const selected = queryForm.cashierIds;
+  const selected = queryForm.cashierIds.filter((id) => id !== FILTER_ALL_VALUE);
   const allValues = listCashierOptionIds();
   return allValues.length > 0 && allValues.every((value) => selected.includes(value));
 });
@@ -162,15 +162,21 @@ const selectedCashierLabel = computed(() => {
   if (!selected.length) {
     return '—';
   }
+  // 院点显式「全部」：打印/导出款员名用「全部」，与逐人加总同域
+  if (isAllCashiersFilter(selected)) {
+    return '全部';
+  }
   if (isAllSelectedCashiers.value) {
     return (
       selected
+        .filter((id) => id !== FILTER_ALL_VALUE)
         .map((id) => cashierOptions.value.find((item) => item.value === id)?.label?.trim())
         .filter((label): label is string => Boolean(label))
         .join('、') || '—'
     );
   }
   const labels = selected
+    .filter((id) => id !== FILTER_ALL_VALUE)
     .map((id) => cashierOptions.value.find((item) => item.value === id)?.label?.trim())
     .filter((label): label is string => Boolean(label));
   return labels.length ? labels.join('、') : '—';
@@ -248,16 +254,25 @@ const hasPatientSummaryDisplay = computed(
   () => hasQueried.value && patientSummaries.value.length > 0,
 );
 
-/** 当前 Tab 可打印：合计看 summary，患者分项看 patientSummaries */
+/**
+ * 当前 Tab 可打印。
+ * 患者分项：已查询即可点（打印前按所选时间窗补装分项）；禁止因本地未装分项而只能打当日。
+ */
 const canPrintSettlement = computed(() => {
   if (queryLoading.value || printSubmitting.value) {
     return false;
   }
+  // 患者分项：跟所选窗重查即可，不要求页面上已有分项块
   if (resultTab.value === 'patient') {
-    return hasPatientSummaryDisplay.value;
+    return hasQueried.value;
   }
   return hasSummaryDisplay.value;
 });
+
+/**
+ * 患者分项导出：已查询即可（导出走后端同筛重算，不依赖当前 Tab 是否已装分项）。
+ */
+const canExportPatientSummaries = computed(() => hasQueried.value && !queryLoading.value);
 
 /** 组装患者分项块标题：姓名 + 住院号 + 病房-病床（不带患者序号） */
 function formatPatientBlockTitle(block: InpatientDailySettlementPatientSummaryDto): string {
@@ -333,20 +348,35 @@ function resolveOrgIdForRequest(): string | undefined {
   return preserveApiIdForRequest(authStore.getSelectedOrganization());
 }
 
-// 组装收款人筛选入参。
+/**
+ * 组装收款人软筛：院点「全部」或空选 → 不传 cashierIds（后端按窗内收费人收窄）。
+ */
 function buildCashierFilterPayload() {
+  // 院点「全部」哨兵：不传具体 id，与门诊 BR-OP-DCL-033 / 住院对称收窄同域
+  if (queryForm.cashierIds.includes(FILTER_ALL_VALUE)) {
+    return { cashierIds: undefined as string[] | undefined };
+  }
   const cashierIds = queryForm.cashierIds
     .map((id) => preserveApiIdForRequest(id))
     .filter((id): id is string => Boolean(id));
   return {
-    cashierIds: cashierIds.length ? cashierIds : undefined,
+    cashierIds: cashierIds.length > 0 ? cashierIds : undefined,
   };
 }
 
-// 组装预览请求体（与门诊日结同构：费用性质「全部」不传）。
-function buildPreviewRequest() {
+/**
+ * 组装日结预览请求（与门诊同构：费用性质「全部」不传）。
+ *
+ * @param includePatientSummaries 是否装配患者分项（默认跟当前 Tab）
+ */
+function buildPreviewRequest(includePatientSummaries?: boolean) {
   const [dateFrom, dateTo] = queryForm.dateRange;
   const orgId = resolveOrgIdForRequest();
+  // 未显式指定时：当前在「患者分项」Tab 才请求装配，避免月窗默认全算
+  let needPatientSummaries = includePatientSummaries;
+  if (needPatientSummaries === undefined) {
+    needPatientSummaries = resultTab.value === 'patient';
+  }
   return {
     dateFrom,
     dateTo,
@@ -356,6 +386,7 @@ function buildPreviewRequest() {
       queryForm.expenseProperty === FILTER_ALL_VALUE
         ? undefined
         : queryForm.expenseProperty?.trim() || undefined,
+    includePatientSummaries: needPatientSummaries,
   };
 }
 
@@ -366,7 +397,7 @@ async function loadPageInit() {
   queryForm.dateRange = [normalizeDateTimeBound(data.defaultDateFrom, 'start'), nowEnd()];
   // 与门诊日结同构：费用性质默认「全部」
   queryForm.expenseProperty = FILTER_ALL_VALUE;
-  // 款员岗池先入下拉；查询后再并入本窗有流水的人
+  // 款员岗池先入下拉；空选，查询后再并入本窗人
   cashierOptions.value = normalizeCashierOptions(data.cashierOptions);
   queryForm.cashierIds = [];
 }
@@ -375,31 +406,33 @@ async function loadPageInit() {
 const skipCashierChangeSearch = ref(false);
 
 /**
- * 款员岗池与本窗有流水的人合并入下拉；空选且本窗有人时自动带出本窗的人。
+ * 款员岗池与本窗有流水的人合并入下拉。
+ * 空选且本窗有人时自动带出本窗的人。
  */
 function syncCashierOptionsFromPreview(data: PreviewInpatientDailySettlementResponse | null) {
+  const fromWindow = normalizeCashierOptions(data?.practitionerOptions);
+  const windowIds = fromWindow.map((item) => item.value);
   const merged = new Map<string, ApiOptionItem>();
   for (const item of normalizeCashierOptions(pageInit.value?.cashierOptions)) {
     merged.set(item.value, item);
   }
-  const fromWindow = data?.practitionerOptions ?? [];
-  const windowIds: string[] = [];
-  for (const item of normalizeCashierOptions(fromWindow)) {
+  for (const item of fromWindow) {
     if (!merged.has(item.value)) {
       merged.set(item.value, item);
     }
-    windowIds.push(item.value);
   }
   cashierOptions.value = [...merged.values()];
   const allowed = new Set(cashierOptions.value.map((item) => item.value));
-  // 已选中若不在下拉则剔除；空选且本窗有人时自动带出本窗的人，不把整个款员岗池选上
-  if (queryForm.cashierIds.length) {
-    const retained = queryForm.cashierIds.filter((id) => allowed.has(id));
+  // 已选中若不在下拉则剔除；产品空选且本窗有人时自动带出本窗的人，不把整个款员岗池选上
+  if (queryForm.cashierIds.length > 0) {
+    const retained = queryForm.cashierIds.filter(
+      (id) => id === FILTER_ALL_VALUE || allowed.has(id),
+    );
     if (retained.length !== queryForm.cashierIds.length) {
       skipCashierChangeSearch.value = true;
       queryForm.cashierIds = retained;
     }
-  } else if (windowIds.length) {
+  } else if (windowIds.length > 0) {
     skipCashierChangeSearch.value = true;
     queryForm.cashierIds = windowIds;
   }
@@ -418,7 +451,7 @@ function normalizeCashierOptions(source: ApiOptionItem[] | undefined): ApiOption
   return options;
 }
 
-/** 改日期：清空已选收款人后再查，便于空选路径自动带出本窗收费人 */
+/** 改日期后查询：清空已选收款人再查，便于空选路径自动带出本窗收费人。 */
 function handleDateRangeChange() {
   queryForm.cashierIds = [];
   void handleSearch();
@@ -433,8 +466,12 @@ function handleCashierIdsChange() {
   void handleSearch();
 }
 
-// 按当前筛选条件查询未交账汇总。
-async function handleSearch() {
+/**
+ * 按当前筛选条件查询未交账汇总。
+ *
+ * @param options.includePatientSummaries 覆盖是否装配患者分项
+ */
+async function handleSearch(options?: { includePatientSummaries?: boolean }) {
   const [dateFrom, dateTo] = queryForm.dateRange;
   if (!dateFrom || !dateTo) {
     ElMessage.warning('请选择日结时间');
@@ -445,7 +482,7 @@ async function handleSearch() {
     return;
   }
   try {
-    const request = buildPreviewRequest();
+    const request = buildPreviewRequest(options?.includePatientSummaries);
     const raw = await runPreview(request);
     const normalized = normalizePreviewInpatientDailySettlementResponse(
       raw as PreviewInpatientDailySettlementResponse & InpatientDailySettlementSummaryDto,
@@ -459,6 +496,21 @@ async function handleSearch() {
     hasQueried.value = true;
   }
 }
+
+/**
+ * 切到「患者分项」且本地尚未装载时补查一次（月窗默认查询不算分项）。
+ */
+watch(resultTab, (tab) => {
+  // 非患者分项或尚未查过合计：不补查
+  if (tab !== 'patient' || !hasQueried.value) {
+    return;
+  }
+  // 已有分项或查询中：避免重复打 preview
+  if (patientSummaries.value.length > 0 || queryLoading.value) {
+    return;
+  }
+  void handleSearch({ includePatientSummaries: true });
+});
 
 // 打开交账明细弹窗（默认全选待交账流水）。
 function handleSubmitSettlement() {
@@ -702,25 +754,82 @@ async function reprintHistoryVoucher(
 }
 
 /**
- * 导出患者分项 Excel（后端 POI 真 xlsx；与门诊费用明细同栈；不影响交账）。
+ * 按所选日结时间窗拼导出文件名（禁止只用「此刻」时间戳冒充当日）。
+ *
+ * @param prefix 文件名前缀
+ * @param dateFrom 窗起
+ * @param dateTo 窗止
  */
-async function handleExportPatientSummaries() {
-  if (!hasQueried.value) {
+function buildDailySettlementExportFileName(
+  prefix: string,
+  dateFrom?: string,
+  dateTo?: string,
+): string {
+  const fromStamp = String(dateFrom ?? '')
+    .trim()
+    .replace(/[-:\s]/g, '')
+    .slice(0, 14);
+  const toStamp = String(dateTo ?? '')
+    .trim()
+    .replace(/[-:\s]/g, '')
+    .slice(0, 14);
+  // 缺窗时回落前缀，避免空文件名
+  if (!fromStamp || !toStamp) {
+    return `${prefix}.xlsx`;
+  }
+  return `${prefix}_${fromStamp}_${toStamp}.xlsx`;
+}
+
+/**
+ * 导出日结合计 Excel（后端 POI 真 xlsx；与页面所选 dateFrom/dateTo 同筛）。
+ */
+async function handleExportSettlement() {
+  if (!hasQueried.value || (!hasFinTypeDisplay.value && !hasSummaryDisplay.value)) {
     ElMessage.warning('请先查询日结汇总后再导出');
     return;
   }
-  if (!patientSummaries.value.length) {
-    ElMessage.warning('暂无患者分项可导出');
-    return;
-  }
+  // 严格用当前表单时间窗，选什么时候就导什么时候
   const body = buildPreviewRequest();
   if (!body.orgId) {
     ElMessage.warning('请先选择交账科室');
     return;
   }
   try {
+    const data = await exportInpatientDailySettlementSummaryApi(body);
+    const fileName = buildDailySettlementExportFileName(
+      '住院收费日结单',
+      body.dateFrom,
+      body.dateTo,
+    );
+    downloadBinaryExportFile({ ...data, fileName }, fileName);
+    ElMessage.success('导出成功');
+  } catch {
+    ElMessage.error('导出失败，请稍后重试');
+  }
+}
+
+/**
+ * 导出患者分项 Excel（后端同筛重算；不依赖当前 Tab 是否已装分项；跟所选时间窗）。
+ */
+async function handleExportPatientSummaries() {
+  if (!hasQueried.value) {
+    ElMessage.warning('请先查询日结汇总后再导出');
+    return;
+  }
+  // 强制 includePatientSummaries，按所选窗重算
+  const body = buildPreviewRequest(true);
+  if (!body.orgId) {
+    ElMessage.warning('请先选择交账科室');
+    return;
+  }
+  try {
     const data = await exportInpatientDailySettlementPatientSummariesApi(body);
-    downloadBinaryExportFile(data, '住院日结患者分项.xlsx');
+    const fileName = buildDailySettlementExportFileName(
+      '住院日结患者分项',
+      body.dateFrom,
+      body.dateTo,
+    );
+    downloadBinaryExportFile({ ...data, fileName }, fileName);
     ElMessage.success(`导出成功，共 ${data.rowCount ?? 0} 行`);
   } catch {
     ElMessage.error('导出失败，请稍后重试');
@@ -747,6 +856,7 @@ async function handlePrintSettlement() {
         dateFrom: dateFrom ?? '',
         dateTo: dateTo ?? '',
         cashierIds: queryForm.cashierIds
+          .filter((id) => id !== FILTER_ALL_VALUE)
           .map((id) => preserveApiIdForRequest(id))
           .filter((id): id is string => Boolean(id)),
       },
@@ -768,6 +878,10 @@ async function handlePrintSettlement() {
 
 /** 打印患者分项日结单（与合计同源、单独一单）。 */
 async function handlePrintPatientSettlement() {
+  // 月窗默认未装分项：打印前补查一次
+  if (!patientSummaries.value.length) {
+    await handleSearch({ includePatientSummaries: true });
+  }
   if (!patientSummaries.value.length) {
     ElMessage.warning('暂无患者分项可打印');
     return;
@@ -782,6 +896,7 @@ async function handlePrintPatientSettlement() {
         dateFrom: dateFrom ?? '',
         dateTo: dateTo ?? '',
         cashierIds: queryForm.cashierIds
+          .filter((id) => id !== FILTER_ALL_VALUE)
           .map((id) => preserveApiIdForRequest(id))
           .filter((id): id is string => Boolean(id)),
         printMode: 'patient',
@@ -805,7 +920,6 @@ async function handlePrintPatientSettlement() {
 onMounted(async () => {
   try {
     await loadPageInit();
-    // 有交账科室则自动查一次：空选=不按人，随后按窗内有流水人填充下拉
     if (resolveOrgIdForRequest()) {
       await handleSearch();
     }
@@ -821,8 +935,8 @@ onMounted(async () => {
     class="daily-settlement-page min-h-0 bg-[var(--el-fill-color-light)] p-2"
     content-class="!flex !h-full !min-h-0 !min-w-0 !flex-col !overflow-hidden !p-0"
   >
-    <div class="daily-settlement-layout grid h-full min-h-0 flex-1 grid-cols-[2fr_1fr] gap-2">
-      <div class="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
+    <div class="daily-settlement-layout flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden">
         <ElCard shadow="never" class="shrink-0">
           <ElForm
             :inline="true"
@@ -833,6 +947,7 @@ onMounted(async () => {
               <ElDatePicker
                 v-model="queryForm.dateRange"
                 type="datetimerange"
+                unlink-panels
                 value-format="YYYY-MM-DD HH:mm:ss"
                 format="YYYY-MM-DD HH:mm:ss"
                 start-placeholder="开始时间"
@@ -892,7 +1007,18 @@ onMounted(async () => {
               >
                 {{ resultTab === 'patient' ? '打印患者分项' : '打印日结单' }}
               </ElButton>
-              <ElButton plain :disabled="!hasPatientSummaryDisplay" @click="handleExportPatientSummaries">
+              <ElButton
+                plain
+                :disabled="!hasQueried || (!hasFinTypeDisplay && !hasSummaryDisplay)"
+                @click="handleExportSettlement"
+              >
+                导出日结单
+              </ElButton>
+              <ElButton
+                plain
+                :disabled="!canExportPatientSummaries"
+                @click="handleExportPatientSummaries"
+              >
                 导出患者分项
               </ElButton>
               <ElButton
@@ -1035,8 +1161,6 @@ onMounted(async () => {
           </div>
         </ElCard>
       </div>
-
-      <DailySettlementChsReconPanel :recon-date="chsReconDate" clr-type="21" />
     </div>
 
     <DailySettlementHandoverDialog

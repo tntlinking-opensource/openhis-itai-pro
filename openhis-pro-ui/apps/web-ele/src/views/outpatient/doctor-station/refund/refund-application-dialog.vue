@@ -5,7 +5,9 @@ import { computed, nextTick, ref } from 'vue';
 
 import {
   ElButton,
+  ElCheckbox,
   ElDialog,
+  ElInputNumber,
   ElMessage,
   ElMessageBox,
   ElTable,
@@ -20,10 +22,15 @@ import {
   httpVerifyConsumableExecutionBeforeRefund,
 } from '#/api/doctor-station/refund-application.http';
 import { useRequest } from '#/hooks/use-request';
+import { decimalSub } from '#/utils/format/decimal-util';
 import { formatMoneyDisplay, sumMoneyThenSettle } from '#/utils/format/money-scale';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+import { OUTPATIENT_HALF_REFUND_ENABLED } from '#/views/outpatient/charge/refund/half-refund-feature.config';
 
 defineOptions({ name: 'DoctorStationRefundApplicationDialog' });
+
+/** 产品半退开关（院点 override 为 false） */
+const halfRefundEnabled = OUTPATIENT_HALF_REFUND_ENABLED;
 
 /** 收费明细状态 code（与后端 ChargeItemStatus 一致，禁止用文案分支） */
 const CHARGE_STATUS_SETTLED = 'SETTLED';
@@ -49,10 +56,14 @@ const emit = defineEmits<{
   'update:modelValue': [value: boolean];
 }>();
 
-/** 表格行：按原支付分组，首行承载合并勾选 */
+/** 表格行：按原支付分组；半退开启时行级拟退勾选 + 拟退数量 */
 type RefundTableRow = RefundableChargeLineItemDto & {
   isFirstLineInPaymentGroup: boolean;
   paymentGroupLineCount: number;
+  /** 半退：本行是否拟退（false=整行保留重开） */
+  lineRefundChecked: boolean;
+  /** 半退：拟退数量；空/未改按原量 */
+  refundQuantityInput: null | number;
 };
 
 /** 勾选列 + 支付单号列按 paymentId 纵向合并 */
@@ -78,20 +89,6 @@ const submitLoading = computed(
   () => submitRequest.loading.value || verifyRequest.loading.value || cancelRequest.loading.value,
 );
 
-/** 拟退/拟撤行（已选支付单下的全部账单行） */
-const refundingRows = computed(() => selectedRows.value);
-
-/** 已选支付单数 */
-const selectedPaymentGroupCount = computed(() => {
-  const ids = new Set(refundingRows.value.map((row) => row.paymentId));
-  return ids.size;
-});
-
-/** 拟退/拟撤行金额合计（6 位加总后 2 位展示） */
-const refundingAmountSum = computed(() =>
-  sumMoneyThenSettle(refundingRows.value.map((row) => row.lineTotalAmount ?? 0)),
-);
-
 /** 规范化收费状态 code */
 function normalizeChargeStatus(status: null | string | undefined): string {
   return String(status ?? '')
@@ -100,35 +97,111 @@ function normalizeChargeStatus(status: null | string | undefined): string {
 }
 
 /**
- * 根据已选行判定操作模式：全已结算→申请；全退款中→撤销；混选→非法。
+ * 判断支付单是否已有在途退费申请（组内任一行退款中）。
+ * 半退后保留行仍为已结算，不能再当「可申请」混判。
+ *
+ * @param paymentId 原支付主键
+ */
+function paymentHasActiveRefund(paymentId: string): boolean {
+  // 扫同支付组：任一 REFUNDING 即视为在途申请
+  for (const row of tableRows.value) {
+    if (row.paymentId !== paymentId) {
+      continue;
+    }
+    if (normalizeChargeStatus(row.chargeItemStatusEnum) === CHARGE_STATUS_REFUNDING) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 按支付单判定操作语义：含退款中→整单只能撤销；仅已结算→可申请。
+ *
+ * @param paymentId 原支付主键
+ */
+function resolvePaymentActionKind(paymentId: string): 'apply' | 'cancel' | 'mixed' {
+  if (paymentHasActiveRefund(paymentId)) {
+    return 'cancel';
+  }
+  const groupRows = tableRows.value.filter((row) => row.paymentId === paymentId);
+  // 组内须均为已结算才可申请；其它状态视为非法
+  for (const row of groupRows) {
+    const status = normalizeChargeStatus(row.chargeItemStatusEnum);
+    if (status !== CHARGE_STATUS_SETTLED) {
+      return 'mixed';
+    }
+  }
+  return 'apply';
+}
+
+/**
+ * 根据已选支付单判定操作模式。
+ * 同支付半退后「已结算保留 + 退款中拟退」视为可撤销，不是混选；
+ * 混选仅指不同支付单分别属申请/撤销两类。
+ *
+ * @param rows 已选表格行
  */
 function resolveSelectionActionMode(rows: RefundTableRow[]): SelectionActionMode {
   if (rows.length === 0) {
     return 'empty';
   }
-  let hasSettled = false;
-  let hasRefunding = false;
-  for (const row of rows) {
-    const status = normalizeChargeStatus(row.chargeItemStatusEnum);
-    if (status === CHARGE_STATUS_SETTLED) {
-      hasSettled = true;
-    } else if (status === CHARGE_STATUS_REFUNDING) {
-      hasRefunding = true;
-    } else {
-      // 其它状态不允许在本弹窗操作
+  // 按支付单去重后判定类别，避免行级 SETTLED+REFUNDING 误判混选
+  const paymentIds = new Set(rows.map((row) => row.paymentId));
+  let hasApplyPayment = false;
+  let hasCancelPayment = false;
+  for (const paymentId of paymentIds) {
+    const kind = resolvePaymentActionKind(paymentId);
+    if (kind === 'mixed') {
       return 'mixed';
     }
+    if (kind === 'cancel') {
+      hasCancelPayment = true;
+    } else {
+      hasApplyPayment = true;
+    }
   }
-  if (hasSettled && hasRefunding) {
+  if (hasApplyPayment && hasCancelPayment) {
     return 'mixed';
   }
-  if (hasRefunding) {
+  if (hasCancelPayment) {
     return 'cancel';
   }
   return 'apply';
 }
 
-const selectionActionMode = computed(() => resolveSelectionActionMode(refundingRows.value));
+/** 操作模式：始终按支付单勾选行判定，避免与拟退行过滤互相依赖 */
+const selectionActionMode = computed(() => resolveSelectionActionMode(selectedRows.value));
+
+/**
+ * 拟退/拟撤行：
+ * - 撤销：仅退款中行（保留 SETTLED 不计入撤销体与金额）
+ * - 关半退申请：已选支付单全部行
+ * - 开半退申请：行级勾选拟退行
+ */
+const refundingRows = computed(() => {
+  if (selectionActionMode.value === 'cancel') {
+    // 撤销只覆盖退款中行；同支付保留行仍 SETTLED，不得塞进撤销体
+    return selectedRows.value.filter(
+      (row) => normalizeChargeStatus(row.chargeItemStatusEnum) === CHARGE_STATUS_REFUNDING,
+    );
+  }
+  if (!halfRefundEnabled) {
+    return selectedRows.value;
+  }
+  return selectedRows.value.filter((row) => row.lineRefundChecked);
+});
+
+/** 已选支付单数 */
+const selectedPaymentGroupCount = computed(() => {
+  const ids = new Set(selectedRows.value.map((row) => row.paymentId));
+  return ids.size;
+});
+
+/** 拟退/拟撤行金额合计（6 位加总后 2 位展示） */
+const refundingAmountSum = computed(() =>
+  sumMoneyThenSettle(refundingRows.value.map((row) => row.lineTotalAmount ?? 0)),
+);
 
 /** 主按钮文案随模式变化 */
 const primaryActionLabel = computed(() => {
@@ -187,18 +260,126 @@ function mapLinesToTableRows(lines: RefundableChargeLineItemDto[]): RefundTableR
     groupLineCounts.set(paymentId, (groupLineCounts.get(paymentId) ?? 0) + 1);
   }
 
+  // 先标哪些支付已有在途退费，便于同组回显「拟退 vs 保留」
+  const paymentsWithActiveRefund = new Set<string>();
+  for (const line of normalized) {
+    if (normalizeChargeStatus(line.chargeItemStatusEnum) === CHARGE_STATUS_REFUNDING) {
+      paymentsWithActiveRefund.add(line.paymentId);
+    }
+  }
+
   const seenPaymentIds = new Set<string>();
   return normalized.map((line) => {
     const isFirstLineInPaymentGroup = !seenPaymentIds.has(line.paymentId);
     if (isFirstLineInPaymentGroup) {
       seenPaymentIds.add(line.paymentId);
     }
+    const status = normalizeChargeStatus(line.chargeItemStatusEnum);
+    const originQty = (() => {
+      const n = Number(line.quantity);
+      if (Number.isFinite(n)) {
+        return n;
+      }
+      return null;
+    })();
+    // 同支付已有退款中：按行态回显当时意图（退款中=拟退；同单已结算=保留）
+    if (paymentsWithActiveRefund.has(line.paymentId)) {
+      const isRefunding = status === CHARGE_STATUS_REFUNDING;
+      let refundQtyEcho: null | number = null;
+      if (isRefunding) {
+        const requestedQty = Number(line.requestedRefundQuantity);
+        // 数量半退用落库拟退量；整行拟退回显原量
+        if (Number.isFinite(requestedQty) && requestedQty > 0) {
+          refundQtyEcho = requestedQty;
+        } else {
+          refundQtyEcho = originQty;
+        }
+      }
+      return {
+        ...line,
+        isFirstLineInPaymentGroup,
+        paymentGroupLineCount: groupLineCounts.get(line.paymentId) ?? 1,
+        lineRefundChecked: isRefunding,
+        refundQuantityInput: refundQtyEcho,
+      };
+    }
+    // 可申请态：默认整行拟退，原量写入拟退输入框
     return {
       ...line,
       isFirstLineInPaymentGroup,
       paymentGroupLineCount: groupLineCounts.get(line.paymentId) ?? 1,
+      lineRefundChecked: true,
+      refundQuantityInput: originQty,
     };
   });
+}
+
+/**
+ * 半退行级拟退是否可编辑：仅纯已结算、且该支付尚无在途退费时可改。
+ *
+ * @param row 表格行
+ */
+function canEditLineRefundIntent(row: RefundTableRow): boolean {
+  return (
+    normalizeChargeStatus(row.chargeItemStatusEnum) === CHARGE_STATUS_SETTLED &&
+    !paymentHasActiveRefund(row.paymentId)
+  );
+}
+
+/**
+ * 撤销/在途态只读回显拟退意图（看当时退了啥 / 留了啥）。
+ *
+ * @param row 表格行
+ */
+function isRefundIntentReadonlyEcho(row: RefundTableRow): boolean {
+  return paymentHasActiveRefund(row.paymentId);
+}
+
+/**
+ * 只读拟退数量文案：拟退行显示拟退量+单位；保留行显示「保留」。
+ *
+ * @param row 表格行
+ */
+function formatReadonlyRefundQuantity(row: RefundTableRow): string {
+  if (!row.lineRefundChecked) {
+    return '保留';
+  }
+  const qty = resolveRefundQuantityInput(row);
+  const unit = String(row.quantityUnit ?? '').trim();
+  if (!(qty > 0)) {
+    return '—';
+  }
+  return unit ? `${qty}${unit}` : String(qty);
+}
+
+/** 解析行原数量（无效则 0） */
+function resolveOriginQuantity(row: RefundTableRow): number {
+  const raw = row.quantity;
+  if (raw === null || raw === undefined || String(raw).trim() === '') {
+    return 0;
+  }
+  const n = Number(raw);
+  if (Number.isFinite(n)) {
+    return n;
+  }
+  return 0;
+}
+
+/** 解析拟退数量输入；空则按原量 */
+function resolveRefundQuantityInput(row: RefundTableRow): number {
+  if (row.refundQuantityInput === null || row.refundQuantityInput === undefined) {
+    return resolveOriginQuantity(row);
+  }
+  const n = Number(row.refundQuantityInput);
+  if (Number.isFinite(n)) {
+    return n;
+  }
+  return 0;
+}
+
+/** 剩余数量 = 原量 − 拟退量（半退展示） */
+function resolveRemainingQuantity(row: RefundTableRow): number {
+  return decimalSub(resolveOriginQuantity(row), resolveRefundQuantityInput(row));
 }
 
 /** 同一原支付须整单退：仅每组首行可勾选 */
@@ -319,23 +500,58 @@ function handleRefundTableSpanMethod({
   return [0, 0];
 }
 
-/** 构建提交体：仅提交已勾选支付单下的行，且全部为本单拟退（产品不支持半退保留） */
+/**
+ * 构建提交体：已选支付单下全部行须同批提交（BR-DRA-022）。
+ * 关半退：一律拟退。开半退：行级勾选为拟退，未勾选为保留；拟退可带 refundQuantity。
+ */
 function buildSubmitLines() {
-  const selectedPaymentIds = new Set(refundingRows.value.map((row) => row.paymentId));
+  const selectedPaymentIds = new Set(selectedRows.value.map((row) => row.paymentId));
   return tableRows.value
     .filter((row) => selectedPaymentIds.has(row.paymentId))
-    .map((row) => ({
-      paymentId: row.paymentId,
-      chargeItemId: row.chargeItemId,
-      refundForCurrentBill: true,
-    }));
+    .map((row) => {
+      const paymentId = row.paymentId;
+      const chargeItemId = row.chargeItemId;
+      if (!halfRefundEnabled) {
+        return {
+          paymentId,
+          chargeItemId,
+          refundForCurrentBill: true,
+        };
+      }
+      const refundForCurrentBill = row.lineRefundChecked;
+      if (!refundForCurrentBill) {
+        return {
+          paymentId,
+          chargeItemId,
+          refundForCurrentBill: false,
+        };
+      }
+      const originQty = resolveOriginQuantity(row);
+      const refundQty = resolveRefundQuantityInput(row);
+      // 拟退量等于原量时不传字段，走整行拟退
+      if (originQty > 0 && refundQty > 0 && refundQty < originQty) {
+        return {
+          paymentId,
+          chargeItemId,
+          refundForCurrentBill: true,
+          refundQuantity: String(refundQty),
+        };
+      }
+      return {
+        paymentId,
+        chargeItemId,
+        refundForCurrentBill: true,
+      };
+    });
 }
 
-/** 构建撤销体：覆盖已勾选支付单下全部退款中行 */
+/** 构建撤销体：仅覆盖已勾选支付单下退款中行（禁止带上半退保留 SETTLED） */
 function buildCancelLines() {
-  const selectedPaymentIds = new Set(refundingRows.value.map((row) => row.paymentId));
+  const selectedPaymentIds = new Set(selectedRows.value.map((row) => row.paymentId));
+  // 只提交 REFUNDING，与后端 assertWholePaymentRefundingCovered 对齐
   return tableRows.value
     .filter((row) => selectedPaymentIds.has(row.paymentId))
+    .filter((row) => normalizeChargeStatus(row.chargeItemStatusEnum) === CHARGE_STATUS_REFUNDING)
     .map((row) => ({
       paymentId: row.paymentId,
       chargeItemId: row.chargeItemId,
@@ -352,15 +568,59 @@ function collectRefundingChargeItemIds(): string[] {
   return ids;
 }
 
-/** 校验已选支付单均为整组勾选（防半退/半取消） */
+/**
+ * 校验已选支付：
+ * - 撤销：每张单须至少有一行退款中
+ * - 关半退申请：须整组勾选
+ * - 开半退申请：至少一行拟退且拟退量合法；已有在途退费的支付单不可走申请
+ */
 function validateWholePaymentGroupSelection(): boolean {
-  const selectedPaymentIds = new Set(refundingRows.value.map((row) => row.paymentId));
+  const selectedPaymentIds = new Set(selectedRows.value.map((row) => row.paymentId));
+  const mode = selectionActionMode.value;
   for (const paymentId of selectedPaymentIds) {
     const groupRows = tableRows.value.filter((row) => row.paymentId === paymentId);
-    const selectedInGroup = refundingRows.value.filter((row) => row.paymentId === paymentId);
-    if (selectedInGroup.length > 0 && selectedInGroup.length < groupRows.length) {
-      ElMessage.warning('同一笔支付单须整单操作，不支持单独勾选某一项');
+    const selectedInGroup = selectedRows.value.filter((row) => row.paymentId === paymentId);
+    // 撤销路径：只校验在途退费存在，不校验拟退勾选
+    if (mode === 'cancel') {
+      const refundingInGroup = groupRows.filter(
+        (row) => normalizeChargeStatus(row.chargeItemStatusEnum) === CHARGE_STATUS_REFUNDING,
+      );
+      if (refundingInGroup.length === 0) {
+        ElMessage.warning('所选支付单无可撤销的退款中明细，请刷新后重试');
+        return false;
+      }
+      continue;
+    }
+    // 申请路径：同支付已有退款中则禁止再申请（须先撤销）
+    if (paymentHasActiveRefund(paymentId)) {
+      ElMessage.warning('该支付单已有未完成的退费申请，请先撤销后再重新申请');
       return false;
+    }
+    // 关半退：支付单须整组勾选，禁止漏行
+    if (!halfRefundEnabled) {
+      if (selectedInGroup.length > 0 && selectedInGroup.length < groupRows.length) {
+        ElMessage.warning('同一笔支付单须整单操作，不支持单独勾选某一项');
+        return false;
+      }
+      continue;
+    }
+    // 开半退：组内至少一行拟退（否则无退费意图）
+    const refundingInGroup = selectedInGroup.filter((row) => row.lineRefundChecked);
+    if (refundingInGroup.length === 0) {
+      ElMessage.warning('半退须至少勾选一项拟退内容');
+      return false;
+    }
+    for (const row of refundingInGroup) {
+      const originQty = resolveOriginQuantity(row);
+      const refundQty = resolveRefundQuantityInput(row);
+      if (refundQty <= 0) {
+        ElMessage.warning(`「${row.itemDisplayName ?? '项目'}」拟退数量须大于 0`);
+        return false;
+      }
+      if (originQty > 0 && refundQty > originQty) {
+        ElMessage.warning(`「${row.itemDisplayName ?? '项目'}」拟退数量不能超过原数量`);
+        return false;
+      }
     }
   }
   return true;
@@ -471,6 +731,7 @@ async function handlePrimaryAction() {
     return;
   }
   if (mode === 'mixed') {
+    // 混选指不同支付单分别属申请/撤销；同支付半退后保留行不算混选
     ElMessage.warning('请勿同时勾选「可申请」与「可撤销」支付单，请分开操作');
     return;
   }
@@ -525,10 +786,76 @@ async function handlePrimaryAction() {
         <ElTableColumn
           prop="itemDisplayName"
           label="收费项目"
-          min-width="200"
+          min-width="160"
           show-overflow-tooltip
         />
-        <ElTableColumn label="数量" width="100" align="right">
+        <ElTableColumn
+          v-if="halfRefundEnabled"
+          label="拟退"
+          width="64"
+          align="center"
+        >
+          <template #default="{ row }">
+            <ElCheckbox
+              v-if="canEditLineRefundIntent(row)"
+              v-model="row.lineRefundChecked"
+              :disabled="!selectedRows.some((r) => r.paymentId === row.paymentId)"
+            />
+            <!-- 在途/撤销态：只读回显当时拟退或保留，避免全是「—」看不出退了啥 -->
+            <ElCheckbox
+              v-else-if="isRefundIntentReadonlyEcho(row)"
+              :model-value="row.lineRefundChecked"
+              disabled
+            />
+            <span v-else>—</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn label="原数量" width="88" align="right">
+          <template #default="{ row }">{{ formatQuantityDisplay(row) }}</template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="halfRefundEnabled"
+          label="拟退数量"
+          width="120"
+          align="center"
+        >
+          <template #default="{ row }">
+            <ElInputNumber
+              v-if="canEditLineRefundIntent(row) && row.lineRefundChecked"
+              v-model="row.refundQuantityInput"
+              :min="0"
+              :max="resolveOriginQuantity(row) || undefined"
+              :controls="false"
+              class="!w-full"
+              :disabled="!selectedRows.some((r) => r.paymentId === row.paymentId)"
+            />
+            <span v-else-if="isRefundIntentReadonlyEcho(row)">
+              {{ formatReadonlyRefundQuantity(row) }}
+            </span>
+            <span v-else>—</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn
+          v-if="halfRefundEnabled"
+          label="剩余"
+          width="88"
+          align="right"
+        >
+          <template #default="{ row }">
+            <!-- 在途只读：拟退行显示剩余量；保留行显示原量将重开 -->
+            <span v-if="isRefundIntentReadonlyEcho(row) && row.lineRefundChecked">
+              {{ resolveRemainingQuantity(row) }}{{ row.quantityUnit ? row.quantityUnit : '' }}
+            </span>
+            <span v-else-if="isRefundIntentReadonlyEcho(row)">
+              {{ formatQuantityDisplay(row) }}
+            </span>
+            <span v-else-if="row.lineRefundChecked">
+              {{ resolveRemainingQuantity(row) }}{{ row.quantityUnit ? row.quantityUnit : '' }}
+            </span>
+            <span v-else>{{ formatQuantityDisplay(row) }}</span>
+          </template>
+        </ElTableColumn>
+        <ElTableColumn v-if="!halfRefundEnabled" label="数量" width="100" align="right">
           <template #default="{ row }">{{ formatQuantityDisplay(row) }}</template>
         </ElTableColumn>
         <ElTableColumn label="金额" width="100" align="right">
@@ -549,9 +876,14 @@ async function handlePrimaryAction() {
       </ElTable>
 
       <div class="text-sm text-[var(--el-text-color-regular)]">
-        已选 {{ selectedPaymentGroupCount }} 笔支付单、{{ refundingRows.length }} 项，合计 ¥{{
+        已选 {{ selectedPaymentGroupCount }} 笔支付单、拟退 {{ refundingRows.length }} 项，合计 ¥{{
           formatMoney(refundingAmountSum)
-        }}；同一支付单须整单操作；请勿混选「已结算」与「退款中」
+        }}
+        <template v-if="halfRefundEnabled">
+          ；可勾选组内拟退项并改拟退数量（剩余自动重开）；同一支付须一次申请且未完成前不可再申请
+        </template>
+        <template v-else>；同一支付单须整单操作</template>
+        ；同支付已有「退款中」时只能撤销后重申；请勿混选「可申请」与「可撤销」支付单
       </div>
     </div>
 

@@ -348,6 +348,7 @@ public class DoctorStationAdviceOrderBindQueryService {
             item.setSourceItemName(row.getSourceItemName());
             item.setTargetItemId(row.getTargetItemId());
             item.setTargetItemName(row.getTargetItemName());
+            item.setTargetItemBusNo(row.getTargetItemBusNo());
             item.setTargetProductTableName(assemblyRow.targetProductTableName());
             item.setQuantityNumerator(row.getQuantityNumerator());
             item.setQuantityDenominator(row.getQuantityDenominator());
@@ -467,14 +468,17 @@ public class DoctorStationAdviceOrderBindQueryService {
             row.setSourceItemName(sourceItemName);
             row.setTargetItemId(binding.getDevActId());
             row.setTargetItemName(resolveTargetItemName(binding, targetProductByKey));
+            ProductDefinitionDisplayDto targetProduct = resolveTargetProductForBind(binding, targetProductByKey);
+            if (targetProduct != null) {
+                row.setTargetItemBusNo(targetProduct.getProductBusNo());
+            }
             if (binding.getQuantity() != null) {
                 row.setQuantityNumerator(binding.getQuantity());
                 row.setQuantityDenominator(BigDecimal.ONE);
             }
             row.setUnitCode(binding.getUnitCode());
             row.setUnitName(ProductDefinitionCatalogUnitBandsAssembler.resolveUnitDisplayName(
-                unitLabelByCode, binding.getUnitCode(),
-                resolveTargetProductForBind(binding, targetProductByKey)));
+                unitLabelByCode, binding.getUnitCode(), targetProduct));
             row.setPriority(priority);
             priority = priority + 1;
             row.setActiveFlag(PublicationStatus.ACTIVE.getCode().equals(binding.getStatusEnum()));
@@ -527,6 +531,7 @@ public class DoctorStationAdviceOrderBindQueryService {
             row.setSourceItemName(sourceItemName);
             row.setTargetItemId(bind.getTargetId());
             row.setTargetItemName(bind.getTargetName());
+            row.setTargetItemBusNo(bind.getTargetBusNo());
             if (bind.getQuantity() != null) {
                 row.setQuantityNumerator(bind.getQuantity());
                 row.setQuantityDenominator(BigDecimal.ONE);

@@ -26,4 +26,7 @@ public class PageNoticeLineRequest {
 
     /** 对照状态过滤。 */
     private String matchStatus;
+
+    /** 关键字：模糊匹配名称、目录编码、项目代码。 */
+    private String keyword;
 }

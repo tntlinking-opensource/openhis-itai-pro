@@ -25,4 +25,18 @@ public interface EncounterConstants {
      */
     String OUTPATIENT_DUPLICATE_REGISTRATION_MESSAGE =
         "本科室当日已有门诊挂号记录（含待支付/诊毕），须撤销待挂号或退号后方可再挂";
+
+    /**
+     * 初复诊术语 {@code fstdiag}：初诊（是）。
+     *
+     * <p>与门诊日志单选「初诊」及 {@code adm_encounter.first_enum} 落库码一致。</p>
+     */
+    String FIRST_ENUM_FIRST_VISIT = "1";
+
+    /**
+     * 初复诊术语 {@code fstdiag}：复诊（否，即非初诊）。
+     *
+     * <p>与门诊日志单选「复诊」及 {@code adm_encounter.first_enum} 落库码一致。</p>
+     */
+    String FIRST_ENUM_FOLLOW_UP = "0";
 }

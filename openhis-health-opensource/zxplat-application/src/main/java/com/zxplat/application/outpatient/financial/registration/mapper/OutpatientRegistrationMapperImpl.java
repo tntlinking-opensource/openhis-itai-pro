@@ -49,6 +49,7 @@ import com.zxplat.domain.administration.invoice.query.InvoiceQueryCommand;
 import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.patient.command.RegisterPatientCommand;
 import com.zxplat.domain.administration.patient.command.UpdatePatientAddressCommand;
+import com.zxplat.domain.administration.patient.command.UpdatePatientNameCommand;
 import com.zxplat.domain.administration.patient.command.UpdatePatientPhoneCommand;
 import com.zxplat.domain.administration.patient.entity.Patient;
 import com.zxplat.domain.administration.patient.queries.DuplicatePatientCheckQuery;
@@ -412,7 +413,8 @@ public class OutpatientRegistrationMapperImpl implements OutpatientRegistrationM
                 .setName(patient.getName()).setGenderCode(patient.getGenderEnum())
                 .setGenderText(AdministrativeGenderDisplayUtil.toDisplayText(patient.getGenderEnum()))
                 .setBirthDate(birthDate).setAge(ageYears).setIdCardNoMasked(patient.getIdCard())
-                .setPhoneMasked(patient.getPhone()));
+                .setPhoneMasked(patient.getPhone())
+                .setAddress(patient.getAddress()));
         }
         return list;
     }
@@ -480,6 +482,7 @@ public class OutpatientRegistrationMapperImpl implements OutpatientRegistrationM
                 .setContactPhone(item.getContactPhone())
                 .setOrganizationId(item.getOrganizationId())
                 .setOrganizationName(item.getOrganizationName())
+                .setPractitionerId(item.getPractitionerId())
                 .setDoctorName(item.getDoctorName()).setStatusEnum(item.getStatusEnum())
                 .setStatusText(item.getStatusEnumText()).setStartTime(item.getStartTime())
                 .setServiceTypeId(item.getServiceTypeId()).setServiceTypeName(item.getServiceTypeName())
@@ -637,6 +640,24 @@ public class OutpatientRegistrationMapperImpl implements OutpatientRegistrationM
             new UpdatePatientAddressCommand.UpdatePatientAddressItemCommand();
         item.setPatientId(patientId);
         item.setAddress(address);
+        command.setItem(item);
+        return command;
+    }
+
+    /**
+     * 将既有患者主键与挂号表单姓名装配为更新姓名命令（单条 item）。
+     *
+     * @param patientId 既有患者主键
+     * @param name 挂号表单患者姓名
+     * @return 更新姓名命令
+     */
+    @Override
+    public UpdatePatientNameCommand toUpdatePatientNameCommand(Long patientId, String name) {
+        UpdatePatientNameCommand command = new UpdatePatientNameCommand();
+        UpdatePatientNameCommand.UpdatePatientNameItemCommand item =
+            new UpdatePatientNameCommand.UpdatePatientNameItemCommand();
+        item.setPatientId(patientId);
+        item.setName(name);
         command.setItem(item);
         return command;
     }
@@ -1080,24 +1101,26 @@ public class OutpatientRegistrationMapperImpl implements OutpatientRegistrationM
     }
 
     /**
-     * 将退号退费请求转换为退费申请命令（原路返回：拷贝合同号与渠道明细）。
+     * 将退号退费请求转换为退费申请命令（IF-REG-10：原路返回合同号与渠道明细；经办人=退号操作员，BR-REF-022）。
      *
      * @param request        退号退费请求
      * @param payment        原支付记录
      * @param paymentDetails 原单渠道明细拷贝；须非空以便日结交账弹窗回显支付方式
+     * @param operatorId     退号操作人（写入逆向 UN_PAY {@code enterer_id}；谁退记谁的账）
      * @return 退费申请命令
      */
     @Override
     public RequestOutpatientRefundCommand toRequestOutpatientRefundCommand(
         CancelWithRefundRequest request,
         PaymentReconciliationQueryModel payment,
-        List<PaymentDetailItemCommand> paymentDetails) {
+        List<PaymentDetailItemCommand> paymentDetails,
+        Long operatorId) {
         RequestOutpatientRefundCommand command = new RequestOutpatientRefundCommand();
         command.setRelationId(payment.getId());
         command.setEncounterId(request.getEncounterId());
         command.setPatientId(payment.getPatientId());
-        // 逆向 UN_PAY 经办人继承原收费员，保证日结同收银员窗内正负流水成对
-        command.setEntererId(payment.getEntererId());
+        // 逆向 UN_PAY 经办人=退号窗口当前操作员（谁退记谁的账）；不回冲原收费员已交账（BR-REF-022）
+        command.setEntererId(operatorId);
         command.setKindEnum(payment.getKindEnum());
         command.setPaymentEnum(PaymentType.UN_PAY.getCode());
         // 费用性质与原单一致，供日结 hasInsurance / 交账弹窗前缀按合同判定
@@ -1105,6 +1128,9 @@ public class OutpatientRegistrationMapperImpl implements OutpatientRegistrationM
         command.setDisplayAmount(payment.getDisplayAmount());
         command.setTenderedAmount(payment.getDisplayAmount());
         command.setChargeItemIds(payment.getChargeItemIds());
+        // 退号逆向头抄原单优惠；领域按 DISCOUNT 旁证优先落头（BR-REF-026）
+        command.setCashierDiscountRate(payment.getCashierDiscountRate());
+        command.setCashierDiscountAmount(payment.getCashierDiscountAmount());
         command.setPaymentDetails(paymentDetails);
         return command;
     }

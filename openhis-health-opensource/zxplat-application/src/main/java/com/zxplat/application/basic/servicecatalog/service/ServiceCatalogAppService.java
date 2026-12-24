@@ -19,6 +19,7 @@ import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.PriceType;
 import com.zxplat.application.shared.catalog.CatalogEditWriteGate;
 import com.zxplat.application.shared.catalog.ServiceCatalogEditMutation;
+import com.zxplat.application.basic.servicecatalog.dto.BuiltInActivityBindingDto;
 import com.zxplat.application.basic.servicecatalog.dto.ExportServiceCatalogResponse;
 import com.zxplat.application.basic.servicecatalog.dto.ImportServiceCatalogErrorItemDto;
 import com.zxplat.application.basic.servicecatalog.dto.ServiceCatalogChildDto;
@@ -35,6 +36,7 @@ import com.zxplat.application.basic.servicecatalog.request.ExportServiceCatalogR
 import com.zxplat.application.basic.servicecatalog.request.GetServiceCatalogImportProgressRequest;
 import com.zxplat.application.basic.servicecatalog.request.ImportServiceCatalogRequest;
 import com.zxplat.application.basic.servicecatalog.request.QueryServiceCatalogRequest;
+import com.zxplat.application.basic.servicecatalog.request.RebindBuiltInActivityBusNoRequest;
 import com.zxplat.application.basic.servicecatalog.request.UpdateServiceCatalogRequest;
 import com.zxplat.application.basic.servicecatalog.support.ServiceCatalogImportAsyncWorkflow;
 import com.zxplat.application.basic.servicecatalog.support.ServiceCatalogBusNoSequenceSync;
@@ -50,20 +52,24 @@ import com.zxplat.application.basic.servicecatalog.support.ServiceCatalogImportW
 import com.zxplat.application.basic.servicecatalog.support.ServiceCatalogImportWriteSupport;
 import com.zxplat.application.shared.validator.CurrentManagedOrganizationIdsResolver;
 import com.zxplat.application.shared.validator.CurrentPractitionerResolver;
+import com.zxplat.domain.share.constants.BuiltInActivityDefinitionConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
 import com.zxplat.domain.share.constants.ServiceCatalogImportConstants;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.util.StringUtils;
 import com.zxplat.domain.administration.organization.entity.Organization;
 import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
+import com.zxplat.domain.administration.practitioner.entity.Practitioner;
+import com.zxplat.domain.administration.practitioner.service.PractitionerQueryService;
 import com.zxplat.domain.share.enums.PublicationStatus;
 import com.zxplat.domain.share.enums.Whether;
 import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.domain.workflow.activitydefinition.command.ActivateActivityDefinitionsCommand;
+import com.zxplat.domain.workflow.activitydefinition.command.DeleteActivityDefinitionsCommand;
+import com.zxplat.domain.workflow.activitydefinition.command.RebindBuiltInActivityBusNoCommand;
 import com.zxplat.domain.workflow.activitydefinition.command.RetireActivityDefinitionsCommand;
 import com.zxplat.domain.workflow.activitydefinition.queries.ActivityDefinitionPageQuery;
 import com.zxplat.domain.share.utils.EnumUtil;
-import com.zxplat.domain.workflow.activitydefinition.command.DeleteActivityDefinitionsCommand;
 import com.zxplat.domain.workflow.activitydefinition.queries.model.ActivityDefinitionBaseQueryModel;
 import com.zxplat.domain.workflow.activitydefinition.queries.model.ActivityDefinitionChildQueryModel;
 import com.zxplat.domain.workflow.activitydefinition.queries.model.ActivityDefinitionDetailQueryModel;
@@ -157,6 +163,8 @@ public class ServiceCatalogAppService {
     private final ServiceCatalogBusNoSequenceSync serviceCatalogBusNoSequenceSync;
     /** 诊疗目录导出行组装。 */
     private final ServiceCatalogExportRowAssembler serviceCatalogExportRowAssembler;
+    /** 医务人员读侧：操作人下拉与审计姓名 enrich。 */
+    private final PractitionerQueryService practitionerQueryService;
 
     /**
      * 返回诊疗目录维护页全部初始化选项：状态、类型、执行科室树、诊疗大类、财务/医保/单位等术语下拉。
@@ -189,8 +197,30 @@ public class ServiceCatalogAppService {
                 TerminologyCodeSystemNameConstants.MR_SETTLEMENT_TYPE_CODE));
         dto.setUnitCodeOptions(
             codeSystemQueryService.getOptionListByCodeSystemName(TerminologyCodeSystemNameConstants.UNIT_CODE));
+        // 操作人：在职且已绑定系统账号的医务人员（列表筛选）
+        dto.setOperatorOptions(this.loadOperatorOptions());
         // Asm：映射维护页初始化 DTO
         return dto;
+    }
+
+    /**
+     * 加载操作人下拉（在职且已绑定系统用户；value=practitionerId）。
+     *
+     * @return 选项列表；无数据时为空列表
+     */
+    private List<OptionDto> loadOperatorOptions() {
+        Page<Practitioner> page = practitionerQueryService.pageActivePractitionersForPosition(
+            null, null, PageRequest.of(0, 500, Sort.by(Sort.Direction.ASC, "name")), true);
+        List<OptionDto> options = new ArrayList<>();
+        long sort = 0L;
+        for (Practitioner practitioner : page.getContent()) {
+            if (practitioner == null || practitioner.getId() == null) {
+                continue;
+            }
+            sort++;
+            options.add(new OptionDto(sort, String.valueOf(practitioner.getId()), practitioner.getName()));
+        }
+        return options;
     }
 
     /**
@@ -204,10 +234,22 @@ public class ServiceCatalogAppService {
         // Pre：组装领域分页 Query
         ActivityDefinitionPageQuery pageQuery = new ActivityDefinitionPageQuery();
         pageQuery.setCategoryCode(query.getCategoryCode());
+        // 业务类型与目录分类独立收窄（术语 activity_type_code → type_enum）
+        pageQuery.setTypeEnum(query.getTypeEnum());
         pageQuery.setStatusEnum(query.getStatusEnum());
         pageQuery.setKeyword(query.getKeyword());
         // 可选：按是否绑定套餐子项收窄（领域已支持 childrenFlag 等值过滤）
         pageQuery.setChildrenFlag(query.getChildrenFlag());
+        pageQuery.setYbMatchFlag(query.getYbMatchFlag());
+        pageQuery.setYbNo(query.getYbNo());
+        // 操作人：医务人员主键 + 绑定用户主键（匹配创建/更新/停用）
+        if (query.getOperatorId() != null) {
+            pageQuery.setOperatorId(query.getOperatorId());
+            Practitioner operator = practitionerQueryService.findById(query.getOperatorId());
+            if (operator != null && operator.getUserId() != null) {
+                pageQuery.setOperatorUserId(operator.getUserId());
+            }
+        }
         // 本 IF 主场景是目录维护：未传参时默认含明细子项；组套等复用须显式传 false
         Boolean includePackageChildren = query.getIncludeReferencedPackageChildren();
         if (includePackageChildren == null) {
@@ -232,6 +274,14 @@ public class ServiceCatalogAppService {
                 dto.setDefEncounterUnitCode(model.getDefEncounterUnitCode());
                 // 列表直接下发子项标记，避免仅靠再拉详情 children 才能判断是否组套
                 dto.setChildrenFlag(model.getChildrenFlag());
+                dto.setYbNo(model.getYbNo());
+                dto.setYbMatchFlag(model.getYbMatchFlag());
+                dto.setCreatedBy(model.getCreatedBy());
+                dto.setCreatedAt(model.getCreatedAt());
+                dto.setUpdatedBy(model.getUpdatedBy());
+                dto.setUpdatedAt(model.getUpdatedAt());
+                dto.setStoppedBy(model.getStoppedBy());
+                dto.setStoppedAt(model.getStoppedAt());
                 this.applyPublicationStatus(model.getStatusEnum(), dto::setStatusEnum, dto::setStatusEnum_enumText);
                 return dto;
             })
@@ -298,6 +348,50 @@ public class ServiceCatalogAppService {
             }
             if (dto.getId() != null) {
                 this.enrichListRetailPrice(dto, priceMap.get(dto.getId()));
+            }
+        }
+        // 创建/更新/停用人姓名
+        this.enrichAuditOperatorNamesOnPageRows(rows);
+    }
+
+    /**
+     * 列表行批量回填创建人/更新人/停用人展示名。
+     *
+     * <p>创建/更新存 {@code zxplat_users.id}，经医务人员绑定反查姓名；停用存 {@code adm_practitioner.id}。</p>
+     *
+     * @param rows 诊疗列表 DTO
+     */
+    private void enrichAuditOperatorNamesOnPageRows(List<ServiceCatalogDto> rows) {
+        Set<Long> userIds = new HashSet<>();
+        Set<Long> stoppedPractitionerIds = new HashSet<>();
+        for (ServiceCatalogDto dto : rows) {
+            if (dto == null) {
+                continue;
+            }
+            if (dto.getCreatedBy() != null) {
+                userIds.add(dto.getCreatedBy());
+            }
+            if (dto.getUpdatedBy() != null) {
+                userIds.add(dto.getUpdatedBy());
+            }
+            if (dto.getStoppedBy() != null) {
+                stoppedPractitionerIds.add(dto.getStoppedBy());
+            }
+        }
+        Map<Long, String> nameByUserId = practitionerQueryService.mapNamesByBoundUserIds(userIds);
+        Map<Long, String> nameByPractitionerId = practitionerQueryService.mapNamesByIds(stoppedPractitionerIds);
+        for (ServiceCatalogDto dto : rows) {
+            if (dto == null) {
+                continue;
+            }
+            if (dto.getCreatedBy() != null) {
+                dto.setCreatedByName(nameByUserId.get(dto.getCreatedBy()));
+            }
+            if (dto.getUpdatedBy() != null) {
+                dto.setUpdatedByName(nameByUserId.get(dto.getUpdatedBy()));
+            }
+            if (dto.getStoppedBy() != null) {
+                dto.setStoppedByName(nameByPractitionerId.get(dto.getStoppedBy()));
             }
         }
     }
@@ -441,6 +535,71 @@ public class ServiceCatalogAppService {
     }
 
     /**
+     * 列出产品内置角色（皮试/代煎/采血费）当前绑定，供换编码弹窗。
+     *
+     * @return 三个角色的绑定快照（缺绑定时 activity 字段为空）
+     */
+    public List<BuiltInActivityBindingDto> listBuiltInActivityBindings() {
+        // Pre：按固定角色顺序组装（与前端常量一致）
+        List<String> roleOrder = List.of(
+            BuiltInActivityDefinitionConstants.ROLE_SKIN_TEST,
+            BuiltInActivityDefinitionConstants.ROLE_DECOCTION,
+            BuiltInActivityDefinitionConstants.ROLE_BLOOD_COLLECTION);
+        List<String> reservedBusNos = new ArrayList<>();
+        for (String roleCode : roleOrder) {
+            reservedBusNos.add(BuiltInActivityDefinitionConstants.BUS_NO_BY_ROLE.get(roleCode));
+        }
+        // Pre：批量反查当前持有者
+        List<ActivityDefinition> holders = activityDefinitionQueryService.findByBusNos(reservedBusNos);
+        Map<String, ActivityDefinition> holderByBusNo = new HashMap<>();
+        for (ActivityDefinition holder : holders) {
+            if (holder == null || StringUtils.isEmpty(holder.getBusNo())) {
+                continue;
+            }
+            holderByBusNo.put(holder.getBusNo().trim(), holder);
+        }
+        // Asm：角色元数据 + 当前绑定
+        List<BuiltInActivityBindingDto> result = new ArrayList<>();
+        for (String roleCode : roleOrder) {
+            BuiltInActivityBindingDto dto = new BuiltInActivityBindingDto();
+            dto.setRoleCode(roleCode);
+            dto.setRoleLabel(BuiltInActivityDefinitionConstants.ROLE_LABEL_BY_CODE.get(roleCode));
+            dto.setRolePurpose(BuiltInActivityDefinitionConstants.ROLE_PURPOSE_BY_CODE.get(roleCode));
+            String reservedBusNo = BuiltInActivityDefinitionConstants.BUS_NO_BY_ROLE.get(roleCode);
+            dto.setReservedBusNo(reservedBusNo);
+            ActivityDefinition holder = holderByBusNo.get(reservedBusNo);
+            if (holder != null) {
+                dto.setActivityDefinitionId(holder.getId());
+                dto.setActivityName(holder.getName());
+                dto.setActivityBusNo(holder.getBusNo());
+                dto.setStatusEnum(holder.getStatusEnum());
+            }
+            result.add(dto);
+        }
+        return result;
+    }
+
+    /**
+     * 换编码：将内置角色保留 {@code bus_no} 换绑到目标诊疗项目（类比换床）。
+     *
+     * @param request 角色码 + 目标主键
+     */
+    public void rebindBuiltInActivityBusNo(RebindBuiltInActivityBusNoRequest request) {
+        // Gate：入参与操作人
+        if (request == null) {
+            throw new ValidationException("换编码失败：请求不能为空");
+        }
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "请先登录后再换编码");
+        // Cmd：委托领域对调保留号
+        RebindBuiltInActivityBusNoCommand command = new RebindBuiltInActivityBusNoCommand();
+        command.setOperatorId(operatorId);
+        command.setRoleCode(request.getRoleCode());
+        command.setTargetActivityDefinitionId(request.getTargetActivityDefinitionId());
+        activityDefinitionDomainService.rebindBuiltInActivityBusNo(command);
+    }
+
+    /**
      * 批量停用（退休）诊疗目录项。
      *
      * @param ids 活动定义主键列表，须非空
@@ -451,12 +610,16 @@ public class ServiceCatalogAppService {
         if (ids == null || ids.isEmpty()) {
             throw new ValidationException("停用诊疗目录失败：ids 不能为空");
         }
+        // Gate 续：写路径操作人（停用审计写入 stopped_by）
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "请先登录后再停用诊疗目录");
         // Cmd：领域批量停用
         RetireActivityDefinitionsCommand command = new RetireActivityDefinitionsCommand();
         RetireActivityDefinitionsCommand.RetireActivityDefinitionsItemCommand item =
             new RetireActivityDefinitionsCommand.RetireActivityDefinitionsItemCommand();
         item.setIdList(new ArrayList<>(ids));
         command.setItem(item);
+        command.setOperatorId(operatorId);
         activityDefinitionDomainService.retireActivityDefinitions(command);
     }
 
@@ -471,12 +634,16 @@ public class ServiceCatalogAppService {
         if (ids == null || ids.isEmpty()) {
             throw new ValidationException("启用诊疗目录失败：ids 不能为空");
         }
+        // Gate 续：写路径操作人（启用清空停用审计）
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "请先登录后再启用诊疗目录");
         // Cmd：领域批量启用
         ActivateActivityDefinitionsCommand command = new ActivateActivityDefinitionsCommand();
         ActivateActivityDefinitionsCommand.ActivateActivityDefinitionsItemCommand item =
             new ActivateActivityDefinitionsCommand.ActivateActivityDefinitionsItemCommand();
         item.setIdList(new ArrayList<>(ids));
         command.setItem(item);
+        command.setOperatorId(operatorId);
         activityDefinitionDomainService.activateActivityDefinitions(command);
     }
 
@@ -592,9 +759,20 @@ public class ServiceCatalogAppService {
         ActivityDefinitionPageQuery pageQuery = new ActivityDefinitionPageQuery();
         pageQuery.setKeyword(safeRequest.getKeyword());
         pageQuery.setCategoryCode(safeRequest.getCategoryCode());
+        // 导出与列表同口径：可按业务类型收窄
+        pageQuery.setTypeEnum(safeRequest.getTypeEnum());
         pageQuery.setStatusEnum(safeRequest.getStatusEnum());
         // 导出筛选与列表同口径：可按是否绑定子项收窄
         pageQuery.setChildrenFlag(safeRequest.getChildrenFlag());
+        pageQuery.setYbMatchFlag(safeRequest.getYbMatchFlag());
+        pageQuery.setYbNo(safeRequest.getYbNo());
+        if (safeRequest.getOperatorId() != null) {
+            pageQuery.setOperatorId(safeRequest.getOperatorId());
+            Practitioner operator = practitionerQueryService.findById(safeRequest.getOperatorId());
+            if (operator != null && operator.getUserId() != null) {
+                pageQuery.setOperatorUserId(operator.getUserId());
+            }
+        }
         pageQuery.setIncludeReferencedPackageChildren(Boolean.TRUE);
         int fetchLimit = ServiceCatalogImportConstants.EXPORT_MAX_ROWS + 1;
         List<ActivityDefinitionBaseQueryModel> details =
@@ -741,7 +919,7 @@ public class ServiceCatalogAppService {
             editability.getEditabilityCode());
         // Cmd：领域更新主数据
         activityDefinitionDomainService.updateActivityDefinition(serviceCatalogMapper.converterToUpdateParam(request));
-        // 业务分支：非锁定态才维护定价行
+        // 业务分支：非锁定态全量重建定价；锁定态仅纠错财务/医保类别（金额沿用库内行）
         if (!CatalogEditabilityConstants.isLocked(editability.getEditabilityCode())) {
             this.replacePriceLines(
                 request.getId(),
@@ -755,7 +933,61 @@ public class ServiceCatalogAppService {
                 ErrorCodeConstants.ACTIVITY_DEFINITION_INVALID_ARGUMENT, "请先登录后再更新诊疗目录");
             healthcareServiceBoundSaleSyncSupport.syncServicesBoundToActivityIds(
                 List.of(request.getId()), operatorId);
+        } else {
+            this.syncLockedServiceCatalogPriceClassifiers(
+                request.getId(), request.getItemTypeCode(), request.getYbType());
         }
+    }
+
+    /**
+     * 开立锁定态纠错财务/医保类别：金额沿用库内定价行，禁止经本路径改价。
+     *
+     * @param instanceId   活动定义主键
+     * @param itemTypeCode 财务类型（可空则跳过）
+     * @param ybType       医保类别（可空则跳过）
+     */
+    private void syncLockedServiceCatalogPriceClassifiers(
+        Long instanceId, String itemTypeCode, String ybType) {
+        if (instanceId == null) {
+            return;
+        }
+        if ((itemTypeCode == null || itemTypeCode.trim().isEmpty())
+            && (ybType == null || ybType.trim().isEmpty())) {
+            return;
+        }
+        List<ChargeItemDefinition> existing = this.loadPriceLines(instanceId);
+        if (existing == null || existing.isEmpty()) {
+            return;
+        }
+        BigDecimal purchasePrice = null;
+        BigDecimal retailPrice = null;
+        BigDecimal maximumRetailPrice = null;
+        for (ChargeItemDefinition row : existing) {
+            if (row == null) {
+                continue;
+            }
+            if (PriceType.PURCHASE.getCode().equals(row.getPriceTypeCode())) {
+                purchasePrice = row.getPriceValue();
+                continue;
+            }
+            if (PriceType.SALE.getCode().equals(row.getPriceTypeCode())) {
+                retailPrice = row.getPriceValue();
+                continue;
+            }
+            if (PriceType.LIMIT.getCode().equals(row.getPriceTypeCode())) {
+                maximumRetailPrice = row.getPriceValue();
+            }
+        }
+        String resolvedItemType = itemTypeCode;
+        String resolvedYb = ybType;
+        if (resolvedItemType == null || resolvedItemType.trim().isEmpty()) {
+            resolvedItemType = existing.get(0).getTypeCode();
+        }
+        if (resolvedYb == null || resolvedYb.trim().isEmpty()) {
+            resolvedYb = existing.get(0).getYbType();
+        }
+        this.replacePriceLines(
+            instanceId, resolvedItemType, resolvedYb, purchasePrice, retailPrice, maximumRetailPrice);
     }
 
     /**
@@ -868,7 +1100,8 @@ public class ServiceCatalogAppService {
     }
 
     /**
-     * 重建诊疗项目实例维度定价：先删后增，写入项由 {@link ChargePricingCommandAssembler} 按非空金额生成。
+     * 重建诊疗项目实例维度定价：先将当前 ACTIVE 停为 INACTIVE，再写入新 ACTIVE 行
+     * （禁止软删历史定价，保证账单 definition_id 可回查 fin_type；BR-CHGDEF-WR-003）。
      *
      * @param instanceId         活动定义主键
      * @param itemTypeCode       财务分类编码
@@ -884,7 +1117,7 @@ public class ServiceCatalogAppService {
         BigDecimal purchasePrice,
         BigDecimal retailPrice,
         BigDecimal maximumRetailPrice) {
-        // 步骤一：移除该活动实例下全部旧定价，避免重复 priceType 行叠加
+        // 步骤一：停用该活动实例下当前 ACTIVE 定价，避免新旧 ACTIVE 同价类并存
         RemovePricingByInstanceCommand removeCommand = new RemovePricingByInstanceCommand();
         removeCommand.setInstanceTable(TableNameConstants.WKF_ACTIVITY_DEFINITION);
         removeCommand.setInstanceId(instanceId);

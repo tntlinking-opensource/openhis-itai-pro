@@ -9,6 +9,8 @@ export const WAREHOUSE_FORM_ENUM = {
   PHARMACY: 'PHARMACY',
   WAREHOUSE: 'WAREHOUSE',
   DEPARTMENT_PHARMACY: 'DEPARTMENT_PHARMACY',
+  /** 货位（库房下子 Location，DD-库存货位） */
+  STORE: 'STORE',
 } as const;
 
 export function isWarehouseFormEnum(formEnum?: null | string): boolean {
@@ -45,7 +47,8 @@ export interface WarehouseInit {
 
 export interface Warehouse {
   busNo: string;
-  children: [];
+  /** 树表下级（库房下列货位时由前端挂载） */
+  children?: Warehouse[];
   displayOrder: null | number;
   formEnum: string;
   formEnumText: string;
@@ -57,6 +60,8 @@ export interface Warehouse {
   operationalEnumText: null | string;
   organizationId: null | string;
   organizationName?: null | string;
+  /** 货位父库房主键；库房/药房行通常为空 */
+  parentId?: null | string;
   pyStr: string;
   statusEnum: string;
   statusEnumText: string;
@@ -69,6 +74,13 @@ export interface CreateWarehouseParams {
   formEnum: string;
   name: string;
   organizationId?: string;
+  /** 创建货位时必填：父库房主键 */
+  parentId?: string;
+}
+
+export interface ListWarehouseStoresParams {
+  /** 父库房主键 */
+  id: string;
 }
 
 export async function initWarehouseApi() {
@@ -79,6 +91,33 @@ export async function getWarehouseListApi(params?: ListWarehouseParams) {
   return publicRequestClient.post<Warehouse[]>('/warehouse/getWarehouseList', params ?? {});
 }
 
+/**
+ * 列出某库房下货位（含启停态）。
+ *
+ * @param params 须含父库房 id
+ */
+export async function listWarehouseStoresApi(params: ListWarehouseStoresParams) {
+  const payload: ListWarehouseStoresParams = {
+    id: preserveApiIdForRequest(params.id) ?? params.id,
+  };
+  return publicRequestClient.post<Warehouse[]>('/warehouse/listWarehouseStores', payload);
+}
+
+/**
+ * 列出某库房下启用态货位下拉（业务单据自适应；无启用货位返回空数组）。
+ *
+ * @param params 须含父库房 id
+ */
+export async function listActiveWarehouseStoreOptionsApi(params: ListWarehouseStoresParams) {
+  const payload: ListWarehouseStoresParams = {
+    id: preserveApiIdForRequest(params.id) ?? params.id,
+  };
+  return publicRequestClient.post<Array<{ label: string; sort: number; value: string }>>(
+    '/warehouse/listActiveWarehouseStoreOptions',
+    payload,
+  );
+}
+
 export async function createWarehouseApi(params: CreateWarehouseParams) {
   const payload: CreateWarehouseParams = {
     formEnum: params.formEnum,
@@ -86,6 +125,9 @@ export async function createWarehouseApi(params: CreateWarehouseParams) {
   };
   if (params.organizationId) {
     payload.organizationId = preserveApiIdForRequest(params.organizationId) ?? undefined;
+  }
+  if (params.parentId) {
+    payload.parentId = preserveApiIdForRequest(params.parentId) ?? undefined;
   }
   return publicRequestClient.post<null>('/warehouse/createWarehouse', payload);
 }
@@ -98,6 +140,9 @@ export async function editWarehouseApi(params: CreateWarehouseParams & { id: str
   };
   if (params.organizationId) {
     payload.organizationId = preserveApiIdForRequest(params.organizationId) ?? undefined;
+  }
+  if (params.parentId) {
+    payload.parentId = preserveApiIdForRequest(params.parentId) ?? undefined;
   }
   return publicRequestClient.post<null>('/warehouse/editWarehouse', payload);
 }

@@ -30,6 +30,8 @@ export interface InpatientFeeListPrintData {
   dischargeAtText: string;
   inpatientDaysText: string;
   admissionDiagnosis: string;
+  /** 费用类型：自费，或省市医保后接居民/职工（模板 field=feeTypeText） */
+  feeTypeText: string;
   prepaidAmountText: string;
   totalAmountText: string;
   balanceAmountText: string;
@@ -53,6 +55,8 @@ export interface InpatientFeeListPrintSource {
   dischargeAtText?: string;
   inpatientDaysText?: string;
   admissionDiagnosis?: string;
+  /** 费用类型：自费，或省市医保后接居民/职工 */
+  feeTypeText?: string;
   prepaidAmountText?: string;
   totalAmountText?: string;
   balanceAmountText?: string;
@@ -86,8 +90,8 @@ function mapFeeRow(row: InpatientFeeListFeeRow): InpatientFeeListFeeRow {
     return {
       rowType,
       categoryName: title,
-      // 合并单元格从序号列起渲染，标题必须写在 seqNo
-      seqNo: label,
+      // 分类标题与「项目名称」列左缘对齐，避免写在序号列导致相对明细行左偏
+      seqNo: '',
       itemName: label,
       specText: '',
       quantityUnitText: '',
@@ -102,7 +106,7 @@ function mapFeeRow(row: InpatientFeeListFeeRow): InpatientFeeListFeeRow {
     return {
       rowType,
       categoryName: title,
-      seqNo: label,
+      seqNo: '',
       itemName: label,
       specText: '',
       quantityUnitText: '',
@@ -143,6 +147,7 @@ export function buildInpatientFeeListPrintData(
     dischargeAtText: str(source.dischargeAtText),
     inpatientDaysText: str(source.inpatientDaysText),
     admissionDiagnosis: str(source.admissionDiagnosis),
+    feeTypeText: str(source.feeTypeText),
     prepaidAmountText: str(source.prepaidAmountText),
     totalAmountText: str(source.totalAmountText),
     balanceAmountText: str(source.balanceAmountText),

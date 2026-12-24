@@ -4,6 +4,9 @@
  */
 package com.zxplat.application.inventory.department.transferout.request;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.zxplat.application.shared.pagination.PageQueryBinder.AbstractHealthPageRequest;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
@@ -49,4 +52,17 @@ public class PageTransferOutsRequest extends AbstractHealthPageRequest {
     @Schema(description = "单据类型，须为 DEPT_TRANSFER_OUT")
     /** 单据类型，须为 DEPT_TRANSFER_OUT。 */
     private String typeEnum;
+    /** 侧栏单货位（行源或目的 OR）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位 locationStoreId")
+    private Long locationStoreId;
+
+    /** 侧栏货位筛选：目的货位主键；空表示不限（遗留）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：目的货位主键；空表示不限")
+    private Long purposeLocationStoreId;
+    /** 侧栏货位筛选：源货位主键；空表示不限。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "侧栏货位筛选：源货位主键；空表示不限")
+    private Long sourceLocationStoreId;
 }

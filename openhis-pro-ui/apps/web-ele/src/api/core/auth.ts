@@ -233,10 +233,20 @@ export async function refreshTokenApi(refreshToken: string) {
 }
 
 /**
- * 退出登录
+ * 退出登录（须尽量带 Access，便于服务端按 loginSessionId 作废本端会话）。
  */
-export async function logoutApi(refreshToken?: string) {
-  return baseRequestClient.post('/auth/logout', refreshToken ? { refreshToken } : {});
+export async function logoutApi(refreshToken?: string, accessToken?: string) {
+  return baseRequestClient.post(
+    '/auth/logout',
+    refreshToken ? { refreshToken } : {},
+    accessToken
+      ? {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        }
+      : undefined,
+  );
 }
 
 /** 当前登录用户自助改密（须校验旧密码） */

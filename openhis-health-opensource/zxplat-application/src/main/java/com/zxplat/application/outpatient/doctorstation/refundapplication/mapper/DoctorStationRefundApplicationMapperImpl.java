@@ -34,6 +34,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@link DoctorStationRefundApplicationMapper} 的 Spring 装配实现：字段级搬运，不含业务分支。
@@ -83,6 +84,8 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
         }
         dto.setItemDisplayName(itemDisplayName);
         dto.setQuantity(chargeItem.getQuantityValue());
+        // Asm：回传申请拟退量，供退款中行只读回显数量半退意图（空=整行拟退）。
+        dto.setRequestedRefundQuantity(chargeItem.getRequestedRefundQuantity());
         // 单位展示由编排侧按目录单位槽解析后传入（中药克、西药盒等）
         dto.setQuantityUnit(quantityUnitDisplay);
         dto.setLineTotalAmount(chargeItem.getTotalPrice());
@@ -155,7 +158,7 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
     }
 
     /**
-     * IF-DRA-03（Asm）：装配拟退收费明细批量命令。
+     * IF-DRA-03（Asm）：装配拟退收费明细批量命令（整行拟退）。
      *
      * @param chargeItemIds 拟退收费明细主键集合
      * @param operatorId    操作人主键
@@ -163,6 +166,23 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
      */
     @Override
     public BatchChargeItemIdsCommand toBatchChargeItemIdsCommand(Collection<Long> chargeItemIds, Long operatorId) {
+        return this.toBatchChargeItemIdsCommand(chargeItemIds, operatorId, null);
+    }
+
+    /**
+     * IF-DRA-03（Asm）：装配拟退收费明细批量命令，可附数量半退拟退量。
+     *
+     * @param chargeItemIds                          拟退收费明细主键集合
+     * @param operatorId                             操作人主键
+     * @param requestedRefundQuantityByChargeItemId  收费行 → 申请拟退量；空或未命中=整行拟退
+     * @return 领域命令
+     */
+    @Override
+    public BatchChargeItemIdsCommand toBatchChargeItemIdsCommand(
+        Collection<Long> chargeItemIds,
+        Long operatorId,
+        Map<Long, BigDecimal> requestedRefundQuantityByChargeItemId
+    ) {
         BatchChargeItemIdsCommand cmd = new BatchChargeItemIdsCommand();
         cmd.setOperatorId(operatorId);
         List<BatchChargeItemIdsCommand.Item> items = new ArrayList<>();
@@ -173,6 +193,10 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
                 }
                 BatchChargeItemIdsCommand.Item it = new BatchChargeItemIdsCommand.Item();
                 it.setChargeItemId(id);
+                // 数量半退：把申请拟退量下传领域，供 REFUNDING 行落库。
+                if (requestedRefundQuantityByChargeItemId != null) {
+                    it.setRequestedRefundQuantity(requestedRefundQuantityByChargeItemId.get(id));
+                }
                 items.add(it);
             }
         }
@@ -181,17 +205,23 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
     }
 
     /**
-     * IF-DRA-03（Asm）：装配退药请求命令（原正向药品申请主键，非发放主键）。
+     * IF-DRA-03（Asm）：装配退药请求命令（可带数量半退拟退量）。
      *
      * @param medicationRequestId 原正向药品申请主键
      * @param operatorId          操作人主键
+     * @param refundQuantity      拟退数量；空=域层按源申请全量取反
      * @return 领域命令
      */
     @Override
-    public CreateRefundMedicationOrderCommand toCreateRefundMedicationOrderCommand(Long medicationRequestId, Long operatorId) {
+    public CreateRefundMedicationOrderCommand toCreateRefundMedicationOrderCommand(
+        Long medicationRequestId,
+        Long operatorId,
+        BigDecimal refundQuantity
+    ) {
         CreateRefundMedicationOrderCommand command = new CreateRefundMedicationOrderCommand();
         command.setOperatorId(operatorId);
         command.setOriginRequestId(medicationRequestId);
+        command.setRefundQuantity(refundQuantity);
         return command;
     }
 
@@ -218,17 +248,32 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
      * @param operatorId             操作人主键
      * @return 领域命令
      */
+    /**
+     * IF-DRA-03（Asm）：装配待退药发放命令（可带数量半退拟退量）。
+     *
+     * @param dispense                  原发放单
+     * @param refundMedicationRequestId 退药申请主键
+     * @param operatorId                操作人主键
+     * @param refundQuantity            拟退数量；空=原发放数量
+     * @return 领域命令
+     */
     @Override
     public CreatePendingRefundDispenseCommand toCreatePendingRefundDispenseCommand(
         MedicationDispense dispense,
         Long refundMedicationRequestId,
-        Long operatorId
+        Long operatorId,
+        BigDecimal refundQuantity
     ) {
         CreatePendingRefundDispenseCommand command = new CreatePendingRefundDispenseCommand();
         command.setOperatorId(operatorId);
         command.setOriginDispenseId(dispense.getId());
         command.setRefundRequestId(refundMedicationRequestId);
-        command.setRefundQuantity(dispense.getQuantity());
+        // 数量半退用显式拟退量；空则整行退发放量。
+        BigDecimal qty = refundQuantity;
+        if (qty == null) {
+            qty = dispense.getQuantity();
+        }
+        command.setRefundQuantity(qty);
         return command;
     }
 
@@ -263,11 +308,21 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
      * @param operatorId            操作人主键
      * @return 领域命令
      */
+    /**
+     * IF-DRA-03（Asm）：装配退耗材命令（可带数量半退拟退量）。
+     *
+     * @param sourceDeviceRequestId 原耗材申请主键
+     * @param chargeItem            拟退耗材收费行
+     * @param operatorId            操作人主键
+     * @param refundQuantity        拟退数量；空=收费行数量
+     * @return 领域命令
+     */
     @Override
     public CreateDeviceOrderRefundCommand toCreateDeviceOrderRefundCommand(
         Long sourceDeviceRequestId,
         ChargeItem chargeItem,
-        Long operatorId
+        Long operatorId,
+        BigDecimal refundQuantity
     ) {
         CreateDeviceOrderRefundCommand command = new CreateDeviceOrderRefundCommand();
         command.setOperatorId(operatorId);
@@ -275,8 +330,12 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
             new CreateDeviceOrderRefundCommand.CreateDeviceOrderRefundItemCommand();
         // Asm：sourceRequestId 必须是耗材申请主键，与 resolveDeviceRequestId 对齐
         item.setSourceRequestId(sourceDeviceRequestId);
-        BigDecimal qty = chargeItem.getQuantityValue();
-        // 分支：收费行数量空时按 0 写入，由领域侧校验退量
+        BigDecimal qty = refundQuantity;
+        // 未传拟退量时回落收费行数量。
+        if (qty == null) {
+            qty = chargeItem.getQuantityValue();
+        }
+        // 分支：仍空时按 0 写入，由领域侧校验退量
         if (qty == null) {
             qty = BigDecimal.ZERO;
         }
@@ -343,14 +402,29 @@ public class DoctorStationRefundApplicationMapperImpl implements DoctorStationRe
      * @param operatorId 操作人主键
      * @return 领域命令
      */
+    /**
+     * IF-DRA-03（Asm）：装配退诊疗负向申请命令（可带数量半退拟退量）。
+     *
+     * @param chargeItem     拟退诊疗收费行
+     * @param operatorId     操作人主键
+     * @param refundQuantity 拟退数量；空=收费行数量
+     * @return 领域命令
+     */
     @Override
-    public CreateServiceOrderRefundCommand toCreateServiceOrderRefundCommand(ChargeItem chargeItem, Long operatorId) {
+    public CreateServiceOrderRefundCommand toCreateServiceOrderRefundCommand(
+        ChargeItem chargeItem,
+        Long operatorId,
+        BigDecimal refundQuantity
+    ) {
         CreateServiceOrderRefundCommand command = new CreateServiceOrderRefundCommand();
         command.setOperatorId(operatorId);
         CreateServiceOrderRefundCommand.CreateServiceOrderRefundItemCommand item =
             new CreateServiceOrderRefundCommand.CreateServiceOrderRefundItemCommand();
         item.setSourceRequestId(chargeItem.getServiceId());
-        BigDecimal qty = chargeItem.getQuantityValue();
+        BigDecimal qty = refundQuantity;
+        if (qty == null) {
+            qty = chargeItem.getQuantityValue();
+        }
         if (qty == null) {
             qty = BigDecimal.ZERO;
         }

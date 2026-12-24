@@ -48,6 +48,10 @@ public class NurseStationAutoRollPostedChargeRowDto {
     @Schema(description = "数量单位")
     private String quantityUnit;
 
+    /** 数量单位展示名（UNIT_CODE 术语翻译；前端数量列优先展示）。 */
+    @Schema(description = "数量单位展示名")
+    private String quantityUnitDisplay;
+
     /** 单价（行级 6 位）。 */
     @Schema(description = "单价")
     private BigDecimal unitPrice;
@@ -67,7 +71,8 @@ public class NurseStationAutoRollPostedChargeRowDto {
     /**
      * 是否允许本 Tab 发起取消执行。
      *
-     * <p>待结算且 procedureId 非空时为 true；已结算/退费链路不可取消。</p>
+     * <p>待结算且 procedureId 非空时为 true。本列表仅待结算行（BR-IP-ARG-020）；
+     * 取消后统一逻辑删，不再改成待收费。</p>
      */
     @Schema(description = "是否可取消执行")
     private Boolean cancelable;

@@ -235,6 +235,10 @@ public class MedicationCatalogImportTemplateBuilder {
             terminologyIndex.labelsFor(MedicationCatalogImportTerminologyIndex.DICT_DDD_UNIT));
         this.writeOptionColumn(sheet, 18, "拆分属性",
             terminologyIndex.labelsFor(MedicationCatalogImportTerminologyIndex.DICT_ORDER_CALC_RULE));
+        this.writeOptionColumn(sheet, 19, "民族药类型",
+            terminologyIndex.labelsFor(MedicationCatalogImportTerminologyIndex.DICT_ETHNIC_MEDICINE));
+        this.writeOptionColumn(sheet, 20, "结余留用批次号",
+            terminologyIndex.labelsFor(MedicationCatalogImportTerminologyIndex.DICT_SURPLUS_RETENTION));
         this.createNamedRanges(workbook);
     }
 
@@ -253,7 +257,7 @@ public class MedicationCatalogImportTemplateBuilder {
         this.mergeAndLabel(dataSheet, groupRow, 0, 11, "基础信息");
         this.mergeAndLabel(dataSheet, groupRow, 12, 29, "临床与规格");
         this.mergeAndLabel(dataSheet, groupRow, 30, 45, "库存与单位（价格：元/包装单位）");
-        this.mergeAndLabel(dataSheet, groupRow, 46, 55, "业务信息");
+        this.mergeAndLabel(dataSheet, groupRow, 46, 59, "业务信息");
         Row headerRow = dataSheet.createRow(MedicationCatalogImportConstants.HEADER_ROW_INDEX);
         for (int col = 0; col < MedicationCatalogImportConstants.COLUMN_HEADERS.length; col++) {
             String header = MedicationCatalogImportConstants.COLUMN_HEADERS[col];
@@ -445,6 +449,10 @@ public class MedicationCatalogImportTemplateBuilder {
             this.countLabels(MedicationCatalogImportTerminologyIndex.DICT_DDD_UNIT));
         this.createNamedRange(workbook, "OPT_ORDER_CALC", sheetName, 18,
             this.countLabels(MedicationCatalogImportTerminologyIndex.DICT_ORDER_CALC_RULE));
+        this.createNamedRange(workbook, "OPT_ETHNIC_MED", sheetName, 19,
+            this.countLabels(MedicationCatalogImportTerminologyIndex.DICT_ETHNIC_MEDICINE));
+        this.createNamedRange(workbook, "OPT_SURPLUS_BATCH", sheetName, 20,
+            this.countLabels(MedicationCatalogImportTerminologyIndex.DICT_SURPLUS_RETENTION));
     }
 
     private int countLabels(String dictKey) {
@@ -497,6 +505,10 @@ public class MedicationCatalogImportTemplateBuilder {
         this.addListValidation(dataSheet, helper, firstRow, lastRow, 53, "OPT_YES_NO", "请选择处方药标志");
         this.addListValidation(dataSheet, helper, firstRow, lastRow, 54, "OPT_YES_NO", "请选择国家重点监控药品");
         this.addListValidation(dataSheet, helper, firstRow, lastRow, 55, "OPT_YES_NO", "请选择集采药品");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 56, "OPT_YES_NO", "请选择一退两抗");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 57, "OPT_ETHNIC_MED", "请选择民族药类型");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 58, "OPT_SURPLUS_BATCH", "请选择结余留用批次号");
+        this.addListValidation(dataSheet, helper, firstRow, lastRow, 59, "OPT_YES_NO", "请选择是否活性");
     }
 
     private void addListValidation(
@@ -572,6 +584,8 @@ public class MedicationCatalogImportTemplateBuilder {
         this.putComment(dataSheet, drawing, factory, 44, "警戒线最低值，单位为库存单位");
         this.putComment(dataSheet, drawing, factory, 45, "警戒线最高值，单位为库存单位");
         this.putComment(dataSheet, drawing, factory, 46, "院内旧编码仅作备注，不作为系统编码；可与药品说明同时填写");
+        this.putComment(dataSheet, drawing, factory, 56,
+            "进货/期初同意后批号售价=进价×本倍率；空或1=不加价；院点规则可覆盖本字段");
     }
 
     private void putComment(

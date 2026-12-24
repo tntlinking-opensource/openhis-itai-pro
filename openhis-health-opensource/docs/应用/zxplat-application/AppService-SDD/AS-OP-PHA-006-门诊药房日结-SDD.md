@@ -1,7 +1,7 @@
 # 门诊药房日结 · 应用服务详细设计（SDD）
 
-> **对应 AS**：`AS-OP-PHA-006-门诊药房日结.md`（**v1.18**）  
-> **编码**：AS-OP-PHA-006-SDD · **版本**：v1.13 · **日期**：2026-10-14  
+> **对应 AS**：`AS-OP-PHA-006-门诊药房日结.md`（**v1.19**）
+> **编码**：AS-OP-PHA-006-SDD · **版本**：v1.14 · **日期**：2026-11-16
 > **边界真源**：`DD-交账日结改造-收款与药房审批流.md`（**v1.5.10**）+ **DM-FIN-003 v3.0** + **DM-MED-002**；发药人岗池见 **B.6.3.1**（日结 `excludePlatformAdmin=false`）  
 > **说明**：本 SDD **不维护 Gap 表**；编排细节以 AS 正文为准。
 
@@ -19,7 +19,7 @@
 | **管辖药房** | `CurrentManagedLocationIdsResolver`：下拉 = `listAllActivePharmacies`（或 org 收窄）∩ `narrowActiveLocationsByManaged`；查询/提交/撤回 `assertLocationInManagedGate`；历史 `pageHistory(..., gatedPharmacyIds, …)` |
 | **时间轴** | `dispense_time`（非空；空则报错） |
 | **发药人** | 页初始化 `practitionerOptions` = 平台角色 **`ROLE_PHARMACIST`**（`excludePlatformAdmin=false`，保留挂药师岗的 admin；业务选型下拉默认剔 admin 见 **B.6.3.1**）；预览入参 `practitionerIds` 软筛；漏交不按人 |
-| **品规销售排名** | 预览 `productRows` 回传药典四旗；页初始化 `keyDrugTypeOptions`；前端表头对净数量/售价总额升降序 + 重点药类型筛选（**BR-OP-PDC-010**）；不改大类/`pendingCount`/`total_income` |
+| **品规销售排名** | 预览 `productRows` 回传药典四旗 + 药品性质码 + `categoryCode`；页初始化 `keyDrugTypeOptions` / `medicinePropertyOptions` / `categoryOptions`；前端表头对净数量/售价总额升降序 + 重点药/性质/药品类型筛选（**BR-OP-PDC-010**）；不改大类/`pendingCount`/`total_income` |
 | **状态流** | 提交 → **`SUBMITTED`** + 挂载 dispense；撤回 → **`WITHDRAWN`** + 清挂载；审批在 **AS-FIN-CS-001** |
 | **漏交** | 硬栏 **BR-CS-020** / 软提醒 **BR-CS-021**；不灰确认入口 |
 | **读价** | `PharmacyDailySettlementPricingSupport`：**售价** = 发放锚点 `ChargeItem` 行额（有账单不回放）；**账单缺失**时回落 `HistoricalChargeItemPurchasePriceSupport#resolveLotSaleUnitPrice`（`LOT_NUMBER_PRICE`，同批号调价回放）+ `ChargeItemPackageUnitRatioSupport` 按 `unitCode` 分支；**禁止**目录 `SALE`。**进价** = `resolveLotPurchaseUnitPrice`（`LOT_NUMBER_COST`）+ `computePurchaseLineAmount`（包装→包装价×数量；拆零→满包+零头；`beginLotPriceSession`；同批号才调价回放；禁止串批；无调价不查 history；**禁止** `PURCHASE`；**禁止**不判单位 `lineTotal`）；品规键=`medicationId`+进/售单价后进价 `sumThenPurchaseSettle`（3 位）、售价 `sumThenSettle`（2 位）；大类=品规加总；有发药事实的品规行一律展示（含净 0） |
@@ -50,7 +50,7 @@
 | `MedicationDispenseQueryService` | 药房交账候选 / 预览 / 漏交 / 窗内发药人 |
 | `CashierSettlementDomainService` | submit / withdraw |
 | `CashierSettlementQueryService#pageHistory` | 历史分页；可选 `locationIds` IN |
-| `PharmacyDailySettlementPreviewAssembler` | 大类四行 + 品规净额（含四旗）+ 弹窗 items + `keyDrugTypeOptions` |
+| `PharmacyDailySettlementPreviewAssembler` | 大类四行 + 品规净额（含四旗/`categoryCode`）+ 弹窗 items + `keyDrugTypeOptions` / `medicinePropertyOptions` |
 | `PharmacyDailySettlementPricingSupport` | 批号进价按 unitCode 分支；账单售价（缺则批号售价回落）；头表金额=`sumSaleAmount`（售价合计）；`attachProductDisplay` 批量回填四旗 |
 | `MedicationDefinitionQueryService#mapKeyDrugFlagsByIds` | 窗内药典主键 → 重点药四旗（B.6.4；禁全库扫） |
 | `HistoricalChargeItemPurchasePriceSupport` | 批号进/售 + 同批号调价回放（无调价不查历史；禁串批；禁目录 SALE/PURCHASE） |
@@ -76,5 +76,6 @@
 | v1.9 | 2026-08-12 | 对齐 AS v1.12：售价账单缺失回落 LOT_NUMBER_PRICE（同批号调价回放） |
 | v1.10 | 2026-08-17 | 对齐 AS v1.14：`total_income` = 售价合计（非日结利润） |
 | v1.11 | 2026-09-18 | 对齐 AS v1.17：品规销售排名（金额/数量互斥 + 重点药四旗筛选） |
+| v1.14 | 2026-11-16 | 品规销售排名增加药品类型筛选（`categoryOptions` + 品规 `categoryCode`）；对齐 AS v1.19；代码先行回写 |
 | v1.13 | 2026-10-14 | 发药人岗池显式 `excludePlatformAdmin=false`；对齐 **B.6.3.1** / 成码；代码先行回写 |
 | v1.12 | 2026-10-08 | 对齐 AS v1.18：进价一律 `sumThenPurchaseSettle`（3 位），售价 `sumThenSettle`（2 位） |

@@ -4,6 +4,7 @@
  */
 package com.zxplat.application.report.practitionerworkload.mapper;
 
+import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadDepartmentSettlementRowDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadDetailLineDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadExportRowDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadFinTypeRowDto;
@@ -45,8 +46,16 @@ public class PractitionerWorkloadMapperImpl implements PractitionerWorkloadMappe
     @Override
     public PractitionerWorkloadPageQuery toPractitionerWorkloadPageQuery(QueryPractitionerWorkloadSummaryRequest request) {
         PractitionerWorkloadPageQuery query = new PractitionerWorkloadPageQuery();
-        this.applyCommonFilter(query, request.getEncounterScope(), request.getDateFrom(), request.getDateTo(),
-            request.getOrganizationId(), request.getRequestingOrgId(), request.getPractitionerId());
+        this.applyCommonFilter(
+            query,
+            request.getEncounterScope(),
+            request.getDateFrom(),
+            request.getDateTo(),
+            request.getOrganizationId(),
+            request.getOrganizationIds(),
+            request.getRequestingOrgId(),
+            request.getRequestingOrgIds(),
+            request.getPractitionerId());
         return query;
     }
 
@@ -60,8 +69,16 @@ public class PractitionerWorkloadMapperImpl implements PractitionerWorkloadMappe
     public PractitionerWorkloadPageQuery toPractitionerWorkloadPageQuery(PagePractitionerWorkloadDetailRequest request) {
         PractitionerWorkloadPageQuery query = new PractitionerWorkloadPageQuery();
         PageQueryBinder.bind(request, query);
-        this.applyCommonFilter(query, request.getEncounterScope(), request.getDateFrom(), request.getDateTo(),
-            request.getOrganizationId(), request.getRequestingOrgId(), request.getPractitionerId());
+        this.applyCommonFilter(
+            query,
+            request.getEncounterScope(),
+            request.getDateFrom(),
+            request.getDateTo(),
+            request.getOrganizationId(),
+            request.getOrganizationIds(),
+            request.getRequestingOrgId(),
+            request.getRequestingOrgIds(),
+            request.getPractitionerId());
         return query;
     }
 
@@ -74,8 +91,16 @@ public class PractitionerWorkloadMapperImpl implements PractitionerWorkloadMappe
     @Override
     public PractitionerWorkloadPageQuery toPractitionerWorkloadPageQuery(ExportPractitionerWorkloadDetailRequest request) {
         PractitionerWorkloadPageQuery query = new PractitionerWorkloadPageQuery();
-        this.applyCommonFilter(query, request.getEncounterScope(), request.getDateFrom(), request.getDateTo(),
-            request.getOrganizationId(), request.getRequestingOrgId(), request.getPractitionerId());
+        this.applyCommonFilter(
+            query,
+            request.getEncounterScope(),
+            request.getDateFrom(),
+            request.getDateTo(),
+            request.getOrganizationId(),
+            request.getOrganizationIds(),
+            request.getRequestingOrgId(),
+            request.getRequestingOrgIds(),
+            request.getPractitionerId());
         return query;
     }
 
@@ -112,12 +137,13 @@ public class PractitionerWorkloadMapperImpl implements PractitionerWorkloadMappe
     /**
      * 汇总装配 → 汇总响应。
      *
-     * @param encounterScope     回显就诊范围
-     * @param organizationId       已选科室 id；未选为 null
-     * @param organizationName     已选科室名；未选为 null
-     * @param finTypeRows          fin_type 行
-     * @param registrationRows     号源行
-     * @param summaryTotals        页脚合计
+     * @param encounterScope           回显就诊范围
+     * @param organizationId           已选科室 id；未选为 null
+     * @param organizationName         已选科室名；未选为 null
+     * @param finTypeRows              fin_type 行
+     * @param registrationRows         号源行
+     * @param summaryTotals            页脚合计
+     * @param departmentSettlementRows 各科室结算人次；可空
      * @return 汇总响应
      */
     @Override
@@ -127,7 +153,8 @@ public class PractitionerWorkloadMapperImpl implements PractitionerWorkloadMappe
         String organizationName,
         List<PractitionerWorkloadFinTypeRowDto> finTypeRows,
         List<PractitionerWorkloadRegistrationRowDto> registrationRows,
-        PractitionerWorkloadSummaryTotalsDto summaryTotals) {
+        PractitionerWorkloadSummaryTotalsDto summaryTotals,
+        List<PractitionerWorkloadDepartmentSettlementRowDto> departmentSettlementRows) {
         QueryPractitionerWorkloadSummaryResponse response = new QueryPractitionerWorkloadSummaryResponse();
         response.setEncounterScope(encounterScope);
         response.setOrganizationId(organizationId);
@@ -135,6 +162,12 @@ public class PractitionerWorkloadMapperImpl implements PractitionerWorkloadMappe
         response.setFinTypeRows(finTypeRows);
         response.setRegistrationRows(registrationRows);
         response.setSummaryTotals(summaryTotals);
+        // Asm：各科室结算人次（BR-RPT-WKL-022）；空则空表
+        if (departmentSettlementRows == null) {
+            response.setDepartmentSettlementRows(List.of());
+        } else {
+            response.setDepartmentSettlementRows(departmentSettlementRows);
+        }
         return response;
     }
 
@@ -215,15 +248,17 @@ public class PractitionerWorkloadMapperImpl implements PractitionerWorkloadMappe
     }
 
     /**
-     * 工作量报表：写入公共分页筛选（就诊范围、账单日区间、开立科室、医务人员）。
+     * 工作量报表：写入公共分页筛选（就诊范围、账单日区间、开立科室单/多选、医务人员）。
      *
-     * @param query            待填充查询对象
-     * @param encounterScope   就诊范围码
-     * @param dateFrom         起始展示日期 yyyy-MM-dd
-     * @param dateTo           截止展示日期 yyyy-MM-dd
-     * @param organizationId   遗留科室 id
-     * @param requestingOrgId  开立科室 id
-     * @param practitionerId   医务人员 id
+     * @param query             待填充查询对象
+     * @param encounterScope    就诊范围码
+     * @param dateFrom          起始展示日期 yyyy-MM-dd
+     * @param dateTo            截止展示日期 yyyy-MM-dd
+     * @param organizationId    遗留科室单选
+     * @param organizationIds   遗留科室多选
+     * @param requestingOrgId   开立科室单选
+     * @param requestingOrgIds  开立科室多选
+     * @param practitionerId    医务人员 id
      */
     private void applyCommonFilter(
         PractitionerWorkloadPageQuery query,
@@ -231,13 +266,17 @@ public class PractitionerWorkloadMapperImpl implements PractitionerWorkloadMappe
         String dateFrom,
         String dateTo,
         Long organizationId,
+        List<Long> organizationIds,
         Long requestingOrgId,
+        List<Long> requestingOrgIds,
         Long practitionerId) {
         query.setEncounterScope(trimToNull(encounterScope));
         query.setBillDateFrom(this.parseDisplayDate(dateFrom));
         query.setBillDateTo(this.parseDisplayDate(dateTo));
         query.setOrganizationId(organizationId);
+        query.setOrganizationIds(organizationIds);
         query.setRequestingOrgId(requestingOrgId);
+        query.setRequestingOrgIds(requestingOrgIds);
         query.setPractitionerId(practitionerId);
     }
 

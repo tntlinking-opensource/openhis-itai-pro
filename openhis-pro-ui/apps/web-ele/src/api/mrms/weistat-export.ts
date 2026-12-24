@@ -18,6 +18,9 @@ export interface ExportN041CsvParams {
 /**
  * 多选病案导出卫统 N041 CSV。
  *
+ * <p>后端逐条 loadPage 组装，条数多时耗时长；Axios 默认 10s 会误报超时。
+ * {@code timeout: 0} 表示不限制等待，由调用方分批+进度条承接体验。</p>
+ *
  * @param params 病案主键列表
  */
 export async function exportWeistatN041CsvApi(
@@ -26,7 +29,11 @@ export async function exportWeistatN041CsvApi(
   const caseRecordIds = (params.caseRecordIds ?? [])
     .map((id) => preserveApiIdForRequest(id))
     .filter((id) => id != null && String(id).length > 0);
-  return publicRequestClient.post(`${BASE}/exportN041Csv`, {
-    caseRecordIds,
-  });
+  return publicRequestClient.post(
+    `${BASE}/exportN041Csv`,
+    {
+      caseRecordIds,
+    },
+    { timeout: 0 },
+  );
 }

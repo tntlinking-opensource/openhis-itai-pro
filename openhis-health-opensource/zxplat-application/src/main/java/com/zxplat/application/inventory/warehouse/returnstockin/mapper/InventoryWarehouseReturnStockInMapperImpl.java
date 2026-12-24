@@ -95,6 +95,11 @@ public class InventoryWarehouseReturnStockInMapperImpl implements InventoryWareh
             } else {
                 dto.setSupplierType(row.getTypeEnum());
             }
+            // 透出拼音/五笔，供退库入库筛选按拼音检索供应商
+            dto.setPyStr(
+                com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.resolvePyStr(row));
+            dto.setWbStr(
+                com.zxplat.application.shared.supplier.SupplierSearchOptionSupport.resolveWbStr(row));
             list.add(dto);
         }
         return list;
@@ -283,6 +288,8 @@ public class InventoryWarehouseReturnStockInMapperImpl implements InventoryWareh
         res.setSupplierId(head.getSupplierId());
         res.setSourceLocationId(head.getSourceLocationId());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setSourceLocationStoreId(head.getSourceLocationStoreId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setSourceTypeEnum(this.toApiSortSupplyRequestType(head.getSourceTypeEnum()));
         res.setPurposeTypeEnum(this.toApiSortSupplyRequestType(head.getPurposeTypeEnum()));
         res.setCategoryEnum(this.toApiSortSupplyCategory(head.getCategoryEnum()));
@@ -319,6 +326,8 @@ public class InventoryWarehouseReturnStockInMapperImpl implements InventoryWareh
         dto.setOccurrenceTime(line.getOccurrenceTime());
         dto.setReason(line.getReason());
         dto.setRemake(line.getRemake());
+        dto.setSourceLocationStoreId(line.getSourceLocationStoreId());
+        dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
         if (productByKey != null && line.getItemTable() != null && line.getItemId() != null) {
             String key = ProductDefinitionKeyUtil.buildCompositeKey(line.getItemTable(), line.getItemId());
             ProductDefinitionDisplayDto pr = productByKey.get(key);

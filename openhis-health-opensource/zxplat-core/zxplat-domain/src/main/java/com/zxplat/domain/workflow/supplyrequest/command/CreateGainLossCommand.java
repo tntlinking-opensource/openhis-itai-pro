@@ -15,7 +15,7 @@ import java.time.LocalDateTime;
  * 创建损益执行单命令（见 {@link com.zxplat.domain.workflow.supplyrequest.service.SupplyRequestDomainService#createGainLoss}）。
  *
  * <p>行字段口径：{@code itemQuantity} 盈亏（可负）、{@code totalQuantity} 实盘、{@code totalPrice} 实盘金额、
- * {@code profitLossPrice} 盈亏金额；损益库房仅写 {@code purposeLocationId}/{@code purposeTypeEnum}（单端点）。</p>
+ * {@code profitLossPrice} 盈亏金额；损益库房仅写 {@code purposeLocationId}/{@code purposeTypeEnum}/{@code purposeLocationStoreId}（单端点）。</p>
  *
  * <p>修订：首行 {@code busNo} 非空时表示同号全量替换（软删+重插），见
  * {@link com.zxplat.domain.workflow.supplyrequest.service.SupplyRequestDomainService#createGainLoss}。</p>
@@ -55,6 +55,12 @@ public class CreateGainLossCommand extends BatchCommand<CreateGainLossCommand.Cr
         private String purposeTypeEnum;
         /** 损益库房位置主键（单端点真源）。 */
         private Long purposeLocationId;
+        /**
+         * 损益库房货位主键；该库房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+         *
+         * <p>落库 {@code wkf_supply_request.purpose_location_store_id}；损益入账时按该货位匹配库存。</p>
+         */
+        private Long purposeLocationStoreId;
         /** 批号。 */
         private String lotNumber;
         /** 业务发生时间。 */

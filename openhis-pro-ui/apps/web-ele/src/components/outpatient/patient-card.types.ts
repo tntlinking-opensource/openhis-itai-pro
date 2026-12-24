@@ -34,10 +34,16 @@ export interface InpatientPatientCardPayload {
   id: string;
   name?: string;
   gender: string;
+  /** 性别枚举码（头像优先） */
+  genderEnum?: null | number | string;
+  /** 性别展示文案（头像回退） */
+  genderEnumText?: null | string;
   age: string;
   hospitalizationNo?: string;
   admissionTime: string;
   departmentAdmissionTime?: string;
+  /** 就诊状态 code（色调/逻辑）；展示文案用 status */
+  statusEnum?: null | string;
   status?: string;
   paymentType?: string;
   /** 险种类型码（310 职工 / 390 城乡居民）；医生站短标签展示 */
@@ -78,6 +84,10 @@ export interface PatientInfoBarPayload {
   address?: null | string;
   /** 就诊类别名称（如普通门诊），用于条上标签 */
   serviceTypeName?: null | string;
+  /** 费用性质合同名：省医保 / 市医保 / 自费 */
+  contractDisplay?: null | string;
+  /** 险种码：310 职工 / 390 居民 / 340 离休 */
+  insutype?: null | string;
   /** 挂号/就诊开始时刻，原始字符串由条内格式化为展示 */
   startTime?: null | string;
   /** 就诊/队列状态编码，与 IF-DOR-01 `statusEnum` 一致 */

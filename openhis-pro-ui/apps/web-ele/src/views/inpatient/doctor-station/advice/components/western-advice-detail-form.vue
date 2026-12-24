@@ -9,10 +9,12 @@ import { ElCheckbox, ElInputNumber, ElOption, ElSelect } from 'element-plus';
 
 import { formatAdviceDrugInfoStockText } from '#/utils/doctor-station/advice-catalog-stock-display';
 import { formatPackagePerMinUnitText } from '#/utils/doctor-station/medication-package-min-unit-display';
+import { resolveMedicationSplitQtyInputPrecision } from '#/utils/doctor-station/medication-unit-band-query';
 
 import {
   contractSelectionFromValue,
   filterFeeNatureOptionsByChrgitmLv,
+  filterMedicationRateOptionsForTherapy,
   formatMoneyStrYuan,
   formatUnitPriceYuan,
   type FeeNatureOption,
@@ -64,6 +66,11 @@ const patch = <K extends keyof AdviceDrugItem>(key: K, value: AdviceDrugItem[K])
 /** 医保等级=自费时仅保留自费合同下拉 */
 const itemFeeNatureOptions = computed(() =>
   filterFeeNatureOptionsByChrgitmLv(props.feeNatureOptions, props.item.chrgitmLv),
+);
+
+/** 长期医嘱频次下拉隐藏「立即」 */
+const visibleMedicationRateOptions = computed(() =>
+  filterMedicationRateOptionsForTherapy(props.medicationRateOptions, props.item.therapyEnum),
 );
 
 function patchContract(contractId: string) {
@@ -190,7 +197,7 @@ function handleTotalAmountUnitChange(value: unknown) {
               class="dose-qty-input"
               :model-value="item.singleDose"
               :min="0"
-              :precision="2"
+              :precision="resolveMedicationSplitQtyInputPrecision(item.singleDose)"
               :controls="false"
               @update:model-value="(value: unknown) => patch('singleDose', Number(value || 0))"
             />
@@ -243,7 +250,7 @@ function handleTotalAmountUnitChange(value: unknown) {
           @update:model-value="(value: unknown) => patch('frequency', String(value || ''))"
         >
           <ElOption
-            v-for="opt in medicationRateOptions"
+            v-for="opt in visibleMedicationRateOptions"
             :key="String(opt.value ?? '')"
             :label="String(opt.label ?? opt.value ?? '')"
             :value="String(opt.value ?? '')"

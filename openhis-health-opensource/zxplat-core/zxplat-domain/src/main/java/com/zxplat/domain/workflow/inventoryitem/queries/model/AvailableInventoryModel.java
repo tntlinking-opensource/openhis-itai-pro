@@ -25,6 +25,9 @@ public class AvailableInventoryModel {
      */
     private Long locationId;
 
+    /** 货位主键；与库存行 {@code location_store_id} 一致。 */
+    private Long locationStoreId;
+
     /** 批号号。 */
     private String lotNumber;
 

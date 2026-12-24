@@ -5,7 +5,7 @@ import { SERVICE_APPLY_PRINT_REWRITE_SINGLE_COLUMN } from '#/utils/print/service
  * 检查/检验/治疗申请单：去掉右侧结果半栏；项目区上方保留一个「项目名称」标题，
  * 明细只列项目名（不逐条带前缀）。字号 12pt，纵向排列，一列排满再向右开列。
  *
- * 仅国基 override 打开 SERVICE_APPLY_PRINT_REWRITE_SINGLE_COLUMN 后才会改 JSON。
+ * 仅院点 override 打开 SERVICE_APPLY_PRINT_REWRITE_SINGLE_COLUMN 后才会改 JSON。
  */
 
 interface PrintElementLike {
@@ -30,7 +30,7 @@ const SERVICE_APPLY_ITEM_FORMATTER = `function(title,value,options,printData){
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function linesOf(text){return String(text==null?'':text).split(/\\n/).map(function(part){return part.trim();}).filter(function(part){return part.length>0;});}
 function textWidth(text,font){var width=0;var raw=String(text||'');for(var i=0;i<raw.length;i++){width+=raw.charCodeAt(i)>255?font:font*0.55;}return width;}
-function itemLabel(item){var name=String(item.itemName||'').trim();var detail=String(item.detailText||'').trim();if(name&&detail){return name+'（'+detail+'）';}return name||detail;}
+function itemLabel(item){var name=String(item.itemName||'').trim();var qty=String(item.quantityText||'').trim();var detail=String(item.detailText||'').trim();var head=name;if(qty){head=head?(head+' '+qty):qty;}if(head&&detail){return head+'（'+detail+'）';}return head||detail;}
 function blockHeight(item,colWidth,font,line,gap){var label=itemLabel(item);var count=Math.max(1,Math.ceil(textWidth(label,font)/Math.max(colWidth,40)));return count*line+gap;}
 function readItems(){
   var source=Array.isArray(value)?value:[];
@@ -40,8 +40,9 @@ function readItems(){
     var row=source[i]||{};
     var name=String(row.itemName||'').trim();
     var detail=String(row.detailText||'').trim();
+    var qty=String(row.quantityText||'').trim();
     if(!name&&!detail){continue;}
-    items.push({itemName:name,detailText:detail});
+    items.push({itemName:name,detailText:detail,quantityText:qty});
   }
   if(items.length||!printData){return items;}
   var names=linesOf(printData.serviceItemNameText);
@@ -321,7 +322,7 @@ function bindItemFormatter(element: PrintElementLike): void {
 
 /**
  * 检查/检验申请单（治疗复用检查模板）打印前：单栏 + 项目区纵向多列。
- * 主线直接返回原 JSON；国基走改写。
+ * 主线直接返回原 JSON；院点走改写。
  */
 export function normalizeServiceApplyPrintJson(
   printJson: Record<string, unknown>,

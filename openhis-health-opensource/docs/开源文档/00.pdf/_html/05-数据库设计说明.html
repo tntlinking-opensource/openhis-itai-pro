@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>05-数据库设计说明</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="openhis-数据库设计说明">OpenHIS 数据库设计说明</h1>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>文档定位</td>
+<td>库表约定与域划分</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>开发、实施、DBA</td>
+</tr>
+<tr>
+<td>上一篇</td>
+<td>04-总体架构设计</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>06-二次开发指南</td>
+</tr>
+<tr>
+<td>逐表字段</td>
+<td>05.表设计说明/</td>
+</tr>
+<tr>
+<td>关联</td>
+<td>00-表关联关系.md</td>
+</tr>
+<tr>
+<td>DDL 真源</td>
+<td>仓库内 Flyway 脚本。本目录字段说明由脚本解析生成</td>
+</tr>
+</tbody>
+</table>
+<p>当前解析结果：<strong>259</strong> 张表（不含院点
+<code>project-*</code>，不含 <code>health-dev</code> 演示种子）。</p>
+<hr />
+<h2 id="总体约定">1. 总体约定</h2>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>约定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>数据库</td>
+<td>PostgreSQL</td>
+</tr>
+<tr>
+<td>默认部署</td>
+<td>核心与插件 <strong>同库、同数据源</strong></td>
+</tr>
+<tr>
+<td>版本管理</td>
+<td>Flyway。各模块独立 history 表，共享库，不共用一个全局版本号</td>
+</tr>
+<tr>
+<td>多租户</td>
+<td>业务表上的 <code>tenant_id</code></td>
+</tr>
+<tr>
+<td>主键</td>
+<td><code>int8</code>。应用与前端按字符串交换</td>
+</tr>
+<tr>
+<td>软删与审计</td>
+<td>多数业务表有
+<code>created_at/by</code>、<code>updated_at/by</code>、<code>is_deleted</code>、<code>deleted_at/by</code>、<code>version</code></td>
+</tr>
+<tr>
+<td>枚举</td>
+<td><code>*_enum</code>、<code>status_enum</code> 等列存枚举
+<strong>code</strong>（字符串），不存序号</td>
+</tr>
+</tbody>
+</table>
+<p>新库直接跑本仓库脚本。脚本创建的平台表就是
+<code>zxplat_*</code>，不包含从其它品牌前缀改名的步骤。</p>
+<hr />
+<h2 id="迁移链">2. 迁移链</h2>
+<p>链由 <code>ModularFlywayConfiguration</code> 串起来：</p>
+<pre class="text"><code>health 核心（history：flyway_schema_history）
+  → classpath 上已登记且未显式关闭的插件
+  → 院点 project-*（若在 classpath）
+  → health-dev 演示种子（仅 zxplat.flyway.dev-seed.enabled=true）
+  → health-final（与核心共用 history，补序号种子）</code></pre>
+<table>
+<colgroup>
+<col style="width: 16%" />
+<col style="width: 50%" />
+<col style="width: 33%" />
+</colgroup>
+<thead>
+<tr>
+<th>范围</th>
+<th>脚本位置（概念）</th>
+<th>History 表</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>核心</td>
+<td><code>zxplat-domain</code> → <code>db/migration/health</code></td>
+<td><code>flyway_schema_history</code></td>
+</tr>
+<tr>
+<td>插件</td>
+<td>各模块 <code>db/migration/{模块}</code></td>
+<td><code>flyway-module.json</code> 里的 <code>historyTable</code></td>
+</tr>
+<tr>
+<td>演示种子</td>
+<td><code>zxplat-app</code> → <code>db/migration/health-dev</code></td>
+<td><code>flyway_schema_history_dev</code></td>
+</tr>
+<tr>
+<td>院点</td>
+<td><code>zxplat-projects/project-*</code></td>
+<td>该工程自己的 history。<strong>不纳入本目录逐表说明</strong></td>
+</tr>
+</tbody>
+</table>
+<p>核心脚本当前主要是：</p>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>版本</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V1</td>
+<td>平台身份、权限、菜单、审计、序号、Quartz</td>
+</tr>
+<tr>
+<td>V2–V7、V9</td>
+<td><code>adm</code> / <code>cln</code> / <code>fin</code> /
+<code>med</code> / <code>wkf</code> / <code>ter</code> /
+<code>cus</code> / 病案 / 打印等</td>
+</tr>
+<tr>
+<td>V10</td>
+<td>平台种子（术语、菜单、打印模板等）</td>
+</tr>
+<tr>
+<td>增量</td>
+<td>如性能索引。以 <code>db/migration/health</code>
+目录里的文件为准</td>
+</tr>
+</tbody>
+</table>
+<p>插件登记示例（电子病历）：<code>moduleId=emr</code>，<code>locations=classpath:db/migration/emr</code>，<code>historyTable=flyway_schema_history_emr</code>，开关
+<code>zxplat.modules.emr.enabled</code>。</p>
+<p>已见到登记文件的 history
+表包括：<code>flyway_schema_history_emr</code>、<code>_booking</code>、<code>_campus</code>、<code>_chs</code>、<code>_elep</code>、<code>_wi</code>、<code>_einvoice_boss</code>、<code>_miniapp</code>、<code>_peis</code>、<code>_pacs</code>、<code>_pacs_imaging</code>、<code>_lis</code>。</p>
+<p>码上放心、银联 BPC 的 <code>CREATE TABLE</code> 在对应模块的
+<code>db/migration</code>
+中，本目录已收录这些表。本次扫描<strong>没有</strong>发现这两处的
+<code>flyway-module.json</code>。它们是否随进程自动迁移，以实际打进
+classpath 的登记文件为准。</p>
+<p>生产变更走脚本评审。不要手工改表后让 history 与库结构分叉。</p>
+<hr />
+<h2 id="域与前缀">3. 域与前缀</h2>
+<p>前缀用于导航。逐表说明里的「域」按同一规则归类。</p>
+<table>
+<thead>
+<tr>
+<th>前缀</th>
+<th>域</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat_</code></td>
+<td>平台：用户、角色、权限、租户、菜单、设置、审计、序号</td>
+</tr>
+<tr>
+<td><code>zxplat_qrtz_</code></td>
+<td>Quartz 调度，以及任务执行日志</td>
+</tr>
+<tr>
+<td><code>adm_</code></td>
+<td>行政管理：患者、机构、就诊、账户、费用明细、目录</td>
+</tr>
+<tr>
+<td><code>cln_</code></td>
+<td>临床：诊断、观察、操作</td>
+</tr>
+<tr>
+<td><code>fin_</code></td>
+<td>财务：合同、支付</td>
+</tr>
+<tr>
+<td><code>med_</code></td>
+<td>药品定义与申请、发放</td>
+</tr>
+<tr>
+<td><code>wkf_</code></td>
+<td>工作流与供应：申请、发放、库存项、号源相关</td>
+</tr>
+<tr>
+<td><code>ter_</code></td>
+<td>术语</td>
+</tr>
+<tr>
+<td><code>cus_</code></td>
+<td>自定义：频次、供应商、追溯码、调价、组套等</td>
+</tr>
+<tr>
+<td><code>mrms_</code></td>
+<td>病案。脚本在核心 history 中，不是独立插件 history</td>
+</tr>
+<tr>
+<td><code>prt_</code></td>
+<td>打印模板与任务</td>
+</tr>
+<tr>
+<td><code>peis_</code></td>
+<td>体检</td>
+</tr>
+<tr>
+<td><code>bkg_</code></td>
+<td>预约</td>
+</tr>
+<tr>
+<td><code>emr_</code></td>
+<td>电子病历</td>
+</tr>
+<tr>
+<td><code>yb_</code></td>
+<td>医保（含工伤侧 <code>yb_wi_*</code> 等）</td>
+</tr>
+<tr>
+<td><code>lis_</code></td>
+<td>检验工单</td>
+</tr>
+<tr>
+<td><code>pacs_</code></td>
+<td>影像</td>
+</tr>
+<tr>
+<td><code>cmp_</code></td>
+<td>校务与公费</td>
+</tr>
+<tr>
+<td><code>einv_</code></td>
+<td>电子票据</td>
+</tr>
+<tr>
+<td><code>upc_</code></td>
+<td>银联 BPC 订单</td>
+</tr>
+<tr>
+<td><code>msfx_</code></td>
+<td>码上放心</td>
+</tr>
+<tr>
+<td><code>map_</code></td>
+<td>小程序账号、会话、绑定</td>
+</tr>
+<tr>
+<td><code>dia_</code></td>
+<td>部位、生命体征</td>
+</tr>
+<tr>
+<td><code>doc_</code></td>
+<td>库存快照</td>
+</tr>
+<tr>
+<td><code>inventory_</code></td>
+<td>库存锁定</td>
+</tr>
+</tbody>
+</table>
+<h3 id="横切字段">3.1 横切字段</h3>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>id</code></td>
+<td>主键，<code>int8</code></td>
+</tr>
+<tr>
+<td><code>tenant_id</code></td>
+<td>租户</td>
+</tr>
+<tr>
+<td><code>created_at</code> / <code>created_by</code></td>
+<td>创建</td>
+</tr>
+<tr>
+<td><code>updated_at</code> / <code>updated_by</code></td>
+<td>更新</td>
+</tr>
+<tr>
+<td><code>is_deleted</code> / <code>deleted_at</code> /
+<code>deleted_by</code></td>
+<td>软删</td>
+</tr>
+<tr>
+<td><code>version</code></td>
+<td>乐观锁</td>
+</tr>
+<tr>
+<td><code>bus_no</code></td>
+<td>业务号。哪些表必填以该表字段说明为准</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="业务关系逻辑">4. 业务关系（逻辑）</h2>
+<pre class="text"><code>患者 / 机构 / 目录
+        │
+        ▼
+   就诊 Encounter
+        │
+        ├── 诊断、医嘱、服务申请
+        ├── 费用明细、账户、票据
+        └── 药品发放、供应发放、库存
+                │
+                ▼
+           支付与日结</code></pre>
+<p>库里的 <strong>显式外键很少</strong>（当前解析为 21
+条，见关联文档前半）。患者、就诊、医嘱之间大量是 <code>*_id</code>
+逻辑引用，数据库不强制。</p>
+<p>关联文档后半按字段名后缀对齐「可能的主表」，只作导航。同名后缀多于一张表时只保留一条候选，对账时以领域代码为准。</p>
+<hr />
+<h2 id="和功能的对应">5. 和功能的对应</h2>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>想查</th>
+<th>先看</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>某张表的列</td>
+<td>05.表设计说明 按前缀进入</td>
+</tr>
+<tr>
+<td>挂号、收费、发药做什么</td>
+<td>功能详解</td>
+</tr>
+<tr>
+<td>为什么插件表没建出来</td>
+<td>本节迁移链：starter 是否在 classpath，开关是否为 false，是否有
+<code>flyway-module.json</code></td>
+</tr>
+</tbody>
+</table>
+<p>字段说明页的「说明」列来自
+<code>COMMENT ON COLUMN</code>。注释本身较短的列，以列名和类型为准，不在开源文档里另编一套业务词典。</p>
+</body></html>

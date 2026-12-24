@@ -39,7 +39,7 @@ public class AdmissionDiagnosisSubmitDto
     private String description;
 
     /** 是否中医诊断。 */
-    @Schema(description = "是否中医诊断；中医一病一症时两条均为 true")
+    @Schema(description = "是否中医诊断；中医疾病/证候行均为 true")
     private Boolean tcmFlag;
 
     /** 中医病证组号。 */

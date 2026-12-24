@@ -59,7 +59,7 @@ public class TraceNumberReportQueryAssembler {
         }
         query.setPageNo(request.getPageNo());
         query.setPageSize(request.getPageSize());
-        this.applyCommonFilters(query, request.getQueryScope(), request.getLocationId(),
+        this.applyCommonFilters(query, request.getQueryScope(), request.getLocationId(), request.getLocationStoreId(),
             request.getInHospitalStatusEnum(), request.getLocationStockStatusEnum(),
             request.getTraceNoKeyword(), request.getMedicationKeyword(), request.getLotNumberKeyword(),
             request.getFlowTimeStart(), request.getFlowTimeEnd());
@@ -77,7 +77,7 @@ public class TraceNumberReportQueryAssembler {
         if (request == null) {
             return query;
         }
-        this.applyCommonFilters(query, request.getQueryScope(), request.getLocationId(),
+        this.applyCommonFilters(query, request.getQueryScope(), request.getLocationId(), request.getLocationStoreId(),
             request.getInHospitalStatusEnum(), request.getLocationStockStatusEnum(),
             request.getTraceNoKeyword(), request.getMedicationKeyword(), request.getLotNumberKeyword(),
             request.getFlowTimeStart(), request.getFlowTimeEnd());
@@ -118,6 +118,7 @@ public class TraceNumberReportQueryAssembler {
         }
         query.setQueryScope(source.getQueryScope());
         query.setLocationId(source.getLocationId());
+        query.setLocationStoreId(source.getLocationStoreId());
         query.setInHospitalStatusEnum(source.getInHospitalStatusEnum());
         query.setLocationStockStatusEnum(source.getLocationStockStatusEnum());
         query.setTraceNoKeyword(source.getTraceNoKeyword());
@@ -136,6 +137,7 @@ public class TraceNumberReportQueryAssembler {
      * @param query                 待填充 query
      * @param queryScope            查询范围
      * @param locationId            库位 id
+     * @param locationStoreId       货位 id
      * @param inHospitalStatusEnum  在院状态
      * @param locationStockStatusEnum 库存状态
      * @param traceNoKeyword        追溯码关键字
@@ -148,6 +150,7 @@ public class TraceNumberReportQueryAssembler {
         TraceNumberReportPageQuery query,
         String queryScope,
         Long locationId,
+        Long locationStoreId,
         String inHospitalStatusEnum,
         String locationStockStatusEnum,
         String traceNoKeyword,
@@ -157,6 +160,7 @@ public class TraceNumberReportQueryAssembler {
         java.time.LocalDateTime flowTimeEnd) {
         query.setQueryScope(trimToNull(queryScope));
         query.setLocationId(locationId);
+        query.setLocationStoreId(locationStoreId);
         query.setInHospitalStatusEnum(trimToNull(inHospitalStatusEnum));
         query.setLocationStockStatusEnum(trimToNull(locationStockStatusEnum));
         query.setTraceNoKeyword(trimToNull(traceNoKeyword));

@@ -322,6 +322,8 @@ public class InventoryWarehouseTransferInMapperImpl implements InventoryWarehous
         res.setStatusEnum(head.getStatusEnum());
         res.setSourceLocationId(head.getSourceLocationId());
         res.setPurposeLocationId(head.getPurposeLocationId());
+        res.setSourceLocationStoreId(head.getSourceLocationStoreId());
+        res.setPurposeLocationStoreId(head.getPurposeLocationStoreId());
         res.setSourceTypeEnum(head.getSourceTypeEnum());
         res.setPurposeTypeEnum(head.getPurposeTypeEnum());
         res.setCategoryEnum(head.getCategoryEnum());
@@ -370,6 +372,8 @@ public class InventoryWarehouseTransferInMapperImpl implements InventoryWarehous
         dto.setPrice(line.getPrice());
         dto.setTotalPrice(line.getTotalPrice());
         dto.setOccurrenceTime(line.getOccurrenceTime());
+        dto.setSourceLocationStoreId(line.getSourceLocationStoreId());
+        dto.setPurposeLocationStoreId(line.getPurposeLocationStoreId());
         // 展示类字段由应用层后续富化或保持空；此处不猜测产品主数据以免与读模型分叉。
         dto.setProductName(null);
         dto.setSpecification(null);
@@ -412,6 +416,7 @@ public class InventoryWarehouseTransferInMapperImpl implements InventoryWarehous
     public ProductDefinitionItemDto toProductDefinitionItemDtoFromInventory(InventoryItemModel inv, ProductDefinitionDisplayDto pr) {
         ProductDefinitionItemDto dto = new ProductDefinitionItemDto();
         dto.setInventoryItemId(inv.getId());
+        dto.setSourceLocationStoreId(inv.getLocationStoreId());
         dto.setProductTableName(inv.getItemTable());
         dto.setProductDefinitionId(inv.getItemId());
         dto.setAvailableQuantity(inv.getQuantity());
@@ -423,6 +428,7 @@ public class InventoryWarehouseTransferInMapperImpl implements InventoryWarehous
             dto.setProductName(pr.getProductName());
             dto.setSpecification(pr.getTotalVolume());
             dto.setManufacturer(pr.getManufacturer());
+            dto.setApprovalNumber(pr.getApprovalNumber());
         } else {
             // 无读模型：保持空展示字段，由上层决定是否二次批量加载。
             dto.setProductName(null);

@@ -31,6 +31,9 @@ public class InventoryCatalogAvailabilityRowModel {
     /** 库位主键（候选药房/药库位置）。 */
     private Long locationId;
 
+    /** 货位主键；可空（库房级无货位行，即使该库已启用货位）。 */
+    private Long locationStoreId;
+
     /** 批号（FIFO 排序键之一）。 */
     private String lotNumber;
 
@@ -41,6 +44,9 @@ public class InventoryCatalogAvailabilityRowModel {
      * 库存行创建时间；与效期一并构成 FIFO 次序（效期升序、创建时间升序）。
      */
     private LocalDateTime createdAt;
+
+    /** 库存行最近更新时间；目的货位默认排序次级键。 */
+    private LocalDateTime updatedAt;
 
     /** 当前批次可用数量。 */
     private BigDecimal quantity;

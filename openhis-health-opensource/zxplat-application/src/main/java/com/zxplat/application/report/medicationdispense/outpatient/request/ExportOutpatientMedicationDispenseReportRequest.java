@@ -38,6 +38,11 @@ public class ExportOutpatientMedicationDispenseReportRequest {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long pharmacyLocationId;
 
+    /** 药房货位主键。 */
+    @Schema(description = "药房货位主键 locationStoreId")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long locationStoreId;
+
     /** 项目类型多选。 */
     @Schema(description = "项目类型 code 多选")
     private List<String> medicationCategoryCodes;

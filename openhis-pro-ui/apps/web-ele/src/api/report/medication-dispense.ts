@@ -16,10 +16,17 @@ export const SUMMARY_DIMENSION_PHARMACY = 'PHARMACY' as const;
 export const SUMMARY_DIMENSION_ITEM = 'ITEM' as const;
 export const SUMMARY_DIMENSION_CATEGORY = 'CATEGORY' as const;
 export const SUMMARY_DIMENSION_DEPARTMENT = 'DEPARTMENT' as const;
+/** 汇总维：按患者（同患者净数量与进售价）。 */
+export const SUMMARY_DIMENSION_PATIENT = 'PATIENT' as const;
 
 export const SOURCE_CODE_ALL = 'ALL' as const;
 export const SOURCE_CODE_PATIENT_DISPENSE = 'PATIENT_DISPENSE' as const;
 export const SOURCE_CODE_DEPT_ISSUE = 'DEPT_ISSUE' as const;
+
+/** 明细行合并：按就诊+品规净合计（住院患者源默认）。 */
+export const LINE_MERGE_MODE_BY_DEFINITION = 'BY_DEFINITION' as const;
+/** 明细行合并：逐条发放。 */
+export const LINE_MERGE_MODE_LINE = 'LINE' as const;
 
 export type MedicationDispenseReportScope = 'inpatient' | 'outpatient';
 
@@ -47,6 +54,7 @@ export interface MedicationDispenseReportFilter {
   dispenseDateTo: string;
   recordTypeCode?: string;
   pharmacyLocationId?: string;
+  locationStoreId?: string;
   medicationCategoryCodes?: string[];
   dispenserPractitionerId?: string;
   drugKeyword?: string;
@@ -57,6 +65,8 @@ export interface MedicationDispenseReportFilter {
   organizationId?: string;
   /** 药品性质 KeyDrugType：NARCOTIC/PSYCH_ONE/PSYCH_TWO */
   keyDrugType?: string;
+  /** 明细行合并：LINE / BY_DEFINITION；仅住院明细；空默认 BY_DEFINITION */
+  lineMergeMode?: string;
 }
 
 export interface SummarizeMedicationDispenseReportParams extends MedicationDispenseReportFilter {
@@ -111,6 +121,8 @@ export interface MedicationDispenseDetailRowDto {
   recordTypeCode?: string;
   recordTypeText?: string;
   pharmacyLocationId?: string;
+  locationStoreId?: string;
+  locationStoreName?: string;
   pharmacyLocationName?: string;
   dispenserPractitionerId?: string;
   dispenserName?: string;

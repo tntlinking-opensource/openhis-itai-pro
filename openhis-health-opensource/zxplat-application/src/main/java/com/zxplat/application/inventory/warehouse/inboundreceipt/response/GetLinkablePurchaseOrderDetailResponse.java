@@ -4,7 +4,10 @@
  */
 package com.zxplat.application.inventory.warehouse.inboundreceipt.response;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.zxplat.application.inventory.warehouse.inboundreceipt.dto.InboundReceiptDetailLineDto;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -31,6 +34,20 @@ public class GetLinkablePurchaseOrderDetailResponse {
 
     /** 进货目的药库（与订货 {@code purpose_location_id} 一致）。 */
     private Long purposeLocationId;
+
+    /**
+     * 源货位主键；药库进货双端同库时与订货目的货位一致，未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "源货位主键 sourceLocationStoreId")
+    private Long sourceLocationStoreId;
+
+    /**
+     * 目的货位主键；与订货 {@code purpose_location_store_id} 一致，未启用货位时为空。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
 
     /** 供应商（订货头字段）。 */
     private Long supplierId;

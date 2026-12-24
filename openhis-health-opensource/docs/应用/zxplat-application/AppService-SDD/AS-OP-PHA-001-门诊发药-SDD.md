@@ -1,8 +1,8 @@
 # 门诊发药 · 应用服务详细设计（SDD）
 
 > 编码：AS-OP-PHA-001-SDD  
-> 版本：v2.18 | 日期：2026-08-31 | 作者：（待填）  
-> 来源契约：`AS-OP-PHA-001-门诊发药.md` v1.30 · DM：`DM-MED-002`、`DM-MED-003`、`DM-ADM-002`、`DM-ADM-003`、`DM-ADM-004` §1.5、`DM-CUS-006` 等 · QueryService：`DM-MED-002 §6.2 MedicationDispenseQueryService 发药单分页`、`DM-ADM-002 §6.2 EncounterQueryService（OutpatientEncounterContextQueryModel）`、`ProductDefinition`（`med_medication_definition / adm_device_definition / wkf_activity_definition（主表）`，用于发放 **操作单位→拆零** 换算；五类优先，同码禁止 `trace_unit_ratio` 覆盖）
+> 版本：v2.20 | 日期：2026-10-26 | 作者：（待填）  
+> 来源契约：`AS-OP-PHA-001-门诊发药.md` v1.33 · DM：`DM-MED-002`、`DM-MED-003`、`DM-ADM-002`、`DM-ADM-003`、`DM-ADM-004` §1.5、`DM-CUS-006` 等 · QueryService：`DM-MED-002 §6.2 MedicationDispenseQueryService 发药单分页`、`DM-ADM-002 §6.2 EncounterQueryService（OutpatientEncounterContextQueryModel）`、`ProductDefinition`（`med_medication_definition / adm_device_definition / wkf_activity_definition（主表）`，用于发放 **操作单位→拆零** 换算；五类优先，同码禁止 `trace_unit_ratio` 覆盖）
 
 ## 1. 实现边界
 
@@ -145,6 +145,7 @@ com/openhis/health/application/outpatient/pharmacy/dispense/
 | 追溯码重复出库校验 | **`TraceNoManageQueryService#assertCodesNotAlreadyOutbound(Collection<String>)`**（FQCN 以仓库 Trace 域 Bean 为准） | `AS-OP-PHA-001` **BR-OPP-003**；`DM-MED-002` **BR-MDP-009** | IF-OPP-04 Pre：在 **库存充足断言之后**、装配 Cmd 之前调用（与 **`OutpatientPharmacyDispenseAppService`** 当前序列一致） |
 | 追溯码写 OUT 覆盖判定 | **`TraceNumberDispenseTraceOrchestrator#recordDispenseOutLines`** → **`isRemainingSplitSufficientForDispenseOut`** | **BR-OPP-014** / **AS-CUS-TRC-001** **BR-TRC-019** | **IF-OPP-05** 核发写 **IF-TRC-16**；盖住写 OUT，盖不住软跳过（不抛 **`TRACE_NUMBER_*`**） |
 | 前端半扫确认 | openhis-pro-ui 门诊发药页 | **BR-OPP-015** / **BR-TRC-021** | 个数/剩余不足弹窗；确认后清空不足行 `traceNo` 再提交 |
+| 前端队列刷新同步明细 | `zxplat-ui` 门诊发药页 `reloadQueue` / `silentReloadQueue` → `refreshSelectedEncounterAfterQueueReload` → `pageEncounterMedicationDispenseSlips` + 笺面装配 | **BR-OPP-018** | IF-OPP-02 重拉后若选中就诊仍在队列，须同步 IF-OPP-03；静默轮询不闪 loading、失败保留上一帧 |
 | 库存可用量断言与最小单位换算 | 现行路径：`MedicationDispenseInventoryAvailabilityGate#assertSufficientForMedicationDispenseWithReserve` → `MedicationDispenseQueryService#sumDispenseExeReserveQuantityInSplitUnit(..., lotNumber)` + `InventoryItemQueryService#assertSufficientForMedicationDispenseGivenReserve`。数量经 **`MedicationProductQuantityToSplitUnitConverter`**：发放行 **`unit_code`（操作单位）→ 拆零**（目录五类倍数优先；**AS BR-OPP-017**）；同码「盒」**禁止**用 `trace_unit_ratio` 覆盖五类；**仅游离贴码单位**才回落贴码倍数。**可用 = 该批物理 − 同库房同品同批号待发预占**（排除本行；**GAP-EXE-003**）；批号空时双方均按全批汇总。**禁止**物理按批、预占按品混算 | `DM-MED-002` **BR-MDP-005**、**BR-MDP-008**；AS **BR-OPP-008**、**BR-OPP-009**、**BR-OPP-017**；**SYS-IMP-001** GAP-EXE-003 | IF-OPP-04/05 Pre |
 | 发药实物扣减（同步事务） | `OutpatientPharmacyDispenseAppService` 在 **`MedicationDispenseDomainService#dispenseMedication` 成功落库之后**，先 **`MedicationProductQuantityToSplitUnitConverter`（操作单位→拆零，BR-OPP-017）**，再 **`InventoryItemDomainService#allocateAndDecrease`**：有批号传入 `lotNumber` 同批多行 FEFO 拆分扣；无批号跨批 FEFO；**禁止** `requireInventoryItemId…` 择首条整笔砸 | AS **BR-OPP-009**、**BR-OPP-017**；**DM-WKF-008** §6.1.4 | IF-OPP-05 Cmd 序列第 9 步 |
 | 发药写追溯（同步事务） | **`TraceNumberDispenseTraceOrchestrator#recordDispenseOutLines`**（扣库后）：有码批且非空 `trace_no` → **`isRemainingSplitSufficientForDispenseOut`** 盖住则剩余先出 OUT，否则跳过 → **IF-TRC-16** | AS **BR-OPP-014** / **IF-TRC-16** | IF-OPP-05 Cmd 序列第 10 步 |
@@ -609,6 +610,7 @@ com/openhis/health/application/outpatient/pharmacy/dispense/
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `dispenseId` | Long | Y | 发放单主键；**批号/库房/数量以库内已保存快照为准**（AS：按 dis 扣减） |
+| `traceNo` | String | N | 核发前最终追溯码（逗号串），**三态**：`null`＝不改动已落库码；**空串**＝清空（界面已删码，按未扫处理）；非空＝覆盖为最新扫码。已配药重试改扫/清码必须带此字段，否则仍按首次配药旧码校验并重复报错 |
 
 
 **Response**
@@ -623,7 +625,8 @@ com/openhis/health/application/outpatient/pharmacy/dispense/
 
 **关键校验**
 
-- **BR-OPP-009～010**；**EX-OPP-203**（非 `IN_PROGRESS`）；**EX-OPP-205**；医保 **EX-OPP-206/207**。写追溯盖不住时软跳过（**BR-OPP-014**），不抛 **`TRACE_NUMBER_*`**。
+- **BR-OPP-009～010**；**EX-OPP-203**（非 `IN_PROGRESS`）；**EX-OPP-205**；医保 **EX-OPP-206/207**。写追溯时**按码分叉**（**BR-TRC-020**）：未建档码等同未扫不写流水；仅已建档码盖不住时硬拦，不抛 **`TRACE_NUMBER_*`** 以外的码身份错误。
+- **追溯码三态回写**：`lines[].traceNo` 为 `null` 不动、空串清空、非空覆盖；先 `applyTraceNoBeforeDispense` 回写 `trace_no` 再扣主档，保证校验与落库用同一码串（已配药重试改扫/清码场景）。
 
 **失败码口径表**
 
@@ -729,6 +732,7 @@ com/openhis/health/application/outpatient/pharmacy/dispense/
 - **MedicationDispenseSlip**：订阅 **`DM-MED-002` §5.1** 白名单事件（创建/配药/发药/作废/退药/汇总/释放等），由 **`MedicationDispenseQueryService（同步读 `med_medication_dispense`）`** 维护 ``med_medication_dispense`（经 `MedicationDispenseQueryService`）`；字段级映射以 **DM-MED-002 §6.2 MedicationDispenseQueryService 发药单分页 §4.2** 为唯一真源，本文不重复。
 - **OutpatientEncounterContextQueryModel**：IF-OPP-02 仅消费 **§3** 查询接口回补就诊维度展示；发药状态统计若未投影聚合，则以 **目标态** 写模型查询补充（§8）。
 - **一致性**：IF-OPP-04/05/06 写路径成功后，发药单QueryService **异步最终一致**；工作站应在写成功后 **刷新** 列表。
+- **前端刷新（BR-OPP-018）**：`pagePendingDispenseEncounterQueue`（关键字/日期/Tab/手动刷新/静默轮询）成功后，若 `selectedPatientId` 仍指向新队列中的就诊，工作站须**立即**再调 `pageEncounterMedicationDispenseSlips` 并重装笺面；**禁止**仅替换左侧队列而保留旧 slip（同诊后续缴费晋升处方会漏显，直至整页重载）。
 
 
 ## 5. 写库顺序（核心写接口视角）
@@ -772,7 +776,7 @@ com/openhis/health/application/outpatient/pharmacy/dispense/
 
 | 项 | 承诺 | 代码位置（必须） | 关联步骤 |
 | --- | --- | --- | --- |
-| 队列刷新 | 只读查询无锁；写后读依赖前端刷新 | `OutpatientPharmacyDispenseAppService` | §3.3～3.7 |
+| 队列刷新 | 只读查询无锁；写后读依赖前端刷新；**队列局部刷新须按 BR-OPP-018 同步重拉当前就诊 IF-OPP-03** | `OutpatientPharmacyDispenseAppService`；前端 `views/outpatient/dispense/index.vue` | §3.3～3.7、§4 |
 
 
 ### 6.3 重试与容错
@@ -859,6 +863,8 @@ com/openhis/health/application/outpatient/pharmacy/dispense/
 
 | 版本 | 日期 | 变更摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| v2.20 | 2026-10-26 | **BR-OPP-018（UI）**：队列刷新/轮询后同步重拉当前就诊 IF-OPP-03 明细与笺面；§2.3 / §4 / §6.2 已记；对齐 **AS v1.33**（代码先行回写） |
 | v2.19 | 2026-10-14 | **IF-OPP-05**：有批号扣库改 **`allocateAndDecrease(lotNumber)`** 同批多供应商 FEFO 拆分扣；废止择首条 `decreaseQuantitiesMerged`；对齐 **DM-WKF-008 v1.0.9** |
 | v2.18 | 2026-08-31 | **IF-OPP-03**：`EncounterMedicationDispenseSlipRowDto` 增 **`packageSplitRatioText`**（包装↔拆零展示，如 `1盒/36片`）；`EncounterMedicationDispenseSlipReadAssembler` 经 **`MedicationPackageSplitQuantityDisplayAssembler#buildInventoryPackageSplitRatioText`**；对齐 **AS v1.30** |
 | v2.17 | 2026-08-19 | **BR-OPP-017**：库存断言/扣库换算收口为 **操作单位→拆零（五类）**；明确 **禁止** `trace_unit_*` 参与扣库；锚点 `MedicationProductQuantityToSplitUnitConverter`；对齐 **AS v1.29** |

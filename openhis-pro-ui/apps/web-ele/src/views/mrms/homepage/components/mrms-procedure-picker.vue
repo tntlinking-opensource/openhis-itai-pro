@@ -1,15 +1,29 @@
 <script setup lang="ts">
 /**
- * 病案首页手术操作选码（ICD-9-CM-3 / 国临手术 3.0）。
- * 优先 mrmsCaseRecordCoding/searchIcd9Cm3；若空则回落医生站术式分页（打开即可浏览）。
- * 禁止手填术式名，须点选目录回填编码+名称。
+ * 病案首页手术操作选码弹窗（ICD-9-CM-3 / 国临手术 3.0）。
+ * 优先 mrmsCaseRecordCoding/searchIcd9Cm3；若空则回落医生站术式分页。
+ * 交互与病理/门急诊选码一致（ElDialog + 检索表），不用 SelectTable。
  */
 import type { IcdItemDto } from '#/api/mrms/types';
 
+import { nextTick, ref, watch } from 'vue';
+
+import {
+  ElButton,
+  ElDialog,
+  ElInput,
+  ElMessage,
+  ElPagination,
+  ElTable,
+  ElTableColumn,
+} from 'element-plus';
+
 import { httpSearchClinicalProcV3 } from '#/api/inpatient/doctor-station/inpatient-doctor-station-surgery-anesth.http';
 import { searchIcd9Cm3Api } from '#/api/mrms/case-record-coding';
-import SelectTable from '#/components/select-table.vue';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
+
+/** 与诊断选码弹窗同套外挂布局 */
+import '#/components/doctor-station/diagnosis/components/diagnosis-picker-dialog.css';
 
 defineOptions({ name: 'MrmsProcedurePicker' });
 
@@ -20,37 +34,35 @@ export interface ProcedurePickPayload {
   ybNo?: string;
 }
 
-const props = withDefaults(
-  defineProps<{
-    /** 国临手术码（落库 oprnOprtCode） */
-    modelValue?: string;
-    /** 手术操作名称回显 */
-    selectedLabel?: string;
-    disabled?: boolean;
-  }>(),
-  {
-    modelValue: '',
-    selectedLabel: '',
-    disabled: false,
-  },
-);
+/** 列表行 */
+interface ProcedureCatalogRow {
+  id: string;
+  code: string;
+  name: string;
+  ybNo: string;
+  pyStr: string;
+}
 
-const emit = defineEmits<{
-  'update:modelValue': [code: string];
-  pick: [payload: ProcedurePickPayload];
-  clear: [];
+const props = defineProps<{
+  modelValue: boolean;
 }>();
 
-/** 下拉列：国临码 + 名称 + 医保对照提示 */
-const columns = [
-  { prop: 'code', label: '国临码', width: 120 },
-  { prop: 'name', label: '手术操作名称', minWidth: 220 },
-  { prop: 'ybNo', label: '医保码', width: 120 },
-  { prop: 'pyStr', label: '拼音', width: 90 },
-];
+const emit = defineEmits<{
+  'update:modelValue': [value: boolean];
+  confirm: [payload: ProcedurePickPayload];
+}>();
+
+const keyword = ref('');
+const pageNo = ref(1);
+const pageSize = ref(10);
+const total = ref(0);
+const tableLoading = ref(false);
+const records = ref<ProcedureCatalogRow[]>([]);
+const selectedRow = ref<null | ProcedureCatalogRow>(null);
+const catalogTableRef = ref<{ setCurrentRow: (row?: unknown) => void } | null>(null);
 
 /**
- * 将选码行规范为下拉表格行。
+ * 将选码行规范为表格行。
  *
  * @param item ICD / 术式命中
  */
@@ -61,11 +73,10 @@ function mapPickRow(item: {
   ybNo?: string;
   pyStr?: string;
   procedureCode?: string;
-}) {
+}): ProcedureCatalogRow {
   const code = String(item.code ?? item.procedureCode ?? '').trim();
   const id = preserveApiIdForRequest(item.id) || code;
   return {
-    ...item,
     id,
     code,
     name: String(item.name ?? '').trim(),
@@ -74,113 +85,205 @@ function mapPickRow(item: {
   };
 }
 
-/**
- * 远程分页检索手术目录（关键字可空，打开即可浏览）。
- *
- * @param params SelectTable 分页与关键字
- */
-async function remoteMethod(params: {
-  keyword?: string;
-  pageNo: number;
-  pageSize: number;
-}) {
-  const keyword = String(params.keyword ?? '').trim();
-  const pageNo = params.pageNo || 1;
-  const pageSize = params.pageSize || 20;
-
-  // 1）病案编码接口（新版支持空关键字分页）
+/** 拉取一页手术目录 */
+async function loadPage() {
+  tableLoading.value = true;
   try {
-    const res = await searchIcd9Cm3Api({
-      keyword: keyword || undefined,
-      pageNo,
-      pageSize,
-    });
-    // 兼容：新接口 { items, totalCount }；旧接口直接返回数组
-    const raw = res as IcdItemDto[] | { items?: IcdItemDto[]; totalCount?: number };
-    const list = Array.isArray(raw)
-      ? raw
-      : Array.isArray(raw?.items)
-        ? raw.items
-        : [];
-    const content = list.map((item) => mapPickRow(item));
-    const totalCount = Array.isArray(raw)
-      ? content.length
-      : (raw?.totalCount ?? content.length);
-    if (content.length > 0 || totalCount > 0) {
-      return { content, totalCount };
+    const keywordText = keyword.value.trim();
+    // 1）病案编码接口（新版支持空关键字分页）
+    try {
+      const res = await searchIcd9Cm3Api({
+        keyword: keywordText || undefined,
+        pageNo: pageNo.value,
+        pageSize: pageSize.value,
+      });
+      const raw = res as IcdItemDto[] | { items?: IcdItemDto[]; totalCount?: number };
+      const list = Array.isArray(raw)
+        ? raw
+        : Array.isArray(raw?.items)
+          ? raw.items
+          : [];
+      const content = list.map((item) => mapPickRow(item));
+      const totalCount = Array.isArray(raw)
+        ? content.length
+        : (raw?.totalCount ?? content.length);
+      if (content.length > 0 || totalCount > 0) {
+        records.value = content;
+        total.value = totalCount;
+        selectedRow.value = null;
+        return;
+      }
+    } catch {
+      // 编码接口失败时继续回落医生站术式检索
     }
-  } catch {
-    // 编码接口失败时继续回落医生站术式检索
-  }
 
-  // 2）回落：医生站术式分页（空关键字可浏览，与手术开立同目录）
-  const fallback = await httpSearchClinicalProcV3({
-    keyword: keyword || undefined,
-    pageNo,
-    pageSize,
+    // 2）回落：医生站术式分页（空关键字可浏览，与手术开立同目录）
+    const fallback = await httpSearchClinicalProcV3({
+      keyword: keywordText || undefined,
+      pageNo: pageNo.value,
+      pageSize: pageSize.value,
+    });
+    records.value = (fallback.items ?? []).map((item) =>
+      mapPickRow({
+        id: preserveApiIdForRequest(item.id) ?? undefined,
+        procedureCode: item.procedureCode,
+        name: item.name,
+        ybNo: item.ybNo,
+        pyStr: item.pyStr,
+      }),
+    );
+    total.value = fallback.totalCount ?? records.value.length;
+    selectedRow.value = null;
+  } finally {
+    tableLoading.value = false;
+    await nextTick();
+    catalogTableRef.value?.setCurrentRow();
+  }
+}
+
+function closeDialog() {
+  emit('update:modelValue', false);
+}
+
+function onDialogModelValue(value: unknown) {
+  emit('update:modelValue', Boolean(value));
+}
+
+/** 打开时重置并加载 */
+function onDialogOpen() {
+  keyword.value = '';
+  pageNo.value = 1;
+  selectedRow.value = null;
+  void loadPage();
+}
+
+function handleSearch() {
+  pageNo.value = 1;
+  void loadPage();
+}
+
+function handlePageChange(p: number) {
+  pageNo.value = p;
+  void loadPage();
+}
+
+function handleCurrentChange(row: null | ProcedureCatalogRow) {
+  selectedRow.value = row;
+}
+
+function handleRowClick(row: ProcedureCatalogRow) {
+  selectedRow.value = row;
+  catalogTableRef.value?.setCurrentRow(row);
+}
+
+/** 双击即确认 */
+function handleRowDblclick(row: ProcedureCatalogRow) {
+  selectedRow.value = row;
+  void handleConfirm();
+}
+
+/** 确认回填 */
+function handleConfirm() {
+  const row = selectedRow.value;
+  if (!row || (!row.code && !row.name)) {
+    ElMessage.warning('请先在上方列表中选择手术操作');
+    return;
+  }
+  emit('confirm', {
+    code: row.code,
+    name: row.name,
+    id: row.id || undefined,
+    ybNo: row.ybNo || undefined,
   });
-  const content = (fallback.items ?? []).map((item) =>
-    mapPickRow({
-      id: preserveApiIdForRequest(item.id) ?? undefined,
-      procedureCode: item.procedureCode,
-      name: item.name,
-      ybNo: item.ybNo,
-      pyStr: item.pyStr,
-    }),
-  );
-  return { content, totalCount: fallback.totalCount ?? content.length };
+  closeDialog();
 }
 
-/**
- * 点选行：回填国临码与名称（未对码也可选入，上报侧再阻断）。
- *
- * @param item 下拉命中行
- */
-function onBeforeClose(item: Record<string, unknown>) {
-  const code = String(item.code ?? '').trim();
-  const name = String(item.name ?? '').trim();
-  if (!code && !name) {
-    return false;
-  }
-  emit('pick', {
-    code,
-    name,
-    id: item.id != null ? String(item.id) : undefined,
-    ybNo: String(item.ybNo ?? '').trim() || undefined,
-  });
-  emit('update:modelValue', code);
-  return true;
-}
-
-/**
- * v-model 清空时同步清掉名称。
- *
- * @param value 选中编码
- */
-function onModelUpdate(value: string | string[]) {
-  const code = Array.isArray(value) ? String(value[0] ?? '') : String(value ?? '');
-  if (!code.trim()) {
-    emit('clear');
-    emit('update:modelValue', '');
-  }
-}
+watch(
+  () => props.modelValue,
+  (open) => {
+    if (!open) {
+      selectedRow.value = null;
+    }
+  },
+);
 </script>
 
 <template>
-  <SelectTable
-    :model-value="props.modelValue"
-    :selected-label="props.selectedLabel"
-    :disabled="props.disabled"
-    :remote-method="remoteMethod"
-    :columns="columns"
-    value-key="code"
-    label-key="name"
-    placeholder="输入编码/名称/拼音，或直接点选"
-    :clearable="true"
-    :page-size="20"
-    panel-width="720"
-    input-height="28"
-    :before-close="onBeforeClose"
-    @update:model-value="onModelUpdate"
-  />
+  <ElDialog
+    :model-value="modelValue"
+    title="选择手术操作"
+    width="920px"
+    append-to-body
+    @update:model-value="onDialogModelValue"
+    @open="onDialogOpen"
+  >
+    <div class="dx-picker-dialog diagnosis-dialog flex flex-col gap-3">
+      <div class="dx-picker-dialog__search search-row flex flex-nowrap items-center gap-2">
+        <div class="dx-picker-dialog__search-input search-input-wrap w-0 min-w-0 flex-1">
+          <ElInput
+            v-model="keyword"
+            class="w-full"
+            placeholder="国临码 / 名称 / 拼音"
+            clearable
+            @keyup.enter="handleSearch"
+          />
+        </div>
+        <ElButton
+          class="dx-picker-dialog__search-btn search-btn shrink-0"
+          type="primary"
+          :loading="tableLoading"
+          @click="handleSearch"
+        >
+          查询
+        </ElButton>
+      </div>
+
+      <div class="dx-picker-dialog__table-wrap table-wrap">
+        <ElTable
+          ref="catalogTableRef"
+          v-loading="tableLoading"
+          :data="records"
+          row-key="id"
+          border
+          height="320"
+          highlight-current-row
+          @current-change="handleCurrentChange"
+          @row-click="handleRowClick"
+          @row-dblclick="handleRowDblclick"
+        >
+          <ElTableColumn prop="code" label="国临码" width="160" />
+          <ElTableColumn prop="name" label="手术操作名称" min-width="240" />
+          <ElTableColumn prop="ybNo" label="医保码" width="140" />
+          <ElTableColumn prop="pyStr" label="拼音" width="100" />
+        </ElTable>
+      </div>
+
+      <div class="dx-picker-dialog__form-row form-row flex items-center gap-2">
+        <span class="dx-picker-dialog__label label w-[70px] shrink-0 text-right">选择结果</span>
+        <ElInput
+          class="min-w-0 flex-1"
+          readonly
+          :model-value="selectedRow?.name || ''"
+          placeholder="请先在上方列表中选择"
+        />
+      </div>
+
+      <div class="flex justify-end">
+        <ElPagination
+          layout="prev, pager, next, total"
+          :page-size="pageSize"
+          :current-page="pageNo"
+          :total="Number(total) || 0"
+          @current-change="handlePageChange"
+        />
+      </div>
+    </div>
+
+    <template #footer>
+      <div class="dialog-footer flex justify-end gap-2">
+        <ElButton @click="closeDialog">取消</ElButton>
+        <ElButton type="primary" :disabled="!selectedRow" @click="handleConfirm">确定</ElButton>
+      </div>
+    </template>
+  </ElDialog>
 </template>

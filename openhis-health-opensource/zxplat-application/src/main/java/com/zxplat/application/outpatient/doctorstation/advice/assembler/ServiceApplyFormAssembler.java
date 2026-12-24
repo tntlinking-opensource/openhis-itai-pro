@@ -50,8 +50,13 @@ public class ServiceApplyFormAssembler {
             spec.setUnitCode(line.getUnitCode());
             // 行级执行次数：有则优先；空则编排层回落整单值
             spec.setExecutionCount(line.getExecutionCount());
+            // 住院行级长临/频次；门诊编排忽略
+            spec.setTherapyTypeCode(line.getTherapyTypeCode());
+            spec.setRateCode(line.getRateCode());
             spec.setRemark(line.getRemark());
             spec.setPriorityEnum(line.getPriorityEnum());
+            // 费用性质：行级合同；空则由 AppService 按就诊默认费别补齐后再进编排
+            spec.setContractId(line.getContractId());
             spec.setDetailItems(toDetailItemSpecs(line.getDetailItems()));
             specs.add(spec);
         }

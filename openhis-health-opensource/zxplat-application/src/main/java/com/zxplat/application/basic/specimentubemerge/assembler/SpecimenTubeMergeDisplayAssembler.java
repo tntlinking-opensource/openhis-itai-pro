@@ -117,14 +117,13 @@ public class SpecimenTubeMergeDisplayAssembler {
     }
 
     /**
-     * 解析采血费诊疗项目主键（名称精确匹配 {@link SpecimenTubeMergeConstants#BLOOD_COLLECTION_FEE_ACTIVITY_NAME}）。
+     * 解析采血费诊疗项目主键（业务编码精确匹配 {@link SpecimenTubeMergeConstants#BLOOD_COLLECTION_FEE_ACTIVITY_BUS_NO}）。
      *
      * @return 采血费 activity 主键；未配置或名称不唯一时返回 null
      */
     public Long resolveBloodCollectionFeeActivityId() {
         try {
-            return activityDefinitionQueryService.requireIdByExactName(
-                SpecimenTubeMergeConstants.BLOOD_COLLECTION_FEE_ACTIVITY_NAME);
+            return activityDefinitionQueryService.requireIdByExactBusNo(SpecimenTubeMergeConstants.BLOOD_COLLECTION_FEE_ACTIVITY_BUS_NO);
         } catch (RuntimeException ex) {
             return null;
         }

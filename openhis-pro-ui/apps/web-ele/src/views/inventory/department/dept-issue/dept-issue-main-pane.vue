@@ -1,4 +1,4 @@
-﻿<!--
+<!--
   科室领用单右侧主区：科室药房 + 领用科室（手选行政科室）+ 明细。
 -->
 <script setup lang="ts">
@@ -31,7 +31,6 @@ import {
   ElMessageBox,
   ElOption,
   ElSelect,
-  ElTag,
 } from 'element-plus';
 
 import { useInvDocDetailGrid } from '#/composables/use-inv-doc-detail-grid';
@@ -52,6 +51,15 @@ import {
   withdrawDeptIssueApprovalApi,
 } from '#/api/inventory/department/dept-issue';
 import SectionTitle from '#/components/layouts/section-title.vue';
+import {
+  applyProductPickToInvDocLineLocationStores,
+  buildInvDocLineLocationStoreColumns,
+  mapDetailLineLocationStoresToRow,
+  normalizeInvDocLineStoreId,
+  packInvDocLineLocationStoresForApi,
+  useInvDocLineWarehouseStoreOptions,
+  reloadInvDocGridColumns,
+} from '#/utils/inventory/inv-doc-line-location-store';
 import {
   preserveApiIdForRequest,
   resolveLoginPractitionerIdForRequest,
@@ -136,6 +144,8 @@ interface IssuePreviewRow {
   expirationDate: string;
   traceNo: string;
   remark: string;
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string;
 }
 
 interface Props {
@@ -231,6 +241,18 @@ const productPickGateLocationId = computed(() =>
 
 const headerBusNo = ref<string | undefined>(undefined);
 const purposeLocationId = ref<number | string | undefined>(undefined);
+const purposeWarehouseIdUnused = ref<number | string | undefined>(undefined);
+const {
+  sourceStoreOptions,
+  sourceStoreColumnVisible,
+  storeColumnsLayoutRevision,
+  purposeStoreOptions,
+  noteDetailLinesHaveStores,
+  reloadStoreOptionsForWarehouse,
+} = useInvDocLineWarehouseStoreOptions({
+  sourceWarehouseId: purposeLocationId,
+  purposeWarehouseId: purposeWarehouseIdUnused,
+});
 const consumingOrganizationId = ref<number | string | undefined>(undefined);
 const headFormRef = ref<FormInstance>();
 
@@ -239,12 +261,15 @@ const headFormModel = computed(() => ({
   consumingOrganizationId: consumingOrganizationId.value ?? '',
 }));
 
-const headFormRules = computed(() => ({
-  ...buildInventoryLocationHeadFormRules({
-    purposeLocationId: '科室药房',
-  }),
-  consumingOrganizationId: [inventoryRequiredSelectRule('领用科室')],
-}));
+const headFormRules = computed(() => {
+  const rules = {
+    ...buildInventoryLocationHeadFormRules({
+      purposeLocationId: '科室药房',
+    }),
+    consumingOrganizationId: [inventoryRequiredSelectRule('领用科室')],
+  } as Record<string, unknown>;
+  return rules;
+});
 
 const headReason = ref('');
 const detailStatusEnum = ref<number | string | undefined>(undefined);
@@ -372,6 +397,7 @@ function syncRowFromProductPick(pick: Record<string, unknown>, row: IssuePreview
   applyWarehouseNonInboundProductPickUnitsToRow(pick, row, {
     legacyUnitPrice: inventoryPickNumberField(pick, 'purchaseUnitPrice'),
   });
+  applyProductPickToInvDocLineLocationStores(pick, row, { defaultPurposeFromPick: false });
   recalcIssueLineTotal(row);
   // 选品后强制刷新只读列（规格/厂家/有效期等），避免 keepSource 下单元格不重绘
   void nextTick(() => {
@@ -443,6 +469,12 @@ function mapDetailLineToGrid(ln: DeptIssueDetailLineDto, rowIdx: number): IssueP
   });
   applyHydratedInventoryDetailQtyToRow(row, hydrated);
   applyInventoryRowQtyUnitList(row);
+  mapDetailLineLocationStoresToRow(
+    ln as Record<string, unknown>,
+    row,
+    purposeStoreOptions.value,
+    sourceStoreOptions.value,
+  );
   return row;
 }
 
@@ -457,7 +489,8 @@ function handleIssueProductPick(row: IssuePreviewRow) {
   scheduleInventoryProductPickFocus(issueGridEdit, row);
 }
 
-const columns: VxeGridPropTypes.Column[] = [
+function buildDeptIssueColumns(): VxeGridPropTypes.Column[] {
+  return [
   { type: 'checkbox', width: 48, fixed: 'left', align: 'center' },
   { type: 'seq', title: '序号', width: 52, fixed: 'left', align: 'center' },
   {
@@ -505,6 +538,13 @@ const columns: VxeGridPropTypes.Column[] = [
     minWidth: 120,
     editRender: { name: 'InventoryTraceNoCell', props: { maxlength: 64, clearable: true } },
   },
+  ...buildInvDocLineLocationStoreColumns({
+    sourceStoreOptions,
+    purposeStoreOptions,
+    sourceVisible: sourceStoreColumnVisible,
+    purposeVisible: computed(() => false),
+    mode: 'source-readonly-only',
+  }),
   {
     field: 'remark',
     title: '备注',
@@ -520,17 +560,19 @@ const columns: VxeGridPropTypes.Column[] = [
     field: 'action',
     width: 88,
   },
-];
+  ];
+}
 
 const {
   Grid,
   gridApi,
+  gridOptions,
   bindGridWrap,
   gridEdit: issueGridEdit,
   collectGridRows,
   patchGridEditConfig,
 } = useInvDocDetailGrid<IssuePreviewRow>({
-  columns,
+  columns: buildDeptIssueColumns(),
   documentEditable: () => documentEditable.value,
   beforeEditMethod: () => documentEditable.value,
   onEditClosed: (row) => recalcIssueLineTotal(row),
@@ -544,6 +586,12 @@ const {
     hasProduct: (row) => isPresentItemId(row.itemId),
     isRowComplete: isIssueRowComplete,
   },
+});
+
+watch(storeColumnsLayoutRevision, () => {
+  const next = buildDeptIssueColumns();
+  gridOptions.columns = next;
+  reloadInvDocGridColumns(gridApi, next);
 });
 
 const { addItem: addIssueRow, deleteItem } = useInvDocGridRowOps({
@@ -563,12 +611,8 @@ function handleOpenTraceScan(): void {
 
 async function addItem() {
   if (!documentEditable.value) return;
-  if (
-    !(await validateInventoryHeadFormFields(headFormRef.value, [
-      'purposeLocationId',
-      'consumingOrganizationId',
-    ]))
-  ) {
+  const headFields = ['purposeLocationId', 'consumingOrganizationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return;
   }
   await addIssueRow();
@@ -607,7 +651,9 @@ async function loadDetail(busNo: string, loadGen?: number) {
     }
     headerBusNo.value = data.busNo;
     detailStatusEnum.value = normalizeStockOutStatusSort(data.statusEnum);
-    purposeLocationId.value = data.purposeLocationId ?? undefined;
+    purposeLocationId.value = preserveApiIdForRequest(data.purposeLocationId) ?? undefined;
+    await reloadStoreOptionsForWarehouse(purposeLocationId.value, 'source');
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     pinnedOrganizationOptions.value = [];
     pinOrganizationOption(data.consumingOrganizationId, data.consumingOrganizationName);
     consumingOrganizationId.value =
@@ -625,11 +671,14 @@ async function loadDetail(busNo: string, loadGen?: number) {
       effectivePractitionerOptions.value,
     );
     const gridRows = (data.lines ?? []).map((ln, i) => mapDetailLineToGrid(ln, i));
-    void nextTick(() => {
-      if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
-      gridApi?.grid?.loadData(gridRows);
-      patchGridEditConfig();
-    });
+    noteDetailLinesHaveStores(gridRows);
+    await nextTick();
+    if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
+    const nextCols = buildDeptIssueColumns();
+    gridOptions.columns = nextCols;
+    reloadInvDocGridColumns(gridApi, nextCols);
+    gridApi?.grid?.loadData(gridRows);
+    patchGridEditConfig();
   } catch {
     if (loadGen !== undefined && parentSync.isLoadStale(loadGen)) return;
     void nextTick(() => {
@@ -666,18 +715,15 @@ function buildLinesPayload(rows: IssuePreviewRow[]): DeptIssueLineDto[] {
       price: Number.isFinite(unit) ? unit : undefined,
       endTime: normalizeIssueLineDateTimeForApi(String(r.expirationDate ?? '')),
       remake: String(r.remark ?? '').trim() || undefined,
+      ...packInvDocLineLocationStoresForApi(r, { mirrorSourceToPurpose: true }),
     };
   });
 }
 
 async function persistIssue(): Promise<string | undefined> {
   if (!documentEditable.value) return undefined;
-  if (
-    !(await validateInventoryHeadFormFields(headFormRef.value, [
-      'purposeLocationId',
-      'consumingOrganizationId',
-    ]))
-  ) {
+  const headFields = ['purposeLocationId', 'consumingOrganizationId'];
+  if (!(await validateInventoryHeadFormFields(headFormRef.value, headFields))) {
     return undefined;
   }
   const rows = collectGridRows();
@@ -1069,9 +1115,16 @@ async function handlePrint(payload?: { preview?: boolean }) {
         @mousedown="issueGridEdit.onSurfaceMouseDown"
       >
         <div class="shrink-0">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <SectionTitle title="科室领用单" />
-            <ElTag size="small" type="info" effect="plain">{{ headerStatusText || '—' }}</ElTag>
+          <div class="inv-doc-head-meta">
+            <SectionTitle title="科室领用单" class="min-w-0" />
+            <div class="inv-doc-head-meta__right">
+              <div class="inv-doc-head-status">
+                <span class="text-xs" style="color: var(--el-text-color-regular)">状态</span>
+                <span class="text-sm" style="color: var(--el-text-color-primary)">{{
+                  headerStatusText || '—'
+                }}</span>
+              </div>
+            </div>
           </div>
           <ElForm
             ref="headFormRef"
@@ -1080,7 +1133,9 @@ async function handlePrint(payload?: { preview?: boolean }) {
             label-width="96px"
             class="compact-head-form mt-1"
           >
-            <div class="grid grid-cols-1 gap-x-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              class="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6"
+            >
               <ElFormItem label="单据号">
                 <ElInput :model-value="headerBusNo ?? ''" disabled placeholder="保存后生成" />
               </ElFormItem>

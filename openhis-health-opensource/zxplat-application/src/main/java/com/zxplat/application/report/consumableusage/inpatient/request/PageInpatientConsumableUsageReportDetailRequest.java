@@ -42,6 +42,11 @@ public class PageInpatientConsumableUsageReportDetailRequest extends AbstractHea
     @Schema(description = "库位主键")
     private Long locationId;
 
+    /** 货位主键。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "货位主键 locationStoreId")
+    private Long locationStoreId;
+
     /** 费用性质合同业务号（{@code fin_contract.bus_no}）；空则不筛选。 */
     @Schema(description = "费用性质合同业务号")
     private String feeNatureContractNo;
@@ -76,10 +81,11 @@ public class PageInpatientConsumableUsageReportDetailRequest extends AbstractHea
 
     /**
      * 明细行合并模式：{@code LINE}（默认按发放行平铺）/
-     * {@code BY_DEFINITION}（按就诊+耗材定义[+单位]合并净量；仅患者发放源生效）。
+     * 空/不传默认 {@code BY_DEFINITION}（按就诊+耗材定义[+单位]合并净量；仅患者发放源生效）；
+     * 显式 {@code LINE} 不合并。
      *
      * <p>科室领用源传 {@code BY_DEFINITION} 时仍按 LINE 平铺，不抛错。</p>
      */
-    @Schema(description = "行合并模式 LINE/BY_DEFINITION")
+    @Schema(description = "行合并模式 LINE/BY_DEFINITION；空默认 BY_DEFINITION")
     private String lineMergeMode;
 }

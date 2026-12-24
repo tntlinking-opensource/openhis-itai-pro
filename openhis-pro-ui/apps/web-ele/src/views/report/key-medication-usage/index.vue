@@ -63,6 +63,8 @@ interface QueryState {
   encounterClassCodes: string[];
   keyDrugTypeCodes: string[];
   medicinePropertyCodes: string[];
+  /** 药品目录类型多选（西药/中成药等） */
+  medicationCategoryCodes: string[];
 }
 
 const PAGE_TITLE = '重点药品使用统计';
@@ -70,6 +72,8 @@ const PAGE_TITLE = '重点药品使用统计';
 const encounterClassOptions = ref<ApiOptionItem[]>([]);
 const keyDrugTypeOptions = ref<ApiOptionItem[]>([]);
 const medicinePropertyOptions = ref<ApiOptionItem[]>([]);
+/** 药品类型下拉（西药/中成药等） */
+const categoryOptions = ref<ApiOptionItem[]>([]);
 const summaryRows = ref<KeyMedicationUsageSummaryRowDto[]>([]);
 const totalEncounterNetCount = ref(0);
 const totalSaleAmount = ref<number | string>(0);
@@ -80,6 +84,7 @@ const queryParams = reactive<QueryState>({
   encounterClassCodes: [],
   keyDrugTypeCodes: [],
   medicinePropertyCodes: [],
+  medicationCategoryCodes: [],
 });
 
 const dateRangeShortcuts = buildReportDateRangeShortcuts();
@@ -127,6 +132,7 @@ const { run: runInit, loading: initLoading } = useRequest(loadKeyMedicationUsage
     encounterClassOptions.value = optionDtosToSelectItems(data?.encounterClassOptions);
     keyDrugTypeOptions.value = optionDtosToSelectItems(data?.keyDrugTypeOptions);
     medicinePropertyOptions.value = optionDtosToSelectItems(data?.medicinePropertyOptions);
+    categoryOptions.value = optionDtosToSelectItems(data?.categoryOptions);
     // 仅首次 init 写默认窗；用户改日期后不再被 init 回写
     if (!defaultDatesApplied) {
       const from = normalizeReportDateRangeYmd(data?.defaultDateFrom);
@@ -208,6 +214,7 @@ function buildQueryBody() {
     encounterClassCodes?: string[];
     keyDrugTypeCodes?: string[];
     medicinePropertyCodes?: string[];
+    medicationCategoryCodes?: string[];
   } = {
     dateFrom: queryParams.dateFrom,
     dateTo: queryParams.dateTo,
@@ -223,6 +230,10 @@ function buildQueryBody() {
   // 未选药品性质 = 不按麻/精收窄；两框皆空 = 矩阵七行
   if (queryParams.medicinePropertyCodes.length > 0) {
     body.medicinePropertyCodes = [...queryParams.medicinePropertyCodes];
+  }
+  // 未选药品类型 = 不按西药/中成药等收窄
+  if (queryParams.medicationCategoryCodes.length > 0) {
+    body.medicationCategoryCodes = [...queryParams.medicationCategoryCodes];
   }
   return body;
 }
@@ -263,6 +274,7 @@ async function handleReset() {
   queryParams.encounterClassCodes = [];
   queryParams.keyDrugTypeCodes = [];
   queryParams.medicinePropertyCodes = [];
+  queryParams.medicationCategoryCodes = [];
   defaultDatesApplied = false;
   await runInit();
   handleQuery();
@@ -387,24 +399,11 @@ onMounted(async () => {
 </script>
 
 <template>
-  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col">
+  <Page auto-content-height content-class="!overflow-hidden flex h-full min-h-0 flex-col !p-0">
     <ReportListPageLayout>
       <template #query>
         <ReportQueryBar :model="queryBarModel">
           <template #fields>
-            <ElFormItem label="日期">
-              <ElDatePicker
-                v-model="businessDateRange"
-                type="daterange"
-                value-format="YYYY-MM-DD"
-                range-separator="至"
-                start-placeholder="开始"
-                end-placeholder="结束"
-                :clearable="false"
-                :shortcuts="dateRangeShortcuts"
-                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
-              />
-            </ElFormItem>
             <ElFormItem label="就诊类型">
               <ElSelect
                 v-model="queryParams.encounterClassCodes"
@@ -414,9 +413,31 @@ onMounted(async () => {
                 collapse-tags-tooltip
                 placeholder="全部"
                 :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+                @clear="handleQuery"
               >
                 <ElOption
                   v-for="item in encounterClassOptions"
+                  :key="String(item.value)"
+                  :label="String(item.label ?? '')"
+                  :value="String(item.value ?? '')"
+                />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem label="药品类型">
+              <ElSelect
+                v-model="queryParams.medicationCategoryCodes"
+                multiple
+                clearable
+                collapse-tags
+                collapse-tags-tooltip
+                filterable
+                placeholder="全部"
+                :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+              >
+                <ElOption
+                  v-for="item in categoryOptions"
                   :key="String(item.value)"
                   :label="String(item.label ?? '')"
                   :value="String(item.value ?? '')"
@@ -432,6 +453,8 @@ onMounted(async () => {
                 collapse-tags-tooltip
                 placeholder="全部"
                 :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+                @clear="handleQuery"
               >
                 <ElOption
                   v-for="item in keyDrugTypeOptions"
@@ -450,6 +473,8 @@ onMounted(async () => {
                 collapse-tags-tooltip
                 placeholder="全部"
                 :class="REPORT_QUERY_CONTROL"
+                @change="handleQuery"
+                @clear="handleQuery"
               >
                 <ElOption
                   v-for="item in medicinePropertyOptions"
@@ -458,6 +483,22 @@ onMounted(async () => {
                   :value="String(item.value ?? '')"
                 />
               </ElSelect>
+            </ElFormItem>
+            <!-- 宽日期沉 fields 末尾（08 §5 / §13.2） -->
+            <ElFormItem label="日期">
+              <ElDatePicker
+                v-model="businessDateRange"
+                type="daterange"
+                unlink-panels
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始"
+                end-placeholder="结束"
+                :clearable="false"
+                :shortcuts="dateRangeShortcuts"
+                :class="[REPORT_QUERY_CONTROL, REPORT_QUERY_CONTROL_DATERANGE]"
+                @change="handleQuery"
+              />
             </ElFormItem>
           </template>
           <template #actions>

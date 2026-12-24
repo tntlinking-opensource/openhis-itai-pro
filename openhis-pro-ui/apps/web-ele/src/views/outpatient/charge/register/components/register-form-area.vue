@@ -20,6 +20,7 @@ import { ElAlert, ElButton, ElTabPane, ElTabs } from 'element-plus';
 import { z } from 'zod';
 
 import { useVbenForm } from '#/adapter/form';
+import InsutypeCashierTag from '#/chs/components/insutype-cashier-tag.vue';
 import SectionTitle from '#/components/layouts/section-title.vue';
 import {
   collectFormFocusableElements,
@@ -51,6 +52,7 @@ import {
   isInsuranceContractCategory,
 } from '../services/register-benefit.service';
 import { listPractitioners, loadRegisterFormInit } from '../services/register.service';
+import { sanitizePatientDisplayName } from '../services/register-patient-identity.service';
 import { displayBenefitDash } from './register-benefit-display.utils';
 import RegisterBenefitPreviewPanel from './register-benefit-preview-panel.vue';
 import RegisterPatientEncounterHistory from './register-patient-encounter-history.vue';
@@ -90,6 +92,11 @@ const props = withDefaults(
     treatmentLoading?: boolean;
     /** 分栏布局：左患者信息、右挂号信息（对齐新挂号页线框） */
     layout?: 'split' | 'stacked';
+    /**
+     * 是否启用分时号源（booking 模块）。
+     * false（多数院点）：右栏不展示号源 Tab，主路径仅费用性质/科室/医生/号源类型。
+     */
+    slotsEnabled?: boolean;
     /** 当前费用性质是否为工伤（按钮可见性，不依赖待遇 kind）。 */
     workInjurySelected?: boolean;
     /** 工伤预结算后的就诊 ID（供备案详情 / 2301）。 */
@@ -102,6 +109,7 @@ const props = withDefaults(
     benefitLoadingText: '',
     treatmentLoading: false,
     layout: 'split',
+    slotsEnabled: false,
     workInjurySelected: false,
     workInjuryPreEncounterId: undefined,
     workInjuryPreContractId: undefined,
@@ -112,6 +120,8 @@ const emit = defineEmits<{
   contractChange: [category: string];
   departmentChange: [organizationId: string];
   doctorChange: [practitionerId: string];
+  /** 待遇区点选的险种，父级写入本次挂号预结算 */
+  insuSelect: [payload: { insuplcAdmdvs?: string; insutype: string }];
   /** 改了姓名/证件/性别/生日，不再沿用选中患者主键 */
   patientIdentityDetach: [{ idCardChanged: boolean }];
   serviceTypeChange: [serviceTypeId: string];
@@ -191,7 +201,7 @@ const refreshDoctorOptions = async (organizationId?: string) => {
       },
     },
   ]);
-  // 程序性清空勿校验：否则国基必填时一进页/换科室就红框
+  // 程序性清空勿校验：否则院点必填时一进页/换科室就红框
   registerFormApi.setFieldValue('doctorId', undefined, false);
 };
 
@@ -238,18 +248,48 @@ const { handleFormKeydown } = useFormKeyboardNavigation(formAreaRef, {
 });
 
 /**
- * 将焦点移到第一个可聚焦项（选完患者后由父组件调用）。
- * 跳过患者工具栏搜索框，避免焦点回到 SelectTable 再次打开下拉。
+ * 等表单项渲染稳定后再取焦点（双 nextTick + 双 rAF）。
  */
-async function focusFirstField() {
+async function waitFormFocusReady() {
   await nextTick();
   await nextTick();
-  // 等布局与表单项渲染稳定后再取焦点，双 rAF 减少取不到节点的情况
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => {
       requestAnimationFrame(() => resolve());
     });
   });
+}
+
+/**
+ * 按表单项标签文案取第一个可聚焦控件。
+ *
+ * @param root 表单根节点
+ * @param labelText 标签全文（如「联系电话」）
+ */
+function findFocusableByFormLabel(root: HTMLElement, labelText: string): HTMLElement | undefined {
+  const items = [...root.querySelectorAll('.el-form-item')];
+  for (const item of items) {
+    const label = item.querySelector('.el-form-item__label');
+    if (label?.textContent?.trim() !== labelText) {
+      continue;
+    }
+    const focusables = collectFormFocusableElements(
+      item as HTMLElement,
+      registerFormKeyboardSelectors,
+    );
+    if (focusables[0]) {
+      return focusables[0];
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 将焦点移到第一个可聚焦项（选完患者后由父组件调用）。
+ * 跳过患者工具栏搜索框，避免焦点回到 SelectTable 再次打开下拉。
+ */
+async function focusFirstField() {
+  await waitFormFocusReady();
   const root = formAreaRef.value;
   if (!root) {
     return;
@@ -259,6 +299,35 @@ async function focusFirstField() {
     (el) => !el.closest('.register-workspace-layout__patient-toolbar'),
   );
   target?.focus();
+}
+
+/**
+ * 读卡/选患者后聚焦待补全字段：优先联系电话，其次身份证号/出生日期；
+ * 跳过「患者姓名」，防止外设键盘楔入把卡号/电话追加进姓名（BR-REG-026 前端防污）。
+ */
+async function focusAfterIdentityFill() {
+  await waitFormFocusReady();
+  const root = formAreaRef.value;
+  if (!root) {
+    return;
+  }
+  const preferredLabels = ['联系电话', '身份证号', '出生日期'];
+  for (const labelText of preferredLabels) {
+    const target = findFocusableByFormLabel(root, labelText);
+    if (target) {
+      target.focus();
+      return;
+    }
+  }
+  const focusables = collectFormFocusableElements(root, registerFormKeyboardSelectors).filter(
+    (el) => !el.closest('.register-workspace-layout__patient-toolbar'),
+  );
+  // 兜底仍跳过姓名栏，避免与读卡回填后的获焦竞态
+  const withoutName = focusables.find((el) => {
+    const label = el.closest('.el-form-item')?.querySelector('.el-form-item__label');
+    return label?.textContent?.trim() !== '患者姓名';
+  });
+  withoutName?.focus();
 }
 
 /**
@@ -646,13 +715,15 @@ function handlePatientValuesChange(values: Record<string, unknown>, fieldsChange
 const [PatientForm, patientFormApi] = useVbenForm(
   reactive({
     commonConfig: {
+      /** 基线 09：左 label 右控件，同区 label 等宽 */
+      labelWidth: 72,
       componentProps: {
         style: { width: '100%' },
       },
     },
     compact: true,
     handleValuesChange: handlePatientValuesChange,
-    layout: 'vertical',
+    layout: 'horizontal',
     wrapperClass: patientFormWrapperClass,
     schema: computed(() => [
       {
@@ -678,7 +749,7 @@ const [PatientForm, patientFormApi] = useVbenForm(
           maxlength: 18,
           onInput: handleIdCardInput,
         },
-        // 产品：填了则校 15/18 位格式；空串放行（国基等院点可无证）
+        // 产品：填了则校 15/18 位格式；空串放行（院点可无证）
         rules: z.preprocess(
           (v) => (v === null || v === undefined ? '' : String(v)).trim(),
           z.string().refine((val) => isAcceptableChineseIdCardInput(val), {
@@ -758,13 +829,15 @@ const [PatientForm, patientFormApi] = useVbenForm(
 const [RegisterForm, registerFormApi] = useVbenForm(
   reactive({
     commonConfig: {
+      /** 与患者区同宽 label，控件左缘成列 */
+      labelWidth: 72,
       componentProps: {
         style: { width: '100%' },
       },
     },
     compact: true,
     handleValuesChange: handleRegisterValuesChange,
-    layout: 'vertical',
+    layout: 'horizontal',
     wrapperClass: registerFormWrapperClass,
     schema: computed(() => [
       {
@@ -834,6 +907,36 @@ const benefitInfo = ref<RegisterBenefitDisplayPayload>(emptyBenefitInfo());
 /** 1101/2001/5301/5206 完整预览（下方 Tab 展示） */
 const benefitYbPreview = ref<null | YbRegisterBenefitPreviewDto>(null);
 
+/** 待遇区当前选中的险种码；确认挂号与费用性质旁标签用它 */
+const selectedInsutype = ref('');
+
+/**
+ * 挂号信息旁的险种标签：只在医保待遇已回填时出现，自费和工伤不打。
+ */
+const registerInsutypeForTag = computed(() => {
+  // 自费、工伤、学生不展示职工/居民
+  if (benefitInfo.value.kind !== 'INSURANCE') {
+    return '';
+  }
+  return selectedInsutype.value.trim();
+});
+
+/**
+ * 收银员切换参保行后，表单标签与父级预结算入参一起改到选中险种。
+ */
+function handleInsuSelect(payload: { insuplcAdmdvs?: string; insutype: string }) {
+  const insutype = payload.insutype?.trim() ?? '';
+  // 空码不覆盖，避免面板初始化瞬间把已选险种清掉
+  if (!insutype) {
+    return;
+  }
+  selectedInsutype.value = insutype;
+  emit('insuSelect', {
+    insutype,
+    insuplcAdmdvs: payload.insuplcAdmdvs,
+  });
+}
+
 const benefitYbPreviewForDisplay = computed<YbRegisterBenefitPreviewDto>(
   () => benefitYbPreview.value ?? {},
 );
@@ -842,6 +945,8 @@ const benefitYbPreviewForDisplay = computed<YbRegisterBenefitPreviewDto>(
 const benefitRefreshContext = ref<RegisterBenefitPreviewContext>({});
 
 const benefitSectionTab = ref<'benefit' | 'history'>('benefit');
+/** 右侧主区：号源 / 待遇 / 慢特病 / 费用累计（与 teal 同构） */
+const rightMainTab = ref<'benefit' | 'cumulative' | 'opsp' | 'slots'>('slots');
 
 /** 右侧摘要：最近一次点选的号源（仅用于表单回填，不再展示摘要条） */
 const lastSlotSelection = ref<null | RegisterSlotSelectionPayload>(null);
@@ -851,6 +956,7 @@ watch(
   (loading) => {
     if (loading) {
       benefitSectionTab.value = 'benefit';
+      rightMainTab.value = 'benefit';
     }
   },
 );
@@ -877,6 +983,28 @@ const hasBenefitDisplay = computed(() => {
   return false;
 });
 
+/** 慢特病 / 费用累计 Tab：仅医保读卡预览可用 */
+const hasInsuranceBenefitPreview = computed(
+  () =>
+    benefitInfo.value.kind === 'INSURANCE' &&
+    Boolean(benefitYbPreview.value?.psnNo || benefitInfo.value.psnNo),
+);
+
+/** 右侧 Tab 角标：有数据才显示数量，帮助挂号员快速定位 */
+const opspTabCount = computed(() => {
+  if (!hasInsuranceBenefitPreview.value) {
+    return 0;
+  }
+  return benefitYbPreview.value?.opspFilingList?.length ?? 0;
+});
+
+const cumulativeTabCount = computed(() => {
+  if (!hasInsuranceBenefitPreview.value) {
+    return 0;
+  }
+  return benefitYbPreview.value?.cumulativeInfoList?.length ?? 0;
+});
+
 /** 选工伤费用性质即显示备案入口（不依赖待遇 kind 是否已切到 WORK_INJURY）。 */
 const showWorkInjuryFilingAction = computed(
   () =>
@@ -891,17 +1019,6 @@ const showContractMismatch = computed(
 function displayBenefitDashLocal(value: null | number | string | undefined): string {
   return displayBenefitDash(value);
 }
-
-/**
- * 快捷按钮：写入科室并触发与手动选科室相同的医生列表联动。
- */
-const quickSelectDepartment = async (departmentId: string) => {
-  registerFormApi.setFieldValue('departmentId', departmentId);
-  await handleDepartmentChange(departmentId);
-};
-
-/** 头部快捷科室：取前 4 条主数据，减少长列表点击成本 */
-const commonDepartments = computed(() => departmentOptions.value.slice(0, 4));
 
 /**
  * 表单清空后：刷新医生下拉（无科室筛选）并将展示用挂号费归零。
@@ -958,8 +1075,14 @@ async function getSubmitValues(): Promise<Record<string, unknown>> {
       patientFormApi.setFieldValue('patientBirthday', birthday);
     }
   }
+  // 提交前再剥一次姓名尾部楔入数字，防止读卡后仍被外设污染
+  const sanitizedName = sanitizePatientDisplayName(String(patientValues.patientName ?? ''));
+  if (sanitizedName !== String(patientValues.patientName ?? '').trim()) {
+    patientFormApi.setFieldValue('patientName', sanitizedName);
+  }
   return {
     ...patientValues,
+    patientName: sanitizedName,
     ...(birthday ? { patientBirthday: birthday } : {}),
     ...registerValues,
     fee: registerFeeAmount.value,
@@ -1044,6 +1167,13 @@ function getContractBusNo(contractId: unknown): string | undefined {
   return profile?.busNo?.trim() || undefined;
 }
 
+/** 费用性质 → 合同就医地医保区划（跨省挂号费门禁）。 */
+function getContractTreatmentAreaCode(contractId: unknown): string | undefined {
+  const profile = contractInsuranceProfileById.value[String(contractId ?? '')];
+  const code = normalizeInsuplcAdmdvs(profile?.treatmentAreaCode);
+  return code || undefined;
+}
+
 function applyContractMatch(match: null | RegisterContractMatchDto | undefined) {
   contractMatch.value = match ?? null;
 }
@@ -1093,6 +1223,8 @@ async function applyBenefitPreview(
     benefitYbPreview.value = ybPreview
       ? enrichInsuranceBenefitPreview(ybPreview, patientFallback)
       : null;
+    // 先用 1101 带回的险种，点选其它参保行后再被面板事件覆盖
+    selectedInsutype.value = ybPreview?.insutype?.trim() ?? '';
     if (!benefitRefreshContext.value.contractId) {
       benefitRefreshContext.value = {
         ...benefitRefreshContext.value,
@@ -1106,12 +1238,14 @@ async function applyBenefitPreview(
     ...payload,
   };
   benefitYbPreview.value = null;
+  selectedInsutype.value = '';
   benefitRefreshContext.value = {};
 }
 
 function clearBenefitPreview() {
   benefitInfo.value = emptyBenefitInfo();
   benefitYbPreview.value = null;
+  selectedInsutype.value = '';
   benefitRefreshContext.value = {};
   contractMatch.value = null;
 }
@@ -1135,6 +1269,7 @@ async function resetForSubmitSuccess() {
   registerFeeAmount.value = 0;
   benefitInfo.value = emptyBenefitInfo();
   benefitYbPreview.value = null;
+  selectedInsutype.value = '';
   benefitRefreshContext.value = {};
   contractMatch.value = null;
   historyPatientKeyword.value = '';
@@ -1154,6 +1289,7 @@ function resetForClear() {
   registerFormApi.resetForm();
   benefitInfo.value = emptyBenefitInfo();
   benefitYbPreview.value = null;
+  selectedInsutype.value = '';
   benefitRefreshContext.value = {};
   contractMatch.value = null;
   historyPatientKeyword.value = '';
@@ -1187,7 +1323,7 @@ function applyPatientRecord(patient: RegisterPatientRecord, options?: { rebind?:
   historyPatientKeyword.value = (patient.patientIdCard ?? '').trim();
   rememberBoundPatientIdentity(patient, options?.rebind !== false);
   patientFormApi.setValues({
-    patientName: patient.patientName,
+    patientName: sanitizePatientDisplayName(String(patient.patientName ?? '')),
     patientPhone: patient.patientPhone,
     patientGender: patient.patientGender,
     patientBirthday: patient.patientBirthday,
@@ -1212,6 +1348,8 @@ defineExpose<RegisterFormAreaExpose>({
   findBootstrapInsuranceContractIdByInsuplc,
   findDefaultSelfPayContractId,
   getContractBusNo,
+  getContractTreatmentAreaCode,
+  focusAfterIdentityFill,
   focusFirstField,
   getContractCategory,
   getContractLabel,
@@ -1273,170 +1411,41 @@ onMounted(async () => {
 <template>
   <div
     ref="formAreaRef"
-    class="reg-bill-form-area h-full min-h-0"
+    class="reg-bill-form-area"
     @keydown.capture="handleFormKeydown"
   >
-    <div v-if="layout === 'split'" class="register-workspace-layout h-full min-h-0">
+    <div v-if="layout === 'split'" class="register-workspace-layout">
       <div class="register-workspace-layout__main">
         <aside class="register-workspace-layout__panel register-workspace-layout__panel--left">
-          <SectionTitle class="register-workspace-layout__section-title" title="患者信息" />
-          <div v-if="$slots['patient-toolbar']" class="register-workspace-layout__patient-toolbar">
-            <slot name="patient-toolbar" />
-          </div>
-          <PatientForm />
+          <SectionTitle
+            class="register-workspace-layout__section-title"
+            title="挂号信息"
+          />
 
-          <div class="register-workspace-layout__section-split" />
-
-          <div
-            v-if="showWorkInjuryFilingAction"
-            class="register-workspace-layout__section-title flex items-center justify-between gap-2"
-          >
-            <SectionTitle title="待遇信息" />
-            <WorkInjuryFilingDetailAction
-              ref="workInjuryFilingActionRef"
-              link
-              :encounter-id="workInjuryPreEncounterId"
-              :contract-id="workInjuryPreContractId"
-              :injure-affirm-id-hint="benefitInfo.workInjury?.injureAffirmId"
+          <div class="register-workspace-layout__find-row">
+            <div
+              v-if="$slots['patient-toolbar']"
+              class="register-workspace-layout__patient-toolbar"
+            >
+              <slot name="patient-toolbar" />
+            </div>
+            <div
+              v-if="$slots['patient-identity']"
+              class="register-workspace-layout__patient-identity"
+            >
+              <slot name="patient-identity" />
+            </div>
+            <InsutypeCashierTag
+              class="register-workspace-layout__insutype-tag"
+              :insutype="registerInsutypeForTag"
             />
           </div>
-          <SectionTitle v-else class="register-workspace-layout__section-title" title="待遇信息" />
-          <div
-            v-loading="benefitLoading"
-            :element-loading-text="benefitLoadingText || '正在拉取人员与省市医保信息…'"
-            class="register-workspace-layout__benefit"
-            :class="{ 'register-workspace-layout__benefit--filled': hasBenefitDisplay }"
-          >
-            <template
-              v-if="
-                benefitInfo.kind === 'STUDENT' && (benefitInfo.studentNo || benefitInfo.studentName)
-              "
-            >
-              <div class="register-benefit-section__field-grid">
-                <div class="register-benefit-section__field">
-                  <div class="register-benefit-section__field-label">姓名</div>
-                  <div class="register-benefit-section__field-value">
-                    {{ displayBenefitDashLocal(benefitInfo.studentName) }}
-                  </div>
-                </div>
-                <div class="register-benefit-section__field">
-                  <div class="register-benefit-section__field-label">学号</div>
-                  <div class="register-benefit-section__field-value">
-                    {{ displayBenefitDashLocal(benefitInfo.studentNo) }}
-                  </div>
-                </div>
-                <div
-                  class="register-benefit-section__field register-benefit-section__field--span-2"
-                >
-                  <div class="register-benefit-section__field-label">院系</div>
-                  <div class="register-benefit-section__field-value">
-                    {{ displayBenefitDashLocal(benefitInfo.college) }}
-                  </div>
-                </div>
-                <div
-                  class="register-benefit-section__field register-benefit-section__field--span-2"
-                >
-                  <div class="register-benefit-section__field-label">公费资格</div>
-                  <div class="register-benefit-section__field-value">
-                    {{
-                      benefitInfo.eligible === true
-                        ? '符合'
-                        : benefitInfo.eligible === false
-                          ? displayBenefitDashLocal(benefitInfo.eligibilityMessage || '不符合')
-                          : '—'
-                    }}
-                  </div>
-                </div>
-              </div>
-            </template>
-            <div
-              v-else-if="
-                isWorkInjuryUiEnabled() &&
-                (benefitInfo.kind === 'WORK_INJURY' || workInjurySelected)
-              "
-              class="space-y-2"
-            >
-              <WorkInjuryBenefitSummary
-                :error-message="benefitInfo.workInjury?.errorMessage"
-                :has-valid-filing="benefitInfo.workInjury?.hasValidFiling"
-                :injure-affirm-id="benefitInfo.workInjury?.injureAffirmId"
-                :loading-hint="benefitLoading ? '正在查询工伤备案…' : undefined"
-                :psn-name="benefitInfo.workInjury?.psnName || benefitInfo.psnName"
-                :psn-no="benefitInfo.workInjury?.psnNo || benefitInfo.psnNo"
-                :rows="benefitInfo.workInjury?.rows"
-                :status-label="benefitInfo.workInjury?.statusLabel"
-              />
-            </div>
-            <template v-else-if="hasBenefitDisplay">
-              <ElAlert
-                v-if="showContractMismatch && contractMatch?.hintMessage"
-                type="warning"
-                :closable="false"
-                show-icon
-                class="register-workspace-layout__benefit-alert"
-              >
-                <div class="flex flex-wrap items-center gap-2">
-                  <span>{{ contractMatch.hintMessage }}</span>
-                  <ElButton
-                    v-if="contractMatch.recommendedContractName"
-                    link
-                    type="primary"
-                    @click="applyRecommendedContract"
-                  >
-                    改用 {{ contractMatch.recommendedContractName }}
-                  </ElButton>
-                </div>
-              </ElAlert>
-              <RegisterBenefitPreviewPanel
-                layout="vertical"
-                :preview="benefitYbPreviewForDisplay"
-                :card-no="benefitInfo.cardNo"
-                :medium-type="benefitInfo.mediumType"
-                :contract-id="benefitRefreshContext.contractId"
-                :yb-card-info="benefitRefreshContext.ybCardInfo"
-                :yb-card-sn="benefitRefreshContext.ybCardSn"
-                :yb-certno="benefitRefreshContext.ybCertno"
-                :yb-medium-type="benefitRefreshContext.ybMediumType"
-                :scrollable-tables="false"
-                :suppress-area-alert="showContractMismatch"
-                :external-treatment-loading="treatmentLoading"
-                default-show-all-treatment
-              />
-            </template>
-            <div v-else class="register-workspace-layout__benefit-hint">
-              读卡或选择医保类费用性质后将显示待遇信息
-            </div>
-          </div>
-        </aside>
 
-        <aside class="register-workspace-layout__panel register-workspace-layout__panel--right">
-          <div class="register-workspace-layout__reg-head">
-            <SectionTitle class="register-workspace-layout__section-title" title="挂号信息" />
-            <div v-if="commonDepartments.length > 0" class="register-workspace-layout__dept-chips">
-              <ElButton
-                v-for="dept in commonDepartments"
-                :key="dept.value"
-                size="small"
-                @click="quickSelectDepartment(dept.value)"
-              >
-                {{ dept.label }}
-              </ElButton>
-            </div>
-          </div>
-          <RegisterForm />
+          <PatientForm />
 
-          <template v-if="$slots.slots">
-            <div class="register-workspace-layout__section-split" />
-            <div class="register-workspace-layout__slots-head">
-              <SectionTitle class="register-workspace-layout__section-title" title="选择号源" />
-              <div v-if="$slots['slots-toolbar']" class="register-workspace-layout__slots-meta">
-                <slot name="slots-toolbar" />
-              </div>
-            </div>
-            <div class="register-workspace-layout__slots">
-              <slot name="slots" />
-            </div>
-          </template>
+          <div class="register-workspace-layout__reg-form">
+            <RegisterForm />
+          </div>
 
           <div v-if="$slots.actions" class="register-workspace-layout__slot-actions">
             <div class="register-workspace-layout__slot-fee">
@@ -1450,6 +1459,236 @@ onMounted(async () => {
             </div>
           </div>
         </aside>
+
+        <!-- 右栏：与 teal 同构四 Tab（号源 / 待遇信息 / 慢特病 / 费用累计） -->
+        <Teleport to="#register-page-aside" defer>
+          <aside class="register-aside-stack">
+            <ElTabs v-model="rightMainTab" class="register-workspace-layout__right-tabs">
+              <ElTabPane label="号源" name="slots" class="register-workspace-layout__right-pane">
+                <div class="register-workspace-layout__slots-pane">
+                  <div class="register-workspace-layout__slots-head">
+                    <span class="register-workspace-layout__slots-title">选择号源</span>
+                    <div
+                      v-if="$slots['slots-toolbar']"
+                      class="register-workspace-layout__slots-meta"
+                    >
+                      <slot name="slots-toolbar" />
+                    </div>
+                  </div>
+                  <div class="register-workspace-layout__slots">
+                    <slot v-if="$slots.slots" name="slots" />
+                    <div v-else class="register-workspace-layout__benefit-hint">暂无号源</div>
+                  </div>
+                </div>
+              </ElTabPane>
+
+              <ElTabPane
+                label="待遇信息"
+                name="benefit"
+                class="register-workspace-layout__right-pane"
+              >
+                <div class="register-workspace-layout__benefit-pane">
+                  <div
+                    v-if="showWorkInjuryFilingAction"
+                    class="register-workspace-layout__benefit-head"
+                  >
+                    <WorkInjuryFilingDetailAction
+                      ref="workInjuryFilingActionRef"
+                      link
+                      :encounter-id="workInjuryPreEncounterId"
+                      :contract-id="workInjuryPreContractId"
+                      :injure-affirm-id-hint="benefitInfo.workInjury?.injureAffirmId"
+                    />
+                  </div>
+                  <div
+                    v-loading="benefitLoading"
+                    :element-loading-text="benefitLoadingText || '正在拉取人员与省市医保信息…'"
+                    class="register-workspace-layout__benefit"
+                    :class="{ 'register-workspace-layout__benefit--filled': hasBenefitDisplay }"
+                  >
+                    <template
+                      v-if="
+                        benefitInfo.kind === 'STUDENT' &&
+                        (benefitInfo.studentNo || benefitInfo.studentName)
+                      "
+                    >
+                      <div class="register-benefit-section__field-grid">
+                        <div class="register-benefit-section__field">
+                          <div class="register-benefit-section__field-label">姓名</div>
+                          <div class="register-benefit-section__field-value">
+                            {{ displayBenefitDashLocal(benefitInfo.studentName) }}
+                          </div>
+                        </div>
+                        <div class="register-benefit-section__field">
+                          <div class="register-benefit-section__field-label">学号</div>
+                          <div class="register-benefit-section__field-value">
+                            {{ displayBenefitDashLocal(benefitInfo.studentNo) }}
+                          </div>
+                        </div>
+                        <div
+                          class="register-benefit-section__field register-benefit-section__field--span-2"
+                        >
+                          <div class="register-benefit-section__field-label">院系</div>
+                          <div class="register-benefit-section__field-value">
+                            {{ displayBenefitDashLocal(benefitInfo.college) }}
+                          </div>
+                        </div>
+                        <div
+                          class="register-benefit-section__field register-benefit-section__field--span-2"
+                        >
+                          <div class="register-benefit-section__field-label">公费资格</div>
+                          <div class="register-benefit-section__field-value">
+                            {{
+                              benefitInfo.eligible === true
+                                ? '符合'
+                                : benefitInfo.eligible === false
+                                  ? displayBenefitDashLocal(
+                                      benefitInfo.eligibilityMessage || '不符合',
+                                    )
+                                  : '—'
+                            }}
+                          </div>
+                        </div>
+                      </div>
+                    </template>
+                    <div
+                      v-else-if="
+                        isWorkInjuryUiEnabled() &&
+                        (benefitInfo.kind === 'WORK_INJURY' || workInjurySelected)
+                      "
+                      class="space-y-2"
+                    >
+                      <WorkInjuryBenefitSummary
+                        :error-message="benefitInfo.workInjury?.errorMessage"
+                        :has-valid-filing="benefitInfo.workInjury?.hasValidFiling"
+                        :injure-affirm-id="benefitInfo.workInjury?.injureAffirmId"
+                        :loading-hint="benefitLoading ? '正在查询工伤备案…' : undefined"
+                        :psn-name="benefitInfo.workInjury?.psnName || benefitInfo.psnName"
+                        :psn-no="benefitInfo.workInjury?.psnNo || benefitInfo.psnNo"
+                        :rows="benefitInfo.workInjury?.rows"
+                        :status-label="benefitInfo.workInjury?.statusLabel"
+                      />
+                    </div>
+                    <template v-else-if="hasBenefitDisplay">
+                      <ElAlert
+                        v-if="showContractMismatch && contractMatch?.hintMessage"
+                        type="warning"
+                        :closable="false"
+                        show-icon
+                        class="register-workspace-layout__benefit-alert"
+                      >
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span>{{ contractMatch.hintMessage }}</span>
+                          <ElButton
+                            v-if="contractMatch.recommendedContractName"
+                            link
+                            type="primary"
+                            @click="applyRecommendedContract"
+                          >
+                            改用 {{ contractMatch.recommendedContractName }}
+                          </ElButton>
+                        </div>
+                      </ElAlert>
+                      <RegisterBenefitPreviewPanel
+                        layout="vertical"
+                        content-mode="core"
+                        :preview="benefitYbPreviewForDisplay"
+                        @insu-select="handleInsuSelect"
+                        :card-no="benefitInfo.cardNo"
+                        :medium-type="benefitInfo.mediumType"
+                        :contract-id="benefitRefreshContext.contractId"
+                        :yb-card-info="benefitRefreshContext.ybCardInfo"
+                        :yb-card-sn="benefitRefreshContext.ybCardSn"
+                        :yb-certno="benefitRefreshContext.ybCertno"
+                        :yb-medium-type="benefitRefreshContext.ybMediumType"
+                        :scrollable-tables="false"
+                        :suppress-area-alert="showContractMismatch"
+                        :external-treatment-loading="treatmentLoading"
+                        default-show-all-treatment
+                      />
+                    </template>
+                    <div v-else class="register-workspace-layout__benefit-hint">
+                      读卡或选择医保类费用性质后将显示待遇信息
+                    </div>
+                  </div>
+                </div>
+              </ElTabPane>
+
+              <ElTabPane name="opsp" class="register-workspace-layout__right-pane">
+                <template #label>
+                  <span class="register-workspace-layout__tab-label">
+                    慢特病
+                    <span v-if="opspTabCount > 0" class="register-workspace-layout__tab-badge">
+                      {{ opspTabCount }}
+                    </span>
+                  </span>
+                </template>
+                <div class="register-workspace-layout__benefit-pane">
+                  <div
+                    v-loading="benefitLoading || treatmentLoading"
+                    element-loading-text="正在加载慢特病信息…"
+                    class="register-workspace-layout__benefit"
+                    :class="{
+                      'register-workspace-layout__benefit--filled': hasInsuranceBenefitPreview,
+                    }"
+                  >
+                    <RegisterBenefitPreviewPanel
+                      v-if="hasInsuranceBenefitPreview"
+                      layout="vertical"
+                      content-mode="opsp"
+                      :preview="benefitYbPreviewForDisplay"
+                      :card-no="benefitInfo.cardNo"
+                      :medium-type="benefitInfo.mediumType"
+                      :scrollable-tables="false"
+                      :external-treatment-loading="treatmentLoading"
+                    />
+                    <div v-else class="register-workspace-layout__benefit-hint">
+                      医保读卡后可查看慢特病备案与用药
+                    </div>
+                  </div>
+                </div>
+              </ElTabPane>
+
+              <ElTabPane name="cumulative" class="register-workspace-layout__right-pane">
+                <template #label>
+                  <span class="register-workspace-layout__tab-label">
+                    费用累计
+                    <span
+                      v-if="cumulativeTabCount > 0"
+                      class="register-workspace-layout__tab-badge"
+                    >
+                      {{ cumulativeTabCount }}
+                    </span>
+                  </span>
+                </template>
+                <div class="register-workspace-layout__benefit-pane">
+                  <div
+                    v-loading="benefitLoading || treatmentLoading"
+                    element-loading-text="正在加载费用累计…"
+                    class="register-workspace-layout__benefit"
+                    :class="{
+                      'register-workspace-layout__benefit--filled': hasInsuranceBenefitPreview,
+                    }"
+                  >
+                    <RegisterBenefitPreviewPanel
+                      v-if="hasInsuranceBenefitPreview"
+                      layout="vertical"
+                      content-mode="cumulative"
+                      :preview="benefitYbPreviewForDisplay"
+                      :card-no="benefitInfo.cardNo"
+                      :medium-type="benefitInfo.mediumType"
+                      :scrollable-tables="false"
+                      :external-treatment-loading="treatmentLoading"
+                    />
+                    <div v-else class="register-workspace-layout__benefit-hint">
+                      医保读卡后可查看费用累计
+                    </div>
+                  </div>
+                </div>
+              </ElTabPane>
+            </ElTabs>
+          </aside>
+        </Teleport>
       </div>
     </div>
 
@@ -1460,18 +1699,9 @@ onMounted(async () => {
       </div>
 
       <div class="border-t pt-2">
-        <div class="mb-1 flex items-center justify-between">
+        <div class="mb-1 flex items-center gap-2">
           <SectionTitle title="挂号信息" />
-          <div class="flex flex-wrap gap-1">
-            <ElButton
-              v-for="dept in commonDepartments"
-              :key="dept.value"
-              type="default"
-              @click="quickSelectDepartment(dept.value)"
-            >
-              {{ dept.label }}
-            </ElButton>
-          </div>
+          <InsutypeCashierTag :insutype="registerInsutypeForTag" />
         </div>
         <RegisterForm />
         <div class="ml-auto mt-2 flex w-1/2 items-baseline justify-end gap-2">
@@ -1573,6 +1803,7 @@ onMounted(async () => {
                 </ElAlert>
                 <RegisterBenefitPreviewPanel
                   :preview="benefitYbPreviewForDisplay"
+                  @insu-select="handleInsuSelect"
                   :card-no="benefitInfo.cardNo"
                   :medium-type="benefitInfo.mediumType"
                   :contract-id="benefitRefreshContext.contractId"
@@ -1604,20 +1835,38 @@ onMounted(async () => {
 
 <style scoped>
 .register-workspace-layout {
+  --reg-label-w: 72px;
+
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 0;
+  width: 100%;
+  height: auto;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
-.register-workspace-layout__patient-toolbar {
+.register-workspace-layout__find-row {
+  display: flex;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
   width: 100%;
   min-width: 0;
 }
 
-/* 患者检索下拉与下方 Element 表单控件对齐 */
+.register-workspace-layout__insutype-tag {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.register-workspace-layout__patient-toolbar {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+/* 患者检索下拉：高度/边框与下方表单控件统一（#b0b5bf） */
 .register-workspace-layout__patient-toolbar :deep(.vxe-pulldown) {
   display: block !important;
   width: 100% !important;
@@ -1627,75 +1876,257 @@ onMounted(async () => {
 .register-workspace-layout__patient-toolbar :deep(.vxe-input) {
   width: 100% !important;
   min-width: 0 !important;
-  height: var(--form-control-height);
+  height: var(--form-control-height, var(--el-component-size));
   font-size: var(--el-font-size-base);
-  line-height: calc(var(--form-control-height) - 2px);
-  border-radius: var(--form-control-radius);
+  line-height: calc(var(--form-control-height, var(--el-component-size)) - 2px);
+  background: #fff;
+  border: none;
+  border-radius: var(--form-control-radius, 4px);
+  box-shadow: 0 0 0 1px #b0b5bf inset;
+}
+
+.register-workspace-layout__patient-toolbar :deep(.vxe-input:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset;
+}
+
+.register-workspace-layout__patient-toolbar :deep(.vxe-input.is--active),
+.register-workspace-layout__patient-toolbar :deep(.vxe-input.is--focus) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset;
 }
 
 .register-workspace-layout__patient-toolbar :deep(.vxe-input--inner) {
-  height: calc(var(--form-control-height) - 2px);
-  line-height: calc(var(--form-control-height) - 2px);
+  height: calc(var(--form-control-height, var(--el-component-size)) - 2px);
+  line-height: calc(var(--form-control-height, var(--el-component-size)) - 2px);
+  background: transparent;
+  border: none;
+  box-shadow: none;
 }
 
 .register-workspace-layout__main {
   display: flex;
-  flex: 1 1 auto;
-  gap: 8px;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 0;
+  height: auto;
   min-height: 0;
-  overflow: hidden;
+  overflow: visible;
 }
 
+/* 分块用中缝/细线，不再套白卡描边 */
 .register-workspace-layout__panel {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  width: 100%;
+  height: fit-content;
   min-width: 0;
   min-height: 0;
-  padding: 8px 10px;
-  overflow: hidden;
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 8px;
+  padding: 8px 12px 12px;
+  overflow: visible;
+  background: #fff;
+  border: none;
+  border-radius: 0;
 }
 
+.register-workspace-layout__patient-head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.register-workspace-layout__patient-identity {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
+}
+
+/* 左栏严格按内容；确认条紧跟字段，禁止被右栏高度撑开 */
 .register-workspace-layout__panel--left {
-  flex: 0 0 46%;
+  flex: 0 0 auto;
+  height: fit-content;
+  max-height: none;
+  min-height: 0;
+  overflow: visible;
 }
 
 .register-workspace-layout__panel--right {
   flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  background: #fafbfc;
+}
+
+/* 右栏贴边：与 teal 同构四 Tab */
+.register-aside-stack {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 8px 8px;
+  overflow: hidden;
+  background: #fff;
+}
+
+.register-workspace-layout__reg-form {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: 100%;
+  min-height: 0;
+  overflow: visible;
+}
+
+.register-workspace-layout__right-tabs {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  min-height: 0;
+  height: auto;
+  overflow: hidden;
+}
+
+.register-workspace-layout__right-tabs :deep(.el-tabs__header) {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+
+.register-workspace-layout__right-tabs :deep(.el-tabs__item) {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.register-workspace-layout__right-tabs :deep(.el-tabs__item.is-active) {
+  color: var(--el-color-primary);
+}
+
+.register-workspace-layout__right-tabs :deep(.el-tabs__active-bar) {
+  height: 3px;
+  border-radius: 2px;
+}
+
+.register-workspace-layout__tab-label {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.register-workspace-layout__tab-badge {
+  min-width: 18px;
+  padding: 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--el-color-primary);
+  text-align: center;
+  background: color-mix(in srgb, var(--el-color-primary) 12%, #fff);
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 35%, #fff);
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.register-workspace-layout__right-tabs :deep(.el-tabs__content) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.register-workspace-layout__right-tabs :deep(.el-tabs__nav-wrap) {
+  margin-bottom: 0;
+}
+
+.register-workspace-layout__right-tabs :deep(.el-tab-pane) {
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.register-workspace-layout__right-pane,
+.register-workspace-layout__slots-pane,
+.register-workspace-layout__benefit-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.register-workspace-layout__benefit-head {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}
+
+.register-workspace-layout__slots-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
 }
 
 .register-workspace-layout__section-title {
   flex-shrink: 0;
-  margin-bottom: 0;
-  font-size: 14px;
-}
-
-.register-workspace-layout__section-split {
-  flex-shrink: 0;
-  margin: 2px 0;
-  border-top: 1px solid var(--el-border-color-lighter);
+  margin: 0;
+  font-size: 15px;
+  color: var(--el-text-color-primary);
 }
 
 .register-workspace-layout__reg-head {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
-  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+}
+
+.register-workspace-layout__reg-title {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
 }
 
 .register-workspace-layout__dept-chips {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: wrap;
-  gap: 4px;
-  justify-content: flex-end;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.register-workspace-layout__dept-chip {
+  padding: 0 10px;
+  font-size: 13px;
+  line-height: 28px;
+  color: var(--el-text-color-regular);
+  cursor: pointer;
+  background: #f5f7fa;
+  border: 1px solid #b0b5bf;
+  border-radius: 4px;
+}
+
+.register-workspace-layout__dept-chip:hover,
+.register-workspace-layout__dept-chip:focus-visible {
+  color: var(--el-color-primary);
+  background: color-mix(in srgb, var(--el-color-primary) 8%, #fff);
+  border-color: var(--el-color-primary);
+  outline: none;
 }
 
 .register-workspace-layout__benefit {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
 }
 
@@ -1715,24 +2146,36 @@ onMounted(async () => {
 .register-workspace-layout__slots-meta {
   display: flex;
   flex-shrink: 0;
-  gap: 6px;
+  gap: 8px;
   align-items: center;
   margin-left: auto;
 }
 
 .register-workspace-layout__slots {
   display: flex;
-  flex: 0 0 auto;
+  flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  overflow: visible;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .register-workspace-layout__benefit-hint {
-  padding: 4px 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--el-text-color-secondary);
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  min-height: 96px;
+  padding: 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
+  text-align: center;
+  background: #fff;
+  border: 1px dashed #b0b5bf;
+  border-radius: 6px;
 }
 
 .register-workspace-layout__benefit-hint--warning {
@@ -1768,10 +2211,10 @@ onMounted(async () => {
   flex-shrink: 0;
   width: 64px;
   min-width: 64px;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  line-height: 18px;
-  color: var(--el-text-color-secondary);
+  line-height: 20px;
+  color: var(--el-text-color-regular);
   text-align: right;
   white-space: nowrap;
 }
@@ -1785,8 +2228,8 @@ onMounted(async () => {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 12px;
-  line-height: 18px;
+  font-size: 13px;
+  line-height: 20px;
   color: var(--el-text-color-primary);
   white-space: nowrap;
 }
@@ -1812,53 +2255,55 @@ onMounted(async () => {
 .register-workspace-layout__benefit :deep(.register-benefit-preview-panel__field-label) {
   width: 56px;
   min-width: 56px;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .register-workspace-layout__benefit :deep(.register-benefit-preview-panel__field-value) {
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .register-workspace-layout__slot-actions {
   display: flex;
-  flex-shrink: 0;
-  gap: 12px;
+  flex: 0 0 auto;
+  flex-grow: 0;
+  gap: 8px;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  width: 100%;
+  margin-top: 0;
   padding-top: 8px;
-  margin-top: auto;
-  border-top: 1px solid var(--el-border-color-lighter);
+  background: #fff;
+  border-top: 1px solid #b0b5bf;
 }
 
-.register-workspace-layout__panel--right :deep(.register-reg-grid) {
+/* 挂号信息：两列铺满（费别/科室、医生/号别） */
+.register-workspace-layout__panel--left :deep(.register-reg-grid) {
   display: grid !important;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-  gap: 8px 12px;
-  align-items: end;
-  width: 100%;
-}
-
-.register-workspace-layout__panel--right :deep(.register-reg-grid > *) {
-  min-width: 0;
-}
-
-.register-workspace-layout__panel--right :deep(.register-reg-grid .flex-col),
-.register-workspace-layout__panel--right :deep(.flex-col) {
-  align-items: flex-start;
-  width: 100%;
-}
-
-.register-workspace-layout__panel--right :deep(.register-reg-grid .flex-auto),
-.register-workspace-layout__panel--right :deep(.flex-auto) {
-  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 8px 16px;
+  align-items: center;
   width: 100%;
   max-width: none;
 }
 
-.register-workspace-layout__panel--right :deep(.el-input),
-.register-workspace-layout__panel--right :deep(.el-select),
-.register-workspace-layout__panel--right :deep(.el-select .el-select__wrapper),
-.register-workspace-layout__panel--right :deep(.el-date-editor) {
+.register-workspace-layout__panel--left :deep(.register-reg-grid > *) {
+  min-width: 0;
+}
+
+.register-workspace-layout__panel--left :deep(.register-reg-grid .el-form-item) {
+  margin-bottom: 0;
+}
+
+.register-workspace-layout__panel--left :deep(.register-reg-grid .el-form-item__label) {
+  justify-content: flex-end;
+  color: var(--el-text-color-regular);
+  font-weight: 400;
+}
+
+.register-workspace-layout__panel--left :deep(.register-reg-grid .el-input),
+.register-workspace-layout__panel--left :deep(.register-reg-grid .el-select),
+.register-workspace-layout__panel--left :deep(.register-reg-grid .el-select .el-select__wrapper),
+.register-workspace-layout__panel--left :deep(.register-reg-grid .el-date-editor) {
   width: 100% !important;
 }
 
@@ -1922,22 +2367,23 @@ onMounted(async () => {
 .register-workspace-layout__slot-fee {
   display: flex;
   flex-shrink: 0;
-  gap: 6px;
+  gap: 8px;
   align-items: baseline;
 }
 
 .register-workspace-layout__slot-fee-label {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--el-text-color-secondary);
+  color: var(--el-text-color-regular);
   white-space: nowrap;
 }
 
 .register-workspace-layout__slot-fee-amount {
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 600;
   line-height: 1.2;
-  color: var(--el-color-primary);
+  color: var(--el-color-danger);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -1946,6 +2392,7 @@ onMounted(async () => {
   flex-shrink: 0;
   gap: 8px;
   align-items: center;
+  margin-left: auto;
 }
 
 .register-workspace-layout__slot-actions-btns :deep(.el-checkbox) {
@@ -1955,29 +2402,32 @@ onMounted(async () => {
 }
 
 .register-workspace-layout__slot-actions-btns :deep(.el-checkbox__label) {
-  padding-left: 6px;
-  font-size: 12px;
+  padding-left: 8px;
+  font-size: 13px;
 }
 
+/* 患者信息：3 列铺满；地址通栏 */
 .register-workspace-layout__panel--left :deep(.register-patient-grid) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px 16px;
+  align-items: center;
+  width: 100%;
+  max-width: none;
 }
 
 .register-workspace-layout__panel--left :deep(.register-patient-item--address) {
   grid-column: 1 / -1;
 }
 
-.register-workspace-layout__panel--left :deep(.register-patient-grid .flex-col) {
-  align-items: flex-start;
-  width: 100%;
+.register-workspace-layout__panel--left :deep(.register-patient-grid .el-form-item) {
+  margin-bottom: 0;
 }
 
-.register-workspace-layout__panel--left :deep(.register-patient-grid .flex-auto) {
-  flex: none;
-  width: 100%;
-  max-width: none;
+.register-workspace-layout__panel--left :deep(.register-patient-grid .el-form-item__label) {
+  justify-content: flex-end;
+  color: var(--el-text-color-regular);
+  font-weight: 400;
 }
 
 .register-workspace-layout__panel--left :deep(.el-input),
@@ -1987,23 +2437,44 @@ onMounted(async () => {
   width: 100% !important;
 }
 
-.register-workspace-layout__panel--left :deep(.register-patient-grid .flex-col > .flex.leading-6),
-.register-workspace-layout__panel--right :deep(.flex-col > .flex.leading-6) {
-  margin-bottom: 4px;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 20px;
-  color: var(--el-text-color-regular);
+/* 输入 / 下拉统一走系统默认表单边框（#b0b5bf），禁止页内另开一套描边 */
+.register-workspace-layout__panel--left :deep(.el-input__wrapper),
+.register-workspace-layout__panel--left :deep(.el-select__wrapper),
+.register-workspace-layout__panel--left :deep(.el-date-editor .el-input__wrapper) {
+  min-height: var(--form-control-height, var(--el-component-size));
+  box-shadow: 0 0 0 1px #b0b5bf inset;
 }
 
-.register-workspace-layout__panel--left :deep(.register-patient-grid .pb-2),
-.register-workspace-layout__panel--right :deep(.pb-2) {
-  padding-bottom: 0;
+.register-workspace-layout__panel--left :deep(.el-input__wrapper:hover),
+.register-workspace-layout__panel--left :deep(.el-select__wrapper:hover),
+.register-workspace-layout__panel--left :deep(.el-date-editor .el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset;
 }
 
-.register-workspace-layout__panel--left :deep(.el-radio) {
+.register-workspace-layout__panel--left :deep(.el-input__wrapper.is-focus),
+.register-workspace-layout__panel--left :deep(.el-select__wrapper.is-focused),
+.register-workspace-layout__panel--left
+  :deep(.el-date-editor .el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset;
+}
+
+/* 性别：强制横排，禁止在栅格格内竖折 */
+.register-workspace-layout__panel--left :deep(.register-patient-grid .el-radio-group) {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  align-items: center;
+  max-width: 100%;
+}
+
+.register-workspace-layout__panel--left :deep(.register-patient-grid .el-radio) {
   height: var(--form-control-height);
-  margin-right: 12px;
+  margin-right: 8px;
+  white-space: nowrap;
+}
+
+.register-workspace-layout__panel--left :deep(.register-patient-grid .el-radio:last-child) {
+  margin-right: 0;
 }
 
 .register-reg-section {
@@ -2013,38 +2484,15 @@ onMounted(async () => {
 
 .register-reg-section :deep(.register-reg-grid) {
   display: grid !important;
-  grid-template-columns: repeat(4, 200px) !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   gap: 8px 16px;
   align-items: end;
+  width: 100%;
+  max-width: none;
 }
 
 .register-reg-section :deep(.register-reg-grid.flex-col) {
   flex-direction: unset !important;
-}
-
-@media (max-width: 1200px) {
-  .register-workspace-layout__main {
-    flex-direction: column;
-  }
-
-  .register-workspace-layout__panel--left {
-    flex: 0 0 auto;
-    max-height: 45%;
-  }
-
-  .register-reg-section :deep(.register-reg-grid) {
-    grid-template-columns: repeat(3, 200px);
-  }
-}
-
-@media (max-width: 992px) {
-  .register-workspace-layout__panel--left :deep(.register-patient-grid) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .register-reg-section :deep(.register-reg-grid) {
-    grid-template-columns: repeat(2, 200px);
-  }
 }
 
 .reg-bill-form-area :deep(.el-form-item__content) {
@@ -2055,15 +2503,6 @@ onMounted(async () => {
   margin-bottom: 6px;
 }
 
-.reg-bill-form-area :deep(.el-input__wrapper) {
-  padding-top: 0;
-  padding-bottom: 0;
-}
-
-.reg-bill-form-area :deep(.el-select .el-select__wrapper) {
-  padding-top: 0;
-  padding-bottom: 0;
-}
 
 .reg-bill-form-area :deep(.el-radio) {
   height: var(--form-control-height);
@@ -2084,74 +2523,24 @@ onMounted(async () => {
   margin-bottom: 0;
 }
 
-/* 窄屏（<1680，含 1600）：压缩间距与字号，给历史列表腾空间 */
+/*
+ * 1600 左栏仍够宽：患者保持 3 列（与 ≥1680 同构），避免两列拉高把底栏历史压扁。
+ * 仅更窄屏（≤1366）再降为 2 列；挂号始终 2 列；不压控件高度。
+ */
 @media (max-width: 1679px) {
-  .register-workspace-layout {
-    gap: 4px;
-  }
-
-  .register-workspace-layout__main {
-    flex: 0 0 auto;
-    gap: 6px;
-  }
-
   .register-workspace-layout__panel {
-    gap: 4px;
-    height: auto;
-    padding: 4px 8px;
+    padding: 8px 12px;
   }
+}
 
-  .register-workspace-layout__section-title {
-    font-size: 13px;
-    line-height: 18px;
-  }
-
-  .register-workspace-layout__section-title :deep(.section-title) {
-    font-size: 13px;
-    line-height: 18px;
-  }
-
-  .register-workspace-layout__section-split {
-    margin: 1px 0;
-  }
-
-  .register-workspace-layout__benefit {
-    flex: 0 0 auto;
-  }
-
-  .register-workspace-layout__benefit--filled {
-    flex: 1 1 auto;
-    min-height: 0;
-    max-height: 220px;
-  }
-
-  .register-workspace-layout__benefit-hint {
-    padding: 2px 0;
-    line-height: 1.4;
-  }
-
-  .register-workspace-layout__slot-actions {
-    padding-top: 4px;
-    margin-top: 0;
-  }
-
-  .register-workspace-layout__panel--right :deep(.register-reg-grid) {
-    gap: 4px 10px;
-  }
-
+@media (max-width: 1366px) {
   .register-workspace-layout__panel--left :deep(.register-patient-grid) {
-    gap: 4px 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px;
   }
 
-  .register-workspace-layout__panel--left :deep(.register-patient-grid .flex-col > .flex.leading-6),
-  .register-workspace-layout__panel--right :deep(.flex-col > .flex.leading-6) {
-    margin-bottom: 2px;
-    font-size: 12px;
-    line-height: 18px;
-  }
-
-  .reg-bill-form-area :deep(.el-form-item) {
-    margin-bottom: 4px;
+  .register-workspace-layout__panel--left :deep(.register-patient-item--address) {
+    grid-column: 1 / -1;
   }
 }
 </style>

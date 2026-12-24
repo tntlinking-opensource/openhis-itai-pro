@@ -13,7 +13,7 @@
 | `projects/` | 院点 Maven 模块（`project-H*` 根目录，无 `backend/` 子层） |
 | `docs/projects/` | 院点同伴文档 |
 
-**版本：** `2.0.9` · **JDK 17+**（D004：根 POM Enforcer + `ci-local.ps1` 校验；勿用 JDK 8）
+**版本：** `2.1.1` · **JDK 17+**（D004：根 POM Enforcer + `ci-local.ps1` 校验；勿用 JDK 8）
 
 ### 冷构建（D003）
 

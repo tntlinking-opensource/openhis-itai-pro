@@ -4,6 +4,8 @@ import { computed } from 'vue';
 import { CopyDocument } from '@element-plus/icons-vue';
 import { ElMessage } from 'element-plus';
 
+import { formatInsutypeCashierLabel } from '#/chs/constants/reconciliation';
+
 import './patient-info-header.css';
 
 defineOptions({
@@ -20,6 +22,8 @@ interface PatientInfoHeaderData {
   inpatientNo?: string;
   inWardAt?: string;
   insuranceType?: string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: string;
   name?: string;
 }
 
@@ -54,6 +58,11 @@ const patientIdentityText = computed(() => {
   }
   return chunks.length > 0 ? chunks.join(' ') : '当前未选中患者';
 });
+
+/** 险种类别：职工医保 / 居民医保；无码不展示 */
+const insuranceCategoryLabel = computed(() =>
+  formatInsutypeCashierLabel(props.patientInfo?.insutype),
+);
 
 /** 生成住院阶段信息行。 */
 const stageInfoList = computed(() => {
@@ -96,6 +105,15 @@ async function handleCopyInpatientNo() {
         class="inpatient-patient-info-header__insurance-tag"
       >
         {{ patientInfo.insuranceType }}
+      </ElTag>
+      <ElTag
+        v-if="insuranceCategoryLabel"
+        type="info"
+        effect="plain"
+        size="small"
+        class="inpatient-patient-info-header__insurance-tag"
+      >
+        {{ insuranceCategoryLabel }}
       </ElTag>
     </div>
 

@@ -5,6 +5,8 @@
 package com.zxplat.application.inventory.department.transferout.request;
 
 import com.zxplat.application.shared.pagination.PageQueryBinder.AbstractHealthPageRequest;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 import lombok.Setter;
@@ -23,6 +25,12 @@ public class PageProductsForTransferOutRequest extends AbstractHealthPageRequest
     /** 源科室药房位置。 */
     @Schema(description = "源科室药房位置", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long sourceLocationId;
+
+    /** 目的库房（默认目的货位解析用，可选）。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "目的库房 purposeLocationId")
+    private Long purposeLocationId;
+
 
     /** 物品表名白名单。 */
     @Schema(description = "物品表名白名单", requiredMode = Schema.RequiredMode.REQUIRED)

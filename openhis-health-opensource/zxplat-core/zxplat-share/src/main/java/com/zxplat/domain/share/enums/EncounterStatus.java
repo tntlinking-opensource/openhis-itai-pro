@@ -106,4 +106,49 @@ public enum EncounterStatus implements EnumInterface {
         return OUTPATIENT_RECEPTION_STARTED_STATUS_CODES;
     }
 
+    /**
+     * 住院转床/互换允许态（结算前仍占床）：已入科、暂离、待出院结算。
+     *
+     * <p>不含已结算 {@link #COMPLETED}、清床后 {@link #DISCHARGED} 及未分床的 {@link #REGISTERED} 等。</p>
+     */
+    private static final List<String> INPATIENT_BED_TRANSFER_ALLOWED_STATUS_CODES =
+        Collections.unmodifiableList(Arrays.asList(
+            IN_PROGRESS.getCode(),
+            ON_HOLD.getCode(),
+            PENDING.getCode()
+        ));
+
+    /**
+     * 住院转床/互换允许的就诊状态 code 列表（结算前）。
+     *
+     * @return 不可变状态 code 列表，供领域断言与护士站 ATD App 共用
+     */
+    public static List<String> inpatientBedTransferAllowedStatusCodes() {
+        return INPATIENT_BED_TRANSFER_ALLOWED_STATUS_CODES;
+    }
+
+    /**
+     * 计入「有效住院次数」的状态（已真实办理；不含待登记/取消/错误录入）。
+     */
+    private static final List<String> INPATIENT_VALID_ADMISSION_STATUS_CODES =
+        Collections.unmodifiableList(Arrays.asList(
+            REGISTERED.getCode(),
+            IN_PROGRESS.getCode(),
+            ON_HOLD.getCode(),
+            PENDING.getCode(),
+            COMPLETED.getCode(),
+            DISCHARGED.getCode()
+        ));
+
+    /**
+     * 有效住院次数统计用的状态 code 列表。
+     *
+     * <p>不含 {@link #PLANNED}（未办结申请）、{@link #CANCELLED}、{@link #ENTERED_IN_ERROR}。</p>
+     *
+     * @return 不可变状态 code 列表
+     */
+    public static List<String> inpatientValidAdmissionStatusCodes() {
+        return INPATIENT_VALID_ADMISSION_STATUS_CODES;
+    }
+
 }

@@ -14,9 +14,11 @@ import com.zxplat.plugin.chs.domain.outpatient.repository.YbClinicPreSettleRepos
 import com.zxplat.plugin.chs.domain.share.constants.ChsErrorCodes;
 import com.zxplat.plugin.chs.domain.settlement.YbSettlementVoucherStatus;
 import com.zxplat.plugin.chs.domain.settlement.constants.ChsSettleEncounterClass;
+import com.zxplat.plugin.chs.domain.settlement.entity.YbSettlementFundDetail;
 import com.zxplat.plugin.chs.domain.settlement.entity.YbSettlementRecord;
 import com.zxplat.plugin.chs.domain.settlement.queries.InsuranceFeeDetailAmountSummary;
 import com.zxplat.plugin.chs.domain.settlement.queries.InsuranceFeeDetailPageCriteria;
+import com.zxplat.plugin.chs.domain.settlement.repository.YbSettlementFundDetailRepository;
 import com.zxplat.plugin.chs.domain.settlement.repository.YbSettlementRecordRepository;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import jakarta.persistence.EntityManager;
@@ -54,6 +56,8 @@ import java.util.stream.Collectors;
 public class YbSettlementRecordQueryService {
 
     private final YbSettlementRecordRepository settlementRecordRepository;
+
+    private final YbSettlementFundDetailRepository fundDetailRepository;
 
     private final YbClinicPreSettleRepository clinicPreSettleRepository;
 
@@ -390,6 +394,21 @@ public class YbSettlementRecordQueryService {
     }
 
     /**
+     * 按结算回执读取 setldetail 基金分项。
+     *
+     * @param settlementRecordId 结算回执主键
+     * @param tenantId           租户 ID
+     * @return 基金分项；无记录时空列表
+     */
+    public List<YbSettlementFundDetail> listFundDetails(Long settlementRecordId, Long tenantId) {
+        if (settlementRecordId == null || tenantId == null) {
+            return Collections.emptyList();
+        }
+        return fundDetailRepository.findAllBySettlementRecordIdAndTenantIdAndIsDeletedFalseOrderByIdAsc(
+            settlementRecordId, tenantId);
+    }
+
+    /**
      * 按支付单集合批量解析险种类型（日结：桥表缺 settlement_record_id 时回落）。
      *
      * <p>每个 payment 取创建最早且能解析出非空 {@code insutype} 的回执；口径同 {@link #mapInsutypeByIds}。</p>
@@ -628,6 +647,38 @@ public class YbSettlementRecordQueryService {
     }
 
     /**
+     * 按就诊批量查询 CONFIRMED 未删除结算回执（费用明细 PATIENT 汇总；仅入参就诊集合，禁止全窗扫）。
+     *
+     * <p>同就诊可能多笔；由 bridge 聚合四列金额与最新结算锚点。</p>
+     *
+     * @param encounterIds 就诊主键集合
+     * @param tenantId     租户 ID
+     * @return CONFIRMED 回执列表；参数缺失时空列表
+     */
+    public List<YbSettlementRecord> listConfirmedByEncounterIds(
+        Collection<Long> encounterIds, Long tenantId) {
+        if (encounterIds == null || encounterIds.isEmpty() || tenantId == null) {
+            return Collections.emptyList();
+        }
+        LinkedHashSet<Long> unique = new LinkedHashSet<>();
+        for (Long encounterId : encounterIds) {
+            if (encounterId != null) {
+                unique.add(encounterId);
+            }
+        }
+        if (unique.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<YbSettlementRecord> rows =
+            this.settlementRecordRepository.findAllByEncounterIdInAndStatusAndTenantIdAndIsDeletedFalse(
+                unique, YbSettlementVoucherStatus.CONFIRMED, tenantId);
+        if (rows == null || rows.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return rows;
+    }
+
+    /**
      * 医保费用明细：CONFIRMED 净行 DB 分页（AS-RPT-012/013；禁止全窗物化）。
      *
      * <p>聚合边界：仅本聚合 {@link YbSettlementRecordRepository}。</p>
@@ -698,6 +749,50 @@ public class YbSettlementRecordQueryService {
         summary.setAcctPayTotal(this.toBigDecimal(tuple[3]));
         summary.setPsnCashPayTotal(this.toBigDecimal(tuple[4]));
         return summary;
+    }
+
+    /**
+     * 医保费用明细：同筛选 CONFIRMED 净行的院内支付单主键（去重；仅非空 {@code paymentId}）。
+     *
+     * <p>Criteria 投影只取 {@code payment_id}，避免物化全窗结算实体；供应用层并入院内全程自费。</p>
+     *
+     * @param criteria 与 {@link #pageConfirmedInsuranceFeeDetail} 同筛选（分页字段忽略）
+     * @return 支付单主键列表；空 scope / 参数缺失时为空列表
+     */
+    public List<Long> listConfirmedInsuranceFeeDetailPaymentIds(InsuranceFeeDetailPageCriteria criteria) {
+        if (criteria == null || criteria.getTenantId() == null) {
+            return new ArrayList<>();
+        }
+        // Gate：科室/业务号/姓名预解析无命中 → 无支付可并
+        if (Boolean.TRUE.equals(criteria.getEmptyEncounterScope())) {
+            return new ArrayList<>();
+        }
+        if (criteria.getSetlTimeFromInclusive() == null || criteria.getSetlTimeToExclusive() == null) {
+            return new ArrayList<>();
+        }
+        if (isEmpty(criteria.getEncounterClass())) {
+            return new ArrayList<>();
+        }
+        CriteriaBuilder cb = this.entityManager.getCriteriaBuilder();
+        CriteriaQuery<Long> cq = cb.createQuery(Long.class);
+        Root<YbSettlementRecord> root = cq.from(YbSettlementRecord.class);
+        List<Predicate> predicates = this.collectConfirmedFeeDetailPredicates(root, cb, criteria);
+        // 缺支付链无法定位 charge_item_ids，投影前剔除
+        predicates.add(cb.isNotNull(root.get("paymentId")));
+        cq.select(root.get("paymentId")).distinct(true);
+        cq.where(predicates.toArray(new Predicate[0]));
+        List<Long> rows = this.entityManager.createQuery(cq).getResultList();
+        if (rows == null || rows.isEmpty()) {
+            return new ArrayList<>();
+        }
+        LinkedHashSet<Long> distinct = new LinkedHashSet<>();
+        for (Long paymentId : rows) {
+            // 跳过投影偶发 null（驱动层）
+            if (paymentId != null) {
+                distinct.add(paymentId);
+            }
+        }
+        return new ArrayList<>(distinct);
     }
 
     /**

@@ -76,6 +76,30 @@ export function formatNoticeApplyStatus(code?: string | null): string {
   return APPLY_STATUS_LABELS[code] ?? code;
 }
 
+const TODO_TYPE_LABELS: Record<string, string> = {
+  STOP: '停用',
+  PAY_CLASS: '支付类别',
+};
+
+const TODO_STATUS_LABELS: Record<string, string> = {
+  OPEN: '待处理',
+  CLOSED: '已关闭',
+};
+
+/** 催办待办类型（STOP / PAY_CLASS） */
+export function formatNoticeTodoType(code?: string | null): string {
+  if (code == null || code === '') return '—';
+  const key = String(code).trim().toUpperCase();
+  return TODO_TYPE_LABELS[key] ?? code;
+}
+
+/** 催办待办状态（OPEN / CLOSED） */
+export function formatNoticeTodoStatus(code?: string | null): string {
+  if (code == null || code === '') return '—';
+  const key = String(code).trim().toUpperCase();
+  return TODO_STATUS_LABELS[key] ?? code;
+}
+
 /**
  * 扫描行动作汇总：新增 n / 停用 n / …
  * 仅展示计数 > 0 的段；全 0 时显示「—」。
@@ -97,4 +121,47 @@ export function formatNoticeActionSummary(row: {
   if (pay > 0) parts.push(`对照${pay}`);
   if (parts.length === 0) return '—';
   return parts.join('/');
+}
+
+/** 应用预览表格：按行动作与编码生成业务可读说明（与后端估算口径一致，不含技术术语）。 */
+export function formatNoticeApplyEffectPreview(row: {
+  action?: string | null;
+  hilistCode?: string | null;
+  projectCode?: string | null;
+  chrgitmLv?: string | null;
+}): string {
+  const action = String(row.action ?? '')
+    .trim()
+    .toUpperCase();
+  const hilist = String(row.hilistCode ?? '').trim();
+  const project = String(row.projectCode ?? '').trim();
+  const lv = String(row.chrgitmLv ?? '').trim();
+
+  const lvLabel =
+    lv === '1' ? '甲类' : lv === '2' ? '乙类' : lv === '3' ? '丙类（自费）' : '';
+
+  if (action === 'STOP') {
+    if (hilist) return '在国家目录中标记该医保编码为停用';
+    if (project) return '按项目代码：已对照医保码则停用；未对照则进入待对照后再处理';
+    return '缺少编码，应用时将跳过';
+  }
+  if (action === 'ADD') {
+    if (hilist) return '新增或更新国家目录信息（原先已停用的项目不会自动启用）';
+    if (project) return '按项目代码登记新增，待与医保编码对照（不自动生成国家码）';
+    return '缺少编码，应用时将跳过';
+  }
+  if (action === 'MODIFY' || action === 'PROVINCE_MODIFY') {
+    if (hilist) return '按医保编码更新目录信息（已停用项目保持停用）';
+    if (project) return '按项目代码：已对照则更新目录；未对照则进入待对照';
+    return '缺少编码，应用时将跳过';
+  }
+  if (action === 'SET_PAY_CLASS') {
+    const lvPart = lvLabel ? `，支付类别设为${lvLabel}` : '';
+    if (hilist || project) {
+      return `更新医保支付类别${lvPart}，并回写院内收费等级与未收费明细`;
+    }
+    return '缺少编码，应用时将跳过';
+  }
+  if (!action) return '—';
+  return '未知动作，应用时将跳过';
 }

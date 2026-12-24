@@ -110,6 +110,8 @@ export interface DoctorStationAdviceRowDto {
   injectionFlag?: boolean;
   authoredById?: string;
   authoredByName?: string;
+  /** 是否当前登录医师开立（结算后嘱托改错权限预判） */
+  isAuthoredByCurrentUser?: boolean;
   /** 停嘱人主键（后端 stopper_id） */
   stopperId?: string;
   /** 停嘱人姓名 */
@@ -132,6 +134,8 @@ export interface DoctorStationAdviceRowDto {
   listRowKey?: string;
   productDefinitionId?: string;
   productTableName?: string;
+  /** 产品业务编码（诊疗内置项按此识别） */
+  productBusNo?: string;
   /** 目录分类展示名（列表「类型」列） */
   catalogCategoryName?: string;
   adviceDisplayName?: string;
@@ -229,6 +233,12 @@ export interface DoctorStationAdviceRowDto {
    * 嘱托行内容列优先本字段（AS-IP-DOR-003 · BR-IP-ORD-028）。
    */
   entrustContent?: string;
+  /** 嘱托细分类型（SURGERY / SELF_BROUGHT_MED） */
+  entrustTypeEnum?: string;
+  /** 麻醉方法字典码（手术嘱托） */
+  anesthesiaMethodCode?: string;
+  /** 麻醉医师主键（手术嘱托） */
+  anesthetistId?: string;
   /** 执行科室 */
   performLocationId?: string;
   performLocationName?: string;
@@ -383,12 +393,17 @@ export interface DoctorStationAdviceCatalogRowDto {
   chrgitmLvText?: string;
   /** 注射/输液药品标志（目录 med_medication_definition.inject_flag） */
   injectFlag?: boolean;
+  /**
+   * 药典皮试标记（目录 med_medication_definition.skin_test_flag）。
+   * 目录维护字段；医生站开立皮试默认不选，须医生手勾，不跟本字段预勾。
+   */
+  skinTestFlag?: boolean;
   /** 中药特殊煎法术语码（目录 dosage_instruction） */
   dosageInstruction?: string;
   /** 中药特殊煎法展示名 */
   dosageInstructionDictText?: string;
   /**
-   * 带子项诊疗目录子项（选品列表不展示；国基**检验**申请单打印展开）。
+   * 带子项诊疗目录子项（选品列表不展示；院点**检验**申请单打印展开）。
    */
   packageChildren?: AdvicePackageChildItemDto[];
 }
@@ -443,6 +458,8 @@ export interface DoctorStationAdviceDraftBindItemDto {
   sourceItemName?: string;
   targetItemId?: string;
   targetItemName?: string;
+  /** 绑定目标业务编码（采血费按此识别） */
+  targetItemBusNo?: string;
   targetProductTableName?: string;
   quantityNumerator?: number | string;
   quantityDenominator?: number | string;
@@ -513,7 +530,10 @@ export interface SaveMedicationAdviceDraftLinePayload {
   /** 绑定就诊诊断有序 ids 串（有序；主诊第一；落库 encounter_diagnosis_ids） */
   encounterDiagnosisIds?: string;
   contractId?: string;
-  /** 皮试标记（与列表 `skinTestFlag` 对齐） */
+  /**
+   * 皮试标记（落库 med_medication_request.skin_test_flag；与列表对齐）。
+   * 选品可用药典默认预勾，最终以医生勾选/取消为准。
+   */
   skinTestFlag?: boolean;
   /** 用药方式：LONG_TERM 长期 / TEMPORARY 临时（住院） */
   therapyEnum?: string;
@@ -542,6 +562,12 @@ export interface SaveServiceAdviceDraftLinePayload {
    * 嘱托正文（落库 `entrust_content`）；嘱托行（类目 52 / 名「嘱托」）必填（BR-IP-ORD-028）。
    */
   entrustContent?: string;
+  /** 嘱托细分类型（落库 entrust_type_enum） */
+  entrustTypeEnum?: string;
+  /** 麻醉方法字典码（手术嘱托） */
+  anesthesiaMethodCode?: string;
+  /** 麻醉医师主键（手术嘱托） */
+  anesthetistId?: string;
   /**
    * 医嘱备注（落库 `wkf_service_request.remark`；与嘱托正文分立；
    * 有套餐子项覆盖时后端优先写覆盖 JSON，本字段可不生效）。
@@ -714,9 +740,18 @@ export interface ServiceApplyFormLineRequest {
   unitCode: string;
   /** 本行执行次数；优先于整单 executionCount；空则后端回落整单或 1 */
   executionCount?: number;
+  /** 住院申请单行治疗类型：LONG_TERM / TEMPORARY；空=临时；门诊忽略 */
+  therapyTypeCode?: string;
+  /** 住院申请单行频次 code（长期必填）；门诊忽略 */
+  rateCode?: string;
   remark?: string;
   /** 医嘱优先级 code（按项目加急=EM） */
   priorityEnum?: string;
+  /**
+   * 费用性质（合同）主键；落库 service_request.contract_id。
+   * 空则后端按就诊默认费别（医保优先）回填。
+   */
+  contractId?: string;
   detailItems?: ServiceApplyFormDetailItemRequest[];
 }
 

@@ -1,7 +1,7 @@
 # 单据详情报表 · 应用服务详细设计（SDD）
 
 > 编码：**AS-INV-RPT-002-SDD**  
-> 版本：**v1.0** | 日期：**2026-09-02** | 作者：（待填）
+> 版本：**v1.2** | 日期：**2026-11-19** | 作者：（待填）
 
 ## 1. 实现边界
 
@@ -11,7 +11,7 @@
 | --- | --- |
 | 模块 | 进销存 **单据详情报表**（统一包 **`inventory/documentdetail`**；**单一** `InventoryDocumentDetailAppService`） |
 | 边界 | 编排 **IF-INV-DDC-{WHS\|PHA\|DEP}-01～04**；**只读**；默认 **`AGREE`**；期初显式类型可含 **`APPROVAL`**；**无管辖库位 Gate**；消费 **`pageWarehouseDocumentDetail`** + 产品/主数据 enrich |
-| 编排权威 | `AS-INV-RPT-002-单据详情报表.md`（**v1.7**）§1～§8 |
+| 编排权威 | `AS-INV-RPT-002-单据详情报表.md`（**v1.8**）§1～§8 |
 | 方法权威 | `DM-WKF-006` §6.2.13 `pageWarehouseDocumentDetail`；`DM-ADM-003` Location；主数据 ProductDefinition 读侧 |
 | 严格对齐 | IF **IF-INV-DDC-WHS/PHA/DEP-01～04** 与 AS 母表一致 |
 | 实现阶段口径 | **领域 Query 与应用层均已落地**（`InventoryDocumentDetailAppService` + support 链） |
@@ -35,7 +35,7 @@
 
 | 裁决 ID | 内容 |
 | --- | --- |
-| **INV-DDC-SDD-R-001** | **单一** **`InventoryDocumentDetailAppService`**；三域由 Request **`domainScope`** 区分；差异仅 **`DocumentDetailTypeWhitelistHelper`** 白名单（含本域 `*_OPENING`）；未传 **`typeEnum`** → **`typeEnums`=本域白名单**；init **`defaultTypeEnum`** 仅前端建议 |
+| **INV-DDC-SDD-R-001** | **单一** **`InventoryDocumentDetailAppService`**；三域由 Request **`domainScope`** 区分；差异仅 **`DocumentDetailTypeWhitelistHelper`** 白名单（含本域 `*_OPENING`、`*_LOCATION_ALLOCATION`）；未传 **`typeEnum`** → **`typeEnums`=本域白名单**；init **`defaultTypeEnum`** 仅前端建议 |
 | **INV-DDC-SDD-R-002** | 列表/合计/导出 **共用** **`DocumentDetailQueryAssemblySupport#buildPageQuery`**（筛选条件单一真源） |
 | **INV-DDC-SDD-R-003** | 换算 **`DocumentDetailQuantityConversionSupport#requireDisplayQuantity`**：内部组装 bands，**不**向 Response 下发 **`productCatalog`** |
 | **INV-DDC-SDD-R-004** | **`INV_DDC_204`** 消息模板：`单据 %s 中物品「%s」（编码 %s）无法按操作单位「%s」换算数量，请检查产品单位维护`；占位符来自行 enrich 后字段 |
@@ -154,7 +154,7 @@ com/openhis/health/application/inventory/documentdetail/
 | `defaultTypeEnum` | `String` | 建议前端初始选中：药库 **`CABINET_INBOUND_RECEIPT`** / 药房 **`PHARMACY_REQUISITION`** / 科室 **`DEPT_REQUISITION`**；**查询不强制** |
 | `sourceLocationOptions` | `List<OptionDto>` | 租户活跃库位并集 |
 | `purposeLocationOptions` | `List<OptionDto>` | 同 **`sourceLocationOptions`** |
-| `supplierOptions` | `List<OptionDto>` | 租户内全部有效供应商；**`value`=id**，**`label`=name** |
+| `supplierOptions` | `List<OptionDto>` | 租户内全部有效供应商；**`value`=id**，**`label`=name**；**须透出 `pyStr`/`wbStr`**（`SupplierSearchOptionSupport#toNameOptions`）供筛选拼音/五笔过滤 |
 | `defaultApprovalTimeStart` | `LocalDateTime` | 当月 1 日 00:00:00 |
 | `defaultApprovalTimeEnd` | `LocalDateTime` | 当月最后一日 23:59:59 |
 | `summaryDimensionOptions` | `List<OptionDto>` | 本期仅 **`ITEM` / 按品规** |
@@ -407,9 +407,10 @@ displayQty = item_quantity_split.divide(ratio, SCALE, HALF_UP)
 | 默认月 | 未传审批时间仅查当月 |
 | 品名无命中 | 空列表，非 204 |
 | 合计=导出条数 | `rowCount` 一致 |
-| 未传 typeEnum | 命中本域白名单全部类型（含非默认类型行、本域 `*_OPENING`） |
+| 未传 typeEnum | 命中本域白名单全部类型（含非默认类型行、本域 `*_OPENING`、`*_LOCATION_ALLOCATION`） |
 | 三域建议 defaultTypeEnum | init 下发；查询不强制 |
 | 期初单 | init 下拉含本域 OPENING；`typeEnum=*_OPENING` 时含审核中；目的库位可筛；导出与列表同条件 |
+| 货位分配单 | init 下拉含本域 `*_LOCATION_ALLOCATION`；同意态可查可导出；源/目的库位与货位名可展 |
 
 ---
 
@@ -417,6 +418,9 @@ displayQty = item_quantity_split.divide(ratio, SCALE, HALF_UP)
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
+| **v1.2** | **2026-11-19** | 白名单纳入三房货位分配 `*_LOCATION_ALLOCATION`；对齐 AS **v1.8**；代码先行回写 |
+| **v1.1** | **2026-10-22** | 代码先行回写：IF-01 `supplierOptions` 须透出 `pyStr`/`wbStr`（拼音检索） |
 | **v0.1** | **2026-07-03** | 初稿：三包 `documentdetail`；操作单位换算；`INV_DDC_204` 精细报错；Query 扩展 GAP-001 |
 | **v0.2** | **2026-07-03** | 领域 Query/Predicate/读模型/错误码已落地；品名走 `InventoryCatalogFiltersupport；盘点盘前 = `total_quantity − item_quantity` |
 | **v0.3** | **2026-07-03** | 代码落点收敛为单包 **`inventory/documentdetail`**（三 `AppService` 同包）；Mapper 更名 `InventoryDocumentDetailMapper` |

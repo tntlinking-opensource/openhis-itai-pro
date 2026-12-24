@@ -13,7 +13,8 @@ import java.math.BigDecimal;
 /**
  * 费用明细报表汇总页脚合计（AS-RPT-008/009；结算刻度 2 位）。
  *
- * <p>仅进价/售价/数量合计；不再双写应收/实收/行金额与行数。</p>
+ * <p>数量/进价/售价/优惠合计。优惠=支付头 {@code cashier_discount_amount} 按 paymentId 去重加总
+ * （金额/抹零不摊到汇总行，BR-OPC-029 / BR-RPT-OFD-008）。</p>
  */
 @Data
 @Accessors(chain = true)
@@ -28,7 +29,19 @@ public class FeeDetailReportSummaryFooterDto {
     @Schema(description = "售价合计")
     private BigDecimal saleAmountTotal;
 
-    /** 数量合计（带符号代数和）。 */
-    @Schema(description = "数量合计")
+    /**
+     * 优惠合计（结算刻度；支付头去重，不摊到维度行）。
+     */
+    @Schema(description = "优惠合计（支付头 cashier_discount_amount 去重）")
+    private BigDecimal discountAmountTotal;
+
+    /**
+     * 数量合计。
+     *
+     * <p>非科室维：汇总行 {@code quantityTotal} 代数和。
+     * 按科室维：全窗<strong>已结</strong>结算人次（患者去重、净售价 &gt; 0；待结算不计；
+     * 与各科一人一科归属加总一致）。</p>
+     */
+    @Schema(description = "数量合计或按科室已结结算人次（全窗去重）")
     private BigDecimal quantityTotal;
 }

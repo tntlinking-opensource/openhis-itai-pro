@@ -14,8 +14,8 @@ import com.zxplat.application.mrms.inpatientemr.request.SubmitInpatientDocumentA
 import com.zxplat.application.shared.encounter.EncounterContextReader;
 import com.zxplat.application.shared.financial.EncounterContractDisplayAssembler;
 import com.zxplat.application.shared.financial.EncounterInsutypeDisplayAssembler;
-import com.zxplat.application.shared.inpatient.AdmissionPrimaryDiagnosisAssembler;
 import com.zxplat.application.shared.inpatient.BusinessDischargeTimeResolver;
+import com.zxplat.application.shared.mrms.InpatientCaseAutoSubmitArchiveSettingResolver;
 import com.zxplat.application.shared.mrms.MrmsClinicalCaseArchiveSupport;
 import com.zxplat.application.shared.pagination.PagedResultBuilder;
 import com.zxplat.application.shared.validator.MrmsOperatorResolver;
@@ -25,6 +25,7 @@ import com.zxplat.domain.administration.encounter.queries.model.InpatientEncount
 import com.zxplat.domain.administration.patient.entity.Patient;
 import com.zxplat.domain.administration.patient.service.PatientQueryService;
 import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
+import com.zxplat.domain.mrms.caserecord.queries.model.HomepageAdmissionDischargeDiagnosisQueryModel;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordQueryService;
 import com.zxplat.domain.share.constants.InpatientRegistrationConstants;
 import com.zxplat.domain.share.constants.MrmsConstants;
@@ -41,6 +42,7 @@ import com.zxplat.framework.core.application.dto.PagedResult;
 import com.zxplat.framework.core.application.exception.BusinessException;
 import com.zxplat.framework.core.application.exception.ValidationException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 
@@ -75,7 +77,11 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
  *
  * <p>前端编辑门禁：同入院科室大夫可写；已「归档病例」只读；
  * 「归档病例 / 解档病例」仅 {@code ROLE_MRMS_ADMIN}。</p>
+ *
+ * <p>提交归档与系统设置 {@code inpatientCaseAutoSubmitArchiveSwitch} 配合：手工提交始终允许；
+ * 开关开启时另由 Job 在结算满 72 小时自动提交草稿文书与病案主档。</p>
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class MrmsInpatientEmrQueryAppService {
@@ -94,9 +100,6 @@ public class MrmsInpatientEmrQueryAppService {
 
     /** 患者读侧。 */
     private final PatientQueryService patientQueryService;
-
-    /** 入院主诊断快照解析。 */
-    private final AdmissionPrimaryDiagnosisAssembler admissionPrimaryDiagnosisAssembler;
 
     /** 合同展示名装配。 */
     private final EncounterContractDisplayAssembler encounterContractDisplayAssembler;
@@ -118,6 +121,9 @@ public class MrmsInpatientEmrQueryAppService {
 
     /** 业务出院时间（出院医嘱计划时间优先）。 */
     private final BusinessDischargeTimeResolver businessDischargeTimeResolver;
+
+    /** 住院病例自动提交归档开关（与 Job 同口径；手工提交不因关闭而拒绝）。 */
+    private final InpatientCaseAutoSubmitArchiveSettingResolver inpatientCaseAutoSubmitArchiveSettingResolver;
 
     /**
      * 分页检索住院病例（以住院就诊为行；已建档则回填病案号/状态）。
@@ -166,6 +172,9 @@ public class MrmsInpatientEmrQueryAppService {
         }
         Map<Long, LocalDateTime> businessDscgByEncounter =
                 businessDischargeTimeResolver.mapByEncounterIds(encounterIds, endTimeByEncounter);
+        // Pre：本页病案首页入/出院主诊（列表两列真源；禁止互抄）
+        Map<Long, HomepageAdmissionDischargeDiagnosisQueryModel> homepageDxByEncounter =
+                caseRecordQueryService.mapHomepageAdmissionDischargeDiagnosisByEncounterIds(encounterIds);
         String deptFilter = trimToNull(request.getAdmCatyName());
         Long attendingFilter = request.getAttendingPractitionerId();
         // Asm：就诊行 → 列表 DTO；科室/主治本页内存过滤（底层无对应下推字段）
@@ -182,10 +191,13 @@ public class MrmsInpatientEmrQueryAppService {
             if (ctx.getPatientId() != null) {
                 patient = patientById.get(ctx.getPatientId());
             }
-            AdmissionPrimaryDiagnosisAssembler.PrimaryDiagnosisDisplay primary =
-                    admissionPrimaryDiagnosisAssembler.resolvePrimaryDiagnosis(ctx.getDiagnosisJson());
-            InpatientEmrListItemDto item =
-                    inpatientEmrListMapper.fromInpatientContext(ctx, caseRecord, patient, primary);
+            // Asm：入院诊断 = 首页 admission_main；出院诊断 = discharge_main（无则 Mapper 回落主档）
+            String admissionMainDiagName = this.resolveHomepageAdmissionMainDiagName(
+                    homepageDxByEncounter, ctx.getEncounterId());
+            String dischargeMainDiagName = this.resolveHomepageDischargeMainDiagName(
+                    homepageDxByEncounter, ctx.getEncounterId());
+            InpatientEmrListItemDto item = inpatientEmrListMapper.fromInpatientContext(
+                    ctx, caseRecord, patient, admissionMainDiagName, dischargeMainDiagName);
             // 列表出院时间：业务真源覆盖
             if (ctx.getEncounterId() != null && businessDscgByEncounter.containsKey(ctx.getEncounterId())) {
                 item.setDscgTime(businessDscgByEncounter.get(ctx.getEncounterId()));
@@ -235,13 +247,18 @@ public class MrmsInpatientEmrQueryAppService {
     /**
      * 单份住院文书提交归档（IF-MRMS-IEMR-03）。
      *
-     * <p><strong>增量</strong>：不改动 {@link #archiveClinicalCase}/{@link #unarchiveClinicalCase}。</p>
+     * <p><strong>增量</strong>：不改动 {@link #archiveClinicalCase}/{@link #unarchiveClinicalCase}。
+     * 查询 {@code inpatientCaseAutoSubmitArchiveSwitch} 配合自动提交 Job；手工提交不因开关关闭拒绝。</p>
      *
      * @param request 文书主键
      */
     public void submitDocumentArchive(SubmitInpatientDocumentArchiveRequest request) {
-        // Gate：EMR 归档 SPI 可用 + 文书主键 + 登录操作人
+        // Gate：EMR 归档 SPI 可用 + 文书主键 + 登录操作人；读取自动提交开关配合 Job
         assertArchiveWorkflowEnabled();
+        boolean autoSubmitEnabled = inpatientCaseAutoSubmitArchiveSettingResolver.isEnabled();
+        if (autoSubmitEnabled) {
+            log.debug("住院自动提交归档已开启；本次为手工单份提交");
+        }
         if (request == null || request.getDocumentId() == null) {
             throw new ValidationException("文书主键不能为空");
         }
@@ -260,11 +277,17 @@ public class MrmsInpatientEmrQueryAppService {
     /**
      * 批量住院文书提交归档（IF-MRMS-IEMR-04）。
      *
+     * <p>查询自动提交开关配合 Job；手工批量提交不因开关关闭拒绝。</p>
+     *
      * @param request 文书 id 列表
      */
     public void submitDocumentArchiveBatch(SubmitInpatientDocumentArchiveBatchRequest request) {
-        // Gate：EMR 可用 + 列表非空
+        // Gate：EMR 可用 + 列表非空；读取自动提交开关配合 Job
         assertArchiveWorkflowEnabled();
+        boolean autoSubmitEnabled = inpatientCaseAutoSubmitArchiveSettingResolver.isEnabled();
+        if (autoSubmitEnabled) {
+            log.debug("住院自动提交归档已开启；本次为手工批量提交");
+        }
         if (request == null || request.getDocumentIds() == null || request.getDocumentIds().isEmpty()) {
             throw new ValidationException("文书主键列表不能为空");
         }
@@ -449,6 +472,56 @@ public class MrmsInpatientEmrQueryAppService {
             return "离休";
         }
         return null;
+    }
+
+    /**
+     * 从本页首页入出院诊断投影取入院主诊名称。
+     *
+     * <p>真源为病案首页 {@code admission_main}（无则领域侧可回落 {@code admission_other}）；
+     * 无投影或缺入院侧时返回 null——<strong>禁止</strong>用出院诊断顶上。</p>
+     *
+     * @param homepageDxByEncounter 本页就诊 → 首页入出院主诊投影
+     * @param encounterId           住院就诊主键；可空
+     * @return 入院主诊断名称；无则 null
+     */
+    private String resolveHomepageAdmissionMainDiagName(
+            Map<Long, HomepageAdmissionDischargeDiagnosisQueryModel> homepageDxByEncounter,
+            Long encounterId) {
+        // 无就诊键无法取首页诊断
+        if (encounterId == null || homepageDxByEncounter == null || homepageDxByEncounter.isEmpty()) {
+            return null;
+        }
+        HomepageAdmissionDischargeDiagnosisQueryModel homepageDx = homepageDxByEncounter.get(encounterId);
+        // 本就诊无首页投影（未建档或两侧皆空）
+        if (homepageDx == null) {
+            return null;
+        }
+        return trimToNull(homepageDx.getAdmissionDiagnosisText());
+    }
+
+    /**
+     * 从本页首页入出院诊断投影取出院主诊名称。
+     *
+     * <p>真源为病案首页 {@code discharge_main}（无则领域侧可回落 {@code discharge_other}）；
+     * 无投影或缺出院侧时返回 null，由 Mapper 回落主档冗余或留空——<strong>禁止</strong>用入院诊断顶上。</p>
+     *
+     * @param homepageDxByEncounter 本页就诊 → 首页入出院主诊投影
+     * @param encounterId           住院就诊主键；可空
+     * @return 出院主诊断名称；无则 null
+     */
+    private String resolveHomepageDischargeMainDiagName(
+            Map<Long, HomepageAdmissionDischargeDiagnosisQueryModel> homepageDxByEncounter,
+            Long encounterId) {
+        // 无就诊键无法取首页诊断
+        if (encounterId == null || homepageDxByEncounter == null || homepageDxByEncounter.isEmpty()) {
+            return null;
+        }
+        HomepageAdmissionDischargeDiagnosisQueryModel homepageDx = homepageDxByEncounter.get(encounterId);
+        // 本就诊无首页投影（未建档或两侧皆空）
+        if (homepageDx == null) {
+            return null;
+        }
+        return trimToNull(homepageDx.getDischargeDiagnosisText());
     }
 
     /**

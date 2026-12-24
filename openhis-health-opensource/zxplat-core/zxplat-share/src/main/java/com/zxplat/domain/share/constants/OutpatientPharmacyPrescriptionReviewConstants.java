@@ -24,7 +24,7 @@ public interface OutpatientPharmacyPrescriptionReviewConstants {
     /** 写入口参数非法（EX-PRV-200）。 */
     String EX_PRV_200 = "EX-PRV-200";
 
-    /** 处方未发药不可点评（EX-PRV-201）。 */
+    /** 处方不存在或无可评门诊药品行（EX-PRV-201；与发药态无关）。 */
     String EX_PRV_201 = "EX-PRV-201";
 
     /** 已存在有效点评（EX-PRV-202）。 */
@@ -39,8 +39,8 @@ public interface OutpatientPharmacyPrescriptionReviewConstants {
     /** 自动点评写库失败（EX-PRV-205）。 */
     String EX_PRV_205 = "EX-PRV-205";
 
-    /** 导出行数上限。 */
-    int EXPORT_MAX_ROWS = 10000;
+    /** 导出行数上限（与 {@link ExportLimitConstants#EXPORT_MAX_ROWS} 统一）。 */
+    int EXPORT_MAX_ROWS = ExportLimitConstants.EXPORT_MAX_ROWS;
 
     /** Office Open XML 电子表格 MIME。 */
     String XLSX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -68,4 +68,11 @@ public interface OutpatientPharmacyPrescriptionReviewConstants {
 
     /** 批量映射有效点评建议上限（软提示口径，不强制截断）。 */
     int MAP_ACTIVE_SUGGESTED_MAX = 200;
+
+    /**
+     * 点评记录页「随机抽取」固定样本量（张）。
+     *
+     * <p>命中不足该数时返回全部命中；超过则按种子洗牌后截取。</p>
+     */
+    int RANDOM_SAMPLE_SIZE = 100;
 }

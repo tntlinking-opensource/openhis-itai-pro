@@ -20,6 +20,12 @@ public class ListPractitionersRequest {
     @Schema(description = "科室ID")
     private Long organizationId;
 
+    /**
+     * 号源类型主键；传入时仅返回可接诊该号源的医师（改科室/医生弹窗与 BR-REG-014 同口径）。
+     */
+    @Schema(description = "号源类型ID（可选；传入则按医师可接诊号源收窄）")
+    private Long healthcareServiceId;
+
     /** 检索关键字。 */
     @Schema(description = "关键字")
     private String keyword;

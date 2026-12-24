@@ -4,6 +4,7 @@
  */
 package com.zxplat.starter.config;
 
+import com.zaxxer.hikari.HikariDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -106,8 +107,38 @@ public class ApplicationInitializer {
 
         logger.info("🏥 健康检查: {}/actuator/health", baseUrl);
         logger.info("👤 默认管理员: admin / Admin@123456");
+        // 启动即打印实际池上限，避免「yml 写了 50、进程仍是默认 10」长期误判
+        this.logHikariPoolSizes();
         logger.info("========================================");
         logger.info("");
+    }
+
+    /**
+     * 打印全部 {@link HikariDataSource} 的实际 maximumPoolSize（含主库与旁路库）。
+     */
+    private void logHikariPoolSizes() {
+        try {
+            Map<String, HikariDataSource> pools = applicationContext.getBeansOfType(HikariDataSource.class);
+            if (pools == null || pools.isEmpty()) {
+                logger.warn("🔌 未发现 HikariDataSource Bean，无法确认连接池上限");
+                return;
+            }
+            for (Map.Entry<String, HikariDataSource> entry : pools.entrySet()) {
+                HikariDataSource ds = entry.getValue();
+                if (ds == null) {
+                    continue;
+                }
+                logger.info(
+                    "🔌 Hikari[{}] maximumPoolSize={}, minimumIdle={}, jdbcUrl={}",
+                    entry.getKey(),
+                    ds.getMaximumPoolSize(),
+                    ds.getMinimumIdle(),
+                    ds.getJdbcUrl()
+                );
+            }
+        } catch (Exception e) {
+            logger.warn("🔌 读取 Hikari 连接池配置失败: {}", e.getMessage());
+        }
     }
 
     /**

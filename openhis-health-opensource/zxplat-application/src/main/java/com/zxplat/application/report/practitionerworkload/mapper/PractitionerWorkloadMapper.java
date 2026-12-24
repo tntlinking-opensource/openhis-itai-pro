@@ -4,6 +4,7 @@
  */
 package com.zxplat.application.report.practitionerworkload.mapper;
 
+import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadDepartmentSettlementRowDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadDetailLineDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadExportRowDto;
 import com.zxplat.application.report.practitionerworkload.dto.PractitionerWorkloadFinTypeRowDto;
@@ -74,12 +75,13 @@ public interface PractitionerWorkloadMapper {
     /**
      * 汇总装配 → 汇总响应。
      *
-     * @param encounterScope    回显就诊范围
-     * @param organizationId    已选科室 id；未选为 null
-     * @param organizationName  已选科室名；未选为 null
-     * @param finTypeRows       fin_type 行
-     * @param registrationRows  号源行
-     * @param summaryTotals     页脚合计
+     * @param encounterScope             回显就诊范围
+     * @param organizationId             已选科室 id；未选为 null
+     * @param organizationName           已选科室名；未选为 null
+     * @param finTypeRows                fin_type 行
+     * @param registrationRows           号源行
+     * @param summaryTotals              页脚合计
+     * @param departmentSettlementRows   各科室结算人次；可空
      * @return 汇总响应
      */
     QueryPractitionerWorkloadSummaryResponse toQueryPractitionerWorkloadSummaryResponse(
@@ -88,7 +90,8 @@ public interface PractitionerWorkloadMapper {
         String organizationName,
         List<PractitionerWorkloadFinTypeRowDto> finTypeRows,
         List<PractitionerWorkloadRegistrationRowDto> registrationRows,
-        PractitionerWorkloadSummaryTotalsDto summaryTotals);
+        PractitionerWorkloadSummaryTotalsDto summaryTotals,
+        List<PractitionerWorkloadDepartmentSettlementRowDto> departmentSettlementRows);
 
     /**
      * 明细分页 → 分页响应。

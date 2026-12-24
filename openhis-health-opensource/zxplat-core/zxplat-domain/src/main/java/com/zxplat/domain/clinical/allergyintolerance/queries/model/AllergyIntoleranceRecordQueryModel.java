@@ -49,6 +49,8 @@ public class AllergyIntoleranceRecordQueryModel {
     private String note;
     /** 发生时间。 */
     private LocalDateTime onsetDateTime;
+    /** 结束/末次反应时间（皮试登记页结束时间）。 */
+    private LocalDateTime lastReactionOccurrence;
     /** 记录者（执行护士）主键。 */
     private Long practitionerId;
     /** 断言者（核对护士）主键。 */

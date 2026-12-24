@@ -11,11 +11,9 @@ export interface OutpatientDispenseQueuePollConfig {
   intervalMs: number;
 }
 
-/** 国基院点默认开启；其它院点关闭（仍可被 overrides 覆盖） */
-const projectId = String(import.meta.env.VITE_ZXPLAT_PROJECT ?? '').trim();
-
+/** 产品默认关闭；需开启的院点用 `#/` override 本文件。 */
 export const OUTPATIENT_DISPENSE_QUEUE_POLL: OutpatientDispenseQueuePollConfig = {
-  enabled: projectId === 'H22010202493',
+  enabled: false,
   /** 与护士站联调间隔一致；验收后改回 15_000 */
   intervalMs: 5_000,
 };

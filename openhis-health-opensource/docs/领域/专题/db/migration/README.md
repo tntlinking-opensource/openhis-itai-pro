@@ -23,7 +23,8 @@
 | V10 | `health/V10__seed_platform.sql` | core | platform 种子（术语/菜单/打印模板等全量最终态；**含 ddd_unit**） |
 | **peis V1–V2** | `peis/V1__…` / `V2__…` | **`flyway_schema_history_peis`** | 全部 `peis_*` DDL + 菜单/打印种子 **最终态**（禁止 V3+ 增补；开关 `zxplat.modules.peis.enabled`） |
 | V11–V26 | `health-dev/V11__…` … `V26__…` | **dev** | 仅开发演示数据（与 core 分 history，版本号可重叠） |
-| V99 | `health-final/V99__…` | core | `whale_sequence` 同步 |
+| V99 | `health-final/V99__seed_zxplat_sequence.sql` | core | `zxplat_sequence` 同步 |
+| V100 | `health-final/V100__med_medication_definition_one_retreat_two_anti_flag.sql` | core | 药典一退两抗列（存量 `ADD COLUMN IF NOT EXISTS`；新库已在 V5） |
 
 > **同 location 禁止同版本双文件**（否则启动报 `Found more than one migration with version N`）。  
 > 核心 **无 V11+**：**禁止**再往 `health/` 放增补文件；新变更改 V1–V10（清库重建），或另定迁移策略。  
@@ -36,7 +37,10 @@
 > **2026-09-15**：health **V11–V32 增补已合入基线后删除**（`adm_device`/`cus_specimen_tube_merge`→V2/V7；`print_count`→V3；报表索引→各域 DDL；病案首页扩列终态→V9；菜单/打印/术语/settings→V10）。已跑旧 V11–V32 的库须 **删库重建**。  
 > **2026-09-15 扩展模块 squash**：`peis`→仅 V1+V2（原 V3–V6 合入）；`booking`→V1+V2（原 V3–V6 合入）；`unionpay_bpc` `paid_amt_fen`→V1；`elep` 开方上下文列→V1（删 V2）；`campus` 菜单→V2（V4 仍为 DEV 联调种子）。  
 > **2026-10-18**：health **V11–V20 增补已合入基线后删除**（`mrms_homepage_icu/bld`→V9；`ICU_TYPE`/`patn_rlts` 01/02/`ip-dispenseSummary-print` 终态→V10；`charge_intent`→V2；护士站队列 tenant 索引→V2/V3/V5/V6）。已跑旧 V11–V20 的库须 **删库重建**。  
-> **2026-10-18 扩展模块/院点 squash**：`chs`→仅 V1（`uk_yb_ip_fee_upload_feedetl`）；`emr`→V1–V5（原 V6 归档/编辑申请合入 V1）；`msfx`→V1+V2（原 V3 顶级菜单合入 V2）；`pacs`→V1 DDL + V2 打印种子；`wi`→仅 V1；`project-H22010202493`→仅 V1。已跑旧增量的库须对应 history **删库重建**。
+> **2026-10-18 扩展模块/院点 squash**：`chs`→仅 V1（`uk_yb_ip_fee_upload_feedetl`）；`emr`→V1–V5（原 V6 归档/编辑申请合入 V1）；`msfx`→V1+V2（原 V3 顶级菜单合入 V2）；`pacs`→V1 DDL + V2 打印种子；`wi`→仅 V1；`project-H22010202493`→仅 V1。已跑旧增量的库须对应 history **删库重建**。  
+> **2026-11-12**：health **V11/V12/V29–V32 增补已合入基线后删除**（皮试/结算记录菜单、ELEP 药师审方与调用日志→V10；`correction_of_id`→V6；**门诊导诊工作台 V31 废弃不入基线**）。已跑旧增量的库须 **删库重建**。  
+> **2026-11-29**：health **V11–V18/V20–V21/V102–V103 增补已合入基线后删除**：`ethnic_medicine_type_code`→V5；货位列→V5/V6/V7；`requested_refund_quantity`→V2；医技队列索引→V2；`chs_upload_error`/`settle_upload_error`/`err_msg`→TEXT（V9）；`item_json`/`doc_kind`→V3；`cus_kind_def_org` 终态→V7（无中间表 `doc_kind_def`、无医院 CROSS JOIN 种子）；货位分配/医技工作量/dockind 菜单→V10。**刻意未搬**：V12 `zxplat_sequence` 数据修复；V20 EAV→JSON 存量回填；V21 `doc_kind='RECORD'` 回填（空库重建无存量）。已跑旧增量的库须 **删库重建**。  
+> **2026-11-29 院点 squash**：`project-H15050200021`→仅 V1（原 V6 机构名「蒙医」终态 + V7 单据种类 RECORD/ASSESSMENT/GLUCOSE）；`project-H22010202493`→仅 V1（原 V2 单据种类 RECORD/DRAINAGE）。已跑旧院点增量的库须对应 history **删库重建**。
 
 扩展模块（peis / booking / chs / emr 等）各自脚本 + history；院点差异见 `whale-project/.../project-H22010402403/`。
 

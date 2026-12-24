@@ -33,7 +33,7 @@ import { useCompactViewport } from '#/composables/use-compact-viewport';
 import { usePrintClientWarmup } from '#/composables/use-print-client-warmup';
 import { PHARMACY_DISPENSE_SIDEBAR_WIDTH_PX } from '#/constants/layout/viewport-breakpoints';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
-import { formatLocalDateYmd } from '#/utils/format/date-range-quick';
+import { formatLocalDateYmd, getDateRangeQuick } from '#/utils/format/date-range-quick';
 import {
   DISPENSE_TRACE_CACHE_SCENE,
   readDispenseTraceCache,
@@ -72,7 +72,13 @@ import {
   isBatchDispenseActionableStatus,
   PENDING_DISPENSE_STATUS_FILTER,
 } from './services/dispense-batch-workflow';
-import { filterInventoryByLockedPharmacy } from './services/dispense-lot-pick';
+import {
+  filterInventoryByLockedPharmacy,
+  isInventoryPickInOptions,
+  resolveFifoInventoryPickValue,
+  resolveLotPickOptionsForDispenseLine,
+} from './services/dispense-lot-pick';
+import { loadActiveStoreOptionsByPharmacyIds } from './services/dispense-store-pick';
 import { decodeInventoryPick, encodeInventoryPick } from './services/inventory-pick-codec';
 import {
   mapPendingQueueRowToPatient,
@@ -100,8 +106,11 @@ const leftAsideWidthPx = pickPreset(PHARMACY_DISPENSE_SIDEBAR_WIDTH_PX);
 const leftTrack = computed(() => `${leftAsideWidthPx.value}px`);
 
 const keyword = ref('');
-const today = formatLocalDateYmd();
-const queueDateRange = ref<[string, string] | null>([today, today]);
+/** 发药队列默认近一周（筛结算 ChargeItem.entered_date） */
+const QUEUE_DEFAULT_SPAN_DAYS = 7;
+const queueDateRange = ref<[string, string] | null>(
+  getDateRangeQuick({ strategy: 'rolling-days', spanDays: QUEUE_DEFAULT_SPAN_DAYS }),
+);
 const selectedPatientId = ref<null | string>(null);
 const activeRxKind = ref<'herbal' | 'western'>('western');
 const rxKindBadgeCounts = ref<DispenseRxKindBadgeCounts>({ western: 0, herbal: 0 });
@@ -126,6 +135,12 @@ const traceScanDialogLines = ref<DispensePrescriptionItemRow[]>([]);
 const traceCodeByLineId = ref<Record<string, string>>({});
 /** 表格每行选中的库房×批号（仅待发且有 inventory 候选时出现下拉） */
 const inventoryPickByLineId = ref<Record<string, string>>({});
+/** 表格每行选中的发放货位（库房启用货位时） */
+const storePickByLineId = ref<Record<string, string>>({});
+/** 发放库房 id → 启用货位下拉 */
+const locationStoreOptionsByPharmacyId = ref<
+  Record<string, { label: string; value: string }[]>
+>({});
 
 const OUTPATIENT_TRACE_CACHE_SCENE = DISPENSE_TRACE_CACHE_SCENE.outpatient;
 
@@ -191,7 +206,10 @@ function normalizeQueueDay(raw: Date | null | string | undefined): string {
 
 const prescriptionBlocks = computed(() => {
   if (!selectedPatientId.value) return [];
-  return mapSlipRowsToPrescriptionBlocks(slipRows.value);
+  return mapSlipRowsToPrescriptionBlocks(
+    slipRows.value,
+    locationStoreOptionsByPharmacyId.value,
+  );
 });
 
 const prescriptionList = computed(() => flattenPrescriptionBlocks(prescriptionBlocks.value));
@@ -306,7 +324,30 @@ async function fetchQueuePatients(options?: { silentPoll?: boolean }) {
   return rows.map((r) => mapPendingQueueRowToPatient(r));
 }
 
-/** 按时间范围、队列类型与关键字拉取就诊队列 */
+/**
+ * 队列刷新成功后：当前选中就诊仍在新队列中时，同步重拉 IF-OPP-03 明细与笺面。
+ * 解决同诊后续缴费晋升的处方仍卡在旧 slip（局部刷新只见 1 张、整页 F5 才全）的问题。
+ *
+ * @param queueList 本轮新队列；选中人不在其中则跳过（交由 filteredQueuePatients watch 清选中）
+ * @param options.silent 静默轮询：不闪 loading，失败保留上一帧明细
+ */
+async function refreshSelectedEncounterAfterQueueReload(
+  queueList: DispenseQueuePatient[],
+  options?: { silent?: boolean },
+) {
+  const enc = selectedPatientId.value;
+  if (!enc) {
+    return;
+  }
+  // 选中就诊已不在新队列：不再拉明细，避免用过期 encounter 覆盖
+  if (!queueList.some((p) => p.id === enc)) {
+    return;
+  }
+  await reloadEncounterSlipsFromServer(false, options);
+  await loadAllPrescriptionBlocksForSheet(options);
+}
+
+/** 按时间范围、队列类型与关键字拉取就诊队列；成功后若仍选中就诊则同步重拉处方明细 */
 async function reloadQueue() {
   const seq = ++queueRequestSeq;
   queueLoading.value = true;
@@ -315,7 +356,10 @@ async function reloadQueue() {
     if (seq !== queueRequestSeq) {
       return;
     }
-    queuePatients.value = list ?? [];
+    const next = list ?? [];
+    queuePatients.value = next;
+    // 手动刷新/搜索：当前人仍在队列时一并重拉明细与笺面
+    await refreshSelectedEncounterAfterQueueReload(next);
   } catch {
     if (seq !== queueRequestSeq) {
       return;
@@ -331,7 +375,7 @@ async function reloadQueue() {
 
 /**
  * 静默重拉当前筛选下的患者队列（无 loading、失败保留上一帧）。
- * 选中患者仍在列表中时不改 selectedPatientId。
+ * 选中患者仍在列表中时不改 selectedPatientId，并静默重拉其处方明细。
  */
 async function silentReloadQueue() {
   if (queueLoading.value || batchSubmitting.value) {
@@ -344,6 +388,8 @@ async function silentReloadQueue() {
       return;
     }
     queuePatients.value = list;
+    // 静默轮询：当前人仍在队列时无 loading 重拉明细，避免同诊后缴处方卡旧帧
+    await refreshSelectedEncounterAfterQueueReload(list, { silent: true });
   } catch {
     // 轮询失败静默忽略，保留上一帧队列与选中
   }
@@ -366,8 +412,23 @@ function applySlipRowsForActiveKind(all: EncounterMedicationDispenseSlipRowDto[]
 /**
  * 拉取当前就诊发放明细（单次请求）：更新角标缓存，并按需切换默认 tab 或刷新当前 tab 列表。
  * @param resetRxKind 切换就诊/队列范围时为 true，按数据推断默认中西药 tab
+ * @param options.silent 静默重拉：不闪 loading；失败保留上一帧（供队列轮询）
  */
-async function reloadEncounterSlipsFromServer(resetRxKind = false) {
+/** 按 slip 行上的发放库房刷新货位下拉缓存 */
+async function refreshLocationStoreOptionsForSlips(
+  slipList: EncounterMedicationDispenseSlipRowDto[],
+) {
+  const locationIds = slipList
+    .map((r) => String(r.dispenseLocationId ?? '').trim())
+    .filter(Boolean);
+  locationStoreOptionsByPharmacyId.value =
+    await loadActiveStoreOptionsByPharmacyIds(locationIds);
+}
+
+async function reloadEncounterSlipsFromServer(
+  resetRxKind = false,
+  options?: { silent?: boolean },
+) {
   const enc = selectedPatientId.value;
   if (!enc) {
     allSlipRowsForEncounter.value = [];
@@ -375,7 +436,10 @@ async function reloadEncounterSlipsFromServer(resetRxKind = false) {
     rxKindBadgeCounts.value = { western: 0, herbal: 0 };
     return;
   }
-  slipLoading.value = true;
+  const silent = options?.silent === true;
+  if (!silent) {
+    slipLoading.value = true;
+  }
   try {
     const dispenseStatusEnumIn =
       queueScope.value === 'pending' ? [...PENDING_DISPENSE_STATUS_FILTER] : ['COMPLETED'];
@@ -388,6 +452,7 @@ async function reloadEncounterSlipsFromServer(resetRxKind = false) {
     const { content: slipList } =
       parsePagedRowsFromApiData<EncounterMedicationDispenseSlipRowDto>(res);
     allSlipRowsForEncounter.value = slipList;
+    await refreshLocationStoreOptionsForSlips(slipList);
     const summary = computeRxKindSummaryFromSlips(slipList);
     rxKindBadgeCounts.value = summary.badgeCounts;
     if (resetRxKind && summary.defaultKind !== activeRxKind.value) {
@@ -396,10 +461,15 @@ async function reloadEncounterSlipsFromServer(resetRxKind = false) {
       applySlipRowsForActiveKind(slipList);
     }
   } catch {
-    allSlipRowsForEncounter.value = [];
-    slipRows.value = [];
+    // 静默轮询失败保留上一帧；手动刷新失败才清空，避免误显示空方
+    if (!silent) {
+      allSlipRowsForEncounter.value = [];
+      slipRows.value = [];
+    }
   } finally {
-    slipLoading.value = false;
+    if (!silent) {
+      slipLoading.value = false;
+    }
   }
 }
 
@@ -416,6 +486,7 @@ function clearRxWorkbenchTransientState() {
   selectedPrescriptionId.value = null;
   traceCodeByLineId.value = {};
   inventoryPickByLineId.value = {};
+  storePickByLineId.value = {};
   void nextTick(() => {
     rxCenterRef.value?.clearRxTableSelection();
   });
@@ -431,6 +502,7 @@ function persistDispenseTraceCacheForEncounter(encounterId: string): void {
     snap: {
       traceCodeByLineId: { ...traceCodeByLineId.value },
       inventoryPickByLineId: { ...inventoryPickByLineId.value },
+      storePickByLineId: { ...storePickByLineId.value },
     },
   });
 }
@@ -445,6 +517,10 @@ function restoreDispenseTraceCacheForEncounter(encounterId: string): void {
   if (snap.inventoryPickByLineId) {
     inventoryPickByLineId.value = { ...snap.inventoryPickByLineId };
   }
+  // 货位与批号编码成对恢复，避免空货位过滤后 ElSelect 把 JSON 搂出来
+  if (snap.storePickByLineId) {
+    storePickByLineId.value = { ...snap.storePickByLineId };
+  }
 }
 
 /** 当前就诊有变更时防抖落盘（扫码/选库房后误切菜单可恢复） */
@@ -454,7 +530,8 @@ const debouncedPersistCurrentDispenseTrace = useDebounceFn(() => {
   // 空态不落盘：换患者先清空内存时，避免误删新就诊已有 session 缓存
   if (
     Object.keys(traceCodeByLineId.value).length === 0 &&
-    Object.keys(inventoryPickByLineId.value).length === 0
+    Object.keys(inventoryPickByLineId.value).length === 0 &&
+    Object.keys(storePickByLineId.value).length === 0
   ) {
     return;
   }
@@ -482,6 +559,11 @@ function clearTransientStateForDispensedLines(lineIds: string[]) {
     if (!idSet.has(id)) nextPick[id] = pick;
   }
   inventoryPickByLineId.value = nextPick;
+  const nextStore: Record<string, string> = {};
+  for (const [id, store] of Object.entries(storePickByLineId.value)) {
+    if (!idSet.has(id)) nextStore[id] = store;
+  }
+  storePickByLineId.value = nextStore;
   // 同步 session：已发行从缓存剔除
   const enc = String(selectedPatientId.value ?? '').trim();
   if (enc) {
@@ -494,32 +576,21 @@ function clearTransientStateForDispensedLines(lineIds: string[]) {
 }
 
 /**
- * 库存下拉默认值：优先对齐发放行库位+批号（选项已锁本库）。
+ * 批号下拉默认值：对齐开药 FIFO 批号+货位（单框；下拉为本库全部）。
  *
  * @param row 展开后的发药明细行
  * @returns 选项 value；无候选时 undefined
  */
 function resolveDefaultInventoryPickValue(row: DispensePrescriptionItemRow): string | undefined {
-  const opts = row.inventoryPickOptions;
-  if (!opts?.length) return undefined;
-  const lotRaw = (row.batchNo ?? '').trim();
-  const lot = lotRaw && lotRaw !== '—' ? lotRaw : '';
-  // 先按行上已锚定批号对齐
-  if (lot) {
-    for (const opt of opts) {
-      try {
-        const decoded = decodeInventoryPick(opt.value);
-        if ((decoded.lotNumber ?? '') === lot) return opt.value;
-      } catch {
-        /* 非法编码跳过 */
-      }
-    }
-  }
-  return opts[0]?.value;
+  const opts = row.locationStorePickEnabled
+    ? resolveLotPickOptionsForDispenseLine(row)
+    : row.inventoryPickOptions;
+  return resolveFifoInventoryPickValue(opts, row.batchNo, row.locationStoreId);
 }
 
 /**
  * 将处方块行的批号默认选中合并进 inventoryPickByLineId（笺面全量 / 当前 tab 共用）。
+ * 默认回显开药 FIFO；失配/无候选时清掉陈旧编码，避免笺面露 JSON。
  *
  * @param lines 处方明细行
  */
@@ -527,21 +598,41 @@ function mergeDefaultInventoryPicksFromLines(
   lines: {
     id: string;
     batchNo?: string;
+    locationStoreId?: string;
     dispenseLocationId?: string;
+    inventoryCandidates?: DispensePrescriptionItemRow['inventoryCandidates'];
     inventoryPickOptions?: DispensePrescriptionItemRow['inventoryPickOptions'];
+    locationStorePickEnabled?: boolean;
+    packageSplitRatioText?: string;
+    packageUnitCode?: string;
+    packageUnitRatio?: number;
+    splitUnitCode?: string;
+    unitCode?: string;
+    unitText?: string;
+    doseUnitCode?: string;
+    doseUnitText?: string;
   }[],
 ) {
   if (lines.length === 0) return;
   const next = { ...inventoryPickByLineId.value };
   for (const line of lines) {
-    const opts = line.inventoryPickOptions;
-    if (!opts?.length) continue;
-    const prev = next[line.id];
+    const row = line as DispensePrescriptionItemRow;
+    const opts = row.locationStorePickEnabled
+      ? resolveLotPickOptionsForDispenseLine(row)
+      : row.inventoryPickOptions;
+    if (!opts?.length) {
+      delete next[row.id];
+      continue;
+    }
+    const prev = next[row.id];
     // 已选手动选择且仍在候选内则保留
-    if (prev && opts.some((o) => o.value === prev)) continue;
-    const keep = resolveDefaultInventoryPickValue(line as DispensePrescriptionItemRow);
-    if (!keep) continue;
-    next[line.id] = keep;
+    if (prev && isInventoryPickInOptions(opts, prev)) continue;
+    const keep = resolveDefaultInventoryPickValue(row);
+    if (!keep) {
+      delete next[row.id];
+      continue;
+    }
+    next[row.id] = keep;
   }
   inventoryPickByLineId.value = next;
 }
@@ -564,7 +655,7 @@ watch(selectedPatientId, (enc, prevEnc) => {
 });
 
 watch(
-  [traceCodeByLineId, inventoryPickByLineId],
+  [traceCodeByLineId, inventoryPickByLineId, storePickByLineId],
   () => {
     debouncedPersistCurrentDispenseTrace();
   },
@@ -598,12 +689,14 @@ watch(
       if (!currentIds.has(id)) next[id] = pick;
     }
     for (const row of list) {
-      const opts = row.inventoryPickOptions;
+      const opts = row.locationStorePickEnabled
+        ? resolveLotPickOptionsForDispenseLine(row)
+        : row.inventoryPickOptions;
       if (!opts?.length) continue;
       const prev = inventoryPickByLineId.value[row.id];
-      // 已选手动选择且仍在候选内则保留；否则对齐发放行批号
+      // 已选手动选择且仍在候选内则保留；否则对齐开药 FIFO 批号+货位
       const keep =
-        prev && opts.some((o) => o.value === prev) ? prev : resolveDefaultInventoryPickValue(row);
+        prev && isInventoryPickInOptions(opts, prev) ? prev : resolveDefaultInventoryPickValue(row);
       if (!keep) continue;
       next[row.id] = keep;
     }
@@ -666,15 +759,16 @@ watch(queueScope, () => {
 });
 
 /** 选中卡片切换当前就诊；再次点击已选患者仍刷新处方明细（避免 ref 不变导致 watch 不触发） */
-function handleQueueCardSelect(patient: { id: string }) {
+async function handleQueueCardSelect(patient: { id: string }) {
   const id = patient.id;
   if (selectedPatientId.value === id) {
     // 再点同一人：刷新明细，但扫码先落盘再恢复，避免误触清空白扫
     persistDispenseTraceCacheForEncounter(id);
     clearRxWorkbenchTransientState();
     restoreDispenseTraceCacheForEncounter(id);
-    void reloadEncounterSlipsFromServer(false);
-    void loadAllPrescriptionBlocksForSheet();
+    // 必须先等 IF-OPP-03 写完 allSlipRows，再装笺面；并行 void 会用旧 slip 画出发药单
+    await reloadEncounterSlipsFromServer(false);
+    await loadAllPrescriptionBlocksForSheet();
     return;
   }
   selectedPatientId.value = id;
@@ -695,7 +789,7 @@ onDeactivated(() => {
   flushCurrentDispenseTraceCache();
 });
 
-/** 时间范围变更：清空时回退为当天 */
+/** 时间范围变更：清空时回退为近一周结算窗 */
 function handleQueueDateRangeChange(range: [Date | string, Date | string] | null) {
   const startDay = normalizeQueueDay(range?.[0]);
   const endDay = normalizeQueueDay(range?.[1]);
@@ -703,7 +797,10 @@ function handleQueueDateRangeChange(range: [Date | string, Date | string] | null
     queueDateRange.value = [startDay, endDay];
     return;
   }
-  queueDateRange.value = [today, today];
+  queueDateRange.value = getDateRangeQuick({
+    strategy: 'rolling-days',
+    spanDays: QUEUE_DEFAULT_SPAN_DAYS,
+  });
 }
 
 /**
@@ -730,6 +827,52 @@ function handleBatchTraceScan() {
 }
 
 /**
+ * 解析本行本次提交应带的追溯码（核发/保存配药共用，杜绝「删了又捡回旧码」）。
+ *
+ * <p>界面扫码态（{@code traceCodeByLineId}）里存在该行键时，就以界面为准：
+ * 清空后是空串，必须原样传空，绝不能回落服务端行上的旧码——否则用户删掉的旧码
+ * 会被顶回，重试发药继续按旧码做剩余盖住校验并重复报错。
+ * 界面没有该行键＝用户本次未动，回落到调用方给定值（保存配药传行上原值以保持原样）。</p>
+ *
+ * @param lineId 发放行 id
+ * @param fallback 界面未表态时的回落码；传 {@code null} 表示不改动已落库码
+ * @returns 逗号串（可能是空串＝清空）；{@code null}＝不改
+ */
+function resolveSubmittingTraceNo(lineId: string, fallback?: null | string): string | null {
+  const cache = traceCodeByLineId.value;
+  // 界面有该行：以界面为准，空串即清空
+  if (Object.prototype.hasOwnProperty.call(cache, lineId)) {
+    return String(cache[lineId] ?? '').trim();
+  }
+  // 界面无该行：用户未动，按调用方给定回落（null 表示不动已落库码）
+  return fallback ?? null;
+}
+
+/**
+ * 发药前确认弹窗读取行追溯码：与提交同口径，避免「弹窗当成未扫、提交却捡回旧码」。
+ *
+ * @param lineId 发放行 id
+ * @param row 发放行（仅在其自带展示码时参与回落）
+ * @returns 用于盖住判定的码串；空串表示该行按未扫处理
+ */
+function resolveConfirmTraceRaw(
+  lineId: string,
+  row: { traceCode?: string | undefined },
+): string {
+  const submitting = resolveSubmittingTraceNo(lineId);
+  // 界面已清空：按未扫处理，禁止再拿行上旧码判盖住
+  if (submitting !== null) {
+    return submitting;
+  }
+  const fromRow = String(row?.traceCode ?? '').trim();
+  // 行上展示占位符视为未扫
+  if (fromRow === '—') {
+    return '';
+  }
+  return fromRow;
+}
+
+/**
  * 发药前追溯码：可不扫；已扫但剩余盖不住须弹窗确认后方可继续（BR-OPP-015 / DD §7）。
  *
  * <p>用户确认「仍继续」后：保留已扫码并提交，避免扫码落库被清掉；覆盖不足仅作软提示。</p>
@@ -744,7 +887,7 @@ async function confirmTraceCodesBeforeDispense(lineIds: string[]): Promise<boole
   for (const id of lineIds) {
     const row = rowById.get(id);
     if (!row) continue;
-    const traceRaw = String(traceCodeByLineId.value[id] ?? row.traceCode ?? '').trim();
+    const traceRaw = resolveConfirmTraceRaw(id, row);
     if (!traceRaw || traceRaw === '—') continue;
     allCodes.push(...splitTraceNoCommaString(traceRaw));
   }
@@ -756,7 +899,7 @@ async function confirmTraceCodesBeforeDispense(lineIds: string[]): Promise<boole
     if (!row) continue;
     const needCount = resolveDispenseRequiredTraceCount(row);
     const opSplit = resolveDispenseOperationSplitQty(row);
-    const traceRaw = String(traceCodeByLineId.value[id] ?? row.traceCode ?? '').trim();
+    const traceRaw = resolveConfirmTraceRaw(id, row);
     // 优先剩余盖住；缺数据回落个数
     if (
       !isDispenseScannedTraceInsufficient({
@@ -796,18 +939,28 @@ async function confirmTraceCodesBeforeDispense(lineIds: string[]): Promise<boole
 /**
  * 装配处方单视图：复用当前就诊已拉好的全量 slip，再补中医诊断文案。
  * 不按中西药 tab 过滤，与原「处方查看」弹窗一致。
+ *
+ * @param options.silent 静默装配：不闪 loading、失败不弹错（供队列轮询）
  */
-async function loadAllPrescriptionBlocksForSheet(): Promise<boolean> {
+async function loadAllPrescriptionBlocksForSheet(options?: {
+  silent?: boolean;
+}): Promise<boolean> {
   const enc = selectedPatientId.value;
   if (!enc) {
     sheetViewBlocks.value = [];
     sheetTcmDiagnosisText.value = '';
     return false;
   }
+  const silent = options?.silent === true;
   const patientId = selectedPatient.value?.patientId ?? '';
-  sheetLoading.value = true;
+  if (!silent) {
+    sheetLoading.value = true;
+  }
   try {
-    sheetViewBlocks.value = mapSlipRowsToPrescriptionBlocks(allSlipRowsForEncounter.value);
+    sheetViewBlocks.value = mapSlipRowsToPrescriptionBlocks(
+      allSlipRowsForEncounter.value,
+      locationStoreOptionsByPharmacyId.value,
+    );
     // 队列若尚未带 genderEnumText，回落用明细行后端文案（禁止前端按 code 翻译）
     const genderText = allSlipRowsForEncounter.value
       .map((r) => r.genderEnumText?.trim() ?? '')
@@ -823,12 +976,17 @@ async function loadAllPrescriptionBlocksForSheet(): Promise<boolean> {
       : '';
     return sheetViewBlocks.value.length > 0;
   } catch {
-    sheetViewBlocks.value = [];
-    sheetTcmDiagnosisText.value = '';
-    ElMessage.error('加载处方单失败');
+    // 静默失败保留上一帧笺面；手动失败才清空并提示
+    if (!silent) {
+      sheetViewBlocks.value = [];
+      sheetTcmDiagnosisText.value = '';
+      ElMessage.error('加载处方单失败');
+    }
     return false;
   } finally {
-    sheetLoading.value = false;
+    if (!silent) {
+      sheetLoading.value = false;
+    }
   }
 }
 
@@ -981,6 +1139,7 @@ async function executeDispenseForLineIds(
     const prepLines: {
       dispenseId: string;
       dispenseLocationId: string;
+      locationStoreId?: string;
       lotNumber?: null | string;
       quantity: string;
       traceNo?: null | string;
@@ -999,29 +1158,38 @@ async function executeDispenseForLineIds(
         ElMessage.error(`「${row.medicationName ?? '药品'}」缺少发放库房，无法发药`);
         return;
       }
+      const uiLine = prescriptionList.value.find((line) => line.id === id);
       let pickRaw = inventoryPickByLineId.value[id];
-      // 无手动选择时：本库候选中按行上批号默认，再回落本库首批
+      // 无手动选择时：按开药 FIFO 批号+货位对齐本库候选，再回落首项
       if (!pickRaw) {
         const lockedInv = filterInventoryByLockedPharmacy(
           row.inventoryDetailList,
           lockedLocationId,
         );
+        const fifoStore = String(row.locationStoreId ?? '').trim();
         const anchoredLot = String(row.lotNumber ?? '').trim();
         const invHit =
           (anchoredLot
-            ? lockedInv.find((inv) => (inv.lotNumber?.trim() || '') === anchoredLot)
+            ? lockedInv.find((inv) => {
+                if ((inv.lotNumber?.trim() || '') !== anchoredLot) return false;
+                const invStore = String(inv.locationStoreId ?? '').trim();
+                return fifoStore ? invStore === fifoStore : !invStore;
+              }) ?? lockedInv.find((inv) => (inv.lotNumber?.trim() || '') === anchoredLot)
             : undefined) ?? lockedInv[0];
         if (invHit) {
           pickRaw = encodeInventoryPick({
             pharmacyOrganizationId: lockedLocationId,
+            locationStoreId: invHit.locationStoreId,
             lotNumber: invHit.lotNumber,
           });
         } else if (anchoredLot) {
-          // 本库暂无账面候选但仍有行上批号：按行批号提交，由后端库存断言决定成败
           pickRaw = encodeInventoryPick({
             pharmacyOrganizationId: lockedLocationId,
+            locationStoreId: fifoStore || undefined,
             lotNumber: anchoredLot,
           });
+        } else if (uiLine) {
+          pickRaw = resolveDefaultInventoryPickValue(uiLine);
         }
       }
       if (!pickRaw) {
@@ -1029,19 +1197,27 @@ async function executeDispenseForLineIds(
         return;
       }
       let lotNumber: string | undefined;
+      // 货位随批号编码提交；无货位则不传（挂库房级）
+      let locationStoreId: string | undefined;
       try {
         const decoded = decodeInventoryPick(pickRaw);
         lotNumber = decoded.lotNumber;
+        const storeFromPick = String(decoded.locationStoreId ?? '').trim();
+        if (storeFromPick) {
+          locationStoreId = preserveApiIdForRequest(storeFromPick) ?? storeFromPick;
+        }
       } catch {
         ElMessage.error(`「${row.medicationName ?? '药品'}」批号选择无效，请重新选择`);
         return;
       }
       prepLines.push({
         dispenseId: id,
-        dispenseLocationId: lockedLocationId,
+        dispenseLocationId: preserveApiIdForRequest(lockedLocationId) ?? lockedLocationId,
+        locationStoreId,
         lotNumber,
         quantity: String(row.quantity),
-        traceNo: traceCodeByLineId.value[id] || row.traceNo || undefined,
+        // 界面有该行扫码态（含清空后的空串）就以界面为准；未动过则保持行上原值
+        traceNo: resolveSubmittingTraceNo(id, row.traceNo || undefined),
       });
     }
     if (prepLines.length > 0) {
@@ -1060,13 +1236,10 @@ async function executeDispenseForLineIds(
       encounterId: enc,
       // 核发须带当前界面最终扫码：已配药跳过 savePrepare 时否则仍按旧码扣主档
       lines: dispenseIds.map((dispenseId) => {
-        const row = slipById.get(dispenseId);
-        const fromCache = String(traceCodeByLineId.value[dispenseId] ?? '').trim();
-        const fromRow = String(row?.traceNo ?? '').trim();
-        const traceNo = fromCache || fromRow || undefined;
+        // 三态：界面有该行＝按界面（空串即清空）；无该行＝null 表示不改
         return {
           dispenseId,
-          traceNo: traceNo || null,
+          traceNo: resolveSubmittingTraceNo(dispenseId),
         };
       }),
     });
@@ -1302,6 +1475,7 @@ onMounted(async () => {
           ref="rxCenterRef"
           v-model:active-rx-kind="activeRxKind"
           v-model:inventory-pick-by-line-id="inventoryPickByLineId"
+          v-model:store-pick-by-line-id="storePickByLineId"
           v-model:selected-dispenser-id="selectedDispenserId"
           v-model:auto-review-enabled="autoReviewEnabled"
           v-model:auto-print-prescription-enabled="autoPrintPrescriptionEnabled"

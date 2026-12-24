@@ -4,9 +4,11 @@
  */
 package com.zxplat.plugin.chs.domain.notice.port;
 
+import com.zxplat.plugin.chs.domain.notice.model.DisableHisProductsResult;
 import com.zxplat.plugin.chs.domain.notice.model.HisMappedProduct;
 import com.zxplat.plugin.chs.domain.notice.model.HisProductLvChange;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -43,4 +45,13 @@ public interface CatalogNoticeHisProductPort {
      * @return 诊疗 / 药品 / 耗材；无则空列表
      */
     List<HisMappedProduct> listActiveInsuranceProducts();
+
+    /**
+     * 按院内 busNo 批量停用（ACTIVE → INACTIVE），MD/AD/DD 依次匹配。
+     *
+     * @param busNos     院内项目编码
+     * @param operatorId 操作人
+     * @return 停用汇总
+     */
+    DisableHisProductsResult disableActiveProductsByBusNos(Collection<String> busNos, Long operatorId);
 }

@@ -39,4 +39,7 @@ public interface MetadataFieldDefRepository
 
     /** 全部启用字段，供下拉与元数据解析；条数随配置增长，须控制启用数量。 */
     List<MetadataFieldDef> findByEnabledTrueAndIsDeletedFalseOrderBySortOrderAscIdAsc();
+
+    /** 已配置 chsKeys 的未软删定义（租户内 chsKey 唯一性校验）。 */
+    List<MetadataFieldDef> findByIsDeletedFalseAndChsKeysJsonIsNotNull();
 }

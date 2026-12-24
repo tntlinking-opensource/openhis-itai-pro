@@ -35,6 +35,10 @@ export interface CaseRecordListItemDto {
   psnNo?: string;
   /** 医保结算 ID setl_id */
   setlId?: string;
+  /** 医保契约 busNo */
+  contractBusNo?: string;
+  /** 结算年月 yyyyMM */
+  setlYm?: string;
   admTime?: string;
   dscgTime?: string;
   admCatyName?: string;
@@ -42,6 +46,13 @@ export interface CaseRecordListItemDto {
   chfdrName?: string;
   /** 入院科室主键（同科室临床门禁） */
   organizationId?: string;
+  /**
+   * 入院主诊断名称（列表「入院诊断」← 首页 admission_main；无则空；禁止抄出院）
+   */
+  admissionDiagName?: string;
+  /**
+   * 出院主诊断名称（列表「出院诊断」← 首页 discharge_main；无则回落主档；禁止抄入院）
+   */
   mainDiagName?: string;
   statusCode?: CaseRecordStatusCode | string;
   statusLabel?: string;
@@ -75,6 +86,11 @@ export interface CaseRecordDetailDto {
   medcasno?: string;
   statusCode?: CaseRecordStatusCode | string;
   statusLabel?: string;
+  /**
+   * 住院就诊状态 code（EncounterStatus；loadPage 回填）。
+   * 待出院/已出院轨保存须预检出院主诊断；不落首页表。
+   */
+  encounterStatusCode?: string;
   patnIptCnt?: number;
   returnReason?: string;
 }
@@ -377,6 +393,16 @@ export interface SaveHomepageParams {
   caseRecordId?: string;
   /** 住院就诊主键；无 caseRecordId 时建档用 */
   encounterId?: string;
+  /**
+   * 保存章（分章校验；仍整页落库）。
+   * all/空=诊断+手术；diagnosis；procedure；inpatient/appendix/staff/icu/bld=不校诊断手术
+   */
+  saveSection?: string;
+  /**
+   * 相对打开页基线变更的人口学字段名（camelCase）。
+   * 空数组=人口学无改不回写主档；不传=旧客户端后端走非空保全。
+   */
+  dirtyFields?: string[];
   psnName?: string;
   gendCode?: string;
   brdy?: string;
@@ -574,14 +600,6 @@ export interface ReturnHomepageParams {
   returnReason: string;
 }
 
-export interface PdfGenerateResultDto {
-  pdfBase64?: string;
-  pageCount?: number;
-  renderedAt?: string;
-  /** @deprecated 后端未返回，打印日志可选 */
-  contentHash?: string;
-}
-
 /** 质控缺陷（QcDefectDto） */
 export interface QcDefectDto {
   defectId?: string;
@@ -676,18 +694,6 @@ export interface GetVolumeCatalogParams {
   caseRecordId: string;
 }
 
-export interface PreviewVolumeParams {
-  caseRecordId: string;
-  documentIds?: string[];
-  includeHomepage?: boolean;
-}
-
-export interface VolumePdfResultDto {
-  pdfBase64?: string;
-  pageCount?: number;
-  renderedAt?: string;
-}
-
 /** 借阅申请（BorrowRequestItemDto） */
 export interface BorrowRequestItemDto {
   id?: string;
@@ -767,8 +773,13 @@ export interface UploadResultDto {
   skipped?: boolean;
 }
 
+/** 一键上报分步结果（4401→4402→4701→4101A→4102） */
 export interface OneClickReportResultDto {
   homepage4401?: UploadResultDto;
+  /** 4402 住院医嘱 */
+  order4402?: UploadResultDto;
+  /** 4701 电子病历 */
+  emr4701?: UploadResultDto;
   settle4101A?: UploadResultDto;
   commit4102?: UploadResultDto;
   allSuccess?: boolean;
@@ -906,6 +917,13 @@ export interface InpatientEmrListItemDto {
   chfdrName?: string;
   /** 入院科室主键（同科室临床门禁） */
   organizationId?: string;
+  /**
+   * 入院主诊断名称（列表「入院诊断」← 首页 admission_main；无则空；禁止抄出院）
+   */
+  admissionDiagName?: string;
+  /**
+   * 出院主诊断名称（列表「出院诊断」← 首页 discharge_main；无则回落主档；禁止抄入院）
+   */
   mainDiagName?: string;
   statusCode?: CaseRecordStatusCode | string;
   statusLabel?: string;

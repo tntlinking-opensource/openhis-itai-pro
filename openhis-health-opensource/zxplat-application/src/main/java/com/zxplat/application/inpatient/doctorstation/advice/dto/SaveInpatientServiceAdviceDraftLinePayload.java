@@ -36,6 +36,14 @@ public class SaveInpatientServiceAdviceDraftLinePayload {
     @Schema(description = "单位编码")
     private String unitCode;
 
+    /**
+     * 医嘱优先级 code（DM-WKF-004 PriorityLevel；检验/检查加急为 {@code EM}；空表示非急）。
+     * <p>与门诊 {@code SaveServiceAdviceDraftLinePayload#priorityEnum} 同口径；落库
+     * {@code wkf_service_request.priority_enum}，供护士站急采筛选与采血贴「急」标记（BR-IP-ORD-040）。</p>
+     */
+    @Schema(description = "医嘱优先级 code（加急=EM）")
+    private String priorityEnum;
+
     /** 计划执行次数（临嘱/门诊护士站拆解；长嘱按频次执行时可为空）。 */
     @Schema(description = "计划执行次数")
     private Integer executionCount;
@@ -66,6 +74,26 @@ public class SaveInpatientServiceAdviceDraftLinePayload {
      */
     @Schema(description = "嘱托正文（嘱托行必填）")
     private String entrustContent;
+
+    /**
+     * 嘱托细分类型（落库 {@code wkf_service_request.entrust_type_enum}）。
+     * <p>{@code SURGERY}=手术嘱托；{@code SELF_BROUGHT_MED}=自带药；空/不传=普通嘱托（UPDATE 空串清空）。</p>
+     */
+    @Schema(description = "嘱托细分类型（SURGERY/SELF_BROUGHT_MED）")
+    private String entrustTypeEnum;
+
+    /**
+     * 麻醉方法字典码（手术嘱托落库 {@code anesthesia_method_code}；非手术嘱托须空）。
+     */
+    @Schema(description = "麻醉方法字典码（手术嘱托）")
+    private String anesthesiaMethodCode;
+
+    /**
+     * 麻醉医师主键（手术嘱托落库 {@code anesthetist_id}；非手术嘱托须空）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "麻醉医师主键（手术嘱托）")
+    private Long anesthetistId;
 
     /**
      * 医嘱备注（展示用；落库 {@code wkf_service_request.remark}）。

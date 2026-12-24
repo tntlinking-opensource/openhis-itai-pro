@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>01-产品白皮书</title>
+<style>
+  @page { margin: 16mm 14mm; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-size: 11pt; line-height: 1.55; color: #222;
+    max-width: 920px; margin: 0 auto; padding: 8px;
+  }
+  h1 { font-size: 18pt; border-bottom: 2px solid #1a5f7a; padding-bottom: .3em; }
+  h2 { font-size: 14pt; margin-top: 1.3em; color: #1a5f7a; }
+  h3 { font-size: 12pt; margin-top: 1.1em; }
+  table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: 9.5pt; }
+  th, td { border: 1px solid #ccc; padding: 4px 6px; vertical-align: top; }
+  th { background: #f0f6f8; }
+  code, pre { font-family: Consolas, "Sarasa Mono SC", monospace; font-size: 9pt; }
+  pre { background: #f6f8fa; padding: 8px; overflow-x: auto; border-radius: 4px; white-space: pre-wrap; }
+  blockquote { border-left: 3px solid #1a5f7a; margin-left: 0; padding: .2em .8em; color: #444; }
+  a { color: #1a5f7a; text-decoration: none; }
+  .cover { page-break-after: always; text-align: center; padding-top: 18vh; }
+  .cover h1 { border: none; font-size: 26pt; }
+  .cover .meta { margin-top: 2em; color: #555; font-size: 12pt; }
+  .mermaid { page-break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1 id="openhis-产品白皮书">OpenHIS 产品白皮书</h1>
+<blockquote>
+<p>对外产品名：<strong>OpenHIS</strong>。技术平台：<strong>ZXPlat</strong>。</p>
+</blockquote>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>产品名称</td>
+<td>OpenHIS</td>
+</tr>
+<tr>
+<td>技术平台</td>
+<td>ZXPlat</td>
+</tr>
+<tr>
+<td>当前版本</td>
+<td>3.0.0-SNAPSHOT</td>
+</tr>
+<tr>
+<td>许可证</td>
+<td>LGPL-3.0-or-later（源码文件头声明）</td>
+</tr>
+<tr>
+<td>文档定位</td>
+<td>产品介绍、能力边界、开源价值</td>
+</tr>
+<tr>
+<td>读者</td>
+<td>决策者、售前、实施、新贡献者</td>
+</tr>
+<tr>
+<td>下一篇</td>
+<td>02-功能清单 · 03-解决方案说明书</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="产品概述">1. 产品概述</h2>
+<p><strong>OpenHIS</strong>
+是一套面向医疗机构的开源医院信息系统。技术侧以 <strong>ZXPlat</strong>
+为底座：<code>zxplat-framework</code>
+提供身份、权限、租户和菜单，<code>zxplat-core</code> 与
+<code>zxplat-application</code> 承载门诊、住院、收费、药房药库、病案等
+HIS 主业务，<code>zxplat-plugin</code>
+里的可选模块对接医保、电子病历、预约、体检、影像、票据和支付。</p>
+<p>一套可运行交付通常包括：</p>
+<table>
+<colgroup>
+<col style="width: 34%" />
+<col style="width: 44%" />
+<col style="width: 20%" />
+</colgroup>
+<thead>
+<tr>
+<th>组成部分</th>
+<th>仓库 / 工程</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td><code>zxplat</code> → <code>zxplat-app</code> 或
+<code>project-openhis</code></td>
+<td>Spring Boot 可执行包，默认端口 <strong>8081</strong></td>
+</tr>
+<tr>
+<td>Web 前端</td>
+<td><code>zxplat-ui</code>，主应用 <code>apps/web-ele</code></td>
+<td>Vue 3 + Element Plus，开发端口 <strong>5778</strong></td>
+</tr>
+<tr>
+<td>产品演示装配</td>
+<td><code>zxplat-projects/project-openhis</code></td>
+<td>无单院定制业务，扩展用 Maven Profile 选装</td>
+</tr>
+</tbody>
+</table>
+<p>产品级说明见本目录其余文档。源码构建以 <code>zxplat</code> 根 README
+为准。</p>
+<hr />
+<h2 id="我们解决什么问题">2. 我们解决什么问题</h2>
+<p>医院信息化常见的约束是：核心业务被封闭厂商绑定，扩展靠补丁，区域接口难以复用。OpenHIS
+提供：</p>
+<ol type="1">
+<li><strong>可运行的 HIS
+核心</strong>：挂号就诊、住院结算、药房发药、库存进销存、基础数据与权限。</li>
+<li><strong>可裁剪的扩展装配</strong>：医保、电子病历、预约、体检、影像、电子票据、支付通道按
+Profile 编入进程。</li>
+<li><strong>可二次开发的开源底座</strong>：框架、核心与插件同仓。单院差异落到
+<code>project-*</code>，不回写产品主干。</li>
+</ol>
+<p>床位规模、医院等级不做统一承诺。范围以 功能清单 和现场评估为准。</p>
+<hr />
+<h2 id="产品定位与边界">3. 产品定位与边界</h2>
+<h3 id="定位">3.1 定位</h3>
+<table>
+<colgroup>
+<col style="width: 50%" />
+<col style="width: 50%" />
+</colgroup>
+<thead>
+<tr>
+<th>维度</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>产品类型</td>
+<td>医院信息系统，外加可选的临床、支付和区域对接</td>
+</tr>
+<tr>
+<td>交付形态</td>
+<td>后端可执行包 + Web</td>
+</tr>
+<tr>
+<td>扩展方式</td>
+<td>Maven Profile / starter <strong>构建期装配</strong></td>
+</tr>
+<tr>
+<td>开源策略</td>
+<td>框架、HIS 核心、插件以源码形式放在 <code>zxplat</code>
+仓（LGPL-3.0-or-later）</td>
+</tr>
+</tbody>
+</table>
+<h3 id="能力分层">3.2 能力分层</h3>
+<pre class="text"><code>┌──────────────────────────────────────────────┐
+│  可选插件 zxplat-module-*（Profile 启用）      │
+│  医保 / EMR / 预约 / 体检 / 影像 / 票据 / 支付 │
+├──────────────────────────────────────────────┤
+│  HIS 核心                                      │
+│  zxplat-domain + zxplat-application            │
+│  门诊 · 住院 · 收费 · 药房药库 · 病案 · 报表   │
+├──────────────────────────────────────────────┤
+│  ZXPlat Framework                              │
+│  身份 · 权限 · 多租户 · 审计 · 菜单 · 任务     │
+└──────────────────────────────────────────────┘</code></pre>
+<table>
+<thead>
+<tr>
+<th>层级</th>
+<th>含义</th>
+<th>口径</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Framework</td>
+<td>通用企业能力</td>
+<td>已作为开源底座提供</td>
+</tr>
+<tr>
+<td>HIS 核心</td>
+<td>主业务应用服务与领域</td>
+<td>编入 <code>zxplat-starter</code></td>
+</tr>
+<tr>
+<td>已建插件</td>
+<td>同仓可编译的 <code>zxplat-module-*</code></td>
+<td>按 Profile 启用</td>
+</tr>
+<tr>
+<td>有表无应用服务</td>
+<td>例如检验工作项</td>
+<td>只按已有代码描述，不写成完整工作站</td>
+</tr>
+</tbody>
+</table>
+<p>细项以 02-功能清单 为准。场景组合见 03-解决方案说明书。</p>
+<hr />
+<h2 id="核心能力一览">4. 核心能力一览</h2>
+<h3 id="his-核心">4.1 HIS 核心</h3>
+<p>以下能力在 <code>zxplat-application</code> 中有对应应用服务。</p>
+<table>
+<colgroup>
+<col style="width: 28%" />
+<col style="width: 71%" />
+</colgroup>
+<thead>
+<tr>
+<th>域</th>
+<th>能力概要</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>门诊</td>
+<td>挂号、收费、退费、日结、费用明细；医生站就诊/诊断/医嘱/中医/退费申请/住院申请；护士站、皮试、处置；药房发药、退药、处方查询与点评、日结</td>
+</tr>
+<tr>
+<td>住院</td>
+<td>登记、预交金、结算、日结；医生站就诊/诊断/医嘱/中医/手术麻醉；护士站患者、入出转、校对、执行、划价、护理、体温单；药房发药、汇总发药、退药、日结</td>
+</tr>
+<tr>
+<td>医技</td>
+<td>医技计费、执行、费用清单</td>
+</tr>
+<tr>
+<td>财务</td>
+<td>财务审批、交账审批、调价及调价明细、支付渠道订正</td>
+</tr>
+<tr>
+<td>库存</td>
+<td>药库、药房、科室的进销存单据，库存明细与期初期末</td>
+</tr>
+<tr>
+<td>基础数据</td>
+<td>患者、科室、职工、床位、库房、供应商，以及药品/耗材/诊疗/诊断/手术目录</td>
+</tr>
+<tr>
+<td>病案</td>
+<td>首页、编码、编目、质控、借阅、归档、上传，以及 HQMS / 卫统导出</td>
+</tr>
+<tr>
+<td>报表与打印</td>
+<td>工作量、费用、发药、耗材、挂号明细等报表；打印模板、任务与日志</td>
+</tr>
+<tr>
+<td>平台</td>
+<td>登录、用户、角色、权限、租户、菜单、设置、审计、定时任务</td>
+</tr>
+</tbody>
+</table>
+<h3 id="可选插件">4.2 可选插件</h3>
+<table>
+<colgroup>
+<col style="width: 18%" />
+<col style="width: 18%" />
+<col style="width: 63%" />
+</colgroup>
+<thead>
+<tr>
+<th>模块</th>
+<th>用途</th>
+<th>开发壳 <code>zxplat-app</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>zxplat-module-emr</code></td>
+<td>电子病历文书与模板</td>
+<td>默认 Profile <code>with-emr</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-booking</code></td>
+<td>预约、排班、叫号、床位预约</td>
+<td>默认 Profile <code>with-booking</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-campus</code></td>
+<td>校医院：学院、师生档案、公费医疗</td>
+<td>默认 Profile <code>with-campus</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-chs-jilin</code></td>
+<td>吉林省医保</td>
+<td>Profile <code>with-chs</code>；分机用
+<code>with-chs-remote</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-elep-jilin</code></td>
+<td>吉林省电子处方</td>
+<td>Profile <code>with-elep</code>；分机用
+<code>with-elep-remote</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-work-injury</code></td>
+<td>吉林省工伤</td>
+<td>Profile <code>with-work-injury</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-einvoice-boss</code></td>
+<td>财政电子票据</td>
+<td>Profile <code>with-einvoice-boss</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-unionpay-bpc</code></td>
+<td>银联 BPC 收单</td>
+<td>Profile <code>with-unionpay-bpc</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-mashangfangxin</code></td>
+<td>码上放心追溯上传</td>
+<td>Profile <code>with-msfx</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-miniapp</code></td>
+<td>小程序登录与绑定</td>
+<td>Profile <code>with-miniapp</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-peis</code></td>
+<td>体检登记、分科、总检、报告与收费</td>
+<td>产品演示工程 Profile <code>with-peis</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-pacs</code></td>
+<td>影像登记、执行、报告、阅片配置</td>
+<td>产品演示工程 Profile <code>with-pacs</code></td>
+</tr>
+<tr>
+<td><code>zxplat-module-lis</code></td>
+<td>检验工单领域与 <code>lis_*</code> 表</td>
+<td>产品演示工程 Profile <code>with-lis</code></td>
+</tr>
+</tbody>
+</table>
+<p>检验插件目前提供工单领域服务和两张业务表，仓库里没有独立的检验
+<code>*AppService</code>。对外按这个边界描述。</p>
+<p>应用层编译期依赖 <code>module-peis-domain</code> 与
+<code>module-pacs-domain</code> 的契约。插件的运行实现仍要靠对应 starter
+进入进程。</p>
+<hr />
+<h2 id="技术架构摘要">5. 技术架构摘要</h2>
+<h3 id="技术栈">5.1 技术栈</h3>
+<table>
+<colgroup>
+<col style="width: 28%" />
+<col style="width: 71%" />
+</colgroup>
+<thead>
+<tr>
+<th>层</th>
+<th>技术选型</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>后端</td>
+<td>Java 17 · Spring Boot 3.5.x</td>
+</tr>
+<tr>
+<td>持久化</td>
+<td>PostgreSQL · JPA/Hibernate · Flyway</td>
+</tr>
+<tr>
+<td>API</td>
+<td>REST。应用服务由框架注册为
+HTTP。SpringDoc：<code>/swagger-ui.html</code>，OpenAPI：<code>/v3/api-docs</code></td>
+</tr>
+<tr>
+<td>Web</td>
+<td>Vue 3 · Vite · Element Plus（<code>web-ele</code>）。另有 Ant Design
+壳 <code>web-antd</code>（端口 5779）</td>
+</tr>
+<tr>
+<td>主键</td>
+<td>64 位整数。接口与前端按字符串传递，避免精度丢失</td>
+</tr>
+</tbody>
+</table>
+<h3 id="后端结构">5.2 后端结构</h3>
+<pre class="text"><code>zxplat/
+├── zxplat-dependencies/     # BOM
+├── zxplat-framework/        # 身份、权限、租户、菜单、审计、任务
+├── zxplat-core/             # share / domain / infrastructure
+├── zxplat-application/      # HIS 应用服务
+├── zxplat-starter/          # 运行时聚合
+├── zxplat-app/              # 开发启动壳
+├── zxplat-plugin/           # zxplat-module-*
+└── zxplat-projects/         # project-openhis 与院点工程</code></pre>
+<p>依赖方向：<code>zxplat-share</code> ← <code>zxplat-domain</code> ←
+<code>zxplat-infrastructure</code>。应用层在仓根，不放进
+<code>zxplat-core</code>。</p>
+<h3 id="运行与扩展">5.3 运行与扩展</h3>
+<ul>
+<li>默认同进程：选中的 starter 打进同一个 Spring Boot
+进程，共享数据库。</li>
+<li>开发壳 <code>zxplat-app</code> 默认激活
+<code>with-emr</code>、<code>with-booking</code>、<code>with-campus</code>。</li>
+<li>吉林医保、电子处方可以同进程（<code>embedded</code>），也可以独立
+host（<code>remote</code>）。两种 Profile
+不要同时当同一种部署来用。</li>
+<li>运行开关形如
+<code>zxplat.modules.emr.enabled</code>。未装配的插件不进入进程。</li>
+<li>单院差异放在 <code>zxplat-projects/project-*</code> 和前端
+<code>zxplat-ui</code> 的 <code>projects/</code>。</li>
+</ul>
+<p>拓扑见 04-总体架构设计。</p>
+<hr />
+<h2 id="平台基础能力">6. 平台基础能力</h2>
+<table>
+<thead>
+<tr>
+<th>能力</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>多租户</td>
+<td>同库同表 + <code>tenant_id</code>。租户来自登录会话</td>
+</tr>
+<tr>
+<td>权限</td>
+<td>权限定义、授予、校验</td>
+</tr>
+<tr>
+<td>审计</td>
+<td>实体上的创建/更新/删除字段，以及 <code>zxplat_audit_logs</code></td>
+</tr>
+<tr>
+<td>菜单与设置</td>
+<td><code>zxplat_menus</code>、<code>zxplat_settings</code></td>
+</tr>
+<tr>
+<td>迁移</td>
+<td>核心与各插件各自的 Flyway history 表</td>
+</tr>
+</tbody>
+</table>
+<p>平台表前缀是 <code>zxplat_</code>（调度表
+<code>zxplat_qrtz_</code>）。业务表按域使用
+<code>adm_</code>、<code>cln_</code>、<code>fin_</code>、<code>med_</code>、<code>wkf_</code>
+等前缀，见 05-数据库设计说明。</p>
+<hr />
+<h2 id="开源与协作">7. 开源与协作</h2>
+<table>
+<colgroup>
+<col style="width: 40%" />
+<col style="width: 60%" />
+</colgroup>
+<thead>
+<tr>
+<th>项</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>许可证</td>
+<td>LGPL-3.0-or-later</td>
+</tr>
+<tr>
+<td>源码范围</td>
+<td><code>zxplat-framework</code>、<code>zxplat-core</code>、<code>zxplat-application</code>、<code>zxplat-plugin</code>
+等</td>
+</tr>
+<tr>
+<td>文档入口</td>
+<td>本目录</td>
+</tr>
+<tr>
+<td>构建入口</td>
+<td>源码仓 <code>zxplat</code> 根 README</td>
+</tr>
+<tr>
+<td>二开入口</td>
+<td>06-二次开发指南</td>
+</tr>
+</tbody>
+</table>
+<p>再分发前请自行评估 LGPL 对修改、链接和源码提供的要求。</p>
+<hr />
+<h2 id="典型场景摘要">8. 典型场景（摘要）</h2>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>组合</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>门诊 + 住院</td>
+<td>HIS 核心 + <code>zxplat-ui</code></td>
+</tr>
+<tr>
+<td>电子病历</td>
+<td>核心 + <code>with-emr</code></td>
+</tr>
+<tr>
+<td>吉林省医保</td>
+<td>核心 + <code>with-chs</code>（或 remote host）</td>
+</tr>
+<tr>
+<td>预约与叫号</td>
+<td>核心 + <code>with-booking</code></td>
+</tr>
+<tr>
+<td>体检</td>
+<td>核心 + <code>with-peis</code></td>
+</tr>
+<tr>
+<td>影像</td>
+<td>核心 + <code>with-pacs</code></td>
+</tr>
+<tr>
+<td>校医院</td>
+<td>核心 + <code>with-campus</code></td>
+</tr>
+</tbody>
+</table>
+<p>叙述与实施注意见 03-解决方案说明书。</p>
+<hr />
+<h2 id="获取与体验">9. 获取与体验</h2>
+<ol type="1">
+<li>准备 JDK 17+、Maven 3.9+、PostgreSQL。</li>
+<li>首次构建先安装 BOM，再打包启动壳（命令以 <code>zxplat</code> 根
+README 为准）：</li>
+</ol>
+<div class="sourceCode" id="cb3"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-f</span> zxplat-dependencies/pom.xml install <span class="at">-N</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-pl</span> zxplat-app <span class="at">-am</span> package <span class="at">-DskipTests</span></span></code></pre></div>
+<ol start="3" type="1">
+<li>产品演示工程：</li>
+</ol>
+<div class="sourceCode" id="cb4"><pre
+class="sourceCode bash"><code class="sourceCode bash"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="ex">mvn</span> <span class="at">-pl</span> zxplat-projects/project-openhis <span class="at">-am</span> package <span class="at">-DskipTests</span></span></code></pre></div>
+<ol start="4" type="1">
+<li>服务端口 <strong>8081</strong>。Swagger
+UI：<code>/swagger-ui.html</code>。</li>
+<li>前端在 <code>zxplat-ui</code> 根目录执行
+<code>pnpm run dev:ele</code>。</li>
+</ol>
+<p>数据库请使用空库。核心迁移直接创建 <code>zxplat_*</code>
+平台表，不负责把历史品牌前缀改名。</p>
+</body></html>

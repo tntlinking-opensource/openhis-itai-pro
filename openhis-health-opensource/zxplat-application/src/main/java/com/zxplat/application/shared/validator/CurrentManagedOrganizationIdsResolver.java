@@ -119,7 +119,8 @@ public class CurrentManagedOrganizationIdsResolver {
         }
         Long sessionOrganizationUnitId = currentUser.getCurrentOrganizationUnitId();
         if (sessionOrganizationUnitId == null) {
-            return null;
+            // 仅选院：与 require 写路径同口径，回落会话医院。
+            return this.resolveSessionHospitalIdOrNull();
         }
         if (managed.contains(sessionOrganizationUnitId)) {
             return sessionOrganizationUnitId;
@@ -161,20 +162,31 @@ public class CurrentManagedOrganizationIdsResolver {
         if (sessionOrganizationUnitId != null && sessionOrganizationUnitId.equals(organizationUnitId)) {
             return true;
         }
-        return this.isDefaultLoginOrganization(organizationUnitId);
+        if (this.isDefaultLoginOrganization(organizationUnitId)) {
+            return true;
+        }
+        Long hospitalId = this.resolveSessionHospitalIdOrNull();
+        return hospitalId != null && hospitalId.equals(organizationUnitId);
     }
 
     /**
-     * 无岗位管辖科室时解析有效机构：优先入参会话科室，否则回落默认登录组织。
+     * 无岗位管辖科室时解析有效机构：优先入参会话科室，否则回落默认登录组织，再回落会话医院。
+     *
+     * <p>卫数等仅选院登录场景下，人员归属可能为医院级，默认登录组织解析为空，须用 {@code sessionHospitalId}
+     * 作为机构上下文，避免药库单据「机构上下文缺失」。</p>
      *
      * @param sessionOrganizationUnitId 当前会话或请求候选科室
-     * @return 有效 {@code adm_organization.id}；二者皆无时 {@code null}
+     * @return 有效 {@code adm_organization.id}；皆无时 {@code null}
      */
     private Long resolveOrganizationUnitIdWhenNoManagedScope(Long sessionOrganizationUnitId) {
         if (sessionOrganizationUnitId != null) {
             return sessionOrganizationUnitId;
         }
-        return this.resolveDefaultLoginOrganizationIdOrNull();
+        Long defaultLoginOrgId = this.resolveDefaultLoginOrganizationIdOrNull();
+        if (defaultLoginOrgId != null) {
+            return defaultLoginOrgId;
+        }
+        return this.resolveSessionHospitalIdOrNull();
     }
 
     /**
@@ -239,6 +251,11 @@ public class CurrentManagedOrganizationIdsResolver {
             throw new BusinessException(outOfScopeErrorCode, outOfScopeMessage);
         }
         if (sessionOrganizationUnitId == null) {
+            // 仅选院：会话无科室时回落医院，与无管辖分支一致（卫数药库列表/制单）。
+            Long hospitalId = this.resolveSessionHospitalIdOrNull();
+            if (hospitalId != null) {
+                return hospitalId;
+            }
             throw new BusinessException(outOfScopeErrorCode, outOfScopeMessage);
         }
         if (managed.contains(sessionOrganizationUnitId)) {
@@ -262,12 +279,23 @@ public class CurrentManagedOrganizationIdsResolver {
     /**
      * 写路径：要求当前会话科室（{@code adm_organization.id}）有效且在岗位管辖内。
      *
+     * <p>卫数等仅选院场景：严格模式关闭时也不得返回 {@code null}，须回落默认登录组织或会话医院，
+     * 否则各 AppService 以本方法作门控时仍会表现为「机构上下文缺失」。</p>
+     *
      * @param missingErrorCode    会话无科室或越权时的错误码
      * @param missingErrorMessage 会话无科室或越权时的提示
      * @return 有效的会话科室主键
      * @throws BusinessException 未选科室、无法回落默认登录组织或越权时
      */
     public Long requireSessionOrganizationUnitId(String missingErrorCode, String missingErrorMessage) {
+        if (!this.isOrganizationScopeEnforcementActive()) {
+            Long effective = this.resolveOrganizationUnitIdWhenNoManagedScope(
+                currentUser.getCurrentOrganizationUnitId());
+            if (effective != null) {
+                return effective;
+            }
+            throw new BusinessException(missingErrorCode, missingErrorMessage);
+        }
         return resolveEffectiveOrganizationUnitId(
             currentUser.getCurrentOrganizationUnitId(),
             missingErrorCode,

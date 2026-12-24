@@ -223,6 +223,9 @@ CREATE TABLE IF NOT EXISTS "public"."fin_payment_reconciliation" (
     "account_id" int8,
     "yb_clear_flag" bool,
     "cashier_settlement_id" int8,
+    "discount_package_bus_no" varchar(32),
+    "cashier_discount_rate" numeric(19, 6),
+    "cashier_discount_amount" numeric(19, 6),
     CONSTRAINT "fin_payment_reconciliation_pkey" PRIMARY KEY ("id")
 );
 
@@ -269,6 +272,9 @@ COMMENT ON COLUMN fin_payment_reconciliation.invoice_id IS 'invoice 标识';
 COMMENT ON COLUMN fin_payment_reconciliation.account_id IS 'account 标识';
 COMMENT ON COLUMN fin_payment_reconciliation.yb_clear_flag IS 'ybClear 标志位';
 COMMENT ON COLUMN fin_payment_reconciliation.cashier_settlement_id IS '收费员交账头 ID；非空表示已交账';
+COMMENT ON COLUMN fin_payment_reconciliation.discount_package_bus_no IS '本笔结算所用折扣套餐 bus_no；空=未用折扣套餐；停用套餐仍可回查配置';
+COMMENT ON COLUMN fin_payment_reconciliation.cashier_discount_rate IS '本笔结算款员折率 (0,1]；折率类有值，金额类为空';
+COMMENT ON COLUMN fin_payment_reconciliation.cashier_discount_amount IS '本笔结算优惠合计（元）；折率=行优惠之和，金额=整单抹零额；与 DISCOUNT 旁证一致；两路径均应有值';
 
 -- from V46__inventory_lock.sql
 -- inventory_lock（建表）

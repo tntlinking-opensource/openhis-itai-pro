@@ -60,7 +60,7 @@ COMMENT ON COLUMN emr_document.patient_id IS '电子病历文书实体';
 COMMENT ON COLUMN emr_document.encounter_id IS '就诊 ID';
 COMMENT ON COLUMN emr_document.document_type_code IS '文书类型编码，如入院记录、病程记录等';
 COMMENT ON COLUMN emr_document.title IS '文档标题';
-COMMENT ON COLUMN emr_document.content IS '文档正文内容，Tiptap/ProseMirror JSON';
+COMMENT ON COLUMN emr_document.content IS '文档正文内容，canvas-editor 信封 JSON';
 COMMENT ON COLUMN emr_document.status IS 'DRAFT / PENDING_ARCHIVE / ARCHIVED';
 COMMENT ON COLUMN emr_document.source_template_id IS '创建文书时使用的模板 ID';
 COMMENT ON COLUMN emr_document.organization_id IS '书写时科室（创建写入；转科不改写）';
@@ -224,6 +224,11 @@ CREATE TABLE IF NOT EXISTS emr_metadata_field_def (
     label               VARCHAR(128) NOT NULL,
     data_type           VARCHAR(16)  NOT NULL DEFAULT 'string',
     editable_default    BOOLEAN      NOT NULL DEFAULT TRUE,
+    is_required         BOOLEAN      NOT NULL DEFAULT FALSE,
+    allow_delete        BOOLEAN      NOT NULL DEFAULT TRUE,
+    control_type        VARCHAR(32)  NOT NULL DEFAULT 'text',
+    options_json        TEXT,
+    chs_keys_json       TEXT,
     value_source        VARCHAR(32)  NOT NULL,
     source_path         VARCHAR(256),
     source_config       TEXT,
@@ -262,6 +267,11 @@ COMMENT ON COLUMN emr_metadata_field_def.field_key IS '字段key';
 COMMENT ON COLUMN emr_metadata_field_def.label IS '显示标签';
 COMMENT ON COLUMN emr_metadata_field_def.data_type IS 'data类型';
 COMMENT ON COLUMN emr_metadata_field_def.editable_default IS '默认可编辑';
+COMMENT ON COLUMN emr_metadata_field_def.is_required IS '书写是否必填';
+COMMENT ON COLUMN emr_metadata_field_def.allow_delete IS '纸面槽是否允许删除';
+COMMENT ON COLUMN emr_metadata_field_def.control_type IS '纸面控件类型';
+COMMENT ON COLUMN emr_metadata_field_def.options_json IS '静态预设选项 JSON';
+COMMENT ON COLUMN emr_metadata_field_def.chs_keys_json IS '医保/抽取别名 JSON [{key,from}]';
 COMMENT ON COLUMN emr_metadata_field_def.value_source IS 'value来源';
 COMMENT ON COLUMN emr_metadata_field_def.source_path IS '来源path';
 COMMENT ON COLUMN emr_metadata_field_def.source_config IS '来源config';
@@ -299,6 +309,8 @@ CREATE TABLE IF NOT EXISTS emr_template (
     scope_level          VARCHAR(16)  NOT NULL DEFAULT 'HOSPITAL',
     owner_practitioner_id BIGINT,
     encounter_class_code VARCHAR(16),
+    parent_id            BIGINT,
+    is_folder            BOOLEAN      NOT NULL DEFAULT FALSE,
 
     created_at           TIMESTAMP    NOT NULL,
     updated_at           TIMESTAMP,
@@ -352,6 +364,8 @@ COMMENT ON COLUMN emr_template.is_enabled IS '是否启用';
 COMMENT ON COLUMN emr_template.scope_level IS '使用范围：PERSONAL / DEPARTMENT / HOSPITAL';
 COMMENT ON COLUMN emr_template.owner_practitioner_id IS '个人模板所有者（医务人员 ID）；scope_level=PERSONAL 时必填';
 COMMENT ON COLUMN emr_template.encounter_class_code IS '适用就诊类别（与 health EncounterClass.code 一致）：AMB / IMP / OBSENC 等';
+COMMENT ON COLUMN emr_template.parent_id IS '父文件夹 emr_template.id（is_folder=true）；模板归属文件夹';
+COMMENT ON COLUMN emr_template.is_folder IS '是否为文件夹行（同表一层目录）';
 COMMENT ON COLUMN emr_template.created_at IS '创建时间';
 COMMENT ON COLUMN emr_template.updated_at IS '最后更新时间';
 COMMENT ON COLUMN emr_template.created_by IS '创建人';

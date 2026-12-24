@@ -43,8 +43,10 @@ public class ExecuteOutpatientBillRefundByPaymentRequest {
     @Schema(description = "拟退收费明细主键集合", requiredMode = Schema.RequiredMode.REQUIRED)
     private List<Long> refundingChargeItemIds;
 
-    /** 半退保留再生收费明细主键集合；全退可空。 */
-    @Schema(description = "半退保留再生收费明细主键集合")
+    /**
+     * 半退保留源收费明细主键集合（申请阶段为源 SETTLED/数量半退源；执行侧再生后替换为新 PLANNED 主键）；全退可空。
+     */
+    @Schema(description = "半退保留源/再生收费明细主键集合")
     private List<Long> preservedNewChargeItemIds;
 
     /**

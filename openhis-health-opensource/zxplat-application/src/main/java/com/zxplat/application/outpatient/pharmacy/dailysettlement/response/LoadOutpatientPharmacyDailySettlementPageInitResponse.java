@@ -36,7 +36,7 @@ public class LoadOutpatientPharmacyDailySettlementPageInitResponse {
     private List<OptionDto> practitionerOptions;
 
     /**
-     * 重点药类型选项（基药/监控/集采/抗生素）；与 AS-RPT-011 同构，供品规销售排名筛选。
+     * 重点药类型选项（基药/监控/集采/抗生素/一退两抗）；与 AS-RPT-011 同构，供品规销售排名筛选。
      */
     @Schema(description = "重点药类型下拉")
     private List<OptionDto> keyDrugTypeOptions;
@@ -46,4 +46,10 @@ public class LoadOutpatientPharmacyDailySettlementPageInitResponse {
      */
     @Schema(description = "药品性质下拉")
     private List<OptionDto> medicinePropertyOptions;
+
+    /**
+     * 药品目录类型选项（术语 medication_category_code：西药/中成药等）；供品规销售排名筛选。
+     */
+    @Schema(description = "药品类型下拉")
+    private List<OptionDto> categoryOptions;
 }

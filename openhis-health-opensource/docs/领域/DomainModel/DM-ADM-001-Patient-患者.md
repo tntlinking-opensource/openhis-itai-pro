@@ -255,6 +255,7 @@ Patient 聚合根的属性定义，对应 `adm_patient` 表。
 | 联系人姓名 | `String`  | 联系人姓名                                                                               |
 | 关系编码  | `Integer` | GB 家庭关系编码（`FamilyRelationshipType`），如 10=配偶、50=父母、20=子、30=女、70=兄弟姐妹、99=非亲属等，完整枚举见码表 |
 | 联系电话  | `String`  | 联系人电话                                                                               |
+| 联系人地址 | `String`  | 紧急联系人住址（列 `link_addr`；住院登记采集 → 病案首页 `coner_addr`）                                   |
 
 
 ### 4.4 地址（Address）
@@ -474,6 +475,20 @@ Patient 聚合根的属性定义，对应 `adm_patient` 表。
 
 > **变更（2026-09-23 · 模式 B）**：按代码回写补齐 `updatePatientAddress`。
 
+#### 6.1.5b 更新患者姓名（`updatePatientName`）
+
+- **业务意义**：挂号复用纠偏等窄写姓名，同步刷新拼音/五笔检索码；不走全档案 `modifyPatientProfile`。
+- **边界说明**：只更新 `name` / `pyStr` / `wbStr`。
+- **入参**：`UpdatePatientNameCommand`（患者标识、新姓名）。
+- **出参**：—。
+- **前置条件**：患者允许改姓名（实体 `assertNameUpdatable`）；姓名非空。
+- **状态变化**：`N/A`。
+- **聚合内影响**：主表姓名与检索码；持久化后发事件。
+- **事件输出**：`PatientNameModifiedEvent`。
+- **失败语义**：姓名为空 → `PATIENT_INVALID_ARGUMENT`；状态不允许则拒绝。
+
+> **变更（2026-12-02 · 模式 B）**：按代码回写补齐 `updatePatientName`（对齐 **AS-OP-FIN-001 · BR-REG-026**）。
+
 #### 6.1.6 停用患者（`deactivatePatient`）
 
 - **业务意义**：将患者从可新发起业务的活跃集合中移出，同时保留历史数据。
@@ -608,12 +623,19 @@ Patient 聚合根的属性定义，对应 `adm_patient` 表。
 
 #### 6.2.7 批量加载住院信息投影人口学（`mapInpatientProjectionSnapshotsByIds`）
 
-- **业务意义**：为应用层 **`InpatientEncounterContextLoader`** / **`EncounterContextReader`** 组装 `InpatientEncounterContextQueryModel` 时提供姓名/性别/生日/年龄快照；支撑住院登记、预交金、护士站队列关键字检索。
-- **边界说明**：只读查询，不写库；**不**发布领域事件；由应用层就诊上下文 Loader 调用（见 **DM-ADM-002 §6.2.19**、**§6.2.7**）。
-- **查询范围（读库，无写入）**：`adm_patient` 主表列 `name`、`gender_enum`、`birth_date`。
+- **业务意义**：为应用层 **`InpatientEncounterContextLoader`** / **`EncounterContextReader`** / **AS-RPT-010** 组装时提供姓名/性别/生日/年龄/死亡时间快照。
+- **边界说明**：只读查询，不写库；**不**发布领域事件；由应用层就诊上下文 Loader / 入出明细 Enricher 调用。
+- **查询范围（读库，无写入）**：`adm_patient` 主表列 `name`、`gender_enum`、`birth_date`、`deceased_date`。
 - **过滤口径**：遵循 BR-PAT-019；批量上限与 `BATCH_LIMIT` 一致。
-- **组装规则**：出参 `PatientInpatientProjectionSnapshot`（`patientName`、`genderEnum` 存枚举 **code 字符串**、`birthDate` 为日初 `LocalDateTime`、`ageText` 由 `birth_date` 派生）。
+- **组装规则**：出参 `PatientInpatientProjectionSnapshot`（`patientName`、`genderEnum` 存枚举 **code 字符串**、`birthDate` 为日初 `LocalDateTime`、`ageText` 由 `birth_date` 派生、`deceasedDate` 透传主档）。
 - **返回约束**：`Map<患者标识, 快照>`；**不含** `id_card`（身份证仍仅存主表，QueryService无列，见 **BR-PAT-023**）；未找到的 ID 无条目。
+
+#### 6.2.7a 列出已标记死亡患者主键（`listDeceasedPatientIds`）
+
+- **业务意义**：**AS-RPT-010** 死亡患者筛：应用层预写 Encounter 查询 `resolvedPatientIds`（B.6.4），不跨聚合 join。
+- **边界说明**：只读；`deceased_date IS NOT NULL` 且未软删。
+- **出参**：`List<Long>`；无命中为空列表。
+- **实现锚点**：`PatientQueryService#listDeceasedPatientIds`。
 
 #### 6.2.8 就诊列表关键字反查患者主键（`listPatientIdsByEncounterListKeyword`）
 
@@ -727,6 +749,9 @@ Patient                 Encounter        Account        MedicationRequest     Al
 
 | 版本 | 日期 | 说明 |
 | --- | --- | --- |
+| v1.6 | 2026-12-02 | §6.1.5b `updatePatientName` + `PatientNameModifiedEvent`（挂号复用纠偏 **BR-REG-026**）。代码先行回写 |
+| v1.5 | 2026-11-16 | §6.2.7 快照增 `deceasedDate`；新增 §6.2.7a `listDeceasedPatientIds`（**AS-RPT-010** 死亡筛）。代码先行回写 |
+| v1.4 | 2026-10-26 | §4.3 ContactPerson 增 `link_addr`（联系人地址）；住院登记采集 → 病案 `coner_addr`（代码先行回写） |
 | v1.3 | 2026-07-19 | **学籍迁出 Campus**：移除 `adm_patient_student` / `PatientStudent`、相关事件/服务/BR-PAT-013；学籍真源见 `cmp_patient_student` / DM-CMP-STU-001 |
 | v1.2.1 | 2026-05-28 | **M1**：§6.2.8 `listPatientIdsByEncounterListKeyword` 对齐 Java |
 | v1.2 | 2026-05-28 | §6.2.9 / **BR-PAT-023** / §8.2：废止 **InpatientInfo** RM；人口学回填改 **EncounterContextFacade** + **DM-ADM-002** v1.24 |（已迁至 EncounterContextReader / application.shared.encounter）
@@ -749,6 +774,7 @@ Patient                 Encounter        Account        MedicationRequest     Al
 | `confirmPatientIdentity` |
 | `updatePatientPhone` |
 | `updatePatientAddress` |
+| `updatePatientName` |
 | `deactivatePatient` |
 | `reactivatePatient` |
 | `mergePatient` |
@@ -770,5 +796,6 @@ Patient                 Encounter        Account        MedicationRequest     Al
 | `findPatientNamesByIds` |
 | `loadPatientEntityMapByIds` |
 | `mapInpatientProjectionSnapshotsByIds` |
+| `listDeceasedPatientIds` |
 | `findOptionalPatientEntityById` |
 

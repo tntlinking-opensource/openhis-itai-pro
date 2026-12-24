@@ -14,8 +14,10 @@ import com.zxplat.application.report.keymedicationusage.response.ExportKeyMedica
 import com.zxplat.application.report.keymedicationusage.response.LoadKeyMedicationUsageReportPageInitResponse;
 import com.zxplat.application.report.keymedicationusage.response.SummarizeKeyMedicationUsageReportResponse;
 import com.zxplat.application.report.keymedicationusage.support.KeyMedicationUsageReportQuerySupport;
+import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.KeyMedicationUsageReportConstants;
+import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.EncounterClass;
 import com.zxplat.domain.share.enums.KeyDrugType;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
@@ -39,6 +41,7 @@ import java.util.List;
  * <ul>
  *   <li>{@link CurrentOperatorResolver}：登录 Gate</li>
  *   <li>{@link KeyMedicationUsageReportQuerySupport}：日期窗、类型/状态集合、费用明细 scope、类型矩阵汇总</li>
+ *   <li>{@link TerminologyOptionLoader}：药品目录类型（西药/中成药）下拉</li>
  *   <li>{@link KeyMedicationUsageReportMapper}：Request/Response 映射</li>
  *   <li>{@link AnnotatedExcelExporter}：导出</li>
  * </ul>
@@ -54,6 +57,8 @@ public class KeyMedicationUsageReportAppService {
     private final CurrentOperatorResolver currentOperatorResolver;
     /** 类型矩阵汇总与筛选项。 */
     private final KeyMedicationUsageReportQuerySupport querySupport;
+    /** 术语下拉（药品目录类型）。 */
+    private final TerminologyOptionLoader terminologyOptionLoader;
     /** Request/Response 映射。 */
     private final KeyMedicationUsageReportMapper mapper;
     /**
@@ -78,13 +83,18 @@ public class KeyMedicationUsageReportAppService {
             List<OptionDto> encounterClassOptions = this.querySupport.buildEncounterClassOptions();
             List<OptionDto> keyDrugTypeOptions = this.querySupport.buildKeyDrugTypeOptions();
             List<OptionDto> medicinePropertyOptions = this.querySupport.buildMedicinePropertyOptions();
+            // Pre：药品目录类型（西药/中成药等，术语 medication_category_code）
+            List<OptionDto> categoryOptions =
+                this.terminologyOptionLoader.loadOptions(
+                    TerminologyCodeSystemNameConstants.MEDICATION_CATEGORY_CODE);
             // Asm：默认近一个月闭区间 + 下拉（BR-RPT-KDU-001）
             return this.mapper.toLoadPageInitResponse(
                 defaultFromText,
                 defaultToText,
                 encounterClassOptions,
                 keyDrugTypeOptions,
-                medicinePropertyOptions);
+                medicinePropertyOptions,
+                categoryOptions);
         } catch (BusinessException businessException) {
             // Gate：业务异常原样上抛，避免二次包装丢码
             throw businessException;
@@ -127,12 +137,13 @@ public class KeyMedicationUsageReportAppService {
                 this.querySupport.resolveKeyDrugTypes(
                     safeRequest.getKeyDrugTypeCodes(),
                     safeRequest.getMedicinePropertyCodes());
-            // Pre：AMB/IMP 各类型行 + 组内 TOTAL（含使用占比）
+            // Pre：AMB/IMP 各类型行 + 组内 TOTAL（含使用占比；可选药品目录类型收窄）
             List<KeyMedicationUsageSummaryRowDto> rows = this.querySupport.summarizeMatrixRows(
                 dateWindow[0],
                 dateWindow[1],
                 encounterClasses,
-                keyDrugTypes);
+                keyDrugTypes,
+                safeRequest.getMedicationCategoryCodes());
             // Asm：页脚跳过 keyDrugTypeCode=TOTAL，避免与类型行双计
             return this.mapper.toSummarizeResponse(
                 rows,
@@ -180,12 +191,13 @@ public class KeyMedicationUsageReportAppService {
                 this.querySupport.resolveKeyDrugTypes(
                     safeRequest.getKeyDrugTypeCodes(),
                     safeRequest.getMedicinePropertyCodes());
-            // Pre：复用汇总行（含各组 TOTAL；BR-RPT-KDU-007）
+            // Pre：复用汇总行（含各组 TOTAL；BR-RPT-KDU-007；药品类型筛选与汇总同口径）
             List<KeyMedicationUsageSummaryRowDto> rows = this.querySupport.summarizeMatrixRows(
                 dateWindow[0],
                 dateWindow[1],
                 encounterClasses,
-                keyDrugTypes);
+                keyDrugTypes,
+                safeRequest.getMedicationCategoryCodes());
             // Asm：xlsx 字节（类型行+组合计，truncated 恒 false）
             byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
                 KeyMedicationUsageReportConstants.EXPORT_SHEET_NAME,

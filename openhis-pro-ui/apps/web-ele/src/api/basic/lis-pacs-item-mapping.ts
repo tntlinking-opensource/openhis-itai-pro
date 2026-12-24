@@ -63,9 +63,8 @@ export interface BatchSaveLisPacsItemMappingResult {
   errors?: string[];
 }
 
-/** 院点 AppService 前缀随 VITE_ZXPLAT_PROJECT 变化（默认朝阳，兼容产品主线） */
-const SITE =
-  String(import.meta.env.VITE_ZXPLAT_PROJECT ?? 'H22010402403').trim() || 'H22010402403';
+/** 院点 AppService 前缀随 VITE_ZXPLAT_PROJECT 变化；产品默认不写死定点码 */
+const SITE = String(import.meta.env.VITE_ZXPLAT_PROJECT ?? '').trim();
 const BASE = `/${SITE.toLowerCase()}LisPacsItemMapping`;
 
 /** 已对码列表分页 */

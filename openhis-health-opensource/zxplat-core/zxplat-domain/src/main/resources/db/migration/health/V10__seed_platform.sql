@@ -745,6 +745,22 @@ VALUES
 ('318', '234', 'adm_device_definition', '耗材', NULL, NULL, '2', true, NULL, 'default', NULL, '1', '2025-03-18 22:24:05.854+00', '2026-01-03 21:19:25.338+00', '1', '1', false, NULL, NULL),
 ('319', '235', '1', '注射器', NULL, NULL, '1', true, NULL, 'default', NULL, '1', '2025-03-24 02:55:14.319+00', NULL, '1', '1', false, NULL, NULL),
 ('320', '235', '2', '针管', NULL, NULL, '2', true, NULL, 'default', NULL, '1', '2025-03-24 02:55:32.768+00', NULL, '1', '1', false, NULL, NULL),
+('900015003', '235', '3', '采血针', '通用耗材细类：采血针', NULL, '3', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015004', '235', '4', '采血管', '通用耗材细类：采血管', NULL, '4', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015005', '235', '5', '输液器', '通用耗材细类：输液器', NULL, '5', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015006', '235', '6', '留置针', '通用耗材细类：留置针', NULL, '6', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015007', '235', '7', '头皮针', '通用耗材细类：头皮针', NULL, '7', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015008', '235', '8', '棉签棉球', '通用耗材细类：棉签/棉球', NULL, '8', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015009', '235', '9', '敷料', '通用耗材细类：敷料', NULL, '9', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015010', '235', '10', '纱布', '通用耗材细类：纱布', NULL, '10', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015011', '235', '11', '手套', '通用耗材细类：手套', NULL, '11', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015012', '235', '12', '口罩', '通用耗材细类：口罩', NULL, '12', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015013', '235', '13', '导管', '通用耗材细类：导管', NULL, '13', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015014', '235', '14', '胶片', '通用耗材细类：放射胶片', NULL, '14', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015015', '235', '15', '缝合针线', '通用耗材细类：缝合针线', NULL, '15', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015016', '235', '16', '吸氧管', '通用耗材细类：吸氧管', NULL, '16', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015017', '235', '17', '导尿管', '通用耗材细类：导尿管', NULL, '17', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('900015099', '235', 'other', '其他', '无明确路由种类时选用', NULL, '99', true, NULL, 'default', NULL, '1', '2026-12-07 13:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
 ('321', '236', '1001', '西药', NULL, NULL, '0', true, '', 'default', NULL, '1', '2025-03-24 17:45:33.752+00', '2025-04-02 01:16:44.026+00', '1', '1', false, NULL, NULL),
 ('322', '236', '1002', '外购药品', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-24 17:46:40.301+00', '2025-03-25 21:53:43.045+00', '1', '1', false, NULL, NULL),
 ('323', '236', '1003', '中草药', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-24 17:47:09.502+00', '2025-04-02 01:16:28.334+00', '1', '1', false, NULL, NULL),
@@ -877,16 +893,6 @@ VALUES
 ('449', '252', '2', '采购', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 00:34:27.333+00', NULL, '1', '1', false, NULL, NULL),
 ('450', '252', '3', '单位', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 00:34:34.573+00', NULL, '1', '1', false, NULL, NULL),
 ('451', '252', '4', '限制', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 00:34:41.567+00', NULL, '1', '1', false, NULL, NULL),
-('452', '253', '1', '有源的', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:12:10.395+00', NULL, '1', '1', false, NULL, NULL),
-('453', '253', '2', '通讯类', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:12:17.982+00', NULL, '1', '1', false, NULL, NULL),
-('454', '253', '3', '非院内使用', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:12:25.101+00', NULL, '1', '1', false, NULL, NULL),
-('455', '253', '4', '植入类', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:12:32.516+00', NULL, '1', '1', false, NULL, NULL),
-('456', '253', '5', '试管类', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:12:38.741+00', NULL, '1', '1', false, NULL, NULL),
-('457', '253', '6', '床旁类', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:12:46.397+00', NULL, '1', '1', false, NULL, NULL),
-('458', '253', '7', '单次消耗类', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:12:52.934+00', NULL, '1', '1', false, NULL, NULL),
-('459', '253', '8', '可重用的', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:12:58.597+00', NULL, '1', '1', false, NULL, NULL),
-('460', '253', '9', '软件类', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:13:04.045+00', NULL, '1', '1', false, NULL, NULL),
-('461', '253', '10', '治疗设备', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-27 18:13:12.502+00', NULL, '1', '1', false, NULL, NULL),
 ('462', '254', '1', '自费', NULL, NULL, '1', true, NULL, 'default', NULL, '1', '2025-03-29 00:20:40.992+00', NULL, '1', '1', false, NULL, NULL),
 ('463', '254', '2', '医保', NULL, NULL, '2', true, NULL, 'default', NULL, '1', '2025-03-29 00:21:07.830+00', '2025-03-29 00:25:34.003+00', '1', '1', false, NULL, NULL),
 ('466', '255', '21', '治疗', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2025-03-29 20:42:14.147+00', '2025-05-11 23:43:41.436+00', '1', '1', false, NULL, NULL),
@@ -943,16 +949,13 @@ VALUES
 ('528', '255', '24', '手术', NULL, NULL, '3', true, NULL, 'default', NULL, '1', '2025-05-11 23:44:28.809+00', NULL, '1', '1', false, NULL, NULL),
 ('529', '255', '25', '麻醉', NULL, NULL, '4', true, NULL, 'default', NULL, '1', '2025-05-11 23:44:44.812+00', NULL, '1', '1', false, NULL, NULL),
 ('530', '255', '26', '护理级别', NULL, NULL, '5', true, NULL, 'default', NULL, '1', '2025-05-11 23:45:00.768+00', '2025-12-01 22:51:02.833+00', '1', '1', false, NULL, NULL),
-('531', '255', '27', '膳食', NULL, NULL, '6', true, NULL, 'default', NULL, '1', '2025-05-11 23:45:21.275+00', NULL, '1', '1', false, NULL, NULL),
 ('532', '255', '28', '输血', NULL, NULL, '7', true, NULL, 'default', NULL, '1', '2025-05-11 23:45:38.754+00', NULL, '1', '1', false, NULL, NULL),
 ('533', '255', '29', '输氧', NULL, NULL, '8', true, NULL, 'default', NULL, '1', '2025-05-11 23:45:50.420+00', NULL, '1', '1', false, NULL, NULL),
 ('534', '255', '31', '其他', NULL, NULL, '10', true, NULL, 'default', NULL, '1', '2025-05-11 23:46:02.359+00', NULL, '1', '1', false, NULL, NULL),
 ('535', '255', '32', '转科', NULL, NULL, '11', true, NULL, 'default', NULL, '1', '2025-05-11 23:46:11.774+00', NULL, '1', '1', false, NULL, NULL),
-('536', '255', '33', '术后', NULL, NULL, '12', true, NULL, 'default', NULL, '1', '2025-05-11 23:46:32.856+00', NULL, '1', '1', false, NULL, NULL),
 ('537', '255', '34', '出院', NULL, NULL, '13', true, NULL, 'default', NULL, '1', '2025-05-11 23:46:59.502+00', NULL, '1', '1', false, NULL, NULL),
 ('538', '255', '35', '转院', NULL, NULL, '14', true, NULL, 'default', NULL, '1', '2025-05-11 23:47:24.733+00', NULL, '1', '1', false, NULL, NULL),
 ('539', '255', '36', '死亡', NULL, NULL, '15', true, NULL, 'default', NULL, '1', '2025-05-11 23:47:37.358+00', NULL, '1', '1', false, NULL, NULL),
-('540', '255', '37', '产后', NULL, NULL, '16', true, NULL, 'default', NULL, '1', '2025-05-11 23:47:54.710+00', NULL, '1', '1', false, NULL, NULL),
 ('541', '223', '5', '胶囊剂', NULL, NULL, '5', true, NULL, 'default', NULL, '1', '2025-05-17 05:28:13.890+00', NULL, '1', '1', false, NULL, NULL),
 ('542', '223', '6', '乳膏剂', NULL, NULL, '6', true, NULL, 'default', NULL, '1', '2025-05-17 05:28:27.175+00', NULL, '1', '1', false, NULL, NULL),
 ('544', '223', '7', '口服液', NULL, NULL, '7', true, NULL, 'default', NULL, '1', '2025-05-17 05:59:52.493+00', NULL, '1', '1', false, NULL, NULL),
@@ -3648,15 +3651,8 @@ VALUES
 ('3640', '482', '5', '死亡', NULL, NULL, '5', true, NULL, 'default', NULL, '1', '2025-08-25 21:27:26.465+00', NULL, '1', '1', false, NULL, NULL),
 ('3641', '482', '6', '其他', NULL, NULL, '6', true, NULL, 'default', NULL, '1', '2025-08-25 21:27:54.906+00', NULL, '1', '1', false, NULL, NULL),
 ('3642', '255', '38', '病情', NULL, NULL, '17', true, NULL, 'default', NULL, '1', '2025-08-27 16:54:58.754+00', '2025-08-27 16:55:46.448+00', '1', '1', false, NULL, NULL),
-('3643', '255', '39', '护理常规', NULL, NULL, '18', true, NULL, 'default', NULL, '1', '2025-08-27 16:56:42.152+00', '2025-08-27 16:56:49.372+00', '1', '1', false, NULL, NULL),
-('3644', '255', '40', '体位', NULL, NULL, '19', true, NULL, 'default', NULL, '1', '2025-08-27 16:57:42.867+00', NULL, '1', '1', false, NULL, NULL),
 ('3645', '255', '41', '陪护', NULL, NULL, '20', true, NULL, 'default', NULL, '1', '2025-08-27 17:00:13.717+00', NULL, '1', '1', false, NULL, NULL),
-('3646', '255', '42', '隔离等级', NULL, NULL, '21', true, NULL, 'default', NULL, '1', '2025-08-27 17:02:51.278+00', NULL, '1', '1', false, NULL, NULL),
-('3647', '255', '43', '口腔检查', NULL, NULL, '22', true, NULL, 'default', NULL, '1', '2025-11-27 23:17:51.477+00', NULL, '1', '1', false, NULL, NULL),
-('3648', '255', '44', '内镜检查', NULL, NULL, '24', true, NULL, 'default', NULL, '1', '2025-11-27 23:21:10.253+00', NULL, '1', '1', false, NULL, NULL),
-('3654', '255', '45', '内镜治疗', NULL, NULL, '25', true, NULL, 'default', NULL, '1', '2025-11-28 01:35:35.308+00', NULL, '1', '1', false, NULL, NULL),
-('3655', '255', '46', '基础服务', NULL, NULL, '27', true, NULL, 'default', NULL, '1', '2025-11-28 01:36:07.400+00', '2025-12-01 22:47:22.662+00', '1', '1', false, NULL, NULL),
-('3656', '255', '47', '诊断费', NULL, NULL, '28', true, NULL, 'default', NULL, '1', '2025-11-28 01:36:52.480+00', NULL, '1', '1', false, NULL, NULL)
+('3646', '255', '42', '隔离等级', NULL, NULL, '21', true, NULL, 'default', NULL, '1', '2025-08-27 17:02:51.278+00', NULL, '1', '1', false, NULL, NULL)
 ON CONFLICT ("id") DO NOTHING;
 
 
@@ -3664,12 +3660,12 @@ ON CONFLICT ("id") DO NOTHING;
 INSERT INTO "ter_concept" ("id", "code_system_id", "code", "display", "definition", "parent_id", "sort_order", "is_active", "css_class", "list_class", "is_default", "tenant_id", "created_at", "updated_at", "created_by", "updated_by", "is_deleted", "deleted_at", "deleted_by")
 VALUES
 ('3657', '255', '48', '预防接种手续费', NULL, NULL, '29', true, NULL, 'default', NULL, '1', '2025-11-28 01:37:09.645+00', '2025-11-28 01:37:44.126+00', '1', '1', false, NULL, NULL),
-('3658', '255', '49', '口腔治疗', NULL, NULL, '30', true, NULL, 'default', NULL, '1', '2025-11-28 01:37:56.396+00', NULL, '1', '1', false, NULL, NULL),
 ('3679', '255', '50', '护理项目', NULL, NULL, '5', true, NULL, 'default', NULL, '1', '2025-12-01 22:50:52.825+00', NULL, '1', '1', false, NULL, NULL),
 ('3685', '221', '7', '医用耗材', NULL, NULL, '7', true, NULL, 'default', NULL, '1', '2025-12-03 00:48:55.170+00', NULL, '1', '1', false, NULL, NULL),
 ('3686', '221', '8', '检验试剂', NULL, NULL, '8', true, NULL, 'default', NULL, '1', '2025-12-03 00:49:24.212+00', NULL, '1', '1', false, NULL, NULL),
 ('3689', '253', '11', '医用耗材', NULL, NULL, '11', true, NULL, 'default', NULL, '1', '2025-12-03 21:36:49.025+00', NULL, '1', '1', false, NULL, NULL),
-('3690', '253', '12', '检验试剂', NULL, NULL, '12', true, NULL, 'default', NULL, '1', '2025-12-03 21:37:03.646+00', NULL, '1', '1', false, NULL, NULL),
+('253000000000000012', '253', '12', '医用器械', NULL, NULL, '12', true, NULL, 'default', NULL, '1', '2026-12-09 02:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
+('253000000000000013', '253', '13', '物资', NULL, NULL, '13', true, NULL, 'default', NULL, '1', '2026-12-06 03:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
 ('3701', '236', '2012', '电诊', '电诊项目', NULL, '0', true, NULL, 'default', NULL, '1', '2025-12-26 03:33:17.953+00', NULL, '1', '1', false, NULL, NULL),
 ('3702', '483', '1', '先煎', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2026-01-13 02:43:06.556+00', NULL, '1', '1', false, NULL, NULL),
 ('3703', '483', '2', '后下', NULL, NULL, '1', true, NULL, 'default', NULL, '1', '2026-01-13 02:43:18.670+00', NULL, '1', '1', false, NULL, NULL),
@@ -3699,19 +3695,20 @@ VALUES
 ('900006003', '900006', '4', '中草药', NULL, NULL, '3', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', NULL, '1', '1', false, NULL, NULL),
 ('900006004', '900006', '3', '外购药品', NULL, NULL, '4', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', NULL, '1', '1', false, NULL, NULL),
 ('900006005', '900006', '9', '其他', NULL, NULL, '5', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', NULL, '1', '1', false, NULL, NULL),
+-- unit_code：同名只留业务用量多的码（禁 box/piece 等与 2/1 并存；禁 5/7/8/9/11/12/13 与英文码并存）
 ('900006006', '279125561775755265', '1', '片', NULL, NULL, '1', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
 ('900006007', '279125561775755265', '2', '盒', NULL, NULL, '2', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
 ('900006008', '279125561775755265', '3', 'ml', NULL, NULL, '3', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
 ('900006009', '279125561775755265', '4', 'mg', NULL, NULL, '4', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
-('900006010', '279125561775755265', '5', '粒', NULL, NULL, '5', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
 ('900006011', '279125561775755265', '6', '次', NULL, NULL, '6', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
-('900006012', '279125561775755265', '7', '箱', NULL, NULL, '7', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
-('900006013', '279125561775755265', '8', '瓶', NULL, NULL, '8', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
-('900006014', '279125561775755265', '9', '支', NULL, NULL, '9', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
 ('900006015', '279125561775755265', '10', 'g', NULL, NULL, '10', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
-('900006016', '279125561775755265', '11', '袋', NULL, NULL, '11', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
-('900006040', '279125561775755265', '12', '包', NULL, NULL, '14', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
-('900006041', '279125561775755265', '13', '个', NULL, NULL, '15', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:04.606+00', '2026-05-02 22:07:04.606+00', '1', '1', false, NULL, NULL),
+('900002001', '279125561775755265', 'case', '箱', NULL, NULL, '7', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', '2026-05-02 22:07:03.745+00', '1', '1', false, NULL, NULL),
+('900002003', '279125561775755265', 'pack', '包', NULL, NULL, '8', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', '2026-05-02 22:07:03.745+00', '1', '1', false, NULL, NULL),
+('900002004', '279125561775755265', 'bottle', '瓶', NULL, NULL, '9', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', '2026-05-02 22:07:03.745+00', '1', '1', false, NULL, NULL),
+('900002005', '279125561775755265', 'bag', '袋', NULL, NULL, '11', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', '2026-05-02 22:07:03.745+00', '1', '1', false, NULL, NULL),
+('900003001', '279125561775755265', 'pcs', '个', NULL, NULL, '12', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', '2026-05-02 22:07:03.745+00', '1', '1', false, NULL, NULL),
+('900003004', '279125561775755265', 'tablet', '粒', NULL, NULL, '5', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', '2026-05-02 22:07:03.745+00', '1', '1', false, NULL, NULL),
+('900003005', '279125561775755265', 'branch', '支', NULL, NULL, '13', true, NULL, 'default', NULL, '1', '2026-05-02 22:07:03.745+00', '2026-05-02 22:07:03.745+00', '1', '1', false, NULL, NULL),
 ('900006033', '279125561775755266', 'hospital_dx', '院内诊断', NULL, NULL, '0', true, NULL, 'default', NULL, '1', '2026-05-03 00:36:00.480+00', '2026-05-03 00:36:00.480+00', '1', '1', false, NULL, NULL),
 ('900006017', '279125561775755266', 'general_dx', '疾病与诊断目录', NULL, NULL, '1', true, NULL, 'default', NULL, '1', '2026-05-03 00:36:00.480+00', '2026-05-03 00:36:00.480+00', '1', '1', false, NULL, NULL),
 ('900006018', '279125561775755266', 'chronic_spec', '门诊慢特病种目录', NULL, NULL, '2', true, NULL, 'default', NULL, '1', '2026-05-03 00:36:00.480+00', '2026-05-03 00:36:00.480+00', '1', '1', false, NULL, NULL),
@@ -4573,7 +4570,7 @@ VALUES
 ('313570119616827392', 'InvStockList', 'InvStockList', '库存明细', 'lucide:rows-3', '/inventory/stock-list', '/inventory/stock-list/index', 'Navigation.Invstocklist', '284503862625177600', 5, true, false, false, '', 'menu', '', NULL, '2026-05-26 20:00:00.000+00', '2026-05-26 20:00:00.000+00', '1', '1', false, NULL, NULL, true),
 ('313945127476793344', 'MedicineReturnOp', 'MedicineReturnOp', '门诊退药', 'lucide:truck', '/outpatient/return-medicine', '/outpatient/return-medicine/index', 'Navigation.Medicinereturnop', '310400000000000060', 4, true, false, false, '', 'menu', '', NULL, '2026-05-26 20:00:00.000+00', '2026-05-26 20:00:00.000+00', '1', '1', false, NULL, NULL, true),
 ('310400000000000064', 'MedicineReturnIp', 'MedicineReturnIp', '住院退药', 'lucide:undo-2', '/inpatient/return-medicine', '/inpatient/return-medicine/index', 'Navigation.Medicinereturnip', '310400000000000060', 5, true, false, false, '', 'menu', '', NULL, '2026-06-11 00:00:00.000+00', '2026-06-11 00:00:00.000+00', '1', '1', false, NULL, NULL, true),
-('315372803691384832', 'EmrTemplate', 'EmrTemplate', '病历模版', 'lucide:file-text', '/basic/emr-template', '/basic/emr-template/index', 'Navigation.Emrtemplate', '2000', 18, true, false, false, '', 'menu', '', NULL, '2026-05-26 20:00:00.000+00', '2026-05-26 20:00:00.000+00', '1', '1', false, NULL, NULL, true),
+('315372803691384832', 'EmrTemplate', 'EmrTemplate', '病历模版', 'lucide:file-text', '/basic/emr-canvas-template', '/basic/emr-canvas-template/index', 'Navigation.Emrtemplate', '2000', 18, true, false, false, '', 'menu', '', NULL, '2026-05-26 20:00:00.000+00', '2026-05-26 20:00:00.000+00', '1', '1', false, NULL, NULL, true),
 ('316800463887929340', 'WhStocktakeOrder', 'WhStocktakeOrder', '药库盘点单', 'lucide:clipboard-list', '/inventory/warehouse/stocktake', '/inventory/warehouse/stocktake/index', 'Navigation.Whstocktakeorder', '284503862625177600', 4, true, false, false, '', 'menu', '', NULL, '2026-05-26 20:00:00.000+00', '2026-05-26 20:00:00.000+00', '1', '1', false, NULL, NULL, true),
 ('316800463887929341', 'PhStocktakeOrder', 'PhStocktakeOrder', '药房盘点单', 'lucide:clipboard-check', '/inventory/pharmacy/stocktake', '/inventory/pharmacy/stocktake/index', 'Navigation.Phstocktakeorder', '301696493912330240', 2, true, false, false, '', 'menu', '', '1', '2026-05-26 20:00:00.000+00', '2026-05-26 20:00:00.000+00', '1', '1', false, NULL, NULL, true),
 ('316900463887929346', 'ServiceDeviceBinding', 'ServiceDeviceBinding', '诊疗耗材绑定', 'lucide:link-2', '/basic/servicedevicebinding', '/basic/servicedevicebinding/index', 'Navigation.ActivityDeviceBinding', '2000', 23, true, false, false, '', 'menu', '基础数据-诊疗耗材绑定', NULL, '2026-05-26 20:00:00.000+00', '2026-06-04 16:00:00.000+00', '1', '1', false, NULL, NULL, true),
@@ -14405,6 +14402,47 @@ ON CONFLICT ("id") DO UPDATE SET
     "deleted_by" = NULL,
     "updated_at" = EXCLUDED."updated_at";
 
+-- 门诊退药单
+-- scenario_code = op-returnMedicine-print；bus_no = PT202610290001
+INSERT INTO "public"."prt_template" (
+    "id", "tenant_id", "organization_id", "bus_no", "name", "status", "version",
+    "print_json", "schema_version", "sample_print_data",
+    "created_at", "updated_at", "created_by", "updated_by",
+    "is_deleted", "deleted_at", "deleted_by", "scenario_code"
+) VALUES (
+    331800190001000094,
+    1,
+    NULL,
+    'PT202610290001',
+    '门诊退药单',
+    'published',
+    1,
+    '{"schemaVersion":1,"engine":"Print","panels":[{"name":"1","index":0,"width":210,"height":297,"paperType":"A4","paperFooter":800,"paperHeader":142,"printElements":[{"options":{"top":16,"left":24,"field":"hospitalName","width":546,"height":20,"fontSize":16,"testData":"示例医院","hideTitle":true,"textAlign":"center","fontWeight":"bold"},"printElementType":{"type":"text","title":"医院"}},{"options":{"top":40,"left":24,"field":"documentTitle","width":546,"height":22,"fontSize":18,"testData":"门诊退药单","hideTitle":true,"textAlign":"center","fontWeight":"bold"},"printElementType":{"type":"text","title":"标题"}},{"options":{"top":66,"left":24,"width":546,"height":1.2,"borderWidth":1.2},"printElementType":{"type":"hline","title":"标题线"}},{"options":{"top":74,"left":24,"field":"patientName","title":"姓名","width":170,"height":16,"fontSize":11,"testData":"示例患者","fontWeight":"bold"},"printElementType":{"type":"text","title":"姓名"}},{"options":{"top":74,"left":200,"field":"genderAgeText","title":"性别/年龄","width":180,"height":16,"fontSize":11,"testData":"男性 / 37岁"},"printElementType":{"type":"text","title":"性别/年龄"}},{"options":{"top":74,"left":390,"field":"visitNo","title":"就诊号","width":180,"height":16,"fontSize":11,"testData":"MZ202610290001"},"printElementType":{"type":"text","title":"就诊号"}},{"options":{"top":94,"left":24,"field":"departmentName","title":"科室","width":220,"height":16,"fontSize":11,"testData":"内科门诊"},"printElementType":{"type":"text","title":"科室"}},{"options":{"top":94,"left":250,"field":"visitTimeText","title":"就诊时间","width":160,"height":16,"fontSize":11,"testData":"2026-10-29 09:30"},"printElementType":{"type":"text","title":"就诊时间"}},{"options":{"top":94,"left":390,"field":"feeNatureText","title":"费用性质","width":180,"height":16,"fontSize":11,"testData":"自费"},"printElementType":{"type":"text","title":"费用性质"}},{"options":{"top":114,"left":24,"field":"statusText","title":"单据状态","width":200,"height":16,"fontSize":11,"testData":"待退药"},"printElementType":{"type":"text","title":"单据状态"}},{"options":{"top":114,"left":250,"field":"printedAtText","title":"打印时间","width":320,"height":16,"fontSize":11,"testData":"2026-10-29 16:00"},"printElementType":{"type":"text","title":"打印时间"}},{"options":{"top":132,"left":24,"width":546,"height":1,"borderWidth":1},"printElementType":{"type":"hline","title":"表头线"}},{"options":{"top":142,"left":24,"field":"drugRows","width":546,"height":640,"columns":[[{"align":"center","field":"seqText","title":"序号","width":36,"halign":"center","checked":true,"colspan":1,"rowspan":1,"columnId":"seqText"},{"align":"left","field":"drugName","title":"药品名称","width":150,"halign":"center","checked":true,"colspan":1,"rowspan":1,"columnId":"drugName"},{"align":"left","field":"lotNumber","title":"批号","width":80,"halign":"center","checked":true,"colspan":1,"rowspan":1,"columnId":"lotNumber"},{"align":"center","field":"quantityText","title":"退药数量","width":56,"halign":"center","checked":true,"colspan":1,"rowspan":1,"columnId":"quantityText"},{"align":"center","field":"unitText","title":"单位","width":40,"halign":"center","checked":true,"colspan":1,"rowspan":1,"columnId":"unitText"},{"align":"right","field":"totalPriceText","title":"总价","width":56,"halign":"center","checked":true,"colspan":1,"rowspan":1,"columnId":"totalPriceText"},{"align":"center","field":"doctorName","title":"开单医生","width":64,"halign":"center","checked":true,"colspan":1,"rowspan":1,"columnId":"doctorName"},{"align":"center","field":"statusText","title":"状态","width":64,"halign":"center","checked":true,"colspan":1,"rowspan":1,"columnId":"statusText"}]],"fontSize":10,"textAlign":"center","tableHeaderRepeat":"page","tableBodyRowHeight":22,"tableHeaderRowHeight":24},"printElementType":{"type":"table","title":"退药明细"}}],"watermarkOptions":{"width":200,"format":"YYYY-MM-DD HH:mm","height":200,"rotate":25,"content":"","fontSize":"14px","fillStyle":"rgba(184, 184, 184, 0.3)","timestamp":false},"panelLayoutOptions":{"layoutType":"column","paperStyle":"","paperWidth":0,"paperHeight":0,"layoutRowGap":0,"layoutColumnGap":0},"paperNumberContinue":false,"paperNumberDisabled":true}]}'::jsonb,
+    1,
+    '{"hospitalName":"示例医院","documentTitle":"门诊退药单","patientName":"示例患者","genderAgeText":"男性 / 37岁","visitNo":"MZ202610290001","departmentName":"内科门诊","visitTimeText":"2026-10-29 09:30","feeNatureText":"自费","statusText":"待退药","printedAtText":"2026-10-29 16:00","drugRows":[{"seqText":"1","drugName":"注射用头孢噻肟钠（金鸿）","lotNumber":"A260709","quantityText":"2","unitText":"支","totalPriceText":"36.00","doctorName":"王医生","statusText":"待退药"},{"seqText":"2","drugName":"100ml氯化钠注射液","lotNumber":"260421T03","quantityText":"1","unitText":"瓶","totalPriceText":"3.50","doctorName":"王医生","statusText":"待退药"}]}'::jsonb,
+    TIMESTAMP '2026-10-29 16:00:00+08',
+    TIMESTAMP '2026-10-29 16:00:00+08',
+    1,
+    1,
+    FALSE,
+    NULL,
+    NULL,
+    'op-returnMedicine-print'
+)
+ON CONFLICT ("id") DO UPDATE SET
+    "print_json" = EXCLUDED."print_json",
+    "sample_print_data" = EXCLUDED."sample_print_data",
+    "name" = EXCLUDED."name",
+    "bus_no" = EXCLUDED."bus_no",
+    "scenario_code" = EXCLUDED."scenario_code",
+    "status" = EXCLUDED."status",
+    "version" = EXCLUDED."version",
+    "is_deleted" = FALSE,
+    "deleted_at" = NULL,
+    "deleted_by" = NULL,
+    "updated_at" = EXCLUDED."updated_at";
+
+
 
 -- from V27__menu_insurance_fee_detail_report.sql
 
@@ -14702,14 +14740,14 @@ ON CONFLICT ("id") DO UPDATE SET
     deleted_at = NULL,
     deleted_by = NULL;
 
--- 诊疗业务类型 activity_type_code（原 V49；码值对齐历史 type_enum 1~7）
+-- 诊疗业务类型 activity_type_code（原 V49；含历史 1/2/4~7 + 细类 27/33/37/39/40/43/44/45/49；硬删 3/46/47）
 INSERT INTO "ter_code_system" (
     "id", "name", "title", "description", "version", "status", "tenant_id",
     "created_at", "updated_at", "created_by", "updated_by", "is_deleted", "deleted_at", "deleted_by"
 )
 VALUES (
     900014, 'activity_type_code', '诊疗业务类型',
-    'ActivityDefinition.type_enum 业务类型下拉；种子码与历史枚举 1~7 相同',
+    'ActivityDefinition.type_enum 业务类型下拉；含检验/检查/手术等主类与护理/检查/治疗细类；不含护理(3)、基础服务(46)、诊断费(47)',
     '1.0', '2', 1,
     TIMESTAMP '2026-10-06 00:00:00+00', NULL, 1, 1, false, NULL, NULL
 )
@@ -14735,11 +14773,21 @@ CROSS JOIN (
     VALUES
         (90001401::bigint, '1', '检验', '实验室检验项目', 1),
         (90001402::bigint, '2', '检查', '影像、超声、内镜等检查项目', 2),
-        (90001403::bigint, '3', '护理', '护理类目录项', 3),
+        -- 原「护理」(3) 与「护理常规」(39) 重复，只保留护理常规
         (90001404::bigint, '4', '手术', '手术及操作目录项', 4),
         (90001405::bigint, '5', '其他', '其他诊疗目录项', 5),
         (90001406::bigint, '6', '外检', '外送检验或检查，由外部机构执行', 6),
-        (90001407::bigint, '7', '诊查', '诊查费类诊疗项目', 7)
+        (90001407::bigint, '7', '诊查', '诊查费类诊疗项目', 7),
+        -- 细类：原目录分类红框项下沉（码值沿用原 activity_category_code）
+        (90001427::bigint, '27', '膳食', '护理项目细类：膳食', 27),
+        (90001433::bigint, '33', '术后', '护理项目细类：术后', 33),
+        (90001437::bigint, '37', '产后', '护理项目细类：产后', 37),
+        (90001439::bigint, '39', '护理常规', '护理项目细类：护理常规', 39),
+        (90001440::bigint, '40', '体位', '护理项目细类：体位', 40),
+        (90001443::bigint, '43', '口腔检查', '检查细类：口腔检查', 43),
+        (90001444::bigint, '44', '内镜检查', '检查细类：内镜检查', 44),
+        (90001445::bigint, '45', '内镜治疗', '治疗细类：内镜治疗', 45),
+        (90001449::bigint, '49', '口腔治疗', '治疗细类：口腔治疗', 49)
 ) AS v(id, code, display, definition, sort_order)
 WHERE cs."name" = 'activity_type_code'
   AND cs."is_deleted" = false
@@ -14766,16 +14814,40 @@ JOIN (
     VALUES
         ('1', '检验', '实验室检验项目', 1),
         ('2', '检查', '影像、超声、内镜等检查项目', 2),
-        ('3', '护理', '护理类目录项', 3),
         ('4', '手术', '手术及操作目录项', 4),
         ('5', '其他', '其他诊疗目录项', 5),
         ('6', '外检', '外送检验或检查，由外部机构执行', 6),
-        ('7', '诊查', '诊查费类诊疗项目', 7)
+        ('7', '诊查', '诊查费类诊疗项目', 7),
+        ('27', '膳食', '护理项目细类：膳食', 27),
+        ('33', '术后', '护理项目细类：术后', 33),
+        ('37', '产后', '护理项目细类：产后', 37),
+        ('39', '护理常规', '护理项目细类：护理常规', 39),
+        ('40', '体位', '护理项目细类：体位', 40),
+        ('43', '口腔检查', '检查细类：口腔检查', 43),
+        ('44', '内镜检查', '检查细类：内镜检查', 44),
+        ('45', '内镜治疗', '治疗细类：内镜治疗', 45),
+        ('49', '口腔治疗', '治疗细类：口腔治疗', 49)
 ) AS v(code, display, definition, sort_order) ON TRUE
 WHERE cs."name" = 'activity_type_code'
   AND cs."is_deleted" = false
   AND c."code_system_id" = cs.id
   AND c."code" = v.code;
+
+-- 硬删废弃业务类型：护理(3)、基础服务(46)、诊断费(47)
+DELETE FROM "ter_concept" c
+USING "ter_code_system" cs
+WHERE cs."name" = 'activity_type_code'
+  AND cs."is_deleted" = false
+  AND c."code_system_id" = cs.id
+  AND c."code" IN ('3', '46', '47');
+
+-- 硬删已下沉目录分类细项（不再保留软删行；对齐 health-final V107）
+DELETE FROM "ter_concept" c
+USING "ter_code_system" cs
+WHERE cs."name" = 'activity_category_code'
+  AND cs."is_deleted" = false
+  AND c."code_system_id" = cs.id
+  AND c."code" IN ('27', '33', '37', '39', '40', '43', '44', '45', '46', '47', '49');
 
 
 -- from V31__menu_surplus_retention_report.sql
@@ -15183,3 +15255,1126 @@ VALUES
 ('900607', '900600', '7', 'ICU', NULL, NULL, '7', true, NULL, 'default', NULL, '1', '2026-10-14 00:00:00.000+00', NULL, '1', '1', false, NULL, NULL),
 ('900608', '900600', '9', '其他', NULL, NULL, '9', true, NULL, 'default', NULL, '1', '2026-10-14 00:00:00.000+00', NULL, '1', '1', false, NULL, NULL)
 ON CONFLICT ("id") DO NOTHING;
+
+-- =============================================================================
+-- squash: V11+ seed 回补（菜单/角色/术语/设置）
+-- =============================================================================
+
+-- ----- from V13__chs_settlement_correction_menu.sql -----
+-- =============================================================================
+-- 医保管理 · 冲正运维（2601）菜单种子
+-- 路由：/chs/settlement-correction
+-- AppService：InsuranceSettlementCorrectionAppService
+-- =============================================================================
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES (
+    '310700000000000028', 'Navigation.ChsSettlementCorrection', '冲正运维', 'Navigation',
+    '菜单入口: ChsSettlementCorrection — 可冲正交易清单与人工【2601】冲正', NULL,
+    TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', 1, 1, FALSE, NULL, NULL
+)
+ON CONFLICT (id) DO UPDATE SET
+    name          = EXCLUDED.name,
+    display_name  = EXCLUDED.display_name,
+    parent_name   = EXCLUDED.parent_name,
+    description   = EXCLUDED.description,
+    is_deleted    = FALSE,
+    deleted_at    = NULL,
+    deleted_by    = NULL,
+    updated_at    = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES (
+    '310500000000000112', 'ChsSettlementCorrection', 'ChsSettlementCorrection', '冲正运维', 'lucide:undo-2',
+    '/chs/settlement-correction', '/chs/settlement-correction/index', 'Navigation.ChsSettlementCorrection',
+    '310500000000000100', 12,
+    TRUE, FALSE, FALSE, '', 'menu',
+    'InsuranceSettlementCorrectionAppService · 可冲正原交易清单 + 2601',
+    NULL,
+    TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', 1, 1, FALSE, NULL, NULL, TRUE
+)
+ON CONFLICT (id) DO UPDATE SET
+    code            = EXCLUDED.code,
+    name            = EXCLUDED.name,
+    display_name    = EXCLUDED.display_name,
+    icon            = EXCLUDED.icon,
+    path            = EXCLUDED.path,
+    component       = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id       = EXCLUDED.parent_id,
+    sort_order      = EXCLUDED.sort_order,
+    is_enabled      = TRUE,
+    is_hidden       = FALSE,
+    remark          = EXCLUDED.remark,
+    is_deleted      = FALSE,
+    deleted_at      = NULL,
+    deleted_by      = NULL,
+    updated_at      = EXCLUDED.updated_at,
+    keep_alive      = EXCLUDED.keep_alive;
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES (
+    '310800000000000050', 'Navigation.ChsSettlementCorrection', 'R', '1', NULL,
+    TIMESTAMP '2026-10-27 00:00:00+00', NULL, 1, NULL, FALSE, NULL, NULL
+)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-10-27 00:00:00+00';
+
+
+-- ----- from V14__chs_service_pricing_unit_codes.sql -----
+-- =============================================================================
+-- 诊疗计价单位补齐（unit_code）
+-- 通辽老系统收费项目导入「待补单位」：项/部位/半小时/穴位/单肢…等
+-- code_system_id = 279125561775755265（unit_code）
+-- =============================================================================
+
+INSERT INTO ter_concept (
+    id, code_system_id, code, display, definition, parent_id, sort_order,
+    is_active, css_class, list_class, is_default, tenant_id,
+    created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('900006040', '279125561775755265', '80', '项', '检验/检查按检测项目计价', NULL, 20,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006041', '279125561775755265', '81', '部位', '治疗/检查按解剖部位计价', NULL, 21,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006042', '279125561775755265', '82', '单肢', '按单侧肢体计价', NULL, 22,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006043', '279125561775755265', '83', '穴位', '中医按穴位计价', NULL, 23,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006044', '279125561775755265', '84', '半小时', '按 30 分钟计价', NULL, 24,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006045', '279125561775755265', '85', '张', '按张计价（胶片/报告等）', NULL, 25,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006046', '279125561775755265', '86', '每标本', '检验按标本计价', NULL, 26,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006047', '279125561775755265', '87', '单耳', '按单侧耳计价', NULL, 27,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006048', '279125561775755265', '88', '单侧', '按单侧计价', NULL, 28,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006049', '279125561775755265', '89', '份', '按份计价', NULL, 29,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006050', '279125561775755265', '90', '小时', '按小时计价', NULL, 30,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006051', '279125561775755265', '91', '10%体表面积', '按体表面积 10% 计价', NULL, 31,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006052', '279125561775755265', '92', '每5分钟', '按每 5 分钟计价', NULL, 32,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL),
+    ('900006053', '279125561775755265', '93', '二个穴位', '中医按两个穴位计价', NULL, 33,
+     true, NULL, 'default', NULL, '1',
+     TIMESTAMP '2026-10-27 00:00:00+00', TIMESTAMP '2026-10-27 00:00:00+00', '1', '1', false, NULL, NULL)
+-- 培训库等可能已手工/他途写入同 code；冲突键须对齐 uk_concept_code_system_code，
+-- 不能只用 id（否则同 code 不同 id 会 23505，Flyway outOfOrder 补跑 V14 即失败）
+ON CONFLICT (code_system_id, code) DO UPDATE SET
+    display = EXCLUDED.display,
+    definition = EXCLUDED.definition,
+    sort_order = EXCLUDED.sort_order,
+    is_active = TRUE,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = EXCLUDED.updated_at;
+
+
+-- ----- from V15__mrms_case_auto_submit_archive_settings.sql -----
+-- 门诊/住院病例（病案）自动提交归档开关（全局 G；1 开 / 0 关；种子默认关）
+-- 小时数不入设置：门诊接诊后 24h、住院结算后 72h 由代码常量固定。
+
+INSERT INTO "zxplat_settings" (
+    "id", "name", "value", "provider_name", "provider_key", "tenant_id", "description",
+    "created_at", "updated_at", "created_by", "updated_by", "is_deleted", "deleted_at", "deleted_by"
+)
+VALUES
+(
+    '323100000000000006',
+    'outpatientCaseAutoSubmitArchiveSwitch',
+    '0',
+    'G',
+    NULL,
+    '1',
+    '门诊病例是否自动提交归档（全局G；1开/0关；接诊满24小时；种子默认关）',
+    '2026-10-26 00:00:00.000+00',
+    '2026-10-26 00:00:00.000+00',
+    '1',
+    '1',
+    false,
+    NULL,
+    NULL
+),
+(
+    '323100000000000007',
+    'inpatientCaseAutoSubmitArchiveSwitch',
+    '0',
+    'G',
+    NULL,
+    '1',
+    '住院病例是否自动提交归档（全局G；1开/0关；结算满72小时；种子默认关）',
+    '2026-10-26 00:00:00.000+00',
+    '2026-10-26 00:00:00.000+00',
+    '1',
+    '1',
+    false,
+    NULL,
+    NULL
+)
+ON CONFLICT ("id") DO NOTHING;
+
+
+-- ----- from V17__seed_outpatient_log_report_menu.sql -----
+-- AS-RPT-016 门诊日志：报表中心菜单 + Navigation 权限（幂等）。
+-- parent: ReportCenterRoot 310400000000000122
+-- 对照 V10 SurplusRetentionReport 段结构；ID 全局唯一（禁 310800 接力）。
+-- grant id 用 890030…050：…046 在部分库已被占用（与业务 unique 无关，撞 pkey）。
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('890020000000000035', 'Navigation.OutpatientLogReport', '门诊日志', 'ReportCenter',
+     '菜单入口: OutpatientLogReport — 门诊日志报表（AS-RPT-016）', NULL,
+     TIMESTAMP '2026-10-26 00:00:00+00', TIMESTAMP '2026-10-26 00:00:00+00', 1, 1, FALSE, NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET
+    name          = EXCLUDED.name,
+    display_name  = EXCLUDED.display_name,
+    parent_name   = EXCLUDED.parent_name,
+    description   = EXCLUDED.description,
+    is_deleted    = FALSE,
+    deleted_at    = NULL,
+    deleted_by    = NULL,
+    updated_at    = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES
+    ('890010000000000035', 'OutpatientLogReport', 'OutpatientLogReport', '门诊日志',
+     'lucide:clipboard-list', '/report/outpatient-log',
+     '/report/outpatient-log/index', 'Navigation.OutpatientLogReport',
+     '310400000000000122', 27, TRUE, FALSE, FALSE, '', 'menu',
+     'AS-RPT-016 · OutpatientLogReportAppService', NULL,
+     TIMESTAMP '2026-10-26 00:00:00+00', TIMESTAMP '2026-10-26 00:00:00+00', 1, 1, FALSE, NULL, NULL, TRUE)
+ON CONFLICT (id) DO UPDATE SET
+    code            = EXCLUDED.code,
+    name            = EXCLUDED.name,
+    display_name    = EXCLUDED.display_name,
+    icon            = EXCLUDED.icon,
+    path            = EXCLUDED.path,
+    component       = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id       = EXCLUDED.parent_id,
+    sort_order      = EXCLUDED.sort_order,
+    is_enabled      = EXCLUDED.is_enabled,
+    is_hidden       = EXCLUDED.is_hidden,
+    remark          = EXCLUDED.remark,
+    is_deleted      = FALSE,
+    deleted_at      = NULL,
+    deleted_by      = NULL,
+    updated_at      = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('890030000000000050', 'Navigation.OutpatientLogReport', 'R', '1', NULL,
+     TIMESTAMP '2026-10-26 00:00:00+00', NULL, 1, NULL, FALSE, NULL, NULL)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-10-26 00:00:00+00';
+
+-- AS-RPT-017 皮试记录：报表中心菜单 + Navigation 权限（幂等）。
+-- parent: ReportCenterRoot 310400000000000122
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('890020000000000036', 'Navigation.SkinTestRecordReport', '皮试记录', 'ReportCenter',
+     '菜单入口: SkinTestRecordReport — 皮试记录（AS-RPT-017）', NULL,
+     TIMESTAMP '2026-11-05 00:00:00+00', TIMESTAMP '2026-11-05 00:00:00+00', 1, 1, FALSE, NULL, NULL)
+ON CONFLICT (name) DO UPDATE SET
+    display_name  = EXCLUDED.display_name,
+    parent_name   = EXCLUDED.parent_name,
+    description   = EXCLUDED.description,
+    is_deleted    = FALSE,
+    deleted_at    = NULL,
+    deleted_by    = NULL,
+    updated_at    = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES
+    ('890010000000000036', 'SkinTestRecordReport', 'SkinTestRecordReport', '皮试记录',
+     'lucide:syringe', '/report/skin-test-record',
+     '/report/skin-test-record/index', 'Navigation.SkinTestRecordReport',
+     '310400000000000122', 28, TRUE, FALSE, FALSE, '', 'menu',
+     'AS-RPT-017 · SkinTestRecordReportAppService', NULL,
+     TIMESTAMP '2026-11-05 00:00:00+00', TIMESTAMP '2026-11-05 00:00:00+00', 1, 1, FALSE, NULL, NULL, TRUE)
+ON CONFLICT (code) DO UPDATE SET
+    name            = EXCLUDED.name,
+    display_name    = EXCLUDED.display_name,
+    icon            = EXCLUDED.icon,
+    path            = EXCLUDED.path,
+    component       = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id       = EXCLUDED.parent_id,
+    sort_order      = EXCLUDED.sort_order,
+    is_enabled      = EXCLUDED.is_enabled,
+    is_hidden       = EXCLUDED.is_hidden,
+    remark          = EXCLUDED.remark,
+    is_deleted      = FALSE,
+    deleted_at      = NULL,
+    deleted_by      = NULL,
+    updated_at      = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('890030000000000051', 'Navigation.SkinTestRecordReport', 'R', '1', NULL,
+     TIMESTAMP '2026-11-05 00:00:00+00', NULL, 1, NULL, FALSE, NULL, NULL)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-11-05 00:00:00+00';
+
+
+-- ----- from V18__mrms_inpatient_patient_menu.sql -----
+-- 病案管理 · 住院患者菜单（列表：患者+诊断；行操作：预结算 / 费用清单 / 修改病案首页）
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('880020000000000010', 'Navigation.MrmsInpatientPatient', '住院患者', 'Navigation',
+     '菜单入口: MrmsInpatientPatient — 住院患者列表；预结算/费用清单/修改病案首页', NULL,
+     TIMESTAMP '2026-10-26 12:00:00+00', TIMESTAMP '2026-10-26 12:00:00+00', 1, 1, FALSE, NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET
+    name          = EXCLUDED.name,
+    display_name  = EXCLUDED.display_name,
+    parent_name   = EXCLUDED.parent_name,
+    description   = EXCLUDED.description,
+    is_deleted    = FALSE,
+    deleted_at    = NULL,
+    deleted_by    = NULL,
+    updated_at    = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES
+    ('880010000000000010', 'MrmsInpatientPatient', 'MrmsInpatientPatient', '住院患者', 'lucide:bed-double',
+     '/mrms/inpatient-patient', '/mrms/inpatient-patient/index',
+     'Navigation.MrmsInpatientPatient', '880010000000000000', 7,
+     TRUE, FALSE, FALSE, '', 'menu',
+     '展示全部住院患者与诊断；支持预结算、查看费用清单、修改病案首页', NULL,
+     TIMESTAMP '2026-10-26 12:00:00+00', TIMESTAMP '2026-10-26 12:00:00+00', 1, 1, FALSE, NULL, NULL, TRUE)
+ON CONFLICT (id) DO UPDATE SET
+    code            = EXCLUDED.code,
+    name            = EXCLUDED.name,
+    display_name    = EXCLUDED.display_name,
+    icon            = EXCLUDED.icon,
+    path            = EXCLUDED.path,
+    component       = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id       = EXCLUDED.parent_id,
+    sort_order      = EXCLUDED.sort_order,
+    is_enabled      = EXCLUDED.is_enabled,
+    is_hidden       = EXCLUDED.is_hidden,
+    remark          = EXCLUDED.remark,
+    is_deleted      = FALSE,
+    deleted_at      = NULL,
+    deleted_by      = NULL,
+    updated_at      = EXCLUDED.updated_at,
+    keep_alive      = EXCLUDED.keep_alive;
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('880030000000000010', 'Navigation.MrmsInpatientPatient', 'R', '1', NULL,
+     TIMESTAMP '2026-10-26 12:00:00+00', NULL, 1, NULL, FALSE, NULL, NULL)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-10-26 12:00:00+00';
+
+UPDATE zxplat_menus
+SET remark = '病案首页（大融合）/ 归档审批 / 质控 / 借阅 / 门诊病历查询 / 住院病例查询 / 住院患者',
+    updated_at = TIMESTAMP '2026-10-26 12:00:00+00'
+WHERE id = '880010000000000000'
+  AND is_deleted = FALSE;
+
+
+-- ----- from V23__seed_surgery_anesth_roles.sql -----
+-- 手麻工作站前置：内置麻醉师 / 巡回护士（仅 INSERT 新角色与声明，不改存量）
+
+INSERT INTO zxplat_roles (
+    id, name, display_name, code, description, is_default, is_static,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+) VALUES
+    ('20', 'anesthetist', '麻醉师', 'ROLE_ANESTHETIST',
+     '麻醉师：手麻科室患者范围 + 管理药房/库房；登录用默认登录科室（麻醉室）',
+     true, true, NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('21', 'circulating_nurse', '巡回护士', 'ROLE_CIRCULATING_NURSE',
+     '巡回护士：手麻科室患者范围 + 管理药房/库房；登录用默认登录科室（手术室）',
+     true, true, NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL)
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO zxplat_role_claims (
+    id, role_id, claim_type, claim_value, tenant_id,
+    created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+) VALUES
+    -- 麻醉师：岗位范围
+    ('200200000000000001', '20', 'AssignmentScope', 'ORG', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('200200000000000002', '20', 'AssignmentScope', 'PHARMACY', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('200200000000000003', '20', 'AssignmentScope', 'WAREHOUSE', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    -- 麻醉师：人员维护块
+    ('200200000000000004', '20', 'StaffScope', 'SURGERY_ANESTH_ORG', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('200200000000000005', '20', 'StaffScope', 'PHARMACY_LOCATION', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('200200000000000006', '20', 'StaffScope', 'WAREHOUSE_LOCATION', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    -- 巡回护士：岗位范围
+    ('210210000000000001', '21', 'AssignmentScope', 'ORG', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('210210000000000002', '21', 'AssignmentScope', 'PHARMACY', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('210210000000000003', '21', 'AssignmentScope', 'WAREHOUSE', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    -- 巡回护士：人员维护块
+    ('210210000000000004', '21', 'StaffScope', 'SURGERY_ANESTH_ORG', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('210210000000000005', '21', 'StaffScope', 'PHARMACY_LOCATION', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    ('210210000000000006', '21', 'StaffScope', 'WAREHOUSE_LOCATION', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL),
+    -- 管理员代维护：手麻科室块
+    ('200200000000000010', '1', 'StaffScope', 'SURGERY_ANESTH_ORG', NULL,
+     '2026-10-29 06:00:00.000+00', '2026-10-29 06:00:00.000+00', NULL, NULL, false, NULL, NULL)
+ON CONFLICT (id) DO NOTHING;
+
+
+-- ----- from V24__seed_surgery_anesthesia_workstation_menus.sql -----
+-- 手术工作站 / 麻醉工作站菜单（巡回护士 / 麻醉师）
+-- 幂等：ON CONFLICT 更新；授权角色 21=巡回护士、20=麻醉师、1=平台管理员
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    (890020000000000050,
+     'Navigation.Inpatientsurgeryworkstation',
+     '手术工作站',
+     'Navigation',
+     '菜单入口: InpatientSurgeryWorkstation — 巡回护士校对执行手术本体',
+     NULL,
+     TIMESTAMP '2026-10-29 00:00:00+00',
+     TIMESTAMP '2026-10-29 00:00:00+00',
+     1, 1, FALSE, NULL, NULL),
+    (890020000000000051,
+     'Navigation.Inpatientanesthesiaworkstation',
+     '麻醉工作站',
+     'Navigation',
+     '菜单入口: InpatientAnesthesiaWorkstation — 麻醉师开立签发；手术只读',
+     NULL,
+     TIMESTAMP '2026-10-29 00:00:00+00',
+     TIMESTAMP '2026-10-29 00:00:00+00',
+     1, 1, FALSE, NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    parent_name = EXCLUDED.parent_name,
+    description = EXCLUDED.description,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-10-29 00:00:00+00';
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES
+    (890010000000000050,
+     'InpatientSurgeryWorkstation',
+     'InpatientSurgeryWorkstation',
+     '手术工作站',
+     'lucide:scissors',
+     '/inpatient/surgery-workstation',
+     '/inpatient/surgery-workstation/index',
+     'Navigation.Inpatientsurgeryworkstation',
+     NULL,
+     9,
+     TRUE, FALSE, FALSE, '', 'menu',
+     '巡回护士：手术本体校对/执行/划价；校对后护士站与麻醉站只读可见',
+     NULL,
+     TIMESTAMP '2026-10-29 00:00:00+00',
+     TIMESTAMP '2026-10-29 00:00:00+00',
+     1, 1, FALSE, NULL, NULL, TRUE),
+    (890010000000000051,
+     'InpatientAnesthesiaWorkstation',
+     'InpatientAnesthesiaWorkstation',
+     '麻醉工作站',
+     'lucide:syringe',
+     '/inpatient/anesthesia-workstation',
+     '/inpatient/anesthesia-workstation/index',
+     'Navigation.Inpatientanesthesiaworkstation',
+     NULL,
+     10,
+     TRUE, FALSE, FALSE, '', 'menu',
+     '麻醉师：巡回校对后的手术只读 + 麻醉开立签发发药',
+     NULL,
+     TIMESTAMP '2026-10-29 00:00:00+00',
+     TIMESTAMP '2026-10-29 00:00:00+00',
+     1, 1, FALSE, NULL, NULL, TRUE)
+ON CONFLICT (id) DO UPDATE SET
+    code = EXCLUDED.code,
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    icon = EXCLUDED.icon,
+    path = EXCLUDED.path,
+    component = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id = EXCLUDED.parent_id,
+    sort_order = EXCLUDED.sort_order,
+    is_enabled = EXCLUDED.is_enabled,
+    is_hidden = EXCLUDED.is_hidden,
+    menu_type = EXCLUDED.menu_type,
+    remark = EXCLUDED.remark,
+    keep_alive = EXCLUDED.keep_alive,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-10-29 00:00:00+00';
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    -- 手术工作站：管理员 + 巡回护士(21)
+    (890030000000000060, 'Navigation.Inpatientsurgeryworkstation', 'R', '1', NULL,
+     TIMESTAMP '2026-10-29 00:00:00+00', TIMESTAMP '2026-10-29 00:00:00+00', 1, 1, FALSE, NULL, NULL),
+    (890030000000000061, 'Navigation.Inpatientsurgeryworkstation', 'R', '21', NULL,
+     TIMESTAMP '2026-10-29 00:00:00+00', TIMESTAMP '2026-10-29 00:00:00+00', 1, 1, FALSE, NULL, NULL),
+    -- 麻醉工作站：管理员 + 麻醉师(20)
+    (890030000000000062, 'Navigation.Inpatientanesthesiaworkstation', 'R', '1', NULL,
+     TIMESTAMP '2026-10-29 00:00:00+00', TIMESTAMP '2026-10-29 00:00:00+00', 1, 1, FALSE, NULL, NULL),
+    (890030000000000063, 'Navigation.Inpatientanesthesiaworkstation', 'R', '20', NULL,
+     TIMESTAMP '2026-10-29 00:00:00+00', TIMESTAMP '2026-10-29 00:00:00+00', 1, 1, FALSE, NULL, NULL)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-10-29 00:00:00+00';
+
+-- ----- from V12__as_rpt_018_settlement_record_report_menu.sql -----
+-- AS-RPT-018 门住结算记录统计：报表中心双菜单 + Navigation 权限（幂等）
+-- parent: ReportCenterRoot 310400000000000122
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('890020000000000037', 'Navigation.OutpatientSettlementRecordReport', '门诊结算记录统计', 'ReportCenter',
+     '菜单入口: OutpatientSettlementRecordReport — 门诊结算记录统计（AS-RPT-018 AMB）', NULL,
+     TIMESTAMP '2026-11-06 00:00:00+00', TIMESTAMP '2026-11-06 00:00:00+00', 1, 1, FALSE, NULL, NULL),
+    ('890020000000000038', 'Navigation.InpatientSettlementRecordReport', '出院病人费用统计', 'ReportCenter',
+     '菜单入口: InpatientSettlementRecordReport — 出院病人费用统计（AS-RPT-018 IMP）', NULL,
+     TIMESTAMP '2026-11-06 00:00:00+00', TIMESTAMP '2026-11-06 00:00:00+00', 1, 1, FALSE, NULL, NULL)
+ON CONFLICT (name) DO UPDATE SET
+    display_name  = EXCLUDED.display_name,
+    parent_name   = EXCLUDED.parent_name,
+    description   = EXCLUDED.description,
+    is_deleted    = FALSE,
+    deleted_at    = NULL,
+    deleted_by    = NULL,
+    updated_at    = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES
+    ('890010000000000037', 'OutpatientSettlementRecordReport', 'OutpatientSettlementRecordReport',
+     '门诊结算记录统计', 'lucide:receipt',
+     '/report/settlement-record/outpatient', '/report/settlement-record/outpatient/index',
+     'Navigation.OutpatientSettlementRecordReport', '310400000000000122', 29, TRUE, FALSE, FALSE, '', 'menu',
+     'AS-RPT-018 · SettlementRecordReportAppService · AMB', NULL,
+     TIMESTAMP '2026-11-06 00:00:00+00', TIMESTAMP '2026-11-06 00:00:00+00', 1, 1, FALSE, NULL, NULL, TRUE),
+    ('890010000000000038', 'InpatientSettlementRecordReport', 'InpatientSettlementRecordReport',
+     '出院病人费用统计', 'lucide:file-spreadsheet',
+     '/report/settlement-record/inpatient', '/report/settlement-record/inpatient/index',
+     'Navigation.InpatientSettlementRecordReport', '310400000000000122', 30, TRUE, FALSE, FALSE, '', 'menu',
+     'AS-RPT-018 · SettlementRecordReportAppService · IMP', NULL,
+     TIMESTAMP '2026-11-06 00:00:00+00', TIMESTAMP '2026-11-06 00:00:00+00', 1, 1, FALSE, NULL, NULL, TRUE)
+ON CONFLICT (code) DO UPDATE SET
+    name            = EXCLUDED.name,
+    display_name    = EXCLUDED.display_name,
+    icon            = EXCLUDED.icon,
+    path            = EXCLUDED.path,
+    component       = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id       = EXCLUDED.parent_id,
+    sort_order      = EXCLUDED.sort_order,
+    is_enabled      = EXCLUDED.is_enabled,
+    is_hidden       = EXCLUDED.is_hidden,
+    remark          = EXCLUDED.remark,
+    is_deleted      = FALSE,
+    deleted_at      = NULL,
+    deleted_by      = NULL,
+    updated_at      = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    ('890030000000000052', 'Navigation.OutpatientSettlementRecordReport', 'R', '1', NULL,
+     TIMESTAMP '2026-11-06 00:00:00+00', NULL, 1, NULL, FALSE, NULL, NULL),
+    ('890030000000000053', 'Navigation.InpatientSettlementRecordReport', 'R', '1', NULL,
+     TIMESTAMP '2026-11-06 00:00:00+00', NULL, 1, NULL, FALSE, NULL, NULL)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-11-06 00:00:00+00';
+
+-- ----- from V29__seed_elep_pharmacy_manage_menu.sql -----
+-- 发药管理 → 电子处方管理（院内医保药师审方入口）
+-- 幂等：ON CONFLICT 更新；授权管理员(1) + 药师(12)
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    (890020000000000052,
+     'Navigation.ElepPharmacyManage',
+     '电子处方管理',
+     'Navigation',
+     '菜单入口: ElepPharmacyManage — 发药管理·医保电子处方审方',
+     NULL,
+     TIMESTAMP '2026-11-04 00:00:00+00',
+     TIMESTAMP '2026-11-04 00:00:00+00',
+     1, 1, FALSE, NULL, NULL)
+ON CONFLICT (id) DO UPDATE SET
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    parent_name = EXCLUDED.parent_name,
+    description = EXCLUDED.description,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-11-04 00:00:00+00';
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES
+    (890010000000000052,
+     'ElepPharmacyManage',
+     'ElepPharmacyManage',
+     '电子处方管理',
+     'lucide:file-check-2',
+     '/pharmacy/elep-prescription',
+     '/pharmacy/elep-prescription/index',
+     'Navigation.ElepPharmacyManage',
+     '310400000000000060',
+     12,
+     TRUE, FALSE, FALSE, '', 'menu',
+     'ELEP · 药师待审方/已审方列表与审方；上传链仍在医生站',
+     NULL,
+     TIMESTAMP '2026-11-04 00:00:00+00',
+     TIMESTAMP '2026-11-04 00:00:00+00',
+     1, 1, FALSE, NULL, NULL, TRUE)
+ON CONFLICT (id) DO UPDATE SET
+    code = EXCLUDED.code,
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    icon = EXCLUDED.icon,
+    path = EXCLUDED.path,
+    component = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id = EXCLUDED.parent_id,
+    sort_order = EXCLUDED.sort_order,
+    is_enabled = EXCLUDED.is_enabled,
+    is_hidden = EXCLUDED.is_hidden,
+    menu_type = EXCLUDED.menu_type,
+    remark = EXCLUDED.remark,
+    keep_alive = EXCLUDED.keep_alive,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-11-04 00:00:00+00';
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+    (890030000000000064, 'Navigation.ElepPharmacyManage', 'R', '1', NULL,
+     TIMESTAMP '2026-11-04 00:00:00+00', TIMESTAMP '2026-11-04 00:00:00+00', 1, 1, FALSE, NULL, NULL),
+    (890030000000000065, 'Navigation.ElepPharmacyManage', 'R', '12', '1',
+     TIMESTAMP '2026-11-04 00:00:00+00', TIMESTAMP '2026-11-04 00:00:00+00', 1, 1, FALSE, NULL, NULL)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-11-04 00:00:00+00';
+
+-- ----- from V30__seed_elep_upload_log_menu.sql -----
+-- 医保管理 · 电子处方调用日志（对齐「医保调用日志」）
+-- 路由：/chs/elep-upload-log
+-- AppService：ElepUploadLogAppService · yb_elep_upload_log
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES (
+    '310700000000000029', 'Navigation.ChsElepUploadLog', '电子处方调用日志', 'Navigation',
+    '菜单入口: ChsElepUploadLog — 电子处方 A000x 出站日志（yb_elep_upload_log）', NULL,
+    TIMESTAMP '2026-11-05 00:00:00+00', TIMESTAMP '2026-11-05 00:00:00+00', 1, 1, FALSE, NULL, NULL
+)
+ON CONFLICT (id) DO UPDATE SET
+    name          = EXCLUDED.name,
+    display_name  = EXCLUDED.display_name,
+    parent_name   = EXCLUDED.parent_name,
+    description   = EXCLUDED.description,
+    is_deleted    = FALSE,
+    deleted_at    = NULL,
+    deleted_by    = NULL,
+    updated_at    = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES (
+    '310500000000000113', 'ChsElepUploadLog', 'ChsElepUploadLog', '电子处方调用日志', 'lucide:file-clock',
+    '/chs/elep-upload-log', '/chs/elep-upload-log/index', 'Navigation.ChsElepUploadLog',
+    '310500000000000100', 13,
+    TRUE, FALSE, FALSE, '', 'menu',
+    'ElepUploadLogAppService · yb_elep_upload_log（对齐医保调用日志）',
+    NULL,
+    TIMESTAMP '2026-11-05 00:00:00+00', TIMESTAMP '2026-11-05 00:00:00+00', 1, 1, FALSE, NULL, NULL, TRUE
+)
+ON CONFLICT (id) DO UPDATE SET
+    code            = EXCLUDED.code,
+    name            = EXCLUDED.name,
+    display_name    = EXCLUDED.display_name,
+    icon            = EXCLUDED.icon,
+    path            = EXCLUDED.path,
+    component       = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id       = EXCLUDED.parent_id,
+    sort_order      = EXCLUDED.sort_order,
+    is_enabled      = TRUE,
+    is_hidden       = FALSE,
+    remark          = EXCLUDED.remark,
+    is_deleted      = FALSE,
+    deleted_at      = NULL,
+    deleted_by      = NULL,
+    updated_at      = EXCLUDED.updated_at,
+    keep_alive      = EXCLUDED.keep_alive;
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES (
+    '310800000000000051', 'Navigation.ChsElepUploadLog', 'R', '1', NULL,
+    TIMESTAMP '2026-11-05 00:00:00+00', NULL, 1, NULL, FALSE, NULL, NULL
+)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-11-05 00:00:00+00';
+
+-- =============================================================================
+-- from V14__seed_location_allocation_menus.sql
+-- 货位分配单菜单：药库 / 药房 / 科室（AS-INV-WHS-016 / PHA-012 / DEP-015）
+-- =============================================================================
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+(
+    '890020000000000040',
+    'Navigation.Whlocationallocation',
+    '药库货位分配单',
+    'Navigation',
+    '菜单入口: WhLocationAllocation — InventoryWarehouseLocationAllocationAppService',
+    NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    1, 1, FALSE, NULL, NULL
+),
+(
+    '890020000000000041',
+    'Navigation.Phalocationallocation',
+    '药房货位分配单',
+    'Navigation',
+    '菜单入口: PhaLocationAllocation — InventoryPharmacyLocationAllocationAppService',
+    NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    1, 1, FALSE, NULL, NULL
+),
+(
+    '890020000000000042',
+    'Navigation.Deptlocationallocation',
+    '科室货位分配单',
+    'Navigation',
+    '菜单入口: DeptLocationAllocation — InventoryDepartmentLocationAllocationAppService',
+    NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    1, 1, FALSE, NULL, NULL
+)
+ON CONFLICT (id) DO UPDATE SET
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    parent_name = EXCLUDED.parent_name,
+    description = EXCLUDED.description,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES
+(
+    '310400000000000221',
+    'WhLocationAllocation',
+    'WhLocationAllocation',
+    '药库货位分配单',
+    'lucide:map-pinned',
+    '/inventory/warehouse/location-allocation',
+    '/inventory/warehouse/location-allocation/index',
+    'Navigation.Whlocationallocation',
+    '284503862625177600',
+    11,
+    TRUE, FALSE, FALSE, '', 'menu',
+    '药库货位分配（CABINET_LOCATION_ALLOCATION · AS-INV-WHS-016）',
+    NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    1, 1, FALSE, NULL, NULL, TRUE
+),
+(
+    '310400000000000222',
+    'PhaLocationAllocation',
+    'PhaLocationAllocation',
+    '药房货位分配单',
+    'lucide:map-pinned',
+    '/inventory/pharmacy/location-allocation',
+    '/inventory/pharmacy/location-allocation/index',
+    'Navigation.Phalocationallocation',
+    '301696493912330240',
+    10,
+    TRUE, FALSE, FALSE, '', 'menu',
+    '药房货位分配（PHARMACY_LOCATION_ALLOCATION · AS-INV-PHA-012）',
+    NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    1, 1, FALSE, NULL, NULL, TRUE
+),
+(
+    '310400000000000223',
+    'DeptLocationAllocation',
+    'DeptLocationAllocation',
+    '科室货位分配单',
+    'lucide:map-pinned',
+    '/inventory/department/location-allocation',
+    '/inventory/department/location-allocation/index',
+    'Navigation.Deptlocationallocation',
+    '310400000000000125',
+    11,
+    TRUE, FALSE, FALSE, '', 'menu',
+    '科室货位分配（DEPT_LOCATION_ALLOCATION · AS-INV-DEP-015）',
+    NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    TIMESTAMP '2026-11-19 00:00:00+00',
+    1, 1, FALSE, NULL, NULL, TRUE
+)
+ON CONFLICT (id) DO UPDATE SET
+    code = EXCLUDED.code,
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    icon = EXCLUDED.icon,
+    path = EXCLUDED.path,
+    component = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id = EXCLUDED.parent_id,
+    sort_order = EXCLUDED.sort_order,
+    is_enabled = EXCLUDED.is_enabled,
+    is_hidden = EXCLUDED.is_hidden,
+    remark = EXCLUDED.remark,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+(
+    '890030000000000054',
+    'Navigation.Whlocationallocation',
+    'R', '1', NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00', NULL,
+    1, NULL, FALSE, NULL, NULL
+),
+(
+    '890030000000000055',
+    'Navigation.Phalocationallocation',
+    'R', '1', NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00', NULL,
+    1, NULL, FALSE, NULL, NULL
+),
+(
+    '890030000000000056',
+    'Navigation.Deptlocationallocation',
+    'R', '1', NULL,
+    TIMESTAMP '2026-11-19 00:00:00+00', NULL,
+    1, NULL, FALSE, NULL, NULL
+),
+(
+    '890030000000000057',
+    'Navigation.Whlocationallocation',
+    'R', '323022177255297024', '1',
+    TIMESTAMP '2026-11-19 00:00:00+00', NULL,
+    1, NULL, FALSE, NULL, NULL
+),
+(
+    '890030000000000058',
+    'Navigation.Phalocationallocation',
+    'R', '323022177255297024', '1',
+    TIMESTAMP '2026-11-19 00:00:00+00', NULL,
+    1, NULL, FALSE, NULL, NULL
+),
+(
+    '890030000000000059',
+    'Navigation.Deptlocationallocation',
+    'R', '323022177255297024', '1',
+    TIMESTAMP '2026-11-19 00:00:00+00', NULL,
+    1, NULL, FALSE, NULL, NULL
+)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-11-19 00:00:00+00';
+
+-- =============================================================================
+-- from V17__seed_medical_tech_workload_menu.sql
+-- 医技工作量统计菜单（AS-RPT-019 · MedicalTechWorkloadReportAppService）
+-- =============================================================================
+
+INSERT INTO zxplat_permissions (
+    id, name, display_name, parent_name, description,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+(
+    '890020000000000043',
+    'Navigation.MedicalTechWorkload',
+    '医技工作量',
+    'Navigation',
+    '菜单入口: MedicalTechWorkload — 医技诊疗执行/耗材工作量统计（AS-RPT-019）',
+    NULL,
+    TIMESTAMP '2026-11-24 00:00:00+00',
+    TIMESTAMP '2026-11-24 00:00:00+00',
+    1, 1, FALSE, NULL, NULL
+)
+ON CONFLICT (id) DO UPDATE SET
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    parent_name = EXCLUDED.parent_name,
+    description = EXCLUDED.description,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES
+(
+    '890010000000000024',
+    'MedicalTechWorkload',
+    'MedicalTechWorkload',
+    '医技工作量',
+    'lucide:scan-line',
+    '/report/medical-tech-workload',
+    '/report/medical-tech-workload/index',
+    'Navigation.MedicalTechWorkload',
+    '310400000000000122',
+    4,
+    TRUE, FALSE, FALSE, '', 'menu',
+    '诊疗执行/耗材使用；TECH 归属 SR（AS-RPT-019）',
+    NULL,
+    TIMESTAMP '2026-11-24 00:00:00+00',
+    TIMESTAMP '2026-11-24 00:00:00+00',
+    1, 1, FALSE, NULL, NULL, TRUE
+)
+ON CONFLICT (id) DO UPDATE SET
+    code = EXCLUDED.code,
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    icon = EXCLUDED.icon,
+    path = EXCLUDED.path,
+    component = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id = EXCLUDED.parent_id,
+    sort_order = EXCLUDED.sort_order,
+    is_enabled = EXCLUDED.is_enabled,
+    is_hidden = EXCLUDED.is_hidden,
+    remark = EXCLUDED.remark,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = EXCLUDED.updated_at;
+
+INSERT INTO zxplat_permission_grants (
+    id, permission_name, provider_name, provider_key,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by
+)
+VALUES
+(
+    '890030000000000066',
+    'Navigation.MedicalTechWorkload',
+    'R', '1', NULL,
+    TIMESTAMP '2026-11-24 00:00:00+00', NULL,
+    1, NULL, FALSE, NULL, NULL
+),
+(
+    '890030000000000067',
+    'Navigation.MedicalTechWorkload',
+    'R', '323022177255297024', '1',
+    TIMESTAMP '2026-11-24 00:00:00+00', NULL,
+    1, NULL, FALSE, NULL, NULL
+)
+ON CONFLICT (permission_name, provider_name, provider_key) DO UPDATE SET
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = TIMESTAMP '2026-11-24 00:00:00+00';
+
+-- =============================================================================
+-- from V102/V103：基础数据 · 单据种类配置（终态 remark DM-CUS-016 / AS-BAS-CFG-002）
+-- =============================================================================
+
+INSERT INTO zxplat_menus (
+    id, code, name, display_name, icon, path, component, permission_name, parent_id,
+    sort_order, is_enabled, is_hidden, is_external, external_url, menu_type, remark,
+    tenant_id, created_at, updated_at, created_by, updated_by, is_deleted, deleted_at, deleted_by, keep_alive
+)
+VALUES (
+    '920102020000000001',
+    'doc_kind',
+    'DocKind',
+    '单据种类配置',
+    'lucide:file-stack',
+    '/basic/dockind',
+    '/basic/dockind/index',
+    NULL,
+    '2000',
+    18,
+    TRUE, FALSE, FALSE, '', 'menu',
+    'DM-CUS-016 / AS-BAS-CFG-002',
+    NULL,
+    TIMESTAMP '2026-11-28 00:00:00+00',
+    TIMESTAMP '2026-11-28 00:00:00+00',
+    1, 1, FALSE, NULL, NULL, TRUE
+)
+ON CONFLICT (id) DO UPDATE SET
+    code = EXCLUDED.code,
+    name = EXCLUDED.name,
+    display_name = EXCLUDED.display_name,
+    icon = EXCLUDED.icon,
+    path = EXCLUDED.path,
+    component = EXCLUDED.component,
+    permission_name = EXCLUDED.permission_name,
+    parent_id = EXCLUDED.parent_id,
+    sort_order = EXCLUDED.sort_order,
+    is_enabled = EXCLUDED.is_enabled,
+    is_hidden = EXCLUDED.is_hidden,
+    remark = EXCLUDED.remark,
+    is_deleted = FALSE,
+    deleted_at = NULL,
+    deleted_by = NULL,
+    updated_at = EXCLUDED.updated_at,
+    keep_alive = EXCLUDED.keep_alive;
+
+

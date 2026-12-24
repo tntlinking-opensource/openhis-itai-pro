@@ -57,6 +57,7 @@
   "google": "Google",
   "loginAgainTitle": "重新登录",
   "loginAgainSubTitle": "您的登录状态已过期，请重新登录以继续。",
+  "loginAgainToLoginPage": "退出到登录页面",
   "layout": {
     "center": "居中",
     "alignLeft": "居左",

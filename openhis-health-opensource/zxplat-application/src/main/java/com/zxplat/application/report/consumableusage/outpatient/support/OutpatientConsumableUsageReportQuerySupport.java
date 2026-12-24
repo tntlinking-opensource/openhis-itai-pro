@@ -140,7 +140,9 @@ public class OutpatientConsumableUsageReportQuerySupport {
                 patientLineRows = patientBundle.getLineRows();
             }
         }
-        if (this.includeDept(source)) {
+        // 患者维仅患者使用源有意义；科室领用无 patient_id，禁止误按科室分桶
+        if (this.includeDept(source)
+            && !ConsumableUsageReportConstants.SUMMARY_DIMENSION_PATIENT.equals(dimension)) {
             DeptIssueReportPageQuery deptQuery = new DeptIssueReportPageQuery();
             this.prepareDeptIssueQuery(
                 deptQuery,
@@ -306,6 +308,7 @@ public class OutpatientConsumableUsageReportQuerySupport {
             filter.getOrganizationId());
         this.reportPatientSettlementContextAssembler.applyFeeNatureFilterToConsumableUsageReportPageQuery(
             query, filter.getFeeNatureContractNo());
+        query.setLocationStoreId(filter.getLocationStoreId());
         // Pre：记录类型/执行人/品规/患者关键字叠加
         this.consumableUsageReportFilterLoader.applyPatientExtraFilters(query, filter, encounterClassCode);
     }
@@ -350,6 +353,10 @@ public class OutpatientConsumableUsageReportQuerySupport {
         ConsumableUsageReportPageQuery query = new ConsumableUsageReportPageQuery();
         this.preparePatientDispenseQueryWithFeeNature(
             query, EncounterClass.AMB.getCode(), filter, null);
+        // Gate：品规预解析空列表 = 关键字/类型无命中，直接空页（BR-RPT-OCU-010）
+        if (this.isResolvedDeviceDefIdsEmptyHit(query.getResolvedDeviceDefIds())) {
+            return this.emptyDetailPage(pageNo, pageSize);
+        }
         query.setPageNo(pageNo);
         query.setPageSize(pageSize);
         Page<ConsumableUsageDispenseLineQueryModel> page =
@@ -379,6 +386,10 @@ public class OutpatientConsumableUsageReportQuerySupport {
         int pageSize) {
         DeptIssueReportPageQuery query = new DeptIssueReportPageQuery();
         this.prepareDeptIssueQuery(query, EncounterClass.AMB.getCode(), filter, null);
+        // Gate：领用侧品规预解析空列表 = 无命中，直接空页（BR-RPT-OCU-010）
+        if (this.isResolvedDeviceDefIdsEmptyHit(query.getResolvedItemIds())) {
+            return this.emptyDetailPage(pageNo, pageSize);
+        }
         query.setPageNo(pageNo);
         query.setPageSize(pageSize);
         Page<DeptIssueReportLineQueryModel> page =
@@ -389,6 +400,33 @@ public class OutpatientConsumableUsageReportQuerySupport {
             new OutpatientConsumableUsageDetailPageResult();
         response.setRecords(rows);
         response.setTotal(page.getTotalElements());
+        response.setPageNo(pageNo);
+        response.setPageSize(pageSize);
+        return response;
+    }
+
+    /**
+     * 品规预解析是否「有筛选但无命中」（空列表拒查；null 表示未按品规收窄）。
+     *
+     * @param resolvedIds {@code resolvedDeviceDefIds} / {@code resolvedItemIds}
+     * @return true 时调用方须直接返回空页，禁止查全量
+     */
+    private boolean isResolvedDeviceDefIdsEmptyHit(List<Long> resolvedIds) {
+        return resolvedIds != null && resolvedIds.isEmpty();
+    }
+
+    /**
+     * 组装空明细分页（关键字/类型无命中时复用）。
+     *
+     * @param pageNo   1 基页码
+     * @param pageSize 页大小
+     * @return total=0、records 空列表
+     */
+    private OutpatientConsumableUsageDetailPageResult emptyDetailPage(int pageNo, int pageSize) {
+        OutpatientConsumableUsageDetailPageResult response =
+            new OutpatientConsumableUsageDetailPageResult();
+        response.setRecords(List.of());
+        response.setTotal(0L);
         response.setPageNo(pageNo);
         response.setPageSize(pageSize);
         return response;
@@ -407,6 +445,10 @@ public class OutpatientConsumableUsageReportQuerySupport {
         ConsumableUsageReportPageQuery query = new ConsumableUsageReportPageQuery();
         this.preparePatientDispenseQueryWithFeeNature(
             query, EncounterClass.AMB.getCode(), filter, null);
+        // Gate：导出路径同样拒查品规空命中（BR-RPT-OCU-010）
+        if (this.isResolvedDeviceDefIdsEmptyHit(query.getResolvedDeviceDefIds())) {
+            return List.of();
+        }
         query.setPageSize(maxRows);
         List<ConsumableUsageDispenseLineQueryModel> models =
             this.deviceDispenseQueryService.listConsumableUsageDispenseLines(query);
@@ -427,6 +469,10 @@ public class OutpatientConsumableUsageReportQuerySupport {
         int maxRows) {
         DeptIssueReportPageQuery query = new DeptIssueReportPageQuery();
         this.prepareDeptIssueQuery(query, EncounterClass.AMB.getCode(), filter, null);
+        // Gate：导出路径领用侧品规空命中拒查（BR-RPT-OCU-010）
+        if (this.isResolvedDeviceDefIdsEmptyHit(query.getResolvedItemIds())) {
+            return List.of();
+        }
         query.setPageSize(maxRows);
         List<DeptIssueReportLineQueryModel> models =
             this.supplyRequestQueryService.listDeptIssueReportLines(query);
@@ -461,6 +507,7 @@ public class OutpatientConsumableUsageReportQuerySupport {
             row.setEncounterId(model.getEncounterId());
             row.setPatientId(model.getPatientId());
             row.setLocationId(model.getLocationId());
+            row.setLocationStoreId(model.getLocationStoreId());
             row.setStatusOrTypeEnum(model.getStatusEnum());
             row.setUnitCode(model.getUnitCode());
             row.setLotNumber(model.getLotNumber());
@@ -504,6 +551,7 @@ public class OutpatientConsumableUsageReportQuerySupport {
             row.setBusNo(model.getBusNo());
             row.setDeviceDefId(model.getItemId());
             row.setLocationId(model.getPurposeLocationId());
+            row.setLocationStoreId(model.getPurposeLocationStoreId());
             // 领用科室：优先落库 consumingOrganizationId（后续 enrich 回落药房上级科室）
             row.setOrganizationId(model.getConsumingOrganizationId());
             row.setStatusOrTypeEnum(model.getTypeEnum());
@@ -605,6 +653,7 @@ public class OutpatientConsumableUsageReportQuerySupport {
         LinkedHashSet<Long> patientIds = new LinkedHashSet<>();
         LinkedHashSet<Long> encounterIds = new LinkedHashSet<>();
         LinkedHashSet<Long> locationIds = new LinkedHashSet<>();
+        LinkedHashSet<Long> locationStoreIds = new LinkedHashSet<>();
         LinkedHashSet<Long> prefilledOrgIds = new LinkedHashSet<>();
         LinkedHashSet<Long> performerIds = new LinkedHashSet<>();
         for (OutpatientConsumableUsageDetailRowDto row : rows) {
@@ -619,6 +668,9 @@ public class OutpatientConsumableUsageReportQuerySupport {
             }
             if (row.getLocationId() != null) {
                 locationIds.add(row.getLocationId());
+            }
+            if (row.getLocationStoreId() != null) {
+                locationStoreIds.add(row.getLocationStoreId());
             }
             // 科室领用行可能已带落库领用科室 id
             if (row.getOrganizationId() != null) {
@@ -641,6 +693,7 @@ public class OutpatientConsumableUsageReportQuerySupport {
         organizationIds.addAll(prefilledOrgIds);
         Map<Long, String> orgNameById = this.organizationQueryService.mapNamesByIds(organizationIds);
         Map<Long, String> locationNameById = this.locationQueryService.mapNamesByIds(locationIds);
+        Map<Long, String> locationStoreNameById = this.locationQueryService.mapNamesByIds(locationStoreIds);
         Map<Long, String> performerNameById = this.loadPerformerNameById(performerIds);
         Map<String, String> unitLabelMap =
             this.terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.UNIT_CODE);
@@ -675,6 +728,9 @@ public class OutpatientConsumableUsageReportQuerySupport {
             }
             if (row.getLocationId() != null) {
                 row.setLocationName(locationNameById.get(row.getLocationId()));
+            }
+            if (row.getLocationStoreId() != null) {
+                row.setLocationStoreName(locationStoreNameById.get(row.getLocationStoreId()));
             }
             if (row.getPerformerId() != null) {
                 row.setPerformerName(performerNameById.get(row.getPerformerId()));
@@ -943,7 +999,7 @@ public class OutpatientConsumableUsageReportQuerySupport {
             } else if (ConsumableUsageReportConstants.SUMMARY_DIMENSION_LOCATION.equals(dimension)) {
                 row.setDimensionName(row.getLocationName());
             } else {
-                // 遗留 PATIENT 维：患者姓名
+                // 患者维：患者姓名
                 row.setDimensionName(row.getPatientName());
             }
         }

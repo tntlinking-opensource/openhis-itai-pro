@@ -18,4 +18,13 @@ public class InpatientChargeConfirmExtensionIn {
     private Long preSettleId;
     /** 就诊 id。 */
     private Long encounterId;
+    /**
+     * 确认结算前刷新的就诊凭证类型（可选）。
+     * <p>吉林 FMI 卡密短时效：预结算成功后再读卡时由前端回传，覆盖快照内旧串。</p>
+     */
+    private String mdtrtCertType;
+    /**
+     * 确认结算前刷新的就诊凭证号/卡密（可选）。
+     */
+    private String mdtrtCertNo;
 }

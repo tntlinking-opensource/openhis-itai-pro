@@ -18,7 +18,18 @@ import com.zxplat.application.inpatient.doctorstation.advice.assembler.Inpatient
 import com.zxplat.application.shared.advice.AdviceSignTargetSpec;
 import com.zxplat.application.shared.advice.SkinTestMedicationDraftSpec;
 import com.zxplat.domain.infrastructure.integration.noop.IntegrationAfterCommitSupport;
+import com.zxplat.application.shared.nursestation.ProcedureExecutionPerformerOrchestrator;
+import com.zxplat.domain.clinical.procedure.command.CompleteProcedureRecordCommand;
+import com.zxplat.domain.clinical.procedure.command.CreateProcedureRecordCommand;
+import com.zxplat.domain.clinical.procedure.command.StartProcedureExecutionCommand;
+import com.zxplat.domain.clinical.procedure.queries.model.ProcedureRecordQueryModel;
+import com.zxplat.domain.clinical.procedure.service.ProcedureDomainService;
+import com.zxplat.domain.clinical.procedure.service.ProcedureQueryService;
+import com.zxplat.domain.mrms.caserecord.entity.CaseRecord;
 import com.zxplat.domain.mrms.caserecord.service.CaseRecordDomainService;
+import com.zxplat.domain.share.enums.CaseRecordStatus;
+import com.zxplat.domain.share.enums.EncounterStatus;
+import com.zxplat.domain.share.enums.EventStatus;
 import com.zxplat.application.shared.advice.DoctorStationSkinTestSyncOrchestrator;
 import com.zxplat.application.shared.advice.DoctorStationSkinTestSyncOrchestrator.ChargePolicy;
 import com.zxplat.plugin.pacs.domain.port.PacsOrderIngressPort;
@@ -29,11 +40,14 @@ import com.zxplat.application.inpatient.doctorstation.advice.dto.CancelStopLongT
 import com.zxplat.application.inpatient.doctorstation.advice.dto.InpatientDoctorStationAdviceDraftLineRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.dto.InpatientDoctorStationAdviceResourceKeyDto;
 import com.zxplat.application.inpatient.doctorstation.advice.dto.SaveInpatientMedicationAdviceDraftLinePayload;
+import com.zxplat.application.inpatient.doctorstation.advice.dto.SaveInpatientServiceAdviceDraftLinePayload;
 import com.zxplat.application.inpatient.doctorstation.advice.dto.InpatientDoctorStationAdviceRowDto;
 import com.zxplat.application.inpatient.doctorstation.advice.dto.StopLongTermAdviceLineRequest;
 import com.zxplat.application.outpatient.doctorstation.advice.dto.DoctorStationAdviceDraftBindItemDto;
+import com.zxplat.application.outpatient.doctorstation.advice.dto.ServiceApplyFormLineRequest;
 import com.zxplat.application.outpatient.doctorstation.advice.dto.ServiceRequestDetailSummaryDto;
 import com.zxplat.application.inpatient.doctorstation.advice.mapper.InpatientDoctorStationAdviceMapper;
+import com.zxplat.application.inpatient.doctorstation.surgeryanesth.support.SurgeryApplyDoctorRevokeDownstreamGate;
 import com.zxplat.application.shared.advice.InpatientAdviceRevokeGate;
 import com.zxplat.application.shared.advice.InpatientEntrustOrderGateSupport;
 import com.zxplat.application.shared.advice.InpatientMedicationAdviceGroupRateGate;
@@ -48,6 +62,7 @@ import com.zxplat.application.inpatient.doctorstation.advice.request.AppendSkinT
 import com.zxplat.application.inpatient.doctorstation.advice.request.CancelStopLongTermInpatientDoctorStationAdviceRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.ChangeInpatientDoctorStationAdviceBusinessTimeRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.ChangeLongTermMedicationDoseInpatientDoctorStationAdviceRequest;
+import com.zxplat.application.inpatient.doctorstation.advice.request.CorrectSettledEntrustInpatientDoctorStationAdviceRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.CreateDischargeInpatientDoctorStationAdviceRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.GetInpatientDoctorStationAdviceOrderBindInfoRequest;
 import com.zxplat.application.inpatient.doctorstation.advice.request.InitInpatientDoctorStationAdviceRequest;
@@ -69,6 +84,7 @@ import com.zxplat.application.inpatient.doctorstation.advice.response.ActivityEx
 import com.zxplat.application.inpatient.doctorstation.advice.response.CancelStopLongTermInpatientDoctorStationAdviceResponse;
 import com.zxplat.application.inpatient.doctorstation.advice.response.ChangeInpatientDoctorStationAdviceBusinessTimeResponse;
 import com.zxplat.application.inpatient.doctorstation.advice.response.ChangeLongTermMedicationDoseInpatientDoctorStationAdviceResponse;
+import com.zxplat.application.inpatient.doctorstation.advice.response.CorrectSettledEntrustInpatientDoctorStationAdviceResponse;
 import com.zxplat.application.inpatient.doctorstation.advice.response.CreateDischargeInpatientDoctorStationAdviceResponse;
 import com.zxplat.application.inpatient.doctorstation.advice.response.GetInpatientDoctorStationAdviceOrderBindInfoResponse;
 import com.zxplat.application.inpatient.doctorstation.advice.response.InitInpatientDoctorStationAdviceResponse;
@@ -114,6 +130,7 @@ import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.application.shared.product.ProductDefinitionDisplayTerminologyAssembler;
 import com.zxplat.application.shared.product.ProductDefinitionCatalogPageLoader;
 import com.zxplat.application.shared.product.DoctorStationCatalogPositiveStockLocationBinder;
+import com.zxplat.application.shared.financial.SelfPayCatalogChargePolicy;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.application.shared.product.ProductDefinitionPageQuery;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
@@ -122,12 +139,15 @@ import com.zxplat.domain.share.constants.BusinessSequenceConstants;
 import com.zxplat.domain.share.constants.CustomConstants;
 import com.zxplat.domain.share.constants.DoctorStationAdviceConstants;
 import com.zxplat.domain.share.constants.ErrorCodeConstants;
+import com.zxplat.domain.share.constants.InpatientAdviceRevokeConstants;
+import com.zxplat.domain.share.constants.ServiceRequestCategoryConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.constants.TerminologyCodeSystemNameConstants;
 import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.enums.RequestBusinessTimeKind;
 import com.zxplat.domain.share.enums.RequestStatus;
 import com.zxplat.domain.share.enums.TherapyType;
+import com.zxplat.domain.workflow.servicerequest.entity.ServiceRequest;
 import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
 import com.zxplat.domain.terminology.service.CodeSystemQueryService;
 import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestDomainService;
@@ -141,7 +161,9 @@ import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -157,6 +179,7 @@ import java.util.Set;
  * <p>停嘱/取消停嘱/撤回：长临均仅更新请求状态（不在签发相位建发放/费用）；取消停嘱见 IF-IP-DOR-25。</p>
  * <p>改开立/停嘱时间：IF-IP-DOR-26；禁止改签发；不改开立人/停嘱人。</p>
  * <p>长期皮试药换批追加皮试检查：IF-IP-DOR-27（based_on 锚皮试药，不挂费）。</p>
+ * <p>结算后嘱托改错：IF-IP-DOR-29（废旧开新；旧嘱 correction_of_id；旧执行软删；新嘱代校代执）。</p>
  * <p>目录与列表：可开立目录分页、医嘱统一列表与 LIS/PACS 申请对接。</p>
  */
 @Service
@@ -180,6 +203,8 @@ public class InpatientDoctorStationAdviceAppService {
     /** 医生站「只看库存>0」：模板库位下推至目录分页 Spec。 */
     private final DoctorStationCatalogPositiveStockLocationBinder doctorStationCatalogPositiveStockLocationBinder;
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
+    /** 目录医保等级=自费时强制自费合同（全程自费，不上传医保）。 */
+    private final SelfPayCatalogChargePolicy selfPayCatalogChargePolicy;
     private final MedicationRequestDomainService medicationRequestDomainService;
     private final ServiceRequestDomainService serviceRequestDomainService;
     private final InpatientTransferDischargeHoldOrchestrator transferDischargeHoldOrchestrationSupport;
@@ -210,6 +235,8 @@ public class InpatientDoctorStationAdviceAppService {
     private final PendingPriceAdjustmentSignGate pendingPriceAdjustmentSignGate;
     /** IF-IP-DOR-16：签退前执行/发药/费用门控（EX-IP-ORD-103）。 */
     private final InpatientAdviceRevokeGate adviceRevokeGate;
+    /** BR-IP-SUR-REVOKE-001：术式/手术嘱托签退前麻醉已开立、手术室已校执门控。 */
+    private final SurgeryApplyDoctorRevokeDownstreamGate surgeryApplyDoctorRevokeDownstreamGate;
     /** BR-IP-ORD-026：护理级别仅长期、同就诊唯一有效。 */
     private final InpatientNursingOrderGate inpatientNursingOrderGate;
     /** BR-IP-ORD-028/029：嘱托正文必填；出院带药禁止诊疗行。 */
@@ -219,6 +246,12 @@ public class InpatientDoctorStationAdviceAppService {
     /** BR-IP-ORD-037：分次用量不一致段数/therapy Gate（EX-IP-ORD-310）。 */
     private final InpatientMedicationDoseQuantityScheduleGate inpatientMedicationDoseQuantityScheduleGate;
     private final CaseRecordDomainService caseRecordDomainService;
+    /** IF-IP-DOR-29：旧执行软删 + 新嘱重建 COMPLETED。 */
+    private final ProcedureDomainService procedureDomainService;
+    /** IF-IP-DOR-29：回查旧执行人以沿用主执行人。 */
+    private final ProcedureQueryService procedureQueryService;
+    /** IF-IP-DOR-29：新执行挂 PRIMARY 执行人。 */
+    private final ProcedureExecutionPerformerOrchestrator procedureExecutionPerformerOrchestrator;
     /**
      * IF-IP-DOR-22：分页查询患者住院医嘱（单接口分 Tab：当前医嘱 / 历史医嘱；全类型统一列表）。
      *
@@ -321,18 +354,19 @@ public class InpatientDoctorStationAdviceAppService {
     /**
      * 按诊疗定义查询可执行科室规则（住院 IF-DOR-19 / DM-CUS-001 BR-ACT-EXEC-005）。
      *
-     * <p>有配置规则时返回单品、匹配业务类型层与大类默认；无命中时回落一条「执行科室=就诊开立科室」，
-     * 保证开立必填且不再展开全院科室。</p>
+     * <p>有配置且<strong>当前时刻落在规则时段内</strong>时返回单品、匹配业务类型层与大类默认；
+     * 时段外或无配置时回落一条「执行科室=就诊开立科室」，保证开立必填且不再展开全院科室。
+     * 时段评核与取药科室一致，使用服务器当前 {@code LocalTime}。</p>
      *
      * @param request 就诊上下文与 {@code activityDefinitionId}
-     * @return 可执行科室规则行列表
+     * @return 当前时刻生效的可执行科室规则行列表；时段外仅含开立科回落行
      * @throws BusinessException 快照或患者门控失败
      */
     public ListActivityExecutionLocationsResponse listActivityExecutionLocations(ListActivityExecutionLocationsRequest request) {
         // Gate：住院就诊可见性与患者一致
         InpatientEncounterContextQueryModel snapshot =
             requireInpatientSnapshot(request.getEncounterId(), request.getPatientId(), false);
-        // Pre：解析诊疗大类与业务类型，按开立科室拉取单品 + 类型层 + 大类默认可执行科室规则
+        // Pre：解析诊疗大类与业务类型；按开立科室 + 当前时刻拉取时段内生效的执行科室规则
         ProductDefinitionDisplayDto activityProduct =
             loadSingleProduct(TableNameConstants.WKF_ACTIVITY_DEFINITION, request.getActivityDefinitionId());
         List<ExecutionRuleListQueryModel> ruleModels = new ArrayList<>(
@@ -341,7 +375,7 @@ public class InpatientDoctorStationAdviceAppService {
                 request.getActivityDefinitionId(),
                 activityProduct.getCategoryCode(),
                 activityProduct.getActivityTypeCode()));
-        // 三层皆无配置时回落开立科室，保证申请单/医嘱执行科室仍必填
+        // 时段外或三层皆无配置：回落开立科室，保证申请单/医嘱执行科室仍必填
         if (ruleModels.isEmpty() && snapshot.getOrganizationId() != null) {
             ExecutionRuleListQueryModel orderingFallback = new ExecutionRuleListQueryModel();
             orderingFallback.setOrganizationId(snapshot.getOrganizationId());
@@ -462,7 +496,11 @@ public class InpatientDoctorStationAdviceAppService {
             request.getEncounterId(), request.getPatientId(), true);
         Long operatorId = currentPractitionerResolver.requireOperatorId(
             ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, "未获取到当前操作人");
-        // Cmd：共享编排 saveApplyForm；删齐旧号（含拆单兄弟）；住院不在暂存相位挂费用。
+        // Pre：行未传费用性质时按就诊下拉首项补齐，保证 SR.contract_id 与列表「费用性质」可回显
+        Long defaultContractId = contractFeeNatureOptionLoader.resolvePreferredContractId(
+            request.getPatientId(), request.getEncounterId());
+        this.fillMissingServiceApplyLineContractIds(request.getLines(), defaultContractId);
+        // Cmd：共享编排 saveApplyForm；删齐旧号（含拆单兄弟）；住院按行写长临/频次且不在暂存相位挂费用。
         ServiceApplyFormOrchestrator.SaveApplyFormResult saved = serviceApplyFormOrchestrator.saveApplyForm(
             request.getEncounterId(),
             request.getPatientId(),
@@ -474,6 +512,7 @@ public class InpatientDoctorStationAdviceAppService {
             serviceApplyFormAssembler.toLineSpecs(request.getLines()),
             request.getExecutionCount(),
             operatorId,
+            true,
             null);
         // Asm：返回新号列表与对齐 requestId（拆多张 AR 时 prescriptionNos 多值）
         SaveInpatientDoctorStationServiceApplyFormResponse resp = new SaveInpatientDoctorStationServiceApplyFormResponse();
@@ -571,6 +610,8 @@ public class InpatientDoctorStationAdviceAppService {
         this.assertMedicationDraftBatchGroupRates(request.getLines());
         // Gate：分次 schedule 段数/therapy（BR-IP-ORD-037 → EX-IP-ORD-310）
         this.assertMedicationDraftBatchDoseQuantitySchedules(request.getLines());
+        // Pre：目录医保等级=自费的药/诊行强制自费合同（全程自费，不得改选医保；执行挂账按该合同走个人现金户）
+        this.applySelfPayCatalogContracts(request.getLines());
         List<Long> newMedIds = new ArrayList<>();
         // Cmd：按行 CREATE/UPDATE/DELETE 分轨，长临均仅维护 Request
         for (InpatientDoctorStationAdviceDraftLineRequest line : request.getLines()) {
@@ -614,6 +655,8 @@ public class InpatientDoctorStationAdviceAppService {
         List<InpatientDoctorStationAdviceResourceKeyDto> signTargets =
             this.fromSignTargetSpecs(doctorStationSkinTestSyncOrchestrator
                 .expandSignTargetsWithLinkedSkinTestServiceRequests(this.toSignTargetSpecs(request.getSignTargets())));
+        // Pre：签发术式时连带挂靠术前嘱托草稿（与手麻整单签发同口径，避免医嘱 Tab 只签术式漏嘱托）
+        signTargets = this.expandSignTargetsWithLinkedSurgeryEntrust(signTargets);
         // Pre：本批药品定义 id，供 pending 调价互斥（BR-PRC-LOCK-007）
         List<Long> signingMedicationRequestIds = new ArrayList<>();
         for (InpatientDoctorStationAdviceResourceKeyDto target : signTargets) {
@@ -670,9 +713,12 @@ public class InpatientDoctorStationAdviceAppService {
         // Gate：住院 IMP 可写态 + 操作人
         requireInpatientSnapshot(request.getEncounterId(), request.getPatientId(), true);
         Long operatorId = currentPractitionerResolver.requireOperatorId(ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT, DoctorStationAdviceConstants.MSG_OPERATOR_NOT_RESOLVED);
+        // Pre：签退术式时连带挂靠术前嘱托 ACTIVE 行（与手麻整单撤回同口径）
+        List<InpatientDoctorStationAdviceResourceKeyDto> withdrawTargets =
+            this.expandWithdrawTargetsWithLinkedSurgeryEntrust(request.getTargets());
         List<Long> medicationRequestIds = new ArrayList<>();
         List<Long> serviceRequestIds = new ArrayList<>();
-        for (InpatientDoctorStationAdviceResourceKeyDto target : request.getTargets()) {
+        for (InpatientDoctorStationAdviceResourceKeyDto target : withdrawTargets) {
             String pt = ProductTableNameHelper.normalize(target.getProductTableName());
             if (ProductTableNameHelper.isMedication(pt)) {
                 medicationRequestIds.add(target.getRequestId());
@@ -695,20 +741,23 @@ public class InpatientDoctorStationAdviceAppService {
             }
             serviceRequestIds = explicitServiceRequestIds;
         }
-        // Pre：签退门控（EX-IP-ORD-103）
+        // Gate：BR-IP-SUR-REVOKE-001——术式/手术嘱托须先撤麻、手术室取消执行（先于 EX-IP-ORD-103）
+        this.surgeryApplyDoctorRevokeDownstreamGate.assertSurgeryRequestIdsRevokeOrDeleteAllowed(
+            request.getEncounterId(), serviceRequestIds);
+        // Pre：签退门控（EX-IP-ORD-103）；提示按已执行/待发/已发未退完/费用分因（含出院等，原口径不变）
         adviceRevokeGate.assertMedicationWithdrawAllowed(
             request.getEncounterId(),
             medicationRequestIds,
             DoctorStationAdviceConstants.EX_IP_ORD_103,
-            DoctorStationAdviceConstants.MSG_INPATIENT_WITHDRAW_BLOCKED);
+            InpatientAdviceRevokeConstants.ACTION_SIGN_OFF);
         adviceRevokeGate.assertServiceRequestWithdrawAllowed(
             request.getEncounterId(),
             serviceRequestIds,
             DoctorStationAdviceConstants.EX_IP_ORD_103,
-            DoctorStationAdviceConstants.MSG_INPATIENT_WITHDRAW_BLOCKED);
+            InpatientAdviceRevokeConstants.ACTION_SIGN_OFF);
         // Cmd：长临药品 signOff；诊疗 withdrawSigned
         LocalDateTime revertedAt = LocalDateTime.now();
-        for (InpatientDoctorStationAdviceResourceKeyDto target : request.getTargets()) {
+        for (InpatientDoctorStationAdviceResourceKeyDto target : withdrawTargets) {
             String pt = ProductTableNameHelper.normalize(target.getProductTableName());
             if (ProductTableNameHelper.isMedication(pt)) {
                 // 住院长临药品签退：仅 signOff 请求（不在签发相位建发放/费用）。
@@ -1123,6 +1172,106 @@ public class InpatientDoctorStationAdviceAppService {
     }
 
     /**
+     * IF-IP-DOR-29：结算后嘱托医嘱改错（废旧开新）。
+     *
+     * <p>仅 {@code COMPLETED}/{@code DISCHARGED}；仅类目 52；仅开立人；归档拒绝。
+     * 新嘱落开立/校对/停嘱/停嘱校对时间轴；旧嘱写 {@code correction_of_id}；旧执行软删；
+     * 新执行 COMPLETED（人沿用，{@code recorded_time}=开立+2 分钟）。</p>
+     *
+     * @param request 就诊/患者、旧嘱主键、新正文、开立时间与可选停嘱时间
+     * @return 成功标记与新嘱主键
+     * @throws BusinessException 未结算、已归档、非嘱托、非开立人或已改过错时
+     */
+    public CorrectSettledEntrustInpatientDoctorStationAdviceResponse correctSettledEntrustInpatientDoctorStationAdvice(
+        CorrectSettledEntrustInpatientDoctorStationAdviceRequest request
+    ) {
+        // Gate：可见性 Gate（病案已出院可读），本 IF 不走在科可写门禁
+        InpatientEncounterContextQueryModel snapshot =
+            requireInpatientSnapshot(request.getEncounterId(), request.getPatientId(), false);
+        // Gate：仅已结算患者可改错（BR-IP-ORD-039①）
+        this.assertEncounterSettledForEntrustCorrection(snapshot.getStatusEnum());
+        // Gate：病案主档归档后冻结改错（BR-IP-ORD-039④）
+        this.assertCaseRecordNotArchivedForEntrustCorrection(request.getEncounterId());
+        // Pre：装载旧嘱（含已被改错行，mapByIds 不按 correction 过滤）供 Gate
+        ServiceRequestListModel row = serviceRequestQueryService.mapListModelsByIds(List.of(request.getRequestId()))
+            .get(request.getRequestId());
+        if (row == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.SERVICE_REQUEST_NOT_FOUND,
+                DoctorStationAdviceConstants.MSG_SERVICE_REQUEST_NOT_FOUND);
+        }
+        // Gate：须属于当前就诊
+        if (!request.getEncounterId().equals(row.getEncounterId())) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_312,
+                DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_ENCOUNTER_MISMATCH);
+        }
+        // Gate：仅嘱托类目
+        if (!inpatientEntrustOrderGateSupport.isEntrustActivity(row.getCategoryEnum(), null)) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_312,
+                DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_NOT_ENTRUST);
+        }
+        // Gate：旧嘱已被改错替换
+        if (row.getCorrectionOfId() != null) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_312,
+                DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_ALREADY_CORRECTED);
+        }
+        // Pre：解析操作人；正文 trim 后须非空
+        Long operatorId = currentPractitionerResolver.requireOperatorId(
+            ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT,
+            DoctorStationAdviceConstants.MSG_OPERATOR_NOT_RESOLVED);
+        String content = StringUtils.trimToNull(request.getEntrustContent());
+        if (content == null) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_306,
+                DoctorStationAdviceConstants.MSG_ENTRUST_CONTENT_REQUIRED);
+        }
+        // Gate：谁开立谁改错
+        if (row.getRequesterId() == null || !row.getRequesterId().equals(operatorId)) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_312,
+                DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_NOT_AUTHOR);
+        }
+        // Gate：传入停嘱时间时须原单已停嘱
+        if (request.getNewStopTime() != null) {
+            boolean stopped = RequestStatus.STOPPED.getCode().equals(row.getStatusEnum())
+                || row.getStopTime() != null;
+            if (!stopped) {
+                throw new BusinessException(
+                    DoctorStationAdviceConstants.EX_IP_ORD_312,
+                    DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_STOP_NOT_ALLOWED);
+            }
+        }
+        // Gate：代执行时刻=开立+2min，不得晚于出院（有出院时间时）
+        this.assertSettledEntrustCorrectionExecuteNotAfterDischarge(
+            request.getNewOpenedTime(), snapshot.getEndTime());
+        // Pre：改错前取旧净 COMPLETED 主执行人，供新执行沿用
+        Long legacyPerformerId = this.resolveLegacyEntrustPrimaryPerformerId(request.getRequestId());
+        // Cmd：领域废旧开新（旧 correction_of_id=新嘱）
+        Long newRequestId = serviceRequestDomainService.correctSettledEntrustAdvice(
+            inpatientDoctorStationAdviceMapper.toCorrectSettledEntrustAdviceCommand(
+                request, operatorId, content));
+        // Cmd：软删旧嘱全部执行痕迹，再建新嘱 COMPLETED（人沿用、时=开立+2min）
+        this.replaceEntrustProceduresAfterCorrection(
+            request.getRequestId(),
+            newRequestId,
+            request.getEncounterId(),
+            request.getPatientId(),
+            request.getNewOpenedTime(),
+            operatorId,
+            legacyPerformerId);
+        // Asm：回传新嘱主键，前端刷新后认链尾
+        CorrectSettledEntrustInpatientDoctorStationAdviceResponse resp =
+            new CorrectSettledEntrustInpatientDoctorStationAdviceResponse();
+        resp.setSuccess(Boolean.TRUE);
+        resp.setMessage(DoctorStationAdviceConstants.RESPONSE_MESSAGE_OK);
+        resp.setNewRequestId(newRequestId);
+        return resp;
+    }
+
+    /**
      * IF-IP-DOR-21：开立出院医嘱并同事务签发。
      *
      * <p>写接口：创建出院类 ServiceRequest + 离院里程碑后立即 {@code signServiceRequest}（DRAFT→ACTIVE），
@@ -1177,6 +1326,174 @@ public class InpatientDoctorStationAdviceAppService {
     }
 
     /**
+     * IF-IP-DOR-29 Gate：就诊须已结算（COMPLETED/DISCHARGED）。
+     *
+     * @param statusEnum 就诊状态 code
+     * @throws BusinessException 非已结算时
+     */
+    private void assertEncounterSettledForEntrustCorrection(String statusEnum) {
+        String code = StringUtils.trimToNull(statusEnum);
+        // 已完成结算：允许嘱托改错
+        if (EncounterStatus.COMPLETED.getCode().equals(code)) {
+            return;
+        }
+        // 已离院且列表口径 settled：同样允许改错
+        if (EncounterStatus.DISCHARGED.getCode().equals(code)) {
+            return;
+        }
+        throw new BusinessException(
+            DoctorStationAdviceConstants.EX_IP_ORD_312,
+            DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_ENCOUNTER_NOT_SETTLED);
+    }
+
+    /**
+     * IF-IP-DOR-29 Gate：病案主档未归档才可改错。
+     *
+     * @param encounterId 就诊主键
+     * @throws BusinessException 主档状态为 ARCHIVED 时
+     */
+    private void assertCaseRecordNotArchivedForEntrustCorrection(Long encounterId) {
+        // Pre：无就诊无法查档，直接拒绝以免越权空写
+        if (encounterId == null) {
+            throw new BusinessException(
+                ErrorCodeConstants.ENCOUNTER_INVALID_ARGUMENT,
+                DoctorStationAdviceConstants.MSG_ENCOUNTER_ID_REQUIRED);
+        }
+        Long tenantId = encounterQueryService.findOptionalEncounterEntityById(encounterId)
+            .map(enc -> enc.getTenantId())
+            .orElse(null);
+        // 无租户或尚未建档：视为未归档，允许改错
+        if (tenantId == null) {
+            return;
+        }
+        CaseRecord record = caseRecordDomainService.findByEncounterId(tenantId, encounterId).orElse(null);
+        // 无主档：允许改错
+        if (record == null) {
+            return;
+        }
+        // 病案室已归档：冻结嘱托改错
+        if (record.getStatusEnum() == CaseRecordStatus.ARCHIVED) {
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_312,
+                DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_CASE_ARCHIVED);
+        }
+    }
+
+    /**
+     * IF-IP-DOR-29：改错前解析旧嘱净 COMPLETED 的主执行人（可空）。
+     *
+     * @param oldRequestId 旧嘱托申请主键
+     * @return 主执行人 practitionerId；无则 null
+     */
+    private Long resolveLegacyEntrustPrimaryPerformerId(Long oldRequestId) {
+        if (oldRequestId == null) {
+            return null;
+        }
+        List<ProcedureRecordQueryModel> records = procedureQueryService.getProcedureRecords(
+            oldRequestId, TableNameConstants.WKF_SERVICE_REQUEST);
+        for (ProcedureRecordQueryModel record : records) {
+            if (record == null || record.getId() == null) {
+                continue;
+            }
+            if (!EventStatus.COMPLETED.getCode().equals(StringUtils.trimToNull(record.getStatusEnum()))) {
+                continue;
+            }
+            Map<Long, Long> performerByProcedure =
+                procedureQueryService.mapPrimaryPractitionerIdByProcedureIds(List.of(record.getId()));
+            Long performerId = performerByProcedure.get(record.getId());
+            if (performerId != null) {
+                return performerId;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * IF-IP-DOR-29：代执行时刻（开立+顺延）不得晚于出院时间。
+     *
+     * @param newOpenedTime 新开立时间
+     * @param dischargeTime 就诊出院时间；空则不校
+     */
+    private void assertSettledEntrustCorrectionExecuteNotAfterDischarge(
+        LocalDateTime newOpenedTime,
+        LocalDateTime dischargeTime
+    ) {
+        if (newOpenedTime == null || dischargeTime == null) {
+            return;
+        }
+        LocalDateTime recordedTime = newOpenedTime.plusMinutes(
+            DoctorStationAdviceConstants.SETTLED_ENTRUST_CORRECTION_EXECUTE_DELAY_MINUTES);
+        if (recordedTime.isAfter(dischargeTime)) {
+            DateTimeFormatter fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+            throw new BusinessException(
+                DoctorStationAdviceConstants.EX_IP_ORD_312,
+                String.format(
+                    DoctorStationAdviceConstants.MSG_SETTLED_ENTRUST_CORRECTION_EXECUTE_AFTER_DISCHARGE,
+                    dischargeTime.format(fmt),
+                    recordedTime.format(fmt)));
+        }
+    }
+
+    /**
+     * IF-IP-DOR-29：软删旧嘱执行痕迹，并在新嘱上重建 COMPLETED（人沿用、时=开立+2min）。
+     *
+     * @param oldRequestId       旧嘱主键
+     * @param newRequestId       新嘱主键
+     * @param encounterId        就诊
+     * @param patientId          患者
+     * @param newOpenedTime      新开立时间
+     * @param operatorId         操作人
+     * @param legacyPerformerId  旧主执行人；空则回落操作人
+     */
+    private void replaceEntrustProceduresAfterCorrection(
+        Long oldRequestId,
+        Long newRequestId,
+        Long encounterId,
+        Long patientId,
+        LocalDateTime newOpenedTime,
+        Long operatorId,
+        Long legacyPerformerId
+    ) {
+        // Gate：新嘱与开立时间缺一不可
+        if (newRequestId == null || newOpenedTime == null) {
+            return;
+        }
+        // Cmd：软删旧申请下全部执行（含不执行/取消），避免打印/工作量双计
+        if (oldRequestId != null) {
+            procedureDomainService.softDeleteProceduresByRequest(
+                oldRequestId, TableNameConstants.WKF_SERVICE_REQUEST, operatorId);
+        }
+        LocalDateTime recordedTime = newOpenedTime.plusMinutes(
+            DoctorStationAdviceConstants.SETTLED_ENTRUST_CORRECTION_EXECUTE_DELAY_MINUTES);
+        // Cmd：create → start → PRIMARY → complete（嘱托不计费）
+        CreateProcedureRecordCommand createCmd = new CreateProcedureRecordCommand();
+        createCmd.setRequestId(newRequestId);
+        createCmd.setRequestTable(TableNameConstants.WKF_SERVICE_REQUEST);
+        createCmd.setEncounterId(encounterId);
+        createCmd.setPatientId(patientId);
+        createCmd.setCategoryEnum(ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST);
+        createCmd.setOccurrenceTime(recordedTime);
+        createCmd.setOperatorId(operatorId);
+        createCmd.setSkipDuplicateRequestAnchorCheck(Boolean.TRUE);
+        Long procedureId = procedureDomainService.createProcedureRecord(createCmd);
+        StartProcedureExecutionCommand startCmd = new StartProcedureExecutionCommand();
+        startCmd.setProcedureId(procedureId);
+        startCmd.setOperatorId(operatorId);
+        procedureDomainService.startProcedureExecution(startCmd);
+        Long performerId = legacyPerformerId;
+        if (performerId == null) {
+            performerId = operatorId;
+        }
+        procedureExecutionPerformerOrchestrator.registerPrimaryPerformer(
+            procedureId, performerId, operatorId, recordedTime);
+        CompleteProcedureRecordCommand completeCmd = new CompleteProcedureRecordCommand();
+        completeCmd.setProcedureId(procedureId);
+        completeCmd.setOperatorId(operatorId);
+        completeCmd.setRecordedTime(recordedTime);
+        procedureDomainService.completeProcedureRecord(completeCmd);
+    }
+
+    /**
      * 死亡出院 Gate：出院方式为死亡时死亡时间必填。
      *
      * @param request 开立出院请求
@@ -1212,6 +1529,127 @@ public class InpatientDoctorStationAdviceAppService {
             inpatientDoctorStationAdviceMapper.validateInpatientEncounterWritableGate(snapshot);
         }
         return snapshot;
+    }
+
+    /**
+     * 诊疗行执行科室：空或医院根等非科室时回落就诊开立科室；嘱托/护理级别一律强制开立科室。
+     *
+     * <p>目录活动 {@code org_id} 常挂医院根；嘱托/护理级别编辑卡不展示执行科室，若把目录默认
+     * 原样写入会展示院名。病区执行类目禁止沿用目录医院根。</p>
+     *
+     * @param payload            诊疗载荷；null 跳过
+     * @param encounterOrgId     就诊开立科室（住院外科等）
+     * @param forceEncounterOrg  true=嘱托/护理级别等强制开立科室，忽略前端/目录候选
+     */
+    private void resolveServicePerformOrgOntoPayload(
+        SaveInpatientServiceAdviceDraftLinePayload payload,
+        Long encounterOrgId,
+        boolean forceEncounterOrg
+    ) {
+        if (payload == null) {
+            return;
+        }
+        // 嘱托/护理级别：执行科=开立科室，禁止目录医院根落库
+        if (forceEncounterOrg) {
+            payload.setPerformOrgId(encounterOrgId);
+            return;
+        }
+        // 医院根 / 空 / 非科室：回落就诊开立科室（与 OrganizationQueryService 同口径）
+        Long resolved = organizationQueryService.resolveUsablePerformOrgId(
+            payload.getPerformOrgId(), encounterOrgId);
+        payload.setPerformOrgId(resolved);
+    }
+
+    /**
+     * 目录医保等级=自费的药/诊暂存行，把载荷费用性质合同强制改写为自费合同（不得改选医保）。
+     *
+     * <p>整批一次读目录等级；删除行不参与。本类住院医生站不含耗材（BR-IP-ORD-012）。
+     * 护士执行按医嘱合同匹配账户，自费合同挂个人现金户，结算时该行不上传医保。</p>
+     *
+     * @param lines 暂存批次行（就地改写载荷 contractId）；可空
+     */
+    private void applySelfPayCatalogContracts(List<InpatientDoctorStationAdviceDraftLineRequest> lines) {
+        // Gate：空批次无需判定
+        if (lines == null || lines.isEmpty()) {
+            return;
+        }
+        List<ProductDefinitionBatchLookup> lookups = new ArrayList<>();
+        // Pre：收集非删除行的目录定位键
+        for (InpatientDoctorStationAdviceDraftLineRequest line : lines) {
+            // 删除行不再产生费用，不参与等级判定
+            if (line == null || DoctorStationAdviceConstants.LINE_OP_DELETE.equals(
+                trimToEmpty(line.getLineOp()).toUpperCase(java.util.Locale.ROOT))) {
+                continue;
+            }
+            ProductDefinitionBatchLookup lookup = this.buildLineCatalogLookup(line);
+            // 载荷缺失无法定位目录，交由原校验链报错
+            if (lookup != null) {
+                lookups.add(lookup);
+            }
+        }
+        Map<String, Integer> chrgitmLvByKey = selfPayCatalogChargePolicy.loadChrgitmLvByProductKey(lookups);
+        Long selfPayContractId = null;
+        // Cmd：自费等级行改写合同；自费合同全批只解析一次
+        for (InpatientDoctorStationAdviceDraftLineRequest line : lines) {
+            ProductDefinitionBatchLookup lookup = null;
+            // 删除行直接跳过
+            if (line != null && !DoctorStationAdviceConstants.LINE_OP_DELETE.equals(
+                trimToEmpty(line.getLineOp()).toUpperCase(java.util.Locale.ROOT))) {
+                lookup = this.buildLineCatalogLookup(line);
+            }
+            // 删除行或载荷缺失无目录可判，保持原合同
+            if (lookup == null) {
+                continue;
+            }
+            Integer chrgitmLv = chrgitmLvByKey.get(ProductDefinitionKeyUtil.buildCompositeKey(
+                lookup.getProductTableName(), lookup.getProductDefinitionId()));
+            // 非自费等级保持医生所选费用性质
+            if (!selfPayCatalogChargePolicy.isSelfPayLevel(chrgitmLv)) {
+                continue;
+            }
+            // 首个自费行才解析自费合同，后续行复用，避免重复读主数据
+            if (selfPayContractId == null) {
+                selfPayContractId = selfPayCatalogChargePolicy.enforceContractId(chrgitmLv, null);
+            }
+            // 药品行：落药嘱 contract_id
+            if (line.getMedicationPayload() != null) {
+                line.getMedicationPayload().setContractId(selfPayContractId);
+            }
+            // 诊疗行：落诊嘱 contract_id
+            if (line.getServicePayload() != null) {
+                line.getServicePayload().setContractId(selfPayContractId);
+            }
+        }
+    }
+
+    /**
+     * 由住院暂存行解析目录定位键（药品或诊疗活动）。
+     *
+     * @param line 暂存行
+     * @return 目录定位键；非药/诊或缺定义主键时 null
+     */
+    private ProductDefinitionBatchLookup buildLineCatalogLookup(InpatientDoctorStationAdviceDraftLineRequest line) {
+        String pt = ProductTableNameHelper.normalize(line.getProductTableName());
+        String tableName = null;
+        Long definitionId = null;
+        // 药品行：目录锚点取药品定义
+        if (ProductTableNameHelper.isMedication(pt) && line.getMedicationPayload() != null) {
+            tableName = TableNameConstants.MED_MEDICATION_DEFINITION;
+            definitionId = line.getMedicationPayload().getMedicationDefinitionId();
+        }
+        // 诊疗行：目录锚点取诊疗活动定义（与药品行表名互斥）
+        if (ProductTableNameHelper.isActivity(pt) && line.getServicePayload() != null) {
+            tableName = TableNameConstants.WKF_ACTIVITY_DEFINITION;
+            definitionId = line.getServicePayload().getActivityDefinitionId();
+        }
+        // 载荷缺失或缺定义主键无法定位目录
+        if (tableName == null || definitionId == null) {
+            return null;
+        }
+        ProductDefinitionBatchLookup lookup = new ProductDefinitionBatchLookup();
+        lookup.setProductTableName(tableName);
+        lookup.setProductDefinitionId(definitionId);
+        return lookup;
     }
 
     /**
@@ -1272,6 +1710,12 @@ public class InpatientDoctorStationAdviceAppService {
                 line.getServicePayload().getEntrustContent(),
                 DoctorStationAdviceConstants.EX_IP_ORD_306,
                 DoctorStationAdviceConstants.MSG_ENTRUST_CONTENT_REQUIRED);
+            // Gate：手术嘱托仅临时 + 类型白名单（BR-IP-ORD-028 扩）
+            inpatientEntrustOrderGateSupport.assertSurgeryEntrustRules(
+                product.getCategoryCode(),
+                product.getProductName(),
+                line.getServicePayload().getEntrustTypeEnum(),
+                line.getTherapyTypeCode());
             // Gate：护理级别须长期且同就诊无其它有效护理级别（BR-IP-ORD-026；非护理行 Gate 内直接放行）
             inpatientNursingOrderGate.assertNursingLevelLongTermOnly(
                 product.getCategoryCode(),
@@ -1284,6 +1728,15 @@ public class InpatientDoctorStationAdviceAppService {
                 null,
                 DoctorStationAdviceConstants.EX_IP_ORD_106,
                 DoctorStationAdviceConstants.MSG_NURSING_LEVEL_STOP_BEFORE_NEW);
+            // Pre：嘱托/护理级别强制开立科室；其它诊疗医院根/空回落开立科室
+            boolean forceEncounterOrg = inpatientEntrustOrderGateSupport.isEntrustActivity(
+                product.getCategoryCode(), product.getProductName());
+            if (!forceEncounterOrg
+                && ServiceRequestCategoryConstants.SERVICE_CATEGORY_NURSING.equals(
+                    StringUtils.trimToNull(product.getCategoryCode()))) {
+                forceEncounterOrg = true;
+            }
+            this.resolveServicePerformOrgOntoPayload(line.getServicePayload(), orgId, forceEncounterOrg);
             // Cmd：诊疗草稿仅 Request；嘱托写 entrust_content + category_enum=52
             serviceRequestDomainService.createServiceRequestDraft(
                 inpatientDoctorStationAdviceMapper.toCreateServiceRequestDraftCommand(request, line, product, operatorId));
@@ -1355,12 +1808,32 @@ public class InpatientDoctorStationAdviceAppService {
                 entrustContent,
                 DoctorStationAdviceConstants.EX_IP_ORD_306,
                 DoctorStationAdviceConstants.MSG_ENTRUST_CONTENT_REQUIRED);
+            // Pre：类型未传时回落库内已有嘱托类型，避免仅改正文时误过手术临时校验
+            String entrustTypeEnum = existingRow.getEntrustTypeEnum();
+            if (line.getServicePayload() != null && line.getServicePayload().getEntrustTypeEnum() != null) {
+                entrustTypeEnum = line.getServicePayload().getEntrustTypeEnum();
+            }
+            // Gate：手术嘱托仅临时 + 类型白名单
+            inpatientEntrustOrderGateSupport.assertSurgeryEntrustRules(
+                nursingCategoryEnum,
+                entrustActivityName,
+                entrustTypeEnum,
+                line.getTherapyTypeCode());
             // Gate：护理级别修改后仍须为长期（BR-IP-ORD-026）
             inpatientNursingOrderGate.assertNursingLevelLongTermOnly(
                 nursingCategoryEnum,
                 line.getTherapyTypeCode(),
                 DoctorStationAdviceConstants.EX_IP_ORD_106,
                 DoctorStationAdviceConstants.MSG_NURSING_LEVEL_LONG_TERM_ONLY);
+            // Pre：嘱托/护理级别强制开立科室；其它诊疗医院根/空回落开立科室
+            boolean forceEncounterOrg = inpatientEntrustOrderGateSupport.isEntrustActivity(
+                nursingCategoryEnum, entrustActivityName);
+            if (!forceEncounterOrg
+                && ServiceRequestCategoryConstants.SERVICE_CATEGORY_NURSING.equals(
+                    StringUtils.trimToNull(nursingCategoryEnum))) {
+                forceEncounterOrg = true;
+            }
+            this.resolveServicePerformOrgOntoPayload(line.getServicePayload(), orgId, forceEncounterOrg);
             // Cmd：修改诊疗草稿；嘱托正文经 Mapper 透传 modify.entrustContent
             serviceRequestDomainService.modifyServiceRequestDraft(
                 inpatientDoctorStationAdviceMapper.toModifyServiceRequestDraftCommand(line, operatorId));
@@ -1397,12 +1870,17 @@ public class InpatientDoctorStationAdviceAppService {
             medicationRequestDomainService.removeMedicationOrderDraft(
                 inpatientDoctorStationAdviceMapper.toRemoveMedicationOrderDraftCommand(line.getRequestId(), operatorId));
         } else if (ProductTableNameHelper.isActivity(pt)) {
+            // Gate：BR-IP-SUR-REVOKE-001——删术式/手术嘱托草稿前拦关联麻醉已开立、手术室已校执
+            this.surgeryApplyDoctorRevokeDownstreamGate.assertSurgeryRequestIdsRevokeOrDeleteAllowed(
+                request.getEncounterId(), List.of(line.getRequestId()));
             // Pre：删草稿前先尝试回滚转科/出院 ON_HOLD（软删后读侧不可见，无法再编排）
             transferDischargeHoldOrchestrationSupport.tryRevertHoldAfterServiceRequestReverted(
                 line.getRequestId(),
                 operatorId,
                 LocalDateTime.now(),
                 ErrorCodeConstants.ENCOUNTER_INVALID_STATUS);
+            // Cmd：删术式草稿时先软删挂靠术前嘱托（与手麻删单同口径，避免 basedOn 孤儿进医嘱 Tab）
+            this.removeLinkedSurgeryEntrustDrafts(line.getRequestId(), operatorId);
             // Cmd：软删诊疗草稿主档与明细
             serviceRequestDomainService.removeServiceRequestDraft(
                 inpatientDoctorStationAdviceMapper.toRemoveServiceRequestDraftCommand(line.getRequestId(), operatorId));
@@ -1976,5 +2454,195 @@ public class InpatientDoctorStationAdviceAppService {
         // false/空 = 排除麻醉申请（与护士站普通口径一致；仅 AA 前缀）
         return anesthesiaApplyScopeSupport.filterSkeletonByAnesthesiaApplyScope(
             orders, null, Boolean.FALSE);
+    }
+
+    /**
+     * 签发目标扩：术式草稿签发时连带挂靠术前嘱托草稿（类目 52 + basedOn 术式）。
+     *
+     * @param signTargets 皮试扩后的签发目标
+     * @return 扩后目标；无术式或无挂靠嘱托时原样返回
+     */
+    private List<InpatientDoctorStationAdviceResourceKeyDto> expandSignTargetsWithLinkedSurgeryEntrust(
+        List<InpatientDoctorStationAdviceResourceKeyDto> signTargets) {
+        return this.expandTargetsWithLinkedSurgeryEntrust(signTargets, RequestStatus.DRAFT.getCode());
+    }
+
+    /**
+     * 签退目标扩：术式签退时连带挂靠术前嘱托 ACTIVE 行。
+     *
+     * @param withdrawTargets 原始签退目标
+     * @return 扩后目标；无术式或无挂靠嘱托时原样返回
+     */
+    private List<InpatientDoctorStationAdviceResourceKeyDto> expandWithdrawTargetsWithLinkedSurgeryEntrust(
+        List<InpatientDoctorStationAdviceResourceKeyDto> withdrawTargets) {
+        return this.expandTargetsWithLinkedSurgeryEntrust(withdrawTargets, RequestStatus.ACTIVE.getCode());
+    }
+
+    /**
+     * 按状态扩：本批术式（类目 24）挂靠的术前嘱托（类目 52）并入目标集合。
+     *
+     * @param targets    原始目标
+     * @param statusEnum 嘱托目标状态（签发扩 DRAFT / 签退扩 ACTIVE）
+     * @return 扩后目标
+     */
+    private List<InpatientDoctorStationAdviceResourceKeyDto> expandTargetsWithLinkedSurgeryEntrust(
+        List<InpatientDoctorStationAdviceResourceKeyDto> targets,
+        String statusEnum) {
+        // Gate：空批无需扩
+        if (targets == null) {
+            return List.of();
+        }
+        if (targets.isEmpty()) {
+            return targets;
+        }
+        // Pre：本批是否含术式；无术式则不查 basedOn
+        Set<Long> procedureIds = this.collectProcedureRequestIds(targets);
+        if (procedureIds.isEmpty()) {
+            return targets;
+        }
+        // Pre：已在目标中的诊疗 id，避免同批重复签发/签退
+        Set<Long> existingActivityIds = new HashSet<>();
+        for (InpatientDoctorStationAdviceResourceKeyDto target : targets) {
+            // 跳过空键与非诊疗行
+            if (target != null
+                && target.getRequestId() != null
+                && ProductTableNameHelper.isActivity(ProductTableNameHelper.normalize(target.getProductTableName()))) {
+                existingActivityIds.add(target.getRequestId());
+            }
+        }
+        List<InpatientDoctorStationAdviceResourceKeyDto> expanded = new ArrayList<>(targets);
+        for (ServiceRequest entrust : this.listLinkedSurgeryEntrust(procedureIds, statusEnum)) {
+            // 已勾选或本批已扩过的嘱托跳过
+            if (entrust.getId() == null || existingActivityIds.contains(entrust.getId())) {
+                continue;
+            }
+            // Asm：追加为诊疗目标（表名与医嘱 Tab 签发键一致）
+            InpatientDoctorStationAdviceResourceKeyDto extra = new InpatientDoctorStationAdviceResourceKeyDto();
+            extra.setProductTableName(TableNameConstants.WKF_ACTIVITY_DEFINITION);
+            extra.setRequestId(entrust.getId());
+            expanded.add(extra);
+            existingActivityIds.add(entrust.getId());
+        }
+        return expanded;
+    }
+
+    /**
+     * 删术式草稿前：软删挂靠该术式的术前嘱托草稿（非术式行直接返回）。
+     *
+     * @param serviceRequestId 待删诊疗申请 id
+     * @param operatorId       操作人
+     */
+    private void removeLinkedSurgeryEntrustDrafts(Long serviceRequestId, Long operatorId) {
+        // Gate：空锚点不查
+        if (serviceRequestId == null) {
+            return;
+        }
+        ServiceRequestListModel row = serviceRequestQueryService.mapListModelsByIds(List.of(serviceRequestId))
+            .get(serviceRequestId);
+        // Gate：非术式（含普通嘱托/检验等）不级联
+        if (row == null
+            || !ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(row.getCategoryEnum())) {
+            return;
+        }
+        // Cmd：先软删挂靠术前嘱托草稿，再由调用方删术式
+        for (ServiceRequest entrust : this.listLinkedSurgeryEntrust(
+            Set.of(serviceRequestId), RequestStatus.DRAFT.getCode())) {
+            serviceRequestDomainService.removeServiceRequestDraft(
+                inpatientDoctorStationAdviceMapper.toRemoveServiceRequestDraftCommand(entrust.getId(), operatorId));
+        }
+    }
+
+    /**
+     * 从目标集合中筛出术式（类目 24）申请 id。
+     *
+     * @param targets 医嘱资源键
+     * @return 术式 id 集合；无则空
+     */
+    private Set<Long> collectProcedureRequestIds(List<InpatientDoctorStationAdviceResourceKeyDto> targets) {
+        Set<Long> activityIds = new HashSet<>();
+        for (InpatientDoctorStationAdviceResourceKeyDto target : targets) {
+            // 跳过空键
+            if (target == null || target.getRequestId() == null) {
+                continue;
+            }
+            // 仅诊疗表可能是术式
+            if (ProductTableNameHelper.isActivity(ProductTableNameHelper.normalize(target.getProductTableName()))) {
+                activityIds.add(target.getRequestId());
+            }
+        }
+        // 无诊疗目标则无需查类目
+        if (activityIds.isEmpty()) {
+            return Set.of();
+        }
+        Map<Long, ServiceRequestListModel> byId = serviceRequestQueryService.mapListModelsByIds(activityIds);
+        Set<Long> procedureIds = new HashSet<>();
+        for (Long id : activityIds) {
+            ServiceRequestListModel row = byId.get(id);
+            // 仅类目 24 术式触发术前嘱托连带
+            if (row != null
+                && ServiceRequestCategoryConstants.SERVICE_CATEGORY_PROCEDURE.equals(row.getCategoryEnum())) {
+                procedureIds.add(id);
+            }
+        }
+        return procedureIds;
+    }
+
+    /**
+     * 申请单行缺费用性质时回填就诊默认合同（医保优先）。
+     *
+     * @param lines             申请单行；可空
+     * @param defaultContractId 就诊默认合同主键；空则不改写
+     */
+    private void fillMissingServiceApplyLineContractIds(
+        List<ServiceApplyFormLineRequest> lines,
+        Long defaultContractId
+    ) {
+        // 无行或无默认合同时不改写，避免空就诊账户误写 contract_id
+        if (lines == null || lines.isEmpty() || defaultContractId == null) {
+            return;
+        }
+        for (ServiceApplyFormLineRequest line : lines) {
+            // 跳过空行占位，防止 NPE
+            if (line == null) {
+                continue;
+            }
+            // 行未传费别时落就诊默认合同，保证 SR.contract_id 与列表费用性质可回显
+            if (line.getContractId() == null) {
+                line.setContractId(defaultContractId);
+            }
+        }
+    }
+
+    /**
+     * 列出挂靠指定术式、指定状态的术前嘱托实体。
+     *
+     * @param procedureIds 术式 SR id
+     * @param statusEnum   目标状态 code
+     * @return 术前嘱托实体列表
+     */
+    private List<ServiceRequest> listLinkedSurgeryEntrust(Collection<Long> procedureIds, String statusEnum) {
+        // Gate：空锚点不查 basedOn（QueryService 空集会抛）
+        if (procedureIds == null || procedureIds.isEmpty()) {
+            return List.of();
+        }
+        List<ServiceRequest> result = new ArrayList<>();
+        List<ServiceRequest> entities = serviceRequestQueryService.listServiceRequestsByBasedOnAnchors(
+            TableNameConstants.WKF_SERVICE_REQUEST, procedureIds);
+        for (ServiceRequest entrust : entities) {
+            // 跳过空实体
+            if (entrust == null || entrust.getId() == null) {
+                continue;
+            }
+            // 仅术前嘱托类目 52（排除其它 basedOn 挂靠）
+            if (!ServiceRequestCategoryConstants.SERVICE_CATEGORY_ENTRUST.equals(entrust.getCategoryEnum())) {
+                continue;
+            }
+            // 签发扩 DRAFT / 签退扩 ACTIVE；状态不符跳过
+            if (statusEnum != null && !statusEnum.equals(entrust.getStatusEnum())) {
+                continue;
+            }
+            result.add(entrust);
+        }
+        return result;
     }
 }

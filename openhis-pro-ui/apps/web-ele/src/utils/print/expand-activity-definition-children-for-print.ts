@@ -4,9 +4,9 @@ import { EXPAND_ACTIVITY_DEFINITION_CHILDREN_ON_BUSINESS_PRINT } from '#/utils/p
 import { SERVICE_CATEGORY_PROOF } from '#/utils/print/constants/service-request-category-codes';
 
 /**
- * 当前院点是否开启「检验带子项」业务打印展开。
+ * 当前院点是否开启「住院业务打印有子项只出子项」。
  *
- * @return 国基 override 为 true；产品默认 false
+ * @return 院点 override 为 true；产品默认 false
  */
 export function shouldExpandActivityDefinitionChildrenOnBusinessPrint(): boolean {
   return EXPAND_ACTIVITY_DEFINITION_CHILDREN_ON_BUSINESS_PRINT === true;
@@ -53,15 +53,15 @@ export function listPrintableActivityDefinitionChildren(
 }
 
 /**
- * 检验带子项在业务打印中拆成多行：多子项时每子项一行；单子项仍打父项
+ * 住院业务打印：目录有多子项时拆成子项行、不打父项名；单子项仍打父项开立名
  * （避免「血清C肽测定（餐后2小时）」被替换成「血清C肽测定(化学发光法)」）。
  *
- * 院点开关关闭、非检验行、或无子项时原样返回（检查/治疗仍打父项）。
+ * 院点开关关闭或无多子项时原样返回。检验/检查/治疗等同口径。
  *
  * @param items 父项打印行
  * @param getChildren 从父行取目录子项
  * @param replaceWithChild 用子项覆盖名称等字段，得到打印行
- * @param shouldExpandItem 为 false 时本行不展开（检查/治疗）
+ * @param shouldExpandItem 可选；为 false 时本行不展开
  * @return 展开后的打印行
  */
 export function expandActivityDefinitionChildrenForPrint<T>(
@@ -78,6 +78,7 @@ export function expandActivityDefinitionChildrenForPrint<T>(
   }
   const expanded: T[] = [];
   for (const item of items) {
+    // 调用方显式收窄时本行保持父项
     if (shouldExpandItem && !shouldExpandItem(item)) {
       expanded.push(item);
       continue;

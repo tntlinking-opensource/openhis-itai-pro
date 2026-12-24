@@ -4,17 +4,163 @@
  * 明细表上空 toolbar 占位成「空行」。
  */
 
-.charge-filter-toolbar {
+/* 与医生站 / L2 一致：贴齐页签，去掉 TriPane 外边距与中栏额外 gutter */
+.charge-outpatient-workbench .bg-background-deep {
+  background: var(--el-bg-color);
+}
+
+.charge-outpatient-workbench .station-tri-pane-layout__grid {
+  gap: 0 !important;
+  padding: 0 !important;
+}
+
+.charge-outpatient-workbench .station-tri-pane-layout__grid > section {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+/* 左/中分割线：只留左栏右边 1px，中栏禁止再描左边避免叠成 2px */
+.charge-outpatient-workbench .station-tri-pane-layout__grid > section:first-child {
+  border-right: 1px solid #b0b5bf !important;
+  /* 覆盖壳默认 min(100%,260px)；队列约 300～328，避免再撑到 400 */
+  min-width: 300px !important;
+}
+
+.charge-outpatient-workbench .station-tri-pane-layout__grid > section:nth-child(2) {
+  border-left: 0 !important;
+}
+
+.charge-queue-pane,
+.charge-center-pane {
+  background: var(--el-bg-color);
+}
+
+.charge-center-pane {
+  padding: 0;
+}
+
+.charge-queue-hint {
+  margin: 0;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+/* 队列列表铺满左栏：行间由 BillingPatientCard 底部分隔线承担，不再 gap 叠卡片 */
+.charge-queue-pane {
+  padding: 0 !important;
+  gap: 0 !important;
+}
+
+.charge-queue-pane .charge-queue-head {
+  padding: 12px 16px;
+  border-bottom: 1px solid #b0b5bf;
+}
+
+.charge-patient-scroll {
+  min-height: 200px;
+  padding: 0;
+}
+
+.charge-queue-pane .charge-queue-pager {
+  padding: 8px 12px;
+  border-top: 1px solid #b0b5bf;
+}
+
+/**
+ * 队列筛选：无外侧 label（侧栏窄，靠 placeholder / 控件自身）；默认高度；边 #b0b5bf。
+ */
+.charge-queue-query {
+  --charge-q-line: #b0b5bf;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  margin-top: 12px;
+}
+
+.charge-queue-query__date-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.charge-queue-query__date {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+}
+
+/* EP 日期区间默认 min-width≈350，侧栏会被裁切；强制吃满控件列 */
+.charge-queue-query__date.el-date-editor,
+.charge-queue-query__date.el-input,
+.charge-queue-query__date.el-range-editor.el-input__wrapper {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100%;
+}
+
+.charge-queue-query__date .el-range-input {
+  font-size: 14px;
+}
+
+.charge-queue-query .el-input__wrapper,
+.charge-queue-query .el-select__wrapper,
+.charge-queue-query .el-date-editor .el-input__wrapper,
+.charge-queue-query .el-range-editor.el-input__wrapper {
+  box-shadow: 0 0 0 1px var(--charge-q-line) inset !important;
+}
+
+.charge-queue-query .el-input__wrapper:hover,
+.charge-queue-query .el-select__wrapper:hover,
+.charge-queue-query .el-range-editor.el-input__wrapper:hover {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) inset !important;
+}
+
+.charge-queue-query .el-input__wrapper.is-focus,
+.charge-queue-query .el-select__wrapper.is-focused,
+.charge-queue-query .el-range-editor.is-active.el-input__wrapper {
+  box-shadow: 0 0 0 1px var(--el-color-primary) inset !important;
+}
+
+.charge-queue-query .el-button:not(.el-button--primary) {
+  border-color: var(--charge-q-line);
+}
+
+.charge-queue-query__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  line-height: 1.25;
+}
+
+.charge-queue-query__status .el-radio {
+  margin-right: 0;
+  height: auto;
+  line-height: 1.25;
+}
+
+/* 兼容旧 class（住院预交等未改完时）；日期须压掉 EP 默认 min-width≈350 */
+.charge-filter-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.charge-filter-toolbar__main-col {
+  min-width: 0;
 }
 
 .charge-filter-toolbar__status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 12px;
+  gap: 8px 16px;
   line-height: 1.25;
 }
 
@@ -24,12 +170,29 @@
   line-height: 1.25;
 }
 
-.charge-filter-toolbar__date .el-input__wrapper {
+.charge-filter-toolbar__date-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.charge-filter-toolbar__date {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
 }
 
-.charge-patient-scroll {
-  min-height: 200px;
+.charge-filter-toolbar__date.el-date-editor,
+.charge-filter-toolbar__date.el-input,
+.charge-filter-toolbar__date.el-range-editor.el-input__wrapper {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100%;
+}
+
+.charge-filter-toolbar__date .el-input__wrapper {
+  width: 100%;
 }
 
 /* 左栏窄：一行排开，总条数靠左、翻页靠右；不放每页条数，避免被裁切 */
@@ -102,4 +265,1551 @@
 
 .charge-detail-wrapper .vxe-table--body-wrapper {
   max-height: none !important;
+}
+
+/* ========== 门诊收费中区三 Tab（样式基线：token / ≥13 / 间距 8·16） ========== */
+
+.charge-center-pane {
+  gap: 0;
+  background: var(--el-bg-color);
+}
+
+/* 患者头：居左按顺序一行；费用性质与险种标签并列，不套嵌 */
+.charge-center-patient-strip {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px 12px;
+  min-height: 69px;
+  border: 0;
+  border-bottom: 1px solid #b0b5bf;
+  background: var(--el-bg-color);
+  padding: 12px 16px;
+  flex-shrink: 0;
+}
+
+.charge-center-patient-strip__name {
+  color: var(--el-text-color-primary);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  white-space: nowrap;
+}
+
+.charge-center-patient-strip__chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--el-color-primary-light-5);
+  border-radius: 4px;
+  background: var(--el-bg-color);
+  padding: 0 8px;
+  color: var(--el-color-primary);
+  font-size: 14px;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+.charge-center-patient-strip__meta {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: 22px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.charge-center-patient-strip__meta b {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+
+.charge-center-tabs {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  padding: 0;
+  background: var(--el-bg-color);
+}
+
+/* 中区页签：对齐医生站 doctor-header 扁平条 + 底指示线 */
+.charge-center-tabs .el-tabs__header {
+  margin: 0;
+  padding: 0 10px 0 4px;
+  flex-shrink: 0;
+  height: 40px;
+  background: transparent;
+  border-bottom: 1px solid #b0b5bf;
+}
+
+.charge-center-tabs .el-tabs__nav-wrap,
+.charge-center-tabs .el-tabs__nav-scroll {
+  height: 100%;
+}
+
+.charge-center-tabs .el-tabs__nav-wrap::after {
+  display: none;
+}
+
+.charge-center-tabs .el-tabs__active-bar {
+  height: 2px;
+  border-radius: 999px 999px 0 0;
+  background: var(--el-color-primary);
+}
+
+.charge-center-tabs .el-tabs__nav {
+  display: flex;
+  height: 100%;
+  gap: 0;
+}
+
+.charge-center-tabs .el-tabs__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px !important;
+  margin: 0 !important;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #4a4c50;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  position: relative;
+  transition: color 0.18s ease;
+}
+
+.charge-center-tabs .el-tabs__item:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 1px;
+  height: 14px;
+  margin-top: -7px;
+  background: #b0b5bf;
+  pointer-events: none;
+}
+
+.charge-center-tabs .el-tabs__item:hover {
+  color: var(--el-color-primary);
+}
+
+.charge-center-tabs .el-tabs__item.is-active {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.charge-center-tabs > .el-tabs__content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--el-bg-color);
+}
+
+.charge-center-tabs .el-tab-pane {
+  height: 100%;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.charge-center-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  border-radius: 10px;
+  background: var(--el-fill-color);
+  padding: 0 6px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-style: normal;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.charge-center-tabs .el-tabs__item.is-active .charge-center-tab-count {
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+
+.charge-pending-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--el-bg-color);
+}
+
+.charge-pending-disease-hint {
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--el-color-warning-light-5);
+  border-radius: 0;
+  background: var(--el-color-warning-light-9);
+  padding: 8px 16px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 20px;
+  flex-shrink: 0;
+}
+
+/* 待收 Tab 内：左明细表 / 右结算栏（保留竖线与分块横线） */
+.charge-pending-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(248px, 280px);
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+  gap: 0;
+}
+
+.charge-pending-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid #b0b5bf;
+  background: var(--el-bg-color);
+}
+
+.charge-pending-table-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 40px;
+  padding: 8px 16px;
+  /* 表体外框自带顶边，这里不再底部分隔，避免与表顶叠成 2px */
+  border-bottom: 0;
+  background: var(--el-bg-color);
+  flex-shrink: 0;
+}
+
+.charge-pending-table-bar__hint {
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 22px;
+  font-weight: 500;
+}
+
+.charge-pending-table-bar__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.charge-pending-table-bar__acts .el-button.is-text {
+  color: var(--el-color-primary);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.charge-settle-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  border: 0;
+  background: var(--el-bg-color);
+}
+
+.charge-settle-rail__title {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  margin-bottom: 12px;
+}
+
+.charge-settle-rail__title.is-accent {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.charge-settle-rail__title.is-accent::before {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 1px;
+  background: var(--el-color-primary);
+  flex: 0 0 auto;
+}
+
+.charge-settle-rail__empty,
+.charge-settle-rail__hint {
+  margin: 0;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-settle-rail__sum {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0 0 12px;
+}
+
+.charge-settle-rail__kv {
+  display: grid;
+  grid-template-columns: 4.5em minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: baseline;
+  min-width: 0;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-settle-rail__kv > span {
+  color: var(--el-text-color-regular);
+}
+
+.charge-settle-rail__kv > b,
+.charge-settle-rail__kv > strong {
+  justify-self: end;
+  text-align: right;
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.charge-settle-rail__kv.is-recv > strong {
+  color: var(--el-color-primary);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 28px;
+}
+
+.charge-settle-rail__kv.is-off > b {
+  color: var(--el-color-danger);
+}
+
+.charge-settle-rail__disc {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-settle-rail__disc b {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settle-rail__disc .is-off {
+  color: var(--el-color-danger);
+  font-weight: 500;
+}
+
+.charge-settle-rail__block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 0;
+  border-top: 1px solid #b0b5bf;
+  padding: 12px 0;
+}
+
+.charge-settle-rail__block-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-settle-rail__block-hd-text {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-settle-rail__pill {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--el-color-success-light-5);
+  background: var(--el-color-success-light-9);
+  padding: 0 8px;
+  color: var(--el-color-success);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.charge-settle-rail__cat {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  padding: 4px 6px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.charge-settle-rail__cat.is-static {
+  cursor: default;
+  padding: 4px 0;
+}
+
+.charge-settle-rail__cat:not(.is-static):hover,
+.charge-settle-rail__cat.is-active {
+  background: var(--el-color-primary-light-9);
+}
+
+.charge-settle-rail__cat-n {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  line-height: 22px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.charge-settle-rail__cat-a {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settle-rail__ins-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.charge-settle-rail__ins-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.charge-settle-rail__ins-grid span {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settle-rail__ins-grid b {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settle-rail__ins-grid .is-hi b {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+
+.charge-settle-rail__disc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.charge-settle-rail__block-hd-text.is-accent {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-settle-rail__block-hd-text.is-accent::before {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 1px;
+  background: var(--el-color-primary);
+  flex: 0 0 auto;
+}
+
+.charge-discount-inline {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.charge-discount-inline__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.charge-discount-inline__field > span {
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-discount-inline__field .el-select,
+.charge-discount-inline__field .charge-pending-discount-number,
+.charge-discount-inline__field .charge-pending-discount-number--wide {
+  width: 100%;
+  max-width: 100%;
+}
+
+.charge-discount-inline__field .el-input-number {
+  width: 100%;
+}
+
+.charge-discount-inline__field .el-input-number .el-input__wrapper {
+  width: 100%;
+}
+
+.charge-discount-inline__zhe {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.charge-discount-inline__zhe .charge-pending-discount-number,
+.charge-discount-inline__zhe .el-input-number {
+  flex: 1 1 auto;
+  width: auto;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.charge-discount-inline__gap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 22px;
+  color: var(--el-color-danger);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-discount-inline__gap.is-muted {
+  color: var(--el-text-color-regular);
+}
+
+.charge-discount-inline__gap strong {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-discount-inline__hint {
+  margin: 0;
+  min-height: 22px;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-settle-rail__foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 0;
+  border-top: 1px solid #b0b5bf;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 0 0;
+}
+
+.charge-settle-rail__cash {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.charge-settle-rail__cash span {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.charge-settle-rail__cash b {
+  color: var(--el-text-color-primary);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 26px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settle-rail__cta {
+  width: 100%;
+  font-weight: 500;
+}
+
+/* 已收/退费顶栏仍复用 lab/sub */
+.charge-stat-board__lab {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-stat-board__sub {
+  margin-top: 0;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-pending-toolbar__label {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.charge-pending-discount-select {
+  width: 168px;
+  max-width: 100%;
+}
+
+.charge-pending-discount-number {
+  width: 112px;
+}
+
+.charge-pending-discount-number--wide {
+  width: 120px;
+}
+
+/**
+ * 待收明细：直接复用 L2ListShell + ElTable（08 §12），不再叠挂号/TableLayout 皮。
+ */
+.charge-pending-table {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 160px;
+  min-width: 0;
+}
+
+.charge-pending-table > .l2-list-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  /*
+   * 列表外框 1px；左边框去掉——左栏分割线已占 1px，
+   * 再画左边会在红框位置叠成 2px。
+   */
+  border: 1px solid #b0b5bf !important;
+  border-left: 0 !important;
+  border-radius: 0 !important;
+  box-sizing: border-box;
+}
+
+.charge-pending-table .l2-list-shell__table {
+  min-height: 0;
+}
+
+.charge-pending-table .el-table {
+  --el-table-border-color: #b0b5bf;
+  --el-table-header-bg-color: #f5f7fa;
+  --el-table-header-text-color: var(--el-text-color-primary);
+  --el-table-text-color: var(--el-text-color-primary);
+  font-size: 14px;
+}
+
+/* 外框由 l2-list-shell 承担，表本身不再描边，避免 2px */
+.charge-pending-table .el-table--border {
+  border: 0 !important;
+}
+
+.charge-pending-table .el-table--border::before,
+.charge-pending-table .el-table--border::after {
+  display: none !important;
+}
+
+.charge-pending-table .el-table__inner-wrapper::before {
+  display: none !important;
+}
+
+/* EP 左边补丁线，会与左栏分割线再叠一刀 */
+.charge-pending-table .el-table__border-left-patch,
+.charge-pending-table .el-table--border .el-table__inner-wrapper::after {
+  display: none !important;
+  width: 0 !important;
+}
+
+.charge-pending-table .el-table--border .el-table__cell {
+  border-right-color: #b0b5bf;
+}
+
+.charge-pending-table .el-table--border .el-table__cell:last-child {
+  /* 右边线由列表外框承担，避免列线与外框叠成 2px */
+  border-right: none !important;
+}
+
+/* L2 §12.4：单元格上下 pad 跟 demo token 5px，禁止抬成 8 把表头撑高 */
+.charge-pending-table .el-table th.el-table__cell,
+.charge-pending-table .el-table td.el-table__cell {
+  padding-top: 5px;
+  padding-bottom: 5px;
+  font-size: 14px;
+  color: var(--el-text-color-primary);
+}
+
+.charge-pending-table .el-table th.el-table__cell {
+  font-weight: 600;
+}
+
+.charge-pending-table .el-table__body tr:hover > td.el-table__cell {
+  background-color: color-mix(in srgb, var(--el-color-primary) 6%, #fff) !important;
+}
+
+.charge-pending-table .el-table__body tr.current-row > td.el-table__cell {
+  background-color: color-mix(in srgb, var(--el-color-primary) 12%, #fff) !important;
+  box-shadow: none !important;
+}
+
+.charge-dise-name--tip {
+  cursor: help;
+  border-bottom: 1px dashed var(--el-text-color-secondary);
+}
+
+.charge-l2-money {
+  display: block;
+  width: 100%;
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.charge-status-text {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.charge-status-text.is-warning {
+  color: var(--el-color-warning);
+}
+
+.charge-status-text.is-danger {
+  color: var(--el-color-danger);
+}
+
+.charge-status-text.is-success {
+  color: var(--el-color-success);
+}
+
+.charge-status-text.is-info {
+  color: var(--el-text-color-regular);
+}
+
+
+/* 1600 宽：患者头防换行撑高；结算栏略收，避免挤表 */
+@media (max-width: 1680px) {
+  .charge-center-patient-strip {
+    flex-wrap: nowrap;
+    gap: 8px 10px;
+    min-height: 69px;
+  }
+
+  .charge-pending-split {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 248px);
+  }
+}
+
+@media (max-width: 1100px) {
+  .charge-pending-split {
+    grid-template-columns: 1fr;
+  }
+
+  .charge-pending-detail {
+    border-right: 0;
+    border-bottom: 1px solid #b0b5bf;
+    min-height: 240px;
+  }
+
+  .charge-settle-rail {
+    min-height: 200px;
+  }
+
+  .charge-center-patient-strip {
+    flex-wrap: wrap;
+  }
+}
+
+.charge-tab-empty {
+  margin: 24px 0;
+  text-align: center;
+  color: var(--el-text-color-placeholder);
+  font-size: 14px;
+}
+
+.charge-settled-panel,
+.charge-refund-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 120px;
+  height: 100%;
+  overflow: auto;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* 已收/退费摘要：单行条，不要大卡片 */
+.charge-settled-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid #b0b5bf;
+  background: var(--el-bg-color);
+  flex-shrink: 0;
+}
+
+.charge-settled-summary__lab {
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-settled-summary__amt {
+  color: var(--el-text-color-primary);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settled-summary__amt.is-refund {
+  color: var(--el-color-danger);
+}
+
+.charge-settled-summary__sub {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settled-card-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px 12px;
+  align-items: stretch;
+}
+
+.charge-refund-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+
+/* —— 已收单据卡（预览 17 定稿；列表一行两张） —— */
+.charge-settled-doc {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  border: 1px solid #b0b5bf;
+  border-radius: 6px;
+  background: var(--el-bg-color);
+  overflow: hidden;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.charge-settled-doc.is-selected {
+  border-color: var(--el-color-primary);
+  box-shadow: inset 3px 0 0 var(--el-color-primary);
+}
+
+.charge-settled-doc__hd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #b0b5bf;
+  background: var(--el-fill-color-light);
+}
+
+.charge-settled-doc__hd-l {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.charge-settled-doc__type {
+  color: var(--el-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-settled-doc__no {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settled-doc__tag {
+  font-size: 13px;
+  line-height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid #b0b5bf;
+  color: var(--el-text-color-regular);
+  background: var(--el-bg-color);
+}
+
+.charge-settled-doc__tag.is-ins {
+  border-color: color-mix(in srgb, var(--el-color-primary) 35%, white);
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.charge-settled-doc__meta {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+  min-width: 0;
+}
+
+.charge-settled-doc__bd {
+  flex: 1 1 auto;
+  padding: 8px 10px;
+}
+
+.charge-settled-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 0 12px;
+  align-items: start;
+}
+
+.charge-settled-split__l,
+.charge-settled-split__r {
+  min-width: 0;
+  width: 100%;
+}
+
+.charge-settled-split__r {
+  padding-left: 12px;
+  border-left: 1px solid #b0b5bf;
+}
+
+.charge-settled-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+}
+
+.charge-settled-stack--ins {
+  gap: 10px;
+}
+
+.charge-settled-hero {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+}
+
+.charge-settled-hero__lab {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settled-hero__amt {
+  color: var(--el-text-color-primary);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settled-hero__amt.is-refund {
+  color: var(--el-color-danger);
+}
+
+.charge-settled-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  max-width: 100%;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settled-inline__lab {
+  color: var(--el-text-color-regular);
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+
+.charge-settled-inline__piece {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
+}
+
+.charge-settled-inline__piece b {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settled-inline__piece + .charge-settled-inline__piece::before {
+  content: '·';
+  margin: 0 8px;
+  color: #b0b5bf;
+  font-weight: 400;
+}
+
+.charge-settled-inline__piece.is-off,
+.charge-settled-inline__piece.is-off b {
+  color: var(--el-color-danger);
+}
+
+.charge-settled-ins-hd {
+  color: var(--el-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.charge-settled-ins-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
+  row-gap: 10px;
+  width: 100%;
+}
+
+.charge-settled-ins-grid > div {
+  display: grid;
+  grid-template-columns: 4.5em auto;
+  column-gap: 8px;
+  align-items: baseline;
+  justify-content: start;
+  min-width: 0;
+}
+
+.charge-settled-ins-grid > div span {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settled-ins-grid > div b {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.charge-settled-ins-grid > div.is-cash b {
+  color: var(--el-color-danger);
+}
+
+.charge-settled-ins-balc {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+  max-width: 100%;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settled-ins-balc b {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settled-self {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settled-self b {
+  color: var(--el-color-danger);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settled-doc__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 6px;
+  margin-top: auto;
+  padding: 4px 10px 8px;
+  border-top: 1px solid var(--el-fill-color);
+}
+
+.charge-settled-doc__toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--el-color-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.charge-settled-doc__toggle.is-static {
+  color: var(--el-text-color-regular);
+  cursor: default;
+}
+
+.charge-settled-doc__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 2px;
+}
+
+.charge-settled-doc__acts .el-button.is-text {
+  color: var(--el-color-primary);
+  font-size: 14px;
+  font-weight: 400;
+}
+
+.charge-settled-doc__detail {
+  padding: 0 12px 8px;
+}
+
+.charge-settled-doc__detail-empty {
+  margin: 0;
+  padding: 8px 0;
+  color: var(--el-text-color-placeholder);
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.charge-settled-lines {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.charge-settled-lines th,
+.charge-settled-lines td {
+  padding: 4px 8px;
+  border-bottom: 1px solid #b0b5bf;
+  font-size: 14px;
+  line-height: 22px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.charge-settled-lines th {
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+
+.charge-settled-lines .is-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.charge-settled-lines .is-strike {
+  color: var(--el-color-danger);
+  text-decoration: line-through;
+  font-weight: 400;
+}
+
+.charge-settled-lines tr:last-child td {
+  border-bottom: 0;
+}
+
+@media (max-width: 1100px) {
+  .charge-settled-split {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .charge-settled-split__r {
+    padding-left: 0;
+    border-left: 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--el-fill-color);
+  }
+}
+
+/* 退费组：沿用扁平列表 */
+.charge-refund-group-card {
+  position: relative;
+  border: 0;
+  border-bottom: 1px solid #b0b5bf;
+  border-radius: 0;
+  background: var(--el-bg-color);
+  padding: 12px 16px;
+  cursor: default;
+}
+
+.charge-refund-card-list {
+  padding: 0;
+  gap: 0;
+}
+
+.charge-refund-group-card:hover {
+  background: var(--el-fill-color-light);
+}
+
+.charge-refund-group-card__main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.charge-refund-group-card__info {
+  min-width: 0;
+  flex: 1;
+}
+
+.charge-settled-payment-card__no {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-refund-group-card__amt {
+  color: var(--el-color-danger);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.charge-refund-group-card__lines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 4px 0 0;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-refund-group-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0 4px;
+  margin-top: 8px;
+}
+
+/* ========== 结算弹窗（钱优先） ========== */
+
+.charge-settlement-dialog .charge-settle-hero {
+  border: 1px solid var(--el-border-color);
+  border-radius: 8px;
+  background: var(--el-fill-color-light);
+  padding: 16px;
+  text-align: center;
+}
+
+.charge-settlement-dialog .charge-settle-hero__label {
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settlement-dialog .charge-settle-hero__amount {
+  display: block;
+  margin-top: 8px;
+  color: var(--el-text-color-primary);
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 36px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-settlement-dialog .charge-settle-hero__hint {
+  margin: 8px 0 0;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.charge-settlement-dialog .charge-settle-hero__sub {
+  margin-top: 8px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settlement-dialog .charge-settle-breakdown-list {
+  display: grid;
+  gap: 8px;
+}
+
+.charge-settlement-dialog .charge-settle-breakdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+}
+
+.charge-settlement-dialog .charge-settle-breakdown-row strong {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+
+.charge-settlement-dialog .charge-settle-breakdown-row.is-key-row strong,
+.charge-settlement-dialog .charge-settle-breakdown-row.is-nonzero strong {
+  color: var(--el-text-color-primary);
+  font-weight: 600;
+}
+
+.charge-settlement-dialog .charge-settle-account-mini {
+  margin-top: 8px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+  padding-top: 8px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.charge-settlement-dialog .charge-settle-category-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.charge-settlement-dialog .charge-settle-category-chip {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+  padding: 4px 8px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.charge-settlement-dialog .charge-settle-preview-toggle {
+  padding: 0;
+}
+
+/* 门诊退费：双表自然高度上下排；左右留白；底栏字号统一 14 */
+.charge-refund-main {
+  min-height: 0;
+  height: 100%;
+  background: var(--el-bg-color);
+}
+
+.charge-refund-main > .charge-pending-table-bar {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.charge-refund-mode-hint {
+  margin: 0 16px;
+  border-radius: 0;
+}
+
+.charge-refund-mode-hint :deep(.el-alert__title) {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.charge-refund-main .charge-pending-table-bar__hint {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+/* 半退：内容多高就多高，整区滚动，禁止双表均分撑空 */
+.charge-refund-detail-stack {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 16px 8px;
+  box-sizing: border-box;
+}
+
+.charge-refund-detail-stack.is-half .charge-refund-detail-block {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.charge-refund-detail-stack.is-full .charge-refund-detail-block {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.charge-refund-detail-block__hd {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 0 8px;
+  flex-shrink: 0;
+}
+
+.charge-refund-detail-stack.is-half .charge-pending-table {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+.charge-refund-detail-stack.is-full .charge-pending-table {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 退费表整宽；壳四边完整描边；左右 16 边距由 stack padding 承担 */
+.charge-refund-detail-stack .charge-pending-table {
+  width: 100%;
+}
+
+.charge-refund-detail-stack .charge-pending-table > .l2-list-shell {
+  width: 100%;
+  border-left: 1px solid #b0b5bf !important;
+}
+
+.charge-refund-detail-stack.is-half .charge-pending-table > .l2-list-shell {
+  height: auto;
+}
+
+
+/* 列表底：横向贴紧 KV，全员 14，净退只靠色+字重强调 */
+.charge-refund-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 24px;
+  padding: 12px 16px;
+  border-top: 1px solid #b0b5bf;
+  background: var(--el-bg-color);
+  flex-shrink: 0;
+}
+
+.charge-refund-footer__item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+.charge-refund-footer__item > b,
+.charge-refund-footer__item > strong {
+  color: var(--el-text-color-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.charge-refund-footer__item.is-recv > strong {
+  color: var(--el-color-danger);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.charge-refund-footer__formula {
+  margin: 0;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
+  line-height: 22px;
 }

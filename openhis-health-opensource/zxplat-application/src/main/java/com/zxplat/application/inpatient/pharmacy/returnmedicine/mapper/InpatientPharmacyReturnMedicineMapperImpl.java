@@ -122,11 +122,14 @@ public class InpatientPharmacyReturnMedicineMapperImpl implements InpatientPharm
         ReturnMedicineDetailQuery query = new ReturnMedicineDetailQuery();
         query.setEncounterId(request.getEncounterId());
         query.setRefundStatus(request.getRefundStatus());
+        // 申请退药时段与队列 IF-IPR-02 同口径（created_at）
+        query.setStartDate(request.getStartDate());
+        query.setEndDate(request.getEndDate());
         return query;
     }
 
     /**
-     * 将退药明细读行映射为对外 DTO 列表。
+     * 将退药明细读行映射为对外 DTO 列表（逐发放行；汇总由 AppService 后续合并）。
      *
      * @param rows 读侧装配行；允许为空
      * @return DTO 列表；空入参返回空列表
@@ -143,16 +146,28 @@ public class InpatientPharmacyReturnMedicineMapperImpl implements InpatientPharm
             }
             InpatientReturnMedicineDetailRowDto dto = new InpatientReturnMedicineDetailRowDto();
             dto.setDispenseId(row.getDispenseId());
+            // 逐行默认单元素 dispenseIds，汇总前确认退药亦可统一展开
+            if (row.getDispenseId() != null) {
+                List<Long> singleIds = new ArrayList<>(1);
+                singleIds.add(row.getDispenseId());
+                dto.setDispenseIds(singleIds);
+            }
             dto.setRequestId(row.getRequestId());
             dto.setItemId(row.getItemId());
+            dto.setItemBusNo(row.getItemBusNo());
             dto.setItemName(row.getItemName());
             dto.setLotNumber(row.getLotNumber());
+            dto.setUnitPrice(row.getUnitPrice());
+            dto.setTotalPrice(row.getTotalPrice());
             dto.setQuantity(row.getQuantity());
             dto.setUnitCode(row.getUnitCode());
             dto.setUnitCodeText(row.getUnitCodeText());
             dto.setDoctorName(row.getDoctorName());
+            dto.setApplicantName(row.getApplicantName());
+            dto.setApplyTime(row.getApplyTime());
             dto.setRefundEnum(row.getRefundEnum());
             dto.setRefundEnumText(row.getRefundEnumText());
+            dto.setRejectReasonText(row.getRejectReasonText());
             dto.setServiceTable(row.getServiceTable());
             dto.setTraceNo(row.getTraceNo());
             dto.setBusNo(row.getBusNo());
@@ -176,6 +191,10 @@ public class InpatientPharmacyReturnMedicineMapperImpl implements InpatientPharm
                 return GeneralSharedConstants.EMPTY_STRING;
             }
             return code;
+        }
+        // 住院退药队列里的 DECLINED 是驳回退药，不是拒绝发药
+        if (DispenseStatus.DECLINED.equals(st)) {
+            return "已驳回";
         }
         return st.getDisplay();
     }

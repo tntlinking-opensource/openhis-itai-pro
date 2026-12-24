@@ -7,6 +7,7 @@ package com.zxplat.application.report.feedetail.inpatient.service;
 
 import com.zxplat.application.shared.chargediscount.ChargeDiscountApplySupport;
 import com.zxplat.application.shared.practitioner.PractitionerCashierOptionProvider;
+import com.zxplat.application.outpatient.financial.feedetail.assembler.OutpatientFeeDetailAssembler;
 import com.zxplat.application.outpatient.financial.feedetail.dto.OutpatientFeeDetailAmountSummaryDto;
 import com.zxplat.application.outpatient.financial.feedetail.dto.OutpatientFeeDetailEncounterBlockDto;
 import com.zxplat.application.outpatient.financial.feedetail.dto.OutpatientFeeDetailExportRowDto;
@@ -31,6 +32,7 @@ import com.zxplat.application.shared.financial.PaymentEntererMatchResolver;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.report.FeeDetailMatchedScopePurchaseTotalSupport;
 import com.zxplat.application.shared.report.ReportDateTimeWindowSupport;
+import com.zxplat.application.shared.report.ReportExportSaleAmountAlignSupport;
 import com.zxplat.application.shared.report.ReportPatientSettlementContextAssembler;
 import com.zxplat.domain.administration.chargeitem.query.FeeDetailFinTypeSummaryQueryModel;
 import com.zxplat.domain.administration.chargeitem.query.OutpatientFeeDetailChargeRowQueryModel;
@@ -117,6 +119,9 @@ public class InpatientFeeDetailReportAppService {
 
     /** 复用门诊费用明细导出行映射。 */
     private final OutpatientFeeDetailMapper outpatientFeeDetailMapper;
+
+    /** 复用门诊金额装配（导出「优惠抹零」独立行）。 */
+    private final OutpatientFeeDetailAssembler outpatientFeeDetailAssembler;
 
     /** Request/Response 映射。 */
     private final InpatientFeeDetailReportMapper inpatientFeeDetailReportMapper;
@@ -216,15 +221,18 @@ public class InpatientFeeDetailReportAppService {
             // Asm：Request → Query（Mapper 内强制 tradeDirection=ALL）
             OutpatientFeeDetailPageQuery query = this.inpatientFeeDetailReportMapper.toSummarizeQuery(request);
             this.applyEntererMatchToFeeDetailQuery(query);
-            // Pre：汇总不展示医保分摊列；按账单 occurrence 窗取 scope（禁止扫 Payment）
+            // Pre：汇总不展示医保分摊列；按账单日窗取 scope（仅一次轻量查反结 REFUNDED 快照剔源 SETTLED）
             query.setSkipYbFundAmountAttach(Boolean.TRUE);
             this.inpatientFeeDetailReportQuerySupport.prepareInpatientFeeDetailSummarizeScopesFromChargeBill(query);
-            // Pre：域层按 definition_id 代数净汇总（含退负号；同时缓存 chargeRows 供多维分桶）
-            List<FeeDetailFinTypeSummaryQueryModel> domainRows =
-                this.chargeItemQueryService.summarizeInpatientFeeDetailByFinType(query);
-            Map<String, String> finTypeLabelByCode =
-                this.terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.FIN_TYPE_CODE);
-            // Asm：按汇总维度合并（FIN_TYPE / 科室 / 大类 / 品规）
+            // Pre：仅 FIN_TYPE 走 definition 域汇总；科室/大类/品规直接物化行分桶，禁止先全窗 definition 再丢弃
+            List<FeeDetailFinTypeSummaryQueryModel> domainRows = List.of();
+            Map<String, String> finTypeLabelByCode = Map.of();
+            if (FeeDetailReportConstants.SUMMARY_DIMENSION_FIN_TYPE.equals(summaryDimension)) {
+                domainRows = this.chargeItemQueryService.summarizeInpatientFeeDetailByFinType(query);
+                finTypeLabelByCode =
+                    this.terminologyOptionLoader.buildLabelMap(TerminologyCodeSystemNameConstants.FIN_TYPE_CODE);
+            }
+            // Asm：按汇总维度合并（含行级进价；禁止为提速清空进价列）
             List<FeeDetailReportSummaryRowDto> rows =
                 this.feeDetailReportFinTypeSummaryAssembler.assembleSummaryRows(
                     summaryDimension,
@@ -233,9 +241,18 @@ public class InpatientFeeDetailReportAppService {
                     finTypeLabelByCode,
                     InpatientFeeDetailReportConstants.EX_RPT_IFD_103,
                     "统计数据不完整，请联系管理员核对收费项目配置");
-            // Asm：页脚先加总再 2 位结算刻度 + 映射响应
+            // Pre：支付头优惠去重合计（叠 Payment 后链路去重；禁摊到维度行）
+            BigDecimal discountAmountTotal;
+            if (query.getResolvedDiscountAmountTotal() != null) {
+                discountAmountTotal = query.getResolvedDiscountAmountTotal();
+            } else {
+                discountAmountTotal =
+                    this.chargeItemQueryService.summarizeOutpatientFeeDetailCashierDiscountFromPreloadedScope(query);
+            }
+            // Asm：页脚金额行加总（进价=各汇总行进价加总）；科室维人次全窗去重
             FeeDetailReportSummaryFooterDto footer =
-                this.feeDetailReportFinTypeSummaryAssembler.assembleFooter(rows);
+                this.feeDetailReportFinTypeSummaryAssembler.assembleFooter(
+                    rows, discountAmountTotal, summaryDimension, query);
             return this.inpatientFeeDetailReportMapper.toSummarizeResponse(rows, footer);
         } catch (BusinessException businessException) {
             throw businessException;
@@ -250,9 +267,9 @@ public class InpatientFeeDetailReportAppService {
     /**
      * IF-RPT-IFD-03：住院就诊块明细分页。
      *
-     * <p>可选 {@code lineMergeMode=BY_DEFINITION}：仅对本页各就诊块装配后的行按
+     * <p>默认 {@code lineMergeMode=BY_DEFINITION}（空亦同）：仅对本页各就诊块装配后的行按
      * 产品品规 {@code product_table+product_id+quantityUnit}（无产品回落定价行 definitionId）净合并
-     * （退费数量取负）；页脚全量 summary / 进价列角不受影响。</p>
+     * （退费数量取负）；显式 {@code LINE} 才逐条展示。页脚全量 summary / 进价列角不受影响。</p>
      *
      * @param request 筛选与分页（含可选 lineMergeMode）
      * @return 就诊块分页 + 全量 summary
@@ -272,13 +289,13 @@ public class InpatientFeeDetailReportAppService {
             request.getTradeDirection(),
             request.getPageNo(),
             request.getPageSize());
-        // Gate：明细行合并模式白名单；空/LINE=不并，BY_DEFINITION=块内按产品品规并
+        // Gate：明细行合并模式白名单；空默认 BY_DEFINITION，LINE=不并
         boolean mergeByDefinition = this.isMergeByDefinition(request.getLineMergeMode());
         try {
             // Asm：Request → Query
             OutpatientFeeDetailPageQuery query = this.inpatientFeeDetailReportMapper.toPageQuery(request);
             this.applyEntererMatchToFeeDetailQuery(query);
-            // Pre：明细分页专路径（禁止满月已结实体预载）
+            // Pre：明细分页专路径（禁止满月已结实体预载；无待结时回落已结 DB 分页）
             this.inpatientFeeDetailReportQuerySupport.prepareInpatientFeeDetailPageScopes(query);
             // Pre：域层按就诊块分页（本页块）
             Page<OutpatientFeeDetailEncounterBlockQueryModel> blockPage =
@@ -318,7 +335,8 @@ public class InpatientFeeDetailReportAppService {
      *
      * <p>与 IF-03 筛选同口径（日期/科室/收退/结算状态等；分页字段忽略）；不返回就诊块。
      * 列表首屏应先调 IF-03（售价列角已出），再调本 IF。正确性：全命中 scope 进价代数和，
-     * 与导出全窗行进价同管线（DD §2.4 Type A / BR-RPT-PUR-CORNER-001～002）。</p>
+     * 与导出全窗行进价同管线（DD §2.4 Type A / BR-RPT-PUR-CORNER-001～002）；
+     * 须剔反结源 SETTLED（**BR-RPT-IFD-013** / **BR-IP-RVS-011**），与页脚售价、汇总进价对平。</p>
      *
      * @param request 与明细分页同筛选（分页字段忽略）
      * @return 进价合计
@@ -401,10 +419,10 @@ public class InpatientFeeDetailReportAppService {
                     this.toSummarizeRequestFromExport(request);
                 SummarizeInpatientFeeDetailReportResponse summarizeResponse =
                     this.summarizeInpatientFeeDetailReport(summarizeRequest);
-                List<FeeDetailReportSummaryRowDto> exportRows = summarizeResponse.getRows();
+                List<FeeDetailReportSummaryRowDto> exportRows = new ArrayList<>();
                 // 无命中时仍导出表头空表，便于财务对账
-                if (exportRows == null) {
-                    exportRows = List.of();
+                if (summarizeResponse.getRows() != null) {
+                    exportRows.addAll(summarizeResponse.getRows());
                 }
                 boolean truncated = false;
                 // 触顶截断：保留前 N 行并标记 truncated，避免 OOM
@@ -412,6 +430,11 @@ public class InpatientFeeDetailReportAppService {
                     truncated = true;
                     exportRows = new ArrayList<>(
                         exportRows.subList(0, InpatientFeeDetailReportConstants.EXPORT_MAX_ROWS));
+                }
+                // 按患者：优惠已在各就诊行。其它维不摊行，未截断时末行抄页面页脚优惠/实收
+                if (!truncated) {
+                    this.feeDetailReportFinTypeSummaryAssembler.appendNonPatientSummaryFooterExportRow(
+                        exportRows, summarizeResponse.getFooter());
                 }
                 // Asm：AnnotatedExcelExporter 按 @Excel 列导出汇总 sheet（前端 exportColumns 裁剪）
                 byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
@@ -453,6 +476,29 @@ public class InpatientFeeDetailReportAppService {
                 if (truncated) {
                     break;
                 }
+                // Asm：本就诊支付头抹零差额单独成「优惠抹零」行，禁止怼进普通项目
+                OutpatientFeeDetailExportRowDto discountGapRow =
+                    this.outpatientFeeDetailAssembler.buildCashierDiscountGapExportRowIfPresent(block);
+                if (discountGapRow != null) {
+                    if (exportRows.size() >= InpatientFeeDetailReportConstants.EXPORT_MAX_ROWS) {
+                        truncated = true;
+                        break;
+                    }
+                    exportRows.add(discountGapRow);
+                }
+            }
+            // Asm：未截断时售价对齐后抄页脚；优惠/实收由「优惠抹零」行补齐
+            if (!truncated) {
+                OutpatientFeeDetailAmountSummaryDto pageFooter = this.buildGlobalSummary(query);
+                this.alignExportSaleAmountsToPageFooter(exportRows, pageFooter);
+                // Asm：末行抄页面售价/优惠/实收；进价仍走页面异步列角
+                exportRows.add(this.toPageFooterExportRow(pageFooter));
+            } else {
+                // 截断：无全窗页脚，仅售价长尾对齐
+                ReportExportSaleAmountAlignSupport.alignDetailSaleAmounts(
+                    exportRows,
+                    OutpatientFeeDetailExportRowDto::getSaleAmount,
+                    OutpatientFeeDetailExportRowDto::setSaleAmount);
             }
             // Asm：落明细 sheet（无命中时仍导出空表头）
             byte[] body = AnnotatedExcelExporter.exportToXlsxBytes(
@@ -592,6 +638,74 @@ public class InpatientFeeDetailReportAppService {
     }
 
     /**
+     * 导出售价列对齐到页面页脚：长尾 + 分位拨挂（仅售价）。
+     *
+     * <p>优惠/实收不拨进普通项目；支付头抹零已按就诊拆「优惠抹零」独立行。</p>
+     *
+     * @param exportRows 明细导出行（尚无「合计」末行）
+     * @param pageFooter 页面页脚；null 时仅做售价长尾对齐
+     */
+    private void alignExportSaleAmountsToPageFooter(
+        List<OutpatientFeeDetailExportRowDto> exportRows,
+        OutpatientFeeDetailAmountSummaryDto pageFooter) {
+        // Asm：售价长尾对齐 sumThenSettle
+        ReportExportSaleAmountAlignSupport.alignDetailSaleAmounts(
+            exportRows,
+            OutpatientFeeDetailExportRowDto::getSaleAmount,
+            OutpatientFeeDetailExportRowDto::setSaleAmount);
+        // 无页脚：无法拨到权威合计
+        if (pageFooter == null) {
+            return;
+        }
+        // Asm：售价分位拨到页脚；跳过「优惠抹零」行
+        ReportExportSaleAmountAlignSupport.dialColumnSumToTarget(
+            exportRows,
+            OutpatientFeeDetailExportRowDto::getSaleAmount,
+            OutpatientFeeDetailExportRowDto::setSaleAmount,
+            pageFooter.getSaleAmountTotal(),
+            this::isChargeExportRowEligibleForSaleDial);
+    }
+
+    /**
+     * 售价分位拨挂是否可落在该导出行：排除「优惠抹零」独立行。
+     *
+     * @param row 导出行
+     * @return true=可拨售价分位
+     */
+    private boolean isChargeExportRowEligibleForSaleDial(OutpatientFeeDetailExportRowDto row) {
+        if (row == null) {
+            return false;
+        }
+        // 「优惠抹零」只承载支付头差额，不吃售价分位
+        if (OutpatientFeeDetailConstants.EXPORT_CASHIER_DISCOUNT_GAP_PRODUCT_NAME.equals(row.getProductName())) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 页面页脚抄成导出行末行（姓名列写「合计」）。
+     *
+     * <p>售价/优惠/实收/进价与明细分页页脚同一对象；明细侧抹零已拆「优惠抹零」行。</p>
+     *
+     * @param summary 页面页脚；空则各金额为空
+     * @return 合计行
+     */
+    private OutpatientFeeDetailExportRowDto toPageFooterExportRow(
+        OutpatientFeeDetailAmountSummaryDto summary) {
+        OutpatientFeeDetailExportRowDto row = new OutpatientFeeDetailExportRowDto();
+        row.setPatientName("合计");
+        if (summary == null) {
+            return row;
+        }
+        row.setSaleAmount(summary.getSaleAmountTotal());
+        row.setDiscountAmount(summary.getDiscountAmountTotal());
+        row.setActualReceivedAmount(summary.getActualReceivedAmountTotal());
+        row.setPurchaseAmount(summary.getPurchaseAmountTotal());
+        return row;
+    }
+
+    /**
      * 全量命中 summary：明细分页页脚仅售价合计；进价列角由独立 IF 异步回填。
      *
      * <p>优先 Loader 写入的 {@code resolvedSaleAmountTotal}；仅已结 pageScope 时对命中就诊全集 SQL SUM。
@@ -620,21 +734,31 @@ public class InpatientFeeDetailReportAppService {
             if (serviceTables != null && !serviceTables.isEmpty()) {
                 serviceTableFilter = serviceTables;
             }
+            // Pre：页脚 SQL SUM 同步剔反结源（与 Support 预计算口径一致；无反结列表为空不二次查）
             saleAmountTotal = this.chargeItemQueryService.sumFeeDetailSaleTotalPriceByEnteredDateWindow(
                 enteredFrom,
                 enteredToExclusive,
                 statusCodes,
                 query.getEntererMatchIds(),
-                query.getRequestingOrgId(),
+                query.resolveRequestingOrgIdsForFilter(),
                 query.getResolvedFeeDetailMatchedEncounterIds(),
-                serviceTableFilter);
+                serviceTableFilter,
+                query.getInpatientReverseSettledSourceChargeItemIds());
         } else {
             saleAmountTotal =
                 this.chargeItemQueryService.summarizeOutpatientFeeDetailSaleAmountFromPreloadedScope(query);
         }
-        // Asm：仅售价；进价列角延后到 summarizeInpatientFeeDetailPurchaseCorner
+        // Pre：优先 Loader 写入的全窗优惠（pageScope 本页 links 不得冒充）；否则链路去重
+        BigDecimal discountAmountTotal;
+        if (query.getResolvedDiscountAmountTotal() != null) {
+            discountAmountTotal = query.getResolvedDiscountAmountTotal();
+        } else {
+            discountAmountTotal =
+                this.chargeItemQueryService.summarizeOutpatientFeeDetailCashierDiscountFromPreloadedScope(query);
+        }
+        // Asm：售价+优惠+实收；进价列角延后到 summarizeInpatientFeeDetailPurchaseCorner
         return this.inpatientFeeDetailReportBlockAssembler.assembleDetailPageFooterSaleSummary(
-            saleAmountTotal, null);
+            saleAmountTotal, null, discountAmountTotal);
     }
 
     /**
@@ -649,6 +773,7 @@ public class InpatientFeeDetailReportAppService {
         target.setBillDateTo(source.getBillDateTo());
         target.setRegistrationDepartmentId(source.getRegistrationDepartmentId());
         target.setRequestingOrgId(source.getRequestingOrgId());
+        target.setRequestingOrgIds(source.getRequestingOrgIds());
         target.setFeeCategoryCodes(source.getFeeCategoryCodes());
         target.setSubCategoryCodes(source.getSubCategoryCodes());
         target.setPatientKeyword(source.getPatientKeyword());
@@ -664,6 +789,16 @@ public class InpatientFeeDetailReportAppService {
         target.setPaymentChargeItemLinks(source.getPaymentChargeItemLinks());
         target.setResolvedPaymentChargeItemLinks(source.getResolvedPaymentChargeItemLinks());
         target.setPaymentContextByChargeItemId(source.getPaymentContextByChargeItemId());
+        target.setPaymentsInScope(source.getPaymentsInScope());
+        target.setSkipYbFundAmountAttach(source.getSkipYbFundAmountAttach());
+        target.setResolvedDiscountAmountTotal(source.getResolvedDiscountAmountTotal());
+        target.setResolvedSaleAmountTotal(source.getResolvedSaleAmountTotal());
+        target.setPageScopeOnly(source.getPageScopeOnly());
+        target.setResolvedEncounterPageTotal(source.getResolvedEncounterPageTotal());
+        target.setResolvedFeeDetailMatchedEncounterIds(source.getResolvedFeeDetailMatchedEncounterIds());
+        target.setResolvedFeeDetailMatchedChargeItemIds(source.getResolvedFeeDetailMatchedChargeItemIds());
+        target.setInpatientReverseSettledSourceChargeItemIds(
+            source.getInpatientReverseSettledSourceChargeItemIds());
         // Pre：导出翻页复用同请求候选行/预加载 ChargeItem，避免每页重复 IN
         target.setPreloadedChargeItemsById(source.getPreloadedChargeItemsById());
         target.setCachedChargeRows(source.getCachedChargeRows());
@@ -744,19 +879,20 @@ public class InpatientFeeDetailReportAppService {
     /**
      * 构造结算状态筛选项。
      *
-     * @return ALL/SETTLED/PENDING_SETTLEMENT
+     * @return ALL / SETTLED / PENDING_SETTLEMENT（已结算置首作空筛默认；「全部」可选手动）
      */
     private List<OptionDto> buildSettlementStatusOptions() {
         List<OptionDto> options = new ArrayList<>();
-        options.add(this.buildOption(
-            InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_ALL,
-            InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_ALL_LABEL));
+        // 已结算置首：前端空筛/init 默认取首项或显式 SETTLED；全部为已结+待结并集
         options.add(this.buildOption(
             InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_SETTLED,
             InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_SETTLED_LABEL));
         options.add(this.buildOption(
             InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_PENDING,
             InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_PENDING_LABEL));
+        options.add(this.buildOption(
+            InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_ALL,
+            InpatientFeeDetailReportConstants.SETTLEMENT_STATUS_ALL_LABEL));
         return options;
     }
 
@@ -866,6 +1002,7 @@ public class InpatientFeeDetailReportAppService {
         summarizeRequest.setDateTo(request.getDateTo());
         summarizeRequest.setRegistrationDepartmentId(request.getRegistrationDepartmentId());
         summarizeRequest.setRequestingOrgId(request.getRequestingOrgId());
+        summarizeRequest.setRequestingOrgIds(request.getRequestingOrgIds());
         summarizeRequest.setFeeCategoryCodes(request.getFeeCategoryCodes());
         summarizeRequest.setSubCategoryCodes(request.getSubCategoryCodes());
         summarizeRequest.setPatientKeyword(request.getPatientKeyword());
@@ -879,12 +1016,16 @@ public class InpatientFeeDetailReportAppService {
     }
 
     /**
-     * 构造汇总维度下拉（FIN_TYPE / DEPARTMENT / FEE_CATEGORY / ITEM）。
+     * 构造汇总维度下拉（默认 PATIENT 为首项；其余 FIN_TYPE / DEPARTMENT / FEE_CATEGORY / ITEM）。
      *
      * @return 汇总维度选项
      */
     private List<OptionDto> buildSummaryDimensionOptions() {
         List<OptionDto> options = new ArrayList<>();
+        // 默认按患者（就诊分桶）；前端 init 取首项
+        options.add(this.buildOption(
+            FeeDetailReportConstants.SUMMARY_DIMENSION_PATIENT,
+            FeeDetailReportConstants.SUMMARY_DIMENSION_PATIENT_LABEL));
         options.add(this.buildOption(
             FeeDetailReportConstants.SUMMARY_DIMENSION_FIN_TYPE,
             FeeDetailReportConstants.SUMMARY_DIMENSION_FIN_TYPE_LABEL));
@@ -901,13 +1042,13 @@ public class InpatientFeeDetailReportAppService {
     }
 
     /**
-     * 汇总维度规范化与白名单校验；空回落 FIN_TYPE，非法码拒绝。
+     * 汇总维度规范化与白名单校验；空回落 PATIENT，非法码拒绝。
      *
      * @param summaryDimension 请求维度
      * @return 规范化维度 code
      */
     private String normalizeAndValidateSummaryDimension(String summaryDimension) {
-        // 未传汇总维时回落 FIN_TYPE（非 UI 客户端可空）
+        // 未传汇总维时回落 PATIENT（与 init 首项一致）
         if (StringUtils.isEmpty(summaryDimension)) {
             return FeeDetailReportConstants.DEFAULT_SUMMARY_DIMENSION;
         }
@@ -944,6 +1085,10 @@ public class InpatientFeeDetailReportAppService {
         if (FeeDetailReportConstants.SUMMARY_DIMENSION_ITEM.equals(summaryDimension)) {
             return true;
         }
+        // 患者（同患者净进价/净售价）
+        if (FeeDetailReportConstants.SUMMARY_DIMENSION_PATIENT.equals(summaryDimension)) {
+            return true;
+        }
         return false;
     }
 
@@ -964,7 +1109,8 @@ public class InpatientFeeDetailReportAppService {
     /**
      * 解析明细行是否按产品品规合并（API 码 {@code BY_DEFINITION}）。
      *
-     * <p>空/null/空白/{@code LINE} → false；{@code BY_DEFINITION} → true；
+     * <p>空/null/空白 → 默认 {@code BY_DEFINITION}（BR-RPT-IFD-007）；
+     * 显式 {@code LINE} → false；{@code BY_DEFINITION} → true；
      * 其它非空非法值抛 {@code EX-RPT-IFD-102}。</p>
      *
      * @param lineMergeMode 请求合并模式
@@ -972,20 +1118,20 @@ public class InpatientFeeDetailReportAppService {
      * @throws BusinessException 非法合并模式
      */
     private boolean isMergeByDefinition(String lineMergeMode) {
-        // 未传或空串：保持逐行，与 LINE 等价
+        // 未传或空串：默认按患者就诊块内同品规合并，避免住院逐条铺开拖垮列表
         if (StringUtils.isEmpty(lineMergeMode)) {
-            return false;
+            return true;
         }
         String normalized = lineMergeMode.trim();
-        // trim 后仍空：按不合并处理
+        // trim 后仍空：同未传，默认合并
         if (StringUtils.isEmpty(normalized)) {
-            return false;
+            return true;
         }
         // BY_DEFINITION：同就诊块内按产品品规净合计（见 Assembler 分桶键）
         if (InpatientFeeDetailReportConstants.LINE_MERGE_MODE_BY_DEFINITION.equals(normalized)) {
             return true;
         }
-        // LINE：明确不合并
+        // LINE：调用方显式要求逐条展示落库行
         if (InpatientFeeDetailReportConstants.LINE_MERGE_MODE_LINE.equals(normalized)) {
             return false;
         }

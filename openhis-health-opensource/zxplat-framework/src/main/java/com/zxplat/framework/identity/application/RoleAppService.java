@@ -61,7 +61,8 @@ public class RoleAppService {
             RoleStaffScopeConstants.WAREHOUSE_LOCATION,
             RoleStaffScopeConstants.PHARMACY_LOCATION,
             RoleStaffScopeConstants.WORK_ORG,
-            RoleStaffScopeConstants.NURSE_WARD_LOCATION
+            RoleStaffScopeConstants.NURSE_WARD_LOCATION,
+            RoleStaffScopeConstants.SURGERY_ANESTH_ORG
     );
 
     @Autowired
@@ -167,7 +168,8 @@ public class RoleAppService {
     }
 
     /**
-     * 更新角色展示信息与默认标记（内置/自定义均可，不可改 code/name/isStatic）。
+     * 更新角色展示信息与默认标记（自定义角色；不可改 code/name/isStatic）。
+     * <p>内置角色名称与描述由系统固定，不允许修改。</p>
      *
      * @param request 更新参数
      * @return 更新后角色
@@ -180,6 +182,10 @@ public class RoleAppService {
 
         Role role = roleRepository.findById(request.getId())
                 .orElseThrow(() -> new EntityNotFoundException("角色", request.getId()));
+
+        if (Boolean.TRUE.equals(role.getIsStatic())) {
+            throw new BusinessException("内置角色不允许修改名称与描述");
+        }
 
         if (request.getDisplayName() != null) {
             String displayName = request.getDisplayName().trim();
@@ -397,7 +403,8 @@ public class RoleAppService {
     }
 
     /**
-     * 全量替换角色的管理能力声明。
+     * 全量替换角色的管理能力声明（仅自定义角色）。
+     * <p>内置业务角色（如巡回护士=手麻科室+药房/库房）能力由系统模板固定，不允许改勾选。</p>
      *
      * @param id 角色主键
      * @param scopeCodes 管理能力 code 列表
@@ -406,6 +413,9 @@ public class RoleAppService {
     public void assignStaffScopes(Long id, List<String> scopeCodes) {
         roleRepository.findById(id)
             .orElseThrow(() -> new EntityNotFoundException("角色", id));
+        if (isBuiltInRole(id)) {
+            throw new BusinessException("内置角色管理能力由系统固定，不允许修改");
+        }
         replaceClaimValues(id, RoleStaffScopeConstants.CLAIM_TYPE, scopeCodes, ALLOWED_MANAGEMENT_CAPABILITIES);
     }
 

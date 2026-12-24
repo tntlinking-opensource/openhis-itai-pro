@@ -101,12 +101,42 @@ export interface CompleteOutpatientEncounterRequest {
   /** 就诊小结或摘要 */
   summary?: string;
   operatorId: string;
+  /**
+   * WPF「继续完诊」批准后的待确认会话主键。
+   * 二次完诊携带，跳过 Hook 并消费令牌后写库。
+   */
+  approvedDecisionRequestId?: string;
 }
 
 /** IF-DOR-04 门诊完诊写响应 */
 export interface CompleteOutpatientEncounterResponse {
   encounterId: string;
   success: boolean;
+  /** 等待 CQS WPF 合规确认（尚未写库） */
+  pendingHookDecision?: boolean;
+  /** 待确认会话主键，供 awaitDecision */
+  decisionRequestId?: string;
+  /** 医生站 awaitDecision 一次性令牌（与 WPF 令牌分离） */
+  decisionAwaitToken?: string;
+  /** 待确认截止 epoch 毫秒 */
+  decisionExpiresAt?: number;
+}
+
+/** 医生站 await 完诊合规决策（DeferredResult 唤醒） */
+export interface AwaitHookCompleteDecisionRequest {
+  decisionRequestId: string;
+  /** 完诊首包下发的 await 令牌 */
+  awaitToken: string;
+}
+
+/** awaitDecision 唤醒体 */
+export interface AwaitHookCompleteDecisionResponse {
+  decisionRequestId?: string;
+  /** Continue / Declined / Expired */
+  status?: string;
+  gateAdvice?: string;
+  reportId?: number | string;
+  message?: string;
 }
 
 /** IF-DOR-06 取消接诊写请求（医生同意退号，回退待诊） */

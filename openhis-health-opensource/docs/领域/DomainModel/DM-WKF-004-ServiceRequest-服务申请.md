@@ -2,7 +2,7 @@
 
 > **限界上下文**：工作流域 · 服务申请管理（非药品医嘱）\
 > **聚合类型**：实体聚合\
-> **版本**：v1.1.41
+> **版本**：v1.1.57
 
 ---
 
@@ -146,6 +146,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 | 处方号 | `prescription_no` | `String` | 否 | 申请单号/处方号 |
 | 来源表名 | `based_on_table` | `String` | 否 | 如 `wkf_service_request` / `med_medication_request` |
 | 来源标识 | `based_on_id` | `Long` | 否 | 派生来源主键 |
+| 改错后新嘱标识 | `correction_of_id` | `Long` | 否 | **结算后嘱托改错**：被替换的旧嘱写入新嘱 id；有值则默认读/打印过滤；**不**占 `based_on_*` |
 | 组合标识 | `requisition_id` | `Long` | 否 | 同组申请 |
 | 请求状态 | `status_enum` | `String` | 是 | 见 §2.3（存枚举 code） |
 | 请求意图 | `intent_enum` | `String` | 否 | 字符串预留，见 §4.2（存枚举 code） |
@@ -190,6 +191,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 | 生成来源 | `generate_source_enum` | `String` | 否 | 见 §4.6（存枚举 code） |
 | 备注 | `remark` | `String` | 否 | 备注 |
 | 嘱托内容 | `entrust_content` | `String` | 否 | 嘱托 |
+| 嘱托细分类型 | `entrust_type_enum` | `String` | 否 | 仅类目 52：`SURGERY`=手术嘱托；`SELF_BROUGHT_MED`=自带药；空=普通嘱托。手术身份认本列，不靠正文文案 |
 
 > 通用审计字段（`createBy/createTime/updateBy/updateTime/tenantId/isDeleted`）继承自 `HisBaseEntity`，不在聚合属性表重复列出。
 
@@ -409,6 +411,21 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 - **事件输出**：`ServiceRequestDraftEditedEvent`。
 - **失败语义**：非草稿态、并发冲突时拒绝。
 
+#### 6.1.2a 回写嵌套麻醉单号（`stampNestedAnesthesiaPrescriptionNo`）
+
+> **MODE-B 2026-10-19**：代码先行回写。先开手术后开麻醉为正常路径；关联不写 basedOn。  
+> **MODE-B 2026-10-20**：关联**仅麻醉→手术**；手术开立不再嵌套生成麻醉；手术签发/撤回不连带麻醉。
+
+- **业务意义**：表单级把麻醉 AA 单号写入**手术类**申请的 `nested_anesthesia_prescription_no`（或清空）。**调用方仅为麻醉保存/删麻醉清指针**等麻醉侧编排，禁止手术侧勾选嵌套再写。
+- **边界说明**：仅改本字段；**不要求**手术仍为 `DRAFT`（`ACTIVE`/`VERIFIED`/`COMPLETED` 等均可）；**禁止**走 `modifyServiceRequestDraft`（其门禁仅草稿）。不发草稿编辑事件。手术编辑重存须**保留**既有本字段，不得因重开手术草稿而清掉麻醉关联。
+- **入参**：手术 `serviceRequestId`、麻醉 AA 单号（空=清空）、操作人（可空，非空写审计）。
+- **出参**：—。
+- **前置条件**：申请存在；`category_enum` 为手术类目；状态非 `CANCELLED`。
+- **状态变化**：`N/A`（不改 `status_enum`）。
+- **聚合内影响**：更新 `nested_anesthesia_prescription_no`（及可选 `updated_by/updated_at`）。
+- **事件输出**：无。
+- **失败语义**：非手术类目、已取消、主键空时拒绝。
+
 #### 6.1.3 删除服务申请草稿（`removeServiceRequestDraft`）
 
 - **业务意义**：作废未签发草稿并释放引用。
@@ -518,6 +535,19 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 - **失败语义**：种类非法、非已停嘱改停嘱、试图改签发 → 拒绝。
 - **实现状态**：**已落地**。
 
+#### 6.1.8e 结算后嘱托改错（`correctSettledEntrustAdvice`）
+
+- **业务意义**：已结算就诊下废旧开新：新建嘱托终态行；旧嘱写 `correction_of_id=新嘱 id`（不软删）。
+- **边界说明**：**AS-IP-DOR-003 IF-IP-DOR-29** / **BR-SRQ-016e**；仅类目 `52`；人沿用；`based_on_*` 原样拷贝；执行由应用软删旧 Procedure 并挂新 COMPLETED（recorded=开立+2 分钟）。入院/出院时间窗属应用前端易用性（**BR-IP-ORD-031⑥** / **BR-IP-ORD-039⑦**），**本命令不校**。
+- **入参**：`CorrectSettledEntrustAdviceCommand`：旧 `id`、`operatorId`、`entrustContent`、`newOpenedTime`、可选 `newStopTime`/`rateCode`（空则沿用旧频次；`entrust_type_enum` 始终拷旧不可改）。
+- **出参**：新嘱主键。
+- **前置条件**：类目 52；开立人；正文/开立非空；未改过错；非改错产物；传停嘱须长期已停嘱（结算/归档 Gate 在应用层）。
+- **状态变化**：新嘱 `VERIFIED` 或 `STOPPED`；旧嘱状态不变，仅写 `correction_of_id`。
+- **聚合内影响**：插入新 SR + 拷 Detail；旧 SR 写 `correction_of_id`。
+- **失败语义**：非嘱托、非开立人、已改过错、改错产物再改、正文/开立空、未停嘱却改停嘱 → 拒绝。
+- **读口径**：默认 `correction_of_id IS NULL`。
+- **实现状态**：**已落地**。
+
 #### 6.1.8c 停嘱校对（`verifyStopServiceRequest`）
 
 - **业务意义**：护士确认长期诊疗停嘱；只记停嘱校对痕迹，**不**改 `STOPPED`。
@@ -570,7 +600,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 #### 6.1.9a 申请退诊疗（负向单）（`createServiceOrderRefund`）
 
 - **业务意义**：基于已完成原单生成退诊疗/退费用的负向服务申请行，并建立 `refund_service_id` 关联（对齐 openhis 与药/耗负向单口径）。
-- **边界说明**：门诊医生站申请退费（**AS-OP-DOR-004** **BR-DRA-007**）在源单 `COMPLETED` 时调用；未完成源单走 `stopServiceRequest`，不调用本方法。
+- **边界说明**：门诊医生站申请退费（**AS-OP-DOR-004** **BR-DRA-007**）在源单 `COMPLETED` 时调用；未完成源单走 `stopServiceRequest`（产品称「停止」；「停嘱」仅长期医嘱；不可停止态由 App **EX-DRA-305** 拦截），不调用本方法。
 - **入参**：`CreateServiceOrderRefundCommand`（`sourceRequestId`、`refundQuantity` 正数、`reason`）。
 - **出参**：新负向服务申请标识，或已存在的未完结负向单标识（幂等）。
 - **前置条件**：源单 `COMPLETED` 且未软删；原单为正向单（`refund_service_id` 为空）；已有未完结负向行时幂等返回。
@@ -599,7 +629,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 - **出参**：服务申请标识。
 - **前置条件**：就诊为在院等允许开立状态；同就诊出院/转科互斥校验通过；余量类规则满足。
 - **状态变化**：初始化 `DRAFT`。
-- **聚合内影响**：插入主表与必要明细；`category_enum` 为出院；`therapy_enum` 为临时；`occurrence_start_time` 承载计划出院时间；`reason_text` 承载出院描述。
+- **聚合内影响**：插入主表与必要明细；`category_enum` 为出院；`therapy_enum` 为临时；`occurrence_start_time` 承载计划出院时间；**`req_opened_time` 与计划出院时间同值写入**（出院医嘱开立列无独立业务含义，与改开立时间同步计划出院同一口径，避免开嘱晚于出院计划/执行）；`reason_text` 承载出院描述。
 - **事件输出**：`DischargeRequestCreatedEvent`。
 - **失败语义**：互斥或约束不满足时拒绝。
 
@@ -641,7 +671,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 
 #### 6.1.14a 医技划价建单（`createFromMedicalTechPricing`）
 
-- **业务意义**：住院医技工作站**直接划价**诊疗时，批量生成**已校对（`VERIFIED`）**的诊疗服务申请；承接护士站对 TECH 执行科诊疗的禁划（**AS-IP-NUR-005 BR-IP-PRC-034** / **AS-MT-CHG-001** IF-MT-CHG-07）。
+- **业务意义**：住院医技工作站**直接划价**诊疗时，批量生成**已校对（`VERIFIED`）**的诊疗服务申请（**AS-MT-CHG-001** IF-MT-CHG-07）；与护士站划价并行可选，**不**依赖护士禁划 TECH（**BR-IP-PRC-034 已废止**）。
 - **边界说明**：与 **6.1.14** 同构；**Procedure** 由应用层 **`MedicalTechChargingProcedureOrchestrator`** 在确认划价时 **create→start→挂主执行人→complete**（`Procedure.org_id`=登录 TECH）并挂接 Charge；带子项诊疗同 **BR-IP-PRC-011** 冻价子账单路径；**不**写补费 `based_on_*`（本期仅直接划价）。
 - **入参**：`CreateFromMedicalTechPricingCommand`（含 `operatorId` + `items[]`）。每行至少含：`encounterId`、`patientId`、`activityId`、`quantity`、`unitCode`、`requesterId`。
 - **出参**：`List<Long>`——新服务申请主键列表，**顺序与 `items` 一致**。
@@ -675,17 +705,25 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 - **事件输出**：无（以落库与交互契约为准）。
 - **失败语义**：非法增量或记录不存在时拒绝。
 
-#### 6.1.17 半退保留链正向克隆（`cloneServiceRequestForPreservedChargeRegeneration`）
+#### 6.1.17 半退系统自动重开克隆（`cloneServiceRequestForPreservedChargeRegeneration`）
 
-- **业务意义**：门诊半退「保留行」账单重生时，按源服务申请事实在本聚合内插入**新主键**申请，供后续执行/计费锚定；与 **DM-ADM-011 §6.1.9a**、**AS-OP-DOR-004** IF-DRA-03 编排对齐。
-- **边界说明**：**正向克隆**；**禁止**将本方法语义与 `cancelServiceRequest` / `stopServiceRequest` 等拟退路径混用为「再生」。
-- **入参**：`CloneServiceRequestForPreservedChargeRegenerationCommand`（至少含 `sourceServiceRequestId`、`operatorId`）。
+- **业务意义**：门诊半退自动化代开：按源服务申请事实插入**新主键**申请，业务等同医生重开后再收费；与 **DM-ADM-011 §6.1.9a**、**AS-OP-FIN-003** IF-REF-05 对齐。
+- **边界说明**：**正向新开**；**禁止**与拟退路径混用；**禁止**改写源单。新行落 **`ACTIVE`**、`generate_source=half-refund-reopen`；**复刻**源 `execution_count`（**计划**执行次数，护士站上限）；已完成次数由 Procedure 统计，**禁止**误清计划次数致「计划 0 次」。数量半退传 `preservedQuantity` 时按保留量/源量比例缩放计划次数（向下取整，至少 1）；**不**继承源 **`group_id`**；**不**发草稿事件。
+- **入参**：`CloneServiceRequestForPreservedChargeRegenerationCommand`（`sourceServiceRequestId`、`operatorId`；**可选** `preservedQuantity`）。
 - **出参**：新服务申请主键。
-- **前置条件**：源申请可加载且未逻辑删除；`status_enum` **不得**为 `CANCELLED` / `HOLD`；`CloneServiceRequestForPreservedChargeRegenerationCommand` 之 `sourceServiceRequestId` 与 `operatorId` 均非空。
-- **状态变化**：新头行 `status_enum = DRAFT`（`initDraft`）。
-- **聚合内影响**：头表按源复制可对齐字段；`prescription_no`、`refund_service_id`、`sign_code`、`performer_check_id`、`check_time`、`requisition_id`、`parent_id`、`print_count` 等再结算入口字段清空或复位；`based_on_table`=`wkf_service_request`、`based_on_id`=源主键；新 `bus_no`；`requester_id`=`operatorId`；`req_opened_time`=当前时刻、`req_authored_time`=空；`quantity` 按源 `therapy_enum` 走疗法规格化；**未软删**之 `wkf_service_request_detail`（`findByServiceReqId`）逐条复制为新 `service_req_id` 子行（新主键）；`is_deleted=false`；头须通过 `assertDraftCreatable`。
-- **事件输出**：头与明细均持久化**之后**发布 **`ServiceRequestDraftCreatedEvent`**（**B.14**）。
-- **失败语义**：`SERVICE_REQUEST_INVALID_ARGUMENT`（入参或 `operatorId` 为空、源已删、源状态为取消/暂挂、或 `assertDraftCreatable` 失败等）；`SERVICE_REQUEST_NOT_FOUND`（源不存在）。
+- **前置条件**：源可加载且未删；不得为 `CANCELLED` / `HOLD`；若传 `preservedQuantity` 须 `0 < preservedQuantity < 源 quantity`。
+- **状态变化**：新头行 → **`ACTIVE`**（**禁止**拷贝源 `COMPLETED`）。
+- **聚合内影响**：头表复刻业务事实（含计划次数）；明细子行复制；`based_on_*` 仅血缘；**`group_id` 置空**；**不**发草稿事件。
+- **事件输出**：无草稿创建事件。
+- **失败语义**：`SERVICE_REQUEST_INVALID_ARGUMENT` / `SERVICE_REQUEST_NOT_FOUND`。
+
+#### 6.1.17a 作废半退保留误克隆服务申请（`voidPreservedChargeRegenerationCloneRequests`）
+
+- **业务意义**：误再生清理配套——软删半退保留链克隆服务申请（须 `based_on` 指向正向服务申请）。
+- **入参**：克隆申请主键集合 + `operatorId`。
+- **出参**：无（`void`）。
+- **前置条件**：空批/无操作人/无 based_on 则跳过。
+- **状态变化**：逻辑删除。
 
 #### 6.1.18 逻辑删除执行派生服务申请（`removeExecutedServiceRequest`）
 
@@ -756,13 +794,14 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 
 #### 6.1.24 确保自动滚床长期服务申请（`ensureAutoRollBedLongTermServiceRequest`）
 
-- **业务意义**：住院自动滚床场景下确保存在有效长期服务申请；`category_enum` 取自命令（选品 ActivityDefinition 类目），**不**写死床位类目。
-- **边界说明**：与 `createFromAutoRoll` 配合；幂等确保而非盲目新建。
+- **业务意义**：住院自动计费场景下确保存在有效长期服务申请（`generate_source=auto-roll-fees`）；`category_enum` 取自命令（选品 ActivityDefinition 类目），**不**写死床位类目。
+- **边界说明**：按 `based_on=cus_charge_item_auto_gen.id` **幂等 upsert**——无则新建 VERIFIED 长期 SR；有则同步 `activity_id`/数量/`unit_code`/`category_enum` 与当前配置一致（**AS-IP-NUR-013 BR-IP-ARG-022**）；**不**回溯已落账 `ChargeItem`；同步已有行**不**再发 `AutoRollServiceRequestCreatedEvent`。
 - **入参**：`EnsureAutoRollBedLongTermServiceRequestCommand`。
 - **出参**：服务申请标识。
-- **前置条件**：就诊与类目合法。
+- **前置条件**：新建时就诊/患者/选品/类目/单位合法；同步时既有行须未软删且来源为 auto-roll-fees。
 - **失败语义**：参数非法 → 业务异常。
 
+> **变更（2026-11-27 · 模式 B）**：ensure 由「仅新建复用」改为「无则建、有则同步选品」；对齐 **AS-IP-NUR-013 v1.9.0 IF-IP-ARG-04**。  
 > **变更（2026-09-23 · 模式 B）**：按代码回写补齐 `voidOpenRefundServiceOrder` / `resumeStoppedServiceRequestForOutpatientRefundRevoke` / `ensureAutoRollBedLongTermServiceRequest`。
 
 ### 6.2 读侧查询服务（ServiceRequestQueryService）
@@ -915,7 +954,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 #### 6.2.17 住院医生站医嘱列表（`listInpatientDoctorStationOrders`）
 
 - **业务意义**：**AS-IP-DOR-003** 住院医嘱 Tab：单就诊下按 `therapy_enum`（长期/临时）分轨的诊疗申请列表。
-- **边界说明**：只读；装配 `ServiceRequestListModel`；与 **BR-SRQ-QRY-004** 一致。**排除** `category_enum ∈ {24 手术, 25 麻醉}`（专用页展示）；另排除**挂靠术式**的术前嘱托（`category=52` 且 `based_on` 指向本就诊术式 SR）；**禁止**一刀切排除全部嘱托（普通嘱托仍返回）。
+- **边界说明**：只读；装配 `ServiceRequestListModel`；与 **BR-SRQ-QRY-004** 一致。**仅排除** `category_enum = 25 麻醉`（麻醉专用页）。**展示**术式（24）与挂靠术式的术前嘱托（52 + basedOn 术式）——与手麻申请页同 SR 真源，改业务时间同源。普通嘱托（`based_on` 空）仍返回。历史实现曾排除 24/术前嘱托；**v1.1.45 起改为展示**（对齐住院手术口径 v0.21）。
 - **入参**：`encounterId`；`therapyEnum`（`TherapyType` 持久化 code，可空表示不过滤）。
 - **返回约束**：空列表合法。
 
@@ -1071,6 +1110,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 | BR-SRQ-016b | 住院可改开立/停嘱时间；改停嘱时间**保留**停嘱校对字段 | `OPENED`/`STOP` 仅写对应时间列；不改开立人/停嘱人/停嘱校对；禁止改签发 |
 | BR-SRQ-016c | 停嘱校对只写痕迹、不改状态 | `verifyStopServiceRequest`：长期 + STOPPED + 未停嘱校对 → 写两字段；仍 STOPPED |
 | BR-SRQ-016d | 取消停嘱校对只清痕迹；本期不校验操作人 | `cancelVerifyStopServiceRequest`：清两字段；仍 STOPPED；解锁医生取消停嘱 |
+| BR-SRQ-016e | 结算后嘱托改错：废旧开新；旧嘱 `correction_of_id`；一单一改；读侧过滤空列；频次可改、类型拷旧；入院/出院窗由应用承 | `correctSettledEntrustAdvice`：建新终态嘱托；旧写 `correction_of_id`；禁二次改错/改错产物再改；`rateCode` 可覆写 |
 | BR-SRQ-017 | 取消须保留审计追溯 | 进入 `CANCELLED` 时写入取消主体、时间、科室等可追溯字段（以实现列为准），保留记录不等同物理删除 |
 | BR-SRQ-018 | 出院申请须通过时长余量校验 | 开立前校验吸氧/心电监测等已开立时长相对在院时长之余量；未通过则拒绝 |
 | BR-SRQ-019 | 停嘱子医嘱由编排联动（**废止：住院医生站 IF-IP-DOR-20 本期仅停选中行**） | 历史口径：通过 `based_on_*` 关联子嘱由编排联动；**现行**住院医生站停嘱/取消停嘱**均不**级联 |
@@ -1125,6 +1165,22 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 
 | 版本 | 日期 | 摘要 |
 | ---- | ---- | ---- |
+| v1.1.58 | 2026-11-27 | **§6.1.24**：ensure 无则建、有则同步选品/数量/单位/类目；对齐 **AS-IP-NUR-013 v1.9.0 BR-IP-ARG-022** |
+| v1.1.57 | 2026-11-22 | **§6.1.17**：半退重开复刻/按保留量缩放 `execution_count`（计划次数）；禁误清致护士站「计划 0 次」；代码先行回写 |
+| v1.1.56 | 2026-11-22 | **§6.1.17**：半退自动重开**不**继承 `group_id`；代码先行回写 |
+| v1.1.55 | 2026-11-22 | **§6.1.17**：半退系统自动重开落 `ACTIVE`+`half-refund-reopen`；禁止拷贝源 `COMPLETED` |
+| v1.1.54 | 2026-11-20 | **§6.1.17a** `voidPreservedChargeRegenerationCloneRequests`；§6.1.17 复刻源签发态、归属 IF-REF-05 |
+| v1.1.53 | 2026-11-20 | **Gap 关闭**：§6.1.17 `preservedQuantity`（数量半退保留量克隆）；对齐 **AS-OP-FIN-003 / AS-OP-DOR-004** |
+| v1.1.52 | 2026-11-19 | **代码先行回写**：§6.1.14a 业务意义去掉「承接护士禁划 TECH」；对齐 **AS-IP-NUR-005 v2.38**（**BR-IP-PRC-034 废止**） |
+| v1.1.51 | 2026-11-12 | **代码先行回写**：§6.1.8e / **BR-SRQ-016e** 标明入院/出院时间窗由 **AS BR-IP-ORD-031⑥/039⑦** 前端承，域命令不校；对齐 **AS-IP-DOR-003 v1.71** |
+| v1.1.50 | 2026-11-12 | **代码先行回写**：§3/`correction_of_id`；§6.1.8e / **BR-SRQ-016e** 改为废旧开新；读侧 `correction_of_id IS NULL` |
+| v1.1.49 | 2026-11-12 | **代码先行回写**：§6.1.8e / **BR-SRQ-016e** 增补可选停嘱时间；开嘱校对对齐开立、停嘱校对对齐停嘱 |
+| v1.1.48 | 2026-11-12 | **代码先行回写**：§6.1.8e `correctSettledEntrustAdvice` + **BR-SRQ-016e**（结算后嘱托改错；同步校/停嘱校对）；对齐 **AS-IP-DOR-003 IF-IP-DOR-29** |
+| v1.1.47 | 2026-10-29 | **代码先行回写**：§3.1 增补 `entrust_type_enum`（SURGERY/SELF_BROUGHT_MED）；手术嘱托与申请单双模式，对齐住院手术口径 v0.24 |
+| v1.1.46 | 2026-10-27 | **代码先行回写**：§6.1.9a 边界——门诊未完成拟退仍走 `stopServiceRequest`（称停止；停嘱仅长期）；不可停止态 **EX-DRA-305** |
+| v1.1.45 | 2026-10-26 | **代码先行回写**：§6.2.17 医嘱 Tab **展示**术式 24 + 术前嘱托，**仅排除**麻醉 25；对齐住院手术口径 v0.21 |
+| v1.1.44 | 2026-10-20 | **代码先行回写**：§6.1.2a 明确关联仅麻醉→手术；手术横表可落 `anesthesia_method_code`/`anesthetist_id` 供带回；手术签发/撤回不连带麻醉；对齐住院手术口径 v0.19 |
+| v1.1.43 | 2026-10-19 | **代码先行回写**：§6.2.17 排除挂靠术式术前嘱托须 `based_on_id IS NOT NULL`（防 SQL UNKNOWN 误剔普通嘱托）；口径仍仅藏术前嘱托、普通 52 仍展示 |
 | v1.1.42 | 2026-10-11 | **代码先行回写**：§6.1.14a `createFromMedicalTechPricing` + `MedicalTechPricingServiceRequestCreatedEvent`；对齐 **AS-MT-CHG-001 v1.3** IF-MT-CHG-07 |
 | v1.1.42 | 2026-10-16 | **代码先行回写**：**§6.2.31** `listNursingLevelsForAutoRollTab`、**§6.2.32** `findNursingLevelForAutoRollPostedCharges`（自动计费 Tab 护理历史展开/取消）；对齐 **AS-IP-NUR-013 v1.6.0** |
 | v1.1.41 | 2026-10-09 | **代码先行回写**：§6.1.9b `softDeleteDischargeServiceRequestForReverseSettle`（反结软删出院嘱，禁止 CANCELLED 留痕）；对齐 **AS-IP-FIN-004 v1.8 BR-IP-RVS-007** |
@@ -1182,6 +1238,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 |------|
 | `createServiceRequestDraft` |
 | `modifyServiceRequestDraft` |
+| `stampNestedAnesthesiaPrescriptionNo` |
 | `removeServiceRequestDraft` |
 | `signServiceRequest` |
 | `withdrawSignedServiceRequest` |
@@ -1193,6 +1250,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 | `stopServiceRequest` |
 | `cancelStopServiceRequest` |
 | `changeServiceRequestBusinessTime` |
+| `correctSettledEntrustAdvice` |
 | `voidOpenRefundServiceOrder` |
 | `softDeleteStoppedServiceRequestAfterDecoctionRefunded` |
 | `resumeStoppedServiceRequestForOutpatientRefundRevoke` |
@@ -1211,6 +1269,7 @@ ServiceRequest 聚合根的属性定义，对应 `wkf_service_request` 表。
 | `createFromOutpatientRegistration` |
 | `increasePrintCount` |
 | `cloneServiceRequestForPreservedChargeRegeneration` |
+| `voidPreservedChargeRegenerationCloneRequests` |
 
 ### QueryService：`ServiceRequestQueryService`
 

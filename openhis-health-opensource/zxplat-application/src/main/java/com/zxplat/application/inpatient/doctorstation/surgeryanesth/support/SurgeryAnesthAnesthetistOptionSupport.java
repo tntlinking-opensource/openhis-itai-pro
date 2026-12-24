@@ -5,9 +5,9 @@
 package com.zxplat.application.inpatient.doctorstation.surgeryanesth.support;
 
 import com.zxplat.application.shared.practitioner.PractitionerRoleScopeLoader;
-import com.zxplat.domain.administration.organization.service.OrganizationQueryService;
 import com.zxplat.domain.administration.practitioner.entity.Practitioner;
 import com.zxplat.domain.share.constants.PlatformRoleCodeConstants;
+import com.zxplat.domain.share.utils.SearchCodeUtil;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.util.StringUtils;
 import com.zxplat.framework.identity.application.RolePlatformConstants;
@@ -15,93 +15,72 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * 麻醉医师下拉：配置科室 bus_no → 激活 {@code ROLE_DOCTOR} 出诊岗医务人员。
+ * 麻醉医师下拉：激活 {@code ROLE_ANESTHETIST}（麻醉师）+ 有住院出诊科室的 {@code ROLE_DOCTOR}。
  *
- * <p>与用户管理按出诊科室筛账号同口径（{@code adm_pr_assign.org_id} + 医师岗），返回医务人员主键而非用户主键。
- * 排除系统管理员岗（{@code ROLE_ADMIN}）及平台内置 admin 姓名，避免业务下拉出现运维账号。</p>
+ * <p>局麻由术者/临床医生完成（含内科穿刺），故除麻醉师岗外并入住院科室挂医师岗的临床医生。
+ * 院点全院按角色/住院出诊收窄；默认剔除平台 admin / {@code ROLE_ADMIN} 岗，
+ * 并兜底排除展示名为 admin 的人员。选项透出 {@code pyStr}/{@code wbStr} 供拼音/五笔检索。</p>
  */
 @Component
 @RequiredArgsConstructor
 public class SurgeryAnesthAnesthetistOptionSupport {
 
-    private final SurgeryAnesthAnesthetistOrgProperties properties;
-
-    private final OrganizationQueryService organizationQueryService;
-
+    /** 岗位 → 人员（含平台 admin 剔除）。 */
     private final PractitionerRoleScopeLoader practitionerRoleScopeLoader;
 
     /**
-     * 加载麻醉医师下拉。
+     * 加载麻醉医师下拉（麻醉师岗 ∪ 住院出诊医师岗，排除 admin）。
      *
-     * @return 选项；未配置科室或无命中时为空列表
+     * @return 选项；无人命中时为空列表
      */
     public List<OptionDto> loadAnesthetistOptions() {
-        List<String> busNos = this.properties.getAnesthesiaOrgBusNos();
-        // 未配置麻醉科 bus_no：不臆造全院医生池
-        if (busNos == null || busNos.isEmpty()) {
-            return Collections.emptyList();
+        // Pre：激活 ROLE_ANESTHETIST，不按出诊科室收窄；Loader 已剔 ROLE_ADMIN / 用户名 admin
+        List<Practitioner> anesthetists =
+            this.practitionerRoleScopeLoader.listActivePractitionersForPlatformRole(
+                PlatformRoleCodeConstants.ROLE_ANESTHETIST, null, true);
+        // Pre：有住院出诊科室的临床医生（ROLE_DOCTOR @ INPATIENT），供局麻/内科穿刺选术者
+        List<Practitioner> inpatientDoctors =
+            this.practitionerRoleScopeLoader.listActivePractitionersForInpatientDoctorDuty(
+                PlatformRoleCodeConstants.ROLE_DOCTOR, null);
+        // Asm：去重保序——先麻醉师、再住院出诊医生；姓名 admin 再兜底剔除
+        LinkedHashMap<Long, Practitioner> byId = new LinkedHashMap<>();
+        this.mergePractitioners(byId, anesthetists);
+        this.mergePractitioners(byId, inpatientDoctors);
+        return this.toOptions(byId);
+    }
+
+    /**
+     * 将人员列表并入有序 map（跳过空实体、admin 展示名、已收录主键）。
+     *
+     * @param byId          有序人员 map
+     * @param practitioners 待并入列表；可空
+     */
+    private void mergePractitioners(
+        LinkedHashMap<Long, Practitioner> byId,
+        List<Practitioner> practitioners) {
+        if (practitioners == null) {
+            return;
         }
-        List<String> trimmedBusNos = new ArrayList<>();
-        for (String busNo : busNos) {
-            // 空配置项跳过
-            if (StringUtils.isEmpty(busNo)) {
+        for (Practitioner practitioner : practitioners) {
+            // 空实体或无主键跳过
+            if (practitioner == null || practitioner.getId() == null) {
                 continue;
             }
-            trimmedBusNos.add(busNo.trim());
-        }
-        // 全是空白项
-        if (trimmedBusNos.isEmpty()) {
-            return Collections.emptyList();
-        }
-        // Pre：bus_no → 科室主键（禁按名称、禁 N+1）
-        Map<String, Long> orgIdByBusNo = this.organizationQueryService.mapIdsByBusNos(trimmedBusNos);
-        LinkedHashSet<Long> orgIds = new LinkedHashSet<>();
-        for (String busNo : trimmedBusNos) {
-            Long orgId = orgIdByBusNo.get(busNo);
-            // 库中无对应科室时跳过（配置笔误兜底）
-            if (orgId != null) {
-                orgIds.add(orgId);
+            // 平台内置 admin 展示名不入业务下拉
+            if (this.isPlatformAdminDisplayName(practitioner.getName())) {
+                continue;
+            }
+            // 已收录则跳过，避免麻醉师兼住院出诊岗重复
+            if (!byId.containsKey(practitioner.getId())) {
+                byId.put(practitioner.getId(), practitioner);
             }
         }
-        if (orgIds.isEmpty()) {
-            return Collections.emptyList();
-        }
-        // Pre：系统管理员岗人员（与发药调配药师下拉同口径，业务下拉剔除）
-        Set<Long> adminPractitionerIds = this.practitionerRoleScopeLoader
-            .resolvePractitionerIdsForActivePlatformRole(PlatformRoleCodeConstants.ROLE_ADMIN, null);
-        // Pre：各科激活医师岗人员去重（保持 bus_no 配置顺序）
-        LinkedHashMap<Long, Practitioner> byId = new LinkedHashMap<>();
-        for (Long orgId : orgIds) {
-            List<Practitioner> doctors = this.practitionerRoleScopeLoader.listActivePractitionersForPlatformRole(
-                PlatformRoleCodeConstants.ROLE_DOCTOR, orgId);
-            for (Practitioner practitioner : doctors) {
-                // 空实体或无主键跳过
-                if (practitioner == null || practitioner.getId() == null) {
-                    continue;
-                }
-                // 系统管理员岗不入麻醉医师池
-                if (adminPractitionerIds.contains(practitioner.getId())) {
-                    continue;
-                }
-                // 平台内置 admin 姓名不入业务下拉（无 ROLE_ADMIN 挂岗时的兜底）
-                if (this.isPlatformAdminDisplayName(practitioner.getName())) {
-                    continue;
-                }
-                // 已收录则跳过，避免多科挂岗重复
-                if (!byId.containsKey(practitioner.getId())) {
-                    byId.put(practitioner.getId(), practitioner);
-                }
-            }
-        }
-        return this.toOptions(byId);
     }
 
     /**
@@ -118,7 +97,7 @@ public class SurgeryAnesthAnesthetistOptionSupport {
     }
 
     /**
-     * 医务人员 → 下拉选项。
+     * 医务人员 → 下拉选项（含拼音/五笔检索码）。
      *
      * @param byId 有序人员 map
      * @return 选项列表
@@ -128,11 +107,55 @@ public class SurgeryAnesthAnesthetistOptionSupport {
         Set<Map.Entry<Long, Practitioner>> entries = byId.entrySet();
         for (Map.Entry<Long, Practitioner> entry : entries) {
             Practitioner practitioner = entry.getValue();
-            options.add(new OptionDto(
+            OptionDto option = new OptionDto(
                 practitioner.getId(),
                 String.valueOf(practitioner.getId()),
-                practitioner.getName()));
+                practitioner.getName());
+            // 检索码：主档优先；空则按姓名即时生成，供前端拼音/五笔 filterable
+            option.setPyStr(this.resolvePyStr(practitioner));
+            option.setWbStr(this.resolveWbStr(practitioner));
+            options.add(option);
         }
         return options;
+    }
+
+    /**
+     * 解析拼音检索码：主档非空用主档，否则按姓名生成。
+     *
+     * @param practitioner 医务人员
+     * @return 拼音码；姓名空时为空串
+     */
+    private String resolvePyStr(Practitioner practitioner) {
+        if (practitioner == null) {
+            return "";
+        }
+        if (StringUtils.isNotEmpty(practitioner.getPyStr())) {
+            return practitioner.getPyStr().trim();
+        }
+        String name = practitioner.getName();
+        if (StringUtils.isEmpty(name)) {
+            return "";
+        }
+        return SearchCodeUtil.toPyStr(name.trim());
+    }
+
+    /**
+     * 解析五笔检索码：主档非空用主档，否则按姓名生成。
+     *
+     * @param practitioner 医务人员
+     * @return 五笔码；姓名空时为空串
+     */
+    private String resolveWbStr(Practitioner practitioner) {
+        if (practitioner == null) {
+            return "";
+        }
+        if (StringUtils.isNotEmpty(practitioner.getWbStr())) {
+            return practitioner.getWbStr().trim();
+        }
+        String name = practitioner.getName();
+        if (StringUtils.isEmpty(name)) {
+            return "";
+        }
+        return SearchCodeUtil.toWbStr(name.trim());
     }
 }

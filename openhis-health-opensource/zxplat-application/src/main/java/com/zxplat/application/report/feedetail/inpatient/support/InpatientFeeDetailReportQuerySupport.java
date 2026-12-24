@@ -12,15 +12,13 @@ import com.zxplat.domain.administration.chargeitem.service.ChargeItemQueryServic
 import com.zxplat.domain.administration.encounter.entity.Encounter;
 import com.zxplat.domain.administration.encounter.service.EncounterQueryService;
 import com.zxplat.domain.administration.patient.service.PatientQueryService;
-import com.zxplat.domain.clinical.procedure.entity.Procedure;
-import com.zxplat.domain.clinical.procedure.service.ProcedureQueryService;
 import com.zxplat.domain.financial.paymentreconciliation.queries.model.OutpatientFeeDetailChargePaymentLinkQueryModel;
 import com.zxplat.domain.financial.paymentreconciliation.queries.model.OutpatientFeeDetailPaymentContextQueryModel;
+import com.zxplat.domain.financial.paymentreconciliation.service.PaymentReconciliationQueryService;
 import com.zxplat.domain.share.constants.OutpatientFeeDetailConstants;
 import com.zxplat.domain.share.constants.TableNameConstants;
 import com.zxplat.domain.share.enums.EncounterClass;
 import com.zxplat.domain.share.enums.ChargeItemStatus;
-import com.zxplat.domain.share.enums.GenerateSource;
 import com.zxplat.domain.share.query.ProductDefinitionBatchLookup;
 import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.domain.share.utils.ProductDefinitionKeyUtil;
@@ -31,7 +29,6 @@ import com.zxplat.application.shared.report.ReportChargeBillSummarizeScopeSuppor
 import com.zxplat.application.shared.report.ReportDateTimeWindowSupport;
 import com.zxplat.application.shared.report.ReportPatientSettlementContextAssembler;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
-import com.zxplat.domain.workflow.devicedispense.service.DeviceDispenseQueryService;
 import lombok.RequiredArgsConstructor;
 import com.zxplat.framework.core.application.util.StringUtils;
 import org.springframework.data.domain.Page;
@@ -52,11 +49,11 @@ import java.util.Set;
 /**
  * 住院费用明细报表读路径 scope 预解析（B.6.1；AS-RPT-009）。
  *
- * <p>本类只读、不写库。<strong>明细+汇总+导出统一 ChargeItem-only</strong>：已结按
- * {@code entered_date}；待结列与日窗裁剪强制 {@code Procedure.recorded_time}（诊疗/药品执行；耗材发放展示；滚费 occurrence）。
- * 禁止扫 Payment；退费不入统计。
- * ChargeItem 批量读委托 ADM-011 QueryService；产品展示经
- * {@link ProductDefinitionDisplayTerminologyAssembler} 批量加载。</p>
+ * <p>本类只读、不写库。<strong>明细+汇总+导出统一 ChargeItem 时间轴</strong>：已结按
+ * {@code entered_date}；待结按 {@code occurrence_time} 装载与列业务时间（禁止扫 Procedure/发放轴）。
+ * 主路径不以 Payment 定候选行；仅对日窗内 {@code INPATIENT_CLINIC+REFUNDED} 反结快照做<strong>一次</strong>轻量查询，
+ * 剔除仍为 {@code SETTLED} 的反结源账单，避免同日反结再结与日结总收入翻倍（BR-IP-RVS-011）。
+ * <strong>查询/汇总/导出热路径禁止再扫 Payment 叠优惠</strong>（性能；页脚优惠以 ChargeItem 轴为准）。</p>
  * <p>细分类取定价行 {@code type_code}（fin_type_code），与日结 fin_type 字典码一致。</p>
  */
 @Component
@@ -66,8 +63,6 @@ public class InpatientFeeDetailReportQuerySupport {
     private final ChargeItemQueryService chargeItemQueryService;
     private final EncounterQueryService encounterQueryService;
     private final PatientQueryService patientQueryService;
-    private final ProcedureQueryService procedureQueryService;
-    private final DeviceDispenseQueryService deviceDispenseQueryService;
     private final ProductDefinitionDisplayTerminologyAssembler productDefinitionDisplayTerminologyAssembler;
     private final DailySettlementFinTypeAmountLoader dailySettlementFinTypeAmountLoader;
 
@@ -76,6 +71,9 @@ public class InpatientFeeDetailReportQuerySupport {
 
     /** 账单行合成读侧链路上下文（无真实 paymentId）。 */
     private final ReportChargeBillSummarizeScopeSupport reportChargeBillSummarizeScopeSupport;
+
+    /** 反结源收费快照只读（日窗一次查 REFUNDED，禁止按就诊 N+1）。 */
+    private final PaymentReconciliationQueryService paymentReconciliationQueryService;
 
     /**
      * 明细分页/导出：按账单收费时间窗预解析 scope（与汇总同口径，禁止扫 Payment）。
@@ -87,13 +85,210 @@ public class InpatientFeeDetailReportQuerySupport {
      */
     public void prepareInpatientFeeDetailQueryScopes(OutpatientFeeDetailPageQuery query) {
         this.prepareInpatientFeeDetailScopesFromChargeBill(query);
+        // 导出与明细分页页脚同一批父行：已结按页面 SQL 投影收窄，避免全日窗多出行
+        this.retainInpatientExportOnPageFooterPopulation(query);
+    }
+
+    /**
+     * 住院明细导出收窄到明细分页页脚同一批收费行，并写入页面同口径售价合计。
+     *
+     * <p>仅「已结」走本收窄，并且只过滤已经装进内存的账单，不再为导出重查全日窗投影。
+     * 含待结时保持账单窗装载。反结源不进入导出行。</p>
+     *
+     * @param query 已完成账单窗预解析的查询
+     */
+    private void retainInpatientExportOnPageFooterPopulation(OutpatientFeeDetailPageQuery query) {
+        if (query == null || query.getBillDateFrom() == null || query.getBillDateTo() == null) {
+            return;
+        }
+        List<String> statusCodes = query.getAllowedChargeItemStatusCodes();
+        boolean includePending = false;
+        if (statusCodes != null) {
+            for (String statusCode : statusCodes) {
+                if (ChargeItemStatus.PENDING_SETTLEMENT.getCode().equals(statusCode)) {
+                    includePending = true;
+                    break;
+                }
+            }
+        }
+        // 含待结：页脚不是纯 entered_date SQL，不拿投影砍待结行
+        if (includePending) {
+            return;
+        }
+        List<Long> encounterIds = query.getResolvedEncounterScope();
+        if (encounterIds == null || encounterIds.isEmpty()) {
+            query.setResolvedSaleAmountTotal(MonetaryAmountSupport.scaleSettle(BigDecimal.ZERO));
+            return;
+        }
+        LocalDateTime enteredToExclusive = ReportDateTimeWindowSupport.toExclusiveEnd(query.getBillDateTo());
+        List<String> serviceTables =
+            this.chargeItemQueryService.resolveServiceTablesForFeeCategories(query.getFeeCategoryCodes());
+        Set<String> serviceTableFilter = new HashSet<>();
+        if (serviceTables != null) {
+            for (String serviceTable : serviceTables) {
+                if (serviceTable != null && !serviceTable.isBlank()) {
+                    serviceTableFilter.add(serviceTable);
+                }
+            }
+        }
+        Set<Long> encounterIdSet = new HashSet<>(encounterIds);
+        List<Long> requestingOrgIds = query.resolveRequestingOrgIdsForFilter();
+        Set<Long> requestingOrgIdSet = new HashSet<>();
+        if (requestingOrgIds != null) {
+            for (Long requestingOrgId : requestingOrgIds) {
+                if (requestingOrgId != null) {
+                    requestingOrgIdSet.add(requestingOrgId);
+                }
+            }
+        }
+        Map<Long, ChargeItem> preloaded = query.getPreloadedChargeItemsById();
+        List<ChargeItem> pagePopulation = new ArrayList<>();
+        if (preloaded != null) {
+            for (ChargeItem chargeItem : preloaded.values()) {
+                if (!this.matchesInpatientPageFooterChargeItem(
+                    chargeItem,
+                    query.getBillDateFrom(),
+                    enteredToExclusive,
+                    encounterIdSet,
+                    requestingOrgIdSet,
+                    serviceTableFilter)) {
+                    continue;
+                }
+                pagePopulation.add(chargeItem);
+            }
+        }
+        // 项目/细分类/费用性质：复用页面硬筛，不再为导出另打投影 SQL
+        if (this.needsInpatientChargeLevelHardFilter(query)) {
+            pagePopulation = this.filterInpatientChargeItemsByHardFilters(pagePopulation, query);
+        }
+        Set<Long> reverseSettledSourceIds = this.loadInpatientReverseSettledSourceChargeItemIds(query);
+        LinkedHashSet<Long> keepIds = new LinkedHashSet<>();
+        BigDecimal saleSum = BigDecimal.ZERO;
+        for (ChargeItem chargeItem : pagePopulation) {
+            if (chargeItem == null || chargeItem.getId() == null) {
+                continue;
+            }
+            // 反结源 SETTLED 不进导出，与页脚 SQL 剔除一致
+            if (reverseSettledSourceIds.contains(chargeItem.getId())) {
+                continue;
+            }
+            keepIds.add(chargeItem.getId());
+            if (chargeItem.getTotalPrice() != null) {
+                saleSum = saleSum.add(chargeItem.getTotalPrice());
+            }
+        }
+        query.setResolvedSaleAmountTotal(MonetaryAmountSupport.scaleSettle(saleSum));
+        query.setResolvedFeeDetailMatchedChargeItemIds(new ArrayList<>(keepIds));
+        this.retainResolvedLinksByChargeItemIds(query, keepIds);
+    }
+
+    /**
+     * 已装载账单是否属于住院明细分页页脚那一批父行（已结、entered_date 窗、父行、就诊/科室/费用大类）。
+     *
+     * @param chargeItem         账单
+     * @param enteredFrom        日起（含）
+     * @param enteredToExclusive 日止（不含）
+     * @param encounterIds       收窄后的就诊
+     * @param requestingOrgIds   开立科室；空表示不筛
+     * @param serviceTables      费用大类对应 service_table；空表示不筛
+     * @return 计入页脚时 true
+     */
+    private boolean matchesInpatientPageFooterChargeItem(
+        ChargeItem chargeItem,
+        LocalDateTime enteredFrom,
+        LocalDateTime enteredToExclusive,
+        Set<Long> encounterIds,
+        Set<Long> requestingOrgIds,
+        Set<String> serviceTables) {
+        if (chargeItem == null || chargeItem.getId() == null || chargeItem.getParentId() != null) {
+            return false;
+        }
+        if (!ChargeItemStatus.SETTLED.getCode().equals(chargeItem.getStatusEnum())) {
+            return false;
+        }
+        if (chargeItem.getEnteredDate() == null
+            || chargeItem.getEnteredDate().isBefore(enteredFrom)
+            || !chargeItem.getEnteredDate().isBefore(enteredToExclusive)) {
+            return false;
+        }
+        if (chargeItem.getEncounterId() == null
+            || encounterIds == null
+            || !encounterIds.contains(chargeItem.getEncounterId())) {
+            return false;
+        }
+        if (requestingOrgIds != null
+            && !requestingOrgIds.isEmpty()
+            && !requestingOrgIds.contains(chargeItem.getRequestingOrgId())) {
+            return false;
+        }
+        if (serviceTables != null
+            && !serviceTables.isEmpty()
+            && (chargeItem.getServiceTable() == null || !serviceTables.contains(chargeItem.getServiceTable()))) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 只保留页脚命中的收费主键链路，避免导出多出行。
+     *
+     * @param query   查询
+     * @param keepIds 页脚同一批 chargeItemId
+     */
+    private void retainResolvedLinksByChargeItemIds(
+        OutpatientFeeDetailPageQuery query,
+        Set<Long> keepIds) {
+        List<OutpatientFeeDetailChargePaymentLinkQueryModel> sourceLinks =
+            query.getResolvedPaymentChargeItemLinks();
+        List<OutpatientFeeDetailChargePaymentLinkQueryModel> keptLinks = new ArrayList<>();
+        LinkedHashSet<Long> addedIds = new LinkedHashSet<>();
+        if (sourceLinks != null && keepIds != null) {
+            for (OutpatientFeeDetailChargePaymentLinkQueryModel link : sourceLinks) {
+                if (link == null || link.getChargeItemId() == null) {
+                    continue;
+                }
+                if (!keepIds.contains(link.getChargeItemId())) {
+                    continue;
+                }
+                // 同一收费行只留一条链路，禁止导出重复加总
+                if (addedIds.add(link.getChargeItemId())) {
+                    keptLinks.add(link);
+                }
+            }
+        }
+        query.setPaymentChargeItemLinks(keptLinks);
+        query.setResolvedPaymentChargeItemLinks(keptLinks);
+        Map<Long, ChargeItem> preloaded = query.getPreloadedChargeItemsById();
+        Map<Long, ChargeItem> keptPreloaded = new LinkedHashMap<>();
+        if (preloaded != null && keepIds != null) {
+            for (Long chargeItemId : keepIds) {
+                ChargeItem chargeItem = preloaded.get(chargeItemId);
+                if (chargeItem != null) {
+                    keptPreloaded.put(chargeItemId, chargeItem);
+                }
+            }
+        }
+        query.setPreloadedChargeItemsById(keptPreloaded);
+        Map<Long, OutpatientFeeDetailPaymentContextQueryModel> contexts =
+            query.getPaymentContextByChargeItemId();
+        Map<Long, OutpatientFeeDetailPaymentContextQueryModel> keptContexts = new LinkedHashMap<>();
+        if (contexts != null && keepIds != null) {
+            for (Long chargeItemId : keepIds) {
+                OutpatientFeeDetailPaymentContextQueryModel context = contexts.get(chargeItemId);
+                if (context != null) {
+                    keptContexts.put(chargeItemId, context);
+                }
+            }
+        }
+        query.setPaymentContextByChargeItemId(keptContexts);
+        query.setCachedChargeRows(null);
     }
 
     /**
      * 明细分页专路径：禁止 {@link #loadInpatientFeeDetailWindowChargeItems} 满窗已结实体预载。
      *
-     * <p>仅已结：与门诊同构（DB encounter 分页 + 本页装载）。含待结：待结按 recorded 轴收集（通常远小于满月已结），
-     * 已结仅 distinct Long / 本页 IN；待结客户可见时间裁剪在本页实体上完成。</p>
+     * <p>仅已结：与门诊同构（DB encounter 分页 + 本页装载）。含待结：待结按账单 occurrence 窗收集，
+     * 已结仅 distinct Long / 本页 IN；待结业务时间裁剪在本页实体上完成。</p>
      *
      * @param query 须含日期窗与分页键
      */
@@ -130,12 +325,15 @@ public class InpatientFeeDetailReportQuerySupport {
             this.prepareInpatientSettledOnlyPageScopes(query, allowedStatusCodes);
             return;
         }
-        // 含待结 / 仅待结：已结不装满月实体；待结按 recorded 轴收集后仅本页保留实体
+        // 含待结 / 仅待结：已结不装满月实体；待结按 occurrence 窗收集后仅本页保留实体
         this.prepareInpatientMixedStatusPageScopes(query, allowedStatusCodes, includeSettled, includePending);
     }
 
     /**
-     * 汇总 Tab：与明细分页同路径（ChargeItem-only + 结算状态白名单）。
+     * 汇总 Tab scope：ChargeItem-only + 结算状态白名单（须全窗装载以出合计）。
+     *
+     * <p>与明细分页不同：汇总不能 pageScope；但仍走 {@link #prepareInpatientFeeDetailScopesFromChargeBill}，
+     * 由 {@code allowedChargeItemStatusCodes} 决定是否装载待结（仅已结则不查 occurrence 待结）。</p>
      *
      * @param query 须含日期窗
      */
@@ -172,6 +370,8 @@ public class InpatientFeeDetailReportQuerySupport {
             return;
         }
         boolean needChargeLevelHardFilter = this.needsInpatientChargeLevelHardFilter(query);
+        // Pre：反结源快照一次装载，硬筛售价与无硬筛 SQL SUM 共用
+        Set<Long> reverseSettledSourceIds = this.loadInpatientReverseSettledSourceChargeItemIds(query);
         List<Long> matchedEncounterIds;
         List<FeeDetailChargeItemFilterProjection> matchedProjections = List.of();
         BigDecimal projectionSaleSum = null;
@@ -182,7 +382,7 @@ public class InpatientFeeDetailReportQuerySupport {
                     enteredToExclusive,
                     allowedStatusCodes,
                     query.getEntererMatchIds(),
-                    query.getRequestingOrgId(),
+                    query.resolveRequestingOrgIdsForFilter(),
                     allowedEncounterIds,
                     serviceTableFilter);
             matchedProjections = this.filterInpatientProjectionsByHardFilters(projections, query);
@@ -191,6 +391,10 @@ public class InpatientFeeDetailReportQuerySupport {
             BigDecimal saleSum = BigDecimal.ZERO;
             for (FeeDetailChargeItemFilterProjection projection : matchedProjections) {
                 if (projection == null || projection.getEncounterId() == null) {
+                    continue;
+                }
+                // 反结源 SETTLED 不进命中集与页脚售价
+                if (projection.getId() != null && reverseSettledSourceIds.contains(projection.getId())) {
                     continue;
                 }
                 matchedEncounterSet.add(projection.getEncounterId());
@@ -208,6 +412,16 @@ public class InpatientFeeDetailReportQuerySupport {
         } else {
             matchedEncounterIds = new ArrayList<>(allowedEncounterIds);
             query.setResolvedFeeDetailMatchedChargeItemIds(null);
+            // Asm：无硬筛页脚售价一次 SQL SUM，并扣同窗反结源（无反结不二次查）
+            projectionSaleSum = this.chargeItemQueryService.sumFeeDetailSaleTotalPriceByEnteredDateWindow(
+                enteredFrom,
+                enteredToExclusive,
+                allowedStatusCodes,
+                query.getEntererMatchIds(),
+                query.resolveRequestingOrgIdsForFilter(),
+                matchedEncounterIds,
+                serviceTableFilter,
+                reverseSettledSourceIds);
         }
         if (matchedEncounterIds.isEmpty()) {
             this.writeEmptyInpatientPageScopes(query);
@@ -227,7 +441,7 @@ public class InpatientFeeDetailReportQuerySupport {
                 enteredToExclusive,
                 allowedStatusCodes,
                 query.getEntererMatchIds(),
-                query.getRequestingOrgId(),
+                query.resolveRequestingOrgIdsForFilter(),
                 matchedEncounterIds,
                 serviceTableFilter,
                 pageNoZeroBased,
@@ -257,6 +471,10 @@ public class InpatientFeeDetailReportQuerySupport {
                 if (!pageEncounterSet.contains(projection.getEncounterId())) {
                     continue;
                 }
+                // 硬筛投影可能仍含反结源，装本页前再剔一次
+                if (reverseSettledSourceIds.contains(projection.getId())) {
+                    continue;
+                }
                 pageChargeItemIds.add(projection.getId());
             }
             ChargeItemQueryCommand loadCmd = new ChargeItemQueryCommand();
@@ -269,13 +487,19 @@ public class InpatientFeeDetailReportQuerySupport {
                 enteredToExclusive,
                 allowedStatusCodes,
                 query.getEntererMatchIds(),
-                query.getRequestingOrgId());
+                query.resolveRequestingOrgIdsForFilter());
+            // Asm：无硬筛装本页后剔反结源，与页脚 SQL SUM 同口径
+            pageChargeItems =
+                this.excludeReverseSettledSourceChargeItems(pageChargeItems, reverseSettledSourceIds);
         }
         this.writeInpatientPageScopeFromChargeItems(query, pageChargeItems, pageEncounterIds);
     }
 
     /**
-     * 含待结的明细分页：禁止满窗已结实体；待结按 recorded 轴收集后仅本页装载。
+     * 含待结的明细分页：禁止满窗已结实体；待结按 occurrence 窗收集后仅本页装载。
+     *
+     * <p>窗内无待结命中时回落 {@link #prepareInpatientSettledOnlyPageScopes}（DB encounter 分页 + SQL SUM），
+     * 禁止为「全部」状态再全窗装投影。无行级硬筛时已结售价走 SQL SUM，禁止 list 全窗投影仅加总。</p>
      *
      * @param query              查询
      * @param allowedStatusCodes 状态白名单
@@ -298,7 +522,7 @@ public class InpatientFeeDetailReportQuerySupport {
         }
         LinkedHashSet<Long> candidateEncounterIds = new LinkedHashSet<>();
         Map<Long, LocalDateTime> sortKeyByEncounter = new HashMap<>();
-        // Pre：已结仅 distinct Long + 排序键投影，禁止 listSettled 满窗实体
+        // Pre：已结仅 distinct Long；排序键占位窗起点，待结 occurrence 再抬升；禁止此处装全窗投影
         if (includeSettled) {
             List<Long> settledEncounterIds =
                 this.chargeItemQueryService.listDistinctEncounterIdsByEnteredDateWindow(
@@ -307,37 +531,27 @@ public class InpatientFeeDetailReportQuerySupport {
                     List.of(ChargeItemStatus.SETTLED.getCode()),
                     query.getEntererMatchIds());
             candidateEncounterIds.addAll(settledEncounterIds);
-            List<FeeDetailChargeItemFilterProjection> settledProjections =
-                this.chargeItemQueryService.listFeeDetailChargeItemFilterProjections(
-                    windowFrom,
-                    windowToExclusive,
-                    List.of(ChargeItemStatus.SETTLED.getCode()),
-                    query.getEntererMatchIds(),
-                    query.getRequestingOrgId(),
-                    settledEncounterIds,
-                    serviceTableFilter);
-            for (FeeDetailChargeItemFilterProjection projection : settledProjections) {
-                if (projection == null || projection.getEncounterId() == null) {
+            for (Long settledEncounterId : settledEncounterIds) {
+                if (settledEncounterId == null) {
                     continue;
                 }
-                // 排序键：同就诊取最新 entered_date（投影未带时间时用窗起点占位，后续本页以 billDate 为准）
-                LocalDateTime current = sortKeyByEncounter.get(projection.getEncounterId());
-                if (current == null) {
-                    sortKeyByEncounter.put(projection.getEncounterId(), windowFrom);
+                // 已结排序占位：无待结抬升时同键，真正顺序在「无待结回落已结 DB 分页」路径保证
+                if (!sortKeyByEncounter.containsKey(settledEncounterId)) {
+                    sortKeyByEncounter.put(settledEncounterId, windowFrom);
                 }
             }
         }
         LinkedHashMap<Long, ChargeItem> pendingById = new LinkedHashMap<>();
         Map<Long, LocalDateTime> pendingBillDateById = new HashMap<>();
         if (includePending) {
-            this.appendPendingChargeItemsByRecordedAxis(
+            this.appendPendingChargeItemsByOccurrenceWindow(
                 windowFrom, windowToExclusive, pendingById, pendingBillDateById);
             for (ChargeItem pendingItem : pendingById.values()) {
                 if (pendingItem == null || pendingItem.getEncounterId() == null) {
                     continue;
                 }
-                if (query.getRequestingOrgId() != null
-                    && !query.getRequestingOrgId().equals(pendingItem.getRequestingOrgId())) {
+                if (!query.resolveRequestingOrgIdsForFilter().isEmpty()
+                    && !query.resolveRequestingOrgIdsForFilter().contains(pendingItem.getRequestingOrgId())) {
                     continue;
                 }
                 if (serviceTableFilter != null
@@ -356,6 +570,12 @@ public class InpatientFeeDetailReportQuerySupport {
                 }
             }
         }
+        // 窗内无待结：回落已结-only DB 分页，避免「结算状态=全部」仍扫满窗投影
+        if (includeSettled && includePending && pendingById.isEmpty()) {
+            this.prepareInpatientSettledOnlyPageScopes(
+                query, List.of(ChargeItemStatus.SETTLED.getCode()));
+            return;
+        }
         Set<Long> impEncounterIds = this.filterEncounterIdsByClass(candidateEncounterIds, EncounterClass.IMP);
         Set<Long> allowedEncounterIds = this.resolveAllowedEncounterIds(query, impEncounterIds);
         if (allowedEncounterIds.isEmpty()) {
@@ -364,8 +584,11 @@ public class InpatientFeeDetailReportQuerySupport {
         }
         // 行级硬筛：已结用投影；待结用已收集实体子集（非满月已结）
         boolean needChargeLevelHardFilter = this.needsInpatientChargeLevelHardFilter(query);
+        // Pre：混合态页脚/命中集共用反结源快照
+        Set<Long> reverseSettledSourceIds = this.loadInpatientReverseSettledSourceChargeItemIds(query);
         LinkedHashSet<Long> matchedEncounterSet = new LinkedHashSet<>();
         LinkedHashSet<Long> matchedSettledChargeItemIds = new LinkedHashSet<>();
+        Map<Long, Long> settledEncounterIdByChargeItemId = new HashMap<>();
         LinkedHashSet<Long> matchedPendingChargeItemIds = new LinkedHashSet<>();
         BigDecimal matchedSaleSum = BigDecimal.ZERO;
         if (needChargeLevelHardFilter) {
@@ -376,7 +599,7 @@ public class InpatientFeeDetailReportQuerySupport {
                         windowToExclusive,
                         List.of(ChargeItemStatus.SETTLED.getCode()),
                         query.getEntererMatchIds(),
-                        query.getRequestingOrgId(),
+                        query.resolveRequestingOrgIdsForFilter(),
                         allowedEncounterIds,
                         serviceTableFilter);
                 List<FeeDetailChargeItemFilterProjection> matchedSettled =
@@ -385,8 +608,13 @@ public class InpatientFeeDetailReportQuerySupport {
                     if (projection == null || projection.getId() == null || projection.getEncounterId() == null) {
                         continue;
                     }
+                    // 反结源 SETTLED 不进混合态命中与售价
+                    if (reverseSettledSourceIds.contains(projection.getId())) {
+                        continue;
+                    }
                     matchedEncounterSet.add(projection.getEncounterId());
                     matchedSettledChargeItemIds.add(projection.getId());
+                    settledEncounterIdByChargeItemId.put(projection.getId(), projection.getEncounterId());
                     if (projection.getTotalPrice() != null) {
                         matchedSaleSum = matchedSaleSum.add(projection.getTotalPrice());
                     }
@@ -417,26 +645,20 @@ public class InpatientFeeDetailReportQuerySupport {
                 }
             }
         } else {
+            // 无硬筛：禁止 list 全窗投影；已结售价 SQL SUM，待结在已收集子集上加总
             matchedEncounterSet.addAll(allowedEncounterIds);
             if (includeSettled) {
-                List<FeeDetailChargeItemFilterProjection> settledProjections =
-                    this.chargeItemQueryService.listFeeDetailChargeItemFilterProjections(
+                BigDecimal settledSaleSum =
+                    this.chargeItemQueryService.sumFeeDetailSaleTotalPriceByEnteredDateWindow(
                         windowFrom,
                         windowToExclusive,
                         List.of(ChargeItemStatus.SETTLED.getCode()),
                         query.getEntererMatchIds(),
-                        query.getRequestingOrgId(),
+                        query.resolveRequestingOrgIdsForFilter(),
                         allowedEncounterIds,
-                        serviceTableFilter);
-                for (FeeDetailChargeItemFilterProjection projection : settledProjections) {
-                    if (projection == null || projection.getId() == null) {
-                        continue;
-                    }
-                    matchedSettledChargeItemIds.add(projection.getId());
-                    if (projection.getTotalPrice() != null) {
-                        matchedSaleSum = matchedSaleSum.add(projection.getTotalPrice());
-                    }
-                }
+                        serviceTableFilter,
+                        reverseSettledSourceIds);
+                matchedSaleSum = matchedSaleSum.add(this.nullToZeroSale(settledSaleSum));
             }
             if (includePending) {
                 for (ChargeItem pendingItem : pendingById.values()) {
@@ -446,8 +668,8 @@ public class InpatientFeeDetailReportQuerySupport {
                     if (!allowedEncounterIds.contains(pendingItem.getEncounterId())) {
                         continue;
                     }
-                    if (query.getRequestingOrgId() != null
-                        && !query.getRequestingOrgId().equals(pendingItem.getRequestingOrgId())) {
+                    if (!query.resolveRequestingOrgIdsForFilter().isEmpty()
+                    && !query.resolveRequestingOrgIdsForFilter().contains(pendingItem.getRequestingOrgId())) {
                         continue;
                     }
                     if (serviceTableFilter != null
@@ -510,28 +732,43 @@ public class InpatientFeeDetailReportQuerySupport {
         query.setResolvedFeeDetailMatchedEncounterIds(matchedEncounterIds);
         query.setPageScopeOnly(Boolean.TRUE);
         query.setResolvedSaleAmountTotal(MonetaryAmountSupport.scaleSettle(matchedSaleSum));
-        // Asm：混合轴命中 chargeItemId 全集（已结+待结），供页脚进价
-        LinkedHashSet<Long> matchedAllChargeItemIds = new LinkedHashSet<>();
-        matchedAllChargeItemIds.addAll(matchedSettledChargeItemIds);
-        matchedAllChargeItemIds.addAll(matchedPendingChargeItemIds);
-        query.setResolvedFeeDetailMatchedChargeItemIds(new ArrayList<>(matchedAllChargeItemIds));
+        // Asm：仅硬筛写命中 chargeItemId 全集供进价列角；无硬筛留空，列角按就诊白名单+日窗装载
+        if (needChargeLevelHardFilter) {
+            LinkedHashSet<Long> matchedAllChargeItemIds = new LinkedHashSet<>();
+            matchedAllChargeItemIds.addAll(matchedSettledChargeItemIds);
+            matchedAllChargeItemIds.addAll(matchedPendingChargeItemIds);
+            query.setResolvedFeeDetailMatchedChargeItemIds(new ArrayList<>(matchedAllChargeItemIds));
+        } else {
+            query.setResolvedFeeDetailMatchedChargeItemIds(null);
+        }
         if (pageEncounterIds.isEmpty()) {
             this.clearInpatientFeeDetailScopesToEmpty(query);
             query.setPageScopeOnly(Boolean.TRUE);
             query.setResolvedEncounterPageTotal(total);
             query.setResolvedFeeDetailMatchedEncounterIds(matchedEncounterIds);
-            query.setResolvedFeeDetailMatchedChargeItemIds(new ArrayList<>(matchedAllChargeItemIds));
+            if (needChargeLevelHardFilter) {
+                LinkedHashSet<Long> matchedAllChargeItemIds = new LinkedHashSet<>();
+                matchedAllChargeItemIds.addAll(matchedSettledChargeItemIds);
+                matchedAllChargeItemIds.addAll(matchedPendingChargeItemIds);
+                query.setResolvedFeeDetailMatchedChargeItemIds(new ArrayList<>(matchedAllChargeItemIds));
+            } else {
+                query.setResolvedFeeDetailMatchedChargeItemIds(null);
+            }
             query.setResolvedSaleAmountTotal(MonetaryAmountSupport.scaleSettle(matchedSaleSum));
             return;
         }
         LinkedHashSet<Long> pageEncounterSet = new LinkedHashSet<>(pageEncounterIds);
         LinkedHashMap<Long, ChargeItem> pageById = new LinkedHashMap<>();
-        // Pre：本页已结按 encounter IN 装实体（或硬筛命中 id）
+        // Pre：本页已结按 encounter IN 装实体（硬筛仅装本页就诊命中 id，禁止满窗 id IN）
         if (includeSettled) {
             if (needChargeLevelHardFilter) {
                 LinkedHashSet<Long> pageSettledIds = new LinkedHashSet<>();
                 for (Long chargeItemId : matchedSettledChargeItemIds) {
-                    // 需装载后知 encounter；先批量装再滤本页
+                    Long encounterId = settledEncounterIdByChargeItemId.get(chargeItemId);
+                    // 非本页就诊跳过，避免一次装入全窗硬筛命中行
+                    if (encounterId == null || !pageEncounterSet.contains(encounterId)) {
+                        continue;
+                    }
                     pageSettledIds.add(chargeItemId);
                 }
                 if (!pageSettledIds.isEmpty()) {
@@ -556,7 +793,7 @@ public class InpatientFeeDetailReportQuerySupport {
                         windowToExclusive,
                         List.of(ChargeItemStatus.SETTLED.getCode()),
                         query.getEntererMatchIds(),
-                        query.getRequestingOrgId());
+                        query.resolveRequestingOrgIdsForFilter());
                 for (ChargeItem settledRow : settledPageRows) {
                     if (settledRow != null && settledRow.getId() != null) {
                         if (serviceTableFilter != null
@@ -569,7 +806,7 @@ public class InpatientFeeDetailReportQuerySupport {
                 }
             }
         }
-        // Pre：本页待结从 recorded 轴子集取，禁止再拉满窗已结
+        // Pre：本页待结从 occurrence 窗子集取，禁止再拉满窗已结
         if (includePending) {
             for (Long pendingId : matchedPendingChargeItemIds) {
                 ChargeItem pendingItem = pendingById.get(pendingId);
@@ -585,8 +822,8 @@ public class InpatientFeeDetailReportQuerySupport {
         List<ChargeItem> pageChargeItems = new ArrayList<>(pageById.values());
         Map<Long, OutpatientFeeDetailPaymentContextQueryModel> contextByChargeItemId =
             this.reportChargeBillSummarizeScopeSupport.buildSyntheticPaymentContextByChargeItemId(pageChargeItems);
-        this.applyPendingCustomerVisibleBillDates(pageChargeItems, contextByChargeItemId);
-        // 覆盖 appendPending 已解析的 recorded 轴（与全日窗路径一致）
+        // Asm：待结业务时间 = occurrence；再覆盖 appendPending 已写入的同口径时刻
+        this.applyPendingBillDatesFromOccurrence(pageChargeItems, contextByChargeItemId);
         for (Map.Entry<Long, LocalDateTime> entry : pendingBillDateById.entrySet()) {
             if (!pageById.containsKey(entry.getKey())) {
                 continue;
@@ -631,8 +868,10 @@ public class InpatientFeeDetailReportQuerySupport {
         OutpatientFeeDetailPageQuery query,
         List<ChargeItem> pageChargeItems,
         List<Long> pageEncounterIds) {
+        Map<Long, OutpatientFeeDetailPaymentContextQueryModel> contexts =
+            this.reportChargeBillSummarizeScopeSupport.buildSyntheticPaymentContextByChargeItemId(pageChargeItems);
         List<OutpatientFeeDetailChargePaymentLinkQueryModel> links =
-            this.reportChargeBillSummarizeScopeSupport.buildSyntheticPaymentLinks(pageChargeItems);
+            this.buildPaymentLinksFromContexts(pageChargeItems, contexts);
         Map<Long, ChargeItem> preloadedById = new LinkedHashMap<>();
         LinkedHashSet<Long> chargeItemIds = new LinkedHashSet<>();
         for (ChargeItem chargeItem : pageChargeItems) {
@@ -642,8 +881,7 @@ public class InpatientFeeDetailReportQuerySupport {
             }
         }
         query.setPaymentChargeItemLinks(links);
-        query.setPaymentContextByChargeItemId(
-            this.reportChargeBillSummarizeScopeSupport.buildSyntheticPaymentContextByChargeItemId(pageChargeItems));
+        query.setPaymentContextByChargeItemId(contexts);
         query.setPreloadedChargeItemsById(preloadedById);
         query.setPaymentsInScope(List.of());
         query.setResolvedChargeItemScope(new ArrayList<>(chargeItemIds));
@@ -828,7 +1066,7 @@ public class InpatientFeeDetailReportQuerySupport {
         LocalDateTime windowFrom = query.getBillDateFrom();
         LocalDateTime windowToExclusive =
             ReportDateTimeWindowSupport.toExclusiveEnd(query.getBillDateTo());
-        // Pre：已结 entered_date；待结 recorded_time / 发放展示 / 滚费 occurrence
+        // Pre：已结 entered_date；待结 occurrence_time
         WindowChargeLoadResult windowLoad = this.loadInpatientFeeDetailWindowChargeItems(
             windowFrom, windowToExclusive, query.getEntererMatchIds(), allowedStatusCodes);
         List<ChargeItem> windowChargeItems = windowLoad.chargeItems;
@@ -851,24 +1089,31 @@ public class InpatientFeeDetailReportQuerySupport {
         }
         Map<Long, OutpatientFeeDetailPaymentContextQueryModel> contextByChargeItemId =
             this.reportChargeBillSummarizeScopeSupport.buildSyntheticPaymentContextByChargeItemId(impChargeItems);
-        // Asm：待结列业务时间强制 Procedure.recorded / 耗材发放 / 滚费 occurrence；已结保持 entered_date
-        this.applyPendingCustomerVisibleBillDates(impChargeItems, contextByChargeItemId);
-        // Asm：最终列业务时间须落在查询日窗（待结按 recorded 裁；已结按 entered_date 裁）
+        // Asm：待结列业务时间 = 账单 occurrence_time（禁止再扫 Procedure/发放）；已结保持 entered_date
+        this.applyPendingBillDatesFromOccurrence(impChargeItems, contextByChargeItemId);
+        // Asm：最终列业务时间须落在查询日窗（待结按 occurrence；已结按 entered_date）
         List<ChargeItem> windowAlignedChargeItems = this.filterChargeItemsByFinalBillDateWindow(
             impChargeItems, contextByChargeItemId, windowFrom, windowToExclusive);
+        // Pre：同日反结源 SETTLED 剔除（一次 REFUNDED 快照；无反结空集短路）
+        Set<Long> reverseSettledSourceIds =
+            this.loadInpatientReverseSettledSourceChargeItemIds(query);
+        List<ChargeItem> effectiveChargeItems =
+            this.excludeReverseSettledSourceChargeItems(windowAlignedChargeItems, reverseSettledSourceIds);
         Map<Long, OutpatientFeeDetailPaymentContextQueryModel> windowAlignedContexts =
-            this.filterContextsByChargeItems(contextByChargeItemId, windowAlignedChargeItems);
+            this.filterContextsByChargeItems(contextByChargeItemId, effectiveChargeItems);
         // Asm：链路必须复用已覆盖的 context，禁止再 buildSynthetic（会把待结 billDate 冲回 occurrence）
+        // 注：查询/汇总/导出热路径禁止再扫 Payment 叠优惠（性能）
         List<OutpatientFeeDetailChargePaymentLinkQueryModel> windowAlignedLinks =
-            this.buildPaymentLinksFromContexts(windowAlignedChargeItems, windowAlignedContexts);
+            this.buildPaymentLinksFromContexts(effectiveChargeItems, windowAlignedContexts);
         Map<Long, ChargeItem> preloadedById = new LinkedHashMap<>();
-        for (ChargeItem chargeItem : windowAlignedChargeItems) {
+        for (ChargeItem chargeItem : effectiveChargeItems) {
             if (chargeItem != null && chargeItem.getId() != null) {
                 preloadedById.put(chargeItem.getId(), chargeItem);
             }
         }
         query.setPaymentChargeItemLinks(windowAlignedLinks);
         query.setPaymentContextByChargeItemId(windowAlignedContexts);
+        query.setResolvedPaymentChargeItemLinks(windowAlignedLinks);
         query.setPreloadedChargeItemsById(preloadedById);
         query.setPaymentsInScope(List.of());
         query.setPageScopeOnly(Boolean.FALSE);
@@ -876,7 +1121,7 @@ public class InpatientFeeDetailReportQuerySupport {
     }
 
     /**
-     * 用已定稿的 payment 上下文组装 charge↔payment 链路（保留待结 recorded 轴）。
+     * 用已定稿的 payment 上下文组装 charge↔payment 链路（待结 billDate 已按 occurrence 定稿）。
      *
      * @param chargeItems             裁剪后账单
      * @param contextByChargeItemId   已覆盖 billDate 的上下文
@@ -907,67 +1152,20 @@ public class InpatientFeeDetailReportQuerySupport {
     }
 
     /**
-     * 待结账单「业务时间」列强制客户可见轴（已结不改，仍用 {@code entered_date}）。
+     * 待结账单「业务时间」列 = {@code occurrence_time}（已结不改，仍用 {@code entered_date}）。
      *
-     * <p>有 Procedure → 当前 {@code recorded_time}；护士划价耗材 → 发放展示时刻；滚费 → {@code occurrence_time}。
-     * 待结不得回落 occurrence 给用户（除滚费）。</p>
+     * <p>禁止再按 Procedure / 发放轴覆盖；与装载窗同字段，避免二次扫执行记录。</p>
      *
      * @param chargeItems             候选账单（含已结+待结）
      * @param contextByChargeItemId   合成上下文（待结 billDate 被覆盖）
      */
-    private void applyPendingCustomerVisibleBillDates(
+    private void applyPendingBillDatesFromOccurrence(
         List<ChargeItem> chargeItems,
         Map<Long, OutpatientFeeDetailPaymentContextQueryModel> contextByChargeItemId) {
         if (chargeItems == null || chargeItems.isEmpty() || contextByChargeItemId == null) {
             return;
         }
         String pendingCode = ChargeItemStatus.PENDING_SETTLEMENT.getCode();
-        LinkedHashSet<Long> procedureIds = new LinkedHashSet<>();
-        LinkedHashSet<Long> nursePricingServiceReqIds = new LinkedHashSet<>();
-        LinkedHashSet<Long> nursePricingDeviceReqIds = new LinkedHashSet<>();
-        LinkedHashSet<Long> encounterIdsForNursePricing = new LinkedHashSet<>();
-        for (ChargeItem chargeItem : chargeItems) {
-            if (chargeItem == null || chargeItem.getId() == null) {
-                continue;
-            }
-            // 已结：列时间保持 entered_date，不覆盖
-            if (!pendingCode.equals(chargeItem.getStatusEnum())) {
-                continue;
-            }
-            if (chargeItem.getProcedureId() != null) {
-                procedureIds.add(chargeItem.getProcedureId());
-            }
-            if (!GenerateSource.NURSE_PRICING.getCode().equals(chargeItem.getGenerateSourceEnum())
-                && !GenerateSource.MEDICAL_TECH_PRICING.getCode().equals(chargeItem.getGenerateSourceEnum())) {
-                continue;
-            }
-            if (chargeItem.getServiceId() == null) {
-                continue;
-            }
-            if (TableNameConstants.WKF_SERVICE_REQUEST.equals(chargeItem.getServiceTable())) {
-                nursePricingServiceReqIds.add(chargeItem.getServiceId());
-                if (chargeItem.getEncounterId() != null) {
-                    encounterIdsForNursePricing.add(chargeItem.getEncounterId());
-                }
-            } else if (TableNameConstants.WKF_DEVICE_REQUEST.equals(chargeItem.getServiceTable())) {
-                nursePricingDeviceReqIds.add(chargeItem.getServiceId());
-            }
-        }
-        Map<Long, LocalDateTime> recordedByProcedureId = new HashMap<>();
-        if (!procedureIds.isEmpty()) {
-            List<Procedure> procedures = this.procedureQueryService.listByIds(procedureIds);
-            for (Procedure procedure : procedures) {
-                if (procedure == null || procedure.getId() == null || procedure.getRecordedTime() == null) {
-                    continue;
-                }
-                recordedByProcedureId.put(procedure.getId(), procedure.getRecordedTime());
-            }
-        }
-        Map<Long, LocalDateTime> recordedByServiceReqId =
-            this.procedureQueryService.mapNetCompletedRecordedTimeByServiceRequestIds(
-                encounterIdsForNursePricing, nursePricingServiceReqIds);
-        Map<Long, LocalDateTime> deviceDisplayByReqId =
-            this.deviceDispenseQueryService.mapPrimaryDisplayTimeByDeviceReqIds(nursePricingDeviceReqIds);
         for (ChargeItem chargeItem : chargeItems) {
             if (chargeItem == null || chargeItem.getId() == null) {
                 continue;
@@ -979,58 +1177,8 @@ public class InpatientFeeDetailReportQuerySupport {
             if (context == null) {
                 continue;
             }
-            LocalDateTime customerTime = this.resolvePendingCustomerVisibleTime(
-                chargeItem, recordedByProcedureId, recordedByServiceReqId, deviceDisplayByReqId);
-            // 待结无法解析客户轴：清空 billDate，后续日窗裁剪剔除（禁止 occurrence 糊弄用户）
-            if (customerTime == null) {
-                context.setBillDate(null);
-                continue;
-            }
-            context.setBillDate(customerTime);
+            context.setBillDate(chargeItem.getOccurrenceTime());
         }
-    }
-
-    /**
-     * 解析待结单行客户可见业务时刻。
-     *
-     * @param chargeItem              待结账单
-     * @param recordedByProcedureId   procedureId → recorded_time
-     * @param recordedByServiceReqId  护士划价诊疗 Request → recorded
-     * @param deviceDisplayByReqId    护士划价耗材 Request → 发放展示
-     * @return 客户可见时刻；无法解析时 null
-     */
-    private LocalDateTime resolvePendingCustomerVisibleTime(
-        ChargeItem chargeItem,
-        Map<Long, LocalDateTime> recordedByProcedureId,
-        Map<Long, LocalDateTime> recordedByServiceReqId,
-        Map<Long, LocalDateTime> deviceDisplayByReqId) {
-        // 滚费：无 Procedure 客户轴
-        if (GenerateSource.AUTO_ROLL_FEES.getCode().equals(chargeItem.getGenerateSourceEnum())) {
-            return chargeItem.getOccurrenceTime();
-        }
-        // 护士/医技划价耗材：发放/拣配展示时刻
-        if ((GenerateSource.NURSE_PRICING.getCode().equals(chargeItem.getGenerateSourceEnum())
-                || GenerateSource.MEDICAL_TECH_PRICING.getCode().equals(chargeItem.getGenerateSourceEnum()))
-            && TableNameConstants.WKF_DEVICE_REQUEST.equals(chargeItem.getServiceTable())
-            && deviceDisplayByReqId != null
-            && chargeItem.getServiceId() != null) {
-            return deviceDisplayByReqId.get(chargeItem.getServiceId());
-        }
-        // 优先本行 Procedure.recorded（禁止被同 Request 兄弟行 recorded 串日）
-        if (chargeItem.getProcedureId() != null && recordedByProcedureId != null) {
-            LocalDateTime byProcedure = recordedByProcedureId.get(chargeItem.getProcedureId());
-            if (byProcedure != null) {
-                return byProcedure;
-            }
-        }
-        // 护士划价诊疗缺 procedure_id：按 Request 取净剩 recorded
-        if (GenerateSource.NURSE_PRICING.getCode().equals(chargeItem.getGenerateSourceEnum())
-            && TableNameConstants.WKF_SERVICE_REQUEST.equals(chargeItem.getServiceTable())
-            && recordedByServiceReqId != null
-            && chargeItem.getServiceId() != null) {
-            return recordedByServiceReqId.get(chargeItem.getServiceId());
-        }
-        return null;
     }
 
     /**
@@ -1102,8 +1250,8 @@ public class InpatientFeeDetailReportQuerySupport {
     /**
      * 按结算状态白名单拉住院费用明细时间窗账单。
      *
-     * <p>已结：{@code entered_date}（列与窗同为结算戳）。待结：诊疗/划价 {@code Procedure.recorded_time}；
-     * 耗材划价发放展示时刻；滚费 {@code occurrence_time}。装配后按最终列时间再裁一次日窗。</p>
+     * <p>已结：{@code entered_date}（列与窗同为结算戳）。待结：{@code occurrence_time}。
+     * 装配后按最终列时间再裁一次日窗。</p>
      *
      * @param windowFrom         日起（含）
      * @param windowToExclusive  日止（不含）
@@ -1128,226 +1276,84 @@ public class InpatientFeeDetailReportQuerySupport {
         }
         LinkedHashMap<Long, ChargeItem> byId = new LinkedHashMap<>();
         Map<Long, LocalDateTime> billDateOverrideByChargeItemId = new HashMap<>();
-        // 已结：结算戳 entered_date；收费人白名单生效
+        // 已结：先按日窗取就诊 id → 收窄 IMP → 再按就诊 IN 装实体（禁止先装 AMB+IMP 全日窗实体）
         if (includeSettled) {
-            List<ChargeItem> settledRows =
-                this.chargeItemQueryService.listChargeItemsByEnteredDateWindow(
+            List<Long> windowEncounterIds =
+                this.chargeItemQueryService.listDistinctEncounterIdsByEnteredDateWindow(
                     windowFrom,
                     windowToExclusive,
-                    entererMatchIds,
-                    List.of(ChargeItemStatus.SETTLED.getCode()));
-            for (ChargeItem chargeItem : settledRows) {
-                if (chargeItem != null && chargeItem.getId() != null) {
-                    byId.put(chargeItem.getId(), chargeItem);
+                    List.of(ChargeItemStatus.SETTLED.getCode()),
+                    entererMatchIds);
+            Set<Long> impEncounterIds =
+                this.filterEncounterIdsByClass(new LinkedHashSet<>(windowEncounterIds), EncounterClass.IMP);
+            if (!impEncounterIds.isEmpty()) {
+                List<ChargeItem> settledRows =
+                    this.chargeItemQueryService.listChargeItemsByEncounterIdsInEnteredDateWindow(
+                        impEncounterIds,
+                        windowFrom,
+                        windowToExclusive,
+                        List.of(ChargeItemStatus.SETTLED.getCode()),
+                        entererMatchIds,
+                        null);
+                for (ChargeItem chargeItem : settledRows) {
+                    if (chargeItem != null && chargeItem.getId() != null) {
+                        byId.put(chargeItem.getId(), chargeItem);
+                    }
                 }
             }
         }
         if (includePending) {
-            this.appendPendingChargeItemsByRecordedAxis(
+            this.appendPendingChargeItemsByOccurrenceWindow(
                 windowFrom, windowToExclusive, byId, billDateOverrideByChargeItemId);
         }
         return new WindowChargeLoadResult(new ArrayList<>(byId.values()), billDateOverrideByChargeItemId);
     }
 
     /**
-     * 待结业务日轴：recorded_time（诊疗/药品执行与划价）+ 耗材发放展示 + 滚费 occurrence。
+     * 待结装载：仅按账单 {@code occurrence_time} 窗拉 {@code PENDING_SETTLEMENT}。
+     *
+     * <p>两步：先 distinct 就诊 Long → 收窄 IMP → 再按就诊 IN 装实体。
+     * 禁止先扫 Procedure/发放轴；禁止先装 AMB+IMP 全日窗待结实体再内存滤门诊。</p>
      *
      * @param windowFrom                       日起（含）
      * @param windowToExclusive                日止（不含）
      * @param byId                             去重账单累积
-     * @param billDateOverrideByChargeItemId   业务时间覆盖累积
+     * @param billDateOverrideByChargeItemId   业务时间覆盖（occurrence）
      */
-    private void appendPendingChargeItemsByRecordedAxis(
+    private void appendPendingChargeItemsByOccurrenceWindow(
         LocalDateTime windowFrom,
         LocalDateTime windowToExclusive,
         LinkedHashMap<Long, ChargeItem> byId,
         Map<Long, LocalDateTime> billDateOverrideByChargeItemId) {
-        // 1a) 诊疗执行/划价：wkf_service_request → Procedure.recorded
-        this.appendPendingByProcedureRecordedWindow(
-            TableNameConstants.WKF_SERVICE_REQUEST,
-            windowFrom,
-            windowToExclusive,
-            byId,
-            billDateOverrideByChargeItemId);
-        // 1b) 药品执行：med_medication_request → Procedure.recorded（禁止只扫诊疗漏待结药品）
-        this.appendPendingByProcedureRecordedWindow(
-            TableNameConstants.MED_MEDICATION_REQUEST,
-            windowFrom,
-            windowToExclusive,
-            byId,
-            billDateOverrideByChargeItemId);
-        // 1c) 药品待结 occurrence 兜底：发药入账后 Procedure 被退药 CANCEL 对冲时，净 recorded 轴会漏仍 PENDING 的账单
-        this.appendPendingMedicationByOccurrenceTimeWindow(
-            windowFrom, windowToExclusive, byId, billDateOverrideByChargeItemId);
-        // 2) 耗材划价：发放展示时刻落窗（dispense_time 优先，否则 prepare_time）
-        this.appendPendingDevicePricingByDisplayTimeWindow(
-            windowFrom, windowToExclusive, byId, billDateOverrideByChargeItemId);
-        // 3) 滚费：无 recorded 轴，按 occurrence_time
         String pendingCode = ChargeItemStatus.PENDING_SETTLEMENT.getCode();
-        List<ChargeItem> occurrencePending =
-            this.chargeItemQueryService.listChargeItemsByOccurrenceTimeWindow(
+        // Pre：仅 Long 去重，禁止满窗装 AMB+IMP 待结实体
+        List<Long> windowEncounterIds =
+            this.chargeItemQueryService.listDistinctEncounterIdsByOccurrenceTimeWindow(
                 windowFrom,
                 windowToExclusive,
+                List.of(pendingCode),
+                null);
+        Set<Long> impEncounterIds =
+            this.filterEncounterIdsByClass(new LinkedHashSet<>(windowEncounterIds), EncounterClass.IMP);
+        // Gate：窗内无住院待结就诊 → 不写入累积
+        if (impEncounterIds.isEmpty()) {
+            return;
+        }
+        List<ChargeItem> occurrencePending =
+            this.chargeItemQueryService.listChargeItemsByEncounterIdsInOccurrenceTimeWindow(
+                impEncounterIds,
+                windowFrom,
+                windowToExclusive,
+                List.of(pendingCode),
                 null,
-                List.of(pendingCode));
+                null);
         for (ChargeItem chargeItem : occurrencePending) {
             if (chargeItem == null || chargeItem.getId() == null) {
-                continue;
-            }
-            if (!GenerateSource.AUTO_ROLL_FEES.getCode().equals(chargeItem.getGenerateSourceEnum())) {
                 continue;
             }
             byId.put(chargeItem.getId(), chargeItem);
             if (chargeItem.getOccurrenceTime() != null) {
                 billDateOverrideByChargeItemId.put(chargeItem.getId(), chargeItem.getOccurrenceTime());
-            }
-        }
-    }
-
-    /**
-     * 按指定 Request 表的净剩 Procedure.recorded 窗反查待结账单并写入业务时间覆盖。
-     *
-     * @param requestTable                     来源请求表（诊疗/药品）
-     * @param windowFrom                       日起（含）
-     * @param windowToExclusive                日止（不含）
-     * @param byId                             去重账单累积
-     * @param billDateOverrideByChargeItemId   业务时间覆盖累积
-     */
-    private void appendPendingByProcedureRecordedWindow(
-        String requestTable,
-        LocalDateTime windowFrom,
-        LocalDateTime windowToExclusive,
-        LinkedHashMap<Long, ChargeItem> byId,
-        Map<Long, LocalDateTime> billDateOverrideByChargeItemId) {
-        String pendingCode = ChargeItemStatus.PENDING_SETTLEMENT.getCode();
-        List<Procedure> netProcedures =
-            this.procedureQueryService.listNetCompletedProceduresByRequestTableAndRecordedTimeWindow(
-                requestTable, windowFrom, windowToExclusive);
-        LinkedHashSet<Long> procedureIds = new LinkedHashSet<>();
-        LinkedHashSet<Long> requestIds = new LinkedHashSet<>();
-        Map<Long, LocalDateTime> recordedByProcedureId = new HashMap<>();
-        Map<Long, LocalDateTime> recordedByRequestId = new HashMap<>();
-        for (Procedure procedure : netProcedures) {
-            if (procedure == null || procedure.getId() == null || procedure.getRecordedTime() == null) {
-                continue;
-            }
-            procedureIds.add(procedure.getId());
-            recordedByProcedureId.put(procedure.getId(), procedure.getRecordedTime());
-            if (procedure.getRequestId() != null) {
-                requestIds.add(procedure.getRequestId());
-                recordedByRequestId.put(procedure.getRequestId(), procedure.getRecordedTime());
-            }
-        }
-        if (!procedureIds.isEmpty()) {
-            List<ChargeItem> byProcedure =
-                this.chargeItemQueryService.listChargeItemsByProcedureIds(procedureIds, true);
-            for (ChargeItem chargeItem : byProcedure) {
-                if (chargeItem == null || chargeItem.getId() == null) {
-                    continue;
-                }
-                if (!pendingCode.equals(chargeItem.getStatusEnum())) {
-                    continue;
-                }
-                byId.put(chargeItem.getId(), chargeItem);
-                LocalDateTime recorded = recordedByProcedureId.get(chargeItem.getProcedureId());
-                if (recorded != null) {
-                    billDateOverrideByChargeItemId.put(chargeItem.getId(), recorded);
-                }
-            }
-        }
-        if (requestIds.isEmpty()) {
-            return;
-        }
-        // 缺 procedure_id 的待结行：按 service_table + service_id 反查
-        List<ChargeItem> byRequest =
-            this.chargeItemQueryService.listPendingSettlementChargeItemsByServiceTableAndServiceIds(
-                requestTable, requestIds);
-        for (ChargeItem chargeItem : byRequest) {
-            if (chargeItem == null || chargeItem.getId() == null) {
-                continue;
-            }
-            byId.put(chargeItem.getId(), chargeItem);
-            LocalDateTime recorded = recordedByRequestId.get(chargeItem.getServiceId());
-            if (recorded != null) {
-                billDateOverrideByChargeItemId.put(chargeItem.getId(), recorded);
-            }
-        }
-    }
-
-    /**
-     * 药品待结：按 {@code occurrence_time} 窗收账单（与滚费 occurrence 轴同字段，仅收药品锚点）。
-     *
-     * <p>场景：护士/药房已入待结账，随后退药把 Procedure CANCEL 对冲，净 recorded 轴不再命中，
-     * 但 {@code ChargeItem} 仍为 {@code PENDING_SETTLEMENT}——费用明细关键字检索须能命中。</p>
-     *
-     * @param windowFrom                       日起（含）
-     * @param windowToExclusive                日止（不含）
-     * @param byId                             去重账单累积
-     * @param billDateOverrideByChargeItemId   业务时间覆盖累积
-     */
-    private void appendPendingMedicationByOccurrenceTimeWindow(
-        LocalDateTime windowFrom,
-        LocalDateTime windowToExclusive,
-        LinkedHashMap<Long, ChargeItem> byId,
-        Map<Long, LocalDateTime> billDateOverrideByChargeItemId) {
-        String pendingCode = ChargeItemStatus.PENDING_SETTLEMENT.getCode();
-        List<ChargeItem> occurrencePending =
-            this.chargeItemQueryService.listChargeItemsByOccurrenceTimeWindow(
-                windowFrom,
-                windowToExclusive,
-                null,
-                List.of(pendingCode));
-        for (ChargeItem chargeItem : occurrencePending) {
-            if (chargeItem == null || chargeItem.getId() == null) {
-                continue;
-            }
-            // 仅药品：product 定义表或 request/dispense 服务锚点
-            boolean medicationProduct =
-                TableNameConstants.MED_MEDICATION_DEFINITION.equals(chargeItem.getProductTable());
-            String serviceTable = chargeItem.getServiceTable();
-            boolean medicationService =
-                TableNameConstants.MED_MEDICATION_REQUEST.equals(serviceTable)
-                    || TableNameConstants.MED_MEDICATION_DISPENSE.equals(serviceTable);
-            if (!medicationProduct && !medicationService) {
-                continue;
-            }
-            byId.put(chargeItem.getId(), chargeItem);
-            if (chargeItem.getOccurrenceTime() != null) {
-                billDateOverrideByChargeItemId.put(chargeItem.getId(), chargeItem.getOccurrenceTime());
-            }
-        }
-    }
-
-    /**
-     * 耗材护士划价待结：按主发放展示时刻窗反查账单。
-     *
-     * @param windowFrom                       日起（含）
-     * @param windowToExclusive                日止（不含）
-     * @param byId                             去重账单累积
-     * @param billDateOverrideByChargeItemId   业务时间覆盖累积
-     */
-    private void appendPendingDevicePricingByDisplayTimeWindow(
-        LocalDateTime windowFrom,
-        LocalDateTime windowToExclusive,
-        LinkedHashMap<Long, ChargeItem> byId,
-        Map<Long, LocalDateTime> billDateOverrideByChargeItemId) {
-        Map<Long, LocalDateTime> displayByReqId =
-            this.deviceDispenseQueryService.mapPrimaryDisplayTimeByDisplayTimeWindow(
-                windowFrom, windowToExclusive);
-        if (displayByReqId.isEmpty()) {
-            return;
-        }
-        List<ChargeItem> devicePending =
-            this.chargeItemQueryService.listPendingSettlementChargeItemsByServiceTableAndServiceIds(
-                TableNameConstants.WKF_DEVICE_REQUEST, displayByReqId.keySet());
-        for (ChargeItem chargeItem : devicePending) {
-            if (chargeItem == null || chargeItem.getId() == null) {
-                continue;
-            }
-            byId.put(chargeItem.getId(), chargeItem);
-            LocalDateTime displayTime = displayByReqId.get(chargeItem.getServiceId());
-            if (displayTime != null) {
-                billDateOverrideByChargeItemId.put(chargeItem.getId(), displayTime);
             }
         }
     }
@@ -1386,10 +1392,9 @@ public class InpatientFeeDetailReportQuerySupport {
                 return new ArrayList<>(normalized);
             }
         }
-        // 缺省：已结 + 待结算均可查
+        // 缺省：仅已结（与 Mapper 空 settlementStatus → SETTLED 同口径；待结须显式传）
         List<String> defaults = new ArrayList<>();
         defaults.add(ChargeItemStatus.SETTLED.getCode());
-        defaults.add(ChargeItemStatus.PENDING_SETTLEMENT.getCode());
         return defaults;
     }
 
@@ -1496,8 +1501,8 @@ public class InpatientFeeDetailReportQuerySupport {
                 continue;
             }
             // 开立科室：按账单 requesting_org_id 收窄
-            if (query.getRequestingOrgId() != null
-                && !query.getRequestingOrgId().equals(chargeItem.getRequestingOrgId())) {
+            if (!query.resolveRequestingOrgIdsForFilter().isEmpty()
+                    && !query.resolveRequestingOrgIdsForFilter().contains(chargeItem.getRequestingOrgId())) {
                 continue;
             }
             if (feeNatureMatchedChargeItemIds != null
@@ -1532,6 +1537,9 @@ public class InpatientFeeDetailReportQuerySupport {
     /**
      * 按就诊类别收窄就诊主键集合。
      *
+     * <p>IMP/AMB 走仓储 {@code id IN + class_enum} 下推，禁止先水合窗内全部就诊再内存滤
+     * （国基十月已结 distinct 可达千级 AMB，会拖慢住院报表）。</p>
+     *
      * @param encounterIds   候选就诊
      * @param encounterClass 目标类别
      * @return 命中类别的就诊 id
@@ -1541,6 +1549,16 @@ public class InpatientFeeDetailReportQuerySupport {
         EncounterClass encounterClass) {
         if (encounterIds == null || encounterIds.isEmpty() || encounterClass == null) {
             return Set.of();
+        }
+        // Pre：住院报表主路径 — class 下推只回 IMP 主键
+        if (EncounterClass.IMP.equals(encounterClass)) {
+            return new LinkedHashSet<>(
+                this.encounterQueryService.filterInpatientImpEncounterIds(encounterIds));
+        }
+        // Pre：对称 AMB（本 Support 几乎只用 IMP；保留以免误调全量水合）
+        if (EncounterClass.AMB.equals(encounterClass)) {
+            return new LinkedHashSet<>(
+                this.encounterQueryService.filterOutpatientAmbEncounterIds(encounterIds));
         }
         List<Encounter> encounters = this.encounterQueryService.listEncounterEntitiesByIds(encounterIds);
         LinkedHashSet<Long> matched = new LinkedHashSet<>();
@@ -1751,5 +1769,85 @@ public class InpatientFeeDetailReportQuerySupport {
             }
         }
         return false;
+    }
+
+    /**
+     * 日窗一次装载住院反结源收费主键；无反结返回空集（上层零过滤成本）。
+     *
+     * <p>不按收费人收窄：反结经办人可与原结不同，漏剔会导致同日再结翻倍。</p>
+     *
+     * @param query 含 billDateFrom/To 的费用明细查询
+     * @return 反结源 chargeItemId 集合；可空查询时为空集
+     */
+    private Set<Long> loadInpatientReverseSettledSourceChargeItemIds(OutpatientFeeDetailPageQuery query) {
+        // Gate：缺查询或日窗则无法对账反结快照
+        if (query == null) {
+            return Set.of();
+        }
+        if (query.getBillDateFrom() == null || query.getBillDateTo() == null) {
+            query.setInpatientReverseSettledSourceChargeItemIds(List.of());
+            return Set.of();
+        }
+        // Pre：同请求已装载则复用，禁止汇总/分页路径重复扫 REFUNDED
+        List<Long> cached = query.getInpatientReverseSettledSourceChargeItemIds();
+        if (cached != null) {
+            if (cached.isEmpty()) {
+                return Set.of();
+            }
+            return new LinkedHashSet<>(cached);
+        }
+        Set<Long> sourceIds =
+            this.paymentReconciliationQueryService.listInpatientReverseSettledSourceChargeItemIdsByBillDateWindow(
+                query.getBillDateFrom(), query.getBillDateTo());
+        if (sourceIds == null || sourceIds.isEmpty()) {
+            query.setInpatientReverseSettledSourceChargeItemIds(List.of());
+            return Set.of();
+        }
+        query.setInpatientReverseSettledSourceChargeItemIds(new ArrayList<>(sourceIds));
+        return sourceIds;
+    }
+
+    /**
+     * 从已装载账单中剔除反结源主键（内存过滤；排除集空则原样返回）。
+     *
+     * @param chargeItems              候选账单
+     * @param reverseSettledSourceIds  反结源主键；空则不改
+     * @return 剔除后的列表
+     */
+    private List<ChargeItem> excludeReverseSettledSourceChargeItems(
+        List<ChargeItem> chargeItems,
+        Set<Long> reverseSettledSourceIds) {
+        if (chargeItems == null || chargeItems.isEmpty()) {
+            return chargeItems;
+        }
+        // 无反结 → 禁止复制列表
+        if (reverseSettledSourceIds == null || reverseSettledSourceIds.isEmpty()) {
+            return chargeItems;
+        }
+        List<ChargeItem> kept = new ArrayList<>();
+        for (ChargeItem chargeItem : chargeItems) {
+            if (chargeItem == null || chargeItem.getId() == null) {
+                continue;
+            }
+            // 命中反结源快照：历史 SETTLED 终态，费用明细不得再累加
+            if (reverseSettledSourceIds.contains(chargeItem.getId())) {
+                continue;
+            }
+            kept.add(chargeItem);
+        }
+        return kept;
+    }
+
+    /**
+     * 售价加总空值按 0（禁止把 SQL SUM 的 null 带进代数和）。
+     *
+     * @param amount 可空金额
+     * @return 非 null 金额
+     */
+    private BigDecimal nullToZeroSale(BigDecimal amount) {
+        if (amount == null) {
+            return BigDecimal.ZERO;
+        }
+        return amount;
     }
 }

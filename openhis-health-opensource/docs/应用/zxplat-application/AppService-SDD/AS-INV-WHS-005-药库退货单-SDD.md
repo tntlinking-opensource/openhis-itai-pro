@@ -45,7 +45,7 @@ com/openhis/health/application/inventory/warehouse/returntosupplier/
 
 | IF | AppService 方法 |
 |----|-----------------|
-| RT-01 | `loadReturnToSupplierFormInit` |
+| RT-01 | `loadReturnToSupplierFormInit`（`supplierOptions` 须透出 `pyStr`/`wbStr`，供前端拼音/五笔过滤） |
 | RT-02 | `pageReturnToSuppliers` |
 | RT-03 | `getReturnToSupplierDetail` |
 | RT-04 | `createReturnToSupplier` |
@@ -133,6 +133,7 @@ fillReturnToSupplierCommandPricesFromInbound（进货行 price → 命令行）
 
 | 版本 | 日期 | 变更摘要 |
 |------|------|----------|
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | v0.7 | 2026-08-12 | **WHS-RT-SDD-R-012**：IF-03 行/整单金额 + 槽价锚落库价；**R-003/011** 可退预览行额与缺价回落批号进价 |
 | v0.6 | 2026-08-11 | **WHS-RT-SDD-R-003**：本库在库叠加主档在院剩余；Prefiller 截码 `min(可退, 源库可用)`；编排权威 **AS v0.5** |
 | v0.5 | 2026-07-26 | **WHS-RT-SDD-R-010/011**：IF-02 侧栏富化 + 历史金额读侧回补；IF-04/05 进货价写价落库 |

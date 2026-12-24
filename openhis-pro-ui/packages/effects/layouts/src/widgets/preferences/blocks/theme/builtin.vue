@@ -52,15 +52,27 @@ function typeView(name: BuiltinThemeType) {
     case 'default': {
       return $t('preferences.theme.builtin.default');
     }
+    case 'french-magenta': {
+      return $t('preferences.theme.builtin.frenchMagenta');
+    }
+    case 'geek-blue': {
+      return $t('preferences.theme.builtin.geekBlue');
+    }
     case 'gray': {
       return $t('preferences.theme.builtin.gray');
     }
     case 'green': {
       return $t('preferences.theme.builtin.green');
     }
+    case 'ming-cyan': {
+      return $t('preferences.theme.builtin.mingCyan');
+    }
 
     case 'neutral': {
       return $t('preferences.theme.builtin.neutral');
+    }
+    case 'pine-green': {
+      return $t('preferences.theme.builtin.pineGreen');
     }
     case 'orange': {
       return $t('preferences.theme.builtin.orange');
@@ -70,6 +82,9 @@ function typeView(name: BuiltinThemeType) {
     }
     case 'rose': {
       return $t('preferences.theme.builtin.rose');
+    }
+    case 'sauce-purple': {
+      return $t('preferences.theme.builtin.saucePurple');
     }
     case 'sky-blue': {
       return $t('preferences.theme.builtin.skyBlue');

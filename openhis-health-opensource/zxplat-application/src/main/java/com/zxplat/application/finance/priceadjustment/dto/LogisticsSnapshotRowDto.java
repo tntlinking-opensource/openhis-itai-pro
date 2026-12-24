@@ -25,12 +25,21 @@ public class LogisticsSnapshotRowDto {
     @Schema(description = "项目定义主键")
     private Long itemId;
 
+    /** 库位主键；有可用库存时非空。 */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "库位主键")
+    private Long locationId;
+
+    /** 库房/药房展示名。 */
+    @Schema(description = "库房名称")
+    private String locationName;
+
     /** 批号。 */
     @Schema(description = "批号")
     private String lotNumber;
 
-    /** 聚合数量。 */
-    @Schema(description = "聚合数量")
+    /** 本库本批包装量。 */
+    @Schema(description = "本库本批包装量")
     private BigDecimal quantity;
 
     /** 调前进价。 */

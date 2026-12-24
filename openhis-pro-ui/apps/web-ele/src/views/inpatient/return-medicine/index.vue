@@ -10,25 +10,20 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import { useDebounceFn } from '@vueuse/core';
 import dayjs from 'dayjs';
-import { ElMessage, ElMessageBox, ElOption, ElSelect } from 'element-plus';
-
-import { getChargeTypeListApi } from '#/api/core/common';
+import { ElMessage, ElMessageBox } from 'element-plus';
 
 import {
   httpConfirmInpatientMedicineReturn,
+  httpRejectInpatientMedicineReturn,
   httpGetInpatientReturnMedicineDetail,
   httpLoadInpatientReturnMedicineInit,
   httpPageInpatientReturnPatientQueue,
 } from '#/api/inpatient-pharmacy-return-medicine/inpatient-pharmacy-return-medicine.http';
 import StationTriPaneLayout from '#/components/layouts/station-tri-pane-layout.vue';
-import {
-  filterInsuranceChargeTypes,
-  resolveDefaultInsuranceBusNo,
-  type ChargeType,
-} from '#/chs/constants/insurance-contract';
 import { MSFX_HIS_SCENE } from '#/msfx/constants';
 import { parseListItemsFromApiData } from '#/utils/api/unwrap-list-response';
 import { parsePagedRowsFromApiData } from '#/utils/api/unwrap-paged-response';
+import { getDateRangeQuick } from '#/utils/format/date-range-quick';
 import { preserveApiIdForRequest } from '#/utils/format/preserve-api-id';
 import {
   readInpatientReturnAutoPrintPreference,
@@ -40,6 +35,7 @@ import { PRINT_SCENARIO, print } from '#/utils/print/runtime';
 import InpatientReturnMedicineDetailCenter from './components/inpatient-return-medicine-detail-center.vue';
 import InpatientReturnMedicineQueuePanel from './components/inpatient-return-medicine-queue-panel.vue';
 import {
+  groupInpatientReturnRowsByApplyDay,
   mapApiOptionItems,
   mapInpatientReturnDetailRowToUi,
   mapInpatientReturnPatientRowToQueuePatient,
@@ -53,6 +49,17 @@ const keyword = ref('');
 const queueScope = ref<'completed' | 'pending'>('pending');
 const selectedPatientId = ref<null | string>(null);
 const selectedWardId = ref<string | undefined>(undefined);
+
+/** 左侧患者队列：默认近 15 天申请退药时段，避免全量在院患者列出 */
+const defaultQueueDateRange = (): [string, string] =>
+  getDateRangeQuick({ strategy: 'rolling-days', spanDays: 15 });
+const queueDateRange = ref<[string, string] | null>(defaultQueueDateRange());
+
+/**
+ * 右侧明细申请日筛选；默认 null=在院期间全部。
+ * 与左侧队列日期独立；仅收窄当前患者展示与打印。
+ */
+const detailDateRange = ref<[string, string] | null>(null);
 
 const detailCenterRef = ref<InstanceType<typeof InpatientReturnMedicineDetailCenter> | null>(null);
 
@@ -73,8 +80,6 @@ const submitLoading = ref(false);
 const printLoading = ref(false);
 /** 确认退药成功后是否自动打印本次退药单（按登录用户缓存在本机）。 */
 const autoPrintEnabled = ref(readInpatientReturnAutoPrintPreference());
-const insuranceContractBusNo = ref<string>();
-const insuranceChargeTypeOptions = ref<ChargeType[]>([]);
 
 const selectedPatient = computed(() => {
   const id = selectedPatientId.value;
@@ -95,19 +100,33 @@ async function loadPageInit() {
   }
 }
 
-/** 按 Tab、病区与关键字拉取退药患者队列 */
+/** 按 Tab、病区、关键字与申请退药时段拉取退药患者队列 */
 async function reloadQueue() {
   queueLoading.value = true;
   try {
+    const range = queueDateRange.value;
+    if (!range?.[0] || !range?.[1]) {
+      queuePatients.value = [];
+      return;
+    }
+    const [startDay, endDay] = range;
     const res = await httpPageInpatientReturnPatientQueue({
       wardId: preserveApiIdForRequest(selectedWardId.value) ?? undefined,
       queueTab: queueTab.value,
       keyword: keyword.value.trim() || undefined,
+      startDate: `${startDay} 00:00:00`,
+      endDate: `${endDay} 23:59:59`,
       pageNo: 1,
       pageSize: 50,
     });
     const { content: rows } = parsePagedRowsFromApiData(res);
-    queuePatients.value = rows.map((r) => mapInpatientReturnPatientRowToQueuePatient(r));
+    const next = rows.map((r) => mapInpatientReturnPatientRowToQueuePatient(r));
+    queuePatients.value = next;
+    // 队列刷新后：当前人仍在列表则同步重拉右侧明细（避免只刷左侧、明细卡旧）
+    const enc = selectedPatientId.value;
+    if (enc && next.some((p) => p.id === enc)) {
+      await reloadDetail();
+    }
   } catch {
     queuePatients.value = [];
   } finally {
@@ -119,7 +138,10 @@ const debouncedReloadQueue = useDebounceFn(() => {
   void reloadQueue();
 }, 400);
 
-/** 查询当前就诊药品退药明细 */
+/**
+ * 查询当前就诊药品退药明细。
+ * 后端按申请日+药品 id+批号+单价汇总；前端再按申请日分块展示。
+ */
 async function reloadDetail() {
   const enc = selectedPatientId.value;
   if (!enc) {
@@ -151,6 +173,8 @@ watch(queuePatients, (list) => {
 });
 
 watch([selectedPatientId, queueScope], () => {
+  // 换患者/Tab 时右侧明细日筛选回到「在院期间」
+  detailDateRange.value = null;
   void reloadDetail();
 });
 
@@ -161,6 +185,11 @@ watch([queueScope, selectedWardId], () => {
 watch(keyword, () => {
   debouncedReloadQueue();
 });
+
+/** 左侧申请退药时段变更：重新拉患者队列 */
+function handleQueueDateRangeChange(_range: [string, string] | null) {
+  void reloadQueue();
+}
 
 /** 自动打印开关变更：写入本机缓存，并提示开/关后的退药行为 */
 watch(autoPrintEnabled, (enabled) => {
@@ -177,22 +206,72 @@ watch(queueScope, () => {
   detailRows.value = [];
 });
 
-/** 选中左侧患者卡片 */
-function handleQueueCardSelect(patient: { id: string }) {
-  selectedPatientId.value = patient.id;
-  void reloadDetail();
-}
-
-/** 勾选行 → 提交 items（仅 dispenseId） */
-function buildSubmitItems() {
-  const selected = detailCenterRef.value?.getSelectedDetailRows() ?? [];
-  return selected.map((row) => ({
-    dispenseId: preserveApiIdForRequest(row.dispenseId) ?? row.dispenseId,
-  }));
+/** 选中左侧患者卡片；再点同一人仍强制重拉明细（selectedPatientId 不变时 watch 不触发） */
+async function handleQueueCardSelect(patient: { id: string }) {
+  const id = patient.id;
+  if (selectedPatientId.value === id) {
+    await reloadDetail();
+    return;
+  }
+  selectedPatientId.value = id;
 }
 
 /**
- * 打印当前患者一张退药单。
+ * 勾选汇总行 → 展开组内全部 dispenseIds 提交确认退药。
+ * 输入框与明细上的码一致时不提交 traceNo，避免把合并码覆盖到每一行。
+ * 禁止只提交代表行 dispenseId，否则同组其余待退行不会入账。
+ */
+function buildSubmitItems() {
+  const selected = detailCenterRef.value?.getSelectedDetailRows() ?? [];
+  const items: { dispenseId: string; traceNo?: string }[] = [];
+  const seen = new Set<string>();
+  const traceMap = detailCenterRef.value?.getReturnTraceByDispenseId() ?? {};
+  for (const row of selected) {
+    const ids = row.dispenseIds?.length ? row.dispenseIds : [row.dispenseId];
+    const rowKey = preserveApiIdForRequest(row.dispenseId) ?? row.dispenseId;
+    const edited = String(traceMap[rowKey] ?? '').trim();
+    const shown = String(row.traceNo ?? '').trim();
+    // 输入框没改：不提交码，组内每一行沿用自己发药时的码。改过才覆盖整组。
+    let submitTrace: string | undefined;
+    if (edited && edited !== '—' && edited !== shown) {
+      submitTrace = edited;
+    }
+    for (const rawId of ids) {
+      const id = preserveApiIdForRequest(rawId) ?? rawId;
+      if (!id || seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      items.push({
+        dispenseId: id,
+        traceNo: submitTrace,
+      });
+    }
+  }
+  return items;
+}
+
+/**
+ * 右侧明细申请日筛选文案（打印表头）；空区间表示在院期间未筛。
+ */
+function resolveApplyRangeTextForPrint(): string {
+  const range = detailDateRange.value;
+  if (!range?.[0] || !range?.[1]) {
+    return '';
+  }
+  const startDay = String(range[0]).trim();
+  const endDay = String(range[1]).trim();
+  if (!startDay || !endDay) {
+    return '';
+  }
+  if (startDay === endDay) {
+    return startDay;
+  }
+  return `${startDay} 至 ${endDay}`;
+}
+
+/**
+ * 打印当前患者一张退药单（明细与右侧申请日筛选同源；列与页面明细对齐）。
  * @param rows 待打明细
  * @param options.background 自动打印时失败不打断退药成功
  * @param options.refunded 确认退药后打单，状态展示为已退药
@@ -220,9 +299,31 @@ async function printReturnSlip(
   const age = patient.ageLabel.trim();
   const genderAgeText = [gender, age].filter((part) => part && part !== '—').join(' / ');
   const statusText = options?.refunded ? '已退药' : patient.refundEnumText;
+  const applyRangeText = resolveApplyRangeTextForPrint();
+  // 按申请日排序后扁平打印；申请日走列字段，不插分隔假行
+  const dayBlocks = groupInpatientReturnRowsByApplyDay(rows).map((block) => ({
+    dayKey: block.dayKey,
+    dayTitle: block.dayKey === 'empty' ? '申请退药 日期未知' : `申请退药 ${block.title}`,
+    drugRows: block.rows.map((row) => ({
+      seqText: '',
+      itemBusNo: row.itemBusNo === '—' ? '' : row.itemBusNo,
+      drugName: row.itemName,
+      lotNumber: row.lotNumber === '—' ? '' : row.lotNumber,
+      quantityText: row.quantity,
+      unitText: row.unitText === '—' ? '' : row.unitText,
+      unitPriceText: row.unitPriceText === '—' ? '' : row.unitPriceText,
+      totalPriceText: row.totalPriceText === '—' ? '' : row.totalPriceText,
+      doctorName: row.doctorName === '—' ? '' : row.doctorName,
+      applicantName: row.applicantName === '—' ? '' : row.applicantName,
+      applyDayText: row.applyDayKey && row.applyDayKey !== 'empty' ? row.applyDayKey : '',
+      statusText: options?.refunded ? '已退药' : row.refundEnumText,
+    })),
+  }));
   const result = await print({
     scenarioCode: PRINT_SCENARIO.ipReturnMedicinePrint,
-    jobName: `住院退药单-${patient.patientName}`,
+    jobName: applyRangeText
+      ? `住院退药单-${patient.patientName}-${applyRangeText}`
+      : `住院退药单-${patient.patientName}`,
     background: options?.background === true,
     source: {
       hospitalName: resolvePrintHospitalName(),
@@ -235,36 +336,35 @@ async function printReturnSlip(
       feeNatureText: patient.feeNatureLabel?.trim() || '自费',
       statusText,
       printedAtText: dayjs().format('YYYY-MM-DD HH:mm'),
-      drugRows: rows.map((row, index) => ({
-        seqText: String(index + 1),
-        drugName: row.itemName,
-        lotNumber: row.lotNumber,
-        quantityText: row.quantity,
-        unitText: row.unitText,
-        doctorName: row.doctorName,
-        statusText: options?.refunded ? '已退药' : row.refundEnumText,
-      })),
+      applyRangeText,
+      dayBlocks,
     },
     bizRef: {
       encounterId: patient.id,
       hospitalizationNo: patient.hospitalizationNo,
       refundStatus: options?.refunded ? 'REFUNDED' : refundQueueStatus.value,
+      applyRangeText: applyRangeText || undefined,
     },
   });
   return result.ok;
 }
 
-/** 当前患者一张退药单：待退药打勾选行，已退药打当前列表 */
+/**
+ * 当前患者一张退药单：
+ * 待退药打勾选行（勾选仅来自右侧可见日块）；已退药打右侧筛选后的可见列表。
+ */
 async function handlePrintReturn() {
   const rows =
     refundQueueStatus.value === 'PENDING_REFUND'
       ? (detailCenterRef.value?.getSelectedDetailRows() ?? [])
-      : detailRows.value;
+      : (detailCenterRef.value?.getVisibleDetailRows() ?? detailRows.value);
   printLoading.value = true;
   try {
     const ok = await printReturnSlip(rows);
     if (ok) {
-      ElMessage.success('退药单已发送打印');
+      ElMessage.success(
+        detailDateRange.value ? '已按所选申请日发送退药单打印' : '退药单已发送打印',
+      );
     }
   } finally {
     printLoading.value = false;
@@ -272,7 +372,8 @@ async function handlePrintReturn() {
 }
 
 /**
- * 确认退药成功后按开关自动打印本次退药单。
+ * 确认退药成功后按开关自动打印。
+ * 默认只打「申请退药日=当日」的本次确认行，禁止默认打在院期间全部。
  * 打印失败只软提示，不回滚已成功退药。
  */
 async function tryAutoPrintReturn(rows: InpatientReturnMedicineDetailRow[]): Promise<void> {
@@ -283,15 +384,26 @@ async function tryAutoPrintReturn(rows: InpatientReturnMedicineDetailRow[]): Pro
     ElMessage.warning('退药成功，但未找到可自动打印的退药明细');
     return;
   }
+  const today = dayjs().format('YYYY-MM-DD');
+  const todayRows = rows.filter((row) => row.applyDayKey === today);
+  if (todayRows.length === 0) {
+    ElMessage.info('退药成功；本次确认无当日申请退药明细，已跳过自动打印（可手工按日筛选后打印）');
+    return;
+  }
+  // 自动打印强制当日范围文案，避免表头落成「在院期间」
+  const prevRange = detailDateRange.value;
+  detailDateRange.value = [today, today];
   try {
-    const ok = await printReturnSlip(rows, { background: true, refunded: true });
+    const ok = await printReturnSlip(todayRows, { background: true, refunded: true });
     if (ok) {
-      ElMessage.success('已自动打印退药单');
+      ElMessage.success(`已自动打印当日（${today}）退药单`);
       return;
     }
     ElMessage.warning('退药成功，但退药单未自动打印，请稍后手工打印');
   } catch {
     ElMessage.warning('退药成功，但退药单未自动打印，请稍后手工打印');
+  } finally {
+    detailDateRange.value = prevRange;
   }
 }
 
@@ -314,7 +426,6 @@ async function handleConfirmReturn() {
   try {
     const res = await httpConfirmInpatientMedicineReturn({
       items,
-      contractBusNo: insuranceContractBusNo.value,
     });
     const message = res.message?.trim() || '退药成功';
     if (message.includes('EX-OPP-207')) {
@@ -335,17 +446,53 @@ async function handleConfirmReturn() {
   }
 }
 
+/**
+ * 驳回所选待退药。原因必填。驳回后不退库存，护士站退药列表回显已驳回。
+ */
+async function handleRejectReturn() {
+  const items = buildSubmitItems();
+  if (items.length === 0) {
+    ElMessage.warning('请先勾选待退药明细');
+    return;
+  }
+  let rejectReasonText = '';
+  try {
+    const result = await ElMessageBox.prompt('请填写驳回原因', '驳回退药', {
+      confirmButtonText: '驳回',
+      cancelButtonText: '取消',
+      inputType: 'textarea',
+      inputValidator: (value) => {
+        if (value == null || value.trim() === '') {
+          return '请填写驳回原因';
+        }
+        return true;
+      },
+    });
+    rejectReasonText = result.value.trim();
+  } catch {
+    return;
+  }
+  submitLoading.value = true;
+  try {
+    const res = await httpRejectInpatientMedicineReturn({
+      items,
+      rejectReasonText,
+    });
+    ElMessage.success(res.message?.trim() || '已驳回退药');
+    await reloadDetail();
+    await reloadQueue();
+    await nextTick(() => {
+      detailCenterRef.value?.clearDetailSelection();
+    });
+  } catch {
+    /* 拦截器提示 */
+  } finally {
+    submitLoading.value = false;
+  }
+}
+
 onMounted(async () => {
   await loadPageInit();
-  try {
-    const chargeTypes = await getChargeTypeListApi();
-    const eligible = filterInsuranceChargeTypes(chargeTypes);
-    insuranceChargeTypeOptions.value = eligible;
-    insuranceContractBusNo.value = resolveDefaultInsuranceBusNo(eligible);
-  } catch {
-    insuranceContractBusNo.value = undefined;
-    insuranceChargeTypeOptions.value = [];
-  }
   await reloadQueue();
 });
 </script>
@@ -365,37 +512,17 @@ onMounted(async () => {
     >
       <template #left>
         <div class="flex h-full min-h-0 flex-col">
-          <div
-            v-if="insuranceChargeTypeOptions.length > 0"
-            class="border-b border-solid border-[var(--el-border-color-lighter)] px-2 pb-2"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <span class="shrink-0 text-xs text-[var(--el-text-color-secondary)]">医保契约</span>
-              <ElSelect
-                v-model="insuranceContractBusNo"
-                class="!min-w-0 flex-1"
-                placeholder="请选择医保契约"
-                filterable
-                clearable
-              >
-                <ElOption
-                  v-for="item in insuranceChargeTypeOptions"
-                  :key="item.busNo"
-                  :label="item.busNo ? `${item.label}（${item.busNo}）` : item.label"
-                  :value="item.busNo"
-                />
-              </ElSelect>
-            </div>
-          </div>
           <div class="min-h-0 flex-1 overflow-hidden">
             <InpatientReturnMedicineQueuePanel
               v-model:keyword="keyword"
+              v-model:queue-date-range="queueDateRange"
               v-model:queue-scope="queueScope"
               v-model:selected-ward-id="selectedWardId"
               :filtered-patients="queuePatients"
               :loading-queue="queueLoading"
               :selected-patient-id="selectedPatientId"
               :ward-options="wardOptions"
+              @queue-date-range-change="handleQueueDateRangeChange"
               @refresh="reloadQueue"
               @select-patient="handleQueueCardSelect"
             />
@@ -407,6 +534,7 @@ onMounted(async () => {
         <InpatientReturnMedicineDetailCenter
           ref="detailCenterRef"
           v-model:auto-print-enabled="autoPrintEnabled"
+          v-model:detail-date-range="detailDateRange"
           :action-disabled="submitLoading"
           :detail-loading="detailLoading"
           :detail-rows="detailRows"
@@ -415,6 +543,7 @@ onMounted(async () => {
           :selected-patient="selectedPatient"
           :msfx-his-scene="MSFX_HIS_SCENE.IP_RETURN"
           @confirm-return="handleConfirmReturn"
+          @reject-return="handleRejectReturn"
           @print-return="handlePrintReturn"
         />
       </template>

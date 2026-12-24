@@ -12,7 +12,7 @@ public final class GroupRosterImportConstants {
     private GroupRosterImportConstants() {
     }
 
-    public static final String TEMPLATE_VERSION = "v1.0";
+    public static final String TEMPLATE_VERSION = "v1.1";
     public static final String XLSX_CONTENT_TYPE =
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     public static final int MAX_DATA_ROWS = 5000;
@@ -40,9 +40,9 @@ public final class GroupRosterImportConstants {
         "团检名册导入模板_企事业_" + TEMPLATE_VERSION + ".xlsx";
 
     public static final String[] STUDENT_EXAMPLE =
-        {"张三（示例）", "男", "", "13800138000", "20240001", "一年级1班"};
+        {"张三（示例）", "男", "", "13800138000", "20240001", "一年级1班", "A组", ""};
     public static final String[] STAFF_EXAMPLE =
-        {"李四（示例）", "女", "", "13900139000", "T10001", "技术部"};
+        {"李四（示例）", "女", "", "13900139000", "T10001", "技术部", "A组", ""};
     public static final String[] ENTERPRISE_EXAMPLE =
-        {"王五（示例）", "男", "", "13700137000", "E10001", "综合部"};
+        {"王五（示例）", "男", "", "13700137000", "E10001", "综合部", "A组", ""};
 }

@@ -37,6 +37,11 @@ public class AllocateAndDecreaseCommand extends BatchCommand<AllocateAndDecrease
         /** 发放库房库位主键；可空表示不收窄库位（发药路径须非空）。 */
         private Long locationId;
         /**
+         * 货位主键（形态 STORE）。
+         * <p>非空：仅扣该货位账面（库房写操作已选货位）。空：不按货位收窄，可在同库跨货位 FEFO（发药默认路径）。</p>
+         */
+        private Long locationStoreId;
+        /**
          * 批号；非空时仅在该批号的可用账面行间 FEFO 拆分扣减（同批多供应商）。
          * <p>空或空白：不按批号收窄，跨批号 FEFO（无批号发药路径）。</p>
          */

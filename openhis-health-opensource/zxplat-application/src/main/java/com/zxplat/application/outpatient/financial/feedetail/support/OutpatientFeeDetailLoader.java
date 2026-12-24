@@ -287,6 +287,8 @@ public class OutpatientFeeDetailLoader {
         LinkedHashSet<Long> filteredChargeItemIds = new LinkedHashSet<>();
         LinkedHashSet<Long> filteredEncounterIds = new LinkedHashSet<>();
         List<OutpatientFeeDetailChargePaymentLinkQueryModel> filteredLinks = new ArrayList<>();
+        // 开立科室多选：循环外解析一次，按账单 requesting_org_id IN 收窄
+        List<Long> requestingOrgIdsForFilter = query.resolveRequestingOrgIdsForFilter();
         // 逐条关联套用 BR-OP-FDT-002/007/008：状态、就诊、项目名 AND 编码、细分类、费用性质
         for (OutpatientFeeDetailChargePaymentLinkQueryModel link : paymentChargeItemLinks) {
             if (link == null || link.getChargeItemId() == null) {
@@ -308,9 +310,8 @@ public class OutpatientFeeDetailLoader {
                 // 患者关键字等未命中时剔除
                 continue;
             }
-            // 开立科室：按账单 requesting_org_id 收窄（与就诊挂号科室分离）
-            if (query.getRequestingOrgId() != null
-                && !query.getRequestingOrgId().equals(chargeItem.getRequestingOrgId())) {
+            if (!requestingOrgIdsForFilter.isEmpty()
+                && !requestingOrgIdsForFilter.contains(chargeItem.getRequestingOrgId())) {
                 continue;
             }
             // 费用性质：仅保留挂账账户 contract_no 命中的收费行

@@ -21,7 +21,8 @@ import java.util.List;
 /**
  * 住院药房发药患者队列：跨聚合读编排（B.6.1.3），预解析队列可见就诊收窄后委托 {@link MedicationDispenseQueryService}。
  *
- * <p>可见就诊含在院与出院轨（PENDING/COMPLETED/DISCHARGED），与 AS-IP-PHA-001 BR-IPP-001 对齐。</p>
+ * <p>可见就诊含在院与出院轨（PENDING/COMPLETED/DISCHARGED）；可选日期窗按入院 {@code start_time}
+ *（AS-IP-PHA-001 BR-IPP-001），不按发放行 {@code status_changed_time}。</p>
  */
 @Component("inpatientPharmacyEncounterQueueLoader")
 @RequiredArgsConstructor
@@ -35,7 +36,7 @@ public class PharmacyEncounterQueueLoader {
     /**
      * 住院发药队列：分页返回存在药品发放事实且队列可见的就诊主键。
      *
-     * @param query 库房、病区、关键字等
+     * @param query 库房、病区、关键字、可选入院日窗等
      * @return 就诊主键页
      */
     public Page<Long> pageEncounterIdsForInpatientPharmacyPending(InpatientPharmacyPendingEncounterPageQuery query) {
@@ -46,8 +47,13 @@ public class PharmacyEncounterQueueLoader {
         if (query.getWardId() != null) {
             bedIdsUnderWard = this.locationQueryService.listActiveBedIdsUnderWard(query.getWardId());
         }
+        // Pre：在院+出院轨可见集合，再按入院日窗 / 关键字收窄
         List<Long> scope = this.encounterQueryService.listInpatientInHospitalEncounterIds(
             query.getWardId(), bedIdsUnderWard);
+        if (query.getStartDate() != null || query.getEndDate() != null) {
+            scope = this.encounterQueryService.filterEncounterIdsByAdmissionStartTimeWindow(
+                scope, query.getStartDate(), query.getEndDate());
+        }
         if (StringUtils.isNotEmpty(query.getKeyword())) {
             scope = this.intersectEncounterIds(scope, this.resolveInpatientEncounterIdsByKeyword(query.getKeyword()));
         }

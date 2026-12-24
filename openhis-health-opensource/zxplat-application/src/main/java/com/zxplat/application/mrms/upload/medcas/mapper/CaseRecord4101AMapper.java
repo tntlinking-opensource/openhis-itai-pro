@@ -47,15 +47,21 @@ import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
  * 病案首页 → 医保 4101A {@link MedcasSettleListPayload} 映射。
  *
  * <p>组装规范必填与条件必填字段；ICU/输血有行则上送，无则空数组（对齐老 IN_HOS_*）。
- * 护理四天 null→{@code "0"}；{@code bill_code} 无博思批次码时按发票号/流水/住院号/病案号兜底；
+ * 护理四天 null→{@code "0"}；无电子票时 {@code bill_no} 对齐老 {@code ifnull(INVOICE_NO,ZY_NO)}
+ * （住院号再病案号）；{@code bill_code} 无批次码时按票号/流水/住院号/病案号兜底；
  * {@code ntly}/{@code prfs} 空默认 {@code 01}/{@code 90}；{@code days_rinp_flag_31} 空默认 {@code 1}
  * （对齐老 {@code HAS_PLAN31} null→1）；{@code hi_paymtd} 由 {@code psn_setlway} 映射（本院固定 01→1）；
- * {@code chfpdr_code}←主治 {@code Practitioner.ybNo}；手术 {@code anst_way} 空默认 {@code 9}。
+ * {@code chfpdr_code}←主治 {@code Practitioner.ybNo}；手术 {@code anst_way} 空默认 {@code 9}；
+ * 手术 {@code oper_dr_code}/{@code anst_dr_code}：行上有码优先，空则按术者/麻醉医师姓名
+ * 批量回落 {@code Practitioner.ybNo}（首页下拉只落姓名）。
  * 诊断 {@code adm_cond_type} 空默认 {@code "2"}（对齐老 {@code ifnull(IN_ILL_STATUS,'2')}）。
  * {@code diseinfo} <strong>仅出院诊断</strong>（等价老 {@code SERVICE_TYPE=2} 上传源）；
  * {@code diag_type} 1 西医 / 2 中医主病 / 3 中医主证；主诊按西医/中医各组首条重排
  * （对齐老 {@code sendDrgDiagnose}）；{@code diag_code} 优先医保码，无对照回落落库码
- * （对齐老 {@code ifnull(DRG_CODE,YB_CODE,icd10)}，本院库 DRG 恒空）。</p>
+ * （对齐老 {@code ifnull(DRG_CODE,YB_CODE,icd10)}，本院库 DRG 恒空）。
+ * {@code setlinfo.wm_dise_code}：首页落库多为国临码，出站须经 {@link MedcasDualCodeResolveSupport}
+ * 对成医保码；有值未对码则组装期阻断（禁止国临顶替，避免结算中心拒收）。
+ * 中医门急诊码 {@code tcm_dise_code} 不对国临→医保，原样上送。</p>
  */
 @Component
 @RequiredArgsConstructor
@@ -123,8 +129,10 @@ public class CaseRecord4101AMapper {
                 homepage.getAdmCatyCode(), "adm_dept_codg"));
         setl.setAdmDeptName(trimToNull(homepage.getAdmCatyName()));
         setl.setOtpWmDise(trimToNull(homepage.getOtpWmDise()));
-        setl.setWmDiseCode(trimToNull(homepage.getWmDiseCode()));
+        // 门急诊西医码：落库国临 → 出站医保（省平台校验 wm_dise_code，禁国临顶替）
+        setl.setWmDiseCode(resolveWmDiseOutbound(homepage.getWmDiseCode(), homepage.getOtpWmDise()));
         setl.setOtpTcmDise(trimToNull(homepage.getOtpTcmDise()));
+        // 中医门急诊码：目录自身编码，不对国临→医保
         setl.setTcmDiseCode(trimToNull(homepage.getTcmDiseCode()));
         // 护理四天：对齐老 SQL ifnull(...,0)，空不上送会卡 4101A Gate
         setl.setSpgaNurscareDays(intTextOrZero(homepage.getSpgaNurscareDays()));
@@ -135,7 +143,11 @@ public class CaseRecord4101AMapper {
         setl.setBillCode(trimToNull(insCtx.getBillCode()));
         setl.setBillNo(trimToNull(insCtx.getBillNo()));
         setl.setBizSn(trimToNull(insCtx.getBizSn()));
-        // bill_code 仍空：对齐老 ifnull(..., ZY_NO) — 发票号 → 流水 → 住院号 → 病案号
+        // 无电子票号：对齐老 ifnull(INVOICE_NO, ZY_NO)，住院号再病案号
+        if (trimToNull(setl.getBillNo()) == null) {
+            setl.setBillNo(firstNonBlank(record.getIptNo(), record.getMedcasno()));
+        }
+        // bill_code 仍空：对齐老 ifnull(ifnull(billBatchCode, INVOICE_NO), ZY_NO)
         if (trimToNull(setl.getBillCode()) == null) {
             setl.setBillCode(firstNonBlank(
                     setl.getBillNo(), setl.getBizSn(), record.getIptNo(), record.getMedcasno()));
@@ -169,6 +181,36 @@ public class CaseRecord4101AMapper {
         payload.setIcuinfo(buildIcuinfo(icus));
         payload.setBldinfo(buildBldinfo(blds));
         return payload;
+    }
+
+    /**
+     * 4101A {@code setlinfo.wm_dise_code} 出站：西医须目录医保码，禁止国临顶替。
+     *
+     * <p>首页 {@code wm_dise_code} 存国临/目录码；省结算中心按医保诊断字典校验本字段，
+     * 直接透传国临会报「未查询到西医诊断编码」。空值不上送（规范条件字段）。</p>
+     *
+     * @param clinicCode 首页门急诊西医诊断编码（多为国临）
+     * @param displayName 门急诊西医诊断名称（报错展示）
+     * @return 医保出站码；入参空则 null
+     */
+    private String resolveWmDiseOutbound(String clinicCode, String displayName) {
+        String clinic = trimToNull(clinicCode);
+        // 业务分支：首页未填门急诊西医码 → 不上送该字段
+        if (clinic == null) {
+            return null;
+        }
+        Map<String, MedcasDualCodeResolveResult> dual =
+                medcasDualCodeResolveSupport.resolveDiagnosisBatch(List.of(clinic));
+        Map<String, String> kindByCode =
+                conditionDefinitionQueryService.mapDiagnosisKindByConditionCodes(List.of(clinic));
+        String hint = clinic;
+        String name = trimToNull(displayName);
+        // 报错附名称，便于病案室在目录对码
+        if (name != null) {
+            hint = clinic + " " + name;
+        }
+        // 西医未对码在此阻断；中医码误入本字段时按目录 kind 原样回传
+        return medcasDualCodeResolveSupport.requireDiagnosisOutbound(dual, kindByCode, clinic, hint);
     }
 
     /**
@@ -406,7 +448,9 @@ public class CaseRecord4101AMapper {
     /**
      * 手术子表 → 4101A oprninfo（与 4401 同口径：同一条 PD 上的 yb_no；空列表→{@code []}）。
      *
-     * <p>首页存国临；出站读该条手术目录 {@code yb_no}。国临空或 yb_no 空则整单失败（EX-MRMS-UP-OP-201/202）。</p>
+     * <p>首页存国临；出站读该条手术目录 {@code yb_no}。国临空或 yb_no 空则整单失败（EX-MRMS-UP-OP-201/202）。
+     * 术者/麻醉医师码：行上已有优先；空则按姓名批量回落 {@code Practitioner.ybNo}
+     *（对齐交付清单 4.4.3；{@code Upload4101AValidator} 要求 {@code oper_dr_code} 非空）。</p>
      *
      * @param rows 手术行
      * @return oprninfo
@@ -419,15 +463,33 @@ public class CaseRecord4101AMapper {
         List<HomepageProcedure> sorted = new ArrayList<>(rows);
         sorted.sort(Comparator.comparing(HomepageProcedure::getSortNo));
         Set<String> clinicCodes = new LinkedHashSet<>();
+        Set<String> doctorNamesNeedingYb = new LinkedHashSet<>();
         for (HomepageProcedure row : sorted) {
             String clinic = trimToNull(row.getOprnOprtCode());
             // 仅收集非空国临码以便按同一条 PD 取 yb_no；空码行在下方抛 EX-202
             if (clinic != null) {
                 clinicCodes.add(clinic);
             }
+            // 行上无术者码但有姓名：待批量回落主数据 yb_no
+            if (trimToNull(row.getOperDrCode()) == null) {
+                String operName = trimToNull(row.getOperDrName());
+                if (operName != null) {
+                    doctorNamesNeedingYb.add(operName);
+                }
+            }
+            // 行上无麻醉医师码但有姓名：同上回落（规范非强制，有则上送）
+            if (trimToNull(row.getAnstDrCode()) == null) {
+                String anstName = trimToNull(row.getAnstDrName());
+                if (anstName != null) {
+                    doctorNamesNeedingYb.add(anstName);
+                }
+            }
         }
         Map<String, MedcasDualCodeResolveResult> dualByClinic =
                 medcasDualCodeResolveSupport.resolveProcedureBatch(clinicCodes);
+        // Pre：一次按姓名批量取医保医师码，避免按行 N+1
+        Map<String, String> ybNoByDoctorName =
+                practitionerQueryService.mapYbNoByExactNames(doctorNamesNeedingYb);
         List<MedcasSettleListOprnInfo> result = new ArrayList<>();
         for (HomepageProcedure row : sorted) {
             String clinicCode = trimToNull(row.getOprnOprtCode());
@@ -459,12 +521,42 @@ public class CaseRecord4101AMapper {
                 anstWay = "9";
             }
             item.setAnstWay(anstWay);
-            item.setOperDrCode(trimToNull(row.getOperDrCode()));
-            item.setAnstDrCode(trimToNull(row.getAnstDrCode()));
+            item.setOperDrCode(resolveProcedureDoctorYbCode(
+                    row.getOperDrCode(), row.getOperDrName(), ybNoByDoctorName));
+            item.setAnstDrCode(resolveProcedureDoctorYbCode(
+                    row.getAnstDrCode(), row.getAnstDrName(), ybNoByDoctorName));
             item.setOprnOprtBegntime(formatDate(row.getOprnDate()));
             result.add(item);
         }
         return result;
+    }
+
+    /**
+     * 手术行医师医保码：行上已有优先，否则按姓名从批量 Map 回落。
+     *
+     * <p>首页下拉只落姓名时 {@code *_dr_code} 常空；主数据已维护 {@code yb_no} 则出站可补齐，
+     * 避免 {@code Upload4101AValidator} 误报「缺术者医师代码」。</p>
+     *
+     * @param rowCode           手术行已存医保医师码
+     * @param doctorName        术者或麻醉医师姓名
+     * @param ybNoByDoctorName  姓名 → {@code Practitioner.ybNo}（批量预取）
+     * @return 非空医保医师码；行与主数据皆无则 null（交给 Validator）
+     */
+    private String resolveProcedureDoctorYbCode(
+            String rowCode, String doctorName, Map<String, String> ybNoByDoctorName) {
+        String existing = trimToNull(rowCode);
+        // 行上已有码：直接上送，不二次查主数据
+        if (existing != null) {
+            return existing;
+        }
+        String name = trimToNull(doctorName);
+        if (name == null) {
+            return null;
+        }
+        if (ybNoByDoctorName == null || ybNoByDoctorName.isEmpty()) {
+            return null;
+        }
+        return trimToNull(ybNoByDoctorName.get(name));
     }
 
     /**
@@ -607,7 +699,7 @@ public class CaseRecord4101AMapper {
     }
 
     /**
-     * 取首个非空白文本（4101A bill_code 末档兜底链）。
+     * 取首个非空白文本（4101A 票据号末档兜底链）。
      *
      * @param candidates 候选值，按优先级从左到右
      * @return 首个非空；皆空则 null

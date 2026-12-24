@@ -40,6 +40,12 @@ public class UpdateDeptIssueReturnRequest {
     @Schema(description = "科室药房 purposeLocationId", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long purposeLocationId;
 
+    /**
+     * 科室药房货位主键；该药房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位。
+     */
+    @Schema(description = "目的货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 明细行 lines。 */
     @NotEmpty(message = "明细不能为空")
     @Schema(description = "明细行 lines", requiredMode = Schema.RequiredMode.REQUIRED)

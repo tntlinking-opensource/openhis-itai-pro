@@ -546,6 +546,7 @@ com/openhis/health/application/inventory/periodbalancedetail/
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v2026.11.19-loc | 2026-11-19 | **货位对齐 DD-库存货位 v1.21/v1.22**：①写路径明细行 `source/purposeLocationStoreId` 优先落库（单头仅兼容回落；退领/退库禁只写单头丢 id）；②盘点/损益/领用/退领等 purpose 空←source 镜像，写门禁检**有效货位**；③展示有货位才显名、空货位空着，**禁止「库房级」占位**；④明细列顺序货位→备注→操作；⑤详情 enrich `*LocationStoreName` 空 id 写空串 |
 | **v1.2** | **2026-07-26** | 调价进价盈亏入账平 **INV-SET-SDD-R-018** / **BR-INV-SET-031**；对齐 AS **BR-INV-SET-012/026** |
 | **v1.1** | **2026-07-11** | 药品发退药分通道读 **INV-SET-SDD-R-017**（**BR-INV-SET-030**）：`toMedicationDispenseRefundRecordQuery`；`#mergeMedicationDispenseSlipsForSettlement`；对齐 AS **v2.0** |
 | **v1.0** | **2026-07-11** | 零点备份期间窗 **INV-SET-SDD-R-016**（**BR-INV-SET-004** / **BR-INV-DTL-028**）；对齐 AS **v1.9** |

@@ -3,8 +3,6 @@
 export type {
   ActivityExecutionLocationRuleRowDto,
   AssignMedicationGroupPayload,
-  ComputeMedicationFrequencyExecutionsRequest,
-  ComputeMedicationFrequencyExecutionsResponse,
   DoctorStationAdviceCatalogRowDto,
   DoctorStationAdviceDraftBindItemDto,
   DoctorStationAdviceOrderBindRowDto,
@@ -129,6 +127,29 @@ export interface ChangeInpatientDoctorStationAdviceBusinessTimeRequest {
 export interface ChangeInpatientDoctorStationAdviceBusinessTimeResponse {
   success?: boolean;
   message?: string;
+}
+
+/** 结算后嘱托医嘱改错（IF-IP-DOR-29；废旧开新；正文+频次+开立/停嘱时间；类型不可改） */
+export interface CorrectSettledEntrustInpatientDoctorStationAdviceRequest {
+  encounterId: string;
+  patientId: string;
+  /** 被改错的旧嘱主键 */
+  requestId: string;
+  /** 改错后嘱托正文 */
+  entrustContent: string;
+  /** ISO-8601 本地开立时间 */
+  newOpenedTime: string;
+  /** ISO-8601 本地停嘱时间；已停嘱行可传 */
+  newStopTime?: string;
+  /** 改错后频次码；可空则沿用旧嘱 */
+  rateCode?: string;
+}
+
+export interface CorrectSettledEntrustInpatientDoctorStationAdviceResponse {
+  success?: boolean;
+  message?: string;
+  /** 改错后新嘱主键（列表/打印认本 id） */
+  newRequestId?: string;
 }
 
 /** 长期皮试药追加皮试检查（IF-IP-DOR-27） */

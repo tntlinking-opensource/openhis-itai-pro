@@ -59,8 +59,8 @@ function useNavigation() {
         });
       }
     } catch (error) {
+      // 动态 chunk 失败等由 router.onError 统一恢复；此处只记日志，避免未处理 Promise 干扰体验
       console.error('Navigation failed:', error);
-      throw error;
     }
   };
 

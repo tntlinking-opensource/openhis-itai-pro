@@ -24,6 +24,10 @@ interface AccessState {
    */
   accessToken: AccessToken;
   /**
+   * accessToken 过期时刻（epoch ms）；供无感续期调度
+   */
+  accessTokenExpiresAt: null | number;
+  /**
    * 是否已经检查过权限
    */
   isAccessChecked: boolean;
@@ -81,6 +85,23 @@ export const useAccessStore = defineStore('core-access', {
     },
     setAccessToken(token: AccessToken) {
       this.accessToken = token;
+      if (!token) {
+        this.accessTokenExpiresAt = null;
+      }
+    },
+    /** @param expiresInSeconds 后端 LoginResult.expiresIn，单位秒 */
+    setAccessTokenExpiresIn(expiresInSeconds: null | number | undefined) {
+      if (expiresInSeconds == null || !Number.isFinite(Number(expiresInSeconds))) {
+        return;
+      }
+      const seconds = Number(expiresInSeconds);
+      if (seconds <= 0) {
+        return;
+      }
+      this.accessTokenExpiresAt = Date.now() + seconds * 1000;
+    },
+    setAccessTokenExpiresAt(expiresAt: null | number) {
+      this.accessTokenExpiresAt = expiresAt;
     },
     setIsAccessChecked(isAccessChecked: boolean) {
       this.isAccessChecked = isAccessChecked;
@@ -98,13 +119,21 @@ export const useAccessStore = defineStore('core-access', {
   },
   persist: {
     // 持久化
-    pick: ['accessToken', 'refreshToken', 'accessCodes', 'isLockScreen', 'lockScreenPassword'],
+    pick: [
+      'accessToken',
+      'accessTokenExpiresAt',
+      'refreshToken',
+      'accessCodes',
+      'isLockScreen',
+      'lockScreenPassword',
+    ],
   },
   state: (): AccessState => ({
     accessCodes: [],
     accessMenus: [],
     accessRoutes: [],
     accessToken: null,
+    accessTokenExpiresAt: null,
     isAccessChecked: false,
     isLockScreen: false,
     lockScreenPassword: undefined,

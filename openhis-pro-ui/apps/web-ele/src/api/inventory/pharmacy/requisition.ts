@@ -12,6 +12,7 @@ import {
   mapInitOptionDtoToApiItems,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryPharmacyRequisition';
@@ -107,6 +108,10 @@ export interface PharmacyRequisitionDetailLineDto {
   remake?: string;
   occurrenceTime?: string;
   productCatalog?: { unitBands?: unknown };
+  sourceLocationStoreId?: number | string;
+  sourceLocationStoreName?: string | null;
+  purposeLocationStoreId?: number | string;
+  purposeLocationStoreName?: string | null;
 }
 
 export interface GetPharmacyRequisitionDetailResponse {
@@ -115,6 +120,8 @@ export interface GetPharmacyRequisitionDetailResponse {
   statusEnum?: number;
   sourceLocationId?: number;
   purposeLocationId?: number;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: number;
   purposeTypeEnum?: number;
   categoryEnum?: number;
@@ -136,11 +143,17 @@ export interface PharmacyRequisitionLineDto {
   occurrenceTime?: string;
   reason?: string;
   remake?: string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
 }
 
 export interface CreatePharmacyRequisitionRequest {
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  /** @deprecated 货位已下沉明细行 */
+  sourceLocationStoreId?: number | string;
+  /** @deprecated 货位已下沉明细行 */
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum: string | number;
   purposeTypeEnum: string | number;
   categoryEnum?: string | number;
@@ -153,6 +166,8 @@ export interface UpdatePharmacyRequisitionRequest {
   busNo: string;
   sourceLocationId: number | string;
   purposeLocationId: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum: string | number;
   purposeTypeEnum: string | number;
   categoryEnum?: string | number;
@@ -398,6 +413,7 @@ export async function pagePharmacyRequisitionWorkbenchListApi(params: {
   pageSize?: number;
 }): Promise<{ records: Record<string, unknown>[]; total: number }> {
   const res = await pagePharmacyRequisitionsApi({
+    purposeLocationStoreId: resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId),
     purposeLocationId: resolveWorkbenchListPurposeLocationId(params.purposeLocationId),
     typeEnum: params.typeEnum ?? PHA_REQUISITION_TYPE_ENUM,
     keyword: params.keyword?.trim() || undefined,

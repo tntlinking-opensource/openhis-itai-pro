@@ -1,5 +1,5 @@
 /**
- * 住院药房汇总发药（AS-IP-PHA-002，IF-IPS-01～04）
+ * 住院药房汇总发药（AS-IP-PHA-002，IF-IPS-01～04、IF-IPS-07）
  */
 
 import type { PageApiResponse, PageParams } from '#/types/api-response';
@@ -59,7 +59,7 @@ export interface InpatientPharmacySummarySlipLineDto {
   itemQuantity?: number | string;
   unitCode?: string;
   unitCodeText?: string;
-  /** 满包整数 + 拆零余量展示（如 1盒1片） */
+  /** 数量展示：非输液整包装凑整（如 1盒）；有余/输液拆零直显（如 15片）；禁止 1盒1片 */
   displayQuantityText?: string;
   manufacturerName?: string;
   purposeLocationName?: string;
@@ -100,6 +100,8 @@ export interface InpatientPharmacySummaryDispenseItemDto {
   unitCode?: string;
   unitCodeText?: string;
   encounterId?: string;
+  /** 药品申请主键；同一患者下同医嘱合并成一行，和摆药单查询一样 */
+  medReqId?: string;
   patientId?: string;
   patientName?: string;
   bedDisplay?: string;
@@ -122,11 +124,19 @@ export interface SummaryDispenseTraceLineSubmitDto {
   traceNo?: null | string;
 }
 
+/** 摆药按患者发放行提交的追溯码 */
+export interface SummaryPatientTraceLineSubmitDto {
+  dispenseId: string;
+  traceNo?: null | string;
+}
+
 export interface DispenseSummaryMedicationsRequest {
   summaryNos: string[];
   receiverId: string;
   preparerPractitionerId: string;
   traceLines?: SummaryDispenseTraceLineSubmitDto[];
+  /** 汇总单内按患者摆药扫码；与供应行码不要对同一药品混用 */
+  patientTraceLines?: SummaryPatientTraceLineSubmitDto[];
 }
 
 export interface DispenseSummaryMedicationsResponse {
@@ -142,5 +152,19 @@ export interface RejectSummaryDispenseRequest {
 
 export interface RejectSummaryDispenseResponse {
   summaryNos?: string[];
+  message?: null | string;
+}
+
+/** IF-IPS-07 已发药汇总补扫追溯码 */
+export interface SupplementSummaryDispenseTracesRequest {
+  summaryNo: string;
+  traceLines: SummaryDispenseTraceLineSubmitDto[];
+}
+
+export interface SupplementSummaryDispenseTracesResponse {
+  /** 本轮空→有行数 */
+  assignedLineCount?: number;
+  /** 已扫跳过行数 */
+  skippedAlreadyAssignedCount?: number;
   message?: null | string;
 }

@@ -50,7 +50,7 @@ public class ModularFlywayConfiguration {
     @ConditionalOnMissingBean(FlywayMigrationInitializer.class)
     public ChainedFlywayMigrationInitializer flywayInitializer(DataSource dataSource, Environment env) {
         List<Flyway> chain = new ArrayList<>();
-        // 1. health 核心 DDL / platform seed（V1–V10，增量接着编）
+        // 1. health 核心 DDL / platform seed（V1–V10 + 存量增量如 V104，接着编）
         chain.add(coreFlyway(dataSource, env));
         // 2. 扩展 Module；院点 project-* 置后（方案 A：classpath 已声明 flyway-module 则默认跑，显式 false 跳过）
         List<ZxplatFlywayModuleDefinition> modules = new ArrayList<>(ZxplatFlywayModuleCatalog.entries());
@@ -84,25 +84,30 @@ public class ModularFlywayConfiguration {
         return sameHistoryFlyway(dataSource, env, "classpath:db/migration/health");
     }
 
-    /** health 核心：与 HISTORY_CORE 绑定。 */
+    /**
+     * health 核心：与 {@link #HISTORY_CORE} 绑定。
+     * <p>与 health-final 共用 history。存量库可能残留已删/已改号脚本（如旧 V19），
+     * 或 squash 前的高版本（V100/V101）；prod {@code validate-on-migrate=true} 时须忽略
+     * {@code *:missing}/{@code *:future}，否则 “applied migration not resolved locally”。</p>
+     */
     private static Flyway sameHistoryFlyway(DataSource dataSource, Environment env, String location) {
         return baseConfigurer(dataSource, env)
                 .locations(location)
                 .table(HISTORY_CORE)
+                .ignoreMigrationPatterns("*:missing", "*:future")
                 .load();
     }
 
     /**
-     * health-final：仅 {@code V99}，与核心共用 {@link #HISTORY_CORE}。
-     * <p>必须 {@code ignoreMigrationPatterns("*:missing")}（Flyway 9+ 替代已移除的
-     * {@code ignoreMissingMigrations}）：否则 prod {@code validate-on-migrate=true} 时，
-     * 会因本 location 解析不到已执行的 V1–Vn 而 Validate failed。</p>
+     * health-final：{@code V99+}（含诊疗分类收口等），与核心共用 {@link #HISTORY_CORE}。
+     * <p>必须显式 {@code ignoreMigrationPatterns("*:missing", "*:future")}（Flyway 9+）：
+     * 该方法会覆盖默认 ignore 集。</p>
      */
     private static Flyway healthFinalFlyway(DataSource dataSource, Environment env) {
         return baseConfigurer(dataSource, env)
                 .locations("classpath:db/migration/health-final")
                 .table(HISTORY_CORE)
-                .ignoreMigrationPatterns("*:missing")
+                .ignoreMigrationPatterns("*:missing", "*:future")
                 .load();
     }
 
@@ -117,9 +122,11 @@ public class ModularFlywayConfiguration {
      */
     private static Flyway moduleFlyway(
             DataSource dataSource, Environment env, String location, String historyTable) {
+        // squash 后 history 可能仍残留旧版本号：忽略 missing，避免 validate 误杀
         return baseConfigurer(dataSource, env)
                 .locations(location)
                 .table(historyTable)
+                .ignoreMigrationPatterns("*:missing", "*:future")
                 .load();
     }
 

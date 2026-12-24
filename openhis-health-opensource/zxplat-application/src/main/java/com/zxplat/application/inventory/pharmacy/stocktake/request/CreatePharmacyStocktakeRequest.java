@@ -26,6 +26,13 @@ public class CreatePharmacyStocktakeRequest {
     @Schema(description = "盘点药房 purposeLocationId", requiredMode = Schema.RequiredMode.REQUIRED)
     private Long purposeLocationId;
 
+    /**
+     * 盘点货位主键（盘点药房可空；未启用货位须为空，已启用时可空（挂库房级）或填该库启用态货位）。
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "盘点货位主键 purposeLocationStoreId")
+    private Long purposeLocationStoreId;
+
     /** 经手人医务人员主键。 */
     @JsonSerialize(using = ToStringSerializer.class)
     /** 经手人 practitionerId。 */

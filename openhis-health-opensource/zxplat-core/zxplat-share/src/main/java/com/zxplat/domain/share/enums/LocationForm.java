@@ -22,7 +22,12 @@ public enum LocationForm implements EnumInterface {
     /** 仓库（LocationForm，编码 {@code WAREHOUSE}）。 */
     WAREHOUSE(0L, "WAREHOUSE", "仓库", "", 17L),
     /** 科室药房（LocationForm，编码 {@code DEPARTMENT_PHARMACY}）。 */
-    DEPARTMENT_PHARMACY(0L, "DEPARTMENT_PHARMACY", "科室药房", "", 18L);
+    DEPARTMENT_PHARMACY(0L, "DEPARTMENT_PHARMACY", "科室药房", "", 18L),
+    /**
+     * 货位（LocationForm，编码 {@code STORE}）。
+     * <p>挂在药库/药房/科室药房下；业务表外键为 {@code location_store_id}，见 DD-库存货位。</p>
+     */
+    STORE(0L, "STORE", "货位", "库房下货位/药柜", 19L);
 
     private final Long codeSystemId;
     private final String code;

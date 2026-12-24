@@ -217,9 +217,13 @@ public class InpatientFeeDetailReportBlockAssembler {
                     }
                 }
             }
-            // Asm：同就诊块内按产品锚点+单位净合并（仅当前批块，禁止全窗物化）
+            // Asm：同就诊块内按产品锚点+单位+售价单价净合并（仅当前批块，禁止全窗物化）
             if (mergeByDefinition && !lineDtos.isEmpty()) {
                 lineDtos = this.mergeLinesByDefinition(lineDtos, mergeAnchorByChargeItemId);
+                // 合并并过滤全 0 抵消行后若整块无明细，跳过空就诊块避免只展示空头
+                if (lineDtos.isEmpty()) {
+                    continue;
+                }
             }
             if (!lineDtos.isEmpty()) {
                 OutpatientFeeDetailLineDto firstLine = lineDtos.get(0);
@@ -240,19 +244,24 @@ public class InpatientFeeDetailReportBlockAssembler {
                 }
             }
             blockDto.setLines(lineDtos);
-            // Asm：块小计在合并后重算，与展示行一致
-            blockDto.setSubtotal(this.outpatientFeeDetailAssembler.assembleEncounterSubtotal(lineDtos));
+            // Asm：块小计在合并后重算；抹零优惠用域层原链路支付头覆盖（禁摊行）
+            OutpatientFeeDetailAmountSummaryDto subtotal =
+                this.outpatientFeeDetailAssembler.assembleEncounterSubtotal(lineDtos);
+            blockDto.setSubtotal(
+                this.outpatientFeeDetailAssembler.overlayPaymentHeadDiscountOnSubtotal(
+                    subtotal, domainBlock.getLines()));
             result.add(blockDto);
         }
         return result;
     }
 
     /**
-     * 同就诊块内按产品锚点（回落定价行）+ {@code quantityUnit} 合并明细行。
+     * 同就诊块内按产品锚点（回落定价行）+ {@code quantityUnit} + 售价单价合并明细行，
+     * 并过滤收退完全抵消的全 0 合并行。
      *
-     * <p>优先 {@code productTable+productId+单位}：同品规（如同一静脉输液 AD）即便定价行
-     * {@code definitionId} 因调价/模板钉死而不同，仍净加总为一行。无产品时回落
-     * {@code definitionId+单位}；再无则 {@code chargeItemId} 单桶。事件字段（收费行/支付/
+     * <p>优先 {@code productTable+productId+单位+售价单价}：同品规同价合并（即便定价行
+     * {@code definitionId} 不同），调价前后分行（与汇总按品规对齐）。无产品时回落
+     * {@code definitionId+单位+售价单价}；再无则 {@code chargeItemId} 单桶。事件字段（收费行/支付/
      * 结算时刻/开单人/执行人/收费人）在合并后清空。单位入键：禁止混单位数量代数加总。
      * 不同产品（主项 vs「第2瓶加收」等）仍分行。</p>
      *
@@ -288,13 +297,36 @@ public class InpatientFeeDetailReportBlockAssembler {
                 merged.add(bucket.get(0));
                 continue;
             }
-            merged.add(this.mergeDefinitionBucket(bucket));
+            OutpatientFeeDetailLineDto mergedLine = this.mergeDefinitionBucket(bucket);
+            // 收退完全抵消（数量、售价、进价均为 0）的合并行不再展示，与汇总 Tab 同口径
+            if (!this.isZeroMergedLine(mergedLine)) {
+                merged.add(mergedLine);
+            }
         }
         return merged;
     }
 
     /**
-     * 由收费行构建块内合并锚点：产品优先，定价行回落。
+     * 判断块内合并行是否收退完全抵消（净数量、净售价、净进价均为 0）。
+     *
+     * @param line 合并后的明细行
+     * @return true=全 0 行，过滤不展示
+     */
+    private boolean isZeroMergedLine(OutpatientFeeDetailLineDto line) {
+        if (line == null) {
+            return true;
+        }
+        boolean qtyZero =
+            MonetaryAmountSupport.nullToZero(line.getQuantityValue()).compareTo(BigDecimal.ZERO) == 0;
+        boolean saleZero =
+            MonetaryAmountSupport.nullToZero(line.getSaleAmount()).compareTo(BigDecimal.ZERO) == 0;
+        boolean purchaseZero =
+            MonetaryAmountSupport.nullToZero(line.getPurchaseAmount()).compareTo(BigDecimal.ZERO) == 0;
+        return qtyZero && saleZero && purchaseZero;
+    }
+
+    /**
+     * 由收费行构建块内合并锚点：产品优先，定价行回落，外加数量单位与售价单价。
      *
      * @param chargeItem 父行收费明细（调用方已排除子项）
      * @return 非空锚点（字段可空）
@@ -313,12 +345,14 @@ public class InpatientFeeDetailReportBlockAssembler {
         // 回落：无产品时仍可按定价行并（兼容历史脏数据）
         anchor.definitionId = chargeItem.getDefinitionId();
         anchor.quantityUnit = chargeItem.getQuantityUnit();
+        // 售价单价入键：同品规调价分行展示，与汇总按品规口径对齐
+        anchor.saleUnitPrice = chargeItem.getUnitPrice();
         return anchor;
     }
 
     /**
-     * 解析块内合并分桶键：产品 {@code P:{table}:{id}|U:{unit}} → 定价
-     * {@code D:{definitionId}|U:{unit}} → {@code C:{chargeItemId}}。
+     * 解析块内合并分桶键：产品 {@code P:{table}:{id}|U:{unit}|P:{price}} → 定价
+     * {@code D:{definitionId}|U:{unit}|P:{price}} → {@code C:{chargeItemId}}。
      *
      * @param lineDto                   已装配行
      * @param mergeAnchorByChargeItemId chargeItemId → 合并锚点
@@ -337,15 +371,22 @@ public class InpatientFeeDetailReportBlockAssembler {
         if (anchor != null && anchor.quantityUnit != null) {
             unitPart = anchor.quantityUnit;
         }
-        // 优先同产品+单位：覆盖「同 AD 多 SALE definitionId」导致合并不生效
+        // 单价按绝对值归一，保证同价收退行仍入同桶冲抵，调价前后分行展示
+        String pricePart = "NONE";
+        if (anchor != null && anchor.saleUnitPrice != null) {
+            pricePart = MonetaryAmountSupport.scaleCalc(anchor.saleUnitPrice.abs())
+                .stripTrailingZeros()
+                .toPlainString();
+        }
+        // 优先同产品+单位+售价单价：同品规同价合并、调价分行，对齐汇总按品规
         if (anchor != null
             && StringUtils.isNotEmpty(anchor.productTable)
             && anchor.productId != null) {
-            return "P:" + anchor.productTable + ":" + anchor.productId + "|U:" + unitPart;
+            return "P:" + anchor.productTable + ":" + anchor.productId + "|U:" + unitPart + "|P:" + pricePart;
         }
-        // 回落定价行：无产品锚点时仍按 definition 并
+        // 回落定价行：无产品锚点时仍按 definition+单位+单价并
         if (anchor != null && anchor.definitionId != null) {
-            return "D:" + anchor.definitionId + "|U:" + unitPart;
+            return "D:" + anchor.definitionId + "|U:" + unitPart + "|P:" + pricePart;
         }
         if (chargeItemId != null) {
             return "C:" + chargeItemId;
@@ -581,7 +622,23 @@ public class InpatientFeeDetailReportBlockAssembler {
     }
 
     /**
-     * 明细分页页脚：售价 + 进价合计（与门诊同构）。
+     * 明细分页页脚：售价 + 支付头优惠 + 进价合计（与门诊同构；禁摊行）。
+     *
+     * @param saleAmountTotal     域层轻量加总后的售价合计
+     * @param purchaseAmountTotal 命中 scope 历史进价合计；null=延后列角
+     * @param discountAmountTotal 支付头优惠去重合计
+     * @return 页脚 summary
+     */
+    public OutpatientFeeDetailAmountSummaryDto assembleDetailPageFooterSaleSummary(
+        BigDecimal saleAmountTotal,
+        BigDecimal purchaseAmountTotal,
+        BigDecimal discountAmountTotal) {
+        return this.outpatientFeeDetailAssembler.assembleDetailPageFooterSaleSummary(
+            saleAmountTotal, purchaseAmountTotal, discountAmountTotal);
+    }
+
+    /**
+     * 明细分页页脚（兼容旧调用）：无优惠合计时优惠/实收按 0。
      *
      * @param saleAmountTotal     域层轻量加总后的售价合计
      * @param purchaseAmountTotal 命中 scope 历史进价合计
@@ -590,8 +647,7 @@ public class InpatientFeeDetailReportBlockAssembler {
     public OutpatientFeeDetailAmountSummaryDto assembleDetailPageFooterSaleSummary(
         BigDecimal saleAmountTotal,
         BigDecimal purchaseAmountTotal) {
-        return this.outpatientFeeDetailAssembler.assembleDetailPageFooterSaleSummary(
-            saleAmountTotal, purchaseAmountTotal);
+        return this.assembleDetailPageFooterSaleSummary(saleAmountTotal, purchaseAmountTotal, BigDecimal.ZERO);
     }
 
     /**
@@ -957,6 +1013,9 @@ public class InpatientFeeDetailReportBlockAssembler {
 
         /** 收费数量单位码；可空（空与有值分键）。 */
         private String quantityUnit;
+
+        /** 收费行落库售价单价；同品规调价时按单价分行。 */
+        private BigDecimal saleUnitPrice;
     }
 
     /**

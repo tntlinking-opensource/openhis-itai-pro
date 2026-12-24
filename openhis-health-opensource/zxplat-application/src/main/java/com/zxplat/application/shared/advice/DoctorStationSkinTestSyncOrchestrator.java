@@ -133,15 +133,14 @@ public class DoctorStationSkinTestSyncOrchestrator {
         }
         Long skinTestActivityId;
         try {
-            skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-                GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
+            skinTestActivityId = activityDefinitionQueryService.requireIdByExactBusNo(GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO);
         } catch (BusinessException ex) {
             // 诊所/缺种子环境未维护「皮试检查」：非皮试药清理路径无 companion 可删，不应阻断普通开药草稿
             return;
         }
         // 换批后同药可有多条 companion：取消防皮试时软删全部草稿态联动 SR
         List<ServiceRequest> companions =
-            this.listCompanionSkinTestServiceRequests(medicationRequestId, skinTestActivityId);
+            this.listCompanionSkinTestServiceRequests(medicationRequestId);
         for (ServiceRequest companion : companions) {
             if (companion == null || companion.getId() == null) {
                 continue;
@@ -173,8 +172,7 @@ public class DoctorStationSkinTestSyncOrchestrator {
         if (signTargets == null || signTargets.isEmpty()) {
             return signTargets;
         }
-        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
+        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactBusNo(GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO);
         Set<Long> existingServiceRequestIds = new HashSet<>();
         List<Long> skinTestMedicationRequestIds = new ArrayList<>();
         for (AdviceSignTargetSpec target : signTargets) {
@@ -195,7 +193,7 @@ public class DoctorStationSkinTestSyncOrchestrator {
         // 换批追加后同药可有多条草稿 companion：签发须全部扩入
         for (Long medicationRequestId : skinTestMedicationRequestIds) {
             List<ServiceRequest> companions =
-                this.listCompanionSkinTestServiceRequests(medicationRequestId, skinTestActivityId);
+                this.listCompanionSkinTestServiceRequests(medicationRequestId);
             for (ServiceRequest companion : companions) {
                 if (companion == null || companion.getId() == null) {
                     continue;
@@ -233,10 +231,9 @@ public class DoctorStationSkinTestSyncOrchestrator {
         if (medicationRequestId == null) {
             return;
         }
-        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
+        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactBusNo(GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO);
         List<ServiceRequest> companions =
-            this.listCompanionSkinTestServiceRequests(medicationRequestId, skinTestActivityId);
+            this.listCompanionSkinTestServiceRequests(medicationRequestId);
         // 先清草稿，再对称签退已签发 companion（换批多条须全部处理）
         this.removeDraftCompanionSkinTestServiceRequest(chargePolicy, encounterId, medicationRequestId, operatorId);
         for (ServiceRequest companion : companions) {
@@ -268,14 +265,13 @@ public class DoctorStationSkinTestSyncOrchestrator {
         if (medicationRequestIds == null || medicationRequestIds.isEmpty()) {
             return companionIds;
         }
-        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
+        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactBusNo(GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO);
         for (Long medicationRequestId : medicationRequestIds) {
             if (medicationRequestId == null) {
                 continue;
             }
             List<ServiceRequest> companions =
-                this.listCompanionSkinTestServiceRequests(medicationRequestId, skinTestActivityId);
+                this.listCompanionSkinTestServiceRequests(medicationRequestId);
             for (ServiceRequest companion : companions) {
                 if (companion == null || companion.getId() == null) {
                     continue;
@@ -319,11 +315,10 @@ public class DoctorStationSkinTestSyncOrchestrator {
                 ErrorCodeConstants.MEDICATION_REQUEST_INVALID_ARGUMENT,
                 "仅已勾选皮试的药品可追加皮试检查");
         }
-        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
+        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactBusNo(GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO);
         // 已有未签发草稿：复用，避免同药堆积未签发皮试检查
         ServiceRequest draftExisting =
-            this.findDraftCompanionSkinTestServiceRequest(medicationRequestId, skinTestActivityId);
+            this.findDraftCompanionSkinTestServiceRequest(medicationRequestId);
         if (draftExisting != null && draftExisting.getId() != null) {
             return draftExisting.getId();
         }
@@ -359,12 +354,11 @@ public class DoctorStationSkinTestSyncOrchestrator {
         Long medicationRequestId,
         SkinTestMedicationDraftSpec payload
     ) {
-        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactName(
-            GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_NAME);
+        Long skinTestActivityId = activityDefinitionQueryService.requireIdByExactBusNo(GeneralSharedConstants.SKIN_TEST_INSPECTION_ACTIVITY_BUS_NO);
         ProductDefinitionDisplayDto activityProductRow = this.loadSkinTestActivityProductRow(skinTestActivityId);
         // 暂存联动：仅维护草稿 companion；已签发历史留给换批追加（IF-IP-DOR-27）
         ServiceRequest existing =
-            this.findDraftCompanionSkinTestServiceRequest(medicationRequestId, skinTestActivityId);
+            this.findDraftCompanionSkinTestServiceRequest(medicationRequestId);
         Long performOrgId = orgId;
         BigDecimal quantity = BigDecimal.ONE;
         String unitCode = ServiceAdviceDraftCommandHelper.requireUnitCode(null, null, activityProductRow);
@@ -373,7 +367,7 @@ public class DoctorStationSkinTestSyncOrchestrator {
         if (existing == null) {
             // 业务分支：同药已有已签发 companion 时，勾选暂存不再自动再建（避免无意多开；换批走 append）
             List<ServiceRequest> allCompanions =
-                this.listCompanionSkinTestServiceRequests(medicationRequestId, skinTestActivityId);
+                this.listCompanionSkinTestServiceRequests(medicationRequestId);
             if (!allCompanions.isEmpty()) {
                 return;
             }
@@ -544,16 +538,12 @@ public class DoctorStationSkinTestSyncOrchestrator {
     }
 
     /**
-     * 按药品请求锚点列出全部皮试 companion 诊疗申请（医生处方 + 皮试活动；含草稿与已签发）。
+     * 按药品请求锚点列出全部皮试 companion 诊疗申请（医生处方 + 挂皮试药；含草稿与已签发；不绑 activityId）。
      *
      * @param medicationRequestId 药品请求 ID
-     * @param skinTestActivityId  皮试检查活动 ID
      * @return companion 列表；无则空列表
      */
-    private List<ServiceRequest> listCompanionSkinTestServiceRequests(
-        Long medicationRequestId,
-        Long skinTestActivityId
-    ) {
+    private List<ServiceRequest> listCompanionSkinTestServiceRequests(Long medicationRequestId) {
         List<ServiceRequest> candidates = serviceRequestQueryService.listServiceRequestsByBasedOnAnchor(
             TableNameConstants.MED_MEDICATION_REQUEST, medicationRequestId);
         String doctorSource = GenerateSource.DOCTOR_PRESCRIPTION.getCode();
@@ -565,9 +555,6 @@ public class DoctorStationSkinTestSyncOrchestrator {
             if (!doctorSource.equals(candidate.getGenerateSourceEnum())) {
                 continue;
             }
-            if (!skinTestActivityId.equals(candidate.getActivityId())) {
-                continue;
-            }
             result.add(candidate);
         }
         return result;
@@ -577,15 +564,11 @@ public class DoctorStationSkinTestSyncOrchestrator {
      * 查找同药下草稿态皮试 companion（换批多条时暂存/追加优先锚草稿）。
      *
      * @param medicationRequestId 药品请求 ID
-     * @param skinTestActivityId  皮试检查活动 ID
      * @return 首条草稿 companion；无则 null
      */
-    private ServiceRequest findDraftCompanionSkinTestServiceRequest(
-        Long medicationRequestId,
-        Long skinTestActivityId
-    ) {
+    private ServiceRequest findDraftCompanionSkinTestServiceRequest(Long medicationRequestId) {
         List<ServiceRequest> companions =
-            this.listCompanionSkinTestServiceRequests(medicationRequestId, skinTestActivityId);
+            this.listCompanionSkinTestServiceRequests(medicationRequestId);
         for (ServiceRequest companion : companions) {
             if (companion == null) {
                 continue;

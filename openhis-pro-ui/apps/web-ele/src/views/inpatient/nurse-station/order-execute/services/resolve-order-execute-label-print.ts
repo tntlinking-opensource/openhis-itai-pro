@@ -20,9 +20,15 @@ import {
 import {
   SERVICE_CATEGORY_PROOF,
   SERVICE_CATEGORY_TEST,
+  SERVICE_CATEGORY_TREATMENT,
 } from '#/utils/print/constants/service-request-category-codes';
+import {
+  listPrintableActivityDefinitionChildren,
+  shouldExpandActivityDefinitionChildrenOnBusinessPrint,
+} from '#/utils/print/expand-activity-definition-children-for-print';
 import { resolvePrintHospitalName } from '#/utils/print/resolve-print-hospital-name';
 import {
+  appendRehabTreatmentCourseRemark,
   SERVICE_APPLY_BODY_STRUCTURE_TABLE,
   SERVICE_APPLY_SPECIMEN_TABLE,
 } from '#/utils/service-apply-display';
@@ -30,11 +36,12 @@ import {
 /** 右键可打的贴签类型（输液贴 / 口服药贴） */
 export type OrderExecuteLabelPrintDocType = 'infusion_label' | 'oral_med_label';
 
-/** 右键可打的行打印类型（贴签 + 检查/检验申请单） */
+/** 右键可打的行打印类型（贴签 + 检查/检验/治疗申请单） */
 export type OrderExecuteRowPrintDocType =
   | OrderExecuteLabelPrintDocType
   | 'exam_apply'
-  | 'lab_apply';
+  | 'lab_apply'
+  | 'treatment_apply';
 
 /** 是否口服途径（术语 1 / PO） */
 export function isOralMethodCodeForExecuteRow(methodCode?: null | string): boolean {
@@ -68,7 +75,7 @@ export function resolveExecuteRowLabelPrintDocType(
 }
 
 /**
- * 右键行打印类型：检查(23) / 检验(22) 优先；其余回落贴签判定。
+ * 右键行打印类型：检查(23) / 检验(22) / 治疗(21) 优先；其余回落贴签判定。
  * 分流仅用 orderType + categoryEnum / methodCode，禁止用展示名。
  */
 export function resolveExecuteRowPrintDocType(
@@ -84,6 +91,9 @@ export function resolveExecuteRowPrintDocType(
     }
     if (category === SERVICE_CATEGORY_PROOF) {
       return 'lab_apply';
+    }
+    if (category === SERVICE_CATEGORY_TREATMENT) {
+      return 'treatment_apply';
     }
     return null;
   }
@@ -519,6 +529,42 @@ export function buildExamApplyPrintSourceFromExecuteRow(
   };
 }
 
+/** 右键：列表行 → 住院治疗申请单 PrintSource（零接口；康复科追加疗程说明） */
+export function buildTreatmentApplyPrintSourceFromExecuteRow(
+  row: NurseStationOrderExecuteTableRow,
+  patient: NurseStationModulePatient,
+): InpatientExamApplyPrintSource {
+  const source = buildExamApplyPrintSourceFromExecuteRow(row, patient);
+  const performOrgName = str(source.performOrgName);
+  // 治疗项目行：康复科执行科室时备注带固定疗程说明
+  const itemRows = (source.itemRows ?? []).map((item, index) => ({
+    seqNo: str(item.seqNo) || String(index + 1),
+    itemName: str(item.itemName),
+    quantityText: str(item.quantityText),
+    remarkText: appendRehabTreatmentCourseRemark(
+      str(item.remarkText),
+      'treatment',
+      performOrgName,
+    ),
+  }));
+  return {
+    hospitalName: source.hospitalName,
+    inpatientNo: source.inpatientNo,
+    patientName: source.patientName,
+    genderEnumText: source.genderEnumText,
+    ageText: source.ageText,
+    departmentName: source.departmentName,
+    bedNo: source.bedNo,
+    diagnosisText: source.diagnosisText,
+    examPurposeText: source.examPurposeText,
+    itemRows,
+    performOrgName: source.performOrgName,
+    orderingPractitionerName: source.orderingPractitionerName,
+    orderDateText: source.orderDateText,
+    documentTitle: '住院治疗申请单',
+  };
+}
+
 /** 右键：列表行 → 住院检验单 PrintSource（零接口） */
 export function buildLabApplyPrintSourceFromExecuteRow(
   row: NurseStationOrderExecuteTableRow,
@@ -542,28 +588,48 @@ export function buildLabApplyPrintSourceFromExecuteRow(
 }
 
 /**
- * 检查申请单项目行：始终打父项（带子项展开仅检验）。
+ * 检查申请单项目行：院点多子项时每子项一行且不打父项；产品默认仍打父项。
  *
  * @param parentName 父项展示名
  * @param quantityText 数量文案
  * @param remarkText 部位/备注
- * @param _packageChildren 目录子项（检查单不展开）
+ * @param packageChildren 目录子项
  * @return 打印明细行
  */
 export function expandExamApplyItemRowsForPrint(
   parentName: string,
   quantityText: string,
   remarkText: string,
-  _packageChildren?: AdvicePackageChildItemDto[] | null,
+  packageChildren?: AdvicePackageChildItemDto[] | null,
 ): Array<{ seqNo: string; itemName: string; quantityText: string; remarkText: string }> {
-  return [
-    {
-      seqNo: '1',
-      itemName: parentName,
-      quantityText,
-      remarkText,
-    },
-  ];
+  if (!shouldExpandActivityDefinitionChildrenOnBusinessPrint()) {
+    return [
+      {
+        seqNo: '1',
+        itemName: parentName,
+        quantityText,
+        remarkText,
+      },
+    ];
+  }
+  const children = listPrintableActivityDefinitionChildren(packageChildren);
+  // 无多子项时仍打父项开立名（与长临医嘱单展开口径一致）
+  if (children.length <= 1) {
+    return [
+      {
+        seqNo: '1',
+        itemName: parentName,
+        quantityText,
+        remarkText,
+      },
+    ];
+  }
+  return children.map((child, index) => ({
+    seqNo: String(index + 1),
+    itemName: str(child.childrenName),
+    quantityText,
+    remarkText,
+  }));
 }
 
 /**

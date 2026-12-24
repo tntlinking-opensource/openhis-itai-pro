@@ -12,6 +12,8 @@ import com.zxplat.application.report.nurseworkload.dto.NurseExecutionDetailExpor
 import com.zxplat.application.report.nurseworkload.dto.NurseExecutionDetailRowDto;
 import com.zxplat.application.report.nurseworkload.dto.NurseExecutionSummaryRowDto;
 import com.zxplat.application.report.nurseworkload.dto.NurseWorkloadNurseCardDto;
+import com.zxplat.application.report.nurseworkload.dto.NurseWorkloadStationCardDto;
+import com.zxplat.domain.share.utils.MonetaryAmountSupport;
 import com.zxplat.application.report.nurseworkload.mapper.NurseWorkloadReportMapper;
 import com.zxplat.application.report.nurseworkload.request.ExportNurseWorkloadDetailRequest;
 import com.zxplat.application.report.nurseworkload.request.ListNurseWorkloadNurseCardsRequest;
@@ -59,6 +61,7 @@ import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestLis
 import com.zxplat.domain.workflow.servicerequest.service.ServiceRequestQueryService;
 import com.zxplat.application.shared.option.TerminologyOptionLoader;
 import com.zxplat.application.shared.practitioner.PractitionerRoleScopeLoader;
+import com.zxplat.application.shared.report.WorkloadOrganizationIdSupport;
 import com.zxplat.application.report.nurseworkload.support.NurseWorkloadLoader;
 import com.zxplat.framework.core.application.dto.OptionDto;
 import com.zxplat.framework.core.application.exception.BusinessException;
@@ -75,7 +78,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -133,7 +138,7 @@ public class NurseWorkloadReportAppService {
     /** 就诊读侧。 */
     private final EncounterQueryService encounterQueryService;
 
-    /** 科室主数据读侧（工作科室下拉：护士站 + 医技）。 */
+    /** 科室主数据读侧（工作科室下拉：仅护士站 NS）。 */
     private final OrganizationQueryService organizationQueryService;
 
     /** 护士岗人员加载。 */
@@ -157,7 +162,7 @@ public class NurseWorkloadReportAppService {
     /**
      * IF-RPT-NWL-01：页面初始化（默认门诊+当日+工作科室与人员下拉）。
      *
-     * @param request 可选 encounterScope / organizationId（刷新科室下拉与护士下拉口径）
+     * @param request 可选 encounterScope / organizationIds（刷新科室下拉与护士下拉口径）
      * @return 初始化响应
      * @throws BusinessException {@link ErrorCodeConstants#RPT_NWL_101} 初始化失败
      */
@@ -170,12 +175,13 @@ public class NurseWorkloadReportAppService {
                 "页面配置加载失败，请稍后重试");
             // Gate：租户上下文须可用（AS-RPT-002-SDD §3.2 序号 2）
             this.requireTenantId();
-            // Pre：护士 + 医技；已选工作科室时按岗位 org_id 收窄
-            Long workDepartmentId = null;
+            // Pre：护士族；已选工作科室（可多选）时按岗位 org_id 并集收窄
+            List<Long> workDepartmentIds = List.of();
             if (request != null) {
-                workDepartmentId = request.getOrganizationId();
+                workDepartmentIds = WorkloadOrganizationIdSupport.resolveSelectedOrganizationIds(
+                    request.getOrganizationIds(), request.getOrganizationId());
             }
-            List<Practitioner> nurses = this.listPractitionersByWorkDepartment(workDepartmentId);
+            List<Practitioner> nurses = this.listPractitionersByWorkDepartments(workDepartmentIds);
             // Asm：默认门诊+当日、就诊范围 / 工作科室 / 人员下拉
             LoadNurseWorkloadFormInitResponse response = new LoadNurseWorkloadFormInitResponse();
             LocalDate today = LocalDate.now();
@@ -223,7 +229,10 @@ public class NurseWorkloadReportAppService {
         // Pre：Request → 领域 Query（§3.3 序号 2）
         NurseWorkloadPageQuery query = this.nurseWorkloadReportMapper.toNurseWorkloadPageQuery(request);
         // Pre：工作科室 → 该科护士/医技人员集合（科室合计）
-        this.applyWorkDepartmentScope(query, request.getOrganizationId());
+        this.applyWorkDepartmentScope(
+            query,
+            WorkloadOrganizationIdSupport.resolveSelectedOrganizationIds(
+                request.getOrganizationIds(), request.getOrganizationId()));
         // Pre：就诊 scope + SR 类目；跳过耗材 hvcm（诊疗 IF 不需要）
         this.prepareNurseWorkloadQueryScopesSafely(query, true, false);
         // Pre：按 category_enum 汇总净 COMPLETED 次数（§3.3 序号 4）
@@ -260,8 +269,11 @@ public class NurseWorkloadReportAppService {
             request.getDateTo());
         // Pre：Request → Query（含分页键；§3.4 序号 2）
         NurseWorkloadPageQuery query = this.nurseWorkloadReportMapper.toNurseWorkloadPageQuery(request);
-        // Pre：工作科室 → 该科护士/医技人员集合；单人明细优先
-        this.applyWorkDepartmentScope(query, request.getOrganizationId());
+        // Pre：工作科室（可多选并集）→ 护士族；单人明细优先
+        this.applyWorkDepartmentScope(
+            query,
+            WorkloadOrganizationIdSupport.resolveSelectedOrganizationIds(
+                request.getOrganizationIds(), request.getOrganizationId()));
         // Pre：就诊 scope + SR 类目；跳过耗材 hvcm
         this.prepareNurseWorkloadQueryScopesSafely(query, true, false);
         // Pre：净 COMPLETED 明细分页，recorded_time DESC（§3.4 序号 4）
@@ -308,8 +320,11 @@ public class NurseWorkloadReportAppService {
             request.getDateTo());
         // Pre：Request → Query（§3.5 序号 2）
         NurseWorkloadPageQuery query = this.nurseWorkloadReportMapper.toNurseWorkloadPageQuery(request);
-        // Pre：工作科室 → 该科护士/医技人员集合（科室合计）
-        this.applyWorkDepartmentScope(query, request.getOrganizationId());
+        // Pre：工作科室（可多选并集）→ 护士族（科室合计）
+        this.applyWorkDepartmentScope(
+            query,
+            WorkloadOrganizationIdSupport.resolveSelectedOrganizationIds(
+                request.getOrganizationIds(), request.getOrganizationId()));
         // Pre：就诊 scope + 耗材 hvcm；跳过 SR 类目
         this.prepareNurseWorkloadQueryScopesSafely(query, false, true);
         // Pre：按 hvcm_flag 汇总发放数量（§3.5 序号 4）
@@ -330,8 +345,12 @@ public class NurseWorkloadReportAppService {
     /**
      * 护士卡片墙批量查询：诊疗+耗材事实一次加载后按护士分桶（轻量 enrich，禁止患者/就诊展示装载）。
      *
+     * <p>未选工作科室时同趟回 {@code stationCards}（**BR-RPT-NWL-024**），供前端先护士站后个人；
+     * 总览跳过 chip/类目展示装载且 {@code cards=[]}（钻取再拉个人卡）；岗位归属一次批量，禁止按站 N+1。
+     * 已选科室仅护士卡，stationCards 空列表。</p>
+     *
      * @param request 与汇总同筛选
-     * @return 有数据的护士卡片
+     * @return 已选科室：有数据护士卡；未选科室：站卡 + 空 cards + 页脚 totals
      * @throws BusinessException {@link ErrorCodeConstants#RPT_NWL_102}/{@link ErrorCodeConstants#RPT_NWL_104}
      */
     public ListNurseWorkloadNurseCardsResponse listNurseWorkloadNurseCards(
@@ -345,72 +364,132 @@ public class NurseWorkloadReportAppService {
         query.setEncounterScope(request.getEncounterScope());
         query.setDateFrom(request.getDateFrom());
         query.setDateTo(request.getDateTo());
-        // 显式开立科室金额收窄（若前端仍传）；科室统计主路径用 organizationId→护士集合
+        // 显式开立科室金额收窄（若前端仍传）；科室统计主路径用 organizationIds→护士并集
         query.setRequestingOrgId(request.getRequestingOrgId());
-        // Pre：工作科室 → 该科护士/医技人员集合（卡片仅该科人员）
-        this.applyWorkDepartmentScope(query, request.getOrganizationId());
-        // Pre：两侧 enrich 一次（卡片同时需要类目与 hvcm）
-        this.prepareNurseWorkloadQueryScopesSafely(query, true, true);
-        // Pre：全量事实行一次加载（禁止前端翻页重复扫候选集）
+        List<Long> selectedWorkDepartments = WorkloadOrganizationIdSupport.resolveSelectedOrganizationIds(
+            request.getOrganizationIds(), request.getOrganizationId());
+        // Pre：工作科室（可多选并集）→ 护士族（卡片仅所选科人员）
+        this.applyWorkDepartmentScope(query, selectedWorkDepartments);
+        // 未选工作科室 = 护士站总览：跳过 chip/类目/hvcm 预装（总览只要金额站卡）
+        boolean stationOverview = selectedWorkDepartments.isEmpty();
+        // Pre：总览先按护士站挂岗/登录护士收窄，禁止住院月窗扫全院执行人
+        if (stationOverview) {
+            this.applyNurseStationOverviewPractitionerScope(query);
+            // Gate：岗池为空 → 直接空站表，禁止空 IN 仍扫事实库
+            if (query.getPractitionerIds() != null && query.getPractitionerIds().isEmpty()) {
+                ListNurseWorkloadNurseCardsResponse empty = new ListNurseWorkloadNurseCardsResponse();
+                empty.setStationCards(List.of());
+                empty.setCards(List.of());
+                empty.setTotalExecutionCount(0L);
+                empty.setTotalConsumableQuantity(BigDecimal.ZERO);
+                empty.setTotalMedicationSaleAmount(BigDecimal.ZERO);
+                return empty;
+            }
+        }
+        // Pre：钻取才装 SR 类目 + 耗材 hvcm；总览 false/false，禁止全院月窗先扫一遍 SR/发放只为展示
+        this.prepareNurseWorkloadQueryScopesSafely(query, !stationOverview, !stationOverview);
+        // Pre：全量事实行一次加载（禁止前端翻页重复扫候选集；须同线程事务，禁止 supplyAsync）
         List<NurseExecutionWorkloadDetailQueryModel> executionModels = this.executeQuerySafely(
             () -> this.procedureQueryService.listNurseExecutionWorkloadDetail(query));
         List<NurseConsumableWorkloadDetailQueryModel> consumableModels = this.executeQuerySafely(
             () -> this.deviceDispenseQueryService.listNurseConsumableWorkloadDetail(query));
+        // Pre：药品执行轨独立加载（med_medication_request；与诊疗 SR 缓存分离）
+        List<NurseExecutionWorkloadDetailQueryModel> medicationModels = this.executeQuerySafely(
+            () -> this.procedureQueryService.listNurseMedicationWorkloadDetail(query));
         List<NurseExecutionDetailRowDto> executionRows = this.mapExecutionDetailRows(executionModels);
         List<NurseConsumableDetailRowDto> consumableRows = this.mapConsumableDetailRows(consumableModels);
-        // Pre：类目展示名（术语）+ 金额；跳过 SR/患者/就诊名
-        Map<String, String> categoryLabelMap = this.terminologyOptionLoader.buildLabelMap(
-            TerminologyCodeSystemNameConstants.ACTIVITY_CATEGORY_CODE);
-        for (NurseExecutionDetailRowDto row : executionRows) {
-            if (row == null) {
-                continue;
-            }
-            String categoryEnum = row.getCategoryEnum();
-            if (categoryEnum != null && categoryLabelMap.containsKey(categoryEnum)) {
-                row.setCategoryDisplay(categoryLabelMap.get(categoryEnum));
-            } else if (row.getCategoryDisplay() == null) {
-                row.setCategoryDisplay("未分类");
+        List<NurseExecutionDetailRowDto> medicationRows = this.mapExecutionDetailRows(medicationModels);
+        // Gate：无事实行 → 跳过金额 enrich，不返回零站/零卡
+        if (executionRows.isEmpty() && consumableRows.isEmpty() && medicationRows.isEmpty()) {
+            ListNurseWorkloadNurseCardsResponse empty = new ListNurseWorkloadNurseCardsResponse();
+            empty.setStationCards(List.of());
+            empty.setCards(List.of());
+            empty.setTotalExecutionCount(0L);
+            empty.setTotalConsumableQuantity(BigDecimal.ZERO);
+            empty.setTotalMedicationSaleAmount(BigDecimal.ZERO);
+            return empty;
+        }
+        // Pre：钻取个人卡才需要类目展示名；总览仅金额
+        if (!stationOverview) {
+            Map<String, String> categoryLabelMap = this.terminologyOptionLoader.buildLabelMap(
+                TerminologyCodeSystemNameConstants.ACTIVITY_CATEGORY_CODE);
+            for (NurseExecutionDetailRowDto row : executionRows) {
+                if (row == null) {
+                    continue;
+                }
+                String categoryEnum = row.getCategoryEnum();
+                if (categoryEnum != null && categoryLabelMap.containsKey(categoryEnum)) {
+                    row.setCategoryDisplay(categoryLabelMap.get(categoryEnum));
+                } else if (row.getCategoryDisplay() == null) {
+                    row.setCategoryDisplay("未分类");
+                }
             }
         }
-        this.nurseWorkloadAmountEnricher.enrichExecutionDetailAmounts(executionRows, query.getRequestingOrgId());
-        // Pre：耗材品名/规格/hvcm 展示（仅 DeviceDefinition 批量）
-        this.fillConsumableCardDisplayFields(consumableRows);
+        // Pre：总览站卡只要售价/进价；账单认领集跨诊疗+药品共用（对齐 AS-RPT-001 一账一计）
+        Set<Long> claimedExecutionChargeItemIds = new HashSet<>();
+        this.nurseWorkloadAmountEnricher.enrichExecutionDetailAmounts(
+            executionRows, query.getRequestingOrgId(), stationOverview, claimedExecutionChargeItemIds);
+        this.nurseWorkloadAmountEnricher.enrichExecutionDetailAmounts(
+            medicationRows, query.getRequestingOrgId(), stationOverview, claimedExecutionChargeItemIds);
+        // Pre：钻取才装耗材品名（chip）；总览金额 enrich 不依赖品名
+        if (!stationOverview) {
+            this.fillConsumableCardDisplayFields(consumableRows);
+        }
         Map<Long, Long> deviceReqIdByDispenseId =
             this.buildDeviceReqIdByDispenseIdForAmountSum(consumableModels);
         this.nurseWorkloadAmountEnricher.enrichConsumableDetailAmounts(
-            consumableRows, deviceReqIdByDispenseId, query.getRequestingOrgId());
+            consumableRows, deviceReqIdByDispenseId, query.getRequestingOrgId(), stationOverview);
         // Asm：页脚合计先于分桶（含无主执行人行，与 IF-02/04 同口径；禁止只加卡片和）
         ListNurseWorkloadNurseCardsResponse response = new ListNurseWorkloadNurseCardsResponse();
         response.setTotalExecutionCount((long) executionRows.size());
         response.setTotalExecutionSaleAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
             this.collectSaleAmounts(executionRows)));
-        response.setTotalExecutionDiscountAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
-            this.collectDiscountAmounts(executionRows)));
-        response.setTotalExecutionActualReceivedAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
-            this.collectActualReceivedAmounts(executionRows)));
+        if (stationOverview) {
+            // 总览页脚不展示优惠/实收列 → 置零，免二次汇总
+            response.setTotalExecutionDiscountAmount(BigDecimal.ZERO);
+            response.setTotalExecutionActualReceivedAmount(BigDecimal.ZERO);
+        } else {
+            response.setTotalExecutionDiscountAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
+                this.collectDiscountAmounts(executionRows)));
+            response.setTotalExecutionActualReceivedAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
+                this.collectActualReceivedAmounts(executionRows)));
+        }
         response.setTotalConsumableQuantity(this.sumConsumableQuantities(consumableRows));
         response.setTotalConsumableSaleAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
             this.collectSaleAmountsFromConsumable(consumableRows)));
-        response.setTotalConsumableDiscountAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
-            this.collectDiscountAmountsFromConsumable(consumableRows)));
-        response.setTotalConsumableActualReceivedAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
-            this.collectActualReceivedAmountsFromConsumable(consumableRows)));
+        if (stationOverview) {
+            response.setTotalConsumableDiscountAmount(BigDecimal.ZERO);
+            response.setTotalConsumableActualReceivedAmount(BigDecimal.ZERO);
+        } else {
+            response.setTotalConsumableDiscountAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
+                this.collectDiscountAmountsFromConsumable(consumableRows)));
+            response.setTotalConsumableActualReceivedAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
+                this.collectActualReceivedAmountsFromConsumable(consumableRows)));
+        }
         response.setTotalConsumablePurchaseAmount(this.sumNullableDetailAmounts(
             this.collectPurchaseAmountsFromConsumable(consumableRows)));
+        // Asm：药品合计独立块（已含于站卡售价合计；页脚单独展示）
+        response.setTotalMedicationSaleAmount(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
+            this.collectSaleAmounts(medicationRows)));
         // Asm：按护士分桶组装卡片（无 practitionerId 的行仅进页脚、不进卡片）
         Map<Long, List<NurseExecutionDetailRowDto>> executionByNurse =
             this.bucketExecutionRowsByNurse(executionRows);
         Map<Long, List<NurseConsumableDetailRowDto>> consumableByNurse =
             this.bucketConsumableRowsByNurse(consumableRows);
+        Map<Long, List<NurseExecutionDetailRowDto>> medicationByNurse =
+            this.bucketExecutionRowsByNurse(medicationRows);
         LinkedHashSet<Long> nurseIds = new LinkedHashSet<>();
         nurseIds.addAll(executionByNurse.keySet());
         nurseIds.addAll(consumableByNurse.keySet());
+        nurseIds.addAll(medicationByNurse.keySet());
         List<NurseWorkloadNurseCardDto> cards = new ArrayList<>();
         for (Long nurseId : nurseIds) {
             List<NurseExecutionDetailRowDto> nurseExecution =
                 executionByNurse.getOrDefault(nurseId, List.of());
             List<NurseConsumableDetailRowDto> nurseConsumable =
                 consumableByNurse.getOrDefault(nurseId, List.of());
+            List<NurseExecutionDetailRowDto> nurseMedication =
+                medicationByNurse.getOrDefault(nurseId, List.of());
             NurseWorkloadNurseCardDto card = new NurseWorkloadNurseCardDto();
             card.setPractitionerId(nurseId);
             card.setExecutionTotalCount((long) nurseExecution.size());
@@ -421,7 +500,6 @@ public class NurseWorkloadReportAppService {
             card.setExecutionActualReceivedAmountTotal(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
                 this.collectActualReceivedAmounts(nurseExecution)));
             card.setExecutionPurchaseAmountTotal(null);
-            card.setExecutionSummaryRows(this.buildExecutionSummaryRowsFromDetails(nurseExecution));
             card.setConsumableTotalQuantity(this.sumConsumableQuantities(nurseConsumable));
             card.setConsumableSaleAmountTotal(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
                 this.collectSaleAmountsFromConsumable(nurseConsumable)));
@@ -431,12 +509,260 @@ public class NurseWorkloadReportAppService {
                 this.collectActualReceivedAmountsFromConsumable(nurseConsumable)));
             card.setConsumablePurchaseAmountTotal(this.sumNullableDetailAmounts(
                 this.collectPurchaseAmountsFromConsumable(nurseConsumable)));
-            card.setConsumableSummaryRows(this.buildConsumableSummaryRowsFromDetails(nurseConsumable));
-            card.setConsumableItemChips(this.buildConsumableItemChips(nurseConsumable));
+            card.setMedicationSaleTotal(this.nurseWorkloadAmountEnricher.sumDetailAmounts(
+                this.collectSaleAmounts(nurseMedication)));
+            // 总览站卡只要金额；chip/类目行仅钻取个人卡需要
+            if (stationOverview) {
+                card.setExecutionSummaryRows(List.of());
+                card.setConsumableSummaryRows(List.of());
+                card.setConsumableItemChips(List.of());
+            } else {
+                card.setExecutionSummaryRows(this.buildExecutionSummaryRowsFromDetails(nurseExecution));
+                card.setConsumableSummaryRows(this.buildConsumableSummaryRowsFromDetails(nurseConsumable));
+                card.setConsumableItemChips(this.buildConsumableItemChips(nurseConsumable));
+            }
             cards.add(card);
         }
-        response.setCards(cards);
+        // Asm：未选工作科室 → 同趟装配护士站汇总卡（BR-RPT-NWL-024；岗位一次批量，禁止按站 N+1）
+        if (stationOverview) {
+            response.setStationCards(this.assembleStationCardsFromNurseCards(cards));
+            // 总览前端只用站卡；个人卡钻取再拉，避免巨型 JSON
+            response.setCards(List.of());
+        } else {
+            response.setCards(cards);
+            response.setStationCards(List.of());
+        }
         return response;
+    }
+
+    /**
+     * 由护士卡片加总装配各工作科室（护士站）汇总卡（**BR-RPT-NWL-024**）。
+     *
+     * <p>复用 IF-07 已算护士卡金额；岗位归属一次批量 {@code orgId → 人员}
+     * （普通护士按工作科室岗；巡回护士按<strong>登录科室</strong>且须为 NS）。
+     * **禁止**按科室循环查岗；站卡科室<strong>严格仅 NS</strong>；
+     * <strong>禁止</strong>用手麻岗 {@code adm_pr_assign.org_id} 把临床科并进站卡。
+     * <strong>一人多岗只计入主站</strong>（登录科室优先，否则岗位 NS 最小 id），禁止整卡复制进多站——
+     * 否则站卡售价加总虚高、与页脚 totals 对不上（对齐医技站卡互斥口径）。
+     * 无主执行人行仍只进页脚；无数据的站不入列。</p>
+     *
+     * @param nurseCards 有数据的护士卡片；可空
+     * @return 护士站汇总卡（售价降序）
+     */
+    private List<NurseWorkloadStationCardDto> assembleStationCardsFromNurseCards(
+        List<NurseWorkloadNurseCardDto> nurseCards) {
+        List<NurseWorkloadStationCardDto> result = new ArrayList<>();
+        // 无护士卡 → 空站表
+        if (nurseCards == null || nurseCards.isEmpty()) {
+            return result;
+        }
+        Map<Long, NurseWorkloadNurseCardDto> cardByNurseId = new HashMap<>();
+        for (NurseWorkloadNurseCardDto card : nurseCards) {
+            // 缺护士主键跳过
+            if (card == null || card.getPractitionerId() == null) {
+                continue;
+            }
+            cardByNurseId.put(card.getPractitionerId(), card);
+        }
+        // 无有效卡 → 空
+        if (cardByNurseId.isEmpty()) {
+            return result;
+        }
+        // Pre：严格 NS 主数据；禁止按巡回岗 org 把住院内科等临床科并进站卡
+        List<Organization> organizations = this.listOrganizationsForNurseStationCards();
+        if (organizations == null || organizations.isEmpty()) {
+            return result;
+        }
+        List<Long> workDepartmentIds = new ArrayList<>();
+        Map<Long, Organization> organizationById = new LinkedHashMap<>();
+        for (Organization organization : organizations) {
+            // 缺科室主键跳过
+            if (organization == null || organization.getId() == null) {
+                continue;
+            }
+            workDepartmentIds.add(organization.getId());
+            organizationById.put(organization.getId(), organization);
+        }
+        // 无有效科室 → 空
+        if (workDepartmentIds.isEmpty()) {
+            return result;
+        }
+        // Pre：仅护士族岗位一次批量，禁止按站 N×2 查岗；医技已单拎
+        Map<Long, Set<Long>> nurseIdsByOrgId =
+            this.practitionerRoleScopeLoader.mapNursePractitionerIdsByWorkDepartment(workDepartmentIds);
+        // Pre：一人多岗 → 只认一个主站，禁止整卡金额复制进多站
+        Map<Long, Long> primaryStationOrgIdByNurseId =
+            this.resolvePrimaryNurseStationOrgIdByNurseId(cardByNurseId.keySet(), nurseIdsByOrgId);
+        for (Long orgId : workDepartmentIds) {
+            Set<Long> stationNurseIdSet = nurseIdsByOrgId.get(orgId);
+            // 该站无挂岗人员 → 跳过
+            if (stationNurseIdSet == null || stationNurseIdSet.isEmpty()) {
+                continue;
+            }
+            long executionTotal = 0L;
+            BigDecimal consumableQty = BigDecimal.ZERO;
+            BigDecimal saleTotal = BigDecimal.ZERO;
+            BigDecimal medicationSaleTotal = BigDecimal.ZERO;
+            BigDecimal purchaseTotal = BigDecimal.ZERO;
+            boolean anyPurchase = false;
+            int nurseWithData = 0;
+            for (Long nurseId : stationNurseIdSet) {
+                NurseWorkloadNurseCardDto card = cardByNurseId.get(nurseId);
+                // 本站挂岗但本期无工作量 → 不计人数
+                if (card == null) {
+                    continue;
+                }
+                Long primaryOrgId = primaryStationOrgIdByNurseId.get(nurseId);
+                // 多岗护士金额只进主站；本站非主站 → 跳过（站间互斥）
+                if (primaryOrgId == null || !primaryOrgId.equals(orgId)) {
+                    continue;
+                }
+                nurseWithData = nurseWithData + 1;
+                if (card.getExecutionTotalCount() != null) {
+                    executionTotal = executionTotal + card.getExecutionTotalCount();
+                }
+                consumableQty = consumableQty.add(
+                    MonetaryAmountSupport.nullToZero(card.getConsumableTotalQuantity()));
+                BigDecimal nurseMedicationSale =
+                    MonetaryAmountSupport.nullToZero(card.getMedicationSaleTotal());
+                medicationSaleTotal = medicationSaleTotal.add(nurseMedicationSale);
+                // 售价合计 = 诊疗 + 耗材 + 药品（药品已含、禁止再减）
+                saleTotal = saleTotal
+                    .add(MonetaryAmountSupport.nullToZero(card.getExecutionSaleAmountTotal()))
+                    .add(MonetaryAmountSupport.nullToZero(card.getConsumableSaleAmountTotal()))
+                    .add(nurseMedicationSale);
+                // 耗材进价：有值才累加
+                if (card.getConsumablePurchaseAmountTotal() != null) {
+                    anyPurchase = true;
+                    purchaseTotal = purchaseTotal.add(card.getConsumablePurchaseAmountTotal());
+                }
+            }
+            // 本站无有数据护士 → 不展示
+            if (nurseWithData <= 0) {
+                continue;
+            }
+            // 处置次数与售价皆零 → 不展示（如住院域下门诊护士站仅 1 条无金额耗材噪声）
+            if (executionTotal <= 0L && saleTotal.compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            Organization organization = organizationById.get(orgId);
+            NurseWorkloadStationCardDto stationCard = new NurseWorkloadStationCardDto();
+            stationCard.setOrganizationId(orgId);
+            String orgName = null;
+            if (organization != null) {
+                orgName = organization.getName();
+            }
+            // 有名称用名称，否则回落 id
+            if (StringUtils.isNotEmpty(orgName)) {
+                stationCard.setOrganizationName(orgName.trim());
+            } else {
+                stationCard.setOrganizationName(String.valueOf(orgId));
+            }
+            stationCard.setNurseCount(nurseWithData);
+            stationCard.setExecutionTotalCount(executionTotal);
+            stationCard.setConsumableTotalQuantity(MonetaryAmountSupport.scaleCalc(consumableQty));
+            stationCard.setSaleAmountTotal(MonetaryAmountSupport.scaleSettle(saleTotal));
+            stationCard.setMedicationSaleTotal(MonetaryAmountSupport.scaleSettle(medicationSaleTotal));
+            // 全站无进价 → null（与页脚耗材进价口径一致）
+            if (anyPurchase) {
+                stationCard.setPurchaseAmountTotal(
+                    MonetaryAmountSupport.scalePurchaseSettle(purchaseTotal));
+            } else {
+                stationCard.setPurchaseAmountTotal(null);
+            }
+            result.add(stationCard);
+        }
+        // Asm：售价高的护士站靠前
+        result.sort(Comparator
+            .comparing(
+                NurseWorkloadStationCardDto::getSaleAmountTotal,
+                Comparator.nullsLast(Comparator.reverseOrder()))
+            .thenComparing(
+                NurseWorkloadStationCardDto::getOrganizationName,
+                Comparator.nullsLast(String::compareTo)));
+        return result;
+    }
+
+    /**
+     * 解析有数据护士的主站：一人多岗只认一个站，保证站卡金额互斥。
+     *
+     * <p>优先 {@code Practitioner.org_id}（登录科室）且落在其 NS 挂岗集合；否则取挂岗 NS 中最小 id。</p>
+     *
+     * @param nurseIdsWithData 本期有工作量的护士主键
+     * @param nurseIdsByOrgId  NS 站 → 挂岗护士
+     * @return nurseId → 主站 orgId
+     */
+    private Map<Long, Long> resolvePrimaryNurseStationOrgIdByNurseId(
+        Set<Long> nurseIdsWithData,
+        Map<Long, Set<Long>> nurseIdsByOrgId) {
+        Map<Long, Long> primaryByNurseId = new HashMap<>();
+        if (nurseIdsWithData == null || nurseIdsWithData.isEmpty()) {
+            return primaryByNurseId;
+        }
+        // Pre：倒置 org→护士 为 护士→挂岗 NS 集
+        Map<Long, Set<Long>> stationOrgIdsByNurseId = new HashMap<>();
+        if (nurseIdsByOrgId != null) {
+            for (Map.Entry<Long, Set<Long>> entry : nurseIdsByOrgId.entrySet()) {
+                Long orgId = entry.getKey();
+                Set<Long> nurseIds = entry.getValue();
+                if (orgId == null || nurseIds == null || nurseIds.isEmpty()) {
+                    continue;
+                }
+                for (Long nurseId : nurseIds) {
+                    if (nurseId == null || !nurseIdsWithData.contains(nurseId)) {
+                        continue;
+                    }
+                    Set<Long> orgIds = stationOrgIdsByNurseId.get(nurseId);
+                    if (orgIds == null) {
+                        orgIds = new LinkedHashSet<>();
+                        stationOrgIdsByNurseId.put(nurseId, orgIds);
+                    }
+                    orgIds.add(orgId);
+                }
+            }
+        }
+        // Pre：批量读登录科室，供主站优先
+        Map<Long, Practitioner> practitionerById = new HashMap<>();
+        List<Practitioner> practitioners = this.practitionerQueryService.findAllByIds(nurseIdsWithData);
+        if (practitioners != null) {
+            for (Practitioner practitioner : practitioners) {
+                if (practitioner == null || practitioner.getId() == null) {
+                    continue;
+                }
+                practitionerById.put(practitioner.getId(), practitioner);
+            }
+        }
+        for (Long nurseId : nurseIdsWithData) {
+            Set<Long> stationOrgIds = stationOrgIdsByNurseId.get(nurseId);
+            // 岗池未挂任何 NS → 不进站卡（金额仍在页脚）
+            if (stationOrgIds == null || stationOrgIds.isEmpty()) {
+                continue;
+            }
+            Long loginOrgId = null;
+            Practitioner practitioner = practitionerById.get(nurseId);
+            if (practitioner != null) {
+                loginOrgId = practitioner.getOrgId();
+            }
+            // 登录科室本身是其挂岗 NS → 作主站
+            if (loginOrgId != null && stationOrgIds.contains(loginOrgId)) {
+                primaryByNurseId.put(nurseId, loginOrgId);
+                continue;
+            }
+            // 否则取挂岗 NS 最小 id（稳定、互斥）
+            Long primaryOrgId = null;
+            for (Long orgId : stationOrgIds) {
+                if (orgId == null) {
+                    continue;
+                }
+                if (primaryOrgId == null || orgId.compareTo(primaryOrgId) < 0) {
+                    primaryOrgId = orgId;
+                }
+            }
+            if (primaryOrgId != null) {
+                primaryByNurseId.put(nurseId, primaryOrgId);
+            }
+        }
+        return primaryByNurseId;
     }
 
     /**
@@ -456,8 +782,11 @@ public class NurseWorkloadReportAppService {
             request.getDateTo());
         // Pre：Request → Query（§3.6 序号 2）
         NurseWorkloadPageQuery query = this.nurseWorkloadReportMapper.toNurseWorkloadPageQuery(request);
-        // Pre：工作科室 → 该科护士/医技人员集合；单人明细优先
-        this.applyWorkDepartmentScope(query, request.getOrganizationId());
+        // Pre：工作科室（可多选并集）→ 护士族；单人明细优先
+        this.applyWorkDepartmentScope(
+            query,
+            WorkloadOrganizationIdSupport.resolveSelectedOrganizationIds(
+                request.getOrganizationIds(), request.getOrganizationId()));
         // Pre：就诊 scope + 耗材 hvcm；跳过 SR 类目
         this.prepareNurseWorkloadQueryScopesSafely(query, false, true);
         // Pre：有效发放行分页（§3.6 序号 4）
@@ -514,8 +843,11 @@ public class NurseWorkloadReportAppService {
         try {
             // Pre：导出 Query（无分页键）+ 按主 Tab 按需 enrich（§3.7 序号 2～3）
             NurseWorkloadPageQuery query = this.nurseWorkloadReportMapper.toNurseWorkloadPageQuery(request);
-            // Pre：工作科室 → 该科护士/医技人员集合；单人优先
-            this.applyWorkDepartmentScope(query, request.getOrganizationId());
+            // Pre：工作科室（可多选并集）→ 护士族；单人优先
+            this.applyWorkDepartmentScope(
+                query,
+                WorkloadOrganizationIdSupport.resolveSelectedOrganizationIds(
+                    request.getOrganizationIds(), request.getOrganizationId()));
             boolean needExecution = NurseWorkloadConstants.MAIN_TAB_EXECUTION.equals(request.getMainTabCode());
             this.prepareNurseWorkloadQueryScopesSafely(query, needExecution, !needExecution);
             boolean truncated;
@@ -592,13 +924,16 @@ public class NurseWorkloadReportAppService {
         List<BigDecimal> saleAmounts = new ArrayList<>();
         List<BigDecimal> discountAmounts = new ArrayList<>();
         List<BigDecimal> actualReceivedAmounts = new ArrayList<>();
+        // Pre：跨分块共用账单认领集——禁止同一 ChargeItem 在页脚被加两次
+        Set<Long> claimedChargeItemIds = new HashSet<>();
         int chunkSize = GeneralSharedConstants.ID_IN_QUERY_CHUNK_SIZE;
         int from = 0;
         while (from < allModels.size()) {
             int to = Math.min(from + chunkSize, allModels.size());
             List<NurseExecutionWorkloadDetailQueryModel> chunk = allModels.subList(from, to);
             List<NurseExecutionDetailRowDto> rows = this.mapExecutionDetailRows(chunk);
-            this.nurseWorkloadAmountEnricher.enrichExecutionDetailAmounts(rows, query.getRequestingOrgId());
+            this.nurseWorkloadAmountEnricher.enrichExecutionDetailAmounts(
+                rows, query.getRequestingOrgId(), false, claimedChargeItemIds);
             saleAmounts.addAll(this.collectSaleAmounts(rows));
             discountAmounts.addAll(this.collectDiscountAmounts(rows));
             actualReceivedAmounts.addAll(this.collectActualReceivedAmounts(rows));
@@ -630,6 +965,8 @@ public class NurseWorkloadReportAppService {
         List<BigDecimal> purchaseAmounts = new ArrayList<>();
         List<BigDecimal> discountAmounts = new ArrayList<>();
         List<BigDecimal> actualReceivedAmounts = new ArrayList<>();
+        // Pre：跨分块共用账单认领集——禁止同一 ChargeItem 在页脚被加两次
+        Set<Long> claimedChargeItemIds = new HashSet<>();
         int chunkSize = GeneralSharedConstants.ID_IN_QUERY_CHUNK_SIZE;
         int from = 0;
         // Loop：分块装锚点进售价，累加后释放本块明细
@@ -640,7 +977,7 @@ public class NurseWorkloadReportAppService {
             Map<Long, Long> deviceReqIdByDispenseId =
                 this.buildDeviceReqIdByDispenseIdForAmountSum(chunk);
             this.nurseWorkloadAmountEnricher.enrichConsumableDetailAmounts(
-                rows, deviceReqIdByDispenseId, query.getRequestingOrgId());
+                rows, deviceReqIdByDispenseId, query.getRequestingOrgId(), false, claimedChargeItemIds);
             saleAmounts.addAll(this.collectSaleAmountsFromConsumable(rows));
             discountAmounts.addAll(this.collectDiscountAmountsFromConsumable(rows));
             actualReceivedAmounts.addAll(this.collectActualReceivedAmountsFromConsumable(rows));
@@ -916,9 +1253,12 @@ public class NurseWorkloadReportAppService {
     }
 
     /**
-     * 复制预解析 Query 并写入分页键（导出循环用）。
+     * 复制 Query 并写入导出分页键（与页面明细同筛选字段全集）。
      *
-     * @param source   源 Query
+     * <p>须拷贝岗池 {@code practitionerIds}、开立科、{@code serviceRequestOrgClassMode} 及科室收窄集合，
+     * 否则导出分页会丢科室收窄或 TECH 切片，回落全院。</p>
+     *
+     * @param source   已预解析的源 Query
      * @param pageNo   页码
      * @param pageSize 页大小
      * @return 新 Query 实例
@@ -929,6 +1269,13 @@ public class NurseWorkloadReportAppService {
         query.setDateTo(source.getDateTo());
         query.setEncounterScope(source.getEncounterScope());
         query.setPractitionerId(source.getPractitionerId());
+        // Pre：科室岗池须原样带入，禁止导出分页丢收窄
+        query.setPractitionerIds(source.getPractitionerIds());
+        query.setRequestingOrgId(source.getRequestingOrgId());
+        // Pre：EXCLUDE_TECH / ONLY_TECH 须原样带入
+        query.setServiceRequestOrgClassMode(source.getServiceRequestOrgClassMode());
+        query.setServiceRequestOrganizationIds(source.getServiceRequestOrganizationIds());
+        query.setDeviceDispenseLocationOrganizationIds(source.getDeviceDispenseLocationOrganizationIds());
         query.setResolvedEncounterClassCode(source.getResolvedEncounterClassCode());
         query.setResolvedEncounterScope(source.getResolvedEncounterScope());
         query.setDeviceAutoInventoryDeductEnabled(source.getDeviceAutoInventoryDeductEnabled());
@@ -1139,14 +1486,14 @@ public class NurseWorkloadReportAppService {
     }
 
     /**
-     * 构建工作科室下拉：启用的护士站与医技科室。
+     * 构建工作科室下拉：护士站 + 医技（不含手麻岗反推临床科）。
      *
      * @param encounterScope 门诊或住院 code（保留入参；工作科室不随就诊域收窄）
      * @return OptionDto 列表；无科室时返回空列表（非 null）
      */
     private List<OptionDto> buildOrganizationOptions(String encounterScope) {
-        // Pre：护士站 + 医技，禁止用挂号科/入院科冒充工作科室
-        List<Organization> organizations = this.organizationQueryService.listOrganizationsForWorkDepartment();
+        // Pre：仅 NS；医技科室改走 AS-RPT-019；禁止用挂号科/入院科/手麻岗临床科冒充
+        List<Organization> organizations = this.listOrganizationsForNurseWorkloadStations();
         List<OptionDto> options = new ArrayList<>();
         for (Organization organization : organizations) {
             // 无主键的科室无法作为筛选值，跳过
@@ -1159,6 +1506,80 @@ public class NurseWorkloadReportAppService {
             options.add(option);
         }
         return options;
+    }
+
+    /**
+     * 工作科室下拉：启用护士站（NS）；医技 TECH 已单拎至 AS-RPT-019。
+     *
+     * <p>与站卡 {@link #listOrganizationsForNurseStationCards} 同口径。
+     * <strong>禁止</strong>再按巡回护士岗 org 反推并入 INPATIENT 临床科。</p>
+     *
+     * @return 去重后的科室列表（展示序）
+     */
+    private List<Organization> listOrganizationsForNurseWorkloadStations() {
+        return this.listOrganizationsForNurseStationCards();
+    }
+
+    /**
+     * 「各护士站工作量」站卡科室：严格仅机构分类 {@code NS}（与科室管理「护士站」筛选同口径）。
+     *
+     * <p>巡回护士计入其<strong>登录科室</strong>（须为 NS，如手术室），不读手麻岗 org。</p>
+     *
+     * @return 护士站列表；无则空列表
+     */
+    private List<Organization> listOrganizationsForNurseStationCards() {
+        List<Organization> nurseStations =
+            this.organizationQueryService.listOrganizationsForNurseStation();
+        if (nurseStations == null) {
+            return List.of();
+        }
+        return nurseStations;
+    }
+
+    /**
+     * 护士站总览：把事实扫描收窄到 NS 护士族（普通护士岗 + 登录科室为 NS 的巡回护士），禁止住院月窗扫全院执行人。
+     *
+     * <p>空岗池写入空 {@code practitionerIds}（Criteria 恒空），禁止回落全院。</p>
+     *
+     * @param query 领域读查询（就地写入）
+     */
+    private void applyNurseStationOverviewPractitionerScope(NurseWorkloadPageQuery query) {
+        if (query == null) {
+            return;
+        }
+        // 已选单人 → 不覆盖
+        if (query.getPractitionerId() != null) {
+            return;
+        }
+        List<Organization> stations = this.listOrganizationsForNurseStationCards();
+        List<Long> stationOrgIds = new ArrayList<>();
+        if (stations != null) {
+            for (Organization organization : stations) {
+                if (organization != null && organization.getId() != null) {
+                    stationOrgIds.add(organization.getId());
+                }
+            }
+        }
+        // 无护士站 → 空结果
+        if (stationOrgIds.isEmpty()) {
+            query.setPractitionerIds(List.of());
+            return;
+        }
+        // Pre：仅护士族（普通+巡回）按站批量；医技岗已剔除
+        Map<Long, Set<Long>> nurseIdsByOrgId =
+            this.practitionerRoleScopeLoader.mapNursePractitionerIdsByWorkDepartment(stationOrgIds);
+        LinkedHashSet<Long> practitionerIds = new LinkedHashSet<>();
+        if (nurseIdsByOrgId != null) {
+            for (Set<Long> orgNurseIds : nurseIdsByOrgId.values()) {
+                if (orgNurseIds == null || orgNurseIds.isEmpty()) {
+                    continue;
+                }
+                practitionerIds.addAll(orgNurseIds);
+            }
+        }
+        // Gate：总览岗池同样剔 admin
+        query.setPractitionerIds(new ArrayList<>(
+            this.practitionerRoleScopeLoader.excludePlatformAdminForBusinessPool(practitionerIds)));
     }
 
     /**
@@ -1463,16 +1884,16 @@ public class NurseWorkloadReportAppService {
     }
 
     /**
-     * 按工作科室（岗位 {@code adm_pr_assign.org_id}）收窄人员集合写入 {@code practitionerIds}。
+     * 按工作科室（岗位 {@code adm_pr_assign.org_id}，可多选）收窄人员集合写入 {@code practitionerIds}。
      *
      * <p>已选单人时以 {@code practitionerId} 为准，不再叠加科室集合。
-     * {@code organizationId} 为空则不收窄。该科没有护士/医技岗位时写入空列表（禁止回落全院）。
+     * {@code organizationIds} 为空则不收窄。所选科没有护士岗位时写入空列表（禁止回落全院）。
      * 科室统计路径清空 {@code requestingOrgId}，金额随执行人归属汇总。</p>
      *
-     * @param query          领域读查询（就地写入）
-     * @param organizationId 工作科室主键；可空
+     * @param query           领域读查询（就地写入）
+     * @param organizationIds 工作科室主键列表；空=不收窄
      */
-    private void applyWorkDepartmentScope(NurseWorkloadPageQuery query, Long organizationId) {
+    private void applyWorkDepartmentScope(NurseWorkloadPageQuery query, List<Long> organizationIds) {
         if (query == null) {
             return;
         }
@@ -1480,34 +1901,73 @@ public class NurseWorkloadReportAppService {
         if (query.getPractitionerId() != null) {
             return;
         }
-        if (organizationId == null) {
+        if (organizationIds == null || organizationIds.isEmpty()) {
             return;
         }
-        // Pre：护士岗与医技岗上挂了该工作科室的人员
-        query.setPractitionerIds(this.resolvePractitionerIdsByWorkDepartment(organizationId));
+        // Pre：一次批量解析所选科护士族并集（普通+巡回；剔 admin）；禁止按科循环查岗
+        query.setPractitionerIds(this.resolvePractitionerIdsByWorkDepartments(organizationIds));
         // 科室统计不再按开立科室二次过滤金额
         query.setRequestingOrgId(null);
     }
 
     /**
-     * 解析工作科室下的护士与医技人员主键。
+     * 解析所选工作科室并集下的护士族人员主键（普通护士 + 巡回护士；不含医技）。
      *
-     * <p>口径是岗位 {@code adm_pr_assign.org_id}，不是 {@code Practitioner.org_id}。</p>
+     * <p>普通护士：岗位 {@code adm_pr_assign.org_id}。
+     * <strong>巡回护士也是护士</strong>：按登录科室 {@code Practitioner.org_id}（须为护士站），
+     * <strong>禁止</strong>用手麻岗 org。医技人员改走 AS-RPT-019。</p>
      *
-     * @param workDepartmentId 工作科室主键
+     * @param workDepartmentIds 工作科室主键列表
      * @return 人员主键；无命中时为空列表（非 null）
      */
-    private List<Long> resolvePractitionerIdsByWorkDepartment(Long workDepartmentId) {
+    private List<Long> resolvePractitionerIdsByWorkDepartments(List<Long> workDepartmentIds) {
+        Map<Long, Set<Long>> byOrg =
+            this.practitionerRoleScopeLoader.mapNursePractitionerIdsByWorkDepartment(workDepartmentIds);
         LinkedHashSet<Long> ids = new LinkedHashSet<>();
-        ids.addAll(this.practitionerRoleScopeLoader.resolvePractitionerIdsForActiveRoleFilter(
-            PlatformRoleCodeConstants.ROLE_NURSE, workDepartmentId));
-        ids.addAll(this.practitionerRoleScopeLoader.resolvePractitionerIdsForActiveRoleFilter(
-            PlatformRoleCodeConstants.ROLE_MEDICAL_TECH, workDepartmentId));
-        return new ArrayList<>(ids);
+        for (Set<Long> orgIds : byOrg.values()) {
+            if (orgIds != null) {
+                ids.addAll(orgIds);
+            }
+        }
+        // Gate：剔除平台 admin（map 内已 strip，再走一次业务池口径保底）
+        return new ArrayList<>(
+            this.practitionerRoleScopeLoader.excludePlatformAdminForBusinessPool(ids));
     }
 
     /**
-     * 加载工作科室下拉用的在职人员：未选科室为全部护士与医技，已选则只留挂了该科室的人。
+     * 加载人员下拉：未选科室为护士族全员，已选（可多选）则普通护士按工作科室岗、巡回护士按登录科室并集。
+     *
+     * @param workDepartmentIds 工作科室列表；空表示不按科室收窄
+     * @return 去重后的人员列表
+     */
+    private List<Practitioner> listPractitionersByWorkDepartments(List<Long> workDepartmentIds) {
+        // 未选 → 全员（单 null 口径复用既有 append）
+        if (workDepartmentIds == null || workDepartmentIds.isEmpty()) {
+            return this.listPractitionersByWorkDepartment(null);
+        }
+        List<Practitioner> merged = new ArrayList<>();
+        LinkedHashSet<Long> seen = new LinkedHashSet<>();
+        for (Long workDepartmentId : workDepartmentIds) {
+            this.appendRolePractitioners(merged, seen, PlatformRoleCodeConstants.ROLE_NURSE, workDepartmentId);
+            List<Practitioner> circulating =
+                this.practitionerRoleScopeLoader.listActiveCirculatingNursesByLoginOrganization(workDepartmentId);
+            if (circulating == null) {
+                continue;
+            }
+            for (Practitioner row : circulating) {
+                if (row == null || row.getId() == null) {
+                    continue;
+                }
+                if (seen.add(row.getId())) {
+                    merged.add(row);
+                }
+            }
+        }
+        return merged;
+    }
+
+    /**
+     * 加载人员下拉（单科遗留入口）：未选科室为护士族全员，已选则普通护士按工作科室岗、巡回护士按登录科室。
      *
      * @param workDepartmentId 工作科室；空表示不按科室收窄
      * @return 去重后的人员列表
@@ -1516,7 +1976,19 @@ public class NurseWorkloadReportAppService {
         List<Practitioner> merged = new ArrayList<>();
         LinkedHashSet<Long> seen = new LinkedHashSet<>();
         this.appendRolePractitioners(merged, seen, PlatformRoleCodeConstants.ROLE_NURSE, workDepartmentId);
-        this.appendRolePractitioners(merged, seen, PlatformRoleCodeConstants.ROLE_MEDICAL_TECH, workDepartmentId);
+        // 巡回护士：按登录科室并入（已选须为 NS）
+        List<Practitioner> circulating =
+            this.practitionerRoleScopeLoader.listActiveCirculatingNursesByLoginOrganization(workDepartmentId);
+        if (circulating != null) {
+            for (Practitioner row : circulating) {
+                if (row == null || row.getId() == null) {
+                    continue;
+                }
+                if (seen.add(row.getId())) {
+                    merged.add(row);
+                }
+            }
+        }
         return merged;
     }
 

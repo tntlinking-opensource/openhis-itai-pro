@@ -56,7 +56,7 @@
 | **物流批号价** | 子表每个 `lot_number`：有目标进价则 `LOT_NUMBER_COST`；有目标售价则 `LOT_NUMBER_PRICE` |
 | **诊疗售价** | 停用旧 `SALE`（若存在）→ 新增 `ACTIVE` 的 `SALE` 行（目标售价） |
 | **QueryService 能力** | 调价单读以 **DM-CUS-011 §6.2** 为准；跨聚合快照/在途/锁预览在 **application.financial.priceadjustment.support**，**不在**领域 PriceAdjustmentQueryService |
-| **操作科室** | 制单写路径 `org_id` 由 **`CurrentManagedOrganizationIdsResolver#requireSessionOrganizationUnitId`** 从会话解析；**禁止** Request 传 `orgId`（对齐 B.6.5）。**IF-PRC-02 历史列表不按科室收窄**（`orgId=null`），且前端**不传** `statusEnum`，全状态可见；与调价明细全院已生效口径一致 |
+| **操作科室** | 制单写路径 `org_id` 由 **`CurrentManagedOrganizationIdsResolver#requireSessionOrganizationUnitId`** 从会话解析；**禁止** Request 传 `orgId`（对齐 B.6.5）。**IF-PRC-02 历史列表不按科室收窄**（`orgId=null`）；前端默认**不传** `statusEnum` 时服务端 **`excludeStatusEnums=[deprecated]`**（撤销后不再占历史队列）；显式传状态则按等值过滤 |
 
 ### 1.4 本期范围与非目标
 
@@ -104,7 +104,7 @@
 | IF 编号 | 用户动作 | 接口语义（业务） | 读/写 | 关键规则（BR） | 关键状态变化（自然语言） | 涉及领域 | QueryService |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | IF-PRC-01 | 进入价格调整页 | 初始化：单据状态筛选项（含 `pending`）、**三档** `item_table` Tab（药/耗/诊疗）、租户定价策略开关；**调价原因手写，不下发枚举** | 读 | — | — | PriceAdjustment（状态/项目表投影） | — |
-| IF-PRC-02 | 列表查询/刷新（含筛待审批） | 分页查询调价单；**按 `bus_no` 聚合一行**；可选状态/时刻窗/关键字；**会话校验操作科室存在，但列表不按科室收窄**；前端默认**不传** `statusEnum`；对齐进货单 **IF-WHS-IN-02** 列表编排 | 读 | — | — | PriceAdjustment | `countDistinctBusNo` + `listDistinctBusNoPage` + `listLinesByBusNosWithFilter` || IF-PRC-03 | 打开单据详情 | 按 `bus_no` 加载主行+子表；**物流子表回显按批号合并**（同批多库数量/盈亏相加，界面仍为全院按批）；`pending` 态展示同意/驳回入口（前端按状态显隐按钮） | 读 | — | — | PriceAdjustment + 目录读 | getDocumentByBusNo + 目录 QS |
+| IF-PRC-02 | 列表查询/刷新（含筛待审批） | 分页查询调价单；**按 `bus_no` 聚合一行**；可选状态/时刻窗/关键字；**会话校验操作科室存在，但列表不按科室收窄**；前端默认**不传** `statusEnum` 时排除 `deprecated`；对齐进货单 **IF-WHS-IN-02** 列表编排 | 读 | — | — | PriceAdjustment | `countDistinctBusNo` + `listDistinctBusNoPage` + `listLinesByBusNosWithFilter` || IF-PRC-03 | 打开单据详情 | 按 `bus_no` 加载主行+子表；**物流子表回显按批号合并**（同批多库数量/盈亏相加，界面仍为全院按批）；`pending` 态展示同意/驳回入口（前端按状态显隐按钮） | 读 | — | — | PriceAdjustment + 目录读 | getDocumentByBusNo + 目录 QS |
 | IF-PRC-04 | 制单页：按 Tab 关键字搜选品 | 按 `item_table` + 关键字分页返回可选项目；**目录 enrich** 编码/规格/厂家/种类/单位；**目录当前价**（物流：`PURCHASE`+`SALE`；诊疗：`SALE`）；**不含医疗服务** | 读 | — | — | 各定义聚合 + 定价读 | 各定义 QS + `ChargeItemDefinitionQueryService` |
 | IF-PRC-05 | 制单页：选中物流项目后加载批号快照 | 按选中 `item_id` 列表展开全院可用库存批号，并读双侧调前价，组装为草稿 `details` 入参形态 | 读 | BR-PRC-011 | — | InventoryItem + ChargeItemDefinition | InventoryItemQueryService + ChargeItemDefinitionQueryService（querysupport 组装） |
 | IF-PRC-06 | 制单页：选中诊疗项目后加载调前售价 | 读当前 `SALE`（或产品指定价类）作为 `oldSellingAmount` 建议值 | 读 | BR-PRC-CLIN-003 | — | ChargeItemDefinition | ChargeItemDefinitionQueryService |
@@ -146,8 +146,8 @@
 
 | 维度 | 说明 |
 | --- | --- |
-| **触发前提** | 列表区：**时刻窗**（映射 `startDate`/`endDate`）、**状态**（可选，前端默认不传=全状态）、关键字（单号）、翻页；会话须有操作科室（Gate），**列表不按 `org_id` 收窄** |
-| **主路径** | **对齐进货单 IF-WHS-IN-02**：`countDistinctBusNo` → `listDistinctBusNoPage` → `listLinesByBusNosWithFilter`；应用层按 `bus_no` 聚合装配列表行；**列表时刻键** `COALESCE(submit_time, adjustment_time)`（草稿无提交时间时用制单时间）；Query.`orgId=null` |
+| **触发前提** | 列表区：**时刻窗**（映射 `startDate`/`endDate`）、**状态**（可选；前端默认不传 → 排除 `deprecated`）、关键字（单号）、翻页；会话须有操作科室（Gate），**列表不按 `org_id` 收窄** |
+| **主路径** | **对齐进货单 IF-WHS-IN-02**：`countDistinctBusNo` → `listDistinctBusNoPage` → `listLinesByBusNosWithFilter`；应用层按 `bus_no` 聚合装配列表行；**列表时刻键** `COALESCE(submit_time, adjustment_time)`（草稿无提交时间时用制单时间）；Query.`orgId=null`；未传 `statusEnum` 时写入 `excludeStatusEnums=[deprecated]` |
 | **展示列** | 单据号、状态、制单人、提交人、审批人（未审批可空）、**制单时间**（`adjustment_time`）、**申请时间**（`submit_time`）、**审批时间**（`approve_time`）、盈亏汇总等（与 UI 对齐进货单三时刻列） |
 | **失败分支** | 会话无操作科室 → 参数错误 |
 
@@ -156,7 +156,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 有效 `bus_no`（从列表进入或新建保存后） |
-| **主路径** | 加载读模型并 enrich；**行展示**批量回填 `itemName`、`itemCode`、`specification`、`manufacturer`（物流）、**`categoryCodeDictText`（项目种类）、`unitName`（单位，与 IF-PRC-04 同口径）**；子表 `details` 返回受影响批号、数量、调前价与分项盈亏（**物流按批号合并全院展示**；前端主行展开查看）；**按 `status_enum` 控制操作区**：`draft`/`rejected` 可编辑+提交；`pending` 展示同意/驳回（**单据内审批**，对齐药库进货单详情审批） |
+| **主路径** | 加载读模型并 enrich；**行展示**批量回填 `itemName`、`itemCode`、`specification`、`manufacturer`（物流）、**`categoryCodeDictText`（项目种类）、`unitName`（单位，与 IF-PRC-04 同口径）**；子表 `details`：**药/耗**为库房+批号细行（`locationId`/`locationName`、本库数量与盈亏；展开分列药房；**同项目 >1 行时展开末行「小计」**；底部合计全量）；**诊疗**一对一且 **无 location**（展开仅调前售价/售价盈亏；单行无小计）；**按 `status_enum` 控制操作区**：`draft`/`rejected` 可编辑+提交；`pending` 展示同意/驳回（**单据内审批**，对齐药库进货单详情审批） |
 | **失败分支** | 单号不存在 |
 
 ### IF-PRC-04 选品搜索
@@ -164,8 +164,8 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | `item_table` 合法；关键字可空（空则限流默认条数） |
-| **主路径** | 药/耗/诊疗：`ProductDefinitionCatalogPageLoader#pageProductDefinition` 分页 → 映射 `AdjustableItemRowDto`（**院内编码**、名称、规格、厂家、种类、单位）→ **批量回填目录当前价**（**BR-PRICE-SRC-001** 新开单读路径：物流 `resolveFirstPurchasePriceValue` + `resolveFirstSalePriceValue`；诊疗仅 `resolveFirstSalePriceValue`）→ **物流 Tab 批量回填全院可用库存数量总和**（`quantity`，与 IF-PRC-05 可用口径一致）。**不含医疗服务 Tab** |
-| **展示列（业务语义）** | 项目编码、项目名称、规格、厂家/产地（物流）、数量（物流，全院可用量总和）、当前进价（物流）、当前售价、单位、项目种类；物流/诊疗分支由 Tab/`item_table` 隐含，**不**下发 `adjustmentStyle` |
+| **主路径** | 药/耗/诊疗：`ProductDefinitionCatalogPageLoader#pageProductDefinition` 分页 → 映射 `AdjustableItemRowDto`（**院内编码**、名称、规格、厂家、种类、单位）→ **批量回填目录当前价**（**BR-PRICE-SRC-001** 新开单读路径：物流 `resolveFirstPurchasePriceValue` + `resolveFirstSalePriceValue`；诊疗仅 `resolveFirstSalePriceValue`）→ **物流 Tab 批量回填全院可用库存包装量总和**（库存拆零合计 ÷ `packageUnitRatio` → `quantity`，与 IF-PRC-05 / 包装单位同阶）。**不含医疗服务 Tab** |
+| **展示列（业务语义）** | 项目编码、项目名称、规格、厂家/产地（物流）、数量（物流，全院可用**包装量**总和）、当前进价（物流）、当前售价、单位、项目种类；物流/诊疗分支由 Tab/`item_table` 隐含，**不**下发 `adjustmentStyle` |
 | **与进货选品对齐** | 字段族参照 **IF-WHS-IN-11** `ProductDefinitionItemDto` 子集；**禁止**在选品路径读历史 `ChargeItem` 落库价；定价无行时对应价字段 **null**（非失败） |
 | **失败分支** | 非法 `item_table`（含医疗服务） |
 
@@ -174,7 +174,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | `item_table` 为物流表；已选 `item_id` 列表 |
-| **主路径** | querysupport：按项目查全院 `ACTIVE` 且 `quantity>0` 库存行 → 按批号聚合数量 → 读批号进价/售价调前价 → 返回可编辑 `details` 结构供前端填目标价后随 IF-PRC-09 提交 |
+| **主路径** | support：按项目查全院 `ACTIVE` 且拆零 `quantity>0` 库存行 → **按库房+批号**聚合拆零量 → **÷ `packageUnitRatio` 得包装量**并回填 `locationId`/`locationName` → 读批号进价/售价（每包装）→ 返回可编辑 `details`；前端填完进/售价可本地预览各药房盈亏，单据底部合计仍为全量；持久化盈亏仍以 IF-PRC-09/10 为准 |
 | **失败分支** | 无可用库存批号 → 提示无法调价（与领域提交校验一致） |
 
 ### IF-PRC-06 诊疗调前售价加载
@@ -206,7 +206,7 @@
 | 维度 | 说明 |
 | --- | --- |
 | **触发前提** | 单据可编辑（`draft`/`rejected` 或新单）；同单 `item_table` 一致；物流行带 05 组装之 `details`；诊疗行带调前售价 |
-| **主路径** | 组装 `SavePriceAdjustmentDraftCommand`（`org_id` 由会话解析）→ **物流：对本单项目 >48h 静默废弃未签发 DRAFT；≤48h 阻断并提示开立医生/患者/项目名** → **调前价权威回填** → **物流批号按当前可用库存拆成库房+批号行**（`location_id` 可空；无库存命中则 loc 空）→ 领域 `savePriceAdjustmentDraft`；返回 `bus_no`。界面仍按 IF-PRC-05 **批号聚合**入参，拆库仅服务端落库。 |
+| **主路径** | 组装 `SavePriceAdjustmentDraftCommand`（`org_id` 由会话解析）→ **物流：对本单项目 >48h 静默废弃未签发 DRAFT；≤48h 阻断并提示开立医生/患者/项目名** → **调前价权威回填** → **物流批号按当前可用库存拆成库房+批号行**（拆零量换算为**包装量**后落 `quantity`；`location_id` 可空；无库存命中则 loc 空）→ 领域 `savePriceAdjustmentDraft`；返回 `bus_no`。界面仍按 IF-PRC-05 **批号聚合**入参，拆库仅服务端落库。 |
 | **失败分支** | 状态不可编辑；业务规则不满足；本单物流项目存在 48h 内未签发草稿 |
 
 ### IF-PRC-10 提交审批
@@ -327,6 +327,10 @@
 
 | 版本 | 日期 | 摘要 |
 | --- | --- | --- |
+| v0.17 | 2026-11-12 | 展开：同项目子表 **>1 行** 追加「小计」（数量/盈亏）；单行不展示 |
+| v0.16 | 2026-11-12 | **兼容诊疗**：`locationId`/`locationName` 仅药品/耗材；诊疗落库/回显/展开强制无药房列 |
+| v0.15 | 2026-11-12 | **IF-PRC-03/05**：物流子表按**库房+批号**细行回显/快照（展开分列药房数量与盈亏；底部合计仍全量） |
+| v0.14 | 2026-11-12 | **IF-PRC-02** 默认排除 `deprecated`；**IF-PRC-04/05/09** 物流 `quantity` 改为包装量（拆零÷`packageUnitRatio`）；制单页填目标价本地预览盈亏并自动展开（模式 B） |
 | v0.13 | 2026-09-29 | **IF-PRC-02**：历史列表不按科室收窄（Query.`orgId=null`）；前端默认不传 `statusEnum`，全状态可见 |
 | v0.12 | 2026-09-16 | **取消定时任务**；**BR-PRC-SUB-003a**：本单调价项目 **48h** 内提示医生/患者/项目名自删，超过 48h 保存/提交静默 `CANCELLED`；IF-PRC-08 `freshUnsignedDraftTips` |
 | v0.11 | 2026-09-16 | **BR-PRC-SUB-003a**（已由 v0.12 取代）：开立满 7 天未签发药/耗/诊 DRAFT→CANCELLED；定时任务；软在途 confirmAbandon |

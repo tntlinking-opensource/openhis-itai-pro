@@ -74,4 +74,9 @@ public class ProductDefinitionCatalogEditorHintsDto {
      * 1 个追溯码单位对应的拆零数量；有 {@link #traceUnitCode} 时须 &gt; 0。
      */
     private BigDecimal traceUnitRatio;
+
+    /**
+     * 默认加价倍率（药品）；空或 1 表示不加价。供进货/期初界面预估售价。
+     */
+    private BigDecimal defaultMarkupRate;
 }

@@ -26,7 +26,7 @@ import java.util.Objects;
  * {@code doseUnitRatio}（剂量→拆零倍数）始终可改，与发布态及业务引用无关（含卖完/已开立）。
  * 锁定态仍允许改拆分属性、医保等级、病案结算类型
  * （目录变更后病案首页须点「重新统计」才按新类型覆盖费用快照）。
- * 药品/耗材编辑路径不维护定价行（见各 AppService {@code edit*}），请求侧通常不传参考价；
+ * 药品/耗材编辑：{@code OK} 可带维护态参考价重建定价行；锁定态通常不传价（策略1 可仅改 SALE）。
  * 门禁不得把「未传价格」误判为改价。诊疗编辑在非锁定态仍可改维护态价格，故保留价格比对。</p>
  *
  * <p>入参为中性 {@code *CatalogEditMutation}，由各目录 Feature AppService 从 Request 投影，
@@ -38,7 +38,7 @@ public class CatalogEditWriteGate {
     /**
      * 写侧断言：药品目录更新不得越权修改已锁定字段。
      *
-     * <p>不比对采购/销售参考价：编辑接口不落价，前端更新时也不传价格字段。
+     * <p>不比对采购/销售参考价：锁定态编辑通常不传价；{@code OK} 落价由 AppService 重建维护态行。
      * 不比对拆分属性、医保等级、病案结算类型、剂量→拆零倍数、规格：发生业务后仍允许改。
      * 临床段（药品性质/剂型/剂量单位）仅 {@code LOCK_CLINICAL} 时比对；
      * {@code doseUnitRatio}、{@code totalVolume} 不入 immutable
@@ -88,8 +88,9 @@ public class CatalogEditWriteGate {
     /**
      * 写侧断言：器材目录更新不得越权修改已锁定字段。
      *
-     * <p>不比对采购/销售参考价：编辑接口不落价，前端更新时也不传价格字段。
-     * 不比对医保等级、病案结算类型、规格：发生业务后仍允许改；{@code chargeableFlag} 亦不在 immutable 集合。
+     * <p>不比对采购/销售参考价：锁定态编辑通常不传价；{@code OK} 落价由 AppService 重建维护态行。
+     * 不比对医保等级、病案结算类型、规格、耗材种类 {@code typeCode}：发生业务后仍允许改
+     * （种类驱动取药科室中间维，入库/发药后仍可纠错）；{@code chargeableFlag} 亦不在 immutable 集合。
      * {@code totalVolume} 不入 immutable（对齐 AS-BAS-CAT-001 BR-CAT-013）。</p>
      *
      * @param existing    库内聚合快照
@@ -109,12 +110,11 @@ public class CatalogEditWriteGate {
             return;
         }
         CatalogPricingSnapshot priceSnapshot = CatalogPricingSnapshot.fromChargeLines(pricing);
-        // 名称/分类/单位/拆零：发生业务后不可改（病案结算类型、规格不比对）
+        // 名称/分类/单位/拆零：发生业务后不可改（病案结算、规格、耗材种类不比对）
         this.assertStringUnchanged("耗材名称", existing.getName(), mutation.getName());
         this.assertStringUnchanged("商品名称", existing.getMerchandiseName(), mutation.getMerchandiseName());
         this.assertStringUnchanged("业务编码", existing.getBusNo(), mutation.getBusNo());
         this.assertStringUnchanged("耗材分类", existing.getCategoryCode(), mutation.getCategoryCode());
-        this.assertStringUnchanged("耗材类型", existing.getTypeCode(), mutation.getTypeCode());
         this.assertStringUnchanged("财务类别", priceSnapshot.itemTypeCode, mutation.getItemTypeCode());
         this.assertStringUnchanged("医保类别", priceSnapshot.ybType, mutation.getYbType());
         this.assertStringUnchanged("采购单位", existing.getPurchaseUnitCode(), mutation.getPurchaseUnitCode());
@@ -131,8 +131,8 @@ public class CatalogEditWriteGate {
     /**
      * 写侧断言：诊疗目录更新不得越权修改已锁定字段。
      *
-     * <p>不比对医保等级、病案结算类型、业务类型 {@code typeEnum}：发生业务后仍允许改
-     * （业务类型仅申请单分类 chips，不改变开立/计费身份）。</p>
+     * <p>不比对医保等级、病案结算类型、业务类型 {@code typeEnum}、目录分类、财务类别、医保类别：
+     * 发生业务后仍允许改（现场纠错误挂类目；业务类型仅申请单 chips）。</p>
      *
      * @param existing    库内聚合快照
      * @param pricing     实例维度定价行
@@ -151,13 +151,10 @@ public class CatalogEditWriteGate {
             return;
         }
         CatalogPricingSnapshot priceSnapshot = CatalogPricingSnapshot.fromChargeLines(pricing);
-        // 名称/目录分类/单位/售价：发生业务后不可改。业务类型不锁（申请单 chips 重分类，与计费身份无关）
+        // 名称/单位/售价：发生业务后不可改。目录分类/财务/医保可改（纠错）
         this.assertStringUnchanged("诊疗名称", existing.getName(), mutation.getName());
         this.assertStringUnchanged("业务编码", existing.getBusNo(), mutation.getBusNo());
-        this.assertStringUnchanged("目录分类", existing.getCategoryCode(), mutation.getCategoryCode());
         this.assertStringUnchanged("销售/计价单位", existing.getPackageUnitCode(), mutation.getPackageUnitCode());
-        this.assertStringUnchanged("财务类别", priceSnapshot.itemTypeCode, mutation.getItemTypeCode());
-        this.assertStringUnchanged("医保类别", priceSnapshot.ybType, mutation.getYbType());
         // 锁定态跳过 replacePriceLines；未传价格视为不改价，勿把 null 误判为改价
         // 诊疗目录无进价，仅校验售价（SALE）
         this.assertDecimalUnchangedIfPresent("售价", priceSnapshot.retailPrice, mutation.getRetailPrice());

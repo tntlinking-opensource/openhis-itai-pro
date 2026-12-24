@@ -1,4 +1,4 @@
-<!-- 科室退领单：工作站 + 侧栏卡片队列 + 右侧明细。 -->
+<!-- 绉戝閫€棰嗗崟锛氬伐浣滅珯 + 渚ф爮鍗＄墖闃熷垪 + 鍙充晶鏄庣粏銆?-->
 <script lang="ts" setup>
 import type { ApiOptionItem } from '#/types/api-response';
 
@@ -61,7 +61,7 @@ const listKeywordModel = computed({
   },
 });
 
-const tableForm = ref<{ purposeLocationId?: number | string }>({
+const tableForm = ref<{ purposeLocationId?: number | string; locationStoreId?: number | string; }>({
   purposeLocationId: INV_ALL_LOCATIONS_FILTER_ID,
 });
 
@@ -74,7 +74,7 @@ const mainPaneResetKey = ref(0);
 const mainPaneRef = ref<InstanceType<typeof DeptIssueReturnMainPane> | null>(null);
 const showWelcomeEmpty = computed(() => selectedOrder.value === null);
 
-/** 新建或按已有 clientDraftId 恢复草稿卡片 */
+/** 鏂板缓鎴栨寜宸叉湁 clientDraftId 鎭㈠鑽夌鍗＄墖 */
 function createDraftOrderRow(
   clientDraftId?: string,
   cardMeta?: Record<string, unknown>,
@@ -92,7 +92,7 @@ function createDraftOrderRow(
   };
 }
 
-/** 丢弃侧栏上现有草稿卡片时同步清 session 缓存 */
+/** 涓㈠純渚ф爮涓婄幇鏈夎崏绋垮崱鐗囨椂鍚屾娓?session 缂撳瓨 */
 function discardSidebarDraftCaches(): void {
   for (const row of orderList.value.filter((r) => r._draft)) {
     const id = String(row._clientDraftId ?? '').trim();
@@ -101,7 +101,7 @@ function discardSidebarDraftCaches(): void {
   clearInvDocClientDraftCachesForScene(DEPT_ISSUE_RETURN_DRAFT_SCENE);
 }
 
-/** 进入页时把 session 草稿卡片合并进队列，并选中最近一条 */
+/** 杩涘叆椤垫椂鎶?session 鑽夌鍗＄墖鍚堝苟杩涢槦鍒楋紝骞堕€変腑鏈€杩戜竴鏉?*/
 function rehydrateDraftCardsFromSession(): void {
   const merged = mergeInvDocDraftCardsIntoQueue({
     scene: DEPT_ISSUE_RETURN_DRAFT_SCENE,
@@ -128,7 +128,7 @@ function resolveBusNo(row?: null | Record<string, unknown>): string | undefined 
 const selectedBusNo = computed(() => resolveBusNo(selectedOrder.value) ?? '');
 const isDraftOrder = computed(() => Boolean(selectedOrder.value?._draft));
 
-/** 当前侧栏草稿的稳定客户端 id */
+/** 褰撳墠渚ф爮鑽夌鐨勭ǔ瀹氬鎴风 id */
 const selectedClientDraftId = computed(() => {
   const o = selectedOrder.value;
   if (!o?._draft) return '';
@@ -170,6 +170,7 @@ async function getList() {
       purposeLocationId: normalizeSidebarLocationFilterValue(tableForm.value.purposeLocationId),
       keyword: queryParams.value.keyword?.trim() || undefined,
       applyTimeBegin: dr?.[0],
+      locationStoreId: tableForm.value.locationStoreId,
       applyTimeEnd: dr?.[1],
     });
     orderList.value = [
@@ -185,8 +186,8 @@ async function getList() {
   }
 }
 
-/** 新增：先选可退领用单，再落本地草稿（不建空白单）。 */
-/** 选用领用单且当前非草稿：插入草稿并带入可退明细。 */
+/** 鏂板锛氬厛閫夊彲閫€棰嗙敤鍗曪紝鍐嶈惤鏈湴鑽夌锛堜笉寤虹┖鐧藉崟锛夈€?*/
+/** 閫夌敤棰嗙敤鍗曚笖褰撳墠闈炶崏绋匡細鎻掑叆鑽夌骞跺甫鍏ュ彲閫€鏄庣粏銆?*/
 async function handleCreateFromUpstream(row: Record<string, unknown>) {
   discardSidebarDraftCaches();
   const draft = createDraftOrderRow();
@@ -200,7 +201,7 @@ async function handleCreateFromUpstream(row: Record<string, unknown>) {
 function handleOrderClick(order: Record<string, unknown>) {
   selectedOrder.value = order;
   if (order._draft) {
-    // 切回草稿由主区 sync 恢复缓存；勿 bump resetKey，否则会冲掉恢复内容
+    // 鍒囧洖鑽夌鐢变富鍖?sync 鎭㈠缂撳瓨锛涘嬁 bump resetKey锛屽惁鍒欎細鍐叉帀鎭㈠鍐呭
     return;
   }
 }
@@ -260,6 +261,7 @@ onMounted(async () => {
         v-model:date-range="listDateRange"
         v-model:keyword="listKeywordModel"
         v-model:location-id="tableForm.purposeLocationId"
+        v-model:location-store-id="tableForm.locationStoreId"
         :cabinet-list-options="cabinetListOptions"
         :orders="orderList"
         :selected-order="selectedOrder"

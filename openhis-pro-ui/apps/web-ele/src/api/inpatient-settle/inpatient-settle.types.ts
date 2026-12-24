@@ -3,6 +3,7 @@
  */
 
 import type { OptionDto } from '#/api/inpatient-registration';
+import type { ChargeDiscountCashierPackageOption } from '#/api/outpatient-charge/outpatient-charge.types';
 import type { PageApiResponse, PageParams } from '#/types/api-response';
 
 /** 结算队列页签：`PENDING_SETTLE` / `SETTLED` */
@@ -18,6 +19,10 @@ export interface LoadInpatientSettlePageInitResponse {
   paymentChannelOptions: OptionDto[];
   presentationModeOptions: OptionDto[];
   settleQueueTabOptions: OptionDto[];
+  /** 是否已配置 ACTIVE 打折内容；false 时不展示折扣控件 */
+  discountFeatureEnabled?: boolean;
+  /** ACTIVE 折扣套餐（折率+金额） */
+  discountPackages?: ChargeDiscountCashierPackageOption[];
 }
 
 /** 结算患者队列分页请求 */
@@ -39,6 +44,8 @@ export interface InpatientSettleQueueItemDto {
   attendingDoctorName?: string;
   bedName?: string;
   contractDisplay?: string;
+  /** 险种码：310 职工医保 / 390 居民医保 / 340 离休 */
+  insutype?: string;
   contractId?: string;
   encounterBusNo: string;
   encounterId: string;
@@ -125,6 +132,10 @@ export interface InpatientSettleChargeLineDto {
   itemName?: string;
   lineAmount: number | string;
   occurrenceTime?: string;
+  /**
+   * 冲销留痕负向行（取消执行已核发 / 划价冲销等）；收银台标「冲销」
+   */
+  offsetChargeLine?: boolean;
   quantityUnit?: string;
   quantityValue?: null | number | string;
   selected: boolean;
@@ -169,6 +180,12 @@ export interface PreSettleInpatientChargesRequest {
   ybMediumType?: string;
   /** 医护站无卡试算：不读卡，后端复用入院参保信息 */
   cardlessTrial?: boolean;
+  /** 款员折扣率 (0,1]；未选折扣勿传 */
+  cashierDiscountRate?: number;
+  /** 折扣套餐编号；有折扣时必填 */
+  discountPackageBusNo?: string;
+  /** 款员优惠额（元）；金额类时传；未选折扣勿传 */
+  cashierDiscountAmount?: number;
 }
 
 /** 住院费用明细单批上传请求（2301 进度条） */
@@ -255,7 +272,12 @@ export interface PreSettleInpatientChargesResponse {
   receivableTotal: number | string;
   settlementComposition?: string;
   settleMode?: string;
+  /** 本次医保个账支出（含共济，不是余额） */
   ybAcctPay?: null | number | string;
+  /** 家庭共济支出（已含在 ybAcctPay） */
+  ybAcctMulaidPay?: null | number | string;
+  /** 医保个账余额（支付前本人账户） */
+  ybBalc?: null | number | string;
   ybActPayDedc?: null | number | string;
   ybCvlservFlag?: null | string;
   ybCvlservPay?: null | number | string;
@@ -269,6 +291,44 @@ export interface PreSettleInpatientChargesResponse {
   ybPreselfpayAmt?: null | number | string;
   ybPreSettleId?: string;
   ybPsnCashPay?: null | number | string;
+  /** 企业补充（hifes_pay；只读报销详情） */
+  ybHifesPay?: null | number | string;
+  /** 居民大病（hifmi_pay；只读报销详情） */
+  ybHifmiPay?: null | number | string;
+  /** 职工大额（hifob_pay；只读报销详情） */
+  ybHifobPay?: null | number | string;
+  /** 医疗救助（maf_pay；只读报销详情） */
+  ybMafPay?: null | number | string;
+  /** 伤残保障（hifdm_pay；只读报销详情） */
+  ybHifdmPay?: null | number | string;
+  /** 个人负担总金额（只读报销详情） */
+  ybPsnPartAmt?: null | number | string;
+  /** 医院负担金额（只读报销详情） */
+  ybHospPartAmt?: null | number | string;
+  /**
+   * 行级基金报销估算（2301 分割权重分摊 fund_pay；仅参考）。
+   * 确认结算窗按 chargeItemId 合并到费用明细展示「报销(估)」。
+   */
+  lineEstimates?: InpatientPreSettleLineEstimateDto[];
+}
+
+/** 住院预结算行级基金报销估算（IF-IP-STL-05；仅参考） */
+export interface InpatientPreSettleLineEstimateDto {
+  chargeItemId: string;
+  /** 行级基金报销估算金额（参考） */
+  estimatedFundPay?: null | number | string;
+  /** 行级基金报销估算比例（参考） */
+  estimatedFundRatio?: null | number | string;
+  /** 2301 全自费金额合计 */
+  ybFulamtOwnpayAmt?: null | number | string;
+  /** 2301 符合政策范围金额合计 */
+  ybInscpScpAmt?: null | number | string;
+  /** 2301 超限价合计 */
+  ybOverlmtAmt?: null | number | string;
+  /** 2301 先行自付合计 */
+  ybPreselfpayAmt?: null | number | string;
+  /** 2301 自付比例（展示用） */
+  ybSelfpayProp?: null | number | string;
 }
 
 /** 住院结算支付明细分录 */
@@ -294,6 +354,16 @@ export interface ConfirmInpatientSettleRequest {
   paymentDetails: InpatientSettlePaymentDetailDto[];
   paymentDraftId: string;
   ybPreSettleId?: string;
+  /** 须与预结算一致；未选折扣勿传 */
+  cashierDiscountRate?: number;
+  /** 须与预结算一致；有折扣时必填 */
+  discountPackageBusNo?: string;
+  /** 须与预结算一致；金额类时传 */
+  cashierDiscountAmount?: number;
+  /** 预结算成功后刷新的就诊凭证类型（吉林 FMI 卡密短时效） */
+  mdtrtCertType?: string;
+  /** 预结算成功后刷新的就诊凭证号/卡密 */
+  mdtrtCertNo?: string;
 }
 
 /** 确认住院结算响应 */
@@ -319,12 +389,26 @@ export interface CompleteInpatientDischargePrepayRefundRequest {
   patientId: string;
 }
 
+/** 2304 setldetail 一行，用来把其他支出写成具体基金名 */
+export interface SettledInsuranceFundLineDto {
+  fundPayamt?: null | number | string;
+  fundPayType?: null | string;
+  fundPayTypeName?: null | string;
+}
+
 /** 已结算/反结历史支付单摘要（IF-IP-STL-07 增量） */
 export interface SettledPaymentBriefDto {
   /** 渠道实收合计 C（现金/微信等；不含冲抵与医保基金） */
   channelPayable?: null | number | string;
   /** 预交金冲抵额 O */
   depositOffsetAmount?: null | number | string;
+  /**
+   * 出院全结同秒现金退预交金合计（后端按 HOSPITAL_DEPOSIT/UN_PAY 与 bill_date 回填）。
+   * 已结页「应付个人现金」须据此展示退现金，禁止仅凭 O>0 且 C=0 写「无需收退」。
+   */
+  prepayRefundAmount?: null | number | string;
+  /** 是否全额退清预交金（R6：P=0 且应退>0） */
+  prepayFullRefund?: boolean | null;
   /** 是否已关联医保正式结算回执 */
   insuranceSettled?: boolean;
   payMethodText?: string;
@@ -380,6 +464,8 @@ export interface SettledPaymentBriefDto {
   ybPsnPartAmt?: null | number | string;
   ybAcctMulaidPay?: null | number | string;
   ybBalc?: null | number | string;
+  /** setldetail 基金分项 */
+  ybFundDetails?: null | SettledInsuranceFundLineDto[];
 }
 
 /** 已结算单查阅请求 */

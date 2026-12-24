@@ -1,0 +1,371 @@
+{
+  "batches": [
+    {
+      "batch": 1,
+      "file": "1.器官移植环节手术价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 12,
+      "surcharge": 9,
+      "extension": 8,
+      "total": 29
+    },
+    {
+      "batch": 2,
+      "file": "2.临床量表评估类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 2,
+      "surcharge": 6,
+      "extension": 3,
+      "total": 11
+    },
+    {
+      "batch": 3,
+      "file": "3.中医类（灸法、拔罐、推拿）医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 18,
+      "surcharge": 18,
+      "extension": 8,
+      "total": 44
+    },
+    {
+      "batch": 4,
+      "file": "4.口腔种植类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 15,
+      "surcharge": 13,
+      "extension": 0,
+      "total": 28
+    },
+    {
+      "batch": 5,
+      "file": "5.中医外治类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 18,
+      "surcharge": 29,
+      "extension": 2,
+      "total": 49
+    },
+    {
+      "batch": 6,
+      "file": "6.辅助生殖类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 12,
+      "surcharge": 5,
+      "extension": 1,
+      "total": 18
+    },
+    {
+      "batch": 7,
+      "file": "7.中医针法类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 20,
+      "surcharge": 0,
+      "extension": 0,
+      "total": 20
+    },
+    {
+      "batch": 8,
+      "file": "8.产科类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 30,
+      "surcharge": 14,
+      "extension": 1,
+      "total": 45
+    },
+    {
+      "batch": 9,
+      "file": "9.护理类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 19,
+      "surcharge": 0,
+      "extension": 0,
+      "total": 19
+    },
+    {
+      "batch": 10,
+      "file": "10.综合诊查类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 37,
+      "surcharge": 19,
+      "extension": 1,
+      "total": 57,
+      "pdf": {
+        "file": "综合诊查类医疗服务价格项目.pdf",
+        "items": 172,
+        "diffs": 12,
+        "enriched_rows": 56
+      }
+    },
+    {
+      "batch": 11,
+      "file": "11.中医骨伤类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 9,
+      "surcharge": 7,
+      "extension": 0,
+      "total": 16
+    },
+    {
+      "batch": 12,
+      "file": "12.中医特殊疗法类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 6,
+      "surcharge": 2,
+      "extension": 0,
+      "total": 8
+    },
+    {
+      "batch": 13,
+      "file": "13.超声检查类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 13,
+      "surcharge": 19,
+      "extension": 16,
+      "total": 48
+    },
+    {
+      "batch": 14,
+      "file": "14.精神治疗类医疗服务价格项目立项指南映射关系.xlsx",
+      "ok": true,
+      "main": 10,
+      "surcharge": 6,
+      "extension": 0,
+      "total": 16
+    },
+    {
+      "batch": 15,
+      "file": "15.放射检查类医疗服务价格项目映射关系表.xls",
+      "ok": true,
+      "main": 26,
+      "surcharge": 37,
+      "extension": 30,
+      "total": 93
+    },
+    {
+      "batch": 16,
+      "file": "16.放射治疗类医疗服务价格项目映射关系表.xls",
+      "ok": true,
+      "main": 15,
+      "surcharge": 26,
+      "extension": 0,
+      "total": 41
+    },
+    {
+      "batch": 17,
+      "file": "17.麻醉类医疗服务价格项目映射关系表.xls",
+      "ok": true,
+      "main": 10,
+      "surcharge": 17,
+      "extension": 0,
+      "total": 27
+    },
+    {
+      "batch": 18,
+      "file": "18.耳鼻喉科医疗服务价格项目映射关系表.xls",
+      "ok": true,
+      "main": 164,
+      "surcharge": 30,
+      "extension": 3,
+      "total": 197
+    },
+    {
+      "batch": 19,
+      "file": "19.血液系统类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 15,
+      "surcharge": 0,
+      "extension": 0,
+      "total": 15
+    },
+    {
+      "batch": 20,
+      "file": "20.康复类医疗服务价格项目映射关系表.xls",
+      "ok": true,
+      "main": 17,
+      "surcharge": 12,
+      "extension": 17,
+      "total": 46
+    },
+    {
+      "batch": 21,
+      "file": "21.眼科类医疗服务价格项目映射关系表.xls",
+      "ok": true,
+      "main": 10,
+      "surcharge": 17,
+      "extension": 0,
+      "total": 27
+    },
+    {
+      "batch": 22,
+      "file": "22.呼吸系统类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 68,
+      "surcharge": 4,
+      "extension": 1,
+      "total": 73,
+      "pdf": {
+        "file": "呼吸系统医疗服务价格项目立项指南.pdf",
+        "items": 237,
+        "diffs": 3,
+        "enriched_rows": 72
+      }
+    },
+    {
+      "batch": 23,
+      "file": "23.妇科类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 84,
+      "surcharge": 6,
+      "extension": 6,
+      "total": 96
+    },
+    {
+      "batch": 24,
+      "file": "24.口腔类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 114,
+      "surcharge": 27,
+      "extension": 12,
+      "total": 153
+    },
+    {
+      "batch": 25,
+      "file": "25.心血管系统类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 129,
+      "surcharge": 52,
+      "extension": 25,
+      "total": 206
+    },
+    {
+      "batch": 26,
+      "file": "26.神经系统医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 82,
+      "surcharge": 24,
+      "extension": 8,
+      "total": 114
+    },
+    {
+      "batch": 27,
+      "file": "27.美容整形类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 101,
+      "surcharge": 85,
+      "extension": 16,
+      "total": 202
+    },
+    {
+      "batch": 28,
+      "file": "28.泌尿系统医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 108,
+      "surcharge": 22,
+      "extension": 9,
+      "total": 139
+    },
+    {
+      "batch": 29,
+      "file": "29.骨骼肌肉系统类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 109,
+      "surcharge": 16,
+      "extension": 5,
+      "total": 130
+    },
+    {
+      "batch": 30,
+      "file": "30.体被系统医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 53,
+      "surcharge": 23,
+      "extension": 5,
+      "total": 81
+    },
+    {
+      "batch": 31,
+      "file": "31.疝、甲乳类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 25,
+      "surcharge": 12,
+      "extension": 3,
+      "total": 40
+    },
+    {
+      "batch": 32,
+      "file": "32.物理治疗类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 32,
+      "surcharge": 7,
+      "extension": 1,
+      "total": 40
+    },
+    {
+      "batch": 33,
+      "file": "33.消化系统医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 150,
+      "surcharge": 69,
+      "extension": 15,
+      "total": 234
+    },
+    {
+      "batch": 34,
+      "file": "34.血管、淋巴系统医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 116,
+      "surcharge": 9,
+      "extension": 1,
+      "total": 126
+    },
+    {
+      "batch": 35,
+      "file": "35.颌面外科类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 71,
+      "surcharge": 30,
+      "extension": 5,
+      "total": 106
+    },
+    {
+      "batch": 36,
+      "file": "36.药学类医疗服务价格项目映射关系表.xlsx",
+      "ok": true,
+      "main": 8,
+      "surcharge": 0,
+      "extension": 0,
+      "total": 8
+    },
+    {
+      "batch": 37,
+      "file": "37.病理类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 28,
+      "surcharge": 3,
+      "extension": 2,
+      "total": 33
+    },
+    {
+      "batch": 38,
+      "file": "38.手术和治疗辅助操作类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 37,
+      "surcharge": 5,
+      "extension": 1,
+      "total": 43
+    },
+    {
+      "batch": 39,
+      "file": "39.一般治疗类医疗服务价格项目立项指南映射关系表.xlsx",
+      "ok": true,
+      "main": 63,
+      "surcharge": 69,
+      "extension": 2,
+      "total": 134
+    }
+  ],
+  "errors": [],
+  "total_rows": 2812,
+  "ready": 0,
+  "enriched": 128
+}

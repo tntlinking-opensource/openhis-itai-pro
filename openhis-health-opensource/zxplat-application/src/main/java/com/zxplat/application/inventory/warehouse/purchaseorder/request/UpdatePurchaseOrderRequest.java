@@ -62,7 +62,8 @@ public class UpdatePurchaseOrderRequest {
 
     private Long purposeLocationId;
 
-
+    /** 目的货位主键 purposeLocationStoreId。 */
+    private Long purposeLocationStoreId;
 
     /**
 

@@ -8,6 +8,7 @@ import com.zxplat.application.shared.advice.SkinTestOutcomeSnapshot;
 import com.zxplat.domain.medication.medicationdefinition.entity.MedicationDefinition;
 import com.zxplat.domain.share.product.dto.ProductDefinitionDisplayDto;
 import com.zxplat.domain.workflow.activitydefinition.entity.ActivityDefinition;
+import com.zxplat.domain.workflow.servicerequest.queries.model.ServiceRequestListModel;
 import lombok.Data;
 import lombok.experimental.Accessors;
 
@@ -71,6 +72,11 @@ public class NurseStationOrderViewDisplayContext {
     private Map<Long, String> medicationAdviceNameByRequestId;
 
     /**
+     * 术式申请主键 → 术式展示名（供术前嘱托追加「关联：术式名」）。
+     */
+    private Map<Long, String> surgeryAdviceNameByRequestId;
+
+    /**
      * 皮试药 requestId → 最新护士登记结果（companion SR → AllergyIntolerance，BR-IP-ORD-016）。
      */
     private Map<Long, SkinTestOutcomeSnapshot> skinTestOutcomeByMedicationRequestId;
@@ -79,4 +85,18 @@ public class NurseStationOrderViewDisplayContext {
      * 出院 ServiceRequest 主键 → 出院方式 code（EncounterHistory 离院里程碑；死亡出院展示名用）。
      */
     private Map<Long, String> dischargeOutWayCodeByServiceRequestId;
+
+    /** 手术级别 code → 展示名（oprn_oprt_lv_code）。 */
+    private Map<String, String> procedureLevelLabelByCode;
+
+    /** 切口类别 code → 展示名（sinc_heal_lv_code）。 */
+    private Map<String, String> incisionTypeLabelByCode;
+
+    /** 麻醉方法 code → 展示名（anst_mtd_code）。 */
+    private Map<String, String> anesthesiaMethodLabelByCode;
+
+    /**
+     * 麻醉申请单号 → 代表行（同单首条；供手术列表拼关联麻醉方法/医师，不含明细项目）。
+     */
+    private Map<String, ServiceRequestListModel> anesthesiaApplyByPrescriptionNo;
 }

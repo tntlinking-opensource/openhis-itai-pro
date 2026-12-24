@@ -12,6 +12,7 @@ import com.zxplat.domain.custom.prescriptionreview.queries.model.PrescriptionRev
 import com.zxplat.domain.custom.prescriptionreview.service.PrescriptionReviewQueryService;
 import com.zxplat.domain.share.constants.GeneralSharedConstants;
 import com.zxplat.domain.share.constants.OutpatientPharmacyPrescriptionReviewConstants;
+import com.zxplat.domain.share.constants.PrescriptionSplitConstants;
 import com.zxplat.domain.share.enums.KeyDrugType;
 import com.zxplat.domain.share.enums.PrescriptionReviewStatus;
 import com.zxplat.framework.core.application.dto.OptionDto;
@@ -79,9 +80,9 @@ public class OutpatientPharmacyPrescriptionReviewSupport {
     }
 
     /**
-     * 装配重点药类型下拉（基药 / 监控 / 集采 / 抗生素）；麻/精见 {@link #buildMedicinePropertyOptions}。
+     * 装配重点药类型下拉（基药 / 监控 / 集采 / 抗生素 / 一退两抗）。
      *
-     * @return 重点药类型选项（四旗）
+     * @return 重点药类型选项（五旗）
      */
     public List<OptionDto> buildKeyDrugTypeOptions() {
         List<OptionDto> options = new ArrayList<>();
@@ -93,20 +94,35 @@ public class OutpatientPharmacyPrescriptionReviewSupport {
             KeyDrugType.CENTRAL_PURCHASE.getCode(),
             KeyDrugType.CENTRAL_PURCHASE.getDisplay()));
         options.add(this.toSpecialDrugOption(KeyDrugType.ANTIBIOTIC.getCode(), KeyDrugType.ANTIBIOTIC.getDisplay()));
+        options.add(this.toSpecialDrugOption(
+            KeyDrugType.ONE_RETREAT_TWO_ANTI.getCode(),
+            KeyDrugType.ONE_RETREAT_TWO_ANTI.getDisplay()));
         return options;
     }
 
     /**
-     * 装配药品性质下拉（麻醉 / 精一 / 精二）；与重点药类型分框。
+     * 过滤产品可用的处方类别下拉：去掉急诊/儿科及历史饮片冗余码 {@code 9}。
      *
-     * @return 药品性质选项
+     * @param rawOptions 术语 355 全量选项；可空视为空列表
+     * @return 过滤后的新列表（不修改入参）
      */
-    public List<OptionDto> buildMedicinePropertyOptions() {
-        List<OptionDto> options = new ArrayList<>();
-        options.add(this.toSpecialDrugOption(KeyDrugType.NARCOTIC.getCode(), KeyDrugType.NARCOTIC.getDisplay()));
-        options.add(this.toSpecialDrugOption(KeyDrugType.PSYCH_ONE.getCode(), KeyDrugType.PSYCH_ONE.getDisplay()));
-        options.add(this.toSpecialDrugOption(KeyDrugType.PSYCH_TWO.getCode(), KeyDrugType.PSYCH_TWO.getDisplay()));
-        return options;
+    public List<OptionDto> filterProductRxTypeOptions(List<OptionDto> rawOptions) {
+        List<OptionDto> filtered = new ArrayList<>();
+        if (rawOptions == null || rawOptions.isEmpty()) {
+            return filtered;
+        }
+        for (OptionDto option : rawOptions) {
+            // 空选项跳过
+            if (option == null) {
+                continue;
+            }
+            // 本院无急诊/儿科处方类别；饮片冗余码 9 不下发
+            if (!PrescriptionSplitConstants.isProductSelectableRxTypeCode(option.getValue())) {
+                continue;
+            }
+            filtered.add(option);
+        }
+        return filtered;
     }
 
     /**

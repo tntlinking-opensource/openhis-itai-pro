@@ -51,4 +51,13 @@ public class PreviewOutpatientDailySettlementRequest {
     /** 费用性质展示过滤：selfPay / insurance / fin_contract.bus_no；空表示全部。 */
     @Schema(description = "费用性质展示过滤：空=全部")
     private String expenseProperty;
+
+    /**
+     * 是否装配患者分项（{@code patientSummaries}）。
+     *
+     * <p>默认/空=false：仅出日结合计与交账候选，跳过按结算单现算与就诊预载（月窗性能）。
+     * 切「患者分项」Tab、导出/打印患者分项时须传 true。</p>
+     */
+    @Schema(description = "是否装配患者分项；空/false=跳过（月窗默认）")
+    private Boolean includePatientSummaries;
 }

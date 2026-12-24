@@ -95,6 +95,15 @@ public class NurseStationOrderAuditRowDto {
     private String dosageDisplay;
 
     /**
+     * 开立总量展示（数量+单位；仅临时/出院带药有值；长期为 null）。
+     *
+     * <p>对齐 {@link NurseStationOrderViewDisplayCore#getQuantityDisplay()} /
+     * {@code BR-MRQ-009}：供校对列表剂量列拼「共…」，禁止用 {@link #dosageDisplay}（每次量）冒充。
+     */
+    @Schema(description = "开立总量展示（如 1支；仅临时/出院带药）")
+    private String quantityDisplay;
+
+    /**
      * 日剂量友好展示（如 {@code 每日三片}；长期药且频次可解析每日次数时有值）。
      */
     @Schema(description = "日剂量展示（如 每日三片）")
@@ -203,9 +212,44 @@ public class NurseStationOrderAuditRowDto {
     @Schema(description = "执行/发药位置展示")
     private String performerLocationDisplay;
 
+    /**
+     * 诊疗执行科室组织主键（{@code wkf_service_request.org_id}；空则回落 locationId；药嘱为空）。
+     * <p>与医生站医嘱扩展行「执行科室」同口径（BR-IP-ORD-038）。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "诊疗执行科室组织主键")
+    private Long executionOrgId;
+
+    /**
+     * 诊疗执行科室展示名（组织名；与 {@link #executionOrgId} 成对）。
+     */
+    @Schema(description = "诊疗执行科室展示名")
+    private String executionOrgName;
+
+    /**
+     * 医技计划执行次数（仅执行科室=TECH 的诊疗行；非 TECH 为 null；BR-IP-ORD-038）。
+     */
+    @Schema(description = "医技计划执行次数（仅 TECH 诊疗）")
+    private Integer techPlannedExecutionCount;
+
+    /** 医技侧已完成次数（Procedure.org_id 落 TECH 共看轴）。 */
+    @Schema(description = "医技侧已完成次数")
+    private Integer techCompletedCount;
+
+    /** 医技侧已取消次数（同 TECH 轴）。 */
+    @Schema(description = "医技侧已取消次数")
+    private Integer techCancelledCount;
+
     /** 诊疗类目；药品行 null。 */
     @Schema(description = "诊疗类目；药品行 null")
     private String categoryEnum;
+
+    /**
+     * 药品目录分类码（{@code med_medication_definition.category_code}；仅药嘱）。
+     * <p>西药=2、中成药=1、外购=3、中草药=4；诊嘱为 null。国基长期医嘱打印按此码筛西药/中成药。</p>
+     */
+    @Schema(description = "药品目录分类码（西药=2 / 中成药=1；仅药嘱）")
+    private String catalogCategoryCode;
 
     /** 类型列展示：药品/检验/检查/治疗/手术/麻醉/出院/转科/护理/嘱托等（IF-IP-AUD-01；嘱托见 BR-IP-ORD-028）。 */
     @Schema(description = "类型列展示：药品/检验/检查/治疗/手术/麻醉/出院/转科/护理/嘱托等")
@@ -249,6 +293,13 @@ public class NurseStationOrderAuditRowDto {
     private java.math.BigDecimal chineseHerbsDoseQuantity;
 
     /**
+     * 医嘱优先级 code（检验/检查加急={@code EM}；药嘱为 null）。
+     * <p>供校对列表急采回显；与医生站「急」/打印中心急采同口径（BR-IP-ORD-040）。</p>
+     */
+    @Schema(description = "医嘱优先级 code（加急=EM）")
+    private String priorityEnum;
+
+    /**
      * 是否皮试药（仅药嘱；{@code med_medication_request.skin_test_flag}）。
      * <p>true 时前端校对列表提示护士需皮试登记；诊疗行恒为 null。</p>
      */
@@ -261,6 +312,21 @@ public class NurseStationOrderAuditRowDto {
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(description = "皮试检查关联的皮试药 requestId")
     private Long basedOnMedicationRequestId;
+
+    /**
+     * 术前嘱托锚定的术式 ServiceRequest 主键；非挂靠术式嘱托为 null。
+     * <p>仅用于列表与主术式聚邻展示；校对仍按本行 requestId 独立操作。</p>
+     */
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(description = "术前嘱托关联的术式 requestId")
+    private Long basedOnServiceRequestId;
+
+    /**
+     * 嘱托细分类型（{@code entrust_type_enum}；SURGERY=手术嘱托，走「手术」筛选）。
+     * <p>非嘱托行为 null；前端项目类型分轨用，禁止仅靠 orderKindDisplay 判断。</p>
+     */
+    @Schema(description = "嘱托细分类型（SURGERY / SELF_BROUGHT_MED）")
+    private String entrustTypeEnum;
 
     /**
      * 皮试临床状态 code（仅皮试药且护士已登记时有值；如 {@code active}=阳性）。
@@ -293,4 +359,10 @@ public class NurseStationOrderAuditRowDto {
      */
     @Schema(description = "活动定义子项（仅打印）")
     private List<AdvicePackageChildItemDto> packageChildren;
+
+    /**
+     * 手术本体只读（手术工作站校对；普通护士站校对轨不返回手术本体）。
+     */
+    @Schema(description = "手术本体只读（普通护士站不可校对；校对轨默认不返回）")
+    private Boolean surgeryBodyReadOnly;
 }

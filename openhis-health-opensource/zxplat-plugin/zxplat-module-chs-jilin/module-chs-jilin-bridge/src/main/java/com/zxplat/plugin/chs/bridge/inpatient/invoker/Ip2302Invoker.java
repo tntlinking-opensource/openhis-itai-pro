@@ -18,6 +18,7 @@ import com.zxplat.plugin.chs.gateway.client.ResultBody;
 import com.zxplat.plugin.chs.domain.share.constants.ChsInfNo;
 import com.zxplat.plugin.chs.gateway.scheme.inpatient.model.Ip2302Input;
 import com.zxplat.plugin.chs.gateway.scheme.inpatient.assembler.IpInpatientSettleInputAssembler;
+import com.zxplat.plugin.chs.gateway.support.ChsFeeRevokeAbsentSemantics;
 import com.zxplat.plugin.chs.gateway.support.ChsPlatformResponseSupport;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -77,6 +78,7 @@ public class Ip2302Invoker {
             String psnNo,
             List<YbInpatientFeeUpload> uploads,
             InvokeContext invokeContext) {
+        // Gate：无待撤行 → 不出站
         if (uploads == null || uploads.isEmpty()) {
             return new IpRevokeFeeDetailResult().setRevokedCount(0);
         }
@@ -85,10 +87,91 @@ public class Ip2302Invoker {
         if (feedetlSnList.isEmpty()) {
             return new IpRevokeFeeDetailResult().setRevokedCount(0);
         }
+        // Cmd：出站 2302；已空语义由 ChsFeeRevokeAbsentSemantics 幂等放行
         this.invoke2302AllowingAbsent(contractBusNo, mdtrtId, psnNo, feedetlSnList, invokeContext);
 
+        // Cmd：平台成功或已空 → 本地 REVOKED 须 REQUIRES_NEW，防后续 2303 失败回滚吞掉
         inpatientFeeUploadDomainService.markRevokedByUploads(uploads);
         return new IpRevokeFeeDetailResult().setRevokedCount(uploads.size());
+    }
+
+    /**
+     * 出站 2302 且 {@code feedetl_sn=0000}：删除该就诊号下平台全部费用明细。
+     *
+     * <p>规范：流水号传 {@code 0000} 时删除全部。供 2303「明细≠医疗费」强制全清；
+     * 日常指纹不一致请走按流水差量 2302，勿默认 0000。
+     * 平台已空时由 {@link ChsFeeRevokeAbsentSemantics} 幂等放行（含「没有可撤销」类文案）。
+     * 本方法<strong>不</strong>改本地上传态，由调用方再 {@code markAllUploadedRevokedByEncounter}。</p>
+     *
+     * @param contractBusNo 契约业务号
+     * @param mdtrtId       平台就诊号
+     * @param psnNo         人员编号
+     * @param invokeContext 出站上下文
+     */
+    public void revokeAllFeesOnVisit(
+            String contractBusNo,
+            String mdtrtId,
+            String psnNo,
+            InvokeContext invokeContext) {
+        // Gate：缺主键无法组 2302
+        if (contractBusNo == null || contractBusNo.isBlank()
+            || mdtrtId == null || mdtrtId.isBlank()
+            || psnNo == null || psnNo.isBlank()) {
+            return;
+        }
+        List<String> allSn = new ArrayList<>(1);
+        allSn.add("0000");
+        // Cmd：规范全删；已空就诊按 absent 容忍
+        this.invoke2302AllowingAbsent(
+            contractBusNo.trim(), mdtrtId.trim(), psnNo.trim(), allSn, invokeContext);
+    }
+
+    /**
+     * 按费用流水号出站 2302（允许平台已无该流水）；不改本地上传态。
+     *
+     * <p>供待传轧差「本地关闭」前清平台残留：院内正负对冲后若本地记已传、平台仍挂正数，
+     * 会把 2303 明细总额抬高。调用方再按需 {@code markRevoked}/{@code persistFrom2301}。</p>
+     *
+     * @param contractBusNo 契约业务号
+     * @param mdtrtId       平台就诊号
+     * @param psnNo         人员编号
+     * @param feedetlSns    待撤流水；空则跳过
+     * @param invokeContext 出站上下文
+     */
+    public void revokeFeedetlSnsAllowingAbsent(
+            String contractBusNo,
+            String mdtrtId,
+            String psnNo,
+            List<String> feedetlSns,
+            InvokeContext invokeContext) {
+        // Gate：缺主键或无流水则无法/不必出站
+        if (contractBusNo == null || contractBusNo.isBlank()
+            || mdtrtId == null || mdtrtId.isBlank()
+            || psnNo == null || psnNo.isBlank()) {
+            return;
+        }
+        if (feedetlSns == null || feedetlSns.isEmpty()) {
+            return;
+        }
+        LinkedHashSet<String> distinct = new LinkedHashSet<>();
+        for (String feedetlSn : feedetlSns) {
+            // 跳过空流水
+            if (feedetlSn == null || feedetlSn.isBlank()) {
+                continue;
+            }
+            distinct.add(feedetlSn.trim());
+        }
+        // Gate：去空后无有效流水
+        if (distinct.isEmpty()) {
+            return;
+        }
+        // Cmd：按流水撤；平台已无不视为失败
+        this.invoke2302AllowingAbsent(
+            contractBusNo.trim(),
+            mdtrtId.trim(),
+            psnNo.trim(),
+            new ArrayList<>(distinct),
+            invokeContext);
     }
 
     /**
@@ -105,20 +188,21 @@ public class Ip2302Invoker {
         if (command.getChargeItemIds() == null || command.getChargeItemIds().isEmpty()) {
             return uploads;
         }
-        for (Long chargeItemId : command.getChargeItemIds()) {
-            if (chargeItemId == null) {
+        // Pre：命令常带父账单 id；fee_upload 已按子 id 落库，先展开再一次 IN 查
+        List<Long> lookupIds = activityPackageFeeExpandSupport.expandToFeeUploadChargeItemIds(
+            command.getChargeItemIds());
+        List<YbInpatientFeeUpload> rows = feeUploadQueryService.listByChargeItemIds(lookupIds, tenantId);
+        for (YbInpatientFeeUpload row : rows) {
+            // Gate：空行跳过
+            if (row == null) {
                 continue;
             }
-            for (YbInpatientFeeUpload row : feeUploadQueryService.listByChargeItemId(chargeItemId, tenantId)) {
-                if (row == null) {
-                    continue;
-                }
-                String status = row.getUploadStatus();
-                if (YbFeeUploadStatus.UPLOADED.equals(status)
-                    || YbFeeUploadStatus.SETTLED.equals(status)
-                    || YbFeeUploadStatus.REVOKED.equals(status)) {
-                    uploads.add(row);
-                }
+            String status = row.getUploadStatus();
+            // Pre：已传/已结/本地已撤仍可能留在平台，均须出站 2302
+            if (YbFeeUploadStatus.UPLOADED.equals(status)
+                || YbFeeUploadStatus.SETTLED.equals(status)
+                || YbFeeUploadStatus.REVOKED.equals(status)) {
+                uploads.add(row);
             }
         }
         return uploads;
@@ -215,22 +299,14 @@ public class Ip2302Invoker {
     }
 
     /**
-     * 平台是否表示该费用流水已经不在（重复 2302、本地轧差未上传）。
+     * 平台是否表示该费用流水已经不在（重复 2302、0000 全撤时空就诊、本地轧差未上传）。
+     *
+     * <p>委托 {@link ChsFeeRevokeAbsentSemantics} 按语义类判定，避免逐句补丁。</p>
      *
      * @param ex 出站异常
      * @return 可视为已撤销时为 true
      */
     private static boolean isPlatformFeeAlreadyAbsent(RuntimeException ex) {
-        if (ex == null || ex.getMessage() == null) {
-            return false;
-        }
-        String msg = ex.getMessage();
-        if (msg.contains("已撤销") || msg.contains("已经撤销") || msg.contains("重复撤销")) {
-            return true;
-        }
-        if (msg.contains("未查询到") && (msg.contains("费用") || msg.contains("流水"))) {
-            return true;
-        }
-        return msg.contains("不存在") && (msg.contains("费用") || msg.contains("明细") || msg.contains("流水"));
+        return ChsFeeRevokeAbsentSemantics.isAlreadyAbsent(ex);
     }
 }

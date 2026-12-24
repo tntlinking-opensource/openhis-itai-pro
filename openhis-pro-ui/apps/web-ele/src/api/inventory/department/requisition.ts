@@ -11,6 +11,7 @@ import {
   INV_ALL_DEPT_PHARMACIES_LABEL,
   mapInitOptionsToCabinetRowsWithAll,
   resolveWorkbenchListPurposeLocationId,
+  resolveOptionalWorkbenchLocationStoreId,
 } from '#/utils/inventory/inventory-workbench-list';
 
 const BASE = '/inventoryDepartmentRequisition';
@@ -53,6 +54,7 @@ export interface DepartmentRequisitionListRowDto {
 
 export interface PageDepartmentRequisitionsRequest {
   purposeLocationId: number | string;
+  purposeLocationStoreId?: number | string;
   sourceLocationId?: number | string;
   statusEnum?: string;
   keyword?: string;
@@ -101,6 +103,8 @@ export interface GetDepartmentRequisitionDetailResponse {
   statusEnum?: string | number;
   sourceLocationId?: number | string;
   purposeLocationId?: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum?: string;
@@ -127,6 +131,8 @@ export interface DepartmentRequisitionLineDto {
 export interface CreateDepartmentRequisitionRequest {
   purposeLocationId: number | string;
   sourceLocationId: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum: string;
@@ -139,6 +145,8 @@ export interface UpdateDepartmentRequisitionRequest {
   busNo: string;
   purposeLocationId: number | string;
   sourceLocationId: number | string;
+  sourceLocationStoreId?: number | string;
+  purposeLocationStoreId?: number | string;
   sourceTypeEnum?: string;
   purposeTypeEnum?: string;
   categoryEnum: string;
@@ -344,6 +352,7 @@ export function mapDepartmentRequisitionListRowToQueueCard(
 /** 工作站左侧列表：purposeLocationId=0 表示全部；日期/关键字在前端筛。 */
 export async function pageDepartmentRequisitionWorkbenchListApi(params: {
   purposeLocationId?: number | string;
+  purposeLocationStoreId?: number | string;
   typeEnum?: string;
   keyword?: string;
   applyTimeBegin?: string;
@@ -353,6 +362,7 @@ export async function pageDepartmentRequisitionWorkbenchListApi(params: {
 }): Promise<{ records: Record<string, unknown>[]; total: number }> {
   const pid = resolveWorkbenchListPurposeLocationId(params.purposeLocationId);
   const res = await pageDepartmentRequisitionsApi({
+    purposeLocationStoreId: resolveOptionalWorkbenchLocationStoreId(params?.purposeLocationStoreId),
     purposeLocationId: pid,
     typeEnum: params.typeEnum ?? DEPT_REQUISITION_TYPE_ENUM,
     keyword: params.keyword?.trim() || undefined,

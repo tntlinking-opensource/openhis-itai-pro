@@ -49,4 +49,9 @@ public class OutpatientRegistrationPlatformExtensionIn {
      * 为 true 时，有效挂号映射已软删但仍有 mdtrt_id，2202 仍按该登记撤销。
      */
     private Boolean allowDeletedMap;
+
+    /**
+     * 开方医师医务人员主键（接诊点签发/送审时传入；可空）。
+     */
+    private Long prescriberPractitionerId;
 }

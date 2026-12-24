@@ -12,13 +12,14 @@ export type MedicalTechEncounterScope = 'INPATIENT' | 'OUTPATIENT';
 export type MedicalTechInpatientStayFilter = 'IN_HOSPITAL' | 'NOT_IN_HOSPITAL';
 
 /**
- * 队列执行态：待执行 / 已执行。
- * 门诊按本站诊疗项目+耗材整单；住院仅按诊疗项目（不看耗材）。
+ * 队列执行态：待执行 / 已执行（按项目分桶，非整单做完才进已执行）。
+ * 门诊看诊疗+耗材；住院仅诊疗；同一就诊可同时进两桶。
  */
 export type MedicalTechExecutionQueueFilter = 'EXECUTED' | 'PENDING';
 
 /** 分页查询医技患者队列 */
 export interface PageMedicalTechPatientQueueRequest extends PageParams {
+  /** 日期上界（门诊=结算 entered_date；住院=入院 start_time） */
   endDate?: null | string;
   encounterScope: MedicalTechEncounterScope;
   /**
@@ -32,6 +33,7 @@ export interface PageMedicalTechPatientQueueRequest extends PageParams {
   keyword?: string;
   /** true=仅本站仍有待发耗材的就诊 */
   pendingDeviceOnly?: boolean;
+  /** 日期下界（门诊=结算 entered_date 默认近一周；住院=入院 start_time 默认近两个月） */
   startDate?: null | string;
 }
 
@@ -117,7 +119,14 @@ export interface MedicalTechExecutionLineDto {
   prescriptionNo?: null | string;
   /** 申请业务号（采血贴/LIS applyNo） */
   busNo?: null | string;
+  /** 单次/开立数量（ServiceRequest.quantity） */
   quantity?: null | number | string;
+  /**
+   * 总数：临嘱=单次×计划次数；长嘱=本嘱账单 quantity_value 合计（无账单回落单次）。
+   */
+  totalQuantity?: null | number | string;
+  /** 长临 code：LONG_TERM / TEMPORARY */
+  therapyEnum?: null | string;
   remark?: null | string;
   /** 申请单部位/样本明细（AR 前缀；与医生站/护士站同口径） */
   serviceRequestDetails?: ServiceRequestDetailSummaryDto[] | null;
@@ -131,6 +140,8 @@ export interface MedicalTechExecutionLineDto {
   /** 合管检验设备主键；同设备一组一张，名称拼接，张数取组内最大 */
   specimenTubeMergeDeviceId?: null | string;
   specimenTubeMergeGroupNo?: null | number | string;
+  /** 合管耗材采血管颜色文案（如「紫」；供采血贴标记） */
+  tubeColorText?: null | string;
   /** 医嘱优先级 code（加急=EM） */
   priorityEnum?: null | string;
   /** 开方医生主键 */
@@ -145,6 +156,18 @@ export interface MedicalTechExecutionLineDto {
   executingOrgId?: null | string;
   /** 执行科室名称 */
   executingOrgName?: null | string;
+  /**
+   * 最近一次净剩已完成执行的主执行人主键；未执行可空。
+   */
+  lastPerformerId?: null | string;
+  /**
+   * 最近一次净剩已完成执行的主执行人展示名；未执行可空（前端显示 —）。
+   */
+  lastPerformerName?: null | string;
+  /**
+   * 最近一次净剩已完成执行的记录时间；未执行可空（前端显示 —）。
+   */
+  lastExecutedTime?: null | string;
   unitName?: null | string;
   unitPrice?: null | number | string;
 }

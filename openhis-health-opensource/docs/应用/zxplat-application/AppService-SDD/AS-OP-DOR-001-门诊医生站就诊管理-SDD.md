@@ -1,7 +1,7 @@
 # 门诊医生站 · 就诊管理 · 应用服务详细设计（SDD）
 
 > **编码**：AS-OP-DOR-001-SDD  
-> **版本**：v1.3.10 | **日期**：2026-08-20 | **作者**：（待填）
+> **版本**：v1.3.12 | **日期**：2026-11-28 | **作者**：（待填）
 
 ---
 
@@ -66,12 +66,10 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `ContractQueryService` | IF-DOR-01：列表页 **`feeNatureOptions` 固定空列表**（医嘱 init 按就诊经 `ContractFeeNatureOptionLoader` 加载）；行内 **`contractDisplay`** 经 **`EncounterContractDisplayAssembler`** |
 | `EncounterContractDisplayAssembler` | IF-DOR-01：本页就诊批量解析优先合同名（有医保账户优先，**BR-DOR-010**） |
 | `AccountQueryService` | IF-DOR-01：`mapPreferredContractNoByEncounterIds`（医保户优先于登记个人现金户） |
-| `EncounterQueryService` | IF-DOR-02～04、06 写前加载、完诊前校验、取消接诊诊断存在性（`mustGetEncounter`、`checkOutpatientCompletable`、`listEncounterDiagnoses` 等） |
+| `EncounterQueryService` | IF-DOR-02～04、06 写前加载、完诊前校验（`mustGetEncounter`、`checkOutpatientCompletable` 等） |
 | `EncounterDomainService` | IF-DOR-02～04、06 接诊、暂离、完诊、取消接诊 |
-| `MedicationRequestQueryService` | IF-DOR-06 Pre：本诊医生开立药嘱是否仍存在 |
-| `ServiceRequestQueryService` | IF-DOR-06 Pre：本诊医生开立诊疗/申请单是否仍存在 |
-| `DeviceRequestQueryService` | IF-DOR-06 Pre：本诊医生开立耗材医嘱是否仍存在 |
-| `EmrDocumentExtension` | IF-DOR-06 Pre：本诊 EMR 文书是否仍存在（未启用则跳过） |
+| `OutpatientRegistrationCancelGate` | IF-DOR-06 Pre：非挂号费用三态门禁（复用 **BR-REG-015** 口径，**BR-DOR-011**） |
+| `OutpatientEncounterClinicalWriteGate` | **BR-DOR-012**：接诊自然日起满 2 天拒绝**产生正向收费**的开立/签发（`DOR-BIZ-430`）；挂医嘱暂存 CREATE/UPDATE、签发、申请单、中药方暂存/签发、补代煎；**不**挂病历/诊断/病证/日志、签退/删草稿/并组、取消代煎、接诊/完诊/退费 |
 | `PractitionerQueryService` | IF-DOR-02 写前按 `doctorId` 解析医师展示名，装配 `StartOutpatientReceptionCommand` 项上 `doctorName` 快照 |
 | `DoctorStationEncounterManageMapper` | Request→`OutpatientEncounterPageQuery`/领域 Command、QueryService→Response/DTO 装配（见 §2.4） |
 | `CurrentManagedOrganizationIdsResolver` | 会话机构（科室）用于 Facade 查询收窄与费用性质下拉（**B.6.5**） |
@@ -100,16 +98,12 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | Practitioner（读） | `PractitionerQueryService` | `findById` | IF-DOR-02（接诊医师主数据；不存在则拒绝 Cmd） |
 | Encounter（读） | `EncounterQueryService` | `mustGetEncounter` | IF-DOR-02～05、06 |
 | Encounter（读） | `EncounterQueryService` | `checkOutpatientCompletable` | IF-DOR-04 |
-| Encounter（读） | `EncounterQueryService` | `listEncounterDiagnoses` | IF-DOR-06（取消接诊诊断门禁） |
 | Encounter（读） | `EncounterQueryService` | `queryEncounterProjections` | IF-DOR-05（辅助粗筛，**非** BR-DOR-007 唯一依据） |
 | Encounter（写） | `EncounterDomainService` | `startOutpatientReception` | IF-DOR-02 |
 | Encounter（写） | `EncounterDomainService` | `markOutpatientLeave` | IF-DOR-03 |
 | Encounter（写） | `EncounterDomainService` | `completeOutpatientEncounter` | IF-DOR-04 |
 | Encounter（写） | `EncounterDomainService` | `cancelOutpatientReception` | IF-DOR-06 |
-| MedicationRequest（读） | `MedicationRequestQueryService` | `listMedicationRequestsByEncounterForDoctorStation` | IF-DOR-06 |
-| ServiceRequest（读） | `ServiceRequestQueryService` | `listServiceRequestsByGenerateSource` | IF-DOR-06 |
-| DeviceRequest（读） | `DeviceRequestQueryService` | `listDeviceRequestsByEncounterForDoctorStation` | IF-DOR-06 |
-| EMR（读 SPI） | `EmrDocumentExtension` | `listByEncounter` / `isEnabled` | IF-DOR-06 |
+| 退号收费门禁 | `OutpatientRegistrationCancelGate` | `evaluateClinicalBillingBlock` | IF-DOR-06（非挂号费用清零，**BR-DOR-011**） |
 | Encounter（写） | `EncounterDomainService` | `requestInpatientAdmission` | **AS-OP-DOR-005**（**非**本 AppService） |
 
 **Mapper（Request/Query/Cmd 映射 + 响应 Asm，与工程接口一致）**
@@ -315,6 +309,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | `DOR-BIZ-410` | `PRACTITIONER_NOT_FOUND` | 接诊医师不存在或已失效 | 对齐 EX-DOR-104，核对医师主键 |
 | `DOR-BIZ-409` | `ENCOUNTER_INVALID_STATUS`（`ENCOUNTER_003`）或 `ENCOUNTER_RULE_CONFLICT`（`ENCOUNTER_005`） | 类别非门诊、状态不允许接诊 | 说明当前状态 |
 | `DOR-BIZ-102` | `ENCOUNTER_RULE_CONFLICT` 等（以领域抛出为准） | 并发/版本冲突 | 对齐 EX-DOR-102，刷新后重试 |
+| `DOR-BIZ-430` | 业务码字面量（非 `ErrorCodeConstants`） | **BR-DOR-012** 接诊自然日起满 2 天仍收费开立/签发 | 「该就诊已超过接诊有效期（2天），不可再开立或签发（产生收费）；如需继续请重新挂号」；`OutpatientEncounterClinicalWriteGate` |
 
 **Mapper 接口方法签名**
 
@@ -458,8 +453,8 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 **关键校验**
 
-- **Pre**：就诊须 `classEnum=AMB`；**本诊临床痕迹须已空**（病历 / 就诊诊断 / 医生开立药·耗·诊疗医嘱均无未软删行，**BR-DOR-011**）；**Cmd** 内 `assertCancelReceptionAllowed`（仅 `IN_PROGRESS`/`ON_HOLD`/`DISCHARGED`）。
-- 与账单无关；语义为医生同意退号；**不**自动删除病历/诊断/医嘱。
+- **Pre**：就诊须 `classEnum=AMB`；**本诊非挂号费用须净清零**（排除 `adm_healthcare_service` 后无 `PLANNED`/`SETTLED`/`REFUNDING`，**BR-DOR-011**，复用 `OutpatientRegistrationCancelGate`）；**Cmd** 内 `assertCancelReceptionAllowed`（仅 `IN_PROGRESS`/`ON_HOLD`/`DISCHARGED`）。
+- 语义为医生同意退号；**不**因病历/诊断/医嘱拦截；**不**自动删临床数据；挂号费由窗口退号退还。
 
 **失败码口径**
 
@@ -467,7 +462,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | --- | --- | --- | --- |
 | `DOR-BIZ-404` | `ENCOUNTER_NOT_FOUND` | 就诊不存在 | 刷新 |
 | `DOR-BIZ-409` | `ENCOUNTER_INVALID_STATUS` | 非门诊或当前状态不可取消接诊 | 当前状态不允许取消接诊 |
-| `EX-DOR-105` | `ENCOUNTER_RULE_CONFLICT` | 本诊仍有病历/诊断/医嘱 | 取消接诊前须先删除本诊全部病历、诊断与医嘱 |
+| `EX-DOR-105` | `ENCOUNTER_RULE_CONFLICT` | 本诊非挂号费用未清零 | 先完成门诊退费（或撤回待收费）后再取消接诊 |
 
 **Mapper 接口方法签名**
 
@@ -480,7 +475,7 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 | --- | --- | --- | --- | --- |
 | 1 | Gate | App 入参校验 | `encounterId`、`operatorId` | 非法即拒绝 |
 | 2 | Pre | `EncounterQueryService#mustGetEncounter` + AMB 门控 | `encounterId` | 非门诊拒绝 |
-| 3 | Pre | 临床痕迹门禁：`EmrDocumentExtension#listByEncounter`；`EncounterQueryService#listEncounterDiagnoses`；药/诊疗/耗材按 `GenerateSource.DOCTOR_PRESCRIPTION` 列表 | `encounterId`、`patientId` | 任一类未空 → **EX-DOR-105**，**不得 Cmd** |
+| 3 | Pre | `OutpatientRegistrationCancelGate#evaluateClinicalBillingBlock` | `encounterId` | 非挂号待收/已收/退费中 → **EX-DOR-105**，**不得 Cmd** |
 | 4 | Cmd | `EncounterDomainService#cancelOutpatientReception(CancelOutpatientReceptionCommand)` | Request 装配命令 | **写库点**；收口 ADMITTER；`OutpatientReceptionCancelledEvent` |
 | 5 | Asm | `DoctorStationEncounterManageMapper#toCancelOutpatientReceptionResponse` | `encounterId` | — |
 
@@ -662,7 +657,10 @@ zxplat/health-application/src/main/java/com/openhis/health/application/outpatien
 
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
-| v1.3.10 | 2026-08-20 | **IF-DOR-06**：Pre 增临床痕迹门禁（病历/诊断/医生开立医嘱须已删，**EX-DOR-105**）；§2.2/§2.4 增补 QS/EMR 依赖；编排权威 **AS v1.19+**、**DM-ADM-002 v1.46**。 |
+| v1.3.13 | 2026-11-29 | **BR-DOR-012** 收口：只拦正向收费开立/签发；签退/删草稿/退费不挂 Gate。对齐 **AS-OP-DOR-001 v1.22**。 |
+| v1.3.12 | 2026-11-28 | **BR-DOR-012**：`OutpatientEncounterClinicalWriteGate`（接诊自然日 2 天收费开立有效期 / `DOR-BIZ-430`）。对齐 **AS-OP-DOR-001 v1.21**。代码先行回写。 |
+| v1.3.11 | 2026-10-30 | **IF-DOR-06 / BR-DOR-011**：Pre 改为非挂号费用净清零（复用 `OutpatientRegistrationCancelGate` / **BR-REG-015**）；移除病历/诊断/医嘱门禁与 EMR/药耗 QS 依赖；**EX-DOR-105** 语义改为费用未清零。编排权威 **AS v1.20+**、**DM-ADM-002 v1.50**。 |
+| v1.3.10 | 2026-08-20 | **IF-DOR-06**：Pre 增临床痕迹门禁（病历/诊断/医生开立医嘱须已删，**EX-DOR-105**）；§2.2/§2.4 增补 QS/EMR 依赖；编排权威 **AS v1.19+**、**DM-ADM-002 v1.46**。（已被 **v1.3.11** 取代） |
 | v1.3.9 | 2026-08-06 | 新增 **IF-DOR-06** `cancelOutpatientReception`（取消接诊）；Mapper/领域写方法白名单；编排权威 **AS v1.18+**、**DM-ADM-002 v1.41**。 |
 | v1.3.8 | 2026-08-03 | **BR-DOR-009**：`IN_PROGRESS`/`ON_HOLD` **统一仅活动 `ADMITTER` 可见**（挂到科室不再科室共享）。谓词落点 `EncounterContextCriteriaSupport#buildDoctorStationViewerVisibilityPredicate`。编排权威 **AS v1.17+**。 |
 | v1.3.7 | 2026-08-02 | IF-DOR-01 `OutpatientInfoItemDto` 增 `address`（主档地址全文），供医生站患者卡片回显；读侧自 `OutpatientEncounterContextQueryModel` 透传。 |

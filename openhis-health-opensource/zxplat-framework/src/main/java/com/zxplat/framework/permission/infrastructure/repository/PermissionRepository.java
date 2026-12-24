@@ -4,6 +4,7 @@
  */
 package com.zxplat.framework.permission.infrastructure.repository;
 
+import com.zxplat.framework.core.infrastructure.transaction.SkipSoftDeleteFilter;
 import com.zxplat.framework.permission.domain.Permission;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
@@ -22,6 +23,12 @@ public interface PermissionRepository extends JpaRepository<Permission, Long>, J
      * 根据名称查找权限
      */
     Optional<Permission> findByName(String name);
+
+    /**
+     * 按名称查询全部记录（含已软删），避免 UNIQUE(name) 与软删冲突后误 INSERT。
+     */
+    @SkipSoftDeleteFilter
+    List<Permission> findAllByName(String name);
 
     /**
      * 根据父级名称查找所有子权限

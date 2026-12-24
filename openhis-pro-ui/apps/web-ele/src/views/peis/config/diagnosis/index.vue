@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import type { FormItemConfig, TableColumn } from '@zxplat-core/table-layout-ui';
+/** PEIS 诊断配置列表（L2）。 */
 
 import type { PeisCommonResultDto, PeisDiagnosisTemplateDto } from '#/api/peis/diagnosis-config';
 
 import { onMounted, reactive, ref, watch } from 'vue';
 
 import { Page } from '@zxplat/common-ui';
-import { TableLayout } from '@zxplat-core/table-layout-ui';
 
 import {
   saveCommonResultApi,
@@ -26,8 +25,14 @@ import {
   ElOption,
   ElSelect,
   ElTabPane,
+  ElTable,
+  ElTableColumn,
   ElTabs,
 } from 'element-plus';
+
+import L2ListShell from '#/views/demo/ui-spec/l2-list/l2-list-shell.vue';
+import L2QueryBar from '#/views/demo/ui-spec/l2-list/l2-query-bar.vue';
+import L2QueryField from '#/views/demo/ui-spec/l2-list/l2-query-field.vue';
 
 defineOptions({ name: 'PeisDiagnosisConfig' });
 
@@ -45,10 +50,6 @@ const query = reactive({
   keyword: '',
 });
 
-const formItems: FormItemConfig[] = [
-  { prop: 'keyword', label: '关键词', type: 'input', placeholder: '编码/名称' },
-];
-
 const statusOptions = [
   { value: 'active', label: '启用' },
   { value: 'inactive', label: '停用' },
@@ -62,24 +63,21 @@ const sourceLabelMap: Record<string, string> = {
   hospital_dx: '院内诊断',
 };
 
-const templateColumns: TableColumn[] = [
-  { prop: 'code', label: '编码', minWidth: 120 },
-  { prop: 'display', label: '名称', minWidth: 180 },
-  { prop: 'categoryCode', label: '来源', width: 120, slot: 'categoryCode' },
-  { prop: 'statusEnum', label: '状态', width: 90, slot: 'statusEnum' },
-  { prop: 'actions', label: '操作', width: 100, slot: 'actions' },
-];
+function rowIndexMethod(index: number) {
+  return (query.pageNo - 1) * (query.pageSize || 20) + index + 1;
+}
 
-const commonResultColumns: TableColumn[] = [
-  { prop: 'display', label: '名称', minWidth: 160 },
-  { prop: 'valueString', label: '默认值', minWidth: 140 },
-  { prop: 'interpretationCode', label: '解读', width: 90 },
-  { prop: 'sortNum', label: '排序', width: 80 },
-  { prop: 'statusEnum', label: '状态', width: 90 },
-  { prop: 'actions', label: '操作', width: 100, slot: 'actions' },
-];
+function cellText(v: unknown): string {
+  if (v === null || v === undefined || String(v).trim() === '') return '--';
+  return String(v);
+}
 
-const columns = ref<TableColumn[]>(templateColumns);
+function handleReset() {
+  query.pageNo = 1;
+  query.pageSize = 20;
+  query.keyword = '';
+  void runLoad();
+}
 
 async function loadByTab() {
   const params = {
@@ -111,8 +109,7 @@ function handlePagination(pagination: { limit: number; page: number }) {
   void runLoad();
 }
 
-watch(activeTab, (tab) => {
-  columns.value = tab === 'template' ? templateColumns : commonResultColumns;
+watch(activeTab, () => {
   query.pageNo = 1;
   void runLoad();
 });
@@ -190,36 +187,92 @@ onMounted(() => {
   <Page
     title="诊断与表达式"
     description="诊断建议库（来源：体检诊断 peis_dx，不进医生站）/ 常见结果"
+    auto-content-height
+    content-class="relative flex h-full min-h-0 flex-col overflow-hidden !bg-white !p-0"
   >
     <ElTabs v-model="activeTab" class="mb-3">
       <ElTabPane label="诊断建议库" name="template" />
       <ElTabPane label="常见结果" name="commonResult" />
     </ElTabs>
 
-    <TableLayout
-      v-model:query-params="query"
-      :table-columns="columns"
-      :table-data="list"
-      :form-items="formItems"
-      :loading="loading"
+    <L2ListShell
       :total="total"
+      :page-no="query.pageNo"
+      :page-size="query.pageSize"
+      :page-sizes="[10, 20, 50]"
       @pagination="handlePagination"
-      @query="handleSearch"
-      @reset="handleSearch"
     >
-      <template #toolbar-actions>
+      <template #query>
+        <L2QueryBar :searching="loading" @search="handleSearch" @reset="handleReset">
+          <L2QueryField label="关键词">
+            <ElInput
+              v-model="query.keyword"
+              clearable
+              placeholder="编码/名称"
+              @keyup.enter="handleSearch"
+              @clear="handleSearch"
+            />
+          </L2QueryField>
+        </L2QueryBar>
+      </template>
+      <template #toolbar>
         <ElButton type="primary" @click="openCreate">新建</ElButton>
       </template>
-      <template #categoryCode="{ row }">
-        {{ labelOfSource(row.categoryCode) }}
-      </template>
-      <template #statusEnum="{ row }">
-        {{ labelOfStatus(row.statusEnum) }}
-      </template>
-      <template #actions="{ row }">
-        <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
-      </template>
-    </TableLayout>
+      <ElTable
+        v-loading="loading"
+        class="h-full"
+        height="100%"
+        :data="list"
+        border
+        stripe
+        row-key="id"
+        :header-cell-style="{
+          background: '#f5f7fa',
+          color: '#303133',
+          fontWeight: '600',
+          borderColor: '#b0b5bf',
+        }"
+        :cell-style="{ borderColor: '#b0b5bf' }"
+      >
+        <ElTableColumn type="index" label="序号" width="56" align="center" :index="rowIndexMethod" />
+        <template v-if="activeTab === 'template'">
+          <ElTableColumn prop="code" label="编码" min-width="120" align="center">
+            <template #default="{ row }">{{ cellText(row.code) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="display" label="名称" min-width="180" align="center">
+            <template #default="{ row }">{{ cellText(row.display) }}</template>
+          </ElTableColumn>
+          <ElTableColumn label="来源" width="120" align="center">
+            <template #default="{ row }">{{ labelOfSource(row.categoryCode) }}</template>
+          </ElTableColumn>
+          <ElTableColumn label="状态" width="90" align="center">
+            <template #default="{ row }">{{ labelOfStatus(row.statusEnum) }}</template>
+          </ElTableColumn>
+        </template>
+        <template v-else>
+          <ElTableColumn prop="display" label="名称" min-width="160" align="center">
+            <template #default="{ row }">{{ cellText(row.display) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="valueString" label="默认值" min-width="140" align="center">
+            <template #default="{ row }">{{ cellText(row.valueString) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="interpretationCode" label="解读" width="90" align="center">
+            <template #default="{ row }">{{ cellText(row.interpretationCode) }}</template>
+          </ElTableColumn>
+          <ElTableColumn prop="sortNum" label="排序" width="80" align="center">
+            <template #default="{ row }">{{ cellText(row.sortNum) }}</template>
+          </ElTableColumn>
+          <ElTableColumn label="状态" width="90" align="center">
+            <template #default="{ row }">{{ cellText(row.statusEnum) }}</template>
+          </ElTableColumn>
+        </template>
+        <ElTableColumn label="操作" width="100" align="center" fixed="right">
+          <template #default="{ row }">
+            <ElButton link type="primary" @click="openEdit(row)">编辑</ElButton>
+          </template>
+        </ElTableColumn>
+      </ElTable>
+    </L2ListShell>
 
     <ElDialog v-model="editVisible" title="编辑" width="520px" destroy-on-close>
       <ElForm label-width="120px">

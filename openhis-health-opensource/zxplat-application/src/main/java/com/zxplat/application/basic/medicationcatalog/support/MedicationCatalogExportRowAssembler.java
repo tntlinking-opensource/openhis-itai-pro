@@ -134,6 +134,17 @@ public class MedicationCatalogExportRowAssembler {
         values[54] = this.yesNoLabel(detail.getRxFlag());
         values[55] = this.yesNoLabel(detail.getNationalMonitorFlag());
         values[56] = this.yesNoLabel(detail.getCentralPurchaseFlag());
+        values[57] = this.yesNoLabel(detail.getOneRetreatTwoAntiFlag());
+        values[58] = this.labelOrEmpty(
+            terminologyIndex,
+            MedicationCatalogImportTerminologyIndex.DICT_ETHNIC_MEDICINE,
+            detail.getEthnicMedicineTypeCode());
+        values[59] = this.labelOrEmpty(
+            terminologyIndex,
+            MedicationCatalogImportTerminologyIndex.DICT_SURPLUS_RETENTION,
+            detail.getSurplusRetentionBatchCode());
+        values[60] = this.yesNoLabel(detail.getActiveFlag());
+        values[61] = this.decimalText(detail.getDefaultMarkupRate());
         return values;
     }
 

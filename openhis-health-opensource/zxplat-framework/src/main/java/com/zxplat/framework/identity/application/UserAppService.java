@@ -16,7 +16,9 @@ import com.zxplat.framework.core.application.util.PageRequestUtils;
 import com.zxplat.framework.core.application.util.SpecificationUtils;
 import com.zxplat.framework.core.domain.event.IDomainEventPublisher;
 import com.zxplat.framework.core.infrastructure.multitenancy.TenantUtils;
+import com.zxplat.framework.core.infrastructure.permission.RequirePermission;
 import com.zxplat.framework.identity.application.dto.*;
+import com.zxplat.framework.identity.application.support.UserPasswordResetSupport;
 import com.zxplat.framework.identity.domain.Role;
 import com.zxplat.framework.identity.domain.User;
 import com.zxplat.framework.identity.domain.UserClaim;
@@ -90,6 +92,9 @@ public class UserAppService {
     @Autowired
     private ObjectProvider<IUserIdsByVisitingOrganizationQuery> userIdsByVisitingOrganizationQuery;
 
+    @Autowired
+    private UserPasswordResetSupport userPasswordResetSupport;
+
     /**
      * 判断平台用户是否存在（含软删过滤前的存在性由仓储过滤器决定）。
      */
@@ -126,8 +131,71 @@ public class UserAppService {
         );
 
         Page<User> page = userRepository.findAll(spec, pageRequest);
-        // Asm：实体映射为用户列表 DTO（页码 1-based 由 PagedResult.fromPage 换算）
-        return PagedResult.fromPage(page.map(this::toDto));
+        // Asm：实体映射为用户列表 DTO，并批量回填 roleNames（避免前端 N+1 getRoles）
+        Page<UserDto> dtoPage = page.map(this::toDto);
+        this.enrichRoleNames(dtoPage.getContent());
+        return PagedResult.fromPage(dtoPage);
+    }
+
+    /**
+     * 为本页用户批量回填 {@link UserDto#getRoleNames()}（顿号拼接展示名）。
+     *
+     * @param users 当前页 DTO；可空
+     */
+    private void enrichRoleNames(List<UserDto> users) {
+        if (users == null || users.isEmpty()) {
+            return;
+        }
+        List<Long> userIds = users.stream()
+            .map(UserDto::getId)
+            .filter(Objects::nonNull)
+            .distinct()
+            .toList();
+        if (userIds.isEmpty()) {
+            return;
+        }
+        List<UserRole> links = userRoleRepository.findByUserIdIn(userIds);
+        Map<Long, List<Long>> roleIdsByUser = new HashMap<>();
+        Set<Long> allRoleIds = new HashSet<>();
+        for (UserRole link : links) {
+            if (link == null || Boolean.TRUE.equals(link.getIsDeleted()) || link.getUserId() == null
+                || link.getRoleId() == null) {
+                continue;
+            }
+            roleIdsByUser.computeIfAbsent(link.getUserId(), ignored -> new ArrayList<>()).add(link.getRoleId());
+            allRoleIds.add(link.getRoleId());
+        }
+        Map<Long, String> roleLabelById = new HashMap<>();
+        if (!allRoleIds.isEmpty()) {
+            for (Role role : roleRepository.findAllById(allRoleIds)) {
+                if (role == null || role.getId() == null) {
+                    continue;
+                }
+                String label = trimToNull(role.getDisplayName());
+                if (label == null) {
+                    label = trimToNull(role.getName());
+                }
+                if (label != null) {
+                    roleLabelById.put(role.getId(), label);
+                }
+            }
+        }
+        for (UserDto user : users) {
+            if (user == null || user.getId() == null) {
+                continue;
+            }
+            List<Long> roleIds = roleIdsByUser.getOrDefault(user.getId(), List.of());
+            if (roleIds.isEmpty()) {
+                user.setRoleNames(null);
+                continue;
+            }
+            String joined = roleIds.stream()
+                .map(roleLabelById::get)
+                .filter(Objects::nonNull)
+                .distinct()
+                .collect(Collectors.joining("、"));
+            user.setRoleNames(joined.isEmpty() ? null : joined);
+        }
     }
 
     /**
@@ -343,8 +411,12 @@ public class UserAppService {
      *
      * @param request 用户 ID 与新密码
      */
+    /**
+     * 权限与用户管理菜单对齐（种子授予 {@code Navigation.UserManagement}，勿用未普遍授权的 Identity.Users.Update）。
+     */
+    @RequirePermission("Navigation.UserManagement")
     public void changePassword(ResetPasswordRequest request) {
-        resetPassword(request);
+        userPasswordResetSupport.resetPassword(request);
     }
 
     /**
@@ -352,29 +424,9 @@ public class UserAppService {
      *
      * @param request 用户 ID 与新密码
      */
+    @RequirePermission("Navigation.UserManagement")
     public void resetPassword(ResetPasswordRequest request) {
-        if (request == null) {
-            throw new ValidationException("重置密码请求不能为空");
-        }
-        if (request.getId() == null) {
-            throw new ValidationException("用户ID不能为空");
-        }
-        if (request.getNewPassword() == null || request.getNewPassword().trim().isEmpty()) {
-            throw new ValidationException("新密码不能为空");
-        }
-        String newPassword = request.getNewPassword().trim();
-        if (newPassword.length() < 6) {
-            throw new ValidationException("密码长度至少6位");
-        }
-
-        User user = userRepository.findById(request.getId())
-                .orElseThrow(() -> new EntityNotFoundException("用户", request.getId()));
-        user.setPasswordHash(passwordEncoder.encode(newPassword));
-        // 重置/改密后解锁，避免旧锁定状态挡住新密码登录
-        user.setIsLockedOut(false);
-        user.setLockoutEnd(null);
-        user.setAccessFailedCount(0);
-        userRepository.save(user);
+        userPasswordResetSupport.resetPassword(request);
     }
 
     /**

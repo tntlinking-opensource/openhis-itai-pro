@@ -34,6 +34,11 @@ public class SavePrepareDispenseLineSubmitDto {
     @JsonSerialize(using = ToStringSerializer.class)
     private Long dispenseLocationId;
 
+    /** 货位（门诊手选；库房无启用货位时须为空）。 */
+    @Schema(description = "确认货位主键")
+    @JsonSerialize(using = ToStringSerializer.class)
+    private Long locationStoreId;
+
     /** 批号。 */
     @Schema(description = "确认批号")
     private String lotNumber;

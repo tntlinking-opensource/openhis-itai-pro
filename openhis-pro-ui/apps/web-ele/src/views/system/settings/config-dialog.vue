@@ -340,21 +340,20 @@ watch(
                   class="h-7 w-full rounded border px-2 text-xs outline-none"
                   placeholder="请输入值"
                 />
-                <ElButton size="small" type="primary" @click="saveEdit(row)">保存</ElButton>
-                <ElButton size="small" @click="cancelEdit">取消</ElButton>
+                <ElButton type="primary" @click="saveEdit(row)">保存</ElButton>
+                <ElButton @click="cancelEdit">取消</ElButton>
               </div>
             </div>
             <div class="shrink-0">
               <ElButton
                 v-if="editingId !== String(row.id)"
-                size="small"
                 link
                 type="primary"
                 @click="startEdit(row)"
               >
                 更新
               </ElButton>
-              <ElButton size="small" link type="danger" @click="handleDelete(row)">删除</ElButton>
+              <ElButton link type="danger" @click="handleDelete(row)">删除</ElButton>
             </div>
           </div>
           <div v-if="settings.length === 0" class="text-xs text-gray-500">暂无配置</div>

@@ -130,7 +130,7 @@ public final class FeeUploadCatalogMissMessageSupport {
     }
 
     /**
-     * 单行提示：类别、名称、上传目录码、院内医保码。
+     * 单行提示：项目编码、类别、名称、上传目录码、院内医保码。
      *
      * @param line 费用行
      * @return 非空短句
@@ -140,7 +140,13 @@ public final class FeeUploadCatalogMissMessageSupport {
         if (isEmpty(kind)) {
             kind = "项目";
         }
-        StringBuilder sb = new StringBuilder(kind);
+        StringBuilder sb = new StringBuilder();
+        String itemCode = trim(line.getLocalItemCode());
+        // 收费员按院内项目编码检索，写在类别和名称前面
+        if (isNotEmpty(itemCode)) {
+            sb.append("项目编码 ").append(itemCode).append(" ");
+        }
+        sb.append(kind);
         String name = trim(line.getLocalItemName());
         // 有名称才加书名号，避免空「」
         if (isNotEmpty(name)) {

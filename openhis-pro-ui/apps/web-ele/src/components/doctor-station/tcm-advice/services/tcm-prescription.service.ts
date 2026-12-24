@@ -14,6 +14,7 @@ import type { AdviceProductOption } from '#/views/outpatient/doctor-station/advi
 
 import { formatTcmDiagnosisDisplayName } from '#/components/doctor-station/diagnosis/services/tcm-diagnosis-display';
 import { parseEncounterDiagnosisIds } from '#/components/doctor-station/diagnosis/services/encounter-diagnosis-select';
+import { resolveAdviceStatusTagClassFromCode } from '#/utils/advice/advice-status-display';
 import {
   convertProductUnitPriceBetweenBandKinds,
   normalizeProductUnitBandsForPrice,
@@ -36,8 +37,12 @@ export const TCM_RX_STATUS_DRAFT = 'DRAFT';
 export const TCM_RX_STATUS_STOPPED = 'STOPPED';
 
 /**
- * 代煎 companion 诊疗项目名称（与后端 DoctorStationTcmConstants.DECOCTION_ACTIVITY_NAME 一致）。
- * 签发后代煎费挂在开立医嘱列表；中药处方页同步展示费用。
+ * 代煎 companion 保留业务编码（与后端 DoctorStationTcmConstants.DECOCTION_ACTIVITY_BUS_NO 一致）。
+ */
+export const TCM_DECOCTION_ACTIVITY_BUS_NO = 'AD99000002';
+
+/**
+ * 代煎默认展示名（仅文案；身份请用 {@link TCM_DECOCTION_ACTIVITY_BUS_NO}）。
  */
 export const TCM_DECOCTION_ACTIVITY_NAME = '代煎中药';
 
@@ -282,17 +287,25 @@ export function canChangeTcmPrescriptionOpenedTime(
   return Boolean(toStr(rx.prescriptionNo) || toStr(rx.prescriptionGroupKey));
 }
 
-/** 方签发态 Tag 类型（仅认 statusEnum，退费走费用状态列） */
+/** 方签发态 Tag 类型（仅认 statusEnum，退费走费用状态列；COMPLETED 无 type，走自定义 color） */
 export function resolveTcmRxStatusTagType(
   statusEnum?: null | string,
-): '' | 'danger' | 'info' | 'success' | 'warning' {
+): '' | 'danger' | 'info' | 'primary' | 'success' | 'warning' {
   const status = toStr(statusEnum).toUpperCase();
-  if (status === 'ACTIVE' || status === 'COMPLETED') return 'success';
+  if (status === 'ACTIVE') return 'success';
+  if (status === 'COMPLETED') return '';
   if (status === 'DRAFT') return 'info';
   if (status === 'STOPPED') return 'danger';
   if (status === 'CANCELLED' || status === 'REVOKED') return 'warning';
   if (status === 'ENTERED_IN_ERROR') return 'danger';
   return '';
+}
+
+/** 方签发态自定义 class：仅 COMPLETED 黑白灰 */
+export function resolveTcmRxStatusTagClass(
+  statusEnum?: null | string,
+): string | undefined {
+  return resolveAdviceStatusTagClassFromCode(statusEnum);
 }
 
 /** 方签发态展示文案（与费用态分列，不再用退费 displayStatus 覆盖） */

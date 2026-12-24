@@ -35,7 +35,7 @@
 
 - 固化 **`doc_inventory_item_snapshot`** append-only 实体、仓储、DomainService 与 QueryService，使下一会话可 **一次性** 生成 DOC 域实现并通过编译。
 - 写路径经 **`DocInventoryItemSnapshotDomainService#batchAppendSnapshots`** 批量 INSERT；读路径供 **AS-INV-WHS-004** IF-04～07、IF-11 使用。
-- 列集与 **AS-SDD §3.11.2**、**DM §3.1** 完全一致：**四价 + code 事实**，**不含货位**、**不含 `*_text` 翻译列**。
+- 列集与 **AS-SDD §3.11.2**、**DM §3.1** 完全一致：**四价 + code 事实**，**含** `location_store_id`（可空）、**不含 `*_text` 翻译列**（**DD-库存货位**）。
 
 ### 1.2 边界
 
@@ -106,7 +106,8 @@
 | `itemTable` | `String` | 是 | 物品定义表名 |
 | `itemId` | `Long` | 是 | 物品定义主键 |
 | `chargeItemDefinitionId` | `Long` | 否 | 写入时收费项 |
-| `warehouseId` | `Long` | 是 | 库房；**不含货位** |
+| `warehouseId` | `Long` | 是 | 库房（**WAREHOUSE/PHARMACY/DEPARTMENT_PHARMACY**，非 STORE 形态） |
+| `locationStoreId` | `Long` | 否 | 货位；写入时刻源 **InventoryItem** 货位（可空） |
 | `supplierId` | `Long` | 是 | 供应商 |
 | `productBusNo` | `String` | 否 | 项目编码 |
 | `name` | `String` | 是 | 项目名称 |
@@ -261,6 +262,7 @@
 | `itemId` | `Long` | 非空 |
 | `chargeItemDefinitionId` | `Long` | 可空 |
 | `warehouseId` | `Long` | 非空 |
+| `locationStoreId` | `Long` | 可空 |
 | `supplierId` | `Long` | 非空 |
 | `productBusNo` | `String` | 可空 |
 | `name` | `String` | 非空 |
@@ -326,7 +328,7 @@
 | **BR-DOC-SNAP-003** | DomainService **仅** insert；**禁止** update/delete API |
 | **BR-DOC-SNAP-004** | Command 字段与 **§4.2** 对齐；App **`#toDocSnapshotPersistRows`** 单点映射 |
 | **BR-DOC-SNAP-005** | Entity 只存 code 列；App 备份读 **`CodeSystemQueryService`** 仅补 Label |
-| **BR-DOC-SNAP-006** | 实体/Flyway **无** location_store 列 |
+| **BR-DOC-SNAP-006** | 实体/Flyway **含** `location_store_id`（可空）；废止「快照不含货位」旧口径 |
 | **BR-DOC-SNAP-007** | IF-10 Pre **`existsSuccessfulBackupForDate`** → skip |
 | **BR-DOC-SNAP-008** | 备份 Mapper 四价直读表列；**禁止** `#applyLotPricingAndTotals` |
 | **AS BR-INV-DTL-010** | `pageSnapshotRows` 关键字谓词排除 `lot_number` |
@@ -426,6 +428,14 @@
 | 软删与框架一致 | 10 | 10 |
 | 去重与无歧义 | 10 | 9 |
 | **总分** | **100** | **98，可进入代码会话** |
+
+---
+
+## 12. 与 DM 同步记录
+
+| 日期 | 摘要 |
+| --- | --- |
+| 2026-11-19 | 对齐 **DM-DOC-001 v1.1.1** / **DD-库存货位 v1.21/v1.22**：快照含可空 `location_store_id`；展示禁占位不改变列语义 |
 
 ---
 

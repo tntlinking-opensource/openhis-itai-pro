@@ -14,6 +14,76 @@ export interface SummaryMergedLineDisplayRow extends InpatientPharmacySummarySli
   lotNumberText: string;
 }
 
+/**
+ * 解析合并行有效追溯码（会话草稿优先，否则详情已落库码）。
+ *
+ * @param row 合并展示行
+ * @param traceByLineId 扫码会话 supplyRequestId → 码
+ */
+export function resolveSummaryMergedLineEffectiveTrace(
+  row: SummaryMergedLineDisplayRow,
+  traceByLineId: Record<string, string>,
+): string {
+  const lineId = preserveApiIdForRequest(row.supplyRequestId) ?? '';
+  const draft = lineId ? String(traceByLineId[lineId] ?? '').trim() : '';
+  if (draft) {
+    return draft;
+  }
+  return String(row.traceNo ?? '').trim();
+}
+
+/**
+ * 合并行是否已扫（有有效追溯码）。
+ *
+ * @param row 合并展示行
+ * @param traceByLineId 扫码会话
+ */
+export function isSummaryMergedLineTraceScanned(
+  row: SummaryMergedLineDisplayRow,
+  traceByLineId: Record<string, string>,
+): boolean {
+  return resolveSummaryMergedLineEffectiveTrace(row, traceByLineId).length > 0;
+}
+
+/**
+ * 统计合并行未扫条数（漏扫提示用）。
+ *
+ * @param rows 合并展示行
+ * @param traceByLineId 扫码会话
+ */
+export function countSummaryMergedLinesMissingTrace(
+  rows: SummaryMergedLineDisplayRow[],
+  traceByLineId: Record<string, string>,
+): number {
+  let missing = 0;
+  for (const row of rows) {
+    if (!isSummaryMergedLineTraceScanned(row, traceByLineId)) {
+      missing += 1;
+    }
+  }
+  return missing;
+}
+
+/**
+ * 从已发药详情合并行回填扫码会话（已落库码写入草稿，便于弹窗回显与漏扫对比）。
+ *
+ * @param rows 合并展示行
+ */
+export function buildSummaryTraceCodeByLineIdFromMergedLines(
+  rows: SummaryMergedLineDisplayRow[],
+): Record<string, string> {
+  const next: Record<string, string> = {};
+  for (const row of rows) {
+    const lineId = preserveApiIdForRequest(row.supplyRequestId) ?? '';
+    const traceNo = String(row.traceNo ?? '').trim();
+    if (!lineId || !traceNo) {
+      continue;
+    }
+    next[lineId] = traceNo;
+  }
+  return next;
+}
+
 /** 按患者折叠分组（发放明细区） */
 export interface SummaryDispensePatientGroup {
   groupKey: string;
@@ -123,16 +193,22 @@ export function mapSummaryMergedLinesToTraceLines(
       .split('、')[0]
       ?.trim();
     const batchNo = lotFromMaster || lotFromDisplay || '—';
-    // item_quantity 为拆零持久量；待扫=ceil(操作量) 须与 unit_code 同阶（开 1 盒→1，勿把 18 袋当 18 盒）
-    const quantityValue = resolveSummaryOperationQuantityForTrace(line);
+    // 待扫操作量/单位与列表 displayQuantityText 同口径（整盒凑整；有余仍拆零）
+    const operation = resolveSummaryOperationForTrace(line);
+    const supplyUnitCode = String(line.unitCode ?? '').trim();
     return {
       id,
       // 与门诊 map-api 同：string 化药品 id，避免锁定行品项比对失败
       medicationId: preserveApiIdForRequest(line.itemId) || undefined,
       itemName,
       quantity: formatSummaryMergedLineQuantity(line),
-      unitCode: String(line.unitCode ?? '').trim() || undefined,
-      quantityValue,
+      unitCode: operation?.unitCode,
+      // 升包装后勿沿用拆零单位文案（Supply.unitCodeText 常为「片」）
+      unitText:
+        operation?.unitCode && operation.unitCode === supplyUnitCode
+          ? String(line.unitCodeText ?? '').trim() || undefined
+          : undefined,
+      quantityValue: operation?.quantityValue,
       packageUnitCode: String(line.packageUnitCode ?? '').trim() || undefined,
       packageUnitRatio: parseOptionalPositiveNumber(line.packageUnitRatio),
       splitUnitCode: String(line.splitUnitCode ?? '').trim() || undefined,
@@ -177,19 +253,28 @@ function parseOptionalPositiveNumber(raw: null | number | string | undefined): n
   return n;
 }
 
+/** 汇总扫码行操作量：与列表数量展示同阶的数量 + 单位码 */
+interface SummaryTraceOperationQty {
+  quantityValue: number;
+  unitCode: string | undefined;
+}
+
 /**
- * 汇总供应行拆零持久量 → 与 unit_code 同阶的操作量（发药待扫/盖住换算用）。
+ * 汇总供应行 → 扫码弹窗操作量/单位（待扫=ceil(操作量)；盖住再换真拆零）。
  *
- * <p>供应行 {@code item_quantity} 恒为拆零；{@code unit_code} 仅为开立/展示单位。
- * 直接把拆零量当操作量会导致「界面 1盒、待扫 18」（规格 18 袋/盒）。</p>
+ * <p>对齐后端 {@code MedicationPackageSplitQuantityDisplayAssembler#buildSummaryQuantityText} /
+ * 列表 {@code displayQuantityText}：非输液整包装凑整时操作量用盒件数、单位用包装码；
+ * 有余量或输液拆零直显时仍用拆零量。禁止仅看 Supply.unit_code（常为拆零）导致
+ * 「列表 1盒、待扫 14」。</p>
  */
-function resolveSummaryOperationQuantityForTrace(line: {
+function resolveSummaryOperationForTrace(line: {
+  displayQuantityText?: null | string;
   itemQuantity?: null | number | string;
   unitCode?: null | string;
   packageUnitCode?: null | string;
   packageUnitRatio?: null | number | string;
   splitUnitCode?: null | string;
-}): number | undefined {
+}): SummaryTraceOperationQty | undefined {
   const splitQty = parseOptionalPositiveNumber(line.itemQuantity);
   if (splitQty === undefined) return undefined;
 
@@ -197,38 +282,152 @@ function resolveSummaryOperationQuantityForTrace(line: {
   const packageUnit = String(line.packageUnitCode ?? '').trim();
   const splitUnit = String(line.splitUnitCode ?? '').trim();
   const packageRatio = Number(line.packageUnitRatio);
-  const hasPackageRatio = Number.isFinite(packageRatio) && packageRatio > 0;
+  // 与后端 Gate 一致：倍数须 > 1 且包装≠拆零才可能升包装
+  const canPromotePackage =
+    Number.isFinite(packageRatio) &&
+    packageRatio > 1 &&
+    Boolean(packageUnit) &&
+    Boolean(splitUnit) &&
+    packageUnit !== splitUnit;
+
+  if (canPromotePackage) {
+    const displayText = String(line.displayQuantityText ?? '').trim();
+    if (displayText) {
+      const matched = displayText.match(/^(\d+(?:\.\d+)?)/);
+      const displayQty = matched ? Number(matched[1]) : Number.NaN;
+      if (Number.isFinite(displayQty) && displayQty > 0) {
+        // 展示量 × 包装比 ≈ 拆零持久量 → 列表已升包装（如 1盒）
+        if (Math.abs(displayQty * packageRatio - splitQty) < 1e-6) {
+          return { quantityValue: displayQty, unitCode: packageUnit };
+        }
+        // 有余/输液等：展示量即拆零直显
+        return {
+          quantityValue: displayQty,
+          unitCode: splitUnit || unitCode || undefined,
+        };
+      }
+    }
+
+    // 无展示文案时：恰整包装则升包装（与列表缺文案回落前的凑整口径一致）
+    const packageQty = splitQty / packageRatio;
+    const isExactPackage =
+      Number.isFinite(packageQty) &&
+      packageQty > 0 &&
+      Math.abs(packageQty - Math.round(packageQty)) < 1e-9;
+    if (isExactPackage) {
+      return { quantityValue: Math.round(packageQty), unitCode: packageUnit };
+    }
+  }
 
   // 操作单位已是拆零（或未标单位）：操作量=拆零持久量
   if (!unitCode || (splitUnit && unitCode === splitUnit)) {
-    return splitQty;
+    return { quantityValue: splitQty, unitCode: splitUnit || unitCode || undefined };
   }
   // 操作单位是包装：拆零 ÷ 包装比 → 开立盒数/件数
-  if (packageUnit && unitCode === packageUnit && hasPackageRatio) {
-    return splitQty / packageRatio;
+  if (
+    packageUnit &&
+    unitCode === packageUnit &&
+    Number.isFinite(packageRatio) &&
+    packageRatio > 0
+  ) {
+    return { quantityValue: splitQty / packageRatio, unitCode: packageUnit };
   }
   // 异构操作单位且无可靠换算：回落拆零量（勿臆造倍数）
-  return splitQty;
+  return { quantityValue: splitQty, unitCode: unitCode || undefined };
 }
 
-/** @deprecated 汇总追溯码不按患者发放行采集，请用 {@link mapSummaryMergedLinesToTraceLines} */
+/** 摆药扫码行上的患者键：就诊优先，其次患者，再退回床号姓名 */
+function resolveSummaryTracePatientKey(item: InpatientPharmacySummaryDispenseItemDto): {
+  patientKey: string;
+  patientName: string;
+} {
+  const bed = String(item.bedDisplay ?? '').trim();
+  const name = String(item.patientName ?? '').trim();
+  const patientName = bed && name ? `${bed}·${name}` : name || bed || '—';
+  const patientKey =
+    preserveApiIdForRequest(item.encounterId) ||
+    preserveApiIdForRequest(item.patientId) ||
+    patientName;
+  return { patientKey, patientName };
+}
+
+/**
+ * 摆药扫码：和摆药单查询一样，同一患者、同一医嘱合并成一行。
+ * 展示行 id 用首条发放主键；底层多条放在 sourceDispenseIds，提交时再摊回去。
+ */
 export function mapSummaryDispenseItemsToTraceLines(
   items: InpatientPharmacySummaryDispenseItemDto[],
 ): DispensePrescriptionItemRow[] {
-  return items.map((item, index) => {
-    const id = preserveApiIdForRequest(item.dispenseId) ?? `summary-line-${index}`;
-    const name = String(item.medicationName ?? '').trim();
-    const spec = String(item.specificationText ?? '').trim();
+  const groups = new Map<string, InpatientPharmacySummaryDispenseItemDto[]>();
+  const order: string[] = [];
+  for (const item of items) {
+    const { patientKey } = resolveSummaryTracePatientKey(item);
+    const medReqId = preserveApiIdForRequest(item.medReqId);
+    const dispenseId = preserveApiIdForRequest(item.dispenseId) ?? '';
+    const mergeKey = medReqId
+      ? `${patientKey}|req|${medReqId}`
+      : `${patientKey}|line|${dispenseId}`;
+    const bucket = groups.get(mergeKey);
+    if (bucket) {
+      bucket.push(item);
+    } else {
+      groups.set(mergeKey, [item]);
+      order.push(mergeKey);
+    }
+  }
+
+  const rows: DispensePrescriptionItemRow[] = [];
+  for (const key of order) {
+    const group = groups.get(key);
+    if (!group || group.length === 0) {
+      continue;
+    }
+    const head = group[0];
+    if (!head) {
+      continue;
+    }
+    const sourceDispenseIds: string[] = [];
+    let quantitySum = 0;
+    let hasQuantity = false;
+    const traceParts: string[] = [];
+    for (const item of group) {
+      const dispenseId = preserveApiIdForRequest(item.dispenseId);
+      if (dispenseId) {
+        sourceDispenseIds.push(dispenseId);
+      }
+      const quantityNumber = Number(item.quantity);
+      if (Number.isFinite(quantityNumber)) {
+        quantitySum += quantityNumber;
+        hasQuantity = true;
+      }
+      const traceNo = String(item.traceNo ?? '').trim();
+      if (traceNo && !traceParts.includes(traceNo)) {
+        traceParts.push(traceNo);
+      }
+    }
+    const id = sourceDispenseIds[0] ?? `summary-line-${rows.length}`;
+    const name = String(head.medicationName ?? '').trim();
+    const spec = String(head.specificationText ?? '').trim();
     const itemName = name && spec ? `${name}【${spec}】` : name || spec || '—';
-    return {
+    const { patientKey, patientName } = resolveSummaryTracePatientKey(head);
+    rows.push({
       id,
+      sourceDispenseIds,
+      patientKey,
+      patientName,
+      medicationId: preserveApiIdForRequest(head.medicationId) || undefined,
       itemName,
-      quantity: formatSummaryQuantityWithUnit(item.quantity, item.unitCodeText),
+      quantity: formatSummaryQuantityWithUnit(
+        hasQuantity ? quantitySum : head.quantity,
+        head.unitCodeText,
+      ),
+      unitCode: String(head.unitCode ?? '').trim() || undefined,
+      quantityValue: hasQuantity && quantitySum > 0 ? quantitySum : undefined,
       spec,
-      traceCode: String(item.traceNo ?? '').trim(),
-      batchNo: String(item.lotNumber ?? '').trim() || '—',
+      traceCode: traceParts.join(','),
+      batchNo: String(head.lotNumber ?? '').trim() || '—',
       amount: '—',
-      pharmacy: String(item.locationName ?? '').trim() || '—',
+      pharmacy: String(head.locationName ?? '').trim() || '—',
       factory: '—',
       diagnosis: '—',
       freq: '—',
@@ -243,8 +442,9 @@ export function mapSummaryDispenseItemsToTraceLines(
       rxRowSpan: 1,
       isFirstInRx: true,
       isLastInRx: true,
-    };
-  });
+    });
+  }
+  return rows;
 }
 
 /** 底层发放行按就诊/患者分组 */
@@ -301,6 +501,7 @@ export function normalizeSummaryDispenseItems(
       ...item,
       dispenseId,
       encounterId: preserveApiIdForRequest(item.encounterId) ?? item.encounterId,
+      medReqId: preserveApiIdForRequest(item.medReqId) ?? item.medReqId,
       patientId: preserveApiIdForRequest(item.patientId) ?? item.patientId,
       medicationId: preserveApiIdForRequest(item.medicationId) ?? item.medicationId,
       locationId: preserveApiIdForRequest(item.locationId) ?? item.locationId,
@@ -319,6 +520,62 @@ export function buildSummaryDispenseTraceLines(
     const traceNo = String(traceNoRaw ?? '').trim();
     if (!supplyRequestId || !traceNo) continue;
     lines.push({ supplyRequestId, traceNo });
+  }
+  return lines;
+}
+
+/**
+ * 摆药扫码提交：展示行上的码摊回同一医嘱下的每条发放行。
+ * 只有一个码时，每条底层发放行都带这个码；多个码按顺序轮流分。
+ */
+export function buildSummaryPatientTraceLines(
+  traceByLineId: Record<string, string>,
+  displayLines: Array<{ id: string; sourceDispenseIds?: string[] }> = [],
+): Array<{ dispenseId: string; traceNo: string }> {
+  const lines: Array<{ dispenseId: string; traceNo: string }> = [];
+  const usedDisplayIds = new Set<string>();
+  for (const displayLine of displayLines) {
+    const displayId = String(displayLine.id ?? '').trim();
+    const raw = String(traceByLineId[displayId] ?? '').trim();
+    if (!displayId || !raw) {
+      continue;
+    }
+    usedDisplayIds.add(displayId);
+    const sourceIds =
+      displayLine.sourceDispenseIds && displayLine.sourceDispenseIds.length > 0
+        ? displayLine.sourceDispenseIds
+        : [displayId];
+    const codes = raw
+      .split(',')
+      .map((part) => part.trim())
+      .filter((part) => part !== '');
+    sourceIds.forEach((sourceId, index) => {
+      const dispenseId = preserveApiIdForRequest(sourceId);
+      if (!dispenseId || codes.length === 0) {
+        return;
+      }
+      let traceNo = raw;
+      if (codes.length === 1) {
+        traceNo = codes[0] ?? '';
+      } else {
+        traceNo = codes[index % codes.length] ?? '';
+      }
+      if (!traceNo) {
+        return;
+      }
+      lines.push({ dispenseId, traceNo });
+    });
+  }
+  for (const [dispenseIdRaw, traceNoRaw] of Object.entries(traceByLineId)) {
+    if (usedDisplayIds.has(dispenseIdRaw)) {
+      continue;
+    }
+    const dispenseId = preserveApiIdForRequest(dispenseIdRaw);
+    const traceNo = String(traceNoRaw ?? '').trim();
+    if (!dispenseId || !traceNo) {
+      continue;
+    }
+    lines.push({ dispenseId, traceNo });
   }
   return lines;
 }

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.zxplat</groupId>
+        <artifactId>zxplat-plugin</artifactId>
+        <version>2.1.1</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>zxplat-module-elep</artifactId>
+    <packaging>pom</packaging>
+    <name>ZXPlat Module ELEP</name>
+    <description>医保电子处方扩展 Module（Gateway-Only Remote：domain→gateway→bridge→application→host→starter）</description>
+
+    <modules>
+        <module>module-elep-domain</module>
+        <module>module-elep-gateway</module>
+        <module>module-elep-bridge</module>
+        <module>module-elep-application</module>
+        <module>module-elep-host</module>
+        <module>module-elep-starter</module>
+    </modules>
+</project>

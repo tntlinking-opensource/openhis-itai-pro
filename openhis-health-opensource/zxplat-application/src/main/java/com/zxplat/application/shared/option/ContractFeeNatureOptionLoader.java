@@ -6,6 +6,7 @@ package com.zxplat.application.shared.option;
 
 import static com.zxplat.framework.core.application.util.StringUtils.trimToNull;
 
+import com.zxplat.application.shared.converter.TextValueConverter;
 import com.zxplat.domain.administration.account.entity.Account;
 import com.zxplat.domain.administration.account.service.AccountQueryService;
 import com.zxplat.domain.financial.contract.entity.Contract;
@@ -36,6 +37,27 @@ public class ContractFeeNatureOptionLoader {
     private final AccountQueryService accountQueryService;
     /** 合同读侧：bus_no → 合同名/主键。 */
     private final ContractQueryService contractQueryService;
+
+    /**
+     * 就诊默认费用性质合同主键（与下拉首项一致：医保户优先）。
+     *
+     * @param patientId   患者标识
+     * @param encounterId 就诊标识
+     * @return 合同主键；无有效账户/合同时 {@code null}
+     */
+    public Long resolvePreferredContractId(Long patientId, Long encounterId) {
+        List<OptionDto> options = loadOptionsForEncounter(patientId, encounterId);
+        // 无账户/合同则申请单不强制回填费别
+        if (options == null || options.isEmpty()) {
+            return null;
+        }
+        OptionDto first = options.get(0);
+        // 下拉首项为空占位时同样不回填
+        if (first == null) {
+            return null;
+        }
+        return TextValueConverter.toNullableLong(first.getValue());
+    }
 
     /**
      * 按就诊已开立账户加载费用性质下拉（医保户优先，其次个人现金户）。

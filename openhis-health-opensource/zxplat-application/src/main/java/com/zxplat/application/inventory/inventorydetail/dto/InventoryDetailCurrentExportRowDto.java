@@ -45,36 +45,40 @@ public class InventoryDetailCurrentExportRowDto {
     @Excel(name = "仓库", sort = 5)
     private String warehouseName;
 
+    /** 货位（无货位库房为空）。 */
+    @Excel(name = "货位", sort = 6)
+    private String locationStoreName;
+
     /** 规格。 */
-    @Excel(name = "规格", sort = 6)
+    @Excel(name = "规格", sort = 7)
     private String totalVolume;
 
     /** 厂家/产地。 */
-    @Excel(name = "厂家/产地", sort = 7)
+    @Excel(name = "厂家/产地", sort = 8)
     private String manufacturer;
 
     /** 生产批号。 */
-    @Excel(name = "生产批号", sort = 8)
+    @Excel(name = "生产批号", sort = 9)
     private String lotNumber;
 
     /** 库存数量（包装单位，满包整数；可求和）。 */
-    @Excel(name = "库存数量（包装）", sort = 9, scale = 0)
+    @Excel(name = "库存数量（包装）", sort = 10, scale = 0)
     private BigDecimal packageQuantity;
 
     /** 包装单位名称（对应包装库存数量）。 */
-    @Excel(name = "包装单位", sort = 10)
+    @Excel(name = "包装单位", sort = 11)
     private String packageUnitName;
 
     /** 库存数量（最小/拆零单位；可求和）。 */
-    @Excel(name = "库存数量（最小）", sort = 11, scale = 0)
+    @Excel(name = "库存数量（最小）", sort = 12, scale = 0)
     private BigDecimal minUnitQuantity;
 
     /** 最小单位名称（对应最小库存数量）。 */
-    @Excel(name = "最小单位", sort = 12)
+    @Excel(name = "最小单位", sort = 13)
     private String minUnitName;
 
     /** 拆零换算比。 */
-    @Excel(name = "拆零换算比", sort = 13, scale = 0)
+    @Excel(name = "拆零换算比", sort = 14, scale = 0)
     private BigDecimal packageUnitRatio;
 
     /**
@@ -83,13 +87,13 @@ public class InventoryDetailCurrentExportRowDto {
      */
     @Excel(
         name = "采购价格",
-        sort = 14,
+        sort = 15,
         scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_TCM_UNIT_PRICE_DISPLAY_SCALE,
         roundingMode = RoundingMode.DOWN)
     private BigDecimal lotCostPrice;
 
     /** 零售价（包装单位售价，展示 2 位 HALF_UP）。 */
-    @Excel(name = "零售价", sort = 15, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
+    @Excel(name = "零售价", sort = 16, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
     private BigDecimal lotSalePrice;
 
     /**
@@ -98,40 +102,40 @@ public class InventoryDetailCurrentExportRowDto {
      */
     @Excel(
         name = "进价总额",
-        sort = 16,
+        sort = 17,
         scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_TCM_UNIT_PRICE_DISPLAY_SCALE,
         roundingMode = RoundingMode.DOWN)
     private BigDecimal lineCostTotal;
 
     /** 零售价总额（展示 2 位 HALF_UP）。 */
-    @Excel(name = "零售价总额", sort = 17, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
+    @Excel(name = "零售价总额", sort = 18, scale = ChargeItemAmountScaleConstants.CHARGE_MONETARY_DISPLAY_SCALE)
     private BigDecimal linePriceTotal;
 
     /** 剂型。 */
-    @Excel(name = "剂型", sort = 18)
+    @Excel(name = "剂型", sort = 19)
     private String doseFormLabel;
 
     /** 国药准字。 */
-    @Excel(name = "国药准字", sort = 19)
+    @Excel(name = "国药准字", sort = 20)
     private String approvalNumber;
 
     /** 供应商。 */
-    @Excel(name = "供应商", sort = 20)
+    @Excel(name = "供应商", sort = 21)
     private String supplierName;
 
     /** 医保等级。 */
-    @Excel(name = "医保等级", sort = 21)
+    @Excel(name = "医保等级", sort = 22)
     private String chrgitmLvLabel;
 
     /** 生产日期。 */
-    @Excel(name = "生产日期", sort = 22)
+    @Excel(name = "生产日期", sort = 23)
     private String productionDate;
 
     /** 有效期至。 */
-    @Excel(name = "有效期至", sort = 23)
+    @Excel(name = "有效期至", sort = 24)
     private String expirationDate;
 
     /** 剩余过期天数。 */
-    @Excel(name = "剩余过期天数", sort = 24)
+    @Excel(name = "剩余过期天数", sort = 25)
     private Integer remainingDays;
 }

@@ -52,6 +52,17 @@ public class InpatientInOutDetailReportPageQuery extends AbstractPageQuery {
     private List<Long> resolvedAdmissionWardLocationIds;
 
     /**
+     * 患者主键额外收窄（死亡筛：应用层经 Patient QS 预写已故 {@code patient_id}）；
+     * 与 {@link #excludeResolvedPatientIds} 联用：false/null=IN，true=NOT IN；空列表且非排除 → 拒查。
+     */
+    private List<Long> resolvedPatientIds;
+
+    /**
+     * 为 true 时对 {@link #resolvedPatientIds} 取反（仅非死亡患者）；null/false 为 IN。
+     */
+    private Boolean excludeResolvedPatientIds;
+
+    /**
      * 就诊主键额外收窄；非 null 时 IN；空列表拒查。
      */
     private List<Long> resolvedEncounterIds;

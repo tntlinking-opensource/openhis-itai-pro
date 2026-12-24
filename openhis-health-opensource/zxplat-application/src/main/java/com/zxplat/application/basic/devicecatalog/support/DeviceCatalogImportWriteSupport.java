@@ -158,9 +158,12 @@ public class DeviceCatalogImportWriteSupport {
         request.setPurchaseUnitRatio(row.getPurchaseUnitRatio());
         request.setPackageUnitCode(row.getPackageUnitCode());
         request.setPackageUnitRatio(row.getPackageUnitRatio());
+        request.setTraceUnitCode(row.getTraceUnitCode());
+        request.setTraceUnitRatio(row.getTraceUnitRatio());
+        request.setDoseUnitCode(row.getDoseUnitCode());
+        request.setDoseUnitRatio(row.getDoseUnitRatio());
         request.setStockUnitCode(row.getStockUnitCode());
-        request.setStockUnitRatio(row.getStockUnitRatio());
-        request.setPurchasePrice(row.getPurchasePrice());
+        request.setStockUnitRatio(row.getStockUnitRatio());        request.setPurchasePrice(row.getPurchasePrice());
         request.setRetailPrice(row.getRetailPrice());
         request.setMaximumRetailPrice(row.getMaximumRetailPrice());
         request.setItemMinQuantity(row.getItemMinQuantity());
